@@ -20,6 +20,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.mgmt_edit import edit_ok
 from lib.topogen import TopoRouter, Topogen, get_topogen
 from lib.topolog import logger
 
@@ -86,6 +87,68 @@ def test_bgp_evpn_route_map_set_gateway_ip():
     test_func = functools.partial(_bgp_converge)
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=1)
     assert result is None, "EVPN Route with gateway-ip should be advertised"
+
+
+# r1's session with r2 in l2vpn-evpn
+R1_R2_EVPN = (
+    "/frr-vrf:vrf[name='default']/frr-bgp:bgp/neighbor[address='10.0.0.3']"
+    "/address-family/l2vpn-evpn"
+)
+
+
+def _r1_export_route_map(name):
+    "Send to r2 with route-map name, None for no route-map."
+    r1 = get_topogen().gears["r1"]
+    if name is None:
+        edit_ok(r1, "delete", R1_R2_EVPN + "/export-route-map")
+    else:
+        edit_ok(
+            r1,
+            "merge",
+            R1_R2_EVPN,
+            {"frr-bgp:l2vpn-evpn": {"export-route-map": name}},
+        )
+
+
+def _r2_rt5_nexthops():
+    """Installed next hops of r1's RT-5 route 10.10.10.10/32 on r2."""
+    r2 = get_topogen().gears["r2"]
+    out = r2.vtysh_cmd("show ip route 10.10.10.10/32 json", isjson=True)
+    return sorted(
+        nh.get("ip")
+        for route in out.get("10.10.10.10/32", [])
+        if route.get("installed")
+        for nh in route.get("nexthops", [])
+    )
+
+
+def test_bgp_evpn_route_map_set_gateway_ip_removed():
+    """
+    r2 imports r1's RT-5 route with gateway IP 10.10.10.10, which does not
+    resolve on r2, so the route is not installed. Once r1 stops setting the
+    gateway IP, r2 must install the route via r1. Once r1 sets it again,
+    r2 must remove it again.
+    """
+    tgen: Topogen = get_topogen()
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    logger.info("Check the RT-5 route with gateway-ip is not installed")
+    _, result = topotest.run_and_expect(_r2_rt5_nexthops, [], count=30, wait=1)
+    assert result == [], "r2 installed the RT-5 route via {}".format(result)
+
+    logger.info("Remove set-gw-ip on r1")
+    _r1_export_route_map(None)
+    _, result = topotest.run_and_expect(
+        _r2_rt5_nexthops, ["10.0.0.2"], count=30, wait=1
+    )
+    assert result == ["10.0.0.2"], "r2 RT-5 route next hops: {}".format(result)
+
+    logger.info("Put set-gw-ip back on r1")
+    _r1_export_route_map("set-gw-ip")
+    _, result = topotest.run_and_expect(_r2_rt5_nexthops, [], count=30, wait=1)
+    assert result == [], "r2 still installs the RT-5 route via {}".format(result)
 
 
 if __name__ == "__main__":
