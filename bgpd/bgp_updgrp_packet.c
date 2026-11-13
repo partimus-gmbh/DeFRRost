@@ -897,14 +897,14 @@ struct bpacket *subgroup_update_packet(struct update_subgroup *subgrp)
 			prd = (struct prefix_rd *)bgp_dest_rd(dest);
 
 			/*
-			 * labeled unicast and an MPLS VPN
+			 * labeled unicast, EVPN and an MPLS VPN
 			 * path with a next hop label binding: the labels of
 			 * bgp_path_adv_labels(), as the Adj-RIB-Out compared them.
 			 */
-			if (safi == SAFI_LABELED_UNICAST ||
+			if (safi == SAFI_LABELED_UNICAST || safi == SAFI_EVPN ||
 			    (path && bgp_path_adv_nh_bound_label(path, peer, afi, safi))) {
-				bgp_path_adv_labels(dest, path, peer, afi, safi, labels,
-						    &num_labels);
+				bgp_path_adv_labels(dest, path, peer, afi, safi, adv->baa->attr,
+						    labels, &num_labels);
 				label_pnt = &labels[0];
 			} else if (afi == AFI_BGP_LS && safi == SAFI_BGP_LS) {
 				ls_nlri = dest->ls_nlri;
@@ -1006,8 +1006,8 @@ struct bpacket *subgroup_update_packet(struct update_subgroup *subgrp)
 		 * bgp_adj_out_set_subgroup()
 		 */
 		packed_labels.num_labels = 0;
-		bgp_path_adv_labels(dest, path, peer, afi, safi, packed_labels.label,
-				    &packed_labels.num_labels);
+		bgp_path_adv_labels(dest, path, peer, afi, safi, adv->baa->attr,
+				    packed_labels.label, &packed_labels.num_labels);
 		bgp_labels_unintern(&adj->labels);
 		adj->labels = bgp_labels_intern(&packed_labels);
 		adv = bgp_advertise_clean_subgroup(subgrp, adj);

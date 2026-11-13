@@ -1012,11 +1012,14 @@ extern bool bgp_path_adv_nh_bound_label(struct bgp_path_info *pi, struct peer *t
 					safi_t safi);
 /*
  * The labels pi of dest goes to `to` with, at most BGP_MAX_LABELS: what
- * the UPDATE carries and what the Adj-RIB-Out keeps and compares. A local
+ * the UPDATE carries and what the Adj-RIB-Out keeps and compares. attr is
+ * what the UPDATE carries with them (NULL: not known yet), with the EVPN
+ * labels the outbound route-map set. A local
  * label that is not allocated yet is MPLS_INVALID_LABEL in labels[0].
  */
 extern void bgp_path_adv_labels(struct bgp_dest *dest, struct bgp_path_info *pi, struct peer *to,
-				afi_t afi, safi_t safi, mpls_label_t *labels, uint8_t *num_labels);
+				afi_t afi, safi_t safi, const struct attr *attr,
+				mpls_label_t *labels, uint8_t *num_labels);
 /*
  * The flag l3vpn-multi-domain-switching of ifp changed: the MPLS VPN
  * destinations whose selected path resolves over ifp are processed again.

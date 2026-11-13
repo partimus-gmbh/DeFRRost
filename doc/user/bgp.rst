@@ -1689,6 +1689,40 @@ BGP Extended Communities in Route Map
    not the route carries an IP address or an MPLS Label2 (L3VNI). All other
    route types are left unchanged.
 
+``frr-bgp-route-map:set-evpn-l2vni``
+   This set action sets the L2VNI (``evpn-l2vni``), the MPLS Label1 field of
+   EVPN type-2 routes. Only VXLAN routes are changed.
+
+``frr-bgp-route-map:set-evpn-l3vni``
+   This set action sets the L3VNI (``evpn-l3vni``), the MPLS Label2 field of
+   EVPN type-2 routes and the MPLS Label field of EVPN type-5 routes. Only
+   VXLAN routes are changed. A type-2 route without MPLS Label2 gets one.
+
+``frr-bgp-route-map:set-evpn-rt2-mpls-label1``, ``frr-bgp-route-map:set-evpn-rt2-mpls-label2``, ``frr-bgp-route-map:set-evpn-rt5-mpls-label``
+   These set actions set the MPLS Label1 or MPLS Label2 field of EVPN type-2
+   routes, or the MPLS Label field of EVPN type-5 routes
+   (``evpn-rt2-mpls-label1``, ``evpn-rt2-mpls-label2``,
+   ``evpn-rt5-mpls-label``), on routes of every encapsulation. The value is a
+   VNI on VXLAN routes (:rfc:`8365`) and an MPLS label on all other routes. An
+   MPLS label has 20 bits: a value above 1048575 leaves a route that is not a
+   VXLAN route unchanged. A type-2 route without MPLS Label2 gets one.
+
+   With the value ``none``, ``evpn-rt2-mpls-label2`` omits the MPLS Label2
+   field, as on routes for asymmetric IRB (:rfc:`9135`). This differs from the
+   value 0, which keeps the field and sets it to 0.
+
+   For all five label actions, the value is a number from (0-16777215) and is
+   written as is, 0 included. Other route types are left unchanged, and so are
+   IPv4 and IPv6 routes: a route map that exports them into EVPN sets no label.
+   A type-2 route gets an MPLS Label2 whether or not it carries an IP address.
+   On a type-5 route, :rfc:`9136` reserves label 0 for routes resolved via an
+   overlay index such as a gateway IP. A label condition, ``evpn-vni``
+   included, in a later entry of the same route-map sees the labels set by
+   earlier entries, for example with the exit policy ``next``. The label of
+   an outbound route-map is only sent to that peer. The label of an inbound
+   route-map replaces the received one, and the route is installed with it. The
+   received one comes back when the route-map no longer sets it.
+
 .. seealso:: :ref:`wecmp_linkbw`
 
 .. _bgp-large-communities-attribute:

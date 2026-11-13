@@ -1354,7 +1354,7 @@ lib_route_map_entry_match_condition_rmap_match_condition_evpn_vni_destroy(
 	return NB_OK;
 }
 
-/* The leaves of the matches on an EVPN label field and the rules they map to */
+/* The leaves of the clauses of an EVPN label field, match and set, and their rules */
 static const struct {
 	const char *leaf;
 	const char *rule;
@@ -3778,6 +3778,55 @@ int lib_route_map_entry_set_action_rmap_set_action_extcommunity_evpn_rmac_modify
 
 int lib_route_map_entry_set_action_rmap_set_action_extcommunity_evpn_rmac_destroy(
 	struct nb_cb_destroy_args *args)
+{
+	switch (args->event) {
+	case NB_EV_VALIDATE:
+	case NB_EV_PREPARE:
+	case NB_EV_ABORT:
+		break;
+	case NB_EV_APPLY:
+		return lib_route_map_entry_set_destroy(args);
+	}
+
+	return NB_OK;
+}
+
+/*
+ * XPath: /frr-route-map:lib/route-map/entry/set-action/rmap-set-action/frr-bgp-route-map:evpn-l2vni
+ * and evpn-l3vni, evpn-rt2-mpls-label1, evpn-rt2-mpls-label2, evpn-rt5-mpls-label
+ */
+int lib_route_map_entry_set_action_rmap_set_action_evpn_label_modify(struct nb_cb_modify_args *args)
+{
+	struct routemap_hook_context *rhc;
+	const char *rule;
+	const char *value;
+	int rv;
+
+	switch (args->event) {
+	case NB_EV_VALIDATE:
+	case NB_EV_PREPARE:
+	case NB_EV_ABORT:
+		break;
+	case NB_EV_APPLY:
+		rhc = nb_running_get_entry(args->dnode, NULL, true);
+		rule = bgp_rmap_evpn_label_rule(args->dnode);
+		value = yang_dnode_get_string(args->dnode, NULL);
+
+		rhc->rhc_shook = generic_set_delete;
+		rhc->rhc_rule = rule;
+		rhc->rhc_event = RMAP_EVENT_SET_DELETED;
+
+		rv = generic_set_add(rhc->rhc_rmi, rule, value, args->errmsg, args->errmsg_len);
+		if (rv != CMD_SUCCESS) {
+			rhc->rhc_shook = NULL;
+			return NB_ERR_INCONSISTENCY;
+		}
+	}
+
+	return NB_OK;
+}
+
+int lib_route_map_entry_set_action_rmap_set_action_evpn_label_destroy(struct nb_cb_destroy_args *args)
 {
 	switch (args->event) {
 	case NB_EV_VALIDATE:

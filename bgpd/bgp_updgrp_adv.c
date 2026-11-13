@@ -617,7 +617,8 @@ bool bgp_adj_out_set_subgroup(struct bgp_dest *dest,
 	 * subgroup with (bgp_path_adv_labels()), not the received ones: a
 	 * local label that changes alone is no duplicate.
 	 */
-	bgp_path_adv_labels(dest, path, peer, afi, safi, adv_labels.label, &adv_labels.num_labels);
+	bgp_path_adv_labels(dest, path, peer, afi, safi, attr_new, adv_labels.label,
+			    &adv_labels.num_labels);
 
 	/*
 	 * An update is the tuple of its

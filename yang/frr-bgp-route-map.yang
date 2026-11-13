@@ -37,9 +37,10 @@ module frr-bgp-route-map {
 
   revision 2026-12-22 {
     description
-      "Match conditions for the label fields of an EVPN route: evpn-l2vni,
-       evpn-l3vni, evpn-rt2-mpls-label1, evpn-rt2-mpls-label2 and
-       evpn-rt5-mpls-label.";
+      "Match conditions and set actions for the label fields of an EVPN
+       route: evpn-l2vni, evpn-l3vni, evpn-rt2-mpls-label1,
+       evpn-rt2-mpls-label2 and evpn-rt5-mpls-label, and the actions of
+       these names with set- before them.";
     reference "FRRouting";
   }
 
@@ -461,6 +462,36 @@ identity set-extcommunity-color {
     base frr-route-map:rmap-set-type;
     description
       "Set EVPN router MAC extended community";
+  }
+
+  identity set-evpn-l2vni {
+    base frr-route-map:rmap-set-type;
+    description
+      "Set the L2VNI of EVPN VXLAN routes";
+  }
+
+  identity set-evpn-l3vni {
+    base frr-route-map:rmap-set-type;
+    description
+      "Set the L3VNI of EVPN VXLAN routes";
+  }
+
+  identity set-evpn-rt2-mpls-label1 {
+    base frr-route-map:rmap-set-type;
+    description
+      "Set the MPLS Label1 of EVPN route type 2";
+  }
+
+  identity set-evpn-rt2-mpls-label2 {
+    base frr-route-map:rmap-set-type;
+    description
+      "Set the MPLS Label2 of EVPN route type 2";
+  }
+
+  identity set-evpn-rt5-mpls-label {
+    base frr-route-map:rmap-set-type;
+    description
+      "Set the MPLS Label of EVPN route type 5";
   }
 
   identity set-l3vpn-nexthop-encapsulation {
@@ -1621,6 +1652,95 @@ identity set-extcommunity-color {
           "The EVPN router MAC. Set on EVPN type-5 (IP prefix) and type-2
            (MAC/IP advertisement) routes, on type-2 routes with or without
            an IP address or an L3VNI. Other routes are left unchanged.";
+      }
+    }
+
+    case evpn-l2vni {
+      when "derived-from-or-self(../frr-route-map:action, 'frr-bgp-route-map:set-evpn-l2vni')";
+      description
+        "Set the L2VNI, the MPLS Label1 field of an EVPN
+        VXLAN route type 2";
+      leaf evpn-l2vni {
+        type uint32 {
+          range "0..16777215";
+        }
+        description
+          "The VNI. Only VXLAN routes are affected.
+           The value is written as is, 0 included.";
+      }
+    }
+
+    case evpn-l3vni {
+      when "derived-from-or-self(../frr-route-map:action, 'frr-bgp-route-map:set-evpn-l3vni')";
+      description
+        "Set the L3VNI, the MPLS Label2 field of an EVPN
+        VXLAN route type 2 or the MPLS Label field of an EVPN VXLAN route type 5";
+      leaf evpn-l3vni {
+        type uint32 {
+          range "0..16777215";
+        }
+        description
+          "The VNI. Only VXLAN routes are affected.
+           The value is written as is, 0 included.
+           A route type 2 without MPLS Label2 field gets one.";
+      }
+    }
+
+    case evpn-rt2-mpls-label1 {
+      when "derived-from-or-self(../frr-route-map:action, 'frr-bgp-route-map:set-evpn-rt2-mpls-label1')";
+      description
+        "Set the MPLS Label1 field of an EVPN route type 2";
+      leaf evpn-rt2-mpls-label1 {
+        type uint32 {
+          range "0..16777215";
+        }
+        description
+          "A VNI on VXLAN routes, an MPLS label on all
+           other routes. The value is written as is, 0 included.
+           A value above 1048575, the highest MPLS label, sets
+           nothing on them.";
+      }
+    }
+
+    case evpn-rt2-mpls-label2 {
+      when "derived-from-or-self(../frr-route-map:action, 'frr-bgp-route-map:set-evpn-rt2-mpls-label2')";
+      description
+        "Set the MPLS Label2 field of an EVPN route type 2";
+      leaf evpn-rt2-mpls-label2 {
+        type union {
+          type uint32 {
+            range "0..16777215";
+          }
+          type enumeration {
+            enum none {
+              description
+                "Omit the MPLS Label2 field.";
+            }
+          }
+        }
+        description
+          "A VNI on VXLAN routes, an MPLS label on all
+           other routes. The value is written as is, 0 included.
+           A value above 1048575, the highest MPLS label, sets
+           nothing on them.
+           A route type 2 without MPLS Label2 field gets one.
+           'none' omits the field, unlike 0, which sets it to 0.";
+      }
+    }
+
+    case evpn-rt5-mpls-label {
+      when "derived-from-or-self(../frr-route-map:action, 'frr-bgp-route-map:set-evpn-rt5-mpls-label')";
+      description
+        "Set the MPLS Label field of an EVPN route type 5";
+      leaf evpn-rt5-mpls-label {
+        type uint32 {
+          range "0..16777215";
+        }
+        description
+          "A VNI on VXLAN routes, an MPLS label on all
+           other routes. The value is written as is, 0 included.
+           A value above 1048575, the highest MPLS label, sets
+           nothing on them.";
       }
     }
     case l3vpn-nexthop-encapsulation {

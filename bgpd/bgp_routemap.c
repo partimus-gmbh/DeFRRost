@@ -1065,6 +1065,21 @@ static const struct route_map_rule_cmd route_match_mac_address_cmd = {
 };
 
 /*
+ * The EVPN NLRI labels of the route as the sets of this route-map so far left
+ * them, so a later match sees a label an earlier entry set or removed.
+ */
+static uint8_t rmap_evpn_labels(const struct bgp_path_info *path, mpls_label_t *labels)
+{
+	uint8_t num_labels = MIN(BGP_PATH_INFO_NUM_LABELS(path), BGP_MAX_LABELS);
+
+	if (num_labels)
+		memcpy(labels, path->extra->labels->label, num_labels * sizeof(*labels));
+	bgp_attr_evpn_labels_apply(path->attr, labels, &num_labels);
+
+	return num_labels;
+}
+
+/*
  * Match function returns:
  * ...RMAP_MATCH if match is found.
  * ...RMAP_NOMATCH if match is not found.
@@ -1075,6 +1090,8 @@ route_match_vni(void *rule, const struct prefix *prefix, void *object)
 {
 	vni_t vni = 0;
 	unsigned int label_cnt;
+	mpls_label_t labels[BGP_MAX_LABELS];
+	uint8_t num_labels;
 	struct bgp_path_info *path = NULL;
 	struct prefix_evpn *evp = (struct prefix_evpn *) prefix;
 
@@ -1099,10 +1116,9 @@ route_match_vni(void *rule, const struct prefix *prefix, void *object)
 		&& evp->prefix.route_type != BGP_EVPN_IP_PREFIX_ROUTE))
 		return RMAP_NOOP;
 
-	for (label_cnt = 0; label_cnt < BGP_MAX_LABELS &&
-			    label_cnt < BGP_PATH_INFO_NUM_LABELS(path);
-	     label_cnt++) {
-		if (vni == label2vni(&path->extra->labels->label[label_cnt]))
+	num_labels = rmap_evpn_labels(path, labels);
+	for (label_cnt = 0; label_cnt < num_labels; label_cnt++) {
+		if (vni == label2vni(&labels[label_cnt]))
 			return RMAP_MATCH;
 	}
 
@@ -1156,6 +1172,8 @@ enum rmap_evpn_label_field {
 struct rmap_evpn_label {
 	enum rmap_evpn_label_field field;
 	uint32_t value;
+	/* set evpn rt2-mpls-label2 none: omit the field */
+	bool none;
 };
 
 /*
@@ -1204,16 +1222,15 @@ static enum route_map_cmd_result_t route_match_evpn_label(void *rule, const stru
 	struct rmap_evpn_label *rl = rule;
 	struct bgp_path_info *path = object;
 	bool vxlan = rmap_evpn_is_vxlan(path);
-	mpls_label_t *label;
+	mpls_label_t labels[BGP_MAX_LABELS];
 	uint32_t value;
 	int idx;
 
 	idx = rmap_evpn_label_idx(rl->field, prefix, vxlan);
-	if (idx < 0 || idx >= BGP_PATH_INFO_NUM_LABELS(path))
+	if (idx < 0 || idx >= rmap_evpn_labels(path, labels))
 		return RMAP_NOMATCH;
 
-	label = &path->extra->labels->label[idx];
-	value = vxlan ? label2vni(label) : decode_label(label);
+	value = vxlan ? label2vni(&labels[idx]) : decode_label(&labels[idx]);
 
 	return value == rl->value ? RMAP_MATCH : RMAP_NOMATCH;
 }
@@ -1652,6 +1669,84 @@ struct route_map_rule_cmd route_set_evpn_router_mac_cmd = { "extcommunity evpn r
 							    route_set_evpn_router_mac,
 							    route_set_evpn_router_mac_compile,
 							    route_set_evpn_router_mac_free };
+
+/*
+ * `set evpn <field>`. The value is written as is, 0 included. A Label2 is
+ * added to an RT-2 that has none, whether or not it carries an IP address.
+ * `set evpn rt2-mpls-label2 none` omits the Label2 instead.
+ */
+static enum route_map_cmd_result_t route_set_evpn_label(void *rule, const struct prefix *prefix,
+							void *object)
+{
+	struct rmap_evpn_label *rl = rule;
+	struct bgp_path_info *path = object;
+	bool vxlan = rmap_evpn_is_vxlan(path);
+	mpls_label_t label = 0;
+	int idx;
+
+	idx = rmap_evpn_label_idx(rl->field, prefix, vxlan);
+	if (idx < 0)
+		return RMAP_OKAY;
+
+	if (rl->none) {
+		bgp_attr_set_evpn_label2_none(path->attr);
+		return RMAP_OKAY;
+	}
+
+	if (!vxlan && rl->value > MPLS_LABEL_MAX) {
+		/* coded, it would be cut to another label */
+		if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP_DETAIL)))
+			zlog_debug("%s: %u is no MPLS label, %pFX is not a VXLAN route", __func__,
+				   rl->value, prefix);
+		return RMAP_OKAY;
+	}
+
+	if (vxlan)
+		vni2label(rl->value, &label);
+	else
+		encode_label(rl->value, &label);
+
+	bgp_attr_set_evpn_label(path->attr, idx, label);
+
+	return RMAP_OKAY;
+}
+
+/* The set takes a value more than the match: none. */
+static void *route_set_evpn_rt2_mpls_label2_compile(const char *arg)
+{
+	struct rmap_evpn_label *rl;
+
+	if (!strmatch(arg, "none"))
+		return rmap_evpn_rt2_mpls_label2_compile(arg);
+
+	rl = XCALLOC(MTYPE_ROUTE_MAP_COMPILED, sizeof(*rl));
+	rl->field = RMAP_EVPN_RT2_MPLS_LABEL2;
+	rl->none = true;
+	return rl;
+}
+
+static const struct route_map_rule_cmd route_set_evpn_l2vni_cmd = {
+	"evpn l2vni", route_set_evpn_label, rmap_evpn_l2vni_compile, rmap_evpn_label_free
+};
+
+static const struct route_map_rule_cmd route_set_evpn_l3vni_cmd = {
+	"evpn l3vni", route_set_evpn_label, rmap_evpn_l3vni_compile, rmap_evpn_label_free
+};
+
+static const struct route_map_rule_cmd route_set_evpn_rt2_mpls_label1_cmd = {
+	"evpn rt2-mpls-label1", route_set_evpn_label, rmap_evpn_rt2_mpls_label1_compile,
+	rmap_evpn_label_free
+};
+
+static const struct route_map_rule_cmd route_set_evpn_rt2_mpls_label2_cmd = {
+	"evpn rt2-mpls-label2", route_set_evpn_label, route_set_evpn_rt2_mpls_label2_compile,
+	rmap_evpn_label_free
+};
+
+static const struct route_map_rule_cmd route_set_evpn_rt5_mpls_label_cmd = {
+	"evpn rt5-mpls-label", route_set_evpn_label, rmap_evpn_rt5_mpls_label_compile,
+	rmap_evpn_label_free
+};
 
 /* Route map commands for VRF route leak with source vrf matching */
 static enum route_map_cmd_result_t
@@ -5604,6 +5699,11 @@ void bgp_route_map_init(void)
 	route_map_install_set(&route_set_evpn_gateway_ip_ipv4_cmd);
 	route_map_install_set(&route_set_evpn_gateway_ip_ipv6_cmd);
 	route_map_install_set(&route_set_evpn_router_mac_cmd);
+	route_map_install_set(&route_set_evpn_l2vni_cmd);
+	route_map_install_set(&route_set_evpn_l3vni_cmd);
+	route_map_install_set(&route_set_evpn_rt2_mpls_label1_cmd);
+	route_map_install_set(&route_set_evpn_rt2_mpls_label2_cmd);
+	route_map_install_set(&route_set_evpn_rt5_mpls_label_cmd);
 	route_map_install_set(&route_set_table_id_cmd);
 	route_map_install_set(&route_set_srte_color_cmd);
 	route_map_install_set(&route_set_ip_nexthop_cmd);

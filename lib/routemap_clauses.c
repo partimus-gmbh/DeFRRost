@@ -261,6 +261,20 @@ const struct routemap_clause routemap_clauses[] = {
 	  OPS("evpn-gateway-ip-ipv4"), RANK(REPLACE, "evpn-gateway-ip") },
 	{ MOD_BGP, "set-evpn-gateway-ip-ipv6", CL_SET, "evpn gateway-ip ipv6", D_BGP,
 	  OPS("evpn-gateway-ip-ipv6"), RANK(REPLACE, "evpn-gateway-ip") },
+	/*
+	 * Attributes by the field of the route: l2vni is the Label1 of type 2,
+	 * l3vni its Label2 and the label of type 5.
+	 */
+	{ MOD_BGP, "set-evpn-l2vni", CL_SET, "evpn l2vni", D_BGP, OPS("evpn-l2vni"),
+	  RANK(REPLACE, "evpn-label1") },
+	{ MOD_BGP, "set-evpn-l3vni", CL_SET, "evpn l3vni", D_BGP, OPS("evpn-l3vni"),
+	  RANK(REPLACE, "evpn-l3-label") },
+	{ MOD_BGP, "set-evpn-rt2-mpls-label1", CL_SET, "evpn rt2-mpls-label1", D_BGP,
+	  OPS("evpn-rt2-mpls-label1"), RANK(REPLACE, "evpn-label1") },
+	{ MOD_BGP, "set-evpn-rt2-mpls-label2", CL_SET, "evpn rt2-mpls-label2", D_BGP,
+	  OPS("evpn-rt2-mpls-label2"), RANK(REPLACE, "evpn-l3-label") },
+	{ MOD_BGP, "set-evpn-rt5-mpls-label", CL_SET, "evpn rt5-mpls-label", D_BGP,
+	  OPS("evpn-rt5-mpls-label"), RANK(REPLACE, "evpn-l3-label") },
 	{ MOD_BGP, "set-extcommunity-evpn-rmac", CL_SET, "extcommunity evpn rmac", D_BGP,
 	  OPS("extcommunity-evpn-rmac"), RANK(ADD, "extcommunity") },
 	{ MOD_BGP, "set-l3vpn-nexthop-encapsulation", CL_SET, "l3vpn next-hop encapsulation",
