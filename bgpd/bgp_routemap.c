@@ -1140,6 +1140,154 @@ static const struct route_map_rule_cmd route_match_evpn_vni_cmd = {
 	route_match_vni_free
 };
 
+/*
+ * The EVPN NLRI label fields that the clauses evpn-<field> act on. The VNI forms
+ * only act on VXLAN routes. The MPLS Label forms act on every encapsulation
+ * and take a VNI on VXLAN routes and an MPLS label on all others.
+ */
+enum rmap_evpn_label_field {
+	RMAP_EVPN_L2VNI,
+	RMAP_EVPN_L3VNI,
+	RMAP_EVPN_RT2_MPLS_LABEL1,
+	RMAP_EVPN_RT2_MPLS_LABEL2,
+	RMAP_EVPN_RT5_MPLS_LABEL,
+};
+
+struct rmap_evpn_label {
+	enum rmap_evpn_label_field field;
+	uint32_t value;
+};
+
+/*
+ * Position in the NLRI of the label field for this route, 0 for RT-2 MPLS
+ * Label1 or RT-5 MPLS Label, 1 for RT-2 MPLS Label2. -1 if the route has no
+ * such field.
+ */
+static int rmap_evpn_label_idx(enum rmap_evpn_label_field field, const struct prefix *prefix,
+			       bool vxlan)
+{
+	const struct prefix_evpn *evp = (const struct prefix_evpn *)prefix;
+	bool rt2, rt5;
+
+	if (prefix->family != AF_EVPN)
+		return -1;
+
+	rt2 = evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE;
+	rt5 = evp->prefix.route_type == BGP_EVPN_IP_PREFIX_ROUTE;
+
+	switch (field) {
+	case RMAP_EVPN_L2VNI:
+		return vxlan && rt2 ? 0 : -1;
+	case RMAP_EVPN_L3VNI:
+		if (vxlan && rt2)
+			return 1;
+		return vxlan && rt5 ? 0 : -1;
+	case RMAP_EVPN_RT2_MPLS_LABEL1:
+		return rt2 ? 0 : -1;
+	case RMAP_EVPN_RT2_MPLS_LABEL2:
+		return rt2 ? 1 : -1;
+	case RMAP_EVPN_RT5_MPLS_LABEL:
+		return rt5 ? 0 : -1;
+	}
+
+	return -1;
+}
+
+static bool rmap_evpn_is_vxlan(const struct bgp_path_info *path)
+{
+	return path->attr->encap_tunneltype == BGP_ENCAP_TYPE_VXLAN;
+}
+
+static enum route_map_cmd_result_t route_match_evpn_label(void *rule, const struct prefix *prefix,
+							  void *object)
+{
+	struct rmap_evpn_label *rl = rule;
+	struct bgp_path_info *path = object;
+	bool vxlan = rmap_evpn_is_vxlan(path);
+	mpls_label_t *label;
+	uint32_t value;
+	int idx;
+
+	idx = rmap_evpn_label_idx(rl->field, prefix, vxlan);
+	if (idx < 0 || idx >= BGP_PATH_INFO_NUM_LABELS(path))
+		return RMAP_NOMATCH;
+
+	label = &path->extra->labels->label[idx];
+	value = vxlan ? label2vni(label) : decode_label(label);
+
+	return value == rl->value ? RMAP_MATCH : RMAP_NOMATCH;
+}
+
+static void *rmap_evpn_label_compile(const char *arg, enum rmap_evpn_label_field field)
+{
+	struct rmap_evpn_label *rl;
+	char *end = NULL;
+	unsigned long value;
+
+	value = strtoul(arg, &end, 10);
+	if (end == arg || *end != '\0' || value > 0xFFFFFF)
+		return NULL;
+
+	rl = XCALLOC(MTYPE_ROUTE_MAP_COMPILED, sizeof(*rl));
+	rl->field = field;
+	rl->value = value;
+
+	return rl;
+}
+
+static void *rmap_evpn_l2vni_compile(const char *arg)
+{
+	return rmap_evpn_label_compile(arg, RMAP_EVPN_L2VNI);
+}
+
+static void *rmap_evpn_l3vni_compile(const char *arg)
+{
+	return rmap_evpn_label_compile(arg, RMAP_EVPN_L3VNI);
+}
+
+static void *rmap_evpn_rt2_mpls_label1_compile(const char *arg)
+{
+	return rmap_evpn_label_compile(arg, RMAP_EVPN_RT2_MPLS_LABEL1);
+}
+
+static void *rmap_evpn_rt2_mpls_label2_compile(const char *arg)
+{
+	return rmap_evpn_label_compile(arg, RMAP_EVPN_RT2_MPLS_LABEL2);
+}
+
+static void *rmap_evpn_rt5_mpls_label_compile(const char *arg)
+{
+	return rmap_evpn_label_compile(arg, RMAP_EVPN_RT5_MPLS_LABEL);
+}
+
+static void rmap_evpn_label_free(void *rule)
+{
+	XFREE(MTYPE_ROUTE_MAP_COMPILED, rule);
+}
+
+static const struct route_map_rule_cmd route_match_evpn_l2vni_cmd = {
+	"evpn l2vni", route_match_evpn_label, rmap_evpn_l2vni_compile, rmap_evpn_label_free
+};
+
+static const struct route_map_rule_cmd route_match_evpn_l3vni_cmd = {
+	"evpn l3vni", route_match_evpn_label, rmap_evpn_l3vni_compile, rmap_evpn_label_free
+};
+
+static const struct route_map_rule_cmd route_match_evpn_rt2_mpls_label1_cmd = {
+	"evpn rt2-mpls-label1", route_match_evpn_label, rmap_evpn_rt2_mpls_label1_compile,
+	rmap_evpn_label_free
+};
+
+static const struct route_map_rule_cmd route_match_evpn_rt2_mpls_label2_cmd = {
+	"evpn rt2-mpls-label2", route_match_evpn_label, rmap_evpn_rt2_mpls_label2_compile,
+	rmap_evpn_label_free
+};
+
+static const struct route_map_rule_cmd route_match_evpn_rt5_mpls_label_cmd = {
+	"evpn rt5-mpls-label", route_match_evpn_label, rmap_evpn_rt5_mpls_label_compile,
+	rmap_evpn_label_free
+};
+
 /* `match evpn route-type' */
 
 /* Match function should return 1 if match is success else return
@@ -5441,6 +5589,11 @@ void bgp_route_map_init(void)
 	route_map_install_match(&route_match_tag_cmd);
 	route_map_install_match(&route_match_mac_address_cmd);
 	route_map_install_match(&route_match_evpn_vni_cmd);
+	route_map_install_match(&route_match_evpn_l2vni_cmd);
+	route_map_install_match(&route_match_evpn_l3vni_cmd);
+	route_map_install_match(&route_match_evpn_rt2_mpls_label1_cmd);
+	route_map_install_match(&route_match_evpn_rt2_mpls_label2_cmd);
+	route_map_install_match(&route_match_evpn_rt5_mpls_label_cmd);
 	route_map_install_match(&route_match_evpn_route_type_cmd);
 	route_map_install_match(&route_match_evpn_rd_cmd);
 	route_map_install_match(&route_match_community_limit_cmd);
