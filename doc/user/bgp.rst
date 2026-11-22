@@ -2118,6 +2118,12 @@ router goes through the VRF device of the instance it was imported into, or
 keeps its VNI, as ``evpn-route-next-hop`` of the import says, as every leaked
 EVPN route does (:ref:`bgp-vrf-leak-evpn-routes`).
 
+.. note::
+
+   For caveats of Downstream VNI on Linux, see
+   :ref:`evpn-downstream-vni-rp-filter` and
+   :ref:`evpn-downstream-vni-source`.
+
 .. _bgp-evpn-route-target-configuration:
 
 EVPN Route Target Configuration
