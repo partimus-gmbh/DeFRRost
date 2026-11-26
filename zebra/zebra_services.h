@@ -33,6 +33,12 @@ extern int zebra_services_validate_candidate(const struct nb_config *candidate,
 /* mgmtd's module info: no config callbacks, only the candidate check. */
 extern const struct frr_yang_module_info frr_services_cli_info;
 
+/* zebra's module info: the backend for /frr-services:services. */
+extern const struct frr_yang_module_info frr_services_info;
+
+/* Free all frr-services objects at shutdown. */
+extern void zebra_services_terminate(void);
+
 #ifdef __cplusplus
 }
 #endif

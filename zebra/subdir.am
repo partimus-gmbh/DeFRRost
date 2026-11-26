@@ -73,6 +73,8 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_l2.c \
 	zebra/zebra_l2_bridge_if.c \
 	zebra/zebra_evpn.c \
+	zebra/zebra_services.c \
+	zebra/zebra_services_model.c \
 	zebra/zebra_evpn_mac.c \
 	zebra/zebra_evpn_neigh.c \
 	zebra/zebra_mlag.c \
@@ -233,6 +235,7 @@ zebra_dplane_sample_plugin_la_LDFLAGS = $(MODULE_LDFLAGS)
 endif
 
 nodist_zebra_zebra_SOURCES = \
+	yang/frr-services.yang.c \
 	yang/frr-zebra.yang.c \
 	yang/frr-zebra-route-map.yang.c \
 	# end
