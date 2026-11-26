@@ -728,6 +728,9 @@ struct nb_node {
  */
 #define YANG_MODULE_MAX_NODES 4000
 
+struct nb_config;
+struct nb_config_cbs;
+
 struct frr_yang_module_info {
 	/* YANG module name. */
 	const char *name;
@@ -762,6 +765,19 @@ struct frr_yang_module_info {
 	 * order to unlock the tree if locking was required.
 	 */
 	void (*unlock_tree)(const struct lyd_node *tree, void *user_lock);
+
+	/*
+	 * Validate the whole candidate configuration, for constraints that
+	 * YANG cannot express or only at a high cost, such as uniqueness
+	 * across separate lists. Called once per commit, after YANG
+	 * validation, when the commit changes at least one node of this
+	 * module. Runs even with ignore_cfg_cbs set, so mgmtd checks the
+	 * modules its backends implement before any backend sees the change.
+	 * Return NB_OK, or NB_ERR_VALIDATION with errmsg set.
+	 */
+	int (*validate_candidate)(const struct nb_config *candidate,
+				  const struct nb_config_cbs *changes, char *errmsg,
+				  size_t errmsg_len);
 
 	/* Northbound callbacks. */
 	struct {
@@ -1328,6 +1344,17 @@ extern int nb_candidate_validate_code(struct nb_context *context,
 				      struct nb_config *candidate,
 				      struct nb_config_cbs *changes,
 				      char *errmsg, size_t errmsg_len);
+
+/*
+ * Run the validate_candidate hook of every loaded module that the changes
+ * touch. nb_candidate_validate_code() calls it, mgmtd calls it directly.
+ *
+ * Returns:
+ *    NB_OK on success, NB_ERR_VALIDATION otherwise
+ */
+extern int nb_candidate_validate_modules(const struct nb_config *candidate,
+					 const struct nb_config_cbs *changes, char *errmsg,
+					 size_t errmsg_len);
 
 /*
  * Update a candidate configuration by rebasing the changes on top of the latest
