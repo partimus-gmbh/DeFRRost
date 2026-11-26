@@ -23,6 +23,11 @@ static void async_notification(struct nb_cb_notify_args *args);
 static int rpc_callback(struct nb_cb_rpc_args *args);
 static int test_config_modify(struct nb_cb_modify_args *args);
 static int test_config_destroy(struct nb_cb_destroy_args *args);
+static int test_default_modify(struct nb_cb_modify_args *args);
+static int test_default_destroy(struct nb_cb_destroy_args *args);
+static int test_family_create(struct nb_cb_create_args *args);
+static int test_family_destroy(struct nb_cb_destroy_args *args);
+static void test_config_apply_finish(struct nb_cb_apply_finish_args *args);
 
 static void sigusr1(void);
 static void sigint(void);
@@ -153,13 +158,34 @@ static const struct frr_yang_module_info frr_zebra_info = {
 	}
 };
 
+/* Loaded so that datastore dumps can tag implicit defaults. */
+static const struct frr_yang_module_info ietf_netconf_with_defaults_info = {
+	.name = "ietf-netconf-with-defaults",
+	.ignore_cfg_cbs = true,
+	.nodes = { { .xpath = NULL } },
+};
+
 static const struct frr_yang_module_info frr_test_config_info = {
 	.name = "frr-test-config",
 	.nodes = {
 		{
+			.xpath = "/frr-test-config:frr-test-config",
+			.cbs.apply_finish = test_config_apply_finish,
+		},
+		{
 			.xpath = "/frr-test-config:frr-test-config/test-value",
 			.cbs.modify = test_config_modify,
 			.cbs.destroy = test_config_destroy,
+		},
+		{
+			.xpath = "/frr-test-config:frr-test-config/test-default",
+			.cbs.modify = test_default_modify,
+			.cbs.destroy = test_default_destroy,
+		},
+		{
+			.xpath = "/frr-test-config:frr-test-config/test-family",
+			.cbs.create = test_family_create,
+			.cbs.destroy = test_family_destroy,
 		},
 		{
 			.xpath = NULL,
@@ -174,6 +200,7 @@ static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	&frr_routing_info,
 	&frr_test_config_info,
 	&frr_vrf_info,
+	&ietf_netconf_with_defaults_info,
 	&frr_zebra_info,
 };
 
@@ -360,6 +387,59 @@ static int test_config_destroy(struct nb_cb_destroy_args *args)
 
 	snprintf(args->errmsg, args->errmsg_len, "test-value deleted");
 	return NB_OK;
+}
+
+/*
+ * The callbacks below print one line per callback and, once per
+ * transaction, the backend's own view of frr-test-config with implicit
+ * defaults tagged. Tests read these lines from stdout to check what the
+ * backend received and stored.
+ */
+static void test_print_cb(const char *op, const struct lyd_node *dnode)
+{
+	char xpath[XPATH_MAXLEN];
+
+	yang_dnode_get_path(dnode, xpath, sizeof(xpath));
+	printfrr("#CB=%s: %s %s\n", op, xpath, yang_dnode_get_string(dnode, NULL));
+	fflush(stdout);
+}
+
+static int test_default_modify(struct nb_cb_modify_args *args)
+{
+	if (args->event == NB_EV_APPLY)
+		test_print_cb("modify", args->dnode);
+	return NB_OK;
+}
+
+static int test_default_destroy(struct nb_cb_destroy_args *args)
+{
+	if (args->event == NB_EV_APPLY)
+		test_print_cb("destroy", args->dnode);
+	return NB_OK;
+}
+
+static int test_family_create(struct nb_cb_create_args *args)
+{
+	if (args->event == NB_EV_APPLY)
+		test_print_cb("create", args->dnode);
+	return NB_OK;
+}
+
+static int test_family_destroy(struct nb_cb_destroy_args *args)
+{
+	if (args->event == NB_EV_APPLY)
+		test_print_cb("destroy", args->dnode);
+	return NB_OK;
+}
+
+static void test_config_apply_finish(struct nb_cb_apply_finish_args *args)
+{
+	uint8_t *view;
+
+	view = yang_print_tree(args->dnode, LYD_JSON, LYD_PRINT_SHRINK | LYD_PRINT_WD_IMPL_TAG);
+	printfrr("#VIEW=%s\n", view ? (char *)view : "");
+	fflush(stdout);
+	darr_free(view);
 }
 
 static int rpc_callback(struct nb_cb_rpc_args *args)
