@@ -28,6 +28,10 @@ static int test_default_destroy(struct nb_cb_destroy_args *args);
 static int test_family_create(struct nb_cb_create_args *args);
 static int test_family_destroy(struct nb_cb_destroy_args *args);
 static void test_config_apply_finish(struct nb_cb_apply_finish_args *args);
+static int test_stub_create(struct nb_cb_create_args *args);
+static int test_stub_modify(struct nb_cb_modify_args *args);
+static int test_stub_destroy(struct nb_cb_destroy_args *args);
+static void test_object_finish(struct nb_cb_apply_finish_args *args);
 
 static void sigusr1(void);
 static void sigint(void);
@@ -186,6 +190,30 @@ static const struct frr_yang_module_info frr_test_config_info = {
 			.xpath = "/frr-test-config:frr-test-config/test-family",
 			.cbs.create = test_family_create,
 			.cbs.destroy = test_family_destroy,
+		},
+		{
+			.xpath = "/frr-test-config:frr-test-config/test-object",
+			.cbs.create = test_stub_create,
+			.cbs.destroy = test_stub_destroy,
+			.cbs.apply_finish = test_object_finish,
+			.cbs.flags = F_NB_CB_FINISH_OBJECT | F_NB_CB_DESTROY_RECURSE,
+		},
+		{
+			.xpath = "/frr-test-config:frr-test-config/test-object/value",
+			.cbs.modify = test_stub_modify,
+			.cbs.destroy = test_stub_destroy,
+		},
+		{
+			.xpath = "/frr-test-config:frr-test-config/test-object/child",
+			.cbs.create = test_stub_create,
+			.cbs.destroy = test_stub_destroy,
+			.cbs.apply_finish = test_object_finish,
+			.cbs.flags = F_NB_CB_FINISH_OBJECT,
+		},
+		{
+			.xpath = "/frr-test-config:frr-test-config/test-object/child/value",
+			.cbs.modify = test_stub_modify,
+			.cbs.destroy = test_stub_destroy,
 		},
 		{
 			.xpath = NULL,
@@ -440,6 +468,39 @@ static void test_config_apply_finish(struct nb_cb_apply_finish_args *args)
 	printfrr("#VIEW=%s\n", view ? (char *)view : "");
 	fflush(stdout);
 	darr_free(view);
+}
+
+static int test_stub_create(struct nb_cb_create_args *args)
+{
+	return NB_OK;
+}
+
+static int test_stub_modify(struct nb_cb_modify_args *args)
+{
+	return NB_OK;
+}
+
+static int test_stub_destroy(struct nb_cb_destroy_args *args)
+{
+	return NB_OK;
+}
+
+/* One line per object reconcile: deleted, created or changed. */
+static void test_object_finish(struct nb_cb_apply_finish_args *args)
+{
+	char xpath[XPATH_MAXLEN];
+	const char *what;
+
+	if (args->deleted)
+		what = "deleted";
+	else if (!args->old_dnode)
+		what = "created";
+	else
+		what = "changed";
+
+	yang_dnode_get_path(args->dnode, xpath, sizeof(xpath));
+	printfrr("#FINISH=%s: %s\n", what, xpath);
+	fflush(stdout);
 }
 
 static int rpc_callback(struct nb_cb_rpc_args *args)
