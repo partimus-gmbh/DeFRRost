@@ -36,7 +36,7 @@ extern "C" {
 #  define fallthrough __attribute__((fallthrough));
 #endif
 # define _CONSTRUCTOR(x)  constructor(x)
-# define _DEPRECATED(x) deprecated(x)
+#define _FRR_DEPRECATED(x) deprecated(x)
 # if __has_builtin(assume)
 #  define assume(x) __builtin_assume(x)
 # endif
@@ -50,7 +50,7 @@ extern "C" {
 #  define _ALLOC_SIZE(x)  alloc_size(x)
 #endif
 #if __GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 5)
-#  define _DEPRECATED(x) deprecated(x)
+#define _FRR_DEPRECATED(x) deprecated(x)
 #  define assume(x) do { if (!(x)) __builtin_unreachable(); } while (0)
 #endif
 #if __GNUC__ < 5
@@ -115,8 +115,8 @@ extern "C" {
 #if !defined(fallthrough) && !defined(__cplusplus)
 #define fallthrough
 #endif
-#ifndef _DEPRECATED
-#define _DEPRECATED(x) deprecated
+#ifndef _FRR_DEPRECATED
+#define _FRR_DEPRECATED(x) deprecated
 #endif
 #ifndef assume
 #define assume(x)
