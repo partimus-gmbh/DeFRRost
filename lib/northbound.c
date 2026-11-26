@@ -383,7 +383,7 @@ int nb_config_merge(struct nb_config *config_dst, struct nb_config *config_src,
 {
 	int ret;
 
-	ret = lyd_merge_siblings(&config_dst->dnode, config_src->dnode, 0);
+	ret = yang_config_merge(&config_dst->dnode, config_src->dnode, 0);
 	if (ret != 0)
 		flog_warn(EC_LIB_LIBYANG, "%s: lyd_merge() failed", __func__);
 
@@ -497,6 +497,22 @@ void nb_config_diff_del_changes(struct nb_config_cbs *changes)
  * configurations. Given a new subtree, calculate all new YANG data nodes,
  * excluding default leafs and leaf-lists. This is a recursive function.
  */
+/*
+ * A leaf-list instance became effective without being created explicitly:
+ * either it switched between explicitly configured and implicit default
+ * with the same value, or the schema defaults came back because the last
+ * explicit instance was removed. Report it like a newly created instance,
+ * the same way a leaf with an unchanged value gets a modify.
+ */
+static void nb_config_diff_leaflist_effective(const struct lyd_node *dnode, uint32_t *seq,
+					      struct nb_config_cbs *changes)
+{
+	if (nb_cb_operation_is_valid(NB_CB_CREATE, dnode->schema))
+		nb_config_diff_add_change(changes, NB_CB_CREATE, seq, dnode);
+	else if (nb_cb_operation_is_valid(NB_CB_MODIFY, dnode->schema))
+		nb_config_diff_add_change(changes, NB_CB_MODIFY, seq, dnode);
+}
+
 void nb_config_diff_created(const struct lyd_node *dnode, uint32_t *seq,
 			    struct nb_config_cbs *changes)
 {
@@ -721,7 +737,18 @@ void nb_config_diff(const struct nb_config *config1,
 				   */
 				target = yang_dnode_get(config2->dnode, path);
 				assert(target);
-				nb_config_diff_created(target, &seq, changes);
+				/*
+				 * A default leaf-list instance that appears in an
+				 * existing parent is a change of the effective
+				 * value: the last explicit instance was removed.
+				 * nb_config_diff_created() skips it as an
+				 * implicit default.
+				 */
+				if (target->schema->nodetype == LYS_LEAFLIST &&
+				    CHECK_FLAG(target->flags, LYD_DEFAULT) && target->schema->priv)
+					nb_config_diff_leaflist_effective(target, &seq, changes);
+				else
+					nb_config_diff_created(target, &seq, changes);
 
 				/* Skip rest of sub-tree, move to next sibling
 				 */
@@ -754,15 +781,21 @@ void nb_config_diff(const struct nb_config *config1,
 				 * changes"), and the modify callback fires
 				 * with the unchanged value, which is what the
 				 * legacy CLI did when a command was re-entered
-				 * or negated back to its default.
+				 * or negated back to its default. A leaf-list
+				 * instance gets a create instead.
 				 */
-				if (CHECK_FLAG(dnode->schema->nodetype, LYS_LEAF) &&
-				    nb_lyd_diff_is_dflt_only_change(dnode) &&
+				if (!nb_lyd_diff_is_dflt_only_change(dnode) || !dnode->schema->priv)
+					break;
+				if (dnode->schema->nodetype == LYS_LEAF &&
 				    nb_cb_operation_is_valid(NB_CB_MODIFY, dnode->schema)) {
 					target = yang_dnode_get(config2->dnode, path);
 					assert(target);
 					nb_config_diff_add_change(changes, NB_CB_MODIFY, &seq,
 								  target);
+				} else if (dnode->schema->nodetype == LYS_LEAFLIST) {
+					target = yang_dnode_get(config2->dnode, path);
+					assert(target);
+					nb_config_diff_leaflist_effective(target, &seq, changes);
 				}
 				break;
 			default:
@@ -794,8 +827,7 @@ static LY_ERR dnode_create(struct nb_config *candidate, const char *xpath, const
 	struct lyd_node *dnode = NULL;
 	LY_ERR err;
 
-	err = yang_new_path2(candidate->dnode, ly_native_ctx, xpath, value, 0, options, NULL,
-			     &dnode);
+	err = yang_config_new_path(&candidate->dnode, xpath, value, options, &dnode);
 	if (err) {
 		flog_warn(EC_LIB_LIBYANG, "%s: lyd_new_path(%s) failed: %d",
 			  __func__, xpath, err);
@@ -1057,8 +1089,7 @@ static int nb_candidate_edit_tree_add(struct nb_config *candidate,
 		}
 	}
 
-	err = lyd_merge_siblings(&candidate->dnode, tree,
-				 LYD_MERGE_DESTRUCT | LYD_MERGE_WITH_FLAGS);
+	err = yang_config_merge(&candidate->dnode, tree, LYD_MERGE_DESTRUCT | LYD_MERGE_WITH_FLAGS);
 	if (err) {
 		/* if replace failed, restore the original node */
 		if (existing && operation == NB_OP_REPLACE) {
