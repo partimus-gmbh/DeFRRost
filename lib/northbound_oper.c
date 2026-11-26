@@ -741,7 +741,7 @@ static enum nb_error nb_op_libyang_cb_get(struct nb_op_yield_state *ys,
 		return NB_OK;
 	else if (err != LY_SUCCESS)
 		return NB_ERR;
-	if (lyd_dup_single_to_ctx(node, snode->module->ctx, LYD_API_PARENT_TYPE(parent), 0, &node))
+	if (lyd_dup_single_to_ctx(node, snode->module->ctx, parent, 0, &node))
 		return NB_ERR;
 	return NB_OK;
 }
@@ -765,8 +765,7 @@ static enum nb_error nb_op_libyang_cb_get_leaflist(struct nb_op_yield_state *ys,
 		return NB_ERR;
 
 	for (i = 0; i < set->count; i++) {
-		if (lyd_dup_single_to_ctx(set->dnodes[i], snode->module->ctx,
-					  LYD_API_PARENT_TYPE(parent), 0, NULL)) {
+		if (lyd_dup_single_to_ctx(set->dnodes[i], snode->module->ctx, parent, 0, NULL)) {
 			ret = NB_ERR;
 			break;
 		}

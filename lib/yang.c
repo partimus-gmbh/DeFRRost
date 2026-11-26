@@ -22,21 +22,8 @@
 DEFINE_MTYPE_STATIC(LIB, YANG_MODULE, "YANG module");
 DEFINE_MTYPE_STATIC(LIB, YANG_DATA, "YANG data structure");
 
-/* Safe to remove after libyang 2.2.8 */
-#if (LY_VERSION_MAJOR < 3)
-#define yang_lyd_find_xpath3(ctx_node, tree, xpath, format, prefix_data, vars, \
-			     set)                                              \
-	lyd_find_xpath3(ctx_node, tree, xpath, vars, set)
-
-#ifndef LYD_NEW_VAL_OUTPUT
-#define LYD_NEW_VAL_OUTPUT LYD_NEW_PATH_OUTPUT
-#endif
-
-#else
-#define yang_lyd_find_xpath3(ctx_node, tree, xpath, format, prefix_data, vars, \
-			     set)                                              \
+#define yang_lyd_find_xpath3(ctx_node, tree, xpath, format, prefix_data, vars, set)               \
 	lyd_find_xpath3(ctx_node, tree, xpath, LY_VALUE_JSON, NULL, vars, set)
-#endif
 
 /* libyang container. */
 struct ly_ctx *ly_native_ctx;
@@ -407,13 +394,8 @@ const char *yang_snode_get_default(const struct lysc_node *snode)
 	switch (snode->nodetype) {
 	case LYS_LEAF:
 		sleaf = (const struct lysc_node_leaf *)snode;
-#if (LY_VERSION_MAJOR < 4)
-		return sleaf->dflt ? lyd_value_get_canonical(sleaf->module->ctx, sleaf->dflt)
-				   : NULL;
-#else
 		/* NOTE: this is value in the schema, not necessarily the canonical form */
 		return sleaf->dflt.str;
-#endif
 	case LYS_LEAFLIST:
 		/* TODO: check leaf-list default values */
 		return NULL;
@@ -860,12 +842,8 @@ struct yang_data *yang_data_list_find(const struct list *list,
 }
 
 /* Make libyang log its errors using FRR logging infrastructure. */
-static void ly_zlog_cb(LY_LOG_LEVEL level, const char *msg, const char *data_path
-#if (LY_VERSION_MAJOR >= 3)
-		       ,
-		       const char *schema_path, uint64_t line
-#endif
-)
+static void ly_zlog_cb(LY_LOG_LEVEL level, const char *msg, const char *data_path,
+		       const char *schema_path, uint64_t line)
 {
 	int priority = LOG_ERR;
 
@@ -884,12 +862,10 @@ static void ly_zlog_cb(LY_LOG_LEVEL level, const char *msg, const char *data_pat
 
 	if (data_path)
 		zlog(priority, "libyang: %s (%s)", msg, data_path);
-#if (LY_VERSION_MAJOR >= 3)
 	else if (schema_path)
 		zlog(priority, "libyang: %s (%s)", msg, schema_path);
 	else if (line)
 		zlog(priority, "libyang: %s (line %" PRIu64 ")", msg, line);
-#endif
 	else
 		zlog(priority, "libyang: %s", msg);
 }
@@ -953,10 +929,7 @@ static LY_ERR yang_parse_op(const struct ly_ctx *ctx, struct lyd_node *parent, s
 			    struct lyd_node **op)
 {
 	return lyd_parse_op(ctx, parent, in, format, data_type,
-#if (LY_VERSION_MAJOR >= 4)
-			    format == LYD_LYB ? LYD_PARSE_LYB_SKIP_CTX_CHECK : 0,
-#endif
-			    tree, op);
+			    format == LYD_LYB ? LYD_PARSE_LYB_SKIP_MODULE_CHECK : 0, tree, op);
 }
 
 LY_ERR yang_parse_notification(const char *xpath, LYD_FORMAT format,
@@ -1142,7 +1115,7 @@ char *yang_convert_lyd_format(const char *data, size_t data_len,
 {
 	struct lyd_node *tree = NULL;
 	uint32_t parse_options = LYD_PARSE_ONLY;
-	uint32_t options = LYD_PRINT_WD_EXPLICIT | LYD_PRINT_WITHSIBLINGS;
+	uint32_t options = LYD_PRINT_WD_EXPLICIT | LYD_PRINT_SIBLINGS;
 	uint8_t *result = NULL;
 	LY_ERR err;
 
@@ -1156,9 +1129,9 @@ char *yang_convert_lyd_format(const char *data, size_t data_len,
 	if (in_format == out_format)
 		return darr_strdup((const char *)data);
 
-#ifdef LYD_PARSE_LYB_SKIP_CTX_CHECK
+#ifdef LYD_PARSE_LYB_SKIP_MODULE_CHECK
 	if (in_format == LYD_LYB)
-		parse_options |= LYD_PARSE_LYB_SKIP_CTX_CHECK;
+		parse_options |= LYD_PARSE_LYB_SKIP_MODULE_CHECK;
 #endif
 	err = lyd_parse_data_mem(ly_native_ctx, (const char *)data, in_format, parse_options, 0,
 				 &tree);
@@ -1193,11 +1166,6 @@ const char *yang_print_errors(struct ly_ctx *ly_ctx, char *buf, size_t buf_len)
 		return "";
 
 	strlcpy(buf, "YANG error(s):\n", buf_len);
-#if (LY_VERSION_MAJOR < 3)
-#define data_path path
-#else
-#define data_path data_path
-#endif
 	for (; ei; ei = ei->next) {
 		if (ei->data_path) {
 			strlcat(buf, " Path: ", buf_len);
@@ -1208,7 +1176,6 @@ const char *yang_print_errors(struct ly_ctx *ly_ctx, char *buf, size_t buf_len)
 		strlcat(buf, ei->msg, buf_len);
 		strlcat(buf, "\n", buf_len);
 	}
-#undef data_path
 
 	ly_err_clean(ly_ctx, NULL);
 
@@ -1245,16 +1212,12 @@ struct ly_ctx *yang_ctx_new_setup(bool embedded_modules, bool explicit_compile, 
 				     YANG_MODELS_PATH);
 	}
 
-#ifdef HAVE_LY_YANG_MODULE_DIR
 	if (search_dir[0])
 		strlcat(search_dir, ":", sizeof(search_dir));
 	strlcat(search_dir, ly_yang_module_dir(), sizeof(search_dir));
-#endif
 
 	options = LY_CTX_DISABLE_SEARCHDIR_CWD;
-#if (LY_VERSION_MAJOR >= 4)
 	options |= LY_CTX_LYB_HASHES;
-#endif
 	if (!load_library)
 		options |= LY_CTX_NO_YANGLIBRARY;
 	if (explicit_compile)
@@ -1272,12 +1235,7 @@ struct ly_ctx *yang_ctx_new_setup(bool embedded_modules, bool explicit_compile, 
 void yang_init(bool embedded_modules, bool defer_compile, bool load_library)
 {
 	/* Initialize libyang global parameters that affect all containers. */
-	ly_set_log_clb(ly_zlog_cb
-#if (LY_VERSION_MAJOR < 3)
-		       ,
-		       1
-#endif
-	);
+	ly_set_log_clb(ly_zlog_cb);
 	ly_log_options(LY_LOLOG | LY_LOSTORE);
 
 	/* Initialize libyang container for native models. */
@@ -1540,23 +1498,12 @@ int yang_xpath_pop_node(char *xpath)
  */
 
 /*
- * Safe to remove after libyang v2.1.xxx is required (.144 has a bug so
- * something > .144) https://github.com/CESNET/libyang/issues/2149
+ * lyd_new_list3() is not used because of
+ * https://github.com/CESNET/libyang/issues/2149
  */
 LY_ERR yang_lyd_new_list(struct lyd_node *parent, const struct lys_module *module, const char *name,
 			 const struct yang_list_keys *list_keys, struct lyd_node **node)
 {
-#if defined(HAVE_LYD_NEW_LIST3) && 0
-	LY_ERR err;
-	const char *keys[LIST_MAXKEYS];
-
-	assert(list_keys->num <= LIST_MAXKEYS);
-	for (int i = 0; i < list_keys->num; i++)
-		keys[i] = list_keys->key[i];
-
-	err = lyd_new_list3(parent, module, name, keys, NULL, 0, node);
-	return err;
-#else
 	struct lyd_node *pnode = parent;
 	const char(*keys)[LIST_MAXKEYLEN] = list_keys->key;
 
@@ -1589,17 +1536,13 @@ LY_ERR yang_lyd_new_list(struct lyd_node *parent, const struct lys_module *modul
 	_Static_assert(LIST_MAXKEYS == 8, "max key mismatch in switch unroll");
 	/*NOTREACHED*/
 	return LY_EINVAL;
-#endif
 }
 
 
-/*
- * Safe to remove after libyang v2.1.144 is required
- */
+/* lyd_trim_xpath() with FRR error logging. */
 LY_ERR yang_lyd_trim_xpath(struct lyd_node **root, const char *xpath)
 {
 	LY_ERR err;
-#ifdef HAVE_LYD_TRIM_XPATH
 	err = lyd_trim_xpath(root, xpath, NULL);
 	if (err) {
 		flog_err_sys(EC_LIB_LIBYANG, "cannot obtain specific result for xpath \"%s\": %s",
@@ -1607,70 +1550,6 @@ LY_ERR yang_lyd_trim_xpath(struct lyd_node **root, const char *xpath)
 		return err;
 	}
 	return LY_SUCCESS;
-#else
-	struct lyd_node *node, *sib;
-	struct lyd_node **remove = NULL;
-	struct ly_set *set = NULL;
-	uint32_t i;
-
-	*root = lyd_first_sibling(*root);
-
-	err = yang_lyd_find_xpath3(NULL, *root, xpath, LY_VALUE_JSON, NULL,
-				   NULL, &set);
-	if (err) {
-		flog_err_sys(EC_LIB_LIBYANG, "cannot obtain specific result for xpath \"%s\": %s",
-			     xpath, ly_strerrcode(err));
-		return err;
-	}
-	/*
-	 * Mark keepers and sweep deleting non-keepers.
-	 *
-	 * NOTE: We assume the data-nodes have NULL priv pointers and use that
-	 * for our mark.
-	 */
-
-	/* Mark */
-	for (i = 0; i < set->count; i++) {
-		for (node = set->dnodes[i]; node; node = lyd_parent(node)) {
-			if (node->priv)
-				break;
-			if (node == set->dnodes[i])
-				node->priv = (void *)2;
-			else
-				node->priv = (void *)1;
-		}
-	}
-
-	darr_ensure_cap(remove, 128);
-	LY_LIST_FOR(*root, sib) {
-		LYD_TREE_DFS_BEGIN (sib, node) {
-			/*
-			 * If this is a direct matching node then include its
-			 * subtree which won't be marked and would otherwise
-			 * be removed.
-			 */
-			if (node->priv == (void *)2)
-				LYD_TREE_DFS_continue = 1;
-			else if (!node->priv) {
-				*darr_append(remove) = node;
-				LYD_TREE_DFS_continue = 1;
-			}
-			LYD_TREE_DFS_END(sib, node);
-		}
-	}
-	darr_foreach_i (remove, i) {
-		if (remove[i] == *root) {
-			assert(*root);
-			*root = (*root)->next;
-		}
-		lyd_free_tree(remove[i]);
-	}
-	darr_free(remove);
-
-	ly_set_free(set, NULL);
-
-	return LY_SUCCESS;
-#endif
 }
 
 /* Can be replaced by `lyd_parse_data` with libyang >= 2.1.156 */
@@ -1716,11 +1595,7 @@ LY_ERR yang_lyd_parse_data(const struct ly_ctx *ctx, struct lyd_node *parent,
 
 #undef lyd_new_path2
 
-#if (LY_VERSION_MAJOR >= 4)
-#define LY_SZ(x) ((x)*8)
-#else
-#define LY_SZ(x) (x)
-#endif
+#define LY_SZ(x) ((x) * 8)
 
 LY_ERR yang_new_path2(struct lyd_node *parent, const struct ly_ctx *ctx, const char *path,
 		      const void *value, uint32_t value_size_bytes, uint32_t options,

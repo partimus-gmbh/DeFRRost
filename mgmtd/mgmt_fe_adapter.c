@@ -982,8 +982,7 @@ static int fe_session_send_tree_data(struct mgmt_fe_session_ctx *session, uint64
 	msg->result_type = result_type;
 
 	darrp = mgmt_msg_native_get_darrp(msg);
-	ret = yang_print_tree_append(darrp, tree, result_type,
-				     (wd_options | LYD_PRINT_WITHSIBLINGS));
+	ret = yang_print_tree_append(darrp, tree, result_type, (wd_options | LYD_PRINT_SIBLINGS));
 	if (ret != LY_SUCCESS) {
 		_log_err("Error building get-tree result for client %s session-id %" PRIu64
 			 " req-id %" PRIu64 " scok %d result type %u",
@@ -1522,7 +1521,7 @@ static int fe_session_send_rpc_reply(struct mgmt_fe_session_ctx *session, uint64
 		darrp = mgmt_msg_native_get_darrp(msg);
 		ret = yang_print_tree_append(darrp, result, result_type,
 					     (LYD_PRINT_SHRINK | LYD_PRINT_WD_EXPLICIT |
-					      LYD_PRINT_WITHSIBLINGS));
+					      LYD_PRINT_SIBLINGS));
 		if (ret != LY_SUCCESS) {
 			_log_err("Error building rpc-reply result for client %s session-id %" PRIu64
 				 " req-id %" PRIu64 " result type %u",
@@ -1862,9 +1861,9 @@ static struct mgmt_msg_notify_data *assure_notify_msg_cache(const struct mgmt_ms
 
 	/* Get a libyang data tree if we haven't yet */
 	if (!*tree) {
-#ifdef LYD_PARSE_LYB_SKIP_CTX_CHECK
+#ifdef LYD_PARSE_LYB_SKIP_MODULE_CHECK
 		if (msg->result_type == LYD_LYB)
-			parse_options |= LYD_PARSE_LYB_SKIP_CTX_CHECK;
+			parse_options |= LYD_PARSE_LYB_SKIP_MODULE_CHECK;
 #endif
 		err = lyd_parse_data_mem(ly_native_ctx, data, msg->result_type, parse_options, 0,
 					 tree);
@@ -1892,7 +1891,7 @@ static struct mgmt_msg_notify_data *assure_notify_msg_cache(const struct mgmt_ms
 	}
 
 	darrp = mgmt_msg_native_get_darrp(new_msg);
-	err = yang_print_tree_append(darrp, root, format, LYD_PRINT_WITHSIBLINGS);
+	err = yang_print_tree_append(darrp, root, format, LYD_PRINT_SIBLINGS);
 	assert(err == LY_SUCCESS);
 
 	cache[format] = new_msg;

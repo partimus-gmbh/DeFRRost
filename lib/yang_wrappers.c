@@ -221,7 +221,7 @@ int yang_str2enum(const char *xpath, const char *value)
 	type = (const struct lysc_type_enum *)sleaf->type;
 	assert(type->basetype == LY_TYPE_ENUM);
 	enums = type->enums;
-	unsigned int count = LY_ARRAY_COUNT(enums);
+	unsigned int count = LYA_COUNT(enums);
 	for (unsigned int i = 0; i < count; i++) {
 		if (strmatch(value, enums[i].name)) {
 			assert(CHECK_FLAG(enums[i].flags, LYS_SET_VALUE));
@@ -256,7 +256,7 @@ struct yang_data *yang_data_new_enum(const char *xpath, int value)
 	type = (const struct lysc_type_enum *)sleaf->type;
 	assert(type->basetype == LY_TYPE_ENUM);
 	enums = type->enums;
-	unsigned int count = LY_ARRAY_COUNT(enums);
+	unsigned int count = LYA_COUNT(enums);
 	for (unsigned int i = 0; i < count; i++) {
 		if (CHECK_FLAG(enums[i].flags, LYS_SET_VALUE)
 		    && value == enums[i].value)
