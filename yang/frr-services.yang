@@ -1,0 +1,442 @@
+// SPDX-License-Identifier: BSD-2-Clause
+module frr-services {
+  yang-version 1.1;
+  namespace "http://frrouting.org/yang/services";
+  prefix frr-svc;
+
+  import ietf-inet-types {
+    prefix inet;
+  }
+  import ietf-yang-types {
+    prefix yang;
+  }
+
+  organization
+    "FRRouting";
+  contact
+    "FRR Users List: <mailto:frog@lists.frrouting.org>
+     FRR Development List: <mailto:dev@lists.frrouting.org>";
+  description
+    "Per-node service model: domains and tenants (l3vpn) with their
+     bridge domains (vpls), IRB interfaces and first-hop gateways.
+
+     This revision holds the part that is implemented: bridge domains
+     in VXLAN domains, their IRB and passive (anycast) gateways. Route
+     distinguishers, route targets, the L3VNI, endpoints, access ports
+     and Ethernet segments follow in later revisions as compatible
+     additions.
+
+     Rules: admin-state is an operational shutdown that keeps the
+     configuration, so it never appears in a 'when'. Uniqueness of
+     derived values runs in the candidate validation, which shares the
+     derivation with the implementation, not in 'unique' or 'must',
+     which can only compare configured values: the VNI per domain, the
+     effective VRF name across tenants and the effective gateway MACs
+     per IRB. Address types keep host bits and carry no zone, so they
+     read back exactly as configured.
+
+     Copyright (c) 2026 Robin Christ for partimus GmbH
+
+     Redistribution and use in source and binary forms, with or without
+     modification, are permitted provided that the following conditions
+     are met:
+
+     1. Redistributions of source code must retain the above copyright notice,
+     this list of conditions and the following disclaimer.
+
+     2. Redistributions in binary form must reproduce the above copyright
+     notice, this list of conditions and the following disclaimer in the
+     documentation and/or other materials provided with the distribution.
+
+     THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+     \"AS IS\" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+     LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+     A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+     HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+     SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+     LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+     DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+     THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+     (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+     OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
+
+  revision 2026-11-28 {
+    description
+      "Initial revision: bridge domains, IRB and passive gateways.";
+  }
+
+  typedef name-type {
+    type string {
+      length "1..64";
+      pattern '[A-Za-z0-9][A-Za-z0-9._-]*';
+    }
+    description
+      "Name of a service object.";
+  }
+
+  typedef auto-or-mac {
+    type union {
+      type enumeration {
+        enum auto {
+          description
+            "Derived, see the leaf.";
+        }
+      }
+      type yang:mac-address;
+    }
+    description
+      "A MAC address, or auto.";
+  }
+
+  typedef vni {
+    type uint32 {
+      range "1..16777215";
+    }
+    description
+      "VXLAN network identifier.";
+  }
+
+  typedef admin-state {
+    type enumeration {
+      enum enable {
+        description
+          "In service.";
+      }
+      enum disable {
+        description
+          "Shut down, configuration kept.";
+      }
+    }
+    description
+      "Administrative state.";
+  }
+
+  typedef svi-state {
+    type enumeration {
+      enum resolved {
+        description
+          "Bound to an SVI in the tenant's VRF.";
+      }
+      enum no-vxlan-device {
+        description
+          "No VXLAN device carries the VNI.";
+      }
+      enum no-svi {
+        description
+          "The VXLAN device's bridge has no SVI for the VNI.";
+      }
+      enum vrf-mismatch {
+        description
+          "The SVI is in another VRF than the tenant's.";
+      }
+      enum ambiguous {
+        description
+          "The VNI does not name one bridge domain on this node: it is
+           used by several bridge domains or carried by several VXLAN
+           devices, or the bridge domain has several domains.";
+      }
+    }
+    description
+      "How a bridge domain is bound to its SVI.";
+  }
+
+  typedef linux-ifname {
+    type string {
+      length "1..15";
+      pattern '[!-.0-~]+';
+    }
+    description
+      "FRR/Linux device name: printable ASCII without space and '/', at
+       most IFNAMSIZ - 1 bytes. ASCII makes the length in characters the
+       length in bytes, so a name is stored and compared unchanged.";
+  }
+
+  typedef value-origin {
+    type enumeration {
+      enum configured {
+        description
+          "Set in the configuration.";
+      }
+      enum auto {
+        description
+          "Derived automatically (auto or default value).";
+      }
+      enum fallback {
+        description
+          "Taken from another object, e.g. the l3vpn name as VRF name.";
+      }
+    }
+    description
+      "Where an operational value comes from.";
+  }
+
+  container services {
+    description
+      "All services of this node and the domains they use.";
+
+    list domain {
+      key "name";
+      description
+        "A network region and its transport.";
+
+      leaf name {
+        type name-type;
+        description
+          "Domain name.";
+      }
+
+      leaf-list transport {
+        type enumeration {
+          enum vxlan {
+            description
+              "VXLAN data plane.";
+          }
+        }
+        min-elements 1;
+        max-elements 1;
+        description
+          "Transports of this domain. One for now; lifting max-elements
+           later is a compatible change (RFC 7950 section 11).";
+      }
+
+      container vxlan {
+        when "../transport = 'vxlan'";
+        description
+          "VXLAN transport.";
+        leaf admin-state {
+          type admin-state;
+          default "enable";
+          description
+            "Operational shutdown of the transport.";
+        }
+      }
+    }
+
+    list l3vpn {
+      key "name";
+      description
+        "A tenant routing instance.";
+
+      must "vrf or string-length(name) <= 15" {
+        error-message
+          "The l3vpn name is longer than 15 characters; set vrf.";
+      }
+
+      leaf name {
+        type name-type;
+        must ". != 'default'" {
+          error-message "'default' is reserved (it names the default VRF).";
+        }
+        description
+          "Long, stable service name.";
+      }
+      leaf vrf {
+        type linux-ifname;
+        must ". != 'default'" {
+          error-message "'default' is reserved.";
+        }
+        description
+          "FRR/Linux VRF name. Unset: the l3vpn name.";
+      }
+      leaf oper-vrf {
+        config false;
+        type linux-ifname;
+        description
+          "VRF name in use.";
+      }
+      leaf vrf-origin {
+        config false;
+        type value-origin;
+        description
+          "Where oper-vrf comes from.";
+      }
+
+      list vpls {
+        key "name";
+        description
+          "A bridge domain, nested under its tenant.";
+
+        leaf name {
+          type name-type;
+          description
+            "Bridge domain name.";
+        }
+
+        list domain {
+          key "name";
+          description
+            "How this bridge domain appears in one domain.";
+
+          leaf name {
+            type leafref {
+              path "/frr-svc:services/frr-svc:domain/frr-svc:name";
+            }
+            description
+              "The domain.";
+          }
+
+          container evpn {
+            description
+              "EVPN parameters in this domain.";
+            leaf vni {
+              when "/frr-svc:services/frr-svc:domain[frr-svc:name = current()/../../frr-svc:name]"
+                 + "/frr-svc:transport = 'vxlan'";
+              type vni;
+              mandatory true;
+              description
+                "L2VNI (VXLAN domains).";
+            }
+          }
+        }
+
+        container irb {
+          description
+            "Optional routed interface (SVI) of this bridge domain in the
+             tenant VRF.";
+          must "not(gateway/ipv4) or ipv4/address" {
+            error-message "An IPv4 gateway needs an IPv4 address on the IRB.";
+          }
+          must "not(gateway/ipv6/link-local) or ipv6/link-local or ipv6/address" {
+            error-message "An IPv6 gateway needs an IPv6 address on the IRB.";
+          }
+
+          leaf mac {
+            type auto-or-mac;
+            default "auto";
+            description
+              "Identity MAC, unique per node: routed egress source, ARP/NS
+               source. auto: the SVI's own MAC.";
+          }
+          leaf oper-mac {
+            config false;
+            type yang:mac-address;
+            description
+              "Identity MAC in use.";
+          }
+          leaf mac-origin {
+            config false;
+            type value-origin;
+            description
+              "Where oper-mac comes from.";
+          }
+          leaf oper-svi {
+            config false;
+            type linux-ifname;
+            description
+              "The SVI this bridge domain is bound to.";
+          }
+          leaf svi-state {
+            config false;
+            type svi-state;
+            description
+              "Binding state of the SVI. oper-mac (auto) and the gateway
+               advertisement need 'resolved'.";
+          }
+          container ipv4 {
+            description
+              "IPv4 identity addresses.";
+            leaf-list address {
+              type inet:ipv4-address-and-prefix;
+              description
+                "Unique per node.";
+            }
+          }
+          container ipv6 {
+            description
+              "IPv6 identity addresses.";
+            leaf link-local {
+              type inet:ipv6-address-no-zone;
+              must "starts-with(., 'fe80:')" {
+                error-message "link-local must be an fe80:: address.";
+              }
+              description
+                "Identity link-local address.";
+            }
+            leaf-list address {
+              type inet:ipv6-address-and-prefix;
+              description
+                "Unique per node.";
+            }
+          }
+
+          list gateway {
+            key "id";
+            description
+              "First-hop gateway: a VRRP instance on the IRB.";
+            must "ipv4 or ipv6/link-local" {
+              error-message "A gateway needs at least one virtual IP.";
+            }
+
+            leaf id {
+              type uint8 {
+                range "1..255";
+              }
+              description
+                "VRID. auto MAC: 00:00:5e:00:01:<id> (v4), :02:<id> (v6).";
+            }
+            leaf mode {
+              type enumeration {
+                enum passive {
+                  description
+                    "Every node active, no VRRP packets (anycast).";
+                }
+              }
+              default "passive";
+              description
+                "Gateway mode. active (VRRP election) follows later.";
+            }
+            leaf mac {
+              type auto-or-mac;
+              default "auto";
+              description
+                "Virtual MAC.";
+            }
+            leaf oper-mac-ipv4 {
+              config false;
+              type yang:mac-address;
+              description
+                "Virtual MAC in use for IPv4 (auto: 00:00:5e:00:01:<id>).";
+            }
+            leaf oper-mac-ipv6 {
+              config false;
+              type yang:mac-address;
+              description
+                "Virtual MAC in use for IPv6 (auto: 00:00:5e:00:02:<id>).";
+            }
+            leaf mac-origin {
+              config false;
+              type value-origin;
+              description
+                "Where the virtual MACs come from.";
+            }
+            leaf-list ipv4 {
+              type inet:ipv4-address-no-zone;
+              description
+                "Virtual IPv4 addresses.";
+            }
+            container ipv6 {
+              must "not(address) or link-local" {
+                error-message "Virtual IPv6 addresses need a virtual link-local (VRRPv3).";
+              }
+              description
+                "Virtual IPv6 addresses.";
+              leaf link-local {
+                type inet:ipv6-address-no-zone;
+                must "starts-with(., 'fe80:')" {
+                  error-message "link-local must be an fe80:: address.";
+                }
+                description
+                  "Virtual link-local; the RA source and VRRPv3 primary address.";
+              }
+              leaf-list address {
+                type inet:ipv6-address-no-zone;
+                description
+                  "Further virtual IPv6 addresses.";
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

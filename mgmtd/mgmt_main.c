@@ -22,6 +22,7 @@
 #include "routing_nb.h"
 #include "srv6.h"
 #include "zebra/zebra_cli.h"
+#include "zebra/zebra_services.h"
 
 /* mgmt options, we use GNU getopt library. */
 static const struct option longopts[] = {
@@ -215,6 +216,7 @@ static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	 */
 
 	&frr_zebra_cli_info,
+	&frr_services_cli_info,
 	&zebra_route_map_info,
 	&ietf_key_chain_cli_info,
 	&ietf_key_chain_deviation_info,
