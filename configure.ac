@@ -2050,8 +2050,8 @@ AC_SUBST([SNMP_CFLAGS])
 dnl ---------------
 dnl libyang
 dnl ---------------
-PKG_CHECK_MODULES([LIBYANG], [libyang >= 2.1.128], , [
-AC_MSG_ERROR([m4_normalize([libyang >= 2.1.128 is required, and was not found on your system.
+PKG_CHECK_MODULES([LIBYANG], [libyang >= 6.4.13], , [
+AC_MSG_ERROR([m4_normalize([libyang >= 6.4.13 is required, and was not found on your system.
 Please consult doc/developer/building-libyang.rst for instructions on installing or building libyang.])])])
 
 ac_cflags_save="$CFLAGS"
