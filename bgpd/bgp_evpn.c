@@ -1597,6 +1597,17 @@ enum zclient_send_status evpn_zebra_install(struct bgp *bgp, struct bgpevpn *vpn
 				    CHECK_FLAG(bgp_attr_get_es_flags(pi->attr),
 					       ATTR_ES_PEER_ROUTER))
 					SET_FLAG(flags, ZEBRA_MACIP_TYPE_ROUTER_FLAG);
+				/*
+				 * the peer's static flag and Default Gateway
+				 * community, as with the peer's own path: zebra
+				 * does not sync a peer's static entry
+				 */
+				if (CHECK_FLAG(bgp_attr_get_es_flags(pi->attr),
+					       ATTR_ES_PEER_STICKY))
+					SET_FLAG(flags, ZEBRA_MACIP_TYPE_STICKY);
+				if (CHECK_FLAG(bgp_attr_get_es_flags(pi->attr),
+					       ATTR_ES_PEER_DEFAULT_GW))
+					SET_FLAG(flags, ZEBRA_MACIP_TYPE_GW);
 
 				if (!CHECK_FLAG(bgp_attr_get_es_flags(pi->attr),
 						ATTR_ES_PEER_ACTIVE))
@@ -2188,7 +2199,7 @@ static int update_evpn_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *or
 static void bgp_evpn_get_sync_info(struct bgp *bgp, const esi_t *esi, struct bgp_dest *dest,
 				   uint32_t loc_seq, uint32_t *max_sync_seq, bool *active_on_peer,
 				   bool *peer_router, bool *proxy_from_peer,
-				   const struct ethaddr *mac)
+				   uint8_t *peer_evpn_flags, const struct ethaddr *mac)
 {
 	struct bgp_path_info *tmp_pi;
 	struct bgp_path_info *second_best_path = NULL;
@@ -2246,6 +2257,9 @@ static void bgp_evpn_get_sync_info(struct bgp *bgp, const esi_t *esi, struct bgp
 		if (CHECK_FLAG(bgp_attr_get_evpn_flags(second_best_path->attr),
 			       ATTR_EVPN_FLAG_ROUTER))
 			*peer_router = true;
+		/* the peer's static flag and Default Gateway community */
+		*peer_evpn_flags = bgp_attr_get_evpn_flags(second_best_path->attr) &
+				   (ATTR_EVPN_FLAG_STICKY | ATTR_EVPN_FLAG_DEFAULT_GW);
 
 		/* we use both proxy and non-proxy imports to
 		 * determine the max sync sequence
@@ -2267,7 +2281,7 @@ static void update_evpn_route_entry_sync_info(struct bgp *bgp,
 					      const struct ethaddr *mac)
 {
 	const esi_t *esi;
-	uint8_t es_flags;
+	uint16_t es_flags;
 	struct prefix_evpn *evp =
 		(struct prefix_evpn *)bgp_dest_get_prefix(dest);
 
@@ -2281,11 +2295,11 @@ static void update_evpn_route_entry_sync_info(struct bgp *bgp,
 			bool active_on_peer = false;
 			bool peer_router = false;
 			bool proxy_from_peer = false;
+			uint8_t peer_evpn_flags = 0;
 
-			bgp_evpn_get_sync_info(bgp, esi, dest, loc_seq,
-					       &max_sync_seq, &active_on_peer,
-					       &peer_router, &proxy_from_peer,
-					       mac);
+			bgp_evpn_get_sync_info(bgp, esi, dest, loc_seq, &max_sync_seq,
+					       &active_on_peer, &peer_router, &proxy_from_peer,
+					       &peer_evpn_flags, mac);
 			bgp_attr_set_mm_sync_seqnum(attr, max_sync_seq);
 			es_flags = bgp_attr_get_es_flags(attr);
 			if (active_on_peer)
@@ -2300,6 +2314,14 @@ static void update_evpn_route_entry_sync_info(struct bgp *bgp,
 				SET_FLAG(es_flags, ATTR_ES_PEER_ROUTER);
 			else
 				UNSET_FLAG(es_flags, ATTR_ES_PEER_ROUTER);
+			if (CHECK_FLAG(peer_evpn_flags, ATTR_EVPN_FLAG_STICKY))
+				SET_FLAG(es_flags, ATTR_ES_PEER_STICKY);
+			else
+				UNSET_FLAG(es_flags, ATTR_ES_PEER_STICKY);
+			if (CHECK_FLAG(peer_evpn_flags, ATTR_EVPN_FLAG_DEFAULT_GW))
+				SET_FLAG(es_flags, ATTR_ES_PEER_DEFAULT_GW);
+			else
+				UNSET_FLAG(es_flags, ATTR_ES_PEER_DEFAULT_GW);
 			bgp_attr_set_es_flags(attr, es_flags);
 
 			if (BGP_DEBUG(evpn_mh, EVPN_MH_RT)) {
@@ -2327,6 +2349,8 @@ static void update_evpn_route_entry_sync_info(struct bgp *bgp,
 		bgp_attr_set_mm_sync_seqnum(attr, 0);
 		UNSET_FLAG(es_flags, ATTR_ES_PEER_ACTIVE);
 		UNSET_FLAG(es_flags, ATTR_ES_PEER_PROXY);
+		UNSET_FLAG(es_flags, ATTR_ES_PEER_STICKY);
+		UNSET_FLAG(es_flags, ATTR_ES_PEER_DEFAULT_GW);
 		bgp_attr_set_es_flags(attr, es_flags);
 	}
 }
@@ -2607,7 +2631,7 @@ static int update_evpn_route(struct bgp *bgp, struct bgpevpn *vpn,
 	bool mac_only = false;
 	struct ecommunity *macvrf_soo = NULL;
 	uint8_t evpn_flags;
-	uint8_t es_flags;
+	uint16_t es_flags;
 
 	memset(&attr, 0, sizeof(attr));
 
@@ -2935,7 +2959,7 @@ void bgp_evpn_update_type2_route_entry(struct bgp *bgp, struct bgpevpn *vpn,
 	int route_change;
 	bool old_is_sync = false;
 	struct ecommunity *macvrf_soo = NULL;
-	uint8_t es_flags;
+	uint16_t es_flags;
 	uint8_t evpn_flags;
 
 	if (CHECK_FLAG(local_pi->flags, BGP_PATH_REMOVED))
@@ -3597,7 +3621,7 @@ static int install_evpn_route_entry_in_vrf(struct bgp *bgp_vrf,
 	char buf1[INET6_ADDRSTRLEN];
 	struct bgp_route_evpn *bre;
 	struct ecommunity *ecom;
-	uint8_t es_flags;
+	uint16_t es_flags;
 
 	/* Never in the VRF, however the route got here. */
 	if (bgp_evpn_route_rmac_self_check(bgp_vrf, evp, parent_pi))
@@ -5567,7 +5591,7 @@ static int process_type2_route(struct peer *peer, afi_t afi, safi_t safi,
 	uint32_t eth_tag;
 	int ret = 0;
 	esi_t esi;
-	uint8_t es_flags;
+	uint16_t es_flags;
 
 	/* Type-2 route should be either 33, 37 or 49 bytes or an
 	 * additional 3 bytes if there is a second label (VNI):
