@@ -1,0 +1,102 @@
+#!/bin/bash
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+# Init of the topotest VM, started by tini as PID 1 like docker --init.
+# Sets up what a privileged docker container provides, mounts the
+# shares at the paths frr-topotests.sh uses, runs the job that run.sh
+# wrote to the logs share and powers off. The job's output goes to
+# hvc0, which run.sh passes to its stdout.
+
+out=/dev/hvc0
+[ -c "$out" ] || out=/dev/console
+exec > "$out" 2>&1 < /dev/null
+
+say() { echo "topotest-vm: $*"; }
+
+halt() {
+	sync
+	umount /tmp /root/persist /root/host-frr 2>/dev/null
+	echo 1 > /proc/sys/kernel/sysrq
+	echo o > /proc/sysrq-trigger
+	# The power off runs asynchronously and takes the root disk away,
+	# so wait without starting another program.
+	kill -STOP $$
+}
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mkdir -p /dev/pts /dev/shm /dev/mqueue
+mount -t devpts -o gid=5,mode=620,ptmxmode=666 devpts /dev/pts
+mount -t tmpfs -o mode=1777 tmpfs /dev/shm
+mount -t mqueue mqueue /dev/mqueue
+mount -t tmpfs -o mode=755 tmpfs /run
+mkdir -p /run/lock
+mount -t cgroup2 cgroup2 /sys/fs/cgroup
+mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+mount -t tracefs tracefs /sys/kernel/tracing 2>/dev/null
+mount -t bpf bpf /sys/fs/bpf 2>/dev/null
+ln -sf /proc/self/fd /dev/fd
+ln -sf /proc/self/fd/0 /dev/stdin
+ln -sf /proc/self/fd/1 /dev/stdout
+ln -sf /proc/self/fd/2 /dev/stderr
+
+hostname topotest-vm
+ip link set lo up
+
+while read -r tag dir mode; do
+	mount -t virtiofs -o "$mode" "$tag" "$dir" || {
+		say "cannot mount the $tag share on $dir"
+		halt
+	}
+done <<'EOF'
+frr /root/host-frr ro
+persist /root/persist rw
+logs /tmp rw
+EOF
+
+# A root shell on the second console for debugging a running job
+# (docker exec in the container runner), see run.sh for the socket.
+if [ -c /dev/hvc1 ]; then
+	(
+		while :; do
+			setsid -c bash -l <> /dev/hvc1 >&0 2>&0
+			sleep 1
+		done
+	) &
+fi
+
+# The docker runner loads these on the host when asked to
+# (TOPOTEST_AUTOLOAD), in the VM they are always loaded.
+modprobe -a mpls_router mpls_iptunnel
+
+job=/tmp/.topotest-vm/job
+[ -r "$job" ] || {
+	say "no job file $job"
+	halt
+}
+
+export HOME=/root
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+cd /root || halt
+
+# The job sets the environment and the positional parameters.
+set --
+# shellcheck disable=SC1090
+. "$job"
+
+say "kernel $(uname -r)"
+echo "TOPOTEST-VM-READY $(cut -d' ' -f1 /proc/uptime)"
+# The job writes to a pipe like in docker without -t, not to the
+# console tty: no colors, no progress bars, no CR LF line ends.
+stty -F "$out" -onlcr 2>/dev/null
+if [ "${TOPOTEST_VM_RAW:-0}" = 1 ]; then
+	"$@"
+else
+	bash /root/host-frr/tests/topotests/docker/inner/entrypoint.sh "$@"
+fi 2>&1 | cat
+rc=${PIPESTATUS[0]}
+echo "$rc" > /tmp/.topotest-vm/rc
+say "job exited with $rc"
+halt
