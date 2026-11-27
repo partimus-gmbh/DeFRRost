@@ -2133,8 +2133,12 @@ class LinuxNamespace(Commander, InterfaceMixin):
         # Save the current namespace info to compare against later
         #
 
+        # The namespace process starts as our fork, with our namespaces, and
+        # (for nodes) enters the unet's namespaces before it unshares. It
+        # has unshared only once it is in neither, so keep both to compare.
+        ownns = {x: os.readlink(f"/proc/self/ns/{x}") for x in nslist}
         if not unet:
-            nsdict = {x: os.readlink(f"/proc/self/ns/{x}") for x in nslist}
+            nsdict = dict(ownns)
         else:
             nsdict = {
                 x: os.readlink(f"{unet.proc_path}/{unet.pid}/ns/{x}") for x in nslist
@@ -2485,7 +2489,7 @@ class LinuxNamespace(Commander, InterfaceMixin):
                             "unswitched: error (ok) checking %s: %s", nspath, error
                         )
                         continue
-                    if nsdict[fname] != nsf:
+                    if nsf not in (nsdict[fname], ownns[fname]):
                         self.logger.debug(
                             "switched: original %s current %s", nsdict[fname], nsf
                         )
