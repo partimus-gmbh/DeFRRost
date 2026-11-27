@@ -150,7 +150,8 @@ int genl_resolve_family(const char *family)
 			 strlen(family) + 1))
 		return -1;
 
-	return ge_netlink_talk(genl_parse_getfamily, &req.n, zns, false, NULL, NULL);
+	return ge_netlink_talk(genl_parse_getfamily, &req.n, NETLINK_EXPECT_ONE, zns, false, NULL,
+			       NULL);
 }
 
 /*
@@ -246,9 +247,15 @@ netlink_put_sr_tunsrc_set_msg(struct nl_batch *bth, struct zebra_dplane_ctx *ctx
 	op = dplane_ctx_get_op(ctx);
 	assert(op == DPLANE_OP_SRV6_ENCAP_SRCADDR_SET);
 
-	netlink_sr_tunsrc_set_msg_encoder(ctx, &req, sizeof(req));
+	/* nothing goes out for a context that does not encode */
+	if (netlink_sr_tunsrc_set_msg_encoder(ctx, &req, sizeof(req)) <= 0)
+		return FRR_NETLINK_ERROR;
 
-	return ge_netlink_talk(netlink_talk_filter, &req.n, zebra_ns_get(), false, NULL, NULL);
+	/* the batch's status, not the talk's return value */
+	if (ge_netlink_talk(netlink_talk_filter, &req.n, NETLINK_EXPECT_ONE, zebra_ns_get(), false,
+			    NULL, NULL) < 0)
+		return FRR_NETLINK_ERROR;
+	return FRR_NETLINK_SUCCESS;
 }
 
 /**
@@ -307,7 +314,7 @@ int netlink_sr_tunsrc_reply_read(struct nlmsghdr *h, int startup, void *arg)
  *
  * Return:	Result status
  */
-static int netlink_request_sr_tunsrc(struct zebra_ns *zns)
+static int netlink_request_sr_tunsrc(struct zebra_ns *zns, const struct netlink_read *rd)
 {
 	struct genl_request req = { 0 };
 
@@ -328,7 +335,7 @@ static int netlink_request_sr_tunsrc(struct zebra_ns *zns)
 	req.g.cmd = SEG6_CMD_GET_TUNSRC;
 	req.g.version = SEG6_GENL_VERSION;
 
-	return netlink_request(&zns->ge_netlink_cmd, &req);
+	return netlink_request(&zns->ge_netlink_cmd, &req, rd);
 }
 
 /**
@@ -339,20 +346,22 @@ int netlink_sr_tunsrc_read(struct zebra_ns *zns)
 {
 	int ret;
 	struct zebra_dplane_info dp_info;
+	struct netlink_read rd;
 
 	if (zns->ge_netlink_cmd.sock < 0)
 		return -1;
 
 	/* Capture info in intermediate info struct */
+	rd = netlink_read_next(&zns->ge_netlink_cmd, NETLINK_EXPECT_ONE);
 	dp_info.is_cmd = true;
 	dp_info.sock = zns->ge_netlink_cmd.sock;
-	dp_info.seq = zns->ge_netlink_cmd.seq;
+	dp_info.seq = rd.seq;
 
 	/* Get SR tunsrc. */
-	ret = netlink_request_sr_tunsrc(zns);
+	ret = netlink_request_sr_tunsrc(zns, &rd);
 	if (ret < 0)
 		return ret;
-	ret = netlink_parse_info(netlink_sr_tunsrc_reply_read, &zns->ge_netlink_cmd, &dp_info, 0,
+	ret = netlink_parse_read(netlink_sr_tunsrc_reply_read, &zns->ge_netlink_cmd, &dp_info, &rd,
 				 true, NULL, NULL);
 	if (ret < 0)
 		return ret;
@@ -466,8 +475,8 @@ uint32_t netlink_get_interface_speed(struct zebra_ns *zns, const char *ifname, i
 	}
 	nl_attr_nest_end(&req.n, header);
 
-	ret = ge_netlink_talk(netlink_ethtool_linkmodes_reply_read, &req.n, zns, false, &res,
-			      &res.nl_err);
+	ret = ge_netlink_talk(netlink_ethtool_linkmodes_reply_read, &req.n, NETLINK_EXPECT_ONE,
+			      zns, false, &res, &res.nl_err);
 	if (ret < 0) {
 		int nl_errno = res.nl_err ? -res.nl_err : errno;
 

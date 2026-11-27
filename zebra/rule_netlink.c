@@ -371,7 +371,7 @@ int netlink_rule_change(struct nlmsghdr *h, int startup, void *arg)
 /*
  * Request rules from the kernel
  */
-static int netlink_request_rules(struct zebra_ns *zns, int family, int type)
+static int netlink_request_rules(const struct netlink_table *t, const struct netlink_read *rd)
 {
 	struct {
 		struct nlmsghdr n;
@@ -380,39 +380,34 @@ static int netlink_request_rules(struct zebra_ns *zns, int family, int type)
 	} req;
 
 	memset(&req, 0, sizeof(req));
-	req.n.nlmsg_type = type;
+	req.n.nlmsg_type = t->type;
 	req.n.nlmsg_flags = NLM_F_ROOT | NLM_F_MATCH | NLM_F_REQUEST;
 	req.n.nlmsg_len = NLMSG_LENGTH(sizeof(struct fib_rule_hdr));
-	req.frh.family = family;
+	req.frh.family = t->family;
 
-	return netlink_request(&zns->netlink_cmd, &req);
+	return netlink_request(t->nl, &req, rd);
 }
 
 /*
  * Get to know existing PBR rules in the kernel - typically called at startup.
+ * A kernel without policy routing, or without the address family, has none.
  */
-int netlink_rules_read(struct zebra_ns *zns)
+void netlink_rules_read(struct zebra_ns *zns)
 {
-	int ret;
-	struct zebra_dplane_info dp_info;
+	static const int no_rules[] = { EAFNOSUPPORT, EOPNOTSUPP, 0 };
+	struct netlink_table t = {
+		.what = "IPv4 rules",
+		.nl = &zns->netlink_cmd,
+		.request = netlink_request_rules,
+		.family = AF_INET,
+		.type = RTM_GETRULE,
+		.filter = netlink_rule_change,
+	};
 
-	zebra_dplane_info_from_zns(&dp_info, zns, true);
-
-	ret = netlink_request_rules(zns, AF_INET, RTM_GETRULE);
-	if (ret < 0)
-		return ret;
-
-	ret = netlink_parse_info(netlink_rule_change, &zns->netlink_cmd, &dp_info, 0, true, NULL, NULL);
-	if (ret < 0)
-		return ret;
-
-	ret = netlink_request_rules(zns, AF_INET6, RTM_GETRULE);
-	if (ret < 0)
-		return ret;
-
-	ret = netlink_parse_info(netlink_rule_change, &zns->netlink_cmd, &dp_info, 0, true, NULL, NULL);
-
-	return ret;
+	netlink_startup_table(zns, &t, no_rules);
+	t.what = "IPv6 rules";
+	t.family = AF_INET6;
+	netlink_startup_table(zns, &t, no_rules);
 }
 
 #endif /* HAVE_NETLINK */

@@ -781,9 +781,11 @@ static uint8_t netlink_parse_lacp_bypass(struct rtattr **linkinfo)
 }
 
 /* Request for specific interface or address information from the kernel */
-static int netlink_request_intf_addr(struct nlsock *netlink_cmd, int family,
-				     int type, uint32_t filter_mask)
+static int netlink_request_intf_addr(const struct netlink_table *t, const struct netlink_read *rd)
 {
+	struct nlsock *netlink_cmd = t->nl;
+	int family = t->family, type = t->type;
+	uint32_t filter_mask = t->arg;
 	struct {
 		struct nlmsghdr n;
 		struct ifinfomsg ifm;
@@ -804,7 +806,7 @@ static int netlink_request_intf_addr(struct nlsock *netlink_cmd, int family,
 	if (filter_mask && !nl_attr_put32(&req.n, sizeof(req), IFLA_EXT_MASK, filter_mask))
 		return -1;
 
-	return netlink_request(netlink_cmd, &req);
+	return netlink_request(netlink_cmd, &req, rd);
 }
 
 enum netlink_msg_status
@@ -821,92 +823,57 @@ netlink_put_gre_set_msg(struct nl_batch *bth, struct zebra_dplane_ctx *ctx)
 	return ret;
 }
 
-/* Interface lookup by netlink socket. */
-int interface_lookup_netlink(struct zebra_ns *zns)
+/* The interfaces and their bridge attributes: zebra starts with both. */
+void interface_lookup_netlink(struct zebra_ns *zns)
 {
-	int ret;
-	struct zebra_dplane_info dp_info;
-	struct nlsock *netlink_cmd = &zns->netlink_dplane_out;
+	/* before the dplane pthread starts (zebra_dplane_start()) */
+	const struct netlink_table links = {
+		.what = "interfaces",
+		.nl = &zns->netlink_dplane_out,
+		.request = netlink_request_intf_addr,
+		.family = AF_PACKET,
+		.type = RTM_GETLINK,
+		.filter = netlink_link_change,
+	};
+	const struct netlink_table bridges = {
+		.what = "bridge interfaces",
+		.nl = &zns->netlink_dplane_out,
+		.request = netlink_request_intf_addr,
+		.family = AF_BRIDGE,
+		.type = RTM_GETLINK,
+		.arg = RTEXT_FILTER_BRVLAN,
+		.filter = netlink_link_change,
+	};
 
-	/* Capture key info from ns struct */
-	zebra_dplane_info_from_zns(&dp_info, zns, true /*is_cmd*/);
-
-	/* Get interface information. */
-	ret = netlink_request_intf_addr(netlink_cmd, AF_PACKET, RTM_GETLINK, 0);
-	if (ret < 0)
-		return ret;
-	ret = netlink_parse_info(netlink_link_change, netlink_cmd, &dp_info, 0, true, NULL, NULL);
-	if (ret < 0)
-		return ret;
-
-	/* Get interface information - for bridge interfaces. */
-	ret = netlink_request_intf_addr(netlink_cmd, AF_BRIDGE, RTM_GETLINK,
-					RTEXT_FILTER_BRVLAN);
-	if (ret < 0)
-		return ret;
-	ret = netlink_parse_info(netlink_link_change, netlink_cmd, &dp_info, 0, true, NULL, NULL);
-	if (ret < 0)
-		return ret;
-
-	return ret;
+	netlink_startup_table(zns, &links, NULL);
+	netlink_startup_table(zns, &bridges, NULL);
 }
 
 void interface_list_tunneldump(struct zebra_ns *zns)
 {
-	int ret;
-
-	/*
-	 * So netlink_tunneldump_read will initiate a request
-	 * per tunnel to get data.  If we are on a kernel that
-	 * does not support this then we will get X error messages
-	 * (one per tunnel request )back which netlink_parse_info will
-	 * stop after the first one.  So we need to read equivalent
-	 * error messages per tunnel then we can continue.
-	 * if we do not gather all the read failures then
-	 * later requests will not work right.
-	 */
-	ret = netlink_tunneldump_read(zns);
-	if (ret < 0)
-		return;
+	/* the VNIs of each VXLAN device, or zebra does not get here */
+	netlink_tunneldump_read(zns);
 
 	zebra_dplane_startup_stage(ZEBRA_DPLANE_TUNNELS_READ);
 }
 
 
-/**
- * interface_addr_lookup_netlink() - Look up interface addresses
- *
- * @zns:	Zebra netlink socket
- * Return:	Result status
- */
-static int interface_addr_lookup_netlink(struct zebra_ns *zns)
+/* The addresses of the interfaces: zebra starts with those of both families. */
+static void interface_addr_lookup_netlink(struct zebra_ns *zns)
 {
-	int ret;
-	struct zebra_dplane_info dp_info;
-	struct nlsock *netlink_cmd = &zns->netlink_cmd;
+	struct netlink_table t = {
+		.what = "IPv4 addresses",
+		.nl = &zns->netlink_cmd,
+		.request = netlink_request_intf_addr,
+		.family = AF_INET,
+		.type = RTM_GETADDR,
+		.filter = netlink_interface_addr_dplane,
+	};
 
-	/* Capture key info from ns struct */
-	zebra_dplane_info_from_zns(&dp_info, zns, true /*is_cmd*/);
-
-	/* Get IPv4 address of the interfaces. */
-	ret = netlink_request_intf_addr(netlink_cmd, AF_INET, RTM_GETADDR, 0);
-	if (ret < 0)
-		return ret;
-	ret = netlink_parse_info(netlink_interface_addr_dplane, netlink_cmd, &dp_info, 0, true,
-				 NULL, NULL);
-	if (ret < 0)
-		return ret;
-
-	/* Get IPv6 address of the interfaces. */
-	ret = netlink_request_intf_addr(netlink_cmd, AF_INET6, RTM_GETADDR, 0);
-	if (ret < 0)
-		return ret;
-	ret = netlink_parse_info(netlink_interface_addr_dplane, netlink_cmd, &dp_info, 0, true,
-				 NULL, NULL);
-	if (ret < 0)
-		return ret;
-
-	return 0;
+	netlink_startup_table(zns, &t, NULL);
+	t.what = "IPv6 addresses";
+	t.family = AF_INET6;
+	netlink_startup_table(zns, &t, NULL);
 }
 
 int kernel_interface_set_master(struct interface *master,
@@ -938,7 +905,8 @@ int kernel_interface_set_master(struct interface *master,
 		return -1;
 	}
 
-	return netlink_talk(netlink_talk_filter, &req.n, &zns->netlink_cmd, zns, false, NULL, NULL);
+	return netlink_talk(netlink_talk_filter, &req.n, NETLINK_EXPECT_ERRORS, &zns->netlink_cmd,
+			    zns, false, NULL, NULL);
 }
 
 /* Interface address modification. */
@@ -1603,8 +1571,7 @@ void interface_list_second(struct zebra_ns *zns)
  *
  * Return:	Result status
  */
-static int netlink_request_tunneldump(struct zebra_ns *zns, int family,
-				      int ifindex)
+static int netlink_request_tunneldump(const struct netlink_table *t, const struct netlink_read *rd)
 {
 	struct {
 		struct nlmsghdr n;
@@ -1617,42 +1584,22 @@ static int netlink_request_tunneldump(struct zebra_ns *zns, int family,
 	req.n.nlmsg_len = NLMSG_LENGTH(sizeof(struct tunnel_msg));
 	req.n.nlmsg_type = RTM_GETTUNNEL;
 	req.n.nlmsg_flags = NLM_F_ROOT | NLM_F_MATCH | NLM_F_REQUEST;
-	req.tmsg.family = family;
-	req.tmsg.ifindex = ifindex;
+	req.tmsg.family = t->family;
+	req.tmsg.ifindex = t->arg;
 
-	return netlink_request(&zns->netlink_cmd, &req);
+	return netlink_request(t->nl, &req, rd);
 }
 
 /* Prototype for tunneldump walker */
 static int tunneldump_walk_cb(struct interface *ifp, void *arg);
 
-struct tunneldump_ctx {
-	struct zebra_ns *zns;
-	struct zebra_dplane_info *dp_info;
-	int ret;
-};
-
 /*
  * Currently we only ask for vxlan l3svd vni information.
  * In the future this can be expanded.
  */
-int netlink_tunneldump_read(struct zebra_ns *zns)
+void netlink_tunneldump_read(struct zebra_ns *zns)
 {
-	int ret = 0;
-	struct tunneldump_ctx ctx = {};
-	struct zebra_dplane_info dp_info;
-
-	zebra_dplane_info_from_zns(&dp_info, zns, true /*is_cmd*/);
-
-	/* Set up context and call iterator */
-	ctx.zns = zns;
-	ctx.dp_info = &dp_info;
-
-	zebra_ns_ifp_walk(zns, tunneldump_walk_cb, &ctx);
-
-	ret = ctx.ret;
-
-	return ret;
+	zebra_ns_ifp_walk(zns, tunneldump_walk_cb, zns);
 }
 
 /*
@@ -1732,29 +1679,27 @@ int netlink_tunnel_change(struct nlmsghdr *h, int startup, void *arg)
 
 static int tunneldump_walk_cb(struct interface *ifp, void *arg)
 {
-	int ret;
-	struct tunneldump_ctx *ctx = arg;
-	struct zebra_if *zif;
+	/*
+	 * A VXLAN device without a VNI filter: the kernel ends the dump with
+	 * EINVAL, it has no tunnels to report. An older kernel does not
+	 * know the request, and a device that is gone since the interfaces
+	 * were read has none (its deletion is on its way).
+	 */
+	static const int no_tunnels[] = { EINVAL, EOPNOTSUPP, ENODEV, 0 };
+	struct zebra_ns *zns = arg;
+	struct zebra_if *zif = ifp->info;
+	const struct netlink_table t = {
+		.what = "tunnels",
+		.nl = &zns->netlink_cmd,
+		.request = netlink_request_tunneldump,
+		.family = PF_BRIDGE,
+		.arg = ifp->ifindex,
+		.filter = netlink_link_change,
+	};
 
-	zif = ifp->info;
-	if (!zif || zif->zif_type != ZEBRA_IF_VXLAN)
-		goto done;
+	if (zif && zif->zif_type == ZEBRA_IF_VXLAN)
+		netlink_startup_table(zns, &t, no_tunnels);
 
-	ret = netlink_request_tunneldump(ctx->zns, PF_BRIDGE, ifp->ifindex);
-	if (ret < 0) {
-		ctx->ret = ret;
-		return ZNS_WALK_STOP;
-	}
-
-	ret = netlink_parse_info(netlink_link_change, &(ctx->zns->netlink_cmd), ctx->dp_info, 0,
-				 true, NULL, NULL);
-
-	if (ret < 0) {
-		ctx->ret = ret;
-		return ZNS_WALK_STOP;
-	}
-
-done:
 	return ZNS_WALK_CONTINUE;
 }
 
@@ -1899,7 +1844,7 @@ int netlink_vlan_change(struct nlmsghdr *h, int startup, void *arg)
  *
  * Return:	Result status
  */
-static int netlink_request_vlan(struct zebra_ns *zns, int family, int type)
+static int netlink_request_vlan(const struct netlink_table *t, const struct netlink_read *rd)
 {
 	struct {
 		struct nlmsghdr n;
@@ -1909,10 +1854,10 @@ static int netlink_request_vlan(struct zebra_ns *zns, int family, int type)
 
 	/* Form the request, specifying filter (rtattr) if needed. */
 	memset(&req, 0, sizeof(req));
-	req.n.nlmsg_type = type;
+	req.n.nlmsg_type = t->type;
 	req.n.nlmsg_flags = NLM_F_ROOT | NLM_F_MATCH | NLM_F_REQUEST;
 	req.n.nlmsg_len = NLMSG_LENGTH(sizeof(struct br_vlan_msg));
-	req.bvm.family = family;
+	req.bvm.family = t->family;
 
 	if (!nl_attr_put32(&req.n, sizeof(req), BRIDGE_VLANDB_DUMP_FLAGS,
 			   BRIDGE_VLANDB_DUMPF_STATS)) {
@@ -1921,32 +1866,26 @@ static int netlink_request_vlan(struct zebra_ns *zns, int family, int type)
 		return -1;
 	}
 
-	return netlink_request(&zns->netlink_cmd, &req);
+	return netlink_request(t->nl, &req, rd);
 }
 
-/**
- * netlink_vlan_read() - Vlan read function using netlink interface
- *
- * @zns:	Zebra name space
- *
- * Return:	Result status
- * Only called at bootstrap time.
+/*
+ * The VLANs of the bridge ports, read at startup only. A kernel without
+ * the request (before 5.6) or without the bridge module has none.
  */
-int netlink_vlan_read(struct zebra_ns *zns)
+void netlink_vlan_read(struct zebra_ns *zns)
 {
-	int ret;
-	struct zebra_dplane_info dp_info;
+	static const int no_vlans[] = { EOPNOTSUPP, 0 };
+	const struct netlink_table t = {
+		.what = "bridge VLANs",
+		.nl = &zns->netlink_cmd,
+		.request = netlink_request_vlan,
+		.family = PF_BRIDGE,
+		.type = RTM_GETVLAN,
+		.filter = netlink_vlan_change,
+	};
 
-	zebra_dplane_info_from_zns(&dp_info, zns, true /*is_cmd*/);
-
-	/* Get bridge vlan info */
-	ret = netlink_request_vlan(zns, PF_BRIDGE, RTM_GETVLAN);
-	if (ret < 0)
-		return ret;
-
-	ret = netlink_parse_info(netlink_vlan_change, &zns->netlink_cmd, &dp_info, 0, 1, NULL, NULL);
-
-	return ret;
+	netlink_startup_table(zns, &t, no_vlans);
 }
 
 #endif /* GNU_LINUX */

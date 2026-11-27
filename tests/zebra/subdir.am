@@ -6,12 +6,33 @@ ZEBRA_TEST_LDADD = zebra/label_manager.o $(ALL_TESTS_LDADD)
 
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_lm_plugin
+check_PROGRAMS += tests/zebra/test_netlink_dump
+if LINUX
+# links zebra's netlink dataplane, Linux only
+check_PROGRAMS += tests/zebra/test_netlink_dplane
 endif
+endif
+if !LINUX
+PYTEST_IGNORE += --ignore=zebra/test_netlink_dplane.py
+endif
+tests_zebra_test_netlink_dump_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_netlink_dump_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_netlink_dump_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_netlink_dump_SOURCES = tests/zebra/test_netlink_dump.c zebra/netlink_reply.c
+# all of zebra but its main(): the test drives the production netlink code
+tests_zebra_test_netlink_dplane_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_netlink_dplane_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_netlink_dplane_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_netlink_dplane_SOURCES = tests/zebra/test_netlink_dplane.c
 tests_zebra_test_lm_plugin_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_lm_plugin_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_lm_plugin_LDADD = $(ZEBRA_TEST_LDADD)
 tests_zebra_test_lm_plugin_SOURCES = tests/zebra/test_lm_plugin.c
 EXTRA_DIST += \
 	tests/zebra/test_lm_plugin.py \
+	tests/zebra/test_netlink_dump.py \
+	tests/zebra/test_netlink_dplane.py \
 	tests/zebra/test_lm_plugin.refout \
 	# end

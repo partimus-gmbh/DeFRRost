@@ -18,6 +18,7 @@
 #include "lib/memory.h"
 #include "lib/zebra.h"
 #include "zebra/netconf_netlink.h"
+#include "zebra/kernel_netlink.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_vxlan_private.h"
@@ -526,6 +527,8 @@ struct zebra_dplane_ctx {
 	int zd_flags;
 
 	bool zd_is_update;
+	/* the reserved sequence numbers its messages took (dplane_ctx_next_seq()) */
+	uint8_t zd_seq_used;
 
 	uint32_t zd_seq;
 	uint32_t zd_old_seq;
@@ -653,6 +656,11 @@ struct dplane_zns_info {
 
 	/* Request data from the OS */
 	struct event *t_request;
+#if defined(HAVE_NETLINK)
+	/* the dplane pthread's command socket and the numbers of the request */
+	int out_sock;
+	uint32_t request_seq;
+#endif
 
 	/* Read event */
 	struct event *t_read;
@@ -1144,6 +1152,12 @@ struct zebra_dplane_ctx *dplane_ctx_get_head(struct dplane_ctx_list_head *q)
 	return ctx;
 }
 
+struct zebra_dplane_ctx *dplane_ctx_get_next(struct dplane_ctx_list_head *q,
+					     struct zebra_dplane_ctx *ctx)
+{
+	return dplane_ctx_list_next(q, ctx);
+}
+
 /* Dequeue a context block from the head of a list */
 struct zebra_dplane_ctx *dplane_ctx_dequeue(struct dplane_ctx_list_head *q)
 {
@@ -1449,6 +1463,19 @@ bool dplane_ctx_is_update(const struct zebra_dplane_ctx *ctx)
 	DPLANE_CTX_VALID(ctx);
 
 	return ctx->zd_is_update;
+}
+
+uint32_t dplane_ctx_next_seq(struct zebra_dplane_ctx *ctx)
+{
+	unsigned int reserved = ctx->zd_is_update ? 2 : 1;
+
+	DPLANE_CTX_VALID(ctx);
+
+#if defined(HAVE_NETLINK)
+	if (ctx->zd_ns_info.seq && ctx->zd_seq_used < reserved)
+		return ctx->zd_ns_info.seq + ctx->zd_seq_used++;
+#endif
+	return 0;
 }
 
 uint32_t dplane_ctx_get_seq(const struct zebra_dplane_ctx *ctx)
@@ -4232,7 +4259,6 @@ static void ctx_info_from_zns(struct zebra_dplane_info *ns_info,
 #if defined(HAVE_NETLINK)
 	ns_info->is_cmd = true;
 	ns_info->sock = zns->netlink_dplane_out.sock;
-	ns_info->seq = zns->netlink_dplane_out.seq;
 #endif /* NETLINK */
 }
 
@@ -4248,16 +4274,26 @@ static int dplane_ctx_ns_init(struct zebra_dplane_ctx *ctx,
 	ctx->zd_is_update = is_update;
 
 #if defined(HAVE_NETLINK)
-	/* Increment message counter after copying to context struct - may need
-	 * two messages in some 'update' cases.
-	 */
-	if (is_update)
-		zns->netlink_dplane_out.seq += 2;
-	else
-		zns->netlink_dplane_out.seq++;
+	/* the context's numbers, two for an 'update' that may send two messages */
+	ctx->zd_ns_info.seq = netlink_seq_reserve(&zns->netlink_dplane_out, is_update ? 2 : 1);
 #endif	/* HAVE_NETLINK */
 
 	return AOK;
+}
+
+/*
+ * The same for a context that reads from the kernel: a table is read again
+ * when a read misses part of it, each time with a number of its own.
+ */
+static void dplane_ctx_ns_init_read(struct zebra_dplane_ctx *ctx, struct zebra_ns *zns)
+{
+	ctx_info_from_zns(&(ctx->zd_ns_info), zns);
+
+	ctx->zd_is_update = false;
+
+#if defined(HAVE_NETLINK)
+	ctx->zd_ns_info.seq = netlink_seq_reserve(&zns->netlink_dplane_out, NETLINK_TABLE_TRIES);
+#endif /* HAVE_NETLINK */
 }
 
 int dplane_ctx_route_init_basic(struct zebra_dplane_ctx *ctx,
@@ -6965,7 +7001,7 @@ static enum zebra_dplane_result dplane_fdb_read_enqueue(struct zebra_ns *zns, if
 	ctx->zd_op = DPLANE_OP_FDB_READ;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 
-	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
+	dplane_ctx_ns_init_read(ctx, zebra_ns_get());
 
 	ctx->u.macfdb_read.ifindex = ifindex;
 	ctx->u.macfdb_read.br_ifindex = br_ifindex;
@@ -6996,7 +7032,7 @@ static enum zebra_dplane_result dplane_neigh_read_enqueue(struct zebra_ns *zns, 
 	ctx->zd_op = DPLANE_OP_NEIGH_READ;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 
-	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
+	dplane_ctx_ns_init_read(ctx, zebra_ns_get());
 
 	ctx->u.neigh_read.ifindex = ifindex;
 	if (ip)
@@ -7075,7 +7111,7 @@ enum zebra_dplane_result dplane_tc_qdisc_read(struct zebra_ns *zns)
 	ctx->zd_op = DPLANE_OP_TC_QDISC_READ;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 
-	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
+	dplane_ctx_ns_init_read(ctx, zebra_ns_get());
 
 	ret = dplane_update_enqueue(ctx);
 	if (ret == AOK)
@@ -7577,8 +7613,8 @@ static void dplane_incoming_request(struct event *event)
 	event_add_read(zdplane_info.dg_master, dplane_incoming_read, zi,
 		       zi->info.sock, &zi->t_read);
 
-	/* Send requests */
-	netlink_request_netconf(zi->info.sock);
+	/* Read what changes come in for as events */
+	netlink_netconf_read(zi->out_sock, zi->request_seq);
 }
 
 /*
@@ -7629,6 +7665,9 @@ void zebra_dplane_ns_enable(struct zebra_ns *zns, bool enabled)
 #if defined(HAVE_NETLINK)
 		zi->info.is_cmd = false;
 		zi->info.sock = zns->netlink_dplane_in.sock;
+		zi->out_sock = zns->netlink_dplane_out.sock;
+		zi->request_seq = netlink_seq_reserve(&zns->netlink_dplane_out,
+						      NETLINK_TABLE_TRIES);
 
 		/* Initiate requests for existing info from the OS, and
 		 * begin reading from the netlink socket.

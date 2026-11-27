@@ -19,7 +19,7 @@ extern "C" {
 /* Parse and handle a NETCONF message. */
 extern int netlink_netconf_change(struct nlmsghdr *h, int startup, void *arg);
 /* Request info from the host OS. */
-int netlink_request_netconf(int sockfd);
+int netlink_netconf_read(int sockfd, uint32_t seq);
 
 struct nl_batch;
 

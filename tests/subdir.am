@@ -36,11 +36,15 @@ EXTRA_DIST += \
 	# end
 
 check_PROGRAMS =
+# --ignore=<path under tests/>, added by the subdirectories
 PYTEST_IGNORE =
+# pytest takes --ignore relative to where it runs, the build directory:
+# the tests are in the source directory
+PYTEST_IGNORE_ABS = $(patsubst --ignore=%,--ignore=$(abs_srcdir)/tests/%,$(PYTEST_IGNORE))
 
 .PHONY: tests/tests.xml
 tests/tests.xml: $(check_PROGRAMS)
-	( cd tests; $(PYTHON) $(abs_srcdir)/tests/runtests.py --junitxml=tests.xml -v $(abs_srcdir)/tests $(PYTEST_IGNORE); )
+	( cd tests; $(PYTHON) $(abs_srcdir)/tests/runtests.py --junitxml=tests.xml -v $(abs_srcdir)/tests $(PYTEST_IGNORE_ABS); )
 check: tests/tests.xml
 
 clean-local: clean-tests

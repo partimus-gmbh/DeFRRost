@@ -39,7 +39,7 @@ uint32_t zebra_dplane_get_work_limit(void);
 struct zebra_dplane_info {
 #if defined(HAVE_NETLINK)
 	int sock;
-	int seq;
+	uint32_t seq; /* reserved for a context, 0: none (netlink_seq_reserve()) */
 	bool is_cmd;
 #endif
 };
@@ -51,13 +51,12 @@ zebra_dplane_info_from_zns(struct zebra_dplane_info *zns_info,
 {
 #if defined(HAVE_NETLINK)
 	zns_info->is_cmd = is_cmd;
-	if (is_cmd) {
+	if (is_cmd)
 		zns_info->sock = zns->netlink_cmd.sock;
-		zns_info->seq = zns->netlink_cmd.seq;
-	} else {
+	else
 		zns_info->sock = zns->netlink_dplane_in.sock;
-		zns_info->seq = zns->netlink_dplane_in.seq;
-	}
+	/* no number reserved, a request takes its own (netlink_read_next()) */
+	zns_info->seq = 0;
 #endif /* NETLINK */
 }
 
@@ -369,6 +368,9 @@ uint32_t dplane_ctx_list_append_count_max(struct dplane_ctx_list_head *to_list,
 /* Dequeue a context block from the head of caller's tailq */
 struct zebra_dplane_ctx *dplane_ctx_dequeue(struct dplane_ctx_list_head *q);
 struct zebra_dplane_ctx *dplane_ctx_get_head(struct dplane_ctx_list_head *q);
+/* The context after ctx on q, NULL at the end. */
+struct zebra_dplane_ctx *dplane_ctx_get_next(struct dplane_ctx_list_head *q,
+					     struct zebra_dplane_ctx *ctx);
 
 /* Init a list of contexts */
 void dplane_ctx_q_init(struct dplane_ctx_list_head *q);
@@ -529,6 +531,12 @@ const struct prefix *dplane_ctx_get_src(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_set_src(struct zebra_dplane_ctx *ctx, const struct prefix *src);
 
 bool dplane_ctx_is_update(const struct zebra_dplane_ctx *ctx);
+/*
+ * The sequence number of the next message ctx sends: its reserved numbers
+ * one after the other (two for an update), 0 once they are used up or if
+ * none were reserved.
+ */
+uint32_t dplane_ctx_next_seq(struct zebra_dplane_ctx *ctx);
 uint32_t dplane_ctx_get_seq(const struct zebra_dplane_ctx *ctx);
 uint32_t dplane_ctx_get_old_seq(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_set_vrf(struct zebra_dplane_ctx *ctx, vrf_id_t vrf);
