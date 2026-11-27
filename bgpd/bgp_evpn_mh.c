@@ -2528,6 +2528,7 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 			new_es = false;
 	} else
 		es = bgp_evpn_es_new(bgp, esi);
+	UNSET_FLAG(es->flags, BGP_EVPNES_ZEBRA_STALE);
 
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
 		zlog_debug("add local es %s orig-ip %pIA df_pref %u %s", es->esi_str,
@@ -4003,6 +4004,8 @@ int bgp_evpn_local_es_evi_add(struct bgp *bgp, esi_t *esi, vni_t vni)
 				es->esi_str, vni);
 
 	es_evi = bgp_evpn_es_evi_find(es, vpn);
+	if (es_evi)
+		UNSET_FLAG(es_evi->flags, BGP_EVPNES_EVI_ZEBRA_STALE);
 
 	if (es_evi) {
 		if (CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL))
@@ -5421,6 +5424,53 @@ void bgp_evpn_mh_zebra_replay_es(struct bgp *bgp)
 		for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep))
 			if (CHECK_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ACTIVE))
 				bgp_zebra_send_remote_es_vtep(bgp, es_vtep, true);
+}
+
+/*
+ * zebra (re)connected: every local ES and ES-EVI came from the old zebra.
+ * The new one replays those that still exist, see
+ * bgp_evpn_mh_zebra_sweep_stale().
+ */
+void bgp_evpn_mh_zebra_mark_stale(void)
+{
+	struct bgp_evpn_es *es;
+	struct bgp_evpn_es_evi *es_evi;
+	struct listnode *node;
+
+	RB_FOREACH (es, bgp_es_rb_head, &bgp_mh_info->es_rb_tree) {
+		if (!CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL))
+			continue;
+		SET_FLAG(es->flags, BGP_EVPNES_ZEBRA_STALE);
+		for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
+			if (CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL))
+				SET_FLAG(es_evi->flags, BGP_EVPNES_EVI_ZEBRA_STALE);
+	}
+}
+
+/* zebra's replay is complete: drop the local ESs and ES-EVIs it left out. */
+void bgp_evpn_mh_zebra_sweep_stale(struct bgp *bgp)
+{
+	struct bgp_evpn_es *es, *es_next;
+	struct bgp_evpn_es_evi *es_evi;
+	struct listnode *node, *nnode;
+
+	RB_FOREACH_SAFE (es, bgp_es_rb_head, &bgp_mh_info->es_rb_tree, es_next) {
+		for (ALL_LIST_ELEMENTS(es->es_evi_list, node, nnode, es_evi)) {
+			if (!CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_ZEBRA_STALE))
+				continue;
+			UNSET_FLAG(es_evi->flags, BGP_EVPNES_EVI_ZEBRA_STALE);
+			if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
+				zlog_debug("es %s evi %u gone with the old zebra", es->esi_str,
+					   es_evi->vpn->vni);
+			bgp_evpn_local_es_evi_del(bgp, &es->esi, es_evi->vpn->vni);
+		}
+		if (!CHECK_FLAG(es->flags, BGP_EVPNES_ZEBRA_STALE))
+			continue;
+		UNSET_FLAG(es->flags, BGP_EVPNES_ZEBRA_STALE);
+		if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
+			zlog_debug("es %s gone with the old zebra", es->esi_str);
+		bgp_evpn_local_es_del(bgp, &es->esi);
+	}
 }
 
 static void bgp_evpn_nh_zebra_replay(struct hash_bucket *bucket, void *arg)

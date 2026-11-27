@@ -204,6 +204,9 @@ extern int bgp_evpn_local_l3vni_del(vni_t vni, vrf_id_t vrf_id);
 extern void bgp_evpn_instance_down(struct bgp *bgp);
 extern int bgp_evpn_local_vni_del(struct bgp *bgp, vni_t vni);
 extern void bgp_evpn_zebra_connected(struct bgp *bgp);
+extern void bgp_evpn_zebra_replay_done(struct bgp *bgp, bool complete);
+extern void bgp_evpn_zebra_replay_synced(struct bgp *bgp);
+extern void bgp_evpn_zebra_prefix_seen(struct bgp *bgp_vrf, const struct prefix *p, bool add);
 extern int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 				  struct ipaddr *originator_ip,
 				  vrf_id_t tenant_vrf_id,

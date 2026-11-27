@@ -5675,6 +5675,8 @@ static void rib_process_dplane_results(struct event *event)
 
 			case DPLANE_OP_FDB_READ:
 			case DPLANE_OP_NEIGH_READ:
+				zebra_vxlan_evpn_replay_read_done(ctx);
+				break;
 			case DPLANE_OP_TC_QDISC_READ:
 				break;
 			} /* Dispatch by op code */

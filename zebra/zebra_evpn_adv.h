@@ -80,6 +80,8 @@ void zebra_evpn_adv_schedule_if(struct interface *ifp);
  * announced to BGP. Until then nothing is advertised.
  */
 bool zebra_evpn_adv_vni_ready(vni_t vni);
+/* No EVPN waits for an advertisement pass. */
+bool zebra_evpn_adv_idle(void);
 
 /* Whether a local IRB set owns the MAC, or the IP when ip is not NULL. */
 bool zebra_evpn_adv_owns(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,

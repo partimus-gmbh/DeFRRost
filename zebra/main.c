@@ -341,11 +341,19 @@ static const char *const zebra_oper_xpaths[] = {
 	"/frr-services:services",
 };
 
+/* mgmtd applied the initial configuration: what depends on it is complete */
+static void zebra_mgmt_config_init_done(struct mgmt_be_client *client, uintptr_t usr_data)
+{
+	zrouter.mgmt_config_ready = true;
+	zebra_vxlan_evpn_replay_sync_flush();
+}
+
 static const char *const zebra_rpc_xpaths[] = {
 	"/frr-logging",
 };
 
 struct mgmt_be_client_cbs zebra_be_client_data = {
+	.config_init_done = zebra_mgmt_config_init_done,
 	.config_xpaths = zebra_config_xpaths,
 	.nconfig_xpaths = array_size(zebra_config_xpaths),
 	.oper_xpaths = zebra_oper_xpaths,

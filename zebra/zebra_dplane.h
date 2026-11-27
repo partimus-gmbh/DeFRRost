@@ -1239,8 +1239,13 @@ enum zebra_dplane_result dplane_srv6_encap_srcaddr_set(const struct in6_addr *ad
 /*
  * Enqueue EVPN FDB read requests for the dataplane.
  */
-enum zebra_dplane_result dplane_fdb_read(struct zebra_ns *zns);
-enum zebra_dplane_result dplane_neigh_read(struct zebra_ns *zns);
+/*
+ * A full read of the FDB or the neighbors. evpn_replay marks the reads of
+ * the EVPN replay to BGP, see dplane_ctx_is_evpn_replay_read().
+ */
+enum zebra_dplane_result dplane_fdb_read(struct zebra_ns *zns, bool evpn_replay);
+enum zebra_dplane_result dplane_neigh_read(struct zebra_ns *zns, bool evpn_replay);
+bool dplane_ctx_is_evpn_replay_read(const struct zebra_dplane_ctx *ctx);
 enum zebra_dplane_result dplane_fdb_read_for_bridge(struct zebra_ns *zns,
 						    const struct interface *ifp,
 						    const struct interface *br_ifp, vlanid_t vid);

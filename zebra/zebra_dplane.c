@@ -448,6 +448,7 @@ struct dplane_macfdb_read_info {
 	struct ethaddr mac;
 	bool vlan_aware;
 	bool is_vxlan;
+	bool evpn_replay; /* the full read of an EVPN replay to BGP */
 };
 
 /*
@@ -456,6 +457,7 @@ struct dplane_macfdb_read_info {
 struct dplane_neigh_read_info {
 	ifindex_t ifindex;
 	struct ipaddr ip;
+	bool evpn_replay; /* the full read of an EVPN replay to BGP */
 };
 
 /*
@@ -6991,7 +6993,8 @@ enum zebra_dplane_result dplane_srv6_encap_srcaddr_set(const struct in6_addr *ad
 static enum zebra_dplane_result dplane_fdb_read_enqueue(struct zebra_ns *zns, ifindex_t ifindex,
 							ifindex_t br_ifindex, vlanid_t vid,
 							vni_t vni, const struct ethaddr *mac,
-							bool vlan_aware, bool is_vxlan)
+							bool vlan_aware, bool is_vxlan,
+							bool evpn_replay)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	struct zebra_dplane_ctx *ctx;
@@ -7009,6 +7012,7 @@ static enum zebra_dplane_result dplane_fdb_read_enqueue(struct zebra_ns *zns, if
 	ctx->u.macfdb_read.vni = vni;
 	ctx->u.macfdb_read.vlan_aware = vlan_aware;
 	ctx->u.macfdb_read.is_vxlan = is_vxlan;
+	ctx->u.macfdb_read.evpn_replay = evpn_replay;
 	if (mac)
 		ctx->u.macfdb_read.mac = *mac;
 
@@ -7022,7 +7026,7 @@ static enum zebra_dplane_result dplane_fdb_read_enqueue(struct zebra_ns *zns, if
 }
 
 static enum zebra_dplane_result dplane_neigh_read_enqueue(struct zebra_ns *zns, ifindex_t ifindex,
-							  const struct ipaddr *ip)
+							  const struct ipaddr *ip, bool evpn_replay)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	struct zebra_dplane_ctx *ctx;
@@ -7035,6 +7039,7 @@ static enum zebra_dplane_result dplane_neigh_read_enqueue(struct zebra_ns *zns, 
 	dplane_ctx_ns_init_read(ctx, zebra_ns_get());
 
 	ctx->u.neigh_read.ifindex = ifindex;
+	ctx->u.neigh_read.evpn_replay = evpn_replay;
 	if (ip)
 		ctx->u.neigh_read.ip = *ip;
 
@@ -7047,14 +7052,25 @@ static enum zebra_dplane_result dplane_neigh_read_enqueue(struct zebra_ns *zns, 
 	return result;
 }
 
-enum zebra_dplane_result dplane_fdb_read(struct zebra_ns *zns)
+enum zebra_dplane_result dplane_fdb_read(struct zebra_ns *zns, bool evpn_replay)
 {
-	return dplane_fdb_read_enqueue(zns, 0, 0, 0, 0, NULL, false, false);
+	return dplane_fdb_read_enqueue(zns, 0, 0, 0, 0, NULL, false, false, evpn_replay);
 }
 
-enum zebra_dplane_result dplane_neigh_read(struct zebra_ns *zns)
+enum zebra_dplane_result dplane_neigh_read(struct zebra_ns *zns, bool evpn_replay)
 {
-	return dplane_neigh_read_enqueue(zns, 0, NULL);
+	return dplane_neigh_read_enqueue(zns, 0, NULL, evpn_replay);
+}
+
+bool dplane_ctx_is_evpn_replay_read(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	if (ctx->zd_op == DPLANE_OP_FDB_READ)
+		return ctx->u.macfdb_read.evpn_replay;
+	if (ctx->zd_op == DPLANE_OP_NEIGH_READ)
+		return ctx->u.neigh_read.evpn_replay;
+	return false;
 }
 
 enum zebra_dplane_result dplane_fdb_read_for_bridge(struct zebra_ns *zns,
@@ -7064,7 +7080,7 @@ enum zebra_dplane_result dplane_fdb_read_for_bridge(struct zebra_ns *zns,
 	struct zebra_if *br_zif = (struct zebra_if *)br_ifp->info;
 
 	return dplane_fdb_read_enqueue(zns, ifp->ifindex, br_ifp->ifindex, vid, 0, NULL,
-				       IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif), false);
+				       IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif), false, false);
 }
 
 enum zebra_dplane_result dplane_fdb_read_mcast_for_vni(struct zebra_ns *zns,
@@ -7075,7 +7091,7 @@ enum zebra_dplane_result dplane_fdb_read_mcast_for_vni(struct zebra_ns *zns,
 	if (IS_ZEBRA_VXLAN_IF_VNI(zif))
 		return ZEBRA_DPLANE_REQUEST_SUCCESS;
 
-	return dplane_fdb_read_enqueue(zns, ifp->ifindex, 0, 0, vni, NULL, false, true);
+	return dplane_fdb_read_enqueue(zns, ifp->ifindex, 0, 0, vni, NULL, false, true, false);
 }
 
 enum zebra_dplane_result dplane_fdb_read_specific_mac(struct zebra_ns *zns,
@@ -7085,20 +7101,20 @@ enum zebra_dplane_result dplane_fdb_read_specific_mac(struct zebra_ns *zns,
 	struct zebra_if *br_zif = (struct zebra_if *)br_ifp->info;
 
 	return dplane_fdb_read_enqueue(zns, 0, br_ifp->ifindex, vid, 0, mac,
-				       IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif), false);
+				       IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif), false, false);
 }
 
 enum zebra_dplane_result dplane_neigh_read_for_vlan(struct zebra_ns *zns,
 						    const struct interface *vlan_ifp)
 {
-	return dplane_neigh_read_enqueue(zns, vlan_ifp->ifindex, NULL);
+	return dplane_neigh_read_enqueue(zns, vlan_ifp->ifindex, NULL, false);
 }
 
 enum zebra_dplane_result dplane_neigh_read_specific_ip(struct zebra_ns *zns,
 						       const struct ipaddr *ip,
 						       const struct interface *vlan_ifp)
 {
-	return dplane_neigh_read_enqueue(zns, vlan_ifp->ifindex, ip);
+	return dplane_neigh_read_enqueue(zns, vlan_ifp->ifindex, ip, false);
 }
 
 enum zebra_dplane_result dplane_tc_qdisc_read(struct zebra_ns *zns)

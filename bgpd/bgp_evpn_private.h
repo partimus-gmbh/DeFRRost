@@ -379,6 +379,16 @@ struct bgp_evpn_info {
 	/* enable disable dup detect */
 	bool dup_addr_detect;
 
+	/*
+	 * The prefixes zebra had BGP advertise as type-5 routes
+	 * (advertise-subnet), and those of them an earlier zebra gave that the
+	 * new one did not give yet. darrs.
+	 */
+	struct prefix *zebra_prefixes;
+	struct prefix *zebra_stale;
+	/* zebra's replay read the kernel's tables completely */
+	bool zebra_reads_complete;
+
 	/* Detection time(M) */
 	int dad_time;
 	/* Detection max moves(N) */
