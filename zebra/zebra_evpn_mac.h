@@ -82,6 +82,8 @@ struct zebra_mac {
 #define ZEBRA_MAC_IRB_MAC_ONLY 0x1000
 /* The IRB MAC belongs to an anycast set: every node has it */
 #define ZEBRA_MAC_IRB_ANYCAST 0x2000
+/* The dataplane holds the remote MAC static (sticky), see rem_mac_install */
+#define ZEBRA_MAC_REMOTE_DP_STATIC 0x4000
 
 #define ZEBRA_MAC_ALL_LOCAL_FLAGS (ZEBRA_MAC_LOCAL | ZEBRA_MAC_LOCAL_INACTIVE)
 #define ZEBRA_MAC_ALL_PEER_FLAGS                                               \

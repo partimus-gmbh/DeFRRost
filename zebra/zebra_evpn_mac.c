@@ -239,12 +239,24 @@ int zebra_evpn_rem_mac_install(struct zebra_evpn *zevpn, struct zebra_mac *mac,
 		return -1;
 	}
 
+	/*
+	 * The kernel keeps a static, sticky entry so on a replace without
+	 * those flags: a MAC that is no longer static goes away and comes
+	 * back dynamic.
+	 */
+	/* the kernel has it, through an ES's nexthop group not active yet too */
+	if (!sticky && CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DP_STATIC))
+		zebra_evpn_rem_mac_uninstall(zevpn, mac, true /*force*/);
+
 	res = dplane_rem_mac_add(zevpn->vxlan_if, br_ifp, vid, &mac->macaddr, vni->vni, &vtep_ip,
 				 sticky, nhg_id, was_static);
-	if (res != ZEBRA_DPLANE_REQUEST_FAILURE)
-		return 0;
-	else
+	if (res == ZEBRA_DPLANE_REQUEST_FAILURE)
 		return -1;
+	if (sticky)
+		SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DP_STATIC);
+	else
+		UNSET_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DP_STATIC);
+	return 0;
 }
 
 /*
@@ -312,10 +324,10 @@ int zebra_evpn_rem_mac_uninstall(struct zebra_evpn *zevpn,
 	vtep_ip = mac->fwd_info.r_vtep_ip;
 
 	res = dplane_rem_mac_del(ifp, br_ifp, vid, &mac->macaddr, vni->vni, &vtep_ip);
-	if (res != ZEBRA_DPLANE_REQUEST_FAILURE)
-		return 0;
-	else
+	if (res == ZEBRA_DPLANE_REQUEST_FAILURE)
 		return -1;
+	UNSET_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DP_STATIC);
+	return 0;
 }
 
 /*
@@ -2629,6 +2641,12 @@ static void zebra_vxlan_stale_remote_mac_add_l2vni(struct zebra_evpn *zevpn,
 		UNSET_FLAG(mac->flags, ZEBRA_MAC_STICKY);
 		UNSET_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DEF_GW);
 	}
+	/* what the kernel entry is: a later replace that is not static must
+	 * delete it first, see zebra_evpn_rem_mac_install() */
+	if (sticky)
+		SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DP_STATIC);
+	else
+		UNSET_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DP_STATIC);
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("EVPN-GR: Added stale remote %sMAC %pEA (%p) zevpn %p, VTEP %pIA L2VNI %d",
