@@ -29,8 +29,9 @@ Test the EVPN route-target configuration features:
 
 Two routers (r1, AS 65001 and r2, AS 65002) peer via eBGP over a
 back-to-back link. Both carry L3VNI 101 (vrf-101) and L2VNI 201;
-r1 additionally carries L2VNI 202 with a gateway MAC-IP so that it
-originates a type-2 route with the auto route target 65001:202.
+r1 additionally carries L2VNI 202 with an IRB address (frr-services,
+SVI in vrf-202 without L3VNI) so that it originates a type-2 route with
+the auto route target 65001:202.
 
 Because the routers are in different ASes, all cross-router imports
 rely on the local-admin-only (wildcard) matching of the auto route
@@ -38,6 +39,7 @@ targets.
 """
 
 from functools import partial
+import json
 import os
 import sys
 import pytest
@@ -58,7 +60,7 @@ from lib.topolog import logger
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
 
-# MAC/IP of the SVI of L2VNI 202 on r1, advertised as a gateway MAC-IP
+# MAC/IP of the SVI of L2VNI 202 on r1, advertised as an IRB MAC-IP
 # (type-2) route with the auto route target 65001:202. In the per-VNI
 # table MAC-IP routes carrying an IP are keyed by the IP alone with the
 # MAC zeroed (evpn_type2_prefix_vni_ip_copy()); only the global table
@@ -118,11 +120,15 @@ def setup_module(mod):
     ]
 
     # L2VNI 202 only exists on r1; its SVI has a fixed MAC and an IP
-    # address so that r1 originates a gateway MAC-IP (type-2) route.
+    # address, configured as the unique IRB address of a frr-services
+    # bridge domain, so that r1 originates an IRB MAC-IP (type-2) route.
     cmds_vxlan_r1 = [
+        "ip link add vrf-202 type vrf table 202",
+        "ip link set vrf-202 up",
         "ip link add name bridge-202 up address {} type bridge stp_state 0".format(
             GW_MAC
         ),
+        "ip link set bridge-202 master vrf-202",
         "ip link add name vxlan-202 type vxlan id 202 dstport 4789 dev r1-eth0 local 192.168.0.1",
         "ip link set dev vxlan-202 master bridge-202",
         "ip link set vxlan-202 up type bridge_slave learning off flood off mcast_flood off",
@@ -152,6 +158,30 @@ def setup_module(mod):
         router.load_frr_config()
 
     tgen.start_router()
+
+    services = {
+        "frr-services:services": {
+            "domain": [{"name": "dc", "transport": ["vxlan"]}],
+            "l3vpn": [
+                {
+                    "name": "T202",
+                    "vrf": "vrf-202",
+                    "vpls": [
+                        {
+                            "name": "bd202",
+                            "domain": [{"name": "dc", "evpn": {"vni": 202}}],
+                            "irb": {"unique": {"ipv4": {"address": [GW_IP + "/24"]}}},
+                        }
+                    ],
+                }
+            ],
+        }
+    }
+    out = tgen.gears["r1"].net.cmd_nostatus(
+        "vtysh -c 'conf term' -c 'mgmt edit merge /frr-services:services lock commit %s'"
+        % json.dumps(services, separators=(",", ":"))
+    )
+    assert "error" not in out.lower(), out
 
 
 def teardown_module(_mod):
@@ -488,7 +518,7 @@ router bgp 65002
     assert result is None, "r2: wildcard import RT missing from import-rt table"
 
     # r1's type-2 route of VNI 202 (RT 65001:202) must be imported into
-    # r2's VNI 201 via the wildcard RT. Verify the gateway MAC via the
+    # r2's VNI 201 via the wildcard RT. Verify the IRB MAC via the
     # path attributes since the prefix key carries only the IP here.
     expected = {
         GW_TYPE2_VNI_PREFIX: {

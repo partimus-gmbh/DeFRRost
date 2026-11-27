@@ -437,7 +437,7 @@ This test utilizes generic, reusable EVPN helper functions located in `tests/top
 
 4. **`evpn_verify_bgp_vni_state(router, vni_list, expected_fields)`**
    - Verifies L2VNI state using `show bgp l2vpn evpn vni {vni} json`
-   - Supports flexible field validation (RD, advertiseGatewayMacip, inKernel)
+   - Supports flexible field validation (RD, originatorIp, inKernel)
 
 ### EVPN Route Verification
 5. **`evpn_verify_route_advertisement(router, min_type2, min_type3, min_type5)`**

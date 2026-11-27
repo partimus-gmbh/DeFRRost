@@ -10,45 +10,33 @@
 """
 test_anycast_gw_neigh_linkage.py:
 
-Regression test for zebra's EVPN neigh-MAC linkage on gateway MACIP
-takeover.
+Test of zebra's EVPN neigh-MAC linkage when a local IRB
+address takes over a remote neighbor.
 
-Two VTEPs share an anycast gateway subnet, each with its own gateway
-MAC (no macvlan, no EVPN-MH). leaf1 carries the anycast gateway IPs
-on its SVIs and runs advertise-default-gw from the start. leaf2
-starts without the anycast addresses, so it installs leaf1's
-default-gw MAC+IP binding (which leaf1 advertises as Route Type 2 with 
-Default Gateway Extended Community) as an ordinary remote neighbor.
-The test is built so that it should also be valid later when FRR gains
-proper support for RFC 7432 "Default Gateway Extended Community"
-on received routes (basically MAC aliasing of remote default-gw MACs),
-which at the time of writing this text is not the case.
+Two VTEPs share a subnet address, each with its own SVI MAC (no macvlan,
+no EVPN-MH). leaf1 carries the address on its SVIs and announces it from
+the start as the unique IRB address of a frr-services bridge domain. leaf2
+starts without the address, so it installs leaf1's MAC+IP route as an
+ordinary remote neighbor. The same address with a different MAC on each
+node is not a supported gateway layout (that would be RFC 9135 option 2,
+MAC aliasing); here it only drives the takeover.
 
-The test works through the following steps:
+1. leaf1 announces its MAC+IP routes for the address, which leaf2
+   installs as ordinary remote neighbors.
 
-1. leaf1 configures the anycast addresses on its SVIs and has
-   advertise-default-gw enabled in its startup config. It will thus
-   advertise Route Type 2 with Default Gateway Extended Community
-   for those anycast addresses, which leaf2 installs as ordinary
-   remote neighbors (leaf2 does NOT yet have the anycast addresses
-   configured or advertise-default-gw enabled)
-   
-2. leaf2 configures the anycast addresses on its SVIs and then
-   enables advertise-default-gw while the anycast addresses advertised
-   by leaf1 are installed as ordinary remote neighbors.
-   zebra's zebra_evpn_neigh_gw_macip_add reuses the existing neighbor
-   entry and rewrites its MAC binding.
+2. leaf2 gains the address on its SVIs and then configures it as its own
+   unique IRB address while the remote neighbors are installed. zebra's
+   zebra_evpn_neigh_irb_set reuses the existing neighbor entry and rebinds
+   it to leaf2's MAC.
 
-3. leaf1 issues "no advertise-default-gw" and thus withdraws the
-   Route Type 2 with the anycast gateway MACIP bindings and the
-   Default Gateway Extended Community.
-   zebra's zebra_evpn_neigh_del on leaf2 deletes the reused neighbor.
+3. leaf1 removes its bridge domains and so withdraws the routes. leaf2
+   processes the remote MACIP delete for leaf1's MAC.
 
 zebra used to rewrite n->emac in step 2 without re-parenting the
-neighbor onto the gateway MAC, so step 3 freed the neighbor while the
-old MAC's neigh_list still pointed at it. This results in a
-heap-use-after-free in remote_neigh_count, which under ASAN will
-make zebra abort while processing the withdrawal.
+neighbor onto the new MAC, so step 3 freed the neighbor while the old
+MAC's neigh_list still pointed at it. This results in a
+heap-use-after-free in remote_neigh_count, which under ASAN will make
+zebra abort while processing the withdrawal.
 
 The test runs the sequence twice and checks that leaf2 processes the
 withdrawal and stays alive.
@@ -66,7 +54,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.evpn import evpn_verify_bgp_vni_state, evpn_verify_vni_remote_vteps
+from lib.evpn import evpn_verify_vni_remote_vteps
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import (
     create_address_on_interface,
@@ -109,6 +97,8 @@ def config_leaf_dataplane(leaf, name, svi_mac, with_gw_addrs):
     """
     lo_ip = LEAF_LO[name]
 
+    leaf.run("ip link add t10 type vrf table 10")
+    leaf.run("ip link set t10 up")
     leaf.run("ip link add dev bridge type bridge stp_state 0")
     leaf.run("ip link set dev bridge type bridge vlan_filtering 1")
     leaf.run("ip link set dev bridge type bridge mcast_snooping 0")
@@ -139,6 +129,7 @@ def config_leaf_dataplane(leaf, name, svi_mac, with_gw_addrs):
             % (svi, vni)
         )
         leaf.run("ip link set dev %s address %s" % (svi, svi_mac))
+        leaf.run("ip link set dev %s master t10" % svi)
         if with_gw_addrs:
             create_address_on_interface(
                 leaf.tgen, leaf.name, svi, "%s/%d" % (GW_IPS[vni], GW_PLEN)
@@ -160,13 +151,12 @@ def setup_module(mod):
     config_leaf_dataplane(tgen.gears["leaf1"], "leaf1", LEAF_MACS["leaf1"], True)
     config_leaf_dataplane(tgen.gears["leaf2"], "leaf2", LEAF_MACS["leaf2"], False)
 
-    # only leaf1 starts with advertise-default-gw; see module docstring
     for rname, router in tgen.routers().items():
-        router.load_frr_config(
-            os.path.join(CWD, "{}/frr.conf".format(rname)),
-            daemons=["zebra", "staticd", "bgpd"],
-        )
+        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
     tgen.start_router()
+
+    # only leaf1 announces the address from the start; see module docstring
+    set_irb_address(tgen.gears["leaf1"], True)
 
 
 def teardown_module(_mod):
@@ -174,12 +164,44 @@ def teardown_module(_mod):
     tgen.stop_topology()
 
 
-def set_advertise_default_gw(leaf, enable):
-    cfg = "" if enable else "no "
-    leaf.vtysh_cmd(
-        "conf t\nrouter bgp 65000\naddress-family l2vpn evpn\n"
-        "%sadvertise-default-gw" % cfg
-    )
+def set_irb_address(leaf, enable):
+    """Announce the subnet address as the unique IRB address of one
+    frr-services bridge domain per VNI, or remove those bridge domains."""
+    if enable:
+        data = {
+            "frr-services:services": {
+                "domain": [{"name": "dc", "transport": ["vxlan"]}],
+                "l3vpn": [
+                    {
+                        "name": "T10",
+                        "vrf": "t10",
+                        "vpls": [
+                            {
+                                "name": "bd%d" % vni,
+                                "domain": [{"name": "dc", "evpn": {"vni": vni}}],
+                                "irb": {
+                                    "unique": {
+                                        "ipv4": {
+                                            "address": [
+                                                "%s/%d" % (GW_IPS[vni], GW_PLEN)
+                                            ]
+                                        }
+                                    }
+                                },
+                            }
+                            for vni in VNIS
+                        ],
+                    }
+                ],
+            }
+        }
+        cmd = "mgmt edit merge /frr-services:services lock commit " + json.dumps(
+            data, separators=(",", ":")
+        )
+    else:
+        cmd = 'mgmt edit remove /frr-services:services/l3vpn[name="T10"] lock commit'
+    out = leaf.net.cmd_nostatus("vtysh -c 'conf term' -c '%s'" % cmd)
+    assert "error" not in out.lower(), out
 
 
 def set_gw_addrs(leaf, present):
@@ -197,7 +219,7 @@ def check_zebra_gw_addrs(leaf, expect_present):
     processed the netlink address event.
     """
     for vni in VNIS:
-        out = leaf.vtysh_cmd("show interface vlan%d json" % vni, isjson=True)
+        out = leaf.vtysh_cmd("show interface vrf t10 json", isjson=True)
         info = out.get("vlan%d" % vni, {})
         addrs = [c.get("address") for c in info.get("ipAddresses", [])]
         present = "%s/%d" % (GW_IPS[vni], GW_PLEN) in addrs
@@ -389,10 +411,10 @@ def test_evpn_convergence():
 
 def test_gw_bindings_installed_on_peer():
     """
-    leaf1 advertises its SVI MAC + anycast IP per VNI as a default-gw
-    type-2 route and leaf2 installs the binding: leaf1's gateway MAC
-    is a remote MAC in leaf2's zebra. This is the remote neighbor
-    state the takeover in the next test builds on.
+    leaf1 advertises its SVI MAC + the shared IP per VNI as an IRB
+    type-2 route and leaf2 installs the binding: leaf1's MAC is a remote
+    MAC in leaf2's zebra. This is the remote neighbor state the takeover
+    in the next test builds on.
     """
     tgen = _tgen_or_skip()
     test_fn = partial(check_leaf1_gw_bindings_on_leaf2, tgen, True)
@@ -402,16 +424,15 @@ def test_gw_bindings_installed_on_peer():
 
 def test_gw_withdraw_after_local_takeover():
     """
-    leaf2 configures the anycast addresses and enables
-    advertise-default-gw while leaf1's gateway binding for the anycast
-    IP is installed as a remote neighbor, then leaf1 withdraws its
-    gateway bindings. leaf2 must process the withdrawal and stay
-    alive. zebra used to free the taken-over neighbor while it was
-    still linked on the old MAC's neigh_list, which aborts leaf2's
-    zebra under ASAN right here. The addresses arrive only now so that
-    the remote neighbor install above stays valid under the RFC 7432
-    coexistence guards, which refuse to displace an already configured
-    gateway binding.
+    leaf2 gains the shared addresses and configures them as its IRB
+    addresses while leaf1's binding for the IP is installed as a remote
+    neighbor, then leaf1 withdraws its bindings. leaf2 must process the
+    withdrawal and stay alive. zebra must not free the taken-over
+    neighbor while it is still linked on the old MAC's neigh_list, which
+    would abort leaf2's zebra under ASAN right here. The addresses
+    arrive only now so that the remote neighbor install above happens:
+    a local IRB set that owns an address leaves it alone against a
+    peer's route.
     """
     tgen = _tgen_or_skip()
     leaf1 = tgen.gears["leaf1"]
@@ -459,28 +480,10 @@ def test_gw_withdraw_after_local_takeover():
             result,
         )
 
-        # Enabling the gateway advertisement rebinds those neighbors to
-        # leaf2's own gateway MAC. The rebinding itself is not a state
-        # that can be polled for: leaf1's route is still there and wins
-        # the anycast IP back within the same second. Poll instead for
-        # leaf2's own gateway MAC, which the same event creates and
-        # which stays, so it tells us the rebinding has happened.
-        set_advertise_default_gw(leaf2, True)
-
-        # bgpd has taken the knob (it is set globally, so the per-VNI
-        # state reads "Active"). This only says the configuration
-        # arrived, the zebra-side effect is checked right after.
-        test_fn = partial(
-            evpn_verify_bgp_vni_state,
-            leaf2,
-            VNIS,
-            expected_fields={"advertiseGatewayMacip": "Active"},
-        )
-        _, result = topotest.run_and_expect(test_fn, None, count=30, wait=1)
-        assert result is None, "cycle %d: leaf2 did not enable gateway MACIP: %s" % (
-            cycle,
-            result,
-        )
+        # Configuring the address as leaf2's IRB address rebinds those
+        # neighbors to leaf2's own MAC. Poll for leaf2's own MAC, which the
+        # same reconcile creates as a local IRB MAC of the VNIs.
+        set_irb_address(leaf2, True)
 
         test_fn = partial(check_own_gw_mac, leaf2, True)
         _, result = topotest.run_and_expect(test_fn, None, count=30, wait=1)
@@ -491,9 +494,9 @@ def test_gw_withdraw_after_local_takeover():
             result,
         )
 
-        # leaf1 withdraws; the remote MACIP del on leaf2 deletes the
-        # reused neighbor. This step used to be the use-after-free.
-        set_advertise_default_gw(leaf1, False)
+        # leaf1 withdraws; leaf2 processes the remote MACIP delete for
+        # leaf1's MAC. This step is where a use-after-free would show.
+        set_irb_address(leaf1, False)
 
         test_fn = partial(check_leaf1_gw_bindings_on_leaf2, tgen, False)
         _, result = topotest.run_and_expect(test_fn, None, count=30, wait=1)
@@ -510,12 +513,14 @@ def test_gw_withdraw_after_local_takeover():
         )
 
         # Restore the initial single-advertiser state for the next
-        # cycle. leaf1 must only re-advertise after zebra on leaf2 has
-        # processed the address removal: a gateway route that arrives
-        # while the address is still known would be treated as a claim
-        # of a configured gateway binding and never become the remote
-        # neighbor the next cycle builds on.
-        set_advertise_default_gw(leaf2, False)
+        # cycle. leaf1 must only re-advertise after leaf2 has dropped its
+        # IRB address: a route that arrives while leaf2's IRB set owns
+        # the address leaves the local entry alone and never becomes the
+        # remote neighbor the next cycle builds on.
+        set_irb_address(leaf2, False)
+        test_fn = partial(check_own_gw_mac, leaf2, False)
+        _, result = topotest.run_and_expect(test_fn, None, count=30, wait=1)
+        assert result is None, "cycle %d: leaf2 kept its IRB MAC: %s" % (cycle, result)
         set_gw_addrs(leaf2, False)
         test_fn = partial(check_zebra_gw_addrs, leaf2, False)
         _, result = topotest.run_and_expect(test_fn, None, count=30, wait=1)
@@ -523,7 +528,7 @@ def test_gw_withdraw_after_local_takeover():
             cycle,
             result,
         )
-        set_advertise_default_gw(leaf1, True)
+        set_irb_address(leaf1, True)
 
     # leaf2's zebra is still fully responsive
     test_fn = partial(check_vni_remote_vteps, tgen)
