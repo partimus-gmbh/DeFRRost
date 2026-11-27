@@ -17,12 +17,11 @@ no longer possible.
 Router Advertisement
 ====================
 
-.. clicmd:: show ipv6 nd ra-interfaces [vrf <VRFNAME|all>]
+.. clicmd:: show ipv6 nd ra-interfaces
 
-   Show configured route advertisement interfaces. VRF subcommand only
-   applicable for netns-based vrfs.
+   Show configured route advertisement interfaces.
 
-.. clicmd:: clear ipv6 nd prefix X:X::X:X/M interface IFNAME [vrf NAME] [count (1-3)] [valid-lifetime (0-4294967295)] [preferred-lifetime (0-4294967295)]
+.. clicmd:: clear ipv6 nd prefix X:X::X:X/M interface IFNAME [count (1-3)] [valid-lifetime (0-4294967295)] [preferred-lifetime (0-4294967295)]
 
    Send a short burst of router advertisements on the interface that carry the
    prefix with the given lifetimes, so that hosts stop using addresses they
@@ -45,9 +44,8 @@ Router Advertisement
      section 4.6.2 has hosts discard such an option. Default: ``0``
 
    The interface must be operationally up with router advertisements enabled,
-   and at most 16 prefixes can be in flight on an interface at a time. The
-   ``vrf`` keyword is only accepted with netns-based VRFs. While the burst is
-   in progress, ``show interface`` lists the prefix being flushed.
+   and at most 16 prefixes can be in flight on an interface at a time. While
+   the burst is in progress, ``show interface`` lists the prefix being flushed.
 
    Note that RFC 4862 section 5.5.3 does not let a host lower the stored valid
    lifetime of an address below two hours, so the address is deprecated at once
