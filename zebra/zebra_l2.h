@@ -166,10 +166,13 @@ struct zebra_vxlan_vlan_array {
  * of type ZEBRA_IF_VXLAN.
  */
 #define VNI_INFO_FROM_ZEBRA_IF(zif) (&((zif)->l2info.vxl.vni_info))
-#define IS_ZEBRA_VXLAN_IF_SVD(zif)                                             \
-	((zif)->l2info.vxl.vni_info.iftype == ZEBRA_VXLAN_IF_SVD)
-#define IS_ZEBRA_VXLAN_IF_VNI(zif)                                             \
-	((zif)->l2info.vxl.vni_info.iftype == ZEBRA_VXLAN_IF_VNI)
+/* l2info is a union: its VXLAN part is valid on VXLAN interfaces only */
+#define IS_ZEBRA_VXLAN_IF_SVD(zif)                                                                \
+	((zif)->zif_type == ZEBRA_IF_VXLAN &&                                                     \
+	 (zif)->l2info.vxl.vni_info.iftype == ZEBRA_VXLAN_IF_SVD)
+#define IS_ZEBRA_VXLAN_IF_VNI(zif)                                                                \
+	((zif)->zif_type == ZEBRA_IF_VXLAN &&                                                     \
+	 (zif)->l2info.vxl.vni_info.iftype == ZEBRA_VXLAN_IF_VNI)
 #define VLAN_ID_FROM_ZEBRA_IF(zif) (zif)->l2info.vl.vid
 
 #define BRIDGE_FROM_ZEBRA_IF(zif) (&((zif)->l2info.br.bridge))
