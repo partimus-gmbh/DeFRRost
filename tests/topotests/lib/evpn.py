@@ -4438,3 +4438,37 @@ def evpn_verify_imported_route(
 
 
 evpn_verify_imported_route._last_failure = {}
+
+
+def evpn_vxlan_dynamic_nh_fdb_reject(router):
+    """Whether the kernel refuses a dynamic VXLAN FDB entry with a nexthop
+    ID, the way zebra installs an EVPN-MH remote MAC: the kernel's error
+    text if it does, None if it accepts the entry.
+
+    Kernels with 98fc57d16744 ("vxlan: Reject dynamic FDB entries with a
+    nexthop ID", also in stable releases) refuse it until they get
+    7308ef8b4a67 ("vxlan: Stop rejecting dynamic FDB entries with a nexthop
+    ID"). On those kernels zebra cannot install ES MACs, so tests that check
+    the kernel's ES MAC entries skip. The probe runs in its own network
+    namespace and leaves nothing behind.
+
+    Example::
+
+        reason = evpn_vxlan_dynamic_nh_fdb_reject(tgen.gears["torm11"])
+        if reason:
+            pytest.skip(reason)
+    """
+    script = (
+        "ip link add vxprobe type vxlan id 4242 dstport 4789 local 127.0.0.1"
+        " nolearning"
+        " && ip nexthop add id 77701 via 127.0.0.2 fdb"
+        " && ip nexthop add id 77702 group 77701 fdb"
+        " && bridge fdb add 02:00:00:77:77:01 dev vxprobe self dynamic nhid 77702"
+    )
+    out = router.run("unshare -n sh -c %s 2>&1; echo rc=$?" % shlex.quote(script))
+    rc = out.strip().rsplit("rc=", 1)[-1]
+    if rc == "0":
+        return None
+    return "kernel refuses a dynamic VXLAN FDB entry with a nexthop ID: %s" % (
+        out.strip().rsplit("rc=", 1)[0].strip() or "rc " + rc
+    )
