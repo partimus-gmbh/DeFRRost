@@ -78,17 +78,9 @@ struct bgpevpn {
 
 	struct bgp *bgp_vrf; /* back pointer to the vrf instance */
 
-					   /* Flag to indicate if we are
-					    * advertising the g/w mac ip for
-					    * this VNI*/
-	uint8_t advertise_gw_macip;
-
 	/* Flag to indicate if we are
 	 * advertising subnet for this VNI */
 	uint8_t advertise_subnet;
-
-	/* Flag to indicate if we are advertising the svi mac ip for this VNI*/
-	uint8_t advertise_svi_macip;
 
 	/* Id for deriving the RD
 	 * automatically for this VNI */
@@ -394,9 +386,6 @@ struct bgp_evpn_info {
 	bool dad_freeze;
 	/* Recovery time */
 	uint32_t dad_freeze_time;
-
-	/* EVPN enable - advertise svi macip routes */
-	int advertise_svi_macip;
 
 	/* MAC-VRF Site-of-Origin
 	 * - added to all routes exported from L2VNI
@@ -970,16 +959,6 @@ static inline void es_get_system_mac(esi_t *esi,
 	 * the system mac starts at val[1]
 	 */
 	memcpy(mac, &esi->val[1], ETH_ALEN);
-}
-
-static inline bool bgp_evpn_is_svi_macip_enabled(struct bgpevpn *vpn)
-{
-	struct bgp *bgp_evpn = NULL;
-
-	bgp_evpn = bgp_get_evpn();
-
-	return (bgp_evpn->evpn_info->advertise_svi_macip ||
-		vpn->advertise_svi_macip);
 }
 
 static inline bool bgp_evpn_is_path_local(struct bgp *bgp,

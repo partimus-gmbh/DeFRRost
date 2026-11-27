@@ -626,8 +626,6 @@ void zebra_interface_address_add_update(struct interface *ifp,
 			EC_ZEBRA_ADVERTISING_UNUSABLE_ADDR,
 			"advertising address to clients that is not yet usable.");
 
-	zebra_vxlan_add_del_gw_macip(ifp, ifc->address, 1);
-
 	router_id_add_address(ifc);
 
 	frr_each (zserv_client_list, &zrouter.client_list, client) {
@@ -656,8 +654,6 @@ void zebra_interface_address_delete_update(struct interface *ifp,
 			   ifp->vrf->name, ifp->vrf->vrf_id, zvrf ? zvrf->table_id : 0,
 			   ifc->address, ifp->name);
 	}
-
-	zebra_vxlan_add_del_gw_macip(ifp, ifc->address, 0);
 
 	router_id_del_address(ifc);
 

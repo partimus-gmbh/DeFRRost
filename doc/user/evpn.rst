@@ -404,7 +404,6 @@ corresponding Linux interface configuration is correct, compatible, and active:
     address-family l2vpn evpn
      neighbor 192.168.122.12 activate
      advertise-all-vni
-     advertise-svi-ip
     exit-address-family
    exit
    !
@@ -473,9 +472,9 @@ In this example, we plan to exchange EVPN routes with 192.168.122.12, so we
 will activate the l2vpn evpn address-family for this peer in order to allow
 EVPN NLRI to be advertised and received.
 
-The ``advertise-svi-ip`` command also belongs in the BGP instance where EVPN is
-enabled. This command tells FRR to originate "self" Type-2 routes for all the
-MAC/IP pairs associated with the local SVI interfaces.
+FRR originates "self" Type-2 routes for the IRB and gateway addresses of the
+bridge domains configured in frr-services, not for addresses it finds on an
+SVI.
 
 .. code-block:: frr
 
@@ -489,7 +488,6 @@ MAC/IP pairs associated with the local SVI interfaces.
     address-family l2vpn evpn
      neighbor 192.168.122.12 activate
      advertise-all-vni
-     advertise-svi-ip
     exit-address-family
    exit
 

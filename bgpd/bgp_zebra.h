@@ -107,12 +107,7 @@ extern struct interface *if_lookup_by_ipv6(struct in6_addr *addr,
 extern struct interface *if_lookup_by_ipv6_exact(struct in6_addr *addr,
 						 ifindex_t ifindex,
 						 vrf_id_t vrf_id);
-extern int bgp_zebra_advertise_subnet(struct bgp *bgp, int advertise,
-				      vni_t vni);
-extern int bgp_zebra_advertise_gw_macip(struct bgp *bgp, int advertise,
-					vni_t vni);
-extern int bgp_zebra_advertise_svi_macip(struct bgp *bgp, int advertise,
-					 vni_t vni);
+extern int bgp_zebra_advertise_subnet(struct bgp *bgp, int advertise, vni_t vni);
 extern int bgp_zebra_advertise_all_vni(struct bgp *bgp, int advertise);
 extern int bgp_zebra_dup_addr_detection(struct bgp *bgp);
 extern int bgp_zebra_vxlan_flood_control(struct bgp *bgp, struct bgpevpn *evpn);

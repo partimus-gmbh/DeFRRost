@@ -470,10 +470,6 @@ void zebra_evpn_update_all_es(struct zebra_evpn *zevpn)
 {
 	struct zebra_evpn_es_evi *es_evi;
 	struct listnode *node;
-	struct interface *vlan_if;
-	struct interface *vxlan_if;
-	struct zebra_if *vxlan_zif;
-	struct zebra_vxlan_vni *vni;
 
 	/* the EVPN is now eligible as a base for EVPN-MH */
 	if (zebra_evpn_send_to_client_ok(zevpn))
@@ -483,24 +479,6 @@ void zebra_evpn_update_all_es(struct zebra_evpn *zevpn)
 
 	for (ALL_LIST_ELEMENTS_RO(zevpn->local_es_evi_list, node, es_evi))
 		zebra_evpn_es_evi_re_eval_send_to_client(es_evi);
-
-	/* reinstall SVI MAC */
-	vxlan_if = zevpn->vxlan_if;
-	if (vxlan_if) {
-		vxlan_zif = vxlan_if->info;
-		if (if_is_operative(vxlan_if)
-		    && vxlan_zif->brslave_info.br_if) {
-			vni = zebra_vxlan_if_vni_find(vxlan_zif, zevpn->vni);
-			/* VLAN-VNI mappings may not exist */
-			if (vni) {
-				vlan_if = zvni_map_to_svi(
-					vni->access_vlan,
-					vxlan_zif->brslave_info.br_if);
-				if (vlan_if)
-					zebra_evpn_acc_bd_svi_mac_add(vlan_if);
-			}
-		}
-	}
 }
 
 /*****************************************************************************/
@@ -602,9 +580,6 @@ static void zebra_evpn_acc_vl_free(struct zebra_evpn_access_bd *acc_bd)
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
 		zlog_debug("access vlan %d del", acc_bd->vid);
 
-	if (acc_bd->vlan_zif && acc_bd->zevpn && acc_bd->zevpn->mac_table)
-		zebra_evpn_mac_svi_del(acc_bd->vlan_zif->ifp, acc_bd->zevpn);
-
 	/* cleanup resources maintained against the ES */
 	list_delete(&acc_bd->mbr_zifs);
 
@@ -680,26 +655,12 @@ void zebra_evpn_acc_bd_svi_set(struct zebra_if *vlan_zif,
 				   tmp_br_zif->ifp->name, vlan_zif->ifp->name);
 
 		acc_bd->vlan_zif = vlan_zif;
-		if (acc_bd->zevpn)
-			zebra_evpn_mac_svi_add(acc_bd->vlan_zif->ifp,
-					       acc_bd->zevpn);
 	} else if (acc_bd->vlan_zif) {
 		if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
 			zlog_debug("vlan %d bridge %s SVI clear", vid,
 				   tmp_br_zif->ifp->name);
 		acc_bd->vlan_zif = NULL;
-		if (acc_bd->zevpn && acc_bd->zevpn->mac_table)
-			zebra_evpn_mac_svi_del(vlan_zif->ifp, acc_bd->zevpn);
 	}
-}
-
-/* On some events macs are force-flushed. This api can be used to reinstate
- * the svi-mac after such cleanup-events.
- */
-void zebra_evpn_acc_bd_svi_mac_add(struct interface *vlan_if)
-{
-	zebra_evpn_acc_bd_svi_set(vlan_if->info, NULL,
-				  if_is_operative(vlan_if));
 }
 
 /* called when a EVPN-L2VNI is set or cleared against a BD */
@@ -723,15 +684,6 @@ static void zebra_evpn_acc_bd_evpn_set(struct zebra_evpn_access_bd *acc_bd,
 			zebra_evpn_local_es_evi_add(zif->es_info.es, zevpn);
 		else if (old_zevpn)
 			zebra_evpn_local_es_evi_del(zif->es_info.es, old_zevpn);
-	}
-
-	if (acc_bd->vlan_zif) {
-		if (zevpn)
-			zebra_evpn_mac_svi_add(acc_bd->vlan_zif->ifp,
-					       acc_bd->zevpn);
-		else if (old_zevpn && old_zevpn->mac_table)
-			zebra_evpn_mac_svi_del(acc_bd->vlan_zif->ifp,
-					       old_zevpn);
 	}
 }
 
@@ -1013,22 +965,6 @@ void zebra_evpn_vl_mbr_deref(uint16_t vid, struct zebra_if *zif)
 
 	/* if there are no other references the access_bd can be freed */
 	zebra_evpn_acc_bd_free_on_deref(acc_bd);
-}
-
-static void zebra_evpn_acc_vl_adv_svi_mac_cb(struct hash_bucket *bucket,
-					     void *ctxt)
-{
-	struct zebra_evpn_access_bd *acc_bd = bucket->data;
-
-	if (acc_bd->vlan_zif && acc_bd->zevpn)
-		zebra_evpn_mac_svi_add(acc_bd->vlan_zif->ifp, acc_bd->zevpn);
-}
-
-/* called when advertise SVI MAC is enabled on the switch */
-static void zebra_evpn_acc_vl_adv_svi_mac_all(void)
-{
-	hash_iterate(zmh_info->evpn_vlan_table,
-		     zebra_evpn_acc_vl_adv_svi_mac_cb, NULL);
 }
 
 static void zebra_evpn_acc_vl_json_fill(struct zebra_evpn_access_bd *acc_bd,
@@ -2498,20 +2434,6 @@ static void zebra_evpn_mh_advertise_reach_neigh_only(void)
 	 */
 }
 
-/* On config of first local-ES turn on advertisement of local SVI-MAC */
-static void zebra_evpn_mh_advertise_svi_mac(void)
-{
-	if (zmh_info->flags & ZEBRA_EVPN_MH_ADV_SVI_MAC)
-		return;
-
-	zmh_info->flags |= ZEBRA_EVPN_MH_ADV_SVI_MAC;
-	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("evpn-mh: advertise SVI MAC");
-
-	/* walk through all SVIs and see if we need to advertise the MAC */
-	zebra_evpn_acc_vl_adv_svi_mac_all();
-}
-
 static void zebra_evpn_es_df_delay_exp_cb(struct event *t)
 {
 	struct zebra_evpn_es *es;
@@ -2535,7 +2457,6 @@ static void zebra_evpn_mh_on_first_local_es(void)
 {
 	zebra_evpn_mh_dup_addr_detect_off();
 	zebra_evpn_mh_advertise_reach_neigh_only();
-	zebra_evpn_mh_advertise_svi_mac();
 }
 
 static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es,

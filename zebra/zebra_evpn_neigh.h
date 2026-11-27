@@ -294,9 +294,6 @@ void zebra_evpn_print_dad_neigh_hash_detail(struct neigh_walk_ctx *ctx,
 void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, struct zebra_vrf *zvrf,
 				       const struct ipaddr *ipaddr, struct zebra_mac *mac,
 				       struct ipaddr *vtep_ip, uint8_t flags, uint32_t seq);
-int zebra_evpn_neigh_gw_macip_add(struct interface *ifp,
-				  struct zebra_evpn *zevpn, struct ipaddr *ip,
-				  struct zebra_mac *mac);
 void zebra_evpn_neigh_remote_uninstall(struct zebra_evpn *zevpn,
 				       struct zebra_vrf *zvrf,
 				       struct zebra_neigh *n,

@@ -113,27 +113,10 @@ struct l2vni_walk_ctx {
 	uint64_t gr_cleanup_time;
 };
 
-int advertise_gw_macip_enabled(struct zebra_evpn *zevpn);
-int advertise_svi_macip_enabled(struct zebra_evpn *zevpn);
 void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt);
 void zebra_evpn_print_hash(struct hash_bucket *bucket, void *ctxt[]);
 void zebra_evpn_print_hash_detail(struct hash_bucket *bucket, void *data);
-int zebra_evpn_add_macip_for_intf(struct interface *ifp,
-				  struct zebra_evpn *zevpn);
-int zebra_evpn_del_macip_for_intf(struct interface *ifp,
-				  struct zebra_evpn *zevpn);
-int zebra_evpn_advertise_subnet(struct zebra_evpn *zevpn, struct interface *ifp,
-				int advertise);
-int zebra_evpn_gw_macip_add(struct interface *ifp, struct zebra_evpn *zevpn,
-			    struct ethaddr *macaddr, struct ipaddr *ip);
-int zebra_evpn_gw_macip_del(struct interface *ifp, struct zebra_evpn *zevpn,
-			    struct ipaddr *ip);
-void zebra_evpn_gw_macip_del_for_evpn_hash(struct hash_bucket *bucket,
-					   void *ctxt);
-void zebra_evpn_gw_macip_add_for_evpn_hash(struct hash_bucket *bucket,
-					   void *ctxt);
-void zebra_evpn_svi_macip_del_for_evpn_hash(struct hash_bucket *bucket,
-					    void *ctxt);
+int zebra_evpn_advertise_subnet(struct zebra_evpn *zevpn, struct interface *ifp, int advertise);
 struct zebra_evpn *zebra_evpn_map_vlan(struct interface *ifp,
 				       struct interface *br_if, vlanid_t vid);
 struct zebra_evpn *zebra_evpn_from_svi(struct interface *ifp,

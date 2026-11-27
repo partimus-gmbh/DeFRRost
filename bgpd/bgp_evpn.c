@@ -8453,16 +8453,12 @@ void bgp_evpn_handle_pip_ip_change(struct interface *ifp)
 
 		update_advertise_vrf_routes(bgp_vrf);
 
-		/* the SVI MAC-IP routes of the L2VNIs carry it as well */
+		/* the IRB identity MAC-IP routes of the L2VNIs carry it as well */
 		if (!bgp_evpn)
 			continue;
 
-		for (ALL_LIST_ELEMENTS_RO(bgp_vrf->l2vnis, vni_node, vpn)) {
-			if (!bgp_evpn_is_svi_macip_enabled(vpn))
-				continue;
-
+		for (ALL_LIST_ELEMENTS_RO(bgp_vrf->l2vnis, vni_node, vpn))
 			update_routes_for_vni(bgp_evpn, vpn);
-		}
 	}
 }
 
@@ -8911,13 +8907,6 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 	 * removed while the VNI was down, or by a bgpd restart.
 	 */
 	bgp_zebra_vxlan_flood_control(bgp, vpn);
-
-	/* If we are advertising gateway mac-ip
-	   It needs to be conveyed again to zebra */
-	bgp_zebra_advertise_gw_macip(bgp, vpn->advertise_gw_macip, vpn->vni);
-
-	/* advertise svi mac-ip knob to zebra */
-	bgp_zebra_advertise_svi_macip(bgp, vpn->advertise_svi_macip, vpn->vni);
 
 	bgp_evpn_l2vni_remote_route_processing(vpn);
 

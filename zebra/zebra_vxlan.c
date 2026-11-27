@@ -4361,14 +4361,6 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 	num_vnis = num_l2vnis + num_l3vnis;
 
 	if (uj) {
-		json_object_string_add(json, "advertiseGatewayMacip",
-				       zvrf->advertise_gw_macip ? "Yes" : "No");
-		json_object_string_add(json, "advertiseSviMacip",
-				       zvrf->advertise_svi_macip ? "Yes"
-								 : "No");
-		json_object_string_add(json, "advertiseSviMac",
-				       zebra_evpn_mh_do_adv_svi_mac() ? "Yes"
-								      : "No");
 		json_object_int_add(json, "numVnis", num_vnis);
 		json_object_int_add(json, "numL2Vnis", num_l2vnis);
 		json_object_int_add(json, "numL3Vnis", num_l3vnis);
@@ -4388,12 +4380,6 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 	} else {
 		vty_out(vty, "L2 VNIs: %u\n", num_l2vnis);
 		vty_out(vty, "L3 VNIs: %u\n", num_l3vnis);
-		vty_out(vty, "Advertise gateway mac-ip: %s\n",
-			zvrf->advertise_gw_macip ? "Yes" : "No");
-		vty_out(vty, "Advertise svi mac-ip: %s\n",
-			zvrf->advertise_svi_macip ? "Yes" : "No");
-		vty_out(vty, "Advertise svi mac: %s\n",
-			zebra_evpn_mh_do_adv_svi_mac() ? "Yes" : "No");
 		vty_out(vty, "Duplicate address detection: %s\n",
 			zebra_evpn_do_dup_addr_detect(zvrf) ? "Enable"
 							    : "Disable");
@@ -5378,129 +5364,6 @@ stream_failure:
 }
 
 /*
- * Add/Del gateway macip to evpn
- * g/w can be:
- *  1. SVI interface on a vlan aware bridge
- *  2. SVI interface on a vlan unaware bridge
- *  3. vrr interface (MACVLAN) associated to a SVI
- * We advertise macip routes for an interface if it is associated to VxLan vlan
- */
-int zebra_vxlan_add_del_gw_macip(struct interface *ifp, const struct prefix *p,
-				 int add)
-{
-	struct ipaddr ip;
-	struct ethaddr macaddr;
-	struct zebra_evpn *zevpn = NULL;
-
-	memset(&ip, 0, sizeof(ip));
-	memset(&macaddr, 0, sizeof(macaddr));
-
-	/* Check if EVPN is enabled. */
-	if (!is_evpn_enabled())
-		return 0;
-
-	if (IS_ZEBRA_IF_MACVLAN(ifp)) {
-		struct interface *svi_if =
-			NULL; /* SVI corresponding to the MACVLAN */
-		struct zebra_if *ifp_zif =
-			NULL; /* Zebra daemon specific info for MACVLAN */
-		struct zebra_if *svi_if_zif =
-			NULL; /* Zebra daemon specific info for SVI*/
-
-		ifp_zif = ifp->info;
-		if (!ifp_zif)
-			return -1;
-
-		/*
-		 * for a MACVLAN interface the link represents the svi_if
-		 */
-		svi_if = ifp_zif->link;
-		if (!svi_if) {
-			if (IS_ZEBRA_DEBUG_VXLAN)
-				zlog_debug("MACVLAN %s(%u) without link information", ifp->name,
-					   ifp->ifindex);
-			return -1;
-		}
-
-		if (IS_ZEBRA_IF_VLAN(svi_if)) {
-			/*
-			 * If it is a vlan aware bridge then the link gives the
-			 * bridge information
-			 */
-			struct interface *svi_if_link = NULL;
-
-			svi_if_zif = svi_if->info;
-			if (svi_if_zif) {
-				svi_if_link = svi_if_zif->link;
-				zevpn = zebra_evpn_from_svi(svi_if,
-							    svi_if_link);
-			}
-		} else if (IS_ZEBRA_IF_BRIDGE(svi_if)) {
-			/*
-			 * If it is a vlan unaware bridge then svi is the bridge
-			 * itself
-			 */
-			zevpn = zebra_evpn_from_svi(svi_if, svi_if);
-		}
-	} else if (IS_ZEBRA_IF_VLAN(ifp)) {
-		struct zebra_if *svi_if_zif =
-			NULL; /* Zebra daemon specific info for SVI */
-		struct interface *svi_if_link =
-			NULL; /* link info for the SVI = bridge info */
-
-		svi_if_zif = ifp->info;
-		if (svi_if_zif) {
-			svi_if_link = svi_if_zif->link;
-			if (svi_if_link)
-				zevpn = zebra_evpn_from_svi(ifp, svi_if_link);
-		}
-	} else if (IS_ZEBRA_IF_BRIDGE(ifp)) {
-		zevpn = zebra_evpn_from_svi(ifp, ifp);
-	}
-
-	if (!zevpn)
-		return 0;
-
-	if (!zevpn->vxlan_if) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("VNI %u hash %p doesn't have intf upon MACVLAN up", zevpn->vni,
-				   zevpn);
-		return -1;
-	}
-
-	/* VRR IP is advertised only if gw-macip-adv-enabled */
-	if (IS_ZEBRA_IF_MACVLAN(ifp)) {
-		if (!advertise_gw_macip_enabled(zevpn))
-			return 0;
-	} else {
-		/* SVI IP is advertised if gw or svi macip-adv-enabled */
-		if (!advertise_svi_macip_enabled(zevpn)
-		    && !advertise_gw_macip_enabled(zevpn))
-			return 0;
-	}
-
-	memcpy(&macaddr.octet, ifp->hw_addr, ETH_ALEN);
-
-	if (p->family == AF_INET) {
-		ip.ipa_type = IPADDR_V4;
-		memcpy(&(ip.ipaddr_v4), &(p->u.prefix4),
-		       sizeof(struct in_addr));
-	} else if (p->family == AF_INET6) {
-		ip.ipa_type = IPADDR_V6;
-		memcpy(&(ip.ipaddr_v6), &(p->u.prefix6),
-		       sizeof(struct in6_addr));
-	}
-
-
-	if (add)
-		zebra_evpn_gw_macip_add(ifp, zevpn, &macaddr, &ip);
-	else
-		zebra_evpn_gw_macip_del(ifp, zevpn, &ip);
-
-	return 0;
-}
-
-/*
  * Handle SVI interface going down.
  * SVI can be associated to either L3-VNI or L2-VNI.
  * For L2-VNI: At this point, this is a NOP since
@@ -5609,12 +5472,6 @@ int zebra_vxlan_svi_up(struct interface *ifp, struct interface *link_if)
 
 		/* Link the SVI from the access VLAN */
 		zebra_evpn_acc_bd_svi_set(ifp->info, link_if->info, true);
-
-		/* Update MACIP routes created by advertise-svi-ip */
-		if (advertise_svi_macip_enabled(zevpn)) {
-			zebra_evpn_del_macip_for_intf(ifp, zevpn);
-			zebra_evpn_add_macip_for_intf(ifp, zevpn);
-		}
 	}
 
 	return 0;
@@ -5982,110 +5839,8 @@ stream_failure:
 }
 
 /*
- * Handle message from client to enable/disable advertisement of svi macip
- * routes
- */
-void zebra_vxlan_advertise_svi_macip(ZAPI_HANDLER_ARGS)
-{
-	struct stream *s;
-	int advertise;
-	vni_t vni = 0;
-	struct zebra_evpn *zevpn = NULL;
-	struct interface *ifp = NULL;
-
-	if (!EVPN_ENABLED(zvrf)) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("EVPN SVI-MACIP Adv for non-EVPN VRF %u", zvrf_id(zvrf));
-		return;
-	}
-
-	s = msg;
-	STREAM_GETC(s, advertise);
-	STREAM_GETL(s, vni);
-
-	if (!vni) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("EVPN SVI-MACIP Adv %s, currently %s",
-				   advertise ? "enabled" : "disabled",
-				   advertise_svi_macip_enabled(NULL)
-					   ? "enabled"
-					   : "disabled");
-
-		if (zvrf->advertise_svi_macip == advertise)
-			return;
-
-
-		zvrf->advertise_svi_macip = advertise;
-		if (advertise)
-			hash_iterate(zvrf->evpn_table,
-				     zebra_evpn_gw_macip_add_for_evpn_hash,
-				     NULL);
-		else
-			hash_iterate(zvrf->evpn_table, zebra_evpn_svi_macip_del_for_evpn_hash,
-				     NULL);
-
-	} else {
-		struct zebra_if *zif = NULL;
-		struct interface *vlan_if = NULL;
-		struct zebra_vxlan_vni *zl2_info_vni;
-		int old_advertise;
-
-		zevpn = zebra_evpn_lookup(vni);
-		if (!zevpn)
-			return;
-
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug(
-				"EVPN SVI macip Adv %s on VNI %d, currently %s",
-				advertise ? "enabled" : "disabled", vni,
-				advertise_svi_macip_enabled(zevpn)
-					? "enabled"
-					: "disabled");
-
-		old_advertise = advertise_svi_macip_enabled(zevpn);
-
-		/* Store flag even though SVI is not present.
-		 * Once SVI comes up triggers self MAC-IP route add.
-		 */
-		zevpn->advertise_svi_macip = advertise;
-		if (advertise_svi_macip_enabled(zevpn) == old_advertise)
-			return;
-
-		ifp = zevpn->vxlan_if;
-		if (!ifp)
-			return;
-
-		zif = ifp->info;
-
-		/* If down or not mapped to a bridge, we're done. */
-		if (!if_is_operative(ifp) || !zif->brslave_info.br_if)
-			return;
-
-		zl2_info_vni = zebra_vxlan_if_vni_find(zif, vni);
-		if (!zl2_info_vni)
-			return;
-
-		vlan_if = zvni_map_to_svi(zl2_info_vni->access_vlan,
-					  zif->brslave_info.br_if);
-		if (!vlan_if)
-			return;
-
-		if (advertise) {
-			/* Add primary SVI MAC-IP */
-			zebra_evpn_add_macip_for_intf(vlan_if, zevpn);
-		} else if (!advertise_gw_macip_enabled(zevpn)) {
-			/* Del primary SVI MAC-IP */
-			zebra_evpn_del_macip_for_intf(vlan_if, zevpn);
-		}
-	}
-
-stream_failure:
-	return;
-}
-
-/*
- * Handle message from client to enable/disable advertisement of g/w macip
- * routes
+ * Handle message from client to enable/disable advertisement of the SVI
+ * subnet
  */
 void zebra_vxlan_advertise_subnet(ZAPI_HANDLER_ARGS)
 {
@@ -6152,125 +5907,6 @@ stream_failure:
 }
 
 /*
- * Handle message from client to enable/disable advertisement of g/w macip
- * routes
- */
-void zebra_vxlan_advertise_gw_macip(ZAPI_HANDLER_ARGS)
-{
-	struct stream *s;
-	int advertise;
-	vni_t vni = 0;
-	struct zebra_evpn *zevpn = NULL;
-	struct interface *ifp = NULL;
-
-	if (!EVPN_ENABLED(zvrf)) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("EVPN GW-MACIP Adv for non-EVPN VRF %u", zvrf_id(zvrf));
-		return;
-	}
-
-	s = msg;
-	STREAM_GETC(s, advertise);
-	STREAM_GETL(s, vni);
-
-	if (!vni) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("EVPN gateway macip Adv %s, currently %s",
-				   advertise ? "enabled" : "disabled",
-				   advertise_gw_macip_enabled(NULL)
-					   ? "enabled"
-					   : "disabled");
-
-		if (zvrf->advertise_gw_macip == advertise)
-			return;
-
-		zvrf->advertise_gw_macip = advertise;
-
-		/* zevpn is NULL in the global branch; the walkers re-check
-		 * the per-EVPN override themselves.
-		 */
-		if (advertise_gw_macip_enabled(NULL))
-			hash_iterate(zvrf->evpn_table,
-				     zebra_evpn_gw_macip_add_for_evpn_hash,
-				     NULL);
-		else
-			hash_iterate(zvrf->evpn_table,
-				     zebra_evpn_gw_macip_del_for_evpn_hash,
-				     NULL);
-
-	} else {
-		struct zebra_if *zif = NULL;
-		struct interface *vlan_if = NULL;
-		struct interface *vrr_if = NULL;
-		struct zebra_vxlan_vni *zl2_info_vni = NULL;
-		int old_advertise;
-
-		zevpn = zebra_evpn_lookup(vni);
-		if (!zevpn)
-			return;
-
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug(
-				"EVPN gateway macip Adv %s on VNI %d, currently %s",
-				advertise ? "enabled" : "disabled", vni,
-				advertise_gw_macip_enabled(zevpn) ? "enabled"
-								  : "disabled");
-
-		old_advertise = advertise_gw_macip_enabled(zevpn);
-		frrtrace(3, frr_zebra, zebra_vxlan_advertise_gw_macip, advertise, vni,
-			 old_advertise);
-
-		zevpn->advertise_gw_macip = advertise;
-		if (advertise_gw_macip_enabled(zevpn) == old_advertise)
-			return;
-
-		ifp = zevpn->vxlan_if;
-		if (!ifp)
-			return;
-
-		zif = ifp->info;
-
-		/* If down or not mapped to a bridge, we're done. */
-		if (!if_is_operative(ifp) || !zif->brslave_info.br_if)
-			return;
-
-		zl2_info_vni = zebra_vxlan_if_vni_find(zif, vni);
-		if (!zl2_info_vni)
-			return;
-
-		vlan_if = zvni_map_to_svi(zl2_info_vni->access_vlan,
-					  zif->brslave_info.br_if);
-		if (!vlan_if)
-			return;
-
-		if (advertise_gw_macip_enabled(zevpn)) {
-			/* Add primary SVI MAC-IP */
-			zebra_evpn_add_macip_for_intf(vlan_if, zevpn);
-
-			/* Add VRR MAC-IP - if any*/
-			vrr_if = zebra_get_vrr_intf_for_svi(vlan_if);
-			if (vrr_if)
-				zebra_evpn_add_macip_for_intf(vrr_if, zevpn);
-		} else {
-			/* Del primary MAC-IP */
-			zebra_evpn_del_macip_for_intf(vlan_if, zevpn);
-
-			/* Re-advertise it as an SVI route, if enabled. */
-			if (advertise_svi_macip_enabled(zevpn))
-				zebra_evpn_add_macip_for_intf(vlan_if, zevpn);
-
-			/* Del VRR MAC-IP - if any*/
-			vrr_if = zebra_get_vrr_intf_for_svi(vlan_if);
-			if (vrr_if)
-				zebra_evpn_del_macip_for_intf(vrr_if, zevpn);
-		}
-	}
-
-stream_failure:
-	return;
-}
-
-/*
  * Handle message from client to learn (or stop learning) about VNIs and MACs.
  * When enabled, the VNI hash table will be built and MAC FDB table read;
  * when disabled, the entries should be deleted and remote VTEPs and MACs
@@ -6315,10 +5951,6 @@ void zebra_vxlan_advertise_all_vni(ZAPI_HANDLER_ARGS)
 
 		/* Replay ESs after VNIs so ES-EVIs can resolve their VNI. */
 		zebra_evpn_es_send_all_to_client(true /* add */);
-
-		/* Add all SVI (L3 GW) MACs to BGP*/
-		hash_iterate(zvrf->evpn_table,
-			     zebra_evpn_gw_macip_add_for_evpn_hash, NULL);
 
 		/* Read the MAC FDB */
 		dplane_fdb_read(zebra_ns_get());
@@ -6775,8 +6407,6 @@ static void zebra_evpn_vrf_cfg_cleanup(struct zebra_vrf *zvrf, bool stale_cleanu
 
 	if (!stale_cleanup) {
 		zvrf->advertise_all_vni = 0;
-		zvrf->advertise_gw_macip = 0;
-		zvrf->advertise_svi_macip = 0;
 		zvrf->vxlan_flood_ctrl = VXLAN_FLOOD_HEAD_END_REPL;
 	}
 
