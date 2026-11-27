@@ -35,6 +35,7 @@ every other download is checked against a sha256 recorded here.
   the tests need, and the check of a kernel config against them.
 - `build.sh`: builds everything. `builder/` runs in the builder
   container, `guest/` runs in the VM.
+- `pve.sh`, `pve.conf.example`: the Proxmox VE runner, see below.
 - `run.sh`: runs one job in a VM, the counterpart of
   `docker/frr-topotests.sh`. `idmap.sh` and `rm.sh`: the id map of the
   shares, and removing what a VM wrote.
@@ -156,6 +157,64 @@ guest's exit code, the kernel console (`console.log`) and the virtiofsd
 logs. The job's output (build and pytest) goes to the stdout of
 `run.sh`. The boot checks of `build.sh` log to
 `$TOPOTEST_VM_DIR/logs/boot-check-<name>`.
+
+## Proxmox VE runner
+
+`pve.sh` runs the same jobs in VMs on a Proxmox VE host, a small CI
+for development. A VM has one disk and no network:
+
+- the root disk is `out/disk.img` of `build.sh` (the rootfs with the
+  modules of every kernel), attached read-only. The guest mounts it
+  under an overlay with a tmpfs (`PVE_TMPFS`) on top, so the build
+  cache, the tree and the logs live in RAM. The build cache lasts as
+  long as the VM runs, a restart (e.g. for another kernel) builds
+  from scratch.
+- the job comes in as an ISO on the CD-ROM drive: a 2048 byte header
+  and a zstd tar of the tracked files of the tree as they are in the
+  working directory (uncommitted changes included), the git file list
+  and the job, no file system.
+- control and results go through the QEMU guest agent: `pve.sh` starts
+  the job with guest-exec, follows its output, and fetches the results
+  with file-read in base64 parts of 8 MiB with checksums: the junit
+  XML, the exit code and the job output first, then the logs of the
+  failing suites (`TOPOTEST_PVE_LOGS=all`: every log).
+- the kernel boots directly (`qm set --args -kernel ...`), from a
+  directory on the host that `pve.sh upload` fills.
+- `qm terminal <id>` (serial0) and the VGA console are root shells, no
+  login, the VM has no network.
+
+Machine type, BIOS and controller are the PVE defaults (i440fx,
+SeaBIOS), with standard VGA, VirtIO SCSI single and the agent enabled.
+
+- `pve.conf.example` lists the settings: SSH target, VM and ISO
+  storage, a directory on the host for the uploads, the VM ID range and
+  name prefix, VM size and tmpfs size. Copy it to
+  `~/.config/frr-topotest-vm/pve.conf` (or set `TOPOTEST_PVE_CONF`) and
+  keep it out of git. `pve.sh init` adds the owner token.
+- `pve.sh upload` converts the disk to compressed qcow2 and copies it
+  and the kernels to the host directory, once per version.
+- `pve.sh create NAME` creates the VM `<prefix>NAME`.
+- `TOPOTEST_VM_KERNEL=K TOPOTEST_LOGS=DIR pve.sh run NAME [args]` boots
+  the VM on kernel K unless it already runs on it, swaps the job ISO,
+  runs the job and unpacks the results into DIR, in the layout of
+  `TOPOTEST_LOGS` of the other runners. It prints the job output and
+  exits with the job's exit code. `pve.sh status NAME` shows the state,
+  the end of the output and the guest's memory use, `pve.sh exec NAME
+  COMMAND...` runs a command in the guest.
+- VMs stay up between runs. `pve.sh stop NAME`, `pve.sh destroy NAME`
+  (VM and its ISO), `pve.sh prune-uploads` (uploads neither the current
+  build nor a VM uses) and `pve.sh purge-uploads` (all uploads) clean
+  up, `pve.sh list` lists the VMs.
+
+A VM is the runner's only when all checks pass: the ID is in the
+configured range, the name has the prefix, the VM carries the tag
+`frr-topotest-vm`, and its description is exactly the owner marker
+with the token of the local configuration. Every command that changes
+a VM runs these checks on the host in the same SSH call, right before
+it acts, and refuses with exit code 3 when one fails or cannot be
+made. The job ISO of a VM is named `<prefix>vm<ID>-<owner token>.iso`,
+`pve.sh` writes and removes no other file in the ISO storage. A VM in the range that fails them stops all commands. `pve.sh
+check VMID` shows the result for one VM, it changes nothing.
 
 ## Later
 

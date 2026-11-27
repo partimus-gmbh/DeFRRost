@@ -1,0 +1,506 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+# Run the topotests in VMs on a Proxmox VE host, from the image and the
+# kernels of build.sh. See README.md.
+#
+# usage: pve.sh init
+#        pve.sh list
+#        pve.sh check VMID
+#        pve.sh upload [KERNEL...]
+#        pve.sh create NAME
+#        pve.sh run NAME [pytest args...]
+#        pve.sh status NAME [LINES]
+#        pve.sh exec NAME COMMAND...
+#        pve.sh stop NAME
+#        pve.sh destroy NAME
+#        pve.sh prune-uploads
+#        pve.sh purge-uploads
+#
+# A VM is ours only when all of these hold: its ID is in
+# PVE_VMID_MIN..PVE_VMID_MAX, its name starts with PVE_NAME_PREFIX, it
+# carries the tag frr-topotest-vm, and its description is exactly the
+# owner marker with PVE_OWNER_TOKEN. Every command that changes a VM
+# checks this again on the host, in the same SSH call, right before it
+# acts, and refuses (exit 3) when a check fails or cannot be made.
+
+set -eu -o pipefail
+
+VMSRC=$(dirname "$(readlink -f "$0")")
+TAG=frr-topotest-vm
+
+die() {
+	echo "pve: $*" >&2
+	exit 1
+}
+
+conf=${TOPOTEST_PVE_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/frr-topotest-vm/pve.conf}
+
+cmd=${1:-}
+[ -n "$cmd" ] || {
+	sed -n '2,/^$/s/^# \{0,1\}//p' "$0" >&2
+	exit 1
+}
+shift
+
+if [ "$cmd" = init ]; then
+	[ -r "$conf" ] || die "write $conf first, see $VMSRC/pve.conf.example"
+	if grep -q '^PVE_OWNER_TOKEN=' "$conf"; then
+		echo "pve: $conf already has an owner token"
+	else
+		printf 'PVE_OWNER_TOKEN=%s\n' "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" >> "$conf"
+		echo "pve: added an owner token to $conf"
+	fi
+	exit 0
+fi
+
+[ -r "$conf" ] || die "no configuration $conf, see $VMSRC/pve.conf.example"
+# shellcheck source=/dev/null
+. "$conf"
+
+# Every value that reaches a command on the host is checked here, so it
+# can go into the remote scripts without quoting surprises.
+check_var() {
+	local name=$1 re=$2
+	[ -n "${!name:-}" ] || die "$name is not set in $conf"
+	[[ ${!name} =~ $re ]] || die "$name='${!name}' in $conf is not valid"
+}
+check_var PVE_HOST '^[A-Za-z0-9_.@:-]+$'
+check_var PVE_STORAGE '^[A-Za-z0-9_.-]+$'
+check_var PVE_DIR '^/[A-Za-z0-9_./-]+$'
+check_var PVE_VMID_MIN '^[1-9][0-9]*$'
+check_var PVE_VMID_MAX '^[1-9][0-9]*$'
+check_var PVE_NAME_PREFIX '^[a-z][a-z0-9-]*$'
+check_var PVE_OWNER_TOKEN '^[0-9a-f]{32}$'
+check_var PVE_ISO_STORAGE '^[A-Za-z0-9_.-]+$'
+PVE_CORES=${PVE_CORES:-8}
+PVE_MEMORY=${PVE_MEMORY:-32768}
+PVE_TMPFS=${PVE_TMPFS:-24G}
+for v in PVE_CORES PVE_MEMORY; do
+	check_var "$v" '^[1-9][0-9]*$'
+done
+check_var PVE_TMPFS '^[1-9][0-9]*[MG]$'
+POLL=${TOPOTEST_PVE_POLL:-10}
+if [ "$PVE_VMID_MIN" -lt 100 ] || [ "$PVE_VMID_MAX" -lt "$PVE_VMID_MIN" ]; then
+	die "bad VM ID range $PVE_VMID_MIN..$PVE_VMID_MAX"
+fi
+[ "${#PVE_DIR}" -gt 4 ] || die "PVE_DIR=$PVE_DIR is too short"
+: "${TOPOTEST_VM_DIR:?TOPOTEST_VM_DIR must be set (environment or $conf)}"
+OUT=${TOPOTEST_VM_OUT:-$TOPOTEST_VM_DIR/out}
+MARKER="frr-topotest-vm-owner=$PVE_OWNER_TOKEN"
+
+# The functions every remote script starts with. is_ours prints why a VM
+# is not ours and fails, require_ours stops the script then.
+prelude() {
+	cat <<-EOF
+	set -eu -o pipefail
+	MIN=$PVE_VMID_MIN MAX=$PVE_VMID_MAX PREFIX='$PVE_NAME_PREFIX' TAG='$TAG'
+	MARKER='$MARKER' STORAGE='$PVE_STORAGE' DIR='$PVE_DIR'
+	ISOSTORE='$PVE_ISO_STORAGE' TOKEN='$PVE_OWNER_TOKEN'
+	EOF
+	cat <<-'EOF'
+	is_ours() {
+		local id=$1 cfg name tags desc
+		[[ $id =~ ^[0-9]+$ ]] || { echo "'$id' is no VM ID"; return 1; }
+		{ [ "$id" -ge "$MIN" ] && [ "$id" -le "$MAX" ]; } ||
+			{ echo "VM $id is outside the ID range $MIN..$MAX"; return 1; }
+		cfg=$(qm config "$id" --current 2>/dev/null < /dev/null) ||
+			{ echo "cannot read the configuration of VM $id"; return 1; }
+		name=$(printf '%s\n' "$cfg" | sed -n 's/^name: //p')
+		tags=$(printf '%s\n' "$cfg" | sed -n 's/^tags: //p')
+		desc=$(printf '%s\n' "$cfg" | sed -n 's/^description: //p')
+		[[ $name == "$PREFIX"* ]] ||
+			{ echo "VM $id is named '$name', not $PREFIX..."; return 1; }
+		printf '%s\n' "$tags" | tr ';, ' '\n\n\n' | grep -qxF "$TAG" ||
+			{ echo "VM $id lacks the tag $TAG"; return 1; }
+		[ "$desc" = "$MARKER" ] ||
+			{ echo "VM $id lacks our owner marker"; return 1; }
+	}
+	require_ours() {
+		local why
+		why=$(is_ours "$1") || {
+			echo "pve: refusing to touch VM $1: $why" >&2
+			exit 3
+		}
+	}
+	# Our VM with this exact name, or nothing. Fails on a foreign VM in
+	# our range, since then the range is not ours alone.
+	find_vm() {
+		local want=$1 id why found=""
+		for id in $(pvesh get /cluster/resources --type vm --output-format json < /dev/null |
+			python3 -c 'import json,sys; print(" ".join(str(v["vmid"]) for v in json.load(sys.stdin)))'); do
+			[ "$id" -ge "$MIN" ] && [ "$id" -le "$MAX" ] || continue
+			why=$(is_ours "$id") || {
+				echo "pve: VM $id in our ID range is not ours ($why), stopping" >&2
+				exit 3
+			}
+			if [ "$(qm config "$id" --current < /dev/null | sed -n 's/^name: //p')" = "$want" ]; then
+				found=$id
+			fi
+		done
+		echo "$found"
+	}
+	# The job ISO of our VM ID: the name carries the prefix, the ID and
+	# the owner token, nothing else is ever written or removed.
+	iso_name() {
+		echo "${PREFIX}vm$1-$TOKEN.iso"
+	}
+	iso_path() {
+		pvesm status --content iso < /dev/null | awk 'NR > 1 { print $1 }' | grep -qxF "$ISOSTORE" ||
+			{ echo "pve: $ISOSTORE is no ISO storage" >&2; exit 3; }
+		pvesm path "$ISOSTORE:iso/$(iso_name "$1")" < /dev/null
+	}
+	# guest-exec through the agent: prints the output, exits with the
+	# command's exit code
+	gexec() {
+		local id=$1 t=$2
+		shift 2
+		require_ours "$id"
+		qm guest exec "$id" --timeout "$t" -- "$@" < /dev/null | python3 -c '
+	import json, sys
+	r = json.load(sys.stdin)
+	sys.stdout.write(r.get("out-data", ""))
+	sys.stderr.write(r.get("err-data", ""))
+	sys.exit(r.get("exitcode", 1) if r.get("exited") else 124)'
+	}
+	# One file of the guest through the agent's file-read
+	gread() {
+		require_ours "$1"
+		pvesh get "/nodes/$(hostname)/qemu/$1/agent/file-read" --file "$2" \
+			--output-format json < /dev/null |
+			python3 -c 'import json,sys; r = json.load(sys.stdin); assert not r.get("truncated"); sys.stdout.write(r["content"])'
+	}
+	EOF
+}
+
+remote() {
+	local script=$1
+	shift
+	ssh -o BatchMode=yes -o ServerAliveInterval=30 "$@" "$PVE_HOST" \
+		"bash -c $(printf '%q' "$(prelude)
+$script")"
+}
+
+vmname() {
+	[[ ${1:-} =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "bad VM name '${1:-}'"
+	echo "$PVE_NAME_PREFIX$1"
+}
+
+# The ID of our VM NAME, or fail.
+vmid_of() {
+	local id
+	id=$(remote "find_vm '$(vmname "$1")'")
+	[ -n "$id" ] || die "no VM $(vmname "$1") of ours"
+	echo "$id"
+}
+
+sha12() { sha256sum "$1" | cut -c1-12; }
+
+# Upload the disk image (as compressed qcow2) unless the host has it.
+# Prints its path on the host.
+upload_disk() {
+	local img=$OUT/disk.img sum q
+	[ -r "$img" ] || die "no $img, run build.sh first"
+	sum=$(sha12 "$img")
+	q=$TOPOTEST_VM_DIR/pve-upload/disk-$sum.qcow2
+	if [ ! -r "$q" ]; then
+		mkdir -p "$(dirname "$q")"
+		echo "pve: converting $img" >&2
+		qemu-img convert -c -O qcow2 "$img" "$q.part"
+		mv "$q.part" "$q"
+	fi
+	if ! remote "[ -r '$PVE_DIR/images/disk-$sum.qcow2' ]"; then
+		echo "pve: uploading disk-$sum.qcow2" >&2
+		remote "mkdir -p '$PVE_DIR/images' && touch '$PVE_DIR/.frr-topotest-vm'"
+		scp -q -o BatchMode=yes "$q" "$PVE_HOST:$PVE_DIR/images/disk-$sum.qcow2.part"
+		remote "mv '$PVE_DIR/images/disk-$sum.qcow2.part' '$PVE_DIR/images/disk-$sum.qcow2'"
+	fi
+	echo "$PVE_DIR/images/disk-$sum.qcow2"
+}
+
+# Upload a kernel and its initramfs unless the host has them. Prints the
+# directory on the host.
+upload_kernel() {
+	local k=$1 K=$OUT/kernels/$1 sum d
+	if [ ! -r "$K/vmlinuz" ] || [ ! -r "$K/initramfs.img" ]; then
+		die "no kernel $k in $OUT, run build.sh"
+	fi
+	sum=$(cat "$K/vmlinuz" "$K/initramfs.img" | sha256sum | cut -c1-12)
+	d=$PVE_DIR/kernels/$k-$sum
+	if ! remote "[ -r '$d/initramfs.img' ]"; then
+		echo "pve: uploading kernel $k" >&2
+		remote "mkdir -p '$d.part' && touch '$PVE_DIR/.frr-topotest-vm'"
+		scp -q -o BatchMode=yes "$K/vmlinuz" "$K/initramfs.img" "$PVE_HOST:$d.part/"
+		remote "rm -rf '$d' && mv '$d.part' '$d'"
+	fi
+	echo "$d"
+}
+
+case "$cmd" in
+list)
+	# shellcheck disable=SC2016 # expanded on the host
+	remote '
+	for id in $(pvesh get /cluster/resources --type vm --output-format json |
+		python3 -c "import json,sys; print(\" \".join(str(v[\"vmid\"]) for v in json.load(sys.stdin)))"); do
+		[ "$id" -ge "$MIN" ] && [ "$id" -le "$MAX" ] || continue
+		if why=$(is_ours "$id"); then
+			echo "$id $(qm config "$id" --current | sed -n "s/^name: //p") $(qm status "$id" | sed "s/status: //")"
+		else
+			echo "$id NOT OURS: $why"
+		fi
+	done'
+	;;
+check)
+	# read-only: tells whether VMID passes every ownership check
+	[[ ${1:-} =~ ^[0-9]+$ ]] || die "usage: pve.sh check VMID"
+	remote "if why=\$(is_ours $1); then echo 'VM $1 is ours'; else echo \"VM $1 is not ours: \$why\"; exit 3; fi"
+	;;
+upload)
+	upload_disk > /dev/null
+	ks=${*:-$(ls "$OUT/kernels")}
+	for k in $ks; do upload_kernel "$k" > /dev/null; done
+	echo "pve: uploads done"
+	;;
+create)
+	name=$(vmname "${1:-}")
+	disk=$(upload_disk)
+	remote "
+	found=\$(find_vm '$name') || exit 3
+	[ -z \"\$found\" ] || { echo 'pve: $name exists as VM '\$found >&2; exit 3; }
+	used=\$(pvesh get /cluster/resources --type vm --output-format json |
+		python3 -c 'import json,sys; print(\" \".join(str(v[\"vmid\"]) for v in json.load(sys.stdin)))')
+	id=''
+	for c in \$(seq \$MIN \$MAX); do
+		case \" \$used \" in *\" \$c \"*) continue ;; esac
+		id=\$c
+		break
+	done
+	[ -n \"\$id\" ] || { echo 'pve: no free VM ID in our range' >&2; exit 3; }
+	# qm create fails when the ID exists, it never overwrites a VM
+	qm create \$id --name '$name' --tags '$TAG' --description \"\$MARKER\" \
+		--ostype l26 --cpu host --cores $PVE_CORES --memory $PVE_MEMORY \
+		--serial0 socket --vga std --agent enabled=1 \
+		--scsihw virtio-scsi-single \
+		--scsi0 '$PVE_STORAGE:0,import-from=$disk,iothread=1,ro=1' \
+		--ide2 none,media=cdrom --boot order=scsi0 --onboot 0 > /dev/null
+	require_ours \$id
+	echo \"pve: created VM \$id $name\"
+	"
+	;;
+run)
+	name=$(vmname "${1:-}")
+	shift
+	kernel=${TOPOTEST_VM_KERNEL:-mainline}
+	logs=${TOPOTEST_LOGS:?TOPOTEST_LOGS must be set}
+	mkdir -p "$logs"
+	tree=${TOPOTEST_FRR:-$(git rev-parse --show-toplevel)}
+	short=${name#"$PVE_NAME_PREFIX"}
+	id=$(vmid_of "$short")
+	kdir=$(upload_kernel "$kernel")
+	args="-kernel $kdir/vmlinuz -initrd $kdir/initramfs.img -append 'console=tty0 console=ttyS0 panic=-1 loglevel=4 mitigations=off topotest.pve topotest.overlay=$PVE_TMPFS'"
+
+	# The job ISO: no file system, a 2048 byte header and a zstd tar of
+	# the tracked files of the tree as they are in the working directory,
+	# the file list and the job
+	stage=$TOPOTEST_VM_DIR/pve-stage/$id
+	rm -rf "$stage"
+	mkdir -p "$stage"
+	git -C "$tree" ls-files -z > "$stage/git-ls-files"
+	{
+		for v in TOPOTEST_CLEAN TOPOTEST_VERBOSE TOPOTEST_DOC TOPOTEST_SANITIZER; do
+			printf 'export %s=%q\n' "$v" "${!v:-}"
+		done
+		printf 'set --'
+		printf ' %q' "$@"
+		printf '\n'
+	} > "$stage/job"
+	(cd "$tree" && tar --null -T "$stage/git-ls-files" --ignore-failed-read \
+		--transform 's,^,tree/,S' -cf "$stage/in.tar")
+	tar -C "$stage" -rf "$stage/in.tar" ./job ./git-ls-files
+	zstd -q -T0 -3 --rm "$stage/in.tar" -o "$stage/in.tar.zst"
+	printf 'TOPOTEST-IO 1 %d %s\n' "$(stat -c %s "$stage/in.tar.zst")" \
+		"$(sha256sum < "$stage/in.tar.zst" | cut -d' ' -f1)" > "$stage/job.iso"
+	truncate -s 2048 "$stage/job.iso"
+	cat "$stage/in.tar.zst" >> "$stage/job.iso"
+	truncate -s $((($(stat -c %s "$stage/job.iso") + 2047) / 2048 * 2048)) "$stage/job.iso"
+
+	echo "pve: VM $id ($name), kernel $kernel, logs $logs"
+	# Boot the VM on the kernel unless it already runs on it
+	remote "
+	require_ours $id
+	cur=\$(qm config $id --current < /dev/null | sed -n 's/^args: //p')
+	st=\$(qm status $id < /dev/null)
+	[ \"\$st\" = 'status: running' ] && [ \"\$cur\" = \"$args\" ] && exit 0
+	if [ \"\$st\" != 'status: stopped' ]; then
+		require_ours $id
+		qm stop $id < /dev/null
+	fi
+	require_ours $id
+	qm set $id --args \"$args\" < /dev/null > /dev/null
+	require_ours $id
+	qm start $id < /dev/null
+	# The guest agent answers once the guest init runs
+	for i in \$(seq 120); do
+		qm agent $id ping < /dev/null > /dev/null 2>&1 && exit 0
+		[ \"\$(qm status $id < /dev/null)\" = 'status: running' ] || break
+		sleep 1
+	done
+	echo 'pve: VM $id did not come up, its console: qm terminal $id' >&2
+	require_ours $id
+	qm stop $id < /dev/null
+	exit 3
+	"
+
+	# Upload the job ISO and put it into the VM's CD-ROM drive
+	remote "
+	require_ours $id
+	path=\$(iso_path $id)
+	cat > \"\$path.part\"
+	mv \"\$path.part\" \"\$path\"
+	require_ours $id
+	qm set $id --ide2 none,media=cdrom < /dev/null > /dev/null
+	require_ours $id
+	qm set $id --ide2 \"\$ISOSTORE:iso/\$(iso_name $id),media=cdrom\" < /dev/null > /dev/null
+	" < "$stage/job.iso"
+	rm -rf "$stage"
+	remote "gexec $id 300 /usr/local/sbin/topotest-vm-job start"
+	echo "pve: job started, progress: $0 status $short, console: qm terminal $id"
+
+	# Follow the job output until the job ends
+	off=0
+	while :; do
+		reply=$(remote "gexec $id 60 /usr/local/sbin/topotest-vm-job poll $off") ||
+			die "lost the guest agent of VM $id, see: $0 status $short"
+		read -r st rc size <<< "$(head -n 1 <<< "$reply")"
+		delta=$(sed -n 2p <<< "$reply")
+		if [ -n "$delta" ]; then
+			base64 -d <<< "$delta"
+			off=$((off + $(base64 -d <<< "$delta" | wc -c)))
+		fi
+		[ "$off" -lt "$size" ] && continue
+		[ "$st" = "done" ] && break
+		[ "$st" = running ] || die "VM $id has no job running (state $st)"
+		sleep "$POLL"
+	done
+
+	# The results: the guest packs them into parts the agent can read
+	manifest=$(remote "gexec $id 900 /usr/local/sbin/topotest-vm-job pack ${TOPOTEST_PVE_LOGS:-}")
+	read -r magic _ nparts total <<< "$(head -n 1 <<< "$manifest")"
+	[ "$magic" = TOPOTEST-OUT ] || die "VM $id packed no results: $manifest"
+	parts=$(sed -n '2,$p' <<< "$manifest" | awk '{ print $1 "=" $2 }')
+	stage=$TOPOTEST_VM_DIR/pve-stage/$id-out
+	rm -rf "$stage"
+	mkdir -p "$stage"
+	remote "
+	for p in $(echo "$parts" | tr '\n' ' '); do
+		sum=\${p%%=*}
+		f=/run/topotest-vm-out/\${p#*=}
+		b=\$(gread $id \$f)
+		[ \"\$(printf '%s' \"\$b\" | sha256sum | cut -d' ' -f1)\" = \"\$sum\" ] ||
+			{ echo \"pve: part \$f of VM $id is damaged\" >&2; exit 3; }
+		printf '%s' \"\$b\" | base64 -d
+	done
+	" > "$stage/stream.zst"
+	[ "$(echo "$parts" | grep -c .)" = "$nparts" ] || die "VM $id: manifest lists $nparts parts"
+	[ "$(sha256sum < "$stage/stream.zst" | cut -d' ' -f1)" = "$total" ] ||
+		die "the results of VM $id are damaged"
+	# two tar archives in a row (results first, then the logs)
+	zstd -q -d < "$stage/stream.zst" | tar -C "$logs" --warning=no-timestamp --ignore-zeros -xf -
+	rm -rf "$stage"
+	exit "$rc"
+	;;
+status)
+	# the last lines of the job output, through the guest agent
+	id=$(vmid_of "${1:-}")
+	remote "
+	require_ours $id
+	if [ \"\$(qm status $id < /dev/null)\" != 'status: running' ]; then
+		echo 'pve: VM $id is stopped'
+		exit 0
+	fi
+	require_ours $id
+	gexec $id 30 /usr/local/sbin/topotest-vm-job status ${2:-20}
+	"
+	;;
+exec)
+	# a command in the guest through the agent, for debugging
+	id=$(vmid_of "${1:-}")
+	shift
+	[ $# -gt 0 ] || die "usage: pve.sh exec NAME COMMAND..."
+	remote "gexec $id 300 $(printf '%q ' "$@")"
+	;;
+stop)
+	id=$(vmid_of "${1:-}")
+	remote "require_ours $id; qm stop $id"
+	;;
+destroy)
+	id=$(vmid_of "${1:-}")
+	echo "pve: destroying our VM $id ($(vmname "$1"))"
+	remote "
+	require_ours $id
+	if [ \"\$(qm status $id)\" != 'status: stopped' ]; then
+		require_ours $id
+		qm stop $id
+	fi
+	require_ours $id
+	qm destroy $id --destroy-unreferenced-disks 1 --purge 1
+	# its job ISO, by the exact name with ID and owner token
+	path=\$(iso_path $id)
+	rm -f \"\$path\" \"\$path.part\"
+	"
+	;;
+prune-uploads)
+	# Remove the uploads that neither the current build nor one of our
+	# VMs uses. Our VMs boot their kernel from the upload directory, the
+	# disk image they were created from is copied into their own disk.
+	keep_disk=disk-$(sha12 "$OUT/disk.img").qcow2
+	keep_k=""
+	for K in "$OUT"/kernels/*/; do
+		k=$(basename "$K")
+		keep_k="$keep_k $k-$(cat "$K/vmlinuz" "$K/initramfs.img" | sha256sum | cut -c1-12)"
+	done
+	remote "
+	[ -e \"\$DIR/.frr-topotest-vm\" ] || { echo \"pve: \$DIR was not made by pve.sh, not touching it\" >&2; exit 3; }
+	keep=' $keep_k '
+	for id in \$(pvesh get /cluster/resources --type vm --output-format json < /dev/null |
+		python3 -c 'import json,sys; print(\" \".join(str(v[\"vmid\"]) for v in json.load(sys.stdin)))'); do
+		[ \"\$id\" -ge \"\$MIN\" ] && [ \"\$id\" -le \"\$MAX\" ] || continue
+		require_ours \$id
+		k=\$(qm config \$id --current < /dev/null | sed -n 's#^args: -kernel [^ ]*/kernels/\\([^/ ]*\\)/vmlinuz.*#\\1#p')
+		[ -z \"\$k\" ] || keep=\"\$keep\$k \"
+	done
+	freed=0
+	for f in \"\$DIR\"/images/disk-*.qcow2; do
+		[ -e \"\$f\" ] || continue
+		n=\${f##*/}
+		[[ \$n =~ ^disk-[0-9a-f]{12}\\.qcow2\$ ]] || continue
+		[ \"\$n\" = '$keep_disk' ] && continue
+		freed=\$((freed + \$(stat -c %s \"\$f\")))
+		echo \"pve: removing images/\$n\"
+		rm -f \"\$f\"
+	done
+	for d in \"\$DIR\"/kernels/*/; do
+		[ -d \"\$d\" ] || continue
+		n=\$(basename \"\$d\")
+		[[ \$n =~ ^[a-z0-9.-]+-[0-9a-f]{12}\$ ]] || continue
+		case \"\$keep\" in *\" \$n \"*) continue ;; esac
+		freed=\$((freed + \$(du -sb \"\$d\" | cut -f1)))
+		echo \"pve: removing kernels/\$n\"
+		rm -rf \"\$d\"
+	done
+	echo \"pve: freed \$((freed / 1048576)) MiB in \$DIR\"
+	"
+	;;
+purge-uploads)
+	remote "
+	[ -e \"\$DIR/.frr-topotest-vm\" ] || { echo \"pve: \$DIR was not made by pve.sh, not touching it\" >&2; exit 3; }
+	rm -rf \"\$DIR/images\" \"\$DIR/kernels\"
+	echo \"pve: removed the uploads in \$DIR\"
+	"
+	;;
+*)
+	die "unknown command $cmd"
+	;;
+esac

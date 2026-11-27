@@ -66,9 +66,13 @@ EOF
 rm -f /etc/openvswitch/conf.db /etc/openvswitch/.conf.db.~lock~ \
 	/etc/openvswitch/system-id.conf
 
-# VM specifics: mount points of the shares, guest init, host name
+# VM specifics: mount points of the shares, guest init, host name. The
+# VM has no network, root logs in without a password (the consoles
+# start a root shell anyway).
 mkdir -p /root/host-frr /root/persist /usr/lib/modules
 install -m 755 "$B/guest/topotest-vm-init" /usr/local/sbin/topotest-vm-init
+install -m 755 "$B/guest/topotest-vm-job" /usr/local/sbin/topotest-vm-job
+sed -i 's/^root:[^:]*:/root::/' /etc/shadow
 echo topotest-vm > /etc/hostname
 cat > /etc/hosts <<'EOF'
 127.0.0.1	localhost

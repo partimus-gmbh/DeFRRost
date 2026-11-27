@@ -45,31 +45,60 @@ ln -sf /proc/self/fd/2 /dev/stderr
 hostname topotest-vm
 ip link set lo up
 
-while read -r tag dir mode; do
-	mount -t virtiofs -o "$mode" "$tag" "$dir" || {
-		say "cannot mount the $tag share on $dir"
-		halt
-	}
-done <<'EOF'
-frr /root/host-frr ro
-persist /root/persist rw
-logs /tmp rw
-EOF
+# pve.sh boots with topotest.pve: no shares, no network, a read-only
+# root under a tmpfs overlay. The VM serves jobs (topotest-vm-job from
+# the CD-ROM) through the QEMU guest agent until it is stopped.
+if grep -qw topotest.pve /proc/cmdline; then
+	pve=1
+	mkdir -p /root/host-frr /root/persist
+	modprobe -q -a ata_piix sr_mod 2> /dev/null
+	debug_tty="/dev/ttyS0 /dev/tty1"
+else
+	pve=0
+	while read -r tag dir mode; do
+		mount -t virtiofs -o "$mode" "$tag" "$dir" || {
+			say "cannot mount the $tag share on $dir"
+			halt
+		}
+	done <<-'EOF'
+	frr /root/host-frr ro
+	persist /root/persist rw
+	logs /tmp rw
+	EOF
+	debug_tty=/dev/hvc1
+fi
 
-# A root shell on the second console for debugging a running job
-# (docker exec in the container runner), see run.sh for the socket.
-if [ -c /dev/hvc1 ]; then
+# The QEMU guest agent, when the VM has its channel (Proxmox VE)
+for d in /sys/class/virtio-ports/*; do
+	[ "$(cat "$d/name" 2>/dev/null)" = org.qemu.guest_agent.0 ] || continue
+	qemu-ga -d -m virtio-serial -p "/dev/${d##*/}"
+done
+
+# Root shells for debugging a running job (docker exec in the container
+# runner): a socket of run.sh, or the serial console (qm terminal <id>)
+# and the VGA console of the Proxmox VE VM. No login, the VM has no
+# network.
+for t in $debug_tty; do
+	[ -c "$t" ] || continue
 	(
 		while :; do
-			setsid -c bash -l <> /dev/hvc1 >&0 2>&0
+			setsid -c bash -l <> "$t" >&0 2>&0
 			sleep 1
 		done
 	) &
-fi
+done
 
 # The docker runner loads these on the host when asked to
 # (TOPOTEST_AUTOLOAD), in the VM they are always loaded.
 modprobe -a mpls_router mpls_iptunnel
+
+if [ "$pve" = 1 ]; then
+	say "kernel $(uname -r), waiting for jobs from the guest agent"
+	echo "TOPOTEST-VM-READY $(cut -d' ' -f1 /proc/uptime)"
+	while :; do
+		sleep 3600
+	done
+fi
 
 job=/tmp/.topotest-vm/job
 [ -r "$job" ] || {
@@ -99,4 +128,5 @@ fi 2>&1 | cat
 rc=${PIPESTATUS[0]}
 echo "$rc" > /tmp/.topotest-vm/rc
 say "job exited with $rc"
+
 halt

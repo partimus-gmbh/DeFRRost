@@ -148,14 +148,14 @@ build_kernel() {
 	ird=$K/.initramfs
 	mkdir -p "$ird"/{bin,dev,proc,sys,newroot,lib/modules}
 	cp /bin/busybox "$ird/bin/busybox"
-	for a in sh mount umount insmod switch_root mkdir cat echo sleep; do
+	for a in sh mount umount insmod switch_root mkdir cat echo sleep uname grep findfs sed; do
 		ln -s busybox "$ird/bin/$a"
 	done
 	cp /vm/builder/initramfs-init "$ird/init"
 	chmod 755 "$ird/init"
 	seen=""
 	: > "$ird/modules.order"
-	for m in virtio_pci virtio_blk virtio_console virtio_balloon ext4 virtiofs; do
+	for m in virtio_pci virtio_blk virtio_scsi sd_mod virtio_console virtio_balloon ext4 virtiofs overlay; do
 		rel=$(modfile "$K/modroot/lib/modules/$kver" "$m")
 		if [ -z "$rel" ]; then
 			isbuiltin "$K/modroot/lib/modules/$kver" "$m" || {
@@ -188,11 +188,41 @@ build_kernel() {
 	(cd "$K" && sha256sum vmlinuz initramfs.img config) > "/out/manifest/kernel-$name.sha256"
 }
 
+# The self-contained disk for runners without shares (pve.sh): the
+# rootfs with the modules of every kernel in /out/kernels.
+build_disk() {
+	local work=/out/.disk-work k kver
+	[ -r /out/rootfs.tar ] || return 0
+	log "disk image with the modules of all kernels"
+	rm -rf "$work"
+	mkdir -p "$work"
+	cp /out/rootfs.tar "$work/disk.tar"
+	for k in /out/kernels/*/; do
+		kver=$(cat "$k/release")
+		tar -C "$k/modroot" --sort=name --mtime="@$SOURCE_DATE_EPOCH" \
+			--owner=0 --group=0 --numeric-owner --format=gnu \
+			--transform 's,^\./lib/,./usr/lib/,' \
+			-cf "$work/mod.tar" "./lib/modules/$kver"
+		tar -A -f "$work/disk.tar" "$work/mod.tar"
+	done
+	# Read-only on Proxmox VE: the content plus room for the ext4
+	# metadata is enough.
+	truncate -s $(($(stat -c %s "$work/disk.tar") * 5 / 4 + 512 * 1024 * 1024)) "$work/disk.img"
+	E2FSPROGS_FAKE_TIME=$SOURCE_DATE_EPOCH mke2fs -q -F -t ext4 \
+		-L topotest-root -U 6f0e5e4c-3d2a-4c55-9b39-7e1d0c0ffee1 \
+		-E hash_seed=0e9b6c1d-1f43-4c4a-a7c4-0c5d2f6a7b82,root_owner=0:0,lazy_itable_init=0,lazy_journal_init=0 \
+		-d "$work/disk.tar" "$work/disk.img"
+	mv "$work/disk.img" /out/disk.img
+	rm -rf "$work"
+	(cd /out && sha256sum disk.img) > /out/manifest/disk.img.sha256
+}
+
 if [ "${BUILD_ROOTFS:-1}" = 1 ]; then
 	build_rootfs
 fi
 for k in ${KERNELS:-}; do
 	build_kernel "$k"
 done
+build_disk
 
 log "done"

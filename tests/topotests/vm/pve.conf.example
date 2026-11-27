@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+# Example configuration of pve.sh, the Proxmox VE runner. Copy it to
+# ${XDG_CONFIG_HOME:-~/.config}/frr-topotest-vm/pve.conf (or point
+# TOPOTEST_PVE_CONF at it) and fill in your setup. Keep the real file
+# out of the repository. "pve.sh init" adds PVE_OWNER_TOKEN.
+
+# SSH target of the Proxmox VE host (root, key based)
+PVE_HOST=root@pve.example.net
+
+# Storage for the VM disks (pvesm status --content images)
+PVE_STORAGE=local-lvm
+
+# Directory on the host for the uploaded disk images and kernels. pve.sh
+# creates it and touches nothing else on the host file system.
+PVE_DIR=/var/lib/frr-topotest-vm
+
+# VM ID range and name prefix of the runner's VMs. Pick a range no other
+# VM uses: pve.sh refuses to work while a VM it does not own sits in it.
+PVE_VMID_MIN=90000
+PVE_VMID_MAX=90009
+PVE_NAME_PREFIX=frr-topotest-
+
+# Storage for the job ISOs (pvesm status --content iso). pve.sh writes
+# and removes only <PVE_NAME_PREFIX>vm<ID>-<owner token>.iso there.
+PVE_ISO_STORAGE=local
+
+# Size of each VM
+PVE_CORES=32
+PVE_MEMORY=65536
+# tmpfs over the read-only root: build cache, tree, logs
+PVE_TMPFS=24G
+
+# Local directory of build.sh (images, kernels) and of pve.sh's staging
+TOPOTEST_VM_DIR=/path/to/topotest-vm-dir

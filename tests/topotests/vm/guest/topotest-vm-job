@@ -1,0 +1,188 @@
+#!/bin/bash
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+# Job runner of the Proxmox VE VM, called by pve.sh through the QEMU
+# guest agent. The VM has no network and no writable disk: the job
+# comes in on the CD-ROM, everything writable is in the tmpfs overlay.
+#
+#   topotest-vm-job start        read the job from the CD-ROM and start it
+#                                in the background, one at a time
+#   topotest-vm-job poll OFFSET  print "<state> <exit code> <size>" and,
+#                                base64 encoded, up to 1 MiB of job output
+#                                from byte OFFSET
+#   topotest-vm-job pack [all]   pack the results for pve.sh into
+#                                /run/topotest-vm-out: the junit XML, exit
+#                                code and output first, then the logs of
+#                                the failing suites (all: every log)
+#   topotest-vm-job status [N]   state and the last N lines of output
+#
+# The CD-ROM holds no file system: a 2048 byte header
+# "TOPOTEST-IO 1 <size> <sha256>" and then a zstd tar of tree/, job and
+# git-ls-files. The job runs as in the container: the tree on
+# /root/host-frr (read-only), the build cache in /root/persist (kept
+# while the VM runs), the logs on /tmp (new for every job).
+
+set -eu -o pipefail
+
+W=/var/lib/topotest-vm
+CD=${TOPOTEST_VM_CD:-/dev/sr0}
+LOCK=/run/topotest-vm-job.lock
+PIDF=/run/topotest-vm-job.pid
+OUTD=/run/topotest-vm-out
+OUT=/tmp/.topotest-vm/output.log
+PART=$((6 * 1024 * 1024))
+export HOME=/root
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+die() {
+	echo "topotest-vm-job: $*" >&2
+	exit 1
+}
+
+running() {
+	[ -r "$PIDF" ] && kill -0 "$(cat "$PIDF")" 2> /dev/null
+}
+
+state() {
+	if running; then
+		echo running
+	elif [ -r /tmp/.topotest-vm/rc ]; then
+		echo "done"
+	else
+		echo idle
+	fi
+}
+
+case "${1:-}" in
+start)
+	exec 9> "$LOCK"
+	flock -n 9 || die "a job is being started"
+	running && die "a job is running"
+	# What the last job left behind (e.g. the OVS servers of
+	# openvswitch.sh) goes, as a new container would start without it.
+	if [ -r "$PIDF" ]; then
+		pkill -KILL -s "$(cat "$PIDF")" 2> /dev/null || true
+	fi
+	rm -f /etc/openvswitch/conf.db /etc/openvswitch/.conf.db.~lock~
+	blockdev --flushbufs "$CD" 2> /dev/null || true
+	read -r magic ver size sum < <(dd if="$CD" bs=2048 count=1 status=none | tr -d '\0')
+	if [ "${magic:-}" != TOPOTEST-IO ] || [ "${ver:-}" != 1 ]; then
+		die "no job on $CD"
+	fi
+	rm -rf "$W/next" "$OUTD"
+	mkdir -p "$W/next"
+	dd if="$CD" bs=2048 skip=1 status=none | head -c "$size" > "$W/next/in.tar.zst"
+	echo "$sum  $W/next/in.tar.zst" | sha256sum -c --quiet - || die "the job on $CD is damaged"
+	zstd -q -d < "$W/next/in.tar.zst" | tar -C "$W/next" -xf -
+	rm -f "$W/next/in.tar.zst"
+	if [ ! -r "$W/next/job" ] || [ ! -d "$W/next/tree" ]; then
+		die "incomplete job"
+	fi
+	umount /tmp 2> /dev/null || true
+	umount /root/host-frr 2> /dev/null || true
+	rm -rf "$W/tree" "$W/logs"
+	mv "$W/next/tree" "$W/tree"
+	mkdir -p "$W/logs" /root/host-frr /root/persist
+	mount --bind "$W/tree" /root/host-frr
+	mount -o remount,bind,ro /root/host-frr
+	mount --bind "$W/logs" /tmp
+	chmod 1777 /tmp
+	mkdir -p /tmp/.topotest-vm
+	cp "$W/next/job" /tmp/.topotest-vm/job
+	cp "$W/next/git-ls-files" /tmp/git-ls-files
+	: > "$OUT"
+	rm -rf "$W/next"
+	# The job runs in a session of its own, its ID is the job's PID.
+	setsid bash -c '
+		set --
+		. /tmp/.topotest-vm/job
+		cd /root
+		bash /root/host-frr/tests/topotests/docker/inner/entrypoint.sh "$@" \
+			>> /tmp/.topotest-vm/output.log 2>&1 < /dev/null
+		echo $? > /tmp/.topotest-vm/rc
+	' > /dev/null 2>&1 < /dev/null 9>&- &
+	echo $! > "$PIDF"
+	echo "topotest-vm-job: started"
+	;;
+poll)
+	off=${2:-0}
+	st=$(state)
+	rc=$(cat /tmp/.topotest-vm/rc 2> /dev/null || echo -)
+	size=$(stat -c %s "$OUT" 2> /dev/null || echo 0)
+	echo "$st $rc $size"
+	# base64, so the output passes the agent's JSON unchanged
+	if [ "$off" -lt "$size" ]; then
+		tail -c +"$((off + 1))" "$OUT" | head -c 1048576 | base64 -w 0
+	fi
+	echo
+	;;
+pack)
+	running && die "the job still runs"
+	rm -rf "$OUTD"
+	mkdir -p "$OUTD"
+	# The failing suites, by the junit XML as run-par.sh decides
+	keep=$(python3 -I - /tmp/topotests.xml <<-'PY'
+	import sys, xml.etree.ElementTree as ET
+	try:
+	    t = ET.parse(sys.argv[1])
+	except Exception:
+	    sys.exit(0)
+	bad = set()
+	for c in t.iter("testcase"):
+	    if c.find("failure") is not None or c.find("error") is not None:
+	        bad.add(c.get("classname", ""))
+	print("\n".join(sorted(bad)))
+	PY
+	)
+	(
+		cd /tmp
+		echo ./.topotest-vm
+		for f in ./topotests.xml ./git-ls-files ./topotests/*.log ./topotests/*.txt \
+			./memleak_* ./AddressSanitzer.txt; do
+			[ -e "$f" ] && echo "$f"
+		done
+		if [ "${2:-}" = all ]; then
+			echo ./topotests
+		else
+			for d in ./topotests/*/; do
+				[ -d "$d" ] || continue
+				d=${d%/}
+				if grep -qxF "${d##*/}" <<< "$keep"; then
+					echo "$d"
+					ls -d ./topotests/"${d##*/}".* 2> /dev/null || true
+				fi
+			done
+		fi
+	) | sort -u > "$OUTD/list"
+	# topotests.xml, the exit code and the output come first
+	tar -C /tmp --no-recursion -cf - ./topotests.xml ./.topotest-vm ./.topotest-vm/rc \
+		./.topotest-vm/output.log ./.topotest-vm/job 2> /dev/null > "$OUTD/stream" || true
+	tar -C /tmp -cf - -T "$OUTD/list" --exclude=./.topotest-vm/output.log \
+		2> /dev/null >> "$OUTD/stream" || true
+	zstd -q -T0 -3 --rm "$OUTD/stream" -o "$OUTD/stream.zst"
+	split -b "$PART" -d -a 4 "$OUTD/stream.zst" "$OUTD/raw."
+	n=0
+	for p in "$OUTD"/raw.*; do
+		base64 -w 0 "$p" > "$OUTD/part.${p##*.}"
+		rm -f "$p"
+		n=$((n + 1))
+	done
+	{
+		echo "TOPOTEST-OUT 1 $n $(sha256sum < "$OUTD/stream.zst" | cut -d' ' -f1)"
+		(cd "$OUTD" && sha256sum part.*)
+	} > "$OUTD/manifest"
+	rm -f "$OUTD/stream.zst"
+	cat "$OUTD/manifest"
+	;;
+status)
+	echo "topotest-vm-job: $(state), exit code $(cat /tmp/.topotest-vm/rc 2> /dev/null || echo none)"
+	tail -n "${2:-20}" "$OUT" 2> /dev/null || true
+	free -m | sed -n 2p
+	df -h / | tail -1
+	;;
+*)
+	die "usage: topotest-vm-job start|poll OFFSET|pack [all]|status [N]"
+	;;
+esac

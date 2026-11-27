@@ -87,6 +87,11 @@ python3-setuptools
 # VM extras: PID 1 like docker --init, and basic tools a container
 # inherits from the image
 tini
+e2fsprogs
+zstd
+
+# Proxmox VE runner: control and logs through the QEMU guest agent
+qemu-guest-agent
 procps
 psmisc
 ethtool

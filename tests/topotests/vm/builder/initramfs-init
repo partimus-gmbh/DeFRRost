@@ -28,18 +28,36 @@ while read -r m; do
 	insmod "/lib/modules/$m.ko" || echo "initramfs: insmod $m failed"
 done < /modules.order
 
-# virtio_blk probes asynchronously, wait up to 10 s for the disk
+# The root disk is the file system labelled topotest-root (virtio-blk in
+# the local VM, SCSI on Proxmox VE). Disks probe asynchronously, wait up
+# to 10 s.
 i=0
-while [ ! -b /dev/vda ]; do
+while ! root=$(findfs LABEL=topotest-root 2>/dev/null); do
 	i=$((i + 1))
-	[ $i -le 200 ] || fail "no /dev/vda"
+	[ $i -le 200 ] || fail "no disk labelled topotest-root"
 	sleep 0.05
 done
 
-mount -t ext4 -o rw /dev/vda /newroot || fail "cannot mount /dev/vda"
-mkdir -p /newroot/usr/lib/modules
-mount -t virtiofs -o ro modules /newroot/usr/lib/modules ||
-	fail "cannot mount the modules share"
+# topotest.overlay=<size> (pve.sh): the root disk is read-only, a tmpfs
+# of that size takes every write. Otherwise (run.sh) the root is
+# mounted writable, QEMU throws the writes away (snapshot=on).
+ovl=$(sed -n 's/.*topotest\.overlay=\([^ ]*\).*/\1/p' /proc/cmdline)
+if [ -n "$ovl" ]; then
+	mkdir -p /lower /rw
+	mount -t ext4 -o ro,noload "$root" /lower || fail "cannot mount $root"
+	mount -t tmpfs -o "size=$ovl,mode=755" tmpfs /rw || fail "cannot mount the tmpfs"
+	mkdir -p /rw/upper /rw/work
+	mount -t overlay -o lowerdir=/lower,upperdir=/rw/upper,workdir=/rw/work overlay /newroot ||
+		fail "cannot mount the overlay"
+else
+	mount -t ext4 -o rw "$root" /newroot || fail "cannot mount $root"
+fi
+# The disk of pve.sh carries the modules, the local VM shares them.
+if [ ! -d "/newroot/usr/lib/modules/$(uname -r)" ]; then
+	mkdir -p /newroot/usr/lib/modules
+	mount -t virtiofs -o ro modules /newroot/usr/lib/modules ||
+		fail "cannot mount the modules share"
+fi
 
 umount /proc
 umount /sys
