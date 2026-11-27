@@ -116,6 +116,14 @@ RUN groupadd -r -g 92 frr \
                -s /bin/false \
                exabgp
 
+# ExaBGP 6 for the topotests that need EVPN routes it builds (it needs
+# Python >= 3.12): its own interpreter and venv in /opt/exabgp6. The system
+# ExaBGP above stays for the existing tests.
+RUN python3 -m pip install uv && \
+    UV_PYTHON_INSTALL_DIR=/opt/python uv venv --python 3.12 /opt/exabgp6 && \
+    uv pip install --python /opt/exabgp6/bin/python \
+        git+https://github.com/Exa-Networks/exabgp@dd95677b7ecc2f2818227b858439a13240cc9ca2
+
 # Configure coredumps
 RUN echo "" >> /etc/security/limits.conf; \
     echo "* soft core unlimited" >> /etc/security/limits.conf; \
