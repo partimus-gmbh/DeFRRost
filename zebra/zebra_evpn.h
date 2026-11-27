@@ -133,6 +133,12 @@ void *zebra_evpn_alloc(void *p);
 struct zebra_evpn *zebra_evpn_lookup(vni_t vni);
 struct zebra_evpn *zebra_evpn_add(vni_t vni);
 int zebra_evpn_del(struct zebra_evpn *zevpn);
+/*
+ * A VNI on a VLAN-aware bridge whose port lost the VNI's VLAN (its PVID)
+ * maps to no VLAN: it is not announced and nothing is installed for it.
+ * An FDB entry without a VLAN would apply to every VLAN left on the port.
+ */
+bool zebra_evpn_vlan_unmapped(const struct zebra_evpn *zevpn);
 int zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn);
 int zebra_evpn_send_del_to_client(struct zebra_evpn *zevpn);
 struct zebra_vtep *zebra_evpn_vtep_find(struct zebra_evpn *zevpn, struct ipaddr *vtep_ip);

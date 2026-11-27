@@ -351,6 +351,16 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 					zebra_evpn_neigh_uninstall(zevpn, n);
 			zebra_evpn_rem_mac_uninstall_all(zevpn);
 			vnip->access_vlan = access_vlan;
+
+			/* No VLAN left: the VNI is gone from the bridge for now. */
+			if (zebra_evpn_vlan_unmapped(zevpn)) {
+				zevpn->svi_if = NULL;
+				zebra_evpn_send_del_to_client(zevpn);
+				zebra_evpn_neigh_del_all(zevpn, 0, 0, DEL_ALL_NEIGH, NULL);
+				zebra_evpn_mac_del_all(zevpn, 0, 0, DEL_ALL_MAC, NULL);
+				zebra_evpn_vtep_del_all(zevpn, 1, NULL);
+				return 0;
+			}
 		}
 
 		if (!ipaddr_is_same(&zevpn->local_vtep_ip, &vxl->vtep_ip) ||
