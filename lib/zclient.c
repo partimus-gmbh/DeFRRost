@@ -2841,7 +2841,6 @@ static int zclient_vrf_add(ZAPI_CALLBACK_ARGS)
 		return 0;
 
 	vrf->data.l.table_id = data.l.table_id;
-	memcpy(vrf->data.l.netns_name, data.l.netns_name, NS_NAMSIZ);
 	vrf_enable(vrf);
 
 	return 0;
@@ -4493,12 +4492,7 @@ static int zclient_capability_decode(ZAPI_CALLBACK_ARGS)
 {
 	struct zclient_capabilities cap;
 	struct stream *s = zclient->ibuf;
-	enum vrf_backend_type vrf_backend;
 	uint8_t mpls_enabled;
-
-	STREAM_GETC(s, vrf_backend);
-
-	vrf_configure_backend(vrf_backend);
 
 	memset(&cap, 0, sizeof(cap));
 	STREAM_GETC(s, mpls_enabled);

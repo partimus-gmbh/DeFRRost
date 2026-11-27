@@ -25,7 +25,7 @@
 /* Set by the owner (zebra). */
 bool vrf_notify_oper_changes;
 
-/* default VRF name value used when VRF backend is not NETNS */
+/* default VRF name value */
 #define VRF_DEFAULT_NAME_INTERNAL "default"
 
 DEFINE_MTYPE_STATIC(LIB, VRF, "VRF");
@@ -42,7 +42,6 @@ RB_GENERATE(vrf_name_head, vrf, name_entry, vrf_name_compare);
 struct vrf_id_head vrfs_by_id = RB_INITIALIZER(&vrfs_by_id);
 struct vrf_name_head vrfs_by_name = RB_INITIALIZER(&vrfs_by_name);
 
-static enum vrf_backend_type vrf_backend = VRF_BACKEND_VRF_LITE;
 static char vrf_default_name[VRF_NAMSIZ] = VRF_DEFAULT_NAME_INTERNAL;
 
 /*
@@ -83,32 +82,6 @@ static __inline int vrf_id_compare(const struct vrf *a, const struct vrf *b)
 static int vrf_name_compare(const struct vrf *a, const struct vrf *b)
 {
 	return strcmp(a->name, b->name);
-}
-
-int vrf_switch_to_netns(vrf_id_t vrf_id)
-{
-	char *name;
-	struct vrf *vrf = vrf_lookup_by_id(vrf_id);
-
-	/* VRF is default VRF. silently ignore */
-	if (!vrf || vrf->vrf_id == VRF_DEFAULT)
-		return 1;	/* 1 = default */
-	/* VRF has no NETNS backend. silently ignore */
-	if (vrf->data.l.netns_name[0] == '\0')
-		return 2;	/* 2 = no netns */
-	name = ns_netns_pathname(NULL, vrf->data.l.netns_name);
-	if (debug_vrf)
-		zlog_debug("VRF_SWITCH: %s(%u)", name, vrf->vrf_id);
-	return ns_switch_to_netns(name);
-}
-
-int vrf_switchback_to_initial(void)
-{
-	int ret = ns_switchback_to_initial();
-
-	if (ret == 0 && debug_vrf)
-		zlog_debug("VRF_SWITCHBACK");
-	return ret;
 }
 
 static void vrf_update_state(struct vrf *vrf)
@@ -173,7 +146,6 @@ struct vrf *vrf_get(vrf_id_t vrf_id, const char *name)
 		if (vrf_notify_oper_changes)
 			nb_notif_deletef("/frr-vrf:lib/vrf[name=\"%s\"]", vrf->name);
 		RB_REMOVE(vrf_name_head, &vrfs_by_name, vrf);
-		strlcpy(vrf->data.l.netns_name, name, NS_NAMSIZ);
 		strlcpy(vrf->name, name, sizeof(vrf->name));
 		RB_INSERT(vrf_name_head, &vrfs_by_name, vrf);
 		/* New state with new name */
@@ -605,21 +577,9 @@ void vrf_terminate(void)
 int vrf_socket(int domain, int type, int protocol, vrf_id_t vrf_id,
 	       const char *interfacename)
 {
-	int ret, save_errno, ret2;
-
-	ret = vrf_switch_to_netns(vrf_id);
-	if (ret < 0)
-		flog_err_sys(EC_LIB_SOCKET, "%s: Can't switch to VRF %u (%s)",
-			     __func__, vrf_id, safe_strerror(errno));
+	int ret, ret2;
 
 	ret = socket(domain, type, protocol);
-	save_errno = errno;
-	ret2 = vrf_switchback_to_initial();
-	if (ret2 < 0)
-		flog_err_sys(EC_LIB_SOCKET,
-			     "%s: Can't switchback from VRF %u (%s)", __func__,
-			     vrf_id, safe_strerror(errno));
-	errno = save_errno;
 	if (ret <= 0)
 		return ret;
 	ret2 = vrf_bind(vrf_id, ret, interfacename);
@@ -628,21 +588,6 @@ int vrf_socket(int domain, int type, int protocol, vrf_id_t vrf_id,
 		ret = ret2;
 	}
 	return ret;
-}
-
-bool vrf_is_backend_netns(void)
-{
-	return (vrf_backend == VRF_BACKEND_NETNS);
-}
-
-enum vrf_backend_type vrf_get_backend(void)
-{
-	return vrf_backend;
-}
-
-void vrf_configure_backend(enum vrf_backend_type backend)
-{
-	vrf_backend = backend;
 }
 
 /* vrf CLI commands */
@@ -698,14 +643,10 @@ DEFUN_YANG (no_vrf,
 	const char *vrfname = argv[2]->arg;
 	char xpath_list[XPATH_MAXLEN];
 
-	if (vrf_get_backend() == VRF_BACKEND_VRF_LITE) {
-		/*
-		 * Remove the VRF interface config when removing the VRF.
-		 */
-		snprintf(xpath_list, sizeof(xpath_list),
-			 "/frr-interface:lib/interface[name='%s']", vrfname);
-		nb_cli_enqueue_change(vty, xpath_list, NB_OP_DESTROY, NULL);
-	}
+	/* Remove the VRF interface config when removing the VRF. */
+	snprintf(xpath_list, sizeof(xpath_list), "/frr-interface:lib/interface[name='%s']",
+		 vrfname);
+	nb_cli_enqueue_change(vty, xpath_list, NB_OP_DESTROY, NULL);
 
 	snprintf(xpath_list, sizeof(xpath_list), FRR_VRF_KEY_XPATH, vrfname);
 
@@ -820,10 +761,6 @@ int vrf_bind(vrf_id_t vrf_id, int fd, const char *ifname)
 	} else {
 		/* binding to a VRF device */
 
-		/* nothing to do for netns */
-		if (vrf_is_backend_netns())
-			return 0;
-
 		/* nothing to do for default vrf */
 		if (vrf_id == VRF_DEFAULT)
 			return 0;
@@ -841,66 +778,12 @@ int vrf_bind(vrf_id_t vrf_id, int fd, const char *ifname)
 #endif /* SO_BINDTODEVICE */
 	return ret;
 }
-int vrf_getaddrinfo(const char *node, const char *service,
-		    const struct addrinfo *hints, struct addrinfo **res,
-		    vrf_id_t vrf_id)
-{
-	int ret, ret2, save_errno;
-
-	ret = vrf_switch_to_netns(vrf_id);
-	if (ret < 0)
-		flog_err_sys(EC_LIB_SOCKET, "%s: Can't switch to VRF %u (%s)",
-			     __func__, vrf_id, safe_strerror(errno));
-	ret = getaddrinfo(node, service, hints, res);
-	save_errno = errno;
-	ret2 = vrf_switchback_to_initial();
-	if (ret2 < 0)
-		flog_err_sys(EC_LIB_SOCKET,
-			     "%s: Can't switchback from VRF %u (%s)", __func__,
-			     vrf_id, safe_strerror(errno));
-	errno = save_errno;
-	return ret;
-}
-
-int vrf_ioctl(vrf_id_t vrf_id, int d, unsigned long request, char *params)
-{
-	int ret, saved_errno, rc;
-
-	ret = vrf_switch_to_netns(vrf_id);
-	if (ret < 0) {
-		flog_err_sys(EC_LIB_SOCKET, "%s: Can't switch to VRF %u (%s)",
-			     __func__, vrf_id, safe_strerror(errno));
-		return 0;
-	}
-	rc = ioctl(d, request, params);
-	saved_errno = errno;
-	ret = vrf_switchback_to_initial();
-	if (ret < 0)
-		flog_err_sys(EC_LIB_SOCKET,
-			     "%s: Can't switchback from VRF %u (%s)", __func__,
-			     vrf_id, safe_strerror(errno));
-	errno = saved_errno;
-	return rc;
-}
-
 int vrf_sockunion_socket(const union sockunion *su, vrf_id_t vrf_id,
 			 const char *interfacename)
 {
-	int ret, save_errno, ret2;
+	int ret, ret2;
 
-	ret = vrf_switch_to_netns(vrf_id);
-	if (ret < 0)
-		flog_err_sys(EC_LIB_SOCKET, "%s: Can't switch to VRF %u (%s)",
-			     __func__, vrf_id, safe_strerror(errno));
 	ret = sockunion_socket(su);
-	save_errno = errno;
-	ret2 = vrf_switchback_to_initial();
-	if (ret2 < 0)
-		flog_err_sys(EC_LIB_SOCKET,
-			     "%s: Can't switchback from VRF %u (%s)", __func__,
-			     vrf_id, safe_strerror(errno));
-	errno = save_errno;
-
 	if (ret <= 0)
 		return ret;
 	ret2 = vrf_bind(vrf_id, ret, interfacename);

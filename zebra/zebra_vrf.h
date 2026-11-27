@@ -199,13 +199,6 @@ static inline vrf_id_t zvrf_id(struct zebra_vrf *zvrf)
 	return zvrf->vrf->vrf_id;
 }
 
-static inline const char *zvrf_ns_name(struct zebra_vrf *zvrf)
-{
-	if (!zvrf->vrf || !zvrf->vrf->ns_ctxt)
-		return NULL;
-	return ns_get_name((struct ns *)zvrf->vrf->ns_ctxt);
-}
-
 static inline const char *zvrf_name(struct zebra_vrf *zvrf)
 {
 	if (!zvrf || !zvrf->vrf)

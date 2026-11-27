@@ -1884,9 +1884,7 @@ static int rpki_create_socket(void *_cache)
 	else
 		return -1;
 
-	frr_with_privs (&bgpd_privs) {
-		ret = vrf_getaddrinfo(host, port, &hints, &res, vrf->vrf_id);
-	}
+	ret = getaddrinfo(host, port, &hints, &res);
 	if (ret != 0) {
 		flog_err_sys(EC_LIB_SOCKET, "getaddrinfo: %s",
 			     gai_strerror(ret));

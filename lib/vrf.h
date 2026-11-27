@@ -48,7 +48,6 @@ struct vrf_data {
 	union {
 		struct {
 			uint32_t table_id;
-			char netns_name[NS_NAMSIZ];
 		} l;
 	};
 };
@@ -77,9 +76,6 @@ struct vrf {
 	/* The table_id from the kernel */
 	struct vrf_data data;
 
-	/* Back pointer to namespace context */
-	void *ns_ctxt;
-
 	QOBJ_FIELDS;
 };
 RB_HEAD(vrf_id_head, vrf);
@@ -87,12 +83,6 @@ RB_PROTOTYPE(vrf_id_head, vrf, id_entry, vrf_id_compare)
 RB_HEAD(vrf_name_head, vrf);
 RB_PROTOTYPE(vrf_name_head, vrf, name_entry, vrf_name_compare)
 DECLARE_QOBJ_TYPE(vrf);
-
-/* Allow VRF with netns as backend */
-enum vrf_backend_type {
-	VRF_BACKEND_VRF_LITE,
-	VRF_BACKEND_NETNS,
-};
 
 extern struct vrf_id_head vrfs_by_id;
 extern struct vrf_name_head vrfs_by_name;
@@ -223,17 +213,8 @@ extern void vrf_terminate(void);
 /*
  * Create a new socket associated with a VRF.
  *
- * This is a wrapper that ensures correct behavior when using namespace VRFs.
- * In the namespace case, the socket is created within the namespace. In the
- * non-namespace case, this is equivalent to socket().
- *
- * If name is provided, this is provided to vrf_bind() to bind the socket to
- * the VRF. This is only relevant when using VRF-lite.
- *
- * Summary:
- * - Namespace: pass vrf_id but not name
- * - VRF-lite: pass vrf_id and name of VRF device to bind to
- * - VRF-lite, no binding: pass vrf_id but not name, or just use socket()
+ * If name is provided, it is passed to vrf_bind() to bind the socket to an
+ * interface or the VRF device. Without a name this is socket().
  */
 extern int vrf_socket(int domain, int type, int protocol, vrf_id_t vrf_id,
 		      const char *name);
@@ -251,13 +232,6 @@ extern int vrf_sockunion_socket(const union sockunion *su, vrf_id_t vrf_id,
  */
 extern int vrf_bind(vrf_id_t vrf_id, int fd, const char *ifname);
 
-/* VRF ioctl operations */
-extern int vrf_getaddrinfo(const char *node, const char *service,
-			   const struct addrinfo *hints, struct addrinfo **res,
-			   vrf_id_t vrf_id);
-
-extern int vrf_ioctl(vrf_id_t vrf_id, int d, unsigned long request, char *args);
-
 /* The default VRF ID */
 #define VRF_DEFAULT 0
 
@@ -266,10 +240,6 @@ extern void vrf_set_default_name(const char *default_name);
 
 extern const char *vrf_get_default_name(void);
 #define VRF_DEFAULT_NAME    vrf_get_default_name()
-
-/* VRF switch from NETNS */
-extern int vrf_switch_to_netns(vrf_id_t vrf_id);
-extern int vrf_switchback_to_initial(void);
 
 /*
  * VRF backend routines
@@ -287,13 +257,6 @@ extern void vrf_install_commands(void);
 /*
  * VRF utilities
  */
-
-/*
- * API for configuring VRF backend
- */
-extern void vrf_configure_backend(enum vrf_backend_type backend);
-extern enum vrf_backend_type vrf_get_backend(void);
-extern bool vrf_is_backend_netns(void);
 
 /* used internally to enable or disable VRF.
  * Notify a change in the VRF ID of the VRF
