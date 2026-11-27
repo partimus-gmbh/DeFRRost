@@ -769,6 +769,7 @@ struct zebra_evpn *zebra_evpn_add(vni_t vni)
 	zevpn->flood_ctrl = VXLAN_FLOOD_INHERIT_GLOBAL;
 
 	zebra_evpn_adv_init(zevpn);
+	zebra_evpn_rcv_init(zevpn);
 	zebra_evpn_es_evi_init(zevpn);
 
 	snprintf(buffer, sizeof(buffer), "Zebra EVPN MAC Table vni: %u", vni);
@@ -800,6 +801,7 @@ int zebra_evpn_del(struct zebra_evpn *zevpn)
 
 	/* Drop the advertisement cache and any pending reconcile. */
 	zebra_evpn_adv_cleanup(zevpn);
+	zebra_evpn_rcv_cleanup(zevpn);
 
 	/* Free the neighbor hash table. */
 	zebra_neigh_db_fini(zevpn->neigh_table);

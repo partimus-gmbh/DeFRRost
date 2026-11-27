@@ -38,6 +38,7 @@
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_addpath.h"
 #include "bgpd/bgp_mac.h"
+#include "bgpd/bgp_evpn_irb.h"
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_trace.h"
@@ -3971,6 +3972,8 @@ static int install_evpn_route_entry_in_vni_ip(struct bgp *bgp,
 						     parent_pi);
 
 	bgp_dest_unlock_node(dest);
+	if (p->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE)
+		bgp_evpn_irb_ip_changed(bgp, vpn, &p->prefix.macip_addr.ip);
 
 	return ret;
 }
@@ -3997,6 +4000,7 @@ static int install_evpn_route_entry_in_vni_mac(struct bgp *bgp,
 						     parent_pi);
 
 	bgp_dest_unlock_node(dest);
+	bgp_evpn_irb_peers_changed(bgp, vpn, &p->prefix.macip_addr.mac);
 
 	return ret;
 }
@@ -4026,6 +4030,8 @@ static int uninstall_evpn_route_entry_in_vni_ip(struct bgp *bgp,
 						       parent_pi);
 
 	bgp_dest_unlock_node(dest);
+	if (p->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE)
+		bgp_evpn_irb_ip_changed(bgp, vpn, &p->prefix.macip_addr.ip);
 
 	return ret;
 }
@@ -4054,6 +4060,7 @@ uninstall_evpn_route_entry_in_vni_mac(struct bgp *bgp, struct bgpevpn *vpn,
 						       parent_pi);
 
 	bgp_dest_unlock_node(dest);
+	bgp_evpn_irb_peers_changed(bgp, vpn, &p->prefix.macip_addr.mac);
 
 	return ret;
 }
@@ -6042,6 +6049,7 @@ static void cleanup_vni_on_disable(struct hash_bucket *bucket, struct bgp *bgp)
 
 	/* Remove EVPN routes and schedule for processing. */
 	delete_routes_for_vni(bgp, vpn);
+	bgp_evpn_irb_flush(vpn);
 
 	/* Clear "live" flag and see if hash needs to be freed. */
 	UNSET_FLAG(vpn->flags, VNI_FLAG_LIVE);
@@ -7934,6 +7942,7 @@ struct bgpevpn *bgp_evpn_new(struct bgp *bgp, vni_t vni, struct ipaddr *originat
 	/* Initialize EVPN route tables. */
 	vpn->ip_table = bgp_table_init(bgp, AFI_L2VPN, SAFI_EVPN);
 	vpn->mac_table = bgp_table_init(bgp, AFI_L2VPN, SAFI_EVPN);
+	bgp_evpn_irb_init(vpn);
 
 	/* Add to hash */
 	(void)hash_get(bgp->vnihash, vpn, hash_alloc_intern);
@@ -7963,6 +7972,7 @@ void bgp_evpn_free(struct bgp *bgp, struct bgpevpn *vpn)
 	bgpevpn_unlink_from_l3vni(vpn);
 	bgp_table_unlock(vpn->ip_table);
 	bgp_table_unlock(vpn->mac_table);
+	bgp_evpn_irb_fini(vpn);
 	bgp_evpn_unmap_vni_from_its_rts(bgp, vpn);
 	bgp_evpn_rt_config_free(vpn->rt_config);
 	vpn->rt_config = NULL;
@@ -8387,6 +8397,7 @@ int bgp_evpn_local_macip_del(struct bgp *bgp, vni_t vni, struct ethaddr *mac,
 	}
 
 	build_evpn_type2_prefix(&p, mac, ip);
+	bgp_evpn_irb_local_del(bgp, vpn, mac, ip);
 	if (state == ZEBRA_NEIGH_ACTIVE) {
 		/* Remove EVPN type-2 route and schedule for processing. */
 		delete_evpn_route(bgp, vpn, &p);
@@ -8442,6 +8453,7 @@ int bgp_evpn_local_macip_add(struct bgp *bgp, vni_t vni, struct ethaddr *mac,
 			mac, ip, flags);
 		return -1;
 	}
+	bgp_evpn_irb_local_update(bgp, vpn, mac, ip, CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_IRB));
 
 	return 0;
 }

@@ -238,6 +238,7 @@ typedef enum {
 	ZEBRA_SRV6_SID_NOTIFY,
 	ZEBRA_EVPN_REPLAY_DONE,
 	ZEBRA_EVPN_REPLAY_SYNC,
+	ZEBRA_REMOTE_MACIP_PEERS,
 } zebra_message_types_t;
 /* Zebra message types. Please update the corresponding
  * command_types array with any changes!
@@ -869,6 +870,7 @@ static inline const char *zapi_srv6_sid_notify2str(enum zapi_srv6_sid_notify not
 #define ZEBRA_MACIP_TYPE_SVI_IP                0x10 /* SVI MAC-IP */
 #define ZEBRA_MACIP_TYPE_PROXY_ADVERT          0x20 /* Not locally active */
 #define ZEBRA_MACIP_TYPE_SYNC_PATH             0x40 /* sync path */
+#define ZEBRA_MACIP_TYPE_IRB		       0x80 /* local IRB set entry */
 /* XXX - flags is an u8; that needs to be changed to u32 if you need
  * to allocate past 0x80.  Additionally touch zclient_evpn_dump_macip_flags
  */

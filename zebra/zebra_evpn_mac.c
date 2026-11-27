@@ -1447,6 +1447,9 @@ int zebra_evpn_mac_send_add_to_client(vni_t vni, const struct ethaddr *macaddr,
 	/* An IRB MAC is configured: advertised with the static flag. */
 	if (CHECK_FLAG(mac_flags, ZEBRA_MAC_STICKY | ZEBRA_MAC_IRB))
 		SET_FLAG(flags, ZEBRA_MACIP_TYPE_STICKY);
+	/* bgpd reports the peers' paths for it (bgp_evpn_irb.h) */
+	if (CHECK_FLAG(mac_flags, ZEBRA_MAC_IRB))
+		SET_FLAG(flags, ZEBRA_MACIP_TYPE_IRB);
 
 	return zebra_evpn_macip_send_msg_to_client(vni, macaddr, NULL, flags,
 						   seq, ZEBRA_NEIGH_ACTIVE, es,

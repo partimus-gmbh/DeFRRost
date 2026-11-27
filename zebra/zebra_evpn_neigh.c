@@ -250,9 +250,12 @@ int zebra_evpn_neigh_send_add_to_client(vni_t vni, const struct ipaddr *ip,
 		SET_FLAG(flags, ZEBRA_MACIP_TYPE_PROXY_ADVERT);
 	}
 
-	/* An IRB address is configured: advertised with the static flag. */
+	/*
+	 * An IRB address is configured: advertised with the static flag, and
+	 * bgpd reports the peers' paths for its MAC (bgp_evpn_irb.h).
+	 */
 	if (CHECK_FLAG(neigh_flags, ZEBRA_NEIGH_IRB))
-		SET_FLAG(flags, ZEBRA_MACIP_TYPE_STICKY);
+		SET_FLAG(flags, ZEBRA_MACIP_TYPE_STICKY | ZEBRA_MACIP_TYPE_IRB);
 	/* Set router flag (R-bit) based on local neigh entry add */
 	if (CHECK_FLAG(neigh_flags, ZEBRA_NEIGH_ROUTER_FLAG))
 		SET_FLAG(flags, ZEBRA_MACIP_TYPE_ROUTER_FLAG);

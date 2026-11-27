@@ -11,6 +11,7 @@
 
 #include "lib/ipaddr.h"
 #include "lib/prefix.h"
+#include "lib/typesafe.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -59,12 +60,50 @@ struct zebra_evpn_rcv_offender {
 	time_t when;	    /* wall clock */
 };
 
+/*
+ * The peers' paths for an IRB MAC, as bgpd reports them
+ * (ZEBRA_REMOTE_MACIP_PEERS, bgpd/bgp_evpn_irb.h): every peer route with
+ * the MAC, the best one and the others, which zebra never installs, and
+ * every peer route for one of its addresses with another MAC. A new one of
+ * those counts as an irb-address refusal.
+ */
+struct zebra_evpn_rcv_path {
+	struct ipaddr vtep;
+	struct ethaddr mac; /* another MAC: a claim of an address of the MAC */
+	struct ipaddr ip;   /* IPADDR_NONE: MAC-only route */
+	uint8_t flags;	    /* ZEBRA_MACIP_TYPE_* */
+	uint32_t seq;
+};
+
+PREDECL_HASH(zebra_evpn_rcv_macs);
+
+struct zebra_evpn_rcv_mac {
+	struct zebra_evpn_rcv_macs_item item;
+	struct ethaddr mac;
+	struct zebra_evpn_rcv_path *paths; /* darr */
+};
+
 /* Per-EVPN state, embedded in struct zebra_evpn */
 struct zebra_evpn_rcv {
 	uint32_t refused[ZEBRA_EVPN_RCV_REASONS];
 	time_t warned[ZEBRA_EVPN_RCV_REASONS]; /* monotime of the last warning */
 	struct zebra_evpn_rcv_offender last;
+	struct zebra_evpn_rcv_macs_head macs;
 };
+
+extern void zebra_evpn_rcv_init(struct zebra_evpn *zevpn);
+extern void zebra_evpn_rcv_cleanup(struct zebra_evpn *zevpn);
+
+/* The peers' paths for mac (a darr, NULL if bgpd reported none). */
+extern const struct zebra_evpn_rcv_path *zebra_evpn_rcv_paths(struct zebra_evpn *zevpn,
+							      const struct ethaddr *mac);
+
+struct zserv;
+struct zmsghdr;
+struct stream;
+struct zebra_vrf;
+extern void zebra_evpn_rcv_zapi_peers(struct zserv *client, struct zmsghdr *hdr,
+				      struct stream *msg, struct zebra_vrf *zvrf);
 
 extern const char *zebra_evpn_rcv_reason_name(enum zebra_evpn_rcv_reason reason);
 

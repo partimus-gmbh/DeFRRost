@@ -7,7 +7,11 @@
 
 #include <zebra.h>
 
+#include "darr.h"
 #include "if.h"
+#include "jhash.h"
+#include "memory.h"
+#include "stream.h"
 #include "vrf.h"
 
 #include "zebra/debug.h"
@@ -16,6 +20,25 @@
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_rcv.h"
+#include "zebra/zebra_vrf.h"
+#include "zebra/zebra_vxlan.h"
+#include "zebra/zserv.h"
+
+DEFINE_MTYPE_STATIC(ZEBRA, ZEVPN_RCV_MAC, "EVPN IRB MAC peer paths");
+
+static int zebra_evpn_rcv_mac_cmp(const struct zebra_evpn_rcv_mac *a,
+				  const struct zebra_evpn_rcv_mac *b)
+{
+	return memcmp(&a->mac, &b->mac, ETH_ALEN);
+}
+
+static uint32_t zebra_evpn_rcv_mac_hash(const struct zebra_evpn_rcv_mac *m)
+{
+	return jhash(&m->mac, ETH_ALEN, 0x5a17c0de);
+}
+
+DECLARE_HASH(zebra_evpn_rcv_macs, struct zebra_evpn_rcv_mac, item, zebra_evpn_rcv_mac_cmp,
+	     zebra_evpn_rcv_mac_hash);
 
 static const char *const zebra_evpn_rcv_reason_names[] = {
 	[ZEBRA_EVPN_RCV_UNIQUE_MAC] = "unique-mac",
@@ -167,4 +190,140 @@ void zebra_evpn_rcv_local_claim(struct zebra_evpn *zevpn, const struct ethaddr *
 				const struct ipaddr *ip)
 {
 	zebra_evpn_rcv_refuse(zevpn, ZEBRA_EVPN_RCV_LOCAL_REMOTE_STATIC, mac, ip, NULL, NULL);
+}
+
+void zebra_evpn_rcv_init(struct zebra_evpn *zevpn)
+{
+	zebra_evpn_rcv_macs_init(&zevpn->rcv.macs);
+}
+
+static void zebra_evpn_rcv_mac_free(struct zebra_evpn_rcv_mac *m)
+{
+	darr_free(m->paths);
+	XFREE(MTYPE_ZEVPN_RCV_MAC, m);
+}
+
+void zebra_evpn_rcv_cleanup(struct zebra_evpn *zevpn)
+{
+	struct zebra_evpn_rcv_mac *m;
+
+	while ((m = zebra_evpn_rcv_macs_pop(&zevpn->rcv.macs)))
+		zebra_evpn_rcv_mac_free(m);
+	zebra_evpn_rcv_macs_fini(&zevpn->rcv.macs);
+}
+
+const struct zebra_evpn_rcv_path *zebra_evpn_rcv_paths(struct zebra_evpn *zevpn,
+						       const struct ethaddr *mac)
+{
+	struct zebra_evpn_rcv_mac ref = { .mac = *mac }, *m;
+
+	m = zebra_evpn_rcv_macs_find(&zevpn->rcv.macs, &ref);
+	return m ? m->paths : NULL;
+}
+
+static bool zebra_evpn_rcv_path_in(const struct zebra_evpn_rcv_path *paths,
+				   const struct zebra_evpn_rcv_path *path)
+{
+	const struct zebra_evpn_rcv_path *p;
+
+	darr_foreach_p (paths, p)
+		if (ipaddr_is_same(&p->vtep, &path->vtep) &&
+		    !memcmp(&p->mac, &path->mac, ETH_ALEN) && ipaddr_is_same(&p->ip, &path->ip))
+			return true;
+	return false;
+}
+
+/* Replace the peers' paths of a MAC, an empty list drops the MAC. */
+static void zebra_evpn_rcv_paths_set(struct zebra_evpn *zevpn, const struct ethaddr *mac,
+				     struct zebra_evpn_rcv_path *paths)
+{
+	struct zebra_evpn_rcv_mac ref = { .mac = *mac }, *m;
+	const struct zebra_evpn_rcv_path *path;
+
+	m = zebra_evpn_rcv_macs_find(&zevpn->rcv.macs, &ref);
+
+	/* a new claim of one of the MAC's addresses with another MAC */
+	darr_foreach_p (paths, path)
+		if (memcmp(&path->mac, mac, ETH_ALEN) &&
+		    !zebra_evpn_rcv_path_in(m ? m->paths : NULL, path))
+			zebra_evpn_rcv_refuse(zevpn, ZEBRA_EVPN_RCV_IRB_ADDRESS, &path->mac,
+					      &path->ip, &path->vtep, NULL);
+
+	if (!darr_len(paths)) {
+		darr_free(paths);
+		if (m) {
+			zebra_evpn_rcv_macs_del(&zevpn->rcv.macs, m);
+			zebra_evpn_rcv_mac_free(m);
+		}
+		return;
+	}
+	if (!m) {
+		m = XCALLOC(MTYPE_ZEVPN_RCV_MAC, sizeof(*m));
+		m->mac = *mac;
+		zebra_evpn_rcv_macs_add(&zevpn->rcv.macs, m);
+	}
+	darr_free(m->paths);
+	m->paths = paths;
+}
+
+/* A path's address as in MACIP ADD: length 0 (MAC-only), 4 or 16. */
+static bool zebra_evpn_rcv_get_ip(struct stream *s, struct ipaddr *ip)
+{
+	uint16_t len;
+
+	memset(ip, 0, sizeof(*ip));
+	if (!stream_getw2(s, &len))
+		return false;
+	switch (len) {
+	case 0:
+		ip->ipa_type = IPADDR_NONE;
+		return true;
+	case IPV4_MAX_BYTELEN:
+		ip->ipa_type = IPADDR_V4;
+		break;
+	case IPV6_MAX_BYTELEN:
+		ip->ipa_type = IPADDR_V6;
+		break;
+	default:
+		return false;
+	}
+	return stream_get2(&ip->ip.addr, s, len);
+}
+
+void zebra_evpn_rcv_zapi_peers(ZAPI_HANDLER_ARGS)
+{
+	struct zebra_evpn_rcv_path *paths = NULL;
+	struct zebra_evpn *zevpn;
+	struct ethaddr mac;
+	uint16_t count;
+	vni_t vni;
+
+	if (!EVPN_ENABLED(zvrf))
+		return;
+
+	if (!stream_getl2(msg, &vni) || !stream_get2(&mac.octet, msg, ETH_ALEN) ||
+	    !stream_getw2(msg, &count))
+		return;
+	for (uint i = 0; i < count; i++) {
+		struct zebra_evpn_rcv_path *p = darr_append(paths);
+
+		if (!stream_get_ipaddr(msg, &p->vtep) ||
+		    !stream_get2(&p->mac.octet, msg, ETH_ALEN) ||
+		    !zebra_evpn_rcv_get_ip(msg, &p->ip) || !stream_getc2(msg, &p->flags) ||
+		    !stream_getl2(msg, &p->seq)) {
+			darr_free(paths);
+			return;
+		}
+	}
+
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("Recv MACIP PEERS VNI %u MAC %pEA paths %u from %s", vni, &mac, count,
+			   zebra_route_string(client->proto));
+
+	zevpn = zebra_evpn_lookup(vni);
+	if (!zevpn) {
+		darr_free(paths);
+		return;
+	}
+	zebra_evpn_rcv_paths_set(zevpn, &mac, paths);
 }
