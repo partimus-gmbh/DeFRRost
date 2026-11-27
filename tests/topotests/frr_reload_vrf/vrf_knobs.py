@@ -38,7 +38,6 @@ the "vty_out()" running-config emitters in zebra_cli.c, so the "match" form used
 by the tests is what actually appears in "show running-config".
 
 Intentionally excluded (documented, not silently dropped):
-  * "vrf netns NAME"      - namespace-backed VRFs; not vrf-lite, needs netns mode.
   * "rpki"                - opens a sub-node (RPKI config) rather than a leaf knob.
 """
 
