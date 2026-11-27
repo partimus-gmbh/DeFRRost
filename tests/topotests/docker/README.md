@@ -29,7 +29,9 @@ of the script, these can be listed by calling it with `-h`:
 ```
 
 For example, a volume is used to cache build artifacts between multiple runs
-of the image. If you need to force a complete recompile, you can set `TOPOTEST_CLEAN`:
+of the image. The build is configured again when the configure options change,
+for example after an image update. If you need to force a complete recompile,
+you can set `TOPOTEST_CLEAN`:
 
 ```console
 TOPOTEST_CLEAN=1 ./tests/topotests/docker/frr-topotests.sh
