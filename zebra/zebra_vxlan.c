@@ -36,6 +36,7 @@
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_mh.h"
@@ -1068,6 +1069,9 @@ static int zevpn_build_vni_hash_table(struct zebra_if *zif,
 
 			/* Send Loval Neighbor entries to client */
 			zebra_evpn_send_neigh_to_client(zevpn);
+
+			/* and the IRB routes, which those lists skip */
+			zebra_evpn_adv_schedule(zevpn, true /* replay */);
 		} else {
 			zevpn = zebra_evpn_add(vni);
 			if (!zevpn) {
@@ -1112,6 +1116,9 @@ static int zevpn_build_vni_hash_table(struct zebra_if *zif,
 			 */
 			if (if_is_operative(ifp) && zif->brslave_info.br_if)
 				zebra_evpn_send_add_to_client(zevpn);
+
+			/* The IRB routes of a config that came before EVPN */
+			zebra_evpn_adv_schedule(zevpn, true /* replay */);
 		}
 	}
 

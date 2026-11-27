@@ -10,6 +10,8 @@
 
 #include "northbound.h"
 #include "prefix.h"
+#include "ipaddr.h"
+#include "vxlan.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -49,6 +51,42 @@ extern const struct frr_yang_module_info frr_services_cli_info;
 
 /* zebra's module info: the backend for /frr-services:services. */
 extern const struct frr_yang_module_info frr_services_info;
+
+/*
+ * Gateway advertisement input for zebra_evpn_adv, see zebra_services.c.
+ * zsvc_adv_begin() takes the device snapshot for a batch of
+ * zsvc_adv_desired() calls (all: the batch covers every VNI, so the
+ * waiting disagreements are collected anew), which hand the routes the IRB sets of the
+ * bridge domain bound to vni want and the kernel confirms to cb, one per
+ * address (mac_only: one per MAC, possibly twice). Returns false if no
+ * single bridge domain with an IRB uses the VNI.
+ * zsvc_adv_warn_delay(): seconds until a waiting disagreement is due for
+ * its report (evaluate again then), -1 if none waits.
+ */
+struct zsvc_adv_entry {
+	ifindex_t ifindex; /* the device carrying it */
+	struct ethaddr mac;
+	struct ipaddr ip; /* IPADDR_NONE with mac_only */
+	bool mac_only;
+	bool unique; /* the unique set, else an anycast set */
+	bool anycast;
+	bool router; /* IPv6 router flag */
+};
+typedef void (*zsvc_adv_cb)(const struct zsvc_adv_entry *e, void *arg);
+
+/* How long a disagreement with the kernel lasts before zebra reports it */
+#define ZSVC_WARN_HOLD_SECS 60
+
+/*
+ * Whether the bridge domain bound to vni advertises MAC/IP routes at all
+ * (domain/evpn/mac-ip/advertise): false only if one bridge domain uses
+ * the VNI and disables it.
+ */
+extern bool zsvc_vni_mac_ip_advertise(vni_t vni);
+
+extern void zsvc_adv_begin(bool all);
+extern bool zsvc_adv_desired(vni_t vni, zsvc_adv_cb cb, void *arg);
+extern long zsvc_adv_warn_delay(void);
 
 /* Free all frr-services objects at shutdown. */
 extern void zebra_services_terminate(void);

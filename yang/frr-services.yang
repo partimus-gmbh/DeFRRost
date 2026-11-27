@@ -195,6 +195,63 @@ module frr-services {
        length in bytes, so a name is stored and compared unchanged.";
   }
 
+  typedef irb-advertise-state {
+    type enumeration {
+      enum advertised {
+        description
+          "All addresses are advertised.";
+      }
+      enum disabled {
+        description
+          "Nothing to advertise: advertise/routes none, mac-ip advertise
+           disable, or a set without addresses and MAC.";
+      }
+      enum evpn-not-ready {
+        description
+          "EVPN is not enabled in BGP, or zebra has not announced the VNI
+           to BGP yet.";
+      }
+      enum not-bound {
+        description
+          "The bridge domain is not bound to an SVI (irb/svi-state).";
+      }
+      enum domain-down {
+        description
+          "The domain's transport is shut down.";
+      }
+      enum device-down {
+        description
+          "The device carrying the set is down or protodown.";
+      }
+      enum standby {
+        description
+          "redundancy-mode external-vrrp: this node's device lacks
+           the addresses.";
+      }
+      enum no-device {
+        description
+          "No device carries the set's MAC: the SVI for the set on it, a
+           macvlan for the others (dataplane/linux).";
+      }
+      enum wrong-vrf {
+        description
+          "The device carrying the set's MAC is in another VRF than the
+           SVI, so it does not route the set's addresses for the tenant.";
+      }
+      enum no-mac {
+        description
+          "unique/mac is auto, but the SVI carries an anycast set
+           ('unique-on-interface macvlan').";
+      }
+      enum address-missing {
+        description
+          "A configured address is not on the device.";
+      }
+    }
+    description
+      "What an IRB address set advertises.";
+  }
+
   typedef value-origin {
     type enumeration {
       enum configured {
@@ -502,6 +559,20 @@ module frr-services {
               description
                 "Where oper-mac comes from.";
             }
+            leaf advertise-state {
+              config false;
+              type irb-advertise-state;
+              description
+                "What the set advertises. Disagreements with the kernel (no-device,
+                 wrong-vrf, no-mac, address-missing) are also logged once they
+                 last a minute.";
+            }
+            leaf advertise-detail {
+              config false;
+              type string;
+              description
+                "The device or address that disagrees with the configuration.";
+            }
             container advertise {
               description
                 "How the unique MAC and addresses are advertised.";
@@ -610,7 +681,21 @@ module frr-services {
               description
                 "Where the shared MACs come from.";
             }
-            leaf election {
+            leaf advertise-state {
+              config false;
+              type irb-advertise-state;
+              description
+                "What the set advertises. Disagreements with the kernel (no-device,
+                 wrong-vrf, no-mac, address-missing) are also logged once they
+                 last a minute.";
+            }
+            leaf advertise-detail {
+              config false;
+              type string;
+              description
+                "The device or address that disagrees with the configuration.";
+            }
+            leaf redundancy-mode {
               type enumeration {
                 enum all-active {
                   description

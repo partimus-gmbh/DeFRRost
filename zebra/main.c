@@ -50,6 +50,7 @@
 #include "zebra/zebra_srv6.h"
 #include "zebra/zebra_srv6_vty.h"
 #include "zebra/zebra_services.h"
+#include "zebra/zebra_evpn_adv.h"
 
 #define ZEBRA_PTM_SUPPORT
 
@@ -222,6 +223,9 @@ static void sigint(void)
 void zebra_finalize(struct event *dummy)
 {
 	zlog_info("Zebra final shutdown");
+
+	/* No reconcile from here on: the EVPN VRF and its EVPNs go first. */
+	zebra_evpn_adv_terminate();
 
 	vrf_terminate();
 

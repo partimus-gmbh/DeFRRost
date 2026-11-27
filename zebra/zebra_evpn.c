@@ -34,6 +34,7 @@
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_mh.h"
@@ -644,6 +645,9 @@ void zebra_evpn_read_mac_neigh(struct zebra_evpn *zevpn, struct interface *ifp)
 	vlan_if = zvni_map_to_svi(vni->access_vlan, zif->brslave_info.br_if);
 	if (vlan_if)
 		dplane_neigh_read_for_vlan(zns, vlan_if);
+
+	/* The VNI was just (re)announced to BGP: send every IRB route again. */
+	zebra_evpn_adv_schedule(zevpn, true /* replay */);
 }
 
 /*
@@ -723,6 +727,7 @@ struct zebra_evpn *zebra_evpn_add(vni_t vni)
 	zevpn = hash_get(zvrf->evpn_table, &tmp_zevpn, zebra_evpn_alloc);
 	zevpn->flood_ctrl = VXLAN_FLOOD_INHERIT_GLOBAL;
 
+	zebra_evpn_adv_init(zevpn);
 	zebra_evpn_es_evi_init(zevpn);
 
 	snprintf(buffer, sizeof(buffer), "Zebra EVPN MAC Table vni: %u", vni);
@@ -746,6 +751,9 @@ int zebra_evpn_del(struct zebra_evpn *zevpn)
 	zvrf = zebra_vrf_get_evpn();
 
 	zevpn->svi_if = NULL;
+
+	/* Drop the advertisement cache and any pending reconcile. */
+	zebra_evpn_adv_cleanup(zevpn);
 
 	/* Free the neighbor hash table. */
 	zebra_neigh_db_fini(zevpn->neigh_table);
@@ -1189,6 +1197,20 @@ void zebra_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr, uint16_t
 	if (!zvrf)
 		return;
 
+	/*
+	 * A peer's route for a MAC or address of a local IRB set leaves the
+	 * local entry alone: every node advertises an anycast set the same
+	 * way. Other nodes' claims of unique entries are for the receive
+	 * side to report.
+	 */
+	if (zebra_evpn_adv_owns(zevpn, macaddr, ipa_len ? ipaddr : NULL)) {
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("VNI %u: ignoring remote MACIP ADD MAC %pEA%s%pIA, a local IRB set owns it",
+				   vni, macaddr, ipa_len ? " IP " : "",
+				   ipa_len ? ipaddr : &(struct ipaddr){});
+		return;
+	}
+
 	if (!ipa_len) {
 		/* MAC update */
 		zebra_evpn_mac_remote_macip_add(zevpn, zvrf, macaddr, vtep_ip,
@@ -1283,8 +1305,7 @@ void zebra_evpn_rem_macip_del(vni_t vni, const struct ethaddr *macaddr, uint16_t
 	zvrf = zevpn->vxlan_if->vrf->info;
 
 	/* Ignore the delete if this mac is a gateway mac-ip */
-	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)
-	    && CHECK_FLAG(mac->flags, ZEBRA_MAC_DEF_GW)) {
+	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) && CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB)) {
 		zlog_warn(
 			"Ignore remote MACIP DEL VNI %u MAC %pEA%s%s as MAC is already configured as gateway MAC",
 			vni, macaddr,
