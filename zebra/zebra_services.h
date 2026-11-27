@@ -68,6 +68,7 @@ struct zsvc_adv_entry {
 	struct ethaddr mac;
 	struct ipaddr ip; /* IPADDR_NONE with mac_only */
 	bool mac_only;
+	bool export; /* to BGP; else the node only holds the address */
 	bool unique; /* the unique set, else an anycast set */
 	bool anycast;
 	bool router; /* IPv6 router flag */

@@ -856,7 +856,9 @@ static enum zsvc_adv_state zsvc_part_eval(const struct zsvc_vpls *vpls, struct i
 	e.anycast = !part->unique;
 	e.router = part->family == AF_INET6 && vpls->router_flag == ZSVC_ENABLE;
 
-	for (uint i = 0; part->routes == ZSVC_ROUTES_MAC_IP && cb && i < total; i++) {
+	/* every address the device has is held, exported as routes says */
+	e.export = part->routes == ZSVC_ROUTES_MAC_IP;
+	for (uint i = 0; cb && i < total; i++) {
 		uint8_t plen;
 
 		zsvc_part_addr(part, i, &e.ip, &plen);
@@ -869,7 +871,7 @@ static enum zsvc_adv_state zsvc_part_eval(const struct zsvc_vpls *vpls, struct i
 	 * The kernel derives them from the device's MAC (EUI-64), so an
 	 * anycast set's auto link-local is the same on every node.
 	 */
-	if (part->ll_auto && part->n && part->routes == ZSVC_ROUTES_MAC_IP && cb) {
+	if (part->ll_auto && part->n && cb) {
 		struct connected *c;
 
 		frr_each (if_connected, dev->connected, c) {
@@ -888,6 +890,7 @@ static enum zsvc_adv_state zsvc_part_eval(const struct zsvc_vpls *vpls, struct i
 	if (part->routes == ZSVC_ROUTES_MAC && (present || !total) && cb) {
 		e.ip.ipa_type = IPADDR_NONE;
 		e.mac_only = true;
+		e.export = true;
 		cb(&e, arg);
 	}
 
@@ -915,9 +918,13 @@ static enum zsvc_adv_state zsvc_set_eval(const struct zsvc_vpls *vpls, int idx, 
 	struct interface *svi;
 	struct zsvc_adv_part part = {};
 	enum zsvc_adv_state state = ZSVC_ADV_ADVERTISED;
+	bool hold; /* nothing exported, but the node holds the addresses */
 
 	why[0] = '\0';
-	if (!dom || dom->mac_ip_advertise == ZSVC_DISABLE)
+	if (!dom)
+		return ZSVC_ADV_DISABLED;
+	hold = dom->mac_ip_advertise == ZSVC_DISABLE;
+	if (hold && !cb)
 		return ZSVC_ADV_DISABLED;
 	domain = zsvc_domain_find(dom->name);
 	if (!domain || !domain->enabled)
@@ -932,11 +939,15 @@ static enum zsvc_adv_state zsvc_set_eval(const struct zsvc_vpls *vpls, int idx, 
 		const struct zsvc_unique *u = &vpls->unique;
 
 		/* Nothing configured: no addresses and no MAC of its own. */
-		if (u->routes == ZSVC_ROUTES_NONE ||
-		    (u->mac_auto && !darr_len(u->addr4) && !darr_len(u->addr6) && !u->has_ll))
+		if (u->mac_auto && !darr_len(u->addr4) && !darr_len(u->addr6) && !u->has_ll)
 			return ZSVC_ADV_DISABLED;
+		if (u->routes == ZSVC_ROUTES_NONE) {
+			if (!cb)
+				return ZSVC_ADV_DISABLED;
+			hold = true;
+		}
 		part.unique = true;
-		part.routes = u->routes;
+		part.routes = hold ? ZSVC_ROUTES_NONE : u->routes;
 		part.on_svi = vpls->svi_anycast < 0;
 		if (!u->mac_auto)
 			part.mac = u->mac;
@@ -962,14 +973,17 @@ static enum zsvc_adv_state zsvc_set_eval(const struct zsvc_vpls *vpls, int idx, 
 		if (part.n || part.ll)
 			state = zsvc_adv_worse(state, zsvc_part_eval(vpls, svi, &part, cb, arg,
 								     why, whylen));
-		return state;
+		return hold ? ZSVC_ADV_DISABLED : state;
 	}
 
 	const struct zsvc_anycast *set = &vpls->anycasts[idx];
 
-	if (set->routes == ZSVC_ROUTES_NONE)
-		return ZSVC_ADV_DISABLED;
-	part.routes = set->routes;
+	if (set->routes == ZSVC_ROUTES_NONE) {
+		if (!cb)
+			return ZSVC_ADV_DISABLED;
+		hold = true;
+	}
+	part.routes = hold ? ZSVC_ROUTES_NONE : set->routes;
 	part.on_svi = vpls->svi_anycast == idx;
 	part.anycast_external = set->external;
 
@@ -993,7 +1007,7 @@ static enum zsvc_adv_state zsvc_set_eval(const struct zsvc_vpls *vpls, int idx, 
 		state = zsvc_adv_worse(state,
 				       zsvc_part_eval(vpls, svi, &part, cb, arg, why, whylen));
 	}
-	return state;
+	return hold ? ZSVC_ADV_DISABLED : state;
 }
 
 /* Report a lasting disagreement once, and its end. */

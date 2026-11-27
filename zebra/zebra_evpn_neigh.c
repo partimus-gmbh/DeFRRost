@@ -235,6 +235,10 @@ int zebra_evpn_neigh_send_add_to_client(vni_t vni, const struct ipaddr *ip,
 {
 	uint8_t flags = 0;
 
+	/* held, not exported: the node owns the address, BGP does not get it */
+	if (CHECK_FLAG(neigh_flags, ZEBRA_NEIGH_IRB_HELD))
+		return 0;
+
 	if (CHECK_FLAG(neigh_flags, ZEBRA_NEIGH_LOCAL_INACTIVE)) {
 		/* host reachability has not been verified locally */
 
@@ -2208,7 +2212,8 @@ struct zebra_neigh *zebra_evpn_neigh_irb_set(struct zebra_evpn *zevpn, const str
 	}
 
 	SET_FLAG(n->flags, ZEBRA_NEIGH_LOCAL);
-	UNSET_FLAG(n->flags, ZEBRA_NEIGH_IRB | ZEBRA_NEIGH_SVI_IP | ZEBRA_NEIGH_ROUTER_FLAG);
+	UNSET_FLAG(n->flags, ZEBRA_NEIGH_IRB | ZEBRA_NEIGH_SVI_IP | ZEBRA_NEIGH_ROUTER_FLAG |
+				     ZEBRA_NEIGH_IRB_HELD);
 	SET_FLAG(n->flags, flags);
 	ZEBRA_NEIGH_SET_ACTIVE(n);
 	n->ifindex = ifindex;

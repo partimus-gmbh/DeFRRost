@@ -49,6 +49,7 @@ struct zebra_evpn_adv_entry {
 	struct ethaddr macaddr;
 	struct ipaddr ip; /* IPADDR_NONE on MAC-only entries */
 	bool mac_only;
+	bool export; /* to BGP, see struct zsvc_adv_entry */
 	bool unique;
 	bool anycast;
 	bool router;
