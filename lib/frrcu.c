@@ -93,7 +93,13 @@ static struct seqlock rcu_seq;
  */
 static _Atomic seqlock_val_t rcu_dirty;
 
+/*
+ * Threads are added and removed under rcu_threads_mtx, the sweeper walks
+ * the list without it. Serialized, add_tail completes on return and a
+ * delete never races an add, which the atomlist alone does not promise.
+ */
 static struct rcu_threads_head rcu_threads;
+static pthread_mutex_t rcu_threads_mtx = PTHREAD_MUTEX_INITIALIZER;
 static struct rcu_heads_head rcu_heads;
 
 /* main thread & RCU sweeper have pre-setup rcu_thread structures.  The
@@ -184,7 +190,13 @@ struct rcu_thread *rcu_thread_new(void *arg)
 	else
 		seqlock_acquire(&rt->rcu, &rcu_seq);
 
+	/* At the tail, behind the parent: a sweeper waiting on the parent
+	 * reaches the child after it, and the child holds that epoch from here
+	 * on. At the head, a sweeper past the head would miss it.
+	 */
+	pthread_mutex_lock(&rcu_threads_mtx);
 	rcu_threads_add_tail(&rcu_threads, rt);
+	pthread_mutex_unlock(&rcu_threads_mtx);
 
 	return rt;
 }
@@ -234,7 +246,9 @@ void rcu_thread_unprepare(struct rcu_thread *rt)
 		/* this free() happens after seqlock_release() below */
 		rcu_free_internal(MTYPE_RCU_THREAD, rt, rcu_head);
 
+	pthread_mutex_lock(&rcu_threads_mtx);
 	rcu_threads_del(&rcu_threads, rt);
+	pthread_mutex_unlock(&rcu_threads_mtx);
 	seqlock_release(&rt->rcu);
 }
 
