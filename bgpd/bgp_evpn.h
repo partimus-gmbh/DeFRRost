@@ -261,4 +261,5 @@ extern void bgp_evpn_fill_rmac_nh_to_attr(struct bgp *bgp_vrf, struct attr *attr
 					  struct prefix_evpn *evp, struct ipaddr *vtep_ip);
 extern bool bgp_evpn_derive_pip_ip(struct bgp *bgp_vrf);
 extern void bgp_evpn_handle_pip_ip_change(struct interface *ifp);
+extern void bgp_evpn_self_mac_changed(const struct ethaddr *mac);
 #endif /* _QUAGGA_BGP_EVPN_H */

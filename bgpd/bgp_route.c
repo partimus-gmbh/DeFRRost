@@ -61,7 +61,6 @@
 #include "bgpd/bgp_updgrp.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_addpath.h"
-#include "bgpd/bgp_mac.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_trace.h"
 #include "bgpd/bgp_unreach.h"
@@ -6589,14 +6588,6 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 				       &new_attr, dest)) {
 		peer->stat_pfx_nh_invalid++;
 		reason = "martian or self next-hop;";
-		bgp_attr_flush(&new_attr);
-		goto filtered;
-	}
-
-	if (safi == SAFI_EVPN &&
-	    (bgp_mac_entry_exists(p) || bgp_mac_exist(bgp_attr_get_rmac(attr)))) {
-		peer->stat_pfx_nh_invalid++;
-		reason = "self mac;";
 		bgp_attr_flush(&new_attr);
 		goto filtered;
 	}
