@@ -20,7 +20,6 @@
 
 #include <lttng/tracepoint.h>
 
-#include <lib/ns.h>
 #include <lib/table.h>
 
 #include <zebra/zebra_ns.h>
@@ -105,14 +104,13 @@ TRACEPOINT_LOGLEVEL(frr_zebra, if_vrf_change, TRACE_INFO)
 TRACEPOINT_EVENT(
 	frr_zebra,
 	if_dplane_result,
-	TP_ARGS(enum dplane_op_e, oper, enum zebra_dplane_result, dplane_result, ns_id_t,
-		ns_id, struct interface *, ifp),
+	TP_ARGS(enum dplane_op_e, oper, enum zebra_dplane_result, dplane_result,
+		struct interface *, ifp),
 	TP_FIELDS(
 		ctf_integer(uint32_t, oper, oper)
 		ctf_string(interface_name, ifp ? ifp->name : " ")
 		ctf_integer(ifindex_t, ifindex, ifp ? ifp->ifindex : -1)
 		ctf_integer(uint32_t, dplane_result, dplane_result)
-		ctf_integer(ns_id_t, ns_id, ns_id)
 	)
 )
 
@@ -198,11 +196,9 @@ TRACEPOINT_EVENT(
 	netlink_interface,
 	TP_ARGS(
 		struct nlmsghdr *, header,
-		ns_id_t, ns_id,
 		int, startup),
 	TP_FIELDS(
 		ctf_integer_hex(intptr_t, header, (intptr_t)header)
-		ctf_integer(uint32_t, ns_id, ns_id)
 		ctf_integer(uint32_t, startup, startup)
 		)
 	)
@@ -212,11 +208,9 @@ TRACEPOINT_EVENT(
 	netlink_nexthop_change,
 	TP_ARGS(
 		struct nlmsghdr *, header,
-		ns_id_t, ns_id,
 		int, startup),
 	TP_FIELDS(
 		ctf_integer_hex(intptr_t, header, (intptr_t)header)
-		ctf_integer(uint32_t, ns_id, ns_id)
 		ctf_integer(uint32_t, startup, startup)
 		)
 	)
@@ -226,11 +220,9 @@ TRACEPOINT_EVENT(
 	netlink_route_change_read_unicast,
 	TP_ARGS(
 		struct nlmsghdr *, header,
-		ns_id_t, ns_id,
 		int, startup),
 	TP_FIELDS(
 		ctf_integer_hex(intptr_t, header, (intptr_t)header)
-		ctf_integer(uint32_t, ns_id, ns_id)
 		ctf_integer(uint32_t, startup, startup)
 		)
 	)
@@ -240,11 +232,9 @@ TRACEPOINT_EVENT(
 	netlink_rule_change,
 	TP_ARGS(
 		struct nlmsghdr *, header,
-		ns_id_t, ns_id,
 		int, startup),
 	TP_FIELDS(
 		ctf_integer_hex(intptr_t, header, (intptr_t)header)
-		ctf_integer(uint32_t, ns_id, ns_id)
 		ctf_integer(uint32_t, startup, startup)
 		)
 	)
@@ -254,11 +244,9 @@ TRACEPOINT_EVENT(
 	netlink_tc_qdisc_change,
 	TP_ARGS(
 		struct nlmsghdr *, header,
-		ns_id_t, ns_id,
 		int, startup),
 	TP_FIELDS(
 		ctf_integer_hex(intptr_t, header, (intptr_t)header)
-		ctf_integer(uint32_t, ns_id, ns_id)
 		ctf_integer(uint32_t, startup, startup)
 		)
 	)
@@ -268,11 +256,9 @@ TRACEPOINT_EVENT(
 	netlink_tc_class_change,
 	TP_ARGS(
 		struct nlmsghdr *, header,
-		ns_id_t, ns_id,
 		int, startup),
 	TP_FIELDS(
 		ctf_integer_hex(intptr_t, header, (intptr_t)header)
-		ctf_integer(uint32_t, ns_id, ns_id)
 		ctf_integer(uint32_t, startup, startup)
 		)
 	)
@@ -283,11 +269,9 @@ TRACEPOINT_EVENT(
 	netlink_tc_filter_change,
 	TP_ARGS(
 		struct nlmsghdr *, header,
-		ns_id_t, ns_id,
 		int, startup),
 	TP_FIELDS(
 		ctf_integer_hex(intptr_t, header, (intptr_t)header)
-		ctf_integer(uint32_t, ns_id, ns_id)
 		ctf_integer(uint32_t, startup, startup)
 		)
 	)

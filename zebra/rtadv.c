@@ -19,7 +19,6 @@
 #include "command.h"
 #include "privs.h"
 #include "vrf.h"
-#include "ns.h"
 #include "lib_errors.h"
 #include "wheel.h"
 #include "network.h"
@@ -909,7 +908,7 @@ void rtadv_retract_router(struct zebra_if *zif, const struct in6_addr *lladdr)
 
 	/* Throwaway socket: keep FREEBIND + bind off the shared RA socket. */
 	frr_with_privs (&zserv_privs) {
-		sock = ns_socket(AF_INET6, SOCK_RAW, IPPROTO_ICMPV6, zvrf->zns->ns_id);
+		sock = socket(AF_INET6, SOCK_RAW, IPPROTO_ICMPV6);
 		err = errno;
 		if (sock >= 0) {
 			setsockopt_ipv6_multicast_hops(sock, 255);
@@ -1433,7 +1432,7 @@ static void rtadv_read(struct event *event)
 	rtadv_process_packet(buf, (unsigned)len, ifindex, hoplimit, &from, zvrf);
 }
 
-static int rtadv_make_socket(ns_id_t ns_id)
+static int rtadv_make_socket(void)
 {
 	int sock = -1;
 	int ret = 0;
@@ -1445,8 +1444,7 @@ static int rtadv_make_socket(ns_id_t ns_id)
 #define RTADV_RCVBUF_SIZE (20 * 1024 * 1024)
 
 	frr_with_privs(&zserv_privs) {
-
-		sock = ns_socket(AF_INET6, SOCK_RAW, IPPROTO_ICMPV6, ns_id);
+		sock = socket(AF_INET6, SOCK_RAW, IPPROTO_ICMPV6);
 		/*
 		 * with privs might set errno too if it fails save
 		 * to the side
@@ -1455,8 +1453,7 @@ static int rtadv_make_socket(ns_id_t ns_id)
 	}
 
 	if (sock < 0) {
-		zlog_warn("RTADV socket for ns: %u failure to create: %s(%u)",
-			  ns_id, safe_strerror(error), error);
+		zlog_warn("RTADV socket failure to create: %s(%u)", safe_strerror(error), error);
 		return -1;
 	}
 
@@ -2773,7 +2770,7 @@ void rtadv_vrf_init(struct zebra_vrf *zvrf)
 	if (zvrf_id(zvrf) != VRF_DEFAULT)
 		return;
 
-	zvrf->rtadv.sock = rtadv_make_socket(zvrf->zns->ns_id);
+	zvrf->rtadv.sock = rtadv_make_socket();
 }
 
 void rtadv_vrf_terminate(struct zebra_vrf *zvrf)

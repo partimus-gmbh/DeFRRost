@@ -30,7 +30,6 @@
 #include "lib/command.h"
 #include "lib/memory.h"
 #include "lib/network.h"
-#include "lib/ns.h"
 #include "lib/frr_pthread.h"
 #include "lib/termtable.h"
 #include "zebra/debug.h"
@@ -729,7 +728,7 @@ static void fpm_read(struct event *t)
 			dplane_ctx_route_init(ctx, DPLANE_OP_ROUTE_NOTIFY, NULL,
 					      NULL);
 
-			if (netlink_route_notify_read_ctx(hdr, 0, ctx) >= 0) {
+			if (netlink_route_notify_read_ctx(hdr, ctx) >= 0) {
 				/*
 				 * Receiving back a netlink message from
 				 * the fpm.  Currently the netlink messages

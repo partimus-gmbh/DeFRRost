@@ -233,10 +233,10 @@ void zebra_finalize(struct event *dummy)
 	 */
 	zebra_dplane_shutdown();
 
-	ns_walk_func(zebra_ns_early_shutdown, NULL, NULL);
+	zebra_ns_early_shutdown();
 
-	/* Final shutdown of ns resources */
-	ns_walk_func(zebra_ns_kernel_shutdown, NULL, NULL);
+	/* Close the remaining kernel sockets */
+	zebra_ns_kernel_shutdown();
 
 	zebra_rib_terminate();
 	zebra_router_terminate();
@@ -253,9 +253,7 @@ void zebra_finalize(struct event *dummy)
 
 	affinity_map_terminate();
 
-	ns_walk_func(zebra_ns_final_shutdown, NULL, NULL);
-
-	ns_terminate();
+	zebra_ns_final_shutdown();
 
 	zserv_client_list_fini(&zrouter.client_list);
 	zserv_stale_client_list_fini(&zrouter.stale_client_list);
@@ -505,8 +503,8 @@ int main(int argc, char **argv)
 	zserv_open(zserv_path);
 
 	/*
-	 * Initialize NS( and implicitly the VRF module), and make kernel
-	 * routing socket. */
+	 * Initialize the namespace (and implicitly the VRF module), and make
+	 * kernel routing socket. */
 	zebra_ns_init();
 	router_id_cmd_init();
 	zebra_vty_init();

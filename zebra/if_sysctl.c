@@ -85,11 +85,6 @@ void interface_list(struct zebra_ns *zns)
 		CTL_NET,       PF_ROUTE, 0, 0, /*  AF_INET & AF_INET6 */
 		NET_RT_IFLIST, 0};
 
-	if (zns->ns_id != NS_DEFAULT) {
-		zlog_debug("%s: ignore NS %u", __func__, zns->ns_id);
-		return;
-	}
-
 	/* Query buffer size. */
 	if (sysctl(mib, MIBSIZ, NULL, &bufsiz, NULL, 0) < 0) {
 		flog_err_sys(EC_ZEBRA_IFLIST_FAILED,
@@ -131,7 +126,7 @@ void interface_list(struct zebra_ns *zns)
 	/* Free sysctl buffer. */
 	XFREE(MTYPE_TMP, ref);
 
-	zebra_dplane_startup_stage(zns->ns_id, ZEBRA_DPLANE_INTERFACES_READ);
+	zebra_dplane_startup_stage(ZEBRA_DPLANE_INTERFACES_READ);
 }
 
 #endif /* !defined(GNU_LINUX) && !defined(OPEN_BSD) */

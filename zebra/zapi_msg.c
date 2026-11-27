@@ -1586,7 +1586,7 @@ static void zread_interface_set_protodown(ZAPI_HANDLER_ARGS)
 	STREAM_GETC(msg, down);
 
 	/* set ifdown */
-	ifp = if_lookup_by_index_per_ns(zebra_ns_lookup(NS_DEFAULT), ifindex);
+	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ifindex);
 
 	if (!ifp) {
 		zlog_warn(
@@ -3867,9 +3867,7 @@ static inline void zebra_gre_get(ZAPI_HANDLER_ARGS)
 		stream_putl(s, gre_info->ikey);
 		stream_putl(s, gre_info->ifindex_link);
 
-		ifp_link = if_lookup_by_index_per_ns(
-					zebra_ns_lookup(gre_info->link_nsid),
-					gre_info->ifindex_link);
+		ifp_link = if_lookup_by_index_per_ns(zebra_ns_get(), gre_info->ifindex_link);
 		if (ifp_link)
 			vrf_id_link = ifp_link->vrf->vrf_id;
 		stream_putl(s, vrf_id_link);
@@ -3908,7 +3906,7 @@ static inline void zebra_configure_arp(ZAPI_HANDLER_ARGS)
 	if (fam != AF_INET && fam != AF_INET6)
 		return;
 	STREAM_GETL(s, idx);
-	ifp = if_lookup_by_index_per_ns(zvrf->zns, idx);
+	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), idx);
 	if (!ifp)
 		return;
 	dplane_neigh_table_update(ifp, fam, 1, 0, 0);
@@ -4007,7 +4005,7 @@ static inline void zread_neigh_discover(ZAPI_HANDLER_ARGS)
 
 	STREAM_GETL(s, ifindex);
 
-	ifp = if_lookup_by_index_per_ns(zvrf->zns, ifindex);
+	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ifindex);
 	if (!ifp) {
 		zlog_debug("Failed to lookup ifindex: %u", ifindex);
 		return;

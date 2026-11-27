@@ -236,7 +236,7 @@ void netlink_set_batch_buffer_size(uint32_t size, uint32_t threshold, bool set)
 			      memory_order_relaxed);
 }
 
-int netlink_talk_filter(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *arg)
+int netlink_talk_filter(struct nlmsghdr *h, int startup, void *arg)
 {
 	/*
 	 * This is an error condition that must be handled during
@@ -249,8 +249,8 @@ int netlink_talk_filter(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *ar
 	 * received some other message in an unexpected
 	 * way.
 	 */
-	zlog_debug("%s: ignoring message type 0x%04x(%s) NS %u", __func__,
-		   h->nlmsg_type, nl_msg_type_to_str(h->nlmsg_type), ns_id);
+	zlog_debug("%s: ignoring message type 0x%04x(%s)", __func__, h->nlmsg_type,
+		   nl_msg_type_to_str(h->nlmsg_type));
 	return 0;
 }
 
@@ -305,9 +305,8 @@ static const char *group2str(uint32_t group)
 }
 
 /* Make socket for Linux netlink interface. */
-static int netlink_socket(struct nlsock *nl, unsigned long groups,
-			  uint32_t ext_groups[], uint8_t ext_group_size,
-			  ns_id_t ns_id, int nl_family)
+static int netlink_socket(struct nlsock *nl, unsigned long groups, uint32_t ext_groups[],
+			  uint8_t ext_group_size, int nl_family)
 {
 	int ret;
 	struct sockaddr_nl snl;
@@ -315,7 +314,7 @@ static int netlink_socket(struct nlsock *nl, unsigned long groups,
 	int namelen;
 
 	frr_with_privs(&zserv_privs) {
-		sock = ns_socket(AF_NETLINK, SOCK_RAW, nl_family, ns_id);
+		sock = socket(AF_NETLINK, SOCK_RAW, nl_family);
 		if (sock < 0) {
 			flog_err(EC_LIB_SOCKET, "Can't open %s socket: %s", nl->name,
 				 safe_strerror(errno));
@@ -385,8 +384,7 @@ static int netlink_socket(struct nlsock *nl, unsigned long groups,
  * Dispatch an incoming netlink message; used by the dataplane pthread's
  * netlink event reader code.
  */
-static int dplane_netlink_information_fetch(struct nlmsghdr *h, ns_id_t ns_id, int startup,
-					    void *arg)
+static int dplane_netlink_information_fetch(struct nlmsghdr *h, int startup, void *arg)
 {
 	/*
 	 * Dispatch the incoming messages that the dplane pthread handles
@@ -394,53 +392,53 @@ static int dplane_netlink_information_fetch(struct nlmsghdr *h, ns_id_t ns_id, i
 	switch (h->nlmsg_type) {
 	case RTM_NEWADDR:
 	case RTM_DELADDR:
-		return netlink_interface_addr_dplane(h, ns_id, startup, arg);
+		return netlink_interface_addr_dplane(h, startup, arg);
 
 	case RTM_NEWNEXTHOP:
 	case RTM_DELNEXTHOP:
-		return netlink_nexthop_change(h, ns_id, startup, arg);
+		return netlink_nexthop_change(h, startup, arg);
 
 	case RTM_NEWRULE:
 	case RTM_DELRULE:
-		return netlink_rule_change(h, ns_id, startup, arg);
+		return netlink_rule_change(h, startup, arg);
 
 	case RTM_NEWROUTE:
 	case RTM_DELROUTE:
-		return netlink_route_change(h, ns_id, startup, arg);
+		return netlink_route_change(h, startup, arg);
 
 	case RTM_NEWNETCONF:
 	case RTM_DELNETCONF:
-		return netlink_netconf_change(h, ns_id, startup, arg);
+		return netlink_netconf_change(h, startup, arg);
 
-	/* TODO -- other messages for the dplane socket and pthread */
+		/* TODO -- other messages for the dplane socket and pthread */
 
 	case RTM_NEWLINK:
 	case RTM_DELLINK:
-		return netlink_link_change(h, ns_id, startup, arg);
+		return netlink_link_change(h, startup, arg);
 
 	case RTM_NEWVLAN:
 	case RTM_DELVLAN:
-		return netlink_vlan_change(h, ns_id, startup, arg);
+		return netlink_vlan_change(h, startup, arg);
 
 	case RTM_NEWTUNNEL:
 	case RTM_DELTUNNEL:
 	case RTM_GETTUNNEL:
-		return netlink_tunnel_change(h, ns_id, startup, arg);
+		return netlink_tunnel_change(h, startup, arg);
 
 	case RTM_NEWNEIGH:
 	case RTM_DELNEIGH:
 	case RTM_GETNEIGH:
-		return netlink_neigh_change(h, ns_id);
+		return netlink_neigh_change(h);
 
 	case RTM_NEWQDISC:
 	case RTM_DELQDISC:
-		return netlink_qdisc_change(h, ns_id, startup, arg);
+		return netlink_qdisc_change(h, startup, arg);
 	case RTM_NEWTCLASS:
 	case RTM_DELTCLASS:
-		return netlink_tclass_change(h, ns_id, startup, arg);
+		return netlink_tclass_change(h, startup, arg);
 	case RTM_NEWTFILTER:
 	case RTM_DELTFILTER:
-		return netlink_tfilter_change(h, ns_id, startup, arg);
+		return netlink_tfilter_change(h, startup, arg);
 
 	default:
 		break;
@@ -1057,7 +1055,7 @@ int netlink_parse_info(netlink_parse_filter_t filter, struct nlsock *nl,
 				continue;
 			}
 
-			error = (*filter)(h, zns->ns_id, startup, arg);
+			error = (*filter)(h, startup, arg);
 			if (error < 0) {
 				zlog_debug("%s filter function error",
 					   nl->name);
@@ -1156,8 +1154,6 @@ int ge_netlink_talk(netlink_parse_filter_t filter, struct nlmsghdr *n, struct ze
 	zns->ge_netlink_cmd.seq = zebra_router_get_next_sequence();
 
 	/* Capture info in intermediate info struct */
-	dp_info.ns_id = zns->ns_id;
-
 	dp_info.is_cmd = true;
 	dp_info.sock = zns->ge_netlink_cmd.sock;
 	dp_info.seq = zns->ge_netlink_cmd.seq;
@@ -1302,10 +1298,8 @@ static int nl_batch_read_resp(struct nl_batch *bth, struct nlsock *nl)
 		 */
 		if (ctx == NULL) {
 			if (IS_ZEBRA_DEBUG_KERNEL)
-				zlog_debug(
-					"%s: skipping unassociated response, seq number %d NS %u",
-					__func__, h->nlmsg_seq,
-					bth->zns->ns_id);
+				zlog_debug("%s: skipping unassociated response, seq number %d",
+					   __func__, h->nlmsg_seq);
 			continue;
 		}
 
@@ -1338,10 +1332,8 @@ static int nl_batch_read_resp(struct nl_batch *bth, struct nlsock *nl)
 		 * unexpected way.
 		 */
 		if (IS_ZEBRA_DEBUG_KERNEL)
-			zlog_debug("%s: ignoring message type 0x%04x(%s) NS %u",
-				   __func__, h->nlmsg_type,
-				   nl_msg_type_to_str(h->nlmsg_type),
-				   bth->zns->ns_id);
+			zlog_debug("%s: ignoring message type 0x%04x(%s)", __func__, h->nlmsg_type,
+				   nl_msg_type_to_str(h->nlmsg_type));
 	}
 
 	return 0;
@@ -1626,10 +1618,6 @@ void kernel_update_multi(struct dplane_ctx_list_head *ctx_list)
 			continue;
 		}
 
-		if (batch.zns != NULL
-		    && batch.zns->ns_id != dplane_ctx_get_ns(ctx)->ns_id)
-			nl_batch_send(&batch);
-
 		/*
 		 * Assume all messages will succeed and then mark only the ones
 		 * that failed.
@@ -1720,7 +1708,6 @@ static void netlink_set_nonblock(struct nlsock *nl)
  * @groups:         Bitmask of RTMGRP/RTNLGRP groups for nl_groups (< 32)
  * @ext_groups:     Array of RTNLGRP group IDs >= 32 for setsockopt subscription
  * @ext_group_size: Number of entries in ext_groups[]
- * @ns_id:          Network namespace ID
  * @nl_family:      Netlink protocol family (NETLINK_ROUTE or NETLINK_GENERIC)
  * @warn_only:      true  -> log warning on failure, return -1 (non-fatal)
  *                  false -> log error on failure, caller should exit (fatal)
@@ -1728,14 +1715,14 @@ static void netlink_set_nonblock(struct nlsock *nl)
  * Returns 0 on success, -1 on failure.
  */
 static int kernel_init_nlsock(struct nlsock *nl, const char *name_prefix, unsigned long groups,
-			      uint32_t ext_groups[], uint8_t ext_group_size, ns_id_t ns_id,
-			      int nl_family, bool warn_only)
+			      uint32_t ext_groups[], uint8_t ext_group_size, int nl_family,
+			      bool warn_only)
 {
-	snprintf(nl->name, sizeof(nl->name), "%s (NS %u)", name_prefix, ns_id);
+	strlcpy(nl->name, name_prefix, sizeof(nl->name));
 	nl->sock = -1;
 	nl->proto = nl_family;
 
-	if (netlink_socket(nl, groups, ext_groups, ext_group_size, ns_id, nl_family) < 0) {
+	if (netlink_socket(nl, groups, ext_groups, ext_group_size, nl_family) < 0) {
 		if (warn_only)
 			zlog_warn("Failure to create %s socket", nl->name);
 		else
@@ -1813,20 +1800,20 @@ void kernel_init(struct zebra_ns *zns)
 	 * ----------------------------------------------------------------
 	 */
 
-	if (kernel_init_nlsock(&zns->netlink_cmd, "netlink-cmd", 0, NULL, 0, zns->ns_id,
-			       NETLINK_ROUTE, false) < 0)
+	if (kernel_init_nlsock(&zns->netlink_cmd, "netlink-cmd", 0, NULL, 0, NETLINK_ROUTE,
+			       false) < 0)
 		frr_exit_with_buffer_flush(-1);
 
-	if (kernel_init_nlsock(&zns->netlink_dplane_out, "netlink-dp", 0, NULL, 0, zns->ns_id,
-			       NETLINK_ROUTE, false) < 0)
+	if (kernel_init_nlsock(&zns->netlink_dplane_out, "netlink-dp", 0, NULL, 0, NETLINK_ROUTE,
+			       false) < 0)
 		frr_exit_with_buffer_flush(-1);
 
-	if (kernel_init_nlsock(&zns->netlink_dplane_in, "netlink-dp-in", dplane_groups, &ext_groups,
-			       1, zns->ns_id, NETLINK_ROUTE, false) < 0)
+	if (kernel_init_nlsock(&zns->netlink_dplane_in, "netlink-dp-in", dplane_groups,
+			       &ext_groups, 1, NETLINK_ROUTE, false) < 0)
 		frr_exit_with_buffer_flush(-1);
 
 	/* Generic netlink — non-fatal on failure */
-	kernel_init_nlsock(&zns->ge_netlink_cmd, "generic-netlink-cmd", 0, NULL, 0, zns->ns_id,
+	kernel_init_nlsock(&zns->ge_netlink_cmd, "generic-netlink-cmd", 0, NULL, 0,
 			   NETLINK_GENERIC, true);
 
 	/* ----------------------------------------------------------------

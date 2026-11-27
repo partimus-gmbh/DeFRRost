@@ -93,7 +93,6 @@ static int zebra_vrf_new(struct vrf *vrf)
 		zlog_debug("VRF %s created, id %u", vrf->name, vrf->vrf_id);
 
 	zvrf = zebra_vrf_alloc(vrf);
-	zvrf->zns = zebra_ns_lookup(NS_DEFAULT);
 
 	otable_init(&zvrf->other_tables);
 
@@ -117,8 +116,6 @@ static int zebra_vrf_enable(struct vrf *vrf)
 	if (IS_ZEBRA_DEBUG_EVENT)
 		zlog_debug("VRF %s id %u is now active", zvrf_name(zvrf),
 			   zvrf_id(zvrf));
-
-	zvrf->zns = zebra_ns_lookup(NS_DEFAULT);
 
 	rtadv_vrf_init(zvrf);
 
@@ -479,7 +476,7 @@ struct zebra_vrf *zebra_vrf_alloc(struct vrf *vrf)
 /*
  * Pending: create an efficient table_id (in a tree/hash) based lookup)
  */
-vrf_id_t zebra_vrf_lookup_by_table(uint32_t table_id, ns_id_t ns_id)
+vrf_id_t zebra_vrf_lookup_by_table(uint32_t table_id)
 {
 	struct vrf *vrf;
 	struct zebra_vrf *zvrf;
@@ -499,7 +496,7 @@ vrf_id_t zebra_vrf_lookup_by_table(uint32_t table_id, ns_id_t ns_id)
 /*
  * Lookup tableid by vrfid
  */
-int zebra_vrf_lookup_tableid(vrf_id_t vrf_id, ns_id_t ns_id)
+int zebra_vrf_lookup_tableid(vrf_id_t vrf_id)
 {
 	struct zebra_vrf *zvrf = vrf_info_lookup(vrf_id);
 

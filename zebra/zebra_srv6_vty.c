@@ -743,7 +743,7 @@ DEFUN_NOSH (srv6,
 static void unset_srv6_encap_source_address(void)
 {
 	zebra_srv6_encap_src_addr_unset();
-	dplane_srv6_encap_srcaddr_set(&in6addr_any, NS_DEFAULT);
+	dplane_srv6_encap_srcaddr_set(&in6addr_any);
 }
 
 static void zebra_srv6_locators_delete_all(void)
@@ -1235,7 +1235,7 @@ DEFPY (srv6_src_addr,
        "Specify source address for SRv6 encapsulation\n")
 {
 	zebra_srv6_encap_src_addr_set(&encap_src_addr);
-	dplane_srv6_encap_srcaddr_set(&encap_src_addr, NS_DEFAULT);
+	dplane_srv6_encap_srcaddr_set(&encap_src_addr);
 	return CMD_SUCCESS;
 }
 

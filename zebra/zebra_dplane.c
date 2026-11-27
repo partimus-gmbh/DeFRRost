@@ -50,7 +50,7 @@ DEFINE_MTYPE(ZEBRA, VLAN_CHANGE_ARR, "Vlan Change Array");
  * are made. The minor version (at least) should be updated when new APIs
  * are introduced.
  */
-static uint32_t zdplane_version = MAKE_FRRVERSION(4, 1, 0);
+static uint32_t zdplane_version = MAKE_FRRVERSION(5, 0, 0);
 
 /* Control for collection of extra interface info with route updates; a plugin
  * can enable the extra info via a dplane api.
@@ -237,7 +237,6 @@ struct dplane_intf_info {
 	enum zebra_slave_iftype zif_slave_type;
 	ifindex_t master_ifindex;
 	ifindex_t bridge_ifindex;
-	ns_id_t link_nsid;
 	enum zebra_slave_iftype zslave_type;
 	uint8_t bypass;
 	enum zebra_link_type zltype;
@@ -647,9 +646,7 @@ struct zebra_dplane_provider {
 /* Declare list of providers/plugins */
 DECLARE_DLIST(dplane_prov_list, struct zebra_dplane_provider, dp_link);
 
-/* Declare types for list of zns info objects */
-PREDECL_DLIST(zns_info_list);
-
+/* Info about the kernel's incoming events for the namespace */
 struct dplane_zns_info {
 	struct zebra_dplane_info info;
 
@@ -658,9 +655,6 @@ struct dplane_zns_info {
 
 	/* Read event */
 	struct event *t_read;
-
-	/* List linkage */
-	struct zns_info_list_item link;
 };
 
 /*
@@ -685,8 +679,8 @@ static struct zebra_dplane_globals {
 	/* Ordered list of providers */
 	struct dplane_prov_list_head dg_providers;
 
-	/* List of info about each zns */
-	struct zns_info_list_head dg_zns_list;
+	/* Info about the namespace; NULL until it is enabled */
+	struct dplane_zns_info *dg_zns;
 
 	/* Counter used to assign internal ids to providers */
 	uint32_t dg_provider_id;
@@ -783,8 +777,6 @@ static struct zebra_dplane_globals {
 
 } zdplane_info;
 
-/* Instantiate zns list type */
-DECLARE_DLIST(zns_info_list, struct dplane_zns_info, link);
 
 /*
  * Lock and unlock for interactions with the zebra 'core' pthread
@@ -1483,21 +1475,6 @@ vrf_id_t dplane_ctx_get_vrf(const struct zebra_dplane_ctx *ctx)
 	return ctx->zd_vrf_id;
 }
 
-/* In some paths we have only a namespace id */
-void dplane_ctx_set_ns_id(struct zebra_dplane_ctx *ctx, ns_id_t nsid)
-{
-	DPLANE_CTX_VALID(ctx);
-
-	ctx->zd_ns_info.ns_id = nsid;
-}
-
-ns_id_t dplane_ctx_get_ns_id(const struct zebra_dplane_ctx *ctx)
-{
-	DPLANE_CTX_VALID(ctx);
-
-	return ctx->zd_ns_info.ns_id;
-}
-
 bool dplane_ctx_is_from_notif(const struct zebra_dplane_ctx *ctx)
 {
 	DPLANE_CTX_VALID(ctx);
@@ -1778,21 +1755,6 @@ vrf_id_t dplane_ctx_get_ifp_vrf_id(const struct zebra_dplane_ctx *ctx)
 	DPLANE_CTX_VALID(ctx);
 
 	return ctx->u.intf.vrf_id;
-}
-
-void dplane_ctx_set_ifp_link_nsid(struct zebra_dplane_ctx *ctx,
-				  ns_id_t link_nsid)
-{
-	DPLANE_CTX_VALID(ctx);
-
-	ctx->u.intf.link_nsid = link_nsid;
-}
-
-ns_id_t dplane_ctx_get_ifp_link_nsid(const struct zebra_dplane_ctx *ctx)
-{
-	DPLANE_CTX_VALID(ctx);
-
-	return ctx->u.intf.link_nsid;
 }
 
 void dplane_ctx_set_startup(struct zebra_dplane_ctx *ctx, bool startup)
@@ -4308,8 +4270,6 @@ dplane_ctx_tunnel_notify_get_type(const struct zebra_dplane_ctx *ctx)
 static void ctx_info_from_zns(struct zebra_dplane_info *ns_info,
 			      struct zebra_ns *zns)
 {
-	ns_info->ns_id = zns->ns_id;
-
 #if defined(HAVE_NETLINK)
 	ns_info->is_cmd = true;
 	ns_info->sock = zns->netlink_dplane_out.sock;
@@ -4411,7 +4371,6 @@ int dplane_ctx_route_init(struct zebra_dplane_ctx *ctx, enum dplane_op_e op,
 	const struct rib_table_info *info;
 	const struct prefix *p;
 	const struct prefix_ipv6 *src_p;
-	struct zebra_ns *zns;
 	struct zebra_vrf *zvrf;
 	struct nexthop *nexthop;
 	struct zebra_l3vni *zl3vni;
@@ -4558,8 +4517,7 @@ int dplane_ctx_route_init(struct zebra_dplane_ctx *ctx, enum dplane_op_e op,
 
 	/* Extract ns info - can't use pointers to 'core' structs */
 	zvrf = vrf_info_lookup(re->vrf_id);
-	zns = zvrf->zns;
-	dplane_ctx_ns_init(ctx, zns, (op == DPLANE_OP_ROUTE_UPDATE));
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), (op == DPLANE_OP_ROUTE_UPDATE));
 
 #ifdef HAVE_NETLINK
 	{
@@ -4600,8 +4558,6 @@ static int dplane_ctx_tc_qdisc_init(struct zebra_dplane_ctx *ctx,
 {
 	int ret = EINVAL;
 
-	struct zebra_ns *zns = NULL;
-
 	ctx->zd_op = op;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->zd_ifindex = qdisc->qdisc.ifindex;
@@ -4609,9 +4565,7 @@ static int dplane_ctx_tc_qdisc_init(struct zebra_dplane_ctx *ctx,
 	ctx->u.tc_qdisc.kind_str = tc_qdisc_kind2str(qdisc->qdisc.kind);
 
 	/* TODO: init traffic control qdisc */
-	zns = zebra_ns_lookup(NS_DEFAULT);
-
-	dplane_ctx_ns_init(ctx, zns, true);
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), true);
 
 	ret = AOK;
 
@@ -4624,8 +4578,6 @@ static int dplane_ctx_tc_class_init(struct zebra_dplane_ctx *ctx,
 {
 	int ret = EINVAL;
 
-	struct zebra_ns *zns = NULL;
-
 	ctx->zd_op = op;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->zd_ifindex = class->class.ifindex;
@@ -4636,9 +4588,7 @@ static int dplane_ctx_tc_class_init(struct zebra_dplane_ctx *ctx,
 	ctx->u.tc_class.rate = class->class.u.htb.rate;
 	ctx->u.tc_class.ceil = class->class.u.htb.ceil;
 
-	zns = zebra_ns_lookup(NS_DEFAULT);
-
-	dplane_ctx_ns_init(ctx, zns, true);
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), true);
 
 	ret = AOK;
 
@@ -4650,8 +4600,6 @@ static int dplane_ctx_tc_filter_init(struct zebra_dplane_ctx *ctx,
 				     struct zebra_tc_filter *filter)
 {
 	int ret = EINVAL;
-
-	struct zebra_ns *zns = NULL;
 
 	ctx->zd_op = op;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
@@ -4677,9 +4625,7 @@ static int dplane_ctx_tc_filter_init(struct zebra_dplane_ctx *ctx,
 	ctx->u.tc_filter.priority = filter->filter.priority;
 	ctx->u.tc_filter.handle = filter->filter.handle;
 
-	zns = zebra_ns_lookup(NS_DEFAULT);
-
-	dplane_ctx_ns_init(ctx, zns, true);
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), true);
 
 	ret = AOK;
 
@@ -4698,8 +4644,6 @@ static int dplane_ctx_tc_filter_init(struct zebra_dplane_ctx *ctx,
 int dplane_ctx_nexthop_init(struct zebra_dplane_ctx *ctx, enum dplane_op_e op,
 			    struct nhg_hash_entry *nhe)
 {
-	struct zebra_vrf *zvrf = NULL;
-	struct zebra_ns *zns = NULL;
 	int ret = EINVAL;
 
 	if (!ctx || !nhe)
@@ -4731,19 +4675,11 @@ int dplane_ctx_nexthop_init(struct zebra_dplane_ctx *ctx, enum dplane_op_e op,
 		ctx->u.rinfo.nhe.nh_grp_count = zebra_nhg_nhe2grp(
 			ctx->u.rinfo.nhe.nh_grp, nhe, MULTIPATH_NUM);
 
-	zvrf = vrf_info_lookup(nhe->vrf_id);
-
-	/*
-	 * Fallback to default namespace if the vrf got ripped out from under
-	 * us.
-	 */
-	zns = zvrf ? zvrf->zns : zebra_ns_lookup(NS_DEFAULT);
-
 	/*
 	 * TODO: Might not need to mark this as an update, since
 	 * it probably won't require two messages
 	 */
-	dplane_ctx_ns_init(ctx, zns, (op == DPLANE_OP_NH_UPDATE));
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), (op == DPLANE_OP_NH_UPDATE));
 
 	ret = AOK;
 
@@ -4762,7 +4698,6 @@ int dplane_ctx_nexthop_init(struct zebra_dplane_ctx *ctx, enum dplane_op_e op,
 int dplane_ctx_intf_init(struct zebra_dplane_ctx *ctx, enum dplane_op_e op,
 			 const struct interface *ifp)
 {
-	struct zebra_ns *zns;
 	struct zebra_if *zif;
 	int ret = EINVAL;
 	bool set_pdown, unset_pdown;
@@ -4777,9 +4712,7 @@ int dplane_ctx_intf_init(struct zebra_dplane_ctx *ctx, enum dplane_op_e op,
 	strlcpy(ctx->zd_ifname, ifp->name, sizeof(ctx->zd_ifname));
 	ctx->zd_ifindex = ifp->ifindex;
 
-	zns = zebra_ns_lookup(ifp->vrf->vrf_id);
-	dplane_ctx_ns_init(ctx, zns, false);
-
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
 
 	/* Copy over ifp info */
 	ctx->u.intf.metric = ifp->metric;
@@ -4808,7 +4741,7 @@ int dplane_ctx_intf_init(struct zebra_dplane_ctx *ctx, enum dplane_op_e op,
 			ctx->u.intf.protodown = !!ZEBRA_IF_IS_PROTODOWN(zif);
 	}
 
-	dplane_ctx_ns_init(ctx, zns, (op == DPLANE_OP_INTF_UPDATE));
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), (op == DPLANE_OP_INTF_UPDATE));
 	ctx->zd_is_update = (op == DPLANE_OP_INTF_UPDATE);
 
 	ret = AOK;
@@ -4829,8 +4762,7 @@ int dplane_ctx_lsp_init(struct zebra_dplane_ctx *ctx, enum dplane_op_e op,
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 
 	/* Capture namespace info */
-	dplane_ctx_ns_init(ctx, zebra_ns_lookup(NS_DEFAULT),
-			   (op == DPLANE_OP_LSP_UPDATE));
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), (op == DPLANE_OP_LSP_UPDATE));
 
 	memset(&ctx->u.lsp, 0, sizeof(ctx->u.lsp));
 
@@ -4935,7 +4867,7 @@ static int dplane_ctx_pw_init(struct zebra_dplane_ctx *ctx,
 	/* Capture namespace info: no netlink support as of 12/18,
 	 * but just in case...
 	 */
-	dplane_ctx_ns_init(ctx, zebra_ns_lookup(NS_DEFAULT), false);
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
 
 	memset(&ctx->u.pw, 0, sizeof(ctx->u.pw));
 
@@ -5037,8 +4969,8 @@ static void dplane_ctx_rule_init_single(struct dplane_ctx_rule *dplane_rule,
 	dplane_rule->dp_flow_ptr = rule->action.dp_flow_ptr;
 	n = rule->action.neigh;
 	if (n && (n->flags & ZEBRA_NEIGH_ENT_ACTIVE)) {
-		struct interface *ifp = if_lookup_by_index_per_ns(
-			zebra_ns_lookup(NS_DEFAULT), n->ifindex);
+		struct interface *ifp = if_lookup_by_index_per_ns(zebra_ns_get(), n->ifindex);
+
 		if (ifp) {
 			dplane_rule->out_ifindex = n->ifindex;
 			memcpy(&dplane_rule->dmac, &n->mac, ETH_ALEN);
@@ -5075,8 +5007,7 @@ static int dplane_ctx_rule_init(struct zebra_dplane_ctx *ctx,
 	ctx->zd_op = op;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 
-	dplane_ctx_ns_init(ctx, zebra_ns_lookup(NS_DEFAULT),
-			   op == DPLANE_OP_RULE_UPDATE);
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), op == DPLANE_OP_RULE_UPDATE);
 
 	ctx->zd_vrf_id = new_rule->vrf_id;
 	strlcpy(ctx->zd_ifname, new_rule->ifname, sizeof(ctx->zd_ifname));
@@ -5131,7 +5062,7 @@ static int dplane_ctx_iptable_init(struct zebra_dplane_ctx *ctx,
 	ctx->zd_op = op;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 
-	dplane_ctx_ns_init(ctx, zebra_ns_lookup(NS_DEFAULT), false);
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
 
 	ctx->zd_vrf_id = iptable->vrf_id;
 	memcpy(&ctx->u.iptable, iptable, sizeof(struct zebra_pbr_iptable));
@@ -5172,7 +5103,7 @@ static int dplane_ctx_ipset_init(struct zebra_dplane_ctx *ctx,
 	ctx->zd_op = op;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 
-	dplane_ctx_ns_init(ctx, zebra_ns_lookup(NS_DEFAULT), false);
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
 
 	ctx->zd_vrf_id = ipset->vrf_id;
 
@@ -5206,7 +5137,7 @@ dplane_ctx_ipset_entry_init(struct zebra_dplane_ctx *ctx, enum dplane_op_e op,
 	ctx->zd_op = op;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 
-	dplane_ctx_ns_init(ctx, zebra_ns_lookup(NS_DEFAULT), false);
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
 
 	ctx->zd_vrf_id = ipset->vrf_id;
 
@@ -5727,8 +5658,6 @@ static enum zebra_dplane_result fdb_nh_update_common(enum dplane_op_e op, uint32
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	struct zebra_dplane_ctx *ctx;
-	struct zebra_vrf *zvrf;
-	struct zebra_ns *zns;
 	int ret;
 
 	/* ctx is zero-initialized by dplane_ctx_alloc()'s XCALLOC. */
@@ -5736,10 +5665,7 @@ static enum zebra_dplane_result fdb_nh_update_common(enum dplane_op_e op, uint32
 	ctx->zd_op = op;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 
-	/* EVPN-MH FDB nexthops live in the EVPN vrf's namespace. */
-	zvrf = zebra_vrf_get_evpn();
-	zns = zvrf ? zvrf->zns : zebra_ns_lookup(NS_DEFAULT);
-	dplane_ctx_ns_init(ctx, zns, false);
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
 
 	ctx->u.fdb_nh.id = id;
 	if (vtep_ip)
@@ -5983,7 +5909,6 @@ enum zebra_dplane_result dplane_br_port_update(const struct interface *ifp, bool
 	uint32_t flags = 0;
 	int ret;
 	struct zebra_dplane_ctx *ctx = NULL;
-	struct zebra_ns *zns;
 	enum dplane_op_e op = DPLANE_OP_BR_PORT_UPDATE;
 
 	if (non_df)
@@ -6010,8 +5935,7 @@ enum zebra_dplane_result dplane_br_port_update(const struct interface *ifp, bool
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->zd_vrf_id = ifp->vrf->vrf_id;
 
-	zns = zebra_ns_lookup(ifp->vrf->vrf_id);
-	dplane_ctx_ns_init(ctx, zns, false);
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
 
 	ctx->zd_ifindex = ifp->ifindex;
 	strlcpy(ctx->zd_ifname, ifp->name, sizeof(ctx->zd_ifname));
@@ -6049,7 +5973,6 @@ dplane_intf_mpls_modify_state(const struct interface *ifp, bool set)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	struct zebra_dplane_ctx *ctx;
-	struct zebra_ns *zns;
 	int ret = EINVAL;
 
 	ctx = dplane_ctx_alloc();
@@ -6058,8 +5981,7 @@ dplane_intf_mpls_modify_state(const struct interface *ifp, bool set)
 	ctx->zd_vrf_id = ifp->vrf->vrf_id;
 	strlcpy(ctx->zd_ifname, ifp->name, sizeof(ctx->zd_ifname));
 
-	zns = zebra_ns_lookup(ifp->vrf->vrf_id);
-	dplane_ctx_ns_init(ctx, zns, false);
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
 
 	ctx->zd_ifindex = ifp->ifindex;
 	if (set)
@@ -6122,7 +6044,6 @@ static enum zebra_dplane_result intf_addr_update_internal(
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	int ret = EINVAL;
 	struct zebra_dplane_ctx *ctx = NULL;
-	struct zebra_ns *zns;
 
 	if (IS_ZEBRA_DEBUG_DPLANE_DETAIL)
 		zlog_debug("init intf ctx %s: idx %d, addr %u:%pFX",
@@ -6135,8 +6056,7 @@ static enum zebra_dplane_result intf_addr_update_internal(
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->zd_vrf_id = ifp->vrf->vrf_id;
 
-	zns = zebra_ns_lookup(ifp->vrf->vrf_id);
-	dplane_ctx_ns_init(ctx, zns, false);
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
 
 	/* Init the interface-addr-specific area */
 	memset(&ctx->u.intf, 0, sizeof(ctx->u.intf));
@@ -6261,7 +6181,6 @@ enum zebra_dplane_result dplane_intf_speed_get(const struct interface *ifp)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	struct zebra_dplane_ctx *ctx = NULL;
-	struct zebra_ns *zns;
 	int ret;
 
 	/*
@@ -6280,8 +6199,7 @@ enum zebra_dplane_result dplane_intf_speed_get(const struct interface *ifp)
 	strlcpy(ctx->zd_ifname, ifp->name, sizeof(ctx->zd_ifname));
 	ctx->zd_ifindex = ifp->ifindex;
 
-	zns = zebra_ns_lookup(ifp->vrf->vrf_id);
-	dplane_ctx_ns_init(ctx, zns, false);
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
 
 	ret = dplane_update_enqueue(ctx);
 
@@ -6440,13 +6358,10 @@ void dplane_mac_init(struct zebra_dplane_ctx *ctx, const struct interface *ifp,
 		     vni_t vni, const struct ipaddr *vtep_ip, bool sticky, uint32_t nhg_id,
 		     uint32_t update_flags)
 {
-	struct zebra_ns *zns;
-
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->zd_vrf_id = ifp->vrf->vrf_id;
 
-	zns = zebra_ns_lookup(ifp->vrf->vrf_id);
-	dplane_ctx_ns_init(ctx, zns, false);
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
 
 	strlcpy(ctx->zd_ifname, ifp->name, sizeof(ctx->zd_ifname));
 	ctx->zd_ifindex = ifp->ifindex;
@@ -6645,7 +6560,6 @@ enum zebra_dplane_result dplane_neigh_table_update(const struct interface *ifp,
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	int ret;
 	struct zebra_dplane_ctx *ctx = NULL;
-	struct zebra_ns *zns;
 	enum dplane_op_e op = DPLANE_OP_NEIGH_TABLE_UPDATE;
 
 	if (IS_ZEBRA_DEBUG_DPLANE_DETAIL) {
@@ -6659,8 +6573,7 @@ enum zebra_dplane_result dplane_neigh_table_update(const struct interface *ifp,
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 	ctx->zd_vrf_id = ifp->vrf->vrf_id;
 
-	zns = zebra_ns_lookup(ifp->vrf->vrf_id);
-	dplane_ctx_ns_init(ctx, zns, false);
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
 
 	strlcpy(ctx->zd_ifname, ifp->name, sizeof(ctx->zd_ifname));
 	ctx->zd_ifindex = ifp->ifindex;
@@ -6704,7 +6617,6 @@ neigh_update_internal(enum dplane_op_e op, const struct interface *ifp,
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	int ret;
 	struct zebra_dplane_ctx *ctx = NULL;
-	struct zebra_ns *zns;
 	const struct ethaddr *mac = NULL;
 	const struct ipaddr *link_ip = NULL;
 
@@ -6734,8 +6646,7 @@ neigh_update_internal(enum dplane_op_e op, const struct interface *ifp,
 	ctx->zd_vrf_id = ifp->vrf->vrf_id;
 	dplane_ctx_set_type(ctx, protocol);
 
-	zns = zebra_ns_lookup(ifp->vrf->vrf_id);
-	dplane_ctx_ns_init(ctx, zns, false);
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
 
 	strlcpy(ctx->zd_ifname, ifp->name, sizeof(ctx->zd_ifname));
 	ctx->zd_ifindex = ifp->ifindex;
@@ -6983,7 +6894,6 @@ dplane_gre_set(struct interface *ifp, struct interface *ifp_link,
 	struct zebra_dplane_ctx *ctx;
 	enum dplane_op_e op = DPLANE_OP_GRE_SET;
 	int ret;
-	struct zebra_ns *zns;
 
 	ctx = dplane_ctx_alloc();
 
@@ -7001,13 +6911,7 @@ dplane_gre_set(struct interface *ifp, struct interface *ifp_link,
 
 	ctx->zd_op = op;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
-	zns = zebra_ns_lookup(ifp->vrf->vrf_id);
-	if (!zns) {
-		ret = EINVAL;
-		goto done;
-	}
-
-	dplane_ctx_ns_init(ctx, zns, false);
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
 
 	dplane_ctx_set_ifname(ctx, ifp->name);
 	ctx->zd_vrf_id = ifp->vrf->vrf_id;
@@ -7045,14 +6949,12 @@ done:
 /*
  * Common helper api for SRv6 encapsulation source address set
  */
-enum zebra_dplane_result
-dplane_srv6_encap_srcaddr_set(const struct in6_addr *addr, ns_id_t ns_id)
+enum zebra_dplane_result dplane_srv6_encap_srcaddr_set(const struct in6_addr *addr)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	struct zebra_dplane_ctx *ctx = NULL;
 	enum dplane_op_e op = DPLANE_OP_SRV6_ENCAP_SRCADDR_SET;
 	int ret;
-	struct zebra_ns *zns;
 
 	if (!addr)
 		return result;
@@ -7062,16 +6964,12 @@ dplane_srv6_encap_srcaddr_set(const struct in6_addr *addr, ns_id_t ns_id)
 			   addr);
 	}
 
-	zns = zebra_ns_lookup(ns_id);
-	if (!zns)
-		return result;
-
 	ctx = dplane_ctx_alloc();
 
 	ctx->zd_op = op;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 
-	dplane_ctx_ns_init(ctx, zns, false);
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
 
 	/* Init the SRv6 encap source address specific data area */
 	memcpy(&ctx->u.srv6_encap.srcaddr, addr,
@@ -7108,7 +7006,7 @@ static enum zebra_dplane_result dplane_fdb_read_enqueue(struct zebra_ns *zns, if
 	ctx->zd_op = DPLANE_OP_FDB_READ;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 
-	dplane_ctx_ns_init(ctx, zns, false);
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
 
 	ctx->u.macfdb_read.ifindex = ifindex;
 	ctx->u.macfdb_read.br_ifindex = br_ifindex;
@@ -7139,7 +7037,7 @@ static enum zebra_dplane_result dplane_neigh_read_enqueue(struct zebra_ns *zns, 
 	ctx->zd_op = DPLANE_OP_NEIGH_READ;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 
-	dplane_ctx_ns_init(ctx, zns, false);
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
 
 	ctx->u.neigh_read.ifindex = ifindex;
 	if (ip)
@@ -7218,7 +7116,7 @@ enum zebra_dplane_result dplane_tc_qdisc_read(struct zebra_ns *zns)
 	ctx->zd_op = DPLANE_OP_TC_QDISC_READ;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 
-	dplane_ctx_ns_init(ctx, zns, false);
+	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
 
 	ret = dplane_update_enqueue(ctx);
 	if (ret == AOK)
@@ -7229,8 +7127,7 @@ enum zebra_dplane_result dplane_tc_qdisc_read(struct zebra_ns *zns)
 	return result;
 }
 
-enum zebra_dplane_result dplane_tc_qdisc_notify_enqueue(ns_id_t ns_id,
-							enum dplane_tc_qdisc_notify_e notify_type,
+enum zebra_dplane_result dplane_tc_qdisc_notify_enqueue(enum dplane_tc_qdisc_notify_e notify_type,
 							bool startup, int kind, ifindex_t ifindex,
 							uint32_t major_handle)
 {
@@ -7239,7 +7136,6 @@ enum zebra_dplane_result dplane_tc_qdisc_notify_enqueue(ns_id_t ns_id,
 	ctx = dplane_ctx_alloc();
 	ctx->zd_op = DPLANE_OP_TC_QDISC_NOTIFY;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
-	dplane_ctx_set_ns_id(ctx, ns_id);
 	dplane_ctx_set_startup(ctx, startup);
 
 	ctx->u.tc_qdisc_notify.kind = kind;
@@ -7253,8 +7149,8 @@ enum zebra_dplane_result dplane_tc_qdisc_notify_enqueue(ns_id_t ns_id,
 }
 
 enum zebra_dplane_result
-dplane_tunnel_notify_enqueue(ns_id_t ns_id, enum dplane_tunnel_notify_e notify_type, bool startup,
-			     uint8_t family, ifindex_t ifindex, vni_t vni_start, vni_t vni_end,
+dplane_tunnel_notify_enqueue(enum dplane_tunnel_notify_e notify_type, bool startup, uint8_t family,
+			     ifindex_t ifindex, vni_t vni_start, vni_t vni_end,
 			     const struct in_addr *mcast_grp, const struct in6_addr *mcast_grp6)
 {
 	struct zebra_dplane_ctx *ctx;
@@ -7262,7 +7158,6 @@ dplane_tunnel_notify_enqueue(ns_id_t ns_id, enum dplane_tunnel_notify_e notify_t
 	ctx = dplane_ctx_alloc();
 	ctx->zd_op = DPLANE_OP_TUNNEL_NOTIFY;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
-	dplane_ctx_set_ns_id(ctx, ns_id);
 	dplane_ctx_set_startup(ctx, startup);
 
 	ctx->u.tunnel_notify.family = family;
@@ -7746,10 +7641,8 @@ static void dplane_kernel_info_request(struct dplane_zns_info *zi)
 #endif /* HAVE_NETLINK */
 
 /*
- * Notify dplane when namespaces are enabled and disabled. The dplane
- * needs to start and stop reading incoming events from the zns. In the
- * common case where vrfs are _not_ namespaces, there will only be one
- * of these.
+ * Notify dplane when the namespace is enabled and disabled. The dplane
+ * needs to start and stop reading incoming events from the zns.
  *
  * This is called in the main pthread.
  */
@@ -7758,27 +7651,19 @@ void zebra_dplane_ns_enable(struct zebra_ns *zns, bool enabled)
 	struct dplane_zns_info *zi;
 
 	if (IS_ZEBRA_DEBUG_DPLANE)
-		zlog_debug("%s: %s for nsid %u", __func__,
-			   (enabled ? "ENABLED" : "DISABLED"), zns->ns_id);
+		zlog_debug("%s: %s", __func__, (enabled ? "ENABLED" : "DISABLED"));
 
-	/* Search for an existing zns info entry */
-	frr_each (zns_info_list, &zdplane_info.dg_zns_list, zi) {
-		if (zi->info.ns_id == zns->ns_id)
-			break;
-	}
+	zi = zdplane_info.dg_zns;
 
 	if (enabled) {
 		/* Create a new entry if necessary; start reading. */
 		if (zi == NULL) {
 			zi = XCALLOC(MTYPE_DP_NS, sizeof(*zi));
 
-			zi->info.ns_id = zns->ns_id;
-
-			zns_info_list_add_tail(&zdplane_info.dg_zns_list, zi);
+			zdplane_info.dg_zns = zi;
 
 			if (IS_ZEBRA_DEBUG_DPLANE)
-				zlog_debug("%s: nsid %u, new zi %p", __func__,
-					   zns->ns_id, zi);
+				zlog_debug("%s: new zi %p", __func__, zi);
 		}
 
 		/* Make sure we're up-to-date with the zns object */
@@ -7793,11 +7678,10 @@ void zebra_dplane_ns_enable(struct zebra_ns *zns, bool enabled)
 #endif
 	} else if (zi) {
 		if (IS_ZEBRA_DEBUG_DPLANE)
-			zlog_debug("%s: nsid %u, deleting zi %p", __func__,
-				   zns->ns_id, zi);
+			zlog_debug("%s: deleting zi %p", __func__, zi);
 
 		/* Stop reading, free memory */
-		zns_info_list_del(&zdplane_info.dg_zns_list, zi);
+		zdplane_info.dg_zns = NULL;
 
 		/* Stop any outstanding tasks */
 		if (zdplane_info.dg_master) {
@@ -8052,20 +7936,19 @@ static void kernel_dplane_log_detail(struct zebra_dplane_ctx *ctx)
 		break;
 
 	case DPLANE_OP_FDB_READ:
-		zlog_debug("Dplane %s, ns %u, ifindex %u", dplane_op2str(dplane_ctx_get_op(ctx)),
-			   dplane_ctx_get_ns(ctx)->ns_id, dplane_ctx_get_macfdb_read_ifindex(ctx));
+		zlog_debug("Dplane %s, ifindex %u", dplane_op2str(dplane_ctx_get_op(ctx)),
+			   dplane_ctx_get_macfdb_read_ifindex(ctx));
 		break;
 	case DPLANE_OP_NEIGH_READ:
-		zlog_debug("Dplane %s, ns %u, ifindex %u", dplane_op2str(dplane_ctx_get_op(ctx)),
-			   dplane_ctx_get_ns(ctx)->ns_id, dplane_ctx_get_neigh_read_ifindex(ctx));
+		zlog_debug("Dplane %s, ifindex %u", dplane_op2str(dplane_ctx_get_op(ctx)),
+			   dplane_ctx_get_neigh_read_ifindex(ctx));
 		break;
 	case DPLANE_OP_TC_QDISC_READ:
-		zlog_debug("Dplane %s, ns %u", dplane_op2str(dplane_ctx_get_op(ctx)),
-			   dplane_ctx_get_ns(ctx)->ns_id);
+		zlog_debug("Dplane %s", dplane_op2str(dplane_ctx_get_op(ctx)));
 		break;
 	case DPLANE_OP_TC_QDISC_NOTIFY:
-		zlog_debug("Dplane %s, ns %u, ifindex %u, %s, major 0x%x, startup %d",
-			   dplane_op2str(dplane_ctx_get_op(ctx)), dplane_ctx_get_ns(ctx)->ns_id,
+		zlog_debug("Dplane %s, ifindex %u, %s, major 0x%x, startup %d",
+			   dplane_op2str(dplane_ctx_get_op(ctx)),
 			   dplane_ctx_tc_qdisc_notify_get_ifindex(ctx),
 			   dplane_ctx_tc_qdisc_notify_get_type(ctx) == DPLANE_TC_QDISC_NOTIFY_NEW
 				   ? "new"
@@ -8074,8 +7957,8 @@ static void kernel_dplane_log_detail(struct zebra_dplane_ctx *ctx)
 			   dplane_ctx_get_startup(ctx));
 		break;
 	case DPLANE_OP_TUNNEL_NOTIFY:
-		zlog_debug("Dplane %s, ns %u, ifindex %u, family %u, vni %u-%u, %s, startup %d",
-			   dplane_op2str(dplane_ctx_get_op(ctx)), dplane_ctx_get_ns(ctx)->ns_id,
+		zlog_debug("Dplane %s, ifindex %u, family %u, vni %u-%u, %s, startup %d",
+			   dplane_op2str(dplane_ctx_get_op(ctx)),
 			   dplane_ctx_tunnel_notify_get_ifindex(ctx),
 			   dplane_ctx_tunnel_notify_get_family(ctx),
 			   dplane_ctx_tunnel_notify_get_vni_start(ctx),
@@ -8694,14 +8577,14 @@ static bool dplane_work_pending(void)
  */
 static void dplane_check_shutdown_status(struct event *event)
 {
-	struct dplane_zns_info *zi;
+	struct dplane_zns_info *zi = zdplane_info.dg_zns;
 
 	if (IS_ZEBRA_DEBUG_DPLANE)
 		zlog_debug("Zebra dataplane shutdown status check called");
 
-	/* Remove any zns info entries as we stop the dplane pthread. */
-	frr_each_safe (zns_info_list, &zdplane_info.dg_zns_list, zi) {
-		zns_info_list_del(&zdplane_info.dg_zns_list, zi);
+	/* Remove the zns info entry as we stop the dplane pthread. */
+	if (zi) {
+		zdplane_info.dg_zns = NULL;
 
 		if (zdplane_info.dg_master) {
 			event_cancel(&zi->t_read);
@@ -9061,7 +8944,6 @@ void zebra_dplane_shutdown(void)
 {
 	struct zebra_dplane_provider *dp;
 	struct zebra_dplane_ctx *ctx;
-	struct dplane_zns_info *zi;
 
 	if (IS_ZEBRA_DEBUG_DPLANE)
 		zlog_debug("Zebra dataplane shutdown called");
@@ -9098,13 +8980,8 @@ void zebra_dplane_shutdown(void)
 		dp = dplane_prov_list_first(&zdplane_info.dg_providers);
 	}
 
-	/* Clean up namespace info entries */
-	zi = zns_info_list_first(&zdplane_info.dg_zns_list);
-	while (zi) {
-		zns_info_list_del(&zdplane_info.dg_zns_list, zi);
-		XFREE(MTYPE_DP_NS, zi);
-		zi = zns_info_list_first(&zdplane_info.dg_zns_list);
-	}
+	/* Clean up namespace info entry */
+	XFREE(MTYPE_DP_NS, zdplane_info.dg_zns);
 
 	/* TODO -- Clean queue(s), free memory */
 	DPLANE_LOCK();
@@ -9154,7 +9031,6 @@ static void zebra_dplane_init_internal(void)
 		dplane_ctx_list_init(&zdplane_info.dg_update_list);
 	}
 
-	zns_info_list_init(&zdplane_info.dg_zns_list);
 
 	zdplane_info.dg_updates_per_cycle = DPLANE_DEFAULT_NEW_WORK;
 
@@ -9170,7 +9046,6 @@ static void zebra_dplane_init_internal(void)
  */
 void zebra_dplane_start(void)
 {
-	struct dplane_zns_info *zi;
 	struct zebra_dplane_provider *prov;
 	struct frr_pthread_attr pattr = {
 		.start = frr_pthread_attr_default.start,
@@ -9191,13 +9066,15 @@ void zebra_dplane_start(void)
 			&zdplane_info.dg_t_update);
 
 	/* Enqueue requests and reads if necessary */
-	frr_each (zns_info_list, &zdplane_info.dg_zns_list, zi) {
 #if defined(HAVE_NETLINK)
+	if (zdplane_info.dg_zns) {
+		struct dplane_zns_info *zi = zdplane_info.dg_zns;
+
 		event_add_read(zdplane_info.dg_master, dplane_incoming_read, zi,
 			       zi->info.sock, &zi->t_read);
 		dplane_kernel_info_request(zi);
-#endif
 	}
+#endif
 
 	/* Call start callbacks for registered providers */
 
@@ -9223,8 +9100,7 @@ dplane_ctx_get_startup_spot(struct zebra_dplane_ctx *ctx)
 	return ctx->u.spot;
 }
 
-void zebra_dplane_startup_stage(ns_id_t ns_id,
-				enum zebra_dplane_startup_notifications spot)
+void zebra_dplane_startup_stage(enum zebra_dplane_startup_notifications spot)
 {
 	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
 
@@ -9232,7 +9108,6 @@ void zebra_dplane_startup_stage(ns_id_t ns_id,
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_QUEUED;
 
 	ctx->u.spot = spot;
-	dplane_ctx_set_ns_id(ctx, ns_id);
 
 	dplane_provider_enqueue_to_zebra(ctx);
 }

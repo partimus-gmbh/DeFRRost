@@ -6,7 +6,6 @@
  */
 #include "zebra.h"
 
-#include "lib/ns.h"
 #include "lib/vrf.h"
 #include "lib/prefix.h"
 #include "lib/memory.h"
@@ -25,14 +24,13 @@
 #include "zebra_dplane.h"
 
 
-DEFINE_MTYPE_STATIC(ZEBRA, ZEBRA_NS, "Zebra Name Space");
 DEFINE_MTYPE_STATIC(ZEBRA, ZNS_IFP, "Zebra NS Ifp");
 
 static int ifp_tree_cmp(const struct ifp_tree_link *a, const struct ifp_tree_link *b);
 
 DECLARE_RBTREE_UNIQ(ifp_tree, struct ifp_tree_link, link, ifp_tree_cmp);
 
-static struct zebra_ns *dzns;
+static struct zebra_ns zns_default;
 
 static int ifp_tree_cmp(const struct ifp_tree_link *a, const struct ifp_tree_link *b)
 {
@@ -57,7 +55,6 @@ void zebra_ns_link_ifp(struct zebra_ns *zns, struct interface *ifp)
 	assert(zif != NULL);
 
 	if (zif->ns_tree_link) {
-		assert(zif->ns_tree_link->zns == zns);
 		assert(zif->ns_tree_link->ifp == ifp);
 		return;
 	}
@@ -74,7 +71,6 @@ void zebra_ns_link_ifp(struct zebra_ns *zns, struct interface *ifp)
 	link = XCALLOC(MTYPE_ZNS_IFP, sizeof(struct ifp_tree_link));
 	link->ifp = ifp;
 	link->ifindex = ifp->ifindex;
-	link->zns = zns;
 
 	ifp_tree_add(&zns->ifp_tree, link);
 
@@ -88,14 +84,12 @@ void zebra_ns_unlink_ifp(struct interface *ifp)
 {
 	struct zebra_if *zif;
 	struct ifp_tree_link *link;
-	struct zebra_ns *zns;
 
 	zif = ifp->info;
 	if (zif && zif->ns_tree_link) {
 		link = zif->ns_tree_link;
-		zns = link->zns;
 
-		ifp_tree_del(&zns->ifp_tree, link);
+		ifp_tree_del(&zns_default.ifp_tree, link);
 
 		zif->ns_tree_link = NULL;
 
@@ -145,148 +139,51 @@ static int lookup_ifp_name_cb(struct interface *ifp, void *arg)
 
 	if (strcmp(ifp->name, pctx->ifname) == 0) {
 		pctx->ifp = ifp;
-		return NS_WALK_STOP;
+		return ZNS_WALK_STOP;
 	}
 
-	return NS_WALK_CONTINUE;
+	return ZNS_WALK_CONTINUE;
 }
 
 /* Iterate collection of ifps, calling application's callback. Callback uses
- * return semantics from lib/ns.h: return NS_WALK_STOP to stop the iteration.
+ * return ZNS_WALK_STOP to stop the iteration.
  * Caller's 'arg' is included in each callback.
  */
 int zebra_ns_ifp_walk(struct zebra_ns *zns,
 		      int (*func)(struct interface *ifp, void *arg), void *arg)
 {
 	struct ifp_tree_link *link;
-	int ret = NS_WALK_CONTINUE;
+	int ret = ZNS_WALK_CONTINUE;
 
 	frr_each (ifp_tree, &zns->ifp_tree, link) {
 		ret = (func)(link->ifp, arg);
-		if (ret == NS_WALK_STOP)
+		if (ret == ZNS_WALK_STOP)
 			break;
 	}
 
-	if (ret == NS_WALK_STOP)
-		return NS_WALK_STOP;
+	if (ret == ZNS_WALK_STOP)
+		return ZNS_WALK_STOP;
 	else
-		return NS_WALK_CONTINUE;
+		return ZNS_WALK_CONTINUE;
 }
 
 /*
  * Walk all NSes, and all ifps for each NS.
  */
-struct ns_ifp_walk_ctx {
-	int (*func)(struct interface *ifp, void *arg);
-	void *arg;
-	int ret;
-};
-
-static int ns_ifp_walker(struct ns *ns, void *in_param, void **unused);
-
 void zebra_ns_ifp_walk_all(int (*func)(struct interface *ifp, void *arg), void *arg)
 {
-	struct ns_ifp_walk_ctx ctx = {};
-
-	ctx.func = func;
-	ctx.arg = arg;
-
-	ns_walk_func(ns_ifp_walker, &ctx, NULL);
+	zebra_ns_ifp_walk(&zns_default, func, arg);
 }
 
-static int ns_ifp_walker(struct ns *ns, void *in_param, void **unused)
+struct zebra_ns *zebra_ns_get(void)
 {
-	struct zebra_ns *zns;
-	struct ns_ifp_walk_ctx *ctx = in_param;
-	int ret = NS_WALK_CONTINUE;
-
-	zns = ns->info;
-	if (zns == NULL)
-		goto done;
-
-	ret = zebra_ns_ifp_walk(zns, ctx->func, ctx->arg);
-
-done:
-
-	return ret;
-}
-
-static int zebra_ns_disable_internal(struct zebra_ns *zns, bool complete);
-
-struct zebra_ns *zebra_ns_lookup(ns_id_t ns_id)
-{
-	if (ns_id == NS_DEFAULT)
-		return dzns;
-	struct zebra_ns *info = (struct zebra_ns *)ns_info_lookup(ns_id);
-
-	return (info == NULL) ? dzns : info;
-}
-
-static int zebra_ns_new(struct ns *ns)
-{
-	struct zebra_ns *zns;
-
-	if (!ns)
-		return -1;
-
-	if (IS_ZEBRA_DEBUG_EVENT)
-		zlog_info("ZNS %s with id %u (created)", ns->name, ns->ns_id);
-
-	zns = XCALLOC(MTYPE_ZEBRA_NS, sizeof(struct zebra_ns));
-	ns->info = zns;
-	zns->ns = ns;
-	zns->ns_id = ns->ns_id;
-
-	/* Do any needed per-NS data structure allocation. */
-	ifp_tree_init(&zns->ifp_tree);
-
-	return 0;
-}
-
-static int zebra_ns_delete(struct ns *ns)
-{
-	struct zebra_ns *zns = (struct zebra_ns *)ns->info;
-	struct zebra_if *zif;
-	struct ifp_tree_link *link;
-
-	if (IS_ZEBRA_DEBUG_EVENT)
-		zlog_info("ZNS %s with id %u (deleted)", ns->name, ns->ns_id);
-	if (!zns)
-		return 0;
-
-	/* Clean up ifp tree */
-	while ((link = ifp_tree_pop(&zns->ifp_tree)) != NULL) {
-		zif = link->ifp->info;
-
-		zif->ns_tree_link = NULL;
-		XFREE(MTYPE_ZNS_IFP, link);
-	}
-
-	XFREE(MTYPE_ZEBRA_NS, ns->info);
-	return 0;
-}
-
-int zebra_ns_disabled(struct ns *ns)
-{
-	struct zebra_ns *zns = ns->info;
-
-	if (IS_ZEBRA_DEBUG_EVENT)
-		zlog_info("ZNS %s with id %u (disabled)", ns->name, ns->ns_id);
-	if (!zns)
-		return 0;
-	return zebra_ns_disable_internal(zns, true);
+	return &zns_default;
 }
 
 void zebra_ns_startup_continue(struct zebra_dplane_ctx *ctx)
 {
-	struct zebra_ns *zns = zebra_ns_lookup(dplane_ctx_get_ns_id(ctx));
+	struct zebra_ns *zns = &zns_default;
 	enum zebra_dplane_startup_notifications spot;
-
-	if (!zns) {
-		flog_err(EC_ZEBRA_NS_NO_DEFAULT, "%s: No Namespace associated with %u", __func__,
-			 dplane_ctx_get_ns_id(ctx));
-		return;
-	}
 
 	spot = dplane_ctx_get_startup_spot(ctx);
 
@@ -330,105 +227,45 @@ void zebra_ns_startup_continue(struct zebra_dplane_ctx *ctx)
 	}
 }
 
-/* Do global enable actions - open sockets, read kernel config etc. */
-int zebra_ns_enable(ns_id_t ns_id, void **info)
+void zebra_ns_init(void)
 {
-	struct zebra_ns *zns = (struct zebra_ns *)(*info);
-
-	zns->ns_id = ns_id;
-
-	kernel_init(zns);
-	zebra_dplane_ns_enable(zns, true);
-	interface_list(zns);
-
-	return 0;
-}
-
-/* Common handler for ns disable - this can be called during ns config,
- * or during zebra shutdown.
- */
-static int zebra_ns_disable_internal(struct zebra_ns *zns, bool complete)
-{
-	zebra_dplane_ns_enable(zns, false /*Disable*/);
-
-	kernel_terminate(zns, complete);
-
-	zns->ns_id = NS_DEFAULT;
-
-	return 0;
-}
-
-/* During zebra shutdown, do partial cleanup while the async dataplane
- * is still running.
- */
-int zebra_ns_early_shutdown(struct ns *ns,
-			    void *param_in __attribute__((unused)),
-			    void **param_out __attribute__((unused)))
-{
-	struct zebra_ns *zns = ns->info;
-
-	if (zns == NULL)
-		return 0;
-
-	zebra_ns_disable_internal(zns, false);
-	return NS_WALK_CONTINUE;
-}
-
-/* During zebra shutdown, do kernel cleanup
- * netlink sockets, ..
- */
-int zebra_ns_kernel_shutdown(struct ns *ns, void *param_in __attribute__((unused)),
-			     void **param_out __attribute__((unused)))
-{
-	struct zebra_ns *zns = ns->info;
-
-	if (zns == NULL)
-		return NS_WALK_CONTINUE;
-
-	kernel_terminate(zns, true);
-
-	return NS_WALK_CONTINUE;
-}
-
-/* During zebra shutdown, do final cleanup
- * after all dataplane work is complete.
- */
-int zebra_ns_final_shutdown(struct ns *ns,
-			    void *param_in __attribute__((unused)),
-			    void **param_out __attribute__((unused)))
-{
-	struct zebra_ns *zns = ns->info;
-
-	if (zns == NULL)
-		return NS_WALK_CONTINUE;
-
-	zebra_ns_delete(ns);
-
-	return NS_WALK_CONTINUE;
-}
-
-int zebra_ns_init(void)
-{
-	struct ns *default_ns;
-
-	ns_init_management(NS_DEFAULT, NS_DEFAULT);
-
-	default_ns = ns_lookup(NS_DEFAULT);
-	if (!default_ns) {
-		flog_err(EC_ZEBRA_NS_NO_DEFAULT,
-			 "%s: failed to find default ns", __func__);
-		frr_exit_with_buffer_flush(EXIT_FAILURE); /* This is non-recoverable */
-	}
-
-	/* Do any needed per-NS data structure allocation. */
-	zebra_ns_new(default_ns);
-	dzns = default_ns->info;
+	ifp_tree_init(&zns_default.ifp_tree);
 
 	/* Register zebra VRF callbacks, create and activate default VRF. */
 	zebra_vrf_init();
 
-	/* Default NS is activated */
-	zebra_ns_enable(NS_DEFAULT, (void **)&dzns);
+	/* Open the kernel sockets and read the kernel's state */
+	kernel_init(&zns_default);
+	zebra_dplane_ns_enable(&zns_default, true);
+	interface_list(&zns_default);
+}
 
-	return 0;
+/*
+ * During zebra shutdown, do partial cleanup while the async dataplane is
+ * still running.
+ */
+void zebra_ns_early_shutdown(void)
+{
+	zebra_dplane_ns_enable(&zns_default, false);
+	kernel_terminate(&zns_default, false);
+}
+
+/* After the dataplane has stopped, close the remaining kernel sockets */
+void zebra_ns_kernel_shutdown(void)
+{
+	kernel_terminate(&zns_default, true);
+}
+
+/* Final cleanup: drop the interface tree */
+void zebra_ns_final_shutdown(void)
+{
+	struct ifp_tree_link *link;
+	struct zebra_if *zif;
+
+	while ((link = ifp_tree_pop(&zns_default.ifp_tree)) != NULL) {
+		zif = link->ifp->info;
+		zif->ns_tree_link = NULL;
+		XFREE(MTYPE_ZNS_IFP, link);
+	}
+	ifp_tree_fini(&zns_default.ifp_tree);
 }

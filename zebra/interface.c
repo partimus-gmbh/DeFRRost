@@ -157,8 +157,6 @@ static int if_zebra_new_hook(struct interface *ifp)
 	zebra_if->mpls_config = IF_ZEBRA_DATA_UNSPEC;
 	zebra_if->shutdown = IF_ZEBRA_DATA_UNSPEC;
 
-	zebra_if->link_nsid = NS_UNKNOWN;
-
 	nhg_connected_tree_init(&zebra_if->nhg_dependents);
 
 	zebra_ptm_if_init(zebra_if);
@@ -278,7 +276,6 @@ static int if_zebra_delete_hook(struct interface *ifp)
 			if (zebra_if->link == ifp) {
 				zebra_if->link = NULL;
 				zebra_if->link_ifindex = IFINDEX_INTERNAL;
-				zebra_if->link_nsid = NS_UNKNOWN;
 			}
 			/*
 			 * Master pointers are caches of an ifp that is about
@@ -314,14 +311,6 @@ struct interface *if_lookup_by_name_per_ns(struct zebra_ns *ns,
 	ifp = zebra_ns_lookup_ifp_name(ns, ifname);
 
 	return ifp;
-}
-
-struct interface *if_lookup_by_index_per_nsid(ns_id_t ns_id, uint32_t ifindex)
-{
-	struct zebra_ns *zns;
-
-	zns = zebra_ns_lookup(ns_id);
-	return zns ? if_lookup_by_index_per_ns(zns, ifindex) : NULL;
 }
 
 const char *ifindex2ifname_per_ns(struct zebra_ns *zns, unsigned int ifindex)
@@ -576,16 +565,8 @@ void if_addr_wakeup(struct interface *ifp)
 void if_add_update(struct interface *ifp)
 {
 	struct zebra_if *if_data;
-	struct zebra_ns *zns;
-	struct zebra_vrf *zvrf = ifp->vrf->info;
 
-	/* case interface populate before vrf enabled */
-	if (zvrf->zns)
-		zns = zvrf->zns;
-	else
-		zns = zebra_ns_lookup(NS_DEFAULT);
-
-	zebra_ns_link_ifp(zns, ifp);
+	zebra_ns_link_ifp(zebra_ns_get(), ifp);
 	if_data = ifp->info;
 	assert(if_data);
 
@@ -1110,16 +1091,13 @@ void if_refresh(struct interface *ifp)
 #endif
 }
 
-void zebra_if_update_link(struct interface *ifp, ifindex_t link_ifindex,
-			  ns_id_t ns_id)
+void zebra_if_update_link(struct interface *ifp, ifindex_t link_ifindex)
 {
 	struct zebra_if *zif;
 
 	zif = (struct zebra_if *)ifp->info;
-	zif->link_nsid = ns_id;
 	zif->link_ifindex = link_ifindex;
-	zif->link = if_lookup_by_index_per_ns(zebra_ns_lookup(ns_id),
-					      link_ifindex);
+	zif->link = if_lookup_by_index_per_ns(zebra_ns_get(), link_ifindex);
 }
 
 /*
@@ -1142,8 +1120,7 @@ static int zif_link_fixup_cb(struct interface *ifp, void *arg)
 
 	/* update SVI linkages */
 	if ((zif->link_ifindex != IFINDEX_INTERNAL) && !zif->link) {
-		zif->link = if_lookup_by_index_per_nsid(zif->link_nsid,
-							zif->link_ifindex);
+		zif->link = if_lookup_by_index_per_ns(zebra_ns_get(), zif->link_ifindex);
 		if (IS_ZEBRA_DEBUG_KERNEL)
 			zlog_debug("interface %s/%d's lower fixup to %s/%d",
 				   ifp->name, ifp->ifindex,
@@ -1156,7 +1133,7 @@ static int zif_link_fixup_cb(struct interface *ifp, void *arg)
 		zebra_evpn_acc_bd_svi_set(zif, NULL,
 					  !!if_is_operative(ifp));
 
-	return NS_WALK_CONTINUE;
+	return ZNS_WALK_CONTINUE;
 }
 
 /*
@@ -1540,7 +1517,7 @@ static void zebra_if_netconf_update_ctx(struct zebra_dplane_ctx *ctx,
 }
 
 static void interface_vrf_change(enum dplane_op_e op, struct vrf *vrf, vrf_id_t vrf_id,
-				 const char *name, uint32_t tableid, ns_id_t ns_id)
+				 const char *name, uint32_t tableid)
 {
 	struct zebra_vrf *zvrf = NULL;
 
@@ -1559,7 +1536,7 @@ static void interface_vrf_change(enum dplane_op_e op, struct vrf *vrf, vrf_id_t 
 		 * is different from the current vrf to be operated, then there
 		 * is a misconfiguration and zebra will exit.
 		 */
-		vrf_id_t exist_id = zebra_vrf_lookup_by_table(tableid, ns_id);
+		vrf_id_t exist_id = zebra_vrf_lookup_by_table(tableid);
 
 		if (exist_id != VRF_DEFAULT || strmatch(name, VRF_DEFAULT_NAME)) {
 			vrf = vrf_lookup_by_id(exist_id);
@@ -1678,10 +1655,8 @@ static void interface_update_hw_addr(struct zebra_dplane_ctx *ctx,
 	if_update_state_hw_addr(ifp, hw_addr, hw_addr_len);
 }
 
-static void interface_update_l2info(struct zebra_dplane_ctx *ctx,
-				    struct interface *ifp,
-				    enum zebra_iftype zif_type, int add,
-				    ns_id_t link_nsid)
+static void interface_update_l2info(struct zebra_dplane_ctx *ctx, struct interface *ifp,
+				    enum zebra_iftype zif_type, int add)
 {
 	const struct zebra_l2info_vxlan *vxlan_info;
 	const struct zebra_l2info_gre *gre_info;
@@ -1699,9 +1674,8 @@ static void interface_update_l2info(struct zebra_dplane_ctx *ctx,
 	case ZEBRA_IF_VXLAN:
 		vxlan_info = dplane_ctx_get_ifp_vxlan_info(ctx);
 		zebra_l2_vxlanif_add_update(ifp, vxlan_info, add);
-		if (link_nsid != NS_UNKNOWN && vxlan_info->ifindex_link)
-			zebra_if_update_link(ifp, vxlan_info->ifindex_link,
-					     link_nsid);
+		if (vxlan_info->ifindex_link)
+			zebra_if_update_link(ifp, vxlan_info->ifindex_link);
 		break;
 	case ZEBRA_IF_GRE:
 	case ZEBRA_IF_IP6GRE:
@@ -1709,9 +1683,8 @@ static void interface_update_l2info(struct zebra_dplane_ctx *ctx,
 	case ZEBRA_IF_IP6GRETAP:
 		gre_info = dplane_ctx_get_ifp_gre_info(ctx);
 		zebra_l2_greif_add_update(ifp, gre_info, add);
-		if (link_nsid != NS_UNKNOWN && gre_info->ifindex_link)
-			zebra_if_update_link(ifp, gre_info->ifindex_link,
-					     link_nsid);
+		if (gre_info->ifindex_link)
+			zebra_if_update_link(ifp, gre_info->ifindex_link);
 		break;
 	case ZEBRA_IF_OTHER:
 	case ZEBRA_IF_VRF:
@@ -1995,18 +1968,11 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 {
 	enum dplane_op_e op = dplane_ctx_get_op(ctx);
 	const char *name = dplane_ctx_get_ifname(ctx);
-	ns_id_t ns_id = dplane_ctx_get_ns_id(ctx);
 	ifindex_t ifindex = dplane_ctx_get_ifindex(ctx);
 	ifindex_t bond_ifindex = dplane_ctx_get_ifp_bond_ifindex(ctx);
 	enum zebra_iftype zif_type = dplane_ctx_get_ifp_zif_type(ctx);
 	struct interface *ifp;
-	struct zebra_ns *zns;
-
-	zns = zebra_ns_lookup(ns_id);
-	if (!zns) {
-		flog_err(EC_ZEBRA_NS_NO_DEFAULT, "Where is our namespace?");
-		return;
-	}
+	struct zebra_ns *zns = zebra_ns_get();
 
 	if (IS_ZEBRA_DEBUG_DPLANE)
 		zlog_debug("%s for %s(%u)", dplane_op2str(op), name, ifindex);
@@ -2044,7 +2010,7 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 		if (vrf) {
 			frrtrace(4, frr_zebra, if_vrf_change, ifindex, name, vrf->data.l.table_id,
 				 0);
-			interface_vrf_change(op, vrf, 0, NULL, 0, ns_id);
+			interface_vrf_change(op, vrf, 0, NULL, 0);
 		}
 	} else {
 		ifindex_t master_ifindex, bridge_ifindex, link_ifindex;
@@ -2053,7 +2019,6 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 		uint8_t bypass;
 		uint64_t flags;
 		uint32_t mtu;
-		ns_id_t link_nsid;
 		struct zebra_if *zif;
 		bool protodown, protodown_set, startup, speed_set;
 		uint32_t rc_bitfield, speed;
@@ -2068,7 +2033,7 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 			uint32_t tableid = dplane_ctx_get_ifp_table_id(ctx);
 
 			frrtrace(4, frr_zebra, if_vrf_change, ifindex, name, tableid, 1);
-			interface_vrf_change(op, NULL, vrf_id, name, tableid, ns_id);
+			interface_vrf_change(op, NULL, vrf_id, name, tableid);
 		}
 
 		master_ifindex = dplane_ctx_get_ifp_master_ifindex(ctx);
@@ -2079,7 +2044,6 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 		flags = dplane_ctx_get_ifp_flags(ctx);
 		mtu = dplane_ctx_get_ifp_mtu(ctx);
 		link_ifindex = dplane_ctx_get_ifp_link_ifindex(ctx);
-		link_nsid = dplane_ctx_get_ifp_link_nsid(ctx);
 		protodown_set = dplane_ctx_get_ifp_protodown_set(ctx);
 		protodown = dplane_ctx_get_ifp_protodown(ctx);
 		rc_bitfield = dplane_ctx_get_ifp_rc_bitfield(ctx);
@@ -2157,7 +2121,7 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 					 ZEBRA_INTERFACE_VRF_LOOPBACK);
 
 			/* Update link. */
-			zebra_if_update_link(ifp, link_ifindex, link_nsid);
+			zebra_if_update_link(ifp, link_ifindex);
 
 			interface_update_hw_addr(ctx, ifp);
 
@@ -2171,14 +2135,12 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 			 * Extract and save L2 interface information, take
 			 * additional actions.
 			 */
-			interface_update_l2info(ctx, ifp, zif_type, 1,
-						link_nsid);
+			interface_update_l2info(ctx, ifp, zif_type, 1);
 			if (IS_ZEBRA_IF_BOND(ifp))
 				zebra_l2if_update_bond(ifp, true);
 			if (IS_ZEBRA_IF_BRIDGE_SLAVE(ifp))
-				zebra_l2if_update_bridge_slave(
-					ifp, bridge_ifindex, ns_id,
-					ZEBRA_BRIDGE_NO_ACTION);
+				zebra_l2if_update_bridge_slave(ifp, bridge_ifindex,
+							       ZEBRA_BRIDGE_NO_ACTION);
 			else if (IS_ZEBRA_IF_BOND_SLAVE(ifp))
 				zebra_l2if_update_bond_slave(ifp, bond_ifindex,
 							     !!bypass);
@@ -2266,7 +2228,7 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 			memcpy(old_hw_addr, ifp->hw_addr, INTERFACE_HWADDR_MAX);
 
 			/* Update link. */
-			zebra_if_update_link(ifp, link_ifindex, link_nsid);
+			zebra_if_update_link(ifp, link_ifindex);
 
 			ifp->ll_type = dplane_ctx_get_ifp_zltype(ctx);
 			interface_update_hw_addr(ctx, ifp);
@@ -2333,10 +2295,8 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 					    mac_updated) {
 						struct interface *link_if;
 
-						link_if = if_lookup_by_index_per_ns(
-							zebra_ns_lookup(
-								NS_DEFAULT),
-							link_ifindex);
+						link_if = if_lookup_by_index_per_ns(zns,
+										    link_ifindex);
 						if (link_if)
 							zebra_vxlan_svi_up(
 								ifp, link_if);
@@ -2382,15 +2342,13 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 			 * Extract and save L2 interface information, take
 			 * additional actions.
 			 */
-			interface_update_l2info(ctx, ifp, zif_type, 0,
-						link_nsid);
+			interface_update_l2info(ctx, ifp, zif_type, 0);
 			if (IS_ZEBRA_IF_BRIDGE(ifp))
 				zebra_l2if_update_bridge(ifp, chgflags);
 			if (IS_ZEBRA_IF_BOND(ifp))
 				zebra_l2if_update_bond(ifp, true);
 			if (IS_ZEBRA_IF_BRIDGE_SLAVE(ifp) || was_bridge_slave)
-				zebra_l2if_update_bridge_slave(
-					ifp, bridge_ifindex, ns_id, chgflags);
+				zebra_l2if_update_bridge_slave(ifp, bridge_ifindex, chgflags);
 			else if (IS_ZEBRA_IF_BOND_SLAVE(ifp) || was_bond_slave)
 				zebra_l2if_update_bond_slave(ifp, bond_ifindex,
 							     !!bypass);
@@ -2417,14 +2375,11 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 
 void zebra_if_dplane_result(struct zebra_dplane_ctx *ctx)
 {
-	struct zebra_ns *zns;
 	struct interface *ifp;
-	ns_id_t ns_id;
 	enum dplane_op_e op;
 	enum zebra_dplane_result dp_res;
 	ifindex_t ifindex;
 
-	ns_id = dplane_ctx_get_ns_id(ctx);
 	dp_res = dplane_ctx_get_status(ctx);
 	op = dplane_ctx_get_op(ctx);
 	ifindex = dplane_ctx_get_ifindex(ctx);
@@ -2434,18 +2389,9 @@ void zebra_if_dplane_result(struct zebra_dplane_ctx *ctx)
 			   ctx, dplane_op2str(op), ifindex,
 			   dplane_res2str(dp_res));
 
-	zns = zebra_ns_lookup(ns_id);
-	if (zns == NULL) {
-		/* No ns - deleted maybe? */
-		if (IS_ZEBRA_DEBUG_KERNEL)
-			zlog_debug("%s: can't find zns id %u", __func__, ns_id);
+	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ifindex);
 
-		return;
-	}
-
-	ifp = if_lookup_by_index_per_ns(zns, ifindex);
-
-	frrtrace(4, frr_zebra, if_dplane_result, op, dp_res, ns_id, ifp);
+	frrtrace(3, frr_zebra, if_dplane_result, op, dp_res, ifp);
 
 	if (op == DPLANE_OP_INTF_ADDR_ADD || op == DPLANE_OP_INTF_ADDR_DEL) {
 		zebra_if_addr_update_ctx(ctx, ifp);
@@ -2832,12 +2778,10 @@ static void zebra_vxlan_if_dump_vty(struct vty *vty, struct zebra_if *zebra_if)
 	if (!ipaddr_is_zero(&vxlan_info->vtep_ip))
 		vty_out(vty, "  VTEP IP: %pIA", &vxlan_info->vtep_ip);
 
-	if (vxlan_info->ifindex_link && (vxlan_info->link_nsid != NS_UNKNOWN)) {
+	if (vxlan_info->ifindex_link) {
 		struct interface *ifp;
 
-		ifp = if_lookup_by_index_per_ns(
-			zebra_ns_lookup(vxlan_info->link_nsid),
-			vxlan_info->ifindex_link);
+		ifp = if_lookup_by_index_per_ns(zebra_ns_get(), vxlan_info->ifindex_link);
 		vty_out(vty, " Link Interface %s",
 			ifp == NULL ? "Unknown" : ifp->name);
 	}
@@ -3006,13 +2950,10 @@ static void if_dump_vty(struct vty *vty, struct interface *ifp)
 				gre_info->encap_flags & ZEBRA_GRE_ENCAP_FLAGS_CSUM6 ? "on" : "off");
 		}
 
-		if (gre_info->ifindex_link &&
-		    (gre_info->link_nsid != NS_UNKNOWN)) {
+		if (gre_info->ifindex_link) {
 			struct interface *nifp;
 
-			nifp = if_lookup_by_index_per_ns(
-				zebra_ns_lookup(gre_info->link_nsid),
-				gre_info->ifindex_link);
+			nifp = if_lookup_by_index_per_ns(zebra_ns_get(), gre_info->ifindex_link);
 			vty_out(vty, "  Link Interface %s\n",
 				nifp == NULL ? "Unknown" :
 				nifp->name);
@@ -3200,12 +3141,10 @@ static void zebra_vxlan_if_dump_vty_json(json_object *json_if,
 	if (!ipaddr_is_zero(&vxlan_info->vtep_ip))
 		json_object_string_addf(json_if, "vtepIp", "%pIA", &vxlan_info->vtep_ip);
 
-	if (vxlan_info->ifindex_link && (vxlan_info->link_nsid != NS_UNKNOWN)) {
+	if (vxlan_info->ifindex_link) {
 		struct interface *ifp;
 
-		ifp = if_lookup_by_index_per_ns(
-			zebra_ns_lookup(vxlan_info->link_nsid),
-			vxlan_info->ifindex_link);
+		ifp = if_lookup_by_index_per_ns(zebra_ns_get(), vxlan_info->ifindex_link);
 		json_object_string_add(json_if, "linkInterface",
 				       ifp == NULL ? "Unknown" : ifp->name);
 	}
@@ -3394,13 +3333,10 @@ static void if_dump_vty_json(struct vty *vty, struct interface *ifp,
 					gre_info->encap_flags & ZEBRA_GRE_ENCAP_FLAGS_CSUM6);
 
 
-		if (gre_info->ifindex_link
-		    && (gre_info->link_nsid != NS_UNKNOWN)) {
+		if (gre_info->ifindex_link) {
 			struct interface *nifp;
 
-			nifp = if_lookup_by_index_per_ns(
-				zebra_ns_lookup(gre_info->link_nsid),
-				gre_info->ifindex_link);
+			nifp = if_lookup_by_index_per_ns(zebra_ns_get(), gre_info->ifindex_link);
 			json_object_string_add(json_if, "linkInterface",
 					       nifp == NULL ? "Unknown" : nifp->name);
 		}

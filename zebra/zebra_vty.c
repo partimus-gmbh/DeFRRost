@@ -835,7 +835,7 @@ static void zebra_vty_display_vrf_header(struct vty *vty, struct zebra_vrf *zvrf
 		return;
 	}
 
-	vrf = zebra_vrf_lookup_by_table(tableid, zvrf->zns->ns_id);
+	vrf = zebra_vrf_lookup_by_table(tableid);
 	if (vrf == VRF_DEFAULT && tableid != RT_TABLE_ID_MAIN)
 		vty_out(vty, "%s %s table %u:\n", afi2str(afi), safi2str(safi), tableid);
 	else

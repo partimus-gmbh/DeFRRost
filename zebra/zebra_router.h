@@ -29,7 +29,6 @@ struct zebra_router_table {
 	uint32_t tableid;
 	afi_t afi;
 	safi_t safi;
-	ns_id_t ns_id;
 
 	struct route_table *table;
 };
