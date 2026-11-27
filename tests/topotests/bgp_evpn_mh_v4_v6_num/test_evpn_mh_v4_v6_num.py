@@ -2096,6 +2096,74 @@ def test_evpn_mac_move_to_es_nhg_active(tgen_and_ip_version):
     run_mac_move_case(tgen, hold_ead=False)
 
 
+def check_zebra_l3_state(dut, host_ip, peers, tgen):
+    """zebra on dut has the router MACs of the remote rack on L3VNI 4000 and
+    the remote host's route in vrf1, installed through a nexthop group."""
+    ping_anycast_gw(tgen)
+    rmacs = json.loads(dut.vtysh_cmd("show evpn rmac vni 4000 json") or "{}")
+    vteps = set()
+    for v in rmacs.values():
+        if isinstance(v, dict):
+            vteps.add(v.get("vtepIp"))
+            vteps.update(v.get("nexthops", []))
+    missing = [p for p in peers if p not in vteps]
+    if missing:
+        return "%s: no router MAC for %s on L3VNI 4000: %s" % (dut.name, missing, rmacs)
+    af = "ipv6" if ":" in host_ip else "ip"
+    plen = 128 if ":" in host_ip else 32
+    prefix = "%s/%d" % (host_ip, plen)
+    routes = json.loads(
+        dut.vtysh_cmd("show %s route vrf vrf1 %s json" % (af, prefix)) or "{}"
+    )
+    entries = routes.get(prefix, [])
+    if not any(r.get("installed") and r.get("nexthopGroupId") for r in entries):
+        return "%s: vrf1 route %s not installed via a nexthop group: %s" % (
+            dut.name,
+            prefix,
+            entries,
+        )
+    return None
+
+
+def test_evpn_mh_zebra_restart_replays_l3(tgen_and_ip_version):
+    """
+    Restart zebra on torm11: bgpd gives the new zebra the remote ES VTEPs,
+    the remote MAC/IP routes, the EVPN nexthops (router MACs) and the ES L3
+    nexthop groups again, so the remote host's MAC, its vrf1 route and the
+    router MACs of the remote rack come back. Last in the module: the new
+    zebra holds the ES bonds in startup-delay protodown for a while.
+    """
+    tgen, ip_version = tgen_and_ip_version
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    dut_name = "torm11"
+    dut = tgen.gears[dut_name]
+    remote_host = tgen.gears["hostd21"]
+    host_ip, mac = compute_host_ip_mac(remote_host.name)
+    host_ip = host_ip.split("/")[0]
+    esi = host_es_map.get(remote_host.name)
+    peers = [tor_ips["torm21"], tor_ips["torm22"]]
+
+    # With the IPv6 underlay torm11 has no router MACs on L3VNI 4000 even
+    # without a restart (open), so L3 is checked on ipv4
+    def check_all():
+        result = check_mac(dut, 1000, mac, "remote", esi, "")
+        if result or ip_version != "ipv4":
+            return result
+        return check_zebra_l3_state(dut, host_ip, peers, tgen)
+
+    _, result = topotest.run_and_expect(check_all, None, count=30, wait=3)
+    assert result is None, "before zebra restart: %s" % result
+
+    kill_router_daemons(tgen, dut_name, ["zebra"])
+    start_router_daemons(tgen, dut_name, ["zebra"])
+
+    _, result = topotest.run_and_expect(check_all, None, count=40, wait=3)
+    assert result is None, "after zebra restart: %s" % result
+
+
 if __name__ == "__main__":
     args = ["-s"] + sys.argv[1:]
     sys.exit(pytest.main(args))

@@ -43,6 +43,7 @@ from lib.common_config import (
 )
 from lib.evpn import (
     evpn_bgp_es,
+    evpn_zebra_es,
     evpn_bgp_rd_paths,
     evpn_verify_bgp_es_local,
     evpn_verify_bgp_es_vtep,
@@ -54,10 +55,14 @@ from lib.evpn import (
     evpn_verify_protodown_reason,
     evpn_verify_type4_origin_absent,
     evpn_verify_type4_route,
+    evpn_verify_zebra_es_vtep,
+    evpn_verify_es_kernel_nexthop,
+    evpn_vxlan_dynamic_nh_fdb_reject,
 )
 
 # Required to instantiate the topology builder class.
 from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.topolog import logger
 
 #####################################################
 ##
@@ -609,6 +614,100 @@ def test_evpn_es():
     # tgen.mininet_cli()
 
 
+def check_es_vni_count(dut, esi, count):
+    "zebra's local ES esi on dut has count VNIs (ES-EVIs)."
+    es = evpn_zebra_es(dut, esi)
+    got = es.get("vniCount") if es else None
+    if got != count:
+        return "%s: ES %s vniCount %s, expected %s" % (dut.name, esi, got, count)
+    return None
+
+
+def test_evpn_es_bridge_vlan_changes():
+    """
+    The ES bond's VLANs drive its ES-EVIs. A port notification without VLAN
+    information ("bridge link set") changes nothing, removing the bond's
+    last VLAN removes the ES-EVI, adding it back restores it.
+    """
+
+    tgen = get_topogen()
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    dut = tgen.gears["torm11"]
+    esi = host_es_map["hostd11"]
+    bond = "hostbond1"
+
+    _, result = topotest.run_and_expect(
+        partial(evpn_verify_local_es_evi, dut, [esi]), None, count=20, wait=3
+    )
+    assert result is None, "before: %s" % result
+
+    dut.run("/sbin/bridge link set dev %s learning on" % bond)
+    topotest.sleep(3, "zebra processes the port notification")
+    result = check_es_vni_count(dut, esi, 1)
+    assert result is None, "after bridge link set: %s" % result
+
+    dut.run("/sbin/bridge vlan del vid 1000 dev %s" % bond)
+    _, result = topotest.run_and_expect(
+        partial(check_es_vni_count, dut, esi, 0), None, count=20, wait=1
+    )
+    assert result is None, "after removing the last VLAN: %s" % result
+
+    dut.run("/sbin/bridge vlan add vid 1000 untagged pvid dev %s" % bond)
+    _, result = topotest.run_and_expect(
+        partial(evpn_verify_local_es_evi, dut, [esi]), None, count=30, wait=2
+    )
+    assert result is None, "after adding the VLAN back: %s" % result
+
+
+def test_evpn_es_attach_adopts_port_macs():
+    """
+    A MAC learned on the access port before its ES exists moves onto the ES
+    once the ES is configured: zebra flushes the port's MACs on the attach,
+    so the kernel relearns them under the ES.
+    """
+
+    tgen = get_topogen()
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    dut = tgen.gears["torm11"]
+    esi = host_es_map["hostd11"]
+    _, mac = compute_host_ip_mac("hostd11")
+    vni = 1000
+
+    dut.vtysh_multicmd(
+        "configure terminal\ninterface hostbond1\nno evpn mh es-id 1\n"
+        "no evpn mh es-sys-mac 44:38:39:ff:ff:01\n"
+    )
+    _, result = topotest.run_and_expect(
+        partial(check_mac, dut, vni, mac, "local", "", "hostbond1", True, tgen),
+        None,
+        count=20,
+        wait=3,
+    )
+    assert result is None, "MAC on the port without ES: %s" % result
+
+    dut.vtysh_multicmd(
+        "configure terminal\ninterface hostbond1\nevpn mh es-id 1\n"
+        "evpn mh es-sys-mac 44:38:39:ff:ff:01\n"
+    )
+    _, result = topotest.run_and_expect(
+        partial(check_mac, dut, vni, mac, "local", esi, "hostbond1", True, tgen),
+        None,
+        count=30,
+        wait=3,
+    )
+    assert result is None, "MAC not adopted by the ES: %s" % result
+    _, result = topotest.run_and_expect(
+        partial(evpn_verify_local_es_evi, dut, [esi]), None, count=30, wait=2
+    )
+    assert result is None, "ES-EVI after re-adding the ES: %s" % result
+
+
 def test_evpn_mh_bgpd_restart_replays_local_es_evi():
     """
     Restart bgpd on one ToR and verify zebra's replay restores local ES-EVI
@@ -784,6 +883,143 @@ def test_evpn_mac():
         _, result = topotest.run_and_expect(test_fn, None, count=20, wait=3)
         assertmsg = '"{}" remote MAC content incorrect'.format(tor.name)
         assert result is None, assertmsg
+
+
+def check_kernel_fdb_nhid(dut, mac):
+    """The kernel forwards mac over the ES nexthop group: the VXLAN
+    device's own entry carries the nexthop ID (nhid) and no entry of the
+    MAC a single destination."""
+    out = dut.run("/sbin/bridge -j fdb show")
+    entries = [
+        e for e in json.loads(out or "[]") if e.get("mac", "").lower() == mac.lower()
+    ]
+    if not any("nhid" in e for e in entries) or any("dst" in e for e in entries):
+        return "%s: kernel FDB for %s: %s" % (dut.name, mac, entries)
+    return None
+
+
+def test_evpn_mh_zebra_restart_replays_remote_state():
+    """
+    Restart zebra on torm11: bgpd gives the new zebra the remote ES VTEPs
+    again, so zebra rebuilds the ES nexthop groups, and the remote MAC of
+    hostd21 again, installed in the kernel through the group (where the
+    kernel takes a dynamic FDB entry with a nexthop ID).
+    """
+
+    tgen = get_topogen()
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    dut_name = "torm11"
+    dut = tgen.gears[dut_name]
+    remote_host = tgen.gears["hostd21"]
+    esi = host_es_map.get(remote_host.name)
+    _, mac = compute_host_ip_mac(remote_host.name)
+    vteps = list(tor_ips_rack_2.values())
+    vni = 1000
+    # without the kernel's ES MAC entries the rest still has to come back
+    fdb_reject = evpn_vxlan_dynamic_nh_fdb_reject(dut)
+    if fdb_reject:
+        logger.info("not checking the kernel ES MAC entry: %s", fdb_reject)
+
+    def check_all():
+        for vtep in vteps:
+            result = evpn_verify_zebra_es_vtep(
+                dut, esi, vtep
+            ) or evpn_verify_es_kernel_nexthop(dut, esi, vtep)
+            if result:
+                return result
+        result = check_mac(dut, vni, mac, "remote", esi, "")
+        if result or fdb_reject:
+            return result
+        return check_kernel_fdb_nhid(dut, mac)
+
+    _, result = topotest.run_and_expect(check_all, None, count=20, wait=3)
+    assert result is None, "before zebra restart: %s" % result
+
+    kill_router_daemons(tgen, dut_name, ["zebra"])
+    start_router_daemons(tgen, dut_name, ["zebra"])
+
+    _, result = topotest.run_and_expect(check_all, None, count=40, wait=3)
+    assert result is None, "after zebra restart: %s" % result
+
+
+def rd_routes(dut, rd):
+    "The prefixes dut has under rd."
+    out = dut.vtysh_cmd("show bgp l2vpn evpn route rd %s json" % rd, isjson=True)
+    table = out.get(rd, {})
+    return [p for p, r in table.items() if isinstance(r, dict)]
+
+
+def check_rd_routes(dut, rd, present):
+    "dut has routes under rd, or none."
+    found = rd_routes(dut, rd)
+    if bool(found) == present:
+        return None
+    return "%s: routes under %s: %s, expected %s" % (
+        dut.name,
+        rd,
+        found,
+        "some" if present else "none",
+    )
+
+
+def check_no_vlanless_fdb(dut, dev, vid):
+    """No FDB entry zebra installs on dev applies to VLAN vid or to no
+    VLAN at all: those are the entries of a VNI that lost its VLAN."""
+    out = dut.run("/sbin/bridge -j fdb show dev %s" % dev)
+    for e in json.loads(out or "[]"):
+        if "extern_learn" not in e.get("flags", []):
+            continue
+        if e.get("vlan") in (None, vid):
+            return "%s: %s FDB entry without its VLAN: %s" % (dut.name, dev, e)
+    return None
+
+
+def test_evpn_vni_pvid_removed():
+    """
+    vx-1000 loses its PVID 1000 while it keeps another VLAN, 1001. The VNI
+    then maps to no VLAN: torm11 withdraws it, so torm21 loses every route
+    under torm11's RD of the VNI (the fabric floods over multicast, so
+    there is no IMET route to look at), and zebra installs nothing on
+    vx-1000, where an entry without a VLAN would apply to VLAN 1001. With
+    the PVID back the VNI returns.
+    """
+
+    tgen = get_topogen()
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    dut, remote = tgen.gears["torm11"], tgen.gears["torm21"]
+    rd = dut.vtysh_cmd("show bgp l2vpn evpn vni 1000 json", isjson=True).get("rd")
+    assert rd, "torm11 has no RD for VNI 1000"
+
+    _, result = topotest.run_and_expect(
+        partial(check_rd_routes, remote, rd, True), None, count=60, wait=3
+    )
+    assert result is None, "before: %s" % result
+
+    dut.run("/sbin/bridge vlan add vid 1001 dev bridge self")
+    dut.run("/sbin/bridge vlan add vid 1001 dev vx-1000")
+    try:
+        dut.run("/sbin/bridge vlan del vid 1000 dev vx-1000")
+        _, result = topotest.run_and_expect(
+            partial(check_rd_routes, remote, rd, False), None, count=20, wait=2
+        )
+        assert result is None, "VNI without VLAN still announced: %s" % result
+        result = check_no_vlanless_fdb(dut, "vx-1000", 1001)
+        assert result is None, result
+    finally:
+        dut.run("/sbin/bridge vlan add vid 1000 untagged pvid dev vx-1000")
+        dut.run("/sbin/bridge vlan del vid 1001 dev vx-1000")
+        dut.run("/sbin/bridge vlan del vid 1001 dev bridge self")
+
+    _, result = topotest.run_and_expect(
+        partial(check_rd_routes, remote, rd, True), None, count=30, wait=2
+    )
+    assert result is None, "PVID back: %s" % result
 
 
 def test_evpn_df():
