@@ -8,9 +8,8 @@ Shared topology, dataplane and checks of the bgp_evpn_irb_mh modules.
 
 The IRB advertisement of frr-services with an EVPN multihomed host. Two
 leaves and a spine route reflector without VNIs on one segment s1. The
-spine is the vantage point for what a leaf sends: bgpd drops a received
-route for a MAC it owns itself, so a leaf never shows the other leaf's
-anycast routes.
+spine is the vantage point for what a leaf sends: a leaf's table also
+holds the other leaf's routes for the same anycast MACs.
 
 hm is dual-homed: hm-eth0 to leaf1-eth1 and hm-eth1 to leaf2-eth1 are
 direct veth pairs, so a leaf taking its member down takes the host's
