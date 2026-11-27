@@ -187,10 +187,8 @@ static int zebra_vxlan_if_del_vni(struct interface *ifp,
 			return 0;
 		}
 
-		/* remove from l3-vni list */
-		zl3vni = zl3vni_from_vrf(zevpn->vrf_id);
-		if (zl3vni)
-			listnode_delete(zl3vni->l2vnis, zevpn);
+		/* off its SVI: its L3VNI and its subnets */
+		zebra_evpn_svi_bind(zevpn, NULL);
 		/* Delete VNI from BGP. */
 		zebra_evpn_send_del_to_client(zevpn);
 
@@ -223,7 +221,6 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 	struct zebra_l2info_vxlan *vxl;
 	struct zebra_evpn *zevpn;
 	struct zebra_l3vni *zl3vni;
-	struct interface *vlan_if;
 	struct interface *br_if;
 
 	/* Check if EVPN is enabled. */
@@ -324,7 +321,7 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 		    (zif->brslave_info.bridge_ifindex == IFINDEX_INTERNAL)) {
 			/* Delete from client, remove all remote VTEPs */
 			/* Also, free up all MACs and neighbors. */
-			zevpn->svi_if = NULL;
+			zebra_evpn_svi_bind(zevpn, NULL);
 			zebra_evpn_send_del_to_client(zevpn);
 			zebra_evpn_neigh_del_all(zevpn, 1, 0, DEL_ALL_NEIGH, NULL);
 			zebra_evpn_mac_del_all(zevpn, 1, 0, DEL_ALL_MAC, NULL);
@@ -354,7 +351,7 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 
 			/* No VLAN left: the VNI is gone from the bridge for now. */
 			if (zebra_evpn_vlan_unmapped(zevpn)) {
-				zevpn->svi_if = NULL;
+				zebra_evpn_svi_bind(zevpn, NULL);
 				zebra_evpn_send_del_to_client(zevpn);
 				zebra_evpn_neigh_del_all(zevpn, 0, 0, DEL_ALL_NEIGH, NULL);
 				zebra_evpn_mac_del_all(zevpn, 0, 0, DEL_ALL_MAC, NULL);
@@ -381,9 +378,8 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 		br_if = zif->brslave_info.br_if;
 		zevpn_bridge_if_set(zevpn, br_if, true /* set */);
 
-		vlan_if = zvni_map_to_svi(vnip->access_vlan, br_if);
-		if (vlan_if)
-			zevpn->svi_if = vlan_if;
+		/* the SVI of the VLAN now, with its tenant */
+		zebra_evpn_svi_bind(zevpn, zvni_map_to_svi(vnip->access_vlan, br_if));
 
 		/* Take further actions needed.
 		 * Note that if we are here, there is a change of interest.
@@ -492,14 +488,9 @@ static int zebra_vxlan_if_add_vni(struct interface *ifp,
 		br_if = zif->brslave_info.br_if;
 		zevpn_bridge_if_set(zevpn, br_if, true /* set */);
 		vlan_if = zvni_map_to_svi(vnip->access_vlan, br_if);
-		if (vlan_if) {
+		if (vlan_if)
 			zevpn->vid = vnip->access_vlan;
-			zevpn->svi_if = vlan_if;
-			zevpn->vrf_id = vlan_if->vrf->vrf_id;
-			zl3vni = zl3vni_from_vrf(vlan_if->vrf->vrf_id);
-			if (zl3vni)
-				listnode_add_sort_nodup(zl3vni->l2vnis, zevpn);
-		}
+		zebra_evpn_svi_bind(zevpn, vlan_if);
 
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("Add L2-VNI %u VRF %s intf %s(%u) VLAN %u local IP %pIA mcast_grp %pI4 master %u",
@@ -960,10 +951,8 @@ int zebra_vxlan_if_vni_down(struct interface *ifp, struct zebra_vxlan_vni *vnip)
 
 		assert(zevpn->vxlan_if == ifp);
 
-		/* remove from l3-vni list */
-		zl3vni = zl3vni_from_vrf(zevpn->vrf_id);
-		if (zl3vni)
-			listnode_delete(zl3vni->l2vnis, zevpn);
+		/* off its SVI: its L3VNI and its subnets, up binds it again */
+		zebra_evpn_svi_bind(zevpn, NULL);
 
 		zebra_evpn_vl_vxl_deref(vnip->access_vlan, vnip->vni, zif);
 
@@ -1041,7 +1030,6 @@ int zebra_vxlan_if_vni_up(struct interface *ifp, struct zebra_vxlan_vni *vnip)
 			zebra_vxlan_process_l3vni_oper_up(zl3vni);
 	} else {
 		/* Handle L2-VNI add */
-		struct interface *vlan_if = NULL;
 
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("Intf %s(%u) L2-VNI %u is UP", ifp->name,
@@ -1058,15 +1046,8 @@ int zebra_vxlan_if_vni_up(struct interface *ifp, struct zebra_vxlan_vni *vnip)
 
 		assert(zevpn->vxlan_if == ifp);
 		zebra_evpn_vl_vxl_ref(vnip->access_vlan, vnip->vni, zif);
-		vlan_if = zvni_map_to_svi(vnip->access_vlan,
-					  zif->brslave_info.br_if);
-		if (vlan_if) {
-			zevpn->svi_if = vlan_if;
-			zevpn->vrf_id = vlan_if->vrf->vrf_id;
-			zl3vni = zl3vni_from_vrf(vlan_if->vrf->vrf_id);
-			if (zl3vni)
-				listnode_add_sort_nodup(zl3vni->l2vnis, zevpn);
-		}
+		zebra_evpn_svi_bind(zevpn,
+				    zvni_map_to_svi(vnip->access_vlan, zif->brslave_info.br_if));
 
 		/* If part of a bridge, inform BGP about this VNI. */
 		/* Also, read and populate local MACs and neighbors. */

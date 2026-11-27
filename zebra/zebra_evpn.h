@@ -116,7 +116,19 @@ struct l2vni_walk_ctx {
 void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt);
 void zebra_evpn_print_hash(struct hash_bucket *bucket, void *ctxt[]);
 void zebra_evpn_print_hash_detail(struct hash_bucket *bucket, void *data);
-int zebra_evpn_advertise_subnet(struct zebra_evpn *zevpn, struct interface *ifp, int advertise);
+/*
+ * Bind an L2VNI to its SVI, NULL for none. The SVI decides the tenant VRF,
+ * the L3VNI the VNI belongs to and the subnets advertise-subnet sends to
+ * BGP: the old binding goes as a whole before the new one comes. True if
+ * the binding changed, BGP must hear of it (zebra_evpn_send_add_to_client).
+ */
+bool zebra_evpn_svi_bind(struct zebra_evpn *zevpn, struct interface *svi);
+/*
+ * Bring the subnets BGP has of the VNI in line with advertise-subnet and
+ * the addresses of its SVI: send the new ones, withdraw those that went,
+ * all of them from the VRF they were sent in once the VNI's VRF changed.
+ */
+void zebra_evpn_subnets_sync(struct zebra_evpn *zevpn);
 struct zebra_evpn *zebra_evpn_map_vlan(struct interface *ifp,
 				       struct interface *br_if, vlanid_t vid);
 struct zebra_evpn *zebra_evpn_from_svi(struct interface *ifp,

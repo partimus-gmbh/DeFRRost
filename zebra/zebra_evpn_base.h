@@ -46,6 +46,9 @@ struct zebra_evpn {
 
 	/* Flag for advertising the SVI subnet */
 	uint8_t advertise_subnet;
+	/* The subnets BGP has and their VRF, see zebra_evpn_subnets_sync() */
+	struct prefix *subnets; /* darr */
+	vrf_id_t subnets_vrf_id;
 
 	/* Corresponding VxLAN interface. */
 	struct interface *vxlan_if;

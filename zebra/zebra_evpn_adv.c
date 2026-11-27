@@ -372,6 +372,8 @@ static void zebra_evpn_adv_run(struct event *ev)
 		replay = zevpn->adv.replay;
 		zevpn->adv.pending = false;
 		zevpn->adv.replay = false;
+		/* the SVI's addresses may have changed */
+		zebra_evpn_subnets_sync(zevpn);
 		zebra_evpn_adv_reconcile(zevpn, replay);
 	}
 
