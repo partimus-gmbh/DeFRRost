@@ -27,6 +27,7 @@
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_evpn_neigh.h"
+#include "zebra/zebra_evpn_rcv.h"
 
 DEFINE_MTYPE_STATIC(ZEBRA, MAC, "EVPN MAC");
 
@@ -2419,10 +2420,7 @@ int zebra_evpn_add_update_local_mac(struct zebra_vrf *zvrf,
 			 * operator error.
 			 */
 			if (CHECK_FLAG(mac->flags, ZEBRA_MAC_STICKY)) {
-				flog_warn(EC_ZEBRA_STICKY_MAC_ALREADY_LEARNT,
-					  "MAC %pEA already learnt as remote sticky MAC behind VTEP %pIA VNI %u",
-					  macaddr, &mac->fwd_info.r_vtep_ip,
-					  zevpn->vni);
+				zebra_evpn_rcv_local_claim(zevpn, macaddr, NULL);
 				return 0;
 			}
 

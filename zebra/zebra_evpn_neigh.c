@@ -30,6 +30,7 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_neigh.h"
+#include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_evpn_mac.h"
 
 DEFINE_MTYPE_STATIC(ZEBRA, NEIGH, "EVI Neighbor");
@@ -1247,16 +1248,13 @@ int zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn,
 	bool is_old_mac_dup = false;
 
 	/*
-	 * An IRB address belongs to its configured set: a kernel neighbor for
-	 * it does not move it, whichever MAC it claims.
+	 * An IRB address belongs to its configured set and a peer's static
+	 * address to the peer: a kernel neighbor for it does not move it,
+	 * whichever MAC it claims.
 	 */
 	n = zebra_evpn_neigh_lookup(zevpn, ip);
-	if (n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB)) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("VNI %u: ignoring kernel neigh %pIA MAC %pEA, an IRB address",
-				   zevpn->vni, ip, macaddr);
+	if (zebra_evpn_rcv_local_neigh_refused(zevpn, n, ip, macaddr))
 		return 0;
-	}
 
 	/* Check if the MAC exists. */
 	zmac = zebra_evpn_mac_lookup(zevpn, macaddr);
@@ -2090,6 +2088,10 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, struct zebra_vr
 				    zevpn, n, &mac->macaddr, seq, false))
 				return;
 			if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL)) {
+				/* a peer's static address beats a local host */
+				if (CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_STICKY) &&
+				    memcmp(&n->emac, &mac->macaddr, ETH_ALEN))
+					zebra_evpn_rcv_local_claim(zevpn, &n->emac, ipaddr);
 				old_static = zebra_evpn_neigh_is_static(n);
 				if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
 					zlog_debug(

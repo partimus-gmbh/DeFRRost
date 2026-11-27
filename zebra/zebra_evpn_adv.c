@@ -458,21 +458,6 @@ void zebra_evpn_adv_schedule_if(struct interface *ifp)
 		zebra_evpn_adv_schedule(zebra_evpn_from_svi(svi, svi), false);
 }
 
-bool zebra_evpn_adv_owns(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,
-			 const struct ipaddr *ip)
-{
-	struct zebra_mac *mac = zebra_evpn_mac_lookup(zevpn, macaddr);
-	struct zebra_neigh *n;
-
-	if (mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) && CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB))
-		return true;
-	if (!ip)
-		return false;
-	n = zebra_evpn_neigh_lookup(zevpn, ip);
-	return n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) &&
-	       CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB);
-}
-
 void zebra_evpn_adv_terminate(void)
 {
 	struct zebra_evpn *zevpn;

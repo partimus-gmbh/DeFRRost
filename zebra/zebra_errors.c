@@ -679,15 +679,6 @@ static struct log_ref ferr_zebra_err[] = {
 			"This message is informational.",
 	},
 	{
-		.code = EC_ZEBRA_STICKY_MAC_ALREADY_LEARNT,
-		.title =
-			"EVPN MAC already learnt as remote sticky MAC",
-		.description =
-			"Zebra tried to handle a local MAC addition but noticed that it had already learnt the MAC from a remote peer.",
-		.suggestion =
-			"Check configuration values for correctness.",
-	},
-	{
 		.code = EC_ZEBRA_UNSUPPORTED_V6_SRCDEST,
 		.title =
 			"Kernel does not support IPv6 sourcedest routes",
@@ -785,6 +776,12 @@ static struct log_ref ferr_zebra_err[] = {
 		.title = "frr-services IRB set disagrees with the kernel",
 		.description = "An IRB address set of a frr-services bridge domain has not been advertised for a while because the kernel devices disagree with its configuration: no device carries the set's MAC, or a configured address is not on that device.",
 		.suggestion = "Create the device with the configured MAC (the SVI for the set it carries, a macvlan on the SVI for the others) and add the configured addresses, or fix the configuration. The set's advertise-state leaf shows the reason.",
+	},
+	{
+		.code = EC_ZEBRA_EVPN_RECEIVE_CONFLICT,
+		.title = "EVPN route or neighbor claims an entry of this node",
+		.description = "A peer advertised a MAC/IP route for this node's unique IRB MAC, for an IRB address with another MAC or for the MAC of a local interface, or a local host claimed an IRB address or a peer's static MAC or address. Zebra keeps its own entry and installs or learns nothing.",
+		.suggestion = "Look for a duplicate MAC or address in the configuration of this node, the VTEP named in the message, or the host. The bridge domain's receive counters show the last offender.",
 	},
 	{
 		.code = EC_ZEBRA_FPM_ENCODE_FAIL,

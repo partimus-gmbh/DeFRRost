@@ -36,6 +36,7 @@
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adv.h"
+#include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_mh.h"
@@ -1261,19 +1262,9 @@ void zebra_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr, uint16_t
 	if (!zvrf)
 		return;
 
-	/*
-	 * A peer's route for a MAC or address of a local IRB set leaves the
-	 * local entry alone: every node advertises an anycast set the same
-	 * way. Other nodes' claims of unique entries are for the receive
-	 * side to report.
-	 */
-	if (zebra_evpn_adv_owns(zevpn, macaddr, ipa_len ? ipaddr : NULL)) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("VNI %u: ignoring remote MACIP ADD MAC %pEA%s%pIA, a local IRB set owns it",
-				   vni, macaddr, ipa_len ? " IP " : "",
-				   ipa_len ? ipaddr : &(struct ipaddr){});
+	/* A peer's route for an entry of this node, see zebra_evpn_rcv.h */
+	if (zebra_evpn_rcv_remote_refused(zevpn, macaddr, ipa_len ? ipaddr : NULL, vtep_ip))
 		return;
-	}
 
 	if (!ipa_len) {
 		/* MAC update */
@@ -1348,6 +1339,20 @@ void zebra_evpn_rem_macip_del(vni_t vni, const struct ethaddr *macaddr, uint16_t
 	if (ipa_len)
 		n = zebra_evpn_neigh_lookup(zevpn, ipaddr);
 
+	/*
+	 * zebra refused the route when it came (zebra_evpn_rcv.h): nothing of
+	 * it is installed, the IRB entries stay.
+	 */
+	if ((mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) &&
+	     CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB)) ||
+	    (n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB))) {
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("VNI %u: ignoring remote MACIP DEL MAC %pEA%s%s of an IRB entry",
+				   vni, macaddr, ipa_len ? " IP " : "",
+				   ipa_len ? ipaddr2str(ipaddr, buf1, sizeof(buf1)) : "");
+		return;
+	}
+
 	if (n && !mac) {
 		zlog_warn(
 			"Failed to locate MAC %pEA for Neigh %pIA VNI %u upon remote MACIP DEL",
@@ -1367,16 +1372,6 @@ void zebra_evpn_rem_macip_del(vni_t vni, const struct ethaddr *macaddr, uint16_t
 	}
 
 	zvrf = zevpn->vxlan_if->vrf->info;
-
-	/* Ignore the delete if this mac is a gateway mac-ip */
-	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) && CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB)) {
-		zlog_warn(
-			"Ignore remote MACIP DEL VNI %u MAC %pEA%s%s as MAC is already configured as gateway MAC",
-			vni, macaddr,
-			ipa_len ? " IP " : "",
-			ipa_len ? ipaddr2str(ipaddr, buf1, sizeof(buf1)) : "");
-		return;
-	}
 
 	/* Uninstall remote neighbor or MAC. */
 	if (n)
