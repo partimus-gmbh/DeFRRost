@@ -11,7 +11,7 @@
 
 """
  test_bgp_evpn_v6_vtep.py: Test the FRR BGP daemon with BGP IPv6 interface,
- IPv6 VTEP Address and with route advertisements on a separate netns.
+ IPv6 VTEP Address and with route advertisements in VRFs.
 """
 
 import json
@@ -92,11 +92,11 @@ def setup_module(mod):
     krel = platform.release()
     if topotest.version_cmp(krel, "4.18") < 0:
         logger.info(
-            'BGP EVPN RT5 NETNS tests will not run (have kernel "{}", but it requires 4.18)'.format(
+            'BGP EVPN RT5 tests will not run (have kernel "{}", but it requires 4.18)'.format(
                 krel
             )
         )
-        return pytest.skip("Skipping BGP EVPN RT5 NETNS Test. Kernel not supported")
+        return pytest.skip("Skipping BGP EVPN RT5 Test. Kernel not supported")
 
     # create VRF vrf-101 on R1, R2, R3
     # create loop101
@@ -107,82 +107,31 @@ def setup_module(mod):
         ("up", "{0}-vrf-{1}"),
     ]
 
-    cmds_r2 = [  # config routing 101
-        "ip link add name bridge-101 up type bridge stp_state 0",
-        "ip link set bridge-101 master {}-vrf-101",
-        ("up", "bridge-101"),
-        "ip link add name vxlan-101 type vxlan id 101 dstport 4789 dev r2-eth0 local 192:168:100::41",
-        "ip link set dev vxlan-101 master bridge-101",
-        "ip link set vxlan-101 up type bridge_slave learning off flood off mcast_flood off",
+    # L3VNI {1} of VRF {0}-vrf-{1}, VTEP address {2}
+    cmds_l3vni = [
+        "ip link add name bridge-{1} up type bridge stp_state 0",
+        "ip link set bridge-{1} master {0}-vrf-{1}",
+        ("up", "bridge-{1}"),
+        "ip link add name vxlan-{1} type vxlan id {1} dstport 4789 dev {0}-eth0 local {2}",
+        "ip link set dev vxlan-{1} master bridge-{1}",
+        "ip link set vxlan-{1} up type bridge_slave learning off flood off mcast_flood off",
     ]
 
-    cmds_r3 = [  # config routing 102
-        "ip link add name bridge-102 up type bridge stp_state 0",
-        "ip link set bridge-102 master {}-vrf-102",
-        ("up", "bridge-102"),
-        "ip link add name vxlan-102 type vxlan id 102 dstport 4789 dev r3-eth0 local 192:168:100::61",
-        "ip link set dev vxlan-102 master bridge-102",
-        "ip link set vxlan-102 up type bridge_slave learning off flood off mcast_flood off",
-    ]
-
-    # cmds_r1_netns_method3 = [
-    #     "ip link add name vxlan-{1} type vxlan id {1} dstport 4789 dev {0}-eth0 local 192:168:100::21",
-    #     "ip link set dev vxlan-{1} netns {0}-vrf-{1}",
-    #     "ip netns exec {0}-vrf-{1} ip li set dev lo up",
-    #     "ip netns exec {0}-vrf-{1} ip link add name bridge-{1} up type bridge stp_state 0",
-    #     "ip netns exec {0}-vrf-{1} ip link set dev vxlan-{1} master bridge-{1}",
-    #     "ip netns exec {0}-vrf-{1} ip link set bridge-{1} up",
-    #     "ip netns exec {0}-vrf-{1} ip link set vxlan-{1} up",
-    # ]
-
-    router = tgen.gears["r1"]
-
-    ns = "r1-vrf-101"
-    tgen.net["r1"].add_netns(ns)
-    create_interface_in_kernel(tgen, "r1", "loop101")
-    tgen.net["r1"].set_intf_netns("loop101", ns, up=True)
-
-    router = tgen.gears["r2"]
-    for cmd in cmds_vrflite:
-        _apply_link_cmd(tgen, router, cmd, "r2", 101)
-    create_interface_in_kernel(tgen, "r2", "loop101", vrf="r2-vrf-101")
-
-    for cmd in cmds_r2:
-        _apply_link_cmd(tgen, router, cmd, "r2")
-
-    router = tgen.gears["r3"]
-    for cmd in cmds_vrflite:
-        _apply_link_cmd(tgen, router, cmd, "r3", 102)
-    create_interface_in_kernel(tgen, "r3", "loop102", vrf="r3-vrf-102")
-
-    for cmd in cmds_r3:
-        _apply_link_cmd(tgen, router, cmd, "r3")
-
-    tgen.net["r1"].cmd_raises(
-        "ip link add name vxlan-101 type vxlan id 101 dstport 4789 dev r1-eth0 local 192:168:100::21"
-    )
-    tgen.net["r1"].set_intf_netns("vxlan-101", "r1-vrf-101", up=True)
-    tgen.net["r1"].cmd_raises("ip -n r1-vrf-101 link set lo up")
-    tgen.net["r1"].cmd_raises(
-        "ip -n r1-vrf-101 link add name bridge-101 up type bridge stp_state 0"
-    )
-    tgen.net["r1"].cmd_raises(
-        "ip -n r1-vrf-101 link set dev vxlan-101 master bridge-101"
-    )
-    tgen.net["r1"].cmd_raises("ip -n r1-vrf-101 link set bridge-101 up")
-    tgen.net["r1"].cmd_raises("ip -n r1-vrf-101 link set vxlan-101 up")
+    for rname, vni, local in (
+        ("r1", 101, "192:168:100::21"),
+        ("r2", 101, "192:168:100::41"),
+        ("r3", 102, "192:168:100::61"),
+    ):
+        router = tgen.gears[rname]
+        for cmd in cmds_vrflite + cmds_l3vni:
+            _apply_link_cmd(tgen, router, cmd, rname, vni, local)
+        create_interface_in_kernel(
+            tgen, rname, "loop{}".format(vni), vrf="{}-vrf-{}".format(rname, vni)
+        )
 
     for rname, router in tgen.routers().items():
         logger.info("Loading router %s" % rname)
-        if rname == "r1":
-            router.use_netns_vrf()
-            router.load_frr_config(
-                os.path.join(CWD, "{}/frr-v6-vtep.conf".format(rname))
-            )
-        else:
-            router.load_frr_config(
-                os.path.join(CWD, "{}/frr-v6-vtep.conf".format(rname))
-            )
+        router.load_frr_config(os.path.join(CWD, "{}/frr-v6-vtep.conf".format(rname)))
 
     # Initialize all routers.
     tgen.start_router()
@@ -192,7 +141,6 @@ def teardown_module(_mod):
     "Teardown the pytest environment"
     tgen = get_topogen()
 
-    tgen.net["r1"].delete_netns("r1-vrf-101")
     tgen.stop_topology()
 
 
@@ -204,7 +152,7 @@ def _test_evpn_ping_router(pingrouter, ipv4_only=False):
     logger.info(
         "Check Ping IPv4 from  R1(r1-vrf-101) to R2(r2-vrf-101 = 192.168.101.41)"
     )
-    output = pingrouter.run("ip netns exec r1-vrf-101 ping 192.168.101.41 -f -c 1000")
+    output = pingrouter.run("ip vrf exec r1-vrf-101 ping 192.168.101.41 -f -c 1000")
     logger.info(output)
     if "1000 packets transmitted, 1000 received" not in output:
         assertmsg = (
@@ -218,7 +166,7 @@ def _test_evpn_ping_router(pingrouter, ipv4_only=False):
         return
 
     logger.info("Check Ping IPv6 from  R1(r1-vrf-101) to R2(r2-vrf-101 = fd00::2)")
-    output = pingrouter.run("ip netns exec r1-vrf-101 ping fd00::2 -f -c 1000")
+    output = pingrouter.run("ip vrf exec r1-vrf-101 ping fd00::2 -I fd00::1 -f -c 1000")
     logger.info(output)
     if "1000 packets transmitted, 1000 received" not in output:
         assert 0, "expected ping IPv6 from R1(r1-vrf-101) to R2(fd00::2) should be ok"
