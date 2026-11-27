@@ -11,7 +11,6 @@
 #include "linklist.h"
 #include "qobj.h"
 #include "vty.h"
-#include "ns.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -27,8 +26,7 @@ enum { IFLA_VRF_UNSPEC, IFLA_VRF_TABLE, __IFLA_VRF_MAX };
 #define IFLA_VRF_MAX (__IFLA_VRF_MAX - 1)
 #endif
 
-#define VRF_NAMSIZ      36
-#define NS_NAMSIZ 36
+#define VRF_NAMSIZ 36
 
 /*
  * The command strings

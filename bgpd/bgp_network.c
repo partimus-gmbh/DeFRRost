@@ -19,7 +19,6 @@
 #include "queue.h"
 #include "hash.h"
 #include "filter.h"
-#include "ns.h"
 #include "lib_errors.h"
 #include "nexthop.h"
 

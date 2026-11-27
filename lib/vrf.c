@@ -15,7 +15,6 @@
 #include "log.h"
 #include "memory.h"
 #include "command.h"
-#include "ns.h"
 #include "privs.h"
 #include "nexthop_group.h"
 #include "lib_errors.h"
@@ -529,8 +528,6 @@ void vrf_init(int (*create)(struct vrf *), int (*enable)(struct vrf *),
 {
 	struct vrf *default_vrf;
 
-	/* initialise NS, in case VRF backend if NETNS */
-	ns_init();
 	if (debug_vrf)
 		zlog_debug("%s: Initializing VRF subsystem", __func__);
 
