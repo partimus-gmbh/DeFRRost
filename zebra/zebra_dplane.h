@@ -209,6 +209,7 @@ enum dplane_op_e {
 
 	/* VLAN update */
 	DPLANE_OP_VLAN_INSTALL,
+	DPLANE_OP_VLAN_DELETE,
 
 	/* Startup Control */
 	DPLANE_OP_STARTUP_STAGE,
@@ -501,15 +502,6 @@ struct zebra_dplane_bridge_vlan_info {
 	uint16_t flags;
 	uint16_t vid;
 };
-void dplane_ctx_set_ifp_no_afspec(struct zebra_dplane_ctx *ctx);
-bool dplane_ctx_get_ifp_no_afspec(const struct zebra_dplane_ctx *ctx);
-void dplane_ctx_set_ifp_no_bridge_vlan_info(struct zebra_dplane_ctx *ctx);
-bool dplane_ctx_get_ifp_no_bridge_vlan_info(struct zebra_dplane_ctx *ctx);
-void dplane_ctx_set_ifp_bridge_vlan_info(
-	struct zebra_dplane_ctx *ctx,
-	struct zebra_dplane_bridge_vlan_info *bvinfo);
-const struct zebra_dplane_bridge_vlan_info *
-dplane_ctx_get_ifp_bridge_vlan_info(const struct zebra_dplane_ctx *ctx);
 
 struct zebra_dplane_bridge_vlan_info_array {
 	int count;

@@ -683,37 +683,6 @@ netlink_bridge_vxlan_vlan_vni_map_update(struct zebra_dplane_ctx *ctx,
 	return 0;
 }
 
-static int netlink_bridge_vxlan_update(struct zebra_dplane_ctx *ctx,
-				       struct rtattr *af_spec)
-{
-	struct rtattr *aftb[IFLA_BRIDGE_MAX + 1];
-	struct bridge_vlan_info *vinfo;
-	struct zebra_dplane_bridge_vlan_info bvinfo;
-
-	if (!af_spec) {
-		dplane_ctx_set_ifp_no_afspec(ctx);
-		return 0;
-	}
-
-	netlink_bridge_vxlan_vlan_vni_map_update(ctx, af_spec);
-
-	/* There is a 1-to-1 mapping of VLAN to VxLAN - hence
-	 * only 1 access VLAN is accepted.
-	 */
-	netlink_parse_rtattr_nested(aftb, IFLA_BRIDGE_MAX, af_spec);
-	if (!aftb[IFLA_BRIDGE_VLAN_INFO]) {
-		dplane_ctx_set_ifp_no_bridge_vlan_info(ctx);
-		return 0;
-	}
-
-	vinfo = RTA_DATA(aftb[IFLA_BRIDGE_VLAN_INFO]);
-	bvinfo.flags = vinfo->flags;
-	bvinfo.vid = vinfo->vid;
-
-	dplane_ctx_set_ifp_bridge_vlan_info(ctx, &bvinfo);
-	return 0;
-}
-
 static void netlink_bridge_vlan_update(struct zebra_dplane_ctx *ctx,
 				       struct rtattr *af_spec)
 {
@@ -752,15 +721,16 @@ static void netlink_bridge_vlan_update(struct zebra_dplane_ctx *ctx,
 	}
 }
 
+/*
+ * An AF_BRIDGE link message carries the port's complete VLAN state. The
+ * kernel leaves out IFLA_AF_SPEC once the port has no VLAN left, so a
+ * missing attribute is the empty state, not a message to skip.
+ */
 static int netlink_bridge_interface(struct zebra_dplane_ctx *ctx,
 				    struct rtattr *af_spec, int startup)
 {
-
-	netlink_bridge_vxlan_update(ctx, af_spec);
-
-	/* build vlan bitmap associated with this interface if that
-	 * device type is interested in the vlans
-	 */
+	if (af_spec)
+		netlink_bridge_vxlan_vlan_vni_map_update(ctx, af_spec);
 	netlink_bridge_vlan_update(ctx, af_spec);
 
 	dplane_provider_enqueue_to_zebra(ctx);
@@ -1818,15 +1788,21 @@ int netlink_vlan_change(struct nlmsghdr *h, int startup, void *arg)
 	struct rtattr *vtb[BRIDGE_VLANDB_ENTRY_MAX + 1] = {};
 	struct rtattr *attr;
 	uint8_t state;
-	uint32_t vrange;
+	vlanid_t vrange;
 	int type;
 	uint32_t count = 0;
 	struct zebra_dplane_ctx *ctx = NULL;
 	struct zebra_vxlan_vlan_array *vlan_array = NULL;
+	bool deleted;
 
-	/* We only care about state changes for now */
-	if (!(h->nlmsg_type == RTM_NEWVLAN))
+	/*
+	 * RTM_NEWVLAN: VLAN state (STP) changes. RTM_DELVLAN: VLANs that left
+	 * the port. The port's link notification after the last one carries
+	 * no VLAN information, so this is how zebra learns that.
+	 */
+	if (h->nlmsg_type != RTM_NEWVLAN && h->nlmsg_type != RTM_DELVLAN)
 		return 0;
+	deleted = h->nlmsg_type == RTM_DELVLAN;
 
 	len = h->nlmsg_len - NLMSG_LENGTH(sizeof(struct br_vlan_msg));
 	if (len < 0) {
@@ -1843,7 +1819,7 @@ int netlink_vlan_change(struct nlmsghdr *h, int startup, void *arg)
 		return 0;
 
 	ctx = dplane_ctx_alloc();
-	dplane_ctx_set_op(ctx, DPLANE_OP_VLAN_INSTALL);
+	dplane_ctx_set_op(ctx, deleted ? DPLANE_OP_VLAN_DELETE : DPLANE_OP_VLAN_INSTALL);
 	dplane_ctx_set_vlan_ifindex(ctx, bvm->ifindex);
 
 	/* Loop over "ALL" BRIDGE_VLANDB_ENTRY */
@@ -1868,11 +1844,8 @@ int netlink_vlan_change(struct nlmsghdr *h, int startup, void *arg)
 		vinfo = (struct bridge_vlan_info *)RTA_DATA(
 			vtb[BRIDGE_VLANDB_ENTRY_INFO]);
 
-		/*
-		 * We only care about state info, if there is none, just ignore
-		 * it.
-		 */
-		if (!vtb[BRIDGE_VLANDB_ENTRY_STATE])
+		/* A state change needs the state, a delete only the VLANs */
+		if (!deleted && !vtb[BRIDGE_VLANDB_ENTRY_STATE])
 			continue;
 
 		count++;
@@ -1884,11 +1857,13 @@ int netlink_vlan_change(struct nlmsghdr *h, int startup, void *arg)
 		memset(&vlan_array->vlans[count - 1], 0,
 		       sizeof(struct zebra_vxlan_vlan));
 
-		state = *(uint8_t *)RTA_DATA(vtb[BRIDGE_VLANDB_ENTRY_STATE]);
+		state = vtb[BRIDGE_VLANDB_ENTRY_STATE]
+				? *(uint8_t *)RTA_DATA(vtb[BRIDGE_VLANDB_ENTRY_STATE])
+				: 0;
 
+		/* the kernel puts the range end as a u16 VID */
 		if (vtb[BRIDGE_VLANDB_ENTRY_RANGE])
-			vrange = *(uint32_t *)RTA_DATA(
-				vtb[BRIDGE_VLANDB_ENTRY_RANGE]);
+			vrange = *(uint16_t *)RTA_DATA(vtb[BRIDGE_VLANDB_ENTRY_RANGE]);
 
 		vlan_array->vlans[count - 1].state =
 			netlink_get_dplane_vlan_state(state);
@@ -1900,8 +1875,8 @@ int netlink_vlan_change(struct nlmsghdr *h, int startup, void *arg)
 		vlan_array->count = count;
 		dplane_ctx_set_vxlan_vlan_array(ctx, vlan_array);
 		if (IS_ZEBRA_DEBUG_KERNEL || IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("RTM_NEWVLAN for ifindex %u, enqueuing for zebra main",
-				   bvm->ifindex);
+			zlog_debug("%s for ifindex %u, enqueuing for zebra main",
+				   nl_msg_type_to_str(h->nlmsg_type), bvm->ifindex);
 
 		dplane_provider_enqueue_to_zebra(ctx);
 	} else {

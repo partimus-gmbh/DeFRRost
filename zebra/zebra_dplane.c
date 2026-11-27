@@ -241,10 +241,11 @@ struct dplane_intf_info {
 	uint8_t bypass;
 	enum zebra_link_type zltype;
 	uint8_t family;
+	/*
+	 * AF_BRIDGE link messages: the port's complete VLAN state. NULL means
+	 * no VLAN (or no VLAN-to-VNI mapping), not "unknown".
+	 */
 	struct zebra_vxlan_vni_array *vniarray;
-	bool no_bvinfo_avail;
-	bool no_afspec_avail;
-	struct zebra_dplane_bridge_vlan_info bvinfo;
 	struct zebra_dplane_bridge_vlan_info_array *bvarray;
 
 	char desc[128];
@@ -1040,6 +1041,7 @@ static void dplane_ctx_free_internal(struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_SRV6_ENCAP_SRCADDR_SET:
 		break;
 	case DPLANE_OP_VLAN_INSTALL:
+	case DPLANE_OP_VLAN_DELETE:
 		if (ctx->u.vlan_info.vlan_array)
 			XFREE(MTYPE_VLAN_CHANGE_ARR,
 			      ctx->u.vlan_info.vlan_array);
@@ -1372,6 +1374,8 @@ const char *dplane_op2str(enum dplane_op_e op)
 
 	case DPLANE_OP_VLAN_INSTALL:
 		return "NEW_VLAN";
+	case DPLANE_OP_VLAN_DELETE:
+		return "DEL_VLAN";
 
 	case DPLANE_OP_FDB_READ:
 		return "FDB_READ";
@@ -1535,51 +1539,6 @@ dplane_ctx_get_ifp_vxlan_vni_array(const struct zebra_dplane_ctx *ctx)
 	DPLANE_CTX_VALID(ctx);
 
 	return ctx->u.intf.vniarray;
-}
-
-void dplane_ctx_set_ifp_no_afspec(struct zebra_dplane_ctx *ctx)
-{
-	DPLANE_CTX_VALID(ctx);
-
-	ctx->u.intf.no_afspec_avail = true;
-}
-
-bool dplane_ctx_get_ifp_no_afspec(const struct zebra_dplane_ctx *ctx)
-{
-	DPLANE_CTX_VALID(ctx);
-
-	return ctx->u.intf.no_afspec_avail;
-}
-
-void dplane_ctx_set_ifp_no_bridge_vlan_info(struct zebra_dplane_ctx *ctx)
-{
-	DPLANE_CTX_VALID(ctx);
-
-	ctx->u.intf.no_bvinfo_avail = true;
-}
-
-bool dplane_ctx_get_ifp_no_bridge_vlan_info(struct zebra_dplane_ctx *ctx)
-{
-	DPLANE_CTX_VALID(ctx);
-
-	return ctx->u.intf.no_bvinfo_avail;
-}
-
-void dplane_ctx_set_ifp_bridge_vlan_info(
-	struct zebra_dplane_ctx *ctx,
-	struct zebra_dplane_bridge_vlan_info *bvinfo)
-{
-	DPLANE_CTX_VALID(ctx);
-
-	ctx->u.intf.bvinfo = *bvinfo;
-}
-
-const struct zebra_dplane_bridge_vlan_info *
-dplane_ctx_get_ifp_bridge_vlan_info(const struct zebra_dplane_ctx *ctx)
-{
-	DPLANE_CTX_VALID(ctx);
-
-	return &ctx->u.intf.bvinfo;
 }
 
 void dplane_ctx_set_ifp_family(struct zebra_dplane_ctx *ctx, uint8_t family)
@@ -7930,6 +7889,7 @@ static void kernel_dplane_log_detail(struct zebra_dplane_ctx *ctx)
 		break;
 
 	case DPLANE_OP_VLAN_INSTALL:
+	case DPLANE_OP_VLAN_DELETE:
 		zlog_debug("Dplane %s on idx %u",
 			   dplane_op2str(dplane_ctx_get_op(ctx)),
 			   dplane_ctx_get_vlan_ifindex(ctx));
@@ -8153,6 +8113,7 @@ static void kernel_dplane_handle_result(struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_INTF_NETCONFIG:
 	case DPLANE_OP_INTF_SPEED_GET:
 	case DPLANE_OP_VLAN_INSTALL:
+	case DPLANE_OP_VLAN_DELETE:
 		break;
 
 	case DPLANE_OP_SRV6_ENCAP_SRCADDR_SET:

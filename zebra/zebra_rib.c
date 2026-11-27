@@ -5656,6 +5656,10 @@ static void rib_process_dplane_results(struct event *event)
 				zebra_vlan_dplane_result(ctx);
 				break;
 
+			case DPLANE_OP_VLAN_DELETE:
+				zebra_if_bridge_vlans_del(ctx);
+				break;
+
 			case DPLANE_OP_TUNNEL_NOTIFY:
 				zebra_tunnel_dplane_result(ctx);
 				break;
