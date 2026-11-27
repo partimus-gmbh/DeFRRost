@@ -784,6 +784,12 @@ static struct log_ref ferr_zebra_err[] = {
 		.suggestion = "Look for a duplicate MAC or address in the configuration of this node, the VTEP named in the message, or the host. The bridge domain's receive counters show the last offender.",
 	},
 	{
+		.code = EC_ZEBRA_SVC_IRB_PEER_MISMATCH,
+		.title = "Peers advertise an anycast set differently",
+		.description = "For a while, a peer has advertised the MAC of an anycast set of a frr-services bridge domain with addresses this node's set lacks, without addresses the set has, or without the static flag. Hosts behind different nodes then see different gateways.",
+		.suggestion = "Configure the same anycast set on every node. The set's peer list shows the differences per peer.",
+	},
+	{
 		.code = EC_ZEBRA_FPM_ENCODE_FAIL,
 		.title = "FPM message encoding failed",
 		.description = "Zebra FPM module failed to encode netlink message for forwarding plane (route multipath, MAC FDB, nexthop, LSP, or prefix encoding)",

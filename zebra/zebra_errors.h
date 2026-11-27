@@ -152,6 +152,7 @@ enum zebra_log_refs {
 	EC_ZEBRA_EVPN_RMAC_CONFLICT,
 	EC_ZEBRA_SVC_IRB_MISMATCH,
 	EC_ZEBRA_EVPN_RECEIVE_CONFLICT,
+	EC_ZEBRA_SVC_IRB_PEER_MISMATCH,
 };
 
 void zebra_error_init(void);

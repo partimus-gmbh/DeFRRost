@@ -349,6 +349,9 @@ static void zebra_evpn_adv_reconcile(struct zebra_evpn *zevpn, bool force)
 	while ((entry = zebra_evpn_adv_list_pop(&desired)))
 		zebra_evpn_adv_list_add_tail(&zevpn->adv.applied, entry);
 	zebra_evpn_adv_list_fini(&desired);
+
+	/* The peers of the anycast sets against what is advertised now. */
+	zsvc_adv_peers_check(zevpn->vni);
 }
 
 /* The timer's pass covers every VNI, see zsvc_adv_begin(). */
@@ -456,6 +459,16 @@ void zebra_evpn_adv_schedule_if(struct interface *ifp)
 		zebra_evpn_adv_schedule(zebra_evpn_from_svi(svi, svi_zif->link), false);
 	else if (IS_ZEBRA_IF_BRIDGE(svi))
 		zebra_evpn_adv_schedule(zebra_evpn_from_svi(svi, svi), false);
+}
+
+void zebra_evpn_adv_applied_walk(struct zebra_evpn *zevpn,
+				 void (*cb)(const struct zebra_evpn_adv_entry *entry, void *arg),
+				 void *arg)
+{
+	struct zebra_evpn_adv_entry *entry;
+
+	frr_each (zebra_evpn_adv_list, &zevpn->adv.applied, entry)
+		cb(entry, arg);
 }
 
 void zebra_evpn_adv_terminate(void)

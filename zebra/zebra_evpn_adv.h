@@ -83,6 +83,11 @@ bool zebra_evpn_adv_vni_ready(vni_t vni);
 /* No EVPN waits for an advertisement pass. */
 bool zebra_evpn_adv_idle(void);
 
+/* Every route advertised for the EVPN's IRB sets in the last pass. */
+void zebra_evpn_adv_applied_walk(struct zebra_evpn *zevpn,
+				 void (*cb)(const struct zebra_evpn_adv_entry *entry, void *arg),
+				 void *arg);
+
 void zebra_evpn_adv_terminate(void);
 
 #ifdef __cplusplus

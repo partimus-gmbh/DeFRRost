@@ -89,9 +89,12 @@ extern bool zsvc_adv_desired(vni_t vni, zsvc_adv_cb cb, void *arg);
 extern long zsvc_adv_warn_delay(void);
 
 /*
- * Whether a received Default Gateway community counts as the static flag
- * in the VNI's bridge domain.
+ * zsvc_adv_peers_check(): after a reconcile pass of the EVPN, compare the
+ * peers advertising its anycast sets with the sets and report a lasting
+ * difference. zsvc_vni_default_gateway_as_static(): whether a received Default
+ * Gateway community counts as the static flag in the VNI's bridge domain.
  */
+extern void zsvc_adv_peers_check(vni_t vni);
 extern bool zsvc_vni_default_gateway_as_static(vni_t vni);
 
 /* Free all frr-services objects at shutdown. */

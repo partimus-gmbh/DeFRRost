@@ -298,6 +298,7 @@ static void zebra_evpn_rcv_paths_set(struct zebra_evpn *zevpn, const struct etha
 		if (m) {
 			zebra_evpn_rcv_macs_del(&zevpn->rcv.macs, m);
 			zebra_evpn_rcv_mac_free(m);
+			zebra_evpn_adv_schedule(zevpn, false);
 		}
 		return;
 	}
@@ -308,6 +309,8 @@ static void zebra_evpn_rcv_paths_set(struct zebra_evpn *zevpn, const struct etha
 	}
 	darr_free(m->paths);
 	m->paths = paths;
+	/* the anycast sets compare their peers after the pass */
+	zebra_evpn_adv_schedule(zevpn, false);
 }
 
 /* A path's address as in MACIP ADD: length 0 (MAC-only), 4 or 16. */

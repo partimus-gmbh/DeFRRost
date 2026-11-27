@@ -62,7 +62,9 @@ module frr-services {
 
   revision 2026-11-30 {
     description
-      "What a received Default Gateway community means.";
+      "The receive side: what a received Default Gateway community
+       means, the peers of an anycast set, conflicts of the unique set
+       and the receive counters of a bridge domain.";
   }
   revision 2026-11-29 {
     description
@@ -454,6 +456,92 @@ module frr-services {
                   "Unset: the domain's evpn/receive value.";
               }
             }
+            container receive-state {
+              config false;
+              description
+                "Received routes and local neighbors that claimed an entry of
+                 this node and were refused. zebra keeps its own entry and
+                 installs or learns nothing. A peer serving the same anycast
+                 set is not a refusal (see irb/anycast/peer).";
+              leaf unique-mac {
+                type yang:zero-based-counter32;
+                description
+                  "Peer routes for this node's unique IRB MAC.";
+              }
+              leaf irb-address {
+                type yang:zero-based-counter32;
+                description
+                  "Peer routes for an IRB address with another MAC.";
+              }
+              leaf device-mac {
+                type yang:zero-based-counter32;
+                description
+                  "Peer routes for the MAC of a local device: installing
+                   one would move the bridge's local FDB entry to the
+                   VXLAN port.";
+              }
+              leaf local-irb-address {
+                type yang:zero-based-counter32;
+                description
+                  "Local neighbors for an IRB address.";
+              }
+              leaf local-remote-static {
+                type yang:zero-based-counter32;
+                description
+                  "Local hosts claiming a MAC or address a peer advertises
+                   as static (RFC 7432 section 15.2).";
+              }
+              container last {
+                description
+                  "The last refusal.";
+                leaf reason {
+                  type enumeration {
+                    enum unique-mac {
+                      description
+                        "See unique-mac.";
+                    }
+                    enum irb-address {
+                      description
+                        "See irb-address.";
+                    }
+                    enum device-mac {
+                      description
+                        "See device-mac.";
+                    }
+                    enum local-irb-address {
+                      description
+                        "See local-irb-address.";
+                    }
+                    enum local-remote-static {
+                      description
+                        "See local-remote-static.";
+                    }
+                  }
+                  description
+                    "Why.";
+                }
+                leaf mac {
+                  type yang:mac-address;
+                  description
+                    "The MAC of the route or neighbor.";
+                }
+                leaf address {
+                  type inet:ip-address;
+                  description
+                    "Its address, absent for a MAC-only route.";
+                }
+                leaf vtep {
+                  type inet:ip-address;
+                  description
+                    "The peer, absent for a local neighbor.";
+                }
+                leaf time {
+                  type yang:date-and-time;
+                  description
+                    "When.";
+                }
+              }
+            }
           }
         }
 
@@ -681,6 +769,31 @@ module frr-services {
                   "Unique per node.";
               }
             }
+            list conflict {
+              config false;
+              key "vtep";
+              description
+                "Peers advertising this node's unique MAC (a duplicate MAC)
+                 or one of its unique addresses with another MAC (a
+                 duplicate address). This node keeps its routes and
+                 installs none of theirs.";
+              leaf vtep {
+                type inet:ip-address;
+                description
+                  "The peer.";
+              }
+              leaf-list address {
+                type inet:ip-address;
+                description
+                  "The addresses it advertises with the MAC, and the unique
+                   addresses it advertises with another MAC.";
+              }
+              leaf-list other-mac {
+                type yang:mac-address;
+                description
+                  "The MACs it advertises unique addresses with.";
+              }
+            }
           }
 
           list anycast {
@@ -747,6 +860,48 @@ module frr-services {
               type string;
               description
                 "The device or address that disagrees with the configuration.";
+            }
+            list peer {
+              config false;
+              key "vtep";
+              description
+                "Peers advertising the set's MAC, from every route of theirs
+                 for it, whether or not it is the best one. None of their
+                 routes is installed: the MAC and the addresses are local.
+                 A difference to this node's set is reported in the log
+                 once it lasted 60 seconds.";
+              leaf vtep {
+                type inet:ip-address;
+                description
+                  "The peer.";
+              }
+              leaf static {
+                type boolean;
+                description
+                  "Every route of the peer for the MAC is static (MAC
+                   Mobility static flag, or the Default Gateway community
+                   where it counts as static).";
+              }
+              leaf-list extra-address {
+                type inet:ip-address;
+                description
+                  "Addresses the peer advertises with the MAC that the set
+                   lacks. Nothing is installed for them: the MAC is local.";
+              }
+              leaf-list missing-address {
+                type inet:ip-address;
+                description
+                  "Addresses of the set the peer does not advertise with the
+                   set's MAC.";
+              }
+              leaf-list other-mac {
+                type yang:mac-address;
+                description
+                  "MACs the peer advertises addresses of the set with. None
+                   of these routes is installed: the address stays local.
+                   A peer with its own MAC per node for a shared address
+                   (RFC 9135 section 4.2, option 2) shows up here.";
+              }
             }
             leaf redundancy-mode {
               type enumeration {
