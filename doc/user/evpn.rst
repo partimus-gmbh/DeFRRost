@@ -738,6 +738,76 @@ Redundancy
    device has them. A standby node without them reads ``standby`` and
    raises no warning. VRRP run by FRR itself follows later.
 
+Received routes
+^^^^^^^^^^^^^^^
+
+bgpd keeps every received route, also those for a MAC of this node, and
+zebra decides what one means. zebra installs none of these:
+
+- A peer's route for an anycast set's MAC. The peer serves the same set,
+  and the MAC and the addresses stay local. The peer shows up in the set's
+  ``peer`` list.
+- A peer's route for the unique MAC, a duplicate MAC. The peer shows up in
+  the unique set's ``conflict`` list.
+- A peer's route for an IRB address with another MAC. The address never
+  moves. bgpd keeps the local route as best, and still reports the claim
+  to zebra, which shows it in the set's ``peer`` or ``conflict`` list.
+- A peer's route for the MAC of a local device (the bridge, a port, any
+  interface) while the kernel has the device, up or down. Installing it
+  would move the bridge's local FDB entry to the VXLAN port.
+
+The same holds for sync routes of a local Ethernet segment. An address
+counts as this node's while a device of its set has it, whatever the set
+advertises (``advertise routes mac`` or ``none``, ``mac-ip advertise
+disable``), and the peers' routes for it are reported all the same.
+
+zebra keeps the route BGP selected for each address and each MAC, as BGP
+sent it, refused or not, until BGP withdraws it or sends another one for
+the same address or MAC. A refused route installs once nothing on this
+node owns its MAC or address any more, an installed one goes when a
+device or a set takes its MAC or address later. A refused route still
+replaces the route BGP selected it over: the previous binding of the
+address goes and does not come back.
+
+Locally, a host never takes over an IRB address, nor a MAC or address a
+peer advertises as static (RFC 7432 section 15.2): a peer's static route
+for an address evicts the local neighbor, and a host learned for it later
+is not learned. A peer's route for an address of the anycast MAC that the
+set lacks installs nothing either, but its route may still reach the VRF:
+traffic to that address is then routed to the peer.
+
+``peer`` of an anycast set
+   Every VTEP that advertises the set's MAC, from all its routes for the
+   MAC, or one of its addresses with another MAC, best or not: ``static``
+   (every route with the set's MAC carries the static flag),
+   ``extra-address`` (addresses the set lacks), ``missing-address``
+   (addresses of the set the peer does not advertise with the set's MAC)
+   and ``other-mac`` (MACs it advertises the set's addresses with, e.g. a
+   peer with its own MAC per node, RFC 9135 option 2). A difference is
+   logged (``EC_ZEBRA_SVC_IRB_PEER_MISMATCH``) once it lasts a minute. bgpd
+   reports at most 256 paths per MAC: beyond that ``missing-address`` stays
+   empty, since zebra cannot tell what a peer lacks.
+
+``conflict`` of the unique set
+   Every VTEP that advertises the unique MAC (a duplicate MAC) or a unique
+   address with another MAC (a duplicate address), with the addresses and
+   the other MACs.
+
+``domain <name> evpn receive-state`` of a bridge domain
+   Counters per reason (``unique-mac``, ``irb-address``, ``device-mac``,
+   ``local-irb-address``, ``local-remote-static``) and the ``last``
+   refusal with its MAC, address, VTEP and time. Each refusal is also
+   logged (``EC_ZEBRA_EVPN_RECEIVE_CONFLICT``), at most once a minute per
+   reason and bridge domain.
+
+``evpn receive default-gateway-community`` of a domain or a bridge domain
+   ``ignore`` (unset) gives the Default Gateway community no meaning on
+   receive: only the static flag protects a gateway. ``as-static`` counts a
+   route with the community as static: zebra installs its MAC static, a
+   local host cannot take it over, and a peer's route for an anycast set
+   with it counts as static in the ``peer`` list. A bridge domain's value
+   overrides its domain's.
+
 State and warnings
 ^^^^^^^^^^^^^^^^^^
 
@@ -790,6 +860,13 @@ Keeping the local static route
    router flag in its answer only if the route carries it, and hosts drop
    a router whose answer lacks it (RFC 4861 section 7.2.5). It is off by
    default because SR OS sends no router flag on its interface routes.
+
+``evpn receive default-gateway-community``
+   ``ignore`` by default because SR OS ignores the community on receive and
+   protects a gateway by the static flag alone, which this node sends on
+   every IRB route. ``as-static`` is for peers that mark their gateway
+   routes with the community only, without the static flag: upstream FRR
+   with ``advertise-default-gw``, and Cumulus Linux.
 
 ``auto-mac-id``
    The auto MAC is the VRRP virtual MAC. With ``auto-mac-id`` equal to the
