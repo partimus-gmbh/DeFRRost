@@ -40,6 +40,7 @@
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_evpn_vxlan.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_router.h"
@@ -6084,6 +6085,8 @@ void zebra_vxlan_init(void)
 
 	zrouter.evpn_vrf = NULL;
 	zebra_evpn_mh_init();
+	/* before the interfaces come, it counts their MACs */
+	zebra_evpn_rcv_global_init();
 }
 
 void zebra_vxlan_terminate(void)
@@ -6094,6 +6097,7 @@ void zebra_vxlan_terminate(void)
 		svd_nh_del_terminate(n);
 
 	zebra_neigh_db_fini(svd_nh_table);
+	zebra_evpn_rcv_global_terminate();
 }
 
 /* free l3vni table */

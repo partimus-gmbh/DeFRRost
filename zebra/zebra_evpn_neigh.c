@@ -2087,13 +2087,18 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, struct zebra_vr
 			 * if appropriate.
 			 */
 
-			if (!zebra_evpn_neigh_is_bgp_seq_ok(
-				    zevpn, n, &mac->macaddr, seq, false))
+			bool remote_static = zebra_evpn_rcv_flags_static(zevpn, flags);
+
+			/*
+			 * A peer's static address beats a local host whatever
+			 * the sequence, as in BGP's best path (RFC 7432
+			 * section 15.2).
+			 */
+			if (!(remote_static && CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL)) &&
+			    !zebra_evpn_neigh_is_bgp_seq_ok(zevpn, n, &mac->macaddr, seq, false))
 				return;
 			if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL)) {
-				/* a peer's static address beats a local host */
-				if (CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_STICKY) &&
-				    memcmp(&n->emac, &mac->macaddr, ETH_ALEN))
+				if (remote_static)
 					zebra_evpn_rcv_local_claim(zevpn, &n->emac, ipaddr);
 				old_static = zebra_evpn_neigh_is_static(n);
 				if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)

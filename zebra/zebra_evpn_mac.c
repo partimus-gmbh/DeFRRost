@@ -2180,8 +2180,14 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, struct zebra_vrf *
 			 * the sequence number and ignore this update
 			 * if appropriate.
 			 */
-			if (!zebra_evpn_mac_is_bgp_seq_ok(zevpn, mac, seq,
-							  false))
+			/*
+			 * A peer's static route beats a local host whatever
+			 * the sequence, as in BGP's best path (RFC 7432
+			 * section 15.2).
+			 */
+			if (!(zebra_evpn_rcv_flags_static(zevpn, flags) &&
+			      CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)) &&
+			    !zebra_evpn_mac_is_bgp_seq_ok(zevpn, mac, seq, false))
 				return -1;
 
 			old_es_present = !!mac->es;

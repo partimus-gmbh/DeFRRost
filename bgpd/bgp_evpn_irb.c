@@ -83,27 +83,31 @@ static int bgp_evpn_irb_ip_idx(const struct bgp_evpn_irb_mac *m, const struct ip
 	return -1;
 }
 
-/* Encode one peer path: VTEP, MAC, address (length 0 MAC-only), flags, seq. */
-static bool bgp_evpn_irb_put_path(struct stream *s, const struct bgp_path_info *pi,
-				  const struct ethaddr *mac, const struct ipaddr *ip)
+/* The VTEP of a peer's path, false if the path is not one to report. */
+static bool bgp_evpn_irb_path_vtep(const struct bgp_path_info *pi, struct ipaddr *vtep)
 {
-	struct ipaddr vtep = { .ipa_type = IPADDR_NONE };
-	uint8_t flags = 0;
-
+	*vtep = (struct ipaddr){ .ipa_type = IPADDR_NONE };
 	if (pi->sub_type != BGP_ROUTE_IMPORTED || !CHECK_FLAG(pi->flags, BGP_PATH_VALID) ||
 	    CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
 		return false;
 
 	switch (NEXTHOP_FAMILY(pi->attr->mp_nexthop_len)) {
 	case AF_INET:
-		ipaddr_set_v4(&vtep, pi->attr->mp_nexthop_global_in);
+		ipaddr_set_v4(vtep, pi->attr->mp_nexthop_global_in);
 		break;
 	case AF_INET6:
-		ipaddr_set_v6(&vtep, &pi->attr->mp_nexthop_global);
+		ipaddr_set_v6(vtep, &pi->attr->mp_nexthop_global);
 		break;
 	}
-	if (IS_IPADDR_NONE(&vtep))
-		return false;
+	return !IS_IPADDR_NONE(vtep);
+}
+
+/* Encode one peer path: VTEP, MAC, address (length 0 MAC-only), flags, seq. */
+static void bgp_evpn_irb_put_path(struct stream *s, const struct bgp_path_info *pi,
+				  const struct ipaddr *vtep, const struct ethaddr *mac,
+				  const struct ipaddr *ip)
+{
+	uint8_t flags = 0;
 
 	if (CHECK_FLAG(bgp_attr_get_evpn_flags(pi->attr), ATTR_EVPN_FLAG_STICKY))
 		SET_FLAG(flags, ZEBRA_MACIP_TYPE_STICKY);
@@ -112,7 +116,7 @@ static bool bgp_evpn_irb_put_path(struct stream *s, const struct bgp_path_info *
 	if (CHECK_FLAG(bgp_attr_get_evpn_flags(pi->attr), ATTR_EVPN_FLAG_ROUTER))
 		SET_FLAG(flags, ZEBRA_MACIP_TYPE_ROUTER_FLAG);
 
-	stream_put_ipaddr(s, &vtep);
+	stream_put_ipaddr(s, vtep);
 	stream_put(s, mac->octet, ETH_ALEN);
 	/* as in MACIP ADD: length 0 for a MAC-only route */
 	if (IS_IPADDR_NONE(ip)) {
@@ -125,7 +129,6 @@ static bool bgp_evpn_irb_put_path(struct stream *s, const struct bgp_path_info *
 	}
 	stream_putc(s, flags);
 	stream_putl(s, bgp_attr_get_mm_seqnum(pi->attr));
-	return true;
 }
 
 /*
@@ -140,9 +143,11 @@ static void bgp_evpn_irb_send(struct bgp *bgp, struct bgpevpn *vpn, const struct
 	struct bgp_path_info *pi;
 	struct prefix_evpn p;
 	struct bgp_dest *dest;
+	struct ipaddr vtep;
 	struct stream *s;
-	size_t count_at;
+	size_t count_at, complete_at;
 	uint16_t count = 0;
+	bool truncated = false;
 
 	if (!bgp_zclient || bgp_zclient->sock < 0 || !IS_BGP_INST_KNOWN_TO_ZEBRA(bgp))
 		return;
@@ -154,15 +159,24 @@ static void bgp_evpn_irb_send(struct bgp *bgp, struct bgpevpn *vpn, const struct
 	stream_put(s, mac->octet, ETH_ALEN);
 	count_at = stream_get_endp(s);
 	stream_putw(s, 0);
+	/* complete: zebra may take what is missing from the list as missing */
+	complete_at = stream_get_endp(s);
+	stream_putc(s, 1);
 
 	build_evpn_type2_prefix(&p, (struct ethaddr *)mac, &none);
 	dest = m ? bgp_evpn_vni_mac_node_lookup(vpn->mac_table, &p, NULL) : NULL;
 	for (pi = dest ? bgp_dest_get_bgp_path_info(dest) : NULL; pi; pi = pi->next) {
-		if (count == BGP_EVPN_IRB_MAX_PATHS)
+		if (!bgp_evpn_irb_path_vtep(pi, &vtep))
+			continue;
+		if (count == BGP_EVPN_IRB_MAX_PATHS) {
+			truncated = true;
 			break;
-		if (bgp_evpn_irb_put_path(s, pi, mac, evpn_type2_path_info_get_ip(pi)))
-			count++;
+		}
+		bgp_evpn_irb_put_path(s, pi, &vtep, mac, evpn_type2_path_info_get_ip(pi));
+		count++;
 	}
+	if (dest)
+		bgp_dest_unlock_node(dest);
 
 	for (uint i = 0; m && i < darr_len(m->ips); i++) {
 		if (IS_IPADDR_NONE(&m->ips[i]))
@@ -172,21 +186,27 @@ static void bgp_evpn_irb_send(struct bgp *bgp, struct bgpevpn *vpn, const struct
 		for (pi = dest ? bgp_dest_get_bgp_path_info(dest) : NULL; pi; pi = pi->next) {
 			const struct ethaddr *pmac;
 
-			if (count == BGP_EVPN_IRB_MAX_PATHS)
-				break;
-			if (pi->sub_type != BGP_ROUTE_IMPORTED)
+			if (!bgp_evpn_irb_path_vtep(pi, &vtep))
 				continue;
 			pmac = evpn_type2_path_info_get_mac(pi);
 			/* the paths with the MAC itself came from the MAC table */
 			if (!memcmp(pmac, mac, ETH_ALEN))
 				continue;
-			if (bgp_evpn_irb_put_path(s, pi, pmac, &m->ips[i]))
-				count++;
+			if (count == BGP_EVPN_IRB_MAX_PATHS) {
+				truncated = true;
+				break;
+			}
+			bgp_evpn_irb_put_path(s, pi, &vtep, pmac, &m->ips[i]);
+			count++;
 		}
+		if (dest)
+			bgp_dest_unlock_node(dest);
 	}
-	if (count == BGP_EVPN_IRB_MAX_PATHS)
+	if (truncated) {
 		zlog_warn("VNI %u: more than %u peer paths for IRB MAC %pEA, reporting %u",
 			  vpn->vni, BGP_EVPN_IRB_MAX_PATHS, mac, BGP_EVPN_IRB_MAX_PATHS);
+		stream_putc_at(s, complete_at, 0);
+	}
 
 	stream_putw_at(s, count_at, count);
 	stream_putw_at(s, 0, stream_get_endp(s));
@@ -232,8 +252,11 @@ void bgp_evpn_irb_local_del(struct bgp *bgp, struct bgpevpn *vpn, const struct e
 	if (idx < 0)
 		return;
 	darr_remove(m->ips, idx);
-	if (darr_len(m->ips))
+	if (darr_len(m->ips)) {
+		/* the claims of the address it gave up go with it */
+		bgp_evpn_irb_send(bgp, vpn, mac, m);
 		return;
+	}
 
 	bgp_evpn_irb_macs_del(&vpn->irb_macs, m);
 	bgp_evpn_irb_mac_free(m);

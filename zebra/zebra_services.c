@@ -89,6 +89,7 @@ struct zsvc_warn {
 struct zsvc_peer {
 	struct ipaddr vtep;
 	bool all_static;
+	bool static_known;	    /* false: bgpd left paths out, all_static means nothing */
 	struct ipaddr *addrs;	    /* darr: extra addresses, all for a conflict */
 	struct ipaddr *missing;	    /* darr: addresses of the set it lacks */
 	struct ethaddr *other_macs; /* darr: MACs it advertises the set's addresses with */
@@ -1138,7 +1139,7 @@ static struct zsvc_peer *zsvc_peer_get(struct zsvc_peer **peers, const struct ip
 		if (ipaddr_is_same(&peer->vtep, vtep))
 			return peer;
 	peer = darr_append(*peers);
-	*peer = (struct zsvc_peer){ .vtep = *vtep, .all_static = true };
+	*peer = (struct zsvc_peer){ .vtep = *vtep, .all_static = true, .static_known = true };
 	return peer;
 }
 
@@ -1228,6 +1229,7 @@ static void zsvc_anycast_peers_refresh(struct zsvc_anycast *set)
 	struct zebra_evpn *zevpn = zsvc_vpls_evpn(set->vpls);
 	struct ipaddr **seen = NULL, *addrs, *a;
 	struct zsvc_peer *peer;
+	bool complete;
 
 	zsvc_peers_free(&set->peers);
 	if (!zevpn)
@@ -1237,12 +1239,16 @@ static void zsvc_anycast_peers_refresh(struct zsvc_anycast *set)
 		zsvc_peers_add(&set->peers, &seen, zevpn, &set->mac4, addrs, false);
 	if (set->has6 && (!set->has4 || memcmp(&set->mac4, &set->mac6, ETH_ALEN)))
 		zsvc_peers_add(&set->peers, &seen, zevpn, &set->mac6, addrs, false);
+	/* bgpd left paths out: what a peer lacks is not known */
+	complete = (!set->has4 || zebra_evpn_rcv_paths_complete(zevpn, &set->mac4)) &&
+		   (!set->has6 || zebra_evpn_rcv_paths_complete(zevpn, &set->mac6));
 	darr_foreach_p (set->peers, peer) {
 		uint idx = peer - set->peers;
 		struct ipaddr *mine = idx < darr_len(seen) ? seen[idx] : NULL;
 
+		peer->static_known = complete;
 		darr_foreach_p (addrs, a)
-			if (!zsvc_ip_in(mine, a))
+			if (complete && !zsvc_ip_in(mine, a))
 				*darr_append(peer->missing) = *a;
 	}
 	for (uint i = 0; i < darr_len(seen); i++)
@@ -1257,12 +1263,16 @@ static void zsvc_unique_conflicts_refresh(struct zsvc_vpls *vpls)
 {
 	struct zebra_evpn *zevpn = zsvc_vpls_evpn(vpls);
 	struct ipaddr **seen = NULL;
+	struct zsvc_peer *peer;
 	struct ethaddr mac;
 
 	zsvc_peers_free(&vpls->unique.conflicts);
 	if (!zevpn || !zsvc_unique_mac(vpls, &mac))
 		return;
 	zsvc_peers_add(&vpls->unique.conflicts, &seen, zevpn, &mac, NULL, true);
+	if (!zebra_evpn_rcv_paths_complete(zevpn, &mac))
+		darr_foreach_p (vpls->unique.conflicts, peer)
+			peer->static_known = false;
 	for (uint i = 0; i < darr_len(seen); i++)
 		darr_free(seen[i]);
 	darr_free(seen);
@@ -1279,8 +1289,8 @@ static void zsvc_peers_summary(const struct zsvc_peer *peers, char *buf, size_t 
 	darr_foreach_p (peers, peer) {
 		const struct ethaddr *m;
 
-		if (peer->all_static && !darr_len(peer->addrs) && !darr_len(peer->missing) &&
-		    !darr_len(peer->other_macs))
+		if ((peer->all_static || !peer->static_known) && !darr_len(peer->addrs) &&
+		    !darr_len(peer->missing) && !darr_len(peer->other_macs))
 			continue;
 		at += snprintfrr(buf + at, at < len ? len - at : 0, "%s%pIA:", at ? "; " : "",
 				 &peer->vtep);
@@ -1299,7 +1309,7 @@ static void zsvc_peers_summary(const struct zsvc_peer *peers, char *buf, size_t 
 			darr_foreach_p (peer->other_macs, m)
 				at += snprintfrr(buf + at, at < len ? len - at : 0, " %pEA", m);
 		}
-		if (!peer->all_static)
+		if (peer->static_known && !peer->all_static)
 			at += snprintfrr(buf + at, at < len ? len - at : 0, " not static");
 	}
 }
@@ -1416,6 +1426,7 @@ static void zsvc_domain_finish(struct nb_cb_apply_finish_args *args)
 			XFREE(MTYPE_ZSVC_DOMAIN, dom);
 		}
 		zebra_evpn_adv_schedule_all();
+		zebra_evpn_rcv_default_gateway_reconcile();
 		return;
 	}
 
@@ -1430,7 +1441,7 @@ static void zsvc_domain_finish(struct nb_cb_apply_finish_args *args)
 
 	/* The transport's admin-state gates every bridge domain in it. */
 	zebra_evpn_adv_schedule_all();
-	zebra_evpn_rcv_default_gateway_changed(0);
+	zebra_evpn_rcv_default_gateway_reconcile();
 }
 
 static void zsvc_l3vpn_finish(struct nb_cb_apply_finish_args *args)
@@ -1442,6 +1453,7 @@ static void zsvc_l3vpn_finish(struct nb_cb_apply_finish_args *args)
 	if (args->deleted) {
 		if (l3vpn)
 			zsvc_l3vpn_free(l3vpn);
+		zebra_evpn_rcv_default_gateway_reconcile();
 		return;
 	}
 
@@ -1573,6 +1585,7 @@ static void zsvc_vpls_finish(struct nb_cb_apply_finish_args *args)
 	if (args->deleted) {
 		if (vpls)
 			zsvc_vpls_free(vpls);
+		zebra_evpn_rcv_default_gateway_reconcile();
 		return;
 	}
 
@@ -1597,15 +1610,15 @@ static void zsvc_vpls_finish(struct nb_cb_apply_finish_args *args)
 					   : 0;
 			dom->mac_ip_advertise = zsvc_get_tri(child, "evpn/mac-ip/advertise");
 			dom->default_gateway = zsvc_get_default_gateway(child);
-			if (dom->vni) {
+			if (dom->vni)
 				zsvc_vni_ref(dom->vni, vpls);
-				zebra_evpn_rcv_default_gateway_changed(dom->vni);
-			}
 		} else if (strmatch(child->schema->name, "irb")) {
 			zsvc_vpls_load_irb(vpls, child);
 		}
 	}
 	zsvc_vpls_schedule(vpls);
+	/* the VNIs the bridge domain left, and those it joined */
+	zebra_evpn_rcv_default_gateway_reconcile();
 }
 
 /* ------------------------------------------------------------------ */
@@ -2017,6 +2030,9 @@ static struct yang_data *zsvc_peer_static_get_elem(struct nb_cb_get_elem_args *a
 {
 	const struct zsvc_peer *peer = args->list_entry;
 
+	/* not known with paths left out */
+	if (!peer->static_known)
+		return NULL;
 	return yang_data_new_bool(args->xpath, peer->all_static);
 }
 

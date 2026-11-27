@@ -34,6 +34,28 @@ extern "C" {
  * Every refusal except a peer serving the same anycast set counts per
  * reason, records the last offender and logs a warning at most once per
  * ZEBRA_EVPN_RCV_WARN_SECS and reason.
+ *
+ * zebra keeps every route BGP selected and handed it, one per address
+ * (the binding of the address) and one per MAC for the MAC-only routes,
+ * as BGP sent it: MAC, VTEP, flags, sequence and ESI. A route for the same
+ * address or MAC replaces the one kept, whatever its sequence: the kept
+ * route is BGP's selection, the sequence rule (evpn accept-bgp-seq) decides
+ * only what zebra installs. A withdrawal of the route kept drops it, one
+ * of a route replaced already takes out what is still installed of that
+ * one and installs the kept one.
+ *
+ * What zebra makes of a kept route (ZEBRA_EVPN_RCV_*) follows from it and
+ * the rules alone: nothing if refused or if it is a peer's static route
+ * on a local ES, a sync entry for another route on a local ES, else a
+ * remote entry. Every change goes through one step that takes the old
+ * outcome out before the new one goes in: a new route for the same
+ * address or MAC, an ownership change (zebra_evpn_rcv_owner_changed(): a
+ * device takes or gives up a MAC, an IRB set its MAC or address), a
+ * Default Gateway policy change. A refused route thus takes out the
+ * binding it replaces.
+ *
+ * A device MAC belongs to this node while the kernel has the device, up
+ * or down (zebra_evpn_rcv_if_update()).
  */
 
 struct zebra_evpn;
@@ -81,7 +103,29 @@ struct zebra_evpn_rcv_mac {
 	struct zebra_evpn_rcv_macs_item item;
 	struct ethaddr mac;
 	struct zebra_evpn_rcv_path *paths; /* darr */
+	bool incomplete;		   /* bgpd had more paths than it sent */
 };
+
+/* A peer route BGP selected, see above. */
+PREDECL_HASH(zebra_evpn_rcv_routes);
+PREDECL_RBTREE_UNIQ(zebra_evpn_rcv_bymac);
+struct zebra_evpn_rcv_route {
+	struct zebra_evpn_rcv_routes_item item; /* by address, MAC-only by MAC */
+	struct zebra_evpn_rcv_bymac_item mitem; /* by MAC, then address */
+	struct ethaddr mac;
+	struct ipaddr ip;   /* IPADDR_NONE: MAC-only route */
+	struct ipaddr vtep; /* zero on an ES: the ES is the nexthop */
+	uint8_t flags;	    /* ZEBRA_MACIP_TYPE_* */
+	uint32_t seq;
+	esi_t esi;
+	bool refused;	 /* this node owns its MAC or address */
+	uint8_t applied; /* ZEBRA_EVPN_RCV_* zebra installed for it */
+};
+
+/* What zebra makes of a route kept. */
+#define ZEBRA_EVPN_RCV_NONE   0 /* nothing: refused, or not synced */
+#define ZEBRA_EVPN_RCV_SYNC   1 /* a sync entry of a local ES */
+#define ZEBRA_EVPN_RCV_REMOTE 2 /* a remote entry */
 
 /* Per-EVPN state, embedded in struct zebra_evpn */
 struct zebra_evpn_rcv {
@@ -89,14 +133,26 @@ struct zebra_evpn_rcv {
 	time_t warned[ZEBRA_EVPN_RCV_REASONS]; /* monotime of the last warning */
 	struct zebra_evpn_rcv_offender last;
 	struct zebra_evpn_rcv_macs_head macs;
+	struct zebra_evpn_rcv_routes_head routes;
+	struct zebra_evpn_rcv_bymac_head bymac;
+	bool default_gateway_as_static; /* the policy the remote MACs have */
 };
 
 extern void zebra_evpn_rcv_init(struct zebra_evpn *zevpn);
 extern void zebra_evpn_rcv_cleanup(struct zebra_evpn *zevpn);
 
 /* The peers' paths for mac (a darr, NULL if bgpd reported none). */
+extern void zebra_evpn_rcv_global_init(void);
+extern void zebra_evpn_rcv_global_terminate(void);
+
+/* BGP no longer has the EVPN's routes for zebra: drop its peer paths and
+ * routes kept, BGP sends them again with the EVPN */
+extern void zebra_evpn_rcv_flush(struct zebra_evpn *zevpn);
+
 extern const struct zebra_evpn_rcv_path *zebra_evpn_rcv_paths(struct zebra_evpn *zevpn,
 							      const struct ethaddr *mac);
+/* false if bgpd had more paths for mac than it could send */
+extern bool zebra_evpn_rcv_paths_complete(struct zebra_evpn *zevpn, const struct ethaddr *mac);
 
 struct zserv;
 struct zmsghdr;
@@ -107,12 +163,29 @@ extern void zebra_evpn_rcv_zapi_peers(struct zserv *client, struct zmsghdr *hdr,
 
 extern const char *zebra_evpn_rcv_reason_name(enum zebra_evpn_rcv_reason reason);
 
+/* A peer's MAC/IP route BGP selected (ip NULL for a MAC-only route). */
+extern void zebra_evpn_rcv_remote_add(struct zebra_evpn *zevpn, const struct ethaddr *mac,
+				      const struct ipaddr *ip, uint8_t flags, uint32_t seq,
+				      const struct ipaddr *vtep, const esi_t *esi);
+
+/* BGP withdrew a peer route, see above. */
+extern void zebra_evpn_rcv_remote_del(struct zebra_evpn *zevpn, const struct ethaddr *mac,
+				      const struct ipaddr *ip, const struct ipaddr *vtep);
+
 /*
- * A peer's MAC/IP route (ip NULL for a MAC-only route): true if zebra must
- * not install it.
+ * This node took or gave up mac (ip NULL) or ip (mac NULL): take out the
+ * routes kept it refuses now, install those it does not refuse any more.
  */
-extern bool zebra_evpn_rcv_remote_refused(struct zebra_evpn *zevpn, const struct ethaddr *mac,
-					  const struct ipaddr *ip, const struct ipaddr *vtep);
+extern void zebra_evpn_rcv_owner_changed(struct zebra_evpn *zevpn, const struct ethaddr *mac,
+					 const struct ipaddr *ip);
+
+/*
+ * The IRB engine is about to take mac (ip NULL) or ip (mac NULL) over
+ * from a peer and removes the peer's entry itself: the routes kept for it
+ * are refused from now on.
+ */
+extern void zebra_evpn_rcv_owner_taking(struct zebra_evpn *zevpn, const struct ethaddr *mac,
+					const struct ipaddr *ip);
 
 /*
  * A local neighbor of ip with mac: true if it must not be learned. n is
@@ -122,16 +195,24 @@ extern bool zebra_evpn_rcv_local_neigh_refused(struct zebra_evpn *zevpn, struct 
 					       const struct ipaddr *ip, const struct ethaddr *mac);
 
 /*
- * Whether a remote MAC is static: the MAC Mobility static flag, or the
- * Default Gateway community where the bridge domain counts it as static
- * (frr-services evpn/receive/default-gateway-community).
+ * Whether a peer route or remote MAC is static, the one rule for the
+ * dataplane, local learning, the sequence order and sync routes: the MAC
+ * Mobility static flag, or the Default Gateway community where the bridge
+ * domain counts it as static (frr-services
+ * evpn/receive/default-gateway-community).
  */
+extern bool zebra_evpn_rcv_flags_static(const struct zebra_evpn *zevpn, uint8_t flags);
 struct zebra_mac;
 extern bool zebra_evpn_rcv_mac_is_remote_static(const struct zebra_evpn *zevpn,
 						const struct zebra_mac *mac);
 
-/* The knob changed for vni, 0 for every VNI: reinstall the gateway MACs. */
-extern void zebra_evpn_rcv_default_gateway_changed(vni_t vni);
+/* The knob changed somewhere: apply the policy to the routes kept with
+ * the community in every EVPN whose policy differs from the one they were
+ * installed with. */
+extern void zebra_evpn_rcv_default_gateway_reconcile(void);
+
+/* The kernel has the device or lost it, or its MAC changed. */
+extern void zebra_evpn_rcv_if_update(struct interface *ifp);
 
 /* A local claim of a peer's static entry refused elsewhere, see above. */
 extern void zebra_evpn_rcv_local_claim(struct zebra_evpn *zevpn, const struct ethaddr *mac,

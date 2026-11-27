@@ -880,7 +880,9 @@ module frr-services {
                 description
                   "Every route of the peer for the MAC is static (MAC
                    Mobility static flag, or the Default Gateway community
-                   where it counts as static).";
+                   where it counts as static). Absent while BGP has more
+                   paths for the MAC than it reports (256): whether all
+                   are static is not known then.";
               }
               leaf-list extra-address {
                 type inet:ip-address;

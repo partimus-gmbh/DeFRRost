@@ -902,6 +902,9 @@ int zebra_evpn_send_del_to_client(struct zebra_evpn *zevpn)
 	struct zserv *client;
 	struct stream *s;
 
+	/* BGP drops the EVPN's routes, it sends them again with the EVPN */
+	zebra_evpn_rcv_flush(zevpn);
+
 	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
 	/* BGP may not be running. */
 	if (!client)
@@ -1144,8 +1147,8 @@ static void zebra_evpn_process_sync_macip_add(struct zebra_evpn *zevpn,
 
 	sticky = !!CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_STICKY);
 	remote_gw = !!CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_GW);
-	/* if sticky or remote-gw ignore updates from the peer */
-	if (sticky || remote_gw) {
+	/* a static entry of the peer (zebra_evpn_rcv_flags_static()) is not synced */
+	if (zebra_evpn_rcv_flags_static(zevpn, flags)) {
 		if (IS_ZEBRA_DEBUG_VXLAN || IS_ZEBRA_DEBUG_EVPN_MH_NEIGH
 		    || IS_ZEBRA_DEBUG_EVPN_MH_MAC)
 			zlog_debug(
@@ -1189,11 +1192,8 @@ void zebra_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr, uint16_t
 			      struct ipaddr *vtep_ip, const esi_t *esi)
 {
 	struct zebra_evpn *zevpn;
-	struct zebra_vtep *zvtep;
-	struct zebra_mac *mac = NULL;
 	struct interface *ifp = NULL;
 	struct zebra_if *zif = NULL;
-	struct zebra_vrf *zvrf;
 
 	/* Locate EVPN hash entry - expected to exist. */
 	zevpn = zebra_evpn_lookup(vni);
@@ -1214,16 +1214,48 @@ void zebra_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr, uint16_t
 		return;
 	}
 
+	/*
+	 * zebra keeps the route BGP selected and installs what it makes of it,
+	 * see zebra_evpn_rcv.h, as remote route or as sync route of a local ES
+	 * alike.
+	 */
+	zebra_evpn_rcv_remote_add(zevpn, macaddr, ipa_len ? ipaddr : NULL, flags, seq, vtep_ip,
+				  esi);
+}
+
+bool zebra_evpn_rem_macip_is_sync(uint8_t flags, const esi_t *esi)
+{
+	struct zebra_evpn_es *es;
+
+	if (!CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_SYNC_PATH))
+		return false;
+	es = zebra_evpn_es_find(esi);
+	return es && CHECK_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP);
+}
+
+void zebra_evpn_rem_macip_install(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,
+				  uint16_t ipa_len, const struct ipaddr *ipaddr, uint8_t flags,
+				  uint32_t seq, const struct ipaddr *vtep, const esi_t *esi)
+{
+	struct ipaddr vtep_copy = *vtep, *vtep_ip = &vtep_copy;
+	vni_t vni = zevpn->vni;
+	struct interface *ifp = zevpn->vxlan_if;
+	struct zebra_if *zif = ifp ? ifp->info : NULL;
+	struct zebra_vtep *zvtep;
+	struct zebra_mac *mac = NULL;
+	struct zebra_vrf *zvrf;
+
+	/* a kept route installs only where it could come in */
+	if (!ifp || !if_is_operative(ifp) || !zif || !zif->brslave_info.br_if)
+		return;
+
 	/* Type-2 routes from another PE can be interpreted as remote or
 	 * SYNC based on the destination ES -
 	 * SYNC - if ES is local
 	 * REMOTE - if ES is not local
 	 */
 	if (CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_SYNC_PATH)) {
-		struct zebra_evpn_es *es;
-
-		es = zebra_evpn_es_find(esi);
-		if (es && CHECK_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP)) {
+		if (zebra_evpn_rem_macip_is_sync(flags, esi)) {
 			zebra_evpn_process_sync_macip_add(zevpn, macaddr,
 							  ipa_len, ipaddr, flags, seq, esi);
 		} else {
@@ -1264,10 +1296,6 @@ void zebra_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr, uint16_t
 	if (!zvrf)
 		return;
 
-	/* A peer's route for an entry of this node, see zebra_evpn_rcv.h */
-	if (zebra_evpn_rcv_remote_refused(zevpn, macaddr, ipa_len ? ipaddr : NULL, vtep_ip))
-		return;
-
 	if (!ipa_len) {
 		/* MAC update */
 		zebra_evpn_mac_remote_macip_add(zevpn, zvrf, macaddr, vtep_ip,
@@ -1296,14 +1324,6 @@ void zebra_evpn_rem_macip_del(vni_t vni, const struct ethaddr *macaddr, uint16_t
 			      const struct ipaddr *ipaddr, struct ipaddr *vtep_ip)
 {
 	struct zebra_evpn *zevpn;
-	struct zebra_mac *mac = NULL;
-	struct zebra_neigh *n = NULL;
-	struct interface *ifp = NULL;
-	struct zebra_if *zif = NULL;
-	struct zebra_ns *zns;
-	struct zebra_vxlan_vni *vnip;
-	struct zebra_vrf *zvrf;
-	char buf1[INET6_ADDRSTRLEN];
 
 	if (!macaddr) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
@@ -1318,6 +1338,22 @@ void zebra_evpn_rem_macip_del(vni_t vni, const struct ethaddr *macaddr, uint16_t
 			zlog_debug("Unknown VNI %u upon remote MACIP DEL", vni);
 		return;
 	}
+	zebra_evpn_rcv_remote_del(zevpn, macaddr, ipa_len ? ipaddr : NULL, vtep_ip);
+}
+
+void zebra_evpn_rem_macip_uninstall(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,
+				    uint16_t ipa_len, const struct ipaddr *ipaddr,
+				    const struct ipaddr *vtep_ip)
+{
+	vni_t vni = zevpn->vni;
+	struct zebra_mac *mac = NULL;
+	struct zebra_neigh *n = NULL;
+	struct interface *ifp = NULL;
+	struct zebra_if *zif = NULL;
+	struct zebra_ns *zns;
+	struct zebra_vxlan_vni *vnip;
+	struct zebra_vrf *zvrf;
+	char buf1[INET6_ADDRSTRLEN];
 
 	ifp = zevpn->vxlan_if;
 	if (ifp)
@@ -1422,4 +1458,7 @@ void zebra_evpn_cfg_cleanup(struct hash_bucket *bucket, void *ctxt)
 	zebra_evpn_neigh_del_all(zevpn, 1, 0, DEL_REMOTE_NEIGH, wctx);
 	zebra_evpn_mac_del_all(zevpn, 1, 0, DEL_REMOTE_MAC | DEL_REMOTE_MAC_FROM_VTEP, wctx);
 	zebra_evpn_vtep_del_all(zevpn, 1, wctx);
+	/* what bgpd told about its paths goes with it */
+	if (!wctx->gr_stale_cleanup)
+		zebra_evpn_rcv_flush(zevpn);
 }
