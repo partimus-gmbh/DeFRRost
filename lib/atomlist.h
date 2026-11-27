@@ -36,10 +36,11 @@ extern "C" {
 #ifdef WNO_ATOMLIST_UNSAFE_FIND
 # define atomic_find_warn
 #else
-# define atomic_find_warn __attribute__((_DEPRECATED( \
-	"WARNING: find() on atomic lists cannot be atomic by principle; " \
-	"check code to make sure usage pattern is OK and if it is, use " \
-	"#define WNO_ATOMLIST_UNSAFE_FIND")))
+#define atomic_find_warn                                                                          \
+	__attribute__((                                                                           \
+		_FRR_DEPRECATED("WARNING: find() on atomic lists cannot be atomic by principle; " \
+				"check code to make sure usage pattern is OK and if it is, use "  \
+				"#define WNO_ATOMLIST_UNSAFE_FIND")))
 #endif
 
 

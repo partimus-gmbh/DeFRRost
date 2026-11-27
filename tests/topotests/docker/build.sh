@@ -7,5 +7,5 @@ cd "$(dirname "$0")"/..
 
 exec $(command -v docker || command -v podman) build --pull \
 		  --compress \
-		  -t frrouting/topotests:latest \
+		  -t frr/topotests:libyang-6.4.13 \
 		  .

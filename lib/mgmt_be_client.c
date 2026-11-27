@@ -227,7 +227,7 @@ static int __send_notification(struct mgmt_be_client *client, const char *xpath,
 		darrp = mgmt_msg_native_get_darrp(msg);
 		err = yang_print_tree_append(darrp, tree, format,
 					     (LYD_PRINT_SHRINK | LYD_PRINT_WD_EXPLICIT |
-					      LYD_PRINT_WITHSIBLINGS));
+					      LYD_PRINT_SIBLINGS));
 		if (err) {
 			flog_err(EC_LIB_LIBYANG, "%s: error creating notification data: %s",
 				 __func__, ly_strerrcode(err));
@@ -723,7 +723,7 @@ static enum nb_error be_client_send_tree_data_batch(const struct lyd_node *tree,
 	darrp = mgmt_msg_native_get_darrp(tree_msg);
 	err = yang_print_tree_append(darrp, tree, args->result_type,
 				     (LYD_PRINT_SHRINK | LYD_PRINT_WD_EXPLICIT |
-				      LYD_PRINT_WITHSIBLINGS));
+				      LYD_PRINT_SIBLINGS));
 	if (err) {
 		mgmt_msg_native_free_msg(tree_msg);
 		/* We will be called again to send the error */

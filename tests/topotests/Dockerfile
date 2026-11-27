@@ -90,7 +90,16 @@ RUN mkdir -p /etc/apt/keyrings && \
     curl -s -o /etc/apt/keyrings/frrouting.gpg https://deb.frrouting.org/frr/keys.gpg && \
     echo deb '[signed-by=/etc/apt/keyrings/frrouting.gpg]' https://deb.frrouting.org/frr \
         $(lsb_release -s -c) "frr-stable" > /etc/apt/sources.list.d/frr.list && \
-    apt-get update && apt-get install -y librtr-dev libyang2-dev libyang2-tools
+    apt-get update && apt-get install -y librtr-dev
+
+# Build and install libyang
+RUN cd /tmp && \
+    git clone --depth 1 --branch v6.4.13 https://github.com/CESNET/libyang.git && \
+    cmake -S libyang -B libyang/build -DCMAKE_INSTALL_PREFIX=/usr \
+        -DCMAKE_BUILD_TYPE=Release -DENABLE_TESTS=OFF && \
+    make -C libyang/build -j "$(nproc)" install && \
+    ldconfig && \
+    rm -rf /tmp/libyang
 
 RUN apt install -y openvswitch-switch
 

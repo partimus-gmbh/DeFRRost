@@ -655,8 +655,7 @@ void nb_config_diff(const struct nb_config *config1,
 	if (diff && DEBUG_MODE_CHECK(&nb_dbg_cbs_config, DEBUG_MODE_ALL)) {
 		char *s;
 
-		if (!lyd_print_mem(&s, diff, LYD_JSON,
-				   LYD_PRINT_WITHSIBLINGS | LYD_PRINT_WD_ALL)) {
+		if (!lyd_print_mem(&s, diff, LYD_JSON, LYD_PRINT_SIBLINGS | LYD_PRINT_WD_ALL)) {
 			zlog_debug("%s: %s", __func__, s);
 			free(s);
 		}
@@ -2346,13 +2345,7 @@ bool nb_cb_operation_is_valid(enum nb_cb_operation operation,
 				return true;
 			if (sleaf->when)
 				return true;
-			if (CHECK_FLAG(sleaf->flags, LYS_MAND_TRUE)
-#if (LY_VERSION_MAJOR < 4)
-			    || sleaf->dflt
-#else
-			    || sleaf->dflt.str
-#endif
-			)
+			if (CHECK_FLAG(sleaf->flags, LYS_MAND_TRUE) || sleaf->dflt.str)
 				return false;
 			break;
 		case LYS_CONTAINER:
