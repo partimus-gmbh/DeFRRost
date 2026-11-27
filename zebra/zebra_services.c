@@ -30,6 +30,7 @@
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_errors.h"
 #include "zebra/zebra_evpn_adv.h"
+#include "zebra/zebra_evpn_rcv.h"
 #include "lib_errors.h"
 
 DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_DOMAIN, "frr-services domain");
@@ -43,10 +44,18 @@ PREDECL_RBTREE_UNIQ(zsvc_l3vpns);
 PREDECL_RBTREE_UNIQ(zsvc_vplss);
 PREDECL_RBTREE_UNIQ(zsvc_vnis);
 
+/* evpn/receive/default-gateway-community, unset is ignore */
+enum zsvc_default_gateway {
+	ZSVC_DEFAULT_GATEWAY_UNSET,
+	ZSVC_DEFAULT_GATEWAY_IGNORE,
+	ZSVC_DEFAULT_GATEWAY_AS_STATIC,
+};
+
 struct zsvc_domain {
 	struct zsvc_domains_item item;
 	char name[ZSVC_NAMSIZ];
 	bool enabled;
+	enum zsvc_default_gateway default_gateway;
 };
 
 /* A leaf without a schema default, see typedef enable-disable. */
@@ -104,6 +113,7 @@ struct zsvc_vpls_domain {
 	char name[ZSVC_NAMSIZ];
 	vni_t vni;
 	enum zsvc_tri mac_ip_advertise;
+	enum zsvc_default_gateway default_gateway;
 };
 
 enum zsvc_svi_state {
@@ -372,6 +382,17 @@ static enum zsvc_tri zsvc_get_tri(const struct lyd_node *dnode, const char *xpat
 		return ZSVC_UNSET;
 	return strmatch(yang_dnode_get_string(dnode, "%s", xpath), "enable") ? ZSVC_ENABLE
 									     : ZSVC_DISABLE;
+}
+
+static enum zsvc_default_gateway zsvc_get_default_gateway(const struct lyd_node *dnode)
+{
+	const char *xpath = "evpn/receive/default-gateway-community";
+
+	if (!yang_dnode_exists(dnode, xpath))
+		return ZSVC_DEFAULT_GATEWAY_UNSET;
+	return strmatch(yang_dnode_get_string(dnode, "%s", xpath), "as-static")
+		       ? ZSVC_DEFAULT_GATEWAY_AS_STATIC
+		       : ZSVC_DEFAULT_GATEWAY_IGNORE;
 }
 
 static enum zsvc_routes zsvc_get_routes(const struct lyd_node *dnode)
@@ -1037,6 +1058,25 @@ bool zsvc_vni_mac_ip_advertise(vni_t vni)
 	return true;
 }
 
+bool zsvc_vni_default_gateway_as_static(vni_t vni)
+{
+	struct zsvc_vni *v = zsvc_vni_find(vni);
+	const struct zsvc_vpls_domain *dom;
+	const struct zsvc_domain *domain;
+
+	if (!v || darr_len(v->users) != 1)
+		return false;
+	darr_foreach_p (v->users[0]->domains, dom) {
+		if (dom->vni != vni)
+			continue;
+		if (dom->default_gateway != ZSVC_DEFAULT_GATEWAY_UNSET)
+			return dom->default_gateway == ZSVC_DEFAULT_GATEWAY_AS_STATIC;
+		domain = zsvc_domain_find(dom->name);
+		return domain && domain->default_gateway == ZSVC_DEFAULT_GATEWAY_AS_STATIC;
+	}
+	return false;
+}
+
 void zsvc_adv_begin(bool all)
 {
 	zsvc_snapshot_refresh();
@@ -1106,9 +1146,11 @@ static void zsvc_domain_finish(struct nb_cb_apply_finish_args *args)
 	}
 	dom->enabled = !yang_dnode_exists(args->dnode, "vxlan") ||
 		       yang_dnode_get_enum(args->dnode, "vxlan/admin-state") == 0;
+	dom->default_gateway = zsvc_get_default_gateway(args->dnode);
 
 	/* The transport's admin-state gates every bridge domain in it. */
 	zebra_evpn_adv_schedule_all();
+	zebra_evpn_rcv_default_gateway_changed(0);
 }
 
 static void zsvc_l3vpn_finish(struct nb_cb_apply_finish_args *args)
@@ -1274,8 +1316,11 @@ static void zsvc_vpls_finish(struct nb_cb_apply_finish_args *args)
 					   ? yang_dnode_get_uint32(child, "evpn/vni")
 					   : 0;
 			dom->mac_ip_advertise = zsvc_get_tri(child, "evpn/mac-ip/advertise");
-			if (dom->vni)
+			dom->default_gateway = zsvc_get_default_gateway(child);
+			if (dom->vni) {
 				zsvc_vni_ref(dom->vni, vpls);
+				zebra_evpn_rcv_default_gateway_changed(dom->vni);
+			}
 		} else if (strmatch(child->schema->name, "irb")) {
 			zsvc_vpls_load_irb(vpls, child);
 		}

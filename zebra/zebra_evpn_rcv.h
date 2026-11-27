@@ -121,6 +121,18 @@ extern bool zebra_evpn_rcv_remote_refused(struct zebra_evpn *zevpn, const struct
 extern bool zebra_evpn_rcv_local_neigh_refused(struct zebra_evpn *zevpn, struct zebra_neigh *n,
 					       const struct ipaddr *ip, const struct ethaddr *mac);
 
+/*
+ * Whether a remote MAC is static: the MAC Mobility static flag, or the
+ * Default Gateway community where the bridge domain counts it as static
+ * (frr-services evpn/receive/default-gateway-community).
+ */
+struct zebra_mac;
+extern bool zebra_evpn_rcv_mac_is_remote_static(const struct zebra_evpn *zevpn,
+						const struct zebra_mac *mac);
+
+/* The knob changed for vni, 0 for every VNI: reinstall the gateway MACs. */
+extern void zebra_evpn_rcv_default_gateway_changed(vni_t vni);
+
 /* A local claim of a peer's static entry refused elsewhere, see above. */
 extern void zebra_evpn_rcv_local_claim(struct zebra_evpn *zevpn, const struct ethaddr *mac,
 				       const struct ipaddr *ip);

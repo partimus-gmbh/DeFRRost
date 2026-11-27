@@ -20,6 +20,7 @@
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_rcv.h"
+#include "zebra/zebra_services.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zserv.h"
@@ -173,17 +174,60 @@ bool zebra_evpn_rcv_local_neigh_refused(struct zebra_evpn *zevpn, struct zebra_n
 	}
 
 	/*
-	 * A peer's static address (MAC Mobility static flag): the kernel
-	 * learned a host for it anyway, put the peer's entry back.
+	 * A peer's static address: the kernel learned a host for it anyway,
+	 * put the peer's entry back.
 	 */
 	if (n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE) && n->mac &&
-	    CHECK_FLAG(n->mac->flags, ZEBRA_MAC_STICKY) && memcmp(&n->emac, mac, ETH_ALEN)) {
+	    zebra_evpn_rcv_mac_is_remote_static(zevpn, n->mac) && memcmp(&n->emac, mac, ETH_ALEN)) {
 		zebra_evpn_rcv_refuse(zevpn, ZEBRA_EVPN_RCV_LOCAL_REMOTE_STATIC, mac, ip, NULL,
 				      NULL);
 		zebra_evpn_rem_neigh_install(zevpn, n, false /*was_static*/);
 		return true;
 	}
 	return false;
+}
+
+bool zebra_evpn_rcv_mac_is_remote_static(const struct zebra_evpn *zevpn,
+					 const struct zebra_mac *mac)
+{
+	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_STICKY))
+		return true;
+	return CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DEF_GW) &&
+	       zsvc_vni_default_gateway_as_static(zevpn->vni);
+}
+
+static void zebra_evpn_rcv_default_gateway_reinstall(struct hash_bucket *bucket, void *arg)
+{
+	struct zebra_evpn *zevpn = arg;
+	struct zebra_mac *mac = bucket->data;
+
+	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) &&
+	    CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DEF_GW))
+		zebra_evpn_rem_mac_install(zevpn, mac, false /*was_static*/);
+}
+
+static void zebra_evpn_rcv_default_gateway_changed_evpn(struct hash_bucket *bucket, void *arg)
+{
+	struct zebra_evpn *zevpn = bucket->data;
+
+	if (zevpn->mac_table)
+		hash_iterate(zevpn->mac_table, zebra_evpn_rcv_default_gateway_reinstall, zevpn);
+}
+
+void zebra_evpn_rcv_default_gateway_changed(vni_t vni)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
+	struct zebra_evpn *zevpn;
+
+	if (!zvrf || !zvrf->evpn_table)
+		return;
+	if (!vni) {
+		hash_iterate(zvrf->evpn_table, zebra_evpn_rcv_default_gateway_changed_evpn, NULL);
+		return;
+	}
+	zevpn = zebra_evpn_lookup(vni);
+	if (zevpn && zevpn->mac_table)
+		hash_iterate(zevpn->mac_table, zebra_evpn_rcv_default_gateway_reinstall, zevpn);
 }
 
 void zebra_evpn_rcv_local_claim(struct zebra_evpn *zevpn, const struct ethaddr *mac,

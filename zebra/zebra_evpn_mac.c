@@ -208,8 +208,7 @@ int zebra_evpn_rem_mac_install(struct zebra_evpn *zevpn, struct zebra_mac *mac,
 	if (!vni)
 		return -1;
 
-	sticky = !!CHECK_FLAG(mac->flags,
-			      (ZEBRA_MAC_STICKY | ZEBRA_MAC_REMOTE_DEF_GW));
+	sticky = zebra_evpn_rcv_mac_is_remote_static(zevpn, mac);
 	memset(&vtep_ip, 0, sizeof(vtep_ip));
 
 	/* If nexthop group for the FDB entry is inactive (not programmed in
@@ -1859,7 +1858,7 @@ struct zebra_mac *zebra_evpn_proc_sync_mac_update(struct zebra_evpn *zevpn,
 		old_flags = mac->flags;
 		sticky = !!CHECK_FLAG(old_flags, ZEBRA_MAC_STICKY);
 		remote_gw = !!CHECK_FLAG(old_flags, ZEBRA_MAC_REMOTE_DEF_GW);
-		if (sticky || remote_gw) {
+		if (zebra_evpn_rcv_mac_is_remote_static(zevpn, mac)) {
 			if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH)
 				zlog_debug("Ignore sync-macip vni %u mac %pEA%s%s%s%s",
 					   zevpn->vni, macaddr,
@@ -2422,7 +2421,7 @@ int zebra_evpn_add_update_local_mac(struct zebra_vrf *zvrf,
 			 * it was learnt as a remote sticky MAC, this is an
 			 * operator error.
 			 */
-			if (CHECK_FLAG(mac->flags, ZEBRA_MAC_STICKY)) {
+			if (zebra_evpn_rcv_mac_is_remote_static(zevpn, mac)) {
 				zebra_evpn_rcv_local_claim(zevpn, macaddr, NULL);
 				return 0;
 			}

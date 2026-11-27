@@ -60,6 +60,10 @@ module frr-services {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-11-30 {
+    description
+      "What a received Default Gateway community means.";
+  }
   revision 2026-11-29 {
     description
       "IRB with unique and anycast address sets instead of VRRP
@@ -153,6 +157,30 @@ module frr-services {
     description
       "A setting without a schema default, so a later revision can let it
        inherit. Each leaf documents what unset means.";
+  }
+
+  typedef default-gateway-receive {
+    type enumeration {
+      enum ignore {
+        description
+          "The community changes nothing, only the MAC Mobility static
+           flag protects a gateway. Interop: SR OS ignores the community
+           on receive and protects a gateway by the static flag alone,
+           which this node sends on every IRB route.";
+      }
+      enum as-static {
+        description
+          "A route with the community counts as static: zebra installs its
+           MAC static, a local host cannot take it over, and a peer's
+           route for an anycast set with it is a static route. Interop:
+           for peers that mark their gateway routes with the community
+           only, without the static flag (upstream FRR with
+           advertise-default-gw, Cumulus Linux).";
+      }
+    }
+    description
+      "What the Default Gateway extended community (RFC 7432 section
+       7.8) of a received route means.";
   }
 
   typedef svi-state {
@@ -311,6 +339,22 @@ module frr-services {
             "Operational shutdown of the transport.";
         }
       }
+
+      container evpn {
+        description
+          "EVPN defaults of the bridge domains in this domain. How received
+           routes are read depends on the peers in the domain, so the
+           defaults live here and a bridge domain may override them.";
+        container receive {
+          description
+            "What received routes mean.";
+          leaf default-gateway-community {
+            type default-gateway-receive;
+            description
+              "Unset: ignore.";
+          }
+        }
+      }
     }
 
     list l3vpn {
@@ -399,6 +443,15 @@ module frr-services {
                    advertise false', which withdraws every RT-2 of the
                    R-VPLS, hosts included, so one intent gives the same
                    routes on both. Unset: enable.";
+              }
+            }
+            container receive {
+              description
+                "What received routes mean for this bridge domain.";
+              leaf default-gateway-community {
+                type default-gateway-receive;
+                description
+                  "Unset: the domain's evpn/receive value.";
               }
             }
           }
