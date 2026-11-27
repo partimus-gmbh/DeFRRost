@@ -7,6 +7,7 @@
 #include <zebra.h>
 
 #include "command.h"
+#include "darr.h"
 #include "stream.h"
 #include "network.h"
 #include "prefix.h"
@@ -51,6 +52,7 @@
 #include "bgpd/bgp_pbr.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_evpn_mh.h"
+#include "bgpd/bgp_evpn_irb.h"
 #include "bgpd/bgp_mac.h"
 #include "bgpd/bgp_trace.h"
 #include "bgpd/bgp_community.h"
@@ -3409,6 +3411,39 @@ static int bgp_zebra_process_evpn_replay_done(ZAPI_CALLBACK_ARGS)
 	return 0;
 }
 
+/* What zebra's IRB sets hold, see bgp_evpn_irb_hold() */
+static int bgp_zebra_process_evpn_irb_hold(ZAPI_CALLBACK_ARGS)
+{
+	struct stream *s = zclient->ibuf;
+	struct ipaddr *ips = NULL;
+	struct bgp *bgp = bgp_get_evpn();
+	struct bgpevpn *vpn;
+	struct ethaddr mac;
+	uint16_t count;
+	uint8_t flags;
+	vni_t vni;
+
+	if (!stream_getl2(s, &vni) || !stream_get2(&mac.octet, s, ETH_ALEN) ||
+	    !stream_getc2(s, &flags) || !stream_getw2(s, &count) ||
+	    count > ZEBRA_EVPN_IRB_HOLD_CHUNK)
+		return -1;
+	for (uint i = 0; i < count; i++)
+		if (!stream_get_ipaddr(s, darr_append(ips))) {
+			darr_free(ips);
+			return -1;
+		}
+	if (BGP_DEBUG(zebra, ZEBRA))
+		zlog_debug("Rx IRB HOLD VNI %u MAC %pEA flags 0x%x addresses %u", vni, &mac, flags,
+			   count);
+	vpn = bgp ? bgp_evpn_lookup_vni(bgp, vni) : NULL;
+	if (!vpn) {
+		darr_free(ips);
+		return 0;
+	}
+	bgp_evpn_irb_hold(bgp, vpn, &mac, ips, flags);
+	return 0;
+}
+
 /* zebra's echo of bgpd's EVPN_REPLAY_SYNC, see bgp_evpn_zebra_replay_synced() */
 static int bgp_zebra_process_evpn_replay_sync(ZAPI_CALLBACK_ARGS)
 {
@@ -4534,6 +4569,7 @@ static zclient_handler *const bgp_handlers[] = {
 	[ZEBRA_SRV6_SID_NOTIFY] = bgp_zebra_srv6_sid_notify,
 	[ZEBRA_EVPN_REPLAY_DONE] = bgp_zebra_process_evpn_replay_done,
 	[ZEBRA_EVPN_REPLAY_SYNC] = bgp_zebra_process_evpn_replay_sync,
+	[ZEBRA_EVPN_IRB_HOLD] = bgp_zebra_process_evpn_irb_hold,
 	[ZEBRA_OPAQUE_NOTIFY] = bgp_zebra_opaque_notif_handler,
 	[ZEBRA_OPAQUE_MESSAGE] = bgp_zebra_opaque_msg_handler,
 };

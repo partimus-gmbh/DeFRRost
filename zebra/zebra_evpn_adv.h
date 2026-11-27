@@ -55,9 +55,20 @@ struct zebra_evpn_adv_entry {
 	bool router;
 };
 
+/*
+ * The addresses the IRB sets hold with one of their MACs, exported or not,
+ * as zebra told bgpd (ZEBRA_EVPN_IRB_HOLD): bgpd reports the peers' paths
+ * for those MACs and addresses (bgpd/bgp_evpn_irb.h).
+ */
+struct zebra_evpn_adv_hold {
+	struct ethaddr mac;
+	struct ipaddr *ips; /* darr */
+};
+
 /* Per-EVPN state, embedded in struct zebra_evpn */
 struct zebra_evpn_adv {
 	struct zebra_evpn_adv_list_head applied;
+	struct zebra_evpn_adv_hold *held; /* darr, as sent to bgpd */
 	struct zebra_evpn_adv_pending_item pending_item;
 	bool pending;
 	bool replay;

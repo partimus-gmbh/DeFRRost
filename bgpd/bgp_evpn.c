@@ -8421,7 +8421,6 @@ int bgp_evpn_local_macip_del(struct bgp *bgp, vni_t vni, struct ethaddr *mac,
 	}
 
 	build_evpn_type2_prefix(&p, mac, ip);
-	bgp_evpn_irb_local_del(bgp, vpn, mac, ip);
 	if (state == ZEBRA_NEIGH_ACTIVE) {
 		/* Remove EVPN type-2 route and schedule for processing. */
 		delete_evpn_route(bgp, vpn, &p);
@@ -8477,7 +8476,6 @@ int bgp_evpn_local_macip_add(struct bgp *bgp, vni_t vni, struct ethaddr *mac,
 			mac, ip, flags);
 		return -1;
 	}
-	bgp_evpn_irb_local_update(bgp, vpn, mac, ip, CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_IRB));
 
 	return 0;
 }
@@ -8915,6 +8913,10 @@ int bgp_evpn_local_vni_del(struct bgp *bgp, vni_t vni)
 	 * withdraw from peers).
 	 */
 	delete_routes_for_vni(bgp, vpn);
+	/* what zebra's IRB sets held goes with the VNI: a VNI back sends it
+	 * again (bgp_evpn_irb_hold())
+	 */
+	bgp_evpn_irb_flush(vpn);
 
 	bgp_evpn_unlink_from_vni_svi_hash(bgp, vpn);
 
@@ -8966,6 +8968,7 @@ static void bgp_evpn_vni_zebra_lost(struct hash_bucket *bucket, void *arg)
 	SET_FLAG(vpn->flags, VNI_FLAG_ZEBRA_LOST);
 	bgp_evpn_local_type2_mark(bgp, vpn->ip_table, false);
 	bgp_evpn_local_type2_mark(bgp, vpn->mac_table, true);
+	bgp_evpn_irb_mark_stale(vpn);
 }
 
 /*
@@ -9121,8 +9124,10 @@ void bgp_evpn_zebra_replay_synced(struct bgp *bgp)
 		struct bgpevpn *vpn = *vpnp;
 
 		if (!CHECK_FLAG(vpn->flags, VNI_FLAG_ZEBRA_LOST)) {
-			if (is_vni_live(vpn))
+			if (is_vni_live(vpn)) {
 				bgp_evpn_local_type2_sweep(bgp, vpn, complete);
+				bgp_evpn_irb_sweep_stale(bgp, vpn);
+			}
 			continue;
 		}
 		UNSET_FLAG(vpn->flags, VNI_FLAG_ZEBRA_LOST);

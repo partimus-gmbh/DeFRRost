@@ -239,7 +239,18 @@ typedef enum {
 	ZEBRA_EVPN_REPLAY_DONE,
 	ZEBRA_EVPN_REPLAY_SYNC,
 	ZEBRA_REMOTE_MACIP_PEERS,
+	ZEBRA_EVPN_IRB_HOLD,
 } zebra_message_types_t;
+
+/*
+ * ZEBRA_EVPN_IRB_HOLD: what the IRB sets hold with one MAC, a list in one
+ * or more messages of at most ZEBRA_EVPN_IRB_HOLD_CHUNK addresses, applied
+ * once the last is there.
+ */
+#define ZEBRA_EVPN_IRB_HOLD_HELD  0x01 /* held, else released (no addresses) */
+#define ZEBRA_EVPN_IRB_HOLD_FIRST 0x02 /* the list starts with this message */
+#define ZEBRA_EVPN_IRB_HOLD_LAST  0x04 /* the list ends with this message */
+#define ZEBRA_EVPN_IRB_HOLD_CHUNK 256
 /* Zebra message types. Please update the corresponding
  * command_types array with any changes!
  */

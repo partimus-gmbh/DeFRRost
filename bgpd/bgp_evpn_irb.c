@@ -25,11 +25,13 @@
 
 DEFINE_MTYPE_STATIC(BGPD, BGP_EVPN_IRB_MAC, "EVPN IRB MAC");
 
-/* The local IRB routes of one MAC: their addresses, IPADDR_NONE MAC-only. */
+/* A MAC the IRB sets hold, with the addresses they hold with it. */
 struct bgp_evpn_irb_mac {
 	struct bgp_evpn_irb_macs_item item;
 	struct ethaddr mac;
-	struct ipaddr *ips; /* darr */
+	struct ipaddr *ips;	/* darr */
+	struct ipaddr *pending; /* darr, the parts of a list still coming */
+	bool stale;		/* from an earlier zebra, see bgp_evpn_irb_mark_stale() */
 };
 
 static int bgp_evpn_irb_mac_cmp(const struct bgp_evpn_irb_mac *a, const struct bgp_evpn_irb_mac *b)
@@ -56,6 +58,7 @@ void bgp_evpn_irb_init(struct bgpevpn *vpn)
 static void bgp_evpn_irb_mac_free(struct bgp_evpn_irb_mac *m)
 {
 	darr_free(m->ips);
+	darr_free(m->pending);
 	XFREE(MTYPE_BGP_EVPN_IRB_MAC, m);
 }
 
@@ -215,16 +218,19 @@ static void bgp_evpn_irb_send(struct bgp *bgp, struct bgpevpn *vpn, const struct
 	zclient_send_message(bgp_zclient);
 }
 
-void bgp_evpn_irb_local_update(struct bgp *bgp, struct bgpevpn *vpn, const struct ethaddr *mac,
-			       const struct ipaddr *ip, bool irb)
+void bgp_evpn_irb_hold(struct bgp *bgp, struct bgpevpn *vpn, const struct ethaddr *mac,
+		       struct ipaddr *ips, uint8_t flags)
 {
-	struct ipaddr none = { .ipa_type = IPADDR_NONE };
 	struct bgp_evpn_irb_mac *m = bgp_evpn_irb_find(vpn, mac);
+	struct ipaddr *ip;
 
-	if (!ip)
-		ip = &none;
-	if (!irb) {
-		bgp_evpn_irb_local_del(bgp, vpn, mac, ip);
+	if (!CHECK_FLAG(flags, ZEBRA_EVPN_IRB_HOLD_HELD)) {
+		darr_free(ips);
+		if (!m)
+			return;
+		bgp_evpn_irb_macs_del(&vpn->irb_macs, m);
+		bgp_evpn_irb_mac_free(m);
+		bgp_evpn_irb_send(bgp, vpn, mac, NULL);
 		return;
 	}
 	if (!m) {
@@ -232,35 +238,40 @@ void bgp_evpn_irb_local_update(struct bgp *bgp, struct bgpevpn *vpn, const struc
 		m->mac = *mac;
 		bgp_evpn_irb_macs_add(&vpn->irb_macs, m);
 	}
-	if (bgp_evpn_irb_ip_idx(m, ip) < 0)
-		*darr_append(m->ips) = *ip;
-
-	/* every add: a restarted zebra re-sends its routes and gets the list */
+	if (CHECK_FLAG(flags, ZEBRA_EVPN_IRB_HOLD_FIRST))
+		darr_free(m->pending);
+	darr_foreach_p (ips, ip)
+		*darr_append(m->pending) = *ip;
+	darr_free(ips);
+	if (!CHECK_FLAG(flags, ZEBRA_EVPN_IRB_HOLD_LAST))
+		return;
+	darr_free(m->ips);
+	m->ips = m->pending;
+	m->pending = NULL;
+	m->stale = false;
+	/* the claims of an address it gave up go with it */
 	bgp_evpn_irb_send(bgp, vpn, mac, m);
 }
 
-void bgp_evpn_irb_local_del(struct bgp *bgp, struct bgpevpn *vpn, const struct ethaddr *mac,
-			    const struct ipaddr *ip)
+void bgp_evpn_irb_mark_stale(struct bgpevpn *vpn)
 {
-	struct ipaddr none = { .ipa_type = IPADDR_NONE };
-	struct bgp_evpn_irb_mac *m = bgp_evpn_irb_find(vpn, mac);
-	int idx;
+	struct bgp_evpn_irb_mac *m;
 
-	if (!m)
-		return;
-	idx = bgp_evpn_irb_ip_idx(m, ip ? ip : &none);
-	if (idx < 0)
-		return;
-	darr_remove(m->ips, idx);
-	if (darr_len(m->ips)) {
-		/* the claims of the address it gave up go with it */
-		bgp_evpn_irb_send(bgp, vpn, mac, m);
-		return;
+	frr_each (bgp_evpn_irb_macs, &vpn->irb_macs, m)
+		m->stale = true;
+}
+
+void bgp_evpn_irb_sweep_stale(struct bgp *bgp, struct bgpevpn *vpn)
+{
+	struct bgp_evpn_irb_mac *m;
+
+	frr_each_safe (bgp_evpn_irb_macs, &vpn->irb_macs, m) {
+		if (!m->stale)
+			continue;
+		bgp_evpn_irb_macs_del(&vpn->irb_macs, m);
+		bgp_evpn_irb_send(bgp, vpn, &m->mac, NULL);
+		bgp_evpn_irb_mac_free(m);
 	}
-
-	bgp_evpn_irb_macs_del(&vpn->irb_macs, m);
-	bgp_evpn_irb_mac_free(m);
-	bgp_evpn_irb_send(bgp, vpn, mac, NULL);
 }
 
 void bgp_evpn_irb_peers_changed(struct bgp *bgp, struct bgpevpn *vpn, const struct ethaddr *mac)

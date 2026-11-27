@@ -8,10 +8,12 @@
 
 #include <zebra.h>
 
+#include "darr.h"
 #include "hash.h"
 #include "if.h"
 #include "memory.h"
 #include "prefix.h"
+#include "stream.h"
 #include "frrevent.h"
 
 #include "zebra/debug.h"
@@ -28,6 +30,7 @@
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_services.h"
+#include "zebra/zserv.h"
 
 DEFINE_MTYPE_STATIC(ZEBRA, ZEVPN_ADV, "EVPN IRB advertisement entry");
 
@@ -55,6 +58,15 @@ static void zebra_evpn_adv_list_flush(struct zebra_evpn_adv_list_head *head)
 		XFREE(MTYPE_ZEVPN_ADV, entry);
 }
 
+static void zebra_evpn_adv_held_free(struct zebra_evpn_adv_hold **held)
+{
+	struct zebra_evpn_adv_hold *h;
+
+	darr_foreach_p (*held, h)
+		darr_free(h->ips);
+	darr_free(*held);
+}
+
 void zebra_evpn_adv_cleanup(struct zebra_evpn *zevpn)
 {
 	if (zevpn->adv.pending) {
@@ -63,6 +75,112 @@ void zebra_evpn_adv_cleanup(struct zebra_evpn *zevpn)
 	}
 	zebra_evpn_adv_list_flush(&zevpn->adv.applied);
 	zebra_evpn_adv_list_fini(&zevpn->adv.applied);
+	zebra_evpn_adv_held_free(&zevpn->adv.held);
+}
+
+static struct zebra_evpn_adv_hold *zebra_evpn_adv_hold_find(struct zebra_evpn_adv_hold *held,
+							    const struct ethaddr *mac)
+{
+	struct zebra_evpn_adv_hold *h;
+
+	darr_foreach_p (held, h)
+		if (!memcmp(&h->mac, mac, ETH_ALEN))
+			return h;
+	return NULL;
+}
+
+static bool zebra_evpn_adv_ip_in(const struct ipaddr *ips, const struct ipaddr *ip)
+{
+	const struct ipaddr *i;
+
+	darr_foreach_p (ips, i)
+		if (ipaddr_is_same(i, ip))
+			return true;
+	return false;
+}
+
+static bool zebra_evpn_adv_hold_same(const struct zebra_evpn_adv_hold *a,
+				     const struct zebra_evpn_adv_hold *b)
+{
+	const struct ipaddr *i;
+
+	if (darr_len(a->ips) != darr_len(b->ips))
+		return false;
+	darr_foreach_p (a->ips, i)
+		if (!zebra_evpn_adv_ip_in(b->ips, i))
+			return false;
+	return true;
+}
+
+/*
+ * ZEBRA_EVPN_IRB_HOLD: vni, MAC, flags (ZEBRA_EVPN_IRB_HOLD_*), the
+ * addresses held with it, ZEBRA_EVPN_IRB_HOLD_CHUNK at most per message.
+ */
+static void zebra_evpn_adv_hold_send(struct zebra_evpn *zevpn, const struct ethaddr *mac,
+				     bool held, const struct ipaddr *ips)
+{
+	struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+	uint n = darr_len(ips), off = 0;
+	struct stream *s;
+
+	if (!client)
+		return;
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("Send IRB HOLD VNI %u MAC %pEA%s addresses %u to %s", zevpn->vni, mac,
+			   held ? "" : " (released)", n, zebra_route_string(client->proto));
+	do {
+		uint cnt = MIN(n - off, ZEBRA_EVPN_IRB_HOLD_CHUNK);
+		uint8_t flags = 0;
+
+		if (held)
+			SET_FLAG(flags, ZEBRA_EVPN_IRB_HOLD_HELD);
+		if (!off)
+			SET_FLAG(flags, ZEBRA_EVPN_IRB_HOLD_FIRST);
+		if (off + cnt == n)
+			SET_FLAG(flags, ZEBRA_EVPN_IRB_HOLD_LAST);
+		s = stream_new(ZEBRA_MAX_PACKET_SIZ);
+		zclient_create_header(s, ZEBRA_EVPN_IRB_HOLD, zebra_vrf_get_evpn_id());
+		stream_putl(s, zevpn->vni);
+		stream_put(s, mac, ETH_ALEN);
+		stream_putc(s, flags);
+		stream_putw(s, cnt);
+		for (uint i = off; i < off + cnt; i++)
+			stream_put_ipaddr(s, &ips[i]);
+		stream_putw_at(s, 0, stream_get_endp(s));
+		zserv_send_message(client, s);
+		off += cnt;
+	} while (off < n);
+}
+
+/*
+ * Tell bgpd what the sets hold now, the applied entries exported or not:
+ * every MAC and address that changed, all of them on a replay.
+ */
+static void zebra_evpn_adv_hold_sync(struct zebra_evpn *zevpn, bool replay)
+{
+	struct zebra_evpn_adv_hold *held = NULL, *h, *old;
+	struct zebra_evpn_adv_entry *entry;
+
+	frr_each (zebra_evpn_adv_list, &zevpn->adv.applied, entry) {
+		h = zebra_evpn_adv_hold_find(held, &entry->macaddr);
+		if (!h) {
+			h = darr_append(held);
+			*h = (struct zebra_evpn_adv_hold){ .mac = entry->macaddr };
+		}
+		if (!entry->mac_only && !IS_IPADDR_NONE(&entry->ip) &&
+		    !zebra_evpn_adv_ip_in(h->ips, &entry->ip))
+			*darr_append(h->ips) = entry->ip;
+	}
+	darr_foreach_p (zevpn->adv.held, old)
+		if (!zebra_evpn_adv_hold_find(held, &old->mac))
+			zebra_evpn_adv_hold_send(zevpn, &old->mac, false, NULL);
+	darr_foreach_p (held, h) {
+		old = zebra_evpn_adv_hold_find(zevpn->adv.held, &h->mac);
+		if (replay || !old || !zebra_evpn_adv_hold_same(old, h))
+			zebra_evpn_adv_hold_send(zevpn, &h->mac, true, h->ips);
+	}
+	zebra_evpn_adv_held_free(&zevpn->adv.held);
+	zevpn->adv.held = held;
 }
 
 /* Counterpart of ref in another set: MAC/IP entries by IP, MAC-only by MAC. */
@@ -381,6 +499,7 @@ static void zebra_evpn_adv_reconcile(struct zebra_evpn *zevpn, bool force)
 	while ((entry = zebra_evpn_adv_list_pop(&desired)))
 		zebra_evpn_adv_list_add_tail(&zevpn->adv.applied, entry);
 	zebra_evpn_adv_list_fini(&desired);
+	zebra_evpn_adv_hold_sync(zevpn, force);
 
 	/* The peers of the anycast sets against what is advertised now. */
 	zsvc_adv_peers_check(zevpn->vni);

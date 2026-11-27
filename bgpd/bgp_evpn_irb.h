@@ -16,8 +16,8 @@ extern "C" {
 #endif
 
 /*
- * zebra marks the local routes of its IRB sets (ZEBRA_MACIP_TYPE_IRB).
- * bgpd keeps, per VNI, the MACs of those routes. zebra installs only the
+ * zebra tells bgpd which MACs and addresses its IRB sets hold, whether or
+ * not it exports them (ZEBRA_EVPN_IRB_HOLD), and bgpd keeps them per VNI. zebra installs only the
  * best path of a dest and refuses even that one for an IRB MAC, so it
  * would never learn which peers serve an anycast set or claim a unique
  * MAC. For an IRB MAC bgpd therefore sends zebra the complete list of the
@@ -31,12 +31,16 @@ extern "C" {
 struct bgp;
 struct bgpevpn;
 
-/* A local MAC/IP route (ip NULL or IPADDR_NONE: MAC-only) came or changed. */
-extern void bgp_evpn_irb_local_update(struct bgp *bgp, struct bgpevpn *vpn,
-				      const struct ethaddr *mac, const struct ipaddr *ip, bool irb);
-/* A local MAC/IP route went away. */
-extern void bgp_evpn_irb_local_del(struct bgp *bgp, struct bgpevpn *vpn, const struct ethaddr *mac,
-				   const struct ipaddr *ip);
+/*
+ * zebra's IRB sets hold mac with ips (a darr bgpd takes over), exported or
+ * not (ZEBRA_EVPN_IRB_HOLD, flags ZEBRA_EVPN_IRB_HOLD_*): one part of the
+ * list, applied with its last part. Not held drops the MAC.
+ */
+extern void bgp_evpn_irb_hold(struct bgp *bgp, struct bgpevpn *vpn, const struct ethaddr *mac,
+			      struct ipaddr *ips, uint8_t flags);
+/* A new zebra: what the old one held stays until the new one's replay is done. */
+extern void bgp_evpn_irb_mark_stale(struct bgpevpn *vpn);
+extern void bgp_evpn_irb_sweep_stale(struct bgp *bgp, struct bgpevpn *vpn);
 /* A peer's path for the MAC came, changed or went away. */
 extern void bgp_evpn_irb_peers_changed(struct bgp *bgp, struct bgpevpn *vpn,
 				       const struct ethaddr *mac);
