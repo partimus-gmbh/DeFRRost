@@ -75,14 +75,13 @@ static const char *const zsvc_svi_state_names[] = {
 };
 
 /*
- * A bridge domain's binding to its SVI. It names the SVI by namespace and
- * ifindex, never by pointer: an operational read can yield between the
+ * A bridge domain's binding to its SVI. It names the SVI by ifindex, never
+ * by pointer: an operational read can yield between the
  * binding and the leaves that use it, and an interface can go away
- * meanwhile. The pair is an indexed lookup, see zsvc_if_lookup().
+ * meanwhile. The ifindex is an indexed lookup, see zsvc_if_lookup().
  */
 struct zsvc_binding {
 	enum zsvc_svi_state state;
-	ns_id_t svi_ns_id; /* set when resolved */
 	ifindex_t svi_ifindex;
 };
 
@@ -156,19 +155,17 @@ DEFINE_MTYPE_STATIC(ZEBRA, ZSVC_VNI, "frr-services VNI use");
 /* Device snapshot, see zsvc_snapshot_refresh(). */
 struct zsvc_vni_dev {
 	vni_t vni;
-	ns_id_t ns_id;
 	ifindex_t ifindex; /* the VXLAN device carrying vni */
 };
 
 struct zsvc_vlan_svi {
-	ns_id_t ns_id;
 	ifindex_t br_ifindex; /* VLAN-aware bridge */
 	vlanid_t vid;
 	ifindex_t ifindex; /* operative VLAN SVI on it */
 };
 
 static struct zsvc_vni_dev *zsvc_vni_devs;   /* darr, sorted by vni */
-static struct zsvc_vlan_svi *zsvc_vlan_svis; /* darr, sorted by (ns, bridge, vid) */
+static struct zsvc_vlan_svi *zsvc_vlan_svis; /* darr, sorted by (bridge, vid) */
 
 static struct zsvc_vni *zsvc_vni_find(vni_t vni)
 {
@@ -300,17 +297,10 @@ static bool zsvc_get_auto_mac(const struct lyd_node *dnode, const char *xpath, s
 /* binding to kernel devices                                           */
 /* ------------------------------------------------------------------ */
 
-static ns_id_t zsvc_if_ns(const struct interface *ifp)
-{
-	const struct zebra_vrf *zvrf = ifp->vrf->info;
-
-	return zvrf && zvrf->zns ? zvrf->zns->ns_id : NS_DEFAULT;
-}
-
 /* An interface by its saved identity: an indexed lookup, no VRF scan. */
-static struct interface *zsvc_if_lookup(ns_id_t ns_id, ifindex_t ifindex)
+static struct interface *zsvc_if_lookup(ifindex_t ifindex)
 {
-	return if_lookup_by_index_per_nsid(ns_id, ifindex);
+	return if_lookup_by_index_per_ns(zebra_ns_get(), ifindex);
 }
 
 static int zsvc_vni_dev_cmp(const void *a, const void *b)
@@ -324,8 +314,6 @@ static int zsvc_vlan_svi_cmp(const void *a, const void *b)
 {
 	const struct zsvc_vlan_svi *x = a, *y = b;
 
-	if (x->ns_id != y->ns_id)
-		return numcmp(x->ns_id, y->ns_id);
 	if (x->br_ifindex != y->br_ifindex)
 		return numcmp(x->br_ifindex, y->br_ifindex);
 	return numcmp(x->vid, y->vid);
@@ -339,7 +327,6 @@ static int zsvc_snapshot_vni(struct zebra_if *zif, struct zebra_vxlan_vni *vni, 
 		return HASHWALK_CONTINUE;
 	d = darr_append(zsvc_vni_devs);
 	d->vni = vni->vni;
-	d->ns_id = zsvc_if_ns(zif->ifp);
 	d->ifindex = zif->ifp->ifindex;
 	return HASHWALK_CONTINUE;
 }
@@ -351,17 +338,16 @@ static int zsvc_snapshot_ns(struct interface *ifp, void *arg)
 	struct zsvc_vlan_svi *v;
 
 	if (!zif)
-		return NS_WALK_CONTINUE;
+		return ZNS_WALK_CONTINUE;
 	if (zif->zif_type == ZEBRA_IF_VXLAN) {
 		zebra_vxlan_if_vni_iterate(zif, zsvc_snapshot_vni, NULL);
 	} else if (zif->zif_type == ZEBRA_IF_VLAN && zif->link && if_is_operative(ifp)) {
 		v = darr_append(zsvc_vlan_svis);
-		v->ns_id = zsvc_if_ns(ifp);
 		v->br_ifindex = zif->link->ifindex;
 		v->vid = zif->l2info.vl.vid;
 		v->ifindex = ifp->ifindex;
 	}
-	return NS_WALK_CONTINUE;
+	return ZNS_WALK_CONTINUE;
 }
 
 /*
@@ -419,14 +405,13 @@ static struct interface *zsvc_snapshot_svi(struct interface *br_if, vlanid_t vid
 		return if_is_operative(br_if) ? br_if : NULL;
 
 	key = (struct zsvc_vlan_svi){
-		.ns_id = zsvc_if_ns(br_if),
 		.br_ifindex = br_if->ifindex,
 		.vid = vid,
 	};
 	v = darr_len(zsvc_vlan_svis) ? bsearch(&key, zsvc_vlan_svis, darr_len(zsvc_vlan_svis),
 					       sizeof(key), zsvc_vlan_svi_cmp)
 				     : NULL;
-	return v ? zsvc_if_lookup(v->ns_id, v->ifindex) : NULL;
+	return v ? zsvc_if_lookup(v->ifindex) : NULL;
 }
 
 /*
@@ -465,7 +450,7 @@ static void zsvc_vpls_resolve(struct zsvc_vpls *vpls)
 		b->state = count ? ZSVC_SVI_AMBIGUOUS : ZSVC_SVI_NO_VXLAN;
 		return;
 	}
-	vxlan = zsvc_if_lookup(dev->ns_id, dev->ifindex);
+	vxlan = zsvc_if_lookup(dev->ifindex);
 	zif = vxlan ? vxlan->info : NULL;
 	vni = zif ? zebra_vxlan_if_vni_find(zif, id) : NULL;
 	if (!vni) {
@@ -485,7 +470,6 @@ static void zsvc_vpls_resolve(struct zsvc_vpls *vpls)
 		return;
 	}
 	b->state = ZSVC_SVI_RESOLVED;
-	b->svi_ns_id = zsvc_if_ns(svi);
 	b->svi_ifindex = svi->ifindex;
 }
 
@@ -494,7 +478,7 @@ static struct interface *zsvc_vpls_svi(const struct zsvc_vpls *vpls)
 {
 	if (vpls->binding.state != ZSVC_SVI_RESOLVED)
 		return NULL;
-	return zsvc_if_lookup(vpls->binding.svi_ns_id, vpls->binding.svi_ifindex);
+	return zsvc_if_lookup(vpls->binding.svi_ifindex);
 }
 
 /* ------------------------------------------------------------------ */

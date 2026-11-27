@@ -936,22 +936,13 @@ module frr-zebra {
 
         choice vrf-type {
           description
-            "Choice between specifying the VRF as inactive, associated with a net namespace, |
-             or associated with a table ID.";
+            "Choice between specifying the VRF as inactive or associated with a table ID.";
 
           case inactive {
             leaf is-inactive {
               type empty;
               description
                 "The VRF is inactive.";
-            }
-          }
-
-          case netns {
-            leaf netns-name {
-              type string;
-              description
-                "The net namespace name associated with the VRF.";
             }
           }
 
@@ -3094,28 +3085,25 @@ module frr-zebra {
            Removing the leaf sets it back to the default value for the profile.";
       }
 
-      container netns {
+      container table-range {
+        presence "Activates table-range configuration.";
         description
-          "Configuration for netns VRF backend.";
-        container table-range {
-          presence "Activates table-range configuration.";
+          "The range of tables the table manager hands out. Only the
+           default VRF has one.";
+        leaf start {
+          type uint32;
+          mandatory true;
           description
-            "The range of tables to use for this netns.";
-          leaf start {
-            type uint32;
-            mandatory true;
-            description
-              "The first table to use.";
+            "The first table to use.";
+        }
+        leaf end {
+          type uint32;
+          must ". >= ../start" {
+            error-message "End table must be greater than or equal to start table";
           }
-          leaf end {
-            type uint32;
-            must ". >= ../start" {
-              error-message "End table must be greater than or equal to start table";
-            }
-            mandatory true;
-            description
-              "The last table to use.";
-          }
+          mandatory true;
+          description
+            "The last table to use.";
         }
       }
 

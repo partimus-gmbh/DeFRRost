@@ -876,12 +876,6 @@ class TopoRouter(TopoGear):
         gear += " TopoRouter<>"
         return gear
 
-    def use_netns_vrf(self):
-        """
-        Use netns as VRF backend.
-        """
-        self.net.useNetnsVRF()
-
     def check_capability(self, daemon, param):
         """
         Checks a capability daemon against an argument option
@@ -1275,18 +1269,10 @@ class TopoRouter(TopoGear):
         If the neighbor doesn't exist or is not in state 'Full' the function
         asserts.
         """
-        expected = {
-            "neighbors": {
-                neighbor: [{
-                    "converged": "Full"
-                }]
-            }
-        }
+        expected = {"neighbors": {neighbor: [{"converged": "Full"}]}}
         test_func = partial(
-            topotest.router_json_cmp,
-            self,
-            "show ip ospf neighbor json",
-            expected)
+            topotest.router_json_cmp, self, "show ip ospf neighbor json", expected
+        )
         _, result = topotest.run_and_expect(test_func, None, count=60, wait=1)
         assert result is None, f"Router {self.name} failed to converge"
 
@@ -1297,16 +1283,10 @@ class TopoRouter(TopoGear):
 
         If the neighbor doesn't exist the function asserts.
         """
-        expected = {
-                interface: {
-                    neighbor: {}
-                }
-        }
+        expected = {interface: {neighbor: {}}}
         test_func = partial(
-            topotest.router_json_cmp,
-            self,
-            "show ip pim neighbor json",
-            expected)
+            topotest.router_json_cmp, self, "show ip pim neighbor json", expected
+        )
         _, result = topotest.run_and_expect(test_func, None, count=60, wait=1)
         assert result is None, f"Router {self.name} failed to converge"
 

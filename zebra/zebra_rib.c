@@ -5177,15 +5177,14 @@ static inline void zebra_rib_translate_ctx_from_dplane(struct zebra_dplane_ctx *
 {
 	uint32_t tableid = dplane_ctx_get_table(ctx);
 	vrf_id_t vrfid = dplane_ctx_get_vrf(ctx);
-	uint32_t nsid = dplane_ctx_get_ns_id(ctx);
 	enum dplane_op_e op = dplane_ctx_get_op(ctx);
 
 	if (vrfid == VRF_UNKNOWN)
-		dplane_ctx_set_vrf(ctx, zebra_vrf_lookup_by_table(tableid, nsid));
+		dplane_ctx_set_vrf(ctx, zebra_vrf_lookup_by_table(tableid));
 	else if ((op == DPLANE_OP_ROUTE_INSTALL || op == DPLANE_OP_ROUTE_UPDATE ||
 		  op == DPLANE_OP_ROUTE_DELETE) &&
 		 tableid == ZEBRA_ROUTE_TABLE_UNKNOWN)
-		dplane_ctx_set_table(ctx, zebra_vrf_lookup_tableid(vrfid, nsid));
+		dplane_ctx_set_table(ctx, zebra_vrf_lookup_tableid(vrfid));
 }
 
 /*
@@ -5296,7 +5295,6 @@ static void rib_process_kernel_route_notif(struct zebra_dplane_ctx *ctx)
 	const struct nexthop_group *ctx_ng;
 	struct nexthop *nexthop;
 	struct interface *ifp;
-	struct zebra_ns *zns;
 	uint16_t nhop_num = 0;
 
 	if (!startup && selfroute && op == DPLANE_OP_ROUTE_INSTALL && !zrouter.zav.asic_offloaded) {
@@ -5323,14 +5321,13 @@ static void rib_process_kernel_route_notif(struct zebra_dplane_ctx *ctx)
 		ng = nexthop_group_new();
 		copy_nexthops(&ng->nexthop, ctx_ng->nexthop, NULL);
 
-		zns = zebra_ns_lookup(dplane_ctx_get_ns_id(ctx));
 		for (ALL_NEXTHOPS_PTR(ng, nexthop)) {
 			if (!nexthop->ifindex) {
 				nexthop->vrf_id = vrf_id;
 				continue;
 			}
 
-			ifp = zns ? if_lookup_by_index_per_ns(zns, nexthop->ifindex) : NULL;
+			ifp = if_lookup_by_index_per_ns(zebra_ns_get(), nexthop->ifindex);
 			if (ifp)
 				nexthop->vrf_id = ifp->vrf->vrf_id;
 			else {
@@ -5423,7 +5420,6 @@ static void zebra_nhg_process_kernel_notif(struct zebra_dplane_ctx *ctx)
 		const mpls_label_t *labels;
 		uint16_t label_count;
 		struct interface *ifp = NULL;
-		struct zebra_ns *zns;
 
 		if (!ctx_nh) {
 			flog_warn(EC_ZEBRA_BAD_NHG_MESSAGE,
@@ -5442,9 +5438,7 @@ static void zebra_nhg_process_kernel_notif(struct zebra_dplane_ctx *ctx)
 		if (nh.type == NEXTHOP_TYPE_BLACKHOLE) {
 			nh.vrf_id = VRF_DEFAULT;
 		} else if (nh.ifindex) {
-			zns = zebra_ns_lookup(dplane_ctx_get_ns_id(ctx));
-			if (zns)
-				ifp = if_lookup_by_index_per_ns(zns, nh.ifindex);
+			ifp = if_lookup_by_index_per_ns(zebra_ns_get(), nh.ifindex);
 
 			if (ifp)
 				nh.vrf_id = ifp->vrf->vrf_id;

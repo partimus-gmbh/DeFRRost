@@ -100,9 +100,6 @@ bool pbr_vrf_is_enabled(const struct pbr_vrf *pbr_vrf)
 
 bool pbr_vrf_is_valid(const struct pbr_vrf *pbr_vrf)
 {
-	if (vrf_is_backend_netns())
-		return false;
-
 	if (!pbr_vrf->vrf)
 		return false;
 

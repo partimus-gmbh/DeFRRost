@@ -25,12 +25,10 @@
 #include "zebra/zebra_services.h"
 
 /* mgmt options, we use GNU getopt library. */
-static const struct option longopts[] = {
-	{"skip_runas", no_argument, NULL, 'S'},
-	{"no_zebra", no_argument, NULL, 'Z'},
-	{"socket_size", required_argument, NULL, 's'},
-	{"vrfwnetns", no_argument, NULL, 'n'},
-	{0}};
+static const struct option longopts[] = { { "skip_runas", no_argument, NULL, 'S' },
+					  { "no_zebra", no_argument, NULL, 'Z' },
+					  { "socket_size", required_argument, NULL, 's' },
+					  { 0 } };
 
 static void mgmt_exit(int);
 
@@ -269,9 +267,8 @@ int main(int argc, char **argv)
 	frr_logging_merge_cli_to_nb_info();
 
 	frr_preinit(&mgmtd_di, argc, argv);
-	frr_opt_add("s:n" DEPRECATED_OPTIONS, longopts,
-		    "  -s, --socket_size  Set MGMTD peer socket send buffer size\n"
-		    "  -n, --vrfwnetns    Use NetNS as VRF backend (deprecated, use -w)\n");
+	frr_opt_add("s:" DEPRECATED_OPTIONS, longopts,
+		    "  -s, --socket_size  Set MGMTD peer socket send buffer size\n");
 
 	/* Command line argument treatment. */
 	while (1) {
@@ -292,11 +289,6 @@ int main(int argc, char **argv)
 			break;
 		case 's':
 			buffer_size = atoi(optarg);
-			break;
-		case 'n':
-			fprintf(stderr,
-				"The -n option is deprecated, please use global -w option instead.\n");
-			vrf_configure_backend(VRF_BACKEND_NETNS);
 			break;
 		default:
 			frr_help_exit(1);

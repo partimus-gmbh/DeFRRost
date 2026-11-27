@@ -245,7 +245,7 @@ netlink_put_rule_update_msg(struct nl_batch *bth, struct zebra_dplane_ctx *ctx)
  * If startup and we see a rule we created, delete it as its leftover
  * from a previous instance and should have been removed on shutdown.
  */
-int netlink_rule_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *arg)
+int netlink_rule_change(struct nlmsghdr *h, int startup, void *arg)
 {
 	struct fib_rule_hdr *frh;
 	struct rtattr *tb[FRA_MAX + 1];
@@ -257,7 +257,7 @@ int netlink_rule_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *ar
 	uint8_t ip_proto = 0;
 	enum dplane_op_e op;
 
-	frrtrace(3, frr_zebra, netlink_rule_change, h, ns_id, startup);
+	frrtrace(2, frr_zebra, netlink_rule_change, h, startup);
 
 	/* Basic validation followed by extracting attributes. */
 	if (h->nlmsg_type != RTM_NEWRULE && h->nlmsg_type != RTM_DELRULE)
@@ -358,7 +358,6 @@ int netlink_rule_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *ar
 	ctx = dplane_ctx_alloc();
 	dplane_ctx_set_op(ctx, op);
 	dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_SUCCESS);
-	dplane_ctx_set_ns_id(ctx, ns_id);
 	dplane_ctx_set_startup(ctx, startup);
 	dplane_ctx_set_rule_notif(ctx, true);
 	dplane_ctx_set_rule_proto(ctx, proto);

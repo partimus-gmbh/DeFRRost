@@ -397,12 +397,8 @@ static void zebra_evpn_mac_get_access_info(struct zebra_mac *mac,
 			*vid = 0;
 		}
 	} else {
-		struct zebra_ns *zns;
-
 		*vid = mac->fwd_info.local.vid;
-		zns = zebra_ns_lookup(mac->fwd_info.local.ns_id);
-		*p_ifp = if_lookup_by_index_per_ns(zns,
-						   mac->fwd_info.local.ifindex);
+		*p_ifp = if_lookup_by_index_per_ns(zebra_ns_get(), mac->fwd_info.local.ifindex);
 	}
 }
 
@@ -1971,13 +1967,7 @@ static bool zebra_evpn_local_mac_update_fwd_info(struct zebra_mac *mac,
 {
 	struct zebra_if *zif = ifp->info;
 	bool es_change;
-	ns_id_t local_ns_id = NS_DEFAULT;
-	struct zebra_vrf *zvrf;
 	struct zebra_evpn_es *es;
-
-	zvrf = ifp->vrf->info;
-	if (zvrf && zvrf->zns)
-		local_ns_id = zvrf->zns->ns_id;
 
 	zebra_evpn_mac_clear_fwd_info(mac);
 
@@ -1989,7 +1979,6 @@ static bool zebra_evpn_local_mac_update_fwd_info(struct zebra_mac *mac,
 	if (!mac->es) {
 		/* if es is set fwd_info is not-relevant/taped-out */
 		mac->fwd_info.local.ifindex = ifp->ifindex;
-		mac->fwd_info.local.ns_id = local_ns_id;
 		mac->fwd_info.local.vid = vid;
 		zebra_evpn_mac_ifp_link(mac, ifp);
 	}
@@ -2569,12 +2558,6 @@ void zebra_evpn_mac_gw_macip_add(struct interface *ifp, struct zebra_evpn *zevpn
 				 vlanid_t vlan_id, bool def_gw)
 {
 	struct zebra_mac *mac;
-	ns_id_t local_ns_id = NS_DEFAULT;
-	struct zebra_vrf *zvrf;
-
-	zvrf = ifp->vrf->info;
-	if (zvrf && zvrf->zns)
-		local_ns_id = zvrf->zns->ns_id;
 
 	if (!*macp) {
 		mac = zebra_evpn_mac_lookup(zevpn, macaddr);
@@ -2594,7 +2577,6 @@ void zebra_evpn_mac_gw_macip_add(struct interface *ifp, struct zebra_evpn *zevpn
 	else
 		SET_FLAG(mac->flags, ZEBRA_MAC_SVI);
 	mac->fwd_info.local.ifindex = ifp->ifindex;
-	mac->fwd_info.local.ns_id = local_ns_id;
 	mac->fwd_info.local.vid = vlan_id;
 }
 

@@ -705,7 +705,7 @@ static int netlink_request_qdiscs(struct nlsock *nl, int family, int type)
 	return netlink_request(nl, &req);
 }
 
-int netlink_qdisc_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *arg)
+int netlink_qdisc_change(struct nlmsghdr *h, int startup, void *arg)
 {
 	struct tcmsg *tcm;
 	enum tc_qdisc_kind kind = TC_QDISC_UNSPEC;
@@ -713,7 +713,7 @@ int netlink_qdisc_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *a
 	int len;
 	struct rtattr *tb[TCA_MAX + 1];
 
-	frrtrace(3, frr_zebra, netlink_tc_qdisc_change, h, ns_id, startup);
+	frrtrace(2, frr_zebra, netlink_tc_qdisc_change, h, startup);
 
 	len = h->nlmsg_len - NLMSG_LENGTH(sizeof(struct tcmsg));
 
@@ -741,20 +741,20 @@ int netlink_qdisc_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *a
 	 * is decided by zebra_tc_qdisc_handle_notify() in the master
 	 * thread.
 	 */
-	dplane_tc_qdisc_notify_enqueue(ns_id, notify_type, !!startup, kind, tcm->tcm_ifindex,
+	dplane_tc_qdisc_notify_enqueue(notify_type, !!startup, kind, tcm->tcm_ifindex,
 				       TC_H_MAJ(tcm->tcm_handle));
 
 	return 0;
 }
 
-int netlink_tclass_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *arg)
+int netlink_tclass_change(struct nlmsghdr *h, int startup, void *arg)
 {
 	struct tcmsg *tcm;
 
 	int len;
 	struct rtattr *tb[TCA_MAX + 1];
 
-	frrtrace(3, frr_zebra, netlink_tc_class_change, h, ns_id, startup);
+	frrtrace(2, frr_zebra, netlink_tc_class_change, h, startup);
 
 	len = h->nlmsg_len - NLMSG_LENGTH(sizeof(struct tcmsg));
 
@@ -782,14 +782,14 @@ int netlink_tclass_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *
 	return 0;
 }
 
-int netlink_tfilter_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *arg)
+int netlink_tfilter_change(struct nlmsghdr *h, int startup, void *arg)
 {
 	struct tcmsg *tcm;
 
 	int len;
 	struct rtattr *tb[TCA_MAX + 1];
 
-	frrtrace(3, frr_zebra, netlink_tc_filter_change, h, ns_id, startup);
+	frrtrace(2, frr_zebra, netlink_tc_filter_change, h, startup);
 
 	len = h->nlmsg_len - NLMSG_LENGTH(sizeof(struct tcmsg));
 
@@ -816,8 +816,7 @@ void kernel_read_tc_qdisc(struct zebra_dplane_ctx *ctx)
 	nl = kernel_netlink_nlsock_lookup(dplane_ctx_get_ns_sock(ctx));
 	if (!nl) {
 		dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_FAILURE);
-		zebra_dplane_startup_stage(dplane_ctx_get_ns_id(ctx),
-					   ZEBRA_DPLANE_FINISHED_READING);
+		zebra_dplane_startup_stage(ZEBRA_DPLANE_FINISHED_READING);
 		return;
 	}
 
@@ -837,8 +836,7 @@ void kernel_read_tc_qdisc(struct zebra_dplane_ctx *ctx)
 	 * finished reading all TC data, so that zebra can advance from
 	 * ZEBRA_DPLANE_ADDRESSES_READ to ZEBRA_DPLANE_FINISHED_READING.
 	 */
-	zebra_dplane_startup_stage(dplane_ctx_get_ns_id(ctx),
-				   ZEBRA_DPLANE_FINISHED_READING);
+	zebra_dplane_startup_stage(ZEBRA_DPLANE_FINISHED_READING);
 }
 
 #endif /* HAVE_NETLINK */

@@ -3093,7 +3093,6 @@ static void bmp_active_thread(struct event *t)
 	struct bmp_active *ba = EVENT_ARG(t);
 	socklen_t slen;
 	int status, ret;
-	vrf_id_t vrf_id;
 
 	/* all 3 end up here, though only timer or read+write are active
 	 * at a time */
@@ -3104,16 +3103,7 @@ static void bmp_active_thread(struct event *t)
 	ba->last_err = NULL;
 
 	if (ba->socket == -1) {
-		/* get vrf_id */
-		if (!ba->targets || !ba->targets->bgp)
-			vrf_id = VRF_DEFAULT;
-		else
-			vrf_id = ba->targets->bgp->vrf_id;
-		/* The resolver needs privileges to enter and leave a VRF netns. */
-		frr_with_privs(&bgpd_privs) {
-			resolver_resolve(&ba->resq, AF_UNSPEC, vrf_id,
-					 ba->hostname, bmp_active_resolved);
-		}
+		resolver_resolve(&ba->resq, AF_UNSPEC, ba->hostname, bmp_active_resolved);
 		return;
 	}
 

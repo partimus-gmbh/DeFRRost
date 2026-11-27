@@ -99,17 +99,11 @@ static void zserv_encode_interface(struct stream *s, struct interface *ifp)
 static void zserv_encode_vrf(struct stream *s, struct zebra_vrf *zvrf)
 {
 	struct vrf_data data;
-	const char *netns_name = zvrf_ns_name(zvrf);
 
 	memset(&data, 0, sizeof(data));
 	data.l.table_id = zvrf->table_id;
 
-	if (netns_name)
-		strlcpy(data.l.netns_name, basename((char *)netns_name),
-			NS_NAMSIZ);
-	else
-		memset(data.l.netns_name, 0, NS_NAMSIZ);
-	/* Pass the tableid and the netns NAME */
+	/* Pass the tableid */
 	stream_put(s, &data, sizeof(struct vrf_data));
 	/* Interface information. */
 	stream_put(s, zvrf_name(zvrf), VRF_NAMSIZ);
@@ -1592,7 +1586,7 @@ static void zread_interface_set_protodown(ZAPI_HANDLER_ARGS)
 	STREAM_GETC(msg, down);
 
 	/* set ifdown */
-	ifp = if_lookup_by_index_per_ns(zebra_ns_lookup(NS_DEFAULT), ifindex);
+	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ifindex);
 
 	if (!ifp) {
 		zlog_warn(
@@ -2458,7 +2452,6 @@ static void zsend_capabilities(struct zserv *client, struct zebra_vrf *zvrf)
 	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
 
 	zclient_create_header(s, ZEBRA_CAPABILITIES, zvrf->vrf->vrf_id);
-	stream_putc(s, vrf_get_backend());
 	stream_putc(s, mpls_enabled);
 	stream_putl(s, zrouter.zav.multipath_num);
 	stream_putc(s, zebra_mlag_get_role());
@@ -3874,9 +3867,7 @@ static inline void zebra_gre_get(ZAPI_HANDLER_ARGS)
 		stream_putl(s, gre_info->ikey);
 		stream_putl(s, gre_info->ifindex_link);
 
-		ifp_link = if_lookup_by_index_per_ns(
-					zebra_ns_lookup(gre_info->link_nsid),
-					gre_info->ifindex_link);
+		ifp_link = if_lookup_by_index_per_ns(zebra_ns_get(), gre_info->ifindex_link);
 		if (ifp_link)
 			vrf_id_link = ifp_link->vrf->vrf_id;
 		stream_putl(s, vrf_id_link);
@@ -3915,7 +3906,7 @@ static inline void zebra_configure_arp(ZAPI_HANDLER_ARGS)
 	if (fam != AF_INET && fam != AF_INET6)
 		return;
 	STREAM_GETL(s, idx);
-	ifp = if_lookup_by_index_per_ns(zvrf->zns, idx);
+	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), idx);
 	if (!ifp)
 		return;
 	dplane_neigh_table_update(ifp, fam, 1, 0, 0);
@@ -4014,7 +4005,7 @@ static inline void zread_neigh_discover(ZAPI_HANDLER_ARGS)
 
 	STREAM_GETL(s, ifindex);
 
-	ifp = if_lookup_by_index_per_ns(zvrf->zns, ifindex);
+	ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ifindex);
 	if (!ifp) {
 		zlog_debug("Failed to lookup ifindex: %u", ifindex);
 		return;
