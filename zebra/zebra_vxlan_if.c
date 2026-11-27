@@ -548,11 +548,22 @@ static int zebra_vxlan_if_add_update_vni(struct zebra_if *zif,
 		return 0;
 	}
 
-	ctx->old_vni = *old_vni;
-	ctx->chgflags = ZEBRA_VXLIF_VLAN_CHANGE;
-
 	/* copy mcast group from old_vni as that's not being changed here */
 	vni->mcast_grp = old_vni->mcast_grp;
+
+	/*
+	 * Every bridge port notification carries the whole VLAN-to-VNI map. A
+	 * mapping that did not change, with its access VLAN known, is not a
+	 * VLAN change: flagging it would flush and re-advertise the VNI.
+	 */
+	if (old_vni->access_vlan == vni->access_vlan &&
+	    zebra_evpn_vl_vxl_bridge_lookup(vni->access_vlan, zif) == 1) {
+		zebra_vxlan_vni_free(old_vni);
+		return 0;
+	}
+
+	ctx->old_vni = *old_vni;
+	ctx->chgflags = ZEBRA_VXLIF_VLAN_CHANGE;
 
 	if (old_vni->access_vlan != vni->access_vlan) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
@@ -560,27 +571,16 @@ static int zebra_vxlan_if_add_update_vni(struct zebra_if *zif,
 				   __func__, zif->ifp->name, old_vni->vni,
 				   old_vni->access_vlan, vni->vni,
 				   vni->access_vlan);
-
-
-	} else {
-		int ret;
-
-		ret = zebra_evpn_vl_vxl_bridge_lookup(vni->access_vlan, zif);
-		/* Here ret value 0 implied bridge vlan mapping is not present
-		 * repopulated. Ignore ret value 1 as it means vlan mapping is
-		 * present in bridge table.
-		 */
-		if (ret < 0) {
-			if (IS_ZEBRA_DEBUG_VXLAN)
-				zlog_debug("%s vxlan %s vni %u has error accessing bridge table.",
-					   __func__, zif->ifp->name, vni->vni);
-
-			return 0;
-		} else if (ret == 0) {
-			if (IS_ZEBRA_DEBUG_VXLAN)
-				zlog_debug("%s vxlan %s vni (%u, %u) not present in bridge table",
-					   __func__, zif->ifp->name, vni->vni, vni->access_vlan);
-		}
+	} else if (zebra_evpn_vl_vxl_bridge_lookup(vni->access_vlan, zif) < 0) {
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("%s vxlan %s vni %u has error accessing bridge table.",
+				   __func__, zif->ifp->name, vni->vni);
+		zebra_vxlan_vni_free(old_vni);
+		return 0;
+	} else if (IS_ZEBRA_DEBUG_VXLAN) {
+		/* the access VLAN's bridge mapping is missing: re-establish it */
+		zlog_debug("%s vxlan %s vni (%u, %u) not present in bridge table", __func__,
+			   zif->ifp->name, vni->vni, vni->access_vlan);
 	}
 
 	zebra_evpn_vl_vxl_deref(old_vni->access_vlan, old_vni->vni, zif);
