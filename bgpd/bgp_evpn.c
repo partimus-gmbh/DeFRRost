@@ -8648,6 +8648,14 @@ int bgp_evpn_local_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_r
 	 * vrf */
 	install_routes_for_vrf(bgp_vrf);
 
+	/* A new zebra: what install_routes_for_vrf() skipped as unchanged */
+	if (CHECK_FLAG(bgp_vrf->vrf_flags, BGP_VRF_ZEBRA_RESYNC)) {
+		UNSET_FLAG(bgp_vrf->vrf_flags, BGP_VRF_ZEBRA_RESYNC);
+		bgp_evpn_mh_zebra_replay_vrf(bgp_vrf);
+		bgp_zebra_announce_table(bgp_vrf, AFI_IP, SAFI_UNICAST);
+		bgp_zebra_announce_table(bgp_vrf, AFI_IP6, SAFI_UNICAST);
+	}
+
 	return 0;
 }
 
@@ -8826,6 +8834,48 @@ int bgp_evpn_local_vni_del(struct bgp *bgp, vni_t vni)
  * Handle add (or update) of a local VNI. The VNI changes we care
  * about are for the local-tunnel-ip and the (tenant) VRF.
  */
+static void bgp_evpn_vni_zebra_lost(struct hash_bucket *bucket, void *arg)
+{
+	struct bgpevpn *vpn = bucket->data;
+
+	SET_FLAG(vpn->flags, VNI_FLAG_ZEBRA_LOST);
+}
+
+/*
+ * zebra (re)connected and knows nothing of the EVPN state bgpd installed.
+ * Each object is replayed once zebra knows what it depends on:
+ * - now: the remote ES VTEPs (EVPN instance), they need EVPN enabled only,
+ * - on the L2VNI add: flooding mode, remote VTEPs and MAC/IP routes,
+ * - on the L3VNI add: ES nexthop groups, EVPN nexthops and the VRF's
+ *   routes, which use the groups.
+ * The adds find the VNIs live and unchanged, so mark them.
+ */
+void bgp_evpn_zebra_connected(struct bgp *bgp)
+{
+	SET_FLAG(bgp->vrf_flags, BGP_VRF_ZEBRA_RESYNC);
+	if (bgp != bgp_get_evpn())
+		return;
+	if (bgp->vnihash)
+		hash_iterate(bgp->vnihash, bgp_evpn_vni_zebra_lost, NULL);
+	bgp_evpn_mh_zebra_replay_es(bgp);
+}
+
+/*
+ * Send the selected remote routes of a live VNI to zebra again: the remote
+ * VTEPs (type-3) and MAC/IP routes, and the flooding mode. A re-import
+ * would not do it, it skips paths whose attributes did not change.
+ */
+static void bgp_evpn_vni_zebra_replay(struct bgp *bgp, struct bgpevpn *vpn)
+{
+	struct bgp_dest *dest;
+
+	bgp_zebra_vxlan_flood_control(bgp, vpn);
+	for (dest = bgp_table_top(vpn->mac_table); dest; dest = bgp_route_next(dest))
+		evpn_zebra_reinstall_best_route(bgp, vpn, dest);
+	for (dest = bgp_table_top(vpn->ip_table); dest; dest = bgp_route_next(dest))
+		evpn_zebra_reinstall_best_route(bgp, vpn, dest);
+}
+
 int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 			   struct ipaddr *originator_ip,
 			   vrf_id_t tenant_vrf_id,
@@ -8838,6 +8888,11 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 
 	/* Lookup VNI. If present and no change, exit. */
 	vpn = bgp_evpn_lookup_vni(bgp, vni);
+	if (vpn && CHECK_FLAG(vpn->flags, VNI_FLAG_ZEBRA_LOST)) {
+		UNSET_FLAG(vpn->flags, VNI_FLAG_ZEBRA_LOST);
+		if (is_vni_live(vpn))
+			bgp_evpn_vni_zebra_replay(bgp, vpn);
+	}
 	if (vpn) {
 
 		if (is_vni_live(vpn)

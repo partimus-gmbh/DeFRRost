@@ -3337,6 +3337,9 @@ static void bgp_zebra_connected(struct zclient *zclient)
 
 		bgp_zebra_instance_register(bgp);
 
+		/* EVPN state, replayed as zebra learns what it depends on */
+		bgp_evpn_zebra_connected(bgp);
+
 		FOREACH_AFI_SAFI (afi, safi) {
 			if (!bgp_fibupd_safi(safi))
 				continue;

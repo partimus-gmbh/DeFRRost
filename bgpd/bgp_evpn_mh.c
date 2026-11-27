@@ -5405,3 +5405,44 @@ void bgp_evpn_local_es_evi_uninstall_local_routes_in_vrfs(struct bgp_evpn_es *es
 		uninstall_evpn_route_entry_in_vrf(es_vrf->bgp_vrf, evp, pi);
 	}
 }
+
+/*
+ * A new zebra knows nothing of the multihoming state bgpd installed. The
+ * remote ES VTEPs (from which zebra builds the L2 nexthop groups of ES
+ * MACs) only need EVPN enabled in zebra: replay them on connect.
+ */
+void bgp_evpn_mh_zebra_replay_es(struct bgp *bgp)
+{
+	struct bgp_evpn_es *es;
+	struct bgp_evpn_es_vtep *es_vtep;
+	struct listnode *node;
+
+	RB_FOREACH (es, bgp_es_rb_head, &bgp_mh_info->es_rb_tree)
+		for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep))
+			if (CHECK_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ACTIVE))
+				bgp_zebra_send_remote_es_vtep(bgp, es_vtep, true);
+}
+
+static void bgp_evpn_nh_zebra_replay(struct hash_bucket *bucket, void *arg)
+{
+	struct bgp_evpn_nh *nh = bucket->data;
+
+	if (CHECK_FLAG(nh->flags, BGP_EVPN_NH_READY_FOR_ZEBRA))
+		bgp_evpn_nh_zebra_update_send(nh, true);
+}
+
+/*
+ * The VRF's ES L3 nexthop groups and EVPN nexthops (router MACs) need the
+ * L3VNI in zebra: replay them when zebra announces it, before the VRF's
+ * routes that use the groups.
+ */
+void bgp_evpn_mh_zebra_replay_vrf(struct bgp *bgp_vrf)
+{
+	struct bgp_evpn_es_vrf *es_vrf;
+
+	RB_FOREACH (es_vrf, bgp_es_vrf_rb_head, &bgp_vrf->es_vrf_rb_tree)
+		if (CHECK_FLAG(es_vrf->flags, BGP_EVPNES_VRF_NHG_ACTIVE))
+			bgp_evpn_l3nhg_zebra_add(es_vrf);
+	if (bgp_vrf->evpn_nh_table)
+		hash_iterate(bgp_vrf->evpn_nh_table, bgp_evpn_nh_zebra_replay, NULL);
+}
