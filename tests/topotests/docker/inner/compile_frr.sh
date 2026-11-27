@@ -60,8 +60,9 @@ CONFIGURE_ARGS=(
 	--sysconfdir=/etc
 	--localstatedir=/var
 	--sbindir=/usr/lib/frr
-	--enable-multipath=0
+	--enable-multipath=256
 	--enable-fpm
+	--enable-rpki
 	--enable-grpc
 	--enable-scripting
 	--enable-sharpd
