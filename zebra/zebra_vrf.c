@@ -29,7 +29,6 @@
 #include "zebra/interface.h"
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_vxlan.h"
-#include "zebra/zebra_netns_notify.h"
 #include "zebra/zebra_routemap.h"
 #include "zebra/zebra_vrf_clippy.c"
 #include "zebra/table_manager.h"
@@ -94,16 +93,7 @@ static int zebra_vrf_new(struct vrf *vrf)
 		zlog_debug("VRF %s created, id %u", vrf->name, vrf->vrf_id);
 
 	zvrf = zebra_vrf_alloc(vrf);
-	if (!vrf_is_backend_netns())
-		zvrf->zns = zebra_ns_lookup(NS_DEFAULT);
-	else if (vrf->vrf_id == VRF_DEFAULT) {
-		struct ns *ns;
-
-		strlcpy(vrf->data.l.netns_name, VRF_DEFAULT_NAME, NS_NAMSIZ);
-		ns = ns_lookup(NS_DEFAULT);
-		ns->vrf_ctxt = vrf;
-		vrf->ns_ctxt = ns;
-	}
+	zvrf->zns = zebra_ns_lookup(NS_DEFAULT);
 
 	otable_init(&zvrf->other_tables);
 
@@ -128,10 +118,7 @@ static int zebra_vrf_enable(struct vrf *vrf)
 		zlog_debug("VRF %s id %u is now active", zvrf_name(zvrf),
 			   zvrf_id(zvrf));
 
-	if (vrf_is_backend_netns())
-		zvrf->zns = zebra_ns_lookup((ns_id_t)vrf->vrf_id);
-	else
-		zvrf->zns = zebra_ns_lookup(NS_DEFAULT);
+	zvrf->zns = zebra_ns_lookup(NS_DEFAULT);
 
 	rtadv_vrf_init(zvrf);
 
@@ -340,20 +327,13 @@ static int zebra_vrf_delete(struct vrf *vrf)
 	otable_fini(&zvrf->other_tables);
 	XFREE(MTYPE_ZEBRA_VRF, zvrf);
 
-	if (vrf->ns_ctxt) {
-		ns_delete(vrf->ns_ctxt);
-		vrf->ns_ctxt = NULL;
-	}
-
 	vrf->info = NULL;
 
 	return 0;
 }
 
 /* Lookup the routing table in a VRF based on both VRF-Id and table-id.
- * NOTE: Table-id is relevant on two modes:
- * - case VRF backend is default : on default VRF only
- * - case VRF backend is netns : on all VRFs
+ * NOTE: Table-id is relevant on the default VRF only.
  */
 struct route_table *zebra_vrf_lookup_table_with_table_id(afi_t afi, safi_t safi,
 							 vrf_id_t vrf_id,
@@ -507,36 +487,21 @@ vrf_id_t zebra_vrf_lookup_by_table(uint32_t table_id, ns_id_t ns_id)
 	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
 		zvrf = vrf->info;
 
-		if (zvrf == NULL)
+		if (zvrf == NULL || zvrf->table_id != table_id)
 			continue;
-		/* case vrf with netns : match the netnsid */
-		if (vrf_is_backend_netns()) {
-			if (ns_id == zvrf_id(zvrf))
-				return zvrf_id(zvrf);
-		} else {
-			/* VRF is VRF_BACKEND_VRF_LITE */
-			if (zvrf->table_id != table_id)
-				continue;
 
-			return zvrf_id(zvrf);
-		}
+		return zvrf_id(zvrf);
 	}
 
 	return VRF_DEFAULT;
 }
 
 /*
- * Lookup tableid by vrfid; handle vrf-lite and vrf-netns cases
+ * Lookup tableid by vrfid
  */
 int zebra_vrf_lookup_tableid(vrf_id_t vrf_id, ns_id_t ns_id)
 {
-	struct zebra_vrf *zvrf;
-
-	/* Handle vrf-lite and vrf-netns */
-	if (vrf_is_backend_netns())
-		zvrf = vrf_info_lookup(ns_id);
-	else
-		zvrf = vrf_info_lookup(vrf_id);
+	struct zebra_vrf *zvrf = vrf_info_lookup(vrf_id);
 
 	if (zvrf)
 		return zvrf->table_id;
@@ -577,97 +542,6 @@ struct route_table *zebra_vrf_table(afi_t afi, safi_t safi, vrf_id_t vrf_id)
 		return NULL;
 
 	return zvrf->table[afi][safi];
-}
-
-/* if ns_id is different and not VRF_UNKNOWN,
- * then update vrf identifier, and enable VRF
- */
-static void vrf_update_vrf_id(ns_id_t ns_id, void *opaqueptr)
-{
-	ns_id_t vrf_id = (vrf_id_t)ns_id;
-	vrf_id_t old_vrf_id;
-	struct vrf *vrf = (struct vrf *)opaqueptr;
-
-	if (!vrf)
-		return;
-	old_vrf_id = vrf->vrf_id;
-	if (vrf_id == vrf->vrf_id)
-		return;
-	if (vrf->vrf_id != VRF_UNKNOWN)
-		RB_REMOVE(vrf_id_head, &vrfs_by_id, vrf);
-	vrf->vrf_id = vrf_id;
-	RB_INSERT(vrf_id_head, &vrfs_by_id, vrf);
-	if (old_vrf_id == VRF_UNKNOWN)
-		vrf_enable(vrf);
-}
-
-int zebra_vrf_netns_handler_create(struct vty *vty, struct vrf *vrf,
-				   char *pathname, ns_id_t ns_id,
-				   ns_id_t internal_ns_id,
-				   ns_id_t rel_def_ns_id)
-{
-	struct ns *ns = NULL;
-
-	if (!vrf)
-		return CMD_WARNING_CONFIG_FAILED;
-	if (vrf->vrf_id != VRF_UNKNOWN && vrf->ns_ctxt == NULL) {
-		if (vty)
-			vty_out(vty,
-				"VRF %u is already configured with VRF %s\n",
-				vrf->vrf_id, vrf->name);
-		else
-			zlog_info("VRF %u is already configured with VRF %s",
-				  vrf->vrf_id, vrf->name);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	if (vrf->ns_ctxt != NULL) {
-		ns = (struct ns *)vrf->ns_ctxt;
-		if (!strcmp(ns->name, pathname)) {
-			if (vty)
-				vty_out(vty,
-					"VRF %u already configured with NETNS %s\n",
-					vrf->vrf_id, ns->name);
-			else
-				zlog_info(
-					"VRF %u already configured with NETNS %s",
-					vrf->vrf_id, ns->name);
-			return CMD_WARNING;
-		}
-	}
-	ns = ns_lookup_name(pathname);
-	if (ns && ns->vrf_ctxt) {
-		struct vrf *vrf2 = (struct vrf *)ns->vrf_ctxt;
-
-		if (vrf2 == vrf)
-			return CMD_SUCCESS;
-		if (vty)
-			vty_out(vty,
-				"NS %s is already configured with VRF %u(%s)\n",
-				ns->name, vrf2->vrf_id, vrf2->name);
-		else
-			zlog_info("NS %s is already configured with VRF %u(%s)",
-				  ns->name, vrf2->vrf_id, vrf2->name);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	ns = ns_get_created(ns, pathname, ns_id);
-	ns->internal_ns_id = internal_ns_id;
-	ns->relative_default_ns = rel_def_ns_id;
-	ns->vrf_ctxt = (void *)vrf;
-	vrf->ns_ctxt = (void *)ns;
-	/* update VRF netns NAME */
-	strlcpy(vrf->data.l.netns_name, basename(pathname), NS_NAMSIZ);
-
-	if (!ns_enable(ns, vrf_update_vrf_id)) {
-		if (vty)
-			vty_out(vty, "Can not associate NS %u with NETNS %s\n",
-				ns->ns_id, ns->name);
-		else
-			zlog_info("Can not associate NS %u with NETNS %s",
-				  ns->ns_id, ns->name);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	return CMD_SUCCESS;
 }
 
 /* Zebra VRF initialization. */

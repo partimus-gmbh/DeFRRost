@@ -16,8 +16,6 @@
 #include "rt.h"
 #include "zebra_vxlan.h"
 #include "debug.h"
-#include "zebra_netns_notify.h"
-#include "zebra_netns_id.h"
 #include "zebra/interface.h"
 #include "zebra_pbr.h"
 #include "zebra_tc.h"
@@ -26,7 +24,6 @@
 #include "zebra_errors.h"
 #include "zebra_dplane.h"
 
-extern struct zebra_privs_t zserv_privs;
 
 DEFINE_MTYPE_STATIC(ZEBRA, ZEBRA_NS, "Zebra Name Space");
 DEFINE_MTYPE_STATIC(ZEBRA, ZNS_IFP, "Zebra NS Ifp");
@@ -269,17 +266,6 @@ static int zebra_ns_delete(struct ns *ns)
 	return 0;
 }
 
-static int zebra_ns_enabled(struct ns *ns)
-{
-	struct zebra_ns *zns = ns->info;
-
-	if (IS_ZEBRA_DEBUG_EVENT)
-		zlog_info("ZNS %s with id %u (enabled)", ns->name, ns->ns_id);
-	if (!zns)
-		return 0;
-	return zebra_ns_enable(ns->ns_id, (void **)&zns);
-}
-
 int zebra_ns_disabled(struct ns *ns)
 {
 	struct zebra_ns *zns = ns->info;
@@ -424,18 +410,8 @@ int zebra_ns_final_shutdown(struct ns *ns,
 int zebra_ns_init(void)
 {
 	struct ns *default_ns;
-	ns_id_t ns_id;
-	ns_id_t ns_id_external;
-	struct ns *ns;
 
-	frr_with_privs(&zserv_privs) {
-		ns_id = zebra_ns_id_get_default();
-	}
-	ns_id_external = ns_map_nsid_with_external(ns_id, true);
-	ns_init_management(ns_id_external, ns_id);
-	ns = ns_get_default();
-	if (ns)
-		ns->relative_default_ns = ns_id;
+	ns_init_management(NS_DEFAULT, NS_DEFAULT);
 
 	default_ns = ns_lookup(NS_DEFAULT);
 	if (!default_ns) {
@@ -452,16 +428,7 @@ int zebra_ns_init(void)
 	zebra_vrf_init();
 
 	/* Default NS is activated */
-	zebra_ns_enable(ns_id_external, (void **)&dzns);
-
-	if (vrf_is_backend_netns()) {
-		ns_add_hook(NS_NEW_HOOK, zebra_ns_new);
-		ns_add_hook(NS_ENABLE_HOOK, zebra_ns_enabled);
-		ns_add_hook(NS_DISABLE_HOOK, zebra_ns_disabled);
-		ns_add_hook(NS_DELETE_HOOK, zebra_ns_delete);
-		zebra_ns_notify_parse();
-		zebra_ns_notify_init();
-	}
+	zebra_ns_enable(NS_DEFAULT, (void **)&dzns);
 
 	return 0;
 }

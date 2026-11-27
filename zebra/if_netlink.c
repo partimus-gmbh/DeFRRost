@@ -1460,25 +1460,22 @@ int netlink_link_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *ar
 		dplane_ctx_set_ifp_mtu(ctx, *(int *)RTA_DATA(tb[IFLA_MTU]));
 
 		/* If VRF, create or update the VRF structure itself. */
-		if (zif_type == ZEBRA_IF_VRF && !vrf_is_backend_netns()) {
+		if (zif_type == ZEBRA_IF_VRF) {
 			netlink_vrf_change(h, tb[IFLA_LINKINFO], ns_id, name,
 					   ctx);
 			vrf_id = ifi->ifi_index;
 		}
 
 		if (tb[IFLA_MASTER]) {
-			if (slave_kind && (strcmp(slave_kind, "vrf") == 0)
-			    && !vrf_is_backend_netns()) {
+			if (slave_kind && (strcmp(slave_kind, "vrf") == 0)) {
 				zif_slave_type = ZEBRA_IF_SLAVE_VRF;
 				master_infindex = vrf_id =
 					*(uint32_t *)RTA_DATA(tb[IFLA_MASTER]);
-			} else if (slave_kind
-				   && (strcmp(slave_kind, "bridge") == 0)) {
+			} else if (slave_kind && (strcmp(slave_kind, "bridge") == 0)) {
 				zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
 				master_infindex = bridge_ifindex =
 					*(ifindex_t *)RTA_DATA(tb[IFLA_MASTER]);
-			} else if (slave_kind
-				   && (strcmp(slave_kind, "bond") == 0)) {
+			} else if (slave_kind && (strcmp(slave_kind, "bond") == 0)) {
 				zif_slave_type = ZEBRA_IF_SLAVE_BOND;
 				master_infindex = bond_ifindex =
 					*(ifindex_t *)RTA_DATA(tb[IFLA_MASTER]);
@@ -1487,11 +1484,9 @@ int netlink_link_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *ar
 				zif_slave_type = ZEBRA_IF_SLAVE_OTHER;
 		}
 
-		vrf_id_t ifp_vrf_id = vrf_is_backend_netns() ? ns_id : vrf_id;
-
 		/* A PPP link has no speed, see dplane_intf_speed_get() */
 		if (startup && ifi->ifi_type != ARPHRD_PPP) {
-			speed = netlink_get_interface_speed(zebra_ns_lookup(ifp_vrf_id), name,
+			speed = netlink_get_interface_speed(zebra_ns_lookup(NS_DEFAULT), name,
 							    &speed_err, NULL);
 			if (speed_err == 0) {
 				dplane_ctx_set_ifp_speed(ctx, speed);
@@ -1502,7 +1497,7 @@ int netlink_link_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *ar
 			dplane_ctx_set_ifp_speed_set(ctx, false);
 
 		dplane_ctx_set_ifp_zif_slave_type(ctx, zif_slave_type);
-		dplane_ctx_set_ifp_vrf_id(ctx, ifp_vrf_id);
+		dplane_ctx_set_ifp_vrf_id(ctx, vrf_id);
 		dplane_ctx_set_ifp_master_ifindex(ctx, master_infindex);
 		dplane_ctx_set_ifp_bridge_ifindex(ctx, bridge_ifindex);
 		dplane_ctx_set_ifp_bond_ifindex(ctx, bond_ifindex);

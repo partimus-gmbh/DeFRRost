@@ -828,26 +828,19 @@ static void vty_show_ip_route_detail_json(struct vty *vty,
 static void zebra_vty_display_vrf_header(struct vty *vty, struct zebra_vrf *zvrf, uint32_t tableid,
 					 afi_t afi, safi_t safi)
 {
-	if (!tableid)
+	vrf_id_t vrf;
+
+	if (!tableid) {
 		vty_out(vty, "%s %s VRF %s:\n", afi2str(afi), safi2str(safi), zvrf_name(zvrf));
-	else {
-		if (vrf_is_backend_netns())
-			vty_out(vty, "%s %s VRF %s table %u:\n", afi2str(afi), safi2str(safi),
-				zvrf_name(zvrf), tableid);
-		else {
-			vrf_id_t vrf = zebra_vrf_lookup_by_table(tableid, zvrf->zns->ns_id);
-
-			if (vrf == VRF_DEFAULT && tableid != RT_TABLE_ID_MAIN)
-				vty_out(vty, "%s %s table %u:\n", afi2str(afi), safi2str(safi),
-					tableid);
-			else {
-				struct zebra_vrf *zvrf2 = zebra_vrf_lookup_by_id(vrf);
-
-				vty_out(vty, "%s %s VRF %s table %u:\n", afi2str(afi),
-					safi2str(safi), zvrf_name(zvrf2), tableid);
-			}
-		}
+		return;
 	}
+
+	vrf = zebra_vrf_lookup_by_table(tableid, zvrf->zns->ns_id);
+	if (vrf == VRF_DEFAULT && tableid != RT_TABLE_ID_MAIN)
+		vty_out(vty, "%s %s table %u:\n", afi2str(afi), safi2str(safi), tableid);
+	else
+		vty_out(vty, "%s %s VRF %s table %u:\n", afi2str(afi), safi2str(safi),
+			zvrf_name(zebra_vrf_lookup_by_id(vrf)), tableid);
 }
 
 static void do_show_route_helper(struct vty *vty, struct zebra_vrf *zvrf,
@@ -1593,7 +1586,7 @@ DEFPY (show_interface_nexthop_group,
 }
 
 DEFPY(show_nexthop_group, show_nexthop_group_cmd,
-      "show nexthop-group rib <(0-4294967295)$id|[singleton <ip$v4|ipv6$v6>] [<kernel|zebra|bgp|sharp>$type_str] [vrf <NAME$vrf_name|all$vrf_all>]> [json$uj [brief$brief]]",
+      "show nexthop-group rib <(0-4294967295)$id|[singleton <ip$v4|ipv6$v6>] [<kernel|zebra|bgp|sharp>$type_str]> [json$uj [brief$brief]]",
       SHOW_STR
       "Show Nexthop Groups\n"
       "RIB information\n"
@@ -1605,12 +1598,11 @@ DEFPY(show_nexthop_group, show_nexthop_group_cmd,
       "Zebra (implicitly created by zebra)\n"
       "Border Gateway Protocol (BGP)\n"
       "Super Happy Advanced Routing Protocol (SHARP)\n"
-      VRF_FULL_CMD_HELP_STR
       JSON_STR
       "Brief\n")
 {
-
-	struct zebra_vrf *zvrf = NULL;
+	/* Nexthop groups are kept in the default VRF. */
+	struct zebra_vrf *zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
 	afi_t afi = AFI_UNSPEC;
 	uint8_t type = 0;
 	json_object *json = NULL;
@@ -1632,57 +1624,6 @@ DEFPY(show_nexthop_group, show_nexthop_group_cmd,
 			/* assume zebra */
 			type = ZEBRA_ROUTE_NHG;
 		}
-	}
-
-	if (!vrf_is_backend_netns() && (vrf_name || vrf_all)) {
-		if (uj)
-			vty_json(vty, json);
-		else
-			vty_out(vty,
-				"VRF subcommand does not make any sense in l3mdev based vrf's\n");
-		return CMD_WARNING;
-	}
-
-	if (vrf_all) {
-		struct vrf *vrf;
-
-		if (json && !brief)
-			frr_json_set_open(json);
-
-		RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
-			zvrf = vrf->info;
-			if (!zvrf)
-				continue;
-			if (!uj)
-				vty_out(vty, "VRF: %s\n", vrf->name);
-
-			show_nexthop_group_cmd_helper(vty, zvrf, afi, type, json, brief);
-		}
-
-		if (uj) {
-			if (brief)
-				vty_json_no_pretty(vty, json);
-			else {
-				frr_json_set_complete(json);
-				frr_json_vty_out(vty, json);
-			}
-		}
-
-		return CMD_SUCCESS;
-	}
-
-	if (vrf_name)
-		zvrf = zebra_vrf_lookup_by_name(vrf_name);
-	else
-		zvrf = zebra_vrf_lookup_by_name(VRF_DEFAULT_NAME);
-
-	if (!zvrf) {
-		if (uj)
-			vty_json(vty, json);
-		else
-			vty_out(vty, "%% VRF '%s' specified does not exist\n",
-				vrf_name);
-		return CMD_WARNING;
 	}
 
 	if (json && !brief)
@@ -1822,16 +1763,14 @@ DEFPY (show_route,
 		.brief = !!brief,
 	};
 
-	if (!vrf_is_backend_netns()) {
-		if ((vrf_all || vrf_name) && (table || table_all)) {
-			if (!!json)
-				vty_out(vty, "{}\n");
-			else {
-				vty_out(vty, "Linux vrf backend already points to table id\n");
-				vty_out(vty, "Either remove table parameter or vrf parameter\n");
-			}
-			return CMD_SUCCESS;
+	if ((vrf_all || vrf_name) && (table || table_all)) {
+		if (!!json)
+			vty_out(vty, "{}\n");
+		else {
+			vty_out(vty, "Linux vrf backend already points to table id\n");
+			vty_out(vty, "Either remove table parameter or vrf parameter\n");
 		}
+		return CMD_SUCCESS;
 	}
 	if (type_str) {
 		type = proto_redistnum(afi, type_str);
@@ -2773,9 +2712,6 @@ DEFUN (show_vrf,
 	struct vrf *vrf;
 	struct zebra_vrf *zvrf;
 
-	if (vrf_is_backend_netns())
-		vty_out(vty, "netns-based vrfs\n");
-
 	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
 		if (!(zvrf = vrf->info))
 			continue;
@@ -2785,9 +2721,6 @@ DEFUN (show_vrf,
 		vty_out(vty, "vrf %s ", zvrf_name(zvrf));
 		if (zvrf_id(zvrf) == VRF_UNKNOWN || !zvrf_is_active(zvrf))
 			vty_out(vty, "inactive");
-		else if (zvrf_ns_name(zvrf))
-			vty_out(vty, "id %u netns %s", zvrf_id(zvrf),
-				zvrf_ns_name(zvrf));
 		else
 			vty_out(vty, "id %u table %u", zvrf_id(zvrf),
 				zvrf->table_id);
@@ -3929,10 +3862,7 @@ DEFUN (show_zebra,
 		       zrouter.zav.nexthop_weight_is_16bit ? "Yes" : "No");
 
 #ifdef GNU_LINUX
-	if (!vrf_is_backend_netns())
-		ttable_add_row(table, "VRF|l3mdev Available");
-	else
-		ttable_add_row(table, "VRF|Namespaces");
+	ttable_add_row(table, "VRF|l3mdev Available");
 #else
 	ttable_add_row(table, "VRF|Not Available");
 #endif

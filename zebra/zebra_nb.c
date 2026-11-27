@@ -948,22 +948,22 @@ const struct frr_yang_module_info frr_zebra_info = {
 			}
 		},
 		{
-			.xpath = "/frr-vrf:lib/vrf/frr-zebra:zebra/netns/table-range",
+			.xpath = "/frr-vrf:lib/vrf/frr-zebra:zebra/table-range",
 			.cbs = {
-				.create = lib_vrf_zebra_netns_table_range_create,
-				.destroy = lib_vrf_zebra_netns_table_range_destroy,
+				.create = lib_vrf_zebra_table_range_create,
+				.destroy = lib_vrf_zebra_table_range_destroy,
 			}
 		},
 		{
-			.xpath = "/frr-vrf:lib/vrf/frr-zebra:zebra/netns/table-range/start",
+			.xpath = "/frr-vrf:lib/vrf/frr-zebra:zebra/table-range/start",
 			.cbs = {
-				.modify = lib_vrf_zebra_netns_table_range_start_modify,
+				.modify = lib_vrf_zebra_table_range_start_modify,
 			}
 		},
 		{
-			.xpath = "/frr-vrf:lib/vrf/frr-zebra:zebra/netns/table-range/end",
+			.xpath = "/frr-vrf:lib/vrf/frr-zebra:zebra/table-range/end",
 			.cbs = {
-				.modify = lib_vrf_zebra_netns_table_range_end_modify,
+				.modify = lib_vrf_zebra_table_range_end_modify,
 			}
 		},
 		{

@@ -146,12 +146,8 @@ static int if_leave_all_router(int, struct interface *);
 
 static struct zebra_vrf *rtadv_interface_get_zvrf(const struct interface *ifp)
 {
-	/* We use the default vrf for rtadv handling except in netns */
-	if (!vrf_is_backend_netns())
-		return vrf_info_lookup(VRF_DEFAULT);
-
-	assert(ifp->vrf->info);
-	return ifp->vrf->info;
+	/* The default VRF handles rtadv for all interfaces */
+	return vrf_info_lookup(VRF_DEFAULT);
 }
 
 static int rtadv_increment_received(struct zebra_vrf *zvrf, ifindex_t *ifindex)
@@ -1058,10 +1054,7 @@ static void rtadv_timer(struct event *event)
 	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id)
 		FOR_ALL_INTERFACES (vrf, ifp) {
 			if (if_is_loopback(ifp) || !if_is_operative(ifp) ||
-			    IS_ZEBRA_IF_BRIDGE_SLAVE(ifp) ||
-			    !connected_get_linklocal(ifp) ||
-			    (vrf_is_backend_netns() &&
-			     ifp->vrf->vrf_id != zvrf->vrf->vrf_id))
+			    IS_ZEBRA_IF_BRIDGE_SLAVE(ifp) || !connected_get_linklocal(ifp))
 				continue;
 
 			zif = ifp->info;
@@ -2196,15 +2189,6 @@ static void zebra_interface_radv_set(ZAPI_HANDLER_ARGS, int enable)
 			  zebra_route_string(client->proto));
 		return;
 	}
-	if (vrf_is_backend_netns() && ifp->vrf->vrf_id != zvrf_id(zvrf)) {
-		zlog_debug(
-			"%s:%u: IF %u RA %s client %s - VRF mismatch, IF VRF %u",
-			ifp->vrf->name, zvrf_id(zvrf), ifindex,
-			enable ? "enable" : "disable",
-			zebra_route_string(client->proto), ifp->vrf->vrf_id);
-		return;
-	}
-
 	zif = ifp->info;
 	if (enable) {
 		if (!CHECK_FLAG(zif->rtadv.ra_configured, BGP_RA_CONFIGURED))
@@ -2337,45 +2321,13 @@ static void show_zvrf_rtadv_helper(struct vty *vty, struct zebra_vrf *zvrf)
 }
 
 DEFPY(show_ipv6_nd_ra_if, show_ipv6_nd_ra_if_cmd,
-      "show ipv6 nd ra-interfaces [vrf<NAME$vrf_name|all$vrf_all>]",
+      "show ipv6 nd ra-interfaces",
       SHOW_STR IP6_STR
       "Neighbor discovery\n"
-      "Route Advertisement Interfaces\n" VRF_FULL_CMD_HELP_STR)
+      "Route Advertisement Interfaces\n")
 {
-	struct zebra_vrf *zvrf = NULL;
-
-	if (!vrf_is_backend_netns() && (vrf_name || vrf_all)) {
-		vty_out(vty,
-			"%% VRF subcommand only applicable for netns-based vrfs.\n");
-		return CMD_WARNING;
-	}
-
-	if (vrf_all) {
-		struct vrf *vrf;
-
-		RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
-			zvrf = vrf->info;
-			if (!zvrf)
-				continue;
-
-			show_zvrf_rtadv_helper(vty, zvrf);
-		}
-
-		return CMD_SUCCESS;
-	}
-
-	if (vrf_name)
-		zvrf = zebra_vrf_lookup_by_name(vrf_name);
-	else
-		zvrf = zebra_vrf_lookup_by_name(VRF_DEFAULT_NAME);
-
-	if (!zvrf) {
-		vty_out(vty, "%% VRF '%s' specified does not exist\n",
-			vrf_name);
-		return CMD_WARNING;
-	}
-
-	show_zvrf_rtadv_helper(vty, zvrf);
+	/* The default VRF handles rtadv for all interfaces */
+	show_zvrf_rtadv_helper(vty, vrf_info_lookup(VRF_DEFAULT));
 
 	return CMD_SUCCESS;
 }
@@ -2818,7 +2770,7 @@ void rtadv_if_fini(struct zebra_if *zif)
 
 void rtadv_vrf_init(struct zebra_vrf *zvrf)
 {
-	if (!vrf_is_backend_netns() && (zvrf_id(zvrf) != VRF_DEFAULT))
+	if (zvrf_id(zvrf) != VRF_DEFAULT)
 		return;
 
 	zvrf->rtadv.sock = rtadv_make_socket(zvrf->zns->ns_id);
@@ -2826,7 +2778,7 @@ void rtadv_vrf_init(struct zebra_vrf *zvrf)
 
 void rtadv_vrf_terminate(struct zebra_vrf *zvrf)
 {
-	if (!vrf_is_backend_netns() && (zvrf_id(zvrf) != VRF_DEFAULT))
+	if (zvrf_id(zvrf) != VRF_DEFAULT)
 		return;
 
 	rtadv_event(zvrf, RTADV_STOP, 0);
@@ -2840,19 +2792,19 @@ void rtadv_vrf_terminate(struct zebra_vrf *zvrf)
 }
 
 DEFPY(clear_ipv6_nd_prefix, clear_ipv6_nd_prefix_cmd,
-      "clear ipv6 nd prefix X:X::X:X/M$prefix interface IFNAME$ifname [vrf NAME$vrf_name] [count (1-3)$count] [valid-lifetime (0-4294967295)$valid_lifetime] [preferred-lifetime (0-4294967295)$preferred_lifetime]",
+      "clear ipv6 nd prefix X:X::X:X/M$prefix interface IFNAME$ifname [count (1-3)$count] [valid-lifetime (0-4294967295)$valid_lifetime] [preferred-lifetime (0-4294967295)$preferred_lifetime]",
       CLEAR_STR IP6_STR "Neighbor discovery\n"
 			"Prefix advertised to hosts\n"
 			"IPv6 prefix to stop hosts using\n"
 			"Interface to advertise on\n"
-			"Interface name\n" VRF_CMD_HELP_STR "Router Advertisements to send\n"
+			"Interface name\n"
+			"Router Advertisements to send\n"
 			"Count, default 2\n"
 			"Valid lifetime to advertise\n"
 			"Seconds, default 0\n"
 			"Preferred lifetime to advertise\n"
 			"Seconds, default 0\n")
 {
-	struct vrf *vrf;
 	struct interface *ifp = NULL;
 	struct zebra_if *zif;
 	struct zebra_vrf *zvrf;
@@ -2861,11 +2813,6 @@ DEFPY(clear_ipv6_nd_prefix, clear_ipv6_nd_prefix_cmd,
 	uint32_t valid = valid_lifetime_str ? (uint32_t)valid_lifetime : 0;
 	uint32_t preferred = preferred_lifetime_str ? (uint32_t)preferred_lifetime : 0;
 	uint8_t ra_count = count_str ? (uint8_t)count : RTADV_FLUSH_DEFAULT_COUNT;
-
-	if (!vrf_is_backend_netns() && vrf_name) {
-		vty_out(vty, "%% VRF subcommand only applicable for netns-based vrfs.\n");
-		return CMD_WARNING;
-	}
 
 	/*
 	 * RFC 4861 4.6.2: hosts discard a prefix option whose preferred
@@ -2879,31 +2826,8 @@ DEFPY(clear_ipv6_nd_prefix, clear_ipv6_nd_prefix_cmd,
 		return CMD_WARNING;
 	}
 
-	if (vrf_name) {
-		vrf = vrf_lookup_by_name(vrf_name);
-		if (vrf)
-			ifp = if_lookup_by_name(ifname, vrf->vrf_id);
-	} else if (vrf_is_backend_netns()) {
-		/*
-		 * With netns VRFs the same ifname can exist in more than one
-		 * namespace, so a scan would pick an arbitrary link.  Match
-		 * "show ipv6 nd ra-interfaces" and take the default VRF.
-		 */
-		ifp = if_lookup_by_name(ifname, VRF_DEFAULT);
-	} else {
-		/*
-		 * vrf-lite keeps every interface in one namespace, so the name
-		 * is unambiguous and the scan resolves it wherever it is
-		 * enslaved.  The vrf argument is rejected on this backend
-		 * above, so this is the only way to reach an interface that is
-		 * not in the default VRF.
-		 */
-		RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
-			ifp = if_lookup_by_name(ifname, vrf->vrf_id);
-			if (ifp)
-				break;
-		}
-	}
+	/* Interface names are unique across VRFs. */
+	ifp = if_lookup_by_name_all_vrf(ifname);
 
 	if (!ifp) {
 		vty_out(vty, "%% Interface %s not found\n", ifname);

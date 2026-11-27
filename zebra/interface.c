@@ -788,12 +788,9 @@ void if_delete_update(struct interface **pifp)
 	if_delete_connected(ifp);
 
 	/* if the ifp is in a vrf, move it to default so vrf can be deleted if
-	 * desired. This operation is not done for netns implementation to avoid
-	 * collision with interface with the same name in the default vrf (can
-	 * occur with this implementation whereas it is not possible with
-	 * vrf-lite).
+	 * desired.
 	 */
-	if (ifp->vrf->vrf_id && !vrf_is_backend_netns())
+	if (ifp->vrf->vrf_id)
 		if_handle_vrf_change(ifp, VRF_DEFAULT);
 
 	/* Send out notification on interface delete. */
@@ -2039,7 +2036,7 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 		else if (IS_ZEBRA_IF_VXLAN(ifp))
 			zebra_l2_vxlanif_del(ifp);
 
-		if (zif_type == ZEBRA_IF_VRF && !vrf_is_backend_netns())
+		if (zif_type == ZEBRA_IF_VRF)
 			vrf = ifp->vrf;
 
 		if_delete_update(&ifp);
@@ -2067,7 +2064,7 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 		uint32_t cchanges;
 
 		/* If VRF, create or update the VRF structure itself. */
-		if (zif_type == ZEBRA_IF_VRF && !vrf_is_backend_netns()) {
+		if (zif_type == ZEBRA_IF_VRF) {
 			uint32_t tableid = dplane_ctx_get_ifp_table_id(ctx);
 
 			frrtrace(4, frr_zebra, if_vrf_change, ifindex, name, tableid, 1);
@@ -3765,40 +3762,17 @@ DEFPY (show_interface_name_vrf_all,
        VRF_ALL_CMD_HELP_STR
        JSON_STR)
 {
-	struct interface *ifp = NULL;
-	struct interface *ifptmp;
-	struct vrf *vrf;
+	struct interface *ifp;
 	json_object *json = NULL;
-	int count = 0;
 
 	interface_update_stats();
 
-	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
-		ifptmp = if_lookup_by_name_vrf(ifname, vrf);
-		if (ifptmp) {
-			ifp = ifptmp;
-			count++;
-			if (!vrf_is_backend_netns())
-				break;
-		}
-	}
-
+	ifp = if_lookup_by_name_all_vrf(ifname);
 	if (ifp == NULL) {
 		if (uj)
 			vty_out(vty, "{}\n");
 		else
 			vty_out(vty, "%% Can't find interface %s\n", ifname);
-		return CMD_WARNING;
-	}
-	if (count > 1) {
-		if (uj) {
-			vty_out(vty, "{}\n");
-		} else {
-			vty_out(vty,
-				"%% There are multiple interfaces with name %s\n",
-				ifname);
-			vty_out(vty, "%% You must specify the VRF name\n");
-		}
 		return CMD_WARNING;
 	}
 
