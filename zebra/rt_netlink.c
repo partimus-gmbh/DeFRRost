@@ -1391,7 +1391,7 @@ int netlink_route_change(struct nlmsghdr *h, int startup, void *arg)
 }
 
 /* Request for specific route information from the kernel */
-static int netlink_request_route(const struct netlink_table *t, const struct netlink_read *rd)
+static int netlink_request_route(const struct netlink_table *t, struct netlink_read *rd)
 {
 	struct {
 		struct nlmsghdr n;
@@ -3670,7 +3670,7 @@ int netlink_nexthop_change(struct nlmsghdr *h, int startup, void *arg)
  *
  * Return:	Result status
  */
-static int netlink_request_nexthop(const struct netlink_table *t, const struct netlink_read *rd)
+static int netlink_request_nexthop(const struct netlink_table *t, struct netlink_read *rd)
 {
 	struct {
 		struct nlmsghdr n;
@@ -4066,7 +4066,7 @@ static int netlink_macfdb_table(struct nlmsghdr *h, int startup, void *arg)
 }
 
 /* Request for MAC FDB information from the kernel */
-static int netlink_request_macs(const struct netlink_table *t, const struct netlink_read *rd)
+static int netlink_request_macs(const struct netlink_table *t, struct netlink_read *rd)
 {
 	ifindex_t master_ifindex = t->arg;
 	struct {
@@ -4123,10 +4123,10 @@ static int netlink_macfdb_read(struct nlsock *nl, const struct zebra_dplane_info
 /* Request for MAC FDB for a specific MAC address in VLAN from the kernel.
  * Called from the dplane pthread.
  */
-static int netlink_request_specific_mac(struct nlsock *nl, const struct netlink_read *rd,
-					int family, int type, ifindex_t ifindex,
-					const struct ethaddr *mac, vlanid_t vid, vni_t vni,
-					uint8_t flags, bool vlan_aware, bool is_vxlan)
+static int netlink_request_specific_mac(struct nlsock *nl, struct netlink_read *rd, int family,
+					int type, ifindex_t ifindex, const struct ethaddr *mac,
+					vlanid_t vid, vni_t vni, uint8_t flags, bool vlan_aware,
+					bool is_vxlan)
 {
 	struct {
 		struct nlmsghdr n;
@@ -4179,37 +4179,30 @@ static int netlink_request_specific_mac(struct nlsock *nl, const struct netlink_
 static int netlink_macfdb_read_specific_mac(struct nlsock *nl,
 					    const struct zebra_dplane_info *dp_info,
 					    ifindex_t br_ifindex, const struct ethaddr *mac,
-					    vlanid_t vid, bool vlan_aware, int *nl_err)
+					    vlanid_t vid, bool vlan_aware)
 {
-	int ret = 0;
 	struct netlink_read rd = netlink_read_reserved(dp_info, NETLINK_EXPECT_ONE);
+	int sent;
 
 	/* Get bridge FDB table for specific bridge - we do the VLAN filtering.
 	 */
-	ret = netlink_request_specific_mac(nl, &rd, AF_BRIDGE, RTM_GETNEIGH, br_ifindex, mac, vid,
-					   0, 0, vlan_aware, false);
-	if (ret < 0)
-		return ret;
-
-	return netlink_parse_read(netlink_macfdb_table, nl, dp_info, &rd, false, NULL, nl_err);
+	sent = netlink_request_specific_mac(nl, &rd, AF_BRIDGE, RTM_GETNEIGH, br_ifindex, mac, vid,
+					    0, 0, vlan_aware, false);
+	return netlink_read_entry(netlink_macfdb_table, nl, dp_info, &rd, sent);
 }
 
 static int netlink_macfdb_read_mcast_for_vni(struct nlsock *nl,
 					     const struct zebra_dplane_info *dp_info,
-					     ifindex_t ifindex, vni_t vni, bool is_vxlan,
-					     int *nl_err)
+					     ifindex_t ifindex, vni_t vni, bool is_vxlan)
 {
-	struct ethaddr mac = {.octet = {0}};
-	int ret = 0;
+	struct ethaddr mac = { .octet = { 0 } };
 	struct netlink_read rd = netlink_read_reserved(dp_info, NETLINK_EXPECT_ONE);
+	int sent;
 
 	/* Get specific FDB entry for BUM handling, if any */
-	ret = netlink_request_specific_mac(nl, &rd, AF_BRIDGE, RTM_GETNEIGH, ifindex, &mac, 0, vni,
-					   NTF_SELF, false, is_vxlan);
-	if (ret < 0)
-		return ret;
-
-	return netlink_parse_read(netlink_macfdb_table, nl, dp_info, &rd, false, NULL, nl_err);
+	sent = netlink_request_specific_mac(nl, &rd, AF_BRIDGE, RTM_GETNEIGH, ifindex, &mac, 0,
+					    vni, NTF_SELF, false, is_vxlan);
+	return netlink_read_entry(netlink_macfdb_table, nl, dp_info, &rd, sent);
 }
 
 void kernel_read_macfdb(struct zebra_dplane_ctx *ctx)
@@ -4230,33 +4223,28 @@ void kernel_read_macfdb(struct zebra_dplane_ctx *ctx)
 	const struct ethaddr *mac = dplane_ctx_get_macfdb_read_mac(ctx);
 	bool vlan_aware = dplane_ctx_get_macfdb_read_vlan_aware(ctx);
 	bool is_vxlan = dplane_ctx_get_macfdb_read_is_vxlan(ctx);
-	int nl_err = 0;
-	int ret;
+	int err; /* the read's one error, the kernel's or the socket's, 0: none */
 
 	if (!is_zero_mac(mac))
-		ret = netlink_macfdb_read_specific_mac(nl, dp_info, br_ifindex, mac, vid,
-						       vlan_aware, &nl_err);
+		err = netlink_macfdb_read_specific_mac(nl, dp_info, br_ifindex, mac, vid,
+						       vlan_aware);
 	else if (vni)
-		ret = netlink_macfdb_read_mcast_for_vni(nl, dp_info, ifindex, vni, is_vxlan,
-							&nl_err);
+		err = netlink_macfdb_read_mcast_for_vni(nl, dp_info, ifindex, vni, is_vxlan);
 	else if (ifindex)
-		ret = nl_err = netlink_macfdb_read(nl, dp_info, br_ifindex, vlan_aware ? vid : 0,
-						   false);
+		err = netlink_macfdb_read(nl, dp_info, br_ifindex, vlan_aware ? vid : 0, false);
 	else
-		ret = nl_err = netlink_macfdb_read(nl, dp_info, 0, 0, true);
+		err = netlink_macfdb_read(nl, dp_info, 0, 0, true);
 
 	/*
-	 * Pass any error reported by the kernel up to the main pthread, a
-	 * request or reply that was lost as EIO.
+	 * The error goes up to the main pthread as it is: the dplane asks
+	 * again for one that can pass (dplane_ctx_read_again()).
 	 */
-	if (nl_err)
-		dplane_ctx_set_errno(ctx, -nl_err);
-	else if (ret < 0)
-		dplane_ctx_set_errno(ctx, EIO);
+	if (err)
+		dplane_ctx_set_errno(ctx, -err);
 
 	/* a read that did not get its whole reply failed, a table's took no entry */
-	dplane_ctx_set_status(ctx, ret < 0 || nl_err ? ZEBRA_DPLANE_REQUEST_FAILURE
-						     : ZEBRA_DPLANE_REQUEST_SUCCESS);
+	dplane_ctx_set_status(ctx,
+			      err ? ZEBRA_DPLANE_REQUEST_FAILURE : ZEBRA_DPLANE_REQUEST_SUCCESS);
 }
 
 /*
@@ -4522,7 +4510,7 @@ static int netlink_neigh_table(struct nlmsghdr *h, int startup, void *arg)
 }
 
 /* Request for IP neighbor information from the kernel */
-static int netlink_request_neigh(const struct netlink_table *t, const struct netlink_read *rd)
+static int netlink_request_neigh(const struct netlink_table *t, struct netlink_read *rd)
 {
 	ifindex_t ifindex = t->arg;
 	struct {
@@ -4550,7 +4538,7 @@ static int netlink_request_neigh(const struct netlink_table *t, const struct net
  * Request for a specific IP in VLAN (SVI) device from IP Neighbor table,
  * read using netlink interface.
  */
-static int netlink_request_specific_neigh_in_vlan(struct nlsock *nl, const struct netlink_read *rd,
+static int netlink_request_specific_neigh_in_vlan(struct nlsock *nl, struct netlink_read *rd,
 						  int type, const struct ipaddr *ip,
 						  ifindex_t ifindex)
 {
@@ -4598,8 +4586,7 @@ void kernel_read_neigh(struct zebra_dplane_ctx *ctx)
 	struct nlsock *nl;
 	struct netlink_read rd;
 	ifindex_t ifindex;
-	int ret;
-	int nl_err = 0;
+	int err; /* the read's one error, the kernel's or the socket's, 0: none */
 
 	nl = kernel_netlink_nlsock_lookup(dplane_ctx_get_ns_sock(ctx));
 	if (!nl) {
@@ -4612,11 +4599,11 @@ void kernel_read_neigh(struct zebra_dplane_ctx *ctx)
 
 	/* the context's one request: a single address or a table */
 	if (ip->ipa_type != IPADDR_NONE) {
+		int sent;
+
 		rd = netlink_read_reserved(dp_info, NETLINK_EXPECT_ONE);
-		ret = netlink_request_specific_neigh_in_vlan(nl, &rd, RTM_GETNEIGH, ip, ifindex);
-		if (ret >= 0)
-			ret = netlink_parse_read(netlink_neigh_table, nl, dp_info, &rd, false,
-						 NULL, &nl_err);
+		sent = netlink_request_specific_neigh_in_vlan(nl, &rd, RTM_GETNEIGH, ip, ifindex);
+		err = netlink_read_entry(netlink_neigh_table, nl, dp_info, &rd, sent);
 	} else {
 		/* the neighbors of an interface, or all of them */
 		const struct netlink_table t = {
@@ -4632,24 +4619,22 @@ void kernel_read_neigh(struct zebra_dplane_ctx *ctx)
 			.startup = !ifindex,
 		};
 
-		ret = nl_err = netlink_table_read(&t);
+		err = netlink_table_read(&t);
 		/* the neighbors zebra starts with, or it does not start */
-		if (nl_err && dplane_ctx_is_startup_read(ctx))
-			netlink_startup_stop(t.what, nl_err);
+		if (err && dplane_ctx_is_startup_read(ctx))
+			netlink_startup_stop(t.what, err);
 	}
 
 	/*
-	 * Pass any error reported by the kernel up to the main pthread, a
-	 * request or reply that was lost as EIO.
+	 * The error goes up to the main pthread as it is: the dplane asks
+	 * again for one that can pass (dplane_ctx_read_again()).
 	 */
-	if (nl_err)
-		dplane_ctx_set_errno(ctx, -nl_err);
-	else if (ret < 0)
-		dplane_ctx_set_errno(ctx, EIO);
+	if (err)
+		dplane_ctx_set_errno(ctx, -err);
 
 	/* a read that did not get its whole reply failed, a table's took no entry */
-	dplane_ctx_set_status(ctx, ret < 0 || nl_err ? ZEBRA_DPLANE_REQUEST_FAILURE
-						     : ZEBRA_DPLANE_REQUEST_SUCCESS);
+	dplane_ctx_set_status(ctx,
+			      err ? ZEBRA_DPLANE_REQUEST_FAILURE : ZEBRA_DPLANE_REQUEST_SUCCESS);
 }
 
 int netlink_neigh_change(struct nlmsghdr *h)

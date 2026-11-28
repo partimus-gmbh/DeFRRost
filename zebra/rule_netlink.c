@@ -371,7 +371,7 @@ int netlink_rule_change(struct nlmsghdr *h, int startup, void *arg)
 /*
  * Request rules from the kernel
  */
-static int netlink_request_rules(const struct netlink_table *t, const struct netlink_read *rd)
+static int netlink_request_rules(const struct netlink_table *t, struct netlink_read *rd)
 {
 	struct {
 		struct nlmsghdr n;

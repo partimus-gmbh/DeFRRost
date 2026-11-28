@@ -314,7 +314,7 @@ int netlink_sr_tunsrc_reply_read(struct nlmsghdr *h, int startup, void *arg)
  *
  * Return:	Result status
  */
-static int netlink_request_sr_tunsrc(struct zebra_ns *zns, const struct netlink_read *rd)
+static int netlink_request_sr_tunsrc(struct zebra_ns *zns, struct netlink_read *rd)
 {
 	struct genl_request req = { 0 };
 

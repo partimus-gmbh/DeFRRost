@@ -30,6 +30,7 @@
 
 #include "zebra/ge_netlink.h"
 #include "zebra/if_netlink.h"
+#include "zebra/interface.h"
 #include "zebra/kernel_netlink.h"
 #include "zebra/netconf_netlink.h"
 #include "zebra/rt.h"
@@ -101,17 +102,19 @@ static useconds_t gate_delay;
 
 /* the test's kernel for a message sent on f, under fk_mtx */
 static void (*fk_respond)(struct fake_sock *f, const struct nlmsghdr *h);
-/* a datagram with a message it matches is not sent: ENOBUFS, NULL: none */
+/* a datagram with a message it matches is not sent: fk_errno, NULL: none */
 static bool (*fk_send_fails)(const struct nlmsghdr *h);
 /*
  * The socket's pending error, as after an overrun: the size probe
  * (recv(MSG_PEEK)) or the recvmsg() with this number since fk_clear()
- * fails with ENOBUFS and takes no datagram, 0: none. fk_recvmsg_fails:
- * every recvmsg() does.
+ * fails with fk_errno and takes no datagram, 0: none. fk_peek_fails,
+ * fk_recvmsg_fails: every size probe, every recvmsg() does.
  */
 static int fk_peek_fail_at, fk_recvmsg_fail_at;
 static int fk_peeks, fk_recvmsgs;
-static bool fk_recvmsg_fails;
+static bool fk_peek_fails, fk_recvmsg_fails;
+/* the errno of a send, a probe or a receive made to fail: ENOBUFS from fk_clear() on */
+static int fk_errno = ENOBUFS;
 
 static struct fake_sock *fk_of(int fd)
 {
@@ -255,7 +258,7 @@ ssize_t sendmsg(int fd, const struct msghdr *msg, int flags)
 	for (h = (struct nlmsghdr *)buf; FK_MSG_OK(h, rest); h = NLMSG_NEXT(h, rest))
 		if (fk_send_fails && fk_send_fails(h)) {
 			pthread_mutex_unlock(&fk_mtx);
-			errno = ENOBUFS;
+			errno = fk_errno;
 			return -1;
 		}
 	rest = len;
@@ -315,7 +318,7 @@ ssize_t recvmsg(int fd, struct msghdr *msg, int flags)
 	pthread_mutex_lock(&fk_mtx);
 	if (fk_recvmsg_fails || ++fk_recvmsgs == fk_recvmsg_fail_at) {
 		pthread_mutex_unlock(&fk_mtx);
-		errno = ENOBUFS;
+		errno = fk_errno;
 		return -1;
 	}
 	n = fk_take(f, msg->msg_iov[0].iov_base, msg->msg_iov[0].iov_len, flags & MSG_PEEK);
@@ -341,9 +344,9 @@ ssize_t recv(int fd, void *buf, size_t len, int flags)
 		return real(fd, buf, len, flags);
 	}
 	pthread_mutex_lock(&fk_mtx);
-	if ((flags & MSG_PEEK) && ++fk_peeks == fk_peek_fail_at) {
+	if ((flags & MSG_PEEK) && (fk_peek_fails || ++fk_peeks == fk_peek_fail_at)) {
 		pthread_mutex_unlock(&fk_mtx);
-		errno = ENOBUFS;
+		errno = fk_errno;
 		return -1;
 	}
 	n = fk_take(f, buf, len, flags & MSG_PEEK);
@@ -381,7 +384,8 @@ static void fk_clear(void (*respond)(struct fake_sock *f, const struct nlmsghdr 
 	fk_send_fails = NULL;
 	fk_peek_fail_at = fk_recvmsg_fail_at = 0;
 	fk_peeks = fk_recvmsgs = 0;
-	fk_recvmsg_fails = false;
+	fk_peek_fails = fk_recvmsg_fails = false;
+	fk_errno = ENOBUFS;
 	pthread_mutex_unlock(&fk_mtx);
 }
 
@@ -951,6 +955,13 @@ static void socket_error_pending(void)
 	fk_peek_fail_at = 1;
 }
 
+/* the same, with the errno of a datagram that does not fit */
+static void event_datagram_cut(void)
+{
+	fk_peek_fail_at = 1;
+	fk_errno = EMSGSIZE;
+}
+
 static void read_events(struct zebra_ns *zns)
 {
 	struct zebra_dplane_info info = { .sock = zns->netlink_dplane_in.sock };
@@ -968,6 +979,8 @@ static void events_lost(void)
 	fk_clear(fk_default);
 	read_events(zebra_ns_get());
 	assert(stops_zebra(fk_default, socket_error_pending, read_events));
+	/* a datagram that could not be received is a lost event like any other */
+	assert(stops_zebra(fk_default, event_datagram_cut, read_events));
 }
 
 static void overrun_at_probe(void)
@@ -1004,7 +1017,7 @@ static void tunnels_einval(struct fake_sock *f, const struct nlmsghdr *h)
 	fk_default(f, h);
 }
 
-static int request_tunnels(const struct netlink_table *t, const struct netlink_read *rd)
+static int request_tunnels(const struct netlink_table *t, struct netlink_read *rd)
 {
 	struct {
 		struct nlmsghdr n;
@@ -1339,6 +1352,220 @@ static void scoped_read_asked_again(void)
 	assert(count_type(&fk[FK_OUT], RTM_GETNEIGH) == 1);
 }
 
+/* The ways the error of a read comes to zebra. */
+enum err_way {
+	BY_SEND,    /* the request is not sent */
+	BY_PROBE,   /* the size probe of the reply fails */
+	BY_RECEIVE, /* the receive of the reply fails */
+	BY_REPLY,   /* the kernel answers with the error */
+	ERR_WAYS,
+};
+
+static int neigh_sends_to_fail;
+
+static bool fail_neigh_sends(const struct nlmsghdr *h)
+{
+	return h->nlmsg_type == RTM_GETNEIGH && neigh_sends_to_fail-- > 0;
+}
+
+/*
+ * The kernel answers the first reply_errors neighbor or FDB requests with
+ * reply_errno, then with the end of the table, or for a single entry with
+ * one zebra takes nothing from (it has no address).
+ */
+static void neigh_refused_at_first(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	struct ndmsg ndm = { .ndm_family = AF_INET, .ndm_ifindex = 7, .ndm_type = RTN_UNICAST };
+
+	if (h->nlmsg_type != RTM_GETNEIGH)
+		fk_default(f, h);
+	else if (reply_errors-- > 0)
+		fk_error(f, h, h->nlmsg_seq, -reply_errno);
+	else if ((h->nlmsg_flags & NLM_F_DUMP) == NLM_F_DUMP)
+		fk_done(f, h->nlmsg_seq, 0);
+	else
+		fk_reply(f, RTM_NEWNEIGH, 0, h->nlmsg_seq, &ndm, sizeof(ndm));
+}
+
+/* A kernel that answers neighbor requests, but the next one fails with err, by way. */
+static void neigh_fails_once(enum err_way way, int err)
+{
+	reply_errors = 0;
+	fk_clear(neigh_refused_at_first);
+	fk_errno = err;
+	switch (way) {
+	case BY_SEND:
+		neigh_sends_to_fail = 1;
+		fk_send_fails = fail_neigh_sends;
+		break;
+	case BY_PROBE:
+		fk_peek_fail_at = 1;
+		break;
+	case BY_RECEIVE:
+		fk_recvmsg_fail_at = 1;
+		break;
+	case BY_REPLY:
+		reply_errno = err;
+		reply_errors = 1;
+		break;
+	case ERR_WAYS:
+		break;
+	}
+}
+
+/* the scoped reads of the test: a neighbor, a VLAN's neighbors, a MAC, a bridge's MACs */
+enum { READ_NEIGH, READ_NEIGHS, READ_MAC, READ_MACS, SCOPED_READS };
+
+static void scoped_read(int which)
+{
+	static struct zebra_if br_zif;
+	static struct interface br_if = { .ifindex = 9, .info = &br_zif };
+	static struct interface port_if = { .ifindex = 7 };
+	static const struct ipaddr ip = { .ipa_type = IPADDR_V4 };
+	static const struct ethaddr mac = { .octet = { 2, 0, 0, 0, 0, 1 } };
+	struct zebra_ns *zns = zebra_ns_get();
+
+	switch (which) {
+	case READ_NEIGH:
+		dplane_neigh_read_specific_ip(zns, &ip, &port_if);
+		break;
+	case READ_NEIGHS:
+		dplane_neigh_read_for_vlan(zns, &port_if);
+		break;
+	case READ_MAC:
+		dplane_fdb_read_specific_mac(zns, &br_if, &mac, 0);
+		break;
+	case READ_MACS:
+		dplane_fdb_read_for_bridge(zns, &port_if, &br_if, 0);
+		break;
+	}
+}
+
+/*
+ * The error of a scoped read is the read's own, whichever way it comes:
+ * the request is not sent, the size probe or the receive of the reply
+ * fails, or the kernel answers with it. One that cannot pass (EPERM)
+ * comes back at once: the context failed with that errno, after one
+ * request at most, and it is not asked again (a context that is asked
+ * again does not come back failed). One that can pass (ENOBUFS) does not
+ * come back: the read is asked again, and comes back once, done.
+ */
+static void scoped_read_keeps_errno(void)
+{
+	struct zebra_dplane_ctx *r[1];
+
+	for (int which = 0; which < SCOPED_READS; which++)
+		for (enum err_way way = 0; way < ERR_WAYS; way++) {
+			/* the requests that came to the kernel before the error */
+			int came = way != BY_SEND;
+
+			neigh_fails_once(way, EPERM);
+			scoped_read(which);
+			take_results(r, 1);
+			assert(dplane_ctx_get_status(r[0]) == ZEBRA_DPLANE_REQUEST_FAILURE);
+			assert(dplane_ctx_get_errno(r[0]) == EPERM);
+			free_results(r, 1);
+			assert(count_type(&fk[FK_OUT], RTM_GETNEIGH) == came);
+
+			/* the neighbor reads have a reply the test's zebra can take */
+			if (which != READ_NEIGH && which != READ_NEIGHS)
+				continue;
+			neigh_fails_once(way, ENOBUFS);
+			scoped_read(which);
+			pump_main_until(1);
+			take_results(r, 1);
+			assert(dplane_ctx_get_status(r[0]) == ZEBRA_DPLANE_REQUEST_SUCCESS);
+			free_results(r, 1);
+			assert(count_type(&fk[FK_OUT], RTM_GETNEIGH) == came + 1);
+		}
+}
+
+/*
+ * The errno of a receive that failed is the one the read's caller gets,
+ * before anybody decides to ask again: EMSGSIZE, which the receive once
+ * took for "nothing to read" (and the caller then for EIO), as ENOBUFS and
+ * EPERM. For a single entry it is what netlink_read_entry() returns, which
+ * a scoped reader puts into its context. For a table it is the errno of
+ * the context of an EVPN replay read, which comes back failed and is not
+ * asked again by the dplane: after ten reads for an errno that can pass,
+ * after one for EPERM.
+ */
+static void receive_errno_reaches_caller(void)
+{
+	static const int errnos[] = { EMSGSIZE, ENOBUFS, EPERM };
+	struct zebra_ns *zns = zebra_ns_get();
+	struct zebra_dplane_info dp_info;
+	struct zebra_dplane_ctx *r[1];
+
+	zebra_dplane_info_from_zns(&dp_info, zns, true);
+	for (size_t i = 0; i < array_size(errnos); i++)
+		for (enum err_way way = BY_PROBE; way <= BY_RECEIVE; way++) {
+			struct {
+				struct nlmsghdr n;
+				struct ndmsg ndm;
+			} req = { .n = { .nlmsg_len = NLMSG_LENGTH(sizeof(struct ndmsg)),
+					 .nlmsg_type = RTM_GETNEIGH,
+					 .nlmsg_flags = NLM_F_REQUEST },
+				  .ndm = { .ndm_family = AF_INET, .ndm_ifindex = 7 } };
+			struct netlink_read rd;
+			int sent;
+
+			neigh_fails_once(way, errnos[i]);
+			rd = netlink_read_next(&zns->netlink_cmd, NETLINK_EXPECT_ONE);
+			sent = netlink_request(&zns->netlink_cmd, &req, &rd);
+			assert(sent == 0);
+			assert(netlink_read_entry(no_entry, &zns->netlink_cmd, &dp_info, &rd,
+						  sent) == -errnos[i]);
+
+			reply_errors = 0;
+			fk_clear(neigh_refused_at_first);
+			fk_errno = errnos[i];
+			if (way == BY_PROBE)
+				fk_peek_fails = true;
+			else
+				fk_recvmsg_fails = true;
+			dplane_neigh_read(zns, true);
+			take_results(r, 1);
+			assert(dplane_ctx_get_status(r[0]) == ZEBRA_DPLANE_REQUEST_FAILURE);
+			assert(dplane_ctx_get_errno(r[0]) == errnos[i]);
+			free_results(r, 1);
+			assert(count_type(&fk[FK_OUT], RTM_GETNEIGH) ==
+			       (dplane_read_errno_can_pass(errnos[i]) ? NETLINK_TABLE_TRIES : 1));
+		}
+}
+
+static void link_send_refused(void)
+{
+	link_sends_to_fail = 1;
+	fk_send_fails = fail_link_sends;
+	fk_errno = EPERM;
+}
+
+static void probe_refused(void)
+{
+	fk_peek_fail_at = 1;
+	fk_errno = EPERM;
+}
+
+static void receive_refused(void)
+{
+	fk_recvmsg_fail_at = 1;
+	fk_errno = EPERM;
+}
+
+/*
+ * Startup's link read gets EPERM once, from the send, the size probe or
+ * the receive: zebra stops as it does when the kernel answers with EPERM
+ * (reply_error_passes()). It does not read again, which would work here:
+ * the errno of the socket is the read's error, not one made up for it.
+ */
+static void startup_socket_refuses(void)
+{
+	assert(stops_zebra(fk_default, link_send_refused, interface_list));
+	assert(stops_zebra(fk_default, probe_refused, interface_list));
+	assert(stops_zebra(fk_default, receive_refused, interface_list));
+}
+
 /*
  * The SRv6 source address setter: an encode failure (no SEG6 family yet)
  * sends nothing and fails the context, then the startup GET and the
@@ -1459,6 +1686,9 @@ static const struct {
 	{ "events_lost", events_lost },
 	{ "reply_error_passes", reply_error_passes },
 	{ "scoped_read_asked_again", scoped_read_asked_again },
+	{ "scoped_read_keeps_errno", scoped_read_keeps_errno },
+	{ "receive_errno_reaches_caller", receive_errno_reaches_caller },
+	{ "startup_socket_refuses", startup_socket_refuses },
 	{ "startup_netconf_read", startup_netconf_read },
 	{ "startup_neigh_read", startup_neigh_read },
 	{ "startup_absent_tables", startup_absent_tables },
@@ -1470,6 +1700,7 @@ static const struct {
 int main(int argc, char **argv)
 {
 	struct zebra_ns *zns = zebra_ns_get();
+	int ran = 0;
 
 	/* no user to switch to, no capabilities: privs only nest */
 	zprivs_preinit(&zserv_privs);
@@ -1493,9 +1724,12 @@ int main(int argc, char **argv)
 		child_neigh();
 
 	for (size_t i = 0; i < array_size(scenarios); i++)
-		if (argc < 2 || !strcmp(argv[1], scenarios[i].name))
+		if (argc < 2 || !strcmp(argv[1], scenarios[i].name)) {
 			scenarios[i].run();
-	_exit(0);
+			ran++;
+		}
+	/* a name that is no scenario's ran nothing: that is no pass */
+	_exit(ran ? 0 : 2);
 }
 #else
 int main(void)

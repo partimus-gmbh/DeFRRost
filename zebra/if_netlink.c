@@ -781,7 +781,7 @@ static uint8_t netlink_parse_lacp_bypass(struct rtattr **linkinfo)
 }
 
 /* Request for specific interface or address information from the kernel */
-static int netlink_request_intf_addr(const struct netlink_table *t, const struct netlink_read *rd)
+static int netlink_request_intf_addr(const struct netlink_table *t, struct netlink_read *rd)
 {
 	struct nlsock *netlink_cmd = t->nl;
 	int family = t->family, type = t->type;
@@ -1571,7 +1571,7 @@ void interface_list_second(struct zebra_ns *zns)
  *
  * Return:	Result status
  */
-static int netlink_request_tunneldump(const struct netlink_table *t, const struct netlink_read *rd)
+static int netlink_request_tunneldump(const struct netlink_table *t, struct netlink_read *rd)
 {
 	struct {
 		struct nlmsghdr n;
@@ -1844,7 +1844,7 @@ int netlink_vlan_change(struct nlmsghdr *h, int startup, void *arg)
  *
  * Return:	Result status
  */
-static int netlink_request_vlan(const struct netlink_table *t, const struct netlink_read *rd)
+static int netlink_request_vlan(const struct netlink_table *t, struct netlink_read *rd)
 {
 	struct {
 		struct nlmsghdr n;

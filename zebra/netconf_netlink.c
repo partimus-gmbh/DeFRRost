@@ -145,7 +145,7 @@ int netlink_netconf_change(struct nlmsghdr *h, int startup, void *arg)
 	return 0;
 }
 
-static int netlink_request_netconf(const struct netlink_table *t, const struct netlink_read *rd)
+static int netlink_request_netconf(const struct netlink_table *t, struct netlink_read *rd)
 {
 	struct {
 		struct nlmsghdr n;

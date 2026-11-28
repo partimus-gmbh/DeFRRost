@@ -7070,7 +7070,7 @@ bool dplane_read_errno_can_pass(int err)
 	switch (err) {
 	case EINTR:    /* the kernel interrupted the dump */
 	case EMSGSIZE: /* a datagram was cut */
-	case EIO:      /* the reply never ended, the request or a datagram was lost */
+	case EIO:      /* the reply never ended, with no error to tell why */
 	case EBUSY:    /* another dump runs on the socket */
 	case ENOBUFS:  /* the kernel had no buffer for the dump */
 	case ENOMEM:

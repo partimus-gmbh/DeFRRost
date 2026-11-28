@@ -68,6 +68,7 @@ struct netlink_read {
 	bool done;		    /* the reply's last message came */
 	bool truncated;		    /* a datagram was cut */
 	int status;		    /* the first error a message reported */
+	int sock_err;		    /* the errno of its send or receive that failed */
 };
 
 /* Account for a message of the read's reply. */
@@ -84,13 +85,19 @@ static inline void netlink_read_msg(struct netlink_read *rd, const struct nlmsgh
 
 /*
  * 0 for a read that has the whole reply, else a negative errno: the error
- * a message reported, -EMSGSIZE for a cut datagram, -EIO for a read that
- * ended before the reply's last message.
+ * a message reported, the errno of the send or receive that failed,
+ * -EMSGSIZE for a cut datagram, -EIO for a read that ended before the
+ * reply's last message with no error to tell why. -EIO is the only errno
+ * made up here: an error the kernel or the socket gave is passed on as it
+ * is, so that whoever decides on it (dplane_read_errno_can_pass()) decides
+ * on the real one.
  */
 static inline int netlink_read_result(const struct netlink_read *rd)
 {
 	if (rd->status)
 		return rd->status;
+	if (rd->sock_err)
+		return -rd->sock_err;
 	if (rd->truncated)
 		return -EMSGSIZE;
 	if (!rd->done && rd->expect != NETLINK_EXPECT_ERRORS)
@@ -162,17 +169,32 @@ extern struct netlink_read netlink_read_reserved(const struct zebra_dplane_info 
 						 enum netlink_expect expect);
 /* Stamp the request n of the read rd, sent from pid (netlink_reply.c). */
 extern void netlink_read_stamp(const struct netlink_read *rd, struct nlmsghdr *n, uint32_t pid);
-/* Send the request req of the read rd on nl. */
-extern int netlink_request(struct nlsock *nl, void *req, const struct netlink_read *rd);
+/*
+ * Send the request req of the read rd on nl. -1 if it was not sent, the
+ * errno of the send is then the read's (rd->sock_err).
+ */
+extern int netlink_request(struct nlsock *nl, void *req, struct netlink_read *rd);
 /*
  * Read the reply to the request of rd, the whole reply and its messages
  * only: each goes to filter. A read that did not get its whole reply
- * fails (-1), also one the kernel interrupted or ended with an error.
- * *nl_err is netlink_read_result() of it unless set already.
+ * fails (-1), also one the kernel interrupted or ended with an error, and
+ * one whose receive failed. *nl_err is netlink_read_result() of it unless
+ * set already.
  */
 extern int netlink_parse_read(netlink_parse_filter_t filter, struct nlsock *nl,
 			      const struct zebra_dplane_info *dp_info, struct netlink_read *rd,
 			      bool startup, void *arg, int *nl_err);
+/*
+ * The reply to a request for one entry, which went out with the result
+ * sent (netlink_request(), or the function that built the request). 0:
+ * the reply was read whole and its entry went to filter. Else the read's
+ * one error, a negative errno, whichever way it came: the kernel's answer,
+ * the errno of the send or receive that failed, -EINVAL for a request
+ * that could not be built, or netlink_read_result().
+ */
+extern int netlink_read_entry(netlink_parse_filter_t filter, struct nlsock *nl,
+			      const struct zebra_dplane_info *dp_info, struct netlink_read *rd,
+			      int sent);
 
 /* How often a table is read before the read fails. */
 #define NETLINK_TABLE_TRIES 10
@@ -180,8 +202,7 @@ extern int netlink_parse_read(netlink_parse_filter_t filter, struct nlsock *nl,
 struct netlink_table;
 
 /* Send the request for t stamped for rd. */
-typedef int (*netlink_table_request_t)(const struct netlink_table *t,
-				       const struct netlink_read *rd);
+typedef int (*netlink_table_request_t)(const struct netlink_table *t, struct netlink_read *rd);
 
 /* A table of the kernel to read: what to ask for, and what takes its entries. */
 struct netlink_table {
@@ -207,10 +228,11 @@ struct netlink_table {
  * lost) is dropped whole and the table is read again, NETLINK_TABLE_TRIES
  * times at most. A filter that fails on an entry does not fail the read.
  *
- * 0: the table was read. A negative errno: no entry went to the filter,
- * either the kernel answered the request with that error (it does not
- * have the table, say) or the last read missed part (-EINTR, -EMSGSIZE,
- * -EIO for a reply that never ended and for a failed send or receive).
+ * 0: the table was read. A negative errno: no entry went to the filter.
+ * It is the error of the last read, the kernel's or the socket's own
+ * errno: one that cannot pass (dplane_read_errno_can_pass(): the kernel
+ * does not have the table, the socket refuses the request) ended the
+ * reads at once, one that can pass ended them after the last try.
  */
 extern int netlink_table_read(const struct netlink_table *t);
 

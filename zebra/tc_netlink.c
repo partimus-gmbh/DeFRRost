@@ -689,7 +689,7 @@ netlink_put_tc_filter_update_msg(struct nl_batch *bth,
 /*
  * Request queue discipline from the kernel
  */
-static int netlink_request_qdiscs(const struct netlink_table *t, const struct netlink_read *rd)
+static int netlink_request_qdiscs(const struct netlink_table *t, struct netlink_read *rd)
 {
 	struct {
 		struct nlmsghdr n;
