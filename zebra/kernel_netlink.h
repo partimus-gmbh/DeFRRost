@@ -84,8 +84,8 @@ static inline void netlink_read_msg(struct netlink_read *rd, const struct nlmsgh
 
 /*
  * 0 for a read that has the whole reply, else a negative errno: the error
- * a message reported, -EMSGSIZE for a cut datagram, -ENODATA for a read
- * that ended before the reply's last message.
+ * a message reported, -EMSGSIZE for a cut datagram, -EIO for a read that
+ * ended before the reply's last message.
  */
 static inline int netlink_read_result(const struct netlink_read *rd)
 {
@@ -94,7 +94,7 @@ static inline int netlink_read_result(const struct netlink_read *rd)
 	if (rd->truncated)
 		return -EMSGSIZE;
 	if (!rd->done && rd->expect != NETLINK_EXPECT_ERRORS)
-		return -ENODATA;
+		return -EIO;
 	return 0;
 }
 
@@ -210,7 +210,7 @@ struct netlink_table {
  * 0: the table was read. A negative errno: no entry went to the filter,
  * either the kernel answered the request with that error (it does not
  * have the table, say) or the last read missed part (-EINTR, -EMSGSIZE,
- * -ENODATA, -EIO for a failed send or receive).
+ * -EIO for a reply that never ended and for a failed send or receive).
  */
 extern int netlink_table_read(const struct netlink_table *t);
 

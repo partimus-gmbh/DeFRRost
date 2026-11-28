@@ -1080,13 +1080,15 @@ int netlink_parse_read(netlink_parse_filter_t filter, struct nlsock *nl,
 }
 
 /*
- * A read that missed part of its table, or was refused because the dump
- * of an earlier read still runs on the socket (the kernel has one dump
- * per socket): reading it again can help.
+ * A read whose error can pass: it missed part of its table, the kernel
+ * could not start the dump now, or the dump of an earlier read still runs
+ * on the socket (the kernel has one dump per socket). Reading it again can
+ * help, whichever way the error came, as an error message, in the dump's
+ * end or from the socket.
  */
 static bool netlink_read_incomplete(int nl_err)
 {
-	return nl_err == -EINTR || nl_err == -EMSGSIZE || nl_err == -ENODATA || nl_err == -EBUSY;
+	return dplane_read_errno_can_pass(-nl_err);
 }
 
 /*

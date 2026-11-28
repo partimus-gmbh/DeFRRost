@@ -24,6 +24,7 @@
 
 #include "lib/frr_pthread.h"
 #include "lib/frrevent.h"
+#include "lib/if.h"
 #include "lib/privs.h"
 #include "lib/tc.h"
 
@@ -419,6 +420,39 @@ static void take_results(struct zebra_dplane_ctx **ctxs, int n)
 		ctxs[i] = dplane_ctx_dequeue(&results);
 	nresults = 0;
 	pthread_mutex_unlock(&res_mtx);
+}
+
+static void pump_stop(struct event *event)
+{
+	bool *stop = EVENT_ARG(event);
+
+	*stop = true;
+}
+
+/*
+ * Run the main pthread's events, which the test otherwise does not, until
+ * n results are in or 10 s passed: the dplane asks for a failed read
+ * again from there.
+ */
+static void pump_main_until(int n)
+{
+	struct event *deadline = NULL;
+	bool stop = false;
+	struct event ev;
+
+	event_add_timer(zrouter.master, pump_stop, &stop, 10, &deadline);
+	while (!stop) {
+		int have;
+
+		pthread_mutex_lock(&res_mtx);
+		have = nresults;
+		pthread_mutex_unlock(&res_mtx);
+		if (have >= n)
+			break;
+		if (event_fetch(zrouter.master, &ev))
+			event_call(&ev);
+	}
+	event_cancel(&deadline);
 }
 
 static void free_results(struct zebra_dplane_ctx **ctxs, int n)
@@ -1209,6 +1243,102 @@ static void child_neigh(void)
 	_exit(0); /* startup went on */
 }
 
+static int reply_errno, reply_errors;
+
+/* the kernel answers the first reply_errors link dumps with the error reply_errno */
+static void links_refused_at_first(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	if (!is_link_dump(h)) {
+		fk_default(f, h);
+		return;
+	}
+	if (reply_errors-- > 0) {
+		fk_error(f, h, h->nlmsg_seq, -reply_errno);
+		return;
+	}
+	fk_link(f, h->nlmsg_seq, 8);
+	fk_link(f, h->nlmsg_seq, 9);
+	fk_done(f, h->nlmsg_seq, 0);
+}
+
+/*
+ * The kernel cannot start the link dump and says so in its reply, an
+ * error message: no buffer, no memory, try again. That passes, the links
+ * are asked for again: two requests, the links of the second, and startup
+ * moves on once. An error that does not pass (EPERM) stops zebra at the
+ * first reply.
+ */
+static void reply_error_passes(void)
+{
+	int errnos[] = { ENOBUFS, ENOMEM, EAGAIN };
+	struct zebra_dplane_ctx *r[3];
+
+	for (size_t i = 0; i < array_size(errnos); i++) {
+		reply_errno = errnos[i];
+		reply_errors = 1;
+		fk_clear(links_refused_at_first);
+		interface_list(zebra_ns_get());
+		take_results(r, 3);
+		assert(dplane_ctx_get_op(r[0]) == DPLANE_OP_INTF_INSTALL);
+		assert(dplane_ctx_get_ifindex(r[0]) == 8);
+		assert(dplane_ctx_get_op(r[1]) == DPLANE_OP_INTF_INSTALL);
+		assert(dplane_ctx_get_ifindex(r[1]) == 9);
+		assert(dplane_ctx_get_op(r[2]) == DPLANE_OP_STARTUP_STAGE);
+		assert(dplane_ctx_get_startup_spot(r[2]) == ZEBRA_DPLANE_INTERFACES_READ);
+		free_results(r, 3);
+		/* the links twice, the bridges once */
+		assert(count_type(&fk[FK_OUT], RTM_GETLINK) == 3);
+	}
+	reply_errno = EPERM;
+	reply_errors = 1;
+	assert(stops_zebra(links_refused_at_first, NULL, interface_list));
+}
+
+static void neigh_absent(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	if (h->nlmsg_type == RTM_GETNEIGH) {
+		fk_error(f, h, h->nlmsg_seq, -ENOENT);
+		return;
+	}
+	fk_default(f, h);
+}
+
+/*
+ * A read of one VLAN's neighbors, as a VNI asks for when it comes up, is
+ * interrupted ten times in a row and fails. Its context does not come
+ * back failed: the read is asked again, and comes back once, done, when
+ * the kernel answers. A read the kernel answers with "no such entry" comes
+ * back at once, failed with that errno, and is not asked again.
+ */
+static void scoped_read_asked_again(void)
+{
+	struct zebra_ns *zns = zebra_ns_get();
+	struct interface vlan_if = { .ifindex = 7 };
+	struct ipaddr ip = { .ipa_type = IPADDR_V4 };
+	struct zebra_dplane_ctx *r[1];
+
+	dump_type = RTM_GETNEIGH;
+	dump_interrupts = NETLINK_TABLE_TRIES;
+	fk_clear(dump_interrupted);
+	dplane_neigh_read_for_vlan(zns, &vlan_if);
+	pump_main_until(1);
+	take_results(r, 1);
+	assert(dplane_ctx_get_op(r[0]) == DPLANE_OP_NEIGH_READ);
+	assert(dplane_ctx_get_status(r[0]) == ZEBRA_DPLANE_REQUEST_SUCCESS);
+	free_results(r, 1);
+	/* ten interrupted reads, then the one that the kernel answers */
+	assert(count_type(&fk[FK_OUT], RTM_GETNEIGH) == NETLINK_TABLE_TRIES + 1);
+	assert(all_distinct(fk[FK_OUT].log, fk[FK_OUT].nlog));
+
+	fk_clear(neigh_absent);
+	dplane_neigh_read_specific_ip(zns, &ip, &vlan_if);
+	take_results(r, 1);
+	assert(dplane_ctx_get_status(r[0]) == ZEBRA_DPLANE_REQUEST_FAILURE);
+	assert(dplane_ctx_get_errno(r[0]) == ENOENT);
+	free_results(r, 1);
+	assert(count_type(&fk[FK_OUT], RTM_GETNEIGH) == 1);
+}
+
 /*
  * The SRv6 source address setter: an encode failure (no SEG6 family yet)
  * sends nothing and fails the context, then the startup GET and the
@@ -1327,6 +1457,8 @@ static const struct {
 	{ "overrun_at_probe", overrun_at_probe },
 	{ "overrun_at_receive", overrun_at_receive },
 	{ "events_lost", events_lost },
+	{ "reply_error_passes", reply_error_passes },
+	{ "scoped_read_asked_again", scoped_read_asked_again },
 	{ "startup_netconf_read", startup_netconf_read },
 	{ "startup_neigh_read", startup_neigh_read },
 	{ "startup_absent_tables", startup_absent_tables },

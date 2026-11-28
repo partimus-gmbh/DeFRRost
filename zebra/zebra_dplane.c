@@ -7065,6 +7065,86 @@ enum zebra_dplane_result dplane_neigh_read(struct zebra_ns *zns, bool evpn_repla
 	return dplane_neigh_read_enqueue(zns, 0, NULL, evpn_replay);
 }
 
+bool dplane_read_errno_can_pass(int err)
+{
+	switch (err) {
+	case EINTR:    /* the kernel interrupted the dump */
+	case EMSGSIZE: /* a datagram was cut */
+	case EIO:      /* the reply never ended, the request or a datagram was lost */
+	case EBUSY:    /* another dump runs on the socket */
+	case ENOBUFS:  /* the kernel had no buffer for the dump */
+	case ENOMEM:
+	case EAGAIN:
+		return true;
+	default:
+		return false;
+	}
+}
+
+/*
+ * Read contexts to ask again, and the timer that does. The dplane pthread
+ * parks them, the main pthread enqueues them again: only it reserves
+ * sequence numbers.
+ */
+#define DPLANE_READ_AGAIN_MSEC 2000
+static struct dplane_ctx_list_head dplane_read_again_q;
+static pthread_mutex_t dplane_read_again_mtx = PTHREAD_MUTEX_INITIALIZER;
+static struct event *dplane_read_again_timer;
+static bool dplane_read_again_ready;
+
+static void dplane_read_again_take(struct dplane_ctx_list_head *q)
+{
+	struct zebra_dplane_ctx *ctx;
+
+	dplane_ctx_q_init(q);
+	frr_with_mutex (&dplane_read_again_mtx) {
+		if (!dplane_read_again_ready)
+			return;
+		while ((ctx = dplane_ctx_list_pop(&dplane_read_again_q)))
+			dplane_ctx_list_add_tail(q, ctx);
+	}
+}
+
+static void dplane_read_again(struct event *event)
+{
+	struct dplane_ctx_list_head q;
+	struct zebra_dplane_ctx *ctx;
+
+	dplane_read_again_take(&q);
+	while ((ctx = dplane_ctx_list_pop(&q))) {
+		if (IS_ZEBRA_DEBUG_DPLANE)
+			zlog_debug("%s failed (%s), asking again", dplane_op2str(ctx->zd_op),
+				   safe_strerror(ctx->zd_errno));
+		ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
+		ctx->zd_errno = 0;
+		dplane_ctx_ns_init_read(ctx, zebra_ns_get());
+		if (dplane_update_enqueue(ctx) != AOK)
+			dplane_ctx_free(&ctx);
+	}
+}
+
+bool dplane_ctx_read_again(struct zebra_dplane_ctx *ctx)
+{
+	if (ctx->zd_status == ZEBRA_DPLANE_REQUEST_SUCCESS ||
+	    !dplane_read_errno_can_pass(ctx->zd_errno) || dplane_ctx_is_evpn_replay_read(ctx) ||
+	    dplane_ctx_is_startup_read(ctx))
+		return false;
+
+	frr_with_mutex (&dplane_read_again_mtx) {
+		/* zebra shuts down: zebra_dplane_pre_finish() has the parked ones */
+		if (zdplane_info.dg_is_shutdown)
+			return false;
+		if (!dplane_read_again_ready) {
+			dplane_ctx_q_init(&dplane_read_again_q);
+			dplane_read_again_ready = true;
+		}
+		dplane_ctx_list_add_tail(&dplane_read_again_q, ctx);
+	}
+	event_add_timer_msec(zrouter.master, dplane_read_again, NULL, DPLANE_READ_AGAIN_MSEC,
+			     &dplane_read_again_timer);
+	return true;
+}
+
 bool dplane_ctx_is_startup_read(const struct zebra_dplane_ctx *ctx)
 {
 	DPLANE_CTX_VALID(ctx);
@@ -8230,14 +8310,16 @@ static void kernel_dplane_process_fdb_read(struct zebra_dplane_provider *prov,
 					   struct zebra_dplane_ctx *ctx)
 {
 	kernel_read_macfdb(ctx);
-	dplane_provider_enqueue_out_ctx(prov, ctx);
+	if (!dplane_ctx_read_again(ctx))
+		dplane_provider_enqueue_out_ctx(prov, ctx);
 }
 
 static void kernel_dplane_process_neigh_read(struct zebra_dplane_provider *prov,
 					     struct zebra_dplane_ctx *ctx)
 {
 	kernel_read_neigh(ctx);
-	dplane_provider_enqueue_out_ctx(prov, ctx);
+	if (!dplane_ctx_read_again(ctx))
+		dplane_provider_enqueue_out_ctx(prov, ctx);
 }
 
 static void kernel_dplane_process_tc_qdisc_read(struct zebra_dplane_provider *prov,
@@ -8538,7 +8620,16 @@ void zebra_dplane_pre_finish(void)
 	if (IS_ZEBRA_DEBUG_DPLANE)
 		zlog_debug("Zebra dataplane pre-finish called");
 
+	struct dplane_ctx_list_head parked;
+	struct zebra_dplane_ctx *ctx;
+
 	zdplane_info.dg_is_shutdown = true;
+
+	/* no read is asked again from here on (dplane_ctx_read_again()) */
+	event_cancel(&dplane_read_again_timer);
+	dplane_read_again_take(&parked);
+	while ((ctx = dplane_ctx_list_pop(&parked)))
+		dplane_ctx_fini(&ctx);
 
 	/* Notify provider(s) of pending shutdown. */
 	frr_each (dplane_prov_list, &zdplane_info.dg_providers, prov) {

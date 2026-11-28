@@ -4245,9 +4245,14 @@ void kernel_read_macfdb(struct zebra_dplane_ctx *ctx)
 	else
 		ret = nl_err = netlink_macfdb_read(nl, dp_info, 0, 0, true);
 
-	/* Pass any error reported by the kernel up to the main pthread. */
+	/*
+	 * Pass any error reported by the kernel up to the main pthread, a
+	 * request or reply that was lost as EIO.
+	 */
 	if (nl_err)
 		dplane_ctx_set_errno(ctx, -nl_err);
+	else if (ret < 0)
+		dplane_ctx_set_errno(ctx, EIO);
 
 	/* a read that did not get its whole reply failed, a table's took no entry */
 	dplane_ctx_set_status(ctx, ret < 0 || nl_err ? ZEBRA_DPLANE_REQUEST_FAILURE
@@ -4633,9 +4638,14 @@ void kernel_read_neigh(struct zebra_dplane_ctx *ctx)
 			netlink_startup_stop(t.what, nl_err);
 	}
 
-	/* Pass any error reported by the kernel up to the main pthread. */
+	/*
+	 * Pass any error reported by the kernel up to the main pthread, a
+	 * request or reply that was lost as EIO.
+	 */
 	if (nl_err)
 		dplane_ctx_set_errno(ctx, -nl_err);
+	else if (ret < 0)
+		dplane_ctx_set_errno(ctx, EIO);
 
 	/* a read that did not get its whole reply failed, a table's took no entry */
 	dplane_ctx_set_status(ctx, ret < 0 || nl_err ? ZEBRA_DPLANE_REQUEST_FAILURE

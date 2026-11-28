@@ -73,8 +73,8 @@ static void reads(void)
 	/* an empty table is only its DONE */
 	assert(read_of(&entries_done[2], 1, false) == 0);
 	/* the read stopped before the DONE (EAGAIN): entries are missing */
-	assert(read_of(entries_done, 2, false) == -ENODATA);
-	assert(read_of(entries_done, 0, false) == -ENODATA);
+	assert(read_of(entries_done, 2, false) == -EIO);
+	assert(read_of(entries_done, 0, false) == -EIO);
 	/* a datagram was cut, whatever came after it */
 	assert(read_of(entries_done, 3, true) == -EMSGSIZE);
 	/* the table changed under the dump, the dump failed */
@@ -239,7 +239,7 @@ static void gets(void)
 	assert(get_reply_of(d, 1, 7) == 0);
 	memset(d, 0, sizeof(d));
 	put(&d[0], NLMSG_ERROR, 0, 6, 0);
-	assert(get_reply_of(d, 1, 7) == -ENODATA);
+	assert(get_reply_of(d, 1, 7) == -EIO);
 }
 
 /*
@@ -256,10 +256,10 @@ static void results(void)
 
 	memset(d, 0, sizeof(d));
 	rd = (struct netlink_read){ .seq = 7, .expect = NETLINK_EXPECT_ONE };
-	assert(read_reply(d, 0, &rd, 0, &nl_err) == -1 && nl_err == -ENODATA);
+	assert(read_reply(d, 0, &rd, 0, &nl_err) == -1 && nl_err == -EIO);
 	rd = (struct netlink_read){ .seq = 7, .expect = NETLINK_EXPECT_TABLE };
 	put(&d[0], RTM_NEWNEIGH, NLM_F_MULTI, 7, 0);
-	assert(read_reply(d, 1, &rd, 0, &nl_err) == -1 && nl_err == -ENODATA);
+	assert(read_reply(d, 1, &rd, 0, &nl_err) == -1 && nl_err == -EIO);
 	/* a dump the kernel ended with an error or interrupted failed too */
 	memset(d, 0, sizeof(d));
 	rd = (struct netlink_read){ .seq = 7, .expect = NETLINK_EXPECT_TABLE };
@@ -330,23 +330,23 @@ static void replies(void)
 	/* only request 6's DONE came: 7's reply is missing */
 	memset(d, 0, sizeof(d));
 	put(&d[0], NLMSG_DONE, NLM_F_MULTI, 6, 0);
-	assert(reply_of(d, 1, 7, 0) == -ENODATA);
+	assert(reply_of(d, 1, 7, 0) == -EIO);
 
 	/* an ACK alone ends no dump */
 	memset(d, 0, sizeof(d));
 	put(&d[0], NLMSG_ERROR, 0, 7, 0);
-	assert(reply_of(d, 1, 7, 0) == -ENODATA);
+	assert(reply_of(d, 1, 7, 0) == -EIO);
 
 	/* a DONE from another process ends no dump */
 	memset(d, 0, sizeof(d));
 	put(&d[0], RTM_NEWNEIGH, NLM_F_MULTI, 7, 0);
 	put(&d[0], NLMSG_DONE, NLM_F_MULTI, 7, 0);
-	assert(reply_of(d, 1, 7, 1234) == -ENODATA && entries == 0);
+	assert(reply_of(d, 1, 7, 1234) == -EIO && entries == 0);
 
 	/* entries and no DONE (EAGAIN) */
 	memset(d, 0, sizeof(d));
 	put(&d[0], RTM_NEWNEIGH, NLM_F_MULTI, 7, 0);
-	assert(reply_of(d, 1, 7, 0) == -ENODATA && entries == 1);
+	assert(reply_of(d, 1, 7, 0) == -EIO && entries == 1);
 
 	/* events, no request: any DONE ends the read, nothing is checked */
 	memset(d, 0, sizeof(d));

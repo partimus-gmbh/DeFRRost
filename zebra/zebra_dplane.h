@@ -1247,6 +1247,23 @@ enum zebra_dplane_result dplane_fdb_read(struct zebra_ns *zns, bool evpn_replay)
 enum zebra_dplane_result dplane_neigh_read(struct zebra_ns *zns, bool evpn_replay);
 bool dplane_ctx_is_evpn_replay_read(const struct zebra_dplane_ctx *ctx);
 /*
+ * An errno (positive) of a read from the kernel that can pass: the kernel
+ * could not answer now (no buffer, no memory, another dump on the socket)
+ * or the answer was lost or cut. Asking again can help. Any other errno
+ * is the kernel's answer: an entry or a device that is not there, a
+ * request it does not know.
+ */
+bool dplane_read_errno_can_pass(int err);
+/*
+ * A read context came back from the kernel (dplane pthread). Returns true
+ * if it is taken to be asked again: the read failed for an errno that can
+ * pass and nobody else asks again for it (the startup read stops zebra,
+ * the EVPN replay asks itself). zebra then never sees the failed context,
+ * it gets the read's entries and its context once the kernel answered:
+ * a VNI that came up on a bridge with hosts gets to know them.
+ */
+bool dplane_ctx_read_again(struct zebra_dplane_ctx *ctx);
+/*
  * The full neighbor read of zebra's startup, dplane_neigh_read() without
  * evpn_replay: zebra does not start without it (netlink_startup_stop()).
  */
