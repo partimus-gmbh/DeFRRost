@@ -53,6 +53,8 @@ DEFINE_QOBJ_TYPE(interface);
 
 DEFINE_HOOK(if_add, (struct interface *ifp), (ifp));
 DEFINE_KOOH(if_del, (struct interface *ifp), (ifp));
+DEFINE_HOOK(if_hw_addr, (struct interface *ifp, const uint8_t *old_addr, uint old_len),
+	    (ifp, old_addr, old_len));
 
 DEFINE_HOOK(if_real, (struct interface *ifp), (ifp));
 DEFINE_KOOH(if_unreal, (struct interface *ifp), (ifp));
@@ -239,10 +241,15 @@ void if_update_state_mtu6(struct interface *ifp, uint mtu)
 
 void if_update_state_hw_addr(struct interface *ifp, const uint8_t *hw_addr, uint len)
 {
+	uint8_t old_addr[INTERFACE_HWADDR_MAX];
+	uint old_len = ifp->hw_addr_len;
+
 	if (len == (uint)ifp->hw_addr_len && (len == 0 || !memcmp(hw_addr, ifp->hw_addr, len)))
 		return;
+	memcpy(old_addr, ifp->hw_addr, old_len);
 	memcpy(ifp->hw_addr, hw_addr, len);
 	ifp->hw_addr_len = len;
+	hook_call(if_hw_addr, ifp, old_addr, old_len);
 	if (ifp->state && if_notify_oper_changes)
 		nb_op_updatef(ifp->state, "phy-address", "%pEA", (struct ethaddr *)ifp->hw_addr);
 }

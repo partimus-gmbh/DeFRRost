@@ -60,6 +60,8 @@ RB_PROTOTYPE(bgp_es_evi_rb_head, bgp_evpn_es_evi, rb_node,
  * on the system (through interaction with zebra) as well as pre-configured
  * VNIs (which need to be defined in the system to become "live").
  */
+PREDECL_HASH(bgp_evpn_irb_macs);
+
 struct bgpevpn {
 	vni_t vni;
 	vrf_id_t tenant_vrf_id;
@@ -120,6 +122,9 @@ struct bgpevpn {
 	 * this VNI. */
 	struct bgp_table *ip_table;
 	struct bgp_table *mac_table;
+
+	/* MACs of the local IRB routes, see bgp_evpn_irb.h */
+	struct bgp_evpn_irb_macs_head irb_macs;
 
 	/* RB tree of ES-EVIs */
 	struct bgp_es_evi_rb_head es_evi_rb_tree;

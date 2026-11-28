@@ -99,8 +99,13 @@ def teardown_and_check(tgen):
         (100, VMAC4),
         (200, any_mac(200)),
     ):
+        # a peer's route for the MAC may install once no local device has
+        # it any more, only a local IRB entry would be a leak
         m = zebra_mac(leaf1, vni, mac)
-        assert m is None, "zebra still has IRB MAC %s: %s" % (mac, m)
+        assert m is None or not m.get("irb"), "zebra still has IRB MAC %s: %s" % (
+            mac,
+            m,
+        )
 
 
 def test_evpn_convergence():
@@ -142,7 +147,8 @@ def test_teardown_after_routes_mac_and_mac_ip_disable():
     configure(tgen)
     set_leaf(leaf1, 100, "irb/unique/advertise/routes", "mac")
     set_leaf(leaf1, 200, "irb/anycast[name=gw]/advertise/routes", "mac")
-    expect(check_mem, leaf1, MEM_IRB, ENTRIES)
+    # the addresses of the two MAC-only sets are still held, not exported
+    expect(check_mem, leaf1, MEM_IRB, ENTRIES + 2)
     set_leaf(leaf1, 100, "domain[name=dc]/evpn/mac-ip/advertise", "disable")
     expect(check_type2, tgen.gears["spine"], leaf1, 100, (), exact=True)
     teardown_and_check(tgen)

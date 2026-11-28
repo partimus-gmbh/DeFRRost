@@ -60,6 +60,12 @@ module frr-services {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-11-30 {
+    description
+      "The receive side: what a received Default Gateway community
+       means, the peers of an anycast set, conflicts of the unique set
+       and the receive counters of a bridge domain.";
+  }
   revision 2026-11-29 {
     description
       "IRB with unique and anycast address sets instead of VRRP
@@ -153,6 +159,30 @@ module frr-services {
     description
       "A setting without a schema default, so a later revision can let it
        inherit. Each leaf documents what unset means.";
+  }
+
+  typedef default-gateway-receive {
+    type enumeration {
+      enum ignore {
+        description
+          "The community changes nothing, only the MAC Mobility static
+           flag protects a gateway. Interop: SR OS ignores the community
+           on receive and protects a gateway by the static flag alone,
+           which this node sends on every IRB route.";
+      }
+      enum as-static {
+        description
+          "A route with the community counts as static: zebra installs its
+           MAC static, a local host cannot take it over, and a peer's
+           route for an anycast set with it is a static route. Interop:
+           for peers that mark their gateway routes with the community
+           only, without the static flag (upstream FRR with
+           advertise-default-gw, Cumulus Linux).";
+      }
+    }
+    description
+      "What the Default Gateway extended community (RFC 7432 section
+       7.8) of a received route means.";
   }
 
   typedef svi-state {
@@ -311,6 +341,22 @@ module frr-services {
             "Operational shutdown of the transport.";
         }
       }
+
+      container evpn {
+        description
+          "EVPN defaults of the bridge domains in this domain. How received
+           routes are read depends on the peers in the domain, so the
+           defaults live here and a bridge domain may override them.";
+        container receive {
+          description
+            "What received routes mean.";
+          leaf default-gateway-community {
+            type default-gateway-receive;
+            description
+              "Unset: ignore.";
+          }
+        }
+      }
     }
 
     list l3vpn {
@@ -399,6 +445,111 @@ module frr-services {
                    advertise false', which withdraws every RT-2 of the
                    R-VPLS, hosts included, so one intent gives the same
                    routes on both. Unset: enable.";
+              }
+            }
+            container receive {
+              description
+                "What received routes mean for this bridge domain.";
+              leaf default-gateway-community {
+                type default-gateway-receive;
+                description
+                  "Unset: the domain's evpn/receive value.";
+              }
+            }
+            container receive-state {
+              config false;
+              description
+                "Received routes and local neighbors that claimed an entry of
+                 this node and were refused. zebra keeps its own entry and
+                 installs or learns nothing. A peer serving the same anycast
+                 set is not a refusal (see irb/anycast/peer).";
+              leaf unique-mac {
+                type yang:zero-based-counter32;
+                description
+                  "Peer routes for this node's unique IRB MAC.";
+              }
+              leaf irb-address {
+                type yang:zero-based-counter32;
+                description
+                  "Peer routes for an IRB address with another MAC.";
+              }
+              leaf device-mac {
+                type yang:zero-based-counter32;
+                description
+                  "Peer routes for the MAC of a local device: installing
+                   one would move the bridge's local FDB entry to the
+                   VXLAN port.";
+              }
+              leaf local-irb-address {
+                type yang:zero-based-counter32;
+                description
+                  "Local neighbors for an IRB address.";
+              }
+              leaf local-remote-static {
+                type yang:zero-based-counter32;
+                description
+                  "Local hosts claiming a MAC or address a peer advertises
+                   as static (RFC 7432 section 15.2).";
+              }
+              leaf local-irb-mac {
+                type yang:zero-based-counter32;
+                description
+                  "Local neighbors with the MAC of an IRB set: no host
+                   shares the MAC of an IRB device.";
+              }
+              container last {
+                description
+                  "The last refusal.";
+                leaf reason {
+                  type enumeration {
+                    enum unique-mac {
+                      description
+                        "See unique-mac.";
+                    }
+                    enum irb-address {
+                      description
+                        "See irb-address.";
+                    }
+                    enum device-mac {
+                      description
+                        "See device-mac.";
+                    }
+                    enum local-irb-address {
+                      description
+                        "See local-irb-address.";
+                    }
+                    enum local-remote-static {
+                      description
+                        "See local-remote-static.";
+                    }
+                    enum local-irb-mac {
+                      description
+                        "See local-irb-mac.";
+                    }
+                  }
+                  description
+                    "Why.";
+                }
+                leaf mac {
+                  type yang:mac-address;
+                  description
+                    "The MAC of the route or neighbor.";
+                }
+                leaf address {
+                  type inet:ip-address;
+                  description
+                    "Its address, absent for a MAC-only route.";
+                }
+                leaf vtep {
+                  type inet:ip-address;
+                  description
+                    "The peer, absent for a local neighbor.";
+                }
+                leaf time {
+                  type yang:date-and-time;
+                  description
+                    "When.";
+                }
               }
             }
           }
@@ -628,6 +779,31 @@ module frr-services {
                   "Unique per node.";
               }
             }
+            list conflict {
+              config false;
+              key "vtep";
+              description
+                "Peers advertising this node's unique MAC (a duplicate MAC)
+                 or one of its unique addresses with another MAC (a
+                 duplicate address). This node keeps its routes and
+                 installs none of theirs.";
+              leaf vtep {
+                type inet:ip-address;
+                description
+                  "The peer.";
+              }
+              leaf-list address {
+                type inet:ip-address;
+                description
+                  "The addresses it advertises with the MAC, and the unique
+                   addresses it advertises with another MAC.";
+              }
+              leaf-list other-mac {
+                type yang:mac-address;
+                description
+                  "The MACs it advertises unique addresses with.";
+              }
+            }
           }
 
           list anycast {
@@ -694,6 +870,50 @@ module frr-services {
               type string;
               description
                 "The device or address that disagrees with the configuration.";
+            }
+            list peer {
+              config false;
+              key "vtep";
+              description
+                "Peers advertising the set's MAC, from every route of theirs
+                 for it, whether or not it is the best one. None of their
+                 routes is installed: the MAC and the addresses are local.
+                 A difference to this node's set is reported in the log
+                 once it lasted 60 seconds.";
+              leaf vtep {
+                type inet:ip-address;
+                description
+                  "The peer.";
+              }
+              leaf static {
+                type boolean;
+                description
+                  "Every route of the peer for the MAC is static (MAC
+                   Mobility static flag, or the Default Gateway community
+                   where it counts as static). Absent while BGP has more
+                   paths for the MAC than it reports (256): whether all
+                   are static is not known then.";
+              }
+              leaf-list extra-address {
+                type inet:ip-address;
+                description
+                  "Addresses the peer advertises with the MAC that the set
+                   lacks. Nothing is installed for them: the MAC is local.";
+              }
+              leaf-list missing-address {
+                type inet:ip-address;
+                description
+                  "Addresses of the set the peer does not advertise with the
+                   set's MAC.";
+              }
+              leaf-list other-mac {
+                type yang:mac-address;
+                description
+                  "MACs the peer advertises addresses of the set with. None
+                   of these routes is installed: the address stays local.
+                   A peer with its own MAC per node for a shared address
+                   (RFC 9135 section 4.2, option 2) shows up here.";
+              }
             }
             leaf redundancy-mode {
               type enumeration {

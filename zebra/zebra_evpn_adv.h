@@ -49,14 +49,26 @@ struct zebra_evpn_adv_entry {
 	struct ethaddr macaddr;
 	struct ipaddr ip; /* IPADDR_NONE on MAC-only entries */
 	bool mac_only;
+	bool export; /* to BGP, see struct zsvc_adv_entry */
 	bool unique;
 	bool anycast;
 	bool router;
 };
 
+/*
+ * The addresses the IRB sets hold with one of their MACs, exported or not,
+ * as zebra told bgpd (ZEBRA_EVPN_IRB_HOLD): bgpd reports the peers' paths
+ * for those MACs and addresses (bgpd/bgp_evpn_irb.h).
+ */
+struct zebra_evpn_adv_hold {
+	struct ethaddr mac;
+	struct ipaddr *ips; /* darr */
+};
+
 /* Per-EVPN state, embedded in struct zebra_evpn */
 struct zebra_evpn_adv {
 	struct zebra_evpn_adv_list_head applied;
+	struct zebra_evpn_adv_hold *held; /* darr, as sent to bgpd */
 	struct zebra_evpn_adv_pending_item pending_item;
 	bool pending;
 	bool replay;
@@ -83,9 +95,10 @@ bool zebra_evpn_adv_vni_ready(vni_t vni);
 /* No EVPN waits for an advertisement pass. */
 bool zebra_evpn_adv_idle(void);
 
-/* Whether a local IRB set owns the MAC, or the IP when ip is not NULL. */
-bool zebra_evpn_adv_owns(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,
-			 const struct ipaddr *ip);
+/* Every route advertised for the EVPN's IRB sets in the last pass. */
+void zebra_evpn_adv_applied_walk(struct zebra_evpn *zevpn,
+				 void (*cb)(const struct zebra_evpn_adv_entry *entry, void *arg),
+				 void *arg);
 
 void zebra_evpn_adv_terminate(void);
 

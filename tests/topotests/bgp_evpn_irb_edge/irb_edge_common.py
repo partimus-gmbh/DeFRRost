@@ -8,8 +8,8 @@ Shared topology, dataplane and checks of the bgp_evpn_irb_edge modules.
 
 Two leaves and a spine route reflector without VNIs on one segment, plus a
 host behind each leaf (h1 on leaf1-eth1, h2 on leaf2-eth1). The spine is the
-vantage point for what a leaf sends: bgpd drops a received route for a MAC
-it owns itself, so a leaf never shows the other leaf's anycast routes.
+vantage point for what a leaf sends: a leaf's table also holds the other
+leaf's routes for the same anycast MACs.
 
 Each leaf has VRF t10, a VLAN-aware bridge and one VXLAN device carrying
 VNI 100 (VLAN 100) and VNI 200 (VLAN 200). Two IRB layouts:

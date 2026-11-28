@@ -17,6 +17,7 @@
 #include "lib/vxlan.h" /* vni_t */
 #include "lib/ipaddr.h"
 #include "zebra/zebra_evpn_adv.h"
+#include "zebra/zebra_evpn_rcv.h"
 
 PREDECL_HASH(zebra_neigh_db);
 
@@ -87,6 +88,9 @@ struct zebra_evpn {
 
 	/* Advertisement of the frr-services IRB sets, see zebra_evpn_adv.h */
 	struct zebra_evpn_adv adv;
+
+	/* Peer routes and local neighbors refused, see zebra_evpn_rcv.h */
+	struct zebra_evpn_rcv rcv;
 };
 
 #endif /* _ZEBRA_EVPN_BASE_H */

@@ -169,6 +169,18 @@ void zebra_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr, uint16_t
 			      struct ipaddr *vtep_ip, const esi_t *esi);
 void zebra_evpn_rem_macip_del(vni_t vni, const struct ethaddr *macaddr, uint16_t ipa_len,
 			      const struct ipaddr *ipaddr, struct ipaddr *vtep_ip);
+/*
+ * What zebra makes of a peer's route it keeps (zebra_evpn_rcv.h), without
+ * keeping or dropping it: a remote or sync entry and its removal.
+ */
+/* A peer's route for a local ES (a sync route), ready to be synced. */
+bool zebra_evpn_rem_macip_is_sync(uint8_t flags, const esi_t *esi);
+void zebra_evpn_rem_macip_install(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,
+				  uint16_t ipa_len, const struct ipaddr *ipaddr, uint8_t flags,
+				  uint32_t seq, const struct ipaddr *vtep, const esi_t *esi);
+void zebra_evpn_rem_macip_uninstall(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,
+				    uint16_t ipa_len, const struct ipaddr *ipaddr,
+				    const struct ipaddr *vtep_ip);
 void zebra_evpn_cfg_cleanup(struct hash_bucket *bucket, void *ctxt);
 
 #ifdef __cplusplus

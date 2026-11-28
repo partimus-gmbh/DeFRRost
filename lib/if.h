@@ -413,6 +413,11 @@ DECLARE_QOBJ_TYPE(interface);
 DECLARE_HOOK(if_add, (struct interface *ifp), (ifp));
 DECLARE_KOOH(if_del, (struct interface *ifp), (ifp));
 
+/* called whenever an interface's hardware address changes, with the old one
+ * (old_len 0: none before); if_del tells of the last one */
+DECLARE_HOOK(if_hw_addr, (struct interface *ifp, const uint8_t *old_addr, uint old_len),
+	     (ifp, old_addr, old_len));
+
 /* called (in daemons) when ZAPI tells us the interface actually exists
  * (ifindex != IFINDEX_INTERNAL)
  *
