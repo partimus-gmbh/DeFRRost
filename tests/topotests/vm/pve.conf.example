@@ -36,5 +36,13 @@ PVE_TMPFS=24G
 # disk of each VM for the FRR build cache, in GiB
 PVE_CACHE_GB=64
 
+# The kernel build VM (pve.sh builder-create): bridge of its network
+# interface (DHCP), the public key for its user "debian", its size
+PVE_BRIDGE=vmbr0
+PVE_BUILDER_SSH_KEY=/path/to/id_ed25519.pub
+PVE_BUILDER_CORES=32
+PVE_BUILDER_MEMORY=32768
+PVE_BUILDER_DISK_GB=200
+
 # Local directory of build.sh (images, kernels) and of pve.sh's staging
 TOPOTEST_VM_DIR=/path/to/topotest-vm-dir

@@ -244,6 +244,11 @@ SeaBIOS), with standard VGA, VirtIO SCSI single and the agent enabled.
   remove only what `published` records, only while no run or upload
   is active, and only after the full VM inventory was read: a failed
   inventory leaves every file.
+- `pve.sh builder-create NAME` makes a build VM for kernels from the
+  Debian cloud image of `builder-image.lock`: network on `PVE_BRIDGE`,
+  a disk of its own, cloud-init with the key `PVE_BUILDER_SSH_KEY` for
+  the image's user `debian`. It prints the address cloud-init reports,
+  `pve.sh builder-ip NAME` asks the guest agent once it is installed.
 
 A VM is the runner's only when all checks pass: the ID is in the
 configured range, the name has the prefix, the VM carries the tag

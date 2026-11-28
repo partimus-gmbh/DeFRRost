@@ -18,6 +18,8 @@
 #        pve.sh destroy NAME
 #        pve.sh prune-uploads
 #        pve.sh purge-uploads
+#        pve.sh builder-create NAME
+#        pve.sh builder-ip NAME
 #
 # A VM is ours only when all of these hold: its ID is in
 # PVE_VMID_MIN..PVE_VMID_MAX, its name starts with PVE_NAME_PREFIX, it
@@ -672,6 +674,77 @@ prune-uploads)
 purge-uploads)
 	# everything published, except the kernels our VMs boot
 	remove_uploads ""
+	;;
+builder-create)
+	# A build VM for kernels: network, a disk of its own, cloud-init
+	# with the key PVE_BUILDER_SSH_KEY for the image's default user.
+	name=$(vmname "${1:-}")
+	check_var PVE_BRIDGE '^[A-Za-z0-9_.-]+$'
+	PVE_BUILDER_CORES=${PVE_BUILDER_CORES:-32}
+	PVE_BUILDER_MEMORY=${PVE_BUILDER_MEMORY:-32768}
+	PVE_BUILDER_DISK_GB=${PVE_BUILDER_DISK_GB:-200}
+	for v in PVE_BUILDER_CORES PVE_BUILDER_MEMORY PVE_BUILDER_DISK_GB; do
+		check_var "$v" '^[1-9][0-9]*$'
+	done
+	[ -r "${PVE_BUILDER_SSH_KEY:-}" ] || die "PVE_BUILDER_SSH_KEY in $conf names no public key file"
+	key=$(head -n 1 "$PVE_BUILDER_SSH_KEY")
+	[[ $key =~ ^ssh-[a-z0-9-]+\ [A-Za-z0-9+/=]+ ]] || die "$PVE_BUILDER_SSH_KEY holds no SSH public key"
+	key=${key%% *}\ $(cut -d' ' -f2 <<< "$key")
+	read -r file sum512 url < <(grep -v '^#' "$VMSRC/builder-image.lock" | awk 'NF' | head -n 1)
+	dl=$TOPOTEST_VM_DIR/downloads
+	mkdir -p "$dl"
+	if [ ! -e "$dl/$file" ]; then
+		echo "pve: downloading $file" >&2
+		curl -sSfL --retry 3 -o "$dl/.$file.part" "$url"
+		mv "$dl/.$file.part" "$dl/$file"
+	fi
+	echo "$sum512  $dl/$file" | sha512sum -c --quiet - || die "checksum mismatch for $file"
+	img=images/builder-${sum512:0:12}
+	d=$TOPOTEST_VM_DIR/pve-upload/builder-${sum512:0:12}
+	mkdir -p "$d"
+	ln -f "$dl/$file" "$d/builder.qcow2" 2> /dev/null || cp "$dl/$file" "$d/builder.qcow2"
+	publish "$img" "$d" builder.qcow2
+	remote "
+	found=\$(find_vm '$name')
+	[ -z \"\$found\" ] || refuse '$name exists as VM '\$found
+	used=\$(inventory)
+	id=''
+	for c in \$(seq \$MIN \$MAX); do
+		case \" \$used \" in *\" \$c \"*) continue ;; esac
+		id=\$c
+		break
+	done
+	[ -n \"\$id\" ] || refuse 'no free VM ID in our range'
+	keyf=\$(mktemp)
+	printf '%s\n' '$key' > \"\$keyf\"
+	qm create \$id --name '$name' --tags \"\$TAG\" --description \"\$MARKER\" \
+		--ostype l26 --cpu host --cores $PVE_BUILDER_CORES --memory $PVE_BUILDER_MEMORY \
+		--serial0 socket --vga serial0 --agent enabled=1 \
+		--scsihw virtio-scsi-single \
+		--scsi0 \"\$STORAGE:0,import-from=\$UP/$img/builder.qcow2,iothread=1,discard=on\" \
+		--ide2 \"\$STORAGE:cloudinit\" --boot order=scsi0 --onboot 0 \
+		--net0 virtio,bridge=$PVE_BRIDGE --ipconfig0 ip=dhcp \
+		--sshkeys \"\$keyf\" < /dev/null > /dev/null
+	rm -f \"\$keyf\"
+	require_ours \$id
+	qm disk resize \$id scsi0 ${PVE_BUILDER_DISK_GB}G < /dev/null > /dev/null
+	require_ours \$id
+	qm start \$id < /dev/null
+	echo \"pve: created and started build VM \$id $name\" >&2
+	# cloud-init prints the address on the serial console
+	timeout 300 socat -u UNIX-CONNECT:/var/run/qemu-server/\$id.serial0 STDOUT 2> /dev/null |
+		grep -a -m 1 -oE 'ci-info: \\| *[a-z0-9]+ *\\| *True *\\| *[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+' |
+		sed 's/.*| *//' || true
+	"
+	;;
+builder-ip)
+	# the IPv4 address of a build VM, through its guest agent
+	id=$(vmid_of "${1:-}")
+	remote "
+	require_ours $id
+	qm guest cmd $id network-get-interfaces < /dev/null |
+		python3 -c 'import json, sys; a = [x[\"ip-address\"] for i in json.load(sys.stdin) if i.get(\"name\") != \"lo\" for x in i.get(\"ip-addresses\", []) if x.get(\"ip-address-type\") == \"ipv4\"]; print(a[0]) if a else sys.exit(1)'
+	"
 	;;
 *)
 	die "unknown command $cmd"
