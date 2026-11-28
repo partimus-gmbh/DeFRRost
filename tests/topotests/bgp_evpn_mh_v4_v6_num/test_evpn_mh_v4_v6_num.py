@@ -52,6 +52,7 @@ from lib.evpn import (
     evpn_verify_mh_mac,
     evpn_verify_protodown_reason,
     evpn_verify_zebra_es_vtep,
+    evpn_vxlan_dynamic_nh_fdb_reject,
 )
 from lib import evpn as evpn_lib
 
@@ -1545,31 +1546,6 @@ MOVE_MAC_HOLDTIME = 10
 MOVE_AGEING_CS = 100000
 MOVE_KERNEL_ERR = "Cannot replace an existing non nexthop fdb with a nexthop"
 
-# Ubuntu 7.0 builds that reject a dynamic VXLAN FDB entry pointing at a
-# nexthop id (stable c8f29af91e08, upstream 98fc57d16744). FRR installs an
-# EVPN-MH remote MAC that way, so stage 4 cannot pass on these kernels.
-# The correction is 7308ef8b4a67 ("vxlan: Stop rejecting dynamic FDB
-# entries with a nexthop ID"). It is not in an Ubuntu build yet: `fixed`
-# stays None, and every ABI at or above `broken` is skipped. Set `fixed`
-# to the first ABI whose changelog contains that commit and newer builds
-# run again. generic 7.0.0-39 and azure 7.0.0-1018 do not have the reject;
-# generic 7.0.0-41 and azure 7.0.0-1019 are the first that do. The AWS
-# 7.0.0-1016 runner also rejects the entry. 7.0.0-42 and 7.0.0-43 still do
-# not have the correction. version_cmp() drops the ABI after the hyphen, so
-# this parser reads it itself.
-_UBUNTU_KERNEL_RE = re.compile(
-    r"^(?P<version>\d+\.\d+\.\d+)-(?P<abi>\d+)-(?P<flavor>[A-Za-z0-9_-]+)$"
-)
-_VXLAN_NH_FDB_FIX = {
-    "7.0.0": {
-        "aws": (1016, None),
-        "azure": (1019, None),
-        "generic": (41, None),
-    },
-    "7.2.15": {
-        "generic": (1, None),
-    },
-}
 MOVE_DEBUGS = [
     "debug zebra kernel",
     "debug zebra evpn mh mac",
@@ -1950,71 +1926,6 @@ def check_move_es_nhg_active(obs, esi, vteps):
 #
 
 
-def _ubuntu_kernel_family(flavor):
-    """Map a uname flavor onto the ABI series that carries the vxlan reject."""
-    if flavor == "azure" or flavor.startswith("azure-"):
-        return "azure"
-    if flavor == "aws" or flavor.startswith("aws-"):
-        return "aws"
-    if flavor == "generic" or flavor.startswith("generic-") or flavor == "lowlatency":
-        return "generic"
-    return None
-
-
-def vxlan_dynamic_nh_fdb_skip_reason(release=None):
-    """
-    Why to skip the MAC-move checks on this kernel, or None to run them.
-
-    Kernels older than the reject still run. Kernels at or after `fixed`
-    run again. While `fixed` is None the skip covers the whole broken range.
-    """
-    if release is None:
-        release = platform.release()
-    logger.debug("vxlan nh fdb: release %s", release)
-    match = _UBUNTU_KERNEL_RE.match(release)
-    if match is None:
-        logger.debug("vxlan nh fdb: %s is not an Ubuntu ABI kernel, running", release)
-        return None
-    version = match.group("version")
-    flavor = match.group("flavor")
-    family = _ubuntu_kernel_family(flavor)
-    abi = int(match.group("abi"))
-    window = _VXLAN_NH_FDB_FIX.get(version, {}).get(family)
-    logger.debug(
-        "vxlan nh fdb: version %s abi %s flavor %s family %s window %s",
-        version,
-        abi,
-        flavor,
-        family,
-        window,
-    )
-    if window is None:
-        logger.debug(
-            "vxlan nh fdb: no window for %s family %s, running", version, family
-        )
-        return None
-    broken, fixed = window
-    if abi < broken:
-        logger.debug("vxlan nh fdb: abi %s is before broken %s, running", abi, broken)
-        return None
-    if fixed is not None and abi >= fixed:
-        logger.debug(
-            "vxlan nh fdb: abi %s is at or after fixed %s, running", abi, fixed
-        )
-        return None
-    if fixed is None:
-        resume = "the first Ubuntu build that contains 7308ef8b4a67"
-    else:
-        resume = "%s-%s-%s" % (version, fixed, flavor)
-    logger.debug(
-        "vxlan nh fdb: skip abi %s, broken from %s, fixed at %s", abi, broken, fixed
-    )
-    return (
-        "kernel %s rejects a dynamic VXLAN FDB entry with a nexthop id "
-        "(c8f29af91e08); EVPN-MH nhid install resumes on %s" % (release, resume)
-    )
-
-
 def run_mac_move_case(tgen, hold_ead):
     """
     Move MOVE_MAC from a single-VTEP remote MAC to an ES MAC on the observer.
@@ -2159,11 +2070,11 @@ def test_evpn_mac_move_to_es_nhg_inactive(tgen_and_ip_version):
     """
     tgen, _ = tgen_and_ip_version
 
-    skip = vxlan_dynamic_nh_fdb_skip_reason()
-    if skip:
-        pytest.skip(skip)
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
+    reason = evpn_vxlan_dynamic_nh_fdb_reject(tgen.gears[MOVE_OBSERVER])
+    if reason:
+        pytest.skip(reason)
 
     run_mac_move_case(tgen, hold_ead=True)
 
@@ -2176,13 +2087,81 @@ def test_evpn_mac_move_to_es_nhg_active(tgen_and_ip_version):
     """
     tgen, _ = tgen_and_ip_version
 
-    skip = vxlan_dynamic_nh_fdb_skip_reason()
-    if skip:
-        pytest.skip(skip)
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    reason = evpn_vxlan_dynamic_nh_fdb_reject(tgen.gears[MOVE_OBSERVER])
+    if reason:
+        pytest.skip(reason)
+
+    run_mac_move_case(tgen, hold_ead=False)
+
+
+def check_zebra_l3_state(dut, host_ip, peers, tgen):
+    """zebra on dut has the router MACs of the remote rack on L3VNI 4000 and
+    the remote host's route in vrf1, installed through a nexthop group."""
+    ping_anycast_gw(tgen)
+    rmacs = json.loads(dut.vtysh_cmd("show evpn rmac vni 4000 json") or "{}")
+    vteps = set()
+    for v in rmacs.values():
+        if isinstance(v, dict):
+            vteps.add(v.get("vtepIp"))
+            vteps.update(v.get("nexthops", []))
+    missing = [p for p in peers if p not in vteps]
+    if missing:
+        return "%s: no router MAC for %s on L3VNI 4000: %s" % (dut.name, missing, rmacs)
+    af = "ipv6" if ":" in host_ip else "ip"
+    plen = 128 if ":" in host_ip else 32
+    prefix = "%s/%d" % (host_ip, plen)
+    routes = json.loads(
+        dut.vtysh_cmd("show %s route vrf vrf1 %s json" % (af, prefix)) or "{}"
+    )
+    entries = routes.get(prefix, [])
+    if not any(r.get("installed") and r.get("nexthopGroupId") for r in entries):
+        return "%s: vrf1 route %s not installed via a nexthop group: %s" % (
+            dut.name,
+            prefix,
+            entries,
+        )
+    return None
+
+
+def test_evpn_mh_zebra_restart_replays_l3(tgen_and_ip_version):
+    """
+    Restart zebra on torm11: bgpd gives the new zebra the remote ES VTEPs,
+    the remote MAC/IP routes, the EVPN nexthops (router MACs) and the ES L3
+    nexthop groups again, so the remote host's MAC, its vrf1 route and the
+    router MACs of the remote rack come back. Last in the module: the new
+    zebra holds the ES bonds in startup-delay protodown for a while.
+    """
+    tgen, ip_version = tgen_and_ip_version
+
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    run_mac_move_case(tgen, hold_ead=False)
+    dut_name = "torm11"
+    dut = tgen.gears[dut_name]
+    remote_host = tgen.gears["hostd21"]
+    host_ip, mac = compute_host_ip_mac(remote_host.name)
+    host_ip = host_ip.split("/")[0]
+    esi = host_es_map.get(remote_host.name)
+    peers = [tor_ips["torm21"], tor_ips["torm22"]]
+
+    # With the IPv6 underlay torm11 has no router MACs on L3VNI 4000 even
+    # without a restart (open), so L3 is checked on ipv4
+    def check_all():
+        result = check_mac(dut, 1000, mac, "remote", esi, "")
+        if result or ip_version != "ipv4":
+            return result
+        return check_zebra_l3_state(dut, host_ip, peers, tgen)
+
+    _, result = topotest.run_and_expect(check_all, None, count=30, wait=3)
+    assert result is None, "before zebra restart: %s" % result
+
+    kill_router_daemons(tgen, dut_name, ["zebra"])
+    start_router_daemons(tgen, dut_name, ["zebra"])
+
+    _, result = topotest.run_and_expect(check_all, None, count=40, wait=3)
+    assert result is None, "after zebra restart: %s" % result
 
 
 if __name__ == "__main__":

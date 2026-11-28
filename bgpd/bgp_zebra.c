@@ -3337,6 +3337,9 @@ static void bgp_zebra_connected(struct zclient *zclient)
 
 		bgp_zebra_instance_register(bgp);
 
+		/* EVPN state, replayed as zebra learns what it depends on */
+		bgp_evpn_zebra_connected(bgp);
+
 		FOREACH_AFI_SAFI (afi, safi) {
 			if (!bgp_fibupd_safi(safi))
 				continue;
@@ -3388,6 +3391,48 @@ void bgp_zebra_process_remote_routes_for_l2vni(struct event *e)
 	if (zebra_l2_vni_count(&bm->zebra_l2_vni_head))
 		event_add_timer_msec(bm->master, bgp_zebra_process_remote_routes_for_l2vni, NULL,
 				     20, &bm->t_bgp_zebra_l2_vni);
+}
+
+/* zebra replayed all of its EVPN state, see bgp_evpn_zebra_replay_done() */
+static int bgp_zebra_process_evpn_replay_done(ZAPI_CALLBACK_ARGS)
+{
+	struct bgp *bgp = bgp_lookup_by_vrf_id(vrf_id);
+	uint8_t complete;
+
+	if (!stream_getc2(zclient->ibuf, &complete))
+		return -1;
+	if (BGP_DEBUG(zebra, ZEBRA))
+		zlog_debug("Rx EVPN_REPLAY_DONE vrf %u%s", vrf_id, complete ? "" : " (incomplete)");
+	if (bgp && bgp == bgp_get_evpn())
+		bgp_evpn_zebra_replay_done(bgp, complete);
+	return 0;
+}
+
+/* zebra's echo of bgpd's EVPN_REPLAY_SYNC, see bgp_evpn_zebra_replay_synced() */
+static int bgp_zebra_process_evpn_replay_sync(ZAPI_CALLBACK_ARGS)
+{
+	struct bgp *bgp = bgp_lookup_by_vrf_id(vrf_id);
+
+	if (BGP_DEBUG(zebra, ZEBRA))
+		zlog_debug("Rx EVPN_REPLAY_SYNC vrf %u", vrf_id);
+	if (bgp && bgp == bgp_get_evpn())
+		bgp_evpn_zebra_replay_synced(bgp);
+	return 0;
+}
+
+void bgp_zebra_evpn_replay_sync(struct bgp *bgp)
+{
+	struct stream *s;
+
+	if (!bgp_zclient || bgp_zclient->sock < 0)
+		return;
+	if (BGP_DEBUG(zebra, ZEBRA))
+		zlog_debug("Tx EVPN_REPLAY_SYNC vrf %u", bgp->vrf_id);
+	s = bgp_zclient->obuf;
+	stream_reset(s);
+	zclient_create_header(s, ZEBRA_EVPN_REPLAY_SYNC, bgp->vrf_id);
+	stream_putw_at(s, 0, stream_get_endp(s));
+	zclient_send_message(bgp_zclient);
 }
 
 static int bgp_zebra_process_local_es_add(ZAPI_CALLBACK_ARGS)
@@ -3688,6 +3733,7 @@ static int bgp_zebra_process_local_ip_prefix(ZAPI_CALLBACK_ARGS)
 			   (cmd == ZEBRA_IP_PREFIX_ROUTE_ADD) ? "ADD" : "DEL",
 			   vrf_id_to_name(vrf_id));
 
+	bgp_evpn_zebra_prefix_seen(bgp_vrf, &p, cmd == ZEBRA_IP_PREFIX_ROUTE_ADD);
 	if (cmd == ZEBRA_IP_PREFIX_ROUTE_ADD) {
 
 		if (p.family == AF_INET)
@@ -4485,6 +4531,8 @@ static zclient_handler *const bgp_handlers[] = {
 	[ZEBRA_SRV6_LOCATOR_DELETE] = bgp_zebra_process_srv6_locator_delete,
 	[ZEBRA_SRV6_MANAGER_GET_LOCATOR_CHUNK] = bgp_zebra_process_srv6_locator_chunk,
 	[ZEBRA_SRV6_SID_NOTIFY] = bgp_zebra_srv6_sid_notify,
+	[ZEBRA_EVPN_REPLAY_DONE] = bgp_zebra_process_evpn_replay_done,
+	[ZEBRA_EVPN_REPLAY_SYNC] = bgp_zebra_process_evpn_replay_sync,
 	[ZEBRA_OPAQUE_NOTIFY] = bgp_zebra_opaque_notif_handler,
 	[ZEBRA_OPAQUE_MESSAGE] = bgp_zebra_opaque_msg_handler,
 };

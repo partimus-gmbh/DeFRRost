@@ -1031,6 +1031,11 @@ static void be_client_handle_native_msg(struct mgmt_be_client *client,
 	case MGMT_MSG_CODE_CFG_APPLY_REQ:
 		be_client_handle_cfg_apply(client, txn_id);
 		break;
+	case MGMT_MSG_CODE_CFG_INIT_DONE:
+		debug_be_client("initial config of client %s complete", client->name);
+		if (client->cbs.config_init_done)
+			client->cbs.config_init_done(client, client->user_data);
+		break;
 	case MGMT_MSG_CODE_GET_TREE:
 		be_client_handle_get_tree(client, txn_id, msg, msg_len);
 		break;

@@ -26,11 +26,18 @@ struct zebra_dplane_ctx;
 /* Socket interface to kernel */
 struct nlsock {
 	int sock;
-	int seq;
+	/* the next sequence number, reserved through netlink_seq_reserve() only */
+	uint32_t seq;
 	struct sockaddr_nl snl;
 	char name[64];
 	/* NETLINK_ROUTE, NETLINK_GENERIC, ... — set at socket creation */
 	int proto;
+	/*
+	 * The dplane contexts' sequence numbers come from seq: the main
+	 * pthread reserves them (dplane_ctx_ns_init()), the dplane pthread
+	 * sends with them and never reserves one (netlink_seq_reserve()).
+	 */
+	bool ctx_seq;
 
 	uint8_t *buf;
 	size_t buflen;

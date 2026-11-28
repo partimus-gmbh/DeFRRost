@@ -18,6 +18,7 @@
 #include "lib/memory.h"
 #include "lib/zebra.h"
 #include "zebra/netconf_netlink.h"
+#include "zebra/kernel_netlink.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_vxlan_private.h"
@@ -241,10 +242,11 @@ struct dplane_intf_info {
 	uint8_t bypass;
 	enum zebra_link_type zltype;
 	uint8_t family;
+	/*
+	 * AF_BRIDGE link messages: the port's complete VLAN state. NULL means
+	 * no VLAN (or no VLAN-to-VNI mapping), not "unknown".
+	 */
 	struct zebra_vxlan_vni_array *vniarray;
-	bool no_bvinfo_avail;
-	bool no_afspec_avail;
-	struct zebra_dplane_bridge_vlan_info bvinfo;
 	struct zebra_dplane_bridge_vlan_info_array *bvarray;
 
 	char desc[128];
@@ -446,6 +448,7 @@ struct dplane_macfdb_read_info {
 	struct ethaddr mac;
 	bool vlan_aware;
 	bool is_vxlan;
+	bool evpn_replay; /* the full read of an EVPN replay to BGP */
 };
 
 /*
@@ -454,6 +457,8 @@ struct dplane_macfdb_read_info {
 struct dplane_neigh_read_info {
 	ifindex_t ifindex;
 	struct ipaddr ip;
+	bool evpn_replay; /* the full read of an EVPN replay to BGP */
+	bool startup;	  /* the full read zebra starts with */
 };
 
 /*
@@ -525,6 +530,8 @@ struct zebra_dplane_ctx {
 	int zd_flags;
 
 	bool zd_is_update;
+	/* the reserved sequence numbers its messages took (dplane_ctx_next_seq()) */
+	uint8_t zd_seq_used;
 
 	uint32_t zd_seq;
 	uint32_t zd_old_seq;
@@ -652,6 +659,11 @@ struct dplane_zns_info {
 
 	/* Request data from the OS */
 	struct event *t_request;
+#if defined(HAVE_NETLINK)
+	/* the dplane pthread's command socket and the numbers of the request */
+	int out_sock;
+	uint32_t request_seq;
+#endif
 
 	/* Read event */
 	struct event *t_read;
@@ -1040,6 +1052,7 @@ static void dplane_ctx_free_internal(struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_SRV6_ENCAP_SRCADDR_SET:
 		break;
 	case DPLANE_OP_VLAN_INSTALL:
+	case DPLANE_OP_VLAN_DELETE:
 		if (ctx->u.vlan_info.vlan_array)
 			XFREE(MTYPE_VLAN_CHANGE_ARR,
 			      ctx->u.vlan_info.vlan_array);
@@ -1140,6 +1153,12 @@ struct zebra_dplane_ctx *dplane_ctx_get_head(struct dplane_ctx_list_head *q)
 	struct zebra_dplane_ctx *ctx = dplane_ctx_list_first(q);
 
 	return ctx;
+}
+
+struct zebra_dplane_ctx *dplane_ctx_get_next(struct dplane_ctx_list_head *q,
+					     struct zebra_dplane_ctx *ctx)
+{
+	return dplane_ctx_list_next(q, ctx);
 }
 
 /* Dequeue a context block from the head of a list */
@@ -1372,6 +1391,8 @@ const char *dplane_op2str(enum dplane_op_e op)
 
 	case DPLANE_OP_VLAN_INSTALL:
 		return "NEW_VLAN";
+	case DPLANE_OP_VLAN_DELETE:
+		return "DEL_VLAN";
 
 	case DPLANE_OP_FDB_READ:
 		return "FDB_READ";
@@ -1445,6 +1466,19 @@ bool dplane_ctx_is_update(const struct zebra_dplane_ctx *ctx)
 	DPLANE_CTX_VALID(ctx);
 
 	return ctx->zd_is_update;
+}
+
+uint32_t dplane_ctx_next_seq(struct zebra_dplane_ctx *ctx)
+{
+	unsigned int reserved = ctx->zd_is_update ? 2 : 1;
+
+	DPLANE_CTX_VALID(ctx);
+
+#if defined(HAVE_NETLINK)
+	if (ctx->zd_ns_info.seq && ctx->zd_seq_used < reserved)
+		return ctx->zd_ns_info.seq + ctx->zd_seq_used++;
+#endif
+	return 0;
 }
 
 uint32_t dplane_ctx_get_seq(const struct zebra_dplane_ctx *ctx)
@@ -1535,51 +1569,6 @@ dplane_ctx_get_ifp_vxlan_vni_array(const struct zebra_dplane_ctx *ctx)
 	DPLANE_CTX_VALID(ctx);
 
 	return ctx->u.intf.vniarray;
-}
-
-void dplane_ctx_set_ifp_no_afspec(struct zebra_dplane_ctx *ctx)
-{
-	DPLANE_CTX_VALID(ctx);
-
-	ctx->u.intf.no_afspec_avail = true;
-}
-
-bool dplane_ctx_get_ifp_no_afspec(const struct zebra_dplane_ctx *ctx)
-{
-	DPLANE_CTX_VALID(ctx);
-
-	return ctx->u.intf.no_afspec_avail;
-}
-
-void dplane_ctx_set_ifp_no_bridge_vlan_info(struct zebra_dplane_ctx *ctx)
-{
-	DPLANE_CTX_VALID(ctx);
-
-	ctx->u.intf.no_bvinfo_avail = true;
-}
-
-bool dplane_ctx_get_ifp_no_bridge_vlan_info(struct zebra_dplane_ctx *ctx)
-{
-	DPLANE_CTX_VALID(ctx);
-
-	return ctx->u.intf.no_bvinfo_avail;
-}
-
-void dplane_ctx_set_ifp_bridge_vlan_info(
-	struct zebra_dplane_ctx *ctx,
-	struct zebra_dplane_bridge_vlan_info *bvinfo)
-{
-	DPLANE_CTX_VALID(ctx);
-
-	ctx->u.intf.bvinfo = *bvinfo;
-}
-
-const struct zebra_dplane_bridge_vlan_info *
-dplane_ctx_get_ifp_bridge_vlan_info(const struct zebra_dplane_ctx *ctx)
-{
-	DPLANE_CTX_VALID(ctx);
-
-	return &ctx->u.intf.bvinfo;
 }
 
 void dplane_ctx_set_ifp_family(struct zebra_dplane_ctx *ctx, uint8_t family)
@@ -4273,7 +4262,6 @@ static void ctx_info_from_zns(struct zebra_dplane_info *ns_info,
 #if defined(HAVE_NETLINK)
 	ns_info->is_cmd = true;
 	ns_info->sock = zns->netlink_dplane_out.sock;
-	ns_info->seq = zns->netlink_dplane_out.seq;
 #endif /* NETLINK */
 }
 
@@ -4289,16 +4277,26 @@ static int dplane_ctx_ns_init(struct zebra_dplane_ctx *ctx,
 	ctx->zd_is_update = is_update;
 
 #if defined(HAVE_NETLINK)
-	/* Increment message counter after copying to context struct - may need
-	 * two messages in some 'update' cases.
-	 */
-	if (is_update)
-		zns->netlink_dplane_out.seq += 2;
-	else
-		zns->netlink_dplane_out.seq++;
+	/* the context's numbers, two for an 'update' that may send two messages */
+	ctx->zd_ns_info.seq = netlink_seq_reserve(&zns->netlink_dplane_out, is_update ? 2 : 1);
 #endif	/* HAVE_NETLINK */
 
 	return AOK;
+}
+
+/*
+ * The same for a context that reads from the kernel: a table is read again
+ * when a read misses part of it, each time with a number of its own.
+ */
+static void dplane_ctx_ns_init_read(struct zebra_dplane_ctx *ctx, struct zebra_ns *zns)
+{
+	ctx_info_from_zns(&(ctx->zd_ns_info), zns);
+
+	ctx->zd_is_update = false;
+
+#if defined(HAVE_NETLINK)
+	ctx->zd_ns_info.seq = netlink_seq_reserve(&zns->netlink_dplane_out, NETLINK_TABLE_TRIES);
+#endif /* HAVE_NETLINK */
 }
 
 int dplane_ctx_route_init_basic(struct zebra_dplane_ctx *ctx,
@@ -6996,7 +6994,8 @@ enum zebra_dplane_result dplane_srv6_encap_srcaddr_set(const struct in6_addr *ad
 static enum zebra_dplane_result dplane_fdb_read_enqueue(struct zebra_ns *zns, ifindex_t ifindex,
 							ifindex_t br_ifindex, vlanid_t vid,
 							vni_t vni, const struct ethaddr *mac,
-							bool vlan_aware, bool is_vxlan)
+							bool vlan_aware, bool is_vxlan,
+							bool evpn_replay)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	struct zebra_dplane_ctx *ctx;
@@ -7006,7 +7005,7 @@ static enum zebra_dplane_result dplane_fdb_read_enqueue(struct zebra_ns *zns, if
 	ctx->zd_op = DPLANE_OP_FDB_READ;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 
-	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
+	dplane_ctx_ns_init_read(ctx, zebra_ns_get());
 
 	ctx->u.macfdb_read.ifindex = ifindex;
 	ctx->u.macfdb_read.br_ifindex = br_ifindex;
@@ -7014,6 +7013,7 @@ static enum zebra_dplane_result dplane_fdb_read_enqueue(struct zebra_ns *zns, if
 	ctx->u.macfdb_read.vni = vni;
 	ctx->u.macfdb_read.vlan_aware = vlan_aware;
 	ctx->u.macfdb_read.is_vxlan = is_vxlan;
+	ctx->u.macfdb_read.evpn_replay = evpn_replay;
 	if (mac)
 		ctx->u.macfdb_read.mac = *mac;
 
@@ -7027,7 +7027,7 @@ static enum zebra_dplane_result dplane_fdb_read_enqueue(struct zebra_ns *zns, if
 }
 
 static enum zebra_dplane_result dplane_neigh_read_enqueue(struct zebra_ns *zns, ifindex_t ifindex,
-							  const struct ipaddr *ip)
+							  const struct ipaddr *ip, bool evpn_replay)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	struct zebra_dplane_ctx *ctx;
@@ -7037,9 +7037,12 @@ static enum zebra_dplane_result dplane_neigh_read_enqueue(struct zebra_ns *zns, 
 	ctx->zd_op = DPLANE_OP_NEIGH_READ;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 
-	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
+	dplane_ctx_ns_init_read(ctx, zebra_ns_get());
 
 	ctx->u.neigh_read.ifindex = ifindex;
+	ctx->u.neigh_read.evpn_replay = evpn_replay;
+	/* the one full read that is no replay: zebra's startup (zebra_ns.c) */
+	ctx->u.neigh_read.startup = !ifindex && !ip && !evpn_replay;
 	if (ip)
 		ctx->u.neigh_read.ip = *ip;
 
@@ -7052,14 +7055,112 @@ static enum zebra_dplane_result dplane_neigh_read_enqueue(struct zebra_ns *zns, 
 	return result;
 }
 
-enum zebra_dplane_result dplane_fdb_read(struct zebra_ns *zns)
+enum zebra_dplane_result dplane_fdb_read(struct zebra_ns *zns, bool evpn_replay)
 {
-	return dplane_fdb_read_enqueue(zns, 0, 0, 0, 0, NULL, false, false);
+	return dplane_fdb_read_enqueue(zns, 0, 0, 0, 0, NULL, false, false, evpn_replay);
 }
 
-enum zebra_dplane_result dplane_neigh_read(struct zebra_ns *zns)
+enum zebra_dplane_result dplane_neigh_read(struct zebra_ns *zns, bool evpn_replay)
 {
-	return dplane_neigh_read_enqueue(zns, 0, NULL);
+	return dplane_neigh_read_enqueue(zns, 0, NULL, evpn_replay);
+}
+
+bool dplane_read_errno_can_pass(int err)
+{
+	switch (err) {
+	case EINTR:    /* the kernel interrupted the dump */
+	case EMSGSIZE: /* a datagram was cut */
+	case EIO:      /* the reply never ended, with no error to tell why */
+	case EBUSY:    /* another dump runs on the socket */
+	case ENOBUFS:  /* the kernel had no buffer for the dump */
+	case ENOMEM:
+	case EAGAIN:
+		return true;
+	default:
+		return false;
+	}
+}
+
+/*
+ * Read contexts to ask again, and the timer that does. The dplane pthread
+ * parks them, the main pthread enqueues them again: only it reserves
+ * sequence numbers.
+ */
+#define DPLANE_READ_AGAIN_MSEC 2000
+static struct dplane_ctx_list_head dplane_read_again_q;
+static pthread_mutex_t dplane_read_again_mtx = PTHREAD_MUTEX_INITIALIZER;
+static struct event *dplane_read_again_timer;
+static bool dplane_read_again_ready;
+
+static void dplane_read_again_take(struct dplane_ctx_list_head *q)
+{
+	struct zebra_dplane_ctx *ctx;
+
+	dplane_ctx_q_init(q);
+	frr_with_mutex (&dplane_read_again_mtx) {
+		if (!dplane_read_again_ready)
+			return;
+		while ((ctx = dplane_ctx_list_pop(&dplane_read_again_q)))
+			dplane_ctx_list_add_tail(q, ctx);
+	}
+}
+
+static void dplane_read_again(struct event *event)
+{
+	struct dplane_ctx_list_head q;
+	struct zebra_dplane_ctx *ctx;
+
+	dplane_read_again_take(&q);
+	while ((ctx = dplane_ctx_list_pop(&q))) {
+		if (IS_ZEBRA_DEBUG_DPLANE)
+			zlog_debug("%s failed (%s), asking again", dplane_op2str(ctx->zd_op),
+				   safe_strerror(ctx->zd_errno));
+		ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
+		ctx->zd_errno = 0;
+		dplane_ctx_ns_init_read(ctx, zebra_ns_get());
+		if (dplane_update_enqueue(ctx) != AOK)
+			dplane_ctx_free(&ctx);
+	}
+}
+
+bool dplane_ctx_read_again(struct zebra_dplane_ctx *ctx)
+{
+	if (ctx->zd_status == ZEBRA_DPLANE_REQUEST_SUCCESS ||
+	    !dplane_read_errno_can_pass(ctx->zd_errno) || dplane_ctx_is_evpn_replay_read(ctx) ||
+	    dplane_ctx_is_startup_read(ctx))
+		return false;
+
+	frr_with_mutex (&dplane_read_again_mtx) {
+		/* zebra shuts down: zebra_dplane_pre_finish() has the parked ones */
+		if (zdplane_info.dg_is_shutdown)
+			return false;
+		if (!dplane_read_again_ready) {
+			dplane_ctx_q_init(&dplane_read_again_q);
+			dplane_read_again_ready = true;
+		}
+		dplane_ctx_list_add_tail(&dplane_read_again_q, ctx);
+	}
+	event_add_timer_msec(zrouter.master, dplane_read_again, NULL, DPLANE_READ_AGAIN_MSEC,
+			     &dplane_read_again_timer);
+	return true;
+}
+
+bool dplane_ctx_is_startup_read(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return ctx->zd_op == DPLANE_OP_NEIGH_READ && ctx->u.neigh_read.startup;
+}
+
+bool dplane_ctx_is_evpn_replay_read(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	if (ctx->zd_op == DPLANE_OP_FDB_READ)
+		return ctx->u.macfdb_read.evpn_replay;
+	if (ctx->zd_op == DPLANE_OP_NEIGH_READ)
+		return ctx->u.neigh_read.evpn_replay;
+	return false;
 }
 
 enum zebra_dplane_result dplane_fdb_read_for_bridge(struct zebra_ns *zns,
@@ -7069,7 +7170,7 @@ enum zebra_dplane_result dplane_fdb_read_for_bridge(struct zebra_ns *zns,
 	struct zebra_if *br_zif = (struct zebra_if *)br_ifp->info;
 
 	return dplane_fdb_read_enqueue(zns, ifp->ifindex, br_ifp->ifindex, vid, 0, NULL,
-				       IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif), false);
+				       IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif), false, false);
 }
 
 enum zebra_dplane_result dplane_fdb_read_mcast_for_vni(struct zebra_ns *zns,
@@ -7080,7 +7181,7 @@ enum zebra_dplane_result dplane_fdb_read_mcast_for_vni(struct zebra_ns *zns,
 	if (IS_ZEBRA_VXLAN_IF_VNI(zif))
 		return ZEBRA_DPLANE_REQUEST_SUCCESS;
 
-	return dplane_fdb_read_enqueue(zns, ifp->ifindex, 0, 0, vni, NULL, false, true);
+	return dplane_fdb_read_enqueue(zns, ifp->ifindex, 0, 0, vni, NULL, false, true, false);
 }
 
 enum zebra_dplane_result dplane_fdb_read_specific_mac(struct zebra_ns *zns,
@@ -7090,20 +7191,20 @@ enum zebra_dplane_result dplane_fdb_read_specific_mac(struct zebra_ns *zns,
 	struct zebra_if *br_zif = (struct zebra_if *)br_ifp->info;
 
 	return dplane_fdb_read_enqueue(zns, 0, br_ifp->ifindex, vid, 0, mac,
-				       IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif), false);
+				       IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(br_zif), false, false);
 }
 
 enum zebra_dplane_result dplane_neigh_read_for_vlan(struct zebra_ns *zns,
 						    const struct interface *vlan_ifp)
 {
-	return dplane_neigh_read_enqueue(zns, vlan_ifp->ifindex, NULL);
+	return dplane_neigh_read_enqueue(zns, vlan_ifp->ifindex, NULL, false);
 }
 
 enum zebra_dplane_result dplane_neigh_read_specific_ip(struct zebra_ns *zns,
 						       const struct ipaddr *ip,
 						       const struct interface *vlan_ifp)
 {
-	return dplane_neigh_read_enqueue(zns, vlan_ifp->ifindex, ip);
+	return dplane_neigh_read_enqueue(zns, vlan_ifp->ifindex, ip, false);
 }
 
 enum zebra_dplane_result dplane_tc_qdisc_read(struct zebra_ns *zns)
@@ -7116,7 +7217,7 @@ enum zebra_dplane_result dplane_tc_qdisc_read(struct zebra_ns *zns)
 	ctx->zd_op = DPLANE_OP_TC_QDISC_READ;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
 
-	dplane_ctx_ns_init(ctx, zebra_ns_get(), false);
+	dplane_ctx_ns_init_read(ctx, zebra_ns_get());
 
 	ret = dplane_update_enqueue(ctx);
 	if (ret == AOK)
@@ -7618,8 +7719,8 @@ static void dplane_incoming_request(struct event *event)
 	event_add_read(zdplane_info.dg_master, dplane_incoming_read, zi,
 		       zi->info.sock, &zi->t_read);
 
-	/* Send requests */
-	netlink_request_netconf(zi->info.sock);
+	/* Read what changes come in for as events */
+	netlink_netconf_read(zi->out_sock, zi->request_seq);
 }
 
 /*
@@ -7670,6 +7771,9 @@ void zebra_dplane_ns_enable(struct zebra_ns *zns, bool enabled)
 #if defined(HAVE_NETLINK)
 		zi->info.is_cmd = false;
 		zi->info.sock = zns->netlink_dplane_in.sock;
+		zi->out_sock = zns->netlink_dplane_out.sock;
+		zi->request_seq = netlink_seq_reserve(&zns->netlink_dplane_out,
+						      NETLINK_TABLE_TRIES);
 
 		/* Initiate requests for existing info from the OS, and
 		 * begin reading from the netlink socket.
@@ -7930,6 +8034,7 @@ static void kernel_dplane_log_detail(struct zebra_dplane_ctx *ctx)
 		break;
 
 	case DPLANE_OP_VLAN_INSTALL:
+	case DPLANE_OP_VLAN_DELETE:
 		zlog_debug("Dplane %s on idx %u",
 			   dplane_op2str(dplane_ctx_get_op(ctx)),
 			   dplane_ctx_get_vlan_ifindex(ctx));
@@ -8153,6 +8258,7 @@ static void kernel_dplane_handle_result(struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_INTF_NETCONFIG:
 	case DPLANE_OP_INTF_SPEED_GET:
 	case DPLANE_OP_VLAN_INSTALL:
+	case DPLANE_OP_VLAN_DELETE:
 		break;
 
 	case DPLANE_OP_SRV6_ENCAP_SRCADDR_SET:
@@ -8204,14 +8310,16 @@ static void kernel_dplane_process_fdb_read(struct zebra_dplane_provider *prov,
 					   struct zebra_dplane_ctx *ctx)
 {
 	kernel_read_macfdb(ctx);
-	dplane_provider_enqueue_out_ctx(prov, ctx);
+	if (!dplane_ctx_read_again(ctx))
+		dplane_provider_enqueue_out_ctx(prov, ctx);
 }
 
 static void kernel_dplane_process_neigh_read(struct zebra_dplane_provider *prov,
 					     struct zebra_dplane_ctx *ctx)
 {
 	kernel_read_neigh(ctx);
-	dplane_provider_enqueue_out_ctx(prov, ctx);
+	if (!dplane_ctx_read_again(ctx))
+		dplane_provider_enqueue_out_ctx(prov, ctx);
 }
 
 static void kernel_dplane_process_tc_qdisc_read(struct zebra_dplane_provider *prov,
@@ -8512,7 +8620,16 @@ void zebra_dplane_pre_finish(void)
 	if (IS_ZEBRA_DEBUG_DPLANE)
 		zlog_debug("Zebra dataplane pre-finish called");
 
+	struct dplane_ctx_list_head parked;
+	struct zebra_dplane_ctx *ctx;
+
 	zdplane_info.dg_is_shutdown = true;
+
+	/* no read is asked again from here on (dplane_ctx_read_again()) */
+	event_cancel(&dplane_read_again_timer);
+	dplane_read_again_take(&parked);
+	while ((ctx = dplane_ctx_list_pop(&parked)))
+		dplane_ctx_fini(&ctx);
 
 	/* Notify provider(s) of pending shutdown. */
 	frr_each (dplane_prov_list, &zdplane_info.dg_providers, prov) {

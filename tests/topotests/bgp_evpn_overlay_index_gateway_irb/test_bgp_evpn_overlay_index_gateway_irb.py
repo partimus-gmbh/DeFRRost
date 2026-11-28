@@ -66,6 +66,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
+from lib.common_config import kill_router_daemons, start_router_daemons
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -218,9 +219,7 @@ def _fpm_last_route_message(router, prefix):
         return None
 
     messages = re.findall(
-        r"^\[[^\]]*\] ((?:New|Del) route {}, .*?)(?=^\[|\Z)".format(
-            re.escape(prefix)
-        ),
+        r"^\[[^\]]*\] ((?:New|Del) route {}, .*?)(?=^\[|\Z)".format(re.escape(prefix)),
         log,
         re.MULTILINE | re.DOTALL,
     )
@@ -816,6 +815,96 @@ def test_advertise_subnet():
         test_func = partial(_check_type5_absent, tgen.gears[rname])
         _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
         assert result is None, "{}: {} not withdrawn".format(rname, prefix)
+
+
+def test_advertise_subnet_zebra_restart():
+    """
+    advertise-subnet across a zebra restart on r1. r1 has a second subnet
+    on br100, removed while zebra is down. bgpd gives the new zebra the
+    VNI's policy along with the VNI and drops only what the new zebra did
+    not advertise once its replay is complete: the removed subnet goes,
+    the surviving one stays advertised without a withdrawal in between:
+    r1's bgpd never drops it (its log, "debug bgp zebra", names the swept
+    prefixes) and its path on r2 and r3 keeps its last update time, which
+    FRR derives to within a second. Removing the command afterwards
+    withdraws it, which a zebra that missed the setting takes for a no-op.
+    """
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1 = tgen.gears["r1"]
+    prefix = "10.20.0.0/24"
+    removed = "10.21.0.0/24"
+    cmd = """
+        configure terminal
+         router bgp {}
+          address-family l2vpn evpn
+           vni 100
+            {}advertise-subnet
+        """
+
+    def check(pfx, present):
+        for rname in ("r2", "r3"):
+            router = tgen.gears[rname]
+            if present:
+                result = _check_type5_received(router, pfx, "10.100.0.1")
+            else:
+                result = topotest.router_json_cmp(
+                    router,
+                    "show bgp vrf {} ipv4 unicast {} json".format(VRF, pfx),
+                    {"paths": None},
+                )
+            if result:
+                return "{} {}: {}".format(rname, pfx, result)
+        return None
+
+    def last_update(rname):
+        output = tgen.gears[rname].vtysh_cmd(
+            "show bgp vrf {} ipv4 unicast {} json".format(VRF, prefix), isjson=True
+        )
+        return sorted(
+            p["lastUpdate"]["epoch"]
+            for p in output.get("paths", [])
+            if p.get("nexthops", [{}])[0].get("ip") == "10.100.0.1"
+        )
+
+    r1.cmd_raises("ip addr add 10.21.0.1/24 dev br100")
+    r1.vtysh_cmd(cmd.format(ASN["r1"], ""))
+    for pfx in (prefix, removed):
+        _, result = topotest.run_and_expect(
+            partial(check, pfx, True), None, count=30, wait=1
+        )
+        assert result is None, "before the restart: {}".format(result)
+    before = {rname: last_update(rname) for rname in ("r2", "r3")}
+    assert all(before.values()), before
+
+    r1.vtysh_cmd("debug bgp zebra")
+    kill_router_daemons(tgen, "r1", ["zebra"], save_config=False)
+    r1.cmd_raises("ip addr del 10.21.0.1/24 dev br100")
+    start_router_daemons(tgen, "r1", ["zebra"])
+    _, result = topotest.run_and_expect(
+        partial(check, removed, False), None, count=60, wait=1
+    )
+    assert result is None, "removed subnet after the restart: {}".format(result)
+    result = check(prefix, True)
+    assert result is None, "surviving subnet after the restart: {}".format(result)
+    after = {rname: last_update(rname) for rname in ("r2", "r3")}
+    for rname in before:
+        assert len(after[rname]) == len(before[rname]) and all(
+            abs(a - b) <= 1 for a, b in zip(after[rname], before[rname])
+        ), "surviving subnet withdrawn in between: {} -> {}".format(before, after)
+    swept = r1.run(
+        "grep 'gone with the old zebra' {}/bgpd.log || true".format(r1.gearlogdir)
+    )
+    assert "prefix {} gone".format(removed) in swept, swept
+    assert "prefix {} gone".format(prefix) not in swept, swept
+
+    r1.vtysh_cmd(cmd.format(ASN["r1"], "no "))
+    _, result = topotest.run_and_expect(
+        partial(check, prefix, False), None, count=30, wait=1
+    )
+    assert result is None, "not withdrawn: {}".format(result)
 
 
 def test_memory_leak():

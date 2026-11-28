@@ -1079,6 +1079,8 @@ struct bgp {
 #define BGP_VRF_TOVPN_SID_AUTO              (1 << 7)
 #define BGP_VRF_TOVPN_SID_EXPLICIT	    (1 << 8)
 #define BGP_VRF_TOVPN_SID_FUNC_WIDE	    (1 << 9)
+/* zebra (re)connected: replay the VRF's EVPN state on its L3VNI add */
+#define BGP_VRF_ZEBRA_RESYNC (1 << 10)
 
 	/* unique ID for auto derivation of RD for this vrf */
 	uint16_t vrf_rd_id;

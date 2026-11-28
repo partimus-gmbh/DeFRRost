@@ -214,6 +214,9 @@ struct zebra_router {
 
 	/* FRR fast/graceful restart info */
 	bool graceful_restart;
+
+	/* mgmtd applied the initial configuration (struct mgmt_msg_cfg_init_done) */
+	bool mgmt_config_ready;
 	int gr_cleanup_time;
 #define ZEBRA_GR_DEFAULT_RIB_SWEEP_TIME 500
 	struct event *t_rib_sweep;

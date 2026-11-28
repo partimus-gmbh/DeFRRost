@@ -1882,32 +1882,45 @@ interface_bridge_vxlan_vlan_vni_map_update(struct zebra_dplane_ctx *ctx,
 		zebra_vxlan_if_vni_table_add_update(ifp, vni_table);
 }
 
+/*
+ * An AF_BRIDGE link message either carries the port's complete VLAN state
+ * or no VLAN information at all: the kernel leaves out IFLA_AF_SPEC both for
+ * a port without VLANs and for notifications built without the VLAN filter
+ * (e.g. after "bridge link set"). So a message without VLANs changes
+ * nothing, and VLANs that leave a port are applied from RTM_DELVLAN
+ * (zebra_if_bridge_vlans_del()).
+ */
+static vlanid_t interface_bridge_pvid(struct zebra_dplane_ctx *ctx)
+{
+	const struct zebra_dplane_bridge_vlan_info_array *bvarray;
+
+	bvarray = dplane_ctx_get_ifp_bridge_vlan_info_array(ctx);
+	for (int i = 0; bvarray && i < bvarray->count; i++)
+		if (bvarray->array[i].flags & DPLANE_BRIDGE_VLAN_INFO_PVID)
+			return bvarray->array[i].vid;
+	return 0;
+}
+
 static void interface_bridge_vxlan_update(struct zebra_dplane_ctx *ctx,
 					  struct interface *ifp)
 {
 	struct zebra_if *zif = ifp->info;
-	const struct zebra_dplane_bridge_vlan_info *bvinfo;
+	vlanid_t access_vlan;
 
-	if (dplane_ctx_get_ifp_no_afspec(ctx))
-		return;
-
-	if (IS_ZEBRA_VXLAN_IF_SVD(zif))
+	/* A single VXLAN device: the VLAN-to-VNI map of the VLANs it has */
+	if (IS_ZEBRA_VXLAN_IF_SVD(zif)) {
 		interface_bridge_vxlan_vlan_vni_map_update(ctx, ifp);
-
-	if (dplane_ctx_get_ifp_no_bridge_vlan_info(ctx))
 		return;
+	}
 
-	bvinfo = dplane_ctx_get_ifp_bridge_vlan_info(ctx);
-
-	if (!(bvinfo->flags & DPLANE_BRIDGE_VLAN_INFO_PVID))
-		return;
-
+	/* A VXLAN device per VNI: its access VLAN is the port's PVID, if any */
+	access_vlan = interface_bridge_pvid(ctx);
 	if (IS_ZEBRA_DEBUG_DPLANE)
-		zlog_debug("Access VLAN %u for VxLAN IF %s(%u)", bvinfo->vid,
-			   ifp->name, ifp->ifindex);
+		zlog_debug("Access VLAN %u for VxLAN IF %s(%u)", access_vlan, ifp->name,
+			   ifp->ifindex);
 
-	frrtrace(2, frr_zebra, if_br_vxlan_upd, ifp, bvinfo->vid);
-	zebra_l2_vxlanif_update_access_vlan(ifp, bvinfo->vid);
+	frrtrace(2, frr_zebra, if_br_vxlan_upd, ifp, access_vlan);
+	zebra_l2_vxlanif_update_access_vlan(ifp, access_vlan);
 }
 
 static void interface_bridge_vlan_update(struct zebra_dplane_ctx *ctx,
@@ -1918,19 +1931,15 @@ static void interface_bridge_vlan_update(struct zebra_dplane_ctx *ctx,
 	struct zebra_dplane_bridge_vlan_info bvinfo;
 	bitfield_t old_vlan_bitmap;
 	uint16_t vid_range_start = 0;
-	int32_t i;
 
-	/* Could we have multiple bridge vlan infos? */
 	bvarray = dplane_ctx_get_ifp_bridge_vlan_info_array(ctx);
-	if (!bvarray)
-		return;
 
 	/* cache the old bitmap addrs */
 	old_vlan_bitmap = zif->vlan_bitmap;
 	/* create a new bitmap space for re-eval */
 	bf_init(zif->vlan_bitmap, IF_VLAN_BITMAP_MAX);
 
-	for (i = 0; i < bvarray->count; i++) {
+	for (int32_t i = 0; i < bvarray->count; i++) {
 		bvinfo = bvarray->array[i];
 
 		if (bvinfo.flags & DPLANE_BRIDGE_VLAN_INFO_RANGE_BEGIN) {
@@ -1961,6 +1970,10 @@ static void interface_bridge_handling(struct zebra_dplane_ctx *ctx,
 		return;
 	}
 
+	/* No VLAN information in this message, see interface_bridge_pvid() */
+	if (!dplane_ctx_get_ifp_bridge_vlan_info_array(ctx))
+		return;
+
 	if (IS_ZEBRA_IF_VXLAN(ifp))
 		return interface_bridge_vxlan_update(ctx, ifp);
 
@@ -1971,6 +1984,73 @@ static void interface_bridge_handling(struct zebra_dplane_ctx *ctx,
 	zif = ifp->info;
 	if (bf_is_inited(zif->vlan_bitmap))
 		interface_bridge_vlan_update(ctx, ifp);
+}
+
+struct vni_map_del_ctx {
+	struct hash *vni_table;
+	vlanid_t start, end;
+};
+
+static int interface_vni_map_keep(struct hash_bucket *bucket, void *arg)
+{
+	struct zebra_vxlan_vni *vni = bucket->data;
+	struct vni_map_del_ctx *del = arg;
+
+	if (vni->access_vlan < del->start || vni->access_vlan > del->end)
+		(void)hash_get(del->vni_table, vni, zebra_vxlan_vni_alloc);
+	return HASHWALK_CONTINUE;
+}
+
+/*
+ * VLANs left a bridge port (RTM_DELVLAN): apply that to every consumer of
+ * the port's VLANs, as a snapshot with these VLANs gone would.
+ */
+void zebra_if_bridge_vlans_del(struct zebra_dplane_ctx *ctx)
+{
+	const struct zebra_vxlan_vlan_array *vlan_array = dplane_ctx_get_vxlan_vlan_array(ctx);
+	ifindex_t ifindex = dplane_ctx_get_vlan_ifindex(ctx);
+	struct interface *ifp = if_lookup_by_index_per_ns(zebra_ns_get(), ifindex);
+	struct zebra_if *zif;
+
+	if (!ifp || !ifp->info || !vlan_array)
+		return;
+	zif = ifp->info;
+
+	for (uint32_t i = 0; i < vlan_array->count; i++) {
+		vlanid_t start = vlan_array->vlans[i].vid;
+		vlanid_t end = vlan_array->vlans[i].vrange ? vlan_array->vlans[i].vrange : start;
+
+		if (IS_ZEBRA_DEBUG_VXLAN || IS_ZEBRA_DEBUG_KERNEL)
+			zlog_debug("VLAN %u-%u left bridge port %s(%u)", start, end, ifp->name,
+				   ifp->ifindex);
+
+		if (IS_ZEBRA_VXLAN_IF_SVD(zif)) {
+			struct zebra_vxlan_vni_info *vni_info = VNI_INFO_FROM_ZEBRA_IF(zif);
+			struct vni_map_del_ctx del = {
+				.vni_table = zebra_vxlan_vni_table_create(),
+				.start = start,
+				.end = end,
+			};
+
+			if (vni_info->vni_table)
+				hash_walk(vni_info->vni_table, interface_vni_map_keep, &del);
+			zebra_vxlan_if_vni_table_add_update(ifp, del.vni_table);
+		} else if (IS_ZEBRA_VXLAN_IF_VNI(zif)) {
+			vlanid_t access_vlan = zif->l2info.vxl.vni_info.vni.access_vlan;
+
+			if (access_vlan >= start && access_vlan <= end)
+				zebra_l2_vxlanif_update_access_vlan(ifp, 0);
+		}
+
+		if (bf_is_inited(zif->vlan_bitmap)) {
+			bitfield_t old_vlan_bitmap = bf_copy(zif->vlan_bitmap);
+
+			for (uint32_t vid = start; vid <= end; vid++)
+				bf_release_index(zif->vlan_bitmap, vid);
+			zebra_vlan_mbr_re_eval(ifp, old_vlan_bitmap);
+			bf_free(old_vlan_bitmap);
+		}
+	}
 }
 
 static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)

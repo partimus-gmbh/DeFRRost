@@ -12,12 +12,98 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <sys/types.h>
+#include <errno.h>
+#include <string.h>
 #include <linux/netlink.h>
 
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/*
+ * What one message of a dump says about the whole dump: 0 if nothing,
+ * else a negative errno. The kernel ends a dump with NLMSG_DONE carrying
+ * the dump's error, and sets NLM_F_DUMP_INTR on its messages, the DONE
+ * included, once the table changed under the dump.
+ */
+static inline int netlink_dump_status(const struct nlmsghdr *h)
+{
+	int err = 0;
+
+	if (h->nlmsg_type == NLMSG_DONE && h->nlmsg_len >= NLMSG_LENGTH(sizeof(err)))
+		memcpy(&err, NLMSG_DATA(h), sizeof(err));
+	if (err > 0)
+		err = -err;
+	if (!err && (h->nlmsg_flags & NLM_F_DUMP_INTR))
+		err = -EINTR;
+	return err;
+}
+
+/* What a request gets back from the kernel. */
+enum netlink_expect {
+	/* a table dump: its entries, then NLMSG_DONE */
+	NETLINK_EXPECT_TABLE,
+	/* one message: the entry a GET asks for, the ACK NLM_F_ACK asks for, or an error */
+	NETLINK_EXPECT_ONE,
+	/* a command without NLM_F_ACK: an error if it failed, nothing if not */
+	NETLINK_EXPECT_ERRORS,
+};
+
+/*
+ * The read of the reply to one request: the messages that carry the
+ * request's sequence number, as enum netlink_expect says. The read has the
+ * whole reply once its last message came (a command without NLM_F_ACK:
+ * none needed), no message reported an error and every datagram fit the
+ * buffer. A read that ended before, e.g. on EAGAIN, missed the rest, and
+ * failed.
+ *
+ * The sequence number is the read's from the start (netlink_read_next(),
+ * netlink_read_reserved()), the request carries it and the reply is
+ * matched against it: the socket's counter may move on meanwhile.
+ */
+struct netlink_read {
+	uint32_t seq;		    /* stamped on the request, carried by its reply */
+	enum netlink_expect expect; /* what the request gets back */
+	bool done;		    /* the reply's last message came */
+	bool truncated;		    /* a datagram was cut */
+	int status;		    /* the first error a message reported */
+	int sock_err;		    /* the errno of its send or receive that failed */
+};
+
+/* Account for a message of the read's reply. */
+static inline void netlink_read_msg(struct netlink_read *rd, const struct nlmsghdr *h)
+{
+	int err = netlink_dump_status(h);
+
+	if (err && !rd->status)
+		rd->status = err;
+	if (h->nlmsg_type == NLMSG_DONE ||
+	    (rd->expect != NETLINK_EXPECT_TABLE && !(h->nlmsg_flags & NLM_F_MULTI)))
+		rd->done = true;
+}
+
+/*
+ * 0 for a read that has the whole reply, else a negative errno: the error
+ * a message reported, the errno of the send or receive that failed,
+ * -EMSGSIZE for a cut datagram, -EIO for a read that ended before the
+ * reply's last message with no error to tell why. -EIO is the only errno
+ * made up here: an error the kernel or the socket gave is passed on as it
+ * is, so that whoever decides on it (dplane_read_errno_can_pass()) decides
+ * on the real one.
+ */
+static inline int netlink_read_result(const struct netlink_read *rd)
+{
+	if (rd->status)
+		return rd->status;
+	if (rd->sock_err)
+		return -rd->sock_err;
+	if (rd->truncated)
+		return -EMSGSIZE;
+	if (!rd->done && rd->expect != NETLINK_EXPECT_ERRORS)
+		return -EIO;
+	return 0;
+}
 
 struct nlsock;
 struct rtattr;
@@ -63,15 +149,175 @@ extern const char *nl_rttype_to_str(uint8_t rttype);
 
 typedef int (*netlink_parse_filter_t)(struct nlmsghdr *h, int startup, void *arg);
 
-extern int netlink_parse_info(netlink_parse_filter_t filter, struct nlsock *nl,
-			      const struct zebra_dplane_info *dp_info, int count, bool startup,
-			      void *arg, int *nl_err);
+/*
+ * Reserve n sequence numbers of nl, the first is returned: the one
+ * allocator of every socket's numbers, requests and dplane contexts alike.
+ * Never 0, the number of the kernel's own messages. netlink_seq_take()
+ * (netlink_reply.c) is the counting, netlink_seq_reserve() also checks
+ * that only the main pthread reserves on the socket the dplane contexts
+ * get theirs from (struct nlsock ctx_seq).
+ */
+extern uint32_t netlink_seq_take(struct nlsock *nl, unsigned int n);
+extern uint32_t netlink_seq_reserve(struct nlsock *nl, unsigned int n);
+/* A read of nl's own, with the next number reserved on nl. */
+extern struct netlink_read netlink_read_next(struct nlsock *nl, enum netlink_expect expect);
+/*
+ * The read of a dplane context: the number the main pthread reserved for
+ * it on the context's socket (dplane_ctx_ns_init()).
+ */
+extern struct netlink_read netlink_read_reserved(const struct zebra_dplane_info *dp_info,
+						 enum netlink_expect expect);
+/* Stamp the request n of the read rd, sent from pid (netlink_reply.c). */
+extern void netlink_read_stamp(const struct netlink_read *rd, struct nlmsghdr *n, uint32_t pid);
+/*
+ * Send the request req of the read rd on nl. -1 if it was not sent, the
+ * errno of the send is then the read's (rd->sock_err).
+ */
+extern int netlink_request(struct nlsock *nl, void *req, struct netlink_read *rd);
+/*
+ * Read the reply to the request of rd, the whole reply and its messages
+ * only: each goes to filter. A read that did not get its whole reply
+ * fails (-1), also one the kernel interrupted or ended with an error, and
+ * one whose receive failed. *nl_err is netlink_read_result() of it unless
+ * set already.
+ */
+extern int netlink_parse_read(netlink_parse_filter_t filter, struct nlsock *nl,
+			      const struct zebra_dplane_info *dp_info, struct netlink_read *rd,
+			      bool startup, void *arg, int *nl_err);
+/*
+ * The reply to a request for one entry, which went out with the result
+ * sent (netlink_request(), or the function that built the request). 0:
+ * the reply was read whole and its entry went to filter. Else the read's
+ * one error, a negative errno, whichever way it came: the kernel's answer,
+ * the errno of the send or receive that failed, -EINVAL for a request
+ * that could not be built, or netlink_read_result().
+ */
+extern int netlink_read_entry(netlink_parse_filter_t filter, struct nlsock *nl,
+			      const struct zebra_dplane_info *dp_info, struct netlink_read *rd,
+			      int sent);
+
+/* How often a table is read before the read fails. */
+#define NETLINK_TABLE_TRIES 10
+
+struct netlink_table;
+
+/* Send the request for t stamped for rd. */
+typedef int (*netlink_table_request_t)(const struct netlink_table *t, struct netlink_read *rd);
+
+/* A table of the kernel to read: what to ask for, and what takes its entries. */
+struct netlink_table {
+	const char *what; /* for the log */
+	struct nlsock *nl;
+	const struct zebra_dplane_info *dp_info;
+	/* the first of NETLINK_TABLE_TRIES reserved numbers, one for each try */
+	uint32_t seq;
+	netlink_table_request_t request;
+	int family;
+	int type;
+	uint32_t arg; /* the request's own: a filter mask, an ifindex */
+	netlink_parse_filter_t filter;
+	void *filter_arg;
+	bool startup;
+};
+
+/*
+ * Read the whole of a kernel table. Its entries go to the filter only
+ * once the kernel ended the dump, each once and in the kernel's order: a
+ * read that missed part of the table (the kernel interrupted the dump, a
+ * datagram was cut, the reply never ended, the request or a datagram was
+ * lost) is dropped whole and the table is read again, NETLINK_TABLE_TRIES
+ * times at most. A filter that fails on an entry does not fail the read.
+ *
+ * 0: the table was read. A negative errno: no entry went to the filter.
+ * It is the error of the last read, the kernel's or the socket's own
+ * errno: one that cannot pass (dplane_read_errno_can_pass(): the kernel
+ * does not have the table, the socket refuses the request) ended the
+ * reads at once, one that can pass ended them after the last try.
+ */
+extern int netlink_table_read(const struct netlink_table *t);
+
+/*
+ * Read a table zebra builds its state from at startup, on zns: t without
+ * dp_info, seq and startup. Returns only with an answer zebra can start
+ * with: true, the table was read, or false, the kernel answered with one
+ * of the errnos of absent (0-terminated, NULL: none), which is how this
+ * kernel says that it has no such table. Zebra stops on anything else, it
+ * does not start with a table it could not read.
+ */
+extern bool netlink_startup_table(struct zebra_ns *zns, const struct netlink_table *t,
+				  const int *absent);
+
+/*
+ * A table zebra builds its state from at startup could not be read, err
+ * is netlink_table_read()'s: zebra stops. For the startup reads that do
+ * not go through netlink_startup_table(), those of the dplane pthread.
+ */
+extern void netlink_startup_stop(const char *what, int err) __attribute__((noreturn));
+
+/*
+ * A reply being read, one datagram at a time (zebra/netlink_reply.c):
+ * netlink_reply_datagram() for each, netlink_reply_finish() once the
+ * socket has no more.
+ */
+struct netlink_reply {
+	const char *name; /* the socket's, for the logs */
+	int proto;
+	netlink_parse_filter_t filter; /* each message of the reply */
+	void *arg;
+	bool startup;
+	/* an NLMSG_ERROR, as netlink_parse_error() */
+	int (*error)(void *error_arg, struct nlmsghdr *h, bool startup, int *nl_errno);
+	void *error_arg;
+	int *nl_err;
+	struct netlink_read *rd; /* the reply to a request, NULL: any (events) */
+	int ret;		 /* the filter's last error */
+};
+
+/*
+ * Process the len bytes of a datagram from sender (0: the kernel),
+ * truncated when it did not fit. *done: the reply is over, the result is
+ * the return value. Else the next datagram follows.
+ */
+extern int netlink_reply_datagram(struct netlink_reply *r, struct nlmsghdr *buf, int len,
+				  uint32_t sender, bool truncated, bool *done);
+/*
+ * The reply ended with ret: a read that missed some of it fails, and its
+ * netlink_read_result() goes to nl_err.
+ */
+extern int netlink_reply_finish(struct netlink_reply *r, int ret);
+
+/*
+ * A message of a batch, recorded when it is encoded, before it can be sent
+ * (netlink_batch_add_msg()): its sequence number, the context it is for,
+ * and whether an error the kernel reports for it fails that context (a
+ * best-effort message's does not).
+ */
+struct netlink_batch_msg {
+	uint32_t seq;
+	void *owner;
+	bool counts;
+};
+
+/*
+ * The message of msgs[0..n) a reply with sequence number seq answers,
+ * NULL if none: the reply is not the batch's and changes no context.
+ * *hint is where the search starts and moves past the message found, the
+ * kernel answers in the order of the messages.
+ */
+extern const struct netlink_batch_msg *netlink_batch_msg_of(const struct netlink_batch_msg *msgs,
+							    size_t n, uint32_t seq, size_t *hint);
 extern int netlink_talk_filter(struct nlmsghdr *h, int startup, void *arg);
-extern int netlink_talk(netlink_parse_filter_t filter, struct nlmsghdr *n, struct nlsock *nl,
-			struct zebra_ns *zns, bool startup, void *arg, int *nl_err);
-extern int ge_netlink_talk(netlink_parse_filter_t filter, struct nlmsghdr *n, struct zebra_ns *zns,
-			   bool startup, void *arg, int *nl_err);
-extern int netlink_request(struct nlsock *nl, void *req);
+/*
+ * Send n and read its reply, as expect says (NETLINK_EXPECT_ONE: a GET's
+ * answer or the ACK n asks for, NETLINK_EXPECT_ERRORS: a command without
+ * NLM_F_ACK). A missing reply fails it as netlink_parse_read() says.
+ */
+extern int netlink_talk(netlink_parse_filter_t filter, struct nlmsghdr *n,
+			enum netlink_expect expect, struct nlsock *nl, struct zebra_ns *zns,
+			bool startup, void *arg, int *nl_err);
+extern int ge_netlink_talk(netlink_parse_filter_t filter, struct nlmsghdr *n,
+			   enum netlink_expect expect, struct zebra_ns *zns, bool startup,
+			   void *arg, int *nl_err);
 
 enum netlink_msg_status {
 	FRR_NETLINK_SUCCESS,
@@ -115,6 +361,8 @@ extern void netlink_set_batch_buffer_size(uint32_t size, uint32_t threshold,
 					  bool set);
 
 extern struct nlsock *kernel_netlink_nlsock_lookup(int sock);
+/* Make nls found by its socket (kernel_init(), tests/zebra/test_netlink_dplane). */
+extern void kernel_netlink_nlsock_insert(struct nlsock *nls);
 
 #ifdef __cplusplus
 }

@@ -77,6 +77,8 @@ struct bgp_evpn_es {
 #define BGP_EVPNES_CONS_CHECK_PEND (1 << 4)
 	/* ES is in LACP bypass mode - don't advertise EAD-ES or ESR */
 #define BGP_EVPNES_BYPASS (1 << 5)
+	/* local ES from an earlier zebra, not replayed by the new one yet */
+#define BGP_EVPNES_ZEBRA_STALE (1 << 6)
 	/* bits needed for printing the flags + null */
 #define BGP_EVPN_FLAG_STR_SZ 7
 
@@ -228,6 +230,8 @@ struct bgp_evpn_es_evi {
 #define BGP_EVPNES_EVI_INCONS_VTEP_LIST (1 << 2)
 /* deferred route cleanup needed when VRF becomes available */
 #define BGP_EVPNES_EVI_SWEEP_LOCAL_ROUTES (1 << 3)
+/* local ES-EVI from an earlier zebra, not replayed by the new one yet */
+#define BGP_EVPNES_EVI_ZEBRA_STALE (1 << 4)
 
 	/* memory used for adding the es_evi to es_evi->vpn->es_evi_rb_tree */
 	RB_ENTRY(bgp_evpn_es_evi) rb_node;
@@ -428,6 +432,10 @@ bgp_evpn_remote_es_evi_del(struct bgp *bgp, struct bgpevpn *vpn,
 			   struct bgp_path_info *pi);
 extern void bgp_evpn_mh_init(void);
 extern void bgp_evpn_mh_finish(void);
+extern void bgp_evpn_mh_zebra_replay_es(struct bgp *bgp);
+extern void bgp_evpn_mh_zebra_mark_stale(void);
+extern void bgp_evpn_mh_zebra_sweep_stale(struct bgp *bgp);
+extern void bgp_evpn_mh_zebra_replay_vrf(struct bgp *bgp_vrf);
 extern void bgp_evpn_es_cleanup_routes(struct bgp *bgp);
 extern void bgp_evpn_es_instance_del_cleanup(struct bgp *bgp);
 void bgp_evpn_vni_es_init(struct bgpevpn *vpn);
