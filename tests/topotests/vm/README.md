@@ -71,7 +71,7 @@ measured boot time goes to `out/kernels/<name>/boot-seconds`, `run.sh`
 derives its boot timeout from it. All of this happens in `out/.build`
 under an exclusive lock on `out/`: the outputs move into `out/` only
 after every check passed, the rootfs image together with its checksum
-in `out/manifest/rootfs.img.sha256`, and `run.sh` reads `out/` under
+in `out/manifest/rootfs.img.sha256`, and the runners read `out/` under
 a shared lock, so they never see one without the other.
 
 `build.sh --out DIR` builds into another directory, `--kernels "NAME..."`
@@ -231,8 +231,10 @@ SeaBIOS), with standard VGA, VirtIO SCSI single and the agent enabled.
   name prefix, VM size, tmpfs and cache size. Copy it to
   `~/.config/frr-topotest-vm/pve.conf` (or set `TOPOTEST_PVE_CONF`) and
   keep it out of git. `pve.sh init` adds the owner token.
-- `pve.sh upload` converts the rootfs to compressed qcow2 and publishes
-  it and the kernels on the host, once per checksum. Everything goes
+- `pve.sh upload` converts the rootfs to compressed qcow2 (once per
+  checksum, under a lock, in `$TOPOTEST_VM_DIR/pve-upload`) and
+  publishes it and the kernels on the host, once per checksum. It reads
+  `out/` under the shared lock of `run.sh`. Everything goes
   into `PVE_DIR/owner-<token>/`, which pve.sh makes with an owner
   marker and refuses when the marker differs. An upload is published
   under a lock per checksum from a staging directory of its own,

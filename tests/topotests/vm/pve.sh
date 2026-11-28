@@ -346,23 +346,43 @@ publish() {
 	tar -C "$dir" -cf - "$@" | remote "publish '$rel' '$sums'"
 }
 
+# The outputs of build.sh are read under a shared lock on them, as
+# run.sh does: build.sh replaces them only when nobody reads them, so
+# the image, its checksum and the kernels come from one build.
+lock_out() {
+	[ -d "$OUT" ] || die "no build in $OUT, run build.sh first"
+	exec 7>> "$OUT/.lock"
+	flock -s 7
+}
+unlock_out() {
+	exec 7>&-
+}
+
 # The root disk: rootfs.img of build.sh as compressed qcow2. Sets DISK
-# (artifact) and DISKSUM (12 hex digits of the rootfs).
+# (artifact) and DISKSUM (12 hex digits of the rootfs). The conversion
+# runs once per rootfs, under a lock of its own: a second caller waits
+# for it and takes its result.
 DISK="" DISKSUM=""
 upload_disk() {
-	local img=$OUT/rootfs.img d
+	local img=$OUT/rootfs.img d t
 	if [ ! -r "$img" ] || [ ! -r "$OUT/manifest/rootfs.img.sha256" ]; then
 		die "no $img, run build.sh first"
 	fi
 	DISKSUM=$(cut -c1-12 "$OUT/manifest/rootfs.img.sha256")
 	[[ $DISKSUM =~ ^[0-9a-f]{12}$ ]] || die "no checksum in $OUT/manifest/rootfs.img.sha256"
 	d=$TOPOTEST_VM_DIR/pve-upload/rootfs-$DISKSUM
+	mkdir -p "$d"
+	exec 6> "$d/.lock"
+	flock 6
 	if [ ! -r "$d/rootfs.qcow2" ]; then
-		mkdir -p "$d"
+		# what an interrupted conversion left, nobody else converts now
+		rm -f "$d"/.rootfs.qcow2.*
+		t=$(mktemp "$d/.rootfs.qcow2.XXXXXX")
 		echo "pve: converting $img" >&2
-		qemu-img convert -c -O qcow2 "$img" "$d/rootfs.qcow2.part"
-		mv "$d/rootfs.qcow2.part" "$d/rootfs.qcow2"
+		qemu-img convert -c -O qcow2 "$img" "$t"
+		mv "$t" "$d/rootfs.qcow2"
 	fi
+	exec 6>&-
 	DISK=images/rootfs-$DISKSUM
 	publish "$DISK" "$d" rootfs.qcow2
 }
@@ -475,14 +495,18 @@ check)
 	remote "if why=\$(is_ours $1); then echo 'VM $1 is ours'; else echo \"VM $1 is not ours: \$why\"; exit 3; fi"
 	;;
 upload)
+	lock_out
 	upload_disk
 	ks=${*:-$(ls "$OUT/kernels")}
 	for k in $ks; do upload_kernel "$k"; done
+	unlock_out
 	echo "pve: uploads done"
 	;;
 create)
 	name=$(vmname "${1:-}")
+	lock_out
 	upload_disk
+	unlock_out
 	remote "
 	found=\$(find_vm '$name')
 	[ -z \"\$found\" ] || refuse '$name exists as VM '\$found
@@ -517,8 +541,10 @@ run)
 	id=$(vmid_of "$short")
 	remote "require_role $id runner"
 	reserve "$id"
+	lock_out
 	upload_disk
 	upload_kernel "$kernel"
+	unlock_out
 	args="-kernel $UP/$KDIR/vmlinuz -initrd $UP/$KDIR/initramfs.img -append 'console=tty0 console=ttyS0 panic=-1 loglevel=4 mitigations=off topotest.pve topotest.overlay=$PVE_TMPFS topotest.userland=$DISKSUM'"
 
 	stage=$TOPOTEST_VM_DIR/pve-stage/$id
@@ -703,10 +729,12 @@ destroy)
 prune-uploads)
 	# what neither the current build nor one of our VMs uses
 	keep=""
+	lock_out
 	if [ -r "$OUT/manifest/rootfs.img.sha256" ]; then
 		keep="images/rootfs-$(cut -c1-12 "$OUT/manifest/rootfs.img.sha256")"
 	fi
 	keep="$keep $(current_kernels | tr '\n' ' ')"
+	unlock_out
 	remove_uploads "$keep"
 	;;
 purge-uploads)
@@ -731,11 +759,17 @@ builder-create)
 	read -r file sum512 url < <(grep -v '^#' "$VMSRC/builder-image.lock" | awk 'NF' | head -n 1)
 	dl=$TOPOTEST_VM_DIR/downloads
 	mkdir -p "$dl"
+	# once per file under a lock of its own, verified before it is kept
+	exec 6> "$dl/.$file.lock"
+	flock 6
 	if [ ! -e "$dl/$file" ]; then
 		echo "pve: downloading $file" >&2
-		curl -sSfL --retry 3 -o "$dl/.$file.part" "$url"
-		mv "$dl/.$file.part" "$dl/$file"
+		t=$(mktemp "$dl/.$file.XXXXXX")
+		curl -sSfL --retry 3 -o "$t" "$url"
+		echo "$sum512  $t" | sha512sum -c --quiet - || { rm -f "$t"; die "checksum mismatch for $file"; }
+		mv "$t" "$dl/$file"
 	fi
+	exec 6>&-
 	echo "$sum512  $dl/$file" | sha512sum -c --quiet - || die "checksum mismatch for $file"
 	img=images/builder-${sum512:0:12}
 	d=$TOPOTEST_VM_DIR/pve-upload/builder-${sum512:0:12}

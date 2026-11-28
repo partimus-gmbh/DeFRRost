@@ -80,11 +80,11 @@ out=$(readlink -f "$out")
 start=$SECONDS
 
 # Whoever reads the outputs holds a shared lock on them (run.sh for the
-# whole run), the build holds it exclusively until the new outputs are
-# published.
+# whole run, pve.sh while it uploads), the build holds it exclusively
+# until the new outputs are published.
 exec 8>> "$out/.lock"
 flock -x -n 8 || {
-	echo "F: VMs are running from $out, wait for them or use --out" >&2
+	echo "F: $out is in use (VMs run from it or pve.sh uploads it), wait or use --out" >&2
 	exit 1
 }
 
@@ -99,13 +99,24 @@ mkdir -p "$stage/manifest" "$stage/kernels"
 log() { echo "=> build: $*"; }
 
 # Download one locked input unless the cache has it, then verify it.
+# The cache is shared by all builds: a file is downloaded once, under a
+# lock of its own, and kept only when it is verified.
 fetch() {
-	local file=$1 sum=$2 url=$3 manifest=$4
+	local file=$1 sum=$2 url=$3 manifest=$4 t
+	exec 6> "$dl/.$file.lock"
+	flock 6
 	if [ ! -e "$dl/$file" ]; then
 		log "download $file"
-		curl -sSfL --retry 3 -o "$dl/.$file.part" "$url"
-		mv "$dl/.$file.part" "$dl/$file"
+		t=$(mktemp "$dl/.$file.XXXXXX")
+		curl -sSfL --retry 3 -o "$t" "$url"
+		echo "$sum  $t" | sha256sum -c --quiet - || {
+			rm -f "$t"
+			echo "F: checksum mismatch for the download of $file (expected $sum)" >&2
+			exit 1
+		}
+		mv "$t" "$dl/$file"
 	fi
+	exec 6>&-
 	echo "$sum  $dl/$file" | sha256sum -c --quiet - || {
 		echo "F: checksum mismatch for $file (expected $sum)" >&2
 		exit 1
