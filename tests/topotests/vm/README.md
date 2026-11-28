@@ -226,13 +226,17 @@ SeaBIOS), with standard VGA, VirtIO SCSI single and the agent enabled.
   place and recorded in `published`. A published upload is reused,
   never replaced.
 - `pve.sh create NAME` creates the VM `<prefix>NAME`.
-- `TOPOTEST_VM_KERNEL=K TOPOTEST_LOGS=DIR pve.sh run NAME [args]` boots
-  the VM on kernel K unless it already runs on it, swaps the job ISO,
-  runs the job and unpacks the results into DIR, in the layout of
-  `TOPOTEST_LOGS` of the other runners. It prints the job output and
-  exits with the job's exit code. `pve.sh status NAME` shows the state,
-  the end of the output and the guest's memory use, `pve.sh exec NAME
-  COMMAND...` runs a command in the guest.
+- `TOPOTEST_VM_KERNEL=K TOPOTEST_LOGS=DIR pve.sh run NAME [args]`
+  reserves the VM, boots it on kernel K unless it already runs on it
+  with the current disks, swaps the job ISO, runs the job and unpacks
+  the results into DIR, in the layout of `TOPOTEST_LOGS` of the other
+  runners. It prints the job output and exits with the job's exit code.
+  The reservation is an SSH session that holds a lock on the host for
+  the whole command, so a second `run`, `stop` or `destroy` of the VM
+  is refused as busy before it changes anything. The job carries an ID,
+  the guest answers poll and pack only for it. `pve.sh status NAME`
+  shows the state, the end of the output and the guest's memory use,
+  `pve.sh exec NAME COMMAND...` runs a command in the guest.
 - VMs stay up between runs. `pve.sh stop NAME`, `pve.sh destroy NAME`
   (VM and its ISO), `pve.sh prune-uploads` (uploads neither the current
   build nor a VM uses) and `pve.sh purge-uploads` (all uploads but the

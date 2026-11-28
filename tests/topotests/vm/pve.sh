@@ -25,6 +25,10 @@
 # owner marker with PVE_OWNER_TOKEN. Every command that changes a VM
 # checks this again on the host, in the same SSH call, right before it
 # acts, and refuses (exit 3) when a check fails or cannot be made.
+#
+# run, stop and destroy first reserve the VM: an SSH session holds a
+# lock on the host until the command ends, a second caller is told the
+# VM is busy before anything changes.
 
 set -eu -o pipefail
 shopt -s inherit_errexit
@@ -191,6 +195,29 @@ prelude() {
 		fi
 		[ "$(cat "$UP/.owner" 2> /dev/null)" = "$MARKER" ] || refuse "$UP is not ours"
 	}
+	# Reserve VM $1 for job $2 until the caller closes our stdin. Runs
+	# and uploads hold .inuse shared, so pruning never removes what one
+	# of them is about to use.
+	reserve_vm() {
+		local id=$1 job=$2
+		require_ours "$id"
+		own_dir
+		exec 8< "$UP/.inuse"
+		flock -s 8
+		exec 9> "$UP/.vm-$id.lock"
+		flock -n 9 || { echo BUSY; refuse "VM $id is busy, another caller holds it"; }
+		echo "$job" > "$UP/.vm-$id.job"
+		echo RESERVED
+		cat > /dev/null
+	}
+	# The caller holds the reservation of VM $1 for job $2
+	require_reserved() {
+		require_ours "$1"
+		[ "$(cat "$UP/.vm-$1.job" 2> /dev/null)" = "$2" ] ||
+			refuse "VM $1 is not reserved for job $2"
+		! flock -n "$UP/.vm-$1.lock" true ||
+			refuse "the reservation of VM $1 for job $2 is gone"
+	}
 	# An artifact: a directory below $UP with its files and SHA256SUMS,
 	# which is written only after the files were verified.
 	artifact_ok() {
@@ -264,6 +291,17 @@ vmid_of() {
 	id=$(remote "find_vm '$(vmname "$1")'")
 	[ -n "$id" ] || die "no VM $(vmname "$1") of ours"
 	echo "$id"
+}
+
+# Reserve VM $1: sets JOB. The SSH session holding the reservation reads
+# from a pipe of this script, so the reservation ends with the script.
+JOB=""
+reserve() {
+	local line=""
+	JOB=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+	coproc RES { remote "reserve_vm $1 $JOB" 2>&1; }
+	IFS= read -r -t 120 line <&"${RES[0]}" || true
+	[ "$line" = RESERVED ] || die "cannot reserve VM $1: $line"
 }
 
 # Publish the files $3... of local directory $2 as artifact $1, unless
@@ -448,6 +486,7 @@ run)
 	tree=${TOPOTEST_FRR:-$(git rev-parse --show-toplevel)}
 	short=${name#"$PVE_NAME_PREFIX"}
 	id=$(vmid_of "$short")
+	reserve "$id"
 	upload_disk
 	upload_kernel "$kernel"
 	args="-kernel $UP/$KDIR/vmlinuz -initrd $UP/$KDIR/initramfs.img -append 'console=tty0 console=ttyS0 panic=-1 loglevel=4 mitigations=off topotest.pve topotest.overlay=$PVE_TMPFS topotest.userland=$DISKSUM'"
@@ -457,12 +496,12 @@ run)
 	mkdir -p "$stage"
 	make_job_iso "$stage" "$tree" "$@"
 
-	echo "pve: VM $id ($name), kernel $kernel, logs $logs"
+	echo "pve: VM $id ($name), kernel $kernel, job $JOB, logs $logs"
 	# The VM runs the current disk and kernel with its cache disk, or it
 	# is brought there. The tag frr-topotest-disk-<sum> records which
 	# root disk it has, another one is replaced.
 	remote "
-	require_ours $id
+	require_reserved $id $JOB
 	cfg=\$(qm config $id --current < /dev/null)
 	cur=\$(printf '%s\n' \"\$cfg\" | sed -n 's/^args: //p')
 	tags=\$(printf '%s\n' \"\$cfg\" | sed -n 's/^tags: //p' | tr ';, ' '\n\n\n')
@@ -475,32 +514,32 @@ run)
 		exit 0
 	fi
 	if [ \"\$st\" != 'status: stopped' ]; then
-		require_ours $id
+		require_reserved $id $JOB
 		qm stop $id < /dev/null
 	fi
 	if [ \$disk_ok = 0 ]; then
 		echo 'pve: VM $id gets the root disk $DISK' >&2
-		require_ours $id
+		require_reserved $id $JOB
 		qm set $id --scsi0 \"\$STORAGE:0,import-from=\$UP/$DISK/rootfs.qcow2,iothread=1,ro=1\" < /dev/null > /dev/null
 		# the old root disk is left unused: only this VM's own volumes go
 		for u in \$(qm config $id < /dev/null | sed -n 's/^\\(unused[0-9]*\\): .*/\\1/p'); do
 			vol=\$(qm config $id < /dev/null | sed -n \"s/^\$u: //p\")
 			[[ \$vol =~ ^\$STORAGE:vm-$id-disk-[0-9]+\$ ]] || refuse \"VM $id: unused disk \$vol is not its own\"
-			require_ours $id
+			require_reserved $id $JOB
 			qm disk unlink $id --idlist \$u --force 1 < /dev/null > /dev/null
 		done
-		require_ours $id
+		require_reserved $id $JOB
 		qm set $id --tags \"\$TAG;frr-topotest-disk-$DISKSUM\" < /dev/null > /dev/null
 	fi
 	if [ \$cache_ok = 0 ]; then
 		! printf '%s\n' \"\$cfg\" | grep -q '^scsi1: ' || refuse 'VM $id has a scsi1 that is no build cache'
 		echo 'pve: VM $id gets a build cache disk' >&2
-		require_ours $id
+		require_reserved $id $JOB
 		qm set $id --scsi1 \"\$STORAGE:$PVE_CACHE_GB,iothread=1,serial=topotest-cache\" < /dev/null > /dev/null
 	fi
-	require_ours $id
+	require_reserved $id $JOB
 	qm set $id --args \"$args\" < /dev/null > /dev/null
-	require_ours $id
+	require_reserved $id $JOB
 	qm start $id < /dev/null
 	# The guest agent answers once the guest init runs
 	for i in \$(seq 180); do
@@ -509,30 +548,30 @@ run)
 		sleep 1
 	done
 	echo 'pve: VM $id did not come up, its console: qm terminal $id' >&2
-	require_ours $id
+	require_reserved $id $JOB
 	qm stop $id < /dev/null
 	exit 3
 	"
 
 	# Upload the job ISO and put it into the VM's CD-ROM drive
 	remote "
-	require_ours $id
+	require_reserved $id $JOB
 	path=\$(iso_path $id)
 	cat > \"\$path.part\"
 	mv \"\$path.part\" \"\$path\"
-	require_ours $id
+	require_reserved $id $JOB
 	qm set $id --ide2 none,media=cdrom < /dev/null > /dev/null
-	require_ours $id
+	require_reserved $id $JOB
 	qm set $id --ide2 \"\$ISOSTORE:iso/\$(iso_name $id),media=cdrom\" < /dev/null > /dev/null
 	" < "$stage/job.iso"
 	rm -rf "$stage"
-	remote "gexec $id 300 /usr/local/sbin/topotest-vm-job start"
+	remote "require_reserved $id $JOB; gexec $id 300 /usr/local/sbin/topotest-vm-job start $JOB"
 	echo "pve: job started, progress: $0 status $short, console: qm terminal $id"
 
 	# Follow the job output until the job ends
 	off=0
 	while :; do
-		reply=$(remote "gexec $id 60 /usr/local/sbin/topotest-vm-job poll $off") ||
+		reply=$(remote "gexec $id 60 /usr/local/sbin/topotest-vm-job poll $JOB $off") ||
 			die "lost the guest agent of VM $id, see: $0 status $short"
 		read -r st rc size <<< "$(head -n 1 <<< "$reply")"
 		delta=$(sed -n 2p <<< "$reply")
@@ -547,7 +586,7 @@ run)
 	done
 
 	# The results: the guest packs them into parts the agent can read
-	manifest=$(remote "gexec $id 900 /usr/local/sbin/topotest-vm-job pack ${TOPOTEST_PVE_LOGS:-}")
+	manifest=$(remote "gexec $id 900 /usr/local/sbin/topotest-vm-job pack $JOB ${TOPOTEST_PVE_LOGS:-}")
 	read -r magic _ nparts total <<< "$(head -n 1 <<< "$manifest")"
 	[ "$magic" = TOPOTEST-OUT ] || die "VM $id packed no results: $manifest"
 	parts=$(sed -n '2,$p' <<< "$manifest" | awk '{ print $1 "=" $2 }')
@@ -555,7 +594,7 @@ run)
 	rm -rf "$stage"
 	mkdir -p "$stage"
 	remote "
-	require_ours $id
+	require_reserved $id $JOB
 	for p in $(echo "$parts" | tr '\n' ' '); do
 		sum=\${p%%=*}
 		f=/run/topotest-vm-out/\${p#*=}
@@ -594,18 +633,20 @@ exec)
 	;;
 stop)
 	id=$(vmid_of "${1:-}")
-	remote "require_ours $id; qm stop $id < /dev/null"
+	reserve "$id"
+	remote "require_reserved $id $JOB; qm stop $id < /dev/null"
 	;;
 destroy)
 	id=$(vmid_of "${1:-}")
+	reserve "$id"
 	echo "pve: destroying our VM $id ($(vmname "$1"))"
 	remote "
-	require_ours $id
+	require_reserved $id $JOB
 	if [ \"\$(qm status $id < /dev/null)\" != 'status: stopped' ]; then
-		require_ours $id
+		require_reserved $id $JOB
 		qm stop $id < /dev/null
 	fi
-	require_ours $id
+	require_reserved $id $JOB
 	qm destroy $id --destroy-unreferenced-disks 1 --purge 1 < /dev/null
 	# its job ISO, by the exact name with ID and owner token
 	path=\$(iso_path $id)

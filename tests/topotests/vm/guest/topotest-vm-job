@@ -7,16 +7,21 @@
 # guest agent. The VM has no network and no writable disk: the job
 # comes in on the CD-ROM, everything writable is in the tmpfs overlay.
 #
-#   topotest-vm-job start        read the job from the CD-ROM and start it
-#                                in the background, one at a time
-#   topotest-vm-job poll OFFSET  print "<state> <exit code> <size>" and,
-#                                base64 encoded, up to 1 MiB of job output
-#                                from byte OFFSET
-#   topotest-vm-job pack [all]   pack the results for pve.sh into
-#                                /run/topotest-vm-out: the junit XML, exit
-#                                code and output first, then the logs of
-#                                the failing suites (all: every log)
-#   topotest-vm-job status [N]   state and the last N lines of output
+#   topotest-vm-job start JOB        read job JOB from the CD-ROM and
+#                                    start it in the background, one at a
+#                                    time
+#   topotest-vm-job poll JOB OFFSET  print "<state> <exit code> <size>"
+#                                    and, base64 encoded, up to 1 MiB of
+#                                    job output from byte OFFSET
+#   topotest-vm-job pack JOB [all]   pack the results for pve.sh into
+#                                    /run/topotest-vm-out: the junit XML,
+#                                    exit code and output first, then the
+#                                    logs of the failing suites (all:
+#                                    every log)
+#   topotest-vm-job status [N]       state and the last N lines of output
+#
+# JOB is the job ID of pve.sh. poll and pack refuse another job's ID,
+# so a caller never takes the results of a job it did not start.
 #
 # The CD-ROM holds no file system: a 2048 byte header
 # "TOPOTEST-IO 1 <size> <sha256>" and then a zstd tar of tree/, job and
@@ -33,6 +38,7 @@ LOCK=/run/topotest-vm-job.lock
 PIDF=/run/topotest-vm-job.pid
 OUTD=/run/topotest-vm-out
 OUT=/tmp/.topotest-vm/output.log
+JOBF=/tmp/.topotest-vm/job-id
 PART=$((6 * 1024 * 1024))
 export HOME=/root
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -56,8 +62,18 @@ state() {
 	fi
 }
 
+# The job ID argument, checked against the job of the VM
+jobid() {
+	[[ ${1:-} =~ ^[0-9a-f]{16,64}$ ]] || die "bad job ID '${1:-}'"
+}
+own_job() {
+	jobid "$1"
+	[ "$(cat "$JOBF" 2> /dev/null)" = "$1" ] || die "job $1 is not the job of this VM"
+}
+
 case "${1:-}" in
 start)
+	jobid "${2:-}"
 	exec 9> "$LOCK"
 	flock -n 9 || die "a job is being started"
 	running && die "a job is running"
@@ -98,6 +114,7 @@ start)
 	mkdir -p /tmp/.topotest-vm
 	cp "$W/next/job" /tmp/.topotest-vm/job
 	cp "$W/next/git-ls-files" /tmp/git-ls-files
+	echo "$2" > "$JOBF"
 	: > "$OUT"
 	rm -rf "$W/next"
 	# The job runs in a session of its own, its ID is the job's PID.
@@ -113,7 +130,9 @@ start)
 	echo "topotest-vm-job: started"
 	;;
 poll)
-	off=${2:-0}
+	own_job "${2:-}"
+	off=${3:-0}
+	[[ $off =~ ^[0-9]+$ ]] || die "bad offset '$off'"
 	st=$(state)
 	rc=$(cat /tmp/.topotest-vm/rc 2> /dev/null || echo -)
 	size=$(stat -c %s "$OUT" 2> /dev/null || echo 0)
@@ -125,6 +144,7 @@ poll)
 	echo
 	;;
 pack)
+	own_job "${2:-}"
 	running && die "the job still runs"
 	rm -rf "$OUTD"
 	mkdir -p "$OUTD"
@@ -149,7 +169,7 @@ pack)
 			./memleak_* ./AddressSanitzer.txt; do
 			[ -e "$f" ] && echo "$f"
 		done
-		if [ "${2:-}" = all ]; then
+		if [ "${3:-}" = all ]; then
 			echo ./topotests
 		else
 			for d in ./topotests/*/; do
@@ -189,6 +209,6 @@ status)
 	df -h / | tail -1
 	;;
 *)
-	die "usage: topotest-vm-job start|poll OFFSET|pack [all]|status [N]"
+	die "usage: topotest-vm-job start JOB|poll JOB OFFSET|pack JOB [all]|status [N]"
 	;;
 esac
