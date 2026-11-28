@@ -501,33 +501,27 @@ run)
 	make_job_iso "$stage" "$tree" "$@"
 
 	echo "pve: VM $id ($name), kernel $kernel, job $JOB, logs $logs"
-	# The VM runs the current disk and kernel with its cache disk, or it
-	# is brought there. The tag frr-topotest-disk-<sum> records which
-	# root disk it has, another one is replaced.
+	# Every job runs on a fresh boot, so nothing of the last job is left
+	# in the guest: no file it installed into the overlay, no process,
+	# no kernel state it changed. The VM is stopped (once its guest
+	# reported that no job runs), brought to the current disks, kernel
+	# and job ISO, and started. The tag frr-topotest-disk-<sum> records
+	# which root disk it has, another one is replaced. The job ISO comes
+	# on stdin.
 	remote "
 	require_reserved $id $JOB
 	cfg=\$(qm config $id --current < /dev/null)
-	cur=\$(printf '%s\n' \"\$cfg\" | sed -n 's/^args: //p')
 	tags=\$(printf '%s\n' \"\$cfg\" | sed -n 's/^tags: //p' | tr ';, ' '\n\n\n')
-	st=\$(qm status $id < /dev/null)
-	# A job outlives the caller that started it: a running VM is changed
-	# or stopped only when its guest says no job runs.
-	if [ \"\$st\" != 'status: stopped' ]; then
+	# A job outlives the caller that started it: a running VM is stopped
+	# only when its guest says no job runs.
+	if [ \"\$(qm status $id < /dev/null)\" != 'status: stopped' ]; then
 		why=\$(gexec $id 60 /usr/local/sbin/topotest-vm-job idle 2>&1) ||
 			refuse \"VM $id may still run a job (\$why), see pve.sh status $short, end it with pve.sh stop $short\"
-	fi
-	disk_ok=0
-	! grep -qxF 'frr-topotest-disk-$DISKSUM' <<< \"\$tags\" || disk_ok=1
-	cache_ok=0
-	! printf '%s\n' \"\$cfg\" | grep -q '^scsi1: .*serial=topotest-cache' || cache_ok=1
-	if [ \"\$st\" = 'status: running' ] && [ \"\$cur\" = \"$args\" ] && [ \$disk_ok = 1 ] && [ \$cache_ok = 1 ]; then
-		exit 0
-	fi
-	if [ \"\$st\" != 'status: stopped' ]; then
 		require_reserved $id $JOB
 		qm stop $id < /dev/null
 	fi
-	if [ \$disk_ok = 0 ]; then
+	[ \"\$(qm status $id < /dev/null)\" = 'status: stopped' ] || refuse 'VM $id did not stop'
+	if ! grep -qxF 'frr-topotest-disk-$DISKSUM' <<< \"\$tags\"; then
 		echo 'pve: VM $id gets the root disk $DISK' >&2
 		require_reserved $id $JOB
 		qm set $id --scsi0 \"\$STORAGE:0,import-from=\$UP/$DISK/rootfs.qcow2,iothread=1,ro=1\" < /dev/null > /dev/null
@@ -541,14 +535,18 @@ run)
 		require_reserved $id $JOB
 		qm set $id --tags \"\$TAG;frr-topotest-disk-$DISKSUM\" < /dev/null > /dev/null
 	fi
-	if [ \$cache_ok = 0 ]; then
+	if ! printf '%s\n' \"\$cfg\" | grep -q '^scsi1: .*serial=topotest-cache'; then
 		! printf '%s\n' \"\$cfg\" | grep -q '^scsi1: ' || refuse 'VM $id has a scsi1 that is no build cache'
 		echo 'pve: VM $id gets a build cache disk' >&2
 		require_reserved $id $JOB
 		qm set $id --scsi1 \"\$STORAGE:$PVE_CACHE_GB,iothread=1,serial=topotest-cache\" < /dev/null > /dev/null
 	fi
 	require_reserved $id $JOB
-	qm set $id --args \"$args\" < /dev/null > /dev/null
+	path=\$(iso_path $id)
+	cat > \"\$path.part\"
+	mv \"\$path.part\" \"\$path\"
+	require_reserved $id $JOB
+	qm set $id --args \"$args\" --ide2 \"\$ISOSTORE:iso/\$(iso_name $id),media=cdrom\" < /dev/null > /dev/null
 	require_reserved $id $JOB
 	qm start $id < /dev/null
 	# The guest agent answers once the guest init runs
@@ -561,18 +559,6 @@ run)
 	require_reserved $id $JOB
 	qm stop $id < /dev/null
 	exit 3
-	"
-
-	# Upload the job ISO and put it into the VM's CD-ROM drive
-	remote "
-	require_reserved $id $JOB
-	path=\$(iso_path $id)
-	cat > \"\$path.part\"
-	mv \"\$path.part\" \"\$path\"
-	require_reserved $id $JOB
-	qm set $id --ide2 none,media=cdrom < /dev/null > /dev/null
-	require_reserved $id $JOB
-	qm set $id --ide2 \"\$ISOSTORE:iso/\$(iso_name $id),media=cdrom\" < /dev/null > /dev/null
 	" < "$stage/job.iso"
 	rm -rf "$stage"
 	remote "require_reserved $id $JOB; gexec $id 300 /usr/local/sbin/topotest-vm-job start $JOB"

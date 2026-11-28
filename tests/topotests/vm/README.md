@@ -201,7 +201,7 @@ for development. A VM has two disks and no network:
   replaces the disk of a VM that has another one (a rebuilt rootfs).
 - the build cache disk (`PVE_CACHE_GB`, SCSI serial `topotest-cache`)
   on `/root/persist` keeps the FRR build and the tree under test across
-  restarts, so a VM switches kernels without building FRR again. `run`
+  boots, so a VM switches kernels without building FRR again. `run`
   adds it to a VM that lacks it.
 - the job comes in as an ISO on the CD-ROM drive: a 2048 byte header
   and a zstd tar of the tracked files of the tree as they are in the
@@ -213,8 +213,8 @@ for development. A VM has two disks and no network:
   XML, the exit code and the job output first, then the logs of the
   failing suites (`TOPOTEST_PVE_LOGS=all`: every log).
 - the kernel boots directly (`qm set --args -kernel ...`) with its
-  initramfs, from the runner's directory on the host. Another kernel is
-  a restart with other arguments, nothing else changes.
+  initramfs, from the runner's directory on the host. Another kernel
+  needs nothing but other arguments.
 - `qm terminal <id>` (serial0) and the VGA console are root shells, no
   login, the VM has no network.
 
@@ -236,21 +236,24 @@ SeaBIOS), with standard VGA, VirtIO SCSI single and the agent enabled.
   never replaced.
 - `pve.sh create NAME` creates the VM `<prefix>NAME`.
 - `TOPOTEST_VM_KERNEL=K TOPOTEST_LOGS=DIR pve.sh run NAME [args]`
-  reserves the VM, boots it on kernel K unless it already runs on it
-  with the current disks, swaps the job ISO, runs the job and unpacks
-  the results into DIR, in the layout of `TOPOTEST_LOGS` of the other
-  runners. It prints the job output and exits with the job's exit code.
+  reserves the VM, stops it, brings it to the current disks, kernel K
+  and the job ISO, boots it, runs the job and unpacks the results into
+  DIR, in the layout of `TOPOTEST_LOGS` of the other runners. Every job
+  runs on a fresh boot (the guest refuses a second job in one boot), as
+  a container starts from its image: nothing that an earlier job
+  installed into the overlay, started or changed in the kernel is
+  there. It prints the job output and exits with the job's exit code.
   The reservation is an SSH session that holds a lock on the host for
   the whole command, so a second `run`, `stop` or `destroy` of the VM
   is refused as busy before it changes anything. The job in the guest
   outlives a caller that is gone, so `run` stops or changes a running
   VM only after its guest reported that no job runs (`topotest-vm-job
   idle`), and refuses otherwise. `pve.sh stop` ends such a job. The
-  job carries an ID,
-  the guest answers poll and pack only for it. `pve.sh status NAME`
+  job carries an ID, the guest answers poll and pack only for it. `pve.sh status NAME`
   shows the state, the end of the output and the guest's memory use,
   `pve.sh exec NAME COMMAND...` runs a command in the guest.
-- VMs stay up between runs. `pve.sh stop NAME`, `pve.sh destroy NAME`
+- A VM stays up after its job, for `status` and `exec`, until the next
+  `run` boots it again. `pve.sh stop NAME`, `pve.sh destroy NAME`
   (VM and its ISO), `pve.sh prune-uploads` (uploads neither the current
   build nor a VM uses) and `pve.sh purge-uploads` (all uploads but the
   kernels the VMs boot) clean up, `pve.sh list` lists the VMs. Both

@@ -8,8 +8,8 @@
 # comes in on the CD-ROM, everything writable is in the tmpfs overlay.
 #
 #   topotest-vm-job start JOB        read job JOB from the CD-ROM and
-#                                    start it in the background, one at a
-#                                    time
+#                                    start it in the background, one per
+#                                    boot
 #   topotest-vm-job poll JOB OFFSET  print "<state> <exit code> <size>"
 #                                    and, base64 encoded, up to 1 MiB of
 #                                    job output from byte OFFSET
@@ -45,6 +45,7 @@ W=/var/lib/topotest-vm
 CD=${TOPOTEST_VM_CD:-/dev/sr0}
 LOCK=/run/topotest-vm-job.lock
 PIDF=/run/topotest-vm-job.pid
+USED=/run/topotest-vm-job.used
 OUTD=/run/topotest-vm-out
 OUT=/tmp/.topotest-vm/output.log
 JOBF=/tmp/.topotest-vm/job-id
@@ -154,14 +155,11 @@ start)
 	jobid "${2:-}"
 	exec 9> "$LOCK"
 	flock -n 9 || die "a job is being started"
-	running && die "a job is running"
-	# What the last job left behind (e.g. the OVS servers of
-	# openvswitch.sh) goes, as a new container would start without it.
-	if [ -r "$PIDF" ]; then
-		pkill -KILL -s "$(cat "$PIDF")" 2> /dev/null || true
-	fi
-	rm -f /etc/openvswitch/conf.db /etc/openvswitch/.conf.db.~lock~
-	blockdev --flushbufs "$CD" 2> /dev/null || true
+	# One job per boot, as a container starts from its image: nothing
+	# of an earlier job (files it installed, processes, kernel state) is
+	# there. pve.sh boots the VM for every job.
+	[ ! -e "$USED" ] || die "this boot ran job $(cat "$USED") already, a job needs a fresh boot"
+	echo "$2" > "$USED"
 	read -r magic ver size sum < <(dd if="$CD" bs=2048 count=1 status=none | tr -d '\0')
 	if [ "${magic:-}" != TOPOTEST-IO ] || [ "${ver:-}" != 1 ]; then
 		die "no job on $CD"
@@ -175,8 +173,6 @@ start)
 	if [ ! -r "$W/next/job" ] || [ ! -d "$W/next/tree" ]; then
 		die "incomplete job"
 	fi
-	umount /tmp 2> /dev/null || true
-	umount /root/host-frr 2> /dev/null || true
 	rm -rf "$W/logs"
 	mkdir -p "$W/logs"
 	mount --bind "$W/logs" /tmp
