@@ -25,6 +25,7 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_mac.h"
+#include "zebra/zebra_services.h"
 #include "zebra/zebra_evpn_neigh.h"
 
 DEFINE_MTYPE_STATIC(ZEBRA, MAC, "EVPN MAC");
@@ -351,6 +352,28 @@ void zebra_evpn_rem_mac_net_entry_del(struct zebra_evpn *zevpn, const struct eth
 }
 
 /*
+ * A remote MAC becomes local without a bridge port learning it (an IRB
+ * device's MAC): no kernel learn replaces the remote entry, so take the
+ * entry down, both the bridge's and the VXLAN device's, while the old VTEP
+ * and ES are still known, and drop what made the MAC remote.
+ */
+void zebra_evpn_mac_remote_release(struct zebra_evpn *zevpn, struct zebra_mac *mac)
+{
+	if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE))
+		return;
+
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("VNI %u MAC %pEA of VTEP %pIA becomes local", zevpn->vni, &mac->macaddr,
+			   &mac->fwd_info.r_vtep_ip);
+	zebra_evpn_rem_mac_uninstall(zevpn, mac, true /*force*/);
+	if (!mac->es)
+		zebra_evpn_rem_mac_net_entry_del(zevpn, &mac->macaddr, &mac->fwd_info.r_vtep_ip);
+	zebra_evpn_es_mac_deref_entry(mac);
+	UNSET_FLAG(mac->flags, ZEBRA_MAC_REMOTE | ZEBRA_MAC_REMOTE_DEF_GW | ZEBRA_MAC_STICKY);
+	mac->rem_seq = 0;
+}
+
+/*
  * Decrement neighbor refcount of MAC; uninstall and free it if
  * appropriate.
  */
@@ -416,22 +439,14 @@ static char *zebra_evpn_zebra_mac_flag_dump(struct zebra_mac *mac, char *buf,
 		   CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) ? "REM " : "",
 		   CHECK_FLAG(mac->flags, ZEBRA_MAC_AUTO) ? "AUTO " : "",
 		   CHECK_FLAG(mac->flags, ZEBRA_MAC_STICKY) ? "STICKY " : "",
-		   CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE_RMAC) ? "REM Router "
-								 : "",
-		   CHECK_FLAG(mac->flags, ZEBRA_MAC_DEF_GW) ? "Default GW " : "",
-		   CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DEF_GW)
-			   ? "REM DEF GW "
-			   : "",
+		   CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE_RMAC) ? "REM Router " : "",
+		   CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB) ? "IRB " : "",
+		   CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DEF_GW) ? "REM DEF GW " : "",
 		   CHECK_FLAG(mac->flags, ZEBRA_MAC_DUPLICATE) ? "DUP " : "",
 		   CHECK_FLAG(mac->flags, ZEBRA_MAC_FPM_SENT) ? "FPM " : "",
-		   CHECK_FLAG(mac->flags, ZEBRA_MAC_ES_PEER_ACTIVE)
-			   ? "PEER Active "
-			   : "",
-		   CHECK_FLAG(mac->flags, ZEBRA_MAC_ES_PEER_PROXY) ? "PROXY "
-								   : "",
-		   CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE)
-			   ? "LOC Inactive "
-			   : "");
+		   CHECK_FLAG(mac->flags, ZEBRA_MAC_ES_PEER_ACTIVE) ? "PEER Active " : "",
+		   CHECK_FLAG(mac->flags, ZEBRA_MAC_ES_PEER_PROXY) ? "PROXY " : "",
+		   CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE) ? "LOC Inactive " : "");
 	return buf;
 }
 
@@ -705,11 +720,14 @@ void zebra_evpn_print_mac(struct zebra_mac *mac, struct vty *vty, json_object *j
 		if (CHECK_FLAG(mac->flags, ZEBRA_MAC_STICKY))
 			json_object_boolean_true_add(json_mac, "stickyMac");
 
-		if (CHECK_FLAG(mac->flags, ZEBRA_MAC_SVI))
-			json_object_boolean_true_add(json_mac, "sviMac");
+		if (CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB))
+			json_object_boolean_true_add(json_mac, "irb");
 
-		if (CHECK_FLAG(mac->flags, ZEBRA_MAC_DEF_GW))
-			json_object_boolean_true_add(json_mac, "defaultGateway");
+		if (CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB_ANYCAST))
+			json_object_boolean_true_add(json_mac, "irbAnycast");
+
+		if (CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB_MAC_ONLY))
+			json_object_boolean_true_add(json_mac, "macOnly");
 
 		if (CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DEF_GW))
 			json_object_boolean_true_add(json_mac,
@@ -805,11 +823,11 @@ void zebra_evpn_print_mac(struct zebra_mac *mac, struct vty *vty, json_object *j
 		if (CHECK_FLAG(mac->flags, ZEBRA_MAC_STICKY))
 			vty_out(vty, " Sticky Mac ");
 
-		if (CHECK_FLAG(mac->flags, ZEBRA_MAC_SVI))
-			vty_out(vty, " SVI-Mac ");
+		if (CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB))
+			vty_out(vty, " IRB Mac ");
 
-		if (CHECK_FLAG(mac->flags, ZEBRA_MAC_DEF_GW))
-			vty_out(vty, " Default-gateway Mac ");
+		if (CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB_MAC_ONLY))
+			vty_out(vty, " MAC-only ");
 
 		if (CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DEF_GW))
 			vty_out(vty, " Remote-gateway Mac ");
@@ -1047,6 +1065,10 @@ int zebra_evpn_macip_send_msg_to_client(vni_t vni, const struct ethaddr *macaddr
 	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
 	/* BGP may not be running. */
 	if (!client)
+		return 0;
+
+	/* The bridge domain advertises no MAC/IP routes, see zebra_evpn_adv. */
+	if (cmd == ZEBRA_MACIP_ADD && !zsvc_vni_mac_ip_advertise(vni))
 		return 0;
 
 	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
@@ -1393,10 +1415,9 @@ int zebra_evpn_mac_send_add_to_client(vni_t vni, const struct ethaddr *macaddr,
 		SET_FLAG(flags, ZEBRA_MACIP_TYPE_PROXY_ADVERT);
 	}
 
-	if (CHECK_FLAG(mac_flags, ZEBRA_MAC_STICKY))
+	/* An IRB MAC is configured: advertised with the static flag. */
+	if (CHECK_FLAG(mac_flags, ZEBRA_MAC_STICKY | ZEBRA_MAC_IRB))
 		SET_FLAG(flags, ZEBRA_MACIP_TYPE_STICKY);
-	if (CHECK_FLAG(mac_flags, ZEBRA_MAC_DEF_GW))
-		SET_FLAG(flags, ZEBRA_MACIP_TYPE_GW);
 
 	return zebra_evpn_macip_send_msg_to_client(vni, macaddr, NULL, flags,
 						   seq, ZEBRA_NEIGH_ACTIVE, es,
@@ -1986,14 +2007,14 @@ static bool zebra_evpn_local_mac_update_fwd_info(struct zebra_mac *mac,
 	return es_change;
 }
 
-/* Notify Local MACs to the client, skips GW MAC */
+/* Notify Local MACs to the client, skips IRB MACs (zebra_evpn_adv replays them) */
 static void zebra_evpn_send_mac_hash_entry_to_client(struct hash_bucket *bucket,
 						     void *arg)
 {
 	struct mac_walk_ctx *wctx = arg;
 	struct zebra_mac *zmac = bucket->data;
 
-	if (CHECK_FLAG(zmac->flags, ZEBRA_MAC_DEF_GW))
+	if (CHECK_FLAG(zmac->flags, ZEBRA_MAC_IRB))
 		return;
 
 	if (CHECK_FLAG(zmac->flags, ZEBRA_MAC_LOCAL))
@@ -2093,11 +2114,11 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, struct zebra_vrf *
 		mac->gr_refresh_time = monotime(NULL);
 	}
 
-	/* Ignore if the mac is already present as a gateway mac */
-	if (mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_DEF_GW) &&
-	    CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_GW)) {
+	/* Ignore if the mac belongs to a local IRB set */
+	if (mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB) &&
+	    CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("Ignore remote MACIP ADD VNI %u MAC %pEA as MAC is already configured as gateway MAC",
+			zlog_debug("Ignore remote MACIP ADD VNI %u MAC %pEA as MAC belongs to a local IRB set",
 				   zevpn->vni, macaddr);
 		return -1;
 	}
@@ -2549,92 +2570,6 @@ int zebra_evpn_del_local_mac(struct zebra_evpn *zevpn, struct zebra_mac *mac,
 	}
 
 	return 0;
-}
-
-void zebra_evpn_mac_gw_macip_add(struct interface *ifp, struct zebra_evpn *zevpn,
-				 const struct ipaddr *ip,
-				 struct zebra_mac **macp,
-				 const struct ethaddr *macaddr,
-				 vlanid_t vlan_id, bool def_gw)
-{
-	struct zebra_mac *mac;
-
-	if (!*macp) {
-		mac = zebra_evpn_mac_lookup(zevpn, macaddr);
-		if (!mac)
-			mac = zebra_evpn_mac_add(zevpn, macaddr);
-		*macp = mac;
-	} else
-		mac = *macp;
-
-	mac->gr_refresh_time = monotime(NULL);
-	/* Set "local" forwarding info. */
-	zebra_evpn_mac_clear_fwd_info(mac);
-	SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL);
-	SET_FLAG(mac->flags, ZEBRA_MAC_AUTO);
-	if (def_gw)
-		SET_FLAG(mac->flags, ZEBRA_MAC_DEF_GW);
-	else
-		SET_FLAG(mac->flags, ZEBRA_MAC_SVI);
-	mac->fwd_info.local.ifindex = ifp->ifindex;
-	mac->fwd_info.local.vid = vlan_id;
-}
-
-void zebra_evpn_mac_svi_del(struct interface *ifp, struct zebra_evpn *zevpn)
-{
-	struct zebra_mac *mac;
-	struct ethaddr macaddr;
-	bool old_bgp_ready;
-
-	if (!zebra_evpn_mh_do_adv_svi_mac())
-		return;
-
-	memcpy(&macaddr.octet, ifp->hw_addr, ETH_ALEN);
-	mac = zebra_evpn_mac_lookup(zevpn, &macaddr);
-
-	if (!mac || !CHECK_FLAG(mac->flags, ZEBRA_MAC_SVI))
-		return;
-
-	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("SVI %s mac free", ifp->name);
-
-	old_bgp_ready = zebra_evpn_mac_is_ready_for_bgp(mac->flags);
-	UNSET_FLAG(mac->flags, ZEBRA_MAC_SVI);
-	zebra_evpn_mac_send_add_del_to_client(mac, old_bgp_ready, false);
-	zebra_evpn_deref_ip2mac(mac->zevpn, mac);
-}
-
-void zebra_evpn_mac_svi_add(struct interface *ifp, struct zebra_evpn *zevpn)
-{
-	struct zebra_mac *mac = NULL;
-	struct ethaddr macaddr;
-	struct zebra_if *zif = ifp->info;
-	bool old_bgp_ready;
-	bool new_bgp_ready;
-
-	if (!zebra_evpn_mh_do_adv_svi_mac() ||
-	    !zebra_evpn_send_to_client_ok(zevpn))
-		return;
-
-	memcpy(&macaddr.octet, ifp->hw_addr, ETH_ALEN);
-
-	/* dup check */
-	mac = zebra_evpn_mac_lookup(zevpn, &macaddr);
-	if (mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_SVI))
-		return;
-
-	/* add/update mac */
-	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("SVI %s mac add", zif->ifp->name);
-
-	old_bgp_ready = (mac && zebra_evpn_mac_is_ready_for_bgp(mac->flags))
-				? true
-				: false;
-
-	zebra_evpn_mac_gw_macip_add(ifp, zevpn, NULL, &mac, &macaddr, 0, false);
-
-	new_bgp_ready = zebra_evpn_mac_is_ready_for_bgp(mac->flags);
-	zebra_evpn_mac_send_add_del_to_client(mac, old_bgp_ready, new_bgp_ready);
 }
 
 static void zebra_vxlan_stale_remote_mac_add_l2vni(struct zebra_evpn *zevpn,

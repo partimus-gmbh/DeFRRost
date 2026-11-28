@@ -188,6 +188,32 @@ def setup_module(mod):
         )
     tgen.start_router()
 
+    ## Announce each PE's SVI address of L2VNI 101 as the unique IRB
+    ## address of a frr-services bridge domain
+    for pe, addr in ((pe1, "10.10.1.1/24"), (pe2, "10.10.1.3/24")):
+        services = {
+            "frr-services:services": {
+                "domain": [{"name": "dc", "transport": ["vxlan"]}],
+                "l3vpn": [
+                    {
+                        "name": "VRF-A",
+                        "vpls": [
+                            {
+                                "name": "bd101",
+                                "domain": [{"name": "dc", "evpn": {"vni": 101}}],
+                                "irb": {"unique": {"ipv4": {"address": [addr]}}},
+                            }
+                        ],
+                    }
+                ],
+            }
+        }
+        out = pe.net.cmd_nostatus(
+            "vtysh -c 'conf term' -c 'mgmt edit merge /frr-services:services"
+            " lock commit %s'" % json.dumps(services, separators=(",", ":"))
+        )
+        assert "error" not in out.lower(), out
+
 
 def teardown_module(mod):
     "Teardown the pytest environment"

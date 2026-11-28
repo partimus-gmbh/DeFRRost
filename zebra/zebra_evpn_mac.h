@@ -56,10 +56,10 @@ struct zebra_mac {
 #define ZEBRA_MAC_AUTO 0x04	/* Auto created for neighbor. */
 #define ZEBRA_MAC_STICKY 0x08      /* Static MAC */
 #define ZEBRA_MAC_REMOTE_RMAC 0x10 /* remote router mac */
-/* Local MAC is an EVPN default gateway MAC (SVI MAC); it is advertised
- * with the Default Gateway extended community.
+/* Local MAC of an IRB address set configured in frr-services, owned by
+ * zebra_evpn_adv; advertised with the static flag.
  */
-#define ZEBRA_MAC_DEF_GW 0x20
+#define ZEBRA_MAC_IRB 0x20
 /* Remote VTEP advertised the MAC as default GW (carried the Default
  * Gateway extended community).
  */
@@ -78,8 +78,10 @@ struct zebra_mac {
  * to advertise it as locally attached but with a "proxy" flag
  */
 #define ZEBRA_MAC_LOCAL_INACTIVE 0x800
-/* The MAC entry was created because of advertise_svi_mac */
-#define ZEBRA_MAC_SVI 0x1000
+/* The IRB set advertises the MAC with a MAC-only route */
+#define ZEBRA_MAC_IRB_MAC_ONLY 0x1000
+/* The IRB MAC belongs to an anycast set: every node has it */
+#define ZEBRA_MAC_IRB_ANYCAST 0x2000
 
 #define ZEBRA_MAC_ALL_LOCAL_FLAGS (ZEBRA_MAC_LOCAL | ZEBRA_MAC_LOCAL_INACTIVE)
 #define ZEBRA_MAC_ALL_PEER_FLAGS                                               \
@@ -215,8 +217,7 @@ static inline void zebra_evpn_mac_clear_sync_info(struct zebra_mac *mac)
 
 static inline bool zebra_evpn_mac_in_use(struct zebra_mac *mac)
 {
-	return !list_isempty(mac->neigh_list)
-	       || CHECK_FLAG(mac->flags, ZEBRA_MAC_SVI);
+	return !list_isempty(mac->neigh_list) || CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB_MAC_ONLY);
 }
 
 struct hash *zebra_mac_db_create(const char *desc);
@@ -279,18 +280,10 @@ int zebra_evpn_add_update_local_mac(struct zebra_vrf *zvrf,
 				    const struct ethaddr *macaddr, vlanid_t vid,
 				    bool sticky, bool local_inactive,
 				    bool dp_static, struct zebra_mac *mac);
-int zebra_evpn_del_local_mac(struct zebra_evpn *zevpn, struct zebra_mac *mac,
-			     bool clear_static);
-void zebra_evpn_mac_gw_macip_add(struct interface *ifp,
-				 struct zebra_evpn *zevpn,
-				 const struct ipaddr *ip,
-				 struct zebra_mac **macp,
-				 const struct ethaddr *macaddr,
-				 vlanid_t vlan_id, bool def_gw);
-void zebra_evpn_mac_svi_add(struct interface *ifp, struct zebra_evpn *zevpn);
-void zebra_evpn_mac_svi_del(struct interface *ifp, struct zebra_evpn *zevpn);
+int zebra_evpn_del_local_mac(struct zebra_evpn *zevpn, struct zebra_mac *mac, bool clear_static);
 void zebra_evpn_mac_ifp_del(struct interface *ifp);
 void zebra_evpn_mac_clear_fwd_info(struct zebra_mac *zmac);
+void zebra_evpn_mac_remote_release(struct zebra_evpn *zevpn, struct zebra_mac *mac);
 extern void zebra_vxlan_stale_remote_mac_add(struct ethaddr *macaddr, struct ipaddr vtep_ip,
 					     bool sticky, vni_t vni);
 

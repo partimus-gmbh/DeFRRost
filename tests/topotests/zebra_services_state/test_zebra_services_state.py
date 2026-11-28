@@ -21,6 +21,7 @@ import os
 
 import pytest
 from lib import topotest
+from lib.mgmt_edit import config, edit_ok as _edit_ok, edit_refused
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.mgmtd]
@@ -76,26 +77,10 @@ def tgen(request):
     tgen.stop_topology()
 
 
-def _edit(r1, op, xpath, data=None):
-    "Apply a mgmt edit and commit it, return the vtysh output."
-    xpath = xpath.replace("'", '"')
-    cmd = f"mgmt edit {op} {xpath} lock commit"
-    if data is not None:
-        cmd += " " + json.dumps(data, separators=(",", ":"))
-    return r1.net.cmd_nostatus(f"vtysh -c 'conf term' -c '{cmd}'")
-
-
-def _edit_ok(r1, op, xpath, data=None):
-    out = _edit(r1, op, xpath, data)
-    assert "error" not in out.lower(), out
-
-
-def _refused(r1, data, message, undo):
-    """Merge data, expect mgmtd to refuse it with message, then drop the
-    refused change from the candidate again."""
-    out = _edit(r1, "merge", ROOT, {MODULE: data})
-    assert message in out, out
-    _edit(r1, "remove", undo)
+def _refused(r1, data, message):
+    """Merge data, expect mgmtd to refuse it with message and to leave the
+    running and the candidate configuration as they were."""
+    edit_refused(r1, "merge", ROOT, {MODULE: data}, message, ROOT)
 
 
 def _state(r1):
@@ -120,23 +105,26 @@ def _vpls(name, vni, gateways=None, domain="dc"):
         "name": name,
         "domain": [{"name": domain, "evpn": {"vni": vni}}],
         "irb": {
-            "ipv4": {"address": ["192.0.2.2/24"]},
-            "ipv6": {"link-local": "fe80::2", "address": ["2001:db8::2/64"]},
+            "unique": {
+                "ipv4": {"address": ["192.0.2.2/24"]},
+                "ipv6": {"link-local": "fe80::2", "address": ["2001:db8::2/64"]},
+            },
         },
     }
     if gateways:
-        v["irb"]["gateway"] = gateways
+        v["irb"]["dataplane"] = {"linux": {"unique-on-interface": "svi"}}
+        v["irb"]["anycast"] = gateways
     return v
 
 
-GW1 = {"id": 1, "ipv4": ["192.0.2.1"], "ipv6": {"link-local": "fe80::1"}}
+GW1 = {"name": "gw1", "ipv4": ["192.0.2.1"], "ipv6": {"link-local": "fe80::1"}}
 WEB = ROOT + "/l3vpn[name='TENANT-10']/vpls[name='web']"
 
 
 def test_bridge_domain_state(tgen):
-    """A tenant with a bridge domain and a passive gateway: addresses read
+    """A tenant with a bridge domain and an anycast set: addresses read
     back exactly as configured, the bridge domain is bound to br100 without
-    EVPN, the IRB MAC is the SVI's MAC, the gateway uses the VRRP MACs."""
+    EVPN, the unique MAC is the SVI's MAC, the set uses the auto MACs."""
     r1 = tgen.gears["r1"]
     _edit_ok(
         r1,
@@ -167,18 +155,20 @@ def test_bridge_domain_state(tgen):
                 "vpls": {
                     "web": {
                         "irb": {
-                            "ipv4": {"address": ["192.0.2.2/24"]},
-                            "ipv6": {
-                                "link-local": "fe80::2",
-                                "address": ["2001:db8::2/64"],
+                            "unique": {
+                                "ipv4": {"address": ["192.0.2.2/24"]},
+                                "ipv6": {
+                                    "link-local": "fe80::2",
+                                    "address": ["2001:db8::2/64"],
+                                },
+                                "oper-mac": SVI_MAC,
+                                "mac-origin": "auto",
                             },
                             "oper-svi": "br100",
                             "svi-state": "resolved",
-                            "oper-mac": SVI_MAC,
-                            "mac-origin": "auto",
-                            "gateway": [
+                            "anycast": [
                                 {
-                                    "id": 1,
+                                    "name": "gw1",
                                     "ipv4": ["192.0.2.1"],
                                     "oper-mac-ipv4": "00:00:5e:00:01:01",
                                     "oper-mac-ipv6": "00:00:5e:00:02:01",
@@ -215,7 +205,7 @@ def test_svi_in_other_vrf(tgen):
         {"t20": {"vpls": {"app": {"irb": {"svi-state": "vrf-mismatch"}}}}},
     )
     irb = _state(r1)["t20"]["vpls"]["app"]["irb"]
-    assert "oper-mac" not in irb and "oper-svi" not in irb, irb
+    assert "oper-mac" not in irb["unique"] and "oper-svi" not in irb, irb
     _edit_ok(r1, "remove", ROOT + "/l3vpn[name='t20']/vpls[name='app']")
 
 
@@ -236,7 +226,7 @@ def test_ambiguous_vni(tgen):
     _expect_state(
         r1, {"TENANT-10": {"vpls": {"web": {"irb": {"svi-state": "ambiguous"}}}}}
     )
-    assert "oper-mac" not in _state(r1)["TENANT-10"]["vpls"]["web"]["irb"]
+    assert "oper-mac" not in _state(r1)["TENANT-10"]["vpls"]["web"]["irb"]["unique"]
 
     _edit_ok(r1, "remove", ROOT + "/l3vpn[name='t20']/vpls[name='dup']")
     _expect_state(
@@ -245,7 +235,7 @@ def test_ambiguous_vni(tgen):
 
 
 def test_configured_gateway_mac(tgen):
-    "A configured virtual MAC serves both address families."
+    "A configured anycast MAC serves both address families."
     r1 = tgen.gears["r1"]
     gw = dict(GW1, mac="02:aa:00:00:00:01")
     _edit_ok(
@@ -261,9 +251,9 @@ def test_configured_gateway_mac(tgen):
                 "vpls": {
                     "web": {
                         "irb": {
-                            "gateway": [
+                            "anycast": [
                                 {
-                                    "id": 1,
+                                    "name": "gw1",
                                     "oper-mac-ipv4": "02:aa:00:00:00:01",
                                     "oper-mac-ipv6": "02:aa:00:00:00:01",
                                     "mac-origin": "configured",
@@ -284,7 +274,6 @@ def test_duplicate_vni_refused(tgen):
         r1,
         {"l3vpn": [{"name": "t20", "vpls": [_vpls("app", 100)]}]},
         "VNI 100 is used twice in domain dc",
-        ROOT + "/l3vpn[name='t20']/vpls[name='app']",
     )
     assert "app" not in _state(r1)["t20"]["vpls"]
 
@@ -297,29 +286,27 @@ def test_effective_vrf_collision_refused(tgen):
         r1,
         {"l3vpn": [{"name": "other", "vrf": "t20"}]},
         "VRF t20 is used by l3vpn",
-        ROOT + "/l3vpn[name='other']",
     )
     assert "other" not in _state(r1)
 
 
 def test_effective_gateway_mac_collision_refused(tgen):
-    """Gateway 1 uses its automatic IPv4 MAC 00:00:5e:00:01:01 after the
-    configured MAC is removed. Gateway 2 configures the same MAC."""
+    """Set gw1 uses its automatic IPv4 MAC 00:00:5e:00:01:01 after the
+    configured MAC is removed. Set gw2 configures the same MAC."""
     r1 = tgen.gears["r1"]
-    _edit_ok(r1, "remove", WEB + "/irb/gateway[id='1']/mac")
-    gw2 = {"id": 2, "mac": "00:00:5e:00:01:01", "ipv4": ["192.0.2.3"]}
+    _edit_ok(r1, "remove", WEB + "/irb/anycast[name='gw1']/mac")
+    gw2 = {"name": "gw2", "mac": "00:00:5e:00:01:01", "ipv4": ["192.0.2.3"]}
     _refused(
         r1,
         {
             "l3vpn": [
                 {
                     "name": "TENANT-10",
-                    "vpls": [{"name": "web", "irb": {"gateway": [gw2]}}],
+                    "vpls": [{"name": "web", "irb": {"anycast": [gw2]}}],
                 }
             ]
         },
-        "both use virtual MAC 00:00:5e:00:01:01",
-        WEB + "/irb/gateway[id='2']",
+        "both use MAC 00:00:5e:00:01:01",
     )
 
 
@@ -334,18 +321,17 @@ def test_delete(tgen):
 
 
 def test_gateway_mac_across_families_refused(tgen):
-    """An IPv4-only and an IPv6-only gateway with the same configured MAC
+    """An IPv4-only and an IPv6-only anycast set with the same configured MAC
     claim one Ethernet address on the bridge."""
     r1 = tgen.gears["r1"]
     gws = [
-        {"id": 3, "mac": "02:00:00:00:00:01", "ipv4": ["192.0.2.4"]},
-        {"id": 4, "mac": "02:00:00:00:00:01", "ipv6": {"link-local": "fe80::4"}},
+        {"name": "gw3", "mac": "02:00:00:00:00:01", "ipv4": ["192.0.2.4"]},
+        {"name": "gw4", "mac": "02:00:00:00:00:01", "ipv6": {"link-local": "fe80::4"}},
     ]
     _refused(
         r1,
         {"l3vpn": [{"name": "t20", "vpls": [_vpls("mac", 300, gws)]}]},
-        "both use virtual MAC 02:00:00:00:00:01",
-        ROOT + "/l3vpn[name='t20']/vpls[name='mac']",
+        "both use MAC 02:00:00:00:00:01",
     )
 
 
@@ -357,7 +343,6 @@ def test_vrf_name_bytes(tgen):
         r1,
         {"l3vpn": [{"name": "utf8", "vrf": "m\u00fcnchen-kunde-1"}]},
         "Unsatisfied pattern",
-        ROOT + "/l3vpn[name='utf8']",
     )
 
 
@@ -375,7 +360,7 @@ def test_vlan_aware_bridge_domains(tgen):
     device snapshot, binding each bridge domain from it."""
     r1 = tgen.gears["r1"]
     log = os.path.join(tgen.logdir, "r1", "services-debug.log")
-    r1.vtysh_cmd(f"conf t\nlog file {log} debug\ndebug zebra vxlan\n")
+    config(r1, f"configure terminal\nlog file {log} debug\ndebug zebra vxlan\n")
     _edit_ok(
         r1,
         "merge",
@@ -396,7 +381,7 @@ def test_vlan_aware_bridge_domains(tgen):
                     "irb": {
                         "oper-svi": "brv.30",
                         "svi-state": "resolved",
-                        "oper-mac": "02:00:00:00:1e:00",
+                        "unique": {"oper-mac": "02:00:00:00:1e:00"},
                     }
                 }
             }
@@ -407,7 +392,7 @@ def test_vlan_aware_bridge_domains(tgen):
                     "irb": {
                         "oper-svi": "brv.40",
                         "svi-state": "resolved",
-                        "oper-mac": "02:00:00:00:28:00",
+                        "unique": {"oper-mac": "02:00:00:00:28:00"},
                     }
                 }
             }
@@ -420,4 +405,4 @@ def test_vlan_aware_bridge_domains(tgen):
     assert _snapshots(log) == before + 1, "a bulk read took %d snapshots" % (
         _snapshots(log) - before
     )
-    r1.vtysh_cmd("conf t\nno debug zebra vxlan\nno log file\n")
+    config(r1, "configure terminal\nno debug zebra vxlan\nno log file\n")

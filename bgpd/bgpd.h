@@ -1010,9 +1010,6 @@ struct bgp {
 	 */
 	struct hash *vni_svi_hash;
 
-	/* EVPN enable - advertise gateway macip routes */
-	int advertise_gw_macip;
-
 	/* EVPN enable - advertise local VNIs and their MACs etc. */
 	int advertise_all_vni;
 

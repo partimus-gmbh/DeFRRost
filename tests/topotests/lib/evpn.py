@@ -735,7 +735,7 @@ def evpn_verify_bgp_vni_state(
     * `vni_list`: list of VNI strings/integers to verify (e.g., ["1000111", "1000112"])
     * `expected_originator_ip`: expected VTEP originator IP address (optional, for backward compatibility)
     * `expected_fields`: dict of field names and expected values to validate (optional)
-      Example: {"advertiseGatewayMacip": "Enabled", "inKernel": True}
+      Example: {"originatorIp": "2006:20:20::1", "inKernel": True}
 
     Returns
     -------
@@ -774,7 +774,6 @@ def evpn_verify_bgp_vni_state(
         vni_list,
         expected_fields={
             "originatorIp": "2006:20:20::1",
-            "advertiseGatewayMacip": "Enabled",
             "inKernel": True
         }
     )
@@ -876,17 +875,6 @@ def evpn_verify_bgp_vni_state(
                 logger.info(
                     f"{router.name}: VNI {vni} {field_name}: {actual_value} (validated)"
                 )
-
-        # Log optional informative fields if present
-        adv_gw_macip = bgp_output.get("advertiseGatewayMacip")
-        if adv_gw_macip is not None:
-            logger.info(
-                f"{router.name}: VNI {vni} advertiseGatewayMacip: {adv_gw_macip}"
-            )
-
-        adv_svi_macip = bgp_output.get("advertiseSviMacIp")
-        if adv_svi_macip is not None:
-            logger.info(f"{router.name}: VNI {vni} advertiseSviMacIp: {adv_svi_macip}")
 
     return None
 

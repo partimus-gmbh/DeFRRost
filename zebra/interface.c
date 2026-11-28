@@ -35,6 +35,7 @@
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_errors.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_trace.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_dplane.h"
@@ -758,6 +759,9 @@ void if_delete_update(struct interface **pifp)
 	/* Mark interface as inactive */
 	UNSET_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE);
 
+	/* An IRB set may have lost the device carrying it. */
+	zebra_evpn_adv_schedule_if(ifp);
+
 	if (IS_ZEBRA_DEBUG_KERNEL)
 		zlog_debug("interface %s vrf %s(%u) index %d is now inactive.",
 			   ifp->name, ifp->vrf->name, ifp->vrf->vrf_id,
@@ -837,6 +841,9 @@ void if_handle_vrf_change(struct interface *ifp, vrf_id_t vrf_id)
 	/* Send out notification on interface VRF change. */
 	/* This is to issue an ADD, if needed. */
 	zebra_interface_vrf_update_add(ifp, old_vrf_id);
+
+	/* An SVI in another VRF no longer binds its bridge domain. */
+	zebra_evpn_adv_schedule_if(ifp);
 }
 
 static void ipv6_ll_address_to_mac(struct in6_addr *address, uint8_t *mac)
@@ -1013,6 +1020,7 @@ void if_up(struct interface *ifp, bool install_connected)
 	} else if (IS_ZEBRA_IF_MACVLAN(ifp)) {
 		zebra_vxlan_macvlan_up(ifp);
 	}
+	zebra_evpn_adv_schedule_if(ifp);
 
 	if (zif->es_info.es)
 		zebra_evpn_es_if_oper_state_change(zif, true /*up*/);
@@ -1061,6 +1069,7 @@ void if_down(struct interface *ifp)
 	} else if (IS_ZEBRA_IF_MACVLAN(ifp)) {
 		zebra_vxlan_macvlan_down(ifp);
 	}
+	zebra_evpn_adv_schedule_if(ifp);
 
 	if (zif->es_info.es)
 		zebra_evpn_es_if_oper_state_change(zif, false /*up*/);
@@ -2289,8 +2298,11 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 					 * Update EVPN VNI when SVI MAC change
 					 */
 					if (memcmp(old_hw_addr, ifp->hw_addr,
-						   INTERFACE_HWADDR_MAX))
+						   INTERFACE_HWADDR_MAX)) {
 						mac_updated = true;
+						/* IRB sets find their device by MAC */
+						zebra_evpn_adv_schedule_if(ifp);
+					}
 					if (IS_ZEBRA_IF_VLAN(ifp) &&
 					    mac_updated) {
 						struct interface *link_if;

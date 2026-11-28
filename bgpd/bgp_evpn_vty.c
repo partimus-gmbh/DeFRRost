@@ -323,20 +323,6 @@ static void bgp_evpn_show_route_header(struct vty *vty, struct bgp *bgp,
 	vty_out(vty, "%s", ri_header);
 }
 
-/* Format the state of a per-VNI knob that can also be enabled globally:
- * per vni knob is enabled -- Enabled
- * Global knob is enabled  -- Active
- * default  -- Disabled
- */
-static const char *evpn_format_adv_knob_state(bool per_vni, bool global)
-{
-	if (!per_vni && global)
-		return "Active";
-	if (per_vni)
-		return "Enabled";
-	return "Disabled";
-}
-
 /* Display the effective import or export route-target list of an L3VNI (VRF)
  * or L2VNI in the detailed view. The wildcard list is optional (export route
  * targets are always fully qualified); wildcard route targets are displayed
@@ -394,12 +380,6 @@ static void evpn_l3vni_fill_json(json_object *json_vni, struct bgp *bgp_vrf)
 	json_object_string_addf(json_vni, "rd", BGP_RD_AS_FORMAT(bgp_vrf->asnotation),
 				&bgp_vrf->vrf_prd);
 	json_object_string_addf(json_vni, "originatorIp", "%pIA", &bgp_vrf->originator_ip);
-	json_object_string_add(json_vni, "advertiseGatewayMacip",
-			       bgp_vrf->advertise_gw_macip ? "Active" : "Disabled");
-	json_object_string_add(json_vni, "advertiseSviMacIp",
-			       (bgp_vrf->evpn_info && bgp_vrf->evpn_info->advertise_svi_macip)
-				       ? "Active"
-				       : "Disabled");
 	if (bgp_vrf->evpn_info) {
 		json_object_string_add(json_vni, "advertisePip",
 				       bgp_vrf->evpn_info->advertise_pip ? "Enabled" : "Disabled");
@@ -412,7 +392,7 @@ static void evpn_l3vni_fill_json(json_object *json_vni, struct bgp *bgp_vrf)
 /* Emit the JSON fields common to the L2VNI (EVI) detailed view and the
  * table-row view.
  */
-static void evpn_l2vni_fill_json(json_object *json_vni, struct bgpevpn *vpn, struct bgp *bgp_evpn,
+static void evpn_l2vni_fill_json(json_object *json_vni, struct bgpevpn *vpn,
 				 enum asnotation_mode asnotation)
 {
 	json_object_string_addf(json_vni, "vni", "%u", vpn->vni);
@@ -421,15 +401,6 @@ static void evpn_l2vni_fill_json(json_object *json_vni, struct bgpevpn *vpn, str
 	json_object_string_addf(json_vni, "rd", BGP_RD_AS_FORMAT(asnotation), &vpn->prd);
 	json_object_string_addf(json_vni, "originatorIp", "%pIA", &vpn->originator_ip);
 	json_object_string_addf(json_vni, "mcastGroup", "%pI4", &vpn->mcast_grp);
-	json_object_string_add(json_vni, "advertiseGatewayMacip",
-			       evpn_format_adv_knob_state(vpn->advertise_gw_macip,
-							  bgp_evpn &&
-								  bgp_evpn->advertise_gw_macip));
-	json_object_string_add(json_vni, "advertiseSviMacIp",
-			       evpn_format_adv_knob_state(vpn->advertise_svi_macip,
-							  bgp_evpn && bgp_evpn->evpn_info &&
-								  bgp_evpn->evpn_info
-									  ->advertise_svi_macip));
 }
 
 /* Display information about an L3VNI (VRF) */
@@ -439,10 +410,6 @@ static void display_l3vni(struct vty *vty, struct bgp *bgp_vrf, json_object *jso
 	struct bgp *bgp_evpn = NULL;
 	struct listnode *node = NULL;
 	struct bgpevpn *vpn = NULL;
-	const char *gw_macip_state = bgp_vrf->advertise_gw_macip ? "Active" : "Disabled";
-	const char *svi_macip_state =
-		(bgp_vrf->evpn_info && bgp_vrf->evpn_info->advertise_svi_macip) ? "Active"
-										: "Disabled";
 	const char *vni_filter = CHECK_FLAG(bgp_vrf->vrf_flags, BGP_VRF_L3VNI_PREFIX_ROUTES_ONLY)
 					 ? "prefix-routes-only"
 					 : "none";
@@ -472,8 +439,6 @@ static void display_l3vni(struct vty *vty, struct bgp *bgp_vrf, json_object *jso
 		vty_out(vty, "  Originator IP: %pIA\n", &bgp_vrf->originator_ip);
 		if (soo_str)
 			vty_out(vty, "  MAC-VRF Site-of-Origin: %s\n", soo_str);
-		vty_out(vty, "  Advertise-gw-macip : %s\n", gw_macip_state);
-		vty_out(vty, "  Advertise-svi-macip : %s\n", svi_macip_state);
 		if (bgp_vrf->evpn_info) {
 			vty_out(vty, "  Advertise-pip: %s\n",
 				bgp_vrf->evpn_info->advertise_pip ? "Yes" : "No");
@@ -512,8 +477,6 @@ static void display_l2vni(struct vty *vty, struct bgpevpn *vpn, json_object *jso
 	char *soo_str = NULL;
 	struct bgp *bgp_evpn;
 	enum asnotation_mode asnotation;
-	const char *gw_macip_state;
-	const char *svi_macip_state;
 
 	bgp_evpn = bgp_get_evpn();
 	asnotation = bgp_get_asnotation(bgp_evpn);
@@ -522,15 +485,8 @@ static void display_l2vni(struct vty *vty, struct bgpevpn *vpn, json_object *jso
 		soo_str = ecommunity_ecom2str(bgp_evpn->evpn_info->soo,
 					      ECOMMUNITY_FORMAT_ROUTE_MAP, 0);
 
-	gw_macip_state = evpn_format_adv_knob_state(vpn->advertise_gw_macip,
-						    bgp_evpn && bgp_evpn->advertise_gw_macip);
-	svi_macip_state =
-		evpn_format_adv_knob_state(vpn->advertise_svi_macip,
-					   bgp_evpn && bgp_evpn->evpn_info &&
-						   bgp_evpn->evpn_info->advertise_svi_macip);
-
 	if (json) {
-		evpn_l2vni_fill_json(json, vpn, bgp_evpn, asnotation);
+		evpn_l2vni_fill_json(json, vpn, asnotation);
 		if (soo_str)
 			json_object_string_add(json, "siteOfOrigin", soo_str);
 		json_object_string_add(json, "sviInterface",
@@ -550,8 +506,6 @@ static void display_l2vni(struct vty *vty, struct bgpevpn *vpn, json_object *jso
 		vty_out(vty, "  Mcast group: %pI4\n", &vpn->mcast_grp);
 		if (soo_str)
 			vty_out(vty, "  MAC-VRF Site-of-Origin: %s\n", soo_str);
-		vty_out(vty, "  Advertise-gw-macip : %s\n", gw_macip_state);
-		vty_out(vty, "  Advertise-svi-macip : %s\n", svi_macip_state);
 		vty_out(vty, "  SVI interface: %s\n",
 			ifindex2ifname(vpn->svi_ifindex, vpn->tenant_vrf_id));
 	}
@@ -1115,7 +1069,7 @@ static void show_l2vni_entry(struct hash_bucket *bucket, void *args[])
 		snprintf(buf1, sizeof(buf1), "*");
 
 	if (json) {
-		evpn_l2vni_fill_json(json_vni, vpn, bgp_evpn, asnotation);
+		evpn_l2vni_fill_json(json_vni, vpn, asnotation);
 	} else {
 		vty_out(vty, "%-1s %-10u %-4s ", buf1, vpn->vni, "L2");
 		vty_out(vty, BGP_RD_AS_FORMAT_SPACE(asnotation), &vpn->prd);
@@ -3537,78 +3491,6 @@ static void evpn_show_all_vnis(struct vty *vty, struct bgp *bgp, json_object *js
 }
 
 /*
- * evpn - enable advertisement of svi MAC-IP
- */
-static void evpn_set_advertise_svi_macip(struct bgp *bgp, struct bgpevpn *vpn,
-					 uint32_t set)
-{
-	if (!vpn) {
-		if (set && bgp->evpn_info->advertise_svi_macip)
-			return;
-		else if (!set && !bgp->evpn_info->advertise_svi_macip)
-			return;
-
-		bgp->evpn_info->advertise_svi_macip = set;
-		bgp_zebra_advertise_svi_macip(bgp,
-					bgp->evpn_info->advertise_svi_macip, 0);
-	} else {
-		if (set && vpn->advertise_svi_macip)
-			return;
-		else if (!set && !vpn->advertise_svi_macip)
-			return;
-
-		vpn->advertise_svi_macip = set;
-		bgp_zebra_advertise_svi_macip(bgp, vpn->advertise_svi_macip,
-					      vpn->vni);
-	}
-}
-
-/*
- * evpn - enable advertisement of default g/w
- */
-static void evpn_set_advertise_default_gw(struct bgp *bgp, struct bgpevpn *vpn)
-{
-	if (!vpn) {
-		if (bgp->advertise_gw_macip)
-			return;
-
-		bgp->advertise_gw_macip = 1;
-		bgp_zebra_advertise_gw_macip(bgp, bgp->advertise_gw_macip, 0);
-	} else {
-		if (vpn->advertise_gw_macip)
-			return;
-
-		vpn->advertise_gw_macip = 1;
-		bgp_zebra_advertise_gw_macip(bgp, vpn->advertise_gw_macip,
-					     vpn->vni);
-	}
-	return;
-}
-
-/*
- * evpn - disable advertisement of default g/w
- */
-static void evpn_unset_advertise_default_gw(struct bgp *bgp,
-					    struct bgpevpn *vpn)
-{
-	if (!vpn) {
-		if (!bgp->advertise_gw_macip)
-			return;
-
-		bgp->advertise_gw_macip = 0;
-		bgp_zebra_advertise_gw_macip(bgp, bgp->advertise_gw_macip, 0);
-	} else {
-		if (!vpn->advertise_gw_macip)
-			return;
-
-		vpn->advertise_gw_macip = 0;
-		bgp_zebra_advertise_gw_macip(bgp, vpn->advertise_gw_macip,
-					     vpn->vni);
-	}
-	return;
-}
-
-/*
  * evpn - enable advertisement of default g/w
  */
 static void evpn_process_default_originate_cmd(struct bgp *bgp_vrf,
@@ -3810,12 +3692,6 @@ static void write_vni_config(struct vty *vty, struct bgpevpn *vpn)
 		if (autort_mode_str)
 			vty_out(vty, "   auto-route-target export %s\n", autort_mode_str);
 
-		if (vpn->advertise_gw_macip)
-			vty_out(vty, "   advertise-default-gw\n");
-
-		if (vpn->advertise_svi_macip)
-			vty_out(vty, "   advertise-svi-ip\n");
-
 		if (vpn->advertise_subnet)
 			vty_out(vty, "   advertise-subnet\n");
 
@@ -3901,77 +3777,6 @@ DEFPY(bgp_evpn_flood_control,
 
 	bgp->vxlan_flood_ctrl = flood_ctrl;
 	bgp_evpn_flood_control_change(bgp);
-
-	return CMD_SUCCESS;
-}
-
-DEFPY (bgp_evpn_advertise_default_gw_vni,
-       bgp_evpn_advertise_default_gw_vni_cmd,
-       "advertise-default-gw",
-       "Advertise default g/w mac-ip routes in EVPN for a VNI\n")
-{
-	struct bgp *bgp = VTY_GET_CONTEXT(bgp);
-	VTY_DECLVAR_CONTEXT_SUB(bgpevpn, vpn);
-
-	if (!bgp)
-		return CMD_WARNING;
-
-	evpn_set_advertise_default_gw(bgp, vpn);
-
-	return CMD_SUCCESS;
-}
-
-DEFPY (no_bgp_evpn_advertise_default_vni_gw,
-       no_bgp_evpn_advertise_default_gw_vni_cmd,
-       "no advertise-default-gw",
-       NO_STR
-       "Withdraw default g/w mac-ip routes from EVPN for a VNI\n")
-{
-	struct bgp *bgp = VTY_GET_CONTEXT(bgp);
-	VTY_DECLVAR_CONTEXT_SUB(bgpevpn, vpn);
-
-	if (!bgp)
-		return CMD_WARNING;
-
-	evpn_unset_advertise_default_gw(bgp, vpn);
-
-	return CMD_SUCCESS;
-}
-
-
-DEFPY (bgp_evpn_advertise_default_gw,
-       bgp_evpn_advertise_default_gw_cmd,
-       "advertise-default-gw",
-       "Advertise All default g/w mac-ip routes in EVPN\n")
-{
-	struct bgp *bgp = VTY_GET_CONTEXT(bgp);
-
-	if (!bgp)
-		return CMD_WARNING;
-
-	if (!EVPN_ENABLED(bgp)) {
-		vty_out(vty,
-			"This command is only supported under the EVPN VRF\n");
-		return CMD_WARNING;
-	}
-
-	evpn_set_advertise_default_gw(bgp, NULL);
-
-	return CMD_SUCCESS;
-}
-
-DEFPY (no_bgp_evpn_advertise_default_gw,
-       no_bgp_evpn_advertise_default_gw_cmd,
-       "no advertise-default-gw",
-       NO_STR
-       "Withdraw All default g/w mac-ip routes from EVPN\n")
-{
-	struct bgp *bgp = VTY_GET_CONTEXT(bgp);
-
-	if (!bgp)
-		return CMD_WARNING;
-
-	evpn_unset_advertise_default_gw(bgp, NULL);
 
 	return CMD_SUCCESS;
 }
@@ -4230,51 +4035,6 @@ DEFPY (no_dup_addr_detection,
 	}
 
 	bgp_zebra_dup_addr_detection(bgp_vrf);
-
-	return CMD_SUCCESS;
-}
-
-DEFPY(bgp_evpn_advertise_svi_ip,
-      bgp_evpn_advertise_svi_ip_cmd,
-      "[no$no] advertise-svi-ip",
-      NO_STR
-      "Advertise svi mac-ip routes in EVPN\n")
-{
-	struct bgp *bgp = VTY_GET_CONTEXT(bgp);
-
-	if (!bgp)
-		return CMD_WARNING;
-
-	if (no)
-		evpn_set_advertise_svi_macip(bgp, NULL, 0);
-	else {
-		if (!EVPN_ENABLED(bgp)) {
-			vty_out(vty,
-				"This command is only supported under EVPN VRF\n");
-			return CMD_WARNING;
-		}
-		evpn_set_advertise_svi_macip(bgp, NULL, 1);
-	}
-
-	return CMD_SUCCESS;
-}
-
-DEFPY(bgp_evpn_advertise_svi_ip_vni,
-      bgp_evpn_advertise_svi_ip_vni_cmd,
-      "[no$no] advertise-svi-ip",
-      NO_STR
-      "Advertise svi mac-ip routes in EVPN for a VNI\n")
-{
-	struct bgp *bgp = VTY_GET_CONTEXT(bgp);
-	VTY_DECLVAR_CONTEXT_SUB(bgpevpn, vpn);
-
-	if (!bgp)
-		return CMD_WARNING;
-
-	if (no)
-		evpn_set_advertise_svi_macip(bgp, vpn, 0);
-	else
-		evpn_set_advertise_svi_macip(bgp, vpn, 1);
 
 	return CMD_SUCCESS;
 }
@@ -5018,12 +4778,9 @@ DEFPY (bgp_evpn_advertise_pip_ip_mac,
 
 		update_advertise_vrf_routes(bgp_vrf);
 
-		/* Update (svi) type-2 routes */
-		for (ALL_LIST_ELEMENTS_RO(bgp_vrf->l2vnis, node, vpn)) {
-			if (!bgp_evpn_is_svi_macip_enabled(vpn))
-				continue;
+		/* Update the IRB identity type-2 routes, they carry the PIP */
+		for (ALL_LIST_ELEMENTS_RO(bgp_vrf->l2vnis, node, vpn))
 			update_routes_for_vni(bgp_evpn, vpn);
-		}
 	}
 
 	return CMD_SUCCESS;
@@ -5067,13 +4824,6 @@ DEFPY(show_bgp_l2vpn_evpn_vni,
 		}
 		num_vnis = num_l2vnis + num_l3vnis;
 		if (uj) {
-			json_object_string_add(json, "advertiseGatewayMacip",
-					       bgp_evpn->advertise_gw_macip
-						       ? "Enabled"
-						       : "Disabled");
-			json_object_string_add(json, "advertiseSviMacIp",
-					bgp_evpn->evpn_info->advertise_svi_macip
-					? "Enabled" : "Disabled");
 			json_object_string_add(json, "advertiseAllVnis",
 					       is_evpn_enabled() ? "Enabled"
 								 : "Disabled");
@@ -5093,12 +4843,6 @@ DEFPY(show_bgp_l2vpn_evpn_vni,
 			json_object_int_add(json, "numL2Vnis", num_l2vnis);
 			json_object_int_add(json, "numL3Vnis", num_l3vnis);
 		} else {
-			vty_out(vty, "Advertise Gateway Macip: %s\n",
-				bgp_evpn->advertise_gw_macip ? "Enabled"
-							    : "Disabled");
-			vty_out(vty, "Advertise SVI Macip: %s\n",
-				bgp_evpn->evpn_info->advertise_svi_macip ? "Enabled"
-							: "Disabled");
 			vty_out(vty, "Advertise All VNI flag: %s\n",
 				is_evpn_enabled() ? "Enabled" : "Disabled");
 			vty_out(vty, "BUM flooding: %s\n",
@@ -8248,12 +7992,6 @@ void bgp_config_write_evpn_info(struct vty *vty, struct bgp *bgp, afi_t afi, saf
 		list_delete(&vnilist);
 	}
 
-	if (bgp->advertise_gw_macip)
-		vty_out(vty, "  advertise-default-gw\n");
-
-	if (bgp->evpn_info->advertise_svi_macip)
-		vty_out(vty, "  advertise-svi-ip\n");
-
 	if (bgp->evpn_info->soo) {
 		char *ecom_str;
 
@@ -8443,9 +8181,6 @@ void bgp_ethernetvpn_init(void)
 	install_element(BGP_EVPN_NODE, &no_bgp_evpn_advertise_all_vni_cmd);
 	install_element(BGP_EVPN_NODE, &bgp_evpn_advertise_autort_rfc8365_cmd);
 	install_element(BGP_EVPN_NODE, &no_bgp_evpn_advertise_autort_rfc8365_cmd);
-	install_element(BGP_EVPN_NODE, &bgp_evpn_advertise_default_gw_cmd);
-	install_element(BGP_EVPN_NODE, &no_bgp_evpn_advertise_default_gw_cmd);
-	install_element(BGP_EVPN_NODE, &bgp_evpn_advertise_svi_ip_cmd);
 	install_element(BGP_EVPN_NODE, &macvrf_soo_global_cmd);
 	install_element(BGP_EVPN_NODE, &no_macvrf_soo_global_cmd);
 	install_element(BGP_EVPN_NODE, &bgp_evpn_advertise_type5_cmd);
@@ -8549,11 +8284,6 @@ void bgp_ethernetvpn_init(void)
 	install_element(BGP_EVPN_NODE, &bgp_evpn_ead_es_rt_cmd);
 	install_element(BGP_EVPN_NODE, &no_bgp_evpn_ead_es_rt_cmd);
 	install_element(BGP_EVPN_NODE, &bgp_evpn_ead_es_frag_evi_limit_cmd);
-	install_element(BGP_EVPN_VNI_NODE, &bgp_evpn_advertise_svi_ip_vni_cmd);
-	install_element(BGP_EVPN_VNI_NODE,
-			&bgp_evpn_advertise_default_gw_vni_cmd);
-	install_element(BGP_EVPN_VNI_NODE,
-			&no_bgp_evpn_advertise_default_gw_vni_cmd);
 	install_element(BGP_EVPN_VNI_NODE, &bgp_evpn_advertise_vni_subnet_cmd);
 	install_element(BGP_EVPN_VNI_NODE,
 			&no_bgp_evpn_advertise_vni_subnet_cmd);

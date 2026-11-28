@@ -16,6 +16,7 @@
 #include "lib/vlan.h"  /* vlanid_t */
 #include "lib/vxlan.h" /* vni_t */
 #include "lib/ipaddr.h"
+#include "zebra/zebra_evpn_adv.h"
 
 PREDECL_HASH(zebra_neigh_db);
 
@@ -43,13 +44,7 @@ struct zebra_evpn {
 	vlanid_t vid;
 	struct interface *bridge_if;
 
-	/* Flag for advertising gw macip */
-	uint8_t advertise_gw_macip;
-
-	/* Flag for advertising svi macip */
-	uint8_t advertise_svi_macip;
-
-	/* Flag for advertising gw macip */
+	/* Flag for advertising the SVI subnet */
 	uint8_t advertise_subnet;
 
 	/* Corresponding VxLAN interface. */
@@ -86,6 +81,9 @@ struct zebra_evpn {
 
 	/* List of local ESs */
 	struct list *local_es_evi_list;
+
+	/* Advertisement of the frr-services IRB sets, see zebra_evpn_adv.h */
+	struct zebra_evpn_adv adv;
 };
 
 #endif /* _ZEBRA_EVPN_BASE_H */

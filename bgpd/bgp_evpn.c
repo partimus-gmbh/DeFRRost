@@ -1744,6 +1744,47 @@ static void evpn_delete_old_local_route(struct bgp *bgp, struct bgpevpn *vpn,
 }
 
 /*
+ * Static (MAC Mobility sticky) MAC/IP routes come from configuration: zebra
+ * advertises the IRB sets of frr-services with the flag, and every node
+ * advertises an anycast set with the same MAC and addresses. Two static
+ * paths for one dest tie on everything but the next hop, so the lower VTEP
+ * address wins. A local static path is derived from configuration, never
+ * learned again: evicting it in favor of the peer's would make the node
+ * with the higher VTEP address stop advertising its anycast set for good.
+ * True when local_pi and other_pi are both static.
+ */
+static bool bgp_evpn_static_vs_static_paths(struct bgp_dest *dest, struct bgp_path_info *local_pi,
+					    struct bgp_path_info *other_pi)
+{
+	const struct prefix_evpn *evp = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
+
+	if (evp->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE)
+		return false;
+	return CHECK_FLAG(bgp_attr_get_evpn_flags(local_pi->attr), ATTR_EVPN_FLAG_STICKY) &&
+	       CHECK_FLAG(bgp_attr_get_evpn_flags(other_pi->attr), ATTR_EVPN_FLAG_STICKY);
+}
+
+/*
+ * Whether the local path lost best selection to a peer's static path for
+ * the same dest (see bgp_evpn_static_vs_static_paths): then the local
+ * route is neither evicted nor withdrawn, it is only not the one zebra
+ * installs for the dest.
+ */
+static bool bgp_evpn_local_static_route_kept(struct bgp_dest *dest, struct bgp_path_info *local_pi)
+{
+	struct bgp_path_info *best;
+
+	for (best = bgp_dest_get_bgp_path_info(dest); best; best = best->next)
+		if (CHECK_FLAG(best->flags, BGP_PATH_SELECTED))
+			break;
+
+	if (!best || best == local_pi || best->sub_type != BGP_ROUTE_IMPORTED)
+		return false;
+
+	return bgp_evpn_static_vs_static_paths(dest, local_pi, best);
+}
+
+/*
  * Calculate the best path for an EVPN route. Install/update best path in zebra,
  * if appropriate.
  * Note: vpn is NULL for local EAD-ES routes.
@@ -1868,11 +1909,10 @@ int evpn_route_select_install(struct bgp *bgp, struct bgpevpn *vpn,
 		 * need to do an implicit delete and withdraw that route from
 		 * peers.
 		 */
-		if (new_select->sub_type == BGP_ROUTE_IMPORTED &&
-				old_select && old_select->peer == bgp->peer_self
-				&& old_select->type == ZEBRA_ROUTE_BGP
-				&& old_select->sub_type == BGP_ROUTE_STATIC
-				&& vpn)
+		if (new_select->sub_type == BGP_ROUTE_IMPORTED && old_select &&
+		    old_select->peer == bgp->peer_self && old_select->type == ZEBRA_ROUTE_BGP &&
+		    old_select->sub_type == BGP_ROUTE_STATIC && vpn &&
+		    !bgp_evpn_static_vs_static_paths(dest, old_select, new_select))
 			evpn_delete_old_local_route(bgp, vpn, dest,
 					old_select, new_select);
 	} else {
@@ -2683,9 +2723,17 @@ static int update_evpn_route(struct bgp *bgp, struct bgpevpn *vpn,
 		route_change = 0;
 	} else {
 		if (!CHECK_FLAG(pi->flags, BGP_PATH_SELECTED)) {
-			route_change = 0;
-			dest = evpn_cleanup_local_non_best_route(bgp, vpn, dest,
-								 pi);
+			if (bgp_evpn_local_static_route_kept(dest, pi)) {
+				/* a peer's static path won the dest, keep the
+				 * local static route and its global route
+				 */
+				if (bgp_debug_zebra(NULL))
+					zlog_debug("keeping local static evpn prefix %pBD alongside the peer's",
+						   dest);
+			} else {
+				route_change = 0;
+				dest = evpn_cleanup_local_non_best_route(bgp, vpn, dest, pi);
+			}
 		} else {
 			bool new_is_sync;
 
@@ -2987,8 +3035,14 @@ void bgp_evpn_update_type2_route_entry(struct bgp *bgp, struct bgpevpn *vpn,
 		route_change = 0;
 	} else {
 		if (!CHECK_FLAG(pi->flags, BGP_PATH_SELECTED)) {
-			route_change = 0;
-			evpn_cleanup_local_non_best_route(bgp, vpn, dest, pi);
+			if (bgp_evpn_local_static_route_kept(dest, pi)) {
+				if (bgp_debug_zebra(NULL))
+					zlog_debug("keeping local static evpn prefix %pBD alongside the peer's",
+						   dest);
+			} else {
+				route_change = 0;
+				evpn_cleanup_local_non_best_route(bgp, vpn, dest, pi);
+			}
 		} else {
 			bool new_is_sync;
 
@@ -8453,16 +8507,12 @@ void bgp_evpn_handle_pip_ip_change(struct interface *ifp)
 
 		update_advertise_vrf_routes(bgp_vrf);
 
-		/* the SVI MAC-IP routes of the L2VNIs carry it as well */
+		/* the IRB identity MAC-IP routes of the L2VNIs carry it as well */
 		if (!bgp_evpn)
 			continue;
 
-		for (ALL_LIST_ELEMENTS_RO(bgp_vrf->l2vnis, vni_node, vpn)) {
-			if (!bgp_evpn_is_svi_macip_enabled(vpn))
-				continue;
-
+		for (ALL_LIST_ELEMENTS_RO(bgp_vrf->l2vnis, vni_node, vpn))
 			update_routes_for_vni(bgp_evpn, vpn);
-		}
 	}
 }
 
@@ -8911,13 +8961,6 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 	 * removed while the VNI was down, or by a bgpd restart.
 	 */
 	bgp_zebra_vxlan_flood_control(bgp, vpn);
-
-	/* If we are advertising gateway mac-ip
-	   It needs to be conveyed again to zebra */
-	bgp_zebra_advertise_gw_macip(bgp, vpn->advertise_gw_macip, vpn->vni);
-
-	/* advertise svi mac-ip knob to zebra */
-	bgp_zebra_advertise_svi_macip(bgp, vpn->advertise_svi_macip, vpn->vni);
 
 	bgp_evpn_l2vni_remote_route_processing(vpn);
 
