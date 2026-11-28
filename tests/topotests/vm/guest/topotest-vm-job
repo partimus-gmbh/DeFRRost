@@ -137,9 +137,11 @@ poll)
 	rc=$(cat /tmp/.topotest-vm/rc 2> /dev/null || echo -)
 	size=$(stat -c %s "$OUT" 2> /dev/null || echo 0)
 	echo "$st $rc $size"
-	# base64, so the output passes the agent's JSON unchanged
+	# One bounded range of the file, base64, so the output passes the
+	# agent's JSON unchanged
 	if [ "$off" -lt "$size" ]; then
-		tail -c +"$((off + 1))" "$OUT" | head -c 1048576 | base64 -w 0
+		dd if="$OUT" iflag=skip_bytes,count_bytes skip="$off" count=1048576 \
+			bs=65536 status=none | base64 -w 0
 	fi
 	echo
 	;;

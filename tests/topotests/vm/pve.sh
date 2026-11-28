@@ -568,11 +568,18 @@ run)
 	remote "require_reserved $id $JOB; gexec $id 300 /usr/local/sbin/topotest-vm-job start $JOB"
 	echo "pve: job started, progress: $0 status $short, console: qm terminal $id"
 
-	# Follow the job output until the job ends
+	# Follow the job output until the job ends. A lost agent reply is
+	# retried a few times before giving up.
 	off=0
+	fails=0
 	while :; do
-		reply=$(remote "gexec $id 60 /usr/local/sbin/topotest-vm-job poll $JOB $off") ||
-			die "lost the guest agent of VM $id, see: $0 status $short"
+		if ! reply=$(remote "gexec $id 60 /usr/local/sbin/topotest-vm-job poll $JOB $off"); then
+			fails=$((fails + 1))
+			[ $fails -lt 5 ] || die "lost the guest agent of VM $id, see: $0 status $short"
+			sleep "$POLL"
+			continue
+		fi
+		fails=0
 		read -r st rc size <<< "$(head -n 1 <<< "$reply")"
 		delta=$(sed -n 2p <<< "$reply")
 		if [ -n "$delta" ]; then
