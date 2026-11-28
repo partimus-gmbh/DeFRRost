@@ -2521,6 +2521,23 @@ class LinuxNamespace(Commander, InterfaceMixin):
             self.logger.error("%s: namespace process failed: %s", self, comm_error(p))
             assert p.poll() is None, "unshare failed"
 
+        # A node is set up only in namespaces it has entered: one that is
+        # still in ours or the unet's after the deadline would take the
+        # setup of another node (bind mounts, links, daemons).
+        if self.pid is not None and self.pid != our_pid and nslist:
+            msg = "{}: namespaces {} not unshared after {}s".format(
+                self, nslist, int(timeout.elapsed())
+            )
+            self.logger.error("%s", msg)
+            for pid in {self.pid, p.pid if p is not None else None} - {None}:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            if p is not None:
+                p.wait()
+            raise RuntimeError(msg)
+
         #
         # Setup the pre-command to enter the target namespace from the running munet
         # process using self.pid
