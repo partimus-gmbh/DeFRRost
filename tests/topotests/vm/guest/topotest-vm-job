@@ -22,7 +22,7 @@
 # "TOPOTEST-IO 1 <size> <sha256>" and then a zstd tar of tree/, job and
 # git-ls-files. The job runs as in the container: the tree on
 # /root/host-frr (read-only, kept in /root/persist/.topotest-tree), the
-# build cache in /root/persist (kept while the VM runs), the logs on /tmp
+# build cache in /root/persist (the VM's cache disk), the logs on /tmp
 # (new for every job).
 
 set -eu -o pipefail

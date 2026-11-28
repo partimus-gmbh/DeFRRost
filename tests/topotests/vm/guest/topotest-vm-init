@@ -45,13 +45,36 @@ ln -sf /proc/self/fd/2 /dev/stderr
 hostname topotest-vm
 ip link set lo up
 
+# The disk with the serial topotest-cache (pve.sh), by its SCSI serial
+cache_disk() {
+	local d
+	for d in /sys/block/sd*; do
+		[ -r "$d/device/vpd_pg80" ] || continue
+		if tr -d '\0' < "$d/device/vpd_pg80" | grep -q topotest-cache; then
+			echo "/dev/${d##*/}"
+			return 0
+		fi
+	done
+	return 1
+}
+
 # pve.sh boots with topotest.pve: no shares, no network, a read-only
-# root under a tmpfs overlay. The VM serves jobs (topotest-vm-job from
-# the CD-ROM) through the QEMU guest agent until it is stopped.
+# root under a tmpfs overlay and a disk of its own for the build cache.
+# The VM serves jobs (topotest-vm-job from the CD-ROM) through the QEMU
+# guest agent until it is stopped.
 if grep -qw topotest.pve /proc/cmdline; then
 	pve=1
 	mkdir -p /root/host-frr /root/persist
 	modprobe -q -a ata_piix sr_mod 2> /dev/null
+	if dev=$(cache_disk); then
+		if [ "$(blkid -o value -s LABEL "$dev" 2>/dev/null)" != topotest-cache ]; then
+			say "new build cache file system on $dev"
+			mkfs.ext4 -q -F -L topotest-cache "$dev"
+		fi
+		mount -o noatime "$dev" /root/persist || say "cannot mount the build cache $dev"
+	else
+		say "no build cache disk, the build cache lives in RAM"
+	fi
 	debug_tty="/dev/ttyS0 /dev/tty1"
 else
 	pve=0
@@ -66,6 +89,16 @@ else
 	logs /tmp rw
 	EOF
 	debug_tty=/dev/hvc1
+fi
+
+# A build cache belongs to the userland it was built with: the
+# runners name the root disk on the kernel command line, a cache of
+# another one is emptied.
+userland=$(sed -n 's/.*topotest\.userland=\([0-9a-f]*\).*/\1/p' /proc/cmdline)
+if [ -n "$userland" ] && [ "$(cat /root/persist/.topotest-userland 2>/dev/null)" != "$userland" ]; then
+	say "build cache of another userland, emptying it"
+	find /root/persist -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+	echo "$userland" > /root/persist/.topotest-userland
 fi
 
 # The QEMU guest agent, when the VM has its channel (Proxmox VE)

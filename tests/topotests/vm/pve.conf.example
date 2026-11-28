@@ -31,8 +31,10 @@ PVE_ISO_STORAGE=local
 # Size of each VM
 PVE_CORES=32
 PVE_MEMORY=65536
-# tmpfs over the read-only root: build cache, tree, logs
+# tmpfs over the read-only root: tree, logs
 PVE_TMPFS=24G
+# disk of each VM for the FRR build cache, in GiB
+PVE_CACHE_GB=64
 
 # Local directory of build.sh (images, kernels) and of pve.sh's staging
 TOPOTEST_VM_DIR=/path/to/topotest-vm-dir

@@ -111,7 +111,9 @@ older tree changes too, and files the tree no longer has are removed.
 A build that did not finish leaves a marker, the next one starts from
 scratch. The Proxmox VE guest keeps the tree under test next to the
 build cache and updates it the same way, so this also holds for a tree
-whose own build script predates it.
+whose own build script predates it. A cache built with another rootfs
+is emptied at boot (the runners pass the rootfs checksum on the kernel
+command line).
 
 virtiofsd runs as the calling user in a user namespace (`idmap.sh`):
 guest root is the calling user, the other guest ids are the user's
@@ -181,13 +183,17 @@ logs. The job's output (build and pytest) goes to the stdout of
 ## Proxmox VE runner
 
 `pve.sh` runs the same jobs in VMs on a Proxmox VE host, a small CI
-for development. A VM has one disk and no network:
+for development. A VM has two disks and no network:
 
 - the root disk is `out/rootfs.img` of `build.sh`, attached read-only.
   The guest mounts it under an overlay with a tmpfs (`PVE_TMPFS`) on
-  top, so the build cache, the tree and the logs live in RAM. The VM's
-  tag `frr-topotest-disk-<checksum>` records which rootfs it has, `run`
+  top, so the logs live in RAM. The VM's tag
+  `frr-topotest-disk-<checksum>` records which rootfs it has, `run`
   replaces the disk of a VM that has another one (a rebuilt rootfs).
+- the build cache disk (`PVE_CACHE_GB`, SCSI serial `topotest-cache`)
+  on `/root/persist` keeps the FRR build and the tree under test across
+  restarts, so a VM switches kernels without building FRR again. `run`
+  adds it to a VM that lacks it.
 - the job comes in as an ISO on the CD-ROM drive: a 2048 byte header
   and a zstd tar of the tracked files of the tree as they are in the
   working directory (uncommitted changes included), the git file list
@@ -208,7 +214,7 @@ SeaBIOS), with standard VGA, VirtIO SCSI single and the agent enabled.
 
 - `pve.conf.example` lists the settings: SSH target, VM and ISO
   storage, a directory on the host for the uploads, the VM ID range and
-  name prefix, VM size and tmpfs size. Copy it to
+  name prefix, VM size, tmpfs and cache size. Copy it to
   `~/.config/frr-topotest-vm/pve.conf` (or set `TOPOTEST_PVE_CONF`) and
   keep it out of git. `pve.sh init` adds the owner token.
 - `pve.sh upload` converts the rootfs to compressed qcow2 and publishes

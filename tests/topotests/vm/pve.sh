@@ -79,7 +79,8 @@ check_var PVE_ISO_STORAGE '^[A-Za-z0-9_.-]+$'
 PVE_CORES=${PVE_CORES:-8}
 PVE_MEMORY=${PVE_MEMORY:-32768}
 PVE_TMPFS=${PVE_TMPFS:-24G}
-for v in PVE_CORES PVE_MEMORY; do
+PVE_CACHE_GB=${PVE_CACHE_GB:-64}
+for v in PVE_CORES PVE_MEMORY PVE_CACHE_GB; do
 	check_var "$v" '^[1-9][0-9]*$'
 done
 check_var PVE_TMPFS '^[1-9][0-9]*[MG]$'
@@ -432,6 +433,7 @@ create)
 		--serial0 socket --vga std --agent enabled=1 \
 		--scsihw virtio-scsi-single \
 		--scsi0 \"\$STORAGE:0,import-from=\$UP/$DISK/rootfs.qcow2,iothread=1,ro=1\" \
+		--scsi1 \"\$STORAGE:$PVE_CACHE_GB,iothread=1,serial=topotest-cache\" \
 		--ide2 none,media=cdrom --boot order=scsi0 --onboot 0 < /dev/null > /dev/null
 	require_ours \$id
 	echo \"pve: created VM \$id $name\"
@@ -448,7 +450,7 @@ run)
 	id=$(vmid_of "$short")
 	upload_disk
 	upload_kernel "$kernel"
-	args="-kernel $UP/$KDIR/vmlinuz -initrd $UP/$KDIR/initramfs.img -append 'console=tty0 console=ttyS0 panic=-1 loglevel=4 mitigations=off topotest.pve topotest.overlay=$PVE_TMPFS'"
+	args="-kernel $UP/$KDIR/vmlinuz -initrd $UP/$KDIR/initramfs.img -append 'console=tty0 console=ttyS0 panic=-1 loglevel=4 mitigations=off topotest.pve topotest.overlay=$PVE_TMPFS topotest.userland=$DISKSUM'"
 
 	stage=$TOPOTEST_VM_DIR/pve-stage/$id
 	rm -rf "$stage"
@@ -456,8 +458,8 @@ run)
 	make_job_iso "$stage" "$tree" "$@"
 
 	echo "pve: VM $id ($name), kernel $kernel, logs $logs"
-	# The VM runs the current disk and kernel, or it is brought there.
-	# The tag frr-topotest-disk-<sum> records which
+	# The VM runs the current disk and kernel with its cache disk, or it
+	# is brought there. The tag frr-topotest-disk-<sum> records which
 	# root disk it has, another one is replaced.
 	remote "
 	require_ours $id
@@ -467,7 +469,9 @@ run)
 	st=\$(qm status $id < /dev/null)
 	disk_ok=0
 	! grep -qxF 'frr-topotest-disk-$DISKSUM' <<< \"\$tags\" || disk_ok=1
-	if [ \"\$st\" = 'status: running' ] && [ \"\$cur\" = \"$args\" ] && [ \$disk_ok = 1 ]; then
+	cache_ok=0
+	! printf '%s\n' \"\$cfg\" | grep -q '^scsi1: .*serial=topotest-cache' || cache_ok=1
+	if [ \"\$st\" = 'status: running' ] && [ \"\$cur\" = \"$args\" ] && [ \$disk_ok = 1 ] && [ \$cache_ok = 1 ]; then
 		exit 0
 	fi
 	if [ \"\$st\" != 'status: stopped' ]; then
@@ -487,6 +491,12 @@ run)
 		done
 		require_ours $id
 		qm set $id --tags \"\$TAG;frr-topotest-disk-$DISKSUM\" < /dev/null > /dev/null
+	fi
+	if [ \$cache_ok = 0 ]; then
+		! printf '%s\n' \"\$cfg\" | grep -q '^scsi1: ' || refuse 'VM $id has a scsi1 that is no build cache'
+		echo 'pve: VM $id gets a build cache disk' >&2
+		require_ours $id
+		qm set $id --scsi1 \"\$STORAGE:$PVE_CACHE_GB,iothread=1,serial=topotest-cache\" < /dev/null > /dev/null
 	fi
 	require_ours $id
 	qm set $id --args \"$args\" < /dev/null > /dev/null

@@ -65,6 +65,13 @@ exec 8>> "$OUT/.lock"
 flock -s 8
 
 kver=$(cat "$K/release")
+# The build cache belongs to one userland: the guest empties it when
+# the rootfs it was built with differs.
+userland=$(cut -c1-12 "$OUT/manifest/rootfs.img.sha256")
+[[ $userland =~ ^[0-9a-f]{12}$ ]] || {
+	echo "topotest-vm: no checksum in $OUT/manifest/rootfs.img.sha256, run build.sh" >&2
+	exit 1
+}
 
 TOPOTEST_LOGS=${TOPOTEST_LOGS:-$TOPOTEST_VM_DIR/logs/default}
 mkdir -p "$TOPOTEST_LOGS"
@@ -192,7 +199,7 @@ coproc QEMU {
 		-object "memory-backend-memfd,id=mem,size=${mem}M,share=on" \
 		-numa node,memdev=mem \
 		-kernel "$K/vmlinuz" -initrd "$K/initramfs.img" \
-		-append "console=ttyS0 panic=-1 loglevel=4 mitigations=off" \
+		-append "console=ttyS0 panic=-1 loglevel=4 mitigations=off topotest.userland=$userland" \
 		-drive "file=$OUT/rootfs.img,if=virtio,format=raw,snapshot=on,cache=unsafe" \
 		"${fsdev[@]}" \
 		-device virtio-serial-pci -chardev stdio,id=job,signal=off \
