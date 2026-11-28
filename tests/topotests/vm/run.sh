@@ -65,10 +65,6 @@ exec 8>> "$OUT/.lock"
 flock -s 8
 
 kver=$(cat "$K/release")
-[ -d "$K/modroot/lib/modules/$kver" ] || {
-	echo "topotest-vm: missing $K/modroot/lib/modules/$kver" >&2
-	exit 1
-}
 
 TOPOTEST_LOGS=${TOPOTEST_LOGS:-$TOPOTEST_VM_DIR/logs/default}
 mkdir -p "$TOPOTEST_LOGS"
@@ -163,9 +159,8 @@ virtiofsd() {
 virtiofsd frr "$TOPOTEST_FRR" always --readonly
 virtiofsd persist "$cache" auto
 virtiofsd logs "$TOPOTEST_LOGS" auto
-virtiofsd modules "$K/modroot/lib/modules" always --readonly
 
-for tag in frr persist logs modules; do
+for tag in frr persist logs; do
 	i=0
 	while [ ! -S "$run/$tag.sock" ]; do
 		i=$((i + 1))
@@ -179,7 +174,7 @@ for tag in frr persist logs modules; do
 done
 
 fsdev=()
-for tag in frr persist logs modules; do
+for tag in frr persist logs; do
 	fsdev+=(-chardev "socket,id=fs-$tag,path=$run/$tag.sock"
 		-device "vhost-user-fs-pci,chardev=fs-$tag,tag=$tag")
 done

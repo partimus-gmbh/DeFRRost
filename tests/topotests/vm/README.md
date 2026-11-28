@@ -58,7 +58,11 @@ snapshot, and in it
 2. turns the rootfs tarball into `out/rootfs.img` (ext4, fixed UUID,
    hash seed and timestamps),
 3. unpacks every kernel into `out/kernels/<name>/` and generates its
-   initramfs (busybox, the virtio and ext4 modules).
+   initramfs: busybox, the virtio and ext4 modules, and as a second
+   archive all of the kernel's modules, which the init copies into a
+   tmpfs on `/usr/lib/modules`. The root disk holds no part of a
+   kernel, so one disk serves every kernel, and a kernel is
+   `vmlinuz`, `initramfs.img`, `config` and `release`.
 
 Then it runs the config check on every kernel and boots each one once
 with `guest/kernel-probe.sh`, which creates every link type, a nexthop
@@ -68,9 +72,12 @@ derives its boot timeout from it.
 
 `build.sh --out DIR` builds into another directory, `--kernels "NAME..."`
 builds only some kernels, `--no-rootfs` keeps the existing rootfs.
-`out/manifest/` records the verified inputs, the package versions of
-the builder and of the rootfs, and the checksums of the outputs. Two
-builds with the same pins give the same manifest.
+`out/manifest/` records the rootfs inputs (`rootfs-inputs.sha256`, when
+the rootfs is built) and each kernel's inputs next to its outputs
+(`kernel-<name>.inputs.sha256`, `kernel-<name>.sha256`), so it
+describes what `out/` holds whatever was built when.
+`out/manifest/` also has the package versions of the builder and of
+the rootfs. Two builds with the same pins give the same manifest.
 
 Debian packages are cached in `$TOPOTEST_VM_DIR/cache/apt`. apt verifies
 them against the signed snapshot index, so the cache only saves the
@@ -92,9 +99,8 @@ current directory, so the tree under test does not need this directory.
 
 Inside the VM, three virtiofs shares sit where the container has its
 volumes: the FRR tree on `/root/host-frr` (read-only), the build cache
-on `/root/persist`, the logs on `/tmp`. A fourth share carries the
-kernel's modules. The root disk is opened with `snapshot=on`, every
-run starts from the built image.
+on `/root/persist`, the logs on `/tmp`. The root disk is opened with
+`snapshot=on`, every run starts from the built image.
 
 The build cache is kept between runs and may hold a build of another
 tree. The build (`docker/inner/compile_frr.sh`, shared with the docker
@@ -138,11 +144,7 @@ router works as in the container.
     the previous one, from the PVE trixie pve-no-subscription
     repository,
 - or the path of a directory laid out like `out/kernels/<name>`:
-  `vmlinuz`, `initramfs.img`, `release` (the module directory name),
-  `modroot/lib/modules/<release>/`. This is the hook for kernels built
-  elsewhere (e.g. a kernel tree with `make modules_install
-  INSTALL_MOD_PATH=modroot`). Such a directory needs an initramfs made
-  the same way, which build.sh does not produce yet.
+  `vmlinuz`, `initramfs.img` (with the modules), `release`.
 
 ## Add a kernel
 
@@ -173,12 +175,11 @@ logs. The job's output (build and pytest) goes to the stdout of
 `pve.sh` runs the same jobs in VMs on a Proxmox VE host, a small CI
 for development. A VM has one disk and no network:
 
-- the root disk is `out/disk.img` of `build.sh` (the rootfs with the
-  modules of every kernel), attached read-only. The guest mounts it
-  under an overlay with a tmpfs (`PVE_TMPFS`) on top, so the build
-  cache, the tree and the logs live in RAM. The build cache lasts as
-  long as the VM runs, a restart (e.g. for another kernel) builds
-  from scratch.
+- the root disk is `out/rootfs.img` of `build.sh`, attached read-only.
+  The guest mounts it under an overlay with a tmpfs (`PVE_TMPFS`) on
+  top, so the build cache, the tree and the logs live in RAM. The VM's
+  tag `frr-topotest-disk-<checksum>` records which rootfs it has, `run`
+  replaces the disk of a VM that has another one (a rebuilt rootfs).
 - the job comes in as an ISO on the CD-ROM drive: a 2048 byte header
   and a zstd tar of the tracked files of the tree as they are in the
   working directory (uncommitted changes included), the git file list
@@ -188,8 +189,9 @@ for development. A VM has one disk and no network:
   with file-read in base64 parts of 8 MiB with checksums: the junit
   XML, the exit code and the job output first, then the logs of the
   failing suites (`TOPOTEST_PVE_LOGS=all`: every log).
-- the kernel boots directly (`qm set --args -kernel ...`), from a
-  directory on the host that `pve.sh upload` fills.
+- the kernel boots directly (`qm set --args -kernel ...`) with its
+  initramfs, from the runner's directory on the host. Another kernel is
+  a restart with other arguments, nothing else changes.
 - `qm terminal <id>` (serial0) and the VGA console are root shells, no
   login, the VM has no network.
 
@@ -201,7 +203,7 @@ SeaBIOS), with standard VGA, VirtIO SCSI single and the agent enabled.
   name prefix, VM size and tmpfs size. Copy it to
   `~/.config/frr-topotest-vm/pve.conf` (or set `TOPOTEST_PVE_CONF`) and
   keep it out of git. `pve.sh init` adds the owner token.
-- `pve.sh upload` converts the disk to compressed qcow2 and publishes
+- `pve.sh upload` converts the rootfs to compressed qcow2 and publishes
   it and the kernels on the host, once per checksum. Everything goes
   into `PVE_DIR/owner-<token>/`, which pve.sh makes with an owner
   marker and refuses when the marker differs. An upload is published

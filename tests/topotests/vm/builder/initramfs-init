@@ -4,9 +4,9 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 # /init of the topotest VM initramfs (busybox). Loads the modules the
-# kernel needs for the root disk and the shares, mounts the rootfs from
-# /dev/vda and the kernel's modules from the "modules" virtiofs share,
-# then hands over to tini and topotest-vm-init.
+# kernel needs for the root disk and the shares, mounts the rootfs,
+# copies the kernel's modules from the initramfs into a tmpfs on
+# /usr/lib/modules, then hands over to tini and topotest-vm-init.
 
 # On failure power off, so run.sh sees QEMU stop at once. With
 # topotest.debug on the kernel command line drop to a shell instead.
@@ -52,12 +52,16 @@ if [ -n "$ovl" ]; then
 else
 	mount -t ext4 -o rw "$root" /newroot || fail "cannot mount $root"
 fi
-# The disk of pve.sh carries the modules, the local VM shares them.
-if [ ! -d "/newroot/usr/lib/modules/$(uname -r)" ]; then
-	mkdir -p /newroot/usr/lib/modules
-	mount -t virtiofs -o ro modules /newroot/usr/lib/modules ||
-		fail "cannot mount the modules share"
-fi
+# The modules come with the kernel in the initramfs (build.sh), the
+# root disk has none. switch_root empties the initramfs, so they move
+# into a tmpfs of their own.
+kver=$(uname -r)
+[ -d "/modroot/$kver" ] || fail "the initramfs has no modules for $kver, rebuild it with build.sh"
+mkdir -p /newroot/usr/lib/modules
+mount -t tmpfs -o mode=755 modules /newroot/usr/lib/modules ||
+	fail "cannot mount the modules tmpfs"
+cp -a "/modroot/$kver" /newroot/usr/lib/modules/ || fail "cannot copy the modules"
+rm -rf /modroot
 
 umount /proc
 umount /sys

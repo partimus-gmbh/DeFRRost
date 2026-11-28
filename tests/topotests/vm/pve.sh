@@ -3,7 +3,7 @@
 #
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
-# Run the topotests in VMs on a Proxmox VE host, from the image and the
+# Run the topotests in VMs on a Proxmox VE host, from the rootfs and the
 # kernels of build.sh. See README.md.
 #
 # usage: pve.sh init
@@ -278,24 +278,28 @@ publish() {
 	tar -C "$dir" -cf - "$@" | remote "publish '$rel' '$sums'"
 }
 
-# The disk image of build.sh as compressed qcow2. Sets DISK (artifact).
-DISK=""
+# The root disk: rootfs.img of build.sh as compressed qcow2. Sets DISK
+# (artifact) and DISKSUM (12 hex digits of the rootfs).
+DISK="" DISKSUM=""
 upload_disk() {
-	local img=$OUT/disk.img sum d
-	[ -r "$img" ] || die "no $img, run build.sh first"
-	sum=$(sha256sum "$img" | cut -c1-12)
-	d=$TOPOTEST_VM_DIR/pve-upload/disk-$sum
-	if [ ! -r "$d/disk.qcow2" ]; then
+	local img=$OUT/rootfs.img d
+	if [ ! -r "$img" ] || [ ! -r "$OUT/manifest/rootfs.img.sha256" ]; then
+		die "no $img, run build.sh first"
+	fi
+	DISKSUM=$(cut -c1-12 "$OUT/manifest/rootfs.img.sha256")
+	[[ $DISKSUM =~ ^[0-9a-f]{12}$ ]] || die "no checksum in $OUT/manifest/rootfs.img.sha256"
+	d=$TOPOTEST_VM_DIR/pve-upload/rootfs-$DISKSUM
+	if [ ! -r "$d/rootfs.qcow2" ]; then
 		mkdir -p "$d"
 		echo "pve: converting $img" >&2
-		qemu-img convert -c -O qcow2 "$img" "$d/disk.qcow2.part"
-		mv "$d/disk.qcow2.part" "$d/disk.qcow2"
+		qemu-img convert -c -O qcow2 "$img" "$d/rootfs.qcow2.part"
+		mv "$d/rootfs.qcow2.part" "$d/rootfs.qcow2"
 	fi
-	DISK=images/disk-$sum
-	publish "$DISK" "$d" disk.qcow2
+	DISK=images/rootfs-$DISKSUM
+	publish "$DISK" "$d" rootfs.qcow2
 }
 
-# A kernel and its initramfs. Sets KDIR (artifact).
+# A kernel and its initramfs (with its modules). Sets KDIR (artifact).
 KDIR=""
 upload_kernel() {
 	local k=$1 K=$OUT/kernels/$1 sum
@@ -423,11 +427,11 @@ create)
 	done
 	[ -n \"\$id\" ] || refuse 'no free VM ID in our range'
 	# qm create fails when the ID exists, it never overwrites a VM
-	qm create \$id --name '$name' --tags \"\$TAG\" --description \"\$MARKER\" \
+	qm create \$id --name '$name' --tags \"\$TAG;frr-topotest-disk-$DISKSUM\" --description \"\$MARKER\" \
 		--ostype l26 --cpu host --cores $PVE_CORES --memory $PVE_MEMORY \
 		--serial0 socket --vga std --agent enabled=1 \
 		--scsihw virtio-scsi-single \
-		--scsi0 \"\$STORAGE:0,import-from=\$UP/$DISK/disk.qcow2,iothread=1,ro=1\" \
+		--scsi0 \"\$STORAGE:0,import-from=\$UP/$DISK/rootfs.qcow2,iothread=1,ro=1\" \
 		--ide2 none,media=cdrom --boot order=scsi0 --onboot 0 < /dev/null > /dev/null
 	require_ours \$id
 	echo \"pve: created VM \$id $name\"
@@ -452,15 +456,37 @@ run)
 	make_job_iso "$stage" "$tree" "$@"
 
 	echo "pve: VM $id ($name), kernel $kernel, logs $logs"
-	# Boot the VM on the kernel unless it already runs on it
+	# The VM runs the current disk and kernel, or it is brought there.
+	# The tag frr-topotest-disk-<sum> records which
+	# root disk it has, another one is replaced.
 	remote "
 	require_ours $id
-	cur=\$(qm config $id --current < /dev/null | sed -n 's/^args: //p')
+	cfg=\$(qm config $id --current < /dev/null)
+	cur=\$(printf '%s\n' \"\$cfg\" | sed -n 's/^args: //p')
+	tags=\$(printf '%s\n' \"\$cfg\" | sed -n 's/^tags: //p' | tr ';, ' '\n\n\n')
 	st=\$(qm status $id < /dev/null)
-	[ \"\$st\" = 'status: running' ] && [ \"\$cur\" = \"$args\" ] && exit 0
+	disk_ok=0
+	! grep -qxF 'frr-topotest-disk-$DISKSUM' <<< \"\$tags\" || disk_ok=1
+	if [ \"\$st\" = 'status: running' ] && [ \"\$cur\" = \"$args\" ] && [ \$disk_ok = 1 ]; then
+		exit 0
+	fi
 	if [ \"\$st\" != 'status: stopped' ]; then
 		require_ours $id
 		qm stop $id < /dev/null
+	fi
+	if [ \$disk_ok = 0 ]; then
+		echo 'pve: VM $id gets the root disk $DISK' >&2
+		require_ours $id
+		qm set $id --scsi0 \"\$STORAGE:0,import-from=\$UP/$DISK/rootfs.qcow2,iothread=1,ro=1\" < /dev/null > /dev/null
+		# the old root disk is left unused: only this VM's own volumes go
+		for u in \$(qm config $id < /dev/null | sed -n 's/^\\(unused[0-9]*\\): .*/\\1/p'); do
+			vol=\$(qm config $id < /dev/null | sed -n \"s/^\$u: //p\")
+			[[ \$vol =~ ^\$STORAGE:vm-$id-disk-[0-9]+\$ ]] || refuse \"VM $id: unused disk \$vol is not its own\"
+			require_ours $id
+			qm disk unlink $id --idlist \$u --force 1 < /dev/null > /dev/null
+		done
+		require_ours $id
+		qm set $id --tags \"\$TAG;frr-topotest-disk-$DISKSUM\" < /dev/null > /dev/null
 	fi
 	require_ours $id
 	qm set $id --args \"$args\" < /dev/null > /dev/null
@@ -579,8 +605,8 @@ destroy)
 prune-uploads)
 	# what neither the current build nor one of our VMs uses
 	keep=""
-	if [ -r "$OUT/disk.img" ]; then
-		keep="images/disk-$(sha256sum "$OUT/disk.img" | cut -c1-12)"
+	if [ -r "$OUT/manifest/rootfs.img.sha256" ]; then
+		keep="images/rootfs-$(cut -c1-12 "$OUT/manifest/rootfs.img.sha256")"
 	fi
 	keep="$keep $(current_kernels | tr '\n' ' ')"
 	remove_uploads "$keep"

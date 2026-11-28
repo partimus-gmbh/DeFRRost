@@ -118,37 +118,50 @@ modclosure() {
 	echo "$rel"
 }
 
-build_kernel() {
-	local name=$1 lock=/vm/kernels/$1.lock K x moddir kver rel m seen ird
-	K=/out/kernels/$name
-	x=$K/.extract
-	rm -rf "$K"
+# Unpack the packages of kernels/<name>.lock into $2: vmlinuz, config
+# and modroot/lib/modules/<release>/.
+kernel_from_lock() {
+	local lock=/vm/kernels/$1.lock K=$2 x=$2/.extract moddir kver
 	mkdir -p "$x"
-	log "kernel $name: unpack"
 	while read -r file _; do
 		case "$file" in "" | "#"*) continue ;; esac
 		dpkg-deb -x "/dl/$file" "$x"
 	done < "$lock"
-
 	moddir=$(find "$x/lib/modules" "$x/usr/lib/modules" -mindepth 1 -maxdepth 1 -type d 2>/dev/null || true)
 	if [ -z "$moddir" ] || [ "$(echo "$moddir" | wc -l)" != 1 ]; then
-		echo "F: kernel $name: expected one modules dir, got: $moddir" >&2
+		echo "F: kernel $1: expected one modules dir, got: $moddir" >&2
 		exit 1
 	fi
 	kver=$(basename "$moddir")
 	cp "$x/boot/vmlinuz-$kver" "$K/vmlinuz"
 	cp "$x/boot/config-$kver" "$K/config"
-	echo "$kver" > "$K/release"
 	mkdir -p "$K/modroot/lib/modules"
 	mv "$moddir" "$K/modroot/lib/modules/$kver"
 	rm -rf "$x"
+	grep -v '^#' "$lock" | awk 'NF { print $2 "  " $1 }' > "/out/manifest/kernel-$1.inputs.sha256"
+}
+
+build_kernel() {
+	local name=$1 K kver rel m seen ird moddir
+	K=/out/kernels/$name
+	rm -rf "$K"
+	mkdir -p "$K"
+	log "kernel $name: unpack"
+	kernel_from_lock "$name" "$K"
+	moddir=$(find "$K/modroot/lib/modules" -mindepth 1 -maxdepth 1 -type d)
+	if [ -z "$moddir" ] || [ "$(echo "$moddir" | wc -l)" != 1 ]; then
+		echo "F: kernel $name: expected one modules dir, got: $moddir" >&2
+		exit 1
+	fi
+	kver=$(basename "$moddir")
+	echo "$kver" > "$K/release"
 	depmod -b "$K/modroot" "$kver"
 
 	log "kernel $name: initramfs for $kver"
 	ird=$K/.initramfs
 	mkdir -p "$ird"/{bin,dev,proc,sys,newroot,lib/modules}
 	cp /bin/busybox "$ird/bin/busybox"
-	for a in sh mount umount insmod switch_root mkdir cat echo sleep uname grep findfs sed; do
+	for a in sh mount umount insmod switch_root mkdir cat echo sleep uname grep findfs sed cp rm; do
 		ln -s busybox "$ird/bin/$a"
 	done
 	cp /vm/builder/initramfs-init "$ird/init"
@@ -182,39 +195,20 @@ build_kernel() {
 	done < "$ird/modules.order.new"
 	rm "$ird/modules.order.new"
 	find "$ird" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
-	(cd "$ird" && find . -print0 | LC_ALL=C sort -z |
-		cpio --quiet -o -0 -H newc --reproducible -R 0:0 | gzip -9n) > "$K/initramfs.img"
-	rm -rf "$ird"
+	# The kernel's modules ride along as a second archive, the init
+	# copies them into a tmpfs: the root disk holds no kernel parts, so
+	# one disk serves every kernel.
+	mkdir -p "$K/.modcpio/modroot"
+	mv "$K/modroot/lib/modules/$kver" "$K/.modcpio/modroot/$kver"
+	find "$K/.modcpio" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+	{
+		(cd "$ird" && find . -print0 | LC_ALL=C sort -z |
+			cpio --quiet -o -0 -H newc --reproducible -R 0:0 | gzip -9n)
+		(cd "$K/.modcpio" && find . -print0 | LC_ALL=C sort -z |
+			cpio --quiet -o -0 -H newc --reproducible -R 0:0 | gzip -1n)
+	} > "$K/initramfs.img"
+	rm -rf "$ird" "$K/.modcpio" "$K/modroot"
 	(cd "$K" && sha256sum vmlinuz initramfs.img config) > "/out/manifest/kernel-$name.sha256"
-}
-
-# The self-contained disk for runners without shares (pve.sh): the
-# rootfs with the modules of every kernel in /out/kernels.
-build_disk() {
-	local work=/out/.disk-work k kver
-	[ -r /out/rootfs.tar ] || return 0
-	log "disk image with the modules of all kernels"
-	rm -rf "$work"
-	mkdir -p "$work"
-	cp /out/rootfs.tar "$work/disk.tar"
-	for k in /out/kernels/*/; do
-		kver=$(cat "$k/release")
-		tar -C "$k/modroot" --sort=name --mtime="@$SOURCE_DATE_EPOCH" \
-			--owner=0 --group=0 --numeric-owner --format=gnu \
-			--transform 's,^\./lib/,./usr/lib/,' \
-			-cf "$work/mod.tar" "./lib/modules/$kver"
-		tar -A -f "$work/disk.tar" "$work/mod.tar"
-	done
-	# Read-only on Proxmox VE: the content plus room for the ext4
-	# metadata is enough.
-	truncate -s $(($(stat -c %s "$work/disk.tar") * 5 / 4 + 512 * 1024 * 1024)) "$work/disk.img"
-	E2FSPROGS_FAKE_TIME=$SOURCE_DATE_EPOCH mke2fs -q -F -t ext4 \
-		-L topotest-root -U 6f0e5e4c-3d2a-4c55-9b39-7e1d0c0ffee1 \
-		-E hash_seed=0e9b6c1d-1f43-4c4a-a7c4-0c5d2f6a7b82,root_owner=0:0,lazy_itable_init=0,lazy_journal_init=0 \
-		-d "$work/disk.tar" "$work/disk.img"
-	mv "$work/disk.img" /out/disk.img
-	rm -rf "$work"
-	(cd /out && sha256sum disk.img) > /out/manifest/disk.img.sha256
 }
 
 if [ "${BUILD_ROOTFS:-1}" = 1 ]; then
@@ -223,6 +217,5 @@ fi
 for k in ${KERNELS:-}; do
 	build_kernel "$k"
 done
-build_disk
 
 log "done"

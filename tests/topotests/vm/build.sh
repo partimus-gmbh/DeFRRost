@@ -65,7 +65,7 @@ log() { echo "=> build: $*"; }
 
 # Download one locked input unless the cache has it, then verify it.
 fetch() {
-	local file=$1 sum=$2 url=$3
+	local file=$1 sum=$2 url=$3 manifest=$4
 	if [ ! -e "$dl/$file" ]; then
 		log "download $file"
 		curl -sSfL --retry 3 -o "$dl/.$file.part" "$url"
@@ -75,18 +75,32 @@ fetch() {
 		echo "F: checksum mismatch for $file (expected $sum)" >&2
 		exit 1
 	}
-	echo "$sum  $file" >> "$out/manifest/inputs.sha256"
+	[ -z "$manifest" ] || echo "$sum  $file" >> "$manifest"
 }
 
-: > "$out/manifest/inputs.sha256"
-for lock in "$VMSRC/inputs.lock" $(for k in $kernels; do echo "$VMSRC/kernels/$k.lock"; done); do
+# The manifest describes what is in $out: the rootfs inputs are
+# recorded when the rootfs is built, the builder records each kernel's
+# inputs next to it. Files of the older layout (one disk with the
+# modules of every kernel) go.
+rm -f "$out/disk.img" "$out/manifest/disk.img.sha256" "$out/manifest/inputs.sha256"
+locks=()
+if [ $rootfs = 1 ]; then
+	: > "$out/manifest/rootfs-inputs.sha256.new"
+	locks+=("$VMSRC/inputs.lock")
+fi
+for k in $kernels; do
+	locks+=("$VMSRC/kernels/$k.lock")
+done
+for lock in "${locks[@]}"; do
 	[ -r "$lock" ] || {
 		echo "F: no lock file $lock" >&2
 		exit 1
 	}
+	m=""
+	[ "$lock" != "$VMSRC/inputs.lock" ] || m=$out/manifest/rootfs-inputs.sha256.new
 	while read -r file sum url; do
 		case "$file" in "" | "#"*) continue ;; esac
-		fetch "$file" "$sum" "$url"
+		fetch "$file" "$sum" "$url" "$m"
 	done < "$lock"
 done
 log "all inputs verified"
@@ -122,5 +136,8 @@ if [ $bootcheck = 1 ]; then
 	done
 fi
 
-(cd "$out" && sha256sum rootfs.img) > "$out/manifest/rootfs.img.sha256"
+if [ $rootfs = 1 ]; then
+	mv "$out/manifest/rootfs-inputs.sha256.new" "$out/manifest/rootfs-inputs.sha256"
+	(cd "$out" && sha256sum rootfs.img) > "$out/manifest/rootfs.img.sha256"
+fi
 log "done in $((SECONDS - start)) s, outputs in $out"
