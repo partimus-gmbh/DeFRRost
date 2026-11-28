@@ -8,10 +8,13 @@
 # the pinned builder container, check every kernel's config and boot
 # it once. See README.md.
 #
-# usage: build.sh [--out DIR] [--kernels "NAME..."] [--no-rootfs]
-#                 [--no-boot-check]
+# usage: build.sh [--out DIR] [--kernels "NAME..."] [--kernel-dir NAME=DIR]...
+#                 [--no-rootfs] [--no-boot-check]
 # TOPOTEST_VM_DIR must be set. Outputs go to $TOPOTEST_VM_DIR/out unless
 # --out is given, downloads are cached in $TOPOTEST_VM_DIR/downloads.
+# --kernel-dir adds kernel NAME built elsewhere: DIR holds vmlinuz,
+# config and modroot/lib/modules/<release>/ (make modules_install
+# INSTALL_MOD_PATH=DIR/modroot).
 
 set -eu -o pipefail
 
@@ -22,6 +25,8 @@ VMSRC=$(dirname "$(readlink -f "$0")")
 
 out=$TOPOTEST_VM_DIR/out
 kernels=""
+kdirs=()
+dirkernels=""
 rootfs=1
 bootcheck=1
 while [ $# -gt 0 ]; do
@@ -34,6 +39,26 @@ while [ $# -gt 0 ]; do
 		kernels=$2
 		shift
 		;;
+	--kernel-dir)
+		case "$2" in
+		[a-z0-9]*=/*) ;;
+		*)
+			echo "F: --kernel-dir wants NAME=/absolute/dir, not $2" >&2
+			exit 1
+			;;
+		esac
+		[[ ${2%%=*} =~ ^[a-z0-9][a-z0-9.-]*$ ]] || {
+			echo "F: bad kernel name ${2%%=*}" >&2
+			exit 1
+		}
+		[ -d "${2#*=}" ] || {
+			echo "F: no directory ${2#*=}" >&2
+			exit 1
+		}
+		kdirs+=(-v "$(readlink -f "${2#*=}"):/kdirs/${2%%=*}:ro")
+		dirkernels="$dirkernels ${2%%=*}"
+		shift
+		;;
 	--no-rootfs) rootfs=0 ;;
 	--no-boot-check) bootcheck=0 ;;
 	*)
@@ -43,7 +68,7 @@ while [ $# -gt 0 ]; do
 	esac
 	shift
 done
-if [ -z "$kernels" ]; then
+if [ -z "$kernels" ] && [ -z "$dirkernels" ]; then
 	for f in "$VMSRC"/kernels/*.lock; do
 		kernels="$kernels $(basename "$f" .lock)"
 	done
@@ -108,11 +133,12 @@ log "all inputs verified"
 log "builder image $BUILDER_IMAGE"
 docker pull -q "$BUILDER_IMAGE" > /dev/null
 docker run --rm --privileged \
-	-e OWNER="$(id -u):$(id -g)" -e BUILD_ROOTFS="$rootfs" -e KERNELS="$kernels" \
-	-v "$VMSRC:/vm:ro" -v "$dl:/dl:ro" -v "$out:/out" \
+	-e OWNER="$(id -u):$(id -g)" -e BUILD_ROOTFS="$rootfs" -e KERNELS="$kernels $dirkernels" \
+	-v "$VMSRC:/vm:ro" -v "$dl:/dl:ro" -v "$out:/out" "${kdirs[@]}" \
 	-v "$TOPOTEST_VM_DIR/cache/apt:/aptcache" \
 	"$BUILDER_IMAGE" bash /vm/builder/in-container.sh
 
+kernels="$kernels $dirkernels"
 for k in $kernels; do
 	"$VMSRC/check-kernel-config.sh" "$out/kernels/$k/config"
 done

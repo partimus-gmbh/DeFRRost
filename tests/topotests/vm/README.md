@@ -71,7 +71,8 @@ measured boot time goes to `out/kernels/<name>/boot-seconds`, `run.sh`
 derives its boot timeout from it.
 
 `build.sh --out DIR` builds into another directory, `--kernels "NAME..."`
-builds only some kernels, `--no-rootfs` keeps the existing rootfs.
+builds only some kernels, `--kernel-dir NAME=DIR` adds a kernel built
+elsewhere (see below), `--no-rootfs` keeps the existing rootfs.
 `out/manifest/` records the rootfs inputs (`rootfs-inputs.sha256`, when
 the rootfs is built) and each kernel's inputs next to its outputs
 (`kernel-<name>.inputs.sha256`, `kernel-<name>.sha256`), so it
@@ -145,6 +146,13 @@ router works as in the container.
     repository,
 - or the path of a directory laid out like `out/kernels/<name>`:
   `vmlinuz`, `initramfs.img` (with the modules), `release`.
+
+A kernel built elsewhere (a kernel tree, a bisect step) comes in with
+`build.sh --no-rootfs --kernel-dir NAME=DIR`, where DIR holds
+`vmlinuz` (`arch/x86/boot/bzImage`), `config` (`.config`) and
+`modroot/lib/modules/<release>/` (`make modules_install
+INSTALL_MOD_PATH=DIR/modroot`). build.sh makes its initramfs and
+checks its config like for a locked kernel.
 
 ## Add a kernel
 

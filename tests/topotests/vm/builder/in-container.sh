@@ -5,9 +5,12 @@
 #
 # Runs inside the pinned builder container started by build.sh.
 # Mounts: /vm (tests/topotests/vm, read-only), /dl (verified downloads,
-# read-only), /out (outputs), /aptcache (apt archive cache).
+# read-only), /out (outputs), /aptcache (apt archive cache), and for
+# each kernel built elsewhere /kdirs/<name> (read-only).
 # Environment: OWNER (uid:gid for the outputs), BUILD_ROOTFS (0 or 1),
-# KERNELS (names of kernels/*.lock to prepare).
+# KERNELS (names of the kernels to prepare: a kernels/<name>.lock, or a
+# directory /kdirs/<name> with vmlinuz, config and
+# modroot/lib/modules/<release>/).
 
 set -Eeu -o pipefail
 trap 'echo "F: builder failed at line $LINENO: $BASH_COMMAND" >&2' ERR
@@ -141,13 +144,35 @@ kernel_from_lock() {
 	grep -v '^#' "$lock" | awk 'NF { print $2 "  " $1 }' > "/out/manifest/kernel-$1.inputs.sha256"
 }
 
+# Copy a kernel built elsewhere from /kdirs/<name>.
+kernel_from_dir() {
+	local d=/kdirs/$1 K=$2 f
+	for f in vmlinuz config modroot/lib/modules; do
+		[ -e "$d/$f" ] || {
+			echo "F: kernel $1: $d has no $f" >&2
+			exit 1
+		}
+	done
+	cp "$d/vmlinuz" "$d/config" "$K/"
+	cp -a "$d/modroot" "$K/modroot"
+	# The inputs: the kernel, its config and every file of the modules
+	{
+		(cd "$d" && sha256sum vmlinuz config)
+		(cd "$d/modroot" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
+	} > "/out/manifest/kernel-$1.inputs.sha256"
+}
+
 build_kernel() {
 	local name=$1 K kver rel m seen ird moddir
 	K=/out/kernels/$name
 	rm -rf "$K"
 	mkdir -p "$K"
 	log "kernel $name: unpack"
-	kernel_from_lock "$name" "$K"
+	if [ -d "/kdirs/$name" ]; then
+		kernel_from_dir "$name" "$K"
+	else
+		kernel_from_lock "$name" "$K"
+	fi
 	moddir=$(find "$K/modroot/lib/modules" -mindepth 1 -maxdepth 1 -type d)
 	if [ -z "$moddir" ] || [ "$(echo "$moddir" | wc -l)" != 1 ]; then
 		echo "F: kernel $name: expected one modules dir, got: $moddir" >&2
