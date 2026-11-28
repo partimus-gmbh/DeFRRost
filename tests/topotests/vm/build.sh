@@ -77,7 +77,7 @@ if [ -z "$kernels" ] && [ -z "$dirkernels" ]; then
 fi
 
 dl=$TOPOTEST_VM_DIR/downloads
-mkdir -p "$dl" "$out/manifest" "$out/kernels" "$TOPOTEST_VM_DIR/cache/apt" "$TOPOTEST_VM_DIR/logs"
+mkdir -p "$dl" "$out/manifest" "$out/kernels" "$TOPOTEST_VM_DIR/cache/apt"
 out=$(readlink -f "$out")
 start=$SECONDS
 
@@ -182,19 +182,21 @@ fi
 if [ $bootcheck = 1 ]; then
 	for k in $kernels; do
 		log "boot check of $k"
-		blog=$TOPOTEST_VM_DIR/logs/boot-check-$k
-		rm -rf "$blog"
+		# Its logs and build cache are this build's: they live in the
+		# staging directory, the logs go out with the kernel.
+		K=$stage/kernels/$k
 		# The guest RAM of a run: the kernel unpacks its initramfs into
 		# RAM and the init copies the modules into a tmpfs, the PVE
 		# kernels' 920 MiB of modules do not fit into 2 GiB.
 		TOPOTEST_VM_OUT=$stage TOPOTEST_VM_KERNEL=$k TOPOTEST_VM_RAW=1 \
-			TOPOTEST_VM_CPUS=2 TOPOTEST_LOGS=$blog \
+			TOPOTEST_VM_CPUS=2 TOPOTEST_LOGS=$K/boot-check \
 			TOPOTEST_FRR=$(readlink -f "$VMSRC/../../..") \
-			TOPOTEST_BUILDCACHE=$blog/persist \
+			TOPOTEST_BUILDCACHE=$stage/boot-cache/$k \
 			"$VMSRC/run.sh" bash /root/host-frr/tests/topotests/vm/guest/kernel-probe.sh \
-			| tee "$blog.log"
-		awk '/^TOPOTEST-VM-READY/ { print $2 }' "$blog.log" > "$stage/kernels/$k/boot-seconds"
-		log "$k booted in $(cat "$stage/kernels/$k/boot-seconds") s"
+			| tee "$K/boot-check.log"
+		"$VMSRC/rm.sh" "$stage/boot-cache/$k"
+		awk '/^TOPOTEST-VM-READY/ { print $2 }' "$K/boot-check.log" > "$K/boot-seconds"
+		log "$k booted in $(cat "$K/boot-seconds") s"
 	done
 fi
 

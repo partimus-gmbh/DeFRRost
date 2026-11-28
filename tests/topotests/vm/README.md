@@ -208,8 +208,10 @@ logs. `run.sh` and `pve.sh run` empty the directory before the job, so
 everything in it is the result of that job (a job that fails before
 pytest leaves no `topotests.xml`). They refuse a directory that holds
 files and no `.topotest-vm/`. The job's output (build and pytest) goes to the stdout of
-`run.sh`. The boot checks of `build.sh` log to
-`$TOPOTEST_VM_DIR/logs/boot-check-<name>`.
+`run.sh`. The boot check of a kernel runs in the staging directory of
+its build and logs to `out/kernels/<name>/boot-check.log` and
+`boot-check/`, so parallel builds into different `--out` directories
+share no file.
 
 ## Proxmox VE runner
 
