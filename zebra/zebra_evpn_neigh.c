@@ -486,10 +486,11 @@ bool zebra_evpn_neigh_is_bgp_seq_ok(struct zebra_evpn *zevpn,
 			return true;
 		}
 
-		/* if the neigh was never advertised to bgp we must accept
-		 * whatever sequence number bgp sends
+		/*
+		 * A remote entry: the route replacing it is BGP's selection for
+		 * the address, which weighed the sequence already.
 		 */
-		if (!is_local && zebra_vxlan_get_accept_bgp_seq()) {
+		if (!is_local) {
 			if (IS_ZEBRA_DEBUG_EVPN_MH_NEIGH
 			    || IS_ZEBRA_DEBUG_VXLAN)
 				zlog_debug(

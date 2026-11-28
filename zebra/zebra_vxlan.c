@@ -58,9 +58,6 @@ DEFINE_HOOK(zebra_rmac_update,
 	     const char *reason),
 	    (rmac, zl3vni, delete, reason));
 
-/* config knobs */
-static bool accept_bgp_seq = true;
-
 /* Single VXlan Device Global Neigh Table */
 struct zebra_neigh_db_head svd_nh_table[1];
 
@@ -6584,16 +6581,6 @@ extern void zebra_vxlan_handle_result(struct zebra_dplane_ctx *ctx)
 	return;
 }
 
-/* Config knob for accepting lower sequence numbers */
-void zebra_vxlan_set_accept_bgp_seq(bool set)
-{
-	accept_bgp_seq = set;
-}
-
-bool zebra_vxlan_get_accept_bgp_seq(void)
-{
-	return accept_bgp_seq;
-}
 
 /* Cleanup BGP EVPN configuration upon client disconnect */
 extern void zebra_evpn_init(void)

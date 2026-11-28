@@ -1753,10 +1753,8 @@ static inline bool zebra_evpn_mac_is_bgp_seq_ok(struct zebra_evpn *zevpn,
 		return true;
 	}
 
-	/* if the mac was never advertised to bgp we must accept
-	 * whatever sequence number bgp sends
-	 */
-	if (!is_local && zebra_vxlan_get_accept_bgp_seq()) {
+	/* a remote entry: the route replacing it is BGP's selection, sequence weighed */
+	if (!is_local) {
 		if (IS_ZEBRA_DEBUG_EVPN_MH_MAC || IS_ZEBRA_DEBUG_VXLAN) {
 			zlog_debug("%s-macip accept vni %u %s-mac %pEA lower seq %u f %s",
 				   (sync ? "sync" : "rem"), zevpn->vni, n_type,

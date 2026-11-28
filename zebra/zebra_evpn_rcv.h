@@ -37,12 +37,14 @@ extern "C" {
  *
  * zebra keeps every route BGP selected and handed it, one per address
  * (the binding of the address) and one per MAC for the MAC-only routes,
- * as BGP sent it: MAC, VTEP, flags, sequence and ESI. A route for the same
- * address or MAC replaces the one kept, whatever its sequence: the kept
- * route is BGP's selection, the sequence rule (evpn accept-bgp-seq) decides
- * only what zebra installs. A withdrawal of the route kept drops it, one
- * of a route replaced already takes out what is still installed of that
- * one and installs the kept one.
+ * as BGP sent it: MAC, VTEP, flags, sequence and ESI. BGP selects them as
+ * zebra does, per address and per MAC, the sequence included. A route for
+ * the same address or MAC replaces the one kept and what zebra installed
+ * for it, whatever its sequence: the route it replaces is not BGP's any
+ * more. The sequence decides only between a peer's route and a local
+ * entry. A withdrawal of the route kept drops it, one of a route replaced
+ * already takes out what is still installed of that one and installs the
+ * kept one.
  *
  * What zebra makes of a kept route (ZEBRA_EVPN_RCV_*) follows from it and
  * the rules alone: nothing if refused or if it is a peer's static route
