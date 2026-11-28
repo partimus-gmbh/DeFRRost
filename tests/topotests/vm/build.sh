@@ -184,8 +184,11 @@ if [ $bootcheck = 1 ]; then
 		log "boot check of $k"
 		blog=$TOPOTEST_VM_DIR/logs/boot-check-$k
 		rm -rf "$blog"
+		# The guest RAM of a run: the kernel unpacks its initramfs into
+		# RAM and the init copies the modules into a tmpfs, the PVE
+		# kernels' 920 MiB of modules do not fit into 2 GiB.
 		TOPOTEST_VM_OUT=$stage TOPOTEST_VM_KERNEL=$k TOPOTEST_VM_RAW=1 \
-			TOPOTEST_VM_MEM=2048 TOPOTEST_VM_CPUS=2 TOPOTEST_LOGS=$blog \
+			TOPOTEST_VM_CPUS=2 TOPOTEST_LOGS=$blog \
 			TOPOTEST_FRR=$(readlink -f "$VMSRC/../../..") \
 			TOPOTEST_BUILDCACHE=$blog/persist \
 			"$VMSRC/run.sh" bash /root/host-frr/tests/topotests/vm/guest/kernel-probe.sh \
