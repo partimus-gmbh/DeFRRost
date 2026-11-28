@@ -595,9 +595,11 @@ run)
 	done
 
 	# The results: the guest packs them into parts the agent can read
-	manifest=$(remote "gexec $id 900 /usr/local/sbin/topotest-vm-job pack $JOB ${TOPOTEST_PVE_LOGS:-}")
-	read -r magic _ nparts total <<< "$(head -n 1 <<< "$manifest")"
+	manifest=$(remote "gexec $id 900 /usr/local/sbin/topotest-vm-job pack $JOB ${TOPOTEST_PVE_LOGS:-}") ||
+		die "VM $id cannot pack the results of job $JOB"
+	read -r magic ver nparts total <<< "$(head -n 1 <<< "$manifest")"
 	[ "$magic" = TOPOTEST-OUT ] || die "VM $id packed no results: $manifest"
+	[ "$ver" = 2 ] || die "VM $id packs its results in format $ver, rebuild its rootfs with build.sh"
 	parts=$(sed -n '2,$p' <<< "$manifest" | awk '{ print $1 "=" $2 }')
 	stage=$TOPOTEST_VM_DIR/pve-stage/$id-out
 	rm -rf "$stage"
@@ -616,8 +618,8 @@ run)
 	[ "$(echo "$parts" | grep -c .)" = "$nparts" ] || die "VM $id: manifest lists $nparts parts"
 	[ "$(sha256sum < "$stage/stream.zst" | cut -d' ' -f1)" = "$total" ] ||
 		die "the results of VM $id are damaged"
-	# two tar archives in a row (results first, then the logs)
-	zstd -q -d < "$stage/stream.zst" | tar -C "$logs" --warning=no-timestamp --ignore-zeros -xf -
+	# one tar archive: the results first, then the logs
+	zstd -q -d < "$stage/stream.zst" | tar -C "$logs" --warning=no-timestamp -xf -
 	rm -rf "$stage"
 	exit "$rc"
 	;;

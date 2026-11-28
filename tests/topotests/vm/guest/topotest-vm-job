@@ -164,32 +164,38 @@ pack)
 	print("\n".join(sorted(bad)))
 	PY
 	)
+	# One list of every file to send, each once: the junit XML, the exit
+	# code, the job and its output first, then the rest. Only what exists
+	# goes in, so any error of tar is a real one and fails the pack.
+	first=(./topotests.xml ./.topotest-vm/rc ./.topotest-vm/job ./.topotest-vm/output.log)
 	(
 		cd /tmp
-		echo ./.topotest-vm
-		for f in ./topotests.xml ./git-ls-files ./topotests/*.log ./topotests/*.txt \
-			./memleak_* ./AddressSanitzer.txt; do
-			[ -e "$f" ] && echo "$f"
+		for f in "${first[@]}"; do
+			[ ! -e "$f" ] || printf '%s\0' "$f"
 		done
-		if [ "${3:-}" = all ]; then
-			echo ./topotests
-		else
-			for d in ./topotests/*/; do
-				[ -d "$d" ] || continue
-				d=${d%/}
-				if grep -qxF "${d##*/}" <<< "$keep"; then
-					echo "$d"
-					ls -d ./topotests/"${d##*/}".* 2> /dev/null || true
-				fi
+		{
+			for f in ./.topotest-vm ./git-ls-files ./topotests/*.log ./topotests/*.txt \
+				./memleak_* ./AddressSanitzer.txt; do
+				[ ! -e "$f" ] || echo "$f"
 			done
-		fi
-	) | sort -u > "$OUTD/list"
-	# topotests.xml, the exit code and the output come first
-	tar -C /tmp --no-recursion -cf - ./topotests.xml ./.topotest-vm ./.topotest-vm/rc \
-		./.topotest-vm/output.log ./.topotest-vm/job 2> /dev/null > "$OUTD/stream" || true
-	tar -C /tmp -cf - -T "$OUTD/list" --exclude=./.topotest-vm/output.log \
-		2> /dev/null >> "$OUTD/stream" || true
-	zstd -q -T0 -3 --rm "$OUTD/stream" -o "$OUTD/stream.zst"
+			if [ "${3:-}" = all ]; then
+				[ ! -d ./topotests ] || echo ./topotests
+			else
+				for d in ./topotests/*/; do
+					[ -d "$d" ] || continue
+					d=${d%/}
+					if grep -qxF "${d##*/}" <<< "$keep"; then
+						echo "$d"
+						ls -d ./topotests/"${d##*/}".* 2> /dev/null || true
+					fi
+				done
+			fi
+		} | while read -r f; do
+			find "$f" -print0
+		done | { grep -zvxF "$(printf '%s\n' "${first[@]}")" || [ $? = 1 ]; } | sort -zu
+	) > "$OUTD/list"
+	tar -C /tmp --null --no-recursion -T "$OUTD/list" -cf - |
+		zstd -q -T0 -3 -o "$OUTD/stream.zst"
 	split -b "$PART" -d -a 4 "$OUTD/stream.zst" "$OUTD/raw."
 	n=0
 	for p in "$OUTD"/raw.*; do
@@ -198,7 +204,7 @@ pack)
 		n=$((n + 1))
 	done
 	{
-		echo "TOPOTEST-OUT 1 $n $(sha256sum < "$OUTD/stream.zst" | cut -d' ' -f1)"
+		echo "TOPOTEST-OUT 2 $n $(sha256sum < "$OUTD/stream.zst" | cut -d' ' -f1)"
 		(cd "$OUTD" && sha256sum part.*)
 	} > "$OUTD/manifest"
 	rm -f "$OUTD/stream.zst"
