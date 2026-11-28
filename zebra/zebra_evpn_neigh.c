@@ -91,8 +91,16 @@ int remote_neigh_count(struct zebra_mac *zmac)
 	return count;
 }
 
+bool zebra_evpn_neigh_frozen(const struct zebra_neigh *n)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
+
+	return zvrf && zvrf->dad_freeze && CHECK_FLAG(n->flags, ZEBRA_NEIGH_DUPLICATE);
+}
+
 /*
- * Install remote neighbor into the kernel.
+ * Install remote neighbor into the kernel, unless duplicate address
+ * detection froze it: the one decision for every path that installs one.
  */
 int zebra_evpn_rem_neigh_install(struct zebra_evpn *zevpn,
 				 struct zebra_neigh *n, bool was_static)
@@ -103,6 +111,13 @@ int zebra_evpn_rem_neigh_install(struct zebra_evpn *zevpn,
 
 	if (!(n->flags & ZEBRA_NEIGH_REMOTE))
 		return 0;
+
+	if (zebra_evpn_neigh_frozen(n)) {
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("VNI %u: not installing frozen duplicate %pIA", zevpn->vni,
+				   &n->ip);
+		return 0;
+	}
 
 	vlan_if = zevpn_map_to_svi(zevpn, true);
 	if (!vlan_if)
@@ -223,6 +238,22 @@ static void zebra_evpn_sync_neigh_dp_install(struct zebra_neigh *n,
 			set_inactive ? " inactive" : "");
 	dplane_local_neigh_add(ifp, &n->ip, &n->emac, set_router, set_static,
 			       set_inactive);
+}
+
+void zebra_evpn_neigh_kernel_restore(struct zebra_evpn *zevpn, struct interface *ifp,
+				     struct zebra_neigh *n, const struct ipaddr *ip)
+{
+	if (n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE) && !zebra_evpn_neigh_frozen(n))
+		zebra_evpn_rem_neigh_install(zevpn, n, false /*was_static*/);
+	else if (n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) && zebra_evpn_neigh_is_static(n))
+		zebra_evpn_sync_neigh_dp_install(n, false /*set_inactive*/,
+						 false /*force_clear_static*/, __func__);
+	else
+		/*
+		 * zebra installs nothing for it: a host's, an IRB address,
+		 * a peer's that duplicate address detection froze
+		 */
+		dplane_rem_neigh_delete(ifp, ip);
 }
 
 /*
@@ -1118,6 +1149,38 @@ static void zebra_evpn_dad_ip_auto_recovery_exp(struct event *t)
 	}
 }
 
+void zebra_evpn_neigh_dad_policy(struct zebra_evpn *zevpn, struct zebra_neigh *n, bool was_frozen)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
+	bool frozen = zebra_evpn_neigh_frozen(n);
+
+	if (!zvrf || !CHECK_FLAG(n->flags, ZEBRA_NEIGH_DUPLICATE))
+		return;
+
+	/* the recovery the policy has now, none for a permanent freeze */
+	event_cancel(&n->dad_ip_auto_recovery_timer);
+	if (frozen && zvrf->dad_freeze_time)
+		event_add_timer(zrouter.master, zebra_evpn_dad_ip_auto_recovery_exp, n,
+				zvrf->dad_freeze_time, &n->dad_ip_auto_recovery_timer);
+
+	if (frozen == was_frozen)
+		return;
+	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE)) {
+		if (frozen)
+			zebra_evpn_neigh_uninstall(zevpn, n);
+		else
+			zebra_evpn_rem_neigh_install(zevpn, n, false /*was_static*/);
+	} else if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL)) {
+		/* a duplicate is advertised unless held by the freeze */
+		if (frozen)
+			zebra_evpn_neigh_send_del_to_client(zevpn->vni, &n->ip, &n->emac, n->flags,
+							    n->state, false /*force*/);
+		else
+			zebra_evpn_neigh_send_add_to_client(zevpn->vni, &n->ip, &n->emac, n->mac,
+							    n->flags, n->loc_seq);
+	}
+}
+
 static void zebra_evpn_dup_addr_detect_for_neigh(struct zebra_vrf *zvrf, struct zebra_neigh *nbr,
 						 struct ipaddr *vtep_ip, bool do_dad,
 						 bool *is_dup_detect, bool is_local)
@@ -1261,7 +1324,7 @@ int zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn,
 	 * whichever MAC it claims.
 	 */
 	n = zebra_evpn_neigh_lookup(zevpn, ip);
-	if (zebra_evpn_rcv_local_neigh_refused(zevpn, n, ip, macaddr))
+	if (zebra_evpn_rcv_local_neigh_refused(zevpn, ifp, n, ip, macaddr))
 		return 0;
 
 	/* Check if the MAC exists. */
@@ -2174,9 +2237,8 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, struct zebra_vr
 		/* Check duplicate address detection for IP */
 		zebra_evpn_dup_addr_detect_for_neigh(zvrf, n, &n->r_vtep_ip, do_dad, &is_dup_detect,
 						     false);
-		/* Install the entry. */
-		if (!is_dup_detect)
-			zebra_evpn_rem_neigh_install(zevpn, n, old_static);
+		/* Install the entry, unless frozen (zebra_evpn_rem_neigh_install()) */
+		zebra_evpn_rem_neigh_install(zevpn, n, old_static);
 	}
 
 	/* Update seq number. */
@@ -2184,9 +2246,51 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, struct zebra_vr
 }
 
 /*
+ * A local neighbor, a host's or a peer's on a local ES, gives its address
+ * up to an IRB set: BGP loses its route, the peers' sync state and its
+ * timer go while the neighbor still counts on its MAC, and the SVI no
+ * longer resolves the address to the host's MAC.
+ */
+static void zebra_evpn_neigh_local_release(struct zebra_evpn *zevpn, struct zebra_neigh *n)
+{
+	if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) || CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB))
+		return;
+	if (zebra_evpn_neigh_is_ready_for_bgp(n))
+		zebra_evpn_neigh_send_del_to_client(zevpn->vni, &n->ip, &n->emac, n->flags,
+						    n->state, false /* force */);
+	zebra_evpn_neigh_clear_sync_info(n);
+	UNSET_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE);
+	if (zevpn->svi_if)
+		dplane_rem_neigh_delete(zevpn->svi_if, &n->ip);
+}
+
+/*
+ * An IRB set takes mac: the neighbors of hosts, ES peers and VTEPs with it
+ * go, local ones released, remote ones uninstalled. No host shares the MAC
+ * of an IRB device: zebra_evpn_rcv refuses the kernel's neighbors and the
+ * peers' routes with it while the set has it, and installs the routes it
+ * kept once the set lets go.
+ */
+void zebra_evpn_neigh_release_mac(struct zebra_evpn *zevpn, struct zebra_mac *mac)
+{
+	struct listnode *node, *nnode;
+	struct zebra_neigh *n;
+
+	for (ALL_LIST_ELEMENTS(mac->neigh_list, node, nnode, n)) {
+		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB))
+			continue;
+		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL))
+			zebra_evpn_neigh_local_release(zevpn, n);
+		else if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE))
+			zebra_evpn_neigh_uninstall(zevpn, n);
+		zebra_evpn_neigh_del(zevpn, n);
+	}
+}
+
+/*
  * Make the neighbor of an IRB address local and bound to the IRB MAC: a
  * remote entry for the same IP, e.g. a peer's route for a shared anycast
- * address, is taken back and uninstalled. flags are the IRB flags to set
+ * address, is taken back and uninstalled, a local one is released. flags are the IRB flags to set
  * (ZEBRA_NEIGH_IRB plus ZEBRA_NEIGH_SVI_IP and ZEBRA_NEIGH_ROUTER_FLAG as
  * wanted). Nothing is sent to BGP, see zebra_evpn_adv.
  */
@@ -2200,6 +2304,7 @@ struct zebra_neigh *zebra_evpn_neigh_irb_set(struct zebra_evpn *zevpn, const str
 		n = zebra_evpn_neigh_add(zevpn, ip, &mac->macaddr, mac, 0);
 	} else {
 		n->gr_refresh_time = monotime(NULL);
+		zebra_evpn_neigh_local_release(zevpn, n);
 		if (n->mac != mac) {
 			zebra_evpn_local_neigh_deref_mac(n, false /* send_mac_update */);
 			zebra_evpn_local_neigh_ref_mac(n, &mac->macaddr, mac,

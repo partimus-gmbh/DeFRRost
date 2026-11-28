@@ -150,6 +150,7 @@ static const char *const zebra_evpn_rcv_reason_names[] = {
 	[ZEBRA_EVPN_RCV_DEVICE_MAC] = "device-mac",
 	[ZEBRA_EVPN_RCV_LOCAL_IRB_ADDRESS] = "local-irb-address",
 	[ZEBRA_EVPN_RCV_LOCAL_REMOTE_STATIC] = "local-remote-static",
+	[ZEBRA_EVPN_RCV_LOCAL_IRB_MAC] = "local-irb-mac",
 };
 
 static const char *const zebra_evpn_rcv_reason_text[] = {
@@ -158,6 +159,7 @@ static const char *const zebra_evpn_rcv_reason_text[] = {
 	[ZEBRA_EVPN_RCV_DEVICE_MAC] = "a peer's route for the MAC of local interface",
 	[ZEBRA_EVPN_RCV_LOCAL_IRB_ADDRESS] = "a local neighbor for an IRB address",
 	[ZEBRA_EVPN_RCV_LOCAL_REMOTE_STATIC] = "a local claim of a peer's static entry",
+	[ZEBRA_EVPN_RCV_LOCAL_IRB_MAC] = "a local neighbor with an IRB MAC",
 };
 
 const char *zebra_evpn_rcv_reason_name(enum zebra_evpn_rcv_reason reason)
@@ -586,26 +588,32 @@ static void zebra_evpn_rcv_owner_changed_all(const struct ethaddr *mac)
 		hash_iterate(zvrf->evpn_table, zebra_evpn_rcv_owner_changed_evpn, (void *)mac);
 }
 
-bool zebra_evpn_rcv_local_neigh_refused(struct zebra_evpn *zevpn, struct zebra_neigh *n,
-					const struct ipaddr *ip, const struct ethaddr *mac)
+bool zebra_evpn_rcv_local_neigh_refused(struct zebra_evpn *zevpn, struct interface *ifp,
+					struct zebra_neigh *n, const struct ipaddr *ip,
+					const struct ethaddr *mac)
 {
-	if (zebra_evpn_rcv_irb_neigh(n)) {
-		zebra_evpn_rcv_refuse(zevpn, ZEBRA_EVPN_RCV_LOCAL_IRB_ADDRESS, mac, ip, NULL, NULL);
-		return true;
-	}
+	enum zebra_evpn_rcv_reason reason;
+	bool anycast;
+
+	if (zebra_evpn_rcv_irb_neigh(n))
+		reason = ZEBRA_EVPN_RCV_LOCAL_IRB_ADDRESS;
+	/* the MAC of an IRB device: no host has it, whatever the address */
+	else if (zebra_evpn_rcv_irb_mac(zevpn, mac, &anycast))
+		reason = ZEBRA_EVPN_RCV_LOCAL_IRB_MAC;
+	/* a peer's static address: the kernel learned a host for it anyway */
+	else if (n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE) && n->mac &&
+		 zebra_evpn_rcv_mac_is_remote_static(zevpn, n->mac))
+		reason = ZEBRA_EVPN_RCV_LOCAL_REMOTE_STATIC;
+	else
+		return false;
 
 	/*
-	 * A peer's static address: the kernel learned a host for it anyway,
-	 * whatever its MAC, put the peer's entry back.
+	 * The counter says why. What the kernel gets instead of its binding
+	 * depends only on who owns the address.
 	 */
-	if (n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE) && n->mac &&
-	    zebra_evpn_rcv_mac_is_remote_static(zevpn, n->mac)) {
-		zebra_evpn_rcv_refuse(zevpn, ZEBRA_EVPN_RCV_LOCAL_REMOTE_STATIC, mac, ip, NULL,
-				      NULL);
-		zebra_evpn_rem_neigh_install(zevpn, n, false /*was_static*/);
-		return true;
-	}
-	return false;
+	zebra_evpn_rcv_refuse(zevpn, reason, mac, ip, NULL, NULL);
+	zebra_evpn_neigh_kernel_restore(zevpn, ifp, n, ip);
+	return true;
 }
 
 bool zebra_evpn_rcv_flags_static(const struct zebra_evpn *zevpn, uint8_t flags)

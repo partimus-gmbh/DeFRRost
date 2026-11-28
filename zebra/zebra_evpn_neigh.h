@@ -236,10 +236,32 @@ uint32_t num_dup_detected_neighs(struct zebra_evpn *zevpn);
 void zebra_evpn_find_neigh_addr_width(const struct zebra_neigh_db_head *table,
 				      int *restrict addr_width, int *restrict r_vtep_width);
 int remote_neigh_count(struct zebra_mac *zmac);
+/*
+ * Duplicate address detection froze n (freeze on, n duplicate): a remote
+ * one stays out of the kernel until recovery clears it. Warn-only
+ * detection (no freeze) installs it.
+ */
+bool zebra_evpn_neigh_frozen(const struct zebra_neigh *n);
+/*
+ * The freeze policy changed (dup-addr-detection freeze): n, frozen before
+ * if was_frozen, follows it. Released, a remote one is installed and a
+ * local one advertised. Held now, a remote one leaves the kernel and a
+ * local one BGP. The recovery timer is the policy's now.
+ */
+void zebra_evpn_neigh_dad_policy(struct zebra_evpn *zevpn, struct zebra_neigh *n, bool was_frozen);
 int zebra_evpn_rem_neigh_install(struct zebra_evpn *zevpn,
 				 struct zebra_neigh *n, bool was_static);
+/*
+ * The kernel has a binding of ip on ifp that zebra did not take: give the
+ * kernel the owner's back. n, zebra's entry for ip (NULL: none), decides:
+ * a peer's entry and an ES peer's synced one are installed again, any
+ * other binding goes from the kernel.
+ */
+void zebra_evpn_neigh_kernel_restore(struct zebra_evpn *zevpn, struct interface *ifp,
+				     struct zebra_neigh *n, const struct ipaddr *ip);
 void zebra_evpn_install_neigh_hash(struct zebra_evpn *zevpn, struct zebra_neigh *n);
 int zebra_evpn_neigh_uninstall(struct zebra_evpn *zevpn, struct zebra_neigh *n);
+void zebra_evpn_neigh_release_mac(struct zebra_evpn *zevpn, struct zebra_mac *mac);
 int zebra_evpn_neigh_send_add_to_client(vni_t vni, const struct ipaddr *ip,
 					const struct ethaddr *macaddr,
 					struct zebra_mac *zmac,
@@ -262,8 +284,6 @@ void zebra_evpn_neigh_del_all(struct zebra_evpn *zevpn, int uninstall, int upd_c
 struct zebra_neigh *zebra_evpn_neigh_lookup(struct zebra_evpn *zevpn,
 					    const struct ipaddr *ip);
 
-int zebra_evpn_rem_neigh_install(struct zebra_evpn *zevpn,
-				 struct zebra_neigh *n, bool was_static);
 void zebra_evpn_process_neigh_on_remote_mac_add(struct zebra_evpn *zevpn,
 						struct zebra_mac *zmac);
 void zebra_evpn_process_neigh_on_local_mac_del(struct zebra_evpn *zevpn,

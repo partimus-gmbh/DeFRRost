@@ -229,6 +229,14 @@ void zebra_evpn_rem_mac_net_entry_del(struct zebra_evpn *zevpn, const struct eth
 				      const struct ipaddr *vtep_ip);
 int zebra_evpn_rem_mac_uninstall(struct zebra_evpn *zevi, struct zebra_mac *mac,
 				 bool force);
+/*
+ * Duplicate address detection froze mac (freeze on, mac duplicate): a
+ * remote one stays out of the kernel, a local one out of BGP, until
+ * recovery clears it. Warn-only detection (no freeze) holds nothing.
+ */
+bool zebra_evpn_mac_frozen(const struct zebra_mac *mac);
+/* The freeze policy changed: mac follows it, as zebra_evpn_neigh_dad_policy(). */
+void zebra_evpn_mac_dad_policy(struct zebra_evpn *zevpn, struct zebra_mac *mac, bool was_frozen);
 int zebra_evpn_rem_mac_install(struct zebra_evpn *zevi, struct zebra_mac *mac,
 			       bool was_static);
 void zebra_evpn_deref_ip2mac(struct zebra_evpn *zevi, struct zebra_mac *mac);
@@ -286,6 +294,8 @@ int zebra_evpn_del_local_mac(struct zebra_evpn *zevpn, struct zebra_mac *mac, bo
 void zebra_evpn_mac_ifp_del(struct interface *ifp);
 void zebra_evpn_mac_clear_fwd_info(struct zebra_mac *zmac);
 void zebra_evpn_mac_remote_release(struct zebra_evpn *zevpn, struct zebra_mac *mac);
+void zebra_evpn_mac_local_release(struct zebra_evpn *zevpn, struct zebra_mac *mac);
+void zebra_evpn_mac_dad_clear(struct zebra_mac *mac);
 extern void zebra_vxlan_stale_remote_mac_add(struct ethaddr *macaddr, struct ipaddr vtep_ip,
 					     bool sticky, vni_t vni);
 

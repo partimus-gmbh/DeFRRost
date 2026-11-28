@@ -28,8 +28,8 @@ extern "C" {
  *   local FDB entry to the VXLAN port.
  *
  * Locally, a neighbor never takes over an IRB address or an address a peer
- * advertises as static (RFC 7432 section 15.2), and a host never takes
- * over a peer's static MAC.
+ * advertises as static (RFC 7432 section 15.2), nor has the MAC of an IRB
+ * device, and a host never takes over a peer's static MAC.
  *
  * Every refusal except a peer serving the same anycast set counts per
  * reason, records the last offender and logs a warning at most once per
@@ -70,6 +70,7 @@ enum zebra_evpn_rcv_reason {
 	ZEBRA_EVPN_RCV_DEVICE_MAC,	    /* peer route for a device MAC */
 	ZEBRA_EVPN_RCV_LOCAL_IRB_ADDRESS,   /* local neighbor for an IRB address */
 	ZEBRA_EVPN_RCV_LOCAL_REMOTE_STATIC, /* local claim of a peer's static entry */
+	ZEBRA_EVPN_RCV_LOCAL_IRB_MAC,	    /* local neighbor with an IRB MAC */
 	ZEBRA_EVPN_RCV_REASONS,
 };
 
@@ -190,11 +191,14 @@ extern void zebra_evpn_rcv_owner_taking(struct zebra_evpn *zevpn, const struct e
 					const struct ipaddr *ip);
 
 /*
- * A local neighbor of ip with mac: true if it must not be learned. n is
- * zebra's entry for ip, NULL if there is none.
+ * A local neighbor of ip with mac the kernel learned on ifp: true if it
+ * must not be learned, and then the kernel's binding is replaced by the
+ * owner's (zebra_evpn_neigh_kernel_restore()). n is zebra's entry for ip,
+ * NULL if there is none.
  */
-extern bool zebra_evpn_rcv_local_neigh_refused(struct zebra_evpn *zevpn, struct zebra_neigh *n,
-					       const struct ipaddr *ip, const struct ethaddr *mac);
+extern bool zebra_evpn_rcv_local_neigh_refused(struct zebra_evpn *zevpn, struct interface *ifp,
+					       struct zebra_neigh *n, const struct ipaddr *ip,
+					       const struct ethaddr *mac);
 
 /*
  * Whether a peer route or remote MAC is static, the one rule for the

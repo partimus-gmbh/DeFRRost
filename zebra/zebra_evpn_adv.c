@@ -255,9 +255,18 @@ static struct zebra_mac *zebra_evpn_adv_mac_set(struct zebra_evpn *zevpn,
 
 	mac->gr_refresh_time = monotime(NULL);
 	was_irb = CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB) && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL);
-	/* a peer's MAC until now: nothing in the kernel replaces its entry */
+	/*
+	 * The MAC's owner until now lets go first, its neighbors included: a
+	 * peer (nothing in the kernel replaces its entry), a host or a peer
+	 * on a local ES. What the duplicate detection knew of it goes too.
+	 */
 	zebra_evpn_rcv_owner_taking(zevpn, &entry->macaddr, NULL);
+	if (!was_irb) {
+		zebra_evpn_neigh_release_mac(zevpn, mac);
+		zebra_evpn_mac_dad_clear(mac);
+	}
 	zebra_evpn_mac_remote_release(zevpn, mac);
+	zebra_evpn_mac_local_release(zevpn, mac);
 	zebra_evpn_mac_clear_fwd_info(mac);
 	SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL | ZEBRA_MAC_AUTO | ZEBRA_MAC_IRB);
 	if (entry->anycast)
@@ -273,11 +282,25 @@ static struct zebra_mac *zebra_evpn_adv_mac_set(struct zebra_evpn *zevpn,
 }
 
 /* After the last IRB use of a MAC: drop it unless something else uses it. */
+/* A set still uses the MAC: its MAC-only route or one of its addresses. */
+static bool zebra_evpn_adv_mac_in_use(const struct zebra_mac *mac)
+{
+	const struct zebra_neigh *n;
+	struct listnode *node;
+
+	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB_MAC_ONLY))
+		return true;
+	for (ALL_LIST_ELEMENTS_RO(mac->neigh_list, node, n))
+		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB))
+			return true;
+	return false;
+}
+
 static void zebra_evpn_adv_mac_release(struct zebra_evpn *zevpn, struct zebra_mac *mac)
 {
 	struct ethaddr macaddr = mac->macaddr;
 
-	if (!list_isempty(mac->neigh_list) || CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB_MAC_ONLY))
+	if (zebra_evpn_adv_mac_in_use(mac))
 		return;
 	UNSET_FLAG(mac->flags, ZEBRA_MAC_IRB | ZEBRA_MAC_IRB_ANYCAST);
 	zebra_evpn_deref_ip2mac(zevpn, mac);

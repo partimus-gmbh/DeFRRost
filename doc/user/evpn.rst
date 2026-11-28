@@ -776,6 +776,12 @@ is not learned. A peer's route for an address of the anycast MAC that the
 set lacks installs nothing either, but its route may still reach the VRF:
 traffic to that address is then routed to the peer.
 
+A set that takes a MAC or an address from its owner, a host, an Ethernet
+segment peer or a VTEP, takes it whole: the entries with the MAC go,
+their routes are withdrawn, and the peers' routes zebra kept for them
+install again once the set lets go. A host does not keep the MAC of an
+IRB device, the kernel's neighbors with it are not learned.
+
 ``peer`` of an anycast set
    Every VTEP that advertises the set's MAC, from all its routes for the
    MAC, or one of its addresses with another MAC, best or not: ``static``
@@ -795,10 +801,10 @@ traffic to that address is then routed to the peer.
 
 ``domain <name> evpn receive-state`` of a bridge domain
    Counters per reason (``unique-mac``, ``irb-address``, ``device-mac``,
-   ``local-irb-address``, ``local-remote-static``) and the ``last``
-   refusal with its MAC, address, VTEP and time. Each refusal is also
-   logged (``EC_ZEBRA_EVPN_RECEIVE_CONFLICT``), at most once a minute per
-   reason and bridge domain.
+   ``local-irb-address``, ``local-remote-static``, ``local-irb-mac``) and
+   the ``last`` refusal with its MAC, address, VTEP and time. Each refusal
+   is also logged (``EC_ZEBRA_EVPN_RECEIVE_CONFLICT``), at most once a
+   minute per reason and bridge domain.
 
 ``evpn receive default-gateway-community`` of a domain or a bridge domain
    ``ignore`` (unset) gives the Default Gateway community no meaning on

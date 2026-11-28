@@ -491,6 +491,12 @@ module frr-services {
                   "Local hosts claiming a MAC or address a peer advertises
                    as static (RFC 7432 section 15.2).";
               }
+              leaf local-irb-mac {
+                type yang:zero-based-counter32;
+                description
+                  "Local neighbors with the MAC of an IRB set: no host
+                   shares the MAC of an IRB device.";
+              }
               container last {
                 description
                   "The last refusal.";
@@ -515,6 +521,10 @@ module frr-services {
                     enum local-remote-static {
                       description
                         "See local-remote-static.";
+                    }
+                    enum local-irb-mac {
+                      description
+                        "See local-irb-mac.";
                     }
                   }
                   description
