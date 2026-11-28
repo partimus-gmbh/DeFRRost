@@ -46,6 +46,7 @@ from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
 from lib.evpn import evpn_vxlan_dynamic_nh_fdb_reject
 from lib.topogen import get_topogen
+from lib.topolog import logger
 
 from irb_edge_common import (
     config,
@@ -2614,6 +2615,148 @@ def test_restarted_zebra_makes_retained_static_es_mac_dynamic():
         kill_router_daemons(tgen, "leaf2", ["zebra"], save_config=False)
         start_router_daemons(tgen, "leaf2", ["zebra"])
         expect(check_std, tgen, "leaf2", only_irb=True, count=90)
+
+
+# The bridge's entries of a MAC on a port, with a VLAN, over netlink:
+# state and activity tracking bits (NFEA_ACTIVITY_NOTIFY, None without),
+# which iproute2 5.15 does not show.
+FDB_READER = r"""
+import json, socket, struct, sys
+mac, port = sys.argv[1:3]
+want, ifindex = bytes.fromhex(mac.replace(":", "")), socket.if_nametoindex(port)
+s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE)
+s.bind((0, 0))
+ndm = struct.pack("=BBHiHBB", socket.AF_BRIDGE, 0, 0, 0, 0, 0, 0)
+s.send(struct.pack("=IHHII", 16 + len(ndm), 30, 0x301, 1, 0) + ndm)
+
+def attrs(buf):
+    while len(buf) >= 4:
+        n, t = struct.unpack_from("=HH", buf)
+        if n < 4:
+            return
+        yield t & 0x3FFF, buf[4:n]
+        buf = buf[(n + 3) & ~3:]
+
+out, done = [], False
+while not done:
+    buf = s.recv(65536)
+    while len(buf) >= 16:
+        n, t, _, seq, _ = struct.unpack_from("=IHHII", buf)
+        msg, buf = buf[16:n], buf[(n + 3) & ~3:]
+        if t in (2, 3):
+            done = True
+            break
+        _, _, _, idx, state, _, _ = struct.unpack_from("=BBHiHBB", msg)
+        a = dict(attrs(msg[12:]))
+        if idx != ifindex or a.get(2) != want or 5 not in a:
+            continue
+        nfy = dict(attrs(a[14])).get(1) if 14 in a else None
+        out.append({"vlan": struct.unpack("=H", a[5])[0], "state": state,
+                    "notify": nfy[0] if nfy else None})
+print(json.dumps(out))
+"""
+
+# One frame with a source MAC out of a device: a host behind it sends.
+FRAME = r"""
+import socket, sys
+mac, dev = sys.argv[1:3]
+sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
+sock.bind((dev, 0))
+sock.send(b"\xff" * 6 + bytes.fromhex(mac.replace(":", "")) + b"\x08\x06" + bytes(28))
+"""
+
+NUD_NOARP = 0x40
+FDB_NOTIFY_BIT, FDB_NOTIFY_INACTIVE_BIT = 1, 2
+
+
+def leaf_python(leaf, script, *args):
+    "Run script with args in the namespace of leaf, its output."
+    p = leaf.popen(
+        ["python3", "-c", script] + list(args),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    return p.communicate()[0]
+
+
+def check_tracked_inactive(leaf, port, mac):
+    """zebra has mac local inactive without peer state, and the bridge's
+    entry on port is dynamic with activity tracking, marked inactive: the
+    kernel tells zebra when the host sends."""
+    out = leaf_python(leaf, FDB_READER, mac, port)
+    try:
+        entries = json.loads(out)
+    except ValueError:
+        return "%s %s: FDB read failed: %s" % (leaf.name, port, out)
+    if len(entries) != 1:
+        return "%s %s %s: entries %s" % (leaf.name, port, mac, entries)
+    e = entries[0]
+    if e["state"] & NUD_NOARP:
+        return "%s %s %s: %s, still static" % (leaf.name, port, mac, e)
+    if e["notify"] != FDB_NOTIFY_BIT | FDB_NOTIFY_INACTIVE_BIT:
+        return "%s %s %s: %s, expected tracked and inactive (notify %d)" % (
+            leaf.name,
+            port,
+            mac,
+            e,
+            FDB_NOTIFY_BIT | FDB_NOTIFY_INACTIVE_BIT,
+        )
+    m = zebra_mac(leaf, 100, mac) or {}
+    if (
+        m.get("type") != "local"
+        or not m.get("localInactive")
+        or m.get("peerActive")
+        or m.get("peerProxy")
+    ):
+        return "%s vni 100 %s: %s, expected local inactive, no peer state" % (
+            leaf.name,
+            mac,
+            m,
+        )
+    return None
+
+
+def test_inactive_es_mac_comes_back_with_its_host():
+    """A peer's sync route on leaf2's ES 1 for a host MAC: zebra has the MAC
+    local inactive and the bridge a static entry on the ES's port. The
+    route goes, zebra drops the static flag past the hold time and writes
+    the entry back as a dynamic one. It stays inactive, and the bridge
+    tracks its activity, until the host sends: one frame and zebra has the
+    MAC active, leaf2 advertises it itself."""
+    tgen = _tgen()
+    ensure_es(tgen)
+    leaf2, spine = tgen.gears["leaf2"], tgen.gears["spine"]
+    short_sync_hold(leaf2)
+    host = "02:aa:00:00:00:65"
+    try:
+        inject(tgen, [dict(route(host, static=False), esi=ESI[1])])
+        expect(check_sync_mac, leaf2, 100, host, True)
+        stop_injector()
+        expect(check_tracked_inactive, leaf2, "esbond", host)
+
+        logger.info("frame: %s", leaf_python(leaf2, FRAME, host, "esp"))
+
+        def active():
+            m = zebra_mac(leaf2, 100, host) or {}
+            if m.get("type") != "local" or m.get("localInactive"):
+                return "leaf2 vni 100 %s: %s, expected local active" % (host, m)
+            return None
+
+        expect(active, count=30)
+        expect(
+            check_type2,
+            spine,
+            leaf2,
+            100,
+            present=[(host, None)],
+            static=False,
+            must_not=("ND:Proxy",),
+            only_macs=[host],
+        )
+    finally:
+        stop_injector()
+        leaf2.run("bridge fdb del %s dev esbond master vlan 100" % host)
 
 
 if __name__ == "__main__":
