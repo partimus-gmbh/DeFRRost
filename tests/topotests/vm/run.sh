@@ -81,9 +81,15 @@ case "$cache" in
 esac
 mkdir -p "$cache"
 
-if [ -z "${TOPOTEST_FRR:-}" ]; then
-	TOPOTEST_FRR=$(git rev-parse --show-toplevel)
-	git -C "$TOPOTEST_FRR" ls-files -z > "$TOPOTEST_LOGS/git-ls-files"
+# The tree first, then always the file list of exactly that tree: the
+# build syncs these files, a list of another tree would build that one.
+TOPOTEST_FRR=$(readlink -f "${TOPOTEST_FRR:-$(git rev-parse --show-toplevel)}")
+rm -f "$TOPOTEST_LOGS/git-ls-files"
+if [ "${TOPOTEST_VM_RAW:-0}" != 1 ]; then
+	git -C "$TOPOTEST_FRR" ls-files -z > "$TOPOTEST_LOGS/git-ls-files" || {
+		echo "topotest-vm: $TOPOTEST_FRR is no git tree" >&2
+		exit 1
+	}
 fi
 
 # Guest size. The default RAM follows the pytest worker count, an ASAN
