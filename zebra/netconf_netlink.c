@@ -164,9 +164,11 @@ static int netlink_request_netconf(const struct netlink_table *t, const struct n
 /*
  * Read the netconf settings of the interfaces, on the dplane pthread's
  * command socket sockfd with the numbers reserved from seq
- * (NETLINK_TABLE_TRIES of them). Their changes come as events.
+ * (NETLINK_TABLE_TRIES of them). Their changes come as events. zebra
+ * starts with them or not at all: without them an interface with MPLS
+ * enabled counts as disabled until its next event.
  */
-int netlink_netconf_read(int sockfd, uint32_t seq)
+void netlink_netconf_read(int sockfd, uint32_t seq)
 {
 	const struct zebra_dplane_info dp_info = { .sock = sockfd, .seq = seq, .is_cmd = true };
 	struct netlink_table t = {
@@ -186,15 +188,9 @@ int netlink_netconf_read(int sockfd, uint32_t seq)
 	if (IS_ZEBRA_DEBUG_KERNEL)
 		zlog_debug("%s: nlsock %s", __func__, t.nl ? t.nl->name : "NULL");
 
-	if (t.nl == NULL)
-		return -1;
-
-	err = netlink_table_read(&t);
+	err = t.nl ? netlink_table_read(&t) : -EBADF;
 	if (err)
-		flog_err(EC_ZEBRA_NETLINK_BAD_SEQUENCE,
-			 "the netconf settings of the interfaces could not be read: %s",
-			 safe_strerror(-err));
-	return err;
+		netlink_startup_stop(t.what, err);
 }
 
 extern struct zebra_privs_t zserv_privs;

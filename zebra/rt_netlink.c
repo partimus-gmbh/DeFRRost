@@ -4628,6 +4628,9 @@ void kernel_read_neigh(struct zebra_dplane_ctx *ctx)
 		};
 
 		ret = nl_err = netlink_table_read(&t);
+		/* the neighbors zebra starts with, or it does not start */
+		if (nl_err && dplane_ctx_is_startup_read(ctx))
+			netlink_startup_stop(t.what, nl_err);
 	}
 
 	/* Pass any error reported by the kernel up to the main pthread. */

@@ -14,7 +14,9 @@
 #ifdef HAVE_NETLINK
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <sys/eventfd.h>
 #include <sys/wait.h>
+#include <linux/netconf.h>
 #include <linux/genetlink.h>
 #include <linux/if_ether.h>
 #include <linux/rtnetlink.h>
@@ -76,6 +78,8 @@ struct fake_sock {
 	struct fk_msg log[FK_LOG];
 	int nlog;
 	int sends;
+	/* the dump whose NLMSG_DONE is still to be read, 0: none */
+	uint32_t dump_seq;
 };
 
 enum { FK_OUT, FK_CMD, FK_GE, FK_IN, FK_N };
@@ -98,6 +102,15 @@ static useconds_t gate_delay;
 static void (*fk_respond)(struct fake_sock *f, const struct nlmsghdr *h);
 /* a datagram with a message it matches is not sent: ENOBUFS, NULL: none */
 static bool (*fk_send_fails)(const struct nlmsghdr *h);
+/*
+ * The socket's pending error, as after an overrun: the size probe
+ * (recv(MSG_PEEK)) or the recvmsg() with this number since fk_clear()
+ * fails with ENOBUFS and takes no datagram, 0: none. fk_recvmsg_fails:
+ * every recvmsg() does.
+ */
+static int fk_peek_fail_at, fk_recvmsg_fail_at;
+static int fk_peeks, fk_recvmsgs;
+static bool fk_recvmsg_fails;
 
 static struct fake_sock *fk_of(int fd)
 {
@@ -130,6 +143,7 @@ static void fk_done(struct fake_sock *f, uint32_t seq, uint16_t flags)
 	int err = 0;
 
 	fk_reply(f, NLMSG_DONE, NLM_F_MULTI | flags, seq, &err, sizeof(err));
+	f->dump_seq = seq;
 }
 
 /* A dump that ends with an error, as a VXLAN device without a VNI filter. */
@@ -275,8 +289,13 @@ static ssize_t fk_take(struct fake_sock *f, void *buf, size_t len, bool peek)
 	n = f->dlen[f->head];
 	if (buf)
 		memcpy(buf, f->dgram[f->head], n < len ? n : len);
-	if (!peek)
+	if (!peek) {
+		const struct nlmsghdr *h = (const struct nlmsghdr *)f->dgram[f->head];
+
+		if (h->nlmsg_type == NLMSG_DONE && h->nlmsg_seq == f->dump_seq)
+			f->dump_seq = 0;
 		f->head = (f->head + 1) % FK_DGRAMS;
+	}
 	return n;
 }
 
@@ -293,6 +312,11 @@ ssize_t recvmsg(int fd, struct msghdr *msg, int flags)
 		return real(fd, msg, flags);
 	}
 	pthread_mutex_lock(&fk_mtx);
+	if (fk_recvmsg_fails || ++fk_recvmsgs == fk_recvmsg_fail_at) {
+		pthread_mutex_unlock(&fk_mtx);
+		errno = ENOBUFS;
+		return -1;
+	}
 	n = fk_take(f, msg->msg_iov[0].iov_base, msg->msg_iov[0].iov_len, flags & MSG_PEEK);
 	pthread_mutex_unlock(&fk_mtx);
 	if (n >= 0) {
@@ -316,6 +340,11 @@ ssize_t recv(int fd, void *buf, size_t len, int flags)
 		return real(fd, buf, len, flags);
 	}
 	pthread_mutex_lock(&fk_mtx);
+	if ((flags & MSG_PEEK) && ++fk_peeks == fk_peek_fail_at) {
+		pthread_mutex_unlock(&fk_mtx);
+		errno = ENOBUFS;
+		return -1;
+	}
 	n = fk_take(f, buf, len, flags & MSG_PEEK);
 	pthread_mutex_unlock(&fk_mtx);
 	return n;
@@ -323,7 +352,8 @@ ssize_t recv(int fd, void *buf, size_t len, int flags)
 
 static void fk_setup(int i, struct nlsock *nl, const char *name, int proto, bool ctx_seq)
 {
-	nl->sock = open("/dev/null", O_RDONLY);
+	/* a descriptor of its own that is never readable (the event socket is polled) */
+	nl->sock = eventfd(0, 0);
 	assert(nl->sock >= 0);
 	strlcpy(nl->name, name, sizeof(nl->name));
 	nl->proto = proto;
@@ -344,9 +374,13 @@ static void fk_clear(void (*respond)(struct fake_sock *f, const struct nlmsghdr 
 		fk[i].nlog = 0;
 		fk[i].head = fk[i].tail = 0;
 		fk[i].sends = 0;
+		fk[i].dump_seq = 0;
 	}
 	fk_respond = respond;
 	fk_send_fails = NULL;
+	fk_peek_fail_at = fk_recvmsg_fail_at = 0;
+	fk_peeks = fk_recvmsgs = 0;
+	fk_recvmsg_fails = false;
 	pthread_mutex_unlock(&fk_mtx);
 }
 
@@ -703,6 +737,12 @@ static bool fail_link_sends(const struct nlmsghdr *h)
 	return is_link_dump(h) && link_sends_to_fail-- > 0;
 }
 
+static void no_link_is_sent(void)
+{
+	link_sends_to_fail = INT_MAX;
+	fk_send_fails = fail_link_sends;
+}
+
 static int count_type(const struct fake_sock *f, uint16_t type)
 {
 	int n = 0;
@@ -712,10 +752,12 @@ static int count_type(const struct fake_sock *f, uint16_t type)
 	return n;
 }
 
-/* Run startup's read in a child: true if zebra stopped in it (exit 1). */
+/*
+ * Run startup's read in a child, against kernel with the failures arm
+ * sets (NULL: none): true if zebra stopped in it (exit 1).
+ */
 static bool stops_zebra(void (*kernel)(struct fake_sock *f, const struct nlmsghdr *h),
-			bool (*send_fails)(const struct nlmsghdr *h),
-			void (*read)(struct zebra_ns *zns))
+			void (*arm)(void), void (*read)(struct zebra_ns *zns))
 {
 	int status;
 	pid_t pid;
@@ -725,9 +767,32 @@ static bool stops_zebra(void (*kernel)(struct fake_sock *f, const struct nlmsghd
 	assert(pid >= 0);
 	if (pid == 0) {
 		fk_clear(kernel);
-		fk_send_fails = send_fails;
+		if (arm)
+			arm();
 		read(zebra_ns_get());
 		_exit(0); /* startup went on */
+	}
+	assert(waitpid(pid, &status, 0) == pid);
+	assert(WIFEXITED(status));
+	return WEXITSTATUS(status) == 1;
+}
+
+/*
+ * The same for a read of the dplane pthread, which a forked child lacks:
+ * a new process runs the scenario child (see main()), true if zebra
+ * stopped in it (exit 1).
+ */
+static bool stops_zebra_process(const char *child)
+{
+	int status;
+	pid_t pid;
+
+	fflush(NULL);
+	pid = fork();
+	assert(pid >= 0);
+	if (pid == 0) {
+		execl("/proc/self/exe", "test_netlink_dplane", child, (char *)NULL);
+		_exit(2);
 	}
 	assert(waitpid(pid, &status, 0) == pid);
 	assert(WIFEXITED(status));
@@ -785,8 +850,101 @@ static void startup_send_fails(void)
 	/* the links and the bridges, both sent */
 	assert(count_type(&fk[FK_OUT], RTM_GETLINK) == 2);
 
-	link_sends_to_fail = INT_MAX;
-	assert(stops_zebra(fk_default, fail_link_sends, interface_list));
+	assert(stops_zebra(fk_default, no_link_is_sent, interface_list));
+}
+
+/*
+ * The links: 7 and 8 at first, 8 and 9 from then on. As the kernel, it
+ * runs one dump on a socket: a request while the last dump is not read to
+ * its end is refused, EBUSY.
+ */
+static void links_then_others(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	if (!is_link_dump(h)) {
+		fk_default(f, h);
+		return;
+	}
+	if (f->dump_seq) {
+		fk_error(f, h, h->nlmsg_seq, -EBUSY);
+		return;
+	}
+	fk_link(f, h->nlmsg_seq, getlinks++ == 0 ? 7 : 8);
+	fk_link(f, h->nlmsg_seq, getlinks == 1 ? 8 : 9);
+	fk_done(f, h->nlmsg_seq, 0);
+}
+
+static void every_recvmsg_fails(void)
+{
+	fk_recvmsg_fails = true;
+}
+
+/*
+ * The socket reports an error while the links are read, after the first
+ * link: ENOBUFS, the kernel dropped part of the dump. Whether the size
+ * probe or the receive gets the error, what was read of that dump does not
+ * count and what is left of it is taken off the socket before the links
+ * are asked for again, so the kernel does not refuse the request: zebra
+ * takes the links of that read, each once, and startup moves on once. A
+ * socket that fails every read stops zebra.
+ */
+static void table_read_overrun(bool probe)
+{
+	struct zebra_dplane_ctx *r[3];
+
+	getlinks = 0;
+	fk_clear(links_then_others);
+	if (probe)
+		fk_peek_fail_at = 2;
+	else
+		fk_recvmsg_fail_at = 2;
+	interface_list(zebra_ns_get());
+	take_results(r, 3);
+	assert(dplane_ctx_get_op(r[0]) == DPLANE_OP_INTF_INSTALL);
+	assert(dplane_ctx_get_ifindex(r[0]) == 8);
+	assert(dplane_ctx_get_op(r[1]) == DPLANE_OP_INTF_INSTALL);
+	assert(dplane_ctx_get_ifindex(r[1]) == 9);
+	assert(dplane_ctx_get_op(r[2]) == DPLANE_OP_STARTUP_STAGE);
+	assert(dplane_ctx_get_startup_spot(r[2]) == ZEBRA_DPLANE_INTERFACES_READ);
+	free_results(r, 3);
+	/* the links twice and none refused, the bridges once, each with its own number */
+	assert(count_type(&fk[FK_OUT], RTM_GETLINK) == 3 && getlinks == 2);
+	assert(all_distinct(fk[FK_OUT].log, fk[FK_OUT].nlog));
+}
+
+/* the socket has an error pending: the first size probe gets it */
+static void socket_error_pending(void)
+{
+	fk_peek_fail_at = 1;
+}
+
+static void read_events(struct zebra_ns *zns)
+{
+	struct zebra_dplane_info info = { .sock = zns->netlink_dplane_in.sock };
+
+	kernel_dplane_read(&info);
+}
+
+/*
+ * The socket of the kernel's events: with nothing to read zebra goes on,
+ * after an error of the socket (events were dropped) it stops, it cannot
+ * ask for them again.
+ */
+static void events_lost(void)
+{
+	fk_clear(fk_default);
+	read_events(zebra_ns_get());
+	assert(stops_zebra(fk_default, socket_error_pending, read_events));
+}
+
+static void overrun_at_probe(void)
+{
+	table_read_overrun(true);
+}
+
+static void overrun_at_receive(void)
+{
+	table_read_overrun(false);
+	assert(stops_zebra(links_then_others, every_recvmsg_fails, interface_list));
 }
 
 static uint16_t refused_type;
@@ -916,9 +1074,139 @@ static void netconf_read(void)
 
 	netconfs = 0;
 	fk_clear(netconf_interrupted_once);
-	assert(netlink_netconf_read(zns->netlink_dplane_out.sock, seq) == 0);
+	netlink_netconf_read(zns->netlink_dplane_out.sock, seq);
 	assert(fk[FK_OUT].nlog == 2);
 	assert(fk[FK_OUT].log[0].seq == seq && fk[FK_OUT].log[1].seq == seq + 1);
+}
+
+static uint16_t dump_type;
+static int dump_interrupts;
+
+/* The MPLS input setting of interface 7, on: a netconf entry. */
+static void fk_netconf(struct fake_sock *f, uint32_t seq)
+{
+	struct {
+		struct netconfmsg ncm;
+		char pad[3];
+		char attrs[32];
+	} m = { .ncm = { .ncm_family = AF_MPLS } };
+	struct rtattr *a = (struct rtattr *)m.attrs;
+	int32_t ifindex = 7, on = 1;
+
+	a->rta_type = NETCONFA_IFINDEX;
+	a->rta_len = RTA_LENGTH(sizeof(ifindex));
+	memcpy(RTA_DATA(a), &ifindex, sizeof(ifindex));
+	a = (struct rtattr *)((char *)a + RTA_ALIGN(a->rta_len));
+	a->rta_type = NETCONFA_INPUT;
+	a->rta_len = RTA_LENGTH(sizeof(on));
+	memcpy(RTA_DATA(a), &on, sizeof(on));
+	fk_reply(f, RTM_NEWNETCONF, NLM_F_MULTI, seq, &m,
+		 NLMSG_ALIGN(sizeof(m.ncm)) + 2 * RTA_LENGTH(sizeof(on)));
+}
+
+/*
+ * The kernel interrupts the first dump_interrupts dumps of dump_type, a
+ * netconf dump after its entry.
+ */
+static void dump_interrupted(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	if (h->nlmsg_type != dump_type) {
+		fk_default(f, h);
+		return;
+	}
+	if (dump_type == RTM_GETNETCONF)
+		fk_netconf(f, h->nlmsg_seq);
+	fk_done(f, h->nlmsg_seq, dump_interrupts-- > 0 ? NLM_F_DUMP_INTR : 0);
+}
+
+/* Wait until n messages of type went out on f. */
+static void wait_sent(int sock, uint16_t type, int n)
+{
+	for (int i = 0; i < 1000; i++) {
+		int have;
+
+		pthread_mutex_lock(&fk_mtx);
+		have = count_type(&fk[sock], type);
+		pthread_mutex_unlock(&fk_mtx);
+		if (have >= n)
+			return;
+		usleep(10 * 1000);
+	}
+	assert(!"the dplane pthread did not send its requests");
+}
+
+/*
+ * The two startup reads of the dplane pthread through their entry points:
+ * the netconf settings when the dplane starts to read from the kernel
+ * (zebra_dplane_ns_enable()) and the neighbors (dplane_neigh_read()). An
+ * interrupted dump is read again and zebra takes the settings of the whole
+ * read, once. Dumps the kernel keeps interrupting stop zebra: it does not
+ * start without either table.
+ */
+static void startup_netconf_read(void)
+{
+	struct zebra_ns *zns = zebra_ns_get();
+	struct zebra_dplane_ctx *r[1];
+
+	dump_type = RTM_GETNETCONF;
+	dump_interrupts = 1;
+	fk_clear(dump_interrupted);
+	zebra_dplane_ns_enable(zns, true);
+	take_results(r, 1);
+	assert(dplane_ctx_get_op(r[0]) == DPLANE_OP_INTF_NETCONFIG);
+	assert(dplane_ctx_get_ifindex(r[0]) == 7);
+	assert(dplane_ctx_get_netconf_mpls(r[0]) == DPLANE_NETCONF_STATUS_ENABLED);
+	free_results(r, 1);
+	wait_sent(FK_OUT, RTM_GETNETCONF, 2);
+	zebra_dplane_ns_enable(zns, false);
+	assert(count_type(&fk[FK_OUT], RTM_GETNETCONF) == 2);
+	assert(stops_zebra_process("child_netconf"));
+}
+
+static void startup_neigh_read(void)
+{
+	struct zebra_ns *zns = zebra_ns_get();
+	struct zebra_dplane_ctx *r[1];
+
+	dump_type = RTM_GETNEIGH;
+	dump_interrupts = 1;
+	fk_clear(dump_interrupted);
+	dplane_neigh_read(zns, false);
+	take_results(r, 1);
+	assert(dplane_ctx_get_op(r[0]) == DPLANE_OP_NEIGH_READ);
+	assert(dplane_ctx_get_status(r[0]) == ZEBRA_DPLANE_REQUEST_SUCCESS);
+	free_results(r, 1);
+	assert(count_type(&fk[FK_OUT], RTM_GETNEIGH) == 2);
+	/* a read for the EVPN replay fails its context instead, the replay asks again */
+	dump_interrupts = INT_MAX;
+	fk_clear(dump_interrupted);
+	dplane_neigh_read(zns, true);
+	take_results(r, 1);
+	assert(dplane_ctx_get_status(r[0]) == ZEBRA_DPLANE_REQUEST_FAILURE);
+	free_results(r, 1);
+	assert(stops_zebra_process("child_neigh"));
+}
+
+/* In a process of its own: every netconf dump is interrupted. zebra stops. */
+static void child_netconf(void)
+{
+	dump_type = RTM_GETNETCONF;
+	dump_interrupts = INT_MAX;
+	fk_clear(dump_interrupted);
+	zebra_dplane_ns_enable(zebra_ns_get(), true);
+	sleep(20);
+	_exit(0); /* startup went on */
+}
+
+/* In a process of its own: every neighbor dump is interrupted. zebra stops. */
+static void child_neigh(void)
+{
+	dump_type = RTM_GETNEIGH;
+	dump_interrupts = INT_MAX;
+	fk_clear(dump_interrupted);
+	dplane_neigh_read(zebra_ns_get(), false);
+	sleep(20);
+	_exit(0); /* startup went on */
 }
 
 /*
@@ -1036,6 +1324,11 @@ static const struct {
 	{ "send_failure_spares_others", send_failure_spares_others },
 	{ "startup_interrupted", startup_interrupted },
 	{ "startup_send_fails", startup_send_fails },
+	{ "overrun_at_probe", overrun_at_probe },
+	{ "overrun_at_receive", overrun_at_receive },
+	{ "events_lost", events_lost },
+	{ "startup_netconf_read", startup_netconf_read },
+	{ "startup_neigh_read", startup_neigh_read },
 	{ "startup_absent_tables", startup_absent_tables },
 	{ "netconf_read", netconf_read },
 	{ "gate_reached_first", gate_reached_first },
@@ -1060,6 +1353,12 @@ int main(int argc, char **argv)
 	dplane_ctx_q_init(&results);
 	zebra_dplane_init(results_cb);
 	zebra_dplane_start();
+
+	/* the children of stops_zebra_process() */
+	if (argc == 2 && !strcmp(argv[1], "child_netconf"))
+		child_netconf();
+	if (argc == 2 && !strcmp(argv[1], "child_neigh"))
+		child_neigh();
 
 	for (size_t i = 0; i < array_size(scenarios); i++)
 		if (argc < 2 || !strcmp(argv[1], scenarios[i].name))

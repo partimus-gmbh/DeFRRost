@@ -458,6 +458,7 @@ struct dplane_neigh_read_info {
 	ifindex_t ifindex;
 	struct ipaddr ip;
 	bool evpn_replay; /* the full read of an EVPN replay to BGP */
+	bool startup;	  /* the full read zebra starts with */
 };
 
 /*
@@ -7040,6 +7041,8 @@ static enum zebra_dplane_result dplane_neigh_read_enqueue(struct zebra_ns *zns, 
 
 	ctx->u.neigh_read.ifindex = ifindex;
 	ctx->u.neigh_read.evpn_replay = evpn_replay;
+	/* the one full read that is no replay: zebra's startup (zebra_ns.c) */
+	ctx->u.neigh_read.startup = !ifindex && !ip && !evpn_replay;
 	if (ip)
 		ctx->u.neigh_read.ip = *ip;
 
@@ -7060,6 +7063,13 @@ enum zebra_dplane_result dplane_fdb_read(struct zebra_ns *zns, bool evpn_replay)
 enum zebra_dplane_result dplane_neigh_read(struct zebra_ns *zns, bool evpn_replay)
 {
 	return dplane_neigh_read_enqueue(zns, 0, NULL, evpn_replay);
+}
+
+bool dplane_ctx_is_startup_read(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return ctx->zd_op == DPLANE_OP_NEIGH_READ && ctx->u.neigh_read.startup;
 }
 
 bool dplane_ctx_is_evpn_replay_read(const struct zebra_dplane_ctx *ctx)

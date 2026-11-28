@@ -142,9 +142,6 @@ extern const char *nl_rttype_to_str(uint8_t rttype);
 
 typedef int (*netlink_parse_filter_t)(struct nlmsghdr *h, int startup, void *arg);
 
-extern int netlink_parse_info(netlink_parse_filter_t filter, struct nlsock *nl,
-			      const struct zebra_dplane_info *dp_info, int count, bool startup,
-			      void *arg, int *nl_err);
 /*
  * Reserve n sequence numbers of nl, the first is returned: the one
  * allocator of every socket's numbers, requests and dplane contexts alike.
@@ -168,8 +165,8 @@ extern void netlink_read_stamp(const struct netlink_read *rd, struct nlmsghdr *n
 /* Send the request req of the read rd on nl. */
 extern int netlink_request(struct nlsock *nl, void *req, const struct netlink_read *rd);
 /*
- * Read the reply to the request of rd: netlink_parse_info() of the whole
- * reply, of its messages only. A read that did not get its whole reply
+ * Read the reply to the request of rd, the whole reply and its messages
+ * only: each goes to filter. A read that did not get its whole reply
  * fails (-1), also one the kernel interrupted or ended with an error.
  * *nl_err is netlink_read_result() of it unless set already.
  */
@@ -227,6 +224,13 @@ extern int netlink_table_read(const struct netlink_table *t);
  */
 extern bool netlink_startup_table(struct zebra_ns *zns, const struct netlink_table *t,
 				  const int *absent);
+
+/*
+ * A table zebra builds its state from at startup could not be read, err
+ * is netlink_table_read()'s: zebra stops. For the startup reads that do
+ * not go through netlink_startup_table(), those of the dplane pthread.
+ */
+extern void netlink_startup_stop(const char *what, int err) __attribute__((noreturn));
 
 /*
  * A reply being read, one datagram at a time (zebra/netlink_reply.c):
