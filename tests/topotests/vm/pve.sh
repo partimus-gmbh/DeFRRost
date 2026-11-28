@@ -456,11 +456,12 @@ remove_uploads() {
 # The job ISO in directory $1 for tree $2 and the arguments $3...: no
 # file system, a 2048 byte header and a zstd tar of the tracked files
 # of the tree as they are in the working directory, the file list and
-# the job.
+# the job. The list has only the files the working directory has
+# (tree_files), so a file tar cannot read is an error.
 make_job_iso() {
 	local stage=$1 tree=$2
 	shift 2
-	git -C "$tree" ls-files -z > "$stage/git-ls-files"
+	tree_files "$tree" "$stage/git-ls-files"
 	{
 		for v in TOPOTEST_CLEAN TOPOTEST_VERBOSE TOPOTEST_DOC TOPOTEST_SANITIZER; do
 			printf 'export %s=%q\n' "$v" "${!v:-}"
@@ -469,7 +470,7 @@ make_job_iso() {
 		printf ' %q' "$@"
 		printf '\n'
 	} > "$stage/job"
-	(cd "$tree" && tar --null -T "$stage/git-ls-files" --ignore-failed-read \
+	(cd "$tree" && tar --null -T "$stage/git-ls-files" \
 		--transform 's,^,tree/,S' -cf "$stage/in.tar")
 	tar -C "$stage" -rf "$stage/in.tar" ./job ./git-ls-files
 	zstd -q -T0 -3 --rm "$stage/in.tar" -o "$stage/in.tar.zst"

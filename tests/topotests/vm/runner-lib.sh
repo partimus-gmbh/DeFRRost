@@ -5,6 +5,10 @@
 #
 # Sourced by run.sh, pve.sh and rm.sh, with VMSRC set to this directory.
 #
+# The tree under test goes into a job as the list of tracked files that
+# its working directory has (tree_files), the same list for the copy,
+# the build cache and the tree's own build script.
+#
 # Every directory a run writes belongs to that run alone. A build cache
 # or a log directory is reserved: the run holds an exclusive lock on the
 # directory itself (its inode, whatever path names it) from before it
@@ -65,4 +69,22 @@ reserve_logs() {
 		return 1
 	}
 	mkdir "$dir/.topotest-vm"
+}
+
+# Write to $2 the tracked files of the git tree $1 that its working
+# directory has, NUL separated and sorted: the file list a job copies
+# and builds. A tracked file deleted in the working directory but not
+# in the index is left out, so the list names no file the tree lacks
+# and an older build script (which syncs the list) does not stop on it.
+tree_files() {
+	local tree=$1 list=$2
+	git -C "$tree" ls-files -z > "$list.all" &&
+		git -C "$tree" ls-files -z --deleted > "$list.deleted" || {
+		rm -f "$list.all" "$list.deleted"
+		echo "topotest-vm: $tree is no git tree" >&2
+		return 1
+	}
+	LC_ALL=C comm -z -23 <(LC_ALL=C sort -zu "$list.all") \
+		<(LC_ALL=C sort -zu "$list.deleted") > "$list"
+	rm -f "$list.all" "$list.deleted"
 }

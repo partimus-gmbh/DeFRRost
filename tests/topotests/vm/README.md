@@ -121,10 +121,13 @@ it. Before the job the guest (`guest/topotest-vm-job`, in both
 runners) copies the tracked files of the tree by content into
 `/root/persist/.topotest-tree`: a changed file gets the time it
 arrives, never the time it has in its tree, so make rebuilds what an
-older tree changes too. The files the last tree had and this one lacks
-go from the copy and from the build directory, which an older build
-script syncs without deleting, so pytest never collects a test the
-tree does not have. The build directory starts from scratch when the
+older tree changes too. The file list is that of the working
+directory: a tracked file deleted there and not yet staged is not in
+it (`runner-lib.sh`), so the list matches the tree for the copy and
+for the tree's own build script. The files the last tree had and this
+one lacks go from the copy and from the build directory, which an
+older build script syncs without deleting, so pytest never collects a
+test the tree does not have. The build directory starts from scratch when the
 last job did not finish, and when the tree's build recipe
 (`compile_frr.sh`, `funcs.sh`) or the build options
 (`TOPOTEST_SANITIZER`, `TOPOTEST_DOC`) differ from the ones it was
@@ -230,8 +233,8 @@ for development. A VM has two disks and no network:
   adds it to a VM that lacks it.
 - the job comes in as an ISO on the CD-ROM drive: a 2048 byte header
   and a zstd tar of the tracked files of the tree as they are in the
-  working directory (uncommitted changes included), the git file list
-  and the job, no file system.
+  working directory (uncommitted changes included), the file list and
+  the job, no file system.
 - control and results go through the QEMU guest agent: `pve.sh` starts
   the job with guest-exec, follows its output, and fetches the results
   with file-read in base64 parts of 8 MiB with checksums: the junit
