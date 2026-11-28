@@ -34,6 +34,7 @@ usage() {
 	TOPOTEST_BUILDCACHE  Build cache directory, mounted on /root/persist.
 	                     A bare name is a directory below
 	                     \$TOPOTEST_VM_DIR/buildcache. Default "default".
+	                     A directory with other files is refused.
 	TOPOTEST_FRR         FRR tree to test. Default: the git tree of the
 	                     current directory.
 	TOPOTEST_CLEAN, TOPOTEST_VERBOSE, TOPOTEST_DOC, TOPOTEST_SANITIZER
@@ -83,6 +84,14 @@ case "$cache" in
 *) cache=$TOPOTEST_VM_DIR/buildcache/$cache ;;
 esac
 mkdir -p "$cache"
+# The guest empties a build cache of another userland. A directory is a
+# build cache when it carries the userland stamp the guest writes, or
+# when it is empty: one with other files is never used, nothing in it
+# is removed.
+if [ ! -e "$cache/.topotest-userland" ] && [ -n "$(ls -A "$cache")" ]; then
+	echo "topotest-vm: $cache holds files but is no build cache of the topotest VM, use a new or empty directory" >&2
+	exit 1
+fi
 
 # The tree first, then always the file list of exactly that tree: the
 # build syncs these files, a list of another tree would build that one.

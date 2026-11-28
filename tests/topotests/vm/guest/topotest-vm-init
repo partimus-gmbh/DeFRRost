@@ -71,7 +71,12 @@ if grep -qw topotest.pve /proc/cmdline; then
 			say "new build cache file system on $dev"
 			mkfs.ext4 -q -F -L topotest-cache "$dev"
 		fi
-		mount -o noatime "$dev" /root/persist || say "cannot mount the build cache $dev"
+		# The disk with the label is a build cache by construction
+		if mount -o noatime "$dev" /root/persist; then
+			[ -e /root/persist/.topotest-userland ] || : > /root/persist/.topotest-userland
+		else
+			say "cannot mount the build cache $dev"
+		fi
 	else
 		say "no build cache disk, the build cache lives in RAM"
 	fi
@@ -93,9 +98,14 @@ fi
 
 # A build cache belongs to the userland it was built with: the
 # runners name the root disk on the kernel command line, a cache of
-# another one is emptied.
+# another one is emptied. Only a build cache is emptied: a directory
+# with the stamp, or an empty one (run.sh refuses any other).
 userland=$(sed -n 's/.*topotest\.userland=\([0-9a-f]*\).*/\1/p' /proc/cmdline)
 if [ -n "$userland" ] && [ "$(cat /root/persist/.topotest-userland 2>/dev/null)" != "$userland" ]; then
+	if [ ! -e /root/persist/.topotest-userland ] && [ -n "$(ls -A /root/persist)" ]; then
+		say "/root/persist holds files but is no build cache, not touching it"
+		halt
+	fi
 	say "build cache of another userland, emptying it"
 	find /root/persist -mindepth 1 -maxdepth 1 -exec rm -rf {} +
 	echo "$userland" > /root/persist/.topotest-userland

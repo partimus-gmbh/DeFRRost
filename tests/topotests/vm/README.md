@@ -113,7 +113,9 @@ scratch. The Proxmox VE guest keeps the tree under test next to the
 build cache and updates it the same way, so this also holds for a tree
 whose own build script predates it. A cache built with another rootfs
 is emptied at boot (the runners pass the rootfs checksum on the kernel
-command line).
+command line). The guest stamps a build cache with that checksum and
+empties only a stamped or an empty directory: `run.sh` refuses a
+`TOPOTEST_BUILDCACHE` that holds other files.
 
 virtiofsd runs as the calling user in a user namespace (`idmap.sh`):
 guest root is the calling user, the other guest ids are the user's
