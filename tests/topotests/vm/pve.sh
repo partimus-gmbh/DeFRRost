@@ -46,6 +46,8 @@ VMSRC=$(dirname "$(readlink -f "$0")")
 TAG=frr-topotest-vm
 # shellcheck source=guest-sum.sh
 . "$VMSRC/guest-sum.sh"
+# shellcheck source=runner-lib.sh
+. "$VMSRC/runner-lib.sh"
 
 die() {
 	echo "pve: $*" >&2
@@ -538,8 +540,16 @@ run)
 	shift
 	kernel=${TOPOTEST_VM_KERNEL:-mainline}
 	logs=${TOPOTEST_LOGS:?TOPOTEST_LOGS must be set}
-	mkdir -p "$logs"
 	tree=${TOPOTEST_FRR:-$(git rev-parse --show-toplevel)}
+	# The log directory is this run's alone and starts empty, as in
+	# run.sh: the results in it are this job's. The staging directory
+	# is this invocation's.
+	mkdir -p "$logs"
+	logs=$(readlink -f "$logs")
+	reserve_logs 4 "$logs" || exit 1
+	mkdir -p "$TOPOTEST_VM_DIR/pve-stage"
+	work=$(mktemp -d "$TOPOTEST_VM_DIR/pve-stage/run.XXXXXX")
+	trap 'rm -rf "$work"' EXIT
 	short=${name#"$PVE_NAME_PREFIX"}
 	id=$(vmid_of "$short")
 	remote "require_role $id runner"
@@ -550,9 +560,8 @@ run)
 	unlock_out
 	args="-kernel $UP/$KDIR/vmlinuz -initrd $UP/$KDIR/initramfs.img -append 'console=tty0 console=ttyS0 panic=-1 loglevel=4 mitigations=off topotest.pve topotest.overlay=$PVE_TMPFS topotest.userland=$DISKSUM'"
 
-	stage=$TOPOTEST_VM_DIR/pve-stage/$id
-	rm -rf "$stage"
-	mkdir -p "$stage"
+	stage=$work/in
+	mkdir "$stage"
 	make_job_iso "$stage" "$tree" "$@"
 
 	echo "pve: VM $id ($name), kernel $kernel, job $JOB, logs $logs"
@@ -658,9 +667,8 @@ run)
 	[ "$magic" = TOPOTEST-OUT ] || die "VM $id packed no results: $manifest"
 	[ "$ver" = 2 ] || die "VM $id packs its results in format $ver, rebuild its rootfs with build.sh"
 	parts=$(sed -n '2,$p' <<< "$manifest" | awk '{ print $1 "=" $2 }')
-	stage=$TOPOTEST_VM_DIR/pve-stage/$id-out
-	rm -rf "$stage"
-	mkdir -p "$stage"
+	stage=$work/out
+	mkdir "$stage"
 	remote "
 	require_reserved $id $JOB runner
 	for p in $(echo "$parts" | tr '\n' ' '); do
@@ -675,6 +683,7 @@ run)
 	[ "$(echo "$parts" | grep -c .)" = "$nparts" ] || die "VM $id: manifest lists $nparts parts"
 	[ "$(sha256sum < "$stage/stream.zst" | cut -d' ' -f1)" = "$total" ] ||
 		die "the results of VM $id are damaged"
+	reserved 4 "$logs" || die "$logs was replaced during the run, not writing the results of job $JOB there"
 	# one tar archive: the results first, then the logs
 	zstd -q -d < "$stage/stream.zst" | tar -C "$logs" --warning=no-timestamp -xf -
 	rm -rf "$stage"

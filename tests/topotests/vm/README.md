@@ -40,7 +40,8 @@ every other download is checked against a sha256 recorded here.
   `docker/frr-topotests.sh`. `idmap.sh` and `rm.sh`: the id map of the
   shares, and removing what a VM wrote. `guest-sum.sh`: the guest
   scripts in the rootfs and the check that a rootfs has the current
-  ones.
+  ones. `runner-lib.sh`: what `run.sh` and `pve.sh` share, the
+  reservation of build caches and log directories.
 
 ## Rebuild
 
@@ -151,6 +152,15 @@ prints the socket path and writes it to
 `$TOPOTEST_LOGS/.topotest-vm/debug-socket`. From there `nsenter` into a
 router works as in the container.
 
+A build cache and a log directory belong to one run at a time. The run
+reserves each with an exclusive lock on the directory itself before it
+looks into it and holds it until the run and the VM end, a second run
+of the same directory is refused before it reads or changes anything,
+and `rm.sh` takes the same reservation, so it removes no directory a
+run uses. Two jobs therefore never build in one cache or write their
+results into one log directory, use one cache and one log directory per
+parallel job.
+
 ## Select a kernel
 
 `TOPOTEST_VM_KERNEL` (or `run-par.sh --kernel`) takes
@@ -194,7 +204,10 @@ checks its config like for a locked kernel.
 `TOPOTEST_LOGS` holds what the container's `/tmp` holds: `topotests.xml`
 and `topotests/`. The VM adds `.topotest-vm/` with the job file, the
 guest's exit code, the kernel console (`console.log`) and the virtiofsd
-logs. The job's output (build and pytest) goes to the stdout of
+logs. `run.sh` and `pve.sh run` empty the directory before the job, so
+everything in it is the result of that job (a job that fails before
+pytest leaves no `topotests.xml`). They refuse a directory that holds
+files and no `.topotest-vm/`. The job's output (build and pytest) goes to the stdout of
 `run.sh`. The boot checks of `build.sh` log to
 `$TOPOTEST_VM_DIR/logs/boot-check-<name>`.
 

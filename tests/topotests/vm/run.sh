@@ -30,11 +30,15 @@ usage() {
 	TOPOTEST_VM_RAW      1: run the arguments as a command without the
 	                     FRR build (used by the boot check).
 	TOPOTEST_LOGS        Log directory, mounted on /tmp in the guest.
-	                     Default \$TOPOTEST_VM_DIR/logs/default.
+	                     Default \$TOPOTEST_VM_DIR/logs/default. Emptied
+	                     before the job, a directory with files of
+	                     another kind is refused.
 	TOPOTEST_BUILDCACHE  Build cache directory, mounted on /root/persist.
 	                     A bare name is a directory below
 	                     \$TOPOTEST_VM_DIR/buildcache. Default "default".
 	                     A directory with other files is refused.
+	                     The log directory and the build cache belong to
+	                     one run at a time, a second run is refused.
 	TOPOTEST_FRR         FRR tree to test. Default: the git tree of the
 	                     current directory.
 	TOPOTEST_CLEAN, TOPOTEST_VERBOSE, TOPOTEST_DOC, TOPOTEST_SANITIZER
@@ -62,6 +66,8 @@ for f in "$K/vmlinuz" "$K/initramfs.img" "$K/release" "$OUT/rootfs.img"; do
 done
 # shellcheck source=guest-sum.sh
 . "$VMSRC/guest-sum.sh"
+# shellcheck source=runner-lib.sh
+. "$VMSRC/runner-lib.sh"
 # A shared lock on the outputs for the whole run: build.sh replaces
 # them only when no VM uses them.
 exec 8>> "$OUT/.lock"
@@ -80,9 +86,13 @@ userland=$(cut -c1-12 "$OUT/manifest/rootfs.img.sha256")
 	exit 1
 }
 
+# The log directory and the build cache are this run's alone from here
+# on (runner-lib.sh), the log directory starts empty: whatever it holds
+# at the end comes from this job.
 TOPOTEST_LOGS=${TOPOTEST_LOGS:-$TOPOTEST_VM_DIR/logs/default}
 mkdir -p "$TOPOTEST_LOGS"
 TOPOTEST_LOGS=$(readlink -f "$TOPOTEST_LOGS")
+reserve_logs 4 "$TOPOTEST_LOGS" || exit 1
 
 cache=${TOPOTEST_BUILDCACHE:-default}
 case "$cache" in
@@ -90,6 +100,8 @@ case "$cache" in
 *) cache=$TOPOTEST_VM_DIR/buildcache/$cache ;;
 esac
 mkdir -p "$cache"
+cache=$(readlink -f "$cache")
+reserve_dir 5 "$cache" "build cache" make || exit 1
 # The guest empties a build cache of another userland. A directory is a
 # build cache when it carries the userland stamp the guest writes, or
 # when it is empty: one with other files is never used, nothing in it
@@ -102,7 +114,6 @@ fi
 # The tree first, then always the file list of exactly that tree: the
 # build syncs these files, a list of another tree would build that one.
 TOPOTEST_FRR=$(readlink -f "${TOPOTEST_FRR:-$(git rev-parse --show-toplevel)}")
-rm -f "$TOPOTEST_LOGS/git-ls-files"
 if [ "${TOPOTEST_VM_RAW:-0}" != 1 ]; then
 	git -C "$TOPOTEST_FRR" ls-files -z > "$TOPOTEST_LOGS/git-ls-files" || {
 		echo "topotest-vm: $TOPOTEST_FRR is no git tree" >&2
@@ -138,8 +149,6 @@ fi
 mkdir -p "$TOPOTEST_VM_DIR/run"
 run=$(mktemp -d "$TOPOTEST_VM_DIR/run/vm.XXXXXX")
 state=$TOPOTEST_LOGS/.topotest-vm
-rm -rf "$state"
-mkdir -p "$state"
 
 pids=()
 # shellcheck disable=SC2317 # called by the EXIT trap
@@ -166,8 +175,6 @@ trap cleanup EXIT
 
 # One virtiofsd per share, in a user namespace with the id map of
 # idmap.sh, so ownership set in the guest is kept.
-# shellcheck source=idmap.sh
-. "$VMSRC/idmap.sh"
 vm_idmap
 virtiofsd() {
 	local tag=$1 dir=$2 cache=$3
@@ -257,6 +264,10 @@ fi
 cat <&7 || true
 wait "$qemu_pid" || true
 
+reserved 4 "$TOPOTEST_LOGS" || {
+	echo "topotest-vm: $TOPOTEST_LOGS was replaced during the run, its result is not this job's" >&2
+	exit 125
+}
 if [ -r "$state/rc" ]; then
 	exit "$(cat "$state/rc")"
 fi
