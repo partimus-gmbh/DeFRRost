@@ -21,8 +21,9 @@
 # The CD-ROM holds no file system: a 2048 byte header
 # "TOPOTEST-IO 1 <size> <sha256>" and then a zstd tar of tree/, job and
 # git-ls-files. The job runs as in the container: the tree on
-# /root/host-frr (read-only), the build cache in /root/persist (kept
-# while the VM runs), the logs on /tmp (new for every job).
+# /root/host-frr (read-only, kept in /root/persist/.topotest-tree), the
+# build cache in /root/persist (kept while the VM runs), the logs on /tmp
+# (new for every job).
 
 set -eu -o pipefail
 
@@ -82,10 +83,15 @@ start)
 	fi
 	umount /tmp 2> /dev/null || true
 	umount /root/host-frr 2> /dev/null || true
-	rm -rf "$W/tree" "$W/logs"
-	mv "$W/next/tree" "$W/tree"
-	mkdir -p "$W/logs" /root/host-frr /root/persist
-	mount --bind "$W/tree" /root/host-frr
+	rm -rf "$W/logs"
+	mkdir -p "$W/logs" /root/host-frr /root/persist/.topotest-tree
+	# The tree under test is kept next to the build cache and updated by
+	# content: a changed file gets the time it arrives, never the time
+	# of the tree it comes from, and files the tree no longer has go.
+	# The build of any tree (its own compile_frr.sh, old or new) then
+	# rebuilds what changed, also after an older tree.
+	rsync -rlpD --checksum --delete "$W/next/tree/" /root/persist/.topotest-tree/
+	mount --bind /root/persist/.topotest-tree /root/host-frr
 	mount -o remount,bind,ro /root/host-frr
 	mount --bind "$W/logs" /tmp
 	chmod 1777 /tmp

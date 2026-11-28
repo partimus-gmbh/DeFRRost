@@ -96,6 +96,16 @@ on `/root/persist`, the logs on `/tmp`. A fourth share carries the
 kernel's modules. The root disk is opened with `snapshot=on`, every
 run starts from the built image.
 
+The build cache is kept between runs and may hold a build of another
+tree. The build (`docker/inner/compile_frr.sh`, shared with the docker
+runner) syncs the tree by content: a changed file gets the time it
+arrives, never the time it has in its tree, so make rebuilds what an
+older tree changes too, and files the tree no longer has are removed.
+A build that did not finish leaves a marker, the next one starts from
+scratch. The Proxmox VE guest keeps the tree under test next to the
+build cache and updates it the same way, so this also holds for a tree
+whose own build script predates it.
+
 virtiofsd runs as the calling user in a user namespace (`idmap.sh`):
 guest root is the calling user, the other guest ids are the user's
 subordinate ids from `/etc/subuid` and `/etc/subgid`. Ownership set in
