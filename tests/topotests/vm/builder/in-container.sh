@@ -18,6 +18,9 @@ trap 'chown -R "$OWNER" /out /aptcache' EXIT
 
 # shellcheck source=/dev/null
 . /vm/pins.conf
+VMSRC=/vm
+# shellcheck source=../guest-sum.sh
+. /vm/guest-sum.sh
 
 d=$DEBIAN_SNAPSHOT
 SOURCE_DATE_EPOCH=$(date -u -d "${d:0:4}-${d:4:2}-${d:6:2} ${d:9:2}:${d:11:2}:${d:13:2}" +%s)
@@ -83,6 +86,10 @@ build_rootfs() {
 		-E hash_seed=0e9b6c1d-1f43-4c4a-a7c4-0c5d2f6a7b81,root_owner=0:0,lazy_itable_init=0,lazy_journal_init=0 \
 		-d "$work/rootfs.tar" "$work/rootfs.img"
 	sha256sum "$work/rootfs.tar" | sed "s#$work/##" > /out/manifest/rootfs.tar.sha256
+	# The guest scripts the image holds, read from the tarball it was
+	# made from: /vm is the live checkout, its scripts may have changed
+	# since customize.sh installed them.
+	guest_sum_tar "$work/rootfs.tar" > /out/manifest/rootfs-guest.sha256
 	mv "$work/rootfs.img" /out/rootfs.img
 	# Kept to compare two builds (e.g. with diffoscope)
 	mv "$work/rootfs.tar" /out/rootfs.tar

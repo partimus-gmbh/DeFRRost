@@ -72,9 +72,12 @@ with `guest/kernel-probe.sh`, which creates every link type, a nexthop
 object, MPLS and SRv6 routes and tc filters in a scratch namespace. The
 measured boot time goes to `out/kernels/<name>/boot-seconds`, `run.sh`
 derives its boot timeout from it. `out/manifest/rootfs-guest.sha256`
-records the guest scripts the rootfs has (`guest-sum.sh`): `run.sh` and
+records the guest scripts the rootfs has (`guest-sum.sh`), read by the
+builder from the rootfs tarball the image is made from: `run.sh` and
 `pve.sh` refuse a rootfs with other guest scripts than their own, run
-`build.sh` after changing them. All of this happens in `out/.build`
+`build.sh` after changing them. `build.sh` does not publish a rootfs
+whose guest scripts differ from its own checkout's (they changed
+during the build). All of this happens in `out/.build`
 under an exclusive lock on `out/`: the outputs move into `out/` only
 after every check passed, the rootfs image together with its checksum
 in `out/manifest/rootfs.img.sha256`, and the runners read `out/` under

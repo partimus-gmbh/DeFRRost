@@ -170,9 +170,12 @@ elif [ $bootcheck = 1 ]; then
 		echo "F: no rootfs in $out for the boot checks, build without --no-rootfs" >&2
 		exit 1
 	fi
+	guest_matches "$out" || {
+		echo "F: the rootfs in $out has other guest scripts than $VMSRC, build without --no-rootfs" >&2
+		exit 1
+	}
 	ln "$out/rootfs.img" "$stage/rootfs.img"
-	cp "$out/manifest/rootfs.img.sha256" "$stage/manifest/"
-	cp "$out/manifest/rootfs-guest.sha256" "$stage/manifest/" 2> /dev/null || true
+	cp "$out/manifest/rootfs.img.sha256" "$out/manifest/rootfs-guest.sha256" "$stage/manifest/"
 fi
 for k in $kernels; do
 	locks+=("$VMSRC/kernels/$k.lock")
@@ -204,7 +207,14 @@ for k in $all; do
 done
 if [ $rootfs = 1 ]; then
 	(cd "$stage" && sha256sum rootfs.img) > "$stage/manifest/rootfs.img.sha256"
-	guest_sum > "$stage/manifest/rootfs-guest.sha256"
+fi
+# The builder recorded the guest scripts the rootfs holds, read from
+# the rootfs itself. The runners of this checkout refuse a rootfs with
+# other ones, so it is not published: the scripts changed during the
+# build.
+if [ $rootfs = 1 ] && ! guest_matches "$stage"; then
+	echo "F: the guest scripts in $VMSRC changed during the build, the rootfs in $stage has the earlier ones, run build.sh again" >&2
+	exit 1
 fi
 
 if [ $bootcheck = 1 ]; then
