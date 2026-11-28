@@ -22,6 +22,7 @@ import os
 import re
 
 import pytest
+from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen
 from munet.base import Timeout
 from munet.testing.util import readline, retry
@@ -69,14 +70,8 @@ def be(tgen):
 
 
 def _edit(r1, op, xpath, data=None):
-    "Apply a mgmt edit and commit it, return the vtysh output."
-    xpath = xpath.replace("'", '"')
-    cmd = f"mgmt edit {op} {xpath} lock commit"
-    if data is not None:
-        cmd += " " + json.dumps(data, separators=(",", ":"))
-    out = r1.net.cmd_raises(f"vtysh -c 'conf term' -c '{cmd}'")
-    assert "error" not in out.lower(), out
-    return out
+    "Apply a mgmt edit and commit it: it must succeed. Returns the vtysh output."
+    return edit_ok(r1, op, xpath, data)
 
 
 BARRIER = [0]

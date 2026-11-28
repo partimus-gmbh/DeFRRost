@@ -21,6 +21,7 @@ import os
 
 import pytest
 from lib import topotest
+from lib.mgmt_edit import config, edit_ok as _edit_ok, edit_refused
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.mgmtd]
@@ -76,26 +77,10 @@ def tgen(request):
     tgen.stop_topology()
 
 
-def _edit(r1, op, xpath, data=None):
-    "Apply a mgmt edit and commit it, return the vtysh output."
-    xpath = xpath.replace("'", '"')
-    cmd = f"mgmt edit {op} {xpath} lock commit"
-    if data is not None:
-        cmd += " " + json.dumps(data, separators=(",", ":"))
-    return r1.net.cmd_nostatus(f"vtysh -c 'conf term' -c '{cmd}'")
-
-
-def _edit_ok(r1, op, xpath, data=None):
-    out = _edit(r1, op, xpath, data)
-    assert "error" not in out.lower(), out
-
-
-def _refused(r1, data, message, undo):
-    """Merge data, expect mgmtd to refuse it with message, then drop the
-    refused change from the candidate again."""
-    out = _edit(r1, "merge", ROOT, {MODULE: data})
-    assert message in out, out
-    _edit(r1, "remove", undo)
+def _refused(r1, data, message):
+    """Merge data, expect mgmtd to refuse it with message and to leave the
+    running and the candidate configuration as they were."""
+    edit_refused(r1, "merge", ROOT, {MODULE: data}, message, ROOT)
 
 
 def _state(r1):
@@ -289,7 +274,6 @@ def test_duplicate_vni_refused(tgen):
         r1,
         {"l3vpn": [{"name": "t20", "vpls": [_vpls("app", 100)]}]},
         "VNI 100 is used twice in domain dc",
-        ROOT + "/l3vpn[name='t20']/vpls[name='app']",
     )
     assert "app" not in _state(r1)["t20"]["vpls"]
 
@@ -302,7 +286,6 @@ def test_effective_vrf_collision_refused(tgen):
         r1,
         {"l3vpn": [{"name": "other", "vrf": "t20"}]},
         "VRF t20 is used by l3vpn",
-        ROOT + "/l3vpn[name='other']",
     )
     assert "other" not in _state(r1)
 
@@ -324,7 +307,6 @@ def test_effective_gateway_mac_collision_refused(tgen):
             ]
         },
         "both use MAC 00:00:5e:00:01:01",
-        WEB + "/irb/anycast[name='gw2']",
     )
 
 
@@ -350,7 +332,6 @@ def test_gateway_mac_across_families_refused(tgen):
         r1,
         {"l3vpn": [{"name": "t20", "vpls": [_vpls("mac", 300, gws)]}]},
         "both use MAC 02:00:00:00:00:01",
-        ROOT + "/l3vpn[name='t20']/vpls[name='mac']",
     )
 
 
@@ -362,7 +343,6 @@ def test_vrf_name_bytes(tgen):
         r1,
         {"l3vpn": [{"name": "utf8", "vrf": "m\u00fcnchen-kunde-1"}]},
         "Unsatisfied pattern",
-        ROOT + "/l3vpn[name='utf8']",
     )
 
 
@@ -380,7 +360,7 @@ def test_vlan_aware_bridge_domains(tgen):
     device snapshot, binding each bridge domain from it."""
     r1 = tgen.gears["r1"]
     log = os.path.join(tgen.logdir, "r1", "services-debug.log")
-    r1.vtysh_cmd(f"conf t\nlog file {log} debug\ndebug zebra vxlan\n")
+    config(r1, f"configure terminal\nlog file {log} debug\ndebug zebra vxlan\n")
     _edit_ok(
         r1,
         "merge",
@@ -425,4 +405,4 @@ def test_vlan_aware_bridge_domains(tgen):
     assert _snapshots(log) == before + 1, "a bulk read took %d snapshots" % (
         _snapshots(log) - before
     )
-    r1.vtysh_cmd("conf t\nno debug zebra vxlan\nno log file\n")
+    config(r1, "configure terminal\nno debug zebra vxlan\nno log file\n")
