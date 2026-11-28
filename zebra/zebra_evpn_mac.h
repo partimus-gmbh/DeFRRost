@@ -64,7 +64,7 @@ struct zebra_mac {
  * Gateway extended community).
  */
 #define ZEBRA_MAC_REMOTE_DEF_GW 0x40
-#define ZEBRA_MAC_DUPLICATE 0x80
+/* 0x80 is free: a duplicate is no flag, see dad_duplicate */
 #define ZEBRA_MAC_FPM_SENT 0x100 /* whether or not this entry was sent. */
 /* MAC is locally active on an ethernet segment peer */
 #define ZEBRA_MAC_ES_PEER_ACTIVE 0x200
@@ -129,7 +129,12 @@ struct zebra_mac {
 	/* List of nexthop associated with this RMAC */
 	struct list *nh_list;
 
-	/* Duplicate mac detection */
+	/*
+	 * Duplicate mac detection. Its state is none of the flags above:
+	 * a sync update from an ES peer builds the flags anew, and neither
+	 * that nor any other update of the MAC ends a freeze.
+	 */
+	bool dad_duplicate;
 	uint32_t dad_count;
 
 	struct event *dad_mac_auto_recovery_timer;
@@ -235,8 +240,21 @@ int zebra_evpn_rem_mac_uninstall(struct zebra_evpn *zevi, struct zebra_mac *mac,
  * recovery clears it. Warn-only detection (no freeze) holds nothing.
  */
 bool zebra_evpn_mac_frozen(const struct zebra_mac *mac);
+/*
+ * BGP has mac: a local MAC that is ready for it
+ * (zebra_evpn_mac_is_ready_for_bgp()) and that the freeze does not hold.
+ * Every update keeps BGP at that, and the replay to BGP sends by it.
+ */
+bool zebra_evpn_mac_for_bgp(const struct zebra_mac *mac);
+/*
+ * Duplicate address detection lets mac go, by its recovery timer or a
+ * clear: mac is no duplicate anymore, and none of its neighbors is
+ * (zebra_evpn_neigh_dad_release()). A remote MAC the freeze held comes
+ * into the kernel, a local one goes to BGP if it is ready for it.
+ */
+void zebra_evpn_mac_dad_release(struct zebra_evpn *zevpn, struct zebra_mac *mac);
 /* The freeze policy changed: mac follows it, as zebra_evpn_neigh_dad_policy(). */
-void zebra_evpn_mac_dad_policy(struct zebra_evpn *zevpn, struct zebra_mac *mac, bool was_frozen);
+void zebra_evpn_mac_dad_policy(struct zebra_evpn *zevpn, struct zebra_mac *mac, bool old_freeze);
 int zebra_evpn_rem_mac_install(struct zebra_evpn *zevi, struct zebra_mac *mac,
 			       bool was_static);
 void zebra_evpn_deref_ip2mac(struct zebra_evpn *zevi, struct zebra_mac *mac);
@@ -263,11 +281,14 @@ void zebra_evpn_mac_send_add_del_to_client(struct zebra_mac *mac,
 
 void zebra_evpn_mac_del_all(struct zebra_evpn *zevi, int uninstall, int upd_client, uint32_t flags,
 			    struct l2vni_walk_ctx *l2_wctx);
-int zebra_evpn_mac_send_add_to_client(vni_t vni, const struct ethaddr *macaddr,
-				      uint32_t mac_flags, uint32_t seq,
-				      struct zebra_evpn_es *es);
-int zebra_evpn_mac_send_del_to_client(vni_t vni, const struct ethaddr *macaddr,
-				      uint32_t flags, bool force);
+/*
+ * Tell BGP the local MAC mac, with its sequence number and ES. Nothing is
+ * sent for a MAC the freeze holds (zebra_evpn_mac_frozen()): no caller
+ * can advertise a frozen duplicate.
+ */
+int zebra_evpn_mac_send_add_to_client(const struct zebra_mac *mac);
+/* Take the local MAC mac from BGP. */
+int zebra_evpn_mac_send_del_to_client(const struct zebra_mac *mac, bool force);
 void zebra_evpn_send_mac_list_to_client(struct zebra_evpn *zevi);
 struct zebra_mac *zebra_evpn_proc_sync_mac_update(struct zebra_evpn *zevi,
 						  const struct ethaddr *macaddr,

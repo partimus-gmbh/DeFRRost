@@ -644,7 +644,6 @@ bool zebra_evpn_rcv_mac_is_remote_static(const struct zebra_evpn *zevpn,
  */
 static void zebra_evpn_rcv_default_gateway_apply(struct zebra_evpn *zevpn)
 {
-	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
 	struct zebra_evpn_rcv_route **rs = NULL, **rp, *r;
 	const struct zebra_mac *done = NULL;
 
@@ -660,8 +659,7 @@ static void zebra_evpn_rcv_default_gateway_apply(struct zebra_evpn *zevpn)
 			continue;
 		mac = zebra_evpn_mac_lookup(zevpn, &r->mac);
 		if (!mac || mac == done || !CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) ||
-		    CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) ||
-		    (zvrf && zvrf->dad_freeze && CHECK_FLAG(mac->flags, ZEBRA_MAC_DUPLICATE)))
+		    CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) || zebra_evpn_mac_frozen(mac))
 			continue;
 		done = mac;
 		zebra_evpn_rem_mac_install(zevpn, mac, false /*was_static*/);

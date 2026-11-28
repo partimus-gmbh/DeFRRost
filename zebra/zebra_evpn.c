@@ -1421,9 +1421,7 @@ void zebra_evpn_rem_macip_uninstall(struct zebra_evpn *zevpn, const struct ethad
 		 * as LOCAL and reachable, avoid deleting this entry instead
 		 * use kerenel local entry to update during unfreeze time.
 		 */
-		if (zvrf->dad_freeze
-		    && CHECK_FLAG(mac->flags, ZEBRA_MAC_DUPLICATE)
-		    && CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE)) {
+		if (zebra_evpn_mac_frozen(mac) && CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE)) {
 			if (IS_ZEBRA_DEBUG_VXLAN)
 				zlog_debug(
 					"%s: MAC %pEA (flags 0x%x) is remote and duplicate, read kernel for local entry",

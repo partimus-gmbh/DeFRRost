@@ -72,7 +72,7 @@ struct zebra_neigh {
  */
 #define ZEBRA_NEIGH_IRB		0x08
 #define ZEBRA_NEIGH_ROUTER_FLAG 0x10
-#define ZEBRA_NEIGH_DUPLICATE 0x20
+/* 0x20 is free: a duplicate is no flag, see dad_duplicate */
 #define ZEBRA_NEIGH_SVI_IP 0x40
 /* rxed from an ES peer */
 #define ZEBRA_NEIGH_ES_PEER_ACTIVE 0x80
@@ -107,7 +107,12 @@ struct zebra_neigh {
 	/* list of hosts pointing to this remote NH entry */
 	struct host_rb_tree_entry host_rb;
 
-	/* Duplicate ip detection */
+	/*
+	 * Duplicate ip detection. Its state is none of the flags above:
+	 * a sync update from an ES peer builds the flags anew, and neither
+	 * that nor any other update of the neighbor ends a freeze.
+	 */
+	bool dad_duplicate;
 	uint32_t dad_count;
 
 	struct event *dad_ip_auto_recovery_timer;
@@ -243,12 +248,33 @@ int remote_neigh_count(struct zebra_mac *zmac);
  */
 bool zebra_evpn_neigh_frozen(const struct zebra_neigh *n);
 /*
- * The freeze policy changed (dup-addr-detection freeze): n, frozen before
- * if was_frozen, follows it. Released, a remote one is installed and a
- * local one advertised. Held now, a remote one leaves the kernel and a
- * local one BGP. The recovery timer is the policy's now.
+ * BGP has n: a local neighbor that is ready for it
+ * (zebra_evpn_neigh_is_ready_for_bgp()) and that the freeze does not
+ * hold. Every update keeps BGP at that, and the replay to BGP sends by it.
  */
-void zebra_evpn_neigh_dad_policy(struct zebra_evpn *zevpn, struct zebra_neigh *n, bool was_frozen);
+bool zebra_evpn_neigh_for_bgp(struct zebra_neigh *n);
+/*
+ * Forget n's duplicate address detection: the duplicate flag, its moves
+ * and its recovery timer. The kernel and BGP keep what they have of n
+ * (zebra_evpn_neigh_dad_release() for an entry that stays).
+ */
+void zebra_evpn_neigh_dad_clear(struct zebra_neigh *n);
+/*
+ * Duplicate address detection lets n go, by its recovery timer or a
+ * clear: n is no duplicate anymore, a remote one the freeze held comes
+ * into the kernel, a local one goes to BGP if it is ready for it (its MAC
+ * local here, active).
+ */
+void zebra_evpn_neigh_dad_release(struct zebra_evpn *zevpn, struct zebra_neigh *n);
+/*
+ * The freeze policy changed (dup-addr-detection freeze), duplicates were
+ * frozen before if old_freeze: n, a duplicate still, follows the policy
+ * it has now. Released, a remote one comes into the kernel and a local
+ * one goes to BGP if it is ready for it. Held now, a remote one leaves
+ * the kernel and a local one is withdrawn from BGP. Its recovery timer is
+ * the policy's.
+ */
+void zebra_evpn_neigh_dad_policy(struct zebra_evpn *zevpn, struct zebra_neigh *n, bool old_freeze);
 int zebra_evpn_rem_neigh_install(struct zebra_evpn *zevpn,
 				 struct zebra_neigh *n, bool was_static);
 /*
@@ -262,13 +288,14 @@ void zebra_evpn_neigh_kernel_restore(struct zebra_evpn *zevpn, struct interface 
 void zebra_evpn_install_neigh_hash(struct zebra_evpn *zevpn, struct zebra_neigh *n);
 int zebra_evpn_neigh_uninstall(struct zebra_evpn *zevpn, struct zebra_neigh *n);
 void zebra_evpn_neigh_release_mac(struct zebra_evpn *zevpn, struct zebra_mac *mac);
-int zebra_evpn_neigh_send_add_to_client(vni_t vni, const struct ipaddr *ip,
-					const struct ethaddr *macaddr,
-					struct zebra_mac *zmac,
-					uint32_t neigh_flags, uint32_t seq);
-int zebra_evpn_neigh_send_del_to_client(vni_t vni, struct ipaddr *ip,
-					struct ethaddr *macaddr, uint32_t flags,
-					int state, bool force);
+/*
+ * Tell BGP the local neighbor n, with its sequence number and its MAC's
+ * ES. Nothing is sent for a neighbor the freeze holds
+ * (zebra_evpn_neigh_frozen()): no caller can advertise a frozen duplicate.
+ */
+int zebra_evpn_neigh_send_add_to_client(const struct zebra_neigh *n);
+/* Take the local neighbor n from BGP. */
+int zebra_evpn_neigh_send_del_to_client(struct zebra_neigh *n, int state, bool force);
 bool zebra_evpn_neigh_is_bgp_seq_ok(struct zebra_evpn *zevpn,
 				    struct zebra_neigh *n,
 				    const struct ethaddr *macaddr, uint32_t seq,

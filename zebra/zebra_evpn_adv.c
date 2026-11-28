@@ -275,6 +275,8 @@ static struct zebra_mac *zebra_evpn_adv_mac_set(struct zebra_evpn *zevpn,
 		UNSET_FLAG(mac->flags, ZEBRA_MAC_IRB_ANYCAST);
 	mac->fwd_info.local.ifindex = entry->ifindex;
 	mac->fwd_info.local.vid = vni ? vni->access_vlan : 0;
+	/* a set's MAC is static, it does not move: sequence 0, as its routes say */
+	mac->loc_seq = 0;
 	/* the peers' routes on the MAC are refused from now on */
 	if (!was_irb)
 		zebra_evpn_rcv_owner_changed(zevpn, &entry->macaddr, NULL);
@@ -323,8 +325,7 @@ static void zebra_evpn_adv_macip_add(struct zebra_evpn *zevpn,
 		zebra_evpn_rcv_owner_taking(zevpn, NULL, &entry->ip);
 	/* exported before, held now */
 	if (!entry->export && cached && cached->export && owned)
-		zebra_evpn_neigh_send_del_to_client(zevpn->vni, &n->ip, &n->emac, n->flags,
-						    ZEBRA_NEIGH_ACTIVE, false /* force */);
+		zebra_evpn_neigh_send_del_to_client(n, ZEBRA_NEIGH_ACTIVE, false /* force */);
 
 	mac = zebra_evpn_adv_mac_set(zevpn, entry);
 	if (entry->unique)
@@ -339,7 +340,7 @@ static void zebra_evpn_adv_macip_add(struct zebra_evpn *zevpn,
 		zlog_debug("VNI %u: %s IRB %s MAC %pEA IP %pIA", zevpn->vni,
 			   entry->export ? "advertising" : "holding",
 			   entry->unique ? "unique" : "anycast", &entry->macaddr, &entry->ip);
-	zebra_evpn_neigh_send_add_to_client(zevpn->vni, &n->ip, &n->emac, n->mac, n->flags, 0);
+	zebra_evpn_neigh_send_add_to_client(n);
 }
 
 static void zebra_evpn_adv_macip_del(struct zebra_evpn *zevpn,
@@ -356,8 +357,7 @@ static void zebra_evpn_adv_macip_del(struct zebra_evpn *zevpn,
 		zlog_debug("VNI %u: withdrawing IRB MAC %pEA IP %pIA", zevpn->vni, &n->emac,
 			   &entry->ip);
 	if (!CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB_HELD))
-		zebra_evpn_neigh_send_del_to_client(zevpn->vni, &n->ip, &n->emac, n->flags,
-						    ZEBRA_NEIGH_ACTIVE, false /* force */);
+		zebra_evpn_neigh_send_del_to_client(n, ZEBRA_NEIGH_ACTIVE, false /* force */);
 	mac = n->mac;
 	zebra_evpn_neigh_del(zevpn, n);
 	/* the peers' route kept for the address may go in now */
@@ -375,7 +375,7 @@ static void zebra_evpn_adv_mac_only_add(struct zebra_evpn *zevpn,
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("VNI %u: advertising IRB %s MAC %pEA (MAC-only)", zevpn->vni,
 			   entry->unique ? "unique" : "anycast", &entry->macaddr);
-	zebra_evpn_mac_send_add_to_client(zevpn->vni, &mac->macaddr, mac->flags, 0, NULL);
+	zebra_evpn_mac_send_add_to_client(mac);
 }
 
 static void zebra_evpn_adv_mac_only_del(struct zebra_evpn *zevpn, const struct ethaddr *macaddr)
@@ -388,7 +388,7 @@ static void zebra_evpn_adv_mac_only_del(struct zebra_evpn *zevpn, const struct e
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("VNI %u: withdrawing IRB MAC %pEA (MAC-only)", zevpn->vni, macaddr);
 	UNSET_FLAG(mac->flags, ZEBRA_MAC_IRB_MAC_ONLY);
-	zebra_evpn_mac_send_del_to_client(zevpn->vni, &mac->macaddr, mac->flags, false);
+	zebra_evpn_mac_send_del_to_client(mac, false);
 	zebra_evpn_adv_mac_release(zevpn, mac);
 }
 
@@ -426,11 +426,10 @@ static bool zebra_evpn_adv_entry_is_current(struct zebra_evpn *zevpn,
 
 static void zebra_evpn_adv_withdraw_mac_cb(struct hash_bucket *bucket, void *arg)
 {
-	struct zebra_evpn *zevpn = arg;
 	struct zebra_mac *mac = bucket->data;
 
 	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
-		zebra_evpn_mac_send_del_to_client(zevpn->vni, &mac->macaddr, mac->flags, false);
+		zebra_evpn_mac_send_del_to_client(mac, false);
 }
 
 /* Withdraw every local MAC and MAC/IP route of the EVPN. */
@@ -440,8 +439,7 @@ static void zebra_evpn_adv_withdraw_local(struct zebra_evpn *zevpn)
 
 	frr_each (zebra_neigh_db, zevpn->neigh_table, n) {
 		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) && IS_ZEBRA_NEIGH_ACTIVE(n))
-			zebra_evpn_neigh_send_del_to_client(zevpn->vni, &n->ip, &n->emac, n->flags,
-							    n->state, false);
+			zebra_evpn_neigh_send_del_to_client(n, n->state, false);
 	}
 	if (zevpn->mac_table)
 		hash_iterate(zevpn->mac_table, zebra_evpn_adv_withdraw_mac_cb, zevpn);

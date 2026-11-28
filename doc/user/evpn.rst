@@ -806,6 +806,17 @@ IRB device, the kernel's neighbors with it are not learned.
    is also logged (``EC_ZEBRA_EVPN_RECEIVE_CONFLICT``), at most once a
    minute per reason and bridge domain.
 
+``dup-addr-detection freeze`` (bgpd, ``address-family l2vpn evpn``)
+   A MAC or address that duplicate address detection froze is held out: a
+   peer's stays out of the kernel and the node's own out of BGP, its
+   routes withdrawn, until the freeze time passes, ``clear evpn dup-addr``
+   or the freeze is taken away. A MAC frozen as a peer's takes the node's
+   addresses on it out of BGP too, an address is advertised only with its
+   MAC local on the node. Recovering or clearing a MAC recovers the
+   addresses on it. A change of the freeze, on, off or its time, applies
+   to the duplicates there are. Without the freeze a duplicate is reported
+   and nothing is held.
+
 ``evpn receive default-gateway-community`` of a domain or a bridge domain
    ``ignore`` (unset) gives the Default Gateway community no meaning on
    receive: only the static flag protects a gateway. ``as-static`` counts a
