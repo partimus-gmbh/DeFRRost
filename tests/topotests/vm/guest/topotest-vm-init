@@ -5,9 +5,10 @@
 #
 # Init of the topotest VM, started by tini as PID 1 like docker --init.
 # Sets up what a privileged docker container provides, mounts the
-# shares at the paths frr-topotests.sh uses, runs the job that run.sh
-# wrote to the logs share and powers off. The job's output goes to
-# hvc0, which run.sh passes to its stdout.
+# shares, puts the tree and the build cache at the paths
+# frr-topotests.sh uses, runs the job that run.sh wrote to the logs
+# share and powers off. The job's output goes to hvc0, which run.sh
+# passes to its stdout.
 
 out=/dev/hvc0
 [ -c "$out" ] || out=/dev/console
@@ -17,7 +18,7 @@ say() { echo "topotest-vm: $*"; }
 
 halt() {
 	sync
-	umount /tmp /root/persist /root/host-frr 2>/dev/null
+	umount /root/host-frr /tmp /root/persist 2>/dev/null
 	echo 1 > /proc/sys/kernel/sysrq
 	echo o > /proc/sysrq-trigger
 	# The power off runs asynchronously and takes the root disk away,
@@ -84,12 +85,13 @@ if grep -qw topotest.pve /proc/cmdline; then
 else
 	pve=0
 	while read -r tag dir mode; do
+		mkdir -p "$dir"
 		mount -t virtiofs -o "$mode" "$tag" "$dir" || {
 			say "cannot mount the $tag share on $dir"
 			halt
 		}
 	done <<-'EOF'
-	frr /root/host-frr ro
+	frr /run/topotest-src ro
 	persist /root/persist rw
 	logs /tmp rw
 	EOF
@@ -163,10 +165,20 @@ echo "TOPOTEST-VM-READY $(cut -d' ' -f1 /proc/uptime)"
 # The job writes to a pipe like in docker without -t, not to the
 # console tty: no colors, no progress bars, no CR LF line ends.
 stty -F "$out" -onlcr 2>/dev/null
+# The tree under test goes to /root/host-frr: as it is for a command
+# without the FRR build, else as the copy that topotest-vm-job keeps
+# next to the build cache, which it prepares for this tree.
 if [ "${TOPOTEST_VM_RAW:-0}" = 1 ]; then
+	mount --bind /run/topotest-src /root/host-frr
 	"$@"
-else
+elif topotest-vm-job tree /run/topotest-src /tmp/git-ls-files "$job"; then
 	bash /root/host-frr/tests/topotests/docker/inner/entrypoint.sh "$@"
+	rc=$?
+	topotest-vm-job finished
+	exit $rc
+else
+	say "cannot prepare the tree and the build cache"
+	exit 1
 fi 2>&1 | cat
 rc=${PIPESTATUS[0]}
 echo "$rc" > /tmp/.topotest-vm/rc

@@ -99,19 +99,26 @@ TOPOTEST_VM_KERNEL=6.18 TOPOTEST_LOGS=$TOPOTEST_VM_DIR/logs/x \
 current directory, so the tree under test does not need this directory.
 
 Inside the VM, three virtiofs shares sit where the container has its
-volumes: the FRR tree on `/root/host-frr` (read-only), the build cache
-on `/root/persist`, the logs on `/tmp`. The root disk is opened with
+volumes: the build cache on `/root/persist`, the logs on `/tmp`, and
+the FRR tree, which the guest copies into the build cache and puts on
+`/root/host-frr` (read-only). The root disk is opened with
 `snapshot=on`, every run starts from the built image.
 
 The build cache is kept between runs and may hold a build of another
-tree. The build (`docker/inner/compile_frr.sh`, shared with the docker
-runner) syncs the tree by content: a changed file gets the time it
+tree. It belongs to the runner, not to the tree under test, whose own
+build script (`docker/inner/compile_frr.sh`, of any version) runs on
+it. Before the job the guest (`guest/topotest-vm-job`, in both
+runners) copies the tracked files of the tree by content into
+`/root/persist/.topotest-tree`: a changed file gets the time it
 arrives, never the time it has in its tree, so make rebuilds what an
-older tree changes too, and files the tree no longer has are removed.
-A build that did not finish leaves a marker, the next one starts from
-scratch. The Proxmox VE guest keeps the tree under test next to the
-build cache and updates it the same way, so this also holds for a tree
-whose own build script predates it. A cache built with another rootfs
+older tree changes too. The files the last tree had and this one lacks
+go from the copy and from the build directory, which an older build
+script syncs without deleting, so pytest never collects a test the
+tree does not have. The build directory starts from scratch when the
+last job did not finish, and when the tree's build recipe
+(`compile_frr.sh`, `funcs.sh`) or the build options
+(`TOPOTEST_SANITIZER`, `TOPOTEST_DOC`) differ from the ones it was
+built with. A cache built with another rootfs
 is emptied at boot (the runners pass the rootfs checksum on the kernel
 command line). The guest stamps a build cache with that checksum and
 empties only a stamped or an empty directory: `run.sh` refuses a
