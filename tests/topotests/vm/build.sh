@@ -22,6 +22,8 @@ VMSRC=$(dirname "$(readlink -f "$0")")
 : "${TOPOTEST_VM_DIR:?TOPOTEST_VM_DIR must be set, see README.md}"
 # shellcheck source=pins.conf
 . "$VMSRC/pins.conf"
+# shellcheck source=guest-sum.sh
+. "$VMSRC/guest-sum.sh"
 
 out=$TOPOTEST_VM_DIR/out
 kernels=""
@@ -141,6 +143,7 @@ elif [ $bootcheck = 1 ]; then
 	fi
 	ln "$out/rootfs.img" "$stage/rootfs.img"
 	cp "$out/manifest/rootfs.img.sha256" "$stage/manifest/"
+	cp "$out/manifest/rootfs-guest.sha256" "$stage/manifest/" 2> /dev/null || true
 fi
 for k in $kernels; do
 	locks+=("$VMSRC/kernels/$k.lock")
@@ -173,6 +176,7 @@ for k in $kernels; do
 done
 if [ $rootfs = 1 ]; then
 	(cd "$stage" && sha256sum rootfs.img) > "$stage/manifest/rootfs.img.sha256"
+	guest_sum > "$stage/manifest/rootfs-guest.sha256"
 fi
 
 if [ $bootcheck = 1 ]; then
@@ -203,7 +207,8 @@ if [ $rootfs = 1 ]; then
 	mv -f "$stage/rootfs.tar" "$out/rootfs.tar"
 	mv -f "$stage/rootfs.img" "$out/rootfs.img"
 else
-	rm -f "$stage/rootfs.img" "$stage/manifest/rootfs.img.sha256"
+	rm -f "$stage/rootfs.img" "$stage/manifest/rootfs.img.sha256" \
+		"$stage/manifest/rootfs-guest.sha256"
 fi
 for f in "$stage"/manifest/*; do
 	mv -f "$f" "$out/manifest/"

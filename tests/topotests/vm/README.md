@@ -38,7 +38,9 @@ every other download is checked against a sha256 recorded here.
 - `pve.sh`, `pve.conf.example`: the Proxmox VE runner, see below.
 - `run.sh`: runs one job in a VM, the counterpart of
   `docker/frr-topotests.sh`. `idmap.sh` and `rm.sh`: the id map of the
-  shares, and removing what a VM wrote.
+  shares, and removing what a VM wrote. `guest-sum.sh`: the guest
+  scripts in the rootfs and the check that a rootfs has the current
+  ones.
 
 ## Rebuild
 
@@ -68,7 +70,10 @@ Then it runs the config check on every kernel and boots each one once
 with `guest/kernel-probe.sh`, which creates every link type, a nexthop
 object, MPLS and SRv6 routes and tc filters in a scratch namespace. The
 measured boot time goes to `out/kernels/<name>/boot-seconds`, `run.sh`
-derives its boot timeout from it. All of this happens in `out/.build`
+derives its boot timeout from it. `out/manifest/rootfs-guest.sha256`
+records the guest scripts the rootfs has (`guest-sum.sh`): `run.sh` and
+`pve.sh` refuse a rootfs with other guest scripts than their own, run
+`build.sh` after changing them. All of this happens in `out/.build`
 under an exclusive lock on `out/`: the outputs move into `out/` only
 after every check passed, the rootfs image together with its checksum
 in `out/manifest/rootfs.img.sha256`, and the runners read `out/` under

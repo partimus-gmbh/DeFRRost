@@ -44,6 +44,8 @@ shopt -s inherit_errexit
 
 VMSRC=$(dirname "$(readlink -f "$0")")
 TAG=frr-topotest-vm
+# shellcheck source=guest-sum.sh
+. "$VMSRC/guest-sum.sh"
 
 die() {
 	echo "pve: $*" >&2
@@ -370,6 +372,7 @@ upload_disk() {
 	fi
 	DISKSUM=$(cut -c1-12 "$OUT/manifest/rootfs.img.sha256")
 	[[ $DISKSUM =~ ^[0-9a-f]{12}$ ]] || die "no checksum in $OUT/manifest/rootfs.img.sha256"
+	guest_matches "$OUT" || die "the rootfs in $OUT has other guest scripts than $VMSRC, run build.sh"
 	d=$TOPOTEST_VM_DIR/pve-upload/rootfs-$DISKSUM
 	mkdir -p "$d"
 	exec 6> "$d/.lock"

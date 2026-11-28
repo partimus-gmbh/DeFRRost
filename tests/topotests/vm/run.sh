@@ -60,10 +60,16 @@ for f in "$K/vmlinuz" "$K/initramfs.img" "$K/release" "$OUT/rootfs.img"; do
 		exit 1
 	}
 done
+# shellcheck source=guest-sum.sh
+. "$VMSRC/guest-sum.sh"
 # A shared lock on the outputs for the whole run: build.sh replaces
 # them only when no VM uses them.
 exec 8>> "$OUT/.lock"
 flock -s 8
+guest_matches "$OUT" || {
+	echo "topotest-vm: the rootfs in $OUT has other guest scripts than $VMSRC, run build.sh" >&2
+	exit 1
+}
 
 kver=$(cat "$K/release")
 # The build cache belongs to one userland: the guest empties it when

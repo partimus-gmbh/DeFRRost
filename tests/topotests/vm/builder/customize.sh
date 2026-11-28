@@ -70,6 +70,7 @@ rm -f /etc/openvswitch/conf.db /etc/openvswitch/.conf.db.~lock~ \
 # VM has no network, root logs in without a password (the consoles
 # start a root shell anyway).
 mkdir -p /root/host-frr /root/persist /usr/lib/modules
+# The guest scripts, as listed in guest-sum.sh
 install -m 755 "$B/guest/topotest-vm-init" /usr/local/sbin/topotest-vm-init
 install -m 755 "$B/guest/topotest-vm-job" /usr/local/sbin/topotest-vm-job
 sed -i 's/^root:[^:]*:/root::/' /etc/shadow
