@@ -20,6 +20,7 @@
 #        pve.sh purge-uploads
 #        pve.sh builder-create NAME
 #        pve.sh builder-ip NAME
+#        pve.sh set-role NAME runner|builder
 #
 # A VM is ours only when all of these hold: its ID is in
 # PVE_VMID_MIN..PVE_VMID_MAX, its name starts with PVE_NAME_PREFIX, it
@@ -27,6 +28,10 @@
 # owner marker with PVE_OWNER_TOKEN. Every command that changes a VM
 # checks this again on the host, in the same SSH call, right before it
 # acts, and refuses (exit 3) when a check fails or cannot be made.
+#
+# Each VM of ours has one persistent role, the tag frr-topotest-role-
+# runner (create) or frr-topotest-role-builder (builder-create): run and
+# status act on runners only, builder-ip on builders only.
 #
 # run, stop and destroy first reserve the VM: an SSH session holds a
 # lock on the host until the command ends, a second caller is told the
@@ -140,6 +145,24 @@ prelude() {
 		local why
 		why=$(is_ours "$1") || refuse "refusing to touch VM $1: $why"
 	}
+	# The role of VM $1: its one frr-topotest-role-* tag, else none
+	vm_role() {
+		local r
+		r=$(qm config "$1" --current < /dev/null | sed -n 's/^tags: //p' | tr ';, ' '\n\n\n' |
+			sed -n 's/^frr-topotest-role-//p')
+		if [ "$(printf '%s\n' "$r" | grep -c .)" = 1 ]; then
+			echo "$r"
+		else
+			echo none
+		fi
+	}
+	# Our VM $1 has the role $2
+	require_role() {
+		local r
+		require_ours "$1"
+		r=$(vm_role "$1")
+		[ "$r" = "$2" ] || refuse "refusing to touch VM $1: its role is $r, not $2"
+	}
 	# Every VM ID of the cluster. Fails when the inventory cannot be
 	# read completely: a failed query is never taken for an empty
 	# cluster.
@@ -214,9 +237,11 @@ prelude() {
 		echo RESERVED
 		cat > /dev/null
 	}
-	# The caller holds the reservation of VM $1 for job $2
+	# The caller holds the reservation of VM $1 for job $2, and the VM
+	# has the role $3 when given
 	require_reserved() {
 		require_ours "$1"
+		[ -z "${3:-}" ] || require_role "$1" "$3"
 		[ "$(cat "$UP/.vm-$1.job" 2> /dev/null)" = "$2" ] ||
 			refuse "VM $1 is not reserved for job $2"
 		! flock -n "$UP/.vm-$1.lock" true ||
@@ -438,7 +463,7 @@ list)
 	for id in $ids; do
 		[ "$id" -ge "$MIN" ] && [ "$id" -le "$MAX" ] || continue
 		if why=$(is_ours "$id"); then
-			echo "$id $(qm config "$id" --current | sed -n "s/^name: //p") $(qm status "$id" | sed "s/status: //")"
+			echo "$id $(qm config "$id" --current | sed -n "s/^name: //p") $(vm_role "$id") $(qm status "$id" | sed "s/status: //")"
 		else
 			echo "$id NOT OURS: $why"
 		fi
@@ -470,7 +495,7 @@ create)
 	done
 	[ -n \"\$id\" ] || refuse 'no free VM ID in our range'
 	# qm create fails when the ID exists, it never overwrites a VM
-	qm create \$id --name '$name' --tags \"\$TAG;frr-topotest-disk-$DISKSUM\" --description \"\$MARKER\" \
+	qm create \$id --name '$name' --tags \"\$TAG;frr-topotest-role-runner;frr-topotest-disk-$DISKSUM\" --description \"\$MARKER\" \
 		--ostype l26 --cpu host --cores $PVE_CORES --memory $PVE_MEMORY \
 		--serial0 socket --vga std --agent enabled=1 \
 		--scsihw virtio-scsi-single \
@@ -490,6 +515,7 @@ run)
 	tree=${TOPOTEST_FRR:-$(git rev-parse --show-toplevel)}
 	short=${name#"$PVE_NAME_PREFIX"}
 	id=$(vmid_of "$short")
+	remote "require_role $id runner"
 	reserve "$id"
 	upload_disk
 	upload_kernel "$kernel"
@@ -509,7 +535,7 @@ run)
 	# which root disk it has, another one is replaced. The job ISO comes
 	# on stdin.
 	remote "
-	require_reserved $id $JOB
+	require_reserved $id $JOB runner
 	cfg=\$(qm config $id --current < /dev/null)
 	tags=\$(printf '%s\n' \"\$cfg\" | sed -n 's/^tags: //p' | tr ';, ' '\n\n\n')
 	# A job outlives the caller that started it: a running VM is stopped
@@ -517,37 +543,45 @@ run)
 	if [ \"\$(qm status $id < /dev/null)\" != 'status: stopped' ]; then
 		why=\$(gexec $id 60 /usr/local/sbin/topotest-vm-job idle 2>&1) ||
 			refuse \"VM $id may still run a job (\$why), see pve.sh status $short, end it with pve.sh stop $short\"
-		require_reserved $id $JOB
+		require_reserved $id $JOB runner
 		qm stop $id < /dev/null
 	fi
 	[ \"\$(qm status $id < /dev/null)\" = 'status: stopped' ] || refuse 'VM $id did not stop'
 	if ! grep -qxF 'frr-topotest-disk-$DISKSUM' <<< \"\$tags\"; then
+		# The root disk of a runner is a read-only volume of its own. It is
+		# swapped, and exactly the volume this swap detaches goes: no other
+		# volume of the VM is ever unlinked.
+		old=\$(printf '%s\n' \"\$cfg\" | sed -n 's/^scsi0: //p')
+		vol=\${old%%,*}
+		if ! [[ \$vol =~ ^\$STORAGE:vm-$id-disk-[0-9]+\$ ]] || [[ ,\$old, != *,ro=1,* ]]; then
+			refuse \"VM $id: scsi0 '\$old' is no read-only root disk of its own\"
+		fi
 		echo 'pve: VM $id gets the root disk $DISK' >&2
-		require_reserved $id $JOB
+		require_reserved $id $JOB runner
 		qm set $id --scsi0 \"\$STORAGE:0,import-from=\$UP/$DISK/rootfs.qcow2,iothread=1,ro=1\" < /dev/null > /dev/null
-		# the old root disk is left unused: only this VM's own volumes go
-		for u in \$(qm config $id < /dev/null | sed -n 's/^\\(unused[0-9]*\\): .*/\\1/p'); do
-			vol=\$(qm config $id < /dev/null | sed -n \"s/^\$u: //p\")
-			[[ \$vol =~ ^\$STORAGE:vm-$id-disk-[0-9]+\$ ]] || refuse \"VM $id: unused disk \$vol is not its own\"
-			require_reserved $id $JOB
+		u=\$(qm config $id < /dev/null | awk -v v=\"\$vol\" '\$1 ~ /^unused[0-9]+:\$/ && \$2 == v { print substr(\$1, 1, length(\$1) - 1) }')
+		if [ \"\$(printf '%s\n' \"\$u\" | grep -c .)\" = 1 ]; then
+			require_reserved $id $JOB runner
 			qm disk unlink $id --idlist \$u --force 1 < /dev/null > /dev/null
-		done
-		require_reserved $id $JOB
-		qm set $id --tags \"\$TAG;frr-topotest-disk-$DISKSUM\" < /dev/null > /dev/null
+		else
+			echo \"pve: VM $id: the old root disk \$vol is not unused once, left in place\" >&2
+		fi
+		require_reserved $id $JOB runner
+		qm set $id --tags \"\$TAG;frr-topotest-role-runner;frr-topotest-disk-$DISKSUM\" < /dev/null > /dev/null
 	fi
 	if ! printf '%s\n' \"\$cfg\" | grep -q '^scsi1: .*serial=topotest-cache'; then
 		! printf '%s\n' \"\$cfg\" | grep -q '^scsi1: ' || refuse 'VM $id has a scsi1 that is no build cache'
 		echo 'pve: VM $id gets a build cache disk' >&2
-		require_reserved $id $JOB
+		require_reserved $id $JOB runner
 		qm set $id --scsi1 \"\$STORAGE:$PVE_CACHE_GB,iothread=1,serial=topotest-cache\" < /dev/null > /dev/null
 	fi
-	require_reserved $id $JOB
+	require_reserved $id $JOB runner
 	path=\$(iso_path $id)
 	cat > \"\$path.part\"
 	mv \"\$path.part\" \"\$path\"
-	require_reserved $id $JOB
+	require_reserved $id $JOB runner
 	qm set $id --args \"$args\" --ide2 \"\$ISOSTORE:iso/\$(iso_name $id),media=cdrom\" < /dev/null > /dev/null
-	require_reserved $id $JOB
+	require_reserved $id $JOB runner
 	qm start $id < /dev/null
 	# The guest agent answers once the guest init runs
 	for i in \$(seq 180); do
@@ -556,12 +590,12 @@ run)
 		sleep 1
 	done
 	echo 'pve: VM $id did not come up, its console: qm terminal $id' >&2
-	require_reserved $id $JOB
+	require_reserved $id $JOB runner
 	qm stop $id < /dev/null
 	exit 3
 	" < "$stage/job.iso"
 	rm -rf "$stage"
-	remote "require_reserved $id $JOB; gexec $id 300 /usr/local/sbin/topotest-vm-job start $JOB"
+	remote "require_reserved $id $JOB runner; gexec $id 300 /usr/local/sbin/topotest-vm-job start $JOB"
 	echo "pve: job started, progress: $0 status $short, console: qm terminal $id"
 
 	# Follow the job output until the job ends. A lost agent reply is
@@ -599,7 +633,7 @@ run)
 	rm -rf "$stage"
 	mkdir -p "$stage"
 	remote "
-	require_reserved $id $JOB
+	require_reserved $id $JOB runner
 	for p in $(echo "$parts" | tr '\n' ' '); do
 		sum=\${p%%=*}
 		f=/run/topotest-vm-out/\${p#*=}
@@ -621,7 +655,7 @@ status)
 	# the last lines of the job output, through the guest agent
 	id=$(vmid_of "${1:-}")
 	remote "
-	require_ours $id
+	require_role $id runner
 	if [ \"\$(qm status $id < /dev/null)\" != 'status: running' ]; then
 		echo 'pve: VM $id is stopped'
 		exit 0
@@ -721,7 +755,7 @@ builder-create)
 	[ -n \"\$id\" ] || refuse 'no free VM ID in our range'
 	keyf=\$(mktemp)
 	printf '%s\n' '$key' > \"\$keyf\"
-	qm create \$id --name '$name' --tags \"\$TAG\" --description \"\$MARKER\" \
+	qm create \$id --name '$name' --tags \"\$TAG;frr-topotest-role-builder\" --description \"\$MARKER\" \
 		--ostype l26 --cpu host --cores $PVE_BUILDER_CORES --memory $PVE_BUILDER_MEMORY \
 		--serial0 socket --vga serial0 --agent enabled=1 \
 		--scsihw virtio-scsi-single \
@@ -745,9 +779,27 @@ builder-ip)
 	# the IPv4 address of a build VM, through its guest agent
 	id=$(vmid_of "${1:-}")
 	remote "
-	require_ours $id
+	require_role $id builder
 	qm guest cmd $id network-get-interfaces < /dev/null |
 		python3 -c 'import json, sys; a = [x[\"ip-address\"] for i in json.load(sys.stdin) if i.get(\"name\") != \"lo\" for x in i.get(\"ip-addresses\", []) if x.get(\"ip-address-type\") == \"ipv4\"]; print(a[0]) if a else sys.exit(1)'
+	"
+	;;
+set-role)
+	# the role of a VM made before roles existed: only a VM without one
+	# gets it, a role is never changed
+	id=$(vmid_of "${1:-}")
+	role=${2:-}
+	case "$role" in runner | builder) ;; *) die "usage: pve.sh set-role NAME runner|builder" ;; esac
+	reserve "$id"
+	remote "
+	require_reserved $id $JOB
+	[ \"\$(vm_role $id)\" = none ] || refuse \"VM $id has the role \$(vm_role $id) already\"
+	! qm config $id --current < /dev/null | sed -n 's/^tags: //p' | tr ';, ' '\n\n\n' | grep -q '^frr-topotest-role-' ||
+		refuse 'VM $id has more than one role tag, fix its tags by hand'
+	tags=\$(qm config $id --current < /dev/null | sed -n 's/^tags: //p')
+	require_reserved $id $JOB
+	qm set $id --tags \"\$tags;frr-topotest-role-$role\" < /dev/null > /dev/null
+	echo \"pve: VM $id is a $role\"
 	"
 	;;
 *)

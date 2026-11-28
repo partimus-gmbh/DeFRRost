@@ -198,7 +198,8 @@ for development. A VM has two disks and no network:
   The guest mounts it under an overlay with a tmpfs (`PVE_TMPFS`) on
   top, so the logs live in RAM. The VM's tag
   `frr-topotest-disk-<checksum>` records which rootfs it has, `run`
-  replaces the disk of a VM that has another one (a rebuilt rootfs).
+  replaces the disk of a VM that has another one (a rebuilt rootfs) and
+  unlinks exactly the volume this swap detached, never another one.
 - the build cache disk (`PVE_CACHE_GB`, SCSI serial `topotest-cache`)
   on `/root/persist` keeps the FRR build and the tree under test across
   boots, so a VM switches kernels without building FRR again. `run`
@@ -234,7 +235,8 @@ SeaBIOS), with standard VGA, VirtIO SCSI single and the agent enabled.
   verified against its checksums on the host before it is moved into
   place and recorded in `published`. A published upload is reused,
   never replaced.
-- `pve.sh create NAME` creates the VM `<prefix>NAME`.
+- `pve.sh create NAME` creates the VM `<prefix>NAME` with the role
+  runner.
 - `TOPOTEST_VM_KERNEL=K TOPOTEST_LOGS=DIR pve.sh run NAME [args]`
   reserves the VM, stops it, brings it to the current disks, kernel K
   and the job ISO, boots it, runs the job and unpacks the results into
@@ -263,8 +265,9 @@ SeaBIOS), with standard VGA, VirtIO SCSI single and the agent enabled.
 - `pve.sh builder-create NAME` makes a build VM for kernels from the
   Debian cloud image of `builder-image.lock`: network on `PVE_BRIDGE`,
   a disk of its own, cloud-init with the key `PVE_BUILDER_SSH_KEY` for
-  the image's user `debian`. It prints the address cloud-init reports,
-  `pve.sh builder-ip NAME` asks the guest agent once it is installed.
+  the image's user `debian`, with the role builder. It prints the
+  address cloud-init reports, `pve.sh builder-ip NAME` asks the guest
+  agent once it is installed.
 
 A VM is the runner's only when all checks pass: the ID is in the
 configured range, the name has the prefix, the VM carries the tag
@@ -272,7 +275,12 @@ configured range, the name has the prefix, the VM carries the tag
 with the token of the local configuration. Every command that changes
 a VM runs these checks on the host in the same SSH call, right before
 it acts, and refuses with exit code 3 when one fails or cannot be
-made. The job ISO of a VM is named `<prefix>vm<ID>-<owner token>.iso`,
+made. Each VM also has one persistent role, the tag
+`frr-topotest-role-runner` or `frr-topotest-role-builder`, set when it
+is created: `run` and `status` act only on a runner, `builder-ip` only
+on a builder, so no run ever touches the disk of a build VM. `pve.sh
+set-role NAME runner|builder` gives a VM made before roles existed its
+role, it never changes one. The job ISO of a VM is named `<prefix>vm<ID>-<owner token>.iso`,
 `pve.sh` writes and removes no other file in the ISO storage. A VM in the range that fails them stops all commands. `pve.sh
 check VMID` shows the result for one VM, it changes nothing.
 
