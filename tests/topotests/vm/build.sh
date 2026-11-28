@@ -6,7 +6,7 @@
 # Build the topotest VM from the pinned inputs: download and verify
 # them, build the rootfs image and the kernels with their initramfs in
 # the pinned builder container, check every kernel's config and boot
-# it once. See README.md.
+# it once, then publish the outputs. See README.md.
 #
 # usage: build.sh [--out DIR] [--kernels "NAME..."] [--kernel-dir NAME=DIR]...
 #                 [--no-rootfs] [--no-boot-check]
@@ -75,16 +75,26 @@ if [ -z "$kernels" ] && [ -z "$dirkernels" ]; then
 fi
 
 dl=$TOPOTEST_VM_DIR/downloads
-mkdir -p "$dl" "$out/manifest" "$TOPOTEST_VM_DIR/cache/apt" "$TOPOTEST_VM_DIR/logs"
+mkdir -p "$dl" "$out/manifest" "$out/kernels" "$TOPOTEST_VM_DIR/cache/apt" "$TOPOTEST_VM_DIR/logs"
 out=$(readlink -f "$out")
 start=$SECONDS
 
-# Running VMs hold a shared lock on their outputs (run.sh).
+# Whoever reads the outputs holds a shared lock on them (run.sh for the
+# whole run), the build holds it exclusively until the new outputs are
+# published.
 exec 8>> "$out/.lock"
 flock -x -n 8 || {
 	echo "F: VMs are running from $out, wait for them or use --out" >&2
 	exit 1
 }
+
+# Everything is built into a staging directory and checked there: the
+# boot checks run VMs from it. Only then the outputs move into $out,
+# the rootfs image together with its manifest, so a reader never sees
+# an image with the checksum of another one.
+stage=$out/.build
+rm -rf "$stage"
+mkdir -p "$stage/manifest" "$stage/kernels"
 
 log() { echo "=> build: $*"; }
 
@@ -110,8 +120,16 @@ fetch() {
 rm -f "$out/disk.img" "$out/manifest/disk.img.sha256" "$out/manifest/inputs.sha256"
 locks=()
 if [ $rootfs = 1 ]; then
-	: > "$out/manifest/rootfs-inputs.sha256.new"
+	: > "$stage/manifest/rootfs-inputs.sha256"
 	locks+=("$VMSRC/inputs.lock")
+elif [ $bootcheck = 1 ]; then
+	# the boot checks run the kernels with the rootfs of $out
+	if [ ! -r "$out/rootfs.img" ] || [ ! -r "$out/manifest/rootfs.img.sha256" ]; then
+		echo "F: no rootfs in $out for the boot checks, build without --no-rootfs" >&2
+		exit 1
+	fi
+	ln "$out/rootfs.img" "$stage/rootfs.img"
+	cp "$out/manifest/rootfs.img.sha256" "$stage/manifest/"
 fi
 for k in $kernels; do
 	locks+=("$VMSRC/kernels/$k.lock")
@@ -122,7 +140,7 @@ for lock in "${locks[@]}"; do
 		exit 1
 	}
 	m=""
-	[ "$lock" != "$VMSRC/inputs.lock" ] || m=$out/manifest/rootfs-inputs.sha256.new
+	[ "$lock" != "$VMSRC/inputs.lock" ] || m=$stage/manifest/rootfs-inputs.sha256
 	while read -r file sum url; do
 		case "$file" in "" | "#"*) continue ;; esac
 		fetch "$file" "$sum" "$url" "$m"
@@ -134,36 +152,50 @@ log "builder image $BUILDER_IMAGE"
 docker pull -q "$BUILDER_IMAGE" > /dev/null
 docker run --rm --privileged \
 	-e OWNER="$(id -u):$(id -g)" -e BUILD_ROOTFS="$rootfs" -e KERNELS="$kernels $dirkernels" \
-	-v "$VMSRC:/vm:ro" -v "$dl:/dl:ro" -v "$out:/out" "${kdirs[@]}" \
+	-v "$VMSRC:/vm:ro" -v "$dl:/dl:ro" -v "$stage:/out" "${kdirs[@]}" \
 	-v "$TOPOTEST_VM_DIR/cache/apt:/aptcache" \
 	"$BUILDER_IMAGE" bash /vm/builder/in-container.sh
 
 kernels="$kernels $dirkernels"
 for k in $kernels; do
-	"$VMSRC/check-kernel-config.sh" "$out/kernels/$k/config"
+	"$VMSRC/check-kernel-config.sh" "$stage/kernels/$k/config"
 done
+if [ $rootfs = 1 ]; then
+	(cd "$stage" && sha256sum rootfs.img) > "$stage/manifest/rootfs.img.sha256"
+fi
 
 if [ $bootcheck = 1 ]; then
-	# The boot checks run VMs from the new outputs.
-	flock -s 8
 	for k in $kernels; do
 		log "boot check of $k"
-		rm -f "$out/kernels/$k/boot-seconds"
 		blog=$TOPOTEST_VM_DIR/logs/boot-check-$k
 		rm -rf "$blog"
-		TOPOTEST_VM_OUT=$out TOPOTEST_VM_KERNEL=$k TOPOTEST_VM_RAW=1 \
+		TOPOTEST_VM_OUT=$stage TOPOTEST_VM_KERNEL=$k TOPOTEST_VM_RAW=1 \
 			TOPOTEST_VM_MEM=2048 TOPOTEST_VM_CPUS=2 TOPOTEST_LOGS=$blog \
 			TOPOTEST_FRR=$(readlink -f "$VMSRC/../../..") \
 			TOPOTEST_BUILDCACHE=$blog/persist \
 			"$VMSRC/run.sh" bash /root/host-frr/tests/topotests/vm/guest/kernel-probe.sh \
 			| tee "$blog.log"
-		awk '/^TOPOTEST-VM-READY/ { print $2 }' "$blog.log" > "$out/kernels/$k/boot-seconds"
-		log "$k booted in $(cat "$out/kernels/$k/boot-seconds") s"
+		awk '/^TOPOTEST-VM-READY/ { print $2 }' "$blog.log" > "$stage/kernels/$k/boot-seconds"
+		log "$k booted in $(cat "$stage/kernels/$k/boot-seconds") s"
 	done
 fi
 
+# Publish: each kernel directory is swapped whole, the rootfs image
+# goes last, the lock keeps readers out until all of it is in place.
+for k in $kernels; do
+	rm -rf "$out/kernels/.$k.old"
+	[ ! -e "$out/kernels/$k" ] || mv "$out/kernels/$k" "$out/kernels/.$k.old"
+	mv "$stage/kernels/$k" "$out/kernels/$k"
+	rm -rf "$out/kernels/.$k.old"
+done
 if [ $rootfs = 1 ]; then
-	mv "$out/manifest/rootfs-inputs.sha256.new" "$out/manifest/rootfs-inputs.sha256"
-	(cd "$out" && sha256sum rootfs.img) > "$out/manifest/rootfs.img.sha256"
+	mv -f "$stage/rootfs.tar" "$out/rootfs.tar"
+	mv -f "$stage/rootfs.img" "$out/rootfs.img"
+else
+	rm -f "$stage/rootfs.img" "$stage/manifest/rootfs.img.sha256"
 fi
+for f in "$stage"/manifest/*; do
+	mv -f "$f" "$out/manifest/"
+done
+rm -rf "$stage"
 log "done in $((SECONDS - start)) s, outputs in $out"

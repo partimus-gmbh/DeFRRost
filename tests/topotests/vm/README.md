@@ -68,7 +68,11 @@ Then it runs the config check on every kernel and boots each one once
 with `guest/kernel-probe.sh`, which creates every link type, a nexthop
 object, MPLS and SRv6 routes and tc filters in a scratch namespace. The
 measured boot time goes to `out/kernels/<name>/boot-seconds`, `run.sh`
-derives its boot timeout from it.
+derives its boot timeout from it. All of this happens in `out/.build`
+under an exclusive lock on `out/`: the outputs move into `out/` only
+after every check passed, the rootfs image together with its checksum
+in `out/manifest/rootfs.img.sha256`, and `run.sh` reads `out/` under
+a shared lock, so they never see one without the other.
 
 `build.sh --out DIR` builds into another directory, `--kernels "NAME..."`
 builds only some kernels, `--kernel-dir NAME=DIR` adds a kernel built
