@@ -1628,6 +1628,10 @@ int zebra_evpn_sync_mac_dp_install(struct zebra_mac *mac, bool set_inactive,
 		return -1;
 	}
 
+	/* the kernel's entry is inactive while zebra's is (rt_netlink.c) */
+	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL_INACTIVE))
+		set_inactive = true;
+
 	sticky = !!CHECK_FLAG(mac->flags, ZEBRA_MAC_STICKY);
 	if (force_clear_static)
 		set_static = false;
