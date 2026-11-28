@@ -14,7 +14,9 @@
 # --out is given, downloads are cached in $TOPOTEST_VM_DIR/downloads.
 # --kernel-dir adds kernel NAME built elsewhere: DIR holds vmlinuz,
 # config and modroot/lib/modules/<release>/ (make modules_install
-# INSTALL_MOD_PATH=DIR/modroot).
+# INSTALL_MOD_PATH=DIR/modroot). A NAME of kernels/ built this way
+# takes the place of the locked one. Each kernel is given once, by
+# --kernels or by --kernel-dir.
 
 set -eu -o pipefail
 
@@ -75,6 +77,33 @@ if [ -z "$kernels" ] && [ -z "$dirkernels" ]; then
 		kernels="$kernels $(basename "$f" .lock)"
 	done
 fi
+# Every kernel once, from one source, resolved before anything changes:
+# the build, the checks and the publication use this one list. A name
+# given twice would be published twice, the second time moving the
+# first one's output away.
+all=""
+add_kernel() {
+	case " $all " in *" $1 "*)
+		echo "F: kernel $1 is given more than once (--kernels, --kernel-dir), give it once" >&2
+		exit 1
+		;;
+	esac
+	all="$all $1"
+}
+for k in $dirkernels; do
+	add_kernel "$k"
+done
+for k in $kernels; do
+	[[ $k =~ ^[a-z0-9][a-z0-9.-]*$ ]] || {
+		echo "F: bad kernel name $k" >&2
+		exit 1
+	}
+	[ -r "$VMSRC/kernels/$k.lock" ] || {
+		echo "F: no lock file $VMSRC/kernels/$k.lock" >&2
+		exit 1
+	}
+	add_kernel "$k"
+done
 
 dl=$TOPOTEST_VM_DIR/downloads
 mkdir -p "$dl" "$out/manifest" "$out/kernels" "$TOPOTEST_VM_DIR/cache/apt"
@@ -165,13 +194,12 @@ log "all inputs verified"
 log "builder image $BUILDER_IMAGE"
 docker pull -q "$BUILDER_IMAGE" > /dev/null
 docker run --rm --privileged \
-	-e OWNER="$(id -u):$(id -g)" -e BUILD_ROOTFS="$rootfs" -e KERNELS="$kernels $dirkernels" \
+	-e OWNER="$(id -u):$(id -g)" -e BUILD_ROOTFS="$rootfs" -e KERNELS="$all" \
 	-v "$VMSRC:/vm:ro" -v "$dl:/dl:ro" -v "$stage:/out" "${kdirs[@]}" \
 	-v "$TOPOTEST_VM_DIR/cache/apt:/aptcache" \
 	"$BUILDER_IMAGE" bash /vm/builder/in-container.sh
 
-kernels="$kernels $dirkernels"
-for k in $kernels; do
+for k in $all; do
 	"$VMSRC/check-kernel-config.sh" "$stage/kernels/$k/config"
 done
 if [ $rootfs = 1 ]; then
@@ -180,7 +208,7 @@ if [ $rootfs = 1 ]; then
 fi
 
 if [ $bootcheck = 1 ]; then
-	for k in $kernels; do
+	for k in $all; do
 		log "boot check of $k"
 		# Its logs and build cache are this build's: they live in the
 		# staging directory, the logs go out with the kernel.
@@ -202,7 +230,7 @@ fi
 
 # Publish: each kernel directory is swapped whole, the rootfs image
 # goes last, the lock keeps readers out until all of it is in place.
-for k in $kernels; do
+for k in $all; do
 	rm -rf "$out/kernels/.$k.old"
 	[ ! -e "$out/kernels/$k" ] || mv "$out/kernels/$k" "$out/kernels/.$k.old"
 	mv "$stage/kernels/$k" "$out/kernels/$k"

@@ -82,7 +82,10 @@ a shared lock, so they never see one without the other.
 
 `build.sh --out DIR` builds into another directory, `--kernels "NAME..."`
 builds only some kernels, `--kernel-dir NAME=DIR` adds a kernel built
-elsewhere (see below), `--no-rootfs` keeps the existing rootfs.
+elsewhere (see below, a NAME of `kernels/` takes the place of the
+locked kernel), `--no-rootfs` keeps the existing rootfs. Each kernel is
+given once: a name given twice, or by both options, is refused before
+the build changes anything.
 `out/manifest/` records the rootfs inputs (`rootfs-inputs.sha256`, when
 the rootfs is built) and each kernel's inputs next to its outputs
 (`kernel-<name>.inputs.sha256`, `kernel-<name>.sha256`), so it
