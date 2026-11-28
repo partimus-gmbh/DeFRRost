@@ -294,9 +294,10 @@ SeaBIOS), with standard VGA, VirtIO SCSI single and the agent enabled.
   (VM and its ISO), `pve.sh prune-uploads` (uploads neither the current
   build nor a VM uses) and `pve.sh purge-uploads` (all uploads but the
   kernels the VMs boot) clean up, `pve.sh list` lists the VMs. Both
-  remove only what `published` records, only while no run or upload
-  is active, and only after the full VM inventory was read: a failed
-  inventory leaves every file.
+  remove only what `published` records, only while no run, upload,
+  `create` or `builder-create` is active (these hold the uploads from
+  the upload until the VM made from them exists), and only after the
+  full VM inventory was read: a failed inventory leaves every file.
 - `pve.sh builder-create NAME` makes a build VM for kernels from the
   Debian cloud image of `builder-image.lock`: network on `PVE_BRIDGE`,
   a disk of its own, cloud-init with the key `PVE_BUILDER_SSH_KEY` for

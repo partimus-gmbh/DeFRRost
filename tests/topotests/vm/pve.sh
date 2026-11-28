@@ -241,6 +241,15 @@ prelude() {
 		echo RESERVED
 		cat > /dev/null
 	}
+	# Hold the uploads until the caller closes our stdin, as a run does:
+	# pruning waits until the caller has made its VM from them.
+	hold_uploads() {
+		own_dir
+		exec 8< "$UP/.inuse"
+		flock -s 8
+		echo HELD
+		cat > /dev/null
+	}
 	# The caller holds the reservation of VM $1 for job $2, and the VM
 	# has the role $3 when given
 	require_reserved() {
@@ -335,6 +344,16 @@ reserve() {
 	coproc RES { remote "reserve_vm $1 $JOB" 2>&1; }
 	IFS= read -r -t 120 line <&"${RES[0]}" || true
 	[ "$line" = RESERVED ] || die "cannot reserve VM $1: $line"
+}
+
+# Hold the uploads on the host until this script ends: from the upload
+# of an artifact until the VM made from it exists, prune-uploads and
+# purge-uploads refuse to remove anything.
+hold_uploads() {
+	local line=""
+	coproc HOLD { remote "hold_uploads" 2>&1; }
+	IFS= read -r -t 120 line <&"${HOLD[0]}" || true
+	[ "$line" = HELD ] || die "cannot hold the uploads: $line"
 }
 
 # Publish the files $3... of local directory $2 as artifact $1, unless
@@ -510,6 +529,7 @@ upload)
 	;;
 create)
 	name=$(vmname "${1:-}")
+	hold_uploads
 	lock_out
 	upload_disk
 	unlock_out
@@ -788,6 +808,7 @@ builder-create)
 	d=$TOPOTEST_VM_DIR/pve-upload/builder-${sum512:0:12}
 	mkdir -p "$d"
 	ln -f "$dl/$file" "$d/builder.qcow2" 2> /dev/null || cp "$dl/$file" "$d/builder.qcow2"
+	hold_uploads
 	publish "$img" "$d" builder.qcow2
 	remote "
 	found=\$(find_vm '$name')
