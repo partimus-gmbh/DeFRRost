@@ -14,7 +14,8 @@ PVE_HOST=root@pve.example.net
 PVE_STORAGE=local-lvm
 
 # Directory on the host for the uploaded disk images and kernels. pve.sh
-# creates it and touches nothing else on the host file system.
+# works only in its subdirectory owner-<PVE_OWNER_TOKEN>, which it makes
+# with an owner marker, and touches nothing else on the host file system.
 PVE_DIR=/var/lib/frr-topotest-vm
 
 # VM ID range and name prefix of the runner's VMs. Pick a range no other

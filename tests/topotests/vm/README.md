@@ -201,8 +201,14 @@ SeaBIOS), with standard VGA, VirtIO SCSI single and the agent enabled.
   name prefix, VM size and tmpfs size. Copy it to
   `~/.config/frr-topotest-vm/pve.conf` (or set `TOPOTEST_PVE_CONF`) and
   keep it out of git. `pve.sh init` adds the owner token.
-- `pve.sh upload` converts the disk to compressed qcow2 and copies it
-  and the kernels to the host directory, once per version.
+- `pve.sh upload` converts the disk to compressed qcow2 and publishes
+  it and the kernels on the host, once per checksum. Everything goes
+  into `PVE_DIR/owner-<token>/`, which pve.sh makes with an owner
+  marker and refuses when the marker differs. An upload is published
+  under a lock per checksum from a staging directory of its own,
+  verified against its checksums on the host before it is moved into
+  place and recorded in `published`. A published upload is reused,
+  never replaced.
 - `pve.sh create NAME` creates the VM `<prefix>NAME`.
 - `TOPOTEST_VM_KERNEL=K TOPOTEST_LOGS=DIR pve.sh run NAME [args]` boots
   the VM on kernel K unless it already runs on it, swaps the job ISO,
@@ -213,8 +219,11 @@ SeaBIOS), with standard VGA, VirtIO SCSI single and the agent enabled.
   COMMAND...` runs a command in the guest.
 - VMs stay up between runs. `pve.sh stop NAME`, `pve.sh destroy NAME`
   (VM and its ISO), `pve.sh prune-uploads` (uploads neither the current
-  build nor a VM uses) and `pve.sh purge-uploads` (all uploads) clean
-  up, `pve.sh list` lists the VMs.
+  build nor a VM uses) and `pve.sh purge-uploads` (all uploads but the
+  kernels the VMs boot) clean up, `pve.sh list` lists the VMs. Both
+  remove only what `published` records, only while no run or upload
+  is active, and only after the full VM inventory was read: a failed
+  inventory leaves every file.
 
 A VM is the runner's only when all checks pass: the ID is in the
 configured range, the name has the prefix, the VM carries the tag
