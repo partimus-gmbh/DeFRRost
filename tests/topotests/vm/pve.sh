@@ -30,7 +30,9 @@
 #
 # run, stop and destroy first reserve the VM: an SSH session holds a
 # lock on the host until the command ends, a second caller is told the
-# VM is busy before anything changes.
+# VM is busy before anything changes. The job in the guest outlives a
+# lost caller, so run changes or stops a running VM only when its guest
+# reports that no job runs. stop and destroy end a job.
 
 set -eu -o pipefail
 shopt -s inherit_errexit
@@ -508,6 +510,12 @@ run)
 	cur=\$(printf '%s\n' \"\$cfg\" | sed -n 's/^args: //p')
 	tags=\$(printf '%s\n' \"\$cfg\" | sed -n 's/^tags: //p' | tr ';, ' '\n\n\n')
 	st=\$(qm status $id < /dev/null)
+	# A job outlives the caller that started it: a running VM is changed
+	# or stopped only when its guest says no job runs.
+	if [ \"\$st\" != 'status: stopped' ]; then
+		why=\$(gexec $id 60 /usr/local/sbin/topotest-vm-job idle 2>&1) ||
+			refuse \"VM $id may still run a job (\$why), see pve.sh status $short, end it with pve.sh stop $short\"
+	fi
 	disk_ok=0
 	! grep -qxF 'frr-topotest-disk-$DISKSUM' <<< \"\$tags\" || disk_ok=1
 	cache_ok=0
@@ -645,7 +653,15 @@ exec)
 stop)
 	id=$(vmid_of "${1:-}")
 	reserve "$id"
-	remote "require_reserved $id $JOB; qm stop $id < /dev/null"
+	# ends a running job, an idle guest writes its build cache out first
+	remote "
+	require_reserved $id $JOB
+	if [ \"\$(qm status $id < /dev/null)\" = 'status: running' ]; then
+		gexec $id 60 /usr/local/sbin/topotest-vm-job idle > /dev/null 2>&1 || true
+	fi
+	require_reserved $id $JOB
+	qm stop $id < /dev/null
+	"
 	;;
 destroy)
 	id=$(vmid_of "${1:-}")

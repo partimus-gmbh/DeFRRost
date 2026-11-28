@@ -19,6 +19,8 @@
 #                                    logs of the failing suites (all:
 #                                    every log)
 #   topotest-vm-job status [N]       state and the last N lines of output
+#   topotest-vm-job idle             fail while a job runs, else write
+#                                    the build cache out (before a stop)
 #
 # and for topotest-vm-init in the local VM (start uses them too)
 #
@@ -283,6 +285,16 @@ pack)
 	rm -f "$OUTD/stream.zst"
 	cat "$OUTD/manifest"
 	;;
+idle)
+	# pve.sh asks before it stops the VM or changes its disks or media:
+	# fails while a job runs, else writes the build cache out, so the
+	# stop loses nothing
+	exec 9> "$LOCK"
+	flock -n 9 || die "a job is being started"
+	running && die "job $(cat "$JOBF" 2> /dev/null) is running"
+	sync
+	echo idle
+	;;
 tree)
 	# topotest-vm-init (the tree on its share) and start
 	[ $# = 4 ] || die "usage: topotest-vm-job tree SRC LIST JOBFILE"
@@ -298,6 +310,6 @@ status)
 	df -h / | tail -1
 	;;
 *)
-	die "usage: topotest-vm-job start JOB|poll JOB OFFSET|pack JOB [all]|status [N]|tree SRC LIST JOBFILE|finished"
+	die "usage: topotest-vm-job start JOB|poll JOB OFFSET|pack JOB [all]|status [N]|idle|tree SRC LIST JOBFILE|finished"
 	;;
 esac

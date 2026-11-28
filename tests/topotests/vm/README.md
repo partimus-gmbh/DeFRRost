@@ -242,7 +242,11 @@ SeaBIOS), with standard VGA, VirtIO SCSI single and the agent enabled.
   runners. It prints the job output and exits with the job's exit code.
   The reservation is an SSH session that holds a lock on the host for
   the whole command, so a second `run`, `stop` or `destroy` of the VM
-  is refused as busy before it changes anything. The job carries an ID,
+  is refused as busy before it changes anything. The job in the guest
+  outlives a caller that is gone, so `run` stops or changes a running
+  VM only after its guest reported that no job runs (`topotest-vm-job
+  idle`), and refuses otherwise. `pve.sh stop` ends such a job. The
+  job carries an ID,
   the guest answers poll and pack only for it. `pve.sh status NAME`
   shows the state, the end of the output and the guest's memory use,
   `pve.sh exec NAME COMMAND...` runs a command in the guest.
