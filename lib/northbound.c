@@ -272,8 +272,8 @@ static int nb_node_validate_cb(const struct nb_node *nb_node,
 
 /*
  * A node at or below an F_NB_CB_FINISH_OBJECT node: the object's
- * apply_finish rebuilds the object, so the node needs no create, modify or
- * destroy callback of its own.
+ * apply_finish rebuilds the object, so the node needs no create, modify,
+ * destroy or move callback of its own.
  */
 static bool nb_node_in_object(const struct nb_node *nb_node)
 {
@@ -314,8 +314,7 @@ static unsigned int nb_node_validate_cbs(const struct nb_node *nb_node)
 	error += nb_node_validate_cb(nb_node, NB_CB_MODIFY, !!nb_node->cbs.modify, config_optional);
 	error += nb_node_validate_cb(nb_node, NB_CB_DESTROY, !!nb_node->cbs.destroy,
 				     config_optional);
-	error += nb_node_validate_cb(nb_node, NB_CB_MOVE, !!nb_node->cbs.move,
-				     false);
+	error += nb_node_validate_cb(nb_node, NB_CB_MOVE, !!nb_node->cbs.move, config_optional);
 	error += nb_node_validate_cb(nb_node, NB_CB_PRE_VALIDATE,
 				     !!nb_node->cbs.pre_validate, true);
 	error += nb_node_validate_cb(nb_node, NB_CB_APPLY_FINISH,
@@ -688,6 +687,115 @@ static inline void nb_config_diff_dnode_log(const char *context,
 #endif
 
 /*
+ * The instances of a list or leaf-list the user orders, below one parent,
+ * whose order or membership changes. The callbacks and mgmtd's messages to
+ * the daemons only know created, changed and deleted nodes, and a created
+ * one is appended. So such a list is handed over whole: every old instance
+ * deleted, then every new one created, in the new order.
+ */
+struct nb_diff_reordered {
+	const struct lyd_node *parent; /* in the diff, NULL at the top level */
+	const struct lysc_node *schema;
+};
+
+static bool nb_diff_is_reordered(const struct nb_diff_reordered *lists,
+				 const struct lyd_node *dnode)
+{
+	const struct nb_diff_reordered *l;
+
+	if (!lysc_is_userordered(dnode->schema))
+		return false;
+	darr_foreach_p (lists, l) {
+		if (l->parent == lyd_parent(dnode) && l->schema == dnode->schema)
+			return true;
+	}
+	return false;
+}
+
+/* The lists of the diff that nb_diff_is_reordered() describes. */
+static struct nb_diff_reordered *nb_diff_reordered_lists(const struct lyd_node *diff)
+{
+	struct nb_diff_reordered *lists = NULL;
+	const struct lyd_node *root, *dnode;
+
+	LY_LIST_FOR (diff, root) {
+		LYD_TREE_DFS_BEGIN (root, dnode) {
+			int op = nb_lyd_diff_get_op(dnode);
+
+			/*
+			 * An instance created or moved. One deleted leaves
+			 * the order of the others alone.
+			 */
+			if ((op == 'c' || op == 'r') && lysc_is_userordered(dnode->schema) &&
+			    !nb_diff_is_reordered(lists, dnode)) {
+				struct nb_diff_reordered *l = darr_append(lists);
+
+				l->parent = lyd_parent(dnode);
+				l->schema = dnode->schema;
+			}
+			/* what is below a created or deleted node comes with it */
+			if (op == 'c' || op == 'd')
+				LYD_TREE_DFS_continue = 1;
+			LYD_TREE_DFS_END(root, dnode);
+		}
+	}
+
+	/*
+	 * A list inside an instance of another one of these comes with that
+	 * instance: handing it over as well would create its entries twice,
+	 * once of them before their parent.
+	 */
+	for (uint i = 0; i < darr_len(lists);) {
+		const struct lyd_node *up;
+
+		for (up = lists[i].parent; up; up = lyd_parent(up)) {
+			if (nb_diff_is_reordered(lists, up))
+				break;
+		}
+		if (up)
+			darr_remove(lists, i);
+		else
+			i++;
+	}
+	return lists;
+}
+
+/* Hand a reordered list over: its old instances deleted, the new ones created. */
+static void nb_config_diff_reordered(const struct nb_config *config1,
+				     const struct nb_config *config2,
+				     const struct nb_diff_reordered *list, uint32_t *seq,
+				     struct nb_config_cbs *changes)
+{
+	const struct nb_config *configs[] = { config1, config2 };
+	const struct lyd_node *first, *dnode;
+	char *path = NULL;
+
+	if (list->parent)
+		path = lyd_path(list->parent, LYD_PATH_STD, NULL, 0);
+
+	for (int i = 0; i < 2; i++) {
+		first = configs[i]->dnode;
+		if (path) {
+			dnode = yang_dnode_get(configs[i]->dnode, path);
+			first = dnode ? lyd_child(dnode) : NULL;
+		}
+		LY_LIST_FOR (first, dnode) {
+			if (dnode->schema != list->schema)
+				continue;
+			if (i == 0)
+				nb_config_diff_deleted(dnode, seq, changes);
+			else if (dnode->schema->nodetype == LYS_LEAFLIST &&
+				 CHECK_FLAG(dnode->flags, LYD_DEFAULT) && dnode->schema->priv)
+				/* the schema defaults are back, as below */
+				nb_config_diff_leaflist_effective(dnode, seq, changes);
+			else
+				nb_config_diff_created(dnode, seq, changes);
+		}
+	}
+	free(path);
+}
+
+/*
  * Calculate the delta between two different configurations.
  *
  * NOTE: 'config1' is the reference DB, while 'config2' is
@@ -700,6 +808,7 @@ void nb_config_diff(const struct nb_config *config1,
 {
 	struct lyd_node *diff = NULL;
 	const struct lyd_node *root, *dnode;
+	struct nb_diff_reordered *reordered, *list;
 	struct lyd_node *target;
 	int op;
 	LY_ERR err;
@@ -737,11 +846,19 @@ void nb_config_diff(const struct nb_config *config1,
 
 	uint32_t seq = 0;
 
+	reordered = nb_diff_reordered_lists(diff);
+
 	LY_LIST_FOR (diff, root) {
 		LYD_TREE_DFS_BEGIN (root, dnode) {
-			op = nb_lyd_diff_get_op(dnode);
-
-			path = lyd_path(dnode, LYD_PATH_STD, NULL, 0);
+			if (nb_diff_is_reordered(reordered, dnode)) {
+				/* handed over whole below, with all that is in it */
+				LYD_TREE_DFS_continue = 1;
+				op = 0;
+				path = NULL;
+			} else {
+				op = nb_lyd_diff_get_op(dnode);
+				path = lyd_path(dnode, LYD_PATH_STD, NULL, 0);
+			}
 
 #if 0 /* Useful (noisy) when debugging diff code, and for improving later */
 			if (DEBUG_MODE_CHECK(&nb_dbg_cbs_config, DEBUG_MODE_ALL)) {
@@ -830,6 +947,10 @@ void nb_config_diff(const struct nb_config *config1,
 			LYD_TREE_DFS_END(root, dnode);
 		}
 	}
+
+	darr_foreach_p (reordered, list)
+		nb_config_diff_reordered(config1, config2, list, &seq, changes);
+	darr_free(reordered);
 
 	lyd_free_all(diff);
 }
