@@ -2165,12 +2165,13 @@ static void rtadv_prefix_reset(struct zebra_if *zif, struct rtadv_prefix *rp,
 		 * entry below has been freed.
 		 *
 		 * Only on a link that is advertising and operationally up,
+		 * and whose own configuration does not rest for an IRB,
 		 * since nothing else can carry the burst.  Skipped on global
 		 * RA cease (deprecate=false), which already signals
 		 * router-lifetime 0 per RFC 4861 6.2.5.
 		 */
 		if (deprecate && zif->rtadv.AdvSendAdvertisements && if_is_operative(zif->ifp) &&
-		    rprefix->AdvAutonomousFlag &&
+		    !rtadv_if_rests(zif->ifp) && rprefix->AdvAutonomousFlag &&
 		    !rtadv_flush_enqueue(zif, &rprefix->prefix, 0, 0, RTADV_MAX_FINAL_RTR_ADVERTS,
 					 true))
 			zlog_warn("%s(%s:%u): no room to deprecate %pFX before removal",
@@ -2319,11 +2320,16 @@ void rtadv_delete_prefix(struct zebra_if *zif, const struct prefix *p)
 	rtadv_prefix_reset(zif, &rp, NULL, true);
 }
 
-/* Both the interface's configuration and a sender want to advertise. */
+/*
+ * Both the interface's configuration and a sender want to advertise. The
+ * interface sends nothing from here on, so a withdrawal burst of its own
+ * cannot make progress: it would sit in "show interface" until it expires.
+ */
 static void rtadv_rests_warn(const struct interface *ifp)
 {
 	zlog_warn("%s(%s:%u): an IRB has the router advertisements of this link, the interface's own \"ipv6 nd\" configuration rests",
 		  ifp->name, ifp->vrf->name, ifp->ifindex);
+	rtadv_flush_clear(ifp->info);
 }
 
 /*
@@ -2808,7 +2814,13 @@ static int nd_dump_vty(struct vty *vty, json_object *json_if, struct interface *
 			vty_out(vty,
 				"  ND router advertisements are sent for an IRB, from %pI6. The interface's own settings rest.\n",
 				&zif->ra_sender->src);
+	} else if (!json_if && rtadv_if_rests(ifp)) {
+		/* with settings of its own, what follows reads as if it advertised */
+		vty_out(vty, "  ND router advertisements of this link are an IRB's.%s\n",
+			rtadv->AdvSendAdvertisements ? " The interface's own settings rest." : "");
 	}
+	if (json_if && rtadv_if_rests(ifp))
+		json_object_boolean_true_add(json_if, "ndRouterAdvertisementsOfIrb");
 
 	if (!json_if && rtadv->AdvSendAdvertisements) {
 		vty_out(vty,
@@ -3993,6 +4005,14 @@ DEFPY(clear_ipv6_nd_prefix, clear_ipv6_nd_prefix_cmd,
 	 */
 	if (ifp->ifindex == IFINDEX_INTERNAL || !if_is_operative(ifp)) {
 		vty_out(vty, "%% Interface %s is not operationally up\n", ifp->name);
+		return CMD_WARNING;
+	}
+
+	/* asked first: the link has advertisements, they are not the interface's */
+	if (rtadv_if_rests(ifp)) {
+		vty_out(vty,
+			"%% An IRB has the router advertisements of %s, retire the prefix in its router-advertisement configuration\n",
+			ifp->name);
 		return CMD_WARNING;
 	}
 
