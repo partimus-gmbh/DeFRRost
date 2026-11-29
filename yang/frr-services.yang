@@ -60,6 +60,10 @@ module frr-services {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-01 {
+    description
+      "irb/router-advertisement.";
+  }
   revision 2026-11-30 {
     description
       "The receive side: what a received Default Gateway community
@@ -280,6 +284,85 @@ module frr-services {
     }
     description
       "What an IRB address set advertises.";
+  }
+
+  typedef router-preference {
+    type enumeration {
+      enum low {
+        description
+          "Hosts prefer other routers.";
+      }
+      enum medium {
+        description
+          "The default.";
+      }
+      enum high {
+        description
+          "Hosts prefer this router.";
+      }
+    }
+    description
+      "Preference of a default router or of a route in router
+       advertisements (RFC 4191).";
+  }
+
+  typedef ra-lifetime {
+    type union {
+      type uint32 {
+        range "0..4294967294";
+      }
+      type enumeration {
+        enum infinite {
+          description
+            "Never expires.";
+        }
+      }
+    }
+    units "seconds";
+    description
+      "A lifetime carried in router advertisements.";
+  }
+
+  typedef ra-send-state {
+    type enumeration {
+      enum sending {
+        description
+          "This node sends router advertisements.";
+      }
+      enum disabled {
+        description
+          "admin-state disable.";
+      }
+      enum not-bound {
+        description
+          "The bridge domain has no SVI binding, see irb/svi-state.";
+      }
+      enum device-down {
+        description
+          "The device of the source set is down or protodown.";
+      }
+      enum standby {
+        description
+          "The source set has redundancy-mode external-vrrp and its device
+           lacks the source address: another node is active.";
+      }
+      enum no-device {
+        description
+          "No device has the MAC of the source set.";
+      }
+      enum wrong-vrf {
+        description
+          "The device of the source set is in another VRF than the SVI.";
+      }
+      enum no-source-address {
+        description
+          "The device of the source set lacks the source link-local, or
+           the address is still tentative.";
+      }
+    }
+    description
+      "Whether this node sends the router advertisements of an IRB, or
+       why not.";
   }
 
   typedef value-origin {
@@ -688,6 +771,496 @@ module frr-services {
                advertisement need 'resolved'.";
           }
 
+          container router-advertisement {
+            presence "Send IPv6 router advertisements.";
+            description
+              "IPv6 router advertisements (RFC 4861) on this bridge domain.
+               IPv6 hosts learn their default router only from them. One
+               address set is the source: its MAC is the source MAC, its
+               link-local the source address, and the node sends while the
+               device of the set has that address.
+
+               - source anycast <set>: every node that serves the set sends
+                 the same advertisements, so a host has one default router
+                 wherever it is attached and keeps it when it moves or one
+                 node stops sending. With redundancy-mode external-vrrp
+                 only the active node sends. This is the usual choice. No
+                 node announces that it stops: the others still serve the
+                 router, and hosts keep the default route and the routes
+                 through it. The nodes share no record of what they
+                 advertised. What is to be taken from hosts for certain
+                 is therefore said by the configuration of every node,
+                 which whichever node sends then advertises, also after a
+                 handover. To retire the whole router: router-lifetime 0
+                 and lifetime 0 for every route, every prefix and the
+                 DNS entries. To retire one route or prefix: its lifetime
+                 0 and nothing else changed. DNS servers and search
+                 domains have one lifetime and can only be retired
+                 together. Keep that configured until every node that
+                 reads send-state sending has sent three more
+                 advertisements to all nodes (sent-to-all-nodes). While
+                 no node reads sending, nothing is told. Only then take
+                 the entries out or switch the advertisements off. An
+                 entry taken straight out is withdrawn only by a node
+                 that advertised it and still sends on this bridge
+                 domain: enough while all nodes send and get the same
+                 commit. Not when the same commit stops the router or
+                 moves it to another bridge domain, and not with
+                 external-vrrp, where a standby node is silent and a node
+                 that takes over knows only what it advertised itself.
+               - source unique: every node sends from its own MAC and
+                 link-local, so hosts see one router per node. For a
+                 single-node gateway, or with router-lifetime 0 to hand
+                 out prefixes and DNS while another router is the default
+                 router. A node that stops sending tells the hosts with a
+                 final advertisement, if a device can carry it at that
+                 moment, the router's own or else the SVI: router
+                 lifetime 0, lifetime 0 for every route hosts have
+                 through it and for whatever else the node still owed
+                 them a withdrawal of, in as many packets as that takes.
+                 It carries nothing of the configuration. A router that
+                 cannot say so at that moment says nothing later: hosts
+                 keep the default route for router-lifetime and a route
+                 for its lifetime. If the node advertises that router
+                 again it goes on where it stopped. If it advertises
+                 another one on the same bridge domain, the old one says
+                 goodbye first.
+
+               The configuration of every node of an anycast source must
+               be the same, apart from auto-prefixes, which follow each
+               node's unique addresses in the same subnets.
+
+               A node withdraws what hosts have of its advertisements
+               and the configuration no longer has: the default route
+               when router-lifetime becomes 0, a route, a DNS server, a
+               search domain, and of a prefix what it meant to hosts,
+               on-link or a source of addresses, also when only that flag
+               is switched off. Each goes out with lifetime 0 in three
+               advertisements, 3 seconds apart: behind what the
+               configuration has while it fits one packet, otherwise in
+               packets of its own right behind that one (RFC 4861 section
+               6.2.3). What the configuration has is in every
+               advertisement and keeps its interval. Hosts then drop a
+               route, a DNS entry and an on-link prefix at once. An
+               address a host formed from the prefix is deprecated at
+               once and stays valid for up to two hours (RFC 4862 section
+               5.5.3). With an anycast source the other nodes advertise an
+               entry until they get the same commit.
+
+               A node tells hosts to drop something only while it
+               advertises on their bridge domain. What counts is what the
+               node sent, not the configuration before a commit: a node
+               that cannot send keeps owing hosts the withdrawal through
+               any number of commits, and withdraws when it sends on
+               this bridge domain again. pending-withdrawals counts what
+               is owed. The record lives with this router-advertisement
+               configuration: removing it, restarting zebra or deleting
+               the SVI forgets what hosts hold, and they keep it for its
+               lifetime. Lifetimes are what bounds that. Give what must
+               not outlive the router a lifetime other than infinite, or
+               set its lifetime to 0 before taking it out.
+
+               Advertisements of one router to all nodes are at least 3
+               seconds apart (RFC 4861 section 6.2.6). The final
+               advertisement of a router that stops does not wait for
+               that.
+
+               The values in the header of an advertisement have no such
+               end: with current-hop-limit, reachable-time or
+               retransmit-time at 0 (unspecified) and without the MTU
+               option hosts keep what they were last told.
+
+               Everything must fit one advertisement of 1240 octets, the
+               smallest IPv6 MTU less the IPv6 header: 24 octets, 32 for
+               each prefix, 8 to 24 for each route, 24 for each DNS
+               server, 8 for the MTU option and 8 plus its length rounded
+               up to 8 for each search domain. A commit beyond that is
+               refused.
+
+               A host's solicitation is answered to that host alone.
+
+               A bridge domain has one router configuration. While this
+               container exists, 'ipv6 nd' advertises nothing on the SVI
+               of the bridge domain and on the macvlan interfaces on it,
+               whatever send-state reads and also with admin-state
+               disable. Other interfaces stacked on the SVI are not
+               touched.
+
+               That holds from when zebra has matched the bridge domain
+               to its SVI, also when that SVI goes down and comes up
+               again. 'ipv6 nd' advertisements on such an interface are
+               a configuration error that zebra contains and logs, not
+               a second way to configure the router. Before zebra has
+               matched the interface it may send advertisements of its
+               own, final advertisements included: with a commit that
+               sets both, when a bridge or VLAN changes under them, and
+               when the kernel reports the interface for the first time
+               and already up.
+
+               Interop: SR OS configures router advertisements per IP
+               interface and picks the source MAC with use-virtual-mac.
+               'use-virtual-mac true' on a passive VRRP instance is source
+               anycast, false is source unique. With use-virtual-mac and
+               non-passive VRRP only the master sends, with passive VRRP
+               every node does.
+
+               Not in SR OS: the source can be any anycast set, prefixes
+               follow the unique addresses by default (auto-prefixes),
+               route information options (RFC 4191) and DNS search lists
+               (RFC 8106). The timer leaves have no default so a later
+               revision can inherit them from the l3vpn. Unset means the
+               RFC 4861 default named in each leaf.";
+            must "source/unique or source/anycast or count(../anycast) = 1" {
+              error-message
+                "router-advertisement needs a source: unique, or an anycast
+                 set unless there is exactly one.";
+            }
+            must "source/unique or source/anycast or ../anycast/ipv6/address"
+               + " or ../anycast/ipv6/link-local[. != 'auto' and . != 'none']" {
+              error-message "The router-advertisement source needs IPv6.";
+            }
+            must "not(source/unique) or ../unique/ipv6/address"
+               + " or ../unique/ipv6/link-local[. != 'auto' and . != 'none']" {
+              error-message
+                "router-advertisement source unique needs IPv6 on the unique
+                 set.";
+            }
+            must "not(source/unique) or ../unique/ipv6/link-local != 'none'" {
+              error-message "router-advertisement needs an IPv6 link-local.";
+            }
+            must "source/unique or ../anycast[name = current()/source/anycast"
+               + " or not(current()/source/anycast)]/ipv6/link-local != 'none'" {
+              error-message "router-advertisement needs an IPv6 link-local.";
+            }
+            must "not(min-interval) or (max-interval"
+               + " and min-interval * 4 <= max-interval * 3)"
+               + " or (not(max-interval) and min-interval <= 450)" {
+              error-message
+                "min-interval must be at most 0.75 times max-interval (RFC
+                 4861 section 6.2.1).";
+            }
+            must "not(router-lifetime) or router-lifetime = 0"
+               + " or (max-interval and router-lifetime >= max-interval)"
+               + " or (not(max-interval) and router-lifetime >= 600)" {
+              error-message
+                "router-lifetime is 0 or at least max-interval (RFC 4861
+                 section 6.2.1).";
+            }
+            must "router-lifetime = 0 or ../advertise-router-flag = 'enable'" {
+              error-message
+                "router-advertisement with a router-lifetime other than 0
+                 needs 'advertise-router-flag enable': a node that answers
+                 neighbor solicitations for this router from its EVPN table
+                 must say that it is a router, or hosts drop it.";
+            }
+
+            leaf admin-state {
+              type admin-state;
+              default "enable";
+              description
+                "disable stops the advertisements and keeps the
+                 configuration. With source unique a final advertisement
+                 with router lifetime 0 tells hosts to drop this router.";
+            }
+            container source {
+              description
+                "The address set the advertisements come from. Unset: the
+                 only anycast set.";
+              choice set {
+                description
+                  "The set.";
+                leaf unique {
+                  type empty;
+                  description
+                    "This node's unique MAC and link-local (SR OS
+                     use-virtual-mac false).";
+                }
+                leaf anycast {
+                  type leafref {
+                    path "../../../anycast/name";
+                  }
+                  must "../../../anycast[name = current()]/ipv6/address"
+                     + " or ../../../anycast[name = current()]"
+                     + "/ipv6/link-local[. != 'auto' and . != 'none']" {
+                    error-message
+                      "The router-advertisement source needs IPv6.";
+                  }
+                  description
+                    "The shared MAC and link-local of this anycast set (SR
+                     OS use-virtual-mac true).";
+                }
+              }
+            }
+            leaf max-interval {
+              type uint16 {
+                range "4..1800";
+              }
+              units "seconds";
+              description
+                "Maximum time between unsolicited advertisements. Unset:
+                 600.";
+            }
+            leaf min-interval {
+              type uint16 {
+                range "3..1350";
+              }
+              units "seconds";
+              description
+                "Minimum time between unsolicited advertisements. Each one
+                 follows the last after a random time between min-interval
+                 and max-interval. Unset: a third of max-interval, at
+                 least 3.";
+            }
+            leaf router-lifetime {
+              type uint16 {
+                range "0..9000";
+              }
+              units "seconds";
+              description
+                "How long hosts use this router as default router. 0: not a
+                 default router, the advertisements only carry prefixes and
+                 options. Unset: 3 times max-interval.";
+            }
+            leaf router-preference {
+              type router-preference;
+              description
+                "Default router preference, e.g. high on the anycast source
+                 and low on a backup router. Unset: medium.";
+            }
+            leaf current-hop-limit {
+              type uint8;
+              description
+                "Hop limit hosts use. 0: unspecified, hosts keep the one
+                 they have. Unset: 64.";
+            }
+            leaf reachable-time {
+              type uint32 {
+                range "0..3600000";
+              }
+              units "milliseconds";
+              description
+                "Neighbor reachable time. 0: unspecified, hosts keep the
+                 one they have. Unset: 0.";
+            }
+            leaf retransmit-time {
+              type uint32;
+              units "milliseconds";
+              description
+                "Neighbor solicitation retransmit time. 0: unspecified,
+                 hosts keep the one they have. Unset: 0.";
+            }
+            leaf mtu {
+              type uint16 {
+                range "1280..65535";
+              }
+              description
+                "MTU option. Unset: no MTU option, hosts keep the MTU they
+                 were last told.";
+            }
+            leaf managed-configuration {
+              type enable-disable;
+              description
+                "M flag: hosts get addresses from DHCPv6. Unset: disable.";
+            }
+            leaf other-configuration {
+              type enable-disable;
+              description
+                "O flag: hosts get other settings (e.g. DNS) from DHCPv6.
+                 Unset: disable.";
+            }
+            leaf auto-prefixes {
+              type enable-disable;
+              description
+                "Advertise the prefix of every IPv6 address of the unique
+                 set (on-link, autonomous, RFC 4861 lifetimes). An entry of
+                 'prefix' overrides its flags and lifetimes. Without unique
+                 addresses (anycast only) list the prefixes in 'prefix'.
+                 Unset: enable.";
+            }
+            list prefix {
+              key "prefix";
+              must "valid-lifetime = 'infinite'"
+                 + " or (not(valid-lifetime) and not(preferred-lifetime))"
+                 + " or (not(valid-lifetime) and preferred-lifetime != 'infinite'"
+                 + "     and preferred-lifetime <= 2592000)"
+                 + " or (not(preferred-lifetime) and valid-lifetime >= 604800)"
+                 + " or (preferred-lifetime != 'infinite'"
+                 + "     and preferred-lifetime <= valid-lifetime)" {
+                error-message
+                  "preferred-lifetime must not exceed valid-lifetime (unset:
+                   604800 and 2592000). Hosts ignore such a prefix.";
+              }
+              description
+                "Prefix information options, in addition to auto-prefixes or
+                 overriding them.";
+              leaf prefix {
+                type inet:ipv6-prefix;
+                description
+                  "The prefix.";
+              }
+              leaf on-link {
+                type enable-disable;
+                description
+                  "L flag: hosts reach the prefix on the link. disable says
+                   nothing about that to a host. One that was told
+                   on-link before has the prefix withdrawn as on-link.
+                   Unset: enable.";
+              }
+              leaf autonomous {
+                type enable-disable;
+                description
+                  "A flag: hosts may form addresses in it (SLAAC). Switched
+                   off for a prefix hosts had it for, the addresses are
+                   withdrawn. Unset: enable.";
+              }
+              leaf valid-lifetime {
+                type ra-lifetime;
+                description
+                  "Valid lifetime. Unset: 2592000 (30 days).";
+              }
+              leaf preferred-lifetime {
+                type ra-lifetime;
+                description
+                  "Preferred lifetime, at most the valid lifetime. Unset:
+                   604800 (7 days).";
+              }
+            }
+            list route {
+              key "prefix";
+              must "prefix != '::/0'" {
+                error-message
+                  "The default route is the router itself: router-lifetime
+                   and router-preference.";
+              }
+              description
+                "Route information options (RFC 4191): more-specific routes
+                 hosts send to this router. Not the default route: a
+                 second lifetime for it would outlive router-lifetime 0.";
+              leaf prefix {
+                type inet:ipv6-prefix;
+                description
+                  "The route.";
+              }
+              leaf preference {
+                type router-preference;
+                description
+                  "Route preference. Unset: medium.";
+              }
+              leaf lifetime {
+                type ra-lifetime;
+                description
+                  "Route lifetime. Unset: 3 times max-interval.";
+              }
+            }
+            container dns {
+              description
+                "DNS options (RFC 8106).";
+              leaf-list server {
+                type inet:ipv6-address-no-zone;
+                ordered-by user;
+                description
+                  "Recursive DNS servers (RDNSS).";
+              }
+              leaf-list search-domain {
+                type inet:domain-name;
+                must ". != '.'" {
+                  error-message "The root is no search domain.";
+                }
+                ordered-by user;
+                description
+                  "DNS search list (DNSSL).";
+              }
+              leaf lifetime {
+                type ra-lifetime;
+                description
+                  "Lifetime of the DNS options. Unset: 3 times
+                   max-interval.";
+              }
+            }
+
+            leaf send-state {
+              config false;
+              type ra-send-state;
+              description
+                "Whether this node sends the advertisements, or why not.";
+            }
+            leaf send-detail {
+              config false;
+              type string;
+              description
+                "The device or address that send-state refers to.";
+            }
+            leaf oper-device {
+              config false;
+              type linux-ifname;
+              description
+                "The device that sends.";
+            }
+            leaf oper-source-address {
+              config false;
+              type inet:ipv6-address-no-zone;
+              description
+                "Source address of the advertisements.";
+            }
+            leaf oper-source-mac {
+              config false;
+              type yang:mac-address;
+              description
+                "Source MAC of the advertisements.";
+            }
+            leaf sent {
+              config false;
+              type yang:counter32;
+              description
+                "Advertisement packets sent since the configuration was
+                 applied, of any kind: to all nodes, to one host that
+                 asked, final ones, and every packet of an advertisement
+                 that took several.";
+            }
+            leaf sent-to-all-nodes {
+              config false;
+              type yang:counter32;
+              description
+                "Advertisements sent to all nodes of the bridge domain
+                 with what the configuration has, each counted once
+                 however many packets it took. Answers to one host and
+                 final advertisements are not counted. Three of them
+                 after a commit have told every host that listens.";
+            }
+            leaf last-sent {
+              config false;
+              type yang:date-and-time;
+              description
+                "When the last one was sent.";
+            }
+            leaf solicits-received {
+              config false;
+              type yang:counter32;
+              description
+                "Router solicitations received on the sending device.";
+            }
+            leaf advertisements-received {
+              config false;
+              type yang:counter32;
+              description
+                "Router advertisements received on the sending device: with
+                 an anycast source those of the other nodes.";
+            }
+            leaf pending-withdrawals {
+              config false;
+              type yang:gauge32;
+              description
+                "What hosts have of this node's earlier advertisements and
+                 this node is still to tell them to drop: the default
+                 route, a route, a DNS server, a search domain, a prefix
+                 as on-link or as a source of addresses, each counted
+                 until three advertisements carried it with lifetime 0
+                 or a final advertisement ended it. The count is this
+                 node's own: on a node that does not send it stays as it
+                 is, and it says nothing of what hosts heard from
+                 another node of an anycast source.";
+            }
+          }
           container unique {
             description
               "This node's identity on the bridge domain.";

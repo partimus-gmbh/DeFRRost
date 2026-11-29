@@ -115,11 +115,13 @@ struct rtadvconf {
 	   MUST be no greater than .75 * MaxRtrAdvInterval.
 
 	   Default: 0.33 * MaxRtrAdvInterval */
-	int MinRtrAdvInterval; /* This field is currently unused. */
+	int MinRtrAdvInterval; /* Used by a struct rtadv_sender only. */
 #define RTADV_MIN_RTR_ADV_INTERVAL (0.33 * RTADV_MAX_RTR_ADV_INTERVAL)
 
 	/* Unsolicited Router Advertisements' interval timer. */
 	int AdvIntervalTimer;
+	/* In zebra's timer wheel, which does not say so itself. */
+	bool in_wheel;
 
 	/* The true/false value to be placed in the "Managed address
 	   configuration" flag field in the Router Advertisement.  See
@@ -263,6 +265,14 @@ struct rtadvconf {
 	struct pref64_advs_head pref64_advs[1];
 
 	/*
+	 * Routes hosts send to this router, for Route Information options.
+	 * See [RFC 4191 2.3]
+	 *
+	 * Default: none (darr)
+	 */
+	struct rtadv_route *AdvRoutes;
+
+	/*
 	 * rfc4861 states RAs must be sent at least 3 seconds apart.
 	 * We allow faster retransmits to speed up convergence but can
 	 * turn that capability off to meet the rfc if needed.
@@ -298,6 +308,15 @@ struct rtadvconf {
 	struct event *flush_timer;
 };
 
+/* A route of a Route Information option. */
+struct rtadv_route {
+	struct prefix_ipv6 prefix;
+	int preference; /* as DefaultPreference */
+	/* Lifetime in seconds; if not set, 3*MaxRtrAdvInterval */
+	uint32_t lifetime;
+	bool lifetime_set;
+};
+
 struct rtadv_rdnss {
 	/* Address of recursive DNS server to advertise */
 	struct in6_addr addr;
@@ -331,6 +350,127 @@ struct rtadv_dnssl {
 	/* Lifetime as for RDNSS */
 	uint32_t lifetime;
 	int lifetime_set;
+};
+
+/*
+ * Something hosts hold of a router's advertisements until its lifetime
+ * runs out, which may be never: the default route through the router, a
+ * route through it, a prefix as on-link or as a source of addresses, a DNS
+ * server, a DNS search domain. There is one entry for each, from the
+ * advertisement that taught it to hosts until they were told to drop it.
+ * What hosts are told to drop follows from these entries alone, never from
+ * the configuration a commit replaced: hosts have what was sent.
+ */
+enum rtadv_held_kind {
+	RTADV_HELD_ROUTER, /* the default route through the router */
+	RTADV_HELD_ROUTE,
+	RTADV_HELD_PREFIX_ONLINK,
+	RTADV_HELD_PREFIX_AUTO,
+	RTADV_HELD_RDNSS,
+	RTADV_HELD_DNSSL,
+};
+
+struct rtadv_held {
+	enum rtadv_held_kind kind;
+	/*
+	 * What names it, by kind: nothing for the router, the prefix of a
+	 * route or a prefix, the address of a server, the name of a search
+	 * domain as struct rtadv_dnssl has it. See rtadv_held_same().
+	 */
+	struct in6_addr addr;
+	uint8_t prefixlen;
+	uint8_t encoded_name[RTADV_MAX_ENCODED_DOMAIN_NAME];
+	size_t encoded_len;
+	/*
+	 * 0: the configuration advertises it. Otherwise hosts are to drop
+	 * it: the advertisements to all nodes that still have to say so.
+	 */
+	uint8_t remaining;
+	/* Of the advertisement to all nodes in the making, which may be several packets: */
+	bool due;	/* it tells hosts to drop this */
+	bool in_packet; /* the packet in the making says so */
+	bool told;	/* a packet that went out said so */
+};
+
+/*
+ * What the hosts of a link hold of the router at an address. The link is
+ * named by its owner with an interface of its own (the SVI of a bridge
+ * domain): hosts hear the router through that interface and through every
+ * device on it alike.
+ */
+struct rtadv_holding {
+	ifindex_t link;		 /* 0: nothing is held */
+	ifindex_t ifindex;	 /* the device they last heard the router through */
+	struct in6_addr src;	 /* the router's address */
+	uint8_t flags;		 /* the M and O flags they last heard */
+	struct rtadv_held *held; /* darr */
+};
+
+/*
+ * A router advertised from a device for an owner other than the device's
+ * own configuration: an IRB of frr-services. The owner fills conf, claims
+ * the device that carries the router's address and releases it again. A
+ * claimed device sends the advertisements of its sender only, its own
+ * "ipv6 nd" configuration rests meanwhile.
+ *
+ * The sender and the device point at each other while the claim lasts.
+ * Either side going away ends it: rtadv_sender_fini() and rtadv_if_fini().
+ */
+struct rtadv_sender {
+	/*
+	 * What the advertisements carry. The next unsolicited one follows
+	 * after a random time between MinRtrAdvInterval and
+	 * MaxRtrAdvInterval [RFC 4861 6.2.4].
+	 */
+	struct rtadvconf conf;
+
+	/*
+	 * Other nodes serve this router too, with the same address and MAC.
+	 * Its departure from this node is never announced: hosts would drop
+	 * a router that still serves them.
+	 */
+	bool shared;
+
+	/*
+	 * The link the sender is the router of, named by its owner as in
+	 * struct rtadv_holding, 0: none. A link has one router
+	 * configuration: while this is set, the interface's own "ipv6 nd"
+	 * rests on the link's interface and on every macvlan on it, whether
+	 * the sender sends or not.
+	 */
+	ifindex_t link;
+
+	/* The claim: the device, and the source address it must carry. */
+	struct interface *ifp;
+	struct in6_addr src;
+
+	/*
+	 * The router at the claimed address stopped and, unless it is
+	 * shared, said so. The claim stays until its owner or the device ends
+	 * it, so that nothing else advertises from the device meanwhile.
+	 */
+	bool departed;
+
+	/*
+	 * What hosts hold of the router the sender advertises, or last
+	 * advertised. This outlasts the claim: a router that cannot send
+	 * keeps owing hosts what they are to drop, through any number of
+	 * commits, and tells them when it advertises on their link again.
+	 * It is the only record: nothing is kept anywhere else, and it ends
+	 * with the sender.
+	 */
+	struct rtadv_holding holds;
+	bool recorded; /* holds has all of conf */
+
+	struct event *t_send;
+	uint8_t initial; /* of the first advertisements, sent closer together */
+	struct timeval last_multicast;
+
+	uint32_t sent;	     /* packets, of any kind */
+	uint32_t multicasts; /* advertisements to all nodes, final ones aside */
+	time_t last_sent;    /* wall clock, 0: none yet */
+	uint32_t solicits_rcvd;
+	uint32_t adverts_rcvd;
 };
 
 /* Router advertisement prefix. */
@@ -423,6 +563,9 @@ struct nd_opt_homeagent_info { /* Home Agent info */
 } __attribute__((__packed__));
 #endif
 
+#ifndef ND_OPT_ROUTE_INFORMATION
+#define ND_OPT_ROUTE_INFORMATION 24
+#endif
 #ifndef ND_OPT_RDNSS
 #define ND_OPT_RDNSS 25
 #endif
@@ -502,6 +645,57 @@ extern void rtadv_cmd_init(void);
 extern void rtadv_if_init(struct zebra_if *zif);
 extern void rtadv_if_up(struct zebra_if *zif);
 extern void rtadv_if_fini(struct zebra_if *zif);
+
+/* The defaults of RFC 4861, and the lists of a configuration. */
+extern void rtadv_conf_init(struct rtadvconf *conf);
+extern void rtadv_conf_fini(struct rtadvconf *conf);
+extern void rtadv_conf_add_prefix(struct rtadvconf *conf, const struct rtadv_prefix *rp);
+extern void rtadv_conf_add_rdnss(struct rtadvconf *conf, const struct rtadv_rdnss *rdnss);
+extern bool rtadv_conf_add_dnssl(struct rtadvconf *conf, const char *name, bool lifetime_set,
+				 uint32_t lifetime);
+extern void rtadv_sender_init(struct rtadv_sender *sender);
+/*
+ * The sender ends: as rtadv_sender_release(). What it knows of its hosts
+ * ends with it, also what it still owed them.
+ */
+extern void rtadv_sender_fini(struct rtadv_sender *sender);
+/*
+ * conf, which the sender takes over, is what it advertises from now on.
+ * What hosts hold and conf lacks is withdrawn: sent with lifetime 0 in
+ * RTADV_MAX_FINAL_RTR_ADVERTS advertisements to all nodes, as soon as the
+ * sender can send them.
+ */
+extern void rtadv_sender_set_conf(struct rtadv_sender *sender, struct rtadvconf *conf);
+/*
+ * Take ifp, which carries src: advertise the router from there, from now.
+ * link names the link ifp is on, see struct rtadv_holding. shared: see
+ * struct rtadv_sender. A sender that advertised another router before,
+ * one at another address or on another link, leaves that one first.
+ */
+extern void rtadv_sender_claim(struct rtadv_sender *sender, struct interface *ifp,
+			       const struct in6_addr *src, ifindex_t link, bool shared);
+/*
+ * The sender is the router of link from now on (0: of none), whether it
+ * sends or not: see struct rtadv_sender. Bound to no link it leaves the
+ * interfaces' own configuration alone, except on a device it claims.
+ */
+extern void rtadv_sender_bind(struct rtadv_sender *sender, ifindex_t link);
+/*
+ * The kernel deleted ifp. A sender whose hosts are those of this link
+ * forgets what they held, and no sender is bound to it any more. This
+ * runs while ifp still has its index: an interface made later may get the
+ * same one.
+ */
+extern void rtadv_if_gone(const struct interface *ifp);
+/*
+ * Give the device back: the router at that address stops. Unless it is
+ * shared, a final advertisement ends the routes hosts have through it and
+ * what else they were still to drop, if a device can carry it now. A
+ * sender without a device says nothing.
+ */
+extern void rtadv_sender_release(struct rtadv_sender *sender);
+/* What hosts hold and the sender is still to tell them to drop. */
+extern uint rtadv_sender_pending(const struct rtadv_sender *sender);
 extern void rtadv_add_prefix(struct zebra_if *zif, const struct prefix_ipv6 *p);
 extern void rtadv_delete_prefix(struct zebra_if *zif, const struct prefix *p);
 extern void rtadv_retract_router(struct zebra_if *zif, const struct in6_addr *lladdr);

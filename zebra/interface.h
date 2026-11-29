@@ -139,6 +139,8 @@ struct zebra_if {
 	uint32_t carrier_changes;
 
 	struct rtadvconf rtadv;
+	/* The sender that claimed this interface, see struct rtadv_sender. */
+	struct rtadv_sender *ra_sender;
 	unsigned int ra_sent, ra_rcvd;
 	unsigned int rs_rcvd;
 
