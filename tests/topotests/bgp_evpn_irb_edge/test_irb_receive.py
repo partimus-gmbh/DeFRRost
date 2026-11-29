@@ -1813,8 +1813,8 @@ def test_freeze_withdraws_an_advertised_duplicate():
     withdrawn when the MAC/IP advertisement of the bridge domain is
     switched off and on, which sends BGP all local entries again, and
     when the kernel's entry of the MAC turns sticky and back, an update
-    of the frozen MAC that zebra applies. The freeze goes: leaf2
-    advertises both again, still duplicates."""
+    of the frozen MAC that zebra applies, and when h2 speaks again. The
+    freeze goes: leaf2 advertises both again, still duplicates."""
     tgen = _tgen()
     leaf2, h2 = tgen.gears["leaf2"], tgen.gears["h2"]
     mac, addr = "02:aa:00:00:00:69", "10.0.200.93"
@@ -1884,6 +1884,13 @@ def test_freeze_withdraws_an_advertised_duplicate():
         fdb("dynamic")
         expect(local_duplicate, sticky=False)
         stays_withdrawn(tgen, mac, keys, 5)
+
+        # h2 said nothing for minutes, and the kernel drops a neighbor that
+        # nobody used for one once it has many, counted over all namespaces
+        # of the machine: h2 speaks again, to a leaf that is still frozen
+        h2.run("ping -c 1 -W 1 -I %s %s" % (addr, vip(200)))
+        expect(check_neigh, leaf2, 200, addr, "local", mac)
+        stays_withdrawn(tgen, mac, keys, 2)
 
         dad_freeze(leaf2, None, old=freeze)
         freeze = None
