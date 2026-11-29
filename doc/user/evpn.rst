@@ -861,6 +861,9 @@ A bridge domain has one router configuration. While its IRB has
 the bridge domain and on the macvlan interfaces on it, which are the
 devices the address sets live on, whatever ``send-state`` reads. That
 also holds for a final advertisement when zebra stops. zebra logs it.
+``show interface`` says on each of those devices that the link's router
+advertisements are an IRB's, and that the interface's own settings rest
+if it has any. ``clear ipv6 nd prefix`` is refused there.
 Removing ``router-advertisement`` hands those devices back to ``ipv6
 nd``, ``admin-state disable`` does not. Other interfaces stacked on the
 SVI are not touched: a tunnel with the SVI as transport, a macvtap, a
