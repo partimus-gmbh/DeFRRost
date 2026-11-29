@@ -763,6 +763,8 @@ void if_delete_update(struct interface **pifp)
 	UNSET_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE);
 	/* gone from the kernel, its MAC with it, configured or not */
 	zebra_evpn_rcv_if_update(ifp);
+	/* and with it what a sender of router advertisements knew of its hosts */
+	rtadv_if_gone(ifp);
 
 	/* An IRB set may have lost the device carrying it. */
 	zebra_evpn_adv_schedule_if(ifp);
