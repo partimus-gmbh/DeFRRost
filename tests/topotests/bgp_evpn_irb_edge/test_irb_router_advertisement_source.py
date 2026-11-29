@@ -2240,6 +2240,95 @@ def test_binding_changes_without_evpn():
     back()
 
 
+def test_a_resting_interface_says_so_and_takes_no_withdrawal():
+    """leaf1's vlan100 is the SVI of bd100, whose IRB has
+    router-advertisement and sends through the macvlan on it. 'show
+    interface' says that the link's advertisements are an IRB's and 'clear
+    ipv6 nd prefix' is refused with that reason, whether the interface has
+    'ipv6 nd' advertisements of its own or not. With them, 'show
+    interface' also says that they rest, and an address that leaves the
+    interface queues no withdrawal, since nothing of the interface's own
+    could carry one. Without router-advertisement the same interface says
+    nothing of the kind and takes the command, and what is left of that
+    burst when the IRB gets its router advertisements back is dropped, not
+    kept until it expires. With neither, the command says that the
+    interface does not advertise."""
+    tgen = _tgen()
+    h1, leaf1 = tgen.gears["h1"], tgen.gears["leaf1"]
+    dev, prefix, address = "vlan100", "2001:db8:99::/64", "2001:db8:98::1/64"
+    irbs, own = "advertisements of this link are an IRB's", "own settings rest"
+    refused = "An IRB has the router advertisements of %s" % dev
+
+    def shown():
+        return leaf1.vtysh_cmd("show interface %s json" % dev, isjson=True)[dev]
+
+    def text():
+        return leaf1.vtysh_cmd("show interface %s" % dev)
+
+    def rests(want):
+        got = shown().get("ndRouterAdvertisementsOfIrb", False)
+        return None if got == want else "ndRouterAdvertisementsOfIrb is %s" % got
+
+    def has_address(want):
+        got = address in json.dumps(shown())
+        return None if got == want else "%s on %s: %s" % (address, dev, got)
+
+    def clear():
+        return leaf1.vtysh_cmd(
+            "clear ipv6 nd prefix %s interface %s count 3" % (prefix, dev)
+        )
+
+    # the IRB's link, no advertisements of the interface's own
+    apply(leaf1, dict(FAST))
+    expect(check_ra_oper, leaf1, 100, "sending", oper_device="gw100v6")
+    expect(rests, True)
+    out = text()
+    assert irbs in out and own not in out, out
+    assert refused in clear()
+
+    # with advertisements of its own, which rest
+    nd(leaf1, dev, 77)
+    expect(rests, True)
+    out = text()
+    assert irbs in out and own in out, out
+    assert refused in clear()
+    assert "ndFlush" not in shown()
+    leaf1.cmd_raises("ip addr add %s dev %s nodad" % (address, dev))
+    expect(has_address, True)
+    leaf1.cmd_raises("ip addr del %s dev %s" % (address, dev))
+    expect(has_address, False)
+    assert "ndFlush" not in shown()
+
+    # without router-advertisement the interface is its own
+    apply(leaf1, None)
+    expect(rests, False)
+    assert irbs not in text()
+    cap = Capture(h1, H1DEV)
+    out = clear()
+    assert "%" not in out, out
+    assert [f["prefix"] for f in shown().get("ndFlush", [])] == [prefix]
+
+    # the IRB is back before the burst's three advertisements are out
+    apply(leaf1, dict(FAST))
+    expect(rests, True)
+    assert "ndFlush" not in shown()
+    expect(check_ra_oper, leaf1, 100, "sending", oper_device="gw100v6")
+    wait_sent(leaf1, 3)
+    ras, _ = cap.stop()
+    drops = [
+        r for r in ras if prefix in [p[0] for p in withdrawn(r).get("prefixes", [])]
+    ]
+    assert 1 <= len(drops) < 3, ras
+
+    # neither: nothing on this link advertises
+    nd(leaf1, dev, None)
+    apply(leaf1, None)
+    expect(rests, False)
+    assert "Router advertisements are not enabled on %s" % dev in clear()
+    apply(leaf1, dict(FAST))
+    expect(check_ra_oper, leaf1, 100, "sending", oper_device="gw100v6")
+
+
 if __name__ == "__main__":
     args = ["-s"] + sys.argv[1:]
     sys.exit(pytest.main(args))
