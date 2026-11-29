@@ -37,6 +37,7 @@
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_evpn_adv.h"
+#include "zebra/zebra_services.h"
 #include "zebra/zebra_trace.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_dplane.h"
@@ -997,6 +998,13 @@ void if_up(struct interface *ifp, bool install_connected)
 
 	if_nbr_ipv6ll_to_ipv4ll_neigh_add_all(ifp);
 
+	/*
+	 * The interface is about to advertise for itself. Whether it may is
+	 * for the IRBs to say, which have to see it up first: their look at
+	 * the interfaces is otherwise an event after this one.
+	 */
+	if (zif->rtadv.AdvSendAdvertisements)
+		zsvc_ra_sync();
 	rtadv_if_up(zif);
 
 	/* Install connected routes to the kernel. */

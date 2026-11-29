@@ -220,6 +220,122 @@ static int svc_check_irb_addresses(const char *vpls_name, const struct lyd_node 
 	return ret;
 }
 
+/* One more prefix information option, unless prefixes has the prefix. */
+static void svc_ra_prefix(struct prefix_ipv6 **prefixes, const struct lyd_node *dnode,
+			  const char *leaf, bool unique_address)
+{
+	struct prefix_ipv6 p, *have;
+
+	if (leaf)
+		yang_dnode_get_ipv6p(&p, dnode, "%s", leaf);
+	else
+		yang_dnode_get_ipv6p(&p, dnode, NULL);
+	/* a host address and a link-local have no prefix to advertise */
+	if (unique_address && (p.prefixlen == IPV6_MAX_BITLEN || IN6_IS_ADDR_LINKLOCAL(&p.prefix)))
+		return;
+	apply_mask_ipv6(&p);
+	darr_foreach_p (*prefixes, have) {
+		if (prefix_same((struct prefix *)have, (struct prefix *)&p))
+			return;
+	}
+	*darr_append(*prefixes) = p;
+}
+
+/*
+ * The options of an IRB's router advertisement must fit one packet on any
+ * link: the smallest IPv6 MTU less the IPv6 header. zebra sends what fits
+ * and would leave the rest out of every advertisement, so more is refused
+ * here. The sizes are those of zebra's encoder (zebra/rtadv.c): the header,
+ * an Ethernet source link-layer address and one option per entry.
+ */
+#define SVC_RA_OCTETS (1280 - 40)
+
+static int svc_check_ra_size(const char *vpls_name, const struct lyd_node *irb, char *errmsg,
+			     size_t errmsg_len)
+{
+	const struct lyd_node *ra = yang_dnode_get(irb, "router-advertisement");
+	const struct lyd_node *child, *sub;
+	struct prefix_ipv6 *prefixes = NULL, p;
+	size_t size = 16 + 8;
+
+	if (!ra)
+		return NB_OK;
+
+	if (!yang_dnode_exists(ra, "auto-prefixes") ||
+	    strmatch(yang_dnode_get_string(ra, "auto-prefixes"), "enable")) {
+		sub = yang_dnode_get(irb, "unique/ipv6");
+		LY_LIST_FOR (sub ? lyd_child(sub) : NULL, child) {
+			if (strmatch(child->schema->name, "address"))
+				svc_ra_prefix(&prefixes, child, NULL, true);
+		}
+	}
+	if (yang_dnode_exists(ra, "mtu"))
+		size += 8;
+
+	LY_LIST_FOR (lyd_child(ra), child) {
+		if (strmatch(child->schema->name, "prefix")) {
+			svc_ra_prefix(&prefixes, child, "prefix", false);
+		} else if (strmatch(child->schema->name, "route")) {
+			yang_dnode_get_ipv6p(&p, child, "prefix");
+			size += p.prefixlen > 64 ? 24 : p.prefixlen ? 16 : 8;
+		}
+	}
+	size += 32 * darr_len(prefixes);
+	darr_free(prefixes);
+
+	sub = yang_dnode_get(ra, "dns");
+	LY_LIST_FOR (sub ? lyd_child(sub) : NULL, child) {
+		if (strmatch(child->schema->name, "server")) {
+			size += 8 + 16;
+		} else if (strmatch(child->schema->name, "search-domain")) {
+			const char *name = yang_dnode_get_string(child, NULL);
+			size_t len = strlen(name);
+			const struct lyd_node *other;
+
+			/*
+			 * A DNS name has no case and its final dot is optional:
+			 * two spellings of one name are one search domain, which
+			 * hosts would get twice.
+			 */
+			LY_LIST_FOR (lyd_child(sub), other) {
+				const char *o;
+				size_t olen, nlen = len;
+
+				if (other == child)
+					break;
+				if (!strmatch(other->schema->name, "search-domain"))
+					continue;
+				o = yang_dnode_get_string(other, NULL);
+				olen = strlen(o);
+				if (olen && o[olen - 1] == '.')
+					olen--;
+				if (nlen && name[nlen - 1] == '.')
+					nlen--;
+				if (olen == nlen && !strncasecmp(o, name, nlen)) {
+					snprintfrr(errmsg, errmsg_len,
+						   "The router advertisement of %s has the search domain %s twice: %s is the same name",
+						   vpls_name, name, o);
+					return NB_ERR_VALIDATION;
+				}
+			}
+
+			/*
+			 * A length octet per label and the root: the name and
+			 * 2 octets, or 1 with a final dot.
+			 */
+			len += len && name[len - 1] == '.' ? 1 : 2;
+			size += 8 + ((len + 7) & ~(size_t)7);
+		}
+	}
+
+	if (size <= SVC_RA_OCTETS)
+		return NB_OK;
+	snprintfrr(errmsg, errmsg_len,
+		   "The router advertisement of %s needs %zu octets, %d fit the smallest IPv6 MTU: take out prefixes, routes or DNS entries",
+		   vpls_name, size, SVC_RA_OCTETS);
+	return NB_ERR_VALIDATION;
+}
+
 /*
  * Within an IRB a MAC belongs to one address set: the bridge sees one
  * Ethernet address, whatever the address family. A dual-stack anycast set
@@ -299,6 +415,8 @@ static int svc_check_irb(const char *vpls_name, const struct lyd_node *vpls, cha
 	darr_free(uses);
 	if (ret == NB_OK)
 		ret = svc_check_irb_addresses(vpls_name, irb, errmsg, errmsg_len);
+	if (ret == NB_OK)
+		ret = svc_check_ra_size(vpls_name, irb, errmsg, errmsg_len);
 	return ret;
 }
 

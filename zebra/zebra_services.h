@@ -96,6 +96,19 @@ extern long zsvc_adv_warn_delay(void);
  * Gateway community counts as the static flag in the VNI's bridge domain.
  */
 extern void zsvc_adv_peers_check(vni_t vni);
+
+/*
+ * A device, an address, a bridge VLAN or a tunnel may have changed: the
+ * IRBs look again where their router advertisements come from. Cheap
+ * without any.
+ */
+extern void zsvc_ra_schedule(void);
+/*
+ * The same look, now: for the one caller that must know the answer before
+ * it goes on, an interface that came up and is about to advertise for
+ * itself. Cheap without any IRB that has router advertisements.
+ */
+extern void zsvc_ra_sync(void);
 extern bool zsvc_vni_default_gateway_as_static(vni_t vni);
 
 /* Free all frr-services objects at shutdown. */
