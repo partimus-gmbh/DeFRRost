@@ -26,14 +26,19 @@ def main():
     parser.add_argument("pktdef", help="scapy packet definition to send")
     args = parser.parse_args()
 
+    # The imports go into a namespace of their own for the packet
+    # definition: since Python 3.13 (PEP 667) exec() cannot add names to
+    # the locals of a function that eval() then sees.
+    namespace = dict(globals())
     if args.imports:
         i = args.imports.replace("\n", "").strip()
         if not re.match("[a-zA-Z0-9_ \t,]", i):
             logging.critical('Invalid imports specified: "%s"', i)
             sys.exit(1)
-        exec("from scapy.all import " + i, globals(), locals())
+        exec("from scapy.all import " + i, namespace)
 
-    ans, unans = srp(eval(args.pktdef), iface=args.interface, timeout=args.timeout)
+    packet = eval(args.pktdef, namespace)
+    ans, unans = srp(packet, iface=args.interface, timeout=args.timeout)
     if not ans:
         sys.exit(2)
     for pkt in ans:

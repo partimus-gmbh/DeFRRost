@@ -1,0 +1,311 @@
+#!/bin/bash
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+# Job runner of the Proxmox VE VM, called by pve.sh through the QEMU
+# guest agent. The VM has no network and no writable disk: the job
+# comes in on the CD-ROM, everything writable is in the tmpfs overlay.
+#
+#   topotest-vm-job start JOB        read job JOB from the CD-ROM and
+#                                    start it in the background, one per
+#                                    boot
+#   topotest-vm-job poll JOB OFFSET  print "<state> <exit code> <size>"
+#                                    and, base64 encoded, up to 1 MiB of
+#                                    job output from byte OFFSET
+#   topotest-vm-job pack JOB [all]   pack the results for pve.sh into
+#                                    /run/topotest-vm-out: the junit XML,
+#                                    exit code and output first, then the
+#                                    logs of the failing suites (all:
+#                                    every log)
+#   topotest-vm-job status [N]       state and the last N lines of output
+#   topotest-vm-job idle             fail while a job runs, else write
+#                                    the build cache out (before a stop)
+#
+# and for topotest-vm-init in the local VM (start uses them too)
+#
+#   topotest-vm-job tree SRC LIST JOBFILE   prepare the tree SRC with
+#                                           the file list LIST for the
+#                                           job and the build cache
+#   topotest-vm-job finished                the job ended
+#
+# JOB is the job ID of pve.sh. poll and pack refuse another job's ID,
+# so a caller never takes the results of a job it did not start.
+#
+# The CD-ROM holds no file system: a 2048 byte header
+# "TOPOTEST-IO 1 <size> <sha256>" and then a zstd tar of tree/, job and
+# git-ls-files. The job runs as in the container: the tree on
+# /root/host-frr (read-only, a copy in /root/persist/.topotest-tree), the
+# build cache in /root/persist (the VM's cache disk), the logs on /tmp
+# (new for every job).
+
+set -eu -o pipefail
+
+W=/var/lib/topotest-vm
+CD=${TOPOTEST_VM_CD:-/dev/sr0}
+LOCK=/run/topotest-vm-job.lock
+PIDF=/run/topotest-vm-job.pid
+USED=/run/topotest-vm-job.used
+OUTD=/run/topotest-vm-out
+OUT=/tmp/.topotest-vm/output.log
+JOBF=/tmp/.topotest-vm/job-id
+PART=$((6 * 1024 * 1024))
+export HOME=/root
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+die() {
+	echo "topotest-vm-job: $*" >&2
+	exit 1
+}
+
+running() {
+	[ -r "$PIDF" ] && kill -0 "$(cat "$PIDF")" 2> /dev/null
+}
+
+state() {
+	if running; then
+		echo running
+	elif [ -r /tmp/.topotest-vm/rc ]; then
+		echo "done"
+	else
+		echo idle
+	fi
+}
+
+# The job ID argument, checked against the job of the VM
+jobid() {
+	[[ ${1:-} =~ ^[0-9a-f]{16,64}$ ]] || die "bad job ID '${1:-}'"
+}
+own_job() {
+	jobid "$1"
+	[ "$(cat "$JOBF" 2> /dev/null)" = "$1" ] || die "job $1 is not the job of this VM"
+}
+
+# The build cache belongs to the runner, not to the tree under test:
+# the build script of the tree (docker/inner/compile_frr.sh, any
+# version) gets a build directory that holds nothing the tree lacks.
+#
+# The tree is copied to $TREE by content: a changed file gets the time
+# it arrives, never the time of the tree it comes from, so make
+# rebuilds what an older tree changes too. The files the last tree had
+# and this one lacks go from the copy and from the build directory,
+# which an older build script syncs without deleting (pytest would
+# collect a test the tree does not have). The build directory starts
+# over when the last job did not finish (it may hold half built
+# objects) and when the build recipe of the tree or the build options
+# differ from the ones it was built with.
+P=/root/persist
+TREE=$P/.topotest-tree
+BUILD=$P/frr-build
+ACTIVE=$P/.topotest-job-active
+
+# Prepare the tree $1 with the file list $2 for the job file $3 and put
+# it on /root/host-frr, read-only.
+prepare_tree() {
+	local src=$1 list=$2 jobf=$3 key
+	if [ -e "$ACTIVE" ]; then
+		echo "topotest-vm: the last job did not finish, building from scratch"
+		rm -rf "$BUILD"
+	fi
+	: > "$ACTIVE"
+	sync -f "$P"
+	mkdir -p "$TREE"
+	rsync -rlpD --checksum --from0 --files-from="$list" --delete-missing-args \
+		"$src/" "$TREE/"
+	# what the copy has beyond the list: files of the last tree
+	(cd "$TREE" && find . \( -type f -o -type l \) -printf '%P\0') | sort -z |
+		comm -z -23 - <(sort -z "$list") > "$P/.topotest-gone"
+	if [ -r "$P/.topotest-tree-files" ]; then
+		comm -z -23 <(sort -z "$P/.topotest-tree-files") <(sort -z "$list") >> "$P/.topotest-gone"
+	fi
+	(cd "$TREE" && xargs -0 -r rm -f -- < "$P/.topotest-gone")
+	find "$TREE" -mindepth 1 -type d -empty -delete
+	if [ -d "$BUILD" ]; then
+		(cd "$BUILD" && xargs -0 -r rm -f -- < "$P/.topotest-gone")
+	fi
+	rm -f "$P/.topotest-gone"
+	cp "$list" "$P/.topotest-tree-files"
+	key=$(
+		set --
+		# shellcheck disable=SC1090
+		. "$jobf"
+		cd "$TREE/tests/topotests/docker/inner"
+		cat compile_frr.sh funcs.sh
+		printf 'TOPOTEST_SANITIZER=%s\nTOPOTEST_DOC=%s\n' "${TOPOTEST_SANITIZER:-}" "${TOPOTEST_DOC:-}"
+	)
+	key=$(sha256sum <<< "$key" | cut -d' ' -f1)
+	if [ -e "$BUILD" ] && [ "$(cat "$P/.topotest-build-key" 2> /dev/null)" != "$key" ]; then
+		echo "topotest-vm: another build recipe or other build options, building from scratch"
+		rm -rf "$BUILD"
+	fi
+	echo "$key" > "$P/.topotest-build-key"
+	mkdir -p /root/host-frr
+	mount --bind "$TREE" /root/host-frr
+	mount -o remount,bind,ro /root/host-frr
+}
+
+# The job ended: its build is complete or failed in a defined way
+finish_job() {
+	rm -f "$ACTIVE"
+	sync -f "$P"
+}
+
+case "${1:-}" in
+start)
+	jobid "${2:-}"
+	exec 9> "$LOCK"
+	flock -n 9 || die "a job is being started"
+	# One job per boot, as a container starts from its image: nothing
+	# of an earlier job (files it installed, processes, kernel state) is
+	# there. pve.sh boots the VM for every job.
+	[ ! -e "$USED" ] || die "this boot ran job $(cat "$USED") already, a job needs a fresh boot"
+	echo "$2" > "$USED"
+	read -r magic ver size sum < <(dd if="$CD" bs=2048 count=1 status=none | tr -d '\0')
+	if [ "${magic:-}" != TOPOTEST-IO ] || [ "${ver:-}" != 1 ]; then
+		die "no job on $CD"
+	fi
+	rm -rf "$W/next" "$OUTD"
+	mkdir -p "$W/next"
+	dd if="$CD" bs=2048 skip=1 status=none | head -c "$size" > "$W/next/in.tar.zst"
+	echo "$sum  $W/next/in.tar.zst" | sha256sum -c --quiet - || die "the job on $CD is damaged"
+	zstd -q -d < "$W/next/in.tar.zst" | tar -C "$W/next" -xf -
+	rm -f "$W/next/in.tar.zst"
+	if [ ! -r "$W/next/job" ] || [ ! -d "$W/next/tree" ]; then
+		die "incomplete job"
+	fi
+	rm -rf "$W/logs"
+	mkdir -p "$W/logs"
+	mount --bind "$W/logs" /tmp
+	chmod 1777 /tmp
+	mkdir -p /tmp/.topotest-vm
+	cp "$W/next/job" /tmp/.topotest-vm/job
+	cp "$W/next/git-ls-files" /tmp/git-ls-files
+	echo "$2" > "$JOBF"
+	: > "$OUT"
+	# a process of its own, so a failing step stops it (set -e)
+	"$0" tree "$W/next/tree" /tmp/git-ls-files /tmp/.topotest-vm/job >> "$OUT" 2>&1 ||
+		die "cannot prepare the tree and the build cache: $(tail -n 3 "$OUT")"
+	rm -rf "$W/next"
+	# The job runs in a session of its own, its ID is the job's PID.
+	setsid bash -c '
+		set --
+		. /tmp/.topotest-vm/job
+		cd /root
+		bash /root/host-frr/tests/topotests/docker/inner/entrypoint.sh "$@" \
+			>> /tmp/.topotest-vm/output.log 2>&1 < /dev/null
+		rc=$?
+		/usr/local/sbin/topotest-vm-job finished
+		echo $rc > /tmp/.topotest-vm/rc
+	' > /dev/null 2>&1 < /dev/null 9>&- &
+	echo $! > "$PIDF"
+	echo "topotest-vm-job: started"
+	;;
+poll)
+	own_job "${2:-}"
+	off=${3:-0}
+	[[ $off =~ ^[0-9]+$ ]] || die "bad offset '$off'"
+	st=$(state)
+	rc=$(cat /tmp/.topotest-vm/rc 2> /dev/null || echo -)
+	size=$(stat -c %s "$OUT" 2> /dev/null || echo 0)
+	echo "$st $rc $size"
+	# One bounded range of the file, base64, so the output passes the
+	# agent's JSON unchanged
+	if [ "$off" -lt "$size" ]; then
+		dd if="$OUT" iflag=skip_bytes,count_bytes skip="$off" count=1048576 \
+			bs=65536 status=none | base64 -w 0
+	fi
+	echo
+	;;
+pack)
+	own_job "${2:-}"
+	running && die "the job still runs"
+	rm -rf "$OUTD"
+	mkdir -p "$OUTD"
+	# The failing suites, by the junit XML as run-par.sh decides
+	keep=$(python3 -I - /tmp/topotests.xml <<-'PY'
+	import sys, xml.etree.ElementTree as ET
+	try:
+	    t = ET.parse(sys.argv[1])
+	except Exception:
+	    sys.exit(0)
+	bad = set()
+	for c in t.iter("testcase"):
+	    if c.find("failure") is not None or c.find("error") is not None:
+	        bad.add(c.get("classname", ""))
+	print("\n".join(sorted(bad)))
+	PY
+	)
+	# One list of every file to send, each once: the junit XML, the exit
+	# code, the job and its output first, then the rest. Only what exists
+	# goes in, so any error of tar is a real one and fails the pack.
+	first=(./topotests.xml ./.topotest-vm/rc ./.topotest-vm/job ./.topotest-vm/output.log)
+	(
+		cd /tmp
+		for f in "${first[@]}"; do
+			[ ! -e "$f" ] || printf '%s\0' "$f"
+		done
+		{
+			for f in ./.topotest-vm ./git-ls-files ./topotests/*.log ./topotests/*.txt \
+				./memleak_* ./AddressSanitzer.txt; do
+				[ ! -e "$f" ] || echo "$f"
+			done
+			if [ "${3:-}" = all ]; then
+				[ ! -d ./topotests ] || echo ./topotests
+			else
+				for d in ./topotests/*/; do
+					[ -d "$d" ] || continue
+					d=${d%/}
+					if grep -qxF "${d##*/}" <<< "$keep"; then
+						echo "$d"
+						ls -d ./topotests/"${d##*/}".* 2> /dev/null || true
+					fi
+				done
+			fi
+		} | while read -r f; do
+			find "$f" -print0
+		done | { grep -zvxF "$(printf '%s\n' "${first[@]}")" || [ $? = 1 ]; } | sort -zu
+	) > "$OUTD/list"
+	tar -C /tmp --null --no-recursion -T "$OUTD/list" -cf - |
+		zstd -q -T0 -3 -o "$OUTD/stream.zst"
+	split -b "$PART" -d -a 4 "$OUTD/stream.zst" "$OUTD/raw."
+	n=0
+	for p in "$OUTD"/raw.*; do
+		base64 -w 0 "$p" > "$OUTD/part.${p##*.}"
+		rm -f "$p"
+		n=$((n + 1))
+	done
+	{
+		echo "TOPOTEST-OUT 2 $n $(sha256sum < "$OUTD/stream.zst" | cut -d' ' -f1)"
+		(cd "$OUTD" && sha256sum part.*)
+	} > "$OUTD/manifest"
+	rm -f "$OUTD/stream.zst"
+	cat "$OUTD/manifest"
+	;;
+idle)
+	# pve.sh asks before it stops the VM or changes its disks or media:
+	# fails while a job runs, else writes the build cache out, so the
+	# stop loses nothing
+	exec 9> "$LOCK"
+	flock -n 9 || die "a job is being started"
+	running && die "job $(cat "$JOBF" 2> /dev/null) is running"
+	sync
+	echo idle
+	;;
+tree)
+	# topotest-vm-init (the tree on its share) and start
+	[ $# = 4 ] || die "usage: topotest-vm-job tree SRC LIST JOBFILE"
+	prepare_tree "$2" "$3" "$4"
+	;;
+finished)
+	finish_job
+	;;
+status)
+	echo "topotest-vm-job: $(state), exit code $(cat /tmp/.topotest-vm/rc 2> /dev/null || echo none)"
+	tail -n "${2:-20}" "$OUT" 2> /dev/null || true
+	free -m | sed -n 2p
+	df -h / | tail -1
+	;;
+*)
+	die "usage: topotest-vm-job start JOB|poll JOB OFFSET|pack JOB [all]|status [N]|idle|tree SRC LIST JOBFILE|finished"
+	;;
+esac
