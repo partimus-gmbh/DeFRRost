@@ -28,6 +28,7 @@ import ipaddress
 import json
 import os
 import re
+import time
 from functools import partial
 
 from lib import topotest
@@ -345,6 +346,19 @@ def expect(fn, *args, count=30, wait=1, **kwargs):
         partial(fn, *args, **kwargs), None, count=count, wait=wait
     )
     assert result is None, result
+
+
+def holds(fn, *args, seconds, **kwargs):
+    """fn(*args, **kwargs) is None at every look for seconds, one look a
+    second. Not run_and_expect(): it turns a window under 15 s into 20
+    looks 3 s apart, a hold of 5 s took 60 s."""
+    end = time.monotonic() + seconds
+    while True:
+        result = fn(*args, **kwargs)
+        assert result is None, result
+        if time.monotonic() >= end:
+            return
+        time.sleep(1)
 
 
 def vni_rd(leaf, vni):

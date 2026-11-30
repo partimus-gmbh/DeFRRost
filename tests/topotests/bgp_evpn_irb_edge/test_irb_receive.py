@@ -65,6 +65,7 @@ from irb_edge_common import (
     host_mac,
     host_ports,
     host_speaks,
+    holds,
     mode1_devices,
     access_port,
     irb_mode2,
@@ -1809,14 +1810,7 @@ def leaf2_sends(tgen, mac, keys, present, vni=200):
 
 def stays_withdrawn(tgen, mac, keys, seconds, vni=200):
     "leaf2 sends none of keys for seconds: a route would show up at the spine."
-    topotest.run_and_expect(
-        lambda: leaf2_sends(tgen, mac, keys, False, vni) is not None,
-        True,
-        count=seconds,
-        wait=1,
-    )
-    res = leaf2_sends(tgen, mac, keys, False, vni)
-    assert res is None, res
+    holds(leaf2_sends, tgen, mac, keys, False, vni, seconds=seconds)
 
 
 def test_freeze_withdraws_an_advertised_duplicate():
