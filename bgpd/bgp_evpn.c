@@ -7030,13 +7030,18 @@ void bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw)
 {
 	struct listnode *node;
 	struct bgp *bgp_vrf;
+	/* every auto RD takes the EVPN instance's router ID, a VRF's own
+	 * router ID is in none of them
+	 */
+	bool rd_source = bgp == bgp_get_evpn();
 
 	if (withdraw) {
-
-		/* delete and withdraw all the type-5 routes
-		   stored in the global table for this vrf
+		/* delete and withdraw all the type-5 routes of every VRF
+		 * stored in the global table
 		 */
-		withdraw_router_id_vrf(bgp);
+		if (rd_source)
+			for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf))
+				withdraw_router_id_vrf(bgp_vrf);
 
 		/* delete all the VNI routes (type-2/type-3) routes for all the
 		 * L2-VNIs
@@ -7083,10 +7088,12 @@ void bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw)
 			}
 		}
 
-		/* advertise all routes in the vrf as type-5 routes with the new
-		 * RD
+		/* advertise all routes of every vrf as type-5 routes with the
+		 * new RD
 		 */
-		update_router_id_vrf(bgp);
+		if (rd_source)
+			for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf))
+				update_router_id_vrf(bgp_vrf);
 
 		/* advertise all the VNI routes (type-2/type-3) routes with the
 		 * new RD
@@ -7877,15 +7884,24 @@ void bgp_evpn_derive_auto_rt_export(struct bgp *bgp, struct bgpevpn *vpn)
 }
 
 /*
- * Derive RD automatically for VNI using passed information - it
- * is of the form RouterId:unique-id-for-vni.
+ * Derive the RD of an IP-VRF automatically: the EVPN instance's router ID,
+ * the one the MAC-VRFs' RDs take as well, and a number unique on the PE
+ * (RFC 7432 7.9). The VRF's own router ID is no address of the PE: it can
+ * be an anycast gateway address every PE has, and all PEs would then share
+ * the RD, so that a route reflector keeps one PE's route of a shared
+ * prefix only.
  */
 void bgp_evpn_derive_auto_rd_for_vrf(struct bgp *bgp)
 {
+	struct bgp *bgp_evpn = bgp_get_evpn();
+	struct in_addr router_id = {};
+
 	if (is_vrf_rd_configured(bgp))
 		return;
 
-	form_auto_rd(bgp->router_id, bgp->vrf_rd_id, &bgp->vrf_prd);
+	if (bgp_evpn)
+		router_id = bgp_evpn->router_id;
+	form_auto_rd(router_id, bgp->vrf_rd_id, &bgp->vrf_prd);
 }
 
 /*
