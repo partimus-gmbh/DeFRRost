@@ -3521,8 +3521,14 @@ static void evpn_process_default_originate_cmd(struct bgp *bgp_vrf,
 				   BGP_L2VPN_EVPN_DEFAULT_ORIGINATE_IPV6);
 	}
 
-	/* without a live L3VNI the add originates nothing (bgp_evpn_type5_label()) */
-	bgp_evpn_install_uninstall_default_route(bgp_vrf, afi, safi, NULL, add);
+	/* Without a live L3VNI only the setting changes: the withdrawal has no
+	 * origination rule and finds a local IP Prefix route by RD and prefix,
+	 * so it would take the default route of another VRF with the same RD.
+	 * The L3VNI add replays the setting, the L3VNI delete withdrew the
+	 * route.
+	 */
+	if (is_l3vni_live(bgp_vrf))
+		bgp_evpn_install_uninstall_default_route(bgp_vrf, afi, safi, NULL, add);
 }
 
 /*

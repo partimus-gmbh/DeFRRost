@@ -6774,12 +6774,13 @@ void bgp_evpn_advertise_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *o
 	build_type5_prefix_from_ip_prefix(&evp, p);
 	/* every origination and update of an IP Prefix route a VRF exports
 	 * passes here: one that bgp_vrf does not originate now has no route,
-	 * its source stays for the replay
+	 * its source stays for the replay. Nothing to withdraw: a source has
+	 * a route only while the L3VNI is live, the L3VNI delete withdraws
+	 * every route of the VRF first. A withdrawal here could only find the
+	 * route of another VRF with the same RD.
 	 */
-	if (!bgp_evpn_type5_label(bgp_vrf, originator, &labels)) {
-		delete_evpn_type5_route(bgp_vrf, originator, &evp);
+	if (!bgp_evpn_type5_label(bgp_vrf, originator, &labels))
 		return;
-	}
 	ret = update_evpn_type5_route(bgp_vrf, originator, &evp, src_attr, afi, safi, &labels,
 				      addpath_id);
 	if (ret)
