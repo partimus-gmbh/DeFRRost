@@ -211,6 +211,7 @@ struct wq_evpn_wrapper {
 	uint8_t df_alg;
 	uint16_t df_pref;
 	uint32_t flags;
+	uint8_t arp_nd; /* ZEBRA_MACIP_ARP_ND_* of a remote MAC/IP route */
 	uint32_t seq;
 	esi_t esi;
 	vni_t vni;
@@ -2495,7 +2496,7 @@ static void process_subq_evpn(struct listnode *lnode)
 
 		if (w->add_p)
 			zebra_evpn_rem_macip_add(w->vni, &w->macaddr, ipa_len, &w->ip, w->flags,
-						 w->seq, &w->vtep_ip, &w->esi);
+						 w->arp_nd, w->seq, &w->vtep_ip, &w->esi);
 		else
 			zebra_evpn_rem_macip_del(w->vni, &w->macaddr, ipa_len, &w->ip, &w->vtep_ip);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_REM_VTEP) {
@@ -3754,8 +3755,8 @@ int zebra_rib_queue_evpn_rem_es_del(const esi_t *esi, const struct ipaddr *vtep_
  * Enqueue EVPN remote macip update for processing
  */
 int zebra_rib_queue_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr,
-				       const struct ipaddr *ipaddr, uint8_t flags, uint32_t seq,
-				       struct ipaddr *vtep_ip, const esi_t *esi)
+				       const struct ipaddr *ipaddr, uint8_t flags, uint8_t arp_nd,
+				       uint32_t seq, struct ipaddr *vtep_ip, const esi_t *esi)
 {
 	struct wq_evpn_wrapper *w;
 	char buf[ESI_STR_LEN];
@@ -3768,6 +3769,7 @@ int zebra_rib_queue_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr,
 	w->macaddr = *macaddr;
 	w->ip = *ipaddr;
 	w->flags = flags;
+	w->arp_nd = arp_nd;
 	w->seq = seq;
 	w->vtep_ip = *vtep_ip;
 	w->esi = *esi;

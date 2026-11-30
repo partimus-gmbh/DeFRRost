@@ -397,7 +397,7 @@ static void zebra_evpn_rcv_route_install(struct zebra_evpn *zevpn,
 					 const struct zebra_evpn_rcv_route *r)
 {
 	zebra_evpn_rem_macip_install(zevpn, &r->mac, zebra_evpn_rcv_ipa_len(&r->ip), &r->ip,
-				     r->flags, r->seq, &r->vtep, &r->esi);
+				     r->flags, r->arp_nd, r->seq, &r->vtep, &r->esi);
 }
 
 static void zebra_evpn_rcv_route_uninstall(struct zebra_evpn *zevpn,
@@ -443,8 +443,8 @@ static void zebra_evpn_rcv_route_apply(struct zebra_evpn *zevpn, struct zebra_ev
 }
 
 void zebra_evpn_rcv_remote_add(struct zebra_evpn *zevpn, const struct ethaddr *mac,
-			       const struct ipaddr *ip, uint8_t flags, uint32_t seq,
-			       const struct ipaddr *vtep, const esi_t *esi)
+			       const struct ipaddr *ip, uint8_t flags, uint8_t arp_nd,
+			       uint32_t seq, const struct ipaddr *vtep, const esi_t *esi)
 {
 	enum zebra_evpn_rcv_reason reason;
 	struct zebra_evpn_rcv_route *r, old;
@@ -469,6 +469,7 @@ void zebra_evpn_rcv_remote_add(struct zebra_evpn *zevpn, const struct ethaddr *m
 	}
 	r->vtep = *vtep;
 	r->flags = flags;
+	r->arp_nd = arp_nd;
 	r->seq = seq;
 	r->esi = esi ? *esi : *zero_esi;
 
@@ -622,6 +623,16 @@ bool zebra_evpn_rcv_flags_static(const struct zebra_evpn *zevpn, uint8_t flags)
 		return true;
 	return CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_GW) &&
 	       zsvc_vni_default_gateway_as_static(zevpn->vni);
+}
+
+bool zebra_evpn_rcv_router(const struct zebra_evpn *zevpn, const struct ipaddr *ip, uint8_t flags,
+			   uint8_t arp_nd)
+{
+	if (!ip || !IS_IPADDR_V6(ip))
+		return false;
+	if (CHECK_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_SEND))
+		return !!CHECK_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_ROUTER);
+	return !!CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_GW);
 }
 
 bool zebra_evpn_rcv_mac_is_remote_static(const struct zebra_evpn *zevpn,

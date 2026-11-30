@@ -730,10 +730,11 @@ void zebra_evpn_sync_neigh_del(struct zebra_neigh *n)
 			false /*defer_mac_dp*/, __func__);
 }
 
-struct zebra_neigh *zebra_evpn_proc_sync_neigh_update(
-	struct zebra_evpn *zevpn, struct zebra_neigh *n, uint16_t ipa_len,
-	const struct ipaddr *ipaddr, uint8_t flags, uint32_t seq,
-	const esi_t *esi, struct zebra_mac *mac)
+struct zebra_neigh *zebra_evpn_proc_sync_neigh_update(struct zebra_evpn *zevpn,
+						      struct zebra_neigh *n, uint16_t ipa_len,
+						      const struct ipaddr *ipaddr, uint8_t flags,
+						      uint8_t arp_nd, uint32_t seq,
+						      const esi_t *esi, struct zebra_mac *mac)
 {
 	struct interface *ifp = NULL;
 	bool is_router;
@@ -754,7 +755,7 @@ struct zebra_neigh *zebra_evpn_proc_sync_neigh_update(
 	if (ifp)
 		ifindex = ifp->ifindex;
 
-	is_router = !!CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_ROUTER_FLAG);
+	is_router = zebra_evpn_rcv_router(zevpn, ipaddr, flags, arp_nd);
 	old_mac_static = zebra_evpn_mac_is_static(mac);
 
 	if (!n) {
@@ -2101,7 +2102,8 @@ void zebra_evpn_print_dad_neigh_hash_detail(struct neigh_walk_ctx *ctxt,
 
 void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, struct zebra_vrf *zvrf,
 				       const struct ipaddr *ipaddr, struct zebra_mac *mac,
-				       struct ipaddr *vtep_ip, uint8_t flags, uint32_t seq)
+				       struct ipaddr *vtep_ip, uint8_t flags, uint8_t arp_nd,
+				       uint32_t seq)
 {
 	struct zebra_neigh *n;
 	int update_neigh = 0;
@@ -2113,7 +2115,7 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, struct zebra_vr
 	bool is_old_mac_dup = false;
 
 	assert(mac);
-	is_router = !!CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_ROUTER_FLAG);
+	is_router = zebra_evpn_rcv_router(zevpn, ipaddr, flags, arp_nd);
 
 	/* Check if the remote neighbor itself is unknown or has a
 	 * change. If so, create or update and then install the entry.
@@ -2205,7 +2207,7 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, struct zebra_vr
 		SET_FLAG(n->flags, ZEBRA_NEIGH_REMOTE);
 
 		/* Set router flag (R-bit) to this Neighbor entry */
-		if (CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_ROUTER_FLAG))
+		if (is_router)
 			SET_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
 		else
 			UNSET_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);

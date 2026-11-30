@@ -3547,7 +3547,6 @@ bgp_attr_ext_communities(struct bgp_attr_parser_args *args)
 	struct ecommunity *ecomm;
 	bgp_encap_types tun_type = BGP_ENCAP_TYPE_VXLAN;/*Default tunnel type*/
 	uint8_t df_alg;
-	uint8_t evpn_flags;
 	struct ethaddr rmac;
 	unsigned short len;
 	uint8_t *val;
@@ -3585,17 +3584,11 @@ bgp_attr_ext_communities(struct bgp_attr_parser_args *args)
 	/* Check if this is a Gateway MAC-IP advertisement */
 	bgp_attr_default_gw(attr);
 
-	/* Handle scenario where router flag ecommunity is not
-	 * set but default gw ext community is present.
-	 * Use default gateway, set and propagate R-bit.
+	/*
+	 * The ARP/ND community as it came. Whether a peer's neighbor is a
+	 * router is zebra's to decide, from it, the Default Gateway community
+	 * and the default for routes without one.
 	 */
-	evpn_flags = bgp_attr_get_evpn_flags(attr);
-	if (CHECK_FLAG(evpn_flags, ATTR_EVPN_FLAG_DEFAULT_GW)) {
-		SET_FLAG(evpn_flags, ATTR_EVPN_FLAG_ROUTER);
-		bgp_attr_set_evpn_flags(attr, evpn_flags);
-	}
-
-	/* Check EVPN Neighbor advertisement flags, R-bit */
 	bgp_attr_evpn_na_flag(attr, &proxy);
 	if (proxy)
 		bgp_attr_set_es_flags(attr, bgp_attr_get_es_flags(attr) | ATTR_ES_PROXY_ADVERT);

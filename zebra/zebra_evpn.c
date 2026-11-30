@@ -1135,11 +1135,9 @@ void zebra_evpn_cleanup_all(struct hash_bucket *bucket, void *arg)
 }
 
 static void zebra_evpn_process_sync_macip_add(struct zebra_evpn *zevpn,
-					      const struct ethaddr *macaddr,
-					      uint16_t ipa_len,
-					      const struct ipaddr *ipaddr,
-					      uint8_t flags, uint32_t seq,
-					      const esi_t *esi)
+					      const struct ethaddr *macaddr, uint16_t ipa_len,
+					      const struct ipaddr *ipaddr, uint8_t flags,
+					      uint8_t arp_nd, uint32_t seq, const esi_t *esi)
 {
 	char ipbuf[INET6_ADDRSTRLEN];
 	bool sticky;
@@ -1182,16 +1180,16 @@ static void zebra_evpn_process_sync_macip_add(struct zebra_evpn *zevpn,
 		if (n && !zebra_evpn_neigh_is_bgp_seq_ok(zevpn, n, macaddr, seq, true))
 			return;
 
-		zebra_evpn_proc_sync_neigh_update(zevpn, n, ipa_len, ipaddr,
-						  flags, seq, esi, mac);
+		zebra_evpn_proc_sync_neigh_update(zevpn, n, ipa_len, ipaddr, flags, arp_nd, seq,
+						  esi, mac);
 	}
 }
 
 /************************** remote mac-ip handling **************************/
 /* Process a remote MACIP add from BGP. */
 void zebra_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr, uint16_t ipa_len,
-			      const struct ipaddr *ipaddr, uint8_t flags, uint32_t seq,
-			      struct ipaddr *vtep_ip, const esi_t *esi)
+			      const struct ipaddr *ipaddr, uint8_t flags, uint8_t arp_nd,
+			      uint32_t seq, struct ipaddr *vtep_ip, const esi_t *esi)
 {
 	struct zebra_evpn *zevpn;
 	struct interface *ifp = NULL;
@@ -1221,8 +1219,8 @@ void zebra_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr, uint16_t
 	 * see zebra_evpn_rcv.h, as remote route or as sync route of a local ES
 	 * alike.
 	 */
-	zebra_evpn_rcv_remote_add(zevpn, macaddr, ipa_len ? ipaddr : NULL, flags, seq, vtep_ip,
-				  esi);
+	zebra_evpn_rcv_remote_add(zevpn, macaddr, ipa_len ? ipaddr : NULL, flags, arp_nd, seq,
+				  vtep_ip, esi);
 }
 
 bool zebra_evpn_rem_macip_is_sync(uint8_t flags, const esi_t *esi)
@@ -1237,7 +1235,8 @@ bool zebra_evpn_rem_macip_is_sync(uint8_t flags, const esi_t *esi)
 
 void zebra_evpn_rem_macip_install(struct zebra_evpn *zevpn, const struct ethaddr *macaddr,
 				  uint16_t ipa_len, const struct ipaddr *ipaddr, uint8_t flags,
-				  uint32_t seq, const struct ipaddr *vtep, const esi_t *esi)
+				  uint8_t arp_nd, uint32_t seq, const struct ipaddr *vtep,
+				  const esi_t *esi)
 {
 	struct ipaddr vtep_copy = *vtep, *vtep_ip = &vtep_copy;
 	vni_t vni = zevpn->vni;
@@ -1258,8 +1257,8 @@ void zebra_evpn_rem_macip_install(struct zebra_evpn *zevpn, const struct ethaddr
 	 */
 	if (CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_SYNC_PATH)) {
 		if (zebra_evpn_rem_macip_is_sync(flags, esi)) {
-			zebra_evpn_process_sync_macip_add(zevpn, macaddr,
-							  ipa_len, ipaddr, flags, seq, esi);
+			zebra_evpn_process_sync_macip_add(zevpn, macaddr, ipa_len, ipaddr, flags,
+							  arp_nd, seq, esi);
 		} else {
 			if (IS_ZEBRA_DEBUG_EVPN_MH_ES) {
 				char esi_str[ESI_STR_LEN];
@@ -1316,8 +1315,8 @@ void zebra_evpn_rem_macip_install(struct zebra_evpn *zevpn, const struct ethaddr
 					ipaddr, macaddr);
 		}
 
-		zebra_evpn_neigh_remote_macip_add(zevpn, zvrf, ipaddr, mac,
-						  vtep_ip, flags, seq);
+		zebra_evpn_neigh_remote_macip_add(zevpn, zvrf, ipaddr, mac, vtep_ip, flags, arp_nd,
+						  seq);
 	}
 }
 
