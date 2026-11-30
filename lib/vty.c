@@ -76,8 +76,7 @@ struct nb_config *vty_mgmt_candidate_config;
 
 void (*vty_new_mgmt_cb)(struct vty *vty);
 void (*vty_close_mgmt_cb)(struct vty *vty);
-int (*vty_config_enter_mgmt_cb)(struct vty *vty, bool private_config, bool exclusive,
-				bool file_lock);
+int (*vty_config_enter_mgmt_cb)(struct vty *vty, bool file_lock);
 void (*vty_config_node_exit_mgmt_cb)(struct vty *vty);
 int (*nb_cli_apply_changes_mgmt_cb)(struct vty *vty, const char *xpath_base_abs);
 int (*nb_cli_rpc_mgmt_cb)(struct vty *vty, const char *xpath, const struct lyd_node *input);
@@ -2804,44 +2803,28 @@ bool vty_read_config(struct nb_config *config, const char *config_file,
 	return true;
 }
 
-int vty_config_enter(struct vty *vty, bool private_config, bool exclusive,
-		     bool file_lock)
+int vty_config_enter(struct vty *vty, bool file_lock)
 {
 	int ret = CMD_SUCCESS;
 
 	if (vty_config_enter_mgmt_cb)
-		ret = vty_config_enter_mgmt_cb(vty, private_config, exclusive, file_lock);
-	else if (exclusive && nb_running_lock(NB_CLIENT_CLI, vty)) {
-		vty_out(vty, "%% Configuration is locked by other client\n");
-		ret = CMD_WARNING;
-	}
+		ret = vty_config_enter_mgmt_cb(vty, file_lock);
 
 	if (ret != CMD_SUCCESS)
 		return ret;
 
 	vty->node = CONFIG_NODE;
 	vty->config = true;
-	vty->private_config = private_config;
+	vty->private_config = false;
 	vty->xpath_index = 0;
-
-	if (private_config) {
-		vty->candidate_config = nb_config_dup(running_config);
-		vty->candidate_config_base = nb_config_dup(running_config);
-		vty_out(vty,
-			"Warning: uncommitted changes will be discarded on exit.\n\n");
-		return CMD_SUCCESS;
-	}
 
 	/*
 	 * NOTE: On the MGMTD daemon we point the VTY candidate DS to
 	 * the global MGMTD candidate DS. Else we point to the VTY
 	 * Shared Candidate Config.
 	 */
-	vty->candidate_config = vty_mgmt_candidate_config
-					? vty_mgmt_candidate_config
-					: vty_shared_candidate_config;
-	if (frr_get_cli_mode() == FRR_CLI_TRANSACTIONAL)
-		vty->candidate_config_base = nb_config_dup(running_config);
+	vty->candidate_config = vty_mgmt_candidate_config ? vty_mgmt_candidate_config
+							  : vty_shared_candidate_config;
 
 	return CMD_SUCCESS;
 }
@@ -2881,24 +2864,10 @@ int vty_config_node_exit(struct vty *vty)
 	/* Perform any pending commits. */
 	(void)nb_cli_pending_commit_check(vty);
 
-	/* Check if there's a pending confirmed commit. */
-	if (event_is_scheduled(vty->t_confirmed_commit_timeout)) {
-		vty_out(vty,
-			"exiting with a pending confirmed commit. Rolling back to previous configuration.\n\n");
-		nb_cli_confirmed_commit_rollback(vty);
-		nb_cli_confirmed_commit_clean(vty);
-	}
-
-	(void)nb_running_unlock(NB_CLIENT_CLI, vty);
-
 	if (vty->candidate_config) {
 		if (vty->private_config)
 			nb_config_free(vty->candidate_config);
 		vty->candidate_config = NULL;
-	}
-	if (vty->candidate_config_base) {
-		nb_config_free(vty->candidate_config_base);
-		vty->candidate_config_base = NULL;
 	}
 
 	vty->config = false;

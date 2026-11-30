@@ -917,10 +917,6 @@ These options apply to all |PACKAGE_NAME| daemons.
    When initializing the daemon, allow the specification of a default
    log level at startup from one of the specified levels.
 
-.. option:: --tcli
-
-   Enable the transactional CLI mode.
-
 .. option:: --limit-fds <number>
 
    Limit the number of file descriptors that will be used internally

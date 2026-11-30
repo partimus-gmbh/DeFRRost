@@ -108,11 +108,6 @@ DECLARE_DLIST(log_args, struct log_arg, itm);
 #define MGMTD_VTY_PORT 2623
 /* Registry of daemons' port defaults */
 
-enum frr_cli_mode {
-	FRR_CLI_CLASSIC = 0,
-	FRR_CLI_TRANSACTIONAL,
-};
-
 struct frr_daemon_info {
 	unsigned flags;
 
@@ -130,7 +125,6 @@ struct frr_daemon_info {
 	bool terminal;
 	bool graceful_restart;
 	int gr_cleanup_time;
-	enum frr_cli_mode cli_mode;
 
 	struct event *read_in;
 	const char *config_file;
@@ -197,7 +191,6 @@ extern FRR_NORETURN void frr_help_exit(int status);
 
 extern struct event_loop *frr_init(void);
 extern const char *frr_get_progname(void);
-extern enum frr_cli_mode frr_get_cli_mode(void);
 extern uint32_t frr_get_fd_limit(void);
 extern bool frr_is_startup_fd(int fd);
 extern bool frr_is_daemon(void);
