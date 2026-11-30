@@ -22,7 +22,16 @@ routes, the communities of a list in the order given.
   at 10.20.1.9 from an injected ES route. zebra implements only the
   preference algorithm, so an ES peer on algorithm 0 makes leaf2 non-DF
   on the segment, as a peer without any DF Election community does.
+- MAC Mobility (RFC 7432 7.7 and 15): the RFC says nothing about several
+  on one route. The first on the wire counts, as RFC 9047 3.2 and RFC
+  9135 8.1 say for their communities, and the others are neither stored
+  nor propagated. bgpd warns, once per
+  UPDATE with the peer and the UPDATE's prefixes, at most once a minute
+  per peer, and the next warning says how many such UPDATEs it left out.
 """
+
+import re
+import time
 
 import os
 import sys
@@ -42,17 +51,22 @@ from irb_edge_common import (
     check_vteps,
     edit_ok,
     expect,
+    holds,
     start,
     std_services,
+    zebra_mac,
 )
 from irb_receive_common import (
     ESI,
     EXABGP6,
     INJ_IP,
     INJ_RD,
+    check_fdb_remote,
     dataplane,
     ensure_es,
     inject,
+    reload_injector,
+    route,
     stop_injector,
 )
 
@@ -265,6 +279,153 @@ def test_no_df_election_after_injector():
 
     expect(gone, count=60)
     expect(check_df, leaf2, True, count=60)
+
+
+# MAC-only routes with MAC Mobility communities in wire order [seq, sticky],
+# the first on the wire sorting after the second (ecommunity_parse() sorts
+# by octets, the flags octet first)
+MM_A = ("02:aa:00:00:02:01", [[3, True], [5, False]])
+MM_B = ("02:aa:00:00:02:02", [[7, False], [5, False]])
+MM_C = ("02:aa:00:00:02:03", [[9, False], [2, False]])
+MM_D = ("02:aa:00:00:02:04", [[4, True], [8, True]])
+# bgpd's warnings of one peer are at least this many seconds apart
+MM_WARN_INTERVAL = 60
+
+
+def mm_route(case):
+    mac, mms = case
+    r = route(mac, static=False)
+    r["mm"] = mms
+    return r
+
+
+def check_mm_installed(leaf, case):
+    """leaf's zebra has the MAC of case as remote MAC with the sequence and
+    the static flag of the first MAC Mobility community on the wire, and
+    the kernel's FDB entry is static exactly then. bgpd's path keeps that
+    one community and no other."""
+    mac, mms = case
+    seq, sticky = mms[0]
+    m = zebra_mac(leaf, 100, mac) or {}
+    have = (m.get("type"), m.get("remoteSequence"), bool(m.get("stickyMac")))
+    if have != ("remote", seq, sticky):
+        return "%s %s: %s, expected remote, sequence %d, sticky %s" % (
+            leaf.name,
+            mac,
+            m,
+            seq,
+            sticky,
+        )
+    res = check_fdb_remote(leaf, mac, 100, sticky)
+    if res:
+        return res
+    rd = INJ_RD % 100
+    out = leaf.vtysh_cmd("show bgp l2vpn evpn route rd %s json" % rd, isjson=True)
+    table = out.get(rd, out)
+    for prefix, r in table.items():
+        if not isinstance(r, dict) or "[%s]" % mac not in prefix:
+            continue
+        path = r.get("paths", [{}])[0]
+        path = path[0] if isinstance(path, list) else path
+        ecs = path.get("extendedCommunity", {}).get("string", "")
+        mm = re.findall(r"MM:\d+(?:, sticky MAC)?", ecs)
+        want = "MM:%d%s" % (seq, ", sticky MAC" if sticky else "")
+        if mm != [want]:
+            return "%s %s: MAC Mobility %s, expected [%s]: %s" % (
+                leaf.name,
+                mac,
+                mm,
+                want,
+                ecs,
+            )
+        return None
+    return "%s: no route of %s under %s" % (leaf.name, mac, rd)
+
+
+MM_WARN = re.compile(r"MAC Mobility extended communities")
+
+
+def mm_warnings(leaf):
+    "bgpd's warnings about UPDATEs with several MAC Mobility communities."
+    log = leaf.run("cat %s/bgpd.log" % leaf.gearlogdir)
+    return [line for line in log.splitlines() if MM_WARN.search(line)]
+
+
+def check_mm_warnings(leaf, n, macs):
+    """leaf's bgpd has logged n warnings, the last naming the injector and
+    one of macs."""
+    lines = mm_warnings(leaf)
+    if len(lines) != n:
+        return "%s: %d MAC Mobility warnings, expected %d: %s" % (
+            leaf.name,
+            len(lines),
+            n,
+            lines,
+        )
+    if n and (INJ_IP not in lines[-1] or not any(m in lines[-1] for m in macs)):
+        return "%s: warning names neither %s nor one of %s: %s" % (
+            leaf.name,
+            INJ_IP,
+            macs,
+            lines[-1],
+        )
+    return None
+
+
+def test_several_mac_mobility():
+    """Two routes, each with two MAC Mobility communities, in two UPDATEs:
+    zebra installs each with the first community on the wire (sequence 3
+    and static, sequence 7), bgpd keeps only that one, and bgpd logs one
+    warning naming the injector and the prefix of one of the UPDATEs: the
+    other UPDATE came within the minute of the first."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    before = len(mm_warnings(leaf2))
+    inject(tgen, [mm_route(MM_A), mm_route(MM_B)])
+    for case in (MM_A, MM_B):
+        expect(check_mm_installed, leaf2, case)
+    expect(check_mm_warnings, leaf2, before + 1, [MM_A[0], MM_B[0]])
+    line = mm_warnings(leaf2)[-1]
+    assert "more UPDATE" not in line, line
+
+
+def log_time(line):
+    "The time of a log line of an FRR daemon, seconds since the epoch."
+    return time.mktime(time.strptime(" ".join(line.split()[:2]), "%Y/%m/%d %H:%M:%S"))
+
+
+def check_no_new_warning(leaf, n):
+    "leaf's bgpd has logged no more than n MAC Mobility warnings."
+    lines = mm_warnings(leaf)
+    if len(lines) > n:
+        return "%s: a warning within the minute: %s" % (leaf.name, lines[n:])
+    return None
+
+
+def test_mac_mobility_warning_rate():
+    """A third route with two MAC Mobility communities, sent within the
+    minute of the first warning: installed with its first, no warning
+    until the minute is over. A fourth after that minute: a warning
+    naming it and the UPDATEs left out since the first, at least B's and
+    the third's (ExaBGP may send an unchanged route again on a reload)."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    lines = mm_warnings(leaf2)
+    n = len(lines)
+    assert n, "no first warning"
+    reload_injector(tgen, [mm_route(c) for c in (MM_A, MM_B, MM_C)])
+    expect(check_mm_installed, leaf2, MM_C)
+    left = log_time(lines[-1]) + MM_WARN_INTERVAL + 1 - time.time()
+    holds(check_no_new_warning, leaf2, n, seconds=max(left, 1))
+
+    reload_injector(tgen, [mm_route(c) for c in (MM_A, MM_B, MM_C, MM_D)])
+    expect(check_mm_installed, leaf2, MM_D)
+    expect(check_mm_warnings, leaf2, n + 1, [MM_D[0]])
+    line = mm_warnings(leaf2)[-1]
+    left_out = re.search(r"\((\d+) more UPDATEs like it not logged\)", line)
+    assert left_out and int(left_out.group(1)) >= 2, line
+    for case in (MM_A, MM_B, MM_C):
+        assert check_mm_installed(leaf2, case) is None
 
 
 def test_memory_leak():
