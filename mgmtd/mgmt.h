@@ -116,7 +116,10 @@ enum vty_mgmt_commit {
 	 * is not recorded in the commit history.
 	 */
 	VTY_MGMT_COMMIT_ONE,
-	/* Like VTY_MGMT_COMMIT_ONE, recorded: the load of a whole section. */
+	/*
+	 * Like VTY_MGMT_COMMIT_ONE, recorded: the load of a whole file's text or
+	 * YANG section.
+	 */
 	VTY_MGMT_COMMIT_LOAD,
 };
 
