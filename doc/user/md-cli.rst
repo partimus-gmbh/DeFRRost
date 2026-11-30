@@ -49,9 +49,13 @@ first (see :ref:`md-cli-cli-engine`), in the legacy CLI when it is not set.
    configuration node, ``//info /configure services`` shows the model-driven
    configuration without leaving the node.
 
-``vtysh -c``, piped input and the configuration file loaders (``vtysh -b``,
-``vtysh -f``) start in the legacy CLI and may use both engines, so a script
-can switch with ``/!md-cli`` as its first line.
+``vtysh -c`` and piped input start in the legacy CLI and may use both
+engines, so a script can switch with ``/!md-cli`` as its first line. In
+``vtysh -c`` a line the MD-CLI refuses ends the run with a failure, so a
+``commit`` further down does not commit the lines before it alone. The
+configuration file loaders (``vtysh -b``, ``vtysh -f``) read legacy text and
+a YANG section (:ref:`md-cli-persistence`): a file cannot switch engines,
+``/!md-cli`` in it is an unknown command.
 
 .. _md-cli-cli-engine:
 
@@ -107,7 +111,8 @@ exclusive
 global
    The session edits the shared candidate without a lock. Several global
    sessions may edit together. A validate or a commit takes the locks for
-   its length.
+   its length. While another session's commit or a file load holds the
+   candidate, a change is refused: try it again when that is done.
 
 read-only
    The session reads the candidate and changes nothing.
@@ -188,7 +193,9 @@ Compare, validate, commit
 .. clicmd:: compare [flat|full-context|summary]
 
    Show the difference between running and the candidate below the context,
-   ``+`` for what the candidate adds, ``-`` for what it removes. ``flat``
+   ``+`` for what the candidate adds, ``-`` for what it removes, ``~`` for a
+   member of an ordered list that moved, with the member now before it.
+   ``flat``
    gives each line its path from the context, ``full-context`` its absolute
    path, ``summary`` the counts only.
 
@@ -200,11 +207,13 @@ Compare, validate, commit
 
    Apply the model-driven part of the candidate. A commit that mgmtd or a
    daemon refuses prints the reason and leaves the candidate as it was, so
-   it can be corrected and committed again.
+   it can be corrected and committed again. ``commit`` takes no arguments,
+   there is no confirmed commit.
 
 .. clicmd:: discard [PATH]
 
-   Drop the changes not committed, below PATH only when one is given.
+   Drop the changes not committed, below PATH only when one is given. A
+   member of an ordered list keeps its place.
 
 .. clicmd:: quit-config
 
@@ -301,18 +310,27 @@ Each loader treats the section as it treats the text:
    Replaces. The section replaces the model-driven configuration, a file
    without a section removes it. ``--test`` prints the section to load under
    ``YANG Section To Load``. With ``--daemon`` other than ``mgmtd`` the
-   section is not handled.
+   section is not handled. A section that is not one JSON object is not
+   loaded: the text part is, the reload fails and keeps the section in
+   ``FILE.yang-rejected``.
 
 ``vtysh -f``
    Merges. The section is merged into the model-driven configuration, a file
-   without one changes none of it.
+   without one changes none of it. A file whose divider is
+   ``yang-config json replace`` replaces instead: frr-reload hands the
+   section to vtysh so, and ``--test-reset`` prints it so.
+
+A load commits the section only: what a global MD-CLI session changed in the
+candidate without a commit stays there, on top of the loaded configuration.
 
 vtysh applies the section in a commit of its own after the text, mgmtd adds
 the section of its own file to its one startup commit. When the section is
 refused (it does not parse, names a module that is not model-driven, or its
 commit fails), the text part stays applied and the section is saved to
 ``FILE.yang-rejected`` next to the file, so that a later ``write memory``
-cannot lose it. vtysh prints where it saved it, mgmtd logs it.
+cannot lose it. vtysh prints where it saved it, mgmtd logs it. A file with a
+section fails the same way when mgmtd does not run.
 
-``vtysh -C`` checks the syntax of the section's JSON only. ``vtysh -m``
+``vtysh -C`` checks that the section is one JSON object and nothing after
+it. ``vtysh -m``
 copies the section unchanged.
