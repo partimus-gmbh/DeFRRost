@@ -781,7 +781,7 @@ int vtysh_mark_file(const char *filename)
 		tried = 0;
 
 		/* the YANG section is no CLI, it is copied after the text */
-		if (yang_config_section_is_divider(vty->buf)) {
+		if (yang_config_section_is_divider(vty->buf, NULL)) {
 			section = true;
 			break;
 		}
@@ -916,9 +916,10 @@ int vtysh_mark_file(const char *filename)
 }
 
 /* Configuration make from file. The text ends at the line of the YANG
- * section, *section then says that fp is at the section's first line.
+ * section, *section then says that fp is at the section's first line and
+ * *replace whether the line asks for replacement.
  */
-int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section)
+int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section, bool *replace)
 {
 	int ret;
 	const struct cmd_element *cmd;
@@ -929,13 +930,14 @@ int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section)
 	char *vty_buf_trimmed = NULL;
 
 	*section = false;
+	*replace = false;
 	while (fgets(vty->buf, VTY_BUFSIZ, fp)) {
 		lineno++;
 
 		strlcpy(vty_buf_copy, vty->buf, VTY_BUFSIZ);
 		vty_buf_trimmed = trim(vty_buf_copy);
 
-		if (yang_config_section_is_divider(vty->buf)) {
+		if (yang_config_section_is_divider(vty->buf, replace)) {
 			*section = true;
 			break;
 		}
@@ -4371,7 +4373,7 @@ DEFUN (vtysh_copy_to_running,
 	const char *fname = argv[1]->arg;
 
 	/* Don't fork, no dry-run */
-	ret = vtysh_apply_config(fname, false, false);
+	ret = vtysh_apply_config(fname, false, false, false);
 
 	/* Return to enable mode - the 'apply_config' api leaves us up a level */
 	vtysh_execute_no_pager("enable");
@@ -5064,7 +5066,7 @@ static void vtysh_yang_section_save_rejected(const char *path, const char *data,
 /* a multiple of 3, so that every chunk encodes on its own */
 #define YANG_SECTION_CHUNK 3000
 
-int vtysh_yang_section_load(FILE *fp, const char *path)
+int vtysh_yang_section_load(FILE *fp, const char *path, bool replace)
 {
 	struct base64_encodestate state;
 	struct vtysh_client *mgmtd;
@@ -5072,12 +5074,6 @@ int vtysh_yang_section_load(FILE *fp, const char *path)
 	size_t len = 0, size = 0, n;
 	char *line;
 	int idx, w, ret = CMD_SUCCESS;
-
-	idx = vtysh_client_lookup("mgmtd");
-	if (idx < 0 || vtysh_client[idx].fd < 0)
-		/* another child of "vtysh -b" talks to mgmtd */
-		return CMD_SUCCESS;
-	mgmtd = &vtysh_client[idx];
 
 	do {
 		if (len + 4096 > size) {
@@ -5087,6 +5083,15 @@ int vtysh_yang_section_load(FILE *fp, const char *path)
 		n = fread(data + len, 1, size - len, fp);
 		len += n;
 	} while (n > 0);
+
+	idx = vtysh_client_lookup("mgmtd");
+	if (idx < 0 || vtysh_client[idx].fd < 0) {
+		fprintf(stderr, "%% mgmtd is not running, it takes the YANG section of %s\n", path);
+		vtysh_yang_section_save_rejected(path, data, len);
+		XFREE(MTYPE_TMP, data);
+		return CMD_WARNING_CONFIG_FAILED;
+	}
+	mgmtd = &vtysh_client[idx];
 
 	line = XMALLOC(MTYPE_TMP, 64 + YANG_SECTION_CHUNK * 2);
 	for (size_t off = 0; off < len && ret == CMD_SUCCESS; off += YANG_SECTION_CHUNK) {
@@ -5102,9 +5107,10 @@ int vtysh_yang_section_load(FILE *fp, const char *path)
 	XFREE(MTYPE_TMP, line);
 
 	if (ret == CMD_SUCCESS)
-		ret = vtysh_client_execute(mgmtd, "XFRR_yang_section_load");
-	if (ret != CMD_SUCCESS && path)
-		vtysh_yang_section_save_rejected(path, data ? data : "", len);
+		ret = vtysh_client_execute(mgmtd, replace ? "XFRR_yang_section_load replace"
+							  : "XFRR_yang_section_load");
+	if (ret != CMD_SUCCESS)
+		vtysh_yang_section_save_rejected(path, data, len);
 
 	XFREE(MTYPE_TMP, data);
 	return ret;

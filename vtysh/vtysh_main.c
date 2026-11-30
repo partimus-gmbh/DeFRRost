@@ -647,7 +647,7 @@ int main(int argc, char **argv, char **env)
 		/* Read vtysh configuration file before connecting to daemons.
 		 * (file may not be readable to calling user in SUID mode) */
 		suid_on();
-		vtysh_apply_config(vtysh_config, dryrun, false);
+		vtysh_apply_config(vtysh_config, dryrun, false, false);
 		suid_off();
 	}
 	/* Error code library system */
@@ -670,9 +670,9 @@ int main(int argc, char **argv, char **env)
 	/* Start execution only if not in dry-run mode */
 	if (dryrun && !cmd) {
 		if (inputfile) {
-			ret = vtysh_apply_config(inputfile, dryrun, false);
+			ret = vtysh_apply_config(inputfile, dryrun, false, false);
 		} else {
-			ret = vtysh_apply_config(frr_config, dryrun, false);
+			ret = vtysh_apply_config(frr_config, dryrun, false, false);
 		}
 
 		exit(ret);
@@ -758,7 +758,7 @@ int main(int argc, char **argv, char **env)
 		if (vtysh_flock_config(inputfile) < 0)
 			ret = 1;
 		else {
-			ret = vtysh_apply_config(inputfile, dryrun, !no_fork);
+			ret = vtysh_apply_config(inputfile, dryrun, !no_fork, boot_flag);
 			vtysh_unflock_config();
 		}
 

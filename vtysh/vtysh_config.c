@@ -296,7 +296,7 @@ void vtysh_config_parse_line(void *arg, const char *line)
 		yang_section_add(line);
 		return;
 	}
-	if (yang_config_section_is_divider(line)) {
+	if (yang_config_section_is_divider(line, NULL)) {
 		XFREE(MTYPE_VTYSH_CONFIG_LINE, yang_section);
 		yang_section_len = 0;
 		yang_section_capture = true;
@@ -631,13 +631,16 @@ void vtysh_config_dump(void)
 	configvec_dump(configvec, false);
 }
 
-/* A dry run checks that the YANG section is JSON. Whether it fits the
- * schema and validates against the text part only mgmtd can tell.
+/* A dry run checks that the YANG section is one JSON object and nothing
+ * after it, or empty. Whether it fits the schema and validates against the
+ * text part only mgmtd can tell.
  */
 static int vtysh_yang_section_check(FILE *confp)
 {
+	struct json_tokener *tok;
 	struct json_object *json;
 	char *data = NULL;
+	const char *p;
 	size_t len = 0, size = 0, n;
 	int ret = CMD_SUCCESS;
 
@@ -651,22 +654,42 @@ static int vtysh_yang_section_check(FILE *confp)
 	} while (n > 0);
 	data[len] = '\0';
 
-	json = json_tokener_parse(data);
-	if (!json) {
-		fprintf(stderr, "%% The YANG section is not JSON\n");
-		ret = CMD_WARNING_CONFIG_FAILED;
+	for (p = data; isspace((unsigned char)*p); p++)
+		;
+	if (*p) {
+		tok = json_tokener_new();
+		json = json_tokener_parse_ex(tok, data, len);
+		if (json && json_tokener_get_error(tok) == json_tokener_success)
+			for (p = data + json_tokener_get_parse_end(tok);
+			     isspace((unsigned char)*p); p++)
+				;
+		if (!json || json_tokener_get_error(tok) != json_tokener_success ||
+		    !json_object_is_type(json, json_type_object) || *p) {
+			fprintf(stderr, "%% The YANG section is not one JSON object\n");
+			ret = CMD_WARNING_CONFIG_FAILED;
+		}
+		json_object_free(json);
+		json_tokener_free(tok);
 	}
-	json_object_free(json);
 	XFREE(MTYPE_TMP, data);
 	return ret;
 }
 
-/* Read up configuration file from file_name. */
-static int vtysh_read_file(FILE *confp, bool dry_run, const char *path)
+/*
+ * Whether this vtysh delivers the YANG section of a file it loads: a child
+ * of a forked load delivers it when it handles mgmtd, the others leave it.
+ */
+static bool yang_section_owner = true;
+
+/* Read up configuration file from file_name. replace_section: the YANG
+ * section replaces the model-driven configuration even when its divider
+ * does not ask for that (startup).
+ */
+static int vtysh_read_file(FILE *confp, bool dry_run, const char *path, bool replace_section)
 {
 	struct vty *lvty;
 	int ret, saved_ret = CMD_SUCCESS;
-	bool section;
+	bool section, replace;
 
 	lvty = vty_new();
 	lvty->wfd = STDERR_FILENO;
@@ -686,7 +709,7 @@ static int vtysh_read_file(FILE *confp, bool dry_run, const char *path)
 		vtysh_execute_no_pager("XFRR_start_configuration");
 
 	/* Execute configuration file. */
-	ret = vtysh_config_from_file(lvty, confp, &section);
+	ret = vtysh_config_from_file(lvty, confp, &section, &replace);
 	if (ret != CMD_SUCCESS)
 		saved_ret = ret;
 
@@ -703,10 +726,11 @@ static int vtysh_read_file(FILE *confp, bool dry_run, const char *path)
 	 * own, so a section mgmtd refuses leaves the text part in place.
 	 */
 	if (section) {
+		ret = CMD_SUCCESS;
 		if (dry_run)
 			ret = vtysh_yang_section_check(confp);
-		else
-			ret = vtysh_yang_section_load(confp, path);
+		else if (yang_section_owner)
+			ret = vtysh_yang_section_load(confp, path, replace || replace_section);
 		if (ret != CMD_SUCCESS)
 			saved_ret = ret;
 	}
@@ -718,9 +742,31 @@ static int vtysh_read_file(FILE *confp, bool dry_run, const char *path)
 }
 
 /*
+ * mgmtd does not run: a file with a YANG section fails, the section is
+ * saved next to the file (vtysh_yang_section_load()).
+ */
+static int vtysh_yang_section_undeliverable(const char *path)
+{
+	char buf[VTY_BUFSIZ];
+	int ret = CMD_SUCCESS;
+	FILE *fp;
+
+	fp = fopen(path, "r");
+	if (!fp)
+		return CMD_SUCCESS;
+	while (fgets(buf, sizeof(buf), fp))
+		if (yang_config_section_is_divider(buf, NULL)) {
+			ret = vtysh_yang_section_load(fp, path, false);
+			break;
+		}
+	fclose(fp);
+	return ret;
+}
+
+/*
  * Read configuration file and send it to all connected daemons
  */
-static int vtysh_read_config(const char *config_file_path, bool dry_run)
+static int vtysh_read_config(const char *config_file_path, bool dry_run, bool replace_section)
 {
 	FILE *confp = NULL;
 	bool save;
@@ -737,7 +783,7 @@ static int vtysh_read_config(const char *config_file_path, bool dry_run)
 	save = vtysh_add_timestamp;
 	vtysh_add_timestamp = false;
 
-	ret = vtysh_read_file(confp, dry_run, config_file_path);
+	ret = vtysh_read_file(confp, dry_run, config_file_path, replace_section);
 	fclose(confp);
 
 	vtysh_add_timestamp = save;
@@ -745,7 +791,8 @@ static int vtysh_read_config(const char *config_file_path, bool dry_run)
 	return ret;
 }
 
-int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork)
+int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
+		       bool replace_section)
 {
 	/*
 	 * We need to apply the whole config file to all daemons. Instead of
@@ -812,17 +859,21 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork)
 				 * If this is the client we are responsible
 				 * for, but we aren't already connected to that
 				 * client, that means the client isn't up in
-				 * the first place and we can exit early
+				 * the first place and we can exit early. A
+				 * YANG section has no one to take it then.
 				 */
+				if (!dry_run && !strcmp(my_client, "mgmtd"))
+					exit(vtysh_yang_section_undeliverable(config_file_path));
 				exit(0);
 			}
 		}
+		yang_section_owner = !strcmp(my_client, "mgmtd");
 
 		fprintf(stdout, "[%d|%s] sending configuration\n", getpid(),
 			my_client);
 	}
 
-	ret = vtysh_read_config(config_file_path, dry_run);
+	ret = vtysh_read_config(config_file_path, dry_run, replace_section);
 
 	if (ret) {
 		if (do_fork)
