@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: BSD-2-Clause
+module frr-bgp-rpki {
+  yang-version 1.1;
+  namespace "http://frrouting.org/yang/bgp-rpki";
+  prefix frr-bgp-rpki;
+
+  import ietf-inet-types {
+    prefix inet;
+  }
+  import frr-cli {
+    prefix frr-cli;
+  }
+  import frr-services {
+    prefix frr-svc;
+  }
+  import frr-bgp {
+    prefix frr-bgp;
+  }
+
+  frr-cli:model-driven;
+
+  organization
+    "FRRouting";
+  contact
+    "FRR Users List: <mailto:frog@lists.frrouting.org>
+     FRR Development List: <mailto:dev@lists.frrouting.org>";
+  description
+    "RPKI origin validation of BGP (RFC 6811) with caches reached by the
+     RPKI to Router protocol (RFC 8210). Present while bgpd runs with
+     the rpki module: the module registers this schema, so without it
+     the configuration is refused instead of being kept without effect.
+
+     Copyright (c) 2026 Robin Christ for partimus GmbH
+
+     Redistribution and use in source and binary forms, with or without
+     modification, are permitted provided that the following conditions
+     are met:
+
+     1. Redistributions of source code must retain the above copyright notice,
+     this list of conditions and the following disclaimer.
+
+     2. Redistributions in binary form must reproduce the above copyright
+     notice, this list of conditions and the following disclaimer in the
+     documentation and/or other materials provided with the distribution.
+
+     THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+     \"AS IS\" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+     LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+     A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+     HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+     SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+     LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+     DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+     THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+     (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+     OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
+
+  revision 2026-12-04 {
+    description
+      "Initial revision, reshaped from proteus-bgp-rpki.";
+  }
+
+  grouping rpki {
+    description
+      "RPKI settings of one instance.";
+    container rpki {
+      must "not(expire-interval) or expire-interval >= polling-period" {
+        error-message "expire-interval must not be shorter than polling-period.";
+      }
+      description
+        "RPKI caches of the instance's VRF. Validation runs while a cache
+         is configured.";
+      leaf polling-period {
+        type uint32 {
+          range "1..86400";
+        }
+        units "seconds";
+        default "3600";
+        description
+          "Interval between Serial Query messages to the cache.";
+      }
+      leaf retry-interval {
+        type uint16 {
+          range "1..7200";
+        }
+        units "seconds";
+        default "600";
+        description
+          "Wait before a failed cache connection is retried.";
+      }
+      leaf expire-interval {
+        type uint32 {
+          range "600..172800";
+        }
+        units "seconds";
+        default "7200";
+        description
+          "How long validation data stays usable without a successful
+           refresh.";
+      }
+      list cache {
+        key "preference";
+        description
+          "A cache server. Caches with the lowest preference are used,
+           the others while those are unreachable.";
+        leaf preference {
+          type uint8 {
+            range "1..255";
+          }
+          description
+            "Preference, lower is preferred. Identifies the cache.";
+        }
+        leaf host {
+          type inet:host;
+          mandatory true;
+          description
+            "Address or name of the cache.";
+        }
+        leaf source-address {
+          type inet:ip-address-no-zone;
+          description
+            "Address the connection is opened from. Unset: chosen by the
+             kernel.";
+        }
+        choice transport {
+          mandatory true;
+          description
+            "How the cache is reached.";
+          container tcp {
+            description
+              "Plain TCP.";
+            leaf port {
+              type inet:port-number;
+              mandatory true;
+              description
+                "TCP port of the cache.";
+            }
+          }
+          container ssh {
+            description
+              "SSH (RFC 8210 section 9), if FRR is built with SSH support
+               in rtrlib.";
+            leaf port {
+              type inet:port-number;
+              mandatory true;
+              description
+                "SSH port of the cache.";
+            }
+            leaf user {
+              type string {
+                length "1..255";
+              }
+              mandatory true;
+              description
+                "SSH user name.";
+            }
+            leaf private-key-file {
+              type string {
+                length "1..4096";
+              }
+              mandatory true;
+              description
+                "File with this router's private key.";
+            }
+            leaf known-hosts-file {
+              type string {
+                length "1..4096";
+              }
+              description
+                "File with the cache's host key. Unset: the host key is
+                 not checked.";
+            }
+          }
+        }
+      }
+    }
+  }
+
+  augment "/frr-bgp:bgp" {
+    description
+      "RPKI of the default VRF.";
+    uses rpki;
+  }
+
+  augment "/frr-svc:services/frr-svc:l3vpn/frr-bgp:bgp" {
+    description
+      "RPKI of a tenant's VRF.";
+    uses rpki;
+  }
+}
