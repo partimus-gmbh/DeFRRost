@@ -95,6 +95,50 @@ def test_a_commit_of_two_bridge_domains_looks_at_the_devices_once():
     assert 1 <= walks() - before <= 2, (before, walks())
 
 
+def test_a_device_change_the_binding_does_not_read_looks_at_no_device():
+    """zebra binds a bridge domain's router advertisements by the links
+    and addresses of its devices. A device change it learns of that
+    touches neither, a netconf setting here (a speed reading is the
+    other), makes it walk no interfaces."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    log = os.path.join(leaf2.gearlogdir, "zebra.log")
+    knob = "net.ipv4.conf.vlan100.ignore_routes_with_linkdown"
+
+    def walks():
+        with open(log) as f:
+            return f.read().count("frr-services: device snapshot")
+
+    def settled():
+        "The log stands still: read twice, one check apart."
+        now = walks()
+        last, settled.last = settled.last, now
+        return None if now == last else "%d walks, was %d" % (now, last)
+
+    def zebra_has(value):
+        "zebra learnt the setting (a plain show, it takes no snapshot)."
+        out = leaf2.vtysh_cmd("show interface vlan100 json", isjson=True)
+        have = out.get("vlan100", {}).get("linkDown")
+        return None if have == value else "zebra vlan100 linkDown %s" % have
+
+    apply(leaf2, dict(FAST), dict(FAST, prefix=[{"prefix": PREFIX200}]))
+    for vni in (100, 200):
+        expect(check_ra_oper, leaf2, vni, "sending")
+        wait_sent(leaf2, 1, vni=vni)
+    old = leaf2.cmd_raises("sysctl -n %s" % knob).strip()
+    settled.last = -1
+    expect(settled)
+    before = walks()
+    try:
+        leaf2.cmd_raises("sysctl -w %s=%d" % (knob, 1 - int(old)))
+        expect(zebra_has, old == "0")
+    finally:
+        leaf2.cmd_raises("sysctl -w %s=%s" % (knob, old))
+    expect(zebra_has, old == "1")
+    settled.last = -1
+    expect(settled)
+    assert walks() == before, (before, walks())
+
 def test_binding_changes_without_evpn():
     """With EVPN switched off in BGP on leaf1 the router advertisements go
     on, and they follow what binds the bridge domain to its SVI: the
