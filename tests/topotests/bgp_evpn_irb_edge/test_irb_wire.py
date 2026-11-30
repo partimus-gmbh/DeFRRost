@@ -59,13 +59,15 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from lib.topogen import get_topogen
 
-from irb_edge_common import check_vteps, eui64_ll, expect, unique_mac
+from irb_edge_common import check_vteps, config, eui64_ll, expect, unique_mac
 from irb_wire_common import (
+    ASN,
     LEAVES,
     apply,
     check_rd,
     check_state,
     dataplane,
+    rd_of,
     setup_wire,
     start_exabgp,
     teardown_wire,
@@ -175,3 +177,39 @@ def test_back_to_mac_ip():
     check_state(unique="mac", anycast="mac")
     apply()
     check_state()
+
+
+def evpn_af(leaf, *lines):
+    "Lines below address-family l2vpn evpn of leaf's bgpd."
+    head = ["configure terminal", "router bgp %d" % ASN, "address-family l2vpn evpn"]
+    config(get_topogen().gears[leaf], "\n".join(head + list(lines)) + "\n")
+
+
+def check_rd_is(leaf, vni, rd):
+    got = rd_of(leaf, vni)
+    return None if got == rd else "%s vni %d: RD %s, expected %s" % (leaf, vni, got, rd)
+
+
+def test_rd_change():
+    """A configured RD on VNI 100 of leaf1 makes bgpd re-originate the
+    routes of the VNI from its VNI table (not from zebra) under the new
+    RD: every one with the same octets and communities as before, static
+    with sequence 0, and the routes under the old RD withdrawn. The RD is
+    of type 0, so the NLRI carries the other RD encoding of RFC 4364 4.2.
+    "no rd" goes back to the auto RD the same way, and so does removing
+    the VNI's configuration. VNI 200 and leaf2 send what they sent before
+    throughout."""
+    _tgen()
+    apply("enable")
+    check_state("enable")
+    auto = rd_of("leaf1", 100)
+    manual = "%d:999" % ASN
+    for lines, rd in (
+        (("vni 100", "rd %s" % manual), manual),
+        (("vni 100", "no rd %s" % manual), auto),
+        (("vni 100", "rd %s" % manual), manual),
+        (("no vni 100",), auto),
+    ):
+        evpn_af("leaf1", *lines)
+        expect(check_rd_is, "leaf1", 100, rd)
+        check_state("enable")
