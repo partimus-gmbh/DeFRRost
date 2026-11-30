@@ -1557,6 +1557,9 @@ struct peer_connection {
 	struct peer *peer;
 	enum connection_direction dir;
 
+	/* The UPDATE being received, only while bgp_update_receive() runs */
+	struct bgp_update_rx *update_rx;
+
 	/* Status of the peer connection. */
 	enum bgp_fsm_status status;
 	enum bgp_fsm_status ostatus;
@@ -1720,6 +1723,12 @@ struct peer {
 	char *host;	  /* Printable address of the peer. */
 
 	time_t uptime;       /* Last Up/Down time */
+	/*
+	 * Last warning about an UPDATE with several MAC Mobility communities,
+	 * and the UPDATEs like it since then that were not logged.
+	 */
+	struct timeval mac_mobility_warned;
+	unsigned int mac_mobility_unlogged;
 	time_t readtime;     /* Last read time */
 	time_t resettime;    /* Last reset time */
 

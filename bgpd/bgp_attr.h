@@ -441,6 +441,24 @@ enum bgp_attr_parse_ret {
 
 struct bpacket_attr_vec_arr;
 
+/* Room for the prefixes of an UPDATE in a warning about it */
+#define BGP_UPDATE_RX_PREFIXES 512
+
+/*
+ * One received UPDATE while bgp_update_receive() handles it, reached from
+ * the connection (peer_connection.update_rx): what the parse of its
+ * attributes found that no attribute keeps (an interned attribute is
+ * shared by the routes of many UPDATEs), and its prefixes while a warning
+ * about it is due.
+ */
+struct bgp_update_rx {
+	/* MAC Mobility extended communities as received */
+	unsigned int mac_mobility;
+	/* the UPDATE's prefixes, comma separated, while a warning is due */
+	char prefixes[BGP_UPDATE_RX_PREFIXES];
+	unsigned int prefixes_left_out;
+};
+
 /* Prototypes. */
 extern void bgp_attr_init(void);
 extern void bgp_attr_finish(void);

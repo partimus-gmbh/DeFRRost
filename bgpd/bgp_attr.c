@@ -3496,14 +3496,17 @@ large_community_ignore:
  * EVPN extended communities a route carries once, and what a receiver does
  * with several on one route. first_only: it takes the first on the wire
  * and neither stores nor propagates the others, the ARP/ND community (RFC
- * 9047 3.2) and the Router's MAC (RFC 9135 8.1). Otherwise it keeps them
- * all and reads the route by their number, the DF Election community (RFC
- * 8584 2.2: several mean the default algorithm). ecommunity_parse() sorts
- * and drops equal values, so both are decided on the octets as received.
+ * 9047 3.2), the Router's MAC (RFC 9135 8.1) and the MAC Mobility
+ * community (RFC 7432 is silent, bgpd treats it as the other two and warns,
+ * bgp_update_rx_warn()). Otherwise it keeps them all and reads the route
+ * by their number, the DF Election community (RFC 8584 2.2: several mean
+ * the default algorithm). ecommunity_parse() sorts and drops equal values,
+ * so both are decided on the octets as received.
  */
 enum bgp_attr_ecom_once {
 	BGP_ATTR_ECOM_ONCE_ND,
 	BGP_ATTR_ECOM_ONCE_ROUTERMAC,
+	BGP_ATTR_ECOM_ONCE_MAC_MOBILITY,
 	BGP_ATTR_ECOM_ONCE_DF_ELECTION,
 	BGP_ATTR_ECOM_ONCE_MAX,
 };
@@ -3514,6 +3517,7 @@ static const struct {
 } bgp_attr_ecom_once[BGP_ATTR_ECOM_ONCE_MAX] = {
 	[BGP_ATTR_ECOM_ONCE_ND] = { ECOMMUNITY_EVPN_SUBTYPE_ND, true },
 	[BGP_ATTR_ECOM_ONCE_ROUTERMAC] = { ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC, true },
+	[BGP_ATTR_ECOM_ONCE_MAC_MOBILITY] = { ECOMMUNITY_EVPN_SUBTYPE_MACMOBILITY, true },
 	[BGP_ATTR_ECOM_ONCE_DF_ELECTION] = { ECOMMUNITY_EVPN_SUBTYPE_DF_ELECTION, false },
 };
 
@@ -3583,6 +3587,9 @@ bgp_attr_ext_communities(struct bgp_attr_parser_args *args)
 				 CHECK_FLAG(peer->flags, PEER_FLAG_DISABLE_LINK_BW_ENCODING_IEEE));
 	XFREE(MTYPE_TMP, val);
 	bgp_attr_set_ecommunity(attr, ecomm);
+	/* the UPDATE's own record, an attribute shared by others cannot hold it */
+	if (connection->update_rx)
+		connection->update_rx->mac_mobility = count[BGP_ATTR_ECOM_ONCE_MAC_MOBILITY];
 	/* XXX: fix ecommunity_parse to use stream API */
 	stream_forward_getp(connection->curr, length);
 
