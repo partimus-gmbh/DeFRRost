@@ -328,8 +328,9 @@ def test_mark_file(tgen):
 
 
 def test_dry_run(tgen):
-    """vtysh -C checks that the section is one JSON object and nothing after
-    it, or empty."""
+    """vtysh -C checks that the section is one JSON object in strict JSON
+    syntax (no comments, no single quotes, no trailing comma) and nothing
+    after it, or empty."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     cases = [
@@ -338,6 +339,9 @@ def test_dry_run(tgen):
         (with_section(text, '{ "frr-services:services": '), False),
         (with_section(text, "null\n"), False),
         (with_section(text, "[]\n"), False),
+        (with_section(text, "{/*comment*/}\n"), False),
+        (with_section(text, "{'frr-cli:cli':{}}\n"), False),
+        (with_section(text, '{"frr-cli:cli":{},}\n'), False),
         (with_section(text, "\n"), True),
     ]
     for content, ok in cases:
@@ -684,8 +688,10 @@ def test_frr_reload_bad_section(tgen):
     """A reload of a file whose section is no configuration applies the
     text, leaves the model-driven configuration alone, fails, and keeps the
     section as the file has it in FILE.yang-rejected. A section mgmtd
-    refuses is kept there too, not in the run directory. A reload of bgpd
-    alone applies its text whatever the section."""
+    refuses is kept there too, not in the run directory: one that does not
+    validate, and one that equals running as Python data but not as JSON
+    (VNI 100.0 for running's 100). A reload of bgpd alone applies its text
+    whatever the section."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     route = "198.51.100.0/24"
@@ -693,13 +699,17 @@ def test_frr_reload_bad_section(tgen):
     invalid = copy(EXPECTED)
     del invalid[MODULE]["l3vpn"][0]["vpls"][0]["domain"][0]["evpn"]["vni"]
     invalid = json.dumps(invalid, indent=2) + "\n"
+    as_float = copy(EXPECTED)
+    as_float[MODULE]["l3vpn"][0]["vpls"][0]["domain"][0]["evpn"]["vni"] = 100.0
+    as_float = json.dumps(as_float, indent=2) + "\n"
+    assert '"vni": 100.0' in as_float
 
     def has_route():
         out = json.loads(r1.vtysh_cmd("show ip route %s json" % route))
         return None if route in out else "no route %s" % route
 
     try:
-        for bad in BAD_SECTIONS + [invalid]:
+        for bad in BAD_SECTIONS + [invalid, as_float]:
             r1.cmd("rm -f %s.yang-rejected /var/run/frr/reload-yang-*" % path)
             r1.vtysh_cmd("configure terminal\nno ip route %s blackhole" % route)
             content = with_section(text + "\nip route %s blackhole" % route, bad)
