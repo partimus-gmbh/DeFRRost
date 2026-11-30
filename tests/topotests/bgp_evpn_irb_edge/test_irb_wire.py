@@ -72,6 +72,7 @@ from irb_wire_common import (
     LEAVES,
     apply,
     check_rd,
+    check_rd_is,
     check_session,
     check_state,
     dataplane,
@@ -191,11 +192,6 @@ def evpn_af(leaf, *lines):
     "Lines below address-family l2vpn evpn of leaf's bgpd."
     head = ["configure terminal", "router bgp %d" % ASN, "address-family l2vpn evpn"]
     config(get_topogen().gears[leaf], "\n".join(head + list(lines)) + "\n")
-
-
-def check_rd_is(leaf, vni, rd):
-    got = rd_of(leaf, vni)
-    return None if got == rd else "%s vni %d: RD %s, expected %s" % (leaf, vni, got, rd)
 
 
 def test_rd_change():

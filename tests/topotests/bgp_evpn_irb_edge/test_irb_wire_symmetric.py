@@ -38,6 +38,12 @@ What a route must be, beyond test_irb_wire.py:
   system MAC (the SVI's): the unique set and the IP Prefix routes. The
   anycast sets and the hosts carry the anycast MAC. advertise-pip off puts
   the anycast MAC on every route.
+- Those routes with the system MAC carry the system IP as next hop, the
+  router ID of the EVPN instance (FRR's advertise-pip), all others the
+  VTEP address. A router ID change moves every RD the leaf derives from it
+  and the system IP: the routes go out under the new RDs with the new
+  next hop, recomputed from their sources, and none stays under an old
+  RD.
 """
 
 import os
@@ -76,10 +82,12 @@ from irb_wire_common import (
     VNIS,
     apply,
     check_rd,
+    check_rd_is,
     check_session,
     check_wire,
     dataplane,
     expected,
+    macip_routes,
     macip_want,
     rd_of,
     setup_wire,
@@ -108,8 +116,13 @@ state = {
     # kernel mapping is gone: the leaf sends none of their routes
     "gone": {},
     "rt5": (),
+    # {leaf: prefixes} of the IP Prefix routes of advertise-subnet, from
+    # zebra and in no BGP table of t10
+    "subnets": {},
     "vrr": False,
     "pip": True,
+    # {leaf: address} of the system IPs that differ from the VTEP address
+    "sysip": {},
     # {host: (leaf, vni, mac, [ip], seq, router)} of the hosts a leaf has
     # learnt, router when the host is an IPv6 router (its NAs carry R)
     "hosts": {},
@@ -154,6 +167,14 @@ def rmac_of(leaf, kind):
     return ANY_RMAC
 
 
+def nh_of(leaf, kind):
+    """The next hop of a route of kind of leaf: the system IP (the router
+    ID) on the routes that carry the system MAC, the VTEP on all others."""
+    if state["vrr"] and state["pip"] and kind in ("unique", "prefix"):
+        return state["sysip"].get(leaf, LEAF_LO[leaf])
+    return LEAF_LO[leaf]
+
+
 def l3_of(leaf):
     """l3(kind, ip) of expected(): the L3 attributes of a MAC/IP route
     with ip, None for a MAC-only route, a link-local, with
@@ -174,9 +195,13 @@ def want_of(leaf, router_flag=None, unique=None, anycast=None):
     IMET routes, its hosts' routes and the IP Prefix routes."""
     l3 = l3_of(leaf)
     want = expected(leaf, router_flag, unique, anycast, l3=l3)
+    rds = {vni: rd_of(leaf, vni) for vni in VNIS}
+    for vni, mac, ip, kind in macip_routes(leaf, router_flag, unique, anycast):
+        key = (wire.MACIP, wire.rd_key(rds[vni]), 0, mac, ip)
+        nlri, ecs, pmsi = want[key]
+        want[key] = (nlri, ecs, pmsi, None, nh_of(leaf, kind))
     for rd in state["gone"].get(leaf, {}).values():
         want = {k: v for k, v in want.items() if k[1] != wire.rd_key(rd)}
-    rds = {vni: rd_of(leaf, vni) for vni in VNIS}
     for hleaf, vni, mac, ips, seq, router in state["hosts"].values():
         if hleaf != leaf:
             continue
@@ -197,7 +222,11 @@ def want_of(leaf, router_flag=None, unique=None, anycast=None):
     if not state["l3vni"]:
         return want
     vrf_rd = rd_of(leaf, L3VNI)
-    for prefix in state["rt5"]:
+    # a network statement takes the connected route's metric as MED, a
+    # subnet of advertise-subnet has none
+    rt5 = [(p, 0) for p in state["rt5"]]
+    rt5 += [(p, None) for p in state["subnets"].get(leaf, ())]
+    for prefix, med in rt5:
         nlri = wire.type5_nlri(vrf_rd, prefix, L3VNI)
         more = [wire.router_mac_ec(rmac_of(leaf, "prefix"))]
         # only the IP-VRF's Route Target, not a MAC-VRF's
@@ -205,8 +234,13 @@ def want_of(leaf, router_flag=None, unique=None, anycast=None):
             [wire.rt_ec(ASN, L3VNI), wire.encap_ec(wire.TUNNEL_VXLAN)] + more
         )
         net = wire.evpn_nlri(nlri)[0]["prefix"]
-        # a network statement takes the connected route's metric as MED
-        want[(wire.PREFIX, wire.rd_key(vrf_rd), 0, net)] = (nlri, communities, None, 0)
+        want[(wire.PREFIX, wire.rd_key(vrf_rd), 0, net)] = (
+            nlri,
+            communities,
+            None,
+            med,
+            nh_of(leaf, "prefix"),
+        )
     return want
 
 
@@ -611,6 +645,171 @@ def test_router_id_change():
         expect(check_rd, "leaf1", VNIS + (L3VNI,), rid)
     bgp_vrf(" address-family l2vpn evpn", "  advertise-pip")
     state["pip"] = True
+    check_state()
+
+
+#
+# a router ID change with advertise-pip: the system IP is the router ID
+#
+
+
+def anycast_rmac(on):
+    """The anycast Router's MAC on vlan4000 of both leaves, or none: with
+    advertise-pip on, the routes of the leaf itself then carry the system
+    MAC and the system IP."""
+    tgen = get_topogen()
+    for leaf in LEAVES:
+        if on:
+            add_macvlan(tgen.gears[leaf], "vrr4000", "vlan%d" % L3VNI, ANY_RMAC)
+        else:
+            tgen.gears[leaf].cmd_raises("ip link del vrr4000")
+    for leaf in LEAVES:
+        expect(check_l3vni, leaf, rmac=ANY_RMAC if on else None)
+    state["vrr"] = on
+
+
+def new_rid_reachable():
+    """10.10.10.11 is an address of leaf1 that leaf2 and the spine reach, so
+    a system IP of it is a usable next hop."""
+    tgen = get_topogen()
+    tgen.gears["leaf1"].cmd_raises("ip addr replace %s/32 dev lo" % NEW_RID)
+    for node in ("leaf2", "spine"):
+        tgen.gears[node].cmd_raises("ip route replace %s/32 via 10.20.1.1" % NEW_RID)
+
+
+def networks(add, remove):
+    """Network statements of t10 on both leaves for the prefixes of add,
+    none for those of remove, and both families advertised in EVPN."""
+    lines = []
+    for afi, v6 in (("ipv4", False), ("ipv6", True)):
+        lines += [" address-family %s unicast" % afi]
+        lines += ["  network %s" % p for p in add if (":" in p) == v6]
+        lines += ["  no network %s" % p for p in remove if (":" in p) == v6]
+        lines += [" exit-address-family"]
+    lines += [
+        " address-family l2vpn evpn",
+        "  advertise ipv4 unicast",
+        "  advertise ipv6 unicast",
+    ]
+    bgp_vrf(*lines)
+
+
+def change_rid(rid):
+    """leaf1's router ID becomes rid, which is its system IP: the session
+    comes back, the hosts speak again."""
+    tgen = get_topogen()
+    config(
+        tgen.gears["leaf1"],
+        "configure terminal\nrouter bgp %d\n bgp router-id %s\n" % (ASN, rid),
+    )
+    state["sysip"]["leaf1"] = rid
+    expect(check_session, "leaf1", count=60)
+    hosts_speak()
+
+
+def hosts_speak():
+    "The learnt hosts speak again, so their leaves have them now."
+    for host, learnt in state["hosts"].items():
+        speak(get_topogen().gears[host], learnt[1])
+
+
+def check_sysip(leaf, rid):
+    "bgpd took rid as leaf's system IP."
+    out = (
+        get_topogen()
+        .gears[leaf]
+        .vtysh_cmd("show bgp l2vpn evpn vni %d json" % L3VNI, isjson=True)
+    )
+    if out.get("sysIP") != rid:
+        return "%s: system IP %s, expected %s" % (leaf, out.get("sysIP"), rid)
+    return None
+
+
+def test_router_id_change_with_pip_auto_rd():
+    """advertise-pip on with an anycast Router's MAC: leaf1's own IRB routes
+    (the unique set of VNI 100) carry its system IP, the router ID, as next
+    hop. After a router ID change to 10.10.10.11, reachable from the other
+    nodes, they go out under the new RD with 10.10.10.11 as next hop, and
+    nothing stays under the old RD. The same back to 10.10.10.10. No IP
+    Prefix route is sent, the next test has them."""
+    _tgen()
+    new_rid_reachable()
+    networks([], state["rt5"])
+    state["rt5"] = ()
+    anycast_rmac(True)
+    hosts_speak()
+    check_state()
+    for rid in (NEW_RID, LEAF_LO["leaf1"]):
+        change_rid(rid)
+        expect(check_sysip, "leaf1", rid)
+        check_state()
+        expect(check_rd, "leaf1", VNIS + (L3VNI,), rid)
+    anycast_rmac(False)
+    check_state()
+
+
+def test_router_id_change_with_pip_configured_rd():
+    """The same with a configured RD on VNI 100 of leaf1: the RD stays
+    65000:100 before and after each change, the unique set's routes take
+    the new system IP as next hop."""
+    _tgen()
+    new_rid_reachable()
+    networks([], state["rt5"])
+    state["rt5"] = ()
+    evpn_af("leaf1", "vni 100", " rd 65000:100", "exit-vni")
+    expect(check_rd_is, "leaf1", 100, "65000:100")
+    anycast_rmac(True)
+    hosts_speak()
+    check_state()
+    for rid in (NEW_RID, LEAF_LO["leaf1"]):
+        change_rid(rid)
+        expect(check_sysip, "leaf1", rid)
+        expect(check_rd_is, "leaf1", 100, "65000:100")
+        check_state()
+        expect(check_rd, "leaf1", (200, L3VNI), rid)
+    anycast_rmac(False)
+    evpn_af("leaf1", "no vni 100")
+    check_state()
+
+
+def test_router_id_change_with_pip_prefixes():
+    """advertise-pip on with an anycast Router's MAC, two kinds of IP Prefix
+    routes on leaf1: the subnets of VNI 200 from network statements of t10
+    (in t10's BGP table) and those of VNI 100 from advertise-subnet (from
+    zebra, in no BGP table of t10). After a router ID change to
+    10.10.10.11 both kinds go out under the new IP-VRF RD with the new
+    system IP as next hop and none under the old RD. Removing both
+    sources withdraws them under every RD. Then the old router ID."""
+    _tgen()
+    v100 = tuple(p for p in PREFIXES if ":100" in p or ".100." in p)
+    v200 = tuple(p for p in PREFIXES if p not in v100)
+    new_rid_reachable()
+    networks(
+        [p for p in v200 if p not in state["rt5"]],
+        [p for p in state["rt5"] if p in v100],
+    )
+    state["rt5"] = v200
+    evpn_af("leaf1", "vni 100", " advertise-subnet", "exit-vni")
+    state["subnets"] = {"leaf1": v100}
+    anycast_rmac(True)
+    hosts_speak()
+    check_state()
+
+    change_rid(NEW_RID)
+    expect(check_sysip, "leaf1", NEW_RID)
+    check_state()
+    expect(check_rd, "leaf1", VNIS + (L3VNI,), NEW_RID)
+
+    networks([], v200)
+    state["rt5"] = ()
+    evpn_af("leaf1", "vni 100", " no advertise-subnet", "exit-vni")
+    state["subnets"] = {}
+    check_state()
+
+    change_rid(LEAF_LO["leaf1"])
+    check_state()
+    anycast_rmac(False)
+    evpn_af("leaf1", "no vni 100")
     check_state()
 
 
