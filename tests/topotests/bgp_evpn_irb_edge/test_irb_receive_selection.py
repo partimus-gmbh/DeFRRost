@@ -166,18 +166,42 @@ def test_vni_back_without_old_holds():
         "configure terminal\nrouter bgp 65000\n address-family l2vpn evpn\n  vni 100",
     )
     gw = VPLS.format(bd(100)) + "/irb/anycast[name='gw']"
+
+    def live(want):
+        "bgpd has VNI 100 in the kernel with an RD (want), or not."
+        out = leaf2.vtysh_cmd("show bgp l2vpn evpn vni 100 json", isjson=True)
+        have = out.get("inKernel") == "True" and bool(out.get("rd"))
+        return None if have == want else "leaf2 bgpd VNI 100: %s" % out
+
+    def claim_in_vni():
+        """The peer's route of the old address with the other MAC is in
+        VNI 100's table, where bgpd would report the claim to zebra."""
+        out = leaf2.vtysh_cmd(
+            "show bgp l2vpn evpn route vni 100 mac %s ip %s json" % (other, vip(100)),
+            isjson=True,
+        )
+        for path in out.get("paths", []):
+            for p in path:
+                if p.get("peer", {}).get("peerId") == INJ_IP:
+                    return None
+        return "leaf2 VNI 100 has no route of %s from %s: %s" % (other, INJ_IP, out)
+
     try:
         expect(check_peer, leaf2, 100, LEAF_LO["leaf1"])
         vni_map(leaf2, 100, add=False)
+        expect(live, False)
         edit_ok(leaf2, "delete", gw)
         vni_map(leaf2, 100)
+        expect(live, True)
         expect(check_type2, tgen.gears["spine"], leaf2, 100, absent=[(VMAC4, vip(100))])
-        before = receive_state(leaf2, 100).get("irb-address", 0)
+        before = receive_state(leaf2, 100).get("irb-address")
+        assert before is not None, receive_state(leaf2, 100)
         inject(tgen, [route(other, vip(100))])
+        expect(claim_in_vni)
 
         def not_counted():
             state = receive_state(leaf2, 100)
-            if state.get("irb-address", 0) == before:
+            if state.get("irb-address") == before:
                 return None
             return "claim of an address of a set gone counted: %s" % state
 
