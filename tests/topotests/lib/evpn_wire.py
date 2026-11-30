@@ -327,18 +327,27 @@ def _evpn_route(rtype, body):
     return r
 
 
+def rd_key(rd):
+    """The RD part of a route key, of an RD written a:b: (type, a:b). Two
+    RDs of different types are different RDs even where they read the same
+    (RFC 4364 section 4.2: type 0 65000:1 and type 2 65000:1)."""
+    return rd_decode(rd_bytes(rd))
+
+
 def route_key(r):
     """The key of a route (RFC 7432 section 7: the RD and the fields that
-    are part of the prefix, ESI and labels are attributes)."""
+    are part of the prefix, ESI and labels are attributes). The RD is
+    (type, a:b) as rd_key() gives it."""
+    rd = (r["rd_type"], r["rd"])
     if r["type"] == MACIP:
-        return (MACIP, r["rd"], r["etag"], r["mac"], r["ip"])
+        return (MACIP, rd, r["etag"], r["mac"], r["ip"])
     if r["type"] == AD:
-        return (AD, r["rd"], r["esi"], r["etag"])
+        return (AD, rd, r["esi"], r["etag"])
     if r["type"] == IMET:
-        return (IMET, r["rd"], r["etag"], r["originator"])
+        return (IMET, rd, r["etag"], r["originator"])
     if r["type"] == ES:
-        return (ES, r["rd"], r["esi"], r["originator"])
-    return (PREFIX, r["rd"], r["etag"], r["prefix"])
+        return (ES, rd, r["esi"], r["originator"])
+    return (PREFIX, rd, r["etag"], r["prefix"])
 
 
 def evpn_nlri(buf):

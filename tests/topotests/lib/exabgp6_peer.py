@@ -50,6 +50,7 @@ NEIGHBOR = """neighbor %(peer)s {
 	}
 	api {
 		processes [ record ];
+		neighbor-changes;
 		receive {
 			parsed;
 			packets;
@@ -179,10 +180,15 @@ class Peer:
         rib = {}
         for m in self.messages(peer):
             n = m["neighbor"]
+            if session_ended(m):
+                # the routes of a closed session are gone, whether a
+                # NOTIFICATION or the transport ended it
+                rib = {}
+                continue
             if n.get("direction") != "receive":
                 continue
             if m.get("type") == "open":
-                # a new session: the routes of a closed one are gone
+                # a new session: the routes of an earlier one are gone
                 rib = {}
                 continue
             if m.get("type") != "update":
@@ -214,6 +220,15 @@ class Peer:
             elif m.get("type") == "notification":
                 out.append(m)
         return out
+
+
+def session_ended(m):
+    """True for a recorded message that ends the session: a NOTIFICATION
+    either way, or ExaBGP's note that the session went down (the API's
+    neighbor-changes, also when the transport closed without one)."""
+    if m.get("type") == "notification":
+        return True
+    return m.get("type") == "state" and m["neighbor"].get("state") == "down"
 
 
 def exabgp_routes(m):

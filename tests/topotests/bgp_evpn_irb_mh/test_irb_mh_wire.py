@@ -218,7 +218,7 @@ def es_want(leaf):
     vni_rd = rd_of(leaf, ES_VNI)
     want = {}
     if leaf in state["es_cfg"]:
-        want[(wire.AD, vni_rd, ESI, 0)] = (
+        want[(wire.AD, wire.rd_key(vni_rd), ESI, 0)] = (
             wire.type1_nlri(vni_rd, ESI_RAW, 0, ES_VNI),
             sorted(ecs(ES_VNI)),
             None,
@@ -233,12 +233,12 @@ def es_want(leaf):
         wire.es_import_ec(ES_IMPORT_MAC),
         wire.df_election_ec(wire.DF_ALG_HIGHEST_PREFERENCE, pref),
     ]
-    want[(wire.ES, rd, ESI, vtep)] = (
+    want[(wire.ES, wire.rd_key(rd), ESI, vtep)] = (
         wire.type4_nlri(rd, ESI_RAW, vtep),
         sorted(es_ecs),
         None,
     )
-    want[(wire.AD, rd, ESI, wire.MAX_ET)] = (
+    want[(wire.AD, wire.rd_key(rd), ESI, wire.MAX_ET)] = (
         wire.type1_nlri(rd, ESI_RAW, wire.MAX_ET, 0),
         sorted(ecs(ES_VNI, wire.esi_label_ec())),
         None,
@@ -284,7 +284,7 @@ def want_of(leaf):
             "label": vni,
             "tunnel_id": vtep,
         }
-        want[(wire.IMET, rds[vni], 0, vtep)] = (
+        want[(wire.IMET, wire.rd_key(rds[vni]), 0, vtep)] = (
             wire.type3_nlri(rds[vni], vtep),
             sorted(ecs(vni)),
             pmsi,

@@ -193,7 +193,7 @@ def want_of(leaf, router_flag=None, unique=None, anycast=None):
         )
         net = wire.evpn_nlri(nlri)[0]["prefix"]
         # a network statement takes the connected route's metric as MED
-        want[(wire.PREFIX, vrf_rd, 0, net)] = (nlri, communities, None, 0)
+        want[(wire.PREFIX, wire.rd_key(vrf_rd), 0, net)] = (nlri, communities, None, 0)
     return want
 
 

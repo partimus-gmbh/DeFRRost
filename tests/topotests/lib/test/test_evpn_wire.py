@@ -15,6 +15,7 @@ wrong reason.
 """
 
 import os
+import struct
 import sys
 
 import pytest
@@ -71,7 +72,7 @@ def test_encoder_matches_exabgp():
     )
     assert wire.route_key(wire.evpn_nlri(ROUTE)[0]) == (
         wire.MACIP,
-        "10.20.1.9:100",
+        (1, "10.20.1.9:100"),
         0,
         "02:aa:00:00:00:01",
         "10.0.100.99",
@@ -170,7 +171,7 @@ def test_type1_by_the_rfc_layout():
             etag,
             label,
         )
-        assert wire.route_key(r) == (wire.AD, rd, ESI, etag)
+        assert wire.route_key(r) == (wire.AD, wire.rd_key(rd), ESI, etag)
         assert wire.type1_nlri(rd, wire.esi_bytes(ESI), etag, label) == raw
     with pytest.raises(wire.WireError):
         wire.evpn_nlri(b"\x01\x18" + EAD_ES[2:-1])
@@ -244,3 +245,23 @@ def test_label_field_is_24_bits():
     assert wire.label_bytes(0xFFFFFF) == b"\xff\xff\xff"
     with pytest.raises(ValueError):
         wire.label_bytes(1 << 24)
+
+
+def test_route_key_keeps_the_rd_type():
+    """Type 0 65000:1 and type 2 65000:1 read the same and are two RDs
+    (RFC 4364 4.2): the routes under them have two keys, and rd_key() of
+    the text gives the type rd_bytes() encodes."""
+    rd0 = struct.pack("!HHI", 0, 65000, 1)
+    rd2 = struct.pack("!HIH", 2, 65000, 1)
+    keys = set()
+    for rd in (rd0, rd2):
+        body = rd + bytes(4) + bytes([32]) + wire.ip_bytes("10.10.10.10")
+        (r,) = wire.evpn_nlri(bytes([wire.IMET, len(body)]) + body)
+        keys.add(wire.route_key(r))
+    assert keys == {
+        (wire.IMET, (0, "65000:1"), 0, "10.10.10.10"),
+        (wire.IMET, (2, "65000:1"), 0, "10.10.10.10"),
+    }
+    assert wire.rd_key("65000:1") == (0, "65000:1")
+    assert wire.rd_key("4200000000:1") == (2, "4200000000:1")
+    assert wire.rd_key("10.10.10.10:2") == (1, "10.10.10.10:2")

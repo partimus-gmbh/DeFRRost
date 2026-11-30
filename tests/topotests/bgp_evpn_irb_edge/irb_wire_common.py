@@ -254,7 +254,9 @@ def macip_want(
         label2 = l3[0]
         more += [wire.rt_ec(ASN, l3[0]), wire.router_mac_ec(l3[1])]
     nlri = wire.type2_nlri(rd, mac, ip, label1=vni, label2=label2, esi=esi)
-    return {(wire.MACIP, rd, 0, mac, ip): (nlri, sorted(ecs(vni, *more)), None)}
+    return {
+        (wire.MACIP, wire.rd_key(rd), 0, mac, ip): (nlri, sorted(ecs(vni, *more)), None)
+    }
 
 
 def expected(leaf, router_flag=None, unique=None, anycast=None, l3=None):
@@ -273,7 +275,7 @@ def expected(leaf, router_flag=None, unique=None, anycast=None, l3=None):
         )
     for vni in VNIS:
         vtep = LEAF_LO[leaf]
-        key = (wire.IMET, rds[vni], 0, vtep)
+        key = (wire.IMET, wire.rd_key(rds[vni]), 0, vtep)
         pmsi = {
             "flags": 0,
             "tunnel_type": wire.PMSI_INGRESS_REPLICATION,
