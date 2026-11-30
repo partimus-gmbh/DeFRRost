@@ -83,6 +83,7 @@ from irb_edge_common import (
 )
 from irb_wire_common import (
     ASN,
+    LEAF_ADDR,
     LEAVES,
     LL200,
     VNIS,
@@ -95,6 +96,7 @@ from irb_wire_common import (
     expected,
     macip_routes,
     macip_want,
+    peer,
     rd_of,
     setup_wire,
     start_exabgp,
@@ -942,9 +944,10 @@ def test_prefix_routes_wait_for_the_l3vni():
     advertise-subnet on VNI 100), and both leaves get network statements of
     VNI 200's subnets (t10's BGP table) and drop the route-map, which
     advertises t10's BGP routes again. Once bgpd has handled all of it, no
-    EVPN table of the leaves holds an IP Prefix route and the peer gets
-    none. The mapping back brings one IP Prefix route per prefix with the
-    L3VNI 4000 as label."""
+    EVPN table of the leaves holds an IP Prefix route and the peer got
+    none since the withdrawals of the mapping's removal: no UPDATE of the
+    interval announced one, so none came and went. The mapping back brings
+    one IP Prefix route per prefix with the L3VNI 4000 as label."""
     tgen = _tgen()
     leaf1 = tgen.gears["leaf1"]
     v100 = tuple(p for p in PREFIXES if ":100" in p or ".100." in p)
@@ -968,6 +971,9 @@ def test_prefix_routes_wait_for_the_l3vni():
     state["l3vni"] = False
     hosts_speak()
     check_state()
+    # the IP Prefix routes are withdrawn at the peer: what each leaf sends
+    # from here on until the mapping is back
+    marks = {leaf: peer["exabgp"].mark(LEAF_ADDR[leaf]) for leaf in LEAVES}
 
     for subnet_addr in NEW_SUBNETS.values():
         addr(leaf1, "vlan100", subnet_addr)
@@ -995,6 +1001,11 @@ def test_prefix_routes_wait_for_the_l3vni():
         )
     hosts_speak()
     check_state()
+    for leaf in LEAVES:
+        err = peer["exabgp"].check_no_announcement(
+            LEAF_ADDR[leaf], marks[leaf], wire.PREFIX
+        )
+        assert err is None, "%s without the L3VNI: %s" % (leaf, err)
 
     for leaf in LEAVES:
         vni_map(tgen.gears[leaf], L3VNI)
