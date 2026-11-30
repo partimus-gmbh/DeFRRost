@@ -40,7 +40,8 @@ of bgp_evpn_irb_edge/irb_wire_common.py. What a route must be here:
 - Ethernet A-D per EVI route (RFC 7432 8.4.1, RFC 8365 5.1.3 and 8.2):
   the MAC-VRF's RD, the ESI, Ethernet Tag 0, the VNI as label, the
   MAC-VRF's Route Target and the encapsulation community. Only for the
-  VNI of the ES.
+  VNIs the leaf itself attaches to the ES: another PE's attachment of the
+  ES to a VNI is not the leaf's, even where the leaf has that VNI.
 - The IRB routes carry ESI 0: their MACs are the bridge's own, on no
   Ethernet segment.
 - hm's MAC-only and MAC/IP routes carry the ESI and no MAC Mobility
@@ -120,6 +121,7 @@ from irb_mh_common import (
     vip6,
 )
 from irb_wire_common import (
+    ASN,
     check_rd,
     check_session,
     check_wire,
@@ -150,6 +152,8 @@ state = {
     "es_cfg": set(LEAVES),
     "es": set(LEAVES),
     "pref": dict(DF_PREF),
+    # {leaf: VNIs} the leaf attaches to the ES (hostbond1 in their VLANs)
+    "es_vnis": {leaf: (ES_VNI,) for leaf in LEAVES},
     # {leaf: proxy} of the leaves whose hm routes are compared, proxy when
     # the leaf has hm only from its peer's routes
     "hm": {},
@@ -222,17 +226,20 @@ def check_es_rd(leaf):
 
 
 def es_want(leaf):
-    """The ES routes of leaf: the Ethernet A-D per EVI route while the ES is
-    configured, the ES route and the Ethernet A-D per ES route while it is
-    also up."""
-    vni_rd = rd_of(leaf, ES_VNI)
+    """The ES routes of leaf: an Ethernet A-D per EVI route per VNI the leaf
+    attaches to the ES while the ES is configured, the ES route and the
+    Ethernet A-D per ES route, with the Route Targets of those VNIs
+    (RFC 7432 8.2.1.1), while it is also up."""
+    vnis = state["es_vnis"][leaf]
     want = {}
     if leaf in state["es_cfg"]:
-        want[(wire.AD, wire.rd_key(vni_rd), ESI, 0)] = (
-            wire.type1_nlri(vni_rd, ESI_RAW, 0, ES_VNI),
-            sorted(ecs(ES_VNI)),
-            None,
-        )
+        for vni in vnis:
+            vni_rd = rd_of(leaf, vni)
+            want[(wire.AD, wire.rd_key(vni_rd), ESI, 0)] = (
+                wire.type1_nlri(vni_rd, ESI_RAW, 0, vni),
+                sorted(ecs(vni)),
+                None,
+            )
     if leaf not in state["es"]:
         return want
     vtep = LEAF_LO[leaf]
@@ -248,9 +255,10 @@ def es_want(leaf):
         sorted(es_ecs),
         None,
     )
+    rts = [wire.rt_ec(ASN, vni) for vni in vnis[1:]]
     want[(wire.AD, wire.rd_key(rd), ESI, wire.MAX_ET)] = (
         wire.type1_nlri(rd, ESI_RAW, wire.MAX_ET, 0),
-        sorted(ecs(ES_VNI, wire.esi_label_ec())),
+        sorted(ecs(vnis[0], wire.esi_label_ec(), *rts)),
         None,
     )
     return want
@@ -529,6 +537,47 @@ def test_router_id_change():
         expect(check_session, "leaf1", count=60)
         check_state()
         expect(check_rds_follow, "leaf1", rid)
+
+
+def check_attachment(leaf, vni, kinds):
+    """bgpd of leaf has the ES in vni as an ES-EVI of exactly kinds
+    (["local"], ["remote"] or both)."""
+    out = (
+        get_topogen()
+        .gears[leaf]
+        .vtysh_cmd("show bgp l2vpn evpn es-evi vni %d json" % vni, isjson=True)
+    )
+    entries = [e for e in out if e.get("esi") == ESI] if isinstance(out, list) else []
+    if len(entries) != 1 or sorted(entries[0].get("type", [])) != sorted(kinds):
+        return "%s vni %d: ES-EVIs %s, expected %s" % (leaf, vni, out, kinds)
+    return None
+
+
+def test_router_id_change_with_a_peer_only_attachment():
+    """leaf2 attaches the segment to VNI 200 as well (hostbond1 also in
+    VLAN 200, tagged), leaf1 does not: leaf2 sends a per EVI route for VNI
+    200 and VNI 200's Route Target on its per ES route, and leaf1 has VNI
+    200's attachment as remote only. A router ID change of leaf1 makes it
+    originate all its routes again: it still sends a per EVI route for VNI
+    100 only. leaf2's attachment is not leaf1's, a per EVI route of leaf1
+    for VNI 200 would draw VNI 200's traffic for the segment to a PE that
+    cannot deliver it there (RFC 7432 8.4). The old router ID back, and
+    leaf2's VLAN 200 off the segment again."""
+    tgen = _tgen()
+    leaf1, leaf2 = tgen.gears["leaf1"], tgen.gears["leaf2"]
+    leaf2.cmd_raises("bridge vlan add vid 200 dev %s" % ES_IF)
+    state["es_vnis"]["leaf2"] = (ES_VNI, 200)
+    expect(check_attachment, "leaf2", 200, ["local"])
+    expect(check_attachment, "leaf1", 200, ["remote"])
+    check_state()
+    for rid in (NEW_RID, LEAF_LO["leaf1"]):
+        config(leaf1, "configure terminal\nrouter bgp 65000\n bgp router-id %s\n" % rid)
+        expect(check_session, "leaf1", count=60)
+        check_state()
+        expect(check_rds_follow, "leaf1", rid)
+    leaf2.cmd_raises("bridge vlan del vid 200 dev %s" % ES_IF)
+    state["es_vnis"]["leaf2"] = (ES_VNI,)
+    check_state()
 
 
 def test_memory_leak():
