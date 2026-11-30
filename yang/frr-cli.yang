@@ -45,6 +45,10 @@ module frr-cli {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-03 {
+    description
+      "cli/cli-engine.";
+  }
   revision 2026-12-02 {
     description
       "Initial revision: the model-driven extension.";
@@ -62,5 +66,34 @@ module frr-cli {
        by the top-level node of a data tree: a node that a module
        augments into the tree of another module belongs to the owner
        of that tree.";
+  }
+
+  container cli {
+    description
+      "The command line interfaces of vtysh.";
+    leaf-list cli-engine {
+      type enumeration {
+        enum legacy-cli {
+          description
+            "The legacy CLI: every command takes effect at once, it never
+             changes a model-driven module.";
+        }
+        enum md-cli {
+          description
+            "The model-driven CLI: edits a candidate in a configuration
+             mode, a commit applies it.";
+        }
+      }
+      ordered-by user;
+      description
+        "The CLI engines an interactive vtysh session may use. The first
+         one is the engine the session starts in, '//', '/!legacy-cli'
+         and '/!md-cli' switch only to an engine in the list. Without a
+         value both are allowed and a session starts in the legacy CLI.
+
+         A change applies to the sessions that start after its commit.
+         vtysh -c, piped input and loading a configuration file (vtysh
+         -b, -f) start in the legacy CLI and may use both engines.";
+    }
   }
 }

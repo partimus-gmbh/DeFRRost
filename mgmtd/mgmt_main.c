@@ -13,6 +13,7 @@
 #include "keychain.h"
 #include "lib/version.h"
 #include "libfrr.h"
+#include "model_driven.h"
 #include "log_vty.h"
 #include "mgmtd/mgmt.h"
 #include "mgmtd/mgmt_ds.h"
@@ -197,6 +198,7 @@ static const struct frr_yang_module_info frr_test_config_info = {
  */
 static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	&frr_backend_info,
+	&frr_cli_info,
 	&frr_filter_cli_info,
 	&frr_host_cli_info,
 	&frr_interface_cli_info,

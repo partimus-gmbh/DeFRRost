@@ -11,7 +11,15 @@
 #include <libyang/plugins_exts.h>
 
 #include "model_driven.h"
+#include "northbound.h"
 #include "yang.h"
+
+/* mgmtd keeps frr-cli itself, no daemon applies it. */
+const struct frr_yang_module_info frr_cli_info = {
+	.name = "frr-cli",
+	.ignore_cfg_cbs = true,
+	.nodes = { { .xpath = NULL } },
+};
 
 const char *cli_engine_name(enum cli_engine engine)
 {

@@ -35,6 +35,13 @@ extern int vtysh_mdcli_run(const char *line, void (*callback)(void *, const char
  */
 extern bool vtysh_mdcli_dispatch(const char *line, int pager, int *ret);
 
+/* A session on a terminal starts: the engines it may use and the one it
+ * starts in come from cli-engine in mgmtd's running configuration. The
+ * commands of -c, piped input and loading a file start in the legacy CLI
+ * and may use both engines.
+ */
+extern void vtysh_mdcli_session_start(void);
+
 extern bool vtysh_mdcli_active(void);
 extern char *vtysh_mdcli_prompt(void);
 extern char **vtysh_mdcli_completion(const char *text);

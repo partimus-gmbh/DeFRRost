@@ -30,6 +30,9 @@
 DEFINE_MTYPE_STATIC(MVTYSH, MDCLI_COMPLETION, "MD-CLI completion");
 
 static bool md_active;
+/* the engines the session may use, see cli-engine */
+static bool legacy_allowed = true;
+static bool md_allowed = true;
 
 bool vtysh_mdcli_active(void)
 {
@@ -281,6 +284,58 @@ static int md_execute(const char *line, int pager)
 }
 
 /*
+ * The engines of a session
+ */
+
+struct engines {
+	bool legacy, md, md_first, seen;
+};
+
+static void engines_line(void *arg, const char *line)
+{
+	struct engines *e = arg;
+	char word[32];
+	int off = 0;
+
+	while (sscanf(line, "%31s%n", word, &off) == 1) {
+		bool md = !strcmp(word, "md-cli");
+
+		line += off;
+		if (!md && strcmp(word, "legacy-cli"))
+			continue;
+		if (!e->seen)
+			e->md_first = md;
+		e->seen = true;
+		if (md)
+			e->md = true;
+		else
+			e->legacy = true;
+	}
+}
+
+void vtysh_mdcli_session_start(void)
+{
+	struct engines e = {};
+
+	/* without an answer from mgmtd: the legacy CLI, both allowed */
+	vtysh_mdcli_run("XFRR_mdcli engines", engines_line, &e);
+	if (!e.seen)
+		return;
+	legacy_allowed = e.legacy;
+	md_allowed = e.md;
+	md_active = e.md_first;
+}
+
+static bool engine_allowed(bool md)
+{
+	if (md ? md_allowed : legacy_allowed)
+		return true;
+	vty_out(gvty, "%% The %s is not allowed in this session, see cli-engine\n",
+		md ? "MD-CLI" : "legacy CLI");
+	return false;
+}
+
+/*
  * Switching
  */
 
@@ -324,7 +379,7 @@ bool vtysh_mdcli_dispatch(const char *line, int pager, int *ret)
 		*ret = CMD_WARNING;
 		if (!md && !is_word(p + 2, "legacy-cli"))
 			vty_out(gvty, "%% /!legacy-cli or /!md-cli\n");
-		else {
+		else if (engine_allowed(md)) {
 			switch_to(md);
 			*ret = CMD_SUCCESS;
 		}
@@ -333,6 +388,9 @@ bool vtysh_mdcli_dispatch(const char *line, int pager, int *ret)
 
 	if (p[0] == '/' && p[1] == '/') {
 		rest = skip_space(p + 2);
+		*ret = CMD_WARNING;
+		if (!engine_allowed(!md_active))
+			return true;
 		if (!*rest) {
 			switch_to(!md_active);
 			*ret = CMD_SUCCESS;

@@ -42,6 +42,7 @@
 
 #include "vtysh/vtysh.h"
 #include "vtysh/vtysh_user.h"
+#include "vtysh/vtysh_mdcli.h"
 
 /* VTY shell program name. */
 char *progname;
@@ -885,6 +886,8 @@ int main(int argc, char **argv, char **env)
 	/* Enter into enable node. */
 	if (!user_mode)
 		vtysh_execute("enable");
+	if (isatty(STDIN_FILENO))
+		vtysh_mdcli_session_start();
 
 	vtysh_add_timestamp = ts_flag;
 

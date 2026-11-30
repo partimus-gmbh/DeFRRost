@@ -883,6 +883,27 @@ DEFUN_HIDDEN(mdcli_complete_fn, mdcli_complete_cmd, "XFRR_mdcli complete WORD",
 	return CMD_SUCCESS;
 }
 
+/* The CLI engines a session may use, the first one it starts in, from
+ * running: "legacy-cli md-cli" when cli-engine has no value.
+ */
+DEFUN_HIDDEN(mdcli_engines_fn, mdcli_engines_cmd, "XFRR_mdcli engines",
+	     "MD-CLI engine\n"
+	     "The CLI engines a session may use\n")
+{
+	struct ly_set *set = NULL;
+
+	if (running_config->dnode &&
+	    !lyd_find_xpath(running_config->dnode, "/frr-cli:cli/cli-engine", &set) && set->count) {
+		for (uint32_t i = 0; i < set->count; i++)
+			vty_out(vty, "%s%s", i ? " " : "", lyd_get_value(set->dnodes[i]));
+		vty_out(vty, "\n");
+	} else {
+		vty_out(vty, "legacy-cli md-cli\n");
+	}
+	ly_set_free(set, NULL);
+	return CMD_SUCCESS;
+}
+
 /* A schema node with the name of a command cannot be reached by name. */
 static void check_name(const struct lysc_node *c, void *arg)
 {
@@ -906,4 +927,5 @@ void mgmt_mdcli_init(void)
 	install_element(VIEW_NODE, &mdcli_exec_cmd);
 	install_element(VIEW_NODE, &mdcli_prompt_cmd);
 	install_element(VIEW_NODE, &mdcli_complete_cmd);
+	install_element(VIEW_NODE, &mdcli_engines_cmd);
 }

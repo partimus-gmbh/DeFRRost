@@ -25,6 +25,10 @@ extern "C" {
 
 struct lys_module;
 struct lyd_node;
+struct frr_yang_module_info;
+
+/* The module frr-cli: the extension and the settings of the CLI. */
+extern const struct frr_yang_module_info frr_cli_info;
 
 /* The CLI engine that owns a module. */
 enum cli_engine {
