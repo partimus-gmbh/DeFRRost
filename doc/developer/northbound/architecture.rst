@@ -274,9 +274,6 @@ It’s advisable (but not required) to install sqlite3 and build FRR with
 ``--enable-config-rollbacks`` in order to have access to the
 configuration rollback feature.
 
-To test the northbound, the suggested method is to use the
-:ref:`nb-transactional-cli` with the *ripd* daemon and play with the new
-commands. The ``debug northbound`` command can be used to see which
-northbound callbacks are called in response to the ``commit`` command.
-For reference, the :ref:`nb-demos` page shows a small demonstration of the
-transactional CLI in action and what it’s capable of.
+To test the northbound, configure a daemon such as *ripd* through the
+CLI. The ``debug northbound`` command shows which northbound callbacks
+each configuration command calls.

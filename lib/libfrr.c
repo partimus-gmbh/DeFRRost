@@ -98,8 +98,7 @@ static void opt_extend(const struct optspec *os)
 #define OPTION_VTYSOCK   1000
 #define OPTION_MODULEDIR 1002
 #define OPTION_LOG       1003
-#define OPTION_LOGLEVEL  1004
-#define OPTION_TCLI      1005
+#define OPTION_LOGLEVEL	 1004
 #define OPTION_DB_FILE   1006
 #define OPTION_LOGGING   1007
 #define OPTION_LIMIT_FDS 1008
@@ -156,19 +155,17 @@ static const struct optspec os_cfg = {
 	lo_cfg};
 
 
-static const struct option lo_fullcli[] = {
-	{"terminal", no_argument, NULL, 't'},
-	{"tcli", no_argument, NULL, OPTION_TCLI},
+static const struct option lo_fullcli[] = { { "terminal", no_argument, NULL, 't' },
 #ifdef HAVE_SQLITE3
-	{"db_file", required_argument, NULL, OPTION_DB_FILE},
+					    { "db_file", required_argument, NULL, OPTION_DB_FILE },
 #endif
-	{NULL}};
+					    { NULL } };
 static const struct optspec os_fullcli = {
 	"t",
-	"      --tcli         Use transaction-based CLI\n"
 	"  -t, --terminal     Open terminal session on stdio\n"
 	"  -d -t              Daemonize after terminal session ends\n",
-	lo_fullcli};
+	lo_fullcli
+};
 
 
 static const struct option lo_pid[] = {
@@ -366,7 +363,6 @@ void frr_preinit(struct frr_daemon_info *daemon, int argc, char **argv)
 	strlcpy(frr_protoname, di->logname, sizeof(frr_protoname));
 	strlcpy(frr_protonameinst, di->logname, sizeof(frr_protonameinst));
 
-	di->cli_mode = FRR_CLI_CLASSIC;
 	di->graceful_restart = false;
 	di->gr_cleanup_time = 0;
 
@@ -612,9 +608,6 @@ static int frr_opt(int opt)
 		}
 		di->script_path = optarg;
 		break;
-	case OPTION_TCLI:
-		di->cli_mode = FRR_CLI_TRANSACTIONAL;
-		break;
 	case 'u':
 		if (di->flags & FRR_NO_PRIVSEP)
 			return 1;
@@ -847,11 +840,6 @@ const char *frr_get_progname(void)
 	return di ? di->progname : NULL;
 }
 
-enum frr_cli_mode frr_get_cli_mode(void)
-{
-	return di ? di->cli_mode : FRR_CLI_CLASSIC;
-}
-
 uint32_t frr_get_fd_limit(void)
 {
 	return di ? di->limit_fds : 0;
@@ -1013,25 +1001,6 @@ static void frr_config_read_in(struct event *t)
 
 		host_config_set(orig);
 		XFREE(MTYPE_TMP, orig);
-	}
-
-	/*
-	 * Automatically commit the candidate configuration after
-	 * reading the configuration file.
-	 */
-	if (frr_get_cli_mode() == FRR_CLI_TRANSACTIONAL) {
-		struct nb_context context = {};
-		char errmsg[BUFSIZ] = {0};
-		int ret;
-
-		context.client = NB_CLIENT_CLI;
-		ret = nb_candidate_commit(context, vty_shared_candidate_config,
-					  true, "Read configuration file", NULL,
-					  errmsg, sizeof(errmsg));
-		if (ret != NB_OK && ret != NB_ERR_NO_CHANGES)
-			zlog_err(
-				"%s: failed to read configuration file: %s (%s)",
-				__func__, nb_err_name(ret), errmsg);
 	}
 
 	hook_call(frr_config_post, master);

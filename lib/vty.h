@@ -145,9 +145,6 @@ struct vty {
 	/* Candidate configuration. */
 	struct nb_config *candidate_config;
 
-	/* Base candidate configuration. */
-	struct nb_config *candidate_config_base;
-
 	/* Dynamic transaction information. */
 	size_t buffer_cmd_count;
 	bool pending_allowed;
@@ -155,10 +152,6 @@ struct vty {
 	char *pending_cmds_buf;
 	size_t pending_cmds_buflen;
 	size_t pending_cmds_bufpos;
-
-	/* Confirmed-commit timeout and rollback configuration. */
-	struct event *t_confirmed_commit_timeout;
-	struct nb_config *confirmed_commit_rollback;
 
 	/* qobj object ID (replacement for "index") */
 	uint64_t qobj_index;
@@ -414,8 +407,7 @@ extern void vty_serv_stop(void);
 extern void vty_close(struct vty *vty);
 extern char *vty_get_cwd(void);
 extern void vty_update_xpath(const char *oldpath, const char *newpath);
-extern int vty_config_enter(struct vty *vty, bool private_config,
-			    bool exclusive, bool file_lock);
+extern int vty_config_enter(struct vty *vty, bool file_lock);
 extern void vty_config_exit(struct vty *vty);
 extern int vty_config_node_exit(struct vty *vty);
 extern int vty_is_shell(const struct vty *vty);
@@ -461,8 +453,7 @@ void vty_defer_scheduling(struct vty *vty, bool defer_p);
 /* --------------------------------------------------- */
 extern void (*vty_new_mgmt_cb)(struct vty *vty);
 extern void (*vty_close_mgmt_cb)(struct vty *vty);
-extern int (*vty_config_enter_mgmt_cb)(struct vty *vty, bool private_config, bool exclusive,
-				       bool file_lock);
+extern int (*vty_config_enter_mgmt_cb)(struct vty *vty, bool file_lock);
 extern void (*vty_config_node_exit_mgmt_cb)(struct vty *vty);
 extern int (*nb_cli_apply_changes_mgmt_cb)(struct vty *vty, const char *xpath_base_abs);
 extern int (*nb_cli_rpc_mgmt_cb)(struct vty *vty, const char *xpath, const struct lyd_node *input);

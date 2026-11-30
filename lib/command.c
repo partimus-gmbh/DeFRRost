@@ -988,9 +988,7 @@ static int cmd_execute_command_real(vector vline, struct vty *vty,
 			memset(&vty->cfg_changes, 0, sizeof(vty->cfg_changes));
 
 			/* Regenerate candidate configuration if necessary. */
-			if (frr_get_cli_mode() == FRR_CLI_CLASSIC
-			    && running_config->version
-				       > vty->candidate_config->version)
+			if (running_config->version > vty->candidate_config->version)
 				nb_config_replace(vty->candidate_config,
 						  running_config, true);
 
@@ -1359,7 +1357,7 @@ DEFUN (config_terminal,
        "Configuration terminal\n"
        "Configuration with locked datastores\n")
 {
-	return vty_config_enter(vty, false, false, argc == 3);
+	return vty_config_enter(vty, argc == 3);
 }
 
 /* Enable command */

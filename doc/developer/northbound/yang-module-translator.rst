@@ -440,147 +440,21 @@ YANG module translators can be evaluated based on the following metrics:
 CLI Demonstration
 -----------------
 
-As of now the only northbound client that supports the YANG module
-translator is the FRR embedded CLI. The confd and sysrepo plugins need
-to be extended to support the module translator, which might be used not
-only for configuration data, but also for operational data, RPCs and
-notifications.
-
-In this demonstration, we’ll use the CLI ``configuration load`` command
-to load the following JSON configuration file specified using the IETF
-data hierarchy:
-
-.. code:: json
-
-   {
-       "ietf-interfaces:interfaces": {
-           "interface": [
-               {
-                   "description": "Engineering",
-                   "name": "eth0"
-               }
-           ]
-       },
-       "ietf-routing:routing": {
-           "control-plane-protocols": {
-               "control-plane-protocol": [
-                   {
-                       "name": "main",
-                       "type": "ietf-rip:ripv2",
-                       "ietf-rip:rip": {
-                           "default-metric": "2",
-                           "distance": "80",
-                           "interfaces": {
-                               "interface": [
-                                   {
-                                       "interface": "eth0",
-                                       "split-horizon": "poison-reverse"
-                                   }
-                               ]
-                           },
-                           "originate-default-route": {
-                               "enabled": "true"
-                           },
-                           "timers": {
-                               "flush-interval": "241",
-                               "holddown-interval": "181",
-                               "update-interval": "31"
-                           }
-                       }
-                   }
-               ]
-           }
-       }
-   }
-
-In order to load this configuration file, it’s necessary to load the
-IETF module translator first. Then, when entering the
-``configuration load`` command, the ``translate ietf`` parameters must
-be given to specify that the input needs to be translated using the
-previously loaded ``ietf`` module translator. Example:
+The embedded CLI uses a module translator for output only. Once the
+``ietf`` translator is loaded with ``yang module-translator load``, the
+``translate ietf`` parameter of ``show configuration running json``
+prints the native configuration in the IETF data hierarchy. No
+northbound client loads translated input.
 
 ::
 
-   ripd(config)# configuration load file json /mnt/renato/git/frr/yang/example/ietf-rip.json
-   % Failed to load configuration:
-
-   Unknown element "interfaces".
-   ripd(config)# 
    ripd(config)# yang module-translator load /usr/local/share/yang/ietf/frr-ietf-translator.json
    % Module translator "ietf" loaded successfully.
 
-   ripd(config)# 
-   ripd(config)# configuration load file json translate ietf /mnt/renato/git/frr/yang/example/ietf-rip.json
-
-Now let’s check the candidate configuration to see if the configuration
-file was loaded successfully:
 
 ::
 
-   ripd(config)# show configuration candidate     
-   Configuration:
-   !
-   frr version 5.1-dev
-   frr defaults traditional
-   !
-   interface eth0
-    description Engineering
-    ip rip split-horizon poisoned-reverse
-   !
-   router rip
-    default-metric 2
-    distance 80
-    network eth0
-    default-information originate
-    timers basic 31 181 241
-   !
-   end
-   ripd(config)# show configuration candidate json
-   {
-     "frr-interface:lib": {
-       "interface": [
-         {
-           "name": "eth0",
-           "vrf": "default",
-           "description": "Engineering",
-           "frr-ripd:rip": {
-             "split-horizon": "poison-reverse"
-           }
-         }
-       ]
-     },
-     "frr-ripd:ripd": {
-       "instance": {
-         "default-metric": 2,
-         "distance": {
-           "default": 80
-         },
-         "interface": [
-           "eth0"
-         ],
-         "default-information-originate": true,
-         "timers": {
-           "flush-interval": 241,
-           "holddown-interval": 181,
-           "update-interval": 31
-         }
-       }
-     }
-   }
-
-As it can be seen, the candidate configuration is identical to the one
-defined in the *ietf-rip.json* file, only the structure is different.
-This means that the *ietf-rip.json* file was translated successfully.
-
-The ``ietf`` module translator can also be used to do the translation in
-other direction: transform data from the native format to the IETF
-format. This is shown below by altering the output of the
-``show configuration candidate json`` command using the
-``translate ietf`` parameter:
-
-::
-
-   ripd(config)# show configuration candidate json translate ietf
+   ripd(config)# do show configuration running json translate ietf
    {
      "ietf-interfaces:interfaces": {
        "interface": [

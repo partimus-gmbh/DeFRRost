@@ -676,18 +676,11 @@ static void vty_close_mgmt(struct vty *vty)
 	vty->mgmt_session_id = 0;
 }
 
-static int vty_config_enter_mgmt(struct vty *vty, bool private_config, bool exclusive,
-				 bool file_lock)
+static int vty_config_enter_mgmt(struct vty *vty, bool file_lock)
 {
 	/* if no file lock requested, nothing to do */
 	if (!file_lock)
 		return CMD_SUCCESS;
-
-	/* Working on a private config is outside normal mgmtd actions */
-	if (private_config)
-		return CMD_SUCCESS;
-
-	/* Exclude is actually what we are doing with file-lock so it's no-op */
 
 	/*
 	 * We only need to do a lock when reading a config file as we will be
@@ -750,7 +743,7 @@ static int nb_cli_apply_changes_mgmt(struct vty *vty, const char *xpath_base_abs
 	if (!vty->num_cfg_changes)
 		return CMD_SUCCESS;
 
-	implicit_commit = frr_get_cli_mode() == FRR_CLI_CLASSIC && !vty->pending_allowed;
+	implicit_commit = !vty->pending_allowed;
 	if (vty_mgmt_send_config_data(vty, xpath_base_abs,
 			implicit_commit) != CMD_SUCCESS) {
 		vty_out(vty, "%% Failed to apply configuration data.\n");
