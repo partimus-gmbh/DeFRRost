@@ -1559,9 +1559,10 @@ def neigh_gc_stale_time(node, seconds=3600, devs=None):
     devices devs, by default of every device node has now.
 
     The kernel's periodic neighbor GC (neigh_periodic_work) deletes an
-    unreferenced entry in state STALE, FAILED or NOARP that was not used
-    for gc_stale_time, 60 s by default, once the table holds gc_thresh1
-    (128) entries. The table, its count and the thresholds belong to the
+    unreferenced entry outside a timer state (STALE, NOARP, FAILED) that
+    was not used for gc_stale_time, 60 s by default, and an unreferenced
+    FAILED entry without waiting for gc_stale_time, once the table holds
+    gc_thresh1 (128) entries. The table, its count and the thresholds belong to the
     initial namespace and cover every namespace of the machine, so
     whether a neighbor a test learned survives a minute of silence
     depends on what else runs. gc_stale_time is a setting of each device:
@@ -1569,10 +1570,14 @@ def neigh_gc_stale_time(node, seconds=3600, devs=None):
     starts with the default of the initial namespace, call this again
     for it.
 
-    The forced GC (neigh_forced_gc), which runs when an entry is created
-    while the table holds gc_thresh2 (512) entries, ignores gc_stale_time:
-    it deletes unreferenced entries not updated for 5 s. Only a fresh
-    update protects an entry from it."""
+    The forced GC (neigh_forced_gc) can run when an entry is created
+    while the table holds gc_thresh2 (512) entries that the GC may take
+    (gc_entries: not permanent, not externally learned), at most once in
+    5 s until the table reaches gc_thresh3. It ignores gc_stale_time: it
+    deletes unreferenced entries not updated for 5 s. Only a fresh update
+    protects an entry from it.
+
+    A write that fails fails the call, also when later ones succeed."""
     paths = []
     for family in ("ipv4", "ipv6"):
         if devs is None:
@@ -1582,7 +1587,8 @@ def neigh_gc_stale_time(node, seconds=3600, devs=None):
                 "/proc/sys/net/%s/neigh/%s/gc_stale_time" % (family, d) for d in devs
             ]
     node.cmd_raises(
-        "for f in %s; do [ ! -e $f ] || echo %d > $f; done" % (" ".join(paths), seconds)
+        "rc=0; for f in %s; do [ ! -e $f ] || echo %d > $f || rc=1; done; exit $rc"
+        % (" ".join(paths), seconds)
     )
 
 
@@ -1600,7 +1606,8 @@ def neigh_reachable_time(node, ms=30000, devs=None):
     REACHABLE depends on where the test runs, unless the test sets it for
     its devices. A device made later starts with the initial namespace's
     value, call this again for it. A changed value does not shorten an
-    entry that is REACHABLE already."""
+    entry that is REACHABLE already. A write that fails fails the call,
+    also when later ones succeed."""
     paths = []
     for family in ("ipv4", "ipv6"):
         if devs is None:
@@ -1611,7 +1618,8 @@ def neigh_reachable_time(node, ms=30000, devs=None):
                 for d in devs
             ]
     node.cmd_raises(
-        "for f in %s; do [ ! -e $f ] || echo %d > $f; done" % (" ".join(paths), ms)
+        "rc=0; for f in %s; do [ ! -e $f ] || echo %d > $f || rc=1; done; exit $rc"
+        % (" ".join(paths), ms)
     )
 
 
