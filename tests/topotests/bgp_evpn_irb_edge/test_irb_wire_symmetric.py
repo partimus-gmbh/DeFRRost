@@ -56,6 +56,7 @@ from lib.topolog import logger
 
 from irb_edge_common import (
     HOSTS,
+    LEAF_LO,
     VLL,
     access_port,
     add_macvlan,
@@ -75,6 +76,7 @@ from irb_wire_common import (
     VNIS,
     apply,
     check_rd,
+    check_session,
     check_wire,
     dataplane,
     expected,
@@ -325,6 +327,22 @@ def test_evpn_convergence():
         assert r is None, r
 
 
+def test_ip_vrf_rd():
+    """The IP-VRF's RD is type 1 with the leaf's own address, the router ID
+    its MAC-VRFs' RDs use, and a number unique on the leaf (RFC 7432 7.9,
+    RFC 9136 3.1). t10's own router ID is the anycast address 10.0.200.1
+    here, the same on both leaves: an RD from it would be the same on
+    both, and a route reflector would keep one leaf's IP Prefix route of
+    a shared subnet only."""
+    tgen = _tgen()
+    for leaf in LEAVES:
+        out = tgen.gears[leaf].vtysh_cmd("show bgp vrf t10 json", isjson=True)
+        assert out.get("routerId") == vip(200), out
+    for leaf in LEAVES:
+        r = check_rd(leaf, VNIS + (L3VNI,))
+        assert r is None, r
+
+
 def test_irb_routes():
     """advertise-router-flag unset: the IRB routes of IPv4 and global IPv6
     addresses carry Label2, the IP-VRF's Route Target and the Router's MAC,
@@ -485,6 +503,34 @@ def test_anycast_router_mac():
         expect(check_l3vni, leaf)
     state["vrr"] = False
     speak(tgen.gears["h1"], 100)
+    check_state()
+
+
+NEW_RID = "10.10.10.11"
+
+
+def test_router_id_change():
+    """leaf1's router ID changes to 10.10.10.11: the RDs of its MAC-VRFs
+    and of its IP-VRF take it (RFC 7432 7.9, RFC 9136 3.1), and leaf1
+    sends exactly its routes, the IP Prefix and host routes included,
+    under the new RDs. The old router ID back brings the old RDs back.
+    advertise-pip is off for the test: with it on the system IP of an
+    IPv4 VTEP is the router ID, and 10.10.10.11 is no VTEP."""
+    tgen = _tgen()
+    leaf1 = tgen.gears["leaf1"]
+    bgp_vrf(" address-family l2vpn evpn", "  no advertise-pip")
+    state["pip"] = False
+    for rid in (NEW_RID, LEAF_LO["leaf1"]):
+        config(
+            leaf1, "configure terminal\nrouter bgp %d\n bgp router-id %s\n" % (ASN, rid)
+        )
+        expect(check_session, "leaf1", count=60)
+        for host, learnt in state["hosts"].items():
+            speak(tgen.gears[host], learnt[1])
+        check_state()
+        expect(check_rd, "leaf1", VNIS + (L3VNI,), rid)
+    bgp_vrf(" address-family l2vpn evpn", "  advertise-pip")
+    state["pip"] = True
     check_state()
 
 

@@ -4147,6 +4147,21 @@ def verify_gr_address_family(
         return errormsg
 
 
+def _evpn_instance_vrf(topo, router):
+    """
+    Name of the VRF whose BGP instance has advertise-all-vni on the router
+    (the EVPN instance), "default" for the default VRF, None without one.
+    """
+    bgp_list = topo["routers"][router].get("bgp", [])
+    if not isinstance(bgp_list, list):
+        bgp_list = [bgp_list]
+    for bgp_data in bgp_list:
+        evpn = bgp_data.get("address_family", {}).get("l2vpn", {}).get("evpn", {})
+        if evpn.get("advertise-all-vni"):
+            return bgp_data.get("vrf", "default")
+    return None
+
+
 @retry(retry_timeout=12)
 def verify_attributes_for_evpn_routes(
     tgen,
@@ -4175,7 +4190,8 @@ def verify_attributes_for_evpn_routes(
     * `rt` : route target
     * `ethTag` : Ethernet Tag
     * `ipLen` : IP prefix length
-    * `rd_peer` : Peer name from which RD will be auto-generated
+    * `rd_peer` : Peer name from which RD will be auto-generated, from the
+                  router ID of its EVPN instance (the dut when not given)
     * `rt_peer` : Peer name from which RT will be auto-generated
     * `expected` : expected results from API, by-default True
 
@@ -4271,18 +4287,19 @@ def verify_attributes_for_evpn_routes(
                             route,
                         )
 
-                        if rd_peer:
-                            index = 1
-                            vni_dict = {}
-
-                            rnode = tgen.routers()[rd_peer]
-                            vrfs = topo["routers"][rd_peer]["vrfs"]
-                            for vrf_dict in vrfs:
-                                vni_dict[vrf_dict["name"]] = index
-                                index += 1
+                        # The route's originator derives the RD, the DUT
+                        # when no rd_peer is given.
+                        rd_router = rd_peer if rd_peer else dut
+                        index = 1
+                        vni_dict = {}
+                        for vrf_dict in topo["routers"][rd_router]["vrfs"]:
+                            vni_dict[vrf_dict["name"]] = index
+                            index += 1
 
                         show_bgp_json = run_frr_cmd(
-                            rnode, "show bgp vrf all summary json", isjson=True
+                            tgen.routers()[rd_router],
+                            "show bgp vrf all summary json",
+                            isjson=True,
                         )
 
                         # Verifying output dictionary show_bgp_json is empty
@@ -4290,11 +4307,19 @@ def verify_attributes_for_evpn_routes(
                             errormsg = "BGP is not running"
                             return errormsg
 
-                        show_bgp_json_vrf = show_bgp_json[vrf]
-                        for afi, afi_data in show_bgp_json_vrf.items():
-                            if input_afi not in afi:
-                                continue
-                            router_id = afi_data["routerId"]
+                        # Every EVPN auto RD, an IP-VRF's too, takes the
+                        # router ID of the EVPN instance, not the VRF's own.
+                        evpn_vrf = _evpn_instance_vrf(topo, rd_router)
+                        if evpn_vrf not in show_bgp_json:
+                            errormsg = (
+                                "[DUT: %s] no BGP instance with "
+                                "advertise-all-vni on %s" % (dut, rd_router)
+                            )
+                            return errormsg
+                        router_id = None
+                        for afi_data in show_bgp_json[evpn_vrf].values():
+                            if isinstance(afi_data, dict) and "routerId" in afi_data:
+                                router_id = afi_data["routerId"]
 
                         found = False
                         rd = "{}:{}".format(router_id, vni_dict[vrf])
@@ -4359,6 +4384,22 @@ def verify_attributes_for_evpn_routes(
                             for vrf_dict in vrfs:
                                 if vrf_dict["vrf"] == vrf:
                                     vni_dict[vrf_dict["vrf"]] = str(vrf_dict["vni"])
+
+                            # Only the rt_peer's own route of the VRF counts:
+                            # other routers can send the prefix as well, under
+                            # their RDs and with their RTs.
+                            show_vni_json = run_frr_cmd(
+                                rnode, "show bgp l2vpn evpn vni json", isjson=True
+                            )
+                            peer_rd = show_vni_json.get(vni_dict[vrf], {}).get("rd")
+                            if peer_rd not in evpn_rd_value_json:
+                                errormsg = (
+                                    "[DUT: %s] Route : %s of %s (RD %s) is not"
+                                    " present in cli json output"
+                                    % (dut, route, rt_peer, peer_rd)
+                                )
+                                return errormsg
+                            evpn_rd_value_json = {peer_rd: evpn_rd_value_json[peer_rd]}
 
                         # If AS is 4 byte, FRR uses only the lower 2 bytes of ASN+VNI
                         # for auto derived RT value.
