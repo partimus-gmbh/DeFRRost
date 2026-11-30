@@ -30,6 +30,9 @@ What a route must be, beyond test_irb_wire.py:
   Encapsulation community and the Router's MAC community, no MAC
   Mobility, and the MULTI_EXIT_DISC 0 of the network statement of a
   connected route.
+- Without the L3VNI there is no IP Prefix route: its label with VXLAN is
+  the IP-VRF's VNI (RFC 9136 3.1, RFC 8365 5.1.3). A source that comes
+  while the L3VNI is gone is advertised once it is back, with its label.
 - A host's routes are dynamic: no static flag, no MAC Mobility community
   while the sequence number is 0, and after a move the new leaf advertises
   sequence number + 1 (RFC 7432 15).
@@ -46,7 +49,9 @@ What a route must be, beyond test_irb_wire.py:
   RD.
 """
 
+import ipaddress
 import os
+import re
 import sys
 
 import pytest
@@ -67,6 +72,7 @@ from irb_edge_common import (
     access_port,
     add_macvlan,
     add_svi,
+    addr,
     check_vteps,
     config,
     expect,
@@ -864,6 +870,151 @@ def test_router_id_change_with_one_prefix_from_two_sources():
     for leaf in LEAVES:
         config(tgen.gears[leaf], "configure terminal\nno route-map LP200\n")
     evpn_af("leaf1", "no vni 100")
+    check_state()
+
+
+#
+# IP Prefix routes and the L3VNI
+#
+
+# the key of an IP Prefix route in bgpd's JSON: [5]:[tag]:[length]:[address]
+PREFIX_KEY = re.compile(r"\[5\]:\[\d+\]:\[(\d+)\]:\[([^\]]+)\]")
+# the subnets leaf1 gets on vlan100 while t10 has no L3VNI, with the
+# address that brings each
+NEW_SUBNETS = {
+    "10.0.101.0/24": "10.0.101.1/24",
+    "2001:db8:101::/64": "2001:db8:101::1/64",
+}
+
+
+def prefix_routes(leaf):
+    """{(RD, prefix)} of the IP Prefix routes in leaf's EVPN table, its own
+    and those it received."""
+    out = (
+        get_topogen()
+        .gears[leaf]
+        .vtysh_cmd("show bgp l2vpn evpn route type prefix json", isjson=True)
+    )
+    found = set()
+    for rd, table in out.items():
+        if not isinstance(table, dict):
+            continue
+        for key in table:
+            m = PREFIX_KEY.fullmatch(key)
+            if m:
+                net = ipaddress.ip_network("%s/%s" % (m.group(2), m.group(1)))
+                found.add((rd, str(net)))
+    return found
+
+
+def check_zebra_prefix_seen(leaf, prefix):
+    """bgpd of leaf logged zebra's add of prefix for t10 (debug bgp zebra),
+    so it has handled it."""
+    gear = get_topogen().gears[leaf]
+    needle = "Recv prefix %s ADD on vrf t10" % prefix
+    with open(os.path.join(gear.gearlogdir, "bgpd.log")) as f:
+        if needle in f.read():
+            return None
+    return "%s: no '%s' in bgpd.log" % (leaf, needle)
+
+
+def check_network_best(leaf, prefix):
+    """t10's BGP table of leaf has a best path for prefix, so bgpd ran the
+    best path selection of the network statement's path."""
+    afi = "ipv6" if ":" in prefix else "ipv4"
+    out = (
+        get_topogen()
+        .gears[leaf]
+        .vtysh_cmd("show bgp vrf t10 %s unicast %s json" % (afi, prefix), isjson=True)
+    )
+    for path in out.get("paths", []):
+        if path.get("bestpath", {}).get("overall") is True:
+            return None
+    return "%s: t10 has no best path for %s: %s" % (leaf, prefix, out)
+
+
+def test_prefix_routes_wait_for_the_l3vni():
+    """The label of an IP Prefix route with VXLAN is the IP-VRF's VNI (RFC
+    9136 3.1, RFC 8365 5.1.3), there is none without the L3VNI. t10
+    advertises its BGP routes through route-map RT5ALL (permit all), then
+    its L3VNI mapping goes on both leaves, the L2VNIs and their SVIs stay.
+    While it is gone, leaf1 gets a new subnet on vlan100 (zebra's source,
+    advertise-subnet on VNI 100), and both leaves get network statements of
+    VNI 200's subnets (t10's BGP table) and drop the route-map, which
+    advertises t10's BGP routes again. Once bgpd has handled all of it, no
+    EVPN table of the leaves holds an IP Prefix route and the peer gets
+    none. The mapping back brings one IP Prefix route per prefix with the
+    L3VNI 4000 as label."""
+    tgen = _tgen()
+    leaf1 = tgen.gears["leaf1"]
+    v100 = tuple(p for p in PREFIXES if ":100" in p or ".100." in p)
+    v200 = tuple(p for p in PREFIXES if p not in v100)
+    networks([], state["rt5"])
+    state["rt5"] = ()
+    for leaf in LEAVES:
+        config(tgen.gears[leaf], "configure terminal\nroute-map RT5ALL permit 10\n")
+    bgp_vrf(
+        " address-family l2vpn evpn",
+        "  advertise ipv4 unicast route-map RT5ALL",
+        "  advertise ipv6 unicast route-map RT5ALL",
+    )
+    evpn_af("leaf1", "vni 100", " advertise-subnet", "exit-vni")
+    state["subnets"] = {"leaf1": v100}
+    hosts_speak()
+    check_state()
+
+    for leaf in LEAVES:
+        vni_map(tgen.gears[leaf], L3VNI, add=False)
+    state["l3vni"] = False
+    hosts_speak()
+    check_state()
+
+    for subnet_addr in NEW_SUBNETS.values():
+        addr(leaf1, "vlan100", subnet_addr)
+    lines = []
+    for afi, v6 in (("ipv4", False), ("ipv6", True)):
+        lines += [" address-family %s unicast" % afi]
+        lines += ["  network %s" % p for p in v200 if (":" in p) == v6]
+        lines += [" exit-address-family"]
+    bgp_vrf(*lines)
+    for leaf in LEAVES:
+        for prefix in v200:
+            expect(check_network_best, leaf, prefix)
+    bgp_vrf(
+        " address-family l2vpn evpn",
+        "  no advertise ipv4 unicast route-map RT5ALL",
+        "  no advertise ipv6 unicast route-map RT5ALL",
+    )
+    for prefix in NEW_SUBNETS:
+        expect(check_zebra_prefix_seen, "leaf1", prefix)
+    for leaf in LEAVES:
+        found = prefix_routes(leaf)
+        assert not found, "%s holds IP Prefix routes without the L3VNI: %s" % (
+            leaf,
+            sorted(found),
+        )
+    hosts_speak()
+    check_state()
+
+    for leaf in LEAVES:
+        vni_map(tgen.gears[leaf], L3VNI)
+    state["l3vni"] = True
+    for leaf in LEAVES:
+        expect(check_l3vni, leaf, count=60)
+    state["subnets"] = {"leaf1": v100 + tuple(NEW_SUBNETS)}
+    state["rt5"] = v200
+    hosts_speak()
+    check_state()
+
+    networks([], v200)
+    state["rt5"] = ()
+    for leaf in LEAVES:
+        config(tgen.gears[leaf], "configure terminal\nno route-map RT5ALL\n")
+    for subnet_addr in NEW_SUBNETS.values():
+        addr(leaf1, "vlan100", subnet_addr, add=False)
+    evpn_af("leaf1", "vni 100", " no advertise-subnet", "exit-vni")
+    evpn_af("leaf1", "no vni 100")
+    state["subnets"] = {}
     check_state()
 
 
