@@ -1,0 +1,318 @@
+.. _md-cli:
+
+*****************************
+The MD-CLI and the legacy CLI
+*****************************
+
+vtysh has two command line engines.
+
+The **legacy CLI** is the CLI FRR always had: every configuration command
+takes effect at once. It configures every YANG module that is not
+model-driven.
+
+The **MD-CLI** (model-driven CLI) edits a candidate configuration and applies
+it with a commit. Its commands come from the YANG schema of the model-driven
+modules, so every node of such a module can be configured and read, and
+nothing else. Its workflow follows the model-driven CLI of Nokia SR OS:
+configuration modes, a context that moves through the tree, ``compare``,
+``validate``, ``commit`` and ``info``.
+
+Every YANG module has one owner. A module that carries the ``model-driven``
+extension of :file:`frr-cli.yang` belongs to the MD-CLI, every other module
+to the legacy CLI. Today the model-driven modules are ``frr-services`` and
+``frr-cli`` (and ``frr-test-config``, a module for tests).
+
+.. _md-cli-engines:
+
+Switching between the engines
+=============================
+
+An interactive vtysh session starts in the engine that ``cli-engine`` names
+first (see :ref:`md-cli-cli-engine`), in the legacy CLI when it is not set.
+
+.. clicmd:: /!md-cli
+
+   Switch to the MD-CLI. vtysh prints ``Now in the MD-CLI``.
+
+.. clicmd:: /!legacy-cli
+
+   Switch to the legacy CLI. vtysh prints ``Now in the legacy CLI``.
+
+.. clicmd:: //
+
+   Switch to the other engine. The place in each engine (the legacy
+   configuration node, the MD-CLI context) is kept across a switch.
+
+.. clicmd:: //COMMAND
+
+   Run one command in the other engine and stay where you are. From a legacy
+   configuration node, ``//info /configure services`` shows the model-driven
+   configuration without leaving the node.
+
+``vtysh -c``, piped input and the configuration file loaders (``vtysh -b``,
+``vtysh -f``) start in the legacy CLI and may use both engines, so a script
+can switch with ``/!md-cli`` as its first line.
+
+.. _md-cli-cli-engine:
+
+Choosing the engines of a session
+---------------------------------
+
+``/configure cli cli-engine`` is an ordered list of ``legacy-cli`` and
+``md-cli``. The first entry is the engine an interactive session starts in.
+A session may switch only to an engine in the list, a switch to another one
+is refused. Without a value both engines are allowed and a session starts in
+the legacy CLI. A change applies to the sessions that start after its
+commit. ``vtysh -c``, piped input and file loads are not affected.
+
+::
+
+   [/]
+   admin@r1# edit-config exclusive
+   (ex)[/]
+   admin@r1# /configure cli cli-engine [md-cli legacy-cli]
+   *(ex)[/]
+   admin@r1# commit
+
+.. _md-cli-modes:
+
+Configuration modes
+===================
+
+A session of the MD-CLI starts in operational mode at the root. It reads the
+configuration (``info``) and the state (``/state``), and changes nothing. A
+configuration mode is entered with one of two workflows.
+
+.. clicmd:: edit-config <exclusive|global|read-only>
+
+   The explicit workflow. The session moves freely through ``/configure``,
+   ``/state`` and ``/show`` and leaves the mode with ``quit-config`` at the
+   root.
+
+.. clicmd:: configure <exclusive|global|read-only>
+
+   The implicit workflow. The session stays below ``/configure``: a command
+   that would move it elsewhere is refused, a command with an absolute path
+   (``/state ...``, ``/show ...``) runs. ``exit`` at ``/configure`` and
+   ``exit all`` leave the mode.
+
+The modes:
+
+exclusive
+   The session holds the MD-CLI's lock of the candidate from entry to exit.
+   The model-driven part of the candidate starts as running. No other
+   session may be exclusive or global at the same time. Changes not
+   committed are dropped when the session leaves the mode.
+
+global
+   The session edits the shared candidate without a lock. Several global
+   sessions may edit together. A validate or a commit takes the locks for
+   its length.
+
+read-only
+   The session reads the candidate and changes nothing.
+
+``private`` is refused: mgmtd keeps one candidate, not one per session.
+Confirmed commits and configuration groups are not supported.
+
+The prompt shows the mode, the workflow and the context. ``(ex)[/configure
+services]`` is the explicit workflow in exclusive mode, ``[ex:/configure
+services]`` the implicit one. A leading ``*`` means the candidate holds
+changes not committed yet.
+
+Navigation and editing
+======================
+
+A line that names a path moves the context there, a line that ends in a
+value sets that leaf. Paths start at the context, or at the root when they
+start with ``/``. List entries take their keys after the list name, quoted
+when needed::
+
+   /configure services l3vpn "T10" vrf t10
+   /configure services l3vpn "T10" vpls "bd100" domain "dc" evpn vni 100
+
+``?`` lists the words that may follow, with the description of each YANG
+node, and the tab key completes a word, list keys of the candidate
+included.
+
+A leaf-list takes ``[a b]`` to replace all of its values in that order, a
+single value adds one.
+
+.. clicmd:: pwd
+
+   Print the context.
+
+.. clicmd:: back
+
+   Go up one level.
+
+.. clicmd:: top
+
+   Go to the top of the region (``/configure``, ``/state``).
+
+.. clicmd:: exit [all]
+
+   Go up one level, or to the root with ``all``. ``exit`` at the operational
+   root leaves vtysh.
+
+.. clicmd:: delete PATH [VALUE]
+
+   Delete a leaf, a container, a list entry, one value of a leaf-list, or
+   with no value all of a leaf-list.
+
+.. clicmd:: edit <create|delete|merge|replace|remove> XPATH [json|xml] [DATA]
+
+   Apply a YANG data tree at an xpath, as a NETCONF or RESTCONF edit does.
+   The xpath must name a node of a model-driven module. The rest of the line
+   is the data, JSON unless ``xml`` is given.
+
+.. clicmd:: load <merge|replace> FILE
+
+   Merge or replace the model-driven configuration of the candidate with a
+   JSON file. mgmtd reads the file, so the path is one mgmtd can read. An
+   empty file is no configuration.
+
+.. clicmd:: rollback SLOT
+
+   Put the model-driven part of a record of mgmtd's commit history into the
+   candidate. ``show mgmt commit-history`` lists the slots, 0 is the newest.
+   The legacy configuration is not touched, a commit applies the result.
+
+``edit``, ``load`` and ``rollback`` work in the exclusive and global modes,
+change only the model-driven modules of the candidate, and are refused whole
+when a change would reach a module of the legacy CLI.
+
+Compare, validate, commit
+=========================
+
+.. clicmd:: compare [flat|full-context|summary]
+
+   Show the difference between running and the candidate below the context,
+   ``+`` for what the candidate adds, ``-`` for what it removes. ``flat``
+   gives each line its path from the context, ``full-context`` its absolute
+   path, ``summary`` the counts only.
+
+.. clicmd:: validate
+
+   Validate the candidate.
+
+.. clicmd:: commit
+
+   Apply the model-driven part of the candidate. A commit that mgmtd or a
+   daemon refuses prints the reason and leaves the candidate as it was, so
+   it can be corrected and committed again.
+
+.. clicmd:: discard [PATH]
+
+   Drop the changes not committed, below PATH only when one is given.
+
+.. clicmd:: quit-config
+
+   Leave the explicit workflow, at the root.
+
+Reading the configuration and the state
+=======================================
+
+.. clicmd:: info [running|intended|candidate] [flat|full-context|json|xml] [detail] [PATH]
+
+   Show the configuration below the context or PATH: as a tree, flat with
+   the path of each line, with full context, as JSON or as XML. ``detail``
+   adds the values that are defaults. In a configuration mode ``info`` shows
+   the candidate, in operational mode running. ``running`` and ``intended``
+   (the same, there are no configuration groups) and ``candidate`` choose the
+   datastore.
+
+``/state`` holds the operational state of the model-driven modules, read
+with ``info`` like the configuration.
+
+``show`` and ``/show`` run the show commands of the legacy CLI. A whole
+command runs, the start of one becomes a context (``/show ip``) in which the
+rest of the command is typed.
+
+Commits of the two engines
+==========================
+
+Each engine has its own lock of the candidate and of running. A commit
+commits only the modules of its own engine: a legacy command never takes
+along edits that an MD-CLI session has not committed, and an exclusive
+MD-CLI session never blocks the legacy CLI.
+
+A commit that starts while the other engine's commit is still in progress is
+refused with ``Another commit is in progress, try again`` or with the locked
+datastore named, not queued.
+
+.. _legacy-cli-rules:
+
+Rules of the legacy CLI
+=======================
+
+- Every configuration command takes effect at once. There is no candidate,
+  no commit and no rollback in the legacy CLI.
+
+- A command whose change reaches a model-driven module is refused before it
+  changes anything, in every daemon and in every input (a terminal,
+  ``vtysh -c``, ``vtysh -f``, the startup file, a daemon's own file)::
+
+     % frr-services is model-driven, the MD-CLI configures it
+
+  The other commands of the same input apply.
+
+- The staging commands of mgmtd (``mgmt set-config``, ``mgmt
+  delete-config``, ``mgmt edit``, ``mgmt load-config``, ``mgmt commit``,
+  ``mgmt rollback``) are gone. Their counterparts are the MD-CLI's ``edit``,
+  ``load``, ``commit``, ``discard`` and ``rollback``.
+
+- The per-daemon transactional CLI (``--tcli``, with ``commit``,
+  ``configure exclusive``, ``configure private``, ``rollback
+  configuration``) and its sqlite rollback log (``--enable-config-rollbacks``)
+  are gone.
+
+.. _md-cli-persistence:
+
+The model-driven configuration in the configuration file
+========================================================
+
+``write memory`` saves the model-driven configuration after the text of the
+legacy configuration, behind the line ``yang-config json``, as JSON to the end
+of the file. The section is written only when there is model-driven
+configuration.
+
+::
+
+   ...
+   router bgp 65000
+    bgp router-id 10.10.10.10
+   exit
+   !
+   yang-config json
+   {
+     "frr-services:services": {
+       ...
+     }
+   }
+
+Each loader treats the section as it treats the text:
+
+``vtysh -b`` and mgmtd's own file at startup
+   Start from no model-driven configuration. The section becomes the
+   model-driven configuration, a file without one has none.
+
+``frr-reload.py --reload``
+   Replaces. The section replaces the model-driven configuration, a file
+   without a section removes it. ``--test`` prints the section to load under
+   ``YANG Section To Load``. With ``--daemon`` other than ``mgmtd`` the
+   section is not handled.
+
+``vtysh -f``
+   Merges. The section is merged into the model-driven configuration, a file
+   without one changes none of it.
+
+vtysh applies the section in a commit of its own after the text, mgmtd adds
+the section of its own file to its one startup commit. When the section is
+refused (it does not parse, names a module that is not model-driven, or its
+commit fails), the text part stays applied and the section is saved to
+``FILE.yang-rejected`` next to the file, so that a later ``write memory``
+cannot lose it. vtysh prints where it saved it, mgmtd logs it.
+
+``vtysh -C`` checks the syntax of the section's JSON only. ``vtysh -m``
+copies the section unchanged.
