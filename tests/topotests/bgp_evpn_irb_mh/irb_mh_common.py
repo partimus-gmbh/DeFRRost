@@ -46,7 +46,7 @@ VXLAN port. IRB layouts, alike on both leaves and both VNIs:
 Every set with IPv6 names its link-local explicitly, so a change of the
 link-local default does not change the routes the tests expect.
 
-The edge suite's helpers (frr-services JSON through "mgmt edit", route,
+The edge suite's helpers (frr-services JSON through the MD-CLI's edit, route,
 set state, zebra and kernel lookups) are reused from
 bgp_evpn_irb_edge/irb_edge_common.py.
 """

@@ -20,8 +20,8 @@ VNI 100 (VLAN 100) and VNI 200 (VLAN 200). Two IRB layouts:
 - mode 1 (anycast only): the SVI carries the shared MAC and address on
   both leaves, with unsolicited neighbor learning.
 
-The bridge domains are configured as frr-services JSON through
-"mgmt edit".
+The bridge domains are configured as frr-services JSON through the
+MD-CLI's edit command.
 """
 
 import ipaddress

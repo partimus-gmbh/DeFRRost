@@ -8,8 +8,9 @@
 Check that mgmtd and a backend agree on which nodes are explicitly
 configured (RFC 7950 7.6.1, RFC 6243 explicit mode).
 
-Configuration enters as YANG JSON through "mgmt edit", never through
-classic CLI commands. mgmtd's view comes from "show mgmt get-data" with
+frr-test-config is model-driven: configuration enters through the MD-CLI,
+as YANG JSON through its edit command, from a file through load and as a
+path line. mgmtd's view comes from "show mgmt get-data" with
 implicit defaults tagged. The backend (mgmtd_testc) prints one line per
 northbound callback and, after each transaction, its own view of
 frr-test-config with implicit defaults tagged.
@@ -23,7 +24,8 @@ import os
 import re
 
 import pytest
-from lib.mgmt_edit import config, edit_ok
+from lib.md_cli import md_ok
+from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen
 from munet.base import Timeout
 from munet.testing.util import readline, retry
@@ -75,7 +77,7 @@ def be(tgen):
 
 
 def _edit(r1, op, xpath, data=None):
-    "Apply a mgmt edit and commit it: it must succeed. Returns the vtysh output."
+    "Apply an edit in the MD-CLI and commit it: it must succeed. Returns the vtysh output."
     return edit_ok(r1, op, xpath, data)
 
 
@@ -250,9 +252,9 @@ def test_full_sync_keeps_implicit_defaults(tgen, be):
 
 
 def test_load_config_merge_keeps_explicit(tgen, be):
-    """A configuration file merged with "mgmt load-config" that sets a
+    """A configuration file merged with the MD-CLI's load that sets a
     leaf-list instance equal to a default keeps it explicit on both sides,
-    like "mgmt edit" does."""
+    like edit does."""
     r1 = tgen.gears["r1"]
     # Reset only. The assertion below is the behavior under test.
     _step(r1, be, "replace", ROOT, {MODULE: {"test-value": "before-load"}})
@@ -262,33 +264,33 @@ def test_load_config_merge_keeps_explicit(tgen, be):
     with open(path, "w") as f:
         json.dump({MODULE: {"test-family": ["ipv4"]}}, f)
     _barrier(r1, be["p"])
-    out = config(r1, f"configure terminal\nmgmt load-config {path} merge\n")
+    out = md_ok(
+        r1, ["edit-config exclusive", f"load merge {path}", "commit", "quit-config"]
+    )
     assert "error" not in out.lower() and "fail" not in out.lower(), out
-    # Commit the loaded candidate. mgmt edit takes the datastore locks.
-    out = _edit(r1, "merge", ROOT, {MODULE: {"test-value": "after-load"}})
-    assert "no changes" not in out.lower() and "fail" not in out.lower(), out
     state = dict(IMPLICIT, **{"test-family": {"ipv4": False}})
     _expect(r1, be["p"], state, state, [("create", "ipv4"), ("destroy", "ipv6")])
 
 
 @pytest.mark.parametrize(
-    "xpath",
-    [ROOT + "/test-family", ROOT + "/test-family[.='ipv4']"],
-    ids=["no-predicate", "predicate"],
+    "line",
+    [
+        "/configure frr-test-config test-family ipv4",
+        "/configure frr-test-config test-family [ipv4]",
+    ],
+    ids=["value", "bracketed"],
 )
-def test_set_config_leaflist_value(tgen, be, xpath):
-    """A path-and-value edit of a leaf-list instance equal to a default keeps
-    it explicit on both sides, with or without the instance predicate."""
+def test_set_config_leaflist_value(tgen, be, line):
+    """A path line of the MD-CLI that sets a leaf-list instance equal to a
+    default keeps it explicit on both sides, as one value added or as the
+    whole leaf-list in brackets."""
     r1 = tgen.gears["r1"]
     # Reset only. The assertion below is the behavior under test.
     _step(r1, be, "replace", ROOT, {MODULE: {"test-value": "before-set"}})
     _read_apply(be["p"])
 
     _barrier(r1, be["p"])
-    out = config(r1, f"configure terminal\nmgmt set-config {xpath} ipv4\n")
+    out = md_ok(r1, ["edit-config exclusive", line, "commit", "quit-config"])
     assert "error" not in out.lower() and "fail" not in out.lower(), out
-    # Commit the edited candidate. mgmt edit takes the datastore locks.
-    out = _edit(r1, "merge", ROOT, {MODULE: {"test-value": "after-set"}})
-    assert "no changes" not in out.lower() and "fail" not in out.lower(), out
     state = dict(IMPLICIT, **{"test-family": {"ipv4": False}})
     _expect(r1, be["p"], state, state, [("create", "ipv4"), ("destroy", "ipv6")])

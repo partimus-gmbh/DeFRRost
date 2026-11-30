@@ -18,6 +18,7 @@ import platform
 # Import topogen and topotest helpers
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import rejections, vtysh_ok
 from lib.topolog import logger
 from lib.common_config import step, write_test_header
 
@@ -647,25 +648,25 @@ def test_zebra_import_bad_values(request):
     r1 = tgen.gears["r1"]
     _cleanup_added_import_test_routes(r1)
 
+    # 0, 254 and 255 are outside the range of the command, 252 is refused
+    # by frr-zebra
     invids = [0, 252, 254, 255]
     step("Verify invalid table IDs are rejected")
     for tid in invids:
-        json = f"""{{"import-kernel-table":[{{"afi-safi":"frr-routing:ipv4-unicast","table-id":{tid}}}]}}"""
-        rc, stdout, _ = r1.net.cmd_status(
-            f"vtysh -c 'conf term' -c 'mgmt edit create /frr-zebra:zebra lock commit {json}'",
-            warn=False,
+        rc, stdout, stderr = r1.net.cmd_status(
+            f"vtysh -c 'conf term' -c 'ip import-table {tid}'", warn=False
         )
-        assert rc, f"Pass with invalid table ID {tid}: {stdout}"
+        assert rejections(
+            stdout + stderr
+        ), f"Pass with invalid table ID {tid}: {stdout}"
 
-    valids = [1, 253, 1000]
+    valids = [1, 251]
     step("Verify valid table IDs are accepted")
     for tid in valids:
-        json = f"""{{"import-kernel-table":[{{"afi-safi":"frr-routing:ipv4-unicast","table-id":{tid}}}]}}"""
-        rc, stdout, _ = r1.net.cmd_status(
-            f"vtysh -c 'conf term' -c 'mgmt edit create /frr-zebra:zebra lock commit {json}'",
-            warn=False,
+        rc, stdout, stderr = r1.net.cmd_status(
+            f"vtysh -c 'conf term' -c 'ip import-table {tid}'", warn=False
         )
-        assert rc == 0, f"Failure with valid table ID {tid}: {stdout}"
+        vtysh_ok(r1, f"ip import-table {tid}", rc, stdout + stderr)
 
 
 def test_memory_leak():

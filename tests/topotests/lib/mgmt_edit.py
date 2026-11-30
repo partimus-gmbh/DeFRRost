@@ -12,6 +12,9 @@ exits 1 without any such line when it reaches no daemon. A helper that
 looks at neither lets a test go on with configuration it does not have.
 The suites of the fork use these helpers and none of their own.
 
+Edits of the model-driven modules go through the MD-CLI's edit command
+in an exclusive session of their own, committed at once.
+
 There is no helper that applies an edit and leaves the result to the
 caller: an edit either must succeed (edit_ok()) or must be refused
 (edit_refused()), and vtysh configuration either must succeed (config())
@@ -149,23 +152,31 @@ def config_refused(node, steps, message):
     return out
 
 
-def _edit_status(node, op, xpath, data=None):
-    """A mgmt edit with commit: vtysh's exit status and output. Not for a
-    test: nothing is checked here."""
-    xpath = xpath.replace("'", '"')
-    cmd = "mgmt edit %s %s lock commit" % (op, xpath)
-    if data is not None:
-        cmd += " " + json.dumps(data, separators=(",", ":"))
-    status, out, err = node.net.cmd_status(
-        "vtysh -c 'conf term' -c '%s'" % cmd, warn=False
-    )
+def vtysh_lines(node, lines):
+    """Run lines in one vtysh: exit status and output. vtysh stops at a
+    line that fails worse than with a warning (a refused commit, an unknown
+    command)."""
+    args = " ".join("-c '%s'" % line.replace("'", "'\\''") for line in lines)
+    status, out, err = node.net.cmd_status("vtysh " + args, warn=False)
     return status, out + err
 
 
+def _edit_status(node, op, xpath, data=None):
+    """An edit of the MD-CLI, committed in an exclusive session of its own:
+    vtysh's exit status and output. Not for a test: nothing is checked
+    here."""
+    line = "edit %s %s" % (op, xpath)
+    if data is not None:
+        line += " " + json.dumps(data, separators=(",", ":"))
+    return vtysh_lines(
+        node, ["/!md-cli", "edit-config exclusive", line, "commit", "quit-config"]
+    )
+
+
 def edit_ok(node, op, xpath, data=None):
-    "Apply a mgmt edit and commit it: it must succeed. Returns the output."
+    "Apply an edit in the MD-CLI and commit it: it must succeed. Returns the output."
     status, out = _edit_status(node, op, xpath, data)
-    vtysh_ok(node, "mgmt edit %s %s" % (op, xpath), status, out)
+    vtysh_ok(node, "edit %s %s" % (op, xpath), status, out)
     assert "error" not in out.lower(), out
     return out
 
