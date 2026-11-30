@@ -178,6 +178,7 @@ frr_northbound*
 /lib/test_zmq
 /ospfd/test_ospf_asbr_summary
 /ospfd/test_ospf_routemap_metric
+/ospfd/test_ospf_te
 /ospf6d/test_grace_lsa
 /ospf6d/test_lsdb
 /ospf6d/test_lsdb_clippy.c
