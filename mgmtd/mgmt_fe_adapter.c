@@ -724,6 +724,27 @@ static void fe_session_send_commit_reply(struct mgmt_fe_session_ctx *session, ui
 	}
 }
 
+/*
+ * A failed implicit commit puts the committing engine's modules of running
+ * back over the candidate, wherever it fails: in a backend or before its
+ * transaction starts (fe_session_refuse_implicit()).
+ */
+static void fe_commit_put_back(enum mgmt_ds_id src_ds_id, enum mgmt_ds_id dst_ds_id,
+			       enum cli_engine engine)
+{
+	mgmt_ds_copy_engines(mgmt_ds_get_ctx_by_id(mm, src_ds_id),
+			     mgmt_ds_get_nb_config(mgmt_ds_get_ctx_by_id(mm, dst_ds_id)),
+			     CLI_ENGINE_BIT(engine));
+}
+
+/* An implicit commit refused before its transaction starts. */
+static void fe_session_refuse_implicit(struct mgmt_fe_session_ctx *session,
+				       const struct mgmt_msg_commit *msg)
+{
+	if (msg->unlock && session->ds_locked[msg->source][msg->engine])
+		fe_commit_put_back(msg->source, msg->target, msg->engine);
+}
+
 int mgmt_fe_send_commit_cfg_reply(uint64_t session_id, uint64_t txn_id, enum mgmt_ds_id src_ds_id,
 				  enum mgmt_ds_id dst_ds_id, enum cli_engine engine,
 				  uint64_t req_id, bool validate_only, bool unlock,
@@ -771,9 +792,7 @@ int mgmt_fe_send_commit_cfg_reply(uint64_t session_id, uint64_t txn_id, enum mgm
 	 * Currently we use the unlock feedback to identify an implicit commit.
 	 */
 	if (result != MGMTD_SUCCESS && result != MGMTD_NO_CFG_CHANGES && unlock)
-		mgmt_ds_copy_engines(mgmt_ds_get_ctx_by_id(mm, src_ds_id),
-				     mgmt_ds_get_nb_config(mgmt_ds_get_ctx_by_id(mm, dst_ds_id)),
-				     CLI_ENGINE_BIT(engine));
+		fe_commit_put_back(src_ds_id, dst_ds_id, engine);
 
 	if (!session)
 		return -ENOENT;
@@ -838,6 +857,7 @@ static void fe_session_handle_commit(struct mgmt_fe_session_ctx *session, void *
 
 	if (mgmt_ds_is_txn_locked(src_ds_ctx, &txn_id) ||
 	    mgmt_ds_is_txn_locked(dst_ds_ctx, &txn_id)) {
+		fe_session_refuse_implicit(session, msg);
 		fe_session_send_error(session, msg->req_id, false, EBUSY,
 				      "source/target datastore is locked by another transaction txn-id: %" PRIu64,
 				      txn_id);
@@ -846,6 +866,7 @@ static void fe_session_handle_commit(struct mgmt_fe_session_ctx *session, void *
 
 	/* User must always have the engine's lock on source */
 	if (!session->ds_locked[msg->source][engine]) {
+		fe_session_refuse_implicit(session, msg);
 		fe_session_send_error(session, msg->req_id, false, EBUSY,
 				      "source not locked by session-id: %" PRIu64 " on '%s'",
 				      session->session_id, session->adapter->name);
@@ -854,6 +875,7 @@ static void fe_session_handle_commit(struct mgmt_fe_session_ctx *session, void *
 
 	/* For apply/abort user must also have lock on target */
 	if (msg->action != MGMT_MSG_COMMIT_VALIDATE && !session->ds_locked[msg->target][engine]) {
+		fe_session_refuse_implicit(session, msg);
 		fe_session_send_error(session, msg->req_id, false, EBUSY,
 				      "target not locked for apply/abort by session-id: %" PRIu64
 				      " on '%s'",
@@ -871,6 +893,7 @@ static void fe_session_handle_commit(struct mgmt_fe_session_ctx *session, void *
 		 * transaction is not deleted yet.
 		 */
 		if (mgmt_txn_config_in_progress()) {
+			fe_session_refuse_implicit(session, msg);
 			fe_session_send_error(session, msg->req_id, false, EBUSY,
 					      "Another commit is in progress, try again");
 			return;
@@ -881,6 +904,7 @@ static void fe_session_handle_commit(struct mgmt_fe_session_ctx *session, void *
 		 */
 		session->cfg_txn_id = mgmt_create_txn(session->session_id, MGMTD_TXN_TYPE_CONFIG);
 		if (session->cfg_txn_id == MGMTD_SESSION_ID_NONE) {
+			fe_session_refuse_implicit(session, msg);
 			fe_session_send_error(session, msg->req_id, false, ENOMEM,
 					      "failed to create config transaction for session-id: %" PRIu64
 					      " on '%s'",

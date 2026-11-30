@@ -337,6 +337,8 @@ static enum mdcli_walk walk_create(struct mdcli_session *s, struct mdcli_pos *po
 		return MDCLI_WALK_END;
 	if (!mdcli_writable(s))
 		return refuse_edit(s);
+	if (!mdcli_candidate_free(s))
+		return MDCLI_WALK_ERR;
 	add_change(changes, pos->xpath, NB_OP_CREATE, NULL);
 	return MDCLI_WALK_END;
 }

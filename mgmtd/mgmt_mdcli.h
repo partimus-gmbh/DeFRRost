@@ -154,6 +154,8 @@ extern struct nb_config *mdcli_candidate(void);
 extern bool mdcli_writable(const struct mdcli_session *s);
 /* True in a mode that may change the candidate, else it says why not. */
 extern bool mdcli_may_change(struct mdcli_session *s);
+/* True when nobody else holds the candidate, else it says so. */
+extern bool mdcli_candidate_free(struct mdcli_session *s);
 extern bool mdcli_navigable(const struct mdcli_session *s, enum mdcli_region region);
 
 #ifdef __cplusplus
