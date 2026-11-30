@@ -677,7 +677,8 @@ advertised: tentative or DAD-failed IPv6 addresses.
 
 ``advertise-router-flag enable``
    Sets the router flag of the ARP/ND extended community (RFC 9047) on the
-   IPv6 routes of the IRB. A node that answers neighbor solicitations from
+   IPv6 routes of the IRB, and nothing else of the community (see "The
+   ARP/ND extended community" below). A node that answers neighbor solicitations from
    its EVPN neighbor table (``neigh_suppress``) without owning the
    address, e.g. a leaf without an IRB in this bridge domain, then answers
    with the router flag set. Without it a host that uses the address as
@@ -1017,6 +1018,92 @@ IRB device, the kernel's neighbors with it are not learned.
    ``oper-receive`` and ``receive-origin`` of the bridge domain in its
    domain show the value in use and the level it comes from.
 
+The ARP/ND extended community
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The ARP/ND extended community (RFC 9047) carries the router (R),
+override (O) and immutable (I) flags of the IP binding of a MAC/IP route.
+A node that answers ARP requests and neighbor solicitations from its EVPN
+table (``neigh_suppress``, SR OS proxy-ARP/ND) answers with the R of the
+route, and a host whose default router answers with R 0 drops it from its
+default router list (RFC 4861 section 7.2.5).
+
+What this node sends, with ``arp-nd-community send always`` (the
+default):
+
+- Every IRB route: one community with I set (a configured binding). On
+  IPv6 R from ``advertise-router-flag`` and O 1, except an anycast set's
+  O (below). On IPv4 R and O 0 (RFC 9047 section 3.1).
+- Every learned host's IPv6 route: one community with the R of the
+  host's neighbor advertisements (the kernel's router flag) and O 1.
+- No community on a learned host's IPv4 route (RFC 9047 section 3.1 says
+  MAY) and none on a MAC-only route.
+- A proxy route of a multihomed segment
+  (draft-rbickhart-evpn-ip-mac-proxy-adv) carries the community in any
+  case, with only the proxy flag where the value below sends none: it is
+  the only carrier of that flag.
+
+What it does with a received IPv6 route: the first ARP/ND community on
+the wire counts, and only that one is kept and passed on (RFC 9047
+section 3.2). Its R is the R of the remote neighbor, also of the sync
+entry of a local Ethernet segment. A route without one is a router if it
+carries the Default Gateway community (RFC 7432 section 7.8), else it
+takes ``default-router-flag``. A received O is not used: the Linux
+bridge answers with O 1 always. A received I is not used either. IPv4
+routes never make a router.
+
+Three settings in ``evpn arp-nd-community``, at the node
+(``/services/evpn``), a domain and a bridge domain in a domain. A bridge
+domain's value overrides its domain's, a domain's the node's, and a VNI
+that no single bridge domain uses takes the node's:
+
+``send``
+   ``always`` (unset): as above. ``gateway-only``: only the IRB routes,
+   both families. ``none``: no route, except the proxy flag of a proxy
+   route.
+
+``default-router-flag``
+   The R of a received IPv6 route without the community. ``host``
+   (unset) or ``router``. A change applies at once to the neighbors it
+   decides for. There is no default for O: RFC 9047 section 3.2 asks for
+   O 1, which is what the Linux bridge answers anyway.
+
+``anycast-override-flag``
+   O of the IPv6 routes of the IRB's anycast sets. ``auto`` (unset) is O
+   1 for every anycast set: a set has the same MAC on every node (RFC
+   9135 section 4.1 option 1), so no host can be told a second MAC for
+   the address. ``disable`` sends O 0, ``enable`` O 1, so a more specific
+   level can undo a ``disable`` above it. ``advertise override-flag`` of
+   an anycast set wins over the bridge domain's value. The unique set and
+   learned hosts always send O 1.
+
+The bridge domain in its domain shows the values in use: ``oper-send``,
+``oper-default-router-flag`` and ``oper-anycast-override-flag``, each
+with its ``-origin`` (``bridge-domain``, ``domain``, ``global`` or
+``default``), and the list ``anycast`` with the O each set sends
+(``oper-override-flag``) and where it comes from (``anycast-set`` or a
+level). ``show evpn arp-cache ... json`` shows ``routerFlag`` (the R
+given to the neighbor) and, for a neighbor from a peer's route,
+``arpNdCommunity`` (whether that route carried one).
+
+Caveats:
+
+- ``send none`` while the IRB announces a default router
+  (``router-advertisement`` with ``router-lifetime`` unset or above 0) is
+  accepted with a warning: ``warning no-arp-nd-community`` in the IRB's
+  ``router-advertisement`` state, and one log line
+  (``EC_ZEBRA_SVC_ARP_ND_NONE_ROUTER``) when the case begins. A node that
+  answers neighbor solicitations for the router from its EVPN table then
+  answers with its own ``default-router-flag``. Without ND suppression on
+  the other nodes nothing breaks: the router answers itself.
+- With ``none`` or ``gateway-only`` a host that is a router (it forwards
+  and sends neighbor advertisements with R) is answered for with the
+  receiver's default R. zebra cannot know at commit time which hosts
+  route, so this is not refused and raises no warning.
+- With ``none`` on a multihomed segment, the peer's sync entries of the
+  segment's hosts take the peer's ``default-router-flag``, and so does
+  the R of the peer's proxy routes.
+
 State and warnings
 ^^^^^^^^^^^^^^^^^^
 
@@ -1076,6 +1163,26 @@ Keeping the local static route
    every IRB route. ``as-static`` is for peers that mark their gateway
    routes with the community only, without the static flag: upstream FRR
    with ``advertise-default-gw``, and Cumulus Linux.
+
+``evpn arp-nd-community send``
+   ``always`` by default, as RFC 9047 section 3.1 asks (MUST on IPv6
+   routes). An SR OS R-VPLS sends the community on no route, its
+   interface and VRRP routes included, and cannot be made to: ``none``
+   gives the same routes as such a peer. Upstream FRR sends the community
+   only with R set and reads only R from it, so for it nothing changes.
+
+``evpn arp-nd-community default-router-flag``
+   ``host`` by default, as in upstream FRR. SR OS proxy-ND reads a
+   route without the community as R 1 and O 1. Next to an SR OS
+   gateway, whose routes carry no community, this node answers for the
+   gateway's address with R 0 unless the value is ``router``, which makes
+   every host of that peer a router as well.
+
+``evpn arp-nd-community anycast-override-flag``
+   ``disable`` is for peers that serve a shared address with their own
+   MAC per node (RFC 9135 section 4.2, option 2): O 1 lets a host's
+   cache entry flip between the MACs (RFC 4861 section 7.2.7). SR OS
+   proxy-ND answers with the O of the route.
 
 ``auto-mac-id``
    The auto MAC is the VRRP virtual MAC. With ``auto-mac-id`` equal to the
