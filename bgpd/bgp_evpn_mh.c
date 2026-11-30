@@ -1882,20 +1882,27 @@ static void bgp_evpn_es_frag_free_all(struct bgp_evpn_es *es)
 		bgp_evpn_es_frag_free(es_frag);
 }
 
+/* The RD of the ES and EAD-ES routes of a fragment: the EVPN instance's
+ * router ID, the source of every EVPN auto RD, and the fragment's number,
+ * unique on the PE (RFC 7432 8.1.1, 8.2.1).
+ */
+static void bgp_evpn_es_frag_derive_rd(struct bgp_evpn_es_frag *es_frag)
+{
+	struct bgp *bgp_evpn = bgp_get_evpn();
+	struct in_addr router_id = {};
+
+	if (bgp_evpn)
+		router_id = bgp_evpn->router_id;
+	form_auto_rd(router_id, es_frag->rd_id, &es_frag->prd);
+}
+
 static struct bgp_evpn_es_frag *bgp_evpn_es_frag_new(struct bgp_evpn_es *es)
 {
 	struct bgp_evpn_es_frag *es_frag;
-	char buf[BGP_EVPN_PREFIX_RD_LEN];
-	struct bgp *bgp;
 
 	es_frag = XCALLOC(MTYPE_BGP_EVPN_ES_FRAG, sizeof(*es_frag));
 	bf_assign_index(bm->rd_idspace, es_frag->rd_id);
-	es_frag->prd.family = AF_UNSPEC;
-	es_frag->prd.prefixlen = 64;
-	bgp = bgp_get_evpn();
-	snprintfrr(buf, sizeof(buf), "%pI4:%hu", &bgp->router_id,
-		   es_frag->rd_id);
-	(void)str2prefix_rd(buf, &es_frag->prd);
+	bgp_evpn_es_frag_derive_rd(es_frag);
 
 	/* EVIs that are advertised using the info in this fragment */
 	es_frag->es_evi_frag_list = list_new();
@@ -2586,6 +2593,43 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 		bgp_evpn_local_es_down(bgp, es);
 
 	return 0;
+}
+
+/*
+ * The EVPN instance's router ID, the source of the fragment RDs, is about to
+ * change (withdraw) or has changed. The ES and EAD-ES routes of every local
+ * ES are withdrawn under the old RDs and, if the ES is active, originated
+ * again under the new ones. The EAD-EVI routes take the MAC-VRFs' RDs and
+ * follow with the VNIs.
+ */
+void bgp_evpn_es_handle_router_id_update(struct bgp *bgp, bool withdraw)
+{
+	struct listnode *node;
+	struct listnode *frag_node;
+	struct bgp_evpn_es *es;
+	struct bgp_evpn_es_frag *es_frag;
+	struct prefix_evpn p;
+
+	for (ALL_LIST_ELEMENTS_RO(bgp_mh_info->local_es_list, node, es)) {
+		build_evpn_type4_prefix(&p, &es->esi, es->originator_ip);
+		if (withdraw) {
+			bgp_evpn_type4_route_delete(bgp, es, &p);
+			bgp_evpn_ead_es_route_delete(bgp, es);
+			continue;
+		}
+
+		for (ALL_LIST_ELEMENTS_RO(es->es_frag_list, frag_node, es_frag))
+			bgp_evpn_es_frag_derive_rd(es_frag);
+
+		if (!bgp_evpn_local_es_is_active(es))
+			continue;
+
+		if (bgp_evpn_type4_route_update(bgp, es, &p))
+			flog_err(EC_BGP_EVPN_ROUTE_CREATE,
+				 "%u: Type4 route creation failure for ESI %s", bgp->vrf_id,
+				 es->esi_str);
+		bgp_evpn_ead_es_route_update(bgp, es);
+	}
 }
 
 static void bgp_evpn_es_json_frag_fill(json_object *json_frags,

@@ -7047,9 +7047,13 @@ void bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw)
 		/* delete and withdraw all the type-5 routes of every VRF
 		 * stored in the global table
 		 */
-		if (rd_source)
+		if (rd_source) {
 			for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf))
 				withdraw_router_id_vrf(bgp_vrf);
+
+			/* the ES and EAD-ES routes under the fragments' RDs */
+			bgp_evpn_es_handle_router_id_update(bgp, true);
+		}
 
 		/* delete all the VNI routes (type-2/type-3) routes for all the
 		 * L2-VNIs
@@ -7099,9 +7103,13 @@ void bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw)
 		/* advertise all routes of every vrf as type-5 routes with the
 		 * new RD
 		 */
-		if (rd_source)
+		if (rd_source) {
 			for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf))
 				update_router_id_vrf(bgp_vrf);
+
+			/* the ES and EAD-ES routes under the fragments' new RDs */
+			bgp_evpn_es_handle_router_id_update(bgp, false);
+		}
 
 		/* advertise all the VNI routes (type-2/type-3) routes with the
 		 * new RD
@@ -9296,6 +9304,13 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 	/* if the VNI is live already, there is nothing more to do */
 	if (is_vni_live(vpn))
 		return 0;
+
+	/* A configured VNI that was not live kept its auto RD through router
+	 * ID changes that came while EVPN was off. It has no local routes
+	 * yet: derive the RD from the current router ID before it gets any.
+	 */
+	if (!is_rd_configured(vpn))
+		bgp_evpn_derive_auto_rd(bgp, vpn);
 
 	/* Mark as "live" */
 	SET_FLAG(vpn->flags, VNI_FLAG_LIVE);
