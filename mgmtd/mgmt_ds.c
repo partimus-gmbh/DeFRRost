@@ -173,6 +173,11 @@ bool mgmt_ds_is_locked(struct mgmt_ds_ctx *ds_ctx, enum cli_engine engine, uint6
 	return ds_ctx->locked[engine] || ds_ctx->txn_locked;
 }
 
+bool mgmt_ds_engine_is_locked(struct mgmt_ds_ctx *ds_ctx, enum cli_engine engine)
+{
+	return ds_ctx && ds_ctx->locked[engine];
+}
+
 int mgmt_ds_lock(struct mgmt_ds_ctx *ds_ctx, enum cli_engine engine, uint64_t session_id)
 {
 	assert(ds_ctx);

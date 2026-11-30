@@ -186,6 +186,9 @@ extern bool mgmt_ds_is_config(struct mgmt_ds_ctx *ds_ctx);
 extern bool mgmt_ds_is_locked(struct mgmt_ds_ctx *ds_ctx, enum cli_engine engine,
 			      uint64_t *session_id, uint64_t *txn_id);
 
+/* True when a session or a commit holds the lock of engine on ds_ctx. */
+extern bool mgmt_ds_engine_is_locked(struct mgmt_ds_ctx *ds_ctx, enum cli_engine engine);
+
 /*
  * Acquire the write lock of engine to a ds given a ds_handle. It covers the
  * modules engine owns.

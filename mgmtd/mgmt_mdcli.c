@@ -256,6 +256,22 @@ static int apply_changes(struct vty *vty, struct nb_cfg_change *changes)
 	return CMD_SUCCESS;
 }
 
+/*
+ * The candidate's model-driven part changes only while nobody else holds
+ * the MD-CLI's lock of it: an exclusive session, a commit that waits for
+ * its backends (it puts what it committed back into the candidate), the
+ * load of a YANG section. A global session holds it only while it commits.
+ */
+bool mdcli_candidate_free(struct mdcli_session *s)
+{
+	if (s->vty->mgmt_locked_candidate_ds[CLI_ENGINE_MD] ||
+	    !mgmt_ds_engine_is_locked(mgmt_ds_get_ctx_by_id(mm, MGMTD_DS_CANDIDATE), CLI_ENGINE_MD))
+		return true;
+	vty_out(s->vty,
+		"%% Another session or a commit in progress holds the candidate, try again\n");
+	return false;
+}
+
 bool mdcli_may_change(struct mdcli_session *s)
 {
 	if (s->mode == MDCLI_MODE_READ_ONLY) {
@@ -267,7 +283,7 @@ bool mdcli_may_change(struct mdcli_session *s)
 			"%% Not in a configuration mode, enter one with edit-config or configure\n");
 		return false;
 	}
-	return true;
+	return mdcli_candidate_free(s);
 }
 
 static bool may_edit(struct mdcli_session *s, const struct mdcli_pos *pos)
@@ -493,6 +509,8 @@ static int cmd_discard(struct mdcli_session *s, struct mdcli_word *w, int n)
 		vty_out(s->vty, "%% Not in a configuration mode that changes the candidate\n");
 		return CMD_WARNING;
 	}
+	if (!mdcli_candidate_free(s))
+		return CMD_WARNING;
 	if (!n) {
 		candidate_reset();
 		return CMD_SUCCESS;
