@@ -58,9 +58,13 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 R = 0x01
 O = 0x02
+I = 0x08
 
 # (name, MAC, IPv6, ARP/ND flags octets in wire order, Default Gateway
-# community, router flag zebra must give the neighbor)
+# community, router flag zebra must give the neighbor). No two cases carry
+# the same set of communities: ExaBGP sends routes whose attributes read
+# the same, communities sorted, in one UPDATE with the order of one of
+# them (AttributeCollection.index()).
 CASES = [
     ("none", "02:aa:00:00:01:01", "2001:db8:100::101", [], False, False),
     ("router", "02:aa:00:00:01:02", "2001:db8:100::102", [R | O], False, True),
@@ -68,7 +72,14 @@ CASES = [
     ("gateway", "02:aa:00:00:01:04", "2001:db8:100::104", [], True, True),
     ("gateway-host", "02:aa:00:00:01:05", "2001:db8:100::105", [O], True, False),
     ("router-first", "02:aa:00:00:01:06", "2001:db8:100::106", [R | O, O], False, True),
-    ("host-first", "02:aa:00:00:01:07", "2001:db8:100::107", [O, R | O], False, False),
+    (
+        "host-first",
+        "02:aa:00:00:01:07",
+        "2001:db8:100::107",
+        [O, R | O | I],
+        False,
+        False,
+    ),
     ("two-routers", "02:aa:00:00:01:08", "2001:db8:100::108", [R | O, R], False, True),
 ]
 
