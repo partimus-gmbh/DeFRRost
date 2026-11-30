@@ -1181,9 +1181,28 @@ static void bgp_evpn_ead_evi_route_update(struct bgp *bgp,
 			 es->esi_str, vpn->vni);
 }
 
+/*
+ * Originate the EAD-EVI route of es_evi if this PE has one to send: the
+ * VNI is attached to the ES here (a local ES-EVI) and the ES advertises
+ * its EVIs. A remote PE's attachment of the ES to the VNI shares the VNI's
+ * ES-EVI tree and is none of this PE's (RFC 7432 8.4). Every originator of
+ * EAD-EVI routes goes through here.
+ */
+static void bgp_evpn_ead_evi_route_originate(struct bgp *bgp, struct bgp_evpn_es_evi *es_evi)
+{
+	struct bgp_evpn_es *es = es_evi->es;
+	struct prefix_evpn p;
+
+	if (!CHECK_FLAG(es->flags, BGP_EVPNES_ADV_EVI) ||
+	    !CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL))
+		return;
+
+	build_evpn_type1_prefix(&p, BGP_EVPN_AD_EVI_ETH_TAG, &es->esi, es->originator_ip);
+	bgp_evpn_ead_evi_route_update(bgp, es, es_evi->vpn, &p);
+}
+
 void update_type1_routes_for_evi(struct bgp *bgp, struct bgpevpn *vpn)
 {
-	struct prefix_evpn p;
 	struct bgp_evpn_es *es;
 	struct bgp_evpn_es_evi *es_evi;
 
@@ -1199,11 +1218,7 @@ void update_type1_routes_for_evi(struct bgp *bgp, struct bgpevpn *vpn)
 			bgp_evpn_ead_es_route_update(bgp, es);
 
 		/* Update EAD-EVI */
-		if (CHECK_FLAG(es->flags, BGP_EVPNES_ADV_EVI)) {
-			build_evpn_type1_prefix(&p, BGP_EVPN_AD_EVI_ETH_TAG,
-						&es->esi, es->originator_ip);
-			bgp_evpn_ead_evi_route_update(bgp, es, vpn, &p);
-		}
+		bgp_evpn_ead_evi_route_originate(bgp, es_evi);
 	}
 }
 
@@ -1236,7 +1251,6 @@ static void bgp_evpn_local_type1_evi_route_add(struct bgp *bgp,
 		struct bgp_evpn_es *es)
 {
 	struct listnode *evi_node;
-	struct prefix_evpn p;
 	struct bgp_evpn_es_evi *es_evi;
 
 	/* EAD-per-EVI routes have been suppressed */
@@ -1248,14 +1262,8 @@ static void bgp_evpn_local_type1_evi_route_add(struct bgp *bgp,
 		return;
 
 	SET_FLAG(es->flags, BGP_EVPNES_ADV_EVI);
-	build_evpn_type1_prefix(&p, BGP_EVPN_AD_EVI_ETH_TAG,
-			&es->esi, es->originator_ip);
-
-	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, evi_node, es_evi)) {
-		if (!CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL))
-			continue;
-		bgp_evpn_ead_evi_route_update(bgp, es, es_evi->vpn, &p);
-	}
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, evi_node, es_evi))
+		bgp_evpn_ead_evi_route_originate(bgp, es_evi);
 }
 
 /*
@@ -4019,7 +4027,6 @@ int bgp_evpn_local_es_evi_del(struct bgp *bgp, esi_t *esi, vni_t vni)
 int bgp_evpn_local_es_evi_add(struct bgp *bgp, esi_t *esi, vni_t vni)
 {
 	struct bgpevpn *vpn;
-	struct prefix_evpn p;
 	struct bgp_evpn_es *es;
 	struct bgp_evpn_es_evi *es_evi;
 	char buf[ESI_STR_LEN];
@@ -4067,11 +4074,7 @@ int bgp_evpn_local_es_evi_add(struct bgp *bgp, esi_t *esi, vni_t vni)
 	bgp_evpn_es_evi_local_info_set(es_evi);
 
 	/* generate an EAD-EVI for this new VNI */
-	if (CHECK_FLAG(es->flags, BGP_EVPNES_ADV_EVI)) {
-		build_evpn_type1_prefix(&p, BGP_EVPN_AD_EVI_ETH_TAG, &es->esi,
-					es->originator_ip);
-		bgp_evpn_ead_evi_route_update(bgp, es, vpn, &p);
-	}
+	bgp_evpn_ead_evi_route_originate(bgp, es_evi);
 
 	bgp_evpn_local_es_evi_uninstall_local_routes_in_vrfs(es, es_evi);
 	/* update EAD-ES */
