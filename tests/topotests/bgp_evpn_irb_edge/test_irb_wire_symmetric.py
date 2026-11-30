@@ -223,9 +223,11 @@ def want_of(leaf, router_flag=None, unique=None, anycast=None):
         return want
     vrf_rd = rd_of(leaf, L3VNI)
     # a network statement takes the connected route's metric as MED, a
-    # subnet of advertise-subnet has none
-    rt5 = [(p, 0) for p in state["rt5"]]
-    rt5 += [(p, None) for p in state["subnets"].get(leaf, ())]
+    # subnet of advertise-subnet has none. A prefix from both sources is
+    # one route, the network statement's: the test that has both prefers
+    # it by its local preference.
+    rt5 = [(p, None) for p in state["subnets"].get(leaf, ())]
+    rt5 += [(p, 0) for p in state["rt5"]]
     for prefix, med in rt5:
         nlri = wire.type5_nlri(vrf_rd, prefix, L3VNI)
         more = [wire.router_mac_ec(rmac_of(leaf, "prefix"))]
@@ -809,6 +811,58 @@ def test_router_id_change_with_pip_prefixes():
     change_rid(LEAF_LO["leaf1"])
     check_state()
     anycast_rmac(False)
+    evpn_af("leaf1", "no vni 100")
+    check_state()
+
+
+def test_router_id_change_with_one_prefix_from_two_sources():
+    """The subnets of VNI 100 from both sources on leaf1: zebra's (advertise-
+    subnet) and network statements of t10 with local preference 200, so the
+    BGP path is the preferred one and comes first in the EVPN table. Each
+    prefix is one route at the peer, the BGP path's (MED 0). After a router
+    ID change to 10.10.10.11 it is under the new RD only. Removing zebra's
+    source keeps it as the BGP path has it, removing the network statements
+    then withdraws it under every RD. The old router ID back at the end. A
+    withdrawal has to take the path of its own source: zebra's withdrawal
+    of the prefix must not take the BGP path."""
+    tgen = _tgen()
+    v100 = tuple(p for p in PREFIXES if ":100" in p or ".100." in p)
+    new_rid_reachable()
+    networks([], state["rt5"])
+    state["rt5"] = ()
+    evpn_af("leaf1", "vni 100", " advertise-subnet", "exit-vni")
+    state["subnets"] = {"leaf1": v100}
+    check_state()
+
+    for leaf in LEAVES:
+        config(
+            tgen.gears[leaf],
+            "configure terminal\nroute-map LP200 permit 10\n set local-preference 200\n",
+        )
+    lines = []
+    for afi, v6 in (("ipv4", False), ("ipv6", True)):
+        lines += [" address-family %s unicast" % afi]
+        lines += ["  network %s route-map LP200" % p for p in v100 if (":" in p) == v6]
+        lines += [" exit-address-family"]
+    bgp_vrf(*lines)
+    state["rt5"] = v100
+    check_state()
+
+    change_rid(NEW_RID)
+    check_state()
+    expect(check_rd, "leaf1", VNIS + (L3VNI,), NEW_RID)
+
+    evpn_af("leaf1", "vni 100", " no advertise-subnet", "exit-vni")
+    state["subnets"] = {}
+    check_state()
+    networks([], v100)
+    state["rt5"] = ()
+    check_state()
+
+    change_rid(LEAF_LO["leaf1"])
+    check_state()
+    for leaf in LEAVES:
+        config(tgen.gears[leaf], "configure terminal\nno route-map LP200\n")
     evpn_af("leaf1", "no vni 100")
     check_state()
 
