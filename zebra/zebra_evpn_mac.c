@@ -2671,6 +2671,30 @@ int zebra_evpn_del_local_mac(struct zebra_evpn *zevpn, struct zebra_mac *mac,
 	return 0;
 }
 
+/*
+ * A read in graceful restart found a static (sticky) kernel entry of a MAC
+ * zebra has already, from BGP's route: the earlier zebra wrote the entry,
+ * and the replace this zebra made for a route that is not static kept the
+ * flag. Note what the kernel holds for zebra_evpn_rem_mac_install(), and
+ * install a remote MAC that BGP no longer makes static again, the install
+ * takes the static entry away first. A dynamic entry changes nothing: the
+ * read can be older than a static install of this zebra.
+ */
+static void zebra_vxlan_stale_remote_mac_read_existing(struct zebra_evpn *zevpn,
+						       struct zebra_mac *mac, bool sticky)
+{
+	if (!sticky || CHECK_FLAG(mac->flags, ZEBRA_MAC_ALL_LOCAL_FLAGS))
+		return;
+	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DP_STATIC);
+	if (!CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) ||
+	    zebra_evpn_rcv_mac_is_remote_static(zevpn, mac))
+		return;
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("EVPN-GR: kernel entry of MAC %pEA L2VNI %u is static, BGP's route is not: installing it again",
+			   &mac->macaddr, zevpn->vni);
+	zebra_evpn_rem_mac_install(zevpn, mac, false /*was_static*/);
+}
+
 static void zebra_vxlan_stale_remote_mac_add_l2vni(struct zebra_evpn *zevpn,
 						   struct ethaddr *macaddr, struct ipaddr vtep_ip,
 						   bool sticky)
@@ -2683,6 +2707,7 @@ static void zebra_vxlan_stale_remote_mac_add_l2vni(struct zebra_evpn *zevpn,
 			zlog_debug("EVPN-GR: Remote %sMAC %pEA (%p) zevpn %p,VTEP %pIA L2VNI %d exists",
 				   sticky ? "sticky " : "", macaddr, mac, zevpn, &vtep_ip,
 				   zevpn->vni);
+		zebra_vxlan_stale_remote_mac_read_existing(zevpn, mac, sticky);
 		return;
 	}
 
