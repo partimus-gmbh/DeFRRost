@@ -200,9 +200,11 @@ def test_explicit_workflow(tgen):
             "info flat",
             "info full-context",
             "quit-config",
-            "exit all",
-            "quit-config",
         ],
+    )
+    # the refused quit-config ends the vtysh -c run
+    left = md_ok(
+        r1, ["edit-config exclusive", "/configure services", "exit all", "quit-config"]
     )
     assert services(r1) == EXPECTED
     assert services(r1, "candidate") == EXPECTED
@@ -219,7 +221,7 @@ def test_explicit_workflow(tgen):
     assert rejections(out) == [
         "% quit-config works at the root, go there with exit all"
     ], out
-    assert "Left the exclusive mode" in out, out
+    assert "Left the exclusive mode" in left, left
     expect(check_irb_resolved, r1)
 
 
@@ -319,11 +321,13 @@ def test_leaf_list_delete_discard(tgen):
 def test_implicit_workflow(tgen):
     """configure exclusive stays below /configure: navigation out of it is
     refused, commands with an absolute path run, exit at its top and exit
-    all leave the mode."""
+    all leave the mode. A refusal ends its vtysh -c run."""
     r1 = tgen.gears["r1"]
-    out = md(
+    refused = "% The configure workflow stays below /configure"
+    status, out = vtysh_lines(
         r1,
         [
+            "/!md-cli",
             "configure exclusive",
             "pwd",
             "services l3vpn T10",
@@ -331,20 +335,29 @@ def test_implicit_workflow(tgen):
             "top",
             "pwd",
             "/state",
-            "/",
+        ],
+    )
+    lines = body(out).splitlines()
+    assert status != 0, out
+    assert lines[0] == "/configure", out
+    assert lines[1] == '/configure services l3vpn "T10"', out
+    assert lines[2] == "/configure", out
+    assert out.count(refused) == 1, out
+    status, out = vtysh_lines(r1, ["/!md-cli", "configure exclusive", "/"])
+    assert status != 0 and out.count(refused) == 1, out
+
+    out = md_ok(
+        r1,
+        [
+            "configure exclusive",
             "info /state services l3vpn T10 vpls bd100 irb svi-state",
             "exit",
             "pwd",
         ],
     )
-    lines = body(out).splitlines()
-    assert lines[0] == "/configure", out
-    assert lines[1] == '/configure services l3vpn "T10"', out
-    assert lines[2] == "/configure", out
-    assert out.count("% The configure workflow stays below /configure") == 2, out
     assert "svi-state resolved" in out, out
     assert "Left the exclusive mode" in out, out
-    assert lines[-1] == "/", out
+    assert body(out).splitlines()[-1] == "/", out
 
     out = md(r1, ["configure exclusive", "services", "exit all", "pwd"])
     assert "Left the exclusive mode" in out, out
@@ -352,22 +365,21 @@ def test_implicit_workflow(tgen):
 
 
 def test_read_only(tgen):
-    "read-only reads the candidate and changes nothing."
+    """read-only reads the candidate and changes nothing. Each refusal ends
+    its vtysh -c run, so each refused line runs on its own."""
     r1 = tgen.gears["r1"]
-    out = md(
-        r1,
-        [
-            "edit-config read-only",
-            L3VPN + " vrf t99",
-            '/configure services l3vpn "T99"',
-            "delete " + L3VPN,
-            "commit",
-            "info " + L3VPN + " vrf",
-            "quit-config",
-        ],
-    )
-    assert out.count("% The read-only mode cannot change the configuration") == 3, out
+    for line in (
+        L3VPN + " vrf t99",
+        '/configure services l3vpn "T99"',
+        "delete " + L3VPN,
+    ):
+        status, out = vtysh_lines(r1, ["/!md-cli", "edit-config read-only", line])
+        assert status != 0, out
+        assert "% The read-only mode cannot change the configuration" in out, out
+    status, out = vtysh_lines(r1, ["/!md-cli", "edit-config read-only", "commit"])
+    assert status != 0, out
     assert "% Not in a configuration mode that changes the candidate" in out, out
+    out = md_ok(r1, ["edit-config read-only", "info " + L3VPN + " vrf", "quit-config"])
     assert "vrf t10" in out, out
     assert services(r1, "candidate") == EXPECTED
 
@@ -469,8 +481,10 @@ def test_show_context(tgen):
     assert "/" in lines, out
     assert lines[-1] == "% Unknown command: show bogus", out
 
-    out = md(r1, ["configure exclusive", "/show ip", "/show ip route 192.0.2.0/24"])
+    # a refusal ends the vtysh -c run, the whole command runs in a run of its own
+    out = md(r1, ["configure exclusive", "/show ip"])
     assert "% The configure workflow stays below /configure" in out, out
+    out = md_ok(r1, ["configure exclusive", "/show ip route 192.0.2.0/24"])
     assert "192.0.2.0/24" in out, out
 
 
@@ -592,6 +606,57 @@ def test_info_sources(tgen):
     ], out
     assert services(r1) == EXPECTED
     assert services(r1, "candidate") == EXPECTED
+
+
+def test_commit_takes_no_arguments(tgen):
+    """commit confirmed is not there: commit with arguments is refused and
+    leaves running alone, so do validate, pwd, top and quit-config with
+    arguments."""
+    r1 = tgen.gears["r1"]
+    clear(r1)
+    status, out = vtysh_lines(
+        r1,
+        [
+            "/!md-cli",
+            "edit-config exclusive",
+            '/configure services l3vpn "T60" vrf t60',
+            "commit confirmed 60",
+        ],
+    )
+    assert status != 0, out
+    assert "% commit takes no arguments" in out, out
+    assert services(r1) == {}, "commit confirmed committed: %s" % services(r1)
+    for line in ("validate now", "pwd x", "top x"):
+        status, out = vtysh_lines(r1, ["/!md-cli", "edit-config exclusive", line])
+        assert status != 0 and "takes no arguments" in out, out
+    status, out = vtysh_lines(
+        r1, ["/!md-cli", "edit-config exclusive", "quit-config x"]
+    )
+    assert status != 0 and "takes no arguments" in out, out
+    assert services(r1, "candidate") == {}
+
+
+def test_refused_line_stops_script(tgen):
+    """vtysh -c stops at a line the MD-CLI refuses and fails: the commit
+    after it does not commit the lines before it alone."""
+    r1 = tgen.gears["r1"]
+    clear(r1)
+    status, out = vtysh_lines(
+        r1,
+        [
+            "/!md-cli",
+            "edit-config exclusive",
+            '/configure services l3vpn "T61" vrf t61',
+            '/configure services l3vpn "T61" no-such-leaf 1',
+            "commit",
+            "quit-config",
+        ],
+    )
+    assert status != 0, out
+    assert services(r1) == {}, "the commit after the refused line ran: %s" % services(
+        r1
+    )
+    assert services(r1, "candidate") == {}
 
 
 def test_clear(tgen):
