@@ -62,6 +62,9 @@ of bgp_evpn_irb_edge/irb_wire_common.py. What a route must be here:
   bgpd/bgp_evpn_mh.c, on, no CLI). With the ES configuration removed the
   per EVI route goes too. Nothing else of what is compared changes on
   either leaf.
+- A router ID change of a leaf moves every RD it sends, those of the
+  MAC-VRFs and of the ES routes, to the new router ID, and the routes
+  under the old RDs are withdrawn.
 """
 
 import os
@@ -118,6 +121,7 @@ from irb_mh_common import (
 )
 from irb_wire_common import (
     check_rd,
+    check_session,
     check_wire,
     ecs,
     macip_want,
@@ -495,6 +499,36 @@ def test_irb_mode1():
             mode2_to_mode1_kernel(tgen.gears[leaf], vni)
     state["mode"] = 1
     check_state()
+
+
+NEW_RID = "10.10.10.11"
+
+
+def check_rds_follow(leaf, rid):
+    """Every auto RD of leaf, those of its MAC-VRFs and of its ES routes,
+    is type 1 of the router ID rid."""
+    rds = [("vni %d" % vni, rd_of(leaf, vni)) for vni in VNIS]
+    rds.append(("ES", es_rd(leaf)))
+    for what, rd in rds:
+        if not rd.startswith(rid + ":"):
+            return "%s: %s RD %s is not of the router ID %s" % (leaf, what, rd, rid)
+    return None
+
+
+def test_router_id_change():
+    """leaf1's router ID changes to 10.10.10.11: every RD leaf1 sends, those
+    of the MAC-VRFs and of the ES routes, takes it (RFC 7432 7.9, 8.1.1 and
+    8.2.1, with the router ID the fork puts in every EVPN auto RD), and
+    leaf1 sends exactly its routes under the new RDs. The old router ID
+    back brings the old RDs back. The wire is checked first: leaf1 sends
+    exactly its routes under the RDs bgpd holds, the old ones withdrawn."""
+    tgen = _tgen()
+    leaf1 = tgen.gears["leaf1"]
+    for rid in (NEW_RID, LEAF_LO["leaf1"]):
+        config(leaf1, "configure terminal\nrouter bgp 65000\n bgp router-id %s\n" % rid)
+        expect(check_session, "leaf1", count=60)
+        check_state()
+        expect(check_rds_follow, "leaf1", rid)
 
 
 def test_memory_leak():
