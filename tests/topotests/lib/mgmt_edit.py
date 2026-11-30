@@ -63,6 +63,25 @@ def vtysh_ok(node, what, status, out):
     )
 
 
+def vtysh_input_ends(node):
+    """vtysh with input from /dev/null, a file or a pipe runs it and exits at
+    its end, a last line without a newline included."""
+    node.cmd_raises("printf 'show version\\nshow version' > /tmp/two-lines")
+    for cmd in (
+        "vtysh < /dev/null",
+        "vtysh < /tmp/two-lines",
+        "cat /tmp/two-lines | vtysh",
+    ):
+        status, out, err = node.net.cmd_status("timeout 30 " + cmd, warn=False)
+        assert status == 0, "%s: exit %s (124: still running after 30 s)\n%s" % (
+            cmd,
+            status,
+            out + err,
+        )
+        if "two-lines" in cmd:
+            assert out.count("FRRouting 1") == 2, out
+
+
 def config(node, text):
     """Configure node through vtysh with text, from 'configure terminal'
     on. It must succeed, see vtysh_ok()."""
