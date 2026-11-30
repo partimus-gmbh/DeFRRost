@@ -1514,11 +1514,22 @@ Example
 ^^^^^^^
 
 Mode 2, dual-stack, with the kernel layout above plus ``gw100v6``
-(``00:00:5e:00:02:01``, ``fe80::1`` and ``2001:db8:100::1/128``):
+(``00:00:5e:00:02:01``, ``fe80::1`` and ``2001:db8:100::1/128``), loaded
+in the MD-CLI (:ref:`md-cli`) from a JSON file:
 
 .. code-block:: frr
 
-   mgmt edit merge /frr-services:services lock commit {"frr-services:services":{
+   /!md-cli
+   edit-config exclusive
+   load merge /etc/frr/services.json
+   commit
+   quit-config
+
+with :file:`/etc/frr/services.json`:
+
+.. code-block:: json
+
+   {"frr-services:services":{
      "domain":[{"name":"dc","transport":["vxlan"]}],
      "l3vpn":[{"name":"T10","vrf":"t10","vpls":[{"name":"web",
        "domain":[{"name":"dc","evpn":{"vni":100}}],

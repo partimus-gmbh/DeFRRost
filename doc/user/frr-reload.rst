@@ -10,6 +10,11 @@ to apply. The script will attempt to retrieve the running configuration from
 daemons, calculate the delta between that config and the intended one, and
 execute the required sequence of vtysh commands to enforce the changes.
 
+The model-driven configuration after the line ``yang-config json`` is
+compared and loaded as a whole: ``--reload`` replaces the model-driven
+configuration with the file's section, and removes it when the file has
+none. See :ref:`md-cli-persistence`.
+
 Options
 -------
 
