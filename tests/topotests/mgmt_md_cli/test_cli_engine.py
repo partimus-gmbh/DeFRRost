@@ -1,0 +1,247 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+cli-engine: the CLI engines an interactive vtysh session may use, the
+first one the engine it starts in. It is model-driven configuration
+(/configure cli cli-engine), so it is set in the MD-CLI and committed, and
+applies to the sessions that start afterwards.
+
+Every value is tried on a terminal: unset (both engines, the legacy CLI
+first), [legacy-cli md-cli], [md-cli legacy-cli], [md-cli] and
+[legacy-cli]: where a session starts, which of //, /!legacy-cli and
+/!md-cli it may use. A session keeps what it started with when the
+setting changes. vtysh -c, piped input and loading a file are no
+interactive sessions: they start in the legacy CLI and may use both
+engines, whatever the setting. The setting is saved with write memory
+and loaded at a restart like any model-driven configuration.
+"""
+
+import json
+import os
+
+import pytest
+from lib import topotest
+from lib.md_cli import md_ok, terminal, vtysh_lines
+from lib.mgmt_edit import datastore, rejections, vtysh_input_ends
+from lib.topogen import Topogen
+
+pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+
+NOT_MD = "% The MD-CLI is not allowed in this session, see cli-engine"
+NOT_LEGACY = "% The legacy CLI is not allowed in this session, see cli-engine"
+
+
+@pytest.fixture(scope="module")
+def tgen(request):
+    tgen = Topogen({"s1": ("r1",)}, request.module.__name__)
+    tgen.start_topology()
+    tgen.gears["r1"].load_frr_config(
+        os.path.join(CWD, "r1/frr.conf"), daemons=["zebra", "staticd"]
+    )
+    tgen.start_router()
+    yield tgen
+    tgen.stop_topology()
+
+
+@pytest.fixture(autouse=True)
+def skip_on_failure(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+
+def engines(node):
+    "cli-engine in running, [] when unset."
+    data = datastore(node, "running", "/frr-cli:cli")
+    return data.get("frr-cli:cli", {}).get("cli-engine", [])
+
+
+def set_engines(node, values):
+    "Commit cli-engine through the MD-CLI of a vtysh -c run, None unsets it."
+    if values is None:
+        line = "delete /configure cli cli-engine" if engines(node) else "pwd"
+    else:
+        line = "/configure cli cli-engine [%s]" % " ".join(values)
+    md_ok(node, ["edit-config exclusive", line, "commit", "quit-config"])
+    assert engines(node) == (values or [])
+
+
+def session(node):
+    """A terminal session: where it starts, and what /!md-cli, //,
+    /!legacy-cli, // do from there."""
+    res = terminal(
+        node,
+        [
+            {"send": "/!md-cli"},
+            {"send": "pwd"},
+            {"send": "//"},
+            {"send": "/!legacy-cli"},
+            {"send": "show version"},
+            {"send": "//"},
+        ],
+    )
+    return res
+
+
+def starts_in_md(res):
+    "The terminal's first prompt is the MD-CLI's."
+    return "[/]\nadmin@r1# " in res[0] or "admin@r1# " in res[0].splitlines()[-1]
+
+
+def check(values, start_md, legacy, md):
+    """A session with cli-engine values starts in the MD-CLI or not, and may
+    switch to each engine or not."""
+
+    def run(tgen):
+        r1 = tgen.gears["r1"]
+        set_engines(r1, values)
+        res = terminal(
+            r1,
+            [
+                {"send": "pwd"},
+                {"send": "/!md-cli"},
+                {"send": "pwd"},
+                {"send": "/!legacy-cli"},
+                {"send": "show version"},
+                {"send": "//"},
+                {"send": "//show version"},
+            ],
+        )
+        # pwd is a command of the MD-CLI only
+        assert ("% Unknown command" not in res[0]) == start_md, res[0]
+        assert (NOT_MD not in res[1]) == md, res[1]
+        if md:
+            assert "\n/\n" in res[2], res[2]
+        assert (NOT_LEGACY not in res[3]) == legacy, res[3]
+        assert "FRRouting" in res[4], res[4]
+        # // switches only when both engines are allowed
+        both = legacy and md
+        assert ("not allowed in this session" not in res[5]) == both, res[5]
+        assert ("not allowed in this session" not in res[6]) == both, res[6]
+
+    return run
+
+
+def test_unset(tgen):
+    "Unset: the legacy CLI first, both allowed."
+    check(None, start_md=False, legacy=True, md=True)(tgen)
+
+
+def test_legacy_first(tgen):
+    check(["legacy-cli", "md-cli"], start_md=False, legacy=True, md=True)(tgen)
+
+
+def test_md_first(tgen):
+    check(["md-cli", "legacy-cli"], start_md=True, legacy=True, md=True)(tgen)
+
+
+def test_md_only(tgen):
+    check(["md-cli"], start_md=True, legacy=False, md=True)(tgen)
+
+
+def test_legacy_only(tgen):
+    check(["legacy-cli"], start_md=False, legacy=True, md=False)(tgen)
+
+
+def test_order_is_kept(tgen):
+    "[a b] sets the list in that order, a single value adds one."
+    r1 = tgen.gears["r1"]
+    set_engines(r1, ["md-cli"])
+    md_ok(
+        r1,
+        [
+            "edit-config exclusive",
+            "/configure cli cli-engine legacy-cli",
+            "commit",
+            "quit-config",
+        ],
+    )
+    assert engines(r1) == ["md-cli", "legacy-cli"]
+    set_engines(r1, ["legacy-cli", "md-cli"])
+
+
+def test_new_sessions_only(tgen):
+    """A session keeps the engines it started with: the setting changes in
+    another session and this one may still switch to the legacy CLI."""
+    r1 = tgen.gears["r1"]
+    set_engines(r1, None)
+    res = terminal(
+        r1,
+        [
+            {"send": "/!md-cli"},
+            {
+                "shell": "vtysh -c '/!md-cli' -c 'edit-config exclusive'"
+                " -c '/configure cli cli-engine [md-cli]' -c commit"
+            },
+            {"send": "/!legacy-cli"},
+            {"send": "//"},
+        ],
+    )
+    assert "%" not in res[1], res[1]
+    assert "Now in the legacy CLI" in res[2], res[2]
+    assert "Now in the MD-CLI" in res[3], res[3]
+    assert engines(r1) == ["md-cli"]
+    res = terminal(r1, [{"send": "/!legacy-cli"}])
+    assert NOT_LEGACY in res[0], res[0]
+
+
+def test_no_session(tgen):
+    """vtysh -c, piped input and a file load start in the legacy CLI and may
+    use both engines, whatever cli-engine says."""
+    r1 = tgen.gears["r1"]
+    set_engines(r1, ["md-cli"])
+    status, out = vtysh_lines(
+        r1,
+        [
+            "configure terminal",
+            "ip route 198.51.100.0/24 blackhole",
+            "end",
+            "/!md-cli",
+            "pwd",
+            "/!legacy-cli",
+        ],
+    )
+    assert status == 0 and not rejections(out), out
+    route = json.loads(r1.vtysh_cmd("show ip route 198.51.100.0/24 json"))
+    assert "198.51.100.0/24" in route, route
+
+    fname = topotest.get_file("no ip route 198.51.100.0/24 blackhole\n")
+    try:
+        r1.cmd_raises("chmod 0644 " + fname)
+        status, out, err = r1.net.cmd_status("vtysh -f " + fname, warn=False)
+        assert status == 0, out + err
+    finally:
+        os.unlink(fname)
+    route = json.loads(r1.vtysh_cmd("show ip route 198.51.100.0/24 json"))
+    assert "198.51.100.0/24" not in route, route
+    vtysh_input_ends(r1)
+
+
+def test_saved_and_restored(tgen):
+    "write memory keeps cli-engine in the YANG section, a restart loads it."
+    r1 = tgen.gears["r1"]
+    set_engines(r1, ["md-cli", "legacy-cli"])
+    assert "[OK]" in r1.vtysh_cmd("write memory")
+    r1.stop()
+    r1.start()
+    _, result = topotest.run_and_expect(
+        lambda: engines(r1), ["md-cli", "legacy-cli"], count=30, wait=1
+    )
+    assert result == ["md-cli", "legacy-cli"], result
+    route = json.loads(r1.vtysh_cmd("show ip route 192.0.2.0/24 json"))
+    assert "192.0.2.0/24" in route, route
+    res = terminal(r1, [{"send": "pwd"}])
+    assert "\n/\n" in res[0], res[0]
+    set_engines(r1, None)
+
+
+if __name__ == "__main__":
+    import sys
+
+    args = ["-s"] + sys.argv[1:]
+    sys.exit(pytest.main(args))
