@@ -26,6 +26,7 @@ sys.path.append(os.path.join(TOPOTESTS, "bgp_evpn_irb_mh"))
 from lib import evpn_wire as wire
 
 import irb_wire_common as wc
+import test_irb_l2_leaf as l2
 import test_irb_mh_wire as mh
 
 LEAF = "leaf1"
@@ -143,3 +144,112 @@ def test_segment_hosts_left_out_only_under_the_current_rd(monkeypatch):
     assert err and "extra" in err and old_rd in err, err
     err = compare([hm_route(new_rd, "02:00:00:00:bb:01", "10.0.100.77")])
     assert err and "extra" in err, err
+
+
+GW, GW_MAC, H2, H2_MAC = (
+    "10.0.200.1",
+    "02:00:00:00:02:c8",
+    "10.0.200.20",
+    "02:00:00:00:00:20",
+)
+H2_ID = (H2, H2_MAC)
+LEAF1, LEAF2 = "10.10.10.10", "10.30.30.30"
+VNI = 200
+# inside VXLAN: h2's request from leaf2 to leaf1, leaf1's reply back
+TO_LEAF1 = (LEAF2, LEAF1, VNI)
+TO_LEAF2 = (LEAF1, LEAF2, VNI)
+HOST = (None, None, None)
+
+
+def request(path=HOST, ip=H2, mac=H2_MAC):
+    return l2.Arp(1, ip, GW, mac, "00:00:00:00:00:00", *path)
+
+
+def reply(path=HOST, mac=GW_MAC, to=H2, to_mac=H2_MAC):
+    return l2.Arp(2, GW, to, mac, to_mac, *path)
+
+
+def answered(rounds, suppressed):
+    return l2.answered_problem(rounds, GW, GW_MAC, suppressed, H2_ID, VNI)
+
+
+def test_arp_answered_over_the_fabric():
+    """Two requests of h2, one right reply on
+    h2's port, and a fabric capture with only a request. Without
+    suppression leaf1's reply must be seen leaving it inside VXLAN, so
+    this fails, and each round is judged on its own."""
+    vector = [([request(), request(), reply()], [request(TO_LEAF1)])]
+    err = answered(vector, suppressed=False)
+    assert err and "leaf1 sent []" in err, err
+
+    good = ([request(), reply()], [request(TO_LEAF1), reply(TO_LEAF2)])
+    assert answered([good, good], False) is None
+    # a lost reply on h2's side is allowed, the fabric shows leaf1's
+    lossy = (
+        [request(), request(), reply()],
+        [request(TO_LEAF1), request(TO_LEAF1), reply(TO_LEAF2)],
+    )
+    assert answered([good, lossy], False) is None
+    # leaf1 answering one request twice, or with another MAC
+    twice = (
+        [request(), reply()],
+        [request(TO_LEAF1), reply(TO_LEAF2), reply(TO_LEAF2)],
+    )
+    assert answered([good, twice], False)
+    other = (
+        [request(), reply()],
+        [request(TO_LEAF1), reply(TO_LEAF2, "02:00:00:00:00:99")],
+    )
+    assert answered([good, other], False)
+
+
+def test_arp_reply_to_another_host_is_not_leaf1s_answer():
+    """The only reply on the fabric is for
+    another host (its IP and MAC as target). It answers no request of h2,
+    so leaf1 sent nothing for h2 and the round fails."""
+    elsewhere = reply(TO_LEAF2, to="10.0.200.77", to_mac="02:00:00:00:00:77")
+    rnd = ([request(), reply()], [request(TO_LEAF1), elsewhere])
+    err = answered([rnd], False)
+    assert err and "leaf1 sent []" in err, err
+
+
+def test_arp_two_replies_before_an_unanswered_request():
+    """In one capture two replies follow
+    the first request, then a second request gets none. The totals match,
+    the second reply answers no open request and fails, on h2's port and
+    on the fabric."""
+    host = [request(), reply(), reply(), request()]
+    fabric = [request(TO_LEAF1), reply(TO_LEAF2), reply(TO_LEAF2), request(TO_LEAF1)]
+    err = answered([(host, [])], True)
+    assert err and "answers no open request" in err, err
+    good_host = [request(), reply(), request(), reply()]
+    err = answered([(good_host, fabric)], False)
+    assert err and "fabric: reply" in err and "no open request" in err, err
+
+
+def test_arp_direction_and_vni_of_the_fabric():
+    """h2's request inside VXLAN must go from leaf2 to leaf1 in the VNI,
+    leaf1's reply back: a reply leaving leaf2, one in another VNI and h2's
+    request seen as if leaf1 sent it fail."""
+    host = [request(), reply()]
+    for fabric in (
+        [request(TO_LEAF1), reply((LEAF2, LEAF1, VNI))],
+        [request(TO_LEAF1), reply((LEAF1, LEAF2, 100))],
+        [request((LEAF1, LEAF2, VNI)), reply(TO_LEAF2)],
+    ):
+        err = answered([(host, fabric)], False)
+        assert err and "went" in err, err
+
+
+def test_arp_suppressed_per_round():
+    """With suppression each round has one reply per request and no request
+    on the fabric: a round with two replies to one request fails even when
+    another round lost its reply and the totals match."""
+    good = ([request(), reply()], [])
+    assert answered([good, good], True) is None
+    double = ([request(), reply(), reply()], [])
+    lost = ([request(), request(), reply()], [])
+    err = answered([double, lost], True)
+    assert err and err.startswith("round 1"), err
+    crossed = ([request(), reply()], [request(TO_LEAF1)])
+    assert answered([good, crossed], True)

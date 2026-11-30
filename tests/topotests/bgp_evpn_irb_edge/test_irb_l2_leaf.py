@@ -10,8 +10,8 @@ the L2 leaf what it needs to serve its hosts. zebra installs them as
 neighbor entries on the L2 leaf, ARP suppression answers a host's request
 for the gateway from them, with the MAC the gateway uses for the address,
 and without suppression the request crosses the fabric and the gateway
-answers it, once. The port of the old bgp_evpn_vrrp_gw/test_evpn_vrrp_gw_arp.py
-without vrrpd.
+answers it over the fabric, at most once per request. The port of the
+old bgp_evpn_vrrp_gw/test_evpn_vrrp_gw_arp.py without vrrpd.
 
 leaf1 is the gateway with the standard layout of irb_edge_common.py: VNI
 100 in mode 2 (vlan100 with the unique MAC and address, the anycast set on
@@ -27,15 +27,21 @@ vxlan0.
 
 Who answers is told apart by where an ARP is seen: on h2's port (what h2
 gets), and inside VXLAN on leaf1's underlay port (what crossed the
-fabric).
+fabric, with the VTEPs it went between and the VNI). Only h2's requests
+for the target and the replies for the target sent to h2 count, and each
+reply is matched to the request before it.
 """
+
+from collections import namedtuple
 
 import os
 import sys
 
 import pytest
 from scapy.all import rdpcap
+from scapy.layers.inet import IP
 from scapy.layers.l2 import ARP
+from scapy.layers.vxlan import VXLAN
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
@@ -60,6 +66,7 @@ from irb_edge_common import (
     check_type2,
     check_vteps,
     edit_ok,
+    host_mac,
     expect,
     host_ports,
     mode1_devices,
@@ -159,6 +166,11 @@ def check_entries(leaf, vni, present=True, entries=None):
     return None
 
 
+# One ARP packet as captured: the ARP fields, and for one inside VXLAN the
+# outer source and destination (the VTEPs) and the VNI, else None.
+Arp = namedtuple("Arp", "op psrc pdst hwsrc hwdst outer_src outer_dst vni")
+
+
 class ArpCapture:
     "ARP on an interface of a node, from now until stop()."
 
@@ -174,37 +186,82 @@ class ArpCapture:
         self.pid = start_capture(node, iface, self.path, bpf)
 
     def stop(self):
-        "End the capture: [(op, psrc, pdst, hwsrc)] of every ARP seen."
+        "End the capture: [Arp] of every ARP seen, in the order seen."
         stop_capture(self.node, self.pid, self.path)
         out = []
         for p in rdpcap(self.path):
-            if p.haslayer(ARP):
-                a = p[ARP]
-                out.append((a.op, a.psrc, a.pdst, a.hwsrc))
+            if not p.haslayer(ARP):
+                continue
+            a = p[ARP]
+            outer = (None, None, None)
+            if p.haslayer(VXLAN):
+                outer = (p[IP].src, p[IP].dst, p[VXLAN].vni)
+            out.append(Arp(a.op, a.psrc, a.pdst, a.hwsrc, a.hwdst, *outer))
         logger.info("%s: ARP seen: %s", self.node.name, out)
         return out
 
 
-def requests(arps, target):
-    return [a for a in arps if a[0] == 1 and a[2] == target]
+def is_request(a, target, requester):
+    "a is requester's (IP, MAC) request for target."
+    return a.op == 1 and a.pdst == target and (a.psrc, a.hwsrc) == requester
 
 
-def replies(arps, target):
-    "The MACs the ARP replies for target bind it to."
-    return [a[3] for a in arps if a[0] == 2 and a[1] == target]
+def is_reply(a, target, requester):
+    "a is a reply for target, sent to requester's (IP, MAC)."
+    return a.op == 2 and a.psrc == target and (a.pdst, a.hwdst) == requester
+
+
+def exchanges(arps, target, requester, where, outer=None):
+    """(requests, replies, problem) of requester asking for target in one
+    capture: the requests, and the replies each matched to the request
+    before it. A reply with no request open (a second reply to one
+    request, or one before any) is a problem. So is a request or reply of
+    the exchange inside VXLAN that does not travel outer[op], the (source
+    VTEP, destination VTEP, VNI) it must have, or one outside VXLAN when
+    outer is given."""
+    asked, answered = [], []
+    open_ = False
+    for a in arps:
+        if is_request(a, target, requester):
+            kind = "request"
+        elif is_reply(a, target, requester):
+            kind = "reply"
+        else:
+            continue
+        if outer is not None:
+            path = (a.outer_src, a.outer_dst, a.vni)
+            if path != outer[a.op]:
+                return (
+                    asked,
+                    answered,
+                    "%s: %s %s went %s, expected %s"
+                    % (where, kind, a, path, outer[a.op]),
+                )
+        if kind == "request":
+            asked.append(a)
+            open_ = True
+            continue
+        if not open_:
+            return asked, answered, "%s: reply %s answers no open request" % (where, a)
+        answered.append(a)
+        open_ = False
+    return asked, answered, None
 
 
 def resolve(tgen, target, rounds=2):
     """h2 resolves target (its gateway: ping a phantom through it, else
-    target itself) rounds times, with a capture on h2's port and one on
-    leaf1's underlay port. (h2's ARP, leaf1's ARP from the fabric)."""
+    target itself) rounds times, each round with its own capture on h2's
+    port and on leaf1's underlay port: [(h2's ARP, leaf1's ARP over the
+    fabric)], one pair per round, each list in the order seen."""
     h2, leaf1 = tgen.gears["h2"], tgen.gears["leaf1"]
-    host = ArpCapture(h2, "h2-eth0")
-    fabric = ArpCapture(leaf1, "leaf1-eth0", underlay=True)
+    out = []
     for _ in range(rounds):
+        host = ArpCapture(h2, "h2-eth0")
+        fabric = ArpCapture(leaf1, "leaf1-eth0", underlay=True)
         h2.run("ip neigh flush dev h2-eth0")
         h2.run("ping -c 1 -W 1 %s" % (PHANTOM if target == h2_gateway(h2) else target))
-    return host.stop(), fabric.stop()
+        out.append((host.stop(), fabric.stop()))
+    return out
 
 
 def h2_gateway(h2):
@@ -212,41 +269,75 @@ def h2_gateway(h2):
     return out.split()[2]
 
 
-def check_answered(tgen, target, mac, suppressed):
-    """h2 asks for target and gets mac in one reply per request. With
-    suppression on, leaf2 answers and the request never crosses the
-    fabric, without it leaf1 sees the request inside VXLAN."""
-    host, fabric = resolve(tgen, target)
-    asked = requests(host, target)
-    got = replies(host, target)
-    assert asked, "h2 sent no ARP request for %s: %s" % (target, host)
-    assert got and set(got) == {mac}, "h2 got %s for %s, expected %s" % (
-        got,
-        target,
-        mac,
-    )
-    # one answer per request, also over the fabric: a second answerer
-    # would show as more replies than requests
-    if suppressed:
-        assert len(got) == len(asked), "%d replies for %d requests of %s" % (
-            len(got),
-            len(asked),
-            target,
+def answered_problem(rounds, target, mac, suppressed, requester, vni):
+    """None if each round [(h2's ARP, leaf1's ARP over the fabric)] shows
+    requester (h2's IP and MAC) asking for target and getting mac, else
+    what is wrong. Each reply is matched to the request before it, so no
+    request gets two. With suppression on, leaf2 answers each request and
+    no request of h2 crosses the fabric. Without it, h2's requests cross
+    the fabric from leaf2 to leaf1 in vni, and leaf1's replies with mac
+    leave leaf1 for leaf2 inside VXLAN in vni, each after a request.
+    Without suppression a request or a reply may be lost, so a request
+    without a reply is allowed, as long as h2 got one."""
+    fabric_path = {
+        1: (LEAF_LO["leaf2"], LEAF_LO["leaf1"], vni),
+        2: (LEAF_LO["leaf1"], LEAF_LO["leaf2"], vni),
+    }
+    host_path = {1: (None, None, None), 2: (None, None, None)}
+    for n, (host, fabric) in enumerate(rounds, 1):
+        where = "round %d" % n
+        asked, got, err = exchanges(host, target, requester, where + " h2", host_path)
+        if err:
+            return err
+        if not asked:
+            return "%s: h2 sent no ARP request for %s: %s" % (where, target, host)
+        macs = [a.hwsrc for a in got]
+        if not got or set(macs) != {mac}:
+            return "%s: h2 got %s for %s, expected %s" % (where, macs, target, mac)
+        crossed, answers, err = exchanges(
+            fabric, target, requester, where + " fabric", fabric_path
         )
-    else:
-        assert len(got) <= len(asked), "%d replies for %d requests of %s" % (
-            len(got),
-            len(asked),
-            target,
-        )
-    crossed = requests(fabric, target)
-    if suppressed:
-        assert not crossed, "a request for %s crossed the fabric: %s" % (
-            target,
-            crossed,
-        )
-    else:
-        assert crossed, "no request for %s crossed the fabric: %s" % (target, fabric)
+        if err:
+            return err
+        if suppressed:
+            if len(got) != len(asked):
+                return "%s: %d replies for %d requests of %s" % (
+                    where,
+                    len(got),
+                    len(asked),
+                    target,
+                )
+            if crossed or answers:
+                return "%s: ARP for %s crossed the fabric: %s" % (where, target, fabric)
+            continue
+        if not crossed:
+            return "%s: no request for %s crossed the fabric: %s" % (
+                where,
+                target,
+                fabric,
+            )
+        macs = [a.hwsrc for a in answers]
+        if not answers or set(macs) != {mac}:
+            return "%s: leaf1 sent %s over the fabric for %d requests of %s" % (
+                where,
+                macs,
+                len(crossed),
+                target,
+            )
+    return None
+
+
+def requester(h2):
+    "h2's IPv4 address and MAC, as its ARP requests carry them."
+    out = h2.cmd_raises("ip -4 -o addr show dev h2-eth0")
+    return out.split()[3].split("/")[0], host_mac(h2)
+
+
+def check_answered(tgen, target, mac, suppressed, vni):
+    "answered_problem() of two rounds of h2 resolving target in vni."
+    who = requester(tgen.gears["h2"])
+    r = answered_problem(resolve(tgen, target), target, mac, suppressed, who, vni)
+    assert r is None, r
 
 
 def suppress(leaf, on):
@@ -295,17 +386,18 @@ def test_mode1_gateway_arp_suppressed():
     answers each request itself from the entry, nothing crosses the
     fabric."""
     tgen = _tgen()
-    check_answered(tgen, vip(200), any_mac(200), suppressed=True)
+    check_answered(tgen, vip(200), any_mac(200), suppressed=True, vni=200)
 
 
 def test_mode1_gateway_arp_flooded_without_suppression():
     """Without ARP suppression on leaf2 the request crosses the fabric and
-    leaf1 answers it, with the shared MAC and once per request."""
+    leaf1's reply with the shared MAC leaves leaf1 inside VXLAN, at most
+    once per request."""
     tgen = _tgen()
     leaf2 = tgen.gears["leaf2"]
     suppress(leaf2, False)
     try:
-        check_answered(tgen, vip(200), any_mac(200), suppressed=False)
+        check_answered(tgen, vip(200), any_mac(200), suppressed=False, vni=200)
     finally:
         suppress(leaf2, True)
 
@@ -333,8 +425,10 @@ def test_mode2_gateway_arp_suppressed():
     h2.cmd_raises("ip addr add %s/24 dev h2-eth0" % H2_VLAN100)
     h2.cmd_raises("ip route replace default via %s" % vip(100))
     expect(check_entries, leaf2, 100)
-    check_answered(tgen, vip(100), VMAC4, suppressed=True)
-    check_answered(tgen, unique_ip("leaf1", 100), unique_mac("leaf1", 100), True)
+    check_answered(tgen, vip(100), VMAC4, suppressed=True, vni=100)
+    check_answered(
+        tgen, unique_ip("leaf1", 100), unique_mac("leaf1", 100), True, vni=100
+    )
 
 
 def test_mode2_gateway_arp_flooded_without_suppression():
@@ -345,7 +439,7 @@ def test_mode2_gateway_arp_flooded_without_suppression():
     leaf2 = tgen.gears["leaf2"]
     suppress(leaf2, False)
     try:
-        check_answered(tgen, vip(100), VMAC4, suppressed=False)
+        check_answered(tgen, vip(100), VMAC4, suppressed=False, vni=100)
     finally:
         suppress(leaf2, True)
 
@@ -371,7 +465,7 @@ def test_gateway_withdrawn():
     expect(check_entries, leaf2, 100, True, unique)
     leaf1.cmd_raises("ip link set gw100 up")
     expect(check_entries, leaf2, 100, True, anycast)
-    check_answered(tgen, vip(100), VMAC4, suppressed=True)
+    check_answered(tgen, vip(100), VMAC4, suppressed=True, vni=100)
 
 
 if __name__ == "__main__":
