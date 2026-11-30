@@ -37,7 +37,6 @@ struct txn_req_commit {
 	uint8_t validate_only : 1;
 	uint8_t abort : 1;
 	uint8_t implicit : 1;
-	uint8_t rollback : 1;
 	uint8_t init : 1;
 	uint8_t unlock_info : 1;
 	uint8_t record : 1;
@@ -545,7 +544,7 @@ static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result res
 	 *
 	 * Accept changes into running (candidate->running):
 	 *
-	 *    If this is a commit (apply or rollback) and we've at least started
+	 *    If this is a commit and we've at least started
 	 *    telling backend clients to apply, we need to accept the changes
 	 *    into running. Any clients who have not acked the apply yet will be
 	 *    disconnected in the txn cleanup so they sync to running on
@@ -561,8 +560,7 @@ static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result res
 	accept_changes = ccreq->phase >= MGMTD_COMMIT_PHASE_APPLY_CFG && apply_op;
 	discard_changes = (result == MGMTD_SUCCESS && ccreq->abort);
 	if (accept_changes) {
-		bool create_cmt_info_rec = (result != MGMTD_NO_CFG_CHANGES && !ccreq->rollback &&
-					    ccreq->record);
+		bool create_cmt_info_rec = result != MGMTD_NO_CFG_CHANGES && ccreq->record;
 
 		mgmt_ds_set_config(ccreq->dst_ds_ctx, ccreq->target, create_cmt_info_rec);
 	}
@@ -603,16 +601,6 @@ static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result res
 				mgmt_be_adapter_send_cfg_init_done(adapter);
 		else
 			retry = ccreq->clients;
-		TXN_DECREF(txn);
-	} else if (ccreq->rollback) {
-		/*
-		 * Resume processing the rollback command.
-		 *
-		 * TODO: there's no good reason to special case rollback, the
-		 * rollback boolean should be passed back to the FE client and it
-		 * can do the right thing.
-		 */
-		mgmt_history_rollback_complete(success);
 		TXN_DECREF(txn);
 	} else if (!ccreq->edit) {
 		/*
@@ -1146,76 +1134,4 @@ void mgmt_txn_send_commit_config_req(uint64_t txn_id, uint64_t req_id, enum mgmt
 		ret = txn_cfg_send_config_changes(ccreq, &changes, 0);
 	if (ret)
 		txn_finish_commit(ccreq, ccreq->req.error, ccreq->req.err_info);
-}
-
-/*
- * TODO: this needs to be fixed to be like a normal commit config request and
- * use a VTY session not the special 0 session ID. We should only use 0 for the
- * adapter init case.
- */
-int mgmt_txn_rollback_trigger_cfg_apply(struct mgmt_ds_ctx *src_ds_ctx,
-					struct mgmt_ds_ctx *dst_ds_ctx)
-{
-	static struct mgmt_commit_stats dummy_stats = { 0 };
-
-	struct nb_config_cbs changes = { 0 };
-	struct nb_config *target;
-	struct mgmt_txn *txn;
-	struct txn_req *txn_req;
-	struct txn_req_commit *ccreq;
-	int ret;
-
-	/*
-	 * This could be the case when the config is directly
-	 * loaded onto the candidate DS from a file. Get the
-	 * diff from a full comparison of the candidate and
-	 * running DSs. The changes point into a copy of the candidate, which a
-	 * session of the MD-CLI in the global mode may change meanwhile.
-	 */
-	target = nb_config_dup(mgmt_ds_get_nb_config(src_ds_ctx));
-	nb_config_diff(mgmt_ds_get_nb_config(dst_ds_ctx), target, &changes);
-
-	if (RB_EMPTY(nb_config_cbs, &changes)) {
-		nb_config_free(target);
-		return -1;
-	}
-
-	/*
-	 * Create a CONFIG transaction to push the config changes
-	 * provided to the backend client.
-	 */
-	txn = txn_create(MGMTD_TXN_TYPE_CONFIG);
-	if (!txn) {
-		_log_err("Failed to create CONFIG Transaction for downloading CONFIGs");
-		nb_config_diff_del_changes(&changes);
-		nb_config_free(target);
-		return -1;
-	}
-
-	_dbg("Created rollback txn-id: %" PRIu64, txn->txn_id);
-
-	/*
-	 * Set the changeset for transaction to commit and trigger the commit
-	 * request.
-	 */
-	ccreq = txn_req_commit_alloc(txn, 0);
-	txn_req = as_txn_req(ccreq);
-	ccreq->src_ds_id = MGMTD_DS_CANDIDATE;
-	ccreq->src_ds_ctx = src_ds_ctx;
-	ccreq->dst_ds_id = MGMTD_DS_RUNNING;
-	ccreq->dst_ds_ctx = dst_ds_ctx;
-	ccreq->validate_only = false;
-	ccreq->abort = false;
-	ccreq->rollback = true;
-	ccreq->engines = CLI_ENGINE_ALL;
-	ccreq->target = target;
-	ccreq->cmt_stats = &dummy_stats;
-
-	/*
-	 * Send the changes.
-	 */
-	ret = txn_cfg_send_config_changes(ccreq, &changes, 0);
-	if (ret)
-		txn_finish_commit(ccreq, txn_req->error, txn_req->err_info);
-	return ret;
 }

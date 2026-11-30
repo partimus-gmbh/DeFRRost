@@ -29,12 +29,6 @@ DECLARE_DLIST(mgmt_cmt_infos, struct mgmt_cmt_info_t, cmts);
 #define FOREACH_CMT_REC(mm, cmt_info)                                          \
 	frr_each_safe (mgmt_cmt_infos, &mm->cmts, cmt_info)
 
-/*
- * The only instance of VTY session that has triggered an ongoing
- * config rollback operation.
- */
-static struct vty *rollback_vty;
-
 static bool file_exists(const char *path)
 {
 	return !access(path, F_OK);
@@ -87,19 +81,6 @@ static struct mgmt_cmt_info_t *mgmt_history_create_cmt_rec(void)
 
 	mgmt_cmt_infos_add_head(&mm->cmts, new);
 	return new;
-}
-
-static struct mgmt_cmt_info_t *
-mgmt_history_find_cmt_record(const char *cmtid_str)
-{
-	struct mgmt_cmt_info_t *cmt_info;
-
-	FOREACH_CMT_REC (mm, cmt_info) {
-		if (strcmp(cmt_info->cmtid_str, cmtid_str) == 0)
-			return cmt_info;
-	}
-
-	return NULL;
 }
 
 static bool mgmt_history_read_cmt_record_index(void)
@@ -186,163 +167,6 @@ static bool mgmt_history_dump_cmt_record_index(void)
 		return false;
 	}
 	return true;
-}
-
-static int mgmt_history_rollback_to_cmt(struct vty *vty,
-				   struct mgmt_cmt_info_t *cmt_info,
-				   bool skip_file_load)
-{
-	struct mgmt_ds_ctx *src_ds_ctx;
-	struct mgmt_ds_ctx *dst_ds_ctx;
-	int ret = 0;
-
-	if (rollback_vty) {
-		vty_out(vty, "ERROR: Rollback already in progress!\n");
-		return -1;
-	}
-
-	src_ds_ctx = mgmt_ds_get_ctx_by_id(mm, MGMTD_DS_CANDIDATE);
-	dst_ds_ctx = mgmt_ds_get_ctx_by_id(mm, MGMTD_DS_RUNNING);
-	assert(src_ds_ctx);
-	assert(dst_ds_ctx);
-
-	ret = mgmt_ds_lock_all(src_ds_ctx, vty->mgmt_session_id);
-	if (ret != 0) {
-		vty_out(vty, "Failed to lock %s datastore\n", mgmt_ds_id2name(MGMTD_DS_CANDIDATE));
-		return -1;
-	}
-
-	ret = mgmt_ds_lock_all(dst_ds_ctx, vty->mgmt_session_id);
-	if (ret != 0) {
-		mgmt_ds_unlock_all(src_ds_ctx, vty->mgmt_session_id);
-		vty_out(vty, "Failed to lock %s datastore\n", mgmt_ds_id2name(MGMTD_DS_RUNNING));
-		return -1;
-	}
-
-	if (!skip_file_load) {
-		ret = mgmt_ds_load_config_from_file(
-			src_ds_ctx, cmt_info->cmt_json_file, false);
-		if (ret != 0) {
-			vty_out(vty,
-				"Error with parsing the file with error code %d\n",
-				ret);
-			goto failed_unlock;
-		}
-	}
-
-	/* Internally trigger a commit-request. */
-	ret = mgmt_txn_rollback_trigger_cfg_apply(src_ds_ctx, dst_ds_ctx);
-	if (ret != 0) {
-		vty_out(vty,
-			"Error with creating commit apply txn with error code %d\n",
-			ret);
-		goto failed_unlock;
-	}
-
-	mgmt_history_dump_cmt_record_index();
-
-	/*
-	 * TODO: Cleanup: the generic TXN code currently checks for rollback
-	 * and does the unlock when it completes.
-	 */
-
-	/*
-	 * Block the rollback command from returning till the rollback
-	 * is completed. On rollback completion mgmt_history_rollback_complete()
-	 * shall be called to resume the rollback command return to VTYSH.
-	 */
-	vty->mgmt_req_pending_cmd = "ROLLBACK";
-	rollback_vty = vty;
-	return 0;
-
-failed_unlock:
-	mgmt_ds_unlock_all(src_ds_ctx, vty->mgmt_session_id);
-	mgmt_ds_unlock_all(dst_ds_ctx, vty->mgmt_session_id);
-	return ret;
-}
-
-void mgmt_history_rollback_complete(bool success)
-{
-	struct mgmt_ds_ctx *src_ds_ctx = mgmt_ds_get_ctx_by_id(mm, MGMTD_DS_CANDIDATE);
-	struct mgmt_ds_ctx *dst_ds_ctx = mgmt_ds_get_ctx_by_id(mm, MGMTD_DS_RUNNING);
-
-	mgmt_ds_unlock_all(src_ds_ctx, rollback_vty->mgmt_session_id);
-	mgmt_ds_unlock_all(dst_ds_ctx, rollback_vty->mgmt_session_id);
-
-	vty_mgmt_resume_response(rollback_vty, success ? CMD_SUCCESS : CMD_WARNING_CONFIG_FAILED);
-	rollback_vty = NULL;
-}
-
-int mgmt_history_rollback_by_id(struct vty *vty, const char *cmtid_str)
-{
-	int ret = 0;
-	struct mgmt_cmt_info_t *cmt_info;
-
-	if (!mgmt_cmt_infos_count(&mm->cmts) ||
-	    !mgmt_history_find_cmt_record(cmtid_str)) {
-		vty_out(vty, "Invalid commit Id\n");
-		return -1;
-	}
-
-	FOREACH_CMT_REC (mm, cmt_info) {
-		if (strcmp(cmt_info->cmtid_str, cmtid_str) == 0) {
-			ret = mgmt_history_rollback_to_cmt(vty, cmt_info,
-							   false);
-			return ret;
-		}
-
-		remove_file(cmt_info->cmt_json_file);
-		mgmt_cmt_infos_del(&mm->cmts, cmt_info);
-		XFREE(MTYPE_MGMTD_CMT_INFO, cmt_info);
-	}
-
-	return 0;
-}
-
-int mgmt_history_rollback_n(struct vty *vty, int num_cmts)
-{
-	int ret = 0;
-	int cnt = 0;
-	struct mgmt_cmt_info_t *cmt_info;
-	size_t cmts;
-
-	if (!num_cmts)
-		num_cmts = 1;
-
-	cmts = mgmt_cmt_infos_count(&mm->cmts);
-	if ((int)cmts < num_cmts) {
-		vty_out(vty,
-			"Number of commits found (%d) less than required to rollback\n",
-			(int)cmts);
-		return -1;
-	}
-
-	if ((int)cmts == 1 || (int)cmts == num_cmts) {
-		vty_out(vty,
-			"Number of commits found (%d), Rollback of last commit is not supported\n",
-			(int)cmts);
-		return -1;
-	}
-
-	FOREACH_CMT_REC (mm, cmt_info) {
-		if (cnt == num_cmts) {
-			ret = mgmt_history_rollback_to_cmt(vty, cmt_info,
-							   false);
-			return ret;
-		}
-
-		cnt++;
-		remove_file(cmt_info->cmt_json_file);
-		mgmt_cmt_infos_del(&mm->cmts, cmt_info);
-		XFREE(MTYPE_MGMTD_CMT_INFO, cmt_info);
-	}
-
-	if (!mgmt_cmt_infos_count(&mm->cmts)) {
-		mgmt_ds_reset_candidate();
-		ret = mgmt_history_rollback_to_cmt(vty, cmt_info, true);
-	}
-
-	return ret;
 }
 
 void show_mgmt_cmt_history(struct vty *vty)

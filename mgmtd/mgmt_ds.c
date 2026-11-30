@@ -91,80 +91,6 @@ static int mgmt_ds_dump_in_memory(struct mgmt_ds_ctx *ds_ctx,
 	return 0;
 }
 
-static int ds_copy(struct mgmt_ds_ctx *dst, struct mgmt_ds_ctx *src)
-{
-	if (!src || !dst)
-		return -1;
-
-	_dbg("Replacing %s with %s", mgmt_ds_id2name(dst->ds_id), mgmt_ds_id2name(src->ds_id));
-
-	if (src->config_ds && dst->config_ds)
-		nb_config_replace(dst->root.cfg_root, src->root.cfg_root, true);
-	else {
-		assert(!src->config_ds && !dst->config_ds);
-		if (dst->root.dnode_root)
-			yang_dnode_free(dst->root.dnode_root);
-		dst->root.dnode_root = yang_dnode_dup(src->root.dnode_root);
-	}
-
-	return 0;
-}
-
-static int ds_merge(struct mgmt_ds_ctx *dst, struct mgmt_ds_ctx *src)
-{
-	int ret;
-
-	if (!src || !dst)
-		return -1;
-
-	_dbg("Merging DS %d with %d", dst->ds_id, src->ds_id);
-	if (src->config_ds && dst->config_ds)
-		ret = nb_config_merge(dst->root.cfg_root, src->root.cfg_root,
-				      true);
-	else {
-		assert(!src->config_ds && !dst->config_ds);
-		ret = lyd_merge_siblings(&dst->root.dnode_root,
-					 src->root.dnode_root, 0);
-	}
-	if (ret != 0) {
-		_log_err("merge failed with err: %d", ret);
-		return ret;
-	}
-
-	return 0;
-}
-
-static int mgmt_ds_load_cfg_from_file(const char *filepath,
-				      struct lyd_node **dnode)
-{
-	LY_ERR ret;
-
-	*dnode = NULL;
-	ret = lyd_parse_data_path(ly_native_ctx, filepath, LYD_JSON,
-				  LYD_PARSE_NO_STATE | LYD_PARSE_STRICT,
-				  LYD_VALIDATE_NO_STATE, dnode);
-
-	if (ret != LY_SUCCESS) {
-		if (*dnode)
-			yang_dnode_free(*dnode);
-		return -1;
-	}
-
-	return 0;
-}
-
-void mgmt_ds_reset_candidate(void)
-{
-	struct lyd_node *dnode = mm->candidate_ds->root.cfg_root->dnode;
-
-	if (dnode)
-		yang_dnode_free(dnode);
-
-	dnode = yang_dnode_new(ly_native_ctx, true);
-	mm->candidate_ds->root.cfg_root->dnode = dnode;
-}
-
-
 int mgmt_ds_init(struct mgmt_master *m)
 {
 	if (mgmt_ds_mm || m->running_ds || m->candidate_ds || m->oper_ds)
@@ -509,34 +435,6 @@ int mgmt_ds_delete_data_nodes(struct mgmt_ds_ctx *ds_ctx, const char *xpath)
 			lyd_free_tree(dep_dnode);
 	}
 	lyd_free_tree(dnode);
-
-	return 0;
-}
-
-int mgmt_ds_load_config_from_file(struct mgmt_ds_ctx *dst,
-				  const char *file_path, bool merge)
-{
-	struct lyd_node *iter;
-	struct mgmt_ds_ctx parsed;
-
-	if (!dst)
-		return -1;
-
-	if (mgmt_ds_load_cfg_from_file(file_path, &iter) != 0) {
-		_log_err("Failed to load config from the file %s", file_path);
-		return -1;
-	}
-
-	parsed.root.cfg_root = nb_config_new(iter);
-	parsed.config_ds = true;
-	parsed.ds_id = dst->ds_id;
-
-	if (merge)
-		ds_merge(dst, &parsed);
-	else
-		ds_copy(dst, &parsed);
-
-	nb_config_free(parsed.root.cfg_root);
 
 	return 0;
 }

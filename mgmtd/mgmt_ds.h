@@ -267,25 +267,6 @@ extern int mgmt_ds_iter_data(enum mgmt_ds_id ds_id, struct nb_config *root, cons
 			     void *ctx);
 
 /*
- * Load config to datastore from a file.
- *
- * ds_ctx
- *    Datastore context.
- *
- * file_path
- *    File path of the configuration file.
- *
- * merge
- *    TRUE if you want to merge with existing config,
- *    FALSE if you want to replace with existing config
- *
- * Returns:
- *    0 on success, -1 on failure.
- */
-extern int mgmt_ds_load_config_from_file(struct mgmt_ds_ctx *ds_ctx,
-					 const char *file_path, bool merge);
-
-/*
  * Dump the data tree to a file with JSON/XML format.
  *
  * vty
@@ -331,12 +312,6 @@ extern void mgmt_ds_status_write_one(struct vty *vty,
  * Dump information about all the datastores.
  */
 extern void mgmt_ds_status_write(struct vty *vty);
-
-
-/*
- * Reset the candidate DS to empty state
- */
-void mgmt_ds_reset_candidate(void);
 
 
 /*
