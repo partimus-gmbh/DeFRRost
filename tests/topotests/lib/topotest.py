@@ -1554,6 +1554,38 @@ def fix_netns_limits(ns):
     sysctl_assure(ns, "net.ipv4.fib_multipath_use_neigh", 1)
 
 
+def neigh_gc_stale_time(node, seconds=3600, devs=None):
+    """Set gc_stale_time of the IPv4 and IPv6 neighbor tables of node's
+    devices devs, by default of every device node has now.
+
+    The kernel's periodic neighbor GC (neigh_periodic_work) deletes an
+    unreferenced entry in state STALE, FAILED or NOARP that was not used
+    for gc_stale_time, 60 s by default, once the table holds gc_thresh1
+    (128) entries. The table, its count and the thresholds belong to the
+    initial namespace and cover every namespace of the machine, so
+    whether a neighbor a test learned survives a minute of silence
+    depends on what else runs. gc_stale_time is a setting of each device:
+    a namespace sets it for its own devices, and a device made later
+    starts with the default of the initial namespace, call this again
+    for it.
+
+    The forced GC (neigh_forced_gc), which runs when an entry is created
+    while the table holds gc_thresh2 (512) entries, ignores gc_stale_time:
+    it deletes unreferenced entries not updated for 5 s. Only a fresh
+    update protects an entry from it."""
+    paths = []
+    for family in ("ipv4", "ipv6"):
+        if devs is None:
+            paths.append("/proc/sys/net/%s/neigh/*/gc_stale_time" % family)
+        else:
+            paths += [
+                "/proc/sys/net/%s/neigh/%s/gc_stale_time" % (family, d) for d in devs
+            ]
+    node.cmd_raises(
+        "for f in %s; do [ ! -e $f ] || echo %d > $f; done" % (" ".join(paths), seconds)
+    )
+
+
 def fix_host_limits():
     """Increase system limits."""
 

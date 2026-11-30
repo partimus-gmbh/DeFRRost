@@ -81,6 +81,7 @@ from irb_edge_common import (
     access_port,
     add_macvlan,
     add_svi,
+    keep_learned_neighbors,
     addr,
     any_mac,
     base_dataplane,
@@ -211,6 +212,7 @@ def start(mod, dataplane):
         node = tgen.gears[host]
         node.cmd_raises("ip -6 addr add %s/64 dev %s-eth0 nodad" % (h["ip6"], host))
         node.cmd_raises("ip -6 route add default via %s" % vip6(h["vni"]))
+    keep_learned_neighbors(tgen)
     tgen.start_router()
     return tgen
 

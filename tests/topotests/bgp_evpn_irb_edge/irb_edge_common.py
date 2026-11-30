@@ -138,8 +138,17 @@ def start(mod, dataplane):
         if rname != "spine":
             dataplane(router)
         router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+    keep_learned_neighbors(tgen)
     tgen.start_router()
     return tgen
+
+
+def keep_learned_neighbors(tgen):
+    """No periodic GC of the neighbors the nodes learn while a module
+    runs, whatever else runs on the machine (topotest.neigh_gc_stale_time).
+    add_svi() and add_macvlan() do the same for the devices they make."""
+    for gear in tgen.gears.values():
+        topotest.neigh_gc_stale_time(gear)
 
 
 #
@@ -193,6 +202,7 @@ def add_svi(leaf, vni, mac, vrf="t10", up=True, addrgen=True):
     if vrf:
         leaf.cmd_raises("ip link set %s master %s" % (dev, vrf))
     leaf.cmd_raises("sysctl -w net.ipv4.conf.%s.arp_ignore=1" % dev)
+    topotest.neigh_gc_stale_time(leaf, devs=[dev])
     if up:
         leaf.cmd_raises("ip link set %s up" % dev)
     return dev
@@ -205,6 +215,7 @@ def add_macvlan(leaf, name, link, mac, up=True):
     leaf.cmd_raises("ip link set %s address %s addrgenmode none" % (name, mac))
     leaf.cmd_raises("ip link set %s master t10" % name)
     leaf.cmd_raises("sysctl -w net.ipv4.conf.%s.arp_ignore=1" % name)
+    topotest.neigh_gc_stale_time(leaf, devs=[name])
     if up:
         leaf.cmd_raises("ip link set %s up" % name)
     return name
