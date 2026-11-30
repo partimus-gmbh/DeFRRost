@@ -1,0 +1,502 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+The YANG section of the configuration file.
+
+The configuration of the model-driven modules (frr-services here) has no
+text form. It is saved after the text configuration, behind the line
+"yang-config json", as JSON with the explicit values only, and loaded from
+there in a commit of its own after the text part.
+
+r1 has a text configuration for zebra, staticd and bgpd. The tests put an
+l3vpn with a vpls and an IRB into frr-services, save, restart the daemons
+and find both parts again: the text part in the daemons, the YANG part in
+mgmtd's running datastore and in zebra's operational state. A section that
+does not parse, does not validate or holds a module that is not
+model-driven is refused whole: the text part still loads and the section
+is kept in frr.conf.yang-rejected. The same holds for mgmtd's own file of
+the per-daemon configuration. vtysh -C, vtysh -m and frr-reload.py know the
+section too.
+"""
+
+import json
+import os
+
+import pytest
+from lib import topotest
+from lib.mgmt_edit import datastore, edit_ok, vtysh_ok
+from lib.topogen import Topogen
+from lib.topolog import logger
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd, pytest.mark.staticd]
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+
+DIVIDER = "yang-config json"
+ROOT = "/frr-services:services"
+MODULE = "frr-services:services"
+CONF = "/etc/frr/frr.conf"
+REJECTED = CONF + ".yang-rejected"
+MGMTD_CONF = "/etc/frr/mgmtd.conf"
+MAC = "02:00:00:00:64:01"
+GW = "10.0.100.1"
+
+EXPECTED = {
+    MODULE: {
+        "domain": [{"name": "dc", "transport": ["vxlan"]}],
+        "l3vpn": [
+            {
+                "name": "T10",
+                "vrf": "t10",
+                "vpls": [
+                    {
+                        "name": "bd100",
+                        "domain": [{"name": "dc", "evpn": {"vni": 100}}],
+                        "irb": {
+                            "unsolicited-neighbor-learning": "enable",
+                            "anycast": [{"name": "gw", "mac": MAC, "ipv4": [GW]}],
+                        },
+                    }
+                ],
+            }
+        ],
+    }
+}
+
+
+def copy(data):
+    return json.loads(json.dumps(data))
+
+
+def dataplane(r1):
+    "VRF t10, a VLAN-aware bridge with vxlan0 carrying VNI 100, SVI vlan100."
+    for cmd in (
+        "ip link add t10 type vrf table 10",
+        "ip link set t10 up",
+        "ip link add bridge type bridge stp_state 0 vlan_filtering 1",
+        "ip link set bridge addrgenmode none",
+        "ip link set bridge up",
+        "ip link add vxlan0 type vxlan dstport 4789 local 10.10.10.10"
+        " nolearning external",
+        "ip link set vxlan0 master bridge addrgenmode none",
+        "bridge link set dev vxlan0 vlan_tunnel on",
+        "bridge link set dev vxlan0 learning off",
+        "bridge vlan del vid 1 dev vxlan0",
+        "bridge vlan add vid 100 dev vxlan0",
+        "bridge vlan add vid 100 dev vxlan0 tunnel_info id 100",
+        "bridge vlan add vid 100 dev bridge self",
+        "ip link set vxlan0 up",
+        "ip link add link bridge name vlan100 type vlan id 100",
+        "ip link set vlan100 address " + MAC,
+        "ip link set vlan100 master t10",
+        "ip link set vlan100 up",
+    ):
+        r1.cmd_raises(cmd)
+
+
+@pytest.fixture(scope="module")
+def tgen(request):
+    if not topotest.platform_has_evpn():
+        pytest.skip("platform does not support EVPN")
+    tgen = Topogen({"s1": ("r1",)}, request.module.__name__)
+    tgen.start_topology()
+    r1 = tgen.gears["r1"]
+    dataplane(r1)
+    r1.load_frr_config(
+        os.path.join(CWD, "r1/frr.conf"), daemons=["zebra", "staticd", "bgpd"]
+    )
+    tgen.start_router()
+    yield tgen
+    tgen.stop_topology()
+
+
+@pytest.fixture(autouse=True)
+def skip_on_failure(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+
+#
+# helpers
+#
+
+
+def services(node, name="running"):
+    "The frr-services configuration of a datastore, {} if it has none."
+    return datastore(node, name, ROOT).get(MODULE, {})
+
+
+def split(text):
+    "A configuration text at the divider: the text part and the parsed section."
+    head, sep, section = text.partition("\n" + DIVIDER + "\n")
+    assert sep, "no YANG section in:\n" + text
+    return head, json.loads(section)
+
+
+def running_config(node):
+    "show running-config: the text part and the parsed YANG section."
+    return split(node.vtysh_cmd("show running-config"))
+
+
+def oper_vpls(node):
+    "The vpls bd100 with its operational state, as mgmtd gets it from zebra."
+    xpath = ROOT + "/l3vpn[name='T10']/vpls[name='bd100']"
+    out = json.loads(node.vtysh_cmd("show mgmt get-data %s with-config json" % xpath))
+    for l3vpn in out.get(MODULE, {}).get("l3vpn", []):
+        for vpls in l3vpn.get("vpls", []):
+            return vpls
+    return {}
+
+
+def check_irb_resolved(node):
+    irb = oper_vpls(node).get("irb", {})
+    if irb.get("svi-state") != "resolved" or irb.get("oper-svi") != "vlan100":
+        return "irb not resolved: %s" % irb
+    return None
+
+
+def check_text_config(node):
+    "The text part reached its daemons: staticd's route, bgpd's instance."
+    route = json.loads(node.vtysh_cmd("show ip route 192.0.2.0/24 json"))
+    if "192.0.2.0/24" not in route:
+        return "no static route 192.0.2.0/24: %s" % route
+    text = [line.strip() for line in node.vtysh_cmd("show running-config").splitlines()]
+    for line in (
+        "ip route 192.0.2.0/24 blackhole",
+        "router bgp 65000",
+        "advertise-all-vni",
+    ):
+        if line not in text:
+            return "%r missing from show running-config" % line
+    return None
+
+
+def expect(fn, *args):
+    _, result = topotest.run_and_expect(lambda: fn(*args), None, count=30, wait=1)
+    assert result is None, result
+
+
+def restart(tgen):
+    "Stop and start every daemon of r1, the start loads /etc/frr/frr.conf."
+    r1 = tgen.gears["r1"]
+    r1.stop()
+    r1.start()
+    expect(check_text_config, r1)
+
+
+def write_file(node, path, content):
+    "Write a file the daemons can read: mgmtd runs as frr."
+    fname = topotest.get_file(content)
+    try:
+        node.cmd_raises("cp %s %s" % (fname, path))
+        node.cmd_raises("chown frr:frr %s && chmod 0644 %s" % (path, path))
+    finally:
+        os.unlink(fname)
+
+
+def text_part(node):
+    "The text part of the saved frr.conf."
+    saved = node.cmd_raises("cat " + CONF)
+    return saved.partition("\n" + DIVIDER + "\n")[0]
+
+
+def with_section(text, section):
+    "A file: the text, the divider, the section (a string or JSON data)."
+    if not isinstance(section, str):
+        section = json.dumps(section, indent=2) + "\n"
+    return text + "\n" + DIVIDER + "\n" + section
+
+
+def vtysh_status(node, args):
+    status, out, err = node.net.cmd_status("vtysh " + args, warn=False)
+    return status, out + err
+
+
+def configure(node, data):
+    "Replace frr-services with data (a {MODULE: ...} object, or {})."
+    if data:
+        edit_ok(node, "replace", ROOT, data)
+    else:
+        edit_ok(node, "remove", ROOT)
+
+
+#
+# tests
+#
+
+
+def test_empty_section(tgen):
+    """Without model-driven configuration the section is there and empty:
+    show running-config ends with the divider and {}."""
+    r1 = tgen.gears["r1"]
+    out = r1.vtysh_cmd("show running-config")
+    assert out.rstrip().endswith("end\n" + DIVIDER + "\n{}"), out
+    text, section = split(out)
+    assert section == {}
+    assert "ip route 192.0.2.0/24 blackhole" in text.splitlines(), text
+
+
+def test_show_running_config(tgen):
+    """show running-config: the text part, then the divider and the JSON of
+    frr-services after the "end" line. No frr-services line is in the text
+    part."""
+    r1 = tgen.gears["r1"]
+    configure(r1, EXPECTED)
+    text, section = running_config(r1)
+    assert "router bgp 65000" in text.splitlines(), text
+    assert "services" not in text, text
+    assert section == EXPECTED, section
+    expect(check_irb_resolved, r1)
+
+
+def test_write_memory_and_restart(tgen):
+    """write memory saves both parts, a restart of all daemons loads both
+    back: mgmtd's running datastore, zebra's oper state, the text part."""
+    r1 = tgen.gears["r1"]
+    _, before = running_config(r1)
+
+    out = r1.vtysh_cmd("write memory")
+    assert "[OK]" in out, out
+    saved = r1.cmd_raises("cat " + CONF)
+    logger.info("frr.conf after write memory:\n%s", saved)
+    text, section = split(saved)
+    assert section == EXPECTED
+    assert "ip route 192.0.2.0/24 blackhole" in text.splitlines(), saved
+
+    restart(tgen)
+    assert {MODULE: services(r1)} == EXPECTED
+    assert {MODULE: services(r1, "candidate")} == EXPECTED
+    expect(check_irb_resolved, r1)
+    _, after = running_config(r1)
+    assert after == before
+
+
+def test_mark_file(tgen):
+    """vtysh -m (frr-reload's parser) ends the text with "end" and copies the
+    section unchanged after it."""
+    r1 = tgen.gears["r1"]
+    status, out = vtysh_status(r1, "-m -f " + CONF)
+    assert status == 0, out
+    text, section = split(out)
+    assert text.rstrip().endswith("end"), text
+    assert section == EXPECTED
+
+
+def test_dry_run(tgen):
+    "vtysh -C checks that the section is JSON."
+    r1 = tgen.gears["r1"]
+    good = with_section(text_part(r1), EXPECTED)
+    bad = with_section(text_part(r1), '{ "frr-services:services": ')
+    for content, ok in ((good, True), (bad, False)):
+        path = "/tmp/dry-run.conf"
+        write_file(r1, path, content)
+        status, out = vtysh_status(r1, "-C -f " + path)
+        if ok:
+            assert status == 0, out
+        else:
+            assert status != 0, out
+            assert "The YANG section is not JSON" in out, out
+    assert {MODULE: services(r1)} == EXPECTED
+
+
+def refused_section(tgen, section, message):
+    """Start r1 with a YANG section that mgmtd refuses: the text part loads,
+    frr-services stays empty, the section is kept in frr.conf.yang-rejected,
+    and loading the file again says why."""
+    r1 = tgen.gears["r1"]
+    text = text_part(r1)
+    r1.cmd("rm -f " + REJECTED)
+    write_file(r1, CONF, with_section(text, section))
+
+    restart(tgen)
+    assert services(r1) == {}
+    assert services(r1, "candidate") == {}
+    kept = r1.cmd_raises("cat " + REJECTED)
+    assert kept == DIVIDER + "\n" + section, kept
+
+    status, out = vtysh_status(r1, "-f " + CONF)
+    assert status != 0, out
+    assert message in out, out
+    assert "it is saved in " + REJECTED in out, out
+    expect(check_text_config, r1)
+    assert services(r1) == {}
+
+    # Saving now writes the empty section, the refused one stays aside.
+    assert "[OK]" in r1.vtysh_cmd("write memory")
+    assert r1.cmd_raises("cat " + REJECTED) == kept
+    write_file(r1, CONF, with_section(text, EXPECTED))
+    r1.cmd("rm -f " + REJECTED)
+
+
+def test_section_does_not_parse(tgen):
+    "A YANG section that is not JSON."
+    refused_section(
+        tgen,
+        '{\n  "frr-services:services": {\n    "l3vpn": [ { "name": "T10", \n',
+        "The YANG section does not parse",
+    )
+
+
+def test_section_does_not_validate(tgen):
+    "A YANG section that parses but fails validation: the vni is mandatory."
+    section = copy(EXPECTED)
+    del section[MODULE]["l3vpn"][0]["vpls"][0]["domain"][0]["evpn"]["vni"]
+    refused_section(tgen, json.dumps(section, indent=2) + "\n", 'Mandatory node "vni"')
+
+
+def test_section_of_legacy_module(tgen):
+    """A YANG section with configuration of a module that is not
+    model-driven (frr-staticd's tree has a text form) is refused whole."""
+    section = copy(EXPECTED)
+    section["frr-routing:routing"] = {}
+    refused_section(
+        tgen,
+        json.dumps(section, indent=2) + "\n",
+        "holds configuration of frr-routing, which is not model-driven",
+    )
+
+
+def test_section_restored(tgen):
+    "The good section loads into the running daemons with vtysh -f."
+    r1 = tgen.gears["r1"]
+    restart(tgen)
+    assert {MODULE: services(r1)} == EXPECTED
+    configure(r1, {})
+    assert services(r1) == {}
+    status, out = vtysh_status(r1, "-f " + CONF)
+    vtysh_ok(r1, "vtysh -f", status, out)
+    assert {MODULE: services(r1)} == EXPECTED
+    expect(check_irb_resolved, r1)
+
+
+def test_file_without_section(tgen):
+    """vtysh -f of a file without a section leaves frr-services alone, a
+    file with an empty section removes it."""
+    r1 = tgen.gears["r1"]
+    path = "/tmp/text-only.conf"
+    write_file(r1, path, text_part(r1))
+    status, out = vtysh_status(r1, "-f " + path)
+    vtysh_ok(r1, "vtysh -f", status, out)
+    assert {MODULE: services(r1)} == EXPECTED
+
+    write_file(r1, path, with_section(text_part(r1), "{}\n"))
+    status, out = vtysh_status(r1, "-f " + path)
+    vtysh_ok(r1, "vtysh -f", status, out)
+    assert services(r1) == {}
+    assert services(r1, "candidate") == {}
+    expect(check_text_config, r1)
+
+
+def big_services(count):
+    "frr-services with count tenants, larger than one chunk of the load."
+    data = copy(EXPECTED)
+    for i in range(count):
+        data[MODULE]["l3vpn"].append(
+            {"name": "tenant-%03d" % i, "vrf": "vrf-tenant-%03d" % i}
+        )
+    return data
+
+
+def test_section_in_chunks(tgen):
+    """A section larger than the 3000 bytes vtysh sends in one line loads
+    whole, and is saved whole."""
+    r1 = tgen.gears["r1"]
+    data = big_services(100)
+    content = with_section(text_part(r1), data)
+    assert len(content) > 3 * 3000
+    path = "/tmp/big.conf"
+    write_file(r1, path, content)
+    status, out = vtysh_status(r1, "-f " + path)
+    vtysh_ok(r1, "vtysh -f", status, out)
+    assert {MODULE: services(r1)} == data
+    _, section = running_config(r1)
+    assert section == data
+
+    status, out = vtysh_status(r1, "-f " + CONF)
+    vtysh_ok(r1, "vtysh -f", status, out)
+    assert {MODULE: services(r1)} == EXPECTED
+
+
+def test_frr_reload(tgen):
+    """frr-reload.py compares the YANG section as data and loads a changed
+    one, an object the file no longer has is removed, a file without a
+    section leaves frr-services as it is, and a reload of one other daemon
+    never touches it."""
+    r1 = tgen.gears["r1"]
+    text = text_part(r1)
+    new = copy(EXPECTED)
+    new[MODULE]["l3vpn"].append({"name": "T30", "vrf": "t30"})
+
+    def reload(mode, content, daemon=None):
+        fname = topotest.get_file(content)
+        try:
+            cmd = "/usr/lib/frr/frr-reload.py --%s %s" % (mode, fname)
+            if daemon:
+                cmd += " --daemon " + daemon
+            out = r1.cmd_raises(cmd)
+        finally:
+            os.unlink(fname)
+        logger.info("%s:\n%s", cmd, out)
+        return out
+
+    out = reload("test", with_section(text, new))
+    assert "YANG Section To Load" in out, out
+    assert {MODULE: services(r1)} == EXPECTED
+
+    out = reload("test", with_section(text, new), daemon="bgpd")
+    assert "YANG Section To Load" not in out, out
+    reload("reload", with_section(text, new), daemon="bgpd")
+    assert {MODULE: services(r1)} == EXPECTED
+
+    reload("reload", with_section(text, new))
+    assert {MODULE: services(r1)} == new
+    out = reload("test", with_section(text, new))
+    assert "YANG Section To Load" not in out, out
+
+    reload("reload", text + "\n")
+    assert {MODULE: services(r1)} == new
+
+    reload("reload", with_section(text, EXPECTED))
+    assert {MODULE: services(r1)} == EXPECTED
+    expect(check_irb_resolved, r1)
+
+
+def test_mgmtd_own_file(tgen):
+    """The per-daemon configuration: mgmtd's own file may hold a section
+    too. mgmtd loads it at startup with the text part of its files, and
+    keeps a section that does not validate next to the file, loading the
+    rest."""
+    r1 = tgen.gears["r1"]
+    text = text_part(r1)
+    try:
+        write_file(r1, CONF, text + "\n")
+        write_file(r1, MGMTD_CONF, with_section("!", EXPECTED))
+        restart(tgen)
+        assert {MODULE: services(r1)} == EXPECTED
+        expect(check_irb_resolved, r1)
+
+        bad = copy(EXPECTED)
+        del bad[MODULE]["l3vpn"][0]["vpls"][0]["domain"][0]["evpn"]["vni"]
+        bad = json.dumps(bad, indent=2) + "\n"
+        r1.cmd("rm -f %s.yang-rejected" % MGMTD_CONF)
+        write_file(r1, MGMTD_CONF, with_section("!", bad))
+        restart(tgen)
+        assert services(r1) == {}
+        kept = r1.cmd_raises("cat %s.yang-rejected" % MGMTD_CONF)
+        assert kept == DIVIDER + "\n" + bad, kept
+    finally:
+        r1.cmd("rm -f %s %s.yang-rejected" % (MGMTD_CONF, MGMTD_CONF))
+        write_file(r1, CONF, with_section(text, EXPECTED))
+    restart(tgen)
+    assert {MODULE: services(r1)} == EXPECTED
+
+
+if __name__ == "__main__":
+    import sys
+
+    args = ["-s"] + sys.argv[1:]
+    sys.exit(pytest.main(args))
