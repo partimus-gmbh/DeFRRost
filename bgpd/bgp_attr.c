@@ -3493,26 +3493,42 @@ large_community_ignore:
 }
 
 /*
- * Extended communities of which a receiver takes the first on the wire and
- * neither stores nor propagates the others: the ARP/ND community (RFC 9047
- * 3.2) and the Router's MAC (RFC 9135 8.1).
+ * EVPN extended communities a route carries once, and what a receiver does
+ * with several on one route. first_only: it takes the first on the wire
+ * and neither stores nor propagates the others, the ARP/ND community (RFC
+ * 9047 3.2) and the Router's MAC (RFC 9135 8.1). Otherwise it keeps them
+ * all and reads the route by their number, the DF Election community (RFC
+ * 8584 2.2: several mean the default algorithm). ecommunity_parse() sorts
+ * and drops equal values, so both are decided on the octets as received.
  */
-static const uint8_t bgp_attr_ecom_first_only[] = {
-	ECOMMUNITY_EVPN_SUBTYPE_ND,
-	ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC,
+enum bgp_attr_ecom_once {
+	BGP_ATTR_ECOM_ONCE_ND,
+	BGP_ATTR_ECOM_ONCE_ROUTERMAC,
+	BGP_ATTR_ECOM_ONCE_DF_ELECTION,
+	BGP_ATTR_ECOM_ONCE_MAX,
+};
+
+static const struct {
+	uint8_t subtype;
+	bool first_only;
+} bgp_attr_ecom_once[BGP_ATTR_ECOM_ONCE_MAX] = {
+	[BGP_ATTR_ECOM_ONCE_ND] = { ECOMMUNITY_EVPN_SUBTYPE_ND, true },
+	[BGP_ATTR_ECOM_ONCE_ROUTERMAC] = { ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC, true },
+	[BGP_ATTR_ECOM_ONCE_DF_ELECTION] = { ECOMMUNITY_EVPN_SUBTYPE_DF_ELECTION, false },
 };
 
 /*
  * Copy the extended communities of the attribute (wire order) to out
- * without the repeats of bgp_attr_ecom_first_only. ecommunity_parse()
- * sorts, so this must happen on the raw octets. A trailing partial
- * community is copied as it is, ecommunity_parse() refuses it. Returns the
- * length copied.
+ * without the repeats of the first_only communities of bgp_attr_ecom_once,
+ * and count each of bgp_attr_ecom_once as received into count.
+ * ecommunity_parse() sorts, so this must happen on the raw octets. A
+ * trailing partial community is copied as it is, ecommunity_parse()
+ * refuses it. Returns the length copied.
  */
 static unsigned short bgp_attr_ecom_drop_repeats(const uint8_t *in, unsigned short length,
-						 uint8_t *out)
+						 uint8_t *out,
+						 unsigned int count[BGP_ATTR_ECOM_ONCE_MAX])
 {
-	bool seen[array_size(bgp_attr_ecom_first_only)] = {};
 	unsigned short whole = length - length % ECOMMUNITY_SIZE;
 	unsigned short len = 0;
 
@@ -3520,11 +3536,12 @@ static unsigned short bgp_attr_ecom_drop_repeats(const uint8_t *in, unsigned sho
 		const uint8_t *val = in + i;
 		bool repeat = false;
 
-		for (size_t k = 0; val[0] == ECOMMUNITY_ENCODE_EVPN && k < array_size(seen); k++) {
-			if (val[1] != bgp_attr_ecom_first_only[k])
+		for (size_t k = 0; val[0] == ECOMMUNITY_ENCODE_EVPN && k < BGP_ATTR_ECOM_ONCE_MAX;
+		     k++) {
+			if (val[1] != bgp_attr_ecom_once[k].subtype)
 				continue;
-			repeat = seen[k];
-			seen[k] = true;
+			repeat = count[k] && bgp_attr_ecom_once[k].first_only;
+			count[k]++;
 		}
 		if (repeat)
 			continue;
@@ -3546,7 +3563,9 @@ bgp_attr_ext_communities(struct bgp_attr_parser_args *args)
 	bool proxy = false;
 	struct ecommunity *ecomm;
 	bgp_encap_types tun_type = BGP_ENCAP_TYPE_VXLAN;/*Default tunnel type*/
-	uint8_t df_alg;
+	uint8_t df_alg = EVPN_MH_DF_ALG_SERVICE_CARVING;
+	uint16_t df_pref = 0;
+	unsigned int count[BGP_ATTR_ECOM_ONCE_MAX] = {};
 	struct ethaddr rmac;
 	unsigned short len;
 	uint8_t *val;
@@ -3559,7 +3578,7 @@ bgp_attr_ext_communities(struct bgp_attr_parser_args *args)
 	}
 
 	val = XMALLOC(MTYPE_TMP, length);
-	len = bgp_attr_ecom_drop_repeats(stream_pnt(connection->curr), length, val);
+	len = bgp_attr_ecom_drop_repeats(stream_pnt(connection->curr), length, val, count);
 	ecomm = ecommunity_parse(val, len,
 				 CHECK_FLAG(peer->flags, PEER_FLAG_DISABLE_LINK_BW_ENCODING_IEEE));
 	XFREE(MTYPE_TMP, val);
@@ -3574,8 +3593,14 @@ bgp_attr_ext_communities(struct bgp_attr_parser_args *args)
 		return bgp_attr_malformed(args, BGP_NOTIFY_UPDATE_OPT_ATTR_ERR,
 					  args->total);
 
-	/* Extract DF election preference and  mobility sequence number */
-	bgp_attr_set_df_pref(attr, bgp_attr_df_pref_from_ec(attr, &df_alg));
+	/*
+	 * The DF election algorithm and preference of the ES route. Several DF
+	 * Election communities read as none: algorithm 0, no capabilities (RFC
+	 * 8584 2.2).
+	 */
+	if (count[BGP_ATTR_ECOM_ONCE_DF_ELECTION] <= 1)
+		df_pref = bgp_attr_df_pref_from_ec(attr, &df_alg);
+	bgp_attr_set_df_pref(attr, df_pref);
 	bgp_attr_set_df_alg(attr, df_alg);
 
 	/* Extract MAC mobility sequence number, if any. */
