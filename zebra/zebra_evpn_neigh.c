@@ -884,13 +884,17 @@ struct zebra_neigh *zebra_evpn_proc_sync_neigh_update(struct zebra_evpn *zevpn,
 	}
 
 	/* Mark Router flag (R-bit) */
+	n->rem_arp_nd = arp_nd;
 	if (is_router)
 		SET_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
 	else
 		UNSET_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
 
-	if (old_router != is_router)
+	/* the kernel's entry and the R of the route BGP has for it */
+	if (old_router != is_router) {
 		inform_dataplane = true;
+		inform_bgp = true;
+	}
 
 	new_bgp_ready = zebra_evpn_neigh_is_ready_for_bgp(n);
 	if (old_bgp_ready != new_bgp_ready)
@@ -1787,6 +1791,21 @@ void zebra_evpn_clear_dup_neigh_hash(struct zebra_evpn *zevpn, struct zebra_neig
 /*
  * Print a specific neighbor entry.
  */
+/*
+ * routerFlag: the R zebra gives the neighbor (NTF_ROUTER). arpNdCommunity,
+ * of a neighbor from a peer's route (remote, or the ES peer's of a sync
+ * neighbor): whether that route carried the ARP/ND community, else the R
+ * is the Default Gateway community's or the default's.
+ */
+static void zebra_evpn_neigh_json_arp_nd(const struct zebra_neigh *n, json_object *json)
+{
+	json_object_boolean_add(json, "routerFlag",
+				!!CHECK_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG));
+	if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE | ZEBRA_NEIGH_ALL_PEER_FLAGS))
+		json_object_boolean_add(json, "arpNdCommunity",
+					!!CHECK_FLAG(n->rem_arp_nd, ZEBRA_MACIP_ARP_ND_SEND));
+}
+
 void zebra_evpn_print_neigh(const struct zebra_neigh *n, void *ctxt, json_object *json)
 {
 	struct vty *vty;
@@ -1899,6 +1918,8 @@ void zebra_evpn_print_neigh(const struct zebra_neigh *n, void *ctxt, json_object
 			flags_present = true;
 		}
 	}
+	if (json)
+		zebra_evpn_neigh_json_arp_nd(n, json);
 	if (json == NULL) {
 		if (flags_present)
 			vty_out(vty, "\n");
@@ -1989,6 +2010,7 @@ void zebra_evpn_print_neigh_hash(struct neigh_walk_ctx *wctx, const struct zebra
 			json_object_string_add(json_row, "mac", buf1);
 			if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB))
 				json_object_boolean_true_add(json_row, "irb");
+			zebra_evpn_neigh_json_arp_nd(n, json_row);
 			json_object_int_add(json_row, "localSequence",
 					    n->loc_seq);
 			json_object_int_add(json_row, "remoteSequence",
@@ -2036,6 +2058,7 @@ void zebra_evpn_print_neigh_hash(struct neigh_walk_ctx *wctx, const struct zebra
 							&n->r_vtep_ip);
 			if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB))
 				json_object_boolean_true_add(json_row, "irb");
+			zebra_evpn_neigh_json_arp_nd(n, json_row);
 			json_object_int_add(json_row, "localSequence",
 					    n->loc_seq);
 			json_object_int_add(json_row, "remoteSequence",
@@ -2231,6 +2254,7 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, struct zebra_vr
 
 	/* Update seq number. */
 	n->rem_seq = seq;
+	n->rem_arp_nd = arp_nd;
 }
 
 /*

@@ -95,6 +95,12 @@ struct zebra_neigh {
 	 * A host's is derived when it is sent, see zebra_evpn_neigh_arp_nd().
 	 */
 	uint8_t irb_arp_nd;
+	/*
+	 * ZEBRA_MACIP_ARP_ND_* the peer's route carried: of a remote
+	 * neighbor, or of the ES peer's route of a sync neighbor. Its router
+	 * flag follows from it, see zebra_evpn_rcv_router().
+	 */
+	uint8_t rem_arp_nd;
 
 	enum zebra_neigh_state state;
 

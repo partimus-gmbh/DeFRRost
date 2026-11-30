@@ -632,7 +632,9 @@ bool zebra_evpn_rcv_router(const struct zebra_evpn *zevpn, const struct ipaddr *
 		return false;
 	if (CHECK_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_SEND))
 		return !!CHECK_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_ROUTER);
-	return !!CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_GW);
+	if (CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_GW))
+		return true;
+	return zsvc_vni_arp_nd_default_router(zevpn->vni);
 }
 
 bool zebra_evpn_rcv_mac_is_remote_static(const struct zebra_evpn *zevpn,
@@ -678,23 +680,47 @@ static void zebra_evpn_rcv_default_gateway_apply(struct zebra_evpn *zevpn)
 	darr_free(rs);
 }
 
-static void zebra_evpn_rcv_default_gateway_reconcile_evpn(struct hash_bucket *bucket, void *arg)
+/*
+ * The routes kept whose neighbor takes the default R (IPv6, neither an
+ * ARP/ND nor the Default Gateway community, see zebra_evpn_rcv_router())
+ * under the default now, through the same step as a route update: a
+ * remote or sync neighbor whose R changes is installed again.
+ */
+static void zebra_evpn_rcv_default_router_apply(struct zebra_evpn *zevpn)
+{
+	struct zebra_evpn_rcv_route **rs = NULL, **rp, *r;
+
+	frr_each (zebra_evpn_rcv_bymac, &zevpn->rcv.bymac, r)
+		if (IS_IPADDR_V6(&r->ip) && !CHECK_FLAG(r->arp_nd, ZEBRA_MACIP_ARP_ND_SEND) &&
+		    !CHECK_FLAG(r->flags, ZEBRA_MACIP_TYPE_GW))
+			*darr_append(rs) = r;
+	darr_foreach_p (rs, rp)
+		zebra_evpn_rcv_route_apply(zevpn, *rp, NULL);
+	darr_free(rs);
+}
+
+static void zebra_evpn_rcv_settings_reconcile_evpn(struct hash_bucket *bucket, void *arg)
 {
 	struct zebra_evpn *zevpn = bucket->data;
 	bool as_static = zsvc_vni_default_gateway_as_static(zevpn->vni);
+	bool router = zsvc_vni_arp_nd_default_router(zevpn->vni);
 
-	if (as_static == zevpn->rcv.default_gateway_as_static)
-		return;
-	zevpn->rcv.default_gateway_as_static = as_static;
-	zebra_evpn_rcv_default_gateway_apply(zevpn);
+	if (as_static != zevpn->rcv.default_gateway_as_static) {
+		zevpn->rcv.default_gateway_as_static = as_static;
+		zebra_evpn_rcv_default_gateway_apply(zevpn);
+	}
+	if (router != zevpn->rcv.default_router) {
+		zevpn->rcv.default_router = router;
+		zebra_evpn_rcv_default_router_apply(zevpn);
+	}
 }
 
-void zebra_evpn_rcv_default_gateway_reconcile(void)
+void zebra_evpn_rcv_settings_reconcile(void)
 {
 	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
 
 	if (zvrf && zvrf->evpn_table)
-		hash_iterate(zvrf->evpn_table, zebra_evpn_rcv_default_gateway_reconcile_evpn, NULL);
+		hash_iterate(zvrf->evpn_table, zebra_evpn_rcv_settings_reconcile_evpn, NULL);
 }
 
 void zebra_evpn_rcv_local_claim(struct zebra_evpn *zevpn, const struct ethaddr *mac,
@@ -709,6 +735,7 @@ void zebra_evpn_rcv_init(struct zebra_evpn *zevpn)
 	zebra_evpn_rcv_routes_init(&zevpn->rcv.routes);
 	zebra_evpn_rcv_bymac_init(&zevpn->rcv.bymac);
 	zevpn->rcv.default_gateway_as_static = zsvc_vni_default_gateway_as_static(zevpn->vni);
+	zevpn->rcv.default_router = zsvc_vni_arp_nd_default_router(zevpn->vni);
 }
 
 static void zebra_evpn_rcv_mac_free(struct zebra_evpn_rcv_mac *m)

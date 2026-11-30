@@ -1470,6 +1470,12 @@ bool zsvc_vni_arp_nd_hosts(vni_t vni)
 	return zsvc_setting(zsvc_vni_domain(vni), ZSVC_SET_ND_SEND, NULL) == ZSVC_ND_SEND_ALWAYS;
 }
 
+bool zsvc_vni_arp_nd_default_router(vni_t vni)
+{
+	return zsvc_setting(zsvc_vni_domain(vni), ZSVC_SET_ND_DEFAULT_ROUTER, NULL) ==
+	       ZSVC_ND_ROUTER;
+}
+
 bool zsvc_vni_default_gateway_as_static(vni_t vni)
 {
 	return zsvc_setting(zsvc_vni_domain(vni), ZSVC_SET_DG_RECEIVE, NULL) == ZSVC_DG_AS_STATIC;
@@ -2206,7 +2212,7 @@ static void zsvc_nd_none_check(void)
  */
 static void zsvc_settings_changed(void)
 {
-	zebra_evpn_rcv_default_gateway_reconcile();
+	zebra_evpn_rcv_settings_reconcile();
 	zebra_evpn_neigh_arp_nd_reconcile();
 	zsvc_nd_none_check();
 }

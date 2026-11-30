@@ -120,6 +120,12 @@ extern bool zsvc_vni_default_gateway_as_static(vni_t vni);
  * VNI no single bridge domain uses).
  */
 extern bool zsvc_vni_arp_nd_hosts(vni_t vni);
+/*
+ * Whether a peer's IPv6 route without an ARP/ND community makes a router
+ * in the VNI: evpn/arp-nd-community/default-router-flag router (the
+ * node's value for a VNI no single bridge domain uses).
+ */
+extern bool zsvc_vni_arp_nd_default_router(vni_t vni);
 
 /* Free all frr-services objects at shutdown. */
 extern void zebra_services_terminate(void);

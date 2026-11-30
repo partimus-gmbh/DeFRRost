@@ -53,8 +53,8 @@ extern "C" {
  * outcome out before the new one goes in: a new route for the same
  * address or MAC, an ownership change (zebra_evpn_rcv_owner_changed(): a
  * device takes or gives up a MAC, an IRB set its MAC or address), a
- * Default Gateway policy change. A refused route thus takes out the
- * binding it replaces.
+ * change of a receive setting (zebra_evpn_rcv_settings_reconcile()). A
+ * refused route thus takes out the binding it replaces.
  *
  * A device MAC belongs to this node while the kernel has the device, up
  * or down (zebra_evpn_rcv_if_update()).
@@ -140,6 +140,7 @@ struct zebra_evpn_rcv {
 	struct zebra_evpn_rcv_routes_head routes;
 	struct zebra_evpn_rcv_bymac_head bymac;
 	bool default_gateway_as_static; /* the policy the remote MACs have */
+	bool default_router;		/* the default R the remote neighbors have */
 };
 
 extern void zebra_evpn_rcv_init(struct zebra_evpn *zevpn);
@@ -219,15 +220,19 @@ extern bool zebra_evpn_rcv_mac_is_remote_static(const struct zebra_evpn *zevpn,
  * remote and sync entries, flags and arp_nd (ZEBRA_MACIP_ARP_ND_*) as
  * the route carried them: IPv6 only. The ARP/ND community's R if the
  * route carries one (RFC 9047 3.2), else a router if it carries the
- * Default Gateway community (RFC 7432 7.8), else a host.
+ * Default Gateway community (RFC 7432 7.8), else the bridge domain's
+ * default (frr-services evpn/arp-nd-community/default-router-flag).
  */
 extern bool zebra_evpn_rcv_router(const struct zebra_evpn *zevpn, const struct ipaddr *ip,
 				  uint8_t flags, uint8_t arp_nd);
 
-/* The knob changed somewhere: apply the policy to the routes kept with
- * the community in every EVPN whose policy differs from the one they were
- * installed with. */
-extern void zebra_evpn_rcv_default_gateway_reconcile(void);
+/*
+ * A receive setting changed somewhere (evpn/default-gateway-community/
+ * receive, evpn/arp-nd-community/default-router-flag): in every EVPN whose
+ * value differs from the one its routes were installed with, apply it to
+ * the routes kept that it decides for.
+ */
+extern void zebra_evpn_rcv_settings_reconcile(void);
 
 /* The kernel has the device or lost it, or its MAC changed. */
 extern void zebra_evpn_rcv_if_update(struct interface *ifp);
