@@ -1203,12 +1203,34 @@ struct bgp_dest *bgp_evpn_vni_node_lookup(const struct bgpevpn *vpn,
 }
 
 /*
- * Add (update) or delete MACIP from zebra.
+ * The ARP/ND community of a route's evpn_flags as ZEBRA_MACIP_ARP_ND_*:
+ * what a peer's route carried, for zebra to decide the neighbor's router
+ * flag.
+ */
+static uint8_t bgp_evpn_arp_nd_zapi(uint8_t evpn_flags)
+{
+	uint8_t arp_nd = 0;
+
+	if (!CHECK_FLAG(evpn_flags, ATTR_EVPN_FLAG_ARP_ND))
+		return 0;
+	SET_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_SEND);
+	if (CHECK_FLAG(evpn_flags, ATTR_EVPN_FLAG_ROUTER))
+		SET_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_ROUTER);
+	if (CHECK_FLAG(evpn_flags, ATTR_EVPN_FLAG_OVERRIDE))
+		SET_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_OVERRIDE);
+	if (CHECK_FLAG(evpn_flags, ATTR_EVPN_FLAG_IMMUTABLE))
+		SET_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_IMMUTABLE);
+	return arp_nd;
+}
+
+/*
+ * Add (update) or delete MACIP from zebra. arp_nd (ZEBRA_MACIP_ARP_ND_*):
+ * the ARP/ND community of the route, add only.
  */
 static enum zclient_send_status
 bgp_zebra_send_remote_macip(struct bgp *bgp, struct bgpevpn *vpn, const struct prefix_evpn *p,
 			    const struct ethaddr *mac, struct ipaddr *remote_vtep_ip, int add,
-			    uint8_t flags, uint32_t seq, const esi_t *esi)
+			    uint8_t flags, uint8_t arp_nd, uint32_t seq, const esi_t *esi)
 {
 	struct stream *s;
 	uint16_t ipa_len;
@@ -1273,6 +1295,7 @@ bgp_zebra_send_remote_macip(struct bgp *bgp, struct bgpevpn *vpn, const struct p
 		stream_putc(s, flags);
 		stream_putl(s, seq);
 		stream_put(s, esi, sizeof(esi_t));
+		stream_putc(s, arp_nd);
 	}
 
 	stream_putw_at(s, 0, stream_get_endp(s));
@@ -1284,12 +1307,10 @@ bgp_zebra_send_remote_macip(struct bgp *bgp, struct bgpevpn *vpn, const struct p
 			esi_to_str(esi, esi_buf, sizeof(esi_buf));
 		else
 			snprintf(esi_buf, sizeof(esi_buf), "-");
-		zlog_debug(
-			"Tx %s MACIP, VNI %u MAC %pEA IP %pIA flags 0x%x seq %u remote VTEP %pIA esi %s",
-			add ? "ADD" : "DEL", (vpn ? vpn->vni : 0),
-			(mac ? mac : &p->prefix.macip_addr.mac),
-			&p->prefix.macip_addr.ip, flags, seq, remote_vtep_ip,
-			esi_buf);
+		zlog_debug("Tx %s MACIP, VNI %u MAC %pEA IP %pIA flags 0x%x arp-nd 0x%x seq %u remote VTEP %pIA esi %s",
+			   add ? "ADD" : "DEL", (vpn ? vpn->vni : 0),
+			   (mac ? mac : &p->prefix.macip_addr.mac), &p->prefix.macip_addr.ip,
+			   flags, arp_nd, seq, remote_vtep_ip, esi_buf);
 	}
 
 	frrtrace(5, frr_bgp, evpn_mac_ip_zsend, add, vpn, p, remote_vtep_ip,
@@ -1460,12 +1481,13 @@ static void build_evpn_route_extcomm(struct bgpevpn *vpn, struct attr *attr, int
 		ecommunity_append_val_unchecked(ecom, &eval_tmp);
 	}
 
+	/*
+	 * The ARP/ND community as zebra chose it. A proxy route carries one
+	 * in any case, the only carrier of the proxy flag.
+	 */
 	proxy = !!(bgp_attr_get_es_flags(attr) & ATTR_ES_PROXY_ADVERT);
-	if (CHECK_FLAG(bgp_attr_get_evpn_flags(attr), ATTR_EVPN_FLAG_ROUTER) || proxy) {
-		encode_na_flag_extcomm(&eval_tmp,
-				       CHECK_FLAG(bgp_attr_get_evpn_flags(attr),
-						  ATTR_EVPN_FLAG_ROUTER),
-				       proxy);
+	if (CHECK_FLAG(bgp_attr_get_evpn_flags(attr), ATTR_EVPN_FLAG_ARP_ND) || proxy) {
+		encode_na_flag_extcomm(&eval_tmp, bgp_attr_get_evpn_flags(attr), proxy);
 		ecommunity_append_val_unchecked(ecom, &eval_tmp);
 	}
 
@@ -1544,6 +1566,7 @@ enum zclient_send_status evpn_zebra_install(struct bgp *bgp, struct bgpevpn *vpn
 					    struct bgp_path_info *pi)
 {
 	uint8_t flags;
+	uint8_t arp_nd = 0;
 	int flood_control = VXLAN_FLOOD_DISABLED;
 	uint32_t seq;
 	enum zclient_send_status ret = ZCLIENT_SEND_SUCCESS;
@@ -1558,9 +1581,7 @@ enum zclient_send_status evpn_zebra_install(struct bgp *bgp, struct bgpevpn *vpn
 			if (CHECK_FLAG(bgp_attr_get_evpn_flags(pi->attr),
 				       ATTR_EVPN_FLAG_DEFAULT_GW))
 				SET_FLAG(flags, ZEBRA_MACIP_TYPE_GW);
-			if (is_evpn_prefix_ipaddr_v6(p) &&
-			    CHECK_FLAG(bgp_attr_get_evpn_flags(pi->attr), ATTR_EVPN_FLAG_ROUTER))
-				SET_FLAG(flags, ZEBRA_MACIP_TYPE_ROUTER_FLAG);
+			arp_nd = bgp_evpn_arp_nd_zapi(bgp_attr_get_evpn_flags(pi->attr));
 
 			seq = bgp_attr_get_mm_seqnum(pi->attr);
 			/* If local ES notify zebra that this is a sync path.
@@ -1589,19 +1610,20 @@ enum zclient_send_status evpn_zebra_install(struct bgp *bgp, struct bgpevpn *vpn
 				 * for MM seq syncing
 				 */
 				seq = bgp_evpn_attr_get_sync_seq(pi->attr);
-				/* if any of the paths from the peer have the
-				 * ROUTER flag set install the local entry as a
-				 * router entry
-				 */
-				if (is_evpn_prefix_ipaddr_v6(p) &&
-				    CHECK_FLAG(bgp_attr_get_es_flags(pi->attr),
-					       ATTR_ES_PEER_ROUTER))
-					SET_FLAG(flags, ZEBRA_MACIP_TYPE_ROUTER_FLAG);
 				/*
-				 * the peer's static flag and Default Gateway
-				 * community, as with the peer's own path: zebra
-				 * does not sync a peer's static entry
+				 * the peer's ARP/ND community, static flag and
+				 * Default Gateway community, as with the peer's
+				 * own path: zebra decides the router flag of
+				 * the sync entry and does not sync a peer's
+				 * static entry
 				 */
+				if (CHECK_FLAG(bgp_attr_get_es_flags(pi->attr),
+					       ATTR_ES_PEER_ARP_ND)) {
+					SET_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_SEND);
+					if (CHECK_FLAG(bgp_attr_get_es_flags(pi->attr),
+						       ATTR_ES_PEER_ROUTER))
+						SET_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_ROUTER);
+				}
 				if (CHECK_FLAG(bgp_attr_get_es_flags(pi->attr),
 					       ATTR_ES_PEER_STICKY))
 					SET_FLAG(flags, ZEBRA_MACIP_TYPE_STICKY);
@@ -1627,14 +1649,13 @@ enum zclient_send_status evpn_zebra_install(struct bgp *bgp, struct bgpevpn *vpn
 			break;
 		}
 
-		ret = bgp_zebra_send_remote_macip(
-			bgp, vpn, p,
-			(is_evpn_prefix_ipaddr_none(p)
-				 ? NULL /* MAC update */
-				 : evpn_type2_path_info_get_mac(
-					   pi) /* MAC-IP update */),
-			&vtep_ip, 1, flags, seq,
-			bgp_evpn_attr_get_esi(pi->attr));
+		ret = bgp_zebra_send_remote_macip(bgp, vpn, p,
+						  (is_evpn_prefix_ipaddr_none(p)
+							   ? NULL /* MAC update */
+							   : evpn_type2_path_info_get_mac(
+								     pi) /* MAC-IP update */),
+						  &vtep_ip, 1, flags, arp_nd, seq,
+						  bgp_evpn_attr_get_esi(pi->attr));
 	} else if (p->prefix.route_type == BGP_EVPN_AD_ROUTE) {
 		ret = bgp_evpn_remote_es_evi_add(bgp, vpn, p, pi);
 	} else {
@@ -1687,14 +1708,13 @@ enum zclient_send_status evpn_zebra_uninstall(struct bgp *bgp,
 	}
 
 	if (p->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE)
-		ret = bgp_zebra_send_remote_macip(
-			bgp, vpn, p,
-			(is_evpn_prefix_ipaddr_none(p)
-				 ? NULL /* MAC update */
-				 : evpn_type2_path_info_get_mac(
-					   pi) /* MAC-IP update */),
-			(is_sync ? &zero_vtep_ip : &vtep_ip), 0, 0, 0,
-			NULL);
+		ret = bgp_zebra_send_remote_macip(bgp, vpn, p,
+						  (is_evpn_prefix_ipaddr_none(p)
+							   ? NULL /* MAC update */
+							   : evpn_type2_path_info_get_mac(
+								     pi) /* MAC-IP update */),
+						  (is_sync ? &zero_vtep_ip : &vtep_ip), 0, 0, 0, 0,
+						  NULL);
 	else if (p->prefix.route_type == BGP_EVPN_AD_ROUTE)
 		ret = bgp_evpn_remote_es_evi_del(bgp, vpn, p, pi);
 	else
@@ -2291,9 +2311,10 @@ static void bgp_evpn_get_sync_info(struct bgp *bgp, const esi_t *esi, struct bgp
 		if (CHECK_FLAG(bgp_attr_get_evpn_flags(second_best_path->attr),
 			       ATTR_EVPN_FLAG_ROUTER))
 			*peer_router = true;
-		/* the peer's static flag and Default Gateway community */
+		/* the peer's static flag, Default Gateway and ARP/ND community */
 		*peer_evpn_flags = bgp_attr_get_evpn_flags(second_best_path->attr) &
-				   (ATTR_EVPN_FLAG_STICKY | ATTR_EVPN_FLAG_DEFAULT_GW);
+				   (ATTR_EVPN_FLAG_STICKY | ATTR_EVPN_FLAG_DEFAULT_GW |
+				    ATTR_EVPN_FLAG_ARP_ND);
 
 		/* we use both proxy and non-proxy imports to
 		 * determine the max sync sequence
@@ -2356,6 +2377,10 @@ static void update_evpn_route_entry_sync_info(struct bgp *bgp,
 				SET_FLAG(es_flags, ATTR_ES_PEER_DEFAULT_GW);
 			else
 				UNSET_FLAG(es_flags, ATTR_ES_PEER_DEFAULT_GW);
+			if (CHECK_FLAG(peer_evpn_flags, ATTR_EVPN_FLAG_ARP_ND))
+				SET_FLAG(es_flags, ATTR_ES_PEER_ARP_ND);
+			else
+				UNSET_FLAG(es_flags, ATTR_ES_PEER_ARP_ND);
 			bgp_attr_set_es_flags(attr, es_flags);
 
 			if (BGP_DEBUG(evpn_mh, EVPN_MH_RT)) {
@@ -2383,8 +2408,10 @@ static void update_evpn_route_entry_sync_info(struct bgp *bgp,
 		bgp_attr_set_mm_sync_seqnum(attr, 0);
 		UNSET_FLAG(es_flags, ATTR_ES_PEER_ACTIVE);
 		UNSET_FLAG(es_flags, ATTR_ES_PEER_PROXY);
+		UNSET_FLAG(es_flags, ATTR_ES_PEER_ROUTER);
 		UNSET_FLAG(es_flags, ATTR_ES_PEER_STICKY);
 		UNSET_FLAG(es_flags, ATTR_ES_PEER_DEFAULT_GW);
+		UNSET_FLAG(es_flags, ATTR_ES_PEER_ARP_ND);
 		bgp_attr_set_es_flags(attr, es_flags);
 	}
 }
@@ -2649,9 +2676,8 @@ evpn_cleanup_local_non_best_route(struct bgp *bgp, struct bgpevpn *vpn,
  * Create or update EVPN route (of type based on prefix) for specified VNI
  * and schedule for processing.
  */
-static int update_evpn_route(struct bgp *bgp, struct bgpevpn *vpn,
-			     struct prefix_evpn *p, uint8_t flags,
-			     uint32_t seq, esi_t *esi)
+static int update_evpn_route(struct bgp *bgp, struct bgpevpn *vpn, struct prefix_evpn *p,
+			     uint8_t flags, uint8_t arp_nd, uint32_t seq, esi_t *esi)
 {
 	struct bgp_dest *dest;
 	struct attr attr;
@@ -2679,8 +2705,15 @@ static int update_evpn_route(struct bgp *bgp, struct bgpevpn *vpn,
 		SET_FLAG(evpn_flags, ATTR_EVPN_FLAG_STICKY);
 	if (CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_GW))
 		SET_FLAG(evpn_flags, ATTR_EVPN_FLAG_DEFAULT_GW);
-	if (CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_ROUTER_FLAG))
-		SET_FLAG(evpn_flags, ATTR_EVPN_FLAG_ROUTER);
+	if (CHECK_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_SEND)) {
+		SET_FLAG(evpn_flags, ATTR_EVPN_FLAG_ARP_ND);
+		if (CHECK_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_ROUTER))
+			SET_FLAG(evpn_flags, ATTR_EVPN_FLAG_ROUTER);
+		if (CHECK_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_OVERRIDE))
+			SET_FLAG(evpn_flags, ATTR_EVPN_FLAG_OVERRIDE);
+		if (CHECK_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_IMMUTABLE))
+			SET_FLAG(evpn_flags, ATTR_EVPN_FLAG_IMMUTABLE);
+	}
 	bgp_attr_set_evpn_flags(&attr, evpn_flags);
 	if (CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_PROXY_ADVERT))
 		SET_FLAG(es_flags, ATTR_ES_PROXY_ADVERT);
@@ -3011,13 +3044,8 @@ void bgp_evpn_update_type2_route_entry(struct bgp *bgp, struct bgpevpn *vpn,
 	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
 	bgp_evpn_vtep_ip_to_attr_nh(&vpn->originator_ip, &attr);
 	es_flags = bgp_attr_get_es_flags(local_pi->attr);
+	/* the ARP/ND community's flags are zebra's, kept as they are */
 	evpn_flags = bgp_attr_get_evpn_flags(local_pi->attr);
-
-	if (CHECK_FLAG(evpn_flags, ATTR_EVPN_FLAG_DEFAULT_GW)) {
-		SET_FLAG(evpn_flags, ATTR_EVPN_FLAG_DEFAULT_GW);
-		if (is_evpn_prefix_ipaddr_v6(&evp))
-			SET_FLAG(evpn_flags, ATTR_EVPN_FLAG_ROUTER);
-	}
 	bgp_attr_set_evpn_flags(&attr, evpn_flags);
 	bgp_attr_set_esi(&attr, bgp_attr_get_esi(local_pi->attr));
 	/*
@@ -3368,7 +3396,7 @@ int update_routes_for_vni(struct bgp *bgp, struct bgpevpn *vpn)
 	if (bgp_evpn_vni_flood_mode_get(bgp, vpn)
 				== VXLAN_FLOOD_HEAD_END_REPL) {
 		build_evpn_type3_prefix(&p, &vpn->originator_ip);
-		ret = update_evpn_route(bgp, vpn, &p, 0, 0, NULL);
+		ret = update_evpn_route(bgp, vpn, &p, 0, 0, 0, NULL);
 		if (ret)
 			return ret;
 	}
@@ -5610,7 +5638,7 @@ static void advertise_withdraw_type3(struct hash_bucket *bucket, void *data)
 	 */
 	if (flood_control == VXLAN_FLOOD_HEAD_END_REPL) {
 		build_evpn_type3_prefix(&p, &vpn->originator_ip);
-		if (update_evpn_route(bgp, vpn, &p, 0, 0, NULL))
+		if (update_evpn_route(bgp, vpn, &p, 0, 0, 0, NULL))
 			flog_err(EC_BGP_EVPN_ROUTE_CREATE,
 				 "Type3 route creation failure for VNI %u", vpn->vni);
 	} else if (flood_control == VXLAN_FLOOD_DISABLED) {
@@ -8480,8 +8508,8 @@ int bgp_evpn_local_macip_del(struct bgp *bgp, vni_t vni, struct ethaddr *mac,
 /*
  * Handle add of a local MACIP.
  */
-int bgp_evpn_local_macip_add(struct bgp *bgp, vni_t vni, struct ethaddr *mac,
-		struct ipaddr *ip, uint8_t flags, uint32_t seq, esi_t *esi)
+int bgp_evpn_local_macip_add(struct bgp *bgp, vni_t vni, struct ethaddr *mac, struct ipaddr *ip,
+			     uint8_t flags, uint8_t arp_nd, uint32_t seq, esi_t *esi)
 {
 	struct bgpevpn *vpn;
 	struct prefix_evpn p;
@@ -8497,7 +8525,7 @@ int bgp_evpn_local_macip_add(struct bgp *bgp, vni_t vni, struct ethaddr *mac,
 
 	/* Create EVPN type-2 route and schedule for processing. */
 	build_evpn_type2_prefix(&p, mac, ip);
-	if (update_evpn_route(bgp, vpn, &p, flags, seq, esi) == 0) {
+	if (update_evpn_route(bgp, vpn, &p, flags, arp_nd, seq, esi) == 0) {
 		struct bgp_dest *dest = bgp_evpn_vni_node_lookup(vpn, &p, NULL);
 		struct bgp_path_info *pi = dest ? bgp_evpn_local_type2_path(bgp, dest) : NULL;
 
@@ -9343,7 +9371,7 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 	if (bgp_evpn_vni_flood_mode_get(bgp, vpn)
 			== VXLAN_FLOOD_HEAD_END_REPL) {
 		build_evpn_type3_prefix(&p, &vpn->originator_ip);
-		if (update_evpn_route(bgp, vpn, &p, 0, 0, NULL)) {
+		if (update_evpn_route(bgp, vpn, &p, 0, 0, 0, NULL)) {
 			flog_err(EC_BGP_EVPN_ROUTE_CREATE,
 				 "%u: Type3 route creation failure for VNI %u",
 				 bgp->vrf_id, vni);

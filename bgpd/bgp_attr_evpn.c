@@ -277,7 +277,10 @@ uint32_t bgp_attr_mac_mobility_seqnum(struct attr *attr)
 }
 
 /*
- * return true if attr contains router flag extended community
+ * The ARP/ND community of a received route (RFC 9047 2) in its evpn_flags:
+ * ATTR_EVPN_FLAG_ARP_ND if it carries one, and its R, O and I. proxy: the
+ * proxy flag of draft-rbickhart-evpn-ip-mac-proxy-adv. One is left at
+ * most, the first on the wire (bgp_attr_ext_communities()).
  */
 void bgp_attr_evpn_na_flag(struct attr *attr, bool *proxy)
 {
@@ -290,7 +293,6 @@ void bgp_attr_evpn_na_flag(struct attr *attr, bool *proxy)
 	if (!ecom || !ecom->size)
 		return;
 
-	/* If there is a evpn na extendd community set router_flag */
 	for (i = 0; i < ecom->size; i++) {
 		uint8_t *pnt;
 		uint8_t type, sub_type;
@@ -303,11 +305,15 @@ void bgp_attr_evpn_na_flag(struct attr *attr, bool *proxy)
 		    sub_type == ECOMMUNITY_EVPN_SUBTYPE_ND) {
 			val = *pnt++;
 
-			if (CHECK_FLAG(val, ECOMMUNITY_EVPN_SUBTYPE_ND_ROUTER_FLAG)) {
-				evpn_flags = bgp_attr_get_evpn_flags(attr);
+			evpn_flags = bgp_attr_get_evpn_flags(attr);
+			SET_FLAG(evpn_flags, ATTR_EVPN_FLAG_ARP_ND);
+			if (CHECK_FLAG(val, ECOMMUNITY_EVPN_SUBTYPE_ND_ROUTER_FLAG))
 				SET_FLAG(evpn_flags, ATTR_EVPN_FLAG_ROUTER);
-				bgp_attr_set_evpn_flags(attr, evpn_flags);
-			}
+			if (CHECK_FLAG(val, ECOMMUNITY_EVPN_SUBTYPE_ND_OVERRIDE_FLAG))
+				SET_FLAG(evpn_flags, ATTR_EVPN_FLAG_OVERRIDE);
+			if (CHECK_FLAG(val, ECOMMUNITY_EVPN_SUBTYPE_ND_IMMUTABLE_FLAG))
+				SET_FLAG(evpn_flags, ATTR_EVPN_FLAG_IMMUTABLE);
+			bgp_attr_set_evpn_flags(attr, evpn_flags);
 
 			if (CHECK_FLAG(val, ECOMMUNITY_EVPN_SUBTYPE_PROXY_FLAG))
 				*proxy = true;
