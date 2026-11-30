@@ -58,14 +58,25 @@ def test_a_commit_of_two_bridge_domains_looks_at_the_devices_once():
     """A commit that changes the router advertisements of both bridge
     domains, both sending, makes zebra walk its interfaces once for the
     router advertisements and once for the routes, not once per bridge
-    domain."""
+    domain. zebra's debug log says what started each walk: device events
+    and reads in the same seconds walk too, they are not the commit's."""
     tgen = _tgen()
     leaf2 = tgen.gears["leaf2"]
     log = os.path.join(leaf2.gearlogdir, "zebra.log")
+    passes = ("router advertisements", "EVPN advertisement")
 
     def walks():
         with open(log) as f:
             return f.read().count("frr-services: device snapshot")
+
+    def commit_walks():
+        "{pass: walks a commit started}"
+        with open(log) as f:
+            text = f.read()
+        return {
+            p: text.count("frr-services: device snapshot for %s after a commit" % p)
+            for p in passes
+        }
 
     def settled():
         "The log stands still: read twice, one check apart."
@@ -80,7 +91,7 @@ def test_a_commit_of_two_bridge_domains_looks_at_the_devices_once():
         wait_sent(leaf2, 1, vni=vni)
     settled.last = -1
     expect(settled)
-    before = walks()
+    before = commit_walks()
     slower = {"max-interval": 5, "min-interval": 3}
     edit_ok(
         leaf2,
@@ -91,8 +102,13 @@ def test_a_commit_of_two_bridge_domains_looks_at_the_devices_once():
             vpls(200, irb200(dict(slower, prefix=[{"prefix": PREFIX200}]))),
         ),
     )
+    settled.last = -1
     expect(settled)
-    assert 1 <= walks() - before <= 2, (before, walks())
+    after = commit_walks()
+    assert {p: after[p] - before[p] for p in passes} == dict.fromkeys(passes, 1), (
+        before,
+        after,
+    )
 
 
 def test_a_device_change_the_binding_does_not_read_looks_at_no_device():
