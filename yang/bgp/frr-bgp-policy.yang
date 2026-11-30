@@ -1,0 +1,427 @@
+// SPDX-License-Identifier: BSD-2-Clause
+module frr-bgp-policy {
+  yang-version 1.1;
+  namespace "http://frrouting.org/yang/bgp-policy";
+  prefix frr-bgp-policy;
+
+  import frr-cli {
+    prefix frr-cli;
+  }
+  import frr-vpn-types {
+    prefix frr-vpn-types;
+  }
+
+  frr-cli:model-driven;
+
+  organization
+    "FRRouting";
+  contact
+    "FRR Users List: <mailto:frog@lists.frrouting.org>
+     FRR Development List: <mailto:dev@lists.frrouting.org>";
+  description
+    "Lists of AS paths and communities that BGP route-maps and neighbors
+     match routes against, and display aliases of communities. They are
+     shared by all BGP instances.
+
+     Values are typed: a community is two 16-bit numbers or a well-known
+     name, a large community three 32-bit numbers, an extended community
+     a route target or route origin of frr-vpn-types. Regular
+     expressions are strings.
+
+     Copyright (c) 2026 Robin Christ for partimus GmbH
+
+     Redistribution and use in source and binary forms, with or without
+     modification, are permitted provided that the following conditions
+     are met:
+
+     1. Redistributions of source code must retain the above copyright notice,
+     this list of conditions and the following disclaimer.
+
+     2. Redistributions in binary form must reproduce the above copyright
+     notice, this list of conditions and the following disclaimer in the
+     documentation and/or other materials provided with the distribution.
+
+     THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+     \"AS IS\" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+     LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+     A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+     HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+     SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+     LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+     DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+     THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+     (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+     OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
+
+  revision 2026-12-04 {
+    description
+      "Initial revision, reshaped from proteus-bgp-filter.";
+  }
+
+  typedef list-name {
+    type string {
+      length "1..128";
+    }
+    description
+      "Name of a list. A number is a valid name.";
+  }
+
+  typedef well-known-community {
+    type enumeration {
+      enum no-export {
+        description
+          "NO_EXPORT (RFC 1997).";
+      }
+      enum no-advertise {
+        description
+          "NO_ADVERTISE (RFC 1997).";
+      }
+      enum local-as {
+        description
+          "NO_EXPORT_SUBCONFED (RFC 1997).";
+      }
+      enum no-peer {
+        description
+          "NOPEER (RFC 3765).";
+      }
+      enum blackhole {
+        description
+          "BLACKHOLE (RFC 7999).";
+      }
+      enum graceful-shutdown {
+        description
+          "GRACEFUL_SHUTDOWN (RFC 8326).";
+      }
+      enum accept-own {
+        description
+          "ACCEPT_OWN (RFC 7611).";
+      }
+      enum accept-own-nexthop {
+        description
+          "ACCEPT_OWN_NEXTHOP (draft-agrewal-idr-accept-own-nexthop).";
+      }
+      enum llgr-stale {
+        description
+          "LLGR_STALE (RFC 9494).";
+      }
+      enum no-llgr {
+        description
+          "NO_LLGR (RFC 9494).";
+      }
+      enum route-filter-v4 {
+        description
+          "ROUTE_FILTER_v4 (draft-l3vpn-legacy-rtc).";
+      }
+      enum route-filter-v6 {
+        description
+          "ROUTE_FILTER_v6.";
+      }
+      enum route-filter-translated-v4 {
+        description
+          "ROUTE_FILTER_TRANSLATED_v4.";
+      }
+      enum route-filter-translated-v6 {
+        description
+          "ROUTE_FILTER_TRANSLATED_v6.";
+      }
+    }
+    description
+      "A well-known community by name.";
+  }
+
+  grouping entry-action {
+    description
+      "Sequence and action of a list entry.";
+    leaf sequence {
+      type uint32 {
+        range "1..4294967295";
+      }
+      description
+        "Entries are tried in increasing order, the first match decides.";
+    }
+    leaf action {
+      type enumeration {
+        enum permit {
+          description
+            "A matching route passes.";
+        }
+        enum deny {
+          description
+            "A matching route is refused.";
+        }
+      }
+      mandatory true;
+      description
+        "What a match means.";
+    }
+  }
+
+  grouping list-type {
+    description
+      "Kind of a community list.";
+    leaf type {
+      type enumeration {
+        enum standard {
+          description
+            "Entries list values; a route matches an entry when it
+             carries all of them.";
+        }
+        enum expanded {
+          description
+            "Entries hold a regular expression matched against the
+             attribute's text.";
+        }
+      }
+      mandatory true;
+      description
+        "Kind of every entry of the list.";
+    }
+  }
+
+  grouping community-values {
+    description
+      "RFC 1997 communities.";
+    list community {
+      key "global-admin local-admin";
+      description
+        "A community '<global>:<local>'.";
+      leaf global-admin {
+        type uint16;
+        description
+          "High 16 bits, usually an AS.";
+      }
+      leaf local-admin {
+        type uint16;
+        description
+          "Low 16 bits.";
+      }
+    }
+    leaf-list well-known {
+      type well-known-community;
+      description
+        "Well-known communities.";
+    }
+  }
+
+  grouping large-community-values {
+    description
+      "RFC 8092 large communities.";
+    list large-community {
+      key "global-admin local-data-1 local-data-2";
+      description
+        "A large community '<global>:<local1>:<local2>'.";
+      leaf global-admin {
+        type uint32;
+        description
+          "Global administrator, usually an AS.";
+      }
+      leaf local-data-1 {
+        type uint32;
+        description
+          "Local data part 1.";
+      }
+      leaf local-data-2 {
+        type uint32;
+        description
+          "Local data part 2.";
+      }
+    }
+  }
+
+  container bgp-policy {
+    description
+      "BGP match lists and community aliases.";
+
+    list as-path-list {
+      key "name";
+      description
+        "A list of AS_PATH regular expressions.";
+      leaf name {
+        type list-name;
+        description
+          "Name.";
+      }
+      list entry {
+        key "sequence";
+        min-elements 1;
+        description
+          "One regular expression.";
+        uses entry-action;
+        leaf regex {
+          type string {
+            length "1..max";
+          }
+          mandatory true;
+          description
+            "Regular expression matched against the AS_PATH text, '_'
+             matching a delimiter.";
+        }
+      }
+    }
+
+    list community-list {
+      key "name";
+      description
+        "A list of RFC 1997 community matches.";
+      leaf name {
+        type list-name;
+        description
+          "Name.";
+      }
+      uses list-type;
+      list entry {
+        key "sequence";
+        min-elements 1;
+        must "../type = 'expanded' or ((community or well-known) and not(regex))" {
+          error-message "A standard entry holds at least one community and no regex.";
+        }
+        must "../type = 'standard' or (regex and not(community or well-known))" {
+          error-message "An expanded entry holds a regex and no values.";
+        }
+        description
+          "One match.";
+        uses entry-action;
+        uses community-values;
+        leaf regex {
+          type string {
+            length "1..max";
+          }
+          description
+            "Expanded lists: regular expression matched against the
+             communities' text.";
+        }
+      }
+    }
+
+    list large-community-list {
+      key "name";
+      description
+        "A list of RFC 8092 large community matches.";
+      leaf name {
+        type list-name;
+        description
+          "Name.";
+      }
+      uses list-type;
+      list entry {
+        key "sequence";
+        min-elements 1;
+        must "../type = 'expanded' or (large-community and not(regex))" {
+          error-message "A standard entry holds at least one large community and no regex.";
+        }
+        must "../type = 'standard' or (regex and not(large-community))" {
+          error-message "An expanded entry holds a regex and no values.";
+        }
+        description
+          "One match.";
+        uses entry-action;
+        uses large-community-values;
+        leaf regex {
+          type string {
+            length "1..max";
+          }
+          description
+            "Expanded lists: regular expression matched against the
+             large communities' text.";
+        }
+      }
+    }
+
+    list extended-community-list {
+      key "name";
+      description
+        "A list of RFC 4360 extended community matches.";
+      leaf name {
+        type list-name;
+        description
+          "Name.";
+      }
+      uses list-type;
+      list entry {
+        key "sequence";
+        min-elements 1;
+        must "../type = 'expanded' or ((route-target/* or route-origin/*) and not(regex))" {
+          error-message "A standard entry holds at least one value and no regex.";
+        }
+        must "../type = 'standard' or (regex and not(route-target/* or route-origin/*))" {
+          error-message "An expanded entry holds a regex and no values.";
+        }
+        description
+          "One match.";
+        uses entry-action;
+        container route-target {
+          frr-cli:compact-form "route-target";
+          description
+            "Route targets.";
+          uses frr-vpn-types:route-target-set;
+        }
+        container route-origin {
+          frr-cli:compact-form "route-origin";
+          description
+            "Route origins (site of origin).";
+          uses frr-vpn-types:route-origin-set;
+        }
+        leaf regex {
+          type string {
+            length "1..max";
+          }
+          description
+            "Expanded lists: regular expression matched against the
+             extended communities' text.";
+        }
+      }
+    }
+
+    list community-alias {
+      key "global-admin local-admin";
+      unique "alias";
+      description
+        "A name shown and matched instead of a community.";
+      leaf global-admin {
+        type uint16;
+        description
+          "High 16 bits of the community.";
+      }
+      leaf local-admin {
+        type uint16;
+        description
+          "Low 16 bits of the community.";
+      }
+      leaf alias {
+        type list-name;
+        mandatory true;
+        description
+          "The name. Unique among all aliases.";
+      }
+    }
+
+    list large-community-alias {
+      key "global-admin local-data-1 local-data-2";
+      unique "alias";
+      description
+        "A name shown and matched instead of a large community.";
+      leaf global-admin {
+        type uint32;
+        description
+          "Global administrator of the large community.";
+      }
+      leaf local-data-1 {
+        type uint32;
+        description
+          "Local data part 1.";
+      }
+      leaf local-data-2 {
+        type uint32;
+        description
+          "Local data part 2.";
+      }
+      leaf alias {
+        type list-name;
+        mandatory true;
+        description
+          "The name. Aliases of communities and large communities must
+           differ, checked at commit.";
+      }
+    }
+  }
+}
