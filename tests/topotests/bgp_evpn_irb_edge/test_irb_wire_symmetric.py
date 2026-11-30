@@ -405,6 +405,26 @@ def test_prefix_routes():
     check_state()
 
 
+def test_prefix_routes_only():
+    """prefix-routes-only on the VRF's VNI of a running L3VNI: no MAC/IP
+    route carries Label2 or the L3 attributes any more, the IP Prefix
+    routes stay, and bgpd shows the filter. Taking it off brings the L3
+    attributes back."""
+    _tgen()
+    for leaf in LEAVES:
+        vrf_vni(leaf, True)
+    state["prefix_only"] = True
+    check_state()
+    for leaf in LEAVES:
+        assert check_l3vni(leaf, prefix_only=True) is None
+    for leaf in LEAVES:
+        vrf_vni(leaf, False)
+    state["prefix_only"] = False
+    check_state()
+    for leaf in LEAVES:
+        assert check_l3vni(leaf) is None
+
+
 def test_host_routes():
     """A learnt host is advertised dynamic: a MAC-only route and one MAC/IP
     route per address, no static flag, no MAC Mobility community at
