@@ -134,6 +134,81 @@ def test_type5_by_the_rfc_layout():
         wire.evpn_nlri(TYPE5_V4[:24] + b"\x21" + TYPE5_V4[25:])
 
 
+# RFC 7432 7.1 and 8.2.1, written out by hand: Ethernet A-D per ES route
+# of RD 10.0.0.1:7, ESI 03:44:38:39:ff:ff:01:00:00:01, Ethernet Tag MAX-ET,
+# label 0; the per EVI route of RD 10.0.0.1:2, Ethernet Tag 0 and VNI 100
+ESI = "03:44:38:39:ff:ff:01:00:00:01"
+EAD_ES = bytes.fromhex(
+    "0119" "00010a0000010007" "03443839ffff01000001" "ffffffff" "000000"
+)
+EAD_EVI = bytes.fromhex(
+    "0119" "00010a0000010002" "03443839ffff01000001" "00000000" "000064"
+)
+# RFC 7432 7.4: Ethernet Segment route of RD 10.0.0.1:7, the same ESI,
+# originator 10.0.0.1 (32 bits); the same with originator 2001:db8::1
+ES_V4 = bytes.fromhex("0417" "00010a0000010007" "03443839ffff01000001" "20" "0a000001")
+ES_V6 = bytes.fromhex(
+    "0423"
+    "00010a0000010007"
+    "03443839ffff01000001"
+    "80"
+    "20010db8000000000000000000000001"
+)
+
+
+def test_type1_by_the_rfc_layout():
+    "Ethernet A-D routes per ES and per EVI as RFC 7432 7.1 lays them out."
+    for raw, rd, etag, label in (
+        (EAD_ES, "10.0.0.1:7", wire.MAX_ET, 0),
+        (EAD_EVI, "10.0.0.1:2", 0, 100),
+    ):
+        (r,) = wire.evpn_nlri(raw)
+        assert (r["type"], r["rd"], r["esi"], r["etag"], r["label1"]) == (
+            wire.AD,
+            rd,
+            ESI,
+            etag,
+            label,
+        )
+        assert wire.route_key(r) == (wire.AD, rd, ESI, etag)
+        assert wire.type1_nlri(rd, wire.esi_bytes(ESI), etag, label) == raw
+    with pytest.raises(wire.WireError):
+        wire.evpn_nlri(b"\x01\x18" + EAD_ES[2:-1])
+
+
+def test_type4_by_the_rfc_layout():
+    "Ethernet Segment routes of both families as RFC 7432 7.4 lays them out."
+    for raw, originator in ((ES_V4, "10.0.0.1"), (ES_V6, "2001:db8::1")):
+        (r,) = wire.evpn_nlri(raw)
+        assert (r["type"], r["rd"], r["esi"], r["originator"]) == (
+            wire.ES,
+            "10.0.0.1:7",
+            ESI,
+            originator,
+        )
+        assert "etag" not in r
+        assert wire.type4_nlri("10.0.0.1:7", wire.esi_bytes(ESI), originator) == raw
+    with pytest.raises(wire.WireError):
+        wire.evpn_nlri(ES_V4[:20] + b"\x18" + ES_V4[21:])
+
+
+def test_es_communities_by_the_rfc_layout():
+    """ESI Label (RFC 7432 7.5), ES-Import RT (7.6) and DF Election (RFC
+    8584 2.2, RFC 9785 3) written out by hand."""
+    assert wire.esi_label_ec() == bytes.fromhex("0601000000000000")
+    assert wire.esi_label_ec(16, single_active=True) == bytes.fromhex(
+        "0601010000000010"
+    )
+    assert wire.es_import_ec("44:38:39:ff:ff:01") == bytes.fromhex("0602443839ffff01")
+    assert wire.df_election_ec(wire.DF_ALG_HIGHEST_PREFERENCE, 50000) == bytes.fromhex(
+        "060602000000c350"
+    )
+    assert wire.df_election_ec(1, bitmap=0x8000) == bytes.fromhex("0606018000000000")
+    assert wire.arp_nd_ec(wire.ND_PROXY | wire.ND_ROUTER) == bytes.fromhex(
+        "0608050000000000"
+    )
+
+
 def test_rd_types():
     "RD types 0, 1 and 2 (RFC 4364 4.2) both ways."
     for rd, rtype in (("65000:100", 0), ("10.0.0.1:5", 1), ("4200000000:7", 2)):

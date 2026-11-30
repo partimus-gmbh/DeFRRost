@@ -72,6 +72,7 @@ MAC_MOBILITY = (0x06, 0x00)
 ESI_LABEL = (0x06, 0x01)
 ES_IMPORT = (0x06, 0x02)
 ROUTER_MAC = (0x06, 0x03)
+DF_ELECTION = (0x06, 0x06)
 ARP_ND = (0x06, 0x08)
 
 # MAC Mobility flags, RFC 7432 section 7.7: the low-order bit
@@ -80,6 +81,16 @@ MM_STATIC = 0x01
 ND_ROUTER = 0x01
 ND_OVERRIDE = 0x02
 ND_IMMUTABLE = 0x08
+# the proxy flag, flag position 5 (draft-rbickhart-evpn-ip-mac-proxy-adv-02
+# section 4 and 5), a bit RFC 9047 section 2 leaves unassigned
+ND_PROXY = 0x04
+
+# the Ethernet Tag of an Ethernet A-D per ES route, RFC 7432 section 8.2.1
+MAX_ET = 0xFFFFFFFF
+
+# DF Election algorithms, RFC 9785 section 3
+DF_ALG_HIGHEST_PREFERENCE = 2
+DF_ALG_LOWEST_PREFERENCE = 3
 
 TUNNEL_VXLAN = 8
 PMSI_INGRESS_REPLICATION = 6
@@ -106,6 +117,14 @@ def mac_str(raw):
 
 def esi_str(raw):
     return ":".join("%02x" % b for b in raw)
+
+
+def esi_bytes(esi):
+    "The 10 octets of an ESI written as colon separated hex."
+    raw = bytes(int(b, 16) for b in esi.split(":"))
+    if len(raw) != 10:
+        raise ValueError("ESI %s is not 10 octets" % esi)
+    return raw
 
 
 def ip_bytes(ip):
@@ -189,11 +208,27 @@ def type2_nlri(rd, mac, ip=None, label1=0, label2=None, esi=ZERO_ESI, etag=0):
     return bytes([MACIP, len(body)]) + body
 
 
+def type1_nlri(rd, esi, etag, label):
+    """The EVPN NLRI of an Ethernet Auto-discovery route (RFC 7432 section
+    7.1): per ES with etag MAX_ET and label 0 (section 8.2.1), per EVI with
+    the Ethernet Tag and the VNI as label (RFC 8365 section 5.1.3)."""
+    body = rd_bytes(rd) + esi + struct.pack("!I", etag) + label_bytes(label)
+    return bytes([AD, len(body)]) + body
+
+
 def type3_nlri(rd, originator, etag=0):
     "The EVPN NLRI of an Inclusive Multicast Ethernet Tag route (RFC 7432 7.3)."
     ipraw = ip_bytes(originator)
     body = rd_bytes(rd) + struct.pack("!I", etag) + bytes([len(ipraw) * 8]) + ipraw
     return bytes([IMET, len(body)]) + body
+
+
+def type4_nlri(rd, esi, originator):
+    """The EVPN NLRI of an Ethernet Segment route (RFC 7432 section 7.4),
+    the length of the originator's IP address in bits."""
+    ipraw = ip_bytes(originator)
+    body = rd_bytes(rd) + esi + bytes([len(ipraw) * 8]) + ipraw
+    return bytes([ES, len(body)]) + body
 
 
 def type5_nlri(rd, prefix, label, gateway=None, esi=ZERO_ESI, etag=0):
@@ -349,6 +384,28 @@ def encap_ec(tunnel=TUNNEL_VXLAN):
 def mm_ec(seq=0, static=False):
     "MAC Mobility (RFC 7432 section 7.7)."
     return struct.pack("!BBBxI", 0x06, 0x00, MM_STATIC if static else 0, seq)
+
+
+def esi_label_ec(label=0, single_active=False, flags=0):
+    """ESI Label (RFC 7432 section 7.5): the Single-Active bit is the
+    low-order bit of the flags, other flags (the split-horizon type of RFC
+    9746 section 2.1) as given."""
+    flags |= 0x01 if single_active else 0
+    return bytes([0x06, 0x01, flags, 0, 0]) + label_bytes(label)
+
+
+def es_import_ec(mac):
+    "ES-Import Route Target (RFC 7432 section 7.6): the MAC of the ESI."
+    return bytes([0x06, 0x02]) + mac_bytes(mac)
+
+
+def df_election_ec(alg, preference=0, bitmap=0):
+    """DF Election (RFC 8584 section 2.2): RSV and DF Alg in one octet,
+    the 2-octet capability bitmap, a reserved octet and, for the preference
+    algorithms, the DF Preference (RFC 9785 section 3)."""
+    if not 0 <= alg < 32:
+        raise ValueError("DF algorithm %d does not fit 5 bits" % alg)
+    return struct.pack("!BBBHBH", 0x06, 0x06, alg, bitmap, 0, preference)
 
 
 def default_gateway_ec():
