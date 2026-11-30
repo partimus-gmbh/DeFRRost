@@ -13,8 +13,9 @@ is model-driven and configured here through the MD-CLI only: the modes
 (exclusive, global, read-only, private refused), the explicit workflow
 (edit-config) and the implicit one (configure), one-line paths, leaf-lists,
 compare, validate, a refused and a good commit, discard, delete, info in
-every format, /state, /show as a context, the engine switches in both
-directions, the prompt, help and completion on a terminal.
+every format and of each datastore, /state, /show as a context, the engine
+switches in both directions, the prompt, help and completion on a
+terminal.
 """
 
 import json
@@ -559,6 +560,37 @@ def test_terminal(tgen):
     assert "\n(ex)[/]\n" in res[5], res[5]
     assert "[ex:/configure]\nadmin@r1# " in res[7], res[7]
     assert res[9].endswith("<EOF>"), res[9]
+    assert services(r1, "candidate") == EXPECTED
+
+
+def test_info_sources(tgen):
+    """In a configuration mode info shows the candidate, info running and
+    info intended show running, info candidate the candidate, compare
+    full-context gives each changed leaf its absolute path."""
+    r1 = tgen.gears["r1"]
+    vrf = L3VPN + " vrf"
+    out = md_ok(
+        r1,
+        [
+            "edit-config exclusive",
+            vrf + " t13",
+            "info " + vrf,
+            "info running " + vrf,
+            "info intended " + vrf,
+            "info candidate " + vrf,
+            "compare full-context",
+            "discard",
+            "quit-config",
+        ],
+    )
+    lines = [line.strip() for line in body(out).splitlines()]
+    assert lines[:4] == ["vrf t13", "vrf t10", "vrf t10", "vrf t13"], out
+    diff = [" ".join(line.split()) for line in lines[4:6]]
+    assert diff == [
+        "- " + L3VPN + " vrf t10",
+        "+ " + L3VPN + " vrf t13",
+    ], out
+    assert services(r1) == EXPECTED
     assert services(r1, "candidate") == EXPECTED
 
 

@@ -22,8 +22,8 @@ frr-services is model-driven, frr-staticd and frr-interface are not.
   file, a file that does not parse, one with a legacy module, one that
   does not exist, the operational and the read-only mode;
 - rollback: to an older slot and commit, the legacy configuration made
-  after that record stays, a slot that does not exist, the operational
-  and the read-only mode.
+  after that record stays, a slot that does not exist, a record that does
+  not parse, the operational and the read-only mode.
 """
 
 import json
@@ -379,6 +379,26 @@ def test_rollback_errors(tgen):
     refused(r1, ["rollback 1"], "Not in a configuration mode", mode=None)
     refused(r1, ["rollback 1"], "The read-only mode cannot change", mode="read-only")
     assert names(r1) == ["A"]
+
+
+def test_rollback_record_not_parsing(tgen):
+    """A history record that does not parse is refused with its commit id,
+    the candidate and running stay as they were."""
+    r1 = tgen.gears["r1"]
+    set_entries(r1, "A")
+    set_entries(r1, "A", "B")
+    out = md_ok(r1, ["/show mgmt commit-history"])
+    slots = dict(
+        line.split()[:2] for line in body(out).splitlines() if line[:4].strip() == "1"
+    )
+    cmtid = slots["1"]
+    path = "/var/lib/frr/commit-%s.json" % cmtid
+    r1.cmd_raises("test -s " + path)
+    # the record belongs to mgmtd's user, root here has no override
+    r1.cmd_raises("runuser -u frr -- sh -c \"echo '{' > %s\"" % path)
+    refused(r1, ["rollback 1"], "%% The commit %s does not parse" % cmtid)
+    assert names(r1) == ["A", "B"]
+    assert names(r1, "candidate") == ["A", "B"]
 
 
 if __name__ == "__main__":
