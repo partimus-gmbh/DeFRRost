@@ -22,6 +22,7 @@ and loaded at a restart like any model-driven configuration.
 
 import json
 import os
+import re
 
 import pytest
 from lib import topotest
@@ -191,8 +192,10 @@ def test_new_sessions_only(tgen):
 
 
 def test_no_session(tgen):
-    """vtysh -c, piped input and a file load start in the legacy CLI and may
-    use both engines, whatever cli-engine says."""
+    """vtysh -c and piped input start in the legacy CLI and may use both
+    engines, whatever cli-engine says. A file load is legacy text (and a
+    YANG section): it loads whatever cli-engine says, an engine switch in
+    it is refused."""
     r1 = tgen.gears["r1"]
     set_engines(r1, ["md-cli"])
     status, out = vtysh_lines(
@@ -219,7 +222,89 @@ def test_no_session(tgen):
         os.unlink(fname)
     route = json.loads(r1.vtysh_cmd("show ip route 198.51.100.0/24 json"))
     assert "198.51.100.0/24" not in route, route
+
+    fname = topotest.get_file("/!md-cli\npwd\n")
+    try:
+        r1.cmd_raises("chmod 0644 " + fname)
+        for args in ("-f", "-C -f"):
+            status, out, err = r1.net.cmd_status(
+                "vtysh %s %s" % (args, fname), warn=False
+            )
+            assert status != 0, "vtysh %s took an engine switch: %s" % (args, out + err)
+            assert "/!md-cli" in out + err, out + err
+    finally:
+        os.unlink(fname)
     vtysh_input_ends(r1)
+
+
+def test_discard_keeps_order(tgen):
+    """discard of either member of an unchanged cli-engine changes nothing:
+    the member keeps its place, compare shows no change and a commit leaves
+    the order of running alone."""
+    r1 = tgen.gears["r1"]
+    set_engines(r1, ["md-cli", "legacy-cli"])
+    for member in ("md-cli", "legacy-cli"):
+        status, out = vtysh_lines(
+            r1,
+            [
+                "/!md-cli",
+                "edit-config exclusive",
+                "discard /configure cli cli-engine %s" % member,
+                "compare",
+                "commit",
+                "quit-config",
+            ],
+        )
+        assert status == 0 and not rejections(out), out
+        assert "cli-engine" not in out, "discard %s changed the list:\n%s" % (
+            member,
+            out,
+        )
+        assert engines(r1) == ["md-cli", "legacy-cli"], member
+    set_engines(r1, None)
+
+
+def test_reversed_engines(tgen):
+    """cli-engine reversed in the candidate: scoped info in JSON and XML
+    shows both members in the new order, compare shows a move (no member
+    removed), and after the commit a new terminal starts in the legacy
+    CLI."""
+    r1 = tgen.gears["r1"]
+    set_engines(r1, ["md-cli", "legacy-cli"])
+    status, out = vtysh_lines(
+        r1,
+        [
+            "/!md-cli",
+            "edit-config exclusive",
+            "/configure cli cli-engine [legacy-cli md-cli]",
+            "info json /configure cli cli-engine",
+            "info xml /configure cli cli-engine",
+            "compare",
+            "commit",
+            "quit-config",
+        ],
+    )
+    assert status == 0 and not rejections(out), out
+    start = out.index("{")
+    data, end = json.JSONDecoder().raw_decode(out[start:])
+    assert data == {"frr-cli:cli": {"cli-engine": ["legacy-cli", "md-cli"]}}, out
+    xml = out[start + end :]
+    assert re.findall(r"<cli-engine>([^<]*)</cli-engine>", xml) == [
+        "legacy-cli",
+        "md-cli",
+    ], xml
+    diff = [
+        line for line in out.splitlines() if "cli-engine" in line and "<" not in line
+    ]
+    diff = [line for line in diff if not line.lstrip().startswith(("info", '"'))]
+    assert diff and not any(line.startswith("-") for line in diff), out
+    assert any(line.startswith("~") and "moved" in line for line in diff), out
+    assert engines(r1) == ["legacy-cli", "md-cli"]
+    res = terminal(r1, [{"send": "pwd"}])
+    assert "% Unknown command" in res[0], (
+        "a new terminal starts in the MD-CLI: " + res[0]
+    )
+    set_engines(r1, None)
 
 
 def test_saved_and_restored(tgen):
