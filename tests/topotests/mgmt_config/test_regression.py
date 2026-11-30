@@ -9,7 +9,11 @@
 Test mgmtd regressions
 
 """
+import os
+
 import pytest
+from lib import topotest
+from lib.mgmt_edit import config
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.staticd, pytest.mark.mgmtd]
@@ -75,3 +79,34 @@ def test_regression_pullreq_15423(tgen):
     assert "%" not in output, output
     running = r1.vtysh_cmd("show running-config")
     assert "access-list test" not in running, running
+
+
+def test_choice_case_switch(tgen):
+    """A legacy command that moves a list entry to the other case of a YANG
+    choice replaces the old case, on a terminal and in a file loaded with
+    vtysh -f: a prefix-list entry from a prefix to any, an access-list entry
+    from a destination network to any."""
+    r1 = tgen.gears["r1"]
+    config(r1, "configure terminal\nip prefix-list case seq 10 permit 10.0.0.0/8\n")
+    config(r1, "configure terminal\nip prefix-list case seq 10 deny any\n")
+    running = r1.vtysh_cmd("show running-config")
+    assert "ip prefix-list case seq 10 deny any" in running, running
+    assert "10.0.0.0/8" not in running, running
+
+    config(
+        r1,
+        "configure terminal\naccess-list case seq 1 permit ip any 10.10.10.0 0.0.0.255\n",
+    )
+    fname = topotest.get_file("access-list case seq 1 permit ip any any\n")
+    try:
+        _, out, err = r1.net.cmd_status("vtysh -f " + fname, warn=False)
+    finally:
+        os.unlink(fname)
+    assert "%" not in out + err and "rror" not in out + err, out + err
+    running = r1.vtysh_cmd("show running-config")
+    assert "access-list case seq 1 permit ip any any" in running, running
+    assert "10.10.10.0" not in running, running
+    config(
+        r1,
+        "configure terminal\nno ip prefix-list case\nno access-list case\n",
+    )
