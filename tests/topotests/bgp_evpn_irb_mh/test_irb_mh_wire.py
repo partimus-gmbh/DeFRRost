@@ -1,0 +1,469 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+The multihoming routes as the leaves put them on the wire, octet by octet
+against the RFCs.
+
+The topology of irb_mh_common.py: hm on the all-active Ethernet segment
+ESI 03:44:38:39:ff:ff:01:00:00:01 (hostbond1 of both leaves, VLAN 100),
+leaf1 with DF preference 50000, leaf2 with none configured. The
+single-homed hosts are not on the bridges, so the only host is hm, and hm
+does not forward (its IPv6 neighbor advertisements carry no router flag).
+The IRB of both VNIs is mode 2 (unique on the SVI, the anycast set on the
+macvlans), mode 1 in the last test.
+
+ExaBGP 6 at 10.20.1.9 in the spine's namespace is a passive iBGP neighbor
+of both leaves, as in bgp_evpn_irb_edge/test_irb_wire.py, so it gets
+exactly what each leaf originates. The checks of every route (path
+attributes, next hop the VTEP, ExaBGP decoding the same octets) are those
+of bgp_evpn_irb_edge/irb_wire_common.py. What a route must be here:
+
+- Ethernet Segment route (RFC 7432 7.4, 8.1.1): RD type 1 of the router
+  ID and a number unique on the leaf, the ESI, the originator's IP length
+  32 and the VTEP address. Communities: the BGP Encapsulation community
+  (RFC 8365 5.1.3 includes the ES route), the ES-Import Route Target with
+  the six high-order octets of the ESI value (RFC 7432 7.6) and one DF
+  Election community of the Highest-Preference algorithm with the leaf's
+  DF preference, 32767 when none is configured (RFC 9785 3, which says
+  that default MUST be used). No other Route Target. DF election itself
+  is out of scope.
+- Ethernet A-D per ES route (RFC 7432 8.2.1): the ES route's RD, the ESI,
+  Ethernet Tag MAX-ET, label 0, one ESI Label community with the
+  Single-Active bit, the split-horizon type (RFC 9746 2.2 says 00 for
+  VXLAN) and the ESI label all zero (RFC 9746 2.3 allows a zero label
+  for VXLAN), the Route Targets of every EVI of the ES (8.2.1.1) and the
+  encapsulation community.
+- Ethernet A-D per EVI route (RFC 7432 8.4.1, RFC 8365 5.1.3 and 8.2):
+  the MAC-VRF's RD, the ESI, Ethernet Tag 0, the VNI as label, the
+  MAC-VRF's Route Target and the encapsulation community. Only for the
+  VNI of the ES.
+- The IRB routes carry ESI 0: their MACs are the bridge's own, on no
+  Ethernet segment.
+- hm's MAC-only and MAC/IP routes carry the ESI and no MAC Mobility
+  community (a learnt host, sequence number 0, RFC 7432 7.7). The leaf
+  that has hm only from its peer's route on the same ES advertises it too,
+  the MAC/IP routes with the proxy flag in an ARP/ND community
+  (draft-rbickhart-evpn-ip-mac-proxy-adv-02 section 4), the MAC-only
+  route without. Outside the host
+  test the routes with the ESI are not compared: when the kernel drops an
+  idle neighbor entry is not up to the test, and hm's members sent with
+  their own MACs before they joined hm's bond.
+- A leaf that loses the segment (member down, bond down) withdraws its ES
+  route and its Ethernet A-D per ES route (RFC 7432 8.2, RFC 8365 8.1.2)
+  and keeps its Ethernet A-D per EVI route. RFC 7432 8.4 lets a remote PE
+  alias only to a PE with both routes, so the per EVI route alone draws no
+  traffic. Keeping it is bgpd's choice (ead_evi_adv_for_down_links in
+  bgpd/bgp_evpn_mh.c, on, no CLI). With the ES configuration removed the
+  per EVI route goes too. Nothing else of what is compared changes on
+  either leaf.
+"""
+
+import os
+import sys
+
+import pytest
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(os.path.join(CWD, "../"))
+sys.path.append(CWD)
+sys.path.append(os.path.join(CWD, "../bgp_evpn_irb_edge"))
+
+# pylint: disable=C0413
+from lib import evpn_wire as wire
+from lib import topotest
+from lib.topogen import get_topogen
+from lib.topolog import logger
+
+from irb_edge_common import ROOT, config, edit_ok, eui64_ll
+from irb_mh_common import (
+    ES_IF,
+    ESI,
+    HM_BOND,
+    HM_IP,
+    HM_IP6,
+    HM_MAC,
+    LEAF_LO,
+    LEAF_MEMBER,
+    LEAVES,
+    VLL,
+    VNIS,
+    base_dataplane,
+    case_convergence,
+    check_es,
+    check_es_both,
+    check_zebra_host,
+    configure,
+    es_config,
+    es_port,
+    expect,
+    irb_routes,
+    leaf_ping,
+    mode2_kernel,
+    mode_services,
+    mode2_to_mode1_kernel,
+    peer_of,
+    ping,
+    set_active,
+    start,
+    stop,
+    vip,
+    vip6,
+)
+from irb_wire_common import (
+    check_rd,
+    check_wire,
+    ecs,
+    macip_want,
+    peer,
+    rd_of,
+    setup_wire,
+    start_exabgp,
+)
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+
+ESI_RAW = wire.esi_bytes(ESI)
+# RFC 7432 7.6: the six high-order octets of the ESI value
+ES_IMPORT_MAC = "44:38:39:ff:ff:01"
+# the VNI whose VLAN hostbond1 is in
+ES_VNI = 100
+DF_PREF = {"leaf1": 50000}
+# RFC 9785 3: the DF preference without configuration
+DF_PREF_DEFAULT = 32767
+HM_LL = eui64_ll(HM_MAC)
+
+# what the leaves are configured to, as the tests go
+state = {
+    "mode": 2,
+    # the leaves that have the ES configured, and those that have it up
+    "es_cfg": set(LEAVES),
+    "es": set(LEAVES),
+    "pref": dict(DF_PREF),
+    # {leaf: proxy} of the leaves whose hm routes are compared, proxy when
+    # the leaf has hm only from its peer's routes
+    "hm": {},
+}
+
+
+def dataplane(leaf):
+    """Bridge, VXLAN device with neigh_suppress, the ES port and the mode 2
+    IRB devices. The single-homed hosts' ports stay out of the bridge."""
+    base_dataplane(leaf, vnis=VNIS)
+    leaf.cmd_raises("bridge link set dev vxlan0 neigh_suppress on")
+    es_port(leaf)
+    for vni in VNIS:
+        mode2_kernel(leaf, vni)
+
+
+def setup_module(mod):
+    if not topotest.platform_has_evpn():
+        pytest.skip("platform does not support EVPN")
+    setup_wire(mod, dataplane, start_fn=start)
+    # hm is a plain host: its neighbor advertisements carry no router flag
+    hm = get_topogen().gears["hm"]
+    hm.cmd_raises("sysctl -w net.ipv6.conf.all.forwarding=0")
+    hm.cmd_raises("sysctl -w net.ipv4.ip_forward=0")
+
+
+def teardown_module(_mod):
+    if "exabgp" in peer:
+        peer["exabgp"].stop()
+    stop(get_topogen())
+
+
+def _tgen():
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    return tgen
+
+
+#
+# what a leaf must send
+#
+
+
+def es_rd(leaf):
+    "The RD of leaf's ES routes, from bgpd: the value is bgpd's choice."
+    out = (
+        get_topogen()
+        .gears[leaf]
+        .vtysh_cmd("show bgp l2vpn evpn es %s json" % ESI, isjson=True)
+    )
+    return out["rd"]
+
+
+def check_es_rd(leaf):
+    """RFC 7432 8.1.1 and 8.2.1: the ES routes' RD is type 1, the router ID
+    and a number that no RD of a MAC-VRF of the leaf has."""
+    rd = es_rd(leaf)
+    rtype, text = wire.rd_decode(wire.rd_bytes(rd))
+    admin, num = text.split(":")
+    if rtype != 1 or admin != LEAF_LO[leaf]:
+        return "%s: ES RD %s is not type 1 with the router ID" % (leaf, rd)
+    vni_nums = {rd_of(leaf, vni).split(":")[1] for vni in VNIS}
+    if num in vni_nums:
+        return "%s: ES RD %s has the number of a MAC-VRF's RD" % (leaf, rd)
+    return None
+
+
+def es_want(leaf):
+    """The ES routes of leaf: the Ethernet A-D per EVI route while the ES is
+    configured, the ES route and the Ethernet A-D per ES route while it is
+    also up."""
+    vni_rd = rd_of(leaf, ES_VNI)
+    want = {}
+    if leaf in state["es_cfg"]:
+        want[(wire.AD, vni_rd, ESI, 0)] = (
+            wire.type1_nlri(vni_rd, ESI_RAW, 0, ES_VNI),
+            sorted(ecs(ES_VNI)),
+            None,
+        )
+    if leaf not in state["es"]:
+        return want
+    vtep = LEAF_LO[leaf]
+    rd = es_rd(leaf)
+    pref = state["pref"].get(leaf, DF_PREF_DEFAULT)
+    es_ecs = [
+        wire.encap_ec(wire.TUNNEL_VXLAN),
+        wire.es_import_ec(ES_IMPORT_MAC),
+        wire.df_election_ec(wire.DF_ALG_HIGHEST_PREFERENCE, pref),
+    ]
+    want[(wire.ES, rd, ESI, vtep)] = (
+        wire.type4_nlri(rd, ESI_RAW, vtep),
+        sorted(es_ecs),
+        None,
+    )
+    want[(wire.AD, rd, ESI, wire.MAX_ET)] = (
+        wire.type1_nlri(rd, ESI_RAW, wire.MAX_ET, 0),
+        sorted(ecs(ES_VNI, wire.esi_label_ec())),
+        None,
+    )
+    return want
+
+
+def hm_want(leaf, proxy):
+    """hm's MAC-only and MAC/IP routes of leaf, with the ESI. proxy: the
+    MAC/IP routes carry the proxy flag, the MAC-only route does not (the
+    flag is of a MAC-IP binding, draft-rbickhart-evpn-ip-mac-proxy-adv-02
+    section 4)."""
+    rd = rd_of(leaf, ES_VNI)
+    want = {}
+    for ip in (None, HM_IP, HM_IP6, HM_LL):
+        want.update(
+            macip_want(
+                rd,
+                ES_VNI,
+                HM_MAC,
+                ip,
+                static=False,
+                esi=ESI_RAW,
+                proxy=proxy and ip is not None,
+            )
+        )
+    return want
+
+
+def want_of(leaf):
+    """Everything leaf must send in the current state: the IRB routes of
+    the mode, the IMET routes, the ES routes while it has the segment and
+    hm's routes while a test compares them."""
+    want = {}
+    rds = {vni: rd_of(leaf, vni) for vni in VNIS}
+    for vni in VNIS:
+        for mac, ip in irb_routes(state["mode"], leaf, vni):
+            want.update(macip_want(rds[vni], vni, mac, ip))
+        vtep = LEAF_LO[leaf]
+        pmsi = {
+            "flags": 0,
+            "tunnel_type": wire.PMSI_INGRESS_REPLICATION,
+            "label": vni,
+            "tunnel_id": vtep,
+        }
+        want[(wire.IMET, rds[vni], 0, vtep)] = (
+            wire.type3_nlri(rds[vni], vtep),
+            sorted(ecs(vni)),
+            pmsi,
+        )
+    want.update(es_want(leaf))
+    if leaf in state["hm"]:
+        want.update(hm_want(leaf, state["hm"][leaf]))
+    return want
+
+
+def not_compared(route):
+    """The routes of hosts on the segment, that is hm's, while no test
+    compares them: its bond's MAC, and the MACs its members had before they
+    joined the bond, which they used at start."""
+    return route["type"] == wire.MACIP and route["esi"] == ESI
+
+
+def check_state():
+    "Both leaves send exactly what the current state asks for."
+    for leaf in LEAVES:
+        want = want_of(leaf)
+        expect(check_wire, leaf, want, ignore=not_compared, count=60)
+        logger.info(
+            "%s sends, as expected: %s",
+            leaf,
+            ", ".join(str(k) for k in sorted(want, key=str)),
+        )
+
+
+#
+# tests
+#
+
+
+def test_evpn_convergence():
+    """Both leaves have the ES up with the other as ES VTEP, take mode 2,
+    ExaBGP has both sessions, and every RD is type 1 of the router ID with
+    a number unique on the leaf."""
+    tgen = _tgen()
+    case_convergence(tgen)
+    configure(tgen, 2)
+    start_exabgp()
+    for leaf in LEAVES:
+        expect(check_rd, leaf)
+        expect(check_es_rd, leaf)
+    # the segment's routes carry two different RDs, so the route reflector
+    # keeps both leaves' Ethernet A-D per ES routes
+    assert es_rd("leaf1") != es_rd("leaf2")
+
+
+def test_es_routes():
+    """Each leaf sends its ES route and Ethernet A-D routes per ES and per
+    EVI as RFC 7432 and RFC 8365 lay them out, the IRB routes with ESI 0."""
+    _tgen()
+    check_state()
+
+
+def test_df_preference():
+    """The DF Election community carries the DF preference: a value set on
+    leaf2 replaces the default 32767, removing it brings the default back.
+    leaf1 keeps its 50000 throughout."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    config(
+        leaf2, "configure terminal\ninterface %s\nevpn mh es-df-pref 60000\n" % ES_IF
+    )
+    state["pref"]["leaf2"] = 60000
+    check_state()
+    config(leaf2, "configure terminal\ninterface %s\nno evpn mh es-df-pref\n" % ES_IF)
+    del state["pref"]["leaf2"]
+    check_state()
+
+
+def hm_speaks(tgen, via):
+    """hm sends towards via: it pings the gateway addresses, and via pings
+    hm's addresses, so via has hm's MAC and neighbor entries as learnt."""
+    set_active(tgen, via)
+    hm = tgen.gears["hm"]
+    hm.run("ip neigh flush dev %s" % HM_BOND)
+    for gw in (vip(ES_VNI), vip6(ES_VNI), "%s%%%s" % (VLL, HM_BOND)):
+        expect(ping, hm, gw)
+    leaf = tgen.gears[via]
+    for ip in (HM_IP, HM_IP6):
+        expect(leaf_ping, leaf, ip)
+    leaf.run("ping -6 -c 1 -W 1 %s%%vlan%d" % (HM_LL, ES_VNI))
+    for ip in (HM_IP, HM_IP6, HM_LL):
+        expect(check_zebra_host, leaf, ES_VNI, ip, active=True)
+
+
+def test_host_routes():
+    """hm learnt by leaf1: leaf1 advertises hm with the ESI, leaf2 has hm
+    only from leaf1's routes and advertises it with the proxy flag. hm then
+    sends towards leaf2: leaf2 learns hm itself and drops the proxy flag,
+    no route gets a MAC Mobility community (a move inside one segment is
+    no move, RFC 7432 15)."""
+    tgen = _tgen()
+    hm_speaks(tgen, "leaf1")
+    state["hm"] = {"leaf1": False, "leaf2": True}
+    check_state()
+    hm_speaks(tgen, "leaf2")
+    state["hm"]["leaf2"] = False
+    check_state()
+    state["hm"] = {}
+
+
+def segment_lost(tgen, leaf, unconfigured=False):
+    """leaf has lost the segment (its ES configuration too when
+    unconfigured), the peer has it with no ES peer."""
+    state["es"].discard(leaf)
+    if unconfigured:
+        state["es_cfg"].discard(leaf)
+    expect(check_es, tgen.gears[peer_of(leaf)], peer=False, count=60)
+    check_state()
+
+
+def segment_back(tgen, leaf):
+    "leaf has the segment back, and so is everything it sends."
+    state["es"].add(leaf)
+    state["es_cfg"].add(leaf)
+    expect(check_es_both, tgen, count=60)
+    expect(check_es_rd, leaf)
+    check_state()
+
+
+def test_member_down():
+    """leaf1's ES member goes down: leaf1 withdraws its ES route and its
+    Ethernet A-D per ES route and keeps the per EVI route, nothing else
+    changes. The member back up brings them back."""
+    tgen = _tgen()
+    leaf1 = tgen.gears["leaf1"]
+    leaf1.cmd_raises("ip link set %s down" % LEAF_MEMBER["leaf1"])
+    segment_lost(tgen, "leaf1")
+    leaf1.cmd_raises("ip link set %s up" % LEAF_MEMBER["leaf1"])
+    segment_back(tgen, "leaf1")
+
+
+def test_bond_down():
+    "The same with leaf2's ES bond down, its member up."
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    leaf2.cmd_raises("ip link set %s down" % ES_IF)
+    segment_lost(tgen, "leaf2")
+    leaf2.cmd_raises("ip link set %s up" % ES_IF)
+    segment_back(tgen, "leaf2")
+
+
+def test_es_config_removed():
+    """leaf1's ES configuration is removed: leaf1 withdraws its ES route
+    and both Ethernet A-D routes. Configured again, it sends them again
+    with an RD that follows RFC 7432 8.1.1."""
+    tgen = _tgen()
+    leaf1 = tgen.gears["leaf1"]
+    es_config(leaf1, False)
+    segment_lost(tgen, "leaf1", unconfigured=True)
+    es_config(leaf1, True)
+    segment_back(tgen, "leaf1")
+
+
+def test_irb_mode1():
+    """Both VNIs re-laid out to mode 1 (the anycast set on the SVI): the
+    IRB routes are those of mode 1, with ESI 0, the ES routes are
+    unchanged."""
+    tgen = _tgen()
+    for leaf in LEAVES:
+        edit_ok(tgen.gears[leaf], "replace", ROOT, mode_services(1, leaf))
+    for leaf in LEAVES:
+        for vni in VNIS:
+            mode2_to_mode1_kernel(tgen.gears[leaf], vni)
+    state["mode"] = 1
+    check_state()
+
+
+def test_memory_leak():
+    tgen = get_topogen()
+    if not tgen.is_memleak_enabled():
+        pytest.skip("Memory leak test/report is disabled")
+    tgen.report_memory_leaks()
+
+
+if __name__ == "__main__":
+    args = ["-s"] + sys.argv[1:]
+    sys.exit(pytest.main(args))

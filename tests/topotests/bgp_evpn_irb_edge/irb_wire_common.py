@@ -134,13 +134,13 @@ def apply(router_flag=None, unique=None, anycast=None):
         )
 
 
-def setup_wire(mod, dataplane_fn):
-    """Start the topology with dataplane_fn on each leaf and ExaBGP's
-    address in the spine's namespace. ExaBGP itself starts in
-    start_exabgp()."""
+def setup_wire(mod, dataplane_fn, start_fn=start):
+    """Start the topology with start_fn (the edge suite's by default) and
+    dataplane_fn on each leaf, and put ExaBGP's address in the spine's
+    namespace. ExaBGP itself starts in start_exabgp()."""
     if not exabgp6_peer.installed():
         pytest.skip("ExaBGP 6 is not installed in /opt/exabgp6")
-    tgen = start(mod, dataplane_fn)
+    tgen = start_fn(mod, dataplane_fn)
     spine = tgen.gears["spine"]
     spine.cmd_raises("ip addr add %s/24 dev spine-eth0" % EXA_IP)
     peer["exabgp"] = exabgp6_peer.Peer(
@@ -224,23 +224,36 @@ def macip_routes(leaf, router_flag=None, unique=None, anycast=None):
     return routes
 
 
-def macip_want(rd, vni, mac, ip, static=True, seq=0, router=False, l3=None):
+def macip_want(
+    rd,
+    vni,
+    mac,
+    ip,
+    static=True,
+    seq=0,
+    router=False,
+    l3=None,
+    esi=wire.ZERO_ESI,
+    proxy=False,
+):
     """{route key: (NLRI octets, sorted extended communities, None)} of one
     MAC/IP route: one MAC Mobility community when the route is static or
-    its sequence number is not 0 (RFC 7432 7.7), the ARP/ND community with
-    only the router flag when router (RFC 9047 2). l3 is (L3VNI, Router's
+    its sequence number is not 0 (RFC 7432 7.7), one ARP/ND community with
+    the router flag when router (RFC 9047 2) and the proxy flag when proxy
+    (draft-rbickhart-evpn-ip-mac-proxy-adv-02 4). l3 is (L3VNI, Router's
     MAC) when the route carries the IP-VRF's Label2, Route Target and
-    Router's MAC (RFC 9135 5.1, 8.1)."""
+    Router's MAC (RFC 9135 5.1, 8.1). esi is the ESI's 10 octets."""
     more = []
     if static or seq:
         more.append(wire.mm_ec(seq, static=static))
-    if router:
-        more.append(wire.arp_nd_ec(wire.ND_ROUTER))
+    nd = (wire.ND_ROUTER if router else 0) | (wire.ND_PROXY if proxy else 0)
+    if nd:
+        more.append(wire.arp_nd_ec(nd))
     label2 = None
     if l3:
         label2 = l3[0]
         more += [wire.rt_ec(ASN, l3[0]), wire.router_mac_ec(l3[1])]
-    nlri = wire.type2_nlri(rd, mac, ip, label1=vni, label2=label2)
+    nlri = wire.type2_nlri(rd, mac, ip, label1=vni, label2=label2, esi=esi)
     return {(wire.MACIP, rd, 0, mac, ip): (nlri, sorted(ecs(vni, *more)), None)}
 
 
@@ -370,6 +383,12 @@ def check_attrs(leaf, key, r, want_ecs, want_pmsi, want_med=None):
     return None
 
 
+def exabgp_labels(e):
+    """The raw 24-bit values of the label fields of ExaBGP's decoding of a
+    route: [label, raw] each, ExaBGP leaves out a raw value of 0."""
+    return [label[1] if len(label) > 1 else 0 for label in e.get("label", [])]
+
+
 def check_exabgp(leaf, key, r):
     """ExaBGP decoded the route the same: the same NLRI octets, RD, MAC, IP
     or prefix, Ethernet Tag and label fields under the same next hop, the
@@ -391,19 +410,30 @@ def check_exabgp(leaf, key, r):
     nh, e = found[0]
     if not e.get("parsed") or e.get("code") != r["type"] or nh != r["nexthop"]:
         return "%s %s: ExaBGP decoded %s via %s" % (leaf, key, e, nh)
-    if e.get("rd") != r["rd"] or e.get("ethernet-tag") != r.get("etag", 0):
+    # an Ethernet Segment route has no Ethernet Tag, ExaBGP writes the zero
+    # ESI as "-"
+    if e.get("rd") != r["rd"] or e.get("ethernet-tag") != r.get("etag"):
+        return "%s %s: ExaBGP decoded %s" % (leaf, key, e)
+    if "esi" in r:
+        esi = "-" if r["esi"] == wire.esi_str(wire.ZERO_ESI) else r["esi"]
+        if e.get("esi") != esi:
+            return "%s %s: ExaBGP decoded the ESI %s" % (leaf, key, e)
+    if r["type"] == wire.AD:
+        if exabgp_labels(e) != [r["label1"]]:
+            return "%s %s: ExaBGP decoded the label %s" % (leaf, key, e)
+    if r["type"] == wire.ES and e.get("ip") != r["originator"]:
         return "%s %s: ExaBGP decoded %s" % (leaf, key, e)
     if r["type"] == wire.MACIP:
         if e.get("mac", "").lower() != r["mac"] or e.get("ip") != r["ip"]:
             return "%s %s: ExaBGP decoded %s" % (leaf, key, e)
         labels = [r["label1"]] + ([r["label2"]] if r["label2"] is not None else [])
-        if [raw for _, raw in e.get("label", [])] != labels:
+        if exabgp_labels(e) != labels:
             return "%s %s: ExaBGP decoded the labels %s" % (leaf, key, e)
     if r["type"] == wire.PREFIX:
         prefix = "%s/%s" % (e.get("ip"), e.get("iplen"))
         if prefix != r["prefix"] or e.get("gateway") != r["gateway"]:
             return "%s %s: ExaBGP decoded %s" % (leaf, key, e)
-        if [raw for _, raw in e.get("label", [])] != [r["label1"]]:
+        if exabgp_labels(e) != [r["label1"]]:
             return "%s %s: ExaBGP decoded the labels %s" % (leaf, key, e)
     mine = {
         int.from_bytes(ec, "big")
@@ -415,15 +445,22 @@ def check_exabgp(leaf, key, r):
     return None
 
 
-def check_wire(leaf, want):
+def check_wire(leaf, want, ignore=None):
     """run_and_expect-compatible: what leaf advertises to ExaBGP is exactly
-    want, every route as want has it, and bgpd counts as many sent."""
+    want, every route as want has it, and bgpd counts as many sent. A
+    route that is not in want and for which ignore(route) is true is left
+    out of the comparison (it still counts as sent)."""
     exa = peer["exabgp"]
     addr_ = LEAF_ADDR[leaf]
     notes = exa.notifications(addr_)
     if notes:
         return "%s: NOTIFICATION %s" % (leaf, notes)
-    rib = exa.rib(addr_)
+    sent_rib = exa.rib(addr_)
+    rib = {
+        k: r
+        for k, r in sent_rib.items()
+        if k in want or ignore is None or not ignore(r)
+    }
     if set(rib) != set(want):
         return "%s sends %s, expected %s (missing %s, extra %s)" % (
             leaf,
@@ -452,8 +489,12 @@ def check_wire(leaf, want):
         .vtysh_cmd("show bgp l2vpn evpn summary json", isjson=True)
     )
     sent = out.get("peers", {}).get(EXA_IP, {}).get("pfxSnt")
-    if sent != len(rib):
-        return "%s: bgpd sent %s routes, ExaBGP holds %d" % (leaf, sent, len(rib))
+    if sent != len(sent_rib):
+        return "%s: bgpd sent %s routes, ExaBGP holds %d" % (
+            leaf,
+            sent,
+            len(sent_rib),
+        )
     return None
 
 
