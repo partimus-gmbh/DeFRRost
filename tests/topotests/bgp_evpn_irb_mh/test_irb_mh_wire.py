@@ -513,10 +513,24 @@ def test_host_routes_arp_nd_settings():
     setting taken away brings back what was before."""
     tgen = _tgen()
     leaf1, leaf2 = tgen.gears["leaf1"], tgen.gears["leaf2"]
+    dev = "vlan%d" % ES_VNI
+    # A check can take a minute on a loaded machine, longer than an entry
+    # stays REACHABLE (15-45 s, neigh_reachable_time): leaf1's entries of
+    # hm, confirmed again by each hm_speaks(), stay REACHABLE for this test.
+    topotest.neigh_reachable_time(leaf1, ms=600000, devs=[dev])
+    try:
+        _host_routes_arp_nd_settings(tgen, leaf1, leaf2, dev)
+    finally:
+        topotest.neigh_reachable_time(leaf1, devs=[dev])
+
+
+def _host_routes_arp_nd_settings(tgen, leaf1, leaf2, dev):
     hm_speaks(tgen, "leaf1")
-    # leaf2 learnt hm itself in test_host_routes: its entries stay
-    # REACHABLE (learnt on leaf2) for up to 45 s (neigh_reachable_time)
+    # leaf2 learnt hm itself in test_host_routes: its entries go STALE
+    # now, as they would once their reachable time ran out, and zebra
+    # takes them for the ES peer's only
     for ip in (HM_IP, HM_IP6, HM_LL):
+        leaf2.cmd_raises("ip neigh change %s dev %s nud stale" % (ip, dev))
         expect(check_zebra_host, leaf2, ES_VNI, ip, active=False, count=60)
     state["hm"] = {"leaf1": False, "leaf2": True}
     hm_check(tgen)
