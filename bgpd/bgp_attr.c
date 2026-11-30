@@ -3492,6 +3492,49 @@ large_community_ignore:
 	return bgp_attr_ignore(peer, args->type);
 }
 
+/*
+ * Extended communities of which a receiver takes the first on the wire and
+ * neither stores nor propagates the others: the ARP/ND community (RFC 9047
+ * 3.2) and the Router's MAC (RFC 9135 8.1).
+ */
+static const uint8_t bgp_attr_ecom_first_only[] = {
+	ECOMMUNITY_EVPN_SUBTYPE_ND,
+	ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC,
+};
+
+/*
+ * Copy the extended communities of the attribute (wire order) to out
+ * without the repeats of bgp_attr_ecom_first_only. ecommunity_parse()
+ * sorts, so this must happen on the raw octets. A trailing partial
+ * community is copied as it is, ecommunity_parse() refuses it. Returns the
+ * length copied.
+ */
+static unsigned short bgp_attr_ecom_drop_repeats(const uint8_t *in, unsigned short length,
+						 uint8_t *out)
+{
+	bool seen[array_size(bgp_attr_ecom_first_only)] = {};
+	unsigned short whole = length - length % ECOMMUNITY_SIZE;
+	unsigned short len = 0;
+
+	for (unsigned short i = 0; i < whole; i += ECOMMUNITY_SIZE) {
+		const uint8_t *val = in + i;
+		bool repeat = false;
+
+		for (size_t k = 0; val[0] == ECOMMUNITY_ENCODE_EVPN && k < array_size(seen); k++) {
+			if (val[1] != bgp_attr_ecom_first_only[k])
+				continue;
+			repeat = seen[k];
+			seen[k] = true;
+		}
+		if (repeat)
+			continue;
+		memcpy(out + len, val, ECOMMUNITY_SIZE);
+		len += ECOMMUNITY_SIZE;
+	}
+	memcpy(out + len, in + whole, length - whole);
+	return len + length - whole;
+}
+
 /* Extended Community attribute. */
 static enum bgp_attr_parse_ret
 bgp_attr_ext_communities(struct bgp_attr_parser_args *args)
@@ -3506,6 +3549,8 @@ bgp_attr_ext_communities(struct bgp_attr_parser_args *args)
 	uint8_t df_alg;
 	uint8_t evpn_flags;
 	struct ethaddr rmac;
+	unsigned short len;
+	uint8_t *val;
 
 	if (length == 0) {
 		bgp_attr_set_ecommunity(attr, NULL);
@@ -3514,8 +3559,11 @@ bgp_attr_ext_communities(struct bgp_attr_parser_args *args)
 					  args->total);
 	}
 
-	ecomm = ecommunity_parse(stream_pnt(connection->curr), length,
+	val = XMALLOC(MTYPE_TMP, length);
+	len = bgp_attr_ecom_drop_repeats(stream_pnt(connection->curr), length, val);
+	ecomm = ecommunity_parse(val, len,
 				 CHECK_FLAG(peer->flags, PEER_FLAG_DISABLE_LINK_BW_ENCODING_IEEE));
+	XFREE(MTYPE_TMP, val);
 	bgp_attr_set_ecommunity(attr, ecomm);
 	/* XXX: fix ecommunity_parse to use stream API */
 	stream_forward_getp(connection->curr, length);
