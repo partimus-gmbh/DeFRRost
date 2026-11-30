@@ -1586,6 +1586,35 @@ def neigh_gc_stale_time(node, seconds=3600, devs=None):
     )
 
 
+def neigh_reachable_time(node, ms=30000, devs=None):
+    """Set base_reachable_time_ms of the IPv4 and IPv6 neighbor tables of
+    node's devices devs, by default of every device node has now, to ms,
+    30 s by default (the kernel's own default).
+
+    An entry the kernel confirmed stays REACHABLE for a random time
+    between half and one and a half base_reachable_time, then goes
+    STALE. fix_host_limits() raises the default of the initial namespace
+    to 10 minutes where pytest runs in it (the topotest VM, a bare host),
+    not in the docker runner, and a device takes the initial namespace's
+    value when it is made. So how long a confirmed neighbor stays
+    REACHABLE depends on where the test runs, unless the test sets it for
+    its devices. A device made later starts with the initial namespace's
+    value, call this again for it. A changed value does not shorten an
+    entry that is REACHABLE already."""
+    paths = []
+    for family in ("ipv4", "ipv6"):
+        if devs is None:
+            paths.append("/proc/sys/net/%s/neigh/*/base_reachable_time_ms" % family)
+        else:
+            paths += [
+                "/proc/sys/net/%s/neigh/%s/base_reachable_time_ms" % (family, d)
+                for d in devs
+            ]
+    node.cmd_raises(
+        "for f in %s; do [ ! -e $f ] || echo %d > $f; done" % (" ".join(paths), ms)
+    )
+
+
 def fix_host_limits():
     """Increase system limits."""
 

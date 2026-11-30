@@ -514,6 +514,10 @@ def test_host_routes_arp_nd_settings():
     tgen = _tgen()
     leaf1, leaf2 = tgen.gears["leaf1"], tgen.gears["leaf2"]
     hm_speaks(tgen, "leaf1")
+    # leaf2 learnt hm itself in test_host_routes: its entries stay
+    # REACHABLE (learnt on leaf2) for up to 45 s (neigh_reachable_time)
+    for ip in (HM_IP, HM_IP6, HM_LL):
+        expect(check_zebra_host, leaf2, ES_VNI, ip, active=False, count=60)
     state["hm"] = {"leaf1": False, "leaf2": True}
     hm_check(tgen)
     expect(check_hm_router, leaf2, False, True)
