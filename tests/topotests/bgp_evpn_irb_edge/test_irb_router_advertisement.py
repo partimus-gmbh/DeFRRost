@@ -58,6 +58,8 @@ from irb_edge_common import (
     local_fdb,
     mode2_devices,
     services,
+    set_leaf,
+    set_setting,
     start,
     unique_ip,
     unique_ip6,
@@ -1284,6 +1286,97 @@ def test_interface_configuration_rests():
     assert leaf1_lifetimes() == [12]
     apply(tgen.gears["leaf2"], dict(FAST))
     expect(check_routers, h1, H1DEV, ROUTER, count=40)
+
+
+NONE_LOG = "vpls bd100: router-advertisement announces a default router"
+
+
+def none_logged(leaf):
+    "How often zebra logged the send-none warning for bd100."
+    log = leaf.run("cat %s/zebra.log" % leaf.gearlogdir)
+    return log.count(NONE_LOG)
+
+
+def check_none_warning(leaf, on):
+    "irb/router-advertisement/warning of bd100 has no-arp-nd-community exactly when on."
+    have = ra_oper(leaf, 100).get("warning")
+    want = ["no-arp-nd-community"] if on else None
+    if have != want:
+        return "%s bd100 router-advertisement warning: %s, expected %s" % (
+            leaf.name,
+            have,
+            want,
+        )
+    return None
+
+
+def test_send_none_warning():
+    """evpn/arp-nd-community/send none in a domain of the bridge domain
+    while its IRB announces a default router (router-lifetime unset or
+    above 0) is accepted with the warning no-arp-nd-community in the IRB's
+    router-advertisement state, and logged once when the case begins. The
+    warning comes and goes with every way into and out of the case: none
+    at the node, the domain or the bridge domain, a more specific level
+    with another value, router-lifetime 0 and above 0, router-advertisement
+    removed and added again. A change inside the case logs nothing more.
+    Every commit is accepted (edit_ok)."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    send = "arp-nd-community/send"
+    ra_xpath = VPLS.format(bd(100)) + "/irb/router-advertisement"
+    apply(leaf2, dict(FAST))
+    expect(check_ra_oper, leaf2, 100, "sending")
+    base = none_logged(leaf2)
+
+    steps = [
+        # (what changes, warning on after it, case begins with it)
+        (lambda: set_setting(leaf2, send, "none", "global"), True, True),
+        (lambda: set_setting(leaf2, send, "always", "domain"), False, False),
+        (lambda: set_setting(leaf2, send, "none", "bridge-domain", 100), True, True),
+        (lambda: set_setting(leaf2, send, "none", "domain"), True, False),
+        (
+            lambda: set_setting(leaf2, send, "gateway-only", "bridge-domain", 100),
+            False,
+            False,
+        ),
+        (lambda: set_setting(leaf2, send, None, "bridge-domain", 100), True, True),
+        (
+            lambda: set_leaf(leaf2, 100, "irb/router-advertisement/router-lifetime", 0),
+            False,
+            False,
+        ),
+        (
+            lambda: set_leaf(
+                leaf2, 100, "irb/router-advertisement/router-lifetime", 100
+            ),
+            True,
+            True,
+        ),
+        (lambda: edit_ok(leaf2, "remove", ra_xpath), False, False),
+        (
+            lambda: set_leaf(leaf2, 100, "irb/router-advertisement", dict(FAST)),
+            True,
+            True,
+        ),
+        (lambda: set_setting(leaf2, send, None, "domain"), True, False),
+        (lambda: set_setting(leaf2, send, None, "global"), False, False),
+        (lambda: set_setting(leaf2, send, "none", "domain"), True, True),
+        (lambda: set_setting(leaf2, send, None, "domain"), False, False),
+    ]
+    logged = base
+    for i, (change, on, begins) in enumerate(steps):
+        change()
+        expect(check_none_warning, leaf2, on, count=15)
+        if begins:
+            logged += 1
+            expect(lambda: None if none_logged(leaf2) == logged else none_logged(leaf2))
+        assert none_logged(leaf2) == logged, "step %d: %d log lines, expected %d" % (
+            i,
+            none_logged(leaf2),
+            logged,
+        )
+
+    apply(leaf2, dict(FAST))
 
 
 if __name__ == "__main__":

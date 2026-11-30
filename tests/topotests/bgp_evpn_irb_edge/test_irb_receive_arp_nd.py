@@ -17,9 +17,10 @@ bridge domain 100 with a MAC of no device.
 What RFC 9047 3.2 asks for:
 - With the community: R from it (O is not used on Linux, the bridge's ND
   suppression answers with O 1 always).
-- Without: the default R, an administrative choice, here host (the
-  setting unset). A route with the Default Gateway community and no
-  ARP/ND community is a router (RFC 7432 7.8 names it a gateway).
+- Without: the default R, an administrative choice
+  (evpn/arp-nd-community/default-router-flag, host when unset). A route
+  with the Default Gateway community and no ARP/ND community is a router
+  (RFC 7432 7.8 names it a gateway), whatever the default.
 - Several: only the first one on the list counts, and the rest is not
   propagated.
 
@@ -42,7 +43,18 @@ sys.path.append(CWD)
 from lib import topotest
 from lib.topogen import get_topogen
 
-from irb_edge_common import ROOT, check_vteps, edit_ok, expect, start, std_services
+from irb_edge_common import (
+    ROOT,
+    check_oper_setting,
+    check_vteps,
+    edit_ok,
+    effective,
+    expect,
+    set_levels,
+    start,
+    std_services,
+    zebra_neigh,
+)
 from test_irb_receive import (
     EXABGP6,
     INJ_IP,
@@ -82,6 +94,11 @@ CASES = [
     ),
     ("two-routers", "02:aa:00:00:01:08", "2001:db8:100::108", [R | O, R], False, True),
 ]
+
+
+# a route for an IPv4 address without any community: no router flag,
+# whatever the default (an IPv4 binding has no R, RFC 9047 3.1)
+V4_CASE = ("v4-none", "02:aa:00:00:01:0a", "10.0.100.110", [], False, False)
 
 
 def setup_module(mod):
@@ -177,8 +194,8 @@ def test_routes_received():
     of the tests below, the same on any router flag rule."""
     tgen = _tgen()
     leaf2 = tgen.gears["leaf2"]
-    inject(tgen, [case_route(c) for c in CASES])
-    for _, _, ip, _, _, _ in CASES:
+    inject(tgen, [case_route(c) for c in CASES + [V4_CASE]])
+    for _, _, ip, _, _, _ in CASES + [V4_CASE]:
         expect(check_neigh, leaf2, 100, ip, "remote")
 
 
@@ -216,6 +233,79 @@ def test_first_community_counts():
     order the values sort in (RFC 9047 3.2)."""
     _tgen()
     check_cases("router-first", "host-first", "two-routers")
+
+
+def check_zebra_router(leaf, vni, ip, router, community):
+    """show evpn arp-cache json of ip: routerFlag is router and
+    arpNdCommunity says whether the peer's route carried one."""
+    n = zebra_neigh(leaf, vni, ip)
+    if (
+        not n
+        or n.get("routerFlag") is not router
+        or n.get("arpNdCommunity") is not community
+    ):
+        return "%s vni %d %s: %s, expected routerFlag %s arpNdCommunity %s" % (
+            leaf.name,
+            vni,
+            ip,
+            n,
+            router,
+            community,
+        )
+    return None
+
+
+# (global, domain, bridge domain) states of
+# evpn/arp-nd-community/default-router-flag, each value at each level, the
+# value in use turning over between consecutive states
+ND_DEFAULT_STATES = [
+    ("router", None, None),
+    ("router", "host", None),
+    ("host", "router", None),
+    ("host", "router", "host"),
+    (None, "host", "router"),
+    ("router", None, "host"),
+    (None, None, "router"),
+    (None, None, None),
+]
+
+
+def test_default_router_flag():
+    """default-router-flag at the node, the domain and the bridge domain:
+    the most specific level that sets it decides the R of the route
+    without any community ("none"), in the kernel and in zebra's
+    routerFlag, and every change applies in place, both ways. The routes
+    with an ARP/ND community keep its R, the route with only the Default
+    Gateway community stays a router, the IPv4 route never is one.
+    oper-default-router-flag and its origin of bd100 and of bd200 (no
+    bridge domain value) say the value in use and its level."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    path = "arp-nd-community/default-router-flag"
+    for glob, domain, bridge in ND_DEFAULT_STATES:
+        values = {"global": glob, "domain": domain, "bridge-domain": bridge}
+        set_levels(leaf2, path, values)
+        v100 = effective(values, default="host")
+        v200 = effective(values, ("global", "domain"), default="host")
+        for vni, (value, origin) in ((100, v100), (200, v200)):
+            expect(
+                check_oper_setting,
+                leaf2,
+                vni,
+                "arp-nd-community",
+                "oper-default-router-flag",
+                value,
+                "default-router-flag-origin",
+                origin,
+                count=15,
+            )
+        default = v100[0] == "router"
+        for name, _, ip, nds, _, router in CASES + [V4_CASE]:
+            if name == "none":
+                router = default
+            if ":" in ip:
+                expect(check_kernel_router, leaf2, "vlan100", ip, router)
+            expect(check_zebra_router, leaf2, 100, ip, router, bool(nds))
 
 
 # a route with two Router's MACs, the first on the wire sorting after the

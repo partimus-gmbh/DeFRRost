@@ -24,7 +24,13 @@ What a route must carry, per RFC 9047 2 and 3.1 (irb_wire_common.arp_nd()):
 - An anycast set's O with anycast-override-flag unset (auto): 1 for every
   set: the model's anycast set has the same MAC on
   every node (RFC 9135 4.1 option 1), so no host can be told a second
-  MAC for the address. auto_override() holds that rule.
+  MAC for the address. auto_override() holds that rule. disable makes it
+  0, enable 1, at the node, the domain, the bridge domain or the set
+  (irb/anycast/advertise/override-flag), the most specific wins.
+- evpn/arp-nd-community/send at the node, the domain or the bridge
+  domain, the most specific wins: none (no route carries one),
+  gateway-only (the IRB routes), always (unset: the IRB routes and the
+  hosts' IPv6 routes).
 """
 
 import os
@@ -44,12 +50,20 @@ from lib.topolog import logger
 from irb_edge_common import (
     HOSTS,
     VLL,
+    VPLS,
     VMAC4,
     VMAC6,
     access_port,
     any_mac,
+    bd,
+    check_oper_setting,
     check_vteps,
+    bd_evpn_oper,
+    edit_ok,
+    effective,
     expect,
+    set_leaf,
+    set_levels,
     vip,
     vip6,
 )
@@ -106,22 +120,23 @@ def auto_override(vni):
 
 def want_of(leaf, mode="always", router_flag=None, override=auto_override):
     """Everything leaf must send: its IRB routes and IMET routes as
-    expected() has them, with the ARP/ND community of mode, and the routes
-    of the hosts it has learnt. override(vni) is the O of the anycast set
-    of vni."""
+    expected() has them, with the ARP/ND community of mode (one for all
+    VNIs, or {vni: mode}), and the routes of the hosts it has learnt.
+    override(vni) is the O of the anycast set of vni."""
     want = expected(leaf, router_flag)
     rds = {vni: rd_of(leaf, vni) for vni in VNIS}
     router = router_flag == "enable"
+    modes = mode if isinstance(mode, dict) else {vni: mode for vni in VNIS}
     for vni, mac, ip, kind in macip_routes(leaf):
         o = override(vni) if kind == "anycast" else True
-        nd = arp_nd(ip, kind, mode, router=router, override=o)
+        nd = arp_nd(ip, kind, modes[vni], router=router, override=o)
         want.update(macip_want(rds[vni], vni, mac, ip, nd=nd))
     for hleaf, vni, mac, ips, hrouter in hosts.values():
         if hleaf != leaf:
             continue
         want.update(macip_want(rds[vni], vni, mac, None, static=False))
         for ip in ips:
-            nd = arp_nd(ip, "host", mode, router=hrouter)
+            nd = arp_nd(ip, "host", modes[vni], router=hrouter)
             want.update(macip_want(rds[vni], vni, mac, ip, static=False, nd=nd))
     return want
 
@@ -257,3 +272,192 @@ def test_anycast_override_auto():
             ignore=lambda r: r.get("mac") not in sets,
             count=30,
         )
+
+
+def set_both(path, values):
+    "evpn/<path> at each level of values, on both leaves."
+    tgen = get_topogen()
+    for leaf in LEAVES:
+        set_levels(tgen.gears[leaf], path, values)
+
+
+# (global, domain, bd100) states of evpn/arp-nd-community/send, each value
+# at each level. bd200 has no bridge domain value.
+SEND_STATES = [
+    ("none", None, None),
+    ("gateway-only", None, None),
+    ("none", "always", None),
+    ("always", "none", None),
+    ("none", "gateway-only", "always"),
+    (None, "always", "none"),
+    (None, "none", "gateway-only"),
+    (None, None, None),
+]
+
+
+def test_send_levels():
+    """evpn/arp-nd-community/send at the node, the domain and bd100, set
+    alike on both leaves: in each state every route of both leaves is as
+    the value in use for its bridge domain says (want_of()), the IRB's
+    routes and the hosts' routes alike, and oper-send and send-origin of
+    both bridge domains say the value and its level."""
+    tgen = _tgen()
+    for glob, domain, bridge in SEND_STATES:
+        values = {"global": glob, "domain": domain, "bridge-domain": bridge}
+        set_both("arp-nd-community/send", values)
+        modes = {
+            100: effective(values, default="always"),
+            200: effective(values, ("global", "domain"), default="always"),
+        }
+        for leaf in LEAVES:
+            for vni, (value, origin) in modes.items():
+                expect(
+                    check_oper_setting,
+                    tgen.gears[leaf],
+                    vni,
+                    "arp-nd-community",
+                    "oper-send",
+                    value,
+                    "send-origin",
+                    origin,
+                    count=15,
+                )
+        logger.info("send %s", modes)
+        check_sends(mode={vni: m[0] for vni, m in modes.items()})
+
+
+SET_OVERRIDE = "irb/anycast[name=gw]/advertise/override-flag"
+
+
+def set_set_override(value):
+    "irb/anycast/advertise/override-flag of bd100's set gw, on both leaves."
+    tgen = get_topogen()
+    for name in LEAVES:
+        leaf = tgen.gears[name]
+        if value is None:
+            edit_ok(
+                leaf,
+                "remove",
+                VPLS.format(bd(100))
+                + "/irb/anycast[name='gw']/advertise/override-flag",
+            )
+        else:
+            set_leaf(leaf, 100, SET_OVERRIDE, value)
+
+
+def check_anycast_o(leaf, o):
+    """leaf (its name) sends the routes of both anycast sets with the O of o[vni] on
+    IPv6, O 0 on IPv4."""
+    rds = {vni: rd_of(leaf, vni) for vni in VNIS}
+    want = {}
+    for vni, mac, ip in (
+        (100, VMAC6, vip6(100)),
+        (100, VMAC6, VLL),
+        (100, VMAC4, vip(100)),
+        (200, any_mac(200), vip6(200)),
+        (200, any_mac(200), LL200),
+        (200, any_mac(200), vip(200)),
+    ):
+        nd = arp_nd(ip, "anycast", override=o[vni])
+        want.update(macip_want(rds[vni], vni, mac, ip, nd=nd))
+    sets = {VMAC4, VMAC6, any_mac(200)}
+    return check_wire(leaf, want, ignore=lambda r: r.get("mac") not in sets)
+
+
+def check_anycast_oper(leaf, vni, o, origin):
+    "The anycast list entry gw of vni says O o from origin."
+    sets = bd_evpn_oper(leaf, vni).get("arp-nd-community", {}).get("anycast", [])
+    have = [s for s in sets if s.get("name") == "gw"]
+    if (
+        not have
+        or have[0].get("oper-override-flag") is not o
+        or have[0].get("override-flag-origin") != origin
+    ):
+        return "%s %s anycast gw: %s, expected O %s from %s" % (
+            leaf.name,
+            bd(vni),
+            have,
+            o,
+            origin,
+        )
+    return None
+
+
+# (global, domain, bd100, bd100's set gw) states of anycast-override-flag
+# and the set's override-flag, each value at each level
+OVERRIDE_STATES = [
+    ("disable", None, None, None),
+    ("enable", None, None, None),
+    ("auto", None, None, None),
+    ("disable", "enable", None, None),
+    ("disable", "auto", None, None),
+    ("enable", "disable", None, None),
+    (None, "disable", "enable", None),
+    (None, "disable", "auto", None),
+    (None, "enable", "disable", None),
+    (None, None, "disable", "enable"),
+    (None, None, "disable", "auto"),
+    (None, None, "enable", "disable"),
+    (None, None, None, None),
+]
+
+
+def test_anycast_override_levels():
+    """anycast-override-flag at the node, the domain and bd100, and the
+    override-flag of bd100's set gw, alike on both leaves: the most
+    specific level decides the O of each set's IPv6 routes, auto and
+    enable 1, disable 0, IPv4 0 whatever. The bridge domain's oper value
+    and origin and the set's entry in its anycast list say the same. Only
+    the anycast routes are compared."""
+    tgen = _tgen()
+    path = "arp-nd-community/anycast-override-flag"
+    for glob, domain, bridge, aset in OVERRIDE_STATES:
+        values = {"global": glob, "domain": domain, "bridge-domain": bridge}
+        set_both(path, values)
+        set_set_override(aset)
+        dom = {
+            100: effective(values, default="auto"),
+            200: effective(values, ("global", "domain"), default="auto"),
+        }
+        used = dict(dom)
+        if aset is not None:
+            used[100] = (aset, "anycast-set")
+        o = {vni: used[vni][0] != "disable" for vni in VNIS}
+        for name in LEAVES:
+            leaf = tgen.gears[name]
+            for vni in VNIS:
+                expect(
+                    check_oper_setting,
+                    leaf,
+                    vni,
+                    "arp-nd-community",
+                    "oper-anycast-override-flag",
+                    dom[vni][0],
+                    "anycast-override-flag-origin",
+                    dom[vni][1],
+                    count=15,
+                )
+                expect(check_anycast_oper, leaf, vni, o[vni], used[vni][1], count=15)
+            expect(check_anycast_o, name, o, count=30)
+        logger.info("override %s: O %s", used, o)
+
+
+def test_router_flag_with_settings():
+    """advertise-router-flag enable together with the settings that act on
+    the same flags octet: with anycast-override-flag disable the IPv6
+    anycast routes carry R and I without O, the unique ones R, O and I.
+    With send none R goes with the community, with gateway-only it stays
+    on the IRB routes. Only the IPv6 IRB routes are compared."""
+    _tgen()
+
+    def irb6(mac, ip):
+        return mac not in host_macs() and bool(ip) and ":" in ip
+
+    apply("enable")
+    set_both("arp-nd-community/anycast-override-flag", {"global": "disable"})
+    check_only(irb6, router_flag="enable", override=lambda vni: False)
+    for mode in ("none", "gateway-only"):
+        set_both("arp-nd-community/send", {"global": mode})
+        check_only(irb6, router_flag="enable", mode=mode, override=lambda vni: False)
+    apply()
+    check_only(irb6)
