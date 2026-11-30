@@ -774,13 +774,13 @@ int mgmt_fe_send_commit_cfg_reply(uint64_t session_id, uint64_t txn_id, enum mgm
 		fe_session_send_commit_reply(session, req_id, src_ds_id, dst_ds_id, action, unlock,
 					     error_if_any);
 	else {
+		/* the reason is for the user, the ids are in the debug log */
+		_dbg("commit failed session-id %" PRIu64 " on %s req-id %" PRIu64
+		     " validate-only: %u: %s",
+		     session->session_id, session->adapter->name, req_id, validate_only,
+		     error_if_any ?: "");
 		ret = fe_session_send_error(session, req_id, false, mgmt_result_to_error(result),
-					    "commit failed session-id %" PRIu64
-					    " on %s req-id %" PRIu64
-					    " source-ds: %s target-ds: %s validate-only: %u: reason: '%s'",
-					    session->session_id, session->adapter->name, req_id,
-					    mgmt_ds_id2name(src_ds_id), mgmt_ds_id2name(dst_ds_id),
-					    validate_only, error_if_any ?: "");
+					    "%s", error_if_any ?: "The commit failed");
 	}
 
 	assert(session->cfg_txn_id == txn_id);
