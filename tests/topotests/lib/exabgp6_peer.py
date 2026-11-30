@@ -177,7 +177,18 @@ class Peer:
         messages replayed in order. A route carries its attributes, next
         hop and the ExaBGP decoding of the message that announced it."""
         rib = {}
-        for u, m in self.updates(peer):
+        for m in self.messages(peer):
+            n = m["neighbor"]
+            if n.get("direction") != "receive":
+                continue
+            if m.get("type") == "open":
+                # a new session: the routes of a closed one are gone
+                rib = {}
+                continue
+            if m.get("type") != "update":
+                continue
+            raw = bytes.fromhex(m["header"][2:] + m["body"][2:])
+            u = evpn_wire.update(evpn_wire.message(raw))
             for r in u["withdraw"]:
                 rib.pop(evpn_wire.route_key(r), None)
             for r in u["announce"]:
@@ -192,8 +203,17 @@ class Peer:
         return rib
 
     def notifications(self, peer=None):
-        "NOTIFICATION messages exchanged with peer, either direction."
-        return self.messages(peer, "notification")
+        """NOTIFICATION messages exchanged with peer, either direction, since
+        the current session's OPEN: an earlier one ended an earlier
+        session."""
+        out = []
+        for m in self.messages(peer):
+            if m.get("type") == "open":
+                if m["neighbor"].get("direction") == "receive":
+                    out = []
+            elif m.get("type") == "notification":
+                out.append(m)
+        return out
 
 
 def exabgp_routes(m):

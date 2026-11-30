@@ -289,16 +289,23 @@ def expected(leaf, router_flag=None, unique=None, anycast=None, l3=None):
 #
 
 
-def check_rd(leaf, vnis=VNIS):
+def check_rd(leaf, vnis=VNIS, rid=None):
     """RFC 7432 7.9: the RD of each MAC-VRF (and IP-VRF, an L3VNI of vnis)
-    is type 1, the router ID and a number unique on the leaf."""
+    is type 1, the router ID (rid, the leaf's address when None) and a
+    number unique on the leaf."""
+    rid = rid or LEAF_LO[leaf]
     nums = set()
     for vni in vnis:
         rd = rd_of(leaf, vni)
         rtype, text = wire.rd_decode(wire.rd_bytes(rd))
         admin, num = text.split(":")
-        if rtype != 1 or admin != LEAF_LO[leaf]:
-            return "%s vni %d: RD %s is not type 1 with the router ID" % (leaf, vni, rd)
+        if rtype != 1 or admin != rid:
+            return "%s vni %d: RD %s is not type 1 with the router ID %s" % (
+                leaf,
+                vni,
+                rd,
+                rid,
+            )
         nums.add(num)
     if len(nums) != len(vnis):
         return "%s: RD numbers not unique per VNI: %s" % (leaf, nums)
