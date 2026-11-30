@@ -120,6 +120,15 @@ extern int vty_mgmt_send_config_data(struct vty *vty, const char *xpath_base, bo
  * releases them again and puts running back over the candidate on failure.
  */
 extern int vty_mgmt_lock_for_change(struct vty *vty);
+extern void vty_mgmt_unlock_for_change(struct vty *vty);
+
+/* The MD-CLI engine, mgmtd/mgmt_mdcli.c */
+extern void mgmt_mdcli_init(void);
+extern void mgmt_mdcli_session_close(struct vty *vty);
+extern void mgmt_mdcli_commit_reply(struct vty *vty);
+/* True if the get-data reply was for the MD-CLI, which rendered it. */
+extern bool mgmt_mdcli_get_reply(struct vty *vty, LYD_FORMAT format, const void *result,
+				 size_t len);
 
 /* The YANG section of the configuration file, mgmtd/mgmt_yang_section.c */
 extern void mgmt_yang_section_init(void);

@@ -449,6 +449,14 @@ int vty_mgmt_lock_for_change(struct vty *vty)
 	return 0;
 }
 
+void vty_mgmt_unlock_for_change(struct vty *vty)
+{
+	if (vty->mgmt_locked_running_ds)
+		vty_mgmt_unlock_running_inline(vty);
+	if (vty->mgmt_locked_candidate_ds)
+		vty_mgmt_unlock_candidate_inline(vty);
+}
+
 /* ------------- */
 /* Commit Config */
 /* ------------- */
@@ -502,6 +510,7 @@ static void vty_mgmt_handle_commit_config_reply(struct mgmt_fe_client *client, u
 		vty_mgmt_unlock_candidate_inline(vty);
 		vty_mgmt_unlock_running_inline(vty);
 	}
+	mgmt_mdcli_commit_reply(vty);
 
 	vty_mgmt_resume_response(vty, success ? CMD_SUCCESS : CMD_WARNING_CONFIG_FAILED);
 }
@@ -548,6 +557,9 @@ static int vty_mgmt_handle_get_tree_reply(struct mgmt_fe_client *client, uintptr
 
 	debug_fe_client("GET_TREE request %ssucceeded, client 0x%" PRIx64 " req-id %" PRIu64,
 			partial_error ? "partially " : "", client_id, req_id);
+
+	if (mgmt_mdcli_get_reply(vty, result_type, result, len))
+		return 0;
 
 	assert(result_type == LYD_LYB || result_type == vty->mgmt_req_pending_data);
 
@@ -698,6 +710,7 @@ static void vty_close_mgmt(struct vty *vty)
 		return;
 
 	debug_fe_client("closing vty session");
+	mgmt_mdcli_session_close(vty);
 	mgmt_yang_section_free(vty);
 	mgmt_fe_destroy_client_session(mgmt_fe_client, vty->mgmt_client_id);
 	vty->mgmt_session_id = 0;

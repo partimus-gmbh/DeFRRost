@@ -687,6 +687,7 @@ void mgmt_vty_init(void)
 	mgmt_fe_client_lib_vty_init();
 
 	mgmt_yang_section_init();
+	mgmt_mdcli_init();
 	/*
 	 * TODO: Register and handlers for auto-completion here.
 	 */
