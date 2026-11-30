@@ -203,13 +203,22 @@ static int legacy_show(const char *line, int pager)
 	return ret;
 }
 
+/*
+ * A line the MD-CLI refuses fails: vtysh -c stops at it, before a commit
+ * further down the script takes the lines before it alone.
+ */
+static int md_refused(int ret)
+{
+	return ret == CMD_WARNING ? CMD_WARNING_CONFIG_FAILED : ret;
+}
+
 static int md_send(const char *line)
 {
 	char *cmd = encode("XFRR_mdcli exec ", line, strlen(line));
 	int ret = vtysh_mdcli_run(cmd, NULL, NULL);
 
 	XFREE(MTYPE_TMP, cmd);
-	return ret;
+	return md_refused(ret);
 }
 
 /*
@@ -268,7 +277,7 @@ static int md_execute(const char *line, int pager)
 
 	if (!get_state(&st)) {
 		vty_out(gvty, "%% The MD-CLI is not available: mgmtd does not answer\n");
-		return CMD_WARNING;
+		return CMD_WARNING_CONFIG_FAILED;
 	}
 	if (st.mode[0] == '-' && !strcmp(st.path, "/") &&
 	    (is_word(p, "exit") || is_word(p, "logout") || is_word(p, "quit")))

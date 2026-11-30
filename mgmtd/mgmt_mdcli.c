@@ -780,9 +780,27 @@ static bool word_after_slash(struct mdcli_word *w, int n, int k)
 	return n > k && !w[k].quoted && w[k].s[0] == '/';
 }
 
+/* The commands without arguments. commit has no "confirmed" yet. */
+static bool takes_no_arguments(const char *cmd)
+{
+	static const char *const commands[] = {
+		"commit", "pwd", "quit-config", "top", "validate", NULL,
+	};
+
+	for (const char *const *p = commands; *p; p++)
+		if (!strcmp(cmd, *p))
+			return true;
+	return false;
+}
+
 static int dispatch(struct mdcli_session *s, struct mdcli_word *w, int n)
 {
 	const char *cmd = w[0].quoted ? "" : w[0].s;
+
+	if (n > 1 && takes_no_arguments(cmd)) {
+		vty_out(s->vty, "%% %s takes no arguments\n", cmd);
+		return CMD_WARNING;
+	}
 
 	if (!strcmp(cmd, "edit-config") ||
 	    (!strcmp(cmd, "configure") && n == 2 && !w[1].quoted && is_mode_word(w[1].s))) {
