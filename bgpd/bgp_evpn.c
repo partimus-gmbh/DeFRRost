@@ -2365,7 +2365,7 @@ static inline bool bgp_evpn_is_macip_with_l3vni(struct bgpevpn *vpn, const struc
 	       (is_evpn_prefix_ipaddr_v4(p) ||
 		(is_evpn_prefix_ipaddr_v6(p) &&
 		 !IN6_IS_ADDR_LINKLOCAL(&p->prefix.macip_addr.ip.ipaddr_v6))) &&
-	       CHECK_FLAG(vpn->flags, VNI_FLAG_USE_TWO_LABELS) && bgpevpn_get_l3vni(vpn);
+	       bgpevpn_macip_carries_l3vni(vpn);
 }
 
 /*
@@ -8713,29 +8713,13 @@ int bgp_evpn_local_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_r
 			   &bgp_vrf->evpn_info->pip_rmac, &bgp_vrf->evpn_info->pip_rmac_static,
 			   is_anycast_mac ? "Enable" : "Disable");
 
-	/* set the right filter - are we using l3vni only for prefix routes? */
-	if (filter) {
+	/* set the right filter - are we using l3vni only for prefix routes?
+	 * The message also comes for a running L3VNI whose filter changed.
+	 */
+	if (filter)
 		SET_FLAG(bgp_vrf->vrf_flags, BGP_VRF_L3VNI_PREFIX_ROUTES_ONLY);
-
-		/*
-		 * VNI_FLAG_USE_TWO_LABELS flag for linked L2VNIs should not be
-		 * set before linking vrf to L3VNI. Thus, no need to clear
-		 * that explicitly.
-		 */
-	} else {
+	else
 		UNSET_FLAG(bgp_vrf->vrf_flags, BGP_VRF_L3VNI_PREFIX_ROUTES_ONLY);
-
-		for (ALL_LIST_ELEMENTS_RO(bgp_vrf->l2vnis, node, vpn)) {
-			if (!CHECK_FLAG(vpn->flags, VNI_FLAG_USE_TWO_LABELS)) {
-				/*
-				 * If we are flapping VNI_FLAG_USE_TWO_LABELS
-				 * flag, update all MACIP routes in this VNI
-				 */
-				SET_FLAG(vpn->flags, VNI_FLAG_USE_TWO_LABELS);
-				update_all_type2_routes(bgp_evpn, vpn);
-			}
-		}
-	}
 
 	/* Derive the effective RTs (this includes the auto RT, unless
 	 * suppressed by manual RT configuration) and map the VRF to its
@@ -8752,12 +8736,12 @@ int bgp_evpn_local_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_r
 	hash_iterate(bgp_evpn->vnihash,
 		     (void (*)(struct hash_bucket *, void *))link_l2vni_hash_to_l3vni, bgp_vrf);
 
-	/* Only update all corresponding type-2 routes if we are advertising two
-	 * labels along with type-2 routes
+	/* The MAC/IP routes of the linked L2VNIs carry the L3VNI's label and
+	 * communities or not, as the filter says now, and the Router's MAC
+	 * of this message
 	 */
-	if (!filter)
-		for (ALL_LIST_ELEMENTS_RO(bgp_vrf->l2vnis, node, vpn))
-			update_routes_for_vni(bgp_evpn, vpn);
+	for (ALL_LIST_ELEMENTS_RO(bgp_vrf->l2vnis, node, vpn))
+		update_routes_for_vni(bgp_evpn, vpn);
 
 	/* advertise type-5 routes if needed */
 	update_advertise_vrf_routes(bgp_vrf);
@@ -8838,12 +8822,12 @@ int bgp_evpn_local_l3vni_del(vni_t l3vni, vrf_id_t vrf_id)
 	bgp_evpn_vrf_regenerate_effective_import_rts(bgp_vrf);
 	bgp_evpn_vrf_regenerate_effective_export_rts(bgp_vrf);
 
-	/* update all corresponding local mac-ip routes */
+	/* update all corresponding local mac-ip routes, they lose the L3VNI's
+	 * label and communities with l3vni 0
+	 */
 	if (!CHECK_FLAG(bgp_vrf->vrf_flags, BGP_VRF_L3VNI_PREFIX_ROUTES_ONLY)) {
-		for (ALL_LIST_ELEMENTS_RO(bgp_vrf->l2vnis, node, vpn)) {
-			UNSET_FLAG(vpn->flags, VNI_FLAG_USE_TWO_LABELS);
+		for (ALL_LIST_ELEMENTS_RO(bgp_vrf->l2vnis, node, vpn))
 			update_routes_for_vni(bgp_evpn, vpn);
-		}
 	}
 
 	/* If any L2VNIs point to this instance, unlink them. */

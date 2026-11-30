@@ -74,8 +74,9 @@ struct bgpevpn {
  * VNI_FLAG_{IMPRT,EXPRT}_CFGD flags, which are superseded by the
  * rt_config structure.
  */
-/* Attach both L2-VNI and L3-VNI if needed for this VPN */
-#define VNI_FLAG_USE_TWO_LABELS 0x20
+/* Bit 0x20 is unused: whether a MAC/IP route carries two labels is what
+ * bgpevpn_macip_carries_l3vni() says.
+ */
 #define VNI_FLAG_ADD		0x40 /* L2VNI Add */
 #define VNI_FLAG_ZEBRA_LOST	0x80 /* zebra lost its state, replay on add */
 
@@ -444,6 +445,16 @@ static inline vni_t bgpevpn_get_l3vni(struct bgpevpn *vpn)
 	return vpn->bgp_vrf ? vpn->bgp_vrf->l3vni : 0;
 }
 
+/* The MAC/IP routes of vpn carry its L3VNI as second label and the
+ * IP-VRF's communities: vpn is linked to an L3VNI that is not for prefix
+ * routes only.
+ */
+static inline bool bgpevpn_macip_carries_l3vni(struct bgpevpn *vpn)
+{
+	return bgpevpn_get_l3vni(vpn) &&
+	       !CHECK_FLAG(vpn->bgp_vrf->vrf_flags, BGP_VRF_L3VNI_PREFIX_ROUTES_ONLY);
+}
+
 static inline void bgpevpn_get_rmac(struct bgpevpn *vpn, struct ethaddr *rmac)
 {
 	memset(rmac, 0, sizeof(struct ethaddr));
@@ -521,7 +532,6 @@ static inline void bgpevpn_unlink_from_l3vni(struct bgpevpn *vpn)
 	if (!vpn->bgp_vrf)
 		return;
 
-	UNSET_FLAG(vpn->flags, VNI_FLAG_USE_TWO_LABELS);
 	/* During daemon shutdown, VRF EVPN cleanup may already have freed
 	 * bgp_vrf->l2vnis before late VNI teardown runs.
 	 */
@@ -555,12 +565,6 @@ static inline void bgpevpn_link_to_l3vni(struct bgpevpn *vpn)
 	/* associate the vpn to the bgp_vrf instance */
 	vpn->bgp_vrf = bgp_lock(bgp_vrf);
 	listnode_add_sort(bgp_vrf->l2vnis, vpn);
-
-	/*
-	 * check if we are advertising two labels for this vpn
-	 */
-	if (!CHECK_FLAG(bgp_vrf->vrf_flags, BGP_VRF_L3VNI_PREFIX_ROUTES_ONLY))
-		SET_FLAG(vpn->flags, VNI_FLAG_USE_TWO_LABELS);
 
 	bgp_evpn_es_evi_vrf_ref(vpn);
 }
