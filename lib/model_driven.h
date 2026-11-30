@@ -90,11 +90,21 @@ extern struct nb_config *nb_config_dup_engines(const struct nb_config *base,
 extern void nb_config_copy_engines(struct nb_config *dst, const struct nb_config *src,
 				   unsigned int engines);
 
-/* The line that ends the text configuration of a file. */
+/*
+ * The line that ends the text configuration of a file. A loader merges the
+ * section into the model-driven configuration, except at startup and when
+ * the divider is followed by YANG_CONFIG_SECTION_REPLACE (the files
+ * frr-reload hands to vtysh): then the section replaces it.
+ */
 #define YANG_CONFIG_SECTION_DIVIDER "yang-config json"
+#define YANG_CONFIG_SECTION_REPLACE "replace"
 
-/* True for a line that is the divider, trailing white space ignored. */
-extern bool yang_config_section_is_divider(const char *line);
+/*
+ * True for a line that is the divider, alone or followed by
+ * YANG_CONFIG_SECTION_REPLACE, white space between and after ignored.
+ * *replace (may be NULL) tells which.
+ */
+extern bool yang_config_section_is_divider(const char *line, bool *replace);
 
 #ifdef __cplusplus
 }

@@ -175,14 +175,34 @@ void nb_config_copy_engines(struct nb_config *dst, const struct nb_config *src,
 						  engine);
 }
 
-bool yang_config_section_is_divider(const char *line)
+static const char *skip_space(const char *s)
+{
+	while (isspace((unsigned char)*s))
+		s++;
+	return s;
+}
+
+bool yang_config_section_is_divider(const char *line, bool *replace)
 {
 	size_t len = strlen(YANG_CONFIG_SECTION_DIVIDER);
+	size_t rlen = strlen(YANG_CONFIG_SECTION_REPLACE);
+	const char *rest;
+	bool repl = false;
 
 	if (strncmp(line, YANG_CONFIG_SECTION_DIVIDER, len))
 		return false;
-	for (line += len; *line; line++)
-		if (!isspace((unsigned char)*line))
-			return false;
+	rest = line + len;
+	if (isspace((unsigned char)*rest)) {
+		rest = skip_space(rest);
+		if (!strncmp(rest, YANG_CONFIG_SECTION_REPLACE, rlen) &&
+		    (!rest[rlen] || isspace((unsigned char)rest[rlen]))) {
+			repl = true;
+			rest += rlen;
+		}
+	}
+	if (*skip_space(rest))
+		return false;
+	if (replace)
+		*replace = repl;
 	return true;
 }

@@ -50,19 +50,54 @@ def timing_print(msg):
 
 # The line that ends the text configuration. The rest of the file is the
 # configuration of the model-driven YANG modules as one JSON document,
-# which vtysh hands to mgmtd as a whole (vtysh/vtysh_config.c).
+# which vtysh hands to mgmtd as a whole (vtysh/vtysh_config.c). vtysh -f
+# merges it, unless the divider is followed by "replace": the files a reload
+# hands to vtysh replace with it.
 YANG_SECTION_DIVIDER = "yang-config json"
+YANG_SECTION_REPLACE = YANG_SECTION_DIVIDER + " replace"
+
+
+class YangSection(object):
+    """The YANG section of a configuration: its text as the file has it, and
+    its data, {} for an empty section. error says why the text is no
+    configuration: mgmtd takes one JSON object or nothing."""
+
+    def __init__(self, text):
+        self.text = text
+        self.data = {}
+        self.error = None
+        if not text.strip():
+            return
+        try:
+            data = json.loads(text)
+        except ValueError as e:
+            self.error = "it is not JSON: %s" % e
+            return
+        if isinstance(data, dict):
+            self.data = data
+        else:
+            self.error = "it is not a JSON object"
 
 
 def split_yang_section(text):
     """Split configuration text at the YANG section divider: the text part
-    and the parsed section, None when there is no divider."""
+    and the YangSection, None when there is no divider."""
     lines = text.split("\n")
     for i, line in enumerate(lines):
-        if line.rstrip() == YANG_SECTION_DIVIDER:
-            section = "\n".join(lines[i + 1 :])
-            return "\n".join(lines[:i]), json.loads(section) if section.strip() else {}
+        if line.split() in (YANG_SECTION_DIVIDER.split(), YANG_SECTION_REPLACE.split()):
+            return "\n".join(lines[:i]), YangSection("\n".join(lines[i + 1 :]))
     return text, None
+
+
+def save_rejected_yang_section(filename, section):
+    """Keep a section the reload did not load next to the file it came from,
+    as vtysh does, so that a later write cannot lose it."""
+    rejected = filename + ".yang-rejected"
+    with open(rejected, "w") as fh:
+        fh.write(YANG_SECTION_DIVIDER + "\n" + section.text)
+    log.error(
+        "The YANG section of %s was not loaded, it is saved in %s", filename, rejected
+    )
 
 
 class VtyshException(Exception):
@@ -650,7 +685,7 @@ class Config(object):
         self.lines = []
         self.contexts = OrderedDict()
         self.vtysh = vtysh
-        # the YANG section, None when the configuration has none
+        # the YangSection, None when the configuration has none
         self.yang_section = None
 
     def load_from_file(self, filename):
@@ -2241,20 +2276,36 @@ def ignore_unconfigurable_lines(lines_to_add, lines_to_del):
     return (lines_to_add, lines_to_del)
 
 
+def yang_section_handled(daemon):
+    "mgmtd holds the YANG section: a reload of another daemon leaves it alone."
+    return daemon in ("", "mgmtd")
+
+
 def yang_section_target(newconf):
-    """The YANG section the reload makes running. A reload replaces the
-    configuration with the file's, so a file without a section means no
-    model-driven configuration, an empty section."""
-    return newconf.yang_section or {}
+    """The text of the YANG section the reload makes running. A reload
+    replaces the configuration with the file's, so a file without a section
+    means no model-driven configuration, an empty one."""
+    return newconf.yang_section.text if newconf.yang_section else "{}\n"
 
 
 def yang_section_changed(newconf, running, daemon):
     """True when the YANG section the reload makes running differs from the
-    running one. mgmtd holds the section: a reload of another daemon leaves
-    it alone."""
-    if daemon not in ("", "mgmtd"):
+    running one. A section that is no configuration changes nothing."""
+    if not yang_section_handled(daemon):
         return False
-    return yang_section_target(newconf) != (running.yang_section or {})
+    new = newconf.yang_section
+    if new and new.error:
+        return False
+    return (new.data if new else {}) != (
+        running.yang_section.data if running.yang_section else {}
+    )
+
+
+def yang_section_refused(newconf, daemon):
+    "The reason the file's YANG section is no configuration, None if it is one."
+    if not yang_section_handled(daemon) or not newconf.yang_section:
+        return None
+    return newconf.yang_section.error
 
 
 def compare_context_objects(newconf, running):
@@ -3343,6 +3394,7 @@ if __name__ == "__main__":
         "pathd",
         "bfdd",
         "eigrpd",
+        "mgmtd",
     ]:
         msg = "Daemon %s is not a valid option for 'show running-config'" % args.daemon
         print(msg)
@@ -3442,15 +3494,27 @@ if __name__ == "__main__":
                 cmd = "\n".join(lines)
                 print(cmd)
 
-        if yang_section_changed(newconf, running, args.daemon):
+        refused = yang_section_refused(newconf, args.daemon)
+        if refused:
+            msg = "The YANG section of %s is not loaded: %s" % (args.filename, refused)
+            print(msg, file=sys.stderr)
+            log.error(msg)
+            reload_ok = False
+        elif yang_section_changed(newconf, running, args.daemon):
             # --test-reset prints input for vtysh -f, which loads the
             # section behind the divider and replaces with it
             if args.test_reset:
-                print(YANG_SECTION_DIVIDER)
+                print(YANG_SECTION_REPLACE)
+                sys.stdout.write(yang_section_target(newconf))
             else:
                 print("\nYANG Section To Load")
                 print("====================")
-            print(json.dumps(yang_section_target(newconf), indent=2))
+                print(
+                    json.dumps(
+                        newconf.yang_section.data if newconf.yang_section else {},
+                        indent=2,
+                    )
+                )
 
     elif args.reload:
         lines_to_configure = []
@@ -3719,20 +3783,34 @@ if __name__ == "__main__":
                 )
 
         # The YANG section replaces the configuration of all its modules
-        # in one commit when vtysh loads it (vtysh_yang_section_load()).
+        # in one commit when vtysh loads it (vtysh_yang_section_load()), as
+        # the file has it.
         running = Config(vtysh)
         running.load_from_show_running(args.daemon)
-        if yang_section_changed(newconf, running, args.daemon):
+        refused = yang_section_refused(newconf, args.daemon)
+        if refused:
+            log.error(
+                "The YANG section of %s is not loaded: %s", args.filename, refused
+            )
+            save_rejected_yang_section(args.filename, newconf.yang_section)
+            reload_ok = False
+        elif yang_section_changed(newconf, running, args.daemon):
             filename = args.rundir + "/reload-yang-%d.txt" % os.getpid()
             with open(filename, "w") as fh:
-                fh.write(YANG_SECTION_DIVIDER + "\n")
-                fh.write(json.dumps(yang_section_target(newconf), indent=2) + "\n")
+                fh.write(YANG_SECTION_REPLACE + "\n")
+                fh.write(yang_section_target(newconf))
             try:
                 vtysh.exec_file(filename)
             except VtyshException as e:
                 log.warning(f"frr-reload.py failed to load the YANG section\n{e}")
+                # vtysh kept it next to the file it read: move it next to
+                # the operator's file
+                if newconf.yang_section and os.path.exists(filename + ".yang-rejected"):
+                    save_rejected_yang_section(args.filename, newconf.yang_section)
                 reload_ok = False
             os.unlink(filename)
+            if os.path.exists(filename + ".yang-rejected"):
+                os.unlink(filename + ".yang-rejected")
 
         # Make these changes persistent
         target = str(args.confdir + "/frr.conf")

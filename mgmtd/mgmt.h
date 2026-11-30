@@ -152,6 +152,8 @@ extern bool mgmt_mdcli_get_reply(struct vty *vty, LYD_FORMAT format, const void 
 /* The YANG section of the configuration file, mgmtd/mgmt_yang_section.c */
 extern void mgmt_yang_section_init(void);
 extern void mgmt_yang_section_free(struct vty *vty);
+/* The reply to the commit of a YANG section the vty loads. */
+extern void mgmt_yang_section_commit_reply(struct vty *vty, bool success);
 extern void mgmt_yang_section_read_file(struct vty *vty, FILE *fp, const char *path);
 /*
  * Parse JSON data that holds the configuration of model-driven modules

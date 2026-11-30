@@ -134,13 +134,17 @@ char *vtysh_prompt(void);
 
 void vtysh_config_write(void);
 
-int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section);
+int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section, bool *replace);
 
 void config_add_line(struct list *config, const char *line);
 
 int vtysh_mark_file(const char *filename);
 
-int vtysh_apply_config(const char *config_file_path, bool dry_run, bool fork);
+/* replace_section: the YANG section of the file replaces the model-driven
+ * configuration (startup), otherwise it merges unless its divider asks for
+ * replacement.
+ */
+int vtysh_apply_config(const char *config_file_path, bool dry_run, bool fork, bool replace_section);
 int vtysh_write_config_integrated(void);
 
 void vtysh_config_parse_line(void *arg, const char *line);
@@ -149,8 +153,10 @@ void vtysh_config_dump(void);
 /* The YANG section of the daemons' configuration, from the divider on. */
 void vtysh_config_yang_section_done(void);
 void vtysh_config_dump_yang_section(void);
-/* Send the YANG section of a file, from fp's position on, to mgmtd. */
-int vtysh_yang_section_load(FILE *fp, const char *path);
+/* Send the YANG section of a file, from fp's position on, to mgmtd, which
+ * merges or replaces the model-driven configuration with it.
+ */
+int vtysh_yang_section_load(FILE *fp, const char *path, bool replace);
 
 void vtysh_config_init(void);
 

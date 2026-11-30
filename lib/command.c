@@ -1322,7 +1322,7 @@ int config_text_from_file(struct vty *vty, FILE *fp, unsigned int *line_num, boo
 	while (fgets(vty->buf, VTY_BUFSIZ, fp)) {
 		++(*line_num);
 
-		if (yang_config_section_is_divider(vty->buf)) {
+		if (yang_config_section_is_divider(vty->buf, NULL)) {
 			*section = true;
 			break;
 		}
