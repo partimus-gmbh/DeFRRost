@@ -3322,11 +3322,19 @@ static int bgp_evpn_vni_flood_mode_get(struct bgp *bgp,
  * export RT getting modified or change to tunnel IP. Note that these
  * situations need the route in the per-VNI table as well as the global
  * table to be updated (as attributes change).
+ *
+ * A VNI that is not live originates nothing: its local routes went with
+ * the VNI (delete_routes_for_vni()), and an IMET or EAD-EVI route would
+ * draw traffic of a VNI this PE does not serve. The VNI going live
+ * originates them again.
  */
 int update_routes_for_vni(struct bgp *bgp, struct bgpevpn *vpn)
 {
 	int ret;
 	struct prefix_evpn p;
+
+	if (!is_vni_live(vpn))
+		return 0;
 
 	update_type1_routes_for_evi(bgp, vpn);
 
