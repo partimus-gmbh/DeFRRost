@@ -39,6 +39,7 @@ mgmtd_libmgmtd_a_SOURCES = \
 	mgmtd/mgmt_vty.c \
 	mgmtd/mgmt_mdcli.c \
 	mgmtd/mgmt_mdcli_path.c \
+	mgmtd/mgmt_mdcli_load.c \
 	mgmtd/mgmt_mdcli_show.c \
 	mgmtd/mgmt_vty_frontend.c \
 	mgmtd/mgmt_yang_section.c \

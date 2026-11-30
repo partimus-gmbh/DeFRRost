@@ -1,0 +1,302 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The MD-CLI: whole trees into the candidate.
+ *
+ *   edit <create|delete|merge|replace|remove> <xpath> [json|xml] [data]
+ *               a YANG data tree at an xpath, as the NETCONF and RESTCONF
+ *               edits do it
+ *   load <merge|replace> <file>
+ *               a JSON file, read by mgmtd
+ *   rollback <slot>
+ *               a record of mgmtd's commit history (show mgmt
+ *               commit-history), slot 0 the newest
+ *
+ * Each changes the model-driven modules of the candidate and nothing else.
+ * The user compares and commits as after any other change.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "model_driven.h"
+#include "northbound.h"
+#include "vty.h"
+#include "yang.h"
+
+#include "mgmtd/mgmt.h"
+#include "mgmtd/mgmt_history.h"
+#include "mgmtd/mgmt_mdcli.h"
+
+/*
+ * A change of the candidate: begin() keeps a copy, end() checks that the
+ * change left the modules of the legacy CLI as they were and puts the copy
+ * back when it did not, or when the change failed.
+ */
+static struct nb_config *change_begin(void)
+{
+	return nb_config_dup(mdcli_candidate());
+}
+
+static int change_end(struct vty *vty, struct nb_config *backup, const char *errmsg)
+{
+	struct nb_config *candidate = mdcli_candidate();
+
+	if (!errmsg && (yang_dnode_engines_differ(backup->dnode, candidate->dnode) &
+			CLI_ENGINE_BIT(CLI_ENGINE_LEGACY)))
+		errmsg = "The data holds configuration of a module that is not model-driven, the legacy CLI configures it";
+	if (errmsg) {
+		nb_config_replace(candidate, backup, false);
+		vty_out(vty, "%% %s\n", errmsg);
+		return CMD_WARNING;
+	}
+	nb_config_free(backup);
+	return CMD_SUCCESS;
+}
+
+/*
+ * edit
+ */
+
+/* The next word of args into out: white space ends it, except inside the
+ * brackets and quotes of an xpath's predicates. False when there is none
+ * or it does not fit.
+ */
+static bool next_word(const char **args, char *out, size_t size)
+{
+	const char *p = *args;
+	size_t len = 0;
+	char quote = 0;
+	int depth = 0;
+
+	while (isspace((unsigned char)*p))
+		p++;
+	for (; *p; p++) {
+		if (quote) {
+			if (*p == quote)
+				quote = 0;
+		} else if (*p == '\'' || *p == '"') {
+			if (depth)
+				quote = *p;
+		} else if (*p == '[') {
+			depth++;
+		} else if (*p == ']') {
+			depth--;
+		} else if (!depth && isspace((unsigned char)*p)) {
+			break;
+		}
+		if (len + 1 >= size)
+			return false;
+		out[len++] = *p;
+	}
+	out[len] = '\0';
+	*args = p;
+	return len > 0;
+}
+
+static const struct {
+	const char *name;
+	enum nb_operation op;
+	bool data;
+} edit_ops[] = {
+	{ "create", NB_OP_CREATE_EXCL, true }, { "delete", NB_OP_DELETE, false },
+	{ "merge", NB_OP_MODIFY, true },       { "replace", NB_OP_REPLACE, true },
+	{ "remove", NB_OP_DESTROY, false },
+};
+
+/* The xpath must name a node of a model-driven module. */
+static bool edit_xpath_ok(struct vty *vty, const char *xpath)
+{
+	enum cli_engine engine;
+	const char *colon;
+
+	if (!yang_xpath_engine(xpath, &engine)) {
+		vty_out(vty, "%% edit needs the xpath of a node of a model-driven module: %s\n",
+			xpath);
+		return false;
+	}
+	if (engine != CLI_ENGINE_MD) {
+		colon = strchr(xpath, ':');
+		vty_out(vty, "%% %.*s is not model-driven, the legacy CLI configures it\n",
+			colon ? (int)(colon - xpath - 1) : 0, xpath + 1);
+		return false;
+	}
+	return true;
+}
+
+int mdcli_cmd_edit(struct mdcli_session *s, const char *args)
+{
+	struct nb_config *candidate = mdcli_candidate(), *backup;
+	char word[16], xpath[XPATH_MAXLEN], xpath_created[XPATH_MAXLEN];
+	LYD_FORMAT format = LYD_JSON;
+	const char *data, *rest;
+	char errmsg[BUFSIZ] = "";
+	bool created = false;
+	size_t k;
+	int ret;
+
+	if (!next_word(&args, word, sizeof(word))) {
+		vty_out(s->vty,
+			"%% edit create|delete|merge|replace|remove XPATH [json|xml] [DATA]\n");
+		return CMD_WARNING;
+	}
+	for (k = 0; k < array_size(edit_ops); k++)
+		if (!strcmp(word, edit_ops[k].name))
+			break;
+	if (k == array_size(edit_ops)) {
+		vty_out(s->vty,
+			"%% Unknown edit %s, the edits are create, delete, merge, replace and remove\n",
+			word);
+		return CMD_WARNING;
+	}
+	if (!next_word(&args, xpath, sizeof(xpath))) {
+		vty_out(s->vty, "%% edit %s needs an xpath\n", edit_ops[k].name);
+		return CMD_WARNING;
+	}
+
+	rest = args;
+	if (next_word(&rest, word, sizeof(word)) &&
+	    (!strcmp(word, "json") || !strcmp(word, "xml"))) {
+		format = word[0] == 'x' ? LYD_XML : LYD_JSON;
+		args = rest;
+	}
+	while (isspace((unsigned char)*args))
+		args++;
+	data = args;
+
+	if (edit_ops[k].data && !*data) {
+		vty_out(s->vty, "%% edit %s needs data\n", edit_ops[k].name);
+		return CMD_WARNING;
+	}
+	if (!edit_ops[k].data && *data) {
+		vty_out(s->vty, "%% edit %s takes no data\n", edit_ops[k].name);
+		return CMD_WARNING;
+	}
+	if (!mdcli_may_change(s) || !edit_xpath_ok(s->vty, xpath))
+		return CMD_WARNING;
+
+	backup = change_begin();
+	ret = nb_candidate_edit_tree(candidate, edit_ops[k].op, format, xpath, data, &created,
+				     xpath_created, errmsg, sizeof(errmsg));
+	if (ret != NB_OK && ret != NB_ERR_NO_CHANGES && !errmsg[0])
+		strlcpy(errmsg, "The edit failed", sizeof(errmsg));
+	return change_end(s->vty, backup, ret == NB_OK || ret == NB_ERR_NO_CHANGES ? NULL : errmsg);
+}
+
+/*
+ * load
+ */
+
+static char *read_file(struct vty *vty, const char *path)
+{
+	size_t len = 0, size = 0, n;
+	char *data = NULL;
+	FILE *fp;
+
+	fp = fopen(path, "r");
+	if (!fp) {
+		vty_out(vty, "%% Cannot read %s: %s\n", path, safe_strerror(errno));
+		return NULL;
+	}
+	do {
+		if (len + 4096 > size) {
+			size = size * 2 + 4096;
+			data = XREALLOC(MTYPE_TMP, data, size + 1);
+		}
+		n = fread(data + len, 1, size - len, fp);
+		len += n;
+	} while (n > 0);
+	if (ferror(fp)) {
+		vty_out(vty, "%% Cannot read %s: %s\n", path, safe_strerror(errno));
+		XFREE(MTYPE_TMP, data);
+	} else {
+		data[len] = '\0';
+	}
+	fclose(fp);
+	return data;
+}
+
+int mdcli_cmd_load(struct mdcli_session *s, struct mdcli_word *w, int n)
+{
+	struct nb_config *candidate = mdcli_candidate(), *backup;
+	struct lyd_node *tree;
+	char errmsg[BUFSIZ];
+	bool merge;
+	char *data;
+	int ret;
+
+	if (n != 2 || w[0].quoted || (strcmp(w[0].s, "merge") && strcmp(w[0].s, "replace"))) {
+		vty_out(s->vty, "%% load merge|replace FILE\n");
+		return CMD_WARNING;
+	}
+	merge = w[0].s[0] == 'm';
+	if (!mdcli_may_change(s))
+		return CMD_WARNING;
+
+	data = read_file(s->vty, w[1].s);
+	if (!data)
+		return CMD_WARNING;
+	ret = mgmt_md_config_parse(data, w[1].s, &tree, errmsg, sizeof(errmsg));
+	XFREE(MTYPE_TMP, data);
+	if (ret) {
+		vty_out(s->vty, "%% %s\n", errmsg);
+		return CMD_WARNING;
+	}
+
+	backup = change_begin();
+	if (!merge) {
+		yang_dnode_replace_engine(&candidate->dnode, tree, CLI_ENGINE_MD);
+	} else if (tree) {
+		if (yang_config_merge(&candidate->dnode, tree, LYD_MERGE_DESTRUCT)) {
+			lyd_free_all(tree);
+			return change_end(s->vty, backup,
+					  yang_print_errors(ly_native_ctx, errmsg, sizeof(errmsg)));
+		}
+		lyd_new_implicit_all(&candidate->dnode, ly_native_ctx, LYD_IMPLICIT_NO_STATE, NULL);
+	}
+	return change_end(s->vty, backup, NULL);
+}
+
+/*
+ * rollback
+ */
+
+int mdcli_cmd_rollback(struct mdcli_session *s, struct mdcli_word *w, int n)
+{
+	struct nb_config *candidate = mdcli_candidate(), *backup;
+	struct lyd_node *tree = NULL;
+	const char *path, *cmtid;
+	char errmsg[BUFSIZ];
+	unsigned long slot;
+	char *end;
+
+	if (n != 1 || w[0].quoted || !isdigit((unsigned char)w[0].s[0])) {
+		vty_out(s->vty, "%% rollback SLOT, show mgmt commit-history lists the slots\n");
+		return CMD_WARNING;
+	}
+	slot = strtoul(w[0].s, &end, 10);
+	path = *end ? NULL : mgmt_history_record_file(slot, &cmtid);
+	if (!path) {
+		vty_out(s->vty,
+			"%% There is no commit in slot %s, show mgmt commit-history lists them\n",
+			w[0].s);
+		return CMD_WARNING;
+	}
+	if (!mdcli_may_change(s))
+		return CMD_WARNING;
+
+	/* the record holds the modules of every engine */
+	if (lyd_parse_data_path(ly_native_ctx, path, LYD_JSON,
+				LYD_PARSE_ONLY | LYD_PARSE_STRICT | LYD_PARSE_NO_STATE, 0, &tree)) {
+		lyd_free_all(tree);
+		vty_out(s->vty, "%% The commit %s does not parse:\n%s\n", cmtid,
+			yang_print_errors(ly_native_ctx, errmsg, sizeof(errmsg)));
+		return CMD_WARNING;
+	}
+
+	backup = change_begin();
+	yang_dnode_replace_engine(&candidate->dnode, yang_dnode_dup_engine(tree, CLI_ENGINE_MD),
+				  CLI_ENGINE_MD);
+	lyd_free_all(tree);
+	return change_end(s->vty, backup, NULL);
+}

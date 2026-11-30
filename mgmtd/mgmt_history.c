@@ -359,6 +359,20 @@ void show_mgmt_cmt_history(struct vty *vty)
 	}
 }
 
+const char *mgmt_history_record_file(unsigned int slot, const char **cmtid)
+{
+	struct mgmt_cmt_info_t *cmt_info;
+	unsigned int n = 0;
+
+	FOREACH_CMT_REC (mm, cmt_info) {
+		if (n++ != slot)
+			continue;
+		*cmtid = cmt_info->cmtid_str;
+		return cmt_info->cmt_json_file;
+	}
+	return NULL;
+}
+
 void mgmt_history_new_record(struct mgmt_ds_ctx *ds_ctx)
 {
 	struct mgmt_cmt_info_t *cmt_info = mgmt_history_create_cmt_rec();

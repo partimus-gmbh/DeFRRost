@@ -5,6 +5,8 @@
  *                      commands vtysh talks to
  *   mgmt_mdcli_path.c  words, paths and the walk over the schema
  *   mgmt_mdcli_show.c  info, compare and the replies of /state
+ *   mgmt_mdcli_load.c  edit, load and rollback: whole trees into the
+ *                      candidate
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -142,9 +144,16 @@ extern int mdcli_compare(struct mdcli_session *s, struct mdcli_word *w, int n);
 extern struct lyd_node *mdcli_candidate_diff(void);
 extern bool mdcli_candidate_dirty(void);
 
+/* mgmt_mdcli_load.c */
+extern int mdcli_cmd_edit(struct mdcli_session *s, const char *args);
+extern int mdcli_cmd_load(struct mdcli_session *s, struct mdcli_word *w, int n);
+extern int mdcli_cmd_rollback(struct mdcli_session *s, struct mdcli_word *w, int n);
+
 /* mgmt_mdcli.c */
 extern struct nb_config *mdcli_candidate(void);
 extern bool mdcli_writable(const struct mdcli_session *s);
+/* True in a mode that may change the candidate, else it says why not. */
+extern bool mdcli_may_change(struct mdcli_session *s);
 extern bool mdcli_navigable(const struct mdcli_session *s, enum mdcli_region region);
 
 #ifdef __cplusplus

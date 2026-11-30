@@ -51,6 +51,11 @@ extern void show_mgmt_cmt_history(struct vty *vty);
 
 extern void mgmt_history_new_record(struct mgmt_ds_ctx *ds_ctx);
 
+/* The file of the record in slot (0 the newest) and its commit id, NULL
+ * when there is no such record.
+ */
+extern const char *mgmt_history_record_file(unsigned int slot, const char **cmtid);
+
 extern void mgmt_history_destroy(void);
 extern void mgmt_history_init(void);
 

@@ -37,6 +37,8 @@
 #include "mgmtd/mgmt_ds.h"
 #include "mgmtd/mgmt_memory.h"
 
+#define SECTION "The YANG section"
+
 static int yang_section_write(struct vty *vty)
 {
 	struct lyd_node *root;
@@ -60,20 +62,21 @@ static int yang_section_write(struct vty *vty)
 	return 0;
 }
 
-/*
- * Parse a section: the configuration of model-driven modules only, nothing
- * else. On an error *tree is NULL and errmsg says why.
- */
-static int yang_section_parse(const char *data, struct lyd_node **tree, char *errmsg,
-			      size_t errmsg_len)
+int mgmt_md_config_parse(const char *data, const char *what, struct lyd_node **tree, char *errmsg,
+			 size_t errmsg_len)
 {
 	const struct lyd_node *node;
 	char buf[BUFSIZ];
 
 	*tree = NULL;
+	/* no data is no configuration, libyang refuses an empty document */
+	while (isspace((unsigned char)*data))
+		data++;
+	if (!*data)
+		return 0;
 	if (lyd_parse_data_mem(ly_native_ctx, data, LYD_JSON,
 			       LYD_PARSE_ONLY | LYD_PARSE_STRICT | LYD_PARSE_NO_STATE, 0, tree)) {
-		snprintfrr(errmsg, errmsg_len, "The YANG section does not parse:\n%s",
+		snprintfrr(errmsg, errmsg_len, "%s does not parse:\n%s", what,
 			   yang_print_errors(ly_native_ctx, buf, sizeof(buf)));
 		lyd_free_all(*tree);
 		*tree = NULL;
@@ -84,7 +87,7 @@ static int yang_section_parse(const char *data, struct lyd_node **tree, char *er
 		if (yang_dnode_engine(node) == CLI_ENGINE_MD)
 			continue;
 		snprintfrr(errmsg, errmsg_len,
-			   "The YANG section holds configuration of %s, which is not model-driven",
+			   "%s holds configuration of %s, which is not model-driven", what,
 			   lyd_owner_module(node)->name);
 		lyd_free_all(*tree);
 		*tree = NULL;
@@ -128,8 +131,8 @@ DEFUN_HIDDEN(yang_section_load, yang_section_load_cmd,
 	char errmsg[BUFSIZ];
 	int ret;
 
-	ret = yang_section_parse(vty->mgmt_yang_section ? vty->mgmt_yang_section : "", &tree,
-				 errmsg, sizeof(errmsg));
+	ret = mgmt_md_config_parse(vty->mgmt_yang_section ? vty->mgmt_yang_section : "", SECTION,
+				   &tree, errmsg, sizeof(errmsg));
 	mgmt_yang_section_free(vty);
 	if (ret) {
 		vty_out(vty, "%% %s\n", errmsg);
@@ -203,7 +206,7 @@ void mgmt_yang_section_read_file(struct vty *vty, FILE *fp, const char *path)
 	} while (n > 0);
 	data[len] = '\0';
 
-	ret = yang_section_parse(data, &tree, errmsg, sizeof(errmsg));
+	ret = mgmt_md_config_parse(data, SECTION, &tree, errmsg, sizeof(errmsg));
 	if (!ret) {
 		check = nb_config_dup(vty->candidate_config);
 		yang_dnode_replace_engine(&check->dnode, tree, CLI_ENGINE_MD);

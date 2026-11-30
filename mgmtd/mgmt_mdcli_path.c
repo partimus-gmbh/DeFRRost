@@ -574,8 +574,8 @@ static const char *const commands_root[] = {
 	"edit-config", "configure", "info", "exit", "pwd", NULL,
 };
 static const char *const commands_edit[] = {
-	"info", "compare", "validate", "commit", "discard",	"delete",
-	"exit", "back",	   "top",      "pwd",	 "quit-config", NULL,
+	"info",	    "compare", "validate", "commit", "discard", "delete",      "edit", "load",
+	"rollback", "exit",    "back",	   "top",    "pwd",	"quit-config", NULL,
 };
 static const char *const modes[] = { "exclusive", "global", "read-only", "private", NULL };
 static const char *const info_words[] = { "flat",    "full-context", "json",	 "xml", "detail",

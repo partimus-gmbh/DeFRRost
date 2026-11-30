@@ -256,7 +256,7 @@ static int apply_changes(struct vty *vty, struct nb_cfg_change *changes)
 	return CMD_SUCCESS;
 }
 
-static bool may_edit(struct mdcli_session *s, const struct mdcli_pos *pos)
+bool mdcli_may_change(struct mdcli_session *s)
 {
 	if (s->mode == MDCLI_MODE_READ_ONLY) {
 		vty_out(s->vty, "%% The read-only mode cannot change the configuration\n");
@@ -267,6 +267,13 @@ static bool may_edit(struct mdcli_session *s, const struct mdcli_pos *pos)
 			"%% Not in a configuration mode, enter one with edit-config or configure\n");
 		return false;
 	}
+	return true;
+}
+
+static bool may_edit(struct mdcli_session *s, const struct mdcli_pos *pos)
+{
+	if (!mdcli_may_change(s))
+		return false;
 	if (pos->region != MDCLI_CONFIGURE) {
 		vty_out(s->vty, "%% Only /configure can be changed\n");
 		return false;
@@ -798,16 +805,39 @@ static int dispatch(struct mdcli_session *s, struct mdcli_word *w, int n)
 		return cmd_discard(s, w + 1, n - 1);
 	if (!strcmp(cmd, "delete"))
 		return cmd_delete(s, w + 1, n - 1);
+	if (!strcmp(cmd, "load"))
+		return mdcli_cmd_load(s, w + 1, n - 1);
+	if (!strcmp(cmd, "rollback"))
+		return mdcli_cmd_rollback(s, w + 1, n - 1);
 	return cmd_path(s, w, n);
+}
+
+/* The arguments of a line that is the command word, NULL for another line. */
+static const char *command_args(const char *line, const char *word)
+{
+	size_t len = strlen(word);
+
+	while (isspace((unsigned char)*line))
+		line++;
+	if (strncmp(line, word, len) || (line[len] && !isspace((unsigned char)line[len])))
+		return NULL;
+	return line + len;
 }
 
 static int mdcli_execute(struct vty *vty, const char *line)
 {
 	struct mdcli_session *s = session_get(vty);
 	struct mdcli_word w[MDCLI_WORDS];
-	char *buf = XMALLOC(MTYPE_TMP, strlen(line) * 2 + 2);
+	const char *args;
+	char *buf;
 	int n, ret;
 
+	/* edit takes data the words of a line cannot hold, JSON say */
+	args = command_args(line, "edit");
+	if (args)
+		return mdcli_cmd_edit(s, args);
+
+	buf = XMALLOC(MTYPE_TMP, strlen(line) * 2 + 2);
 	n = mdcli_tokenize(line, buf, w, MDCLI_WORDS);
 	if (n < 0) {
 		vty_out(vty, "%% A quote is not closed, or the line has too many words\n");
@@ -913,8 +943,9 @@ DEFUN_HIDDEN(mdcli_engines_fn, mdcli_engines_cmd, "XFRR_mdcli engines",
 static void check_name(const struct lysc_node *c, void *arg)
 {
 	static const char *const commands[] = {
-		"back", "commit", "compare", "configure",   "delete", "discard",  "edit-config",
-		"exit", "info",	  "pwd",     "quit-config", "top",    "validate", NULL,
+		"back",	       "commit",      "compare", "configure", "delete", "discard",
+		"edit",	       "edit-config", "exit",	 "info",      "load",	"pwd",
+		"quit-config", "rollback",    "top",	 "validate",  NULL,
 	};
 
 	for (const char *const *p = commands; *p; p++)
