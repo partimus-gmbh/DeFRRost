@@ -2241,14 +2241,20 @@ def ignore_unconfigurable_lines(lines_to_add, lines_to_del):
     return (lines_to_add, lines_to_del)
 
 
+def yang_section_target(newconf):
+    """The YANG section the reload makes running. A reload replaces the
+    configuration with the file's, so a file without a section means no
+    model-driven configuration, an empty section."""
+    return newconf.yang_section or {}
+
+
 def yang_section_changed(newconf, running, daemon):
-    """True when the new configuration has a YANG section that differs from
-    the running one. A file without a section leaves the YANG part as it
-    is, as vtysh -f does. mgmtd holds the section: a reload of another
-    daemon leaves it alone."""
-    if daemon not in ("", "mgmtd") or newconf.yang_section is None:
+    """True when the YANG section the reload makes running differs from the
+    running one. mgmtd holds the section: a reload of another daemon leaves
+    it alone."""
+    if daemon not in ("", "mgmtd"):
         return False
-    return newconf.yang_section != (running.yang_section or {})
+    return yang_section_target(newconf) != (running.yang_section or {})
 
 
 def compare_context_objects(newconf, running):
@@ -3437,9 +3443,14 @@ if __name__ == "__main__":
                 print(cmd)
 
         if yang_section_changed(newconf, running, args.daemon):
-            print("\nYANG Section To Load")
-            print("====================")
-            print(json.dumps(newconf.yang_section, indent=2))
+            # --test-reset prints input for vtysh -f, which loads the
+            # section behind the divider and replaces with it
+            if args.test_reset:
+                print(YANG_SECTION_DIVIDER)
+            else:
+                print("\nYANG Section To Load")
+                print("====================")
+            print(json.dumps(yang_section_target(newconf), indent=2))
 
     elif args.reload:
         lines_to_configure = []
@@ -3715,7 +3726,7 @@ if __name__ == "__main__":
             filename = args.rundir + "/reload-yang-%d.txt" % os.getpid()
             with open(filename, "w") as fh:
                 fh.write(YANG_SECTION_DIVIDER + "\n")
-                fh.write(json.dumps(newconf.yang_section, indent=2) + "\n")
+                fh.write(json.dumps(yang_section_target(newconf), indent=2) + "\n")
             try:
                 vtysh.exec_file(filename)
             except VtyshException as e:
