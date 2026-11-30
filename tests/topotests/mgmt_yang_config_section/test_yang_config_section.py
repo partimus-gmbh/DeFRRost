@@ -327,6 +327,47 @@ def test_mark_file(tgen):
     assert section == EXPECTED
 
 
+def test_replace_divider_kept(tgen):
+    """The operator's divider survives: vtysh -m copies
+    "yang-config json replace" and the marked file still replaces (T10 is
+    gone after a load of {}), and a refused section is saved behind the
+    divider the file had, by vtysh -f and by frr-reload."""
+    r1 = tgen.gears["r1"]
+    text = text_part(r1)
+    replace = DIVIDER + " replace"
+    path, marked = "/tmp/replace.conf", "/tmp/marked.conf"
+    invalid = copy(EXPECTED)
+    del invalid[MODULE]["l3vpn"][0]["vpls"][0]["domain"][0]["evpn"]["vni"]
+    invalid = json.dumps(invalid, indent=2) + "\n"
+    try:
+        for section, loader in (
+            (invalid, "vtysh -f "),
+            (invalid, RELOAD + " --reload "),
+        ):
+            r1.cmd("rm -f %s.yang-rejected" % path)
+            write_file(r1, path, text + "\n" + replace + "\n" + section)
+            status, out, err = r1.net.cmd_status(loader + path, warn=False)
+            assert status != 0, "%s of an invalid section succeeded" % loader
+            kept = r1.cmd_raises("cat %s.yang-rejected" % path)
+            assert kept == replace + "\n" + section, (loader, kept)
+            assert {MODULE: services(r1)} == EXPECTED
+
+        write_file(r1, path, text + "\n" + replace + "\n{}\n")
+        status, out = vtysh_status(r1, "-m -f " + path)
+        assert status == 0, out
+        assert replace in out.splitlines(), (
+            "vtysh -m dropped the replace divider:\n" + out
+        )
+        write_file(r1, marked, out)
+        status, out = vtysh_status(r1, "-f " + marked)
+        vtysh_ok(r1, "vtysh -f", status, out)
+        assert services(r1) == {}, "the marked file merged instead of replacing"
+    finally:
+        r1.cmd("rm -f %s.yang-rejected" % path)
+        configure(r1, EXPECTED)
+    assert {MODULE: services(r1)} == EXPECTED
+
+
 def test_dry_run(tgen):
     """vtysh -C checks that the section is one JSON object in strict JSON
     syntax (no comments, no single quotes, no trailing comma) and nothing
