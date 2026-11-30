@@ -30,6 +30,7 @@ import os
 
 import pytest
 from lib import topotest
+from lib.md_cli import md_ok, terminal
 from lib.mgmt_edit import datastore, edit_ok, vtysh_ok
 from lib.topogen import Topogen
 from lib.topolog import logger
@@ -46,6 +47,9 @@ REJECTED = CONF + ".yang-rejected"
 MGMTD_CONF = "/etc/frr/mgmtd.conf"
 MAC = "02:00:00:00:64:01"
 GW = "10.0.100.1"
+
+T20 = {MODULE: {"l3vpn": [{"name": "T20", "vrf": "t20"}]}}
+RELOAD = "/usr/lib/frr/frr-reload.py"
 
 EXPECTED = {
     MODULE: {
@@ -218,6 +222,36 @@ def vtysh_status(node, args):
     return status, out + err
 
 
+def l3vpns(node, name="running"):
+    "The names of the l3vpn entries of a datastore, sorted."
+    return sorted(e["name"] for e in services(node, name).get("l3vpn", []))
+
+
+def cli_engines(node, name="running"):
+    "cli-engine of a datastore, [] when unset."
+    data = datastore(node, name, "/frr-cli:cli")
+    return data.get("frr-cli:cli", {}).get("cli-engine", [])
+
+
+def l3vpn_line(name):
+    "The MD-CLI line that adds l3vpn name with a VRF of the same name."
+    return '/configure services l3vpn "%s" vrf %s' % (name, name.lower())
+
+
+def contents(name):
+    "A shell step of a terminal: frr-services in datastore name, as JSON."
+    return {
+        "shell": "vtysh -c 'show mgmt datastore-contents %s xpath %s json'"
+        % (name, ROOT)
+    }
+
+
+def names_of(text):
+    "The l3vpn names in the JSON of a contents() step, sorted."
+    data = json.loads(text)
+    return sorted(e["name"] for e in data.get(MODULE, {}).get("l3vpn", []))
+
+
 def configure(node, data):
     "Replace frr-services with data (a {MODULE: ...} object, or {})."
     if data:
@@ -294,19 +328,27 @@ def test_mark_file(tgen):
 
 
 def test_dry_run(tgen):
-    "vtysh -C checks that the section is JSON."
+    """vtysh -C checks that the section is one JSON object and nothing after
+    it, or empty."""
     r1 = tgen.gears["r1"]
-    good = with_section(text_part(r1), EXPECTED)
-    bad = with_section(text_part(r1), '{ "frr-services:services": ')
-    for content, ok in ((good, True), (bad, False)):
+    text = text_part(r1)
+    cases = [
+        (with_section(text, EXPECTED), True),
+        (with_section(text, "{}GARBAGE\n"), False),
+        (with_section(text, '{ "frr-services:services": '), False),
+        (with_section(text, "null\n"), False),
+        (with_section(text, "[]\n"), False),
+        (with_section(text, "\n"), True),
+    ]
+    for content, ok in cases:
         path = "/tmp/dry-run.conf"
         write_file(r1, path, content)
         status, out = vtysh_status(r1, "-C -f " + path)
         if ok:
             assert status == 0, out
         else:
-            assert status != 0, out
-            assert "The YANG section is not JSON" in out, out
+            assert status != 0, content + out
+            assert "The YANG section is not one JSON object" in out, out
     assert {MODULE: services(r1)} == EXPECTED
 
 
@@ -381,23 +423,94 @@ def test_section_restored(tgen):
 
 
 def test_file_without_section(tgen):
-    """vtysh -f of a file without a section leaves frr-services alone, a
-    file with an empty section removes it."""
+    """vtysh -f merges: a file without a section and a file with an empty
+    section leave frr-services alone."""
     r1 = tgen.gears["r1"]
     path = "/tmp/text-only.conf"
-    write_file(r1, path, text_part(r1))
-    status, out = vtysh_status(r1, "-f " + path)
-    vtysh_ok(r1, "vtysh -f", status, out)
-    assert {MODULE: services(r1)} == EXPECTED
+    for content in (text_part(r1), with_section(text_part(r1), "{}\n")):
+        write_file(r1, path, content)
+        status, out = vtysh_status(r1, "-f " + path)
+        vtysh_ok(r1, "vtysh -f", status, out)
+        assert {MODULE: services(r1)} == EXPECTED
+        assert {MODULE: services(r1, "candidate")} == EXPECTED
+        expect(check_text_config, r1)
 
-    write_file(r1, path, with_section(text_part(r1), "{}\n"))
-    status, out = vtysh_status(r1, "-f " + path)
-    vtysh_ok(r1, "vtysh -f", status, out)
-    assert services(r1) == {}
-    assert services(r1, "candidate") == {}
-    expect(check_text_config, r1)
-    out = r1.vtysh_cmd("show running-config")
-    assert DIVIDER not in out, "a section without model-driven configuration:\n" + out
+
+def test_file_load_merges(tgen):
+    """vtysh -f merges the section into the model-driven configuration,
+    frr-reload replaces it with the section. With T10 and cli-engine
+    running, a file with T20 only and then one with {} add T20 and remove
+    nothing. A reload of the T20 file leaves T20 alone, also after write
+    memory and a restart."""
+    r1 = tgen.gears["r1"]
+    text = text_part(r1)
+    md_ok(
+        r1,
+        [
+            "edit-config exclusive",
+            "/configure cli cli-engine [legacy-cli md-cli]",
+            "commit",
+            "quit-config",
+        ],
+    )
+    path = "/tmp/t20.conf"
+    try:
+        for section in (T20, {}):
+            write_file(r1, path, with_section(text, section))
+            status, out = vtysh_status(r1, "-f " + path)
+            vtysh_ok(r1, "vtysh -f", status, out)
+            assert l3vpns(r1) == ["T10", "T20"], services(r1)
+            assert cli_engines(r1) == ["legacy-cli", "md-cli"]
+            assert services(r1, "candidate") == services(r1)
+
+        write_file(r1, path, with_section(text, T20))
+        r1.cmd_raises("%s --reload %s" % (RELOAD, path))
+        assert {MODULE: services(r1)} == T20
+        assert cli_engines(r1) == []
+        assert "[OK]" in r1.vtysh_cmd("write memory")
+        restart(tgen)
+        assert {MODULE: services(r1)} == T20
+        assert cli_engines(r1) == []
+    finally:
+        write_file(r1, CONF, with_section(text, EXPECTED))
+        restart(tgen)
+    assert {MODULE: services(r1)} == EXPECTED
+    assert cli_engines(r1) == []
+
+
+def test_file_load_keeps_global_edits(tgen):
+    """A file load commits the section, not what a global MD-CLI session
+    has in the candidate without a commit: vtysh -f merges T20 into running
+    and the candidate, a reload replaces with T10 and the session's T31
+    stays in the candidate only."""
+    r1 = tgen.gears["r1"]
+    text = text_part(r1)
+    write_file(r1, "/tmp/t20.conf", with_section(text, T20))
+    write_file(r1, "/tmp/t10.conf", with_section(text, EXPECTED))
+    res = terminal(
+        r1,
+        [
+            {"send": "/!md-cli"},
+            {"send": "edit-config global"},
+            {"send": l3vpn_line("T31")},
+            {"shell": "vtysh -f /tmp/t20.conf; echo rc=$?"},
+            contents("running"),
+            contents("candidate"),
+            {"shell": "%s --reload /tmp/t10.conf; echo rc=$?" % RELOAD},
+            contents("running"),
+            contents("candidate"),
+            {"send": "discard"},
+            {"send": "quit-config"},
+        ],
+    )
+    assert "rc=0" in res[3], res[3]
+    assert names_of(res[4]) == ["T10", "T20"], res[4]
+    assert names_of(res[5]) == ["T10", "T20", "T31"], res[5]
+    assert "rc=0" in res[6], res[6]
+    assert names_of(res[7]) == ["T10"], res[7]
+    assert names_of(res[8]) == ["T10", "T31"], res[8]
+    assert {MODULE: services(r1)} == EXPECTED
+    assert {MODULE: services(r1, "candidate")} == EXPECTED
 
 
 def big_services(count):
@@ -425,8 +538,11 @@ def test_section_in_chunks(tgen):
     _, section = running_config(r1)
     assert section == data
 
+    # a merge of the smaller file removes nothing
     status, out = vtysh_status(r1, "-f " + CONF)
     vtysh_ok(r1, "vtysh -f", status, out)
+    assert {MODULE: services(r1)} == data
+    configure(r1, EXPECTED)
     assert {MODULE: services(r1)} == EXPECTED
 
 
@@ -485,9 +601,10 @@ def test_frr_reload(tgen):
 def test_frr_reload_test_reset(tgen):
     """The delta of frr-reload.py --test-reset, which the topotests' reset
     of a router to its configuration file (lib/common_config.py) applies
-    with vtysh -f: it carries the section the file asks for. A file with an
-    equal section adds none, a changed one replaces frr-services, and a file
-    without a section removes it, as the reset replaces the configuration."""
+    with vtysh -f: it carries the section the file asks for, behind a divider
+    that asks for replacement. A file with an equal section adds none, a
+    changed one replaces frr-services, and a file without a section removes
+    it, as the reset replaces the configuration."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     new = copy(EXPECTED)
@@ -520,11 +637,11 @@ def test_frr_reload_test_reset(tgen):
     assert {MODULE: services(r1)} == EXPECTED
 
     delta = reset(with_section(text, new))
-    assert DIVIDER in delta.splitlines(), delta
+    assert DIVIDER + " replace" in delta.splitlines(), delta
     assert {MODULE: services(r1)} == new
 
     delta = reset(text + "\n")
-    assert DIVIDER in delta.splitlines(), delta
+    assert DIVIDER + " replace" in delta.splitlines(), delta
     assert services(r1) == {}
     expect(check_text_config, r1)
 
@@ -534,6 +651,119 @@ def test_frr_reload_test_reset(tgen):
     reset(with_section(text, EXPECTED))
     assert {MODULE: services(r1)} == EXPECTED
     expect(check_irb_resolved, r1)
+
+
+BAD_SECTIONS = [
+    "null\n",
+    "false\n",
+    "0\n",
+    "[]\n",
+    "{}GARBAGE\n",
+    '{\n  "frr-services:services": \n',
+]
+
+
+def test_frr_reload_bad_section(tgen):
+    """A reload of a file whose section is no configuration applies the
+    text, leaves the model-driven configuration alone, fails, and keeps the
+    section as the file has it in FILE.yang-rejected. A section mgmtd
+    refuses is kept there too, not in the run directory. A reload of bgpd
+    alone applies its text whatever the section."""
+    r1 = tgen.gears["r1"]
+    text = text_part(r1)
+    route = "198.51.100.0/24"
+    path = "/tmp/bad-section.conf"
+    invalid = copy(EXPECTED)
+    del invalid[MODULE]["l3vpn"][0]["vpls"][0]["domain"][0]["evpn"]["vni"]
+    invalid = json.dumps(invalid, indent=2) + "\n"
+
+    def has_route():
+        out = json.loads(r1.vtysh_cmd("show ip route %s json" % route))
+        return None if route in out else "no route %s" % route
+
+    try:
+        for bad in BAD_SECTIONS + [invalid]:
+            r1.cmd("rm -f %s.yang-rejected /var/run/frr/reload-yang-*" % path)
+            r1.vtysh_cmd("configure terminal\nno ip route %s blackhole" % route)
+            content = with_section(text + "\nip route %s blackhole" % route, bad)
+            write_file(r1, path, content)
+            status, out, err = r1.net.cmd_status(
+                "%s --reload %s" % (RELOAD, path), warn=False
+            )
+            logger.info("reload of section %r: %d\n%s%s", bad, status, out, err)
+            assert status != 0, "a reload of section %r succeeded" % bad
+            expect(has_route)
+            assert {MODULE: services(r1)} == EXPECTED, bad
+            kept = r1.cmd_raises("cat %s.yang-rejected" % path)
+            assert kept == DIVIDER + "\n" + bad, kept
+            left = r1.cmd("ls /var/run/frr/ | grep reload-yang")
+            assert not left.strip(), left
+
+        bgp = text.replace(
+            "router bgp 65000\n", "router bgp 65000\n timers bgp 10 30\n"
+        )
+        assert bgp != text
+        r1.cmd("rm -f %s.yang-rejected" % path)
+        write_file(r1, path, with_section(bgp, BAD_SECTIONS[-1]))
+        r1.cmd_raises("%s --reload --daemon bgpd %s" % (RELOAD, path))
+        assert "timers bgp 10 30" in r1.vtysh_cmd("show running-config bgpd")
+        assert r1.cmd("ls %s.yang-rejected 2>/dev/null" % path).strip() == ""
+        assert {MODULE: services(r1)} == EXPECTED
+    finally:
+        r1.vtysh_cmd(
+            "configure terminal\nno ip route %s blackhole\nrouter bgp 65000\n"
+            "no timers bgp" % route
+        )
+        write_file(r1, CONF, with_section(text, EXPECTED))
+    expect(check_text_config, r1)
+
+
+def test_frr_reload_daemon_mgmtd(tgen):
+    """frr-reload --daemon mgmtd reaches the YANG section: --test shows a
+    changed one, --reload loads it. The text is the whole configuration, as
+    in the reload of bgpd above."""
+    r1 = tgen.gears["r1"]
+    text = text_part(r1)
+    new = copy(EXPECTED)
+    new[MODULE]["l3vpn"].append({"name": "T30", "vrf": "t30"})
+    path = "/tmp/mgmtd.conf"
+    write_file(r1, path, with_section(text, new))
+    out = r1.cmd_raises("%s --test --daemon mgmtd %s" % (RELOAD, path))
+    assert "YANG Section To Load" in out, out
+    r1.cmd_raises("%s --reload --daemon mgmtd %s" % (RELOAD, path))
+    assert {MODULE: services(r1)} == new
+    write_file(r1, path, with_section(text, EXPECTED))
+    r1.cmd_raises("%s --reload --daemon mgmtd %s" % (RELOAD, path))
+    assert {MODULE: services(r1)} == EXPECTED
+
+
+def test_section_without_mgmtd(tgen):
+    """mgmtd does not run: vtysh -f of a file with a section fails, forked
+    (a child per daemon) or not, and keeps the section next to the file."""
+    r1 = tgen.gears["r1"]
+    section = json.dumps(T20, indent=2) + "\n"
+    path = "/tmp/no-mgmtd.conf"
+    write_file(r1, path, with_section(text_part(r1), section))
+    pid = r1.cmd_raises("cat /var/run/frr/mgmtd.pid").strip()
+    try:
+        r1.cmd_raises("kill %s" % pid)
+
+        def alive():
+            # a zombie is gone too
+            return r1.cmd("ps -o stat= -p %s" % pid).strip()[:1] not in ("", "Z")
+
+        _, running = topotest.run_and_expect(alive, False, count=30, wait=1)
+        assert not running, "mgmtd still runs"
+        for args in ("-f", "--no-fork -f"):
+            r1.cmd("rm -f %s.yang-rejected" % path)
+            status, out = vtysh_status(r1, "%s %s" % (args, path))
+            assert status != 0, "vtysh %s: %s" % (args, out)
+            assert "mgmtd is not running" in out, out
+            kept = r1.cmd_raises("cat %s.yang-rejected" % path)
+            assert kept == DIVIDER + "\n" + section, kept
+    finally:
+        restart(tgen)
+    assert {MODULE: services(r1)} == EXPECTED
 
 
 def test_startup_without_section(tgen):
