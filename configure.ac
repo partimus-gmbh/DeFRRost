@@ -773,7 +773,7 @@ AC_ARG_ENABLE([bgp-bmp],
 AC_ARG_ENABLE([snmp],
   AS_HELP_STRING([--enable-snmp], [enable SNMP support for agentx]))
 AC_ARG_ENABLE([config_rollbacks],
-  AS_HELP_STRING([--enable-config-rollbacks], [enable configuration rollbacks (requires sqlite3)]))
+  AS_HELP_STRING([--enable-config-rollbacks], [no effect, configuration rollbacks were removed]))
 AC_ARG_ENABLE([sysrepo],
   AS_HELP_STRING([--enable-sysrepo], [enable sysrepo integration]))
 AC_ARG_ENABLE([grpc],
@@ -2069,15 +2069,10 @@ LDFLAGS="$ac_ldflags_save"
 dnl ---------------
 dnl configuration rollbacks
 dnl ---------------
-SQLITE3=false
+dnl The sqlite rollback log is gone (mgmtd keeps the commit history), the
+dnl option stays so that build scripts which pass it keep working.
 if test "$enable_config_rollbacks" = "yes"; then
-  PKG_CHECK_MODULES([SQLITE3], [sqlite3], [
-    AC_DEFINE([HAVE_CONFIG_ROLLBACKS], [1], [Enable configuration rollbacks])
-    AC_DEFINE([HAVE_SQLITE3], [1], [Enable sqlite3 database])
-    SQLITE3=true
-  ], [
-    AC_MSG_ERROR([--enable-config-rollbacks given but sqlite3 was not found on your system.])
-  ])
+  AC_MSG_NOTICE([--enable-config-rollbacks has no effect, configuration rollbacks were removed])
 fi
 
 dnl ---------------
@@ -2781,7 +2776,6 @@ dnl various features
 AM_CONDITIONAL([SUPPORT_REALMS], [test "$enable_realms" = "yes"])
 AM_CONDITIONAL([BGP_BMP], [$bgpd_bmp])
 dnl northbound
-AM_CONDITIONAL([SQLITE3], [$SQLITE3])
 AM_CONDITIONAL([SYSREPO], [test "$enable_sysrepo" = "yes"])
 AM_CONDITIONAL([GRPC], [test "$enable_grpc" = "yes"])
 AM_CONDITIONAL([ZEROMQ], [test "$ZEROMQ" = "true"])
@@ -2893,7 +2887,7 @@ EOF
 EOF
 fi
     ], [
-    FRR_ALL_CCLS_FLAGS="$(echo ${LIBYANG_CFLAGS} ${LUA_INCLUDE} ${SQLITE3_CFLAGS} | sed -e 's/  */ /g')"
+    FRR_ALL_CCLS_FLAGS="$(echo ${LIBYANG_CFLAGS} ${LUA_INCLUDE} | sed -e 's/  */ /g')"
     FRR_ALL_CCLS_CFLAGS="$(echo ${CFLAGS} ${WERROR} ${AC_CFLAGS} ${SAN_FLAGS} | sed -e 's/  */ /g')"
     ac_frr_confdate="${CONFDATE}"
     ac_frr_sysconfdir="${frr_sysconfdir}/"

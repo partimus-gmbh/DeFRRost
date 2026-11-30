@@ -85,10 +85,8 @@ the management side. Another property of configuration transactions is
 that the configuration changes are always processed in a pre-defined
 order to ensure consistency. Configuration transactions that encompass
 multiple network devices are called network-wide transactions and are
-also supported by the new northbound architecture. When FRR is built
-using the ``--enable-config-rollbacks`` option, all committed
-transactions are recorded in the FRR rollback log, which can reside
-either in memory (volatile) or on persistent storage.
+also supported by the new northbound architecture. mgmtd records the
+last commits in its commit history, the MD-CLI rolls back from it.
 
    Network-wide Transactions is the most important leap in network
    management technology since SNMP. The error recovery and sequencing
@@ -269,10 +267,6 @@ branch and doesn’t contain one small feature used by FRR (the
 ``LY_CTX_DISABLE_SEARCHDIR_CWD`` flag). FRR also makes use of the
 libyang’s ``ENABLE_LYD_PRIV`` feature, which is disabled by default and
 needs to be enabled at compile time.
-
-It’s advisable (but not required) to install sqlite3 and build FRR with
-``--enable-config-rollbacks`` in order to have access to the
-configuration rollback feature.
 
 To test the northbound, configure a daemon such as *ripd* through the
 CLI. The ``debug northbound`` command shows which northbound callbacks

@@ -43,7 +43,6 @@ struct mgmt_be_txn_ctx {
 
 	struct nb_config *candidate_config;
 	struct nb_transaction *nb_txn;
-	uint32_t nb_txn_id;
 };
 #define MGMTD_BE_TXN_FLAGS_CFGPREP_FAILED (1U << 1)
 
@@ -489,8 +488,8 @@ static bool mgmt_be_txn_cfg_prepare(struct mgmt_be_client *client_ctx, uint64_t 
 	 * Anyway we should time it to see if this is a big deal or not.
 	 */
 	gettimeofday(&prep_nb_cfg_start, NULL);
-	err = nb_candidate_commit_prepare(nb_ctx, txn->candidate_config, "MGMTD Backend Txn",
-					  &txn->nb_txn, false, true, err_buf, sizeof(err_buf) - 1);
+	err = nb_candidate_commit_prepare(nb_ctx, txn->candidate_config, &txn->nb_txn, false, true,
+					  err_buf, sizeof(err_buf) - 1);
 	if (err != NB_OK) {
 		err_buf[sizeof(err_buf) - 1] = 0;
 		if (err == NB_ERR_VALIDATION) {
@@ -615,7 +614,7 @@ static bool mgmt_be_txn_proc_cfgapply(struct mgmt_be_txn_ctx *txn)
 	 * Now apply all the batches we have applied in one go.
 	 */
 	gettimeofday(&apply_nb_cfg_start, NULL);
-	nb_candidate_commit_apply(txn->nb_txn, true, &txn->nb_txn_id, err_buf, sizeof(err_buf) - 1);
+	nb_candidate_commit_apply(txn->nb_txn, err_buf, sizeof(err_buf) - 1);
 	gettimeofday(&apply_nb_cfg_end, NULL);
 
 	apply_nb_cfg_tm = timeval_elapsed(apply_nb_cfg_end, apply_nb_cfg_start);

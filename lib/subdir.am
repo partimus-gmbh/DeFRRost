@@ -86,7 +86,6 @@ lib_libfrr_la_SOURCES = \
 	lib/nexthop_group.c \
 	lib/northbound.c \
 	lib/northbound_cli.c \
-	lib/northbound_db.c \
 	lib/northbound_notif.c \
 	lib/northbound_oper.c \
 	lib/ntop.c \
@@ -171,11 +170,6 @@ nodist_lib_libfrr_la_SOURCES = \
 	yang/ietf/ietf-srv6-types.yang.c \
 	# end
 
-if SQLITE3
-lib_libfrr_la_LIBADD += $(SQLITE3_LIBS)
-lib_libfrr_la_SOURCES += lib/db.c
-endif
-
 clippy_scan += \
 	lib/libagentx.c \
 	lib/affinitymap_cli.c \
@@ -220,7 +214,6 @@ nobase_pkginclude_HEADERS += \
 	lib/cspf.h \
 	lib/csv.h \
 	lib/darr.h \
-	lib/db.h \
 	lib/debug.h \
 	lib/defaults.h \
 	lib/distribute.h \
@@ -278,7 +271,6 @@ nobase_pkginclude_HEADERS += \
 	lib/nexthop_group_private.h \
 	lib/northbound.h \
 	lib/northbound_cli.h \
-	lib/northbound_db.h \
 	lib/openbsd-queue.h \
 	lib/openbsd-tree.h \
 	lib/plist.h \

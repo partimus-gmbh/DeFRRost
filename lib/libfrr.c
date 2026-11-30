@@ -27,9 +27,7 @@
 #include "module.h"
 #include "network.h"
 #include "lib_errors.h"
-#include "db.h"
 #include "northbound_cli.h"
-#include "northbound_db.h"
 #include "debug.h"
 #include "frrcu.h"
 #include "frr_pthread.h"
@@ -59,9 +57,6 @@ char frr_protonameinst[256] = "NONE";
 char config_default[512];
 char frr_zclientpath[512];
 static char pidfile_default[1024];
-#ifdef HAVE_SQLITE3
-static char dbfile_default[1024];
-#endif
 static char vtypath_default[512];
 
 /* cleared in frr_preinit(), then re-set after daemonizing */
@@ -99,7 +94,6 @@ static void opt_extend(const struct optspec *os)
 #define OPTION_MODULEDIR 1002
 #define OPTION_LOG       1003
 #define OPTION_LOGLEVEL	 1004
-#define OPTION_DB_FILE   1006
 #define OPTION_LOGGING   1007
 #define OPTION_LIMIT_FDS 1008
 #define OPTION_SCRIPTDIR 1009
@@ -155,11 +149,7 @@ static const struct optspec os_cfg = {
 	lo_cfg};
 
 
-static const struct option lo_fullcli[] = { { "terminal", no_argument, NULL, 't' },
-#ifdef HAVE_SQLITE3
-					    { "db_file", required_argument, NULL, OPTION_DB_FILE },
-#endif
-					    { NULL } };
+static const struct option lo_fullcli[] = { { "terminal", no_argument, NULL, 't' }, { NULL } };
 static const struct optspec os_fullcli = {
 	"t",
 	"  -t, --terminal     Open terminal session on stdio\n"
@@ -355,10 +345,6 @@ void frr_preinit(struct frr_daemon_info *daemon, int argc, char **argv)
 	snprintf(pidfile_default, sizeof(pidfile_default), "%s/%s.pid",
 		 frr_runstatedir, di->name);
 	snprintf(frr_zclientpath, sizeof(frr_zclientpath), ZAPI_SOCK_NAME);
-#ifdef HAVE_SQLITE3
-	snprintf(dbfile_default, sizeof(dbfile_default), "%s/%s.db",
-		 frr_libstatedir, di->name);
-#endif
 
 	strlcpy(frr_protoname, di->logname, sizeof(frr_protoname));
 	strlcpy(frr_protonameinst, di->logname, sizeof(frr_protonameinst));
@@ -520,13 +506,6 @@ static int frr_opt(int opt)
 	case 'o':
 		vrf_set_default_name(optarg);
 		break;
-#ifdef HAVE_SQLITE3
-	case OPTION_DB_FILE:
-		if (di->flags & FRR_NO_PID)
-			return 1;
-		di->db_file = optarg;
-		break;
-#endif
 	case 'K':
 		di->graceful_restart = true;
 		if (optarg)
@@ -737,12 +716,8 @@ struct event_loop *frr_init(void)
 
 	snprintf(config_default, sizeof(config_default), "%s%s%s%s.conf",
 		 frr_sysconfdir, p_pathspace, di->name, p_instance);
-	snprintf(pidfile_default, sizeof(pidfile_default), "%s/%s%s.pid",
-		 frr_runstatedir, di->name, p_instance);
-#ifdef HAVE_SQLITE3
-	snprintf(dbfile_default, sizeof(dbfile_default), "%s/%s%s.db", frr_libstatedir, di->name,
-		 p_instance);
-#endif
+	snprintf(pidfile_default, sizeof(pidfile_default), "%s/%s%s.pid", frr_runstatedir,
+		 di->name, p_instance);
 
 	zprivs_preinit(di->privs);
 	zprivs_get_ids(&ids);
@@ -794,12 +769,6 @@ struct event_loop *frr_init(void)
 	signal_init(master, di->n_signals, di->signals);
 	hook_call(frr_early_init, master);
 
-#ifdef HAVE_SQLITE3
-	if (!di->db_file)
-		di->db_file = dbfile_default;
-	db_init("%s", di->db_file);
-#endif
-
 	if (di->flags & FRR_LIMITED_CLI)
 		cmd_init(-1);
 	else {
@@ -823,12 +792,8 @@ struct event_loop *frr_init(void)
 	log_ref_vty_init();
 	lib_error_init();
 
-	nb_init(master, di->yang_modules, di->n_yang_modules, true,
+	nb_init(master, di->yang_modules, di->n_yang_modules,
 		(di->flags & FRR_LOAD_YANG_LIBRARY) != 0);
-	if (nb_db_init() != NB_OK)
-		flog_warn(EC_LIB_NB_DATABASE,
-			  "%s: failed to initialize northbound database",
-			  __func__);
 
 	frr_memory_init(master);
 
@@ -1229,9 +1194,6 @@ void frr_fini(void)
 	cmd_terminate();
 	nb_terminate();
 	yang_terminate();
-#ifdef HAVE_SQLITE3
-	db_close();
-#endif
 	log_ref_fini();
 
 #ifdef HAVE_SCRIPTING
