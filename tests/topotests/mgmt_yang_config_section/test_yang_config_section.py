@@ -478,39 +478,56 @@ def test_file_load_merges(tgen):
     assert cli_engines(r1) == []
 
 
-def test_file_load_keeps_global_edits(tgen):
-    """A file load commits the section, not what a global MD-CLI session
-    has in the candidate without a commit: vtysh -f merges T20 into running
-    and the candidate, a reload replaces with T10 and the session's T31
-    stays in the candidate only."""
+def test_file_load_refused_with_global_edits(tgen):
+    """While a global MD-CLI session has model-driven changes in the
+    candidate that are not committed, a file load with a YANG section is
+    refused before either datastore changes: vtysh -f of a file that sets
+    the leaf the session changed, vtysh -f of a file with another tenant,
+    and a reload. This holds for a pending change of T10's VRF and for a
+    pending new tenant T31."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
-    write_file(r1, "/tmp/t20.conf", with_section(text, T20))
-    write_file(r1, "/tmp/t10.conf", with_section(text, EXPECTED))
-    res = terminal(
-        r1,
-        [
-            {"send": "/!md-cli"},
-            {"send": "edit-config global"},
-            {"send": l3vpn_line("T31")},
-            {"shell": "vtysh -f /tmp/t20.conf; echo rc=$?"},
-            contents("running"),
-            contents("candidate"),
-            {"shell": "%s --reload /tmp/t10.conf; echo rc=$?" % RELOAD},
-            contents("running"),
-            contents("candidate"),
-            {"send": "discard"},
-            {"send": "quit-config"},
-        ],
-    )
-    assert "rc=0" in res[3], res[3]
-    assert names_of(res[4]) == ["T10", "T20"], res[4]
-    assert names_of(res[5]) == ["T10", "T20", "T31"], res[5]
-    assert "rc=0" in res[6], res[6]
-    assert names_of(res[7]) == ["T10"], res[7]
-    assert names_of(res[8]) == ["T10", "T31"], res[8]
+    same = copy(EXPECTED)
+    same[MODULE]["l3vpn"][0]["vrf"] = "from-file"
+    files = ["/tmp/same.conf", "/tmp/t20.conf"]
+    write_file(r1, files[0], with_section(text, same))
+    write_file(r1, files[1], with_section(text, T20))
+    t10 = copy(EXPECTED)
+    t10[MODULE]["l3vpn"][0]["vrf"] = "pending"
+    t31 = copy(EXPECTED)
+    t31[MODULE]["l3vpn"].append({"name": "T31", "vrf": "t31"})
+    pending = [
+        ('/configure services l3vpn "T10" vrf pending', t10),
+        (l3vpn_line("T31"), t31),
+    ]
+    loads = ["vtysh -f " + path for path in files] + [RELOAD + " --reload " + files[1]]
+    try:
+        for line, candidate in pending:
+            steps = [
+                {"send": "/!md-cli"},
+                {"send": "edit-config global"},
+                {"send": line},
+            ]
+            for cmd in loads:
+                steps += [
+                    {"shell": "%s 2>&1; echo rc=$?" % cmd},
+                    contents("running"),
+                    contents("candidate"),
+                ]
+            steps += [{"send": "discard"}, {"send": "quit-config"}]
+            res = terminal(r1, steps)
+            for k, cmd in enumerate(loads):
+                out, running, cand = res[3 + 3 * k : 6 + 3 * k]
+                assert "rc=0" not in out, "%s was not refused: %s" % (cmd, out)
+                if cmd.startswith("vtysh"):
+                    assert "changes that are not committed" in out, out
+                assert json.loads(running) == EXPECTED, (cmd, running)
+                assert json.loads(cand) == candidate, (cmd, cand)
+    finally:
+        r1.cmd("rm -f /tmp/same.conf.yang-rejected /tmp/t20.conf.yang-rejected")
     assert {MODULE: services(r1)} == EXPECTED
     assert {MODULE: services(r1, "candidate")} == EXPECTED
+    expect(check_irb_resolved, r1)
 
 
 def big_services(count):
