@@ -56,8 +56,9 @@ from irb_router_advertisement_source_common import (
 
 def test_a_commit_of_two_bridge_domains_looks_at_the_devices_once():
     """A commit that changes the router advertisements of both bridge
-    domains makes zebra walk its interfaces once for the router
-    advertisements and once for the routes, not once per bridge domain."""
+    domains, both sending, makes zebra walk its interfaces once for the
+    router advertisements and once for the routes, not once per bridge
+    domain."""
     tgen = _tgen()
     leaf2 = tgen.gears["leaf2"]
     log = os.path.join(leaf2.gearlogdir, "zebra.log")
@@ -72,7 +73,13 @@ def test_a_commit_of_two_bridge_domains_looks_at_the_devices_once():
         last, settled.last = settled.last, now
         return None if now == last else "%d walks, was %d" % (now, last)
 
+    # both bridge domains send, and the walks of getting there are over
+    apply(leaf2, dict(FAST), dict(FAST, prefix=[{"prefix": PREFIX200}]))
+    for vni in (100, 200):
+        expect(check_ra_oper, leaf2, vni, "sending")
+        wait_sent(leaf2, 1, vni=vni)
     settled.last = -1
+    expect(settled)
     before = walks()
     slower = {"max-interval": 5, "min-interval": 3}
     edit_ok(

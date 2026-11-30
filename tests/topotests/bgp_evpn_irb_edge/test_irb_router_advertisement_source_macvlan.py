@@ -26,6 +26,7 @@ from irb_edge_common import (
     addr,
     any_mac,
     config,
+    eui64_ll,
     expect,
     local_fdb,
     unique_ip6,
@@ -61,10 +62,15 @@ def test_unique_source_on_a_macvlan():
     """In the default layout the unique set is a macvlan with a MAC of its
     own. With source unique each leaf sends from that macvlan, with the
     set's MAC and link-local, and with the prefix of the set's address
-    although no prefix is listed. The anycast router of before runs out at
-    h2, nobody ends it."""
+    although no prefix is listed. The anycast router of before, which both
+    leaves sent from the SVI, runs out at h2, nobody ends it."""
     tgen = _tgen()
     h2 = tgen.gears["h2"]
+    old = eui64_ll(any_mac(200))
+    for name in LEAVES:
+        apply(tgen.gears[name], dict(FAST), dict(FAST, prefix=[{"prefix": PREFIX200}]))
+    expect(check_routers, h2, H2DEV, {old: any_mac(200)}, count=40)
+    switch = Capture(h2, H2DEV)
     want = {}
     for name in LEAVES:
         leaf = tgen.gears[name]
@@ -95,7 +101,10 @@ def test_unique_source_on_a_macvlan():
             oper_source_address=ll,
             oper_source_mac=mac,
         )
+    # the anycast router runs out at h2, no goodbye ends it
     expect(check_routers, h2, H2DEV, want, count=60)
+    ras, _ = switch.stop()
+    assert not [r for r in ras if r["src"] == old and r["lifetime"] == 0], ras
     cap = Capture(h2, H2DEV)
     for name in LEAVES:
         wait_sent(tgen.gears[name], 2, vni=200)
