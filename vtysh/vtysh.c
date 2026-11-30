@@ -42,6 +42,7 @@
 #include "sockopt.h"
 #include "base64.h"
 #include "model_driven.h"
+#include "vtysh/vtysh_mdcli.h"
 
 DEFINE_MTYPE_STATIC(MVTYSH, VTYSH_CMD, "Vtysh cmd copy");
 
@@ -506,7 +507,8 @@ static void vtysh_client_config(struct vtysh_client *head_client, char *line)
 }
 
 /* Command execution over the vty interface. */
-static int vtysh_execute_func(const char *line, int pager)
+/* Command execution over the vty interface: the legacy CLI engine. */
+static int vtysh_execute_legacy_func(const char *line, int pager)
 {
 	int ret, cmd_stat;
 	unsigned int i;
@@ -663,6 +665,50 @@ static int vtysh_execute_func(const char *line, int pager)
 		vty_close_pager(gvty);
 
 	return cmd_stat;
+}
+
+/* The switch between the engines sits in front of the legacy engine. */
+static int vtysh_execute_func(const char *line, int pager)
+{
+	int ret;
+
+	if (vtysh_mdcli_dispatch(line, pager, &ret))
+		return ret;
+	return vtysh_execute_legacy_func(line, pager);
+}
+
+int vtysh_execute_legacy(const char *line, int pager)
+{
+	return vtysh_execute_legacy_func(line, pager);
+}
+
+/*
+ * The MD-CLI has a vty of its own in mgmtd: its session is apart from the
+ * legacy CLI's, whose node follows the legacy context.
+ */
+static struct vtysh_client mdcli_client = {
+	.fd = -1,
+	.name = "mgmtd",
+	.flag = VTYSH_MGMTD,
+};
+
+static int vtysh_connect(struct vtysh_client *vclient);
+
+int vtysh_mdcli_run(const char *line, void (*callback)(void *, const char *), void *arg)
+{
+	FILE *saved = gvty->of;
+	int ret;
+
+	if (mdcli_client.fd < 0 && vtysh_connect(&mdcli_client) < 0) {
+		vty_out(gvty, "%% mgmtd is not running\n");
+		return CMD_WARNING;
+	}
+	/* with a callback the lines go to it only */
+	if (callback)
+		gvty->of = NULL;
+	ret = vtysh_client_run(&mdcli_client, line, callback, arg, NULL);
+	gvty->of = saved;
+	return ret;
 }
 
 int vtysh_execute_no_pager(const char *line)
@@ -1075,13 +1121,29 @@ static int vtysh_process_questionmark(const char *input, int input_len)
  * the usual vtysh's stdin interface. This is the function being registered with
  * readline() api's.
  */
+/* The help of the legacy CLI for a show command, from the MD-CLI's /show. */
+void vtysh_legacy_describe(const char *words)
+{
+	int saved = gvty->node;
+	char *line = XMALLOC(MTYPE_TMP, strlen(words) + 2);
+
+	snprintfrr(line, strlen(words) + 2, "%s ", words);
+	gvty->node = ENABLE_NODE;
+	vtysh_process_questionmark(line, strlen(line));
+	gvty->node = saved;
+	XFREE(MTYPE_TMP, line);
+}
+
 static int vtysh_rl_describe(int a, int b)
 {
 	int ret;
 
 	vty_out(gvty, "\n");
 
-	ret = vtysh_process_questionmark(rl_line_buffer, rl_end);
+	if (vtysh_mdcli_active())
+		ret = vtysh_mdcli_describe(rl_line_buffer, rl_end);
+	else
+		ret = vtysh_process_questionmark(rl_line_buffer, rl_end);
 	rl_on_new_line();
 
 	return ret;
@@ -1167,6 +1229,9 @@ static char *command_generator(const char *text, int state)
 static char **new_completion(const char *text, int start, int end)
 {
 	char **matches;
+
+	if (vtysh_mdcli_active())
+		return vtysh_mdcli_completion(text);
 
 	matches = rl_completion_matches(text, command_generator);
 
@@ -5273,6 +5338,9 @@ void vtysh_readline_init(void)
 char *vtysh_prompt(void)
 {
 	static char buf[512];
+
+	if (vtysh_mdcli_active())
+		return vtysh_mdcli_prompt();
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wformat-nonliteral"
