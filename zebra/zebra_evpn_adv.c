@@ -531,6 +531,8 @@ static void zebra_evpn_adv_reconcile(struct zebra_evpn *zevpn, bool force)
 
 /* The timer's pass covers every VNI, see zsvc_adv_begin(). */
 static bool adv_warn_due;
+/* A commit asked for the pending pass, see zebra_evpn_adv_note_commit(). */
+static bool adv_commit;
 
 static void zebra_evpn_adv_warn_cb(struct event *ev)
 {
@@ -544,8 +546,9 @@ static void zebra_evpn_adv_run(struct event *ev)
 	bool replay;
 	long delay;
 
-	zsvc_adv_begin(adv_warn_due);
+	zsvc_adv_begin(adv_warn_due, adv_commit);
 	adv_warn_due = false;
+	adv_commit = false;
 	while ((zevpn = zebra_evpn_adv_pending_pop(&adv_pending))) {
 		replay = zevpn->adv.replay;
 		zevpn->adv.pending = false;
@@ -600,6 +603,13 @@ void zebra_evpn_adv_schedule_vni(vni_t vni)
 static void zebra_evpn_adv_schedule_hash_cb(struct hash_bucket *bucket, void *arg)
 {
 	zebra_evpn_adv_schedule(bucket->data, false);
+}
+
+/* The pending pass, if any, was asked for by a commit: for the debug log. */
+void zebra_evpn_adv_note_commit(void)
+{
+	if (zebra_evpn_adv_pending_count(&adv_pending))
+		adv_commit = true;
 }
 
 void zebra_evpn_adv_schedule_all(void)

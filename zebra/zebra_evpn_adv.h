@@ -84,6 +84,7 @@ void zebra_evpn_adv_cleanup(struct zebra_evpn *zevpn);
 void zebra_evpn_adv_schedule(struct zebra_evpn *zevpn, bool replay);
 void zebra_evpn_adv_schedule_vni(vni_t vni);
 void zebra_evpn_adv_schedule_all(void);
+void zebra_evpn_adv_note_commit(void);
 
 /* An SVI, bridge or macvlan changed (state, MAC, addresses, VRF). */
 void zebra_evpn_adv_schedule_if(struct interface *ifp);
