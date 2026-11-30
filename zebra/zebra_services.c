@@ -60,6 +60,7 @@ enum zsvc_setting {
 	ZSVC_SET_ND_SEND,
 	ZSVC_SET_ND_DEFAULT_ROUTER,
 	ZSVC_SET_ND_ANYCAST_OVERRIDE,
+	ZSVC_SET_ND_RECEIVE_IMMUTABLE,
 	ZSVC_SET_COUNT,
 };
 
@@ -77,6 +78,11 @@ enum zsvc_nd_send {
 enum zsvc_nd_default_router {
 	ZSVC_ND_HOST = 1,
 	ZSVC_ND_ROUTER,
+};
+
+enum zsvc_nd_receive_immutable {
+	ZSVC_ND_IMMUTABLE_HONOR = 1,
+	ZSVC_ND_IMMUTABLE_IGNORE,
 };
 
 enum zsvc_override {
@@ -109,6 +115,11 @@ static const struct zsvc_setting_info {
 		.xpath = "arp-nd-community/anycast-override-flag",
 		.values = { "auto", "enable", "disable" },
 		.unset = ZSVC_OVERRIDE_AUTO,
+	},
+	[ZSVC_SET_ND_RECEIVE_IMMUTABLE] = {
+		.xpath = "arp-nd-community/receive-immutable-flag",
+		.values = { "honor", "ignore" },
+		.unset = ZSVC_ND_IMMUTABLE_HONOR,
 	},
 };
 
@@ -1482,6 +1493,12 @@ bool zsvc_vni_arp_nd_default_router(vni_t vni)
 {
 	return zsvc_setting(zsvc_vni_domain(vni), ZSVC_SET_ND_DEFAULT_ROUTER, NULL) ==
 	       ZSVC_ND_ROUTER;
+}
+
+bool zsvc_vni_arp_nd_honor_immutable(vni_t vni)
+{
+	return zsvc_setting(zsvc_vni_domain(vni), ZSVC_SET_ND_RECEIVE_IMMUTABLE, NULL) ==
+	       ZSVC_ND_IMMUTABLE_HONOR;
 }
 
 bool zsvc_vni_default_gateway_as_static(vni_t vni)
@@ -2966,6 +2983,16 @@ static struct yang_data *zsvc_nd_default_router_origin_get_elem(struct nb_cb_get
 	return zsvc_setting_elem(args, ZSVC_SET_ND_DEFAULT_ROUTER, true);
 }
 
+static struct yang_data *zsvc_nd_oper_receive_immutable_get_elem(struct nb_cb_get_elem_args *args)
+{
+	return zsvc_setting_elem(args, ZSVC_SET_ND_RECEIVE_IMMUTABLE, false);
+}
+
+static struct yang_data *zsvc_nd_receive_immutable_origin_get_elem(struct nb_cb_get_elem_args *args)
+{
+	return zsvc_setting_elem(args, ZSVC_SET_ND_RECEIVE_IMMUTABLE, true);
+}
+
 static struct yang_data *zsvc_nd_oper_anycast_override_get_elem(struct nb_cb_get_elem_args *args)
 {
 	return zsvc_setting_elem(args, ZSVC_SET_ND_ANYCAST_OVERRIDE, false);
@@ -3257,6 +3284,14 @@ const struct frr_yang_module_info frr_services_info = {
 		{
 			.xpath = SVC "/l3vpn/vpls/domain/evpn/arp-nd-community/default-router-flag-origin",
 			.cbs.get_elem = zsvc_nd_default_router_origin_get_elem,
+		},
+		{
+			.xpath = SVC "/l3vpn/vpls/domain/evpn/arp-nd-community/oper-receive-immutable-flag",
+			.cbs.get_elem = zsvc_nd_oper_receive_immutable_get_elem,
+		},
+		{
+			.xpath = SVC "/l3vpn/vpls/domain/evpn/arp-nd-community/receive-immutable-flag-origin",
+			.cbs.get_elem = zsvc_nd_receive_immutable_origin_get_elem,
 		},
 		{
 			.xpath = SVC "/l3vpn/vpls/domain/evpn/arp-nd-community/oper-anycast-override-flag",

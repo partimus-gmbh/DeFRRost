@@ -60,6 +60,10 @@ module frr-services {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-03 {
+    description
+      "arp-nd-community/receive-immutable-flag.";
+  }
   revision 2026-12-02 {
     description
       "evpn-community-settings: the Default Gateway and the ARP/ND
@@ -248,6 +252,34 @@ module frr-services {
        3.2).";
   }
 
+  typedef arp-nd-receive-immutable {
+    type enumeration {
+      enum honor {
+        description
+          "A peer's IP binding with I 1 is an immutable binding (RFC 9047
+           section 3.2): a host of this node that claims the address with
+           another MAC does not take it, the binding never counts as an
+           address move for duplicate address detection (RFC 9161 section
+           3.7), and when BGP selects a second peer binding with I 1 for
+           the address and another MAC in its place, a warning goes to the
+           log, at most one a minute per bridge domain (RFC 9047 section
+           3.2 asks to alert the operator). A route without an address
+           ignores I.";
+      }
+      enum ignore {
+        description
+          "I changes nothing, a binding with I 1 is read as one with I 0,
+           as upstream FRR reads it. Interop: for a peer that sets I on
+           bindings a host may still take with another MAC, such as a
+           virtual machine that comes back with a new MAC and keeps its
+           address while the peer still advertises the old binding.";
+      }
+    }
+    description
+      "What the immutable flag (I) of the ARP/ND extended community of a
+       received MAC/IP route means.";
+  }
+
   typedef override-flag-setting {
     type enumeration {
       enum auto {
@@ -364,6 +396,19 @@ module frr-services {
            of an SR OS gateway with R 0, with router it answers with R 1
            for every host of that peer as well. Unset at every level:
            host.";
+      }
+      leaf receive-immutable-flag {
+        type arp-nd-receive-immutable;
+        description
+          "What I of a received route means. This node keeps one binding
+           per address, the one of the latest peer route for it: a peer's
+           route with I 0 for the address and another MAC still replaces
+           an I 1 binding, though RFC 9047 section 3.2 asks to keep the
+           I 1 binding and to install only the MAC of the I 0 route. BGP
+           selects between a host's binding of this node and a peer's
+           binding of one address by MAC Mobility sequence and does not
+           read I: a host with a higher sequence keeps the address against
+           a peer's I 1 route. Unset at every level: honor.";
       }
       leaf anycast-override-flag {
         type override-flag-setting;
@@ -760,6 +805,18 @@ module frr-services {
                   type setting-origin;
                   description
                     "Where oper-default-router-flag comes from.";
+                }
+                leaf oper-receive-immutable-flag {
+                  config false;
+                  type arp-nd-receive-immutable;
+                  description
+                    "receive-immutable-flag in use.";
+                }
+                leaf receive-immutable-flag-origin {
+                  config false;
+                  type setting-origin;
+                  description
+                    "Where oper-receive-immutable-flag comes from.";
                 }
                 leaf oper-anycast-override-flag {
                   config false;
