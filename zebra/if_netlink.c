@@ -849,11 +849,12 @@ void interface_lookup_netlink(struct zebra_ns *zns)
 	netlink_startup_table(zns, &bridges, NULL);
 }
 
+/*
+ * The tunnels of the VXLAN devices are not read: nothing takes the VNIs
+ * from such a read. The stage is kept for the order of the startup.
+ */
 void interface_list_tunneldump(struct zebra_ns *zns)
 {
-	/* the VNIs of each VXLAN device, or zebra does not get here */
-	netlink_tunneldump_read(zns);
-
 	zebra_dplane_startup_stage(ZEBRA_DPLANE_TUNNELS_READ);
 }
 
@@ -1562,46 +1563,6 @@ void interface_list_second(struct zebra_ns *zns)
 	zebra_dplane_startup_stage(ZEBRA_DPLANE_ADDRESSES_READ);
 }
 
-/**
- * netlink_request_tunneldump() - Request all tunnels from the linux kernel
- *
- * @zns:	Zebra namespace
- * @family:	AF_* netlink family
- * @type:	RTM_* (RTM_GETTUNNEL) route type
- *
- * Return:	Result status
- */
-static int netlink_request_tunneldump(const struct netlink_table *t, struct netlink_read *rd)
-{
-	struct {
-		struct nlmsghdr n;
-		struct tunnel_msg tmsg;
-		char buf[256];
-	} req;
-
-	/* Form the request */
-	memset(&req, 0, sizeof(req));
-	req.n.nlmsg_len = NLMSG_LENGTH(sizeof(struct tunnel_msg));
-	req.n.nlmsg_type = RTM_GETTUNNEL;
-	req.n.nlmsg_flags = NLM_F_ROOT | NLM_F_MATCH | NLM_F_REQUEST;
-	req.tmsg.family = t->family;
-	req.tmsg.ifindex = t->arg;
-
-	return netlink_request(t->nl, &req, rd);
-}
-
-/* Prototype for tunneldump walker */
-static int tunneldump_walk_cb(struct interface *ifp, void *arg);
-
-/*
- * Currently we only ask for vxlan l3svd vni information.
- * In the future this can be expanded.
- */
-void netlink_tunneldump_read(struct zebra_ns *zns)
-{
-	zebra_ns_ifp_walk(zns, tunneldump_walk_cb, zns);
-}
-
 /*
  * netlink_tunnel_change() - Decode an incoming RTM_NEWTUNNEL/RTM_DELTUNNEL
  * (and RTM_GETTUNNEL dump replies) into typed dplane contexts.
@@ -1610,8 +1571,8 @@ void netlink_tunneldump_read(struct zebra_ns *zns)
  * enqueued to the zebra master pthread. Interface lookup and policy live
  * there; this function is only the decoder.
  *
- * Startup dumps still use netlink_cmd via netlink_tunneldump_read() and
- * netlink_link_change(); this parser is for live dplane inbound events.
+ * There is no startup dump of the tunnels; this parser is for live dplane
+ * inbound events.
  */
 int netlink_tunnel_change(struct nlmsghdr *h, int startup, void *arg)
 {
@@ -1675,32 +1636,6 @@ int netlink_tunnel_change(struct nlmsghdr *h, int startup, void *arg)
 	}
 
 	return 0;
-}
-
-static int tunneldump_walk_cb(struct interface *ifp, void *arg)
-{
-	/*
-	 * A VXLAN device without a VNI filter: the kernel ends the dump with
-	 * EINVAL, it has no tunnels to report. An older kernel does not
-	 * know the request, and a device that is gone since the interfaces
-	 * were read has none (its deletion is on its way).
-	 */
-	static const int no_tunnels[] = { EINVAL, EOPNOTSUPP, ENODEV, 0 };
-	struct zebra_ns *zns = arg;
-	struct zebra_if *zif = ifp->info;
-	const struct netlink_table t = {
-		.what = "tunnels",
-		.nl = &zns->netlink_cmd,
-		.request = netlink_request_tunneldump,
-		.family = PF_BRIDGE,
-		.arg = ifp->ifindex,
-		.filter = netlink_link_change,
-	};
-
-	if (zif && zif->zif_type == ZEBRA_IF_VXLAN)
-		netlink_startup_table(zns, &t, no_tunnels);
-
-	return ZNS_WALK_CONTINUE;
 }
 
 static uint8_t netlink_get_dplane_vlan_state(uint8_t state)

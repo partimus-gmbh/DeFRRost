@@ -1048,7 +1048,7 @@ static void read_tunnels(struct zebra_ns *zns)
 		.filter = no_entry,
 	};
 
-	/* as if_netlink.c for a VXLAN device, or with no errno to take as none */
+	/* EINVAL taken as "no such table", or no errno taken as that */
 	assert(!netlink_startup_table(zns, &t, refused_errno ? NULL : einval_is_none));
 }
 
@@ -1056,9 +1056,11 @@ static void read_tunnels(struct zebra_ns *zns)
  * Tables a kernel may not have: zebra starts without them when the kernel
  * says so in the way it does for that table, and stops on any other
  * answer. Nexthop objects an older kernel does not know (EOPNOTSUPP), the
- * rules of an address family it was built without (EAFNOSUPPORT), and the
- * tunnels of a VXLAN device without a VNI filter, whose dump ends with
- * EINVAL.
+ * rules of an address family it was built without (EAFNOSUPPORT). A dump
+ * may also say so in its last message: the kernel ends the tunnel dump of
+ * a VXLAN device without a VNI filter with EINVAL there. zebra reads no
+ * table of that kind (startup_no_tunnel_read), the reader takes it all the
+ * same.
  */
 static void startup_absent_tables(void)
 {
@@ -1096,6 +1098,35 @@ static void startup_absent_tables(void)
 	assert(count_type(&fk[FK_CMD], RTM_GETTUNNEL) == 1);
 	refused_errno = EINVAL;
 	assert(stops_zebra(tunnels_einval, NULL, read_tunnels));
+}
+
+/*
+ * The tunnels of the VXLAN devices are not read at startup: nothing in
+ * zebra takes anything from that read, and their changes come as events.
+ * With a VXLAN device and a kernel that refuses the dump, zebra asks
+ * nothing and goes on to the next stage.
+ */
+static void startup_no_tunnel_read(void)
+{
+	struct zebra_ns *zns = zebra_ns_get();
+	struct zebra_dplane_ctx *r[1];
+	struct interface ifp = { .name = "vxlan0", .ifindex = 7 };
+	struct zebra_if zif = { .ifp = &ifp, .zif_type = ZEBRA_IF_VXLAN };
+
+	ifp.info = &zif;
+	zebra_ns_link_ifp(zns, &ifp);
+	refused_type = RTM_GETTUNNEL;
+	refused_family = 0;
+	refused_errno = EPERM;
+	assert(!stops_zebra(table_refused, NULL, interface_list_tunneldump));
+	fk_clear(table_refused);
+	interface_list_tunneldump(zns);
+	take_results(r, 1);
+	assert(dplane_ctx_get_startup_spot(r[0]) == ZEBRA_DPLANE_TUNNELS_READ);
+	free_results(r, 1);
+	assert(count_type(&fk[FK_CMD], RTM_GETTUNNEL) == 0);
+	zebra_ns_unlink_ifp(&ifp);
+	refused_errno = 0;
 }
 
 static int netconfs;
@@ -1692,6 +1723,7 @@ static const struct {
 	{ "startup_netconf_read", startup_netconf_read },
 	{ "startup_neigh_read", startup_neigh_read },
 	{ "startup_absent_tables", startup_absent_tables },
+	{ "startup_no_tunnel_read", startup_no_tunnel_read },
 	{ "netconf_read", netconf_read },
 	{ "gate_reached_first", gate_reached_first },
 };
