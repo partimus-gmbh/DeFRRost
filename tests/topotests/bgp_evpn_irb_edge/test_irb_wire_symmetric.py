@@ -1056,7 +1056,12 @@ def default_originate(leaf, vrf, add):
 
 def check_defaults_kept(leaf, since, rd):
     """leaf withdrew no default route of RD rd after the mark since, and
-    announced them with the L3VNI as label only."""
+    announced them with the L3VNI as label only. The session lasted
+    through the interval: a session end removes the routes without a
+    withdrawal."""
+    err = peer["exabgp"].check_session_kept(LEAF_ADDR[leaf], since)
+    if err:
+        return err
     keys = {
         wire.route_key(wire.evpn_nlri(wire.type5_nlri(rd, p, L3VNI))[0])
         for p in DEFAULTS

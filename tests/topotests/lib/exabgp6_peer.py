@@ -179,6 +179,21 @@ class Peer:
             out.append((evpn_wire.update(evpn_wire.message(raw)), m))
         return out
 
+    def check_session_kept(self, peer, since):
+        """None when peer's session lasted from the mark since (see mark())
+        on, else what ended it. A session end removes every route without
+        a withdrawal, so a check of the UPDATEs alone misses it."""
+        for m in self.messages(peer)[since:]:
+            if session_ended(m):
+                return "%s: the session ended after the mark: %s" % (
+                    peer,
+                    m.get("type"),
+                )
+            n = m.get("neighbor", {})
+            if m.get("type") == "open" and n.get("direction") == "receive":
+                return "%s: a new session started after the mark" % peer
+        return None
+
     def check_no_announcement(self, peer, since, rtype):
         """None when peer announced no route of type rtype after the mark
         since (see mark()), else the routes it announced. The RIB cannot

@@ -176,3 +176,23 @@ def test_quiet_interval_passes(tmp_path):
     )
     assert p.check_no_announcement(PEER, mark, wire.PREFIX) is None
     assert p.check_no_announcement(PEER, 0, wire.PREFIX) is not None
+
+
+def test_session_break_after_the_mark_fails(tmp_path):
+    """The session goes down after the mark and a new one announces the
+    same route again: the RIB at the end is the same as without the
+    break, the session check finds the break. Without a break it passes."""
+    before = [msg_open(), msg_update(announce=[RT5])]
+    mark = recorded(tmp_path, before).mark(PEER)
+    p = recorded(tmp_path, before)
+    assert p.check_session_kept(PEER, mark) is None
+    for brk in (msg_down(), msg_notification("receive")):
+        p = recorded(
+            tmp_path, before + [brk, msg_open(), msg_update(announce=[RT5])]
+        )
+        assert [k[3] for k in p.rib(PEER)] == ["10.0.101.0/24"]
+        err = p.check_session_kept(PEER, mark)
+        assert err is not None and "ended" in err, err
+    p = recorded(tmp_path, before + [msg_open(), msg_update(announce=[RT5])])
+    err = p.check_session_kept(PEER, mark)
+    assert err is not None and "new session" in err, err
