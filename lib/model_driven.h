@@ -26,6 +26,7 @@ extern "C" {
 struct lys_module;
 struct lyd_node;
 struct frr_yang_module_info;
+struct nb_config;
 
 /* The module frr-cli: the extension and the settings of the CLI. */
 extern const struct frr_yang_module_info frr_cli_info;
@@ -36,6 +37,12 @@ enum cli_engine {
 	CLI_ENGINE_MD = 1,
 };
 #define CLI_ENGINE_COUNT 2
+
+/* A set of engines, a bit per engine. */
+#define CLI_ENGINE_BIT(engine) (1u << (engine))
+#define CLI_ENGINE_ALL	       ((1u << CLI_ENGINE_COUNT) - 1)
+#define FOREACH_CLI_ENGINE(engine)                                                                \
+	for ((engine) = CLI_ENGINE_LEGACY; (engine) < CLI_ENGINE_COUNT; (engine)++)
 
 extern const char *cli_engine_name(enum cli_engine engine);
 
@@ -50,6 +57,14 @@ extern enum cli_engine yang_module_engine(const struct lys_module *module);
  */
 extern enum cli_engine yang_dnode_engine(const struct lyd_node *dnode);
 
+/* The engine that owns the data at xpath, by the module of its first node.
+ * False for the root and for a module that is not loaded.
+ */
+extern bool yang_xpath_engine(const char *xpath, enum cli_engine *engine);
+
+/* The engines whose trees differ between a and b (with their siblings). */
+extern unsigned int yang_dnode_engines_differ(const struct lyd_node *a, const struct lyd_node *b);
+
 /* A copy of the top-level trees of tree (and its siblings) that engine owns,
  * NULL when there are none.
  */
@@ -60,6 +75,19 @@ extern struct lyd_node *yang_dnode_dup_engine(const struct lyd_node *tree, enum 
  */
 extern void yang_dnode_replace_engine(struct lyd_node **tree, struct lyd_node *src,
 				      enum cli_engine engine);
+
+/* A copy of base whose trees of the engines in the set engines are those of
+ * src: what running becomes when a commit of these engines takes the
+ * candidate src.
+ */
+extern struct nb_config *nb_config_dup_engines(const struct nb_config *base,
+					       const struct nb_config *src, unsigned int engines);
+
+/* Replace the trees of the engines in the set engines of dst with those of
+ * src.
+ */
+extern void nb_config_copy_engines(struct nb_config *dst, const struct nb_config *src,
+				   unsigned int engines);
 
 /* The line that ends the text configuration of a file. */
 #define YANG_CONFIG_SECTION_DIVIDER "yang-config json"

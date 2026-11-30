@@ -14,7 +14,9 @@
  * shows and "XFRR_mdcli complete" for help and completion. The session
  * keeps the place (the context), the configuration mode and the workflow.
  *
- * Configuration modes, on mgmtd's one candidate datastore:
+ * Configuration modes, on mgmtd's one candidate datastore. The locks are
+ * the MD-CLI's (lib/model_driven.h): they cover the model-driven modules
+ * only and leave the legacy CLI free.
  *   exclusive  both datastore locks from entry to exit, the model-driven
  *              part of the candidate starts as running
  *   global     the shared candidate without a lock, the locks are taken
@@ -113,7 +115,7 @@ static void candidate_reset(void)
 
 static void unlock(struct vty *vty)
 {
-	vty_mgmt_unlock_for_change(vty);
+	vty_mgmt_unlock_for_change(vty, CLI_ENGINE_MD);
 }
 
 /*
@@ -162,7 +164,7 @@ static int mode_enter(struct mdcli_session *s, const char *name, bool explicit_w
 	}
 
 	if (mode == MDCLI_MODE_EXCLUSIVE) {
-		if (vty_mgmt_lock_for_change(vty))
+		if (vty_mgmt_lock_for_change(vty, CLI_ENGINE_MD))
 			return CMD_WARNING;
 		candidate_reset();
 	}
@@ -656,11 +658,12 @@ static int cmd_commit(struct mdcli_session *s, bool validate_only)
 		return CMD_SUCCESS;
 
 	if (s->mode == MDCLI_MODE_GLOBAL) {
-		if (vty_mgmt_lock_for_change(vty))
+		if (vty_mgmt_lock_for_change(vty, CLI_ENGINE_MD))
 			return CMD_WARNING;
 		s->unlock_after_reply = true;
 	}
-	if (vty_mgmt_send_commit_config(vty, validate_only, false, false)) {
+	if (vty_mgmt_send_commit_config(vty, CLI_ENGINE_MD,
+					validate_only ? VTY_MGMT_VALIDATE : VTY_MGMT_COMMIT)) {
 		if (s->unlock_after_reply) {
 			s->unlock_after_reply = false;
 			unlock(vty);

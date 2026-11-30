@@ -50,34 +50,33 @@ static bool vty_mgmt_fe_enabled(void)
 }
 
 static void fe_client_set_vty_callbacks(bool connected);
-static int vty_mgmt_send_lockds_req(struct vty *vty, enum mgmt_ds_id ds_id, bool lock, bool scok);
+static int vty_mgmt_send_lockds_req(struct vty *vty, enum mgmt_ds_id ds_id, enum cli_engine engine,
+				    bool lock, bool scok);
 
-static int vty_mgmt_lock_candidate_inline(struct vty *vty)
+/* The flag that says whether vty holds the lock of engine on ds_id. */
+static bool *vty_mgmt_locked(struct vty *vty, enum mgmt_ds_id ds_id, enum cli_engine engine)
 {
-	assert(!vty->mgmt_locked_candidate_ds);
-	(void)vty_mgmt_send_lockds_req(vty, MGMTD_DS_CANDIDATE, true, true);
-	return vty->mgmt_locked_candidate_ds ? 0 : -1;
+	assert(ds_id == MGMTD_DS_CANDIDATE || ds_id == MGMTD_DS_RUNNING);
+	return ds_id == MGMTD_DS_CANDIDATE ? &vty->mgmt_locked_candidate_ds[engine]
+					   : &vty->mgmt_locked_running_ds[engine];
 }
 
-static int vty_mgmt_unlock_candidate_inline(struct vty *vty)
+static int vty_mgmt_lock_inline(struct vty *vty, enum mgmt_ds_id ds_id, enum cli_engine engine)
 {
-	assert(vty->mgmt_locked_candidate_ds);
-	(void)vty_mgmt_send_lockds_req(vty, MGMTD_DS_CANDIDATE, false, true);
-	return vty->mgmt_locked_candidate_ds ? -1 : 0;
+	bool *locked = vty_mgmt_locked(vty, ds_id, engine);
+
+	assert(!*locked);
+	(void)vty_mgmt_send_lockds_req(vty, ds_id, engine, true, true);
+	return *locked ? 0 : -1;
 }
 
-static int vty_mgmt_lock_running_inline(struct vty *vty)
+static int vty_mgmt_unlock_inline(struct vty *vty, enum mgmt_ds_id ds_id, enum cli_engine engine)
 {
-	assert(!vty->mgmt_locked_running_ds);
-	(void)vty_mgmt_send_lockds_req(vty, MGMTD_DS_RUNNING, true, true);
-	return vty->mgmt_locked_running_ds ? 0 : -1;
-}
+	bool *locked = vty_mgmt_locked(vty, ds_id, engine);
 
-static int vty_mgmt_unlock_running_inline(struct vty *vty)
-{
-	assert(vty->mgmt_locked_running_ds);
-	(void)vty_mgmt_send_lockds_req(vty, MGMTD_DS_RUNNING, false, true);
-	return vty->mgmt_locked_running_ds ? -1 : 0;
+	assert(*locked);
+	(void)vty_mgmt_send_lockds_req(vty, ds_id, engine, false, true);
+	return *locked ? -1 : 0;
 }
 
 void vty_mgmt_resume_response(struct vty *vty, int ret)
@@ -119,8 +118,9 @@ static bool mgmt_vty_read_configs(void)
 
 	vty->candidate_config = vty_shared_candidate_config;
 
-	vty_mgmt_lock_candidate_inline(vty);
-	vty_mgmt_lock_running_inline(vty);
+	/* the text of the files and their YANG sections: every engine */
+	vty_mgmt_lock_for_change(vty, CLI_ENGINE_LEGACY);
+	vty_mgmt_lock_for_change(vty, CLI_ENGINE_MD);
 
 	for (index = 0; index < array_size(mgmt_daemons); index++) {
 		snprintf(path, sizeof(path), "%s/%s.conf", frr_sysconfdir, mgmt_daemons[index]);
@@ -158,10 +158,8 @@ static bool mgmt_vty_read_configs(void)
 	/* Conditionally unlock as the config file may have "exit"d early which
 	 * would then have unlocked things.
 	 */
-	if (vty->mgmt_locked_running_ds)
-		vty_mgmt_unlock_running_inline(vty);
-	if (vty->mgmt_locked_candidate_ds)
-		vty_mgmt_unlock_candidate_inline(vty);
+	vty_mgmt_unlock_for_change(vty, CLI_ENGINE_LEGACY);
+	vty_mgmt_unlock_for_change(vty, CLI_ENGINE_MD);
 
 	vty->pending_allowed = false;
 
@@ -335,14 +333,15 @@ static int vty_mgmt_handle_error_reply(struct mgmt_fe_client *client, uintptr_t 
 /* Locking */
 /* ------- */
 
-static int vty_mgmt_send_lockds_req(struct vty *vty, enum mgmt_ds_id ds_id, bool lock, bool scok)
+static int vty_mgmt_send_lockds_req(struct vty *vty, enum mgmt_ds_id ds_id, enum cli_engine engine,
+				    bool lock, bool scok)
 {
 	assert(mgmt_fe_client);
 	assert(vty->mgmt_session_id);
 
 	vty->mgmt_req_id++;
 	if (mgmt_fe_send_lockds_req(mgmt_fe_client, vty->mgmt_session_id, vty->mgmt_req_id, ds_id,
-				    lock, scok)) {
+				    engine, lock, scok)) {
 		zlog_err("Failed sending %sLOCK-DS-REQ req-id %" PRIu64, lock ? "" : "UN",
 			 vty->mgmt_req_id);
 		vty_out(vty, "Failed to send %sLOCK-DS-REQ to MGMTD!\n", lock ? "" : "UN");
@@ -358,23 +357,22 @@ static int vty_mgmt_send_lockds_req(struct vty *vty, enum mgmt_ds_id ds_id, bool
 static void vty_mgmt_handle_lock_ds_reply(struct mgmt_fe_client *client, uintptr_t usr_data,
 					  uint64_t client_id, uintptr_t session_id,
 					  uintptr_t session_ctx, uint64_t req_id, bool lock_ds,
-					  bool success, enum mgmt_ds_id ds_id, char *errmsg_if_any)
+					  bool success, enum mgmt_ds_id ds_id,
+					  enum cli_engine engine, char *errmsg_if_any)
 {
 	struct vty *vty;
 	bool is_short_circuit = mgmt_fe_client_current_msg_short_circuit(client);
 
 	vty = (struct vty *)session_ctx;
 
-	assert(ds_id == MGMTD_DS_CANDIDATE || ds_id == MGMTD_DS_RUNNING);
+	assert(engine < CLI_ENGINE_COUNT);
 	if (!success)
-		zlog_err("%socking for DS %u failed, Err: '%s' vty %p", lock_ds ? "L" : "Unl",
-			 ds_id, errmsg_if_any, vty);
+		zlog_err("%socking for DS %u engine %s failed, Err: '%s' vty %p",
+			 lock_ds ? "L" : "Unl", ds_id, cli_engine_name(engine), errmsg_if_any, vty);
 	else {
-		debug_fe_client("%socked DS %u successfully", lock_ds ? "L" : "Unl", ds_id);
-		if (ds_id == MGMTD_DS_CANDIDATE)
-			vty->mgmt_locked_candidate_ds = lock_ds;
-		else
-			vty->mgmt_locked_running_ds = lock_ds;
+		debug_fe_client("%socked DS %u engine %s successfully", lock_ds ? "L" : "Unl",
+				ds_id, cli_engine_name(engine));
+		*vty_mgmt_locked(vty, ds_id, engine) = lock_ds;
 	}
 
 	if (!is_short_circuit && vty->mgmt_req_pending_cmd) {
@@ -394,17 +392,11 @@ int vty_mgmt_send_config_data(struct vty *vty, const char *xpath_base, bool impl
 
 	if (implicit_commit) {
 		assert(vty->mgmt_client_id && vty->mgmt_session_id);
-		if (vty_mgmt_lock_candidate_inline(vty)) {
-			vty_out(vty, "%% could not lock candidate DS\n");
+		if (vty_mgmt_lock_for_change(vty, CLI_ENGINE_LEGACY))
 			return CMD_WARNING_CONFIG_FAILED;
-		} else if (vty_mgmt_lock_running_inline(vty)) {
-			vty_out(vty, "%% could not lock running DS\n");
-			vty_mgmt_unlock_candidate_inline(vty);
-			return CMD_WARNING_CONFIG_FAILED;
-		}
 	}
 
-	if (!vty->mgmt_locked_candidate_ds)
+	if (!vty->mgmt_locked_candidate_ds[CLI_ENGINE_LEGACY])
 		vty_out(vty, "%% WARNING: changing candidate datastore without lock.\n");
 
 	nb_candidate_edit_config_changes(vty->candidate_config, vty->cfg_changes,
@@ -418,10 +410,8 @@ int vty_mgmt_send_config_data(struct vty *vty, const char *xpath_base, bool impl
 		 */
 		vty_out(vty, "%% Couldn't apply changes: %s", err_buf);
 error:
-		if (implicit_commit) {
-			vty_mgmt_unlock_running_inline(vty);
-			vty_mgmt_unlock_candidate_inline(vty);
-		}
+		if (implicit_commit)
+			vty_mgmt_unlock_for_change(vty, CLI_ENGINE_LEGACY);
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
@@ -429,45 +419,65 @@ error:
 		return CMD_SUCCESS;
 
 	assert(vty->mgmt_client_id && vty->mgmt_session_id);
-	if (vty_mgmt_send_commit_config(vty, false, false, true) < 0)
+	if (vty_mgmt_send_commit_config(vty, CLI_ENGINE_LEGACY, VTY_MGMT_COMMIT_ONE) < 0)
 		goto error;
 
 	return CMD_SUCCESS;
 }
 
-int vty_mgmt_lock_for_change(struct vty *vty)
+int vty_mgmt_lock_candidate(struct vty *vty, enum cli_engine engine)
 {
-	if (!vty->mgmt_locked_candidate_ds && vty_mgmt_lock_candidate_inline(vty)) {
+	if (!vty->mgmt_locked_candidate_ds[engine] &&
+	    vty_mgmt_lock_inline(vty, MGMTD_DS_CANDIDATE, engine)) {
 		vty_out(vty, "%% could not lock candidate DS\n");
-		return -1;
-	}
-	if (!vty->mgmt_locked_running_ds && vty_mgmt_lock_running_inline(vty)) {
-		vty_out(vty, "%% could not lock running DS\n");
-		vty_mgmt_unlock_candidate_inline(vty);
 		return -1;
 	}
 	return 0;
 }
 
-void vty_mgmt_unlock_for_change(struct vty *vty)
+int vty_mgmt_lock_for_change(struct vty *vty, enum cli_engine engine)
 {
-	if (vty->mgmt_locked_running_ds)
-		vty_mgmt_unlock_running_inline(vty);
-	if (vty->mgmt_locked_candidate_ds)
-		vty_mgmt_unlock_candidate_inline(vty);
+	bool had_candidate = vty->mgmt_locked_candidate_ds[engine];
+
+	if (vty_mgmt_lock_candidate(vty, engine))
+		return -1;
+	if (!vty->mgmt_locked_running_ds[engine] &&
+	    vty_mgmt_lock_inline(vty, MGMTD_DS_RUNNING, engine)) {
+		vty_out(vty, "%% could not lock running DS\n");
+		if (!had_candidate)
+			vty_mgmt_unlock_inline(vty, MGMTD_DS_CANDIDATE, engine);
+		return -1;
+	}
+	return 0;
+}
+
+void vty_mgmt_unlock_running(struct vty *vty, enum cli_engine engine)
+{
+	if (vty->mgmt_locked_running_ds[engine])
+		vty_mgmt_unlock_inline(vty, MGMTD_DS_RUNNING, engine);
+}
+
+void vty_mgmt_unlock_for_change(struct vty *vty, enum cli_engine engine)
+{
+	vty_mgmt_unlock_running(vty, engine);
+	if (vty->mgmt_locked_candidate_ds[engine])
+		vty_mgmt_unlock_inline(vty, MGMTD_DS_CANDIDATE, engine);
 }
 
 /* ------------- */
 /* Commit Config */
 /* ------------- */
 
-int vty_mgmt_send_commit_config(struct vty *vty, bool validate_only, bool abort, bool unlock)
+int vty_mgmt_send_commit_config(struct vty *vty, enum cli_engine engine, enum vty_mgmt_commit kind)
 {
+	bool unlock = kind == VTY_MGMT_COMMIT_ONE || kind == VTY_MGMT_COMMIT_LOAD;
+
 	if (mgmt_fe_client && vty->mgmt_session_id) {
 		vty->mgmt_req_id++;
 		if (mgmt_fe_send_commit_req(mgmt_fe_client, vty->mgmt_session_id, vty->mgmt_req_id,
-					    MGMTD_DS_CANDIDATE, MGMTD_DS_RUNNING, validate_only,
-					    abort, unlock)) {
+					    MGMTD_DS_CANDIDATE, MGMTD_DS_RUNNING, engine,
+					    kind == VTY_MGMT_VALIDATE, kind == VTY_MGMT_ABORT,
+					    unlock, kind == VTY_MGMT_COMMIT_ONE)) {
 			zlog_err("Failed sending COMMIT-REQ req-id %" PRIu64, vty->mgmt_req_id);
 			vty_out(vty, "Failed to send COMMIT-REQ to MGMTD!\n");
 			return -1;
@@ -484,8 +494,9 @@ static void vty_mgmt_handle_commit_config_reply(struct mgmt_fe_client *client, u
 						uint64_t client_id, uintptr_t session_id,
 						uintptr_t session_ctx, uint64_t req_id,
 						bool success, enum mgmt_ds_id src_ds_id,
-						enum mgmt_ds_id dst_ds_id, bool validate_only,
-						bool unlock, const char *errmsg_if_any)
+						enum mgmt_ds_id dst_ds_id, enum cli_engine engine,
+						bool validate_only, bool unlock,
+						const char *errmsg_if_any)
 {
 	struct vty *vty;
 
@@ -505,11 +516,9 @@ static void vty_mgmt_handle_commit_config_reply(struct mgmt_fe_client *client, u
 			vty_out(vty, "%% Configuration applied with notes:\n%s\n", errmsg_if_any);
 	}
 
-	if (unlock) {
-		/* we locked these when we sent the commit, unlock now */
-		vty_mgmt_unlock_candidate_inline(vty);
-		vty_mgmt_unlock_running_inline(vty);
-	}
+	/* we locked these when we sent the commit, unlock now */
+	if (unlock && engine < CLI_ENGINE_COUNT)
+		vty_mgmt_unlock_for_change(vty, engine);
 	mgmt_mdcli_commit_reply(vty);
 
 	vty_mgmt_resume_response(vty, success ? CMD_SUCCESS : CMD_WARNING_CONFIG_FAILED);
@@ -735,19 +744,17 @@ static int vty_config_enter_mgmt(struct vty *vty, bool private_config, bool excl
 	 * message. For user interactive mode we are doing implicit commits
 	 * those will obtain the lock (or not) when they try and commit.
 	 */
-	if (vty_mgmt_lock_candidate_inline(vty)) {
+	if (vty_mgmt_lock_inline(vty, MGMTD_DS_CANDIDATE, CLI_ENGINE_LEGACY)) {
 		vty_out(vty,
 			"%% Can't enter config; candidate datastore locked by another session\n");
 		return CMD_WARNING_CONFIG_FAILED;
 	}
-	if (vty_mgmt_lock_running_inline(vty)) {
+	if (vty_mgmt_lock_inline(vty, MGMTD_DS_RUNNING, CLI_ENGINE_LEGACY)) {
 		vty_out(vty,
 			"%% Can't enter config; running datastore locked by another session\n");
-		vty_mgmt_unlock_candidate_inline(vty);
+		vty_mgmt_unlock_inline(vty, MGMTD_DS_CANDIDATE, CLI_ENGINE_LEGACY);
 		return CMD_WARNING_CONFIG_FAILED;
 	}
-	assert(vty->mgmt_locked_candidate_ds);
-	assert(vty->mgmt_locked_running_ds);
 
 	/*
 	 * As datastores are locked explicitly, we don't need implicit commits
@@ -760,11 +767,7 @@ static int vty_config_enter_mgmt(struct vty *vty, bool private_config, bool excl
 
 static void vty_config_node_exit_mgmt(struct vty *vty)
 {
-	if (vty->mgmt_locked_running_ds)
-		vty_mgmt_unlock_running_inline(vty);
-
-	if (vty->mgmt_locked_candidate_ds)
-		vty_mgmt_unlock_candidate_inline(vty);
+	vty_mgmt_unlock_for_change(vty, CLI_ENGINE_LEGACY);
 }
 
 static void vty_end_config_mgmt(struct vty *vty)
@@ -775,7 +778,7 @@ static void vty_end_config_mgmt(struct vty *vty)
 	 * pending changes.
 	 */
 	if (vty->mgmt_num_pending_setcfg)
-		vty_mgmt_send_commit_config(vty, false, false, false);
+		vty_mgmt_send_commit_config(vty, CLI_ENGINE_LEGACY, VTY_MGMT_COMMIT);
 }
 
 static int nb_cli_apply_changes_mgmt(struct vty *vty, const char *xpath_base_abs)

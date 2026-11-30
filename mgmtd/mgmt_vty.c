@@ -149,12 +149,15 @@ DEFPY(mgmt_commit,
 	bool validate_only = type[0] == 'c';
 	bool abort = type[1] == 'b';
 
-	if (!vty->mgmt_locked_candidate_ds)
+	if (!vty->mgmt_locked_candidate_ds[CLI_ENGINE_LEGACY])
 		vty_out(vty, "Warning: candidate datastore is not locked.\n");
-	if (!validate_only && !vty->mgmt_locked_running_ds)
+	if (!validate_only && !vty->mgmt_locked_running_ds[CLI_ENGINE_LEGACY])
 		vty_out(vty, "Warning: running datastore is not locked.\n");
 
-	if (vty_mgmt_send_commit_config(vty, validate_only, abort, false) != 0)
+	if (vty_mgmt_send_commit_config(vty, CLI_ENGINE_LEGACY,
+					validate_only ? VTY_MGMT_VALIDATE
+					: abort	      ? VTY_MGMT_ABORT
+						      : VTY_MGMT_COMMIT) != 0)
 		return CMD_WARNING_CONFIG_FAILED;
 	return CMD_SUCCESS;
 }
@@ -171,7 +174,7 @@ DEFPY(mgmt_create_config_data, mgmt_create_config_data_cmd,
 	vty->cfg_changes[0].operation = NB_OP_CREATE_EXCL;
 	vty->num_cfg_changes = 1;
 
-	if (!vty->mgmt_locked_candidate_ds)
+	if (!vty->mgmt_locked_candidate_ds[CLI_ENGINE_LEGACY])
 		vty_out(vty, "Warning: candidate datastore is not locked.\n");
 
 	return vty_mgmt_send_config_data(vty, NULL, false);
@@ -189,7 +192,7 @@ DEFPY(mgmt_set_config_data, mgmt_set_config_data_cmd,
 	vty->cfg_changes[0].operation = NB_OP_MODIFY;
 	vty->num_cfg_changes = 1;
 
-	if (!vty->mgmt_locked_candidate_ds)
+	if (!vty->mgmt_locked_candidate_ds[CLI_ENGINE_LEGACY])
 		vty_out(vty, "Warning: candidate datastore is not locked.\n");
 
 	return vty_mgmt_send_config_data(vty, NULL, false);
@@ -206,7 +209,7 @@ DEFPY(mgmt_delete_config_data, mgmt_delete_config_data_cmd,
 	vty->cfg_changes[0].operation = NB_OP_DELETE;
 	vty->num_cfg_changes = 1;
 
-	if (!vty->mgmt_locked_candidate_ds)
+	if (!vty->mgmt_locked_candidate_ds[CLI_ENGINE_LEGACY])
 		vty_out(vty, "Warning: candidate datastore is not locked.\n");
 
 	return vty_mgmt_send_config_data(vty, NULL, false);
@@ -223,7 +226,7 @@ DEFPY(mgmt_remove_config_data, mgmt_remove_config_data_cmd,
 	vty->cfg_changes[0].operation = NB_OP_DESTROY;
 	vty->num_cfg_changes = 1;
 
-	if (!vty->mgmt_locked_candidate_ds)
+	if (!vty->mgmt_locked_candidate_ds[CLI_ENGINE_LEGACY])
 		vty_out(vty, "Warning: candidate datastore is not locked.\n");
 
 	return vty_mgmt_send_config_data(vty, NULL, false);
@@ -243,7 +246,7 @@ DEFPY(mgmt_replace_config_data, mgmt_replace_config_data_cmd,
 	vty->cfg_changes[0].operation = NB_OP_REPLACE;
 	vty->num_cfg_changes = 1;
 
-	if (!vty->mgmt_locked_candidate_ds)
+	if (!vty->mgmt_locked_candidate_ds[CLI_ENGINE_LEGACY])
 		vty_out(vty, "Warning: candidate datastore is not locked.\n");
 
 	return vty_mgmt_send_config_data(vty, NULL, false);

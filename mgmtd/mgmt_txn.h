@@ -108,17 +108,23 @@ extern void mgmt_destroy_txn(uint64_t *txn_id);
  * @req_id: Unique transaction request identifier.
  * @src_ds_id: Source datastore ID.
  * @src_ds_hndl: Source Datastore handle.
+ * @engines: The CLI engines (CLI_ENGINE_BIT) whose modules the commit takes
+ *	from the candidate, running keeps the modules of the others.
  * @validate_only: TRUE if commit request needs to be validated only, FALSE otherwise.
  * @abort: TRUE if need to restore Src DS back to Dest DS, FALSE otherwise.
  * @implicit: TRUE if the commit is implicit, FALSE otherwise.
- * @unlock: pass back in the commit config reply
+ * @unlock: pass back in the commit config reply, a failed commit puts the
+ *	engines' modules of running back over the candidate.
+ * @record: record running in the commit history after the commit.
  * @edit: Additional info when triggered from native edit request.
  */
-extern void
-mgmt_txn_send_commit_config_req(uint64_t txn_id, uint64_t req_id, enum mgmt_ds_id src_ds_id,
-				struct mgmt_ds_ctx *src_ds_ctx, enum mgmt_ds_id dst_ds_id,
-				struct mgmt_ds_ctx *dst_ds_ctx, bool validate_only, bool abort,
-				bool implicit, bool unlock, struct mgmt_edit_req *edit);
+extern void mgmt_txn_send_commit_config_req(uint64_t txn_id, uint64_t req_id,
+					    enum mgmt_ds_id src_ds_id,
+					    struct mgmt_ds_ctx *src_ds_ctx,
+					    enum mgmt_ds_id dst_ds_id,
+					    struct mgmt_ds_ctx *dst_ds_ctx, unsigned int engines,
+					    bool validate_only, bool abort, bool implicit,
+					    bool unlock, bool record, struct mgmt_edit_req *edit);
 
 /**
  * mgmt_txn_send_get_tree() - Send get-tree to the backend `clients`.

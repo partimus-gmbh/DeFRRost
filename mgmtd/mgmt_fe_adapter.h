@@ -37,8 +37,10 @@ struct mgmt_edit_req {
 	char xpath_created[XPATH_MAXLEN];
 	struct nb_config *nb_backup;
 	bool created;
-	bool unlock_candidate;
-	bool unlock_running;
+	/* the engines (CLI_ENGINE_BIT) the edit changes, and the locks it took */
+	unsigned int engines;
+	unsigned int unlock_candidate;
+	unsigned int unlock_running;
 };
 
 /* Initialise frontend adapter module */
@@ -54,8 +56,9 @@ extern void mgmt_fe_adapter_destroy(void);
  */
 extern int mgmt_fe_send_commit_cfg_reply(uint64_t session_id, uint64_t txn_id,
 					 enum mgmt_ds_id src_ds_id, enum mgmt_ds_id dst_ds_id,
-					 uint64_t req_id, bool validate_only, bool unlock,
-					 enum mgmt_result result, const char *error_if_any);
+					 enum cli_engine engine, uint64_t req_id,
+					 bool validate_only, bool unlock, enum mgmt_result result,
+					 const char *error_if_any);
 
 /**
  * Send get-tree data reply back to client.

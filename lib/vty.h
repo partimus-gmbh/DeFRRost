@@ -229,8 +229,9 @@ struct vty {
 	 * vty user. */
 	const char *mgmt_req_pending_cmd;
 	uintptr_t mgmt_req_pending_data;
-	bool mgmt_locked_candidate_ds;
-	bool mgmt_locked_running_ds;
+	/* the datastore locks the vty holds, per CLI engine (mgmtd) */
+	bool mgmt_locked_candidate_ds[CLI_ENGINE_COUNT];
+	bool mgmt_locked_running_ds[CLI_ENGINE_COUNT];
 	/* The YANG section of a configuration file as vtysh sends it (mgmtd). */
 	char *mgmt_yang_section;
 	size_t mgmt_yang_section_len;

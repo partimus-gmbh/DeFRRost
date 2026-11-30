@@ -138,7 +138,7 @@ DEFUN_HIDDEN(yang_section_load, yang_section_load_cmd,
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	if (vty_mgmt_lock_for_change(vty)) {
+	if (vty_mgmt_lock_for_change(vty, CLI_ENGINE_MD)) {
 		lyd_free_all(tree);
 		return CMD_WARNING_CONFIG_FAILED;
 	}
@@ -146,8 +146,12 @@ DEFUN_HIDDEN(yang_section_load, yang_section_load_cmd,
 	candidate = mgmt_ds_get_nb_config(mgmt_ds_get_ctx_by_id(mm, MGMTD_DS_CANDIDATE));
 	yang_dnode_replace_engine(&candidate->dnode, tree, CLI_ENGINE_MD);
 
-	/* One commit. On a failure running is put back over the candidate. */
-	if (vty_mgmt_send_commit_config(vty, false, false, true))
+	/*
+	 * One commit of the model-driven modules, recorded in the commit
+	 * history. On a failure running is put back over them in the
+	 * candidate.
+	 */
+	if (vty_mgmt_send_commit_config(vty, CLI_ENGINE_MD, VTY_MGMT_COMMIT_LOAD))
 		return CMD_WARNING_CONFIG_FAILED;
 	return CMD_SUCCESS;
 }

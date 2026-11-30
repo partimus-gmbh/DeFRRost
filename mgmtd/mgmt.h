@@ -105,8 +105,29 @@ extern void mgmt_vty_init(void);
 extern void vty_mgmt_init(void);
 extern void vty_mgmt_terminate(void);
 
-extern int vty_mgmt_send_commit_config(struct vty *vty, bool validate_only, bool abort,
-				       bool unlock);
+/* What a commit request of a vty does. */
+enum vty_mgmt_commit {
+	/* apply the changes, recorded in the commit history */
+	VTY_MGMT_COMMIT,
+	VTY_MGMT_VALIDATE,
+	/* drop the changes: running back over the candidate */
+	VTY_MGMT_ABORT,
+	/*
+	 * Apply the changes of one command: the locks are released with the
+	 * reply, a failure puts running back over the candidate, and the commit
+	 * is not recorded in the commit history.
+	 */
+	VTY_MGMT_COMMIT_ONE,
+	/* Like VTY_MGMT_COMMIT_ONE, recorded: the load of a whole section. */
+	VTY_MGMT_COMMIT_LOAD,
+};
+
+/*
+ * Commit, validate or drop the changes of the candidate to the modules that
+ * engine owns, see struct mgmt_msg_commit. The vty needs engine's locks.
+ */
+extern int vty_mgmt_send_commit_config(struct vty *vty, enum cli_engine engine,
+				       enum vty_mgmt_commit kind);
 extern int vty_mgmt_send_get_data_req(struct vty *vty, uint8_t datastore, LYD_FORMAT result_type,
 				      uint8_t flags, uint8_t defaults, const char *xpath);
 extern int vty_mgmt_send_edit_req(struct vty *vty, uint8_t datastore, LYD_FORMAT request_type,
@@ -116,11 +137,14 @@ extern void vty_mgmt_resume_response(struct vty *vty, int ret);
 
 
 extern int vty_mgmt_send_config_data(struct vty *vty, const char *xpath_base, bool implicit_commit);
-/* Take both datastore locks unless the vty holds them. A commit with unlock
- * releases them again and puts running back over the candidate on failure.
+/* Take engine's locks on both datastores unless the vty holds them. A
+ * VTY_MGMT_COMMIT_ONE or _LOAD releases them again with its reply.
  */
-extern int vty_mgmt_lock_for_change(struct vty *vty);
-extern void vty_mgmt_unlock_for_change(struct vty *vty);
+extern int vty_mgmt_lock_for_change(struct vty *vty, enum cli_engine engine);
+extern void vty_mgmt_unlock_for_change(struct vty *vty, enum cli_engine engine);
+/* engine's lock of the candidate only, and the release of running only */
+extern int vty_mgmt_lock_candidate(struct vty *vty, enum cli_engine engine);
+extern void vty_mgmt_unlock_running(struct vty *vty, enum cli_engine engine);
 
 /* The MD-CLI engine, mgmtd/mgmt_mdcli.c */
 extern void mgmt_mdcli_init(void);

@@ -40,7 +40,16 @@ struct txn_req_commit {
 	uint8_t rollback : 1;
 	uint8_t init : 1;
 	uint8_t unlock_info : 1;
+	uint8_t record : 1;
 	uint8_t txn_lock : 1;
+
+	/*
+	 * The CLI engines (CLI_ENGINE_BIT) whose modules the commit takes from
+	 * the candidate, and what running becomes: running with those modules
+	 * of the candidate. The changes sent to the backends point into it.
+	 */
+	unsigned int engines;
+	struct nb_config *target;
 
 	/* Track commit phases */
 	enum mgmt_commit_phase phase;
@@ -131,6 +140,10 @@ void txn_cfg_cleanup(struct txn_req *txn_req)
 	if (ccreq->mgmtd_nb_txn) {
 		nb_candidate_commit_abort(ccreq->mgmtd_nb_txn, NULL, 0);
 		ccreq->mgmtd_nb_txn = NULL;
+	}
+	if (ccreq->target) {
+		nb_config_free(ccreq->target);
+		ccreq->target = NULL;
 	}
 
 	/*
@@ -541,19 +554,21 @@ static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result res
 	 * Discard candidate changes (running->candidate):
 	 *
 	 *    If this is a successful abort
+	 *
+	 * Both touch the modules of the commit's engines only.
 	 */
 	apply_op = !ccreq->validate_only && !ccreq->abort && !ccreq->init;
 	accept_changes = ccreq->phase >= MGMTD_COMMIT_PHASE_APPLY_CFG && apply_op;
 	discard_changes = (result == MGMTD_SUCCESS && ccreq->abort);
 	if (accept_changes) {
-		/* unlock_info == true: per-command implicit commit; skip history. */
 		bool create_cmt_info_rec = (result != MGMTD_NO_CFG_CHANGES && !ccreq->rollback &&
-					    !ccreq->unlock_info);
+					    ccreq->record);
 
-		mgmt_ds_copy_dss(ccreq->dst_ds_ctx, ccreq->src_ds_ctx, create_cmt_info_rec);
+		mgmt_ds_set_config(ccreq->dst_ds_ctx, ccreq->target, create_cmt_info_rec);
 	}
 	if (discard_changes)
-		mgmt_ds_copy_dss(ccreq->src_ds_ctx, ccreq->dst_ds_ctx, false);
+		mgmt_ds_copy_engines(ccreq->src_ds_ctx, mgmt_ds_get_nb_config(ccreq->dst_ds_ctx),
+				     ccreq->engines);
 
 	/*
 	 * Release transaction datastore locks before sending replies to
@@ -576,7 +591,7 @@ static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result res
 		 * datastore if we are the last reader.
 		 */
 		if (!--txn_init_readers)
-			mgmt_ds_unlock(ccreq->dst_ds_ctx, 0);
+			mgmt_ds_unlock_all(ccreq->dst_ds_ctx, 0);
 		/*
 		 * A backend that applied the configuration has all of it, see
 		 * struct mgmt_msg_cfg_init_done. One that rejected it gets it
@@ -605,9 +620,12 @@ static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result res
 		 * will release it's reference on the TXN
 		 */
 		ret = mgmt_fe_send_commit_cfg_reply(txn->session_id, txn->txn_id, ccreq->src_ds_id,
-						    ccreq->dst_ds_id, txn_req->req_id,
-						    ccreq->validate_only, ccreq->unlock_info,
-						    result, error_if_any);
+						    ccreq->dst_ds_id,
+						    ccreq->engines & CLI_ENGINE_BIT(CLI_ENGINE_MD)
+							    ? CLI_ENGINE_MD
+							    : CLI_ENGINE_LEGACY,
+						    txn_req->req_id, ccreq->validate_only,
+						    ccreq->unlock_info, result, error_if_any);
 	} else {
 		/* Session code will release it's reference on the TXN */
 		ret = mgmt_fe_adapter_send_edit_reply(txn->session_id, txn->txn_id, txn_req->req_id,
@@ -920,7 +938,7 @@ int txn_cfg_be_client_connect(struct mgmt_be_client_adapter *adapter)
 	 * initializing the backends in parallel.
 	 */
 
-	if (!txn_init_readers++ && mgmt_ds_lock(ds_ctx, 0) != 0) {
+	if (!txn_init_readers++ && mgmt_ds_lock_all(ds_ctx, 0) != 0) {
 		_log_warn("Unable to lock DS:%s for init config of BE client '%s' will retry",
 			  mgmt_ds_id2name(MGMTD_DS_RUNNING), adapter->name);
 		--txn_init_readers;
@@ -931,7 +949,7 @@ int txn_cfg_be_client_connect(struct mgmt_be_client_adapter *adapter)
 	adapter_cfgs = mgmt_be_adapter_get_config(adapter);
 	if (RB_EMPTY(nb_config_cbs, &adapter_cfgs)) {
 		if (!--txn_init_readers)
-			mgmt_ds_unlock(ds_ctx, 0);
+			mgmt_ds_unlock_all(ds_ctx, 0);
 		/* nothing to wait for: the backend has its (empty) config */
 		mgmt_be_adapter_send_cfg_init_done(adapter);
 		return 0;
@@ -946,7 +964,7 @@ int txn_cfg_be_client_connect(struct mgmt_be_client_adapter *adapter)
 		_log_warn("Unable to create init config txn for BE client '%s' will retry",
 			  adapter->name);
 		if (!--txn_init_readers)
-			mgmt_ds_unlock(ds_ctx, 0);
+			mgmt_ds_unlock_all(ds_ctx, 0);
 		nb_config_diff_del_changes(&adapter_cfgs);
 		return -1;
 	}
@@ -1039,8 +1057,18 @@ static int txn_get_config_changes(struct txn_req_commit *ccreq, struct nb_config
 	}
 
 	/*
-	 * Validate YANG contents of the source DS and get the diff
-	 * between source and destination DS contents.
+	 * What running becomes: the modules of the commit's engines from the
+	 * candidate, the others as they are in running. A change of another
+	 * engine in the candidate is neither committed nor validated here.
+	 */
+	assert(!ccreq->target);
+	ccreq->target = nb_config_dup_engines(mgmt_ds_get_nb_config(ccreq->dst_ds_ctx), nb_config,
+					      ccreq->engines);
+	nb_config = ccreq->target;
+
+	/*
+	 * Validate YANG contents of the target and get the diff
+	 * between destination DS contents and the target.
 	 */
 	char err_buf[BUFSIZ] = { 0 };
 
@@ -1078,8 +1106,9 @@ static int txn_get_config_changes(struct txn_req_commit *ccreq, struct nb_config
  */
 void mgmt_txn_send_commit_config_req(uint64_t txn_id, uint64_t req_id, enum mgmt_ds_id src_ds_id,
 				     struct mgmt_ds_ctx *src_ds_ctx, enum mgmt_ds_id dst_ds_id,
-				     struct mgmt_ds_ctx *dst_ds_ctx, bool validate_only, bool abort,
-				     bool implicit, bool unlock, struct mgmt_edit_req *edit)
+				     struct mgmt_ds_ctx *dst_ds_ctx, unsigned int engines,
+				     bool validate_only, bool abort, bool implicit, bool unlock,
+				     bool record, struct mgmt_edit_req *edit)
 {
 	struct mgmt_txn *txn;
 	struct txn_req_commit *ccreq;
@@ -1107,6 +1136,8 @@ void mgmt_txn_send_commit_config_req(uint64_t txn_id, uint64_t req_id, enum mgmt
 	ccreq->abort = abort;
 	ccreq->implicit = implicit;  /* this is only true iff edit */
 	ccreq->unlock_info = unlock; /* this is true for implicit commit in front-end */
+	ccreq->record = record;
+	ccreq->engines = engines;
 	ccreq->edit = edit;
 	ccreq->cmt_stats = mgmt_fe_get_session_commit_stats(txn->session_id);
 
@@ -1128,6 +1159,7 @@ int mgmt_txn_rollback_trigger_cfg_apply(struct mgmt_ds_ctx *src_ds_ctx,
 	static struct mgmt_commit_stats dummy_stats = { 0 };
 
 	struct nb_config_cbs changes = { 0 };
+	struct nb_config *target;
 	struct mgmt_txn *txn;
 	struct txn_req *txn_req;
 	struct txn_req_commit *ccreq;
@@ -1137,13 +1169,16 @@ int mgmt_txn_rollback_trigger_cfg_apply(struct mgmt_ds_ctx *src_ds_ctx,
 	 * This could be the case when the config is directly
 	 * loaded onto the candidate DS from a file. Get the
 	 * diff from a full comparison of the candidate and
-	 * running DSs.
+	 * running DSs. The changes point into a copy of the candidate, which a
+	 * session of the MD-CLI in the global mode may change meanwhile.
 	 */
-	nb_config_diff(mgmt_ds_get_nb_config(dst_ds_ctx),
-		       mgmt_ds_get_nb_config(src_ds_ctx), &changes);
+	target = nb_config_dup(mgmt_ds_get_nb_config(src_ds_ctx));
+	nb_config_diff(mgmt_ds_get_nb_config(dst_ds_ctx), target, &changes);
 
-	if (RB_EMPTY(nb_config_cbs, &changes))
+	if (RB_EMPTY(nb_config_cbs, &changes)) {
+		nb_config_free(target);
 		return -1;
+	}
 
 	/*
 	 * Create a CONFIG transaction to push the config changes
@@ -1153,6 +1188,7 @@ int mgmt_txn_rollback_trigger_cfg_apply(struct mgmt_ds_ctx *src_ds_ctx,
 	if (!txn) {
 		_log_err("Failed to create CONFIG Transaction for downloading CONFIGs");
 		nb_config_diff_del_changes(&changes);
+		nb_config_free(target);
 		return -1;
 	}
 
@@ -1171,6 +1207,8 @@ int mgmt_txn_rollback_trigger_cfg_apply(struct mgmt_ds_ctx *src_ds_ctx,
 	ccreq->validate_only = false;
 	ccreq->abort = false;
 	ccreq->rollback = true;
+	ccreq->engines = CLI_ENGINE_ALL;
+	ccreq->target = target;
 	ccreq->cmt_stats = &dummy_stats;
 
 	/*

@@ -61,6 +61,49 @@ enum cli_engine yang_dnode_engine(const struct lyd_node *dnode)
 	return yang_module_engine(lyd_owner_module(dnode));
 }
 
+bool yang_xpath_engine(const char *xpath, enum cli_engine *engine)
+{
+	const struct lys_module *module;
+	const char *colon, *stop;
+	char name[256];
+	size_t len;
+
+	while (*xpath == '/')
+		xpath++;
+	colon = strchr(xpath, ':');
+	stop = strpbrk(xpath, "/[");
+	if (!colon || (stop && stop < colon))
+		return false;
+	len = colon - xpath;
+	if (!len || len >= sizeof(name))
+		return false;
+	memcpy(name, xpath, len);
+	name[len] = '\0';
+	module = ly_ctx_get_module_implemented(ly_native_ctx, name);
+	if (!module)
+		return false;
+	*engine = yang_module_engine(module);
+	return true;
+}
+
+unsigned int yang_dnode_engines_differ(const struct lyd_node *a, const struct lyd_node *b)
+{
+	struct lyd_node *pa, *pb;
+	enum cli_engine engine;
+	unsigned int engines = 0;
+
+	FOREACH_CLI_ENGINE (engine) {
+		pa = yang_dnode_dup_engine(a, engine);
+		pb = yang_dnode_dup_engine(b, engine);
+		if ((!pa) != (!pb) ||
+		    (pa && lyd_compare_siblings(pa, pb, LYD_COMPARE_FULL_RECURSION)))
+			engines |= CLI_ENGINE_BIT(engine);
+		lyd_free_all(pa);
+		lyd_free_all(pb);
+	}
+	return engines;
+}
+
 struct lyd_node *yang_dnode_dup_engine(const struct lyd_node *tree, enum cli_engine engine)
 {
 	struct lyd_node *root = NULL, *dup;
@@ -95,6 +138,31 @@ void yang_dnode_replace_engine(struct lyd_node **tree, struct lyd_node *src, enu
 	if (src)
 		yang_config_merge(tree, src, LYD_MERGE_DESTRUCT);
 	lyd_new_implicit_all(tree, ly_native_ctx, LYD_IMPLICIT_NO_STATE, NULL);
+}
+
+struct nb_config *nb_config_dup_engines(const struct nb_config *base, const struct nb_config *src,
+					unsigned int engines)
+{
+	struct nb_config *dup;
+
+	if (engines == CLI_ENGINE_ALL)
+		return nb_config_dup(src);
+	dup = nb_config_dup(base);
+	nb_config_copy_engines(dup, src, engines);
+	dup->version = src->version;
+	return dup;
+}
+
+void nb_config_copy_engines(struct nb_config *dst, const struct nb_config *src,
+			    unsigned int engines)
+{
+	enum cli_engine engine;
+
+	FOREACH_CLI_ENGINE (engine)
+		if (engines & CLI_ENGINE_BIT(engine))
+			yang_dnode_replace_engine(&dst->dnode,
+						  yang_dnode_dup_engine(src->dnode, engine),
+						  engine);
 }
 
 bool yang_config_section_is_divider(const char *line)
