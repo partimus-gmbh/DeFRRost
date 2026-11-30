@@ -2492,14 +2492,8 @@ def test_address_follows_bgp_to_a_lower_sequence():
         expect(check_neigh_vtep, leaf2, 100, ip, mac_a, INJ_IP)
         reload_injector(tgen, [a, b])
         expect(check_injected, leaf2, 2)
-        topotest.run_and_expect(
-            lambda: check_neigh_vtep(leaf2, 100, ip, mac_b, VTEP_B),
-            None,
-            count=5,
-            wait=1,
-        )
-        res = check_neigh_vtep(leaf2, 100, ip, mac_a, INJ_IP)
-        assert res is None, "the lower sequence took over: %s" % res
+        # the lower sequence does not take over
+        holds(check_neigh_vtep, leaf2, 100, ip, mac_a, INJ_IP, seconds=5)
         reload_injector(tgen, [b])
         expect(check_injected, leaf2, 1)
         expect(check_neigh_vtep, leaf2, 100, ip, mac_b, VTEP_B)
@@ -2508,14 +2502,8 @@ def test_address_follows_bgp_to_a_lower_sequence():
         expect(check_neigh_vtep, leaf2, 100, ip, mac_a, INJ_IP)
         reload_injector(tgen, [a])
         expect(check_injected, leaf2, 1)
-        topotest.run_and_expect(
-            lambda: check_neigh_vtep(leaf2, 100, ip, mac_a, INJ_IP) is not None,
-            True,
-            count=5,
-            wait=1,
-        )
-        res = check_neigh_vtep(leaf2, 100, ip, mac_a, INJ_IP)
-        assert res is None, "a withdrawal of the other binding took A out: %s" % res
+        # a withdrawal of the other binding does not take A out
+        holds(check_neigh_vtep, leaf2, 100, ip, mac_a, INJ_IP, seconds=5)
         reload_injector(tgen, [])
         expect(check_injected, leaf2, 0)
         expect(check_neigh_vtep, leaf2, 100, ip, None, None)
