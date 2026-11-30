@@ -9,7 +9,7 @@ The ARP/ND extended community (RFC 9047) on received MAC/IP routes: the
 router flag zebra gives the remote neighbor, which the bridge's ND
 suppression puts into its answers.
 
-Layout and injector as in test_irb_receive.py: ExaBGP 6 at 10.20.1.9 in
+Layout and injector as in irb_receive_common.py: ExaBGP 6 at 10.20.1.9 in
 the spine's namespace, an iBGP neighbor of leaf2 only, sends hand-built
 routes. Every route here is a dynamic MAC/IP route for an IPv6 address in
 bridge domain 100 with a MAC of no device.
@@ -55,7 +55,7 @@ from irb_edge_common import (
     std_services,
     zebra_neigh,
 )
-from test_irb_receive import (
+from irb_receive_common import (
     EXABGP6,
     INJ_IP,
     INJ_RD,
