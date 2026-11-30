@@ -19,6 +19,7 @@
 #include "yang_translator.h"
 #include "northbound.h"
 #include "northbound_cli.h"
+#include "model_driven.h"
 #include "northbound_db.h"
 #include "lib/northbound_cli_clippy.c"
 
@@ -217,12 +218,47 @@ static void create_xpath_base_abs(struct vty *vty, char *xpath_base_abs,
 	strlcat(xpath_base_abs, xpath_base, xpath_base_abs_size);
 }
 
+/*
+ * The legacy CLI never writes a model-driven module (lib/model_driven.h): a
+ * command with a change that reaches one is refused whole, in every daemon
+ * and on every vty, files included. True when it was refused.
+ */
+static bool nb_cli_refuse_model_driven(struct vty *vty, const char *xpath_base)
+{
+	char xpath[XPATH_MAXLEN];
+	enum cli_engine engine;
+	const char *name, *colon;
+
+	for (uint32_t i = 0; i < vty->num_cfg_changes; i++) {
+		const char *change = vty->cfg_changes[i].xpath;
+
+		if (change[0] == '.') {
+			strlcpy(xpath, xpath_base, sizeof(xpath));
+			strlcat(xpath, change + 1, sizeof(xpath));
+		} else {
+			strlcpy(xpath, change, sizeof(xpath));
+		}
+		if (!yang_xpath_engine(xpath, &engine) || engine != CLI_ENGINE_MD)
+			continue;
+		for (name = xpath; *name == '/'; name++)
+			;
+		colon = strchr(name, ':');
+		vty_out(vty, "%% %.*s is model-driven, the MD-CLI configures it\n",
+			(int)(colon - name), name);
+		return true;
+	}
+	return false;
+}
+
 static int _nb_cli_apply_changes(struct vty *vty, const char *xpath_base, bool clear_pending)
 {
 	char xpath_base_abs[XPATH_MAXLEN] = {};
 
 	create_xpath_base_abs(vty, xpath_base_abs, sizeof(xpath_base_abs),
 			      xpath_base);
+
+	if (nb_cli_refuse_model_driven(vty, xpath_base_abs))
+		return CMD_WARNING_CONFIG_FAILED;
 
 	if (vty->type != VTY_FILE && nb_cli_apply_changes_mgmt_cb)
 		return nb_cli_apply_changes_mgmt_cb(vty, xpath_base_abs);
