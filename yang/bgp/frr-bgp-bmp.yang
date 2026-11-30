@@ -1,0 +1,302 @@
+// SPDX-License-Identifier: BSD-2-Clause
+module frr-bgp-bmp {
+  yang-version 1.1;
+  namespace "http://frrouting.org/yang/bgp-bmp";
+  prefix frr-bgp-bmp;
+
+  import ietf-inet-types {
+    prefix inet;
+  }
+  import frr-cli {
+    prefix frr-cli;
+  }
+  import frr-services {
+    prefix frr-svc;
+  }
+  import frr-filter {
+    prefix frr-filter;
+  }
+  import frr-bgp {
+    prefix frr-bgp;
+  }
+
+  frr-cli:model-driven;
+
+  organization
+    "FRRouting";
+  contact
+    "FRR Users List: <mailto:frog@lists.frrouting.org>
+     FRR Development List: <mailto:dev@lists.frrouting.org>";
+  description
+    "BGP Monitoring Protocol (RFC 7854, RFC 9069 for the Loc-RIB). Present
+     while bgpd runs with the bmp module: the module registers this
+     schema, so without it the configuration is refused instead of being
+     kept without effect.
+
+     Copyright (c) 2026 Robin Christ for partimus GmbH
+
+     Redistribution and use in source and binary forms, with or without
+     modification, are permitted provided that the following conditions
+     are met:
+
+     1. Redistributions of source code must retain the above copyright notice,
+     this list of conditions and the following disclaimer.
+
+     2. Redistributions in binary form must reproduce the above copyright
+     notice, this list of conditions and the following disclaimer in the
+     documentation and/or other materials provided with the distribution.
+
+     THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+     \"AS IS\" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+     LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+     A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+     HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+     SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+     LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+     DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+     THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+     (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+     OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
+
+  revision 2026-12-04 {
+    description
+      "Initial revision, reshaped from proteus-bgp-bmp.";
+  }
+
+  grouping bmp {
+    description
+      "BMP settings of one instance.";
+    container bmp {
+      description
+        "BMP monitoring of the instance.";
+      leaf mirror-buffer-limit {
+        type uint32 {
+          range "0..4294967294";
+        }
+        units "bytes";
+        description
+          "Memory for route mirroring messages waiting to be sent. Unset:
+           no limit.";
+      }
+      list station-group {
+        key "name";
+        description
+          "Monitoring stations that get the same messages.";
+        leaf name {
+          type string {
+            length "1..64";
+          }
+          description
+            "Name.";
+        }
+        leaf ipv4-access-list {
+          type leafref {
+            path "/frr-filter:lib/frr-filter:access-list/frr-filter:name";
+          }
+          must "/frr-filter:lib/frr-filter:access-list[frr-filter:type = 'ipv4']"
+             + "[frr-filter:name = current()]" {
+            error-message "Not an IPv4 access-list.";
+          }
+          description
+            "IPv4 stations must pass this access-list, for accepted and
+             opened sessions. Unset: all.";
+        }
+        leaf ipv6-access-list {
+          type leafref {
+            path "/frr-filter:lib/frr-filter:access-list/frr-filter:name";
+          }
+          must "/frr-filter:lib/frr-filter:access-list[frr-filter:type = 'ipv6']"
+             + "[frr-filter:name = current()]" {
+            error-message "Not an IPv6 access-list.";
+          }
+          description
+            "IPv6 stations must pass this access-list. Unset: all.";
+        }
+        container initiation {
+          description
+            "Information TLVs of the Initiation message (RFC 7854
+             section 4.4).";
+          leaf system-description {
+            type string {
+              length "1..255";
+            }
+            description
+              "sysDescr. Unset: the FRR version.";
+          }
+          leaf system-name {
+            type string {
+              length "1..255";
+            }
+            description
+              "sysName. Unset: the hostname.";
+          }
+        }
+        container statistics {
+          description
+            "Statistics Report messages (RFC 7854 section 4.8).";
+          leaf interval {
+            type uint32 {
+              range "100..86400000";
+            }
+            units "milliseconds";
+            description
+              "Interval between reports. Unset: no reports.";
+          }
+          leaf send-experimental {
+            type boolean;
+            default "true";
+            description
+              "Reports include the experimental counters 65531 to 65534.";
+          }
+        }
+        leaf route-mirroring {
+          type boolean;
+          default "false";
+          description
+            "Route Mirroring messages carry the peers' raw messages (RFC
+             7854 section 4.7).";
+        }
+        list monitor {
+          key "address-family";
+          description
+            "Route Monitoring of one family.";
+          leaf address-family {
+            type enumeration {
+              enum ipv4-unicast {
+                description
+                  "IPv4 unicast.";
+              }
+              enum ipv4-multicast {
+                description
+                  "IPv4 multicast.";
+              }
+              enum ipv4-vpn {
+                description
+                  "VPN-IPv4.";
+              }
+              enum ipv6-unicast {
+                description
+                  "IPv6 unicast.";
+              }
+              enum ipv6-multicast {
+                description
+                  "IPv6 multicast.";
+              }
+              enum ipv6-vpn {
+                description
+                  "VPN-IPv6.";
+              }
+              enum l2vpn-evpn {
+                description
+                  "EVPN.";
+              }
+            }
+            description
+              "Family.";
+          }
+          leaf adj-rib-in-pre-policy {
+            type boolean;
+            default "false";
+            description
+              "Routes as received, before the import policy.";
+          }
+          leaf adj-rib-in-post-policy {
+            type boolean;
+            default "false";
+            description
+              "Routes after the import policy.";
+          }
+          leaf loc-rib {
+            type boolean;
+            default "false";
+            description
+              "The selected routes (RFC 9069).";
+          }
+        }
+        leaf-list monitor-instance {
+          type union {
+            type enumeration {
+              enum base {
+                description
+                  "The base instance.";
+              }
+            }
+            type leafref {
+              path "/frr-svc:services/frr-svc:l3vpn/frr-svc:name";
+            }
+          }
+          description
+            "Other instances whose peers and routes the stations also get.
+             The instance that holds this group cannot be listed.";
+        }
+        list listener {
+          key "address port";
+          description
+            "Address and port on which stations may connect.";
+          leaf address {
+            type inet:ip-address-no-zone;
+            description
+              "Local address.";
+          }
+          leaf port {
+            type inet:port-number;
+            description
+              "TCP port.";
+          }
+        }
+        list connect {
+          key "host port";
+          description
+            "A station this router connects to. If the name resolves to
+             several addresses one connection is made.";
+          leaf host {
+            type inet:host;
+            description
+              "Address or name of the station.";
+          }
+          leaf port {
+            type inet:port-number;
+            description
+              "TCP port.";
+          }
+          leaf min-retry {
+            type uint32 {
+              range "100..86400000";
+            }
+            units "milliseconds";
+            default "30000";
+            description
+              "First wait before a failed connection is retried; it grows
+               up to max-retry.";
+          }
+          leaf max-retry {
+            type uint32 {
+              range "100..86400000";
+            }
+            units "milliseconds";
+            default "720000";
+            description
+              "Longest wait between retries.";
+          }
+          leaf source-interface {
+            type frr-bgp:interface-name-ref;
+            description
+              "Interface the connection is bound to. Unset: none.";
+          }
+        }
+      }
+    }
+  }
+
+  augment "/frr-bgp:bgp" {
+    description
+      "BMP of the base instance.";
+    uses bmp;
+  }
+
+  augment "/frr-svc:services/frr-svc:l3vpn/frr-bgp:bgp" {
+    description
+      "BMP of a tenant instance.";
+    uses bmp;
+  }
+}
