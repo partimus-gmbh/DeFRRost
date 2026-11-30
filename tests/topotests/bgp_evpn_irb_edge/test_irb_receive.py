@@ -64,6 +64,7 @@ from irb_edge_common import (
     expect,
     host_mac,
     host_ports,
+    host_speaks,
     mode1_devices,
     access_port,
     irb_mode2,
@@ -1897,11 +1898,8 @@ def test_freeze_withdraws_an_advertised_duplicate():
         expect(local_duplicate, sticky=False)
         stays_withdrawn(tgen, mac, keys, 5)
 
-        # h2 said nothing for minutes, and the kernel drops a neighbor that
-        # nobody used for one once it has many, counted over all namespaces
-        # of the machine: h2 speaks again, to a leaf that is still frozen
-        h2.run("ping -c 1 -W 1 -I %s %s" % (addr, vip(200)))
-        expect(check_neigh, leaf2, 200, addr, "local", mac)
+        # h2 speaks again, to a leaf that is still frozen
+        host_speaks(h2, leaf2, 200, addr, mac, vip(200))
         stays_withdrawn(tgen, mac, keys, 2)
 
         dad_freeze(leaf2, None, old=freeze)

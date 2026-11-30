@@ -569,6 +569,25 @@ def ping(host, target, vrf=None):
     return None if " 0% packet loss" in out else out
 
 
+def host_speaks(host, leaf, vni, ip, mac, target):
+    """host sends one ping from ip to target, and leaf's zebra has ip as a
+    local neighbor on mac. For a check of a neighbor leaf learned from
+    host earlier: the forced neighbor GC deletes an unreferenced entry
+    not updated for 5 s whenever an entry is created while the machine's
+    table holds gc_thresh2 entries (topotest.neigh_gc_stale_time). The
+    reply to the ping updates a STALE entry, and brings back one the
+    kernel deleted."""
+    host.run("ping -c 1 -W 1 -I %s %s" % (ip, target))
+
+    def learned():
+        n = zebra_neigh(leaf, vni, ip)
+        if not n or n.get("type") != "local" or n.get("mac") != mac:
+            return "%s vni %d %s: %s, expected local %s" % (leaf.name, vni, ip, n, mac)
+        return None
+
+    expect(learned)
+
+
 def mem_current(leaf, mtype, daemon="zebra"):
     "currentAllocations of an MTYPE of a daemon, 0 when never allocated."
     out = json.loads(leaf.vtysh_cmd("show memory %s json" % daemon))
