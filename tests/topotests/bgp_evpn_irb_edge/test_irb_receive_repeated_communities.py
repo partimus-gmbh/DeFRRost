@@ -62,6 +62,7 @@ from irb_receive_common import (
     INJ_IP,
     INJ_RD,
     check_fdb_remote,
+    check_injected,
     dataplane,
     ensure_es,
     inject,
@@ -176,6 +177,28 @@ def check_es_peer(leaf, alg, pref):
     return None
 
 
+def check_es_peer_without_es_route(leaf):
+    """leaf's bgpd and zebra have the injector as ES peer of ES 1 from its
+    Ethernet A-D routes alone: no ES route, so no DF algorithm in zebra."""
+    out = leaf.vtysh_cmd("show bgp l2vpn evpn es %s json" % ESI[1], isjson=True)
+    v = es_vtep(out, "vtep_ip", INJ_IP)
+    if not v or "active" not in v.get("flags", []) or "esr" in v.get("flags", []):
+        return "%s bgpd ES 1: expected %s active without ES route: %s" % (
+            leaf.name,
+            INJ_IP,
+            out,
+        )
+    out = leaf.vtysh_cmd("show evpn es %s json" % ESI[1], isjson=True)
+    v = es_vtep(out, "vtep", INJ_IP)
+    if not v or "dfAlgorithm" in v:
+        return "%s zebra ES 1: expected %s without ES route: %s" % (
+            leaf.name,
+            INJ_IP,
+            out,
+        )
+    return None
+
+
 def check_df(leaf, df):
     "zebra on leaf is DF of ES 1 when df, else non-DF."
     out = leaf.vtysh_cmd("show evpn es %s json" % ESI[1], isjson=True)
@@ -262,6 +285,42 @@ def test_equal_df_elections():
 
     inject(tgen, ead_routes() + [es_route([[DF_ALG_PREF, 100]])])
     expect(check_es_peer, leaf2, "preference", 100, count=60)
+    expect(check_df, leaf2, True, count=60)
+
+
+def test_es_route_after_ead_routes():
+    """The ES route arrives after the Ethernet A-D routes made the injector
+    an active ES peer, without DF Election community: algorithm 0 and
+    preference 0, as an active peer without ES route has in bgpd. zebra
+    still learns that the ES route arrived and makes leaf2 non-DF."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    inject(tgen, ead_routes())
+    expect(check_es_peer_without_es_route, leaf2, count=60)
+    expect(check_df, leaf2, True, count=60)
+
+    reload_injector(tgen, ead_routes() + [es_route([])])
+    expect(check_injected, leaf2, 3, count=60)
+    expect(check_es_peer, leaf2, "service-carving", 0, count=60)
+    expect(check_df, leaf2, False, count=60)
+
+
+def test_es_route_withdrawn():
+    """The ES route without DF Election community first, the Ethernet A-D
+    routes after it: zebra has the peer on algorithm 0. Withdrawn while the
+    Ethernet A-D routes stay, zebra learns that the ES route is gone and
+    leaf2 is DF again."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    inject(tgen, [es_route([])])
+    reload_injector(tgen, [es_route([])] + ead_routes())
+    expect(check_injected, leaf2, 3, count=60)
+    expect(check_es_peer, leaf2, "service-carving", 0, count=60)
+    expect(check_df, leaf2, False, count=60)
+
+    reload_injector(tgen, ead_routes())
+    expect(check_injected, leaf2, 2, count=60)
+    expect(check_es_peer_without_es_route, leaf2, count=60)
     expect(check_df, leaf2, True, count=60)
 
 
