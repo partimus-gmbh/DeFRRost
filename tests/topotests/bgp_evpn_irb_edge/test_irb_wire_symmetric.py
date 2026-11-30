@@ -102,6 +102,11 @@ GW_LL = {100: VLL, 200: LL200}
 # what the leaves are configured to, as the tests go
 state = {
     "prefix_only": False,
+    # t10 has its L3VNI
+    "l3vni": True,
+    # {leaf: {vni: RD}} of the L2VNIs bgpd keeps configured while their
+    # kernel mapping is gone: the leaf sends none of their routes
+    "gone": {},
     "rt5": (),
     "vrr": False,
     "pip": True,
@@ -151,11 +156,13 @@ def rmac_of(leaf, kind):
 
 def l3_of(leaf):
     """l3(kind, ip) of expected(): the L3 attributes of a MAC/IP route
-    with ip, None for a MAC-only route, a link-local and with
-    prefix-routes-only."""
+    with ip, None for a MAC-only route, a link-local, with
+    prefix-routes-only and without the L3VNI."""
 
     def l3(kind, ip):
-        if state["prefix_only"] or not ip or ip.startswith("fe80:"):
+        if not state["l3vni"] or state["prefix_only"]:
+            return None
+        if not ip or ip.startswith("fe80:"):
             return None
         return (L3VNI, rmac_of(leaf, kind))
 
@@ -167,6 +174,8 @@ def want_of(leaf, router_flag=None, unique=None, anycast=None):
     IMET routes, its hosts' routes and the IP Prefix routes."""
     l3 = l3_of(leaf)
     want = expected(leaf, router_flag, unique, anycast, l3=l3)
+    for rd in state["gone"].get(leaf, {}).values():
+        want = {k: v for k, v in want.items() if k[1] != wire.rd_key(rd)}
     rds = {vni: rd_of(leaf, vni) for vni in VNIS}
     for hleaf, vni, mac, ips, seq, router in state["hosts"].values():
         if hleaf != leaf:
@@ -185,6 +194,8 @@ def want_of(leaf, router_flag=None, unique=None, anycast=None):
                     l3=l3("host", ip),
                 )
             )
+    if not state["l3vni"]:
+        return want
     vrf_rd = rd_of(leaf, L3VNI)
     for prefix in state["rt5"]:
         nlri = wire.type5_nlri(vrf_rd, prefix, L3VNI)
@@ -240,6 +251,12 @@ def vrf_vni(leaf, prefix_only):
             ]
         ),
     )
+
+
+def evpn_af(leaf, *lines):
+    "Lines below address-family l2vpn evpn of leaf's bgpd."
+    head = ["configure terminal", "router bgp %d" % ASN, "address-family l2vpn evpn"]
+    config(get_topogen().gears[leaf], "\n".join(head + list(lines)) + "\n")
 
 
 def check_l3vni(leaf, prefix_only=False, rmac=None):
@@ -423,6 +440,49 @@ def test_prefix_routes_only():
     check_state()
     for leaf in LEAVES:
         assert check_l3vni(leaf) is None
+
+
+def test_l3vni_changes_keep_a_gone_l2vni_gone():
+    """VNI 200 of leaf1 stays configured in bgpd (vni 200, no RD) while its
+    kernel mapping goes: leaf1 withdraws every route of VNI 200, the IMET
+    route included, so no peer floods VNI 200 to leaf1 any more. Changes
+    of t10's L3VNI touch the MAC/IP routes of the live VNI 100 and leave
+    VNI 200's routes withdrawn: prefix-routes-only on and off, and the
+    L3VNI's kernel mapping removed (zebra deletes the L3VNI in bgpd) and
+    added again. The mapping back brings VNI 200's routes back, the
+    configuration goes last."""
+    tgen = _tgen()
+    leaf1 = tgen.gears["leaf1"]
+    evpn_af("leaf1", "vni 200", "exit-vni")
+    rd = rd_of("leaf1", 200)
+    vni_map(leaf1, 200, add=False)
+    state["gone"] = {"leaf1": {200: rd}}
+    check_state()
+
+    for prefix_only in (True, False):
+        for leaf in LEAVES:
+            vrf_vni(leaf, prefix_only)
+        state["prefix_only"] = prefix_only
+        check_state()
+        for leaf in LEAVES:
+            expect(check_l3vni, leaf, prefix_only=prefix_only)
+
+    for leaf in LEAVES:
+        vni_map(tgen.gears[leaf], L3VNI, add=False)
+    state["l3vni"] = False
+    check_state()
+    for leaf in LEAVES:
+        vni_map(tgen.gears[leaf], L3VNI)
+    state["l3vni"] = True
+    for leaf in LEAVES:
+        expect(check_l3vni, leaf, count=60)
+    check_state()
+
+    vni_map(leaf1, 200)
+    state["gone"] = {}
+    check_state()
+    evpn_af("leaf1", "no vni 200")
+    check_state()
 
 
 def test_host_routes():
