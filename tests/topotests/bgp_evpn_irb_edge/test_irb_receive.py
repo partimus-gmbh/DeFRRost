@@ -2532,17 +2532,15 @@ def test_vni_back_without_old_holds():
         expect(check_type2, tgen.gears["spine"], leaf2, 100, absent=[(VMAC4, vip(100))])
         before = receive_state(leaf2, 100).get("irb-address", 0)
         inject(tgen, [route(other, vip(100))])
+
+        def not_counted():
+            state = receive_state(leaf2, 100)
+            if state.get("irb-address", 0) == before:
+                return None
+            return "claim of an address of a set gone counted: %s" % state
+
         # a bgpd still holding the MAC reports the claim right away
-        topotest.run_and_expect(
-            lambda: receive_state(leaf2, 100).get("irb-address", 0) > before,
-            True,
-            count=5,
-            wait=1,
-        )
-        state = receive_state(leaf2, 100)
-        assert state.get("irb-address", 0) == before, (
-            "claim of an address of a set gone counted: %s" % state
-        )
+        holds(not_counted, seconds=5)
     finally:
         stop_injector()
         edit_ok(leaf2, "merge", ROOT, std_services("leaf2"))
