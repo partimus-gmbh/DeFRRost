@@ -445,6 +445,33 @@ static void zebra_evpn_rcv_route_apply(struct zebra_evpn *zevpn, struct zebra_ev
 		zebra_evpn_rcv_route_install(zevpn, r);
 }
 
+/*
+ * A peer's route with I for ip replaces the kept one with I and another
+ * MAC, see zebra_evpn_rcv.h. The next warning after a quiet interval
+ * counts those left out.
+ */
+static void zebra_evpn_rcv_immutable_conflict(struct zebra_evpn *zevpn, const struct ipaddr *ip,
+					      const struct zebra_evpn_rcv_route *old,
+					      const struct ethaddr *mac, const struct ipaddr *vtep)
+{
+	struct zebra_evpn_rcv *rcv = &zevpn->rcv;
+	time_t now = monotime(NULL);
+	char more[48] = "";
+
+	if (rcv->immutable_warned && now - rcv->immutable_warned < ZEBRA_EVPN_RCV_WARN_SECS) {
+		rcv->immutable_unlogged++;
+		return;
+	}
+	if (rcv->immutable_unlogged)
+		snprintfrr(more, sizeof(more), " (%u more like it not logged)",
+			   rcv->immutable_unlogged);
+	rcv->immutable_warned = now;
+	rcv->immutable_unlogged = 0;
+	flog_warn(EC_ZEBRA_EVPN_IMMUTABLE_CONFLICT,
+		  "VNI %u: two peer bindings of %pIA with the immutable flag: MAC %pEA from VTEP %pIA replaces MAC %pEA from VTEP %pIA%s",
+		  zevpn->vni, ip, mac, vtep, &old->mac, &old->vtep, more);
+}
+
 void zebra_evpn_rcv_remote_add(struct zebra_evpn *zevpn, const struct ethaddr *mac,
 			       const struct ipaddr *ip, uint8_t flags, uint8_t arp_nd,
 			       uint32_t seq, const struct ipaddr *vtep, const esi_t *esi)
@@ -470,6 +497,10 @@ void zebra_evpn_rcv_remote_add(struct zebra_evpn *zevpn, const struct ethaddr *m
 		r->mac = *mac;
 		zebra_evpn_rcv_bymac_add(&zevpn->rcv.bymac, r);
 	}
+	if (had && ip && memcmp(&old.mac, mac, ETH_ALEN) &&
+	    zebra_evpn_rcv_immutable(zevpn, ip, old.arp_nd) &&
+	    zebra_evpn_rcv_immutable(zevpn, ip, arp_nd))
+		zebra_evpn_rcv_immutable_conflict(zevpn, ip, &old, mac, vtep);
 	r->vtep = *vtep;
 	r->flags = flags;
 	r->arp_nd = arp_nd;

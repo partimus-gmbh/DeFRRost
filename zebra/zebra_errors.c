@@ -796,6 +796,12 @@ static struct log_ref ferr_zebra_err[] = {
 		.suggestion = "Set evpn arp-nd-community send to gateway-only or always for the bridge domain, unless no node of the domain suppresses neighbor discovery. The IRB's router-advertisement warning leaf shows the case.",
 	},
 	{
+		.code = EC_ZEBRA_EVPN_IMMUTABLE_CONFLICT,
+		.title = "Two peers bind an address immutably to different MACs",
+		.description = "Peer MAC/IP routes with the ARP/ND extended community's I flag bind one address to two MACs, a misconfiguration or a transient error (RFC 9047 section 3.2). BGP selects one binding per address, by MAC Mobility sequence first, and zebra installs it: the message comes when that selection moves the address from one such binding to the other. A binding that loses the selection is not reported. A binding the peer changes by withdrawing the old route first is no conflict. At most one such message a minute per bridge domain, the next one counts those left out.",
+		.suggestion = "Find the static or configured binding of the address on the VTEPs named in the message and remove the wrong one.",
+	},
+	{
 		.code = EC_ZEBRA_FPM_ENCODE_FAIL,
 		.title = "FPM message encoding failed",
 		.description = "Zebra FPM module failed to encode netlink message for forwarding plane (route multipath, MAC FDB, nexthop, LSP, or prefix encoding)",

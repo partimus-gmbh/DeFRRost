@@ -42,6 +42,13 @@ extern "C" {
  * reason, records the last offender and logs a warning at most once per
  * ZEBRA_EVPN_RCV_WARN_SECS and reason.
  *
+ * Two peer routes with I for one address and different MACs are a
+ * misconfiguration or a transient error (RFC 9047 section 3.2). BGP
+ * selects one per address and hands zebra only that one: when its
+ * selection moves the address from one such route to the other, zebra
+ * warns, at most once per ZEBRA_EVPN_RCV_WARN_SECS and bridge domain. A
+ * route that loses BGP's selection never reaches zebra.
+ *
  * zebra keeps every route BGP selected and handed it, one per address
  * (the binding of the address) and one per MAC for the MAC-only routes,
  * as BGP sent it: MAC, VTEP, flags, ARP/ND community, sequence and ESI. BGP selects them as
@@ -150,6 +157,8 @@ struct zebra_evpn_rcv {
 	bool default_gateway_as_static; /* the policy the remote MACs have */
 	bool default_router;		/* the default R the remote neighbors have */
 	bool honor_immutable;		/* the I the remote neighbors were installed with */
+	time_t immutable_warned;	/* monotime of the last immutable conflict logged */
+	uint32_t immutable_unlogged;	/* immutable conflicts since, not logged */
 };
 
 extern void zebra_evpn_rcv_init(struct zebra_evpn *zevpn);
