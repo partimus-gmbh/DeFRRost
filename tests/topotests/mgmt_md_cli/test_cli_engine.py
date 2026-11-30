@@ -264,6 +264,42 @@ def test_discard_keeps_order(tgen):
     set_engines(r1, None)
 
 
+def test_discard_whole_list_restores_order(tgen):
+    """discard of the whole cli-engine after a staged reorder puts running's
+    order back: compare shows no change, scoped JSON shows running's order,
+    and after a commit a new terminal still starts in the MD-CLI."""
+    r1 = tgen.gears["r1"]
+    set_engines(r1, ["md-cli", "legacy-cli"])
+    status, out = vtysh_lines(
+        r1,
+        [
+            "/!md-cli",
+            "edit-config exclusive",
+            "/configure cli cli-engine [legacy-cli md-cli]",
+            "discard /configure cli cli-engine",
+            "compare",
+            "info json /configure cli cli-engine",
+            "commit",
+            "quit-config",
+        ],
+    )
+    assert status == 0 and not rejections(out), out
+    # compare prints a tree with braces, the JSON of info starts later
+    start = out.rindex("{", 0, out.index('"frr-cli:cli"'))
+    diff = [
+        line
+        for line in out[:start].splitlines()
+        if line.startswith(("+", "-", "~")) and "cli-engine" in line
+    ]
+    assert not diff, "compare after discard shows a change:\n" + out
+    data, _ = json.JSONDecoder().raw_decode(out[start:])
+    assert data == {"frr-cli:cli": {"cli-engine": ["md-cli", "legacy-cli"]}}, out
+    assert engines(r1) == ["md-cli", "legacy-cli"]
+    res = terminal(r1, [{"send": "pwd"}])
+    assert "\n/\n" in res[0], "a new terminal starts in the legacy CLI: " + res[0]
+    set_engines(r1, None)
+
+
 def test_reversed_engines(tgen):
     """cli-engine reversed in the candidate: scoped info in JSON and XML
     shows both members in the new order, compare shows a move (no member
