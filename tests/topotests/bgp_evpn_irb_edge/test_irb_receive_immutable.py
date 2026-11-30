@@ -1,0 +1,642 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+The immutable flag (I) of the ARP/ND extended community on received
+MAC/IP routes, and evpn/arp-nd-community/receive-immutable-flag.
+
+Layout and injector as in irb_receive_common.py: ExaBGP 6 at 10.20.1.9 in
+the spine's namespace, an iBGP neighbor of leaf2 only, sends hand-built
+routes. h2 sits behind leaf2 in VLAN 200 (bridge domain 200, mode 1, with
+unsolicited neighbor learning).
+
+What RFC 9047 3.2 and RFC 9161 3.7 ask for, and what honor (unset at every
+level) does:
+- An IP binding received with I 1 is an immutable binding: a host of this
+  node does not take the address with another MAC. The kernel already
+  keeps the NOARP entry zebra installs against every ARP and NA a host
+  sends, a learn that still reaches zebra (here an entry the test writes
+  into the kernel) is refused and the kernel gets the binding back
+  (receive-state local-remote-immutable).
+- Not done, a documented limit: RFC 9161 3.7 would also have the binding
+  take the address from a host of this node that has it with another MAC
+  and a higher MAC Mobility sequence. BGP selects per address by sequence
+  and does not read I, so the host keeps it.
+- It never counts as an address move for duplicate address detection
+  (RFC 9161 3.7 a).
+- Two peer bindings with I 1 for one address and different MACs (RFC
+  9047 3.2 asks for the latest and an alert): BGP selects one per
+  address, by sequence first. When its selection moves the address from
+  one to the other, zebra logs a warning, at most one a minute per
+  bridge domain. A second binding that loses the selection never reaches
+  zebra and draws no warning, a documented limit.
+ignore reads I 1 as I 0, as upstream FRR does.
+"""
+
+import json
+import os
+import re
+import sys
+import time
+
+import pytest
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(os.path.join(CWD, "../"))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from irb_edge_common import (
+    any_mac,
+    check_oper_setting,
+    check_type2,
+    config,
+    effective,
+    eui64_ll,
+    expect,
+    holds,
+    host_mac,
+    ping,
+    set_levels,
+    set_setting,
+    vip,
+    zebra_mac,
+    zebra_neigh,
+)
+from irb_receive_common import (
+    test_evpn_convergence,
+    pytestmark,
+    setup_module,
+    teardown_module,
+    DAD_BGP,
+    _tgen,
+    check_dad_policy,
+    check_injected,
+    check_mac_local,
+    check_neigh,
+    check_refused,
+    check_remote_mac,
+    inject,
+    receive_state,
+    reload_injector,
+    route,
+    stop_injector,
+)
+
+O = 0x02
+I = 0x08
+
+SETTING = "arp-nd-community/receive-immutable-flag"
+
+# the MAC of the peers' bindings, the MAC a host claims an address with, a
+# second peer binding's MAC
+MAC1 = "02:aa:00:00:07:01"
+MAC2 = "02:aa:00:00:07:02"
+MAC3 = "02:aa:00:00:07:03"
+
+
+def imm_route(mac, ip, vni=200, flags=None, seq=0):
+    """A peer's dynamic MAC/IP route with one ARP/ND community of flags (I,
+    and O on IPv6, when None), no community when flags is []."""
+    r = route(mac, ip, vni=vni, static=False, seq=seq)
+    if flags is None:
+        flags = [O | I] if ":" in ip else [I]
+    r["arp_nd"] = flags
+    return r
+
+
+def kernel_entry(leaf, dev, ip):
+    fam = "-6" if ":" in ip else "-4"
+    out = leaf.cmd_raises("ip -j %s neigh show dev %s" % (fam, dev))
+    have = [n for n in json.loads(out or "[]") if n.get("dst") == ip]
+    return have[0] if have else None
+
+
+def check_binding(leaf, vni, ip, mac):
+    """zebra has the peer's binding of ip to mac as remote neighbor and the
+    kernel has it as zebra installs it (NOARP)."""
+    res = check_neigh(leaf, vni, ip, "remote", mac)
+    if res:
+        return res
+    k = kernel_entry(leaf, "vlan%d" % vni, ip)
+    if not k or k.get("lladdr") != mac or "NOARP" not in k.get("state", []):
+        return "%s vlan%d %s: kernel %s, expected %s NOARP" % (
+            leaf.name,
+            vni,
+            ip,
+            k,
+            mac,
+        )
+    return None
+
+
+def kernel_learns(leaf, vni, ip, mac):
+    """The kernel learns ip on mac on the SVI, as from a host's ARP or NA
+    the kernel accepted: zebra gets a local neighbor for it."""
+    leaf.cmd_raises(
+        "ip neigh replace %s lladdr %s dev vlan%d nud stale" % (ip, mac, vni)
+    )
+
+
+def refusals(leaf, vni):
+    return receive_state(leaf, vni).get("local-remote-immutable", 0)
+
+
+def check_claim_refused(leaf, vni, ip, mac, minimum):
+    """The claim of ip with mac counted as local-remote-immutable, the
+    last refusal."""
+    return check_refused(
+        leaf,
+        vni,
+        "local-remote-immutable",
+        minimum=minimum,
+        last={"reason": "local-remote-immutable", "mac": mac, "address": ip},
+    )
+
+
+def received(leaf, ip):
+    "The MACs of the MAC/IP routes for ip zebra received from bgpd, in order."
+    log = leaf.run("cat %s/zebra.log" % leaf.gearlogdir)
+    macs = []
+    for line in log.splitlines():
+        m = re.search(r"Recv MACIP ADD VNI \d+ MAC (\S+) IP (\S+) ", line)
+        if m and m.group(2) == ip:
+            macs.append(m.group(1))
+    return macs
+
+
+def forget(leaf, vni, *ips):
+    for ip in ips:
+        leaf.run("ip neigh del %s dev vlan%d" % (ip, vni))
+
+
+#
+# what the kernel does with a host's ARP and NA
+#
+
+# a host's ARP and NA for an address, scapy on h2:
+# send.py <host MAC> <SVI MAC> <IPv4> <IPv6> <SVI IPv4> <SVI link-local> kind
+SEND = """
+import sys
+from scapy.all import ARP, Ether, ICMPv6ND_NA, ICMPv6NDOptDstLLAddr, IPv6, conf, sendp
+conf.verb = 0
+hmac, svimac, x4, x6, vip, svill, kind = sys.argv[1:8]
+bc = "ff:ff:ff:ff:ff:ff"
+if kind == "garp-request":
+    p = Ether(src=hmac, dst=bc) / ARP(op=1, hwsrc=hmac, psrc=x4, pdst=x4)
+elif kind == "garp-reply":
+    p = Ether(src=hmac, dst=bc) / ARP(op=2, hwsrc=hmac, psrc=x4, pdst=x4, hwdst=bc)
+elif kind == "arp-reply":
+    p = Ether(src=hmac, dst=svimac) / ARP(
+        op=2, hwsrc=hmac, psrc=x4, pdst=vip, hwdst=svimac
+    )
+elif kind == "arp-request":
+    p = Ether(src=hmac, dst=bc) / ARP(op=1, hwsrc=hmac, psrc=x4, pdst=vip)
+elif kind == "na-unsolicited":
+    p = (
+        Ether(src=hmac, dst="33:33:00:00:00:01")
+        / IPv6(src=x6, dst="ff02::1", hlim=255)
+        / ICMPv6ND_NA(tgt=x6, R=0, S=0, O=1)
+        / ICMPv6NDOptDstLLAddr(lladdr=hmac)
+    )
+else:
+    assert kind == "na-unicast", kind
+    p = (
+        Ether(src=hmac, dst=svimac)
+        / IPv6(src=x6, dst=svill, hlim=255)
+        / ICMPv6ND_NA(tgt=x6, R=0, S=1, O=1)
+        / ICMPv6NDOptDstLLAddr(lladdr=hmac)
+    )
+sendp(p, iface="h2-eth0")
+"""
+
+HOST_V4 = ("garp-request", "garp-reply", "arp-reply", "arp-request")
+HOST_V6 = ("na-unsolicited", "na-unicast")
+
+
+def host_sends(tgen, kind, x4, x6):
+    h2 = tgen.gears["h2"]
+    script = os.path.join(tgen.logdir, "send_arp_nd.py")
+    if not os.path.exists(script):
+        with open(script, "w") as f:
+            f.write(SEND)
+    svi = any_mac(200)
+    h2.cmd_raises(
+        "python3 %s %s %s %s %s %s %s %s"
+        % (script, host_mac(h2), svi, x4, x6, vip(200), eui64_ll(svi), kind)
+    )
+
+
+def test_host_messages_keep_immutable_binding():
+    """A peer binds an IPv4 and an IPv6 address with I 1 to MAC1. h2 claims
+    both with its own MAC: gratuitous ARP request and reply, an ARP reply
+    and an ARP request to the SVI, an unsolicited and a unicast neighbor
+    advertisement. The kernel keeps the NOARP entries zebra installed
+    (kernels 6.18 and 7.0 measured alike), zebra learns nothing and keeps
+    the peer's bindings. An ARP request from an address nobody binds,
+    sent last, is learned: the messages before it arrived. The same on
+    any reading of I: it is the kernel's rule for NOARP entries."""
+    tgen = _tgen()
+    leaf2, h2 = tgen.gears["leaf2"], tgen.gears["h2"]
+    x4, x6, free = "10.0.200.77", "2001:db8:200::77", "10.0.200.79"
+    inject(tgen, [imm_route(MAC1, x4), imm_route(MAC1, x6)])
+    for ip in (x4, x6):
+        expect(check_binding, leaf2, 200, ip, MAC1)
+    for kind in HOST_V4 + HOST_V6:
+        host_sends(tgen, kind, x4, x6)
+    host_sends(tgen, "arp-request", free, x6)
+    expect(check_neigh, leaf2, 200, free, "local", host_mac(h2))
+    for ip in (x4, x6):
+        assert check_binding(leaf2, 200, ip, MAC1) is None
+    stop_injector()
+    forget(leaf2, 200, free)
+
+
+#
+# (a) a host's claim of a peer's immutable binding
+#
+
+
+def test_kernel_learn_of_immutable_binding_refused():
+    """A peer binds addresses to MAC1: an IPv4 and an IPv6 one with I 1, one
+    with an ARP/ND community with I 0, one without any. The kernel learns
+    each on MAC2. zebra refuses the learn of each I 1 binding, counts it
+    as local-remote-immutable with MAC2 and the address as the last
+    refusal, and gives the kernel the peer's binding back. The I 0 and the
+    community-less bindings go to the host, as before."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    a4, a6 = "10.0.200.81", "2001:db8:200::81"
+    i0, none = "10.0.200.82", "10.0.200.83"
+    inject(
+        tgen,
+        [
+            imm_route(MAC1, a4),
+            imm_route(MAC1, a6),
+            imm_route(MAC1, i0, flags=[0]),
+            imm_route(MAC1, none, flags=[]),
+        ],
+    )
+    for ip in (a4, a6, i0, none):
+        expect(check_binding, leaf2, 200, ip, MAC1)
+    for ip in (a4, a6):
+        before = refusals(leaf2, 200)
+        kernel_learns(leaf2, 200, ip, MAC2)
+        expect(check_binding, leaf2, 200, ip, MAC1)
+        expect(check_claim_refused, leaf2, 200, ip, MAC2, before + 1)
+    for ip in (i0, none):
+        kernel_learns(leaf2, 200, ip, MAC2)
+        expect(check_neigh, leaf2, 200, ip, "local", MAC2)
+    stop_injector()
+    forget(leaf2, 200, i0, none)
+
+
+def check_host_keeps(leaf2, hmac, ips):
+    """leaf2 keeps h2's bindings of ips and zebra got no peer route for
+    them."""
+    for ip in ips:
+        res = check_neigh(leaf2, 200, ip, "local", hmac)
+        if res:
+            return res
+        if received(leaf2, ip):
+            return "leaf2: zebra received routes for %s: %s" % (ip, received(leaf2, ip))
+    return None
+
+
+def test_host_with_higher_sequence_keeps_address():
+    """The limit of honor, documented: h2 moved to leaf2 from a peer, so
+    its MAC and its addresses have a sequence above 0 on leaf2, and leaf2
+    advertises h2's bindings of two addresses. A peer's routes with
+    sequence 0 bind them to MAC1, the first with I 1, the second with I
+    0. BGP selects per address by sequence and does not read I: h2's
+    bindings win both, zebra never gets the peer's routes, and leaf2
+    keeps advertising h2's bindings. RFC 9161 3.7 would have the binding
+    with I 1 win."""
+    tgen = _tgen()
+    leaf2, h2 = tgen.gears["leaf2"], tgen.gears["h2"]
+    hmac = host_mac(h2)
+    d4, e4 = "10.0.200.84", "10.0.200.85"
+    # one more than leaf2's own, so the peer's route wins and h2 moves
+    seq = (zebra_mac(leaf2, 200, hmac) or {}).get("localSequence", 0) + 1
+    inject(tgen, [route(hmac, vni=200, static=False, seq=seq)])
+    expect(check_remote_mac, leaf2, 200, hmac, True)
+    expect(ping, h2, vip(200))
+    expect(check_mac_local, leaf2, 200, hmac, irb=False)
+    for ip in (d4, e4):
+        h2.cmd_raises("ip addr add %s/24 dev h2-eth0" % ip)
+        h2.run("ping -c 1 -W 1 -I %s %s" % (ip, vip(200)))
+        expect(check_neigh, leaf2, 200, ip, "local", hmac)
+        assert zebra_neigh(leaf2, 200, ip).get("localSequence", 0) >= 1
+    expect(
+        check_type2,
+        tgen.gears["spine"],
+        leaf2,
+        200,
+        present=[(hmac, d4), (hmac, e4)],
+        static=False,
+        only_macs=[hmac],
+    )
+
+    reload_injector(tgen, [imm_route(MAC1, d4), imm_route(MAC1, e4, flags=[0])])
+    expect(check_injected, leaf2, 2)
+    holds(check_host_keeps, leaf2, hmac, (d4, e4), seconds=5)
+    assert (
+        check_type2(
+            tgen.gears["spine"],
+            leaf2,
+            200,
+            present=[(hmac, d4), (hmac, e4)],
+            static=False,
+            only_macs=[hmac],
+        )
+        is None
+    )
+    stop_injector()
+    for ip in (d4, e4):
+        h2.run("ip addr del %s/24 dev h2-eth0" % ip)
+    h2.run("ip neigh flush all")
+    forget(leaf2, 200, d4, e4)
+
+
+#
+# (c) duplicate address detection
+#
+
+
+def dad(leaf, on):
+    "Duplicate address detection after two moves in 60 s, warn only."
+    if on:
+        config(
+            leaf,
+            DAD_BGP + "dup-addr-detection\ndup-addr-detection max-moves 2 time 60\n",
+        )
+    else:
+        config(leaf, DAD_BGP + "no dup-addr-detection max-moves 2 time 60\n")
+    expect(check_dad_policy, leaf, None)
+
+
+def check_dad(leaf, vni, ip, mac, duplicate):
+    """zebra has the peer's binding of ip to mac, a duplicate address
+    exactly when duplicate."""
+    n = zebra_neigh(leaf, vni, ip) or {}
+    if (
+        n.get("type") != "remote"
+        or n.get("mac") != mac
+        or bool(n.get("isDuplicate")) != duplicate
+    ):
+        return "%s vni %d %s: %s, expected the peer's %s, duplicate %s" % (
+            leaf.name,
+            vni,
+            ip,
+            n,
+            mac,
+            duplicate,
+        )
+    return None
+
+
+def address_moves(tgen, ip, honor):
+    """ip moves from a peer's binding without community (MAC1) to a host
+    (MAC2, one move) and on to a peer's binding with I 1 (MAC3): a second
+    move unless it does not count. Returns whether the address ended up a
+    duplicate."""
+    leaf2 = tgen.gears["leaf2"]
+    reload_injector(tgen, [imm_route(MAC1, ip, flags=[])])
+    expect(check_binding, leaf2, 200, ip, MAC1)
+    kernel_learns(leaf2, 200, ip, MAC2)
+    expect(check_neigh, leaf2, 200, ip, "local", MAC2)
+    assert zebra_neigh(leaf2, 200, ip).get("detectionCount") == 1
+    reload_injector(tgen, [imm_route(MAC3, ip)])
+    expect(check_dad, leaf2, 200, ip, MAC3, not honor)
+
+
+def test_immutable_binding_out_of_duplicate_detection():
+    """Duplicate address detection after two moves. An address the peers
+    bind without community, then a host, then a peer with I 1: with honor
+    the binding with I 1 is not a move and the address no duplicate, with
+    ignore (bridge domain 200) it is the second move and the address a
+    duplicate. Either way the binding with I 1 is installed."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    f4, g4 = "10.0.200.86", "10.0.200.87"
+    dad(leaf2, True)
+    inject(tgen, [imm_route(MAC1, f4, flags=[])])
+    try:
+        address_moves(tgen, f4, True)
+        set_setting(leaf2, SETTING, "ignore", "bridge-domain", 200)
+        expect(
+            check_oper_setting,
+            leaf2,
+            200,
+            "arp-nd-community",
+            "oper-receive-immutable-flag",
+            "ignore",
+            "receive-immutable-flag-origin",
+            "bridge-domain",
+        )
+        address_moves(tgen, g4, False)
+    finally:
+        set_setting(leaf2, SETTING, None, "bridge-domain", 200)
+        stop_injector()
+        dad(leaf2, False)
+        for ip in (f4, g4):
+            leaf2.vtysh_cmd("clear evpn dup-addr vni 200 ip %s" % ip)
+        forget(leaf2, 200, f4, g4)
+
+
+#
+# (d) two peer bindings with I 1 for one address
+#
+
+CONFLICT = re.compile(r"bindings of (\S+) with the immutable flag")
+# zebra's warnings of one bridge domain are at least this many seconds apart
+CONFLICT_WARN_INTERVAL = 60
+
+
+def conflict_warnings(leaf, ip=None):
+    "zebra's warnings about two peer bindings with I 1, of ip if given."
+    log = leaf.run("cat %s/zebra.log" % leaf.gearlogdir)
+    lines = [l for l in log.splitlines() if CONFLICT.search(l)]
+    if ip:
+        lines = [l for l in lines if CONFLICT.search(l).group(1) == ip]
+    return lines
+
+
+def conflict(tgen, ip):
+    """A peer binds ip to MAC1 with I 1, then also to MAC3 with I 1 and a
+    higher sequence while it keeps the first: BGP selects MAC3 in place of
+    MAC1 and zebra installs it."""
+    leaf2 = tgen.gears["leaf2"]
+    reload_injector(tgen, [imm_route(MAC1, ip)])
+    expect(check_binding, leaf2, 200, ip, MAC1)
+    reload_injector(tgen, [imm_route(MAC1, ip), imm_route(MAC3, ip, seq=1)])
+    expect(check_binding, leaf2, 200, ip, MAC3)
+
+
+def check_conflict_warning(leaf, ip):
+    "zebra warned once about ip, naming both MACs."
+    lines = conflict_warnings(leaf, ip)
+    if len(lines) != 1:
+        return "%s: %d warnings about %s: %s" % (leaf.name, len(lines), ip, lines)
+    if MAC1 not in lines[0] or MAC3 not in lines[0]:
+        return "%s: warning names not both MACs: %s" % (leaf.name, lines[0])
+    return None
+
+
+def log_time(line):
+    "The time of a log line of an FRR daemon, seconds since the epoch."
+    return time.mktime(time.strptime(" ".join(line.split()[:2]), "%Y/%m/%d %H:%M:%S"))
+
+
+def test_conflicting_immutable_bindings():
+    """A binding with I 1 that the peer replaces by withdrawing it before it
+    advertises the new one (RFC 9047 3.2) is no conflict: no warning. A
+    second binding with I 1 for the address and another MAC that loses
+    BGP's selection by its lower sequence never reaches zebra: no warning
+    either, a documented limit. One that wins it replaces the first, and
+    zebra warns, naming both MACs. A second such address within the
+    minute: installed the same way, no warning. A third after the minute:
+    a warning that names the one left out. With ignore (bridge domain 200),
+    before any warning, a conflict draws none."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    moved, lost, h4, j4, k4, l4 = (
+        "10.0.200.90",
+        "10.0.200.95",
+        "10.0.200.91",
+        "10.0.200.92",
+        "10.0.200.93",
+        "10.0.200.94",
+    )
+    inject(tgen, [imm_route(MAC1, moved)])
+    expect(check_binding, leaf2, 200, moved, MAC1)
+    stop_injector()
+    inject(tgen, [imm_route(MAC3, moved)])
+    expect(check_binding, leaf2, 200, moved, MAC3)
+
+    reload_injector(tgen, [imm_route(MAC3, lost, seq=1)])
+    expect(check_binding, leaf2, 200, lost, MAC3)
+    reload_injector(tgen, [imm_route(MAC3, lost, seq=1), imm_route(MAC1, lost)])
+    expect(check_injected, leaf2, 2)
+    holds(check_binding, leaf2, 200, lost, MAC3, seconds=3)
+    assert conflict_warnings(leaf2) == []
+
+    # before any warning, so the minute between two does not hide one
+    set_setting(leaf2, SETTING, "ignore", "bridge-domain", 200)
+    try:
+        conflict(tgen, l4)
+        assert conflict_warnings(leaf2) == []
+    finally:
+        set_setting(leaf2, SETTING, None, "bridge-domain", 200)
+
+    conflict(tgen, h4)
+    expect(check_conflict_warning, leaf2, h4)
+    first = conflict_warnings(leaf2)[-1]
+    assert "not logged" not in first, first
+
+    # only the new address's routes: a withdrawal is no conflict
+    conflict(tgen, j4)
+    left = log_time(first) + CONFLICT_WARN_INTERVAL + 1 - time.time()
+    holds(
+        lambda: None if not conflict_warnings(leaf2, j4) else "warned",
+        seconds=max(left, 1),
+    )
+
+    conflict(tgen, k4)
+    expect(check_conflict_warning, leaf2, k4)
+    line = conflict_warnings(leaf2, k4)[-1]
+    left_out = re.search(r"\((\d+) more like it not logged\)", line)
+    assert left_out and int(left_out.group(1)) >= 1, line
+
+    stop_injector()
+
+
+#
+# the setting at every level
+#
+
+# (global, domain, bridge domain) states of receive-immutable-flag, each
+# value at each level, the value in use of bd100 and of bd200 (no bridge
+# domain value) turning over between consecutive states
+IMMUTABLE_STATES = [
+    (None, None, None),
+    ("ignore", None, None),
+    ("ignore", "honor", None),
+    ("honor", "ignore", None),
+    ("honor", "ignore", "honor"),
+    (None, "honor", "ignore"),
+    ("ignore", None, "honor"),
+    (None, None, "ignore"),
+    ("honor", "honor", "honor"),
+    ("ignore", "ignore", "ignore"),
+    (None, None, None),
+]
+
+LEVEL_ADDR = {100: "10.0.100.88", 200: "10.0.200.88"}
+
+
+def test_receive_immutable_levels():
+    """receive-immutable-flag at the node, the domain and the bridge domain:
+    the most specific level that sets it decides, unset is honor. In every
+    state, for bd100 (its own value) and bd200 (domain and node only):
+    oper-receive-immutable-flag and its origin say the value in use, and
+    the kernel learns the address a peer binds with I 1 on MAC2. With
+    honor zebra refuses it and the peer's binding stays, with ignore the
+    host takes the address (MAC2 is no local MAC, so leaf2 does not
+    advertise the host's binding and BGP keeps handing zebra the peer's
+    route). A change to honor gives that address back to the peer's
+    binding in place."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    inject(tgen, [imm_route(MAC1, ip, vni=vni) for vni, ip in LEVEL_ADDR.items()])
+    try:
+        for glob, domain, bridge in IMMUTABLE_STATES:
+            values = {"global": glob, "domain": domain, "bridge-domain": bridge}
+            set_levels(leaf2, SETTING, values)
+            v100 = effective(values, default="honor")
+            v200 = effective(values, ("global", "domain"), default="honor")
+            for vni, (value, origin) in ((100, v100), (200, v200)):
+                expect(
+                    check_oper_setting,
+                    leaf2,
+                    vni,
+                    "arp-nd-community",
+                    "oper-receive-immutable-flag",
+                    value,
+                    "receive-immutable-flag-origin",
+                    origin,
+                    count=15,
+                )
+                ip = LEVEL_ADDR[vni]
+                if value == "honor":
+                    expect(check_binding, leaf2, vni, ip, MAC1)
+                    before = refusals(leaf2, vni)
+                kernel_learns(leaf2, vni, ip, MAC2)
+                if value == "honor":
+                    expect(check_binding, leaf2, vni, ip, MAC1)
+                    expect(check_claim_refused, leaf2, vni, ip, MAC2, before + 1)
+                else:
+                    expect(check_neigh, leaf2, vni, ip, "local", MAC2)
+    finally:
+        set_levels(
+            leaf2, SETTING, {"global": None, "domain": None, "bridge-domain": None}
+        )
+        stop_injector()
+        for vni, ip in LEVEL_ADDR.items():
+            forget(leaf2, vni, ip)
+
+
+def test_memory_leak():
+    "Run the memory leak test and display results."
+    tgen = _tgen()
+    if not tgen.is_memleak_enabled():
+        pytest.skip("Memory leak test/report is disabled")
+    tgen.report_memory_leaks()
+
+
+if __name__ == "__main__":
+    args = ["-s"] + sys.argv[1:]
+    sys.exit(pytest.main(args))
