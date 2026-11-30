@@ -2221,6 +2221,8 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, struct zebra_vr
 			 */
 
 			bool remote_static = zebra_evpn_rcv_flags_static(zevpn, flags);
+			bool remote_immutable = memcmp(&n->emac, &mac->macaddr, ETH_ALEN) &&
+						zebra_evpn_rcv_immutable(zevpn, ipaddr, arp_nd);
 
 			/*
 			 * A peer's static address beats a local host whatever
@@ -2268,9 +2270,12 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, struct zebra_vr
 				 *
 				 * Mobilty event scenario-B IP-MAC binding
 				 * changed.
+				 *
+				 * A peer's immutable binding is no move: it
+				 * is a configured one (RFC 9161 section 3.7).
 				 */
-				if ((!CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE))
-				    && n->dad_count)
+				if ((!CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE)) && n->dad_count &&
+				    !remote_immutable)
 					do_dad = true;
 			}
 		}
