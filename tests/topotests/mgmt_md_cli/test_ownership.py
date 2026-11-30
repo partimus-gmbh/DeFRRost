@@ -28,7 +28,10 @@ other engine commits:
   the edit is refused or survives the commit, it is never lost;
 - a frontend's implicit legacy commit refused because an MD-CLI commit
   holds the datastores: its route leaves the candidate, a later legacy
-  commit does not take it along.
+  commit does not take it along;
+- a legacy file load whose end-of-file commit is refused, by staticd or
+  because an MD-CLI commit holds the datastores: its routes leave the
+  candidate, a later legacy commit does not take them along.
 """
 
 import json
@@ -465,6 +468,90 @@ def test_refused_implicit_commit_put_back(tgen):
     expect_route(r1, refused, False)
 
     no_route(r1, later)
+    md_ok(
+        r1,
+        [
+            "edit-config exclusive",
+            "delete /configure services",
+            "commit",
+            "quit-config",
+        ],
+    )
+    assert services(r1) == {}
+
+
+def refused_load_gone(node, refused, later):
+    """The routes of a refused file load are in neither datastore, a later
+    legacy command commits its own route only, the RIB never gets them."""
+    for name in ("candidate", "running"):
+        out = json.dumps(datastore(node, name, ROUTING))
+        for prefix in refused:
+            assert prefix not in out, "the refused route %s is in %s: %s" % (
+                prefix,
+                name,
+                out,
+            )
+    node.vtysh_cmd("configure terminal\nip route %s blackhole" % later)
+    expect_route(node, later)
+    out = json.dumps(datastore(node, "running", ROUTING))
+    for prefix in refused:
+        assert prefix not in out, "a later legacy commit took %s: %s" % (prefix, out)
+        expect_route(node, prefix, False)
+    no_route(node, later)
+
+
+def test_refused_file_load_put_back(tgen):
+    """A legacy file load whose end-of-file commit staticd refuses (a
+    gateway next to the blackhole of 192.0.2.0/24) leaves candidate, running
+    and the RIB as they were before the load."""
+    r1 = tgen.gears["r1"]
+    refused = ["198.51.100.81/32", "198.51.100.82/32"]
+    r1.cmd_raises(
+        "printf 'ip route %s blackhole\\nip route %s blackhole\\n"
+        "ip route 192.0.2.0/24 10.10.10.1\\n' > /tmp/refused.conf" % tuple(refused)
+    )
+    out = r1.cmd("timeout 60 vtysh -f /tmp/refused.conf 2>&1; echo exit=$?")
+    logger.info("vtysh -f:\n%s", out)
+    assert "blackhole and non-blackhole" in out, out
+    assert "exit=0" not in out, out
+    refused_load_gone(r1, refused, "198.51.100.83/32")
+
+
+def test_file_load_refused_early_put_back(tgen):
+    """A legacy file load holds the locks of the legacy CLI with two routes
+    pending, an MD-CLI commit waits for zebra meanwhile: the end-of-file
+    commit is refused before its transaction starts, and leaves candidate,
+    running and the RIB as they were before the load."""
+    r1 = tgen.gears["r1"]
+    refused = ["198.51.100.84/32", "198.51.100.85/32"]
+    out = "/tmp/md-commit.out"
+    start = "rm -f {0}; setsid sh -c '{1} > {0} 2>&1; echo rc=$? >> {0}' < /dev/null > /dev/null 2>&1 &".format(
+        out, md_commit_cmd("exclusive", "T55").replace("'", "'\\''")
+    )
+    try:
+        res = terminal(
+            r1,
+            [
+                {"send": "configure terminal file-lock"},
+                {"send": "XFRR_start_configuration"},
+                {"send": "ip route %s blackhole" % refused[0]},
+                {"send": "ip route %s blackhole" % refused[1]},
+                {"shell": "kill -STOP $(cat /var/run/frr/zebra.pid); " + start},
+                {"shell": WAIT_COMMIT},
+                # mgmtd answers first, zebra once it runs again
+                {"send": "XFRR_end_configuration", "until": "MESSAGE_COMMCFG_REQ"},
+                {"shell": "kill -CONT $(cat /var/run/frr/zebra.pid)"},
+                {"send": "end"},
+            ],
+        )
+    finally:
+        zebra(r1, "CONT")
+    assert "holding" in res[5], "no commit held the datastores: " + res[5]
+    assert "locked by another transaction" in res[6], res[6]
+    wait_for(lambda: finished(r1, out), "the MD-CLI commit to end")
+    assert "rc=0" in r1.cmd("cat " + out), r1.cmd("cat " + out)
+    refused_load_gone(r1, refused, "198.51.100.86/32")
+
     md_ok(
         r1,
         [
