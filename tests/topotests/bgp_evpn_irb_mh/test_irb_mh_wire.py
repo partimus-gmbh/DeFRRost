@@ -49,9 +49,11 @@ of bgp_evpn_irb_edge/irb_wire_common.py. What a route must be here:
   the MAC/IP routes with the proxy flag in an ARP/ND community
   (draft-rbickhart-evpn-ip-mac-proxy-adv-02 section 4), the MAC-only
   route without. Outside the host
-  test the routes with the ESI are not compared: when the kernel drops an
-  idle neighbor entry is not up to the test, and hm's members sent with
-  their own MACs before they joined hm's bond.
+  test hm's routes are not compared: when the kernel drops an idle
+  neighbor entry is not up to the test, and hm's members sent with their
+  own MACs before they joined hm's bond. Only those hosts' MAC-only and
+  MAC/IP routes with hm's addresses or the members' link-locals are left
+  out, and only under the RD the leaf has now: one under an old RD fails.
 - A leaf that loses the segment (member down, bond down) withdraws its ES
   route and its Ethernet A-D per ES route (RFC 7432 8.2, RFC 8365 8.1.2)
   and keeps its Ethernet A-D per EVI route. RFC 7432 8.4 lets a remote PE
@@ -63,6 +65,7 @@ of bgp_evpn_irb_edge/irb_wire_common.py. What a route must be here:
 """
 
 import os
+import re
 import sys
 
 import pytest
@@ -146,6 +149,8 @@ state = {
     # {leaf: proxy} of the leaves whose hm routes are compared, proxy when
     # the leaf has hm only from its peer's routes
     "hm": {},
+    # the MACs hm's bond members had before they joined the bond
+    "members": [],
 }
 
 
@@ -167,6 +172,7 @@ def setup_module(mod):
     hm = get_topogen().gears["hm"]
     hm.cmd_raises("sysctl -w net.ipv6.conf.all.forwarding=0")
     hm.cmd_raises("sysctl -w net.ipv4.ip_forward=0")
+    state["members"] = hm_member_macs()
 
 
 def teardown_module(_mod):
@@ -295,18 +301,52 @@ def want_of(leaf):
     return want
 
 
-def not_compared(route):
-    """The routes of hosts on the segment, that is hm's, while no test
-    compares them: its bond's MAC, and the MACs its members had before they
-    joined the bond, which they used at start."""
-    return route["type"] == wire.MACIP and route["esi"] == ESI
+def hm_member_macs():
+    """The MACs hm's bond members had before they joined the bond (their
+    permanent addresses): they sent with them at start."""
+    out = get_topogen().gears["hm"].cmd_raises("cat /proc/net/bonding/%s" % HM_BOND)
+    macs = re.findall(r"Permanent HW addr: ([0-9a-f:]{17})", out)
+    assert len(macs) == 2, out
+    return macs
+
+
+def background_hosts():
+    """(MAC, IP or None) of the routes of hm that a test does not compare
+    outside the host test: when the kernel drops an idle entry is not up to
+    the test. hm's MAC with each of its addresses, and its members' MACs
+    with hm's addresses and their own link-locals."""
+    entries = set()
+    for mac in [HM_MAC] + state["members"]:
+        for ip in (None, HM_IP, HM_IP6, HM_LL, eui64_ll(mac)):
+            entries.add((mac, ip))
+    return entries
+
+
+def not_compared(leaf):
+    """ignore() of check_wire for leaf: a route of background_hosts(), on
+    the segment, under the RD the leaf's MAC-VRF of the segment's VNI has
+    now. Any other route, also one of these hosts under another RD, is
+    compared and fails as extra."""
+    rd = wire.rd_key(rd_of(leaf, ES_VNI))
+    entries = background_hosts()
+
+    def ignore(route):
+        return (
+            route["type"] == wire.MACIP
+            and route["esi"] == ESI
+            and (route["rd_type"], route["rd"]) == rd
+            and route["etag"] == 0
+            and (route["mac"], route["ip"]) in entries
+        )
+
+    return ignore
 
 
 def check_state():
     "Both leaves send exactly what the current state asks for."
     for leaf in LEAVES:
         want = want_of(leaf)
-        expect(check_wire, leaf, want, ignore=not_compared, count=60)
+        expect(check_wire, leaf, want, ignore=not_compared(leaf), count=60)
         logger.info(
             "%s sends, as expected: %s",
             leaf,
