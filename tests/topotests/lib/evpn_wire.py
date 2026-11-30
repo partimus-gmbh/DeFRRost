@@ -196,6 +196,25 @@ def type3_nlri(rd, originator, etag=0):
     return bytes([IMET, len(body)]) + body
 
 
+def type5_nlri(rd, prefix, label, gateway=None, esi=ZERO_ESI, etag=0):
+    """The EVPN NLRI of an IP Prefix route (RFC 9136 section 3.1): prefix
+    and gateway IP of the prefix's family, the gateway all zero when it is
+    no overlay index."""
+    net = ipaddress.ip_network(prefix)
+    alen = 4 if net.version == 4 else 16
+    gw = ip_bytes(gateway) if gateway else bytes(alen)
+    body = (
+        rd_bytes(rd)
+        + esi
+        + struct.pack("!I", etag)
+        + bytes([net.prefixlen])
+        + net.network_address.packed
+        + gw
+        + label_bytes(label)
+    )
+    return bytes([PREFIX, len(body)]) + body
+
+
 def _take(buf, pos, n, what):
     if pos + n > len(buf):
         raise WireError(
@@ -258,6 +277,8 @@ def _evpn_route(rtype, body):
         alen = 4 if len(body) == 34 else 16 if len(body) == 58 else None
         if alen is None:
             raise WireError("type 5 route of %d octets" % len(body))
+        if plen > alen * 8:
+            raise WireError("IP prefix length %d of a %d-octet prefix" % (plen, alen))
         raw, pos = _take(body, pos, alen, "IP prefix")
         r["prefix"] = "%s/%d" % (_ip(raw, "IP prefix"), plen)
         raw, pos = _take(body, pos, alen, "gateway IP")

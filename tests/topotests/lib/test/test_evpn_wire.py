@@ -93,6 +93,47 @@ def test_label2_ipv6_mac_only():
         assert (r["ip"], r["label1"], r["label2"]) == (ip, 200, label2)
 
 
+# RFC 9136 3.1, written out by hand: RD 10.0.0.1:3, ESI 0, Ethernet Tag 0,
+# 10.0.100.0/24, gateway IP 0, VNI 4000; the same for 2001:db8:100::/64
+TYPE5_V4 = bytes.fromhex(
+    "0522"
+    "00010a0000010003"
+    "00000000000000000000"
+    "00000000"
+    "18"
+    "0a006400"
+    "00000000"
+    "000fa0"
+)
+TYPE5_V6 = bytes.fromhex(
+    "053a"
+    "00010a0000010003"
+    "00000000000000000000"
+    "00000000"
+    "40"
+    "20010db8010000000000000000000000"
+    "00000000000000000000000000000000"
+    "000fa0"
+)
+
+
+def test_type5_by_the_rfc_layout():
+    "IP Prefix routes of both families decode and encode as RFC 9136 3.1 lays out."
+    for raw, prefix in ((TYPE5_V4, "10.0.100.0/24"), (TYPE5_V6, "2001:db8:100::/64")):
+        (r,) = wire.evpn_nlri(raw)
+        assert (r["type"], r["rd"], r["etag"], r["prefix"]) == (
+            wire.PREFIX,
+            "10.0.0.1:3",
+            0,
+            prefix,
+        )
+        assert r["esi"] == wire.esi_str(wire.ZERO_ESI) and r["label1"] == 4000
+        assert r["gateway"] in ("0.0.0.0", "::")
+        assert wire.type5_nlri("10.0.0.1:3", prefix, 4000) == raw
+    with pytest.raises(wire.WireError):
+        wire.evpn_nlri(TYPE5_V4[:24] + b"\x21" + TYPE5_V4[25:])
+
+
 def test_rd_types():
     "RD types 0, 1 and 2 (RFC 4364 4.2) both ways."
     for rd, rtype in (("65000:100", 0), ("10.0.0.1:5", 1), ("4200000000:7", 2)):

@@ -10,6 +10,8 @@ test_irb_wire*.py modules, the layout and the per-route rules are in the
 docstring of test_irb_wire.py.
 """
 
+import struct
+
 import pytest
 
 from lib import evpn_wire as wire
@@ -192,43 +194,70 @@ def ecs(vni, *more):
 
 
 def macip_routes(leaf, router_flag=None, unique=None, anycast=None):
-    """[(vni, mac, ip or None)] of the IRB routes leaf must send."""
+    """[(vni, mac, ip or None, set)] of the IRB routes leaf must send, set
+    is "unique" or "anycast"."""
     umac = unique_mac(leaf, 100)
     routes = []
     if unique in (None, "mac-ip"):
         routes += [
-            (100, umac, unique_ip(leaf, 100)),
-            (100, umac, unique_ip6(leaf, 100)),
-            (100, umac, eui64_ll(umac)),
+            (100, umac, unique_ip(leaf, 100), "unique"),
+            (100, umac, unique_ip6(leaf, 100), "unique"),
+            (100, umac, eui64_ll(umac), "unique"),
         ]
     elif unique == "mac":
-        routes += [(100, umac, None)]
+        routes += [(100, umac, None, "unique")]
     if anycast in (None, "mac-ip"):
         routes += [
-            (100, VMAC4, vip(100)),
-            (100, VMAC6, vip6(100)),
-            (100, VMAC6, VLL),
-            (200, any_mac(200), vip(200)),
-            (200, any_mac(200), vip6(200)),
-            (200, any_mac(200), LL200),
+            (100, VMAC4, vip(100), "anycast"),
+            (100, VMAC6, vip6(100), "anycast"),
+            (100, VMAC6, VLL, "anycast"),
+            (200, any_mac(200), vip(200), "anycast"),
+            (200, any_mac(200), vip6(200), "anycast"),
+            (200, any_mac(200), LL200, "anycast"),
         ]
     elif anycast == "mac":
-        routes += [(100, VMAC4, None), (100, VMAC6, None), (200, any_mac(200), None)]
+        routes += [
+            (100, VMAC4, None, "anycast"),
+            (100, VMAC6, None, "anycast"),
+            (200, any_mac(200), None, "anycast"),
+        ]
     return routes
 
 
-def expected(leaf, router_flag=None, unique=None, anycast=None):
+def macip_want(rd, vni, mac, ip, static=True, seq=0, router=False, l3=None):
+    """{route key: (NLRI octets, sorted extended communities, None)} of one
+    MAC/IP route: one MAC Mobility community when the route is static or
+    its sequence number is not 0 (RFC 7432 7.7), the ARP/ND community with
+    only the router flag when router (RFC 9047 2). l3 is (L3VNI, Router's
+    MAC) when the route carries the IP-VRF's Label2, Route Target and
+    Router's MAC (RFC 9135 5.1, 8.1)."""
+    more = []
+    if static or seq:
+        more.append(wire.mm_ec(seq, static=static))
+    if router:
+        more.append(wire.arp_nd_ec(wire.ND_ROUTER))
+    label2 = None
+    if l3:
+        label2 = l3[0]
+        more += [wire.rt_ec(ASN, l3[0]), wire.router_mac_ec(l3[1])]
+    nlri = wire.type2_nlri(rd, mac, ip, label1=vni, label2=label2)
+    return {(wire.MACIP, rd, 0, mac, ip): (nlri, sorted(ecs(vni, *more)), None)}
+
+
+def expected(leaf, router_flag=None, unique=None, anycast=None, l3=None):
     """{route key: (NLRI octets, sorted extended communities, PMSI tunnel
-    fields or None)} of everything leaf must send."""
+    fields or None)} of everything leaf must send. l3(set, ip) is the
+    (L3VNI, Router's MAC) of an IRB route of set that carries the IP-VRF's
+    attributes, None for one that does not."""
     want = {}
     rds = {vni: rd_of(leaf, vni) for vni in VNIS}
-    for vni, mac, ip in macip_routes(leaf, router_flag, unique, anycast):
-        more = [wire.mm_ec(0, static=True)]
-        if router_flag == "enable" and ip and ":" in ip:
-            more.append(wire.arp_nd_ec(wire.ND_ROUTER))
-        nlri = wire.type2_nlri(rds[vni], mac, ip, label1=vni)
-        key = (wire.MACIP, rds[vni], 0, mac, ip)
-        want[key] = (nlri, sorted(ecs(vni, *more)), None)
+    for vni, mac, ip, kind in macip_routes(leaf, router_flag, unique, anycast):
+        router = router_flag == "enable" and bool(ip) and ":" in ip
+        want.update(
+            macip_want(
+                rds[vni], vni, mac, ip, router=router, l3=l3(kind, ip) if l3 else None
+            )
+        )
     for vni in VNIS:
         vtep = LEAF_LO[leaf]
         key = (wire.IMET, rds[vni], 0, vtep)
@@ -247,29 +276,32 @@ def expected(leaf, router_flag=None, unique=None, anycast=None):
 #
 
 
-def check_rd(leaf):
-    """RFC 7432 7.9: the RD of each MAC-VRF is type 1, the router ID and a
-    number unique on the leaf."""
+def check_rd(leaf, vnis=VNIS):
+    """RFC 7432 7.9: the RD of each MAC-VRF (and IP-VRF, an L3VNI of vnis)
+    is type 1, the router ID and a number unique on the leaf."""
     nums = set()
-    for vni in VNIS:
+    for vni in vnis:
         rd = rd_of(leaf, vni)
         rtype, text = wire.rd_decode(wire.rd_bytes(rd))
         admin, num = text.split(":")
         if rtype != 1 or admin != LEAF_LO[leaf]:
             return "%s vni %d: RD %s is not type 1 with the router ID" % (leaf, vni, rd)
         nums.add(num)
-    if len(nums) != len(VNIS):
+    if len(nums) != len(vnis):
         return "%s: RD numbers not unique per VNI: %s" % (leaf, nums)
     return None
 
 
-def check_attrs(leaf, key, r, want_ecs, want_pmsi):
-    "The path attributes of one route against the RFC layout."
+def check_attrs(leaf, key, r, want_ecs, want_pmsi, want_med=None):
+    """The path attributes of one route against the RFC layout, with a
+    MULTI_EXIT_DISC of want_med if it is not None."""
     attrs = r["attrs"]
     codes = {wire.ORIGIN, wire.AS_PATH, wire.LOCAL_PREF, wire.MP_REACH}
     codes.add(wire.EXT_COMMUNITIES)
     if want_pmsi:
         codes.add(wire.PMSI_TUNNEL)
+    if want_med is not None:
+        codes.add(wire.MED)
     if set(attrs) != codes:
         return "%s %s: attributes %s, expected %s" % (
             leaf,
@@ -284,6 +316,7 @@ def check_attrs(leaf, key, r, want_ecs, want_pmsi):
         wire.ORIGIN: wire.TRANSITIVE,
         wire.AS_PATH: wire.TRANSITIVE,
         wire.LOCAL_PREF: wire.TRANSITIVE,
+        wire.MED: wire.OPTIONAL,
         wire.MP_REACH: wire.OPTIONAL,
         wire.EXT_COMMUNITIES: wire.OPTIONAL | wire.TRANSITIVE,
         wire.PMSI_TUNNEL: wire.OPTIONAL | wire.TRANSITIVE,
@@ -304,6 +337,13 @@ def check_attrs(leaf, key, r, want_ecs, want_pmsi):
             leaf,
             key,
             len(attrs[wire.LOCAL_PREF][1]),
+        )
+    if want_med is not None and attrs[wire.MED][1] != struct.pack("!I", want_med):
+        return "%s %s: MULTI_EXIT_DISC %s, expected %d" % (
+            leaf,
+            key,
+            attrs[wire.MED][1].hex(),
+            want_med,
         )
     mp = r["mp_reach"]
     if (mp["afi"], mp["safi"], mp["nexthop_len"], mp["reserved"]) != (25, 70, 4, 0):
@@ -332,7 +372,8 @@ def check_attrs(leaf, key, r, want_ecs, want_pmsi):
 
 def check_exabgp(leaf, key, r):
     """ExaBGP decoded the route the same: the same NLRI octets, RD, MAC, IP
-    and Ethernet Tag under the same next hop, the same communities."""
+    or prefix, Ethernet Tag and label fields under the same next hop, the
+    same communities."""
     m = r["exabgp"]
     raw = r["raw"].hex().upper()
     found = [
@@ -355,6 +396,15 @@ def check_exabgp(leaf, key, r):
     if r["type"] == wire.MACIP:
         if e.get("mac", "").lower() != r["mac"] or e.get("ip") != r["ip"]:
             return "%s %s: ExaBGP decoded %s" % (leaf, key, e)
+        labels = [r["label1"]] + ([r["label2"]] if r["label2"] is not None else [])
+        if [raw for _, raw in e.get("label", [])] != labels:
+            return "%s %s: ExaBGP decoded the labels %s" % (leaf, key, e)
+    if r["type"] == wire.PREFIX:
+        prefix = "%s/%s" % (e.get("ip"), e.get("iplen"))
+        if prefix != r["prefix"] or e.get("gateway") != r["gateway"]:
+            return "%s %s: ExaBGP decoded %s" % (leaf, key, e)
+        if [raw for _, raw in e.get("label", [])] != [r["label1"]]:
+            return "%s %s: ExaBGP decoded the labels %s" % (leaf, key, e)
     mine = {
         int.from_bytes(ec, "big")
         for ec in wire.ext_communities(r["attrs"][wire.EXT_COMMUNITIES][1])
@@ -382,7 +432,7 @@ def check_wire(leaf, want):
             sorted(set(want) - set(rib), key=str),
             sorted(set(rib) - set(want), key=str),
         )
-    for key, (nlri, want_ecs, want_pmsi) in want.items():
+    for key, (nlri, want_ecs, want_pmsi, *more) in want.items():
         r = rib[key]
         if r["raw"] != nlri:
             return "%s %s: NLRI %s, expected %s" % (
@@ -391,7 +441,7 @@ def check_wire(leaf, want):
                 r["raw"].hex(),
                 nlri.hex(),
             )
-        err = check_attrs(leaf, key, r, want_ecs, want_pmsi) or check_exabgp(
+        err = check_attrs(leaf, key, r, want_ecs, want_pmsi, *more) or check_exabgp(
             leaf, key, r
         )
         if err:
