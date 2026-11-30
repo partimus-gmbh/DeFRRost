@@ -130,9 +130,6 @@ struct frr_daemon_info {
 	const char *config_file;
 	const char *backup_config_file;
 	const char *pid_file;
-#ifdef HAVE_SQLITE3
-	const char *db_file;
-#endif
 	const char *vty_path;
 	const char *module_path;
 	const char *script_path;

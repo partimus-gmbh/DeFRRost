@@ -801,9 +801,6 @@ struct frr_yang_module_info {
 /* Default priority. */
 #define NB_DFLT_PRIORITY (UINT32_MAX / 2)
 
-/* Default maximum of configuration rollbacks to store. */
-#define NB_DLFT_MAX_CONFIG_ROLLBACKS 20
-
 /* Northbound clients. */
 enum nb_client {
 	NB_CLIENT_NONE = 0,
@@ -845,7 +842,6 @@ struct nb_config_change {
 /* Northbound configuration transaction. */
 struct nb_transaction {
 	struct nb_context context;
-	char comment[80];
 	struct nb_config *config;
 	struct nb_config_cbs changes;
 };
@@ -1408,9 +1404,6 @@ extern int nb_candidate_validate(struct nb_context *context,
  * candidate
  *    Candidate configuration to commit.
  *
- * comment
- *    Optional comment describing the commit.
- *
  * transaction
  *    Output parameter providing the created transaction when one is created
  *    successfully. In this case, it must be either aborted using
@@ -1439,13 +1432,9 @@ extern int nb_candidate_validate(struct nb_context *context,
  *      the candidate configuration.
  *    - NB_ERR for other errors.
  */
-extern int nb_candidate_commit_prepare(struct nb_context context,
-				       struct nb_config *candidate,
-				       const char *comment,
-				       struct nb_transaction **transaction,
-				       bool skip_validate,
-				       bool ignore_zero_change, char *errmsg,
-				       size_t errmsg_len);
+extern int nb_candidate_commit_prepare(struct nb_context context, struct nb_config *candidate,
+				       struct nb_transaction **transaction, bool skip_validate,
+				       bool ignore_zero_change, char *errmsg, size_t errmsg_len);
 
 
 /*
@@ -1454,7 +1443,7 @@ extern int nb_candidate_commit_prepare(struct nb_context context,
  * it's own candidate config which has all the backend client changes in it.
  */
 extern int nb_changes_commit_prepare(struct nb_context context, struct nb_config_cbs changes,
-				     const char *comment, struct nb_config *candidate_config,
+				     struct nb_config *candidate_config,
 				     struct nb_transaction **transaction, char *errmsg,
 				     size_t errmsg_len);
 
@@ -1480,22 +1469,13 @@ extern void nb_candidate_commit_abort(struct nb_transaction *transaction,
  * transaction
  *    Configuration transaction to commit. It's consumed by this function.
  *
- * save_transaction
- *    Specify whether the transaction should be recorded in the transactions log
- *    or not.
- *
- * transaction_id
- *    Optional output parameter providing the ID of the committed transaction.
- *
  * errmsg
  *    Buffer to store human-readable error message in case of error.
  *
  * errmsg_len
  *    Size of errmsg.
  */
-extern void nb_candidate_commit_apply(struct nb_transaction *transaction,
-				      bool save_transaction,
-				      uint32_t *transaction_id, char *errmsg,
+extern void nb_candidate_commit_apply(struct nb_transaction *transaction, char *errmsg,
 				      size_t errmsg_len);
 
 /*
@@ -1513,16 +1493,6 @@ extern void nb_candidate_commit_apply(struct nb_transaction *transaction,
  *    Candidate configuration to commit. It's preserved regardless if the commit
  *    operation fails or not.
  *
- * save_transaction
- *    Specify whether the transaction should be recorded in the transactions log
- *    or not.
- *
- * comment
- *    Optional comment describing the commit.
- *
- * transaction_id
- *    Optional output parameter providing the ID of the committed transaction.
- *
  * errmsg
  *    Buffer to store human-readable error message in case of error.
  *
@@ -1539,11 +1509,8 @@ extern void nb_candidate_commit_apply(struct nb_transaction *transaction,
  *      the candidate configuration.
  *    - NB_ERR for other errors.
  */
-extern int nb_candidate_commit(struct nb_context context,
-			       struct nb_config *candidate,
-			       bool save_transaction, const char *comment,
-			       uint32_t *transaction_id, char *errmsg,
-			       size_t errmsg_len);
+extern int nb_candidate_commit(struct nb_context context, struct nb_config *candidate,
+			       char *errmsg, size_t errmsg_len);
 
 /*
  * Lock the running configuration.
@@ -1902,14 +1869,11 @@ void nb_validate_callbacks(void);
  * nmodules
  *    Size of the modules array.
  *
- * db_enabled
- *    Set this to record the transactions in the transaction log.
- *
  * load_library
  *    Set this to have libyang to load/implement the ietf-yang-library.
  */
 extern void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const modules[],
-		    size_t nmodules, bool db_enabled, bool load_library);
+		    size_t nmodules, bool load_library);
 
 /*
  * Assure the module is loaded, if it has to be loaded, all features are

@@ -32,8 +32,6 @@ struct txn_req_commit {
 	enum mgmt_ds_id dst_ds_id;
 	struct mgmt_ds_ctx *dst_ds_ctx;
 
-	uint32_t nb_txn_id;
-
 	uint8_t validate_only : 1;
 	uint8_t abort : 1;
 	uint8_t implicit : 1;
@@ -398,8 +396,8 @@ static int txn_cfg_make_and_send_cfg_req(struct txn_req_commit *ccreq,
 		 * This isn't calling the VALIDATE callback, it's just
 		 * running PREPARE. See #19948
 		 */
-		if (nb_changes_commit_prepare(nb_ctx, mgmtd_changes, "mgmtd-changes", NULL,
-					      &ccreq->mgmtd_nb_txn, errmsg, errmsg_len)) {
+		if (nb_changes_commit_prepare(nb_ctx, mgmtd_changes, NULL, &ccreq->mgmtd_nb_txn,
+					      errmsg, errmsg_len)) {
 			_log_err("Failed to prepare local config for mgmtd: %s", errmsg);
 			if (ccreq->mgmtd_nb_txn) {
 				nb_candidate_commit_abort(ccreq->mgmtd_nb_txn, NULL, 0);
@@ -486,8 +484,7 @@ static void txn_cfg_send_cfg_apply(struct txn_req_commit *ccreq)
 
 		_dbg("Applying mgmtd local bound changes");
 
-		(void)nb_candidate_commit_apply(ccreq->mgmtd_nb_txn, false, NULL, errmsg,
-						sizeof(errmsg));
+		(void)nb_candidate_commit_apply(ccreq->mgmtd_nb_txn, errmsg, sizeof(errmsg));
 		ccreq->mgmtd_nb_txn = NULL;
 	}
 

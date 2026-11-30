@@ -54,8 +54,7 @@ static int nb_cli_classic_commit(struct vty *vty)
 
 	context.client = NB_CLIENT_CLI;
 	context.user = vty;
-	ret = nb_candidate_commit(context, vty->candidate_config, true, NULL,
-				  NULL, errmsg, sizeof(errmsg));
+	ret = nb_candidate_commit(context, vty->candidate_config, errmsg, sizeof(errmsg));
 	switch (ret) {
 	case NB_OK:
 		/* Successful commit. Print warnings (if any). */

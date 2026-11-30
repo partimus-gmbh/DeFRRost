@@ -14,11 +14,9 @@
 #include "hash.h"
 #include "command.h"
 #include "debug.h"
-#include "db.h"
 #include "frr_pthread.h"
 #include "northbound.h"
 #include "northbound_cli.h"
-#include "northbound_db.h"
 #include "frrstr.h"
 
 DEFINE_MTYPE_STATIC(LIB, NB_NODE, "Northbound Node");
@@ -49,7 +47,6 @@ static struct {
 } running_config_mgmt_lock;
 
 /* Knob to record config transaction */
-static bool nb_db_enabled;
 /*
  * Global lock used to prevent multiple configuration transactions from
  * happening concurrently.
@@ -64,10 +61,10 @@ static int nb_callback_configuration(struct nb_context *context,
 				     const enum nb_event event,
 				     struct nb_config_change *change,
 				     char *errmsg, size_t errmsg_len);
-static struct nb_transaction *
-nb_transaction_new(struct nb_context context, struct nb_config *config,
-		   struct nb_config_cbs *changes, const char *comment,
-		   char *errmsg, size_t errmsg_len);
+static struct nb_transaction *nb_transaction_new(struct nb_context context,
+						 struct nb_config *config,
+						 struct nb_config_cbs *changes, char *errmsg,
+						 size_t errmsg_len);
 static void nb_transaction_free(struct nb_transaction *transaction);
 static int nb_transaction_process(enum nb_event event,
 				  struct nb_transaction *transaction,
@@ -1629,12 +1626,9 @@ int nb_candidate_validate(struct nb_context *context,
 	return ret;
 }
 
-int nb_candidate_commit_prepare(struct nb_context context,
-				struct nb_config *candidate,
-				const char *comment,
-				struct nb_transaction **transaction,
-				bool skip_validate, bool ignore_zero_change,
-				char *errmsg, size_t errmsg_len)
+int nb_candidate_commit_prepare(struct nb_context context, struct nb_config *candidate,
+				struct nb_transaction **transaction, bool skip_validate,
+				bool ignore_zero_change, char *errmsg, size_t errmsg_len)
 {
 	struct nb_config_cbs changes;
 
@@ -1666,20 +1660,19 @@ int nb_candidate_commit_prepare(struct nb_context context,
 		return NB_ERR_VALIDATION;
 	}
 
-	return nb_changes_commit_prepare(context, changes, comment, candidate, transaction, errmsg,
+	return nb_changes_commit_prepare(context, changes, candidate, transaction, errmsg,
 					 errmsg_len);
 }
 
 int nb_changes_commit_prepare(struct nb_context context, struct nb_config_cbs changes,
-			      const char *comment, struct nb_config *candidate,
-			      struct nb_transaction **transaction, char *errmsg, size_t errmsg_len)
+			      struct nb_config *candidate, struct nb_transaction **transaction,
+			      char *errmsg, size_t errmsg_len)
 {
 	/*
 	 * Re-use an existing transaction if provided. Else allocate a new one.
 	 */
 	if (!*transaction)
-		*transaction = nb_transaction_new(context, candidate, &changes,
-						  comment, errmsg, errmsg_len);
+		*transaction = nb_transaction_new(context, candidate, &changes, errmsg, errmsg_len);
 	if (*transaction == NULL) {
 		flog_warn(EC_LIB_NB_TRANSACTION_CREATION_FAILED,
 			  "%s: failed to create transaction: %s", __func__,
@@ -1700,9 +1693,7 @@ void nb_candidate_commit_abort(struct nb_transaction *transaction, char *errmsg,
 	nb_transaction_free(transaction);
 }
 
-void nb_candidate_commit_apply(struct nb_transaction *transaction,
-			       bool save_transaction, uint32_t *transaction_id,
-			       char *errmsg, size_t errmsg_len)
+void nb_candidate_commit_apply(struct nb_transaction *transaction, char *errmsg, size_t errmsg_len)
 {
 	int err;
 
@@ -1721,33 +1712,23 @@ void nb_candidate_commit_apply(struct nb_transaction *transaction,
 		nb_config_replace(running_config, transaction->config, true);
 	}
 
-	/* Record transaction. */
-	if (save_transaction && nb_db_enabled && transaction->config &&
-	    nb_db_transaction_save(transaction, transaction_id) != NB_OK)
-		flog_warn(EC_LIB_NB_TRANSACTION_RECORD_FAILED,
-			  "%s: failed to record transaction", __func__);
-
 	nb_transaction_free(transaction);
 }
 
-int nb_candidate_commit(struct nb_context context, struct nb_config *candidate,
-			bool save_transaction, const char *comment,
-			uint32_t *transaction_id, char *errmsg,
+int nb_candidate_commit(struct nb_context context, struct nb_config *candidate, char *errmsg,
 			size_t errmsg_len)
 {
 	struct nb_transaction *transaction = NULL;
 	int ret;
 
-	ret = nb_candidate_commit_prepare(context, candidate, comment,
-					  &transaction, false, false, errmsg,
+	ret = nb_candidate_commit_prepare(context, candidate, &transaction, false, false, errmsg,
 					  errmsg_len);
 	/*
 	 * Apply the changes if the preparation phase succeeded. Otherwise abort
 	 * the transaction.
 	 */
 	if (ret == NB_OK)
-		nb_candidate_commit_apply(transaction, save_transaction,
-					  transaction_id, errmsg, errmsg_len);
+		nb_candidate_commit_apply(transaction, errmsg, errmsg_len);
 	else if (transaction != NULL)
 		nb_candidate_commit_abort(transaction, errmsg, errmsg_len);
 
@@ -2355,10 +2336,10 @@ static int nb_callback_configuration(struct nb_context *context,
 	return ret;
 }
 
-static struct nb_transaction *
-nb_transaction_new(struct nb_context context, struct nb_config *config,
-		   struct nb_config_cbs *changes, const char *comment,
-		   char *errmsg, size_t errmsg_len)
+static struct nb_transaction *nb_transaction_new(struct nb_context context,
+						 struct nb_config *config,
+						 struct nb_config_cbs *changes, char *errmsg,
+						 size_t errmsg_len)
 {
 	struct nb_transaction *transaction;
 
@@ -2379,9 +2360,6 @@ nb_transaction_new(struct nb_context context, struct nb_config *config,
 
 	transaction = XCALLOC(MTYPE_NB_TRANS, sizeof(*transaction));
 	transaction->context = context;
-	if (comment)
-		strlcpy(transaction->comment, comment,
-			sizeof(transaction->comment));
 	transaction->config = config;
 	transaction->changes = *changes;
 
@@ -3194,9 +3172,8 @@ int nb_assure_module(const char *module_name)
 	return NB_ERR_NOT_FOUND;
 }
 
-void nb_init(struct event_loop *tm,
-	     const struct frr_yang_module_info *const modules[],
-	     size_t nmodules, bool db_enabled, bool load_library)
+void nb_init(struct event_loop *tm, const struct frr_yang_module_info *const modules[],
+	     size_t nmodules, bool load_library)
 {
 	struct yang_module *loaded[nmodules + 2];
 
@@ -3209,8 +3186,6 @@ void nb_init(struct event_loop *tm,
 	 * (Done as a #define to make coverity happy)
 	 */
 #define explicit_compile false
-
-	nb_db_enabled = db_enabled;
 
 	yang_init(true, explicit_compile, load_library);
 

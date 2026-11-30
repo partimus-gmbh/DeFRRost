@@ -18,7 +18,6 @@
 #include "command.h"
 #include "lib_errors.h"
 #include "northbound.h"
-#include "northbound_db.h"
 #include "frr_pthread.h"
 
 #include <iostream>
@@ -537,11 +536,8 @@ grpc::Status HandleUnaryGetCapabilities(
 	tag->response.set_frr_version(FRR_VERSION);
 
 	// Response: bool rollback_support = 2;
-#ifdef HAVE_CONFIG_ROLLBACKS
-	tag->response.set_rollback_support(true);
-#else
 	tag->response.set_rollback_support(false);
-#endif
+
 	// Response: repeated ModuleData supported_modules = 3;
 	struct yang_module *module;
 	RB_FOREACH (module, yang_modules, &yang_modules) {
@@ -768,9 +764,6 @@ HandleUnaryCommit(UnaryRpcState<frr::CommitRequest, frr::CommitResponse> *tag)
 
 	// Request: Phase phase = 2;
 	int phase = tag->request.phase();
-	// Request: string comment = 3;
-	const std::string comment = tag->request.comment();
-
 	// Find candidate configuration.
 	struct candidate *candidate = tag->cdb->get_candidate(candidate_id);
 	if (!candidate)
@@ -778,7 +771,6 @@ HandleUnaryCommit(UnaryRpcState<frr::CommitRequest, frr::CommitResponse> *tag)
 				    "candidate configuration not found");
 
 	int ret = NB_OK;
-	uint32_t transaction_id = 0;
 
 	// Check for misuse of the two-phase commit protocol.
 	switch (phase) {
@@ -814,10 +806,9 @@ HandleUnaryCommit(UnaryRpcState<frr::CommitRequest, frr::CommitResponse> *tag)
 		break;
 	case frr::CommitRequest::PREPARE:
 		grpc_debug("`-> Performing PREPARE");
-		ret = nb_candidate_commit_prepare(
-			context, candidate->config, comment.c_str(),
-			&candidate->transaction, false, false, errmsg,
-			sizeof(errmsg));
+		ret = nb_candidate_commit_prepare(context, candidate->config,
+						  &candidate->transaction, false, false, errmsg,
+						  sizeof(errmsg));
 		break;
 	case frr::CommitRequest::ABORT:
 		grpc_debug("`-> Performing ABORT");
@@ -826,15 +817,11 @@ HandleUnaryCommit(UnaryRpcState<frr::CommitRequest, frr::CommitResponse> *tag)
 		break;
 	case frr::CommitRequest::APPLY:
 		grpc_debug("`-> Performing APPLY");
-		nb_candidate_commit_apply(candidate->transaction, true,
-					  &transaction_id, errmsg,
-					  sizeof(errmsg));
+		nb_candidate_commit_apply(candidate->transaction, errmsg, sizeof(errmsg));
 		break;
 	case frr::CommitRequest::ALL:
 		grpc_debug("`-> Performing ALL");
-		ret = nb_candidate_commit(context, candidate->config, true,
-					  comment.c_str(), &transaction_id,
-					  errmsg, sizeof(errmsg));
+		ret = nb_candidate_commit(context, candidate->config, errmsg, sizeof(errmsg));
 		break;
 	}
 
@@ -867,11 +854,6 @@ HandleUnaryCommit(UnaryRpcState<frr::CommitRequest, frr::CommitResponse> *tag)
 	grpc_debug("`-> Result: %s (message: '%s')",
 		   nb_err_name((enum nb_error)ret), errmsg);
 
-	if (ret == NB_OK) {
-		// Response: uint32 transaction_id = 1;
-		if (transaction_id)
-			tag->response.set_transaction_id(transaction_id);
-	}
 	if (strlen(errmsg) > 0)
 		tag->response.set_error_message(errmsg);
 
@@ -901,17 +883,6 @@ grpc::Status HandleUnaryUnlockConfig(
 	return grpc::Status::OK;
 }
 
-static void list_transactions_cb(void *arg, int transaction_id,
-				 const char *client_name, const char *date,
-				 const char *comment)
-{
-	auto list = static_cast<std::list<
-		std::tuple<int, std::string, std::string, std::string>> *>(arg);
-	list->push_back(
-		std::make_tuple(transaction_id, std::string(client_name),
-				std::string(date), std::string(comment)));
-}
-
 // Define the context variable type for this streaming handler
 typedef std::list<std::tuple<int, std::string, std::string, std::string>>
 	ListTransactionsContextType;
@@ -927,7 +898,6 @@ bool HandleStreamingListTransactions(
 	if (tag->is_initial_process()) {
 		grpc_debug("%s: initialize streaming state", __func__);
 		// Fill our context container first time through
-		nb_db_transactions_iterate(list_transactions_cb, list);
 		list->push_back(std::make_tuple(
 			0xFFFF, std::string("fake client"),
 			std::string("fake date"), std::string("fake comment")));
@@ -979,36 +949,13 @@ grpc::Status HandleUnaryGetTransaction(
 	uint32_t transaction_id = tag->request.transaction_id();
 	// Request: Encoding encoding = 2;
 	frr::Encoding encoding = tag->request.encoding();
-	// Request: bool with_defaults = 3;
-	bool with_defaults = tag->request.with_defaults();
 
 	grpc_debug("%s(transaction_id: %u, encoding: %u)", __func__,
 		   transaction_id, encoding);
 
-	struct nb_config *nb_config;
-
-	// Load configuration from the transactions database.
-	nb_config = nb_db_transaction_load(transaction_id);
-	if (!nb_config)
-		return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
-				    "Transaction not found");
-
-	// Response: DataTree config = 1;
-	auto config = tag->response.mutable_config();
-	config->set_encoding(encoding);
-
-	// Dump data using the requested format.
-	if (data_tree_from_dnode(config, nb_config->dnode,
-				 encoding2lyd_format(encoding), with_defaults)
-	    != 0) {
-		nb_config_free(nb_config);
-		return grpc::Status(grpc::StatusCode::INTERNAL,
-				    "Failed to dump data");
-	}
-
-	nb_config_free(nb_config);
-
-	return grpc::Status::OK;
+	// No transaction log is kept.
+	return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+			    "Transaction not found");
 }
 
 grpc::Status HandleUnaryExecute(
