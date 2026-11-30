@@ -17,8 +17,9 @@
  * Configuration modes, on mgmtd's one candidate datastore. The locks are
  * the MD-CLI's (lib/model_driven.h): they cover the model-driven modules
  * only and leave the legacy CLI free.
- *   exclusive  both datastore locks from entry to exit, the model-driven
- *              part of the candidate starts as running
+ *   exclusive  the candidate lock from entry to exit, the model-driven
+ *              part of the candidate starts as running, the running lock
+ *              for the length of a validate or commit
  *   global     the shared candidate without a lock, the locks are taken
  *              for the length of a validate or commit
  *   read-only  views the candidate, changes nothing
@@ -164,7 +165,7 @@ static int mode_enter(struct mdcli_session *s, const char *name, bool explicit_w
 	}
 
 	if (mode == MDCLI_MODE_EXCLUSIVE) {
-		if (vty_mgmt_lock_for_change(vty, CLI_ENGINE_MD))
+		if (vty_mgmt_lock_candidate(vty, CLI_ENGINE_MD))
 			return CMD_WARNING;
 		candidate_reset();
 	}
@@ -657,22 +658,20 @@ static int cmd_commit(struct mdcli_session *s, bool validate_only)
 	if (!validate_only && !mdcli_candidate_dirty())
 		return CMD_SUCCESS;
 
-	if (s->mode == MDCLI_MODE_GLOBAL) {
-		if (vty_mgmt_lock_for_change(vty, CLI_ENGINE_MD))
-			return CMD_WARNING;
-		s->unlock_after_reply = true;
-	}
+	if (vty_mgmt_lock_for_change(vty, CLI_ENGINE_MD))
+		return CMD_WARNING;
+	s->unlock_after_reply = true;
 	if (vty_mgmt_send_commit_config(vty, CLI_ENGINE_MD,
 					validate_only ? VTY_MGMT_VALIDATE : VTY_MGMT_COMMIT)) {
-		if (s->unlock_after_reply) {
-			s->unlock_after_reply = false;
-			unlock(vty);
-		}
+		mgmt_mdcli_commit_reply(vty);
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 	return CMD_SUCCESS;
 }
 
+/* The locks a validate or commit took: running, and the candidate in the
+ * global mode. The exclusive mode keeps its candidate lock.
+ */
 void mgmt_mdcli_commit_reply(struct vty *vty)
 {
 	struct mdcli_session *s = session_find(vty);
@@ -680,7 +679,10 @@ void mgmt_mdcli_commit_reply(struct vty *vty)
 	if (!s || !s->unlock_after_reply)
 		return;
 	s->unlock_after_reply = false;
-	unlock(vty);
+	if (s->mode == MDCLI_MODE_EXCLUSIVE)
+		vty_mgmt_unlock_running(vty, CLI_ENGINE_MD);
+	else
+		unlock(vty);
 }
 
 /*
