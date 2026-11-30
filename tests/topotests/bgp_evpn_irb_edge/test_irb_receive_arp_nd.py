@@ -22,6 +22,10 @@ What RFC 9047 3.2 asks for:
   ARP/ND community is a router (RFC 7432 7.8 names it a gateway).
 - Several: only the first one on the list counts, and the rest is not
   propagated.
+
+RFC 9135 8.1 gives the Router's MAC community the same rule: of several
+the first on the list is processed, the others are not stored or
+propagated.
 """
 
 import json
@@ -203,6 +207,29 @@ def test_first_community_counts():
     check_cases("router-first", "host-first", "two-routers")
 
 
+# a route with two Router's MACs, the first on the wire sorting after the
+# second
+RMAC_ROUTE = ("02:aa:00:00:01:09", "2001:db8:100::109")
+RMACS = ("02:aa:00:00:0f:02", "02:aa:00:00:0f:01")
+
+
+def check_one_rmac(leaf, rd, ip, rmac):
+    "leaf keeps one Router's MAC community of the route with ip, rmac."
+    ecs = bgp_path_ecs(leaf, rd, ip)
+    if ecs is None:
+        return "%s: no path for %s under %s" % (leaf.name, ip, rd)
+    rmacs = [e[len("Rmac:") :] for e in ecs.split() if e.startswith("Rmac:")]
+    if rmacs != [rmac]:
+        return "%s: %s carries Router's MACs %s, expected [%s]: %s" % (
+            leaf.name,
+            ip,
+            rmacs,
+            rmac,
+            ecs,
+        )
+    return None
+
+
 def test_only_first_community_kept():
     """leaf2 keeps the first ARP/ND community of a route that came with
     two, so a route it passes on carries one (RFC 9047 3.2 MUST NOT
@@ -212,4 +239,17 @@ def test_only_first_community_kept():
     for _, _, ip, nds, _, _ in CASES:
         if len(nds) > 1:
             expect(check_one_arp_nd, leaf2, INJ_RD % 100, ip)
+
+
+def test_only_first_router_mac_kept():
+    """leaf2 keeps the first Router's MAC community of a route that came
+    with two, though it sorts after the second (RFC 9135 8.1), so the
+    route it passes on carries that one."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    mac, ip = RMAC_ROUTE
+    r = route(mac, ip, static=False)
+    r["rmacs"] = list(RMACS)
+    inject(tgen, [r])
+    expect(check_one_rmac, leaf2, INJ_RD % 100, ip, RMACS[0])
     stop_injector()
