@@ -725,9 +725,10 @@ static void fe_session_send_commit_reply(struct mgmt_fe_session_ctx *session, ui
 }
 
 /*
- * A failed implicit commit puts the committing engine's modules of running
- * back over the candidate, wherever it fails: in a backend or before its
- * transaction starts (fe_session_refuse_implicit()).
+ * A failed implicit commit (one command, or the load of a file's text or
+ * YANG section) puts the committing engine's modules of running back over
+ * the candidate, wherever it fails: in a backend or before its transaction
+ * starts (fe_session_refuse_implicit()).
  */
 static void fe_commit_put_back(enum mgmt_ds_id src_ds_id, enum mgmt_ds_id dst_ds_id,
 			       enum cli_engine engine)

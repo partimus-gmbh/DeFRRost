@@ -720,10 +720,11 @@ static void vty_end_config_mgmt(struct vty *vty)
 	/*
 	 * If we have made changes with vty_mgmt_send_config_data(), but without
 	 * implicit commit then we need to do a commit now to apply all those
-	 * pending changes.
+	 * pending changes. It is the one commit of the file: a refusal puts
+	 * running back over the candidate, as for a single command.
 	 */
 	if (vty->mgmt_num_pending_setcfg)
-		vty_mgmt_send_commit_config(vty, CLI_ENGINE_LEGACY, VTY_MGMT_COMMIT);
+		vty_mgmt_send_commit_config(vty, CLI_ENGINE_LEGACY, VTY_MGMT_COMMIT_LOAD);
 }
 
 static int nb_cli_apply_changes_mgmt(struct vty *vty, const char *xpath_base_abs)

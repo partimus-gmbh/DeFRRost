@@ -266,6 +266,11 @@ Rules of the legacy CLI
 
   The other commands of the same input apply.
 
+- The lines of a file that mgmtd takes (``vtysh -f``, ``vtysh -b``,
+  ``frr-reload.py``) are applied in one commit at the end of the file. When
+  it is refused, none of them applies and none of them stays behind for a
+  later command to apply.
+
 - The staging commands of mgmtd (``mgmt set-config``, ``mgmt
   delete-config``, ``mgmt edit``, ``mgmt load-config``, ``mgmt commit``,
   ``mgmt rollback``) are gone. Their counterparts are the MD-CLI's ``edit``,
