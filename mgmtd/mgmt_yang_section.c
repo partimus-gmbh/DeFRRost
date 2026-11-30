@@ -4,8 +4,9 @@
  *
  * "write terminal" and "write file" end with the line "yang-config json"
  * and the running configuration of the model-driven modules as JSON,
- * explicit values only. The section is always there, "{}" when there is
- * nothing, so a file saved and loaded again gives the same configuration.
+ * explicit values only. Without model-driven configuration there is no
+ * section, so such a configuration prints as it did before the section
+ * existed.
  *
  * Loading replaces the configuration of every model-driven module with the
  * section, after the text part is applied, in a commit of its own: a
@@ -51,12 +52,9 @@ static int yang_section_write(struct vty *vty)
 	while (len && isspace((unsigned char)json[len - 1]))
 		len--;
 
-	vty_out(vty, "%s\n", YANG_CONFIG_SECTION_DIVIDER);
 	/* a tree without an explicit value prints as nothing or as "{\n}" */
-	if (!len || !memchr(json, '"', len))
-		vty_out(vty, "{}\n");
-	else
-		vty_out(vty, "%.*s\n", (int)len, json);
+	if (len && memchr(json, '"', len))
+		vty_out(vty, "%s\n%.*s\n", YANG_CONFIG_SECTION_DIVIDER, (int)len, json);
 
 	free(json);
 	return 0;
