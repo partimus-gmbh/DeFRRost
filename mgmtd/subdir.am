@@ -38,6 +38,7 @@ mgmtd_libmgmtd_a_SOURCES = \
 	mgmtd/mgmt_txn_cfg.c \
 	mgmtd/mgmt_vty.c \
 	mgmtd/mgmt_vty_frontend.c \
+	mgmtd/mgmt_yang_section.c \
 	# end
 
 noinst_HEADERS += \

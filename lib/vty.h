@@ -231,6 +231,9 @@ struct vty {
 	uintptr_t mgmt_req_pending_data;
 	bool mgmt_locked_candidate_ds;
 	bool mgmt_locked_running_ds;
+	/* The YANG section of a configuration file as vtysh sends it (mgmtd). */
+	char *mgmt_yang_section;
+	size_t mgmt_yang_section_len;
 	/* Incremental write/flush limit and current accumulator. When
 	 * producing large outputs, we try to avoid buffering the entire
 	 * output, sending incremental output periodically

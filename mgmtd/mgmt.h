@@ -116,6 +116,15 @@ extern void vty_mgmt_resume_response(struct vty *vty, int ret);
 
 
 extern int vty_mgmt_send_config_data(struct vty *vty, const char *xpath_base, bool implicit_commit);
+/* Take both datastore locks unless the vty holds them. A commit with unlock
+ * releases them again and puts running back over the candidate on failure.
+ */
+extern int vty_mgmt_lock_for_change(struct vty *vty);
+
+/* The YANG section of the configuration file, mgmtd/mgmt_yang_section.c */
+extern void mgmt_yang_section_init(void);
+extern void mgmt_yang_section_free(struct vty *vty);
+extern void mgmt_yang_section_read_file(struct vty *vty, FILE *fp, const char *path);
 extern int vty_mgmt_send_rpc_req(struct vty *vty, LYD_FORMAT request_type, const char *xpath,
 				 const char *data);
 

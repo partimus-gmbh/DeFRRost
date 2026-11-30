@@ -14,6 +14,7 @@
 #include "memory.h"
 #include "hash.h"
 #include "command_graph.h"
+#include "hook.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -541,6 +542,12 @@ struct cmd_node {
 extern void install_node(struct cmd_node *node);
 extern void install_default(enum node_type node);
 
+/* Runs at the end of "write terminal" and "write file", after the text
+ * configuration and its "end" line on a terminal. mgmtd writes the YANG
+ * section of the configuration here.
+ */
+DECLARE_HOOK(cmd_config_write_tail, (struct vty *vty), (vty));
+
 struct xref_install_element {
 	struct xref xref;
 
@@ -595,6 +602,10 @@ extern int command_config_read_one_line(struct vty *vty,
 					const struct cmd_element **cmd,
 					uint32_t line_num, int use_config_node);
 extern int config_from_file(struct vty *vty, FILE *fp, unsigned int *line_num);
+/* Like config_from_file(), but *section says whether the text ended at the
+ * line of the YANG section (lib/model_driven.h), fp is then at its first line.
+ */
+extern int config_text_from_file(struct vty *vty, FILE *fp, unsigned int *line_num, bool *section);
 extern enum node_type node_parent(enum node_type node);
 /*
  * Execute command under the given vty context.

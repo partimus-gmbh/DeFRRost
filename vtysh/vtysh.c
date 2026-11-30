@@ -40,6 +40,8 @@
 #include "json.h"
 #include "ferr.h"
 #include "sockopt.h"
+#include "base64.h"
+#include "model_driven.h"
 
 DEFINE_MTYPE_STATIC(MVTYSH, VTYSH_CMD, "Vtysh cmd copy");
 
@@ -499,6 +501,7 @@ static void vtysh_client_config(struct vtysh_client *head_client, char *line)
 	gvty->of = NULL;
 	vtysh_client_run_all(head_client, line, 1, vtysh_config_parse_line,
 			     NULL);
+	vtysh_config_yang_section_done();
 	gvty->of = gvty->of_saved;
 }
 
@@ -705,6 +708,7 @@ int vtysh_mark_file(const char *filename)
 	int lineno = 0;
 	char *vty_buf_copy = NULL;
 	char *vty_buf_trimmed = NULL;
+	bool section = false;
 
 	if (strncmp("-", filename, 1) == 0)
 		confp = stdin;
@@ -729,6 +733,12 @@ int vtysh_mark_file(const char *filename)
 	while (fgets(vty->buf, VTY_BUFSIZ, confp)) {
 		lineno++;
 		tried = 0;
+
+		/* the YANG section is no CLI, it is copied after the text */
+		if (yang_config_section_is_divider(vty->buf)) {
+			section = true;
+			break;
+		}
 		strlcpy(vty_buf_copy, vty->buf, VTY_BUFSIZ);
 		vty_buf_trimmed = trim(vty_buf_copy);
 
@@ -846,6 +856,11 @@ int vtysh_mark_file(const char *filename)
 	}
 	/* This is the end */
 	vty_out(vty, "\nend\n");
+	if (section) {
+		vty_out(vty, "%s\n", YANG_CONFIG_SECTION_DIVIDER);
+		while (fgets(vty->buf, VTY_BUFSIZ, confp))
+			vty_out(vty, "%s", vty->buf);
+	}
 	vty_close(vty);
 	XFREE(MTYPE_VTYSH_CMD, vty_buf_copy);
 
@@ -854,8 +869,10 @@ int vtysh_mark_file(const char *filename)
 	return 0;
 }
 
-/* Configuration make from file. */
-int vtysh_config_from_file(struct vty *vty, FILE *fp)
+/* Configuration make from file. The text ends at the line of the YANG
+ * section, *section then says that fp is at the section's first line.
+ */
+int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section)
 {
 	int ret;
 	const struct cmd_element *cmd;
@@ -865,11 +882,17 @@ int vtysh_config_from_file(struct vty *vty, FILE *fp)
 	char *vty_buf_copy = XCALLOC(MTYPE_VTYSH_CMD, VTY_BUFSIZ);
 	char *vty_buf_trimmed = NULL;
 
+	*section = false;
 	while (fgets(vty->buf, VTY_BUFSIZ, fp)) {
 		lineno++;
 
 		strlcpy(vty_buf_copy, vty->buf, VTY_BUFSIZ);
 		vty_buf_trimmed = trim(vty_buf_copy);
+
+		if (yang_config_section_is_divider(vty->buf)) {
+			*section = true;
+			break;
+		}
 
 		/*
 		 * Ignore the "end" lines, we will generate these where
@@ -3683,6 +3706,7 @@ DEFUN (vtysh_write_terminal,
 	vtysh_config_dump();
 	vty_close_pager(vty);
 	vty_out(vty, "end\n");
+	vtysh_config_dump_yang_section();
 
 	return CMD_SUCCESS;
 }
@@ -4100,6 +4124,7 @@ int vtysh_write_config_integrated(void)
 	gvty->of_saved = gvty->of;
 	gvty->of = fp;
 	vtysh_config_dump();
+	vtysh_config_dump_yang_section();
 	gvty->of = gvty->of_saved;
 
 	if (fchmod(fd, CONFIGFILE_MASK) != 0) {
@@ -4946,6 +4971,78 @@ static void vtysh_install_default(enum node_type node)
 	_install_element(node, &show_cli_graph_vtysh_cmd);
 	_install_element(node, &vtysh_output_file_cmd);
 	_install_element(node, &no_vtysh_output_file_cmd);
+}
+
+/* A YANG section mgmtd refused is saved next to the file it came from, so
+ * that a later "write memory" cannot lose it.
+ */
+static void vtysh_yang_section_save_rejected(const char *path, const char *data, size_t len)
+{
+	char rejected[MAXPATHLEN];
+	FILE *fp;
+
+	snprintfrr(rejected, sizeof(rejected), "%s.yang-rejected", path);
+	fp = fopen(rejected, "w");
+	if (!fp) {
+		fprintf(stderr, "%% Could not save the refused YANG section to %s: %s\n", rejected,
+			safe_strerror(errno));
+		return;
+	}
+	fprintf(fp, "%s\n", YANG_CONFIG_SECTION_DIVIDER);
+	if (fwrite(data, 1, len, fp) != len)
+		fprintf(stderr, "%% Could not save the refused YANG section to %s\n", rejected);
+	fclose(fp);
+	fprintf(stderr, "%% The YANG section of %s was not loaded, it is saved in %s\n", path,
+		rejected);
+}
+
+/* a multiple of 3, so that every chunk encodes on its own */
+#define YANG_SECTION_CHUNK 3000
+
+int vtysh_yang_section_load(FILE *fp, const char *path)
+{
+	struct base64_encodestate state;
+	struct vtysh_client *mgmtd;
+	char *data = NULL;
+	size_t len = 0, size = 0, n;
+	char *line;
+	int idx, w, ret = CMD_SUCCESS;
+
+	idx = vtysh_client_lookup("mgmtd");
+	if (idx < 0 || vtysh_client[idx].fd < 0)
+		/* another child of "vtysh -b" talks to mgmtd */
+		return CMD_SUCCESS;
+	mgmtd = &vtysh_client[idx];
+
+	do {
+		if (len + 4096 > size) {
+			size = size * 2 + 4096;
+			data = XREALLOC(MTYPE_TMP, data, size);
+		}
+		n = fread(data + len, 1, size - len, fp);
+		len += n;
+	} while (n > 0);
+
+	line = XMALLOC(MTYPE_TMP, 64 + YANG_SECTION_CHUNK * 2);
+	for (size_t off = 0; off < len && ret == CMD_SUCCESS; off += YANG_SECTION_CHUNK) {
+		size_t clen = MIN(len - off, (size_t)YANG_SECTION_CHUNK);
+
+		w = snprintfrr(line, 64, "XFRR_yang_section_data ");
+		base64_init_encodestate(&state);
+		w += base64_encode_block(data + off, clen, line + w, &state);
+		w += base64_encode_blockend(line + w, &state);
+		line[w] = '\0';
+		ret = vtysh_client_execute(mgmtd, line);
+	}
+	XFREE(MTYPE_TMP, line);
+
+	if (ret == CMD_SUCCESS)
+		ret = vtysh_client_execute(mgmtd, "XFRR_yang_section_load");
+	if (ret != CMD_SUCCESS && path)
+		vtysh_yang_section_save_rejected(path, data ? data : "", len);
+
+	XFREE(MTYPE_TMP, data);
+	return ret;
 }
 
 /* Making connection to protocol daemon. */

@@ -108,6 +108,7 @@ static bool mgmt_vty_read_configs(void)
 	uint line_num = 0;
 	uint count = 0;
 	uint index;
+	bool section;
 
 	vty = vty_new();
 	vty->wfd = STDERR_FILENO;
@@ -132,7 +133,9 @@ static bool mgmt_vty_read_configs(void)
 
 		/* Execute configuration file */
 		line_num = 0;
-		(void)config_from_file(vty, confp, &line_num);
+		(void)config_text_from_file(vty, confp, &line_num, &section);
+		if (section)
+			mgmt_yang_section_read_file(vty, confp, path);
 		count++;
 
 		fclose(confp);
@@ -144,7 +147,9 @@ static bool mgmt_vty_read_configs(void)
 		zlog_info("mgmtd: reading config file: %s", path);
 
 		line_num = 0;
-		(void)config_from_file(vty, confp, &line_num);
+		(void)config_text_from_file(vty, confp, &line_num, &section);
+		if (section)
+			mgmt_yang_section_read_file(vty, confp, path);
 		count++;
 
 		fclose(confp);
@@ -430,6 +435,20 @@ error:
 	return CMD_SUCCESS;
 }
 
+int vty_mgmt_lock_for_change(struct vty *vty)
+{
+	if (!vty->mgmt_locked_candidate_ds && vty_mgmt_lock_candidate_inline(vty)) {
+		vty_out(vty, "%% could not lock candidate DS\n");
+		return -1;
+	}
+	if (!vty->mgmt_locked_running_ds && vty_mgmt_lock_running_inline(vty)) {
+		vty_out(vty, "%% could not lock running DS\n");
+		vty_mgmt_unlock_candidate_inline(vty);
+		return -1;
+	}
+	return 0;
+}
+
 /* ------------- */
 /* Commit Config */
 /* ------------- */
@@ -679,6 +698,7 @@ static void vty_close_mgmt(struct vty *vty)
 		return;
 
 	debug_fe_client("closing vty session");
+	mgmt_yang_section_free(vty);
 	mgmt_fe_destroy_client_session(mgmt_fe_client, vty->mgmt_client_id);
 	vty->mgmt_session_id = 0;
 }

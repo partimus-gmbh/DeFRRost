@@ -685,6 +685,8 @@ void mgmt_vty_init(void)
 	install_element(ENABLE_NODE, &show_debugging_mgmt_cmd);
 
 	mgmt_fe_client_lib_vty_init();
+
+	mgmt_yang_section_init();
 	/*
 	 * TODO: Register and handlers for auto-completion here.
 	 */

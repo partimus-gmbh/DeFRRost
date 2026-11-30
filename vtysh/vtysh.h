@@ -134,7 +134,7 @@ char *vtysh_prompt(void);
 
 void vtysh_config_write(void);
 
-int vtysh_config_from_file(struct vty *vty, FILE *fp);
+int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section);
 
 void config_add_line(struct list *config, const char *line);
 
@@ -146,6 +146,11 @@ int vtysh_write_config_integrated(void);
 void vtysh_config_parse_line(void *arg, const char *line);
 
 void vtysh_config_dump(void);
+/* The YANG section of the daemons' configuration, from the divider on. */
+void vtysh_config_yang_section_done(void);
+void vtysh_config_dump_yang_section(void);
+/* Send the YANG section of a file, from fp's position on, to mgmtd. */
+int vtysh_yang_section_load(FILE *fp, const char *path);
 
 void vtysh_config_init(void);
 

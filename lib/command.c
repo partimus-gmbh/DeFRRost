@@ -37,6 +37,7 @@
 #include "vrf.h"
 #include "command_match.h"
 #include "command_graph.h"
+#include "model_driven.h"
 #include "qobj.h"
 #include "defaults.h"
 #include "libfrr.h"
@@ -1309,11 +1310,24 @@ int command_config_read_one_line(struct vty *vty,
 /* Configuration make from file. */
 int config_from_file(struct vty *vty, FILE *fp, unsigned int *line_num)
 {
+	bool section;
+
+	return config_text_from_file(vty, fp, line_num, &section);
+}
+
+int config_text_from_file(struct vty *vty, FILE *fp, unsigned int *line_num, bool *section)
+{
 	int ret, error_ret = 0;
 	*line_num = 0;
+	*section = false;
 
 	while (fgets(vty->buf, VTY_BUFSIZ, fp)) {
 		++(*line_num);
+
+		if (yang_config_section_is_divider(vty->buf)) {
+			*section = true;
+			break;
+		}
 
 		if (vty_log_commands) {
 			int len = strlen(vty->buf);
@@ -1648,6 +1662,8 @@ DEFUN_HIDDEN(show_cli_graph,
 	return CMD_SUCCESS;
 }
 
+DEFINE_HOOK(cmd_config_write_tail, (struct vty *vty), (vty));
+
 static int vty_write_config(struct vty *vty)
 {
 	size_t i;
@@ -1678,6 +1694,8 @@ static int vty_write_config(struct vty *vty)
 	if (vty->type == VTY_TERM) {
 		vty_out(vty, "end\n");
 	}
+
+	hook_call(cmd_config_write_tail, vty);
 
 	return CMD_SUCCESS;
 }

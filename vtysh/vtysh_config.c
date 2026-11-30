@@ -7,8 +7,10 @@
 #include <sys/wait.h>
 
 #include "command.h"
+#include "json.h"
 #include "linklist.h"
 #include "memory.h"
+#include "model_driven.h"
 #include "typesafe.h"
 
 #include "vtysh/vtysh.h"
@@ -252,6 +254,36 @@ static void config_add_line_head(struct list *config, const char *line)
 	listnode_add_head(config, XSTRDUP(MTYPE_VTYSH_CONFIG_LINE, line));
 }
 
+/* The YANG section a daemon (mgmtd) wrote after its text configuration. */
+static bool yang_section_capture;
+static char *yang_section;
+static size_t yang_section_len;
+
+static void yang_section_add(const char *line)
+{
+	size_t len = strlen(line);
+
+	yang_section = XREALLOC(MTYPE_VTYSH_CONFIG_LINE, yang_section, yang_section_len + len + 2);
+	memcpy(yang_section + yang_section_len, line, len);
+	yang_section_len += len;
+	yang_section[yang_section_len++] = '\n';
+	yang_section[yang_section_len] = '\0';
+}
+
+void vtysh_config_yang_section_done(void)
+{
+	yang_section_capture = false;
+}
+
+void vtysh_config_dump_yang_section(void)
+{
+	if (!yang_section)
+		return;
+	vty_out(gvty, "%s\n%s", YANG_CONFIG_SECTION_DIVIDER, yang_section);
+	XFREE(MTYPE_VTYSH_CONFIG_LINE, yang_section);
+	yang_section_len = 0;
+}
+
 void vtysh_config_parse_line(void *arg, const char *line)
 {
 	char c;
@@ -259,6 +291,17 @@ void vtysh_config_parse_line(void *arg, const char *line)
 
 	if (!line)
 		return;
+
+	if (yang_section_capture) {
+		yang_section_add(line);
+		return;
+	}
+	if (yang_config_section_is_divider(line)) {
+		XFREE(MTYPE_VTYSH_CONFIG_LINE, yang_section);
+		yang_section_len = 0;
+		yang_section_capture = true;
+		return;
+	}
 
 	c = line[0];
 
@@ -588,11 +631,42 @@ void vtysh_config_dump(void)
 	configvec_dump(configvec, false);
 }
 
+/* A dry run checks that the YANG section is JSON. Whether it fits the
+ * schema and validates against the text part only mgmtd can tell.
+ */
+static int vtysh_yang_section_check(FILE *confp)
+{
+	struct json_object *json;
+	char *data = NULL;
+	size_t len = 0, size = 0, n;
+	int ret = CMD_SUCCESS;
+
+	do {
+		if (len + 4096 > size) {
+			size = size * 2 + 4096;
+			data = XREALLOC(MTYPE_TMP, data, size + 1);
+		}
+		n = fread(data + len, 1, size - len, confp);
+		len += n;
+	} while (n > 0);
+	data[len] = '\0';
+
+	json = json_tokener_parse(data);
+	if (!json) {
+		fprintf(stderr, "%% The YANG section is not JSON\n");
+		ret = CMD_WARNING_CONFIG_FAILED;
+	}
+	json_object_free(json);
+	XFREE(MTYPE_TMP, data);
+	return ret;
+}
+
 /* Read up configuration file from file_name. */
-static int vtysh_read_file(FILE *confp, bool dry_run)
+static int vtysh_read_file(FILE *confp, bool dry_run, const char *path)
 {
 	struct vty *lvty;
 	int ret, saved_ret = CMD_SUCCESS;
+	bool section;
 
 	lvty = vty_new();
 	lvty->wfd = STDERR_FILENO;
@@ -612,7 +686,7 @@ static int vtysh_read_file(FILE *confp, bool dry_run)
 		vtysh_execute_no_pager("XFRR_start_configuration");
 
 	/* Execute configuration file. */
-	ret = vtysh_config_from_file(lvty, confp);
+	ret = vtysh_config_from_file(lvty, confp, &section);
 	if (ret != CMD_SUCCESS)
 		saved_ret = ret;
 
@@ -623,6 +697,19 @@ static int vtysh_read_file(FILE *confp, bool dry_run)
 	}
 
 	vtysh_execute_no_pager("end");
+
+	/*
+	 * The text part is committed now. The YANG section is a commit of its
+	 * own, so a section mgmtd refuses leaves the text part in place.
+	 */
+	if (section) {
+		if (dry_run)
+			ret = vtysh_yang_section_check(confp);
+		else
+			ret = vtysh_yang_section_load(confp, path);
+		if (ret != CMD_SUCCESS)
+			saved_ret = ret;
+	}
 	vtysh_execute_no_pager("disable");
 
 	vty_close(lvty);
@@ -650,7 +737,7 @@ static int vtysh_read_config(const char *config_file_path, bool dry_run)
 	save = vtysh_add_timestamp;
 	vtysh_add_timestamp = false;
 
-	ret = vtysh_read_file(confp, dry_run);
+	ret = vtysh_read_file(confp, dry_run, config_file_path);
 	fclose(confp);
 
 	vtysh_add_timestamp = save;
