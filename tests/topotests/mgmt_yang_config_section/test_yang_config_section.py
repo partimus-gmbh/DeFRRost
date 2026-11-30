@@ -432,9 +432,10 @@ def test_section_in_chunks(tgen):
 
 def test_frr_reload(tgen):
     """frr-reload.py compares the YANG section as data and loads a changed
-    one, an object the file no longer has is removed, a file without a
-    section leaves frr-services as it is, and a reload of one other daemon
-    never touches it."""
+    one, an object the file no longer has is removed, and a reload of one
+    other daemon never touches it. frr-reload replaces the configuration
+    with the file's, so a file without a section means no model-driven
+    configuration: the reload removes frr-services."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     new = copy(EXPECTED)
@@ -466,12 +467,89 @@ def test_frr_reload(tgen):
     out = reload("test", with_section(text, new))
     assert "YANG Section To Load" not in out, out
 
-    reload("reload", text + "\n")
+    out = reload("test", text + "\n")
+    assert "YANG Section To Load" in out, out
     assert {MODULE: services(r1)} == new
+    reload("reload", text + "\n")
+    assert services(r1) == {}
+    assert services(r1, "candidate") == {}
+    expect(check_text_config, r1)
+    out = reload("test", text + "\n")
+    assert "YANG Section To Load" not in out, out
 
     reload("reload", with_section(text, EXPECTED))
     assert {MODULE: services(r1)} == EXPECTED
     expect(check_irb_resolved, r1)
+
+
+def test_frr_reload_test_reset(tgen):
+    """The delta of frr-reload.py --test-reset, which the topotests' reset
+    of a router to its configuration file (lib/common_config.py) applies
+    with vtysh -f: it carries the section the file asks for. A file with an
+    equal section adds none, a changed one replaces frr-services, and a file
+    without a section removes it, as the reset replaces the configuration."""
+    r1 = tgen.gears["r1"]
+    text = text_part(r1)
+    new = copy(EXPECTED)
+    new[MODULE]["l3vpn"].append({"name": "T30", "vrf": "t30"})
+
+    def reset(content):
+        running = r1.vtysh_cmd("show running-config no-header")
+        rname = topotest.get_file(running)
+        tname = topotest.get_file(content)
+        try:
+            delta = r1.cmd_raises(
+                "/usr/lib/frr/frr-reload.py --test-reset --input %s --test %s"
+                % (rname, tname)
+            )
+        finally:
+            os.unlink(rname)
+            os.unlink(tname)
+        logger.info("delta:\n%s", delta)
+        dname = topotest.get_file(delta)
+        try:
+            status, out = vtysh_status(r1, "-f " + dname)
+        finally:
+            os.unlink(dname)
+        vtysh_ok(r1, "vtysh -f of the delta", status, out)
+        return delta
+
+    assert {MODULE: services(r1)} == EXPECTED
+    delta = reset(with_section(text, EXPECTED))
+    assert DIVIDER not in delta, delta
+    assert {MODULE: services(r1)} == EXPECTED
+
+    delta = reset(with_section(text, new))
+    assert DIVIDER in delta.splitlines(), delta
+    assert {MODULE: services(r1)} == new
+
+    delta = reset(text + "\n")
+    assert DIVIDER in delta.splitlines(), delta
+    assert services(r1) == {}
+    expect(check_text_config, r1)
+
+    delta = reset(text + "\n")
+    assert DIVIDER not in delta, delta
+
+    reset(with_section(text, EXPECTED))
+    assert {MODULE: services(r1)} == EXPECTED
+    expect(check_irb_resolved, r1)
+
+
+def test_startup_without_section(tgen):
+    """Startup (vtysh -b) starts from no configuration: a frr.conf without a
+    section starts without frr-services, whatever was configured before."""
+    r1 = tgen.gears["r1"]
+    text = text_part(r1)
+    assert {MODULE: services(r1)} == EXPECTED
+    try:
+        write_file(r1, CONF, text + "\n")
+        restart(tgen)
+        assert services(r1) == {}
+    finally:
+        write_file(r1, CONF, with_section(text, EXPECTED))
+    restart(tgen)
+    assert {MODULE: services(r1)} == EXPECTED
 
 
 def test_mgmtd_own_file(tgen):
