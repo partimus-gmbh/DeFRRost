@@ -76,6 +76,7 @@ lib_libfrr_la_SOURCES = \
 	lib/mgmt_msg.c \
 	lib/mgmt_msg_native.c \
 	lib/mlag.c \
+	lib/model_driven.c \
 	lib/module.c \
 	lib/mpls.c \
 	lib/srv6.c \
@@ -148,6 +149,7 @@ lib_libfrr_la_SOURCES = \
 nodist_lib_libfrr_la_SOURCES = \
 	yang/frr-affinity-map.yang.c \
 	yang/frr-backend.yang.c \
+	yang/frr-cli.yang.c \
 	yang/frr-filter.yang.c \
 	yang/frr-host.yang.c \
 	yang/frr-if-rmap.yang.c \
@@ -210,6 +212,7 @@ nobase_pkginclude_HEADERS += \
 	lib/buffer.h \
 	lib/checksum.h \
 	lib/mlag.h \
+	lib/model_driven.h \
 	lib/command.h \
 	lib/command_graph.h \
 	lib/command_match.h \

@@ -10,6 +10,11 @@ module frr-services {
   import ietf-yang-types {
     prefix yang;
   }
+  import frr-cli {
+    prefix frr-cli;
+  }
+
+  frr-cli:model-driven;
 
   organization
     "FRRouting";
@@ -60,6 +65,10 @@ module frr-services {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-04 {
+    description
+      "Model-driven: configured in the MD-CLI only.";
+  }
   revision 2026-12-03 {
     description
       "arp-nd-community/receive-immutable-flag and the receive-state
