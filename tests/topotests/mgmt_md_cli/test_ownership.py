@@ -23,17 +23,24 @@ other engine commits:
   MD-CLI session: both are applied, the exclusive session's edit is not;
 - an MD-CLI commit while a legacy file load holds its locks and has a
   route pending: the commit takes, the pending route stays out of running
-  until the file load ends.
+  until the file load ends;
+- a global MD-CLI edit while another session's commit waits for zebra:
+  the edit is refused or survives the commit, it is never lost;
+- a frontend's implicit legacy commit refused because an MD-CLI commit
+  holds the datastores: its route leaves the candidate, a later legacy
+  commit does not take it along.
 """
 
 import json
 import os
+import re
 
 import pytest
 from lib import topotest
 from lib.md_cli import md_ok, terminal
 from lib.mgmt_edit import datastore, rejections
 from lib.topogen import Topogen
+from lib.topolog import logger
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 
@@ -116,6 +123,108 @@ def no_route(node, prefix):
 
 def services(node, name="running"):
     return datastore(node, name, ROOT).get(MODULE, {})
+
+
+def wait_for(fn, what):
+    "Poll fn until it is true."
+    _, result = topotest.run_and_expect(fn, True, count=60, wait=0.5)
+    assert result, "timed out waiting for " + what
+
+
+def mgmtd_cmd(node, cmd):
+    "A vtysh command to mgmtd alone: zebra may be stopped."
+    return node.cmd("vtysh -d mgmtd -c '%s'" % cmd)
+
+
+def commit_in_progress(node):
+    "A configuration transaction holds the datastores."
+    out = mgmtd_cmd(node, "show mgmt datastore running")
+    return re.search(r"Txn-ID: [1-9]", out) is not None
+
+
+def background(node, cmd, out):
+    "Run cmd in node in the background, its output and exit status in out."
+    node.cmd_raises(
+        "rm -f %s; setsid sh -c '%s > %s 2>&1; echo rc=$? >> %s' < /dev/null"
+        " > /dev/null 2>&1 &" % (out, cmd, out, out)
+    )
+
+
+def finished(node, out):
+    return "rc=" in node.cmd("cat %s 2>/dev/null" % out)
+
+
+def zebra(node, signal):
+    node.cmd_raises("kill -%s $(cat /var/run/frr/zebra.pid)" % signal)
+
+
+def md_commit_cmd(mode, name):
+    "A vtysh -c run, to mgmtd alone, that commits l3vpn name in an MD-CLI mode."
+    line = l3vpn(name).replace('"', '\\"')
+    return (
+        'vtysh -d mgmtd -c /!md-cli -c "edit-config %s" -c "%s"'
+        " -c commit -c quit-config" % (mode, line)
+    )
+
+
+# A shell loop that waits until a configuration transaction holds the
+# datastores, for the shell steps of a terminal.
+WAIT_COMMIT = (
+    "for i in $(seq 120); do vtysh -d mgmtd -c 'show mgmt datastore running'"
+    " | grep -q 'Txn-ID: [1-9]' && echo holding && break; sleep 0.5; done"
+)
+
+
+def md_commit_waiting(node, name, out):
+    """Stop zebra, start an MD-CLI commit of l3vpn name in the background and
+    wait until it holds the datastores: it waits for zebra's reply."""
+    zebra(node, "STOP")
+    background(node, md_commit_cmd("exclusive", name), out)
+    wait_for(lambda: commit_in_progress(node), "the MD-CLI commit")
+
+
+# A frontend session (lib/fe_client.py): it takes the locks of the legacy
+# CLI, stages data at an xpath into the candidate, writes "staged" to a
+# file, waits for a second file and sends an implicit commit (the one of a
+# single legacy command). It prints the reply codes and texts as JSON.
+FE_COMMIT = r"""
+import json, os, socket, struct, sys, time
+
+sys.path.insert(0, sys.argv[1])
+from lib import fe_client as fe
+
+xpath, data, staged, go = sys.argv[2:6]
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.connect("/var/run/frr/mgmtd_fe.sock")
+sess = fe.Session(sock)
+
+
+def request(code, fixed, payload=b"", vsplit=0):
+    hdr = struct.pack(fe.MSG_FMT_HDR, code, vsplit, sess.sess_id, sess.get_next_req_id())
+    fe.send_msg(sock, fe.MGMT_MSG_MARKER_NATIVE, hdr + fixed + payload)
+    raw, _ = fe.recv_msg(sock)
+    hlen = struct.calcsize(fe.MSG_FMT_HDR)
+    rcode = struct.unpack(fe.MSG_FMT_HDR, raw[:hlen])[0]
+    text = raw[hlen + 8 :].split(b"\0")[0].decode(errors="replace")
+    return [rcode, text]
+
+
+out = {}
+for ds in (fe.CANDIDATE_DS, fe.RUNNING_DS):
+    out["lock-%d" % ds] = request(fe.MSG_CODE_LOCK, struct.pack("=BBB5x", ds, 1, 0))
+x = xpath.encode() + b"\0"
+out["edit"] = request(
+    5, struct.pack("=BBBB4x", 2, 0, fe.CANDIDATE_DS, 2), x + open(data, "rb").read(), len(x)
+)
+open(staged, "w").write("staged")
+while not os.path.exists(go):
+    time.sleep(0.1)
+out["commit"] = request(
+    fe.MSG_CODE_COMMIT, struct.pack("=BBBBBB2x", fe.CANDIDATE_DS, fe.RUNNING_DS, 0, 1, 0, 1)
+)
+sess.close()
+print(json.dumps(out))
+"""
 
 
 #
@@ -251,3 +360,118 @@ def test_md_commit_next_to_legacy_file_load(tgen):
     )
     assert services(r1) == {}
     no_route(r1, "198.51.100.0/24")
+
+
+def test_global_edit_during_commit(tgen):
+    """A global MD-CLI session edits while another global session's commit
+    waits for zebra: the edit is refused at once or stays in the candidate
+    after the commit, the commit never takes it back out."""
+    r1 = tgen.gears["r1"]
+    out = "/tmp/md-commit.out"
+    start = "rm -f {0}; setsid sh -c '{1} > {0} 2>&1; echo rc=$? >> {0}' < /dev/null > /dev/null 2>&1 &".format(
+        out, md_commit_cmd("global", "T50").replace("'", "'\\''")
+    )
+    try:
+        res = terminal(
+            r1,
+            [
+                {"send": "/!md-cli"},
+                {"send": "edit-config global"},
+                {"shell": "kill -STOP $(cat /var/run/frr/zebra.pid); " + start},
+                {"shell": WAIT_COMMIT},
+                {"send": l3vpn("T51")},
+                {"send": "quit-config"},
+                {"shell": "kill -CONT $(cat /var/run/frr/zebra.pid)"},
+            ],
+        )
+    finally:
+        zebra(r1, "CONT")
+    assert "holding" in res[3], "no commit held the datastores: " + res[3]
+    wait_for(lambda: finished(r1, out), "the MD-CLI commit to end")
+    assert "rc=0" in r1.cmd("cat " + out), r1.cmd("cat " + out)
+    assert "T50" in [e["name"] for e in services(r1).get("l3vpn", [])]
+    candidate = [e["name"] for e in services(r1, "candidate").get("l3vpn", [])]
+    refused = "%" in res[4]
+    assert refused or "T51" in candidate, (
+        "the edit was accepted and the commit dropped it:\n" + res[4]
+    )
+    assert "T51" not in [e["name"] for e in services(r1).get("l3vpn", [])]
+
+    md_ok(
+        r1,
+        [
+            "edit-config exclusive",
+            "delete /configure services",
+            "commit",
+            "quit-config",
+        ],
+    )
+    assert services(r1) == {}
+    assert services(r1, "candidate") == {}
+
+
+def test_refused_implicit_commit_put_back(tgen):
+    """A frontend stages a route with the legacy CLI's locks and commits it
+    implicitly while an MD-CLI commit holds the datastores: the commit is
+    refused, the route leaves the candidate, and a later legacy command
+    commits its own route only."""
+    r1 = tgen.gears["r1"]
+    refused, later = "198.51.100.77/32", "198.51.100.78/32"
+    r1.vtysh_cmd("configure terminal\nip route %s blackhole" % refused)
+    expect_route(r1, refused)
+    routing = json.dumps(datastore(r1, "running", ROUTING))
+    no_route(r1, refused)
+
+    data = topotest.get_file(routing)
+    script = topotest.get_file(FE_COMMIT)
+    staged, go, fe_out, md_out = (
+        "/tmp/fe.staged",
+        "/tmp/fe.go",
+        "/tmp/fe.out",
+        "/tmp/md-commit.out",
+    )
+    try:
+        r1.cmd_raises("chmod 0644 %s %s; rm -f %s %s" % (data, script, staged, go))
+        background(
+            r1,
+            "python3 %s %s %s %s %s %s"
+            % (script, os.path.dirname(CWD), ROUTING, data, staged, go),
+            fe_out,
+        )
+        wait_for(lambda: r1.cmd("cat %s 2>/dev/null" % staged) == "staged", "staging")
+        try:
+            md_commit_waiting(r1, "T53", md_out)
+            r1.cmd_raises("touch " + go)
+            wait_for(lambda: finished(r1, fe_out), "the frontend's commit")
+        finally:
+            zebra(r1, "CONT")
+        wait_for(lambda: finished(r1, md_out), "the MD-CLI commit to end")
+    finally:
+        os.unlink(data)
+        os.unlink(script)
+    reply = r1.cmd("cat " + fe_out)
+    logger.info("frontend:\n%s", reply)
+    replies = json.loads(reply.splitlines()[0])
+    assert replies["edit"][0] == 6, reply
+    assert replies["commit"][0] == 0, "the implicit commit was not refused: " + reply
+
+    for name in ("candidate", "running"):
+        out = json.dumps(datastore(r1, name, ROUTING))
+        assert refused not in out, "the refused route is in %s: %s" % (name, out)
+    r1.vtysh_cmd("configure terminal\nip route %s blackhole" % later)
+    expect_route(r1, later)
+    out = json.dumps(datastore(r1, "running", ROUTING))
+    assert refused not in out, "a later legacy commit took the refused route: " + out
+    expect_route(r1, refused, False)
+
+    no_route(r1, later)
+    md_ok(
+        r1,
+        [
+            "edit-config exclusive",
+            "delete /configure services",
+            "commit",
+            "quit-config",
+        ],
+    )
+    assert services(r1) == {}
