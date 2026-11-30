@@ -333,7 +333,10 @@ def check_attrs(leaf, key, r, want_ecs, want_pmsi, want_med=None):
         )
     # flags: well-known transitive, optional non-transitive MP_REACH,
     # optional transitive communities and PMSI tunnel (RFC 4271 4.3,
-    # RFC 4760 3, RFC 4360 2, RFC 6514 5)
+    # RFC 4760 3, RFC 4360 2, RFC 6514 5). The extended length bit is the
+    # sender's choice, the partial bit is clear on the originator's
+    # routes, and RFC 4271 4.3 says the four low-order bits MUST be zero
+    # when sent.
     kinds = {
         wire.ORIGIN: wire.TRANSITIVE,
         wire.AS_PATH: wire.TRANSITIVE,
@@ -344,7 +347,7 @@ def check_attrs(leaf, key, r, want_ecs, want_pmsi, want_med=None):
         wire.PMSI_TUNNEL: wire.OPTIONAL | wire.TRANSITIVE,
     }
     for code, (flags, _) in attrs.items():
-        if flags & 0xE0 != kinds[code]:
+        if flags & ~wire.EXTENDED != kinds[code]:
             return "%s %s: attribute %d flags 0x%02x" % (leaf, key, code, flags)
     if attrs[wire.ORIGIN][1] != b"\x00":
         return "%s %s: ORIGIN %s, expected IGP" % (leaf, key, attrs[wire.ORIGIN][1])

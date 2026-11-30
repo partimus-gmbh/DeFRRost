@@ -240,6 +240,39 @@ def test_malformed_attributes_refused():
         wire.attributes(b"\x40\x01\x01\x00\x40\x01\x01\x00")
 
 
+def unreach_update(flags):
+    """An UPDATE withdrawing ROUTE with the MP_UNREACH_NLRI flags given, in
+    the one-octet length form unless the flags have the extended length
+    bit."""
+    value = struct.pack("!HB", wire.AFI_L2VPN, wire.SAFI_EVPN) + ROUTE
+    if flags & wire.EXTENDED:
+        attr = struct.pack("!BBH", flags, wire.MP_UNREACH, len(value)) + value
+    else:
+        attr = struct.pack("!BBB", flags, wire.MP_UNREACH, len(value)) + value
+    return struct.pack("!H", 0) + struct.pack("!H", len(attr)) + attr
+
+
+def test_withdrawal_reserved_flags_refused():
+    """MP_UNREACH_NLRI with flags 0x81 withdraws
+    nothing, the message raises (RFC 4271 4.3, the four low-order bits MUST
+    be zero when sent). 0x80 and 0x90 withdraw the route. A replay must not
+    take the route away before any check sees the flags."""
+    for flags in (wire.OPTIONAL, wire.OPTIONAL | wire.EXTENDED):
+        (r,) = wire.update(unreach_update(flags))["withdraw"]
+        assert r["raw"] == ROUTE
+    for bit in (0x01, 0x02, 0x04, 0x08):
+        with pytest.raises(wire.WireError):
+            wire.update(unreach_update(wire.OPTIONAL | bit))
+
+
+def test_announcement_reserved_flags_refused():
+    "ORIGIN with flags 0x41 in an announcement raises as well."
+    i = BODY.index(bytes.fromhex("40010100"))
+    bad = BODY[:i] + b"\x41" + BODY[i + 1 :]
+    with pytest.raises(wire.WireError):
+        wire.update(bad)
+
+
 def test_label_field_is_24_bits():
     "The VNI fills the whole label field and no more (RFC 8365 5.1.3)."
     assert wire.label_bytes(0xFFFFFF) == b"\xff\xff\xff"

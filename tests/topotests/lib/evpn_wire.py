@@ -54,6 +54,8 @@ OPTIONAL = 0x80
 TRANSITIVE = 0x40
 PARTIAL = 0x20
 EXTENDED = 0x10
+# the four low-order bits: unused, MUST be zero when sent
+RESERVED_FLAGS = 0x0F
 
 # EVPN route types
 AD = 1
@@ -445,14 +447,21 @@ def pmsi_tunnel(value):
 
 
 def attributes(buf):
-    """{code: (flags, value)} of a path attribute field. A code twice is an
-    error here: RFC 7606 section 3 (g) lets a receiver drop all but the
-    first, a sender has no reason to send it."""
+    """{code: (flags, value)} of the path attribute field of an UPDATE a
+    speaker sent. A code twice is an error here: RFC 7606 section 3 (g)
+    lets a receiver drop all but the first, a sender has no reason to send
+    it. So is a reserved flag bit of any attribute, MP_UNREACH_NLRI of a
+    withdrawal included: RFC 4271 section 4.3 says the sender MUST set the
+    four low-order bits to zero."""
     attrs = {}
     pos = 0
     while pos < len(buf):
         head, pos = _take(buf, pos, 2, "attribute flags and type")
         flags, code = head[0], head[1]
+        if flags & RESERVED_FLAGS:
+            raise WireError(
+                "attribute %d flags 0x%02x: reserved bits set" % (code, flags)
+            )
         if flags & EXTENDED:
             raw, pos = _take(buf, pos, 2, "attribute length")
             alen = struct.unpack("!H", raw)[0]
