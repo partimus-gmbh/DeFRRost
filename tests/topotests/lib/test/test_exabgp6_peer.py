@@ -7,7 +7,9 @@
 """
 Tests for the recorded RIB of lib/exabgp6_peer.py: Peer.rib() replays the
 messages ExaBGP recorded, so "the wire matches bgpd exactly" is only as
-exact as the replay.
+exact as the replay. And for Peer.check_no_announcement(), which looks at
+the UPDATEs of an interval: the RIB at its end shows nothing of a route
+that came and went in it.
 
 Pure Python, no topology and no ExaBGP: the record file is written here,
 in the form lib/exabgp6_record.py writes it, with UPDATE octets built from
@@ -140,3 +142,57 @@ def test_new_session_starts_empty(tmp_path):
         ],
     )
     assert list(p.rib(PEER)) == [(wire.IMET, (2, "65000:1"), 0, VTEP)]
+
+
+# an IP Prefix route (RFC 9136 3.1) of a VRF with L3VNI 4000
+RT5 = wire.type5_nlri("10.10.10.10:4", "10.0.101.0/24", 4000)
+
+
+def test_interval_with_an_announcement_fails(tmp_path):
+    """An IP Prefix route announced and withdrawn after the mark: the RIB
+    at the end does not have it, the interval check finds the
+    announcement."""
+    before = [msg_open(), msg_update(announce=[imet(RD_TYPE0)])]
+    mark = recorded(tmp_path, before).mark(PEER)
+    p = recorded(
+        tmp_path,
+        before + [msg_update(announce=[RT5]), msg_update(withdraw=[RT5])],
+    )
+    assert [k[0] for k in p.rib(PEER)] == [wire.IMET]
+    err = p.check_no_announcement(PEER, mark, wire.PREFIX)
+    assert err is not None and "10.0.101.0/24" in err, err
+
+
+def test_quiet_interval_passes(tmp_path):
+    """An IP Prefix route announced before the mark and withdrawn after
+    it, and a route of another type announced after it: no IP Prefix
+    route was announced in the interval. From the start of the recording
+    on, there was one."""
+    before = [msg_open(), msg_update(announce=[imet(RD_TYPE0), RT5])]
+    mark = recorded(tmp_path, before).mark(PEER)
+    p = recorded(
+        tmp_path,
+        before + [msg_update(withdraw=[RT5]), msg_update(announce=[imet(RD_TYPE2)])],
+    )
+    assert p.check_no_announcement(PEER, mark, wire.PREFIX) is None
+    assert p.check_no_announcement(PEER, 0, wire.PREFIX) is not None
+
+
+def test_session_break_after_the_mark_fails(tmp_path):
+    """The session goes down after the mark and a new one announces the
+    same route again: the RIB at the end is the same as without the
+    break, the session check finds the break. Without a break it passes."""
+    before = [msg_open(), msg_update(announce=[RT5])]
+    mark = recorded(tmp_path, before).mark(PEER)
+    p = recorded(tmp_path, before)
+    assert p.check_session_kept(PEER, mark) is None
+    for brk in (msg_down(), msg_notification("receive")):
+        p = recorded(
+            tmp_path, before + [brk, msg_open(), msg_update(announce=[RT5])]
+        )
+        assert [k[3] for k in p.rib(PEER)] == ["10.0.101.0/24"]
+        err = p.check_session_kept(PEER, mark)
+        assert err is not None and "ended" in err, err
+    p = recorded(tmp_path, before + [msg_open(), msg_update(announce=[RT5])])
+    err = p.check_session_kept(PEER, mark)
+    assert err is not None and "new session" in err, err

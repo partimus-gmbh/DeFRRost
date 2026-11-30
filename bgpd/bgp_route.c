@@ -4240,7 +4240,7 @@ static void bgp_process_evpn_route_injection(struct bgp *bgp, afi_t afi,
 	 */
 	if (old_select && old_select != new_select &&
 	    is_route_injectable_into_evpn_non_supp(bgp, afi, safi, old_select))
-		bgp_evpn_withdraw_type5_route(bgp, old_select, p, afi, safi, 0);
+		bgp_evpn_withdraw_type5_route(bgp, old_select, p, afi, safi);
 
 	if (new_select && is_route_injectable_into_evpn(bgp, afi, safi, new_select)) {
 		/* apply the route-map */
@@ -4264,7 +4264,7 @@ static void bgp_process_evpn_route_injection(struct bgp *bgp, afi_t afi,
 			if (ret == RMAP_DENYMATCH) {
 				bgp_attr_flush(&dummy_attr);
 				/* A different old_select was already withdrawn above */
-				bgp_evpn_withdraw_type5_route(bgp, new_select, p, afi, safi, 0);
+				bgp_evpn_withdraw_type5_route(bgp, new_select, p, afi, safi);
 			} else
 				bgp_evpn_advertise_type5_route(bgp, new_select, p, &dummy_attr,
 							       afi, safi, 0);
