@@ -1,0 +1,3746 @@
+// SPDX-License-Identifier: BSD-2-Clause
+module frr-bgp {
+  yang-version 1.1;
+  namespace "http://frrouting.org/yang/bgp";
+  prefix frr-bgp;
+
+  import ietf-inet-types {
+    prefix inet;
+  }
+  import ietf-yang-types {
+    prefix yang;
+  }
+  import frr-cli {
+    prefix frr-cli;
+  }
+  import frr-defaults {
+    prefix frr-def;
+  }
+  import frr-vpn-types {
+    prefix frr-vpn-types;
+  }
+  import frr-services {
+    prefix frr-svc;
+  }
+  import frr-bgp-policy {
+    prefix frr-bgp-policy;
+  }
+  import frr-route-map {
+    prefix frr-route-map;
+  }
+  import frr-filter {
+    prefix frr-filter;
+  }
+  import frr-interface {
+    prefix frr-interface;
+  }
+
+  frr-cli:model-driven;
+
+  organization
+    "FRRouting";
+  contact
+    "FRR Users List: <mailto:frog@lists.frrouting.org>
+     FRR Development List: <mailto:dev@lists.frrouting.org>";
+  description
+    "BGP configuration of FRR.
+
+     Instances: /bgp is the base instance in the default VRF and holds
+     the settings for all instances (bgp/all-instances). Each tenant
+     runs its own instance in services/l3vpn[name]/bgp. Instances do
+     not inherit from each other, except where a setting under
+     all-instances says so.
+
+     Inheritance of neighbor settings: a neighbor and a peer-group carry
+     the same settings at the same relative paths. A setting a neighbor
+     does not set comes from its peer-group, then from the instance's
+     neighbor-defaults at the same relative path, then from the default
+     of that leaf, which depends on the profile (frr-defaults) where
+     the description says so. Leaves under neighbor, interface-neighbor
+     and peer-group never have a YANG default: unset and set to the
+     inherited value are different, and deleting a leaf returns it to
+     the inherited value. Where no neighbor-defaults leaf exists, the
+     description states the value of an unset leaf.
+
+     References: a neighbor's peer-group and every policy reference
+     (route-map, prefix-list, access-list, AS path list) must name an
+     existing object, so an object in use cannot be deleted.
+
+     AS numbers are stored as numbers. The as-notation of an instance
+     selects how they are shown.
+
+     Copyright (c) 2026 Robin Christ for partimus GmbH
+
+     Redistribution and use in source and binary forms, with or without
+     modification, are permitted provided that the following conditions
+     are met:
+
+     1. Redistributions of source code must retain the above copyright notice,
+     this list of conditions and the following disclaimer.
+
+     2. Redistributions in binary form must reproduce the above copyright
+     notice, this list of conditions and the following disclaimer in the
+     documentation and/or other materials provided with the distribution.
+
+     THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+     \"AS IS\" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+     LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+     A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+     HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+     SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+     LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+     DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+     THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+     (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+     OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
+
+  revision 2026-12-04 {
+    description
+      "Initial revision of the fork's model, reshaped from proteus-bgp.";
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Types                                                                */
+  /* ------------------------------------------------------------------ */
+
+  typedef as-number {
+    type uint32 {
+      range "1..4294967295";
+    }
+    description
+      "An AS number (RFC 6793). 0 is reserved (RFC 7607). Shown in the
+       as-notation of the instance.";
+  }
+
+  typedef remote-as {
+    type union {
+      type as-number;
+      type enumeration {
+        enum internal {
+          description
+            "The peer is in this instance's AS (iBGP).";
+        }
+        enum external {
+          description
+            "The peer is in any other AS (eBGP).";
+        }
+        enum auto {
+          description
+            "iBGP or eBGP, as the peer's OPEN says.";
+        }
+      }
+    }
+    description
+      "The AS a peer must be in.";
+  }
+
+  typedef route-map-ref {
+    type leafref {
+      path "/frr-route-map:lib/frr-route-map:route-map/frr-route-map:name";
+    }
+    description
+      "An existing route-map.";
+  }
+
+  typedef access-list-ref {
+    type leafref {
+      path "/frr-filter:lib/frr-filter:access-list/frr-filter:name";
+    }
+    description
+      "An existing access-list. Where only one address family fits, a
+       'must' at the reference checks the list's type.";
+  }
+
+  typedef prefix-list-ref {
+    type leafref {
+      path "/frr-filter:lib/frr-filter:prefix-list/frr-filter:name";
+    }
+    description
+      "An existing prefix-list. Where only one address family fits, a
+       'must' at the reference checks the list's type.";
+  }
+
+  typedef as-path-list-ref {
+    type leafref {
+      path "/frr-bgp-policy:bgp-policy/frr-bgp-policy:as-path-list/frr-bgp-policy:name";
+    }
+    description
+      "An existing AS path list.";
+  }
+
+  typedef interface-name-ref {
+    type leafref {
+      path "/frr-interface:lib/frr-interface:interface/frr-interface:name";
+      require-instance false;
+    }
+    description
+      "An interface name. Not checked against the interface
+       configuration: kernel interfaces without configuration are
+       valid.";
+  }
+
+  typedef bfd-profile-name {
+    type string {
+      length "1..64";
+    }
+    description
+      "Name of a BFD profile of bfdd. bfdd is configured in the legacy
+       CLI, so the name is not checked here.";
+  }
+
+  typedef srv6-sid-allocation {
+    type union {
+      type uint32 {
+        range "1..4294967295";
+      }
+      type enumeration {
+        enum auto {
+          description
+            "The SID comes from the locator.";
+        }
+      }
+      type inet:ipv6-address-no-zone;
+    }
+    description
+      "How an SRv6 SID is chosen: an index into the locator, auto, or
+       an explicit SID.";
+  }
+
+  typedef mpls-label {
+    type uint32 {
+      range "0..1048575";
+    }
+    description
+      "An MPLS label value.";
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Neighbor and peer-group: session settings                           */
+  /* ------------------------------------------------------------------ */
+
+  grouping peer-timers {
+    description
+      "Session timers of a neighbor (RFC 4271 section 10).";
+    container timers {
+      description
+        "Session timers.";
+      leaf keepalive {
+        type uint16;
+        units "seconds";
+        description
+          "Interval between KEEPALIVE messages. 0: none sent.";
+      }
+      leaf holdtime {
+        type uint16 {
+          range "0 | 3..65535";
+        }
+        units "seconds";
+        description
+          "Hold time proposed in the OPEN message. 0: no hold timer.";
+      }
+      leaf connect-retry {
+        type uint16 {
+          range "1..65535";
+        }
+        units "seconds";
+        description
+          "Interval between attempts to open the TCP connection.";
+      }
+    }
+  }
+
+  grouping peer-capabilities {
+    description
+      "Capabilities this router announces to a neighbor.";
+    container capability {
+      description
+        "Capabilities announced in the OPEN message.";
+      leaf dynamic {
+        type boolean;
+        description
+          "Dynamic capability: capabilities can change without a
+           session reset (draft-ietf-idr-dynamic-cap).";
+      }
+      leaf software-version {
+        type boolean;
+        description
+          "Software version capability: the OPEN carries FRR's version
+           (draft-abraitis-bgp-version-capability).";
+      }
+      leaf software-version-latest-encoding {
+        type boolean;
+        description
+          "The software version capability uses the encoding of the
+           latest draft revision (15) instead of the earlier one.";
+      }
+      leaf link-local-next-hop {
+        type boolean;
+        description
+          "Link-local next hop capability: IPv6 routes may carry only a
+           link-local next hop (draft-ietf-idr-linklocal-capability).";
+      }
+    }
+  }
+
+  grouping peer-session {
+    description
+      "Session settings of a neighbor, an interface neighbor and a
+       peer-group.";
+
+    leaf description {
+      type string {
+        length "1..80";
+      }
+      description
+        "Free text.";
+    }
+
+    leaf remote-as {
+      type remote-as;
+      description
+        "AS the peer must be in.";
+    }
+
+    container local-as {
+      description
+        "Present another AS to this peer than the instance's.";
+      leaf as-number {
+        type as-number;
+        frr-cli:compact-form "as-number";
+        description
+          "AS used toward the peer. Unset: the instance's AS, the other
+           leaves have no effect.";
+      }
+      leaf prepend-on-receive {
+        type boolean;
+        description
+          "The local AS is added to the AS_PATH of routes received from
+           the peer. Unset: true.";
+      }
+      leaf prepend-instance-as-on-send {
+        type boolean;
+        description
+          "Routes sent to the peer carry the instance's AS after the
+           local AS. false: only the local AS. Unset: true.";
+      }
+      leaf dual-as {
+        type boolean;
+        description
+          "The peer may open the session with the local AS or with the
+           instance's AS. Unset: false.";
+      }
+    }
+
+    leaf admin-state {
+      type frr-svc:admin-state;
+      description
+        "disable: the session is shut down and the configuration
+         kept.";
+    }
+
+    leaf shutdown-message {
+      type string {
+        length "1..255";
+      }
+      description
+        "Text sent in the Cease NOTIFICATION when the session is shut
+         down (RFC 9003). Unset: none.";
+    }
+
+    container shutdown-on-high-rtt {
+      description
+        "Shut the session down when the round-trip time to the peer
+         stays too high. Unset threshold: never.";
+      leaf threshold {
+        type uint16 {
+          range "1..65535";
+        }
+        units "milliseconds";
+        description
+          "Round-trip time above which the session is shut down.";
+      }
+      leaf count {
+        type uint8 {
+          range "1..255";
+        }
+        description
+          "Consecutive KEEPALIVE round trips above the threshold before
+           the shutdown. Unset: 5.";
+      }
+    }
+
+    container bfd {
+      description
+        "BFD liveness detection of the session (RFC 5880, RFC 5882).";
+      leaf enabled {
+        type boolean;
+        description
+          "A BFD session to the peer is created and takes the BGP
+           session down when it fails. Unset: false.";
+      }
+      leaf profile {
+        type bfd-profile-name;
+        description
+          "bfdd profile with the session parameters. Unset: none.";
+      }
+      leaf detect-multiplier {
+        type uint8 {
+          range "2..255";
+        }
+        description
+          "Packets lost before the BFD session is down. Unset: the
+           profile's value, else 3.";
+      }
+      leaf receive-interval {
+        type uint32 {
+          range "50..60000";
+        }
+        units "milliseconds";
+        description
+          "Required minimum receive interval. Unset: the profile's
+           value, else 300.";
+      }
+      leaf transmit-interval {
+        type uint32 {
+          range "50..60000";
+        }
+        units "milliseconds";
+        description
+          "Desired minimum transmit interval. Unset: the profile's
+           value, else 300.";
+      }
+      leaf check-control-plane-failure {
+        type boolean;
+        description
+          "A BFD down caused by the peer's control plane restarting
+           also takes the session down (RFC 5882 section 4.3). Unset:
+           false.";
+      }
+      leaf wait-for-bfd-up {
+        type boolean;
+        description
+          "The BGP session is only established while the BFD session is
+           up. Unset: false.";
+      }
+      leaf wait-for-bfd-up-time {
+        type uint32 {
+          range "1..4294967295";
+        }
+        units "seconds";
+        description
+          "With wait-for-bfd-up: how long the BGP session waits for BFD
+           after BFD went down before it may come up without it. Unset:
+           it waits forever.";
+      }
+    }
+
+    leaf tcp-md5-password {
+      type string {
+        length "1..80";
+      }
+      description
+        "Key of the TCP MD5 signature option (RFC 2385). Unset: no
+         signature.";
+    }
+
+    leaf advertise-routes-back {
+      type boolean;
+      description
+        "Routes learned from this peer are advertised back to it.
+         false: the peer gets its own update group and never receives
+         its own routes. Unset: true.";
+    }
+
+    container transport {
+      description
+        "TCP connection of the session.";
+      leaf remote-port {
+        type inet:port-number;
+        description
+          "TCP port of the peer. Unset: 179.";
+      }
+      choice source {
+        description
+          "Source of the connection. Unset: chosen by the kernel's
+           route to the peer.";
+        leaf source-address {
+          type inet:ip-address-no-zone;
+          description
+            "Address the connection is opened from.";
+        }
+        leaf source-interface {
+          type interface-name-ref;
+          description
+            "Interface whose address the connection is opened from.";
+        }
+      }
+      leaf bind-interface {
+        type interface-name-ref;
+        description
+          "The socket of the session is bound to this interface, needed
+           for a link-local peer address. Unset: not bound.";
+      }
+      leaf tcp-mss {
+        type uint16 {
+          range "1..65535";
+        }
+        description
+          "TCP maximum segment size. Unset: the kernel's.";
+      }
+      leaf passive-mode {
+        type boolean;
+        description
+          "This router never opens the connection and only accepts the
+           peer's. Unset: false.";
+      }
+      leaf ip-transparent {
+        type boolean;
+        description
+          "The socket may use a source address that is not local
+           (IP_TRANSPARENT). Unset: false.";
+      }
+    }
+
+    leaf ebgp-multihop {
+      type uint8 {
+        range "1..255";
+      }
+      must "not(../ttl-security-hops)" {
+        error-message "ebgp-multihop and ttl-security-hops exclude each other.";
+      }
+      description
+        "TTL of the session's packets for an eBGP peer that is not
+         directly connected. Unset: 1.";
+    }
+
+    leaf ttl-security-hops {
+      type uint8 {
+        range "1..254";
+      }
+      description
+        "Generalized TTL Security (RFC 5082): packets are sent with TTL
+         255 and accepted only with a TTL of at least 255 minus this
+         number of hops. Unset: off.";
+    }
+
+    leaf connected-check {
+      type boolean;
+      description
+        "A single-hop eBGP peer must be on a connected subnet for the
+         session to come up and for its routes to be used. Unset: true.";
+    }
+
+    leaf enforce-first-as {
+      type boolean;
+      description
+        "Routes from an eBGP peer whose AS_PATH does not start with the
+         peer's AS are refused.";
+    }
+
+    uses peer-timers {
+      augment "timers" {
+        description
+          "Timers that only a neighbor has.";
+        leaf delay-open {
+          type uint8 {
+            range "1..240";
+          }
+          units "seconds";
+          description
+            "DelayOpenTimer (RFC 4271 section 8): wait for the peer's OPEN
+             this long before sending one. Unset: off.";
+        }
+        leaf advertisement-interval {
+          type uint16 {
+            range "0..600";
+          }
+          units "seconds";
+          description
+            "Minimum interval between UPDATEs for one route (RFC 4271
+             section 9.2.1.1). Unset: 0.";
+        }
+      }
+    }
+
+    uses peer-capabilities {
+      augment "capability" {
+        description
+          "Capabilities that only a neighbor has.";
+        leaf extended-next-hop {
+          type boolean;
+          description
+            "Extended next hop encoding (RFC 8950): IPv4 routes with an
+             IPv6 next hop. Unset: true for an interface neighbor, else
+             false.";
+        }
+        leaf hostname {
+          type boolean;
+          description
+            "Hostname capability: the OPEN carries this router's
+             hostname and domain name. Unset: true.";
+        }
+        leaf negotiation {
+          type boolean;
+          description
+            "The OPEN carries capabilities. false: none, for peers that
+             refuse capabilities. Unset: true.";
+        }
+        leaf ignore-received-capabilities {
+          type boolean;
+          must ". = 'false' or not(../strict-match = 'true')" {
+            error-message
+              "ignore-received-capabilities and strict-match exclude each other.";
+          }
+          description
+            "The peer's capabilities are ignored and the configured
+             address families are used. Unset: false.";
+        }
+        leaf strict-match {
+          type boolean;
+          description
+            "The session is refused when the peer's capabilities differ
+             from this router's. Unset: false.";
+        }
+      }
+    }
+
+    leaf open-extended-optional-parameters {
+      type boolean;
+      description
+        "The OPEN uses the extended optional parameters length (RFC
+         9072) even when the parameters fit the short one. Unset: false.";
+    }
+
+    leaf local-role {
+      type enumeration {
+        enum provider {
+          description
+            "This router is the peer's provider.";
+        }
+        enum rs-server {
+          description
+            "This router is a route server for the peer.";
+        }
+        enum rs-client {
+          description
+            "This router is a client of the peer's route server.";
+        }
+        enum customer {
+          description
+            "This router is the peer's customer.";
+        }
+        enum peer {
+          description
+            "Lateral peering.";
+        }
+      }
+      description
+        "BGP role of this router on the session (RFC 9234). The OTC
+         attribute keeps routes from leaking. Unset: no role, no Role
+         capability.";
+    }
+
+    leaf local-role-strict-mode {
+      type boolean;
+      description
+        "The session is refused unless the peer announces a role that
+         fits local-role. Unset: false.";
+    }
+
+    leaf one-administrative-domain {
+      type boolean;
+      description
+        "The eBGP session is treated as inside one administrative domain
+         (EBGP-OAD, draft-ietf-idr-one-administrative-domain): some
+         attributes pass as within an AS. Unset: false.";
+    }
+
+    leaf aigp {
+      type boolean;
+      description
+        "The AIGP attribute (RFC 7311) is sent to and accepted from this
+         peer. Unset: false (always for iBGP).";
+    }
+
+    leaf graceful-shutdown {
+      type boolean;
+      description
+        "Routes to and from the peer carry the GRACEFUL_SHUTDOWN community
+         and get local preference 0 (RFC 8326). Unset: false.";
+    }
+
+    container graceful-restart {
+      description
+        "Graceful restart (RFC 4724) toward this peer.";
+      leaf mode {
+        type enumeration {
+          enum restarter {
+            description
+              "This router may restart gracefully and helps the peer.";
+          }
+          enum helper {
+            description
+              "This router only helps the peer restart.";
+          }
+          enum disable {
+            description
+              "No graceful restart with this peer.";
+          }
+        }
+        description
+          "Graceful restart mode. Unset everywhere: the instance's
+           graceful-restart/mode.";
+      }
+    }
+
+    leaf wait-for-rpki-cache {
+      type boolean;
+      description
+        "The session is not established until an RPKI cache is
+         connected. Unset: false.";
+    }
+
+    leaf suppress-routes-with-peer-as {
+      type boolean;
+      description
+        "A route whose AS_PATH contains the peer's AS is not sent to the
+         peer, which would refuse it. Unset: false.";
+    }
+
+    leaf-list discard-attributes {
+      type uint8 {
+        range "1..255";
+      }
+      description
+        "Path attribute type codes removed from received routes. The
+         attributes BGP needs (ORIGIN, AS_PATH, NEXT_HOP, MP_REACH,
+         MP_UNREACH, AS4_PATH, OTC) cannot be listed.";
+    }
+
+    leaf-list treat-as-withdraw-attributes {
+      type uint8 {
+        range "1..255";
+      }
+      description
+        "A received route that carries one of these path attribute
+         types is treated as withdrawn (RFC 7606 section 2).";
+    }
+
+    leaf send-next-hop-characteristics {
+      type boolean;
+      description
+        "Routes sent carry the Next Hop Dependent Characteristics
+         attribute (draft-ietf-idr-entropy-label). Unset: false.";
+    }
+
+    leaf link-bandwidth-encoding {
+      type enumeration {
+        enum ieee-floating-point {
+          description
+            "IEEE floating point bytes per second (draft-ietf-idr-link-
+             bandwidth).";
+        }
+        enum uint32 {
+          description
+            "Unsigned integer, for older implementations.";
+        }
+      }
+      description
+        "Encoding of the link bandwidth extended community sent to the
+         peer. Unset: ieee-floating-point.";
+    }
+
+    leaf extended-link-bandwidth {
+      type boolean;
+      description
+        "Link bandwidth is sent in the 64-bit IPv6-address-specific
+         extended community, for bandwidths above 25 Gbit/s. Unset:
+         false.";
+    }
+
+    leaf link-state-local-link-id {
+      type uint32 {
+        range "1..4294967295";
+      }
+      description
+        "Local link identifier of this session in BGP-LS (RFC 9552).
+         Unset: the interface index.";
+    }
+
+    leaf link-state-remote-link-id {
+      type uint32 {
+        range "1..4294967295";
+      }
+      description
+        "Remote link identifier of this session in BGP-LS. Unset: none.";
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Neighbor and peer-group: address family settings                    */
+  /* ------------------------------------------------------------------ */
+
+  grouping peer-af-admin {
+    description
+      "Whether the family is exchanged with the peer.";
+    leaf admin-state {
+      type frr-svc:admin-state;
+      description
+        "enable: the family is negotiated and exchanged with the peer.";
+    }
+  }
+
+  grouping peer-af-route-maps {
+    description
+      "Route-maps applied to the routes of one family.";
+    leaf import-route-map {
+      type route-map-ref;
+      description
+        "Applied to routes received from the peer.";
+    }
+    leaf export-route-map {
+      type route-map-ref;
+      description
+        "Applied to routes sent to the peer.";
+    }
+  }
+
+  grouping peer-af-as-path-lists {
+    description
+      "AS path lists applied to the routes of one family.";
+    leaf import-as-path-list {
+      type as-path-list-ref;
+      description
+        "Routes received from the peer must pass this AS path list.";
+    }
+    leaf export-as-path-list {
+      type as-path-list-ref;
+      description
+        "Routes sent to the peer must pass this AS path list.";
+    }
+  }
+
+  grouping peer-af-prefix-lists {
+    description
+      "Prefix-lists and access-lists of one family, of any type.";
+    leaf import-prefix-list {
+      type prefix-list-ref;
+      must "not(../import-access-list)" {
+        error-message "import-prefix-list and import-access-list exclude each other.";
+      }
+      description
+        "Routes received from the peer must pass this prefix-list.";
+    }
+    leaf export-prefix-list {
+      type prefix-list-ref;
+      must "not(../export-access-list)" {
+        error-message "export-prefix-list and export-access-list exclude each other.";
+      }
+      description
+        "Routes sent to the peer must pass this prefix-list.";
+    }
+    leaf import-access-list {
+      type access-list-ref;
+      description
+        "Routes received from the peer must pass this access-list.";
+    }
+    leaf export-access-list {
+      type access-list-ref;
+      description
+        "Routes sent to the peer must pass this access-list.";
+    }
+  }
+
+  grouping peer-af-prefix-limits {
+    description
+      "Limits on the number of routes.";
+    container prefix-limit {
+      description
+        "Limit on the routes received from the peer. Unset maximum: no
+         limit.";
+      leaf maximum {
+        type uint32 {
+          range "1..4294967295";
+        }
+        description
+          "Maximum number of routes.";
+      }
+      leaf warning-threshold {
+        type uint8 {
+          range "1..100";
+        }
+        units "percent";
+        description
+          "A warning is logged at this share of the maximum. Unset: 75.";
+      }
+      leaf warning-only {
+        type boolean;
+        description
+          "Above the maximum only a warning is logged. false: the
+           session is closed. Unset: false.";
+      }
+      leaf restart-interval {
+        type uint16 {
+          range "1..65535";
+        }
+        units "minutes";
+        description
+          "A session closed by the limit is restarted after this time.
+           Unset: it stays down until cleared.";
+      }
+      leaf count-rejected-routes {
+        type boolean;
+        description
+          "Routes refused by the import policy count too (needs
+           keep-pre-policy-routes). Unset: false.";
+      }
+    }
+    leaf advertised-prefix-limit {
+      type uint32 {
+        range "1..4294967295";
+      }
+      description
+        "Maximum number of routes sent to the peer. Unset: no limit.";
+    }
+  }
+
+  grouping peer-af-allow-own-as {
+    description
+      "Acceptance of routes that already carry this router's AS.";
+    leaf allow-own-as {
+      type union {
+        type uint8 {
+          range "1..10";
+        }
+        type enumeration {
+          enum origin {
+            description
+              "Accepted when this router's AS is the origin AS, in any
+               number.";
+          }
+        }
+      }
+      description
+        "Routes whose AS_PATH contains this router's AS up to this many
+         times are accepted. Unset: none (RFC 4271 loop detection).";
+    }
+    leaf allow-own-as-route-map {
+      type route-map-ref;
+      description
+        "allow-own-as applies only to routes this route-map permits.
+         Unset: all routes.";
+    }
+  }
+
+  grouping peer-af-reflection {
+    description
+      "Route reflection and route server roles.";
+    leaf route-reflector-client {
+      type boolean;
+      description
+        "The peer is a route reflector client (RFC 4456). iBGP only.
+         Unset: false.";
+    }
+    leaf route-server-client {
+      type boolean;
+      description
+        "The peer is a route server client (RFC 7947): routes are sent
+         without this router's AS and next hop. Unset: false.";
+    }
+  }
+
+  grouping peer-af-received-routes {
+    description
+      "Keeping received routes.";
+    leaf keep-pre-policy-routes {
+      type boolean;
+      description
+        "Routes are kept as received, before the import policy, so a
+         policy change applies without a route refresh. Unset: false.";
+    }
+  }
+
+  grouping peer-af-send-unchanged {
+    description
+      "Attributes passed on unchanged.";
+    container send-unchanged {
+      description
+        "Attributes of routes sent to the peer that this router leaves
+         as received. Unset leaves: false.";
+      leaf as-path {
+        type boolean;
+        description
+          "The AS_PATH is sent without this router's AS.";
+      }
+      leaf next-hop {
+        type boolean;
+        description
+          "The next hop is sent as received.";
+      }
+      leaf med {
+        type boolean;
+        description
+          "The MED is sent as received.";
+      }
+    }
+  }
+
+  grouping peer-af-dampening {
+    description
+      "Route flap dampening (RFC 2439) of routes from one peer.";
+    container dampening {
+      must "not(reuse-threshold or suppress-threshold or max-suppress-time)"
+         + " or (half-life and reuse-threshold and suppress-threshold"
+         + " and max-suppress-time)" {
+        error-message
+          "Set none, only half-life, or all four dampening parameters.";
+      }
+      description
+        "Dampening of the routes from this peer.";
+      leaf enabled {
+        type boolean;
+        description
+          "Routes from this peer are dampened. Unset: false.";
+      }
+      leaf half-life {
+        type uint8 {
+          range "1..45";
+        }
+        units "minutes";
+        description
+          "Time for the penalty to halve. Unset: 15.";
+      }
+      leaf reuse-threshold {
+        type uint16 {
+          range "1..20000";
+        }
+        description
+          "A suppressed route is used again below this penalty. Unset:
+           750.";
+      }
+      leaf suppress-threshold {
+        type uint16 {
+          range "1..20000";
+        }
+        description
+          "A route is suppressed above this penalty. Unset: 2000.";
+      }
+      leaf max-suppress-time {
+        type uint8 {
+          range "1..255";
+        }
+        units "minutes";
+        description
+          "Longest time a route stays suppressed. Unset: 4 times the
+           half-life.";
+      }
+    }
+  }
+
+  grouping peer-af-unicast {
+    description
+      "Settings of one family toward a peer, for the families that
+       carry routes to install: unicast, multicast, labeled unicast,
+       VPN and EVPN.";
+    uses peer-af-admin;
+    uses peer-af-route-maps;
+    uses peer-af-as-path-lists;
+    uses peer-af-prefix-limits;
+    uses peer-af-allow-own-as;
+    uses peer-af-reflection;
+    uses peer-af-received-routes;
+    uses peer-af-send-unchanged;
+    uses peer-af-dampening;
+
+    leaf unsuppress-route-map {
+      type route-map-ref;
+      description
+        "Routes suppressed by an aggregate's summary-only that this
+         route-map permits are still sent to the peer.";
+    }
+    container conditional-advertisement {
+      must "not(advertise-route-map) or (condition and condition-route-map)" {
+        error-message "A conditional advertisement needs condition and condition-route-map.";
+      }
+      description
+        "Routes permitted by advertise-route-map are sent to the peer
+         only while the condition holds (draft-ietf-idr-conditional-
+         advertisement).";
+      leaf advertise-route-map {
+        type route-map-ref;
+        description
+          "Routes whose advertisement depends on the condition.";
+      }
+      leaf condition {
+        type enumeration {
+          enum exist {
+            description
+              "Sent while condition-route-map matches a route in the
+               table.";
+          }
+          enum non-exist {
+            description
+              "Sent while condition-route-map matches no route.";
+          }
+        }
+        description
+          "When the routes are sent.";
+      }
+      leaf condition-route-map {
+        type route-map-ref;
+        description
+          "Route-map matched against the table.";
+      }
+    }
+    container addpath {
+      description
+        "Several paths per prefix (RFC 7911).";
+      leaf send {
+        type enumeration {
+          enum all {
+            description
+              "All paths.";
+          }
+          enum best-per-neighbor-as {
+            description
+              "The best path of each neighboring AS.";
+          }
+          enum best-selected {
+            description
+              "The best-selected-count best paths.";
+          }
+        }
+        description
+          "Paths sent to the peer. Unset: only the best path.";
+      }
+      leaf best-selected-count {
+        type uint8 {
+          range "1..6";
+        }
+        must "../send = 'best-selected'" {
+          error-message "best-selected-count needs send best-selected.";
+        }
+        description
+          "Number of paths for send best-selected.";
+      }
+      leaf receive {
+        type boolean;
+        description
+          "Several paths are accepted from the peer. Unset: true.";
+      }
+      leaf receive-paths-limit {
+        type uint16 {
+          range "1..65535";
+        }
+        description
+          "Paths per prefix the peer may send, announced in the
+           Paths-Limit capability (draft-ietf-idr-add-paths-
+           guidelines). Unset: no limit announced.";
+      }
+    }
+    leaf outbound-route-filter {
+      type enumeration {
+        enum send {
+          description
+            "This router sends its import prefix-list to the peer.";
+        }
+        enum receive {
+          description
+            "This router accepts the peer's prefix-list for the routes
+             it sends.";
+        }
+        enum both {
+          description
+            "Both.";
+        }
+      }
+      description
+        "Prefix-list based outbound route filtering (RFC 5291, RFC
+         5292). Unset: off.";
+    }
+    container next-hop-self {
+      description
+        "Routes sent to the peer carry this router's address as next
+         hop.";
+      leaf enabled {
+        type boolean;
+        description
+          "For routes from eBGP peers. Unset: false.";
+      }
+      leaf force {
+        type boolean;
+        description
+          "Also for reflected iBGP routes. Unset: false.";
+      }
+    }
+    leaf remove-private-as {
+      type enumeration {
+        enum if-only-private {
+          description
+            "Private AS numbers are removed when the AS_PATH holds only
+             private ones.";
+        }
+        enum all {
+          description
+            "All private AS numbers are removed.";
+        }
+        enum replace-if-only-private {
+          description
+            "As if-only-private, but replaced by this router's AS.";
+        }
+        enum replace-all {
+          description
+            "All private AS numbers are replaced by this router's AS.";
+        }
+      }
+      description
+        "Private AS numbers in routes sent to an eBGP peer. Unset: kept.";
+    }
+    leaf as-override {
+      type boolean;
+      description
+        "The peer's AS in routes sent to it is replaced by this router's
+         AS. Unset: false.";
+    }
+    container send-community {
+      description
+        "Communities sent to the peer. Unset leaves: true, except
+         extended-rpki.";
+      leaf standard {
+        type boolean;
+        description
+          "RFC 1997 communities.";
+      }
+      leaf extended {
+        type boolean;
+        description
+          "RFC 4360 extended communities.";
+      }
+      leaf large {
+        type boolean;
+        description
+          "RFC 8092 large communities.";
+      }
+      leaf extended-rpki {
+        type boolean;
+        description
+          "The origin validation state extended community (RFC 8097).
+           Unset: false.";
+      }
+    }
+    container default-originate {
+      description
+        "Send a default route to the peer.";
+      leaf enabled {
+        type boolean;
+        description
+          "A default route is sent. Unset: false.";
+      }
+      leaf route-map {
+        type route-map-ref;
+        description
+          "The default route is sent while this route-map matches a
+           route in the table, with its set actions applied. Unset:
+           always.";
+      }
+    }
+    leaf weight {
+      type uint16;
+      description
+        "Weight of routes from the peer, compared first in best path
+         selection. Unset: 0.";
+    }
+    container site-of-origin {
+      frr-cli:compact-form "route-origin";
+      description
+        "Route origin added to routes from the peer; routes carrying it
+         are not sent back to peers with the same site of origin (RFC
+         4360 section 5). Unset: none.";
+      uses frr-vpn-types:route-origin {
+        refine "type" {
+          mandatory false;
+        }
+      }
+    }
+    leaf upa {
+      type boolean;
+      description
+        "Unreachable prefix announcements are sent to the peer and the
+         D-bit of received ones is honored (draft-ietf-idr-
+         unreachable-prefix-announcement). Unset: false.";
+    }
+  }
+
+  grouping peer-af-ipv4-filters {
+    description
+      "Checks that the lists of an IPv4 family are IPv4 lists.";
+    uses peer-af-prefix-lists {
+      refine "import-prefix-list" {
+        must "/frr-filter:lib/frr-filter:prefix-list[frr-filter:type = 'ipv4']"
+           + "[frr-filter:name = current()]" {
+          error-message "Not an IPv4 prefix-list.";
+        }
+      }
+      refine "export-prefix-list" {
+        must "/frr-filter:lib/frr-filter:prefix-list[frr-filter:type = 'ipv4']"
+           + "[frr-filter:name = current()]" {
+          error-message "Not an IPv4 prefix-list.";
+        }
+      }
+      refine "import-access-list" {
+        must "/frr-filter:lib/frr-filter:access-list[frr-filter:type = 'ipv4']"
+           + "[frr-filter:name = current()]" {
+          error-message "Not an IPv4 access-list.";
+        }
+      }
+      refine "export-access-list" {
+        must "/frr-filter:lib/frr-filter:access-list[frr-filter:type = 'ipv4']"
+           + "[frr-filter:name = current()]" {
+          error-message "Not an IPv4 access-list.";
+        }
+      }
+    }
+  }
+
+  grouping peer-af-ipv6-filters {
+    description
+      "Checks that the lists of an IPv6 family are IPv6 lists.";
+    uses peer-af-prefix-lists {
+      refine "import-prefix-list" {
+        must "/frr-filter:lib/frr-filter:prefix-list[frr-filter:type = 'ipv6']"
+           + "[frr-filter:name = current()]" {
+          error-message "Not an IPv6 prefix-list.";
+        }
+      }
+      refine "export-prefix-list" {
+        must "/frr-filter:lib/frr-filter:prefix-list[frr-filter:type = 'ipv6']"
+           + "[frr-filter:name = current()]" {
+          error-message "Not an IPv6 prefix-list.";
+        }
+      }
+      refine "import-access-list" {
+        must "/frr-filter:lib/frr-filter:access-list[frr-filter:type = 'ipv6']"
+           + "[frr-filter:name = current()]" {
+          error-message "Not an IPv6 access-list.";
+        }
+      }
+      refine "export-access-list" {
+        must "/frr-filter:lib/frr-filter:access-list[frr-filter:type = 'ipv6']"
+           + "[frr-filter:name = current()]" {
+          error-message "Not an IPv6 access-list.";
+        }
+      }
+    }
+  }
+
+  grouping peer-af-unicast-encapsulation {
+    description
+      "SRv6 encapsulation of unicast routes.";
+    leaf encapsulation {
+      type enumeration {
+        enum srv6 {
+          description
+            "Routes sent to the peer carry an SRv6 SID.";
+        }
+        enum srv6-relax {
+          description
+            "Routes are sent with an SRv6 SID where one exists, and
+             without one otherwise.";
+        }
+      }
+      description
+        "SRv6 encapsulation of routes sent to the peer. Unset: none.";
+    }
+  }
+
+  grouping peer-af-vpn {
+    description
+      "Settings that only VPN families have.";
+    leaf accept-own {
+      type boolean;
+      description
+        "Routes this router originated that come back with the
+         ACCEPT_OWN community are accepted (RFC 7611). Unset: false.";
+    }
+    leaf encapsulation-srv6 {
+      type boolean;
+      description
+        "VPN routes sent to the peer may carry SRv6 encapsulation.
+         Unset: false.";
+    }
+    leaf encapsulation-mpls {
+      type boolean;
+      description
+        "VPN routes sent to the peer may carry MPLS labels. Unset: false.";
+    }
+  }
+
+  grouping peer-af-ipv6-next-hop {
+    description
+      "IPv6 next hop handling.";
+    leaf link-local-next-hop-unchanged {
+      type boolean;
+      description
+        "The link-local next hop of routes sent to the peer is left as
+         received. Unset: false.";
+    }
+  }
+
+  grouping peer-address-families {
+    description
+      "Per family settings of a neighbor or peer-group in any instance.";
+    container address-family {
+      description
+        "Settings per address family.";
+      container ipv4-unicast {
+        description
+          "IPv4 unicast (AFI 1, SAFI 1).";
+        uses peer-af-unicast;
+        uses peer-af-ipv4-filters;
+        uses peer-af-unicast-encapsulation;
+      }
+      container ipv4-multicast {
+        description
+          "IPv4 multicast (AFI 1, SAFI 2).";
+        uses peer-af-unicast;
+        uses peer-af-ipv4-filters;
+      }
+      container ipv4-labeled-unicast {
+        description
+          "IPv4 labeled unicast (AFI 1, SAFI 4, RFC 8277).";
+        uses peer-af-unicast;
+        uses peer-af-ipv4-filters;
+      }
+      container ipv6-unicast {
+        description
+          "IPv6 unicast (AFI 2, SAFI 1).";
+        uses peer-af-unicast;
+        uses peer-af-ipv6-filters;
+        uses peer-af-unicast-encapsulation;
+        uses peer-af-ipv6-next-hop;
+      }
+      container ipv6-multicast {
+        description
+          "IPv6 multicast (AFI 2, SAFI 2).";
+        uses peer-af-unicast;
+        uses peer-af-ipv6-filters;
+        uses peer-af-ipv6-next-hop;
+      }
+      container ipv6-labeled-unicast {
+        description
+          "IPv6 labeled unicast (AFI 2, SAFI 4).";
+        uses peer-af-unicast;
+        uses peer-af-ipv6-filters;
+        uses peer-af-ipv6-next-hop;
+      }
+    }
+  }
+
+  grouping peer-af-flowspec {
+    description
+      "Settings of a flowspec family toward a peer.";
+    uses peer-af-admin;
+    uses peer-af-route-maps;
+    uses peer-af-as-path-lists;
+    uses peer-af-reflection;
+    uses peer-af-received-routes;
+    uses peer-af-send-unchanged;
+    leaf import-prefix-list {
+      type prefix-list-ref;
+      description
+        "Flowspec rules received from the peer must pass this
+         prefix-list.";
+    }
+    leaf export-prefix-list {
+      type prefix-list-ref;
+      description
+        "Flowspec rules sent to the peer must pass this prefix-list.";
+    }
+  }
+
+  grouping peer-af-unreachability {
+    description
+      "Settings of an unreachability family toward a peer.";
+    uses peer-af-admin;
+    uses peer-af-route-maps;
+    uses peer-af-prefix-limits;
+    uses peer-af-allow-own-as;
+  }
+
+  grouping peer-base-address-families {
+    description
+      "Families that only neighbors of the base instance exchange.";
+    container ipv4-vpn {
+      description
+        "VPN-IPv4 (AFI 1, SAFI 128, RFC 4364).";
+      uses peer-af-unicast;
+      uses peer-af-ipv4-filters;
+      uses peer-af-vpn;
+    }
+    container ipv6-vpn {
+      description
+        "VPN-IPv6 (AFI 2, SAFI 128, RFC 4659).";
+      uses peer-af-unicast;
+      uses peer-af-ipv6-filters;
+      uses peer-af-vpn;
+      uses peer-af-ipv6-next-hop;
+    }
+    container ipv4-flowspec {
+      description
+        "IPv4 flowspec (AFI 1, SAFI 133, RFC 8955).";
+      uses peer-af-flowspec;
+    }
+    container ipv6-flowspec {
+      description
+        "IPv6 flowspec (AFI 2, SAFI 133, RFC 8956).";
+      uses peer-af-flowspec;
+    }
+    container ipv4-unreachability {
+      description
+        "IPv4 unreachability information (draft-tantsura-idr-
+         unreachability-safi).";
+      uses peer-af-unreachability;
+    }
+    container ipv6-unreachability {
+      description
+        "IPv6 unreachability information.";
+      uses peer-af-unreachability;
+    }
+    container l2vpn-evpn {
+      description
+        "EVPN (AFI 25, SAFI 70, RFC 7432).";
+      uses peer-af-unicast;
+      uses peer-af-prefix-lists;
+      leaf domain {
+        type leafref {
+          path "/frr-svc:services/frr-svc:domain/frr-svc:name";
+        }
+        description
+          "Service domain whose EVPN routes are exchanged with the peer.
+           Unset everywhere: the only domain (one domain is supported).";
+      }
+    }
+    container link-state {
+      description
+        "BGP-LS (AFI 16388, SAFI 71, RFC 9552).";
+      uses peer-af-admin;
+      uses peer-af-route-maps;
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Instance: address families                                          */
+  /* ------------------------------------------------------------------ */
+
+  grouping af-best-path {
+    description
+      "Route selection and RIB settings of one family.";
+    container maximum-paths {
+      description
+        "Equal-cost multipath.";
+      leaf ebgp {
+        type uint16 {
+          range "1..max";
+        }
+        description
+          "Paths from eBGP peers installed together. Unset: the build's
+           maximum.";
+      }
+      leaf ibgp {
+        type uint16 {
+          range "1..max";
+        }
+        description
+          "Paths from iBGP peers installed together. Unset: the build's
+           maximum.";
+      }
+      leaf ibgp-equal-cluster-length {
+        type boolean;
+        default "false";
+        description
+          "iBGP paths form a multipath only with equal CLUSTER_LIST
+           length.";
+      }
+    }
+    leaf rib-route-map {
+      type route-map-ref;
+      description
+        "Applied to routes before they are installed in the RIB, not to
+         routes sent to peers. Unset: none.";
+    }
+    container dampening {
+      must "not(reuse-threshold or suppress-threshold or max-suppress-time)"
+         + " or (half-life and reuse-threshold and suppress-threshold"
+         + " and max-suppress-time)" {
+        error-message
+          "Set none, only half-life, or all four dampening parameters.";
+      }
+      description
+        "Route flap dampening (RFC 2439) of all routes of the family.";
+      leaf enabled {
+        type boolean;
+        default "false";
+        description
+          "Routes are dampened.";
+      }
+      leaf half-life {
+        type uint8 {
+          range "1..45";
+        }
+        units "minutes";
+        default "15";
+        description
+          "Time for the penalty to halve.";
+      }
+      leaf reuse-threshold {
+        type uint16 {
+          range "1..20000";
+        }
+        description
+          "A suppressed route is used again below this penalty. Unset:
+           750.";
+      }
+      leaf suppress-threshold {
+        type uint16 {
+          range "1..50000";
+        }
+        description
+          "A route is suppressed above this penalty. Unset: 2000.";
+      }
+      leaf max-suppress-time {
+        type uint8 {
+          range "1..255";
+        }
+        units "minutes";
+        description
+          "Longest time a route stays suppressed. Unset: 4 times the
+           half-life.";
+      }
+    }
+  }
+
+  grouping af-distance {
+    description
+      "Administrative distance of BGP routes.";
+    container distance {
+      description
+        "Distances of BGP routes in the RIB.";
+      leaf external {
+        type uint8 {
+          range "1..255";
+        }
+        default "20";
+        description
+          "Routes from eBGP peers.";
+      }
+      leaf internal {
+        type uint8 {
+          range "1..255";
+        }
+        default "200";
+        description
+          "Routes from iBGP peers.";
+      }
+      leaf local {
+        type uint8 {
+          range "1..255";
+        }
+        default "200";
+        description
+          "Routes this router originates (network, aggregate,
+           redistribute).";
+      }
+    }
+  }
+
+  grouping af-distance-by-source {
+    description
+      "Distances by the address of the peer a route came from.";
+    list distance-by-source {
+      key "prefix";
+      description
+        "Routes from peers in this prefix get this distance.";
+      leaf prefix {
+        type inet:ip-prefix;
+        description
+          "Prefix of the peer addresses.";
+      }
+      leaf distance {
+        type uint8 {
+          range "1..255";
+        }
+        mandatory true;
+        description
+          "Administrative distance.";
+      }
+      leaf access-list {
+        type access-list-ref;
+        description
+          "Only routes this access-list permits. Unset: all routes.";
+      }
+    }
+  }
+
+  grouping af-originate-options {
+    description
+      "Options of a locally originated route.";
+    leaf route-map {
+      type route-map-ref;
+      description
+        "Sets the attributes of the route. Unset: none.";
+    }
+  }
+
+  grouping af-networks {
+    description
+      "Prefixes this router originates.";
+    list network {
+      key "prefix";
+      description
+        "A prefix originated into BGP. It is advertised only while the
+         RIB has a route for it if network-requires-rib-route is true.";
+      leaf prefix {
+        type inet:ip-prefix;
+        description
+          "The prefix, of the family of the enclosing container.";
+      }
+      uses af-originate-options;
+      leaf label-index {
+        type uint32 {
+          range "0..1048560";
+        }
+        description
+          "Segment Routing label index advertised with the prefix
+           (labeled unicast). Unset: none.";
+      }
+      leaf backdoor {
+        type boolean;
+        default "false";
+        description
+          "The prefix is installed with the local distance and not
+           advertised, so an IGP route is preferred over an eBGP one.
+           IPv4 only.";
+      }
+    }
+  }
+
+  grouping af-aggregates {
+    description
+      "Aggregate routes this router originates.";
+    list aggregate {
+      key "prefix";
+      description
+        "An aggregate route, originated while a more specific route of
+         the family exists.";
+      leaf prefix {
+        type inet:ip-prefix;
+        description
+          "The aggregate prefix, of the family of the enclosing
+           container.";
+      }
+      leaf as-set {
+        type boolean;
+        default "false";
+        description
+          "The AS_PATH of the aggregate holds an AS_SET of the
+           contributing routes' AS numbers.";
+      }
+      leaf summary-only {
+        type boolean;
+        default "false";
+        description
+          "The contributing routes are not advertised.";
+      }
+      leaf suppress-route-map {
+        type route-map-ref;
+        must "../summary-only = 'false'" {
+          error-message "summary-only and suppress-route-map exclude each other.";
+        }
+        description
+          "The contributing routes this route-map permits are not
+           advertised. Unset: none.";
+      }
+      uses af-originate-options;
+      leaf origin {
+        type enumeration {
+          enum igp {
+            description
+              "IGP.";
+          }
+          enum egp {
+            description
+              "EGP.";
+          }
+          enum incomplete {
+            description
+              "Incomplete.";
+          }
+        }
+        description
+          "ORIGIN of the aggregate. Unset: from the contributing routes.";
+      }
+      leaf matching-med-only {
+        type boolean;
+        default "false";
+        description
+          "Only routes with the same MED contribute.";
+      }
+      container unreachable-prefix-announcement {
+        description
+          "When a contributing route goes away, this router announces it
+           as unreachable (draft-ietf-idr-unreachable-prefix-
+           announcement).";
+        leaf enabled {
+          type boolean;
+          default "false";
+          description
+            "Unreachable prefix announcements are originated for the
+             contributing routes.";
+        }
+        leaf drop {
+          type boolean;
+          default "false";
+          description
+            "The announcements carry the D-bit: receivers install a
+             blackhole for the prefix.";
+        }
+        leaf maximum-routes {
+          type uint16 {
+            range "1..65535";
+          }
+          description
+            "Maximum announcements at once for this aggregate. Unset: no
+             limit.";
+        }
+      }
+    }
+  }
+
+  grouping af-redistribute {
+    description
+      "Routes of other protocols redistributed into BGP.";
+    list redistribute {
+      key "protocol";
+      description
+        "Routes of a protocol, of the family of the enclosing
+         container.";
+      leaf protocol {
+        type enumeration {
+          enum babel {
+            description
+              "Babel.";
+          }
+          enum connected {
+            description
+              "Connected subnets.";
+          }
+          enum eigrp {
+            description
+              "EIGRP.";
+          }
+          enum isis {
+            description
+              "IS-IS.";
+          }
+          enum kernel {
+            description
+              "Routes added by other programs to the kernel.";
+          }
+          enum local {
+            description
+              "Local host addresses.";
+          }
+          enum nhrp {
+            description
+              "NHRP.";
+          }
+          enum openfabric {
+            description
+              "OpenFabric.";
+          }
+          enum ospf {
+            description
+              "OSPFv2 (IPv4) or OSPFv3 (IPv6), the instance without a
+               number.";
+          }
+          enum rip {
+            description
+              "RIP (IPv4) or RIPng (IPv6).";
+          }
+          enum sharp {
+            description
+              "sharpd test routes.";
+          }
+          enum static {
+            description
+              "Static routes.";
+          }
+        }
+        description
+          "Protocol.";
+      }
+      uses af-redistribute-options;
+    }
+    list redistribute-ospf-instance {
+      key "instance";
+      description
+        "Routes of a numbered OSPF instance. IPv4 only.";
+      leaf instance {
+        type uint16 {
+          range "1..65535";
+        }
+        description
+          "OSPF instance number.";
+      }
+      uses af-redistribute-options;
+    }
+    list redistribute-table {
+      key "table-id";
+      description
+        "Routes of a kernel routing table, as routes of protocol table.";
+      leaf table-id {
+        type uint16 {
+          range "1..65535";
+        }
+        description
+          "Kernel table.";
+      }
+      uses af-redistribute-options;
+    }
+    list redistribute-table-direct {
+      key "table-id";
+      description
+        "Routes of a kernel routing table, keeping their next hops and
+         protocol.";
+      leaf table-id {
+        type uint16 {
+          range "1..65535";
+        }
+        description
+          "Kernel table.";
+      }
+      uses af-redistribute-options;
+    }
+  }
+
+  grouping af-redistribute-options {
+    description
+      "Options of a redistribution.";
+    leaf metric {
+      type uint32;
+      description
+        "MED of the redistributed routes. Unset: the protocol's metric.";
+    }
+    leaf route-map {
+      type route-map-ref;
+      description
+        "Selects and changes the redistributed routes. Unset: all.";
+    }
+  }
+
+  grouping af-unreachable-prefix-announcement {
+    description
+      "Unreachable prefix announcements of the family.";
+    container unreachable-prefix-announcement {
+      description
+        "Announcements of prefixes that became unreachable (draft-ietf-
+         idr-unreachable-prefix-announcement), beyond the aggregates'.";
+      leaf originate-for-all-prefixes {
+        type boolean;
+        default "false";
+        description
+          "Announcements are originated for every unreachable prefix,
+           not only below an aggregate.";
+      }
+      leaf maximum-routes {
+        type uint32 {
+          range "1..4294967295";
+        }
+        description
+          "Maximum announcements of the family at once. Unset: no
+           limit.";
+      }
+      leaf drop {
+        type boolean;
+        default "false";
+        description
+          "The announcements carry the D-bit: receivers install a
+           blackhole for the prefix.";
+      }
+    }
+  }
+
+  grouping af-vpn-leaking {
+    description
+      "Route leaking between this instance's unicast table, the VPN
+       table of the base instance and other instances.";
+    container vpn-leaking {
+      description
+        "Leaking of routes of this family.";
+      leaf export-to-vpn {
+        type boolean;
+        default "false";
+        description
+          "Routes of this table are exported to the base instance's VPN
+           table with export-route-distinguisher and export-route-target.";
+      }
+      leaf import-from-vpn {
+        type boolean;
+        default "false";
+        description
+          "VPN routes carrying an import-route-target are imported into
+           this table.";
+      }
+      container export-route-distinguisher {
+        frr-cli:compact-form "route-distinguisher";
+        description
+          "RD of the exported routes. Unset: automatic, the router ID and
+           an index. Two instances must not export with the same RD
+           (RFC 4364 section 4.2): a commit with the same RD on two
+           tenants is refused.";
+        uses frr-vpn-types:route-distinguisher {
+          refine "type" {
+            mandatory false;
+          }
+        }
+      }
+      container export-route-target {
+        frr-cli:compact-form "route-target";
+        description
+          "Route targets added to exported routes.";
+        uses frr-vpn-types:route-target-set;
+      }
+      container import-route-target {
+        frr-cli:compact-form "route-target";
+        description
+          "A VPN route carrying any of these is imported.";
+        uses frr-vpn-types:route-target-set;
+      }
+      leaf export-route-map {
+        type route-map-ref;
+        description
+          "Applied to routes exported to the VPN table. Unset: none.";
+      }
+      leaf import-route-map {
+        type route-map-ref;
+        description
+          "Applied to routes imported from the VPN table or from other
+           instances (import-from-instance). Unset: none.";
+      }
+      leaf export-next-hop {
+        type inet:ip-address-no-zone;
+        description
+          "Next hop of exported routes. Unset: this router's address
+           toward the VPN peers.";
+      }
+      leaf export-label {
+        type union {
+          type mpls-label;
+          type enumeration {
+            enum auto {
+              description
+                "Allocated from zebra's label manager.";
+            }
+          }
+        }
+        description
+          "MPLS label of exported routes. Unset: no label.";
+      }
+      leaf export-label-allocation {
+        type enumeration {
+          enum per-vrf {
+            description
+              "One label for all routes of the instance.";
+          }
+          enum per-next-hop {
+            description
+              "One label per next hop of the exported routes.";
+          }
+        }
+        default "per-vrf";
+        description
+          "How export-label auto allocates labels.";
+      }
+      leaf export-srv6-sid {
+        type srv6-sid-allocation;
+        description
+          "SRv6 SID of exported routes of this family. Unset: none, or
+           the instance's srv6/vpn-sid. Excludes the instance's
+           srv6/vpn-sid.";
+      }
+      container flowspec-redirect-import-route-target {
+        frr-cli:compact-form "route-target";
+        description
+          "Flowspec rules whose redirect action names one of these route
+           targets redirect into this instance.";
+        uses frr-vpn-types:route-target-set;
+      }
+      list import-from-instance {
+        key "instance";
+        description
+          "Routes of another instance's table of the same family are
+           imported directly, without the VPN table.";
+        leaf instance {
+          type union {
+            type enumeration {
+              enum base {
+                description
+                  "The base instance.";
+              }
+            }
+            type leafref {
+              path "/frr-svc:services/frr-svc:l3vpn/frr-svc:name";
+            }
+          }
+          description
+            "The instance: base or an l3vpn.";
+        }
+      }
+    }
+  }
+
+  grouping af-unicast-common {
+    description
+      "Settings of a unicast, multicast or labeled unicast family of an
+       instance.";
+    uses af-networks;
+    uses af-aggregates;
+    uses af-best-path;
+    uses af-distance;
+  }
+
+  grouping af-srv6-sid-export {
+    description
+      "SRv6 SID of unicast routes of the base instance.";
+    container srv6-sid-export {
+      description
+        "Unicast routes of the base instance are advertised with an SRv6
+         SID (RFC 9252 section 5, global table).";
+      leaf sid {
+        type srv6-sid-allocation;
+        description
+          "The SID. Unset: none.";
+      }
+      leaf behavior-dt46 {
+        type boolean;
+        default "false";
+        description
+          "One End.DT46 SID for IPv4 and IPv6; both families must then
+           set the same sid.";
+      }
+      leaf route-map {
+        type route-map-ref;
+        description
+          "Only routes this route-map permits get the SID. Unset: all.";
+      }
+    }
+  }
+
+  grouping af-ipv6-next-hop {
+    description
+      "IPv6 next hop choice.";
+    leaf prefer-global-next-hop {
+      type boolean;
+      default "false";
+      description
+        "Of a route's global and link-local next hops the global one is
+         installed.";
+    }
+  }
+
+  grouping instance-address-families {
+    description
+      "Families of any instance.";
+    container address-family {
+      description
+        "Settings per address family.";
+      container ipv4-unicast {
+        description
+          "IPv4 unicast.";
+        uses af-unicast-common;
+        uses af-redistribute;
+        uses af-distance-by-source;
+        uses af-vpn-leaking;
+        uses af-unreachable-prefix-announcement;
+      }
+      container ipv4-multicast {
+        description
+          "IPv4 multicast.";
+        uses af-unicast-common;
+        uses af-distance-by-source;
+      }
+      container ipv4-labeled-unicast {
+        description
+          "IPv4 labeled unicast.";
+        uses af-unicast-common;
+      }
+      container ipv6-unicast {
+        description
+          "IPv6 unicast.";
+        uses af-unicast-common;
+        uses af-redistribute;
+        uses af-distance-by-source;
+        uses af-vpn-leaking;
+        uses af-unreachable-prefix-announcement;
+        uses af-ipv6-next-hop;
+      }
+      container ipv6-multicast {
+        description
+          "IPv6 multicast.";
+        uses af-unicast-common;
+        uses af-distance-by-source;
+        uses af-ipv6-next-hop;
+      }
+      container ipv6-labeled-unicast {
+        description
+          "IPv6 labeled unicast.";
+        uses af-unicast-common;
+        uses af-ipv6-next-hop;
+      }
+    }
+  }
+
+  grouping vpn-static-routes {
+    description
+      "Static VPN routes originated by this router.";
+    container network {
+      description
+        "VPN routes, keyed by route distinguisher and prefix, one list
+         per RD type. The prefix is of the family of the enclosing
+         container.";
+      list rd-as2 {
+        key "administrator assigned-number prefix";
+        description
+          "Routes with a type 0 RD.";
+        leaf administrator {
+          type uint16;
+          description
+            "AS of the RD.";
+        }
+        leaf assigned-number {
+          type uint32;
+          description
+            "Assigned number of the RD.";
+        }
+        uses vpn-static-route;
+      }
+      list rd-ipv4 {
+        key "administrator assigned-number prefix";
+        description
+          "Routes with a type 1 RD.";
+        leaf administrator {
+          type inet:ipv4-address-no-zone;
+          description
+            "Address of the RD.";
+        }
+        leaf assigned-number {
+          type uint16;
+          description
+            "Assigned number of the RD.";
+        }
+        uses vpn-static-route;
+      }
+      list rd-as4 {
+        key "administrator assigned-number prefix";
+        description
+          "Routes with a type 2 RD.";
+        leaf administrator {
+          type uint32;
+          description
+            "AS of the RD.";
+        }
+        leaf assigned-number {
+          type uint16;
+          description
+            "Assigned number of the RD.";
+        }
+        uses vpn-static-route;
+      }
+    }
+  }
+
+  grouping vpn-static-route {
+    description
+      "Prefix and attributes of a static VPN route.";
+    leaf prefix {
+      type inet:ip-prefix;
+      description
+        "The prefix.";
+    }
+    leaf label {
+      type mpls-label;
+      mandatory true;
+      description
+        "MPLS label of the route.";
+    }
+    leaf route-map {
+      type route-map-ref;
+      description
+        "Sets the attributes of the route. Unset: none.";
+    }
+  }
+
+  grouping vpn-af {
+    description
+      "Settings of a VPN family of the base instance.";
+    uses vpn-static-routes;
+    uses af-best-path;
+    uses af-distance;
+    leaf retain-all-vpn-routes {
+      type boolean;
+      default "true";
+      description
+        "Received VPN routes are kept even when no local instance
+         imports any of their route targets. false: they are dropped,
+         and a route refresh fetches them when an import is added.";
+    }
+  }
+
+  grouping flowspec-af {
+    description
+      "Settings of a flowspec family of the base instance.";
+    leaf-list install-interface {
+      type interface-name-ref;
+      description
+        "Flowspec rules are installed only for traffic arriving on these
+         interfaces. Empty: all interfaces.";
+    }
+  }
+
+  grouping base-address-families {
+    description
+      "Families only the base instance has.";
+    container ipv4-vpn {
+      description
+        "VPN-IPv4 table.";
+      uses vpn-af;
+    }
+    container ipv6-vpn {
+      description
+        "VPN-IPv6 table.";
+      uses vpn-af;
+      uses af-ipv6-next-hop;
+    }
+    container ipv4-flowspec {
+      description
+        "IPv4 flowspec.";
+      uses flowspec-af;
+    }
+    container ipv6-flowspec {
+      description
+        "IPv6 flowspec.";
+      uses flowspec-af;
+    }
+    container link-state {
+      description
+        "BGP-LS.";
+      container distribute-fabric-topology {
+        description
+          "The BGP fabric topology (sessions as links, routers as nodes)
+           is advertised as BGP-LS routes (draft-ietf-idr-bgp-ls-bgp-
+           only-fabric).";
+        leaf enabled {
+          type boolean;
+          default "false";
+          description
+            "The topology is advertised.";
+        }
+        leaf instance-id {
+          type uint64;
+          default "0";
+          description
+            "BGP-LS instance identifier of the routes (RFC 9552 section
+             5.2).";
+        }
+      }
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Instance                                                             */
+  /* ------------------------------------------------------------------ */
+
+  grouping neighbor-af-default {
+    description
+      "Instance default of a neighbor's per family admin-state.";
+    leaf admin-state {
+      type frr-svc:admin-state;
+      default "disable";
+      description
+        "Whether neighbors exchange the family unless their peer-group
+         or they set it.";
+    }
+  }
+
+  grouping neighbor-defaults {
+    description
+      "Instance values of the neighbor settings at the same relative
+       paths, used where neither a neighbor nor its peer-group sets
+       them.";
+    container neighbor-defaults {
+      description
+        "Values for every neighbor of the instance.";
+      leaf admin-state {
+        type frr-svc:admin-state;
+        default "enable";
+        description
+          "disable: every neighbor that does not enable itself or by its
+           peer-group stays shut down, for a router that must not peer
+           before it is checked.";
+      }
+      leaf enforce-first-as {
+        type boolean;
+        frr-def:profile "frr-def:traditional" {
+          frr-def:value "true";
+          frr-def:before "9.1" {
+            frr-def:value "false";
+          }
+        }
+        description
+          "See neighbor enforce-first-as. Profile default: true
+           (configurations from FRR before 9.1: false).";
+      }
+      container timers {
+        description
+          "Session timers.";
+        leaf keepalive {
+          type uint16;
+          units "seconds";
+          frr-def:profile "frr-def:traditional" {
+            frr-def:value "60";
+          }
+          frr-def:profile "frr-def:datacenter" {
+            frr-def:value "3";
+          }
+          description
+            "See neighbor timers/keepalive. Profile default: traditional
+             60, datacenter 3.";
+        }
+        leaf holdtime {
+          type uint16 {
+            range "0 | 3..65535";
+          }
+          units "seconds";
+          frr-def:profile "frr-def:traditional" {
+            frr-def:value "180";
+          }
+          frr-def:profile "frr-def:datacenter" {
+            frr-def:value "9";
+          }
+          description
+            "See neighbor timers/holdtime. Profile default: traditional
+             180, datacenter 9.";
+        }
+        leaf connect-retry {
+          type uint16 {
+            range "1..65535";
+          }
+          units "seconds";
+          frr-def:profile "frr-def:traditional" {
+            frr-def:value "30";
+          }
+          frr-def:profile "frr-def:datacenter" {
+            frr-def:value "10";
+          }
+          description
+            "See neighbor timers/connect-retry. Profile default:
+             traditional 30, datacenter 10.";
+        }
+      }
+      container capability {
+        description
+          "Capabilities.";
+        leaf dynamic {
+          type boolean;
+          frr-def:profile "frr-def:traditional" {
+            frr-def:value "false";
+          }
+          frr-def:profile "frr-def:datacenter" {
+            frr-def:value "true";
+          }
+          description
+            "See neighbor capability/dynamic. Profile default:
+             traditional false, datacenter true.";
+        }
+        leaf software-version {
+          type boolean;
+          frr-def:profile "frr-def:traditional" {
+            frr-def:value "false";
+          }
+          frr-def:profile "frr-def:datacenter" {
+            frr-def:value "true";
+          }
+          description
+            "See neighbor capability/software-version. Profile default:
+             traditional false, datacenter true.";
+        }
+        leaf software-version-latest-encoding {
+          type boolean;
+          default "false";
+          description
+            "See neighbor capability/software-version-latest-encoding.";
+        }
+        leaf link-local-next-hop {
+          type boolean;
+          default "false";
+          description
+            "See neighbor capability/link-local-next-hop.";
+        }
+      }
+      container address-family {
+        description
+          "Families neighbors exchange.";
+        container ipv4-unicast {
+          description
+            "IPv4 unicast.";
+          uses neighbor-af-default {
+            refine "admin-state" {
+              default "enable";
+            }
+          }
+        }
+        container ipv4-multicast {
+          description
+            "IPv4 multicast.";
+          uses neighbor-af-default;
+        }
+        container ipv4-labeled-unicast {
+          description
+            "IPv4 labeled unicast.";
+          uses neighbor-af-default;
+        }
+        container ipv6-unicast {
+          description
+            "IPv6 unicast.";
+          uses neighbor-af-default;
+        }
+        container ipv6-multicast {
+          description
+            "IPv6 multicast.";
+          uses neighbor-af-default;
+        }
+        container ipv6-labeled-unicast {
+          description
+            "IPv6 labeled unicast.";
+          uses neighbor-af-default;
+        }
+      }
+    }
+  }
+
+  grouping graceful-restart-timers {
+    description
+      "Graceful restart settings that exist for one instance and for all
+       instances.";
+    leaf preserve-forwarding-state {
+      type boolean;
+      description
+        "The F-bit is set: this router keeps forwarding while it
+         restarts.";
+    }
+    leaf restart-time {
+      type uint16 {
+        range "0..4095";
+      }
+      units "seconds";
+      description
+        "Restart time announced to peers.";
+    }
+    leaf stale-path-time {
+      type uint16 {
+        range "1..4095";
+      }
+      units "seconds";
+      description
+        "How long the routes of a restarting peer are kept.";
+    }
+    leaf select-defer-time {
+      type uint16 {
+        range "0..3600";
+      }
+      units "seconds";
+      description
+        "How long best path selection waits for End-of-RIB after this
+         router restarted.";
+    }
+    leaf rib-stale-time {
+      type uint16 {
+        range "1..3600";
+      }
+      units "seconds";
+      description
+        "How long zebra keeps the routes of this router after it
+         restarted.";
+    }
+  }
+
+  grouping instance-wide-timers {
+    description
+      "Settings that exist for one instance and for all instances.";
+    container update-delay {
+      description
+        "After startup, best path selection and updates wait until the
+         peers sent End-of-RIB or this time passed.";
+      leaf maximum-delay {
+        type uint16 {
+          range "0..3600";
+        }
+        units "seconds";
+        description
+          "Longest wait. Unset or 0: no delay.";
+      }
+      leaf establish-wait {
+        type uint16 {
+          range "1..3600";
+        }
+        units "seconds";
+        must "not(../maximum-delay) or . <= ../maximum-delay" {
+          error-message "establish-wait must not exceed maximum-delay.";
+        }
+        description
+          "How long to wait for peers to establish. Unset:
+           maximum-delay.";
+      }
+    }
+    leaf advertisement-delay {
+      type uint16 {
+        range "1..3600";
+      }
+      units "seconds";
+      description
+        "Routes are advertised only this long after the first peer
+         established. Unset: no delay.";
+    }
+    leaf advertise-after-fib-install {
+      type boolean;
+      description
+        "Routes are advertised only after zebra installed them in the
+         forwarding table.";
+    }
+    leaf advertise-after-fib-install-delay {
+      type uint16 {
+        range "0..10000";
+      }
+      units "milliseconds";
+      description
+        "Wait after the installation before routes are advertised.";
+    }
+    leaf graceful-shutdown {
+      type boolean;
+      description
+        "All routes carry the GRACEFUL_SHUTDOWN community and get local
+         preference 0 (RFC 8326), to drain traffic before maintenance.";
+    }
+    leaf router-advertisement-on-interface-neighbors {
+      type boolean;
+      description
+        "zebra sends IPv6 router advertisements on the interfaces of
+         interface neighbors, so the peers learn this router's
+         link-local address.";
+    }
+  }
+
+  grouping bgp-instance {
+    description
+      "A BGP instance: the base instance or a tenant's.";
+
+    leaf autonomous-system {
+      type as-number;
+      frr-cli:compact-form "as-number";
+      description
+        "AS of the instance.";
+    }
+
+    leaf as-notation {
+      type enumeration {
+        enum plain {
+          description
+            "Decimal.";
+        }
+        enum dot {
+          description
+            "asdot: '<high>.<low>' above 65535, decimal below (RFC
+             5396).";
+        }
+        enum dot-plus {
+          description
+            "asdot+: '<high>.<low>' for every AS.";
+        }
+      }
+      default "plain";
+      description
+        "How the AS numbers of this instance are shown and accepted in
+         the CLI. They are stored as numbers.";
+    }
+
+    leaf router-id {
+      type yang:dotted-quad;
+      description
+        "BGP identifier. Unset: chosen by zebra from the instance's
+         addresses.";
+    }
+
+    leaf admin-state {
+      type frr-svc:admin-state;
+      default "enable";
+      description
+        "disable: every session of the instance is shut down and the
+         configuration kept.";
+    }
+
+    leaf shutdown-message {
+      type string {
+        length "1..255";
+      }
+      description
+        "Text sent in the Cease NOTIFICATION to every peer when the
+         instance is shut down (RFC 9003). Unset: none.";
+    }
+
+    leaf shutdown-sends-notification {
+      type boolean;
+      default "true";
+      description
+        "When the instance is shut down the peers get a Cease
+         NOTIFICATION. false: the sessions are dropped silently, so the
+         peers keep the routes until their hold timer expires or
+         graceful restart takes over, for a high-availability standby
+         that takes over the peerings.";
+    }
+
+    uses neighbor-defaults;
+
+    leaf minimum-holdtime {
+      type uint16 {
+        range "1..65535";
+      }
+      units "seconds";
+      description
+        "A peer that proposes a shorter hold time is refused (RFC 4271
+         section 6.2 allows it). Unset: any.";
+    }
+
+    leaf ebgp-requires-policy {
+      type boolean;
+      frr-def:profile "frr-def:traditional" {
+        frr-def:value "true";
+        frr-def:before "7.4" {
+          frr-def:value "false";
+        }
+      }
+      frr-def:profile "frr-def:datacenter" {
+        frr-def:value "false";
+      }
+      description
+        "eBGP sessions exchange no routes without an import and an export
+         policy (RFC 8212). Profile default: traditional true
+         (configurations from FRR before 7.4: false), datacenter false.";
+    }
+
+    leaf log-neighbor-state-changes {
+      type boolean;
+      frr-def:profile "frr-def:traditional" {
+        frr-def:value "false";
+      }
+      frr-def:profile "frr-def:datacenter" {
+        frr-def:value "true";
+      }
+      description
+        "Session state changes are logged. Profile default: traditional
+         false, datacenter true.";
+    }
+
+    container display {
+      description
+        "Show output of the instance.";
+      leaf peer-hostname {
+        type boolean;
+        frr-def:profile "frr-def:traditional" {
+          frr-def:value "false";
+        }
+        frr-def:profile "frr-def:datacenter" {
+          frr-def:value "true";
+        }
+        description
+          "Peers are shown by the hostname they announce. Profile
+           default: traditional false, datacenter true.";
+      }
+      leaf next-hop-hostname {
+        type boolean;
+        frr-def:profile "frr-def:traditional" {
+          frr-def:value "false";
+        }
+        frr-def:profile "frr-def:datacenter" {
+          frr-def:value "true";
+        }
+        description
+          "Next hops are shown by the hostname of the peer. Profile
+           default: traditional false, datacenter true.";
+      }
+    }
+
+    leaf default-local-preference {
+      type uint32;
+      default "100";
+      description
+        "LOCAL_PREF of routes that have none.";
+    }
+
+    leaf network-requires-rib-route {
+      type boolean;
+      frr-def:profile "frr-def:traditional" {
+        frr-def:value "true";
+        frr-def:before "7.4" {
+          frr-def:value "false";
+        }
+      }
+      frr-def:profile "frr-def:datacenter" {
+        frr-def:value "true";
+      }
+      description
+        "A network prefix is advertised only while the RIB has a route
+         for it. Profile default: true (configurations from FRR before
+         7.4: false).";
+    }
+
+    leaf suppress-duplicate-updates {
+      type boolean;
+      frr-def:profile "frr-def:traditional" {
+        frr-def:value "true";
+        frr-def:before "7.6" {
+          frr-def:value "false";
+        }
+      }
+      description
+        "An UPDATE equal to the last one sent for a route is not sent
+         again. Profile default: true (configurations from FRR before
+         7.6: false).";
+    }
+
+    leaf reject-as-sets {
+      type boolean;
+      default "true";
+      description
+        "Routes whose AS_PATH holds an AS_SET or AS_CONFED_SET are
+         treated as withdrawn (RFC 9774).";
+    }
+
+    leaf send-hard-reset-on-administrative-reset {
+      type boolean;
+      frr-def:profile "frr-def:traditional" {
+        frr-def:value "true";
+        frr-def:before "8.3" {
+          frr-def:value "false";
+        }
+      }
+      description
+        "A clear of a session sends the Hard Reset Cease subcode, so the
+         peer drops the routes even with graceful restart (RFC 8538
+         section 3). Profile default: true (configurations from FRR
+         before 8.3: false).";
+    }
+
+    leaf fast-external-failover {
+      type boolean;
+      default "true";
+      description
+        "A session to a directly connected eBGP peer goes down at once
+         when the interface goes down.";
+    }
+
+    leaf fast-convergence {
+      type boolean;
+      default "false";
+      description
+        "A session goes down at once when its peer address becomes
+         unreachable.";
+    }
+
+    leaf accept-martian-next-hop {
+      type boolean;
+      default "false";
+      description
+        "Routes with a martian next hop (for example 0.0.0.0/8 or
+         127.0.0.0/8) are accepted.";
+    }
+
+    leaf ebgp-next-hop-connected-check {
+      type boolean;
+      default "true";
+      description
+        "Routes from single-hop eBGP peers are used only when their next
+         hop is on a connected subnet. false: the check is skipped for
+         all peers, the per neighbor connected-check governs only the
+         session.";
+    }
+
+    leaf use-underlay-next-hop-weight {
+      type boolean;
+      default "false";
+      description
+        "zebra weighs the resolved next hops of a route by the weights of
+         the underlay routes instead of the link bandwidth.";
+    }
+
+    leaf labeled-unicast-explicit-null {
+      type enumeration {
+        enum ipv4 {
+          description
+            "IPv4 labeled unicast.";
+        }
+        enum ipv6 {
+          description
+            "IPv6 labeled unicast.";
+        }
+        enum both {
+          description
+            "Both families.";
+        }
+      }
+      description
+        "Local routes are advertised with the explicit null label
+         instead of implicit null (RFC 3032). Unset: implicit null.";
+    }
+
+    container route-reflection {
+      description
+        "Route reflection (RFC 4456).";
+      leaf cluster-id {
+        type yang:dotted-quad;
+        description
+          "CLUSTER_ID. Unset: the router ID.";
+      }
+      leaf client-to-client {
+        type boolean;
+        default "true";
+        description
+          "Routes from a client are reflected to the other clients.
+           false: the clients are fully meshed.";
+      }
+      leaf apply-outbound-set-actions {
+        type boolean;
+        default "false";
+        description
+          "The set actions of an export route-map change reflected
+           routes. false: reflected routes keep their attributes (RFC
+           4456 section 8).";
+      }
+    }
+
+    container confederation {
+      description
+        "AS confederation (RFC 5065).";
+      leaf identifier {
+        type as-number;
+        frr-cli:compact-form "as-number";
+        description
+          "AS the confederation shows to the outside. Unset: no
+           confederation.";
+      }
+      leaf-list member-as {
+        type as-number;
+        frr-cli:compact-form "as-number";
+        description
+          "Member ASes of the confederation besides this instance's.";
+      }
+    }
+
+    container best-path {
+      description
+        "Best path selection.";
+      leaf compare-as-path-length {
+        type boolean;
+        default "true";
+        description
+          "A shorter AS_PATH wins. false: the length is ignored.";
+      }
+      leaf include-confederation-in-as-path-length {
+        type boolean;
+        default "false";
+        description
+          "Confederation segments count in the AS_PATH length.";
+      }
+      leaf compare-router-id {
+        type boolean;
+        default "false";
+        description
+          "Between eBGP paths the lower router ID wins, not the older
+           path.";
+      }
+      leaf use-imported-attributes {
+        type boolean;
+        default "false";
+        description
+          "Routes imported from another instance are compared on their
+           attributes after the import, not on the original ones.";
+      }
+      leaf prefer-mpls-over-srv6 {
+        type boolean;
+        default "false";
+        description
+          "Between otherwise equal VPN paths the MPLS path wins over the
+           SRv6 path.";
+      }
+      leaf compare-aigp {
+        type boolean;
+        default "false";
+        description
+          "The AIGP metric is compared (RFC 7311 section 4).";
+      }
+      container med {
+        description
+          "MED comparison.";
+        leaf always-compare {
+          type boolean;
+          default "false";
+          description
+            "MEDs are compared between paths from different neighbor
+             ASes.";
+        }
+        leaf deterministic {
+          type boolean;
+          frr-def:profile "frr-def:traditional" {
+            frr-def:value "false";
+          }
+          frr-def:profile "frr-def:datacenter" {
+            frr-def:value "true";
+          }
+          description
+            "Paths are grouped by neighbor AS before MEDs are compared,
+             so the result does not depend on arrival order. Profile
+             default: traditional false, datacenter true.";
+        }
+        leaf compare-confederation-paths {
+          type boolean;
+          default "false";
+          description
+            "MEDs are compared between paths from confederation peers.";
+        }
+        leaf missing-as-worst {
+          type boolean;
+          default "false";
+          description
+            "A path without MED is compared as if its MED were the
+             highest. false: as 0.";
+        }
+      }
+      container multipath {
+        description
+          "Which paths form a multipath.";
+        leaf allow-different-neighbor-as {
+          type boolean;
+          default "false";
+          description
+            "Paths with equal AS_PATH length from different neighbor
+             ASes form a multipath.";
+        }
+        leaf generate-as-set {
+          type boolean;
+          default "false";
+          description
+            "With allow-different-neighbor-as: the multipath route's
+             AS_PATH holds an AS_SET of the paths' ASes.";
+        }
+        leaf allow-ebgp-and-ibgp {
+          type boolean;
+          default "false";
+          description
+            "eBGP and iBGP paths form one multipath.";
+        }
+      }
+      leaf link-bandwidth {
+        type enumeration {
+          enum ignore {
+            description
+              "The link bandwidth is not used for weights.";
+          }
+          enum skip-missing {
+            description
+              "Paths without link bandwidth are left out, the others
+               are weighted.";
+          }
+          enum default-weight-for-missing {
+            description
+              "Paths without link bandwidth get weight 1.";
+          }
+        }
+        description
+          "Weighted multipath by the link bandwidth extended community.
+           Unset: weights are used only when every path has a link
+           bandwidth.";
+      }
+    }
+
+    container graceful-restart {
+      description
+        "Graceful restart (RFC 4724) of the instance. Unset leaves: the
+         value under all-instances.";
+      leaf mode {
+        type enumeration {
+          enum restarter {
+            description
+              "This router may restart gracefully and helps its peers.";
+          }
+          enum helper {
+            description
+              "This router only helps its peers restart.";
+          }
+          enum disable {
+            description
+              "No graceful restart.";
+          }
+        }
+        description
+          "Mode of the instance, also the mode of every neighbor that
+           does not set its own.";
+      }
+      uses graceful-restart-timers;
+      leaf notification {
+        type boolean;
+        frr-def:profile "frr-def:traditional" {
+          frr-def:value "true";
+          frr-def:before "8.3" {
+            frr-def:value "false";
+          }
+        }
+        description
+          "Graceful restart also covers NOTIFICATION messages (N-bit,
+           RFC 8538). Profile default: true (configurations from FRR
+           before 8.3: false).";
+      }
+      leaf send-end-of-rib {
+        type boolean;
+        default "true";
+        description
+          "End-of-RIB markers are sent to peers.";
+      }
+      leaf long-lived-stale-time {
+        type uint32 {
+          range "1..16777215";
+        }
+        units "seconds";
+        description
+          "Long-lived graceful restart (RFC 9494) stale time. Unset: no
+           long-lived graceful restart.";
+      }
+    }
+
+    uses instance-wide-timers;
+
+    container tcp-keepalive {
+      must "not(idle or interval or probes) or (idle and interval and probes)" {
+        error-message "tcp-keepalive needs idle, interval and probes together.";
+      }
+      description
+        "TCP keepalive on the sessions' sockets. Unset: off.";
+      leaf idle {
+        type uint16 {
+          range "1..65535";
+        }
+        units "seconds";
+        description
+          "Idle time before the first probe.";
+      }
+      leaf interval {
+        type uint16 {
+          range "1..65535";
+        }
+        units "seconds";
+        description
+          "Time between probes.";
+      }
+      leaf probes {
+        type uint8 {
+          range "1..30";
+        }
+        description
+          "Unanswered probes before the connection is closed.";
+      }
+    }
+
+    container max-med {
+      description
+        "Routes are advertised with a high MED so peers avoid this
+         router.";
+      leaf administrative {
+        type boolean;
+        default "false";
+        description
+          "The high MED is advertised until set to false.";
+      }
+      leaf administrative-med {
+        type uint32;
+        default "4294967294";
+        description
+          "MED advertised by administrative.";
+      }
+      leaf on-startup-period {
+        type uint32 {
+          range "5..86400";
+        }
+        units "seconds";
+        description
+          "The high MED is advertised this long after startup. Unset:
+           not on startup.";
+      }
+      leaf on-startup-med {
+        type uint32;
+        default "4294967294";
+        description
+          "MED advertised after startup.";
+      }
+    }
+
+    container default-originate {
+      description
+        "Default routes sent by neighbor default-originate.";
+      leaf evaluation-interval {
+        type uint16;
+        units "seconds";
+        default "5";
+        description
+          "How often the route-maps of default-originate are evaluated.";
+      }
+      leaf set-only-route-map {
+        type enumeration {
+          enum require-route {
+            description
+              "The default route is sent only while the table holds a
+               route, to which the route-map is applied.";
+          }
+          enum unconditional {
+            description
+              "The default route is sent always, with the set actions
+               applied.";
+          }
+        }
+        default "require-route";
+        description
+          "When a default-originate route-map without match clauses
+           sends the default route.";
+      }
+    }
+
+    leaf conditional-advertisement-interval {
+      type uint8 {
+        range "5..240";
+      }
+      units "seconds";
+      default "60";
+      description
+        "How often the conditions of conditional advertisements are
+         evaluated.";
+    }
+
+    leaf packets-per-write {
+      type uint8 {
+        range "1..64";
+      }
+      default "64";
+      description
+        "Packets written to a peer's socket in one run.";
+    }
+
+    leaf packets-per-read {
+      type uint8 {
+        range "1..10";
+      }
+      default "10";
+      description
+        "Packets read from a peer's socket in one run.";
+    }
+
+    leaf update-group-coalesce-time {
+      type uint32;
+      units "milliseconds";
+      default "1000";
+      description
+        "Time an update group waits for new members before it sends its
+         first UPDATEs.";
+    }
+
+    leaf update-group-packet-queue-limit {
+      type uint8 {
+        range "20..100";
+      }
+      default "40";
+      description
+        "Packets an update group queues per peer.";
+    }
+
+    container dynamic-neighbors {
+      description
+        "Sessions accepted from addresses that are not configured
+         neighbors.";
+      leaf maximum {
+        type uint16 {
+          range "1..65535";
+        }
+        default "100";
+        description
+          "Most dynamic neighbors at once.";
+      }
+      list range {
+        key "prefix";
+        description
+          "A session from an address in this prefix is accepted as a
+           member of the peer-group.";
+        leaf prefix {
+          type inet:ip-prefix;
+          description
+            "Accepted peer addresses.";
+        }
+        leaf peer-group {
+          type leafref {
+            path "../../../peer-group/name";
+          }
+          mandatory true;
+          description
+            "Peer-group of the dynamic neighbors. It needs remote-as.";
+        }
+      }
+    }
+
+    container srv6 {
+      description
+        "SRv6 (RFC 9252) of the instance.";
+      leaf locator {
+        type string {
+          length "1..64";
+        }
+        description
+          "zebra SRv6 locator the SIDs come from. zebra is configured in
+           the legacy CLI, so the name is not checked here. Unset: no
+           SRv6.";
+      }
+      leaf srv6-only {
+        type boolean;
+        default "true";
+        description
+          "VPN routes are imported only with an SRv6 SID, not with an
+           MPLS label.";
+      }
+      leaf vpn-sid {
+        type srv6-sid-allocation;
+        description
+          "One SRv6 SID for the VPN routes of both families of the
+           instance (End.DT46). Excludes vpn-leaking/export-srv6-sid of
+           the families. Unset: none.";
+      }
+    }
+
+    list peer-group {
+      key "name";
+      description
+        "Settings shared by its member neighbors.";
+      leaf name {
+        type string {
+          length "1..64";
+        }
+        description
+          "Name.";
+      }
+      uses peer-session;
+      uses peer-address-families;
+    }
+
+    list neighbor {
+      key "address";
+      must "remote-as or peer-group" {
+        error-message "A neighbor needs remote-as or a peer-group.";
+      }
+      description
+        "A peer by its address.";
+      leaf address {
+        type inet:ip-address-no-zone;
+        description
+          "Peer address.";
+      }
+      leaf peer-group {
+        type leafref {
+          path "../../peer-group/name";
+        }
+        description
+          "Peer-group whose settings the neighbor inherits. The group
+           cannot be deleted while it has members.";
+      }
+      uses peer-session;
+      uses peer-address-families;
+    }
+
+    list interface-neighbor {
+      key "interface";
+      must "remote-as or peer-group" {
+        error-message "An interface neighbor needs remote-as or a peer-group.";
+      }
+      description
+        "The peer at the other end of an interface, reached over the
+         interface's IPv6 link-local address (RFC 8950).";
+      leaf interface {
+        type interface-name-ref;
+        description
+          "Interface toward the peer.";
+      }
+      leaf ipv6-only {
+        type boolean;
+        default "false";
+        description
+          "The session uses only IPv6; the interface's IPv4 address is
+           not tried.";
+      }
+      leaf peer-group {
+        type leafref {
+          path "../../peer-group/name";
+        }
+        description
+          "Peer-group whose settings the neighbor inherits. The group
+           cannot be deleted while it has members.";
+      }
+      uses peer-session;
+      uses peer-address-families;
+    }
+
+    uses instance-address-families;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Data                                                                 */
+  /* ------------------------------------------------------------------ */
+
+  container bgp {
+    description
+      "BGP. The base instance runs while autonomous-system is set.";
+
+    uses bgp-instance {
+      augment "address-family" {
+        description
+          "Families of the base instance only.";
+        uses base-address-families;
+      }
+      augment "neighbor/address-family" {
+        description
+          "Families of neighbors of the base instance only.";
+        uses peer-base-address-families;
+      }
+      augment "interface-neighbor/address-family" {
+        description
+          "Families of neighbors of the base instance only.";
+        uses peer-base-address-families;
+      }
+      augment "peer-group/address-family" {
+        description
+          "Families of neighbors of the base instance only.";
+        uses peer-base-address-families;
+      }
+      augment "address-family/ipv4-unicast" {
+        description
+          "SRv6 SIDs of the global table.";
+        uses af-srv6-sid-export;
+      }
+      augment "address-family/ipv6-unicast" {
+        description
+          "SRv6 SIDs of the global table.";
+        uses af-srv6-sid-export;
+      }
+      augment "srv6" {
+        description
+          "SRv6 settings of the base instance only.";
+        leaf encapsulation-behavior {
+          type enumeration {
+            enum h-encaps {
+              description
+                "H.Encaps (RFC 8986 section 5.1).";
+            }
+            enum h-encaps-red {
+              description
+                "H.Encaps.Red (RFC 8986 section 5.2).";
+            }
+          }
+          default "h-encaps";
+          description
+            "Headend behavior for SRv6 routes, for all instances.";
+        }
+      }
+      augment "neighbor-defaults/address-family" {
+        description
+          "Families of the base instance only.";
+        container ipv4-vpn {
+          description
+            "VPN-IPv4.";
+          uses neighbor-af-default;
+        }
+        container ipv6-vpn {
+          description
+            "VPN-IPv6.";
+          uses neighbor-af-default;
+        }
+        container ipv4-flowspec {
+          description
+            "IPv4 flowspec.";
+          uses neighbor-af-default;
+        }
+        container ipv6-flowspec {
+          description
+            "IPv6 flowspec.";
+          uses neighbor-af-default;
+        }
+        container l2vpn-evpn {
+          description
+            "EVPN.";
+          uses neighbor-af-default;
+        }
+      }
+    }
+
+    container all-instances {
+      description
+        "Settings of the BGP daemon for every instance. Where an instance
+         has a leaf of the same name, the instance's value wins and this
+         one is used where the instance leaves it unset.";
+
+      container graceful-restart {
+        description
+          "Graceful restart.";
+        leaf mode {
+          type enumeration {
+            enum restarter {
+              description
+                "This router may restart gracefully and helps its peers.";
+            }
+            enum helper {
+              description
+                "This router only helps its peers restart.";
+            }
+            enum disable {
+              description
+                "No graceful restart.";
+            }
+          }
+          default "helper";
+          description
+            "Mode of every instance that does not set its own.";
+        }
+        uses graceful-restart-timers {
+          refine "preserve-forwarding-state" {
+            default "false";
+          }
+          refine "restart-time" {
+            default "120";
+          }
+          refine "stale-path-time" {
+            default "360";
+          }
+          refine "select-defer-time" {
+            default "360";
+          }
+          refine "rib-stale-time" {
+            default "500";
+          }
+        }
+      }
+
+      uses instance-wide-timers {
+        refine "advertise-after-fib-install" {
+          default "false";
+        }
+        refine "advertise-after-fib-install-delay" {
+          default "1000";
+        }
+        refine "graceful-shutdown" {
+          default "false";
+        }
+        refine "router-advertisement-on-interface-neighbors" {
+          default "true";
+        }
+      }
+
+      leaf install-routes-in-rib {
+        type boolean;
+        default "true";
+        description
+          "Best paths are installed in zebra's RIB. false: BGP only
+           exchanges routes, for a route server or reflector.";
+      }
+
+      leaf send-extra-data-to-zebra {
+        type boolean;
+        default "false";
+        description
+          "Routes sent to zebra carry the AS path and communities, which
+           zebra shows.";
+      }
+
+      leaf session-dscp {
+        type uint8 {
+          range "0..63";
+        }
+        default "48";
+        description
+          "DSCP of the sessions' packets.";
+      }
+
+      leaf input-queue-limit {
+        type uint32 {
+          range "1..4294967295";
+        }
+        default "10000";
+        description
+          "Messages queued from one peer before reading pauses.";
+      }
+
+      leaf output-queue-limit {
+        type uint32 {
+          range "1..4294967295";
+        }
+        default "10000";
+        description
+          "Messages queued to one peer before UPDATE generation pauses.";
+      }
+
+      leaf route-map-change-delay {
+        type uint16 {
+          range "0..600";
+        }
+        units "seconds";
+        default "5";
+        description
+          "A route-map change is applied to the routes this long after it.
+           0: route-map changes are not applied to existing routes.";
+      }
+
+      container snmp {
+        description
+          "SNMP (bgpd loaded with the snmp module).";
+        leaf agentx {
+          type boolean;
+          default "false";
+          description
+            "bgpd connects to the SNMP master agent as an AgentX
+             subagent. Once on, it stays on until bgpd restarts.";
+        }
+        container traps {
+          description
+            "Notifications sent.";
+          leaf rfc4273 {
+            type boolean;
+            default "true";
+            description
+              "BGP4-MIB notifications (RFC 4273).";
+          }
+          leaf rfc4382 {
+            type boolean;
+            default "true";
+            description
+              "MPLS-L3VPN-STD-MIB notifications (RFC 4382).";
+          }
+          leaf bgp4-mibv2 {
+            type boolean;
+            default "false";
+            description
+              "BGP4V2-MIB notifications (draft-ietf-idr-bgp4-mibv2).";
+          }
+        }
+      }
+
+      container mrt-dump {
+        description
+          "BGP messages and tables written to files in MRT format (RFC
+           6396). Each kind is one file stream.";
+        container all-messages {
+          description
+            "Every message sent or received, and session state changes.";
+          uses mrt-dump-file;
+          uses mrt-extended-timestamp;
+        }
+        container updates {
+          description
+            "UPDATE messages only.";
+          uses mrt-dump-file;
+          uses mrt-extended-timestamp;
+        }
+        container routing-table {
+          description
+            "The IPv4 and IPv6 unicast tables of the base instance
+             (TABLE_DUMP_V2).";
+          uses mrt-dump-file;
+        }
+      }
+
+      list interface {
+        key "name";
+        description
+          "BGP settings of an interface.";
+        leaf name {
+          type interface-name-ref;
+          description
+            "Interface.";
+        }
+        leaf mpls-forwarding {
+          type boolean;
+          default "false";
+          description
+            "MPLS packets are accepted on the interface for labeled
+             routes learned from directly connected eBGP peers.";
+        }
+        leaf l3vpn-multi-domain-switching {
+          type boolean;
+          default "false";
+          description
+            "VPN routes received on the interface get a local label and
+             are re-advertised with it (inter-AS option B, RFC 4364
+             section 10).";
+        }
+      }
+    }
+  }
+
+  grouping mrt-dump-file {
+    description
+      "File of an MRT dump.";
+    leaf path {
+      type string {
+        length "1..max";
+      }
+      description
+        "File name. strftime conversions are expanded each time the file
+         is opened. Unset: no dump of this kind.";
+    }
+    leaf interval {
+      type uint32 {
+        range "1..max";
+      }
+      units "seconds";
+      description
+        "A new file is started this often, aligned to midnight when the
+         interval divides a day. Unset: one file.";
+    }
+  }
+
+  grouping mrt-extended-timestamp {
+    description
+      "Timestamp resolution of message dumps.";
+    leaf extended-timestamp {
+      type boolean;
+      default "false";
+      description
+        "Records carry microseconds (BGP4MP_ET).";
+    }
+  }
+
+  augment "/frr-svc:services/frr-svc:l3vpn" {
+    description
+      "BGP of a tenant.";
+    container bgp {
+      description
+        "BGP instance of the tenant, in its VRF. It runs while it has
+         configuration or the tenant has an EVPN or IP-VPN service in a
+         domain.";
+      uses bgp-instance {
+        refine "autonomous-system" {
+          description
+            "AS of the instance. Unset: the base instance's AS.";
+        }
+      }
+    }
+  }
+}
