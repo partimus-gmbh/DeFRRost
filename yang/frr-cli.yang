@@ -45,6 +45,10 @@ module frr-cli {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-04 {
+    description
+      "The compact-form extension.";
+  }
   revision 2026-12-03 {
     description
       "cli/cli-engine.";
@@ -66,6 +70,29 @@ module frr-cli {
        by the top-level node of a data tree: a node that a module
        augments into the tree of another module belongs to the owner
        of that tree.";
+  }
+
+  extension compact-form {
+    argument form;
+    description
+      "Marks a container or list whose children store one value in
+       typed parts, which the MD-CLI reads and writes as one token.
+       The schema keeps the parts, the CLI shows and accepts the
+       compact text. Forms:
+
+       route-distinguisher: '<AS>:<number>' or '<A.B.C.D>:<number>'
+         into the as2, as4 or ipv4 case of a route distinguisher (an AS
+         that fits 16 bits gives as2).
+       route-target, route-origin: the same text into one entry of the
+         as2, as4 or ipv4 list or case.
+       import-route-target: as route-target, plus '*:<number>' into the
+         any-global-admin list.
+       as-number: an AS number in plain or asdot ('<high>.<low>')
+         notation into one uint32, shown in the as-notation of the
+         instance.
+
+       A node marked with an unknown form is shown and edited part by
+       part.";
   }
 
   container cli {
