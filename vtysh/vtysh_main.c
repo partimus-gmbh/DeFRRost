@@ -288,17 +288,68 @@ bool vtysh_loop_exited;
 
 static struct event *vtysh_rl_read_thread;
 
+/*
+ * At the end of input from a pipe or a file, readline's callback interface
+ * may keep the line open (a last line without a newline): watch for the end
+ * of input ourselves.
+ */
+static bool vtysh_stdin_eof;
+
+static int vtysh_rl_getc(FILE *stream)
+{
+	int c = rl_getc(stream);
+
+	if (c == EOF)
+		vtysh_stdin_eof = true;
+	return c;
+}
+
+/* One character of input, and the end of the loop at the end of input. */
+static void vtysh_rl_read_char(void)
+{
+	char *rest;
+
+	rl_callback_read_char();
+	if (!vtysh_stdin_eof || vtysh_loop_exited)
+		return;
+
+	rest = rl_end ? XSTRDUP(MTYPE_TMP, rl_line_buffer) : NULL;
+	rl_callback_handler_remove();
+	/* a last line without newline still runs */
+	if (rest) {
+		vtysh_execute(rest);
+		XFREE(MTYPE_TMP, rest);
+	}
+	vtysh_loop_exited = true;
+}
+
 static void vtysh_rl_read(struct event *event)
 {
 	bool *suppress_warnings = EVENT_ARG(event);
 
 	disable_exec_timeout();
 
+	vtysh_rl_read_char();
+	if (vtysh_loop_exited)
+		return;
 	event_add_read(master, vtysh_rl_read, suppress_warnings, STDIN_FILENO,
 		       &vtysh_rl_read_thread);
-	rl_callback_read_char();
 
 	enable_exec_timeout();
+}
+
+/*
+ * The event loop polls with epoll, which refuses a regular file and a
+ * character device such as /dev/null: input from those is read directly,
+ * it never blocks for long.
+ */
+static bool vtysh_stdin_pollable(void)
+{
+	struct stat st;
+
+	if (isatty(STDIN_FILENO) || fstat(STDIN_FILENO, &st))
+		return true;
+	return !S_ISREG(st.st_mode) && !S_ISCHR(st.st_mode) && !S_ISBLK(st.st_mode);
 }
 
 /* Read a string, and return a pointer to it.  Returns NULL on EOF. */
@@ -308,8 +359,15 @@ static void vtysh_rl_run(void)
 	bool suppress_warnings = true;
 
 	master = event_master_create(NULL);
+	rl_getc_function = vtysh_rl_getc;
 
 	rl_callback_handler_install(vtysh_prompt(), vtysh_rl_callback);
+	if (!vtysh_stdin_pollable()) {
+		while (!vtysh_loop_exited)
+			vtysh_rl_read_char();
+		event_master_free(master);
+		return;
+	}
 	event_add_read(master, vtysh_rl_read, &suppress_warnings, STDIN_FILENO,
 		       &vtysh_rl_read_thread);
 
