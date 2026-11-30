@@ -373,17 +373,27 @@ class SentWatch:
             if any(" MAC %s " % mac in line for mac in macs)
         ]
 
+    def check_resent(self):
+        """run_and_expect-compatible: zebra has handed bgpd each unique
+        route of the leaf since the start."""
+        lines = self.sent([unique_mac(self.leaf.name, VNI)])
+        missing = [
+            (mac, ip)
+            for mac, ip in uroutes(self.leaf.name)
+            if not any(" MAC %s IP %s " % (mac, ip) in line for line in lines)
+        ]
+        if missing:
+            return "%s's zebra has not sent %s yet" % (self.leaf.name, missing)
+        return None
+
     def check(self, resent):
-        """No anycast route since the start, and, when resent, the unique
-        routes again (the log shows what zebra sends)."""
+        """When resent, wait until zebra has sent the unique routes again.
+        Then no anycast route since the start (the log shows what zebra
+        sends)."""
+        if resent:
+            expect(self.check_resent, count=60)
         sent = self.sent([VMAC4, VMAC6])
         assert not sent, "%s's zebra sent anycast routes: %s" % (self.leaf.name, sent)
-        if resent:
-            mac = unique_mac(self.leaf.name, VNI)
-            assert self.sent([mac]), "%s's zebra sent no route of %s" % (
-                self.leaf.name,
-                mac,
-            )
 
 
 def test_standby_reconfigured():
