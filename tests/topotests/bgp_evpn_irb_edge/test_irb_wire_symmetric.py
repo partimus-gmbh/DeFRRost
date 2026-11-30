@@ -127,6 +127,8 @@ state = {
     # {leaf: prefixes} of the IP Prefix routes of advertise-subnet, from
     # zebra and in no BGP table of t10
     "subnets": {},
+    # {leaf: prefixes} of t10's default routes (default-originate)
+    "defaults": {},
     "vrr": False,
     "pip": True,
     # {leaf: address} of the system IPs that differ from the VTEP address
@@ -236,6 +238,7 @@ def want_of(leaf, router_flag=None, unique=None, anycast=None):
     # it by its local preference.
     rt5 = [(p, None) for p in state["subnets"].get(leaf, ())]
     rt5 += [(p, 0) for p in state["rt5"]]
+    rt5 += [(p, None) for p in state["defaults"].get(leaf, ())]
     for prefix, med in rt5:
         nlri = wire.type5_nlri(vrf_rd, prefix, L3VNI)
         more = [wire.router_mac_ec(rmac_of(leaf, "prefix"))]
@@ -1026,6 +1029,101 @@ def test_prefix_routes_wait_for_the_l3vni():
     evpn_af("leaf1", "vni 100", " no advertise-subnet", "exit-vni")
     evpn_af("leaf1", "no vni 100")
     state["subnets"] = {}
+    check_state()
+
+
+#
+# default-originate in a VRF without a live L3VNI
+#
+
+DEFAULTS = ("0.0.0.0/0", "::/0")
+# a prefix of t10 that leaf1 sends after a configuration step of t11: the
+# UPDATEs that step made bgpd send are on the wire before it
+MARKER = "10.0.100.0/24"
+
+
+def default_originate(leaf, vrf, add):
+    "default-originate ipv4 and ipv6 of vrf on leaf, on or off."
+    lines = [
+        "configure terminal",
+        "router bgp %d vrf %s" % (ASN, vrf),
+        " address-family l2vpn evpn",
+    ]
+    no = "" if add else "no "
+    lines += ["  %sdefault-originate %s" % (no, afi) for afi in ("ipv4", "ipv6")]
+    config(get_topogen().gears[leaf], "\n".join(lines))
+
+
+def check_defaults_kept(leaf, since, rd):
+    """leaf withdrew no default route of RD rd after the mark since, and
+    announced them with the L3VNI as label only."""
+    keys = {
+        wire.route_key(wire.evpn_nlri(wire.type5_nlri(rd, p, L3VNI))[0])
+        for p in DEFAULTS
+    }
+    for u, _ in peer["exabgp"].updates(LEAF_ADDR[leaf], since):
+        for r in u["withdraw"]:
+            if wire.route_key(r) in keys:
+                return "%s withdrew %s" % (leaf, wire.route_key(r))
+        for r in u["announce"]:
+            if wire.route_key(r) in keys and r["label1"] != L3VNI:
+                return "%s announced %s with label %s" % (
+                    leaf,
+                    wire.route_key(r),
+                    r["label1"],
+                )
+    return None
+
+
+def check_marker(leaf, rd):
+    "The peer has leaf's IP Prefix route of MARKER."
+    key = wire.route_key(wire.evpn_nlri(wire.type5_nlri(rd, MARKER, L3VNI))[0])
+    if key in peer["exabgp"].rib(LEAF_ADDR[leaf]):
+        return None
+    return "%s: no %s at the peer" % (leaf, key)
+
+
+def test_default_routes_of_a_vrf_without_l3vni():
+    """t10 of leaf1 originates the default routes. t11 is a VRF of leaf1
+    with t10's RD and no L3VNI: default-originate in t11 originates
+    nothing, and neither its enable nor its disable withdraws t10's
+    default routes or changes their label. The peer's UPDATEs from before
+    the enable on show no withdrawal and no other label, the default
+    routes stay at the peer with label 4000."""
+    tgen = _tgen()
+    leaf1 = tgen.gears["leaf1"]
+    default_originate("leaf1", "t10", True)
+    state["defaults"] = {"leaf1": DEFAULTS}
+    check_state()
+
+    rd = rd_of("leaf1", L3VNI)
+    leaf1.cmd_raises("ip link add t11 type vrf table 11")
+    leaf1.cmd_raises("ip link set t11 up")
+    config(
+        leaf1,
+        "configure terminal\nrouter bgp %d vrf t11\n address-family l2vpn evpn\n"
+        "  rd %s\n" % (ASN, rd),
+    )
+    since = peer["exabgp"].mark(LEAF_ADDR["leaf1"])
+    for add in (True, False):
+        default_originate("leaf1", "t11", add)
+        networks([MARKER], [])
+        expect(check_marker, "leaf1", rd, count=60)
+        err = check_defaults_kept("leaf1", since, rd)
+        assert err is None, "default-originate %s in t11: %s" % (
+            "enable" if add else "disable",
+            err,
+        )
+        state["rt5"] = (MARKER,)
+        check_state()
+        networks([], [MARKER])
+        state["rt5"] = ()
+        check_state()
+
+    config(leaf1, "configure terminal\nno router bgp %d vrf t11\n" % ASN)
+    leaf1.cmd_raises("ip link del t11")
+    default_originate("leaf1", "t10", False)
+    state["defaults"] = {}
     check_state()
 
 
