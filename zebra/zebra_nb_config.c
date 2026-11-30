@@ -4248,12 +4248,16 @@ int lib_vrf_zebra_l3vni_id_destroy(struct nb_cb_destroy_args *args)
  */
 int lib_vrf_zebra_prefix_only_modify(struct nb_cb_modify_args *args)
 {
+	struct vrf *vrf;
+
 	switch (args->event) {
 	case NB_EV_VALIDATE:
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
+		break;
 	case NB_EV_APPLY:
-		/* TODO: implement me. */
+		vrf = nb_running_get_entry(args->dnode, NULL, true);
+		zebra_vxlan_vrf_vni_filter_set(vrf->info, yang_dnode_get_bool(args->dnode, NULL));
 		break;
 	}
 

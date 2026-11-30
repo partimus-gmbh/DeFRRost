@@ -5430,6 +5430,35 @@ void zebra_vxlan_if_ref_cleanup(struct interface *ifp)
 		hash_iterate(zrouter.l3vni_table, zl3vni_ifp_ref_cleanup_cb, ifp);
 }
 
+/*
+ * prefix-routes-only changed on the VRF's L3VNI: take the new filter and
+ * tell bgpd, which then advertises the MAC/IP routes of the linked L2VNIs
+ * with or without the L3VNI's label and communities. A change together
+ * with a new L3VNI is taken by zebra_vxlan_process_vrf_vni_cmd().
+ */
+void zebra_vxlan_vrf_vni_filter_set(struct zebra_vrf *zvrf, bool prefix_only)
+{
+	struct zebra_l3vni *zl3vni;
+
+	if (!zvrf->l3vni)
+		return;
+	zl3vni = zl3vni_lookup(zvrf->l3vni);
+	if (!zl3vni || !!CHECK_FLAG(zl3vni->filter, PREFIX_ROUTES_ONLY) == prefix_only)
+		return;
+
+	if (prefix_only)
+		SET_FLAG(zl3vni->filter, PREFIX_ROUTES_ONLY);
+	else
+		UNSET_FLAG(zl3vni->filter, PREFIX_ROUTES_ONLY);
+
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("vrf %s L3VNI %u filter %s", zvrf_name(zvrf), zl3vni->vni,
+			   prefix_only ? "prefix-routes-only" : "none");
+
+	if (is_l3vni_oper_up(zl3vni))
+		zl3vni_send_add_to_client(zl3vni);
+}
+
 void zebra_vxlan_process_vrf_vni_cmd(struct zebra_vrf *zvrf, vni_t vni,
 				     int filter, int add)
 {
