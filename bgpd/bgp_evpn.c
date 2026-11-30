@@ -1986,15 +1986,47 @@ static struct bgp_path_info *bgp_evpn_type5_local_path(struct bgp *bgp_evpn, str
 	return NULL;
 }
 
+/*
+ * Whether bgp_vrf originates the IP Prefix route of originator now, and
+ * with which label. This is the one rule for every source a VRF exports,
+ * at its first advertisement and at every update:
+ * - a VPN path of the VRF (MPLS or SRv6) carries its own label, the VPN
+ *   path's, and needs no L3VNI;
+ * - every other source (a unicast path of the VRF, zebra's prefix of
+ *   advertise-subnet, default-originate, NULL for the last two) is a
+ *   VXLAN route: its label is the IP-VRF's VNI (RFC 9136 3.1, RFC 8365
+ *   5.1.3), so there is none while the L3VNI is not live. The L3VNI add
+ *   replays every source (update_advertise_vrf_routes()).
+ * Not covered: the static IP Prefix routes of the EVPN instance ("network
+ * ... rd ... label ...", bgp_static_set()), no VRF exports them and they
+ * carry their configured label.
+ */
+static bool bgp_evpn_type5_label(struct bgp *bgp_vrf, const struct bgp_path_info *originator,
+				 struct bgp_labels *labels)
+{
+	memset(labels, 0, sizeof(*labels));
+	if (originator && is_pi_family_vpn(originator)) {
+		if (BGP_PATH_INFO_NUM_LABELS(originator)) {
+			labels->label[0] = originator->extra->labels->label[0];
+			labels->num_labels = 1;
+		}
+		return true;
+	}
+	if (!is_l3vni_live(bgp_vrf))
+		return false;
+	vni2label(bgp_vrf->l3vni, &labels->label[0]);
+	labels->num_labels = 1;
+	return true;
+}
+
 static int update_evpn_type5_route_entry(struct bgp *bgp_evpn, struct bgp *bgp_vrf, afi_t afi,
 					 safi_t safi, struct bgp_dest *dest,
 					 struct bgp_path_info *originator, struct attr *attr,
-					 int *route_changed, struct bgp_path_info **entry,
-					 uint32_t addpath_id)
+					 struct bgp_labels *labels, int *route_changed,
+					 struct bgp_path_info **entry, uint32_t addpath_id)
 {
 	struct attr *attr_new = NULL;
 	struct bgp_path_info *pi = NULL;
-	struct bgp_labels bgp_labels = {};
 	struct bgp_path_info *local_pi = NULL;
 	struct bgp_path_info *tmp_pi = NULL;
 	struct aspath *new_aspath;
@@ -2036,23 +2068,9 @@ static int update_evpn_type5_route_entry(struct bgp *bgp_evpn, struct bgp *bgp_v
 		if (local_pi)
 			SET_FLAG(pi->flags, BGP_PATH_MULTIPATH);
 
-		/* Type-5 routes advertise the L3-VNI */
 		bgp_evpn_path_info_extra_get(pi);
 		pi->extra->evpn->type5_originator = originator;
-		if (originator && is_pi_family_vpn(originator)) {
-			if (BGP_PATH_INFO_NUM_LABELS(originator)) {
-				bgp_labels.label[0] = originator->extra->labels->label[0];
-				bgp_labels.num_labels = 1;
-			}
-		} else {
-			vni2label(bgp_vrf->l3vni, &bgp_labels.label[0]);
-			bgp_labels.num_labels = 1;
-		}
-		if (!bgp_path_info_labels_same(pi, &bgp_labels.label[0],
-					       bgp_labels.num_labels)) {
-			bgp_labels_unintern(&pi->extra->labels);
-			pi->extra->labels = bgp_labels_intern(&bgp_labels);
-		}
+		pi->extra->labels = bgp_labels_intern(labels);
 
 		/* handle addpath: use the original route's tx id as our rx id */
 		pi->addpath_rx_id = addpath_id;
@@ -2061,11 +2079,25 @@ static int update_evpn_type5_route_entry(struct bgp *bgp_evpn, struct bgp *bgp_v
 		bgp_path_info_add(dest, pi);
 		*entry = pi;
 	} else {
-		tmp_pi = local_pi;
-		if (!attrhash_cmp(tmp_pi->attr, attr)) {
-			/* attribute changed */
-			*route_changed = 1;
+		bool attr_changed, labels_changed;
 
+		tmp_pi = local_pi;
+		attr_changed = !attrhash_cmp(tmp_pi->attr, attr);
+		/* the label follows its source as the attributes do */
+		labels_changed = !bgp_path_info_labels_same(tmp_pi, labels->label,
+							    labels->num_labels);
+		if (attr_changed || labels_changed) {
+			*route_changed = 1;
+			bgp_path_info_set_flag(dest, tmp_pi, BGP_PATH_ATTR_CHANGED);
+
+			/* Restore route, if needed. */
+			if (CHECK_FLAG(tmp_pi->flags, BGP_PATH_REMOVED))
+				bgp_path_info_restore(dest, tmp_pi);
+
+			tmp_pi->uptime = monotime(NULL);
+			tmp_pi->addpath_rx_id = addpath_id;
+		}
+		if (attr_changed) {
 			/* if the asn values are different, copy the asn of
 			 * source vrf to the target (evpn) vrf entry.
 			 */
@@ -2074,22 +2106,17 @@ static int update_evpn_type5_route_entry(struct bgp *bgp_evpn, struct bgp *bgp_v
 				new_aspath = aspath_add_seq(new_aspath, bgp_vrf->as);
 				static_attr.aspath = new_aspath;
 			}
-			/* The attribute has changed. */
 			/* Add (or update) attribute to hash. */
 			attr_new = bgp_attr_intern(&static_attr);
 			bgp_attr_flush(&static_attr);
-			bgp_path_info_set_flag(dest, tmp_pi,
-					       BGP_PATH_ATTR_CHANGED);
-
-			/* Restore route, if needed. */
-			if (CHECK_FLAG(tmp_pi->flags, BGP_PATH_REMOVED))
-				bgp_path_info_restore(dest, tmp_pi);
 
 			/* Unintern existing, set to new. */
 			bgp_attr_unintern(&tmp_pi->attr);
 			tmp_pi->attr = attr_new;
-			tmp_pi->uptime = monotime(NULL);
-			tmp_pi->addpath_rx_id = addpath_id;
+		}
+		if (labels_changed) {
+			bgp_labels_unintern(&tmp_pi->extra->labels);
+			tmp_pi->extra->labels = bgp_labels_intern(labels);
 		}
 		*entry = local_pi;
 	}
@@ -2097,10 +2124,10 @@ static int update_evpn_type5_route_entry(struct bgp *bgp_evpn, struct bgp *bgp_v
 	return 0;
 }
 
-/* update evpn type-5 route entry */
+/* update evpn type-5 route entry, labels from bgp_evpn_type5_label() */
 static int update_evpn_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *originator,
 				   struct prefix_evpn *evp, struct attr *src_attr, afi_t src_afi,
-				   safi_t src_safi, uint32_t addpath_id)
+				   safi_t src_safi, struct bgp_labels *labels, uint32_t addpath_id)
 {
 	afi_t afi = AFI_L2VPN;
 	safi_t safi = SAFI_EVPN;
@@ -2187,7 +2214,7 @@ static int update_evpn_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *or
 
 	/* create or update the route entry within the route node */
 	update_evpn_type5_route_entry(bgp_evpn, bgp_vrf, afi, safi, dest, originator, &attr,
-				      &route_changed, &pi, addpath_id);
+				      labels, &route_changed, &pi, addpath_id);
 
 	/* schedule for processing and unlock node */
 	if (route_changed) {
@@ -5290,7 +5317,9 @@ static void delete_withdraw_vrf_routes(struct bgp *bgp_vrf)
 
 /*
  * update and advertise all ipv4 and ipv6 routes in thr vrf table as type-5
- * routes, and those of zebra's prefixes, every attribute from its source
+ * routes, and those of zebra's prefixes, every attribute from its source.
+ * Every source is replayed, bgp_evpn_advertise_type5_route() decides for
+ * each whether the VRF originates its route now (bgp_evpn_type5_label()).
  */
 void update_advertise_vrf_routes(struct bgp *bgp_vrf)
 {
@@ -5305,9 +5334,6 @@ void update_advertise_vrf_routes(struct bgp *bgp_vrf)
 
 	if (advertise_type5_routes_bestpath(bgp_vrf, AFI_IP6, SAFI_MPLS_VPN))
 		bgp_evpn_advertise_type5_routes(bgp_vrf, AFI_IP6, SAFI_MPLS_VPN);
-
-	if (!is_l3vni_live(bgp_vrf))
-		return; /* Nothing to do if no l3vni */
 
 	bgp_evpn_zebra_prefixes_advertise(bgp_vrf, true);
 
@@ -6743,9 +6769,19 @@ void bgp_evpn_advertise_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *o
 {
 	int ret = 0;
 	struct prefix_evpn evp;
+	struct bgp_labels labels;
 
 	build_type5_prefix_from_ip_prefix(&evp, p);
-	ret = update_evpn_type5_route(bgp_vrf, originator, &evp, src_attr, afi, safi, addpath_id);
+	/* every origination and update of an IP Prefix route a VRF exports
+	 * passes here: one that bgp_vrf does not originate now has no route,
+	 * its source stays for the replay
+	 */
+	if (!bgp_evpn_type5_label(bgp_vrf, originator, &labels)) {
+		delete_evpn_type5_route(bgp_vrf, originator, &evp);
+		return;
+	}
+	ret = update_evpn_type5_route(bgp_vrf, originator, &evp, src_attr, afi, safi, &labels,
+				      addpath_id);
 	if (ret)
 		flog_err(EC_BGP_EVPN_ROUTE_CREATE,
 			 "%u: Failed to create type-5 route for prefix %pFX",
