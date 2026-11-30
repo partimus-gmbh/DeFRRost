@@ -205,7 +205,7 @@ extern bool zebra_evpn_rcv_local_neigh_refused(struct zebra_evpn *zevpn, struct 
  * dataplane, local learning, the sequence order and sync routes: the MAC
  * Mobility static flag, or the Default Gateway community where the bridge
  * domain counts it as static (frr-services
- * evpn/receive/default-gateway-community).
+ * evpn/default-gateway-community/receive).
  */
 extern bool zebra_evpn_rcv_flags_static(const struct zebra_evpn *zevpn, uint8_t flags);
 struct zebra_mac;

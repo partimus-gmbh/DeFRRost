@@ -792,21 +792,23 @@ def check_refused(leaf, vni, counter, minimum=1, last=None):
 
 
 def set_default_gateway_community(leaf, value, vni=None):
-    """Set evpn/receive/default-gateway-community of the domain, or of
+    """Set evpn/default-gateway-community/receive of the domain, or of
     bridge domain bd<vni>. None takes it away, set or not."""
+    node = {}
+    evpn = {"default-gateway-community": node}
     if vni is None:
-        xpath = ROOT + "/domain[name='dc']/evpn"
-        data = {MODULE: {"domain": [{"name": "dc", "evpn": {"receive": {}}}]}}
-        node = data[MODULE]["domain"][0]["evpn"]["receive"]
+        xpath = ROOT + "/domain[name='dc']/evpn/default-gateway-community"
+        data = {MODULE: {"domain": [{"name": "dc", "evpn": evpn}]}}
     else:
-        xpath = VPLS.format(bd(vni)) + "/domain[name='dc']/evpn/receive"
-        node = {}
-        data = vpls_merge(vni, {"domain": [{"name": "dc", "evpn": {"receive": node}}]})
+        xpath = (
+            VPLS.format(bd(vni)) + "/domain[name='dc']/evpn/default-gateway-community"
+        )
+        data = vpls_merge(vni, {"domain": [{"name": "dc", "evpn": evpn}]})
     if value is None:
         # "remove": the knob may be unset already, the edit itself must work
         edit_ok(leaf, "remove", xpath)
         return
-    node["default-gateway-community"] = value
+    node["receive"] = value
     edit_ok(leaf, "merge", ROOT, data)
 
 
@@ -921,7 +923,7 @@ def test_refusals_counted():
     expect(check_refused, leaf1, 100, "local-remote-static")
 
 
-# (domain, bridge domain) states of evpn/receive/default-gateway-community,
+# (domain, bridge domain) states of evpn/default-gateway-community/receive,
 # in an order that turns the effective value on and off at both levels
 DG_STATES = [
     (None, None),

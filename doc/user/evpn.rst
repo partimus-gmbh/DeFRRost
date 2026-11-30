@@ -1007,13 +1007,15 @@ IRB device, the kernel's neighbors with it are not learned.
    to the duplicates there are. Without the freeze a duplicate is reported
    and nothing is held.
 
-``evpn receive default-gateway-community`` of a domain or a bridge domain
+``evpn default-gateway-community receive`` of the node, a domain or a bridge domain
    ``ignore`` (unset) gives the Default Gateway community no meaning on
    receive: only the static flag protects a gateway. ``as-static`` counts a
    route with the community as static: zebra installs its MAC static, a
    local host cannot take it over, and a peer's route for an anycast set
    with it counts as static in the ``peer`` list. A bridge domain's value
-   overrides its domain's.
+   overrides its domain's, a domain's the node's (``/services/evpn``).
+   ``oper-receive`` and ``receive-origin`` of the bridge domain in its
+   domain show the value in use and the level it comes from.
 
 State and warnings
 ^^^^^^^^^^^^^^^^^^
@@ -1068,7 +1070,7 @@ Keeping the local static route
    a router whose answer lacks it (RFC 4861 section 7.2.5). It is off by
    default because SR OS sends no router flag on its interface routes.
 
-``evpn receive default-gateway-community``
+``evpn default-gateway-community receive``
    ``ignore`` by default because SR OS ignores the community on receive and
    protects a gateway by the static flag alone, which this node sends on
    every IRB route. ``as-static`` is for peers that mark their gateway

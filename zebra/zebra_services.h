@@ -93,7 +93,10 @@ extern long zsvc_adv_warn_delay(void);
  * zsvc_adv_peers_check(): after a reconcile pass of the EVPN, compare the
  * peers advertising its anycast sets with the sets and report a lasting
  * difference. zsvc_vni_default_gateway_as_static(): whether a received Default
- * Gateway community counts as the static flag in the VNI's bridge domain.
+ * Gateway community counts as the static flag in the VNI's bridge domain
+ * (evpn/default-gateway-community/receive of the bridge domain in its
+ * domain, the domain or the node, the node's for a VNI no single bridge
+ * domain uses).
  */
 extern void zsvc_adv_peers_check(vni_t vni);
 

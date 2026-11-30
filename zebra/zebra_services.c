@@ -48,18 +48,96 @@ PREDECL_RBTREE_UNIQ(zsvc_l3vpns);
 PREDECL_RBTREE_UNIQ(zsvc_vplss);
 PREDECL_RBTREE_UNIQ(zsvc_vnis);
 
-/* evpn/receive/default-gateway-community, unset is ignore */
-enum zsvc_default_gateway {
-	ZSVC_DEFAULT_GATEWAY_UNSET,
-	ZSVC_DEFAULT_GATEWAY_IGNORE,
-	ZSVC_DEFAULT_GATEWAY_AS_STATIC,
+/*
+ * grouping evpn-community-settings: the leaves that inherit from the
+ * bridge domain in a domain over the domain to the node. A value is 0
+ * when the level leaves it unset, else its position in the leaf's
+ * values[] of zsvc_setting_info plus one.
+ */
+enum zsvc_setting {
+	ZSVC_SET_DG_RECEIVE,
+	ZSVC_SET_ND_SEND,
+	ZSVC_SET_ND_DEFAULT_ROUTER,
+	ZSVC_SET_ND_ANYCAST_OVERRIDE,
+	ZSVC_SET_COUNT,
 };
+
+enum zsvc_dg_receive {
+	ZSVC_DG_IGNORE = 1,
+	ZSVC_DG_AS_STATIC,
+};
+
+enum zsvc_nd_send {
+	ZSVC_ND_SEND_NONE = 1,
+	ZSVC_ND_SEND_GATEWAY_ONLY,
+	ZSVC_ND_SEND_ALWAYS,
+};
+
+enum zsvc_nd_default_router {
+	ZSVC_ND_HOST = 1,
+	ZSVC_ND_ROUTER,
+};
+
+enum zsvc_override {
+	ZSVC_OVERRIDE_AUTO = 1,
+	ZSVC_OVERRIDE_ENABLE,
+	ZSVC_OVERRIDE_DISABLE,
+};
+
+static const struct zsvc_setting_info {
+	const char *xpath; /* below the evpn container */
+	const char *const values[4];
+	uint8_t unset; /* the value when no level sets it */
+} zsvc_setting_info[ZSVC_SET_COUNT] = {
+	[ZSVC_SET_DG_RECEIVE] = {
+		.xpath = "default-gateway-community/receive",
+		.values = { "ignore", "as-static" },
+		.unset = ZSVC_DG_IGNORE,
+	},
+	[ZSVC_SET_ND_SEND] = {
+		.xpath = "arp-nd-community/send",
+		.values = { "none", "gateway-only", "always" },
+		.unset = ZSVC_ND_SEND_ALWAYS,
+	},
+	[ZSVC_SET_ND_DEFAULT_ROUTER] = {
+		.xpath = "arp-nd-community/default-router-flag",
+		.values = { "host", "router" },
+		.unset = ZSVC_ND_HOST,
+	},
+	[ZSVC_SET_ND_ANYCAST_OVERRIDE] = {
+		.xpath = "arp-nd-community/anycast-override-flag",
+		.values = { "auto", "enable", "disable" },
+		.unset = ZSVC_OVERRIDE_AUTO,
+	},
+};
+
+struct zsvc_settings {
+	uint8_t v[ZSVC_SET_COUNT];
+};
+
+/* typedef setting-origin */
+enum zsvc_origin {
+	ZSVC_ORIGIN_ANYCAST_SET,
+	ZSVC_ORIGIN_BRIDGE_DOMAIN,
+	ZSVC_ORIGIN_DOMAIN,
+	ZSVC_ORIGIN_GLOBAL,
+	ZSVC_ORIGIN_DEFAULT,
+};
+
+static const char *const zsvc_origin_names[] = {
+	[ZSVC_ORIGIN_ANYCAST_SET] = "anycast-set", [ZSVC_ORIGIN_BRIDGE_DOMAIN] = "bridge-domain",
+	[ZSVC_ORIGIN_DOMAIN] = "domain",	   [ZSVC_ORIGIN_GLOBAL] = "global",
+	[ZSVC_ORIGIN_DEFAULT] = "default",
+};
+
+/* /services/evpn, the node level */
+static struct zsvc_settings zsvc_node_settings;
 
 struct zsvc_domain {
 	struct zsvc_domains_item item;
 	char name[ZSVC_NAMSIZ];
 	bool enabled;
-	enum zsvc_default_gateway default_gateway;
+	struct zsvc_settings settings;
 };
 
 /* A leaf without a schema default, see typedef enable-disable. */
@@ -109,6 +187,7 @@ struct zsvc_anycast {
 	bool has4, has6;	   /* addresses of the family configured */
 	bool external;		   /* redundancy-mode external-vrrp */
 	enum zsvc_routes routes;
+	uint8_t override;      /* advertise/override-flag, as zsvc_settings */
 	struct in_addr *addr4; /* darr */
 	bool has_ll;	       /* link-local configured as an address */
 	bool ll_auto;	       /* link-local auto */
@@ -130,11 +209,18 @@ struct zsvc_unique {
 	struct prefix_ipv6 *addr6; /* darr */
 };
 
+/* An anycast set of the IRB as one domain of the bridge domain sees it. */
+struct zsvc_dom_set {
+	const struct zsvc_vpls_domain *dom;
+	const struct zsvc_anycast *set;
+};
+
 struct zsvc_vpls_domain {
 	char name[ZSVC_NAMSIZ];
 	vni_t vni;
 	enum zsvc_tri mac_ip_advertise;
-	enum zsvc_default_gateway default_gateway;
+	struct zsvc_settings settings;
+	struct zsvc_dom_set *sets; /* darr, one per anycast set */
 };
 
 enum zsvc_svi_state {
@@ -221,6 +307,10 @@ struct zsvc_vpls {
 	struct zsvc_unique unique;
 	struct zsvc_anycast *anycasts; /* darr, sorted by name (list key order) */
 	struct zsvc_ra ra;
+	/* router-advertisement with a router-lifetime other than 0 */
+	bool ra_default_router;
+	/* the warning no-arp-nd-community holds, and was logged */
+	bool nd_none_warned;
 
 	/* Last binding, refreshed once per operational read of the entry. */
 	struct zsvc_binding binding;
@@ -417,11 +507,14 @@ static void zsvc_vpls_clear(struct zsvc_vpls *vpls)
 {
 	struct zsvc_vpls_domain *dom;
 
-	darr_foreach_p (vpls->domains, dom)
+	darr_foreach_p (vpls->domains, dom) {
 		if (dom->vni)
 			zsvc_vni_unref(dom->vni, vpls);
+		darr_free(dom->sets);
+	}
 	darr_free(vpls->domains);
 	zsvc_irb_clear(vpls);
+	vpls->ra_default_router = false;
 }
 
 /*
@@ -484,15 +577,27 @@ static enum zsvc_tri zsvc_get_tri(const struct lyd_node *dnode, const char *xpat
 									     : ZSVC_DISABLE;
 }
 
-static enum zsvc_default_gateway zsvc_get_default_gateway(const struct lyd_node *dnode)
+/* The value of a leaf of zsvc_setting_info at dnode, 0 if unset. */
+static uint8_t zsvc_get_value(const struct lyd_node *dnode, const struct zsvc_setting_info *info,
+			      const char *xpath)
 {
-	const char *xpath = "evpn/receive/default-gateway-community";
+	const char *value;
 
-	if (!yang_dnode_exists(dnode, xpath))
-		return ZSVC_DEFAULT_GATEWAY_UNSET;
-	return strmatch(yang_dnode_get_string(dnode, "%s", xpath), "as-static")
-		       ? ZSVC_DEFAULT_GATEWAY_AS_STATIC
-		       : ZSVC_DEFAULT_GATEWAY_IGNORE;
+	if (!dnode || !yang_dnode_exists(dnode, xpath))
+		return 0;
+	value = yang_dnode_get_string(dnode, "%s", xpath);
+	for (uint i = 0; i < array_size(info->values) && info->values[i]; i++)
+		if (strmatch(value, info->values[i]))
+			return i + 1;
+	return 0;
+}
+
+/* The settings of the evpn container evpn, all unset without it. */
+static void zsvc_settings_load(struct zsvc_settings *settings, const struct lyd_node *evpn)
+{
+	for (uint s = 0; s < ZSVC_SET_COUNT; s++)
+		settings->v[s] = zsvc_get_value(evpn, &zsvc_setting_info[s],
+						zsvc_setting_info[s].xpath);
 }
 
 static enum zsvc_routes zsvc_get_routes(const struct lyd_node *dnode)
@@ -1267,36 +1372,77 @@ static void zsvc_apply_learning(const struct zsvc_vpls *vpls)
 #endif
 }
 
-bool zsvc_vni_mac_ip_advertise(vni_t vni)
+/* The bridge domain in a domain that VNI vni is, NULL unless exactly one. */
+static const struct zsvc_vpls_domain *zsvc_vni_domain(vni_t vni)
 {
 	struct zsvc_vni *v = zsvc_vni_find(vni);
 	const struct zsvc_vpls_domain *dom;
 
 	if (!v || darr_len(v->users) != 1)
-		return true;
+		return NULL;
 	darr_foreach_p (v->users[0]->domains, dom)
 		if (dom->vni == vni)
-			return dom->mac_ip_advertise != ZSVC_DISABLE;
-	return true;
+			return dom;
+	return NULL;
+}
+
+/*
+ * A setting of evpn-community-settings in use for the bridge domain in a
+ * domain dom: the most specific level that sets it. Without dom (a VNI
+ * that no single bridge domain uses) the node level applies.
+ */
+static uint8_t zsvc_setting(const struct zsvc_vpls_domain *dom, enum zsvc_setting s,
+			    enum zsvc_origin *origin)
+{
+	const struct zsvc_domain *domain = dom ? zsvc_domain_find(dom->name) : NULL;
+	enum zsvc_origin o = ZSVC_ORIGIN_DEFAULT;
+	uint8_t v = zsvc_setting_info[s].unset;
+
+	if (dom && dom->settings.v[s]) {
+		o = ZSVC_ORIGIN_BRIDGE_DOMAIN;
+		v = dom->settings.v[s];
+	} else if (domain && domain->settings.v[s]) {
+		o = ZSVC_ORIGIN_DOMAIN;
+		v = domain->settings.v[s];
+	} else if (zsvc_node_settings.v[s]) {
+		o = ZSVC_ORIGIN_GLOBAL;
+		v = zsvc_node_settings.v[s];
+	}
+	if (origin)
+		*origin = o;
+	return v;
+}
+
+/*
+ * The override flag of an anycast set's IPv6 routes in dom: the set's own
+ * override-flag, else the bridge domain's anycast-override-flag. auto is
+ * O 1 for every set: a set has the same MAC on every node, so no host can
+ * be told another MAC for its address.
+ */
+static bool zsvc_anycast_override(const struct zsvc_vpls_domain *dom,
+				  const struct zsvc_anycast *set, enum zsvc_origin *origin)
+{
+	uint8_t v = set->override;
+
+	if (v) {
+		if (origin)
+			*origin = ZSVC_ORIGIN_ANYCAST_SET;
+	} else {
+		v = zsvc_setting(dom, ZSVC_SET_ND_ANYCAST_OVERRIDE, origin);
+	}
+	return v != ZSVC_OVERRIDE_DISABLE;
+}
+
+bool zsvc_vni_mac_ip_advertise(vni_t vni)
+{
+	const struct zsvc_vpls_domain *dom = zsvc_vni_domain(vni);
+
+	return !dom || dom->mac_ip_advertise != ZSVC_DISABLE;
 }
 
 bool zsvc_vni_default_gateway_as_static(vni_t vni)
 {
-	struct zsvc_vni *v = zsvc_vni_find(vni);
-	const struct zsvc_vpls_domain *dom;
-	const struct zsvc_domain *domain;
-
-	if (!v || darr_len(v->users) != 1)
-		return false;
-	darr_foreach_p (v->users[0]->domains, dom) {
-		if (dom->vni != vni)
-			continue;
-		if (dom->default_gateway != ZSVC_DEFAULT_GATEWAY_UNSET)
-			return dom->default_gateway == ZSVC_DEFAULT_GATEWAY_AS_STATIC;
-		domain = zsvc_domain_find(dom->name);
-		return domain && domain->default_gateway == ZSVC_DEFAULT_GATEWAY_AS_STATIC;
-	}
-	return false;
+	return zsvc_setting(zsvc_vni_domain(vni), ZSVC_SET_DG_RECEIVE, NULL) == ZSVC_DG_AS_STATIC;
 }
 
 /* The EVPN of the bridge domain, NULL if zebra has none. */
@@ -1982,6 +2128,55 @@ void zsvc_ra_schedule(void)
 /* reconcile from configuration                                        */
 /* ------------------------------------------------------------------ */
 
+/*
+ * irb/router-advertisement/warning no-arp-nd-community: the first domain
+ * of the bridge domain that sends no ARP/ND community while the IRB
+ * advertises a default router, NULL if none.
+ */
+static const struct zsvc_vpls_domain *zsvc_nd_none_router(const struct zsvc_vpls *vpls)
+{
+	const struct zsvc_vpls_domain *dom;
+
+	if (!vpls->ra_default_router)
+		return NULL;
+	darr_foreach_p (vpls->domains, dom)
+		if (zsvc_setting(dom, ZSVC_SET_ND_SEND, NULL) == ZSVC_ND_SEND_NONE)
+			return dom;
+	return NULL;
+}
+
+/*
+ * Accepted with a warning: log each bridge domain once when the case
+ * begins. Any level can begin or end it, so every commit looks at all of
+ * them.
+ */
+static void zsvc_nd_none_check(void)
+{
+	const struct zsvc_vpls_domain *dom;
+	struct zsvc_l3vpn *l3vpn;
+	struct zsvc_vpls *vpls;
+
+	frr_each (zsvc_l3vpns, &zsvc_l3vpns, l3vpn) {
+		frr_each (zsvc_vplss, &l3vpn->vplss, vpls) {
+			dom = zsvc_nd_none_router(vpls);
+			if (dom && !vpls->nd_none_warned)
+				flog_warn(EC_ZEBRA_SVC_ARP_ND_NONE_ROUTER,
+					  "frr-services: l3vpn %s vpls %s: router-advertisement announces a default router, but evpn arp-nd-community send is none in domain %s: a node that answers neighbor solicitations from its EVPN table answers for the router with its own default router flag",
+					  l3vpn->name, vpls->name, dom->name);
+			vpls->nd_none_warned = !!dom;
+		}
+	}
+}
+
+/* /services/evpn, the node level */
+static void zsvc_node_evpn_finish(struct nb_cb_apply_finish_args *args)
+{
+	zsvc_settings_load(&zsvc_node_settings, args->deleted ? NULL : args->dnode);
+	zebra_evpn_adv_schedule_all();
+	zebra_evpn_rcv_default_gateway_reconcile();
+	zsvc_nd_none_check();
+}
+
 static void zsvc_domain_finish(struct nb_cb_apply_finish_args *args)
 {
 	const char *name = yang_dnode_get_string(args->dnode, "name");
@@ -1994,6 +2189,7 @@ static void zsvc_domain_finish(struct nb_cb_apply_finish_args *args)
 		}
 		zebra_evpn_adv_schedule_all();
 		zebra_evpn_rcv_default_gateway_reconcile();
+		zsvc_nd_none_check();
 		return;
 	}
 
@@ -2004,11 +2200,12 @@ static void zsvc_domain_finish(struct nb_cb_apply_finish_args *args)
 	}
 	dom->enabled = !yang_dnode_exists(args->dnode, "vxlan") ||
 		       yang_dnode_get_enum(args->dnode, "vxlan/admin-state") == 0;
-	dom->default_gateway = zsvc_get_default_gateway(args->dnode);
+	zsvc_settings_load(&dom->settings, yang_dnode_get(args->dnode, "evpn"));
 
 	/* The transport's admin-state gates every bridge domain in it. */
 	zebra_evpn_adv_schedule_all();
 	zebra_evpn_rcv_default_gateway_reconcile();
+	zsvc_nd_none_check();
 }
 
 static void zsvc_l3vpn_finish(struct nb_cb_apply_finish_args *args)
@@ -2053,6 +2250,8 @@ static void zsvc_vpls_load_anycast(struct zsvc_vpls *vpls, const struct lyd_node
 	set->has6 = zsvc_anycast_has_af(anode, true);
 	set->external = strmatch(yang_dnode_get_string(anode, "redundancy-mode"), "external-vrrp");
 	set->routes = zsvc_get_routes(anode);
+	set->override = zsvc_get_value(anode, &zsvc_setting_info[ZSVC_SET_ND_ANYCAST_OVERRIDE],
+				       "advertise/override-flag");
 
 	LY_LIST_FOR (lyd_child(anode), child) {
 		if (strmatch(child->schema->name, "ipv4"))
@@ -2130,7 +2329,8 @@ static void zsvc_vpls_finish(struct nb_cb_apply_finish_args *args)
 	const char *l3vpn_name = yang_dnode_get_string(args->dnode, "../name");
 	const char *name = yang_dnode_get_string(args->dnode, "name");
 	struct zsvc_l3vpn *l3vpn = zsvc_l3vpn_find(l3vpn_name);
-	const struct lyd_node *child;
+	const struct lyd_node *child, *ra;
+	struct zsvc_vpls_domain *dom;
 	struct zsvc_vpls *vpls;
 
 	/*
@@ -2169,24 +2369,36 @@ static void zsvc_vpls_finish(struct nb_cb_apply_finish_args *args)
 	zsvc_vpls_clear(vpls);
 	LY_LIST_FOR (lyd_child(args->dnode), child) {
 		if (strmatch(child->schema->name, "domain")) {
-			struct zsvc_vpls_domain *dom = darr_append(vpls->domains);
+			dom = darr_appendz(vpls->domains);
 
 			strlcpy(dom->name, yang_dnode_get_string(child, "name"), sizeof(dom->name));
 			dom->vni = yang_dnode_exists(child, "evpn/vni")
 					   ? yang_dnode_get_uint32(child, "evpn/vni")
 					   : 0;
 			dom->mac_ip_advertise = zsvc_get_tri(child, "evpn/mac-ip/advertise");
-			dom->default_gateway = zsvc_get_default_gateway(child);
+			zsvc_settings_load(&dom->settings, yang_dnode_get(child, "evpn"));
 			if (dom->vni)
 				zsvc_vni_ref(dom->vni, vpls);
 		} else if (strmatch(child->schema->name, "irb")) {
 			zsvc_vpls_load_irb(vpls, child);
 		}
 	}
-	zsvc_ra_load(vpls, yang_dnode_get(args->dnode, "irb/router-advertisement"));
+	/* the anycast sets as each domain sees them, for the oper state */
+	darr_foreach_p (vpls->domains, dom) {
+		const struct zsvc_anycast *set;
+
+		dom->sets = NULL;
+		darr_foreach_p (vpls->anycasts, set)
+			*darr_append(dom->sets) = (struct zsvc_dom_set){ .dom = dom, .set = set };
+	}
+	ra = yang_dnode_get(args->dnode, "irb/router-advertisement");
+	vpls->ra_default_router = ra && (!yang_dnode_exists(ra, "router-lifetime") ||
+					 yang_dnode_get_uint16(ra, "router-lifetime") != 0);
+	zsvc_ra_load(vpls, ra);
 	zsvc_vpls_schedule(vpls);
 	/* the VNIs the bridge domain left, and those it joined */
 	zebra_evpn_rcv_default_gateway_reconcile();
+	zsvc_nd_none_check();
 }
 
 /* ------------------------------------------------------------------ */
@@ -2650,6 +2862,131 @@ static struct yang_data *zsvc_rcv_last_time_get_elem(struct nb_cb_get_elem_args 
 	return last ? yang_data_new_date_and_time(args->xpath, last->when, false) : NULL;
 }
 
+/* bridge domain per domain: the community settings in use */
+
+static struct yang_data *zsvc_setting_elem(struct nb_cb_get_elem_args *args, enum zsvc_setting s,
+					   bool origin)
+{
+	enum zsvc_origin o;
+	uint8_t v = zsvc_setting(args->list_entry, s, &o);
+
+	return yang_data_new_string(args->xpath, origin ? zsvc_origin_names[o]
+							: zsvc_setting_info[s].values[v - 1]);
+}
+
+static struct yang_data *zsvc_dg_oper_receive_get_elem(struct nb_cb_get_elem_args *args)
+{
+	return zsvc_setting_elem(args, ZSVC_SET_DG_RECEIVE, false);
+}
+
+static struct yang_data *zsvc_dg_receive_origin_get_elem(struct nb_cb_get_elem_args *args)
+{
+	return zsvc_setting_elem(args, ZSVC_SET_DG_RECEIVE, true);
+}
+
+static struct yang_data *zsvc_nd_oper_send_get_elem(struct nb_cb_get_elem_args *args)
+{
+	return zsvc_setting_elem(args, ZSVC_SET_ND_SEND, false);
+}
+
+static struct yang_data *zsvc_nd_send_origin_get_elem(struct nb_cb_get_elem_args *args)
+{
+	return zsvc_setting_elem(args, ZSVC_SET_ND_SEND, true);
+}
+
+static struct yang_data *zsvc_nd_oper_default_router_get_elem(struct nb_cb_get_elem_args *args)
+{
+	return zsvc_setting_elem(args, ZSVC_SET_ND_DEFAULT_ROUTER, false);
+}
+
+static struct yang_data *zsvc_nd_default_router_origin_get_elem(struct nb_cb_get_elem_args *args)
+{
+	return zsvc_setting_elem(args, ZSVC_SET_ND_DEFAULT_ROUTER, true);
+}
+
+static struct yang_data *zsvc_nd_oper_anycast_override_get_elem(struct nb_cb_get_elem_args *args)
+{
+	return zsvc_setting_elem(args, ZSVC_SET_ND_ANYCAST_OVERRIDE, false);
+}
+
+static struct yang_data *zsvc_nd_anycast_override_origin_get_elem(struct nb_cb_get_elem_args *args)
+{
+	return zsvc_setting_elem(args, ZSVC_SET_ND_ANYCAST_OVERRIDE, true);
+}
+
+static const void *zsvc_dom_set_get_next(struct nb_cb_get_next_args *args)
+{
+	const struct zsvc_vpls_domain *dom = args->parent_list_entry;
+	const struct zsvc_dom_set *ds = args->list_entry;
+
+	if (!darr_len(dom->sets))
+		return NULL;
+	if (!ds)
+		return &dom->sets[0];
+	if (ds + 1 >= dom->sets + darr_len(dom->sets))
+		return NULL;
+	return ds + 1;
+}
+
+static int zsvc_dom_set_get_keys(struct nb_cb_get_keys_args *args)
+{
+	const struct zsvc_dom_set *ds = args->list_entry;
+
+	args->keys->num = 1;
+	strlcpy(args->keys->key[0], ds->set->name, sizeof(args->keys->key[0]));
+	return NB_OK;
+}
+
+static const void *zsvc_dom_set_lookup_entry(struct nb_cb_lookup_entry_args *args)
+{
+	const struct zsvc_vpls_domain *dom = args->parent_list_entry;
+	const struct zsvc_dom_set *ds;
+
+	darr_foreach_p (dom->sets, ds)
+		if (strmatch(ds->set->name, args->keys->key[0]))
+			return ds;
+	return NULL;
+}
+
+static struct yang_data *zsvc_dom_set_name_get_elem(struct nb_cb_get_elem_args *args)
+{
+	const struct zsvc_dom_set *ds = args->list_entry;
+
+	return yang_data_new_string(args->xpath, ds->set->name);
+}
+
+static struct yang_data *zsvc_dom_set_override_get_elem(struct nb_cb_get_elem_args *args)
+{
+	const struct zsvc_dom_set *ds = args->list_entry;
+
+	return yang_data_new_bool(args->xpath, zsvc_anycast_override(ds->dom, ds->set, NULL));
+}
+
+static struct yang_data *zsvc_dom_set_override_origin_get_elem(struct nb_cb_get_elem_args *args)
+{
+	const struct zsvc_dom_set *ds = args->list_entry;
+	enum zsvc_origin o;
+
+	zsvc_anycast_override(ds->dom, ds->set, &o);
+	return yang_data_new_string(args->xpath, zsvc_origin_names[o]);
+}
+
+/* irb/router-advertisement/warning, one entry at most */
+
+static const void *zsvc_ra_warning_get_next(struct nb_cb_get_next_args *args)
+{
+	const struct zsvc_vpls *vpls = args->parent_list_entry;
+
+	if (args->list_entry || !zsvc_nd_none_router(vpls))
+		return NULL;
+	return vpls;
+}
+
+static struct yang_data *zsvc_ra_warning_get_elem(struct nb_cb_get_elem_args *args)
+{
+	return yang_data_new_string(args->xpath, "no-arp-nd-community");
+}
+
 /* peers of an anycast set, conflicts of the unique set */
 
 static const void *zsvc_peer_next(struct zsvc_peer *peers, const struct zsvc_peer *peer)
@@ -2796,6 +3133,11 @@ const struct frr_yang_module_info frr_services_info = {
 	.validate_candidate = zebra_services_validate_candidate,
 	.nodes = {
 		{
+			.xpath = SVC "/evpn",
+			.cbs.apply_finish = zsvc_node_evpn_finish,
+			.cbs.flags = F_NB_CB_FINISH_OBJECT,
+		},
+		{
 			.xpath = SVC "/domain",
 			.cbs.apply_finish = zsvc_domain_finish,
 			.cbs.flags = F_NB_CB_FINISH_OBJECT,
@@ -2829,6 +3171,56 @@ const struct frr_yang_module_info frr_services_info = {
 			.cbs.get_next = zsvc_vpls_domain_get_next,
 			.cbs.get_keys = zsvc_vpls_domain_get_keys,
 			.cbs.lookup_entry = zsvc_vpls_domain_lookup_entry,
+		},
+		{
+			.xpath = SVC "/l3vpn/vpls/domain/evpn/default-gateway-community/oper-receive",
+			.cbs.get_elem = zsvc_dg_oper_receive_get_elem,
+		},
+		{
+			.xpath = SVC "/l3vpn/vpls/domain/evpn/default-gateway-community/receive-origin",
+			.cbs.get_elem = zsvc_dg_receive_origin_get_elem,
+		},
+		{
+			.xpath = SVC "/l3vpn/vpls/domain/evpn/arp-nd-community/oper-send",
+			.cbs.get_elem = zsvc_nd_oper_send_get_elem,
+		},
+		{
+			.xpath = SVC "/l3vpn/vpls/domain/evpn/arp-nd-community/send-origin",
+			.cbs.get_elem = zsvc_nd_send_origin_get_elem,
+		},
+		{
+			.xpath = SVC "/l3vpn/vpls/domain/evpn/arp-nd-community/oper-default-router-flag",
+			.cbs.get_elem = zsvc_nd_oper_default_router_get_elem,
+		},
+		{
+			.xpath = SVC "/l3vpn/vpls/domain/evpn/arp-nd-community/default-router-flag-origin",
+			.cbs.get_elem = zsvc_nd_default_router_origin_get_elem,
+		},
+		{
+			.xpath = SVC "/l3vpn/vpls/domain/evpn/arp-nd-community/oper-anycast-override-flag",
+			.cbs.get_elem = zsvc_nd_oper_anycast_override_get_elem,
+		},
+		{
+			.xpath = SVC "/l3vpn/vpls/domain/evpn/arp-nd-community/anycast-override-flag-origin",
+			.cbs.get_elem = zsvc_nd_anycast_override_origin_get_elem,
+		},
+		{
+			.xpath = SVC "/l3vpn/vpls/domain/evpn/arp-nd-community/anycast",
+			.cbs.get_next = zsvc_dom_set_get_next,
+			.cbs.get_keys = zsvc_dom_set_get_keys,
+			.cbs.lookup_entry = zsvc_dom_set_lookup_entry,
+		},
+		{
+			.xpath = SVC "/l3vpn/vpls/domain/evpn/arp-nd-community/anycast/name",
+			.cbs.get_elem = zsvc_dom_set_name_get_elem,
+		},
+		{
+			.xpath = SVC "/l3vpn/vpls/domain/evpn/arp-nd-community/anycast/oper-override-flag",
+			.cbs.get_elem = zsvc_dom_set_override_get_elem,
+		},
+		{
+			.xpath = SVC "/l3vpn/vpls/domain/evpn/arp-nd-community/anycast/override-flag-origin",
+			.cbs.get_elem = zsvc_dom_set_override_origin_get_elem,
 		},
 		{
 			.xpath = SVC "/l3vpn/vpls/domain/evpn/receive-state/unique-mac",
@@ -2925,6 +3317,11 @@ const struct frr_yang_module_info frr_services_info = {
 		{
 			.xpath = SVC "/l3vpn/vpls/irb/router-advertisement/send-detail",
 			.cbs.get_elem = zsvc_ra_send_detail_get_elem,
+		},
+		{
+			.xpath = SVC "/l3vpn/vpls/irb/router-advertisement/warning",
+			.cbs.get_next = zsvc_ra_warning_get_next,
+			.cbs.get_elem = zsvc_ra_warning_get_elem,
 		},
 		{
 			.xpath = SVC "/l3vpn/vpls/irb/router-advertisement/oper-device",
