@@ -44,12 +44,17 @@ of bgp_evpn_irb_edge/irb_wire_common.py. What a route must be here:
   ES to a VNI is not the leaf's, even where the leaf has that VNI.
 - The IRB routes carry ESI 0: their MACs are the bridge's own, on no
   Ethernet segment.
+- The IRB routes carry one ARP/ND community (RFC 9047 3.1, arp-nd-community
+  send unset is always): I set, O set on IPv6, R 0 (advertise-router-flag
+  unset).
 - hm's MAC-only and MAC/IP routes carry the ESI and no MAC Mobility
-  community (a learnt host, sequence number 0, RFC 7432 7.7). The leaf
+  community (a learnt host, sequence number 0, RFC 7432 7.7). Its IPv6
+  routes carry an ARP/ND community with O set and R 0 (hm's neighbor
+  advertisements carry no router flag), its IPv4 route none. The leaf
   that has hm only from its peer's route on the same ES advertises it too,
-  the MAC/IP routes with the proxy flag in an ARP/ND community
-  (draft-rbickhart-evpn-ip-mac-proxy-adv-02 section 4), the MAC-only
-  route without. Outside the host
+  the MAC/IP routes with the proxy flag in an ARP/ND community, the IPv4
+  one with nothing else in it (draft-rbickhart-evpn-ip-mac-proxy-adv-02
+  section 4), the MAC-only route without. Outside the host
   test hm's routes are not compared: when the kernel drops an idle
   neighbor entry is not up to the test, and hm's members sent with their
   own MACs before they joined hm's bond. Only those hosts' MAC-only and
@@ -85,7 +90,7 @@ from lib import topotest
 from lib.topogen import get_topogen
 from lib.topolog import logger
 
-from irb_edge_common import ROOT, config, edit_ok, eui64_ll
+from irb_edge_common import ROOT, config, edit_ok, eui64_ll, unique_mac
 from irb_mh_common import (
     ES_IF,
     ESI,
@@ -122,6 +127,7 @@ from irb_mh_common import (
 )
 from irb_wire_common import (
     ASN,
+    arp_nd,
     check_rd,
     check_session,
     check_wire,
@@ -281,6 +287,7 @@ def hm_want(leaf, proxy):
                 static=False,
                 esi=ESI_RAW,
                 proxy=proxy and ip is not None,
+                nd=arp_nd(ip, "host"),
             )
         )
     return want
@@ -294,7 +301,8 @@ def want_of(leaf):
     rds = {vni: rd_of(leaf, vni) for vni in VNIS}
     for vni in VNIS:
         for mac, ip in irb_routes(state["mode"], leaf, vni):
-            want.update(macip_want(rds[vni], vni, mac, ip))
+            kind = "unique" if mac == unique_mac(leaf, vni) else "anycast"
+            want.update(macip_want(rds[vni], vni, mac, ip, nd=arp_nd(ip, kind)))
         vtep = LEAF_LO[leaf]
         pmsi = {
             "flags": 0,

@@ -53,6 +53,7 @@ struct zebra_evpn_adv_entry {
 	bool unique;
 	bool anycast;
 	bool router;
+	uint8_t arp_nd; /* ZEBRA_MACIP_ARP_ND_* of the route */
 };
 
 /*

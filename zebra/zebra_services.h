@@ -71,7 +71,8 @@ struct zsvc_adv_entry {
 	bool export; /* to BGP; else the node only holds the address */
 	bool unique; /* the unique set, else an anycast set */
 	bool anycast;
-	bool router; /* IPv6 router flag */
+	bool router;	/* IPv6 router flag */
+	uint8_t arp_nd; /* ZEBRA_MACIP_ARP_ND_* of the route */
 };
 typedef void (*zsvc_adv_cb)(const struct zsvc_adv_entry *e, void *arg);
 
@@ -113,6 +114,12 @@ extern void zsvc_ra_schedule(void);
  */
 extern void zsvc_ra_sync(void);
 extern bool zsvc_vni_default_gateway_as_static(vni_t vni);
+/*
+ * Whether the learned hosts' IPv6 routes of the VNI carry the ARP/ND
+ * community: evpn/arp-nd-community/send always (the node's value for a
+ * VNI no single bridge domain uses).
+ */
+extern bool zsvc_vni_arp_nd_hosts(vni_t vni);
 
 /* Free all frr-services objects at shutdown. */
 extern void zebra_services_terminate(void);

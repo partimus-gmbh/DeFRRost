@@ -1460,12 +1460,13 @@ static void build_evpn_route_extcomm(struct bgpevpn *vpn, struct attr *attr, int
 		ecommunity_append_val_unchecked(ecom, &eval_tmp);
 	}
 
+	/*
+	 * The ARP/ND community as zebra chose it. A proxy route carries one
+	 * in any case, the only carrier of the proxy flag.
+	 */
 	proxy = !!(bgp_attr_get_es_flags(attr) & ATTR_ES_PROXY_ADVERT);
-	if (CHECK_FLAG(bgp_attr_get_evpn_flags(attr), ATTR_EVPN_FLAG_ROUTER) || proxy) {
-		encode_na_flag_extcomm(&eval_tmp,
-				       CHECK_FLAG(bgp_attr_get_evpn_flags(attr),
-						  ATTR_EVPN_FLAG_ROUTER),
-				       proxy);
+	if (CHECK_FLAG(bgp_attr_get_evpn_flags(attr), ATTR_EVPN_FLAG_ARP_ND) || proxy) {
+		encode_na_flag_extcomm(&eval_tmp, bgp_attr_get_evpn_flags(attr), proxy);
 		ecommunity_append_val_unchecked(ecom, &eval_tmp);
 	}
 
@@ -2649,9 +2650,8 @@ evpn_cleanup_local_non_best_route(struct bgp *bgp, struct bgpevpn *vpn,
  * Create or update EVPN route (of type based on prefix) for specified VNI
  * and schedule for processing.
  */
-static int update_evpn_route(struct bgp *bgp, struct bgpevpn *vpn,
-			     struct prefix_evpn *p, uint8_t flags,
-			     uint32_t seq, esi_t *esi)
+static int update_evpn_route(struct bgp *bgp, struct bgpevpn *vpn, struct prefix_evpn *p,
+			     uint8_t flags, uint8_t arp_nd, uint32_t seq, esi_t *esi)
 {
 	struct bgp_dest *dest;
 	struct attr attr;
@@ -2679,8 +2679,15 @@ static int update_evpn_route(struct bgp *bgp, struct bgpevpn *vpn,
 		SET_FLAG(evpn_flags, ATTR_EVPN_FLAG_STICKY);
 	if (CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_GW))
 		SET_FLAG(evpn_flags, ATTR_EVPN_FLAG_DEFAULT_GW);
-	if (CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_ROUTER_FLAG))
-		SET_FLAG(evpn_flags, ATTR_EVPN_FLAG_ROUTER);
+	if (CHECK_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_SEND)) {
+		SET_FLAG(evpn_flags, ATTR_EVPN_FLAG_ARP_ND);
+		if (CHECK_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_ROUTER))
+			SET_FLAG(evpn_flags, ATTR_EVPN_FLAG_ROUTER);
+		if (CHECK_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_OVERRIDE))
+			SET_FLAG(evpn_flags, ATTR_EVPN_FLAG_OVERRIDE);
+		if (CHECK_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_IMMUTABLE))
+			SET_FLAG(evpn_flags, ATTR_EVPN_FLAG_IMMUTABLE);
+	}
 	bgp_attr_set_evpn_flags(&attr, evpn_flags);
 	if (CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_PROXY_ADVERT))
 		SET_FLAG(es_flags, ATTR_ES_PROXY_ADVERT);
@@ -3011,13 +3018,8 @@ void bgp_evpn_update_type2_route_entry(struct bgp *bgp, struct bgpevpn *vpn,
 	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
 	bgp_evpn_vtep_ip_to_attr_nh(&vpn->originator_ip, &attr);
 	es_flags = bgp_attr_get_es_flags(local_pi->attr);
+	/* the ARP/ND community's flags are zebra's, kept as they are */
 	evpn_flags = bgp_attr_get_evpn_flags(local_pi->attr);
-
-	if (CHECK_FLAG(evpn_flags, ATTR_EVPN_FLAG_DEFAULT_GW)) {
-		SET_FLAG(evpn_flags, ATTR_EVPN_FLAG_DEFAULT_GW);
-		if (is_evpn_prefix_ipaddr_v6(&evp))
-			SET_FLAG(evpn_flags, ATTR_EVPN_FLAG_ROUTER);
-	}
 	bgp_attr_set_evpn_flags(&attr, evpn_flags);
 	bgp_attr_set_esi(&attr, bgp_attr_get_esi(local_pi->attr));
 	/*
@@ -3368,7 +3370,7 @@ int update_routes_for_vni(struct bgp *bgp, struct bgpevpn *vpn)
 	if (bgp_evpn_vni_flood_mode_get(bgp, vpn)
 				== VXLAN_FLOOD_HEAD_END_REPL) {
 		build_evpn_type3_prefix(&p, &vpn->originator_ip);
-		ret = update_evpn_route(bgp, vpn, &p, 0, 0, NULL);
+		ret = update_evpn_route(bgp, vpn, &p, 0, 0, 0, NULL);
 		if (ret)
 			return ret;
 	}
@@ -5610,7 +5612,7 @@ static void advertise_withdraw_type3(struct hash_bucket *bucket, void *data)
 	 */
 	if (flood_control == VXLAN_FLOOD_HEAD_END_REPL) {
 		build_evpn_type3_prefix(&p, &vpn->originator_ip);
-		if (update_evpn_route(bgp, vpn, &p, 0, 0, NULL))
+		if (update_evpn_route(bgp, vpn, &p, 0, 0, 0, NULL))
 			flog_err(EC_BGP_EVPN_ROUTE_CREATE,
 				 "Type3 route creation failure for VNI %u", vpn->vni);
 	} else if (flood_control == VXLAN_FLOOD_DISABLED) {
@@ -8480,8 +8482,8 @@ int bgp_evpn_local_macip_del(struct bgp *bgp, vni_t vni, struct ethaddr *mac,
 /*
  * Handle add of a local MACIP.
  */
-int bgp_evpn_local_macip_add(struct bgp *bgp, vni_t vni, struct ethaddr *mac,
-		struct ipaddr *ip, uint8_t flags, uint32_t seq, esi_t *esi)
+int bgp_evpn_local_macip_add(struct bgp *bgp, vni_t vni, struct ethaddr *mac, struct ipaddr *ip,
+			     uint8_t flags, uint8_t arp_nd, uint32_t seq, esi_t *esi)
 {
 	struct bgpevpn *vpn;
 	struct prefix_evpn p;
@@ -8497,7 +8499,7 @@ int bgp_evpn_local_macip_add(struct bgp *bgp, vni_t vni, struct ethaddr *mac,
 
 	/* Create EVPN type-2 route and schedule for processing. */
 	build_evpn_type2_prefix(&p, mac, ip);
-	if (update_evpn_route(bgp, vpn, &p, flags, seq, esi) == 0) {
+	if (update_evpn_route(bgp, vpn, &p, flags, arp_nd, seq, esi) == 0) {
 		struct bgp_dest *dest = bgp_evpn_vni_node_lookup(vpn, &p, NULL);
 		struct bgp_path_info *pi = dest ? bgp_evpn_local_type2_path(bgp, dest) : NULL;
 
@@ -9343,7 +9345,7 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 	if (bgp_evpn_vni_flood_mode_get(bgp, vpn)
 			== VXLAN_FLOOD_HEAD_END_REPL) {
 		build_evpn_type3_prefix(&p, &vpn->originator_ip);
-		if (update_evpn_route(bgp, vpn, &p, 0, 0, NULL)) {
+		if (update_evpn_route(bgp, vpn, &p, 0, 0, 0, NULL)) {
 			flog_err(EC_BGP_EVPN_ROUTE_CREATE,
 				 "%u: Type3 route creation failure for VNI %u",
 				 bgp->vrf_id, vni);

@@ -33,6 +33,7 @@
 #include "zebra/zebra_errors.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_mac.h"
+#include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "jhash.h"
 #include "lib_errors.h"
@@ -986,6 +987,9 @@ struct zsvc_adv_part {
 	uint n;
 	const struct in6_addr *ll;
 	bool ll_auto; /* also the device's own link-locals, with n > 0 */
+	/* the routes carry the ARP/ND community, and O on IPv6 */
+	bool nd_send;
+	bool override;
 };
 
 static void zsvc_part_addr(const struct zsvc_adv_part *part, uint i, struct ipaddr *ip,
@@ -1095,6 +1099,17 @@ static enum zsvc_adv_state zsvc_part_eval(const struct zsvc_vpls *vpls, struct i
 	e.unique = part->unique;
 	e.anycast = !part->unique;
 	e.router = part->family == AF_INET6 && vpls->router_flag == ZSVC_ENABLE;
+	/*
+	 * A configured binding: I (RFC 9047 3.1). R and O only on IPv6, an
+	 * IPv4 binding has neither (3.1 SHOULD).
+	 */
+	if (part->nd_send) {
+		e.arp_nd = ZEBRA_MACIP_ARP_ND_SEND | ZEBRA_MACIP_ARP_ND_IMMUTABLE;
+		if (e.router)
+			SET_FLAG(e.arp_nd, ZEBRA_MACIP_ARP_ND_ROUTER);
+		if (part->family == AF_INET6 && part->override)
+			SET_FLAG(e.arp_nd, ZEBRA_MACIP_ARP_ND_OVERRIDE);
+	}
 
 	/* every address the device has is held, exported as routes says */
 	e.export = part->routes == ZSVC_ROUTES_MAC_IP;
@@ -1131,6 +1146,7 @@ static enum zsvc_adv_state zsvc_part_eval(const struct zsvc_vpls *vpls, struct i
 		e.ip.ipa_type = IPADDR_NONE;
 		e.mac_only = true;
 		e.export = true;
+		e.arp_nd = 0; /* the community goes with an IP (RFC 9047 3.1) */
 		cb(&e, arg);
 	}
 
@@ -1202,6 +1218,11 @@ static bool zsvc_set_part6(const struct zsvc_vpls *vpls, const struct interface 
 	return true;
 }
 
+static uint8_t zsvc_setting(const struct zsvc_vpls_domain *dom, enum zsvc_setting s,
+			    enum zsvc_origin *origin);
+static bool zsvc_anycast_override(const struct zsvc_vpls_domain *dom,
+				  const struct zsvc_anycast *set, enum zsvc_origin *origin);
+
 /*
  * Evaluate a set: idx -1 is the unique set, else anycasts[idx]. The
  * bridge domain must be bound (zsvc_vpls_resolve) with the current
@@ -1231,6 +1252,10 @@ static enum zsvc_adv_state zsvc_set_eval(const struct zsvc_vpls *vpls, int idx, 
 		return ZSVC_ADV_NOT_BOUND;
 	if (!zebra_evpn_adv_vni_ready(dom->vni))
 		return ZSVC_ADV_EVPN_NOT_READY;
+
+	/* gateway-only and always both send it on the IRB's routes */
+	part.nd_send = zsvc_setting(dom, ZSVC_SET_ND_SEND, NULL) != ZSVC_ND_SEND_NONE;
+	part.override = idx < 0 || zsvc_anycast_override(dom, &vpls->anycasts[idx], NULL);
 
 	if (idx < 0) {
 		const struct zsvc_unique *u = &vpls->unique;
@@ -1438,6 +1463,11 @@ bool zsvc_vni_mac_ip_advertise(vni_t vni)
 	const struct zsvc_vpls_domain *dom = zsvc_vni_domain(vni);
 
 	return !dom || dom->mac_ip_advertise != ZSVC_DISABLE;
+}
+
+bool zsvc_vni_arp_nd_hosts(vni_t vni)
+{
+	return zsvc_setting(zsvc_vni_domain(vni), ZSVC_SET_ND_SEND, NULL) == ZSVC_ND_SEND_ALWAYS;
 }
 
 bool zsvc_vni_default_gateway_as_static(vni_t vni)
@@ -2168,13 +2198,25 @@ static void zsvc_nd_none_check(void)
 	}
 }
 
+/*
+ * A commit may have changed a setting of evpn-community-settings in use,
+ * at any level and for any bridge domain: whatever follows one looks
+ * again. The IRB's routes follow through the advertisement engine, which
+ * the callers schedule.
+ */
+static void zsvc_settings_changed(void)
+{
+	zebra_evpn_rcv_default_gateway_reconcile();
+	zebra_evpn_neigh_arp_nd_reconcile();
+	zsvc_nd_none_check();
+}
+
 /* /services/evpn, the node level */
 static void zsvc_node_evpn_finish(struct nb_cb_apply_finish_args *args)
 {
 	zsvc_settings_load(&zsvc_node_settings, args->deleted ? NULL : args->dnode);
 	zebra_evpn_adv_schedule_all();
-	zebra_evpn_rcv_default_gateway_reconcile();
-	zsvc_nd_none_check();
+	zsvc_settings_changed();
 }
 
 static void zsvc_domain_finish(struct nb_cb_apply_finish_args *args)
@@ -2188,8 +2230,7 @@ static void zsvc_domain_finish(struct nb_cb_apply_finish_args *args)
 			XFREE(MTYPE_ZSVC_DOMAIN, dom);
 		}
 		zebra_evpn_adv_schedule_all();
-		zebra_evpn_rcv_default_gateway_reconcile();
-		zsvc_nd_none_check();
+		zsvc_settings_changed();
 		return;
 	}
 
@@ -2204,8 +2245,7 @@ static void zsvc_domain_finish(struct nb_cb_apply_finish_args *args)
 
 	/* The transport's admin-state gates every bridge domain in it. */
 	zebra_evpn_adv_schedule_all();
-	zebra_evpn_rcv_default_gateway_reconcile();
-	zsvc_nd_none_check();
+	zsvc_settings_changed();
 }
 
 static void zsvc_l3vpn_finish(struct nb_cb_apply_finish_args *args)
@@ -2217,7 +2257,7 @@ static void zsvc_l3vpn_finish(struct nb_cb_apply_finish_args *args)
 	if (args->deleted) {
 		if (l3vpn)
 			zsvc_l3vpn_free(l3vpn);
-		zebra_evpn_rcv_default_gateway_reconcile();
+		zsvc_settings_changed();
 		return;
 	}
 
@@ -2352,7 +2392,7 @@ static void zsvc_vpls_finish(struct nb_cb_apply_finish_args *args)
 	if (args->deleted) {
 		if (vpls)
 			zsvc_vpls_free(vpls);
-		zebra_evpn_rcv_default_gateway_reconcile();
+		zsvc_settings_changed();
 		return;
 	}
 
@@ -2397,8 +2437,7 @@ static void zsvc_vpls_finish(struct nb_cb_apply_finish_args *args)
 	zsvc_ra_load(vpls, ra);
 	zsvc_vpls_schedule(vpls);
 	/* the VNIs the bridge domain left, and those it joined */
-	zebra_evpn_rcv_default_gateway_reconcile();
-	zsvc_nd_none_check();
+	zsvc_settings_changed();
 }
 
 /* ------------------------------------------------------------------ */

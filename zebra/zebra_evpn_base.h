@@ -91,6 +91,14 @@ struct zebra_evpn {
 
 	/* Peer routes and local neighbors refused, see zebra_evpn_rcv.h */
 	struct zebra_evpn_rcv rcv;
+
+	/*
+	 * Whether the learned hosts' IPv6 routes carry the ARP/ND community,
+	 * as they were last sent to bgpd (frr-services
+	 * evpn/arp-nd-community/send always), see
+	 * zebra_evpn_neigh_arp_nd_reconcile().
+	 */
+	bool arp_nd_hosts;
 };
 
 #endif /* _ZEBRA_EVPN_BASE_H */

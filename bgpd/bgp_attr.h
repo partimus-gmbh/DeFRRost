@@ -192,6 +192,14 @@ struct attr_extra {
 #define ATTR_EVPN_FLAG_DEFAULT_GW (1 << 1)
 /* NA router flag (R-bit) support in EVPN */
 #define ATTR_EVPN_FLAG_ROUTER (1 << 2)
+/*
+ * The route carries the ARP/ND community (RFC 9047), with R as
+ * ATTR_EVPN_FLAG_ROUTER says and these O and I. A local route's are
+ * zebra's choice (ZEBRA_MACIP_ARP_ND_*).
+ */
+#define ATTR_EVPN_FLAG_ARP_ND	 (1 << 3)
+#define ATTR_EVPN_FLAG_OVERRIDE	 (1 << 4)
+#define ATTR_EVPN_FLAG_IMMUTABLE (1 << 5)
 
 	/* EVPN DF preference for DF election on local ESs */
 	uint16_t df_pref;

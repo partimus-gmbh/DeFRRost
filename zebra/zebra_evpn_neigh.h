@@ -89,6 +89,13 @@ struct zebra_neigh {
 #define ZEBRA_NEIGH_ALL_PEER_FLAGS                                             \
 	(ZEBRA_NEIGH_ES_PEER_PROXY | ZEBRA_NEIGH_ES_PEER_ACTIVE)
 
+	/*
+	 * ZEBRA_MACIP_ARP_ND_* of the route of an IRB address
+	 * (ZEBRA_NEIGH_IRB), as frr-services decides it for the address's set.
+	 * A host's is derived when it is sent, see zebra_evpn_neigh_arp_nd().
+	 */
+	uint8_t irb_arp_nd;
+
 	enum zebra_neigh_state state;
 
 	/* Remote VTEP IP - applicable only for remote neighbors. */
@@ -345,7 +352,8 @@ void zebra_evpn_neigh_remote_macip_add(struct zebra_evpn *zevpn, struct zebra_vr
 				       struct ipaddr *vtep_ip, uint8_t flags, uint32_t seq);
 struct zebra_neigh *zebra_evpn_neigh_irb_set(struct zebra_evpn *zevpn, const struct ipaddr *ip,
 					     struct zebra_mac *mac, ifindex_t ifindex,
-					     uint32_t flags);
+					     uint32_t flags, uint8_t arp_nd);
+extern void zebra_evpn_neigh_arp_nd_reconcile(void);
 void zebra_evpn_neigh_remote_uninstall(struct zebra_evpn *zevpn,
 				       struct zebra_vrf *zvrf,
 				       struct zebra_neigh *n,

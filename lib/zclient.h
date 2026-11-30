@@ -885,6 +885,16 @@ static inline const char *zapi_srv6_sid_notify2str(enum zapi_srv6_sid_notify not
 /* XXX - flags is an u8; that needs to be changed to u32 if you need
  * to allocate past 0x80.  Additionally touch zclient_evpn_dump_macip_flags
  */
+
+/*
+ * The ARP/ND extended community (RFC 9047) of a MAC/IP route, one byte
+ * after the ESI of ZEBRA_MACIP_ADD: zebra decides whether bgpd's route
+ * carries one and its flags.
+ */
+#define ZEBRA_MACIP_ARP_ND_SEND	     0x01 /* the route carries the community */
+#define ZEBRA_MACIP_ARP_ND_ROUTER    0x02 /* R */
+#define ZEBRA_MACIP_ARP_ND_OVERRIDE  0x04 /* O */
+#define ZEBRA_MACIP_ARP_ND_IMMUTABLE 0x08 /* I */
 #define MACIP_BUF_SIZE 128
 extern char *zclient_evpn_dump_macip_flags(uint8_t flags, char *buf,
 					   size_t len);

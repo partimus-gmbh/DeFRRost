@@ -37,6 +37,7 @@
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_adv.h"
 #include "zebra/zebra_evpn_rcv.h"
+#include "zebra/zebra_services.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_mh.h"
@@ -770,6 +771,7 @@ struct zebra_evpn *zebra_evpn_add(vni_t vni)
 
 	zebra_evpn_adv_init(zevpn);
 	zebra_evpn_rcv_init(zevpn);
+	zevpn->arp_nd_hosts = zsvc_vni_arp_nd_hosts(vni);
 	zebra_evpn_es_evi_init(zevpn);
 
 	snprintf(buffer, sizeof(buffer), "Zebra EVPN MAC Table vni: %u", vni);
