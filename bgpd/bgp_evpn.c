@@ -5237,11 +5237,35 @@ void bgp_evpn_import_type2_route(struct bgp_path_info *pi, int import)
 }
 
 /*
+ * The type-5 routes of the prefixes zebra gave bgp_vrf (advertise-subnet):
+ * they are in no BGP table of the VRF, zebra_prefixes is their source.
+ */
+static void bgp_evpn_zebra_prefixes_advertise(struct bgp *bgp_vrf, bool advertise)
+{
+	struct prefix *p;
+
+	if (!bgp_vrf->evpn_info)
+		return;
+
+	darr_foreach_p (bgp_vrf->evpn_info->zebra_prefixes, p) {
+		afi_t afi = p->family == AF_INET ? AFI_IP : AFI_IP6;
+
+		if (advertise)
+			bgp_evpn_advertise_type5_route(bgp_vrf, NULL, p, NULL, afi, SAFI_UNICAST,
+						       0);
+		else
+			bgp_evpn_withdraw_type5_route(bgp_vrf, NULL, p, afi, SAFI_UNICAST, 0);
+	}
+}
+
+/*
  * delete and withdraw all ipv4 and ipv6 routes in the vrf table as type-5
- * routes
+ * routes, and those of zebra's prefixes
  */
 static void delete_withdraw_vrf_routes(struct bgp *bgp_vrf)
 {
+	bgp_evpn_zebra_prefixes_advertise(bgp_vrf, false);
+
 	/* Delete ipv4 default route and withdraw from peers */
 	if (evpn_default_originate_set(bgp_vrf, AFI_IP, SAFI_UNICAST))
 		bgp_evpn_install_uninstall_default_route(bgp_vrf, AFI_IP, SAFI_UNICAST, NULL,
@@ -5271,7 +5295,7 @@ static void delete_withdraw_vrf_routes(struct bgp *bgp_vrf)
 
 /*
  * update and advertise all ipv4 and ipv6 routes in thr vrf table as type-5
- * routes
+ * routes, and those of zebra's prefixes, every attribute from its source
  */
 void update_advertise_vrf_routes(struct bgp *bgp_vrf)
 {
@@ -5289,6 +5313,8 @@ void update_advertise_vrf_routes(struct bgp *bgp_vrf)
 
 	if (!is_l3vni_live(bgp_vrf))
 		return; /* Nothing to do if no l3vni */
+
+	bgp_evpn_zebra_prefixes_advertise(bgp_vrf, true);
 
 	/* update all ipv4 routes */
 	if (advertise_type5_routes_bestpath(bgp_vrf, AFI_IP, SAFI_UNICAST) ||
@@ -5308,25 +5334,6 @@ void update_advertise_vrf_routes(struct bgp *bgp_vrf)
 	if (evpn_default_originate_set(bgp_vrf, AFI_IP6, SAFI_UNICAST))
 		bgp_evpn_install_uninstall_default_route(bgp_vrf, AFI_IP6, SAFI_UNICAST, NULL,
 							 true);
-}
-
-/*
- * update and advertise local routes for a VRF as type-5 routes.
- * This is invoked upon RD change for a VRF. Note that the processing is only
- * done in the global route table using the routes which already exist in the
- * VRF routing table
- */
-static void update_router_id_vrf(struct bgp *bgp_vrf)
-{
-	/* skip if the RD is configured */
-	if (is_vrf_rd_configured(bgp_vrf))
-		return;
-
-	/* derive the RD for the VRF based on new router-id */
-	bgp_evpn_derive_auto_rd_for_vrf(bgp_vrf);
-
-	/* update advertise ipv4|ipv6 routes as type-5 routes */
-	update_advertise_vrf_routes(bgp_vrf);
 }
 
 /*
@@ -5514,20 +5521,32 @@ static int delete_withdraw_vni_routes(struct bgp *bgp, struct bgpevpn *vpn)
 }
 
 /*
- * Handle router-id change. Update and advertise local routes corresponding
- * to this VNI from peers. Note that this is invoked after updating the
- * router-id. The routes in the per-VNI table are used to create routes in
- * the global table and schedule them.
+ * Handle router-id change: derive the auto RD of this VNI from the new
+ * router-id. Invoked after updating the router-id, before any route is
+ * originated.
+ */
+static void derive_router_id_rd_vni(struct hash_bucket *bucket, struct bgp *bgp)
+{
+	struct bgpevpn *vpn = (struct bgpevpn *)bucket->data;
+
+	if (!is_rd_configured(vpn))
+		bgp_evpn_derive_auto_rd(bgp, vpn);
+}
+
+/*
+ * Handle router-id change: originate the local routes of this VNI again,
+ * after the RDs and system IPs are derived from the new router-id. Their
+ * attributes are computed again from their sources, since the system IP
+ * is the next hop of the IRB routes with the system MAC, then every local
+ * route of the VNI goes into the global table under the VNI's RD (the new
+ * one of an auto RD). A configured RD keeps its routes in place, their
+ * attributes still change. A VNI that is not live has no local routes.
  */
 static void update_router_id_vni(struct hash_bucket *bucket, struct bgp *bgp)
 {
 	struct bgpevpn *vpn = (struct bgpevpn *)bucket->data;
 
-	/* Skip VNIs with configured RD. */
-	if (is_rd_configured(vpn))
-		return;
-
-	bgp_evpn_derive_auto_rd(bgp, vpn);
+	update_routes_for_vni(bgp, vpn);
 	update_advertise_vni_routes(bgp, vpn);
 }
 
@@ -7030,95 +7049,57 @@ void bgp_evpn_unconfigure_export_auto_rt_for_vrf(struct bgp *bgp_vrf)
 /*
  * Handle change to BGP router id. This is invoked twice by the change
  * handler, first before the router id has been changed and then after
- * the router id has been changed. The first invocation will result in
- * local routes for all VNIs/VRF being deleted and withdrawn and the next
- * will result in the routes being re-advertised.
+ * the router id has been changed.
+ *
+ * Every EVPN auto RD (MAC-VRF, IP-VRF, ES fragment) and the IPv4 system IP
+ * of advertise-pip come from the EVPN instance's router id, a VRF's own
+ * router id is in none of them. So for the EVPN instance the locally
+ * originated routes are rebuilt from their sources:
+ * - before the change, every route under an auto RD is withdrawn under its
+ *   old key: the MAC-VRF routes, the IP-VRF routes (from the VRF's BGP
+ *   tables, its default routes and zebra's prefixes) and the ES routes;
+ * - after it, the auto RDs of the IP-VRFs and MAC-VRFs and every system
+ *   IP are derived again before anything is originated, and the ES
+ *   fragments' RDs right before the ES routes, the only routes under them;
+ * - then every route is originated from its source with its attributes
+ *   computed again, those under a configured RD too: the system IP is the
+ *   next hop of some of them.
  */
 void bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw)
 {
 	struct listnode *node;
 	struct bgp *bgp_vrf;
-	/* every auto RD takes the EVPN instance's router ID, a VRF's own
-	 * router ID is in none of them
-	 */
-	bool rd_source = bgp == bgp_get_evpn();
+
+	if (bgp != bgp_get_evpn())
+		return;
 
 	if (withdraw) {
-		/* delete and withdraw all the type-5 routes of every VRF
-		 * stored in the global table
-		 */
-		if (rd_source) {
-			for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf))
-				withdraw_router_id_vrf(bgp_vrf);
-
-			/* the ES and EAD-ES routes under the fragments' RDs */
-			bgp_evpn_es_handle_router_id_update(bgp, true);
-		}
-
-		/* delete all the VNI routes (type-2/type-3) routes for all the
-		 * L2-VNIs
-		 */
+		for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf))
+			withdraw_router_id_vrf(bgp_vrf);
+		bgp_evpn_es_handle_router_id_update(bgp, true);
 		hash_iterate(bgp->vnihash,
-			     (void (*)(struct hash_bucket *,
-				       void *))withdraw_router_id_vni,
-			     bgp);
-
-		if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) {
-			for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
-				/* advertise pip is enabled,
-				 * bgp instance L3VNI VTEP-IP is IPv4
-				 * advertise pip IP is not user configured.
-				 */
-				if (bgp_vrf->evpn_info->advertise_pip &&
-				    IS_IPADDR_V4(&bgp_vrf->originator_ip) &&
-				    (bgp_vrf->evpn_info->pip_ip_static.ipaddr_v4.s_addr ==
-				     INADDR_ANY)) {
-					bgp_vrf->evpn_info->pip_ip.ipaddr_v4.s_addr = INADDR_ANY;
-				}
-			}
-		}
-	} else {
-
-		/* Assign new default instance router-id */
-		if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) {
-			for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
-				/* advertise pip is enabled,
-				 * bgp instance L3VNI VTEP-IP is IPv4
-				 * advertise pip IP is not user configured.
-				 * assign the bgp default router-id as pip IP.
-				 */
-				if (bgp_vrf->evpn_info->advertise_pip &&
-				    IS_IPADDR_V4(&bgp_vrf->originator_ip) &&
-				    (bgp_vrf->evpn_info->pip_ip_static.ipaddr_v4.s_addr ==
-				     INADDR_ANY)) {
-					ipaddr_set_v4(&bgp_vrf->evpn_info->pip_ip, bgp->router_id);
-					/* advertise type-5 routes with
-					 * new nexthop
-					 */
-					update_advertise_vrf_routes(bgp_vrf);
-				}
-			}
-		}
-
-		/* advertise all routes of every vrf as type-5 routes with the
-		 * new RD
-		 */
-		if (rd_source) {
-			for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf))
-				update_router_id_vrf(bgp_vrf);
-
-			/* the ES and EAD-ES routes under the fragments' new RDs */
-			bgp_evpn_es_handle_router_id_update(bgp, false);
-		}
-
-		/* advertise all the VNI routes (type-2/type-3) routes with the
-		 * new RD
-		 */
-		hash_iterate(bgp->vnihash,
-			     (void (*)(struct hash_bucket *,
-				       void *))update_router_id_vni,
-			     bgp);
+			     (void (*)(struct hash_bucket *, void *))withdraw_router_id_vni, bgp);
+		return;
 	}
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
+		if (!is_vrf_rd_configured(bgp_vrf))
+			bgp_evpn_derive_auto_rd_for_vrf(bgp_vrf);
+		/* a hidden instance has no EVPN state */
+		if (bgp_vrf->evpn_info)
+			bgp_evpn_derive_pip_ip(bgp_vrf);
+	}
+	hash_iterate(bgp->vnihash, (void (*)(struct hash_bucket *, void *))derive_router_id_rd_vni,
+		     bgp);
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf))
+		update_advertise_vrf_routes(bgp_vrf);
+	/* the ES fragments' RDs are derived again in there, before the
+	 * routes of an active ES are originated
+	 */
+	bgp_evpn_es_handle_router_id_update(bgp, false);
+	hash_iterate(bgp->vnihash, (void (*)(struct hash_bucket *, void *))update_router_id_vni,
+		     bgp);
 }
 
 /*
