@@ -659,6 +659,32 @@ def test_refused_line_stops_script(tgen):
     assert services(r1, "candidate") == {}
 
 
+def test_mistyped_switch_stops_script(tgen):
+    """vtysh -c stops at an engine switch vtysh itself refuses (a mistyped
+    engine, no engine) and fails: the commit after it does not run."""
+    r1 = tgen.gears["r1"]
+    for switch in ("/!legcy-cli", "/!"):
+        clear(r1)
+        status, out = vtysh_lines(
+            r1,
+            [
+                "/!md-cli",
+                "edit-config exclusive",
+                '/configure services l3vpn "T61" vrf t61',
+                switch,
+                "commit",
+                "quit-config",
+            ],
+        )
+        assert status != 0, out
+        assert "/!legacy-cli or /!md-cli" in out, out
+        assert services(r1) == {}, "the commit after %s ran: %s" % (
+            switch,
+            services(r1),
+        )
+        assert services(r1, "candidate") == {}
+
+
 def test_clear(tgen):
     "delete of the whole tree commits, info shows nothing."
     r1 = tgen.gears["r1"]
