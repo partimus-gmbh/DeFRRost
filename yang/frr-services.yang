@@ -62,7 +62,8 @@ module frr-services {
 
   revision 2026-12-03 {
     description
-      "arp-nd-community/receive-immutable-flag.";
+      "arp-nd-community/receive-immutable-flag and the receive-state
+       counter local-remote-immutable.";
   }
   revision 2026-12-02 {
     description
@@ -896,6 +897,15 @@ module frr-services {
                   "Local neighbors with the MAC of an IRB set: no host
                    shares the MAC of an IRB device.";
               }
+              leaf local-remote-immutable {
+                type yang:zero-based-counter32;
+                description
+                  "Local hosts claiming an address with another MAC than a
+                   peer's binding with I 1 (arp-nd-community/
+                   receive-immutable-flag honor): the kernel learned the
+                   host's binding, or the host had it when the peer's
+                   route came.";
+              }
               container last {
                 description
                   "The last refusal.";
@@ -924,6 +934,10 @@ module frr-services {
                     enum local-irb-mac {
                       description
                         "See local-irb-mac.";
+                    }
+                    enum local-remote-immutable {
+                      description
+                        "See local-remote-immutable.";
                     }
                   }
                   description

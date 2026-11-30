@@ -2897,6 +2897,11 @@ static struct yang_data *zsvc_rcv_local_irb_mac_get_elem(struct nb_cb_get_elem_a
 	return zsvc_rcv_count(args, ZEBRA_EVPN_RCV_LOCAL_IRB_MAC);
 }
 
+static struct yang_data *zsvc_rcv_local_remote_immutable_get_elem(struct nb_cb_get_elem_args *args)
+{
+	return zsvc_rcv_count(args, ZEBRA_EVPN_RCV_LOCAL_REMOTE_IMMUTABLE);
+}
+
 static const struct zebra_evpn_rcv_offender *zsvc_rcv_last(struct nb_cb_get_elem_args *args)
 {
 	const struct zebra_evpn_rcv *rcv = zsvc_dom_rcv(args->list_entry);
@@ -3342,6 +3347,10 @@ const struct frr_yang_module_info frr_services_info = {
 		{
 			.xpath = SVC "/l3vpn/vpls/domain/evpn/receive-state/local-irb-mac",
 			.cbs.get_elem = zsvc_rcv_local_irb_mac_get_elem,
+		},
+		{
+			.xpath = SVC "/l3vpn/vpls/domain/evpn/receive-state/local-remote-immutable",
+			.cbs.get_elem = zsvc_rcv_local_remote_immutable_get_elem,
 		},
 		{
 			.xpath = SVC "/l3vpn/vpls/domain/evpn/receive-state/last/reason",
