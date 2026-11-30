@@ -15,6 +15,7 @@ This program
 from __future__ import print_function, unicode_literals
 import argparse
 import datetime
+import json
 import logging
 import os, os.path
 import random
@@ -45,6 +46,23 @@ def timing_print(msg):
     log.warning("TIMING: " + msg)
     if _timing_enabled and not _stdout_logging:
         print("TIMING: " + msg, flush=True)
+
+
+# The line that ends the text configuration. The rest of the file is the
+# configuration of the model-driven YANG modules as one JSON document,
+# which vtysh hands to mgmtd as a whole (vtysh/vtysh_config.c).
+YANG_SECTION_DIVIDER = "yang-config json"
+
+
+def split_yang_section(text):
+    """Split configuration text at the YANG section divider: the text part
+    and the parsed section, None when there is no divider."""
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        if line.rstrip() == YANG_SECTION_DIVIDER:
+            section = "\n".join(lines[i + 1 :])
+            return "\n".join(lines[:i]), json.loads(section) if section.strip() else {}
+    return text, None
 
 
 class VtyshException(Exception):
@@ -632,6 +650,8 @@ class Config(object):
         self.lines = []
         self.contexts = OrderedDict()
         self.vtysh = vtysh
+        # the YANG section, None when the configuration has none
+        self.yang_section = None
 
     def load_from_file(self, filename):
         """
@@ -643,6 +663,7 @@ class Config(object):
 
         t0 = time.monotonic()
         file_output = self.vtysh.mark_file(filename)
+        file_output, self.yang_section = split_yang_section(file_output)
 
         vrf_context = None
         pim_vrfs = []
@@ -765,6 +786,7 @@ class Config(object):
         log.info("Loading Config object from vtysh show running")
 
         config_text = self.vtysh.mark_show_run(daemon)
+        config_text, self.yang_section = split_yang_section(config_text)
 
         t0 = time.monotonic()
         for line in config_text.split("\n"):
@@ -2219,6 +2241,16 @@ def ignore_unconfigurable_lines(lines_to_add, lines_to_del):
     return (lines_to_add, lines_to_del)
 
 
+def yang_section_changed(newconf, running, daemon):
+    """True when the new configuration has a YANG section that differs from
+    the running one. A file without a section leaves the YANG part as it
+    is, as vtysh -f does. mgmtd holds the section: a reload of another
+    daemon leaves it alone."""
+    if daemon not in ("", "mgmtd") or newconf.yang_section is None:
+        return False
+    return newconf.yang_section != (running.yang_section or {})
+
+
 def compare_context_objects(newconf, running):
     """
     Create a context diff for the two specified contexts
@@ -3404,6 +3436,11 @@ if __name__ == "__main__":
                 cmd = "\n".join(lines)
                 print(cmd)
 
+        if yang_section_changed(newconf, running, args.daemon):
+            print("\nYANG Section To Load")
+            print("====================")
+            print(json.dumps(newconf.yang_section, indent=2))
+
     elif args.reload:
         lines_to_configure = []
 
@@ -3669,6 +3706,22 @@ if __name__ == "__main__":
                     "pass %d apply adds (vtysh -f): %.3fs (%d commands)"
                     % (x, time.monotonic() - t0, len(add_entries))
                 )
+
+        # The YANG section replaces the configuration of all its modules
+        # in one commit when vtysh loads it (vtysh_yang_section_load()).
+        running = Config(vtysh)
+        running.load_from_show_running(args.daemon)
+        if yang_section_changed(newconf, running, args.daemon):
+            filename = args.rundir + "/reload-yang-%d.txt" % os.getpid()
+            with open(filename, "w") as fh:
+                fh.write(YANG_SECTION_DIVIDER + "\n")
+                fh.write(json.dumps(newconf.yang_section, indent=2) + "\n")
+            try:
+                vtysh.exec_file(filename)
+            except VtyshException as e:
+                log.warning(f"frr-reload.py failed to load the YANG section\n{e}")
+                reload_ok = False
+            os.unlink(filename)
 
         # Make these changes persistent
         target = str(args.confdir + "/frr.conf")
