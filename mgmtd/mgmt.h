@@ -110,8 +110,6 @@ enum vty_mgmt_commit {
 	/* apply the changes, recorded in the commit history */
 	VTY_MGMT_COMMIT,
 	VTY_MGMT_VALIDATE,
-	/* drop the changes: running back over the candidate */
-	VTY_MGMT_ABORT,
 	/*
 	 * Apply the changes of one command: the locks are released with the
 	 * reply, a failure puts running back over the candidate, and the commit
@@ -130,9 +128,6 @@ extern int vty_mgmt_send_commit_config(struct vty *vty, enum cli_engine engine,
 				       enum vty_mgmt_commit kind);
 extern int vty_mgmt_send_get_data_req(struct vty *vty, uint8_t datastore, LYD_FORMAT result_type,
 				      uint8_t flags, uint8_t defaults, const char *xpath);
-extern int vty_mgmt_send_edit_req(struct vty *vty, uint8_t datastore, LYD_FORMAT request_type,
-				  uint8_t flags, uint8_t operation, const char *xpath,
-				  const char *data);
 extern void vty_mgmt_resume_response(struct vty *vty, int ret);
 
 

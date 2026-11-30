@@ -175,14 +175,6 @@ extern void mgmt_txn_send_notify_selectors(uint64_t req_id, uint64_t session_id,
 					   bool subscribing, const char **selectors);
 
 
-/*
- * Trigger rollback config apply.
- *
- * Creates a new transaction and commit request for rollback.
- */
-extern int mgmt_txn_rollback_trigger_cfg_apply(struct mgmt_ds_ctx *src_ds_ctx,
-					       struct mgmt_ds_ctx *dst_ds_ctx);
-
 /* ---------------------------------------- */
 /* Txn API for Backend messages and events. */
 /* ---------------------------------------- */

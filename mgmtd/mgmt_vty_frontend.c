@@ -476,8 +476,8 @@ int vty_mgmt_send_commit_config(struct vty *vty, enum cli_engine engine, enum vt
 		vty->mgmt_req_id++;
 		if (mgmt_fe_send_commit_req(mgmt_fe_client, vty->mgmt_session_id, vty->mgmt_req_id,
 					    MGMTD_DS_CANDIDATE, MGMTD_DS_RUNNING, engine,
-					    kind == VTY_MGMT_VALIDATE, kind == VTY_MGMT_ABORT,
-					    unlock, kind == VTY_MGMT_COMMIT_ONE)) {
+					    kind == VTY_MGMT_VALIDATE, false, unlock,
+					    kind == VTY_MGMT_COMMIT_ONE)) {
 			zlog_err("Failed sending COMMIT-REQ req-id %" PRIu64, vty->mgmt_req_id);
 			vty_out(vty, "Failed to send COMMIT-REQ to MGMTD!\n");
 			return -1;
@@ -601,55 +601,6 @@ static int vty_mgmt_handle_get_tree_reply(struct mgmt_fe_client *client, uintptr
 	}
 
 	vty_mgmt_resume_response(vty, ret);
-
-	return 0;
-}
-
-
-/* ----------- */
-/* Edit Config */
-/* ----------- */
-
-int vty_mgmt_send_edit_req(struct vty *vty, uint8_t datastore, LYD_FORMAT request_type,
-			   uint8_t flags, uint8_t operation, const char *xpath, const char *data)
-{
-	vty->mgmt_req_id++;
-
-	if (mgmt_fe_send_edit_req(mgmt_fe_client, vty->mgmt_session_id, vty->mgmt_req_id,
-				  datastore, request_type, flags, operation, xpath, data)) {
-		zlog_err("Failed to send EDIT to MGMTD session-id: %" PRIu64 " req-id %" PRIu64 ".",
-			 vty->mgmt_session_id, vty->mgmt_req_id);
-		vty_out(vty, "Failed to send EDIT to MGMTD!\n");
-		return -1;
-	}
-
-	vty->mgmt_req_pending_cmd = "MESSAGE_EDIT_REQ";
-
-	return 0;
-}
-
-static int vty_mgmt_handle_edit_reply(struct mgmt_fe_client *client, uintptr_t user_data,
-				      uint64_t client_id, uint64_t session_id,
-				      uintptr_t session_ctx, uint64_t req_id, const char *xpath,
-				      int error, const char *errstr)
-{
-	struct vty *vty = (struct vty *)session_ctx;
-
-	if (!error) {
-		debug_fe_client("EDIT request for client 0x%" PRIx64 " req-id %" PRIu64
-				" was successful, xpath: %s",
-				client_id, req_id, xpath);
-		if (errstr)
-			vty_out(vty, "%% Configuration applied with notes:\n%s\n", errstr);
-	} else {
-		debug_fe_client("EDIT request for client 0x%" PRIx64 " req-id %" PRIu64
-				" failed xpath: %s: %d: %s",
-				client_id, req_id, xpath, error, errstr);
-		vty_out(vty, "%% %s\n", errstr);
-		vty_out(vty, "%% Failed to edit configuration.\n");
-	}
-
-	vty_mgmt_resume_response(vty, error ? CMD_WARNING_CONFIG_FAILED : CMD_SUCCESS);
 
 	return 0;
 }
@@ -910,7 +861,6 @@ static struct mgmt_fe_client_cbs mgmt_cbs = {
 	.lock_ds_notify = vty_mgmt_handle_lock_ds_reply,
 	.commit_config_notify = vty_mgmt_handle_commit_config_reply,
 	.get_tree_notify = vty_mgmt_handle_get_tree_reply,
-	.edit_notify = vty_mgmt_handle_edit_reply,
 	.rpc_notify = vty_mgmt_handle_rpc_reply,
 	.error_notify = vty_mgmt_handle_error_reply,
 
