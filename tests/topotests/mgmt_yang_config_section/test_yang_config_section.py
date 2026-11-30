@@ -10,7 +10,9 @@ The YANG section of the configuration file.
 The configuration of the model-driven modules (frr-services here) has no
 text form. It is saved after the text configuration, behind the line
 "yang-config json", as JSON with the explicit values only, and loaded from
-there in a commit of its own after the text part.
+there in a commit of its own after the text part. Without model-driven
+configuration there is no section, and the output is what it was before
+the section existed.
 
 r1 has a text configuration for zebra, staticd and bgpd. The tests put an
 l3vpn with a vpls and an IRB into frr-services, save, restart the daemons
@@ -229,15 +231,20 @@ def configure(node, data):
 #
 
 
-def test_empty_section(tgen):
-    """Without model-driven configuration the section is there and empty:
-    show running-config ends with the divider and {}."""
+def test_no_section_without_model_driven_config(tgen):
+    """Without model-driven configuration there is no section: show
+    running-config ends with "end" and write memory saves no divider, as
+    before the section existed."""
     r1 = tgen.gears["r1"]
     out = r1.vtysh_cmd("show running-config")
-    assert out.rstrip().endswith("end\n" + DIVIDER + "\n{}"), out
-    text, section = split(out)
-    assert section == {}
-    assert "ip route 192.0.2.0/24 blackhole" in text.splitlines(), text
+    assert DIVIDER not in out, out
+    assert out.rstrip().endswith("\nend"), out
+    assert "ip route 192.0.2.0/24 blackhole" in out.splitlines(), out
+
+    out = r1.vtysh_cmd("write memory")
+    assert "[OK]" in out, out
+    saved = r1.cmd_raises("cat " + CONF)
+    assert DIVIDER not in saved, saved
 
 
 def test_show_running_config(tgen):
@@ -389,6 +396,8 @@ def test_file_without_section(tgen):
     assert services(r1) == {}
     assert services(r1, "candidate") == {}
     expect(check_text_config, r1)
+    out = r1.vtysh_cmd("show running-config")
+    assert DIVIDER not in out, "a section without model-driven configuration:\n" + out
 
 
 def big_services(count):
