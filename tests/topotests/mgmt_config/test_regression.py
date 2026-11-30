@@ -62,12 +62,16 @@ def test_regression_pullreq_15423(tgen):
     """
     )
 
+    # the legacy CLI removes the entry, mgmt delete-config of one of its
+    # leaves is gone with the staging mgmt commands
     output = r1.vtysh_multicmd(
         """
-    conf terminal file-lock
-    mgmt delete-config /frr-filter:lib/access-list[name='test'][type='ipv4']/entry[sequence='1']/destination-network
-    mgmt commit apply
+    conf t
+    no access-list test seq 1 permit ip any 10.10.10.0 0.0.0.255
     end
     """
     )
     assert "No changes found" not in output
+    assert "%" not in output, output
+    running = r1.vtysh_cmd("show running-config")
+    assert "access-list test" not in running, running

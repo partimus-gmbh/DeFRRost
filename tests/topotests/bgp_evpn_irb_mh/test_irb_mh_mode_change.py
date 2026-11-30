@@ -9,7 +9,7 @@ IRB mode changes on the fly with the multihomed host present, see
 irb_mh_common.py for the topology and the modes.
 
 Both leaves start in mode 1 and go to mode 2 and back, then to mode 4 and
-back, each step one "mgmt edit replace" of the whole frr-services tree
+back, each step one "edit replace" of the whole frr-services tree
 followed by the kernel re-layout an operator would do. After every step
 the spine holds exactly the IRB routes of the new mode (nothing left of
 the old one), zebra holds exactly the IRB entries of the new mode

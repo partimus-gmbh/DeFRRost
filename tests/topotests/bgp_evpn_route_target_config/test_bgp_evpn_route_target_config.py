@@ -39,7 +39,6 @@ targets.
 """
 
 from functools import partial
-import json
 import os
 import sys
 import pytest
@@ -56,6 +55,7 @@ from lib.common_config import (
     shutdown_bringup_interface_in_kernel,
 )
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 from lib.topolog import logger
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
@@ -177,11 +177,7 @@ def setup_module(mod):
             ],
         }
     }
-    out = tgen.gears["r1"].net.cmd_nostatus(
-        "vtysh -c 'conf term' -c 'mgmt edit merge /frr-services:services lock commit %s'"
-        % json.dumps(services, separators=(",", ":"))
-    )
-    assert "error" not in out.lower(), out
+    edit_ok(tgen.gears["r1"], "merge", "/frr-services:services", services)
 
 
 def teardown_module(_mod):

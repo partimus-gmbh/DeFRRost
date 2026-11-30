@@ -13,7 +13,7 @@ anycast MACs. Each
 leaf has a VLAN-aware bridge, one VXLAN device
 carrying VNI 100 (VLAN 100) and VNI 200 (VLAN 200), and VRF t10 holding the
 SVIs. The bridge domains are configured as frr-services JSON through
-"mgmt edit"; zebra advertises what the configuration asks for and the
+the MD-CLI's edit command, zebra advertises what the configuration asks for and the
 kernel confirms.
 
 - VNI 100, unique-on-interface svi: vlan100 carries each leaf's unique MAC and

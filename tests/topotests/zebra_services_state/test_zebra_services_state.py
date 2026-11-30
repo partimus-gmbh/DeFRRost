@@ -6,7 +6,7 @@
 
 """
 zebra as the frr-services backend: configuration enters as YANG JSON
-through "mgmt edit", operational state is read through "show mgmt
+through the MD-CLI's edit command, operational state is read through "show mgmt
 get-data".
 
 r1 has VRF t10 with bridge br100 (VNI 100) and bridge br200 (VNI 200),

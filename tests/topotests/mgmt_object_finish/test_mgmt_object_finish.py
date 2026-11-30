@@ -71,7 +71,7 @@ def be(tgen):
 
 
 def _edit(r1, op, xpath, data=None):
-    "Apply a mgmt edit and commit it: it must succeed. Returns the vtysh output."
+    "Apply an edit in the MD-CLI and commit it: it must succeed. Returns the output."
     return edit_ok(r1, op, xpath, data)
 
 

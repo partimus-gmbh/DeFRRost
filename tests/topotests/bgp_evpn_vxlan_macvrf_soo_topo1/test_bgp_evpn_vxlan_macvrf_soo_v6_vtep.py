@@ -40,6 +40,7 @@ from lib.evpn import (
     evpn_show_vni_json_elide_ifindex,
 )
 from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.mgmt_edit import edit_ok
 from lib.topolog import logger
 from lib.common_config import (
     create_address_on_interface,
@@ -209,11 +210,7 @@ def setup_module(mod):
                 ],
             }
         }
-        out = pe.net.cmd_nostatus(
-            "vtysh -c 'conf term' -c 'mgmt edit merge /frr-services:services"
-            " lock commit %s'" % json.dumps(services, separators=(",", ":"))
-        )
-        assert "error" not in out.lower(), out
+        edit_ok(pe, "merge", "/frr-services:services", services)
 
 
 def teardown_module(mod):

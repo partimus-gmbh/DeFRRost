@@ -13,17 +13,8 @@ import json
 import os
 
 from lib import topotest
-from lib.mgmt_edit import vtysh_ok
+from lib.mgmt_edit import vtysh_lines, vtysh_ok
 from lib.topolog import logger
-
-
-def vtysh_lines(node, lines):
-    """Run lines in one vtysh: exit status and output. vtysh stops at a
-    line that fails worse than with a warning (a refused commit, an unknown
-    command)."""
-    args = " ".join("-c '%s'" % line.replace("'", "'\\''") for line in lines)
-    status, out, err = node.net.cmd_status("vtysh " + args, warn=False)
-    return status, out + err
 
 
 def md(node, lines):

@@ -56,6 +56,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.evpn import evpn_verify_vni_remote_vteps
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 from lib.common_config import (
     create_address_on_interface,
     shutdown_bringup_interface_in_kernel,
@@ -195,13 +196,9 @@ def set_irb_address(leaf, enable):
                 ],
             }
         }
-        cmd = "mgmt edit merge /frr-services:services lock commit " + json.dumps(
-            data, separators=(",", ":")
-        )
+        edit_ok(leaf, "merge", "/frr-services:services", data)
     else:
-        cmd = 'mgmt edit remove /frr-services:services/l3vpn[name="T10"] lock commit'
-    out = leaf.net.cmd_nostatus("vtysh -c 'conf term' -c '%s'" % cmd)
-    assert "error" not in out.lower(), out
+        edit_ok(leaf, "remove", "/frr-services:services/l3vpn[name='T10']")
 
 
 def set_gw_addrs(leaf, present):

@@ -227,7 +227,7 @@ def test_config_refused_fails_on_failed_vtysh():
 
 def test_edit_ok_fails_on_rejected_command():
     with pytest.raises(AssertionError):
-        edit_ok(Node(0, "% Unknown command: mgmt edit"), "merge", ROOT, None)
+        edit_ok(Node(0, "% Unknown command: edit"), "merge", ROOT, None)
 
 
 def test_edit_ok_fails_on_failed_vtysh():
