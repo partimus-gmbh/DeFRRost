@@ -559,6 +559,12 @@ static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result res
 	if (accept_changes) {
 		bool create_cmt_info_rec = result != MGMTD_NO_CFG_CHANGES && ccreq->record;
 
+		/*
+		 * The candidate's trees of the engines become what was
+		 * validated and committed: validation resolved them (a choice
+		 * keeps the case set last) and nothing in them is new anymore.
+		 */
+		mgmt_ds_copy_engines(ccreq->src_ds_ctx, ccreq->target, ccreq->engines);
 		mgmt_ds_set_config(ccreq->dst_ds_ctx, ccreq->target, create_cmt_info_rec);
 	}
 	if (discard_changes)

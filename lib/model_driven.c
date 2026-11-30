@@ -134,9 +134,19 @@ void yang_dnode_replace_engine(struct lyd_node **tree, struct lyd_node *src, enu
 			first = next;
 		lyd_free_tree(node);
 	}
+
+	/*
+	 * Moved, not merged: the trees of engine are gone, and a merge would
+	 * mark every node it adds as new. Validation takes a choice's case as
+	 * replaced only when the other case is not new, so the flags of src
+	 * must stay as they are.
+	 */
+	for (node = src ? lyd_first_sibling(src) : NULL; node; node = next) {
+		next = node->next;
+		lyd_unlink_tree(node);
+		lyd_insert_sibling(first, node, &first);
+	}
 	*tree = first;
-	if (src)
-		yang_config_merge(tree, src, LYD_MERGE_DESTRUCT);
 	lyd_new_implicit_all(tree, ly_native_ctx, LYD_IMPLICIT_NO_STATE, NULL);
 }
 

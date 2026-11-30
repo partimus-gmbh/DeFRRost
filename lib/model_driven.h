@@ -71,7 +71,8 @@ extern unsigned int yang_dnode_engines_differ(const struct lyd_node *a, const st
 extern struct lyd_node *yang_dnode_dup_engine(const struct lyd_node *tree, enum cli_engine engine);
 
 /* Replace the top-level trees of *tree that engine owns with src, which is
- * consumed and may be NULL. The implicit default nodes are added again.
+ * consumed and may be NULL. The nodes of src keep their flags, LYD_NEW
+ * included. The implicit default nodes are added again.
  */
 extern void yang_dnode_replace_engine(struct lyd_node **tree, struct lyd_node *src,
 				      enum cli_engine engine);
