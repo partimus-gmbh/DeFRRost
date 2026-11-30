@@ -493,6 +493,83 @@ static int cmd_delete(struct mdcli_session *s, struct mdcli_word *w, int n)
 	return ret;
 }
 
+/* The node of tree at the place of node (of another tree), NULL if none. */
+static struct lyd_node *find_same(const struct lyd_node *tree, const struct lyd_node *node)
+{
+	char xpath[XPATH_MAXLEN];
+	struct lyd_node *found = NULL;
+
+	if (!lyd_path(node, LYD_PATH_STD, xpath, sizeof(xpath)) ||
+	    lyd_find_path(tree, xpath, false, &found))
+		return NULL;
+	return found;
+}
+
+/* The instance of the same ordered list before n, NULL for the first. */
+static struct lyd_node *ordered_prev(const struct lyd_node *n)
+{
+	/* the first sibling's prev is the last one, whose next is NULL */
+	if (!n->prev->next || n->prev->schema != n->schema)
+		return NULL;
+	return n->prev;
+}
+
+/*
+ * Restore the member run of an ordered-by-user list from running into the
+ * candidate at its place: one the candidate has keeps its position and
+ * gets running's content, a missing one goes after the member running has
+ * before it, or first. False when the candidate has no place for it (no
+ * parent), the caller merges it then.
+ */
+static bool restore_ordered(struct nb_config *candidate, const struct lyd_node *run)
+{
+	struct lyd_node *cand, *anchor, *dup = NULL, *child, *next;
+	const struct lyd_node *rchild;
+
+	cand = find_same(candidate->dnode, run);
+	if (cand) {
+		if (run->schema->nodetype == LYS_LEAFLIST)
+			return true;
+		for (child = lyd_child(cand); child; child = next) {
+			next = child->next;
+			if (!lysc_is_key(child->schema))
+				lyd_free_tree(child);
+		}
+		LY_LIST_FOR (lyd_child(run), rchild)
+			if (!lysc_is_key(rchild->schema) &&
+			    !lyd_dup_single(rchild, NULL, LYD_DUP_RECURSIVE, &dup) &&
+			    lyd_insert_child(cand, dup))
+				lyd_free_tree(dup);
+		return true;
+	}
+
+	anchor = ordered_prev(run);
+	anchor = anchor ? find_same(candidate->dnode, anchor) : NULL;
+	if (!anchor) {
+		/* first: before the candidate's first member, if it has one */
+		if (!lyd_parent(run))
+			return false;
+		cand = find_same(candidate->dnode, lyd_parent(run));
+		if (!cand)
+			return false;
+		LY_LIST_FOR (lyd_child(cand), child)
+			if (child->schema == run->schema)
+				break;
+		if (!child)
+			return false;
+		if (lyd_dup_single(run, NULL, LYD_DUP_RECURSIVE, &dup))
+			return true;
+		if (lyd_insert_before(child, dup))
+			lyd_free_tree(dup);
+		return true;
+	}
+	if (lyd_dup_single(run, NULL, LYD_DUP_RECURSIVE, &dup))
+		return true;
+	if (lyd_insert_after(anchor, dup))
+		lyd_free_tree(dup);
+	return true;
+}
+
 /* discard [path]: running back over the model-driven candidate or one part */
 static int cmd_discard(struct mdcli_session *s, struct mdcli_word *w, int n)
 {
@@ -535,10 +612,17 @@ static int cmd_discard(struct mdcli_session *s, struct mdcli_word *w, int n)
 	if (r == MDCLI_WALK_LEAF && leaf.snode->nodetype == LYS_LEAFLIST && leaf.nvals)
 		mdcli_add_predicate(xpath, sizeof(xpath), ".", leaf.vals[0]);
 
-	/* every instance: a leaf-list without a value is all of it */
+	/*
+	 * every instance: a leaf-list without a value is all of it. A member
+	 * of an ordered-by-user list that running has too stays where it is,
+	 * restore_ordered() gives it running's content.
+	 */
 	if (candidate->dnode && !lyd_find_xpath(candidate->dnode, xpath, &set)) {
 		for (uint32_t k = 0; k < set->count; k++) {
 			node = set->dnodes[k];
+			if (lysc_is_userordered(node->schema) && running_config->dnode &&
+			    find_same(running_config->dnode, node))
+				continue;
 			if (node == candidate->dnode)
 				candidate->dnode =
 					node->next ?: (node->prev != node ? node->prev : NULL);
@@ -549,6 +633,9 @@ static int cmd_discard(struct mdcli_session *s, struct mdcli_word *w, int n)
 	}
 	if (running_config->dnode && !lyd_find_xpath(running_config->dnode, xpath, &set)) {
 		for (uint32_t k = 0; k < set->count; k++) {
+			if (lysc_is_userordered(set->dnodes[k]->schema) &&
+			    restore_ordered(candidate, set->dnodes[k]))
+				continue;
 			if (lyd_dup_single(set->dnodes[k], NULL,
 					   LYD_DUP_RECURSIVE | LYD_DUP_WITH_PARENTS, &dup))
 				continue;

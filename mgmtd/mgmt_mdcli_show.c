@@ -175,16 +175,25 @@ static void render_data(struct vty *vty, const struct lyd_node *tree, const stru
 	LYD_FORMAT format = fmt == MDCLI_FMT_XML ? LYD_XML : LYD_JSON;
 	uint32_t options = detail ? LYD_PRINT_WD_ALL : LYD_PRINT_WD_EXPLICIT;
 	struct lyd_node *dup = NULL, *top = NULL, *node = NULL;
+	struct ly_set *set = NULL;
 	char *out = NULL;
 
 	if (pos->xpath[0]) {
-		node = mdcli_find(tree, pos->xpath);
-		if (node &&
-		    !lyd_dup_single(node, NULL, LYD_DUP_RECURSIVE | LYD_DUP_WITH_PARENTS, &dup)) {
-			for (top = dup; lyd_parent(top); top = lyd_parent(top))
-				;
-			lyd_print_mem(&out, top, format, options);
+		/* every instance the place selects, a leaf-list's all of them */
+		if (tree && !lyd_find_xpath(tree, pos->xpath, &set)) {
+			for (uint32_t k = 0; k < set->count; k++) {
+				node = set->dnodes[k];
+				if (lyd_dup_single(node, NULL,
+						   LYD_DUP_RECURSIVE | LYD_DUP_WITH_PARENTS, &dup))
+					continue;
+				while (lyd_parent(dup))
+					dup = lyd_parent(dup);
+				yang_config_merge(&top, dup, LYD_MERGE_DESTRUCT);
+			}
+			ly_set_free(set, NULL);
 		}
+		if (top)
+			lyd_print_mem(&out, top, format, options);
 	} else if (pos->region == MDCLI_CONFIGURE) {
 		top = yang_dnode_dup_engine(tree, CLI_ENGINE_MD);
 		if (top)
@@ -330,6 +339,24 @@ static void render_diff_leaf(struct vty *vty, const struct lyd_node *n, enum mdc
 	if (!empty)
 		mdcli_add_value(val, sizeof(val), lyd_get_value(n), false);
 	orig = lyd_find_meta(n->meta, NULL, "yang:orig-value");
+	if (!strcmp(op, "replace") && sn->nodetype == LYS_LEAFLIST) {
+		/*
+		 * A member of an ordered-by-user leaf-list that moved: its value
+		 * stays, yang:value names the member now before it (empty when
+		 * it is first), yang:orig-value the one before it was.
+		 */
+		const struct lyd_meta *after = lyd_find_meta(n->meta, NULL, "yang:value");
+		const char *prev = after ? lyd_get_meta_value(after) : "";
+		char where[XPATH_MAXLEN] = "";
+
+		if (prev && *prev)
+			mdcli_add_value(where, sizeof(where), prev, false);
+		snprintfrr(text, sizeof(text), "%s %s (moved %s%s)", name, val,
+			   *where ? "after " : "first", where);
+		diff_line(vty, '~', fmt == MDCLI_FMT_TREE ? depth : 0, text);
+		cnt->modified++;
+		return;
+	}
 	if (!strcmp(op, "replace") && orig) {
 		char old[XPATH_MAXLEN] = "";
 
