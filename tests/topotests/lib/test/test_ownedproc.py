@@ -19,6 +19,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 import pytest
@@ -28,6 +29,8 @@ sys.path.append(os.path.join(CWD, "../../"))
 
 # pylint: disable=C0413
 from munet.ownedproc import OwnedProcess, ns_identity, runs_program
+
+PY = os.path.realpath(sys.executable)
 
 
 def node_proof(netns, program):
@@ -104,7 +107,50 @@ def scenario():
     assert OwnedProcess.claim(pid, node_proof(ours, "sleep")) is None
     assert OwnedProcess.claim("", node_proof(ours, "sleep")) is None
     assert OwnedProcess.claim(0, node_proof(ours, "sleep")) is None
+
+    programs()
     print("scenario ok")
+
+
+def programs():
+    """runs_program() names the program a process runs, never one of its
+    arguments: `vtysh -d bgpd` in the router is no bgpd."""
+    tmp = tempfile.mkdtemp()
+    helper = os.path.join(tmp, "helper.py")
+    with open(helper, "w") as f:
+        f.write("#!%s\nimport time\nprint('up', flush=True)\ntime.sleep(300)\n" % PY)
+    os.chmod(helper, 0o755)
+    sleeper = "import time; print('up', flush=True); time.sleep(300)"
+    cases = [
+        # (argv, program, whether it runs that program)
+        ([PY, "-c", sleeper, "-d", "bgpd"], "bgpd", False),
+        ([PY, "-c", sleeper, "--daemon", "/usr/lib/frr/zebra"], "zebra", False),
+        ([PY, "-c", sleeper, "helper.py"], "helper.py", False),
+        ([PY, "-I", "-c", sleeper, "-m", "helper.py"], "helper.py", False),
+        ([PY, "-u", helper, "-d", "bgpd"], "bgpd", False),
+        (["sh", "-c", "echo up; sleep 300; :", "bgpd"], "bgpd", False),
+        ([helper], "helper.py", True),
+        ([PY, helper, "-d", "bgpd"], "helper.py", True),
+        ([PY, "-u", "-W", "ignore", helper], "helper.py", True),
+        ([PY, "-c", sleeper], os.path.basename(PY), True),
+        (["sh", "-c", "echo up; sleep 300; :"], "sh", True),
+    ]
+    netns = ns_identity(os.getpid())
+    procs = []
+    try:
+        for argv, program, expect in cases:
+            p = subprocess.Popen(argv, stdout=subprocess.PIPE, text=True)
+            procs.append(p)
+            assert p.stdout.readline().strip() == "up", argv
+            assert runs_program(p.pid, program) == expect, (argv, program)
+            held = OwnedProcess.claim(p.pid, node_proof(netns, program))
+            assert (held is not None) == expect, (argv, program)
+            if held is not None:
+                held.close()
+    finally:
+        for p in procs:
+            p.kill()
+            p.wait()
 
 
 def test_reused_pid_is_not_the_process_held():
