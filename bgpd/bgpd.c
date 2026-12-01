@@ -1440,8 +1440,12 @@ void peer_af_rx_disable(struct peer *peer, afi_t afi, safi_t safi, const char *r
 		 "%pBP: %s routes deleted and ignored until the session is cleared: %s", peer,
 		 get_afi_safi_str(afi, safi, false), reason);
 
-	/* The RIB entries and the Adj-RIB-In, a session that stays is fine */
-	bgp_clear_route(peer, afi, safi);
+	/*
+	 * The RIB entries and the Adj-RIB-In, a session that stays is fine.
+	 * "MUST delete": also while an enhanced refresh of the peer would
+	 * keep them as stale.
+	 */
+	bgp_clear_route_remove(peer, afi, safi);
 }
 
 /* The session of peer ended: no address family is disabled any more */

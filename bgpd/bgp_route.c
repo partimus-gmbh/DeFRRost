@@ -7805,6 +7805,7 @@ bool bgp_soft_reconfig_in(struct peer *peer, afi_t afi, safi_t safi)
 
 struct bgp_clear_node_queue {
 	struct bgp_dest *dest;
+	enum bgp_clear_disposition disposition;
 };
 
 static wq_item_status bgp_clear_route_node(struct work_queue *wq, void *data)
@@ -7836,7 +7837,8 @@ static wq_item_status bgp_clear_route_node(struct work_queue *wq, void *data)
 		 * handled by bgp_clear_stale_route() when the appropriate
 		 * timer expires.
 		 */
-		if (((CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT) && peer->nsf[afi][safi]) ||
+		if (cnq->disposition == BGP_CLEAR_REMOVE_OR_STALE &&
+		    ((CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT) && peer->nsf[afi][safi]) ||
 		     CHECK_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_ENHANCED_REFRESH)) &&
 		    !CHECK_FLAG(pi->flags, BGP_PATH_UNUSEABLE)) {
 			bgp_path_info_set_flag(dest, pi, BGP_PATH_STALE);
@@ -7948,7 +7950,7 @@ bool bgp_clear_node_queue_drain(struct peer *peer)
 }
 
 static void bgp_clear_route_table(struct peer *peer, afi_t afi, safi_t safi,
-				  struct bgp_table *table)
+				  struct bgp_table *table, enum bgp_clear_disposition disposition)
 {
 	struct bgp_dest *dest;
 	int force = (!peer->bgp->process_queue || bm->terminating) ? 1 : 0;
@@ -8030,6 +8032,7 @@ static void bgp_clear_route_table(struct peer *peer, afi_t afi, safi_t safi,
 					MTYPE_BGP_CLEAR_NODE_QUEUE,
 					sizeof(struct bgp_clear_node_queue));
 				cnq->dest = dest;
+				cnq->disposition = disposition;
 				work_queue_add(peer->clear_node_queue, cnq);
 				break;
 			}
@@ -8038,7 +8041,8 @@ static void bgp_clear_route_table(struct peer *peer, afi_t afi, safi_t safi,
 	return;
 }
 
-void bgp_clear_route(struct peer *peer, afi_t afi, safi_t safi)
+static void bgp_clear_route_disposed(struct peer *peer, afi_t afi, safi_t safi,
+				     enum bgp_clear_disposition disposition)
 {
 	struct bgp_dest *dest;
 	struct bgp_table *table;
@@ -8067,7 +8071,7 @@ void bgp_clear_route(struct peer *peer, afi_t afi, safi_t safi)
 		peer_lock(peer);
 
 	if (safi != SAFI_MPLS_VPN && safi != SAFI_ENCAP && safi != SAFI_EVPN)
-		bgp_clear_route_table(peer, afi, safi, NULL);
+		bgp_clear_route_table(peer, afi, safi, NULL, disposition);
 	else
 		for (dest = bgp_table_top(peer->bgp->rib[afi][safi]); dest;
 		     dest = bgp_route_next(dest)) {
@@ -8075,12 +8079,22 @@ void bgp_clear_route(struct peer *peer, afi_t afi, safi_t safi)
 			if (!table)
 				continue;
 
-			bgp_clear_route_table(peer, afi, safi, table);
+			bgp_clear_route_table(peer, afi, safi, table, disposition);
 		}
 
 	/* unlock if no nodes got added to the clear-node-queue. */
 	if (!event_is_scheduled(peer->clear_node_queue->event))
 		peer_unlock(peer);
+}
+
+void bgp_clear_route(struct peer *peer, afi_t afi, safi_t safi)
+{
+	bgp_clear_route_disposed(peer, afi, safi, BGP_CLEAR_REMOVE_OR_STALE);
+}
+
+void bgp_clear_route_remove(struct peer *peer, afi_t afi, safi_t safi)
+{
+	bgp_clear_route_disposed(peer, afi, safi, BGP_CLEAR_REMOVE);
 }
 
 /*
