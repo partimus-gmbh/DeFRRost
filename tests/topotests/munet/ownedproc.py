@@ -325,3 +325,27 @@ class OwnedProcess:
             return True
         self.signal(SIGKILL)
         return self.wait(timeout)
+
+
+# The helpers that outlived the node that started them: each still ran
+# when its node was deleted, and its owner may never wait for it.
+_outlived = set()
+
+
+def keep_until_exit(p):
+    """Keep the subprocess.Popen p of a child of ours that still runs
+    until its exit is collected (collect_exits()). A node hands over what
+    is left of its helpers when it is deleted, so a helper never loses the
+    one that polls it while it can still become a zombie."""
+    _outlived.add(p)
+
+
+def collect_exits():
+    """Collect the exit of every kept child that has exited since, through
+    its Popen: no zombie stays, and its owner still gets the status from
+    that Popen. Runs at every node deletion and before each look for
+    zombies (cleanup.zombie_children()). Between its exit and the next of
+    these a kept child is a zombie, no later than that."""
+    for p in list(_outlived):
+        if p.returncode is not None or p.poll() is not None:
+            _outlived.discard(p)

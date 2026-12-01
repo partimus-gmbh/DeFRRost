@@ -12,6 +12,7 @@ import os
 import signal
 
 from .ownedproc import OwnedProcess
+from .ownedproc import collect_exits
 
 
 def _env(pid):
@@ -53,7 +54,9 @@ def get_pids_with_env(has_var, has_val=None):
 def zombie_children():
     """Our exited children nobody reaped yet, {pid: comm}. Their owners
     (a Popen, an asyncio transport, a held pidfd) reap them, none piles
-    up while the owners do."""
+    up while the owners do. The helpers that outlived their node are
+    collected first, they have an owner here."""
+    collect_exits()
     ourpid = os.getpid()
     found = {}
     for stat in glob.iglob("/proc/[0-9]*/stat"):

@@ -34,7 +34,9 @@ from . import linux
 from .ownedproc import PIDFILE_PROBE
 from .ownedproc import OwnedProcess
 from .ownedproc import child_of
+from .ownedproc import collect_exits
 from .ownedproc import holds_lock
+from .ownedproc import keep_until_exit
 from .ownedproc import ns_identity
 from .ownedproc import parse_pidfiles
 from .ownedproc import runs_program
@@ -1843,10 +1845,14 @@ class Commander:  # pylint: disable=R0904
         """Reap the children popen() started that exited and that their
         owner never waited for (a test that killed its helper and moved
         on, its Popen kept by a fixture or a traceback): through their
-        Popen, which owns them, so its owner still gets the status."""
+        Popen, which owns them, so its owner still gets the status. One
+        that still runs (killed a moment ago, or left running) goes to
+        the keeper of ownedproc, which collects its exit at the next
+        deletion or look for zombies after it."""
         for p in list(self.popens):
-            if p.returncode is None:
-                p.poll()
+            if p.returncode is None and p.poll() is None:
+                keep_until_exit(p)
+        collect_exits()
 
     async def async_delete(self):
         """Delete the Commander (or derived object).
