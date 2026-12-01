@@ -1437,6 +1437,44 @@ def test_frr_reload_test_reset(tgen):
     expect(check_irb_resolved, r1)
 
 
+def test_frr_reload_test_target_not_loaded(tgen):
+    """frr-reload.py --test computes no delta from a configuration that did
+    not load. With a target that vtysh -m refuses and a running input that
+    has the text and frr-services, --test and --test --test-reset fail and
+    print nothing: a delta against the empty target would delete every line
+    and replace frr-services with {}, and the topotests' reset applies what
+    --test-reset prints. The same for a running input that vtysh -m refuses
+    and for one whose section is no configuration."""
+    r1 = tgen.gears["r1"]
+    text = text_part(r1)
+    running = r1.vtysh_cmd("show running-config no-header")
+    assert DIVIDER in running.splitlines(), running
+    good = with_section(text, EXPECTED)
+    unknown = "this is no command\n"
+    cases = (
+        ("target", running, unknown + good),
+        ("running", unknown + running, good),
+        ("running section", with_section(text, '{"a": 1'), text + "\n"),
+    )
+    for name, run, target in cases:
+        rname = topotest.get_file(run)
+        tname = topotest.get_file(target)
+        try:
+            for mode in ("--test", "--test --test-reset"):
+                status, out, err = r1.net.cmd_status(
+                    "%s %s --input %s %s" % (RELOAD, mode, rname, tname), warn=False
+                )
+                logger.info(
+                    "%s, %s: %d\nstdout:\n%sstderr:\n%s", name, mode, status, out, err
+                )
+                assert status == 1, (name, mode, status, out + err)
+                assert out == "", (name, mode, out)
+        finally:
+            os.unlink(rname)
+            os.unlink(tname)
+    assert {MODULE: services(r1)} == EXPECTED
+
+
 def test_frr_reload_section_equal_to_running(tgen):
     """A reload sends a section to mgmtd even when it equals running: with
     T31 pending in a global session, the reload of a file with a new route
