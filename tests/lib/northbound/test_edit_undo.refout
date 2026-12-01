@@ -1,0 +1,17 @@
+== unqualified leaf-list creates, the last refused, empty list
+   before {"frr-test-undo:b":{"s":"pending"}}
+   failed
+   after  unchanged
+== unqualified leaf-list creates, the last refused, one value
+   before {"frr-test-undo:a":{"engine":["y"]},"frr-test-undo:b":{"s":"pending"}}
+   failed
+   after  unchanged
+== a populated ordered leaf-list replaced, the last value refused
+   before {"frr-test-undo:a":{"engine":["y","x"]},"frr-test-undo:b":{"s":"pending"}}
+   failed
+   after  unchanged
+== unqualified leaf-list creates that succeed
+   before {}
+   applied
+   after  {"frr-test-undo:a":{"engine":["y","x"]}}
+end.

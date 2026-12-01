@@ -43,6 +43,7 @@ frr_northbound*
 /lib/cli/test_commands_defun.c
 /lib/northbound/test_oper_data
 /lib/northbound/test_config_diff
+/lib/northbound/test_edit_undo
 /lib/northbound/test_oper_exists
 /lib/cxxcompat
 /lib/fuzz_zlog
