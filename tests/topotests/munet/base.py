@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time as time_mod
+import weakref
 
 from collections import defaultdict
 from pathlib import Path
@@ -453,6 +454,8 @@ class Commander:  # pylint: disable=R0904
         self.deleting = False
         self.last = None
         self.exec_paths = {}
+        # the children popen() started, for _reap_exited_popens()
+        self.popens = weakref.WeakSet()
 
         # For running commands one time only (deals with asyncio)
         self.cmd_once_done = {}
@@ -755,6 +758,7 @@ class Commander:  # pylint: disable=R0904
         """Create a subprocess."""
         acmd, kwargs = self._common_prologue(False, method, cmd, **kwargs)
         p = subprocess.Popen(acmd, **kwargs)
+        self.popens.add(p)
         return p, acmd
 
     def _fdspawn(self, fo, **kwargs):
@@ -810,6 +814,7 @@ class Commander:  # pylint: disable=R0904
         # We don't specify a timeout it defaults to 30s is that OK?
         if not use_pty:
             p = PopenSpawn(actual_cmd, **defaults)
+            self.popens.add(p.proc)
         else:
             p = pexpect.spawn(actual_cmd[0], actual_cmd[1:], echo=echo, **defaults)
         return p, actual_cmd
@@ -1831,7 +1836,17 @@ class Commander:  # pylint: disable=R0904
         invoke `super()._async_delete() without catching any exceptions raised
         therein. See other examples in `base.py` or `native.py`
         """
+        self._reap_exited_popens()
         self.logger.info("%s: deleted", self)
+
+    def _reap_exited_popens(self):
+        """Reap the children popen() started that exited and that their
+        owner never waited for (a test that killed its helper and moved
+        on, its Popen kept by a fixture or a traceback): through their
+        Popen, which owns them, so its owner still gets the status."""
+        for p in list(self.popens):
+            if p.returncode is None:
+                p.poll()
 
     async def async_delete(self):
         """Delete the Commander (or derived object).
