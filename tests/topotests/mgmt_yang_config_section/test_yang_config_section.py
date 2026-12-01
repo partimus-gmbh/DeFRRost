@@ -575,6 +575,53 @@ def test_file_load_refused_with_global_edits(tgen):
     expect(check_irb_resolved, r1)
 
 
+TEST_ROOT = "/frr-test-config:frr-test-config"
+
+
+def test_file_load_refused_with_explicit_default(tgen):
+    """A global MD-CLI session sets test-default to its default value 10, an
+    explicit value running does not have. A file load with a new text route
+    and an unrelated section is refused like for any other pending change:
+    status not 0, the route applied, the section in the sidecar, and the
+    explicit 10 still in the candidate."""
+    r1 = tgen.gears["r1"]
+    route = "198.51.100.120/32"
+    path = "/tmp/default.conf"
+    section = json.dumps(T20, indent=2) + "\n"
+    write_file(
+        r1,
+        path,
+        with_section(text_part(r1) + "\nip route %s blackhole" % route, section),
+    )
+    show = "vtysh -c 'show mgmt datastore-contents %s xpath " + TEST_ROOT + " json'"
+    try:
+        res = terminal(
+            r1,
+            [
+                {"send": "/!md-cli"},
+                {"send": "edit-config global"},
+                {"send": "/configure frr-test-config test-default 10"},
+                {"shell": "vtysh -f %s 2>&1; echo rc=$?" % path},
+                {"shell": show % "candidate"},
+                {"shell": show % "running"},
+                {"send": "discard"},
+                {"send": "quit-config"},
+            ],
+        )
+        out, cand, running = res[3:6]
+        assert "rc=0" not in out, "the load was not refused: " + out
+        assert "changes that are not committed" in out, out
+        assert '"test-default": 10' in cand, "the explicit 10 is gone: " + cand
+        assert "test-default" not in running, running
+        kept = r1.cmd_raises("cat %s.yang-rejected" % path)
+        assert kept == DIVIDER + "\n" + section, kept
+        assert route in r1.vtysh_cmd("show ip route %s" % route)
+        assert {MODULE: services(r1)} == EXPECTED
+    finally:
+        r1.cmd("rm -f %s %s.yang-rejected" % (path, path))
+        r1.vtysh_cmd("configure terminal\nno ip route %s blackhole" % route)
+
+
 def big_services(count):
     "frr-services with count tenants, larger than one chunk of the load."
     data = copy(EXPECTED)
