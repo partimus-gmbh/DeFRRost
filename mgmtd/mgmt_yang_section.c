@@ -222,9 +222,10 @@ DEFUN_HIDDEN(yang_section_load, yang_section_load_cmd,
 }
 
 /* Save a section that was not loaded next to the file it came from, so that
- * a later "write file" cannot lose it.
+ * a later "write file" cannot lose it, behind the divider the file had.
  */
-static void yang_section_save_rejected(const char *path, const char *data, size_t len)
+static void yang_section_save_rejected(const char *path, bool replace, const char *data,
+				       size_t len)
 {
 	char rejected[MAXPATHLEN];
 	FILE *fp;
@@ -236,7 +237,8 @@ static void yang_section_save_rejected(const char *path, const char *data, size_
 			 safe_strerror(errno));
 		return;
 	}
-	fprintf(fp, "%s\n", YANG_CONFIG_SECTION_DIVIDER);
+	fprintf(fp, "%s%s%s\n", YANG_CONFIG_SECTION_DIVIDER, replace ? " " : "",
+		replace ? YANG_CONFIG_SECTION_REPLACE : "");
 	if (fwrite(data, 1, len, fp) != len)
 		zlog_err("Could not save the refused YANG section to %s", rejected);
 	fclose(fp);
@@ -250,7 +252,7 @@ static void yang_section_save_rejected(const char *path, const char *data, size_
  * one commit at the end of the file applies both. A section that does not
  * validate is left out and saved next to the file.
  */
-void mgmt_yang_section_read_file(struct vty *vty, FILE *fp, const char *path)
+void mgmt_yang_section_read_file(struct vty *vty, FILE *fp, const char *path, bool replace)
 {
 	struct nb_context context = { .client = NB_CLIENT_CLI, .user = vty };
 	struct nb_config *check;
@@ -285,7 +287,7 @@ void mgmt_yang_section_read_file(struct vty *vty, FILE *fp, const char *path)
 			if (*p == '\n')
 				*p = ' ';
 		zlog_err("%s: %s", path, errmsg);
-		yang_section_save_rejected(path, data, len);
+		yang_section_save_rejected(path, replace, data, len);
 	}
 	XFREE(MTYPE_TMP, data);
 }

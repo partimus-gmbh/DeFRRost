@@ -155,7 +155,8 @@ extern bool mgmt_mdcli_get_reply(struct vty *vty, LYD_FORMAT format, const void 
 /* The YANG section of the configuration file, mgmtd/mgmt_yang_section.c */
 extern void mgmt_yang_section_init(void);
 extern void mgmt_yang_section_free(struct vty *vty);
-extern void mgmt_yang_section_read_file(struct vty *vty, FILE *fp, const char *path);
+extern void mgmt_yang_section_read_file(struct vty *vty, FILE *fp, const char *path,
+					bool replace);
 /*
  * Parse JSON data (len bytes, NUL-terminated after them) that holds the
  * configuration of model-driven modules only, nothing else. A NUL byte

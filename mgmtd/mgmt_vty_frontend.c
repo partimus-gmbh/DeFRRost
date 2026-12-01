@@ -108,7 +108,7 @@ static bool mgmt_vty_read_configs(void)
 	uint line_num = 0;
 	uint count = 0;
 	uint index;
-	bool section;
+	bool section, replace;
 
 	vty = vty_new();
 	vty->wfd = STDERR_FILENO;
@@ -134,9 +134,9 @@ static bool mgmt_vty_read_configs(void)
 
 		/* Execute configuration file */
 		line_num = 0;
-		(void)config_text_from_file(vty, confp, &line_num, &section);
+		(void)config_text_from_file(vty, confp, &line_num, &section, &replace);
 		if (section)
-			mgmt_yang_section_read_file(vty, confp, path);
+			mgmt_yang_section_read_file(vty, confp, path, replace);
 		count++;
 
 		fclose(confp);
@@ -148,9 +148,9 @@ static bool mgmt_vty_read_configs(void)
 		zlog_info("mgmtd: reading config file: %s", path);
 
 		line_num = 0;
-		(void)config_text_from_file(vty, confp, &line_num, &section);
+		(void)config_text_from_file(vty, confp, &line_num, &section, &replace);
 		if (section)
-			mgmt_yang_section_read_file(vty, confp, path);
+			mgmt_yang_section_read_file(vty, confp, path, replace);
 		count++;
 
 		fclose(confp);
