@@ -531,8 +531,7 @@ static void zsvc_vpls_schedule(const struct zsvc_vpls *vpls)
 
 	darr_foreach_p (vpls->domains, dom)
 		if (dom->vni)
-			zebra_evpn_adv_schedule_vni(dom->vni);
-	zebra_evpn_adv_note_commit();
+			zebra_evpn_adv_schedule_vni(dom->vni, true);
 	if (zsvc_ra_count) {
 		zsvc_ra_commit = true;
 		zsvc_ra_schedule_run();
@@ -2141,9 +2140,15 @@ static void zsvc_ra_run(struct event *ev)
 
 	if (!zsvc_ra_count)
 		return;
-	zsvc_snapshot_refresh(zsvc_ra_commit ? "router advertisements after a commit"
-					     : "router advertisements after a device change");
-	zsvc_ra_commit = false;
+	/*
+	 * Only the queued pass consumes the commit's marker. zsvc_ra_sync()
+	 * walks for a device that came up, the queued pass still follows.
+	 */
+	if (ev && zsvc_ra_commit) {
+		zsvc_snapshot_refresh("router advertisements after a commit");
+		zsvc_ra_commit = false;
+	} else
+		zsvc_snapshot_refresh("router advertisements after a device change");
 	frr_each (zsvc_l3vpns, &zsvc_l3vpns, l3vpn) {
 		frr_each (zsvc_vplss, &l3vpn->vplss, vpls) {
 			if (!vpls->ra.configured)
@@ -2233,8 +2238,7 @@ static void zsvc_settings_changed(void)
 static void zsvc_node_evpn_finish(struct nb_cb_apply_finish_args *args)
 {
 	zsvc_settings_load(&zsvc_node_settings, args->deleted ? NULL : args->dnode);
-	zebra_evpn_adv_schedule_all();
-	zebra_evpn_adv_note_commit();
+	zebra_evpn_adv_schedule_all(true);
 	zsvc_settings_changed();
 }
 
@@ -2248,8 +2252,7 @@ static void zsvc_domain_finish(struct nb_cb_apply_finish_args *args)
 			zsvc_domains_del(&zsvc_domains, dom);
 			XFREE(MTYPE_ZSVC_DOMAIN, dom);
 		}
-		zebra_evpn_adv_schedule_all();
-		zebra_evpn_adv_note_commit();
+		zebra_evpn_adv_schedule_all(true);
 		zsvc_settings_changed();
 		return;
 	}
@@ -2264,8 +2267,7 @@ static void zsvc_domain_finish(struct nb_cb_apply_finish_args *args)
 	zsvc_settings_load(&dom->settings, yang_dnode_get(args->dnode, "evpn"));
 
 	/* The transport's admin-state gates every bridge domain in it. */
-	zebra_evpn_adv_schedule_all();
-	zebra_evpn_adv_note_commit();
+	zebra_evpn_adv_schedule_all(true);
 	zsvc_settings_changed();
 }
 

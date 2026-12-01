@@ -531,13 +531,13 @@ static void zebra_evpn_adv_reconcile(struct zebra_evpn *zevpn, bool force)
 
 /* The timer's pass covers every VNI, see zsvc_adv_begin(). */
 static bool adv_warn_due;
-/* A commit asked for the pending pass, see zebra_evpn_adv_note_commit(). */
+/* A commit queued work for the pending pass (debug log, zsvc_adv_begin()). */
 static bool adv_commit;
 
 static void zebra_evpn_adv_warn_cb(struct event *ev)
 {
 	adv_warn_due = true;
-	zebra_evpn_adv_schedule_all();
+	zebra_evpn_adv_schedule_all(false);
 }
 
 static void zebra_evpn_adv_run(struct event *ev)
@@ -594,10 +594,19 @@ bool zebra_evpn_adv_vni_ready(vni_t vni)
 	return is_evpn_enabled() && zevpn && zebra_evpn_send_to_client_ok(zevpn);
 }
 
-void zebra_evpn_adv_schedule_vni(vni_t vni)
+void zebra_evpn_adv_schedule_vni(vni_t vni, bool commit)
 {
-	if (!adv_terminating && is_evpn_enabled())
-		zebra_evpn_adv_schedule(zebra_evpn_lookup(vni), false);
+	struct zebra_evpn *zevpn;
+
+	if (adv_terminating || !is_evpn_enabled())
+		return;
+	zevpn = zebra_evpn_lookup(vni);
+	if (!zevpn)
+		return;
+	zebra_evpn_adv_schedule(zevpn, false);
+	/* for the debug log: only work the commit itself queued */
+	if (commit)
+		adv_commit = true;
 }
 
 static void zebra_evpn_adv_schedule_hash_cb(struct hash_bucket *bucket, void *arg)
@@ -605,14 +614,7 @@ static void zebra_evpn_adv_schedule_hash_cb(struct hash_bucket *bucket, void *ar
 	zebra_evpn_adv_schedule(bucket->data, false);
 }
 
-/* The pending pass, if any, was asked for by a commit: for the debug log. */
-void zebra_evpn_adv_note_commit(void)
-{
-	if (zebra_evpn_adv_pending_count(&adv_pending))
-		adv_commit = true;
-}
-
-void zebra_evpn_adv_schedule_all(void)
+void zebra_evpn_adv_schedule_all(bool commit)
 {
 	struct zebra_vrf *zvrf;
 
@@ -622,6 +624,9 @@ void zebra_evpn_adv_schedule_all(void)
 	if (!zvrf || !zvrf->evpn_table || !is_evpn_enabled())
 		return;
 	hash_iterate(zvrf->evpn_table, zebra_evpn_adv_schedule_hash_cb, NULL);
+	/* for the debug log: only work the commit itself queued */
+	if (commit && hashcount(zvrf->evpn_table))
+		adv_commit = true;
 }
 
 void zebra_evpn_adv_schedule_if(struct interface *ifp)
