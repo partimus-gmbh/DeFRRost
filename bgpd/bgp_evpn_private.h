@@ -381,9 +381,34 @@ extern void bgp_evpn_format_fq_rt_ecom_val(char *buf, size_t buflen,
 #define EVPN_DAD_DEFAULT_MAX_MOVES 5 /* default from RFC 7432 */
 #define EVPN_DAD_DEFAULT_AUTO_RECOVERY_TIME 1800 /* secs */
 
+/*
+ * What bgpd does with a malformed EVPN route, the setting
+ * malformed-route-handling. What counts as malformed is listed at
+ * bgp_nlri_parse_evpn().
+ */
+enum bgp_evpn_malformed_route_handling {
+	/* The route is not used, the rest of the UPDATE is, the session stays */
+	EVPN_MALFORMED_WITHDRAW_SINGLE_NLRI = 0,
+	/* RFC 7606 section 2: every route of the UPDATE is withdrawn */
+	EVPN_MALFORMED_WITHDRAW_UPDATE,
+	/* NOTIFICATION and session reset */
+	EVPN_MALFORMED_RESET_SESSION,
+};
+
+/* What a per-type processor returns for a malformed EVPN route */
+#define EVPN_NLRI_MALFORMED -1
+
+/* What is wrong with a malformed EVPN route, for the log */
+struct evpn_nlri_error {
+	char text[128];
+};
+
 struct bgp_evpn_info {
 	/* enable disable dup detect */
 	bool dup_addr_detect;
+
+	/* What a malformed EVPN route received by this instance does */
+	enum bgp_evpn_malformed_route_handling malformed_route_handling;
 
 	/*
 	 * The prefixes zebra had BGP advertise as type-5 routes

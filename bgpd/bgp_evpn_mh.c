@@ -808,9 +808,9 @@ static int bgp_evpn_type4_route_delete(struct bgp *bgp,
 }
 
 /* Process remote/received EVPN type-4 route (advertise or withdraw)  */
-int bgp_evpn_type4_route_process(struct peer *peer, afi_t afi, safi_t safi,
-		struct attr *attr, uint8_t *pfx, int psize,
-		uint32_t addpath_id)
+int bgp_evpn_type4_route_process(struct peer *peer, afi_t afi, safi_t safi, struct attr *attr,
+				 uint8_t *pfx, int psize, uint32_t addpath_id,
+				 struct evpn_nlri_error *err)
 {
 	esi_t esi;
 	uint8_t ipaddr_len;
@@ -823,10 +823,8 @@ int bgp_evpn_type4_route_process(struct peer *peer, afi_t afi, safi_t safi,
 	 */
 	if (psize != BGP_EVPN_TYPE4_V4_PSIZE &&
 			psize != BGP_EVPN_TYPE4_V6_PSIZE) {
-		flog_err(EC_BGP_EVPN_ROUTE_INVALID,
-				"%u:%s - Rx EVPN Type-4 NLRI with invalid length %d",
-				peer->bgp->vrf_id, peer->host, psize);
-		return -1;
+		snprintfrr(err->text, sizeof(err->text), "NLRI length %d", psize);
+		return EVPN_NLRI_MALFORMED;
 	}
 
 	/* Make prefix_rd */
@@ -844,10 +842,9 @@ int bgp_evpn_type4_route_process(struct peer *peer, afi_t afi, safi_t safi,
 
 	/* Validate */
 	if (psize != 19 + (ipaddr_len / 8)) {
-		flog_err(EC_BGP_EVPN_ROUTE_INVALID,
-			 "%u:%s - Rx EVPN Type-4 NLRI with invalid IP address length %d",
-			 peer->bgp->vrf_id, peer->host, ipaddr_len);
-		return -1;
+		snprintfrr(err->text, sizeof(err->text),
+			   "IP address length %u in an NLRI of %d octets", ipaddr_len, psize);
+		return EVPN_NLRI_MALFORMED;
 	}
 
 	if (ipaddr_len == IPV4_MAX_BITLEN) {
@@ -857,10 +854,8 @@ int bgp_evpn_type4_route_process(struct peer *peer, afi_t afi, safi_t safi,
 		SET_IPADDR_V6(&vtep_ip);
 		IPV6_ADDR_COPY(&vtep_ip.ipaddr_v6, (struct in6_addr *)pfx);
 	} else {
-		flog_err(EC_BGP_EVPN_ROUTE_INVALID,
-			 "%u:%s - Rx EVPN Type-4 NLRI with unsupported IP address length %d",
-			 peer->bgp->vrf_id, peer->host, ipaddr_len);
-		return -1;
+		snprintfrr(err->text, sizeof(err->text), "IP address length %u", ipaddr_len);
+		return EVPN_NLRI_MALFORMED;
 	}
 
 	build_evpn_type4_prefix(&p, &esi, vtep_ip);
@@ -1297,9 +1292,9 @@ static void bgp_evpn_local_type1_evi_route_del(struct bgp *bgp,
 /*
  * Process received EVPN type-1 route (advertise or withdraw).
  */
-int bgp_evpn_type1_route_process(struct peer *peer, afi_t afi, safi_t safi,
-		struct attr *attr, uint8_t *pfx, int psize,
-		uint32_t addpath_id)
+int bgp_evpn_type1_route_process(struct peer *peer, afi_t afi, safi_t safi, struct attr *attr,
+				 uint8_t *pfx, int psize, uint32_t addpath_id,
+				 struct evpn_nlri_error *err)
 {
 	struct prefix_rd prd;
 	esi_t esi;
@@ -1309,10 +1304,8 @@ int bgp_evpn_type1_route_process(struct peer *peer, afi_t afi, safi_t safi,
 	struct prefix_evpn p;
 
 	if (psize != BGP_EVPN_TYPE1_PSIZE) {
-		flog_err(EC_BGP_EVPN_ROUTE_INVALID,
-				"%u:%s - Rx EVPN Type-1 NLRI with invalid length %d",
-				peer->bgp->vrf_id, peer->host, psize);
-		return -1;
+		snprintfrr(err->text, sizeof(err->text), "NLRI length %d", psize);
+		return EVPN_NLRI_MALFORMED;
 	}
 
 	/* Make prefix_rd */

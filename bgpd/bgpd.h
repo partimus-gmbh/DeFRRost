@@ -1729,6 +1729,16 @@ struct peer {
 	 */
 	struct timeval mac_mobility_warned;
 	unsigned int mac_mobility_unlogged;
+	/*
+	 * Malformed EVPN routes received from the peer (the list is at
+	 * bgp_nlri_parse_evpn()): their count, the last log line about one
+	 * and the routes since then that were not logged.
+	 */
+	struct {
+		uint32_t count;
+		struct timeval logged;
+		unsigned int unlogged;
+	} evpn_malformed;
 	time_t readtime;     /* Last read time */
 	time_t resettime;    /* Last reset time */
 

@@ -16358,6 +16358,9 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi,
 
 		json_object_int_add(json_addr, "receivedPrefixDup",
 				    p->pcount_dup[afi][pfx_rcd_safi]);
+		if (afi == AFI_L2VPN && safi == SAFI_EVPN)
+			json_object_int_add(json_addr, "malformedRoutesReceived",
+					    p->evpn_malformed.count);
 
 		/* Maximum prefix */
 		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX_OUT))

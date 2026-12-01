@@ -5693,18 +5693,12 @@ static void advertise_withdraw_type3(struct hash_bucket *bucket, void *data)
 }
 
 /*
- * What process_type2_route() returns for a route that asks for
- * treat-as-withdraw: the NLRI field is intact, so the routes of the UPDATE
- * can be told apart and withdrawn (RFC 7606 section 2).
- */
-#define EVPN_NLRI_TREAT_AS_WITHDRAW 1
-
-/*
  * Process received EVPN type-2 route (advertise or withdraw).
+ * Returns EVPN_NLRI_MALFORMED with err set when the route is malformed.
  */
-static int process_type2_route(struct peer *peer, afi_t afi, safi_t safi,
-			       struct attr *attr, uint8_t *pfx, int psize,
-			       uint32_t addpath_id)
+static int process_type2_route(struct peer *peer, afi_t afi, safi_t safi, struct attr *attr,
+			       uint8_t *pfx, int psize, uint32_t addpath_id,
+			       struct evpn_nlri_error *err)
 {
 	struct prefix_rd prd;
 	struct prefix_evpn p = {};
@@ -5714,7 +5708,6 @@ static int process_type2_route(struct peer *peer, afi_t afi, safi_t safi,
 	mpls_label_t label[BGP_MAX_LABELS] = {};
 	uint8_t num_labels = 0;
 	uint32_t eth_tag;
-	int ret = 0;
 	esi_t esi;
 	uint16_t es_flags;
 
@@ -5726,29 +5719,79 @@ static int process_type2_route(struct peer *peer, afi_t afi, safi_t safi,
 	 */
 	if (psize != 33 && psize != 37 && psize != 49 && psize != 36
 	    && psize != 40 && psize != 52) {
-		flog_err(EC_BGP_EVPN_ROUTE_INVALID,
-			 "%u:%s - Rx EVPN Type-2 NLRI with invalid length %d",
-			 peer->bgp->vrf_id, peer->host, psize);
-		return -1;
+		snprintfrr(err->text, sizeof(err->text), "NLRI length %d", psize);
+		return EVPN_NLRI_MALFORMED;
 	}
-
-	struct stream *pkt = stream_new(psize);
-	stream_put(pkt, pfx, psize);
 
 	/* Make prefix_rd */
 	prd.family = AF_UNSPEC;
 	prd.prefixlen = 64;
-
-	STREAM_GET(&prd.val, pkt, 8);
+	memcpy(&prd.val, pfx, 8);
+	pfx += 8;
 
 	/* Make EVPN prefix. */
 	p.family = AF_EVPN;
 	p.prefixlen = EVPN_ROUTE_PREFIXLEN;
 	p.prefix.route_type = BGP_EVPN_MAC_IP_ROUTE;
 
-	/* Copy Ethernet Seg Identifier */
+	/* Ethernet Seg Identifier, set on the attributes once the route is known to be well-formed */
+	memcpy(&esi, pfx, sizeof(esi_t));
+	pfx += sizeof(esi_t);
+
+	/* Copy Ethernet Tag */
+	memcpy(&eth_tag, pfx, 4);
+	p.prefix.macip_addr.eth_tag = ntohl(eth_tag);
+	pfx += 4;
+
+	/*
+	 * The MAC address has 6 octets (RFC 7432 7.2). RFC 9135 9.1.1 names
+	 * MAC Address Length 0 on its own: no route held has such a key.
+	 */
+	macaddr_len = *pfx++;
+	if (macaddr_len != ETH_ALEN * 8) {
+		snprintfrr(err->text, sizeof(err->text), "MAC address length %u", macaddr_len);
+		return EVPN_NLRI_MALFORMED;
+	}
+	memcpy(&p.prefix.macip_addr.mac.octet, pfx, ETH_ALEN);
+	pfx += ETH_ALEN;
+
+	/* Get the IP. */
+	ipaddr_len = *pfx++;
+	if (ipaddr_len != 0 && ipaddr_len != IPV4_MAX_BITLEN
+	    && ipaddr_len != IPV6_MAX_BITLEN) {
+		snprintfrr(err->text, sizeof(err->text), "IP address length %u", ipaddr_len);
+		return EVPN_NLRI_MALFORMED;
+	}
+
+	/* Validate ipaddr_len against the NLRI length */
+	if ((psize != 33 + (ipaddr_len / 8)) && (psize != 36 + (ipaddr_len / 8))) {
+		snprintfrr(err->text, sizeof(err->text),
+			   "IP address length %u in an NLRI of %d octets", ipaddr_len, psize);
+		return EVPN_NLRI_MALFORMED;
+	}
+
+	if (ipaddr_len) {
+		ipaddr_len /= 8; /* Convert to bytes. */
+		p.prefix.macip_addr.ip.ipa_type = (ipaddr_len == IPV4_MAX_BYTELEN)
+					       ? IPADDR_V4
+					       : IPADDR_V6;
+		memcpy(&p.prefix.macip_addr.ip.ip.addr, pfx, ipaddr_len);
+		pfx += ipaddr_len;
+	}
+
+	/* Get the VNI(s). Stored as bytes here. */
+	memcpy(&label[0], pfx, BGP_LABEL_BYTES);
+	pfx += BGP_LABEL_BYTES;
+	num_labels++;
+
+	/* Do we have a second VNI? */
+	if (psize == 36 + ipaddr_len) {
+		memcpy(&label[1], pfx, BGP_LABEL_BYTES);
+		num_labels++;
+	}
+
+	/* Process the route. */
 	if (attr) {
-		STREAM_GET(&esi, pkt, sizeof(esi_t));
 		bgp_attr_set_esi(attr, &esi);
 
 		es_flags = bgp_attr_get_es_flags(attr);
@@ -5757,108 +5800,25 @@ static int process_type2_route(struct peer *peer, afi_t afi, safi_t safi,
 		else
 			UNSET_FLAG(es_flags, ATTR_ES_IS_LOCAL);
 		bgp_attr_set_es_flags(attr, es_flags);
-	} else {
-		STREAM_FORWARD_GETP(pkt, sizeof(esi_t));
-	}
 
-	/* Copy Ethernet Tag */
-	STREAM_GET(&eth_tag, pkt, 4);
-	p.prefix.macip_addr.eth_tag = ntohl(eth_tag);
-
-	/* Get the MAC Addr len */
-	STREAM_GETC(pkt, macaddr_len);
-
-	/*
-	 * RFC 9135 9.1.1: MUST use treat-as-withdraw and SHOULD log. No route
-	 * held has such a key, so a withdrawal of this NLRI removes nothing.
-	 */
-	if (macaddr_len == 0) {
-		if (attr)
-			flog_err(EC_BGP_EVPN_ROUTE_INVALID,
-				 "%u:%s - Rx EVPN Type-2 NLRI with MAC address length 0, withdrawing the routes of the UPDATE",
-				 peer->bgp->vrf_id, peer->host);
-		stream_free(pkt);
-		return EVPN_NLRI_TREAT_AS_WITHDRAW;
-	}
-
-	/* Get the MAC Addr */
-	if (macaddr_len == (ETH_ALEN * 8)) {
-		STREAM_GET(&p.prefix.macip_addr.mac.octet, pkt, ETH_ALEN);
-	} else {
-		flog_err(
-			EC_BGP_EVPN_ROUTE_INVALID,
-			"%u:%s - Rx EVPN Type-2 NLRI with unsupported MAC address length %d",
-			peer->bgp->vrf_id, peer->host, macaddr_len);
-		goto fail;
-	}
-
-
-	/* Get the IP. */
-	STREAM_GETC(pkt, ipaddr_len);
-
-	if (ipaddr_len != 0 && ipaddr_len != IPV4_MAX_BITLEN
-	    && ipaddr_len != IPV6_MAX_BITLEN) {
-		flog_err(
-			EC_BGP_EVPN_ROUTE_INVALID,
-			"%u:%s - Rx EVPN Type-2 NLRI with unsupported IP address length %d",
-			peer->bgp->vrf_id, peer->host, ipaddr_len);
-		goto fail;
-	}
-
-	/* Validate ipaddr_len against the NLRI length */
-	if ((psize != 33 + (ipaddr_len / 8)) && (psize != 36 + (ipaddr_len / 8))) {
-		flog_err(EC_BGP_EVPN_ROUTE_INVALID,
-			 "%u:%s - Rx EVPN Type-2 NLRI with invalid IP address length %d",
-			 peer->bgp->vrf_id, peer->host, ipaddr_len);
-		goto fail;
-	}
-
-	if (ipaddr_len) {
-		ipaddr_len /= 8; /* Convert to bytes. */
-		p.prefix.macip_addr.ip.ipa_type = (ipaddr_len == IPV4_MAX_BYTELEN)
-					       ? IPADDR_V4
-					       : IPADDR_V6;
-		STREAM_GET(&p.prefix.macip_addr.ip.ip.addr, pkt, ipaddr_len);
-	}
-
-	/* Get the VNI(s). Stored as bytes here. */
-	STREAM_GET(&label[0], pkt, BGP_LABEL_BYTES);
-	num_labels++;
-
-	/* Do we have a second VNI? */
-	if (STREAM_READABLE(pkt)) {
-		num_labels++;
-		STREAM_GET(&label[1], pkt, BGP_LABEL_BYTES);
-	}
-
-	/* Process the route. */
-	if (attr)
 		bgp_update(peer, (struct prefix *)&p, addpath_id, attr, afi,
 			   safi, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, &prd,
 			   &label[0], num_labels, 0, NULL, NULL);
-	else
+	} else {
 		bgp_withdraw(peer, (struct prefix *)&p, addpath_id, afi, safi,
 			     ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, &prd, &label[0],
 			     num_labels);
-	goto done;
-
-fail:
-stream_failure:
-	flog_err(EC_BGP_EVPN_ROUTE_INVALID,
-		 "%u:%s - Rx EVPN Type-2 NLRI - corrupt, discarding",
-		 peer->bgp->vrf_id, peer->host);
-	ret = -1;
-done:
-	stream_free(pkt);
-	return ret;
+	}
+	return 0;
 }
 
 /*
  * Process received EVPN type-3 route (advertise or withdraw).
+ * Returns EVPN_NLRI_MALFORMED with err set when the route is malformed.
  */
-static int process_type3_route(struct peer *peer, afi_t afi, safi_t safi,
-			       struct attr *attr, uint8_t *pfx, int psize,
-			       uint32_t addpath_id)
+static int process_type3_route(struct peer *peer, afi_t afi, safi_t safi, struct attr *attr,
+			       uint8_t *pfx, int psize, uint32_t addpath_id,
+			       struct evpn_nlri_error *err)
 {
 	struct prefix_rd prd;
 	struct prefix_evpn p;
@@ -5869,10 +5829,8 @@ static int process_type3_route(struct peer *peer, afi_t afi, safi_t safi,
 	 * IP len (1) and IP (4 or 16).
 	 */
 	if (psize != 17 && psize != 29) {
-		flog_err(EC_BGP_EVPN_ROUTE_INVALID,
-			 "%u:%s - Rx EVPN Type-3 NLRI with invalid length %d",
-			 peer->bgp->vrf_id, peer->host, psize);
-		return -1;
+		snprintfrr(err->text, sizeof(err->text), "NLRI length %d", psize);
+		return EVPN_NLRI_MALFORMED;
 	}
 
 	/* If PMSI is present, log if it is anything other than IR.
@@ -5913,10 +5871,9 @@ static int process_type3_route(struct peer *peer, afi_t afi, safi_t safi,
 
 	/* Validate */
 	if (psize != 13 + (ipaddr_len / 8)) {
-		flog_err(EC_BGP_EVPN_ROUTE_INVALID,
-			 "%u:%s - Rx EVPN Type-3 NLRI with invalid IP address length %d",
-			 peer->bgp->vrf_id, peer->host, ipaddr_len);
-		return -1;
+		snprintfrr(err->text, sizeof(err->text),
+			   "IP address length %u in an NLRI of %d octets", ipaddr_len, psize);
+		return EVPN_NLRI_MALFORMED;
 	}
 
 	if (ipaddr_len == IPV4_MAX_BITLEN) {
@@ -5926,11 +5883,8 @@ static int process_type3_route(struct peer *peer, afi_t afi, safi_t safi,
 		SET_IPADDR_V6(&p.prefix.imet_addr.ip);
 		IPV6_ADDR_COPY(&p.prefix.imet_addr.ip.ipaddr_v6, pfx);
 	} else {
-		flog_err(
-			EC_BGP_EVPN_ROUTE_INVALID,
-			"%u:%s - Rx EVPN Type-3 NLRI with unsupported IP address length %d",
-			peer->bgp->vrf_id, peer->host, ipaddr_len);
-		return -1;
+		snprintfrr(err->text, sizeof(err->text), "IP address length %u", ipaddr_len);
+		return EVPN_NLRI_MALFORMED;
 	}
 
 	/* Process the route. */
@@ -5946,10 +5900,13 @@ static int process_type3_route(struct peer *peer, afi_t afi, safi_t safi,
 
 /*
  * Process received EVPN type-5 route (advertise or withdraw).
+ * Returns EVPN_NLRI_MALFORMED with err set when the route is malformed. The
+ * key of a route with one of the combinations RFC 9136 3.2 forbids can be
+ * read: the route held with that key is withdrawn first.
  */
-static int process_type5_route(struct peer *peer, afi_t afi, safi_t safi,
-			       struct attr *attr, uint8_t *pfx, int psize,
-			       uint32_t addpath_id)
+static int process_type5_route(struct peer *peer, afi_t afi, safi_t safi, struct attr *attr,
+			       uint8_t *pfx, int psize, uint32_t addpath_id,
+			       struct evpn_nlri_error *err)
 {
 	struct prefix_rd prd;
 	struct prefix_evpn p;
@@ -5958,7 +5915,7 @@ static int process_type5_route(struct peer *peer, afi_t afi, safi_t safi,
 	uint8_t ippfx_len;
 	uint32_t eth_tag;
 	mpls_label_t label; /* holds the VNI as in the packet */
-	bool is_valid_update = true;
+	const char *invalid = NULL;
 
 	/* Type-5 route should be 34 or 58 bytes:
 	 * RD (8), ESI (10), Eth Tag (4), IP len (1), IP (4 or 16),
@@ -5966,11 +5923,9 @@ static int process_type5_route(struct peer *peer, afi_t afi, safi_t safi,
 	 * Note that the IP and GW should both be IPv4 or both IPv6.
 	 */
 	if (psize != 34 && psize != 58) {
-		flog_err(EC_BGP_EVPN_ROUTE_INVALID,
-			 "%u:%s - Rx EVPN Type-5 NLRI with invalid length %d",
-			 peer->bgp->vrf_id, peer->host, psize);
+		snprintfrr(err->text, sizeof(err->text), "NLRI length %d", psize);
 		evpn_overlay_free(evpn);
-		return -1;
+		return EVPN_NLRI_MALFORMED;
 	}
 
 	/* Make prefix_rd */
@@ -5998,12 +5953,9 @@ static int process_type5_route(struct peer *peer, afi_t afi, safi_t safi,
 	/* Fetch IP prefix length. */
 	ippfx_len = *pfx++;
 	if (ippfx_len > IPV6_MAX_BITLEN) {
-		flog_err(
-			EC_BGP_EVPN_ROUTE_INVALID,
-			"%u:%s - Rx EVPN Type-5 NLRI with invalid IP Prefix length %d",
-			peer->bgp->vrf_id, peer->host, ippfx_len);
+		snprintfrr(err->text, sizeof(err->text), "IP prefix length %u", ippfx_len);
 		evpn_overlay_free(evpn);
-		return -1;
+		return EVPN_NLRI_MALFORMED;
 	}
 	p.prefix.prefix_addr.ip_prefix_length = ippfx_len;
 
@@ -6013,11 +5965,10 @@ static int process_type5_route(struct peer *peer, afi_t afi, safi_t safi,
 	 */
 	if (psize == 34) {
 		if (ippfx_len > IPV4_MAX_BITLEN) {
-			flog_err(EC_BGP_EVPN_ROUTE_INVALID,
-				 "%u:%s - Rx EVPN Type-5 NLRI with IPv4 psize but IP Prefix length %d (max %d)",
-				 peer->bgp->vrf_id, peer->host, ippfx_len, IPV4_MAX_BITLEN);
+			snprintfrr(err->text, sizeof(err->text),
+				   "IP prefix length %u in an IPv4 route", ippfx_len);
 			evpn_overlay_free(evpn);
-			return -1;
+			return EVPN_NLRI_MALFORMED;
 		}
 		SET_IPADDR_V4(&p.prefix.prefix_addr.ip);
 		memcpy(&p.prefix.prefix_addr.ip.ipaddr_v4, pfx, 4);
@@ -6046,54 +5997,44 @@ static int process_type5_route(struct peer *peer, afi_t afi, safi_t safi,
 	 */
 
 	/*
-	 * An update containing a non-zero gateway IP and a non-zero ESI
-	 * at the same time is should be treated as withdraw
+	 * RFC 9136 3.2: "A route containing a non-zero GW IP and a non-zero
+	 * ESI (at the same time) SHOULD be treat as withdraw", "A route where
+	 * ESI, GW IP, MAC, and Label are all zero at the same time SHOULD be
+	 * treat as withdraw" and "The route MUST be treat as withdraw in case
+	 * of an invalid MAC address" (broadcast or multicast).
 	 */
-	if (bgp_evpn_is_esi_valid(&evpn->eth_s_id) &&
-	    !ipaddr_is_zero(&evpn->gw_ip)) {
-		flog_err(EC_BGP_EVPN_ROUTE_INVALID,
-			 "%s - Rx EVPN Type-5 ESI and gateway-IP both non-zero.",
-			 peer->host);
-		is_valid_update = false;
-	} else if (bgp_evpn_is_esi_valid(&evpn->eth_s_id))
+	if (bgp_evpn_is_esi_valid(&evpn->eth_s_id) && !ipaddr_is_zero(&evpn->gw_ip))
+		invalid = "ESI and gateway IP both non-zero";
+	else if (bgp_evpn_is_esi_valid(&evpn->eth_s_id))
 		evpn->type = OVERLAY_INDEX_ESI;
 	else if (!ipaddr_is_zero(&evpn->gw_ip))
 		evpn->type = OVERLAY_INDEX_GATEWAY_IP;
 	if (attr) {
 		if (is_zero_mac(bgp_attr_get_rmac(attr)) &&
 		    !bgp_evpn_is_esi_valid(&evpn->eth_s_id) && ipaddr_is_zero(&evpn->gw_ip) &&
-		    label == 0) {
-			flog_err(EC_BGP_EVPN_ROUTE_INVALID,
-				 "%s - Rx EVPN Type-5 ESI, gateway-IP, RMAC and label all zero",
-				 peer->host);
-			is_valid_update = false;
-		}
+		    label == 0)
+			invalid = "ESI, gateway IP, router MAC and label all zero";
 
 		if (is_mcast_mac(bgp_attr_get_rmac(attr)) || is_bcast_mac(bgp_attr_get_rmac(attr)))
-			is_valid_update = false;
+			invalid = "multicast or broadcast router MAC";
 	}
 
 	/* Process the route. */
-	if (attr && is_valid_update)
+	if (attr && !invalid) {
 		bgp_update(peer, (struct prefix *)&p, addpath_id, attr, afi,
 			   safi, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, &prd,
 			   &label, 1, 0, evpn, NULL);
-	else {
-		if (!is_valid_update) {
-			char attr_str[BUFSIZ] = {0};
-
-			bgp_dump_attr(attr, attr_str, BUFSIZ);
-			zlog_warn(
-				"Invalid update from peer %s vrf %u prefix %pFX attr %s - treat as withdraw",
-				peer->hostname, peer->bgp->vrf_id, &p,
-				attr_str);
-		}
-		bgp_withdraw(peer, (struct prefix *)&p, addpath_id, afi, safi,
-			     ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, &prd, &label, 1);
-		evpn_overlay_free(evpn);
+		return 0;
 	}
 
-	return 0;
+	bgp_withdraw(peer, (struct prefix *)&p, addpath_id, afi, safi, ZEBRA_ROUTE_BGP,
+		     BGP_ROUTE_NORMAL, &prd, &label, 1);
+	evpn_overlay_free(evpn);
+	if (!invalid)
+		return 0;
+
+	snprintfrr(err->text, sizeof(err->text), "%s, %pFX withdrawn", invalid, &p);
+	return EVPN_NLRI_MALFORMED;
 }
 
 static void evpn_mpattr_encode_type5(struct stream *s, const struct prefix *p,
@@ -7630,14 +7571,71 @@ void bgp_evpn_encode_prefix(struct stream *s, const struct prefix *p,
 	}
 }
 
+/* Seconds between two log lines about malformed EVPN routes of one peer */
+#define BGP_EVPN_MALFORMED_LOG_INTERVAL 60
+
+static const char *evpn_malformed_route_action(enum bgp_evpn_malformed_route_handling handling)
+{
+	switch (handling) {
+	case EVPN_MALFORMED_WITHDRAW_SINGLE_NLRI:
+		return "that route withdrawn";
+	case EVPN_MALFORMED_WITHDRAW_UPDATE:
+		return "routes of the UPDATE withdrawn";
+	case EVPN_MALFORMED_RESET_SESSION:
+		return "session reset";
+	}
+	return "";
+}
+
+/*
+ * A malformed EVPN route arrived from peer: count it, say what it was
+ * and log that, at most one line a minute per peer. The next line counts
+ * the routes left out.
+ */
+static void evpn_malformed_route_report(struct peer *peer, uint8_t rtype, bool withdraw,
+					const struct evpn_nlri_error *err,
+					enum bgp_evpn_malformed_route_handling handling,
+					struct evpn_nlri_error *what)
+{
+	int64_t interval = BGP_EVPN_MALFORMED_LOG_INTERVAL * 1000000LL;
+	char unlogged[64] = "";
+
+	snprintfrr(what->text, sizeof(what->text), "malformed EVPN type-%u route in %s: %s", rtype,
+		   withdraw ? "MP_UNREACH_NLRI" : "MP_REACH_NLRI", err->text);
+
+	peer->evpn_malformed.count++;
+	if (peer->evpn_malformed.logged.tv_sec &&
+	    monotime_since(&peer->evpn_malformed.logged, NULL) < interval) {
+		peer->evpn_malformed.unlogged++;
+		return;
+	}
+
+	if (peer->evpn_malformed.unlogged)
+		snprintfrr(unlogged, sizeof(unlogged), " (%u more not logged)",
+			   peer->evpn_malformed.unlogged);
+	flog_err(EC_BGP_EVPN_ROUTE_INVALID, "%pBP: %s, %s%s", peer, what->text,
+		 evpn_malformed_route_action(handling), unlogged);
+	monotime(&peer->evpn_malformed.logged);
+	peer->evpn_malformed.unlogged = 0;
+}
+
 /*
  * Walks the EVPN NLRIs in the MP_REACH/MP_UNREACH attribute from "packet"
  * and hands each route (type 1-5) to its per-type processor, which runs
  * bgp_update() / bgp_withdraw() against the shared parent attr.
- * Returns BGP_NLRI_PARSE_OK or an error code on malformed input.
+ *
+ * A malformed route (the list is at bgp_nlri_parse_evpn()) is reported when
+ * report is set and skipped under EVPN_MALFORMED_WITHDRAW_SINGLE_NLRI. Under every
+ * other handling the walk stops there and returns the route type's
+ * BGP_NLRI_PARSE_ERROR_EVPN_TYPEn_SIZE, with what set.
+ *
+ * Returns BGP_NLRI_PARSE_OK, or another error code for an NLRI field that
+ * cannot be walked: no setting applies to that, the session is reset.
  */
 static int _bgp_nlri_parse_evpn_internal(struct peer *peer, struct attr *attr,
-					 const struct bgp_nlri *packet, bool withdraw)
+					 const struct bgp_nlri *packet, bool withdraw,
+					 enum bgp_evpn_malformed_route_handling handling,
+					 bool report, struct evpn_nlri_error *what)
 {
 	uint8_t *pnt;
 	uint8_t *lim;
@@ -7647,8 +7645,9 @@ static int _bgp_nlri_parse_evpn_internal(struct peer *peer, struct attr *attr,
 	bool addpath_capable;
 	int psize = 0;
 	uint8_t rtype;
-	struct prefix p;
+	struct evpn_nlri_error err;
 	int ret;
+	int code;
 
 	/* Start processing the NLRI - there may be multiple in the MP_REACH */
 	pnt = packet->nlri;
@@ -7660,9 +7659,6 @@ static int _bgp_nlri_parse_evpn_internal(struct peer *peer, struct attr *attr,
 	addpath_capable = bgp_addpath_encode_rx(peer, afi, safi);
 
 	for (; pnt < lim; pnt += psize) {
-		/* Clear prefix structure. */
-		memset(&p, 0, sizeof(p));
-
 		if (attr) {
 			attr->attr_intern_reuse.valid = false;
 			attr->attr_intern_reuse.interned = NULL;
@@ -7686,79 +7682,64 @@ static int _bgp_nlri_parse_evpn_internal(struct peer *peer, struct attr *attr,
 		rtype = *pnt++;
 		psize = *pnt++;
 
-		/* When packet overflow occur return immediately. */
+		/*
+		 * RFC 7606 5.3: "the length of the last NLRI found exceeds the
+		 * amount of unconsumed data remaining in the attribute". The
+		 * next route cannot be found.
+		 */
 		if (pnt + psize > lim)
 			return BGP_NLRI_PARSE_ERROR_PACKET_OVERFLOW;
 
+		memset(&err, 0, sizeof(err));
 		switch (rtype) {
 		case BGP_EVPN_MAC_IP_ROUTE:
 			ret = process_type2_route(peer, afi, safi, withdraw ? NULL : attr, pnt,
-						  psize, addpath_id);
-			if (ret == EVPN_NLRI_TREAT_AS_WITHDRAW) {
-				if (!withdraw)
-					return EVPN_NLRI_TREAT_AS_WITHDRAW;
-				break;
-			}
-			if (ret) {
-				flog_err(
-					EC_BGP_EVPN_FAIL,
-					"%u:%s - Error in processing EVPN type-2 NLRI size %d",
-					peer->bgp->vrf_id, peer->host, psize);
-				return BGP_NLRI_PARSE_ERROR_EVPN_TYPE2_SIZE;
-			}
+						  psize, addpath_id, &err);
+			code = BGP_NLRI_PARSE_ERROR_EVPN_TYPE2_SIZE;
 			break;
 
 		case BGP_EVPN_IMET_ROUTE:
-			if (process_type3_route(peer, afi, safi,
-						withdraw ? NULL : attr, pnt,
-						psize, addpath_id)) {
-				flog_err(
-					EC_BGP_PKT_PROCESS,
-					"%u:%s - Error in processing EVPN type-3 NLRI size %d",
-					peer->bgp->vrf_id, peer->host, psize);
-				return BGP_NLRI_PARSE_ERROR_EVPN_TYPE3_SIZE;
-			}
+			ret = process_type3_route(peer, afi, safi, withdraw ? NULL : attr, pnt,
+						  psize, addpath_id, &err);
+			code = BGP_NLRI_PARSE_ERROR_EVPN_TYPE3_SIZE;
 			break;
 
 		case BGP_EVPN_ES_ROUTE:
-			if (bgp_evpn_type4_route_process(peer, afi, safi,
-						withdraw ? NULL : attr, pnt,
-						psize, addpath_id)) {
-				flog_err(
-					EC_BGP_PKT_PROCESS,
-					"%u:%s - Error in processing EVPN type-4 NLRI size %d",
-					peer->bgp->vrf_id, peer->host, psize);
-				return BGP_NLRI_PARSE_ERROR_EVPN_TYPE4_SIZE;
-			}
+			ret = bgp_evpn_type4_route_process(peer, afi, safi, withdraw ? NULL : attr,
+							   pnt, psize, addpath_id, &err);
+			code = BGP_NLRI_PARSE_ERROR_EVPN_TYPE4_SIZE;
 			break;
 
 		case BGP_EVPN_AD_ROUTE:
-			if (bgp_evpn_type1_route_process(peer, afi, safi,
-						withdraw ? NULL : attr, pnt,
-						psize, addpath_id)) {
-				flog_err(
-					EC_BGP_PKT_PROCESS,
-					"%u:%s - Error in processing EVPN type-1 NLRI size %d",
-					peer->bgp->vrf_id, peer->host, psize);
-				return BGP_NLRI_PARSE_ERROR_EVPN_TYPE1_SIZE;
-			}
+			ret = bgp_evpn_type1_route_process(peer, afi, safi, withdraw ? NULL : attr,
+							   pnt, psize, addpath_id, &err);
+			code = BGP_NLRI_PARSE_ERROR_EVPN_TYPE1_SIZE;
 			break;
 
 		case BGP_EVPN_IP_PREFIX_ROUTE:
-			if (process_type5_route(peer, afi, safi,
-						withdraw ? NULL : attr, pnt,
-						psize, addpath_id)) {
-				flog_err(
-					EC_BGP_PKT_PROCESS,
-					"%u:%s - Error in processing EVPN type-5 NLRI size %d",
-					peer->bgp->vrf_id, peer->host, psize);
-				return BGP_NLRI_PARSE_ERROR_EVPN_TYPE5_SIZE;
-			}
+			ret = process_type5_route(peer, afi, safi, withdraw ? NULL : attr, pnt,
+						  psize, addpath_id, &err);
+			code = BGP_NLRI_PARSE_ERROR_EVPN_TYPE5_SIZE;
 			break;
 
 		default:
+			/*
+			 * RFC 7606 5.4: "MUST handle routes with unrecognized
+			 * NLRI types within that address family by discarding
+			 * them"
+			 */
+			ret = 0;
+			code = BGP_NLRI_PARSE_OK;
 			break;
 		}
+
+		if (ret != EVPN_NLRI_MALFORMED)
+			continue;
+
+		if (report)
+			evpn_malformed_route_report(peer, rtype, withdraw, &err, handling, what);
+		if (handling != EVPN_MALFORMED_WITHDRAW_SINGLE_NLRI)
+			return code;
 	}
 
 	/* Packet length consistency check. */
@@ -7768,12 +7749,60 @@ static int _bgp_nlri_parse_evpn_internal(struct peer *peer, struct attr *attr,
 	return BGP_NLRI_PARSE_OK;
 }
 
+/* The walk stopped at a malformed route */
+static bool evpn_nlri_parse_stopped_at_malformed(int ret)
+{
+	return ret == BGP_NLRI_PARSE_ERROR_EVPN_TYPE1_SIZE ||
+	       ret == BGP_NLRI_PARSE_ERROR_EVPN_TYPE2_SIZE ||
+	       ret == BGP_NLRI_PARSE_ERROR_EVPN_TYPE3_SIZE ||
+	       ret == BGP_NLRI_PARSE_ERROR_EVPN_TYPE4_SIZE ||
+	       ret == BGP_NLRI_PARSE_ERROR_EVPN_TYPE5_SIZE;
+}
+
 /*
- * Wrapper function for _bgp_nlri_parse_evpn_internal().
- * Walks the EVPN NLRIs in the MP_REACH/MP_UNREACH attribute from "packet"
- * and hands each route (type 1-5) to its per-type processor.
- * Anchors the parent attr for the duration of the parse (see below),
- * then delegates to _bgp_nlri_parse_evpn_internal().
+ * Parse the EVPN NLRIs of an MP_REACH_NLRI or MP_UNREACH_NLRI attribute and
+ * process each route (type 1-5).
+ *
+ * Malformed EVPN routes. A route is malformed when its route type and
+ * length octets are intact, so that the next route can be found, and what
+ * the peer put into it is wrong:
+ * - type 1: a length other than 25 octets
+ * - type 2: a length that is none of 33, 36, 37, 40, 49 and 52 octets, a MAC
+ *   Address Length other than 48 (0 included, RFC 9135 9.1.1), an IP
+ *   Address Length that is none of 0, 32 and 128, or one that does not fit
+ *   the length of the route
+ * - type 3: a length other than 17 or 29 octets, an IP Address Length that
+ *   is neither 32 nor 128 or does not fit the length of the route
+ * - type 4: a length other than 23 or 35 octets, an IP Address Length that
+ *   is neither 32 nor 128 or does not fit the length of the route
+ * - type 5: a length other than 34 or 58 octets, an IP Prefix Length above
+ *   128, or above 32 in a route of 34 octets, and in an MP_REACH_NLRI the
+ *   combinations of RFC 9136 3.2: ESI and gateway IP both non-zero, ESI,
+ *   gateway IP, router MAC and label all zero, a multicast or broadcast
+ *   router MAC
+ * In an MP_UNREACH_NLRI only the NLRI counts. Failures of bgpd itself while
+ * it installs a well-formed route are not in the list: the per-type
+ * processors have no such return.
+ *
+ * What happens then is the setting malformed-route-handling of the
+ * instance, the same for every item of the list:
+ * - withdraw-single-nlri: the route is not used, the route held with its key is
+ *   withdrawn when the key can be read (the RFC 9136 3.2 combinations), the
+ *   rest of the UPDATE is processed
+ * - withdraw-update: every route of the attribute is withdrawn (RFC 7606
+ *   section 2: "MUST be treated as though all contained routes had been
+ *   withdrawn"), also those taken before the malformed one was reached
+ * - reset-session: the caller sends a NOTIFICATION
+ * Every malformed route is counted and logged (rate limited).
+ *
+ * Not malformed in this sense:
+ * - an NLRI whose length runs past the end of the attribute, or an
+ *   attribute that ends inside the type and length octets: the next route
+ *   cannot be found, the session is reset under every setting (RFC 7606
+ *   5.3, 3 (j))
+ * - an unknown route type: discarded (RFC 7606 5.4)
+ *
+ * Anchors the parent attr for the duration of the parse (see below).
  * Without the anchor, the first bgp_attr_intern() of the parent attr
  * (e.g. via bgp_adj_in_set() with soft-reconfiguration inbound) would
  * see bgp_attr_owns_extra() true and strip attr->extra, losing the
@@ -7782,6 +7811,9 @@ static int _bgp_nlri_parse_evpn_internal(struct peer *peer, struct attr *attr,
 int bgp_nlri_parse_evpn(struct peer *peer, struct attr *attr, const struct bgp_nlri *packet,
 			bool withdraw)
 {
+	enum bgp_evpn_malformed_route_handling handling =
+		peer->bgp->evpn_info->malformed_route_handling;
+	struct evpn_nlri_error what = {};
 	int ret;
 
 	/* Self-anchor the parsed parent attr so bgp_attr_owns_extra() does
@@ -7795,15 +7827,17 @@ int bgp_nlri_parse_evpn(struct peer *peer, struct attr *attr, const struct bgp_n
 		attr->attr_intern_reuse.parsed_attr = attr;
 	}
 
-	ret = _bgp_nlri_parse_evpn_internal(peer, attr, packet, withdraw);
+	ret = _bgp_nlri_parse_evpn_internal(peer, attr, packet, withdraw, handling, true, &what);
 
 	/*
-	 * Treat-as-withdraw (RFC 7606 section 2): every route of the UPDATE is
-	 * withdrawn, the ones before the malformed NLRI that were just taken
-	 * and the ones behind it. An NLRI that cannot be parsed still fails.
+	 * withdraw-update: a second walk over the same NLRIs withdraws the
+	 * routes before the malformed one, which were just taken, and the
+	 * ones behind it. Malformed routes are skipped, they were reported.
 	 */
-	if (ret == EVPN_NLRI_TREAT_AS_WITHDRAW)
-		ret = _bgp_nlri_parse_evpn_internal(peer, NULL, packet, true);
+	if (evpn_nlri_parse_stopped_at_malformed(ret) && handling == EVPN_MALFORMED_WITHDRAW_UPDATE)
+		ret = _bgp_nlri_parse_evpn_internal(peer, NULL, packet, true,
+						    EVPN_MALFORMED_WITHDRAW_SINGLE_NLRI, false,
+						    &what);
 
 	/* Reset the attr_intern_reuse cache */
 	if (attr)
