@@ -96,7 +96,7 @@ struct zebra_evpn_rcv_offender {
 	enum zebra_evpn_rcv_reason reason;
 	struct ethaddr mac;
 	struct ipaddr ip;   /* IPADDR_NONE without an address */
-	struct ipaddr vtep; /* IPADDR_NONE for a local claim */
+	struct ipaddr vtep; /* the peer's, IPADDR_NONE for a local claim */
 	time_t when;	    /* wall clock */
 };
 

@@ -170,7 +170,11 @@ const char *zebra_evpn_rcv_reason_name(enum zebra_evpn_rcv_reason reason)
 	return zebra_evpn_rcv_reason_names[reason];
 }
 
-/* Count a refusal, remember the offender, warn unless warned lately. */
+/*
+ * Count a refusal, remember the offender, warn unless warned lately. vtep:
+ * the VTEP of the peer whose route it is (not the forwarding next hop, zero
+ * for a route on an ES), NULL for a local claim.
+ */
 static void zebra_evpn_rcv_refuse(struct zebra_evpn *zevpn, enum zebra_evpn_rcv_reason reason,
 				  const struct ethaddr *mac, const struct ipaddr *ip,
 				  const struct ipaddr *vtep, const char *ifname)
@@ -511,14 +515,15 @@ void zebra_evpn_rcv_remote_add(struct zebra_evpn *zevpn, const struct ethaddr *m
 
 	reason = zebra_evpn_rcv_classify(zevpn, mac, ip, &quiet, &ifname);
 	r->refused = reason != ZEBRA_EVPN_RCV_REASONS;
+	/* the reports name the peer: vtep is zero for a route on an ES */
 	if (r->refused) {
 		if (quiet) {
 			if (IS_ZEBRA_DEBUG_VXLAN)
 				zlog_debug("VNI %u: VTEP %pIA serves anycast MAC %pEA%s%pIA too",
-					   zevpn->vni, vtep, mac, ip ? " IP " : "",
+					   zevpn->vni, peer, mac, ip ? " IP " : "",
 					   ip ? ip : &(struct ipaddr){});
 		} else {
-			zebra_evpn_rcv_refuse(zevpn, reason, mac, ip, vtep, ifname);
+			zebra_evpn_rcv_refuse(zevpn, reason, mac, ip, peer, ifname);
 		}
 	}
 	zebra_evpn_rcv_route_apply(zevpn, r, had ? &old : NULL);
@@ -606,7 +611,7 @@ void zebra_evpn_rcv_owner_changed(struct zebra_evpn *zevpn, const struct ethaddr
 		r->refused = reason != ZEBRA_EVPN_RCV_REASONS;
 		/* refused from now on, counted as on arrival */
 		if (r->refused && !quiet)
-			zebra_evpn_rcv_refuse(zevpn, reason, &r->mac, rip, &r->vtep, ifname);
+			zebra_evpn_rcv_refuse(zevpn, reason, &r->mac, rip, &r->peer, ifname);
 		zebra_evpn_rcv_route_apply(zevpn, r, NULL);
 	}
 	darr_free(rs);
