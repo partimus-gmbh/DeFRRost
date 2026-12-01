@@ -40,6 +40,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd, pytest.mark.staticd]
 CWD = os.path.dirname(os.path.realpath(__file__))
 
 DIVIDER = "yang-config json"
+REPLACE_DIVIDER = DIVIDER + " replace"
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
 CONF = "/etc/frr/frr.conf"
@@ -395,6 +396,69 @@ def test_dry_run(tgen):
             assert status != 0, content + out
             assert "The YANG section is not one JSON object" in out, out
     assert {MODULE: services(r1)} == EXPECTED
+
+
+def write_bytes(node, path, data):
+    "Write bytes to a file in node, as they are."
+    fname = topotest.get_file("")
+    try:
+        with open(fname, "wb") as fh:
+            fh.write(data)
+        node.cmd_raises("cp %s %s" % (fname, path))
+        node.cmd_raises("chown frr:frr %s && chmod 0644 %s" % (path, path))
+    finally:
+        os.unlink(fname)
+
+
+# Sections no loader may take: whitespace and a NUL byte before a valid
+# object (a C string of it is empty), and a byte that is no UTF-8 in a
+# string.
+BAD_BYTES = [
+    b"\n\x00" + json.dumps(T20).encode() + b"\n",
+    b'{"frr-services:services": {"l3vpn": [{"name": "T\xff", "vrf": "t21"}]}}\n',
+]
+
+
+def same_bytes(node, cmd, section):
+    "The bytes cmd prints are those of section."
+    node.cmd_raises("rm -f /tmp/section.bin")
+    write_bytes(node, "/tmp/section.bin", section)
+    return "same" in node.cmd("%s | cmp - /tmp/section.bin && echo same" % cmd)
+
+
+def test_section_bytes(tgen):
+    """A section with a NUL byte or a byte that is no UTF-8, behind the
+    replace divider, over running T10: vtysh -C refuses it, vtysh -m keeps
+    its bytes, vtysh -f and a reload are refused with its bytes in the
+    sidecar, and T10 stays."""
+    r1 = tgen.gears["r1"]
+    text = text_part(r1).encode()
+    path = "/tmp/bytes.conf"
+    after = "sed -n '/^yang-config json/,$p' %s | tail -n +2"
+    for section in BAD_BYTES:
+        write_bytes(r1, path, text + b"\n" + REPLACE_DIVIDER.encode() + b"\n" + section)
+        status, out = vtysh_status(r1, "-C -f " + path)
+        assert status != 0, (section, out)
+        assert "The YANG section is not one JSON object" in out, out
+
+        r1.cmd_raises("vtysh -m -f %s > /tmp/marked.conf" % path)
+        assert same_bytes(r1, after % "/tmp/marked.conf", section), r1.cmd(
+            "cat -v /tmp/marked.conf"
+        )
+
+        for cmd in ("vtysh -f " + path, RELOAD + " --reload " + path):
+            r1.cmd("rm -f %s.yang-rejected" % path)
+            status, out, err = r1.net.cmd_status(cmd, warn=False)
+            assert status != 0, (cmd, section, out + err)
+            assert {MODULE: services(r1)} == EXPECTED, (cmd, section)
+            assert {MODULE: services(r1, "candidate")} == EXPECTED, (cmd, section)
+            first = r1.cmd("head -1 %s.yang-rejected" % path).strip()
+            assert first == REPLACE_DIVIDER, (cmd, first)
+            assert same_bytes(r1, "tail -n +2 %s.yang-rejected" % path, section), (
+                cmd,
+                r1.cmd("cat -v %s.yang-rejected" % path),
+            )
+    r1.cmd("rm -f %s %s.yang-rejected /tmp/marked.conf /tmp/section.bin" % (path, path))
 
 
 def refused_section(tgen, section, message):
