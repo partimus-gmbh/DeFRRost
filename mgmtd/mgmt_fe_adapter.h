@@ -60,6 +60,13 @@ extern int mgmt_fe_send_commit_cfg_reply(uint64_t session_id, uint64_t txn_id,
 					 bool validate_only, bool unlock, enum mgmt_result result,
 					 const char *error_if_any);
 
+/*
+ * Put the modules of engine in running (dst_ds_id) back over the candidate
+ * (src_ds_id): an implicit commit that failed or never came.
+ */
+extern void mgmt_fe_commit_put_back(enum mgmt_ds_id src_ds_id, enum mgmt_ds_id dst_ds_id,
+				    enum cli_engine engine);
+
 /**
  * Send get-tree data reply back to client.
  *
