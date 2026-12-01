@@ -37,7 +37,11 @@ other engine commits:
   right away, the refusal released the locks;
 - a file-lock session that ends without its end-of-file commit, by `end`
   or because vtysh is killed: its lines leave the candidate, a later legacy
-  commit does not take them along.
+  commit does not take them along;
+- a legacy command refused in the middle of its edits (a route with a
+  label libyang refuses), as the first line of a file load, after a valid
+  line and on a terminal: none of its edits stays in the candidate, the
+  valid line is applied.
 """
 
 import json
@@ -661,3 +665,62 @@ def test_file_lock_killed_without_commit(tgen):
     staged = ["198.51.100.94/32", "198.51.100.95/32"]
     file_lock_staged(r1, staged, [])
     refused_load_gone(r1, staged, "198.51.100.96/32")
+
+
+def malformed(prefix):
+    "A route vtysh takes and libyang refuses at its last edit, the label."
+    return "ip route %s blackhole label typo" % prefix
+
+
+def candidate_routes():
+    "A shell step: the routing configuration of the candidate, as JSON."
+    return {
+        "shell": "vtysh -c 'show mgmt datastore-contents candidate xpath %s json'"
+        % ROUTING
+    }
+
+
+def test_refused_command_leaves_no_edits(tgen):
+    """A legacy command whose edits fail after the first ones (the route and
+    its blackhole are created, the label is refused) leaves none of them in
+    the candidate: as the first line of a file-lock session, after a valid
+    line of one, and on its own on a terminal. The valid line is applied,
+    and a later legacy commit takes none of the refused routes."""
+    r1 = tgen.gears["r1"]
+    refused = ["198.51.100.101/32", "198.51.100.102/32", "198.51.100.103/32"]
+    valid = "198.51.100.104/32"
+    res = terminal(
+        r1,
+        [
+            {"send": "configure terminal file-lock"},
+            {"send": "XFRR_start_configuration"},
+            {"send": malformed(refused[0])},
+            candidate_routes(),
+            {"send": "XFRR_end_configuration"},
+            {"send": "end"},
+            {"send": "configure terminal file-lock"},
+            {"send": "XFRR_start_configuration"},
+            {"send": "ip route %s blackhole" % valid},
+            {"send": malformed(refused[1])},
+            candidate_routes(),
+            {"send": "XFRR_end_configuration"},
+            {"send": "end"},
+        ],
+    )
+    assert "%" in res[2], "the malformed route was taken: " + res[2]
+    assert refused[0] not in res[3], "the refused route is in candidate: " + res[3]
+    assert "%" in res[9], "the malformed route was taken: " + res[9]
+    assert refused[1] not in res[10], "the refused route is in candidate: " + res[10]
+    assert valid in res[10], "the valid route is not in candidate: " + res[10]
+    expect_route(r1, valid)
+
+    out = r1.cmd(
+        "vtysh -c 'configure terminal' -c '%s' 2>&1; echo status=$?"
+        % malformed(refused[2])
+    )
+    assert "status=0" not in out, out
+    out = json.dumps(datastore(r1, "candidate", ROUTING))
+    assert refused[2] not in out, "the refused route is in candidate: " + out
+
+    refused_load_gone(r1, refused, "198.51.100.105/32")
+    no_route(r1, valid)
