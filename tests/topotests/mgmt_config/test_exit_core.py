@@ -76,3 +76,4 @@ def test_quit_during_config(tgen):
     finally:
         if config_proc:
             config_proc.kill()
+            config_proc.wait()

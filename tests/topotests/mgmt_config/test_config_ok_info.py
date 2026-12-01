@@ -88,6 +88,7 @@ def test_edit_reply_info(tgen):
         )
     finally:
         p.kill()
+        p.wait()
 
     _check_info_output(out, "MGMTD-TESTC", "edit-test")
 
@@ -104,5 +105,6 @@ def test_commit_reply_info(tgen):
         out = r1.vtysh_cmd("conf\nmgmt test-config-value commit-test")
     finally:
         p.kill()
+        p.wait()
 
     _check_info_output(out, "MGMTD-TESTC", "commit-test")
