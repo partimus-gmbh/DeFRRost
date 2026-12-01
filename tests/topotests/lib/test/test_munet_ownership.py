@@ -428,6 +428,55 @@ def scenario_node_reaps_its_popens():
         asyncio.run(unet.async_delete())
 
 
+def held_helper(node, status):
+    "A helper in node that exits with status once its stdin, returned, closes."
+    r, w = os.pipe()
+    try:
+        return node.popen(["sh", "-c", "read x; exit %d" % status], stdin=r), w
+    finally:
+        os.close(r)
+
+
+def scenario_helper_exits_after_delete():
+    """A helper still runs when its node is deleted and exits afterwards,
+    its owner has not waited for it yet: the next teardown step (any
+    node's deletion, the zombie check of stop_topology() and cleanup) collects
+    the exit through the helper's Popen, so no zombie is left or reported
+    and the owner gets the exact status."""
+    # pylint: disable=import-outside-toplevel
+    from munet.cleanup import zombie_children as reported_zombies
+
+    unet = topology()
+    a = unet.add_host("a", private_mounts=[RUN])
+    b = unet.add_host("b", private_mounts=[RUN])
+    ha, wa = held_helper(a, 23)
+    hb, wb = held_helper(b, 24)
+    fds = [wa, wb]
+    try:
+        # alive through the poll of a's deletion, released after it
+        asyncio.run(a.async_delete())
+        assert ha.returncode is None and ha.pid not in zombie_children()
+        os.close(fds.pop(0))
+        until(lambda: ha.pid in zombie_children())
+        # the next deletion, of another node, b's helper alive through it
+        asyncio.run(b.async_delete())
+        assert ha.pid not in zombie_children(), "a's helper stayed a zombie"
+        assert ha.returncode == 23, ha.returncode
+        assert hb.returncode is None and hb.pid not in zombie_children()
+        os.close(fds.pop(0))
+        until(lambda: hb.pid in zombie_children())
+        # no deletion is left: the zombie check collects before it reports
+        assert hb.pid not in reported_zombies(), "b's helper reported a zombie"
+        assert hb.pid not in zombie_children(), "b's helper stayed a zombie"
+        assert hb.returncode == 24, hb.returncode
+        assert [ha.wait(10), hb.wait(10)] == [23, 24]
+    finally:
+        for fd in fds:
+            os.close(fd)
+        stop(ha, hb)
+        asyncio.run(unet.async_delete())
+
+
 def scenario_child_number_reused():
     """A node's namespace process is reaped behind the node's back and
     the number goes to the worker's next child: the node's cleanup
@@ -572,6 +621,7 @@ SCENARIOS = {
     "commands_enter_held_namespaces": scenario_commands_enter_held_namespaces,
     "teardown_reaps_only_own": scenario_teardown_reaps_only_own,
     "node_reaps_its_popens": scenario_node_reaps_its_popens,
+    "helper_exits_after_delete": scenario_helper_exits_after_delete,
 }
 
 
