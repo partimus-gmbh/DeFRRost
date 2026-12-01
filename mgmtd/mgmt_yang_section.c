@@ -12,9 +12,9 @@
  * modules, or replaces it with the section (startup, frr-reload), after the
  * text part is applied, in a commit of its own: a section that does not
  * parse or does not validate changes nothing and the text part stays. A
- * file without a section leaves the model-driven modules alone. Changes a
- * global MD-CLI session has not committed stay in the candidate and are not
- * committed with the section.
+ * file without a section leaves the model-driven modules alone. While a
+ * global MD-CLI session has changes in the candidate that are not committed,
+ * the section is refused.
  *
  * Two ways in:
  * - the integrated configuration: vtysh -b and -f read the file, send the
@@ -102,11 +102,6 @@ void mgmt_yang_section_free(struct vty *vty)
 {
 	XFREE(MTYPE_MGMTD, vty->mgmt_yang_section);
 	vty->mgmt_yang_section_len = 0;
-	vty->mgmt_yang_section_loading = false;
-	lyd_free_all(vty->mgmt_yang_section_before);
-	vty->mgmt_yang_section_before = NULL;
-	lyd_free_all(vty->mgmt_yang_section_after);
-	vty->mgmt_yang_section_after = NULL;
 }
 
 DEFUN_HIDDEN(yang_section_data, yang_section_data_cmd,
@@ -148,42 +143,6 @@ static int merge_copy(struct lyd_node **dst, const struct lyd_node *src)
 	return 0;
 }
 
-/*
- * The model-driven part of the candidate after a load of the section tree
- * that took, from before (the candidate's part) and run (running's part):
- * the changes not committed yet stay. A merge merges the section into the
- * candidate as into running, a replacement applies them to what running
- * becomes (target). NULL when there are none, the candidate then is what
- * running becomes. -1 when they do not fit.
- */
-static int section_rebase(const struct lyd_node *before, const struct lyd_node *run,
-			  const struct lyd_node *tree, const struct lyd_node *target, bool replace,
-			  struct lyd_node **after)
-{
-	struct lyd_node *diff = NULL;
-	int ret = 0;
-
-	*after = NULL;
-	if (!(yang_dnode_engines_differ(before, run) & CLI_ENGINE_BIT(CLI_ENGINE_MD)))
-		return 0;
-
-	if (!replace) {
-		*after = dup_all(before);
-		ret = merge_copy(after, tree);
-	} else {
-		*after = dup_all(target);
-		if (lyd_diff_siblings(run, before, 0, &diff) ||
-		    (diff && lyd_diff_apply_all(after, diff)))
-			ret = -1;
-		lyd_free_all(diff);
-	}
-	if (ret) {
-		lyd_free_all(*after);
-		*after = NULL;
-	}
-	return ret;
-}
-
 DEFUN_HIDDEN(yang_section_load, yang_section_load_cmd,
 	     "XFRR_yang_section_load [replace]",
 	     "Load the YANG section of a configuration file\n"
@@ -191,7 +150,7 @@ DEFUN_HIDDEN(yang_section_load, yang_section_load_cmd,
 {
 	bool replace = argc > 1;
 	struct nb_config *candidate;
-	struct lyd_node *tree, *before, *run, *target, *after = NULL;
+	struct lyd_node *tree, *target;
 	char errmsg[BUFSIZ];
 	int ret;
 
@@ -209,65 +168,52 @@ DEFUN_HIDDEN(yang_section_load, yang_section_load_cmd,
 	}
 
 	/*
-	 * What running becomes: running's model-driven part with the section
-	 * merged into it, or the section. It goes into the candidate for the
-	 * commit, the changes a global MD-CLI session has not committed come
-	 * back over it with the reply.
+	 * The load commits the whole model-driven part of the candidate. Changes
+	 * a global MD-CLI session has not committed would go along, or be lost
+	 * when the load fails: the load waits until they are committed or
+	 * discarded.
 	 */
 	candidate = mgmt_ds_get_nb_config(mgmt_ds_get_ctx_by_id(mm, MGMTD_DS_CANDIDATE));
-	before = yang_dnode_dup_engine(candidate->dnode, CLI_ENGINE_MD);
-	run = yang_dnode_dup_engine(running_config->dnode, CLI_ENGINE_MD);
-	target = dup_all(replace ? tree : run);
-	if (!replace && merge_copy(&target, tree)) {
-		vty_out(vty, "%% %s does not merge into the configuration\n", SECTION);
-		ret = -1;
-	} else if (section_rebase(before, run, tree, target, replace, &after)) {
+	if (yang_dnode_engines_differ(candidate->dnode, running_config->dnode) &
+	    CLI_ENGINE_BIT(CLI_ENGINE_MD)) {
 		vty_out(vty,
-			"%% The changes a global MD-CLI session has not committed do not fit %s, commit or discard them first\n",
-			SECTION);
+			"%% The candidate holds model-driven changes that are not committed, commit or discard them and load the file again\n");
 		ret = -1;
 	}
-	lyd_free_all(tree);
-	lyd_free_all(run);
+
+	/* what running becomes: running with the section merged in, or the section */
+	target = NULL;
+	if (!ret) {
+		target = replace ? tree
+				 : yang_dnode_dup_engine(running_config->dnode, CLI_ENGINE_MD);
+		if (!replace && merge_copy(&target, tree)) {
+			vty_out(vty, "%% %s does not merge into the configuration\n", SECTION);
+			ret = -1;
+		}
+	}
+	if (!replace || ret)
+		lyd_free_all(tree);
 	if (ret) {
-		lyd_free_all(before);
-		lyd_free_all(target);
+		if (target != tree)
+			lyd_free_all(target);
 		vty_mgmt_unlock_for_change(vty, CLI_ENGINE_MD);
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	yang_dnode_replace_engine(&candidate->dnode, target, CLI_ENGINE_MD);
-	vty->mgmt_yang_section_loading = true;
-	vty->mgmt_yang_section_before = before;
-	vty->mgmt_yang_section_after = after;
-
 	/*
 	 * One commit of the model-driven modules, recorded in the commit
-	 * history. The reply puts the candidate's own changes back,
-	 * mgmt_yang_section_commit_reply().
+	 * history. A refusal puts running back over the candidate.
 	 */
+	yang_dnode_replace_engine(&candidate->dnode, target, CLI_ENGINE_MD);
 	if (vty_mgmt_send_commit_config(vty, CLI_ENGINE_MD, VTY_MGMT_COMMIT_LOAD)) {
-		mgmt_yang_section_commit_reply(vty, false);
+		yang_dnode_replace_engine(&candidate->dnode,
+					  yang_dnode_dup_engine(running_config->dnode,
+								CLI_ENGINE_MD),
+					  CLI_ENGINE_MD);
 		vty_mgmt_unlock_for_change(vty, CLI_ENGINE_MD);
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 	return CMD_SUCCESS;
-}
-
-void mgmt_yang_section_commit_reply(struct vty *vty, bool success)
-{
-	struct nb_config *candidate;
-	struct lyd_node **keep;
-
-	if (!vty->mgmt_yang_section_loading)
-		return;
-	candidate = mgmt_ds_get_nb_config(mgmt_ds_get_ctx_by_id(mm, MGMTD_DS_CANDIDATE));
-	keep = success ? &vty->mgmt_yang_section_after : &vty->mgmt_yang_section_before;
-	if (!success || *keep) {
-		yang_dnode_replace_engine(&candidate->dnode, *keep, CLI_ENGINE_MD);
-		*keep = NULL;
-	}
-	mgmt_yang_section_free(vty);
 }
 
 /* Save a section that was not loaded next to the file it came from, so that
