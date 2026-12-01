@@ -2290,15 +2290,22 @@ def yang_section_target(newconf):
 
 def yang_section_changed(newconf, running, daemon):
     """True when the YANG section the reload makes running differs from the
-    running one. A section that is no configuration changes nothing."""
+    running one. A section that is no configuration changes nothing. The
+    comparison keeps JSON's types: 100.0 is not 100 and true is not 1 to the
+    schema, so such a section goes to mgmtd, which decides."""
     if not yang_section_handled(daemon):
         return False
     new = newconf.yang_section
     if new and new.error:
         return False
-    return (new.data if new else {}) != (
+    return json_text(new.data if new else {}) != json_text(
         running.yang_section.data if running.yang_section else {}
     )
+
+
+def json_text(data):
+    "JSON data as canonical text: object members sorted, types kept."
+    return json.dumps(data, sort_keys=True)
 
 
 def yang_section_refused(newconf, daemon):
