@@ -397,6 +397,16 @@ enum bgp_evpn_malformed_route_handling {
 	EVPN_MALFORMED_RESET_SESSION,
 };
 
+/*
+ * The setting is one value for the bgpd process, read by the command, the
+ * show output, the configuration writer and the receive path. EVPN
+ * neighbors in more than one BGP instance are not supported.
+ */
+extern enum bgp_evpn_malformed_route_handling bgp_evpn_malformed_route_handling_get(void);
+extern void bgp_evpn_malformed_route_handling_set(enum bgp_evpn_malformed_route_handling handling);
+/* The one instance whose configuration shows the setting */
+extern bool bgp_evpn_malformed_route_handling_written_by(const struct bgp *bgp);
+
 /* The value as the command malformed-route-handling spells it */
 extern const char *
 bgp_evpn_malformed_route_handling_name(enum bgp_evpn_malformed_route_handling handling);
@@ -435,9 +445,6 @@ extern int bgp_evpn_nlri_trailing_octets(struct peer *peer, afi_t afi, safi_t sa
 struct bgp_evpn_info {
 	/* enable disable dup detect */
 	bool dup_addr_detect;
-
-	/* What a malformed EVPN route received by this instance does */
-	enum bgp_evpn_malformed_route_handling malformed_route_handling;
 
 	/*
 	 * The prefixes zebra had BGP advertise as type-5 routes

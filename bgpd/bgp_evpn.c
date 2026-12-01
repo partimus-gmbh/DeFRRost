@@ -7612,6 +7612,31 @@ void bgp_evpn_encode_prefix(struct stream *s, const struct prefix *p,
 /* Seconds between two log lines about malformed EVPN routes of one peer */
 #define BGP_EVPN_MALFORMED_LOG_INTERVAL 60
 
+/* The setting malformed-route-handling, see bgp_evpn_private.h */
+static enum bgp_evpn_malformed_route_handling evpn_malformed_route_handling;
+
+enum bgp_evpn_malformed_route_handling bgp_evpn_malformed_route_handling_get(void)
+{
+	return evpn_malformed_route_handling;
+}
+
+void bgp_evpn_malformed_route_handling_set(enum bgp_evpn_malformed_route_handling handling)
+{
+	evpn_malformed_route_handling = handling;
+}
+
+bool bgp_evpn_malformed_route_handling_written_by(const struct bgp *bgp)
+{
+	const struct bgp *writer = bgp_get_evpn();
+
+	if (!writer)
+		writer = bgp_get_default();
+	if (!writer && listcount(bm->bgp))
+		writer = listgetdata(listhead(bm->bgp));
+
+	return bgp == writer;
+}
+
 const char *bgp_evpn_malformed_route_handling_name(enum bgp_evpn_malformed_route_handling handling)
 {
 	switch (handling) {
@@ -7867,7 +7892,7 @@ enum bgp_evpn_update_disposition bgp_evpn_update_validate(struct peer *peer, str
 							  const struct bgp_nlri *unreach)
 {
 	struct evpn_nlri_validation validation = {
-		.handling = peer->bgp->evpn_info->malformed_route_handling,
+		.handling = bgp_evpn_malformed_route_handling_get(),
 	};
 
 	if (reach && evpn_nlri_framing_check(peer, reach) != BGP_NLRI_PARSE_OK)

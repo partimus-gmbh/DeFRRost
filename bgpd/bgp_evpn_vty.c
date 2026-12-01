@@ -3788,7 +3788,8 @@ DEFPY(bgp_evpn_flood_control,
 }
 
 /*
- * What a malformed EVPN route received from a neighbor does. The setting
+ * What a malformed EVPN route received from a neighbor does: one value for
+ * the bgpd process, whichever instance the command is given in. The setting
  * is read for each UPDATE: a change applies to the next one and does
  * nothing to the routes held.
  */
@@ -3816,7 +3817,7 @@ DEFPY(bgp_evpn_malformed_route_handling,
 	else
 		handling = EVPN_MALFORMED_WITHDRAW_SINGLE_NLRI;
 
-	bgp->evpn_info->malformed_route_handling = handling;
+	bgp_evpn_malformed_route_handling_set(handling);
 
 	return CMD_SUCCESS;
 }
@@ -3836,7 +3837,7 @@ DEFPY(no_bgp_evpn_malformed_route_handling,
 	if (!bgp)
 		return CMD_WARNING;
 
-	bgp->evpn_info->malformed_route_handling = EVPN_MALFORMED_WITHDRAW_SINGLE_NLRI;
+	bgp_evpn_malformed_route_handling_set(EVPN_MALFORMED_WITHDRAW_SINGLE_NLRI);
 
 	return CMD_SUCCESS;
 }
@@ -4901,8 +4902,7 @@ DEFPY(show_bgp_l2vpn_evpn_vni,
 					: "Disabled");
 			json_object_string_add(json, "malformedRouteHandling",
 					       bgp_evpn_malformed_route_handling_name(
-						       bgp_evpn->evpn_info
-							       ->malformed_route_handling));
+						       bgp_evpn_malformed_route_handling_get()));
 			json_object_int_add(json, "numVnis", num_vnis);
 			json_object_int_add(json, "numL2Vnis", num_l2vnis);
 			json_object_int_add(json, "numL3Vnis", num_l3vnis);
@@ -4921,7 +4921,7 @@ DEFPY(show_bgp_l2vpn_evpn_vni,
 					: "Disabled");
 			vty_out(vty, "Malformed route handling: %s\n",
 				bgp_evpn_malformed_route_handling_name(
-					bgp_evpn->evpn_info->malformed_route_handling));
+					bgp_evpn_malformed_route_handling_get()));
 			vty_out(vty, "Number of L2 VNIs: %u\n", num_l2vnis);
 			vty_out(vty, "Number of L3 VNIs: %u\n", num_l3vnis);
 		}
@@ -8113,10 +8113,11 @@ void bgp_config_write_evpn_info(struct vty *vty, struct bgp *bgp, afi_t afi, saf
 	if (bgp->vxlan_flood_ctrl == VXLAN_FLOOD_DISABLED)
 		vty_out(vty, "  flooding disable\n");
 
-	if (bgp->evpn_info->malformed_route_handling != EVPN_MALFORMED_WITHDRAW_SINGLE_NLRI)
+	if (bgp_evpn_malformed_route_handling_written_by(bgp) &&
+	    bgp_evpn_malformed_route_handling_get() != EVPN_MALFORMED_WITHDRAW_SINGLE_NLRI)
 		vty_out(vty, "  malformed-route-handling %s\n",
 			bgp_evpn_malformed_route_handling_name(
-				bgp->evpn_info->malformed_route_handling));
+				bgp_evpn_malformed_route_handling_get()));
 
 	if (CHECK_FLAG(bgp->af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST) ||
 	    CHECK_FLAG(bgp->af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP)) {
