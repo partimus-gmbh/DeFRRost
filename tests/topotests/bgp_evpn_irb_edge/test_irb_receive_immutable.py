@@ -20,7 +20,9 @@ level) does:
   keeps the NOARP entry zebra installs against every ARP and NA a host
   sends, a learn that still reaches zebra (here an entry the test writes
   into the kernel) is refused and the kernel gets the binding back
-  (receive-state local-remote-immutable).
+  (receive-state local-remote-immutable). The route zebra keeps owns the
+  address, also after a learn on the peer's own MAC turned zebra's
+  neighbor local.
 - Not done, a documented limit: RFC 9161 3.7 would also have the binding
   take the address from a host of this node that has it with another MAC
   and a higher MAC Mobility sequence. BGP selects per address by sequence
@@ -72,6 +74,8 @@ from irb_receive_common import (
     setup_module,
     teardown_module,
     DAD_BGP,
+    INJ_IP,
+    INJ_RD,
     _tgen,
     check_dad_policy,
     check_injected,
@@ -292,6 +296,80 @@ def test_kernel_learn_of_immutable_binding_refused():
         expect(check_neigh, leaf2, 200, ip, "local", MAC2)
     stop_injector()
     forget(leaf2, 200, i0, none)
+
+
+def sessions(leaf2):
+    "How often leaf2's session to the injector came up."
+    out = leaf2.vtysh_cmd("show bgp neighbors %s json" % INJ_IP, isjson=True)
+    return out.get(INJ_IP, {}).get("connectionsEstablished")
+
+
+def check_peer_route_only(leaf2, ip):
+    """BGP on leaf2 has the injector's route of ip with MAC1 and no route
+    of its own for ip: the peer's route is the selected one."""
+    res = check_type2(
+        leaf2, leaf2, 200, present=[(MAC1, ip)], static=False, rd=INJ_RD % 200
+    )
+    if res:
+        return res
+    return check_type2(leaf2, leaf2, 200, absent=[(MAC1, ip), (MAC2, ip)])
+
+
+def same_mac_then_other(tgen, ips, honor):
+    """The kernel learns each of ips first on the peer's MAC1, which moves
+    nothing, then on MAC2, while the injector's session stays up and its
+    route stays BGP's selection. honor: zebra refuses MAC2 and the kernel
+    ends with the peer's MAC1. ignore: the host takes the address."""
+    leaf2 = tgen.gears["leaf2"]
+    up = sessions(leaf2)
+    for ip in ips:
+        kernel_learns(leaf2, 200, ip, MAC1)
+        expect(check_neigh, leaf2, 200, ip, "local", MAC1)
+        expect(check_peer_route_only, leaf2, ip)
+        before = refusals(leaf2, 200)
+        kernel_learns(leaf2, 200, ip, MAC2)
+        if honor:
+            expect(check_binding, leaf2, 200, ip, MAC1)
+            expect(check_claim_refused, leaf2, 200, ip, MAC2, before + 1)
+            expect(check_peer_route_only, leaf2, ip)
+        else:
+            expect(check_neigh, leaf2, 200, ip, "local", MAC2)
+            assert refusals(leaf2, 200) == before
+    assert sessions(leaf2) == up, "the injector's session went down"
+
+
+def test_same_mac_learn_keeps_immutable_binding():
+    """A learn of a peer's I 1 binding on the peer's own MAC moves nothing,
+    so zebra takes it as a local neighbor while BGP keeps the peer's
+    route. The binding still belongs to the peer's route: a later learn
+    of the address on MAC2 is refused (counted, the kernel gets MAC1 back
+    from the route zebra keeps). With ignore (bridge domain 200) MAC2 is
+    the host's."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    h4, h6 = "10.0.200.96", "2001:db8:200::96"
+    j4, j6 = "10.0.200.97", "2001:db8:200::97"
+    inject(tgen, [imm_route(MAC1, ip) for ip in (h4, h6, j4, j6)])
+    try:
+        for ip in (h4, h6, j4, j6):
+            expect(check_binding, leaf2, 200, ip, MAC1)
+        same_mac_then_other(tgen, (h4, h6), True)
+        set_setting(leaf2, SETTING, "ignore", "bridge-domain", 200)
+        expect(
+            check_oper_setting,
+            leaf2,
+            200,
+            "arp-nd-community",
+            "oper-receive-immutable-flag",
+            "ignore",
+            "receive-immutable-flag-origin",
+            "bridge-domain",
+        )
+        same_mac_then_other(tgen, (j4, j6), False)
+    finally:
+        set_setting(leaf2, SETTING, None, "bridge-domain", 200)
+        stop_injector()
+        forget(leaf2, 200, h4, h6, j4, j6)
 
 
 def check_host_keeps(leaf2, hmac, ips):
