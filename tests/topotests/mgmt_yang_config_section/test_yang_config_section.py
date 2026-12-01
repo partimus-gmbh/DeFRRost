@@ -1099,8 +1099,8 @@ def test_startup_without_section(tgen):
 def test_mgmtd_own_file(tgen):
     """The per-daemon configuration: mgmtd's own file may hold a section
     too. mgmtd loads it at startup with the text part of its files, and
-    keeps a section that does not validate next to the file, loading the
-    rest."""
+    keeps a section that does not validate next to the file, behind the
+    divider the file had, loading the rest."""
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     try:
@@ -1119,6 +1119,14 @@ def test_mgmtd_own_file(tgen):
         assert services(r1) == {}
         kept = r1.cmd_raises("cat %s.yang-rejected" % MGMTD_CONF)
         assert kept == DIVIDER + "\n" + bad, kept
+
+        # a refused replacement keeps its divider in the sidecar
+        r1.cmd("rm -f %s.yang-rejected" % MGMTD_CONF)
+        write_file(r1, MGMTD_CONF, "!\n" + REPLACE_DIVIDER + "\n" + bad)
+        restart(tgen)
+        assert services(r1) == {}
+        kept = r1.cmd_raises("cat %s.yang-rejected" % MGMTD_CONF)
+        assert kept == REPLACE_DIVIDER + "\n" + bad, kept
     finally:
         r1.cmd("rm -f %s %s.yang-rejected" % (MGMTD_CONF, MGMTD_CONF))
         write_file(r1, CONF, with_section(text, EXPECTED))
