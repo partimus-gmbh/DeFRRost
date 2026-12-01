@@ -235,6 +235,220 @@ def test_vm_job_state_by_lock():
     assert states["running"] == "running", "a running job not seen: %s" % states
 
 
+# Four callers at once of the guest's own running(), with the job file
+# of an ended job and no job: 30 probes each, the answers one per line.
+VM_JOB_PROBES = r"""
+set -eu
+RUNNING=$DIR/running
+: > "$RUNNING"
+eval "$(sed -n '/^running() {$/,/^}$/p' "$JOB")"
+declare -F running > /dev/null
+for c in 1 2 3 4; do
+	for _ in $(seq 30); do
+		if running; then echo running; else echo free; fi
+	done > "$DIR/answers.$c" &
+done
+wait
+cat "$DIR"/answers.*
+"""
+
+
+def test_vm_job_probes_do_not_see_each_other():
+    "A status probe is not the job: probes at once all see no job."
+    job = os.path.join(TOPOTESTS, "vm", "guest", "topotest-vm-job")
+    if not shutil.which("flock"):
+        pytest.skip("no flock(1)")
+    tmp = tempfile.mkdtemp(prefix="vm-job-probes-")
+    try:
+        r = subprocess.run(
+            ["bash", "-c", VM_JOB_PROBES],
+            env=dict(os.environ, JOB=job, DIR=tmp),
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    answers = r.stdout.split()
+    assert len(answers) == 120, answers
+    wrong = answers.count("running")
+    assert wrong == 0, "%d of %d probes took another probe for the job" % (
+        wrong,
+        len(answers),
+    )
+
+
+# The guest in a mount namespace of our own, as VM_JOB_STATES, with a
+# job on a CD-ROM image for the real "start": its test run is a stand-in
+# that waits for /run/release.
+VM_JOB_BOOT = r"""
+set -eu
+mount -t tmpfs tmpfs /run
+mount -t tmpfs tmpfs /tmp
+mount -t tmpfs tmpfs /var/lib
+mount -t tmpfs tmpfs /root
+mkdir /root/persist
+trap ': > /run/release' EXIT
+ID=0123456789abcdef
+S=/run/stage
+inner=$S/in/tree/tests/topotests/docker/inner
+mkdir -p "$inner"
+cat > "$inner/entrypoint.sh" <<'STUB'
+for _ in $(seq 3000); do
+	[ ! -e /run/release ] || exit 0
+	sleep 0.02
+done
+STUB
+: > "$inner/compile_frr.sh"
+: > "$inner/funcs.sh"
+: > "$S/in/job"
+(cd "$S/in/tree" && find . -type f -printf '%P\0') > "$S/in/git-ls-files"
+tar -C "$S/in" -cf - tree job git-ls-files | zstd -q > "$S/in.tar.zst"
+printf 'TOPOTEST-IO 1 %s %s\n' "$(stat -c %s "$S/in.tar.zst")" \
+	"$(sha256sum < "$S/in.tar.zst" | cut -d' ' -f1)" |
+	dd of="$S/cd" bs=2048 conv=sync status=none
+cat "$S/in.tar.zst" >> "$S/cd"
+export TOPOTEST_VM_CD=$S/cd
+# installed, as in the guest: "start" runs itself
+install -m 755 "$JOB" "$S/topotest-vm-job"
+JOB=$S/topotest-vm-job
+state() { bash "$JOB" status 0 | sed -n '1s/^topotest-vm-job: \([a-z]*\).*/\1/p'; }
+await() {
+	for _ in $(seq 500); do
+		if "$@"; then return 0; fi
+		sleep 0.02
+	done
+	echo "timed out: $*"
+	exit 1
+}
+"""
+
+# A probe arrives between "start" creating the job's lock file and
+# locking it, and is still there when "start" takes the lock. The flock
+# of BASH_ENV holds each of the two at that point for the other.
+VM_JOB_START_GAP = (
+    VM_JOB_BOOT
+    + r"""
+cat > "$S/env" <<'ENV'
+flock() {
+	case "${ROLE:-}:$*" in
+	starter:*7)
+		: > /run/gap-open
+		for _ in $(seq 500); do
+			[ ! -e /run/probe-in ] || break
+			sleep 0.02
+		done
+		command flock "$@"
+		;;
+	probe:*"/run/topotest-vm-job.running true")
+		command flock "${@:1:$#-1}" sh -c ': > /run/probe-in; sleep 1'
+		;;
+	*)
+		command flock "$@"
+		;;
+	esac
+}
+ENV
+ROLE=starter BASH_ENV=$S/env bash "$JOB" start $ID > "$S/start.out" 2>&1 &
+starter=$!
+await test -e /run/gap-open
+echo "probe $(ROLE=probe BASH_ENV=$S/env state)"
+if wait $starter; then
+	echo "start ok"
+else
+	echo "start $(tail -n 1 "$S/start.out")"
+fi
+echo "after $(state)"
+"""
+)
+
+# A job that runs, then the same job ended: status, poll and idle keep
+# asking while pack collects the results 20 times.
+VM_JOB_ENDED = (
+    VM_JOB_BOOT
+    + r"""
+bash "$JOB" start $ID > /dev/null
+for c in 1 2 3 4; do
+	for _ in 1 2 3 4 5; do state; done > "$S/live.$c" &
+done
+wait
+echo "live $(cat "$S"/live.* | sort | uniq -c | tr -s ' \n' ' ')"
+: > /run/release
+ended() { [ -e /tmp/.topotest-vm/rc ] && flock -sn /run/topotest-vm-job.running true; }
+await ended
+ask() {
+	while [ ! -e /run/stop ]; do
+		case $1 in
+		status) state ;;
+		poll) bash "$JOB" poll $ID 0 | sed -n '1s/ .*//p' ;;
+		idle) bash "$JOB" idle 2>&1 || true ;;
+		esac
+	done > "$S/ended.$2"
+}
+ask status 1 &
+ask status 2 &
+ask poll 3 &
+ask poll 4 &
+ask idle 5 &
+failed=0
+for _ in $(seq 20); do
+	bash "$JOB" pack $ID > /dev/null 2>> "$S/pack.err" || failed=$((failed + 1))
+done
+: > /run/stop
+wait
+echo "probes $(cat "$S"/ended.[1-4] | wc -l)"
+echo "probes_running $(cat "$S"/ended.[1-4] | grep -c running || true)"
+echo "idle $(wc -l < "$S/ended.5")"
+echo "idle_refused $(grep -vcx idle "$S/ended.5" || true)"
+echo "pack_refused $failed"
+"""
+)
+
+
+def run_vm_job(script):
+    "The lines of script's output as {first word: rest}, in the guest stand-in."
+    job = os.path.join(TOPOTESTS, "vm", "guest", "topotest-vm-job")
+    argv = ["unshare", "--mount", "--propagation", "private"]
+    if os.geteuid() != 0:
+        argv[1:1] = ["--user", "--map-root-user"]
+    for tool in ("unshare", "flock", "zstd", "rsync", "setsid"):
+        if not shutil.which(tool):
+            pytest.skip("no %s" % tool)
+    r = subprocess.run(
+        argv + ["bash", "-c", script],
+        env=dict(os.environ, JOB=job),
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    return dict((line.split(None, 1) + [""])[:2] for line in r.stdout.splitlines())
+
+
+def test_vm_job_start_waits_for_a_probe():
+    "A probe that holds the job's lock file delays the start, no more."
+    got = run_vm_job(VM_JOB_START_GAP)
+    assert got["probe"] == "idle", got
+    assert got["start"] == "ok", "a probe kept the job from starting: %s" % got
+    assert got["after"] == "running", got
+
+
+def test_vm_job_only_a_live_job_runs():
+    "Probes and pack at once: the job that runs is running, the ended one not."
+    got = run_vm_job(VM_JOB_ENDED)
+    assert got["live"].split() == ["20", "running"], got
+    assert int(got["probes"]) > 0 and int(got["idle"]) > 0, got
+    wrong = [got[k] for k in ("probes_running", "idle_refused", "pack_refused")]
+    assert wrong == ["0", "0", "0"], (
+        "an ended job taken as running: %s of %s status and poll probes, "
+        "%s of %s idle calls, %s of 20 pack calls"
+        % (got["probes_running"], got["probes"], wrong[1], got["idle"], wrong[2])
+    )
+
+
 # vm/run.sh with QEMU and virtiofsd standing in: QEMU reports the guest
 # ready, leaves a result and exits. The virtiofsd of the logs share exits
 # by itself, as virtiofsd does when QEMU goes, the others wait to be
