@@ -100,6 +100,19 @@ int nb_cli_pending_commit_check(struct vty *vty)
 	return ret;
 }
 
+void nb_cli_pending_commit_flush(struct vty *vty)
+{
+	if (nb_cli_pending_commit_check(vty) == CMD_SUCCESS)
+		return;
+
+	/*
+	 * The first failure stays until a command reports it: a later commit
+	 * that works does not take it back.
+	 */
+	vty->pending_commit_failed = true;
+	zlog_err("%s: the commit of a batch of pending configuration commands failed", __func__);
+}
+
 static int nb_cli_schedule_command(struct vty *vty)
 {
 	/* Append command to dynamically sized buffer of scheduled commands.

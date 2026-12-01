@@ -2879,8 +2879,12 @@ int vty_config_node_exit(struct vty *vty)
 	if (vty_config_node_exit_mgmt_cb)
 		vty_config_node_exit_mgmt_cb(vty);
 
-	/* Perform any pending commits. */
-	(void)nb_cli_pending_commit_check(vty);
+	/*
+	 * Perform any pending commits. A failure fails the command that left
+	 * the node (cmd_execute_command_real()). Without a command (^Z, a
+	 * connection that closed) the log has it.
+	 */
+	nb_cli_pending_commit_flush(vty);
 
 	if (vty->candidate_config) {
 		if (vty->private_config)
