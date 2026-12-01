@@ -160,7 +160,8 @@ DEFUN_HIDDEN(yang_section_load, yang_section_load_cmd,
 	int ret;
 
 	ret = mgmt_md_config_parse(vty->mgmt_yang_section ? vty->mgmt_yang_section : "",
-				   vty->mgmt_yang_section_len, SECTION, &tree, errmsg, sizeof(errmsg));
+				   vty->mgmt_yang_section_len, SECTION, &tree, errmsg,
+				   sizeof(errmsg));
 	mgmt_yang_section_free(vty);
 	if (ret) {
 		vty_out(vty, "%% %s\n", errmsg);
@@ -224,8 +225,7 @@ DEFUN_HIDDEN(yang_section_load, yang_section_load_cmd,
 /* Save a section that was not loaded next to the file it came from, so that
  * a later "write file" cannot lose it, behind the divider the file had.
  */
-static void yang_section_save_rejected(const char *path, bool replace, const char *data,
-				       size_t len)
+static void yang_section_save_rejected(const char *path, bool replace, const char *data, size_t len)
 {
 	char rejected[MAXPATHLEN];
 	FILE *fp;

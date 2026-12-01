@@ -1425,8 +1425,8 @@ enum nb_change_result nb_candidate_edit_config_change(struct nb_config *candidat
 	return NB_CHANGE_OK;
 }
 
-static void nb_change_xpath(const struct nb_cfg_change *change, const char *xpath_base, char *xpath,
-			    size_t len)
+static void nb_change_xpath(const struct nb_cfg_change *change, const char *xpath_base,
+			    char *xpath, size_t len)
 {
 	const char *change_xpath = change->xpath;
 
@@ -1531,7 +1531,8 @@ static void nb_edit_undo_save(struct nb_edit_undo *undo, const struct nb_config 
 		if (!config->dnode)
 			return;
 		LY_LIST_FOR (lyd_first_sibling(config->dnode), node) {
-			if (lyd_dup_single(node, NULL, LYD_DUP_RECURSIVE | LYD_DUP_WITH_FLAGS, &dup))
+			if (lyd_dup_single(node, NULL, LYD_DUP_RECURSIVE | LYD_DUP_WITH_FLAGS,
+					   &dup))
 				continue;
 			lyd_insert_sibling(undo->saved, dup, &undo->saved);
 		}
