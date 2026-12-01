@@ -623,10 +623,29 @@ static void zebra_evpn_rcv_owner_changed_all(const struct ethaddr *mac)
 		hash_iterate(zvrf->evpn_table, zebra_evpn_rcv_owner_changed_evpn, (void *)mac);
 }
 
+/*
+ * The route kept for ip that binds it immutably to another MAC than mac,
+ * installed as a remote entry: it owns ip against a local learn. zebra's
+ * neighbor of ip may have turned local in the meantime by a learn on the
+ * route's own MAC, which moved nothing: BGP still has the route selected.
+ */
+static struct zebra_evpn_rcv_route *zebra_evpn_rcv_immutable_owner(struct zebra_evpn *zevpn,
+								   const struct ipaddr *ip,
+								   const struct ethaddr *mac)
+{
+	struct zebra_evpn_rcv_route *r = zebra_evpn_rcv_route_find(zevpn, NULL, ip);
+
+	if (!r || r->applied != ZEBRA_EVPN_RCV_REMOTE || !memcmp(&r->mac, mac, ETH_ALEN) ||
+	    !zebra_evpn_rcv_immutable(zevpn, ip, r->arp_nd))
+		return NULL;
+	return r;
+}
+
 bool zebra_evpn_rcv_local_neigh_refused(struct zebra_evpn *zevpn, struct interface *ifp,
 					struct zebra_neigh *n, const struct ipaddr *ip,
 					const struct ethaddr *mac)
 {
+	struct zebra_evpn_rcv_route *owner = zebra_evpn_rcv_immutable_owner(zevpn, ip, mac);
 	enum zebra_evpn_rcv_reason reason;
 	bool anycast;
 
@@ -640,18 +659,22 @@ bool zebra_evpn_rcv_local_neigh_refused(struct zebra_evpn *zevpn, struct interfa
 		 zebra_evpn_rcv_mac_is_remote_static(zevpn, n->mac))
 		reason = ZEBRA_EVPN_RCV_LOCAL_REMOTE_STATIC;
 	/* a peer's immutable binding: the kernel learned a host for it anyway */
-	else if (n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE) && memcmp(&n->emac, mac, ETH_ALEN) &&
-		 zebra_evpn_rcv_immutable(zevpn, ip, n->rem_arp_nd))
+	else if (owner)
 		reason = ZEBRA_EVPN_RCV_LOCAL_REMOTE_IMMUTABLE;
 	else
 		return false;
 
 	/*
 	 * The counter says why. What the kernel gets instead of its binding
-	 * depends only on who owns the address.
+	 * depends only on who owns the address: a route whose neighbor turned
+	 * local is installed again, which makes the neighbor its own again.
 	 */
 	zebra_evpn_rcv_refuse(zevpn, reason, mac, ip, NULL, NULL);
-	zebra_evpn_neigh_kernel_restore(zevpn, ifp, n, ip);
+	if (reason == ZEBRA_EVPN_RCV_LOCAL_REMOTE_IMMUTABLE &&
+	    !(n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE)))
+		zebra_evpn_rcv_route_install(zevpn, owner);
+	else
+		zebra_evpn_neigh_kernel_restore(zevpn, ifp, n, ip);
 	return true;
 }
 
