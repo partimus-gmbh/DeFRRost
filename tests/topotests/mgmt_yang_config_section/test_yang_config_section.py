@@ -917,12 +917,16 @@ def test_section_load_not_retried(tgen):
             configure(r1, EXPECTED)
 
 
-# A read error in the YANG section: the file is a FIFO, the reader gets
+# A read error in a configuration file: the file is a FIFO, the reader gets
 # part a of it, and once it has read all of a, the FIFO is made
 # non-blocking in the reader's own open file (pidfd_getfd(2)). Part b goes
 # after that, so the read after b fails with EAGAIN while the writer keeps
 # the FIFO open. "spawn" runs a command with {} as the FIFO and exits with
 # its status, "wait" takes the first other process that opens the FIFO.
+# "spawnall" is "spawn" for a command whose children read the FIFO too
+# (vtysh -f forks one per daemon): every process gets its descriptors
+# changed, and part b goes again and again until the command ends, since a
+# reader that already waited in read(2) only fails on its next one.
 INJECT = r"""
 import ctypes, fcntl, os, struct, subprocess, sys, termios, time
 
@@ -957,6 +961,39 @@ def fds_of(pid):
     return fds
 
 
+def readers():
+    "Every other process with the FIFO open."
+    pids = []
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit() or int(pid) == os.getpid():
+            continue
+        try:
+            if fds_of(int(pid)):
+                pids.append(int(pid))
+        except OSError:
+            pass
+    return pids
+
+
+def nonblocking(pid):
+    "Make the FIFO non-blocking in the open files of pid, False if it is gone."
+    try:
+        pidfd = os.pidfd_open(pid)
+        fds = fds_of(pid)
+    except OSError:
+        return False
+    for fd in fds:
+        dup = libc.syscall(438, pidfd, fd, 0)
+        if dup < 0:
+            os.close(pidfd)
+            return False
+        flags = fcntl.fcntl(dup, fcntl.F_GETFL)
+        fcntl.fcntl(dup, fcntl.F_SETFL, flags | os.O_NONBLOCK)
+        os.close(dup)
+    os.close(pidfd)
+    return True
+
+
 def pending(fd):
     return struct.unpack("i", fcntl.ioctl(fd, termios.FIONREAD, b"\0" * 4))[0]
 
@@ -967,7 +1004,7 @@ os.mkfifo(fifo, 0o644)
 if os.getuid() == 0:
     os.system("chown frr:frr %s" % fifo)
 child = None
-if mode == "spawn":
+if mode in ("spawn", "spawnall"):
     child = subprocess.Popen([fifo if c == "{}" else c for c in cmd])
 w = os.open(fifo, os.O_WRONLY)
 end = time.monotonic() + 30
@@ -979,17 +1016,23 @@ os.write(w, a)
 while pending(w) and time.monotonic() < end:
     time.sleep(0.01)
 # the one that read a is open now (vtysh -f also holds one for its flock)
-pidfd = os.pidfd_open(pid)
-for fd in fds_of(pid):
-    dup = libc.syscall(438, pidfd, fd, 0)
-    if dup < 0:
-        sys.exit("pidfd_getfd: " + os.strerror(ctypes.get_errno()))
-    fcntl.fcntl(dup, fcntl.F_SETFL, fcntl.fcntl(dup, fcntl.F_GETFL) | os.O_NONBLOCK)
-    os.close(dup)
+if not nonblocking(pid):
+    sys.exit("pidfd_getfd: " + os.strerror(ctypes.get_errno()))
 os.write(w, b)
+if mode == "spawnall":
+    end = time.monotonic() + 60
+    while child.poll() is None and time.monotonic() < end:
+        for other in readers():
+            nonblocking(other)
+        try:
+            if not pending(w):
+                os.write(w, b)
+        except OSError:
+            break
+        time.sleep(0.05)
 if child:
     try:
-        rc = child.wait(timeout=60)
+        rc = child.wait(timeout=1 if mode == "spawnall" else 60)
     except subprocess.TimeoutExpired:
         # the end of the FIFO would be an end of file: no section must load
         child.kill()
@@ -1005,8 +1048,10 @@ os.close(w)
 
 def read_error_parts(text, where):
     """The parts a and b of a file with a replacement section that INJECT
-    gives a reader: the error comes right after the divider, or after a
-    complete JSON object (T20)."""
+    gives a reader: the error comes in the text part after its third line,
+    right after the divider, or after a complete JSON object (T20)."""
+    if where == "text":
+        return "\n".join(text.split("\n")[:3]), "\n"
     if where == "divider":
         return text + "\n" + REPLACE_DIVIDER, "\n"
     return text + "\n" + REPLACE_DIVIDER + "\n" + json.dumps(T20), "\n"
@@ -1018,17 +1063,31 @@ def put_parts(node, a, b):
     write_file(node, "/tmp/part-b", b)
 
 
+# what a reader says about a read error, by the place of the error
+READ_ERROR = {
+    "text": "Could not read the configuration file",
+    "divider": "Could not read the YANG section",
+    "object": "Could not read the YANG section",
+}
+
+
 def test_section_read_error(tgen):
-    """A read error in the YANG section, right after the divider or after a
-    complete JSON object, is no end of file: vtysh -C, vtysh -m and vtysh -f
-    fail, and a reload (vtysh -m on its file) fails before it changes
-    anything, its new route included. Running keeps T10."""
+    """A read error in the text part, right after the divider or after a
+    complete JSON object of the YANG section is no end of file: vtysh -C,
+    vtysh -m and vtysh -f fail with the reader's message and status, and a
+    reload (vtysh -m on its file) fails before it changes anything, its new
+    route included. Running keeps T10. In the text part the reader has three
+    lines of the file by then: a reload that took them for the file would
+    remove the rest of the text (the route 192.0.2.0/24, bgpd's instance) and
+    all of frr-services, so the reload goes first there. The same for vtysh
+    -f without mgmtd, where the child for mgmtd only looks for the section."""
     r1 = tgen.gears["r1"]
     route = "198.51.100.131/32"
     text = text_part(r1) + "\nip route %s blackhole" % route
     script = topotest.get_file(INJECT)
     fifo = "/tmp/section.fifo"
     wrapdir = "/tmp/vtyshwrap"
+    sockdir = "/tmp/vtysh-staticd"
     path = "/tmp/read-error.conf"
     inject = "python3 %s %s " % (script, fifo)
     # frr-reload's vtysh: its vtysh -m of the file reads the FIFO instead
@@ -1047,35 +1106,68 @@ def test_section_read_error(tgen):
         r1.cmd_raises("mkdir -p %s" % wrapdir)
         write_file(r1, wrapdir + "/vtysh", wrapper)
         r1.cmd_raises("chmod 0755 %s/vtysh" % wrapdir)
-        for where in ("divider", "object"):
+
+        def reload(where):
+            # the status is frr-reload's own: 124 would be INJECT's timeout
+            status, out, err = r1.net.cmd_status(
+                "%s --bindir %s --reload %s" % (RELOAD, wrapdir, path), warn=False
+            )
+            logger.info("%s, reload: %d\n%s%s", where, status, out, err)
+            assert status == 1, (where, status, out + err)
+            assert READ_ERROR[where] in out + err, (where, out + err)
+            assert {MODULE: services(r1)} == EXPECTED, where
+            assert check_text_config(r1) is None, (where, check_text_config(r1))
+            rib = json.loads(r1.vtysh_cmd("show ip route %s json" % route))
+            assert route not in rib, "the reload applied its text: %s" % where
+
+        for where in ("text", "divider", "object"):
             a, b = read_error_parts(text, where)
             put_parts(r1, a, b)
             write_file(r1, path, a + b)
+            if where == "text":
+                reload(where)
             for args in ("-C -f {}", "-m -f {}", "--no-fork -f {}"):
                 cmd = inject + "spawn /tmp/part-a /tmp/part-b vtysh " + args
                 r1.cmd("rm -f %s.yang-rejected" % fifo)
                 status, out, err = r1.net.cmd_status(cmd, warn=False)
                 logger.info("%s, %s: %d\n%s%s", where, args, status, out, err)
-                assert status != 0, (where, args, out + err)
+                # vtysh's own status: 124 would be INJECT's timeout
+                assert status == 13, (where, args, status, out + err)
+                assert READ_ERROR[where] in out + err, (where, args, out + err)
                 assert {MODULE: services(r1)} == EXPECTED, (where, args)
                 assert {MODULE: services(r1, "candidate")} == EXPECTED, (where, args)
             r1.vtysh_cmd("configure terminal\nno ip route %s blackhole" % route)
+            if where != "text":
+                reload(where)
 
-            status, out, err = r1.net.cmd_status(
-                "%s --bindir %s --reload %s" % (RELOAD, wrapdir, path), warn=False
-            )
-            logger.info("%s, reload: %d\n%s%s", where, status, out, err)
-            assert status != 0, (where, out + err)
-            assert {MODULE: services(r1)} == EXPECTED, where
-            rib = json.loads(r1.vtysh_cmd("show ip route %s json" % route))
-            assert route not in rib, "the reload applied its text: %s" % where
+        # mgmtd is not there for this vtysh (its socket directory has
+        # staticd only): the child for mgmtd looks for the section, the
+        # child for staticd reads the text, and both get the read error
+        a, b = read_error_parts(text, "text")
+        put_parts(r1, a, b)
+        r1.cmd_raises(
+            "mkdir -p %s && ln -sf /var/run/frr/staticd.vty %s/" % (sockdir, sockdir)
+        )
+        cmd = "%sspawnall /tmp/part-a /tmp/part-b vtysh --vty_socket %s -f {}" % (
+            inject,
+            sockdir,
+        )
+        status, out, err = r1.net.cmd_status(cmd, warn=False)
+        logger.info("without mgmtd: %d\n%s%s", status, out, err)
+        assert status == 13, (status, out + err)
+        assert "to find its YANG section" in out + err, out + err
+        assert READ_ERROR["text"] + " after line" in out + err, out + err
+        assert {MODULE: services(r1)} == EXPECTED
     finally:
         os.unlink(script)
         r1.cmd(
-            "rm -rf %s %s %s %s.yang-rejected /tmp/part-a /tmp/part-b"
-            % (fifo, wrapdir, path, path)
+            "rm -rf %s %s %s %s %s.yang-rejected /tmp/part-a /tmp/part-b"
+            % (fifo, wrapdir, sockdir, path, path)
         )
         r1.vtysh_cmd("configure terminal\nno ip route %s blackhole" % route)
+        # a reload that took a part of the file for the file removed the rest
+        if check_text_config(r1) is not None:
+            r1.cmd("vtysh -f " + CONF)
         if {MODULE: services(r1)} != EXPECTED:
             configure(r1, EXPECTED)
 
@@ -1111,6 +1203,40 @@ def test_mgmtd_own_file_read_error(tgen):
             % (MGMTD_CONF, MGMTD_CONF)
         )
         write_file(r1, CONF, with_section(text, EXPECTED))
+    restart(tgen)
+    assert {MODULE: services(r1)} == EXPECTED
+
+
+def test_mgmtd_own_file_text_read_error(tgen):
+    """A read error in the text of mgmtd's own file at its start, after the
+    file's first line: mgmtd says so in its log. The reader is the one all
+    daemons read their own files with (lib/command.c), and no caller of it
+    looks at its result. frr.conf loads as before."""
+    r1 = tgen.gears["r1"]
+    script = topotest.get_file(INJECT)
+    message = "Could not read the configuration file"
+    log = os.path.join(r1.gearlogdir, "mgmtd.log")
+    try:
+        put_parts(r1, "!", "\n")
+        r1.cmd_raises(
+            "setsid python3 %s %s wait /tmp/part-a /tmp/part-b"
+            " < /dev/null > /tmp/inject.log 2>&1 &" % (script, MGMTD_CONF)
+        )
+        r1.cmd(
+            "for i in $(seq 50); do [ -p %s ] && break; sleep 0.1; done" % MGMTD_CONF
+        )
+        before = r1.cmd("grep -c '%s' %s" % (message, log))
+        restart(tgen)
+        after = r1.cmd("grep -c '%s' %s" % (message, log))
+        assert int(after or 0) == int(before or 0) + 1, r1.cmd("cat /tmp/inject.log")
+        assert {MODULE: services(r1)} == EXPECTED
+    finally:
+        os.unlink(script)
+        r1.cmd("pkill -f '%s %s'" % (script, MGMTD_CONF))
+        r1.cmd(
+            "rm -f %s %s.yang-rejected /tmp/part-a /tmp/part-b"
+            % (MGMTD_CONF, MGMTD_CONF)
+        )
     restart(tgen)
     assert {MODULE: services(r1)} == EXPECTED
 
