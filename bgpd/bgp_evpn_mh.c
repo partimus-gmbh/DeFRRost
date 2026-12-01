@@ -810,7 +810,7 @@ static int bgp_evpn_type4_route_delete(struct bgp *bgp,
 /* Process remote/received EVPN type-4 route (advertise or withdraw)  */
 int bgp_evpn_type4_route_process(struct peer *peer, afi_t afi, safi_t safi, struct attr *attr,
 				 uint8_t *pfx, int psize, uint32_t addpath_id,
-				 struct evpn_nlri_error *err)
+				 enum evpn_nlri_pass pass, struct evpn_nlri_error *err)
 {
 	esi_t esi;
 	uint8_t ipaddr_len;
@@ -860,6 +860,8 @@ int bgp_evpn_type4_route_process(struct peer *peer, afi_t afi, safi_t safi, stru
 
 	build_evpn_type4_prefix(&p, &esi, vtep_ip);
 	/* Process the route. */
+	if (pass == EVPN_NLRI_VALIDATE)
+		return 0;
 	if (attr) {
 		bgp_update(peer, (struct prefix *)&p, addpath_id, attr, afi,
 			   safi, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, &prd, NULL,
@@ -1294,7 +1296,7 @@ static void bgp_evpn_local_type1_evi_route_del(struct bgp *bgp,
  */
 int bgp_evpn_type1_route_process(struct peer *peer, afi_t afi, safi_t safi, struct attr *attr,
 				 uint8_t *pfx, int psize, uint32_t addpath_id,
-				 struct evpn_nlri_error *err)
+				 enum evpn_nlri_pass pass, struct evpn_nlri_error *err)
 {
 	struct prefix_rd prd;
 	esi_t esi;
@@ -1332,6 +1334,8 @@ int bgp_evpn_type1_route_process(struct peer *peer, afi_t afi, safi_t safi, stru
 	vtep_ip.ipaddr_v4.s_addr = INADDR_ANY;
 	build_evpn_type1_prefix(&p, eth_tag, &esi, vtep_ip);
 	/* Process the route. */
+	if (pass == EVPN_NLRI_VALIDATE)
+		return 0;
 	if (attr) {
 		bgp_update(peer, (struct prefix *)&p, addpath_id, attr, afi, safi, ZEBRA_ROUTE_BGP,
 			   BGP_ROUTE_NORMAL, &prd, &label[0], 1, 0, NULL, NULL);

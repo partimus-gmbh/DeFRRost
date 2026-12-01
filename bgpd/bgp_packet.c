@@ -2549,6 +2549,17 @@ static void bgp_update_rx_warn(struct peer *peer, const struct bgp_update_rx *rx
 
 static int bgp_update_receive_one(struct peer_connection *connection, bgp_size_t size);
 
+/* The MP_REACH_NLRI or MP_UNREACH_NLRI field when bgpd processes EVPN routes of it, else NULL */
+static const struct bgp_nlri *bgp_update_evpn_nlri(const struct peer *peer,
+						   const struct bgp_nlri *nlri)
+{
+	if (!nlri->nlri || nlri->length == 0 || nlri->afi != AFI_L2VPN || nlri->safi != SAFI_EVPN)
+		return NULL;
+	if (!peer->afc[AFI_L2VPN][SAFI_EVPN] || peer_af_rx_disabled(peer, AFI_L2VPN, SAFI_EVPN))
+		return NULL;
+	return nlri;
+}
+
 /**
  * Process BGP UPDATE message for peer.
  *
@@ -2739,6 +2750,27 @@ static int bgp_update_receive_one(struct peer_connection *connection, bgp_size_t
 	if (BGP_DEBUG(update, UPDATE_IN) && BGP_DEBUG(update, UPDATE_DETAIL))
 		zlog_debug("%pBP rcvd UPDATE wlen %d attrlen %d alen %d", peer,
 			   withdraw_len, attribute_len, update_len);
+
+	/*
+	 * What the UPDATE does is decided before a route of any field is
+	 * taken (bgp_evpn_update_validate()). A withdrawal of the UPDATE is
+	 * the state a malformed attribute leaves (RFC 7606 section 2): the
+	 * announcements of every field are withdrawals from here on.
+	 */
+	switch (bgp_evpn_update_validate(peer, NLRI_ATTR_ARG,
+					 bgp_update_evpn_nlri(peer, &nlris[NLRI_MP_UPDATE]),
+					 bgp_update_evpn_nlri(peer, &nlris[NLRI_MP_WITHDRAW]))) {
+	case EVPN_UPDATE_APPLY:
+		break;
+	case EVPN_UPDATE_WITHDRAW:
+		attr_parse_ret = BGP_ATTR_PARSE_WITHDRAW;
+		break;
+	case EVPN_UPDATE_RESET:
+		flog_err(EC_BGP_UPDATE_RCV, "%s [Error] Error parsing NLRI", peer->host);
+		bgp_notify_send(connection, BGP_NOTIFY_UPDATE_ERR, BGP_NOTIFY_UPDATE_OPT_ATTR_ERR);
+		bgp_attr_unintern_sub(&attr);
+		return BGP_Stop;
+	}
 
 	/* Parse any given NLRIs */
 	for (int i = NLRI_WITHDRAW; i < NLRI_TYPE_MAX; i++) {

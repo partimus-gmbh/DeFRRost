@@ -412,12 +412,13 @@ extern int bgp_evpn_mh_route_update(struct bgp *bgp, struct bgp_evpn_es *es,
 				    struct bgp_path_info **ri,
 				    int *route_changed);
 struct evpn_nlri_error;
+enum evpn_nlri_pass;
 int bgp_evpn_type1_route_process(struct peer *peer, afi_t afi, safi_t safi, struct attr *attr,
 				 uint8_t *pfx, int psize, uint32_t addpath_id,
-				 struct evpn_nlri_error *err);
+				 enum evpn_nlri_pass pass, struct evpn_nlri_error *err);
 int bgp_evpn_type4_route_process(struct peer *peer, afi_t afi, safi_t safi, struct attr *attr,
 				 uint8_t *pfx, int psize, uint32_t addpath_id,
-				 struct evpn_nlri_error *err);
+				 enum evpn_nlri_pass pass, struct evpn_nlri_error *err);
 extern int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_ip,
 				 bool oper_up, uint16_t df_pref, bool bypass);
 extern int bgp_evpn_local_es_del(struct bgp *bgp, esi_t *esi);

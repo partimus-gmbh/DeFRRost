@@ -409,6 +409,19 @@ struct evpn_nlri_error {
 	char text[128];
 };
 
+/*
+ * The two passes over the EVPN NLRIs of an UPDATE. bgpd decides what the
+ * whole UPDATE does before it takes a route of it
+ * (bgp_evpn_update_validate()), so a per-type processor sees each route
+ * twice.
+ */
+enum evpn_nlri_pass {
+	/* Say whether the route is malformed, change nothing */
+	EVPN_NLRI_VALIDATE,
+	/* Take or withdraw the route */
+	EVPN_NLRI_APPLY,
+};
+
 struct bgp_evpn_info {
 	/* enable disable dup detect */
 	bool dup_addr_detect;
