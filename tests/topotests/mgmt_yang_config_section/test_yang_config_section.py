@@ -719,6 +719,86 @@ def test_section_in_chunks(tgen):
     assert {MODULE: services(r1)} == EXPECTED
 
 
+# A vty socket that answers every line with success, as mgmtd's would,
+# and drops the connection in the middle of a section's delivery: after it
+# acknowledged the first chunk ("chunk"), or when the load comes, without a
+# reply ("load"). It accepts a new connection afterwards.
+FAKE_MGMTD = r"""
+import os, socket, sys
+
+path, mode, log = sys.argv[1:4]
+if os.path.exists(path):
+    os.unlink(path)
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(path)
+srv.listen(5)
+dropped = False
+while True:
+    conn, _ = srv.accept()
+    buf = b""
+    while True:
+        data = conn.recv(65536)
+        if not data:
+            break
+        buf += data
+        while b"\0" in buf:
+            line, buf = buf.split(b"\0", 1)
+            word = line.split(b" ")[0].decode(errors="replace")
+            with open(log, "a") as fh:
+                fh.write(word + "\n")
+            if not dropped and mode == "load" and word == "XFRR_yang_section_load":
+                dropped = True
+                conn.close()
+                break
+            conn.sendall(b"\0\0\0\0")
+            if not dropped and mode == "chunk" and word == "XFRR_yang_section_data":
+                dropped = True
+                conn.close()
+                break
+        if conn.fileno() < 0:
+            break
+"""
+
+
+def test_section_delivery_lost(tgen):
+    """mgmtd's connection goes away while vtysh delivers a section of
+    several chunks, after an acknowledged chunk or before the reply to the
+    load: vtysh -f fails and keeps the whole section in the sidecar, a lost
+    reply to the load says that the outcome is unknown."""
+    r1 = tgen.gears["r1"]
+    sockdir = "/tmp/fakevty"
+    path = "/tmp/lost.conf"
+    section = json.dumps(big_services(100), indent=2) + "\n"
+    assert len(section) > 2 * 3000
+    write_file(r1, path, with_section("!", section))
+    script = topotest.get_file(FAKE_MGMTD)
+    try:
+        for mode in ("chunk", "load"):
+            r1.cmd("rm -rf %s %s.yang-rejected; mkdir -p %s" % (sockdir, path, sockdir))
+            r1.cmd_raises(
+                "setsid python3 %s %s/mgmtd.vty %s %s/log < /dev/null > /dev/null 2>&1 &"
+                % (script, sockdir, mode, sockdir)
+            )
+            wait = (
+                "for i in $(seq 50); do [ -S %s/mgmtd.vty ] && break; sleep 0.1; done"
+            )
+            r1.cmd(wait % sockdir)
+            status, out, err = r1.net.cmd_status(
+                "timeout 60 vtysh --vty_socket %s -f %s" % (sockdir, path), warn=False
+            )
+            log = r1.cmd("cat %s/log" % sockdir)
+            r1.cmd("pkill -f '%s %s/mgmtd.vty'" % (script, sockdir))
+            assert "XFRR_yang_section_data" in log, (mode, log, out + err)
+            assert status != 0, (mode, out + err, log)
+            kept = r1.cmd("cat %s.yang-rejected" % path)
+            assert kept == DIVIDER + "\n" + section, (mode, kept[:200], out + err)
+            if mode == "load":
+                assert "unknown" in out + err, out + err
+    finally:
+        os.unlink(script)
+        r1.cmd("rm -rf %s %s %s.yang-rejected" % (sockdir, path, path))
+
+
 def test_frr_reload(tgen):
     """frr-reload.py compares the YANG section as data and loads a changed
     one, an object the file no longer has is removed, and a reload of one
