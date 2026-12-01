@@ -7574,6 +7574,19 @@ void bgp_evpn_encode_prefix(struct stream *s, const struct prefix *p,
 /* Seconds between two log lines about malformed EVPN routes of one peer */
 #define BGP_EVPN_MALFORMED_LOG_INTERVAL 60
 
+const char *bgp_evpn_malformed_route_handling_name(enum bgp_evpn_malformed_route_handling handling)
+{
+	switch (handling) {
+	case EVPN_MALFORMED_WITHDRAW_SINGLE_NLRI:
+		return "withdraw-single-nlri";
+	case EVPN_MALFORMED_WITHDRAW_UPDATE:
+		return "withdraw-update";
+	case EVPN_MALFORMED_RESET_SESSION:
+		return "reset-session";
+	}
+	return "";
+}
+
 static const char *evpn_malformed_route_action(enum bgp_evpn_malformed_route_handling handling)
 {
 	switch (handling) {

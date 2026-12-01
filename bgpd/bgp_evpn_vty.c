@@ -3787,6 +3787,56 @@ DEFPY(bgp_evpn_flood_control,
 	return CMD_SUCCESS;
 }
 
+/*
+ * What a malformed EVPN route received from a neighbor does. The setting
+ * is read for each UPDATE: a change applies to the next one and does
+ * nothing to the routes held.
+ */
+DEFPY(bgp_evpn_malformed_route_handling,
+      bgp_evpn_malformed_route_handling_cmd,
+      "malformed-route-handling <withdraw-single-nlri|withdraw-update|reset-session>$value",
+      "What a malformed EVPN route received from a neighbor does\n"
+      "Withdraw that route, process the rest of the UPDATE, keep the session (default)\n"
+      "Withdraw every route of the UPDATE, keep the session\n"
+      "Reset the session with a NOTIFICATION\n")
+{
+	struct bgp *bgp = VTY_GET_CONTEXT(bgp);
+	enum bgp_evpn_malformed_route_handling handling;
+
+	if (!bgp)
+		return CMD_WARNING;
+
+	if (strmatch(value, "withdraw-update"))
+		handling = EVPN_MALFORMED_WITHDRAW_UPDATE;
+	else if (strmatch(value, "reset-session"))
+		handling = EVPN_MALFORMED_RESET_SESSION;
+	else
+		handling = EVPN_MALFORMED_WITHDRAW_SINGLE_NLRI;
+
+	bgp->evpn_info->malformed_route_handling = handling;
+
+	return CMD_SUCCESS;
+}
+
+DEFPY(no_bgp_evpn_malformed_route_handling,
+      no_bgp_evpn_malformed_route_handling_cmd,
+      "no malformed-route-handling [<withdraw-single-nlri|withdraw-update|reset-session>]",
+      NO_STR
+      "What a malformed EVPN route received from a neighbor does\n"
+      "Withdraw that route, process the rest of the UPDATE, keep the session (default)\n"
+      "Withdraw every route of the UPDATE, keep the session\n"
+      "Reset the session with a NOTIFICATION\n")
+{
+	struct bgp *bgp = VTY_GET_CONTEXT(bgp);
+
+	if (!bgp)
+		return CMD_WARNING;
+
+	bgp->evpn_info->malformed_route_handling = EVPN_MALFORMED_WITHDRAW_SINGLE_NLRI;
+
+	return CMD_SUCCESS;
+}
+
 DEFPY (bgp_evpn_advertise_all_vni,
        bgp_evpn_advertise_all_vni_cmd,
        "advertise-all-vni",
@@ -4845,6 +4895,10 @@ DEFPY(show_bgp_l2vpn_evpn_vni,
 						VXLAN_FLOOD_HEAD_END_REPL
 					? "Enabled"
 					: "Disabled");
+			json_object_string_add(json, "malformedRouteHandling",
+					       bgp_evpn_malformed_route_handling_name(
+						       bgp_evpn->evpn_info
+							       ->malformed_route_handling));
 			json_object_int_add(json, "numVnis", num_vnis);
 			json_object_int_add(json, "numL2Vnis", num_l2vnis);
 			json_object_int_add(json, "numL3Vnis", num_l3vnis);
@@ -4861,6 +4915,9 @@ DEFPY(show_bgp_l2vpn_evpn_vni,
 						VXLAN_FLOOD_HEAD_END_REPL
 					? "Enabled"
 					: "Disabled");
+			vty_out(vty, "Malformed route handling: %s\n",
+				bgp_evpn_malformed_route_handling_name(
+					bgp_evpn->evpn_info->malformed_route_handling));
 			vty_out(vty, "Number of L2 VNIs: %u\n", num_l2vnis);
 			vty_out(vty, "Number of L3 VNIs: %u\n", num_l3vnis);
 		}
@@ -8052,6 +8109,11 @@ void bgp_config_write_evpn_info(struct vty *vty, struct bgp *bgp, afi_t afi, saf
 	if (bgp->vxlan_flood_ctrl == VXLAN_FLOOD_DISABLED)
 		vty_out(vty, "  flooding disable\n");
 
+	if (bgp->evpn_info->malformed_route_handling != EVPN_MALFORMED_WITHDRAW_SINGLE_NLRI)
+		vty_out(vty, "  malformed-route-handling %s\n",
+			bgp_evpn_malformed_route_handling_name(
+				bgp->evpn_info->malformed_route_handling));
+
 	if (CHECK_FLAG(bgp->af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST) ||
 	    CHECK_FLAG(bgp->af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP)) {
 		vty_out(vty, "  advertise ipv4 unicast");
@@ -8197,6 +8259,8 @@ void bgp_ethernetvpn_init(void)
 	install_element(BGP_EVPN_NODE, &dup_addr_detection_auto_recovery_cmd);
 	install_element(BGP_EVPN_NODE, &no_dup_addr_detection_cmd);
 	install_element(BGP_EVPN_NODE, &bgp_evpn_flood_control_cmd);
+	install_element(BGP_EVPN_NODE, &bgp_evpn_malformed_route_handling_cmd);
+	install_element(BGP_EVPN_NODE, &no_bgp_evpn_malformed_route_handling_cmd);
 	install_element(BGP_EVPN_NODE, &bgp_evpn_advertise_pip_ip_mac_cmd);
 	install_element(BGP_EVPN_NODE, &bgp_evpn_use_es_l3nhg_cmd);
 	install_element(BGP_EVPN_NODE, &bgp_evpn_ead_evi_rx_disable_cmd);

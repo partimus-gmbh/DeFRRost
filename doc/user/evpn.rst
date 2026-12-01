@@ -1151,6 +1151,92 @@ Caveats:
 - A sync route from the peer of a local Ethernet segment does not make
   its entry immutable: the entry is the segment's own host.
 
+Malformed EVPN routes
+^^^^^^^^^^^^^^^^^^^^^
+
+.. clicmd:: malformed-route-handling <withdraw-single-nlri|withdraw-update|reset-session>
+
+   Under ``address-family l2vpn evpn`` of the EVPN instance: what bgpd does
+   when a neighbor sends a malformed EVPN route. The default is
+   ``withdraw-single-nlri``, ``no malformed-route-handling`` returns to it,
+   and the running configuration shows the setting only when it is not the
+   default. The setting is the node's, for all neighbors. A change applies
+   to the next UPDATE and does nothing to the routes held.
+   ``show bgp l2vpn evpn vni json`` shows it as ``malformedRouteHandling``.
+
+   .. list-table::
+      :header-rows: 1
+      :widths: 25 75
+
+      * - Value
+        - What a malformed route does
+      * - ``withdraw-single-nlri``
+        - The route is not used. If its key can be read, the route with
+          that key from this neighbor is withdrawn, otherwise the NLRI is
+          skipped. The other routes of the UPDATE are processed and the
+          session stays.
+      * - ``withdraw-update``
+        - Treat-as-withdraw of RFC 7606 section 2: every route of the
+          UPDATE is withdrawn, also the ones before the malformed one. The
+          session stays.
+      * - ``reset-session``
+        - bgpd sends a NOTIFICATION (UPDATE Message Error) and resets the
+          session, as FRR did before the setting existed.
+
+A route is malformed when its route type and length octets are intact, so
+that bgpd finds the next route, and its content is wrong:
+
+- Ethernet Auto-discovery route (type 1): a length other than 25 octets.
+- MAC/IP Advertisement route (type 2): a length that is none of 33, 36,
+  37, 40, 49 and 52 octets, a MAC Address Length other than 48 (0
+  included), an IP Address Length that is none of 0, 32 and 128 or that
+  does not fit the length of the route.
+- Inclusive Multicast Ethernet Tag route (type 3): a length other than 17
+  or 29 octets, an IP Address Length that is neither 32 nor 128 or that
+  does not fit the length of the route.
+- Ethernet Segment route (type 4): a length other than 23 or 35 octets, an
+  IP Address Length that is neither 32 nor 128 or that does not fit the
+  length of the route.
+- IP Prefix route (type 5): a length other than 34 or 58 octets, an IP
+  Prefix Length above 128, or above 32 in a route of 34 octets. In an
+  announcement also the combinations RFC 9136 section 3.2 forbids: ESI and
+  gateway IP address both non-zero, ESI, gateway IP address, router MAC
+  and label all zero, a multicast or broadcast router MAC. The key of such
+  a route can be read.
+
+In a withdrawal (MP_UNREACH_NLRI) only the NLRI counts. Every value
+applies to every item of the list in the same way. Each malformed route
+is counted (``malformedRoutesReceived`` of the L2VPN EVPN family in
+``show bgp neighbors json``) and logged with the neighbor and what was
+wrong (``EC_BGP_EVPN_ROUTE_INVALID``), at most one line a minute per
+neighbor.
+
+The setting does not cover:
+
+- An NLRI whose length runs past the end of the attribute. bgpd cannot
+  find the next route and resets the session under every value (RFC 7606
+  section 5.3).
+- Malformed path attributes. RFC 7606 section 7 fixes their handling per
+  attribute.
+
+A route of an unknown route type is not malformed, it is discarded (RFC
+7606 section 5.4). Other address families keep their own handling.
+
+Why the default keeps the session: a reset takes every route of the
+neighbor away, not only the one that was wrong (RFC 7606 section 1). A
+route reflector that forwards a route its clients reject would lose all of
+its clients at once, although the reflector is not the router at fault,
+and each client would lose its whole EVPN table. RFC 7606 section 6 names
+the price: routing can become inconsistent, and a route that is discarded
+instead of withdrawn can leave an older route with the same key in place.
+That happens here when the key of the malformed route cannot be read.
+
+Deviation: RFC 9135 section 9.1.1 says that a MAC/IP Advertisement route
+with MAC Address Length 0 "MUST use the treat-as-withdraw approach
+[RFC7606]", which withdraws every route of the UPDATE. With the default
+bgpd skips that route and takes the others. ``withdraw-update`` gives the
+literal behaviour.
+
 State and warnings
 ^^^^^^^^^^^^^^^^^^
 

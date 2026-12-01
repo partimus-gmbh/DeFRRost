@@ -395,6 +395,10 @@ enum bgp_evpn_malformed_route_handling {
 	EVPN_MALFORMED_RESET_SESSION,
 };
 
+/* The value as the command malformed-route-handling spells it */
+extern const char *
+bgp_evpn_malformed_route_handling_name(enum bgp_evpn_malformed_route_handling handling);
+
 /* What a per-type processor returns for a malformed EVPN route */
 #define EVPN_NLRI_MALFORMED -1
 
