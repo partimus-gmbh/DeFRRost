@@ -17,7 +17,6 @@
 #include "frr_pthread.h"
 #include "northbound.h"
 #include "northbound_cli.h"
-#include "model_driven.h"
 #include "frrstr.h"
 
 DEFINE_MTYPE_STATIC(LIB, NB_NODE, "Northbound Node");
@@ -1442,77 +1441,161 @@ static void nb_change_xpath(const struct nb_cfg_change *change, const char *xpat
 }
 
 /*
- * The top-level trees of the modules a set of changes edits, as they were
- * before the changes: a set of changes that fails puts them back, so that
- * none of its edits stays (a command whose last edit is refused leaves
- * nothing behind it).
+ * The ends of the node steps of xpath (each '/' outside a predicate and the
+ * end of the string), at most max of them: their number.
  */
-#define NB_EDIT_UNDO_MODULES 8
+static unsigned int xpath_steps(const char *xpath, size_t ends[], unsigned int max)
+{
+	unsigned int n = 0, depth = 0;
+	char quote = 0;
+	size_t i;
+
+	for (i = 1; xpath[i] && n < max; i++) {
+		if (quote) {
+			if (xpath[i] == quote)
+				quote = 0;
+		} else if (xpath[i] == '\'' || xpath[i] == '"') {
+			quote = xpath[i];
+		} else if (xpath[i] == '[') {
+			depth++;
+		} else if (xpath[i] == ']') {
+			depth--;
+		} else if (xpath[i] == '/' && !depth) {
+			ends[n++] = i;
+		}
+	}
+	if (!xpath[i] && n < max && i > 1)
+		ends[n++] = i;
+	return n;
+}
+
+/*
+ * What a set of changes needs to be undone: the data at the deepest node
+ * all of them are below (path), as it was before them. When that node did
+ * not exist, undoing frees the first node on its path that did not exist
+ * (created). Changes without a common node, or with dependency callbacks
+ * that edit elsewhere, keep the top-level trees of all modules instead.
+ * Either way a failed set of changes leaves no edit behind, at the cost of
+ * what it touches.
+ */
+#define NB_EDIT_UNDO_STEPS 64
 struct nb_edit_undo {
-	const struct lys_module *modules[NB_EDIT_UNDO_MODULES];
-	unsigned int count;
+	char path[XPATH_MAXLEN];
+	char created[XPATH_MAXLEN];
 	bool all;
 	struct lyd_node *saved;
 };
 
-static bool nb_edit_undo_covers(const struct nb_edit_undo *undo, const struct lys_module *module)
+static void nb_edit_undo_add(struct nb_edit_undo *undo, const char *xpath, bool first)
 {
-	if (undo->all)
-		return true;
-	for (unsigned int i = 0; i < undo->count; i++)
-		if (undo->modules[i] == module)
-			return true;
-	return false;
+	size_t ends[NB_EDIT_UNDO_STEPS], len = 0;
+	const struct nb_node *nb_node;
+	unsigned int n;
+
+	nb_node = nb_node_find(xpath);
+	if (nb_node && nb_node->dep_cbs.get_dependency_xpath)
+		undo->all = true;
+	if (first) {
+		strlcpy(undo->path, xpath, sizeof(undo->path));
+		return;
+	}
+	while (undo->path[len] && undo->path[len] == xpath[len])
+		len++;
+	/* the longest common run of whole steps */
+	n = xpath_steps(undo->path, ends, NB_EDIT_UNDO_STEPS);
+	while (n && (ends[n - 1] > len || (xpath[ends[n - 1]] && xpath[ends[n - 1]] != '/')))
+		n--;
+	undo->path[n ? ends[n - 1] : 0] = '\0';
 }
 
-static void nb_edit_undo_add(struct nb_edit_undo *undo, const char *xpath)
+static void dnode_free(struct nb_config *config, struct lyd_node *dnode)
 {
-	const struct lys_module *module = yang_xpath_module(xpath);
-
-	if (!module || undo->count == NB_EDIT_UNDO_MODULES)
-		undo->all = true;
-	else if (!nb_edit_undo_covers(undo, module))
-		undo->modules[undo->count++] = module;
+	if (config->dnode == dnode)
+		config->dnode = dnode->next;
+	lyd_free_tree(dnode);
 }
 
 static void nb_edit_undo_save(struct nb_edit_undo *undo, const struct nb_config *config)
 {
+	size_t ends[NB_EDIT_UNDO_STEPS];
 	const struct lyd_node *node;
 	struct lyd_node *dup;
+	char *prefix;
+	unsigned int n;
 
 	undo->saved = NULL;
-	if (!config->dnode)
+	undo->created[0] = '\0';
+	if (!undo->path[0])
+		undo->all = true;
+	if (undo->all) {
+		if (!config->dnode)
+			return;
+		LY_LIST_FOR (lyd_first_sibling(config->dnode), node) {
+			if (lyd_dup_single(node, NULL, LYD_DUP_RECURSIVE | LYD_DUP_WITH_FLAGS,
+					   &dup))
+				continue;
+			lyd_insert_sibling(undo->saved, dup, &undo->saved);
+		}
 		return;
-	LY_LIST_FOR (lyd_first_sibling(config->dnode), node) {
-		if (!nb_edit_undo_covers(undo, lyd_owner_module(node)))
-			continue;
-		if (lyd_dup_single(node, NULL, LYD_DUP_RECURSIVE | LYD_DUP_WITH_FLAGS, &dup))
-			continue;
-		lyd_insert_sibling(undo->saved, dup, &undo->saved);
 	}
+
+	node = config->dnode ? yang_dnode_get(config->dnode, undo->path) : NULL;
+	if (node) {
+		if (!lyd_dup_single(node, NULL, LYD_DUP_RECURSIVE | LYD_DUP_WITH_FLAGS, &dup))
+			undo->saved = dup;
+		else
+			undo->all = true;
+		return;
+	}
+	/* the first step of path that does not exist */
+	n = xpath_steps(undo->path, ends, NB_EDIT_UNDO_STEPS);
+	prefix = XSTRDUP(MTYPE_TMP, undo->path);
+	strlcpy(undo->created, undo->path, sizeof(undo->created));
+	while (n > 1 && config->dnode) {
+		prefix[ends[n - 2]] = '\0';
+		if (yang_dnode_get(config->dnode, prefix))
+			break;
+		strlcpy(undo->created, prefix, sizeof(undo->created));
+		n--;
+	}
+	XFREE(MTYPE_TMP, prefix);
 }
 
 static void nb_edit_undo_restore(struct nb_edit_undo *undo, struct nb_config *config)
 {
-	struct lyd_node *first = config->dnode ? lyd_first_sibling(config->dnode) : NULL;
-	struct lyd_node *node, *next;
+	struct lyd_node *node, *next, *parent;
+	size_t ends[NB_EDIT_UNDO_STEPS];
+	unsigned int n;
 
-	for (node = first; node; node = next) {
-		next = node->next;
-		if (!nb_edit_undo_covers(undo, lyd_owner_module(node)))
-			continue;
-		if (node == first)
-			first = next;
-		lyd_free_tree(node);
-	}
-	/* moved back with their flags, as nb_config_copy_engines() does */
-	for (node = undo->saved; node; node = next) {
-		next = node->next;
-		lyd_unlink_tree(node);
-		lyd_insert_sibling(first, node, &first);
+	if (undo->all) {
+		for (node = config->dnode ? lyd_first_sibling(config->dnode) : NULL; node;
+		     node = next) {
+			next = node->next;
+			lyd_free_tree(node);
+		}
+		config->dnode = undo->saved;
+	} else if (undo->saved) {
+		node = config->dnode ? yang_dnode_get(config->dnode, undo->path) : NULL;
+		if (node)
+			dnode_free(config, node);
+		n = xpath_steps(undo->path, ends, NB_EDIT_UNDO_STEPS);
+		parent = NULL;
+		if (n > 1) {
+			undo->path[ends[n - 2]] = '\0';
+			parent = yang_dnode_get(config->dnode, undo->path);
+		}
+		if (parent)
+			lyd_insert_child(parent, undo->saved);
+		else
+			lyd_insert_sibling(config->dnode, undo->saved, &config->dnode);
+	} else {
+		node = config->dnode ? yang_dnode_get(config->dnode, undo->created) : NULL;
+		if (node)
+			dnode_free(config, node);
 	}
 	undo->saved = NULL;
-	config->dnode = first;
+	if (config->dnode)
+		config->dnode = lyd_first_sibling(config->dnode);
 	lyd_new_implicit_all(&config->dnode, ly_native_ctx, LYD_IMPLICIT_NO_STATE, NULL);
 }
 
@@ -1532,7 +1615,7 @@ void nb_candidate_edit_config_changes(struct nb_config *candidate_config,
 
 	for (size_t i = 0; i < num_cfg_changes; i++) {
 		nb_change_xpath(&cfg_changes[i], xpath_base, xpath, sizeof(xpath));
-		nb_edit_undo_add(&undo, xpath);
+		nb_edit_undo_add(&undo, xpath, i == 0);
 	}
 	nb_edit_undo_save(&undo, candidate_config);
 
