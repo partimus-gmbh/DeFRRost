@@ -57,6 +57,17 @@ YANG_SECTION_DIVIDER = "yang-config json"
 YANG_SECTION_REPLACE = YANG_SECTION_DIVIDER + " replace"
 
 
+def unique_members(pairs):
+    """A JSON object whose members have unique names: Python would keep the
+    last of two, libyang refuses them."""
+    data = {}
+    for name, value in pairs:
+        if name in data:
+            raise ValueError("member %s twice" % name)
+        data[name] = value
+    return data
+
+
 class YangSection(object):
     """The YANG section of a configuration: its text as the file has it, and
     its data, {} for an empty section. error says why the text is no
@@ -76,7 +87,7 @@ class YangSection(object):
             self.error = "it is not UTF-8"
             return
         try:
-            data = json.loads(text)
+            data = json.loads(text, object_pairs_hook=unique_members)
         except ValueError as e:
             self.error = "it is not JSON: %s" % e
             return
@@ -3519,7 +3530,12 @@ if __name__ == "__main__":
             print(msg, file=sys.stderr)
             log.error(msg)
             reload_ok = False
-        elif yang_section_changed(newconf, running, args.daemon):
+        elif yang_section_changed(newconf, running, args.daemon) or (
+            newconf.yang_section and yang_section_handled(args.daemon)
+        ):
+            # a section the file has goes to mgmtd even when it equals
+            # running: mgmtd refuses it next to pending MD-CLI changes and
+            # validates it
             # --test-reset prints input for vtysh -f, which loads the
             # section behind the divider and replaces with it
             if args.test_reset:
@@ -3813,9 +3829,14 @@ if __name__ == "__main__":
             )
             save_rejected_yang_section(args.filename, newconf.yang_section)
             reload_ok = False
-        elif yang_section_changed(newconf, running, args.daemon):
+        elif yang_section_changed(newconf, running, args.daemon) or (
+            newconf.yang_section and yang_section_handled(args.daemon)
+        ):
+            # a section the file has goes to mgmtd even when it equals
+            # running: mgmtd refuses it next to pending MD-CLI changes and
+            # validates it
             filename = args.rundir + "/reload-yang-%d.txt" % os.getpid()
-            with open(filename, "w") as fh:
+            with open(filename, "w", errors="surrogateescape") as fh:
                 fh.write(YANG_SECTION_REPLACE + "\n")
                 fh.write(yang_section_target(newconf))
             try:
