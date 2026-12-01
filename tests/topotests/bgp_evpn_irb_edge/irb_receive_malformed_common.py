@@ -339,6 +339,9 @@ V4_CONF = """neighbor 10.20.1.2 {
 	local-address %s;
 	local-as 65000;
 	peer-as 65000;
+	capability {
+		route-refresh enable;
+	}
 	family {
 		l2vpn evpn;
 		ipv4 unicast;

@@ -47,6 +47,14 @@ from irb_receive_common import (
     teardown_module,  # pylint: disable=unused-import
 )
 from irb_receive_malformed_common import (
+    accepted_v4,
+    BORR,
+    EORR,
+    route_refresh,
+    send_raw,
+    type2_nlri,
+    update,
+    MAC_B,
     CASE_IDS,
     CASES,
     check_family_disabled,
@@ -182,3 +190,57 @@ def test_only_the_family_until_clear():
     expect(check_family_disabled, leaf2, False)
     expect(check_v4, leaf2, two)
     assert session(leaf2)["connectionsEstablished"] > before["connectionsEstablished"]
+
+
+def other_neighbors_routes(leaf2):
+    "The EVPN routes leaf2 holds from each neighbor but the injector."
+    out = leaf2.vtysh_cmd("show bgp l2vpn evpn summary json", isjson=True)
+    return {
+        name: peer.get("pfxRcd")
+        for name, peer in out.get("peers", {}).items()
+        if name != INJ_IP
+    }
+
+
+def check_refreshes_received(leaf2, before, more):
+    "leaf2 received more ROUTE-REFRESH messages from the injector since before."
+    got = session(leaf2)["messageStats"]["routeRefreshRecv"]
+    want = before["messageStats"]["routeRefreshRecv"] + more
+    if got != want:
+        return "leaf2: %d ROUTE-REFRESH from the injector, expected %d" % (got, want)
+    return None
+
+
+def test_family_disabled_during_enhanced_refresh():
+    """RFC 7313 4: between the BoRR and the EoRR of a neighbor its routes
+    are kept as stale. RFC 4760 section 7 has the routes deleted: when a
+    malformed route arrives while the injector's refresh is open, leaf2
+    deletes its EVPN routes and their forwarding state right away, not at
+    the EoRR or when the stale timer of 360 s ends. The routes of leaf2's
+    other neighbor and the injector's IPv4 route stay.
+
+    Control: after the BoRR alone leaf2 still holds the routes."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    set_handling(leaf2, VALUE)
+    v4 = ["192.0.2.0/24"]
+    before = accepted_v4(tgen, v4)
+    capability = before["neighborCapabilities"]["enhancedRouteRefresh"]
+    assert capability == "advertisedAndReceived", capability
+    others = other_neighbors_routes(leaf2)
+    assert others and all(others.values()), others
+
+    send_raw(tgen, [route_refresh(BORR)])
+    expect(check_refreshes_received, leaf2, before, 1)
+    expect(check_routes_kept, leaf2, before, 2)
+
+    send_raw(tgen, [update(reach=[type2_nlri(MAC_B, mac_len=40)])])
+    expect(check_more_updates, leaf2, before)
+    expect(check_routes_deleted, leaf2, before)
+    assert other_neighbors_routes(leaf2) == others
+    assert check_v4(leaf2, v4) is None
+
+    send_raw(tgen, [route_refresh(EORR)])
+    expect(check_refreshes_received, leaf2, before, 2)
+    expect(check_routes_deleted, leaf2, before)
+    assert other_neighbors_routes(leaf2) == others
