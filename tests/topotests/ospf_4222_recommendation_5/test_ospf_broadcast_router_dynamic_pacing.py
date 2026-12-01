@@ -502,9 +502,9 @@ def test_ospf_dynamic_pacing_queue_kick_on_limit_increase():
     # from that context up front, so an environment where it isn't fails
     # with its own clear message instead of surfacing as the ambiguous
     # "AIMD did not detect congestion" further down.
-    log_readable = tgen.net["r1"].cmd(
-        f"test -r {log_path} && echo OK || echo NOTOK"
-    ).strip()
+    log_readable = (
+        tgen.net["r1"].cmd(f"test -r {log_path} && echo OK || echo NOTOK").strip()
+    )
     assert log_readable == "OK", (
         f"{log_path} is not readable from r1's namespace in this "
         "environment -- this test depends on log access and cannot verify "

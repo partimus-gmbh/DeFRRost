@@ -4,11 +4,12 @@ from pathlib import Path
 
 OSPFV2_FILTER = "ip proto 89"
 
+
 class PerInterfacePcapManager:
     def __init__(self, outdir="pcaps", tag="ospf4"):
         self.outdir = Path(outdir)
         self.tag = tag
-        self.pids = {}   # (router, ifname) -> pid
+        self.pids = {}  # (router, ifname) -> pid
 
     def _list_ifaces(self, router):
         txt = router.cmd("ip -o link show")
@@ -55,7 +56,7 @@ class PerInterfacePcapManager:
                 pcap_path = self.outdir / f"{rname}-{ifn}-{self.tag}.pcap"
                 cmd = (
                     f"nohup tcpdump -i {shlex.quote(ifn)} -U -s 0 "
-                    #f"-w {shlex.quote(str(pcap_path))} {OSPFV2_FILTER} "
+                    # f"-w {shlex.quote(str(pcap_path))} {OSPFV2_FILTER} "
                     f"-w {shlex.quote(str(pcap_path))}"
                     f">/dev/null 2>&1 & echo $!"
                 )
@@ -93,4 +94,6 @@ class PerInterfacePcapManager:
             if router:
                 router.cmd(f"kill -KILL {pid} >/dev/null 2>&1 || true")
         self.pids.clear()
+
+
 # util_pcap.py

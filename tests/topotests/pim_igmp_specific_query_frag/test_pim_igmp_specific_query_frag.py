@@ -249,9 +249,7 @@ def igmpv3_start_traffic_capture(tgen):
         return f"tshark has not created {pcap_file}"
 
     success, result = topotest.run_and_expect(pcap_created, None, count=30, wait=1)
-    assert success, (
-        f"tshark did not create {pcap_file} before IGMP reports: {result}"
-    )
+    assert success, f"tshark did not create {pcap_file} before IGMP reports: {result}"
 
 
 def igmpv3_wait_for_expiration(tgen):
