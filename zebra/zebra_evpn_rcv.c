@@ -666,12 +666,12 @@ bool zebra_evpn_rcv_local_neigh_refused(struct zebra_evpn *zevpn, struct interfa
 
 	/*
 	 * The counter says why. What the kernel gets instead of its binding
-	 * depends only on who owns the address: a route whose neighbor turned
-	 * local is installed again, which makes the neighbor its own again.
+	 * depends only on who owns the address, whichever reason counted: an
+	 * immutable owner whose neighbor turned local is installed again,
+	 * which makes the neighbor its own again.
 	 */
 	zebra_evpn_rcv_refuse(zevpn, reason, mac, ip, NULL, NULL);
-	if (reason == ZEBRA_EVPN_RCV_LOCAL_REMOTE_IMMUTABLE &&
-	    !(n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE)))
+	if (owner && !(n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_REMOTE)))
 		zebra_evpn_rcv_route_install(zevpn, owner);
 	else
 		zebra_evpn_neigh_kernel_restore(zevpn, ifp, n, ip);
