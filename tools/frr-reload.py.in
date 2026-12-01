@@ -109,13 +109,38 @@ def split_yang_section(text):
     return text, None
 
 
+# Configuration text is UTF-8, or bytes that are none, whatever the locale
+# of this process says: under LC_ALL=C Python would encode every file and
+# stream as ASCII and fail on the first other character. The three helpers
+# below are all of frr-reload's text input and output besides vtysh's
+# streams, which are decoded as UTF-8 where they are read. surrogateescape
+# keeps a byte that is no UTF-8 as it is, as mark_file() reads it.
+
+
+def open_utf8(filename, mode):
+    "Open a file of configuration text."
+    return open(filename, mode, encoding="utf-8", errors="surrogateescape")
+
+
+def utf8_stdio():
+    "stdout and stderr carry configuration text: the delta, vtysh's output."
+    sys.stdout.reconfigure(encoding="utf-8", errors="surrogateescape")
+    sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
+def utf8_arg(arg):
+    """A command for vtysh -c as the bytes vtysh gets: Python would encode
+    an argument with the locale's encoding."""
+    return arg.encode("utf-8", errors="surrogateescape")
+
+
 def save_rejected_yang_section(filename, section):
     """Keep a section the reload did not load next to the file it came from,
     as vtysh does, so that a later write cannot lose it, behind the divider
     the file had."""
     rejected = filename + ".yang-rejected"
     divider = YANG_SECTION_REPLACE if section.replace else YANG_SECTION_DIVIDER
-    with open(rejected, "w", encoding="utf-8", errors="surrogateescape") as fh:
+    with open_utf8(rejected, "w") as fh:
         fh.write(divider + "\n" + section.text)
     log.error(
         "The YANG section of %s was not loaded, it is saved in %s", filename, rejected
@@ -154,9 +179,9 @@ class Vtysh(object):
 
     def _call_cmd(self, command, stdin=None, stdout=None, stderr=None):
         if isinstance(command, list):
-            args = [item for sub in command for item in ["-c", sub]]
+            args = [item for sub in command for item in ["-c", utf8_arg(sub)]]
         else:
-            args = ["-c", command]
+            args = ["-c", utf8_arg(command)]
         return self._call(args, stdin, stdout, stderr)
 
     def __call__(self, command):
@@ -2793,7 +2818,7 @@ def write_and_exec_batch_deletes(vtysh, rundir, entries):
     for handler in log.handlers:
         handler.flush()
 
-    with open(filename, "w") as fh:
+    with open_utf8(filename, "w") as fh:
         for cmd in batch_del_cmds:
             fh.write(cmd + "\n")
 
@@ -3214,7 +3239,7 @@ def exec_delete_lines(vtysh, rundir, entries):
     for handler in log.handlers:
         handler.flush()
 
-    with open(filename, "w") as fh:
+    with open_utf8(filename, "w") as fh:
         for line in file_lines:
             fh.write(line + "\n")
 
@@ -3260,6 +3285,8 @@ def exec_delete_lines(vtysh, rundir, entries):
 
 
 if __name__ == "__main__":
+    utf8_stdio()
+
     # Command line options
     parser = argparse.ArgumentParser(
         description="Dynamically apply diff in frr configs"
@@ -3379,7 +3406,7 @@ if __name__ == "__main__":
     if args.reload:
         if not os.path.isdir(os.path.dirname(args.logfile)):
             os.makedirs(os.path.dirname(args.logfile), mode=0o0755)
-        handler = logging.FileHandler(args.logfile)
+        handler = logging.FileHandler(args.logfile, encoding="utf-8")
     if args.stdout:
         handler = logging.StreamHandler(sys.stdout)
 
@@ -3473,7 +3500,7 @@ if __name__ == "__main__":
     service_integrated_vtysh_config = True
 
     if os.path.isfile(vtysh_filename):
-        with open(vtysh_filename, "r") as fh:
+        with open_utf8(vtysh_filename, "r") as fh:
             for line in fh.readlines():
                 line = line.strip()
 
@@ -3822,7 +3849,7 @@ if __name__ == "__main__":
                     for handler in log.handlers:
                         handler.flush()
 
-                    with open(filename, "w") as fh:
+                    with open_utf8(filename, "w") as fh:
                         for line in lines_to_configure:
                             fh.write(line + "\n")
 
@@ -3855,7 +3882,7 @@ if __name__ == "__main__":
             # running: mgmtd refuses it next to pending MD-CLI changes and
             # validates it
             filename = args.rundir + "/reload-yang-%d.txt" % os.getpid()
-            with open(filename, "w", encoding="utf-8", errors="surrogateescape") as fh:
+            with open_utf8(filename, "w") as fh:
                 fh.write(YANG_SECTION_REPLACE + "\n")
                 fh.write(yang_section_target(newconf))
             try:
