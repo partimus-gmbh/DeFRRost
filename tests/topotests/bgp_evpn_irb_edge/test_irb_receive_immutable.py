@@ -56,6 +56,7 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib import topotest
 from lib.scapy_capture import start_capture, stop_capture
 
 from irb_edge_common import (
@@ -82,6 +83,7 @@ from irb_receive_common import (
     teardown_module,
     DAD_BGP,
     ESI,
+    FRAME,
     INJ_IP,
     INJ_RD,
     _tgen,
@@ -93,9 +95,11 @@ from irb_receive_common import (
     check_remote_mac,
     ensure_es,
     inject,
+    leaf_python,
     receive_state,
     reload_injector,
     route,
+    short_sync_hold,
     stop_injector,
 )
 
@@ -931,6 +935,98 @@ def test_macip_records_read_exactly():
     finally:
         stop_injector()
         leaf2.run("ip -6 addr del %s dev leaf2-eth0" % LEAF2_PEER6)
+
+
+# a host of leaf2 on its ES 1, and the MAC a peer binds the host's address to
+MAC5 = "02:aa:00:00:07:05"
+MAC6 = "02:aa:00:00:07:06"
+
+RX_ADD_IP = re.compile(
+    r"Recv (sync-)?MACIP ADD VNI \d+ MAC (\S+) IP (\S+) flags .*arp-nd (0x[0-9a-f]+) "
+    r".* peer VTEP (\S+) from "
+)
+
+
+def adds_of(leaf, ip, mac):
+    """(sync, ARP/ND octet, peer VTEP) of each MAC/IP route of mac for ip
+    that zebra received from bgpd, in order."""
+    out = []
+    for line in zebra_log(leaf):
+        m = RX_ADD_IP.search(line)
+        if m and m.group(2) == mac and m.group(3) == ip:
+            out.append((bool(m.group(1)), int(m.group(4), 16), m.group(5)))
+    return out
+
+
+def test_local_binding_and_sync_route_of_another_mac():
+    """leaf2 has a host on its ES 1: MAC5 with an address. A peer's route on
+    the ES binds the address to MAC6, with I 1: it is no sync route of
+    leaf2's binding, so bgpd hands zebra nothing for MAC5 (leaf2's
+    own path does not take the I and the peer-active state of the MAC6
+    route, and does not go to zebra as an immutable sync binding of MAC5,
+    with leaf2's own VTEP as the peer). Then a second peer binds the address to
+    MAC5 on the ES, with I 0: zebra gets leaf2's path as a sync route with that
+    peer's VTEP and without I, the flags and the VTEP of one route. The same
+    route with I 1: the sync route carries I and the same VTEP."""
+    tgen = _tgen()
+    ensure_es(tgen)
+    leaf2 = tgen.gears["leaf2"]
+    short_sync_hold(leaf2)
+    ip = "10.0.100.73"
+
+    def host_on_es():
+        m = zebra_mac(leaf2, 100, MAC5) or {}
+        if m.get("type") != "local" or m.get("esi") != ESI[1]:
+            return "leaf2 vni 100 %s: %s, expected local on ES 1" % (MAC5, m)
+        return None
+
+    def last_add(sync, immutable, vtep):
+        got = adds_of(leaf2, ip, MAC5)[before:]
+        want = (sync, immutable, vtep)
+        if not got or (got[-1][0], bool(got[-1][1] & I), got[-1][2]) != want:
+            return "leaf2: zebra got %s for %s %s, expected the last %s" % (
+                got,
+                MAC5,
+                ip,
+                want,
+            )
+        return None
+
+    other = dict(imm_route(MAC6, ip, vni=100), esi=ESI[1], nexthop=OTHER_VTEP)
+    # with an ES only a neighbor the kernel has as reachable is locally
+    # active, and it must stay so for the test
+    topotest.neigh_reachable_time(leaf2, ms=600000, devs=["vlan100"])
+    try:
+        leaf_python(leaf2, FRAME, MAC5, "esp")
+        expect(host_on_es)
+        leaf2.cmd_raises(
+            "ip neigh replace %s lladdr %s dev vlan100 nud reachable" % (ip, MAC5)
+        )
+        expect(check_neigh, leaf2, 100, ip, "local", MAC5)
+        expect(check_type2, leaf2, leaf2, 100, present=[(MAC5, ip)], static=False)
+        before = len(adds_of(leaf2, ip, MAC5))
+
+        inject(tgen, [other])
+        holds(
+            lambda: None
+            if not adds_of(leaf2, ip, MAC5)[before:]
+            else "leaf2: zebra got %s for %s %s from the route of %s"
+            % (adds_of(leaf2, ip, MAC5)[before:], MAC5, ip, MAC6),
+            seconds=5,
+        )
+        assert check_neigh(leaf2, 100, ip, "local", MAC5) is None
+
+        own = dict(imm_route(MAC5, ip, vni=100, flags=[0]), esi=ESI[1])
+        reload_injector(tgen, [other, own])
+        expect(check_injected, leaf2, 2)
+        expect(last_add, True, False, INJ_IP)
+        reload_injector(tgen, [other, dict(own, arp_nd=[I])])
+        expect(last_add, True, True, INJ_IP)
+    finally:
+        stop_injector()
+        forget(leaf2, 100, ip)
+        leaf2.run("bridge fdb del %s dev esbond master vlan 100" % MAC5)
+        topotest.neigh_reachable_time(leaf2, devs=["vlan100"])
 
 
 #
