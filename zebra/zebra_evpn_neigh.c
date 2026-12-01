@@ -1444,9 +1444,12 @@ int zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn,
 				!!CHECK_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
 			router = zebra_evpn_local_neigh_router(n, local_inactive, is_router);
 			new_static = zebra_evpn_neigh_is_static(n);
-			/* nothing to do only when the kernel's R is the one zebra keeps too */
+			/*
+			 * nothing to do only when the kernel's R and its
+			 * peer-sync flag are those zebra keeps too
+			 */
 			if (!mac_different && router == cur_is_router && router == is_router &&
-			    old_local_inactive == local_inactive && dp_static != new_static) {
+			    old_local_inactive == local_inactive && dp_static == new_static) {
 				if (IS_ZEBRA_DEBUG_VXLAN)
 					zlog_debug(
 						"        Ignoring entry mac is the same and is_router == cur_is_router");
