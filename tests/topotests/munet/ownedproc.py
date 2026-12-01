@@ -330,6 +330,24 @@ class OwnedProcess:
 
 # The helpers that outlived the node that started them: each still ran
 # when its node was deleted, and its owner may never wait for it.
+#
+# What the harness reaps and what it leaves. A helper that a node's
+# popen() started is reaped through its caller's Popen. While that Popen
+# exists, the node reaps an exited helper at its deletion and hands a
+# running one to the keeper below, and the final cleanup of a worker
+# waits for the kept helpers it kills. Left to others, on purpose:
+# - A helper whose Popen its owner dropped while the helper ran. A node
+#   holds its helpers weakly, so from then on the helper is the
+#   subprocess module's, which waits for it when the next Popen is made.
+# - A helper outside the keeper that has exited when the final cleanup
+#   runs (its node was never deleted). Nothing collects it. It can show
+#   in the zombie warning and goes with the worker process. An exited
+#   helper in the keeper is collected there.
+# - A helper that runs without the harness's environment (it cleared
+#   MUNET_PID). The final cleanup does not find it, so it is not killed
+#   and can outlive the worker, and nothing warns of it.
+# The zombie warning of a teardown names only a child seen as a zombie.
+# It is a report, no test depends on it.
 _outlived = set()
 
 
