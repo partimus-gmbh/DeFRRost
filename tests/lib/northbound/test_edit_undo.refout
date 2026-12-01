@@ -14,4 +14,16 @@
    before {}
    applied
    after  {"frr-test-undo:a":{"engine":["y","x"]}}
+== the copy of the targeted node fails
+   before {"frr-test-undo:a":{"s":"old"},"frr-test-undo:b":{"s":"pending"}}
+   failed
+   after  unchanged
+== the copy of a later root of the whole tree fails
+   before {"frr-test-undo:a":{"s":"old"},"frr-test-undo:b":{"s":"pending"}}
+   failed
+   after  unchanged
+== the copy of a later root fails, the changes would succeed
+   before {"frr-test-undo:a":{"s":"old"},"frr-test-undo:b":{"s":"pending"}}
+   failed
+   after  unchanged
 end.
