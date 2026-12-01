@@ -730,6 +730,21 @@ void zebra_evpn_sync_neigh_del(struct zebra_neigh *n)
 			false /*defer_mac_dp*/, __func__);
 }
 
+/*
+ * The R of a local neighbor (RFC 9047 3.1), from the two sources it has:
+ * host_router, the host's own as the kernel learnt it from its neighbor
+ * advertisements, counts while the host is locally active. A neighbor this
+ * node has only from its ES peer's route (sync, local inactive) takes the
+ * peer's R, as it sends the host's route as a proxy then.
+ */
+static bool zebra_evpn_local_neigh_router(const struct zebra_neigh *n, bool local_inactive,
+					  bool host_router)
+{
+	if (local_inactive && CHECK_FLAG(n->flags, ZEBRA_NEIGH_ALL_PEER_FLAGS))
+		return !!CHECK_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ROUTER);
+	return host_router;
+}
+
 struct zebra_neigh *zebra_evpn_proc_sync_neigh_update(struct zebra_evpn *zevpn,
 						      struct zebra_neigh *n, uint16_t ipa_len,
 						      const struct ipaddr *ipaddr, uint8_t flags,
@@ -740,6 +755,7 @@ struct zebra_neigh *zebra_evpn_proc_sync_neigh_update(struct zebra_evpn *zevpn,
 	bool is_router;
 	uint32_t tmp_seq;
 	bool old_router = false;
+	bool new_router;
 	bool old_bgp_ready = false;
 	bool new_bgp_ready;
 	bool inform_dataplane = false;
@@ -883,15 +899,22 @@ struct zebra_neigh *zebra_evpn_proc_sync_neigh_update(struct zebra_evpn *zevpn,
 		inform_bgp = true;
 	}
 
-	/* Mark Router flag (R-bit) */
+	/* the peer's R, and the R of the neighbor: a locally active host keeps its own */
 	n->rem_arp_nd = arp_nd;
 	if (is_router)
+		SET_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ROUTER);
+	else
+		UNSET_FLAG(n->flags, ZEBRA_NEIGH_ES_PEER_ROUTER);
+	new_router =
+		zebra_evpn_local_neigh_router(n, !!CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE),
+					      old_router);
+	if (new_router)
 		SET_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
 	else
 		UNSET_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
 
 	/* the kernel's entry and the R of the route BGP has for it */
-	if (old_router != is_router) {
+	if (old_router != new_router) {
 		inform_dataplane = true;
 		inform_bgp = true;
 	}
@@ -1346,6 +1369,7 @@ int zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn,
 	bool old_bgp_ready = false;
 	bool new_bgp_ready;
 	bool is_old_mac_dup = false;
+	bool router;
 
 	/*
 	 * An IRB address belongs to its configured set and a peer's static
@@ -1418,10 +1442,10 @@ int zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn,
 			mac_different = !!memcmp(&n->emac, macaddr, ETH_ALEN);
 			cur_is_router =
 				!!CHECK_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
+			router = zebra_evpn_local_neigh_router(n, local_inactive, is_router);
 			new_static = zebra_evpn_neigh_is_static(n);
-			if (!mac_different && is_router == cur_is_router
-			    && old_local_inactive == local_inactive
-			    && dp_static != new_static) {
+			if (!mac_different && router == cur_is_router &&
+			    old_local_inactive == local_inactive && dp_static != new_static) {
 				if (IS_ZEBRA_DEBUG_VXLAN)
 					zlog_debug(
 						"        Ignoring entry mac is the same and is_router == cur_is_router");
@@ -1435,7 +1459,7 @@ int zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn,
 				bool is_neigh_freezed = false;
 
 				/* Only the router flag has changed. */
-				if (is_router)
+				if (router)
 					SET_FLAG(n->flags,
 						 ZEBRA_NEIGH_ROUTER_FLAG);
 				else
@@ -1451,7 +1475,8 @@ int zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn,
 				new_bgp_ready =
 					zebra_evpn_neigh_is_ready_for_bgp(n);
 
-				if (dp_static != new_static)
+				/* the kernel's entry has the host's R, the peer's is due */
+				if (dp_static != new_static || router != is_router)
 					inform_dataplane = true;
 
 				/* Neigh is in freeze state and freeze action
@@ -1459,10 +1484,10 @@ int zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn,
 				 */
 				is_neigh_freezed = zebra_evpn_neigh_frozen(n);
 
-				zebra_evpn_local_neigh_update_log(
-					"local", n, is_router, local_inactive,
-					old_bgp_ready, new_bgp_ready, false,
-					false, "flag-update");
+				zebra_evpn_local_neigh_update_log("local", n, router,
+								  local_inactive, old_bgp_ready,
+								  new_bgp_ready, false, false,
+								  "flag-update");
 
 				if (inform_dataplane)
 					zebra_evpn_sync_neigh_dp_install(
@@ -1576,7 +1601,8 @@ int zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn,
 		UNSET_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE);
 
 	/* Mark Router flag (R-bit) */
-	if (is_router)
+	router = zebra_evpn_local_neigh_router(n, local_inactive, is_router);
+	if (router)
 		SET_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
 	else
 		UNSET_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
@@ -1584,7 +1610,7 @@ int zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn,
 	/* if zebra and dataplane don't agree this is a sync entry
 	 * re-install in the dataplane */
 	new_static = zebra_evpn_neigh_is_static(n);
-	if (dp_static != new_static)
+	if (dp_static != new_static || router != is_router)
 		inform_dataplane = true;
 
 	/* Check old and/or new MAC detected as duplicate mark
