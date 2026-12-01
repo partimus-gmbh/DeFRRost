@@ -194,18 +194,44 @@ def test_no_reap_of_a_child_not_owned():
 
 # The checkout these tests run from can be below a directory the guest
 # stand-ins mount over (the runner VM has it in /root/persist/frr-build).
-# They mount over it in every layout, so that none depends on reading it.
-def vm_job_env(**more):
+# They mount over it first in every layout, so that none depends on reading it:
+# the job script is opened before the namespace is made, the stand-in gets
+# it as its standard input and installs it from there, at the path the
+# guest has it at, where the job itself looks for it ("finished").
+VM_JOB_INSTALL = r"""
+set -eu
+mount -t tmpfs tmpfs "$CHECKOUT"
+mount -t tmpfs tmpfs /usr/local/sbin
+JOB=/usr/local/sbin/topotest-vm-job
+cat > "$JOB"
+chmod 755 "$JOB"
+"""
+
+
+def run_vm_guest(script, timeout):
+    "Run script, a guest stand-in, as root of a mount namespace of its own."
+    argv = ["unshare", "--mount", "--propagation", "private"]
+    if os.geteuid() != 0:
+        argv[1:1] = ["--user", "--map-root-user"]
     job = os.path.join(TOPOTESTS, "vm", "guest", "topotest-vm-job")
-    return dict(os.environ, JOB=job, CHECKOUT=TOPOTESTS, **more)
+    with open(job, "rb") as installed:
+        return subprocess.run(
+            argv + ["bash", "-c", script],
+            stdin=installed,
+            env=dict(os.environ, CHECKOUT=TOPOTESTS),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
 
 
 # The guest's job states in a mount namespace of our own, a tmpfs on
 # /run and /tmp: a job that ended and whose number now names another
 # process, then a job that runs. The job holds the job lock for its life.
-VM_JOB_STATES = r"""
-set -eu
-mount -t tmpfs tmpfs "$CHECKOUT"
+VM_JOB_STATES = (
+    VM_JOB_INSTALL
+    + r"""
 mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /tmp
 mkdir -p /tmp/.topotest-vm
@@ -220,23 +246,14 @@ while flock -n /run/topotest-vm-job.running true; do sleep 0.01; done
 echo "running $(state)"
 kill $(jobs -rp)
 """
+)
 
 
 def test_vm_job_state_by_lock():
     "The guest tells a running job by the lock the job holds, not by a number."
-    argv = ["unshare", "--mount", "--propagation", "private"]
-    if os.geteuid() != 0:
-        argv[1:1] = ["--user", "--map-root-user"]
     if not shutil.which("unshare") or not shutil.which("flock"):
         pytest.skip("no unshare(1) or flock(1)")
-    r = subprocess.run(
-        argv + ["bash", "-c", VM_JOB_STATES],
-        env=vm_job_env(),
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
+    r = run_vm_guest(VM_JOB_STATES, 60)
     assert r.returncode == 0, r.stdout + r.stderr
     states = dict((line.split() + [""])[:2] for line in r.stdout.splitlines())
     assert states["ended"] == "done", "an ended job taken as running: %s" % states
@@ -291,9 +308,9 @@ def test_vm_job_probes_do_not_see_each_other():
 # The guest in a mount namespace of our own, as VM_JOB_STATES, with a
 # job on a CD-ROM image for the real "start": its test run is a stand-in
 # that waits for /run/release.
-VM_JOB_BOOT = r"""
-set -eu
-mount -t tmpfs tmpfs "$CHECKOUT"
+VM_JOB_BOOT = (
+    VM_JOB_INSTALL
+    + r"""
 mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /tmp
 mount -t tmpfs tmpfs /var/lib
@@ -320,9 +337,6 @@ printf 'TOPOTEST-IO 1 %s %s\n' "$(stat -c %s "$S/in.tar.zst")" \
 	dd of="$S/cd" bs=2048 conv=sync status=none
 cat "$S/in.tar.zst" >> "$S/cd"
 export TOPOTEST_VM_CD=$S/cd
-# installed, as in the guest: "start" runs itself
-install -m 755 "$JOB" "$S/topotest-vm-job"
-JOB=$S/topotest-vm-job
 state() { bash "$JOB" status 0 | sed -n '1s/^topotest-vm-job: \([a-z]*\).*/\1/p'; }
 await() {
 	for _ in $(seq 500); do
@@ -333,6 +347,7 @@ await() {
 	exit 1
 }
 """
+)
 
 # A probe arrives between "start" creating the job's lock file and
 # locking it, and is still there when "start" takes the lock. The flock
@@ -423,20 +438,10 @@ echo "pack_refused $failed"
 
 def run_vm_job(script):
     "The lines of script's output as {first word: rest}, in the guest stand-in."
-    argv = ["unshare", "--mount", "--propagation", "private"]
-    if os.geteuid() != 0:
-        argv[1:1] = ["--user", "--map-root-user"]
     for tool in ("unshare", "flock", "zstd", "rsync", "setsid"):
         if not shutil.which(tool):
             pytest.skip("no %s" % tool)
-    r = subprocess.run(
-        argv + ["bash", "-c", script],
-        env=vm_job_env(),
-        capture_output=True,
-        text=True,
-        timeout=300,
-        check=False,
-    )
+    r = run_vm_guest(script, 300)
     assert r.returncode == 0, r.stdout + r.stderr
     return dict((line.split(None, 1) + [""])[:2] for line in r.stdout.splitlines())
 
