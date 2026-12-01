@@ -339,6 +339,14 @@ commit fails), the text part stays applied and the section is saved to
 cannot lose it. vtysh prints where it saved it, mgmtd logs it. A file with a
 section fails the same way when mgmtd does not run.
 
+``vtysh -f`` and the startup loaders apply the text while they read it, line
+by line, and not as one transaction. When the file cannot be read to its end,
+the load fails and the lines read until then stay applied. A ``no`` line
+among them has removed its configuration by then, so a load that failed this
+way can leave less configuration than there was before, not only more.
+``frr-reload.py`` reads the whole file through ``vtysh -m`` before it changes
+anything, and changes nothing when that read fails.
+
 ``vtysh -C`` checks that the section is one JSON object in strict JSON syntax
 (no comments, single quotes or trailing commas) and nothing after it.
 ``vtysh -m`` copies the section unchanged.

@@ -1053,7 +1053,12 @@ int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section, bool *repla
 		}
 		}
 	}
-	/* fgets() ends the loop on a read error as at the end of the file */
+	/*
+	 * fgets() ends the loop on a read error as at the end of the file.
+	 * The load is a stream and no transaction: the lines before the error
+	 * went to the daemons and stay, a "no" line among them has removed
+	 * its configuration. The load fails, it is not taken back.
+	 */
 	if (ferror(fp)) {
 		fprintf(stderr, "%% Could not read the configuration file after line %d: %s\n",
 			lineno, safe_strerror(errno));
