@@ -167,7 +167,7 @@ def test_zebra_restart_config_delayed():
     before = len(bgpd_log(leaf1))
 
     kill_router_daemons(tgen, "leaf1", ["zebra"], save_config=False)
-    mgmtd = leaf1.claim_pidfile("/var/run/frr/mgmtd.pid", "mgmtd")
+    mgmtd = leaf1.claim_locked_pidfile("/var/run/frr/mgmtd.pid")
     assert mgmtd is not None, "mgmtd does not run on leaf1"
     assert mgmtd.signal(signal.SIGSTOP), "mgmtd on leaf1 exited"
     try:

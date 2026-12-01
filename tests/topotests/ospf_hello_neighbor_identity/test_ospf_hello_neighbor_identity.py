@@ -214,7 +214,7 @@ def _iface_mac(node, ifname):
 def _ospfd_alive(router):
     # pidof would see every ospfd on the machine, the nodes share its PID
     # namespace
-    ospfd = router.claim_pidfile("/var/run/frr/ospfd.pid", "ospfd")
+    ospfd = router.claim_locked_pidfile("/var/run/frr/ospfd.pid")
     if ospfd is None:
         return False
     ospfd.close()

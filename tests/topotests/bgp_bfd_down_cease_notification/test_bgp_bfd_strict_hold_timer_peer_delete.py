@@ -76,7 +76,7 @@ def _r2_neighbor_observation(r2):
 
 
 def _bgpd_alive(router):
-    bgpd = router.claim_pidfile("/var/run/frr/bgpd.pid", "bgpd")
+    bgpd = router.claim_locked_pidfile("/var/run/frr/bgpd.pid")
     if bgpd is None:
         return ""
     bgpd.close()

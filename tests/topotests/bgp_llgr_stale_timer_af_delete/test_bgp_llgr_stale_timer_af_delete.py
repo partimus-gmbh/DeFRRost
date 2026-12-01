@@ -58,7 +58,7 @@ def teardown_module(_mod):
 
 
 def _bgpd_alive(router):
-    bgpd = router.claim_pidfile("/var/run/frr/bgpd.pid", "bgpd")
+    bgpd = router.claim_locked_pidfile("/var/run/frr/bgpd.pid")
     if bgpd is None:
         return ""
     bgpd.close()

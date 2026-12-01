@@ -486,7 +486,7 @@ def solicit(host, dev, mac, src=None):
 
 def stop_zebra(leaf):
     "Stop zebra the orderly way (SIGTERM) and wait until it is gone."
-    zebra = leaf.claim_pidfile("/var/run/frr/zebra.pid", "zebra")
+    zebra = leaf.claim_locked_pidfile("/var/run/frr/zebra.pid")
     assert zebra is not None, "zebra does not run on %s" % leaf.name
     try:
         assert zebra.signal(signal.SIGTERM), "zebra on %s exited" % leaf.name

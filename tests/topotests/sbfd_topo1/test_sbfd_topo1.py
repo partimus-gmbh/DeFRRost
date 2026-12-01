@@ -301,7 +301,7 @@ def bfdd_vtysh(router, *commands):
     if rc == 124:
         # Kill the stuck bfdd. The vtysh calls that topotest makes after the
         # test have no time limit and would wait for it forever.
-        router.signal_pidfile("/var/run/frr/bfdd.pid", "bfdd", signal.SIGKILL)
+        router.signal_locked_pidfile("/var/run/frr/bfdd.pid", signal.SIGKILL)
     assert rc != 124, "bfdd did not answer '{}' in {} seconds".format(
         commands[-1], VTYSH_TIMEOUT
     )

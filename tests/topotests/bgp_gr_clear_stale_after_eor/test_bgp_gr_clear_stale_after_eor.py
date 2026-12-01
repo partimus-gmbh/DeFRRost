@@ -139,7 +139,7 @@ def test_bgp_gr_clear_stale_after_eor():
     # pid-file cleanup is sufficient for our purposes; the only requirement
     # is that bgpd is no longer accepting BGP messages from r2.
     r1.vtysh_cmd("write memory")
-    r1.signal_pidfile("/var/run/frr/bgpd.pid", "bgpd", signal.SIGKILL)
+    r1.signal_locked_pidfile("/var/run/frr/bgpd.pid", signal.SIGKILL)
     r1.run("rm -f /var/run/frr/bgpd.pid /var/run/frr/bgpd.vty")
 
     step("Wait for r2 to mark 172.16.255.2/32 as stale")

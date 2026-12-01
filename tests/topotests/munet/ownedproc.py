@@ -29,10 +29,12 @@ as nobody else reaps it; Popen.send_signal() polls before it signals.
 """
 
 import errno
+import json
 import os
 import re
 import select
 import time
+from typing import NamedTuple, Optional, Tuple
 from signal import SIGKILL, SIGTERM, Signals, pidfd_send_signal
 
 from . import linux
@@ -121,6 +123,82 @@ def runs_program(pid, program):
         return True
     script = script_of(args)
     return script is not None and os.path.basename(script) == program
+
+
+def holds_lock(pid, ident):
+    """Whether process pid holds a POSIX write lock on the file ident
+    ((st_dev, st_ino)) through one of its descriptors. A daemon that locks
+    its pidfile for its life (lib/pid_output.c) is named by that lock, the
+    exact instance, whatever its command line says. False for an exited
+    process (it has no descriptors)."""
+    fds = f"/proc/{pid}/fd"
+    try:
+        names = os.listdir(fds)
+    except OSError:
+        return False
+    for name in names:
+        try:
+            st = os.stat(f"{fds}/{name}")
+            if (st.st_dev, st.st_ino) != tuple(ident):
+                continue
+            with open(f"/proc/{pid}/fdinfo/{name}", encoding="ascii") as f:
+                info = f.read()
+        except OSError:
+            continue
+        # lock:\t1: POSIX  ADVISORY  WRITE 1234 00:2f:5678 0 EOF, only the
+        # locks this process holds on the file
+        for line in info.splitlines():
+            fields = line.split()
+            if fields[:1] == ["lock:"] and "POSIX" in fields and "WRITE" in fields:
+                return True
+    return False
+
+
+class Pidfile(NamedTuple):
+    """A pidfile as a node sees it (read_pidfiles()): the PID written in
+    it (None when it holds none), its identity (st_dev, st_ino) and the PID
+    of the process holding a lock on it (0 for none)."""
+
+    path: str
+    pid: Optional[int]
+    ident: Tuple[int, int]
+    holder: int
+
+
+# Run in the node by read_pidfiles(): for each glob pattern argument, the
+# matching files' content, identity and lock holder (F_GETLK), as JSON
+PIDFILE_PROBE = r"""
+import fcntl, glob, json, os, struct, sys
+out = []
+for pattern in sys.argv[1:]:
+    for path in sorted(glob.glob(pattern)):
+        try:
+            fd = os.open(path, os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            st = os.fstat(fd)
+            data = os.read(fd, 64).decode("ascii", "replace")
+            lk = struct.pack("hhqqi", fcntl.F_WRLCK, os.SEEK_SET, 0, 0, 0)
+            lk = struct.unpack("hhqqi", fcntl.fcntl(fd, fcntl.F_GETLK, lk))
+        except OSError:
+            continue
+        finally:
+            os.close(fd)
+        holder = lk[4] if lk[0] != fcntl.F_UNLCK else 0
+        out.append([path, data, [st.st_dev, st.st_ino], max(holder, 0)])
+print(json.dumps(out))
+"""
+
+
+def parse_pidfiles(text):
+    "The Pidfile list of PIDFILE_PROBE's output."
+    ret = []
+    for path, data, ident, holder in json.loads(text):
+        data = data.strip()
+        pid = int(data) if data.isdigit() and int(data) > 0 else None
+        ret.append(Pidfile(path, pid, tuple(ident), int(holder)))
+    return ret
 
 
 def parent(pid):

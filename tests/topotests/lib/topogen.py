@@ -699,6 +699,14 @@ class TopoGear(object):
         "See munet's Commander.claim_pidfile()."
         return self.net.claim_pidfile(pidfile, program)
 
+    def claim_locked_pidfile(self, pidfile):
+        "See munet's Commander.claim_locked_pidfile(): an FRR daemon, held."
+        return self.net.claim_locked_pidfile(pidfile)
+
+    def signal_locked_pidfile(self, pidfile, sig):
+        "See munet's Commander.signal_locked_pidfile()."
+        return self.net.signal_locked_pidfile(pidfile, sig)
+
     def signal_process(self, proc, sig):
         "See munet's Commander.signal_process()."
         return self.net.signal_process(proc, sig)

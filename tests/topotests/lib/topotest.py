@@ -1867,24 +1867,28 @@ class Router(Node):
         super(Router, self).terminate()
         os.system("chmod -R go+rw " + self.logdir)
 
+    # The daemons in /var/run/frr that do not lock their pidfile
+    UNLOCKED_PIDFILE_DAEMONS = ("snmpd", "snmptrapd")
+
     # The running daemons, each held (munet.ownedproc)
     def listDaemons(self):
-        """[(name, OwnedProcess)] of the daemons whose pidfile names a
-        running process of this router. A pidfile whose PID is not (any
+        """[(name, OwnedProcess)] of the daemons running in this router. An
+        FRR daemon is the process holding the lock on its own instance's
+        pidfile (lib/pid_output.c), so neither a `vtysh -d bgpd` nor
+        another instance passes for it. snmpd and snmptrapd do not lock
+        theirs and are claimed by program. A pidfile whose PID is not (any
         more) the router's daemon is removed: once the daemon is reaped,
         any process on the machine may get its number."""
         ret = []
-        rc, stdout, _ = self.cmd_status(
-            "ls -1 /var/run/%s/*.pid" % self.routertype, warn=False
-        )
-        if rc:
-            return ret
-        for d in stdout.strip().split("\n"):
-            pidfile = d.strip()
-            name = os.path.basename(pidfile[:-4])
+        for pidfile in self.read_pidfiles("/var/run/%s/*.pid" % self.routertype):
+            name = os.path.basename(pidfile.path)[:-4]
             # ospfd-1 for instance 1 of ospfd
             program = re.sub(r"-[0-9]+$", "", name)
-            proc = self.claim_pidfile(pidfile, program)
+            if program in Router.UNLOCKED_PIDFILE_DAEMONS:
+                proc = self.claim_process(pidfile.pid, program)
+            else:
+                proc = self.claim_locked(pidfile)
+            pidfile = pidfile.path
             if proc is None:
                 logger.warning(
                     "%s: %s exited leaving pidfile %s", self.name, name, pidfile

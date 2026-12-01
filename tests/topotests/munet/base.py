@@ -10,6 +10,7 @@ import asyncio
 import datetime
 import errno
 import functools
+import glob
 import ipaddress
 import logging
 import os
@@ -29,7 +30,13 @@ from typing import Union
 
 from . import config as munet_config
 from . import linux
-from .ownedproc import OwnedProcess, child_of, ns_identity, runs_program
+from .ownedproc import PIDFILE_PROBE
+from .ownedproc import OwnedProcess
+from .ownedproc import child_of
+from .ownedproc import holds_lock
+from .ownedproc import ns_identity
+from .ownedproc import parse_pidfiles
+from .ownedproc import runs_program
 
 
 try:
@@ -558,11 +565,46 @@ class Commander:  # pylint: disable=R0904
         return OwnedProcess.claim(pid, proof, f"{self.name} {program}")
 
     def claim_pidfile(self, pidfile, program):
-        """claim_process() of the PID in pidfile, as this node reads it."""
+        """claim_process() of the PID in pidfile, as this node reads it. For
+        a helper that does not lock its pidfile: a daemon that does is
+        claimed by the lock (claim_locked_pidfile())."""
         rc, out, _ = self.cmd_status(["cat", pidfile], warn=False)
         if rc:
             return None
         return self.claim_process(out.strip(), program)
+
+    def read_pidfiles(self, *patterns):
+        """The pidfiles matching the glob patterns as this node sees them,
+        [munet.ownedproc.Pidfile]: content, identity and lock holder."""
+        rc, out, _ = self.cmd_status(
+            [sys.executable, "-I", "-S", "-c", PIDFILE_PROBE, *patterns], warn=False
+        )
+        if rc:
+            return []
+        return parse_pidfiles(out)
+
+    def claim_locked(self, pidfile):
+        """Hold the process holding the lock on pidfile (a Pidfile of
+        read_pidfiles()), the proof that it is the daemon of that pidfile:
+        a daemon that locks its pidfile for its life (FRR's do,
+        lib/pid_output.c). The lock names the exact instance, which its
+        program does not. None when no process holds it."""
+        ident = pidfile.ident
+        return OwnedProcess.claim(
+            pidfile.holder,
+            lambda p: holds_lock(p, ident),
+            f"{self.name} {os.path.basename(pidfile.path)}",
+        )
+
+    def claim_locked_pidfile(self, pidfile):
+        """claim_locked() of the file pidfile: the daemon holding its lock."""
+        files = self.read_pidfiles(glob.escape(pidfile))
+        return self.claim_locked(files[0]) if files else None
+
+    def signal_locked_pidfile(self, pidfile, sig):
+        """Send sig to the daemon holding the lock on pidfile
+        (claim_locked_pidfile()). Returns whether it reached the process."""
+        return self.signal_process(self.claim_locked_pidfile(pidfile), sig)
 
     def signal_process(self, proc, sig):
         """Send sig to proc, an OwnedProcess or None, and close it. Returns

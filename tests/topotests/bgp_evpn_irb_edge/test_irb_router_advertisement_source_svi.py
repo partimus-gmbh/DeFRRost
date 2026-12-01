@@ -142,7 +142,7 @@ def test_svi_deleted_and_back():
     expect(check_ra_oper, leaf1, 200, "not-bound", pending_withdrawals=2)
     cap = Capture(h2, H2DEV)
     # zebra stands still meanwhile and reads both kernel messages together
-    zebra = leaf1.claim_pidfile("/var/run/frr/zebra.pid", "zebra")
+    zebra = leaf1.claim_locked_pidfile("/var/run/frr/zebra.pid")
     assert zebra is not None, "zebra does not run on leaf1"
     try:
         assert zebra.signal(signal.SIGSTOP), "zebra on leaf1 exited"
