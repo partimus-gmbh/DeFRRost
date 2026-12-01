@@ -914,7 +914,9 @@ if __name__ == "__main__":
 
     log("Starting BGP injector ")
 
-    CONFIG_FILENAME = os.path.join(sys.path[0], "bgp_injector.cfg")
+    CONFIG_FILENAME = os.path.join(
+        os.path.dirname(os.path.realpath(__file__)), "bgp_injector.cfg"
+    )
 
     log("Reading config file " + CONFIG_FILENAME)
 
