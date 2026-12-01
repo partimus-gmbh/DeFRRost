@@ -30,6 +30,7 @@ as nobody else reaps it; Popen.send_signal() polls before it signals.
 
 import errno
 import os
+import re
 import select
 import time
 from signal import SIGKILL, SIGTERM, Signals, pidfd_send_signal
@@ -67,10 +68,45 @@ def argv(pid):
     return [x.decode("utf-8", "replace") for x in raw.split(b"\0") if x]
 
 
+# Interpreters and their options that take the next argument as a value,
+# and the option letters after which no script file follows (-c CODE,
+# -m MODULE, the shell reading its stdin)
+_INTERPRETERS = [
+    (re.compile(r"python[0-9.]*"), {"-W", "-X"}, set("cm")),
+    (re.compile(r"(ba|da|k|z)?sh"), {"-o", "+o", "-O", "+O"}, set("cis")),
+]
+
+
+def script_of(args):
+    """The script file the command line args runs when args[0] is an
+    interpreter, None when it is none or runs no file."""
+    name = os.path.basename(args[0]) if args else ""
+    for interpreter, valued, no_file in _INTERPRETERS:
+        if interpreter.fullmatch(name):
+            break
+    else:
+        return None
+    i = 1
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            return args[i + 1] if i + 1 < len(args) else None
+        if a == "-" or not a.startswith(("-", "+")):
+            return None if a == "-" else a
+        if a[:2] in valued:
+            i += 1 if len(a) > 2 else 2
+            continue
+        if not a.startswith("--") and no_file & set(a[1:]):
+            return None
+        i += 1
+    return None
+
+
 def runs_program(pid, program):
-    """Whether process pid runs program: its comm, or the basename of an
-    argument (a daemon under valgrind or a script under its interpreter has
-    the program further down argv)."""
+    """Whether process pid runs program: the file it executes (its comm,
+    which is also the name of a #! script) or its argv[0], or the script
+    file at the interpreter's script position. Never another argument: a
+    `vtysh -d bgpd` does not run bgpd."""
     try:
         with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as f:
             comm = f.read().strip()
@@ -78,7 +114,13 @@ def runs_program(pid, program):
         return False
     if comm == program[:15]:
         return True
-    return any(os.path.basename(a) == program for a in argv(pid))
+    args = argv(pid)
+    if not args:
+        return False
+    if os.path.basename(args[0]) == program:
+        return True
+    script = script_of(args)
+    return script is not None and os.path.basename(script) == program
 
 
 def parent(pid):
