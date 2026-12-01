@@ -1330,6 +1330,128 @@ def test_frr_reload_c_locale(tgen):
         edit_ok(r1, "remove", TEST_ROOT + "/test-value")
 
 
+# Vtysh.__call__() of frr-reload.py (vtysh -c, the per-line path a reload
+# falls back to) with a command that is not ASCII.
+PER_COMMAND = r"""
+import importlib.machinery, importlib.util, sys
+
+loader = importlib.machinery.SourceFileLoader("frr_reload", sys.argv[1])
+spec = importlib.util.spec_from_loader("frr_reload", loader)
+reload = importlib.util.module_from_spec(spec)
+loader.exec_module(reload)
+vtysh = reload.Vtysh(sys.argv[2], "/etc/frr")
+vtysh(["configure", "interface lo", "description caf\u00e9 direct"])
+"""
+
+
+def test_frr_reload_c_locale_text(tgen):
+    """Nothing frr-reload reads or writes depends on the locale of its
+    process. In the C locale with Python's UTF-8 mode off, with text that is
+    not ASCII (a description, the names of a prefix-list and a route-map, a
+    string of the section, a comment in vtysh.conf): --test-reset prints its
+    delta byte for byte, a reload adds the three (the file of lines to add),
+    a reload removes them again (the prefix-list by the file of lines to
+    delete, the route-map by the batch of deletes), neither with a logging
+    error, and a command goes to vtysh -c."""
+    r1 = tgen.gears["r1"]
+    env = "LC_ALL=C PYTHONUTF8=0 "
+    text = text_part(r1)
+    desc = "description caf\u00e9 uplink"
+    plist = "ip prefix-list caf\u00e9 seq 5 permit 10.0.0.0/8"
+    rmap = "route-map caf\u00e9 permit 10"
+    more = text.replace("interface lo\n", "interface lo\n " + desc + "\n", 1)
+    assert more != text, text
+    data = copy(EXPECTED)
+    data["frr-test-config:frr-test-config"] = {"test-value": "caf\u00e9"}
+    section = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    old_section = json.dumps(EXPECTED, indent=2) + "\n"
+    path = "/tmp/locale-text.conf"
+    vtysh_conf = "/etc/frr/vtysh.conf"
+    saved = r1.cmd("cat %s 2>/dev/null" % vtysh_conf)
+    script = topotest.get_file(PER_COMMAND)
+    problems = []
+
+    def running():
+        return r1.vtysh_cmd("show running-config").splitlines()
+
+    def reload(what, content):
+        write_bytes(r1, path, content.encode())
+        status, out, err = r1.net.cmd_status(
+            "%s%s --reload %s" % (env, RELOAD, path), warn=False
+        )
+        logger.info("%s: %d\n%s%s", what, status, out, err)
+        if status != 0 or "Logging error" in out + err or "Traceback" in out + err:
+            problems.append("%s: status %d\n%s%s" % (what, status, out, err))
+
+    try:
+        # the whole output of --test-reset: the lines to add, then the
+        # section behind the divider that asks for replacement
+        now = r1.vtysh_cmd("show running-config no-header")
+        write_bytes(r1, "/tmp/locale-running.conf", now.encode())
+        write_bytes(r1, path, (more + "\n" + DIVIDER + "\n" + section).encode())
+        status = r1.cmd(
+            "%s%s --test-reset --input /tmp/locale-running.conf --test %s"
+            " > /tmp/locale-reset.out 2> /tmp/locale-reset.err; echo $?"
+            % (env, RELOAD, path)
+        ).strip()
+        expected = "interface lo\n%s\nexit\n%s\n%s" % (desc, REPLACE_DIVIDER, section)
+        if status != "0" or not same_bytes(
+            r1, "cat /tmp/locale-reset.out", expected.encode()
+        ):
+            problems.append(
+                "--test-reset: status %s, stdout:\n%s\nstderr:\n%s"
+                % (
+                    status,
+                    r1.cmd("cat -v /tmp/locale-reset.out"),
+                    r1.cmd("cat /tmp/locale-reset.err"),
+                )
+            )
+
+        reload(
+            "reload that adds",
+            "\n".join([more, plist, rmap, "exit", DIVIDER, old_section]),
+        )
+        now = running()
+        if " " + desc not in now or plist not in now or rmap not in now:
+            problems.append("the reload did not add a line:\n" + "\n".join(now))
+
+        reload("reload that deletes", text + "\n" + DIVIDER + "\n" + old_section)
+        now = running()
+        if " " + desc in now or plist in now or rmap in now:
+            problems.append("the reload left a line:\n" + "\n".join(now))
+
+        vtysh = r1.cmd_raises("command -v vtysh").strip()
+        status, out, err = r1.net.cmd_status(
+            "%spython3 %s %s %s" % (env, script, RELOAD, os.path.dirname(vtysh)),
+            warn=False,
+        )
+        if status != 0 or " description caf\u00e9 direct" not in running():
+            problems.append("vtysh -c: status %d\n%s%s" % (status, out, err))
+
+        # frr-reload reads vtysh.conf, here with a comment that is not ASCII
+        write_bytes(r1, vtysh_conf, (saved + "! caf\u00e9\n").encode())
+        status, out, err = r1.net.cmd_status(
+            "%s%s --test %s" % (env, RELOAD, path), warn=False
+        )
+        if status != 0:
+            problems.append("vtysh.conf: status %d\n%s%s" % (status, out, err))
+
+        assert not problems, "\n".join(problems)
+    finally:
+        os.unlink(script)
+        write_bytes(r1, vtysh_conf, saved.encode())
+        r1.cmd(
+            "rm -f %s %s.yang-rejected /tmp/locale-* /tmp/section.bin" % (path, path)
+        )
+        r1.vtysh_cmd("configure terminal\ninterface lo\nno description")
+        left = ["no " + line for line in (plist, rmap) if line in running()]
+        if left:
+            write_bytes(r1, path, ("\n".join(left) + "\n").encode())
+            r1.cmd("vtysh -f %s; rm -f %s" % (path, path))
+        if {MODULE: services(r1)} != EXPECTED:
+            configure(r1, EXPECTED)
+
+
 def test_frr_reload(tgen):
     """frr-reload.py compares the YANG section as data and loads a changed
     one, an object the file no longer has is removed, and a reload of one
