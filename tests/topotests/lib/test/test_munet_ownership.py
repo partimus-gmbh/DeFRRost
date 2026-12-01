@@ -200,8 +200,7 @@ def scenario_leader_replaced():
         leader = a.pid
         assert a.p.pid == leader
 
-        # a's namespace process exits and a reaper of the worker (a
-        # waitpid(-1) sweep of a concurrent teardown) reaps it
+        # a's namespace process exits and is reaped behind a's back
         a.p.kill()
         until(lambda: os.waitpid(leader, os.WNOHANG)[0] == leader)
 
@@ -240,8 +239,174 @@ def scenario_leader_replaced():
         asyncio.run(unet.async_delete())
 
 
+def replace_leader(node, bins):
+    """node's namespace process exits and is reaped, then its number goes
+    to another node's namespace process: its own netns, mount namespace
+    and /var/run/frr with only the file "theirs" in it. Returns it, our
+    child."""
+    leader = node.pid
+    assert node.p.pid == leader
+    node.p.kill()
+    until(lambda: os.waitpid(leader, os.WNOHANG)[0] == leader)
+    other = os.path.join(bins, "other-leader.sh")
+    with open(other, "w") as f:
+        f.write(
+            "mkdir -p {r} && mount -t tmpfs tmpfs {r} && touch {r}/theirs\n"
+            "echo up\nexec sleep 300\n".format(r=RUN)
+        )
+    set_next_pid(leader)
+    stranger = subprocess.Popen(
+        ["unshare", "--net", "--mount", "--uts", "--propagation", "private"]
+        + ["sh", other],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert stranger.pid == leader
+    assert stranger.stdout.readline().strip() == "up"
+    return stranger
+
+
+def in_netns_of(proc, argv):
+    "argv in the network namespace of proc, our unreaped child."
+    return subprocess.run(
+        ["nsenter", "--net=/proc/%d/ns/net" % proc.pid] + argv,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def scenario_commands_enter_held_namespaces():
+    """The process that stood for a node is reaped and its number goes to
+    another node's namespace process: every way of running a command in
+    the old node still enters the old node's own namespaces, and none
+    enters anything once the node is deleted."""
+    # pylint: disable=import-outside-toplevel,protected-access
+    import shlex
+
+    from munet import base as munet_base
+
+    bins = bindir()
+    unet = topology()
+    a = unet.add_host("a", cls=make_router_class(), private_mounts=[RUN])
+    b = unet.add_host("b", private_mounts=[RUN])
+    procs = []
+    try:
+        a.cmd_raises("touch %s/a" % RUN)
+        a.cmd_raises("ip link add d0 type dummy")
+        netns_a = a.netns_identity()[1]
+        stranger = replace_leader(a, bins)
+        procs.append(stranger)
+
+        # where a command ran: its netns inode and what /var/run/frr has
+        where = ["sh", "-c", "stat -L -c %%i /proc/self/ns/net; ls %s" % RUN]
+        expect = "%d\na" % netns_a
+        wrong = []
+
+        def check(how, out):
+            if (out or "").strip() != expect:
+                wrong.append("%s: %r" % (how, out))
+
+        check("cmd_status", a.cmd_status(where)[1])
+        check("cmd_raises, shell", a.cmd_raises(shlex.join(where)))
+        check("async_cmd_status", asyncio.run(a.async_cmd_status(where))[1])
+        p = a.popen(where, stdout=subprocess.PIPE, text=True)
+        check("popen", p.communicate()[0])
+        if munet_base.have_pexpect:  # in the VM image, not in docker
+            spawned, _ = a._spawn(where)
+            check("spawn", spawned.read())
+        # what a window, a debugger or a person runs, as another process
+        root = shlex.split(a._get_pre_cmd(True, True, root_level=True))
+        r = subprocess.run(root + where, capture_output=True, text=True, check=False)
+        check("root-level pre-command", r.stdout)
+        # set by Router.__init__ before, which FakeRouter does not run
+        enter = shlex.split(getattr(a, "ns_cmd", "sudo nsenter -a -t %d" % a.pid))
+        enter = enter[1:] if enter[0] == "sudo" else enter
+        r = subprocess.run(enter + where, capture_output=True, text=True, check=False)
+        check("Router.ns_cmd", r.stdout)
+
+        # an interface moved out and back, a link made after the
+        # replacement: both end up in a, none in the other node
+        for how, step in (
+            ("ip netns add", lambda: a.cmd_raises("ip netns add away")),
+            ("set_intf_netns", lambda: a.set_intf_netns("d0", "away")),
+            ("reset_intf_netns", lambda: a.reset_intf_netns("d0")),
+            ("add_link", lambda: unet.add_link(a, b, "eth9", "eth9")),
+        ):
+            try:
+                step()
+            except Exception as error:  # pylint: disable=broad-except
+                wrong.append("%s: %s" % (how, str(error).splitlines()[0]))
+        for ifname in ("d0", "eth9"):
+            if in_netns_of(stranger, ["ip", "link", "show", ifname]).returncode == 0:
+                wrong.append("%s moved into the other node" % ifname)
+            if a.cmd_status(["ip", "link", "show", ifname])[0]:
+                wrong.append("%s is not in a" % ifname)
+        a.cmd_status(["ip", "netns", "delete", "away"])
+        assert not wrong, "commands of a left a's namespaces:\n" + "\n".join(wrong)
+
+        # deleted: a enters nothing, not even what took its descriptors
+        asyncio.run(a.async_delete())
+        assert stranger.poll() is None, "a's cleanup signalled the other node"
+        c = unet.add_host("c", private_mounts=[RUN])
+        assert c.cmd_status(where)[0] == 0
+        assert a.cmd_status(where)[0] != 0, "a deleted node ran a command"
+        root = shlex.split(a._get_pre_cmd(True, True, root_level=True))
+        r = subprocess.run(root + where, capture_output=True, text=True, check=False)
+        assert r.returncode != 0, "a deleted node's pre-command entered " + r.stdout
+    finally:
+        stop(*procs)
+        asyncio.run(unet.async_delete())
+
+
+def zombie_children():
+    "Our exited children nobody reaped, as {pid: comm}."
+    found = {}
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open("/proc/%s/stat" % entry) as f:
+                stat = f.read()
+        except OSError:
+            continue
+        comm = stat[stat.index("(") + 1 : stat.rindex(")")]
+        state, ppid = stat[stat.rindex(")") + 2 :].split()[:2]
+        if state == "Z" and int(ppid) == os.getpid():
+            found[int(entry)] = comm
+    return found
+
+
+def scenario_teardown_reaps_only_own():
+    """Tearing nodes and the topology down reaps the children munet owns
+    and no other: a child the test holds (a Popen, as a helper of a test
+    or of another node) keeps its exit status for its owner, and munet
+    leaves no zombie of its own."""
+    # pylint: disable=import-outside-toplevel
+    from munet.cleanup import cleanup_current
+
+    unet = topology()
+    a = unet.add_host("a", private_mounts=[RUN])
+    unet.add_host("b", private_mounts=[RUN])
+    unet.add_link(a, unet.hosts["b"], "eth0", "eth0")
+    mine = [subprocess.Popen(["sh", "-c", "exit %d" % (7 + i)]) for i in range(3)]
+    try:
+        # exited, not yet waited for by their owner
+        until(lambda: all(p.pid in zombie_children() for p in mine))
+        asyncio.run(a.async_delete())
+        asyncio.run(unet.async_delete())
+        cleanup_current()
+        got = [p.wait(10) for p in mine]
+        assert got == [7, 8, 9], "the owner lost its children's status: %s" % got
+        assert not zombie_children(), "teardown left zombies: %s" % zombie_children()
+    finally:
+        for p in mine:
+            if p.returncode is None:
+                p.wait()
+
+
 def scenario_child_number_reused():
-    """A node's namespace process is reaped by a sweep of the worker and
+    """A node's namespace process is reaped behind the node's back and
     the number goes to the worker's next child: the node's cleanup
     leaves that child alone."""
     unet = topology()
@@ -251,7 +416,7 @@ def scenario_child_number_reused():
         leader = a.pid
         assert a.p.pid == leader
         a.p.kill()
-        until(lambda: os.waitpid(-1, os.WNOHANG)[0] == leader)
+        until(lambda: os.waitpid(leader, os.WNOHANG)[0] == leader)
         set_next_pid(leader)
         child = subprocess.Popen(["sleep", "300"])
         assert child.pid == leader
@@ -381,6 +546,8 @@ SCENARIOS = {
     "nested_teardown": scenario_nested_teardown,
     "list_daemons_pidfiles": scenario_list_daemons_pidfiles,
     "kill_daemons": scenario_kill_daemons,
+    "commands_enter_held_namespaces": scenario_commands_enter_held_namespaces,
+    "teardown_reaps_only_own": scenario_teardown_reaps_only_own,
 }
 
 

@@ -68,10 +68,26 @@ ALLOWED = {
     # the legacy probe it shows taking a stranger for the daemon, in a PID
     # namespace of its own
     "lib/test/test_ownedproc.py": "the legacy probe under test",
-    # OPEN, not allowed: the guest tells a running job by kill -0 of the
-    # job's PID number. The fix changes the guest image (a rootfs rebuild
-    # and new runner VMs), so it waits for that decision.
-    "vm/guest/topotest-vm-job": "OPEN: job liveness by PID number",
+}
+
+# A child is reaped by its owner alone: the Popen or the asyncio
+# transport that started it, or the holder of its pidfd. A sweep that
+# reaps any exited child takes the status from its owner, and the
+# owner's later wait by number reaches whatever process got the number
+# next.
+REAP_RULES = [
+    (
+        re.compile(r"\bos\.waitpid\(\s*(-1|0)\s*,"),
+        "waitpid() of any child",
+    ),
+    (re.compile(r"\bos\.wait[34]?\("), "wait() of any child"),
+    (re.compile(r"\bos\.waitid\(\s*os\.P_(ALL|PGID)\b"), "waitid() of any child"),
+]
+
+# The init of a PID namespace reaps every orphan in it, nobody else can
+REAP_ALLOWED = {
+    "munet/mutini.py": "init of its PID namespace",
+    "munet/mutestshare.py": "init of its PID namespace",
 }
 
 
@@ -97,17 +113,19 @@ def source_files():
                 yield path
 
 
-def violations():
+def violations(rules=None, allowed=None):
+    rules = RULES if rules is None else rules
+    allowed = ALLOWED if allowed is None else allowed
     found = []
     for path in sorted(source_files()):
         rel = os.path.relpath(path, TOPOTESTS)
-        if rel in ALLOWED or rel == "lib/test/test_owned_signals.py":
+        if rel in allowed or rel == "lib/test/test_owned_signals.py":
             continue
         with open(path, encoding="utf-8", errors="replace") as f:
             for number, line in enumerate(f, 1):
                 if line.lstrip().startswith("#"):
                     continue
-                for rule, why in RULES:
+                for rule, why in rules:
                     if rule.search(line):
                         found.append("%s:%d: %s: %s" % (rel, number, why, line.strip()))
     return found
@@ -146,6 +164,75 @@ def test_no_signal_to_a_process_not_held():
         "node.claim_process() or node.claim_pidfile() (munet/ownedproc.py):\n%s"
         % (len(found), "\n".join(found))
     )
+
+
+def test_reap_rules_catch_the_sweeps():
+    "Each sweep that reaped other owners' children is caught."
+    seen = [
+        "wpid, status = os.waitpid(-1, os.WNOHANG)",
+        "os.waitpid(0, 0)",
+        "status = os.wait()",
+        "idobj = os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG)",
+    ]
+    for line in seen:
+        assert any(rule.search(line) for rule, _ in REAP_RULES), line
+    for line in [
+        "os.waitpid(cid, 0)",
+        "res = os.waitid(os.P_PIDFD, self.pidfd, os.WEXITED | os.WNOHANG)",
+    ]:
+        assert not any(rule.search(line) for rule, _ in REAP_RULES), line
+
+
+def test_no_reap_of_a_child_not_owned():
+    found = violations(REAP_RULES, REAP_ALLOWED)
+    assert not found, (
+        "%d places reap children they do not own, let the owner reap it "
+        "(Popen.wait(), asyncio, OwnedProcess.reap()):\n%s"
+        % (len(found), "\n".join(found))
+    )
+
+
+# The guest's job states in a mount namespace of our own, a tmpfs on
+# /run and /tmp: a job that ended and whose number now names another
+# process, then a job that runs. The job holds the job lock for its life.
+VM_JOB_STATES = r"""
+set -eu
+mount -t tmpfs tmpfs /run
+mount -t tmpfs tmpfs /tmp
+mkdir -p /tmp/.topotest-vm
+state() { bash "$JOB" status 0 | sed -n '1s/^topotest-vm-job: \([a-z]*\).*/\1/p'; }
+sleep 300 > /dev/null &
+echo $! > /run/topotest-vm-job.pid
+echo 0 > /tmp/.topotest-vm/rc
+echo "ended $(state)"
+rm -f /run/topotest-vm-job.pid /tmp/.topotest-vm/rc
+(exec 8> /run/topotest-vm-job.running && flock 8 && exec sleep 300) > /dev/null &
+while flock -n /run/topotest-vm-job.running true; do sleep 0.01; done
+echo "running $(state)"
+kill $(jobs -rp)
+"""
+
+
+def test_vm_job_state_by_lock():
+    "The guest tells a running job by the lock the job holds, not by a number."
+    job = os.path.join(TOPOTESTS, "vm", "guest", "topotest-vm-job")
+    argv = ["unshare", "--mount", "--propagation", "private"]
+    if os.geteuid() != 0:
+        argv[1:1] = ["--user", "--map-root-user"]
+    if not shutil.which("unshare") or not shutil.which("flock"):
+        pytest.skip("no unshare(1) or flock(1)")
+    r = subprocess.run(
+        argv + ["bash", "-c", VM_JOB_STATES],
+        env=dict(os.environ, JOB=job),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    states = dict((line.split() + [""])[:2] for line in r.stdout.splitlines())
+    assert states["ended"] == "done", "an ended job taken as running: %s" % states
+    assert states["running"] == "running", "a running job not seen: %s" % states
 
 
 # vm/run.sh with QEMU and virtiofsd standing in: QEMU reports the guest
