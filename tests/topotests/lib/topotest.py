@@ -1876,10 +1876,15 @@ class Router(Node):
         FRR daemon is the process holding the lock on its own instance's
         pidfile (lib/pid_output.c), so neither a `vtysh -d bgpd` nor
         another instance passes for it. snmpd and snmptrapd do not lock
-        theirs and are claimed by program. A pidfile whose PID is not (any
-        more) the router's daemon is removed: once the daemon is reaped,
-        any process on the machine may get its number."""
+        theirs and are claimed by program.
+
+        A pidfile is removed only when it is stale for sure: it names a PID,
+        no process holds a lock on it, and that PID is not the daemon. An
+        empty one, or one a process holds, is a daemon starting
+        (lib/pid_output.c creates the file, locks it, then writes its PID)
+        and is left alone."""
         ret = []
+        stale = []
         for pidfile in self.read_pidfiles("/var/run/%s/*.pid" % self.routertype):
             name = os.path.basename(pidfile.path)[:-4]
             # ospfd-1 for instance 1 of ospfd
@@ -1888,14 +1893,30 @@ class Router(Node):
                 proc = self.claim_process(pidfile.pid, program)
             else:
                 proc = self.claim_locked(pidfile)
-            pidfile = pidfile.path
-            if proc is None:
-                logger.warning(
-                    "%s: %s exited leaving pidfile %s", self.name, name, pidfile
-                )
-                self.cmd("rm -f -- " + pidfile)
-            else:
+            if proc is not None:
                 ret.append((name, proc))
+            elif pidfile.pid is not None and not pidfile.holder:
+                logger.warning(
+                    "%s: %s exited leaving pidfile %s", self.name, name, pidfile.path
+                )
+                stale += [pidfile.path, "%d:%d" % pidfile.ident]
+            else:
+                logger.debug(
+                    "%s: %s is starting, pidfile %s left", self.name, name, pidfile.path
+                )
+        if stale:
+            # only the very files read: a daemon started since made a new one
+            self.cmd_status(
+                [
+                    "sh",
+                    "-c",
+                    'while [ $# -gt 1 ]; do [ "$(stat -c %d:%i -- "$1")" = "$2" ] '
+                    '&& rm -f -- "$1"; shift 2; done',
+                    "sh",
+                ]
+                + stale,
+                warn=False,
+            )
         return ret
 
     def stopRouter(self, assertOnError=True):
@@ -2862,30 +2883,37 @@ class Router(Node):
         return ""
 
     def killRouterDaemons(self, daemons, wait=True, assertOnError=True):
-        """SIGKILL the daemons named in daemons (with their instances),
-        wait until they exited if wait, and remove their pidfiles. The
-        daemons without a pidfile are returned as not running."""
-        errors = ""
-        rc, present, _ = self.cmd_status(
-            "ls -1 /var/run/%s/*.pid" % self.routertype, warn=False
-        )
-        daemonsNotRunning = [d for d in daemons if rc or d not in present]
+        """SIGKILL the daemons named in daemons, a name for all its instances
+        (ospfd) or one instance (ospfd-1), wait until they exited if wait,
+        and remove their pidfiles. Returns the core check's errors (with
+        wait), and the names no daemon was killed for as not running. The
+        core check runs also when a daemon had exited before (a crash)."""
+
+        def asked(name, d):
+            return name == d or name.startswith(d + "-")
+
         killed = []
         for name, proc in self.listDaemons():
-            if not any(name == d or name.startswith(d + "-") for d in daemons):
+            if not any(asked(name, d) for d in daemons):
                 continue
             logger.debug("{}: killing {}".format(self.name, name))
-            proc.signal(signal.SIGKILL)
-            killed.append((name, proc))
+            if proc.running() and proc.signal(signal.SIGKILL):
+                killed.append((name, proc))
+            else:
+                logger.info("%s: %s exited before it was killed", self.name, name)
         for name, proc in killed:
             while wait and not proc.wait(2):
                 logger.info("%s: %s did not exit, killing it again", self.name, name)
                 proc.signal(signal.SIGKILL)
             self.cmd("rm -f -- /var/run/{}/{}.pid".format(self.routertype, name))
-        if wait and killed:
+        errors = ""
+        if wait:
             errors = self.checkRouterCores(reportOnce=True)
             if assertOnError and len(errors) > 0:
                 assert "Errors found - details follow:" == 0, errors
+        daemonsNotRunning = [
+            d for d in daemons if not any(asked(name, d) for name, _ in killed)
+        ]
         if len(daemonsNotRunning) > 0:
             errors = errors + "Daemons are not running", daemonsNotRunning
 
