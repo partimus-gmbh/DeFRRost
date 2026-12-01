@@ -146,6 +146,7 @@ from irb_mh_common import (
 )
 from irb_wire_common import (
     ASN,
+    LEAF_ADDR,
     arp_nd,
     check_rd,
     check_session,
@@ -603,16 +604,10 @@ def check_hm_routers(leaf, router):
     return None
 
 
-def test_host_router_flag_of_two_sources():
-    """A locally active host's R is its own, whatever the ES peer's route
-    says. hm is learnt by both leaves, and towards leaf2 it answers as a
-    router (IPv6 forwarding on its bond while leaf2 asks), so leaf2's
-    routes carry R and leaf1's do not. Each leaf gets the other's routes
-    as sync routes: leaf1's kernel entries, its zebra entries and its own
-    (not proxy) routes keep R 0, leaf2's keep R 1. leaf1's entries then go
-    locally inactive: leaf1 has hm only from leaf2's routes, takes leaf2's
-    R for zebra and the kernel and sends its proxy routes with it."""
-    tgen = _tgen()
+def two_sources(tgen, body):
+    """hm learnt by both leaves, as a host by leaf1 and as a router by leaf2
+    (IPv6 forwarding on its bond while leaf2 asks), then body(tgen, leaf1,
+    leaf2, dev). Both leaves learn hm as a host again afterwards."""
     leaf1, leaf2 = tgen.gears["leaf1"], tgen.gears["leaf2"]
     hm = tgen.gears["hm"]
     dev = "vlan%d" % ES_VNI
@@ -621,7 +616,26 @@ def test_host_router_flag_of_two_sources():
     for leaf in (leaf1, leaf2):
         topotest.neigh_reachable_time(leaf, ms=600000, devs=[dev])
     try:
-        _host_router_flag_of_two_sources(tgen, leaf1, leaf2, hm, dev)
+        hm_speaks(tgen, "leaf1")
+        expect(check_hm_routers, leaf1, False)
+        hm.cmd_raises("sysctl -w net.ipv6.conf.%s.forwarding=1" % HM_BOND)
+        # leaf2's entries may be reachable from an earlier test: stale ones
+        # are probed on the next ping, and hm's answers carry R now
+        for ip in (HM_IP6, HM_LL):
+            leaf2.run("ip neigh change %s dev %s nud stale" % (ip, dev))
+        hm_speaks(tgen, "leaf2")
+        # both leaves have hm locally active, each from the NAs it got
+        for ip in (HM_IP, HM_IP6, HM_LL):
+            expect(check_zebra_host, leaf1, ES_VNI, ip, active=True)
+        expect(check_hm_routers, leaf2, True)
+        expect(check_hm_routers, leaf1, False)
+        state["hm"] = {"leaf1": False, "leaf2": False}
+        state["hm_router"] = {"leaf2"}
+        check_state()
+        # the other leaf's route did not move either in the meantime
+        assert check_hm_routers(leaf1, False) is None
+        assert check_hm_routers(leaf2, True) is None
+        body(tgen, leaf1, leaf2, dev)
     finally:
         hm.cmd_raises("sysctl -w net.ipv6.conf.%s.forwarding=0" % HM_BOND)
         for leaf in (leaf1, leaf2):
@@ -638,23 +652,19 @@ def test_host_router_flag_of_two_sources():
         expect(check_hm_routers, leaf, False)
 
 
-def _host_router_flag_of_two_sources(tgen, leaf1, leaf2, hm, dev):
-    hm_speaks(tgen, "leaf1")
-    expect(check_hm_routers, leaf1, False)
-    hm.cmd_raises("sysctl -w net.ipv6.conf.%s.forwarding=1" % HM_BOND)
-    hm_speaks(tgen, "leaf2")
-    # both leaves have hm locally active, each from the NAs it got
-    for ip in (HM_IP, HM_IP6, HM_LL):
-        expect(check_zebra_host, leaf1, ES_VNI, ip, active=True)
-    expect(check_hm_routers, leaf2, True)
-    expect(check_hm_routers, leaf1, False)
-    state["hm"] = {"leaf1": False, "leaf2": False}
-    state["hm_router"] = {"leaf2"}
-    check_state()
-    # the other leaf's route did not move either in the meantime
-    assert check_hm_routers(leaf1, False) is None
-    assert check_hm_routers(leaf2, True) is None
+def test_host_router_flag_of_two_sources():
+    """A locally active host's R is its own, whatever the ES peer's route
+    says. hm is learnt by both leaves, and towards leaf2 it answers as a
+    router, so leaf2's routes carry R and leaf1's do not. Each leaf gets
+    the other's routes as sync routes: leaf1's kernel entries, its zebra
+    entries and its own (not proxy) routes keep R 0, leaf2's keep R 1.
+    leaf1's entries then go locally inactive: leaf1 has hm only from
+    leaf2's routes, takes leaf2's R for zebra and the kernel and sends its
+    proxy routes with it."""
+    two_sources(_tgen(), _host_router_flag_of_two_sources)
 
+
+def _host_router_flag_of_two_sources(tgen, leaf1, leaf2, dev):
     # leaf1's entries go stale: leaf1 has hm only from leaf2's routes now
     for ip in (HM_IP, HM_IP6, HM_LL):
         leaf1.cmd_raises("ip neigh change %s dev %s nud stale" % (ip, dev))
@@ -662,6 +672,114 @@ def _host_router_flag_of_two_sources(tgen, leaf1, leaf2, hm, dev):
     expect(check_hm_routers, leaf1, True)
     state["hm"] = {"leaf1": True, "leaf2": False}
     state["hm_router"] = {"leaf1", "leaf2"}
+    check_state()
+
+
+def first_hm_announcements(leaf, since):
+    """{IP: ARP/ND flags} of the first announcement of each of hm's IPv6
+    MAC/IP routes leaf sent after the mark since, None for a route without
+    an ARP/ND community."""
+    first = {}
+    for u, _ in peer["exabgp"].updates(LEAF_ADDR[leaf], since):
+        if not u["announce"]:
+            continue
+        nds = [
+            ec[2]
+            for ec in wire.ext_communities(u["attrs"][wire.EXT_COMMUNITIES][1])
+            if ec[:2] == bytes([0x06, 0x08])
+        ]
+        for r in u["announce"]:
+            if r["type"] != wire.MACIP or r["mac"] != HM_MAC:
+                continue
+            if r["ip"] in (HM_IP6, HM_LL) and r["ip"] not in first:
+                first[r["ip"]] = nds[0] if nds else None
+    return first
+
+
+def check_first_proxy_routes(leaf, since, flags):
+    """leaf's first announcements of hm's IPv6 routes after the mark since
+    carry the ARP/ND flags flags."""
+    first = first_hm_announcements(leaf, since)
+    if set(first) != {HM_IP6, HM_LL}:
+        return "%s announced only %s of hm's IPv6 routes since the mark" % (
+            leaf,
+            first,
+        )
+    bad = {ip: f for ip, f in first.items() if f != flags}
+    if bad:
+        return "%s's first announcements carry the ARP/ND flags %s, expected %s" % (
+            leaf,
+            bad,
+            flags,
+        )
+    return None
+
+
+# ZEBRA_MACIP_ARP_ND_ROUTER of lib/zclient.h, the R zebra hands bgpd
+ZAPI_ARP_ND_ROUTER = 0x02
+
+
+def zebra_log(leaf):
+    return leaf.run("cat %s/zebra.log" % leaf.gearlogdir).splitlines()
+
+
+def check_first_sends(leaf, since, router):
+    """The first MAC/IP route of each of hm's IPv6 addresses that leaf's
+    zebra hands its bgpd after the log line since carries R router (debug
+    zebra vxlan logs each as "Send MACIP Add")."""
+    first = {}
+    for line in zebra_log(leaf)[since:]:
+        m = re.search(
+            r"Send MACIP Add .*arp-nd (0x[0-9a-f]+) .*MAC (\S+) IP (\S+) ", line
+        )
+        if m and m.group(2) == HM_MAC and m.group(3) in (HM_IP6, HM_LL):
+            first.setdefault(m.group(3), int(m.group(1), 16))
+    if set(first) != {HM_IP6, HM_LL}:
+        return "%s's zebra sent only %s of hm's IPv6 routes" % (leaf.name, first)
+    bad = {
+        ip: hex(nd)
+        for ip, nd in first.items()
+        if bool(nd & ZAPI_ARP_ND_ROUTER) != router
+    }
+    if bad:
+        return "%s's zebra first sent %s, expected R %s" % (leaf.name, bad, router)
+    return None
+
+
+def test_host_router_flag_after_kernel_delete():
+    """The same two sources, and the kernel deletes leaf1's entries of hm:
+    leaf1 has hm only from leaf2's routes then, so the first proxy routes
+    it sends already carry leaf2's R, and so do the entries zebra writes
+    back to the kernel. A kernel change of only R on a stale entry is
+    repaired by zebra: the R of the entry is the ES peer's while leaf1 has
+    hm only from the peer's routes."""
+    two_sources(_tgen(), _host_router_flag_after_kernel_delete)
+
+
+def _host_router_flag_after_kernel_delete(tgen, leaf1, leaf2, dev):
+    since = peer["exabgp"].mark(LEAF_ADDR["leaf1"])
+    log_since = len(zebra_log(leaf1))
+    for ip in (HM_IP, HM_IP6, HM_LL):
+        leaf1.cmd_raises("ip neigh del %s dev %s" % (ip, dev))
+    for ip in (HM_IP, HM_IP6, HM_LL):
+        expect(check_zebra_host, leaf1, ES_VNI, ip, active=False, count=60)
+    # zebra's first proxy route already has the peer's R, so has the wire's
+    expect(check_first_sends, leaf1, log_since, True)
+    proxy_r = wire.ND_ROUTER | wire.ND_OVERRIDE | wire.ND_PROXY
+    expect(check_first_proxy_routes, "leaf1", since, proxy_r)
+    expect(check_hm_routers, leaf1, True)
+    state["hm"] = {"leaf1": True, "leaf2": False}
+    state["hm_router"] = {"leaf1", "leaf2"}
+    check_state()
+
+    # only the kernel's R changes, the entries stay stale
+    for ip in (HM_IP6, HM_LL):
+        leaf1.cmd_raises(
+            "ip neigh change %s dev %s lladdr %s nud stale" % (ip, dev, HM_MAC)
+        )
+    for ip in (HM_IP6, HM_LL):
+        expect(check_zebra_host, leaf1, ES_VNI, ip, active=False)
+    expect(check_hm_routers, leaf1, True)
     check_state()
 
 
