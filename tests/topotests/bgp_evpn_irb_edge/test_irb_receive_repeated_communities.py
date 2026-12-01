@@ -20,10 +20,13 @@ routes, the communities of a list in the order given.
   capabilities." Two equal ones are several too. The route itself keeps
   the communities as received, and a route reflector sends them on as
   received: leaf1 and the spine reflect the injector's ES route to
-  leaf2. leaf2's ES 1 (es_bond()) gets an ES peer
-  at 10.20.1.9 from an injected ES route. zebra implements only the
-  preference algorithm, so an ES peer on algorithm 0 makes leaf2 non-DF
-  on the segment, as a peer without any DF Election community does.
+  leaf2. A reflector that merges two paths of the route into one
+  attribute (bgp bestpath as-path multipath-relax as-set) sends the
+  selected path's DF Election communities with their number. leaf2's ES
+  1 (es_bond()) gets an ES peer at 10.20.1.9 from an injected ES route.
+  zebra implements only the preference algorithm, so an ES peer on
+  algorithm 0 makes leaf2 non-DF on the segment, as a peer without any
+  DF Election community does.
 - MAC Mobility (RFC 7432 7.7 and 15): the RFC says nothing about several
   on one route. The first on the wire counts, as RFC 9047 3.2 and RFC
   9135 8.1 say for their communities, and the others are neither stored
@@ -301,34 +304,40 @@ def test_equal_df_elections():
     expect(check_df, leaf2, True, count=60)
 
 
-def reflector_peers(tgen):
-    """The injector at INJ_IP and the recorder at RECORDER_IP as route
-    reflector clients of leaf1, each an ExaBGP in the spine's namespace.
-    The injector announces routes to leaf1 only. leaf1 reflects them to
-    the recorder and to the spine, the spine to leaf2."""
+def reflector_peers(tgen, injectors=(INJ_IP,), tag="rr"):
+    """Injectors at the addresses injectors and the recorder at
+    RECORDER_IP as route reflector clients of leaf1, each an ExaBGP in the
+    spine's namespace, their files named after tag. The injectors
+    announce routes to leaf1 only. leaf1 reflects them to the recorder and
+    to the spine, the spine to leaf2."""
     spine, leaf1 = tgen.gears["spine"], tgen.gears["leaf1"]
-    spine.cmd_raises("ip addr add %s/24 dev spine-eth0" % RECORDER_IP)
+    for ip in injectors + (RECORDER_IP,):
+        if ip != INJ_IP:
+            spine.cmd_raises("ip addr replace %s/24 dev spine-eth0" % ip)
     lines = ["configure terminal", "router bgp 65000"]
-    for ip in (INJ_IP, RECORDER_IP):
+    for ip in injectors + (RECORDER_IP,):
         lines += [
             " neighbor %s remote-as 65000" % ip,
             " neighbor %s passive" % ip,
             " neighbor %s timers 3 10" % ip,
         ]
     lines.append(" address-family l2vpn evpn")
-    for ip in (INJ_IP, RECORDER_IP):
+    for ip in injectors + (RECORDER_IP,):
         lines += [
             "  neighbor %s activate" % ip,
             "  neighbor %s route-reflector-client" % ip,
         ]
     config(leaf1, "\n".join(lines))
-    injector = exabgp6_peer.Peer(
-        spine, tgen.logdir, "exabgp6-rr-inject", INJ_IP, [LEAF1_IP]
-    )
+    peers = [
+        exabgp6_peer.Peer(
+            spine, tgen.logdir, "exabgp6-%s-inject%d" % (tag, i), ip, [LEAF1_IP]
+        )
+        for i, ip in enumerate(injectors)
+    ]
     recorder = exabgp6_peer.Peer(
-        spine, tgen.logdir, "exabgp6-rr-record", RECORDER_IP, [LEAF1_IP]
+        spine, tgen.logdir, "exabgp6-%s-record" % tag, RECORDER_IP, [LEAF1_IP]
     )
-    return injector, recorder
+    return peers, recorder
 
 
 def check_reflected_dfs(recorder, n):
@@ -365,7 +374,7 @@ def test_equal_df_elections_reflected():
     tgen = _tgen()
     leaf2 = tgen.gears["leaf2"]
     stop_injector()
-    injector, recorder = reflector_peers(tgen)
+    (injector,), recorder = reflector_peers(tgen)
     try:
         recorder.start()
         injector.start(
@@ -385,6 +394,80 @@ def test_equal_df_elections_reflected():
     finally:
         injector.stop()
         recorder.stop()
+
+
+# a second injector, a route reflector client of leaf1 like the first
+INJ2_IP = "10.20.1.7"
+
+
+def check_es_multipath(leaf, n):
+    """leaf has two paths of the reflected ES route of ES 1, one selected
+    and the other a multipath, each with n DF Election communities."""
+    rd = INJ_RD % 5
+    out = leaf.vtysh_cmd("show bgp l2vpn evpn route rd %s json" % rd, isjson=True)
+    table = out.get(rd, out)
+    for prefix, r in table.items():
+        if not isinstance(r, dict) or not prefix.startswith("[4]"):
+            continue
+        paths = [p[0] if isinstance(p, list) else p for p in r.get("paths", [])]
+        kinds = sorted(
+            "best" if p.get("bestpath") else "multipath" if p.get("multipath") else "-"
+            for p in paths
+        )
+        dfs = [
+            p.get("extendedCommunity", {}).get("string", "").count("DF: ")
+            for p in paths
+        ]
+        if kinds != ["best", "multipath"] or dfs != [n, n]:
+            return "%s: ES route paths %s with DF Election counts %s" % (
+                leaf.name,
+                kinds,
+                dfs,
+            )
+        return None
+    return "%s: no ES route under %s" % (leaf.name, rd)
+
+
+def test_equal_df_elections_multipath():
+    """bgp bestpath as-path multipath-relax as-set on leaf1 and two
+    injectors that send the same ES route: leaf1 selects one path and
+    takes the other as multipath, and reflects the attribute it builds of
+    both. The DF Election communities in it are those of the selected
+    path with their number: two equal ones on both paths go out as two,
+    leaf2 reads algorithm 0 without preference and is non-DF. One on each
+    path (preference 100) goes out as one, not as two summed across the
+    paths: leaf2 reads preference 100 and is DF."""
+    tgen = _tgen()
+    leaf1, leaf2 = tgen.gears["leaf1"], tgen.gears["leaf2"]
+    stop_injector()
+    config(
+        leaf1,
+        "configure terminal\nrouter bgp 65000\n"
+        " bgp bestpath as-path multipath-relax as-set",
+    )
+    injectors, recorder = reflector_peers(tgen, (INJ_IP, INJ2_IP), "mp")
+    try:
+        recorder.start()
+        cases = (
+            ([[DF_ALG_PREF, 300], [DF_ALG_PREF, 300]], "service-carving", 0, False),
+            ([[DF_ALG_PREF, 100]], "preference", 100, True),
+        )
+        for dfs, alg, pref, df in cases:
+            for injector in injectors:
+                injector.start(ead_routes(RR_VTEP) + [es_route(dfs, RR_VTEP)])
+            expect(check_es_multipath, leaf1, len(dfs), count=60)
+            expect(check_reflected_dfs, recorder, len(dfs), count=60)
+            expect(check_path_dfs, leaf2, len(dfs), count=60)
+            expect(check_es_peer, leaf2, alg, pref, RR_VTEP, count=60)
+            expect(check_df, leaf2, df, count=60)
+    finally:
+        for peer_ in injectors + [recorder]:
+            peer_.stop()
+        config(
+            leaf1,
+            "configure terminal\nrouter bgp 65000\n"
+            " no bgp bestpath as-path multipath-relax",
+        )
 
 
 def test_es_route_after_ead_routes():
