@@ -1115,6 +1115,57 @@ def test_mgmtd_own_file_read_error(tgen):
     assert {MODULE: services(r1)} == EXPECTED
 
 
+CONTROL_BYTES = ["\f\n", "\v\n"]
+
+
+def test_section_control_bytes(tgen):
+    """A section of a form feed or a vertical tab is no empty section (JSON
+    white space is space, tab, LF and CR): behind the replace divider over
+    running T10 the dry run, vtysh -f, a reload, the MD-CLI's load replace
+    and mgmtd's own file refuse it, and T10 stays."""
+    r1 = tgen.gears["r1"]
+    text = text_part(r1)
+    path = "/tmp/control.conf"
+    load = "/tmp/control.json"
+    try:
+        for byte in CONTROL_BYTES:
+            write_file(r1, path, text + "\n" + REPLACE_DIVIDER + "\n" + byte)
+            status, out = vtysh_status(r1, "-C -f " + path)
+            assert status != 0, (repr(byte), out)
+            for cmd in ("vtysh -f " + path, RELOAD + " --reload " + path):
+                r1.cmd("rm -f %s.yang-rejected" % path)
+                status, out, err = r1.net.cmd_status(cmd, warn=False)
+                assert status != 0, (cmd, repr(byte), out + err)
+                assert {MODULE: services(r1)} == EXPECTED, (cmd, repr(byte))
+                assert {MODULE: services(r1, "candidate")} == EXPECTED, (
+                    cmd,
+                    repr(byte),
+                )
+            write_file(r1, load, byte)
+            status, out = vtysh_status(
+                r1,
+                "-c '/!md-cli' -c 'edit-config exclusive' -c 'load replace %s'"
+                " -c 'compare' -c 'quit-config'" % load,
+            )
+            assert "%" in out, (repr(byte), out)
+            assert {MODULE: services(r1)} == EXPECTED, repr(byte)
+
+        # mgmtd's own file: refused and kept aside at the start
+        write_file(r1, MGMTD_CONF, "!\n" + REPLACE_DIVIDER + "\n" + CONTROL_BYTES[0])
+        r1.cmd("rm -f %s.yang-rejected" % MGMTD_CONF)
+        restart(tgen)
+        kept = r1.cmd("cat %s.yang-rejected" % MGMTD_CONF)
+        assert kept == REPLACE_DIVIDER + "\n" + CONTROL_BYTES[0], repr(kept)
+        assert {MODULE: services(r1)} == EXPECTED
+    finally:
+        r1.cmd(
+            "rm -f %s %s.yang-rejected %s %s %s.yang-rejected"
+            % (path, path, load, MGMTD_CONF, MGMTD_CONF)
+        )
+    restart(tgen)
+    assert {MODULE: services(r1)} == EXPECTED
+
+
 def test_frr_reload(tgen):
     """frr-reload.py compares the YANG section as data and loads a changed
     one, an object the file no longer has is removed, and a reload of one
