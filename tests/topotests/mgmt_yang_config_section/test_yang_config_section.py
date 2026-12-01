@@ -1166,6 +1166,44 @@ def test_section_control_bytes(tgen):
     assert {MODULE: services(r1)} == EXPECTED
 
 
+def test_frr_reload_c_locale(tgen):
+    """frr-reload in the C locale with Python's UTF-8 mode off keeps the
+    bytes of the section: a section with a literal non-ASCII string loads,
+    a refused one with UTF-8 text and a byte that is no UTF-8 is kept in
+    the sidecar byte for byte."""
+    r1 = tgen.gears["r1"]
+    text = text_part(r1).encode()
+    path = "/tmp/locale.conf"
+    reload = "LC_ALL=C PYTHONUTF8=0 %s --reload %s" % (RELOAD, path)
+    data = copy(EXPECTED)
+    data["frr-test-config:frr-test-config"] = {"test-value": "caf\u00e9"}
+    section = json.dumps(data, indent=2, ensure_ascii=False).encode() + b"\n"
+    assert b"caf\xc3\xa9" in section
+    try:
+        write_bytes(r1, path, text + b"\n" + REPLACE_DIVIDER.encode() + b"\n" + section)
+        status, out, err = r1.net.cmd_status(reload, warn=False)
+        assert status == 0, out + err
+        value = datastore(r1, "running", TEST_ROOT)
+        value = value.get("frr-test-config:frr-test-config", {}).get("test-value")
+        assert value == "caf\u00e9", value
+
+        bad = section.replace(b'"T10"', b'"T10\xff"')
+        assert bad != section
+        write_bytes(r1, path, text + b"\n" + REPLACE_DIVIDER.encode() + b"\n" + bad)
+        r1.cmd("rm -f %s.yang-rejected" % path)
+        status, out, err = r1.net.cmd_status(reload, warn=False)
+        assert status != 0, out + err
+        first = r1.cmd("head -1 %s.yang-rejected" % path).strip()
+        assert first == REPLACE_DIVIDER, (first, out + err)
+        assert same_bytes(r1, "tail -n +2 %s.yang-rejected" % path, bad), r1.cmd(
+            "cat -v %s.yang-rejected" % path
+        )
+    finally:
+        r1.cmd("rm -f %s %s.yang-rejected /tmp/section.bin" % (path, path))
+        configure(r1, EXPECTED)
+        edit_ok(r1, "remove", TEST_ROOT + "/test-value")
+
+
 def test_frr_reload(tgen):
     """frr-reload.py compares the YANG section as data and loads a changed
     one, an object the file no longer has is removed, and a reload of one
