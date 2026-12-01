@@ -76,7 +76,11 @@ of bgp_evpn_irb_edge/irb_wire_common.py. What a route must be here:
   peer's proxy routes carry that R.
 - A host both leaves have learnt is backed by the ES peer: zebra marks
   the kernel's entry as peer-synced (an extended neighbor flag). zebra
-  writes the mark again when the kernel's entry loses it, once.
+  writes the mark again when the kernel's entry loses it, once, and
+  clears it when no ES peer backs the entry any more. The mark is zebra's
+  only there: on the entry of a host no ES peer backs it is another
+  program's (upstream Linux has the bit as its externally validated
+  flag), and zebra leaves it and the entry alone.
 - A host's R on its own leaf is what its neighbor advertisements say
   while it is locally active there, whatever R the ES peer's route of it
   carries. A leaf that has the host only from the peer's routes (locally
@@ -118,6 +122,7 @@ from irb_mh_common import (
     ES_IF,
     ESI,
     HM_BOND,
+    HOSTS,
     HM_IP,
     HM_IP6,
     HM_MAC,
@@ -126,7 +131,9 @@ from irb_mh_common import (
     LEAVES,
     VLL,
     VNIS,
+    access_port,
     base_dataplane,
+    check_bgp_up,
     case_convergence,
     check_es,
     check_es_both,
@@ -998,6 +1005,126 @@ def _kernel_peer_sync_flag_repaired(tgen, leaf1, leaf2, dev):
     for ip in ips:
         assert check_peer_sync(tgen, leaf1, dev, ip) is None
         assert check_zebra_host(leaf1, ES_VNI, ip, active=True) is None
+    check_state()
+
+
+def check_marks(tgen, leaf, dev, ips, mark, since, writes):
+    """leaf's kernel entries of ips on dev have the extended flag as mark
+    says, and zebra wrote each entry writes times after the log line
+    since."""
+    for ip in ips:
+        got = kernel_peer_sync(tgen, leaf, dev, ip)
+        if got is not mark:
+            return "%s %s %s: kernel flag %s, expected %s" % (
+                leaf.name,
+                dev,
+                ip,
+                got,
+                mark,
+            )
+    return check_sync_installs(leaf, since, ips, writes)
+
+
+def check_marks_read(leaf, since, ips):
+    """leaf's zebra read a kernel entry with the extended flag for each of
+    ips after the log line since (debug zebra vxlan logs the flag of each
+    entry it reads as "peer_sync")."""
+    log = zebra_log(leaf)[since:]
+    for ip in ips:
+        seen = r"Add/Update neighbor %s MAC .* peer_sync -> L2-VNI" % re.escape(ip)
+        if not any(re.search(seen, line) for line in log):
+            return "%s: zebra has not read a marked entry of %s" % (leaf.name, ip)
+    return None
+
+
+# a leaf's session to the route reflector shut down ("") or not ("no ")
+RR_SESSION = "configure terminal\nrouter bgp %d\n %%sneighbor %s shutdown\n" % (
+    ASN,
+    LEAF_LO["spine"],
+)
+
+
+def test_kernel_peer_sync_flag_cleared_without_peer():
+    """The same entries of leaf1, and leaf2's routes are withdrawn (its
+    session to the route reflector is shut down): no ES peer backs leaf1's
+    entries any more. Once the hold time of a peer's entry is over, zebra
+    writes each of the kernel's entries without its mark, once, and they
+    stay hm's, locally active. Skipped on a kernel that cannot store the
+    flag."""
+    tgen = _tgen()
+    need_kernel_mark(tgen)
+    two_sources(tgen, _kernel_peer_sync_flag_cleared)
+
+
+def _kernel_peer_sync_flag_cleared(tgen, leaf1, leaf2, dev):
+    ips = (HM_IP, HM_IP6)
+    for ip in ips:
+        expect(check_peer_sync, tgen, leaf1, dev, ip)
+    # an entry the peer no longer backs is held 1 s, not 18 minutes
+    config(leaf1, "configure terminal\nevpn mh neigh-holdtime 1\n")
+    try:
+        since = len(zebra_log(leaf1))
+        config(leaf2, RR_SESSION % "")
+        for ip in ips:
+            expect(check_marks, tgen, leaf1, dev, (ip,), False, since, 1, count=60)
+        for ip in ips:
+            assert check_zebra_host(leaf1, ES_VNI, ip, active=True) is None
+        # the kernel's echo of the write without the mark starts no other
+        holds(check_marks, tgen, leaf1, dev, ips, False, since, 1, seconds=3)
+    finally:
+        config(leaf2, RR_SESSION % "no ")
+        config(leaf1, "configure terminal\nno evpn mh neigh-holdtime 1\n")
+    expect(check_bgp_up, tgen, count=60)
+    expect(check_es_both, tgen, count=60)
+
+
+def test_kernel_mark_of_another_writer_kept():
+    """h1 is single-homed on leaf1 in VLAN 200: no ES peer backs leaf1's
+    entries of it, so zebra keeps no mark on them. Another program marks
+    the kernel's entries (the same MAC, state and R written again with the
+    extended flag): zebra reads the marked entries, the mark stays and
+    zebra writes neither entry. The entries then go stale with the mark, a
+    change of the neighbor that zebra takes up: the mark stays and zebra
+    still writes neither. h1's port leaves the bridge again afterwards.
+    Skipped on a kernel that cannot store the flag."""
+    tgen = _tgen()
+    need_kernel_mark(tgen)
+    leaf1, h1 = tgen.gears["leaf1"], tgen.gears["h1"]
+    host = HOSTS["h1"]
+    vni = host["vni"]
+    dev = "vlan%d" % vni
+    ips = (host["ip"], host["ip6"])
+    mac = h1.cmd_raises("cat /sys/class/net/h1-eth0/address").strip()
+    # the entries stay REACHABLE until the test makes them stale
+    topotest.neigh_reachable_time(leaf1, ms=600000, devs=[dev])
+    access_port(leaf1, host["port"], vni)
+    try:
+        for gw in (vip(vni), vip6(vni)):
+            expect(ping, h1, gw)
+        for ip in ips:
+            expect(leaf_ping, leaf1, ip)
+            expect(check_zebra_host, leaf1, vni, ip, mac=mac, active=True)
+        since = len(zebra_log(leaf1))
+        assert check_marks(tgen, leaf1, dev, ips, False, since, 0) is None
+        for nud, active in (("reachable", True), ("stale", False)):
+            read_since = len(zebra_log(leaf1))
+            for ip in ips:
+                out = leaf1.cmd_raises("ip -j neigh show %s dev %s" % (ip, dev))
+                router = "router" in json.loads(out)[0]
+                answer = neigh_write(
+                    tgen, leaf1, dev, ip, mac, nud, router=router, mark=True
+                )
+                assert answer == 0, "%s %s: the kernel answers %d" % (dev, ip, answer)
+            expect(check_marks_read, leaf1, read_since, ips)
+            for ip in ips:
+                expect(check_zebra_host, leaf1, vni, ip, mac=mac, active=active)
+            holds(check_marks, tgen, leaf1, dev, ips, True, since, 0, seconds=3)
+    finally:
+        leaf1.cmd_raises("ip link set %s nomaster" % host["port"])
+        for ip in ips:
+            leaf1.run("ip neigh del %s dev %s" % (ip, dev))
+        topotest.neigh_reachable_time(leaf1, devs=[dev])
+    # h1's routes are withdrawn: the leaves send what they sent before
     check_state()
 
 
