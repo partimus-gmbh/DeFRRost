@@ -3530,12 +3530,9 @@ if __name__ == "__main__":
             print(msg, file=sys.stderr)
             log.error(msg)
             reload_ok = False
-        elif yang_section_changed(newconf, running, args.daemon) or (
-            newconf.yang_section and yang_section_handled(args.daemon)
-        ):
-            # a section the file has goes to mgmtd even when it equals
-            # running: mgmtd refuses it next to pending MD-CLI changes and
-            # validates it
+        elif yang_section_changed(newconf, running, args.daemon):
+            # only a changed section is part of the delta: an actual
+            # --reload sends every section to mgmtd (see there)
             # --test-reset prints input for vtysh -f, which loads the
             # section behind the divider and replaces with it
             if args.test_reset:
