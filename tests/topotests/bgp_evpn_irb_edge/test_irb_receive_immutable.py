@@ -22,7 +22,8 @@ level) does:
   into the kernel) is refused and the kernel gets the binding back
   (receive-state local-remote-immutable). The route zebra keeps owns the
   address, also after a learn on the peer's own MAC turned zebra's
-  neighbor local.
+  neighbor local. A learn on an IRB MAC of this node counts as
+  local-irb-mac and gives the kernel the binding back the same way.
 - Not done, a documented limit: RFC 9161 3.7 would also have the binding
   take the address from a host of this node that has it with another MAC
   and a higher MAC Mobility sequence. BGP selects per address by sequence
@@ -175,6 +176,10 @@ def received(leaf, ip):
         if m and m.group(2) == ip:
             macs.append(m.group(1))
     return macs
+
+
+def zebra_log(leaf):
+    return leaf.run("cat %s/zebra.log" % leaf.gearlogdir).splitlines()
 
 
 def forget(leaf, vni, *ips):
@@ -422,6 +427,59 @@ def test_same_mac_learn_keeps_immutable_binding():
         set_setting(leaf2, SETTING, None, "bridge-domain", 200)
         stop_injector()
         forget(leaf2, 200, h4, h6, j4, j6)
+
+
+def test_irb_mac_learn_keeps_immutable_binding():
+    """The same-MAC learn of a peer's I 1 binding, then a learn of the
+    address on leaf2's own anycast MAC of bridge domain 200: zebra refuses
+    it as local-irb-mac (the MAC of an IRB device is no host's) and gives
+    the kernel the peer's binding back from the route it keeps, as it does
+    for MAC2: in place, the kernel never drops the entry and zebra
+    withdraws nothing from bgpd. BGP keeps the peer's route selected."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    h4, h6 = "10.0.200.98", "2001:db8:200::98"
+    irb = any_mac(200)
+    inject(tgen, [imm_route(MAC1, ip) for ip in (h4, h6)])
+    try:
+        for ip in (h4, h6):
+            expect(check_binding, leaf2, 200, ip, MAC1)
+        for ip in (h4, h6):
+            kernel_learns(leaf2, 200, ip, MAC1)
+            expect(check_neigh, leaf2, 200, ip, "local", MAC1)
+            expect(check_peer_route_only, leaf2, ip)
+        since = len(zebra_log(leaf2))
+        for ip in (h4, h6):
+            before = receive_state(leaf2, 200).get("local-irb-mac", 0)
+            kernel_learns(leaf2, 200, ip, irb)
+            expect(
+                check_refused,
+                leaf2,
+                200,
+                "local-irb-mac",
+                minimum=before + 1,
+                last={"reason": "local-irb-mac", "mac": irb, "address": ip},
+            )
+            expect(check_binding, leaf2, 200, ip, MAC1)
+            expect(check_peer_route_only, leaf2, ip)
+        # the kernel's notifications of the repair change nothing
+        for ip in (h4, h6):
+            holds(check_binding, leaf2, 200, ip, MAC1, seconds=3)
+        # zebra installed the route it keeps in place: the kernel never
+        # dropped the entry and zebra withdrew nothing from bgpd, whose
+        # route sent again would repair the binding only after a gap
+        gone = [
+            line
+            for line in zebra_log(leaf2)[since:]
+            for ip in (h4, h6)
+            if re.search(
+                r"(Del neighbor|Send MACIP Del .* IP) %s " % re.escape(ip), line
+            )
+        ]
+        assert not gone, "leaf2 dropped the binding on the way: %s" % gone
+    finally:
+        stop_injector()
+        forget(leaf2, 200, h4, h6)
 
 
 def check_host_keeps(leaf2, hmac, ips):
