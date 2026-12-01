@@ -1,0 +1,196 @@
+# -*- coding: utf-8 eval: (blacken-mode 1) -*-
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""Processes held by a pidfd, the only way to signal a process we did not fork.
+
+The nodes of a topology share the host's PID namespace (mutini unshares the
+mount, UTS and network namespaces), so a PID is a number on the whole
+machine. A PID that a pidfile, `echo $!` or an earlier listing gave us
+names the process we meant only until that process is reaped. Then the
+kernel hands the number to the next process anywhere on the machine, in
+another test's node as well. With pid_max at 32768 and 32 tests forking
+in parallel that takes about a second, and a `kill` or `kill -0` of the
+remembered number then signals or reports a stranger (seen: the namespace
+process of another test's host SIGKILLed, a daemon's stop waiting 30 s on
+a stranger and then sending it SIGXCPU).
+
+OwnedProcess.claim() opens a pidfd first, then checks the process behind
+the number (the caller's proof, e.g. its network namespace and program),
+then checks through the pidfd that its process was not reaped meanwhile.
+A process that was not reaped still holds the number, so the proof was
+made on the pidfd's process. From then on the pidfd names that one
+process, whatever happens to the number: a signal through it reaches that
+process or nobody, and it reads as exited once that process has exited.
+
+A child of ours held by its subprocess.Popen does not need this as long
+as nobody else reaps it; Popen.send_signal() polls before it signals.
+"""
+
+import errno
+import os
+import select
+import time
+from signal import SIGKILL, SIGTERM, Signals, pidfd_send_signal
+
+from . import linux
+
+
+def _signum(sig):
+    if isinstance(sig, str):
+        name = sig.upper()
+        if not name.startswith("SIG"):
+            name = "SIG" + name
+        return Signals[name]
+    return Signals(sig)
+
+
+def ns_identity(pid, ns="net"):
+    """The identity of namespace ns of process pid, or None when the
+    process is gone or exited (a zombie has no namespaces)."""
+    try:
+        st = os.stat(f"/proc/{pid}/ns/{ns}")
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
+def argv(pid):
+    """The command line of process pid as a list, empty when it is gone or
+    exited."""
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            raw = f.read()
+    except OSError:
+        return []
+    return [x.decode("utf-8", "replace") for x in raw.split(b"\0") if x]
+
+
+def runs_program(pid, program):
+    """Whether process pid runs program: its comm, or the basename of an
+    argument (a daemon under valgrind or a script under its interpreter has
+    the program further down argv)."""
+    try:
+        with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as f:
+            comm = f.read().strip()
+    except OSError:
+        return False
+    if comm == program[:15]:
+        return True
+    return any(os.path.basename(a) == program for a in argv(pid))
+
+
+def parent(pid):
+    """The parent PID of process pid, None when it is gone. A zombie still
+    has its parent: it is the parent's to reap."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="ascii", errors="replace") as f:
+            stat = f.read()
+    except OSError:
+        return None
+    # pid (comm) state ppid ..., comm may hold spaces and parentheses
+    try:
+        return int(stat[stat.rindex(")") + 2 :].split()[1])
+    except (ValueError, IndexError):
+        return None
+
+
+def child_of(ppid):
+    """A proof for OwnedProcess.claim(): the process is a child of ppid.
+    It pins the process while ppid has not reaped it, so ppid must be our
+    own unreaped child (or ourselves)."""
+    return lambda pid: parent(pid) == ppid
+
+
+class OwnedProcess:
+    """One process, held by a pidfd. See the module docstring."""
+
+    def __init__(self, pidfd, pid, what):
+        self.pidfd = pidfd
+        self.pid = pid
+        self.what = what
+
+    def __repr__(self):
+        return f"OwnedProcess({self.what} pid {self.pid})"
+
+    def __del__(self):
+        self.close()
+
+    @classmethod
+    def claim(cls, pid, proof, what=None):
+        """Hold process pid if proof(pid) holds for it, else None.
+
+        proof is a function of the PID that reads /proc/<pid>, and must be
+        false for an exited process (ns_identity() and argv() are). None
+        also when there is no such process or it has exited.
+        """
+        try:
+            pid = int(pid)
+        except (TypeError, ValueError):
+            return None
+        if pid <= 0:
+            return None
+        try:
+            pidfd = linux.pidfd_open(pid)
+        except OSError as error:
+            # no such process, or (ENOENT, seen on pve 7.0) one that has
+            # exited already
+            if error.errno in (errno.ESRCH, errno.EINVAL, errno.ENOENT):
+                return None
+            raise
+        proc = cls(pidfd, pid, what or str(pid))
+        try:
+            if not proof(pid) or not proc.signal(0):
+                proc.close()
+                return None
+        except BaseException:
+            proc.close()
+            raise
+        return proc
+
+    def close(self):
+        pidfd, self.pidfd = getattr(self, "pidfd", None), None
+        if pidfd is not None:
+            os.close(pidfd)
+
+    def signal(self, sig):
+        """Send sig to the process, False when it has been reaped."""
+        if self.pidfd is None:
+            return False
+        try:
+            pidfd_send_signal(self.pidfd, _signum(sig) if sig else 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    def running(self):
+        """Whether the process has not exited yet (a zombie has)."""
+        return not self.wait(0)
+
+    def wait(self, timeout):
+        """Wait up to timeout seconds for the process to exit, return
+        whether it did."""
+        if self.pidfd is None:
+            return True
+        poller = select.poll()
+        poller.register(self.pidfd, select.POLLIN)
+        end = time.monotonic() + timeout
+        while True:
+            left = max(0.0, end - time.monotonic())
+            try:
+                return bool(poller.poll(int(left * 1000)))
+            except InterruptedError:
+                if left <= 0:
+                    return False
+
+    def stop(self, timeout=5.0, sig=SIGTERM):
+        """sig, then SIGKILL if it has not exited after timeout seconds.
+        Returns whether it exited."""
+        if not self.running():
+            return True
+        self.signal(sig)
+        if self.wait(timeout):
+            return True
+        self.signal(SIGKILL)
+        return self.wait(timeout)

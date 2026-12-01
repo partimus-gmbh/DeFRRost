@@ -29,6 +29,7 @@ from typing import Union
 
 from . import config as munet_config
 from . import linux
+from .ownedproc import OwnedProcess, child_of, ns_identity, runs_program
 
 
 try:
@@ -533,17 +534,69 @@ class Commander:  # pylint: disable=R0904
         """Check if path exists."""
         return self.test("-e", path)
 
+    def netns_identity(self):
+        """The identity of this node's network namespace (munet.ownedproc)."""
+        return ns_identity(getattr(self, "pid", None) or our_pid)
+
+    def claim_process(self, pid, program):
+        """Hold process pid of this node by a pidfd if it runs program.
+
+        A PID from a pidfile, `echo $!` or an earlier listing names the
+        process it was read for only until that one is reaped, then the
+        number goes to any next process on the machine: the nodes share
+        its PID namespace. Returns a munet.ownedproc.OwnedProcess, or None
+        when pid is not (any more) a process of this node's network
+        namespace running program.
+        """
+        netns = self.netns_identity()
+        if netns is None:
+            return None
+
+        def proof(p):
+            return ns_identity(p) == netns and runs_program(p, program)
+
+        return OwnedProcess.claim(pid, proof, f"{self.name} {program}")
+
+    def claim_pidfile(self, pidfile, program):
+        """claim_process() of the PID in pidfile, as this node reads it."""
+        rc, out, _ = self.cmd_status(["cat", pidfile], warn=False)
+        if rc:
+            return None
+        return self.claim_process(out.strip(), program)
+
+    def signal_process(self, proc, sig):
+        """Send sig to proc, an OwnedProcess or None, and close it. Returns
+        whether it reached the process."""
+        if proc is None:
+            return False
+        try:
+            return proc.signal(sig)
+        finally:
+            proc.close()
+
+    def signal_pidfile(self, pidfile, program, sig):
+        """Send sig to the process of pidfile if it is this node's program
+        (claim_pidfile()). Returns whether it reached the process."""
+        return self.signal_process(self.claim_pidfile(pidfile, program), sig)
+
     async def cleanup_pid(self, pid, kill_pid=None):
         """Signal a pid to exit with escalating forcefulness."""
         if kill_pid is None:
             kill_pid = pid
 
+        # pid is our unreaped child, kill_pid pid itself or its child: the
+        # number is pinned only while it has that parent
+        if kill_pid == pid:
+            target = OwnedProcess.claim(pid, child_of(our_pid), str(pid))
+        else:
+            target = OwnedProcess.claim(kill_pid, child_of(pid), str(kill_pid))
         for sn in (signal.SIGHUP, signal.SIGKILL):
             self.logger.debug(
                 "%s: %s %s (wait %s)", self, signal.Signals(sn).name, kill_pid, pid
             )
 
-            os.kill(kill_pid, sn)
+            if target is None or not target.signal(sn):
+                self.logger.debug("%s: pid %s already gone", self, kill_pid)
 
             # After SIGKILL, reap `pid` so mutini/nsenter children do not linger as
             # zombies under the pytest xdist worker (which never exits while zombies
@@ -2529,12 +2582,12 @@ class LinuxNamespace(Commander, InterfaceMixin):
                 self, nslist, int(timeout.elapsed())
             )
             self.logger.error("%s", msg)
-            for pid in {self.pid, p.pid if p is not None else None} - {None}:
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except OSError:
-                    pass
             if p is not None:
+                if self.pid != p.pid:
+                    # a child of p, pinned while p is not reaped
+                    child = OwnedProcess.claim(self.pid, child_of(p.pid))
+                    self.signal_process(child, signal.SIGKILL)
+                p.kill()
                 p.wait()
             raise RuntimeError(msg)
 

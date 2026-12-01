@@ -11,6 +11,21 @@ import logging
 import os
 import signal
 
+from .ownedproc import OwnedProcess
+
+
+def _env(pid):
+    "The environment of process pid, empty when it is gone or exited."
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as rfb:
+            pairs = [x.split(b"=", 1) for x in rfb.read().split(b"\0") if x]
+    except OSError:
+        return {}
+    return {
+        k.decode("utf-8", "replace"): v.decode("utf-8", "replace")
+        for k, v in (p if len(p) == 2 else (p[0], b"") for p in pairs)
+    }
+
 
 def get_pids_with_env(has_var, has_val=None):
     result = {}
@@ -54,10 +69,18 @@ def _kill_piddict(pids_by_upid, sig):
         for pid in pids:
             try:
                 if pid != ourpid:
+                    # the number names the process found by its MUNET_PID
+                    # only while that process is not reaped
+                    proc = OwnedProcess.claim(
+                        pid, lambda p, u=upid: _env(p).get("MUNET_PID") == u
+                    )
+                    if proc is None:
+                        continue
                     cmdline = open(f"/proc/{pid}/cmdline", "r", encoding="ascii").read()
                     cmdline = cmdline.replace("\x00", " ")
                     logging.info("killing proc %s (%s)", pid, cmdline)
-                    os.kill(int(pid), sig)
+                    proc.signal(sig)
+                    proc.close()
             except Exception:
                 pass
 
