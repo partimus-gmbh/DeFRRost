@@ -33,6 +33,7 @@ import json
 import os
 import re
 import select
+import subprocess
 import time
 from typing import NamedTuple, Optional, Tuple
 from signal import SIGKILL, SIGTERM, Signals, pidfd_send_signal
@@ -349,3 +350,25 @@ def collect_exits():
     for p in list(_outlived):
         if p.returncode is not None or p.poll() is not None:
             _outlived.discard(p)
+
+
+def wait_for_exits(pids, timeout):
+    """Wait up to timeout seconds in all for the kept children among pids
+    (signalled just now, so on their way out) and collect their exits
+    through their Popens. Returns the Popens of those that still run then.
+    For the final cleanup of a worker, after which nothing collects. A
+    kept child that still runs is not reaped, so its number in pids names
+    it and no other process."""
+    end = time.monotonic() + timeout
+    late = []
+    for p in list(_outlived):
+        if p.pid not in pids:
+            continue
+        if p.returncode is None:
+            try:
+                p.wait(max(0, end - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                late.append(p)
+                continue
+        _outlived.discard(p)
+    return late

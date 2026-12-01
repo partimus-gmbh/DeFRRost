@@ -13,6 +13,10 @@ import signal
 
 from .ownedproc import OwnedProcess
 from .ownedproc import collect_exits
+from .ownedproc import wait_for_exits
+
+# How long the final cleanup waits for the helpers it killed, in seconds
+KILL_DEADLINE = 10
 
 
 def _env(pid):
@@ -74,7 +78,9 @@ def zombie_children():
 
 
 def _kill_piddict(pids_by_upid, sig):
+    "Returns the PIDs of the processes it signalled."
     ourpid = str(os.getpid())
+    signalled = set()
     for upid, pids in pids_by_upid:
         logging.info("Sending %s to (%s) of munet pid %s", sig, ", ".join(pids), upid)
         for pid in pids:
@@ -92,8 +98,10 @@ def _kill_piddict(pids_by_upid, sig):
                     logging.info("killing proc %s (%s)", pid, cmdline)
                     proc.signal(sig)
                     proc.close()
+                    signalled.add(int(pid))
             except Exception:
                 pass
+    return signalled
 
 
 def _get_our_pids():
@@ -131,9 +139,10 @@ def _get_pids_by_upid(ours, rundir):
 
 
 def _cleanup_pids(ours, rundir):
+    "Returns the PIDs of the processes it killed."
     pids_by_upid = _get_pids_by_upid(ours, rundir).items()
     if not pids_by_upid:
-        return
+        return set()
 
     t = "current" if ours else "previous"
     logging.info("Reaping %s munet processes", t)
@@ -149,15 +158,27 @@ def _cleanup_pids(ours, rundir):
     #     time.sleep(1)
 
     pids_by_upid = _get_pids_by_upid(ours, rundir).items()
-    _kill_piddict(pids_by_upid, signal.SIGKILL)
+    return _kill_piddict(pids_by_upid, signal.SIGKILL)
 
 
 def cleanup_current():
     """Attempt to cleanup preview runs.
 
     Currently this only scans for old processes.
+
+    This is the last teardown step of a worker: the helpers of deleted
+    nodes that it kills are waited for here, through their Popens, since
+    nothing after it collects them. One that outlives KILL_DEADLINE is
+    reported and left.
     """
-    _cleanup_pids(True, None)
+    killed = _cleanup_pids(True, None)
+    late = wait_for_exits(killed, KILL_DEADLINE)
+    if late:
+        logging.warning(
+            "helpers still running %ss after SIGKILL at cleanup: %s",
+            KILL_DEADLINE,
+            {p.pid: p.args for p in late},
+        )
     # What is left of our children is their owners' to reap, a zombie
     # nobody owns goes with this process
     zombies = zombie_children()

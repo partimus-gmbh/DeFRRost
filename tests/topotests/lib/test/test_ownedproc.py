@@ -28,6 +28,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../../"))
 
 # pylint: disable=C0413
+from munet import ownedproc
 from munet.ownedproc import OwnedProcess, ns_identity, runs_program
 
 PY = os.path.realpath(sys.executable)
@@ -176,3 +177,30 @@ if __name__ == "__main__" and sys.argv[1:] == ["scenario"]:
     # ignored in its child, and so in every process the scenario starts
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
     scenario()
+
+
+def test_wait_for_exits_is_bounded():
+    """The wait of the final cleanup ends at its deadline: a kept child
+    that is still running then is returned, stays kept and keeps running,
+    one that was killed is collected, and a child not named is not waited
+    for."""
+    late, killed, other = (subprocess.Popen(["sleep", "300"]) for _ in range(3))
+    try:
+        for p in (late, killed, other):
+            ownedproc.keep_until_exit(p)
+        killed.kill()
+        start = time.monotonic()
+        got = ownedproc.wait_for_exits({late.pid, killed.pid}, 0.3)
+        assert got == [late], got
+        assert time.monotonic() - start < 5
+        assert killed.returncode == -signal.SIGKILL, killed.returncode
+        assert late.returncode is None and other.returncode is None
+        # still kept: collected once it has exited
+        late.kill()
+        assert ownedproc.wait_for_exits({late.pid}, 10) == []
+        assert late.returncode == -signal.SIGKILL, late.returncode
+    finally:
+        for p in (late, killed, other):
+            p.kill()
+            p.wait()
+        ownedproc.collect_exits()
