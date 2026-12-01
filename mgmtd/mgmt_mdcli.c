@@ -580,6 +580,7 @@ static int cmd_discard(struct mdcli_session *s, struct mdcli_word *w, int n)
 	struct mdcli_leaf leaf;
 	struct mdcli_pos pos;
 	enum mdcli_walk r;
+	bool member;
 	int i = 0;
 
 	if (!mdcli_writable(s)) {
@@ -613,14 +614,17 @@ static int cmd_discard(struct mdcli_session *s, struct mdcli_word *w, int n)
 		mdcli_add_predicate(xpath, sizeof(xpath), ".", leaf.vals[0]);
 
 	/*
-	 * every instance: a leaf-list without a value is all of it. A member
-	 * of an ordered-by-user list that running has too stays where it is,
-	 * restore_ordered() gives it running's content.
+	 * every instance: a leaf-list without a value is all of it. A named
+	 * member of an ordered-by-user list that running has too stays where it
+	 * is, restore_ordered() gives it running's content. A whole list (the
+	 * path ends without a key or value) gets running's members in running's
+	 * order.
 	 */
+	member = xpath[strlen(xpath) - 1] == ']';
 	if (candidate->dnode && !lyd_find_xpath(candidate->dnode, xpath, &set)) {
 		for (uint32_t k = 0; k < set->count; k++) {
 			node = set->dnodes[k];
-			if (lysc_is_userordered(node->schema) && running_config->dnode &&
+			if (member && lysc_is_userordered(node->schema) && running_config->dnode &&
 			    find_same(running_config->dnode, node))
 				continue;
 			if (node == candidate->dnode)
@@ -633,7 +637,7 @@ static int cmd_discard(struct mdcli_session *s, struct mdcli_word *w, int n)
 	}
 	if (running_config->dnode && !lyd_find_xpath(running_config->dnode, xpath, &set)) {
 		for (uint32_t k = 0; k < set->count; k++) {
-			if (lysc_is_userordered(set->dnodes[k]->schema) &&
+			if (member && lysc_is_userordered(set->dnodes[k]->schema) &&
 			    restore_ordered(candidate, set->dnodes[k]))
 				continue;
 			if (lyd_dup_single(set->dnodes[k], NULL,

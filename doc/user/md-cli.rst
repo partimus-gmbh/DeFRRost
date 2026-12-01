@@ -213,7 +213,8 @@ Compare, validate, commit
 .. clicmd:: discard [PATH]
 
    Drop the changes not committed, below PATH only when one is given. A
-   member of an ordered list keeps its place.
+   named member of an ordered list keeps its place, a whole ordered list
+   gets running's order back.
 
 .. clicmd:: quit-config
 
