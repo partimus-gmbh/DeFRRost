@@ -426,6 +426,10 @@ def ensure_non_threaded_event_watcher():
     assert asyncio.get_event_loop_policy().get_child_watcher() is watcher
 
 
+# The namespaces a node holds an fd on, as named in /proc/PID/ns
+NS_KINDS = ("cgroup", "ipc", "mnt", "net", "pid_for_children", "time", "user", "uts")
+
+
 class Commander:  # pylint: disable=R0904
     """An object that can execute commands."""
 
@@ -546,11 +550,9 @@ class Commander:  # pylint: disable=R0904
         return ns_identity(our_pid)
 
     def namespace_held(self):
-        """Whether the namespaces this node's commands enter are still this
-        node's. A command enters them through the namespace process's
-        number, which names that process only until it is reaped. A read
-        whose result is used as this node's (claim_pidfile()) checks this
-        after the read."""
+        """Whether this node still holds the namespaces its commands enter
+        (False once it is deleted). A read whose result is used as this
+        node's (claim_pidfile()) checks this after the read."""
         return True
 
     def hold_child(self, p, pid=None):
@@ -2123,7 +2125,7 @@ class LinuxNamespace(Commander, InterfaceMixin):
         # what stands for this node once it is set up (_hold_namespace())
         self.leader = None
         self.leader_is_self = False
-        self.netns_fd = None
+        self.held_ns = None
 
         #
         # Collect the namespaces to unshare
@@ -2132,7 +2134,8 @@ class LinuxNamespace(Commander, InterfaceMixin):
             pp = Path(self.proc_path)  # pylint: disable=no-member
         else:
             pp = unet.proc_path if unet else Path("/proc")
-        pp = pp.joinpath("%P%", "ns")
+        # the /proc in which our_pid is this process (held_ns_path())
+        self.ns_proc = pp
 
         flags = ""
         uflags = 0
@@ -2141,27 +2144,27 @@ class LinuxNamespace(Commander, InterfaceMixin):
         if cgroup:
             nselm = "cgroup"
             nslist.append(nselm)
-            nsflags.append(f"--{nselm}={pp / nselm}")
+            nsflags.append((f"--{nselm}", nselm))
             flags += "C"
             uflags |= linux.CLONE_NEWCGROUP
         if ipc:
             nselm = "ipc"
             nslist.append(nselm)
-            nsflags.append(f"--{nselm}={pp / nselm}")
+            nsflags.append((f"--{nselm}", nselm))
             flags += "i"
             uflags |= linux.CLONE_NEWIPC
         if mount or pid:
             # We need a new mount namespace for pid
             nselm = "mnt"
             nslist.append(nselm)
-            nsflags.append(f"--mount={pp / nselm}")
+            nsflags.append(("--mount", nselm))
             mount = True
             flags += "m"
             uflags |= linux.CLONE_NEWNS
         if net:
             nselm = "net"
             nslist.append(nselm)
-            nsflags.append(f"--{nselm}={pp / nselm}")
+            nsflags.append((f"--{nselm}", nselm))
             # if pid:
             #     os.system(f"touch /tmp/netns-{name}")
             #     cmd.append(f"--net=/tmp/netns-{name}")
@@ -2173,26 +2176,26 @@ class LinuxNamespace(Commander, InterfaceMixin):
             # We look for this b/c the unshare pid will share with /sibn/init
             nselm = "pid_for_children"
             nslist.append(nselm)
-            nsflags.append(f"--pid={pp / nselm}")
+            nsflags.append(("--pid", nselm))
             flags += "p"
             uflags |= linux.CLONE_NEWPID
         if time:
             nselm = "time"
             # XXX time_for_children?
             nslist.append(nselm)
-            nsflags.append(f"--{nselm}={pp / nselm}")
+            nsflags.append((f"--{nselm}", nselm))
             flags += "T"
             uflags |= linux.CLONE_NEWTIME
         if user:
             nselm = "user"
             nslist.append(nselm)
-            nsflags.append(f"--{nselm}={pp / nselm}")
+            nsflags.append((f"--{nselm}", nselm))
             flags += "U"
             uflags |= linux.CLONE_NEWUSER
         if uts:
             nselm = "uts"
             nslist.append(nselm)
-            nsflags.append(f"--{nselm}={pp / nselm}")
+            nsflags.append((f"--{nselm}", nselm))
             flags += "u"
             uflags |= linux.CLONE_NEWUTS
 
@@ -2220,9 +2223,7 @@ class LinuxNamespace(Commander, InterfaceMixin):
         if not unet:
             nsdict = dict(ownns)
         else:
-            nsdict = {
-                x: os.readlink(f"{unet.proc_path}/{unet.pid}/ns/{x}") for x in nslist
-            }
+            nsdict = {x: os.readlink(unet.held_ns_path(x)) for x in nslist}
 
         #
         # (A) Basically we need to save the pid of the unshare call for nsenter.
@@ -2620,11 +2621,11 @@ class LinuxNamespace(Commander, InterfaceMixin):
                 p.wait()
             raise RuntimeError(msg)
 
-        self._hold_namespace(p)
+        self._hold_namespace(p, proc_path)
 
         #
         # Setup the pre-command to enter the target namespace from the running munet
-        # process using self.pid
+        # process through the namespaces it holds (_hold_namespace())
         #
 
         if self.pid_ns:
@@ -2634,8 +2635,7 @@ class LinuxNamespace(Commander, InterfaceMixin):
             # entering a child pid namespace we created for the node. Otherwise
             # we have a /proc remounted under unet, but our process is running in
             # the root pid namepsace
-            nselm = "pid_for_children"
-            nsflags.append(f"--pid={pp / nselm}")
+            nsflags.append(("--pid", "pid_for_children"))
             nsenter_fork = True
         else:
             # We dont need a fork.
@@ -2645,7 +2645,10 @@ class LinuxNamespace(Commander, InterfaceMixin):
         # Save nsenter values if running from root namespace
         # we need this for the unshare_inline case when run externally (e.g., from
         # within tmux server).
-        root_nsflags = [x.replace("%P%", str(self.pid)) for x in nsflags]
+        root_nsflags = [
+            x if isinstance(x, str) else f"{x[0]}={self.held_ns_path(x[1])}"
+            for x in nsflags
+        ]
         self.__root_base_pre_cmd = ["/usr/bin/nsenter", *root_nsflags]
         self.__root_pre_cmd = list(self.__root_base_pre_cmd)
 
@@ -2660,7 +2663,7 @@ class LinuxNamespace(Commander, InterfaceMixin):
         else:
             # We will use nsenter
             self.nsenter_fork = nsenter_fork
-            self.nsflags = nsflags
+            self.nsflags = root_nsflags
             self.__base_pre_cmd = list(self.__root_base_pre_cmd)
 
         self.__pre_cmd = list(self.__base_pre_cmd)
@@ -2803,18 +2806,22 @@ class LinuxNamespace(Commander, InterfaceMixin):
         self.cmd_raises_nsonly([self.ip_path, "netns", "delete", ns])
 
     def set_intf_netns(self, intf, ns, up=False):
-        # In case a user hard-codes 1 thinking it "resets"
+        """Move intf to the named network namespace ns, or back to this
+        node's own for ns 1 (what a user hard-codes thinking it resets)
+        or the node's pid."""
         ns = str(ns)
-        if ns == "1":
-            ns = str(self.pid)
+        own = ns in ("1", str(self.pid))
 
-        self.logger.debug("Moving interface %s to namespace %s", intf, ns)
+        self.logger.debug(
+            "Moving interface %s to namespace %s", intf, "of node" if own else ns
+        )
 
-        cmd = [self.ip_path, "link", "set", intf, "netns", ns]
+        target = self.held_ns_path("net") if own else ns
+        cmd = [self.ip_path, "link", "set", intf, "netns", target]
         if up:
             cmd.append("up")
         self.intf_ip_cmd(intf, cmd)
-        if ns == str(self.pid):
+        if own:
             # If we are returning then remove from dict
             if intf in self.ifnetns:
                 del self.ifnetns[intf]
@@ -2823,7 +2830,7 @@ class LinuxNamespace(Commander, InterfaceMixin):
 
     def reset_intf_netns(self, intf):
         self.logger.debug("Moving interface %s to default namespace", intf)
-        self.set_intf_netns(intf, str(self.pid))
+        self.set_intf_netns(intf, "1")
 
     def intf_ip_cmd(self, intf, cmd):
         """Run an ip command, considering an interface's possible namespace."""
@@ -2856,35 +2863,62 @@ class LinuxNamespace(Commander, InterfaceMixin):
         elif self.unshare_inline:
             os.chdir(cwd)
 
-    def _hold_namespace(self, p):
-        """Hold what stands for this node from here on: its namespace
-        process (or this process, unshare_inline without a PID namespace)
-        and its network namespace. Their numbers name them only until they
-        are reaped, by whoever reaps them, and then any next process."""
+    def _hold_namespace(self, p, proc_path):
+        """Hold what stands for this node from here on: an fd on each of
+        its namespaces, which every command enters (held_ns_path()). The
+        namespace process (or this process, unshare_inline without a PID
+        namespace) proves they are the node's: its number names it only
+        until it is reaped, by whoever reaps it, and then any next
+        process. Open from its /proc/PID (proc_path) while it is held and
+        not reaped, the fds name its namespaces for as long as we keep
+        them, whatever becomes of it."""
         if p is None:
             self.leader_is_self = True
         else:
             self.leader = p.munet_held[1]
             if self.leader is None:
                 raise RuntimeError(f"{self}: namespace process {self.pid} is gone")
-        self.netns_fd = os.open(f"/proc/{self.pid}/ns/net", os.O_RDONLY)
-        if not self.namespace_held():
-            os.close(self.netns_fd)
-            self.netns_fd = None
-            raise RuntimeError(f"{self}: namespace process {self.pid} is gone")
+        held = {}
+        try:
+            for kind in NS_KINDS:
+                try:
+                    held[kind] = os.open(f"{proc_path}/ns/{kind}", os.O_RDONLY)
+                except FileNotFoundError:
+                    # a namespace type this kernel lacks (time)
+                    pass
+            if not self._leader_alive():
+                raise RuntimeError(f"{self}: namespace process {self.pid} is gone")
+        except BaseException:
+            for fd in held.values():
+                os.close(fd)
+            raise
+        self.held_ns = held
+
+    def held_ns_path(self, kind):
+        """A path naming the namespace of kind ("net", "mnt", ...) this
+        node holds, for a command to enter or name it: the fd of this
+        process that holds it, in the /proc where our_pid is this process.
+        Valid while this process runs and the node holds its namespaces,
+        any other process can open it (nsenter, ip, a tmux pane)."""
+        if self.held_ns is None or kind not in self.held_ns:
+            raise RuntimeError(f"{self}: holds no {kind} namespace")
+        return f"{self.ns_proc}/{our_pid}/fd/{self.held_ns[kind]}"
 
     def netns_identity(self):
         """The identity of this node's network namespace, held since the
         node was set up, None once it is deleted."""
-        if self.netns_fd is None:
+        if self.held_ns is None:
             return None
-        st = os.fstat(self.netns_fd)
+        st = os.fstat(self.held_ns["net"])
         return (st.st_dev, st.st_ino)
 
-    def namespace_held(self):
+    def _leader_alive(self):
         return self.leader_is_self or (
             self.leader is not None and self.leader.signal(0)
         )
+
+    def namespace_held(self):
+        return self.held_ns is not None
 
     async def _async_delete(self):
         if type(self) == LinuxNamespace:  # pylint: disable=C0123
@@ -2901,9 +2935,16 @@ class LinuxNamespace(Commander, InterfaceMixin):
             )
             await self.async_cleanup_proc(self.p, self.pid)
         self.leader = None
-        if self.netns_fd is not None:
-            os.close(self.netns_fd)
-            self.netns_fd = None
+        # No command may enter through an fd number once the fd is closed:
+        # the number goes to the next fd opened, another node's namespace
+        # as likely as not
+        self.__root_base_pre_cmd = ["/bin/false"]
+        self.__base_pre_cmd = ["/bin/false"]
+        self.__root_pre_cmd = ["/bin/false"]
+        self.__pre_cmd = ["/bin/false"]
+        held, self.held_ns = self.held_ns, None
+        for fd in (held or {}).values():
+            os.close(fd)
 
         # return to the previous namespace, need to do this in case anothe munet
         # is being created, especially when it plans to inherit the parent's (host)
@@ -2962,11 +3003,6 @@ class LinuxNamespace(Commander, InterfaceMixin):
                 self.p_ns_fnames = None
             logging.info("restored from unshare: cwd: %s", os.getcwd())
 
-        self.__root_base_pre_cmd = ["/bin/false"]
-        self.__base_pre_cmd = ["/bin/false"]
-        self.__root_pre_cmd = ["/bin/false"]
-        self.__pre_cmd = ["/bin/false"]
-
         await super()._async_delete()
 
 
@@ -3019,7 +3055,11 @@ class SharedNamespace(Commander):
         del ns_only
         del use_pty
         assert not root_level
-        return shlex.join(self.__pre_cmd) if use_str else list(self.__pre_cmd)
+        pre_cmd = self.__pre_cmd
+        if self._shares_unet() and not self.unet.namespace_held():
+            # the unet's fds, which the pre-command names, are closed
+            pre_cmd = ["/bin/false"]
+        return shlex.join(pre_cmd) if use_str else list(pre_cmd)
 
     def set_ns_cwd(self, cwd: Union[str, Path]):
         """Common code for changing pre_cmd and pre_nscmd."""
@@ -3290,12 +3330,14 @@ class BaseMunet(LinuxNamespace):
             nsif1 = lhost.get_ns_ifname(if1)
             nsif2 = rhost.get_ns_ifname(if2)
 
-            # Use pids[-1] to get the unet scoped pid for hosts
+            # the hosts' network namespaces as they hold them
             self.cmd_raises_nsonly(
                 f"ip link add {lifname} type veth peer name {nsif2}"
-                f" netns {rhost.pids[-1]}"
+                f" netns {rhost.held_ns_path('net')}"
             )
-            self.cmd_raises_nsonly(f"ip link set {lifname} netns {lhost.pids[-1]}")
+            self.cmd_raises_nsonly(
+                f"ip link set {lifname} netns {lhost.held_ns_path('net')}"
+            )
 
             lhost.cmd_raises_nsonly("ip link set {} name {}".format(lifname, nsif1))
             if mtu:
@@ -3325,11 +3367,11 @@ class BaseMunet(LinuxNamespace):
 
             self.logger.debug("%s: Creating veth pair for link %s", self, lname)
 
-            # Use pids[-1] to get the unet scoped pid for hosts
-            # switch is already in our namespace so nothing to convert.
+            # the host's network namespace as it holds it, the switch is
+            # already in our namespace
             self.cmd_raises_nsonly(
                 f"ip link add {nsif1} type veth peer name {nsif2}"
-                f" netns {rhost.pids[-1]}"
+                f" netns {rhost.held_ns_path('net')}"
             )
 
             if mtu:

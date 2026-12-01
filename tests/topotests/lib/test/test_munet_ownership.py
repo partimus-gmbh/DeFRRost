@@ -187,7 +187,8 @@ def scenario_daemon_instance():
 def scenario_leader_replaced():
     """The process that stood for a node is reaped and its number goes to
     another node's namespace process: the old node claims, reads and
-    cleans up nothing of the other node."""
+    cleans up nothing of the other node, and still its own daemons (it
+    holds its namespaces)."""
     bins = bindir()
     unet = topology()
     a = unet.add_host("a", cls=make_router_class(), private_mounts=[RUN])
@@ -229,8 +230,10 @@ def scenario_leader_replaced():
 
         assert a.netns_identity() == netns_a, "a took the other node's netns"
         assert a.claim_process(theirs, "bgpd") is None
-        assert a.claim_pidfile(RUN + "/bgpd.pid", "bgpd") is None
-        assert listed(a) == {}, "a listed the other node's bgpd"
+        claimed = a.claim_pidfile(RUN + "/bgpd.pid", "bgpd")
+        assert claimed is not None and claimed.pid == mine.pid, "not a's own bgpd"
+        claimed.close()
+        assert listed(a) == {"bgpd": mine.pid}, "a listed the other node's bgpd"
         asyncio.run(a.async_delete())
         assert stranger.poll() is None, "a's cleanup signalled the other node"
         assert os.path.exists("/proc/%d" % theirs)

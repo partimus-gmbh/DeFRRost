@@ -1806,18 +1806,23 @@ class Router(Node):
         self.reportCores = True
         self.version = None
 
-        self.ns_cmd = "sudo nsenter -a -t {} ".format(self.pid)
+        logger.debug("CMD to enter {}: {}".format(self.name, self.ns_cmd))
+
+    @property
+    def ns_cmd(self):
+        """The command a person runs to enter this router while the test
+        runs: nsenter through the namespaces the router holds."""
+        cmd = "sudo {} ".format(self._get_pre_cmd(True, False, root_level=True))
         try:
             # Allow escaping from running inside docker
             with open("/proc/1/cgroup") as file:
                 cgroup = file.read()
             m = re.search("[0-9]+:cpuset:/docker/([a-f0-9]+)", cgroup)
             if m:
-                self.ns_cmd = "docker exec -it {} ".format(m.group(1)) + self.ns_cmd
+                cmd = "docker exec -it {} ".format(m.group(1)) + cmd
         except IOError:
             pass
-        else:
-            logger.debug("CMD to enter {}: {}".format(self.name, self.ns_cmd))
+        return cmd
 
     def _config_frr(self, **params):
         "Configure FRR binaries"
