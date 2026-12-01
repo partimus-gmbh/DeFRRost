@@ -18,7 +18,9 @@ routes, the communities of a list in the order given.
   by a receiving PE as an indication of the default DF election algorithm
   on the sending PE -- that is, DF Alg 0 and no DF election
   capabilities." Two equal ones are several too. The route itself keeps
-  the communities as received. leaf2's ES 1 (es_bond()) gets an ES peer
+  the communities as received, and a route reflector sends them on as
+  received: leaf1 and the spine reflect the injector's ES route to
+  leaf2. leaf2's ES 1 (es_bond()) gets an ES peer
   at 10.20.1.9 from an injected ES route. zebra implements only the
   preference algorithm, so an ES peer on algorithm 0 makes leaf2 non-DF
   on the segment, as a peer without any DF Election community does.
@@ -43,12 +45,14 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib import topotest
+from lib import evpn_wire as wire
+from lib import exabgp6_peer, topotest
 from lib.topogen import get_topogen
 
 from irb_edge_common import (
     ROOT,
     check_vteps,
+    config,
     edit_ok,
     expect,
     holds,
@@ -78,6 +82,14 @@ DF_ALG_DEFAULT = 0
 DF_ALG_PREF = 2
 # RFC 7432 7.6: the six high-order octets of ES 1's ESI value
 ES1_IMPORT = "44:38:39:ff:ff:01"
+# leaf1's address on the injector's subnet
+LEAF1_IP = "10.20.1.1"
+# a second ExaBGP in the spine's namespace that records what leaf1
+# reflects
+RECORDER_IP = "10.20.1.8"
+# next hop and ES peer of the reflected routes: an address of no node, the
+# spine drops a route whose next hop is its own (the injector's is)
+RR_VTEP = "10.20.1.10"
 
 
 def setup_module(mod):
@@ -101,20 +113,21 @@ def _tgen():
     return tgen
 
 
-def es_route(dfs):
-    "The injector's ES route of ES 1 with DF Election communities dfs."
+def es_route(dfs, vtep=INJ_IP):
+    """The injector's ES route of ES 1 with DF Election communities dfs,
+    of the ES peer vtep."""
     return {
         "type": 4,
         "rd": INJ_RD % 5,
         "esi": ESI[1],
-        "ip": INJ_IP,
+        "ip": vtep,
         "es_import": ES1_IMPORT,
         "df": dfs,
-        "nexthop": INJ_IP,
+        "nexthop": vtep,
     }
 
 
-def ead_routes():
+def ead_routes(vtep=INJ_IP):
     """The injector's Ethernet A-D routes of ES 1, per ES and per EVI in
     VNI 100: bgpd hands an ES peer to zebra only with both
     (bgp_evpn_es_vtep_re_eval_active(), BGP_EVPN_EVI_VTEP_EAD)."""
@@ -126,7 +139,7 @@ def ead_routes():
             "etag": 4294967295,
             "vni": 0,
             "rt": "65000:100",
-            "nexthop": INJ_IP,
+            "nexthop": vtep,
         },
         {
             "type": 1,
@@ -135,7 +148,7 @@ def ead_routes():
             "etag": 0,
             "vni": 100,
             "rt": "65000:100",
-            "nexthop": INJ_IP,
+            "nexthop": vtep,
         },
     ]
 
@@ -148,29 +161,29 @@ def es_vtep(out, key, vtep):
     return None
 
 
-def check_es_peer(leaf, alg, pref):
-    """leaf's bgpd and zebra have the injector as ES peer of ES 1 with its
-    ES route, DF algorithm alg and preference pref."""
+def check_es_peer(leaf, alg, pref, vtep=INJ_IP):
+    """leaf's bgpd and zebra have the injector (ES peer vtep) as ES peer of
+    ES 1 with its ES route, DF algorithm alg and preference pref."""
     want = {"dfAlgorithm": alg, "dfPreference": pref}
     out = leaf.vtysh_cmd("show bgp l2vpn evpn es %s json" % ESI[1], isjson=True)
-    v = es_vtep(out, "vtep_ip", INJ_IP)
+    v = es_vtep(out, "vtep_ip", vtep)
     if not v or "esr" not in v.get("flags", []):
-        return "%s bgpd ES 1: no ES route of %s: %s" % (leaf.name, INJ_IP, out)
+        return "%s bgpd ES 1: no ES route of %s: %s" % (leaf.name, vtep, out)
     have = {k: v.get(k) for k in want}
     if have != want:
         return "%s bgpd ES 1 peer %s: %s, expected %s" % (
             leaf.name,
-            INJ_IP,
+            vtep,
             have,
             want,
         )
     out = leaf.vtysh_cmd("show evpn es %s json" % ESI[1], isjson=True)
-    v = es_vtep(out, "vtep", INJ_IP)
+    v = es_vtep(out, "vtep", vtep)
     have = {k: (v or {}).get(k) for k in want}
     if have != want:
         return "%s zebra ES 1 peer %s: %s, expected %s" % (
             leaf.name,
-            INJ_IP,
+            vtep,
             have,
             want,
         )
@@ -286,6 +299,92 @@ def test_equal_df_elections():
     inject(tgen, ead_routes() + [es_route([[DF_ALG_PREF, 100]])])
     expect(check_es_peer, leaf2, "preference", 100, count=60)
     expect(check_df, leaf2, True, count=60)
+
+
+def reflector_peers(tgen):
+    """The injector at INJ_IP and the recorder at RECORDER_IP as route
+    reflector clients of leaf1, each an ExaBGP in the spine's namespace.
+    The injector announces routes to leaf1 only. leaf1 reflects them to
+    the recorder and to the spine, the spine to leaf2."""
+    spine, leaf1 = tgen.gears["spine"], tgen.gears["leaf1"]
+    spine.cmd_raises("ip addr add %s/24 dev spine-eth0" % RECORDER_IP)
+    lines = ["configure terminal", "router bgp 65000"]
+    for ip in (INJ_IP, RECORDER_IP):
+        lines += [
+            " neighbor %s remote-as 65000" % ip,
+            " neighbor %s passive" % ip,
+            " neighbor %s timers 3 10" % ip,
+        ]
+    lines.append(" address-family l2vpn evpn")
+    for ip in (INJ_IP, RECORDER_IP):
+        lines += [
+            "  neighbor %s activate" % ip,
+            "  neighbor %s route-reflector-client" % ip,
+        ]
+    config(leaf1, "\n".join(lines))
+    injector = exabgp6_peer.Peer(
+        spine, tgen.logdir, "exabgp6-rr-inject", INJ_IP, [LEAF1_IP]
+    )
+    recorder = exabgp6_peer.Peer(
+        spine, tgen.logdir, "exabgp6-rr-record", RECORDER_IP, [LEAF1_IP]
+    )
+    return injector, recorder
+
+
+def check_reflected_dfs(recorder, n):
+    """leaf1 reflects the injector's ES route of ES 1 to the recorder with
+    n DF Election communities on the wire."""
+    err = recorder.running()
+    if err:
+        return err
+    found = [
+        r
+        for r in recorder.rib(LEAF1_IP).values()
+        if r["type"] == wire.ES and r["esi"] == ESI[1] and r["originator"] == RR_VTEP
+    ]
+    if not found:
+        return "leaf1 reflects no ES route of %s" % RR_VTEP
+    ecs = wire.ext_communities(found[0]["attrs"][wire.EXT_COMMUNITIES][1])
+    dfs = [ec.hex() for ec in ecs if wire.ec_kind(ec) == wire.DF_ELECTION]
+    if len(dfs) != n:
+        return "leaf1 reflects the ES route with DF Election %s, expected %d" % (
+            dfs,
+            n,
+        )
+    return None
+
+
+def test_equal_df_elections_reflected():
+    """The same DF Election community twice, through two route
+    reflectors, leaf1 (the injector its client) and the spine: leaf1
+    sends the ES route on with both (RFC 8584 2.2 gives the number a
+    meaning, so a reflector must keep it), leaf2 has it from the spine
+    with both, reads algorithm 0 without preference and is non-DF. One
+    community again: leaf1 sends one, leaf2 reads preference 100 and is
+    DF."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    stop_injector()
+    injector, recorder = reflector_peers(tgen)
+    try:
+        recorder.start()
+        injector.start(
+            ead_routes(RR_VTEP)
+            + [es_route([[DF_ALG_PREF, 300], [DF_ALG_PREF, 300]], RR_VTEP)]
+        )
+        expect(check_reflected_dfs, recorder, 2, count=60)
+        expect(check_path_dfs, leaf2, 2, count=60)
+        expect(check_es_peer, leaf2, "service-carving", 0, RR_VTEP, count=60)
+        expect(check_df, leaf2, False, count=60)
+
+        injector.start(ead_routes(RR_VTEP) + [es_route([[DF_ALG_PREF, 100]], RR_VTEP)])
+        expect(check_reflected_dfs, recorder, 1, count=60)
+        expect(check_path_dfs, leaf2, 1, count=60)
+        expect(check_es_peer, leaf2, "preference", 100, RR_VTEP, count=60)
+        expect(check_df, leaf2, True, count=60)
+    finally:
+        injector.stop()
+        recorder.stop()
 
 
 def test_es_route_after_ead_routes():

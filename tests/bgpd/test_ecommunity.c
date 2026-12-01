@@ -522,6 +522,67 @@ static void redirect_vrf_test(const struct redirect_vrf_case *t)
 		ecommunity_unintern(&ecom);
 }
 
+/*
+ * A received attribute keeps repeated DF Election communities, RFC 8584
+ * 2.2 gives their number a meaning: two equal ones stay two through
+ * ecommunity_parse() and through bgp_upa_extcom_filter() of the attribute
+ * as received, two equal Route Targets become one.
+ */
+#define DF_PREF_300                                                                               \
+	ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_DF_ELECTION, 2, 0, 0, 0, 0x01, 0x2c
+#define RT_65000_100 ECOMMUNITY_ENCODE_AS, ECOMMUNITY_ROUTE_TARGET, 0xfd, 0xe8, 0, 0, 0, 100
+#define UPA	     ECOMMUNITY_ENCODE_OPAQUE, ECOMMUNITY_OPAQUE_SUBTYPE_UPA, 0, 0, 0, 0, 0, 0
+
+static void count_kinds(const struct ecommunity *ecom, int *df, int *rt, int *upa)
+{
+	*df = *rt = *upa = 0;
+	for (uint32_t i = 0; ecom && i < ecom->size; i++) {
+		const uint8_t *p = ecom->val + i * ECOMMUNITY_SIZE;
+
+		*df += p[0] == ECOMMUNITY_ENCODE_EVPN &&
+		       p[1] == ECOMMUNITY_EVPN_SUBTYPE_DF_ELECTION;
+		*rt += p[0] == ECOMMUNITY_ENCODE_AS && p[1] == ECOMMUNITY_ROUTE_TARGET;
+		*upa += p[0] == ECOMMUNITY_ENCODE_OPAQUE && p[1] == ECOMMUNITY_OPAQUE_SUBTYPE_UPA;
+	}
+}
+
+static void repeated_df_election_test(void)
+{
+	uint8_t data[] = { DF_PREF_300, RT_65000_100, UPA, DF_PREF_300, RT_65000_100 };
+	/* as received, before the parse: the filter must not merge either */
+	struct ecommunity raw = { .size = sizeof(data) / ECOMMUNITY_SIZE,
+				  .unit_size = ECOMMUNITY_SIZE,
+				  .val = data };
+	struct ecommunity *ecom, *filtered;
+	int df, rt, upa;
+
+	ecom = ecommunity_parse(data, sizeof(data), false);
+	count_kinds(ecom, &df, &rt, &upa);
+	printf("parsed: %d DF Election, %d Route Target, %d UPA\n", df, rt, upa);
+	if (df == 2 && rt == 1 && upa == 1) {
+		printf("repeated DF Election parsed ... OK\n");
+	} else {
+		failed++;
+		printf("repeated DF Election parsed ... failed\n");
+	}
+
+	filtered = bgp_upa_extcom_filter(&raw);
+	count_kinds(filtered, &df, &rt, &upa);
+	printf("filtered: %d DF Election, %d Route Target, %d UPA\n", df, rt, upa);
+	if (df == 2 && rt == 1 && upa == 0) {
+		printf("repeated DF Election without UPA ... OK\n");
+	} else {
+		failed++;
+		printf("repeated DF Election without UPA ... failed\n");
+	}
+	ecommunity_free(&filtered);
+	ecommunity_unintern(&ecom);
+}
+
+#undef DF_PREF_300
+#undef RT_65000_100
+#undef UPA
+
 int main(void)
 {
 	int i = 0;
@@ -540,6 +601,8 @@ int main(void)
 
 	for (i = 0; str_segments[i].str; i++)
 		str_test(&str_segments[i]);
+
+	repeated_df_election_test();
 
 	printf("failures: %d\n", failed);
 	// printf ("aspath count: %ld\n", aspath_count());
