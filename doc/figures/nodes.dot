@@ -32,9 +32,6 @@ digraph climodes {
 		BGP_NODE -> BGP_EVPN_NODE [ label="address-family l2vpn evpn" ];
 		BGP_EVPN_NODE -> BGP_EVPN_VNI_NODE [ label="vni (1-16777215)" ];
 		BGP_NODE -> BGP_VRF_POLICY_NODE [ label="vrf-policy NAME" ];
-		BGP_NODE -> BGP_VNC_DEFAULTS_NODE [ label="vnc defaults" ];
-		BGP_NODE -> BGP_VNC_NVE_GROUP_NODE [ label="vnc nve-group NAME" ];
-		BGP_NODE -> BGP_VNC_L2_GROUP_NODE [ label="vnc l2-group NAME" ];
 	}
 	subgraph cluster1 {
 		LDP_NODE -> LDP_IPV4_NODE [ label="address-family ipv4" ];
