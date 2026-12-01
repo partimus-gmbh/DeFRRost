@@ -181,8 +181,13 @@ extern bool vtysh_add_timestamp;
 
 struct vtysh_client {
 	int fd;
-	/* connections made so far, a new one starts with an empty vty */
-	unsigned int connects;
+	/*
+	 * The connection holds state of its own (the chunks of a YANG
+	 * section): a lost one fails the line, it is not replaced.
+	 */
+	bool held;
+	/* the last line reached the daemon's socket */
+	bool sent;
 	const char *name;
 	int flag;
 	char path[MAXPATHLEN];
