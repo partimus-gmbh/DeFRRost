@@ -39,6 +39,10 @@ RULES = [
     (re.compile(r"\bos\.kill(pg)?\("), "os.kill() of a PID number"),
     (re.compile(r"\b(pkill|killall)\b"), "kill by name reaches every node"),
     (re.compile(r"test\s+-[de]\s+/proc/[$%{]"), "liveness probe by PID number"),
+    (
+        re.compile(r"\bpidof\b|\bpgrep\s+(?!-P\b|=)"),
+        "lookup by name sees every node",
+    ),
 ]
 
 # Own children that only the signalling process itself reaps, so the
@@ -85,6 +89,7 @@ def test_rules_catch_the_forms_seen():
         "os.kill(pid, signal.SIGTERM)",
         'r1.run("kill -KILL $(cat /var/run/frr/bgpd.pid)")',
         "router.cmd(f\"pkill -f 'tshark -i {iface}'\")",
+        'pid = router.cmd("pidof ospfd").strip()',
     ]
     for line in seen:
         assert any(rule.search(line) for rule, _ in RULES), line
