@@ -641,7 +641,7 @@ static const char *json_value(const char *p, int depth);
 
 static const char *json_ws(const char *p)
 {
-	while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+	while (yang_config_json_ws(*p))
 		p++;
 	return p;
 }
