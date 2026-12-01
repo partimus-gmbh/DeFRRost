@@ -477,6 +477,32 @@ def scenario_helper_exits_after_delete():
         asyncio.run(unet.async_delete())
 
 
+def scenario_final_cleanup_reaps_what_it_kills():
+    """A helper still runs after its node is deleted and no teardown step
+    follows but the worker's final cleanup, which kills it: the cleanup
+    returns with the helper's exit collected through its Popen, not with
+    the signal on its way and a zombie to come that nothing looks for."""
+    # pylint: disable=import-outside-toplevel
+    from munet.cleanup import cleanup_current
+
+    unet = topology()
+    a = unet.add_host("a", private_mounts=[RUN])
+    helper = a.popen(["sleep", "300"])
+    try:
+        asyncio.run(a.async_delete())
+        asyncio.run(unet.async_delete())
+        # running, and not looked at here before the cleanup looks
+        assert helper.returncode is None and helper.pid not in zombie_children()
+        cleanup_current()
+        status = helper.returncode
+        assert status == -signal.SIGKILL, "cleanup left its kill uncollected: %s" % (
+            status
+        )
+        assert helper.pid not in zombie_children(), "cleanup left a zombie"
+    finally:
+        stop(helper)
+
+
 NS_LINK = (
     "net:[",
     "mnt:[",
@@ -700,6 +726,7 @@ SCENARIOS = {
     "teardown_reaps_only_own": scenario_teardown_reaps_only_own,
     "node_reaps_its_popens": scenario_node_reaps_its_popens,
     "helper_exits_after_delete": scenario_helper_exits_after_delete,
+    "final_cleanup_reaps_what_it_kills": scenario_final_cleanup_reaps_what_it_kills,
     "failed_construction_frees_namespaces": scenario_failed_construction_frees_namespaces,
 }
 
