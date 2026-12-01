@@ -64,13 +64,18 @@ static int yang_section_write(struct vty *vty)
 	return 0;
 }
 
-int mgmt_md_config_parse(const char *data, const char *what, struct lyd_node **tree, char *errmsg,
-			 size_t errmsg_len)
+int mgmt_md_config_parse(const char *data, size_t len, const char *what, struct lyd_node **tree,
+			 char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *node;
 	char buf[BUFSIZ];
 
 	*tree = NULL;
+	/* a NUL byte would end the data early, the rest unseen */
+	if (memchr(data, '\0', len)) {
+		snprintfrr(errmsg, errmsg_len, "%s holds a NUL byte", what);
+		return -1;
+	}
 	/* no data is no configuration, libyang refuses an empty document */
 	while (isspace((unsigned char)*data))
 		data++;
@@ -154,8 +159,8 @@ DEFUN_HIDDEN(yang_section_load, yang_section_load_cmd,
 	char errmsg[BUFSIZ];
 	int ret;
 
-	ret = mgmt_md_config_parse(vty->mgmt_yang_section ? vty->mgmt_yang_section : "", SECTION,
-				   &tree, errmsg, sizeof(errmsg));
+	ret = mgmt_md_config_parse(vty->mgmt_yang_section ? vty->mgmt_yang_section : "",
+				   vty->mgmt_yang_section_len, SECTION, &tree, errmsg, sizeof(errmsg));
 	mgmt_yang_section_free(vty);
 	if (ret) {
 		vty_out(vty, "%% %s\n", errmsg);
@@ -265,7 +270,7 @@ void mgmt_yang_section_read_file(struct vty *vty, FILE *fp, const char *path)
 	} while (n > 0);
 	data[len] = '\0';
 
-	ret = mgmt_md_config_parse(data, SECTION, &tree, errmsg, sizeof(errmsg));
+	ret = mgmt_md_config_parse(data, len, SECTION, &tree, errmsg, sizeof(errmsg));
 	if (!ret) {
 		check = nb_config_dup(vty->candidate_config);
 		yang_dnode_replace_engine(&check->dnode, tree, CLI_ENGINE_MD);

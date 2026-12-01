@@ -157,12 +157,13 @@ extern void mgmt_yang_section_init(void);
 extern void mgmt_yang_section_free(struct vty *vty);
 extern void mgmt_yang_section_read_file(struct vty *vty, FILE *fp, const char *path);
 /*
- * Parse JSON data that holds the configuration of model-driven modules
- * only, nothing else. On an error *tree is NULL and errmsg says why, with
- * what as the name of the data.
+ * Parse JSON data (len bytes, NUL-terminated after them) that holds the
+ * configuration of model-driven modules only, nothing else. A NUL byte
+ * inside it is an error. On an error *tree is NULL and errmsg says why,
+ * with what as the name of the data.
  */
-extern int mgmt_md_config_parse(const char *data, const char *what, struct lyd_node **tree,
-				char *errmsg, size_t errmsg_len);
+extern int mgmt_md_config_parse(const char *data, size_t len, const char *what,
+				struct lyd_node **tree, char *errmsg, size_t errmsg_len);
 extern int vty_mgmt_send_rpc_req(struct vty *vty, LYD_FORMAT request_type, const char *xpath,
 				 const char *data);
 

@@ -646,13 +646,50 @@ static const char *json_ws(const char *p)
 	return p;
 }
 
+/* The length of the UTF-8 sequence at p, 0 when it is none (RFC 3629) */
+static size_t utf8_len(const char *s)
+{
+	const unsigned char *p = (const unsigned char *)s;
+	unsigned int cp;
+	size_t len;
+
+	if (p[0] < 0x80)
+		return 1;
+	if (p[0] >= 0xc2 && p[0] <= 0xdf)
+		len = 2, cp = p[0] & 0x1f;
+	else if (p[0] >= 0xe0 && p[0] <= 0xef)
+		len = 3, cp = p[0] & 0x0f;
+	else if (p[0] >= 0xf0 && p[0] <= 0xf4)
+		len = 4, cp = p[0] & 0x07;
+	else
+		return 0;
+	for (size_t i = 1; i < len; i++) {
+		if ((p[i] & 0xc0) != 0x80)
+			return 0;
+		cp = (cp << 6) | (p[i] & 0x3f);
+	}
+	if ((len == 3 && (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff))) ||
+	    (len == 4 && (cp < 0x10000 || cp > 0x10ffff)))
+		return 0;
+	return len;
+}
+
 static const char *json_string(const char *p)
 {
+	size_t len;
+
 	if (*p++ != '"')
 		return NULL;
 	for (; *p != '"'; p++) {
 		if ((unsigned char)*p < 0x20)
 			return NULL;
+		if ((unsigned char)*p >= 0x80) {
+			len = utf8_len(p);
+			if (!len)
+				return NULL;
+			p += len - 1;
+			continue;
+		}
 		if (*p != '\\')
 			continue;
 		p++;
@@ -768,8 +805,9 @@ static int vtysh_yang_section_check(FILE *confp)
 	} while (n > 0);
 	data[len] = '\0';
 
+	/* every byte counts: a NUL would end the section early for a C string */
 	p = json_ws(data);
-	if (*p && (*p != '{' || !(p = json_value(p, 0)) || *p || strlen(data) != len)) {
+	if (memchr(data, '\0', len) || (*p && (*p != '{' || !(p = json_value(p, 0)) || *p))) {
 		fprintf(stderr, "%% The YANG section is not one JSON object\n");
 		ret = CMD_WARNING_CONFIG_FAILED;
 	}

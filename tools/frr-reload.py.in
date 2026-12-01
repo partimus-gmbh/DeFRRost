@@ -71,6 +71,11 @@ class YangSection(object):
         if not text.strip():
             return
         try:
+            text.encode("UTF-8")
+        except UnicodeEncodeError:
+            self.error = "it is not UTF-8"
+            return
+        try:
             data = json.loads(text)
         except ValueError as e:
             self.error = "it is not JSON: %s" % e
@@ -98,7 +103,7 @@ def save_rejected_yang_section(filename, section):
     the file had."""
     rejected = filename + ".yang-rejected"
     divider = YANG_SECTION_REPLACE if section.replace else YANG_SECTION_DIVIDER
-    with open(rejected, "w") as fh:
+    with open(rejected, "w", errors="surrogateescape") as fh:
         fh.write(divider + "\n" + section.text)
     log.error(
         "The YANG section of %s was not loaded, it is saved in %s", filename, rejected
@@ -252,7 +257,9 @@ class Vtysh(object):
                 % (child.returncode, stderr)
             )
 
-        return stdout.decode("UTF-8")
+        # surrogateescape: a byte of the YANG section that is no UTF-8 stays
+        # as it is for the sidecar (YangSection refuses it)
+        return stdout.decode("UTF-8", errors="surrogateescape")
 
     def mark_show_run(self, daemon=None):
         cmd = "show running-config"

@@ -905,8 +905,11 @@ int vtysh_mark_file(const char *filename)
 	if (section) {
 		vty_out(vty, "%s%s%s\n", YANG_CONFIG_SECTION_DIVIDER, replace ? " " : "",
 			replace ? YANG_CONFIG_SECTION_REPLACE : "");
-		while (fgets(vty->buf, VTY_BUFSIZ, confp))
-			vty_out(vty, "%s", vty->buf);
+		size_t n;
+
+		/* the section's bytes as they are, NUL bytes included */
+		while ((n = fread(vty->buf, 1, VTY_BUFSIZ, confp)) > 0)
+			buffer_put(vty->obuf, vty->buf, n);
 	}
 	vty_close(vty);
 	XFREE(MTYPE_VTYSH_CMD, vty_buf_copy);
