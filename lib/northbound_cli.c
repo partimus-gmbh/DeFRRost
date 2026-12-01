@@ -129,8 +129,9 @@ static int nb_cli_schedule_command(struct vty *vty)
 	/* Schedule the commit operation. */
 	vty->pending_commit = 1;
 	vty->buffer_cmd_count++;
+	/* the batch is full: its commit is this command's too */
 	if (vty->buffer_cmd_count == NB_CMD_BATCH_SIZE)
-		nb_cli_pending_commit_check(vty);
+		return nb_cli_pending_commit_check(vty);
 
 	return CMD_SUCCESS;
 }
@@ -145,6 +146,8 @@ void nb_cli_enqueue_change(struct vty *vty, const char *xpath,
 		vty_out(vty,
 			"%% Exceeded the maximum number of changes (%u) for a single command\n\n",
 			VTY_MAXCFGCHANGES);
+		/* a part of a command is no command: it is refused whole */
+		vty->cfg_changes_overflow = true;
 		return;
 	}
 
@@ -168,11 +171,14 @@ static int nb_cli_apply_changes_internal(struct vty *vty,
 					 false, buf, sizeof(buf), &error);
 	if (error) {
 		/*
-		 * Failure to edit the candidate configuration should never
-		 * happen in practice, unless there's a bug in the code. When
-		 * that happens, log the error but otherwise ignore it.
+		 * None of the command's changes is in the candidate (the edit
+		 * is all or none), so the command failed and has no commit of
+		 * its own. Commands that wait for their commit are valid and
+		 * stay: they are committed with the next command or at the
+		 * end of their batch, as without this one.
 		 */
 		vty_out(vty, "%s", buf);
+		return CMD_WARNING_CONFIG_FAILED;
 	}
 
 	/*
@@ -248,6 +254,10 @@ static int _nb_cli_apply_changes(struct vty *vty, const char *xpath_base, bool c
 
 	create_xpath_base_abs(vty, xpath_base_abs, sizeof(xpath_base_abs),
 			      xpath_base);
+
+	/* the message went out with the change that did not fit */
+	if (vty->cfg_changes_overflow)
+		return CMD_WARNING_CONFIG_FAILED;
 
 	if (nb_cli_refuse_model_driven(vty, xpath_base_abs))
 		return CMD_WARNING_CONFIG_FAILED;

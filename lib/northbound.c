@@ -1647,7 +1647,7 @@ void nb_candidate_edit_config_changes(struct nb_config *candidate_config,
 	}
 	if (nb_edit_undo_save(&undo, candidate_config)) {
 		snprintfrr(err_buf, err_bufsize,
-			   "%% Failed to edit configuration.\n\nCould not copy the candidate to undo the changes.");
+			   "%% Failed to edit configuration.\n\nCould not copy the candidate to undo the changes.\n");
 		*error = true;
 		return;
 	}
