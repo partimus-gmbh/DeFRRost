@@ -233,9 +233,50 @@ bool ecommunity_add_val_ipv6(struct ecommunity *ecom, struct ecommunity_val_ipv6
 					   IPV6_ECOMMUNITY_SIZE);
 }
 
-static struct ecommunity *
-ecommunity_uniq_sort_internal(struct ecommunity *ecom,
-			      unsigned short ecom_size)
+/*
+ * Whether the number of eval's extended community on a route is part of
+ * its meaning, so equal values are kept: the DF Election community,
+ * several of which read as the default algorithm (RFC 8584 2.2), equal
+ * ones too. A route reflector must send them on as they came.
+ */
+static bool ecommunity_val_counted(const uint8_t *eval, uint8_t eval_unit_size)
+{
+	return eval_unit_size == ECOMMUNITY_SIZE && eval[0] == ECOMMUNITY_ENCODE_EVPN &&
+	       eval[1] == ECOMMUNITY_EVPN_SUBTYPE_DF_ELECTION;
+}
+
+/*
+ * Add a value of a received attribute to ecom in numerical order, as
+ * ecommunity_add_val_internal() without unique, except that a counted
+ * value (ecommunity_val_counted()) is added also when ecom has it already.
+ */
+static void ecommunity_add_received_val(struct ecommunity *ecom, const void *eval,
+					uint8_t eval_unit_size)
+{
+	const uint8_t *p = ecom->val;
+	uint32_t c;
+
+	if (!ecommunity_val_counted(eval, eval_unit_size)) {
+		ecommunity_add_val_internal(ecom, eval, false, false, eval_unit_size);
+		return;
+	}
+	for (c = 0; c < ecom->size; c++, p += eval_unit_size)
+		if (memcmp(p, eval, eval_unit_size) > 0)
+			break;
+	ecom->size++;
+	ecom->val = XREALLOC(MTYPE_ECOMMUNITY_VAL, ecom->val, ecom_val_size(ecom));
+	memmove(ecom->val + (c + 1) * eval_unit_size, ecom->val + c * eval_unit_size,
+		(ecom->size - 1 - c) * eval_unit_size);
+	memcpy(ecom->val + c * eval_unit_size, eval, eval_unit_size);
+}
+
+/*
+ * A new attribute of ecom's values, sorted, without repeats. received: ecom
+ * is an attribute as a peer sent it, its counted values keep their number
+ * (ecommunity_add_received_val()).
+ */
+static struct ecommunity *ecommunity_uniq_sort_internal(struct ecommunity *ecom,
+							unsigned short ecom_size, bool received)
 {
 	uint32_t i;
 	struct ecommunity *new;
@@ -250,7 +291,10 @@ ecommunity_uniq_sort_internal(struct ecommunity *ecom,
 
 	for (i = 0; i < ecom->size; i++) {
 		eval = (void *)(ecom->val + (i * ecom_size));
-		ecommunity_add_val_internal(new, eval, false, false, ecom_size);
+		if (received)
+			ecommunity_add_received_val(new, eval, ecom_size);
+		else
+			ecommunity_add_val_internal(new, eval, false, false, ecom_size);
 	}
 	return new;
 }
@@ -262,7 +306,7 @@ ecommunity_uniq_sort_internal(struct ecommunity *ecom,
  */
 struct ecommunity *ecommunity_uniq_sort(struct ecommunity *ecom)
 {
-	return ecommunity_uniq_sort_internal(ecom, ECOMMUNITY_SIZE);
+	return ecommunity_uniq_sort_internal(ecom, ECOMMUNITY_SIZE, false);
 }
 
 /* Parse Extended Communities Attribute in BGP packet.  */
@@ -286,7 +330,7 @@ static struct ecommunity *ecommunity_parse_internal(uint8_t *pnt,
 
 	/* Create a new Extended Communities Attribute by uniq and sort each
 	   Extended Communities value  */
-	new = ecommunity_uniq_sort_internal(&tmp, size_ecom);
+	new = ecommunity_uniq_sort_internal(&tmp, size_ecom, true);
 
 	return ecommunity_intern(new);
 }
@@ -2425,18 +2469,9 @@ struct ecommunity *bgp_upa_extcom_filter(const struct ecommunity *ecom)
 		    p[1] == ECOMMUNITY_OPAQUE_SUBTYPE_UPA)
 			continue;
 
-		if (ecom->unit_size == IPV6_ECOMMUNITY_SIZE) {
-			struct ecommunity_val_ipv6 eval6 = {};
-
-			memcpy(eval6.val, p, IPV6_ECOMMUNITY_SIZE);
-			ecommunity_add_val_internal(new, &eval6, false, false,
-						    IPV6_ECOMMUNITY_SIZE);
-		} else if (ecom->unit_size == ECOMMUNITY_SIZE) {
-			struct ecommunity_val eval = {};
-
-			memcpy(eval.val, p, ECOMMUNITY_SIZE);
-			ecommunity_add_val(new, &eval, false, false);
-		}
+		/* the attribute as received, but for the UPA community */
+		if (ecom->unit_size == IPV6_ECOMMUNITY_SIZE || ecom->unit_size == ECOMMUNITY_SIZE)
+			ecommunity_add_received_val(new, p, ecom->unit_size);
 	}
 
 	if (new->size == 0) {

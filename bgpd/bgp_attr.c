@@ -3500,8 +3500,9 @@ large_community_ignore:
  * community (RFC 7432 is silent, bgpd treats it as the other two and warns,
  * bgp_update_rx_warn()). Otherwise it keeps them all and reads the route
  * by their number, the DF Election community (RFC 8584 2.2: several mean
- * the default algorithm). ecommunity_parse() sorts and drops equal values,
- * so both are decided on the octets as received.
+ * the default algorithm, ecommunity_parse() keeps equal ones too). It
+ * sorts and drops the other equal values, so both are decided on the
+ * octets as received.
  */
 enum bgp_attr_ecom_once {
 	BGP_ATTR_ECOM_ONCE_ND,
