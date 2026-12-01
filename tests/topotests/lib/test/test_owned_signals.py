@@ -255,7 +255,8 @@ def test_vm_run_signals_no_reaped_job():
     if os.path.exists(os.path.join(stubs, "kills")):
         with open(os.path.join(stubs, "kills")) as f:
             kills = [line.split() for line in f]
-    signalled = {k[-1] for k in kills if k}
+    # every PID operand, a kill may name several
+    signalled = {w for k in kills for w in k if w.isdigit()}
     assert pid("qemu") not in signalled, "QEMU was signalled after it was reaped"
     assert pid("virtiofsd-logs") not in signalled, "an exited virtiofsd was signalled"
     for tag in ("frr", "persist"):
