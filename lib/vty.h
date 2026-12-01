@@ -151,6 +151,8 @@ struct vty {
 	size_t buffer_cmd_count;
 	bool pending_allowed;
 	bool pending_commit;
+	/* a commit of pending commands failed and no command has said so yet */
+	bool pending_commit_failed;
 	char *pending_cmds_buf;
 	size_t pending_cmds_buflen;
 	size_t pending_cmds_bufpos;

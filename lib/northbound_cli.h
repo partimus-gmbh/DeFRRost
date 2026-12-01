@@ -149,6 +149,19 @@ extern void nb_cli_show_dnode_cmds(struct vty *vty,
  */
 extern int nb_cli_pending_commit_check(struct vty *vty);
 
+/*
+ * Perform pending commit, if any, for a caller that has no status of its own
+ * to return for it: the dispatcher before a command that is no YANG command,
+ * the exit of the configuration node. A failure is logged and kept in
+ * vty->pending_commit_failed. The command that ends the batch mode
+ * (XFRR_end_configuration, or one that leaves the configuration node) fails
+ * with it, see cmd_execute_command_real().
+ *
+ * vty
+ *    The vty context.
+ */
+extern void nb_cli_pending_commit_flush(struct vty *vty);
+
 /* Prototypes of internal functions. */
 extern void nb_cli_show_config_prepare(struct nb_config *config, bool with_defaults);
 extern void nb_cli_install_default(int node);

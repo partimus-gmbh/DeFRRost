@@ -982,6 +982,14 @@ static int cmd_execute_command_real(vector vline, struct vty *vty,
 	if (matched_element->daemon)
 		ret = CMD_SUCCESS_DAEMON;
 	else {
+		/*
+		 * Outside a batch a failed commit that no command reported is
+		 * an old one (the configuration node was left without a
+		 * command, by ^Z for example). It was logged.
+		 */
+		if (!vty->pending_allowed)
+			vty->pending_commit_failed = false;
+
 		if (vty->config) {
 			/* Clear array of enqueued configuration changes. */
 			vty->num_cfg_changes = 0;
@@ -998,10 +1006,24 @@ static int cmd_execute_command_real(vector vline, struct vty *vty,
 			 * non-YANG command.
 			 */
 			if (!(matched_element->attr & CMD_ATTR_YANG))
-				(void)nb_cli_pending_commit_check(vty);
+				nb_cli_pending_commit_flush(vty);
 		}
 
 		ret = matched_element->func(matched_element, vty, argc, argv);
+
+		/*
+		 * The command ended the batch mode (XFRR_end_configuration,
+		 * or it left the configuration node) and a commit of pending
+		 * commands failed on the way, before this command or in it:
+		 * the command has run, its cleanup included, and it fails. A
+		 * status that says the configuration was taken must not hide
+		 * the commit that was refused.
+		 */
+		if (vty->pending_commit_failed && !vty->pending_allowed) {
+			vty->pending_commit_failed = false;
+			if (ret == CMD_SUCCESS || ret == CMD_WARNING)
+				ret = CMD_WARNING_CONFIG_FAILED;
+		}
 	}
 
 	// delete list and cmd_token's in it
