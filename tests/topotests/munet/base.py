@@ -2873,22 +2873,14 @@ class LinuxNamespace(Commander, InterfaceMixin):
         else:
             self.logger.debug("%s: LinuxNamespace sub-class deleting", self)
 
-        # Signal pid namespace proc to exit
-        if (
-            (self.p is None or self.p.pid != self.pid)
-            and self.pid
-            and self.pid != our_pid
-        ):
-            self.logger.debug(
-                "cleanup separate pid %s from namespace proc pid %s",
-                self.pid,
-                self.p.pid if self.p else None,
-            )
-            await self.cleanup_pid(self.pid)
-
+        # Signal the namespace process to exit: p itself, or the child an
+        # nsenter p forked (unet.nsenter_fork), which is p's child and not
+        # ours, so the two go together
         if self.p is not None:
-            self.logger.debug("cleanup namespace proc pid %s", self.p.pid)
-            await self.async_cleanup_proc(self.p)
+            self.logger.debug(
+                "cleanup namespace proc pid %s (wrapper %s)", self.pid, self.p.pid
+            )
+            await self.async_cleanup_proc(self.p, self.pid)
 
         # return to the previous namespace, need to do this in case anothe munet
         # is being created, especially when it plans to inherit the parent's (host)
