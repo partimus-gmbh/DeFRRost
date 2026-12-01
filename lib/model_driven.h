@@ -67,7 +67,9 @@ extern const struct lys_module *yang_xpath_module(const char *xpath);
  */
 extern bool yang_xpath_engine(const char *xpath, enum cli_engine *engine);
 
-/* The engines whose trees differ between a and b (with their siblings). */
+/* The engines whose trees differ between a and b (with their siblings). A
+ * value set explicitly differs from the same value as an implicit default.
+ */
 extern unsigned int yang_dnode_engines_differ(const struct lyd_node *a, const struct lyd_node *b);
 
 /* A copy of the top-level trees of tree (and its siblings) that engine owns,
