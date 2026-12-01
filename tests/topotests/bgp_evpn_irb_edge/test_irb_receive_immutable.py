@@ -704,13 +704,20 @@ def deliveries(leaf, ip):
     return out
 
 
-def check_conflict_warning(leaf, ip):
-    "zebra warned once about ip, naming both MACs."
+def check_conflict_warning(leaf, ip, old_vtep=INJ_IP, new_vtep=INJ_IP):
+    """zebra warned once about ip, naming MAC3 from the peer new_vtep in
+    place of MAC1 from the peer old_vtep."""
     lines = conflict_warnings(leaf, ip)
     if len(lines) != 1:
         return "%s: %d warnings about %s: %s" % (leaf.name, len(lines), ip, lines)
-    if MAC1 not in lines[0] or MAC3 not in lines[0]:
-        return "%s: warning names not both MACs: %s" % (leaf.name, lines[0])
+    want = "MAC %s from VTEP %s replaces MAC %s from VTEP %s" % (
+        MAC3,
+        new_vtep,
+        MAC1,
+        old_vtep,
+    )
+    if want not in lines[0]:
+        return "%s: warning %s, expected %s" % (leaf.name, lines[0], want)
     return None
 
 
@@ -782,19 +789,27 @@ def test_conflicting_immutable_bindings():
     stop_injector()
 
 
+# a second peer's VTEP, an address of no node on the injector's subnet
+OTHER_VTEP = "10.20.1.10"
+
+
 def test_conflict_after_sync_binding():
     """A peer binds an address with I 1 to MAC1 by a route on leaf2's ES 1.
     zebra gets the peer's route (sync) and, once leaf2 advertises the
     address as a proxy, leaf2's own path of it (the local sync path), both
     with I. A peer's I 1 route for the address with MAC3 and a higher
     sequence then wins BGP's selection: zebra gets it and warns of the
-    conflict, naming both MACs. The address is in bridge domain 100, so
-    the conflicts of bridge domain 200 do not hold the warning back."""
+    conflict, naming each MAC with the VTEP of its peer: the sync route's
+    ESI is its forwarding next hop, not the peer. The second binding comes
+    from another VTEP, so a swapped attribution shows. The address is in
+    bridge domain 100, so the conflicts of bridge domain 200 do not hold
+    the warning back."""
     tgen = _tgen()
     ensure_es(tgen)
     leaf2 = tgen.gears["leaf2"]
     ip = "10.0.100.89"
     sync = dict(imm_route(MAC1, ip, vni=100), esi=ESI[1])
+    other = dict(imm_route(MAC3, ip, vni=100, seq=1), nexthop=OTHER_VTEP)
 
     def synced():
         n = zebra_neigh(leaf2, 100, ip) or {}
@@ -807,11 +822,11 @@ def test_conflict_after_sync_binding():
     inject(tgen, [sync])
     try:
         expect(synced)
-        reload_injector(tgen, [sync, imm_route(MAC3, ip, vni=100, seq=1)])
+        reload_injector(tgen, [sync, other])
         expect(check_neigh, leaf2, 100, ip, "remote", MAC3)
         got = deliveries(leaf2, ip)
         assert got[-1] == (MAC3, 0x01 | I, False), got
-        expect(check_conflict_warning, leaf2, ip)
+        expect(check_conflict_warning, leaf2, ip, INJ_IP, OTHER_VTEP)
         # every delivery of the peer's binding carried its I, the one of
         # the local sync path too
         assert all(nd & I for mac, nd, _ in got if mac == MAC1), got
