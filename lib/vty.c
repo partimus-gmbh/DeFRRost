@@ -2626,13 +2626,25 @@ void vty_read_file_finish(struct vty *vty, struct nb_config *config)
 	vty_close(vty);
 }
 
+/* Copy the backup file whole: a read error is no end of the file. */
+static bool vty_copy_backup_config(int sav, int tmp)
+{
+	char buffer[512];
+	ssize_t c;
+
+	while ((c = read(sav, buffer, sizeof(buffer))) > 0) {
+		if (write(tmp, buffer, c) <= 0)
+			return false;
+	}
+	return c == 0;
+}
+
 static FILE *vty_use_backup_config(const char *fullpath)
 {
 	char *fullpath_sav, *fullpath_tmp;
 	FILE *ret = NULL;
 	int tmp, sav;
-	int c;
-	char buffer[512];
+	bool copied;
 
 	size_t fullpath_sav_sz = strlen(fullpath) + strlen(CONF_BACKUP_EXT) + 1;
 	fullpath_sav = malloc(fullpath_sav_sz);
@@ -2650,31 +2662,16 @@ static FILE *vty_use_backup_config(const char *fullpath)
 
 	/* Open file to configuration write. */
 	tmp = mkstemp(fullpath_tmp);
-	if (tmp < 0)
-		goto out_close_sav;
-
-	if (fchmod(tmp, CONFIGFILE_MASK) != 0)
-		goto out_close;
-
-	while ((c = read(sav, buffer, 512)) > 0) {
-		if (write(tmp, buffer, c) <= 0)
-			goto out_close;
+	if (tmp >= 0) {
+		/* a part of the backup must not become the configuration */
+		copied = fchmod(tmp, CONFIGFILE_MASK) == 0 && vty_copy_backup_config(sav, tmp);
+		close(tmp);
+		if (copied && rename(fullpath_tmp, fullpath) == 0)
+			ret = fopen(fullpath, "r");
+		else
+			unlink(fullpath_tmp);
 	}
 	close(sav);
-	close(tmp);
-
-	if (rename(fullpath_tmp, fullpath) == 0)
-		ret = fopen(fullpath, "r");
-	else
-		unlink(fullpath_tmp);
-
-	if (0) {
-	out_close:
-		close(tmp);
-		unlink(fullpath_tmp);
-	out_close_sav:
-		close(sav);
-	}
 
 	free(fullpath_sav);
 	free(fullpath_tmp);

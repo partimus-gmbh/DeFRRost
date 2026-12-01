@@ -907,6 +907,18 @@ int vtysh_mark_file(const char *filename)
 		}
 		}
 	}
+	if (ferror(confp)) {
+		/* the lines so far are a part of the file, frr-reload takes
+		 * the output of a successful run for all of it
+		 */
+		fprintf(stderr, "%% Could not read the configuration file %s after line %d: %s\n",
+			filename, lineno, safe_strerror(errno));
+		vty_close(vty);
+		XFREE(MTYPE_VTYSH_CMD, vty_buf_copy);
+		if (closefp)
+			fclose(closefp);
+		return CMD_WARNING_CONFIG_FAILED;
+	}
 	/* This is the end */
 	vty_out(vty, "\nend\n");
 	ret = 0;
@@ -1040,6 +1052,12 @@ int vtysh_config_from_file(struct vty *vty, FILE *fp, bool *section, bool *repla
 				(*cmd->func)(cmd, vty, 0, NULL);
 		}
 		}
+	}
+	/* fgets() ends the loop on a read error as at the end of the file */
+	if (ferror(fp)) {
+		fprintf(stderr, "%% Could not read the configuration file after line %d: %s\n",
+			lineno, safe_strerror(errno));
+		retcode = CMD_WARNING_CONFIG_FAILED;
 	}
 
 	XFREE(MTYPE_VTYSH_CMD, vty_buf_copy);

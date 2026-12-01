@@ -1344,6 +1344,18 @@ int config_text_from_file(struct vty *vty, FILE *fp, unsigned int *line_num, boo
 			error_ret = ret;
 	}
 
+	/*
+	 * fgets() ends the loop on a read error as at the end of the file.
+	 * The daemons read their files at the start without a look at the
+	 * result, so the error is logged here.
+	 */
+	if (ferror(fp)) {
+		flog_err_sys(EC_LIB_SYSTEM_CALL,
+			     "Could not read the configuration file after line %u: %s", *line_num,
+			     safe_strerror(errno));
+		return CMD_WARNING_CONFIG_FAILED;
+	}
+
 	if (error_ret) {
 		return error_ret;
 	}
