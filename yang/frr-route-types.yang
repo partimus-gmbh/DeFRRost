@@ -92,14 +92,6 @@ module frr-route-types {
         value 16;
         description "Table route";
       }
-      enum vnc {
-        value 18;
-        description "VNC route";
-      }
-      enum vnc-direct {
-        value 19;
-        description "VNC Direct route";
-      }
       enum babel {
         value 23;
         description "Babel route";
@@ -161,14 +153,6 @@ module frr-route-types {
       enum table {
         value 16;
         description "Table route";
-      }
-      enum vnc {
-        value 18;
-        description "VNC route";
-      }
-      enum vnc-direct {
-        value 19;
-        description "VNC Direct route";
       }
       enum babel {
         value 23;

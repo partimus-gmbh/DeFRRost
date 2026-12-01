@@ -483,6 +483,9 @@ static const struct zebra_desc_table *zroute_lookup(unsigned int zroute)
 	}
 	if (zroute == route_types[zroute].type)
 		return &route_types[zroute];
+	/* a reserved number has no entry and is an unknown type */
+	if (!route_types[zroute].string)
+		return &unknown;
 	for (i = 0; i < array_size(route_types); i++) {
 		if (zroute == route_types[i].type) {
 			zlog_warn(
@@ -541,7 +544,7 @@ int proto_name2num(const char *s)
 	unsigned i;
 
 	for (i = 0; i < array_size(route_types); ++i)
-		if (strcasecmp(s, route_types[i].string) == 0)
+		if (route_types[i].string && strcasecmp(s, route_types[i].string) == 0)
 			return route_types[i].type;
 	return -1;
 }
@@ -572,10 +575,6 @@ uint8_t proto_redistnum(int afi, const char *s)
 			return ZEBRA_ROUTE_BGP;
 		else if (strmatch(s, "table"))
 			return ZEBRA_ROUTE_TABLE;
-		else if (strmatch(s, "vnc"))
-			return ZEBRA_ROUTE_VNC;
-		else if (strmatch(s, "vnc-direct"))
-			return ZEBRA_ROUTE_VNC_DIRECT;
 		else if (strmatch(s, "nhrp"))
 			return ZEBRA_ROUTE_NHRP;
 		else if (strmatch(s, "babel"))
@@ -606,10 +605,6 @@ uint8_t proto_redistnum(int afi, const char *s)
 			return ZEBRA_ROUTE_BGP;
 		else if (strmatch(s, "table"))
 			return ZEBRA_ROUTE_TABLE;
-		else if (strmatch(s, "vnc"))
-			return ZEBRA_ROUTE_VNC;
-		else if (strmatch(s, "vnc-direct"))
-			return ZEBRA_ROUTE_VNC_DIRECT;
 		else if (strmatch(s, "nhrp"))
 			return ZEBRA_ROUTE_NHRP;
 		else if (strmatch(s, "babel"))

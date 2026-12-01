@@ -162,11 +162,7 @@ def zebra_route_string(proto_val):
         15: "olsr",  # ZEBRA_ROUTE_OLSR
         16: "table",  # ZEBRA_ROUTE_TABLE
         17: "ldp",  # ZEBRA_ROUTE_LDP
-        18: "vnc",  # ZEBRA_ROUTE_VNC
-        19: "vnc-direct",  # ZEBRA_ROUTE_VNC_DIRECT
-        20: "vnc-rn",  # ZEBRA_ROUTE_VNC_DIRECT_RH
-        21: "bgp-direct",  # ZEBRA_ROUTE_BGP_DIRECT
-        22: "bgp-direct-to-nve-groups",  # ZEBRA_ROUTE_BGP_DIRECT_EXT
+        # 18 to 22 are reserved (removed VNC types)
         23: "babel",  # ZEBRA_ROUTE_BABEL
         24: "sharp",  # ZEBRA_ROUTE_SHARP
         25: "pbr",  # ZEBRA_ROUTE_PBR
