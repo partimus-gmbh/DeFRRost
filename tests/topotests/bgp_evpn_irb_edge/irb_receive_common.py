@@ -242,22 +242,23 @@ def injector_peer(leaf2):
     )
 
 
-def inject(tgen, routes):
-    """(Re)start ExaBGP with routes, wait until leaf2 accepted all of them.
-    Stopping the old one withdraws its routes."""
+def inject(tgen, routes, conf=EXABGP6_CONF):
+    """(Re)start ExaBGP with routes and the configuration conf, wait until
+    leaf2 accepted all of the routes. Stopping the old one withdraws its
+    routes."""
     stop_injector()
     leaf2 = tgen.gears["leaf2"]
     injector_peer(leaf2)
     expect(check_injected_gone, leaf2, count=30)
-    conf = os.path.join(tgen.logdir, "exabgp6.conf")
-    with open(conf, "w") as f:
-        f.write(EXABGP6_CONF)
+    conf_path = os.path.join(tgen.logdir, "exabgp6.conf")
+    with open(conf_path, "w") as f:
+        f.write(conf)
     path = os.path.join(tgen.logdir, "inject-routes.json")
     with open(path, "w") as f:
         json.dump(routes, f)
     log = open(os.path.join(tgen.logdir, "exabgp6.log"), "a")
     injector["proc"] = tgen.gears["spine"].popen(
-        ["env"] + EXABGP6_ENV + [EXABGP6, LAUNCHER, conf, path],
+        ["env"] + EXABGP6_ENV + [EXABGP6, LAUNCHER, conf_path, path],
         stdout=log,
         stderr=log,
     )

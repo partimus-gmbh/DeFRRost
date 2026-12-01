@@ -65,6 +65,12 @@ from irb_receive_common import (
     stop_injector,
 )
 from irb_receive_malformed_common import (
+    VALUES,
+    check_routes_kept,
+    check_session_reset,
+    evpn_family,
+    handling,
+    set_handling,
     CONTROL,
     MAC_A,
     MAC_B,
@@ -255,3 +261,75 @@ def test_unknown_route_type(order):
     reload_injector(tgen, [plain(CONTROL), plain(MAC_A), together(unknown, order, 1)])
     expect(check_announced_again, leaf2, before, 1)
     withdraw_together(tgen, before)
+
+
+def overrun_nlri():
+    """A MAC/IP NLRI whose Length octet says 7 octets more than the
+    attribute has left."""
+    octets = type2_nlri(MAC_B)
+    return octets[:2] + "%02x" % (int(octets[2:4], 16) + 7) + octets[4:]
+
+
+def test_nlri_past_the_attribute_resets():
+    """RFC 7606 5.3: "the MP_REACH_NLRI or MP_UNREACH_NLRI attribute of an
+    update SHALL be considered to be incorrect if any of the following
+    are true: [...] When parsing NLRI contained in the attribute, the
+    length of the last NLRI found exceeds the amount of unconsumed data
+    remaining in the attribute." and 3 (j): "If this is not possible, the
+    procedures of [RFC4271] and/or [RFC4760] continue to apply, meaning
+    that the "session reset" approach (or the "AFI/SAFI disable"
+    approach) MUST be followed."
+
+    bgpd cannot find the next route, so this is no malformed route in the
+    sense of the setting: under every value and with the setting unset
+    leaf2 resets the session with a NOTIFICATION of Error Code 3 and
+    counts no malformed route."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    bad = dict(plain(MAC_B), nlri=overrun_nlri())
+    for value in [None] + VALUES:
+        set_handling(leaf2, value)
+        before = accepted(tgen)
+        counted = evpn_family(leaf2)["malformedRoutesReceived"]
+        reload_injector(tgen, [plain(CONTROL), plain(MAC_A), bad])
+        expect(check_session_reset, leaf2, before)
+        assert evpn_family(leaf2)["malformedRoutesReceived"] == counted, value
+    set_handling(leaf2, None)
+    accepted(tgen)
+
+
+def running_config_lines(leaf2):
+    "The lines of leaf2's running configuration that name the setting."
+    out = leaf2.vtysh_cmd("show running-config")
+    return [line for line in out.splitlines() if "malformed-route-handling" in line]
+
+
+def test_setting_round_trip():
+    """Each value shows in `show bgp l2vpn evpn vni json`, and in the
+    running configuration when it is not the default. `no
+    malformed-route-handling` returns to the default."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    assert handling(leaf2) == VALUES[0]
+    assert running_config_lines(leaf2) == []
+    for value in VALUES:
+        set_handling(leaf2, value)
+        assert handling(leaf2) == value
+        want = [] if value == VALUES[0] else ["  malformed-route-handling " + value]
+        assert running_config_lines(leaf2) == want
+        set_handling(leaf2, None)
+        assert handling(leaf2) == VALUES[0]
+        assert running_config_lines(leaf2) == []
+
+
+def test_setting_change_keeps_held_routes():
+    """A change of the setting applies to the next UPDATE and does nothing
+    to the routes leaf2 holds: they and the session stay through every
+    value. (That the next UPDATE follows the new value is run_unreach()
+    of the modules of the values.)"""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    before = accepted(tgen)
+    for value in VALUES + [None]:
+        set_handling(leaf2, value)
+        assert check_routes_kept(leaf2, before, 2) is None, value
