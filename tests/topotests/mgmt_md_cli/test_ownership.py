@@ -34,7 +34,10 @@ other engine commits:
   candidate, a later legacy commit does not take them along;
 - a file load refused before its transaction starts while its session stays
   in the configuration mode: another session's legacy command is accepted
-  right away, the refusal released the locks.
+  right away, the refusal released the locks;
+- a file-lock session that ends without its end-of-file commit, by `end`
+  or because vtysh is killed: its lines leave the candidate, a later legacy
+  commit does not take them along.
 """
 
 import json
@@ -617,3 +620,44 @@ def test_refused_load_releases_locks(tgen):
     no_route(r1, other)
     refused_load_gone(r1, refused, "198.51.100.89/32")
     delete_services(r1)
+
+
+def legacy_locked(node):
+    "A session holds the legacy CLI's lock of the candidate."
+    out = node.vtysh_cmd("show mgmt datastore candidate")
+    return re.search(r"Locked:\s+True.*Engine: legacy-cli", out) is not None
+
+
+def file_lock_staged(node, staged, ending):
+    """A file-lock session stages the routes and ends with the steps ending,
+    without its end-of-file commit. The output of the steps."""
+    steps = [
+        {"send": "configure terminal file-lock"},
+        {"send": "XFRR_start_configuration"},
+    ]
+    steps += [{"send": "ip route %s blackhole" % prefix} for prefix in staged]
+    res = terminal(node, steps + ending)
+    for text in res[: len(steps)]:
+        assert "%" not in text, "a staged line was refused: " + text
+    wait_for(lambda: not legacy_locked(node), "the file-lock session to end")
+    return res
+
+
+def test_file_lock_end_without_commit(tgen):
+    """A file-lock session stages two routes and leaves the configuration
+    mode with `end`, without XFRR_end_configuration: the routes are in
+    neither datastore, and a later legacy commit does not take them."""
+    r1 = tgen.gears["r1"]
+    staged = ["198.51.100.91/32", "198.51.100.92/32"]
+    file_lock_staged(r1, staged, [{"send": "end"}])
+    refused_load_gone(r1, staged, "198.51.100.93/32")
+
+
+def test_file_lock_killed_without_commit(tgen):
+    """A file-lock session stages two routes and its vtysh is killed (the
+    terminal ends it with SIGKILL after the last step): the routes are in
+    neither datastore, and a later legacy commit does not take them."""
+    r1 = tgen.gears["r1"]
+    staged = ["198.51.100.94/32", "198.51.100.95/32"]
+    file_lock_staged(r1, staged, [])
+    refused_load_gone(r1, staged, "198.51.100.96/32")
