@@ -137,10 +137,13 @@ def test_a_device_change_the_binding_does_not_read_looks_at_no_device():
         have = out.get("vlan100", {}).get("linkDown")
         return None if have == value else "zebra vlan100 linkDown %s" % have
 
+    start = walks()
     apply(leaf2, dict(FAST), dict(FAST, prefix=[{"prefix": PREFIX200}]))
     for vni in (100, 200):
         expect(check_ra_oper, leaf2, vni, "sending")
         wait_sent(leaf2, 1, vni=vni)
+    # the log records walks, so an unchanged count below means something
+    assert walks() > start, (start, walks())
     old = leaf2.cmd_raises("sysctl -n %s" % knob).strip()
     settled.last = -1
     expect(settled)

@@ -69,6 +69,10 @@ def test_unique_source_on_a_macvlan():
     old = eui64_ll(any_mac(200))
     for name in LEAVES:
         apply(tgen.gears[name], dict(FAST), dict(FAST, prefix=[{"prefix": PREFIX200}]))
+    # both leaves send it (same address and MAC, so h2 alone cannot tell)
+    for name in LEAVES:
+        expect(check_ra_oper, tgen.gears[name], 200, "sending", oper_device="vlan200")
+        wait_sent(tgen.gears[name], 1, vni=200)
     expect(check_routers, h2, H2DEV, {old: any_mac(200)}, count=40)
     switch = Capture(h2, H2DEV)
     want = {}
@@ -104,6 +108,8 @@ def test_unique_source_on_a_macvlan():
     # the anycast router runs out at h2, no goodbye ends it
     expect(check_routers, h2, H2DEV, want, count=60)
     ras, _ = switch.stop()
+    # the capture saw the switch: both new routers, and no goodbye of the old
+    assert set(want) <= {r["src"] for r in ras}, ras
     assert not [r for r in ras if r["src"] == old and r["lifetime"] == 0], ras
     cap = Capture(h2, H2DEV)
     for name in LEAVES:
