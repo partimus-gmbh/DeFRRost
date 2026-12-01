@@ -396,12 +396,7 @@ static void *encap_hash_alloc(void *p)
 	return p;
 }
 
-typedef enum {
-	ENCAP_SUBTLV_TYPE,
-} encap_subtlv_type;
-
-static struct bgp_attr_encap_subtlv *
-encap_intern(struct bgp_attr_encap_subtlv *encap, encap_subtlv_type type)
+static struct bgp_attr_encap_subtlv *encap_intern(struct bgp_attr_encap_subtlv *encap)
 {
 	struct bgp_attr_encap_subtlv *find;
 
@@ -413,8 +408,7 @@ encap_intern(struct bgp_attr_encap_subtlv *encap, encap_subtlv_type type)
 	return find;
 }
 
-static void encap_unintern(struct bgp_attr_encap_subtlv **encapp,
-			   encap_subtlv_type type)
+static void encap_unintern(struct bgp_attr_encap_subtlv **encapp)
 {
 	struct bgp_attr_encap_subtlv *encap = *encapp;
 
@@ -1648,8 +1642,7 @@ struct attr *bgp_attr_intern(struct attr *attr)
 
 	if (attr->encap_subtlvs) {
 		if (!attr->encap_subtlvs->refcnt)
-			attr->encap_subtlvs = encap_intern(attr->encap_subtlvs,
-							   ENCAP_SUBTLV_TYPE);
+			attr->encap_subtlvs = encap_intern(attr->encap_subtlvs);
 		else
 			attr->encap_subtlvs->refcnt++;
 	}
@@ -1937,7 +1930,7 @@ void bgp_attr_unintern_sub(struct attr *attr)
 	bgp_nhc_unintern(&nhc);
 	bgp_attr_set_nhc(attr, NULL);
 
-	encap_unintern(&attr->encap_subtlvs, ENCAP_SUBTLV_TYPE);
+	encap_unintern(&attr->encap_subtlvs);
 
 	{
 		struct bgp_attr_srv6_service *srv6_l2service = bgp_attr_get_srv6_l2service(attr);
@@ -3572,7 +3565,6 @@ static int bgp_attr_encap(struct bgp_attr_parser_args *args)
 	struct peer *const peer = connection->peer;
 	struct attr *const attr = args->attr;
 	bgp_size_t length = args->length;
-	uint8_t type = args->type;
 	uint8_t flag = args->flags;
 
 	if (peer->discard_attrs[args->type] || peer->withdraw_attrs[args->type])
@@ -3586,28 +3578,23 @@ static int bgp_attr_encap(struct bgp_attr_parser_args *args)
 					  args->total);
 	}
 
-	if (BGP_ATTR_ENCAP == type) {
-		/* read outer TLV type and length */
-		uint16_t tlv_length;
+	/* read outer TLV type and length */
+	uint16_t tlv_length;
 
-		if (length < 4) {
-			flog_err(EC_BGP_ATTR_LEN,
-				 "Tunnel Encap attribute not long enough to contain outer T,L");
-			return bgp_attr_malformed(args,
-						  BGP_NOTIFY_UPDATE_OPT_ATTR_ERR,
-						  args->total);
-		}
-		tunneltype = stream_getw(BGP_INPUT(connection));
-		tlv_length = stream_getw(BGP_INPUT(connection));
-		length -= 4;
+	if (length < 4) {
+		flog_err(EC_BGP_ATTR_LEN,
+			 "Tunnel Encap attribute not long enough to contain outer T,L");
+		return bgp_attr_malformed(args, BGP_NOTIFY_UPDATE_OPT_ATTR_ERR, args->total);
+	}
+	tunneltype = stream_getw(BGP_INPUT(connection));
+	tlv_length = stream_getw(BGP_INPUT(connection));
+	length -= 4;
 
-		if (tlv_length != length) {
-			flog_err(EC_BGP_ATTR_LEN,
-				 "Tunnel Encap attribute length %d does not match remaining attribute length %d",
-				 tlv_length, length);
-			return bgp_attr_malformed(args, BGP_NOTIFY_UPDATE_OPT_ATTR_ERR,
-						  args->total);
-		}
+	if (tlv_length != length) {
+		flog_err(EC_BGP_ATTR_LEN,
+			 "Tunnel Encap attribute length %d does not match remaining attribute length %d",
+			 tlv_length, length);
+		return bgp_attr_malformed(args, BGP_NOTIFY_UPDATE_OPT_ATTR_ERR, args->total);
 	}
 
 	uint16_t subtlv_count = 0;
@@ -3625,38 +3612,33 @@ static int bgp_attr_encap(struct bgp_attr_parser_args *args)
 						  args->total);
 		}
 
-		if (BGP_ATTR_ENCAP == type) {
-			if (length < 1) {
+		if (length < 1) {
+			flog_err(EC_BGP_ATTR_LEN,
+				 "Tunnel Encap attribute length %d too short for sub-TLV", length);
+			return bgp_attr_malformed(args, BGP_NOTIFY_UPDATE_OPT_ATTR_ERR,
+						  args->total);
+		}
+		subtype = stream_getc(BGP_INPUT(connection));
+		if (subtype < 128) {
+			if (length < 2) {
 				flog_err(EC_BGP_ATTR_LEN,
 					 "Tunnel Encap attribute length %d too short for sub-TLV",
 					 length);
 				return bgp_attr_malformed(args, BGP_NOTIFY_UPDATE_OPT_ATTR_ERR,
 							  args->total);
 			}
-			subtype = stream_getc(BGP_INPUT(connection));
-			if (subtype < 128) {
-				if (length < 2) {
-					flog_err(EC_BGP_ATTR_LEN,
-						 "Tunnel Encap attribute length %d too short for sub-TLV",
-						 length);
-					return bgp_attr_malformed(args,
-								  BGP_NOTIFY_UPDATE_OPT_ATTR_ERR,
-								  args->total);
-				}
-				sublength = stream_getc(BGP_INPUT(connection));
-				length -= 2;
-			} else {
-				if (length < 3) {
-					flog_err(EC_BGP_ATTR_LEN,
-						 "Tunnel Encap attribute length %d too short for sub-TLV",
-						 length);
-					return bgp_attr_malformed(args,
-								  BGP_NOTIFY_UPDATE_OPT_ATTR_ERR,
-								  args->total);
-				}
-				sublength = stream_getw(BGP_INPUT(connection));
-				length -= 3;
+			sublength = stream_getc(BGP_INPUT(connection));
+			length -= 2;
+		} else {
+			if (length < 3) {
+				flog_err(EC_BGP_ATTR_LEN,
+					 "Tunnel Encap attribute length %d too short for sub-TLV",
+					 length);
+				return bgp_attr_malformed(args, BGP_NOTIFY_UPDATE_OPT_ATTR_ERR,
+							  args->total);
 			}
+			sublength = stream_getw(BGP_INPUT(connection));
+			length -= 3;
 		}
 
 		if (sublength > length) {
@@ -3687,23 +3669,18 @@ static int bgp_attr_encap(struct bgp_attr_parser_args *args)
 		length -= sublength;
 
 		/* attach tlv to encap chain */
-		if (BGP_ATTR_ENCAP == type) {
-			struct bgp_attr_encap_subtlv *stlv_last;
-			for (stlv_last = attr->encap_subtlvs;
-			     stlv_last && stlv_last->next;
-			     stlv_last = stlv_last->next)
-				;
-			if (stlv_last) {
-				stlv_last->next = tlv;
-			} else {
-				attr->encap_subtlvs = tlv;
-			}
+		struct bgp_attr_encap_subtlv *stlv_last;
+		for (stlv_last = attr->encap_subtlvs; stlv_last && stlv_last->next;
+		     stlv_last = stlv_last->next)
+			;
+		if (stlv_last) {
+			stlv_last->next = tlv;
+		} else {
+			attr->encap_subtlvs = tlv;
 		}
 	}
 
-	if (BGP_ATTR_ENCAP == type) {
-		attr->encap_tunneltype = tunneltype;
-	}
+	attr->encap_tunneltype = tunneltype;
 
 	if (length) {
 		/* spurious leftover data */
@@ -3720,7 +3697,7 @@ static int bgp_attr_encap(struct bgp_attr_parser_args *args)
 encap_ignore:
 	stream_forward_getp(connection->curr, length);
 
-	return bgp_attr_ignore(peer, type);
+	return bgp_attr_ignore(peer, args->type);
 }
 
 
@@ -5251,7 +5228,7 @@ done:
 		if (aigp_tlvs)
 			bgp_attr_set_aigp_tlvs(attr, aigp_tlvs_intern(aigp_tlvs));
 		if (attr->encap_subtlvs)
-			attr->encap_subtlvs = encap_intern(attr->encap_subtlvs, ENCAP_SUBTLV_TYPE);
+			attr->encap_subtlvs = encap_intern(attr->encap_subtlvs);
 	} else {
 		if (transit) {
 			transit_free(transit);
@@ -5807,9 +5784,8 @@ size_t bgp_packet_mpattr_prefix_size(afi_t afi, safi_t safi,
 /*
  * Encodes the tunnel encapsulation attribute
  */
-static void bgp_packet_mpattr_tea(struct bgp *bgp, struct peer *peer,
-				  struct stream *s, struct attr *attr,
-				  uint8_t attrtype)
+static void bgp_packet_mpattr_tea(struct bgp *bgp, struct peer *peer, struct stream *s,
+				  struct attr *attr)
 {
 	unsigned int attrlenfield = 0;
 	unsigned int attrhdrlen = 0;
@@ -5817,30 +5793,21 @@ static void bgp_packet_mpattr_tea(struct bgp *bgp, struct peer *peer,
 	struct bgp_attr_encap_subtlv *st;
 	const char *attrname;
 
-	if (!attr || (attrtype == BGP_ATTR_ENCAP
-		      && (!attr->encap_tunneltype
-			  || attr->encap_tunneltype == BGP_ENCAP_TYPE_MPLS)))
+	if (!attr || !attr->encap_tunneltype || attr->encap_tunneltype == BGP_ENCAP_TYPE_MPLS)
 		return;
 
-	switch (attrtype) {
-	case BGP_ATTR_ENCAP:
-		attrname = "Tunnel Encap";
-		subtlvs = attr->encap_subtlvs;
-		if (subtlvs == NULL) /* nothing to do */
-			return;
-		/*
-		 * The tunnel encap attr has an "outer" tlv.
-		 * T = tunneltype,
-		 * L = total length of subtlvs,
-		 * V = concatenated subtlvs.
-		 */
-		attrlenfield = 2 + 2; /* T + L */
-		attrhdrlen = 1 + 1;   /* subTLV T + L */
-		break;
-
-	default:
-		assert(0);
-	}
+	attrname = "Tunnel Encap";
+	subtlvs = attr->encap_subtlvs;
+	if (subtlvs == NULL) /* nothing to do */
+		return;
+	/*
+	 * The tunnel encap attr has an "outer" tlv.
+	 * T = tunneltype,
+	 * L = total length of subtlvs,
+	 * V = concatenated subtlvs.
+	 */
+	attrlenfield = 2 + 2; /* T + L */
+	attrhdrlen = 1 + 1;   /* subTLV T + L */
 
 	/* compute attr length */
 	for (st = subtlvs; st; st = st->next) {
@@ -5855,30 +5822,26 @@ static void bgp_packet_mpattr_tea(struct bgp *bgp, struct peer *peer,
 
 	if (attrlenfield > 0xff) {
 		/* 2-octet length field */
-		stream_putc(s, BGP_ATTR_FLAG_TRANS | BGP_ATTR_FLAG_OPTIONAL |
-				       BGP_ATTR_FLAG_EXTLEN | bgp_attr_partial(attr, attrtype));
-		stream_putc(s, attrtype);
+		stream_putc(s, BGP_ATTR_FLAG_TRANS | BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_EXTLEN |
+				       bgp_attr_partial(attr, BGP_ATTR_ENCAP));
+		stream_putc(s, BGP_ATTR_ENCAP);
 		stream_putw(s, CHECK_FLAG(attrlenfield, 0xffff));
 	} else {
 		/* 1-octet length field */
 		stream_putc(s, BGP_ATTR_FLAG_TRANS | BGP_ATTR_FLAG_OPTIONAL |
-				       bgp_attr_partial(attr, attrtype));
-		stream_putc(s, attrtype);
+				       bgp_attr_partial(attr, BGP_ATTR_ENCAP));
+		stream_putc(s, BGP_ATTR_ENCAP);
 		stream_putc(s, CHECK_FLAG(attrlenfield, 0xff));
 	}
 
-	if (attrtype == BGP_ATTR_ENCAP) {
-		/* write outer T+L */
-		stream_putw(s, attr->encap_tunneltype);
-		stream_putw(s, attrlenfield - 4);
-	}
+	/* write outer T+L */
+	stream_putw(s, attr->encap_tunneltype);
+	stream_putw(s, attrlenfield - 4);
 
 	/* write each sub-tlv */
 	for (st = subtlvs; st; st = st->next) {
-		if (attrtype == BGP_ATTR_ENCAP) {
-			stream_putc(s, st->type);
-			stream_putc(s, st->length);
-		}
+		stream_putc(s, st->type);
+		stream_putc(s, st->length);
 		stream_put(s, st->value, st->length);
 	}
 }
@@ -6424,7 +6387,7 @@ bgp_size_t bgp_packet_attribute(struct bgp *bgp, struct peer *peer, struct strea
 	     && (safi == SAFI_ENCAP || safi == SAFI_MPLS_VPN))
 	    || (afi == AFI_L2VPN && safi == SAFI_EVPN)) {
 		/* Tunnel Encap attribute */
-		bgp_packet_mpattr_tea(bgp, peer, s, attr, BGP_ATTR_ENCAP);
+		bgp_packet_mpattr_tea(bgp, peer, s, attr);
 	}
 
 	/* PMSI Tunnel */
