@@ -597,9 +597,6 @@ rt_enabled += --enabled bfdd
 endif
 if BGPD
 rt_enabled += --enabled bgpd
-if ENABLE_BGP_VNC
-rt_enabled += --enabled bgpd-vnc
-endif
 endif
 if EIGRPD
 rt_enabled += --enabled eigrpd
