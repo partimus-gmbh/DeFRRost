@@ -1623,6 +1623,9 @@ enum zclient_send_status evpn_zebra_install(struct bgp *bgp, struct bgpevpn *vpn
 					if (CHECK_FLAG(bgp_attr_get_es_flags(pi->attr),
 						       ATTR_ES_PEER_ROUTER))
 						SET_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_ROUTER);
+					if (CHECK_FLAG(bgp_attr_get_es_flags(pi->attr),
+						       ATTR_ES_PEER_IMMUTABLE))
+						SET_FLAG(arp_nd, ZEBRA_MACIP_ARP_ND_IMMUTABLE);
 				}
 				if (CHECK_FLAG(bgp_attr_get_es_flags(pi->attr),
 					       ATTR_ES_PEER_STICKY))
@@ -2311,10 +2314,10 @@ static void bgp_evpn_get_sync_info(struct bgp *bgp, const esi_t *esi, struct bgp
 		if (CHECK_FLAG(bgp_attr_get_evpn_flags(second_best_path->attr),
 			       ATTR_EVPN_FLAG_ROUTER))
 			*peer_router = true;
-		/* the peer's static flag, Default Gateway and ARP/ND community */
+		/* the peer's static flag, Default Gateway and ARP/ND community with its I */
 		*peer_evpn_flags = bgp_attr_get_evpn_flags(second_best_path->attr) &
 				   (ATTR_EVPN_FLAG_STICKY | ATTR_EVPN_FLAG_DEFAULT_GW |
-				    ATTR_EVPN_FLAG_ARP_ND);
+				    ATTR_EVPN_FLAG_ARP_ND | ATTR_EVPN_FLAG_IMMUTABLE);
 
 		/* we use both proxy and non-proxy imports to
 		 * determine the max sync sequence
@@ -2381,6 +2384,10 @@ static void update_evpn_route_entry_sync_info(struct bgp *bgp,
 				SET_FLAG(es_flags, ATTR_ES_PEER_ARP_ND);
 			else
 				UNSET_FLAG(es_flags, ATTR_ES_PEER_ARP_ND);
+			if (CHECK_FLAG(peer_evpn_flags, ATTR_EVPN_FLAG_IMMUTABLE))
+				SET_FLAG(es_flags, ATTR_ES_PEER_IMMUTABLE);
+			else
+				UNSET_FLAG(es_flags, ATTR_ES_PEER_IMMUTABLE);
 			bgp_attr_set_es_flags(attr, es_flags);
 
 			if (BGP_DEBUG(evpn_mh, EVPN_MH_RT)) {
@@ -2412,6 +2419,7 @@ static void update_evpn_route_entry_sync_info(struct bgp *bgp,
 		UNSET_FLAG(es_flags, ATTR_ES_PEER_STICKY);
 		UNSET_FLAG(es_flags, ATTR_ES_PEER_DEFAULT_GW);
 		UNSET_FLAG(es_flags, ATTR_ES_PEER_ARP_ND);
+		UNSET_FLAG(es_flags, ATTR_ES_PEER_IMMUTABLE);
 		bgp_attr_set_es_flags(attr, es_flags);
 	}
 }
