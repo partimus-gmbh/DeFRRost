@@ -1347,6 +1347,21 @@ static void zebra_evpn_dup_addr_detect_for_neigh(struct zebra_vrf *zvrf, struct 
 	}
 }
 
+/*
+ * Whether the kernel's entry of a local neighbor zebra holds lacks zebra's
+ * peer-sync mark and is due to be written with it. The mark is zebra's on
+ * a neighbor an ES peer backs, and only there. On any other neighbor the
+ * bit is not zebra's to judge: upstream Linux has it as the externally
+ * validated flag (6.17 on), which another program may have set, and a
+ * write of zebra's would clear it. zebra clears its own mark where the
+ * neighbor leaves the sync state (zebra_evpn_sync_neigh_static_chg(), a
+ * MAC change), not by comparing with what the kernel reports.
+ */
+static bool zebra_evpn_local_neigh_mark_lost(struct zebra_neigh *n, bool dp_static)
+{
+	return zebra_evpn_neigh_is_static(n) && !dp_static;
+}
+
 int zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn,
 				  struct interface *ifp,
 				  const struct ipaddr *ip,
@@ -1432,6 +1447,7 @@ int zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn,
 			bool mac_different;
 			bool cur_is_router;
 			bool old_local_inactive;
+			bool mark_lost;
 
 			old_local_inactive = !!CHECK_FLAG(
 				n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE);
@@ -1443,13 +1459,14 @@ int zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn,
 			cur_is_router =
 				!!CHECK_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
 			router = zebra_evpn_local_neigh_router(n, local_inactive, is_router);
-			new_static = zebra_evpn_neigh_is_static(n);
+			mark_lost = zebra_evpn_local_neigh_mark_lost(n, dp_static);
 			/*
-			 * nothing to do only when the kernel's R and its
-			 * peer-sync flag are those zebra keeps too
+			 * nothing to do only when the kernel's R is the one
+			 * zebra keeps too and the kernel's entry has zebra's
+			 * peer-sync mark where zebra keeps one
 			 */
 			if (!mac_different && router == cur_is_router && router == is_router &&
-			    old_local_inactive == local_inactive && dp_static == new_static) {
+			    old_local_inactive == local_inactive && !mark_lost) {
 				if (IS_ZEBRA_DEBUG_VXLAN)
 					zlog_debug(
 						"        Ignoring entry mac is the same and is_router == cur_is_router");
@@ -1480,7 +1497,7 @@ int zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn,
 					zebra_evpn_neigh_is_ready_for_bgp(n);
 
 				/* the kernel's entry has the host's R, the peer's is due */
-				if (dp_static != new_static || router != is_router)
+				if (mark_lost || router != is_router)
 					inform_dataplane = true;
 
 				/* Neigh is in freeze state and freeze action
@@ -1611,8 +1628,12 @@ int zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn,
 	else
 		UNSET_FLAG(n->flags, ZEBRA_NEIGH_ROUTER_FLAG);
 
-	/* if zebra and dataplane don't agree this is a sync entry
-	 * re-install in the dataplane */
+	/*
+	 * A neighbor new to zebra, one whose MAC changed and one that was
+	 * remote: zebra takes the kernel's entry over, a mark an earlier
+	 * zebra left on it included. If zebra and dataplane don't agree
+	 * this is a sync entry re-install in the dataplane
+	 */
 	new_static = zebra_evpn_neigh_is_static(n);
 	if (dp_static != new_static || router != is_router)
 		inform_dataplane = true;
