@@ -404,5 +404,8 @@ def test_node_ownership(name):
 
 
 if __name__ == "__main__" and len(sys.argv) == 2 and sys.argv[1] in SCENARIOS:
+    # unshare --fork of util-linux 2.37 (the topotest image) leaves SIGTERM
+    # ignored in its child, and so in every process the scenario starts
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
     SCENARIOS[sys.argv[1]]()
     print("scenario ok")

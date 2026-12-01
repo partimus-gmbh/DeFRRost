@@ -172,4 +172,7 @@ def test_reused_pid_is_not_the_process_held():
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["scenario"]:
+    # unshare --fork of util-linux 2.37 (the topotest image) leaves SIGTERM
+    # ignored in its child, and so in every process the scenario starts
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
     scenario()
