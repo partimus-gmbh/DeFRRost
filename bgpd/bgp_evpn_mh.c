@@ -821,8 +821,7 @@ int bgp_evpn_type4_route_process(struct peer *peer, afi_t afi, safi_t safi, stru
 	/* Type-4 route should be either 23 or 35 bytes
 	 *  RD (8), ESI (10), ip-len (1), ip (4 or 16)
 	 */
-	if (psize != BGP_EVPN_TYPE4_V4_PSIZE &&
-			psize != BGP_EVPN_TYPE4_V6_PSIZE) {
+	if (psize < 19) {
 		snprintfrr(err->text, sizeof(err->text), "NLRI length %d", psize);
 		return EVPN_NLRI_MALFORMED;
 	}
@@ -841,7 +840,11 @@ int bgp_evpn_type4_route_process(struct peer *peer, afi_t afi, safi_t safi, stru
 	ipaddr_len = *pfx++;
 
 	/* Validate */
-	if (psize != 19 + (ipaddr_len / 8)) {
+	if (ipaddr_len != IPV4_MAX_BITLEN && ipaddr_len != IPV6_MAX_BITLEN) {
+		snprintfrr(err->text, sizeof(err->text), "IP address length %u", ipaddr_len);
+		return EVPN_NLRI_MALFORMED;
+	}
+	if (psize < 19 + (ipaddr_len / 8)) {
 		snprintfrr(err->text, sizeof(err->text),
 			   "IP address length %u in an NLRI of %d octets", ipaddr_len, psize);
 		return EVPN_NLRI_MALFORMED;
@@ -853,12 +856,12 @@ int bgp_evpn_type4_route_process(struct peer *peer, afi_t afi, safi_t safi, stru
 	} else if (ipaddr_len == IPV6_MAX_BITLEN) {
 		SET_IPADDR_V6(&vtep_ip);
 		IPV6_ADDR_COPY(&vtep_ip.ipaddr_v6, (struct in6_addr *)pfx);
-	} else {
-		snprintfrr(err->text, sizeof(err->text), "IP address length %u", ipaddr_len);
-		return EVPN_NLRI_MALFORMED;
 	}
 
 	build_evpn_type4_prefix(&p, &esi, vtep_ip);
+	if (psize != 19 + (ipaddr_len / 8))
+		return bgp_evpn_nlri_trailing_octets(peer, afi, safi, &p, &prd, addpath_id, psize,
+						     pass, err);
 	/* Process the route. */
 	if (pass == EVPN_NLRI_VALIDATE)
 		return 0;
@@ -1305,7 +1308,7 @@ int bgp_evpn_type1_route_process(struct peer *peer, afi_t afi, safi_t safi, stru
 	struct ipaddr vtep_ip = {};
 	struct prefix_evpn p;
 
-	if (psize != BGP_EVPN_TYPE1_PSIZE) {
+	if (psize < BGP_EVPN_TYPE1_PSIZE) {
 		snprintfrr(err->text, sizeof(err->text), "NLRI length %d", psize);
 		return EVPN_NLRI_MALFORMED;
 	}
@@ -1333,6 +1336,9 @@ int bgp_evpn_type1_route_process(struct peer *peer, afi_t afi, safi_t safi, stru
 	vtep_ip.ipa_type = IPADDR_V4;
 	vtep_ip.ipaddr_v4.s_addr = INADDR_ANY;
 	build_evpn_type1_prefix(&p, eth_tag, &esi, vtep_ip);
+	if (psize != BGP_EVPN_TYPE1_PSIZE)
+		return bgp_evpn_nlri_trailing_octets(peer, afi, safi, &p, &prd, addpath_id, psize,
+						     pass, err);
 	/* Process the route. */
 	if (pass == EVPN_NLRI_VALIDATE)
 		return 0;

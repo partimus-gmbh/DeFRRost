@@ -422,6 +422,16 @@ enum evpn_nlri_pass {
 	EVPN_NLRI_APPLY,
 };
 
+/*
+ * Octets trail a route in its NLRI. Every field of the route's key was
+ * where the RFC puts it, so the key is known: the route is malformed and
+ * the route held with that key is withdrawn. Returns EVPN_NLRI_MALFORMED.
+ */
+extern int bgp_evpn_nlri_trailing_octets(struct peer *peer, afi_t afi, safi_t safi,
+					 struct prefix_evpn *p, struct prefix_rd *prd,
+					 uint32_t addpath_id, int psize, enum evpn_nlri_pass pass,
+					 struct evpn_nlri_error *err);
+
 struct bgp_evpn_info {
 	/* enable disable dup detect */
 	bool dup_addr_detect;

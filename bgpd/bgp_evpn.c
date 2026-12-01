@@ -5692,6 +5692,18 @@ static void advertise_withdraw_type3(struct hash_bucket *bucket, void *data)
 	}
 }
 
+int bgp_evpn_nlri_trailing_octets(struct peer *peer, afi_t afi, safi_t safi, struct prefix_evpn *p,
+				  struct prefix_rd *prd, uint32_t addpath_id, int psize,
+				  enum evpn_nlri_pass pass, struct evpn_nlri_error *err)
+{
+	snprintfrr(err->text, sizeof(err->text),
+		   "octets behind the route in an NLRI of %d octets, %pFX withdrawn", psize, p);
+	if (pass == EVPN_NLRI_APPLY)
+		bgp_withdraw(peer, (struct prefix *)p, addpath_id, afi, safi, ZEBRA_ROUTE_BGP,
+			     BGP_ROUTE_NORMAL, prd, NULL, 0);
+	return EVPN_NLRI_MALFORMED;
+}
+
 /*
  * Process received EVPN type-2 route (advertise or withdraw).
  * Returns EVPN_NLRI_MALFORMED with err set when the route is malformed.
@@ -5704,6 +5716,8 @@ static int process_type2_route(struct peer *peer, afi_t afi, safi_t safi, struct
 	struct prefix_evpn p = {};
 	uint8_t ipaddr_len;
 	uint8_t macaddr_len;
+	uint8_t ip_bytes;
+	bool length_valid;
 	/* holds the VNI(s) as in packet */
 	mpls_label_t label[BGP_MAX_LABELS] = {};
 	uint8_t num_labels = 0;
@@ -5717,8 +5731,9 @@ static int process_type2_route(struct peer *peer, afi_t afi, safi_t safi, struct
 	 * MAC Addr (6), IP len (1), IP (0, 4 or 16),
 	 * MPLS Lbl1 (3), MPLS Lbl2 (0 or 3)
 	 */
-	if (psize != 33 && psize != 37 && psize != 49 && psize != 36
-	    && psize != 40 && psize != 52) {
+	length_valid = psize == 33 || psize == 37 || psize == 49 || psize == 36 || psize == 40 ||
+		       psize == 52;
+	if (!length_valid && psize < 30) {
 		snprintfrr(err->text, sizeof(err->text), "NLRI length %d", psize);
 		return EVPN_NLRI_MALFORMED;
 	}
@@ -5762,22 +5777,33 @@ static int process_type2_route(struct peer *peer, afi_t afi, safi_t safi, struct
 		snprintfrr(err->text, sizeof(err->text), "IP address length %u", ipaddr_len);
 		return EVPN_NLRI_MALFORMED;
 	}
+	ip_bytes = ipaddr_len / 8;
 
-	/* Validate ipaddr_len against the NLRI length */
-	if ((psize != 33 + (ipaddr_len / 8)) && (psize != 36 + (ipaddr_len / 8))) {
-		snprintfrr(err->text, sizeof(err->text),
-			   "IP address length %u in an NLRI of %d octets", ipaddr_len, psize);
+	/*
+	 * The route its own length fields describe has 33 or 36 octets and
+	 * the IP address. A shorter NLRI lacks a part of it and tells nothing
+	 * about which field is wrong.
+	 */
+	if (psize < 33 + ip_bytes) {
+		if (length_valid)
+			snprintfrr(err->text, sizeof(err->text),
+				   "IP address length %u in an NLRI of %d octets", ipaddr_len,
+				   psize);
+		else
+			snprintfrr(err->text, sizeof(err->text), "NLRI length %d", psize);
 		return EVPN_NLRI_MALFORMED;
 	}
 
-	if (ipaddr_len) {
-		ipaddr_len /= 8; /* Convert to bytes. */
-		p.prefix.macip_addr.ip.ipa_type = (ipaddr_len == IPV4_MAX_BYTELEN)
-					       ? IPADDR_V4
-					       : IPADDR_V6;
-		memcpy(&p.prefix.macip_addr.ip.ip.addr, pfx, ipaddr_len);
-		pfx += ipaddr_len;
+	if (ip_bytes) {
+		p.prefix.macip_addr.ip.ipa_type = (ip_bytes == IPV4_MAX_BYTELEN) ? IPADDR_V4
+										 : IPADDR_V6;
+		memcpy(&p.prefix.macip_addr.ip.ip.addr, pfx, ip_bytes);
+		pfx += ip_bytes;
 	}
+
+	if (psize != 33 + ip_bytes && psize != 36 + ip_bytes)
+		return bgp_evpn_nlri_trailing_octets(peer, afi, safi, &p, &prd, addpath_id, psize,
+						     pass, err);
 
 	/* Get the VNI(s). Stored as bytes here. */
 	memcpy(&label[0], pfx, BGP_LABEL_BYTES);
@@ -5785,7 +5811,7 @@ static int process_type2_route(struct peer *peer, afi_t afi, safi_t safi, struct
 	num_labels++;
 
 	/* Do we have a second VNI? */
-	if (psize == 36 + ipaddr_len) {
+	if (psize == 36 + ip_bytes) {
 		memcpy(&label[1], pfx, BGP_LABEL_BYTES);
 		num_labels++;
 	}
@@ -5830,7 +5856,7 @@ static int process_type3_route(struct peer *peer, afi_t afi, safi_t safi, struct
 	/* Type-3 route should be either 17 or 29 bytes: RD (8), Eth Tag (4),
 	 * IP len (1) and IP (4 or 16).
 	 */
-	if (psize != 17 && psize != 29) {
+	if (psize < 13) {
 		snprintfrr(err->text, sizeof(err->text), "NLRI length %d", psize);
 		return EVPN_NLRI_MALFORMED;
 	}
@@ -5872,7 +5898,11 @@ static int process_type3_route(struct peer *peer, afi_t afi, safi_t safi, struct
 	ipaddr_len = *pfx++;
 
 	/* Validate */
-	if (psize != 13 + (ipaddr_len / 8)) {
+	if (ipaddr_len != IPV4_MAX_BITLEN && ipaddr_len != IPV6_MAX_BITLEN) {
+		snprintfrr(err->text, sizeof(err->text), "IP address length %u", ipaddr_len);
+		return EVPN_NLRI_MALFORMED;
+	}
+	if (psize < 13 + (ipaddr_len / 8)) {
 		snprintfrr(err->text, sizeof(err->text),
 			   "IP address length %u in an NLRI of %d octets", ipaddr_len, psize);
 		return EVPN_NLRI_MALFORMED;
@@ -5884,10 +5914,11 @@ static int process_type3_route(struct peer *peer, afi_t afi, safi_t safi, struct
 	} else if (ipaddr_len == IPV6_MAX_BITLEN) {
 		SET_IPADDR_V6(&p.prefix.imet_addr.ip);
 		IPV6_ADDR_COPY(&p.prefix.imet_addr.ip.ipaddr_v6, pfx);
-	} else {
-		snprintfrr(err->text, sizeof(err->text), "IP address length %u", ipaddr_len);
-		return EVPN_NLRI_MALFORMED;
 	}
+
+	if (psize != 13 + (ipaddr_len / 8))
+		return bgp_evpn_nlri_trailing_octets(peer, afi, safi, &p, &prd, addpath_id, psize,
+						     pass, err);
 
 	/* Process the route. */
 	if (pass == EVPN_NLRI_VALIDATE)
@@ -5925,6 +5956,8 @@ static int process_type5_route(struct peer *peer, afi_t afi, safi_t safi, struct
 	 * RD (8), ESI (10), Eth Tag (4), IP len (1), IP (4 or 16),
 	 * GW (4 or 16) and VNI (3).
 	 * Note that the IP and GW should both be IPv4 or both IPv6.
+	 * The length alone says which: a route of another length has no
+	 * key that can be read.
 	 */
 	if (psize != 34 && psize != 58) {
 		snprintfrr(err->text, sizeof(err->text), "NLRI length %d", psize);
@@ -7893,7 +7926,9 @@ enum bgp_evpn_update_disposition bgp_evpn_update_validate(struct peer *peer, str
  * What a malformed route does is decided for its whole UPDATE before this
  * function runs, by bgp_evpn_update_validate() and the setting
  * malformed-route-handling. Here a malformed route is skipped, and the
- * route held with its key is withdrawn when the key can be read.
+ * route held with its key is withdrawn when the key can be read: a route
+ * of type 1 to 4 with octets behind it (bgp_evpn_nlri_trailing_octets())
+ * and a type-5 route with a combination of RFC 9136 3.2.
  *
  * Not malformed in this sense:
  * - an NLRI whose length runs past the end of the attribute, or an
