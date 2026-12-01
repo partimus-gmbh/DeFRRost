@@ -45,12 +45,15 @@ import sys
 import time
 
 import pytest
+from scapy.all import ARP, Ether, ICMPv6ND_NA, IPv6, rdpcap
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib.scapy_capture import start_capture, stop_capture
+
 from irb_edge_common import (
     any_mac,
     check_oper_setting,
@@ -236,25 +239,72 @@ def host_sends(tgen, kind, x4, x6):
     )
 
 
+def neigh_events(leaf, ips):
+    """zebra's log lines of a kernel neighbor update for one of ips, a
+    local learn or the kernel's echo of zebra's own entry."""
+    log = leaf.run("cat %s/zebra.log" % leaf.gearlogdir)
+    out = []
+    for line in log.splitlines():
+        m = re.search(r"Add/Update neighbor (\S+) MAC", line)
+        if m and m.group(1) in ips:
+            out.append(line)
+    return out
+
+
+def claims(path, hmac, x4, x6, vip4):
+    """The kinds of host_sends() among the packets of the capture at path:
+    those from hmac that claim x4 or x6."""
+    seen = set()
+    for p in rdpcap(path):
+        if not p.haslayer(Ether) or p[Ether].src != hmac:
+            continue
+        if p.haslayer(ARP) and p[ARP].psrc == x4:
+            a = p[ARP]
+            if a.pdst == x4:
+                seen.add("garp-request" if a.op == 1 else "garp-reply")
+            elif a.pdst == vip4:
+                seen.add("arp-request" if a.op == 1 else "arp-reply")
+        elif p.haslayer(ICMPv6ND_NA) and p[ICMPv6ND_NA].tgt == x6:
+            seen.add("na-unsolicited" if p[IPv6].dst == "ff02::1" else "na-unicast")
+    return seen
+
+
 def test_host_messages_keep_immutable_binding():
     """A peer binds an IPv4 and an IPv6 address with I 1 to MAC1. h2 claims
     both with its own MAC: gratuitous ARP request and reply, an ARP reply
     and an ARP request to the SVI, an unsolicited and a unicast neighbor
-    advertisement. The kernel keeps the NOARP entries zebra installed
-    (kernels 6.18 and 7.0 measured alike), zebra learns nothing and keeps
-    the peer's bindings. An ARP request from an address nobody binds,
-    sent last, is learned: the messages before it arrived. The same on
-    any reading of I: it is the kernel's rule for NOARP entries."""
+    advertisement. All six reach the SVI (a capture on vlan200). The
+    kernel keeps the NOARP entries zebra installed (kernels 6.18 and 7.0
+    measured alike): zebra gets no neighbor update for either address and
+    refuses nothing, so it did not repair a binding the kernel gave up.
+    An ARP request from an address nobody binds, sent last, is learned:
+    the messages before it arrived, and zebra's log shows that update.
+    The same on any reading of I: it is the kernel's rule for NOARP
+    entries. test_kernel_learn_of_immutable_binding_refused is the case
+    where a learn reaches zebra and zebra repairs the binding."""
     tgen = _tgen()
     leaf2, h2 = tgen.gears["leaf2"], tgen.gears["h2"]
     x4, x6, free = "10.0.200.77", "2001:db8:200::77", "10.0.200.79"
     inject(tgen, [imm_route(MAC1, x4), imm_route(MAC1, x6)])
     for ip in (x4, x6):
         expect(check_binding, leaf2, 200, ip, MAC1)
-    for kind in HOST_V4 + HOST_V6:
-        host_sends(tgen, kind, x4, x6)
-    host_sends(tgen, "arp-request", free, x6)
-    expect(check_neigh, leaf2, 200, free, "local", host_mac(h2))
+    refused = refusals(leaf2, 200)
+    events = len(neigh_events(leaf2, (x4, x6)))
+    pcap = os.path.join(tgen.logdir, "host-claims.pcap")
+    pid = start_capture(leaf2, "vlan200", pcap, "arp or icmp6")
+    try:
+        for kind in HOST_V4 + HOST_V6:
+            host_sends(tgen, kind, x4, x6)
+        host_sends(tgen, "arp-request", free, x6)
+        expect(check_neigh, leaf2, 200, free, "local", host_mac(h2))
+    finally:
+        stop_capture(leaf2, pid, pcap)
+    seen = claims(pcap, host_mac(h2), x4, x6, vip(200))
+    assert seen == set(HOST_V4 + HOST_V6), "the SVI got only %s" % sorted(seen)
+    assert neigh_events(leaf2, (free,)), "zebra logged no update of %s" % free
+    late = neigh_events(leaf2, (x4, x6))[events:]
+    assert not late, "zebra got neighbor updates: %s" % late
+    assert refusals(leaf2, 200) == refused
     for ip in (x4, x6):
         assert check_binding(leaf2, 200, ip, MAC1) is None
     stop_injector()
