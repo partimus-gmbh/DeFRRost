@@ -433,7 +433,55 @@ def ensure_non_threaded_event_watcher():
 NS_KINDS = ("cgroup", "ipc", "mnt", "net", "pid_for_children", "time", "user", "uts")
 
 
-class Commander:  # pylint: disable=R0904
+class HeldNamespaces:
+    """The fds a node holds on its namespaces, by kind, and their one
+    owner: closed by the node's deletion, by a constructor of the node
+    that fails after they were opened (AbandonFailed), at the latest with
+    this object. A failed node is registered nowhere, so nobody deletes
+    it, and an fd kept as a number in a dict was open for good."""
+
+    def __init__(self):
+        self.fds = {}
+
+    def open(self, kind, path):
+        self.fds[kind] = os.open(path, os.O_RDONLY)
+
+    def __contains__(self, kind):
+        return kind in self.fds
+
+    def __getitem__(self, kind):
+        return self.fds[kind]
+
+    def close(self):
+        fds, self.fds = self.fds, {}
+        for fd in fds.values():
+            os.close(fd)
+
+    def __del__(self):
+        self.close()
+
+
+class AbandonFailed(type):
+    """Constructs objects that give back what they hold when their
+    constructor fails, the constructor of a derived class included: the
+    caller never gets the object, so it can never delete it."""
+
+    def __call__(cls, *args, **kwargs):
+        obj = cls.__new__(cls, *args, **kwargs)
+        if not isinstance(obj, cls):
+            return obj
+        try:
+            obj.__init__(*args, **kwargs)
+        except BaseException:
+            try:
+                obj._abandon_construction()  # pylint: disable=protected-access
+            except Exception as error:  # pylint: disable=broad-except
+                logging.error("%s: error abandoning construction: %s", cls, error)
+            raise
+        return obj
+
+
+class Commander(metaclass=AbandonFailed):  # pylint: disable=R0904
     """An object that can execute commands."""
 
     tmux_wait_gen = 0
@@ -1829,6 +1877,11 @@ class Commander:  # pylint: disable=R0904
         """Calls self.async_delete within an exec loop."""
         asyncio.run(self.async_delete())
 
+    def _abandon_construction(self):
+        """Give back what a constructor that failed had taken so far and
+        that only a deletion would give back. Runs on an object that is
+        set up in part: each class gives back its own and calls super()."""
+
     async def _async_delete(self):
         """Delete this objects resources.
 
@@ -2887,21 +2940,37 @@ class LinuxNamespace(Commander, InterfaceMixin):
             self.leader = p.munet_held[1]
             if self.leader is None:
                 raise RuntimeError(f"{self}: namespace process {self.pid} is gone")
-        held = {}
+        held = HeldNamespaces()
         try:
             for kind in NS_KINDS:
                 try:
-                    held[kind] = os.open(f"{proc_path}/ns/{kind}", os.O_RDONLY)
+                    held.open(kind, f"{proc_path}/ns/{kind}")
                 except FileNotFoundError:
                     # a namespace type this kernel lacks (time)
                     pass
             if not self._leader_alive():
                 raise RuntimeError(f"{self}: namespace process {self.pid} is gone")
         except BaseException:
-            for fd in held.values():
-                os.close(fd)
+            held.close()
             raise
         self.held_ns = held
+
+    def _drop_namespace(self):
+        """Close the fds on this node's namespaces, at its deletion or
+        when its constructor failed. No command may enter through an fd
+        number once the fd is closed: the number goes to the next fd
+        opened, another node's namespace as likely as not."""
+        self.__root_base_pre_cmd = ["/bin/false"]
+        self.__base_pre_cmd = ["/bin/false"]
+        self.__root_pre_cmd = ["/bin/false"]
+        self.__pre_cmd = ["/bin/false"]
+        held, self.held_ns = getattr(self, "held_ns", None), None
+        if held is not None:
+            held.close()
+
+    def _abandon_construction(self):
+        self._drop_namespace()
+        super()._abandon_construction()
 
     def held_ns_path(self, kind):
         """A path naming the namespace of kind ("net", "mnt", ...) this
@@ -2944,16 +3013,7 @@ class LinuxNamespace(Commander, InterfaceMixin):
             )
             await self.async_cleanup_proc(self.p, self.pid)
         self.leader = None
-        # No command may enter through an fd number once the fd is closed:
-        # the number goes to the next fd opened, another node's namespace
-        # as likely as not
-        self.__root_base_pre_cmd = ["/bin/false"]
-        self.__base_pre_cmd = ["/bin/false"]
-        self.__root_pre_cmd = ["/bin/false"]
-        self.__pre_cmd = ["/bin/false"]
-        held, self.held_ns = self.held_ns, None
-        for fd in (held or {}).values():
-            os.close(fd)
+        self._drop_namespace()
 
         # return to the previous namespace, need to do this in case anothe munet
         # is being created, especially when it plans to inherit the parent's (host)
