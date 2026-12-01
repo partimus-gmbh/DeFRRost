@@ -754,7 +754,7 @@ int vtysh_mark_file(const char *filename)
 	int lineno = 0;
 	char *vty_buf_copy = NULL;
 	char *vty_buf_trimmed = NULL;
-	bool section = false;
+	bool section = false, replace = false;
 
 	if (strncmp("-", filename, 1) == 0)
 		confp = stdin;
@@ -781,7 +781,7 @@ int vtysh_mark_file(const char *filename)
 		tried = 0;
 
 		/* the YANG section is no CLI, it is copied after the text */
-		if (yang_config_section_is_divider(vty->buf, NULL)) {
+		if (yang_config_section_is_divider(vty->buf, &replace)) {
 			section = true;
 			break;
 		}
@@ -903,7 +903,8 @@ int vtysh_mark_file(const char *filename)
 	/* This is the end */
 	vty_out(vty, "\nend\n");
 	if (section) {
-		vty_out(vty, "%s\n", YANG_CONFIG_SECTION_DIVIDER);
+		vty_out(vty, "%s%s%s\n", YANG_CONFIG_SECTION_DIVIDER, replace ? " " : "",
+			replace ? YANG_CONFIG_SECTION_REPLACE : "");
 		while (fgets(vty->buf, VTY_BUFSIZ, confp))
 			vty_out(vty, "%s", vty->buf);
 	}
@@ -5041,9 +5042,11 @@ static void vtysh_install_default(enum node_type node)
 }
 
 /* A YANG section mgmtd refused is saved next to the file it came from, so
- * that a later "write memory" cannot lose it.
+ * that a later "write memory" cannot lose it, behind the divider the file
+ * had (file_replace).
  */
-static void vtysh_yang_section_save_rejected(const char *path, const char *data, size_t len)
+static void vtysh_yang_section_save_rejected(const char *path, bool file_replace, const char *data,
+					     size_t len)
 {
 	char rejected[MAXPATHLEN];
 	FILE *fp;
@@ -5055,7 +5058,8 @@ static void vtysh_yang_section_save_rejected(const char *path, const char *data,
 			safe_strerror(errno));
 		return;
 	}
-	fprintf(fp, "%s\n", YANG_CONFIG_SECTION_DIVIDER);
+	fprintf(fp, "%s%s%s\n", YANG_CONFIG_SECTION_DIVIDER, file_replace ? " " : "",
+		file_replace ? YANG_CONFIG_SECTION_REPLACE : "");
 	if (fwrite(data, 1, len, fp) != len)
 		fprintf(stderr, "%% Could not save the refused YANG section to %s\n", rejected);
 	fclose(fp);
@@ -5066,7 +5070,7 @@ static void vtysh_yang_section_save_rejected(const char *path, const char *data,
 /* a multiple of 3, so that every chunk encodes on its own */
 #define YANG_SECTION_CHUNK 3000
 
-int vtysh_yang_section_load(FILE *fp, const char *path, bool replace)
+int vtysh_yang_section_load(FILE *fp, const char *path, bool file_replace, bool replace)
 {
 	struct base64_encodestate state;
 	struct vtysh_client *mgmtd;
@@ -5087,7 +5091,7 @@ int vtysh_yang_section_load(FILE *fp, const char *path, bool replace)
 	idx = vtysh_client_lookup("mgmtd");
 	if (idx < 0 || vtysh_client[idx].fd < 0) {
 		fprintf(stderr, "%% mgmtd is not running, it takes the YANG section of %s\n", path);
-		vtysh_yang_section_save_rejected(path, data, len);
+		vtysh_yang_section_save_rejected(path, file_replace, data, len);
 		XFREE(MTYPE_TMP, data);
 		return CMD_WARNING_CONFIG_FAILED;
 	}
@@ -5110,7 +5114,7 @@ int vtysh_yang_section_load(FILE *fp, const char *path, bool replace)
 		ret = vtysh_client_execute(mgmtd, replace ? "XFRR_yang_section_load replace"
 							  : "XFRR_yang_section_load");
 	if (ret != CMD_SUCCESS)
-		vtysh_yang_section_save_rejected(path, data, len);
+		vtysh_yang_section_save_rejected(path, file_replace, data, len);
 
 	XFREE(MTYPE_TMP, data);
 	return ret;

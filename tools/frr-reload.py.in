@@ -62,8 +62,10 @@ class YangSection(object):
     its data, {} for an empty section. error says why the text is no
     configuration: mgmtd takes one JSON object or nothing."""
 
-    def __init__(self, text):
+    def __init__(self, text, replace=False):
         self.text = text
+        # the file's divider asks for replacement
+        self.replace = replace
         self.data = {}
         self.error = None
         if not text.strip():
@@ -85,16 +87,19 @@ def split_yang_section(text):
     lines = text.split("\n")
     for i, line in enumerate(lines):
         if line.split() in (YANG_SECTION_DIVIDER.split(), YANG_SECTION_REPLACE.split()):
-            return "\n".join(lines[:i]), YangSection("\n".join(lines[i + 1 :]))
+            replace = line.split() == YANG_SECTION_REPLACE.split()
+            return "\n".join(lines[:i]), YangSection("\n".join(lines[i + 1 :]), replace)
     return text, None
 
 
 def save_rejected_yang_section(filename, section):
     """Keep a section the reload did not load next to the file it came from,
-    as vtysh does, so that a later write cannot lose it."""
+    as vtysh does, so that a later write cannot lose it, behind the divider
+    the file had."""
     rejected = filename + ".yang-rejected"
+    divider = YANG_SECTION_REPLACE if section.replace else YANG_SECTION_DIVIDER
     with open(rejected, "w") as fh:
-        fh.write(YANG_SECTION_DIVIDER + "\n" + section.text)
+        fh.write(divider + "\n" + section.text)
     log.error(
         "The YANG section of %s was not loaded, it is saved in %s", filename, rejected
     )

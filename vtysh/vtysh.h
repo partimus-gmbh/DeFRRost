@@ -154,9 +154,11 @@ void vtysh_config_dump(void);
 void vtysh_config_yang_section_done(void);
 void vtysh_config_dump_yang_section(void);
 /* Send the YANG section of a file, from fp's position on, to mgmtd, which
- * merges or replaces the model-driven configuration with it.
+ * merges or replaces the model-driven configuration with it. file_replace:
+ * the file's divider asks for replacement, a refused section is saved
+ * behind that divider.
  */
-int vtysh_yang_section_load(FILE *fp, const char *path, bool replace);
+int vtysh_yang_section_load(FILE *fp, const char *path, bool file_replace, bool replace);
 
 void vtysh_config_init(void);
 
