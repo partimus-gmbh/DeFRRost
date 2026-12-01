@@ -61,6 +61,7 @@ from irb_edge_common import (
     holds,
     start,
     std_services,
+    stop_checked,
     zebra_mac,
 )
 from irb_receive_common import (
@@ -106,7 +107,7 @@ def setup_module(mod):
 
 def teardown_module(_mod):
     stop_injector()
-    get_topogen().stop_topology()
+    stop_checked(get_topogen())
 
 
 def _tgen():
