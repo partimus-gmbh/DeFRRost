@@ -359,9 +359,10 @@ def test_ipv4_route_flags_ignored(default):
 
 
 def mac_state(leaf, mac):
-    "zebra's entry of mac without the fields that name the MAC itself."
+    "zebra's entry of mac without its name and its age."
     m = dict(zebra_mac(leaf, VNI, mac) or {})
-    m.pop("mac", None)
+    for key in ("mac", "uptime"):
+        m.pop(key, None)
     return m
 
 
@@ -383,4 +384,4 @@ def test_route_without_address_flags_ignored(immutable):
         expect(check_fdb_remote, leaf2, mac, VNI, False)
     flags, plain = mac_state(leaf2, MAC_FLAGS), mac_state(leaf2, MAC_PLAIN)
     assert flags == plain, "with the community %s, without %s" % (flags, plain)
-    assert not flags.get("neighbors"), flags
+    assert flags.get("neighbors") == "none", flags
