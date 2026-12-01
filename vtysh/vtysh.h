@@ -181,6 +181,8 @@ extern bool vtysh_add_timestamp;
 
 struct vtysh_client {
 	int fd;
+	/* connections made so far, a new one starts with an empty vty */
+	unsigned int connects;
 	const char *name;
 	int flag;
 	char path[MAXPATHLEN];
