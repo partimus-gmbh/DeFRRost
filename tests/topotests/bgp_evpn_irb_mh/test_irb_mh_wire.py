@@ -804,40 +804,69 @@ def _host_router_flag_after_kernel_delete(tgen, leaf1, leaf2, dev):
 NEIGH_EXT_PARSE = """
 import struct
 
+SEQ = 1
+
 
 def neigh_ext_flags(buffers, ifindex, want):
     "The extended flags of the entry of the packed address want on the"
-    "device ifindex in a netlink neighbor dump, None without an entry."
-    "A dump that ends in an error, in a short message or without its end"
-    "ends the program: it is no dump without the entry."
+    "device ifindex in the datagrams of a netlink neighbor dump, None"
+    "without an entry. Only a dump read whole says either: every byte up"
+    "to the end of the dump belongs to a message of this request, each is"
+    "a neighbor or the end, none is marked interrupted, and the end"
+    "carries the status 0. Everything else ends the program."
+
+    def fail(what):
+        raise SystemExit("neighbor dump: " + what)
+
     ext = None
     for data in buffers:
+        if not data:
+            fail("empty datagram")
         off = 0
-        while off + 16 <= len(data):
-            length, mtype = struct.unpack_from("=IH", data, off)
-            if length < 16:
-                raise SystemExit("neighbor dump: short netlink message")
-            if mtype == 2:
-                err = struct.unpack_from("=i", data, off + 16)[0]
-                raise SystemExit("neighbor dump: netlink error %d" % err)
+        while off < len(data):
+            left = len(data) - off
+            if left < 16:
+                fail("%d bytes where a netlink header starts" % left)
+            length, mtype, flags, seq = struct.unpack_from("=IHHI", data, off)
+            if length < 16 or length > left:
+                fail("message of length %d in %d bytes" % (length, left))
+            if seq != SEQ:
+                fail("message of sequence %d" % seq)
+            if flags & 0x10:
+                fail("interrupted (NLM_F_DUMP_INTR)")
+            end = off + length
             if mtype == 3:
+                if length < 20:
+                    fail("end of the dump without a status")
+                status = struct.unpack_from("=i", data, off + 16)[0]
+                if status:
+                    fail("end of the dump with status %d" % status)
                 return ext
-            if mtype == 28:
-                ifi = struct.unpack_from("=i", data, off + 20)[0]
-                pos, dst, flags = off + 28, None, 0
-                while pos + 4 <= off + length:
-                    alen, atype = struct.unpack_from("=HH", data, pos)
-                    if alen < 4:
-                        break
-                    if atype == 1:
-                        dst = data[pos + 4 : pos + alen]
-                    elif atype == 15:
-                        flags = struct.unpack_from("=I", data, pos + 4)[0]
-                    pos += (alen + 3) & ~3
-                if ifi == ifindex and dst == want:
-                    ext = flags
+            if mtype == 2 and length >= 20:
+                fail("netlink error %d" % struct.unpack_from("=i", data, off + 16))
+            if mtype != 28:
+                fail("message of type %d" % mtype)
+            if length < 28:
+                fail("neighbor message of length %d" % length)
+            ifi = struct.unpack_from("=i", data, off + 20)[0]
+            pos, dst, found = off + 28, None, 0
+            while pos < end:
+                if end - pos < 4:
+                    fail("%d bytes where an attribute starts" % (end - pos))
+                alen, atype = struct.unpack_from("=HH", data, pos)
+                if alen < 4 or alen > end - pos:
+                    fail("attribute of length %d in %d bytes" % (alen, end - pos))
+                if atype & 0x3FFF == 1:
+                    dst = data[pos + 4 : pos + alen]
+                elif atype & 0x3FFF == 15:
+                    if alen != 8:
+                        fail("extended flags of length %d" % alen)
+                    found = struct.unpack_from("=I", data, pos + 4)[0]
+                pos += (alen + 3) & ~3
+            if ifi == ifindex and dst == want:
+                ext = found
             off += (length + 3) & ~3
-    raise SystemExit("neighbor dump: no end of the dump")
+    fail("no end of the dump")
 """
 
 NEIGH_EXT = (
@@ -847,14 +876,22 @@ import socket, sys
 dev, addr = sys.argv[1:3]
 fam = socket.AF_INET6 if ":" in addr else socket.AF_INET
 s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0)
+# a read waits this long for the kernel, then the script ends in an error
+s.settimeout(10)
 s.bind((0, 0))
+
+
+def datagrams():
+    while True:
+        data, _, flags, _ = s.recvmsg(65536)
+        if flags & socket.MSG_TRUNC:
+            raise SystemExit("neighbor dump: datagram cut to the read size")
+        yield data
+
+
 # RTM_GETNEIGH, NLM_F_REQUEST | NLM_F_DUMP, struct ndmsg of the family
-s.send(struct.pack("=IHHII", 28, 30, 0x301, 1, 0) + struct.pack("=BxxxiHBB", fam, 0, 0, 0, 0))
-ext = neigh_ext_flags(
-    iter(lambda: s.recv(65536), b""),
-    socket.if_nametoindex(dev),
-    socket.inet_pton(fam, addr),
-)
+s.send(struct.pack("=IHHII", 28, 30, 0x301, SEQ, 0) + struct.pack("=BxxxiHBB", fam, 0, 0, 0, 0))
+ext = neigh_ext_flags(datagrams(), socket.if_nametoindex(dev), socket.inet_pton(fam, addr))
 print("none" if ext is None else ext)
 """
 )
@@ -883,6 +920,8 @@ body += attr(1, socket.inet_pton(fam, addr))
 body += attr(2, bytes.fromhex(lladdr.replace(":", "")))
 body += attr(15, struct.pack("=I", ext))
 s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0)
+# a read waits this long for the kernel, then the script ends in an error
+s.settimeout(10)
 s.bind((0, 0))
 # RTM_NEWNEIGH, NLM_F_REQUEST | NLM_F_ACK | NLM_F_REPLACE | NLM_F_CREATE
 s.send(struct.pack("=IHHII", 16 + len(body), 28, 0x505, 1, 0) + body)
@@ -958,31 +997,47 @@ def kernel_mark_probe(plain, marked, flag):
     return flag
 
 
+def kernel_mark_stored(cache, observe):
+    """Whether the kernel stores the extended flag, probed once per cache:
+    observe() gives what kernel_mark_probe() takes. Only a verdict is
+    kept. A probe that fails raises and leaves the cache empty, so every
+    test that asks fails with it."""
+    if "stored" not in cache:
+        plain, marked, flag = observe()
+        stored = kernel_mark_probe(plain, marked, flag)
+        cache.update(stored=stored, answer=marked)
+    return cache["stored"]
+
+
 def need_kernel_mark(tgen):
     """Skip unless the kernel keeps the extended flag on a neighbor entry.
     Upstream Linux has the bit since 6.17 (there it is the externally
     validated flag), refuses it as an unknown extended flag from 5.16 to
     6.16 and has no extended flags before. Probed on an entry of its own:
     written without the flag, written with it and read back. A probe that
-    fails (kernel_mark_probe()) fails the test, and a read that fails
-    ends neigh_ext.py with an error."""
-    if "stored" not in probe:
+    fails (kernel_mark_probe()) fails the test, and so does a read that
+    fails: neigh_ext.py ends with an error on a dump it did not read
+    whole."""
+
+    def observe():
         hm = tgen.gears["hm"]
-        plain = neigh_write(tgen, hm, HM_BOND, PROBE_IP, PROBE_MAC, "permanent")
-        marked = neigh_write(
-            tgen, hm, HM_BOND, PROBE_IP, PROBE_MAC, "permanent", mark=True
-        )
-        flag = kernel_peer_sync(tgen, hm, HM_BOND, PROBE_IP)
-        hm.run("ip neigh del %s dev %s" % (PROBE_IP, HM_BOND))
+        try:
+            plain = neigh_write(tgen, hm, HM_BOND, PROBE_IP, PROBE_MAC, "permanent")
+            marked = neigh_write(
+                tgen, hm, HM_BOND, PROBE_IP, PROBE_MAC, "permanent", mark=True
+            )
+            flag = kernel_peer_sync(tgen, hm, HM_BOND, PROBE_IP)
+        finally:
+            hm.run("ip neigh del %s dev %s" % (PROBE_IP, HM_BOND))
         logger.info(
             "neighbor flag probe: answers %d and %d, flag read back %s",
             plain,
             marked,
             flag,
         )
-        probe["stored"] = kernel_mark_probe(plain, marked, flag)
-        probe["answer"] = marked
-    if not probe["stored"]:
+        return plain, marked, flag
+
+    if not kernel_mark_stored(probe, observe):
         pytest.skip(
             "the kernel does not store neighbor extended flag 0x%02x (answer %d)"
             % (NEIGH_EXT_PEER_SYNC, probe["answer"])
@@ -1036,8 +1091,9 @@ def test_kernel_mark_probe_outcomes():
     """The probe that decides whether the flag tests run, on each outcome,
     without a kernel. Only a kernel that refuses the flag as unknown or
     keeps the entry without it lacks the flag. A write refused for another
-    reason, a missing entry and a dump that fails are failed probes: they
-    must fail the tests, not skip them."""
+    reason, a missing entry and a dump that was not read whole are failed
+    probes: they must fail the tests, not skip them, and leave no verdict
+    behind."""
     assert kernel_mark_probe(0, 0, True) is True
     assert kernel_mark_probe(0, -errno.EINVAL, False) is False
     assert kernel_mark_probe(0, 0, False) is False
@@ -1049,9 +1105,19 @@ def test_kernel_mark_probe_outcomes():
     ):
         with pytest.raises(AssertionError):
             kernel_mark_probe(plain, marked, flag)
+        cache = {}
+        with pytest.raises(AssertionError):
+            kernel_mark_stored(cache, lambda: (plain, marked, flag))
+        assert cache == {}
 
-    # the read of neigh_ext.py on dumps built here: an entry of the probe's
-    # address with the flag on device 7, the end of a dump, a netlink error
+    # a verdict is kept, and the kernel is not asked again
+    cache = {}
+    assert kernel_mark_stored(cache, lambda: (0, -errno.EINVAL, False)) is False
+    assert kernel_mark_stored(cache, None) is False
+    assert cache == {"stored": False, "answer": -errno.EINVAL}
+
+    # the read of neigh_ext.py on dumps built here, for device 7 and the
+    # probe's address
     scope = {}
     exec(NEIGH_EXT_PARSE, scope)  # pylint: disable=W0122
     read = scope["neigh_ext_flags"]
@@ -1059,19 +1125,70 @@ def test_kernel_mark_probe_outcomes():
     def attr(kind, data):
         return struct.pack("=HH", 4 + len(data), kind) + data
 
+    def message(kind, payload, flags=0, seq=1):
+        return struct.pack("=IHHII", 16 + len(payload), kind, flags, seq, 0) + payload
+
+    def neighbor(ext, flags=0, tail=b""):
+        body = struct.pack("=BxxxiHBB", socket.AF_INET, 7, NUD["permanent"], 0, 0)
+        body += attr(1, dst)
+        if ext is not None:
+            body += attr(15, struct.pack("=I", ext))
+        return message(28, body + tail, flags)
+
+    def done(status=0, flags=0):
+        return message(3, struct.pack("=i", status), flags)
+
     dst = socket.inet_aton(PROBE_IP)
-    body = struct.pack("=BxxxiHBB", socket.AF_INET, 7, NUD["permanent"], 0, 0)
-    body += attr(1, dst) + attr(15, struct.pack("=I", NEIGH_EXT_PEER_SYNC))
-    entry = struct.pack("=IHHII", 16 + len(body), 28, 0, 1, 0) + body
-    done = struct.pack("=IHHII", 16, 3, 0, 1, 0)
-    error = struct.pack("=IHHIIi", 20, 2, 0, 1, 0, -errno.EPERM)
-    assert read([entry + done], 7, dst) == NEIGH_EXT_PEER_SYNC
-    assert read([entry, done], 7, dst) == NEIGH_EXT_PEER_SYNC
-    assert read([entry + done], 8, dst) is None
-    assert read([done], 7, dst) is None
-    for dump in ([error], [entry + error], [entry], [entry[:20] + done]):
+    with_flag, without = neighbor(NEIGH_EXT_PEER_SYNC), neighbor(None)
+    assert read([with_flag + done()], 7, dst) == NEIGH_EXT_PEER_SYNC
+    assert read([with_flag, done()], 7, dst) == NEIGH_EXT_PEER_SYNC
+    assert read([without + done()], 7, dst) == 0
+    assert read([neighbor(0), done()], 7, dst) == 0
+    assert read([with_flag + done()], 8, dst) is None
+    assert read([done()], 7, dst) is None
+
+    # Each of these has the entry without the flag and is no whole dump.
+    # Read as "the kernel kept the entry without the flag", it would skip
+    # the flag tests.
+    broken = {
+        "end with an error status": [without, done(-errno.EINTR)],
+        "interrupted, with_flag on the entry": [neighbor(None, flags=0x10), done()],
+        "interrupted, with_flag on the end": [without, done(flags=0x10)],
+        "datagram shorter than a header": [without, b"\0" * 8, done()],
+        "bytes after the last message": [without + b"\0" * 8, done()],
+        "empty datagram": [without, b"", done()],
+        "no end": [without],
+        "end without a status": [without, message(3, b"")],
+        "netlink error": [without, message(2, struct.pack("=i", -errno.EPERM))],
+        "netlink error first": [message(2, struct.pack("=i", -errno.EPERM))],
+        "message longer than its datagram": [without[:20], done()],
+        "message shorter than a header": [struct.pack("=IHHII", 8, 28, 0, 1, 0)],
+        "neighbor without its fixed part": [message(28, b"\0" * 8), done()],
+        "attribute longer than its message": [
+            neighbor(None, tail=struct.pack("=HH", 12, 15)),
+            done(),
+        ],
+        "attribute shorter than its header": [
+            neighbor(None, tail=struct.pack("=HH", 2, 15)),
+            done(),
+        ],
+        "bytes after the last attribute": [neighbor(None, tail=b"\0\0"), done()],
+        "extended flags of another size": [
+            neighbor(None, tail=attr(15, b"\4\0")),
+            done(),
+        ],
+        "another message type": [without, message(16, b"\0" * 16), done()],
+        "another request's answer": [without, message(3, struct.pack("=i", 0), seq=2)],
+    }
+    for name, dump in broken.items():
+        cache = {}
         with pytest.raises(SystemExit):
-            read(dump, 7, dst)
+            kernel_mark_stored(
+                cache,
+                lambda: (0, 0, bool(read(dump, 7, dst) & NEIGH_EXT_PEER_SYNC)),
+            )
+            pytest.fail("a dump with %s gave a verdict" % name)
+        assert cache == {}, name
 
 
 def test_kernel_peer_sync_flag_repaired():
