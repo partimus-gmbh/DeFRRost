@@ -826,6 +826,61 @@ def test_frr_reload_test_reset(tgen):
     expect(check_irb_resolved, r1)
 
 
+def test_frr_reload_section_equal_to_running(tgen):
+    """A reload sends a section to mgmtd even when it equals running: with
+    T31 pending in a global session, the reload of a file with a new route
+    and running's section T10 is refused (status, sidecar), the route is
+    applied, running keeps T10 and the candidate T31. A section with a
+    duplicate member ("vni" twice) is no configuration: the reload fails
+    with the section in the sidecar, running and the candidate keep T10."""
+    r1 = tgen.gears["r1"]
+    route = "198.51.100.121/32"
+    path = "/tmp/equal.conf"
+    section = json.dumps(EXPECTED, indent=2) + "\n"
+    write_file(
+        r1,
+        path,
+        with_section(text_part(r1) + "\nip route %s blackhole" % route, section),
+    )
+    t31 = copy(EXPECTED)
+    t31[MODULE]["l3vpn"].append({"name": "T31", "vrf": "t31"})
+    try:
+        res = terminal(
+            r1,
+            [
+                {"send": "/!md-cli"},
+                {"send": "edit-config global"},
+                {"send": l3vpn_line("T31")},
+                {"shell": "%s --reload %s 2>&1; echo rc=$?" % (RELOAD, path)},
+                contents("running"),
+                contents("candidate"),
+                {"send": "discard"},
+                {"send": "quit-config"},
+            ],
+        )
+        out, running, cand = res[3:6]
+        assert "rc=0" not in out, "the reload was not refused: " + out
+        assert json.loads(running) == EXPECTED, running
+        assert json.loads(cand) == t31, cand
+        kept = r1.cmd_raises("cat %s.yang-rejected" % path)
+        assert kept == DIVIDER + "\n" + section, kept
+        assert route in r1.vtysh_cmd("show ip route %s" % route)
+
+        r1.cmd("rm -f %s.yang-rejected" % path)
+        dup = section.replace('"vni": 100', '"vni": "invalid", "vni": 100')
+        assert dup != section
+        write_file(r1, path, with_section(text_part(r1), dup))
+        status, out, err = r1.net.cmd_status(RELOAD + " --reload " + path, warn=False)
+        assert status != 0, out + err
+        kept = r1.cmd_raises("cat %s.yang-rejected" % path)
+        assert kept == DIVIDER + "\n" + dup, kept
+        assert {MODULE: services(r1)} == EXPECTED
+        assert {MODULE: services(r1, "candidate")} == EXPECTED
+    finally:
+        r1.cmd("rm -f %s %s.yang-rejected" % (path, path))
+        r1.vtysh_cmd("configure terminal\nno ip route %s blackhole" % route)
+
+
 BAD_SECTIONS = [
     "null\n",
     "false\n",
