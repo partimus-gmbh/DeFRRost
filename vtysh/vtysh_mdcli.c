@@ -377,6 +377,11 @@ static int other_once(const char *line, int pager)
 	return ret;
 }
 
+/*
+ * A switch vtysh refuses (no engine named, an engine the session may not
+ * use) fails like a line the MD-CLI refuses: vtysh -c stops at it, the
+ * lines after it would run in the wrong engine.
+ */
 bool vtysh_mdcli_dispatch(const char *line, int pager, int *ret)
 {
 	const char *p = skip_space(line);
@@ -385,7 +390,7 @@ bool vtysh_mdcli_dispatch(const char *line, int pager, int *ret)
 	if (p[0] == '/' && p[1] == '!') {
 		bool md = is_word(p + 2, "md-cli");
 
-		*ret = CMD_WARNING;
+		*ret = CMD_WARNING_CONFIG_FAILED;
 		if (!md && !is_word(p + 2, "legacy-cli"))
 			vty_out(gvty, "%% /!legacy-cli or /!md-cli\n");
 		else if (engine_allowed(md)) {
@@ -397,7 +402,7 @@ bool vtysh_mdcli_dispatch(const char *line, int pager, int *ret)
 
 	if (p[0] == '/' && p[1] == '/') {
 		rest = skip_space(p + 2);
-		*ret = CMD_WARNING;
+		*ret = CMD_WARNING_CONFIG_FAILED;
 		if (!engine_allowed(!md_active))
 			return true;
 		if (!*rest) {
