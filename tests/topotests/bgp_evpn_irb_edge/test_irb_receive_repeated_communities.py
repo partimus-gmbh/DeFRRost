@@ -33,6 +33,10 @@ routes, the communities of a list in the order given.
   nor propagated. bgpd warns, once per
   UPDATE with the peer and the UPDATE's prefixes, at most once a minute
   per peer, and the next warning says how many such UPDATEs it left out.
+- ARP/ND (RFC 9047 3.2): a receiver reads the first one on the wire. A
+  reflector that merges two paths of a MAC/IP route into one attribute
+  sends the selected path's ARP/ND community alone: with the other
+  path's next to it the downstream PE would read whichever sorts first.
 """
 
 import re
@@ -63,6 +67,7 @@ from irb_edge_common import (
     std_services,
     stop_checked,
     zebra_mac,
+    zebra_neigh,
 )
 from irb_receive_common import (
     ESI,
@@ -461,6 +466,121 @@ def test_equal_df_elections_multipath():
             expect(check_path_dfs, leaf2, len(dfs), count=60)
             expect(check_es_peer, leaf2, alg, pref, RR_VTEP, count=60)
             expect(check_df, leaf2, df, count=60)
+    finally:
+        for peer_ in injectors + [recorder]:
+            peer_.stop()
+        config(
+            leaf1,
+            "configure terminal\nrouter bgp 65000\n"
+            " no bgp bestpath as-path multipath-relax",
+        )
+
+
+# the MAC/IP route both injectors send, in bridge domain 200
+MP_MAC, MP_IP = "02:aa:00:00:08:01", "2001:db8:200::a1"
+
+
+def nd_route(flags):
+    "The injectors' MAC/IP route with one ARP/ND community of flags."
+    r = route(MP_MAC, MP_IP, vni=200, static=False)
+    r["nexthop"] = RR_VTEP
+    r["arp_nd"] = [flags]
+    return r
+
+
+def check_nd_multipath(leaf, selected):
+    """leaf has two paths of the injectors' MAC/IP route, one selected and
+    the other a multipath. selected (a list) gets the selected path's
+    peer."""
+    rd = INJ_RD % 200
+    out = leaf.vtysh_cmd("show bgp l2vpn evpn route rd %s json" % rd, isjson=True)
+    table = out.get(rd, out)
+    for prefix, r in table.items():
+        if not isinstance(r, dict) or MP_MAC not in prefix or MP_IP not in prefix:
+            continue
+        paths = [p[0] if isinstance(p, list) else p for p in r.get("paths", [])]
+        kinds = sorted(
+            "best" if p.get("bestpath") else "multipath" if p.get("multipath") else "-"
+            for p in paths
+        )
+        if kinds != ["best", "multipath"]:
+            return "%s: MAC/IP route paths %s" % (leaf.name, kinds)
+        best = [p for p in paths if p.get("bestpath")][0]
+        selected[:] = [best.get("peer", {}).get("peerId")]
+        return None
+    return "%s: no route of %s %s under %s" % (leaf.name, MP_MAC, MP_IP, rd)
+
+
+def check_reflected_nd(recorder, flags):
+    """leaf1 reflects the injectors' MAC/IP route to the recorder with
+    exactly one ARP/ND community on the wire, of flags."""
+    err = recorder.running()
+    if err:
+        return err
+    found = [
+        r
+        for r in recorder.rib(LEAF1_IP).values()
+        if r["type"] == wire.MACIP and r["mac"] == MP_MAC and r.get("ip") == MP_IP
+    ]
+    if not found:
+        return "leaf1 reflects no route of %s %s" % (MP_MAC, MP_IP)
+    ecs = wire.ext_communities(found[0]["attrs"][wire.EXT_COMMUNITIES][1])
+    nds = [ec[2] for ec in ecs if ec[:2] == bytes([0x06, 0x08])]
+    if nds != [flags]:
+        return "leaf1 reflects the route with the ARP/ND flags %s, expected %s" % (
+            [hex(f) for f in nds],
+            [hex(flags)],
+        )
+    return None
+
+
+def check_peer_router(leaf, router):
+    "zebra on leaf has the peer's binding of MP_IP, a router when router."
+    n = zebra_neigh(leaf, 200, MP_IP) or {}
+    if (
+        n.get("type") != "remote"
+        or n.get("mac") != MP_MAC
+        or bool(n.get("routerFlag")) != router
+    ):
+        return "%s vni 200 %s: %s, expected the peer's with routerFlag %s" % (
+            leaf.name,
+            MP_IP,
+            n,
+            router,
+        )
+    return None
+
+
+def test_opposing_arp_nd_multipath():
+    """The multipath reflector of test_equal_df_elections_multipath, and
+    two injectors that send the same IPv6 MAC/IP route, each with one
+    ARP/ND community: one with R and O, the other with O alone. leaf1
+    reflects the route with one ARP/ND community, the selected path's,
+    and leaf2 reads the selected path's R for its neighbor. Then the
+    injectors swap their communities, so whichever path leaf1 selects,
+    its community is once the one that sorts last."""
+    tgen = _tgen()
+    leaf1, leaf2 = tgen.gears["leaf1"], tgen.gears["leaf2"]
+    stop_injector()
+    config(
+        leaf1,
+        "configure terminal\nrouter bgp 65000\n"
+        " bgp bestpath as-path multipath-relax as-set",
+    )
+    addrs = (INJ_IP, INJ2_IP)
+    injectors, recorder = reflector_peers(tgen, addrs, "nd")
+    router, host = wire.ND_ROUTER | wire.ND_OVERRIDE, wire.ND_OVERRIDE
+    try:
+        recorder.start()
+        for flags in ((router, host), (host, router)):
+            for injector, f in zip(injectors, flags):
+                injector.start([nd_route(f)])
+            selected = []
+            expect(check_nd_multipath, leaf1, selected, count=60)
+            assert selected[0] in addrs, "leaf1 selected the path of %s" % selected
+            want = flags[addrs.index(selected[0])]
+            expect(check_reflected_nd, recorder, want, count=60)
+            expect(check_peer_router, leaf2, want == router, count=60)
     finally:
         for peer_ in injectors + [recorder]:
             peer_.stop()
