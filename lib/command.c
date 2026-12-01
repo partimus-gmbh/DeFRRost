@@ -1308,21 +1308,23 @@ int command_config_read_one_line(struct vty *vty,
 /* Configuration make from file. */
 int config_from_file(struct vty *vty, FILE *fp, unsigned int *line_num)
 {
-	bool section;
+	bool section, replace;
 
-	return config_text_from_file(vty, fp, line_num, &section);
+	return config_text_from_file(vty, fp, line_num, &section, &replace);
 }
 
-int config_text_from_file(struct vty *vty, FILE *fp, unsigned int *line_num, bool *section)
+int config_text_from_file(struct vty *vty, FILE *fp, unsigned int *line_num, bool *section,
+			  bool *replace)
 {
 	int ret, error_ret = 0;
 	*line_num = 0;
 	*section = false;
+	*replace = false;
 
 	while (fgets(vty->buf, VTY_BUFSIZ, fp)) {
 		++(*line_num);
 
-		if (yang_config_section_is_divider(vty->buf, NULL)) {
+		if (yang_config_section_is_divider(vty->buf, replace)) {
 			*section = true;
 			break;
 		}

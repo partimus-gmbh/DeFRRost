@@ -603,9 +603,11 @@ extern int command_config_read_one_line(struct vty *vty,
 					uint32_t line_num, int use_config_node);
 extern int config_from_file(struct vty *vty, FILE *fp, unsigned int *line_num);
 /* Like config_from_file(), but *section says whether the text ended at the
- * line of the YANG section (lib/model_driven.h), fp is then at its first line.
+ * line of the YANG section (lib/model_driven.h), fp is then at its first line,
+ * and *replace whether that line asks for replacement.
  */
-extern int config_text_from_file(struct vty *vty, FILE *fp, unsigned int *line_num, bool *section);
+extern int config_text_from_file(struct vty *vty, FILE *fp, unsigned int *line_num, bool *section,
+				 bool *replace);
 extern enum node_type node_parent(enum node_type node);
 /*
  * Execute command under the given vty context.
