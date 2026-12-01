@@ -74,6 +74,9 @@ of bgp_evpn_irb_edge/irb_wire_common.py. What a route must be here:
   either. The peer's sync entry of hm then has no community to take R
   from and takes the peer's default-router-flag, and with send always the
   peer's proxy routes carry that R.
+- A host both leaves have learnt is backed by the ES peer: zebra marks
+  the kernel's entry as peer-synced (an extended neighbor flag). zebra
+  writes the mark again when the kernel's entry loses it, once.
 - A host's R on its own leaf is what its neighbor advertisements say
   while it is locally active there, whatever R the ES peer's route of it
   carries. A leaf that has the host only from the peer's routes (locally
@@ -106,6 +109,7 @@ from irb_edge_common import (
     config,
     edit_ok,
     eui64_ll,
+    holds,
     set_setting,
     unique_mac,
     zebra_neigh,
@@ -780,6 +784,130 @@ def _host_router_flag_after_kernel_delete(tgen, leaf1, leaf2, dev):
     for ip in (HM_IP6, HM_LL):
         expect(check_zebra_host, leaf1, ES_VNI, ip, active=False)
     expect(check_hm_routers, leaf1, True)
+    check_state()
+
+
+# The extended flags (attribute 15, NDA_FLAGS_EXT) of the kernel's neighbor
+# entry of an address on a device: neigh_ext.py <device> <address>. The
+# iproute2 of the test image does not print them.
+NEIGH_EXT = """
+import socket, struct, sys
+dev, addr = sys.argv[1:3]
+fam = socket.AF_INET6 if ":" in addr else socket.AF_INET
+want = socket.inet_pton(fam, addr)
+ifindex = socket.if_nametoindex(dev)
+s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0)
+s.bind((0, 0))
+# RTM_GETNEIGH, NLM_F_REQUEST | NLM_F_DUMP, struct ndmsg of the family
+s.send(struct.pack("=IHHII", 28, 30, 0x301, 1, 0) + struct.pack("=BxxxiHBB", fam, 0, 0, 0, 0))
+ext, done = None, False
+while not done:
+    data = s.recv(65536)
+    off = 0
+    while off + 16 <= len(data):
+        length, mtype = struct.unpack_from("=IH", data, off)
+        if mtype in (2, 3) or length < 16:
+            done = True
+            break
+        if mtype == 28:
+            ifi = struct.unpack_from("=i", data, off + 20)[0]
+            pos, dst, flags = off + 28, None, 0
+            while pos + 4 <= off + length:
+                alen, atype = struct.unpack_from("=HH", data, pos)
+                if alen < 4:
+                    break
+                if atype == 1:
+                    dst = data[pos + 4 : pos + alen]
+                elif atype == 15:
+                    flags = struct.unpack_from("=I", data, pos + 4)[0]
+                pos += (alen + 3) & ~3
+            if ifi == ifindex and dst == want:
+                ext = flags
+        off += (length + 3) & ~3
+print("none" if ext is None else ext)
+"""
+
+# the extended flag zebra sets on the kernel's entry of a neighbor the ES
+# peer backs (NTF_E_MH_PEER_SYNC of include/linux/neighbour.h)
+NEIGH_EXT_PEER_SYNC = 0x04
+
+
+def kernel_peer_sync(tgen, leaf, dev, ip):
+    """Whether leaf's kernel entry of ip on dev has the peer-sync flag, None
+    without an entry."""
+    script = os.path.join(tgen.logdir, "neigh_ext.py")
+    if not os.path.exists(script):
+        with open(script, "w") as f:
+            f.write(NEIGH_EXT)
+    out = leaf.cmd_raises("python3 %s %s %s" % (script, dev, ip)).strip()
+    return None if out == "none" else bool(int(out) & NEIGH_EXT_PEER_SYNC)
+
+
+def check_peer_sync(tgen, leaf, dev, ip):
+    got = kernel_peer_sync(tgen, leaf, dev, ip)
+    if got is not True:
+        return "%s %s %s: kernel peer-sync flag %s, expected True" % (
+            leaf.name,
+            dev,
+            ip,
+            got,
+        )
+    return None
+
+
+def sync_installs(leaf, since, ip):
+    """How often leaf's zebra wrote the entry of ip to the kernel after the
+    log line since (debug zebra evpn mh neigh logs each as "dp-install
+    sync-neigh")."""
+    return len(
+        [
+            line
+            for line in zebra_log(leaf)[since:]
+            if re.search(r"dp-install sync-neigh vni \d+ ip %s " % re.escape(ip), line)
+        ]
+    )
+
+
+def check_sync_installs(leaf, since, ips, count):
+    got = {ip: sync_installs(leaf, since, ip) for ip in ips}
+    if any(n != count for n in got.values()):
+        return "%s: zebra wrote the entries %s times, expected %d" % (
+            leaf.name,
+            got,
+            count,
+        )
+    return None
+
+
+def test_kernel_peer_sync_flag_repaired():
+    """Both leaves have hm locally active, so leaf1's entries of hm are
+    backed by the ES peer and its kernel entries carry the peer-sync flag.
+    The kernel's entries lose only that flag (the same MAC, state and R
+    written again without it): zebra writes each entry again with the
+    flag, once, and the kernel's notification of that write changes
+    nothing more."""
+    two_sources(_tgen(), _kernel_peer_sync_flag_repaired)
+
+
+def _kernel_peer_sync_flag_repaired(tgen, leaf1, leaf2, dev):
+    ips = (HM_IP, HM_IP6)
+    for ip in ips:
+        expect(check_peer_sync, tgen, leaf1, dev, ip)
+    since = len(zebra_log(leaf1))
+    for ip in ips:
+        entry = json.loads(leaf1.cmd_raises("ip -j neigh show %s dev %s" % (ip, dev)))
+        nud = entry[0]["state"][0].lower()
+        leaf1.cmd_raises(
+            "ip neigh change %s dev %s lladdr %s nud %s" % (ip, dev, HM_MAC, nud)
+        )
+        assert kernel_router(leaf1, ip) is False
+    for ip in ips:
+        expect(check_peer_sync, tgen, leaf1, dev, ip)
+    # one write per entry repaired it, and the kernel's echo starts no other
+    holds(check_sync_installs, leaf1, since, ips, 1, seconds=3)
+    for ip in ips:
+        assert check_peer_sync(tgen, leaf1, dev, ip) is None
+        assert check_zebra_host(leaf1, ES_VNI, ip, active=True) is None
     check_state()
 
 
