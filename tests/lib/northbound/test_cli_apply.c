@@ -17,6 +17,11 @@
  * - the command has more changes than a vty holds
  * - the commit of a full batch of pending commands fails
  *
+ * A batch that is not full is committed by the command that ends it: the
+ * end marker, a command that is no YANG command, a command that leaves the
+ * configuration node. When that commit fails, the command that ends the batch
+ * mode fails, also when another batch was committed in between.
+ *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
@@ -178,11 +183,25 @@ DEFUN_YANG (test_many,
 	return nb_cli_apply_changes(vty, NULL);
 }
 
+/* A command that is no YANG command: pending commands are committed first. */
+DEFUN (test_plain,
+       test_plain_cmd,
+       "test-plain",
+       "A command that changes no configuration\n")
+{
+	return CMD_SUCCESS;
+}
+
 /* What is configured explicitly, without implicit defaults. */
 static void config_print(const char *name, const struct nb_config *config)
 {
 	char *out = NULL;
 
+	/* outside the configuration node a vty has no candidate */
+	if (!config) {
+		printf("   %s none\n", name);
+		return;
+	}
 	lyd_print_mem(&out, config->dnode, LYD_JSON,
 		      LYD_PRINT_SIBLINGS | LYD_PRINT_SHRINK | LYD_PRINT_WD_EXPLICIT);
 	printf("   %s %s\n", name, out ? out : "{}");
@@ -280,6 +299,7 @@ int main(int argc, char **argv)
 	install_element(CONFIG_NODE, &test_string_cmd);
 	install_element(CONFIG_NODE, &test_number_cmd);
 	install_element(CONFIG_NODE, &test_many_cmd);
+	install_element(CONFIG_NODE, &test_plain_cmd);
 	install_element(TEST_ITEM_NODE, &test_value_cmd);
 
 	vty = vty_new();
@@ -322,6 +342,45 @@ int main(int argc, char **argv)
 		failed += execute(vty, "test-string after") != CMD_SUCCESS;
 	printf("> test-string after (3 times)\n   %d failed\n", failed);
 	run(vty, "XFRR_end_configuration", RUN);
+
+	printf("\n== the commit of the last batch fails: the end marker says so\n");
+	run(vty, "XFRR_start_configuration", RUN);
+	run(vty, "test-number 13", RUN);
+	run(vty, "XFRR_end_configuration", RUN);
+
+	printf("\n== a batch that failed earlier fails the end marker, a later one stays\n");
+	run(vty, "XFRR_start_configuration", RUN);
+	run(vty, "test-number 13", RUN);
+	run(vty, "test-plain", RUN);
+	run(vty, "test-string later", RUN);
+	run(vty, "test-plain", RUN);
+	run(vty, "XFRR_end_configuration", RUN);
+
+	printf("\n== the failure is reported once: the next load works\n");
+	run(vty, "XFRR_start_configuration", RUN);
+	run(vty, "test-string next", RUN);
+	run(vty, "XFRR_end_configuration", RUN);
+
+	printf("\n== the commit fails when the configuration node is left: end, exit\n");
+	run(vty, "XFRR_start_configuration", RUN);
+	run(vty, "test-number 13", RUN);
+	run(vty, "end", RUN);
+	run(vty, "configure terminal", RUN);
+	run(vty, "XFRR_start_configuration", RUN);
+	run(vty, "test-number 13", RUN);
+	run(vty, "exit", RUN);
+	run(vty, "configure terminal", RUN);
+
+	printf("\n== the node is left without a command: the next command works\n");
+	run(vty, "XFRR_start_configuration", RUN);
+	run(vty, "test-number 13", RUN);
+	vty_config_exit(vty);
+	vty->node = ENABLE_NODE;
+	buffer_flush_all(vty->obuf, STDOUT_FILENO);
+	printf("> (the configuration node is left as by ^Z)\n   %s\n",
+	       vty->pending_commit ? "a commit is pending" : "no commit pending");
+	config_print("running  ", running_config);
+	run(vty, "configure terminal", RUN);
 
 	printf("\n== more changes than a vty holds: the command is refused whole\n");
 	run(vty, "test-many 17", RUN);

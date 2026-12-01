@@ -551,6 +551,71 @@ def test_file_without_section(tgen):
         expect(check_text_config, r1)
 
 
+def test_file_load_batch_refused(tgen):
+    """vtysh -f fails when a daemon refuses a batch of the file's lines. A
+    classic daemon (bgpd here) collects the lines of a file and commits
+    them in batches: at the end of the file, and before a command that is
+    no YANG command. A prefix-list entry with ge below the prefix length is
+    taken as a line and refused by the commit. The load fails when that is
+    the last batch of the file, and when a later batch of the same file is
+    committed, which stays. The vtysh of this test talks to bgpd only:
+    mgmtd takes the same lines through a commit of its own."""
+    r1 = tgen.gears["r1"]
+    sockdir = "/tmp/vtysh-bgpd"
+    path = "/tmp/batch.conf"
+    vtysh = "timeout 60 vtysh --vty_socket %s " % sockdir
+    bad = "ip prefix-list C0R6-BAD seq 5 permit 10.0.0.0/8 ge 4"
+    good = "ip prefix-list C0R6-%s seq 5 permit 10.0.0.0/8 ge 9"
+    refusal = "Invalid prefix range"
+    problems = []
+
+    def lists():
+        out = r1.cmd_raises(vtysh + "-c 'show running-config'")
+        return sorted(
+            line.split()[2]
+            for line in out.splitlines()
+            if line.startswith("ip prefix-list C0R6-")
+        )
+
+    def load(name, content):
+        write_file(r1, path, content)
+        status, out, err = r1.net.cmd_status(vtysh + "-f " + path, warn=False)
+        logger.info("%s: %d\n%s%s", name, status, out, err)
+        return status, out + err
+
+    try:
+        r1.cmd_raises(
+            "mkdir -p %s && ln -sf /var/run/frr/bgpd.vty %s/" % (sockdir, sockdir)
+        )
+        # a file bgpd takes, with a command that is no YANG command
+        status, out = load("good", "\n".join([good % "A", "router bgp 65000", "exit"]))
+        assert status == 0, out
+        assert lists() == ["C0R6-A"], out
+
+        cases = (
+            ("last batch", [bad], ["C0R6-A"]),
+            (
+                "earlier batch",
+                [bad, "router bgp 65000", "exit", good % "B"],
+                ["C0R6-A", "C0R6-B"],
+            ),
+        )
+        for name, lines, expected in cases:
+            status, out = load(name, "\n".join(lines) + "\n")
+            # bgpd refused the batch and kept the rest
+            assert refusal in out, (name, out)
+            assert lists() == expected, (name, lists(), out)
+            # 124 would be the timeout
+            if status in (0, 124):
+                problems.append("%s: status %d\n%s" % (name, status, out))
+        assert not problems, "\n".join(problems)
+    finally:
+        left = ["-c 'no %s'" % (good % name) for name in ("A", "B")]
+        r1.cmd(vtysh + "-c 'configure terminal' " + " ".join(left))
+        r1.cmd("rm -rf %s %s" % (sockdir, path))
+    assert check_text_config(r1) is None, check_text_config(r1)
+
+
 def test_file_load_merges(tgen):
     """vtysh -f merges the section into the model-driven configuration,
     frr-reload replaces it with the section. With T10 and cli-engine
