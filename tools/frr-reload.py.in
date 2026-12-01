@@ -308,21 +308,29 @@ class Vtysh(object):
         mark = self._call(
             ["-m", "-f", "-"], stdin=show_run.stdout, stdout=subprocess.PIPE
         )
-
-        show_run.wait()
+        # The marker has the read end of the pipe now. With a copy of it
+        # open here, show running-config would block for ever on a full
+        # pipe once the marker left at a line it refuses. Without the copy
+        # its write fails then, so the marker is drained first and both
+        # are reaped after it.
+        show_run.stdout.close()
         stdout, stderr = mark.communicate()
-        mark.wait()
+        show_run.wait()
         timing_print("show-running + mark: %.3fs" % (time.monotonic() - t0))
 
-        if show_run.returncode != 0:
-            raise VtyshException(
-                "vtysh (show running-config) exited with status %d:"
-                % (show_run.returncode)
-            )
+        # the marker first: it ends show running-config when it refuses
+        failed = []
         if mark.returncode != 0:
-            raise VtyshException(
+            failed.append(
                 "vtysh (mark running-config) exited with status %d" % (mark.returncode)
             )
+        if show_run.returncode != 0:
+            failed.append(
+                "vtysh (show running-config) exited with status %d"
+                % (show_run.returncode)
+            )
+        if failed:
+            raise VtyshException(", ".join(failed))
 
         return stdout.decode("UTF-8")
 
