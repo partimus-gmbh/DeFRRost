@@ -365,7 +365,9 @@ echo "after $(state)"
 )
 
 # A job that runs, then the same job ended: status, poll and idle keep
-# asking while pack collects the results 20 times.
+# asking while pack collects the results 20 times. The job marks the
+# build cache as in use while it runs, its last step ("finished", which
+# it runs by the installed path) takes the mark away.
 VM_JOB_ENDED = (
     VM_JOB_BOOT
     + r"""
@@ -375,9 +377,12 @@ for c in 1 2 3 4; do
 done
 wait
 echo "live $(cat "$S"/live.* | sort | uniq -c | tr -s ' \n' ' ')"
+marked() { if [ -e /root/persist/.topotest-job-active ]; then echo yes; else echo no; fi; }
+echo "marked_live $(marked)"
 : > /run/release
 ended() { [ -e /tmp/.topotest-vm/rc ] && flock -sn /run/topotest-vm-job.running true; }
 await ended
+echo "marked_ended $(marked)"
 ask() {
 	while [ ! -e /run/stop ]; do
 		case $1 in
@@ -440,6 +445,8 @@ def test_vm_job_only_a_live_job_runs():
     "Probes and pack at once: the job that runs is running, the ended one not."
     got = run_vm_job(VM_JOB_ENDED)
     assert got["live"].split() == ["20", "running"], got
+    assert got["marked_live"] == "yes", got
+    assert got["marked_ended"] == "no", "the job's last step did not run: %s" % got
     assert int(got["probes"]) > 0 and int(got["idle"]) > 0, got
     wrong = [got[k] for k in ("probes_running", "idle_refused", "pack_refused")]
     assert wrong == ["0", "0", "0"], (
