@@ -831,15 +831,103 @@ print("none" if ext is None else ext)
 # peer backs (NTF_E_MH_PEER_SYNC of include/linux/neighbour.h)
 NEIGH_EXT_PEER_SYNC = 0x04
 
+# Write a kernel neighbor entry as a program other than zebra would
+# (RTM_NEWNEIGH, create or replace): neigh_write.py <device> <address>
+# <MAC> <NUD state> <flags> <extended flags>. Prints the kernel's answer,
+# 0 or a negative errno.
+NEIGH_WRITE = """
+import socket, struct, sys
+dev, addr, lladdr = sys.argv[1:4]
+state, flags, ext = (int(v, 0) for v in sys.argv[4:7])
+fam = socket.AF_INET6 if ":" in addr else socket.AF_INET
+
+
+def attr(kind, data):
+    return struct.pack("=HH", 4 + len(data), kind) + data + bytes(-len(data) % 4)
+
+
+body = struct.pack("=BxxxiHBB", fam, socket.if_nametoindex(dev), state, flags, 0)
+body += attr(1, socket.inet_pton(fam, addr))
+body += attr(2, bytes.fromhex(lladdr.replace(":", "")))
+body += attr(15, struct.pack("=I", ext))
+s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0)
+s.bind((0, 0))
+# RTM_NEWNEIGH, NLM_F_REQUEST | NLM_F_ACK | NLM_F_REPLACE | NLM_F_CREATE
+s.send(struct.pack("=IHHII", 16 + len(body), 28, 0x505, 1, 0) + body)
+data = s.recv(65536)
+mtype = struct.unpack_from("=H", data, 4)[0]
+print(struct.unpack_from("=i", data, 16)[0] if mtype == 2 else "type %d" % mtype)
+"""
+
+NUD = {"reachable": 0x02, "stale": 0x04, "permanent": 0x80}
+NTF_ROUTER = 0x80
+
+# an entry of the probe's own in hm's namespace, where no zebra reads it
+PROBE_IP = "192.0.2.1"
+PROBE_MAC = "02:00:00:00:02:01"
+
+probe = {}
+
+
+def node_script(tgen, node, name, text, args):
+    "The output of the script text, kept as name in the log directory, on node."
+    script = os.path.join(tgen.logdir, name)
+    if not os.path.exists(script):
+        with open(script, "w") as f:
+            f.write(text)
+    return node.cmd_raises("python3 %s %s" % (script, args)).strip()
+
+
+def neigh_write(tgen, node, dev, ip, mac, nud, router=False, mark=False):
+    """Write node's kernel entry of ip on dev with mac in the state nud,
+    with the extended flag when mark. The kernel's answer, 0 or -errno."""
+    return int(
+        node_script(
+            tgen,
+            node,
+            "neigh_write.py",
+            NEIGH_WRITE,
+            "%s %s %s %d %d %d"
+            % (
+                dev,
+                ip,
+                mac,
+                NUD[nud],
+                NTF_ROUTER if router else 0,
+                NEIGH_EXT_PEER_SYNC if mark else 0,
+            ),
+        )
+    )
+
+
+def need_kernel_mark(tgen):
+    """Skip unless the kernel keeps the extended flag on a neighbor entry.
+    Upstream Linux has the bit since 6.17 (there it is the externally
+    validated flag), refuses it as an unknown extended flag from 5.16 to
+    6.16 and has no extended flags before. Probed on an entry of its own:
+    written with the flag and read back."""
+    if "stored" not in probe:
+        hm = tgen.gears["hm"]
+        answer = neigh_write(
+            tgen, hm, HM_BOND, PROBE_IP, PROBE_MAC, "permanent", mark=True
+        )
+        probe["stored"] = kernel_peer_sync(tgen, hm, HM_BOND, PROBE_IP) is True
+        probe["answer"] = answer
+        hm.run("ip neigh del %s dev %s" % (PROBE_IP, HM_BOND))
+        logger.info(
+            "neighbor flag probe: answer %d, stored %s", answer, probe["stored"]
+        )
+    if not probe["stored"]:
+        pytest.skip(
+            "the kernel does not store neighbor extended flag 0x%02x (answer %d)"
+            % (NEIGH_EXT_PEER_SYNC, probe["answer"])
+        )
+
 
 def kernel_peer_sync(tgen, leaf, dev, ip):
     """Whether leaf's kernel entry of ip on dev has the peer-sync flag, None
     without an entry."""
-    script = os.path.join(tgen.logdir, "neigh_ext.py")
-    if not os.path.exists(script):
-        with open(script, "w") as f:
-            f.write(NEIGH_EXT)
-    out = leaf.cmd_raises("python3 %s %s %s" % (script, dev, ip)).strip()
+    out = node_script(tgen, leaf, "neigh_ext.py", NEIGH_EXT, "%s %s" % (dev, ip))
     return None if out == "none" else bool(int(out) & NEIGH_EXT_PEER_SYNC)
 
 
@@ -885,8 +973,10 @@ def test_kernel_peer_sync_flag_repaired():
     The kernel's entries lose only that flag (the same MAC, state and R
     written again without it): zebra writes each entry again with the
     flag, once, and the kernel's notification of that write changes
-    nothing more."""
-    two_sources(_tgen(), _kernel_peer_sync_flag_repaired)
+    nothing more. Skipped on a kernel that cannot store the flag."""
+    tgen = _tgen()
+    need_kernel_mark(tgen)
+    two_sources(tgen, _kernel_peer_sync_flag_repaired)
 
 
 def _kernel_peer_sync_flag_repaired(tgen, leaf1, leaf2, dev):
