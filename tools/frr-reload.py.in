@@ -332,7 +332,10 @@ class Vtysh(object):
         if failed:
             raise VtyshException(", ".join(failed))
 
-        return stdout.decode("UTF-8")
+        # surrogateescape as in mark_file(): legacy text is free-form (a
+        # description typed in Latin-1), a byte that is no UTF-8 stays as
+        # it is for the delta
+        return stdout.decode("UTF-8", errors="surrogateescape")
 
 
 class Context(object):

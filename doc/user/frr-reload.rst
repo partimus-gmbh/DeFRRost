@@ -20,7 +20,9 @@ The script computes a delta only from configurations that loaded. When
 status 1 and neither prints nor applies a delta.
 
 The script reads and writes configuration text as UTF-8, whatever the
-locale of its process is.
+locale of its process is. A byte that is no UTF-8 (legacy text typed in
+another encoding) is kept as it is, in the file and in the running
+configuration.
 
 Options
 -------
