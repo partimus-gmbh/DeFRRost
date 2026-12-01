@@ -7727,6 +7727,13 @@ bool bgp_soft_reconfig_in(struct peer *peer, afi_t afi, safi_t safi)
 	if (!CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_SOFT_RECONFIG))
 		return false;
 
+	/*
+	 * Nothing of a disabled address family is held and nothing is taken:
+	 * no replay, and no ROUTE-REFRESH for routes that would be ignored.
+	 */
+	if (peer_af_rx_disabled(peer, afi, safi))
+		return true;
+
 	if ((safi != SAFI_MPLS_VPN) && (safi != SAFI_ENCAP)
 	    && (safi != SAFI_EVPN)) {
 		table = peer->bgp->rib[afi][safi];

@@ -2758,6 +2758,16 @@ static int bgp_update_receive_one(struct peer_connection *connection, bgp_size_t
 		if (nlris[i].length == 0)
 			continue;
 
+		/*
+		 * RFC 4760 section 7: "the speaker then SHOULD ignore all the
+		 * subsequent routes with that AFI/SAFI received over that
+		 * session". Announcements and withdrawals alike, also the rest
+		 * of the UPDATE that disabled the address family. An End-of-RIB
+		 * is no route and is handled.
+		 */
+		if (peer_af_rx_disabled(peer, nlris[i].afi, nlris[i].safi))
+			continue;
+
 		switch (i) {
 		case NLRI_UPDATE:
 			/* Classic IPv4 NLRI uses NEXT_HOP, not the MP_REACH_NLRI next hop. */

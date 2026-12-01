@@ -84,6 +84,7 @@
 #include "bgpd/bgp_ls_ted.h"
 
 DEFINE_MTYPE_STATIC(BGPD, PEER_TX_SHUTDOWN_MSG, "Peer shutdown message (TX)");
+DEFINE_MTYPE_STATIC(BGPD, PEER_AF_RX_DISABLED, "Peer address family receive disable");
 DEFINE_QOBJ_TYPE(bgp_master);
 DEFINE_QOBJ_TYPE(bgp);
 DEFINE_QOBJ_TYPE(peer);
@@ -1414,6 +1415,45 @@ struct peer_connection *bgp_peer_connection_new(struct peer *peer, const union s
 	return connection;
 }
 
+bool peer_af_rx_disabled(const struct peer *peer, afi_t afi, safi_t safi)
+{
+	return peer->af_rx_disabled[afi][safi] != NULL;
+}
+
+/*
+ * Delete the routes peer sent in afi/safi and ignore the ones it sends from
+ * now on, until the session ends. reason says what the peer sent.
+ */
+void peer_af_rx_disable(struct peer *peer, afi_t afi, safi_t safi, const char *reason)
+{
+	struct peer_af_rx_disabled *state;
+
+	if (peer_af_rx_disabled(peer, afi, safi))
+		return;
+
+	state = XCALLOC(MTYPE_PEER_AF_RX_DISABLED, sizeof(*state));
+	state->since = monotime(NULL);
+	strlcpy(state->reason, reason, sizeof(state->reason));
+	peer->af_rx_disabled[afi][safi] = state;
+
+	flog_err(EC_BGP_UPDATE_RCV,
+		 "%pBP: %s routes deleted and ignored until the session is cleared: %s", peer,
+		 get_afi_safi_str(afi, safi, false), reason);
+
+	/* The RIB entries and the Adj-RIB-In, a session that stays is fine */
+	bgp_clear_route(peer, afi, safi);
+}
+
+/* The session of peer ended: no address family is disabled any more */
+void peer_af_rx_disable_end_all(struct peer *peer)
+{
+	afi_t afi;
+	safi_t safi;
+
+	FOREACH_AFI_SAFI (afi, safi)
+		XFREE(MTYPE_PEER_AF_RX_DISABLED, peer->af_rx_disabled[afi][safi]);
+}
+
 static void peer_free(struct peer *peer)
 {
 	afi_t afi;
@@ -1421,6 +1461,8 @@ static void peer_free(struct peer *peer)
 	struct peer_connection *connection = peer->connection;
 
 	assert(connection->status == Deleted);
+
+	peer_af_rx_disable_end_all(peer);
 
 	QOBJ_UNREG(peer);
 

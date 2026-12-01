@@ -1154,7 +1154,7 @@ Caveats:
 Malformed EVPN routes
 ^^^^^^^^^^^^^^^^^^^^^
 
-.. clicmd:: malformed-route-handling <withdraw-single-nlri|withdraw-update|reset-session>
+.. clicmd:: malformed-route-handling <withdraw-single-nlri|withdraw-update|disable-safi|reset-session>
 
    Under ``address-family l2vpn evpn`` of the EVPN instance: what bgpd does
    when a neighbor sends a malformed EVPN route. The default is
@@ -1179,6 +1179,12 @@ Malformed EVPN routes
         - Treat-as-withdraw of RFC 7606 section 2: every route of the
           UPDATE is withdrawn, also the ones before the malformed one. The
           session stays.
+      * - ``disable-safi``
+        - AFI/SAFI disable of RFC 4760 section 7: all EVPN routes received
+          from the neighbor are deleted, and the EVPN routes it announces
+          or withdraws later are ignored until the session ends. The
+          session stays, other address families on it keep working, and
+          bgpd keeps sending its own EVPN routes to the neighbor.
       * - ``reset-session``
         - bgpd sends a NOTIFICATION (UPDATE Message Error) and resets the
           session, as FRR did before the setting existed.
@@ -1210,6 +1216,13 @@ is counted (``malformedRoutesReceived`` of the L2VPN EVPN family in
 ``show bgp neighbors json``) and logged with the neighbor and what was
 wrong (``EC_BGP_EVPN_ROUTE_INVALID``), at most one line a minute per
 neighbor.
+
+A neighbor whose EVPN routes are ignored shows ``receiveDisabled`` with
+the ``reason`` and the time (``disabledEpoch``, ``disabledTimerMsecs``) in
+the L2VPN EVPN family of ``show bgp neighbors json``, and bgpd logs the
+change. The state ends when the session is cleared (``clear bgp
+<neighbor>``) or goes down for any other reason. A soft clear does not end
+it. An End-of-RIB marker of the neighbor is still handled.
 
 The setting does not cover:
 

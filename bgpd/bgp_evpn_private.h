@@ -391,6 +391,8 @@ enum bgp_evpn_malformed_route_handling {
 	EVPN_MALFORMED_WITHDRAW_SINGLE_NLRI = 0,
 	/* RFC 7606 section 2: every route of the UPDATE is withdrawn */
 	EVPN_MALFORMED_WITHDRAW_UPDATE,
+	/* RFC 4760 section 7: the peer's EVPN routes are deleted and ignored */
+	EVPN_MALFORMED_DISABLE_SAFI,
 	/* NOTIFICATION and session reset */
 	EVPN_MALFORMED_RESET_SESSION,
 };

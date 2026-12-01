@@ -7581,6 +7581,8 @@ const char *bgp_evpn_malformed_route_handling_name(enum bgp_evpn_malformed_route
 		return "withdraw-single-nlri";
 	case EVPN_MALFORMED_WITHDRAW_UPDATE:
 		return "withdraw-update";
+	case EVPN_MALFORMED_DISABLE_SAFI:
+		return "disable-safi";
 	case EVPN_MALFORMED_RESET_SESSION:
 		return "reset-session";
 	}
@@ -7594,6 +7596,8 @@ static const char *evpn_malformed_route_action(enum bgp_evpn_malformed_route_han
 		return "that route withdrawn";
 	case EVPN_MALFORMED_WITHDRAW_UPDATE:
 		return "routes of the UPDATE withdrawn";
+	case EVPN_MALFORMED_DISABLE_SAFI:
+		return "address family disabled";
 	case EVPN_MALFORMED_RESET_SESSION:
 		return "session reset";
 	}
@@ -7805,6 +7809,9 @@ static bool evpn_nlri_parse_stopped_at_malformed(int ret)
  * - withdraw-update: every route of the attribute is withdrawn (RFC 7606
  *   section 2: "MUST be treated as though all contained routes had been
  *   withdrawn"), also those taken before the malformed one was reached
+ * - disable-safi: the walk stops, the peer's EVPN routes are deleted and
+ *   ignored until the session ends (RFC 4760 section 7,
+ *   peer_af_rx_disable())
  * - reset-session: the caller sends a NOTIFICATION
  * Every malformed route is counted and logged (rate limited).
  *
@@ -7851,6 +7858,15 @@ int bgp_nlri_parse_evpn(struct peer *peer, struct attr *attr, const struct bgp_n
 		ret = _bgp_nlri_parse_evpn_internal(peer, NULL, packet, true,
 						    EVPN_MALFORMED_WITHDRAW_SINGLE_NLRI, false,
 						    &what);
+
+	/*
+	 * disable-safi: the routes taken before the malformed one go with all
+	 * the others of the peer, the ones behind it are not looked at.
+	 */
+	if (evpn_nlri_parse_stopped_at_malformed(ret) && handling == EVPN_MALFORMED_DISABLE_SAFI) {
+		peer_af_rx_disable(peer, packet->afi, packet->safi, what.text);
+		ret = BGP_NLRI_PARSE_OK;
+	}
 
 	/* Reset the attr_intern_reuse cache */
 	if (attr)

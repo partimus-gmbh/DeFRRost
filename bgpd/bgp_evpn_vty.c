@@ -3794,10 +3794,11 @@ DEFPY(bgp_evpn_flood_control,
  */
 DEFPY(bgp_evpn_malformed_route_handling,
       bgp_evpn_malformed_route_handling_cmd,
-      "malformed-route-handling <withdraw-single-nlri|withdraw-update|reset-session>$value",
+      "malformed-route-handling <withdraw-single-nlri|withdraw-update|disable-safi|reset-session>$value",
       "What a malformed EVPN route received from a neighbor does\n"
       "Withdraw that route, process the rest of the UPDATE, keep the session (default)\n"
       "Withdraw every route of the UPDATE, keep the session\n"
+      "Delete and ignore the neighbor's EVPN routes until the session is cleared\n"
       "Reset the session with a NOTIFICATION\n")
 {
 	struct bgp *bgp = VTY_GET_CONTEXT(bgp);
@@ -3808,6 +3809,8 @@ DEFPY(bgp_evpn_malformed_route_handling,
 
 	if (strmatch(value, "withdraw-update"))
 		handling = EVPN_MALFORMED_WITHDRAW_UPDATE;
+	else if (strmatch(value, "disable-safi"))
+		handling = EVPN_MALFORMED_DISABLE_SAFI;
 	else if (strmatch(value, "reset-session"))
 		handling = EVPN_MALFORMED_RESET_SESSION;
 	else
@@ -3820,11 +3823,12 @@ DEFPY(bgp_evpn_malformed_route_handling,
 
 DEFPY(no_bgp_evpn_malformed_route_handling,
       no_bgp_evpn_malformed_route_handling_cmd,
-      "no malformed-route-handling [<withdraw-single-nlri|withdraw-update|reset-session>]",
+      "no malformed-route-handling [<withdraw-single-nlri|withdraw-update|disable-safi|reset-session>]",
       NO_STR
       "What a malformed EVPN route received from a neighbor does\n"
       "Withdraw that route, process the rest of the UPDATE, keep the session (default)\n"
       "Withdraw every route of the UPDATE, keep the session\n"
+      "Delete and ignore the neighbor's EVPN routes until the session is cleared\n"
       "Reset the session with a NOTIFICATION\n")
 {
 	struct bgp *bgp = VTY_GET_CONTEXT(bgp);
