@@ -15,19 +15,26 @@ asyncio runs the socket's reader callback first, which takes the bytes out
 of the kernel, and the expired timer second, which cancels the read. Then
 it reads on, as ExaBGP's session loop does, and reports what it got.
 
-Run it with ExaBGP 6's Python (/opt/exabgp6/bin/python). Prints one JSON
+It reads with lib/exabgp6_reader.py installed, as lib/exabgp6_evpn.py
+runs ExaBGP. Run it with ExaBGP 6's Python (/opt/exabgp6/bin/python),
+with --unpatched for ExaBGP's own reader. Prints one JSON
 object: how many of the rounds lost bytes, and the first round's messages
 or the notification ExaBGP would have sent instead.
 """
 
 import asyncio
 import json
+import os
 import socket
 import struct
+import sys
 
 # pylint: disable=C0413
 from exabgp.protocol.family import AFI
 from exabgp.reactor.network.connection import Connection
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+import exabgp6_reader
 
 MARKER = b"\xff" * 16
 
@@ -91,6 +98,8 @@ async def run(rounds):
 
 
 def main():
+    if "--unpatched" not in sys.argv[1:]:
+        exabgp6_reader.install()
     results = asyncio.run(run(20))
     lost = [r for r in results if "error" in r]
     print(
