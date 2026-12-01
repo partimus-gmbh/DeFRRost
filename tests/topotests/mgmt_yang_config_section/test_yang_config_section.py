@@ -441,9 +441,12 @@ def test_section_bytes(tgen):
         assert status != 0, (section, out)
         assert "The YANG section is not one JSON object" in out, out
 
-        r1.cmd_raises("vtysh -m -f %s > /tmp/marked.conf" % path)
-        assert same_bytes(r1, after % "/tmp/marked.conf", section), r1.cmd(
-            "cat -v /tmp/marked.conf"
+        r1.cmd_raises(
+            "rm -f /tmp/bytes-marked.conf; vtysh -m -f %s > /tmp/bytes-marked.conf"
+            % path
+        )
+        assert same_bytes(r1, after % "/tmp/bytes-marked.conf", section), r1.cmd(
+            "cat -v /tmp/bytes-marked.conf"
         )
 
         for cmd in ("vtysh -f " + path, RELOAD + " --reload " + path):
@@ -458,7 +461,10 @@ def test_section_bytes(tgen):
                 cmd,
                 r1.cmd("cat -v %s.yang-rejected" % path),
             )
-    r1.cmd("rm -f %s %s.yang-rejected /tmp/marked.conf /tmp/section.bin" % (path, path))
+    r1.cmd(
+        "rm -f %s %s.yang-rejected /tmp/bytes-marked.conf /tmp/section.bin"
+        % (path, path)
+    )
 
 
 def refused_section(tgen, section, message):
