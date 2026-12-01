@@ -74,6 +74,7 @@ from irb_receive_common import (
     setup_module,
     teardown_module,
     DAD_BGP,
+    ESI,
     INJ_IP,
     INJ_RD,
     _tgen,
@@ -83,6 +84,7 @@ from irb_receive_common import (
     check_neigh,
     check_refused,
     check_remote_mac,
+    ensure_es,
     inject,
     receive_state,
     reload_injector,
@@ -554,6 +556,21 @@ def conflict(tgen, ip):
     expect(check_binding, leaf2, 200, ip, MAC3)
 
 
+def deliveries(leaf, ip):
+    """(MAC, ARP/ND octet, sync) of each MAC/IP route for ip zebra received
+    from bgpd, in order."""
+    log = leaf.run("cat %s/zebra.log" % leaf.gearlogdir)
+    out = []
+    for line in log.splitlines():
+        m = re.search(
+            r"Recv (sync-)?MACIP ADD VNI \d+ MAC (\S+) IP (\S+) .*arp-nd (0x[0-9a-f]+) ",
+            line,
+        )
+        if m and m.group(3) == ip:
+            out.append((m.group(2), int(m.group(4), 16), bool(m.group(1))))
+    return out
+
+
 def check_conflict_warning(leaf, ip):
     "zebra warned once about ip, naming both MACs."
     lines = conflict_warnings(leaf, ip)
@@ -630,6 +647,43 @@ def test_conflicting_immutable_bindings():
     assert left_out and int(left_out.group(1)) >= 1, line
 
     stop_injector()
+
+
+def test_conflict_after_sync_binding():
+    """A peer binds an address with I 1 to MAC1 by a route on leaf2's ES 1.
+    zebra gets the peer's route (sync) and, once leaf2 advertises the
+    address as a proxy, leaf2's own path of it (the local sync path), both
+    with I. A peer's I 1 route for the address with MAC3 and a higher
+    sequence then wins BGP's selection: zebra gets it and warns of the
+    conflict, naming both MACs. The address is in bridge domain 100, so
+    the conflicts of bridge domain 200 do not hold the warning back."""
+    tgen = _tgen()
+    ensure_es(tgen)
+    leaf2 = tgen.gears["leaf2"]
+    ip = "10.0.100.89"
+    sync = dict(imm_route(MAC1, ip, vni=100), esi=ESI[1])
+
+    def synced():
+        n = zebra_neigh(leaf2, 100, ip) or {}
+        if n.get("type") != "local" or n.get("mac") != MAC1:
+            return "leaf2 vni 100 %s: %s, expected a sync entry" % (ip, n)
+        if len([d for d in deliveries(leaf2, ip) if d[0] == MAC1]) < 2:
+            return "leaf2: zebra got %s for %s" % (deliveries(leaf2, ip), ip)
+        return None
+
+    inject(tgen, [sync])
+    try:
+        expect(synced)
+        reload_injector(tgen, [sync, imm_route(MAC3, ip, vni=100, seq=1)])
+        expect(check_neigh, leaf2, 100, ip, "remote", MAC3)
+        got = deliveries(leaf2, ip)
+        assert got[-1] == (MAC3, 0x01 | I, False), got
+        expect(check_conflict_warning, leaf2, ip)
+        # every delivery of the peer's binding carried its I, the one of
+        # the local sync path too
+        assert all(nd & I for mac, nd, _ in got if mac == MAC1), got
+    finally:
+        stop_injector()
 
 
 #
