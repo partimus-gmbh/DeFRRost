@@ -55,10 +55,10 @@ def test_quit_during_config(tgen):
     config_file = os.path.join(r1.logdir, "bigconfig.conf")
     with open(config_file, "w") as cfile:
         for i in range((1 << 24), (1 << 24) + count * 4, 4):
-            dq0 = (i >> 24) & 0xff
-            dq1 = (i >> 16) & 0xff
-            dq2 = (i >> 8) & 0xff
-            dq3 = i & 0xff
+            dq0 = (i >> 24) & 0xFF
+            dq1 = (i >> 16) & 0xFF
+            dq2 = (i >> 8) & 0xFF
+            dq3 = i & 0xFF
             cfile.write(f"ip route {dq0}.{dq1}.{dq2}.{dq3}/30 101.0.0.2\n")
 
     step(f"add {count} static routes", reset=True)
@@ -67,7 +67,6 @@ def test_quit_during_config(tgen):
     wl.snapshot()
     config_proc = r1.popen(load_command)
     try:
-
         # Wait for part of the configuration to start being applied
         wl.wait_for_match(re.escape(r"ip route 1.0.1.0/30 101.0.0.2"), timeout=30)
         logging.info("partial config applied, waiting for completion")

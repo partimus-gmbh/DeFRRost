@@ -63,12 +63,12 @@ def _start_be_client(r1):
 
 def _check_info_output(out, client_name, value):
     """Verify the output contains info message from backend."""
-    assert "Configuration applied with notes:" in out, (
-        f"Expected 'Configuration applied with notes:' in output, got: {out!r}"
-    )
-    assert f"{client_name}:" in out, (
-        f"Expected '{client_name}:' in output, got: {out!r}"
-    )
+    assert (
+        "Configuration applied with notes:" in out
+    ), f"Expected 'Configuration applied with notes:' in output, got: {out!r}"
+    assert (
+        f"{client_name}:" in out
+    ), f"Expected '{client_name}:' in output, got: {out!r}"
     assert value in out, f"Expected '{value}' in output, got: {out!r}"
 
 
