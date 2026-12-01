@@ -739,10 +739,10 @@ void bgp_path_info_mpath_aggregate_update(struct bgp_path_info *new_best,
 			}
 		}
 
-		/* the selected path's DF Election communities, as many as it has */
+		/* the selected path's own of the communities a route carries once */
 		selected_ecomm = bgp_attr_get_ecommunity(new_best->attr);
 		if (ecomm)
-			ecomm = ecommunity_counted_from_selected(ecomm, selected_ecomm);
+			ecomm = ecommunity_once_from_selected(ecomm, selected_ecomm);
 
 		attr.aspath = aspath;
 		attr.origin = origin;

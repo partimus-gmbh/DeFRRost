@@ -233,6 +233,32 @@ bool ecommunity_add_val_ipv6(struct ecommunity *ecom, struct ecommunity_val_ipv6
 					   IPV6_ECOMMUNITY_SIZE);
 }
 
+/* See enum ecommunity_evpn_once. */
+static const struct {
+	uint8_t subtype;
+	bool first_only;
+} ecommunity_evpn_once_table[ECOMMUNITY_EVPN_ONCE_MAX] = {
+	[ECOMMUNITY_EVPN_ONCE_ND] = { ECOMMUNITY_EVPN_SUBTYPE_ND, true },
+	[ECOMMUNITY_EVPN_ONCE_ROUTERMAC] = { ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC, true },
+	[ECOMMUNITY_EVPN_ONCE_MAC_MOBILITY] = { ECOMMUNITY_EVPN_SUBTYPE_MACMOBILITY, true },
+	[ECOMMUNITY_EVPN_ONCE_DF_ELECTION] = { ECOMMUNITY_EVPN_SUBTYPE_DF_ELECTION, false },
+};
+
+enum ecommunity_evpn_once ecommunity_evpn_once(const uint8_t *eval)
+{
+	if (eval[0] != ECOMMUNITY_ENCODE_EVPN)
+		return ECOMMUNITY_EVPN_ONCE_MAX;
+	for (size_t k = 0; k < ECOMMUNITY_EVPN_ONCE_MAX; k++)
+		if (eval[1] == ecommunity_evpn_once_table[k].subtype)
+			return k;
+	return ECOMMUNITY_EVPN_ONCE_MAX;
+}
+
+bool ecommunity_evpn_once_first_only(enum ecommunity_evpn_once kind)
+{
+	return kind < ECOMMUNITY_EVPN_ONCE_MAX && ecommunity_evpn_once_table[kind].first_only;
+}
+
 /*
  * Whether the number of eval's extended community on a route is part of
  * its meaning, so equal values are kept: the DF Election community,
@@ -241,8 +267,12 @@ bool ecommunity_add_val_ipv6(struct ecommunity *ecom, struct ecommunity_val_ipv6
  */
 static bool ecommunity_val_counted(const uint8_t *eval, uint8_t eval_unit_size)
 {
-	return eval_unit_size == ECOMMUNITY_SIZE && eval[0] == ECOMMUNITY_ENCODE_EVPN &&
-	       eval[1] == ECOMMUNITY_EVPN_SUBTYPE_DF_ELECTION;
+	enum ecommunity_evpn_once kind;
+
+	if (eval_unit_size != ECOMMUNITY_SIZE)
+		return false;
+	kind = ecommunity_evpn_once(eval);
+	return kind != ECOMMUNITY_EVPN_ONCE_MAX && !ecommunity_evpn_once_first_only(kind);
 }
 
 /*
@@ -311,15 +341,19 @@ struct ecommunity *ecommunity_uniq_sort(struct ecommunity *ecom)
 
 /*
  * merged is the attribute a multipath route builds of its paths' attributes
- * (ecommunity_merge() and ecommunity_uniq_sort() of each). Its counted
- * values (ecommunity_val_counted()) are replaced by those of selected, the
- * selected path's attribute, as many as selected has: the number of DF
- * Election communities is part of their meaning, so neither the merge of
- * equal ones nor a sum across the paths keeps it. Returns merged, or NULL
- * when no value is left (merged is freed then).
+ * (ecommunity_merge() and ecommunity_uniq_sort() of each). Its EVPN
+ * communities that a route carries once (enum ecommunity_evpn_once) are
+ * replaced by those of selected, the selected path's attribute, as many as
+ * selected has. A receiver reads the first ARP/ND, Router's MAC and MAC
+ * Mobility community on the wire, so another path's next to the selected
+ * one's would decide by its sort order. The number of DF Election
+ * communities is part of their meaning, so neither the merge of equal ones
+ * nor a sum across the paths keeps it. Every other community stays the
+ * union of the paths'. Returns merged, or NULL when no value is left
+ * (merged is freed then).
  */
-struct ecommunity *ecommunity_counted_from_selected(struct ecommunity *merged,
-						    const struct ecommunity *selected)
+struct ecommunity *ecommunity_once_from_selected(struct ecommunity *merged,
+						 const struct ecommunity *selected)
 {
 	uint32_t i, kept = 0;
 	const uint8_t *p;
@@ -329,7 +363,7 @@ struct ecommunity *ecommunity_counted_from_selected(struct ecommunity *merged,
 
 	for (i = 0; i < merged->size; i++) {
 		p = merged->val + i * ECOMMUNITY_SIZE;
-		if (ecommunity_val_counted(p, ECOMMUNITY_SIZE))
+		if (ecommunity_evpn_once(p) != ECOMMUNITY_EVPN_ONCE_MAX)
 			continue;
 		if (kept != i)
 			memmove(merged->val + kept * ECOMMUNITY_SIZE, p, ECOMMUNITY_SIZE);
@@ -340,7 +374,7 @@ struct ecommunity *ecommunity_counted_from_selected(struct ecommunity *merged,
 	if (selected && selected->unit_size == ECOMMUNITY_SIZE) {
 		for (i = 0; i < selected->size; i++) {
 			p = selected->val + i * ECOMMUNITY_SIZE;
-			if (ecommunity_val_counted(p, ECOMMUNITY_SIZE))
+			if (ecommunity_evpn_once(p) != ECOMMUNITY_EVPN_ONCE_MAX)
 				ecommunity_add_received_val(merged, p, ECOMMUNITY_SIZE);
 		}
 	}

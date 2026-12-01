@@ -3493,62 +3493,26 @@ large_community_ignore:
 }
 
 /*
- * EVPN extended communities a route carries once, and what a receiver does
- * with several on one route. first_only: it takes the first on the wire
- * and neither stores nor propagates the others, the ARP/ND community (RFC
- * 9047 3.2), the Router's MAC (RFC 9135 8.1) and the MAC Mobility
- * community (RFC 7432 is silent, bgpd treats it as the other two and warns,
- * bgp_update_rx_warn()). Otherwise it keeps them all and reads the route
- * by their number, the DF Election community (RFC 8584 2.2: several mean
- * the default algorithm, ecommunity_parse() keeps equal ones too). It
- * sorts and drops the other equal values, so both are decided on the
- * octets as received.
- */
-enum bgp_attr_ecom_once {
-	BGP_ATTR_ECOM_ONCE_ND,
-	BGP_ATTR_ECOM_ONCE_ROUTERMAC,
-	BGP_ATTR_ECOM_ONCE_MAC_MOBILITY,
-	BGP_ATTR_ECOM_ONCE_DF_ELECTION,
-	BGP_ATTR_ECOM_ONCE_MAX,
-};
-
-static const struct {
-	uint8_t subtype;
-	bool first_only;
-} bgp_attr_ecom_once[BGP_ATTR_ECOM_ONCE_MAX] = {
-	[BGP_ATTR_ECOM_ONCE_ND] = { ECOMMUNITY_EVPN_SUBTYPE_ND, true },
-	[BGP_ATTR_ECOM_ONCE_ROUTERMAC] = { ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC, true },
-	[BGP_ATTR_ECOM_ONCE_MAC_MOBILITY] = { ECOMMUNITY_EVPN_SUBTYPE_MACMOBILITY, true },
-	[BGP_ATTR_ECOM_ONCE_DF_ELECTION] = { ECOMMUNITY_EVPN_SUBTYPE_DF_ELECTION, false },
-};
-
-/*
  * Copy the extended communities of the attribute (wire order) to out
- * without the repeats of the first_only communities of bgp_attr_ecom_once,
- * and count each of bgp_attr_ecom_once as received into count.
+ * without the repeats of the first-only communities of enum
+ * ecommunity_evpn_once, and count each of its kinds as received into count.
  * ecommunity_parse() sorts, so this must happen on the raw octets. A
  * trailing partial community is copied as it is, ecommunity_parse()
  * refuses it. Returns the length copied.
  */
 static unsigned short bgp_attr_ecom_drop_repeats(const uint8_t *in, unsigned short length,
 						 uint8_t *out,
-						 unsigned int count[BGP_ATTR_ECOM_ONCE_MAX])
+						 unsigned int count[ECOMMUNITY_EVPN_ONCE_MAX])
 {
 	unsigned short whole = length - length % ECOMMUNITY_SIZE;
 	unsigned short len = 0;
 
 	for (unsigned short i = 0; i < whole; i += ECOMMUNITY_SIZE) {
 		const uint8_t *val = in + i;
-		bool repeat = false;
+		enum ecommunity_evpn_once kind = ecommunity_evpn_once(val);
 
-		for (size_t k = 0; val[0] == ECOMMUNITY_ENCODE_EVPN && k < BGP_ATTR_ECOM_ONCE_MAX;
-		     k++) {
-			if (val[1] != bgp_attr_ecom_once[k].subtype)
-				continue;
-			repeat = count[k] && bgp_attr_ecom_once[k].first_only;
-			count[k]++;
-		}
-		if (repeat)
+		if (kind != ECOMMUNITY_EVPN_ONCE_MAX && count[kind]++ &&
+		    ecommunity_evpn_once_first_only(kind))
 			continue;
 		memcpy(out + len, val, ECOMMUNITY_SIZE);
 		len += ECOMMUNITY_SIZE;
@@ -3570,7 +3534,7 @@ bgp_attr_ext_communities(struct bgp_attr_parser_args *args)
 	bgp_encap_types tun_type = BGP_ENCAP_TYPE_VXLAN;/*Default tunnel type*/
 	uint8_t df_alg = EVPN_MH_DF_ALG_SERVICE_CARVING;
 	uint16_t df_pref = 0;
-	unsigned int count[BGP_ATTR_ECOM_ONCE_MAX] = {};
+	unsigned int count[ECOMMUNITY_EVPN_ONCE_MAX] = {};
 	struct ethaddr rmac;
 	unsigned short len;
 	uint8_t *val;
@@ -3590,7 +3554,7 @@ bgp_attr_ext_communities(struct bgp_attr_parser_args *args)
 	bgp_attr_set_ecommunity(attr, ecomm);
 	/* the UPDATE's own record, an attribute shared by others cannot hold it */
 	if (connection->update_rx)
-		connection->update_rx->mac_mobility = count[BGP_ATTR_ECOM_ONCE_MAC_MOBILITY];
+		connection->update_rx->mac_mobility = count[ECOMMUNITY_EVPN_ONCE_MAC_MOBILITY];
 	/* XXX: fix ecommunity_parse to use stream API */
 	stream_forward_getp(connection->curr, length);
 
@@ -3606,7 +3570,7 @@ bgp_attr_ext_communities(struct bgp_attr_parser_args *args)
 	 * Election communities read as none: algorithm 0, no capabilities (RFC
 	 * 8584 2.2).
 	 */
-	if (count[BGP_ATTR_ECOM_ONCE_DF_ELECTION] <= 1)
+	if (count[ECOMMUNITY_EVPN_ONCE_DF_ELECTION] <= 1)
 		df_pref = bgp_attr_df_pref_from_ec(attr, &df_alg);
 	bgp_attr_set_df_pref(attr, df_pref);
 	bgp_attr_set_df_alg(attr, df_alg);

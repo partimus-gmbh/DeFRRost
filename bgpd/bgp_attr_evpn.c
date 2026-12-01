@@ -242,7 +242,7 @@ uint32_t bgp_attr_mac_mobility_seqnum(struct attr *attr)
 
 	/*
 	 * The sequence number of the MAC Mobility community. The parse kept
-	 * only the first on the wire (bgp_attr_ecom_once).
+	 * only the first on the wire (enum ecommunity_evpn_once).
 	 */
 	for (i = 0; i < ecom->size; i++) {
 		const uint8_t *pnt;

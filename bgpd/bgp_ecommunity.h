@@ -405,6 +405,30 @@ static inline void encode_color(uint32_t color_id, uint32_t flags, struct ecommu
 	eval->val[7] = color_id & 0xff;
 }
 
+/*
+ * EVPN extended communities a route carries once, and what a receiver does
+ * with several on one route. First only (ecommunity_evpn_once_first_only()):
+ * it takes the first on the wire and neither stores nor propagates the
+ * others, the ARP/ND community (RFC 9047 3.2), the Router's MAC (RFC 9135
+ * 8.1) and the MAC Mobility community (RFC 7432 is silent, bgpd treats it
+ * as the other two and warns, bgp_update_rx_warn()). Otherwise it keeps
+ * them all and reads the route by their number, the DF Election community
+ * (RFC 8584 2.2: several mean the default algorithm). The one
+ * classification for the receive side (bgp_attr_ext_communities()) and for
+ * an attribute built of several paths (ecommunity_once_from_selected()).
+ */
+enum ecommunity_evpn_once {
+	ECOMMUNITY_EVPN_ONCE_ND,
+	ECOMMUNITY_EVPN_ONCE_ROUTERMAC,
+	ECOMMUNITY_EVPN_ONCE_MAC_MOBILITY,
+	ECOMMUNITY_EVPN_ONCE_DF_ELECTION,
+	ECOMMUNITY_EVPN_ONCE_MAX, /* none of them */
+};
+
+/* Which of them the 8-octet value eval is, ECOMMUNITY_EVPN_ONCE_MAX if none. */
+extern enum ecommunity_evpn_once ecommunity_evpn_once(const uint8_t *eval);
+extern bool ecommunity_evpn_once_first_only(enum ecommunity_evpn_once kind);
+
 extern void ecommunity_init(void);
 extern void ecommunity_finish(void);
 extern void ecommunity_free(struct ecommunity **ecom);
@@ -416,8 +440,8 @@ extern struct ecommunity *ecommunity_dup(struct ecommunity *);
 extern struct ecommunity *ecommunity_merge(struct ecommunity *ecom1,
 					   struct ecommunity *ecom2);
 extern struct ecommunity *ecommunity_uniq_sort(struct ecommunity *);
-extern struct ecommunity *ecommunity_counted_from_selected(struct ecommunity *merged,
-							   const struct ecommunity *selected);
+extern struct ecommunity *ecommunity_once_from_selected(struct ecommunity *merged,
+							const struct ecommunity *selected);
 extern struct ecommunity *ecommunity_intern(struct ecommunity *);
 extern bool ecommunity_cmp(const void *arg1, const void *arg2);
 extern void ecommunity_unintern(struct ecommunity **ecommunity);
