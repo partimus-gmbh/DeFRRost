@@ -13,6 +13,7 @@ dicts, and what a host makes of them.
 import datetime
 import json
 import os
+import signal
 
 from scapy.all import rdpcap
 from scapy.layers.inet import IP
@@ -33,7 +34,7 @@ from scapy.layers.vxlan import VXLAN
 from lib.scapy_capture import start_capture, stop_capture
 from lib.topogen import get_topogen
 
-from irb_edge_common import MODULE, VPLS, bd
+from irb_edge_common import MODULE, VPLS, bd, expect
 
 # scapy's value of the 2-bit preference of RFC 4191
 PRF = {"medium": 0, "high": 1, "low": 3}
@@ -203,11 +204,11 @@ class Capture:
             get_topogen().logdir, "ra-%s-%d.pcap" % (node.name, Capture.count)
         )
         bpf = "udp port 4789" if underlay else "icmp6"
-        self.pid = start_capture(node, iface, self.path, bpf)
+        self.proc = start_capture(node, iface, self.path, bpf)
 
     def stop(self):
         "End the capture: its advertisements and its solicitations."
-        stop_capture(self.node, self.pid, self.path)
+        stop_capture(self.node, self.proc, self.path)
         pkts = [_decode(p) for p in rdpcap(self.path)]
         pkts = [p for p in pkts if p]
         return (
@@ -305,14 +306,23 @@ class RouteWatch:
         self.path = os.path.join(
             get_topogen().logdir, "route-watch-%d" % RouteWatch.count
         )
-        self.pid = host.cmd_raises(
+        pid = host.cmd_raises(
             "(while :; do ip -6 -j route get fibmatch %s; echo; sleep 0.2; done"
             " > %s 2>&1 & echo $!)" % (addr, self.path)
         ).strip()
+        # the loop is a forked bash that never ends by itself
+        self.proc = host.claim_process(pid, "bash")
+        assert self.proc is not None, "route watch on %s did not start" % host.name
 
     def stop(self):
         "End the watch: the matching prefix of every look, in order."
-        self.host.cmd_raises("kill %s" % self.pid)
+        try:
+            assert self.proc.signal(signal.SIGTERM), (
+                "route watch on %s ended early" % self.host.name
+            )
+            self.proc.wait(5)
+        finally:
+            self.proc.close()
         seen = []
         for line in self.host.cmd_raises("cat %s" % self.path).splitlines():
             if line.strip():
@@ -472,3 +482,18 @@ def solicit(host, dev, mac, src=None):
         "/IPv6(src='%s', dst='ff02::2', hlim=255)/ICMPv6ND_RS()%s, iface='%s')\""
         % (mac, src, slla, dev)
     )
+
+
+def stop_zebra(leaf):
+    "Stop zebra the orderly way (SIGTERM) and wait until it is gone."
+    zebra = leaf.claim_pidfile("/var/run/frr/zebra.pid", "zebra")
+    assert zebra is not None, "zebra does not run on %s" % leaf.name
+    try:
+        assert zebra.signal(signal.SIGTERM), "zebra on %s exited" % leaf.name
+
+        def gone():
+            return "zebra still runs" if zebra.running() else None
+
+        expect(gone, count=60)
+    finally:
+        zebra.close()

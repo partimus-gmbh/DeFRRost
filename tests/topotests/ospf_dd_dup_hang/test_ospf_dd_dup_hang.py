@@ -98,8 +98,13 @@ def _expect_full(tgen):
 
 
 def _ospfd_alive(router):
-    out = router.cmd("pidof ospfd || true").strip()
-    return bool(out)
+    # pidof would see every ospfd on the machine, the nodes share its PID
+    # namespace
+    ospfd = router.claim_pidfile("/var/run/frr/ospfd.pid", "ospfd")
+    if ospfd is None:
+        return False
+    ospfd.close()
+    return True
 
 
 def _vtysh_responsive(router, timeout_s=VTYSH_TIMEOUT_S):
@@ -150,18 +155,18 @@ def test_dd_dup_flood_slave_resend_paced():
     # Shared rundir is visible to pytest and to both routers; /tmp in the
     # namespace is not a reliable place to rdpcap from the host.
     capture = os.path.join(tgen.logdir, "exch.pcap")
-    cap_pid = start_capture(r1, "eth1", capture, "ip proto 89")
+    cap = start_capture(r1, "eth1", capture, "ip proto 89")
     # Retrigger DD while leaving eth1 up.  Shutdown/no-shutdown takes the
     # p2p peer down and kills in-netns sniffers (tcpdump/tshark/scapy).
     r2.vtysh_cmd("clear ip ospf process")
     _expect_full(tgen)
-    stop_capture(r1, cap_pid, capture)
+    stop_capture(r1, cap, capture)
     n_master_dd = _count_dd_from(capture, R2_RID)
     assert n_master_dd > 0, "capture has no DD packets from master %s" % R2_RID
     logger.info("captured %d master DD packet(s) for replay", n_master_dd)
 
     txpcap = os.path.join(tgen.logdir, "r1tx.pcap")
-    tx_pid = start_capture(r1, "eth1", txpcap, "ip proto 89 and src 10.0.0.1")
+    tx_cap = start_capture(r1, "eth1", txpcap, "ip proto 89 and src 10.0.0.1")
 
     flood_cmd = (
         "python3 %s/flood_dd.py --pcap %s --iface eth1 "
@@ -173,7 +178,7 @@ def test_dd_dup_flood_slave_resend_paced():
     flood_s = time.time() - t0
     logger.info("flood finished in %.2fs", flood_s)
 
-    stop_capture(r1, tx_pid, txpcap)
+    stop_capture(r1, tx_cap, txpcap)
 
     assert _ospfd_alive(r1), "ospfd on r1 died during DD duplicate flood"
     ok, elapsed = _vtysh_responsive(r1)

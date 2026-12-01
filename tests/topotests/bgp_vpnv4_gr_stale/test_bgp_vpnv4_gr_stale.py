@@ -16,6 +16,7 @@ keeps its paths as stale.  peer1 comes back advertising only
 """
 
 import os
+import signal
 import sys
 import json
 import pytest
@@ -114,7 +115,9 @@ def test_bgp_vpnv4_gr_stale():
         assert wait_for(lambda: kernel_has(r1, prefix), True), "not in kernel"
 
     step("Kill peer1 and check that r1 keeps its VPN paths as stale")
-    peer1.run("kill -9 `cat /var/run/exabgp/exabgp.pid`")
+    assert peer1.signal_pidfile(
+        "/var/run/exabgp/exabgp.pid", "exabgp", signal.SIGKILL
+    ), "ExaBGP does not run on peer1"
     peer1.run("rm -f /var/run/exabgp/exabgp.pid")
 
     def stale():

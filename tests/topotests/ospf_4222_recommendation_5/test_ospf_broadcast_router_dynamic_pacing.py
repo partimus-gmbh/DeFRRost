@@ -113,22 +113,15 @@ def setup_module(mod):
 
     global PM
     PM = PerInterfacePcapManager(outdir="pcaps", tag="ospf4")
-    PM.start_all(tgen)
-    # Keep captures only for r1 interfaces
-    for (rname, ifn), pid in list(PM.pids.items()):
-        if rname != "r1":
-            router = tgen.routers().get(rname)
-            if router:
-                router.cmd(f"kill -TERM {pid} >/dev/null 2>&1 || true")
-                router.cmd(f"kill -KILL {pid} >/dev/null 2>&1 || true")
-            PM.pids.pop((rname, ifn), None)
+    # Captures only for r1 interfaces
+    PM.start_all(tgen, only=("r1",))
 
 
 def teardown_module():
     tgen = get_topogen()
     global PM
     if PM:
-        PM.stop_all(tgen)
+        PM.stop_all()
     tgen.stop_topology()
 
 

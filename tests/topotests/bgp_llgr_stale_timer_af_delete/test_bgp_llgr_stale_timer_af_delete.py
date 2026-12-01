@@ -58,9 +58,11 @@ def teardown_module(_mod):
 
 
 def _bgpd_alive(router):
-    return router.cmd(
-        "test -d /proc/$(cat /var/run/frr/bgpd.pid) && echo alive || true"
-    ).strip()
+    bgpd = router.claim_pidfile("/var/run/frr/bgpd.pid", "bgpd")
+    if bgpd is None:
+        return ""
+    bgpd.close()
+    return "alive"
 
 
 def _neighbor_json(router, neighbor):
