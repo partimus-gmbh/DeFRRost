@@ -4501,14 +4501,28 @@ int zebra_vxlan_handle_kernel_neigh_update(struct interface *ifp, struct interfa
 	return zebra_evpn_remote_neigh_update(zevpn, ifp, ip, macaddr, state, is_router);
 }
 
-static int32_t zebra_vxlan_remote_macip_helper(bool add, struct stream *s, vni_t *vni,
-					       struct ethaddr *macaddr, uint16_t *ipa_len,
-					       struct ipaddr *ip, struct ipaddr *vtep_ip,
-					       uint8_t *flags, uint32_t *seq, esi_t *esi,
-					       uint8_t *arp_nd, struct ipaddr *peer_vtep)
+/*
+ * Whether a ZAPI message of records has another record, start being the
+ * stream's read position at the first one. What a decoder has consumed is
+ * the stream's to say: a sum kept by hand next to the reads is wrong with
+ * the next field someone adds.
+ */
+static bool zebra_vxlan_zapi_more_records(const struct stream *s, size_t start,
+					  const struct zmsghdr *hdr)
 {
-	uint16_t l = 0;
+	return stream_get_getp(s) - start < hdr->length;
+}
 
+/*
+ * Read one remote MAC/IP record off the stream, the fields after the VTEP
+ * only of an add. False if the record is cut short or malformed.
+ */
+static bool zebra_vxlan_remote_macip_helper(bool add, struct stream *s, vni_t *vni,
+					    struct ethaddr *macaddr, uint16_t *ipa_len,
+					    struct ipaddr *ip, struct ipaddr *vtep_ip,
+					    uint8_t *flags, uint32_t *seq, esi_t *esi,
+					    uint8_t *arp_nd, struct ipaddr *peer_vtep)
+{
 	/*
 	 * Obtain each remote MACIP and process.
 	 * Message contains VNI, followed by MAC followed by IP (if any)
@@ -4534,30 +4548,23 @@ static int32_t zebra_vxlan_remote_macip_helper(bool add, struct stream *s, vni_t
 
 		STREAM_GET(&ip->ip.addr, s, *ipa_len);
 	}
-	l += 4 + ETH_ALEN + 4 + *ipa_len;
 
 	STREAM_GET_IPADDR(s, vtep_ip);
-	l += IPADDRSZ(vtep_ip);
 
 	if (add) {
 		STREAM_GETC(s, *flags);
 		STREAM_GETL(s, *seq);
-		l += 5;
 		STREAM_GET(esi, s, sizeof(esi_t));
-		l += sizeof(esi_t);
 		/* ZEBRA_MACIP_ARP_ND_* of the peer's route */
-		if (!stream_getc2(s, arp_nd))
-			return -1;
-		l += 1;
+		STREAM_GETC(s, *arp_nd);
 		/* the VTEP of the peer whose route it is, for reports */
 		STREAM_GET_IPADDR(s, peer_vtep);
-		l += IPADDRSZ(peer_vtep);
 	}
 
-	return l;
+	return true;
 
 stream_failure:
-	return -1;
+	return false;
 }
 
 /*
@@ -4570,20 +4577,18 @@ void zebra_vxlan_remote_macip_del(ZAPI_HANDLER_ARGS)
 	struct ethaddr macaddr;
 	struct ipaddr ip;
 	struct ipaddr vtep_ip;
-	uint16_t l = 0, ipa_len;
+	uint16_t ipa_len;
+	size_t start;
 	char buf1[INET6_ADDRSTRLEN];
 
 	s = msg;
+	start = stream_get_getp(s);
 
-	while (l < hdr->length) {
-		int res_length = zebra_vxlan_remote_macip_helper(false, s, &vni, &macaddr,
-								 &ipa_len, &ip, &vtep_ip, NULL,
-								 NULL, NULL, NULL, NULL);
+	while (zebra_vxlan_zapi_more_records(s, start, hdr)) {
+		if (!zebra_vxlan_remote_macip_helper(false, s, &vni, &macaddr, &ipa_len, &ip,
+						     &vtep_ip, NULL, NULL, NULL, NULL, NULL))
+			return;
 
-		if (res_length == -1)
-			goto stream_failure;
-
-		l += res_length;
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("Recv MACIP DEL VNI %u MAC %pEA%s%s Remote VTEP %pIA from %s",
 				   vni, &macaddr, ipa_len ? " IP " : "",
@@ -4596,9 +4601,6 @@ void zebra_vxlan_remote_macip_del(ZAPI_HANDLER_ARGS)
 		/* Enqueue to workqueue for processing */
 		zebra_rib_queue_evpn_rem_macip_del(vni, &macaddr, &ip, &vtep_ip);
 	}
-
-stream_failure:
-	return;
 }
 
 /*
@@ -4614,7 +4616,8 @@ void zebra_vxlan_remote_macip_add(ZAPI_HANDLER_ARGS)
 	struct ipaddr ip;
 	struct ipaddr vtep_ip;
 	struct ipaddr peer_vtep;
-	uint16_t l = 0, ipa_len;
+	uint16_t ipa_len;
+	size_t start;
 	uint8_t flags = 0;
 	uint8_t arp_nd = 0;
 	uint32_t seq;
@@ -4629,16 +4632,14 @@ void zebra_vxlan_remote_macip_add(ZAPI_HANDLER_ARGS)
 	}
 
 	s = msg;
+	start = stream_get_getp(s);
 
-	while (l < hdr->length) {
-		int res_length = zebra_vxlan_remote_macip_helper(true, s, &vni, &macaddr, &ipa_len,
-								 &ip, &vtep_ip, &flags, &seq, &esi,
-								 &arp_nd, &peer_vtep);
+	while (zebra_vxlan_zapi_more_records(s, start, hdr)) {
+		if (!zebra_vxlan_remote_macip_helper(true, s, &vni, &macaddr, &ipa_len, &ip,
+						     &vtep_ip, &flags, &seq, &esi, &arp_nd,
+						     &peer_vtep))
+			return;
 
-		if (res_length == -1)
-			goto stream_failure;
-
-		l += res_length;
 		if (IS_ZEBRA_DEBUG_VXLAN) {
 			if (memcmp(&esi, zero_esi, sizeof(esi_t)))
 				esi_to_str(&esi, esi_buf, sizeof(esi_buf));
@@ -4658,9 +4659,6 @@ void zebra_vxlan_remote_macip_add(ZAPI_HANDLER_ARGS)
 		zebra_rib_queue_evpn_rem_macip_add(vni, &macaddr, &ip, flags, arp_nd, seq,
 						   &vtep_ip, &esi, &peer_vtep);
 	}
-
-stream_failure:
-	return;
 }
 
 /*
@@ -4965,7 +4963,7 @@ int zebra_vxlan_local_mac_add_update(struct interface *ifp,
 void zebra_vxlan_remote_vtep_del_zapi(ZAPI_HANDLER_ARGS)
 {
 	struct stream *s;
-	unsigned short l = 0;
+	size_t start;
 	vni_t vni;
 	struct ipaddr vtep_ip;
 
@@ -4983,20 +4981,17 @@ void zebra_vxlan_remote_vtep_del_zapi(ZAPI_HANDLER_ARGS)
 	}
 
 	s = msg;
+	start = stream_get_getp(s);
 
-	while (l < hdr->length) {
+	while (zebra_vxlan_zapi_more_records(s, start, hdr)) {
 		int flood_control __attribute__((unused));
 
 		/* Obtain each remote VTEP and process. */
 		STREAM_GETL(s, vni);
-		l += 4;
-
 		STREAM_GET_IPADDR(s, &vtep_ip);
-		l += 2 + IPADDRSZ(&vtep_ip);
 
 		/* Flood control is intentionally ignored right now */
 		STREAM_GETL(s, flood_control);
-		l += 4;
 
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("Recv VTEP DEL %pIA VNI %u from %s", &vtep_ip, vni,
@@ -5177,7 +5172,7 @@ void zebra_vxlan_remote_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep
 void zebra_vxlan_remote_vtep_add_zapi(ZAPI_HANDLER_ARGS)
 {
 	struct stream *s;
-	unsigned short l = 0;
+	size_t start;
 	vni_t vni;
 	struct ipaddr vtep_ip;
 	int flood_control;
@@ -5196,17 +5191,13 @@ void zebra_vxlan_remote_vtep_add_zapi(ZAPI_HANDLER_ARGS)
 	}
 
 	s = msg;
+	start = stream_get_getp(s);
 
-	while (l < hdr->length) {
+	while (zebra_vxlan_zapi_more_records(s, start, hdr)) {
 		/* Obtain each remote VTEP and process. */
 		STREAM_GETL(s, vni);
-		l += 4;
-
 		STREAM_GET_IPADDR(s, &vtep_ip);
-		l += 2 + IPADDRSZ(&vtep_ip);
-
 		STREAM_GETL(s, flood_control);
-		l += 4;
 
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("Recv VTEP ADD %pIA VNI %u flood %d from %s", &vtep_ip, vni,
