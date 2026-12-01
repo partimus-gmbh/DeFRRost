@@ -7,7 +7,6 @@
 #include <sys/wait.h>
 
 #include "command.h"
-#include "json.h"
 #include "linklist.h"
 #include "memory.h"
 #include "model_driven.h"
@@ -631,14 +630,129 @@ void vtysh_config_dump(void)
 	configvec_dump(configvec, false);
 }
 
-/* A dry run checks that the YANG section is one JSON object and nothing
- * after it, or empty. Whether it fits the schema and validates against the
- * text part only mgmtd can tell.
+/*
+ * A strict JSON (RFC 8259) syntax check: no comments, no single quotes, no
+ * trailing commas, which json-c accepts. Each json_*() takes p at the start
+ * of its token and returns the position after it, NULL on a syntax error.
+ */
+#define JSON_MAX_DEPTH 512
+
+static const char *json_value(const char *p, int depth);
+
+static const char *json_ws(const char *p)
+{
+	while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+		p++;
+	return p;
+}
+
+static const char *json_string(const char *p)
+{
+	if (*p++ != '"')
+		return NULL;
+	for (; *p != '"'; p++) {
+		if ((unsigned char)*p < 0x20)
+			return NULL;
+		if (*p != '\\')
+			continue;
+		p++;
+		if (*p == 'u') {
+			for (int i = 1; i <= 4; i++)
+				if (!isxdigit((unsigned char)p[i]))
+					return NULL;
+			p += 4;
+		} else if (!*p || !strchr("\"\\/bfnrt", *p)) {
+			return NULL;
+		}
+	}
+	return p + 1;
+}
+
+static const char *json_number(const char *p)
+{
+	if (*p == '-')
+		p++;
+	if (*p == '0')
+		p++;
+	else if (isdigit((unsigned char)*p))
+		while (isdigit((unsigned char)*p))
+			p++;
+	else
+		return NULL;
+	if (*p == '.') {
+		if (!isdigit((unsigned char)*++p))
+			return NULL;
+		while (isdigit((unsigned char)*p))
+			p++;
+	}
+	if (*p == 'e' || *p == 'E') {
+		p++;
+		if (*p == '+' || *p == '-')
+			p++;
+		if (!isdigit((unsigned char)*p))
+			return NULL;
+		while (isdigit((unsigned char)*p))
+			p++;
+	}
+	return p;
+}
+
+/* an object ('{') or an array ('['): members separated by commas */
+static const char *json_container(const char *p, int depth)
+{
+	char close = *p == '{' ? '}' : ']';
+	bool object = *p == '{';
+
+	if (depth > JSON_MAX_DEPTH)
+		return NULL;
+	p = json_ws(p + 1);
+	if (*p == close)
+		return p + 1;
+	for (;;) {
+		if (object) {
+			p = json_string(p);
+			if (!p)
+				return NULL;
+			p = json_ws(p);
+			if (*p++ != ':')
+				return NULL;
+		}
+		p = json_value(p, depth + 1);
+		if (!p)
+			return NULL;
+		if (*p == close)
+			return p + 1;
+		if (*p != ',')
+			return NULL;
+		p = json_ws(p + 1);
+	}
+}
+
+/* a value with the whitespace around it */
+static const char *json_value(const char *p, int depth)
+{
+	p = json_ws(p);
+	if (*p == '{' || *p == '[')
+		p = json_container(p, depth);
+	else if (*p == '"')
+		p = json_string(p);
+	else if (!strncmp(p, "true", 4))
+		p += 4;
+	else if (!strncmp(p, "false", 5))
+		p += 5;
+	else if (!strncmp(p, "null", 4))
+		p += 4;
+	else
+		p = json_number(p);
+	return p ? json_ws(p) : NULL;
+}
+
+/* A dry run checks that the YANG section is one JSON object in strict JSON
+ * syntax and nothing after it, or empty. Whether it fits the schema and
+ * validates against the text part only mgmtd can tell.
  */
 static int vtysh_yang_section_check(FILE *confp)
 {
-	struct json_tokener *tok;
-	struct json_object *json;
 	char *data = NULL;
 	const char *p;
 	size_t len = 0, size = 0, n;
@@ -654,22 +768,10 @@ static int vtysh_yang_section_check(FILE *confp)
 	} while (n > 0);
 	data[len] = '\0';
 
-	for (p = data; isspace((unsigned char)*p); p++)
-		;
-	if (*p) {
-		tok = json_tokener_new();
-		json = json_tokener_parse_ex(tok, data, len);
-		if (json && json_tokener_get_error(tok) == json_tokener_success)
-			for (p = data + json_tokener_get_parse_end(tok);
-			     isspace((unsigned char)*p); p++)
-				;
-		if (!json || json_tokener_get_error(tok) != json_tokener_success ||
-		    !json_object_is_type(json, json_type_object) || *p) {
-			fprintf(stderr, "%% The YANG section is not one JSON object\n");
-			ret = CMD_WARNING_CONFIG_FAILED;
-		}
-		json_object_free(json);
-		json_tokener_free(tok);
+	p = json_ws(data);
+	if (*p && (*p != '{' || !(p = json_value(p, 0)) || *p || strlen(data) != len)) {
+		fprintf(stderr, "%% The YANG section is not one JSON object\n");
+		ret = CMD_WARNING_CONFIG_FAILED;
 	}
 	XFREE(MTYPE_TMP, data);
 	return ret;
