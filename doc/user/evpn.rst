@@ -1160,7 +1160,10 @@ Malformed EVPN routes
    when a neighbor sends a malformed EVPN route. The default is
    ``withdraw-single-nlri``, ``no malformed-route-handling`` returns to it,
    and the running configuration shows the setting only when it is not the
-   default. The setting is the node's, for all neighbors. A change applies
+   default. The setting is one value for the bgpd process and all
+   neighbors. EVPN neighbors in more than one BGP instance are not
+   supported: the command sets the same value in whichever instance it is
+   given, and the running configuration shows it once. A change applies
    to the next UPDATE and does nothing to the routes held.
    ``show bgp l2vpn evpn vni json`` shows it as ``malformedRouteHandling``.
 
@@ -1177,8 +1180,10 @@ Malformed EVPN routes
           session stays.
       * - ``withdraw-update``
         - Treat-as-withdraw of RFC 7606 section 2: every route of the
-          UPDATE is withdrawn, also the ones before the malformed one. The
-          session stays.
+          UPDATE is withdrawn, in each of its fields (MP_REACH_NLRI,
+          MP_UNREACH_NLRI, the IPv4 NLRI and Withdrawn Routes), so also
+          the routes of another address family in the same UPDATE. No
+          route of the UPDATE is taken first. The session stays.
       * - ``disable-safi``
         - AFI/SAFI disable of RFC 4760 section 7: all EVPN routes received
           from the neighbor are deleted, and the EVPN routes it announces
@@ -1187,7 +1192,10 @@ Malformed EVPN routes
           bgpd keeps sending its own EVPN routes to the neighbor.
       * - ``reset-session``
         - bgpd sends a NOTIFICATION (UPDATE Message Error) and resets the
-          session, as FRR did before the setting existed.
+          session, as FRR did before the setting existed. One exception:
+          for the three combinations of RFC 9136 section 3.2 in an IP
+          Prefix route (see the list below) FRR withdrew only that route
+          and kept the session. ``reset-session`` resets for them too.
 
 A route is malformed when its route type and length octets are intact, so
 that bgpd finds the next route, and its content is wrong:
@@ -1210,6 +1218,18 @@ that bgpd finds the next route, and its content is wrong:
   and label all zero, a multicast or broadcast router MAC. The key of such
   a route can be read.
 
+The key of a route of type 1 to 4 can also be read when the route is
+complete and octets follow it inside its NLRI: ``withdraw-single-nlri``
+and ``withdraw-update`` withdraw the route held with that key. The
+length of an IP Prefix route alone says whether its prefix is IPv4 or
+IPv6, so a route of another length has no key that can be read.
+
+bgpd decides what an UPDATE does before it takes any of its routes: it
+checks the EVPN routes of the whole UPDATE first. ``disable-safi`` and
+``reset-session`` act before a route of the UPDATE is taken, so a
+well-formed route in front of the malformed one does not count against
+the neighbor's prefix limit.
+
 In a withdrawal (MP_UNREACH_NLRI) only the NLRI counts. Every value
 applies to every item of the list in the same way. Each malformed route
 is counted (``malformedRoutesReceived`` of the L2VPN EVPN family in
@@ -1222,13 +1242,19 @@ the ``reason`` and the time (``disabledEpoch``, ``disabledTimerMsecs``) in
 the L2VPN EVPN family of ``show bgp neighbors json``, and bgpd logs the
 change. The state ends when the session is cleared (``clear bgp
 <neighbor>``) or goes down for any other reason. A soft clear does not end
-it. An End-of-RIB marker of the neighbor is still handled.
+it. An End-of-RIB marker of the neighbor is still handled. The routes are
+deleted at once, also while an enhanced route refresh (RFC 7313) of the
+neighbor would keep them as stale. While the state
+lasts bgpd sends the neighbor no ROUTE-REFRESH for the family: a soft
+clear inbound and a change of the inbound policy ask for nothing, a soft
+clear of both directions still sends bgpd's own routes.
 
 The setting does not cover:
 
 - An NLRI whose length runs past the end of the attribute. bgpd cannot
   find the next route and resets the session under every value (RFC 7606
-  section 5.3).
+  section 5.3), also when a malformed route stands in front of it. No
+  malformed route is counted for such an UPDATE.
 - Malformed path attributes. RFC 7606 section 7 fixes their handling per
   attribute.
 
