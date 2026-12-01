@@ -2482,16 +2482,97 @@ static void bgp_update_receive_eor(struct peer_connection *connection, afi_t afi
 	}
 }
 
+/* Seconds between two warnings about the UPDATEs of one peer */
+#define BGP_UPDATE_RX_WARN_INTERVAL 60
+
+/* A warning about the UPDATE being received is due */
+static bool bgp_update_rx_warn_due(const struct bgp_update_rx *rx)
+{
+	return rx->mac_mobility > 1;
+}
+
+/*
+ * Note p as a prefix of the UPDATE peer's connection is receiving, while a
+ * warning about it is due (bgp_update() calls this for each prefix).
+ */
+void bgp_update_rx_note_prefix(struct peer *peer, const struct prefix *p)
+{
+	struct bgp_update_rx *rx = peer->connection ? peer->connection->update_rx : NULL;
+	char buf[PREFIX_STRLEN * 2];
+	size_t len;
+
+	if (!rx || !bgp_update_rx_warn_due(rx))
+		return;
+
+	len = strlen(rx->prefixes);
+	snprintfrr(buf, sizeof(buf), "%s%pFX", len ? ", " : "", p);
+	if (len + strlen(buf) >= sizeof(rx->prefixes)) {
+		rx->prefixes_left_out++;
+		return;
+	}
+	strlcat(rx->prefixes, buf, sizeof(rx->prefixes));
+}
+
+/*
+ * The warning about a received UPDATE, if one is due: several MAC Mobility
+ * communities, of which the parse kept the first. At most one a minute per
+ * peer, the next one counts those left out.
+ */
+static void bgp_update_rx_warn(struct peer *peer, const struct bgp_update_rx *rx)
+{
+	int64_t interval = BGP_UPDATE_RX_WARN_INTERVAL * 1000000LL;
+	char left_out[32] = "";
+	char unlogged[64] = "";
+
+	if (!bgp_update_rx_warn_due(rx))
+		return;
+
+	if (peer->mac_mobility_warned.tv_sec &&
+	    monotime_since(&peer->mac_mobility_warned, NULL) < interval) {
+		peer->mac_mobility_unlogged++;
+		return;
+	}
+
+	if (rx->prefixes_left_out)
+		snprintfrr(left_out, sizeof(left_out), " and %u more", rx->prefixes_left_out);
+	if (peer->mac_mobility_unlogged)
+		snprintfrr(unlogged, sizeof(unlogged), " (%u more UPDATE%s like it not logged)",
+			   peer->mac_mobility_unlogged,
+			   peer->mac_mobility_unlogged == 1 ? "" : "s");
+	flog_warn(EC_BGP_EVPN_ECOM_REPEATED,
+		  "%pBP: UPDATE with %u MAC Mobility extended communities, only the first is used, prefixes %s%s%s",
+		  peer, rx->mac_mobility, rx->prefixes[0] ? rx->prefixes : "none", left_out,
+		  unlogged);
+	monotime(&peer->mac_mobility_warned);
+	peer->mac_mobility_unlogged = 0;
+}
+
+static int bgp_update_receive_one(struct peer_connection *connection, bgp_size_t size);
+
 /**
  * Process BGP UPDATE message for peer.
  *
- * Parses UPDATE and creates attribute object.
+ * Parses UPDATE and creates attribute object. The connection holds the
+ * UPDATE's record (struct bgp_update_rx) while it is handled.
  *
  * @param connection
  * @param size size of the packet
  * @return as in summary
  */
 static int bgp_update_receive(struct peer_connection *connection, bgp_size_t size)
+{
+	struct bgp_update_rx rx = {};
+	int ret;
+
+	connection->update_rx = &rx;
+	ret = bgp_update_receive_one(connection, size);
+	connection->update_rx = NULL;
+	if (ret == Receive_UPDATE_message)
+		bgp_update_rx_warn(connection->peer, &rx);
+	return ret;
+}
+
+static int bgp_update_receive_one(struct peer_connection *connection, bgp_size_t size)
 {
 	struct peer *peer = connection->peer;
 	int ret, nlri_ret;

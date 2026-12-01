@@ -71,6 +71,7 @@ struct zebra_neigh {
  * zebra_evpn_adv; advertised with the static flag.
  */
 #define ZEBRA_NEIGH_IRB		0x08
+/* the R zebra installs in the kernel and advertises */
 #define ZEBRA_NEIGH_ROUTER_FLAG 0x10
 /* 0x20 is free: a duplicate is no flag, see dad_duplicate */
 #define ZEBRA_NEIGH_SVI_IP 0x40
@@ -84,6 +85,12 @@ struct zebra_neigh {
 #define ZEBRA_NEIGH_LOCAL_INACTIVE 0x200
 /* an IRB address this node holds but its set does not export */
 #define ZEBRA_NEIGH_IRB_HELD 0x400
+/*
+ * The R of the ES peer's route of a sync neighbor (zebra_evpn_rcv_router()),
+ * kept for when the host is not locally active, see
+ * zebra_evpn_local_neigh_router()
+ */
+#define ZEBRA_NEIGH_ES_PEER_ROUTER 0x800
 #define ZEBRA_NEIGH_ALL_LOCAL_FLAGS                                            \
 	(ZEBRA_NEIGH_LOCAL | ZEBRA_NEIGH_LOCAL_INACTIVE)
 #define ZEBRA_NEIGH_ALL_PEER_FLAGS                                             \
@@ -231,7 +238,7 @@ static inline bool zebra_evpn_neigh_clear_sync_info(struct zebra_neigh *n)
 				   n->zevpn->vni, &n->ip, &n->emac, n->flags);
 
 		old_n_static = zebra_evpn_neigh_is_static(n);
-		UNSET_FLAG(n->flags, ZEBRA_NEIGH_ALL_PEER_FLAGS);
+		UNSET_FLAG(n->flags, ZEBRA_NEIGH_ALL_PEER_FLAGS | ZEBRA_NEIGH_ES_PEER_ROUTER);
 		new_n_static = zebra_evpn_neigh_is_static(n);
 		if (old_n_static != new_n_static)
 			zebra_evpn_sync_neigh_static_chg(

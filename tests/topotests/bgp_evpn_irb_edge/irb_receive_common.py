@@ -70,6 +70,7 @@ from irb_edge_common import (
     mode2_devices,
     start,
     std_services,
+    stop_checked,
     unique_ip6,
     vip,
     MODULE,
@@ -114,7 +115,7 @@ def setup_module(mod):
 
 def teardown_module(_mod):
     stop_injector()
-    get_topogen().stop_topology()
+    stop_checked(get_topogen())
 
 
 def setup_module_l3vni(mod):
