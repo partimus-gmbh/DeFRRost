@@ -1215,6 +1215,14 @@ void bgp_route_refresh_send(struct peer_connection *connection, afi_t afi, safi_
 	if (DISABLE_BGP_ANNOUNCE)
 		return;
 
+	/*
+	 * No request for routes that would be ignored (peer_af_rx_disable()).
+	 * Every sender of a request ends here, with or without ORF. The BoRR
+	 * and EoRR around bgpd's own advertisements are no requests.
+	 */
+	if (subtype == BGP_ROUTE_REFRESH_NORMAL && peer_af_rx_disabled(peer, afi, safi))
+		return;
+
 	filter = &peer->filter[afi][safi];
 
 	/* Convert AFI, SAFI to values for packet. */

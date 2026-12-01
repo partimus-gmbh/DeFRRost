@@ -2803,8 +2803,9 @@ extern bool peer_active_nego(struct peer *peer);
  * peer_af_rx_disable() enters the state and deletes the routes,
  * peer_af_rx_disable_end_all() leaves it when the session stops. Everything
  * that takes routes from a peer asks peer_af_rx_disabled(): the NLRIs of a
- * received UPDATE (bgp_update_receive_one()) and the replay of the
- * Adj-RIB-In (bgp_soft_reconfig_in()).
+ * received UPDATE (bgp_update_receive_one()), the replay of the
+ * Adj-RIB-In (bgp_soft_reconfig_in()) and the request for the routes again
+ * (bgp_route_refresh_send()).
  */
 struct peer_af_rx_disabled {
 	/* Monotonic time the state was entered */
