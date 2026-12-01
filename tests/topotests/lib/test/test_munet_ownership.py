@@ -477,6 +477,84 @@ def scenario_helper_exits_after_delete():
         asyncio.run(unet.async_delete())
 
 
+NS_LINK = (
+    "net:[",
+    "mnt:[",
+    "uts:[",
+    "ipc:[",
+    "pid:[",
+    "pid_for_children:[",
+    "user:[",
+    "cgroup:[",
+    "time:[",
+    "time_for_children:[",
+)
+
+
+def namespace_fds():
+    "The fds of this process that hold a namespace, as their link texts."
+    found = []
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            target = os.readlink("/proc/self/fd/" + fd)
+        except OSError:
+            continue
+        if target.startswith(NS_LINK):
+            found.append(target)
+    return sorted(found)
+
+
+def scenario_failed_construction_frees_namespaces():
+    """A node whose constructor fails after it took the fds on its
+    namespaces (a private mount that fails, the constructor of a derived
+    class) is never registered, so nobody deletes it: its fds are closed
+    all the same, at once and not when the object is collected."""
+    # pylint: disable=import-outside-toplevel
+    from munet.base import LinuxNamespace
+
+    class Derived(LinuxNamespace):
+        "Fails in its own setup, after LinuxNamespace's."
+
+        def __init__(self, name, **kwargs):
+            super().__init__(name, **kwargs)
+            raise RuntimeError("derived setup failed")
+
+    unet = topology()
+    errors = []
+    try:
+        base = namespace_fds()
+        assert base, "the topology holds no namespace fd"
+        for attempt in range(3):
+            for how, kwargs, expected in (
+                ("mount", {"private_mounts": ["/proc/no/such"]}, "mkdir"),
+                ("derived", {"cls": Derived, "private_mounts": [RUN]}, "derived"),
+            ):
+                name = "%s%d" % (how, attempt)
+                try:
+                    unet.add_host(name, **kwargs)
+                except (subprocess.CalledProcessError, RuntimeError) as error:
+                    # held, with its traceback and so the failed node
+                    errors.append(error)
+                    assert expected in str(error), error
+                else:
+                    raise AssertionError("add_host(%s) did not fail" % name)
+                assert name not in unet.hosts
+                left = len(namespace_fds()) - len(base)
+                assert left == 0, "%s: a failed add_host left %d namespace fds" % (
+                    name,
+                    left,
+                )
+        # a node that is set up holds its fds until it is deleted
+        a = unet.add_host("a", private_mounts=[RUN])
+        assert len(namespace_fds()) > len(base)
+        a.cmd_raises("true")
+        asyncio.run(a.async_delete())
+        assert len(namespace_fds()) == len(base)
+    finally:
+        asyncio.run(unet.async_delete())
+    assert not namespace_fds(), namespace_fds()
+
+
 def scenario_child_number_reused():
     """A node's namespace process is reaped behind the node's back and
     the number goes to the worker's next child: the node's cleanup
@@ -622,6 +700,7 @@ SCENARIOS = {
     "teardown_reaps_only_own": scenario_teardown_reaps_only_own,
     "node_reaps_its_popens": scenario_node_reaps_its_popens,
     "helper_exits_after_delete": scenario_helper_exits_after_delete,
+    "failed_construction_frees_namespaces": scenario_failed_construction_frees_namespaces,
 }
 
 
