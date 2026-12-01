@@ -40,6 +40,12 @@ strings (ExaBGP's own generic classes, which pack what they are given):
             length, in place of the communities built from the other
             fields
 
+Whole BGP messages go out as they are, for an UPDATE no route statement
+gives (several fields of one UPDATE, a ROUTE-REFRESH subtype): the file
+<routes.json>.raw holds one message a line as hex, header included. The
+launcher sends them on each established session and renames the file to
+<routes.json>.raw.sent. ExaBGP's RIB does not know these routes.
+
 Ethernet A-D routes (type 1, RFC 7432 7.1), per EVI with "etag": 0 and
 the VNI, per ES with "etag": 4294967295 and "vni": 0
 
@@ -103,6 +109,8 @@ from exabgp.rib.route import Route
 import exabgp6_reader
 
 ROUTES = None
+# the file of whole messages to send, see the usage
+RAW = None
 
 # VXLAN (RFC 9012 tunnel type 8)
 VXLAN = 8
@@ -245,13 +253,35 @@ def install(neighbor_settings):
 
 
 ORIGINAL_INSTALL = install_module.install
+ORIGINAL_SEND_REFRESH = None
+
+
+def take_raw():
+    "The messages of the file RAW, which is renamed: they are sent once."
+    taken = RAW + ".sent"
+    try:
+        os.rename(RAW, taken)
+    except FileNotFoundError:
+        return []
+    with open(taken) as f:
+        return [bytes.fromhex(line) for line in f.read().split()]
+
+
+async def send_refresh_and_raw(peer):
+    """ExaBGP's step that sends its queued ROUTE-REFRESH messages, run on
+    each turn of an established session's loop, and then the messages of
+    the file RAW."""
+    await ORIGINAL_SEND_REFRESH(peer)
+    for message in take_raw():
+        await peer.proto.send(message)
 
 
 def main():
-    global ROUTES
+    global ROUTES, RAW, ORIGINAL_SEND_REFRESH
     if len(sys.argv) != 3:
         sys.exit("usage: exabgp6_evpn.py <exabgp.conf> <routes.json>")
     conf, ROUTES = sys.argv[1], sys.argv[2]
+    RAW = ROUTES + ".raw"
     install_module.install = install
     # reads that a cancellation cannot take bytes from
     exabgp6_reader.install()
@@ -259,6 +289,10 @@ def main():
     os.environ.setdefault("exabgp_api_cli", "false")
 
     from exabgp.application.main import main as exabgp_main
+    from exabgp.reactor.peer.peer import Peer
+
+    ORIGINAL_SEND_REFRESH = Peer._send_refresh_messages
+    Peer._send_refresh_messages = send_refresh_and_raw
 
     sys.argv = ["exabgp", "server", conf]
     sys.exit(exabgp_main())

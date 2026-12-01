@@ -70,6 +70,7 @@ from irb_receive_malformed_common import (
     check_session_reset,
     evpn_family,
     handling,
+    overrun_nlri,
     set_handling,
     CONTROL,
     MAC_A,
@@ -261,13 +262,6 @@ def test_unknown_route_type(order):
     reload_injector(tgen, [plain(CONTROL), plain(MAC_A), together(unknown, order, 1)])
     expect(check_announced_again, leaf2, before, 1)
     withdraw_together(tgen, before)
-
-
-def overrun_nlri():
-    """A MAC/IP NLRI whose Length octet says 7 octets more than the
-    attribute has left."""
-    octets = type2_nlri(MAC_B)
-    return octets[:2] + "%02x" % (int(octets[2:4], 16) + 7) + octets[4:]
 
 
 def test_nlri_past_the_attribute_resets():

@@ -53,6 +53,7 @@ from irb_receive_malformed_common import (
     check_more_updates,
     check_routes_deleted,
     check_routes_kept,
+    check_v4,
     CONTROL,
     handling,
     MAC_A,
@@ -64,6 +65,7 @@ from irb_receive_malformed_common import (
     set_handling,
     UNREACH_CASES,
     UNREACH_IDS,
+    v4_conf,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -93,41 +95,6 @@ def test_reach(case):
 def test_unreach(case):
     "run_unreach(): the injector's EVPN routes are deleted and ignored."
     run_unreach(_tgen(), VALUE, case)
-
-
-V4_CONF = """neighbor 10.20.1.2 {
-	router-id %s;
-	local-address %s;
-	local-as 65000;
-	peer-as 65000;
-	family {
-		l2vpn evpn;
-		ipv4 unicast;
-	}
-	static {
-%s	}
-}
-"""
-
-
-def v4_conf(tgen, prefixes):
-    "The injector's configuration with IPv4 unicast and routes for prefixes."
-    routes = "".join("\t\troute %s next-hop %s;\n" % (p, INJ_IP) for p in prefixes)
-    text = V4_CONF % (INJ_IP, INJ_IP, routes)
-    with open(os.path.join(tgen.logdir, "exabgp6.conf"), "w") as f:
-        f.write(text)
-    return text
-
-
-def check_v4(leaf2, prefixes):
-    "leaf2 holds exactly the IPv4 unicast routes of prefixes from the injector."
-    out = leaf2.vtysh_cmd(
-        "show bgp ipv4 unicast neighbors %s routes json" % INJ_IP, isjson=True
-    )
-    got = sorted(out.get("routes", {}))
-    if got != sorted(prefixes):
-        return "leaf2: IPv4 routes of the injector %s, expected %s" % (got, prefixes)
-    return None
 
 
 def evpn_sent(leaf2):

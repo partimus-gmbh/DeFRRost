@@ -55,6 +55,7 @@ from irb_receive_common import (
     check_injected,
     check_remote_mac,
     inject,
+    injector_peer,
     reload_injector,
     route,
 )
@@ -227,6 +228,141 @@ def _cases():
             keyed=True,
         ),
     ]
+
+
+#
+# whole BGP messages, sent as they are (lib/exabgp6_evpn.py, the .raw file)
+#
+
+# RFC 4360 3.1 Route Target 65000:100 and RFC 9012 4.1 encapsulation
+# VXLAN (8): the two communities of an accepted route
+RT_ENCAP = struct.pack("!BBHI", 0x00, 0x02, 65000, VNI)
+RT_ENCAP += struct.pack("!BBIH", 0x03, 0x0C, 0, 8)
+
+UPDATE = 2
+ROUTE_REFRESH = 5
+# RFC 7313 3: the Message Subtype of a ROUTE-REFRESH
+BORR = 1
+EORR = 2
+
+
+def message(kind, body):
+    "RFC 4271 4.1: Marker (16), Length (2), Type (1), the message."
+    return (b"\xff" * 16 + struct.pack("!HB", 19 + len(body), kind) + body).hex()
+
+
+def attribute(flags, code, value):
+    "RFC 4271 4.3: a path attribute with a length of one octet."
+    return bytes([flags, code, len(value)]) + value
+
+
+def prefix_octets(prefix):
+    "RFC 4271 4.3: an IPv4 prefix as Length (1) and Prefix."
+    net = ipaddress.ip_network(prefix)
+    return (
+        bytes([net.prefixlen]) + net.network_address.packed[: (net.prefixlen + 7) // 8]
+    )
+
+
+def update(reach=(), unreach=(), prefixes=(), withdrawn=(), seq=0):
+    """One UPDATE: the EVPN NLRIs of reach (hex) in an MP_REACH_NLRI,
+    those of unreach in an MP_UNREACH_NLRI (RFC 4760 3 and 4), the IPv4
+    prefixes of prefixes as NLRI and those of withdrawn as Withdrawn
+    Routes (RFC 4271 4.3). The attributes are those of an accepted route,
+    with MAC Mobility sequence seq."""
+    nexthop = ipaddress.ip_address(INJ_IP).packed
+    attrs = b""
+    if reach or prefixes:
+        attrs += attribute(0x40, 1, b"\x00") + attribute(0x40, 2, b"")
+        if prefixes:
+            attrs += attribute(0x40, 3, nexthop)
+        attrs += attribute(0x40, 5, struct.pack("!I", 100))
+    if reach:
+        value = struct.pack("!HBB", 25, 70, len(nexthop)) + nexthop + b"\x00"
+        attrs += attribute(0x80, 14, value + bytes.fromhex("".join(reach)))
+    if unreach:
+        value = struct.pack("!HB", 25, 70) + bytes.fromhex("".join(unreach))
+        attrs += attribute(0x80, 15, value)
+    if reach:
+        ecom = RT_ENCAP
+        if seq:
+            ecom += struct.pack("!BBBBI", 0x06, 0x00, 0, 0, seq)
+        attrs += attribute(0xC0, 16, ecom)
+    gone = b"".join(prefix_octets(p) for p in withdrawn)
+    body = struct.pack("!H", len(gone)) + gone + struct.pack("!H", len(attrs))
+    return message(UPDATE, body + attrs + b"".join(prefix_octets(p) for p in prefixes))
+
+
+def route_refresh(subtype):
+    "RFC 7313 3: a ROUTE-REFRESH of L2VPN EVPN with Message Subtype subtype."
+    return message(ROUTE_REFRESH, struct.pack("!HBB", 25, subtype, 70))
+
+
+def send_raw(tgen, messages):
+    "The injector sends messages (message()) once, in this order."
+    path = os.path.join(tgen.logdir, "inject-routes.json.raw")
+    with open(path + ".new", "w") as f:
+        f.write("\n".join(messages) + "\n")
+    os.rename(path + ".new", path)
+
+
+def overrun_nlri():
+    """A MAC/IP NLRI whose Length octet says 7 octets more than the
+    attribute has left."""
+    octets = type2_nlri(MAC_B)
+    return octets[:2] + "%02x" % (int(octets[2:4], 16) + 7) + octets[4:]
+
+
+V4_CONF = """neighbor 10.20.1.2 {
+	router-id %s;
+	local-address %s;
+	local-as 65000;
+	peer-as 65000;
+	family {
+		l2vpn evpn;
+		ipv4 unicast;
+	}
+	static {
+%s	}
+}
+"""
+
+
+def v4_conf(tgen, prefixes):
+    "The injector's configuration with IPv4 unicast and routes for prefixes."
+    routes = "".join("\t\troute %s next-hop %s;\n" % (p, INJ_IP) for p in prefixes)
+    text = V4_CONF % (INJ_IP, INJ_IP, routes)
+    with open(os.path.join(tgen.logdir, "exabgp6.conf"), "w") as f:
+        f.write(text)
+    return text
+
+
+def check_v4(leaf2, prefixes):
+    "leaf2 holds exactly the IPv4 unicast routes of prefixes from the injector."
+    out = leaf2.vtysh_cmd(
+        "show bgp ipv4 unicast neighbors %s routes json" % INJ_IP, isjson=True
+    )
+    got = sorted(out.get("routes", {}))
+    if got != sorted(prefixes):
+        return "leaf2: IPv4 routes of the injector %s, expected %s" % (got, prefixes)
+    return None
+
+
+def accepted_v4(tgen, prefixes):
+    """accepted() on a session with IPv4 unicast next to EVPN, on which
+    the injector also announces prefixes. Returns that session."""
+    leaf2 = tgen.gears["leaf2"]
+    injector_peer(leaf2)
+    config(
+        leaf2,
+        "configure terminal\nrouter bgp 65000\naddress-family ipv4 unicast\n"
+        "neighbor %s activate" % INJ_IP,
+    )
+    inject(tgen, [plain(CONTROL), plain(MAC_A)], conf=v4_conf(tgen, prefixes))
+    expect(check_v4, leaf2, prefixes)
+    for mac in (CONTROL, MAC_A):
+        expect(check_remote_mac, leaf2, VNI, mac, True)
+    return session(leaf2)
 
 
 CASES = _cases()
