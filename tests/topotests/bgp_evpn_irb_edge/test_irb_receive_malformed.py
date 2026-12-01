@@ -20,7 +20,9 @@ route that vanishes was withdrawn by the malformed UPDATE, and a session
 that stays is the one the malformed UPDATE came on: its counters of
 established and dropped connections do not move.
 
-The three approaches a case can ask for (RFC 7606 section 2):
+What a malformed EVPN route does is the setting malformed-route-handling
+(test_irb_receive_malformed_default.py and its siblings). The approaches
+a case here asks for (RFC 7606 section 2):
 - Session reset: "a NOTIFICATION is sent and the session terminated."
 - Treat-as-withdraw: "the UPDATE message containing the path attribute in
   question MUST be treated as though all contained routes had been
@@ -29,7 +31,6 @@ The three approaches a case can ask for (RFC 7606 section 2):
 - Attribute discard: no case here asks for it.
 """
 
-import ipaddress
 import os
 import struct
 import sys
@@ -52,7 +53,6 @@ from irb_edge_common import (
     start,
     std_services,
     stop_checked,
-    zebra_mac,
 )
 from irb_receive_common import (
     EXABGP6,
@@ -62,20 +62,23 @@ from irb_receive_common import (
     dataplane,
     inject,
     reload_injector,
-    route,
     stop_injector,
+)
+from irb_receive_malformed_common import (
+    CONTROL,
+    MAC_A,
+    MAC_B,
+    VNI,
+    accepted,
+    check_more_updates,
+    check_sequence,
+    check_session_kept,
+    plain,
+    session,
+    type2_nlri,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
-
-VNI = 100
-
-# a route no case changes: it must stay through every case
-CONTROL = "02:aa:00:00:03:01"
-# the route a case turns into the malformed one, or sends along with it
-MAC_A = "02:aa:00:00:03:02"
-# the MAC inside the malformed NLRI
-MAC_B = "02:aa:00:00:03:03"
 
 # RFC 4360 3.1 Route Target 65000:100 and RFC 9012 4.1 encapsulation
 # VXLAN (8): the two communities of an accepted route of this module
@@ -105,117 +108,8 @@ def _tgen():
 
 
 #
-# octets
-#
-
-
-def mac_octets(mac):
-    return bytes(int(b, 16) for b in mac.split(":"))
-
-
-def type2_nlri(mac, ip=None, mac_len=48, ip_len=None, tail=b"", route_type=2):
-    """A MAC/IP Advertisement NLRI as hex, RFC 7432 7.2: RD (8 octets,
-    type 1, the injector's address and the VNI), ESI (10), Ethernet Tag ID
-    (4), MAC Address Length (1), MAC Address (6), IP Address Length (1),
-    IP Address (0, 4 or 16), MPLS Label1 (3, the VNI itself, RFC 8365
-    5.1.3), behind the route type and the length octet of RFC 7432 7.
-    mac_len and ip_len replace the two length octets ("Both the IP and
-    MAC address lengths are in bits"), tail goes behind the label."""
-    addr = ipaddress.ip_address(ip).packed if ip else b""
-    if ip_len is None:
-        ip_len = len(addr) * 8
-    body = struct.pack("!H", 1) + ipaddress.ip_address(INJ_IP).packed
-    body += struct.pack("!H", VNI)
-    body += bytes(10) + bytes(4)
-    body += bytes([mac_len]) + mac_octets(mac)
-    body += bytes([ip_len]) + addr
-    body += struct.pack("!I", VNI)[1:] + tail
-    return (bytes([route_type, len(body)]) + body).hex()
-
-
-def plain(mac, seq=0, ip=None):
-    "A dynamic MAC/IP route built by ExaBGP's own classes."
-    return route(mac, ip, vni=VNI, static=False, seq=seq)
-
-
-def raw(mac, seq=0, **fields):
-    "plain(), its NLRI given as octets: the layout of type2_nlri()."
-    r = plain(mac, seq)
-    r["nlri"] = type2_nlri(mac, **fields)
-    return r
-
-
-#
 # checks
 #
-
-
-def session(leaf2):
-    "bgpd's neighbor entry of the injector."
-    out = leaf2.vtysh_cmd("show bgp neighbors %s json" % INJ_IP, isjson=True)
-    return out[INJ_IP]
-
-
-def check_session_kept(leaf2, before):
-    """The injector's session is the one of before (session()): up, no
-    connection established or dropped since."""
-    now = session(leaf2)
-    for key in ("bgpState", "connectionsEstablished", "connectionsDropped"):
-        if now.get(key) != before.get(key) or now.get("bgpState") != "Established":
-            return "leaf2: injector %s is %s, was %s" % (
-                key,
-                now.get(key),
-                before.get(key),
-            )
-    return None
-
-
-def check_session_reset(leaf2, before):
-    """leaf2 dropped the injector's session after before with a
-    NOTIFICATION of its own, Error Code 3 (UPDATE Message Error)."""
-    now = session(leaf2)
-    if now["connectionsDropped"] <= before["connectionsDropped"]:
-        return "leaf2: the injector's session was not dropped"
-    if now.get("lastResetDueTo") != "BGP Notification send":
-        return "leaf2: last reset due to %s" % now.get("lastResetDueTo")
-    if not now.get("lastErrorCodeSubcode", "").startswith("03"):
-        return "leaf2: NOTIFICATION %s (%s), expected code 03" % (
-            now.get("lastErrorCodeSubcode"),
-            now.get("lastNotificationReason"),
-        )
-    return None
-
-
-def check_sequence(leaf2, mac, seq):
-    "zebra has mac as remote MAC with the sequence number seq."
-    m = zebra_mac(leaf2, VNI, mac)
-    if not m or m.get("type") != "remote" or m.get("remoteSequence", 0) != seq:
-        return "leaf2 %s: %s, expected remote with sequence %d" % (mac, m, seq)
-    return None
-
-
-def bgpd_errors(leaf2, text):
-    "The lines of leaf2's bgpd log with text."
-    log = leaf2.run("cat %s/bgpd.log" % leaf2.gearlogdir)
-    return [line for line in log.splitlines() if text in line]
-
-
-def check_logged(leaf2, text, since):
-    "bgpd logged a line with text and the injector's address after since."
-    lines = bgpd_errors(leaf2, text)[since:]
-    if not any(INJ_IP in line for line in lines):
-        return "leaf2: no bgpd log line with '%s' naming %s" % (text, INJ_IP)
-    return None
-
-
-def accepted(tgen):
-    """The start of a case: leaf2 has CONTROL and MAC_A (sequence 0) from
-    a new session of the injector. Returns that session."""
-    leaf2 = tgen.gears["leaf2"]
-    inject(tgen, [plain(CONTROL), plain(MAC_A)])
-    for mac in (CONTROL, MAC_A):
-        expect(check_remote_mac, leaf2, VNI, mac, True)
-    return session(leaf2)
 
 
 def check_withdrawn(leaf2, before):
@@ -261,10 +155,12 @@ def test_raw_twins_accepted():
     tgen = _tgen()
     leaf2 = tgen.gears["leaf2"]
     macs = ["02:aa:00:00:03:1%d" % i for i in range(4)]
+    addrs = [None, "10.0.100.121", "2001:db8:100::121"]
     routes = [
-        raw(macs[0], seq=1),
-        raw(macs[1], seq=2, ip="10.0.100.121"),
-        raw(macs[2], seq=3, ip="2001:db8:100::121"),
+        dict(plain(mac, seq + 1), nlri=type2_nlri(mac, ip=addrs[seq]))
+        for seq, mac in enumerate(macs[:3])
+    ]
+    routes += [
         dict(plain(macs[3]), ecom=(RT + ENCAP).hex()),
     ]
     inject(tgen, routes)
@@ -330,14 +226,6 @@ def together(bad, order, seq):
     return r
 
 
-def check_more_updates(leaf2, before):
-    "leaf2 received an UPDATE from the injector since before."
-    got = session(leaf2)["messageStats"]["updatesRecv"]
-    if got <= before["messageStats"]["updatesRecv"]:
-        return "leaf2: no UPDATE from the injector since"
-    return None
-
-
 def withdraw_together(tgen, before):
     """The injector withdraws the route of together(): both NLRI in one
     MP_UNREACH_NLRI. leaf2 keeps the session, then takes MAC_A again
@@ -367,69 +255,3 @@ def test_unknown_route_type(order):
     reload_injector(tgen, [plain(CONTROL), plain(MAC_A), together(unknown, order, 1)])
     expect(check_announced_again, leaf2, before, 1)
     withdraw_together(tgen, before)
-
-
-@pytest.mark.parametrize("order", ["first", "last"])
-def test_mac_length_zero(order):
-    """RFC 9135 9.1.1: "If the receiving NVE receives [...] an EVPN RT-2
-    with a MAC address length of zero, then it MUST use the
-    treat-as-withdraw approach [RFC7606] and SHOULD log an error
-    message."
-
-    A MAC/IP NLRI with MAC Address Length 0 comes in one UPDATE with
-    MAC_A (sequence 1), before it and behind it. leaf2 has MAC_A with
-    sequence 0: it withdraws MAC_A, the route the UPDATE contains, keeps
-    the session and the other route, and logs the error with the peer's
-    address. The withdrawal of both NLRI keeps the session too, and
-    MAC_A is taken again."""
-    tgen = _tgen()
-    leaf2 = tgen.gears["leaf2"]
-    text = "MAC address length 0"
-    logged = len(bgpd_errors(leaf2, text))
-    before = accepted(tgen)
-    bad = type2_nlri(MAC_B, mac_len=0)
-    reload_injector(tgen, [plain(CONTROL), plain(MAC_A), together(bad, order, 1)])
-    expect(check_withdrawn, leaf2, before)
-    assert check_remote_mac(leaf2, VNI, MAC_B, False) is None
-    expect(check_logged, leaf2, text, logged)
-    withdraw_together(tgen, before)
-
-
-# (name, fields of type2_nlri())
-BAD_NLRIS = [
-    ("MAC length 40", {"mac_len": 40}),
-    ("IP length 24", {"ip": "10.0.100.122", "ip_len": 24}),
-    ("IP length 32 without address", {"ip_len": 32}),
-    ("one octet long", {"tail": b"\x00"}),
-]
-
-
-@pytest.mark.parametrize("name,fields", BAD_NLRIS, ids=[c[0] for c in BAD_NLRIS])
-def test_nlri_length_inconsistent(name, fields):
-    """RFC 7606 5.3: "the MP_REACH_NLRI or MP_UNREACH_NLRI attribute of
-    an update SHALL be considered to be incorrect if any of the following
-    are true: The length of any of the included NLRI is inconsistent with
-    the given AFI/SAFI" and 3 (j): "in order to use the approach of
-    "treat-as-withdraw", the entire NLRI field and/or the MP_REACH_NLRI
-    and MP_UNREACH_NLRI attributes need to be successfully parsed [...]
-    If this is not possible, the procedures of [RFC4271] and/or [RFC4760]
-    continue to apply, meaning that the "session reset" approach (or the
-    "AFI/SAFI disable" approach) MUST be followed."
-
-    RFC 7432 7.2 gives the MAC/IP NLRI a MAC address of 6 octets and an
-    IP address of 0, 4 or 16, and no rule of its own for other lengths
-    (RFC 9135 has one for MAC Address Length 0, test_mac_length_zero).
-    leaf2 reads a MAC Address Length other than 48, an IP Address Length
-    that is none of 0, 32 and 128 or does not fit the NLRI, and an NLRI
-    of a length no MAC/IP route has, as such an inconsistent length: it
-    resets the session with a NOTIFICATION of Error Code UPDATE Message
-    Error (3 (a)). After the reset the well-formed routes are accepted
-    again."""
-    tgen = _tgen()
-    leaf2 = tgen.gears["leaf2"]
-    before = accepted(tgen)
-    bad = raw(MAC_B, seq=1, **fields)
-    reload_injector(tgen, [plain(CONTROL), plain(MAC_A), bad])
-    expect(check_session_reset, leaf2, before)
-    assert check_remote_mac(leaf2, VNI, MAC_B, False) is None
-    accepted(tgen)
