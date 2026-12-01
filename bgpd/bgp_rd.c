@@ -19,24 +19,12 @@
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_attr.h"
 
-#ifdef ENABLE_BGP_VNC
-#include "bgpd/rfapi/rfapi_backend.h"
-#endif
-
 uint16_t decode_rd_type(const uint8_t *pnt)
 {
 	uint16_t v;
 
 	v = ((uint16_t)*pnt++ << 8);
-#ifdef ENABLE_BGP_VNC
-	/*
-	 * VNC L2 stores LHI in lower byte, so omit it
-	 */
-	if (v != RD_TYPE_VNC_ETH)
-		v |= (uint16_t)*pnt;
-#else /* duplicate code for clarity */
 	v |= (uint16_t)*pnt;
-#endif
 	return v;
 }
 
@@ -71,16 +59,6 @@ void decode_rd_ip(const uint8_t *pnt, struct rd_ip *rd_ip)
 	rd_ip->val = ((uint16_t)*pnt++ << 8);
 	rd_ip->val |= (uint16_t)*pnt;
 }
-
-#ifdef ENABLE_BGP_VNC
-/* type == RD_TYPE_VNC_ETH */
-void decode_rd_vnc_eth(const uint8_t *pnt, struct rd_vnc_eth *rd_vnc_eth)
-{
-	rd_vnc_eth->type = RD_TYPE_VNC_ETH;
-	rd_vnc_eth->local_nve_id = pnt[1];
-	memcpy(rd_vnc_eth->macaddr.octet, pnt + 2, ETH_ALEN);
-}
-#endif
 
 int str2prefix_rd(const char *str, struct prefix_rd *prd)
 {
@@ -203,17 +181,6 @@ char *prefix_rd2str(const struct prefix_rd *prd, char *buf, size_t size,
 		snprintfrr(buf, size, "%pI4:%hu", &rd_ip.ip, rd_ip.val);
 		return buf;
 	}
-#ifdef ENABLE_BGP_VNC
-	else if (type == RD_TYPE_VNC_ETH) {
-		snprintf(buf, size, "LHI:%d, %02x:%02x:%02x:%02x:%02x:%02x",
-			 *(pnt + 1), /* LHI */
-			 *(pnt + 2), /* MAC[0] */
-			 *(pnt + 3), *(pnt + 4), *(pnt + 5), *(pnt + 6),
-			 *(pnt + 7));
-
-		return buf;
-	}
-#endif
 
 	snprintf(buf, size, "Unknown Type: %d", type);
 	return buf;

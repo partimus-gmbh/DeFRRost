@@ -51,9 +51,6 @@
 #include "bgpd/bgp_script.h"
 #include "bgpd/bgp_encap_types.h"
 #include "bgpd/bgp_errors.h"
-#ifdef ENABLE_BGP_VNC
-#include "bgpd/rfapi/bgp_rfapi_cfg.h"
-#endif
 
 #include "bgpd/bgp_routemap_clippy.c"
 
@@ -5167,13 +5164,8 @@ static void bgp_route_map_process_update_cb(char *rmap_name)
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
 
-	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
 		bgp_route_map_process_update(bgp, rmap_name, true);
-
-#ifdef ENABLE_BGP_VNC
-		vnc_routemap_update(bgp, __func__);
-#endif
-	}
 
 	vpn_policy_routemap_event(rmap_name);
 }
@@ -5204,12 +5196,8 @@ static void bgp_route_map_mark_update(const char *rmap_name)
 			update_group_policy_update(bgp, BGP_POLICY_ROUTE_MAP,
 						   rmap_name, true, 1);
 	} else {
-		for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
+		for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
 			bgp_route_map_process_update(bgp, rmap_name, false);
-#ifdef ENABLE_BGP_VNC
-			vnc_routemap_update(bgp, __func__);
-#endif
-		}
 
 		vpn_policy_routemap_event(rmap_name);
 	}

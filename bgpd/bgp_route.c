@@ -70,11 +70,6 @@
 #include "bgpd/bgp_ls_nlri.h"
 #include "bgpd/bgp_ls.h"
 
-#ifdef ENABLE_BGP_VNC
-#include "bgpd/rfapi/rfapi_backend.h"
-#include "bgpd/rfapi/vnc_import_bgp.h"
-#include "bgpd/rfapi/vnc_export_bgp.h"
-#endif
 #include "bgpd/bgp_encap_types.h"
 #include "bgpd/bgp_encap_tlv.h"
 #include "bgpd/bgp_evpn.h"
@@ -438,10 +433,6 @@ void bgp_path_info_extra_free(struct bgp_path_info_extra **extra)
 		XFREE(MTYPE_BGP_ROUTE_EXTRA_FS, e->flowspec);
 	if (e->vrfleak)
 		XFREE(MTYPE_BGP_ROUTE_EXTRA_VRFLEAK, e->vrfleak);
-#ifdef ENABLE_BGP_VNC
-	if (e->vnc)
-		XFREE(MTYPE_BGP_ROUTE_EXTRA_VNC, e->vnc);
-#endif
 
 	if (e->labels)
 		bgp_labels_unintern(&e->labels);
@@ -2576,22 +2567,6 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 		}
 	}
 
-#ifdef ENABLE_BGP_VNC
-	if (((afi == AFI_IP) || (afi == AFI_IP6)) && (safi == SAFI_MPLS_VPN)
-	    && ((pi->type == ZEBRA_ROUTE_BGP_DIRECT)
-		|| (pi->type == ZEBRA_ROUTE_BGP_DIRECT_EXT))) {
-
-		/*
-		 * direct and direct_ext type routes originate internally even
-		 * though they can have peer pointers that reference other
-		 * systems
-		 */
-		zlog_debug("%s: pfx %pFX bgp_direct->vpn route peer safe",
-			   __func__, p);
-		samepeer_safe = 1;
-	}
-#endif
-
 	if (((afi == AFI_IP) || (afi == AFI_IP6))
 	    && ((safi == SAFI_MPLS_VPN) || (safi == SAFI_UNICAST))
 	    && (pi->type == ZEBRA_ROUTE_BGP)
@@ -4499,10 +4474,6 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 		return;
 	}
 
-#ifdef ENABLE_BGP_VNC
-	const struct prefix *p = bgp_dest_get_prefix(dest);
-#endif
-
 	debug = bgp_debug_bestpath(dest);
 	if (debug)
 		dv = bgp_dest_debug_vrf(dest);
@@ -4559,10 +4530,6 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 	    !CHECK_FLAG(old_select->flags, BGP_PATH_ATTR_CHANGED) &&
 	    !bgp_addpath_is_addpath_used(&bgp->tx_addpath, afi, safi)) {
 		if (bgp_zebra_has_route_changed(old_select)) {
-#ifdef ENABLE_BGP_VNC
-			vnc_import_bgp_add_route(bgp, p, old_select);
-			vnc_import_bgp_exterior_add_route(bgp, p, old_select);
-#endif
 			if (bgp_fibupd_safi(safi)
 			    && !bgp_option_check(BGP_OPT_NO_FIB)) {
 				if (bgp_zebra_announce_eligible(new_select)) {
@@ -4660,23 +4627,6 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 			  new_select);
 	}
 
-
-#ifdef ENABLE_BGP_VNC
-	if ((afi == AFI_IP || afi == AFI_IP6) && (safi == SAFI_UNICAST)) {
-		if (old_select != new_select) {
-			if (old_select) {
-				vnc_import_bgp_exterior_del_route(bgp, p,
-								  old_select);
-				vnc_import_bgp_del_route(bgp, p, old_select);
-			}
-			if (new_select) {
-				vnc_import_bgp_exterior_add_route(bgp, p,
-								  new_select);
-				vnc_import_bgp_add_route(bgp, p, new_select);
-			}
-		}
-	}
-#endif
 
 	/* FIB update. */
 	if (bgp_fibupd_safi(safi) && (bgp->inst_type != BGP_INSTANCE_TYPE_VIEW)
@@ -5868,30 +5818,6 @@ static void bgp_rib_withdraw(const struct prefix *p, struct bgp_dest *dest, stru
 		}
 	}
 
-#ifdef ENABLE_BGP_VNC
-	if (safi == SAFI_MPLS_VPN) {
-		struct bgp_dest *pdest;
-		struct bgp_table *table;
-
-		pdest = bgp_node_lookup(peer->bgp->rib[afi][safi],
-					(struct prefix *)prd);
-		if (pdest) {
-			table = bgp_dest_get_bgp_table_info(pdest);
-			if (table)
-				vnc_import_bgp_del_vnc_host_route_mode_resolve_nve(
-					peer->bgp, prd, table, p, pi);
-			bgp_dest_unlock_node(pdest);
-		}
-	}
-	if ((afi == AFI_IP || afi == AFI_IP6) && (safi == SAFI_UNICAST)) {
-		if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED)) {
-
-			vnc_import_bgp_del_route(peer->bgp, p, pi);
-			vnc_import_bgp_exterior_del_route(peer->bgp, p, pi);
-		}
-	}
-#endif
-
 	/* If this is an EVPN route, process for un-import. */
 	if (safi == SAFI_EVPN)
 		bgp_evpn_unimport_route(peer->bgp, afi, safi, p, pi);
@@ -6124,8 +6050,7 @@ void bgp_update_check_valid_flags(struct bgp *bgp, struct peer *peer, struct bgp
 		nh_afi = BGP_ATTR_NH_AFI(afi, pi->attr);
 
 		if (bgp_find_or_add_nexthop(bgp, bgp_nexthop, nh_afi, safi, pi, NULL, connected,
-					    bgp_nht_param_prefix, bpi_ultimate) ||
-		    CHECK_FLAG(peer->flags, PEER_FLAG_IS_RFAPI_HD)) {
+					    bgp_nht_param_prefix, bpi_ultimate)) {
 			if (accept_own)
 				bgp_path_info_set_flag(dest, pi, BGP_PATH_ACCEPT_OWN);
 			if (safi == SAFI_MPLS_VPN && pi->peer &&
@@ -6219,9 +6144,6 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 			 afi, safi, attr);
 	}
 
-#ifdef ENABLE_BGP_VNC
-	int vnc_implicit_withdraw = 0;
-#endif
 	int same_attr = 0;
 	const struct prefix *bgp_nht_param_prefix;
 
@@ -6585,9 +6507,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	}
 
 	/* next hop check.  */
-	if (!CHECK_FLAG(peer->flags, PEER_FLAG_IS_RFAPI_HD) &&
-	    bgp_update_martian_nexthop(bgp, afi, safi, type, sub_type,
-				       &new_attr, dest)) {
+	if (bgp_update_martian_nexthop(bgp, afi, safi, type, sub_type, &new_attr, dest)) {
 		peer->stat_pfx_nh_invalid++;
 		reason = "martian or self next-hop;";
 		bgp_attr_flush(&new_attr);
@@ -6798,33 +6718,6 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 			if (!CHECK_FLAG(pi->flags, BGP_PATH_HISTORY))
 				bgp_damp_withdraw(pi, dest, afi, safi, 1);
 		}
-#ifdef ENABLE_BGP_VNC
-		if (safi == SAFI_MPLS_VPN) {
-			struct bgp_dest *pdest;
-			struct bgp_table *table;
-
-			pdest = bgp_node_lookup(bgp->rib[afi][safi],
-						(struct prefix *)prd);
-			if (pdest) {
-				table = bgp_dest_get_bgp_table_info(pdest);
-				if (table)
-					vnc_import_bgp_del_vnc_host_route_mode_resolve_nve(
-						bgp, prd, table, p, pi);
-				bgp_dest_unlock_node(pdest);
-			}
-		}
-		if ((afi == AFI_IP || afi == AFI_IP6)
-		    && (safi == SAFI_UNICAST)) {
-			if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED)) {
-				/*
-				 * Implicit withdraw case.
-				 */
-				++vnc_implicit_withdraw;
-				vnc_import_bgp_del_route(bgp, p, pi);
-				vnc_import_bgp_exterior_del_route(bgp, p, pi);
-			}
-		}
-#endif
 
 		if (advertise_type5_routes_multipath(bgp, afi, safi) &&
 		    is_route_injectable_into_evpn(bgp, afi, safi, pi)) {
@@ -6924,29 +6817,6 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 			extra->unreach->has_reporter_as = unreach->has_reporter_as;
 		}
 
-#ifdef ENABLE_BGP_VNC
-		if ((afi == AFI_IP || afi == AFI_IP6)
-		    && (safi == SAFI_UNICAST)) {
-			if (vnc_implicit_withdraw) {
-				/*
-				 * Add back the route with its new attributes
-				 * (e.g., nexthop).
-				 * The route is still selected, until the route
-				 * selection
-				 * queued by bgp_process actually runs. We have
-				 * to make this
-				 * update to the VNC side immediately to avoid
-				 * racing against
-				 * configuration changes (e.g., route-map
-				 * changes) which
-				 * trigger re-importation of the entire RIB.
-				 */
-				vnc_import_bgp_add_route(bgp, p, pi);
-				vnc_import_bgp_exterior_add_route(bgp, p, pi);
-			}
-		}
-#endif
-
 		if (advertise_type5_routes_multipath(bgp, afi, safi) &&
 		    is_route_injectable_into_evpn(bgp, afi, safi, pi) && force_evpn_export) {
 			/* Add back the route with its new attributes (e.g. local-pref). */
@@ -6978,23 +6848,6 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		bgp_update_check_valid_flags(bgp, peer, dest, p, afi, safi, pi, attr_new,
 					     bgp_nht_param_prefix, accept_own);
 
-
-#ifdef ENABLE_BGP_VNC
-		if (safi == SAFI_MPLS_VPN) {
-			struct bgp_dest *pdest;
-			struct bgp_table *table;
-
-			pdest = bgp_node_lookup(bgp->rib[afi][safi],
-						(struct prefix *)prd);
-			if (pdest) {
-				table = bgp_dest_get_bgp_table_info(pdest);
-				if (table)
-					vnc_import_bgp_add_vnc_host_route_mode_resolve_nve(
-						bgp, prd, table, p, pi);
-				bgp_dest_unlock_node(pdest);
-			}
-		}
-#endif
 
 		/* If this is an EVPN route and some attribute has changed,
 		 * or we are explicitly told to perform a route import, process
@@ -7057,18 +6910,6 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		    bgp->ls_info && bgp->ls_info->enable_distribution)
 			bgp_ls_originate_bgp_prefix(bgp, afi, safi, dest, pi);
 
-#ifdef ENABLE_BGP_VNC
-		if (SAFI_MPLS_VPN == safi) {
-			mpls_label_t label_decoded = decode_label(label);
-
-			rfapiProcessUpdate(peer, NULL, p, prd, attr, afi, safi,
-					   type, sub_type, &label_decoded);
-		}
-		if (SAFI_ENCAP == safi) {
-			rfapiProcessUpdate(peer, NULL, p, prd, attr, afi, safi,
-					   type, sub_type, NULL);
-		}
-#endif
 		if (p_evpn)
 			evpn_overlay_free(p_evpn);
 		return;
@@ -7185,23 +7026,6 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	/* route_node_get lock */
 	bgp_dest_unlock_node(dest);
 
-#ifdef ENABLE_BGP_VNC
-	if (safi == SAFI_MPLS_VPN) {
-		struct bgp_dest *pdest;
-		struct bgp_table *table;
-
-		pdest = bgp_node_lookup(bgp->rib[afi][safi],
-					(struct prefix *)prd);
-		if (pdest) {
-			table = bgp_dest_get_bgp_table_info(pdest);
-			if (table)
-				vnc_import_bgp_add_vnc_host_route_mode_resolve_nve(
-					bgp, prd, table, p, new);
-			bgp_dest_unlock_node(pdest);
-		}
-	}
-#endif
-
 	/* If this is an EVPN route, process for import. */
 	if (safi == SAFI_EVPN && CHECK_FLAG(new->flags, BGP_PATH_VALID))
 		bgp_evpn_import_route(bgp, afi, safi, p, new);
@@ -7226,18 +7050,6 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	    && (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)) {
 		vpn_leak_to_vrf_update(bgp, new, prd, peer);
 	}
-#ifdef ENABLE_BGP_VNC
-	if (SAFI_MPLS_VPN == safi) {
-		mpls_label_t label_decoded = decode_label(label);
-
-		rfapiProcessUpdate(peer, NULL, p, prd, attr, afi, safi, type,
-				   sub_type, &label_decoded);
-	}
-	if (SAFI_ENCAP == safi) {
-		rfapiProcessUpdate(peer, NULL, p, prd, attr, afi, safi, type,
-				   sub_type, NULL);
-	}
-#endif
 
 	if (safi == SAFI_UNICAST && bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT && bgp->ls_info &&
 	    bgp->ls_info->enable_distribution)
@@ -7302,18 +7114,6 @@ filtered:
 
 	bgp_dest_unlock_node(dest);
 
-#ifdef ENABLE_BGP_VNC
-	/*
-	 * Filtered update is treated as an implicit withdrawal (see
-	 * bgp_rib_remove()
-	 * a few lines above)
-	 */
-	if ((SAFI_MPLS_VPN == safi) || (SAFI_ENCAP == safi)) {
-		rfapiProcessWithdraw(peer, NULL, p, prd, NULL, afi, safi, type,
-				     0);
-	}
-#endif
-
 	if (p_evpn)
 		evpn_overlay_free(p_evpn);
 	return;
@@ -7329,13 +7129,6 @@ void bgp_withdraw(struct peer *peer, const struct prefix *p,
 	struct bgp_dest *dest BGP_DEST_AUTOUNLOCK = NULL;
 	struct bgp_path_info *pi;
 	safi_t orig_safi = safi;
-
-#ifdef ENABLE_BGP_VNC
-	if ((SAFI_MPLS_VPN == safi) || (SAFI_ENCAP == safi)) {
-		rfapiProcessWithdraw(peer, NULL, p, prd, NULL, afi, safi, type,
-				     0);
-	}
-#endif
 
 	/*
 	 * As in bgp_update(): safi is the address family the route was
@@ -8587,20 +8380,11 @@ void bgp_clear_route_all(struct peer *peer)
 	/* We may be able to batch multiple peers' clearing work: check
 	 * and see.
 	 */
-	if (bgp_clearing_batch_add_peer(peer->bgp, peer)) {
-#ifdef ENABLE_BGP_VNC
-		/* Does not depend on the table walk, VNC still has to know */
-		rfapiProcessPeerDown(peer);
-#endif
+	if (bgp_clearing_batch_add_peer(peer->bgp, peer))
 		return;
-	}
 
 	FOREACH_AFI_SAFI (afi, safi)
 		bgp_clear_route(peer, afi, safi);
-
-#ifdef ENABLE_BGP_VNC
-	rfapiProcessPeerDown(peer);
-#endif
 }
 
 void bgp_clear_adj_in(struct peer *peer, afi_t afi, safi_t safi)
@@ -9133,10 +8917,6 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 	struct attr attr;
 	struct attr *attr_new;
 	route_map_result_t ret;
-#ifdef ENABLE_BGP_VNC
-	int vnc_implicit_withdraw = 0;
-	mpls_label_t label = MPLS_INVALID_LABEL;
-#endif
 	uint8_t num_labels = 0;
 	struct bgp *bgp_nexthop = bgp;
 	struct bgp_labels labels = {};
@@ -9270,40 +9050,10 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 				bgp_path_info_restore(dest, pi);
 			else
 				bgp_aggregate_decrement(bgp, p, pi, afi, safi);
-#ifdef ENABLE_BGP_VNC
-			if ((afi == AFI_IP || afi == AFI_IP6) &&
-			    safi == SAFI_UNICAST) {
-				if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED)) {
-					/*
-					 * Implicit withdraw case.
-					 * We have to do this before pi is
-					 * changed
-					 */
-					++vnc_implicit_withdraw;
-					vnc_import_bgp_del_route(bgp, p, pi);
-					vnc_import_bgp_exterior_del_route(
-						bgp, p, pi);
-				}
-			}
-#endif
 			bgp_attr_unintern(&pi->attr);
 			pi->attr = attr_new;
 			pi->uptime = monotime(NULL);
 			bgp_path_info_extra_propagate(pi, &rmap_path);
-#ifdef ENABLE_BGP_VNC
-			if ((afi == AFI_IP || afi == AFI_IP6) &&
-			    safi == SAFI_UNICAST) {
-				if (vnc_implicit_withdraw) {
-					vnc_import_bgp_add_route(bgp, p, pi);
-					vnc_import_bgp_exterior_add_route(
-						bgp, p, pi);
-				}
-			} else {
-				if (BGP_PATH_INFO_NUM_LABELS(pi))
-					label = decode_label(
-						&pi->extra->labels->label[0]);
-			}
-#endif
 			if (pi->extra && pi->extra->vrfleak && pi->extra->vrfleak->bgp_orig)
 				bgp_nexthop = pi->extra->vrfleak->bgp_orig;
 
@@ -9318,14 +9068,6 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 			    bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) {
 				vpn_leak_to_vrf_update(bgp, pi, &bgp_static->prd, NULL);
 			}
-#ifdef ENABLE_BGP_VNC
-			if (safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP ||
-			    safi == SAFI_EVPN)
-				rfapiProcessUpdate(pi->peer, NULL, p,
-						   &bgp_static->prd, pi->attr,
-						   afi, safi, pi->type,
-						   pi->sub_type, &label);
-#endif
 
 			if (SAFI_UNICAST == safi
 			    && (bgp->inst_type == BGP_INSTANCE_TYPE_VRF
@@ -9357,9 +9099,6 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 			labels.label[0] = bgp_static->label;
 			new->extra->labels = bgp_labels_intern(&labels);
 		}
-#ifdef ENABLE_BGP_VNC
-		label = decode_label(&bgp_static->label);
-#endif
 	}
 
 	bgp_path_info_extra_propagate(new, &rmap_path);
@@ -9393,13 +9132,6 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 
 	bgp_ls_originate_bgp_prefix(bgp, afi, safi, dest, new);
 
-#ifdef ENABLE_BGP_VNC
-	if (safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP || safi == SAFI_EVPN)
-		rfapiProcessUpdate(new->peer, NULL, p, &bgp_static->prd,
-				   new->attr, afi, safi, new->type,
-				   new->sub_type, &label);
-#endif
-
 	/* Unintern original. */
 	aspath_unintern(&attr.aspath);
 }
@@ -9424,12 +9156,6 @@ void bgp_static_withdraw(struct bgp *bgp, const struct prefix *p, afi_t afi,
 	/* Withdraw static BGP route from routing table. */
 	if (pi) {
 		SET_FLAG(pi->flags, BGP_PATH_UNSORTED);
-#ifdef ENABLE_BGP_VNC
-		if (safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP)
-			rfapiProcessWithdraw(pi->peer, NULL, p, prd, pi->attr,
-					     afi, safi, pi->type,
-					     1); /* Kill, since it is an administrative change */
-#endif
 		if (SAFI_UNICAST == safi &&
 		    (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
 		     bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)) {
@@ -13251,13 +12977,6 @@ void route_vty_out(struct vty *vty, const struct prefix *p, struct bgp_path_info
 					bgp_attr_get_ecommunity(attr)->str);
 			}
 		}
-
-#ifdef ENABLE_BGP_VNC
-		/* prints an additional line, indented, with VNC info, if
-		 * present */
-		if ((safi == SAFI_MPLS_VPN) || (safi == SAFI_ENCAP))
-			rfapi_vty_out_vncinfo(vty, p, path, safi);
-#endif
 	}
 }
 

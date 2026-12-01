@@ -39,11 +39,6 @@
 #include "bgpd/bgp_nhc.h"
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_trace.h"
-#ifdef ENABLE_BGP_VNC
-#include "bgpd/rfapi/bgp_rfapi_cfg.h"
-#include "bgp_encap_types.h"
-#include "bgp_vnc_types.h"
-#endif
 #include "bgp_evpn.h"
 #include "bgp_flowspec_private.h"
 #include "bgp_mac.h"
@@ -72,9 +67,6 @@ static const struct message attr_str[] = {
 	{BGP_ATTR_PMSI_TUNNEL, "PMSI_TUNNEL_ATTRIBUTE"},
 	{BGP_ATTR_ENCAP, "ENCAP"},
 	{BGP_ATTR_OTC, "OTC"},
-#ifdef ENABLE_BGP_VNC_ATTR
-	{BGP_ATTR_VNC, "VNC"},
-#endif
 	{BGP_ATTR_LARGE_COMMUNITIES, "LARGE_COMMUNITY"},
 	{BGP_ATTR_PREFIX_SID, "PREFIX_SID"},
 	{BGP_ATTR_IPV6_EXT_COMMUNITIES, "IPV6_EXT_COMMUNITIES"},
@@ -286,9 +278,6 @@ static void cluster_finish(void)
 }
 
 static struct hash *encap_hash = NULL;
-#ifdef ENABLE_BGP_VNC
-static struct hash *vnc_hash = NULL;
-#endif
 
 DEFINE_MTYPE_STATIC(BGPD, BGP_SRV6_SERVICE_ENTRY, "BGP SRv6 service intern entry");
 
@@ -353,15 +342,6 @@ void bgp_attr_flush_encap(struct attr *attr)
 		encap_free(attr->encap_subtlvs);
 		attr->encap_subtlvs = NULL;
 	}
-#ifdef ENABLE_BGP_VNC
-	struct bgp_attr_encap_subtlv *vnc_subtlvs =
-		bgp_attr_get_vnc_subtlvs(attr);
-
-	if (vnc_subtlvs) {
-		encap_free(vnc_subtlvs);
-		bgp_attr_set_vnc_subtlvs(attr, NULL);
-	}
-#endif
 }
 
 /*
@@ -418,22 +398,14 @@ static void *encap_hash_alloc(void *p)
 
 typedef enum {
 	ENCAP_SUBTLV_TYPE,
-#ifdef ENABLE_BGP_VNC
-	VNC_SUBTLV_TYPE
-#endif
 } encap_subtlv_type;
 
 static struct bgp_attr_encap_subtlv *
 encap_intern(struct bgp_attr_encap_subtlv *encap, encap_subtlv_type type)
 {
 	struct bgp_attr_encap_subtlv *find;
-	struct hash *hash = encap_hash;
-#ifdef ENABLE_BGP_VNC
-	if (type == VNC_SUBTLV_TYPE)
-		hash = vnc_hash;
-#endif
 
-	find = hash_get(hash, encap, encap_hash_alloc);
+	find = hash_get(encap_hash, encap, encap_hash_alloc);
 	if (find != encap)
 		encap_free(encap);
 	find->refcnt++;
@@ -453,12 +425,7 @@ static void encap_unintern(struct bgp_attr_encap_subtlv **encapp,
 		encap->refcnt--;
 
 	if (encap->refcnt == 0) {
-		struct hash *hash = encap_hash;
-#ifdef ENABLE_BGP_VNC
-		if (type == VNC_SUBTLV_TYPE)
-			hash = vnc_hash;
-#endif
-		hash_release(hash, encap);
+		hash_release(encap_hash, encap);
 		encap_free(encap);
 		*encapp = NULL;
 	}
@@ -479,20 +446,12 @@ static bool encap_hash_cmp(const void *p1, const void *p2)
 
 static void encap_init(void)
 {
-	encap_hash = hash_create(encap_hash_key_make, encap_hash_cmp,
-				 "BGP Encap Hash");
-#ifdef ENABLE_BGP_VNC
-	vnc_hash = hash_create(encap_hash_key_make, encap_hash_cmp,
-			       "BGP VNC Hash");
-#endif
+	encap_hash = hash_create(encap_hash_key_make, encap_hash_cmp, "BGP Encap Hash");
 }
 
 static void encap_finish(void)
 {
 	hash_clean_and_free(&encap_hash, (void (*)(void *))encap_free);
-#ifdef ENABLE_BGP_VNC
-	hash_clean_and_free(&vnc_hash, (void (*)(void *))encap_free);
-#endif
 }
 
 static bool overlay_index_same(const struct attr *a1, const struct attr *a2)
@@ -1398,12 +1357,6 @@ unsigned int attrhash_key_make(const void *p)
 		MIX(evpn_overlay_hash_key_make(bgp_attr_get_evpn_overlay(attr)));
 	if (bgp_attr_get_srv6_vpn(attr))
 		MIX(srv6_vpn_hash_key_make(bgp_attr_get_srv6_vpn(attr)));
-#ifdef ENABLE_BGP_VNC
-	struct bgp_attr_encap_subtlv *vnc_subtlvs =
-		bgp_attr_get_vnc_subtlvs(attr);
-	if (vnc_subtlvs)
-		MIX(encap_hash_key_make(vnc_subtlvs));
-#endif
 	MIX3(attr->mp_nexthop_len, attr->rmap_table_id, attr->nh_type);
 	key = jhash(attr->mp_nexthop_global.s6_addr, IPV6_MAX_BYTELEN, key);
 	key = jhash(attr->mp_nexthop_local.s6_addr, IPV6_MAX_BYTELEN, key);
@@ -1450,11 +1403,8 @@ bool attrhash_cmp(const void *p1, const void *p2)
 		    bgp_attr_get_aigp_tlvs(attr1) == bgp_attr_get_aigp_tlvs(attr2) &&
 		    attr1->rmap_table_id == attr2->rmap_table_id &&
 		    (attr1->encap_tunneltype == attr2->encap_tunneltype) &&
-		    encap_same(attr1->encap_subtlvs, attr2->encap_subtlvs)
-#ifdef ENABLE_BGP_VNC
-		    && encap_same(bgp_attr_get_vnc_subtlvs(attr1), bgp_attr_get_vnc_subtlvs(attr2))
-#endif
-		    && IPV6_ADDR_SAME(&attr1->mp_nexthop_global, &attr2->mp_nexthop_global) &&
+		    encap_same(attr1->encap_subtlvs, attr2->encap_subtlvs) &&
+		    IPV6_ADDR_SAME(&attr1->mp_nexthop_global, &attr2->mp_nexthop_global) &&
 		    IPV6_ADDR_SAME(&attr1->mp_nexthop_local, &attr2->mp_nexthop_local) &&
 		    IPV4_ADDR_SAME(&attr1->mp_nexthop_global_in, &attr2->mp_nexthop_global_in) &&
 		    IPV4_ADDR_SAME(&attr1->originator_id, &attr2->originator_id) &&
@@ -1612,13 +1562,6 @@ static void *bgp_attr_hash_alloc(void *p)
 	if (val->encap_subtlvs) {
 		val->encap_subtlvs = NULL;
 	}
-#ifdef ENABLE_BGP_VNC
-	struct bgp_attr_encap_subtlv *vnc_subtlvs =
-		bgp_attr_get_vnc_subtlvs(val);
-
-	if (vnc_subtlvs)
-		bgp_attr_set_vnc_subtlvs(val, NULL);
-#endif
 
 	attr->refcnt = 0;
 	return attr;
@@ -1753,19 +1696,6 @@ struct attr *bgp_attr_intern(struct attr *attr)
 				vpn->refcnt++;
 		}
 	}
-#ifdef ENABLE_BGP_VNC
-	struct bgp_attr_encap_subtlv *vnc_subtlvs =
-		bgp_attr_get_vnc_subtlvs(attr);
-
-	if (vnc_subtlvs) {
-		if (!vnc_subtlvs->refcnt)
-			bgp_attr_set_vnc_subtlvs(
-				attr,
-				encap_intern(vnc_subtlvs, VNC_SUBTLV_TYPE));
-		else
-			vnc_subtlvs->refcnt++;
-	}
-#endif
 
 	struct bgp_nhc *nhc = bgp_attr_get_nhc(attr);
 
@@ -2009,14 +1939,6 @@ void bgp_attr_unintern_sub(struct attr *attr)
 
 	encap_unintern(&attr->encap_subtlvs, ENCAP_SUBTLV_TYPE);
 
-#ifdef ENABLE_BGP_VNC
-	struct bgp_attr_encap_subtlv *vnc_subtlvs =
-		bgp_attr_get_vnc_subtlvs(attr);
-
-	encap_unintern(&vnc_subtlvs, VNC_SUBTLV_TYPE);
-	bgp_attr_set_vnc_subtlvs(attr, NULL);
-#endif
-
 	{
 		struct bgp_attr_srv6_service *srv6_l2service = bgp_attr_get_srv6_l2service(attr);
 
@@ -2161,15 +2083,6 @@ void bgp_attr_flush(struct attr *attr)
 			bgp_attr_set_srv6_vpn(attr, NULL);
 		}
 	}
-#ifdef ENABLE_BGP_VNC
-	struct bgp_attr_encap_subtlv *vnc_subtlvs =
-		bgp_attr_get_vnc_subtlvs(attr);
-
-	if (vnc_subtlvs && !vnc_subtlvs->refcnt) {
-		encap_free(vnc_subtlvs);
-		bgp_attr_set_vnc_subtlvs(attr, NULL);
-	}
-#endif
 	bre = bgp_attr_get_evpn_overlay(attr);
 	if (bre && !bre->refcnt) {
 		evpn_overlay_free(bre);
@@ -3744,19 +3657,6 @@ static int bgp_attr_encap(struct bgp_attr_parser_args *args)
 				sublength = stream_getw(BGP_INPUT(connection));
 				length -= 3;
 			}
-#ifdef ENABLE_BGP_VNC
-		} else {
-			if (length < 4) {
-				flog_err(EC_BGP_ATTR_LEN,
-					 "Tunnel Encap attribute length %d too short for sub-TLV",
-					 length);
-				return bgp_attr_malformed(args, BGP_NOTIFY_UPDATE_OPT_ATTR_ERR,
-							  args->total);
-			}
-			subtype = stream_getw(BGP_INPUT(connection));
-			sublength = stream_getw(BGP_INPUT(connection));
-			length -= 4;
-#endif
 		}
 
 		if (sublength > length) {
@@ -3798,21 +3698,6 @@ static int bgp_attr_encap(struct bgp_attr_parser_args *args)
 			} else {
 				attr->encap_subtlvs = tlv;
 			}
-#ifdef ENABLE_BGP_VNC
-		} else {
-			struct bgp_attr_encap_subtlv *stlv_last;
-			struct bgp_attr_encap_subtlv *vnc_subtlvs =
-				bgp_attr_get_vnc_subtlvs(attr);
-
-			for (stlv_last = vnc_subtlvs;
-			     stlv_last && stlv_last->next;
-			     stlv_last = stlv_last->next)
-				;
-			if (stlv_last)
-				stlv_last->next = tlv;
-			else
-				bgp_attr_set_vnc_subtlvs(attr, tlv);
-#endif
 		}
 	}
 
@@ -5206,9 +5091,6 @@ enum bgp_attr_parse_ret bgp_attr_parse(struct peer_connection *connection, struc
 		case BGP_ATTR_EXT_COMMUNITIES:
 			ret = bgp_attr_ext_communities(&attr_args);
 			break;
-#ifdef ENABLE_BGP_VNC_ATTR
-		case BGP_ATTR_VNC:
-#endif
 		case BGP_ATTR_ENCAP:
 			ret = bgp_attr_encap(&attr_args);
 			break;
@@ -5369,17 +5251,7 @@ done:
 		if (aigp_tlvs)
 			bgp_attr_set_aigp_tlvs(attr, aigp_tlvs_intern(aigp_tlvs));
 		if (attr->encap_subtlvs)
-			attr->encap_subtlvs = encap_intern(attr->encap_subtlvs,
-							   ENCAP_SUBTLV_TYPE);
-#ifdef ENABLE_BGP_VNC
-		struct bgp_attr_encap_subtlv *vnc_subtlvs =
-			bgp_attr_get_vnc_subtlvs(attr);
-
-		if (vnc_subtlvs)
-			bgp_attr_set_vnc_subtlvs(
-				attr,
-				encap_intern(vnc_subtlvs, VNC_SUBTLV_TYPE));
-#endif
+			attr->encap_subtlvs = encap_intern(attr->encap_subtlvs, ENCAP_SUBTLV_TYPE);
 	} else {
 		if (transit) {
 			transit_free(transit);
@@ -5400,13 +5272,6 @@ done:
 		assert(transit->refcnt > 0);
 	if (attr->encap_subtlvs)
 		assert(attr->encap_subtlvs->refcnt > 0);
-#ifdef ENABLE_BGP_VNC
-	struct bgp_attr_encap_subtlv *vnc_subtlvs =
-		bgp_attr_get_vnc_subtlvs(attr);
-
-	if (vnc_subtlvs)
-		assert(vnc_subtlvs->refcnt > 0);
-#endif
 
 	return ret;
 }
@@ -5940,9 +5805,7 @@ size_t bgp_packet_mpattr_prefix_size(afi_t afi, safi_t safi,
 }
 
 /*
- * Encodes the tunnel encapsulation attribute,
- * and with ENABLE_BGP_VNC the VNC attribute which uses
- * almost the same TLV format
+ * Encodes the tunnel encapsulation attribute
  */
 static void bgp_packet_mpattr_tea(struct bgp *bgp, struct peer *peer,
 				  struct stream *s, struct attr *attr,
@@ -5974,17 +5837,6 @@ static void bgp_packet_mpattr_tea(struct bgp *bgp, struct peer *peer,
 		attrlenfield = 2 + 2; /* T + L */
 		attrhdrlen = 1 + 1;   /* subTLV T + L */
 		break;
-
-#ifdef ENABLE_BGP_VNC_ATTR
-	case BGP_ATTR_VNC:
-		attrname = "VNC";
-		subtlvs = bgp_attr_get_vnc_subtlvs(attr);
-		if (subtlvs == NULL) /* nothing to do */
-			return;
-		attrlenfield = 0;   /* no outer T + L */
-		attrhdrlen = 2 + 2; /* subTLV T + L */
-		break;
-#endif
 
 	default:
 		assert(0);
@@ -6026,11 +5878,6 @@ static void bgp_packet_mpattr_tea(struct bgp *bgp, struct peer *peer,
 		if (attrtype == BGP_ATTR_ENCAP) {
 			stream_putc(s, st->type);
 			stream_putc(s, st->length);
-#ifdef ENABLE_BGP_VNC
-		} else {
-			stream_putw(s, st->type);
-			stream_putw(s, st->length);
-#endif
 		}
 		stream_put(s, st->value, st->length);
 	}
@@ -6578,11 +6425,6 @@ bgp_size_t bgp_packet_attribute(struct bgp *bgp, struct peer *peer, struct strea
 	    || (afi == AFI_L2VPN && safi == SAFI_EVPN)) {
 		/* Tunnel Encap attribute */
 		bgp_packet_mpattr_tea(bgp, peer, s, attr, BGP_ATTR_ENCAP);
-
-#ifdef ENABLE_BGP_VNC_ATTR
-		/* VNC attribute */
-		bgp_packet_mpattr_tea(bgp, peer, s, attr, BGP_ATTR_VNC);
-#endif
 	}
 
 	/* PMSI Tunnel */

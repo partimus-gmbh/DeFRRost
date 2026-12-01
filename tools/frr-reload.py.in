@@ -576,9 +576,6 @@ ctx_keywords = {
         "address-family ": {
             "vni ": {},
         },
-        "vnc defaults": {},
-        "vnc nve-group ": {},
-        "vnc l2-group ": {},
         "vrf-policy ": {},
         "bmp targets ": {},
         "segment-routing srv6": {},

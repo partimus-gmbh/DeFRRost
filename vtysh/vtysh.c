@@ -1491,32 +1491,11 @@ static struct cmd_node bgp_ipv6l_node = {
 	.no_xpath = true,
 };
 
-static struct cmd_node bgp_vnc_defaults_node = {
-	.name = "bgp vnc defaults",
-	.node = BGP_VNC_DEFAULTS_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-vnc-defaults)# ",
-};
-
-static struct cmd_node bgp_vnc_nve_group_node = {
-	.name = "bgp vnc nve",
-	.node = BGP_VNC_NVE_GROUP_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-vnc-nve-group)# ",
-};
-
 static struct cmd_node bgp_vrf_policy_node = {
 	.name = "bgp vrf policy",
 	.node = BGP_VRF_POLICY_NODE,
 	.parent_node = BGP_NODE,
 	.prompt = "%s(config-router-vrf-policy)# ",
-};
-
-static struct cmd_node bgp_vnc_l2_group_node = {
-	.name = "bgp vnc l2",
-	.node = BGP_VNC_L2_GROUP_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-vnc-l2-group)# ",
 };
 
 static struct cmd_node bmp_node = {
@@ -2044,59 +2023,6 @@ DEFUNSH(VTYSH_BGPD, address_family_link_state, address_family_link_state_cmd,
 	return CMD_SUCCESS;
 }
 
-#if defined(ENABLE_BGP_VNC)
-DEFUNSH(VTYSH_BGPD, vnc_defaults, vnc_defaults_cmd, "vnc defaults",
-	"VNC/RFP related configuration\n"
-	"Configure default NVE group\n")
-{
-	vty->node = BGP_VNC_DEFAULTS_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, vnc_nve_group, vnc_nve_group_cmd, "vnc nve-group NAME",
-	"VNC/RFP related configuration\n"
-	"Configure a NVE group\n"
-	"Group name\n")
-{
-	vty->node = BGP_VNC_NVE_GROUP_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, vnc_vrf_policy, vnc_vrf_policy_cmd, "vrf-policy NAME",
-	"Configure a VRF policy group\n"
-	"Group name\n")
-{
-	vty->node = BGP_VRF_POLICY_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, vnc_l2_group, vnc_l2_group_cmd, "vnc l2-group NAME",
-	"VNC/RFP related configuration\n"
-	"Configure a L2 group\n"
-	"Group name\n")
-{
-	vty->node = BGP_VNC_L2_GROUP_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, exit_vnc_config, exit_vnc_config_cmd, "exit-vnc",
-	"Exit from VNC configuration mode\n")
-{
-	if (vty->node == BGP_VNC_DEFAULTS_NODE
-	    || vty->node == BGP_VNC_NVE_GROUP_NODE
-	    || vty->node == BGP_VNC_L2_GROUP_NODE)
-		vty->node = BGP_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_BGPD, exit_vrf_policy, exit_vrf_policy_cmd, "exit-vrf-policy",
-	"Exit from VRF policy configuration mode\n")
-{
-	if (vty->node == BGP_VRF_POLICY_NODE)
-		vty->node = BGP_NODE;
-	return CMD_SUCCESS;
-}
-#endif
 #endif /* HAVE_BGPD */
 
 DEFUNSH(VTYSH_KEYS, key_chain, key_chain_cmd, "key chain WORD",
@@ -5348,9 +5274,6 @@ void vtysh_init_vty(void)
 	install_node(&bgp_ipv6m_node);
 	install_node(&bgp_ipv6l_node);
 	install_node(&bgp_vrf_policy_node);
-	install_node(&bgp_vnc_defaults_node);
-	install_node(&bgp_vnc_nve_group_node);
-	install_node(&bgp_vnc_l2_group_node);
 	install_node(&bgp_evpn_node);
 	install_node(&bgp_evpn_vni_node);
 	install_node(&rpki_node);
@@ -5498,32 +5421,6 @@ void vtysh_init_vty(void)
 	install_element(BGP_IPV6L_NODE, &vtysh_quit_bgpd_cmd);
 	install_element(BGP_IPV6L_NODE, &vtysh_end_all_cmd);
 	install_element(BGP_IPV6L_NODE, &exit_address_family_cmd);
-
-#if defined(ENABLE_BGP_VNC)
-	install_element(BGP_NODE, &vnc_vrf_policy_cmd);
-	install_element(BGP_VRF_POLICY_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_VRF_POLICY_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_VRF_POLICY_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_VRF_POLICY_NODE, &exit_vrf_policy_cmd);
-
-	install_element(BGP_NODE, &vnc_defaults_cmd);
-	install_element(BGP_VNC_DEFAULTS_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_VNC_DEFAULTS_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_VNC_DEFAULTS_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_VNC_DEFAULTS_NODE, &exit_vnc_config_cmd);
-
-	install_element(BGP_NODE, &vnc_nve_group_cmd);
-	install_element(BGP_VNC_NVE_GROUP_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_VNC_NVE_GROUP_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_VNC_NVE_GROUP_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_VNC_NVE_GROUP_NODE, &exit_vnc_config_cmd);
-
-	install_element(BGP_NODE, &vnc_l2_group_cmd);
-	install_element(BGP_VNC_L2_GROUP_NODE, &vtysh_exit_bgpd_cmd);
-	install_element(BGP_VNC_L2_GROUP_NODE, &vtysh_quit_bgpd_cmd);
-	install_element(BGP_VNC_L2_GROUP_NODE, &vtysh_end_all_cmd);
-	install_element(BGP_VNC_L2_GROUP_NODE, &exit_vnc_config_cmd);
-#endif
 
 	install_element(BGP_NODE, &address_family_evpn_cmd);
 	install_element(BGP_EVPN_NODE, &vtysh_quit_bgpd_cmd);
