@@ -168,10 +168,15 @@ def test_vni_back_without_old_holds():
     gw = VPLS.format(bd(100)) + "/irb/anycast[name='gw']"
 
     def live(want):
-        "bgpd has VNI 100 in the kernel with an RD (want), or not."
+        """bgpd keeps the configured VNI 100 with its RD, in the kernel
+        (want True) or not (want False). A VNI bgpd lost or made anew
+        has no old holds, it must not pass for the one that left."""
         out = leaf2.vtysh_cmd("show bgp l2vpn evpn vni 100 json", isjson=True)
-        have = out.get("inKernel") == "True" and bool(out.get("rd"))
-        return None if have == want else "leaf2 bgpd VNI 100: %s" % out
+        if str(out.get("vni")) != "100" or not out.get("rd"):
+            return "leaf2 bgpd has no VNI 100 with an RD: %s" % out
+        if out.get("inKernel") != ("True" if want else "False"):
+            return "leaf2 bgpd VNI 100 inKernel %s: %s" % (out.get("inKernel"), out)
+        return None
 
     def claim_in_vni():
         """The peer's route of the old address with the other MAC is in
