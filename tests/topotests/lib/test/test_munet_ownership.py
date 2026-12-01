@@ -408,6 +408,26 @@ def scenario_teardown_reaps_only_own():
                 p.wait()
 
 
+def scenario_node_reaps_its_popens():
+    """A test kills a helper it started in a node and never waits for it
+    (the helper is a zombie, its Popen lives on in a fixture or a
+    traceback): deleting the node reaps it through that Popen, which keeps
+    the status for its owner."""
+    unet = topology()
+    a = unet.add_host("a", private_mounts=[RUN])
+    helper = a.popen(["sleep", "300"])
+    try:
+        helper.kill()
+        until(lambda: helper.pid in zombie_children())
+        asyncio.run(a.async_delete())
+        assert helper.pid not in zombie_children(), "a left its helper a zombie"
+        assert helper.returncode == -signal.SIGKILL, helper.returncode
+    finally:
+        if helper.returncode is None:
+            helper.wait()
+        asyncio.run(unet.async_delete())
+
+
 def scenario_child_number_reused():
     """A node's namespace process is reaped behind the node's back and
     the number goes to the worker's next child: the node's cleanup
@@ -551,6 +571,7 @@ SCENARIOS = {
     "kill_daemons": scenario_kill_daemons,
     "commands_enter_held_namespaces": scenario_commands_enter_held_namespaces,
     "teardown_reaps_only_own": scenario_teardown_reaps_only_own,
+    "node_reaps_its_popens": scenario_node_reaps_its_popens,
 }
 
 
