@@ -126,19 +126,20 @@ def type2_nlri(mac, ip=None, mac_len=48, ip_len=None, tail=b"", route_type=2):
     return nlri(route_type, body)
 
 
-def type3_nlri(ip_len=32):
+def type3_nlri(ip_len=32, tail=b""):
     """An Inclusive Multicast Ethernet Tag NLRI as hex, RFC 7432 7.3: RD
     (8), Ethernet Tag ID (4), IP Address Length (1), Originating Router's
-    IP Address (4)."""
+    IP Address (4). tail goes behind it."""
     body = rd_octets() + bytes(4) + bytes([ip_len])
-    return nlri(3, body + ipaddress.ip_address(INJ_IP).packed)
+    return nlri(3, body + ipaddress.ip_address(INJ_IP).packed + tail)
 
 
-def type4_nlri(ip_len=32):
+def type4_nlri(ip_len=32, tail=b""):
     """An Ethernet Segment NLRI as hex, RFC 7432 7.4: RD (8), ESI (10), IP
-    Address Length (1), Originating Router's IP Address (4)."""
+    Address Length (1), Originating Router's IP Address (4). tail goes
+    behind it."""
     body = rd_octets() + ESI + bytes([ip_len])
-    return nlri(4, body + ipaddress.ip_address(INJ_IP).packed)
+    return nlri(4, body + ipaddress.ip_address(INJ_IP).packed + tail)
 
 
 def type5_nlri(prefix_len=24, esi=bytes(10), gateway="0.0.0.0", vni=VNI):
@@ -168,23 +169,29 @@ def raw(octets, seq=0, **fields):
 class Case:
     """A malformed route and its well-formed twin, both as routes of the
     injector. keyed: the route's key can be read, so withdraw-single-nlri
-    withdraws the route held with that key (the twin). unreach: the route
-    is malformed in an MP_UNREACH_NLRI too, where only its NLRI counts."""
+    and withdraw-update withdraw the route held with that key (the twin).
+    unreach: the route is malformed in an MP_UNREACH_NLRI too, where only
+    its NLRI counts."""
 
-    def __init__(self, name, bad, twin, keyed=False):
+    def __init__(self, name, bad, twin, keyed=False, unreach=None):
         self.name = name
         self.bad = bad
         self.twin = twin
         self.keyed = keyed
-        self.unreach = not keyed
+        self.unreach = not keyed if unreach is None else unreach
 
 
 def _cases():
     twin2 = raw(type2_nlri(MAC_B))
     twin5 = raw(type5_nlri())
+    # a complete route with one octet behind it: every field of its key
+    # is where the RFC puts it
+    long = {"keyed": True, "unreach": True}
     return [
         # RFC 7432 7.1: the route has 25 octets
-        Case("type-1 one octet long", raw(type1_nlri(b"\x00")), raw(type1_nlri())),
+        Case(
+            "type-1 one octet long", raw(type1_nlri(b"\x00")), raw(type1_nlri()), **long
+        ),
         # RFC 9135 9.1.1
         Case("type-2 MAC length 0", raw(type2_nlri(MAC_B, mac_len=0)), twin2),
         # RFC 7432 7.2: a MAC address of 6 octets, an IP address of 0, 4
@@ -200,10 +207,24 @@ def _cases():
             raw(type2_nlri(MAC_B, ip_len=32)),
             twin2,
         ),
-        Case("type-2 one octet long", raw(type2_nlri(MAC_B, tail=b"\x00")), twin2),
+        Case(
+            "type-2 one octet long", raw(type2_nlri(MAC_B, tail=b"\x00")), twin2, **long
+        ),
         # RFC 7432 7.3 and 7.4: an address of 4 or 16 octets
         Case("type-3 IP length 24", raw(type3_nlri(24)), raw(type3_nlri())),
         Case("type-4 IP length 24", raw(type4_nlri(24)), raw(type4_nlri())),
+        Case(
+            "type-3 one octet long",
+            raw(type3_nlri(tail=b"\x00")),
+            raw(type3_nlri()),
+            **long
+        ),
+        Case(
+            "type-4 one octet long",
+            raw(type4_nlri(tail=b"\x00")),
+            raw(type4_nlri()),
+            **long
+        ),
         # RFC 9136 3.1: "The IP prefix length can be set to a value
         # between 0 and 32 (bits) for IPv4"
         Case("type-5 prefix length 33", raw(type5_nlri(33)), twin5),
