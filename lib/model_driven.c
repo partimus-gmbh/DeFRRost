@@ -61,9 +61,8 @@ enum cli_engine yang_dnode_engine(const struct lyd_node *dnode)
 	return yang_module_engine(lyd_owner_module(dnode));
 }
 
-bool yang_xpath_engine(const char *xpath, enum cli_engine *engine)
+const struct lys_module *yang_xpath_module(const char *xpath)
 {
-	const struct lys_module *module;
 	const char *colon, *stop;
 	char name[256];
 	size_t len;
@@ -73,13 +72,19 @@ bool yang_xpath_engine(const char *xpath, enum cli_engine *engine)
 	colon = strchr(xpath, ':');
 	stop = strpbrk(xpath, "/[");
 	if (!colon || (stop && stop < colon))
-		return false;
+		return NULL;
 	len = colon - xpath;
 	if (!len || len >= sizeof(name))
-		return false;
+		return NULL;
 	memcpy(name, xpath, len);
 	name[len] = '\0';
-	module = ly_ctx_get_module_implemented(ly_native_ctx, name);
+	return ly_ctx_get_module_implemented(ly_native_ctx, name);
+}
+
+bool yang_xpath_engine(const char *xpath, enum cli_engine *engine)
+{
+	const struct lys_module *module = yang_xpath_module(xpath);
+
 	if (!module)
 		return false;
 	*engine = yang_module_engine(module);

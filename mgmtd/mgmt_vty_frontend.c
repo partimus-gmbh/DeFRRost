@@ -404,11 +404,7 @@ int vty_mgmt_send_config_data(struct vty *vty, const char *xpath_base, bool impl
 					 vty->num_cfg_changes, xpath_base, false, err_buf,
 					 sizeof(err_buf), &error);
 	if (error) {
-		/*
-		 * Failure to edit the candidate configuration should never
-		 * happen in practice, unless there's a bug in the code. When
-		 * that happens, log the error but otherwise ignore it.
-		 */
+		/* none of the command's edits stayed in the candidate */
 		vty_out(vty, "%% Couldn't apply changes: %s", err_buf);
 error:
 		if (implicit_commit)

@@ -17,6 +17,7 @@
 #include "frr_pthread.h"
 #include "northbound.h"
 #include "northbound_cli.h"
+#include "model_driven.h"
 #include "frrstr.h"
 
 DEFINE_MTYPE_STATIC(LIB, NB_NODE, "Northbound Node");
@@ -1425,33 +1426,121 @@ enum nb_change_result nb_candidate_edit_config_change(struct nb_config *candidat
 	return NB_CHANGE_OK;
 }
 
+static void nb_change_xpath(const struct nb_cfg_change *change, const char *xpath_base, char *xpath,
+			    size_t len)
+{
+	const char *change_xpath = change->xpath;
+
+	xpath[0] = '\0';
+	/* If change xpath is relative, prepend base xpath. */
+	/* XXX shouldn't this be change_xpath[0] != '/'? */
+	if (change_xpath[0] == '.') {
+		strlcpy(xpath, xpath_base, len);
+		change_xpath++; /* skip '.' */
+	}
+	strlcat(xpath, change_xpath, len);
+}
+
+/*
+ * The top-level trees of the modules a set of changes edits, as they were
+ * before the changes: a set of changes that fails puts them back, so that
+ * none of its edits stays (a command whose last edit is refused leaves
+ * nothing behind it).
+ */
+#define NB_EDIT_UNDO_MODULES 8
+struct nb_edit_undo {
+	const struct lys_module *modules[NB_EDIT_UNDO_MODULES];
+	unsigned int count;
+	bool all;
+	struct lyd_node *saved;
+};
+
+static bool nb_edit_undo_covers(const struct nb_edit_undo *undo, const struct lys_module *module)
+{
+	if (undo->all)
+		return true;
+	for (unsigned int i = 0; i < undo->count; i++)
+		if (undo->modules[i] == module)
+			return true;
+	return false;
+}
+
+static void nb_edit_undo_add(struct nb_edit_undo *undo, const char *xpath)
+{
+	const struct lys_module *module = yang_xpath_module(xpath);
+
+	if (!module || undo->count == NB_EDIT_UNDO_MODULES)
+		undo->all = true;
+	else if (!nb_edit_undo_covers(undo, module))
+		undo->modules[undo->count++] = module;
+}
+
+static void nb_edit_undo_save(struct nb_edit_undo *undo, const struct nb_config *config)
+{
+	const struct lyd_node *node;
+	struct lyd_node *dup;
+
+	undo->saved = NULL;
+	if (!config->dnode)
+		return;
+	LY_LIST_FOR (lyd_first_sibling(config->dnode), node) {
+		if (!nb_edit_undo_covers(undo, lyd_owner_module(node)))
+			continue;
+		if (lyd_dup_single(node, NULL, LYD_DUP_RECURSIVE | LYD_DUP_WITH_FLAGS, &dup))
+			continue;
+		lyd_insert_sibling(undo->saved, dup, &undo->saved);
+	}
+}
+
+static void nb_edit_undo_restore(struct nb_edit_undo *undo, struct nb_config *config)
+{
+	struct lyd_node *first = config->dnode ? lyd_first_sibling(config->dnode) : NULL;
+	struct lyd_node *node, *next;
+
+	for (node = first; node; node = next) {
+		next = node->next;
+		if (!nb_edit_undo_covers(undo, lyd_owner_module(node)))
+			continue;
+		if (node == first)
+			first = next;
+		lyd_free_tree(node);
+	}
+	/* moved back with their flags, as nb_config_copy_engines() does */
+	for (node = undo->saved; node; node = next) {
+		next = node->next;
+		lyd_unlink_tree(node);
+		lyd_insert_sibling(first, node, &first);
+	}
+	undo->saved = NULL;
+	config->dnode = first;
+	lyd_new_implicit_all(&config->dnode, ly_native_ctx, LYD_IMPLICIT_NO_STATE, NULL);
+}
+
 void nb_candidate_edit_config_changes(struct nb_config *candidate_config,
 				      struct nb_cfg_change cfg_changes[], size_t num_cfg_changes,
 				      const char *xpath_base, bool in_backend, char *err_buf,
 				      int err_bufsize, bool *error)
 {
 	enum nb_change_result result = NB_CHANGE_OK;
+	struct nb_edit_undo undo = {};
+	char xpath[XPATH_MAXLEN];
 
 	*error = false;
 
 	if (xpath_base == NULL)
 		xpath_base = "";
 
+	for (size_t i = 0; i < num_cfg_changes; i++) {
+		nb_change_xpath(&cfg_changes[i], xpath_base, xpath, sizeof(xpath));
+		nb_edit_undo_add(&undo, xpath);
+	}
+	nb_edit_undo_save(&undo, candidate_config);
+
 	/* Edit candidate configuration. */
 	for (size_t i = 0; i < num_cfg_changes; i++) {
 		struct nb_cfg_change *change = &cfg_changes[i];
-		char *change_xpath = change->xpath;
-		char xpath[XPATH_MAXLEN];
 
-		memset(xpath, 0, sizeof(xpath));
-		/* If change xpath is relative, prepend base xpath. */
-		/* XXX shouldn't this be change_xpath[0] != '/'? */
-		if (change_xpath[0] == '.') {
-			strlcpy(xpath, xpath_base, sizeof(xpath));
-			change_xpath++; /* skip '.' */
-		}
-		strlcat(xpath, change_xpath, sizeof(xpath));
-
+		nb_change_xpath(change, xpath_base, xpath, sizeof(xpath));
 		result = nb_candidate_edit_config_change(candidate_config, change->operation, xpath,
 							 change->value, in_backend);
 		if (result != NB_CHANGE_OK)
@@ -1464,6 +1553,9 @@ void nb_candidate_edit_config_changes(struct nb_config *candidate_config,
 
 		snprintf(err_buf, err_bufsize, "%% Failed to edit configuration.\n\n%s",
 			 yang_print_errors(ly_native_ctx, buf, sizeof(buf)));
+		nb_edit_undo_restore(&undo, candidate_config);
+	} else {
+		lyd_free_all(undo.saved);
 	}
 }
 

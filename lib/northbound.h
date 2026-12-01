@@ -1206,7 +1206,8 @@ extern enum nb_change_result nb_candidate_edit_config_change(struct nb_config *c
 							     bool in_backend);
 
 /*
- * Edit candidate configuration changes.
+ * Edit candidate configuration changes, all or none: when one fails, the
+ * candidate is as it was before the call.
  *
  * candidate_config
  *    Candidate configuration to edit.

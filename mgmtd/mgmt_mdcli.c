@@ -236,7 +236,6 @@ void mgmt_mdcli_session_close(struct vty *vty)
 static int apply_changes(struct vty *vty, struct nb_cfg_change *changes)
 {
 	struct nb_config *candidate = mdcli_candidate();
-	struct nb_config *backup;
 	char errmsg[BUFSIZ];
 	bool error = false;
 
@@ -244,15 +243,12 @@ static int apply_changes(struct vty *vty, struct nb_cfg_change *changes)
 		return CMD_SUCCESS;
 
 	/* a line that fails halfway changes nothing */
-	backup = nb_config_dup(candidate);
 	nb_candidate_edit_config_changes(candidate, changes, darr_len(changes), NULL, false,
 					 errmsg, sizeof(errmsg), &error);
 	if (error) {
-		nb_config_replace(candidate, backup, false);
 		vty_out(vty, "%s\n", errmsg);
 		return CMD_WARNING;
 	}
-	nb_config_free(backup);
 	return CMD_SUCCESS;
 }
 

@@ -57,6 +57,11 @@ extern enum cli_engine yang_module_engine(const struct lys_module *module);
  */
 extern enum cli_engine yang_dnode_engine(const struct lyd_node *dnode);
 
+/* The module of the first node of xpath, NULL for the root and for a
+ * module that is not loaded.
+ */
+extern const struct lys_module *yang_xpath_module(const char *xpath);
+
 /* The engine that owns the data at xpath, by the module of its first node.
  * False for the root and for a module that is not loaded.
  */
