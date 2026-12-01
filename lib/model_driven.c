@@ -101,7 +101,8 @@ unsigned int yang_dnode_engines_differ(const struct lyd_node *a, const struct ly
 		pa = yang_dnode_dup_engine(a, engine);
 		pb = yang_dnode_dup_engine(b, engine);
 		if ((!pa) != (!pb) ||
-		    (pa && lyd_compare_siblings(pa, pb, LYD_COMPARE_FULL_RECURSION)))
+		    (pa && lyd_compare_siblings(pa, pb,
+					   LYD_COMPARE_FULL_RECURSION | LYD_COMPARE_DEFAULTS)))
 			engines |= CLI_ENGINE_BIT(engine);
 		lyd_free_all(pa);
 		lyd_free_all(pb);
