@@ -172,7 +172,7 @@ def scenario_daemon_instance():
             "zebra": zebra.pid,
         }
 
-        # instance 1 is gone, its number now names instance 2; a stale
+        # instance 1 is gone, its number now names instance 2, and a stale
         # bgpd.pid names the router's vtysh -d bgpd
         stop(ospf1)
         r1.cmd_raises("echo %d > %s/ospfd-1.pid" % (ospf2.pid, RUN))

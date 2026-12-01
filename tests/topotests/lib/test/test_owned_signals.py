@@ -37,7 +37,7 @@ TOPOTESTS = os.path.dirname(
 )
 
 RULES = [
-    # the operand may be quoted; $$ is the shell itself, $(jobs -rp) the
+    # the operand may be quoted, $$ is the shell itself, $(jobs -rp) the
     # jobs the shell has not reaped (it is their only reaper)
     (
         re.compile(
