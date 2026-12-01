@@ -517,7 +517,6 @@ static void vty_mgmt_handle_commit_config_reply(struct mgmt_fe_client *client, u
 	}
 
 	/* we locked these when we sent the commit, unlock now */
-	mgmt_yang_section_commit_reply(vty, success);
 	if (unlock && engine < CLI_ENGINE_COUNT)
 		vty_mgmt_unlock_for_change(vty, engine);
 	mgmt_mdcli_commit_reply(vty);

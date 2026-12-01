@@ -228,13 +228,6 @@ struct vty {
 	/* The YANG section of a configuration file as vtysh sends it (mgmtd). */
 	char *mgmt_yang_section;
 	size_t mgmt_yang_section_len;
-	/*
-	 * While its commit runs (mgmtd): the model-driven part the candidate
-	 * held before the load, and what it holds after a load that took.
-	 */
-	bool mgmt_yang_section_loading;
-	struct lyd_node *mgmt_yang_section_before;
-	struct lyd_node *mgmt_yang_section_after;
 	/* Incremental write/flush limit and current accumulator. When
 	 * producing large outputs, we try to avoid buffering the entire
 	 * output, sending incremental output periodically

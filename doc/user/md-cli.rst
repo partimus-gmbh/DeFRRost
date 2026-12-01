@@ -325,8 +325,10 @@ Each loader treats the section as it treats the text:
    ``yang-config json replace`` replaces instead: frr-reload hands the
    section to vtysh so, and ``--test-reset`` prints it so.
 
-A load commits the section only: what a global MD-CLI session changed in the
-candidate without a commit stays there, on top of the loaded configuration.
+A load commits the whole model-driven part of the candidate. While a global
+MD-CLI session has changes in the candidate that are not committed, the
+section is refused before either datastore changes: commit or discard them
+and load the file again.
 
 vtysh applies the section in a commit of its own after the text, mgmtd adds
 the section of its own file to its one startup commit. When the section is
