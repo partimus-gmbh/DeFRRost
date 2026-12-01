@@ -424,9 +424,13 @@ class NodeMixin:
             start_new_session=True,  # allows us to signal all children to exit
         )
 
+        # held before anything can reap it (async_cleanup_proc())
+        self.hold_child(self.cmd_p)
+
         # If our process is actually the child of an nsenter fetch its pid.
         if self.nsenter_fork:
             self.cmd_pid = await self.get_proc_child_pid(self.cmd_p)
+            self.hold_child(self.cmd_p, self.cmd_pid)
 
         self.logger.debug(
             "%s: async_popen %s => %s (cmd_pid %s)",
@@ -1630,9 +1634,13 @@ class L3ContainerNode(L3NodeMixin, LinuxNamespace):
             start_new_session=True,  # keeps main tty signals away from podman
         )
 
+        # held before anything can reap it (async_cleanup_proc())
+        self.hold_child(self.cmd_p)
+
         # If our process is actually the child of an nsenter fetch its pid.
         if self.nsenter_fork:
             self.cmd_pid = await self.get_proc_child_pid(self.cmd_p)
+            self.hold_child(self.cmd_p, self.cmd_pid)
 
         self.logger.debug(
             "%s: async_popen => %s (%s)", self, self.cmd_p.pid, self.cmd_pid
@@ -2848,8 +2856,11 @@ users:
             preexec_fn=os.setsid,
         )
 
+        # held before anything can reap it (async_cleanup_proc())
+        self.hold_child(self.launch_p)
         if self.nsenter_fork:
             self.launch_pid = await self.get_proc_child_pid(self.launch_p)
+            self.hold_child(self.launch_p, self.launch_pid)
 
         self.pytest_hook_run_cmd(stdout, stderr)
 

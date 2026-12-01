@@ -284,6 +284,17 @@ class OwnedProcess:
             return False
         return True
 
+    def reap(self):
+        """Reap the process, a child of ours, if it has exited: its exit
+        status (minus the signal that ended it), None while it runs.
+        Raises ChildProcessError when someone else reaped it."""
+        if self.pidfd is None:
+            raise ChildProcessError(errno.ECHILD, "not held")
+        res = os.waitid(os.P_PIDFD, self.pidfd, os.WEXITED | os.WNOHANG)
+        if res is None:
+            return None
+        return res.si_status if res.si_code == os.CLD_EXITED else -res.si_status
+
     def running(self):
         """Whether the process has not exited yet (a zombie has)."""
         return not self.wait(0)
