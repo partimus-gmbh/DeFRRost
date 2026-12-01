@@ -121,6 +121,8 @@ struct vty {
 	/* Changes enqueued to be applied in the candidate configuration. */
 	size_t num_cfg_changes;
 	struct nb_cfg_change cfg_changes[VTY_MAXCFGCHANGES];
+	/* the command enqueued more changes than cfg_changes holds */
+	bool cfg_changes_overflow;
 
 	/* Input parameters */
 	size_t num_rpc_params;
