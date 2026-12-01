@@ -37,6 +37,9 @@ level) does:
   bridge domain. A second binding that loses the selection never reaches
   zebra and draws no warning, a documented limit.
 ignore reads I 1 as I 0, as upstream FRR does.
+
+bgpd hands zebra the VTEP of the peer whose route it is with every MAC/IP
+route, for these reports. Its record on the ZAPI is checked here too.
 """
 
 import json
@@ -832,6 +835,102 @@ def test_conflict_after_sync_binding():
         assert all(nd & I for mac, nd, _ in got if mac == MAC1), got
     finally:
         stop_injector()
+
+
+#
+# the MAC/IP records bgpd hands zebra
+#
+
+# a MAC only this test's routes carry
+MAC4 = "02:aa:00:00:07:04"
+# a peer VTEP with an IPv6 address, and leaf2's own address on its subnet
+PEER6 = "2001:db8:20:1::9"
+LEAF2_PEER6 = "2001:db8:20:1::2/64"
+
+TX_ADD = re.compile(r"Tx ADD MACIP, VNI (\d+) MAC (\S+) IP (\S+) .* peer VTEP (\S+)")
+RX_ADD = re.compile(
+    r"Recv (?:sync-)?MACIP ADD VNI (\d+) MAC (\S+)(?: IP (\S+))? flags .*"
+    r" peer VTEP (\S+) from "
+)
+
+
+def bgpd_log(leaf):
+    return leaf.run("cat %s/bgpd.log" % leaf.gearlogdir).splitlines()
+
+
+def macip_adds(lines, regex, mac):
+    """(VNI, address or None, peer VTEP) of each MAC/IP add of mac among
+    the log lines, bgpd's sends (TX_ADD) or zebra's records (RX_ADD),
+    sorted."""
+    out = []
+    for line in lines:
+        m = regex.search(line)
+        if m and m.group(2) == mac:
+            ip = None if m.group(3) in (None, "(null)") else m.group(3)
+            out.append((int(m.group(1)), ip, m.group(4)))
+    return sorted(out, key=str)
+
+
+def check_records(leaf, bgpd_since, zebra_since, want):
+    """bgpd handed zebra each add of want, and zebra read exactly bgpd's
+    adds of MAC4: each once, with its address and its peer VTEP."""
+    sent = macip_adds(bgpd_log(leaf)[bgpd_since:], TX_ADD, MAC4)
+    read = macip_adds(zebra_log(leaf)[zebra_since:], RX_ADD, MAC4)
+    missing = [w for w in want if w not in sent]
+    if missing:
+        return "%s: bgpd did not send %s: %s" % (leaf.name, missing, sent)
+    if read != sent:
+        return "%s: zebra read %s, bgpd sent %s" % (leaf.name, read, sent)
+    return None
+
+
+def test_macip_records_read_exactly():
+    """bgpd hands zebra one MAC/IP record per message, and the record ends
+    with the peer's VTEP, an IPv4 or an IPv6 address. Routes of one MAC
+    from a peer with an IPv4 VTEP (bridge domain 200) and from one with an
+    IPv6 VTEP (on leaf1's ES 2, so the forwarding VTEP before it is the
+    IPv4 zero): MAC-only, with an IPv4 and with an IPv6 address. zebra
+    reads each record once with the address and the peer VTEP bgpd sent,
+    and reads nothing past the end of a message: no stream bounds warning
+    and no record of a VNI leaf2 does not have."""
+    tgen = _tgen()
+    ensure_es(tgen)
+    leaf2 = tgen.gears["leaf2"]
+    a4, b4, b6 = "10.0.200.71", "10.0.100.71", "2001:db8:100::71"
+
+    def v6_peer(r):
+        return dict(r, esi=ESI[2], nexthop=PEER6)
+
+    leaf2.cmd_raises("ip -6 addr add %s dev leaf2-eth0 nodad" % LEAF2_PEER6)
+    bgpd_since, zebra_since = len(bgpd_log(leaf2)), len(zebra_log(leaf2))
+    try:
+        inject(
+            tgen,
+            [
+                imm_route(MAC4, a4),
+                v6_peer(route(MAC4, vni=100, static=False)),
+                v6_peer(imm_route(MAC4, b4, vni=100)),
+                v6_peer(imm_route(MAC4, b6, vni=100)),
+            ],
+        )
+        want = [
+            (200, a4, INJ_IP),
+            (100, None, PEER6),
+            (100, b4, PEER6),
+            (100, b6, PEER6),
+        ]
+        expect(check_records, leaf2, bgpd_since, zebra_since, want)
+        late = zebra_log(leaf2)[zebra_since:]
+        bounds = [line for line in late if "out of bounds" in line]
+        assert not bounds, "leaf2: zebra read past the end of %d messages: %s" % (
+            len(bounds),
+            bounds[0],
+        )
+        vnis = {int(m.group(1)) for m in map(RX_ADD.search, late) if m}
+        assert vnis <= {100, 200}, "leaf2: zebra read records of the VNIs %s" % vnis
+    finally:
+        stop_injector()
+        leaf2.run("ip -6 addr del %s dev leaf2-eth0" % LEAF2_PEER6)
 
 
 #
