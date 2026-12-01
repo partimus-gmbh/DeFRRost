@@ -135,6 +135,12 @@ static bool is_word(const char *line, const char *word)
 	return !strncmp(line, word, len) && (!line[len] || isspace((unsigned char)line[len]));
 }
 
+/* line is word and nothing after it but white space */
+static bool is_only_word(const char *line, const char *word)
+{
+	return is_word(line, word) && !*skip_space(line + strlen(word));
+}
+
 /* The commands of the MD-CLI that run in /show too. */
 static bool is_md_command(const char *line)
 {
@@ -378,8 +384,8 @@ static int other_once(const char *line, int pager)
 }
 
 /*
- * A switch vtysh refuses (no engine named, an engine the session may not
- * use) fails like a line the MD-CLI refuses: vtysh -c stops at it, the
+ * A switch vtysh refuses (no engine named, words after the engine, an
+ * engine the session may not use) fails like a line the MD-CLI refuses: vtysh -c stops at it, the
  * lines after it would run in the wrong engine.
  */
 bool vtysh_mdcli_dispatch(const char *line, int pager, int *ret)
@@ -388,10 +394,11 @@ bool vtysh_mdcli_dispatch(const char *line, int pager, int *ret)
 	const char *rest;
 
 	if (p[0] == '/' && p[1] == '!') {
-		bool md = is_word(p + 2, "md-cli");
+		/* nothing may follow the engine: "/!md-cli discard" does not discard */
+		bool md = is_only_word(p + 2, "md-cli");
 
 		*ret = CMD_WARNING_CONFIG_FAILED;
-		if (!md && !is_word(p + 2, "legacy-cli"))
+		if (!md && !is_only_word(p + 2, "legacy-cli"))
 			vty_out(gvty, "%% /!legacy-cli or /!md-cli\n");
 		else if (engine_allowed(md)) {
 			switch_to(md);
