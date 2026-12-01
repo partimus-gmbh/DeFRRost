@@ -771,11 +771,11 @@ static void zebra_evpn_rcv_default_router_apply(struct zebra_evpn *zevpn)
 
 /*
  * The routes kept with I (an address and the ARP/ND community with I, see
- * zebra_evpn_rcv_immutable()) under the setting now, through the same step
- * as a route update: honor gives such a binding back the address that a
+ * zebra_evpn_rcv_immutable()) under honor, entered now, through the same
+ * step as a route update: such a binding gets back the address that a
  * local neighbor took under ignore while BGP still hands zebra the route
- * (the neighbor is not advertised, its MAC is not local), ignore leaves
- * what is installed.
+ * (the neighbor is not advertised, its MAC is not local). Entering ignore
+ * calls nothing: what is installed stays until the host or BGP changes it.
  */
 static void zebra_evpn_rcv_immutable_apply(struct zebra_evpn *zevpn)
 {
@@ -807,7 +807,8 @@ static void zebra_evpn_rcv_settings_reconcile_evpn(struct hash_bucket *bucket, v
 	}
 	if (honor != zevpn->rcv.honor_immutable) {
 		zevpn->rcv.honor_immutable = honor;
-		zebra_evpn_rcv_immutable_apply(zevpn);
+		if (honor)
+			zebra_evpn_rcv_immutable_apply(zevpn);
 	}
 }
 

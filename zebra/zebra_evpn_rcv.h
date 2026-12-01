@@ -156,7 +156,7 @@ struct zebra_evpn_rcv {
 	struct zebra_evpn_rcv_bymac_head bymac;
 	bool default_gateway_as_static; /* the policy the remote MACs have */
 	bool default_router;		/* the default R the remote neighbors have */
-	bool honor_immutable;		/* the I the remote neighbors were installed with */
+	bool honor_immutable;		/* the receive-immutable-flag last applied */
 	time_t immutable_warned;	/* monotime of the last immutable conflict logged */
 	uint32_t immutable_unlogged;	/* immutable conflicts since, not logged */
 };
