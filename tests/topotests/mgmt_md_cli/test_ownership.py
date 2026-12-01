@@ -31,7 +31,10 @@ other engine commits:
   commit does not take it along;
 - a legacy file load whose end-of-file commit is refused, by staticd or
   because an MD-CLI commit holds the datastores: its routes leave the
-  candidate, a later legacy commit does not take them along.
+  candidate, a later legacy commit does not take them along;
+- a file load refused before its transaction starts while its session stays
+  in the configuration mode: another session's legacy command is accepted
+  right away, the refusal released the locks.
 """
 
 import json
@@ -517,43 +520,45 @@ def test_refused_file_load_put_back(tgen):
     refused_load_gone(r1, refused, "198.51.100.83/32")
 
 
-def test_file_load_refused_early_put_back(tgen):
-    """A legacy file load holds the locks of the legacy CLI with two routes
-    pending, an MD-CLI commit waits for zebra meanwhile: the end-of-file
-    commit is refused before its transaction starts, and leaves candidate,
-    running and the RIB as they were before the load."""
-    r1 = tgen.gears["r1"]
-    refused = ["198.51.100.84/32", "198.51.100.85/32"]
+def file_load_refused_early(node, refused, name, during):
+    """A file-lock session holds the locks of the legacy CLI with the routes
+    refused pending, an MD-CLI commit of l3vpn name waits for zebra
+    meanwhile: the end-of-file commit is refused before its transaction
+    starts. The steps during run next, while the session is still in the
+    configuration mode. The output of the steps."""
     out = "/tmp/md-commit.out"
     start = "rm -f {0}; setsid sh -c '{1} > {0} 2>&1; echo rc=$? >> {0}' < /dev/null > /dev/null 2>&1 &".format(
-        out, md_commit_cmd("exclusive", "T55").replace("'", "'\\''")
+        out, md_commit_cmd("exclusive", name).replace("'", "'\\''")
     )
+    steps = [
+        {"send": "configure terminal file-lock"},
+        {"send": "XFRR_start_configuration"},
+    ]
+    steps += [{"send": "ip route %s blackhole" % prefix} for prefix in refused]
+    steps += [
+        {"shell": "kill -STOP $(cat /var/run/frr/zebra.pid); " + start},
+        {"shell": WAIT_COMMIT},
+        # mgmtd answers first, zebra once it runs again
+        {"send": "XFRR_end_configuration", "until": "locked by another"},
+        {"shell": "kill -CONT $(cat /var/run/frr/zebra.pid)"},
+    ]
     try:
-        res = terminal(
-            r1,
-            [
-                {"send": "configure terminal file-lock"},
-                {"send": "XFRR_start_configuration"},
-                {"send": "ip route %s blackhole" % refused[0]},
-                {"send": "ip route %s blackhole" % refused[1]},
-                {"shell": "kill -STOP $(cat /var/run/frr/zebra.pid); " + start},
-                {"shell": WAIT_COMMIT},
-                # mgmtd answers first, zebra once it runs again
-                {"send": "XFRR_end_configuration", "until": "MESSAGE_COMMCFG_REQ"},
-                {"shell": "kill -CONT $(cat /var/run/frr/zebra.pid)"},
-                {"send": "end"},
-            ],
-        )
+        res = terminal(node, steps + during + [{"send": "end"}])
     finally:
-        zebra(r1, "CONT")
-    assert "holding" in res[5], "no commit held the datastores: " + res[5]
-    assert "locked by another transaction" in res[6], res[6]
-    wait_for(lambda: finished(r1, out), "the MD-CLI commit to end")
-    assert "rc=0" in r1.cmd("cat " + out), r1.cmd("cat " + out)
-    refused_load_gone(r1, refused, "198.51.100.86/32")
+        zebra(node, "CONT")
+    first = 2 + len(refused)
+    assert "holding" in res[first + 1], (
+        "no commit held the datastores: " + res[first + 1]
+    )
+    assert "locked by another transaction" in res[first + 2], res[first + 2]
+    wait_for(lambda: finished(node, out), "the MD-CLI commit to end")
+    assert "rc=0" in node.cmd("cat " + out), node.cmd("cat " + out)
+    return res[first + 4 :]
 
+
+def delete_services(node):
     md_ok(
-        r1,
+        node,
         [
             "edit-config exclusive",
             "delete /configure services",
@@ -561,4 +566,54 @@ def test_file_load_refused_early_put_back(tgen):
             "quit-config",
         ],
     )
-    assert services(r1) == {}
+    assert services(node) == {}
+
+
+def test_file_load_refused_early_put_back(tgen):
+    """A legacy file load holds the locks of the legacy CLI with two routes
+    pending, an MD-CLI commit waits for zebra meanwhile: the end-of-file
+    commit is refused before its transaction starts, and leaves candidate,
+    running and the RIB as they were before the load."""
+    r1 = tgen.gears["r1"]
+    refused = ["198.51.100.84/32", "198.51.100.85/32"]
+    file_load_refused_early(r1, refused, "T55", [])
+    refused_load_gone(r1, refused, "198.51.100.86/32")
+    delete_services(r1)
+
+
+# A shell loop that waits until no configuration transaction holds the
+# datastores.
+WAIT_NO_COMMIT = (
+    "for i in $(seq 120); do vtysh -d mgmtd -c 'show mgmt datastore running'"
+    " | grep -q 'Txn-ID: [1-9]' || break; sleep 0.5; done"
+)
+
+
+def test_refused_load_releases_locks(tgen):
+    """The end-of-file commit of a file-lock session is refused before its
+    transaction starts. While that session stays in the configuration mode,
+    another session's legacy command is accepted right away: the refusal
+    released the session's locks, as a refusal in a backend does."""
+    r1 = tgen.gears["r1"]
+    refused = ["198.51.100.87/32"]
+    other = "198.51.100.88/32"
+    res = file_load_refused_early(
+        r1,
+        refused,
+        "T56",
+        [
+            {"shell": WAIT_NO_COMMIT},
+            {
+                "shell": "vtysh -c 'configure terminal' -c 'ip route %s blackhole';"
+                " echo status=$?" % other
+            },
+        ],
+    )
+    assert "could not lock" not in res[1], res[1]
+    assert "status=0" in res[1], res[1]
+    expect_route(r1, other)
+    out = json.dumps(datastore(r1, "running", ROUTING))
+    assert other in out, "the other session's route is not in running: " + out
+    no_route(r1, other)
+    refused_load_gone(r1, refused, "198.51.100.89/32")
+    delete_services(r1)
