@@ -90,9 +90,12 @@ of bgp_evpn_irb_edge/irb_wire_common.py. What a route must be here:
   under the old RDs are withdrawn.
 """
 
+import errno
 import json
 import os
 import re
+import socket
+import struct
 import sys
 
 import pytest
@@ -796,43 +799,65 @@ def _host_router_flag_after_kernel_delete(tgen, leaf1, leaf2, dev):
 
 # The extended flags (attribute 15, NDA_FLAGS_EXT) of the kernel's neighbor
 # entry of an address on a device: neigh_ext.py <device> <address>. The
-# iproute2 of the test image does not print them.
-NEIGH_EXT = """
-import socket, struct, sys
+# iproute2 of the test image does not print them. The reading of the dump
+# is a part of its own, so that a test can give it a dump.
+NEIGH_EXT_PARSE = """
+import struct
+
+
+def neigh_ext_flags(buffers, ifindex, want):
+    "The extended flags of the entry of the packed address want on the"
+    "device ifindex in a netlink neighbor dump, None without an entry."
+    "A dump that ends in an error, in a short message or without its end"
+    "ends the program: it is no dump without the entry."
+    ext = None
+    for data in buffers:
+        off = 0
+        while off + 16 <= len(data):
+            length, mtype = struct.unpack_from("=IH", data, off)
+            if length < 16:
+                raise SystemExit("neighbor dump: short netlink message")
+            if mtype == 2:
+                err = struct.unpack_from("=i", data, off + 16)[0]
+                raise SystemExit("neighbor dump: netlink error %d" % err)
+            if mtype == 3:
+                return ext
+            if mtype == 28:
+                ifi = struct.unpack_from("=i", data, off + 20)[0]
+                pos, dst, flags = off + 28, None, 0
+                while pos + 4 <= off + length:
+                    alen, atype = struct.unpack_from("=HH", data, pos)
+                    if alen < 4:
+                        break
+                    if atype == 1:
+                        dst = data[pos + 4 : pos + alen]
+                    elif atype == 15:
+                        flags = struct.unpack_from("=I", data, pos + 4)[0]
+                    pos += (alen + 3) & ~3
+                if ifi == ifindex and dst == want:
+                    ext = flags
+            off += (length + 3) & ~3
+    raise SystemExit("neighbor dump: no end of the dump")
+"""
+
+NEIGH_EXT = (
+    NEIGH_EXT_PARSE
+    + """
+import socket, sys
 dev, addr = sys.argv[1:3]
 fam = socket.AF_INET6 if ":" in addr else socket.AF_INET
-want = socket.inet_pton(fam, addr)
-ifindex = socket.if_nametoindex(dev)
 s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0)
 s.bind((0, 0))
 # RTM_GETNEIGH, NLM_F_REQUEST | NLM_F_DUMP, struct ndmsg of the family
 s.send(struct.pack("=IHHII", 28, 30, 0x301, 1, 0) + struct.pack("=BxxxiHBB", fam, 0, 0, 0, 0))
-ext, done = None, False
-while not done:
-    data = s.recv(65536)
-    off = 0
-    while off + 16 <= len(data):
-        length, mtype = struct.unpack_from("=IH", data, off)
-        if mtype in (2, 3) or length < 16:
-            done = True
-            break
-        if mtype == 28:
-            ifi = struct.unpack_from("=i", data, off + 20)[0]
-            pos, dst, flags = off + 28, None, 0
-            while pos + 4 <= off + length:
-                alen, atype = struct.unpack_from("=HH", data, pos)
-                if alen < 4:
-                    break
-                if atype == 1:
-                    dst = data[pos + 4 : pos + alen]
-                elif atype == 15:
-                    flags = struct.unpack_from("=I", data, pos + 4)[0]
-                pos += (alen + 3) & ~3
-            if ifi == ifindex and dst == want:
-                ext = flags
-        off += (length + 3) & ~3
+ext = neigh_ext_flags(
+    iter(lambda: s.recv(65536), b""),
+    socket.if_nametoindex(dev),
+    socket.inet_pton(fam, addr),
+)
 print("none" if ext is None else ext)
 """
+)
 
 # the extended flag zebra sets on the kernel's entry of a neighbor the ES
 # peer backs (NTF_E_MH_PEER_SYNC of include/linux/neighbour.h)
@@ -907,23 +932,56 @@ def neigh_write(tgen, node, dev, ip, mac, nud, router=False, mark=False):
     )
 
 
+def kernel_mark_probe(plain, marked, flag):
+    """Whether the kernel stores the extended flag, from what a probe saw:
+    the kernel's answers to the write of an entry without the flag and
+    with it (0 or -errno), and the flag as read back (None without an
+    entry). False only for a kernel that says so itself: it refused the
+    flag as unknown (EINVAL, after it took the same entry without the
+    flag), or it took the write and kept the entry without the flag.
+    Every other outcome is a probe that failed and raises. It says
+    nothing about the kernel, so it is no reason to skip."""
+    if plain != 0:
+        raise AssertionError(
+            "neighbor flag probe: the write without the flag answered %d" % plain
+        )
+    if marked == -errno.EINVAL:
+        return False
+    if marked != 0:
+        raise AssertionError(
+            "neighbor flag probe: the write with the flag answered %d" % marked
+        )
+    if flag is None:
+        raise AssertionError(
+            "neighbor flag probe: no entry after a write the kernel took"
+        )
+    return flag
+
+
 def need_kernel_mark(tgen):
     """Skip unless the kernel keeps the extended flag on a neighbor entry.
     Upstream Linux has the bit since 6.17 (there it is the externally
     validated flag), refuses it as an unknown extended flag from 5.16 to
     6.16 and has no extended flags before. Probed on an entry of its own:
-    written with the flag and read back."""
+    written without the flag, written with it and read back. A probe that
+    fails (kernel_mark_probe()) fails the test, and a read that fails
+    ends neigh_ext.py with an error."""
     if "stored" not in probe:
         hm = tgen.gears["hm"]
-        answer = neigh_write(
+        plain = neigh_write(tgen, hm, HM_BOND, PROBE_IP, PROBE_MAC, "permanent")
+        marked = neigh_write(
             tgen, hm, HM_BOND, PROBE_IP, PROBE_MAC, "permanent", mark=True
         )
-        probe["stored"] = kernel_peer_sync(tgen, hm, HM_BOND, PROBE_IP) is True
-        probe["answer"] = answer
+        flag = kernel_peer_sync(tgen, hm, HM_BOND, PROBE_IP)
         hm.run("ip neigh del %s dev %s" % (PROBE_IP, HM_BOND))
         logger.info(
-            "neighbor flag probe: answer %d, stored %s", answer, probe["stored"]
+            "neighbor flag probe: answers %d and %d, flag read back %s",
+            plain,
+            marked,
+            flag,
         )
+        probe["stored"] = kernel_mark_probe(plain, marked, flag)
+        probe["answer"] = marked
     if not probe["stored"]:
         pytest.skip(
             "the kernel does not store neighbor extended flag 0x%02x (answer %d)"
@@ -972,6 +1030,48 @@ def check_sync_installs(leaf, since, ips, count):
             count,
         )
     return None
+
+
+def test_kernel_mark_probe_outcomes():
+    """The probe that decides whether the flag tests run, on each outcome,
+    without a kernel. Only a kernel that refuses the flag as unknown or
+    keeps the entry without it lacks the flag. A write refused for another
+    reason, a missing entry and a dump that fails are failed probes: they
+    must fail the tests, not skip them."""
+    assert kernel_mark_probe(0, 0, True) is True
+    assert kernel_mark_probe(0, -errno.EINVAL, False) is False
+    assert kernel_mark_probe(0, 0, False) is False
+    for plain, marked, flag in (
+        (-errno.EPERM, -errno.EPERM, None),
+        (-errno.EINVAL, -errno.EINVAL, None),
+        (0, -errno.EPERM, False),
+        (0, 0, None),
+    ):
+        with pytest.raises(AssertionError):
+            kernel_mark_probe(plain, marked, flag)
+
+    # the read of neigh_ext.py on dumps built here: an entry of the probe's
+    # address with the flag on device 7, the end of a dump, a netlink error
+    scope = {}
+    exec(NEIGH_EXT_PARSE, scope)  # pylint: disable=W0122
+    read = scope["neigh_ext_flags"]
+
+    def attr(kind, data):
+        return struct.pack("=HH", 4 + len(data), kind) + data
+
+    dst = socket.inet_aton(PROBE_IP)
+    body = struct.pack("=BxxxiHBB", socket.AF_INET, 7, NUD["permanent"], 0, 0)
+    body += attr(1, dst) + attr(15, struct.pack("=I", NEIGH_EXT_PEER_SYNC))
+    entry = struct.pack("=IHHII", 16 + len(body), 28, 0, 1, 0) + body
+    done = struct.pack("=IHHII", 16, 3, 0, 1, 0)
+    error = struct.pack("=IHHIIi", 20, 2, 0, 1, 0, -errno.EPERM)
+    assert read([entry + done], 7, dst) == NEIGH_EXT_PEER_SYNC
+    assert read([entry, done], 7, dst) == NEIGH_EXT_PEER_SYNC
+    assert read([entry + done], 8, dst) is None
+    assert read([done], 7, dst) is None
+    for dump in ([error], [entry + error], [entry], [entry[:20] + done]):
+        with pytest.raises(SystemExit):
+            read(dump, 7, dst)
 
 
 def test_kernel_peer_sync_flag_repaired():
