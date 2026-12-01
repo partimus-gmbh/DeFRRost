@@ -189,8 +189,7 @@ int mdcli_cmd_edit(struct mdcli_session *s, const char *args)
 
 static char *read_file(struct vty *vty, const char *path, size_t *lenp)
 {
-	size_t len = 0, size = 0, n;
-	char *data = NULL;
+	char *data;
 	FILE *fp;
 
 	fp = fopen(path, "r");
@@ -198,21 +197,9 @@ static char *read_file(struct vty *vty, const char *path, size_t *lenp)
 		vty_out(vty, "%% Cannot read %s: %s\n", path, safe_strerror(errno));
 		return NULL;
 	}
-	do {
-		if (len + 4096 > size) {
-			size = size * 2 + 4096;
-			data = XREALLOC(MTYPE_TMP, data, size + 1);
-		}
-		n = fread(data + len, 1, size - len, fp);
-		len += n;
-	} while (n > 0);
-	if (ferror(fp)) {
+	data = yang_config_read(fp, lenp);
+	if (!data)
 		vty_out(vty, "%% Cannot read %s: %s\n", path, safe_strerror(errno));
-		XFREE(MTYPE_TMP, data);
-	} else {
-		data[len] = '\0';
-		*lenp = len;
-	}
 	fclose(fp);
 	return data;
 }

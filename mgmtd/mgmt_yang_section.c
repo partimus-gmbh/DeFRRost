@@ -258,19 +258,16 @@ void mgmt_yang_section_read_file(struct vty *vty, FILE *fp, const char *path, bo
 	struct nb_config *check;
 	struct lyd_node *tree;
 	char errmsg[BUFSIZ] = "";
-	char *data = NULL;
-	size_t len = 0, size = 0, n;
+	char *data;
+	size_t len;
 	int ret;
 
-	do {
-		if (len + 4096 > size) {
-			size = size * 2 + 4096;
-			data = XREALLOC(MTYPE_TMP, data, size + 1);
-		}
-		n = fread(data + len, 1, size - len, fp);
-		len += n;
-	} while (n > 0);
-	data[len] = '\0';
+	/* the file still has the section, a part of it would be no sidecar */
+	data = yang_config_read(fp, &len);
+	if (!data) {
+		zlog_err("Could not read the YANG section of %s: %s", path, safe_strerror(errno));
+		return;
+	}
 
 	ret = mgmt_md_config_parse(data, len, SECTION, &tree, errmsg, sizeof(errmsg));
 	if (!ret) {

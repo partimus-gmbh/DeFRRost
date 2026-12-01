@@ -790,20 +790,16 @@ static const char *json_value(const char *p, int depth)
  */
 static int vtysh_yang_section_check(FILE *confp)
 {
-	char *data = NULL;
+	char *data;
 	const char *p;
-	size_t len = 0, size = 0, n;
+	size_t len;
 	int ret = CMD_SUCCESS;
 
-	do {
-		if (len + 4096 > size) {
-			size = size * 2 + 4096;
-			data = XREALLOC(MTYPE_TMP, data, size + 1);
-		}
-		n = fread(data + len, 1, size - len, confp);
-		len += n;
-	} while (n > 0);
-	data[len] = '\0';
+	data = yang_config_read(confp, &len);
+	if (!data) {
+		fprintf(stderr, "%% Could not read the YANG section: %s\n", safe_strerror(errno));
+		return CMD_WARNING_CONFIG_FAILED;
+	}
 
 	/* every byte counts: a NUL would end the section early for a C string */
 	p = json_ws(data);

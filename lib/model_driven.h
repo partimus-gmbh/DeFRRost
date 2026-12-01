@@ -113,6 +113,14 @@ extern void nb_config_copy_engines(struct nb_config *dst, const struct nb_config
  */
 extern bool yang_config_section_is_divider(const char *line, bool *replace);
 
+/*
+ * The rest of fp, the bytes of a YANG section or of a JSON file of
+ * model-driven configuration: NUL terminated, *lenp counts them without
+ * it. Free with XFREE(MTYPE_TMP, ...). NULL on a read error, which is no
+ * end of file, errno then says why.
+ */
+extern char *yang_config_read(FILE *fp, size_t *lenp);
+
 #ifdef __cplusplus
 }
 #endif
