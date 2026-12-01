@@ -15,6 +15,10 @@ compared and loaded as a whole: ``--reload`` replaces the model-driven
 configuration with the file's section, and removes it when the file has
 none. See :ref:`md-cli-persistence`.
 
+The script computes a delta only from configurations that loaded. When
+*vtysh* does not accept the file or the ``--input`` file, it ends with
+status 1 and neither prints nor applies a delta.
+
 Options
 -------
 
