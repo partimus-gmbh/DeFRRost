@@ -244,3 +244,66 @@ def test_family_disabled_during_enhanced_refresh():
     expect(check_refreshes_received, leaf2, before, 2)
     expect(check_routes_deleted, leaf2, before)
     assert other_neighbors_routes(leaf2) == others
+
+
+def refreshes_sent(leaf2):
+    "The ROUTE-REFRESH messages leaf2 sent the injector."
+    return session(leaf2)["messageStats"]["routeRefreshSent"]
+
+
+def check_refreshes_sent(leaf2, want):
+    "leaf2 sent the injector want ROUTE-REFRESH messages so far."
+    got = refreshes_sent(leaf2)
+    if got != want:
+        return "leaf2 sent the injector %d ROUTE-REFRESH, expected %d" % (got, want)
+    return None
+
+
+EVPN_NEIGHBOR = (
+    "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"
+    "%%sneighbor %s " % INJ_IP
+)
+
+
+@pytest.mark.parametrize("stored", [False, True], ids=["refresh", "stored routes"])
+def test_no_refresh_of_a_disabled_family(stored):
+    """leaf2 asks the injector for nothing it would ignore: with its EVPN
+    routes disabled, a soft clear inbound, a soft clear of both
+    directions and a change of the inbound policy send no ROUTE-REFRESH
+    for L2VPN EVPN, with soft-reconfiguration inbound off and on. A soft
+    clear inbound of IPv4 unicast behind them sends the one ROUTE-REFRESH
+    counted: bgpd sends its messages in order. The soft clear of both
+    directions still sends leaf2's own EVPN routes.
+
+    Control, without stored routes: before the family is disabled the
+    same soft clear inbound sends a ROUTE-REFRESH."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    set_handling(leaf2, VALUE)
+    config(leaf2, "configure terminal\nroute-map A52-IN permit 10")
+    before = accepted_v4(tgen, ["192.0.2.0/24"])
+    soft = "clear bgp l2vpn evpn %s soft" % INJ_IP
+    try:
+        if stored:
+            config(leaf2, EVPN_NEIGHBOR % "" + "soft-reconfiguration inbound")
+        else:
+            mark = refreshes_sent(leaf2)
+            leaf2.vtysh_cmd(soft + " in")
+            expect(check_refreshes_sent, leaf2, mark + 1)
+
+        send_raw(tgen, [update(reach=[type2_nlri(MAC_B, mac_len=40)])])
+        expect(check_routes_deleted, leaf2, before)
+
+        mark = refreshes_sent(leaf2)
+        sent = session(leaf2)
+        leaf2.vtysh_cmd(soft + " in")
+        config(leaf2, EVPN_NEIGHBOR % "" + "route-map A52-IN in")
+        leaf2.vtysh_cmd(soft)
+        leaf2.vtysh_cmd("clear bgp ipv4 unicast %s soft in" % INJ_IP)
+        expect(check_refreshes_sent, leaf2, mark + 1)
+        expect(check_sent_more, leaf2, sent)
+        expect(check_routes_deleted, leaf2, before)
+    finally:
+        config(leaf2, EVPN_NEIGHBOR % "no " + "route-map A52-IN in")
+        if stored:
+            config(leaf2, EVPN_NEIGHBOR % "no " + "soft-reconfiguration inbound")
