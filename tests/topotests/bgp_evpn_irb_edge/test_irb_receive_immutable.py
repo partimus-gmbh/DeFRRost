@@ -372,27 +372,43 @@ def check_peer_route_only(leaf2, ip):
     return check_type2(leaf2, leaf2, 200, absent=[(MAC1, ip), (MAC2, ip)])
 
 
-def same_mac_then_other(tgen, ips, honor):
-    """The kernel learns each of ips first on the peer's MAC1, which moves
-    nothing, then on MAC2, while the injector's session stays up and its
-    route stays BGP's selection. honor: zebra refuses MAC2 and the kernel
-    ends with the peer's MAC1. ignore: the host takes the address."""
-    leaf2 = tgen.gears["leaf2"]
-    up = sessions(leaf2)
-    for ip in ips:
-        kernel_learns(leaf2, 200, ip, MAC1)
-        expect(check_neigh, leaf2, 200, ip, "local", MAC1)
+def same_mac_learn(leaf2, ip):
+    """The kernel learns ip on the peer's MAC1, which moves nothing: zebra
+    has a local neighbor and BGP keeps the peer's route selected."""
+    kernel_learns(leaf2, 200, ip, MAC1)
+    expect(check_neigh, leaf2, 200, ip, "local", MAC1)
+    expect(check_peer_route_only, leaf2, ip)
+
+
+def other_mac_learn(leaf2, ip, honor):
+    """The kernel learns ip on MAC2 after the same-MAC learn. honor: zebra
+    refuses it and the kernel ends with the peer's MAC1. ignore: the host
+    takes the address."""
+    before = refusals(leaf2, 200)
+    kernel_learns(leaf2, 200, ip, MAC2)
+    if honor:
+        expect(check_binding, leaf2, 200, ip, MAC1)
+        expect(check_claim_refused, leaf2, 200, ip, MAC2, before + 1)
         expect(check_peer_route_only, leaf2, ip)
-        before = refusals(leaf2, 200)
-        kernel_learns(leaf2, 200, ip, MAC2)
-        if honor:
-            expect(check_binding, leaf2, 200, ip, MAC1)
-            expect(check_claim_refused, leaf2, 200, ip, MAC2, before + 1)
-            expect(check_peer_route_only, leaf2, ip)
-        else:
-            expect(check_neigh, leaf2, 200, ip, "local", MAC2)
-            assert refusals(leaf2, 200) == before
-    assert sessions(leaf2) == up, "the injector's session went down"
+    else:
+        expect(check_neigh, leaf2, 200, ip, "local", MAC2)
+        assert refusals(leaf2, 200) == before
+
+
+def check_local_kept(leaf2, ip):
+    """zebra keeps the local neighbor of ip on MAC1 the same-MAC learn left,
+    and the kernel the entry it learned (not zebra's NOARP one)."""
+    res = check_neigh(leaf2, 200, ip, "local", MAC1)
+    if res:
+        return res
+    k = kernel_entry(leaf2, "vlan200", ip)
+    if not k or k.get("lladdr") != MAC1 or "NOARP" in k.get("state", []):
+        return "%s vlan200 %s: kernel %s, expected the learned MAC1 entry" % (
+            leaf2.name,
+            ip,
+            k,
+        )
+    return None
 
 
 def test_same_mac_learn_keeps_immutable_binding():
@@ -400,8 +416,9 @@ def test_same_mac_learn_keeps_immutable_binding():
     so zebra takes it as a local neighbor while BGP keeps the peer's
     route. The binding still belongs to the peer's route: a later learn
     of the address on MAC2 is refused (counted, the kernel gets MAC1 back
-    from the route zebra keeps). With ignore (bridge domain 200) MAC2 is
-    the host's."""
+    from the route zebra keeps). A change to ignore (bridge domain 200)
+    after the same-MAC learn leaves zebra's local neighbor and the
+    kernel's entry as they are, and MAC2 is then the host's."""
     tgen = _tgen()
     leaf2 = tgen.gears["leaf2"]
     h4, h6 = "10.0.200.96", "2001:db8:200::96"
@@ -410,7 +427,12 @@ def test_same_mac_learn_keeps_immutable_binding():
     try:
         for ip in (h4, h6, j4, j6):
             expect(check_binding, leaf2, 200, ip, MAC1)
-        same_mac_then_other(tgen, (h4, h6), True)
+        up = sessions(leaf2)
+        for ip in (h4, h6):
+            same_mac_learn(leaf2, ip)
+            other_mac_learn(leaf2, ip, True)
+        for ip in (j4, j6):
+            same_mac_learn(leaf2, ip)
         set_setting(leaf2, SETTING, "ignore", "bridge-domain", 200)
         expect(
             check_oper_setting,
@@ -422,7 +444,12 @@ def test_same_mac_learn_keeps_immutable_binding():
             "receive-immutable-flag-origin",
             "bridge-domain",
         )
-        same_mac_then_other(tgen, (j4, j6), False)
+        # neither the host nor BGP changed the binding
+        for ip in (j4, j6):
+            holds(check_local_kept, leaf2, ip, seconds=3)
+        for ip in (j4, j6):
+            other_mac_learn(leaf2, ip, False)
+        assert sessions(leaf2) == up, "the injector's session went down"
     finally:
         set_setting(leaf2, SETTING, None, "bridge-domain", 200)
         stop_injector()
@@ -445,9 +472,7 @@ def test_irb_mac_learn_keeps_immutable_binding():
         for ip in (h4, h6):
             expect(check_binding, leaf2, 200, ip, MAC1)
         for ip in (h4, h6):
-            kernel_learns(leaf2, 200, ip, MAC1)
-            expect(check_neigh, leaf2, 200, ip, "local", MAC1)
-            expect(check_peer_route_only, leaf2, ip)
+            same_mac_learn(leaf2, ip)
         since = len(zebra_log(leaf2))
         for ip in (h4, h6):
             before = receive_state(leaf2, 200).get("local-irb-mac", 0)
