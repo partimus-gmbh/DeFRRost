@@ -2626,17 +2626,38 @@ void vty_read_file_finish(struct vty *vty, struct nb_config *config)
 	vty_close(vty);
 }
 
+/* write() may take a part of the data: go on until all of it is written. */
+static bool vty_write_whole(int fd, const char *data, size_t len)
+{
+	ssize_t c;
+
+	while (len > 0) {
+		c = write(fd, data, len);
+		if (c < 0 && errno == EINTR)
+			continue;
+		if (c <= 0)
+			return false;
+		data += c;
+		len -= c;
+	}
+	return true;
+}
+
 /* Copy the backup file whole: a read error is no end of the file. */
 static bool vty_copy_backup_config(int sav, int tmp)
 {
 	char buffer[512];
 	ssize_t c;
 
-	while ((c = read(sav, buffer, sizeof(buffer))) > 0) {
-		if (write(tmp, buffer, c) <= 0)
+	for (;;) {
+		c = read(sav, buffer, sizeof(buffer));
+		if (c < 0 && errno == EINTR)
+			continue;
+		if (c <= 0)
+			return c == 0;
+		if (!vty_write_whole(tmp, buffer, c))
 			return false;
 	}
-	return c == 0;
 }
 
 static FILE *vty_use_backup_config(const char *fullpath)
@@ -2665,7 +2686,9 @@ static FILE *vty_use_backup_config(const char *fullpath)
 	if (tmp >= 0) {
 		/* a part of the backup must not become the configuration */
 		copied = fchmod(tmp, CONFIGFILE_MASK) == 0 && vty_copy_backup_config(sav, tmp);
-		close(tmp);
+		/* close() reports what a write that returned could not store */
+		if (close(tmp) != 0)
+			copied = false;
 		if (copied && rename(fullpath_tmp, fullpath) == 0)
 			ret = fopen(fullpath, "r");
 		else
