@@ -60,6 +60,7 @@ from lib import topotest
 from lib.scapy_capture import start_capture, stop_capture
 
 from irb_edge_common import (
+    VMAC4,
     any_mac,
     check_oper_setting,
     check_type2,
@@ -72,6 +73,7 @@ from irb_edge_common import (
     ping,
     set_levels,
     set_setting,
+    unique_mac,
     vip,
     zebra_mac,
     zebra_neigh,
@@ -1027,6 +1029,79 @@ def test_local_binding_and_sync_route_of_another_mac():
         forget(leaf2, 100, ip)
         leaf2.run("bridge fdb del %s dev esbond master vlan 100" % MAC5)
         topotest.neigh_reachable_time(leaf2, devs=["vlan100"])
+
+
+def log_has(leaf, since, pattern):
+    "A line of leaf's zebra log after line since matches pattern."
+    if any(re.search(pattern, line) for line in zebra_log(leaf)[since:]):
+        return None
+    return "%s: zebra logged no line matching %s" % (leaf.name, pattern)
+
+
+def test_reports_name_the_peer_of_an_es_route():
+    """Routes on leaf1's ES 2 have the ES as forwarding next hop, bgpd hands
+    them to zebra with a zero VTEP. What zebra reports about them names
+    the VTEP of the peer that sent them: the refusal of a route for
+    leaf2's unique MAC on arrival (the counter's last record, the debug
+    line and the warning), the debug line of a peer serving leaf2's
+    anycast MAC (with an address of its own: leaf1's route of the MAC
+    alone stays the selected one), and the refusal of a route zebra had
+    installed when a device of leaf2 takes its MAC."""
+    tgen = _tgen()
+    ensure_es(tgen)
+    leaf2 = tgen.gears["leaf2"]
+    umac, dmac, aip = unique_mac("leaf2", 100), "02:aa:00:00:07:07", "10.0.100.74"
+    since = len(zebra_log(leaf2))
+    state = receive_state(leaf2, 100)
+    unique, device = state.get("unique-mac", 0), state.get("device-mac", 0)
+    peer_vtep = re.escape(INJ_IP)
+    routes = [route(umac), route(VMAC4, aip), route(dmac)]
+    inject(tgen, [dict(r, esi=ESI[2]) for r in routes])
+    try:
+        expect(
+            check_refused,
+            leaf2,
+            100,
+            "unique-mac",
+            minimum=unique + 1,
+            last={"reason": "unique-mac", "mac": umac, "vtep": INJ_IP},
+        )
+        expect(
+            log_has, leaf2, since, r"refused .*: MAC %s .* VTEP %s$" % (umac, peer_vtep)
+        )
+        expect(
+            log_has,
+            leaf2,
+            since,
+            r"ignoring .* from VTEP %s: MAC %s" % (peer_vtep, umac),
+        )
+        expect(
+            log_has,
+            leaf2,
+            since,
+            r"VTEP %s serves anycast MAC %s IP %s " % (peer_vtep, VMAC4, aip),
+        )
+
+        expect(check_remote_mac, leaf2, 100, dmac, True)
+        leaf2.cmd_raises("ip link add devv7 type dummy")
+        leaf2.cmd_raises("ip link set devv7 address %s up" % dmac)
+        expect(
+            check_refused,
+            leaf2,
+            100,
+            "device-mac",
+            minimum=device + 1,
+            last={"reason": "device-mac", "mac": dmac, "vtep": INJ_IP},
+        )
+        expect(
+            log_has,
+            leaf2,
+            since,
+            r"ignoring .* devv7 from VTEP %s: MAC %s" % (peer_vtep, dmac),
+        )
+    finally:
+        stop_injector()
+        leaf2.run("ip link del devv7")
 
 
 #
