@@ -192,11 +192,20 @@ def test_no_reap_of_a_child_not_owned():
     )
 
 
+# The checkout these tests run from can be below a directory the guest
+# stand-ins mount over (the runner VM has it in /root/persist/frr-build).
+# They mount over it in every layout, so that none depends on reading it.
+def vm_job_env(**more):
+    job = os.path.join(TOPOTESTS, "vm", "guest", "topotest-vm-job")
+    return dict(os.environ, JOB=job, CHECKOUT=TOPOTESTS, **more)
+
+
 # The guest's job states in a mount namespace of our own, a tmpfs on
 # /run and /tmp: a job that ended and whose number now names another
 # process, then a job that runs. The job holds the job lock for its life.
 VM_JOB_STATES = r"""
 set -eu
+mount -t tmpfs tmpfs "$CHECKOUT"
 mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /tmp
 mkdir -p /tmp/.topotest-vm
@@ -215,7 +224,6 @@ kill $(jobs -rp)
 
 def test_vm_job_state_by_lock():
     "The guest tells a running job by the lock the job holds, not by a number."
-    job = os.path.join(TOPOTESTS, "vm", "guest", "topotest-vm-job")
     argv = ["unshare", "--mount", "--propagation", "private"]
     if os.geteuid() != 0:
         argv[1:1] = ["--user", "--map-root-user"]
@@ -223,7 +231,7 @@ def test_vm_job_state_by_lock():
         pytest.skip("no unshare(1) or flock(1)")
     r = subprocess.run(
         argv + ["bash", "-c", VM_JOB_STATES],
-        env=dict(os.environ, JOB=job),
+        env=vm_job_env(),
         capture_output=True,
         text=True,
         timeout=60,
@@ -285,6 +293,7 @@ def test_vm_job_probes_do_not_see_each_other():
 # that waits for /run/release.
 VM_JOB_BOOT = r"""
 set -eu
+mount -t tmpfs tmpfs "$CHECKOUT"
 mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /tmp
 mount -t tmpfs tmpfs /var/lib
@@ -414,7 +423,6 @@ echo "pack_refused $failed"
 
 def run_vm_job(script):
     "The lines of script's output as {first word: rest}, in the guest stand-in."
-    job = os.path.join(TOPOTESTS, "vm", "guest", "topotest-vm-job")
     argv = ["unshare", "--mount", "--propagation", "private"]
     if os.geteuid() != 0:
         argv[1:1] = ["--user", "--map-root-user"]
@@ -423,7 +431,7 @@ def run_vm_job(script):
             pytest.skip("no %s" % tool)
     r = subprocess.run(
         argv + ["bash", "-c", script],
-        env=dict(os.environ, JOB=job),
+        env=vm_job_env(),
         capture_output=True,
         text=True,
         timeout=300,
