@@ -832,7 +832,8 @@ static int vtysh_read_file(FILE *confp, bool dry_run, const char *path, bool rep
 		if (dry_run)
 			ret = vtysh_yang_section_check(confp);
 		else if (yang_section_owner)
-			ret = vtysh_yang_section_load(confp, path, replace || replace_section);
+			ret = vtysh_yang_section_load(confp, path, replace,
+						      replace || replace_section);
 		if (ret != CMD_SUCCESS)
 			saved_ret = ret;
 	}
@@ -851,14 +852,15 @@ static int vtysh_yang_section_undeliverable(const char *path)
 {
 	char buf[VTY_BUFSIZ];
 	int ret = CMD_SUCCESS;
+	bool replace;
 	FILE *fp;
 
 	fp = fopen(path, "r");
 	if (!fp)
 		return CMD_SUCCESS;
 	while (fgets(buf, sizeof(buf), fp))
-		if (yang_config_section_is_divider(buf, NULL)) {
-			ret = vtysh_yang_section_load(fp, path, false);
+		if (yang_config_section_is_divider(buf, &replace)) {
+			ret = vtysh_yang_section_load(fp, path, replace, replace);
 			break;
 		}
 	fclose(fp);
