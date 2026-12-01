@@ -909,21 +909,29 @@ int vtysh_mark_file(const char *filename)
 	}
 	/* This is the end */
 	vty_out(vty, "\nend\n");
+	ret = 0;
 	if (section) {
-		vty_out(vty, "%s%s%s\n", YANG_CONFIG_SECTION_DIVIDER, replace ? " " : "",
-			replace ? YANG_CONFIG_SECTION_REPLACE : "");
-		size_t n;
-
 		/* the section's bytes as they are, NUL bytes included */
-		while ((n = fread(vty->buf, 1, VTY_BUFSIZ, confp)) > 0)
-			buffer_put(vty->obuf, vty->buf, n);
+		size_t len;
+		char *data = yang_config_read(confp, &len);
+
+		if (data) {
+			vty_out(vty, "%s%s%s\n", YANG_CONFIG_SECTION_DIVIDER, replace ? " " : "",
+				replace ? YANG_CONFIG_SECTION_REPLACE : "");
+			buffer_put(vty->obuf, data, len);
+			XFREE(MTYPE_TMP, data);
+		} else {
+			fprintf(stderr, "%% Could not read the YANG section of %s: %s\n", filename,
+				safe_strerror(errno));
+			ret = CMD_WARNING_CONFIG_FAILED;
+		}
 	}
 	vty_close(vty);
 	XFREE(MTYPE_VTYSH_CMD, vty_buf_copy);
 
 	if (closefp)
 		fclose(closefp);
-	return 0;
+	return ret;
 }
 
 /* Configuration make from file. The text ends at the line of the YANG
@@ -5084,19 +5092,18 @@ int vtysh_yang_section_load(FILE *fp, const char *path, bool file_replace, bool 
 {
 	struct base64_encodestate state;
 	struct vtysh_client *mgmtd;
-	char *data = NULL;
-	size_t len = 0, size = 0, n;
+	char *data;
+	size_t len;
 	char *line;
 	int idx, w, ret = CMD_SUCCESS;
 
-	do {
-		if (len + 4096 > size) {
-			size = size * 2 + 4096;
-			data = XREALLOC(MTYPE_TMP, data, size);
-		}
-		n = fread(data + len, 1, size - len, fp);
-		len += n;
-	} while (n > 0);
+	/* the file still has the section, a part of it would be no sidecar */
+	data = yang_config_read(fp, &len);
+	if (!data) {
+		fprintf(stderr, "%% Could not read the YANG section of %s: %s\n", path,
+			safe_strerror(errno));
+		return CMD_WARNING_CONFIG_FAILED;
+	}
 
 	idx = vtysh_client_lookup("mgmtd");
 	if (idx < 0 || vtysh_client[idx].fd < 0) {

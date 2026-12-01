@@ -212,3 +212,28 @@ bool yang_config_section_is_divider(const char *line, bool *replace)
 		*replace = repl;
 	return true;
 }
+
+char *yang_config_read(FILE *fp, size_t *lenp)
+{
+	size_t len = 0, size = 0, n;
+	char *data = NULL;
+	int err;
+
+	do {
+		if (len + 4096 > size) {
+			size = size * 2 + 4096;
+			data = XREALLOC(MTYPE_TMP, data, size + 1);
+		}
+		n = fread(data + len, 1, size - len, fp);
+		len += n;
+	} while (n > 0);
+	if (ferror(fp)) {
+		err = errno;
+		XFREE(MTYPE_TMP, data);
+		errno = err;
+		return NULL;
+	}
+	data[len] = '\0';
+	*lenp = len;
+	return data;
+}
