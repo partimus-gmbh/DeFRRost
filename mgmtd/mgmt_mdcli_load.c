@@ -187,7 +187,7 @@ int mdcli_cmd_edit(struct mdcli_session *s, const char *args)
  * load
  */
 
-static char *read_file(struct vty *vty, const char *path)
+static char *read_file(struct vty *vty, const char *path, size_t *lenp)
 {
 	size_t len = 0, size = 0, n;
 	char *data = NULL;
@@ -211,6 +211,7 @@ static char *read_file(struct vty *vty, const char *path)
 		XFREE(MTYPE_TMP, data);
 	} else {
 		data[len] = '\0';
+		*lenp = len;
 	}
 	fclose(fp);
 	return data;
@@ -223,6 +224,7 @@ int mdcli_cmd_load(struct mdcli_session *s, struct mdcli_word *w, int n)
 	char errmsg[BUFSIZ];
 	bool merge;
 	char *data;
+	size_t len;
 	int ret;
 
 	if (n != 2 || w[0].quoted || (strcmp(w[0].s, "merge") && strcmp(w[0].s, "replace"))) {
@@ -233,10 +235,10 @@ int mdcli_cmd_load(struct mdcli_session *s, struct mdcli_word *w, int n)
 	if (!mdcli_may_change(s))
 		return CMD_WARNING;
 
-	data = read_file(s->vty, w[1].s);
+	data = read_file(s->vty, w[1].s, &len);
 	if (!data)
 		return CMD_WARNING;
-	ret = mgmt_md_config_parse(data, w[1].s, &tree, errmsg, sizeof(errmsg));
+	ret = mgmt_md_config_parse(data, len, w[1].s, &tree, errmsg, sizeof(errmsg));
 	XFREE(MTYPE_TMP, data);
 	if (ret) {
 		vty_out(s->vty, "%% %s\n", errmsg);
