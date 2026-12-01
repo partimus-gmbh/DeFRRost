@@ -1473,7 +1473,9 @@ static unsigned int xpath_steps(const char *xpath, size_t ends[], unsigned int m
  * What a set of changes needs to be undone: the data at the deepest node
  * all of them are below (path), as it was before them. When that node did
  * not exist, undoing frees the first node on its path that did not exist
- * (created). Changes without a common node, or with dependency callbacks
+ * (created). A path that ends at a leaf-list or a list without a
+ * predicate matches every instance of it, the node that holds them is
+ * kept then. Changes without a common node, or with dependency callbacks
  * that edit elsewhere, keep the top-level trees of all modules instead.
  * Either way a failed set of changes leaves no edit behind, at the cost of
  * what it touches.
@@ -1508,6 +1510,22 @@ static void nb_edit_undo_add(struct nb_edit_undo *undo, const char *xpath, bool 
 	undo->path[n ? ends[n - 1] : 0] = '\0';
 }
 
+/* A path that names every instance of a leaf-list or list: its parent. */
+static void nb_edit_undo_scope(struct nb_edit_undo *undo)
+{
+	size_t ends[NB_EDIT_UNDO_STEPS], len = strlen(undo->path);
+	const struct nb_node *nb_node;
+	unsigned int n;
+
+	if (!len || undo->path[len - 1] == ']')
+		return;
+	nb_node = nb_node_find(undo->path);
+	if (!nb_node || !(nb_node->snode->nodetype & (LYS_LEAFLIST | LYS_LIST)))
+		return;
+	n = xpath_steps(undo->path, ends, NB_EDIT_UNDO_STEPS);
+	undo->path[n > 1 ? ends[n - 2] : 0] = '\0';
+}
+
 static void dnode_free(struct nb_config *config, struct lyd_node *dnode)
 {
 	if (config->dnode == dnode)
@@ -1525,6 +1543,7 @@ static void nb_edit_undo_save(struct nb_edit_undo *undo, const struct nb_config 
 
 	undo->saved = NULL;
 	undo->created[0] = '\0';
+	nb_edit_undo_scope(undo);
 	if (!undo->path[0])
 		undo->all = true;
 	if (undo->all) {
