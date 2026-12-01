@@ -44,7 +44,8 @@ set -eu -o pipefail
 W=/var/lib/topotest-vm
 CD=${TOPOTEST_VM_CD:-/dev/sr0}
 LOCK=/run/topotest-vm-job.lock
-# held by the job for its life, and by nothing else
+# held exclusively by the job for its life. A probe (running) shares it
+# with other probes for a moment, so no probe is ever taken for the job.
 RUNNING=/run/topotest-vm-job.running
 USED=/run/topotest-vm-job.used
 OUTD=/run/topotest-vm-out
@@ -60,7 +61,7 @@ die() {
 }
 
 running() {
-	[ -e "$RUNNING" ] && ! flock -n "$RUNNING" true
+	[ -e "$RUNNING" ] && ! flock -sn "$RUNNING" true
 }
 
 state() {
@@ -190,8 +191,11 @@ start)
 	# The job runs in a session of its own and holds $RUNNING locked on
 	# fd 7 until it exits, the tests do not inherit it: the job runs as
 	# long as the lock is held, whatever process gets its number later.
+	# Only a start takes it exclusively, starts are serialized ($LOCK)
+	# and this boot ran no job ($USED): what holds it here is a probe,
+	# gone in a moment, so wait for it.
 	exec 7> "$RUNNING"
-	flock -n 7 || die "a job runs"
+	flock 7
 	setsid bash -c '
 		set --
 		. /tmp/.topotest-vm/job
