@@ -254,8 +254,12 @@ static int vtysh_client_run(struct vtysh_client *vclient, const char *line,
 	char *bufvalid, *end = NULL;
 	char terminator[3] = {0, 0, 0};
 
+	vclient->sent = false;
+
 	/* vclinet was previously active, try to reconnect */
 	if (vclient->fd == VTYSH_WAS_ACTIVE) {
+		if (vclient->held)
+			goto out_err;
 		ret = vtysh_reconnect(vclient);
 		if (ret < 0)
 			goto out_err;
@@ -268,6 +272,8 @@ static int vtysh_client_run(struct vtysh_client *vclient, const char *line,
 	if (ret <= 0) {
 		/* close connection and try to reconnect */
 		vclient_close(vclient);
+		if (vclient->held)
+			goto out_err;
 		ret = vtysh_reconnect(vclient);
 		if (ret < 0)
 			goto out_err;
@@ -276,6 +282,7 @@ static int vtysh_client_run(struct vtysh_client *vclient, const char *line,
 		if (ret <= 0)
 			goto out_err;
 	}
+	vclient->sent = true;
 
 	bufvalid = buf;
 	do {
@@ -5081,7 +5088,6 @@ int vtysh_yang_section_load(FILE *fp, const char *path, bool file_replace, bool 
 	size_t len = 0, size = 0, n;
 	char *line;
 	int idx, w, ret = CMD_SUCCESS;
-	unsigned int connects;
 
 	do {
 		if (len + 4096 > size) {
@@ -5103,11 +5109,10 @@ int vtysh_yang_section_load(FILE *fp, const char *path, bool file_replace, bool 
 
 	/*
 	 * The chunks gather in the vty of one connection: every chunk and the
-	 * load must go and be answered on the connection of the first. A read
-	 * error answers CMD_SUCCESS, a write error reconnects: the connection
-	 * is checked after each line.
+	 * load go on the connection of the first, which is never replaced. A
+	 * lost connection answers CMD_SUCCESS: it is checked after each line.
 	 */
-	connects = mgmtd->connects;
+	mgmtd->held = true;
 	line = XMALLOC(MTYPE_TMP, 64 + YANG_SECTION_CHUNK * 2);
 	for (size_t off = 0; off < len && ret == CMD_SUCCESS; off += YANG_SECTION_CHUNK) {
 		size_t clen = MIN(len - off, (size_t)YANG_SECTION_CHUNK);
@@ -5118,7 +5123,7 @@ int vtysh_yang_section_load(FILE *fp, const char *path, bool file_replace, bool 
 		w += base64_encode_blockend(line + w, &state);
 		line[w] = '\0';
 		ret = vtysh_client_execute(mgmtd, line);
-		if (mgmtd->fd < 0 || mgmtd->connects != connects) {
+		if (mgmtd->fd < 0) {
 			fprintf(stderr,
 				"%% The connection to mgmtd was lost while the YANG section of %s was sent\n",
 				path);
@@ -5130,13 +5135,19 @@ int vtysh_yang_section_load(FILE *fp, const char *path, bool file_replace, bool 
 	if (ret == CMD_SUCCESS) {
 		ret = vtysh_client_execute(mgmtd, replace ? "XFRR_yang_section_load replace"
 							  : "XFRR_yang_section_load");
-		if (mgmtd->fd < 0 || mgmtd->connects != connects) {
+		if (mgmtd->fd < 0 && mgmtd->sent) {
 			fprintf(stderr,
 				"%% The connection to mgmtd was lost before it answered the load of the YANG section of %s, whether it was loaded is unknown\n",
 				path);
 			ret = CMD_WARNING_CONFIG_FAILED;
+		} else if (mgmtd->fd < 0) {
+			fprintf(stderr,
+				"%% The connection to mgmtd was lost before the load of the YANG section of %s was sent\n",
+				path);
+			ret = CMD_WARNING_CONFIG_FAILED;
 		}
 	}
+	mgmtd->held = false;
 	if (ret != CMD_SUCCESS)
 		vtysh_yang_section_save_rejected(path, file_replace, data, len);
 
@@ -5218,7 +5229,6 @@ static int vtysh_connect(struct vtysh_client *vclient)
 	}
 
 	vclient->fd = sock;
-	vclient->connects++;
 
 	return 0;
 }
