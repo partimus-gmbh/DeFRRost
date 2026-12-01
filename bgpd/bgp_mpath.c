@@ -646,6 +646,7 @@ void bgp_path_info_mpath_aggregate_update(struct bgp_path_info *new_best,
 	uint8_t origin;
 	struct community *community, *commerge;
 	struct ecommunity *ecomm, *ecommerge;
+	const struct ecommunity *selected_ecomm;
 	struct lcommunity *lcomm, *lcommerge;
 	struct attr attr = {0};
 
@@ -737,6 +738,11 @@ void bgp_path_info_mpath_aggregate_update(struct bgp_path_info *new_best,
 							mpinfo->attr));
 			}
 		}
+
+		/* the selected path's DF Election communities, as many as it has */
+		selected_ecomm = bgp_attr_get_ecommunity(new_best->attr);
+		if (ecomm)
+			ecomm = ecommunity_counted_from_selected(ecomm, selected_ecomm);
 
 		attr.aspath = aspath;
 		attr.origin = origin;

@@ -579,6 +579,67 @@ static void repeated_df_election_test(void)
 	ecommunity_unintern(&ecom);
 }
 
+/*
+ * A multipath route's attribute (bgp_path_info_mpath_aggregate_update())
+ * takes the DF Election communities of the selected path, as many as it
+ * has: neither the merge of equal ones nor a sum across the paths.
+ */
+#define DF_PREF_100                                                                               \
+	ECOMMUNITY_ENCODE_EVPN, ECOMMUNITY_EVPN_SUBTYPE_DF_ELECTION, 2, 0, 0, 0, 0, 0x64
+
+static struct ecommunity *ecom_with_dfs(int n, bool pref_300)
+{
+	uint8_t data[3 * ECOMMUNITY_SIZE] = { RT_65000_100 };
+	uint8_t df300[] = { DF_PREF_300 };
+	uint8_t df100[] = { DF_PREF_100 };
+
+	for (int i = 0; i < n; i++)
+		memcpy(data + (i + 1) * ECOMMUNITY_SIZE, pref_300 ? df300 : df100, ECOMMUNITY_SIZE);
+	return ecommunity_parse(data, (n + 1) * ECOMMUNITY_SIZE, false);
+}
+
+static void multipath_df_election_test(void)
+{
+	static const struct {
+		const char *name;
+		int selected, other;
+	} cases[] = {
+		{ "multipath DF Election pair and pair", 2, 2 },
+		{ "multipath DF Election one and one", 1, 1 },
+		{ "multipath DF Election pair and one", 2, 1 },
+		{ "multipath DF Election one and pair", 1, 2 },
+		{ "multipath DF Election none and pair", 0, 2 },
+	};
+
+	for (size_t c = 0; c < array_size(cases); c++) {
+		/* the selected path's with preference 300, the other's with 100 */
+		struct ecommunity *selected = ecom_with_dfs(cases[c].selected, true);
+		struct ecommunity *other = ecom_with_dfs(cases[c].other, false);
+		struct ecommunity *merged, *mp;
+		int df, rt, upa, df300 = 0;
+
+		merged = ecommunity_merge(ecommunity_dup(selected), other);
+		mp = ecommunity_uniq_sort(merged);
+		ecommunity_free(&merged);
+		mp = ecommunity_counted_from_selected(mp, selected);
+		count_kinds(mp, &df, &rt, &upa);
+		for (uint32_t i = 0; mp && i < mp->size; i++)
+			df300 += mp->val[i * ECOMMUNITY_SIZE + 7] == 0x2c;
+		printf("%s: %d DF Election, %d of preference 300, %d Route Target\n",
+		       cases[c].name, df, df300, rt);
+		if (df == cases[c].selected && df300 == df && rt == 1) {
+			printf("%s ... OK\n", cases[c].name);
+		} else {
+			failed++;
+			printf("%s ... failed\n", cases[c].name);
+		}
+		ecommunity_free(&mp);
+		ecommunity_unintern(&selected);
+		ecommunity_unintern(&other);
+	}
+}
+
+#undef DF_PREF_100
 #undef DF_PREF_300
 #undef RT_65000_100
 #undef UPA
@@ -603,6 +664,7 @@ int main(void)
 		str_test(&str_segments[i]);
 
 	repeated_df_election_test();
+	multipath_df_election_test();
 
 	printf("failures: %d\n", failed);
 	// printf ("aspath count: %ld\n", aspath_count());

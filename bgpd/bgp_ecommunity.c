@@ -309,6 +309,47 @@ struct ecommunity *ecommunity_uniq_sort(struct ecommunity *ecom)
 	return ecommunity_uniq_sort_internal(ecom, ECOMMUNITY_SIZE, false);
 }
 
+/*
+ * merged is the attribute a multipath route builds of its paths' attributes
+ * (ecommunity_merge() and ecommunity_uniq_sort() of each). Its counted
+ * values (ecommunity_val_counted()) are replaced by those of selected, the
+ * selected path's attribute, as many as selected has: the number of DF
+ * Election communities is part of their meaning, so neither the merge of
+ * equal ones nor a sum across the paths keeps it. Returns merged, or NULL
+ * when no value is left (merged is freed then).
+ */
+struct ecommunity *ecommunity_counted_from_selected(struct ecommunity *merged,
+						    const struct ecommunity *selected)
+{
+	uint32_t i, kept = 0;
+	const uint8_t *p;
+
+	if (merged->unit_size != ECOMMUNITY_SIZE)
+		return merged;
+
+	for (i = 0; i < merged->size; i++) {
+		p = merged->val + i * ECOMMUNITY_SIZE;
+		if (ecommunity_val_counted(p, ECOMMUNITY_SIZE))
+			continue;
+		if (kept != i)
+			memmove(merged->val + kept * ECOMMUNITY_SIZE, p, ECOMMUNITY_SIZE);
+		kept++;
+	}
+	merged->size = kept;
+
+	if (selected && selected->unit_size == ECOMMUNITY_SIZE) {
+		for (i = 0; i < selected->size; i++) {
+			p = selected->val + i * ECOMMUNITY_SIZE;
+			if (ecommunity_val_counted(p, ECOMMUNITY_SIZE))
+				ecommunity_add_received_val(merged, p, ECOMMUNITY_SIZE);
+		}
+	}
+
+	if (!merged->size)
+		ecommunity_free(&merged);
+	return merged;
+}
+
 /* Parse Extended Communities Attribute in BGP packet.  */
 static struct ecommunity *ecommunity_parse_internal(uint8_t *pnt,
 						    unsigned short length,
