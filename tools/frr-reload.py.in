@@ -115,7 +115,7 @@ def save_rejected_yang_section(filename, section):
     the file had."""
     rejected = filename + ".yang-rejected"
     divider = YANG_SECTION_REPLACE if section.replace else YANG_SECTION_DIVIDER
-    with open(rejected, "w", errors="surrogateescape") as fh:
+    with open(rejected, "w", encoding="utf-8", errors="surrogateescape") as fh:
         fh.write(divider + "\n" + section.text)
     log.error(
         "The YANG section of %s was not loaded, it is saved in %s", filename, rejected
@@ -3834,7 +3834,7 @@ if __name__ == "__main__":
             # running: mgmtd refuses it next to pending MD-CLI changes and
             # validates it
             filename = args.rundir + "/reload-yang-%d.txt" % os.getpid()
-            with open(filename, "w", errors="surrogateescape") as fh:
+            with open(filename, "w", encoding="utf-8", errors="surrogateescape") as fh:
                 fh.write(YANG_SECTION_REPLACE + "\n")
                 fh.write(yang_section_target(newconf))
             try:
