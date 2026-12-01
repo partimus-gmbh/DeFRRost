@@ -890,7 +890,10 @@ static inline const char *zapi_srv6_sid_notify2str(enum zapi_srv6_sid_notify not
  * after the ESI. ZEBRA_MACIP_ADD: zebra decides whether bgpd's route
  * carries one and its flags. ZEBRA_REMOTE_MACIP_ADD: whether the peer's
  * route carried one (for a sync path: the ES peer's route) and its flags,
- * zebra decides what the neighbor is.
+ * zebra decides what the neighbor is. ZEBRA_REMOTE_MACIP_ADD continues
+ * with the VTEP of the peer whose route it is (the ES peer's for a sync
+ * path), for zebra's reports: the VTEP before the flags is the forwarding
+ * next hop, zero when the ESI is.
  */
 #define ZEBRA_MACIP_ARP_ND_SEND	     0x01 /* the route carries the community */
 #define ZEBRA_MACIP_ARP_ND_ROUTER    0x02 /* R */

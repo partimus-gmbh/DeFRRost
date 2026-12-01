@@ -4505,7 +4505,7 @@ static int32_t zebra_vxlan_remote_macip_helper(bool add, struct stream *s, vni_t
 					       struct ethaddr *macaddr, uint16_t *ipa_len,
 					       struct ipaddr *ip, struct ipaddr *vtep_ip,
 					       uint8_t *flags, uint32_t *seq, esi_t *esi,
-					       uint8_t *arp_nd)
+					       uint8_t *arp_nd, struct ipaddr *peer_vtep)
 {
 	uint16_t l = 0;
 
@@ -4549,6 +4549,9 @@ static int32_t zebra_vxlan_remote_macip_helper(bool add, struct stream *s, vni_t
 		if (!stream_getc2(s, arp_nd))
 			return -1;
 		l += 1;
+		/* the VTEP of the peer whose route it is, for reports */
+		STREAM_GET_IPADDR(s, peer_vtep);
+		l += IPADDRSZ(peer_vtep);
 	}
 
 	return l;
@@ -4575,7 +4578,7 @@ void zebra_vxlan_remote_macip_del(ZAPI_HANDLER_ARGS)
 	while (l < hdr->length) {
 		int res_length = zebra_vxlan_remote_macip_helper(false, s, &vni, &macaddr,
 								 &ipa_len, &ip, &vtep_ip, NULL,
-								 NULL, NULL, NULL);
+								 NULL, NULL, NULL, NULL);
 
 		if (res_length == -1)
 			goto stream_failure;
@@ -4610,6 +4613,7 @@ void zebra_vxlan_remote_macip_add(ZAPI_HANDLER_ARGS)
 	struct ethaddr macaddr;
 	struct ipaddr ip;
 	struct ipaddr vtep_ip;
+	struct ipaddr peer_vtep;
 	uint16_t l = 0, ipa_len;
 	uint8_t flags = 0;
 	uint8_t arp_nd = 0;
@@ -4629,7 +4633,7 @@ void zebra_vxlan_remote_macip_add(ZAPI_HANDLER_ARGS)
 	while (l < hdr->length) {
 		int res_length = zebra_vxlan_remote_macip_helper(true, s, &vni, &macaddr, &ipa_len,
 								 &ip, &vtep_ip, &flags, &seq, &esi,
-								 &arp_nd);
+								 &arp_nd, &peer_vtep);
 
 		if (res_length == -1)
 			goto stream_failure;
@@ -4640,11 +4644,11 @@ void zebra_vxlan_remote_macip_add(ZAPI_HANDLER_ARGS)
 				esi_to_str(&esi, esi_buf, sizeof(esi_buf));
 			else
 				strlcpy(esi_buf, "-", ESI_STR_LEN);
-			zlog_debug("Recv %sMACIP ADD VNI %u MAC %pEA%s%s flags 0x%x arp-nd 0x%x seq %u VTEP %pIA ESI %s from %s",
+			zlog_debug("Recv %sMACIP ADD VNI %u MAC %pEA%s%s flags 0x%x arp-nd 0x%x seq %u VTEP %pIA ESI %s peer VTEP %pIA from %s",
 				   (flags & ZEBRA_MACIP_TYPE_SYNC_PATH) ? "sync-" : "", vni,
 				   &macaddr, ipa_len ? " IP " : "",
 				   ipa_len ? ipaddr2str(&ip, buf1, sizeof(buf1)) : "", flags,
-				   arp_nd, seq, &vtep_ip, esi_buf,
+				   arp_nd, seq, &vtep_ip, esi_buf, &peer_vtep,
 				   zebra_route_string(client->proto));
 		}
 		frrtrace(6, frr_zebra, zebra_vxlan_remote_macip_add, &macaddr, &ip, vni, &vtep_ip,
@@ -4652,7 +4656,7 @@ void zebra_vxlan_remote_macip_add(ZAPI_HANDLER_ARGS)
 
 		/* Enqueue to workqueue for processing */
 		zebra_rib_queue_evpn_rem_macip_add(vni, &macaddr, &ip, flags, arp_nd, seq,
-						   &vtep_ip, &esi);
+						   &vtep_ip, &esi, &peer_vtep);
 	}
 
 stream_failure:

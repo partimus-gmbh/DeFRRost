@@ -133,6 +133,7 @@ struct zebra_evpn_rcv_route {
 	struct ethaddr mac;
 	struct ipaddr ip;   /* IPADDR_NONE: MAC-only route */
 	struct ipaddr vtep; /* zero on an ES: the ES is the nexthop */
+	struct ipaddr peer; /* the VTEP of the peer that sent it, for reports */
 	uint8_t flags;	    /* ZEBRA_MACIP_TYPE_* */
 	uint8_t arp_nd;	    /* ZEBRA_MACIP_ARP_ND_* the route carried */
 	uint32_t seq;
@@ -186,10 +187,15 @@ extern void zebra_evpn_rcv_zapi_peers(struct zserv *client, struct zmsghdr *hdr,
 
 extern const char *zebra_evpn_rcv_reason_name(enum zebra_evpn_rcv_reason reason);
 
-/* A peer's MAC/IP route BGP selected (ip NULL for a MAC-only route). */
+/*
+ * A peer's MAC/IP route BGP selected (ip NULL for a MAC-only route). vtep
+ * is its forwarding next hop (zero on an ES), peer the VTEP of the peer that
+ * sent it (of the ES peer for a sync path), for reports.
+ */
 extern void zebra_evpn_rcv_remote_add(struct zebra_evpn *zevpn, const struct ethaddr *mac,
 				      const struct ipaddr *ip, uint8_t flags, uint8_t arp_nd,
-				      uint32_t seq, const struct ipaddr *vtep, const esi_t *esi);
+				      uint32_t seq, const struct ipaddr *vtep, const esi_t *esi,
+				      const struct ipaddr *peer);
 
 /* BGP withdrew a peer route, see above. */
 extern void zebra_evpn_rcv_remote_del(struct zebra_evpn *zevpn, const struct ethaddr *mac,

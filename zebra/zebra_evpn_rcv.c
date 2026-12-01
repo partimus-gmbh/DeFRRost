@@ -452,7 +452,7 @@ static void zebra_evpn_rcv_route_apply(struct zebra_evpn *zevpn, struct zebra_ev
  */
 static void zebra_evpn_rcv_immutable_conflict(struct zebra_evpn *zevpn, const struct ipaddr *ip,
 					      const struct zebra_evpn_rcv_route *old,
-					      const struct ethaddr *mac, const struct ipaddr *vtep)
+					      const struct ethaddr *mac, const struct ipaddr *peer)
 {
 	struct zebra_evpn_rcv *rcv = &zevpn->rcv;
 	time_t now = monotime(NULL);
@@ -469,12 +469,13 @@ static void zebra_evpn_rcv_immutable_conflict(struct zebra_evpn *zevpn, const st
 	rcv->immutable_unlogged = 0;
 	flog_warn(EC_ZEBRA_EVPN_IMMUTABLE_CONFLICT,
 		  "VNI %u: two peer bindings of %pIA with the immutable flag: MAC %pEA from VTEP %pIA replaces MAC %pEA from VTEP %pIA%s",
-		  zevpn->vni, ip, mac, vtep, &old->mac, &old->vtep, more);
+		  zevpn->vni, ip, mac, peer, &old->mac, &old->peer, more);
 }
 
 void zebra_evpn_rcv_remote_add(struct zebra_evpn *zevpn, const struct ethaddr *mac,
 			       const struct ipaddr *ip, uint8_t flags, uint8_t arp_nd,
-			       uint32_t seq, const struct ipaddr *vtep, const esi_t *esi)
+			       uint32_t seq, const struct ipaddr *vtep, const esi_t *esi,
+			       const struct ipaddr *peer)
 {
 	enum zebra_evpn_rcv_reason reason;
 	struct zebra_evpn_rcv_route *r, old;
@@ -500,8 +501,9 @@ void zebra_evpn_rcv_remote_add(struct zebra_evpn *zevpn, const struct ethaddr *m
 	if (had && ip && memcmp(&old.mac, mac, ETH_ALEN) &&
 	    zebra_evpn_rcv_immutable(zevpn, ip, old.arp_nd) &&
 	    zebra_evpn_rcv_immutable(zevpn, ip, arp_nd))
-		zebra_evpn_rcv_immutable_conflict(zevpn, ip, &old, mac, vtep);
+		zebra_evpn_rcv_immutable_conflict(zevpn, ip, &old, mac, peer);
 	r->vtep = *vtep;
+	r->peer = *peer;
 	r->flags = flags;
 	r->arp_nd = arp_nd;
 	r->seq = seq;
