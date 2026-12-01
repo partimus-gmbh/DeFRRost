@@ -1719,6 +1719,74 @@ def test_frr_reload_marker_rejects_early(tgen):
         r1.cmd("rm -rf %s %s %s.yang-rejected" % (wrapdir, path, path))
 
 
+# A vtysh for frr-reload's --bindir whose show running-config has legacy
+# text in Latin-1: a description of lo and the name of a prefix-list, each
+# with the byte 0xe9, which is no UTF-8.
+LATIN1_RUNNING = r"""#!/usr/bin/env python3
+import os, subprocess, sys
+
+args = sys.argv[1:]
+if any(a.startswith("show running-config") for a in args):
+    done = subprocess.run([VTYSH] + args, stdout=subprocess.PIPE)
+    text = done.stdout.replace(
+        b"interface lo\n", b"interface lo\n description caf\xe9 uplink\n", 1
+    )
+    out = sys.stdout.buffer
+    out.write(b"ip prefix-list caf\xe9 seq 5 permit 10.0.0.0/8\n" + text)
+    out.flush()
+    sys.exit(done.returncode)
+os.execv(VTYSH, [VTYSH] + args)
+"""
+
+
+def test_frr_reload_running_not_utf8(tgen):
+    """frr-reload takes a running configuration with text that is no UTF-8
+    as it takes such a file: byte for byte. With a description and a
+    prefix-list name in Latin-1 in show running-config and a file without
+    the two, --test prints the lines that remove them, the name with its
+    byte, in any locale."""
+    r1 = tgen.gears["r1"]
+    wrapdir = "/tmp/vtysh-latin1"
+    path = "/tmp/latin1.conf"
+    plist = b"no ip prefix-list caf\xe9 seq 5 permit 10.0.0.0/8\n"
+    problems = []
+    try:
+        bindir(r1, wrapdir, LATIN1_RUNNING)
+        write_file(r1, path, with_section(text_part(r1), EXPECTED))
+        # the fixture: both lines are in what frr-reload reads
+        write_bytes(r1, "/tmp/latin1.pattern", b"caf\xe9\n")
+        count = r1.cmd(
+            "%s/vtysh -c 'show running-config no-header'"
+            " | LC_ALL=C grep -a -c -F -f /tmp/latin1.pattern" % wrapdir
+        ).strip()
+        assert count == "2", count
+
+        write_bytes(r1, "/tmp/latin1.pattern", plist)
+        for env in ("", "LC_ALL=C PYTHONUTF8=0 "):
+            status = r1.cmd(
+                "%s%s --test --bindir %s %s > /tmp/latin1.out 2> /tmp/latin1.err;"
+                " echo $?" % (env, RELOAD, wrapdir, path)
+            ).strip()
+            out = r1.cmd("cat -v /tmp/latin1.out")
+            err = r1.cmd("cat -v /tmp/latin1.err")
+            logger.info("%r: %s\nstdout:\n%s\nstderr:\n%s", env, status, out, err)
+            count = r1.cmd(
+                "LC_ALL=C grep -a -c -x -F -f /tmp/latin1.pattern /tmp/latin1.out"
+            ).strip()
+            if (
+                status != "0"
+                or count != "1"
+                or "interface lo\n no description" not in out
+            ):
+                problems.append(
+                    "%r: status %s, %s prefix-list lines\nstdout:\n%s\nstderr:\n%s"
+                    % (env, status, count, out, err)
+                )
+        assert not problems, "\n".join(problems)
+    finally:
+        r1.cmd("rm -rf %s %s /tmp/latin1.*" % (wrapdir, path))
+
+
 def test_frr_reload_section_equal_to_running(tgen):
     """A reload sends a section to mgmtd even when it equals running: with
     T31 pending in a global session, the reload of a file with a new route
