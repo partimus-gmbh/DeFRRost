@@ -886,17 +886,24 @@ static int vtysh_yang_section_undeliverable(const char *path)
 {
 	char buf[VTY_BUFSIZ];
 	int ret = CMD_SUCCESS;
+	bool found = false;
 	bool replace;
 	FILE *fp;
 
 	fp = fopen(path, "r");
 	if (!fp)
 		return CMD_SUCCESS;
-	while (fgets(buf, sizeof(buf), fp))
-		if (yang_config_section_is_divider(buf, &replace)) {
-			ret = vtysh_yang_section_load(fp, path, replace, replace);
-			break;
-		}
+	while (!found && fgets(buf, sizeof(buf), fp))
+		found = yang_config_section_is_divider(buf, &replace);
+	if (found) {
+		ret = vtysh_yang_section_load(fp, path, replace, replace);
+	} else if (ferror(fp)) {
+		/* the part that could not be read may hold the section */
+		fprintf(stderr,
+			"%% Could not read the configuration file %s to find its YANG section: %s\n",
+			path, safe_strerror(errno));
+		ret = CMD_WARNING_CONFIG_FAILED;
+	}
 	fclose(fp);
 	return ret;
 }
