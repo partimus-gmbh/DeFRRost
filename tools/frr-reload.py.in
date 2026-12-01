@@ -79,7 +79,8 @@ class YangSection(object):
         self.replace = replace
         self.data = {}
         self.error = None
-        if not text.strip():
+        # JSON's white space only: a form feed is no empty section
+        if not text.strip(" \t\n\r"):
             return
         try:
             text.encode("UTF-8")

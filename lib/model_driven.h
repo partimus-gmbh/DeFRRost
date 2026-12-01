@@ -121,6 +121,15 @@ extern bool yang_config_section_is_divider(const char *line, bool *replace);
  */
 extern char *yang_config_read(FILE *fp, size_t *lenp);
 
+/*
+ * JSON's white space (RFC 8259, section 2): space, tab, LF and CR. A YANG
+ * section of nothing else is empty, any other byte makes it a document.
+ */
+static inline bool yang_config_json_ws(char c)
+{
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
 #ifdef __cplusplus
 }
 #endif

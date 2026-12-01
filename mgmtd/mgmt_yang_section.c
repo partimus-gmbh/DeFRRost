@@ -77,7 +77,7 @@ int mgmt_md_config_parse(const char *data, size_t len, const char *what, struct 
 		return -1;
 	}
 	/* no data is no configuration, libyang refuses an empty document */
-	while (isspace((unsigned char)*data))
+	while (yang_config_json_ws(*data))
 		data++;
 	if (!*data)
 		return 0;
