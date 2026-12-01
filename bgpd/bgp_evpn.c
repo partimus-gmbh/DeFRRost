@@ -5693,6 +5693,13 @@ static void advertise_withdraw_type3(struct hash_bucket *bucket, void *data)
 }
 
 /*
+ * What process_type2_route() returns for a route that asks for
+ * treat-as-withdraw: the NLRI field is intact, so the routes of the UPDATE
+ * can be told apart and withdrawn (RFC 7606 section 2).
+ */
+#define EVPN_NLRI_TREAT_AS_WITHDRAW 1
+
+/*
  * Process received EVPN type-2 route (advertise or withdraw).
  */
 static int process_type2_route(struct peer *peer, afi_t afi, safi_t safi,
@@ -5760,6 +5767,19 @@ static int process_type2_route(struct peer *peer, afi_t afi, safi_t safi,
 
 	/* Get the MAC Addr len */
 	STREAM_GETC(pkt, macaddr_len);
+
+	/*
+	 * RFC 9135 9.1.1: MUST use treat-as-withdraw and SHOULD log. No route
+	 * held has such a key, so a withdrawal of this NLRI removes nothing.
+	 */
+	if (macaddr_len == 0) {
+		if (attr)
+			flog_err(EC_BGP_EVPN_ROUTE_INVALID,
+				 "%u:%s - Rx EVPN Type-2 NLRI with MAC address length 0, withdrawing the routes of the UPDATE",
+				 peer->bgp->vrf_id, peer->host);
+		stream_free(pkt);
+		return EVPN_NLRI_TREAT_AS_WITHDRAW;
+	}
 
 	/* Get the MAC Addr */
 	if (macaddr_len == (ETH_ALEN * 8)) {
@@ -7628,6 +7648,7 @@ static int _bgp_nlri_parse_evpn_internal(struct peer *peer, struct attr *attr,
 	int psize = 0;
 	uint8_t rtype;
 	struct prefix p;
+	int ret;
 
 	/* Start processing the NLRI - there may be multiple in the MP_REACH */
 	pnt = packet->nlri;
@@ -7671,9 +7692,14 @@ static int _bgp_nlri_parse_evpn_internal(struct peer *peer, struct attr *attr,
 
 		switch (rtype) {
 		case BGP_EVPN_MAC_IP_ROUTE:
-			if (process_type2_route(peer, afi, safi,
-						withdraw ? NULL : attr, pnt,
-						psize, addpath_id)) {
+			ret = process_type2_route(peer, afi, safi, withdraw ? NULL : attr, pnt,
+						  psize, addpath_id);
+			if (ret == EVPN_NLRI_TREAT_AS_WITHDRAW) {
+				if (!withdraw)
+					return EVPN_NLRI_TREAT_AS_WITHDRAW;
+				break;
+			}
+			if (ret) {
 				flog_err(
 					EC_BGP_EVPN_FAIL,
 					"%u:%s - Error in processing EVPN type-2 NLRI size %d",
@@ -7770,6 +7796,14 @@ int bgp_nlri_parse_evpn(struct peer *peer, struct attr *attr, const struct bgp_n
 	}
 
 	ret = _bgp_nlri_parse_evpn_internal(peer, attr, packet, withdraw);
+
+	/*
+	 * Treat-as-withdraw (RFC 7606 section 2): every route of the UPDATE is
+	 * withdrawn, the ones before the malformed NLRI that were just taken
+	 * and the ones behind it. An NLRI that cannot be parsed still fails.
+	 */
+	if (ret == EVPN_NLRI_TREAT_AS_WITHDRAW)
+		ret = _bgp_nlri_parse_evpn_internal(peer, NULL, packet, true);
 
 	/* Reset the attr_intern_reuse cache */
 	if (attr)
