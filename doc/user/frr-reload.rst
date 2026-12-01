@@ -19,6 +19,9 @@ The script computes a delta only from configurations that loaded. When
 *vtysh* does not accept the file or the ``--input`` file, it ends with
 status 1 and neither prints nor applies a delta.
 
+The script reads and writes configuration text as UTF-8, whatever the
+locale of its process is.
+
 Options
 -------
 
