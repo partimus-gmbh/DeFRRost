@@ -1533,7 +1533,11 @@ static void dnode_free(struct nb_config *config, struct lyd_node *dnode)
 	lyd_free_tree(dnode);
 }
 
-static void nb_edit_undo_save(struct nb_edit_undo *undo, const struct nb_config *config)
+/*
+ * Keep what the changes need to be undone. -1 when a copy fails: nothing is
+ * kept then, and the changes must not be applied.
+ */
+static int nb_edit_undo_save(struct nb_edit_undo *undo, const struct nb_config *config)
 {
 	size_t ends[NB_EDIT_UNDO_STEPS];
 	const struct lyd_node *node;
@@ -1548,23 +1552,27 @@ static void nb_edit_undo_save(struct nb_edit_undo *undo, const struct nb_config 
 		undo->all = true;
 	if (undo->all) {
 		if (!config->dnode)
-			return;
+			return 0;
 		LY_LIST_FOR (lyd_first_sibling(config->dnode), node) {
+			dup = NULL;
 			if (lyd_dup_single(node, NULL, LYD_DUP_RECURSIVE | LYD_DUP_WITH_FLAGS,
-					   &dup))
-				continue;
-			lyd_insert_sibling(undo->saved, dup, &undo->saved);
+					   &dup) ||
+			    lyd_insert_sibling(undo->saved, dup, &undo->saved)) {
+				lyd_free_tree(dup);
+				lyd_free_all(undo->saved);
+				undo->saved = NULL;
+				return -1;
+			}
 		}
-		return;
+		return 0;
 	}
 
 	node = config->dnode ? yang_dnode_get(config->dnode, undo->path) : NULL;
 	if (node) {
-		if (!lyd_dup_single(node, NULL, LYD_DUP_RECURSIVE | LYD_DUP_WITH_FLAGS, &dup))
-			undo->saved = dup;
-		else
-			undo->all = true;
-		return;
+		if (lyd_dup_single(node, NULL, LYD_DUP_RECURSIVE | LYD_DUP_WITH_FLAGS, &dup))
+			return -1;
+		undo->saved = dup;
+		return 0;
 	}
 	/* the first step of path that does not exist */
 	n = xpath_steps(undo->path, ends, NB_EDIT_UNDO_STEPS);
@@ -1578,6 +1586,7 @@ static void nb_edit_undo_save(struct nb_edit_undo *undo, const struct nb_config 
 		n--;
 	}
 	XFREE(MTYPE_TMP, prefix);
+	return 0;
 }
 
 static void nb_edit_undo_restore(struct nb_edit_undo *undo, struct nb_config *config)
@@ -1636,7 +1645,12 @@ void nb_candidate_edit_config_changes(struct nb_config *candidate_config,
 		nb_change_xpath(&cfg_changes[i], xpath_base, xpath, sizeof(xpath));
 		nb_edit_undo_add(&undo, xpath, i == 0);
 	}
-	nb_edit_undo_save(&undo, candidate_config);
+	if (nb_edit_undo_save(&undo, candidate_config)) {
+		snprintfrr(err_buf, err_bufsize,
+			   "%% Failed to edit configuration.\n\nCould not copy the candidate to undo the changes.");
+		*error = true;
+		return;
+	}
 
 	/* Edit candidate configuration. */
 	for (size_t i = 0; i < num_cfg_changes; i++) {
