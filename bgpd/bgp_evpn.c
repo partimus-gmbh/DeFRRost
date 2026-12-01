@@ -3051,6 +3051,7 @@ void bgp_evpn_update_type2_route_entry(struct bgp *bgp, struct bgpevpn *vpn,
 	struct ecommunity *macvrf_soo = NULL;
 	uint16_t es_flags;
 	uint8_t evpn_flags;
+	const struct ethaddr *mac = NULL;
 
 	if (CHECK_FLAG(local_pi->flags, BGP_PATH_REMOVED))
 		return;
@@ -3066,9 +3067,9 @@ void bgp_evpn_update_type2_route_entry(struct bgp *bgp, struct bgpevpn *vpn,
 			evpn_type2_path_info_get_ip(local_pi));
 	} else {
 		/* VNI IP -> Global */
-		evpn_type2_prefix_global_copy(
-			&evp, (struct prefix_evpn *)&dest->rn->p,
-			evpn_type2_path_info_get_mac(local_pi), NULL /* ip */);
+		mac = evpn_type2_path_info_get_mac(local_pi);
+		evpn_type2_prefix_global_copy(&evp, (struct prefix_evpn *)&dest->rn->p, mac,
+					      NULL /* ip */);
 	}
 
 	/*
@@ -3121,10 +3122,16 @@ void bgp_evpn_update_type2_route_entry(struct bgp *bgp, struct bgpevpn *vpn,
 			   bgp_attr_get_es_flags(&attr), caller);
 	}
 
-	/* Update the route entry. */
-	route_change = update_evpn_route_entry(
-		bgp, vpn, afi, safi, dest, &attr, NULL /* mac */, NULL /* ip */,
-		0, &pi, 0, seq, true /* setup_sync */, &old_is_sync);
+	/*
+	 * Update the route entry. An address's sync info comes from the ES
+	 * peer's route of the local path's own MAC, the route whose VTEP
+	 * evpn_zebra_install() names: a peer's route that binds the address
+	 * to another MAC is no sync route of this binding. No MAC for a MAC's
+	 * entry, whose peer routes all have it.
+	 */
+	route_change = update_evpn_route_entry(bgp, vpn, afi, safi, dest, &attr, mac,
+					       NULL /* ip */, 0, &pi, 0, seq,
+					       true /* setup_sync */, &old_is_sync);
 
 	assert(pi);
 	attr_new = pi->attr;
