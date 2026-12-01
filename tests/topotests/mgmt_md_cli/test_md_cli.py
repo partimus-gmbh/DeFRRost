@@ -661,9 +661,10 @@ def test_refused_line_stops_script(tgen):
 
 def test_mistyped_switch_stops_script(tgen):
     """vtysh -c stops at an engine switch vtysh itself refuses (a mistyped
-    engine, no engine) and fails: the commit after it does not run."""
+    engine, no engine, words after the engine) and fails: the commit after
+    it does not run."""
     r1 = tgen.gears["r1"]
-    for switch in ("/!legcy-cli", "/!"):
+    for switch in ("/!legcy-cli", "/!", "/!md-cli discard"):
         clear(r1)
         status, out = vtysh_lines(
             r1,
