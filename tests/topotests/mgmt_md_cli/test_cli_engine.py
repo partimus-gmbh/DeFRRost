@@ -343,6 +343,49 @@ def test_reversed_engines(tgen):
     set_engines(r1, None)
 
 
+def test_refused_line_leaves_list(tgen):
+    """A refused cli-engine line in global mode ([md-cli legacy-cli typo],
+    the last value no engine) leaves the candidate's list as it was: unset,
+    and populated in a defined order. A commit of an unrelated edit in the
+    same session then leaves running's list as it was."""
+    r1 = tgen.gears["r1"]
+    show = "vtysh -c 'show mgmt datastore-contents candidate xpath /frr-cli:cli json'"
+    value = "vtysh -c 'show mgmt datastore-contents running xpath %s json'" % (
+        "/frr-test-config:frr-test-config/test-value"
+    )
+    for values in (None, ["legacy-cli", "md-cli"]):
+        set_engines(r1, values)
+        res = terminal(
+            r1,
+            [
+                {"send": "/!md-cli"},
+                {"send": "edit-config global"},
+                {"send": "/configure cli cli-engine [md-cli legacy-cli typo]"},
+                {"shell": show},
+                {"send": "/configure frr-test-config test-value unrelated"},
+                {"send": "commit"},
+                {"shell": value},
+                {"send": "quit-config"},
+            ],
+        )
+        assert "%" in res[2], "the line was taken: " + res[2]
+        cand = json.loads(res[3] or "{}").get("frr-cli:cli", {}).get("cli-engine", [])
+        assert cand == (values or []), "candidate after the refusal: " + res[3]
+        assert "%" not in res[5], res[5]
+        assert "unrelated" in res[6], "the unrelated edit is not committed: " + res[6]
+        assert engines(r1) == (values or []), "running after the commit"
+        md_ok(
+            r1,
+            [
+                "edit-config exclusive",
+                "delete /configure frr-test-config test-value",
+                "commit",
+                "quit-config",
+            ],
+        )
+    set_engines(r1, None)
+
+
 def test_saved_and_restored(tgen):
     "write memory keeps cli-engine in the YANG section, a restart loads it."
     r1 = tgen.gears["r1"]
