@@ -728,10 +728,11 @@ static void fe_session_send_commit_reply(struct mgmt_fe_session_ctx *session, ui
  * A failed implicit commit (one command, or the load of a file's text or
  * YANG section) puts the committing engine's modules of running back over
  * the candidate, wherever it fails: in a backend or before its transaction
- * starts (fe_session_refuse_implicit()).
+ * starts (fe_session_refuse_implicit()). A file load that ends without its
+ * commit does the same (vty_config_node_exit_mgmt()).
  */
-static void fe_commit_put_back(enum mgmt_ds_id src_ds_id, enum mgmt_ds_id dst_ds_id,
-			       enum cli_engine engine)
+void mgmt_fe_commit_put_back(enum mgmt_ds_id src_ds_id, enum mgmt_ds_id dst_ds_id,
+			     enum cli_engine engine)
 {
 	mgmt_ds_copy_engines(mgmt_ds_get_ctx_by_id(mm, src_ds_id),
 			     mgmt_ds_get_nb_config(mgmt_ds_get_ctx_by_id(mm, dst_ds_id)),
@@ -743,7 +744,7 @@ static void fe_session_refuse_implicit(struct mgmt_fe_session_ctx *session,
 				       const struct mgmt_msg_commit *msg)
 {
 	if (msg->unlock && session->ds_locked[msg->source][msg->engine])
-		fe_commit_put_back(msg->source, msg->target, msg->engine);
+		mgmt_fe_commit_put_back(msg->source, msg->target, msg->engine);
 }
 
 int mgmt_fe_send_commit_cfg_reply(uint64_t session_id, uint64_t txn_id, enum mgmt_ds_id src_ds_id,
@@ -793,7 +794,7 @@ int mgmt_fe_send_commit_cfg_reply(uint64_t session_id, uint64_t txn_id, enum mgm
 	 * Currently we use the unlock feedback to identify an implicit commit.
 	 */
 	if (result != MGMTD_SUCCESS && result != MGMTD_NO_CFG_CHANGES && unlock)
-		fe_commit_put_back(src_ds_id, dst_ds_id, engine);
+		mgmt_fe_commit_put_back(src_ds_id, dst_ds_id, engine);
 
 	if (!session)
 		return -ENOENT;
