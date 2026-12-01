@@ -26,6 +26,7 @@ reports every session up and records what it was sent.
 import json
 import os
 import re
+import signal
 import sys
 
 import pytest
@@ -89,14 +90,16 @@ def teardown_module(_mod):
     get_topogen().stop_topology()
 
 
-def _listener_pid():
+def _listener():
+    "r1's data plane listener, held, or None when it does not run."
     router = get_topogen().gears["r1"]
     pid_file = os.path.join(router.gearlogdir, "bfd_dplane_listener.pid")
     try:
         with open(pid_file) as f:
-            return f.read().strip()
+            pid = f.read().strip()
     except FileNotFoundError:
         return None
+    return router.claim_process(pid, "bfd_dplane_listener")
 
 
 def _listener_dump():
@@ -110,8 +113,8 @@ def _listener_dump():
     router = get_topogen().gears["r1"]
     dump_file = os.path.join(router.gearlogdir, "bfd_dplane.data")
 
-    pid = _listener_pid()
-    if pid is None:
+    listener = _listener()
+    if listener is None:
         return None
 
     try:
@@ -119,7 +122,7 @@ def _listener_dump():
     except FileNotFoundError:
         before = 0
 
-    router.run("kill -SIGUSR1 {}".format(pid))
+    router.signal_process(listener, signal.SIGUSR1)
 
     for _ in range(50):
         try:

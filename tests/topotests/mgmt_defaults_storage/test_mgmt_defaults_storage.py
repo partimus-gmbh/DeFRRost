@@ -71,6 +71,7 @@ def be(tgen):
     state = {"p": _start_be_client(r1)}
     yield state
     state["p"].kill()
+    state["p"].wait()
 
 
 def _edit(r1, op, xpath, data=None):

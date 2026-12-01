@@ -18,6 +18,11 @@ from datetime import datetime
 
 from bmp import BMPMsg
 
+sys.path.insert(
+    0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+)
+from munet.ownedproc import OwnedProcess, ns_identity, runs_program  # noqa: E402
+
 # RFC8654 : max packet size is 65535 bytes
 BGP_MAX_SIZE = 65535
 
@@ -45,20 +50,18 @@ def timestamp_print(message, file=sys.stderr):
 
 
 def check_pid(pid):
-    if pid < 0:  # user input error
+    """Whether pid is a bmpserver of our network namespace. A pidfile left
+    behind names a process on the whole machine once its own is reaped."""
+    netns = ns_identity(os.getpid())
+    proc = OwnedProcess.claim(
+        pid,
+        lambda p: ns_identity(p) == netns
+        and runs_program(p, os.path.basename(__file__)),
+    )
+    if proc is None:
         return False
-    if pid == 0:  # all processes
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError as err:
-        if err.errno == errno.EPERM:  # a process we were denied access to
-            return True
-        if err.errno == errno.ESRCH:  # No such process
-            return False
-        # should never happen
-        return False
+    proc.close()
+    return True
 
 
 def savepid():

@@ -16,9 +16,11 @@ import sys
 import os
 import pytest
 import json
+import time
 
 from lib.topogen import Topogen, get_topogen, TopoRouter, topotest
 from lib.topolog import logger
+
 
 def _build_topo(tgen):
     "Simple R1-R2 topology"
@@ -157,16 +159,25 @@ def test_ospf_dscp_basic(tgen):
 
 
 def _capture_ospf_pcap(router, iface, pcap_path):
-    """Run tshark for a short duration to capture OSPF packets"""
+    """Start tshark to capture OSPF packets, return the tshark process,
+    held, for _stop_ospf_capture()"""
     router.cmd(f"rm -f {pcap_path}")
-    router.cmd(f"tshark -i {iface} -w {pcap_path} -f 'proto ospf' >/dev/null 2>&1 &")
+    pid = router.cmd(
+        f"tshark -i {iface} -w {pcap_path} -f 'proto ospf' >/dev/null 2>&1 & echo $!"
+    ).strip()
+    # the background shell has to exec tshark first
+    for _ in range(100):
+        cap = router.claim_process(pid, "tshark")
+        if cap is not None:
+            return cap
+        time.sleep(0.05)
+    assert False, f"tshark did not start on {router.name}:{iface}"
 
 
-def _stop_ospf_capture(router, iface, pcap_path):
-    """Stop tshark capture"""
-    # tshark uses its own process name, so kill by output file
-    router.cmd(f"pkill -f 'tshark -i {iface} -w {pcap_path}' || true")
-    topotest.sleep(1, "Saving Capture")
+def _stop_ospf_capture(cap):
+    """Stop the tshark capture and wait until it has saved the pcap"""
+    cap.stop(timeout=10)
+    cap.close()
 
 
 def _tshark_dscp_and_type(router, pcap_path):
@@ -224,7 +235,7 @@ interface r1-eth0
     pcap = os.path.join(tgen.logdir, "r1-ospf-dscp.pcap")
     logger.info("PCAP DIR: {}".format(pcap))
 
-    _capture_ospf_pcap(r1, "r1-eth0", pcap)
+    cap = _capture_ospf_pcap(r1, "r1-eth0", pcap)
     topotest.sleep(2, "Setup packet capture")
 
     # Force adjacency re-establishment to guarantee DB-Desc/LS-Req/LS-Upd
@@ -235,7 +246,7 @@ interface r1-eth0
     assert _wait_for_neighbors_full("r1"), "R1 did not reach Full after OSPF restart"
     # Allow time for final LS-Ack packets after Full state
     topotest.sleep(2, "Capture remaining LS-Acks")
-    _stop_ospf_capture(r1, "r1-eth0", pcap)
+    _stop_ospf_capture(cap)
 
     tuples = _tshark_dscp_and_type(r1, pcap)
     assert tuples, "No OSPF packets captured on r1-eth0"

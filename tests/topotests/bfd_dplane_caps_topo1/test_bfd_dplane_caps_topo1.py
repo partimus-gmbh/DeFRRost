@@ -26,6 +26,7 @@ records what it was sent.
 import json
 import os
 import re
+import signal
 import sys
 
 import pytest
@@ -77,14 +78,16 @@ def teardown_module(_mod):
     get_topogen().stop_topology()
 
 
-def _listener_pid():
+def _listener():
+    "r1's data plane listener, held, or None when it does not run."
     router = get_topogen().gears["r1"]
     pid_file = os.path.join(router.gearlogdir, "bfd_dplane_listener.pid")
     try:
         with open(pid_file) as f:
-            return f.read().strip()
+            pid = f.read().strip()
     except FileNotFoundError:
         return None
+    return router.claim_process(pid, "bfd_dplane_listener")
 
 
 def _listener_dump():
@@ -96,8 +99,8 @@ def _listener_dump():
     router = get_topogen().gears["r1"]
     dump_file = os.path.join(router.gearlogdir, "bfd_dplane.data")
 
-    pid = _listener_pid()
-    if pid is None:
+    listener = _listener()
+    if listener is None:
         return ""
 
     try:
@@ -105,7 +108,7 @@ def _listener_dump():
     except FileNotFoundError:
         before = 0
 
-    router.run("kill -SIGUSR1 {}".format(pid))
+    router.signal_process(listener, signal.SIGUSR1)
 
     dump = ""
     for _ in range(50):
@@ -228,7 +231,10 @@ def test_withdrawn_capability_takes_the_session_back():
     """
     _skip_on_failure()
 
-    get_topogen().gears["r1"].run("kill -SIGUSR2 {}".format(_listener_pid()))
+    r1 = get_topogen().gears["r1"]
+    assert r1.signal_process(
+        _listener(), signal.SIGUSR2
+    ), "the data plane listener does not run"
 
     _, result = topotest.run_and_expect(_capabilities, "0", count=30, wait=1)
     assert result == "0", "show bfd distributed reports {}".format(result)

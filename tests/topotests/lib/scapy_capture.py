@@ -34,6 +34,9 @@ def _request_stop(signum, frame):
     _stop = True
 
 
+PROGRAM = os.path.basename(os.path.realpath(__file__))
+
+
 def _wait_until(func, timeout_s=15, interval_s=0.25):
     deadline = time.time() + timeout_s
     while time.time() < deadline:
@@ -41,14 +44,6 @@ def _wait_until(func, timeout_s=15, interval_s=0.25):
             return True
         time.sleep(interval_s)
     return bool(func())
-
-
-def _proc_alive(router, pid):
-    out = router.cmd("kill -0 %s 2>/dev/null; echo $?" % pid).strip()
-    try:
-        return int(out.splitlines()[-1]) == 0
-    except (ValueError, IndexError):
-        return False
 
 
 def _file_ready(path):
@@ -67,7 +62,10 @@ def _read_err(router, err_path):
 
 
 def start_capture(router, iface, pcap_path, bpf=None):
-    """Start capturing on router:iface into pcap_path; return the pid.
+    """Start capturing on router:iface into pcap_path; return the capture
+    process for stop_capture(), held (munet.ownedproc): the router shares
+    the PID namespace with every other test, so its number alone would
+    name another process once the capture is reaped.
 
     pcap_path must be visible to both the router and the test, e.g. under
     tgen.logdir.  Returns once the capture socket is open, and fails the
@@ -97,28 +95,34 @@ def start_capture(router, iface, pcap_path, bpf=None):
         router.name,
         pid,
     )
+    # the background shell becomes nohup, then this program
+    held = []
     _wait_until(
-        lambda: _file_ready(ready_path) or not _proc_alive(router, pid),
-        timeout_s=60,
+        lambda: held.append(router.claim_process(pid, PROGRAM)) or held[-1],
+        timeout_s=10,
+        interval_s=0.05,
     )
+    proc = held[-1]
+    if proc is not None:
+        _wait_until(lambda: _file_ready(ready_path) or not proc.running(), timeout_s=60)
     if not _file_ready(ready_path):
-        alive = _proc_alive(router, pid)
-        router.cmd("kill -KILL %s >/dev/null 2>&1 || true" % pid)
+        alive = proc is not None and proc.running()
+        if proc is not None:
+            proc.signal(signal.SIGKILL)
+            proc.close()
         assert False, "scapy capture did not become ready on %s (pid %s, %s): %s" % (
             router.name,
             pid,
             "still running" if alive else "exited",
             _read_err(router, err_path) or "no capture stderr",
         )
-    return pid
+    return proc
 
 
-def stop_capture(router, pid, pcap_path):
+def stop_capture(router, proc, pcap_path):
     """Stop a capture from start_capture() and wait for its pcap file."""
-    router.cmd("kill -TERM %s >/dev/null 2>&1 || true" % pid)
-    if not _wait_until(lambda: not _proc_alive(router, pid), timeout_s=8):
-        router.cmd("kill -KILL %s >/dev/null 2>&1 || true" % pid)
-        _wait_until(lambda: not _proc_alive(router, pid))
+    proc.stop(timeout=8)
+    proc.close()
     if not _wait_until(
         lambda: os.path.exists(pcap_path) and os.path.getsize(pcap_path) >= 24
     ):

@@ -18,6 +18,7 @@ macvlan gw100 anycast), VNI 200 mode 1 (anycast on vlan200).
 
 import json
 import os
+import signal
 import sys
 
 import pytest
@@ -166,7 +167,9 @@ def test_zebra_restart_config_delayed():
     before = len(bgpd_log(leaf1))
 
     kill_router_daemons(tgen, "leaf1", ["zebra"], save_config=False)
-    leaf1.cmd_raises("kill -STOP $(cat /var/run/frr/mgmtd.pid)")
+    mgmtd = leaf1.claim_locked_pidfile("/var/run/frr/mgmtd.pid")
+    assert mgmtd is not None, "mgmtd does not run on leaf1"
+    assert mgmtd.signal(signal.SIGSTOP), "mgmtd on leaf1 exited"
     try:
         start_zebra(leaf1)
 
@@ -184,7 +187,9 @@ def test_zebra_restart_config_delayed():
             wait=1,
         )
     finally:
-        leaf1.cmd_raises("kill -CONT $(cat /var/run/frr/mgmtd.pid)")
+        continued = mgmtd.signal(signal.SIGCONT)
+        mgmtd.close()
+    assert continued, "mgmtd on leaf1 exited while it was stopped"
     expect(check_std, tgen, "leaf1", count=60)
     swept = swept_irb(leaf1, before)
     assert not swept, "IRB routes swept before the configuration: %s" % swept
