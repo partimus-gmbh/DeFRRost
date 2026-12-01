@@ -4,12 +4,17 @@
  * fails leaves the candidate as it was, whole.
  *
  * Each case prints the candidate before, whether the changes failed, and
- * the candidate after them.
+ * the candidate after them. Some cases make the copy of the undo snapshot
+ * fail (lyd_dup_single() below, which takes the place of libyang's for
+ * libfrr, by the name of the top-level node it copies): such a set of
+ * changes must fail before its first edit.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
 #include <zebra.h>
+
+#include <dlfcn.h>
 
 #include "command.h"
 #include "debug.h"
@@ -70,6 +75,27 @@ static const struct frr_yang_module_info *const modules[] = {
 	&frr_test_undo_info,
 };
 
+/* The copy that fails: of the top-level node of frr-test-undo of this name. */
+static const char *dup_fail_name;
+
+LY_ERR lyd_dup_single(const struct lyd_node *node, struct lyd_node *parent, uint32_t options,
+		      struct lyd_node **dup)
+{
+	static LY_ERR (*real)(const struct lyd_node *, struct lyd_node *, uint32_t,
+			      struct lyd_node **);
+
+	if (!real)
+		real = dlsym(RTLD_NEXT, "lyd_dup_single");
+	if (dup_fail_name && !node->parent &&
+	    !strcmp(node->schema->module->name, "frr-test-undo") &&
+	    !strcmp(node->schema->name, dup_fail_name)) {
+		if (dup)
+			*dup = NULL;
+		return LY_EMEM;
+	}
+	return real(node, parent, options, dup);
+}
+
 static struct nb_config *config_parse(const char *json)
 {
 	struct lyd_node *dnode = NULL;
@@ -94,7 +120,8 @@ static char *config_print(const struct nb_config *config)
 
 #define CH(op, x, v) { .xpath = x, .operation = NB_OP_##op, .value = v }
 
-static void run(const char *name, const char *from, struct nb_cfg_change changes[], size_t num)
+static void run(const char *name, const char *from, struct nb_cfg_change changes[], size_t num,
+		const char *fail_copy)
 {
 	struct nb_config *candidate = config_parse(from);
 	char errmsg[BUFSIZ];
@@ -104,8 +131,10 @@ static void run(const char *name, const char *from, struct nb_cfg_change changes
 	before = config_print(candidate);
 	printf("== %s\n   before %s\n", name, before);
 
+	dup_fail_name = fail_copy;
 	nb_candidate_edit_config_changes(candidate, changes, num, NULL, false, errmsg,
 					 sizeof(errmsg), &error);
+	dup_fail_name = NULL;
 
 	after = config_print(candidate);
 	printf("   %s\n", error ? "failed" : "applied");
@@ -143,7 +172,7 @@ int main(int argc, char **argv)
 		};
 
 		run("unqualified leaf-list creates, the last refused, empty list",
-		    "{\"frr-test-undo:b\":{\"s\":\"pending\"}}", c, array_size(c));
+		    "{\"frr-test-undo:b\":{\"s\":\"pending\"}}", c, array_size(c), NULL);
 	}
 	{
 		struct nb_cfg_change c[] = {
@@ -153,7 +182,7 @@ int main(int argc, char **argv)
 
 		run("unqualified leaf-list creates, the last refused, one value",
 		    "{\"frr-test-undo:a\":{\"engine\":[\"y\"]},\"frr-test-undo:b\":{\"s\":\"pending\"}}",
-		    c, array_size(c));
+		    c, array_size(c), NULL);
 	}
 	{
 		struct nb_cfg_change c[] = {
@@ -166,7 +195,7 @@ int main(int argc, char **argv)
 
 		run("a populated ordered leaf-list replaced, the last value refused",
 		    "{\"frr-test-undo:a\":{\"engine\":[\"y\",\"x\"]},\"frr-test-undo:b\":{\"s\":\"pending\"}}",
-		    c, array_size(c));
+		    c, array_size(c), NULL);
 	}
 	{
 		struct nb_cfg_change c[] = {
@@ -175,7 +204,42 @@ int main(int argc, char **argv)
 		};
 
 		run("unqualified leaf-list creates that succeed", "{\"frr-test-undo:a\":{}}", c,
-		    array_size(c));
+		    array_size(c), NULL);
+	}
+
+	/*
+	 * The snapshot cannot be copied: the changes fail before their first
+	 * edit, the pending edit of b stays.
+	 */
+	{
+		struct nb_cfg_change c[] = {
+			CH(MODIFY, "/frr-test-undo:a/s", "new"),
+			CH(MODIFY, "/frr-test-undo:a/n", "typo"),
+		};
+
+		run("the copy of the targeted node fails",
+		    "{\"frr-test-undo:a\":{\"s\":\"old\"},\"frr-test-undo:b\":{\"s\":\"pending\"}}",
+		    c, array_size(c), "a");
+	}
+	{
+		struct nb_cfg_change c[] = {
+			CH(MODIFY, "/frr-test-undo:a/s", "new"),
+			CH(MODIFY, "/frr-test-undo:b/n", "typo"),
+		};
+
+		run("the copy of a later root of the whole tree fails",
+		    "{\"frr-test-undo:a\":{\"s\":\"old\"},\"frr-test-undo:b\":{\"s\":\"pending\"}}",
+		    c, array_size(c), "b");
+	}
+	{
+		struct nb_cfg_change c[] = {
+			CH(MODIFY, "/frr-test-undo:a/s", "new"),
+			CH(MODIFY, "/frr-test-undo:b/n", "7"),
+		};
+
+		run("the copy of a later root fails, the changes would succeed",
+		    "{\"frr-test-undo:a\":{\"s\":\"old\"},\"frr-test-undo:b\":{\"s\":\"pending\"}}",
+		    c, array_size(c), "b");
 	}
 
 	printf("end.\n");
