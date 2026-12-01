@@ -35,6 +35,7 @@ import platform
 import pwd
 import re
 import shlex
+import signal
 import subprocess
 import sys
 from collections import OrderedDict
@@ -689,6 +690,22 @@ class TopoGear(object):
         return self.net.cmd_raises(command, **kwargs)
 
     run = cmd
+
+    def claim_process(self, pid, program):
+        "See munet's Commander.claim_process(): pid, held, if it is ours."
+        return self.net.claim_process(pid, program)
+
+    def claim_pidfile(self, pidfile, program):
+        "See munet's Commander.claim_pidfile()."
+        return self.net.claim_pidfile(pidfile, program)
+
+    def signal_process(self, proc, sig):
+        "See munet's Commander.signal_process()."
+        return self.net.signal_process(proc, sig)
+
+    def signal_pidfile(self, pidfile, program, sig):
+        "See munet's Commander.signal_pidfile()."
+        return self.net.signal_pidfile(pidfile, program, sig)
 
     def popen(self, *params, **kwargs):
         """
@@ -1423,7 +1440,7 @@ class TopoExaBGP(TopoHost):
 
     def stop(self, wait=True, assertOnError=True):
         "Stop ExaBGP peer and kill the daemon"
-        self.run("kill `cat /var/run/exabgp/exabgp.pid`")
+        self.signal_pidfile("/var/run/exabgp/exabgp.pid", "exabgp", signal.SIGTERM)
         return ""
 
 
@@ -1462,7 +1479,7 @@ class TopoBMPCollector(TopoHost):
             )
 
     def stop(self):
-        self.run(f"kill $(cat {self.pid_file}")
+        self.signal_pidfile(self.pid_file, "bmpserver.py", signal.SIGTERM)
         return ""
 
 

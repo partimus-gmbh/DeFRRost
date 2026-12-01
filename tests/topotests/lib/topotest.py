@@ -1867,8 +1867,12 @@ class Router(Node):
         super(Router, self).terminate()
         os.system("chmod -R go+rw " + self.logdir)
 
-    # Return count of running daemons
+    # The running daemons, each held (munet.ownedproc)
     def listDaemons(self):
+        """[(name, OwnedProcess)] of the daemons whose pidfile names a
+        running process of this router. A pidfile whose PID is not (any
+        more) the router's daemon is removed: once the daemon is reaped,
+        any process on the machine may get its number."""
         ret = []
         rc, stdout, _ = self.cmd_status(
             "ls -1 /var/run/%s/*.pid" % self.routertype, warn=False
@@ -1877,25 +1881,17 @@ class Router(Node):
             return ret
         for d in stdout.strip().split("\n"):
             pidfile = d.strip()
-            try:
-                pid = int(self.cmd_raises("cat %s" % pidfile, warn=False).strip())
-                name = os.path.basename(pidfile[:-4])
-
-                # probably not compatible with bsd.
-                rc, _, _ = self.cmd_status("test -d /proc/{}".format(pid), warn=False)
-                if rc:
-                    logger.warning(
-                        "%s: %s exited leaving pidfile %s (%s)",
-                        self.name,
-                        name,
-                        pidfile,
-                        pid,
-                    )
-                    self.cmd("rm -- " + pidfile)
-                else:
-                    ret.append((name, pid))
-            except (subprocess.CalledProcessError, ValueError):
-                pass
+            name = os.path.basename(pidfile[:-4])
+            # ospfd-1 for instance 1 of ospfd
+            program = re.sub(r"-[0-9]+$", "", name)
+            proc = self.claim_pidfile(pidfile, program)
+            if proc is None:
+                logger.warning(
+                    "%s: %s exited leaving pidfile %s", self.name, name, pidfile
+                )
+                self.cmd("rm -f -- " + pidfile)
+            else:
+                ret.append((name, proc))
         return ret
 
     def stopRouter(self, assertOnError=True):
@@ -1912,17 +1908,12 @@ class Router(Node):
             pidfile = "{}/{}/{}.pid".format(self.logdir, self.name, listener)
             try:
                 with open(pidfile) as f:
-                    pid = int(f.read().strip())
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                    logger.debug(
-                        "%s: sent SIGTERM to %s pid %d", self.name, listener, pid
-                    )
-                except OSError:
-                    pass
+                    pid = f.read().strip()
+            except FileNotFoundError:
+                continue
+            if self.signal_process(self.claim_process(pid, listener), signal.SIGTERM):
+                logger.debug("%s: sent SIGTERM to %s pid %s", self.name, listener, pid)
                 time.sleep(0.1)
-            except (FileNotFoundError, ValueError):
-                pass
 
         # Stop Running FRR Daemons
         running = self.listDaemons()
@@ -1941,16 +1932,12 @@ class Router(Node):
 
         names = ", ".join([x[0] for x in ordered])
         logger.info("%s: stopping %s", self.name, names)
-        for name, pid in ordered:
+        for name, proc in ordered:
             logger.debug("{}: sending SIGTERM to {}".format(self.name, name))
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except OSError as err:
-                logger.debug(
-                    "%s: could not kill %s (%s): %s", self.name, name, pid, str(err)
-                )
+            if not proc.signal(signal.SIGTERM):
+                logger.debug("%s: %s exited already", self.name, name)
 
-        running = self.listDaemons()
+        running = [x for x in ordered if x[1].running()]
         if running:
             for _ in range(0, 60):
                 sleep(
@@ -1959,9 +1946,11 @@ class Router(Node):
                         self.name, ", ".join([x[0] for x in running])
                     ),
                 )
-                running = self.listDaemons()
+                running = [x for x in running if x[1].running()]
                 if not running:
                     break
+        # the pidfiles of the daemons that exited
+        self.listDaemons()
 
         if running:
             logger.warning(
@@ -1969,11 +1958,11 @@ class Router(Node):
                 self.name,
                 ", ".join([x[0] for x in running]),
             )
-            for name, pid in running:
+            for name, proc in running:
                 pidfile = "/var/run/{}/{}.pid".format(self.routertype, name)
                 logger.info("%s: killing %s", self.name, name)
-                self.cmd("kill -SIGXCPU %d" % pid)
-                self.cmd("rm -- " + pidfile)
+                proc.signal(signal.SIGXCPU)
+                self.cmd("rm -f -- " + pidfile)
 
             sleep(
                 0.5,
@@ -2868,83 +2857,31 @@ class Router(Node):
 
         return ""
 
-    def pid_exists(self, pid):
-        if pid <= 0:
-            return False
-        try:
-            # If we are not using PID namespaces then we will be a parent of the pid,
-            # otherwise the init process of the PID namespace will have reaped the proc.
-            os.waitpid(pid, os.WNOHANG)
-        except Exception:
-            pass
-
-        rc, o, e = self.cmd_status("kill -0 " + str(pid), warn=False)
-        return rc == 0 or "No such process" not in e
-
     def killRouterDaemons(self, daemons, wait=True, assertOnError=True):
-        # Kill Running FRR
-        # Daemons(user specified daemon only) using SIGKILL
-        rundaemons = self.cmd("ls -1 /var/run/%s/*.pid" % self.routertype)
+        """SIGKILL the daemons named in daemons (with their instances),
+        wait until they exited if wait, and remove their pidfiles. The
+        daemons without a pidfile are returned as not running."""
         errors = ""
-        daemonsNotRunning = []
-        if re.search(r"No such file or directory", rundaemons):
-            return errors
-        for daemon in daemons:
-            if rundaemons is not None and daemon in rundaemons:
-                numRunning = 0
-                dmns = rundaemons.split("\n")
-                # Exclude empty string at end of list
-                for d in dmns[:-1]:
-                    if re.search(r"%s" % daemon, d):
-                        daemonpidfile = d.rstrip()
-                        daemonpid = self.cmd("cat %s" % daemonpidfile).rstrip()
-                        if daemonpid.isdigit() and self.pid_exists(int(daemonpid)):
-                            logger.debug(
-                                "{}: killing {}".format(
-                                    self.name,
-                                    os.path.basename(daemonpidfile.rsplit(".", 1)[0]),
-                                )
-                            )
-                            self.cmd_status("kill -KILL {}".format(daemonpid))
-                            if self.pid_exists(int(daemonpid)):
-                                numRunning += 1
-                        while wait and numRunning > 0:
-                            sleep(
-                                2,
-                                "{}: waiting for {} daemon to be stopped".format(
-                                    self.name, daemon
-                                ),
-                            )
-
-                            # 2nd round of kill if daemons didn't exit
-                            for d in dmns[:-1]:
-                                if re.search(r"%s" % daemon, d):
-                                    daemonpid = self.cmd("cat %s" % d.rstrip()).rstrip()
-                                    if daemonpid.isdigit() and self.pid_exists(
-                                        int(daemonpid)
-                                    ):
-                                        logger.info(
-                                            "{}: killing {}".format(
-                                                self.name,
-                                                os.path.basename(
-                                                    d.rstrip().rsplit(".", 1)[0]
-                                                ),
-                                            )
-                                        )
-                                        self.cmd_status(
-                                            "kill -KILL {}".format(daemonpid)
-                                        )
-                                    if daemonpid.isdigit() and not self.pid_exists(
-                                        int(daemonpid)
-                                    ):
-                                        numRunning -= 1
-                        self.cmd("rm -- {}".format(daemonpidfile))
-                    if wait:
-                        errors = self.checkRouterCores(reportOnce=True)
-                        if assertOnError and len(errors) > 0:
-                            assert "Errors found - details follow:" == 0, errors
-            else:
-                daemonsNotRunning.append(daemon)
+        rc, present, _ = self.cmd_status(
+            "ls -1 /var/run/%s/*.pid" % self.routertype, warn=False
+        )
+        daemonsNotRunning = [d for d in daemons if rc or d not in present]
+        killed = []
+        for name, proc in self.listDaemons():
+            if not any(name == d or name.startswith(d + "-") for d in daemons):
+                continue
+            logger.debug("{}: killing {}".format(self.name, name))
+            proc.signal(signal.SIGKILL)
+            killed.append((name, proc))
+        for name, proc in killed:
+            while wait and not proc.wait(2):
+                logger.info("%s: %s did not exit, killing it again", self.name, name)
+                proc.signal(signal.SIGKILL)
+            self.cmd("rm -f -- /var/run/{}/{}.pid".format(self.routertype, name))
+        if wait and killed:
+            errors = self.checkRouterCores(reportOnce=True)
+            if assertOnError and len(errors) > 0:
+                assert "Errors found - details follow:" == 0, errors
         if len(daemonsNotRunning) > 0:
             errors = errors + "Daemons are not running", daemonsNotRunning
 
