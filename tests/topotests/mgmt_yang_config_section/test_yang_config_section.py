@@ -805,6 +805,118 @@ def test_section_delivery_lost(tgen):
         r1.cmd("rm -rf %s %s %s.yang-rejected" % (sockdir, path, path))
 
 
+# A relay between vtysh and mgmtd's vty socket that logs the first word of
+# every line with the number of its connection. On the first connection it
+# drops vtysh right after the reply to the last of its chunks: it stops
+# reading from vtysh before that reply (a write of vtysh fails from then on)
+# and closes both sides after it. Later connections are relayed as they are.
+RELAY_MGMTD = r"""
+import os, socket, sys
+
+path, upstream, chunks, log = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+if os.path.exists(path):
+    os.unlink(path)
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(path)
+srv.listen(5)
+
+
+def reply(up):
+    buf = b""
+    while True:
+        i = buf.find(b"\0\0\0")
+        if i >= 0 and len(buf) > i + 3:
+            return buf
+        data = up.recv(65536)
+        if not data:
+            return None
+        buf += data
+
+
+nconn = 0
+while True:
+    conn, _ = srv.accept()
+    nconn += 1
+    up = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    up.connect(upstream)
+    buf, seen = b"", 0
+    while True:
+        data = conn.recv(65536)
+        if not data:
+            break
+        buf += data
+        dropped = False
+        while b"\0" in buf:
+            line, buf = buf.split(b"\0", 1)
+            word = line.split(b" ")[0].decode(errors="replace")
+            with open(log, "a") as fh:
+                fh.write("%d %s\n" % (nconn, word))
+            up.sendall(line + b"\0")
+            answer = reply(up)
+            if answer is None:
+                dropped = True
+                break
+            if nconn == 1 and word == "XFRR_yang_section_data":
+                seen += 1
+                if seen == chunks:
+                    conn.shutdown(socket.SHUT_RD)
+                    conn.sendall(answer)
+                    dropped = True
+                    break
+            conn.sendall(answer)
+        if dropped:
+            break
+    conn.close()
+    up.close()
+"""
+
+
+def test_section_load_not_retried(tgen):
+    """mgmtd's connection goes away after the reply to the last chunk of a
+    replacement and before vtysh sends the load: vtysh -f fails and keeps
+    the whole section in the sidecar, no other connection gets a load (its
+    vty has none of the chunks, the empty replacement would clear
+    frr-services), and running keeps T10."""
+    r1 = tgen.gears["r1"]
+    sockdir = "/tmp/relayvty"
+    path = "/tmp/retry.conf"
+    section = json.dumps(big_services(100), indent=2) + "\n"
+    chunks = (len(section.encode()) + 2999) // 3000
+    assert chunks > 2
+    write_file(r1, path, "!\n" + REPLACE_DIVIDER + "\n" + section)
+    script = topotest.get_file(RELAY_MGMTD)
+    r1.cmd("rm -rf %s %s.yang-rejected; mkdir -p %s" % (sockdir, path, sockdir))
+    try:
+        r1.cmd_raises(
+            "setsid python3 %s %s/mgmtd.vty /var/run/frr/mgmtd.vty %d %s/log"
+            " < /dev/null > /dev/null 2>&1 &" % (script, sockdir, chunks, sockdir)
+        )
+        r1.cmd(
+            "for i in $(seq 50); do [ -S %s/mgmtd.vty ] && break; sleep 0.1; done"
+            % sockdir
+        )
+        status, out, err = r1.net.cmd_status(
+            "timeout 60 vtysh --vty_socket %s -f %s" % (sockdir, path), warn=False
+        )
+        log = r1.cmd("cat %s/log" % sockdir)
+        logger.info("relay log:\n%s", log)
+        lines = [line.split() for line in log.splitlines() if line.strip()]
+        data = [w for n, w in lines if n == "1" and w == "XFRR_yang_section_data"]
+        assert len(data) == chunks, (chunks, log)
+        loads = [n for n, w in lines if w == "XFRR_yang_section_load" and n != "1"]
+        assert not loads, "a load went to connection %s:\n%s" % (loads, log)
+        assert status != 0, out + err
+        assert {MODULE: services(r1)} == EXPECTED
+        kept = r1.cmd("cat %s.yang-rejected" % path)
+        assert kept == REPLACE_DIVIDER + "\n" + section, (kept[:200], out + err)
+    finally:
+        r1.cmd("pkill -f '%s %s/mgmtd.vty'" % (script, sockdir))
+        os.unlink(script)
+        r1.cmd("rm -rf %s %s %s.yang-rejected" % (sockdir, path, path))
+        if {MODULE: services(r1)} != EXPECTED:
+            configure(r1, EXPECTED)
+
+
 def test_frr_reload(tgen):
     """frr-reload.py compares the YANG section as data and loads a changed
     one, an object the file no longer has is removed, and a reload of one
