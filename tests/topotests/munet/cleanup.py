@@ -50,16 +50,24 @@ def get_pids_with_env(has_var, has_val=None):
     return result
 
 
-def _reap_zombie_children():
-    """Reap zombie child processes of the current process."""
-    while True:
+def zombie_children():
+    """Our exited children nobody reaped yet, {pid: comm}. Their owners
+    (a Popen, an asyncio transport, a held pidfd) reap them, none piles
+    up while the owners do."""
+    ourpid = os.getpid()
+    found = {}
+    for stat in glob.iglob("/proc/[0-9]*/stat"):
         try:
-            wpid, status = os.waitpid(-1, os.WNOHANG)
-        except ChildProcessError:
-            break
-        if wpid == 0:
-            break
-        logging.debug("Reaped child pid %s status %s", wpid, status)
+            with open(stat, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            continue
+        rest = text[text.rindex(")") + 2 :].split()
+        if rest[0] == "Z" and int(rest[1]) == ourpid:
+            found[int(stat.split("/")[2])] = text[
+                text.index("(") + 1 : text.rindex(")")
+            ]
+    return found
 
 
 def _kill_piddict(pids_by_upid, sig):
@@ -139,7 +147,6 @@ def _cleanup_pids(ours, rundir):
 
     pids_by_upid = _get_pids_by_upid(ours, rundir).items()
     _kill_piddict(pids_by_upid, signal.SIGKILL)
-    _reap_zombie_children()
 
 
 def cleanup_current():
@@ -148,10 +155,11 @@ def cleanup_current():
     Currently this only scans for old processes.
     """
     _cleanup_pids(True, None)
-    # Reap any mutini/nsenter zombies left as direct children of this xdist
-    # worker.  SIGKILL above does not waitpid(); unreaped zombies prevent the
-    # worker process from exiting and block the pytest-xdist controller.
-    _reap_zombie_children()
+    # What is left of our children is their owners' to reap, a zombie
+    # nobody owns goes with this process
+    zombies = zombie_children()
+    if zombies:
+        logging.warning("zombie children at cleanup: %s", zombies)
 
 
 def cleanup_previous(rundir=None):

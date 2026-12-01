@@ -45,6 +45,7 @@ import lib.topolog as topolog
 from lib.micronet import Commander
 from lib.micronet_compat import Mininet
 from lib.topolog import logger
+from munet.cleanup import zombie_children
 from munet.testing.util import pause_test
 
 from lib import topotest
@@ -510,15 +511,11 @@ class Topogen(object):
             logger.info(error)
             logger.info("Exception ignored: switch is already stopped")
 
-        # Reap any mutini/nsenter children left as zombies under this process.
-        while True:
-            try:
-                wpid, status = os.waitpid(-1, os.WNOHANG)
-            except ChildProcessError:
-                break
-            if wpid == 0:
-                break
-            logger.debug("stop_topology: reaped child pid %s status %s", wpid, status)
+        # Each child is reaped by its owner (the node, a Popen of the
+        # test), a zombie left here is one whose owner never waits
+        zombies = zombie_children()
+        if zombies:
+            logger.warning("stop_topology: zombie children: %s", zombies)
 
         if len(errors) > 0:
             logger.error(

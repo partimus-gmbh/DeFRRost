@@ -560,9 +560,8 @@ class Commander:  # pylint: disable=R0904
         pid, the process p runs the command in (p itself, or the child an
         nsenter p forked), by pidfds. Kept on p as p.munet_held, (p's,
         pid's), for async_cleanup_proc(). Hold p right after popen(): its
-        number names it only until it is reaped, and a waitpid(-1) sweep
-        (_reap_zombie_children()) reaps any exited child. A second call
-        adds pid to the held p. Either is None when it was gone."""
+        number names it only until it is reaped. A second call adds pid
+        to the held p. Either is None when it was gone."""
         held = getattr(p, "munet_held", None)
         if held is None:
             wrapper = OwnedProcess.claim(p.pid, child_of(our_pid), f"{self} {p.pid}")
@@ -1260,13 +1259,14 @@ class Commander:  # pylint: disable=R0904
             # parent nsenter to cleanup and exit
             wait_secs = 2
             if isinstance(p, subprocess.Popen):
-                # Popen waits by number, which after a sweep reaped p may
-                # be another child's: reap p through its pidfd instead
+                # reap p through the pidfd it is held by: if anything but
+                # p's owner had reaped it, a wait by number would reach
+                # whatever process has the number now
                 if p.returncode is None and wrapper is not None:
                     try:
                         p.returncode = wrapper.reap()
                     except ChildProcessError:
-                        self.logger.debug("%s: %s reaped by another", self, wrapper)
+                        self.logger.warning("%s: %s reaped by another", self, wrapper)
                         p.returncode = 255
                 o, e = p.communicate(timeout=wait_secs)
             else:
@@ -1290,20 +1290,8 @@ class Commander:  # pylint: disable=R0904
         finally:
             for proc in set(held) - {None}:
                 proc.close()
-            await self._reap_zombie_children()
 
         return None
-
-    async def _reap_zombie_children(self):
-        """Reap any child processes already exited (e.g., mutini after nsenter)."""
-        while True:
-            try:
-                wpid, status = os.waitpid(-1, os.WNOHANG)
-            except ChildProcessError:
-                break
-            if wpid == 0:
-                break
-            self.logger.debug("%s: reaped child pid %s status %s", self, wpid, status)
 
     @staticmethod
     def _cmd_status_input(stdin):
