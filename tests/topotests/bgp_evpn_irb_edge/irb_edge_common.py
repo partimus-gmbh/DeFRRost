@@ -589,21 +589,22 @@ def ping(host, target, vrf=None):
 
 
 def host_speaks(host, leaf, vni, ip, mac, target):
-    """host pings target from ip until a reply comes back, and leaf's zebra
-    has ip as a local neighbor on mac. For a check of a neighbor leaf
-    learned from host earlier: the forced neighbor GC can delete an
+    """host pings target from ip until a reply comes back, at most 5 pings
+    that wait up to 1 s each, and leaf's zebra has ip as a local neighbor
+    on mac. For a check of a neighbor leaf learned from host earlier: the
+    forced neighbor GC can delete an
     unreferenced entry not updated for 5 s when an entry is created while
     the machine's table is above gc_thresh2
     (topotest.neigh_gc_stale_time). The reply shows that target got the
     request and answered ip, which updates a STALE entry and brings back
     one the kernel deleted. A ping without a reply fails: an entry from
     before would pass the check without host having spoken."""
-
-    def replied():
+    for _ in range(5):
         out = host.run("ping -c 1 -W 1 -I %s %s" % (ip, target))
-        return None if " 0% packet loss" in out else out
-
-    expect(replied, count=5)
+        if " 0% packet loss" in out:
+            break
+    else:
+        assert False, "%s: no reply from %s to 5 pings: %s" % (host.name, target, out)
 
     def learned():
         n = zebra_neigh(leaf, vni, ip)
