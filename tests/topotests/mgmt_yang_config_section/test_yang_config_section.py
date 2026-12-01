@@ -1662,6 +1662,63 @@ def test_frr_reload_test_target_not_loaded(tgen):
     assert {MODULE: services(r1)} == EXPECTED
 
 
+# A vtysh for frr-reload's --bindir whose show running-config prints a line
+# that is no command and then far more than a pipe holds. Every other call
+# is the real vtysh.
+BIG_RUNNING = r"""#!/usr/bin/env python3
+import os, sys
+
+args = sys.argv[1:]
+if any(a.startswith("show running-config") for a in args):
+    out = sys.stdout.buffer
+    try:
+        out.write(b"this is no command\n")
+        for _ in range(4096):
+            out.write(b"ip route 192.0.2.0/24 blackhole\n" * 64)
+        out.flush()
+    except BrokenPipeError:
+        os._exit(1)
+    sys.exit(0)
+os.execv(VTYSH, [VTYSH] + args)
+"""
+
+
+def bindir(node, path, script):
+    "A --bindir for frr-reload: script as its vtysh, VTYSH the real one."
+    vtysh = node.cmd_raises("command -v vtysh").strip()
+    node.cmd_raises("mkdir -p %s" % path)
+    write_file(node, path + "/vtysh", script.replace("VTYSH", repr(vtysh)))
+    node.cmd_raises("chmod 0755 %s/vtysh" % path)
+
+
+def test_frr_reload_marker_rejects_early(tgen):
+    """frr-reload ends when vtysh -m refuses a line early in a large running
+    configuration. The marker leaves at that line, and show running-config
+    still has megabytes to write into the pipe between the two: the reload
+    must not wait for it. --test and --test --test-reset fail within the
+    timeout and print no delta, --reload fails and changes nothing."""
+    r1 = tgen.gears["r1"]
+    wrapdir = "/tmp/vtysh-big"
+    path = "/tmp/big-running.conf"
+    try:
+        bindir(r1, wrapdir, BIG_RUNNING)
+        write_file(r1, path, with_section(text_part(r1), EXPECTED))
+        for mode in ("--test", "--test --test-reset", "--reload"):
+            # 124 is the timeout: the reload waited for show running-config
+            status, out, err = r1.net.cmd_status(
+                "timeout 60 %s %s --bindir %s %s" % (RELOAD, mode, wrapdir, path),
+                warn=False,
+            )
+            logger.info("%s: %d\nstdout:\n%sstderr:\n%s", mode, status, out, err)
+            assert status == 1, (mode, status, out + err)
+            if "--test" in mode:
+                assert out == "", (mode, out)
+            assert check_text_config(r1) is None, (mode, check_text_config(r1))
+            assert {MODULE: services(r1)} == EXPECTED, mode
+    finally:
+        r1.cmd("rm -rf %s %s %s.yang-rejected" % (wrapdir, path, path))
+
+
 def test_frr_reload_section_equal_to_running(tgen):
     """A reload sends a section to mgmtd even when it equals running: with
     T31 pending in a global session, the reload of a file with a new route
