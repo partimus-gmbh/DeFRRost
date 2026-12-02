@@ -5944,9 +5944,18 @@ static int process_type3_route(struct peer *peer, afi_t afi, safi_t safi, struct
  * Returns EVPN_NLRI_MALFORMED with err set when the route is malformed. The
  * key of a route with one of the combinations RFC 9136 3.2 forbids can be
  * read: the route held with that key is withdrawn first.
+ *
+ * Two things are kept apart. mp_unreach says which field of the UPDATE the
+ * route stands in, and decides which rules classify it: the combinations
+ * of RFC 9136 3.2 are rules for an announcement. attr says whether the
+ * route is taken (set) or withdrawn (NULL), and is NULL also for an
+ * announcement of an UPDATE that the attributes made a withdrawal. What
+ * the NLRI alone shows, ESI and gateway IP both non-zero, is classified
+ * without attr. The two combinations with the router MAC need the
+ * attributes and are not seen without them.
  */
 static int process_type5_route(struct peer *peer, afi_t afi, safi_t safi, struct attr *attr,
-			       uint8_t *pfx, int psize, uint32_t addpath_id,
+			       bool mp_unreach, uint8_t *pfx, int psize, uint32_t addpath_id,
 			       enum evpn_nlri_pass pass, struct evpn_nlri_error *err)
 {
 	struct prefix_rd prd;
@@ -5985,8 +5994,7 @@ static int process_type5_route(struct peer *peer, afi_t afi, safi_t safi, struct
 	p.prefix.route_type = BGP_EVPN_IP_PREFIX_ROUTE;
 
 	/* Fetch ESI overlay index */
-	if (attr)
-		memcpy(&evpn->eth_s_id, pfx, sizeof(esi_t));
+	memcpy(&evpn->eth_s_id, pfx, sizeof(esi_t));
 	pfx += ESI_BYTES;
 
 	/* Fetch Ethernet Tag. */
@@ -6047,12 +6055,17 @@ static int process_type5_route(struct peer *peer, afi_t afi, safi_t safi, struct
 	 * treat as withdraw" and "The route MUST be treat as withdraw in case
 	 * of an invalid MAC address" (broadcast or multicast).
 	 */
-	if (bgp_evpn_is_esi_valid(&evpn->eth_s_id) && !ipaddr_is_zero(&evpn->gw_ip))
-		invalid = "ESI and gateway IP both non-zero";
-	else if (bgp_evpn_is_esi_valid(&evpn->eth_s_id))
-		evpn->type = OVERLAY_INDEX_ESI;
-	else if (!ipaddr_is_zero(&evpn->gw_ip))
-		evpn->type = OVERLAY_INDEX_GATEWAY_IP;
+	if (!mp_unreach) {
+		bool esi = bgp_evpn_is_esi_valid(&evpn->eth_s_id);
+		bool gw = !ipaddr_is_zero(&evpn->gw_ip);
+
+		if (esi && gw)
+			invalid = "ESI and gateway IP both non-zero";
+		else if (esi)
+			evpn->type = OVERLAY_INDEX_ESI;
+		else if (gw)
+			evpn->type = OVERLAY_INDEX_GATEWAY_IP;
+	}
 	if (attr) {
 		if (is_zero_mac(bgp_attr_get_rmac(attr)) &&
 		    !bgp_evpn_is_esi_valid(&evpn->eth_s_id) && ipaddr_is_zero(&evpn->gw_ip) &&
@@ -7838,8 +7851,8 @@ static int evpn_nlri_walk(struct peer *peer, struct attr *attr, const struct bgp
 			break;
 
 		case BGP_EVPN_IP_PREFIX_ROUTE:
-			ret = process_type5_route(peer, afi, safi, route_attr, pnt, psize,
-						  addpath_id, pass, &err);
+			ret = process_type5_route(peer, afi, safi, route_attr, withdraw, pnt,
+						  psize, addpath_id, pass, &err);
 			break;
 
 		default:
@@ -7869,7 +7882,10 @@ static int evpn_nlri_walk(struct peer *peer, struct attr *attr, const struct bgp
  * route of any of its fields is taken. reach and unreach are its
  * MP_REACH_NLRI and MP_UNREACH_NLRI when they carry EVPN routes bgpd
  * processes, else NULL. attr is NULL when the attributes already made
- * the UPDATE a withdrawal.
+ * the UPDATE a withdrawal. A route is classified by the field it stands
+ * in all the same, MP_REACH_NLRI or MP_UNREACH_NLRI, never by whether attr
+ * is set: an attribute policy (path-attribute treat-as-withdraw) must not
+ * hide a malformed route from the count and from the setting.
  *
  * RFC 7606 section 2 defines treat-as-withdraw for "all contained routes"
  * of the UPDATE and 5.1 has a receiver handle an UPDATE with several of
