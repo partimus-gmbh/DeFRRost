@@ -10600,24 +10600,23 @@ DEFPY(sid_export,
 		.index = sid_idx,
 		.addr = sid_value,
 	};
-	char msg[BGP_CFG_MSG_LEN] = "";
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	enum bgp_cfg_result ret;
 
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 
 	if (no) {
-		ret = bgp_srv6_unicast_sid_export_unset_check(bgp, afi, msg, sizeof(msg));
+		ret = bgp_srv6_unicast_sid_export_unset_check(bgp, afi, &out);
 		if (ret == BGP_CFG_OK)
 			ret = bgp_srv6_unicast_sid_export_unset(bgp, afi);
 	} else {
-		ret = bgp_srv6_unicast_sid_export_set_check(bgp, afi, &sid, !!behavior_dt46, msg,
-							    sizeof(msg));
+		ret = bgp_srv6_unicast_sid_export_set_check(bgp, afi, &sid, !!behavior_dt46, &out);
 		if (ret == BGP_CFG_OK)
 			ret = bgp_srv6_unicast_sid_export_set(bgp, afi, &sid, !!behavior_dt46,
 							      rmap_str);
 	}
 
-	return bgp_cfg_vty_result(vty, ret, msg);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFPY(neighbor_damp,
@@ -10759,14 +10758,24 @@ void bgp_route_distinguisher_update_call(struct bgp *bgp, afi_t afi, bool precon
 	hook_call(bgp_route_distinguisher_update, bgp, afi, preconfig);
 }
 
+/* Print the chunks of out in their order and end out. */
+static void bgp_cfg_vty_out(struct vty *vty, struct bgp_cfg_out *out)
+{
+	const struct bgp_cfg_out_chunk *chunk;
+
+	for (chunk = out->first; chunk; chunk = chunk->next)
+		vty_out(vty, "%s", chunk->text);
+	bgp_cfg_out_fini(out);
+}
+
 /*
  * What a check or a setter of the configuration API said, for the vty: its
- * text and the command result the classic CLI gave for it.
+ * text and the command result the classic CLI gave for it. The last call
+ * of a handler: it ends out, the handler's output.
  */
-int bgp_cfg_vty_result(struct vty *vty, enum bgp_cfg_result ret, const char *msg)
+int bgp_cfg_vty_result(struct vty *vty, enum bgp_cfg_result ret, struct bgp_cfg_out *out)
 {
-	if (msg[0] != '\0')
-		vty_out(vty, "%s", msg);
+	bgp_cfg_vty_out(vty, out);
 
 	switch (ret) {
 	case BGP_CFG_OK:
@@ -10803,7 +10812,7 @@ static afi_t bgp_vty_vpn_afi(struct vty *vty)
  */
 static afi_t vpn_policy_getafi(struct vty *vty, struct bgp *bgp, bool v2vimport)
 {
-	char msg[BGP_CFG_MSG_LEN] = "";
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	enum bgp_cfg_result ret;
 	afi_t afi;
 
@@ -10812,14 +10821,13 @@ static afi_t vpn_policy_getafi(struct vty *vty, struct bgp *bgp, bool v2vimport)
 		return AFI_MAX;
 
 	if (!v2vimport)
-		ret = bgp_vpn_leak_cfg_check(bgp, afi, msg, sizeof(msg));
+		ret = bgp_vpn_leak_cfg_check(bgp, afi, &out);
 	else
-		ret = bgp_vrf_import_cfg_check(bgp, afi, msg, sizeof(msg));
+		ret = bgp_vrf_import_cfg_check(bgp, afi, &out);
 
-	if (ret != BGP_CFG_OK) {
-		vty_out(vty, "%s", msg);
+	bgp_cfg_vty_out(vty, &out);
+	if (ret != BGP_CFG_OK)
 		return AFI_MAX;
-	}
 	return afi;
 }
 
@@ -10834,7 +10842,7 @@ DEFPY (af_rd_vpn_export,
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	struct prefix_rd prd;
-	char msg[BGP_CFG_MSG_LEN] = "";
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	enum bgp_cfg_result ret;
 	afi_t afi;
 	int idx = 0;
@@ -10853,16 +10861,16 @@ DEFPY (af_rd_vpn_export,
 		return CMD_WARNING_CONFIG_FAILED;
 
 	if (yes) {
-		ret = bgp_vpn_rd_export_set_check(bgp, afi, msg, sizeof(msg));
+		ret = bgp_vpn_rd_export_set_check(bgp, afi, &out);
 		if (ret == BGP_CFG_OK)
 			ret = bgp_vpn_rd_export_set(bgp, afi, rd_str, &prd);
 	} else {
-		ret = bgp_vpn_rd_export_unset_check(bgp, afi, msg, sizeof(msg));
+		ret = bgp_vpn_rd_export_unset_check(bgp, afi, &out);
 		if (ret == BGP_CFG_OK)
 			ret = bgp_vpn_rd_export_unset(bgp, afi, rd_str != NULL);
 	}
 
-	return bgp_cfg_vty_result(vty, ret, msg);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 ALIAS (af_rd_vpn_export,
@@ -10885,7 +10893,7 @@ DEFPY(af_label_vpn_export_allocation_mode,
       "Allocate a label per connected next-hop in the VRF\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	char msg[BGP_CFG_MSG_LEN] = "";
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	enum bgp_cfg_result ret;
 	afi_t afi;
 
@@ -10894,17 +10902,16 @@ DEFPY(af_label_vpn_export_allocation_mode,
 		return CMD_WARNING_CONFIG_FAILED;
 
 	if (no) {
-		ret = bgp_vpn_label_export_mode_unset_check(bgp, afi, !!label_per_nh, msg,
-							    sizeof(msg));
+		ret = bgp_vpn_label_export_mode_unset_check(bgp, afi, !!label_per_nh, &out);
 		if (ret == BGP_CFG_OK)
 			ret = bgp_vpn_label_export_mode_unset(bgp, afi);
 	} else {
-		ret = bgp_vpn_label_export_mode_set_check(bgp, afi, msg, sizeof(msg));
+		ret = bgp_vpn_label_export_mode_set_check(bgp, afi, &out);
 		if (ret == BGP_CFG_OK)
 			ret = bgp_vpn_label_export_mode_set(bgp, afi, !!label_per_nh);
 	}
 
-	return bgp_cfg_vty_result(vty, ret, msg);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFPY (af_label_vpn_export,
@@ -10919,7 +10926,7 @@ DEFPY (af_label_vpn_export,
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	mpls_label_t label = (mpls_label_t)label_val;
-	char msg[BGP_CFG_MSG_LEN] = "";
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	enum bgp_cfg_result ret;
 	afi_t afi;
 	int idx = 0;
@@ -10933,17 +10940,16 @@ DEFPY (af_label_vpn_export,
 		return CMD_WARNING_CONFIG_FAILED;
 
 	if (yes) {
-		ret = bgp_vpn_label_export_set_check(bgp, afi, msg, sizeof(msg));
+		ret = bgp_vpn_label_export_set_check(bgp, afi, &out);
 		if (ret == BGP_CFG_OK)
 			ret = bgp_vpn_label_export_set(bgp, afi, !!label_auto, label);
 	} else {
-		ret = bgp_vpn_label_export_unset_check(bgp, afi, !!label_auto, label, msg,
-						       sizeof(msg));
+		ret = bgp_vpn_label_export_unset_check(bgp, afi, !!label_auto, label, &out);
 		if (ret == BGP_CFG_OK)
 			ret = bgp_vpn_label_export_unset(bgp, afi);
 	}
 
-	return bgp_cfg_vty_result(vty, ret, msg);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFPY (af_sid_vpn_export,
@@ -10965,7 +10971,7 @@ DEFPY (af_sid_vpn_export,
 		.index = sid_idx,
 		.addr = sid_value,
 	};
-	char msg[BGP_CFG_MSG_LEN] = "";
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	enum bgp_cfg_result ret;
 	afi_t afi;
 	int idx = 0;
@@ -10975,16 +10981,16 @@ DEFPY (af_sid_vpn_export,
 		return CMD_WARNING_CONFIG_FAILED;
 
 	if (argv_find(argv, argc, "no", &idx)) {
-		ret = bgp_vpn_sid_export_unset_check(bgp, afi, msg, sizeof(msg));
+		ret = bgp_vpn_sid_export_unset_check(bgp, afi, &out);
 		if (ret == BGP_CFG_OK)
 			ret = bgp_vpn_sid_export_unset(bgp, afi);
 	} else {
-		ret = bgp_vpn_sid_export_set_check(bgp, afi, &sid, msg, sizeof(msg));
+		ret = bgp_vpn_sid_export_set_check(bgp, afi, &sid, &out);
 		if (ret == BGP_CFG_OK)
 			ret = bgp_vpn_sid_export_set(bgp, afi, &sid);
 	}
 
-	return bgp_cfg_vty_result(vty, ret, msg);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFPY (bgp_sid_vpn_export,
@@ -11007,18 +11013,18 @@ DEFPY (bgp_sid_vpn_export,
 		.index = sid_idx,
 		.addr = sid_value,
 	};
-	char msg[BGP_CFG_MSG_LEN] = "";
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	enum bgp_cfg_result ret;
 
 	if (no) {
-		ret = bgp_vpn_sid_per_vrf_export_unset(bgp, msg, sizeof(msg));
+		ret = bgp_vpn_sid_per_vrf_export_unset(bgp, &out);
 	} else {
-		ret = bgp_vpn_sid_per_vrf_export_set_check(bgp, &sid, msg, sizeof(msg));
+		ret = bgp_vpn_sid_per_vrf_export_set_check(bgp, &sid, &out);
 		if (ret == BGP_CFG_OK)
 			ret = bgp_vpn_sid_per_vrf_export_set(bgp, &sid);
 	}
 
-	return bgp_cfg_vty_result(vty, ret, msg);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 ALIAS (af_label_vpn_export,
@@ -11049,7 +11055,7 @@ DEFPY (af_nexthop_vpn_export,
        "IPv6 prefix\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	char msg[BGP_CFG_MSG_LEN] = "";
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	enum bgp_cfg_result ret;
 	afi_t afi;
 	struct prefix p;
@@ -11068,16 +11074,16 @@ DEFPY (af_nexthop_vpn_export,
 		return CMD_WARNING_CONFIG_FAILED;
 
 	if (!no) {
-		ret = bgp_vpn_nexthop_export_set_check(bgp, afi, msg, sizeof(msg));
+		ret = bgp_vpn_nexthop_export_set_check(bgp, afi, &out);
 		if (ret == BGP_CFG_OK)
 			ret = bgp_vpn_nexthop_export_set(bgp, afi, &p);
 	} else {
-		ret = bgp_vpn_nexthop_export_unset_check(bgp, afi, msg, sizeof(msg));
+		ret = bgp_vpn_nexthop_export_unset_check(bgp, afi, &out);
 		if (ret == BGP_CFG_OK)
 			ret = bgp_vpn_nexthop_export_unset(bgp, afi);
 	}
 
-	return bgp_cfg_vty_result(vty, ret, msg);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 static int vpn_policy_getdirs(struct vty *vty, const char *dstr, int *dodir)

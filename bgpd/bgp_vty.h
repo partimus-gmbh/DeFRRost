@@ -162,7 +162,7 @@ extern void community_alias_vty(void);
 extern const char *get_afi_safi_str(afi_t afi, safi_t safi, bool for_json);
 extern void bgp_snmp_update_last_changed_call(struct bgp *bgp);
 extern void bgp_route_distinguisher_update_call(struct bgp *bgp, afi_t afi, bool preconfig);
-extern int bgp_cfg_vty_result(struct vty *vty, enum bgp_cfg_result ret, const char *msg);
+extern int bgp_cfg_vty_result(struct vty *vty, enum bgp_cfg_result ret, struct bgp_cfg_out *out);
 extern int bgp_get_vty(struct bgp **bgp, as_t *as, const char *name,
 		       enum bgp_instance_type inst_type, const char *as_pretty,
 		       enum asnotation_mode asnotation);

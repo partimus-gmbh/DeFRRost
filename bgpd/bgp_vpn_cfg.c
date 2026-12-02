@@ -24,34 +24,34 @@
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_zebra.h"
 
-enum bgp_cfg_result bgp_vpn_leak_cfg_check(const struct bgp *bgp, afi_t afi, char *msg,
-					   size_t msg_len)
+enum bgp_cfg_result bgp_vpn_leak_cfg_check(const struct bgp *bgp, afi_t afi,
+					   struct bgp_cfg_out *out)
 {
 	if (CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_IMPORT) ||
 	    CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_EXPORT)) {
-		bgp_cfg_msg(msg, msg_len,
-			    "%% error: Please unconfigure import vrf commands before using vpn commands\n");
+		bgp_cfg_out_add(out,
+				"%% error: Please unconfigure import vrf commands before using vpn commands\n");
 		return BGP_CFG_REFUSED;
 	}
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_vrf_import_cfg_check(const struct bgp *bgp, afi_t afi, char *msg,
-					     size_t msg_len)
+enum bgp_cfg_result bgp_vrf_import_cfg_check(const struct bgp *bgp, afi_t afi,
+					     struct bgp_cfg_out *out)
 {
 	if (CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT) ||
 	    CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT)) {
-		bgp_cfg_msg(msg, msg_len,
-			    "%% error: Please unconfigure vpn to vrf commands before using import vrf commands\n");
+		bgp_cfg_out_add(out,
+				"%% error: Please unconfigure vpn to vrf commands before using import vrf commands\n");
 		return BGP_CFG_REFUSED;
 	}
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_vpn_rd_export_set_check(const struct bgp *bgp, afi_t afi, char *msg,
-						size_t msg_len)
+enum bgp_cfg_result bgp_vpn_rd_export_set_check(const struct bgp *bgp, afi_t afi,
+						struct bgp_cfg_out *out)
 {
-	return bgp_vpn_leak_cfg_check(bgp, afi, msg, msg_len);
+	return bgp_vpn_leak_cfg_check(bgp, afi, out);
 }
 
 enum bgp_cfg_result bgp_vpn_rd_export_set(struct bgp *bgp, afi_t afi, const char *rd_str,
@@ -82,10 +82,10 @@ enum bgp_cfg_result bgp_vpn_rd_export_set(struct bgp *bgp, afi_t afi, const char
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_vpn_rd_export_unset_check(const struct bgp *bgp, afi_t afi, char *msg,
-						  size_t msg_len)
+enum bgp_cfg_result bgp_vpn_rd_export_unset_check(const struct bgp *bgp, afi_t afi,
+						  struct bgp_cfg_out *out)
 {
-	return bgp_vpn_leak_cfg_check(bgp, afi, msg, msg_len);
+	return bgp_vpn_leak_cfg_check(bgp, afi, out);
 }
 
 enum bgp_cfg_result bgp_vpn_rd_export_unset(struct bgp *bgp, afi_t afi, bool rd_given)
@@ -112,9 +112,9 @@ enum bgp_cfg_result bgp_vpn_rd_export_unset(struct bgp *bgp, afi_t afi, bool rd_
 }
 
 enum bgp_cfg_result bgp_vpn_label_export_mode_set_check(const struct bgp *bgp, afi_t afi,
-							char *msg, size_t msg_len)
+							struct bgp_cfg_out *out)
 {
-	return bgp_vpn_leak_cfg_check(bgp, afi, msg, msg_len);
+	return bgp_vpn_leak_cfg_check(bgp, afi, out);
 }
 
 static void bgp_vpn_label_export_mode_apply(struct bgp *bgp, afi_t afi, bool per_nexthop)
@@ -149,10 +149,9 @@ enum bgp_cfg_result bgp_vpn_label_export_mode_set(struct bgp *bgp, afi_t afi, bo
 }
 
 enum bgp_cfg_result bgp_vpn_label_export_mode_unset_check(const struct bgp *bgp, afi_t afi,
-							  bool per_nexthop, char *msg,
-							  size_t msg_len)
+							  bool per_nexthop, struct bgp_cfg_out *out)
 {
-	enum bgp_cfg_result ret = bgp_vpn_leak_cfg_check(bgp, afi, msg, msg_len);
+	enum bgp_cfg_result ret = bgp_vpn_leak_cfg_check(bgp, afi, out);
 	bool old_per_nexthop = !!CHECK_FLAG(bgp->vpn_policy[afi].flags,
 					    BGP_VPN_POLICY_TOVPN_LABEL_PER_NEXTHOP);
 
@@ -171,10 +170,10 @@ enum bgp_cfg_result bgp_vpn_label_export_mode_unset(struct bgp *bgp, afi_t afi)
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_vpn_label_export_set_check(const struct bgp *bgp, afi_t afi, char *msg,
-						   size_t msg_len)
+enum bgp_cfg_result bgp_vpn_label_export_set_check(const struct bgp *bgp, afi_t afi,
+						   struct bgp_cfg_out *out)
 {
-	return bgp_vpn_leak_cfg_check(bgp, afi, msg, msg_len);
+	return bgp_vpn_leak_cfg_check(bgp, afi, out);
 }
 
 /* Give back the label of the address family, the manual or the automatic one. */
@@ -228,9 +227,9 @@ enum bgp_cfg_result bgp_vpn_label_export_set(struct bgp *bgp, afi_t afi, bool la
 
 enum bgp_cfg_result bgp_vpn_label_export_unset_check(const struct bgp *bgp, afi_t afi,
 						     bool label_auto, mpls_label_t label,
-						     char *msg, size_t msg_len)
+						     struct bgp_cfg_out *out)
 {
-	enum bgp_cfg_result ret = bgp_vpn_leak_cfg_check(bgp, afi, msg, msg_len);
+	enum bgp_cfg_result ret = bgp_vpn_leak_cfg_check(bgp, afi, out);
 
 	if (ret != BGP_CFG_OK)
 		return ret;
@@ -261,22 +260,22 @@ enum bgp_cfg_result bgp_vpn_label_export_unset(struct bgp *bgp, afi_t afi)
 /* The mode a SID is configured in differs from the one asked for. */
 static enum bgp_cfg_result bgp_sid_alloc_mode_check(const struct bgp_sid_alloc *sid,
 						    bool has_index, bool has_explicit,
-						    bool has_auto, char *msg, size_t msg_len)
+						    bool has_auto, struct bgp_cfg_out *out)
 {
 	/*
 	 * mode change between sid_idx and sid_auto isn't supported.
 	 * user must negate sid vpn export when they want to change the mode
 	 */
 	if (sid->mode != BGP_SID_ALLOC_INDEX && has_index) {
-		bgp_cfg_msg(msg, msg_len, "it's already configured as idx-mode.\n");
+		bgp_cfg_out_add(out, "it's already configured as idx-mode.\n");
 		return BGP_CFG_REFUSED;
 	}
 	if (sid->mode != BGP_SID_ALLOC_EXPLICIT && has_explicit) {
-		bgp_cfg_msg(msg, msg_len, "it's already configured as explicit-mode.\n");
+		bgp_cfg_out_add(out, "it's already configured as explicit-mode.\n");
 		return BGP_CFG_REFUSED;
 	}
 	if (sid->mode != BGP_SID_ALLOC_AUTO && has_auto) {
-		bgp_cfg_msg(msg, msg_len, "it's already configured as auto-mode.\n");
+		bgp_cfg_out_add(out, "it's already configured as auto-mode.\n");
 		return BGP_CFG_REFUSED;
 	}
 	return BGP_CFG_OK;
@@ -294,25 +293,24 @@ static bool bgp_vpn_sid_export_is_set(const struct bgp *bgp, afi_t afi,
 }
 
 enum bgp_cfg_result bgp_vpn_sid_export_set_check(const struct bgp *bgp, afi_t afi,
-						 const struct bgp_sid_alloc *sid, char *msg,
-						 size_t msg_len)
+						 const struct bgp_sid_alloc *sid,
+						 struct bgp_cfg_out *out)
 {
-	enum bgp_cfg_result ret = bgp_vpn_leak_cfg_check(bgp, afi, msg, msg_len);
+	enum bgp_cfg_result ret = bgp_vpn_leak_cfg_check(bgp, afi, out);
 
 	if (ret != BGP_CFG_OK)
 		return ret;
 
 	if (is_srv6_vpn_vrf_enabled(bgp)) {
-		bgp_cfg_msg(msg, msg_len,
-			    "sid vpn per-vrf sid and per-af sid are mutually exclusive\n"
-			    "Failed: per-vrf sid is configured. Remove per-vrf sid before configuring per-af sid\n");
+		bgp_cfg_out_add(out,
+				"sid vpn per-vrf sid and per-af sid are mutually exclusive\n"
+				"Failed: per-vrf sid is configured. Remove per-vrf sid before configuring per-af sid\n");
 		return BGP_CFG_REFUSED;
 	}
 
 	if (is_srv6_unicast_enabled(bgp, afi)) {
-		bgp_cfg_msg(msg, msg_len,
-			    "sid export is configured on unicast\n"
-			    "Remove it before configuring sid vpn");
+		bgp_cfg_out_add(out, "sid export is configured on unicast\n"
+				     "Remove it before configuring sid vpn");
 		return BGP_CFG_REFUSED;
 	}
 
@@ -325,7 +323,7 @@ enum bgp_cfg_result bgp_vpn_sid_export_set_check(const struct bgp *bgp, afi_t af
 						   BGP_VPN_POLICY_TOVPN_SID_EXPLICIT),
 					CHECK_FLAG(bgp->vpn_policy[afi].flags,
 						   BGP_VPN_POLICY_TOVPN_SID_AUTO),
-					msg, msg_len);
+					out);
 }
 
 enum bgp_cfg_result bgp_vpn_sid_export_set(struct bgp *bgp, afi_t afi,
@@ -372,10 +370,10 @@ enum bgp_cfg_result bgp_vpn_sid_export_set(struct bgp *bgp, afi_t afi,
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_vpn_sid_export_unset_check(const struct bgp *bgp, afi_t afi, char *msg,
-						   size_t msg_len)
+enum bgp_cfg_result bgp_vpn_sid_export_unset_check(const struct bgp *bgp, afi_t afi,
+						   struct bgp_cfg_out *out)
 {
-	return bgp_vpn_leak_cfg_check(bgp, afi, msg, msg_len);
+	return bgp_vpn_leak_cfg_check(bgp, afi, out);
 }
 
 enum bgp_cfg_result bgp_vpn_sid_export_unset(struct bgp *bgp, afi_t afi)
@@ -397,20 +395,19 @@ enum bgp_cfg_result bgp_vpn_sid_export_unset(struct bgp *bgp, afi_t afi)
 }
 
 /* The SID of the other kinds that excludes a per-VRF SID. */
-static enum bgp_cfg_result bgp_vpn_sid_per_vrf_exclusion_check(const struct bgp *bgp, char *msg,
-							       size_t msg_len)
+static enum bgp_cfg_result bgp_vpn_sid_per_vrf_exclusion_check(const struct bgp *bgp,
+							       struct bgp_cfg_out *out)
 {
 	if (is_srv6_vpn_afi_enabled(bgp, AFI_IP) || is_srv6_vpn_afi_enabled(bgp, AFI_IP6)) {
-		bgp_cfg_msg(msg, msg_len,
-			    "per-vrf sid and per-af sid are mutually exclusive\n"
-			    "Failed: per-af sid is configured. Remove per-af sid before configuring per-vrf sid\n");
+		bgp_cfg_out_add(out,
+				"per-vrf sid and per-af sid are mutually exclusive\n"
+				"Failed: per-af sid is configured. Remove per-af sid before configuring per-vrf sid\n");
 		return BGP_CFG_REFUSED;
 	}
 
 	if (is_srv6_unicast_enabled(bgp, AFI_IP) || is_srv6_unicast_enabled(bgp, AFI_IP6)) {
-		bgp_cfg_msg(msg, msg_len,
-			    "sid export is configured on unicast\n"
-			    "Remove it before configuring sid vpn");
+		bgp_cfg_out_add(out, "sid export is configured on unicast\n"
+				     "Remove it before configuring sid vpn");
 		return BGP_CFG_REFUSED;
 	}
 	return BGP_CFG_OK;
@@ -428,9 +425,9 @@ static bool bgp_vpn_sid_per_vrf_export_is_set(const struct bgp *bgp,
 
 enum bgp_cfg_result bgp_vpn_sid_per_vrf_export_set_check(const struct bgp *bgp,
 							 const struct bgp_sid_alloc *sid,
-							 char *msg, size_t msg_len)
+							 struct bgp_cfg_out *out)
 {
-	enum bgp_cfg_result ret = bgp_vpn_sid_per_vrf_exclusion_check(bgp, msg, msg_len);
+	enum bgp_cfg_result ret = bgp_vpn_sid_per_vrf_exclusion_check(bgp, out);
 
 	if (ret != BGP_CFG_OK)
 		return ret;
@@ -441,8 +438,7 @@ enum bgp_cfg_result bgp_vpn_sid_per_vrf_export_set_check(const struct bgp *bgp,
 
 	return bgp_sid_alloc_mode_check(sid, bgp->tovpn_sid_index != 0,
 					CHECK_FLAG(bgp->vrf_flags, BGP_VRF_TOVPN_SID_EXPLICIT),
-					CHECK_FLAG(bgp->vrf_flags, BGP_VRF_TOVPN_SID_AUTO), msg,
-					msg_len);
+					CHECK_FLAG(bgp->vrf_flags, BGP_VRF_TOVPN_SID_AUTO), out);
 }
 
 /* sid: NULL to only take the routes back and export them again. */
@@ -491,7 +487,7 @@ enum bgp_cfg_result bgp_vpn_sid_per_vrf_export_set(struct bgp *bgp, const struct
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_vpn_sid_per_vrf_export_unset(struct bgp *bgp, char *msg, size_t msg_len)
+enum bgp_cfg_result bgp_vpn_sid_per_vrf_export_unset(struct bgp *bgp, struct bgp_cfg_out *out)
 {
 	enum bgp_cfg_result ret;
 
@@ -504,7 +500,7 @@ enum bgp_cfg_result bgp_vpn_sid_per_vrf_export_unset(struct bgp *bgp, char *msg,
 	UNSET_FLAG(bgp->vrf_flags, BGP_VRF_TOVPN_SID_EXPLICIT);
 
 	/* As the classic handler: the exclusions are looked at after the change. */
-	ret = bgp_vpn_sid_per_vrf_exclusion_check(bgp, msg, msg_len);
+	ret = bgp_vpn_sid_per_vrf_exclusion_check(bgp, out);
 	if (ret != BGP_CFG_OK)
 		return ret;
 
@@ -514,25 +510,25 @@ enum bgp_cfg_result bgp_vpn_sid_per_vrf_export_unset(struct bgp *bgp, char *msg,
 
 /* What excludes a unicast SID, for the set and the unset alike. */
 static enum bgp_cfg_result bgp_srv6_unicast_sid_exclusion_check(const struct bgp *bgp, afi_t afi,
-								char *msg, size_t msg_len)
+								struct bgp_cfg_out *out)
 {
 	if (bgp->inst_type != BGP_INSTANCE_TYPE_DEFAULT) {
-		bgp_cfg_msg(msg, msg_len,
-			    "SRv6 unicast is only supported on the default BGP instance\n");
+		bgp_cfg_out_add(out,
+				"SRv6 unicast is only supported on the default BGP instance\n");
 		return BGP_CFG_REFUSED;
 	}
 
 	if (is_srv6_vpn_afi_enabled(bgp, afi)) {
-		bgp_cfg_msg(msg, msg_len,
-			    "sid vpn per afi is configured.\n"
-			    "Remove it first before configuring encapsulation SRv6 over default vrf");
+		bgp_cfg_out_add(out,
+				"sid vpn per afi is configured.\n"
+				"Remove it first before configuring encapsulation SRv6 over default vrf");
 		return BGP_CFG_REFUSED;
 	}
 
 	if (is_srv6_vpn_vrf_enabled(bgp)) {
-		bgp_cfg_msg(msg, msg_len,
-			    "sid vpn per-vrf is configured.\n"
-			    "Remove it first before configuring encapsulation SRv6 over default vrf.\n");
+		bgp_cfg_out_add(out,
+				"sid vpn per-vrf is configured.\n"
+				"Remove it first before configuring encapsulation SRv6 over default vrf.\n");
 		return BGP_CFG_REFUSED;
 	}
 	return BGP_CFG_OK;
@@ -549,9 +545,9 @@ static bool bgp_srv6_unicast_sid_export_is_set(const struct bgp *bgp, afi_t afi,
 
 enum bgp_cfg_result bgp_srv6_unicast_sid_export_set_check(const struct bgp *bgp, afi_t afi,
 							  const struct bgp_sid_alloc *sid,
-							  bool dt46, char *msg, size_t msg_len)
+							  bool dt46, struct bgp_cfg_out *out)
 {
-	enum bgp_cfg_result ret = bgp_srv6_unicast_sid_exclusion_check(bgp, afi, msg, msg_len);
+	enum bgp_cfg_result ret = bgp_srv6_unicast_sid_exclusion_check(bgp, afi, out);
 	afi_t other_afi = (afi == AFI_IP) ? AFI_IP6 : AFI_IP;
 
 	if (ret != BGP_CFG_OK)
@@ -561,8 +557,8 @@ enum bgp_cfg_result bgp_srv6_unicast_sid_export_set_check(const struct bgp *bgp,
 	if (bgp_srv6_unicast_sid_export_is_set(bgp, afi, sid)) {
 		if (dt46 !=
 		    !!CHECK_FLAG(bgp->srv6_unicast[afi].flags, SRV6_POLICY_FLAG_BEHAVIOR_DT46)) {
-			bgp_cfg_msg(msg, msg_len,
-				    "%% SID export is already configured. Unconfigure it first to reconfigure with a different behavior.\n");
+			bgp_cfg_out_add(out,
+					"%% SID export is already configured. Unconfigure it first to reconfigure with a different behavior.\n");
 			return BGP_CFG_REFUSED;
 		}
 		return BGP_CFG_OK;
@@ -572,7 +568,7 @@ enum bgp_cfg_result bgp_srv6_unicast_sid_export_set_check(const struct bgp *bgp,
 				       bgp->srv6_unicast[afi].sid_explicit != NULL,
 				       CHECK_FLAG(bgp->srv6_unicast[afi].flags,
 						  SRV6_POLICY_FLAG_SID_AUTO),
-				       msg, msg_len);
+				       out);
 	if (ret != BGP_CFG_OK)
 		return ret;
 
@@ -585,25 +581,25 @@ enum bgp_cfg_result bgp_srv6_unicast_sid_export_set_check(const struct bgp *bgp,
 		if ((sid->mode == BGP_SID_ALLOC_AUTO) != other_auto ||
 		    (sid->mode == BGP_SID_ALLOC_INDEX) != (other_index != 0) ||
 		    (sid->mode == BGP_SID_ALLOC_EXPLICIT) != other_explicit) {
-			bgp_cfg_msg(msg, msg_len,
-				    "%% DT46 sid export mode mismatch with %s unicast. Both address families must use the same mode (auto/index/explicit).\n",
-				    afi2str(other_afi));
+			bgp_cfg_out_add(out,
+					"%% DT46 sid export mode mismatch with %s unicast. Both address families must use the same mode (auto/index/explicit).\n",
+					afi2str(other_afi));
 			return BGP_CFG_REFUSED;
 		}
 
 		if (sid->mode == BGP_SID_ALLOC_INDEX && sid->index != other_index) {
-			bgp_cfg_msg(msg, msg_len,
-				    "%% DT46 sid index mismatch with %s unicast (configured as %u). Both address families must use the same index.\n",
-				    afi2str(other_afi), other_index);
+			bgp_cfg_out_add(out,
+					"%% DT46 sid index mismatch with %s unicast (configured as %u). Both address families must use the same index.\n",
+					afi2str(other_afi), other_index);
 			return BGP_CFG_REFUSED;
 		}
 
 		if (sid->mode == BGP_SID_ALLOC_EXPLICIT &&
 		    bgp->srv6_unicast[other_afi].sid_explicit &&
 		    !IPV6_ADDR_SAME(&sid->addr, bgp->srv6_unicast[other_afi].sid_explicit)) {
-			bgp_cfg_msg(msg, msg_len,
-				    "%% DT46 explicit SID value mismatch with %s unicast. Both address families must use the same SID value.\n",
-				    afi2str(other_afi));
+			bgp_cfg_out_add(out,
+					"%% DT46 explicit SID value mismatch with %s unicast. Both address families must use the same SID value.\n",
+					afi2str(other_afi));
 			return BGP_CFG_REFUSED;
 		}
 	}
@@ -672,9 +668,9 @@ enum bgp_cfg_result bgp_srv6_unicast_sid_export_set(struct bgp *bgp, afi_t afi,
 }
 
 enum bgp_cfg_result bgp_srv6_unicast_sid_export_unset_check(const struct bgp *bgp, afi_t afi,
-							    char *msg, size_t msg_len)
+							    struct bgp_cfg_out *out)
 {
-	return bgp_srv6_unicast_sid_exclusion_check(bgp, afi, msg, msg_len);
+	return bgp_srv6_unicast_sid_exclusion_check(bgp, afi, out);
 }
 
 enum bgp_cfg_result bgp_srv6_unicast_sid_export_unset(struct bgp *bgp, afi_t afi)
@@ -701,10 +697,10 @@ enum bgp_cfg_result bgp_srv6_unicast_sid_export_unset(struct bgp *bgp, afi_t afi
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_vpn_nexthop_export_set_check(const struct bgp *bgp, afi_t afi, char *msg,
-						     size_t msg_len)
+enum bgp_cfg_result bgp_vpn_nexthop_export_set_check(const struct bgp *bgp, afi_t afi,
+						     struct bgp_cfg_out *out)
 {
-	return bgp_vpn_leak_cfg_check(bgp, afi, msg, msg_len);
+	return bgp_vpn_leak_cfg_check(bgp, afi, out);
 }
 
 enum bgp_cfg_result bgp_vpn_nexthop_export_set(struct bgp *bgp, afi_t afi,
@@ -724,10 +720,10 @@ enum bgp_cfg_result bgp_vpn_nexthop_export_set(struct bgp *bgp, afi_t afi,
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_vpn_nexthop_export_unset_check(const struct bgp *bgp, afi_t afi, char *msg,
-						       size_t msg_len)
+enum bgp_cfg_result bgp_vpn_nexthop_export_unset_check(const struct bgp *bgp, afi_t afi,
+						       struct bgp_cfg_out *out)
 {
-	return bgp_vpn_leak_cfg_check(bgp, afi, msg, msg_len);
+	return bgp_vpn_leak_cfg_check(bgp, afi, out);
 }
 
 enum bgp_cfg_result bgp_vpn_nexthop_export_unset(struct bgp *bgp, afi_t afi)

@@ -14,9 +14,6 @@
 
 #include "compiler.h"
 
-/* Room for the longest text a check or a setter returns. */
-#define BGP_CFG_MSG_LEN 256
-
 /*
  * What a check or a setter says. Anything but BGP_CFG_OK is a refusal.
  * The classic CLI handlers returned three different codes for a refusal,
@@ -34,10 +31,34 @@ enum bgp_cfg_result {
 };
 
 /*
- * Write the text of a refusal, or a note of an accepted change, for the
- * caller to show: the bytes the classic CLI prints, with their newline.
- * msg may be NULL for a caller that shows nothing.
+ * What a check or a setter has to tell: the text of a refusal, or the
+ * notes of an accepted change, as the bytes the classic CLI prints, with
+ * their newlines. An ordered list of text chunks that grows, so that
+ * neither the number of texts nor the length of one has a bound.
+ *
+ * The caller owns it: it declares the output with BGP_CFG_OUT_INIT and
+ * ends it with bgp_cfg_out_fini() after showing the chunks in order. A
+ * check or a setter only appends. An output that got no chunk says
+ * nothing, there is no text left from an earlier call in it.
  */
-extern void bgp_cfg_msg(char *msg, size_t msg_len, const char *fmt, ...) PRINTFRR(3, 4);
+struct bgp_cfg_out_chunk {
+	struct bgp_cfg_out_chunk *next;
+	size_t len;
+	/* len bytes and a terminating NUL */
+	char text[];
+};
+
+struct bgp_cfg_out {
+	struct bgp_cfg_out_chunk *first;
+	struct bgp_cfg_out_chunk *last;
+};
+
+/* The empty output, for the declaration of every output. Holds no memory. */
+#define BGP_CFG_OUT_INIT { .first = NULL, .last = NULL }
+
+/* Free the chunks of out. out is empty afterwards and can be used again. */
+extern void bgp_cfg_out_fini(struct bgp_cfg_out *out);
+/* Append one chunk of any length behind the chunks out has. */
+extern void bgp_cfg_out_add(struct bgp_cfg_out *out, const char *fmt, ...) PRINTFRR(2, 3);
 
 #endif /* _FRR_BGP_CFG_H */
