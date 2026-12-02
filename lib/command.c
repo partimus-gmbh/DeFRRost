@@ -1370,9 +1370,10 @@ int config_text_from_file(struct vty *vty, FILE *fp, unsigned int *line_num, boo
 	/*
 	 * fgets() ends the loop on a read error as at the end of the file.
 	 * The daemons read their files at the start without a look at the
-	 * result, so the error is logged here. The lines before the error
-	 * were executed and stay, a "no" line among them has removed its
-	 * configuration.
+	 * result, so the error is logged here. It does not roll back what
+	 * was applied, and a "no" line that was applied has removed its
+	 * configuration. A line that waits in a batch (mgmtd reads its
+	 * startup files that way) still depends on the commit of that batch.
 	 */
 	if (ferror(fp)) {
 		flog_err_sys(EC_LIB_SYSTEM_CALL,

@@ -339,11 +339,18 @@ commit fails), the text part stays applied and the section is saved to
 cannot lose it. vtysh prints where it saved it, mgmtd logs it. A file with a
 section fails the same way when mgmtd does not run.
 
-``vtysh -f`` and the startup loaders apply the text while they read it, line
+``vtysh -f`` and the startup loaders hand the text on while they read it, line
 by line, and not as one transaction. When the file cannot be read to its end,
-the load fails and the lines read until then stay applied. A ``no`` line
-among them has removed its configuration by then, so a load that failed this
-way can leave less configuration than there was before, not only more.
+the load fails, and the read error does not roll back the changes that were
+applied by then. A ``no`` line that was applied has removed its
+configuration, so a load that failed this way can leave less configuration
+than there was before, not only more. A line that was read is not applied for
+that alone: a line that waits in a batch still depends on the commit of that
+batch, which comes after the error as it comes at the end of a file, and
+which applies none of its lines when it is refused. mgmtd keeps every line it
+takes from vtysh for one commit. A classic daemon behind vtysh, and mgmtd
+reading its own startup files, collect the lines of commands that change
+YANG-modelled configuration and commit them in batches.
 ``frr-reload.py`` reads the whole file through ``vtysh -m`` before it changes
 anything, and changes nothing when that read fails.
 
