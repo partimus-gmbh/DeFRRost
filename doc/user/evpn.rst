@@ -1298,12 +1298,15 @@ End-of-RIB marker only as the sole attribute of the UPDATE (:rfc:`4724`
 section 2). Next to another attribute, also one that bgpd discards or
 that makes the UPDATE a withdrawal, it ends no graceful restart wait and
 deletes no stale route. The attributes behind are still read: one that
-calls for a session reset resets the session. There is one limit. An
+calls for a session reset resets the session. There are two limits. An
 attribute whose header or length runs past the end of the attribute list
 (:rfc:`7606` section 4) makes the UPDATE a withdrawal and ends the
 reading, since nothing says where the next attribute starts. The fields
 in front of it are used, a field behind it is not found, and its routes
-are neither checked nor withdrawn.
+are neither checked nor withdrawn. And bgpd keeps the session for an
+UPDATE with an attribute error that only withdraws routes, for which
+:rfc:`7606` section 5.2 asks for a session reset when the UPDATE has
+attributes other than the MP_UNREACH_NLRI and no reachable NLRI.
 
 Every value applies to every item of the list in the same way. Each
 malformed route is counted (``malformedRoutesReceived`` of the L2VPN EVPN family in
