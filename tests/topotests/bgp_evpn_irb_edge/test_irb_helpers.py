@@ -32,13 +32,14 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import mgmt_edit
-from lib.mgmt_edit import config, config_refused, edit_ok, edit_refused
+from lib.mgmt_edit import config, config_answer, config_refused, edit_ok, edit_refused
 
 ROOT = "/frr-services:services"
 REFUSAL = "% Failed to edit configuration.\nerror: refused for a reason"
 
 # the suites the fork added
 FORK_SUITES = [
+    "bgp_core_api_vpn",
     "bgp_evpn_irb_edge",
     "bgp_evpn_irb_mh",
     "bgp_evpn_irb_sets",
@@ -222,6 +223,21 @@ def test_config_refused_fails_on_another_mode():
 
 def test_config_refused_fails_on_failed_vtysh():
     refused_fails(REFUSED, status=1)
+
+
+def test_config_answer_passes():
+    config_answer(Node(1, "% no\n\nsecond line\n"), "x", 1, ["% no", "second line"])
+    config_answer(Node(0, ""), "x", 0, [])
+
+
+def test_config_answer_fails_on_another_status():
+    with pytest.raises(AssertionError):
+        config_answer(Node(0, "% no\n"), "x", 1, ["% no"])
+
+
+def test_config_answer_fails_on_another_text():
+    with pytest.raises(AssertionError):
+        config_answer(Node(1, "% no\nmore\n"), "x", 1, ["% no"])
 
 
 def test_edit_ok_fails_on_rejected_command():
