@@ -1444,7 +1444,13 @@ Keeping the local static route
 ``auto-mac-id``
    The auto MAC is the VRRP virtual MAC. With ``auto-mac-id`` equal to the
    VRID, a node using passive VRRP for the same gateway, e.g. SR OS, has
-   the same MAC. This mix is not tested yet.
+   the same MAC. Tested next to SR OS passive VRRP: SR OS keeps the VRRP
+   MACs as its own entries and stays master, hosts on both sides see one
+   MAC for the gateway address, and each host is routed by its own node.
+   With an ``auto-mac-id`` other than the VRID hosts get answers with two
+   MACs for the gateway address and may pick a node they cannot be
+   routed by. This node then lists the peer with ``other-mac``, SR OS
+   reports nothing.
 
 ``advertise routes mac``
    For layouts that reuse one IP on every node with per-node MACs, as
@@ -1462,6 +1468,42 @@ SR OS drops flooded ARP requests and routed frames whose source MAC is its
 own protected interface MAC, so it cannot reach hosts behind other nodes.
 With SR OS IRBs in the bridge domain use mode 2, with the SR OS side as
 passive VRRP on a unique interface address.
+
+Limited: an anycast-only gateway (mode 1) next to a node that only
+bridges and does not advertise the addresses of its hosts, e.g. an SR OS
+VPLS without an IRB and without proxy-ARP/ND. This is the address
+resolution limit of every design that routes for hosts of another node.
+A gateway node asks for the host from the shared MAC. The host answers
+to the shared MAC, and the bridging node sends the answer to the one
+gateway node it installed for that MAC. That node learns the host but
+does not advertise it, because the host's MAC is remote. The host's own
+node advertises a MAC-only route, so no other gateway node learns the
+address from EVPN, and routed traffic through them to this host fails.
+Unsolicited neighbor learning does not help here. The limit hides while
+the host itself asks for the gateway, because every gateway node hears
+that broadcast, and it returns when the entry ages out.
+
+Either the bridging node advertises MAC/IP routes for its hosts, or the
+gateway uses mode 2, where each node asks from its unique MAC and gets
+the answer itself (mode 2 is not tested next to SR OS). On SR OS the
+first is proxy-ARP and proxy-ND with dynamic learning in the VPLS:
+
+.. code-block:: none
+
+   /configure service vpls "VX100" proxy-arp admin-state enable
+   /configure service vpls "VX100" proxy-arp dynamic-populate true
+   /configure service vpls "VX100" proxy-nd admin-state enable
+   /configure service vpls "VX100" proxy-nd dynamic-populate true
+   /configure service vpls "VX100" bgp-evpn routes mac-ip arp-nd-extended-community true
+   /configure service vpls "VX100" proxy-nd evpn advertise-neighbor-type router-host
+
+The first four lines are enough for IPv4 hosts. IPv6 hosts need the last
+two as well: by default SR OS advertises router entries only, and it
+refuses ``router-host`` without the extended community. SR OS learns a
+host from the host's own ARP or ND messages only, so a host that never
+sends any stays unknown, also while traffic is routed to it. With the
+community enabled SR OS proxy-ND answers with the flags of this node's
+routes, without it SR OS treats every EVPN IPv6 entry as a router.
 
 Example
 ^^^^^^^
