@@ -52,4 +52,14 @@ extern enum bgp_cfg_result bgp_vpn_leak_cfg_check(const struct bgp *bgp, afi_t a
 extern enum bgp_cfg_result bgp_vrf_import_cfg_check(const struct bgp *bgp, afi_t afi, char *msg,
 						    size_t msg_len);
 
+/* CLI: [no] rd vpn export ASN:NN_OR_IP-ADDRESS:NN */
+extern enum bgp_cfg_result bgp_vpn_rd_export_set_check(const struct bgp *bgp, afi_t afi, char *msg,
+						       size_t msg_len);
+extern enum bgp_cfg_result bgp_vpn_rd_export_set(struct bgp *bgp, afi_t afi, const char *rd_str,
+						 const struct prefix_rd *prd);
+extern enum bgp_cfg_result bgp_vpn_rd_export_unset_check(const struct bgp *bgp, afi_t afi,
+							 char *msg, size_t msg_len);
+/* rd_given: the command named an RD (which one is not looked at). */
+extern enum bgp_cfg_result bgp_vpn_rd_export_unset(struct bgp *bgp, afi_t afi, bool rd_given);
+
 #endif /* _FRR_BGP_VPN_CFG_H */

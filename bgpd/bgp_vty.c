@@ -10967,7 +10967,8 @@ DEFPY (af_rd_vpn_export,
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	struct prefix_rd prd;
-	int ret;
+	char msg[BGP_CFG_MSG_LEN] = "";
+	enum bgp_cfg_result ret;
 	afi_t afi;
 	int idx = 0;
 	bool yes = true;
@@ -10975,55 +10976,26 @@ DEFPY (af_rd_vpn_export,
 	if (argv_find(argv, argc, "no", &idx))
 		yes = false;
 
-	if (yes) {
-		ret = str2prefix_rd(rd_str, &prd);
-		if (!ret) {
-			vty_out(vty, "%% Malformed rd\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
+	if (yes && !str2prefix_rd(rd_str, &prd)) {
+		vty_out(vty, "%% Malformed rd\n");
+		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	afi = vpn_policy_getafi(vty, bgp, false);
+	afi = bgp_vty_vpn_afi(vty);
 	if (afi == AFI_MAX)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	/*
-	 * pre-change: un-export vpn routes (vpn->vrf routes unaffected)
-	 */
-	vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, afi,
-			   bgp_get_default(), bgp);
-
-	if (!bgp->vpn_policy[afi].tovpn_rd_pretty && !rd_str)
-		return CMD_SUCCESS;
-
-	if (yes && bgp->vpn_policy[afi].tovpn_rd_pretty && rd_str &&
-	    strmatch(rd_str, bgp->vpn_policy[afi].tovpn_rd_pretty))
-		return CMD_SUCCESS;
-
-	hook_call(bgp_route_distinguisher_update, bgp, afi, true);
 	if (yes) {
-		if (bgp->vpn_policy[afi].tovpn_rd_pretty)
-			XFREE(MTYPE_BGP_NAME, bgp->vpn_policy[afi].tovpn_rd_pretty);
-		bgp->vpn_policy[afi].tovpn_rd_pretty = XSTRDUP(MTYPE_BGP_NAME,
-							       rd_str);
-		bgp->vpn_policy[afi].tovpn_rd = prd;
-		SET_FLAG(bgp->vpn_policy[afi].flags,
-			 BGP_VPN_POLICY_TOVPN_RD_SET);
-		SET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_RD_CLI_SET);
+		ret = bgp_vpn_rd_export_set_check(bgp, afi, msg, sizeof(msg));
+		if (ret == BGP_CFG_OK)
+			ret = bgp_vpn_rd_export_set(bgp, afi, rd_str, &prd);
 	} else {
-		XFREE(MTYPE_BGP_NAME, bgp->vpn_policy[afi].tovpn_rd_pretty);
-		bgp->vpn_policy[afi].tovpn_rd_pretty = NULL;
-		UNSET_FLAG(bgp->vpn_policy[afi].flags,
-			   BGP_VPN_POLICY_TOVPN_RD_SET);
-		UNSET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_RD_CLI_SET);
+		ret = bgp_vpn_rd_export_unset_check(bgp, afi, msg, sizeof(msg));
+		if (ret == BGP_CFG_OK)
+			ret = bgp_vpn_rd_export_unset(bgp, afi, rd_str != NULL);
 	}
-	hook_call(bgp_route_distinguisher_update, bgp, afi, false);
 
-	/* post-change: re-export vpn routes */
-	vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, afi,
-			    bgp_get_default(), bgp);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, msg);
 }
 
 ALIAS (af_rd_vpn_export,
