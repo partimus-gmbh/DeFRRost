@@ -327,10 +327,12 @@ def prefix_octets(prefix):
     )
 
 
-# AFI and SAFI of an MP_REACH_NLRI: L2VPN EVPN, and IPv4 with the
-# unreachability SAFI of draft-tantsura-idr-unreachability-safi
+# AFI and SAFI of an MP_REACH_NLRI: L2VPN EVPN, IPv4 with the
+# unreachability SAFI of draft-tantsura-idr-unreachability-safi, and IPv4
+# labeled-unicast (RFC 8277)
 EVPN = (25, 70)
 UNREACHABILITY = (1, 81)
+LABELED = (1, 4)
 
 
 def unreachability_nlri(prefix):
@@ -340,6 +342,15 @@ def unreachability_nlri(prefix):
     reporter = ipaddress.ip_address(INJ_IP).packed + struct.pack("!I", 65000)
     body = prefix_octets(prefix) + struct.pack("!BH", 1, len(reporter)) + reporter
     return (struct.pack("!H", len(body)) + body).hex()
+
+
+def labeled_nlri(prefix, label=100):
+    """A labeled IPv4 prefix as hex, RFC 8277 2.2: Length (1, in bits),
+    Label (3, bottom of stack), Prefix."""
+    net = ipaddress.ip_network(prefix)
+    size = (net.prefixlen + 7) // 8
+    body = struct.pack("!I", (label << 4) | 1)[1:] + net.network_address.packed[:size]
+    return (bytes([24 + net.prefixlen]) + body).hex()
 
 
 def update(
@@ -353,12 +364,13 @@ def update(
     extra=b"",
     front=b"",
     next_hop=INJ_IP,
+    unreach_family=EVPN,
 ):
     """One UPDATE: the NLRIs of reach (hex) in an MP_REACH_NLRI of family
-    (EVPN, or UNREACHABILITY, which has no next hop) with the next hop
-    next_hop, the EVPN NLRIs of unreach in an MP_UNREACH_NLRI (RFC 4760
-    3 and 4), the IPv4 prefixes of prefixes as NLRI and those of
-    withdrawn as Withdrawn Routes (RFC 4271 4.3). The
+    (EVPN, LABELED, or UNREACHABILITY, which has no next hop) with the
+    next hop next_hop, the NLRIs of unreach in an MP_UNREACH_NLRI of
+    unreach_family (RFC 4760 3 and 4), the IPv4 prefixes of prefixes as
+    NLRI and those of withdrawn as Withdrawn Routes (RFC 4271 4.3). The
     attributes are those of an accepted route, with MAC Mobility sequence
     seq. mandatory False leaves out ORIGIN, AS_PATH, NEXT_HOP and
     LOCAL_PREF. front (attribute()) goes in front of the other
@@ -377,7 +389,8 @@ def update(
         value = struct.pack("!HBB", family[0], family[1], len(hop)) + hop + b"\x00"
         attrs += attribute(0x80, 14, value + bytes.fromhex("".join(reach)))
     if unreach:
-        value = struct.pack("!HB", 25, 70) + bytes.fromhex("".join(unreach))
+        value = struct.pack("!HB", *unreach_family)
+        value += bytes.fromhex("".join(unreach))
         attrs += attribute(0x80, 15, value)
     if reach:
         ecom = RT_ENCAP
