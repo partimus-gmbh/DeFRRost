@@ -86,6 +86,7 @@ frr_northbound*
 /lib/test_versioncmp
 /lib/test_xref
 /lib/test_zclient_opaque_notify
+/lib/test_zclient_refused_encode
 /lib/test_zlog
 /lib/test_zmq
 /ospfd/test_ospf_asbr_summary
