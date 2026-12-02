@@ -1369,6 +1369,12 @@ static int zapi_nhg_encode(struct stream *s, int cmd, struct zapi_nhg *api_nhg)
 		return -1;
 	}
 
+	if (!zebra_route_type_valid(api_nhg->proto)) {
+		flog_err(EC_LIB_ZAPI_ENCODE, "%s: Specified route type (%u) is not a legal value",
+			 __func__, api_nhg->proto);
+		return -1;
+	}
+
 	stream_reset(s);
 	zclient_create_header(s, cmd, VRF_DEFAULT);
 
@@ -5019,6 +5025,21 @@ void zclient_redistribute(int command, struct zclient *zclient, afi_t afi,
 	 * information in a pair (different from the usual single protocol
 	 * instance value).
 	 */
+
+	/*
+	 * The type indexes the subscription state below, which the reconnect
+	 * code replays to zebra: refuse a number that names no route type
+	 * before any state changes. A delete for such a number has nothing
+	 * to undo.
+	 */
+	if (type < 0 || !zebra_route_type_valid(type)) {
+		if (command == ZEBRA_REDISTRIBUTE_ADD)
+			flog_err(EC_LIB_ZAPI_ENCODE,
+				 "%s: Specified route type (%d) is not a legal value", __func__,
+				 type);
+		return;
+	}
+
 	if (type == ZEBRA_ROUTE_TABLE_DIRECT) {
 		zclient_redistribute_table_direct(zclient, vrf_id, afi, instance, command);
 		return;
