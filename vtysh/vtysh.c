@@ -468,6 +468,18 @@ static int vtysh_client_execute(struct vtysh_client *head_client,
 	return vtysh_client_run_all(head_client, line, 0, NULL, NULL);
 }
 
+/*
+ * Send a marker of a configuration load to every connected instance of a
+ * daemon type. A daemon arms state at the start marker that only its end
+ * marker takes back (ospfd sends no Hello in between), so an instance
+ * that fails does not keep the marker from the instances after it. The
+ * failure is returned once all of them have the marker.
+ */
+static int vtysh_client_execute_marker(struct vtysh_client *head_client, const char *line)
+{
+	return vtysh_client_run_all(head_client, line, 1, NULL, NULL);
+}
+
 /* Execute by name */
 static int vtysh_client_execute_name(const char *name, const char *line)
 {
@@ -4308,7 +4320,7 @@ DEFUN_HIDDEN(start_config, start_config_cmd, "XFRR_start_configuration",
 	char line[] = "XFRR_start_configuration";
 
 	for (i = 0; i < array_size(vtysh_client); i++)
-		vtysh_client_execute(&vtysh_client[i], line);
+		vtysh_client_execute_marker(&vtysh_client[i], line);
 
 	return CMD_SUCCESS;
 }
@@ -4321,7 +4333,7 @@ DEFUN_HIDDEN(end_config, end_config_cmd, "XFRR_end_configuration",
 	int ret, err_gathered = CMD_SUCCESS;
 
 	for (i = 0; i < array_size(vtysh_client); i++) {
-		ret = vtysh_client_execute(&vtysh_client[i], line);
+		ret = vtysh_client_execute_marker(&vtysh_client[i], line);
 		if (ret != CMD_SUCCESS)
 			err_gathered = ret;
 	}
