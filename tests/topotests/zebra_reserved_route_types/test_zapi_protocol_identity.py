@@ -11,6 +11,7 @@ changes no state for it and keeps running. Each group of tests below
 states its rule.
 """
 
+import ipaddress
 import json
 import os
 import re
@@ -282,6 +283,241 @@ def test_label_chunk_release_refused(identity):
     ), "the refused release changed the chunks"
 
     release_ldp_chunks(r1)
+
+
+# MPLS labels: a label message with a FEC names the route type and the
+# instance of the route that gets the labels. zebra refuses a message
+# whose route type names no route type before it reaches the label
+# queue. A FEC without a route changes nothing in the route table.
+
+LSP_LDP = 2
+ZAPI_LABELS_FTN = 0x01
+ZAPI_MESSAGE_NEXTHOP = 0x01
+ZAPI_NEXTHOP_FLAG_LABEL = 0x02
+NEXTHOP_TYPE_IPV4 = 2
+SAFI_UNICAST = 1
+AF_INET = 2
+GATEWAY = "10.1.1.1"
+
+
+def prefix_bytes(prefix):
+    "Prefix length and the address bytes it covers"
+    net = ipaddress.ip_network(prefix)
+    return (
+        struct.pack("!B", net.prefixlen)
+        + net.network_address.packed[: (net.prefixlen + 7) // 8]
+    )
+
+
+def nexthop(out_label=None):
+    "An IPv4 nexthop in the default VRF, with one label when given"
+    flags = ZAPI_NEXTHOP_FLAG_LABEL if out_label else 0
+    body = struct.pack("!IBB", 0, NEXTHOP_TYPE_IPV4, flags)
+    body += ipaddress.ip_address(GATEWAY).packed + struct.pack("!I", 0)
+    if out_label:
+        # zebra reads the label stack in host byte order
+        body += struct.pack("!BB", 1, LSP_LDP) + struct.pack("=I", out_label)
+    return body
+
+
+def route_add(route_type, prefix):
+    "A unicast route through the gateway"
+    body = struct.pack("!BHIIB", route_type, 0, 0, ZAPI_MESSAGE_NEXTHOP, SAFI_UNICAST)
+    body += struct.pack("!B", AF_INET) + prefix_bytes(prefix)
+    body += struct.pack("!H", 1) + nexthop()
+    return send("ROUTE_ADD", body)
+
+
+def labels(command, local_label, fec=None, out_label=None):
+    """
+    A label message of LDP. fec is (prefix, route type). Without an out
+    label the message has no nexthop.
+    """
+    body = struct.pack("!BBI", ZAPI_LABELS_FTN if fec else 0, LSP_LDP, local_label)
+    if fec:
+        body += struct.pack("!H", AF_INET) + prefix_bytes(fec[0])
+        body += struct.pack("!BH", fec[1], 0)
+    if out_label:
+        body += struct.pack("!H", 1) + nexthop(out_label)
+    else:
+        body += struct.pack("!H", 0)
+    return send(command, body)
+
+
+def require_mpls(r1):
+    "zebra handles label messages only when the kernel has MPLS"
+    if "ok" not in r1.cmd("test -d /proc/sys/net/mpls && echo ok"):
+        pytest.skip("no MPLS in the kernel")
+
+
+def lsp_labels(r1):
+    "The incoming labels of the LSP table"
+    return sorted(
+        int(label) for label in json.loads(r1.vtysh_cmd("show mpls table json"))
+    )
+
+
+def wait_for_lsp(r1, label):
+    "The marker LSP shows that the label messages before it were handled"
+    _, result = topotest.run_and_expect(
+        lambda: label in lsp_labels(r1), True, count=30, wait=1
+    )
+    assert result, "zebra did not install the marker LSP {}".format(label)
+
+
+def label_subqueue_total(r1):
+    "How many entries the label subqueue of the meta queue has seen"
+    output = json.loads(r1.vtysh_cmd("show zebra metaq json"))
+    for subqueue in output["subqueues"]:
+        if "Early Label Handling" in subqueue.values():
+            totals = [
+                value for key, value in subqueue.items() if key.lower() == "total"
+            ]
+            assert len(totals) == 1, subqueue
+            return int(totals[0])
+    assert False, "no label subqueue in {}".format(output)
+    return None
+
+
+def memory_count(r1, name):
+    "The current allocations of a memory type of zebra"
+
+    def search(node):
+        if isinstance(node, dict):
+            if node.get("name") == name:
+                return node["currentAllocations"]
+            node = list(node.values())
+        if isinstance(node, list):
+            for child in node:
+                found = search(child)
+                if found is not None:
+                    return found
+        return None
+
+    output = json.loads(r1.vtysh_cmd("show memory json", daemon="zebra"))
+    return search(output) or 0
+
+
+def route_labels(r1, prefix):
+    "The label stacks of the nexthops of the route, None without a route"
+    output = json.loads(r1.vtysh_cmd("show ip route {} json".format(prefix)))
+    if prefix not in output:
+        return None
+    return [nexthop.get("labels") for nexthop in output[prefix][0]["nexthops"]]
+
+
+def test_ftn_reserved_route_type_refused():
+    "A label message with a FEC of a reserved route type installs no LSP"
+    r1 = get_r1()
+    require_mpls(r1)
+    total_before = label_subqueue_total(r1)
+
+    steps = [hello(ROUTE_LDP)]
+    for num in RESERVED:
+        fec = ("192.0.2.{}/32".format(num), num)
+        steps.append(labels("MPLS_LABELS_ADD", 1000 + num, fec, 2000 + num))
+    steps.append(labels("MPLS_LABELS_ADD", 1100, None, 2100))
+    run_session(r1, steps, hold=True)
+    wait_for_lsp(r1, 1100)
+
+    installed = [1000 + num for num in RESERVED if 1000 + num in lsp_labels(r1)]
+    assert not installed, "LSPs of a reserved route type: {}".format(installed)
+
+    total = label_subqueue_total(r1)
+    assert (
+        total == total_before + 1
+    ), "the label subqueue saw {} entries, expected the marker only".format(
+        total - total_before
+    )
+
+
+def test_ftn_valid_route_type():
+    "A label message with the FEC of an LDP route labels that route"
+    r1 = get_r1()
+    require_mpls(r1)
+    prefix = "198.51.100.17/32"
+
+    run_session(
+        r1,
+        [
+            hello(ROUTE_LDP),
+            route_add(ROUTE_LDP, prefix),
+            labels("MPLS_LABELS_ADD", 1200, (prefix, ROUTE_LDP), 2200),
+        ],
+        hold=True,
+    )
+    _, result = topotest.run_and_expect(
+        partial(route_labels, r1, prefix), [[2200]], count=30, wait=1
+    )
+    assert result == [[2200]], "labels of the route: {}".format(result)
+    assert 1200 in lsp_labels(r1)
+
+
+def test_ftn_absent_route_keeps_route_table():
+    "A FEC without a route adds no node to the route table"
+    r1 = get_r1()
+    require_mpls(r1)
+    nodes_before = memory_count(r1, "Route node")
+    assert nodes_before > 0
+
+    run_session(
+        r1,
+        [
+            hello(ROUTE_LDP),
+            labels("MPLS_LABELS_DELETE", 1300, ("203.0.113.1/32", ROUTE_LDP)),
+            labels("MPLS_LABELS_ADD", 1301, ("203.0.113.2/32", ROUTE_LDP), 2301),
+            labels("MPLS_LABELS_REPLACE", 1302, ("203.0.113.3/32", ROUTE_LDP), 2302),
+            labels("MPLS_LABELS_ADD", 1310, None, 2310),
+        ],
+        hold=True,
+    )
+    wait_for_lsp(r1, 1310)
+
+    nodes = memory_count(r1, "Route node")
+    assert (
+        nodes == nodes_before
+    ), "route nodes: {} before the label messages, {} after".format(nodes_before, nodes)
+
+
+def test_ftn_route_node_released():
+    "A labelled route that goes away leaves no node in the route table"
+    r1 = get_r1()
+    require_mpls(r1)
+    prefix = "198.51.100.18/32"
+    nodes_before = memory_count(r1, "Route node")
+
+    session_number = len(sessions)
+    run_session(
+        r1,
+        [
+            hello(ROUTE_BABEL),
+            route_add(ROUTE_BABEL, prefix),
+            labels("MPLS_LABELS_ADD", 1400, (prefix, ROUTE_BABEL), 2400),
+            labels("MPLS_LABELS_DELETE", 1400, (prefix, ROUTE_BABEL)),
+            labels("MPLS_LABELS_ADD", 1410, None, 2410),
+        ],
+        hold=True,
+    )
+    wait_for_lsp(r1, 1410)
+    assert route_labels(r1, prefix) is not None, "the route is not in the RIB"
+
+    # zebra removes the routes of a session that ends.
+    session = sessions.pop(session_number)
+    session.terminate()
+    session.wait()
+
+    def check():
+        if route_labels(r1, prefix) is not None:
+            return "the route is still in the RIB"
+        nodes = memory_count(r1, "Route node")
+        if nodes != nodes_before:
+            return "route nodes: {} before the route, {} after".format(
+                nodes_before, nodes
+            )
+        return None
+
+    _, result = topotest.run_and_expect(check, None, count=30, wait=1)
+    assert result is None, result
 
 
 if __name__ == "__main__":
