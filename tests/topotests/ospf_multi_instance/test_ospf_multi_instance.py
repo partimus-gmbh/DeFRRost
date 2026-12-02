@@ -8,6 +8,7 @@
 # Acee Lindem
 #
 
+import json
 import os
 import sys
 from functools import partial
@@ -392,6 +393,90 @@ def test_multi_instance_default_origination():
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=1)
     assertmsg = "0.0.0.0/0 from router r2 not installed on r3"
     assert result is None, assertmsg
+
+
+def test_file_load_refused_batch_ends_on_every_instance():
+    """A vtysh file load that an ospfd instance refuses ends on every
+    instance. ospfd sends no Hello between the start and the end of a
+    configuration load, for 600 seconds at most. Both instances of r2 take
+    the lines of a file and refuse them as a batch at the end of the load:
+    a prefix-list entry with ge below the prefix length. The load fails,
+    and each instance goes on sending Hellos, which shows that its end
+    callback ran. The vtysh of the load talks to the two instances only."""
+    tgen = get_topogen()
+
+    if tgen.routers_have_failure():
+        pytest.skip("Skipped because of router(s) failure")
+
+    r2 = tgen.gears["r2"]
+    sockdir = "/tmp/vtysh-ospfd"
+    path = "/tmp/batch.conf"
+    interfaces = {1: "r2-eth0", 2: "r2-eth1"}
+    vtysh = "timeout 60 vtysh --vty_socket %s%s "
+    bad = "ip prefix-list C0R7-BAD seq 5 permit 10.0.0.0/8 ge 4"
+    good = "ip prefix-list C0R7-GOOD seq 5 permit 10.0.0.0/8 ge 9"
+
+    def hello_out(instance):
+        "Hellos sent by one instance: a vtysh of its own, the show has no instance."
+        out = r2.cmd_raises(
+            (vtysh % (sockdir, instance)) + "-c 'show ip ospf interface traffic json'"
+        )
+        return json.loads(out)[interfaces[instance]]["helloOut"]
+
+    def sends_hellos(instance, sent):
+        return hello_out(instance) > sent
+
+    def expect_hellos(instance, sent):
+        "True when the instance sent a Hello after the count sent."
+        return topotest.run_and_expect(
+            partial(sends_hellos, instance, sent), True, count=30, wait=1
+        )[0]
+
+    def load(name, line):
+        r2.cmd_raises("echo '%s' > %s" % (line, path))
+        status, out, err = r2.net.cmd_status(
+            (vtysh % (sockdir, "")) + "-f " + path, warn=False
+        )
+        logger.info("%s: %d\n%s%s", name, status, out, err)
+        return status, out + err
+
+    try:
+        step("Give vtysh the two instances of r2 alone, and each one alone")
+        r2.cmd_raises("mkdir -p %s %s1 %s2" % (sockdir, sockdir, sockdir))
+        for instance in interfaces:
+            sock = "/var/run/frr/ospfd-%d.vty" % instance
+            r2.cmd_raises("ln -sf %s %s/" % (sock, sockdir))
+            r2.cmd_raises("ln -sf %s %s%d/" % (sock, sockdir, instance))
+
+        step("Both instances send Hellos, and take a file load")
+        for instance in interfaces:
+            assert expect_hellos(instance, hello_out(instance)), instance
+        status, out = load("good", good)
+        assert status == 0, out
+        for instance in interfaces:
+            assert expect_hellos(instance, hello_out(instance)), instance
+
+        step("Load a file whose batch both instances refuse")
+        status, out = load("refused", bad)
+        sent = {instance: hello_out(instance) for instance in interfaces}
+        assert out.count("Invalid prefix range") >= 1, out
+
+        step("Every instance ended the load and sends Hellos, the load failed")
+        problems = [
+            "instance %d sent no Hello in 30 s after the refused load" % instance
+            for instance in interfaces
+            if not expect_hellos(instance, sent[instance])
+        ]
+        if out.count("Invalid prefix range") < len(interfaces):
+            problems.append("not every instance refused its batch")
+        # 124 would be the timeout
+        if status in (0, 124):
+            problems.append("status %d" % status)
+        assert not problems, "%s\n%s" % ("\n".join(problems), out)
+    finally:
+        # a load that works ends the configuration load on both instances
+        load("cleanup", "no " + good)
+        r2.cmd("rm -rf %s %s1 %s2 %s" % (sockdir, sockdir, sockdir, path))
 
 
 def test_memory_leak():
