@@ -14,7 +14,9 @@ The suites of the fork use these helpers and none of their own.
 
 There is no helper that applies an edit and leaves the result to the
 caller: an edit either must succeed (edit_ok()) or must be refused
-(edit_refused()). To take a node away that may not be there, use
+(edit_refused()), and vtysh configuration either must succeed (config())
+or must have one command rejected (config_refused()). To take a node
+away that may not be there, use
 edit_ok() with "remove", which mgmtd applies to an absent node too
 ("delete" fails on one).
 """
@@ -68,6 +70,30 @@ def config(node, text):
     finally:
         os.unlink(fname)
     vtysh_ok(node, "configuration", status, out + err)
+    return out
+
+
+def config_refused(node, text, message):
+    """Configure node through vtysh with text, from 'configure terminal'
+    on, where vtysh must reject one command and no other: message is the
+    whole '% ...' line of that rejection. vtysh still exits 0 then. What
+    the rejected command must not have changed is for the caller to
+    check."""
+    fname = topotest.get_file(text)
+    try:
+        status, out, err = node.net.cmd_status("vtysh < %s" % fname, warn=False)
+    finally:
+        os.unlink(fname)
+    bad = [line.strip() for line in rejections(out + err)]
+    assert status == 0 and bad == [
+        message
+    ], "%s: vtysh exit %s, rejected %s where exactly %r was to be rejected\n%s" % (
+        node.name,
+        status,
+        bad,
+        message,
+        out + err,
+    )
     return out
 
 

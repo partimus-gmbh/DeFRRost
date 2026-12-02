@@ -32,7 +32,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import mgmt_edit
-from lib.mgmt_edit import config, edit_ok, edit_refused
+from lib.mgmt_edit import config, config_refused, edit_ok, edit_refused
 
 ROOT = "/frr-services:services"
 REFUSAL = "% Failed to edit configuration.\nerror: refused for a reason"
@@ -122,6 +122,33 @@ def test_config_fails_on_another_warning():
 def test_config_fails_on_failed_vtysh():
     with pytest.raises(AssertionError):
         config(Node(1, "Exiting: failed to connect to any daemons.\n"), "x")
+
+
+UNKNOWN = "% Unknown command: frobnicate"
+
+
+def test_config_refused_passes():
+    config_refused(Node(0, "node(config)# frobnicate\n%s\n" % UNKNOWN), "x", UNKNOWN)
+
+
+def test_config_refused_fails_when_the_command_was_accepted():
+    with pytest.raises(AssertionError):
+        config_refused(Node(0, "node(config)# frobnicate\n"), "x", UNKNOWN)
+
+
+def test_config_refused_fails_on_another_rejection():
+    for text in (
+        "% Unknown command: other\n",
+        UNKNOWN + "\n% Unknown command: other\n",
+        UNKNOWN + "\n" + UNKNOWN + "\n",
+    ):
+        with pytest.raises(AssertionError):
+            config_refused(Node(0, text), "x", UNKNOWN)
+
+
+def test_config_refused_fails_on_failed_vtysh():
+    with pytest.raises(AssertionError):
+        config_refused(Node(1, "%s\n" % UNKNOWN), "x", UNKNOWN)
 
 
 def test_edit_ok_fails_on_rejected_command():
