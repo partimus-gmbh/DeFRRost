@@ -125,30 +125,79 @@ def test_config_fails_on_failed_vtysh():
 
 
 UNKNOWN = "% Unknown command: frobnicate"
+REFUSED_TEXT = "configure terminal\nrouter bgp 65000\nfrobnicate\n"
+# what a daemon says about a failed command without a '%', as mgmtd did
+# in a run on the runner VM
+ERROR = "ERROR: File /tmp/topotests/x/r1/load-config.json : Permission denied"
+
+
+def transcript(*lines):
+    "The output of vtysh < file: the banner, then lines"
+    banner = (
+        "",
+        "Hello, this is FRRouting (version 10.9.0-dev-topotests).",
+        "Copyright 1996-2005 Kunihiro Ishiguro, et al.",
+        "",
+    )
+    return "\n".join(banner + lines) + "\n"
+
+
+REFUSED = (
+    "node# configure terminal",
+    "node(config)# router bgp 65000",
+    "node(config-router)# frobnicate",
+    UNKNOWN,
+    "node(config-router)# ",
+)
+
+
+def refused(*lines):
+    config_refused(Node(0, transcript(*lines)), REFUSED_TEXT, UNKNOWN)
 
 
 def test_config_refused_passes():
-    config_refused(Node(0, "node(config)# frobnicate\n%s\n" % UNKNOWN), "x", UNKNOWN)
+    refused(*REFUSED)
 
 
 def test_config_refused_fails_when_the_command_was_accepted():
     with pytest.raises(AssertionError):
-        config_refused(Node(0, "node(config)# frobnicate\n"), "x", UNKNOWN)
+        refused(*(REFUSED[:3] + REFUSED[4:]))
 
 
 def test_config_refused_fails_on_another_rejection():
-    for text in (
-        "% Unknown command: other\n",
-        UNKNOWN + "\n% Unknown command: other\n",
-        UNKNOWN + "\n" + UNKNOWN + "\n",
+    for lines in (
+        REFUSED[:3] + ("% Unknown command: other",) + REFUSED[4:],
+        REFUSED[:4] + ("% Unknown command: other",) + REFUSED[4:],
+        REFUSED[:4] + (UNKNOWN,) + REFUSED[4:],
+        # the right line, but not right after a command
+        REFUSED[:3] + REFUSED[4:] + (UNKNOWN,),
     ):
         with pytest.raises(AssertionError):
-            config_refused(Node(0, text), "x", UNKNOWN)
+            refused(*lines)
+
+
+def test_config_refused_fails_on_another_diagnostic():
+    "A failure a daemon reports without a '%' is no less a failure."
+    for lines in (
+        REFUSED[:2] + (ERROR,) + REFUSED[2:],
+        REFUSED[:4] + (ERROR,) + REFUSED[4:],
+        REFUSED + (ERROR,),
+        (ERROR,) + REFUSED,
+    ):
+        with pytest.raises(AssertionError):
+            refused(*lines)
+
+
+def test_config_refused_fails_when_a_command_did_not_run():
+    with pytest.raises(AssertionError):
+        refused(REFUSED[0], REFUSED[2], REFUSED[3], REFUSED[4])
+    with pytest.raises(AssertionError):
+        refused(*REFUSED[:2])
 
 
 def test_config_refused_fails_on_failed_vtysh():
     with pytest.raises(AssertionError):
-        config_refused(Node(1, "%s\n" % UNKNOWN), "x", UNKNOWN)
+        config_refused(Node(1, transcript(*REFUSED)), REFUSED_TEXT, UNKNOWN)
 
 
 def test_edit_ok_fails_on_rejected_command():
