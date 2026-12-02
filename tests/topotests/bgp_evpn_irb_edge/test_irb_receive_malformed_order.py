@@ -20,6 +20,12 @@ path-attribute treat-as-withdraw`, and an ORIGIN with an undefined value
 (RFC 7606 7.1). A third case is the MP_REACH_NLRI itself, with a next
 hop bgpd does not take.
 
+An UPDATE with the undefined ORIGIN always carries an MP_REACH_NLRI: RFC
+7606 section 5.2 has a session reset for an attribute error in an UPDATE
+without reachable NLRI, so treat-as-withdraw is the expected outcome
+only with one. The withdrawal by policy has a valid attribute and is
+also sent with an MP_UNREACH_NLRI alone.
+
 leaf2 holds a type-5 route before each UPDATE. Each case first sends its
 control, the same UPDATE with a well-formed route: the held route is
 withdrawn and no malformed route is counted. The order "behind" is the
@@ -79,6 +85,8 @@ ORIGIN_UNDEFINED = (
 )
 
 HELD = type5_nlri()
+# a well-formed route leaf2 does not hold, with another key than HELD
+OTHER = type5_nlri(prefix_len=25)
 # RFC 9136 3.2: ESI and gateway IP address both non-zero, the key of HELD
 ESI_AND_GATEWAY = type5_nlri(esi=ESI, gateway="192.0.2.1")
 # RFC 7432 7.2: a MAC Address Length other than 48, a route without key
@@ -178,7 +186,9 @@ def test_withdrawing_attribute(value, how, order, field):
     behind (order) the field that names HELD: an MP_REACH_NLRI that
     announces it again or an MP_UNREACH_NLRI that withdraws it (field).
     In both orders leaf2 finds the field, withdraws HELD, counts a
-    malformed route in the field and acts on it as the setting says."""
+    malformed route in the field and acts on it as the setting says.
+    With how origin the UPDATE that withdraws HELD also announces OTHER,
+    so that it has reachable NLRI."""
     tgen = tgen_of_module()
     leaf2 = tgen.gears["leaf2"]
     injector_peer(leaf2)
@@ -194,8 +204,9 @@ def test_withdrawing_attribute(value, how, order, field):
             good = update(reach=[HELD], **place)
             bad = update(reach=[ESI_AND_GATEWAY], **place)
         else:
-            good = update(unreach=[HELD], **place)
-            bad = update(unreach=[HELD, MAC_LENGTH_40], **place)
+            reach = [OTHER] if how == "origin" else []
+            good = update(reach=reach, unreach=[HELD], **place)
+            bad = update(reach=reach, unreach=[HELD, MAC_LENGTH_40], **place)
         run(tgen, value, good, bad)
     finally:
         attribute_policy(leaf2, False)
