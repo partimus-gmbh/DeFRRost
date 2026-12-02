@@ -1191,6 +1191,9 @@ def test_kernel_mark_probe_outcomes():
         ],
         "another message type": [without, message(16, b"\0" * 16), done()],
         "another request's answer": [without, message(3, struct.pack("=i", 0), seq=2)],
+        "bytes inside the end": [without, message(3, struct.pack("=ii", 0, 0))],
+        "bytes after the end": [without, done() + b"\0" * 4],
+        "a message after the end": [without, done() + with_flag],
     }
     for name, dump in broken.items():
         cache = {}
