@@ -9,8 +9,9 @@ The setting malformed-route-handling where no BGP instance owns EVPN.
 
 r1 has one BGP instance, of VRF red, which imports VRF blue. The import
 makes bgpd create a default instance of its own, hidden: it has no AS
-number and the configuration does not show it. The setting is one value
-of the bgpd process. It must not hang on an instance, hidden or not:
+number and the configuration does not show it. r2 has one BGP instance,
+of VRF red, and no default instance at all. The setting is one value of
+the bgpd process. It must not hang on an instance, hidden or not:
 
 - the running configuration names it exactly once
 - it survives a restart from the saved configuration
@@ -38,14 +39,18 @@ pytestmark = [pytest.mark.bgpd]
 
 VALUES = ["withdraw-single-nlri", "withdraw-update", "disable-safi", "reset-session"]
 
-EVPN = "configure terminal\nrouter bgp 65001 vrf red\naddress-family l2vpn evpn\n"
+# the routers, each with the AS number and the number of BGP instances
+# bgpd holds: r1 has the hidden default instance next to the one of VRF red
+ROUTERS = {"r1": (65001, 2), "r2": (65002, 1)}
+
+EVPN = "configure terminal\nrouter bgp %d vrf red\naddress-family l2vpn evpn\n"
 
 
 def setup_module(mod):
-    tgen = Topogen({None: "r1"}, mod.__name__)
+    tgen = Topogen({None: tuple(ROUTERS)}, mod.__name__)
     tgen.start_topology()
-    r1 = tgen.gears["r1"]
-    r1.load_frr_config(os.path.join(CWD, "r1/frr.conf"))
+    for name in ROUTERS:
+        tgen.gears[name].load_frr_config(os.path.join(CWD, name, "frr.conf"))
     tgen.start_router()
 
 
@@ -53,16 +58,17 @@ def teardown_module(_mod):
     get_topogen().stop_topology()
 
 
-def _r1():
-    """r1. Each test sets the value it needs first, so a test runs also
-    behind one that failed."""
-    return get_topogen().gears["r1"]
+def _router(name):
+    """The router name. Each test sets the value it needs first, so a
+    test runs also behind one that failed."""
+    return get_topogen().gears[name]
 
 
 def set_handling(r1, value):
     "The setting, None for unset."
     line = "malformed-route-handling %s" % value if value else None
-    config(r1, EVPN + (line or "no malformed-route-handling"))
+    asn = ROUTERS[r1.name][0]
+    config(r1, EVPN % asn + (line or "no malformed-route-handling"))
 
 
 def handling_json(r1):
@@ -95,40 +101,44 @@ def expect(fn, *args):
     assert result is None, result
 
 
-def test_default_instance_is_hidden():
+def check_instances(r1):
+    "The configuration of r1 shows the instance of VRF red and no other."
+    out = r1.vtysh_cmd("show running-config")
+    got = config_lines(out, "router bgp")
+    if got != ["router bgp %d vrf red" % ROUTERS[r1.name][0]]:
+        return "%s: instances in the configuration: %s" % (r1.name, got)
+    return None
+
+
+@pytest.mark.parametrize("name", ROUTERS)
+def test_only_a_vrf_instance_is_shown(name):
     """The start of every case: bgpd is up with the instance of VRF red
-    as the only one its configuration shows, next to a second instance
-    the configuration does not show."""
-    r1 = _r1()
-
-    def check():
-        out = r1.vtysh_cmd("show running-config")
-        got = config_lines(out, "router bgp")
-        if got != ["router bgp 65001 vrf red"]:
-            return "r1: instances in the configuration: %s" % got
-        return None
-
-    expect(check)
-    # the instance of VRF red and the default instance bgpd created
+    as the only one its configuration shows. On r1 bgpd holds a second
+    instance, the hidden default, on r2 none."""
+    r1 = _router(name)
+    expect(check_instances, r1)
     out = r1.vtysh_cmd("show bgp router json", isjson=True)
-    assert out["bgpInstanceCount"] == 2, out
+    assert out["bgpInstanceCount"] == ROUTERS[name][1], out
 
 
+@pytest.mark.parametrize("name", ROUTERS)
 @pytest.mark.parametrize("value", [None] + VALUES)
-def test_shown_without_evpn_instance(value):
+def test_shown_without_evpn_instance(value, name):
     """Text and JSON show the value in effect, every value and unset, on
-    a bgpd whose only visible instance is one of a VRF."""
-    r1 = _r1()
+    a bgpd whose only visible instance is one of a VRF, with and without
+    a default instance behind it."""
+    r1 = _router(name)
     set_handling(r1, value)
     assert check_handling(r1, value or VALUES[0]) is None
     set_handling(r1, None)
 
 
+@pytest.mark.parametrize("name", ROUTERS)
 @pytest.mark.parametrize("value", [None] + VALUES)
-def test_written_once(value):
+def test_written_once(value, name):
     """The running configuration names the setting exactly once when it
     is not the default, and not at all when it is."""
-    r1 = _r1()
+    r1 = _router(name)
     set_handling(r1, value)
     got = config_lines(r1.vtysh_cmd("show running-config"), "malformed-route-handling")
     want = 0 if value in (None, VALUES[0]) else 1
@@ -136,24 +146,19 @@ def test_written_once(value):
     set_handling(r1, None)
 
 
-def test_survives_restart():
+@pytest.mark.parametrize("name", ROUTERS)
+def test_survives_restart(name):
     """The setting is in the saved configuration and in effect again
     after bgpd started from it.
 
     Control: the instance of VRF red, saved the same way, is back too."""
-    r1 = _r1()
+    r1 = _router(name)
     set_handling(r1, "reset-session")
     r1.vtysh_cmd("write memory")
     r1.stop()
     r1.start()
 
-    def check():
-        out = r1.vtysh_cmd("show running-config")
-        if config_lines(out, "router bgp") != ["router bgp 65001 vrf red"]:
-            return "r1: bgpd has not read its configuration yet"
-        return None
-
-    expect(check)
+    expect(check_instances, r1)
     saved = r1.run("cat /etc/frr/frr.conf")
     assert len(config_lines(saved, "malformed-route-handling reset-session")) == 1
     got = config_lines(r1.vtysh_cmd("show running-config"), "malformed-route-handling")
