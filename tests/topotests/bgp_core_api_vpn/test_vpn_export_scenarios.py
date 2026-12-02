@@ -8,8 +8,8 @@
 What the VPN export configuration of bgpd does to an exported route.
 
 A scenario is an operation, the decision that is due, the complete
-configuration after it (every line with its stanza, in order, so a doubled
-or a moved line counts as a change), and the routing effect as the prefixes
+configuration after it (the tree of lib/vty_recorder.py: every line with its
+stanza, in order, so a doubled or a moved line counts as a change), and the routing effect as the prefixes
 per RD of the IPv4 VPN table (JSON). The
 operation goes through a front end adapter, classic() is the one for the
 classic CLI. A scenario named classic_only pins an effect that only the
@@ -18,19 +18,18 @@ classic command has and goes away with the command.
 VRF RED originates 10.9.9.0/24 and exports it to the VPN table.
 """
 
-import difflib
 import functools
 import json
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import config_answer
 from lib.topogen import Topogen
+from lib.vty_recorder import CMD_SUCCESS, Recorder, tree_delta
 
 pytestmark = [pytest.mark.bgpd]
 
 RED = "router bgp 65001 vrf RED"
-RED4 = (RED, "address-family ipv4 unicast")
+RED4 = [RED, "address-family ipv4 unicast"]
 PREFIX = "10.9.9.0/24"
 
 
@@ -52,25 +51,18 @@ def tgen(request):
 
 def classic(r1, stanza, command):
     "Front end adapter of the classic CLI: the command must be accepted in silence."
-    config_answer(r1, "\n".join(("configure terminal",) + stanza + (command,)), 0, [])
+    lines = ["enable", "configure terminal"] + list(stanza) + [command]
+    replies = Recorder(r1).run(lines)
+    assert all(reply == (b"", CMD_SUCCESS) for reply in replies), (lines, replies)
 
 
 def config_tree(r1):
-    """The running configuration as a list of (stanza, line): stanza is the
-    tuple of the lines a line is nested in, by its indentation."""
-    out = r1.vtysh_cmd("show running-config")
-    assert RED in out, out
-    pairs = []
-    stanza = []
-    for raw in out.splitlines():
-        line = raw.strip()
-        if not line or line == "!":
-            continue
-        depth = len(raw) - len(raw.lstrip(" "))
-        del stanza[depth:]
-        pairs.append((tuple(stanza), line))
-        stanza.append(line)
-    return pairs
+    """The running configuration of bgpd as the recorder's tree: a list of
+    [stanza, line] in the order of the output, stanza being the list of the
+    lines a line is nested in."""
+    tree = Recorder(r1).start()
+    assert [[], RED] in tree, tree
+    return tree
 
 
 def replaced(tree, old, new):
@@ -81,9 +73,8 @@ def replaced(tree, old, new):
 
 def config_is(r1, want):
     "The running configuration is exactly want: every line, its stanza, the order."
-    got = config_tree(r1)
-    diff = "\n".join(difflib.unified_diff(*[[repr(p) for p in t] for t in (want, got)]))
-    assert got == want, "the configuration is not the expected one:\n" + diff
+    delta = tree_delta(want, config_tree(r1))
+    assert not delta, "the configuration is not the expected one: %s" % delta
 
 
 def vpn_table(reply):
@@ -123,8 +114,8 @@ def vpn_table_is(r1, want):
 def export_under(r1, rd):
     """RED exports its prefix under rd, from whatever the state is. The RD
     is removed first: giving the configured RD again would not export."""
-    if (RED4, "network " + PREFIX) not in config_tree(r1):
-        classic(r1, (RED,), "no bgp network import-check")
+    if [RED4, "network " + PREFIX] not in config_tree(r1):
+        classic(r1, [RED], "no bgp network import-check")
         classic(r1, RED4, "network " + PREFIX)
         classic(r1, RED4, "rt vpn export 65001:100")
         classic(r1, RED4, "export vpn")
@@ -158,11 +149,12 @@ def test_only_a_reply_with_the_table_counts_as_no_route():
 
 def test_a_doubled_or_a_moved_line_is_a_change():
     "The comparison of whole trees sees what a membership test misses."
-    rd10, rd20 = (RED4, "rd vpn export 65001:10"), (RED4, "rd vpn export 65001:20")
-    tree = [((), RED), ((RED,), RED4[1]), (RED4, "network " + PREFIX), rd10]
+    rd10, rd20 = [RED4, "rd vpn export 65001:10"], [RED4, "rd vpn export 65001:20"]
+    tree = [[[], RED], [[RED], RED4[1]], [RED4, "network " + PREFIX], rd10]
     assert replaced(tree, rd10, rd20) == tree[:3] + [rd20]
-    assert tree + [rd10] != tree
-    assert [tree[0], tree[1], tree[3], tree[2]] != tree
+    assert tree_delta(tree, tree) == []
+    assert tree_delta(tree, tree + [rd10]) != []
+    assert tree_delta(tree, [tree[0], tree[1], tree[3], tree[2]]) != []
     with pytest.raises(AssertionError):
         replaced(tree + [rd10], rd10, rd20)
 
@@ -179,7 +171,7 @@ def test_rd_change_moves_the_exported_prefix(tgen):
     config_is(
         r1,
         replaced(
-            before, (RED4, "rd vpn export 65001:10"), (RED4, "rd vpn export 65001:20")
+            before, [RED4, "rd vpn export 65001:10"], [RED4, "rd vpn export 65001:20"]
         ),
     )
 
@@ -201,5 +193,5 @@ def test_classic_only_repeated_rd_withdraws_the_export(tgen):
     got = vpn_table_is(r1, {})
     assert got == {}, "the repeated RD left the prefix exported: %s" % got
 
-    assert before.count((RED4, "rd vpn export 65001:30")) == 1, before
+    assert before.count([RED4, "rd vpn export 65001:30"]) == 1, before
     config_is(r1, before)

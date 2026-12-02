@@ -1,0 +1,34 @@
+{
+ "daemon": "bgpd",
+ "start": [
+  [[], "frr defaults traditional"],
+  [[], "hostname r1"],
+  [[], "route-map RM1 permit 10"],
+  [[], "exit"],
+  [[], "route-map RM2 permit 10"],
+  [[], "exit"],
+  [[], "vrf BLUE"],
+  [[], "exit-vrf"],
+  [[], "vrf RED"],
+  [[], "exit-vrf"],
+  [[], "router bgp 65001"],
+  [["router bgp 65001"], "bgp router-id 10.0.0.1"],
+  [["router bgp 65001"], "no bgp ebgp-requires-policy"],
+  [[], "exit"],
+  [[], "router bgp 65001 vrf RED"],
+  [["router bgp 65001 vrf RED"], "bgp router-id 10.0.0.1"],
+  [[], "exit"],
+  [[], "router bgp 65001 vrf BLUE"],
+  [["router bgp 65001 vrf BLUE"], "bgp router-id 10.0.0.1"],
+  [[], "exit"],
+  [[], "log commands"]
+ ],
+ "rows": [
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "route-map RM1 permit 10", "output": "", "code": 0}], "line": "set ipv4 vpn next-hop 2001:db8::1", "output": "% IPv4 next-hop expected\n", "code": 13, "delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "route-map RM1 permit 10", "output": "", "code": 0}], "line": "set ipv6 vpn next-hop 10.0.0.1", "output": "% IPv6 next-hop expected\n", "code": 13, "delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "route-map RM1 permit 10", "output": "", "code": 0}], "line": "set ipv4 vpn next-hop 10.0.0.1", "output": "", "code": 0, "delta": [{"at": 4, "removed": [], "added": [[["route-map RM1 permit 10"], "set ipv4 vpn next-hop 10.0.0.1"]]}]},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "route-map RM1 permit 10", "output": "", "code": 0}], "line": "set ipv6 vpn next-hop 2001:db8::1", "output": "", "code": 0, "delta": [{"at": 5, "removed": [], "added": [[["route-map RM1 permit 10"], "set ipv6 vpn next-hop 2001:db8::1"]]}]},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "route-map RM1 permit 10", "output": "", "code": 0}], "line": "no set ipv4 vpn next-hop", "output": "", "code": 0, "delta": [{"at": 4, "removed": [[["route-map RM1 permit 10"], "set ipv4 vpn next-hop 10.0.0.1"]], "added": []}]},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "route-map RM1 permit 10", "output": "", "code": 0}], "line": "no set ipv6 vpn next-hop", "output": "", "code": 0, "delta": [{"at": 4, "removed": [[["route-map RM1 permit 10"], "set ipv6 vpn next-hop 2001:db8::1"]], "added": []}]}
+ ]
+}

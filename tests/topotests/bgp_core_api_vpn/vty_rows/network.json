@@ -1,0 +1,41 @@
+{
+ "daemon": "bgpd",
+ "start": [
+  [[], "frr defaults traditional"],
+  [[], "hostname r1"],
+  [[], "route-map RM1 permit 10"],
+  [[], "exit"],
+  [[], "route-map RM2 permit 10"],
+  [[], "exit"],
+  [[], "vrf BLUE"],
+  [[], "exit-vrf"],
+  [[], "vrf RED"],
+  [[], "exit-vrf"],
+  [[], "router bgp 65001"],
+  [["router bgp 65001"], "bgp router-id 10.0.0.1"],
+  [["router bgp 65001"], "no bgp ebgp-requires-policy"],
+  [[], "exit"],
+  [[], "router bgp 65001 vrf RED"],
+  [["router bgp 65001 vrf RED"], "bgp router-id 10.0.0.1"],
+  [[], "exit"],
+  [[], "router bgp 65001 vrf BLUE"],
+  [["router bgp 65001 vrf BLUE"], "bgp router-id 10.0.0.1"],
+  [[], "exit"],
+  [[], "log commands"]
+ ],
+ "rows": [
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family ipv4 vpn", "output": "", "code": 0}], "line": "no network 10.1.1.0/24 rd 65001:1 label 100", "output": "% Can't find static route RD specified 65001:1\n", "code": 13, "delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family ipv4 vpn", "output": "", "code": 0}], "line": "network 10.1.1.0/24 rd 65001:1 label 100", "output": "", "code": 0, "delta": [{"at": 14, "removed": [], "added": [[["router bgp 65001"], "address-family ipv4 vpn"], [["router bgp 65001", "address-family ipv4 vpn"], "network 10.1.1.0/24 rd 65001:1 label 100"], [["router bgp 65001"], "exit-address-family"]]}]},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family ipv4 vpn", "output": "", "code": 0}], "line": "network 10.1.1.0/24 rd 65001:1 label 100", "output": "", "code": 0, "delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family ipv4 vpn", "output": "", "code": 0}], "line": "network 10.1.2.0/24 rd 65001:1 label 100 route-map RM1", "output": "", "code": 0, "delta": [{"at": 16, "removed": [], "added": [[["router bgp 65001", "address-family ipv4 vpn"], "network 10.1.2.0/24 rd 65001:1 label 100 route-map RM1"]]}]},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family ipv4 vpn", "output": "", "code": 0}], "line": "no network 10.1.1.0/24 rd 65001:9 label 100", "output": "% Can't find static route RD specified 65001:9\n", "code": 13, "delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family ipv4 vpn", "output": "", "code": 0}], "line": "no network 10.9.9.0/24 rd 65001:1 label 100", "output": "% Can't find static route specified\n", "code": 13, "delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family ipv4 vpn", "output": "", "code": 0}], "line": "no network 10.1.2.0/24 rd 65001:1 label 100", "output": "", "code": 0, "delta": [{"at": 16, "removed": [[["router bgp 65001", "address-family ipv4 vpn"], "network 10.1.2.0/24 rd 65001:1 label 100 route-map RM1"]], "added": []}]},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family ipv6 vpn", "output": "", "code": 0}], "line": "network fe80::/64 rd 65001:1 label 100", "output": "% Malformed prefix (link-local address)\n", "code": 13, "delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family ipv6 vpn", "output": "", "code": 0}], "line": "no network fe80::/64 rd 65001:1 label 100", "output": "% Malformed prefix (link-local address)\n", "code": 13, "delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family ipv6 vpn", "output": "", "code": 0}], "line": "network 2001:db8:1::/64 rd 65001:1 label 100 route-map RM1", "output": "", "code": 0, "delta": [{"at": 17, "removed": [], "added": [[["router bgp 65001"], "address-family ipv6 vpn"], [["router bgp 65001", "address-family ipv6 vpn"], "network 2001:db8:1::/64 rd 65001:1 label 100 route-map RM1"], [["router bgp 65001"], "exit-address-family"]]}]},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family ipv6 vpn", "output": "", "code": 0}], "line": "network 2001:db8:1::/64 rd 65001:1 label 100", "output": "", "code": 0, "delta": [{"at": 18, "removed": [[["router bgp 65001", "address-family ipv6 vpn"], "network 2001:db8:1::/64 rd 65001:1 label 100 route-map RM1"]], "added": [[["router bgp 65001", "address-family ipv6 vpn"], "network 2001:db8:1::/64 rd 65001:1 label 100"]]}]},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family ipv6 vpn", "output": "", "code": 0}], "line": "no network 2001:db8:9::/64 rd 65001:1 label 100", "output": "% Can't find static route specified\n", "code": 13, "delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family ipv6 vpn", "output": "", "code": 0}], "line": "no network 2001:db8:1::/64 rd 65001:1 label 100", "output": "", "code": 0, "delta": [{"at": 17, "removed": [[["router bgp 65001"], "address-family ipv6 vpn"], [["router bgp 65001", "address-family ipv6 vpn"], "network 2001:db8:1::/64 rd 65001:1 label 100"], [["router bgp 65001"], "exit-address-family"]], "added": []}]}
+ ]
+}

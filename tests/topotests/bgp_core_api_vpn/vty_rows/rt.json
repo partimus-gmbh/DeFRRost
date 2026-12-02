@@ -1,0 +1,35 @@
+{
+ "daemon": "bgpd",
+ "start": [
+  [[], "frr defaults traditional"],
+  [[], "hostname r1"],
+  [[], "route-map RM1 permit 10"],
+  [[], "exit"],
+  [[], "route-map RM2 permit 10"],
+  [[], "exit"],
+  [[], "vrf BLUE"],
+  [[], "exit-vrf"],
+  [[], "vrf RED"],
+  [[], "exit-vrf"],
+  [[], "router bgp 65001"],
+  [["router bgp 65001"], "bgp router-id 10.0.0.1"],
+  [["router bgp 65001"], "no bgp ebgp-requires-policy"],
+  [[], "exit"],
+  [[], "router bgp 65001 vrf RED"],
+  [["router bgp 65001 vrf RED"], "bgp router-id 10.0.0.1"],
+  [[], "exit"],
+  [[], "router bgp 65001 vrf BLUE"],
+  [["router bgp 65001 vrf BLUE"], "bgp router-id 10.0.0.1"],
+  [[], "exit"],
+  [[], "log commands"]
+ ],
+ "rows": [
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001 vrf RED", "output": "", "code": 0}, {"line": "address-family ipv4 unicast", "output": "", "code": 0}], "line": "rt vpn both", "output": "% Command incomplete.\n", "code": 4, "delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001 vrf RED", "output": "", "code": 0}, {"line": "address-family ipv4 unicast", "output": "", "code": 0}], "line": "rt vpn import 65001:1 foo", "output": "Malformed community-list value\n", "code": 13, "delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001 vrf RED", "output": "", "code": 0}, {"line": "address-family ipv4 unicast", "output": "", "code": 0}], "line": "rt vpn both 65001:1 65001:2", "output": "", "code": 0, "delta": [{"at": 17, "removed": [], "added": [[["router bgp 65001 vrf RED"], "address-family ipv4 unicast"], [["router bgp 65001 vrf RED", "address-family ipv4 unicast"], "rt vpn both 65001:1 65001:2"], [["router bgp 65001 vrf RED"], "exit-address-family"]]}]},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001 vrf RED", "output": "", "code": 0}, {"line": "address-family ipv4 unicast", "output": "", "code": 0}], "line": "no rt vpn export", "output": "Internal CLI error [rtlist]\n", "code": 1, "delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001 vrf RED", "output": "", "code": 0}, {"line": "address-family ipv4 unicast", "output": "", "code": 0}], "line": "route-target vpn export 65001:3", "output": "", "code": 0, "delta": [{"at": 18, "removed": [[["router bgp 65001 vrf RED", "address-family ipv4 unicast"], "rt vpn both 65001:1 65001:2"]], "added": [[["router bgp 65001 vrf RED", "address-family ipv4 unicast"], "rt vpn import 65001:1 65001:2"], [["router bgp 65001 vrf RED", "address-family ipv4 unicast"], "rt vpn export 65001:3"]]}]},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001 vrf RED", "output": "", "code": 0}, {"line": "address-family ipv4 unicast", "output": "", "code": 0}], "line": "no rt vpn import 65001:9", "output": "", "code": 0, "delta": [{"at": 18, "removed": [[["router bgp 65001 vrf RED", "address-family ipv4 unicast"], "rt vpn import 65001:1 65001:2"]], "added": []}]},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001 vrf RED", "output": "", "code": 0}, {"line": "address-family ipv4 unicast", "output": "", "code": 0}], "line": "no rt vpn both 65001:9", "output": "", "code": 0, "delta": [{"at": 17, "removed": [[["router bgp 65001 vrf RED"], "address-family ipv4 unicast"], [["router bgp 65001 vrf RED", "address-family ipv4 unicast"], "rt vpn export 65001:3"], [["router bgp 65001 vrf RED"], "exit-address-family"]], "added": []}]}
+ ]
+}

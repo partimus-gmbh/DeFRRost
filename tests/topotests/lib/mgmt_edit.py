@@ -16,9 +16,8 @@ There is no helper that applies an edit and leaves the result to the
 caller: an edit either must succeed (edit_ok()) or must be refused
 (edit_refused()), and vtysh configuration either must succeed (config())
 or must have its last command rejected and nothing else
-(config_refused()), or must end in exactly the answer the test names
-(config_answer(), for a command that fails without a '% ...' line, or
-that succeeds with a note). To take a node
+(config_refused()). The exact bytes and the result code of a daemon's
+answer are for lib/vty_recorder.py. To take a node
 away that may not be there, use
 edit_ok() with "remove", which mgmtd applies to an absent node too
 ("delete" fails on one).
@@ -38,10 +37,6 @@ NOTES = (
     "% Configuration applied with notes:",
     "% WARNING: changing candidate datastore without lock.",
 )
-
-
-# What mgmtd prints below the first of the NOTES.
-NOTE_TEXTS = ("No changes found to be committed!",)
 
 
 def rejections(out):
@@ -130,38 +125,6 @@ def config_refused(node, steps, message):
         status,
         banner,
         "\n".join(want),
-        out + err,
-    )
-    return out
-
-
-def config_answer(node, text, status, lines):
-    """Configure node through vtysh with text, one command per line and
-    from 'configure terminal' on, where the last command is the one under
-    test: vtysh must exit with status and print exactly lines (without
-    empty lines and without the NOTES). vtysh exits 1 at a command a
-    daemon fails (CMD_WARNING_CONFIG_FAILED, no match) and 0 after one
-    that succeeds or only warns (CMD_WARNING), so the status tells a
-    command that failed without any text from one that did nothing. What
-    a failed command must not have changed is for the caller to check."""
-    cmds = [line.strip() for line in text.splitlines() if line.strip()]
-    assert not any("'" in cmd for cmd in cmds), cmds
-    got, out, err = node.net.cmd_status(
-        "vtysh " + " ".join("-c '%s'" % cmd for cmd in cmds), warn=False
-    )
-    said = [
-        line.strip()
-        for line in (out + err).splitlines()
-        if line.strip() and line.strip() not in NOTES + NOTE_TEXTS
-    ]
-    assert got == status and said == list(
-        lines
-    ), "%s: vtysh exit %s and answer %s where exit %s and %s were due\n%s" % (
-        node.name,
-        got,
-        said,
-        status,
-        list(lines),
         out + err,
     )
     return out
