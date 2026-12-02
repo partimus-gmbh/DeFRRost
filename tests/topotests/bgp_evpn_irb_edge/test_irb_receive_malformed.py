@@ -317,6 +317,25 @@ def test_setting_round_trip():
         assert running_config_lines(leaf2) == []
 
 
+def test_no_form_in_the_address_family():
+    """The setting has one place. bgpd refuses a form of it under
+    address-family l2vpn evpn and keeps the value in effect.
+
+    Control: test_setting_round_trip sets each value in that place."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    assert handling(leaf2) == VALUES[0]
+    try:
+        out = leaf2.vtysh_multicmd(
+            "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"
+            "malformed-route-handling reset-session"
+        )
+        assert "% Unknown command" in out, out
+        assert handling(leaf2) == VALUES[0]
+    finally:
+        set_handling(leaf2, None)
+
+
 def test_setting_is_one_for_the_process():
     """The setting is one value of the bgpd process, not of a BGP
     instance: EVPN neighbors in more than one BGP instance are not
