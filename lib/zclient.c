@@ -1453,15 +1453,17 @@ int zapi_route_encode(uint8_t cmd, struct stream *s, struct zapi_route *api)
 	int i;
 	int psize;
 
-	stream_reset(s);
-	zclient_create_header(s, cmd, api->vrf_id);
-
+	/* Refused before the buffer is touched */
 	if (!zebra_route_type_valid(api->type)) {
 		flog_err(EC_LIB_ZAPI_ENCODE,
 			 "%s: Specified route type (%u) is not a legal value",
 			 __func__, api->type);
 		return -1;
 	}
+
+	stream_reset(s);
+	zclient_create_header(s, cmd, api->vrf_id);
+
 	stream_putc(s, api->type);
 
 	stream_putw(s, api->instance);
@@ -4265,6 +4267,13 @@ int zapi_labels_encode(struct stream *s, int cmd, struct zapi_labels *zl)
 {
 	struct zapi_nexthop *znh;
 
+	/* Refused before the buffer is touched */
+	if (CHECK_FLAG(zl->message, ZAPI_LABELS_FTN) && !zebra_route_type_valid(zl->route.type)) {
+		flog_err(EC_LIB_ZAPI_ENCODE, "%s: Specified route type (%u) is not a legal value",
+			 __func__, zl->route.type);
+		return -1;
+	}
+
 	stream_reset(s);
 
 	zclient_create_header(s, cmd, VRF_DEFAULT);
@@ -4273,12 +4282,6 @@ int zapi_labels_encode(struct stream *s, int cmd, struct zapi_labels *zl)
 	stream_putl(s, zl->local_label);
 
 	if (CHECK_FLAG(zl->message, ZAPI_LABELS_FTN)) {
-		if (!zebra_route_type_valid(zl->route.type)) {
-			flog_err(EC_LIB_ZAPI_ENCODE,
-				 "%s: Specified route type (%u) is not a legal value", __func__,
-				 zl->route.type);
-			return -1;
-		}
 		stream_putw(s, zl->route.prefix.family);
 		stream_put_prefix(s, &zl->route.prefix);
 		stream_putc(s, zl->route.type);
