@@ -104,18 +104,22 @@ def nlri(route_type, body):
 ESI = bytes([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
 
 
-def type1_nlri(tail=b""):
+def type1_nlri(tail=b"", size=None):
     """An Ethernet Auto-discovery NLRI as hex, RFC 7432 7.1: RD (8), ESI
-    (10), Ethernet Tag ID (4), MPLS Label (3). tail goes behind it."""
-    return nlri(1, rd_octets() + ESI + bytes(4) + label_octets() + tail)
+    (10), Ethernet Tag ID (4), MPLS Label (3). tail goes behind it, size
+    cuts the route to its first size octets."""
+    return nlri(1, (rd_octets() + ESI + bytes(4) + label_octets() + tail)[:size])
 
 
-def type2_nlri(mac, ip=None, mac_len=48, ip_len=None, tail=b"", route_type=2):
+def type2_nlri(
+    mac, ip=None, mac_len=48, ip_len=None, tail=b"", route_type=2, size=None
+):
     """A MAC/IP Advertisement NLRI as hex, RFC 7432 7.2: RD (8), ESI (10),
     Ethernet Tag ID (4), MAC Address Length (1), MAC Address (6), IP
     Address Length (1), IP Address (0, 4 or 16), MPLS Label1 (3).
     mac_len and ip_len replace the two length octets ("Both the IP and
-    MAC address lengths are in bits"), tail goes behind the label."""
+    MAC address lengths are in bits"), tail goes behind the label, size
+    cuts the route to its first size octets."""
     addr = ipaddress.ip_address(ip).packed if ip else b""
     if ip_len is None:
         ip_len = len(addr) * 8
@@ -123,7 +127,7 @@ def type2_nlri(mac, ip=None, mac_len=48, ip_len=None, tail=b"", route_type=2):
     body += bytes([mac_len]) + mac_octets(mac)
     body += bytes([ip_len]) + addr
     body += label_octets() + tail
-    return nlri(route_type, body)
+    return nlri(route_type, body[:size])
 
 
 def type3_nlri(ip_len=32, tail=b""):
@@ -170,14 +174,16 @@ class Case:
     """A malformed route and its well-formed twin, both as routes of the
     injector. keyed: the route's key can be read, so withdraw-single-nlri
     and withdraw-update withdraw the route held with that key (the twin).
-    unreach: the route is malformed in an MP_UNREACH_NLRI too, where only
-    its NLRI counts."""
+    retained: the key cannot be read, and the case shows that the twin,
+    held before, stays. unreach: the route is malformed in an
+    MP_UNREACH_NLRI too, where only its NLRI counts."""
 
-    def __init__(self, name, bad, twin, keyed=False, unreach=None):
+    def __init__(self, name, bad, twin, keyed=False, unreach=None, retained=False):
         self.name = name
         self.bad = bad
         self.twin = twin
         self.keyed = keyed
+        self.retained = retained
         self.unreach = not keyed if unreach is None else unreach
 
 
@@ -187,10 +193,19 @@ def _cases():
     # a complete route with one octet behind it: every field of its key
     # is where the RFC puts it
     long = {"keyed": True, "unreach": True}
+    twin1 = raw(type1_nlri())
     return [
         # RFC 7432 7.1: the route has 25 octets
+        Case("type-1 one octet long", raw(type1_nlri(b"\x00")), twin1, **long),
+        # the key of a type-1 route is its first 22 octets, RD, ESI and
+        # Ethernet Tag ID: the label behind them is no part of it
+        Case("type-1 without label", raw(type1_nlri(size=22)), twin1, **long),
+        Case("type-1 label one octet short", raw(type1_nlri(size=24)), twin1, **long),
         Case(
-            "type-1 one octet long", raw(type1_nlri(b"\x00")), raw(type1_nlri()), **long
+            "type-1 key one octet short",
+            raw(type1_nlri(size=21)),
+            twin1,
+            retained=True,
         ),
         # RFC 9135 9.1.1
         Case("type-2 MAC length 0", raw(type2_nlri(MAC_B, mac_len=0)), twin2),
@@ -202,10 +217,36 @@ def _cases():
             raw(type2_nlri(MAC_B, ip="10.0.100.122", ip_len=24)),
             twin2,
         ),
+        # 33 octets, a length of a MAC-only route: the key of a route with
+        # an IPv4 address ends one octet behind them
         Case(
             "type-2 IP length 32 without address",
             raw(type2_nlri(MAC_B, ip_len=32)),
             twin2,
+            retained=True,
+        ),
+        # the key of a type-2 route ends with its IP address, 30 octets
+        # for a MAC-only route: the labels behind it are no part of it
+        Case("type-2 without label", raw(type2_nlri(MAC_B, size=30)), twin2, **long),
+        Case(
+            "type-2 label one octet short",
+            raw(type2_nlri(MAC_B, size=32)),
+            twin2,
+            **long
+        ),
+        Case(
+            "type-2 key one octet short",
+            raw(type2_nlri(MAC_B, size=29)),
+            twin2,
+            retained=True,
+        ),
+        # 37 octets are the length of a route with an IPv4 address: the
+        # IP Address Length 0 says MAC-only, whose key is complete
+        Case(
+            "type-2 MAC-only in 37 octets",
+            raw(type2_nlri(MAC_B, ip_len=0, tail=bytes(4))),
+            twin2,
+            **long
         ),
         Case(
             "type-2 one octet long", raw(type2_nlri(MAC_B, tail=b"\x00")), twin2, **long
@@ -584,20 +625,22 @@ def check_outcome(leaf2, value, before, kept):
 def run_reach(tgen, value, case):
     """The malformed route of case arrives in an MP_REACH_NLRI, alone in
     its UPDATE, on a session with two routes (three with the twin of a
-    route whose key can be read, which a discard withdraws).
+    route whose key can be read, which a discard withdraws, or with the
+    twin a retained case shows to stay).
     withdraw-single-nlri and withdraw-update keep the session and the two
-    routes, disable-safi deletes them and ignores the family,
+    routes (three in a retained case), disable-safi deletes them and
+    ignores the family,
     reset-session resets. check_counted() has what each value counts."""
     leaf2 = tgen.gears["leaf2"]
     base = [plain(CONTROL), plain(MAC_A)]
-    held = [case.twin] if case.keyed else []
+    held = [case.twin] if case.keyed or case.retained else []
     if value:
         set_handling(leaf2, value)
     before = accepted(tgen, held)
     counted = malformed_count(leaf2)
     reload_injector(tgen, base + held + [case.bad])
     expect(check_more_updates, leaf2, before)
-    expect(check_outcome, leaf2, value, before, 2)
+    expect(check_outcome, leaf2, value, before, 3 if case.retained else 2)
     expect(check_counted, leaf2, value, before, counted)
 
 
