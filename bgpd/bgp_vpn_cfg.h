@@ -121,4 +121,13 @@ extern enum bgp_cfg_result bgp_srv6_unicast_sid_export_unset_check(const struct 
 								   char *msg, size_t msg_len);
 extern enum bgp_cfg_result bgp_srv6_unicast_sid_export_unset(struct bgp *bgp, afi_t afi);
 
+/* CLI: [no] nexthop vpn export [<A.B.C.D|X:X::X:X>$nexthop_su] */
+extern enum bgp_cfg_result bgp_vpn_nexthop_export_set_check(const struct bgp *bgp, afi_t afi,
+							    char *msg, size_t msg_len);
+extern enum bgp_cfg_result bgp_vpn_nexthop_export_set(struct bgp *bgp, afi_t afi,
+						      const struct prefix *nexthop);
+extern enum bgp_cfg_result bgp_vpn_nexthop_export_unset_check(const struct bgp *bgp, afi_t afi,
+							      char *msg, size_t msg_len);
+extern enum bgp_cfg_result bgp_vpn_nexthop_export_unset(struct bgp *bgp, afi_t afi);
+
 #endif /* _FRR_BGP_VPN_CFG_H */

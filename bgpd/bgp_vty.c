@@ -11049,6 +11049,8 @@ DEFPY (af_nexthop_vpn_export,
        "IPv6 prefix\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	char msg[BGP_CFG_MSG_LEN] = "";
+	enum bgp_cfg_result ret;
 	afi_t afi;
 	struct prefix p;
 
@@ -11061,30 +11063,21 @@ DEFPY (af_nexthop_vpn_export,
 			return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	afi = vpn_policy_getafi(vty, bgp, false);
+	afi = bgp_vty_vpn_afi(vty);
 	if (afi == AFI_MAX)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	/*
-	 * pre-change: un-export vpn routes (vpn->vrf routes unaffected)
-	 */
-	vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, afi,
-			   bgp_get_default(), bgp);
-
 	if (!no) {
-		bgp->vpn_policy[afi].tovpn_nexthop = p;
-		SET_FLAG(bgp->vpn_policy[afi].flags,
-			 BGP_VPN_POLICY_TOVPN_NEXTHOP_SET);
+		ret = bgp_vpn_nexthop_export_set_check(bgp, afi, msg, sizeof(msg));
+		if (ret == BGP_CFG_OK)
+			ret = bgp_vpn_nexthop_export_set(bgp, afi, &p);
 	} else {
-		UNSET_FLAG(bgp->vpn_policy[afi].flags,
-			   BGP_VPN_POLICY_TOVPN_NEXTHOP_SET);
+		ret = bgp_vpn_nexthop_export_unset_check(bgp, afi, msg, sizeof(msg));
+		if (ret == BGP_CFG_OK)
+			ret = bgp_vpn_nexthop_export_unset(bgp, afi);
 	}
 
-	/* post-change: re-export vpn routes */
-	vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, afi,
-			    bgp_get_default(), bgp);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, msg);
 }
 
 static int vpn_policy_getdirs(struct vty *vty, const char *dstr, int *dodir)
