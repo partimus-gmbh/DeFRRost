@@ -326,21 +326,49 @@ def prefix_octets(prefix):
     )
 
 
-def update(reach=(), unreach=(), prefixes=(), withdrawn=(), seq=0):
-    """One UPDATE: the EVPN NLRIs of reach (hex) in an MP_REACH_NLRI,
-    those of unreach in an MP_UNREACH_NLRI (RFC 4760 3 and 4), the IPv4
-    prefixes of prefixes as NLRI and those of withdrawn as Withdrawn
-    Routes (RFC 4271 4.3). The attributes are those of an accepted route,
-    with MAC Mobility sequence seq."""
+# AFI and SAFI of an MP_REACH_NLRI: L2VPN EVPN, and IPv4 with the
+# unreachability SAFI of draft-tantsura-idr-unreachability-safi
+EVPN = (25, 70)
+UNREACHABILITY = (1, 81)
+
+
+def unreachability_nlri(prefix):
+    """An NLRI of the unreachability SAFI as hex: NLRI Length (2), the
+    prefix as Length (1) and Prefix, and one Reporter TLV: Type 1, Length
+    (2), Reporter Identifier (4), Reporter AS Number (4)."""
+    reporter = ipaddress.ip_address(INJ_IP).packed + struct.pack("!I", 65000)
+    body = prefix_octets(prefix) + struct.pack("!BH", 1, len(reporter)) + reporter
+    return (struct.pack("!H", len(body)) + body).hex()
+
+
+def update(
+    reach=(),
+    unreach=(),
+    prefixes=(),
+    withdrawn=(),
+    seq=0,
+    family=EVPN,
+    mandatory=True,
+    extra=b"",
+):
+    """One UPDATE: the NLRIs of reach (hex) in an MP_REACH_NLRI of family
+    (EVPN, or UNREACHABILITY, which has no next hop), the EVPN NLRIs of
+    unreach in an MP_UNREACH_NLRI (RFC 4760 3 and 4), the IPv4 prefixes
+    of prefixes as NLRI and those of withdrawn as Withdrawn Routes (RFC
+    4271 4.3). The attributes are those of an accepted route, with MAC
+    Mobility sequence seq. mandatory False leaves out ORIGIN, AS_PATH,
+    NEXT_HOP and LOCAL_PREF, extra (attribute()) goes behind the other
+    attributes."""
     nexthop = ipaddress.ip_address(INJ_IP).packed
     attrs = b""
-    if reach or prefixes:
+    if mandatory and (reach or prefixes):
         attrs += attribute(0x40, 1, b"\x00") + attribute(0x40, 2, b"")
         if prefixes:
             attrs += attribute(0x40, 3, nexthop)
         attrs += attribute(0x40, 5, struct.pack("!I", 100))
     if reach:
-        value = struct.pack("!HBB", 25, 70, len(nexthop)) + nexthop + b"\x00"
+        hop = nexthop if family == EVPN else b""
+        value = struct.pack("!HBB", family[0], family[1], len(hop)) + hop + b"\x00"
         attrs += attribute(0x80, 14, value + bytes.fromhex("".join(reach)))
     if unreach:
         value = struct.pack("!HB", 25, 70) + bytes.fromhex("".join(unreach))
@@ -350,6 +378,7 @@ def update(reach=(), unreach=(), prefixes=(), withdrawn=(), seq=0):
         if seq:
             ecom += struct.pack("!BBBBI", 0x06, 0x00, 0, 0, seq)
         attrs += attribute(0xC0, 16, ecom)
+    attrs += extra
     gone = b"".join(prefix_octets(p) for p in withdrawn)
     body = struct.pack("!H", len(gone)) + gone + struct.pack("!H", len(attrs))
     return message(UPDATE, body + attrs + b"".join(prefix_octets(p) for p in prefixes))
@@ -410,6 +439,15 @@ def check_v4(leaf2, prefixes):
     got = sorted(out.get("routes", {}))
     if got != sorted(prefixes):
         return "leaf2: IPv4 routes of the injector %s, expected %s" % (got, prefixes)
+    return None
+
+
+def check_unreachability(leaf2, prefixes):
+    "leaf2 holds exactly the routes of prefixes in IPv4 unreachability."
+    out = leaf2.vtysh_cmd("show bgp ipv4 unreachability json", isjson=True)
+    got = sorted(key for key in out if "/" in key)
+    if got != sorted(prefixes):
+        return "leaf2: unreachability routes %s, expected %s" % (got, prefixes)
     return None
 
 

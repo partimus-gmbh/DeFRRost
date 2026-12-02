@@ -39,6 +39,7 @@ from irb_receive_common import (
     _tgen,
     check_injected,
     check_remote_mac,
+    injector_peer,
     setup_module,  # pylint: disable=unused-import
     teardown_module,  # pylint: disable=unused-import
 )
@@ -47,6 +48,7 @@ from irb_receive_malformed_common import (
     MAC_A,
     MAC_B,
     MAC_C,
+    UNREACHABILITY,
     VALUES,
     VNI,
     accepted_v4,
@@ -55,6 +57,7 @@ from irb_receive_malformed_common import (
     check_sequence,
     check_session_kept,
     check_session_reset,
+    check_unreachability,
     check_v4,
     malformed_count,
     overrun_nlri,
@@ -62,6 +65,7 @@ from irb_receive_malformed_common import (
     session,
     set_handling,
     type2_nlri,
+    unreachability_nlri,
     update,
 )
 
@@ -75,6 +79,11 @@ MAC_D = "02:aa:00:00:03:05"
 V4_CONTROL = "192.0.2.0/24"
 V4_HELD = "198.51.100.0/24"
 V4_NEW = "203.0.113.0/24"
+
+# the unreachability route no case changes and one the UPDATE under test
+# announces again
+UN_CONTROL = "198.18.1.0/24"
+UN_HELD = "198.18.2.0/24"
 
 BAD = type2_nlri(MAC_B, mac_len=40)
 GOOD = type2_nlri(MAC_B)
@@ -182,6 +191,102 @@ def test_ipv4_with_malformed_reach(value):
         expect(check_disabled, leaf2, before, held + [V4_NEW])
     else:
         expect(check_session_reset, leaf2, before)
+
+
+@pytest.mark.parametrize("value", VALUES)
+def test_ipv4_without_attributes_with_malformed_unreach(value):
+    """One UPDATE carries V4_HELD, held before, as IPv4 NLRI without the
+    mandatory attributes ORIGIN, AS_PATH, NEXT_HOP and LOCAL_PREF, next
+    to an MP_UNREACH_NLRI with a malformed EVPN route. bgpd ignores an
+    IPv4 NLRI field without these attributes next to an MP_UNREACH_NLRI.
+    Under withdraw-update the routes of that field are routes of the
+    UPDATE all the same: V4_HELD is withdrawn, V4_CONTROL stays.
+
+    Control: with a well-formed route in the MP_UNREACH_NLRI the IPv4
+    NLRI field is ignored and V4_HELD stays."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    set_handling(leaf2, value)
+    before = accepted_v4(tgen, [V4_CONTROL])
+    base = (CONTROL, MAC_A)
+    held = [V4_CONTROL, V4_HELD]
+
+    send(tgen, before, [update(prefixes=[V4_HELD])])
+    expect(check_state, leaf2, before, base, held)
+    send(tgen, before, [update(unreach=[GOOD], prefixes=[V4_HELD], mandatory=False)])
+    expect(check_state, leaf2, before, base, held)
+
+    send(tgen, before, [update(unreach=[BAD], prefixes=[V4_HELD], mandatory=False)])
+    if value == "withdraw-single-nlri":
+        expect(check_state, leaf2, before, base, held)
+    elif value == "withdraw-update":
+        expect(check_state, leaf2, before, base, [V4_CONTROL])
+    elif value == "disable-safi":
+        expect(check_disabled, leaf2, before, held)
+    else:
+        expect(check_session_reset, leaf2, before)
+
+
+def unreachability_family(leaf2, active):
+    "The injector is a neighbor of leaf2 in IPv4 unreachability, or not."
+    line = "neighbor %s activate" % INJ_IP
+    config(
+        leaf2,
+        "configure terminal\nrouter bgp 65000\naddress-family ipv4 unreachability\n"
+        + (line if active else "no " + line),
+    )
+
+
+@pytest.mark.parametrize("value", VALUES)
+def test_unreachability_with_malformed_unreach(value):
+    """One UPDATE announces UN_HELD, held before, in an MP_REACH_NLRI of
+    IPv4 unreachability and carries a malformed EVPN route in its
+    MP_UNREACH_NLRI. Under withdraw-update the announcement is a
+    withdrawal: UN_HELD goes, UN_CONTROL stays. The other values leave
+    the other address family alone.
+
+    Control: with a well-formed route in the MP_UNREACH_NLRI leaf2 takes
+    the announcement, UN_HELD stays."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    set_handling(leaf2, value)
+    injector_peer(leaf2)
+    unreachability_family(leaf2, True)
+    try:
+        before = accepted_v4(tgen, [V4_CONTROL])
+        base = (CONTROL, MAC_A)
+        both = [UN_CONTROL, UN_HELD]
+        again = [unreachability_nlri(UN_HELD)]
+
+        reach = [unreachability_nlri(p) for p in both]
+        send(tgen, before, [update(reach=reach, family=UNREACHABILITY)])
+        expect(check_unreachability, leaf2, both)
+        send(
+            tgen,
+            before,
+            [update(reach=again, family=UNREACHABILITY, unreach=[GOOD])],
+        )
+        expect(check_state, leaf2, before, base, [V4_CONTROL])
+        expect(check_unreachability, leaf2, both)
+
+        send(
+            tgen,
+            before,
+            [update(reach=again, family=UNREACHABILITY, unreach=[BAD])],
+        )
+        if value == "withdraw-single-nlri":
+            expect(check_state, leaf2, before, base, [V4_CONTROL])
+            expect(check_unreachability, leaf2, both)
+        elif value == "withdraw-update":
+            expect(check_unreachability, leaf2, [UN_CONTROL])
+            expect(check_state, leaf2, before, base, [V4_CONTROL])
+        elif value == "disable-safi":
+            expect(check_disabled, leaf2, before, [V4_CONTROL])
+            expect(check_unreachability, leaf2, both)
+        else:
+            expect(check_session_reset, leaf2, before)
+    finally:
+        unreachability_family(leaf2, False)
 
 
 def prefix_limit(leaf2, limit):
