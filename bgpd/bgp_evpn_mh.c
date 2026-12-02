@@ -821,7 +821,7 @@ int bgp_evpn_type4_route_process(struct peer *peer, afi_t afi, safi_t safi, stru
 	/* Type-4 route should be either 23 or 35 bytes
 	 *  RD (8), ESI (10), ip-len (1), ip (4 or 16)
 	 */
-	if (psize < 19) {
+	if (psize < EVPN_TYPE4_KEY_SIZE) {
 		snprintfrr(err->text, sizeof(err->text), "NLRI length %d", psize);
 		return EVPN_NLRI_MALFORMED;
 	}
@@ -844,7 +844,7 @@ int bgp_evpn_type4_route_process(struct peer *peer, afi_t afi, safi_t safi, stru
 		snprintfrr(err->text, sizeof(err->text), "IP address length %u", ipaddr_len);
 		return EVPN_NLRI_MALFORMED;
 	}
-	if (psize < 19 + (ipaddr_len / 8)) {
+	if (psize < EVPN_TYPE4_KEY_SIZE + (ipaddr_len / 8)) {
 		snprintfrr(err->text, sizeof(err->text),
 			   "IP address length %u in an NLRI of %d octets", ipaddr_len, psize);
 		return EVPN_NLRI_MALFORMED;
@@ -859,8 +859,8 @@ int bgp_evpn_type4_route_process(struct peer *peer, afi_t afi, safi_t safi, stru
 	}
 
 	build_evpn_type4_prefix(&p, &esi, vtep_ip);
-	if (psize != 19 + (ipaddr_len / 8))
-		return bgp_evpn_nlri_trailing_octets(peer, afi, safi, &p, &prd, addpath_id, psize,
+	if (psize != EVPN_TYPE4_KEY_SIZE + (ipaddr_len / 8))
+		return bgp_evpn_nlri_keyed_malformed(peer, afi, safi, &p, &prd, addpath_id, psize,
 						     pass, err);
 	/* Process the route. */
 	if (pass == EVPN_NLRI_VALIDATE)
@@ -1308,7 +1308,7 @@ int bgp_evpn_type1_route_process(struct peer *peer, afi_t afi, safi_t safi, stru
 	struct ipaddr vtep_ip = {};
 	struct prefix_evpn p;
 
-	if (psize < BGP_EVPN_TYPE1_PSIZE) {
+	if (psize < EVPN_TYPE1_KEY_SIZE) {
 		snprintfrr(err->text, sizeof(err->text), "NLRI length %d", psize);
 		return EVPN_NLRI_MALFORMED;
 	}
@@ -1328,8 +1328,6 @@ int bgp_evpn_type1_route_process(struct peer *peer, afi_t afi, safi_t safi, stru
 	eth_tag = ntohl(eth_tag);
 	pfx += EVPN_ETH_TAG_BYTES;
 
-	memcpy(&label[0], pfx, BGP_LABEL_BYTES);
-
 	/* EAD route prefix doesn't include the nexthop in the global
 	 * table
 	 */
@@ -1337,8 +1335,12 @@ int bgp_evpn_type1_route_process(struct peer *peer, afi_t afi, safi_t safi, stru
 	vtep_ip.ipaddr_v4.s_addr = INADDR_ANY;
 	build_evpn_type1_prefix(&p, eth_tag, &esi, vtep_ip);
 	if (psize != BGP_EVPN_TYPE1_PSIZE)
-		return bgp_evpn_nlri_trailing_octets(peer, afi, safi, &p, &prd, addpath_id, psize,
+		return bgp_evpn_nlri_keyed_malformed(peer, afi, safi, &p, &prd, addpath_id, psize,
 						     pass, err);
+
+	/* The label stands behind the key */
+	memcpy(&label[0], pfx, BGP_LABEL_BYTES);
+
 	/* Process the route. */
 	if (pass == EVPN_NLRI_VALIDATE)
 		return 0;

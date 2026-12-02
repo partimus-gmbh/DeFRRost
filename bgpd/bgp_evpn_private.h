@@ -433,11 +433,53 @@ enum evpn_nlri_pass {
 };
 
 /*
- * Octets trail a route in its NLRI. Every field of the route's key was
- * where the RFC puts it, so the key is known: the route is malformed and
+ * The key of a received EVPN route, per route type: the octets that say
+ * which route an NLRI is about, counted from the start of the route (behind
+ * the route type and length octets). A malformed route whose NLRI holds
+ * its whole key names a route bgpd may hold, and that route is withdrawn
+ * (bgp_evpn_nlri_keyed_malformed()). An NLRI that ends inside the key
+ * names no route and is skipped. What stands behind the key is no part of
+ * it: a label that is short, missing or followed by more octets leaves
+ * the key readable.
+ *
+ * - type 1 (RFC 7432 7.1): RD (8), ESI (10), Ethernet Tag ID (4), which
+ *   are 22 octets. Behind the key: MPLS Label (3). Well-formed with 25
+ *   octets.
+ * - type 2 (RFC 7432 7.2): RD (8), ESI (10), Ethernet Tag ID (4), MAC
+ *   Address Length (1), MAC Address (6), IP Address Length (1), IP Address
+ *   (0, 4 or 16), which are 30 octets and the address. The ESI is no key
+ *   field, it stands between key fields. The two length octets say where
+ *   the key ends: a MAC Address Length other than 48 or an IP Address
+ *   Length that is none of 0, 32 and 128 leaves no key. Behind the key:
+ *   MPLS Label1 (3) and MPLS Label2 (0 or 3). Well-formed with 33 or 36
+ *   octets and the address.
+ * - type 3 (RFC 7432 7.3): RD (8), Ethernet Tag ID (4), IP Address Length
+ *   (1), Originating Router's IP Address (4 or 16), which are 13 octets
+ *   and the address: the whole route. An IP Address Length that is neither
+ *   32 nor 128 leaves no key.
+ * - type 4 (RFC 7432 7.4): RD (8), ESI (10), IP Address Length (1),
+ *   Originating Router's IP Address (4 or 16), which are 19 octets and
+ *   the address: the whole route. An IP Address Length that is neither 32
+ *   nor 128 leaves no key.
+ * - type 5 (RFC 9136 3.1): RD (8), Ethernet Tag ID (4), IP Prefix Length
+ *   (1) and IP Prefix (4 or 16), with the ESI (10) between RD and Ethernet
+ *   Tag ID. No field of the route says whether the prefix has 4 or 16
+ *   octets, only the length of the route does: 34 or 58 octets. So a route
+ *   of any other length has no key, however many octets it has. A route
+ *   of 34 or 58 octets has its key when the IP Prefix Length fits the
+ *   address family.
+ */
+#define EVPN_TYPE1_KEY_SIZE 22
+/* Types 2 to 4: without the IP address the key ends with */
+#define EVPN_TYPE2_KEY_SIZE 30
+#define EVPN_TYPE3_KEY_SIZE 13
+#define EVPN_TYPE4_KEY_SIZE 19
+
+/*
+ * A malformed route whose NLRI holds its whole key (see the list above):
  * the route held with that key is withdrawn. Returns EVPN_NLRI_MALFORMED.
  */
-extern int bgp_evpn_nlri_trailing_octets(struct peer *peer, afi_t afi, safi_t safi,
+extern int bgp_evpn_nlri_keyed_malformed(struct peer *peer, afi_t afi, safi_t safi,
 					 struct prefix_evpn *p, struct prefix_rd *prd,
 					 uint32_t addpath_id, int psize, enum evpn_nlri_pass pass,
 					 struct evpn_nlri_error *err);
