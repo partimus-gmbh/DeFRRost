@@ -4,8 +4,8 @@
 #
 """
 What the tests of the two ways to a daemon share: a router started fresh
-from the configuration of this suite, a run of the vtysh binary, and the
-commands a daemon received.
+from the configuration of this suite, a run of the vtysh binary, the
+commands a daemon received, and the one reading of the IPv4 VPN table.
 
 The daemons of a topotest log every command line they receive with the
 prompt of the mode it arrived in (--command-log-always, vty_command() in
@@ -14,6 +14,7 @@ which mode, for vtysh and for a client of the socket alike.
 """
 
 import contextlib
+import json
 import os
 import re
 
@@ -63,3 +64,29 @@ def received(tgen, daemon, skip=0):
 def marks(tgen):
     "How many commands each daemon received so far."
     return {daemon: len(received(tgen, daemon)) for daemon in DAEMONS}
+
+
+def vpn_table(reply):
+    """The prefixes per RD in a reply of `show bgp ipv4 vpn json`, without the
+    RDs that have none. A reply that is not the table of the default instance
+    (a warning, another shape) is no observation: it comes back as a string,
+    which equals no expected table."""
+    try:
+        out = json.loads(reply)
+    except ValueError:
+        return "no JSON: %r" % reply
+    routes = out.get("routes") if isinstance(out, dict) else None
+    rds = routes.get("routeDistinguishers") if isinstance(routes, dict) else None
+    if (
+        not isinstance(rds, dict)
+        or "warning" in out
+        or out.get("vrfName") != "default"
+        or not isinstance(out.get("totalRoutes"), int)
+    ):
+        return "not the VPN table: %r" % reply
+    return {rd: sorted(prefixes) for rd, prefixes in rds.items() if prefixes}
+
+
+def vpn_prefixes(r1):
+    "The prefixes per RD in the IPv4 VPN table of the running bgpd."
+    return vpn_table(r1.vtysh_cmd("show bgp ipv4 vpn json"))

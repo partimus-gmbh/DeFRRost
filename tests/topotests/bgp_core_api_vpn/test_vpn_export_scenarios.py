@@ -19,12 +19,12 @@ VRF RED originates 10.9.9.0/24 and exports it to the VPN table.
 """
 
 import functools
-import json
 
 import pytest
 from lib import topotest
 from lib.topogen import Topogen
 from lib.vty_recorder import CMD_SUCCESS, Recorder, tree_delta
+from vty_front import vpn_prefixes, vpn_table
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -75,32 +75,6 @@ def config_is(r1, want):
     "The running configuration is exactly want: every line, its stanza, the order."
     delta = tree_delta(want, config_tree(r1))
     assert not delta, "the configuration is not the expected one: %s" % delta
-
-
-def vpn_table(reply):
-    """The prefixes per RD in a reply of `show bgp ipv4 vpn json`, without the
-    RDs that have none. A reply that is not the table of the default instance
-    (a warning, another shape) is no observation: it comes back as a string,
-    which equals no expected table."""
-    try:
-        out = json.loads(reply)
-    except ValueError:
-        return "no JSON: %r" % reply
-    routes = out.get("routes") if isinstance(out, dict) else None
-    rds = routes.get("routeDistinguishers") if isinstance(routes, dict) else None
-    if (
-        not isinstance(rds, dict)
-        or "warning" in out
-        or out.get("vrfName") != "default"
-        or not isinstance(out.get("totalRoutes"), int)
-    ):
-        return "not the VPN table: %r" % reply
-    return {rd: sorted(prefixes) for rd, prefixes in rds.items() if prefixes}
-
-
-def vpn_prefixes(r1):
-    "The prefixes per RD in the IPv4 VPN table of the running bgpd."
-    return vpn_table(r1.vtysh_cmd("show bgp ipv4 vpn json"))
 
 
 def vpn_table_is(r1, want):

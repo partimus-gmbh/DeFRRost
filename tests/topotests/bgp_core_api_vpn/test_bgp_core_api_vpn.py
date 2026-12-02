@@ -20,12 +20,12 @@ written by a comparing run.
 """
 
 import functools
-import json
 import os
 
 import pytest
 from lib import topotest, vty_recorder
 from lib.topogen import Topogen
+from vty_front import vpn_prefixes
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -364,13 +364,6 @@ def test_set_vpn_next_hop(tgen):
 
 def test_network_rd(tgen):
     check(tgen, "network", NETWORK)
-
-
-def vpn_prefixes(r1):
-    "The prefixes per RD in the IPv4 VPN table, without the RDs that have none."
-    out = json.loads(r1.vtysh_cmd("show bgp ipv4 vpn json"))
-    rds = out.get("routes", {}).get("routeDistinguishers", {})
-    return {rd: sorted(prefixes) for rd, prefixes in rds.items() if prefixes}
 
 
 def test_network_rd_originates_the_route(tgen):
