@@ -761,6 +761,11 @@ def route_present(r1, prefix):
     return prefix in json.loads(r1.vtysh_cmd("show ip route {} json".format(prefix)))
 
 
+def rib_queue_size(r1):
+    "How many entries wait in the meta queue of the RIB"
+    return json.loads(r1.vtysh_cmd("show zebra metaq json"))["currentSize"]
+
+
 def end_session(r1, session_number, session_id):
     "End a held session and wait until zebra has dropped it"
     session = sessions.pop(session_number)
@@ -848,8 +853,13 @@ def test_hello_valid_synchronous():
     )
     assert zebra_sessions(r1, session_id) == [("ldp", 0, False)]
 
-    # zebra removes the routes of a session while it drops the session.
+    # zebra queues the removal of a session's routes while it drops the
+    # session. With the queue empty a route that is still there was kept.
     end_session(r1, session_number, session_id)
+    _, result = topotest.run_and_expect(
+        partial(rib_queue_size, r1), 0, count=30, wait=1
+    )
+    assert result == 0, "the meta queue of the RIB holds {} entries".format(result)
     assert route_present(r1, prefix), "zebra removed the route of the session"
 
 
@@ -897,11 +907,13 @@ def test_hello_reserved_keeps_disconnect_cleanup(num, synchronous):
     session_number = len(sessions)
 
     session_id, _ = refused_hello_session(r1, 4, num, synchronous, prefix)
-    # zebra removes the routes of a session while it drops the session.
+    # zebra queues the removal while it drops the session, so the route
+    # may still show for a moment.
     end_session(r1, session_number, session_id)
-    assert not route_present(
-        r1, prefix
-    ), "the route of the ended session is still in the RIB"
+    _, result = topotest.run_and_expect(
+        partial(route_present, r1, prefix), False, count=30, wait=1
+    )
+    assert not result, "the route of the ended session is still in the RIB"
 
 
 if __name__ == "__main__":
