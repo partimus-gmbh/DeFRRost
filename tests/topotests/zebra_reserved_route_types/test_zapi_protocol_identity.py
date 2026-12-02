@@ -807,6 +807,11 @@ def refused_hello_session(r1, group, num, synchronous, prefix):
     refused = hello(num, 7, session_id + 0x100, synchronous)
     results = ldp_session(r1, session_id, prefix, then=[refused])
     assert replayed(results[0]) == REPLAY, "the session got no initial updates"
+    # Every caller needs the answer to the request behind the refused
+    # HELLO. Only with it did zebra handle the HELLO, and only then is
+    # what the recv step skipped all that zebra sent in between. zebra
+    # gives a chunk to the identity of the session only.
+    chunk_of(results[1], "request of LDP instance 0 after the refused HELLO")
     return session_id, results[1]
 
 
@@ -854,9 +859,7 @@ def test_hello_reserved_keeps_identity(num, synchronous):
     r1 = get_r1()
     prefix = "198.51.100.{}/32".format(40 + num * 2 + (1 if synchronous else 0))
 
-    session_id, result = refused_hello_session(r1, 1, num, synchronous, prefix)
-    # zebra gives a chunk to the identity of the session only.
-    chunk_of(result, "request of LDP instance 0 after the refused HELLO")
+    session_id, _ = refused_hello_session(r1, 1, num, synchronous, prefix)
     identities = [found[:2] for found in zebra_sessions(r1, session_id)]
     assert identities == [("ldp", 0)], "the session is now: {}".format(identities)
     other = zebra_sessions(r1, session_id + 0x100)
