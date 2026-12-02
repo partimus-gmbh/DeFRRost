@@ -43,6 +43,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.mgmt_edit import config_refused
 from lib.topogen import get_topogen
 
 from irb_edge_common import (
@@ -328,11 +329,12 @@ def test_no_form_in_the_address_family():
     leaf2 = tgen.gears["leaf2"]
     assert handling(leaf2) == VALUES[0]
     try:
-        out = leaf2.vtysh_multicmd(
+        config_refused(
+            leaf2,
             "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"
-            "malformed-route-handling reset-session"
+            "malformed-route-handling reset-session\n",
+            "% Unknown command: malformed-route-handling reset-session",
         )
-        assert "% Unknown command" in out, out
         assert handling(leaf2) == VALUES[0]
     finally:
         set_handling(leaf2, None)
