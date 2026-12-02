@@ -2497,6 +2497,18 @@ static void zread_hello(ZAPI_HANDLER_ARGS)
 	STREAM_GETL(msg, session_id);
 	STREAM_GETC(msg, synchronous);
 
+	/*
+	 * A protocol that names no route type is refused before anything
+	 * of the session changes and before anything is sent: the session
+	 * keeps its identity and its mode and gets no initial updates.
+	 */
+	if (!zebra_route_type_valid(proto)) {
+		flog_err(EC_ZEBRA_TM_WRONG_PROTO,
+			 "client %d (%s instance %u) says hello with protocol %u, refused",
+			 client->sock, zebra_route_string(client->proto), client->instance, proto);
+		return;
+	}
+
 	if (synchronous)
 		client->synchronous = true;
 
