@@ -41,6 +41,12 @@ module frr-route-types {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-02 {
+    description
+      "Removed the enums vnc (18) and vnc-direct (19) from
+       frr-route-types-v4 and frr-route-types-v6. VNC support was
+       removed and the two values stay unused.";
+  }
   revision 2018-03-28 {
     description
       "Initial revision.";
