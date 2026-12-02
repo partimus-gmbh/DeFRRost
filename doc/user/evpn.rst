@@ -1303,10 +1303,10 @@ attribute whose header or length runs past the end of the attribute list
 (:rfc:`7606` section 4) makes the UPDATE a withdrawal and ends the
 reading, since nothing says where the next attribute starts. The fields
 in front of it are used, a field behind it is not found, and its routes
-are neither checked nor withdrawn. And bgpd keeps the session for an
-UPDATE with an attribute error that only withdraws routes, for which
-:rfc:`7606` section 5.2 asks for a session reset when the UPDATE has
-attributes other than the MP_UNREACH_NLRI and no reachable NLRI.
+are neither checked nor withdrawn. And when an UPDATE has no reachable
+NLRI and carries an attribute other than MP_UNREACH_NLRI, bgpd does not
+escalate a treat-as-withdraw attribute error to the session reset that
+:rfc:`7606` section 5.2 requires.
 
 Every value applies to every item of the list in the same way. Each
 malformed route is counted (``malformedRoutesReceived`` of the L2VPN EVPN family in
