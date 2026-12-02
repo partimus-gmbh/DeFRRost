@@ -320,9 +320,11 @@ def nexthop(out_label=None):
     return body
 
 
-def route_add(route_type, prefix):
+def route_add(route_type, prefix, instance=0):
     "A unicast route through the gateway"
-    body = struct.pack("!BHIIB", route_type, 0, 0, ZAPI_MESSAGE_NEXTHOP, SAFI_UNICAST)
+    body = struct.pack(
+        "!BHIIB", route_type, instance, 0, ZAPI_MESSAGE_NEXTHOP, SAFI_UNICAST
+    )
     body += struct.pack("!B", AF_INET) + prefix_bytes(prefix)
     body += struct.pack("!H", 1) + nexthop()
     return send("ROUTE_ADD", body)
@@ -330,13 +332,13 @@ def route_add(route_type, prefix):
 
 def labels(command, local_label, fec=None, out_label=None):
     """
-    A label message of LDP. fec is (prefix, route type). Without an out
-    label the message has no nexthop.
+    A label message of LDP. fec is (prefix, route type) or (prefix, route
+    type, instance). Without an out label the message has no nexthop.
     """
     body = struct.pack("!BBI", ZAPI_LABELS_FTN if fec else 0, LSP_LDP, local_label)
     if fec:
         body += struct.pack("!H", AF_INET) + prefix_bytes(fec[0])
-        body += struct.pack("!BH", fec[1], 0)
+        body += struct.pack("!BH", fec[1], fec[2] if len(fec) > 2 else 0)
     if out_label:
         body += struct.pack("!H", 1) + nexthop(out_label)
     else:
@@ -518,6 +520,79 @@ def test_ftn_route_node_released():
 
     _, result = topotest.run_and_expect(check, None, count=30, wait=1)
     assert result is None, result
+
+
+# The FEC of a label message names its route by prefix, route type and a
+# 16 bit instance. A message that removes the labels of a FEC touches
+# the route of exactly that instance.
+
+
+def labelled_instance_route(r1, prefix, local_label, out_label):
+    "An LDP route of instance 1 that got its label through its FEC"
+    run_session(
+        r1,
+        [
+            hello(ROUTE_LDP),
+            route_add(ROUTE_LDP, prefix, instance=1),
+            labels("MPLS_LABELS_ADD", local_label, (prefix, ROUTE_LDP, 1), out_label),
+        ],
+        hold=True,
+    )
+    _, result = topotest.run_and_expect(
+        partial(route_labels, r1, prefix), [[out_label]], count=30, wait=1
+    )
+    assert result == [[out_label]], "labels of the route: {}".format(result)
+
+
+def ftn_uninstall(r1, prefix, instance, local_label, marker):
+    """
+    Remove the labels of the FEC with this instance. The local label has
+    no LSP, the marker LSP shows that zebra handled the message.
+    """
+    run_session(
+        r1,
+        [
+            hello(ROUTE_LDP),
+            labels("MPLS_LABELS_DELETE", local_label, (prefix, ROUTE_LDP, instance)),
+            labels("MPLS_LABELS_ADD", marker, None, marker + 1000),
+        ],
+        hold=True,
+    )
+    wait_for_lsp(r1, marker)
+
+
+def test_ftn_uninstall_other_instance_keeps_labels():
+    "Instance 257 is not instance 1: the route of instance 1 keeps its labels"
+    r1 = get_r1()
+    require_mpls(r1)
+    prefix = "198.51.100.19/32"
+
+    labelled_instance_route(r1, prefix, 1500, 2500)
+    ftn_uninstall(r1, prefix, 257, 1501, 1510)
+
+    result = route_labels(r1, prefix)
+    assert result == [
+        [2500]
+    ], "labels of the instance 1 route after an uninstall for instance 257: {}".format(
+        result
+    )
+
+
+def test_ftn_uninstall_same_instance_removes_labels():
+    "An uninstall for instance 1 removes the labels of the instance 1 route"
+    r1 = get_r1()
+    require_mpls(r1)
+    prefix = "198.51.100.20/32"
+
+    labelled_instance_route(r1, prefix, 1600, 2600)
+    ftn_uninstall(r1, prefix, 1, 1601, 1610)
+
+    _, result = topotest.run_and_expect(
+        partial(route_labels, r1, prefix), [None], count=30, wait=1
+    )
+    assert result == [None], "labels of the route after its uninstall: {}".format(
+        result
+    )
 
 
 # Opaque registrations: a registration names the protocol, instance and
