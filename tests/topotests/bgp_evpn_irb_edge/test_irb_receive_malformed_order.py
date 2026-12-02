@@ -223,3 +223,40 @@ def test_next_hop_not_taken(value):
     good = update(reach=[HELD], next_hop="127.0.0.1")
     bad = update(reach=[ESI_AND_GATEWAY], next_hop="127.0.0.1")
     run(tgen, value, good, bad)
+
+
+def check_reset_for_attribute_list(leaf2, before):
+    """leaf2 dropped the session of before with the NOTIFICATION Malformed
+    Attribute List (RFC 4271 6.3, Error Code 3, Subcode 1)."""
+    result = check_session_reset(leaf2, before)
+    if result:
+        return result
+    code = session(leaf2).get("lastErrorCodeSubcode")
+    return None if code == "0301" else "leaf2: NOTIFICATION %s, expected 0301" % code
+
+
+def test_reset_behind_withdrawing_attribute_wins():
+    """An attribute behind the one that made the UPDATE a withdrawal
+    keeps its own severity. The UPDATE has an ATOMIC_AGGREGATE in front,
+    a withdrawal by the policy of the neighbor, and behind its
+    MP_UNREACH_NLRI a second MP_UNREACH_NLRI, a session reset (RFC 7606
+    section 3, item g). The control is the same UPDATE without the second
+    MP_UNREACH_NLRI: HELD is withdrawn and the session stays. With it
+    the session is reset."""
+    tgen = tgen_of_module()
+    leaf2 = tgen.gears["leaf2"]
+    injector_peer(leaf2)
+    attribute_policy(leaf2, True)
+    second = attribute(0x80, 15, struct.pack("!HB", 25, 70) + bytes.fromhex(HELD))
+    try:
+        set_handling(leaf2, "withdraw-single-nlri")
+        before = accepted(tgen)
+        hold(tgen, before)
+        send(tgen, [update(unreach=[HELD], front=ATOMIC_AGGREGATE)])
+        expect(check_routes_kept, leaf2, before, 2)
+
+        hold(tgen, before)
+        send_raw(tgen, [update(unreach=[HELD], front=ATOMIC_AGGREGATE, extra=second)])
+        expect(check_reset_for_attribute_list, leaf2, before)
+    finally:
+        attribute_policy(leaf2, False)
