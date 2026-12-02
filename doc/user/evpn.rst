@@ -1185,8 +1185,15 @@ Malformed EVPN routes
         - Treat-as-withdraw of RFC 7606 section 2: every route of the
           UPDATE is withdrawn, in each of its fields (MP_REACH_NLRI,
           MP_UNREACH_NLRI, the IPv4 NLRI and Withdrawn Routes), so also
-          the routes of another address family in the same UPDATE. No
-          route of the UPDATE is taken first. The session stays.
+          the routes of another address family in the same UPDATE. An
+          announcement is withdrawn by its key in every address family
+          bgpd parses, also in an IPv4 NLRI field that came without its
+          mandatory attributes. No route of the UPDATE is taken first.
+          The session stays. The UPDATE counts once as treated as
+          withdrawn (``prefixStats`` ``withdrawn`` in ``show bgp
+          neighbors json``, BMP statistic 11), also when a malformed
+          attribute or ``neighbor path-attribute treat-as-withdraw``
+          selected the same.
       * - ``disable-safi``
         - AFI/SAFI disable of RFC 4760 section 7: all EVPN routes received
           from the neighbor are deleted, and the EVPN routes it announces
@@ -1221,11 +1228,51 @@ that bgpd finds the next route, and its content is wrong:
   and label all zero, a multicast or broadcast router MAC. The key of such
   a route can be read.
 
-The key of a route of type 1 to 4 can also be read when the route is
-complete and octets follow it inside its NLRI: ``withdraw-single-nlri``
-and ``withdraw-update`` withdraw the route held with that key. The
-length of an IP Prefix route alone says whether its prefix is IPv4 or
-IPv6, so a route of another length has no key that can be read.
+The key of a route says which route an NLRI is about. When the NLRI of a
+malformed route holds its whole key, ``withdraw-single-nlri`` and
+``withdraw-update`` withdraw the route held with that key from this
+neighbor. An NLRI that ends inside the key names no route and is skipped.
+What stands behind the key is no part of it. Octets count from the start
+of the route, behind the route type and length octets:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 8 46 46
+
+   * - Type
+     - Key
+     - The key can be read
+   * - 1
+     - RD (8), ESI (10), Ethernet Tag ID (4)
+     - In an NLRI of 22 octets or more. The label behind the key can be
+       missing, cut or followed by more octets.
+   * - 2
+     - RD (8), Ethernet Tag ID (4), MAC Address Length (1), MAC Address
+       (6), IP Address Length (1), IP Address (0, 4 or 16). The ESI (10)
+       stands between RD and Ethernet Tag ID and is no part of the key.
+     - In an NLRI of 30 octets and the IP address or more (30, 34 or
+       46), with a MAC Address Length of 48 and an IP Address Length of
+       0, 32 or 128. The labels behind the key can be missing, cut or
+       followed by more octets. The IP Address Length decides: a route
+       of 37 octets with IP Address Length 0 has the key of a MAC-only
+       route.
+   * - 3
+     - RD (8), Ethernet Tag ID (4), IP Address Length (1), Originating
+       Router's IP Address (4 or 16). The whole route.
+     - In an NLRI of 17 or 29 octets or more, with an IP Address Length
+       of 32 or 128.
+   * - 4
+     - RD (8), ESI (10), IP Address Length (1), Originating Router's IP
+       Address (4 or 16). The whole route.
+     - In an NLRI of 23 or 35 octets or more, with an IP Address Length
+       of 32 or 128.
+   * - 5
+     - RD (8), Ethernet Tag ID (4), IP Prefix Length (1), IP Prefix (4
+       or 16). The ESI (10) stands between RD and Ethernet Tag ID.
+     - Only in a route of 34 or 58 octets whose IP Prefix Length fits
+       the address family. No field says whether the prefix has 4 or 16
+       octets, only the length of the route does. So a route of any
+       other length has no key, however many octets it has.
 
 bgpd decides what an UPDATE does before it takes any of its routes: it
 checks the EVPN routes of the whole UPDATE first. ``disable-safi`` and
@@ -1233,7 +1280,13 @@ checks the EVPN routes of the whole UPDATE first. ``disable-safi`` and
 well-formed route in front of the malformed one does not count against
 the neighbor's prefix limit.
 
-In a withdrawal (MP_UNREACH_NLRI) only the NLRI counts. Every value
+In a withdrawal (MP_UNREACH_NLRI) only the NLRI counts. A route is
+classified by the field it stands in, not by what the attributes did to
+the UPDATE: a route in an MP_REACH_NLRI with ESI and gateway IP address
+both non-zero is malformed, counted and acted on also when a malformed
+attribute or ``neighbor path-attribute treat-as-withdraw`` already made
+the UPDATE a withdrawal. The two combinations with the router MAC need
+the attributes and are not seen in such an UPDATE. Every value
 applies to every item of the list in the same way. Each malformed route
 is counted (``malformedRoutesReceived`` of the L2VPN EVPN family in
 ``show bgp neighbors json``) and logged with the neighbor and what was
