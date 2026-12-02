@@ -42,7 +42,6 @@ struct rd_ip {
 };
 
 extern uint16_t decode_rd_type(const uint8_t *pnt);
-extern void encode_rd_type(uint16_t type, uint8_t *rd_type);
 
 extern void decode_rd_as(const uint8_t *pnt, struct rd_as *rd_as);
 extern void decode_rd_as4(const uint8_t *pnt, struct rd_as *rd_as);

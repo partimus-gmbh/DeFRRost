@@ -1995,29 +1995,6 @@ int bgp_evpn_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
  * is preferred, or 0 if they are the same (usually will only occur if
  * multipath is enabled
  * This version is compatible with */
-int bgp_path_info_cmp_compatible(struct bgp *bgp, struct bgp_path_info *new,
-				 struct bgp_path_info *exist, char *pfx_buf,
-				 afi_t afi, safi_t safi,
-				 enum bgp_path_selection_reason *reason)
-{
-	int paths_eq;
-	int ret;
-	bool debug = false;
-
-	ret = bgp_path_info_cmp(bgp, new, exist, &paths_eq, NULL, debug,
-				pfx_buf, afi, safi, reason);
-
-	if (paths_eq)
-		ret = 0;
-	else {
-		if (ret == 1)
-			ret = -1;
-		else
-			ret = 1;
-	}
-	return ret;
-}
-
 static enum filter_type bgp_input_filter(struct peer *peer,
 					 const struct prefix *p,
 					 struct attr *attr, afi_t afi,

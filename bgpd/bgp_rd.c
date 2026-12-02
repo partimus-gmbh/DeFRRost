@@ -28,12 +28,6 @@ uint16_t decode_rd_type(const uint8_t *pnt)
 	return v;
 }
 
-void encode_rd_type(uint16_t v, uint8_t *pnt)
-{
-	pnt[0] = (v >> 8) & 0xff;
-	pnt[1] = v & 0xff;
-}
-
 /* type == RD_TYPE_AS */
 void decode_rd_as(const uint8_t *pnt, struct rd_as *rd_as)
 {
