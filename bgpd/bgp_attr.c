@@ -7014,7 +7014,7 @@ enum bgp_attr_parse_ret bgp_attr_ignore(struct peer *peer, uint8_t type)
 			   withdraw ? "treat-as-withdraw" : "discard");
 
 	/* We don't increment stat_pfx_withdraw here, because it's done in
-	 * bgp_update_receive().
+	 * bgp_update_receive_one(), once for what the whole UPDATE does.
 	 */
 	if (withdraw)
 		return BGP_ATTR_PARSE_WITHDRAW_IGNORE;

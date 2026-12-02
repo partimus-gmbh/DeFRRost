@@ -2742,14 +2742,10 @@ static int bgp_update_receive_one(struct peer_connection *connection, bgp_size_t
 	    BGP_DEBUG(update, UPDATE_PREFIX)) {
 		ret = bgp_dump_attr(&attr, bm->rcvd_attr_str, sizeof(bm->rcvd_attr_str));
 
-		if (attr_parse_ret == BGP_ATTR_PARSE_WITHDRAW ||
-		    attr_parse_ret == BGP_ATTR_PARSE_WITHDRAW_IGNORE) {
-			peer->stat_pfx_withdraw++;
-			if (attr_parse_ret == BGP_ATTR_PARSE_WITHDRAW)
-				flog_err(EC_BGP_UPDATE_RCV,
-					 "%pBP rcvd UPDATE with errors in attr(s)!! Withdrawing route.",
-					 peer);
-		}
+		if (attr_parse_ret == BGP_ATTR_PARSE_WITHDRAW)
+			flog_err(EC_BGP_UPDATE_RCV,
+				 "%pBP rcvd UPDATE with errors in attr(s)!! Withdrawing route.",
+				 peer);
 
 		if (ret && bgp_debug_update(peer, NULL, NULL, 1) &&
 		    BGP_DEBUG(update, UPDATE_DETAIL)) {
@@ -2805,6 +2801,14 @@ static int bgp_update_receive_one(struct peer_connection *connection, bgp_size_t
 	 * attributes are withdrawals (the convention at bgp_nlri_parse()).
 	 */
 	nlri_attr = update_withdrawn ? NULL : &attr;
+
+	/*
+	 * One UPDATE treated as withdrawn, counted once here whoever
+	 * selected it, the attributes, the EVPN validation or both
+	 * (prefixStats.withdrawn of the neighbor, BMP statistic 11).
+	 */
+	if (update_withdrawn)
+		peer->stat_pfx_withdraw++;
 	if (nlri_without_attrs && !update_withdrawn)
 		memset(&nlris[NLRI_UPDATE], 0, sizeof(nlris[NLRI_UPDATE]));
 
