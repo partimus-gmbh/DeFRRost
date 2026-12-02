@@ -5492,9 +5492,11 @@ enum zclient_send_status zclient_opaque_request_notify(struct zclient *zclient,
 
 	s = zclient->obuf;
 
-	opaque_notif_encode_common(s, msgtype, true /* request */,
-				   true /* register */, zclient->redist_default,
-				   zclient->instance, zclient->session_id);
+	/* A refused encode leaves the earlier message in the buffer */
+	if (opaque_notif_encode_common(s, msgtype, true /* request */, true /* register */,
+				       zclient->redist_default, zclient->instance,
+				       zclient->session_id) < 0)
+		return ZCLIENT_SEND_FAILURE;
 
 	return zclient_send_message(zclient);
 }
@@ -5512,9 +5514,11 @@ enum zclient_send_status zclient_opaque_drop_notify(struct zclient *zclient,
 
 	s = zclient->obuf;
 
-	opaque_notif_encode_common(s, msgtype, true /* req */,
-				   false /* unreg */, zclient->redist_default,
-				   zclient->instance, zclient->session_id);
+	/* A refused encode leaves the earlier message in the buffer */
+	if (opaque_notif_encode_common(s, msgtype, true /* req */, false /* unreg */,
+				       zclient->redist_default, zclient->instance,
+				       zclient->session_id) < 0)
+		return ZCLIENT_SEND_FAILURE;
 
 	return zclient_send_message(zclient);
 }
