@@ -2567,6 +2567,29 @@ static void bgp_update_rx_warn(struct peer *peer, const struct bgp_update_rx *rx
 
 static int bgp_update_receive_one(struct peer_connection *connection, bgp_size_t size);
 
+/*
+ * The attribute block attrs of length octets is one MP_UNREACH_NLRI
+ * without a route and nothing else: the End-of-RIB marker of an address
+ * family other than IPv4 unicast (RFC 4724 section 2, "an UPDATE message
+ * with only the MP_UNREACH_NLRI attribute with no withdrawn routes").
+ *
+ * This reads the wire, not what the attribute parser kept. An attribute
+ * next to the MP_UNREACH_NLRI makes the UPDATE something else than the
+ * marker whatever the parser did with it: took it, discarded it, ignored
+ * it, or made the UPDATE a withdrawal for it.
+ */
+static bool bgp_update_attrs_are_mp_eor(const uint8_t *attrs, bgp_size_t length)
+{
+	bgp_size_t header = BGP_ATTR_MIN_LEN;
+
+	if (length < BGP_ATTR_MIN_LEN)
+		return false;
+	if (CHECK_FLAG(attrs[0], BGP_ATTR_FLAG_EXTLEN))
+		header++;
+
+	return attrs[1] == BGP_ATTR_MP_UNREACH_NLRI && length == header + BGP_MP_UNREACH_MIN_SIZE;
+}
+
 /* The MP_REACH_NLRI or MP_UNREACH_NLRI field when bgpd processes EVPN routes of it, else NULL */
 static const struct bgp_nlri *bgp_update_evpn_nlri(const struct peer *peer,
 						   const struct bgp_nlri *nlri)
@@ -2606,6 +2629,8 @@ static int bgp_update_receive_one(struct peer_connection *connection, bgp_size_t
 	struct peer *peer = connection->peer;
 	int ret, nlri_ret;
 	uint8_t *end;
+	/* the attribute block as received, attribute_len octets */
+	const uint8_t *attrs;
 	struct stream *s;
 	struct attr attr;
 	uint8_t mp_nexthop_len;
@@ -2720,6 +2745,7 @@ static int bgp_update_receive_one(struct peer_connection *connection, bgp_size_t
 	/* The attributes of the announcements, NULL when update_withdrawn */
 	struct attr *nlri_attr;
 
+	attrs = stream_pnt(s);
 	update_len = end - stream_pnt(s) - attribute_len;
 
 	/* Parse attribute when it exists. */
@@ -2876,9 +2902,12 @@ static int bgp_update_receive_one(struct peer_connection *connection, bgp_size_t
 	/* EoR checks
 	 *
 	 * Non-MP IPv4/Unicast EoR is a completely empty UPDATE
-	 * and MP EoR should have only an empty MP_UNREACH
+	 * and MP EoR has an empty MP_UNREACH as its only attribute. What
+	 * the attribute walk located or flagged does not say that: it also
+	 * finds an empty MP_UNREACH next to other attributes, in an UPDATE
+	 * that is a withdrawal or announces nothing.
 	 */
-	if (!update_len && !withdraw_len && nlris[NLRI_MP_UPDATE].length == 0) {
+	if (!update_len && !withdraw_len) {
 		afi_t afi = 0;
 		safi_t safi;
 		/* Non-MP IPv4/Unicast is a completely empty UPDATE - already
@@ -2888,7 +2917,8 @@ static int bgp_update_receive_one(struct peer_connection *connection, bgp_size_t
 		if (!attribute_len) {
 			afi = AFI_IP;
 			safi = SAFI_UNICAST;
-		} else if (bgp_attr_exists(&attr, BGP_ATTR_MP_UNREACH_NLRI) &&
+		} else if (bgp_update_attrs_are_mp_eor(attrs, attribute_len) &&
+			   bgp_attr_exists(&attr, BGP_ATTR_MP_UNREACH_NLRI) &&
 			   nlris[NLRI_MP_WITHDRAW].length == 0) {
 			afi = nlris[NLRI_MP_WITHDRAW].afi;
 			safi = nlris[NLRI_MP_WITHDRAW].safi;

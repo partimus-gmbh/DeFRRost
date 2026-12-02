@@ -3424,7 +3424,6 @@ int bgp_mp_unreach_parse(struct bgp_attr_parser_args *args,
 
 	s = connection->curr;
 
-#define BGP_MP_UNREACH_MIN_SIZE 3
 	if ((length > STREAM_READABLE(s)) || (length < BGP_MP_UNREACH_MIN_SIZE))
 		return BGP_ATTR_PARSE_ERROR_NOTIFYPLS;
 

@@ -1293,7 +1293,11 @@ list to its end and finds the MP_REACH_NLRI and the MP_UNREACH_NLRI in
 front of and behind the attribute that made the UPDATE a withdrawal
 (:rfc:`7606` section 5.1), also the NLRI of an MP_REACH_NLRI whose next
 hop it does not take. The routes of both fields are checked as above and
-withdrawn by their keys. The attributes behind are still read: one that
+withdrawn by their keys. An MP_UNREACH_NLRI without a route is the
+End-of-RIB marker only as the sole attribute of the UPDATE (:rfc:`4724`
+section 2). Next to another attribute, also one that bgpd discards or
+that makes the UPDATE a withdrawal, it ends no graceful restart wait and
+deletes no stale route. The attributes behind are still read: one that
 calls for a session reset resets the session. There is one limit. An
 attribute whose header or length runs past the end of the attribute list
 (:rfc:`7606` section 4) makes the UPDATE a withdrawal and ends the
