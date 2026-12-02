@@ -88,4 +88,37 @@ extern enum bgp_cfg_result bgp_vpn_label_export_unset_check(const struct bgp *bg
 							    char *msg, size_t msg_len);
 extern enum bgp_cfg_result bgp_vpn_label_export_unset(struct bgp *bgp, afi_t afi);
 
+/* CLI: [no] sid vpn export <(1-4294967295)$sid_idx|auto$sid_auto|explicit$sid_explicit X:X::X:X$sid_value> */
+extern enum bgp_cfg_result bgp_vpn_sid_export_set_check(const struct bgp *bgp, afi_t afi,
+							const struct bgp_sid_alloc *sid, char *msg,
+							size_t msg_len);
+extern enum bgp_cfg_result bgp_vpn_sid_export_set(struct bgp *bgp, afi_t afi,
+						  const struct bgp_sid_alloc *sid);
+extern enum bgp_cfg_result bgp_vpn_sid_export_unset_check(const struct bgp *bgp, afi_t afi,
+							  char *msg, size_t msg_len);
+extern enum bgp_cfg_result bgp_vpn_sid_export_unset(struct bgp *bgp, afi_t afi);
+
+/* CLI: [no] sid vpn per-vrf export <(1-4294967295)$sid_idx|auto$sid_auto|explicit$sid_explicit X:X::X:X$sid_value> */
+extern enum bgp_cfg_result bgp_vpn_sid_per_vrf_export_set_check(const struct bgp *bgp,
+								const struct bgp_sid_alloc *sid,
+								char *msg, size_t msg_len);
+extern enum bgp_cfg_result bgp_vpn_sid_per_vrf_export_set(struct bgp *bgp,
+							  const struct bgp_sid_alloc *sid);
+/* No check: the refusals of the unset come after its state change. */
+extern enum bgp_cfg_result bgp_vpn_sid_per_vrf_export_unset(struct bgp *bgp, char *msg,
+							    size_t msg_len);
+
+/* CLI: [no] sid export <(1-1048575)$sid_idx|auto$sid_auto|explicit$sid_explicit X:X::X:X$sid_value> [behavior dt46$behavior_dt46] [route-map RMAP$rmap_str] */
+extern enum bgp_cfg_result bgp_srv6_unicast_sid_export_set_check(const struct bgp *bgp, afi_t afi,
+								 const struct bgp_sid_alloc *sid,
+								 bool dt46, char *msg,
+								 size_t msg_len);
+/* rmap: NULL for none. */
+extern enum bgp_cfg_result bgp_srv6_unicast_sid_export_set(struct bgp *bgp, afi_t afi,
+							   const struct bgp_sid_alloc *sid,
+							   bool dt46, const char *rmap);
+extern enum bgp_cfg_result bgp_srv6_unicast_sid_export_unset_check(const struct bgp *bgp, afi_t afi,
+								   char *msg, size_t msg_len);
+extern enum bgp_cfg_result bgp_srv6_unicast_sid_export_unset(struct bgp *bgp, afi_t afi);
+
 #endif /* _FRR_BGP_VPN_CFG_H */

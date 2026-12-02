@@ -10594,163 +10594,30 @@ DEFPY(sid_export,
       "Name of route-map\n")
 {
 	afi_t afi = bgp_node_afi(vty);
-	struct in6_addr *unicast_sid_explicit = NULL;
+	struct bgp_sid_alloc sid = {
+		.mode = sid_auto ? BGP_SID_ALLOC_AUTO
+				 : (sid_explicit ? BGP_SID_ALLOC_EXPLICIT : BGP_SID_ALLOC_INDEX),
+		.index = sid_idx,
+		.addr = sid_value,
+	};
+	char msg[BGP_CFG_MSG_LEN] = "";
+	enum bgp_cfg_result ret;
 
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	if (bgp->inst_type != BGP_INSTANCE_TYPE_DEFAULT) {
-		vty_out(vty, "SRv6 unicast is only supported on the default BGP instance\n");
-
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	if (is_srv6_vpn_afi_enabled(bgp, afi)) {
-		vty_out(vty,
-			"sid vpn per afi is configured.\n"
-			"Remove it first before configuring encapsulation SRv6 over default vrf");
-
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	if (is_srv6_vpn_vrf_enabled(bgp)) {
-		vty_out(vty,
-			"sid vpn per-vrf is configured.\n"
-			"Remove it first before configuring encapsulation SRv6 over default vrf.\n");
-
-		return CMD_WARNING_CONFIG_FAILED;
-	}
 
 	if (no) {
-		if (!is_srv6_unicast_enabled(bgp, afi))
-			return CMD_SUCCESS;
-
-		if (bgp->srv6_unicast[afi].rmap_name) {
-			route_map_counter_decrement(
-				route_map_lookup_by_name(bgp->srv6_unicast[afi].rmap_name));
-			XFREE(MTYPE_ROUTE_MAP_NAME, bgp->srv6_unicast[afi].rmap_name);
-			bgp->srv6_unicast[afi].rmap_name = NULL;
-		}
-		if (bgp->srv6_unicast[afi].sid_explicit) {
-			XFREE(MTYPE_BGP_SRV6_SID, bgp->srv6_unicast[afi].sid_explicit);
-			bgp->srv6_unicast[afi].sid_explicit = NULL;
-		}
-		bgp->srv6_unicast[afi].sid_index = 0;
-		UNSET_FLAG(bgp->srv6_unicast[afi].flags, SRV6_POLICY_FLAG_SID_AUTO);
-
-		bgp_srv6_unicast_sid_withdraw(bgp, afi);
-		UNSET_FLAG(bgp->srv6_unicast[afi].flags, SRV6_POLICY_FLAG_BEHAVIOR_DT46);
-
-		return CMD_SUCCESS;
+		ret = bgp_srv6_unicast_sid_export_unset_check(bgp, afi, msg, sizeof(msg));
+		if (ret == BGP_CFG_OK)
+			ret = bgp_srv6_unicast_sid_export_unset(bgp, afi);
+	} else {
+		ret = bgp_srv6_unicast_sid_export_set_check(bgp, afi, &sid, !!behavior_dt46, msg,
+							    sizeof(msg));
+		if (ret == BGP_CFG_OK)
+			ret = bgp_srv6_unicast_sid_export_set(bgp, afi, &sid, !!behavior_dt46,
+							      rmap_str);
 	}
 
-	/* configured */
-	if ((sid_auto && CHECK_FLAG(bgp->srv6_unicast[afi].flags, SRV6_POLICY_FLAG_SID_AUTO)) ||
-	    (sid_idx != 0 && bgp->srv6_unicast[afi].sid_index != 0) ||
-	    (sid_explicit && bgp->srv6_unicast[afi].sid_explicit)) {
-		if (!!behavior_dt46 !=
-		    !!CHECK_FLAG(bgp->srv6_unicast[afi].flags, SRV6_POLICY_FLAG_BEHAVIOR_DT46)) {
-			vty_out(vty,
-				"%% SID export is already configured. Unconfigure it first to reconfigure with a different behavior.\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-
-		/* no rmap change */
-		if (!rmap_str || (bgp->srv6_unicast[afi].rmap_name &&
-				  !strcmp(rmap_str, bgp->srv6_unicast[afi].rmap_name)))
-			return CMD_SUCCESS;
-
-		if (bgp->srv6_unicast[afi].rmap_name) {
-			route_map_counter_decrement(
-				route_map_lookup_by_name(bgp->srv6_unicast[afi].rmap_name));
-			XFREE(MTYPE_ROUTE_MAP_NAME, bgp->srv6_unicast[afi].rmap_name);
-		}
-
-		bgp->srv6_unicast[afi].rmap_name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap_str);
-		route_map_counter_increment(
-			route_map_lookup_by_name(bgp->srv6_unicast[afi].rmap_name));
-
-		/* apply route-map change */
-		bgp_srv6_unicast_announce(bgp, afi);
-
-		return CMD_SUCCESS;
-	}
-
-	/*
-	 * mode change between sid_idx and sid_auto isn't supported.
-	 * user must negate sid vpn export when they want to change the mode
-	 */
-	if ((sid_auto || sid_explicit) && bgp->srv6_unicast[afi].sid_index != 0) {
-		vty_out(vty, "it's already configured as idx-mode.\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	if ((sid_auto || sid_idx != 0) && bgp->srv6_unicast[afi].sid_explicit) {
-		vty_out(vty, "it's already configured as explicit-mode.\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	if ((sid_idx != 0 || sid_explicit) &&
-	    CHECK_FLAG(bgp->srv6_unicast[afi].flags, SRV6_POLICY_FLAG_SID_AUTO)) {
-		vty_out(vty, "it's already configured as auto-mode.\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	if (behavior_dt46) {
-		afi_t other_afi = (afi == AFI_IP) ? AFI_IP6 : AFI_IP;
-
-		if (is_srv6_unicast_dt46_enabled(bgp, other_afi)) {
-			bool other_auto = CHECK_FLAG(bgp->srv6_unicast[other_afi].flags,
-						     SRV6_POLICY_FLAG_SID_AUTO);
-			uint32_t other_index = bgp->srv6_unicast[other_afi].sid_index;
-			bool other_explicit = !!bgp->srv6_unicast[other_afi].sid_explicit;
-
-			if (!!sid_auto != other_auto || (sid_idx != 0) != (other_index != 0) ||
-			    !!sid_explicit != other_explicit) {
-				vty_out(vty,
-					"%% DT46 sid export mode mismatch with %s unicast. Both address families must use the same mode (auto/index/explicit).\n",
-					afi2str(other_afi));
-				return CMD_WARNING_CONFIG_FAILED;
-			}
-
-			if (sid_idx != 0 && sid_idx != other_index) {
-				vty_out(vty,
-					"%% DT46 sid index mismatch with %s unicast (configured as %u). Both address families must use the same index.\n",
-					afi2str(other_afi), other_index);
-				return CMD_WARNING_CONFIG_FAILED;
-			}
-
-			if (sid_explicit && bgp->srv6_unicast[other_afi].sid_explicit &&
-			    !IPV6_ADDR_SAME(&sid_value, bgp->srv6_unicast[other_afi].sid_explicit)) {
-				vty_out(vty,
-					"%% DT46 explicit SID value mismatch with %s unicast. Both address families must use the same SID value.\n",
-					afi2str(other_afi));
-				return CMD_WARNING_CONFIG_FAILED;
-			}
-		}
-	}
-
-	if (rmap_str) {
-		bgp->srv6_unicast[afi].rmap_name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap_str);
-		route_map_counter_increment(
-			route_map_lookup_by_name(bgp->srv6_unicast[afi].rmap_name));
-	}
-
-	if (sid_auto) {
-		SET_FLAG(bgp->srv6_unicast[afi].flags, SRV6_POLICY_FLAG_SID_AUTO);
-	} else if (sid_idx) {
-		bgp->srv6_unicast[afi].sid_index = sid_idx;
-	} else if (sid_explicit) {
-		unicast_sid_explicit = XCALLOC(MTYPE_BGP_SRV6_SID, sizeof(struct in6_addr));
-		IPV6_ADDR_COPY(unicast_sid_explicit, &sid_value);
-		bgp->srv6_unicast[afi].sid_explicit = unicast_sid_explicit;
-	}
-
-	if (behavior_dt46)
-		SET_FLAG(bgp->srv6_unicast[afi].flags, SRV6_POLICY_FLAG_BEHAVIOR_DT46);
-	else
-		UNSET_FLAG(bgp->srv6_unicast[afi].flags, SRV6_POLICY_FLAG_BEHAVIOR_DT46);
-
-	/* request srv6 sid */
-	bgp_srv6_unicast_ensure_afi_sid(bgp, afi);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, msg);
 }
 
 DEFPY(neighbor_damp,
@@ -11092,112 +10959,32 @@ DEFPY (af_sid_vpn_export,
        "Sid value\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	struct bgp_sid_alloc sid = {
+		.mode = sid_auto ? BGP_SID_ALLOC_AUTO
+				 : (sid_explicit ? BGP_SID_ALLOC_EXPLICIT : BGP_SID_ALLOC_INDEX),
+		.index = sid_idx,
+		.addr = sid_value,
+	};
+	char msg[BGP_CFG_MSG_LEN] = "";
+	enum bgp_cfg_result ret;
 	afi_t afi;
-	int debug = 0;
 	int idx = 0;
-	bool yes = true;
-	struct in6_addr *tovpn_sid_explicit = NULL;
 
-	if (argv_find(argv, argc, "no", &idx))
-		yes = false;
-	debug = (BGP_DEBUG(vpn, VPN_LEAK_TO_VRF) |
-		 BGP_DEBUG(vpn, VPN_LEAK_FROM_VRF));
-
-	afi = vpn_policy_getafi(vty, bgp, false);
+	afi = bgp_vty_vpn_afi(vty);
 	if (afi == AFI_MAX)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	if (!yes) {
-		/* when SID is not set, do nothing */
-		if (!is_srv6_vpn_afi_enabled(bgp, afi))
-			return CMD_SUCCESS;
-
-		/* pre-change */
-		vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, afi,
-				   bgp_get_default(), bgp);
-		bgp->vpn_policy[afi].tovpn_sid_index = 0;
-		UNSET_FLAG(bgp->vpn_policy[afi].flags,
-			   BGP_VPN_POLICY_TOVPN_SID_AUTO);
-		UNSET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_SID_EXPLICIT);
-
-		/* post-change */
-		vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, afi,
-				    bgp_get_default(), bgp);
-
-		return CMD_SUCCESS;
+	if (argv_find(argv, argc, "no", &idx)) {
+		ret = bgp_vpn_sid_export_unset_check(bgp, afi, msg, sizeof(msg));
+		if (ret == BGP_CFG_OK)
+			ret = bgp_vpn_sid_export_unset(bgp, afi);
+	} else {
+		ret = bgp_vpn_sid_export_set_check(bgp, afi, &sid, msg, sizeof(msg));
+		if (ret == BGP_CFG_OK)
+			ret = bgp_vpn_sid_export_set(bgp, afi, &sid);
 	}
 
-	if (is_srv6_vpn_vrf_enabled(bgp)) {
-		vty_out(vty,
-			"sid vpn per-vrf sid and per-af sid are mutually exclusive\n"
-			"Failed: per-vrf sid is configured. Remove per-vrf sid before configuring per-af sid\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	if (is_srv6_unicast_enabled(bgp, afi)) {
-		vty_out(vty, "sid export is configured on unicast\n"
-			     "Remove it before configuring sid vpn");
-
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	/* skip when it's already configured */
-	if ((sid_idx != 0 && bgp->vpn_policy[afi].tovpn_sid_index != 0) ||
-	    (sid_auto && CHECK_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_SID_AUTO)) ||
-	    (sid_explicit &&
-	     CHECK_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_SID_EXPLICIT)))
-		return CMD_SUCCESS;
-
-	/*
-	 * mode change between sid_idx and sid_auto isn't supported.
-	 * user must negate sid vpn export when they want to change the mode
-	 */
-	if ((sid_auto || sid_explicit) && bgp->vpn_policy[afi].tovpn_sid_index != 0) {
-		vty_out(vty, "it's already configured as idx-mode.\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	if ((sid_auto || sid_idx != 0) &&
-	    CHECK_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_SID_EXPLICIT)) {
-		vty_out(vty, "it's already configured as explicit-mode.\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	if ((sid_idx != 0 || sid_explicit) &&
-	    CHECK_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_SID_AUTO)) {
-		vty_out(vty, "it's already configured as auto-mode.\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	/* pre-change */
-	vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, afi,
-			   bgp_get_default(), bgp);
-
-	if (sid_auto) {
-		/* SID allocation auto-mode */
-		if (debug)
-			zlog_debug("%s: auto sid alloc.", __func__);
-		SET_FLAG(bgp->vpn_policy[afi].flags,
-			 BGP_VPN_POLICY_TOVPN_SID_AUTO);
-	} else if (sid_idx != 0) {
-		/* SID allocation index-mode */
-		if (debug)
-			zlog_debug("%s: idx %" PRId64 " sid alloc.", __func__, sid_idx);
-		bgp->vpn_policy[afi].tovpn_sid_index = sid_idx;
-	} else if (sid_explicit) {
-		/* SID allocation explicit-mode */
-		tovpn_sid_explicit = XCALLOC(MTYPE_BGP_SRV6_SID, sizeof(struct in6_addr));
-		IPV6_ADDR_COPY(tovpn_sid_explicit, &sid_value);
-		bgp->vpn_policy[afi].tovpn_sid_explicit = tovpn_sid_explicit;
-
-		if (debug)
-			zlog_debug("%s: explicit per-address-family afi %s sid alloc.", __func__,
-				   afi2str(afi));
-		SET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_SID_EXPLICIT);
-	}
-
-	/* post-change */
-	vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, afi,
-			    bgp_get_default(), bgp);
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, msg);
 }
 
 DEFPY (bgp_sid_vpn_export,
@@ -11214,96 +11001,24 @@ DEFPY (bgp_sid_vpn_export,
        "Sid value\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int debug;
-	struct in6_addr *tovpn_sid_explicit = NULL;
-
-	debug = (BGP_DEBUG(vpn, VPN_LEAK_TO_VRF) |
-		 BGP_DEBUG(vpn, VPN_LEAK_FROM_VRF));
+	struct bgp_sid_alloc sid = {
+		.mode = sid_auto ? BGP_SID_ALLOC_AUTO
+				 : (sid_explicit ? BGP_SID_ALLOC_EXPLICIT : BGP_SID_ALLOC_INDEX),
+		.index = sid_idx,
+		.addr = sid_value,
+	};
+	char msg[BGP_CFG_MSG_LEN] = "";
+	enum bgp_cfg_result ret;
 
 	if (no) {
-		/* when per-VRF SID is not set, do nothing */
-		if (!is_srv6_vpn_vrf_enabled(bgp))
-			return CMD_SUCCESS;
-
-		sid_idx = 0;
-		sid_auto = false;
-		sid_explicit = false;
-		bgp->tovpn_sid_index = 0;
-		UNSET_FLAG(bgp->vrf_flags, BGP_VRF_TOVPN_SID_AUTO);
-		UNSET_FLAG(bgp->vrf_flags, BGP_VRF_TOVPN_SID_EXPLICIT);
+		ret = bgp_vpn_sid_per_vrf_export_unset(bgp, msg, sizeof(msg));
+	} else {
+		ret = bgp_vpn_sid_per_vrf_export_set_check(bgp, &sid, msg, sizeof(msg));
+		if (ret == BGP_CFG_OK)
+			ret = bgp_vpn_sid_per_vrf_export_set(bgp, &sid);
 	}
 
-	if (is_srv6_vpn_afi_enabled(bgp, AFI_IP) || is_srv6_vpn_afi_enabled(bgp, AFI_IP6)) {
-		vty_out(vty,
-			"per-vrf sid and per-af sid are mutually exclusive\n"
-			"Failed: per-af sid is configured. Remove per-af sid before configuring per-vrf sid\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	if (is_srv6_unicast_enabled(bgp, AFI_IP) || is_srv6_unicast_enabled(bgp, AFI_IP6)) {
-		vty_out(vty, "sid export is configured on unicast\n"
-			     "Remove it before configuring sid vpn");
-
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	/* skip when it's already configured */
-	if ((sid_idx != 0 && bgp->tovpn_sid_index != 0) ||
-	    (sid_auto && CHECK_FLAG(bgp->vrf_flags, BGP_VRF_TOVPN_SID_AUTO)) ||
-	    (sid_explicit && CHECK_FLAG(bgp->vrf_flags, BGP_VRF_TOVPN_SID_EXPLICIT)))
-		return CMD_SUCCESS;
-
-	/*
-	 * mode change among sid_idx, sid_auto and sid_explicit isn't supported.
-	 * user must negate sid vpn export when they want to change the mode
-	 */
-	if ((sid_auto || sid_explicit) && bgp->tovpn_sid_index != 0) {
-		vty_out(vty, "it's already configured as idx-mode.\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	if ((sid_auto || sid_idx != 0) && CHECK_FLAG(bgp->vrf_flags, BGP_VRF_TOVPN_SID_EXPLICIT)) {
-		vty_out(vty, "it's already configured as explicit-mode.\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	if ((sid_idx != 0 || sid_explicit) && CHECK_FLAG(bgp->vrf_flags, BGP_VRF_TOVPN_SID_AUTO)) {
-		vty_out(vty, "it's already configured as auto-mode.\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	/* pre-change */
-	vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, bgp_get_default(),
-			   bgp);
-	vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP6, bgp_get_default(),
-			   bgp);
-
-	if (sid_auto) {
-		/* SID allocation auto-mode */
-		if (debug)
-			zlog_debug("%s: auto per-vrf sid alloc.", __func__);
-		SET_FLAG(bgp->vrf_flags, BGP_VRF_TOVPN_SID_AUTO);
-	} else if (sid_idx != 0) {
-		/* SID allocation index-mode */
-		if (debug)
-			zlog_debug("%s: idx %" PRId64 " per-vrf sid alloc.", __func__, sid_idx);
-		bgp->tovpn_sid_index = sid_idx;
-	} else if (sid_explicit) {
-		/* SID allocation explicit-mode */
-		tovpn_sid_explicit = XCALLOC(MTYPE_BGP_SRV6_SID, sizeof(struct in6_addr));
-		memcpy(tovpn_sid_explicit, &sid_value, sizeof(struct in6_addr));
-		bgp->tovpn_sid_explicit = tovpn_sid_explicit;
-
-		if (debug)
-			zlog_debug("%s: explicit per-vrf sid alloc.", __func__);
-		SET_FLAG(bgp->vrf_flags, BGP_VRF_TOVPN_SID_EXPLICIT);
-	}
-
-	/* post-change */
-	vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, bgp_get_default(),
-			    bgp);
-	vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP6,
-			    bgp_get_default(), bgp);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, msg);
 }
 
 ALIAS (af_label_vpn_export,
