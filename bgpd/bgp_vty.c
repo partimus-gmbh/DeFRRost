@@ -11018,51 +11018,26 @@ DEFPY(af_label_vpn_export_allocation_mode,
       "Allocate a label per connected next-hop in the VRF\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	char msg[BGP_CFG_MSG_LEN] = "";
+	enum bgp_cfg_result ret;
 	afi_t afi;
-	bool old_per_nexthop, new_per_nexthop;
 
-	afi = vpn_policy_getafi(vty, bgp, false);
+	afi = bgp_vty_vpn_afi(vty);
 	if (afi == AFI_MAX)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	old_per_nexthop = !!CHECK_FLAG(bgp->vpn_policy[afi].flags,
-				       BGP_VPN_POLICY_TOVPN_LABEL_PER_NEXTHOP);
 	if (no) {
-		if (old_per_nexthop == false && label_per_nh)
-			return CMD_ERR_NO_MATCH;
-		if (old_per_nexthop == true && label_per_vrf)
-			return CMD_ERR_NO_MATCH;
-		new_per_nexthop = false;
+		ret = bgp_vpn_label_export_mode_unset_check(bgp, afi, !!label_per_nh, msg,
+							    sizeof(msg));
+		if (ret == BGP_CFG_OK)
+			ret = bgp_vpn_label_export_mode_unset(bgp, afi);
 	} else {
-		if (label_per_nh)
-			new_per_nexthop = true;
-		else
-			new_per_nexthop = false;
+		ret = bgp_vpn_label_export_mode_set_check(bgp, afi, msg, sizeof(msg));
+		if (ret == BGP_CFG_OK)
+			ret = bgp_vpn_label_export_mode_set(bgp, afi, !!label_per_nh);
 	}
 
-	/* no change */
-	if (old_per_nexthop == new_per_nexthop)
-		return CMD_SUCCESS;
-
-	/*
-	 * pre-change: un-export vpn routes (vpn->vrf routes unaffected)
-	 */
-	vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, afi, bgp_get_default(),
-			   bgp);
-
-	if (new_per_nexthop)
-		SET_FLAG(bgp->vpn_policy[afi].flags,
-			 BGP_VPN_POLICY_TOVPN_LABEL_PER_NEXTHOP);
-	else
-		UNSET_FLAG(bgp->vpn_policy[afi].flags,
-			   BGP_VPN_POLICY_TOVPN_LABEL_PER_NEXTHOP);
-
-	/* post-change: re-export vpn routes */
-	vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, afi, bgp_get_default(),
-			    bgp);
-
-	hook_call(bgp_snmp_update_last_changed, bgp);
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, msg);
 }
 
 DEFPY (af_label_vpn_export,
@@ -11077,6 +11052,8 @@ DEFPY (af_label_vpn_export,
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	mpls_label_t label = (mpls_label_t)label_val;
+	char msg[BGP_CFG_MSG_LEN] = "";
+	enum bgp_cfg_result ret;
 	afi_t afi;
 	int idx = 0;
 	bool yes = true;
@@ -11084,76 +11061,22 @@ DEFPY (af_label_vpn_export,
 	if (argv_find(argv, argc, "no", &idx))
 		yes = false;
 
-	afi = vpn_policy_getafi(vty, bgp, false);
+	afi = bgp_vty_vpn_afi(vty);
 	if (afi == AFI_MAX)
 		return CMD_WARNING_CONFIG_FAILED;
 
 	if (yes) {
-		if (label_auto && CHECK_FLAG(bgp->vpn_policy[afi].flags,
-					     BGP_VPN_POLICY_TOVPN_LABEL_AUTO))
-			/* no change */
-			return CMD_SUCCESS;
-		if (!label_auto && label == bgp->vpn_policy[afi].tovpn_label)
-			/* no change */
-			return CMD_SUCCESS;
+		ret = bgp_vpn_label_export_set_check(bgp, afi, msg, sizeof(msg));
+		if (ret == BGP_CFG_OK)
+			ret = bgp_vpn_label_export_set(bgp, afi, !!label_auto, label);
 	} else {
-		if (label_auto && !CHECK_FLAG(bgp->vpn_policy[afi].flags,
-					      BGP_VPN_POLICY_TOVPN_LABEL_AUTO))
-			/* no match */
-			return CMD_WARNING_CONFIG_FAILED;
-		if (!label_auto && label_val &&
-		    label != bgp->vpn_policy[afi].tovpn_label)
-			/* no change */
-			return CMD_WARNING_CONFIG_FAILED;
+		ret = bgp_vpn_label_export_unset_check(bgp, afi, !!label_auto, label, msg,
+						       sizeof(msg));
+		if (ret == BGP_CFG_OK)
+			ret = bgp_vpn_label_export_unset(bgp, afi);
 	}
 
-	/*
-	 * pre-change: un-export vpn routes (vpn->vrf routes unaffected)
-	 */
-	vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, afi,
-			   bgp_get_default(), bgp);
-
-	if (CHECK_FLAG(bgp->vpn_policy[afi].flags,
-		       BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG)) {
-		bgp_zebra_release_label_range(bgp->vpn_policy[afi].tovpn_label,
-					      bgp->vpn_policy[afi].tovpn_label);
-		UNSET_FLAG(bgp->vpn_policy[afi].flags,
-			   BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG);
-
-	} else if (CHECK_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_LABEL_AUTO))
-		/* release any previous auto label */
-		bgp_vpn_release_label(bgp, afi, false);
-
-	if (yes) {
-		if (label_auto) {
-			SET_FLAG(bgp->vpn_policy[afi].flags,
-				 BGP_VPN_POLICY_TOVPN_LABEL_AUTO);
-			/* fetch a label */
-			bgp->vpn_policy[afi].tovpn_label = MPLS_LABEL_NONE;
-		} else {
-			bgp->vpn_policy[afi].tovpn_label = label;
-			UNSET_FLAG(bgp->vpn_policy[afi].flags,
-				   BGP_VPN_POLICY_TOVPN_LABEL_AUTO);
-			if (bgp->vpn_policy[afi].tovpn_label >=
-				    MPLS_LABEL_UNRESERVED_MIN &&
-			    bgp_zebra_request_label_range(bgp->vpn_policy[afi]
-								  .tovpn_label,
-							  1, false))
-				SET_FLAG(bgp->vpn_policy[afi].flags,
-					 BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG);
-		}
-	} else {
-		UNSET_FLAG(bgp->vpn_policy[afi].flags,
-			   BGP_VPN_POLICY_TOVPN_LABEL_AUTO);
-		bgp->vpn_policy[afi].tovpn_label = MPLS_LABEL_NONE;
-	}
-
-	/* post-change: re-export vpn routes */
-	vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, afi,
-			    bgp_get_default(), bgp);
-
-	hook_call(bgp_snmp_update_last_changed, bgp);
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, msg);
 }
 
 DEFPY (af_sid_vpn_export,

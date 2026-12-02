@@ -62,4 +62,30 @@ extern enum bgp_cfg_result bgp_vpn_rd_export_unset_check(const struct bgp *bgp, 
 /* rd_given: the command named an RD (which one is not looked at). */
 extern enum bgp_cfg_result bgp_vpn_rd_export_unset(struct bgp *bgp, afi_t afi, bool rd_given);
 
+/* CLI: [no$no] label vpn export allocation-mode <per-vrf$label_per_vrf|per-nexthop$label_per_nh> */
+extern enum bgp_cfg_result bgp_vpn_label_export_mode_set_check(const struct bgp *bgp, afi_t afi,
+							       char *msg, size_t msg_len);
+extern enum bgp_cfg_result bgp_vpn_label_export_mode_set(struct bgp *bgp, afi_t afi,
+							 bool per_nexthop);
+/* per_nexthop: the mode the command named, it must be the current one. */
+extern enum bgp_cfg_result bgp_vpn_label_export_mode_unset_check(const struct bgp *bgp, afi_t afi,
+								 bool per_nexthop, char *msg,
+								 size_t msg_len);
+extern enum bgp_cfg_result bgp_vpn_label_export_mode_unset(struct bgp *bgp, afi_t afi);
+
+/* CLI: [no] label vpn export <(0-1048575)$label_val|auto$label_auto> */
+extern enum bgp_cfg_result bgp_vpn_label_export_set_check(const struct bgp *bgp, afi_t afi,
+							  char *msg, size_t msg_len);
+/* label_auto: allocate the label, label is not looked at then. */
+extern enum bgp_cfg_result bgp_vpn_label_export_set(struct bgp *bgp, afi_t afi, bool label_auto,
+						    mpls_label_t label);
+/*
+ * label_auto and label: what the command named, to be compared with what
+ * is configured. A label of 0 stands for "no label named" as well.
+ */
+extern enum bgp_cfg_result bgp_vpn_label_export_unset_check(const struct bgp *bgp, afi_t afi,
+							    bool label_auto, mpls_label_t label,
+							    char *msg, size_t msg_len);
+extern enum bgp_cfg_result bgp_vpn_label_export_unset(struct bgp *bgp, afi_t afi);
+
 #endif /* _FRR_BGP_VPN_CFG_H */
