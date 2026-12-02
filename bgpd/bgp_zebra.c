@@ -42,10 +42,6 @@
 #include "bgpd/bgp_nhc.h"
 #include "bgpd/bgp_bfd.h"
 #include "bgpd/bgp_label.h"
-#ifdef ENABLE_BGP_VNC
-#include "bgpd/rfapi/rfapi_backend.h"
-#include "bgpd/rfapi/vnc_export_bgp.h"
-#endif
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_labelpool.h"
@@ -2300,13 +2296,6 @@ int bgp_redistribute_set(struct bgp *bgp, afi_t afi, int type,
 		if (vrf_bitmap_check(&bgp_zclient->redist[afi][type], bgp->vrf_id))
 			return CMD_WARNING;
 
-#ifdef ENABLE_BGP_VNC
-		if (EVPN_ENABLED(bgp) && type == ZEBRA_ROUTE_VNC_DIRECT) {
-			vnc_export_bgp_enable(
-				bgp, afi); /* only enables if mode bits cfg'd */
-		}
-#endif
-
 		vrf_bitmap_set(&bgp_zclient->redist[afi][type], bgp->vrf_id);
 	}
 
@@ -2498,17 +2487,6 @@ static void _bgp_redistribute_unset(struct bgp *bgp, afi_t afi, int type,
 				    unsigned short instance)
 {
 	struct bgp_redist *red;
-
-/*
- * vnc and vpn->vrf checks must be before red check because
- * they operate within bgpd irrespective of zebra connection
- * status. red lookup fails if there is no zebra connection.
- */
-#ifdef ENABLE_BGP_VNC
-	if (EVPN_ENABLED(bgp) && type == ZEBRA_ROUTE_VNC_DIRECT) {
-		vnc_export_bgp_disable(bgp, afi);
-	}
-#endif
 
 	red = bgp_redist_lookup(bgp, afi, type, instance);
 	if (!red)

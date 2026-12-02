@@ -119,10 +119,7 @@ int show_adj_route_vpn(struct vty *vty, struct peer *peer,
 			if (rd_header) {
 				uint16_t type;
 				struct rd_as rd_as = {0};
-				struct rd_ip rd_ip = {0};
-#ifdef ENABLE_BGP_VNC
-				struct rd_vnc_eth rd_vnc_eth = {0};
-#endif
+				struct rd_ip rd_ip = { 0 };
 				const uint8_t *pnt;
 
 				pnt = dest_p->u.val;
@@ -136,10 +133,6 @@ int show_adj_route_vpn(struct vty *vty, struct peer *peer,
 					decode_rd_as4(pnt + 2, &rd_as);
 				else if (type == RD_TYPE_IP)
 					decode_rd_ip(pnt + 2, &rd_ip);
-#ifdef ENABLE_BGP_VNC
-				else if (type == RD_TYPE_VNC_ETH)
-					decode_rd_vnc_eth(pnt, &rd_vnc_eth);
-#endif
 				if (use_json) {
 					json_routes = json_object_new_object();
 
@@ -164,26 +157,7 @@ int show_adj_route_vpn(struct vty *vty, struct peer *peer,
 						vty_out(vty, "%u:%d", rd_as.as,
 							rd_as.val);
 					else if (type == RD_TYPE_IP)
-						vty_out(vty, "%pI4:%d",
-							&rd_ip.ip, rd_ip.val);
-#ifdef ENABLE_BGP_VNC
-					else if (type == RD_TYPE_VNC_ETH)
-						vty_out(vty,
-							"%u:%02x:%02x:%02x:%02x:%02x:%02x",
-							rd_vnc_eth.local_nve_id,
-							rd_vnc_eth.macaddr
-								.octet[0],
-							rd_vnc_eth.macaddr
-								.octet[1],
-							rd_vnc_eth.macaddr
-								.octet[2],
-							rd_vnc_eth.macaddr
-								.octet[3],
-							rd_vnc_eth.macaddr
-								.octet[4],
-							rd_vnc_eth.macaddr
-								.octet[5]);
-#endif
+						vty_out(vty, "%pI4:%d", &rd_ip.ip, rd_ip.val);
 
 					vty_out(vty, "\n");
 				}

@@ -69,7 +69,6 @@ Tested on CentOS 6, CentOS 7, Rocky 8 and Fedora 24.
       # with-feature options
       %{!?with_babeld:        %global  with_babeld        1 }
       %{!?with_bfdd:          %global  with_bfdd          1 }
-      %{!?with_bgp_vnc:       %global  with_bgp_vnc       0 }
       %{!?with_cumulus:       %global  with_cumulus       0 }
       %{!?with_eigrpd:        %global  with_eigrpd        1 }
       %{!?with_fpm:           %global  with_fpm           1 }

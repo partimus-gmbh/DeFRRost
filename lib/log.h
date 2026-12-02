@@ -101,6 +101,10 @@ extern const char *zlog_sanitize(char *buf, size_t bufsz, const void *in,
 
 /* Map a route type to a string.  For example, ZEBRA_ROUTE_RIPNG -> "ripng". */
 extern const char *zebra_route_string(unsigned int route_type);
+/* True for a number that names a route type: below ZEBRA_ROUTE_MAX and
+ * not one of the reserved numbers of route_types.txt.
+ */
+extern bool zebra_route_type_valid(unsigned int route_type);
 /* Map a route type to a char.  For example, ZEBRA_ROUTE_RIPNG -> 'R'. */
 extern char zebra_route_char(unsigned int route_type);
 /* Map a zserv command type to the same string,

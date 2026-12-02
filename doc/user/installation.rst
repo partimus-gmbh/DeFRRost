@@ -187,9 +187,10 @@ options from the list below.
    Make *bgpd* which does not make bgp announcements at all.  This
    feature is good for using *bgpd* as a BGP announcement listener.
 
+.. option:: --enable-bgp-vnc
 .. option:: --disable-bgp-vnc
 
-   Turn off bgpd's ability to use VNC.
+   Ignored. VNC support was removed, configure only prints a notice.
 
 .. option:: --disable-bgp-bmp
 
