@@ -15,6 +15,8 @@ reads messages until one of the command arrives and skips the others.
 
 The client prints one JSON line with a list that has one entry for each
 recv step: {"body": HEX}, {"error": "closed"} or {"error": "timeout"}.
+An entry also has "skipped", the commands of the messages the step
+skipped, in the order zebra sent them.
 A step after a closed session gives {"error": "closed"} as well. With
 hold the client then keeps the session open until it is terminated,
 because zebra removes the state of a client that goes away.
@@ -51,23 +53,25 @@ def read_exact(sock, size):
 
 
 def receive(sock, command, seconds):
-    "The body of the next message of the command"
+    "The body of the next message of the command and what came before it"
+    skipped = []
     sock.settimeout(seconds)
     try:
         while True:
             header = read_exact(sock, HEADER_SIZE)
             if header is None:
-                return {"error": "closed"}
+                return {"error": "closed", "skipped": skipped}
             size, _, _, _, got = struct.unpack("!HBBIH", header)
             body = read_exact(sock, size - HEADER_SIZE)
             if body is None:
-                return {"error": "closed"}
+                return {"error": "closed", "skipped": skipped}
             if got == command:
-                return {"body": body.hex()}
+                return {"body": body.hex(), "skipped": skipped}
+            skipped.append(got)
     except socket.timeout:
-        return {"error": "timeout"}
+        return {"error": "timeout", "skipped": skipped}
     except OSError:
-        return {"error": "closed"}
+        return {"error": "closed", "skipped": skipped}
     finally:
         sock.settimeout(None)
 

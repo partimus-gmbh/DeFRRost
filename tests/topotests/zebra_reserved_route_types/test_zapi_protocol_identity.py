@@ -103,9 +103,10 @@ def recv(command, seconds=20):
     return ["recv", zapi_numbers()[1]["ZEBRA_" + command], seconds]
 
 
-def hello(proto):
-    "proto, instance 0, session id 0, not synchronous"
-    return send("HELLO", struct.pack("!BHIB", proto, 0, 0, 0))
+def hello(proto, instance=0, session_id=0, synchronous=False):
+    "The identity of a session and whether it is synchronous"
+    body = struct.pack("!BHIB", proto, instance, session_id, 1 if synchronous else 0)
+    return send("HELLO", body)
 
 
 def run_session(r1, steps, hold=False):
@@ -722,6 +723,182 @@ def test_opaque_reserved_subscriber_refused():
     results = run_session(r1, steps)
     assert notification(results[0], "registration") == (True, msg_type) + PRODUCER
     wait_for_opaque_memory(r1, before, "after the removals")
+
+
+# HELLO: the first HELLO of a session sets its identity and its mode. An
+# asynchronous session then gets the capabilities and the VRFs, a
+# synchronous one gets answers only and zebra keeps its routes when it
+# ends. zebra refuses a HELLO whose protocol names no route type: the
+# session keeps its identity and its mode and gets nothing for it.
+
+REPLAY = ["CAPABILITIES", "VRF_ADD"]
+HELLO_CASES = [(num, synchronous) for num in RESERVED for synchronous in (False, True)]
+HELLO_IDS = [
+    "{}-{}".format(num, "synchronous" if synchronous else "asynchronous")
+    for num, synchronous in HELLO_CASES
+]
+
+
+def replayed(result):
+    "The messages of the initial updates among the ones a recv step skipped"
+    numbers = zapi_numbers()[1]
+    return [name for name in REPLAY if numbers["ZEBRA_" + name] in result["skipped"]]
+
+
+def zebra_sessions(r1, session_id):
+    "The sessions with this session id: (protocol, instance, asynchronous)"
+    output = json.loads(r1.vtysh_cmd("show zebra client json"))
+    return [
+        (proto, client.get("instance", 0), client["asynchronous"])
+        for proto, clients in output.items()
+        for client in clients
+        if client["sessionId"] == session_id
+    ]
+
+
+def route_present(r1, prefix):
+    "Whether the RIB has the route"
+    return prefix in json.loads(r1.vtysh_cmd("show ip route {} json".format(prefix)))
+
+
+def end_session(r1, session_number, session_id):
+    "End a held session and wait until zebra has dropped it"
+    session = sessions.pop(session_number)
+    session.terminate()
+    session.wait()
+    _, result = topotest.run_and_expect(
+        partial(zebra_sessions, r1, session_id), [], count=30, wait=1
+    )
+    assert result == [], "zebra still has the session: {}".format(result)
+
+
+def ldp_session(r1, session_id, prefix, synchronous=False, then=None):
+    """
+    A held LDP session with one route. zebra handles the messages of a
+    session in order, so the answer to a chunk request shows that the
+    messages before it were handled, and the recv step tells what zebra
+    sent before the answer. The steps of then follow, with a second
+    chunk request. Returns the result of each request.
+    """
+    request = [get_chunk(ROUTE_LDP, 0, 0, 1), recv("GET_LABEL_CHUNK")]
+    steps = [
+        hello(ROUTE_LDP, session_id=session_id, synchronous=synchronous),
+        route_add(ROUTE_LDP, prefix),
+    ] + request
+    if then:
+        steps += then + request
+    results = run_session(r1, steps, hold=True)
+    chunk_of(results[0], "request after the HELLO of the session")
+    _, result = topotest.run_and_expect(
+        partial(route_present, r1, prefix), True, count=30, wait=1
+    )
+    assert result, "the route of the session is not in the RIB"
+    return results
+
+
+def refused_hello_session(r1, group, num, synchronous, prefix):
+    """
+    An asynchronous LDP session that sends a second HELLO with a reserved
+    protocol, another instance and another session id. Returns the
+    session id and the result of the request after that HELLO. The
+    group keeps the session ids of the tests apart.
+    """
+    session_id = 0x52000000 + group * 0x1000 + num * 2 + (1 if synchronous else 0)
+    refused = hello(num, 7, session_id + 0x100, synchronous)
+    results = ldp_session(r1, session_id, prefix, then=[refused])
+    assert replayed(results[0]) == REPLAY, "the session got no initial updates"
+    return session_id, results[1]
+
+
+def test_hello_valid_asynchronous():
+    "An asynchronous session gets the initial updates and loses its routes"
+    r1 = get_r1()
+    session_id = 0x51000001
+    prefix = "198.51.100.31/32"
+    session_number = len(sessions)
+
+    results = ldp_session(r1, session_id, prefix)
+    assert replayed(results[0]) == REPLAY, "initial updates: {}".format(
+        replayed(results[0])
+    )
+    assert zebra_sessions(r1, session_id) == [("ldp", 0, True)]
+
+    end_session(r1, session_number, session_id)
+    _, result = topotest.run_and_expect(
+        partial(route_present, r1, prefix), False, count=30, wait=1
+    )
+    assert not result, "the route of the ended session is still in the RIB"
+
+
+def test_hello_valid_synchronous():
+    "A synchronous session gets answers only and zebra keeps its routes"
+    r1 = get_r1()
+    session_id = 0x51000002
+    prefix = "198.51.100.32/32"
+    session_number = len(sessions)
+
+    results = ldp_session(r1, session_id, prefix, synchronous=True)
+    assert replayed(results[0]) == [], "initial updates: {}".format(
+        replayed(results[0])
+    )
+    assert zebra_sessions(r1, session_id) == [("ldp", 0, False)]
+
+    # zebra removes the routes of a session while it drops the session.
+    end_session(r1, session_number, session_id)
+    assert route_present(r1, prefix), "zebra removed the route of the session"
+
+
+@pytest.mark.parametrize("num,synchronous", HELLO_CASES, ids=HELLO_IDS)
+def test_hello_reserved_keeps_identity(num, synchronous):
+    "After a refused HELLO the session still has its protocol and instance"
+    r1 = get_r1()
+    prefix = "198.51.100.{}/32".format(40 + num * 2 + (1 if synchronous else 0))
+
+    session_id, result = refused_hello_session(r1, 1, num, synchronous, prefix)
+    # zebra gives a chunk to the identity of the session only.
+    chunk_of(result, "request of LDP instance 0 after the refused HELLO")
+    identities = [found[:2] for found in zebra_sessions(r1, session_id)]
+    assert identities == [("ldp", 0)], "the session is now: {}".format(identities)
+    other = zebra_sessions(r1, session_id + 0x100)
+    assert other == [], "a session has the session id of the refused HELLO"
+
+
+@pytest.mark.parametrize("num,synchronous", HELLO_CASES, ids=HELLO_IDS)
+def test_hello_reserved_gets_no_initial_updates(num, synchronous):
+    "A refused HELLO gets no capabilities and no VRFs"
+    r1 = get_r1()
+    prefix = "198.51.100.{}/32".format(90 + num * 2 + (1 if synchronous else 0))
+
+    _, result = refused_hello_session(r1, 2, num, synchronous, prefix)
+    assert replayed(result) == [], "zebra answered the refused HELLO with {}".format(
+        replayed(result)
+    )
+
+
+@pytest.mark.parametrize("num,synchronous", HELLO_CASES, ids=HELLO_IDS)
+def test_hello_reserved_keeps_mode(num, synchronous):
+    "After a refused HELLO the session is still asynchronous"
+    r1 = get_r1()
+    prefix = "198.51.100.{}/32".format(140 + num * 2 + (1 if synchronous else 0))
+
+    session_id, _ = refused_hello_session(r1, 3, num, synchronous, prefix)
+    modes = [found[2] for found in zebra_sessions(r1, session_id)]
+    assert modes == [True], "asynchronous after the refused HELLO: {}".format(modes)
+
+
+@pytest.mark.parametrize("num,synchronous", HELLO_CASES, ids=HELLO_IDS)
+def test_hello_reserved_keeps_disconnect_cleanup(num, synchronous):
+    "After a refused HELLO zebra still removes the routes of the ended session"
+    r1 = get_r1()
+    prefix = "198.51.100.{}/32".format(190 + num * 2 + (1 if synchronous else 0))
+    session_number = len(sessions)
+
+    session_id, _ = refused_hello_session(r1, 4, num, synchronous, prefix)
+    # zebra removes the routes of a session while it drops the session.
+    end_session(r1, session_number, session_id)
+    assert not route_present(
+        r1, prefix
+    ), "the route of the ended session is still in the RIB"
 
 
 if __name__ == "__main__":
