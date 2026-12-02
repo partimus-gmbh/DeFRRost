@@ -472,6 +472,13 @@ def accepted_v4(tgen, prefixes):
 CASES = _cases()
 CASE_IDS = [c.name for c in CASES]
 UNREACH_CASES = [c for c in CASES if c.unreach]
+
+
+def case(name):
+    "The case of that name."
+    return next(c for c in CASES if c.name == name)
+
+
 UNREACH_IDS = [c.name for c in UNREACH_CASES]
 
 

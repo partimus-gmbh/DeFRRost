@@ -57,6 +57,7 @@ from irb_receive_malformed_common import (
     MAC_B,
     CASE_IDS,
     CASES,
+    case,
     check_family_disabled,
     check_more_updates,
     check_routes_deleted,
@@ -142,7 +143,7 @@ def test_only_the_family_until_clear():
     tgen = _tgen()
     leaf2 = tgen.gears["leaf2"]
     base = [plain(CONTROL), plain(MAC_A)]
-    bad = CASES[2]
+    bad = case("type-2 MAC length 40")
     assert bad.name == "type-2 MAC length 40"
     injector_peer(leaf2)
     config(

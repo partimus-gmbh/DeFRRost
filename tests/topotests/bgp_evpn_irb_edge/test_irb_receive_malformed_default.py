@@ -44,6 +44,7 @@ from irb_receive_common import (
 )
 from irb_receive_malformed_common import (
     CASES,
+    case,
     CASE_IDS,
     CONTROL,
     MAC_A,
@@ -134,7 +135,7 @@ def test_logged_and_rate_limited():
     tgen = _tgen()
     leaf2 = tgen.gears["leaf2"]
     text = "malformed EVPN type-2 route"
-    bad = CASES[2]
+    bad = case("type-2 MAC length 40")
     assert bad.name == "type-2 MAC length 40"
     base = [plain(CONTROL), plain(MAC_A)]
     before = accepted(tgen)
