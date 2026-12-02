@@ -1,0 +1,25 @@
+{
+ "daemon": "bgpd",
+ "start": [
+  [[], "Building configuration..."],
+  [[], "Current configuration:"],
+  [[], "frr defaults traditional"],
+  [[], "hostname r1"],
+  [[], "router bgp 65001 vrf RED"],
+  [["router bgp 65001 vrf RED"], "bgp router-id 10.0.0.1"],
+  [["router bgp 65001 vrf RED"], "address-family ipv4 unicast"],
+  [["router bgp 65001 vrf RED", "address-family ipv4 unicast"], "rd vpn export 65001:1"],
+  [["router bgp 65001 vrf RED", "address-family ipv4 unicast"], "rt vpn both 65001:1"],
+  [["router bgp 65001 vrf RED"], "exit-address-family"],
+  [["router bgp 65001 vrf RED"], "address-family ipv6 unicast"],
+  [["router bgp 65001 vrf RED", "address-family ipv6 unicast"], "rd vpn export 65001:1"],
+  [["router bgp 65001 vrf RED", "address-family ipv6 unicast"], "rt vpn both 65001:1"],
+  [["router bgp 65001 vrf RED"], "exit-address-family"],
+  [[], "exit"],
+  [[], "end"]
+ ],
+ "rows": [
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001 vrf RED", "output": "", "code": 0}, {"line": "address-family ipv4 unicast", "output": "", "code": 0}], "line": "nexthop vpn export 10.0.0.9", "output": "", "code": 0, "delta": [{"at": 10, "removed": [], "added": [[["router bgp 65001 vrf RED", "address-family ipv4 unicast"], "nexthop vpn export 10.0.0.9"]]}]},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001 vrf RED", "output": "", "code": 0}, {"line": "address-family ipv4 unicast", "output": "", "code": 0}], "line": "sid vpn export auto", "output": "sid export is configured on unicast\nRemove it before configuring sid vpn", "code": 13, "delta": []}
+ ]
+}

@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+What the tests of the two ways to a daemon share: a router started fresh
+from the configuration of this suite, a run of the vtysh binary, and the
+commands a daemon received.
+
+The daemons of a topotest log every command line they receive with the
+prompt of the mode it arrived in (--command-log-always, vty_command() in
+lib/vty.c). That log is the evidence of who received a command and in
+which mode, for vtysh and for a client of the socket alike.
+"""
+
+import contextlib
+import os
+import re
+
+from lib.topogen import Topogen
+
+CT = ["configure terminal"]
+RED = ["router bgp 65001 vrf RED"]
+R4 = RED + ["address-family ipv4 unicast"]
+D4 = ["router bgp 65001", "address-family ipv4 unicast"]
+ENTER = [(">", "enable"), ("#", "configure terminal")]
+DAEMONS = ["bgpd", "mgmtd", "staticd", "zebra"]
+
+RECEIVED = re.compile(r"\] vty\[\d+\]@(\S*[>#]) (.*)$")
+
+
+@contextlib.contextmanager
+def fresh_router(request):
+    "A topology of this suite started from its configuration, stopped at the end."
+    tgen = Topogen({"s1": ("r1",)}, request.module.__name__)
+    tgen.start_topology()
+    for router in tgen.routers().values():
+        router.load_frr_config()
+    tgen.start_router()
+    try:
+        yield tgen
+    finally:
+        tgen.stop_topology()
+
+
+def vtysh(r1, lines):
+    "Run the vtysh binary with lines as its commands: exit status and output."
+    assert not any("'" in line for line in lines), lines
+    status, out, err = r1.net.cmd_status(
+        "vtysh " + " ".join("-c '%s'" % line for line in lines), warn=False
+    )
+    return status, out + err
+
+
+def received(tgen, daemon, skip=0):
+    """The commands daemon of r1 received, as (prompt of the mode, line),
+    without the first skip ones."""
+    with open(os.path.join(tgen.logdir, "r1", daemon + ".log"), errors="replace") as f:
+        found = [RECEIVED.search(line.rstrip("\n")) for line in f]
+    return [match.groups() for match in found if match][skip:]
+
+
+def marks(tgen):
+    "How many commands each daemon received so far."
+    return {daemon: len(received(tgen, daemon)) for daemon in DAEMONS}

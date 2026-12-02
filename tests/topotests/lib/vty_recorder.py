@@ -1,0 +1,436 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+What a daemon answers to a command and what the command changes, taken
+from the daemon itself and kept byte for byte.
+
+The recorder is a client of the daemon's vty socket (the one vtysh uses,
+/var/run/frr/<daemon>.vty in the router's namespaces). Per command the
+daemon sends its output and a 4-byte end marker whose last byte is the
+result code (`header[3] = ret` in lib/vty.c). A reply is kept as these two
+values: the output bytes as they came, whitespace and final newline
+included, and the code. vtysh shows neither exactly: it prints the bytes
+of several daemons in a row and exits 0 after CMD_SUCCESS and CMD_WARNING
+alike.
+
+A row is one command under test in a session of its own:
+
+- its setup commands (enable, configure terminal, the context), each with
+  its own reply. The command under test runs only after every setup
+  command returned CMD_SUCCESS,
+- the reply of the command,
+- the complete change of the daemon's running configuration: the
+  configuration is read through a second session before the command (after
+  the setup) and after it, as a tree, and the row holds the edit script
+  from the one to the other (config_tree(), tree_delta()).
+
+A table is a list of rows from a known start: the file of a table holds
+the configuration tree at the start and every row. Record mode (pytest
+option --vty-record) writes the file into the log directory of the test.
+Compare mode reads the file next to the test and never writes it. An
+expectation is recorded from a build, it is not typed.
+
+Run as a program with `serve`, this file is the socket client inside the
+router's namespaces (see run_steps()). With `replay` or `delta` it
+compares a reply or a pair of configuration snapshots given on the command
+line with a row of a table, without a daemon.
+"""
+
+import collections
+import difflib
+import json
+import os
+import shlex
+import socket
+import sys
+
+CMD_SUCCESS = 0
+CMD_WARNING = 1
+CMD_ERR_NO_MATCH = 2
+CMD_ERR_AMBIGUOUS = 3
+CMD_ERR_INCOMPLETE = 4
+CMD_WARNING_CONFIG_FAILED = 13
+
+# lib/command.h
+CODE_NAMES = {
+    0: "CMD_SUCCESS",
+    1: "CMD_WARNING",
+    2: "CMD_ERR_NO_MATCH",
+    3: "CMD_ERR_AMBIGUOUS",
+    4: "CMD_ERR_INCOMPLETE",
+    5: "CMD_ERR_EXEED_ARGC_MAX",
+    6: "CMD_ERR_NOTHING_TODO",
+    10: "CMD_SUCCESS_DAEMON",
+    11: "CMD_ERR_NO_FILE",
+    12: "CMD_SUSPEND",
+    13: "CMD_WARNING_CONFIG_FAILED",
+    14: "CMD_NOT_MY_INSTANCE",
+    15: "CMD_NO_LEVEL_UP",
+    16: "CMD_ERR_NO_DAEMON",
+}
+
+VTY_DIR = "/var/run/frr"
+
+# The one line of a running configuration that depends on the build.
+VERSION_LINE = "frr version "
+
+Reply = collections.namedtuple("Reply", "output code")
+
+
+class WireError(Exception):
+    "The bytes on the socket are not one reply."
+
+
+def code_name(code):
+    "A result code as lib/command.h names it."
+    return "%s (%d)" % (CODE_NAMES.get(code, "unknown"), code)
+
+
+def read_reply(recv):
+    """One reply of a daemon from recv(size), which returns the next bytes
+    of the session and b"" at its end: the output up to the end marker,
+    untouched, and the result code of the marker. The output of a daemon is
+    text and holds no NUL, so the first NUL starts the marker (three NUL
+    and the code), wherever the reads cut it. A daemon answers one command
+    at a time: bytes behind the marker are an error."""
+    buf = b""
+    while True:
+        end = buf.find(b"\0")
+        if end >= 0 and len(buf) >= end + 4:
+            break
+        data = recv(4096)
+        if not data:
+            raise WireError("the session ended inside a reply: %r" % buf)
+        buf += data
+    if buf[end : end + 3] != b"\0\0\0":
+        raise WireError("no end marker behind the output: %r" % buf)
+    if len(buf) != end + 4:
+        raise WireError("bytes behind the end marker: %r" % buf)
+    return Reply(buf[:end], buf[end + 3])
+
+
+class Session:
+    "One vty session of a daemon over a connected socket."
+
+    def __init__(self, sock):
+        self.sock = sock
+
+    @classmethod
+    def connect(cls, daemon):
+        "A new session of daemon, from inside the router's namespaces."
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.connect(os.path.join(VTY_DIR, daemon + ".vty"))
+        return cls(sock)
+
+    def run(self, line):
+        "Send one command line as vtysh does, return the daemon's Reply."
+        self.sock.sendall(line.encode("latin-1") + b"\0")
+        return read_reply(self.sock.recv)
+
+    def close(self):
+        "End the session. The daemon leaves the configuration mode itself."
+        self.sock.close()
+
+
+def text(output):
+    "Output bytes as the string a table file holds, one character per byte."
+    return output.decode("latin-1")
+
+
+def serve(steps):
+    """Run steps and return the replies as [output, code]. A step is
+    [session, daemon, line] or [session, daemon, line, code]: a session is
+    opened at its first step, and a step with a code ends the run when
+    the daemon returns another one (its reply is the last one returned)."""
+    sessions = {}
+    replies = []
+    try:
+        for step in steps:
+            name, daemon, line = step[:3]
+            if name not in sessions:
+                sessions[name] = Session.connect(daemon)
+            reply = sessions[name].run(line)
+            replies.append([text(reply.output), reply.code])
+            if len(step) > 3 and reply.code != step[3]:
+                break
+    finally:
+        for session in sessions.values():
+            session.close()
+    return replies
+
+
+def run_steps(node, steps):
+    """serve(steps) inside the namespaces of the router node: the Replies."""
+    status, out, err = node.net.cmd_status(
+        "python3 %s serve %s"
+        % (shlex.quote(os.path.abspath(__file__)), shlex.quote(json.dumps(steps))),
+        warn=False,
+    )
+    assert status == 0, "%s: the socket client failed (%s): %s%s" % (
+        node.name,
+        status,
+        out,
+        err,
+    )
+    return [Reply(output.encode("latin-1"), code) for output, code in json.loads(out)]
+
+
+def config_tree(output):
+    """The running configuration a daemon printed (the output bytes of
+    `show running-config`) as a list of [path, line] in the order of the
+    output: path is the list of the lines a line is nested in, by its
+    indentation, and line is the line without its indentation, trailing
+    whitespace kept. The separators ("!" and empty lines) are no
+    configuration and are left out. The list keeps every line as often as
+    it is there and where it is, so the same line in another address
+    family, a doubled line and two lines that exchanged places are all
+    another tree."""
+    entries = []
+    stack = []
+    for raw in text(output).split("\n"):
+        if raw.strip() in ("", "!"):
+            continue
+        depth = len(raw) - len(raw.lstrip(" "))
+        while stack and stack[-1][0] >= depth:
+            stack.pop()
+        entries.append([[line for _, line in stack], raw[depth:]])
+        stack.append((depth, raw[depth:]))
+    return entries
+
+
+def tree_delta(before, after):
+    """The edit script that turns the tree before into the tree after: a
+    list of {"at", "removed", "added"}, where the entries removed stood
+    from index at of before on and the entries added stand in their place.
+    Together with before it gives after exactly, so two deltas of the
+    same before are equal only for the same after: an extra line, a line
+    in another stanza, a second copy and a moved line all show."""
+    key = [json.dumps(entry) for entry in before], [json.dumps(e) for e in after]
+    matcher = difflib.SequenceMatcher(None, key[0], key[1], autojunk=False)
+    return [
+        {"at": i1, "removed": before[i1:i2], "added": after[j1:j2]}
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes()
+        if tag != "equal"
+    ]
+
+
+def reply_row(line, reply):
+    "A command line with its Reply, as a table file holds it."
+    return {"line": line, "output": text(reply.output), "code": reply.code}
+
+
+def reply_differences(what, want, got):
+    "What differs between the expected and the observed reply of a command."
+    if "output" not in got:
+        return ["%s did not run: the setup failed before it" % what]
+    bad = []
+    if want["output"] != got["output"]:
+        bad.append(
+            "%s: output bytes %r where %r were due"
+            % (what, got["output"].encode("latin-1"), want["output"].encode("latin-1"))
+        )
+    if want["code"] != got["code"]:
+        bad.append(
+            "%s: result %s where %s was due"
+            % (what, code_name(got["code"]), code_name(want["code"]))
+        )
+    return bad
+
+
+def row_differences(want, got):
+    """What differs between an expected row and an observed one: the
+    replies of the setup commands, the reply of the command and the change
+    of the configuration. Empty when the row is as expected."""
+    lines = [
+        [step["line"] for step in row["setup"]] + [row["line"]] for row in (want, got)
+    ]
+    if lines[0] != lines[1]:
+        return [
+            "the row has other commands: %s where %s were due" % (lines[1], lines[0])
+        ]
+    bad = []
+    for want_step, got_step in zip(want["setup"], got["setup"]):
+        bad += reply_differences("setup %r" % want_step["line"], want_step, got_step)
+    bad += reply_differences("%r" % want["line"], want, got)
+    if "output" not in got:
+        return bad
+    if want["delta"] != got["delta"]:
+        bad.append(
+            "%r: configuration change %s where %s was due"
+            % (want["line"], json.dumps(got["delta"]), json.dumps(want["delta"]))
+        )
+    return bad
+
+
+def load_table(path):
+    "The table of a file."
+    with open(path, encoding="ascii") as f:
+        return json.load(f)
+
+
+def save_table(path, table):
+    """Write a table: ASCII, every byte of an output as one escaped
+    character, one entry of the start and one row per line."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    lists = [
+        ' "%s": [\n%s\n ]'
+        % (name, ",\n".join("  " + json.dumps(e) for e in table[name]))
+        for name in ("start", "rows")
+    ]
+    with open(path, "w", encoding="ascii") as f:
+        f.write('{\n "daemon": %s,\n' % json.dumps(table["daemon"]))
+        f.write(",\n".join(lists) + "\n}\n")
+
+
+class Recorder:
+    "Observes rows on one daemon of a router."
+
+    def __init__(self, node, daemon="bgpd"):
+        self.node = node
+        self.daemon = daemon
+
+    def run(self, lines, session="a"):
+        "The Replies to lines in one new session, without any check."
+        return run_steps(self.node, [[session, self.daemon, line] for line in lines])
+
+    def start(self):
+        """The configuration tree of the daemon now, without the line of
+        the version: the state a table starts from."""
+        enable, reply = self.run(["enable", "show running-config"])
+        assert (enable.code, reply.code) == (CMD_SUCCESS, CMD_SUCCESS), (enable, reply)
+        tree = config_tree(reply.output)
+        return [entry for entry in tree if not entry[1].startswith(VERSION_LINE)]
+
+    def row(self, context, command):
+        """Run command in a new session after `enable`, `configure
+        terminal` and the lines of context, and return the observed row.
+        The command runs only when every setup command returned
+        CMD_SUCCESS. What did not run has no "output" in the row."""
+        setup = ["enable", "configure terminal"] + list(context)
+        show = "show running-config"
+        steps = [["a", self.daemon, line, CMD_SUCCESS] for line in setup]
+        steps += [["b", self.daemon, "enable", CMD_SUCCESS]]
+        steps += [["b", self.daemon, show, CMD_SUCCESS]]
+        steps += [["a", self.daemon, command], ["b", self.daemon, show, CMD_SUCCESS]]
+        replies = run_steps(self.node, steps)
+        row = {"setup": [{"line": line} for line in setup], "line": command}
+        for step, reply in zip(row["setup"], replies):
+            step.update(reply_row(step["line"], reply))
+        if len(replies) == len(steps):
+            before, target, after = replies[-3], replies[-2], replies[-1]
+            assert after.code == CMD_SUCCESS, after
+            row.update(reply_row(command, target))
+            row["delta"] = tree_delta(
+                config_tree(before.output), config_tree(after.output)
+            )
+        return row
+
+    def table(self, steps):
+        "Observe the rows of steps, a list of (context, command): the table."
+        table = {"daemon": self.daemon, "start": self.start(), "rows": []}
+        for context, command in steps:
+            table["rows"].append(self.row(context, command))
+        return table
+
+
+def table_differences(want, got):
+    "What differs between an expected table and an observed one, row by row."
+    if len(want["rows"]) != len(got["rows"]):
+        return [
+            "the table has %d rows where %d were due: record it again"
+            % (len(got["rows"]), len(want["rows"]))
+        ]
+    bad = []
+    if want["start"] != got["start"]:
+        bad.append(
+            "the table starts from another configuration: %s"
+            % json.dumps(tree_delta(want["start"], got["start"]))
+        )
+    for number, (want_row, got_row) in enumerate(zip(want["rows"], got["rows"])):
+        bad += [
+            "row %d: %s" % (number, text) for text in row_differences(want_row, got_row)
+        ]
+    return bad
+
+
+def recording():
+    "Whether the run records (pytest option --vty-record)."
+    # pylint: disable=C0415
+    from lib import topotest
+
+    return bool(topotest.g_pytest_config.getoption("--vty-record"))
+
+
+def settle_table(got, path, logdir, record):
+    """In compare mode return what differs between the observed table got
+    and the table file path, which is not written. In record mode (record
+    is true, see recording()) write got into logdir under the name of path
+    and return what kept a row from being recorded (a setup command that
+    did not succeed)."""
+    if not record:
+        return table_differences(load_table(path), got)
+    save_table(os.path.join(logdir, "vty-rows", os.path.basename(path)), got)
+    return [
+        "row %d: %r did not run: its setup failed: %s"
+        % (number, row["line"], row["setup"])
+        for number, row in enumerate(got["rows"])
+        if "output" not in row
+    ]
+
+
+def check_table(node, steps, path, logdir, record, daemon="bgpd"):
+    "Observe the table of steps on node and settle it, see settle_table()."
+    return settle_table(Recorder(node, daemon).table(steps), path, logdir, record)
+
+
+def replay(path, number, chunks):
+    """Read one reply from the reads chunks (bytes each) with the socket
+    reader and compare it with the reply of row number of the table path."""
+    reads = list(chunks)
+    reply = read_reply(lambda _size: reads.pop(0) if reads else b"")
+    want = load_table(path)["rows"][number]
+    return reply_differences("%r" % want["line"], want, reply_row(want["line"], reply))
+
+
+def delta(path, number, before, after):
+    """Compare the change between two outputs of `show running-config`
+    (bytes) with the configuration change of row number of the table path."""
+    want = load_table(path)["rows"][number]
+    got = tree_delta(config_tree(before), config_tree(after))
+    if want["delta"] == got:
+        return []
+    return [
+        "%r: configuration change %s where %s was due"
+        % (want["line"], json.dumps(got), json.dumps(want["delta"]))
+    ]
+
+
+def main(argv):
+    "The socket client, or the replay and delta checks."
+    if argv[:1] == ["serve"] and len(argv) == 2:
+        json.dump(serve(json.loads(argv[1])), sys.stdout)
+        return 0
+    if argv[:1] == ["replay"] and len(argv) >= 4:
+        bad = replay(argv[1], int(argv[2]), [bytes.fromhex(arg) for arg in argv[3:]])
+    elif argv[:1] == ["delta"] and len(argv) == 5:
+        with open(argv[3], "rb") as before, open(argv[4], "rb") as after:
+            bad = delta(argv[1], int(argv[2]), before.read(), after.read())
+    else:
+        sys.stderr.write(
+            "usage: vty_recorder.py serve STEPS_AS_JSON\n"
+            "       vty_recorder.py replay TABLE ROW HEX_OF_ONE_READ...\n"
+            "       vty_recorder.py delta TABLE ROW BEFORE_FILE AFTER_FILE\n"
+        )
+        return 2
+    for line in bad:
+        print("DIFFERENT " + line)
+    if not bad:
+        print("EQUAL")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
