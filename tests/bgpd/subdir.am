@@ -54,6 +54,16 @@ EXTRA_DIST += tests/bgpd/test_bgp_pbr.py
 
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_vpn_cfg_rules
+endif
+tests_bgpd_test_bgp_vpn_cfg_rules_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_vpn_cfg_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_vpn_cfg_rules_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_vpn_cfg_rules_SOURCES = tests/bgpd/test_bgp_vpn_cfg_rules.c
+EXTRA_DIST += tests/bgpd/test_bgp_vpn_cfg_rules.py
+
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_capability
 endif
 tests_bgpd_test_capability_CFLAGS = $(TESTS_CFLAGS)
