@@ -423,27 +423,31 @@ def test_at_prefix_limit(value):
 
 def test_every_malformed_route_counts():
     """Two malformed routes in one UPDATE under withdraw-update, MAC_C
-    between them: leaf2 counts two malformed routes and withdraws MAC_C,
-    held before.
+    between them: leaf2 counts two malformed routes and one UPDATE
+    treated as withdrawn (`prefixStats.withdrawn` of the neighbor, BMP
+    statistic 11 of RFC 7854 4.8), and withdraws MAC_C, held before.
 
     Control: the same UPDATE with well-formed routes in their places is
-    taken and counts none."""
+    taken and counts none of either."""
     tgen = _tgen()
     leaf2 = tgen.gears["leaf2"]
     set_handling(leaf2, "withdraw-update")
     before = accepted_v4(tgen, [V4_CONTROL])
     base = (CONTROL, MAC_A)
     counted = malformed_count(leaf2)
+    withdrawn = withdrawn_updates(leaf2)
 
     reach = [GOOD, type2_nlri(MAC_C), type2_nlri(MAC_D)]
     send(tgen, before, [update(reach=reach)])
     expect(check_state, leaf2, before, base + (MAC_B, MAC_C, MAC_D), [V4_CONTROL])
     assert malformed_count(leaf2) == counted
+    assert withdrawn_updates(leaf2) == withdrawn
 
     reach = [BAD, type2_nlri(MAC_C), type2_nlri(MAC_D, mac_len=0)]
     send(tgen, before, [update(reach=reach)])
     expect(check_state, leaf2, before, base + (MAC_B, MAC_D), [V4_CONTROL])
     assert malformed_count(leaf2) == counted + 2
+    assert withdrawn_updates(leaf2) == withdrawn + 1
 
 
 @pytest.mark.parametrize("value", [None] + VALUES)
