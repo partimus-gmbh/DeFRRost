@@ -45,6 +45,7 @@ from irb_receive_common import (
 )
 from irb_receive_malformed_common import (
     CONTROL,
+    ESI,
     MAC_A,
     MAC_B,
     MAC_C,
@@ -52,6 +53,7 @@ from irb_receive_malformed_common import (
     VALUES,
     VNI,
     accepted_v4,
+    attribute,
     check_family_disabled,
     check_more_updates,
     check_sequence,
@@ -65,6 +67,7 @@ from irb_receive_malformed_common import (
     session,
     set_handling,
     type2_nlri,
+    type5_nlri,
     unreachability_nlri,
     update,
 )
@@ -287,6 +290,76 @@ def test_unreachability_with_malformed_unreach(value):
             expect(check_session_reset, leaf2, before)
     finally:
         unreachability_family(leaf2, False)
+
+
+# RFC 4271 5.1.6: ATOMIC_AGGREGATE, well-known discretionary, no value
+ATOMIC_AGGREGATE = attribute(0x40, 6, b"")
+
+
+def attribute_policy(leaf2, on):
+    """leaf2 treats an UPDATE of the injector with ATOMIC_AGGREGATE as
+    withdrawn (`neighbor path-attribute treat-as-withdraw`), or not."""
+    line = "neighbor %s path-attribute treat-as-withdraw 6" % INJ_IP
+    config(
+        leaf2, "configure terminal\nrouter bgp 65000\n" + (line if on else "no " + line)
+    )
+
+
+def withdrawn_updates(leaf2):
+    "The UPDATEs of the injector leaf2 treated as withdrawn so far."
+    return session(leaf2)["prefixStats"]["withdrawn"]
+
+
+def check_counts(leaf2, malformed, withdrawn):
+    """leaf2 counted malformed malformed EVPN routes and withdrawn
+    UPDATEs treated as withdrawn for the injector."""
+    got = (malformed_count(leaf2), withdrawn_updates(leaf2))
+    if got != (malformed, withdrawn):
+        return (
+            "leaf2 counted %d malformed routes and %d UPDATEs treated as "
+            "withdrawn, expected %d and %d" % (got + (malformed, withdrawn))
+        )
+    return None
+
+
+@pytest.mark.parametrize("value", VALUES)
+def test_attribute_policy_with_type5_esi_and_gateway(value):
+    """leaf2 treats an UPDATE with ATOMIC_AGGREGATE as withdrawn. Such an
+    UPDATE carries a type-5 route with ESI and gateway IP both non-zero
+    (RFC 9136 3.2). Both values stand in the NLRI: the route is malformed
+    whatever the attributes did to the UPDATE, it is counted and the
+    setting acts. The UPDATE counts once as treated as withdrawn, also
+    under withdraw-update, which selects the same.
+
+    Control: the same UPDATE with a well-formed type-5 route is treated
+    as withdrawn and counts no malformed route."""
+    tgen = _tgen()
+    leaf2 = tgen.gears["leaf2"]
+    set_handling(leaf2, value)
+    injector_peer(leaf2)
+    attribute_policy(leaf2, True)
+    try:
+        before = accepted_v4(tgen, [V4_CONTROL])
+        base = (CONTROL, MAC_A)
+        malformed = malformed_count(leaf2)
+        withdrawn = withdrawn_updates(leaf2)
+
+        send(tgen, before, [update(reach=[type5_nlri()], extra=ATOMIC_AGGREGATE)])
+        expect(check_state, leaf2, before, base, [V4_CONTROL])
+        expect(check_counts, leaf2, malformed, withdrawn + 1)
+
+        bad = type5_nlri(esi=ESI, gateway="192.0.2.1")
+        send(tgen, before, [update(reach=[bad], extra=ATOMIC_AGGREGATE)])
+        if value in ("withdraw-single-nlri", "withdraw-update"):
+            expect(check_counts, leaf2, malformed + 1, withdrawn + 2)
+            expect(check_state, leaf2, before, base, [V4_CONTROL])
+        elif value == "disable-safi":
+            expect(check_disabled, leaf2, before, [V4_CONTROL])
+            expect(check_counts, leaf2, malformed + 1, withdrawn + 2)
+        else:
+            expect(check_session_reset, leaf2, before)
+    finally:
+        attribute_policy(leaf2, False)
 
 
 def prefix_limit(leaf2, limit):
