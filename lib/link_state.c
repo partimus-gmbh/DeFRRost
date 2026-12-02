@@ -1840,10 +1840,9 @@ int ls_send_msg(struct zclient *zclient, struct ls_message *msg,
 	/* Init the message, then encode the data inline. */
 	if (dst == NULL)
 		zapi_opaque_init(zclient, LINK_STATE_UPDATE, flags);
-	else
-		zapi_opaque_unicast_init(zclient, LINK_STATE_UPDATE, flags,
-					 dst->proto, dst->instance,
-					 dst->session_id);
+	else if (zapi_opaque_unicast_init(zclient, LINK_STATE_UPDATE, flags, dst->proto,
+					  dst->instance, dst->session_id) == ZCLIENT_SEND_FAILURE)
+		return -1;
 
 	s = zclient->obuf;
 

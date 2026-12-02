@@ -4589,6 +4589,20 @@ enum zclient_send_status zapi_opaque_init(struct zclient *zclient,
 }
 
 /*
+ * The protocol of an opaque message or registration identifies a zebra
+ * client, so it must name a route type.
+ */
+static bool zapi_opaque_proto_valid(uint8_t proto, const char *caller)
+{
+	if (zebra_route_type_valid(proto))
+		return true;
+
+	flog_err(EC_LIB_ZAPI_ENCODE, "%s: Specified protocol (%u) is not a legal value", caller,
+		 proto);
+	return false;
+}
+
+/*
  * Init, header setup for opaque unicast messages.
  */
 enum zclient_send_status
@@ -4596,6 +4610,9 @@ zapi_opaque_unicast_init(struct zclient *zclient, uint32_t type, uint16_t flags,
 			 uint8_t proto, uint16_t instance, uint32_t session_id)
 {
 	struct stream *s;
+
+	if (!zapi_opaque_proto_valid(proto, __func__))
+		return ZCLIENT_SEND_FAILURE;
 
 	s = zclient->obuf;
 
@@ -4661,8 +4678,9 @@ zclient_send_opaque_unicast(struct zclient *zclient, uint32_t type,
 	s = zclient->obuf;
 
 	/* Common init */
-	zapi_opaque_unicast_init(zclient, type, flags, proto, instance,
-				 session_id);
+	if (zapi_opaque_unicast_init(zclient, type, flags, proto, instance, session_id) ==
+	    ZCLIENT_SEND_FAILURE)
+		return ZCLIENT_SEND_FAILURE;
 
 	/* Send opaque data */
 	if (datasize > 0)
@@ -4696,6 +4714,10 @@ int zclient_opaque_decode(struct stream *s, struct zapi_opaque_msg *info)
 		STREAM_GETW(s, info->dest_instance);
 		STREAM_GETL(s, info->dest_session_id);
 	}
+
+	if (!zapi_opaque_proto_valid(info->src_proto, __func__) ||
+	    !zapi_opaque_proto_valid(info->dest_proto, __func__))
+		return -1;
 
 	info->len = STREAM_READABLE(s);
 
@@ -4767,6 +4789,9 @@ int zapi_opaque_reg_decode(struct stream *s, struct zapi_opaque_reg_info *info)
 	STREAM_GETC(s, info->proto);
 	STREAM_GETW(s, info->instance);
 	STREAM_GETL(s, info->session_id);
+
+	if (!zapi_opaque_proto_valid(info->proto, __func__))
+		return -1;
 
 	return 0;
 
@@ -5361,6 +5386,9 @@ static int opaque_notif_encode_common(struct stream *s, uint32_t msg_type,
 	int ret = 0;
 	uint8_t val = 0;
 
+	if (!zapi_opaque_proto_valid(proto, __func__))
+		return -1;
+
 	stream_reset(s);
 
 	zclient_create_header(s, ZEBRA_OPAQUE_NOTIFY, VRF_DEFAULT);
@@ -5420,6 +5448,9 @@ int zclient_opaque_notif_decode(struct stream *s,
 	STREAM_GETC(s, info->proto);
 	STREAM_GETW(s, info->instance);
 	STREAM_GETL(s, info->session_id);
+
+	if (!zapi_opaque_proto_valid(info->proto, __func__))
+		return -1;
 
 	return 0;
 
