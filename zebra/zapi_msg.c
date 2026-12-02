@@ -2891,6 +2891,24 @@ stream_failure:
 	return;
 }
 
+/*
+ * A label chunk message names the protocol and instance of its sender.
+ * They must be the identity of the session, which is the owner that the
+ * label manager records for a chunk.
+ */
+static bool zread_label_chunk_identity_ok(const struct zserv *client, uint8_t proto,
+					  unsigned short instance, const char *what)
+{
+	if (proto == client->proto && instance == client->instance)
+		return true;
+
+	flog_err(EC_ZEBRA_LM_DAEMON_MISMATCH,
+		 "%s from client %d (%s instance %u) names protocol %u instance %u, refused", what,
+		 client->sock, zebra_route_string(client->proto), client->instance, proto,
+		 instance);
+	return false;
+}
+
 static void zread_get_label_chunk(struct zserv *client, struct stream *msg,
 				  vrf_id_t vrf_id)
 {
@@ -2911,7 +2929,13 @@ static void zread_get_label_chunk(struct zserv *client, struct stream *msg,
 	STREAM_GETL(s, size);
 	STREAM_GETL(s, base);
 
-	assert(proto == client->proto && instance == client->instance);
+	/* A synchronous requester waits for an answer: send the one of a
+	 * failed allocation.
+	 */
+	if (!zread_label_chunk_identity_ok(client, proto, instance, "label chunk request")) {
+		zsend_assign_label_chunk_response(client, vrf_id, NULL);
+		return;
+	}
 
 	/* call hook to get a chunk using wrapper */
 	lm_get_chunk_call(&lmc, client, keep, size, base, vrf_id);
@@ -2936,7 +2960,9 @@ static void zread_release_label_chunk(struct zserv *client, struct stream *msg)
 	STREAM_GETL(s, start);
 	STREAM_GETL(s, end);
 
-	assert(proto == client->proto && instance == client->instance);
+	/* A release has no answer */
+	if (!zread_label_chunk_identity_ok(client, proto, instance, "label chunk release"))
+		return;
 
 	/* call hook to release a chunk using wrapper */
 	lm_release_chunk_call(client, start, end);
