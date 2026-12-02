@@ -7328,6 +7328,7 @@ void bgp_withdraw(struct peer *peer, const struct prefix *p,
 	char pfx_buf[BGP_PRD_PATH_STRLEN];
 	struct bgp_dest *dest BGP_DEST_AUTOUNLOCK = NULL;
 	struct bgp_path_info *pi;
+	safi_t orig_safi = safi;
 
 #ifdef ENABLE_BGP_VNC
 	if ((SAFI_MPLS_VPN == safi) || (SAFI_ENCAP == safi)) {
@@ -7335,6 +7336,15 @@ void bgp_withdraw(struct peer *peer, const struct prefix *p,
 				     0);
 	}
 #endif
+
+	/*
+	 * As in bgp_update(): safi is the address family the route was
+	 * received in. A labeled-unicast route lives in the unicast table,
+	 * what the neighbor has set (here: whether its Adj-RIB-In is
+	 * kept) is asked of the family it was received in, orig_safi.
+	 */
+	if (orig_safi == SAFI_LABELED_UNICAST)
+		safi = SAFI_UNICAST;
 
 	bgp = peer->bgp;
 
@@ -7351,7 +7361,7 @@ void bgp_withdraw(struct peer *peer, const struct prefix *p,
 	 * and
 	 * if there was no entry, we don't need to do anything more.
 	 */
-	if (bgp_adj_in_needed(peer, afi, safi) && peer != bgp->peer_self)
+	if (bgp_adj_in_needed(peer, afi, orig_safi) && peer != bgp->peer_self)
 		if (!bgp_adj_in_unset(&dest, peer, addpath_id)) {
 			assert(dest);
 			peer->stat_pfx_dup_withdraw++;
