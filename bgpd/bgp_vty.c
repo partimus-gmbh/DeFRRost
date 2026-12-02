@@ -51,6 +51,7 @@
 #include "bgpd/bgp_regex.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_mplsvpn.h"
+#include "bgpd/bgp_vpn_cfg.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_vty.h"
@@ -10877,43 +10878,80 @@ int set_ecom_list(struct vty *vty, int argc, struct cmd_token **argv, struct eco
 }
 
 /*
- * v2vimport is true if we are handling a `import vrf ...` command
+ * The two hooks below are defined in this file and a hook can only be
+ * called from the file that defines it. The configuration API calls them
+ * through these two functions.
  */
-static afi_t vpn_policy_getafi(struct vty *vty, struct bgp *bgp, bool v2vimport)
+void bgp_snmp_update_last_changed_call(struct bgp *bgp)
 {
-	afi_t afi;
+	hook_call(bgp_snmp_update_last_changed, bgp);
+}
 
+void bgp_route_distinguisher_update_call(struct bgp *bgp, afi_t afi, bool preconfig)
+{
+	hook_call(bgp_route_distinguisher_update, bgp, afi, preconfig);
+}
+
+/*
+ * What a check or a setter of the configuration API said, for the vty: its
+ * text and the command result the classic CLI gave for it.
+ */
+int bgp_cfg_vty_result(struct vty *vty, enum bgp_cfg_result ret, const char *msg)
+{
+	if (msg[0] != '\0')
+		vty_out(vty, "%s", msg);
+
+	switch (ret) {
+	case BGP_CFG_OK:
+		return CMD_SUCCESS;
+	case BGP_CFG_REFUSED:
+		return CMD_WARNING_CONFIG_FAILED;
+	case BGP_CFG_WARNED:
+		return CMD_WARNING;
+	case BGP_CFG_NO_MATCH:
+		return CMD_ERR_NO_MATCH;
+	}
+
+	assert(!"Reached end of function where we did not expect to");
+	return CMD_WARNING_CONFIG_FAILED;
+}
+
+/* The address family of the node of a leak command, AFI_MAX for another node. */
+static afi_t bgp_vty_vpn_afi(struct vty *vty)
+{
 	switch (vty->node) {
 	case BGP_IPV4_NODE:
-		afi = AFI_IP;
-		break;
+		return AFI_IP;
 	case BGP_IPV6_NODE:
-		afi = AFI_IP6;
-		break;
+		return AFI_IP6;
 	default:
 		vty_out(vty,
 			"%% context error: valid only in address-family <ipv4|ipv6> unicast block\n");
 		return AFI_MAX;
 	}
+}
 
-	if (!v2vimport) {
-		if (CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
-			       BGP_CONFIG_VRF_TO_VRF_IMPORT)
-		    || CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
-				  BGP_CONFIG_VRF_TO_VRF_EXPORT)) {
-			vty_out(vty,
-				"%% error: Please unconfigure import vrf commands before using vpn commands\n");
-			return AFI_MAX;
-		}
-	} else {
-		if (CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
-			       BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT)
-		    || CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
-				  BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT)) {
-			vty_out(vty,
-				"%% error: Please unconfigure vpn to vrf commands before using import vrf commands\n");
-			return AFI_MAX;
-		}
+/*
+ * v2vimport is true if we are handling a `import vrf ...` command
+ */
+static afi_t vpn_policy_getafi(struct vty *vty, struct bgp *bgp, bool v2vimport)
+{
+	char msg[BGP_CFG_MSG_LEN] = "";
+	enum bgp_cfg_result ret;
+	afi_t afi;
+
+	afi = bgp_vty_vpn_afi(vty);
+	if (afi == AFI_MAX)
+		return AFI_MAX;
+
+	if (!v2vimport)
+		ret = bgp_vpn_leak_cfg_check(bgp, afi, msg, sizeof(msg));
+	else
+		ret = bgp_vrf_import_cfg_check(bgp, afi, msg, sizeof(msg));
+
+	if (ret != BGP_CFG_OK) {
+		vty_out(vty, "%s", msg);
+		return AFI_MAX;
 	}
 	return afi;
 }
