@@ -3170,6 +3170,12 @@ int bgp_mp_reach_parse(struct bgp_attr_parser_args *args,
 	struct peer *const peer = connection->peer;
 	struct attr *const attr = args->attr;
 	const bgp_size_t length = args->length;
+	/*
+	 * The next hop is not taken: the UPDATE is treated as withdrawn.
+	 * Its length was in order, so the NLRI field behind it is located
+	 * all the same, and its routes are withdrawn by key.
+	 */
+	bool nexthop_refused = false;
 
 	/* Set end of packet. */
 	s = BGP_INPUT(connection);
@@ -3243,7 +3249,7 @@ int bgp_mp_reach_parse(struct bgp_attr_parser_args *args,
 		if (ipv4_martian(&attr->mp_nexthop_global_in) && !peer->bgp->allow_martian) {
 			zlog_warn("%s sent martian nexthop %pI4 in MP_REACH_NLRI", peer->host,
 				  &attr->mp_nexthop_global_in);
-			return BGP_ATTR_PARSE_WITHDRAW;
+			nexthop_refused = true;
 		}
 
 		/* Probably needed for RFC 2283 */
@@ -3262,15 +3268,14 @@ int bgp_mp_reach_parse(struct bgp_attr_parser_args *args,
 			if (!peer->nexthop.ifp) {
 				zlog_warn("%s sent a v6 global attribute but address is a V6 LL and there's no peer interface information. Hence, withdrawing",
 					  peer->host);
-				return BGP_ATTR_PARSE_WITHDRAW;
+				nexthop_refused = true;
+			} else {
+				attr->nh_ifindex = peer->nexthop.ifp->ifindex;
+				if (if_is_operative(peer->nexthop.ifp))
+					SET_FLAG(attr->nh_flags, BGP_ATTR_NH_IF_OPERSTATE);
+				else
+					UNSET_FLAG(attr->nh_flags, BGP_ATTR_NH_IF_OPERSTATE);
 			}
-			attr->nh_ifindex = peer->nexthop.ifp->ifindex;
-			if (if_is_operative(peer->nexthop.ifp))
-				SET_FLAG(attr->nh_flags,
-					 BGP_ATTR_NH_IF_OPERSTATE);
-			else
-				UNSET_FLAG(attr->nh_flags,
-					   BGP_ATTR_NH_IF_OPERSTATE);
 		}
 		break;
 	case BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL:
@@ -3292,7 +3297,7 @@ int bgp_mp_reach_parse(struct bgp_attr_parser_args *args,
 				if (peer->bgp->inst_type != BGP_INSTANCE_TYPE_VIEW) {
 					zlog_warn("%s sent a v6 global and LL attribute but global address is a V6 LL and there's no peer interface information. Hence, withdrawing",
 						  peer->host);
-					return BGP_ATTR_PARSE_WITHDRAW;
+					nexthop_refused = true;
 				}
 				/* For views, set nh_ifindex to 0 since we don't have interface info */
 				attr->nh_ifindex = 0;
@@ -3340,7 +3345,7 @@ int bgp_mp_reach_parse(struct bgp_attr_parser_args *args,
 			if (peer->bgp->inst_type != BGP_INSTANCE_TYPE_VIEW) {
 				zlog_warn("%s sent a v6 LL next-hop and there's no peer interface information. Hence, withdrawing",
 					  peer->host);
-				return BGP_ATTR_PARSE_WITHDRAW;
+				nexthop_refused = true;
 			}
 			/* For views, set nh_lla_ifindex to 0 since we don't have interface info */
 			attr->nh_lla_ifindex = 0;
@@ -3392,6 +3397,9 @@ int bgp_mp_reach_parse(struct bgp_attr_parser_args *args,
 	mp_update->length = nlri_len;
 
 	stream_forward_getp(s, nlri_len);
+
+	if (nexthop_refused)
+		return BGP_ATTR_PARSE_WITHDRAW;
 
 	bgp_attr_set(attr, BGP_ATTR_MP_REACH_NLRI);
 
@@ -4878,6 +4886,86 @@ static int bgp_attr_check(struct peer *peer, struct attr *attr, bgp_size_t lengt
 	return BGP_ATTR_PARSE_PROCEED;
 }
 
+/*
+ * What the attributes select once the walk over them is done and none of
+ * them made the UPDATE a withdrawal: the checks that need all of them.
+ */
+static enum bgp_attr_parse_ret bgp_attr_parse_finish(struct peer_connection *connection,
+						     struct attr *attr, bgp_size_t length,
+						     bool has_nlri, struct aspath *as4_path,
+						     as_t as4_aggregator,
+						     struct in_addr *as4_aggregator_addr)
+{
+	struct peer *peer = connection->peer;
+	enum bgp_attr_parse_ret ret;
+
+	/*
+	 * RFC4271: If the NEXT_HOP attribute field is syntactically incorrect,
+	 * then the Error Subcode MUST be set to Invalid NEXT_HOP Attribute.
+	 * This is implemented below and will result in a NOTIFICATION. If the
+	 * NEXT_HOP attribute is semantically incorrect, the error SHOULD be
+	 * logged, and the route SHOULD be ignored. In this case, a NOTIFICATION
+	 * message SHOULD NOT be sent. This is implemented elsewhere.
+	 *
+	 * RFC4760: An UPDATE message that carries no NLRI, other than the one
+	 * encoded in the MP_REACH_NLRI attribute, SHOULD NOT carry the NEXT_HOP
+	 * attribute. If such a message contains the NEXT_HOP attribute, the BGP
+	 * speaker that receives the message SHOULD ignore this attribute.
+	 */
+	if (bgp_attr_exists(attr, BGP_ATTR_NEXT_HOP) &&
+	    !bgp_attr_exists(attr, BGP_ATTR_MP_REACH_NLRI)) {
+		if (bgp_attr_nexthop_valid(peer, attr) < 0)
+			return BGP_ATTR_PARSE_WITHDRAW;
+	}
+
+	/* Check all mandatory well-known attributes are present */
+	ret = bgp_attr_check(peer, attr, length, has_nlri);
+	if (ret < 0)
+		return ret;
+
+	/*
+	 * At this place we can see whether we got AS4_PATH and/or
+	 * AS4_AGGREGATOR from a 16Bit peer and act accordingly.
+	 * We can not do this before we've read all attributes because
+	 * the as4 handling does not say whether AS4_PATH has to be sent
+	 * after AS_PATH or not - and when AS4_AGGREGATOR will be send
+	 * in relationship to AGGREGATOR.
+	 * So, to be defensive, we are not relying on any order and read
+	 * all attributes first, including these 32bit ones, and now,
+	 * afterwards, we look what and if something is to be done for as4.
+	 *
+	 * It is possible to not have AS_PATH, e.g. GR EoR and sole
+	 * MP_UNREACH_NLRI.
+	 */
+	/* actually... this doesn't ever return failure currently, but
+	 * better safe than sorry
+	 */
+	if (bgp_attr_exists(attr, BGP_ATTR_AS_PATH) &&
+	    bgp_attr_munge_as4_attrs(peer, attr, as4_path, as4_aggregator, as4_aggregator_addr)) {
+		bgp_notify_send(connection, BGP_NOTIFY_UPDATE_ERR, BGP_NOTIFY_UPDATE_MAL_ATTR);
+		return BGP_ATTR_PARSE_ERROR;
+	}
+
+	/*
+	 * Finally do the checks on the aspath we did not do yet
+	 * because we waited for a potentially synthesized aspath.
+	 */
+	if (bgp_attr_exists(attr, BGP_ATTR_AS_PATH))
+		return bgp_attr_aspath_check(peer, attr);
+
+	return BGP_ATTR_PARSE_PROCEED;
+}
+
+/*
+ * An attribute of the walk selected ret. Keep it in *walk_ret when it is
+ * a treat-as-withdraw. Of two of them the logged one stays.
+ */
+static void bgp_attr_walk_withdraw(enum bgp_attr_parse_ret *walk_ret, enum bgp_attr_parse_ret ret)
+{
+	if (ret != BGP_ATTR_PARSE_PROCEED && *walk_ret != BGP_ATTR_PARSE_WITHDRAW)
+		*walk_ret = ret;
+}
+
 /* Read attribute of update packet.  This function is called from
    bgp_update_receive() in bgp_packet.c.  */
 enum bgp_attr_parse_ret bgp_attr_parse(struct peer_connection *connection, struct attr *attr,
@@ -4886,6 +4974,8 @@ enum bgp_attr_parse_ret bgp_attr_parse(struct peer_connection *connection, struc
 {
 	struct peer *peer = connection->peer;
 	enum bgp_attr_parse_ret ret;
+	/* the treat-as-withdraw an attribute of the walk selected, if any */
+	enum bgp_attr_parse_ret walk_ret = BGP_ATTR_PARSE_PROCEED;
 	uint8_t flag = 0;
 	uint8_t type = 0;
 	bgp_size_t length = 0;
@@ -4907,7 +4997,24 @@ enum bgp_attr_parse_ret bgp_attr_parse(struct peer_connection *connection, struc
 	/* End pointer of BGP attribute. */
 	endp = BGP_INPUT_PNT(connection) + size;
 
-	/* Get attributes to the end of attribute length. */
+	/*
+	 * Get attributes to the end of attribute length.
+	 *
+	 * The rule of this walk: an attribute that selects treat-as-withdraw
+	 * does not end it. While the attribute boundaries can be trusted
+	 * (the attribute lies inside the block, so the next one starts where
+	 * its length says), the walk goes on behind it. So an MP_REACH_NLRI
+	 * and an MP_UNREACH_NLRI are located at any place of the list (RFC
+	 * 7606 section 5.1), and the caller can check their routes and
+	 * withdraw them by key. The decision is kept in walk_ret. The
+	 * attributes behind are parsed as always and keep their own
+	 * severity: a session reset among them wins.
+	 *
+	 * The walk ends early in two cases only. A session reset. And an
+	 * attribute header or length that runs past the block: the
+	 * boundaries are lost, the fields in front of it stay located, a
+	 * field behind it cannot be.
+	 */
 	while (BGP_INPUT_PNT(connection) < endp) {
 		startp = BGP_INPUT_PNT(connection);
 
@@ -5041,11 +5148,11 @@ enum bgp_attr_parse_ret bgp_attr_parse(struct peer_connection *connection, struc
 			ret = bgp_attr_malformed(
 				&attr_args, BGP_NOTIFY_UPDATE_ATTR_FLAG_ERR,
 				attr_args.total);
-			if (ret == BGP_ATTR_PARSE_PROCEED)
-				continue;
-			stream_forward_getp(BGP_INPUT(connection),
-					    endp - BGP_INPUT_PNT(connection));
-			goto done;
+			if (ret == BGP_ATTR_PARSE_ERROR)
+				goto done;
+			/* bgp_attr_malformed() went to the end of the attribute */
+			bgp_attr_walk_withdraw(&walk_ret, ret);
+			continue;
 		}
 
 		/* OK check attribute and store it's value. */
@@ -5150,9 +5257,12 @@ enum bgp_attr_parse_ret bgp_attr_parse(struct peer_connection *connection, struc
 				flog_warn(EC_BGP_ATTRIBUTE_PARSE_WITHDRAW,
 					  "%s: Attribute %s, parse error - treating as withdrawal",
 					  peer->host, lookup_msg(attr_str, type, NULL));
-			stream_forward_getp(BGP_INPUT(connection),
-					    endp - BGP_INPUT_PNT(connection));
-			goto done;
+			/* The handler may have stopped anywhere in the attribute */
+			stream_set_getp(BGP_INPUT(connection),
+					(startp - STREAM_DATA(BGP_INPUT(connection))) +
+						attr_args.total);
+			bgp_attr_walk_withdraw(&walk_ret, ret);
+			continue;
 		}
 
 		/* Check the fetched length.
@@ -5171,11 +5281,11 @@ enum bgp_attr_parse_ret bgp_attr_parse(struct peer_connection *connection, struc
 				  peer->host, lookup_msg(attr_str, type, NULL));
 			ret = bgp_attr_malformed(&attr_args, BGP_NOTIFY_UPDATE_ATTR_LENG_ERR,
 						 attr_args.total);
-			if (ret == BGP_ATTR_PARSE_PROCEED)
-				continue;
-			stream_forward_getp(BGP_INPUT(connection),
-					    endp - BGP_INPUT_PNT(connection));
-			goto done;
+			if (ret == BGP_ATTR_PARSE_ERROR)
+				goto done;
+			/* bgp_attr_malformed() went to the end of the attribute */
+			bgp_attr_walk_withdraw(&walk_ret, ret);
+			continue;
 		}
 
 		/* RFC 4271 section 5: If a path with a recognized, transitive
@@ -5213,67 +5323,17 @@ enum bgp_attr_parse_ret bgp_attr_parse(struct peer_connection *connection, struc
 	}
 
 	/*
-	 * RFC4271: If the NEXT_HOP attribute field is syntactically incorrect,
-	 * then the Error Subcode MUST be set to Invalid NEXT_HOP Attribute.
-	 * This is implemented below and will result in a NOTIFICATION. If the
-	 * NEXT_HOP attribute is semantically incorrect, the error SHOULD be
-	 * logged, and the route SHOULD be ignored. In this case, a NOTIFICATION
-	 * message SHOULD NOT be sent. This is implemented elsewhere.
-	 *
-	 * RFC4760: An UPDATE message that carries no NLRI, other than the one
-	 * encoded in the MP_REACH_NLRI attribute, SHOULD NOT carry the NEXT_HOP
-	 * attribute. If such a message contains the NEXT_HOP attribute, the BGP
-	 * speaker that receives the message SHOULD ignore this attribute.
+	 * The walk located what it could. A withdrawal one of the attributes
+	 * selected stands, the checks over all of them are for an UPDATE
+	 * whose attributes are in order one by one.
 	 */
-	if (bgp_attr_exists(attr, BGP_ATTR_NEXT_HOP) &&
-	    !bgp_attr_exists(attr, BGP_ATTR_MP_REACH_NLRI)) {
-		if (bgp_attr_nexthop_valid(peer, attr) < 0) {
-			ret = BGP_ATTR_PARSE_WITHDRAW;
-			goto done;
-		}
-	}
-
-	/* Check all mandatory well-known attributes are present */
-	ret = bgp_attr_check(peer, attr, length, has_nlri);
-	if (ret < 0)
-		goto done;
-
-	/*
-	 * At this place we can see whether we got AS4_PATH and/or
-	 * AS4_AGGREGATOR from a 16Bit peer and act accordingly.
-	 * We can not do this before we've read all attributes because
-	 * the as4 handling does not say whether AS4_PATH has to be sent
-	 * after AS_PATH or not - and when AS4_AGGREGATOR will be send
-	 * in relationship to AGGREGATOR.
-	 * So, to be defensive, we are not relying on any order and read
-	 * all attributes first, including these 32bit ones, and now,
-	 * afterwards, we look what and if something is to be done for as4.
-	 *
-	 * It is possible to not have AS_PATH, e.g. GR EoR and sole
-	 * MP_UNREACH_NLRI.
-	 */
-	/* actually... this doesn't ever return failure currently, but
-	 * better safe than sorry */
-	if (bgp_attr_exists(attr, BGP_ATTR_AS_PATH) &&
-	    bgp_attr_munge_as4_attrs(peer, attr, as4_path, as4_aggregator, &as4_aggregator_addr)) {
-		bgp_notify_send(connection, BGP_NOTIFY_UPDATE_ERR, BGP_NOTIFY_UPDATE_MAL_ATTR);
-		ret = BGP_ATTR_PARSE_ERROR;
-		goto done;
-	}
-
-	/*
-	 * Finally do the checks on the aspath we did not do yet
-	 * because we waited for a potentially synthesized aspath.
-	 */
-	if (bgp_attr_exists(attr, BGP_ATTR_AS_PATH)) {
-		ret = bgp_attr_aspath_check(peer, attr);
-		if (ret != BGP_ATTR_PARSE_PROCEED)
-			goto done;
-	}
-
-	ret = BGP_ATTR_PARSE_PROCEED;
+	if (walk_ret != BGP_ATTR_PARSE_PROCEED)
+		ret = walk_ret;
+	else
+		ret = bgp_attr_parse_finish(connection, attr, length, has_nlri, as4_path,
+					    as4_aggregator, &as4_aggregator_addr);
 done:
-	/* On WITHDRAW/WITHDRAW_IGNORE the parser stopped early without
+	/* A walk that lost the attribute boundaries stopped early without
 	 * consuming all attribute bytes.  RFC 7606 s.5.1 requires using
 	 * Total Attribute Length to locate the NLRI field, so reset the
 	 * stream to the known-good post-attribute position here rather
