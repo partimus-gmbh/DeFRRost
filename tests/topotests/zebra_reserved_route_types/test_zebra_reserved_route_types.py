@@ -123,8 +123,13 @@ def nhg_subqueue(r1):
     return json.loads(r1.vtysh_cmd("show zebra metaq json"))["subqueues"][0]
 
 
-def test_neighbour_route_types_accepted():
-    "Routes of LDP (17) and Babel (23) from a raw client enter the RIB"
+@pytest.fixture(scope="module")
+def control_routes():
+    """
+    The router with the LDP (17) and Babel (23) control routes of a raw
+    client in the RIB. Every test that needs them gets them from here, so
+    each of the tests can run alone.
+    """
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -140,15 +145,27 @@ def test_neighbour_route_types_accepted():
         partial(rib_protocols, r1, CONTROLS), None, count=30, wait=1
     )
     assert result is None, "control route not in the RIB: {}".format(result)
+    return r1
 
 
-def test_reserved_route_types_rejected():
+def test_neighbour_route_types_accepted(control_routes):
+    "Routes of LDP (17) and Babel (23) from a raw client enter the RIB"
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    result = rib_protocols(control_routes, CONTROLS)
+    assert result is None, "control route not in the RIB: {}".format(result)
+
+
+def test_reserved_route_types_rejected(control_routes):
     "Routes with a reserved number never reach the RIB or its queues"
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    r1 = tgen.gears["r1"]
+    # The baseline is taken with the control routes in the RIB.
+    r1 = control_routes
     nhg_before = nhg_subqueue(r1)
 
     # zebra handles the messages of one client in order: once the marker
