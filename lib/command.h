@@ -113,7 +113,6 @@ enum node_type {
 	BGP_IPV6_NODE,		 /* BGP IPv6 address family */
 	BGP_IPV6M_NODE,		 /* BGP IPv6 multicast address family. */
 	BGP_IPV6L_NODE,		 /* BGP IPv6 labeled unicast address family. */
-	BGP_VRF_POLICY_NODE,     /* BGP VRF policy */
 	BGP_EVPN_NODE,		 /* BGP EVPN node. */
 	BGP_SRV6_NODE,		 /* BGP SRv6 node. */
 	BGP_LS_NODE,		 /* BGP Link-State node. */

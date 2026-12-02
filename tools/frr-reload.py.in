@@ -576,7 +576,6 @@ ctx_keywords = {
         "address-family ": {
             "vni ": {},
         },
-        "vrf-policy ": {},
         "bmp targets ": {},
         "segment-routing srv6": {},
     },

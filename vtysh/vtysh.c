@@ -1491,13 +1491,6 @@ static struct cmd_node bgp_ipv6l_node = {
 	.no_xpath = true,
 };
 
-static struct cmd_node bgp_vrf_policy_node = {
-	.name = "bgp vrf policy",
-	.node = BGP_VRF_POLICY_NODE,
-	.parent_node = BGP_NODE,
-	.prompt = "%s(config-router-vrf-policy)# ",
-};
-
 static struct cmd_node bmp_node = {
 	.name = "bmp",
 	.node = BMP_NODE,
@@ -5273,7 +5266,6 @@ void vtysh_init_vty(void)
 	install_node(&bgp_ipv6_node);
 	install_node(&bgp_ipv6m_node);
 	install_node(&bgp_ipv6l_node);
-	install_node(&bgp_vrf_policy_node);
 	install_node(&bgp_evpn_node);
 	install_node(&bgp_evpn_vni_node);
 	install_node(&rpki_node);

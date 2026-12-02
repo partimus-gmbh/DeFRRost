@@ -31,7 +31,6 @@ digraph climodes {
 		BGP_NODE -> BGP_FLOWSPECV6_NODE [ label="address-family ipv6 flowspec" ];
 		BGP_NODE -> BGP_EVPN_NODE [ label="address-family l2vpn evpn" ];
 		BGP_EVPN_NODE -> BGP_EVPN_VNI_NODE [ label="vni (1-16777215)" ];
-		BGP_NODE -> BGP_VRF_POLICY_NODE [ label="vrf-policy NAME" ];
 	}
 	subgraph cluster1 {
 		LDP_NODE -> LDP_IPV4_NODE [ label="address-family ipv4" ];
