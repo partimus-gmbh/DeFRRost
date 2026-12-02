@@ -351,24 +351,29 @@ def update(
     family=EVPN,
     mandatory=True,
     extra=b"",
+    front=b"",
+    next_hop=INJ_IP,
 ):
     """One UPDATE: the NLRIs of reach (hex) in an MP_REACH_NLRI of family
-    (EVPN, or UNREACHABILITY, which has no next hop), the EVPN NLRIs of
-    unreach in an MP_UNREACH_NLRI (RFC 4760 3 and 4), the IPv4 prefixes
-    of prefixes as NLRI and those of withdrawn as Withdrawn Routes (RFC
-    4271 4.3). The attributes are those of an accepted route, with MAC
-    Mobility sequence seq. mandatory False leaves out ORIGIN, AS_PATH,
-    NEXT_HOP and LOCAL_PREF, extra (attribute()) goes behind the other
-    attributes."""
+    (EVPN, or UNREACHABILITY, which has no next hop) with the next hop
+    next_hop, the EVPN NLRIs of unreach in an MP_UNREACH_NLRI (RFC 4760
+    3 and 4), the IPv4 prefixes of prefixes as NLRI and those of
+    withdrawn as Withdrawn Routes (RFC 4271 4.3). The
+    attributes are those of an accepted route, with MAC Mobility sequence
+    seq. mandatory False leaves out ORIGIN, AS_PATH, NEXT_HOP and
+    LOCAL_PREF. front (attribute()) goes in front of the other
+    attributes, extra behind them."""
     nexthop = ipaddress.ip_address(INJ_IP).packed
-    attrs = b""
+    attrs = front
     if mandatory and (reach or prefixes):
         attrs += attribute(0x40, 1, b"\x00") + attribute(0x40, 2, b"")
         if prefixes:
             attrs += attribute(0x40, 3, nexthop)
         attrs += attribute(0x40, 5, struct.pack("!I", 100))
     if reach:
-        hop = nexthop if family == EVPN else b""
+        hop = b""
+        if family != UNREACHABILITY:
+            hop = ipaddress.ip_address(next_hop).packed
         value = struct.pack("!HBB", family[0], family[1], len(hop)) + hop + b"\x00"
         attrs += attribute(0x80, 14, value + bytes.fromhex("".join(reach)))
     if unreach:
