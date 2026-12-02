@@ -308,6 +308,16 @@ static void bgp_update_explicit_eors(struct peer_connection *connection)
  *
  * mp_withdraw, if set, is used to nullify attr structure on most of the
  * calling safi function and for evpn, passed as parameter
+ *
+ * The convention every parser below keeps: a field handed over without
+ * attributes (attr NULL) is a field of withdrawals, whichever attribute
+ * or field of the UPDATE it came in. Each route its NLRIs identify is
+ * withdrawn by its key. No parser skips an announcement because the
+ * attributes are missing: bgp_update_receive_one() passes attr NULL for
+ * the announcements of an UPDATE that is treated as withdrawn (RFC 7606
+ * section 2), and a route that is skipped there stays installed. A
+ * parser added here has to keep this, and mp_withdraw alone is not the
+ * whole condition.
  */
 int bgp_nlri_parse(struct peer *peer, struct attr *attr,
 		   struct bgp_nlri *packet, bool mp_withdraw)
@@ -2697,14 +2707,18 @@ static int bgp_update_receive_one(struct peer_connection *connection, bgp_size_t
 	 * Complicates the flow a little though..
 	 */
 	enum bgp_attr_parse_ret attr_parse_ret = BGP_ATTR_PARSE_PROCEED;
-/* This define morphs the update case into a withdraw when lower levels
- * have signalled an error condition where this is best.
- */
-#define NLRI_ATTR_ARG                                                                             \
-	((attr_parse_ret != BGP_ATTR_PARSE_WITHDRAW &&                                            \
-	  attr_parse_ret != BGP_ATTR_PARSE_WITHDRAW_IGNORE)                                       \
-		 ? &attr                                                                          \
-		 : NULL)
+	/*
+	 * The UPDATE is treated as withdrawn (RFC 7606 section 2): every
+	 * route it names in any field is withdrawn. The attributes select
+	 * that, or the validation of its EVPN routes does. This is what the
+	 * UPDATE does. attr_parse_ret says what the attribute parser found
+	 * and is not asked for it again.
+	 */
+	bool update_withdrawn = false;
+	/* The IPv4 NLRI field came without its mandatory attributes */
+	bool nlri_without_attrs = false;
+	/* The attributes of the announcements, NULL when update_withdrawn */
+	struct attr *nlri_attr;
 
 	update_len = end - stream_pnt(s) - attribute_len;
 
@@ -2718,6 +2732,9 @@ static int bgp_update_receive_one(struct peer_connection *connection, bgp_size_t
 			return BGP_Stop;
 		}
 	}
+
+	update_withdrawn = (attr_parse_ret == BGP_ATTR_PARSE_WITHDRAW ||
+			    attr_parse_ret == BGP_ATTR_PARSE_WITHDRAW_IGNORE);
 
 	/* Logging the attribute. */
 	if (attr_parse_ret == BGP_ATTR_PARSE_WITHDRAW ||
@@ -2743,16 +2760,19 @@ static int bgp_update_receive_one(struct peer_connection *connection, bgp_size_t
 
 	/* If we received MP_UNREACH_NLRI attribute, but also NLRIs, then
 	 * NLRIs should be handled as a new data. Though, if we received
-	 * NLRIs without mandatory attributes, they should be ignored.
+	 * NLRIs without mandatory attributes, they cannot be announced and
+	 * are ignored, unless the UPDATE turns out to be withdrawn: then
+	 * they name routes to withdraw. That is known only after the EVPN
+	 * validation below, so the field keeps its place until then.
 	 */
-	if (update_len && attribute_len &&
-	    attr_parse_ret != BGP_ATTR_PARSE_MISSING_MANDATORY) {
+	if (update_len && attribute_len) {
 		/* Set NLRI portion to structure. */
 		nlris[NLRI_UPDATE].afi = AFI_IP;
 		nlris[NLRI_UPDATE].safi = SAFI_UNICAST;
 		nlris[NLRI_UPDATE].nlri = stream_pnt(s);
 		nlris[NLRI_UPDATE].length = update_len;
 		stream_forward_getp(s, update_len);
+		nlri_without_attrs = (attr_parse_ret == BGP_ATTR_PARSE_MISSING_MANDATORY);
 	}
 
 	if (BGP_DEBUG(update, UPDATE_IN) && BGP_DEBUG(update, UPDATE_DETAIL))
@@ -2765,13 +2785,13 @@ static int bgp_update_receive_one(struct peer_connection *connection, bgp_size_t
 	 * the state a malformed attribute leaves (RFC 7606 section 2): the
 	 * announcements of every field are withdrawals from here on.
 	 */
-	switch (bgp_evpn_update_validate(peer, NLRI_ATTR_ARG,
+	switch (bgp_evpn_update_validate(peer, update_withdrawn ? NULL : &attr,
 					 bgp_update_evpn_nlri(peer, &nlris[NLRI_MP_UPDATE]),
 					 bgp_update_evpn_nlri(peer, &nlris[NLRI_MP_WITHDRAW]))) {
 	case EVPN_UPDATE_APPLY:
 		break;
 	case EVPN_UPDATE_WITHDRAW:
-		attr_parse_ret = BGP_ATTR_PARSE_WITHDRAW;
+		update_withdrawn = true;
 		break;
 	case EVPN_UPDATE_RESET:
 		flog_err(EC_BGP_UPDATE_RCV, "%s [Error] Error parsing NLRI", peer->host);
@@ -2779,6 +2799,14 @@ static int bgp_update_receive_one(struct peer_connection *connection, bgp_size_t
 		bgp_attr_unintern_sub(&attr);
 		return BGP_Stop;
 	}
+
+	/*
+	 * What the UPDATE does is final here. Announcements without
+	 * attributes are withdrawals (the convention at bgp_nlri_parse()).
+	 */
+	nlri_attr = update_withdrawn ? NULL : &attr;
+	if (nlri_without_attrs && !update_withdrawn)
+		memset(&nlris[NLRI_UPDATE], 0, sizeof(nlris[NLRI_UPDATE]));
 
 	/* Parse any given NLRIs */
 	for (int i = NLRI_WITHDRAW; i < NLRI_TYPE_MAX; i++) {
@@ -2813,16 +2841,15 @@ static int bgp_update_receive_one(struct peer_connection *connection, bgp_size_t
 			/* Classic IPv4 NLRI uses NEXT_HOP, not the MP_REACH_NLRI next hop. */
 			mp_nexthop_len = attr.mp_nexthop_len;
 			attr.mp_nexthop_len = 0;
-			nlri_ret = bgp_nlri_parse(peer, NLRI_ATTR_ARG, &nlris[i], 0);
+			nlri_ret = bgp_nlri_parse(peer, nlri_attr, &nlris[i], 0);
 			attr.mp_nexthop_len = mp_nexthop_len;
 			break;
 		case NLRI_MP_UPDATE:
-			nlri_ret = bgp_nlri_parse(peer, NLRI_ATTR_ARG, &nlris[i], 0);
+			nlri_ret = bgp_nlri_parse(peer, nlri_attr, &nlris[i], 0);
 			break;
 		case NLRI_WITHDRAW:
 		case NLRI_MP_WITHDRAW:
-			nlri_ret = bgp_nlri_parse(peer, NLRI_ATTR_ARG,
-						  &nlris[i], 1);
+			nlri_ret = bgp_nlri_parse(peer, nlri_attr, &nlris[i], 1);
 			break;
 		default:
 			nlri_ret = BGP_NLRI_PARSE_ERROR;
