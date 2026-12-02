@@ -520,6 +520,135 @@ def test_ftn_route_node_released():
     assert result is None, result
 
 
+# Opaque registrations: a registration names the protocol, instance and
+# session of the client that wants the messages of a type, or that wants
+# to hear about such a client. zebra stores no registration for a
+# protocol that names no route type and announces none.
+
+SUBSCRIBER = (ROUTE_BABEL, 0, 0)
+PRODUCER = (ROUTE_LDP, 0, 0)
+OPAQUE_MEMORY = "ZAPI Opaque Information"
+
+
+def opaque_register(command, msg_type, identity):
+    "A registration or its removal for the messages of a type"
+    return send(command, struct.pack("!IBHI", msg_type, *identity))
+
+
+def opaque_notify(reg, msg_type, identity):
+    "A request to hear about the registrations of a type, or its removal"
+    body = struct.pack("!BBIBHI", 1, 1 if reg else 0, msg_type, *identity)
+    return send("OPAQUE_NOTIFY", body)
+
+
+def notification(result, what):
+    "(registered, type, protocol, instance, session) of a notification"
+    assert "body" in result, "{}: {}".format(what, result["error"])
+    request, reg, msg_type, proto, instance, session = struct.unpack(
+        "!BBIBHI", bytes.fromhex(result["body"])
+    )
+    assert request == 0, what
+    return (bool(reg), msg_type, proto, instance, session)
+
+
+def subscriber_sync():
+    """
+    Steps that end a session of the subscriber: zebra drops what it has
+    not read from a session that closes, and the answer to a request
+    shows that it read the messages before.
+    """
+    return [get_chunk(ROUTE_BABEL, 0, 0, 1), recv("GET_LABEL_CHUNK")]
+
+
+def wait_for_opaque_memory(r1, expected, what):
+    "The registrations are gone when their memory is"
+    _, result = topotest.run_and_expect(
+        partial(memory_count, r1, OPAQUE_MEMORY), expected, count=30, wait=1
+    )
+    assert result == expected, "{}: {} allocations, expected {}".format(
+        what, result, expected
+    )
+
+
+def test_opaque_registration_valid():
+    "A producer and a subscriber: registration, notification and removal"
+    r1 = get_r1()
+    msg_type = 0x70000001
+    before = memory_count(r1, OPAQUE_MEMORY)
+
+    results = run_session(
+        r1,
+        [
+            hello(ROUTE_BABEL),
+            opaque_notify(True, msg_type, SUBSCRIBER),
+            opaque_register("OPAQUE_REGISTER", msg_type, PRODUCER),
+            recv("OPAQUE_NOTIFY"),
+        ],
+    )
+    assert notification(results[0], "registration") == (True, msg_type) + PRODUCER
+    # the type, the subscriber and the producer
+    wait_for_opaque_memory(r1, before + 3, "after the registrations")
+
+    run_session(
+        r1,
+        [
+            hello(ROUTE_BABEL),
+            opaque_register("OPAQUE_UNREGISTER", msg_type, PRODUCER),
+            opaque_notify(False, msg_type, SUBSCRIBER),
+        ]
+        + subscriber_sync(),
+    )
+    wait_for_opaque_memory(r1, before, "after the removals")
+
+
+def test_opaque_reserved_producer_refused():
+    "A producer with a reserved protocol is not stored and not announced"
+    r1 = get_r1()
+    msg_type = 0x70000002
+    before = memory_count(r1, OPAQUE_MEMORY)
+
+    # A subscriber hears about a producer that registered before it. The
+    # first notification must be the one of the LDP producer.
+    steps = [hello(ROUTE_BABEL)]
+    for num in RESERVED:
+        steps.append(opaque_register("OPAQUE_REGISTER", msg_type, (num, 0, 0)))
+    steps += [
+        opaque_notify(True, msg_type, SUBSCRIBER),
+        opaque_register("OPAQUE_REGISTER", msg_type, PRODUCER),
+        recv("OPAQUE_NOTIFY"),
+        opaque_register("OPAQUE_UNREGISTER", msg_type, PRODUCER),
+        opaque_notify(False, msg_type, SUBSCRIBER),
+    ]
+    steps += subscriber_sync()
+    results = run_session(r1, steps)
+    assert (
+        notification(results[0], "registration") == (True, msg_type) + PRODUCER
+    ), "zebra announced a producer with a reserved protocol"
+    wait_for_opaque_memory(r1, before, "after the removals")
+
+
+def test_opaque_reserved_subscriber_refused():
+    "A subscriber with a reserved protocol is not stored"
+    r1 = get_r1()
+    msg_type = 0x70000003
+    before = memory_count(r1, OPAQUE_MEMORY)
+
+    steps = [hello(ROUTE_BABEL)]
+    for num in RESERVED:
+        steps.append(opaque_notify(True, msg_type, (num, 0, 0)))
+    steps += [
+        opaque_notify(True, msg_type, SUBSCRIBER),
+        opaque_register("OPAQUE_REGISTER", msg_type, PRODUCER),
+        recv("OPAQUE_NOTIFY"),
+        opaque_register("OPAQUE_UNREGISTER", msg_type, PRODUCER),
+        opaque_notify(False, msg_type, SUBSCRIBER),
+    ]
+    steps += subscriber_sync()
+    results = run_session(r1, steps)
+    assert notification(results[0], "registration") == (True, msg_type) + PRODUCER
+    wait_for_opaque_memory(r1, before, "after the removals")
+
+
 if __name__ == "__main__":
     args = ["-s"] + sys.argv[1:]
     sys.exit(pytest.main(args))
