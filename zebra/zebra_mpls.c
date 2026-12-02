@@ -2791,16 +2791,21 @@ void zebra_mpls_ftn_uninstall(struct zebra_vrf *zvrf, enum lsp_types_t type,
 	if (!table)
 		return;
 
-	/* Lookup existing route */
-	rn = route_node_get(table, prefix);
+	/* Lookup existing route, a FEC without a route adds no node */
+	rn = route_node_lookup(table, prefix);
+	if (!rn)
+		return;
+
 	RNODE_FOREACH_RE (rn, re) {
 		if (CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED))
 			continue;
 		if (re->type == route_type && re->instance == route_instance)
 			break;
 	}
-	if (re == NULL)
+	if (re == NULL) {
+		route_unlock_node(rn);
 		return;
+	}
 
 	/*
 	 * Nexthops are now shared by multiple routes, so we have to make
@@ -2829,6 +2834,9 @@ void zebra_mpls_ftn_uninstall(struct zebra_vrf *zvrf, enum lsp_types_t type,
 	zebra_nhg_free(new_nhe);
 
 	rib_queue_add(rn);
+
+	/* The queue holds its own reference */
+	route_unlock_node(rn);
 }
 
 /*
@@ -2975,9 +2983,14 @@ void zebra_mpls_zapi_labels_process(bool add_p, bool replace_p, struct zebra_vrf
 		/* Lookup table.  */
 		table = zebra_vrf_table(afi, SAFI_UNICAST, zvrf_id(zvrf));
 		if (table) {
-			/* Lookup existing route */
-			rn = route_node_get(table, prefix);
-			RNODE_FOREACH_RE(rn, re) {
+			/* Lookup existing route, a FEC without a route adds
+			 * no node
+			 */
+			rn = route_node_lookup(table, prefix);
+		}
+
+		if (rn) {
+			RNODE_FOREACH_RE (rn, re) {
 				if (CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED))
 					continue;
 				if (re->type == zl->route.type &&
@@ -3123,6 +3136,10 @@ znh_done:
 
 	if (new_nhe)
 		zebra_nhg_free(new_nhe);
+
+	/* The reference of the FEC lookup */
+	if (rn)
+		route_unlock_node(rn);
 }
 
 /*

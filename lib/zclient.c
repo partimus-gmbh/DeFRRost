@@ -4267,6 +4267,12 @@ int zapi_labels_encode(struct stream *s, int cmd, struct zapi_labels *zl)
 	stream_putl(s, zl->local_label);
 
 	if (CHECK_FLAG(zl->message, ZAPI_LABELS_FTN)) {
+		if (!zebra_route_type_valid(zl->route.type)) {
+			flog_err(EC_LIB_ZAPI_ENCODE,
+				 "%s: Specified route type (%u) is not a legal value", __func__,
+				 zl->route.type);
+			return -1;
+		}
 		stream_putw(s, zl->route.prefix.family);
 		stream_put_prefix(s, &zl->route.prefix);
 		stream_putc(s, zl->route.type);
@@ -4364,6 +4370,13 @@ int zapi_labels_decode(struct stream *s, struct zapi_labels *zl)
 
 		STREAM_GETC(s, zl->route.type);
 		STREAM_GETW(s, zl->route.instance);
+
+		if (!zebra_route_type_valid(zl->route.type)) {
+			flog_err(EC_LIB_ZAPI_ENCODE,
+				 "%s: Specified route type (%u) is not a legal value", __func__,
+				 zl->route.type);
+			return -1;
+		}
 	}
 
 	STREAM_GETW(s, zl->nexthop_num);
