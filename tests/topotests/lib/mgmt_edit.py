@@ -15,7 +15,7 @@ The suites of the fork use these helpers and none of their own.
 There is no helper that applies an edit and leaves the result to the
 caller: an edit either must succeed (edit_ok()) or must be refused
 (edit_refused()), and vtysh configuration either must succeed (config())
-or must have one command rejected (config_refused()). To take a node
+or must have its last command rejected and nothing else (config_refused()). To take a node
 away that may not be there, use
 edit_ok() with "remove", which mgmtd applies to an absent node too
 ("delete" fails on one).
@@ -23,13 +23,9 @@ edit_ok() with "remove", which mgmtd applies to an absent node too
 
 import json
 import os
-import re
 
 from lib import topotest
 
-
-# How the lines of the vtysh banner start.
-BANNER = ("Hello, this is FRRouting", "Copyright ")
 
 # The '% ...' lines that reject nothing, whole lines: mgmtd's note on a
 # commit that changed nothing, and its warning on a change of the candidate
@@ -77,46 +73,57 @@ def config(node, text):
     return out
 
 
-def config_refused(node, text, message):
-    """Configure node through vtysh with text, from 'configure terminal'
-    on, where vtysh must reject one command with message (the whole
-    '% ...' line) and say nothing else. The transcript must be the
-    banner, each command of text at a prompt in order, message once and
-    right after a command, and the last prompt. A line of any other kind
-    fails, whatever it starts with: a daemon can report a failed command
-    without a '%' ('ERROR: File ... : Permission denied') while vtysh
-    still exits 0. What the rejected command must not have changed is for
-    the caller to check."""
-    fname = topotest.get_file(text)
+def banner_length(lines):
+    """How many of lines are the banner vtysh starts with, None when they
+    do not start with it: FRR_DEFAULT_MOTD of lib/version.h.in, with the
+    lines of lib/gitversion.pl in a build --with-pkg-git-version. lines
+    are as vtysh printed them, without the empty ones."""
+    if len(lines) < 2 or not lines[0].startswith("Hello, this is "):
+        return None
+    if not lines[1].startswith("Copyright "):
+        return None
+    if len(lines) < 3 or not lines[2].startswith("This is a git build of "):
+        return 2
+    if len(lines) < 5 or lines[3] != "Associated branch(es):":
+        return None
+    count = 4
+    # the branches, each on a line that starts with a tab, at least one
+    while count < len(lines) and lines[count].startswith("\t"):
+        count += 1
+    return count if count > 4 else None
+
+
+def config_refused(node, steps, message):
+    """Configure node through vtysh with the commands of steps, where
+    vtysh must reject the last one with message (the whole '% ...' line)
+    and do nothing else. A step is (mode, command), mode as the prompt
+    shows it: "" at 'configure terminal', then "(config)",
+    "(config-router)" and so on.
+
+    The transcript must be exactly the banner, each step as
+    '<node><mode># <command>', message, and the prompt of the last mode
+    once, with nothing more and nothing less. So a command that ran in
+    another mode, a second failure (a daemon can report one without a '%'
+    while vtysh still exits 0) and a transcript that stops early all
+    fail. What the rejected command must not have changed is for the
+    caller to check."""
+    fname = topotest.get_file("".join(command + "\n" for _, command in steps))
     try:
         status, out, err = node.net.cmd_status("vtysh < %s" % fname, warn=False)
     finally:
         os.unlink(fname)
-    commands = [line.strip() for line in text.splitlines() if line.strip()]
-    done, refusals, at_command, bad = 0, 0, False, []
-    for line in (out + err).splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        if not done and line.startswith(BANNER):
-            continue
-        prompt = re.match(r"^[^\s#]+#(?: (.*))?$", line)
-        if prompt:
-            command = (prompt.group(1) or "").strip()
-            if not command:
-                at_command = False
-            elif done < len(commands) and command == commands[done]:
-                done, at_command = done + 1, True
-            else:
-                bad.append(line)
-        elif line == message and at_command and not refusals:
-            refusals, at_command = 1, False
-        else:
-            bad.append(line)
-    assert status == 0 and not bad and refusals == 1 and done == len(commands), (
-        "%s: vtysh exit %s, %d of %d commands run, %r seen %d time(s), "
-        "other lines %s\n%s"
-        % (node.name, status, done, len(commands), message, refusals, bad, out + err)
+    lines = [line.rstrip() for line in (out + err).splitlines() if line.strip()]
+    banner = banner_length(lines)
+    want = ["%s%s# %s" % (node.name, mode, command) for mode, command in steps]
+    want += [message, "%s%s#" % (node.name, steps[-1][0])]
+    assert (
+        status == 0 and banner is not None and lines[banner:] == want
+    ), "%s: vtysh exit %s, banner of %s lines, after it wanted\n%s\ngot\n%s" % (
+        node.name,
+        status,
+        banner,
+        "\n".join(want),
+        out + err,
     )
     return out
 

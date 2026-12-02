@@ -331,8 +331,12 @@ def test_no_form_in_the_address_family():
     try:
         config_refused(
             leaf2,
-            "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"
-            "malformed-route-handling reset-session\n",
+            [
+                ("", "configure terminal"),
+                ("(config)", "router bgp 65000"),
+                ("(config-router)", "address-family l2vpn evpn"),
+                ("(config-router-af)", "malformed-route-handling reset-session"),
+            ],
             "% Unknown command: malformed-route-handling reset-session",
         )
         assert handling(leaf2) == VALUES[0]
