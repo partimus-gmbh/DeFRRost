@@ -225,7 +225,7 @@ struct wq_label_wrapper {
 	struct prefix p;
 	enum lsp_types_t ltype;
 	uint8_t route_type;
-	uint8_t route_instance;
+	uint16_t route_instance;
 
 	bool add_p;
 	bool replace_p;
@@ -3550,9 +3550,8 @@ uint32_t zebra_rib_meta_queue_size(void)
 	return zrouter.mq->size;
 }
 
-void mpls_ftn_uninstall(struct zebra_vrf *zvrf, enum lsp_types_t type,
-			struct prefix *prefix, uint8_t route_type,
-			uint8_t route_instance)
+void mpls_ftn_uninstall(struct zebra_vrf *zvrf, enum lsp_types_t type, struct prefix *prefix,
+			uint8_t route_type, uint16_t route_instance)
 {
 	struct wq_label_wrapper *w;
 

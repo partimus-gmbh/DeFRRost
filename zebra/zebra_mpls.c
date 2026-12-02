@@ -2775,9 +2775,8 @@ static bool ftn_update_nexthop(bool add_p, struct nexthop *nexthop,
 	return true;
 }
 
-void zebra_mpls_ftn_uninstall(struct zebra_vrf *zvrf, enum lsp_types_t type,
-			      struct prefix *prefix, uint8_t route_type,
-			      uint8_t route_instance)
+void zebra_mpls_ftn_uninstall(struct zebra_vrf *zvrf, enum lsp_types_t type, struct prefix *prefix,
+			      uint8_t route_type, uint16_t route_instance)
 {
 	struct route_table *table;
 	struct route_node *rn;
