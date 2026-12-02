@@ -1450,7 +1450,7 @@ int zapi_route_encode(uint8_t cmd, struct stream *s, struct zapi_route *api)
 	stream_reset(s);
 	zclient_create_header(s, cmd, api->vrf_id);
 
-	if (api->type >= ZEBRA_ROUTE_MAX) {
+	if (!zebra_route_type_valid(api->type)) {
 		flog_err(EC_LIB_ZAPI_ENCODE,
 			 "%s: Specified route type (%u) is not a legal value",
 			 __func__, api->type);
@@ -1716,7 +1716,7 @@ int zapi_route_decode(struct stream *s, struct zapi_route *api)
 
 	/* Type, flags, message. */
 	STREAM_GETC(s, api->type);
-	if (api->type >= ZEBRA_ROUTE_MAX) {
+	if (!zebra_route_type_valid(api->type)) {
 		flog_err(EC_LIB_ZAPI_ENCODE,
 			 "%s: Specified route type: %d is not a legal value",
 			 __func__, api->type);
@@ -2696,6 +2696,12 @@ zebra_redistribute_send(int command, struct zclient *zclient, afi_t afi,
 			int type, unsigned short instance, vrf_id_t vrf_id)
 {
 	struct stream *s;
+
+	if (type < 0 || !zebra_route_type_valid(type)) {
+		flog_err(EC_LIB_ZAPI_ENCODE, "%s: Specified route type (%d) is not a legal value",
+			 __func__, type);
+		return ZCLIENT_SEND_FAILURE;
+	}
 
 	s = zclient->obuf;
 	stream_reset(s);

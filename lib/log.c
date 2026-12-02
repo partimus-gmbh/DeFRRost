@@ -481,11 +481,11 @@ static const struct zebra_desc_table *zroute_lookup(unsigned int zroute)
 			 zroute);
 		return &unknown;
 	}
+	/* a reserved number has no entry and is an unknown type */
+	if (!zebra_route_type_valid(zroute))
+		return &unknown;
 	if (zroute == route_types[zroute].type)
 		return &route_types[zroute];
-	/* a reserved number has no entry and is an unknown type */
-	if (!route_types[zroute].string)
-		return &unknown;
 	for (i = 0; i < array_size(route_types); i++) {
 		if (zroute == route_types[i].type) {
 			zlog_warn(
@@ -497,6 +497,12 @@ static const struct zebra_desc_table *zroute_lookup(unsigned int zroute)
 	flog_err(EC_LIB_DEVELOPMENT,
 		 "internal error: cannot find route type %u in table!", zroute);
 	return &unknown;
+}
+
+bool zebra_route_type_valid(unsigned int zroute)
+{
+	/* a reserved number has a zeroed slot in the generated table */
+	return zroute < array_size(route_types) && route_types[zroute].string;
 }
 
 const char *zebra_route_string(unsigned int zroute)

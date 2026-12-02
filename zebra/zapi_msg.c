@@ -1981,6 +1981,12 @@ static int zapi_nhg_decode(struct stream *s, int cmd, struct zapi_nhg *api_nhg)
 	STREAM_GETW(s, api_nhg->proto);
 	STREAM_GETL(s, api_nhg->id);
 
+	if (!zebra_route_type_valid(api_nhg->proto)) {
+		flog_warn(EC_ZEBRA_NEXTHOP_CREATION_FAILED,
+			  "%s: Specified route type %u does not exist", __func__, api_nhg->proto);
+		return -1;
+	}
+
 	if (cmd == ZEBRA_NHG_DEL)
 		goto done;
 
@@ -2495,7 +2501,7 @@ static void zread_hello(ZAPI_HANDLER_ARGS)
 		client->synchronous = true;
 
 	/* accept only dynamic routing protocols */
-	if ((proto < ZEBRA_ROUTE_MAX) && (proto > ZEBRA_ROUTE_LOCAL)) {
+	if (zebra_route_type_valid(proto) && (proto > ZEBRA_ROUTE_LOCAL)) {
 		zlog_notice(
 			"client %d says hello and bids fair to announce only %s routes vrf=%u",
 			client->sock, zebra_route_string(proto),
@@ -2825,7 +2831,7 @@ static void zread_table_manager_connect(struct zserv *client,
 	STREAM_GETW(s, instance);
 
 	/* accept only dynamic routing protocols */
-	if ((proto >= ZEBRA_ROUTE_MAX) || (proto <= ZEBRA_ROUTE_STATIC)) {
+	if (!zebra_route_type_valid(proto) || (proto <= ZEBRA_ROUTE_STATIC)) {
 		flog_err(EC_ZEBRA_TM_WRONG_PROTO,
 			 "client %d has wrong protocol %s", client->sock,
 			 zebra_route_string(proto));
@@ -2866,7 +2872,7 @@ static void zread_label_manager_connect(struct zserv *client,
 	STREAM_GETW(s, instance);
 
 	/* accept only dynamic routing protocols */
-	if ((proto >= ZEBRA_ROUTE_MAX) || (proto <= ZEBRA_ROUTE_STATIC)) {
+	if (!zebra_route_type_valid(proto) || (proto <= ZEBRA_ROUTE_STATIC)) {
 		flog_err(EC_ZEBRA_TM_WRONG_PROTO,
 			 "client %d has wrong protocol %s", client->sock,
 			 zebra_route_string(proto));
