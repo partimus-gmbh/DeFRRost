@@ -5,7 +5,7 @@
 #
 
 """
-Malformed EVPN routes with `malformed-route-handling withdraw-update`.
+Malformed EVPN routes with `bgp evpn malformed-route-handling withdraw-update`.
 
 RFC 7606 section 2, treat-as-withdraw: "the UPDATE message containing the
 path attribute in question MUST be treated as though all contained routes

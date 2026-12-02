@@ -1154,18 +1154,21 @@ Caveats:
 Malformed EVPN routes
 ^^^^^^^^^^^^^^^^^^^^^
 
-.. clicmd:: malformed-route-handling <withdraw-single-nlri|withdraw-update|disable-safi|reset-session>
+.. clicmd:: bgp evpn malformed-route-handling <withdraw-single-nlri|withdraw-update|disable-safi|reset-session>
 
-   Under ``address-family l2vpn evpn`` of the EVPN instance: what bgpd does
-   when a neighbor sends a malformed EVPN route. The default is
-   ``withdraw-single-nlri``, ``no malformed-route-handling`` returns to it,
-   and the running configuration shows the setting only when it is not the
-   default. The setting is one value for the bgpd process and all
-   neighbors. EVPN neighbors in more than one BGP instance are not
-   supported: the command sets the same value in whichever instance it is
-   given, and the running configuration shows it once. A change applies
-   to the next UPDATE and does nothing to the routes held.
-   ``show bgp l2vpn evpn vni json`` shows it as ``malformedRouteHandling``.
+   What bgpd does when a neighbor sends a malformed EVPN route. This is a
+   command of the bgpd process, given outside ``router bgp`` like ``bgp
+   update-delay``. It needs no BGP instance and belongs to none. The
+   default is ``withdraw-single-nlri``, ``no bgp evpn
+   malformed-route-handling`` returns to it. The configuration shows the
+   setting once, in its global part in front of the BGP instances, and
+   only when it is not the default. The setting is one value for the
+   bgpd process and all neighbors. EVPN neighbors in more than one BGP
+   instance are not supported. A change applies to the next UPDATE and
+   does nothing to the routes held. ``show bgp router`` shows it as
+   ``EVPN malformed route handling``, ``show bgp router json`` as
+   ``evpnMalformedRouteHandling``, also when bgpd has no BGP instance
+   with EVPN.
 
    .. list-table::
       :header-rows: 1

@@ -5,7 +5,7 @@
 #
 
 """
-Malformed EVPN routes with `malformed-route-handling reset-session`, the
+Malformed EVPN routes with `bgp evpn malformed-route-handling reset-session`, the
 behaviour bgpd inherited.
 
 RFC 7606 section 2, session reset: "a NOTIFICATION is sent and the session

@@ -398,14 +398,14 @@ enum bgp_evpn_malformed_route_handling {
 };
 
 /*
- * The setting is one value for the bgpd process, read by the command, the
- * show output, the configuration writer and the receive path. EVPN
- * neighbors in more than one BGP instance are not supported.
+ * The setting is one value for the bgpd process, set by the global command
+ * `bgp evpn malformed-route-handling`, written in the global part of the
+ * configuration (bgp_evpn_config_write_global()), shown by `show bgp
+ * router` (bgp_evpn_show_global()) and read by the receive path. No BGP
+ * instance owns it.
  */
 extern enum bgp_evpn_malformed_route_handling bgp_evpn_malformed_route_handling_get(void);
 extern void bgp_evpn_malformed_route_handling_set(enum bgp_evpn_malformed_route_handling handling);
-/* The one instance whose configuration shows the setting */
-extern bool bgp_evpn_malformed_route_handling_written_by(const struct bgp *bgp);
 
 /* The value as the command malformed-route-handling spells it */
 extern const char *

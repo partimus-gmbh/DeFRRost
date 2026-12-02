@@ -7645,18 +7645,6 @@ void bgp_evpn_malformed_route_handling_set(enum bgp_evpn_malformed_route_handlin
 	evpn_malformed_route_handling = handling;
 }
 
-bool bgp_evpn_malformed_route_handling_written_by(const struct bgp *bgp)
-{
-	const struct bgp *writer = bgp_get_evpn();
-
-	if (!writer)
-		writer = bgp_get_default();
-	if (!writer && listcount(bm->bgp))
-		writer = listgetdata(listhead(bm->bgp));
-
-	return bgp == writer;
-}
-
 const char *bgp_evpn_malformed_route_handling_name(enum bgp_evpn_malformed_route_handling handling)
 {
 	switch (handling) {

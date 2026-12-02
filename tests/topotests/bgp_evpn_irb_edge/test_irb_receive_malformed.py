@@ -300,9 +300,9 @@ def running_config_lines(leaf2):
 
 
 def test_setting_round_trip():
-    """Each value shows in `show bgp l2vpn evpn vni json`, and in the
-    running configuration when it is not the default. `no
-    malformed-route-handling` returns to the default."""
+    """Each value shows in `show bgp router json`, and as one line of the
+    global part of the running configuration when it is not the default.
+    `no bgp evpn malformed-route-handling` returns to the default."""
     tgen = _tgen()
     leaf2 = tgen.gears["leaf2"]
     assert handling(leaf2) == VALUES[0]
@@ -310,7 +310,9 @@ def test_setting_round_trip():
     for value in VALUES:
         set_handling(leaf2, value)
         assert handling(leaf2) == value
-        want = [] if value == VALUES[0] else ["  malformed-route-handling " + value]
+        want = (
+            [] if value == VALUES[0] else ["bgp evpn malformed-route-handling " + value]
+        )
         assert running_config_lines(leaf2) == want
         set_handling(leaf2, None)
         assert handling(leaf2) == VALUES[0]
@@ -334,40 +336,6 @@ def test_no_form_in_the_address_family():
         assert handling(leaf2) == VALUES[0]
     finally:
         set_handling(leaf2, None)
-
-
-def test_setting_is_one_for_the_process():
-    """The setting is one value of the bgpd process, not of a BGP
-    instance: EVPN neighbors in more than one BGP instance are not
-    supported. Given in the address family of a second instance, one
-    without neighbors, it is the value the show output names, the one
-    line of the running configuration, and what leaf2 does with a
-    malformed route of the injector, a neighbor of the first instance.
-    `no malformed-route-handling` in the first instance removes it."""
-    tgen = _tgen()
-    leaf2 = tgen.gears["leaf2"]
-    other = "configure terminal\nrouter bgp 65000 vrf a52\n"
-    assert handling(leaf2) == VALUES[0]
-    try:
-        config(
-            leaf2,
-            other + "address-family l2vpn evpn\nmalformed-route-handling reset-session",
-        )
-        assert handling(leaf2) == "reset-session"
-        assert running_config_lines(leaf2) == [
-            "  malformed-route-handling reset-session"
-        ]
-        before = accepted(tgen)
-        bad = dict(plain(MAC_B), nlri=type2_nlri(MAC_B, mac_len=40))
-        reload_injector(tgen, [plain(CONTROL), plain(MAC_A), bad])
-        expect(check_session_reset, leaf2, before)
-        set_handling(leaf2, None)
-        assert handling(leaf2) == VALUES[0]
-        assert running_config_lines(leaf2) == []
-    finally:
-        set_handling(leaf2, None)
-        config(leaf2, "configure terminal\nno router bgp 65000 vrf a52")
-    accepted(tgen)
 
 
 def test_setting_change_keeps_held_routes():

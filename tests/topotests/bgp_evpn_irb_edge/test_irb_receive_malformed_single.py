@@ -5,7 +5,7 @@
 #
 
 """
-Malformed EVPN routes with `malformed-route-handling withdraw-single-nlri`,
+Malformed EVPN routes with `bgp evpn malformed-route-handling withdraw-single-nlri`,
 the default written out: the same outcomes as with the setting unset
 (test_irb_receive_malformed_default.py).
 """

@@ -5,7 +5,7 @@
 #
 
 """
-Malformed EVPN routes with `malformed-route-handling` unset: the default,
+Malformed EVPN routes with `bgp evpn malformed-route-handling` unset: the default,
 withdraw-single-nlri.
 
 The malformed route is not used, the other routes of its UPDATE are

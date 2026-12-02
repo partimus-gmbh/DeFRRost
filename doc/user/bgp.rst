@@ -5377,6 +5377,8 @@ displays IPv6 routing table.
 .. clicmd:: show bgp router [json]
 
    This command displays information related BGP router and Graceful Restart.
+   It also shows the settings of the bgpd process that belong to no BGP
+   instance, such as :clicmd:`bgp evpn malformed-route-handling <withdraw-single-nlri|withdraw-update|disable-safi|reset-session>`.
 
 .. clicmd:: show bgp [<view|vrf> VIEWVRFNAME] bestpath [json]
 

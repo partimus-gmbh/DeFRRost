@@ -11,12 +11,14 @@ r1 has one BGP instance, of VRF red, which imports VRF blue. The import
 makes bgpd create a default instance of its own, hidden: it has no AS
 number and the configuration does not show it. r2 has one BGP instance,
 of VRF red, and no default instance at all. The setting is one value of
-the bgpd process. It must not hang on an instance, hidden or not:
+the bgpd process, set by the global command `bgp evpn
+malformed-route-handling` outside `router bgp`. It must not hang on an
+instance, hidden or not:
 
-- the running configuration names it exactly once
+- the running configuration names it exactly once, in its global part
 - it survives a restart from the saved configuration
-- the text and the JSON output show it without an instance that owns
-  EVPN
+- `show bgp router` shows it in text and JSON without an instance that
+  owns EVPN
 
 What each value does with a malformed route is tested in
 bgp_evpn_irb_edge, test_irb_receive_malformed*.py.
@@ -43,7 +45,7 @@ VALUES = ["withdraw-single-nlri", "withdraw-update", "disable-safi", "reset-sess
 # bgpd holds: r1 has the hidden default instance next to the one of VRF red
 ROUTERS = {"r1": (65001, 2), "r2": (65002, 1)}
 
-EVPN = "configure terminal\nrouter bgp %d vrf red\naddress-family l2vpn evpn\n"
+SETTING = "bgp evpn malformed-route-handling"
 
 
 def setup_module(mod):
@@ -66,21 +68,22 @@ def _router(name):
 
 def set_handling(r1, value):
     "The setting, None for unset."
-    line = "malformed-route-handling %s" % value if value else None
-    asn = ROUTERS[r1.name][0]
-    config(r1, EVPN % asn + (line or "no malformed-route-handling"))
+    line = "%s %s" % (SETTING, value) if value else "no " + SETTING
+    config(r1, "configure terminal\n" + line)
 
 
 def handling_json(r1):
     "The setting in effect, from the JSON output."
-    out = r1.vtysh_cmd("show bgp l2vpn evpn vni json", isjson=True)
-    return out.get("malformedRouteHandling")
+    out = r1.vtysh_cmd("show bgp router json", isjson=True)
+    return out.get("evpnMalformedRouteHandling")
 
 
 def handling_text(r1):
     "The setting in effect, from the text output."
-    out = r1.vtysh_cmd("show bgp l2vpn evpn vni")
-    lines = [l for l in out.splitlines() if l.startswith("Malformed route handling:")]
+    out = r1.vtysh_cmd("show bgp router")
+    lines = [
+        l for l in out.splitlines() if l.startswith("EVPN malformed route handling:")
+    ]
     return lines[0].split(":")[1].strip() if lines else None
 
 
@@ -92,7 +95,9 @@ def config_lines(text, word):
 def check_handling(r1, value):
     got = (handling_json(r1), handling_text(r1))
     if got != (value, value):
-        return "r1 shows %s (JSON) and %s (text), expected %s" % (got + (value,))
+        return "%s shows %s (JSON) and %s (text), expected %s" % (
+            (r1.name,) + got + (value,)
+        )
     return None
 
 
@@ -141,8 +146,8 @@ def test_written_once(value, name):
     r1 = _router(name)
     set_handling(r1, value)
     got = config_lines(r1.vtysh_cmd("show running-config"), "malformed-route-handling")
-    want = 0 if value in (None, VALUES[0]) else 1
-    assert len(got) == want and all(value in line for line in got), got
+    want = [] if value in (None, VALUES[0]) else ["%s %s" % (SETTING, value)]
+    assert got == want
     set_handling(r1, None)
 
 
@@ -160,7 +165,9 @@ def test_survives_restart(name):
 
     expect(check_instances, r1)
     saved = r1.run("cat /etc/frr/frr.conf")
-    assert len(config_lines(saved, "malformed-route-handling reset-session")) == 1
+    assert config_lines(saved, "malformed-route-handling") == [
+        SETTING + " reset-session"
+    ]
     got = config_lines(r1.vtysh_cmd("show running-config"), "malformed-route-handling")
-    assert len(got) == 1 and "reset-session" in got[0], got
+    assert got == [SETTING + " reset-session"]
     assert check_handling(r1, "reset-session") is None

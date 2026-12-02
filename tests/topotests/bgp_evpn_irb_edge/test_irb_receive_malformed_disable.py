@@ -5,7 +5,7 @@
 #
 
 """
-Malformed EVPN routes with `malformed-route-handling disable-safi`.
+Malformed EVPN routes with `bgp evpn malformed-route-handling disable-safi`.
 
 RFC 4760 section 7: "the speaker MUST delete all the BGP routes received
 from that neighbor whose AFI/SAFI is the same as the one carried in the

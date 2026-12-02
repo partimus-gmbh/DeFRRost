@@ -14,7 +14,8 @@ hex string and hands it to ExaBGP's generic class.
 
 A malformed EVPN route is one whose route type and length octets are
 intact and whose content is wrong. What leaf2 does with it is the setting
-`malformed-route-handling` of address-family l2vpn evpn:
+`bgp evpn malformed-route-handling`, a command of the bgpd process
+outside `router bgp`:
 
 - withdraw-single-nlri, the default: the route is not used, a route with its key
   is withdrawn if the key can be read, the other routes of the UPDATE are
@@ -73,7 +74,7 @@ MAC_C = "02:aa:00:00:03:04"
 
 VALUES = ["withdraw-single-nlri", "withdraw-update", "disable-safi", "reset-session"]
 
-BGP_EVPN = "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"
+SETTING = "bgp evpn malformed-route-handling"
 
 
 #
@@ -498,14 +499,14 @@ def malformed_count(leaf2):
 
 def set_handling(leaf2, value):
     "The setting, None for unset."
-    line = "malformed-route-handling %s" % value if value else None
-    config(leaf2, BGP_EVPN + (line or "no malformed-route-handling"))
+    line = "%s %s" % (SETTING, value) if value else "no " + SETTING
+    config(leaf2, "configure terminal\n" + line)
 
 
 def handling(leaf2):
     "The setting in effect."
-    out = leaf2.vtysh_cmd("show bgp l2vpn evpn vni json", isjson=True)
-    return out["malformedRouteHandling"]
+    out = leaf2.vtysh_cmd("show bgp router json", isjson=True)
+    return out["evpnMalformedRouteHandling"]
 
 
 #

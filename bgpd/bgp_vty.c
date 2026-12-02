@@ -13527,6 +13527,8 @@ DEFPY(show_bgp_router,
 			bm->wait_for_fib ? "enabled" : "disabled");
 	}
 
+	bgp_evpn_show_global(vty, json);
+
 	if (uj) {
 		json_object_int_add(json, "bgpInputQueueLimit", bm->inq_limit);
 		json_object_int_add(json, "bgpOutputQueueLimit", bm->outq_limit);
@@ -22637,6 +22639,8 @@ int bgp_config_write(struct vty *vty)
 		else
 			vty_out(vty, "bgp suppress-fib-pending\n");
 	}
+
+	bgp_evpn_config_write_global(vty);
 
 	if (bm->stalepath_time != BGP_DEFAULT_STALEPATH_TIME)
 		vty_out(vty, "bgp graceful-restart stalepath-time %u\n",
