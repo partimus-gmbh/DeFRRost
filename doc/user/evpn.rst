@@ -1286,9 +1286,23 @@ the UPDATE: a route in an MP_REACH_NLRI with ESI and gateway IP address
 both non-zero is malformed, counted and acted on also when a malformed
 attribute or ``neighbor path-attribute treat-as-withdraw`` already made
 the UPDATE a withdrawal. The two combinations with the router MAC need
-the attributes and are not seen in such an UPDATE. Every value
-applies to every item of the list in the same way. Each malformed route
-is counted (``malformedRoutesReceived`` of the L2VPN EVPN family in
+the attributes and are not seen in such an UPDATE.
+
+The place of that attribute does not matter. bgpd reads the attribute
+list to its end and finds the MP_REACH_NLRI and the MP_UNREACH_NLRI in
+front of and behind the attribute that made the UPDATE a withdrawal
+(:rfc:`7606` section 5.1), also the NLRI of an MP_REACH_NLRI whose next
+hop it does not take. The routes of both fields are checked as above and
+withdrawn by their keys. The attributes behind are still read: one that
+calls for a session reset resets the session. There is one limit. An
+attribute whose header or length runs past the end of the attribute list
+(:rfc:`7606` section 4) makes the UPDATE a withdrawal and ends the
+reading, since nothing says where the next attribute starts. The fields
+in front of it are used, a field behind it is not found, and its routes
+are neither checked nor withdrawn.
+
+Every value applies to every item of the list in the same way. Each
+malformed route is counted (``malformedRoutesReceived`` of the L2VPN EVPN family in
 ``show bgp neighbors json``) and logged with the neighbor and what was
 wrong (``EC_BGP_EVPN_ROUTE_INVALID``), at most one line a minute per
 neighbor.
