@@ -10,7 +10,16 @@ Every table starts from that configuration, the baseline, whichever
 tables ran before it. to_baseline() removes both instances and makes them
 anew with the lines of r1/frr.conf, so nothing an earlier command stored
 in an instance is left, printed in the configuration or not.
+
+A module of the suite holds the tables of one group of commands and their
+recorded files in a directory of its own. It checks them with
+table_differences() and tables_with_another_start(). r1/frr.conf and
+BASELINE belong to all modules: what one group needs beyond them is part
+of its own steps.
 """
+
+import glob
+import os
 
 from lib import vty_recorder
 
@@ -55,3 +64,31 @@ def assert_baseline(r1, baseline):
     "bgpd's configuration on r1 is baseline."
     change = vty_recorder.tree_delta(baseline, observe(r1))
     assert not change, "not the configuration r1 started with: %s" % change
+
+
+def table_differences(r1, started, steps, rows_dir, name, logdir):
+    """Make the instances of r1 anew, give the steps of the table `name`
+    and return what differs from its recorded file in rows_dir. started is
+    the tree observed when the router had started."""
+    to_baseline(r1, started)
+    return vty_recorder.check_table(
+        r1,
+        steps,
+        os.path.join(rows_dir, name + ".json"),
+        logdir,
+        vty_recorder.recording(),
+    )
+
+
+def tables_with_another_start(rows_dir, names, started):
+    """The recorded files of rows_dir are the tables `names` and no others.
+    Returns the ones that do not start from started, the tree observed when
+    the router had started."""
+    paths = sorted(glob.glob(os.path.join(rows_dir, "*.json")))
+    found = {os.path.basename(path)[: -len(".json")] for path in paths}
+    assert found == set(names), sorted(found ^ set(names))
+    return [
+        os.path.basename(path)
+        for path in paths
+        if vty_recorder.load_table(path)["start"] != started
+    ]

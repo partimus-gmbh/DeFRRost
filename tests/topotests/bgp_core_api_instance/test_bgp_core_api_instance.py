@@ -32,7 +32,6 @@ reset, no best path run and no message to zebra: the probe of the calls
 (tests/bgpd/test_bgp_instance_cli.c) counts those.
 """
 
-import glob
 import os
 import sys
 
@@ -44,7 +43,13 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from instance_tables import DEF, RED, observe, to_baseline
+from instance_tables import (
+    DEF,
+    RED,
+    observe,
+    table_differences,
+    tables_with_another_start,
+)
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -231,17 +236,10 @@ def test_tables_start_alike(tgen):
         pytest.skip(tgen.errors)
     if vty_recorder.recording():
         pytest.skip("the tables are being recorded")
-    paths = sorted(glob.glob(os.path.join(CWD, "vty_rows", "*.json")))
-    names = {os.path.basename(path)[: -len(".json")] for path in paths}
-    assert names == set(TABLES) | {
-        "rib_stale_time_no_zebra",
-        "rib_stale_time_set_no_zebra",
-    }, names
-    other = [
-        os.path.basename(path)
-        for path in paths
-        if vty_recorder.load_table(path)["start"] != STARTED["tree"]
-    ]
+    names = set(TABLES) | {"rib_stale_time_no_zebra", "rib_stale_time_set_no_zebra"}
+    other = tables_with_another_start(
+        os.path.join(CWD, "vty_rows"), names, STARTED["tree"]
+    )
     assert not other, "tables with another start: %s" % other
 
 
@@ -250,13 +248,12 @@ def test_table(tgen, name):
     "The steps of the table answer and change what its recorded table says."
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
-    to_baseline(r1, STARTED["tree"])
-    bad = vty_recorder.check_table(
-        r1,
+    bad = table_differences(
+        tgen.gears["r1"],
+        STARTED["tree"],
         TABLES[name],
-        os.path.join(CWD, "vty_rows", name + ".json"),
+        os.path.join(CWD, "vty_rows"),
+        name,
         tgen.logdir,
-        vty_recorder.recording(),
     )
     assert not bad, "\n".join(bad)
