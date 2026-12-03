@@ -18,6 +18,11 @@ byte and sees every change of the configuration. No topology.
 - Tables: record mode writes the file, compare mode leaves it untouched,
   and a command under test does not run after a failed setup command. The
   daemon is a stand-in on a socket that speaks the protocol of lib/vty.c.
+- No interval without a compared change: against the fixed table of two
+  rows, a daemon that changes another line while a context line succeeds,
+  or while it ends the session of a command, fails at that row and at that
+  change, for the first row and for the second. The same daemon without
+  the change passes.
 """
 
 import os
@@ -204,6 +209,8 @@ def test_a_row_names_what_differs():
 
 
 FAMILIES = ["address-family ipv4 unicast", "address-family ipv6 unicast"]
+SHOW = vty_recorder.SHOW
+OBSERVE = ["enable", SHOW]
 
 
 class Daemon:
@@ -235,6 +242,8 @@ class Daemon:
         while True:
             got = sock.recv(4096)
             if not got:
+                self.ended(mode)
+                sock.close()
                 return
             buf += got
             while b"\0" in buf:
@@ -261,6 +270,11 @@ class Daemon:
                 self.lines[family].append(line)
             return "", 0
         return "%% [BGP] Unknown command: %s\n" % line, 2
+
+    def ended(self, mode):
+        "A session that went through the lines of mode ends."
+        if "configure terminal" in mode:
+            self.seen.append("ended")
 
     def close(self):
         self.server.close()
@@ -324,6 +338,9 @@ def test_record_writes_and_compare_leaves_the_table(tmp_path, daemons):
         }
     ]
     assert table["rows"][1]["delta"] == []
+    for row in table["rows"]:
+        assert list(row)[-3:] == ["setup_delta", "delta", "close_delta"]
+        assert row["setup_delta"] == [] and row["close_delta"] == []
     assert ["frr version 1"] not in [entry[1:] for entry in table["start"]]
 
     os.mkdir(str(tmp_path / "suite"))
@@ -362,7 +379,17 @@ def test_the_command_does_not_run_after_a_failed_setup(tmp_path, daemons):
     row = vty_recorder.Recorder(Node(), name).row(["router bgp 1", FAMILIES[0]], "x y")
     assert [step.get("code") for step in row["setup"]] == [0, 0, 2, None]
     assert "output" not in row
-    assert daemon.seen == ["enable", "configure terminal", "router bgp 1"]
+    assert row["close_delta"] == [] and "delta" not in row
+    assert (
+        daemon.seen
+        == OBSERVE
+        + ["enable", "configure terminal"]
+        + [
+            "router bgp 1",
+            "ended",
+        ]
+        + OBSERVE
+    )
     want = dict(row, output="", code=0, delta=[])
     want["setup"] = [dict(step, output="", code=0) for step in row["setup"]]
     bad = vty_recorder.row_differences(want, row)
@@ -373,14 +400,106 @@ def test_the_command_does_not_run_after_a_failed_setup(tmp_path, daemons):
 
 
 def test_the_snapshots_are_taken_around_the_command(tmp_path, daemons):
-    "Before: after the setup. After: after the command returned."
+    """Before the row, after the setup, after the command returned and
+    after the daemon ended the session of the command."""
     daemon, name = daemons("order")
-    vty_recorder.Recorder(Node(), name).row(["router bgp 65001", FAMILIES[0]], "x y")
-    show = "show running-config"
-    assert daemon.seen == ["enable", "configure terminal", "router bgp 65001"] + [
-        FAMILIES[0],
-        "enable",
-        show,
-        "x y",
-        show,
+    recorder = vty_recorder.Recorder(Node(), name)
+    recorder.row(["router bgp 65001", FAMILIES[0]], "x y")
+    setup = ["enable", "configure terminal", "router bgp 65001", FAMILIES[0]]
+    assert daemon.seen == OBSERVE + setup + OBSERVE + ["x y", SHOW, "ended", SHOW]
+    del daemon.seen[:]
+    recorder.row(["router bgp 65001", FAMILIES[0]], "x y")
+    assert daemon.seen == setup + OBSERVE + ["x y", SHOW, "ended", SHOW]
+
+
+def test_a_table_without_the_three_changes_differs():
+    "A row recorded before the three observations has to be recorded again."
+    row = vty_recorder.load_table(ROWS)["rows"][IPV4_ROW]
+    for key in ("setup_delta", "close_delta"):
+        old = {name: value for name, value in row.items() if name != key}
+        bad = vty_recorder.row_differences(old, row)
+        assert len(bad) == 1 and "where null was due" in bad[0], bad
+
+
+RED = "router bgp 65001 vrf RED"
+ROUTER_ID = [[RED], "bgp router-id 10.0.0.1"]
+DRIFTED = [[RED], "bgp router-id 10.0.0.2"]
+
+
+class Drifting(Daemon):
+    """A stand-in that answers as the fixed table rows.json says: its
+    configuration is before.conf, and ipv4.conf once the command of the
+    first row ran. When drift is (moment, row), the router ID of RED
+    changes as well: at "setup" while the context line `router bgp 65001
+    vrf RED` of that row succeeds, at "close" while the daemon ends the
+    session that ran the command of that row."""
+
+    def __init__(self, directory, drift=None):
+        self.drift = drift
+        self.rows = [row["line"] for row in vty_recorder.load_table(ROWS)["rows"]]
+        self.contexts = 0
+        self.ipv4 = self.drifted = False
+        super().__init__(directory)
+
+    def command(self, mode, line):
+        if line == SHOW:
+            out = data("ipv4.conf" if self.ipv4 else "before.conf")
+            if self.drifted:
+                out = out.replace(b"router-id 10.0.0.1", b"router-id 10.0.0.2")
+            return out.decode(), 0
+        mode.append(line)
+        if line == RED:
+            self.drifted |= self.drift == ("setup", self.contexts)
+            self.contexts += 1
+        if line == self.rows[IPV4_ROW]:
+            self.ipv4 = True
+        if line == self.rows[SID_ROW]:
+            return ANSWER.decode(), 13
+        return "", 0
+
+    def ended(self, mode):
+        for number, line in enumerate(self.rows):
+            if mode[-1:] == [line] and self.drift == ("close", number):
+                self.drifted = True
+
+
+def drift_check(tmp_path, drift):
+    "What differs between the fixed table and a Drifting daemon."
+    daemon = Drifting(str(tmp_path), drift)
+    table = vty_recorder.load_table(ROWS)
+    steps = [
+        ([step["line"] for step in row["setup"][2:]], row["line"])
+        for row in table["rows"]
+    ]
+    name = daemon.path[: -len(".vty")]
+    try:
+        return vty_recorder.check_table(Node(), steps, ROWS, str(tmp_path), False, name)
+    finally:
+        daemon.close()
+
+
+def test_the_fixed_table_passes_without_a_drift(tmp_path):
+    assert drift_check(tmp_path, None) == []
+
+
+@pytest.mark.parametrize("number", [IPV4_ROW, SID_ROW])
+def test_a_change_during_the_setup_fails_the_fixed_table(tmp_path, number):
+    """The context line succeeds with its recorded reply and the reply and
+    the change of the command are the recorded ones."""
+    change = [{"at": 6, "removed": [ROUTER_ID], "added": [DRIFTED]}]
+    line = vty_recorder.load_table(ROWS)["rows"][number]["line"]
+    assert drift_check(tmp_path, ("setup", number)) == [
+        "row %d: %r: configuration change during the setup %s where [] was due"
+        % (number, line, vty_recorder.json.dumps(change))
+    ]
+
+
+@pytest.mark.parametrize("number", [IPV4_ROW, SID_ROW])
+def test_a_change_at_the_end_of_the_session_fails_the_fixed_table(tmp_path, number):
+    "Also behind the last command of the table, where no row follows."
+    change = [{"at": 6, "removed": [ROUTER_ID], "added": [DRIFTED]}]
+    line = vty_recorder.load_table(ROWS)["rows"][number]["line"]
+    assert drift_check(tmp_path, ("close", number)) == [
+        "row %d: %r: configuration change at the end of the session %s"
+        " where [] was due" % (number, line, vty_recorder.json.dumps(change))
     ]

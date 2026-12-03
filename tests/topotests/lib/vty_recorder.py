@@ -22,10 +22,20 @@ A row is one command under test in a session of its own:
   its own reply. The command under test runs only after every setup
   command returned CMD_SUCCESS,
 - the reply of the command,
-- the complete change of the daemon's running configuration: the
-  configuration is read through a second session before the command (after
-  the setup) and after it, as a tree, and the row holds the edit script
-  from the one to the other (config_tree(), tree_delta()).
+- every change of the daemon's running configuration. The configuration
+  is read through a second session, as a tree, at three moments: after the
+  setup succeeded, after the command returned and after the daemon ended
+  the session of the command. The row holds the three edit scripts
+  (config_tree(), tree_delta()): from the observation before the row (the
+  start of the table or the end of the row before) to the one after the
+  setup, from there to the one after the command, and from there to the
+  one after the session ended. Each is compared, so no change between the
+  start of a table and the end of its last row goes unseen, whichever
+  command or session end made it.
+
+What a row does not see: anything that is not in the daemon's running
+configuration. A message to zebra, a hook into the routing code and state
+that the configuration does not print change no snapshot.
 
 A table is a list of rows from a known start: the file of a table holds
 the configuration tree at the start and every row. Record mode (pytest
@@ -73,6 +83,18 @@ CODE_NAMES = {
 }
 
 VTY_DIR = "/var/run/frr"
+
+SHOW = "show running-config"
+
+# Seconds a daemon has for one reply or for ending a session.
+TIMEOUT = 60
+
+# The changes of the configuration a row holds, in their order in time.
+CHANGES = [
+    ("setup_delta", "configuration change during the setup"),
+    ("delta", "configuration change"),
+    ("close_delta", "configuration change at the end of the session"),
+]
 
 # The one line of a running configuration that depends on the build.
 VERSION_LINE = "frr version "
@@ -122,6 +144,7 @@ class Session:
     def connect(cls, daemon):
         "A new session of daemon, from inside the router's namespaces."
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(TIMEOUT)
         sock.connect(os.path.join(VTY_DIR, daemon + ".vty"))
         return cls(sock)
 
@@ -131,8 +154,19 @@ class Session:
         return read_reply(self.sock.recv)
 
     def close(self):
-        "End the session. The daemon leaves the configuration mode itself."
-        self.sock.close()
+        """End the session and return when the daemon has ended it too. The
+        daemon reads the end of the input, leaves the configuration mode
+        and then closes its side (vty_close() in lib/vty.c), which is the
+        end of the input here. A daemon runs its sessions in one thread, so
+        what it answers after this return it answers after the end of the
+        session."""
+        try:
+            self.sock.shutdown(socket.SHUT_WR)
+            rest = self.sock.recv(4096)
+        finally:
+            self.sock.close()
+        if rest:
+            raise WireError("bytes after the end of the session: %r" % rest)
 
 
 def text(output):
@@ -144,12 +178,18 @@ def serve(steps):
     """Run steps and return the replies as [output, code]. A step is
     [session, daemon, line] or [session, daemon, line, code]: a session is
     opened at its first step, and a step with a code ends the run when
-    the daemon returns another one (its reply is the last one returned)."""
+    the daemon returns another one (its reply is the last one returned).
+    A step whose line is None ends its session (Session.close()) and has
+    None as its reply. The sessions still open end with the run."""
     sessions = {}
     replies = []
     try:
         for step in steps:
             name, daemon, line = step[:3]
+            if line is None:
+                sessions.pop(name).close()
+                replies.append(None)
+                continue
             if name not in sessions:
                 sessions[name] = Session.connect(daemon)
             reply = sessions[name].run(line)
@@ -175,7 +215,10 @@ def run_steps(node, steps):
         out,
         err,
     )
-    return [Reply(output.encode("latin-1"), code) for output, code in json.loads(out)]
+    return [
+        Reply(reply[0].encode("latin-1"), reply[1]) if reply else None
+        for reply in json.loads(out)
+    ]
 
 
 def config_tree(output):
@@ -242,8 +285,10 @@ def reply_differences(what, want, got):
 
 def row_differences(want, got):
     """What differs between an expected row and an observed one: the
-    replies of the setup commands, the reply of the command and the change
-    of the configuration. Empty when the row is as expected."""
+    replies of the setup commands, the reply of the command and the three
+    changes of the configuration (CHANGES). An expected row without one of
+    the three differs from every observed row. Empty when the row is as
+    expected."""
     lines = [
         [step["line"] for step in row["setup"]] + [row["line"]] for row in (want, got)
     ]
@@ -257,11 +302,17 @@ def row_differences(want, got):
     bad += reply_differences("%r" % want["line"], want, got)
     if "output" not in got:
         return bad
-    if want["delta"] != got["delta"]:
-        bad.append(
-            "%r: configuration change %s where %s was due"
-            % (want["line"], json.dumps(got["delta"]), json.dumps(want["delta"]))
-        )
+    for key, what in CHANGES:
+        if want.get(key) != got.get(key):
+            bad.append(
+                "%r: %s %s where %s was due"
+                % (
+                    want["line"],
+                    what,
+                    json.dumps(got.get(key)),
+                    json.dumps(want.get(key)),
+                )
+            )
     return bad
 
 
@@ -286,46 +337,68 @@ def save_table(path, table):
 
 
 class Recorder:
-    "Observes rows on one daemon of a router."
+    """Observes rows on one daemon of a router. It keeps the last
+    configuration tree it observed (last), which is where the first change
+    of the next row starts from."""
 
     def __init__(self, node, daemon="bgpd"):
         self.node = node
         self.daemon = daemon
+        self.last = None
 
     def run(self, lines, session="a"):
         "The Replies to lines in one new session, without any check."
         return run_steps(self.node, [[session, self.daemon, line] for line in lines])
 
+    def observe(self):
+        "The configuration tree of the daemon now, from a session of its own."
+        enable, reply = self.run(["enable", SHOW])
+        assert (enable.code, reply.code) == (CMD_SUCCESS, CMD_SUCCESS), (enable, reply)
+        self.last = config_tree(reply.output)
+        return self.last
+
     def start(self):
         """The configuration tree of the daemon now, without the line of
         the version: the state a table starts from."""
-        enable, reply = self.run(["enable", "show running-config"])
-        assert (enable.code, reply.code) == (CMD_SUCCESS, CMD_SUCCESS), (enable, reply)
-        tree = config_tree(reply.output)
+        tree = self.observe()
         return [entry for entry in tree if not entry[1].startswith(VERSION_LINE)]
 
     def row(self, context, command):
         """Run command in a new session after `enable`, `configure
         terminal` and the lines of context, and return the observed row.
         The command runs only when every setup command returned
-        CMD_SUCCESS. What did not run has no "output" in the row."""
+        CMD_SUCCESS. What did not run has no "output" in the row.
+
+        The configuration is read after the setup, after the command
+        returned and after the daemon ended the session of the command.
+        The row holds the change from the last observation before the row
+        to the first of the three ("setup_delta"), to the second ("delta")
+        and to the third ("close_delta"). After a failed setup there is
+        one observation, after the end of the session, and "close_delta"
+        is the change from the last observation before the row."""
+        previous = self.last if self.last is not None else self.observe()
         setup = ["enable", "configure terminal"] + list(context)
-        show = "show running-config"
         steps = [["a", self.daemon, line, CMD_SUCCESS] for line in setup]
         steps += [["b", self.daemon, "enable", CMD_SUCCESS]]
-        steps += [["b", self.daemon, show, CMD_SUCCESS]]
-        steps += [["a", self.daemon, command], ["b", self.daemon, show, CMD_SUCCESS]]
+        steps += [["b", self.daemon, SHOW, CMD_SUCCESS]]
+        steps += [["a", self.daemon, command], ["b", self.daemon, SHOW, CMD_SUCCESS]]
+        steps += [["a", self.daemon, None], ["b", self.daemon, SHOW, CMD_SUCCESS]]
         replies = run_steps(self.node, steps)
         row = {"setup": [{"line": line} for line in setup], "line": command}
         for step, reply in zip(row["setup"], replies):
             step.update(reply_row(step["line"], reply))
-        if len(replies) == len(steps):
-            before, target, after = replies[-3], replies[-2], replies[-1]
-            assert after.code == CMD_SUCCESS, after
-            row.update(reply_row(command, target))
-            row["delta"] = tree_delta(
-                config_tree(before.output), config_tree(after.output)
-            )
+        if len(replies) < len(steps):
+            assert len(replies) <= len(setup), "a snapshot failed: %s" % (replies,)
+            row["close_delta"] = tree_delta(previous, self.observe())
+            return row
+        entered, target, returned, _, closed = replies[-5:]
+        row.update(reply_row(command, target))
+        trees = [previous] + [
+            config_tree(r.output) for r in (entered, returned, closed)
+        ]
+        for (key, _), before, after in zip(CHANGES, trees, trees[1:]):
+            row[key] = tree_delta(before, after)
+        self.last = trees[-1]
         return row
 
     def table(self, steps):

@@ -27,6 +27,6 @@
   [[], "log commands"]
  ],
  "rows": [
-  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family ipv4 vpn", "output": "", "code": 0}], "line": "network 10.1.1.0/24 rd 65001:1 label 100", "output": "", "code": 0, "delta": []}
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family ipv4 vpn", "output": "", "code": 0}], "line": "network 10.1.1.0/24 rd 65001:1 label 100", "output": "", "code": 0, "setup_delta": [], "delta": [], "close_delta": []}
  ]
 }
