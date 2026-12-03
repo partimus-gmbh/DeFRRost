@@ -3117,9 +3117,7 @@ DEFUN(bgp_minimum_holdtime, bgp_minimum_holdtime_cmd,
 
 	min_holdtime = strtoul(argv[idx_number]->arg, NULL, 10);
 
-	bgp->default_min_holdtime = min_holdtime;
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_minimum_holdtime_set(bgp, min_holdtime), NULL);
 }
 
 DEFUN(no_bgp_minimum_holdtime, no_bgp_minimum_holdtime_cmd,

@@ -178,6 +178,12 @@ enum bgp_cfg_result bgp_instance_bestpath_peer_type_multipath_relax_unset(struct
 
 /* A field of the instance, nothing else. */
 
+enum bgp_cfg_result bgp_instance_minimum_holdtime_set(struct bgp *bgp, uint16_t holdtime)
+{
+	bgp->default_min_holdtime = holdtime;
+	return BGP_CFG_OK;
+}
+
 enum bgp_cfg_result bgp_instance_minimum_holdtime_unset(struct bgp *bgp)
 {
 	bgp->default_min_holdtime = 0;
