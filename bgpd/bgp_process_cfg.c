@@ -22,6 +22,9 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_community.h"
+#include "bgpd/bgp_community_alias.h"
+#include "bgpd/bgp_lcommunity.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_mh.h"
@@ -79,6 +82,98 @@ enum bgp_cfg_result bgp_process_local_mac_unset(struct bgp *bgp, vni_t vni, stru
 		bgp_cfg_out_add(out, "Internal error\n");
 		return BGP_CFG_WARNED;
 	}
+
+	return BGP_CFG_OK;
+}
+
+/* The alias of a community. */
+
+enum bgp_cfg_result bgp_community_alias_rule(bool is_community, bool is_large_community,
+					     struct bgp_cfg_out *out)
+{
+	if (!is_community && !is_large_community) {
+		bgp_cfg_out_add(out, "Invalid community format\n");
+		return BGP_CFG_WARNED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_process_community_alias_check(const char *community,
+						      struct bgp_cfg_out *out)
+{
+	struct community *comm;
+	struct lcommunity *lcomm;
+	bool is_community, is_large_community;
+
+	comm = community_str2com(community);
+	is_community = comm != NULL;
+	community_free(&comm);
+
+	lcomm = lcommunity_str2com(community);
+	is_large_community = lcomm != NULL;
+	lcommunity_free(&lcomm);
+
+	return bgp_community_alias_rule(is_community, is_large_community, out);
+}
+
+enum bgp_cfg_result bgp_process_community_alias_set(const char *community, const char *alias,
+						    struct bgp_cfg_out *out)
+{
+	struct community_alias ca = {};
+	struct community_alias *lookup_community;
+	struct community_alias *lookup_alias;
+	bool deleted = false;
+
+	strlcpy(ca.community, community, sizeof(ca.community));
+	strlcpy(ca.alias, alias, sizeof(ca.alias));
+
+	lookup_community = bgp_ca_community_lookup(&ca);
+	lookup_alias = bgp_ca_alias_lookup(&ca);
+
+	if (lookup_alias) {
+		/* Lookup if community hash table has an item
+		 * with the same alias name.
+		 */
+		strlcpy(ca.community, lookup_alias->community, sizeof(ca.community));
+		if (bgp_ca_community_lookup(&ca)) {
+			bgp_cfg_out_add(out, "community (%s) already has this alias (%s)\n",
+					lookup_alias->community, lookup_alias->alias);
+			return BGP_CFG_WARNED;
+		}
+		bgp_ca_alias_delete(&ca);
+		deleted = true;
+	}
+
+	if (lookup_community) {
+		/* Lookup if alias hash table has an item
+		 * with the same community.
+		 */
+		strlcpy(ca.alias, lookup_community->alias, sizeof(ca.alias));
+		if (bgp_ca_alias_lookup(&ca)) {
+			bgp_cfg_out_add(out, "alias (%s) already has this community (%s)\n",
+					lookup_community->alias, lookup_community->community);
+			/* the entry that was deleted above stays deleted */
+			return deleted ? BGP_CFG_STORED_WARNED : BGP_CFG_WARNED;
+		}
+		bgp_ca_community_delete(&ca);
+	}
+
+	bgp_ca_alias_insert(&ca);
+	bgp_ca_community_insert(&ca);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_process_community_alias_unset(const char *community, const char *alias)
+{
+	struct community_alias ca = {};
+
+	strlcpy(ca.community, community, sizeof(ca.community));
+	strlcpy(ca.alias, alias, sizeof(ca.alias));
+
+	bgp_ca_alias_delete(&ca);
+	bgp_ca_community_delete(&ca);
 
 	return BGP_CFG_OK;
 }

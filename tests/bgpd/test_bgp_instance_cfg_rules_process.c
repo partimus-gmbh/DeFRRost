@@ -104,6 +104,40 @@ static void local_mac_check_case(const char *name, bool there, bool hidden,
 	rules_end();
 }
 
+#define INVALID "Invalid community format\n"
+
+/* The rule of the alias: what the text of the community parses as. */
+static void community_alias_rule_case(const char *name, bool is_community, bool is_large_community,
+				      enum bgp_cfg_result want, const char *text)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+
+	rules_begin(name);
+	rules_due("the result", bgp_community_alias_rule(is_community, is_large_community, &out),
+		  want);
+	rules_text_due(&out, text);
+	rules_end();
+}
+
+/* Its adapter on a text, which it leaves as it was. */
+static void community_alias_check_case(const char *community, enum bgp_cfg_result want,
+				       const char *text)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	char given[64], given_before[64];
+	char name[128];
+
+	strlcpy(given, community, sizeof(given));
+	memcpy(given_before, given, sizeof(given));
+	snprintfrr(name, sizeof(name), "community alias check: %s", community);
+	rules_begin(name);
+	rules_due("the result", bgp_process_community_alias_check(given, &out), want);
+	rules_text_due(&out, text);
+	rules_due("the text of the community being changed",
+		  memcmp(given, given_before, sizeof(given)) != 0, false);
+	rules_end();
+}
+
 void instance_cfg_rules_cases_process(void)
 {
 	static const struct {
@@ -134,4 +168,17 @@ void instance_cfg_rules_cases_process(void)
 			     BGP_CFG_WARNED, NOT_THERE);
 	local_mac_check_case("local MAC check: no default instance", false, false, BGP_CFG_WARNED,
 			     NOT_THERE);
+
+	community_alias_rule_case("community alias rule: a community", true, false, BGP_CFG_OK,
+				  NULL);
+	community_alias_rule_case("community alias rule: a large community", false, true,
+				  BGP_CFG_OK, NULL);
+	community_alias_rule_case("community alias rule: both", true, true, BGP_CFG_OK, NULL);
+	community_alias_rule_case("community alias rule: neither", false, false, BGP_CFG_WARNED,
+				  INVALID);
+	community_alias_check_case("65000:1", BGP_CFG_OK, NULL);
+	community_alias_check_case("65000:1:1", BGP_CFG_OK, NULL);
+	community_alias_check_case("no-export", BGP_CFG_OK, NULL);
+	community_alias_check_case("foo", BGP_CFG_WARNED, INVALID);
+	community_alias_check_case("65000:1:1:1", BGP_CFG_WARNED, INVALID);
 }

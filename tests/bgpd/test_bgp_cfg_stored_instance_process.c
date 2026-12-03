@@ -15,17 +15,26 @@
  * test_bgp_cfg_stored_wraps_instance_process in tests/bgpd/subdir.am), which records its
  * arguments and answers what the case tells it to. The setters store
  * nothing of their own: the warning is a plain one, with the call made.
+ *
+ * The setter of the alias of a community has three results: taken, a plain
+ * warning that changes neither alias table, and a warning behind the
+ * deletion of an entry, with the same text as the plain one. The cases
+ * make the alias tables of the process, give the setters, read both tables
+ * directly and end the tables.
  */
 
 #include <zebra.h>
 
+#include "hash.h"
 #include "ipaddr.h"
 #include "prefix.h"
+#include "printfrr.h"
 #include "vxlan.h"
 #include "zclient.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_community_alias.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_mh.h"
@@ -148,6 +157,127 @@ static void local_mac_case(const char *name, bool no, int answer, enum bgp_cfg_r
 	stored_end();
 }
 
+#define HAS_ALIAS     "community (65000:1) already has this alias (A)\n"
+#define HAS_COMMUNITY "alias (B) already has this community (65000:2)\n"
+
+/*
+ * The entry that the table of the communities has under community, and
+ * the one that the table of the aliases has under alias, each looked up as
+ * a command gives the key: in a structure of all zero. want_alias is the
+ * alias the first is due to hold and want_community the community the
+ * second is due to hold, NULL: no such entry is due.
+ */
+static void entries_due(const char *community, const char *want_alias, const char *alias,
+			const char *want_community)
+{
+	const struct community_alias *found;
+	struct community_alias key;
+	char what[96];
+
+	memset(&key, 0, sizeof(key));
+	strlcpy(key.community, community, sizeof(key.community));
+	found = bgp_ca_community_lookup(&key);
+	snprintfrr(what, sizeof(what), "the presence of the community %s in its table", community);
+	stored_due(what, found != NULL, want_alias != NULL);
+	if (found && want_alias) {
+		snprintfrr(what, sizeof(what), "the alias of the community %s being another",
+			   community);
+		stored_due(what, strcmp(found->alias, want_alias) != 0, false);
+	}
+
+	memset(&key, 0, sizeof(key));
+	strlcpy(key.alias, alias, sizeof(key.alias));
+	found = bgp_ca_alias_lookup(&key);
+	snprintfrr(what, sizeof(what), "the presence of the alias %s in its table", alias);
+	stored_due(what, found != NULL, want_community != NULL);
+	if (found && want_community) {
+		snprintfrr(what, sizeof(what), "the community of the alias %s being another",
+			   alias);
+		stored_due(what, strcmp(found->community, want_community) != 0, false);
+	}
+}
+
+/* The setter once: its raw result and its one text, NULL for none. */
+static void alias_set_due(const char *community, const char *alias, enum bgp_cfg_result want,
+			  const char *text)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+
+	stored_due("the result", bgp_process_community_alias_set(community, alias, &out), want);
+	stored_text_due(&out, text);
+	bgp_cfg_out_fini(&out);
+}
+
+/*
+ * A pair that nothing stands in the way of is taken. The same pair again
+ * and another alias for its community are plain warnings: both tables
+ * hold what they held.
+ */
+static void alias_plain_case(void)
+{
+	stored_begin("community alias set, a pair, the pair again, another alias for it");
+	bgp_community_alias_init();
+
+	alias_set_due("65000:1", "A", BGP_CFG_OK, NULL);
+	entries_due("65000:1", "A", "A", "65000:1");
+	stored_due("the entries of the table of the aliases", hashcount(bgp_ca_alias_hash), 1);
+
+	alias_set_due("65000:1", "A", BGP_CFG_WARNED, HAS_ALIAS);
+	entries_due("65000:1", "A", "A", "65000:1");
+	stored_due("the entries of the table of the aliases", hashcount(bgp_ca_alias_hash), 1);
+
+	alias_set_due("65000:1", "B", BGP_CFG_WARNED,
+		      "alias (A) already has this community (65000:1)\n");
+	entries_due("65000:1", "A", "A", "65000:1");
+	entries_due("65000:1", "A", "B", NULL);
+	stored_due("the entries of the table of the aliases", hashcount(bgp_ca_alias_hash), 1);
+
+	bgp_community_alias_finish();
+	stored_end();
+}
+
+/*
+ * Two pairs, then the removal of the first community with an alias. With
+ * an alias that no community has (left_behind), the entry of the alias A
+ * stays behind in the table of the aliases: the setter for the second
+ * community with the alias A deletes that entry and then warns, which is
+ * BGP_CFG_STORED_WARNED, and a second call finds nothing to delete and
+ * warns plainly. With the alias A itself nothing stays behind, and the
+ * same call with the same text is a plain warning that changes nothing.
+ */
+static void alias_warned_case(const char *name, bool left_behind)
+{
+	stored_begin(name);
+	bgp_community_alias_init();
+
+	alias_set_due("65000:1", "A", BGP_CFG_OK, NULL);
+	alias_set_due("65000:2", "B", BGP_CFG_OK, NULL);
+	stored_due("the result of the removal",
+		   bgp_process_community_alias_unset("65000:1", left_behind ? "X" : "A"),
+		   BGP_CFG_OK);
+	entries_due("65000:1", NULL, "A", left_behind ? "65000:1" : NULL);
+	entries_due("65000:2", "B", "B", "65000:2");
+	stored_due("the entries of the table of the aliases before the call",
+		   hashcount(bgp_ca_alias_hash), left_behind ? 2 : 1);
+
+	alias_set_due("65000:2", "A", left_behind ? BGP_CFG_STORED_WARNED : BGP_CFG_WARNED,
+		      HAS_COMMUNITY);
+	entries_due("65000:1", NULL, "A", NULL);
+	entries_due("65000:2", "B", "B", "65000:2");
+	stored_due("the entries of the table of the aliases after the call",
+		   hashcount(bgp_ca_alias_hash), 1);
+
+	/* again: no entry of the alias is left to delete */
+	alias_set_due("65000:2", "A", BGP_CFG_WARNED, HAS_COMMUNITY);
+	entries_due("65000:1", NULL, "A", NULL);
+	entries_due("65000:2", "B", "B", "65000:2");
+	stored_due("the entries of the table of the aliases after the second call",
+		   hashcount(bgp_ca_alias_hash), 1);
+
+	bgp_community_alias_finish();
+	stored_end();
+}
+
 void cfg_stored_cases_instance_process(void)
 {
 	local_mac_case("local MAC set, the call succeeds", false, 0, BGP_CFG_OK, NULL);
@@ -156,4 +286,9 @@ void cfg_stored_cases_instance_process(void)
 	local_mac_case("local MAC removal, the call succeeds", true, 0, BGP_CFG_OK, NULL);
 	local_mac_case("local MAC removal, the call fails", true, -1, BGP_CFG_WARNED,
 		       "Internal error\n");
+
+	alias_plain_case();
+	alias_warned_case("community alias set, an alias left behind is deleted before the warning",
+			  true);
+	alias_warned_case("community alias set, nothing left behind and the same warning", false);
 }

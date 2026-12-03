@@ -58,6 +58,48 @@ extern enum bgp_cfg_result bgp_process_local_mac_set(struct bgp *bgp, vni_t vni,
 extern enum bgp_cfg_result bgp_process_local_mac_unset(struct bgp *bgp, vni_t vni,
 						       struct ethaddr mac, struct bgp_cfg_out *out);
 
+/* CLI: [no$no] bgp community alias WORD$community ALIAS_NAME$alias_name */
+/*
+ * The text of the community has to be one of a community or of a large
+ * community. Both forms of the command ask.
+ */
+extern enum bgp_cfg_result bgp_community_alias_rule(bool is_community, bool is_large_community,
+						    struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_process_community_alias_check(const char *community,
+							     struct bgp_cfg_out *out);
+/*
+ * The process has two alias tables: one finds an entry by its community,
+ * the other by its alias. The setter stores the pair in both. Before that
+ * it looks for what stands in its way, in this order:
+ *
+ * 1. An entry with the alias, in the table of the aliases. When the table
+ *    of the communities has the community of that entry: a text and
+ *    BGP_CFG_WARNED, nothing is changed. Else that entry is DELETED, and
+ *    the setter goes on with the community of that entry in place of the
+ *    one it was given.
+ * 2. An entry with the community it was given, in the table of the
+ *    communities. When the table of the aliases has the alias of that
+ *    entry: a text, and BGP_CFG_STORED_WARNED when step 1 deleted an
+ *    entry, BGP_CFG_WARNED when it did not. The deletion of step 1 stays:
+ *    a second call finds no entry with the alias and answers
+ *    BGP_CFG_WARNED. Else the entry under the community the setter goes on
+ *    with is deleted from the table of the communities, and the setter
+ *    goes on with the alias of the entry it found in place of the one it
+ *    was given.
+ *
+ * Then it stores the community and the alias it went on with in both
+ * tables. That is not always the pair it was given.
+ */
+extern enum bgp_cfg_result bgp_process_community_alias_set(const char *community, const char *alias,
+							   struct bgp_cfg_out *out);
+/*
+ * Deletes the entry with the alias from the table of the aliases and the
+ * entry with the community from the table of the communities, each
+ * whatever the other half of that entry is.
+ */
+extern enum bgp_cfg_result bgp_process_community_alias_unset(const char *community,
+							     const char *alias);
+
 /*
  * Graceful restart and graceful shutdown as given outside an instance:
  * they write the state of the process and then walk every instance. The
