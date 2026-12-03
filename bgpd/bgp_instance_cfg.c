@@ -14,6 +14,8 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_instance_cfg.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_zebra.h"
 
 /* A flag of the instance, nothing else. */
 
@@ -189,5 +191,19 @@ enum bgp_cfg_result bgp_instance_fast_convergence_set(struct bgp *bgp)
 enum bgp_cfg_result bgp_instance_fast_convergence_unset(struct bgp *bgp)
 {
 	bgp->fast_convergence = false;
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_gr_rib_stale_time_unset(struct bgp *bgp)
+{
+	/*
+	 * The default is stored whatever zebra says afterwards, as the
+	 * classic CLI has it. No refusal: the result says so.
+	 */
+	bgp->rib_stale_time = BGP_DEFAULT_RIB_STALE_TIME;
+	/* Send the stale timer update message to RIB */
+	if (bgp_zebra_stale_timer_update(bgp))
+		return BGP_CFG_STORED_WARNED;
+
 	return BGP_CFG_OK;
 }

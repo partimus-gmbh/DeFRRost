@@ -4266,12 +4266,7 @@ DEFUN (no_bgp_graceful_restart_rib_stale_time,
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 
-	bgp->rib_stale_time = BGP_DEFAULT_RIB_STALE_TIME;
-	/* Send the stale timer update message to RIB */
-	if (bgp_zebra_stale_timer_update(bgp))
-		return CMD_WARNING;
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_gr_rib_stale_time_unset(bgp), NULL);
 }
 
 DEFUN(bgp_llgr_stalepath_time, bgp_llgr_stalepath_time_cmd,
