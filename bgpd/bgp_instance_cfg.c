@@ -207,3 +207,13 @@ enum bgp_cfg_result bgp_instance_gr_rib_stale_time_unset(struct bgp *bgp)
 
 	return BGP_CFG_OK;
 }
+
+enum bgp_cfg_result bgp_instance_deterministic_med_set(struct bgp *bgp)
+{
+	if (!CHECK_FLAG(bgp->flags, BGP_FLAG_DETERMINISTIC_MED)) {
+		SET_FLAG(bgp->flags, BGP_FLAG_DETERMINISTIC_MED);
+		bgp_recalculate_all_bestpaths(bgp);
+	}
+
+	return BGP_CFG_OK;
+}

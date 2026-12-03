@@ -106,4 +106,8 @@ extern enum bgp_cfg_result bgp_instance_fast_convergence_unset(struct bgp *bgp);
  */
 extern enum bgp_cfg_result bgp_instance_gr_rib_stale_time_unset(struct bgp *bgp);
 
+/* CLI: bgp deterministic-med */
+/* The best path run happens only when the flag was not set. */
+extern enum bgp_cfg_result bgp_instance_deterministic_med_set(struct bgp *bgp);
+
 #endif /* _FRR_BGP_INSTANCE_CFG_H */
