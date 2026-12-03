@@ -97,6 +97,8 @@ static void adapter_case(const char *name, bool deterministic_med, bool in_use,
 	/* static: the two structures are large */
 	static struct bgp bgp, bgp_before;
 	static struct peer peers[2], peers_before[2];
+	struct listnode *node;
+	struct peer *peer;
 	size_t i;
 
 	rules_begin(name);
@@ -111,13 +113,21 @@ static void adapter_case(const char *name, bool deterministic_med, bool in_use,
 	SET_FLAG(bgp.flags, BGP_FLAG_ALWAYS_COMPARE_MED);
 	if (in_use)
 		peers[1].addpath_type[AFI_IP6][SAFI_UNICAST] = BGP_ADDPATH_BEST_PER_AS;
-	bgp_before = bgp;
+	memcpy(&bgp_before, &bgp, sizeof(bgp));
 	memcpy(peers_before, peers, sizeof(peers));
 
 	rules_due("the result", bgp_instance_deterministic_med_unset_check(&bgp, &out), want);
 	rules_text_due(&out, text);
 	rules_due("the instance being changed", memcmp(&bgp, &bgp_before, sizeof(bgp)) != 0, false);
 	rules_due("a peer being changed", memcmp(peers, peers_before, sizeof(peers)) != 0, false);
+	/* the list the check walks: the same peers in the same order */
+	rules_due("the number of peers", listcount(bgp.peer), array_size(peers));
+	i = 0;
+	for (ALL_LIST_ELEMENTS_RO(bgp.peer, node, peer)) {
+		if (i < array_size(peers))
+			rules_due("a peer of the list being another", peer != &peers[i], false);
+		i++;
+	}
 
 	list_delete(&bgp.peer);
 	rules_end();
