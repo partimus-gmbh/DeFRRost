@@ -121,6 +121,20 @@ extern enum bgp_cfg_result bgp_instance_gr_rib_stale_time_unset(struct bgp *bgp)
 /* The best path run happens only when the flag was not set. */
 extern enum bgp_cfg_result bgp_instance_deterministic_med_set(struct bgp *bgp);
 
+/* CLI: no bgp deterministic-med */
+/*
+ * Rule: deterministic-med stays while a peer of the instance sends the
+ * best path per AS (addpath-tx-bestpath-per-AS), which needs it.
+ * deterministic_med: it is set. best_per_as_in_use: such a peer exists.
+ */
+extern enum bgp_cfg_result bgp_deterministic_med_unset_rule(bool deterministic_med,
+							    bool best_per_as_in_use,
+							    struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_instance_deterministic_med_unset_check(const struct bgp *bgp,
+								      struct bgp_cfg_out *out);
+/* The best path run happens only when the flag was set. */
+extern enum bgp_cfg_result bgp_instance_deterministic_med_unset(struct bgp *bgp);
+
 /* CLI: bgp reject-as-sets */
 /*
  * Both forms walk every peer of the instance and notify a session in

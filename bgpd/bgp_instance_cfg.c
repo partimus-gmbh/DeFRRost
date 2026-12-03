@@ -15,6 +15,7 @@
 #include "linklist.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_addpath.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_zebra.h"
@@ -243,6 +244,57 @@ enum bgp_cfg_result bgp_instance_deterministic_med_set(struct bgp *bgp)
 {
 	if (!CHECK_FLAG(bgp->flags, BGP_FLAG_DETERMINISTIC_MED)) {
 		SET_FLAG(bgp->flags, BGP_FLAG_DETERMINISTIC_MED);
+		bgp_recalculate_all_bestpaths(bgp);
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_deterministic_med_unset_rule(bool deterministic_med,
+						     bool best_per_as_in_use,
+						     struct bgp_cfg_out *out)
+{
+	if (deterministic_med && best_per_as_in_use) {
+		bgp_cfg_out_add(out,
+				"bgp deterministic-med cannot be disabled while addpath-tx-bestpath-per-AS is in use\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+/* A peer of the instance sends the best path per AS in an address family. */
+static bool bgp_instance_best_per_as_in_use(const struct bgp *bgp)
+{
+	struct listnode *node;
+	struct peer *peer;
+	afi_t afi;
+	safi_t safi;
+
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
+		FOREACH_AFI_SAFI (afi, safi)
+			if (bgp_addpath_dmed_required(peer->addpath_type[afi][safi]))
+				return true;
+
+	return false;
+}
+
+enum bgp_cfg_result bgp_instance_deterministic_med_unset_check(const struct bgp *bgp,
+							       struct bgp_cfg_out *out)
+{
+	bool deterministic_med = CHECK_FLAG(bgp->flags, BGP_FLAG_DETERMINISTIC_MED);
+
+	/* the peers are looked at only when the flag is set */
+	return bgp_deterministic_med_unset_rule(deterministic_med,
+						deterministic_med &&
+							bgp_instance_best_per_as_in_use(bgp),
+						out);
+}
+
+enum bgp_cfg_result bgp_instance_deterministic_med_unset(struct bgp *bgp)
+{
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DETERMINISTIC_MED)) {
+		UNSET_FLAG(bgp->flags, BGP_FLAG_DETERMINISTIC_MED);
 		bgp_recalculate_all_bestpaths(bgp);
 	}
 
