@@ -4584,18 +4584,11 @@ DEFUN (bgp_bestpath_aspath_multipath_relax,
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	int idx = 0;
-	SET_FLAG(bgp->flags, BGP_FLAG_ASPATH_MULTIPATH_RELAX);
+	bool as_set = argv_find(argv, argc, "as-set", &idx);
 
-	/* no-as-set is now the default behavior so we can silently
-	 * ignore it */
-	if (argv_find(argv, argc, "as-set", &idx))
-		SET_FLAG(bgp->flags, BGP_FLAG_MULTIPATH_RELAX_AS_SET);
-	else
-		UNSET_FLAG(bgp->flags, BGP_FLAG_MULTIPATH_RELAX_AS_SET);
-
-	bgp_recalculate_all_bestpaths(bgp);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty,
+				  bgp_instance_bestpath_aspath_multipath_relax_set(bgp, as_set),
+				  NULL);
 }
 
 DEFUN (no_bgp_bestpath_aspath_multipath_relax,

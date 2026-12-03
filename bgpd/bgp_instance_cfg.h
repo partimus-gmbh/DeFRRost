@@ -80,6 +80,11 @@ extern enum bgp_cfg_result bgp_instance_bestpath_aspath_confed_set(struct bgp *b
 /* CLI: no bgp bestpath as-path confed */
 extern enum bgp_cfg_result bgp_instance_bestpath_aspath_confed_unset(struct bgp *bgp);
 
+/* CLI: bgp bestpath as-path multipath-relax [<as-set|no-as-set>] */
+/* as_set: the keyword as-set was given. Without it the AS_SET flag goes. */
+extern enum bgp_cfg_result bgp_instance_bestpath_aspath_multipath_relax_set(struct bgp *bgp,
+									    bool as_set);
+
 /* CLI: no bgp bestpath as-path multipath-relax [<as-set|no-as-set>] */
 extern enum bgp_cfg_result bgp_instance_bestpath_aspath_multipath_relax_unset(struct bgp *bgp);
 

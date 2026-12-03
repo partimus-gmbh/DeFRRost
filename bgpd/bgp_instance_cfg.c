@@ -154,6 +154,23 @@ enum bgp_cfg_result bgp_instance_bestpath_aspath_confed_unset(struct bgp *bgp)
 	return BGP_CFG_OK;
 }
 
+enum bgp_cfg_result bgp_instance_bestpath_aspath_multipath_relax_set(struct bgp *bgp, bool as_set)
+{
+	SET_FLAG(bgp->flags, BGP_FLAG_ASPATH_MULTIPATH_RELAX);
+
+	/*
+	 * no-as-set is now the default behavior so we can silently
+	 * ignore it
+	 */
+	if (as_set)
+		SET_FLAG(bgp->flags, BGP_FLAG_MULTIPATH_RELAX_AS_SET);
+	else
+		UNSET_FLAG(bgp->flags, BGP_FLAG_MULTIPATH_RELAX_AS_SET);
+
+	bgp_recalculate_all_bestpaths(bgp);
+	return BGP_CFG_OK;
+}
+
 enum bgp_cfg_result bgp_instance_bestpath_aspath_multipath_relax_unset(struct bgp *bgp)
 {
 	UNSET_FLAG(bgp->flags, BGP_FLAG_ASPATH_MULTIPATH_RELAX);
