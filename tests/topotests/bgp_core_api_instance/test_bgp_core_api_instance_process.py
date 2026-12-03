@@ -9,8 +9,10 @@ What the configuration commands answer and change that are given outside
 an instance and act on the process, and the two BGP commands of an
 interface: the local MAC of a VNI, the alias of a community, no-rib and
 the advertisement delay of the process, MPLS forwarding and the L3VPN
-switching of an interface. The tables are built and checked as
-test_bgp_core_api_instance.py says, on the helpers of instance_tables.py.
+switching of an interface. One table is of a command of an instance: the
+shutdown with a message that is too long. The tables are built and
+checked as test_bgp_core_api_instance.py says, on the helpers of
+instance_tables.py.
 Their recorded files are under vty_rows_process/, taken from the code before
 the commands were touched (pytest option --vty-record) and never written
 by a comparing run.
@@ -77,6 +79,7 @@ ALIAS = "bgp community alias"
 NO_RIB = "bgp no-rib"
 DELAY = "bgp advertisement-delay"
 INSTANCE_DELAY = "advertisement-delay"
+MESSAGE = "bgp shutdown message "
 FORWARDING = "mpls bgp forwarding"
 SWITCHING = "mpls bgp l3vpn-multi-domain-switching"
 
@@ -100,6 +103,11 @@ TWO_ALIASES = [
 def config(commands):
     "The commands in the configuration mode."
     return [(CONFIG, command) for command in commands]
+
+
+def both(commands):
+    "The commands in the default instance and then in the instance of the VRF."
+    return [(context, command) for context in (DEF, RED) for command in commands]
 
 
 TABLES = {
@@ -263,6 +271,20 @@ TABLES = {
         ]
     ]
     + [(CONFIG, "no interface ghost0")],
+    # The shutdown of an instance with a message of more than 255 bytes,
+    # in one word and in two: refused. The table of the messages that are
+    # taken is test_bgp_core_api_instance_restart_notes.py's. Then a message of 255
+    # bytes, which the instance takes after the refusals.
+    "shutdown_message_long": both(
+        [
+            MESSAGE + "m" * 256,
+            MESSAGE + "m" * 256,
+            MESSAGE + "m" * 127 + " " + "n" * 128,
+            MESSAGE + "m" * 300,
+            MESSAGE + "m" * 127 + " " + "n" * 127,
+            "no bgp shutdown",
+        ]
+    ),
 }
 
 # The local MAC of a VNI that is there: both forms, each twice and with
