@@ -281,6 +281,11 @@ test_bgp_instance_cli_wraps_timers = \
 
 # the stand-ins of test_bgp_instance_cli_process.c
 test_bgp_instance_cli_wraps_process = \
+	-Wl,--wrap=bgp_evpn_local_macip_add \
+	-Wl,--wrap=bgp_evpn_local_macip_del \
+	-Wl,--wrap=bgp_option_norib_set_runtime \
+	-Wl,--wrap=bgp_option_norib_unset_runtime \
+	-Wl,--wrap=bgp_nht_ifp_up \
 	# end
 
 tests_bgpd_test_bgp_instance_cli_SOURCES = \
