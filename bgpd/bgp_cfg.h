@@ -57,13 +57,22 @@ enum bgp_cfg_result {
 /*
  * What a check or a setter has to tell: the text of a refusal, or the
  * notes of an accepted change, as the bytes the classic CLI prints, with
- * their newlines. An ordered list of text chunks that grows, so that
- * neither the number of texts nor the length of one has a bound.
+ * their newlines. Neither the number of texts nor the length of one has
+ * a bound. A check or a setter only adds texts, in the order in which it
+ * finds what they are about.
  *
- * The caller owns it: it declares the output with BGP_CFG_OUT_INIT and
- * ends it with bgp_cfg_out_fini() after showing the chunks in order. A
- * check or a setter only appends. An output that got no chunk says
- * nothing, there is no text left from an earlier call in it.
+ * The caller owns the output and chooses what happens to a text:
+ *
+ * BGP_CFG_OUT_INIT keeps the texts, as an ordered list of chunks that
+ * grows. The caller shows the chunks in order when the call is over and
+ * ends the output with bgp_cfg_out_fini(). An output that got no chunk
+ * says nothing, there is no text left from an earlier call in it.
+ *
+ * BGP_CFG_OUT_TO(tell, arg) hands every text to tell() when it is added
+ * and keeps none: the texts of a walk arrive while the walk goes on, and
+ * the memory in use does not grow with their number. The classic CLI has
+ * such an output (BGP_CFG_VTY_OUT), because its commands print a text
+ * when they find its cause and whatever they print later comes behind it.
  */
 struct bgp_cfg_out_chunk {
 	struct bgp_cfg_out_chunk *next;
@@ -75,14 +84,25 @@ struct bgp_cfg_out_chunk {
 struct bgp_cfg_out {
 	struct bgp_cfg_out_chunk *first;
 	struct bgp_cfg_out_chunk *last;
+	/* set: the texts go to tell(arg, text, len) and none is kept */
+	void (*tell)(void *arg, const char *text, size_t len);
+	void *arg;
 };
 
-/* The empty output, for the declaration of every output. Holds no memory. */
-#define BGP_CFG_OUT_INIT { .first = NULL, .last = NULL }
+/* The empty output that keeps its texts. Holds no memory. */
+#define BGP_CFG_OUT_INIT { .first = NULL, .last = NULL, .tell = NULL, .arg = NULL }
+/*
+ * The output that hands its texts on: tell_ gets arg_, the text with a
+ * terminating NUL and its length without it, once per text.
+ */
+#define BGP_CFG_OUT_TO(tell_, arg_) { .first = NULL, .last = NULL, .tell = (tell_), .arg = (arg_) }
 
 /* Free the chunks of out. out is empty afterwards and can be used again. */
 extern void bgp_cfg_out_fini(struct bgp_cfg_out *out);
-/* Append one chunk of any length behind the chunks out has. */
+/*
+ * One text of any length: behind the chunks out has, or to the function of
+ * an output that hands its texts on.
+ */
 extern void bgp_cfg_out_add(struct bgp_cfg_out *out, const char *fmt, ...) PRINTFRR(2, 3);
 
 #endif /* _FRR_BGP_CFG_H */

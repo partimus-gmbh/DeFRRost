@@ -2080,7 +2080,7 @@ DEFPY (no_bgp_router_id,
        "Manually configured router identifier\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	enum bgp_cfg_result ret;
 
 	ret = bgp_instance_router_id_unset_check(bgp, router_id_str ? &router_id : NULL, &out);
@@ -2215,7 +2215,7 @@ DEFUN (bgp_cluster_id,
        "Route-Reflector Cluster-id as 32 bit quantity\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	int idx_ipv4 = 2;
 	int ret;
 	struct in_addr cluster;
@@ -2239,7 +2239,7 @@ DEFUN (no_bgp_cluster_id,
        "Route-Reflector Cluster-id as 32 bit quantity\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 
 	return bgp_cfg_vty_result(vty, bgp_instance_cluster_id_unset(bgp, &out), &out);
 }
@@ -3174,7 +3174,7 @@ DEFUN (bgp_client_to_client_reflection,
        "reflection of routes allowed\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 
 	return bgp_cfg_vty_result(vty, bgp_instance_client_to_client_reflection_set(bgp, &out),
 				  &out);
@@ -3189,7 +3189,7 @@ DEFUN (no_bgp_client_to_client_reflection,
        "reflection of routes allowed\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 
 	return bgp_cfg_vty_result(vty, bgp_instance_client_to_client_reflection_unset(bgp, &out),
 				  &out);
@@ -3350,7 +3350,7 @@ DEFUN (no_bgp_deterministic_med,
        "Pick the best-MED path among paths advertised from the neighboring AS\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	enum bgp_cfg_result ret;
 
 	ret = bgp_instance_deterministic_med_unset_check(bgp, &out);
@@ -4899,7 +4899,7 @@ DEFUN (bgp_default_local_preference,
        "Configure default local preference value\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	int idx_number = 3;
 	uint32_t local_pref;
 
@@ -4920,7 +4920,7 @@ DEFUN (no_bgp_default_local_preference,
        "Configure default local preference value\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 
 	return bgp_cfg_vty_result(vty, bgp_instance_default_local_preference_unset(bgp, &out),
 				  &out);
@@ -5277,7 +5277,7 @@ DEFUN (bgp_disable_connected_route_check,
        "Disable checking if nexthop is connected on ebgp sessions\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 
 	return bgp_cfg_vty_result(vty, bgp_instance_disable_connected_route_check_set(bgp, &out),
 				  &out);
@@ -5291,7 +5291,7 @@ DEFUN (no_bgp_disable_connected_route_check,
        "Disable checking if nexthop is connected on ebgp sessions\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 
 	return bgp_cfg_vty_result(vty, bgp_instance_disable_connected_route_check_unset(bgp, &out),
 				  &out);
@@ -10423,7 +10423,7 @@ DEFPY(sid_export,
 		.index = sid_idx,
 		.addr = sid_value,
 	};
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	enum bgp_cfg_result ret;
 
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
@@ -10581,7 +10581,15 @@ void bgp_route_distinguisher_update_call(struct bgp *bgp, afi_t afi, bool precon
 	hook_call(bgp_route_distinguisher_update, bgp, afi, preconfig);
 }
 
-/* Print the chunks of out in their order and end out. NULL: no output. */
+void bgp_cfg_vty_tell(void *vty, const char *text, size_t len)
+{
+	vty_out(vty, "%s", text);
+}
+
+/*
+ * Print the chunks that out kept in their order and end out. An output
+ * that printed its texts as they came kept none. NULL: no output.
+ */
 static void bgp_cfg_vty_out(struct vty *vty, struct bgp_cfg_out *out)
 {
 	const struct bgp_cfg_out_chunk *chunk;
@@ -10644,7 +10652,7 @@ static afi_t bgp_vty_vpn_afi(struct vty *vty)
  */
 static afi_t vpn_policy_getafi(struct vty *vty, struct bgp *bgp, bool v2vimport)
 {
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	enum bgp_cfg_result ret;
 	afi_t afi;
 
@@ -10674,7 +10682,7 @@ DEFPY (af_rd_vpn_export,
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	struct prefix_rd prd;
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	enum bgp_cfg_result ret;
 	afi_t afi;
 	int idx = 0;
@@ -10725,7 +10733,7 @@ DEFPY(af_label_vpn_export_allocation_mode,
       "Allocate a label per connected next-hop in the VRF\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	enum bgp_cfg_result ret;
 	afi_t afi;
 
@@ -10758,7 +10766,7 @@ DEFPY (af_label_vpn_export,
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	mpls_label_t label = (mpls_label_t)label_val;
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	enum bgp_cfg_result ret;
 	afi_t afi;
 	int idx = 0;
@@ -10803,7 +10811,7 @@ DEFPY (af_sid_vpn_export,
 		.index = sid_idx,
 		.addr = sid_value,
 	};
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	enum bgp_cfg_result ret;
 	afi_t afi;
 	int idx = 0;
@@ -10845,7 +10853,7 @@ DEFPY (bgp_sid_vpn_export,
 		.index = sid_idx,
 		.addr = sid_value,
 	};
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	enum bgp_cfg_result ret;
 
 	if (no) {
@@ -10887,7 +10895,7 @@ DEFPY (af_nexthop_vpn_export,
        "IPv6 prefix\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	enum bgp_cfg_result ret;
 	afi_t afi;
 	struct prefix p;

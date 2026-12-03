@@ -42,6 +42,12 @@ void bgp_cfg_out_add(struct bgp_cfg_out *out, const char *fmt, ...)
 	vsnprintfrr(chunk->text, len + 1, fmt, ap);
 	va_end(ap);
 
+	if (out->tell) {
+		out->tell(out->arg, chunk->text, chunk->len);
+		XFREE(MTYPE_BGP_CFG_OUT, chunk);
+		return;
+	}
+
 	if (out->last)
 		out->last->next = chunk;
 	else

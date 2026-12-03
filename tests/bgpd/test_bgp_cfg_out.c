@@ -7,7 +7,10 @@
  * The output of bgpd's configuration API (struct bgp_cfg_out) and what the
  * classic CLI prints of it (bgp_cfg_vty_result()): a new output is empty,
  * the chunks come out in the order they were added, and a chunk of any
- * length comes out whole. Each case compares all bytes the vty got.
+ * length comes out whole. Each case compares all bytes the vty got. And
+ * the output that hands its texts on: each text arrives when it is added,
+ * whole and once, none is kept, and what a handler prints between two
+ * texts lies between them.
  */
 
 #include <zebra.h>
@@ -69,10 +72,38 @@ static bool printed(struct vty *vty, struct bgp_cfg_out *out, enum bgp_cfg_resul
 	return ok;
 }
 
+/* What an output handed on, text by text. */
+static struct {
+	int calls;
+	void *arg[4];
+	size_t len[4];
+	char text[4][400];
+} told;
+
+static void tell(void *arg, const char *text, size_t len)
+{
+	if (told.calls < 4) {
+		told.arg[told.calls] = arg;
+		told.len[told.calls] = len;
+		strlcpy(told.text[told.calls], text, sizeof(told.text[0]));
+	}
+	told.calls++;
+}
+
+/* The n-th text handed on is want, with its length, for the argument arg. */
+static bool told_was(int n, void *arg, const char *want)
+{
+	return told.calls > n && told.arg[n] == arg && told.len[n] == strlen(want) &&
+	       !strcmp(told.text[n], want);
+}
+
 int main(int argc, char **argv)
 {
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp_cfg_out on = BGP_CFG_OUT_TO(tell, &told);
 	struct vty *vty = vty_new();
+	struct bgp_cfg_out to_vty = BGP_CFG_VTY_OUT(vty);
+	char *got;
 	char filler[301];
 	char want[400];
 	size_t i;
@@ -137,6 +168,39 @@ int main(int argc, char **argv)
 	bgp_cfg_out_add(&out, "freed by fini\n");
 	bgp_cfg_out_fini(&out);
 	result("fini empties", !out.first && !out.last);
+
+	/* The output that hands its texts on. */
+	result("handing on: nothing told before a text", told.calls == 0);
+	bgp_cfg_out_add(&on, "one\n");
+	result("handing on: a text arrives when it is added",
+	       told.calls == 1 && told_was(0, &told, "one\n"));
+	bgp_cfg_out_add(&on, "two %d\n", 2);
+	bgp_cfg_out_add(&on, "%% VRF %s\n", filler);
+	strlcpy(want, "% VRF ", sizeof(want));
+	strlcat(want, filler, sizeof(want));
+	strlcat(want, "\n", sizeof(want));
+	result("handing on: each text once, in order, a long one whole",
+	       told.calls == 3 && told_was(0, &told, "one\n") && told_was(1, &told, "two 2\n") &&
+		       told_was(2, &told, want) && told.len[2] == 307);
+	result("handing on: no text is kept", !on.first && !on.last);
+	bgp_cfg_out_fini(&on);
+	bgp_cfg_out_add(&on, "after fini\n");
+	result("handing on: fini changes nothing",
+	       told.calls == 4 && told_was(3, &told, "after fini\n") && !on.first && !on.last);
+
+	/* The output of a classic handler prints when a text is added. */
+	bgp_cfg_out_add(&to_vty, "first\n");
+	got = emitted(vty);
+	result("vty output: a text is printed when it is added", !strcmp(got, "first\n"));
+	XFREE(MTYPE_TMP, got);
+	bgp_cfg_out_add(&to_vty, "second\n");
+	vty_out(vty, "the handler's own\n");
+	bgp_cfg_out_add(&to_vty, "third\n");
+	result("vty output: what the handler prints lies between the texts",
+	       printed(vty, &to_vty, BGP_CFG_OK, CMD_SUCCESS,
+		       "second\nthe handler's own\nthird\n"));
+	result("vty output: the result prints no text again",
+	       printed(vty, &to_vty, BGP_CFG_REFUSED, CMD_WARNING_CONFIG_FAILED, ""));
 
 	vty_close(vty);
 	return failed;
