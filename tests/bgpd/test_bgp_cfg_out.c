@@ -96,7 +96,7 @@ int main(int argc, char **argv)
 	result("order kept", printed(vty, &out, BGP_CFG_REFUSED, CMD_WARNING_CONFIG_FAILED,
 				     "one\ntwo 2\nthree"));
 
-	/* One formatted chunk of 309 bytes, then a second chunk. */
+	/* One formatted chunk of 307 bytes, then a second chunk. */
 	for (i = 0; i < sizeof(filler) - 1; i++)
 		filler[i] = 'a' + i % 26;
 	filler[sizeof(filler) - 1] = '\0';
@@ -114,6 +114,10 @@ int main(int argc, char **argv)
 
 	result("stored, then warned", printed(vty, &out, BGP_CFG_STORED_WARNED, CMD_WARNING, ""));
 
+	bgp_cfg_out_add(&out, "Remove it first\n");
+	result("stored, then refused", printed(vty, &out, BGP_CFG_STORED_REFUSED,
+					       CMD_WARNING_CONFIG_FAILED, "Remove it first\n"));
+
 	/* A handler of a silent setter has no output: nothing is printed. */
 	result("no output, accepted",
 	       bgp_cfg_vty_result(vty, BGP_CFG_OK, NULL) == CMD_SUCCESS && nothing(vty));
@@ -126,6 +130,9 @@ int main(int argc, char **argv)
 	       bgp_cfg_vty_result(vty, BGP_CFG_NO_MATCH, NULL) == CMD_ERR_NO_MATCH && nothing(vty));
 	result("no output, stored then warned",
 	       bgp_cfg_vty_result(vty, BGP_CFG_STORED_WARNED, NULL) == CMD_WARNING && nothing(vty));
+	result("no output, stored then refused",
+	       bgp_cfg_vty_result(vty, BGP_CFG_STORED_REFUSED, NULL) == CMD_WARNING_CONFIG_FAILED &&
+		       nothing(vty));
 
 	bgp_cfg_out_add(&out, "freed by fini\n");
 	bgp_cfg_out_fini(&out);

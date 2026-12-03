@@ -10733,6 +10733,8 @@ int bgp_cfg_vty_result(struct vty *vty, enum bgp_cfg_result ret, struct bgp_cfg_
 		return CMD_ERR_NO_MATCH;
 	case BGP_CFG_STORED_WARNED:
 		return CMD_WARNING;
+	case BGP_CFG_STORED_REFUSED:
+		return CMD_WARNING_CONFIG_FAILED;
 	}
 
 	assert(!"Reached end of function where we did not expect to");

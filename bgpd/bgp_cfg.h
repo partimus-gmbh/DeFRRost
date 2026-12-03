@@ -15,22 +15,29 @@
 #include "compiler.h"
 
 /*
- * What a check or a setter says.
+ * What a check or a setter says, and what a caller may conclude from it.
  *
- * A check (a rule or a classic adapter) changes nothing, whatever it says.
+ * A check (a rule or a classic adapter) changes no configuration, whatever
+ * it says. It may add a text.
  *
- * A setter that says BGP_CFG_OK or BGP_CFG_STORED_WARNED has stored what
- * it was given. The second is not a refusal: the value is in place and a
- * step behind the write failed, for example a message to another daemon.
- * A caller that takes it for a refusal believes that nothing changed, and
- * is wrong.
+ * BGP_CFG_OK: the setter did what its command does in the classic CLI.
+ * That can be nothing: the value was in place, or the classic CLI keeps
+ * what is there.
  *
- * The three other values are refusals. The classic CLI handlers returned
- * three different codes for a refusal, the values keep them apart so that
- * the handlers still do. A caller that has only "refused" treats the
- * three alike. A setter refuses before its first write, unless the comment
- * at its refusal says that state changed before it (one does today,
- * bgp_vpn_sid_per_vrf_export_unset()).
+ * BGP_CFG_REFUSED, BGP_CFG_WARNED, BGP_CFG_NO_MATCH: a refusal. The setter
+ * left the configuration of BGP as it was. It may have added a text. The
+ * classic CLI handlers returned three different codes for a refusal, the
+ * values keep them apart so that the handlers still do. A caller that has
+ * only "refused" treats the three alike.
+ *
+ * BGP_CFG_STORED_WARNED, BGP_CFG_STORED_REFUSED: no refusal. The local
+ * state that the setter documents is in place, as it may have been before
+ * the call, and the setter reports that a later step failed or that a rule
+ * asked after the local change refused to go on. Which step that is, what
+ * is known about it and what a second call does is said at the setter.
+ *
+ * No value is a changed bit. None says that the call changed something,
+ * and only a refusal says that it changed nothing.
  */
 enum bgp_cfg_result {
 	BGP_CFG_OK = 0,
@@ -42,6 +49,8 @@ enum bgp_cfg_result {
 	BGP_CFG_NO_MATCH,
 	/* stored, then a later step failed, CMD_WARNING in the classic CLI */
 	BGP_CFG_STORED_WARNED,
+	/* stored, then refused, CMD_WARNING_CONFIG_FAILED in the classic CLI */
+	BGP_CFG_STORED_REFUSED,
 };
 
 /*

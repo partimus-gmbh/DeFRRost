@@ -718,14 +718,14 @@ enum bgp_cfg_result bgp_vpn_sid_per_vrf_export_unset(struct bgp *bgp, struct bgp
 	UNSET_FLAG(bgp->vrf_flags, BGP_VRF_TOVPN_SID_EXPLICIT);
 
 	/*
-	 * A refusal after the state change, it stays in the setter: the
-	 * classic handler looks at the exclusions only here, when the SID
-	 * is gone already.
+	 * The classic handler looks at the exclusions only here, when the
+	 * SID is gone already. What the rule refuses is therefore no
+	 * refusal of the setter: the state has changed, the result says so.
 	 */
 	ret = bgp_vpn_sid_per_vrf_exclusion_rule(bgp_vpn_sid_any_afi_is_set(bgp),
 						 bgp_srv6_unicast_sid_any_afi_is_set(bgp), out);
 	if (ret != BGP_CFG_OK)
-		return ret;
+		return BGP_CFG_STORED_REFUSED;
 
 	bgp_vpn_sid_per_vrf_export_apply(bgp, NULL);
 	return BGP_CFG_OK;

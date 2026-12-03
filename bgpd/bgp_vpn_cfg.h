@@ -201,7 +201,13 @@ extern enum bgp_cfg_result bgp_vpn_sid_per_vrf_export_set_check(const struct bgp
 								struct bgp_cfg_out *out);
 extern enum bgp_cfg_result bgp_vpn_sid_per_vrf_export_set(struct bgp *bgp,
 							  const struct bgp_sid_alloc *sid);
-/* No adapter: the refusals of the unset come after its state change. */
+/*
+ * No adapter: the unset asks its rule after its state change and returns
+ * BGP_CFG_STORED_REFUSED, with the rule's text, when the rule refuses. The
+ * index and the two mode flags of the per-VRF SID are clear by then. The
+ * routes are not taken back and exported again, and a second call finds no
+ * SID to remove and returns BGP_CFG_OK without doing that either.
+ */
 extern enum bgp_cfg_result bgp_vpn_sid_per_vrf_export_unset(struct bgp *bgp,
 							    struct bgp_cfg_out *out);
 
