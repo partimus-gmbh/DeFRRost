@@ -1073,9 +1073,13 @@ struct peer *peer_and_group_lookup_vty(struct vty *vty, const char *peer_str)
 
 int bgp_vty_return(struct vty *vty, enum bgp_create_error_code ret)
 {
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	const char *str = bgp_cfg_error_text(ret);
 
-	return bgp_cfg_vty_result(vty, bgp_cfg_error_result(ret, &out), &out);
+	if (str) {
+		vty_out(vty, "%% %s\n", str);
+		return CMD_WARNING_CONFIG_FAILED;
+	}
+	return CMD_SUCCESS;
 }
 
 /* BGP clear sort. */

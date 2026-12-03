@@ -56,7 +56,7 @@ void bgp_cfg_out_add(struct bgp_cfg_out *out, const char *fmt, ...)
 	out->last = chunk;
 }
 
-enum bgp_cfg_result bgp_cfg_error_result(int code, struct bgp_cfg_out *out)
+const char *bgp_cfg_error_text(int code)
 {
 	enum bgp_create_error_code ret = code;
 	const char *str = NULL;
@@ -161,9 +161,5 @@ enum bgp_cfg_result bgp_cfg_error_result(int code, struct bgp_cfg_out *out)
 		str = "External roles can be set only on eBGP session";
 		break;
 	}
-	if (str) {
-		bgp_cfg_out_add(out, "%% %s\n", str);
-		return BGP_CFG_REFUSED;
-	}
-	return BGP_CFG_OK;
+	return str;
 }

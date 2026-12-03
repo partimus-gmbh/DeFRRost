@@ -8,8 +8,8 @@
  * functions (bgp_vty_return()): the text and the command result for every
  * number from CODE_FIRST to CODE_LAST, the codes, the gaps between them
  * and the numbers beyond them. The texts are typed here from the function
- * as it was before any of it moved. And the same for the form without a
- * vty (bgp_cfg_error_result()), which gives the text to an output.
+ * as classic bgpd prints it. And the text alone, as the function
+ * without a vty gives it (bgp_cfg_error_text()).
  */
 
 #include <zebra.h>
@@ -142,18 +142,16 @@ int main(int argc, char **argv)
 		XFREE(MTYPE_TMP, got);
 	}
 
-	/* the form without a vty: the same text as one chunk, and a refusal */
+	/* the text alone, without a vty: what the CLI prints between "% " and the newline */
 	for (code = CODE_FIRST; code <= CODE_LAST; code++) {
-		struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
-		enum bgp_cfg_result ret = bgp_cfg_error_result(code, &out);
-		const char *text = out.first ? out.first->text : "";
+		const char *text = bgp_cfg_error_text(code);
+		char line[200];
 
 		due(code, want, sizeof(want));
-		ok = !strcmp(text, want) && (!out.first || !out.first->next) &&
-		     !!out.first == !!want[0] && ret == (want[0] ? BGP_CFG_REFUSED : BGP_CFG_OK);
+		snprintfrr(line, sizeof(line), text ? "%% %s\n" : "%s", text ? text : "");
+		ok = !strcmp(line, want) && !!text == !!want[0];
 		result("without a vty, code", code, ok);
-		found(ok, ret, text, want);
-		bgp_cfg_out_fini(&out);
+		found(ok, text != NULL, line, want);
 	}
 
 	vty_close(vty);
