@@ -53,6 +53,7 @@
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_vpn_cfg.h"
 #include "bgpd/bgp_instance_cfg.h"
+#include "bgpd/bgp_process_cfg.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_vty.h"
