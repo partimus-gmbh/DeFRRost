@@ -2407,12 +2407,7 @@ DEFUN (bgp_maxmed_admin,
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 
-	bgp->v_maxmed_admin = 1;
-	bgp->maxmed_admin_value = BGP_MAXMED_VALUE_DEFAULT;
-
-	bgp_maxmed_update(bgp);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_maxmed_admin_set(bgp, NULL), NULL);
 }
 
 DEFUN (bgp_maxmed_admin_medv,
@@ -2425,13 +2420,9 @@ DEFUN (bgp_maxmed_admin_medv,
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	int idx_number = 3;
+	uint32_t value = strtoul(argv[idx_number]->arg, NULL, 10);
 
-	bgp->v_maxmed_admin = 1;
-	bgp->maxmed_admin_value = strtoul(argv[idx_number]->arg, NULL, 10);
-
-	bgp_maxmed_update(bgp);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_maxmed_admin_set(bgp, &value), NULL);
 }
 
 DEFUN (no_bgp_maxmed_admin,
@@ -2444,11 +2435,8 @@ DEFUN (no_bgp_maxmed_admin,
        "Max MED value to be used\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	bgp->v_maxmed_admin = BGP_MAXMED_ADMIN_UNCONFIGURED;
-	bgp->maxmed_admin_value = BGP_MAXMED_VALUE_DEFAULT;
-	bgp_maxmed_update(bgp);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_maxmed_admin_unset(bgp), NULL);
 }
 
 DEFUN (bgp_maxmed_onstartup,
@@ -2462,17 +2450,22 @@ DEFUN (bgp_maxmed_onstartup,
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	int idx = 0;
+	/* the period stays as it is where none is given, which no form allows */
+	uint32_t period = bgp->v_maxmed_onstartup;
+	uint32_t value = 0;
+	bool has_value = false;
 
 	if (argv_find(argv, argc, "(5-86400)", &idx))
-		bgp->v_maxmed_onstartup = strtoul(argv[idx]->arg, NULL, 10);
-	if (argv_find(argv, argc, "(0-4294967295)", &idx))
-		bgp->maxmed_onstartup_value = strtoul(argv[idx]->arg, NULL, 10);
-	else
-		bgp->maxmed_onstartup_value = BGP_MAXMED_VALUE_DEFAULT;
+		period = strtoul(argv[idx]->arg, NULL, 10);
+	if (argv_find(argv, argc, "(0-4294967295)", &idx)) {
+		value = strtoul(argv[idx]->arg, NULL, 10);
+		has_value = true;
+	}
 
-	bgp_maxmed_update(bgp);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty,
+				  bgp_instance_maxmed_onstartup_set(bgp, period,
+								    has_value ? &value : NULL),
+				  NULL);
 }
 
 DEFUN (no_bgp_maxmed_onstartup,
@@ -2487,18 +2480,7 @@ DEFUN (no_bgp_maxmed_onstartup,
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 
-	/* Cancel max-med onstartup if its on */
-	if (event_is_scheduled(bgp->t_maxmed_onstartup)) {
-		event_cancel(&bgp->t_maxmed_onstartup);
-		bgp->maxmed_onstartup_over = 1;
-	}
-
-	bgp->v_maxmed_onstartup = BGP_MAXMED_ONSTARTUP_UNCONFIGURED;
-	bgp->maxmed_onstartup_value = BGP_MAXMED_VALUE_DEFAULT;
-
-	bgp_maxmed_update(bgp);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_maxmed_onstartup_unset(bgp), NULL);
 }
 
 static int bgp_global_update_delay_config_vty(struct vty *vty,

@@ -12,10 +12,12 @@
 
 #include <zebra.h>
 
+#include "frrevent.h"
 #include "linklist.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_addpath.h"
+#include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_zebra.h"
@@ -396,6 +398,54 @@ enum bgp_cfg_result bgp_instance_default_originate_setonly_unconditional_set(str
 enum bgp_cfg_result bgp_instance_default_originate_setonly_unconditional_unset(struct bgp *bgp)
 {
 	UNSET_FLAG(bgp->flags, BGP_FLAG_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL);
+	return BGP_CFG_OK;
+}
+
+/* The fields of max-med, then max-med is worked out anew, in this order. */
+
+enum bgp_cfg_result bgp_instance_maxmed_admin_set(struct bgp *bgp, const uint32_t *value)
+{
+	bgp->v_maxmed_admin = 1;
+	bgp->maxmed_admin_value = value ? *value : BGP_MAXMED_VALUE_DEFAULT;
+
+	bgp_maxmed_update(bgp);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_maxmed_admin_unset(struct bgp *bgp)
+{
+	bgp->v_maxmed_admin = BGP_MAXMED_ADMIN_UNCONFIGURED;
+	bgp->maxmed_admin_value = BGP_MAXMED_VALUE_DEFAULT;
+	bgp_maxmed_update(bgp);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_maxmed_onstartup_set(struct bgp *bgp, uint32_t period,
+						      const uint32_t *value)
+{
+	bgp->v_maxmed_onstartup = period;
+	bgp->maxmed_onstartup_value = value ? *value : BGP_MAXMED_VALUE_DEFAULT;
+
+	bgp_maxmed_update(bgp);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_maxmed_onstartup_unset(struct bgp *bgp)
+{
+	/* Cancel max-med onstartup if its on */
+	if (event_is_scheduled(bgp->t_maxmed_onstartup)) {
+		event_cancel(&bgp->t_maxmed_onstartup);
+		bgp->maxmed_onstartup_over = 1;
+	}
+
+	bgp->v_maxmed_onstartup = BGP_MAXMED_ONSTARTUP_UNCONFIGURED;
+	bgp->maxmed_onstartup_value = BGP_MAXMED_VALUE_DEFAULT;
+
+	bgp_maxmed_update(bgp);
+
 	return BGP_CFG_OK;
 }
 

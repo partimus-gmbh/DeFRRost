@@ -175,6 +175,30 @@ extern enum bgp_cfg_result bgp_instance_default_originate_setonly_unconditional_
 extern enum bgp_cfg_result
 bgp_instance_default_originate_setonly_unconditional_unset(struct bgp *bgp);
 
+/* CLI: bgp max-med administrative  */
+/* CLI: bgp max-med administrative (0-4294967295) */
+/*
+ * value: the MED to advertise, NULL for the default one. Every setter of
+ * max-med stores its fields and then lets max-med be worked out anew
+ * (bgp_maxmed_update), also when nothing changed.
+ */
+extern enum bgp_cfg_result bgp_instance_maxmed_admin_set(struct bgp *bgp, const uint32_t *value);
+
+/* CLI: no bgp max-med administrative [(0-4294967295)] */
+extern enum bgp_cfg_result bgp_instance_maxmed_admin_unset(struct bgp *bgp);
+
+/* CLI: bgp max-med on-startup (5-86400) [(0-4294967295)] */
+/*
+ * period: seconds. value: the MED to advertise, NULL for the default one.
+ * The timer of max-med on startup is neither started nor changed.
+ */
+extern enum bgp_cfg_result bgp_instance_maxmed_onstartup_set(struct bgp *bgp, uint32_t period,
+							     const uint32_t *value);
+
+/* CLI: no bgp max-med on-startup [(5-86400) [(0-4294967295)]] */
+/* A waiting timer of max-med on startup is cancelled, and it is over then. */
+extern enum bgp_cfg_result bgp_instance_maxmed_onstartup_unset(struct bgp *bgp);
+
 /*
  * Restart, best path selection, capabilities and shutdown of an instance:
  * graceful restart notes, long-lived stale time, the remaining bestpath
