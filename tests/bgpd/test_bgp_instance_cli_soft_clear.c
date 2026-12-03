@@ -632,7 +632,7 @@ static void cluster_id_internal_peer_case(const struct instance *in, const struc
  * messages are the calls that come behind a text: the text of the last
  * clear of an address family is there at the message that follows it.
  */
-static void zebra_case(const struct instance *in, const struct command *command,
+static void zebra_case(const struct instance *in, const struct command *command, bool set,
 		       bool peer_restarts, int answer, const char *const *texts, const char *name)
 {
 	static const char *const calls[] = { "first call", "second call" };
@@ -642,10 +642,12 @@ static void zebra_case(const struct instance *in, const struct command *command,
 	 * families of nine messages each.
 	 */
 	static const char order[] = "cczzzzzzzzzczzzzzzzzzzzzzzzzzzzzzzzzzzz";
-	struct held start = start_held(in->bgp, false);
+	struct held start = start_held(in->bgp, set);
 	struct held kept = held_of(in->bgp);
 	struct held want;
 	struct peer saved[2] = { *in->peer[0], *in->peer[1] };
+	/* a command that finds its value in place walks nothing */
+	const char *first = command->clears[set] ? order : "";
 	int call, i;
 
 	start.zebra_gr = peer_restarts ? ZEBRA_GR_DISABLE : ZEBRA_GR_ENABLE;
@@ -659,7 +661,7 @@ static void zebra_case(const struct instance *in, const struct command *command,
 	due_texts = texts ? in->n_clears : 0;
 	for (call = 0; call < 2; call++) {
 		probe_call(calls[call]);
-		give(in, command->line, &want, call == 0 ? order : "", command->stype,
+		give(in, command->line, &want, call == 0 ? first : "", command->stype,
 		     !peer_restarts, NULL);
 	}
 	due_text = NULL;
@@ -787,13 +789,16 @@ void instance_cli_cases_soft_clear(struct bgp *bgp, struct bgp *red)
 	/*
 	 * Every command once more while the clear of a peer fails, so that
 	 * each handler's own output is the one that has to print in time.
+	 * Zebra was told that BGP restarts gracefully, so the walk of every
+	 * address family ends with a message: calls follow each text, the
+	 * last one of the command included.
 	 */
 	for (a = 0; a < array_size(answers); a++)
 		for (i = 0; i < array_size(commands); i++)
 			for (set = 0; set < 2; set++) {
-				snprintfrr(name, sizeof(name), "%s, %s", commands[i].line,
-					   answers[a].says);
-				clear_case(def, &commands[i], set, answers[a].answer,
+				snprintfrr(name, sizeof(name), "%s, %s, %s", commands[i].line,
+					   answers[a].says, set ? "all set" : "all clear");
+				zebra_case(def, &commands[i], set, false, answers[a].answer,
 					   answers[a].texts, name);
 			}
 
@@ -809,11 +814,8 @@ void instance_cli_cases_soft_clear(struct bgp *bgp, struct bgp *red)
 
 	for (d = 0; d < array_size(directions); d++)
 		for (restarts = 0; restarts < 2; restarts++)
-			zebra_case(def, directions[d], restarts, 0, NULL, directions[d]->line);
-	for (a = 0; a < array_size(answers); a++) {
-		snprintfrr(name, sizeof(name), "%s, %s", clears_in.line, answers[a].says);
-		zebra_case(def, &clears_in, false, answers[a].answer, answers[a].texts, name);
-	}
+			zebra_case(def, directions[d], false, restarts, 0, NULL,
+				   directions[d]->line);
 
 	def->peer[1]->afc[AFI_IP6][SAFI_UNICAST] = kept_afc;
 	assert(probe_setup(vrf->enter, "no neighbor 192.0.2.7") == CMD_SUCCESS);

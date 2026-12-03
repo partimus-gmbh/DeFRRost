@@ -55,11 +55,14 @@ for instance in INSTANCES:
         for start in STARTS:
             TestBgpInstanceCliSoftClear.okfail("%s%s, %s" % (command, instance, start))
 
-# Every command once more while the clear of a peer fails.
+# Every command once more while the clear of a peer fails, with the
+# messages to zebra behind each text.
 for answer in ANSWERS:
     for command in COMMANDS:
         for start in STARTS:
-            TestBgpInstanceCliSoftClear.okfail("%s, %s, %s" % (command, answer, start))
+            TestBgpInstanceCliSoftClear.okfail(
+                "%s, %s, %s, %s" % (command, answer, start, ZEBRA[0])
+            )
 
 # Numbers that the parser takes and the command refuses.
 for start in STARTS:
@@ -76,7 +79,3 @@ TestBgpInstanceCliSoftClear.okfail(
 for command in DIRECTIONS:
     for zebra in ZEBRA:
         TestBgpInstanceCliSoftClear.okfail("%s, %s" % (command, zebra))
-
-# The messages to zebra behind the texts of clears that fail.
-for answer in ANSWERS:
-    TestBgpInstanceCliSoftClear.okfail("%s, %s, %s" % (DIRECTIONS[0], answer, ZEBRA[0]))
