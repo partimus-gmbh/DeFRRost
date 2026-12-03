@@ -694,3 +694,83 @@ enum bgp_cfg_result bgp_instance_llgr_stale_time_unset(struct bgp *bgp)
 	bgp_instance_capability_to_peers(bgp, CAPABILITY_CODE_LLGR, CAPABILITY_ACTION_UNSET);
 	return BGP_CFG_OK;
 }
+
+/* A flag, then the best paths of the instance are calculated anew. */
+
+enum bgp_cfg_result bgp_instance_bestpath_aigp_set(struct bgp *bgp)
+{
+	SET_FLAG(bgp->flags, BGP_FLAG_COMPARE_AIGP);
+	bgp_recalculate_all_bestpaths(bgp);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_bestpath_aigp_unset(struct bgp *bgp)
+{
+	UNSET_FLAG(bgp->flags, BGP_FLAG_COMPARE_AIGP);
+	bgp_recalculate_all_bestpaths(bgp);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_bestpath_use_imported_attrs_set(struct bgp *bgp)
+{
+	if (!CHECK_FLAG(bgp->flags, BGP_FLAG_BESTPATH_USE_IMPORTED_ATTRS)) {
+		SET_FLAG(bgp->flags, BGP_FLAG_BESTPATH_USE_IMPORTED_ATTRS);
+		bgp_recalculate_all_bestpaths(bgp);
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_bestpath_use_imported_attrs_unset(struct bgp *bgp)
+{
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_BESTPATH_USE_IMPORTED_ATTRS)) {
+		UNSET_FLAG(bgp->flags, BGP_FLAG_BESTPATH_USE_IMPORTED_ATTRS);
+		bgp_recalculate_all_bestpaths(bgp);
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_bestpath_prefer_mpls_over_srv6_set(struct bgp *bgp)
+{
+	if (!CHECK_FLAG(bgp->flags, BGP_FLAG_BESTPATH_PREFER_MPLS_OVER_SRV6)) {
+		SET_FLAG(bgp->flags, BGP_FLAG_BESTPATH_PREFER_MPLS_OVER_SRV6);
+		bgp_recalculate_all_bestpaths(bgp);
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_bestpath_prefer_mpls_over_srv6_unset(struct bgp *bgp)
+{
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_BESTPATH_PREFER_MPLS_OVER_SRV6)) {
+		UNSET_FLAG(bgp->flags, BGP_FLAG_BESTPATH_PREFER_MPLS_OVER_SRV6);
+		bgp_recalculate_all_bestpaths(bgp);
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_bestpath_med_set(struct bgp *bgp, bool confed,
+						  bool missing_as_worst)
+{
+	if (confed)
+		SET_FLAG(bgp->flags, BGP_FLAG_MED_CONFED);
+	if (missing_as_worst)
+		SET_FLAG(bgp->flags, BGP_FLAG_MED_MISSING_AS_WORST);
+
+	bgp_recalculate_all_bestpaths(bgp);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_bestpath_med_unset(struct bgp *bgp, bool confed,
+						    bool missing_as_worst)
+{
+	if (confed)
+		UNSET_FLAG(bgp->flags, BGP_FLAG_MED_CONFED);
+	if (missing_as_worst)
+		UNSET_FLAG(bgp->flags, BGP_FLAG_MED_MISSING_AS_WORST);
+
+	bgp_recalculate_all_bestpaths(bgp);
+	return BGP_CFG_OK;
+}

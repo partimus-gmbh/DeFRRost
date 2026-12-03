@@ -313,4 +313,31 @@ extern enum bgp_cfg_result bgp_instance_gr_notification_unset(struct bgp *bgp);
 extern enum bgp_cfg_result bgp_instance_llgr_stale_time_set(struct bgp *bgp, uint32_t stale_time);
 extern enum bgp_cfg_result bgp_instance_llgr_stale_time_unset(struct bgp *bgp);
 
+/* CLI: [no$no] bgp bestpath aigp */
+/* Both run the best paths of the instance, whether the flag changed or not. */
+extern enum bgp_cfg_result bgp_instance_bestpath_aigp_set(struct bgp *bgp);
+extern enum bgp_cfg_result bgp_instance_bestpath_aigp_unset(struct bgp *bgp);
+
+/* CLI: [no$no] bgp bestpath use-imported-attributes */
+/* The best path run happens only when the flag changes. */
+extern enum bgp_cfg_result bgp_instance_bestpath_use_imported_attrs_set(struct bgp *bgp);
+extern enum bgp_cfg_result bgp_instance_bestpath_use_imported_attrs_unset(struct bgp *bgp);
+
+/* CLI: [no$no] bgp bestpath prefer-mpls-over-srv6 */
+/* The best path run happens only when the flag changes. */
+extern enum bgp_cfg_result bgp_instance_bestpath_prefer_mpls_over_srv6_set(struct bgp *bgp);
+extern enum bgp_cfg_result bgp_instance_bestpath_prefer_mpls_over_srv6_unset(struct bgp *bgp);
+
+/* CLI: bgp bestpath med <confed [missing-as-worst]|missing-as-worst [confed]> */
+/* CLI: no bgp bestpath med <confed [missing-as-worst]|missing-as-worst [confed]> */
+/*
+ * confed, missing_as_worst: the keyword was given. Each form writes the
+ * flags of the keywords it was given and leaves the other, and then runs
+ * the best paths of the instance, whether a flag changed or not.
+ */
+extern enum bgp_cfg_result bgp_instance_bestpath_med_set(struct bgp *bgp, bool confed,
+							 bool missing_as_worst);
+extern enum bgp_cfg_result bgp_instance_bestpath_med_unset(struct bgp *bgp, bool confed,
+							   bool missing_as_worst);
+
 #endif /* _FRR_BGP_INSTANCE_CFG_H */

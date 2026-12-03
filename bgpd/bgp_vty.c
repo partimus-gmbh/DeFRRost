@@ -4339,15 +4339,14 @@ DEFPY (bgp_bestpath_aigp,
        "Evaluate the AIGP attribute during the best path selection process\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	enum bgp_cfg_result ret;
 
 	if (no)
-		UNSET_FLAG(bgp->flags, BGP_FLAG_COMPARE_AIGP);
+		ret = bgp_instance_bestpath_aigp_unset(bgp);
 	else
-		SET_FLAG(bgp->flags, BGP_FLAG_COMPARE_AIGP);
+		ret = bgp_instance_bestpath_aigp_set(bgp);
 
-	bgp_recalculate_all_bestpaths(bgp);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 /* "bgp bestpath compare-routerid" configuration.  */
@@ -4414,20 +4413,14 @@ DEFPY (bgp_bestpath_use_imported_attrs,
        "Use imported path's attributes for bestpath comparison\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	enum bgp_cfg_result ret;
 
-	if (no) {
-		if (CHECK_FLAG(bgp->flags, BGP_FLAG_BESTPATH_USE_IMPORTED_ATTRS)) {
-			UNSET_FLAG(bgp->flags, BGP_FLAG_BESTPATH_USE_IMPORTED_ATTRS);
-			bgp_recalculate_all_bestpaths(bgp);
-		}
-	} else {
-		if (!CHECK_FLAG(bgp->flags, BGP_FLAG_BESTPATH_USE_IMPORTED_ATTRS)) {
-			SET_FLAG(bgp->flags, BGP_FLAG_BESTPATH_USE_IMPORTED_ATTRS);
-			bgp_recalculate_all_bestpaths(bgp);
-		}
-	}
+	if (no)
+		ret = bgp_instance_bestpath_use_imported_attrs_unset(bgp);
+	else
+		ret = bgp_instance_bestpath_use_imported_attrs_set(bgp);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 DEFPY (bgp_bestpath_prefer_mpls_over_srv6,
@@ -4439,20 +4432,14 @@ DEFPY (bgp_bestpath_prefer_mpls_over_srv6,
        "Prefer the MPLS path over the SRv6 path\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	enum bgp_cfg_result ret;
 
-	if (no) {
-		if (CHECK_FLAG(bgp->flags, BGP_FLAG_BESTPATH_PREFER_MPLS_OVER_SRV6)) {
-			UNSET_FLAG(bgp->flags, BGP_FLAG_BESTPATH_PREFER_MPLS_OVER_SRV6);
-			bgp_recalculate_all_bestpaths(bgp);
-		}
-	} else {
-		if (!CHECK_FLAG(bgp->flags, BGP_FLAG_BESTPATH_PREFER_MPLS_OVER_SRV6)) {
-			SET_FLAG(bgp->flags, BGP_FLAG_BESTPATH_PREFER_MPLS_OVER_SRV6);
-			bgp_recalculate_all_bestpaths(bgp);
-		}
-	}
+	if (no)
+		ret = bgp_instance_bestpath_prefer_mpls_over_srv6_unset(bgp);
+	else
+		ret = bgp_instance_bestpath_prefer_mpls_over_srv6_set(bgp);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 /* "bgp bestpath as-path confed" configuration.  */
@@ -4588,15 +4575,14 @@ DEFUN (bgp_bestpath_med,
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 
 	int idx = 0;
-	if (argv_find(argv, argc, "confed", &idx))
-		SET_FLAG(bgp->flags, BGP_FLAG_MED_CONFED);
+	bool confed = argv_find(argv, argc, "confed", &idx);
+	bool missing_as_worst;
+
 	idx = 0;
-	if (argv_find(argv, argc, "missing-as-worst", &idx))
-		SET_FLAG(bgp->flags, BGP_FLAG_MED_MISSING_AS_WORST);
+	missing_as_worst = argv_find(argv, argc, "missing-as-worst", &idx);
 
-	bgp_recalculate_all_bestpaths(bgp);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_bestpath_med_set(bgp, confed, missing_as_worst),
+				  NULL);
 }
 
 DEFUN (no_bgp_bestpath_med,
@@ -4614,15 +4600,15 @@ DEFUN (no_bgp_bestpath_med,
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 
 	int idx = 0;
-	if (argv_find(argv, argc, "confed", &idx))
-		UNSET_FLAG(bgp->flags, BGP_FLAG_MED_CONFED);
+	bool confed = argv_find(argv, argc, "confed", &idx);
+	bool missing_as_worst;
+
 	idx = 0;
-	if (argv_find(argv, argc, "missing-as-worst", &idx))
-		UNSET_FLAG(bgp->flags, BGP_FLAG_MED_MISSING_AS_WORST);
+	missing_as_worst = argv_find(argv, argc, "missing-as-worst", &idx);
 
-	bgp_recalculate_all_bestpaths(bgp);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty,
+				  bgp_instance_bestpath_med_unset(bgp, confed, missing_as_worst),
+				  NULL);
 }
 
 /* "bgp bestpath bandwidth" configuration. */
