@@ -55,8 +55,13 @@ for instance in INSTANCES:
         for start in STARTS:
             TestBgpInstanceCliSoftClear.okfail("%s%s, %s" % (command, instance, start))
 
-# Every command once more while the clear of a peer fails, with the
-# messages to zebra behind each text.
+# Every command once more while the clear of a peer fails.
+for answer in ANSWERS:
+    for command in COMMANDS:
+        for start in STARTS:
+            TestBgpInstanceCliSoftClear.okfail("%s, %s, %s" % (command, answer, start))
+
+# The same with the messages to zebra behind each text.
 for answer in ANSWERS:
     for command in COMMANDS:
         for start in STARTS:

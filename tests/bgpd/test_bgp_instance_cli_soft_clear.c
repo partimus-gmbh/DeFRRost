@@ -788,10 +788,23 @@ void instance_cli_cases_soft_clear(struct bgp *bgp, struct bgp *red)
 
 	/*
 	 * Every command once more while the clear of a peer fails, so that
-	 * each handler's own output is the one that has to print in time.
-	 * Zebra was told that BGP restarts gracefully, so the walk of every
-	 * address family ends with a message: calls follow each text, the
-	 * last one of the command included.
+	 * each handler's own output is the one that has to print in time:
+	 * first with nothing to tell zebra, so that the clears are the only
+	 * calls.
+	 */
+	for (a = 0; a < array_size(answers); a++)
+		for (i = 0; i < array_size(commands); i++)
+			for (set = 0; set < 2; set++) {
+				snprintfrr(name, sizeof(name), "%s, %s", commands[i].line,
+					   answers[a].says);
+				clear_case(def, &commands[i], set, answers[a].answer,
+					   answers[a].texts, name);
+			}
+
+	/*
+	 * And with zebra told that BGP restarts gracefully, so the walk of
+	 * every address family ends with a message: calls follow each text,
+	 * the last one of the command included.
 	 */
 	for (a = 0; a < array_size(answers); a++)
 		for (i = 0; i < array_size(commands); i++)
