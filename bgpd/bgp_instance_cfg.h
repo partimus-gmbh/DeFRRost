@@ -146,4 +146,17 @@ extern enum bgp_cfg_result bgp_instance_reject_as_sets_set(struct bgp *bgp);
 /* CLI: no bgp reject-as-sets */
 extern enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp);
 
+/*
+ * Identity and advertisement of an instance: local MAC, router-id,
+ * community aliases, no-rib, confederation, max-med, advertisement delay
+ * and the knobs next to them.
+ */
+
+/*
+ * Restart, best path selection, capabilities and shutdown of an instance:
+ * graceful restart notes, long-lived stale time, the remaining bestpath
+ * knobs, default capabilities, import-check, shutdown, MPLS on an
+ * interface.
+ */
+
 #endif /* _FRR_BGP_INSTANCE_CFG_H */

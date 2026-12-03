@@ -336,3 +336,16 @@ enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp)
 
 	return BGP_CFG_OK;
 }
+
+/*
+ * Identity and advertisement of an instance: local MAC, router-id,
+ * community aliases, no-rib, confederation, max-med, advertisement delay
+ * and the knobs next to them.
+ */
+
+/*
+ * Restart, best path selection, capabilities and shutdown of an instance:
+ * graceful restart notes, long-lived stale time, the remaining bestpath
+ * knobs, default capabilities, import-check, shutdown, MPLS on an
+ * interface.
+ */
