@@ -99,10 +99,12 @@ void rules_list_shape_of(const struct list *list, struct rules_list_shape *shape
 /*
  * Compare list with what it was: the object first, and then the nodes it
  * had, each at the address it had. No pointer that the check left behind
- * is followed. The object and the nodes are read where they were, so a
- * check that freed one of them ends the program through the sanitizer of
- * the test build and not through the line of its case. False: the list
- * is another, and nothing about it can be relied on.
+ * is followed. The object and the nodes are read where they were: the
+ * limit of this comparison is a check that frees the list or a node. A
+ * freed object that is read here can end the program before the case is
+ * printed, and one that is not read (the comparison stops at the first
+ * difference) shows as a change. False: the list is another, and nothing
+ * about it can be relied on.
  */
 bool rules_list_due(const char *what, const struct list *list, const struct rules_list_shape *want)
 {
@@ -174,11 +176,12 @@ static void adapter_case(const char *name, bool deterministic_med, bool in_use,
 	rules_due("a peer being changed", memcmp(peers, peers_before, sizeof(peers)) != 0, false);
 	/*
 	 * The list the check walks: the same object, nodes, links and
-	 * members, read through the pointer from before the check. The
-	 * result is printed before anything of the list is touched again.
+	 * members, read through the pointer from before the check, and
+	 * not read at all when the instance has another list. Nothing of
+	 * the list is touched after that comparison when it found a change.
 	 */
 	rules_due("the instance having another list", bgp.peer != list, false);
-	list_kept = rules_list_due("the list of peers", list, &list_before);
+	list_kept = bgp.peer == list && rules_list_due("the list of peers", list, &list_before);
 	rules_end();
 	if (list_kept)
 		list_delete(&list);
