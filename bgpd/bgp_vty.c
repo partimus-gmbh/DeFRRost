@@ -22711,28 +22711,20 @@ DEFPY(mpls_bgp_forwarding, mpls_bgp_forwarding_cmd,
       NO_STR MPLS_STR BGP_STR
       "Enable MPLS forwarding for eBGP directly connected peers\n")
 {
-	bool check;
-	struct bgp_interface *iifp;
+	enum bgp_cfg_result ret;
 
 	VTY_DECLVAR_CONTEXT(interface, ifp);
-	iifp = ifp->info;
-	if (!iifp) {
-		vty_out(vty, "Interface %s not available\n", ifp->name);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	check = CHECK_FLAG(iifp->flags, BGP_INTERFACE_MPLS_BGP_FORWARDING);
-	if (check != !no) {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+
+	ret = bgp_interface_bgp_data_check(ifp, &out);
+	if (ret == BGP_CFG_OK) {
 		if (no)
-			UNSET_FLAG(iifp->flags,
-				   BGP_INTERFACE_MPLS_BGP_FORWARDING);
+			ret = bgp_interface_mpls_bgp_forwarding_unset(ifp);
 		else
-			SET_FLAG(iifp->flags,
-				 BGP_INTERFACE_MPLS_BGP_FORWARDING);
-		/* trigger a nht update on eBGP sessions */
-		if (if_is_operative(ifp))
-			bgp_nht_ifp_up(ifp);
+			ret = bgp_interface_mpls_bgp_forwarding_set(ifp);
 	}
-	return CMD_SUCCESS;
+
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFPY(mpls_bgp_l3vpn_multi_domain_switching,
@@ -22741,27 +22733,20 @@ DEFPY(mpls_bgp_l3vpn_multi_domain_switching,
       NO_STR MPLS_STR BGP_STR
       "Bind a local MPLS label to incoming L3VPN updates\n")
 {
-	bool check;
-	struct bgp_interface *iifp;
+	enum bgp_cfg_result ret;
 
 	VTY_DECLVAR_CONTEXT(interface, ifp);
-	iifp = ifp->info;
-	if (!iifp) {
-		vty_out(vty, "Interface %s not available\n", ifp->name);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	check = CHECK_FLAG(iifp->flags, BGP_INTERFACE_MPLS_L3VPN_SWITCHING);
-	if (check == !no)
-		return CMD_SUCCESS;
-	if (no)
-		UNSET_FLAG(iifp->flags, BGP_INTERFACE_MPLS_L3VPN_SWITCHING);
-	else
-		SET_FLAG(iifp->flags, BGP_INTERFACE_MPLS_L3VPN_SWITCHING);
-	/* trigger a nht update on eBGP sessions */
-	if (if_is_operative(ifp))
-		bgp_nht_ifp_up(ifp);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 
-	return CMD_SUCCESS;
+	ret = bgp_interface_bgp_data_check(ifp, &out);
+	if (ret == BGP_CFG_OK) {
+		if (no)
+			ret = bgp_interface_l3vpn_multi_domain_switching_unset(ifp);
+		else
+			ret = bgp_interface_l3vpn_multi_domain_switching_set(ifp);
+	}
+
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFPY (bgp_inq_limit,

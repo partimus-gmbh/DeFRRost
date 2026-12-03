@@ -13,6 +13,7 @@
 
 #include <zebra.h>
 
+#include "if.h"
 #include "printfrr.h"
 
 #include "bgpd/bgpd.h"
@@ -138,6 +139,47 @@ static void community_alias_check_case(const char *community, enum bgp_cfg_resul
 	rules_end();
 }
 
+/* The rule of the BGP data of an interface. */
+static void interface_rule_case(const char *name, bool has_data, const char *ifname,
+				enum bgp_cfg_result want, const char *text)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+
+	rules_begin(name);
+	rules_due("the result", bgp_interface_bgp_data_rule(has_data, ifname, &out), want);
+	rules_text_due(&out, text);
+	rules_end();
+}
+
+/*
+ * Its adapter on an interface with BGP data or without. Neither the
+ * interface nor its BGP data changes.
+ */
+static void interface_check_case(const char *name, bool has_data, enum bgp_cfg_result want,
+				 const char *text)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp_interface data = { .flags = BGP_INTERFACE_MPLS_BGP_FORWARDING };
+	struct bgp_interface data_before = data;
+	/* static: the structure is large */
+	static struct interface ifp, ifp_before;
+
+	rules_begin(name);
+	memset(&ifp, 0, sizeof(ifp));
+	strlcpy(ifp.name, "eth7", sizeof(ifp.name));
+	ifp.flags = IFF_UP;
+	ifp.info = has_data ? &data : NULL;
+	memcpy(&ifp_before, &ifp, sizeof(ifp));
+
+	rules_due("the result", bgp_interface_bgp_data_check(&ifp, &out), want);
+	rules_text_due(&out, text);
+	rules_due("the interface being changed", memcmp(&ifp, &ifp_before, sizeof(ifp)) != 0,
+		  false);
+	rules_due("the BGP data of the interface being changed", data.flags != data_before.flags,
+		  false);
+	rules_end();
+}
+
 void instance_cfg_rules_cases_process(void)
 {
 	static const struct {
@@ -181,4 +223,14 @@ void instance_cfg_rules_cases_process(void)
 	community_alias_check_case("no-export", BGP_CFG_OK, NULL);
 	community_alias_check_case("foo", BGP_CFG_WARNED, INVALID);
 	community_alias_check_case("65000:1:1:1", BGP_CFG_WARNED, INVALID);
+
+	interface_rule_case("interface BGP data rule: it has its data", true, "eth7", BGP_CFG_OK,
+			    NULL);
+	interface_rule_case("interface BGP data rule: it has none", false, "eth7", BGP_CFG_REFUSED,
+			    "Interface eth7 not available\n");
+	interface_rule_case("interface BGP data rule: it has none, another name", false, "swp1",
+			    BGP_CFG_REFUSED, "Interface swp1 not available\n");
+	interface_check_case("interface BGP data check: it has its data", true, BGP_CFG_OK, NULL);
+	interface_check_case("interface BGP data check: it has none", false, BGP_CFG_REFUSED,
+			     "Interface eth7 not available\n");
 }

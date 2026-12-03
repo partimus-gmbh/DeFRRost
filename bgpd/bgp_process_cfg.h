@@ -19,6 +19,7 @@
 #ifndef _FRR_BGP_PROCESS_CFG_H
 #define _FRR_BGP_PROCESS_CFG_H
 
+#include "if.h"
 #include "prefix.h"
 #include "vxlan.h"
 
@@ -133,6 +134,32 @@ extern enum bgp_cfg_result bgp_process_advertisement_delay_set(uint16_t delay);
  * bgp_start_routeadv() is called for it, before the next instance.
  */
 extern enum bgp_cfg_result bgp_process_advertisement_delay_unset(void);
+
+/* CLI: [no$no] mpls bgp forwarding */
+/* CLI: [no$no] mpls bgp l3vpn-multi-domain-switching */
+/*
+ * Both commands write a flag of the BGP data of an interface, which bgpd
+ * gives an interface when it makes it.
+ *
+ * has_data: the interface has its BGP data. name: the name of the
+ * interface, for the text.
+ */
+extern enum bgp_cfg_result bgp_interface_bgp_data_rule(bool has_data, const char *name,
+						       struct bgp_cfg_out *out);
+/* The check of both commands, in both forms. */
+extern enum bgp_cfg_result bgp_interface_bgp_data_check(const struct interface *ifp,
+							struct bgp_cfg_out *out);
+/*
+ * ifp: an interface for which the check answered BGP_CFG_OK.
+ *
+ * Where the flag is as the setter wants it: nothing. Else the flag, and
+ * then, only for an interface that if_is_operative() calls operative,
+ * bgp_nht_ifp_up() for the interface.
+ */
+extern enum bgp_cfg_result bgp_interface_mpls_bgp_forwarding_set(struct interface *ifp);
+extern enum bgp_cfg_result bgp_interface_mpls_bgp_forwarding_unset(struct interface *ifp);
+extern enum bgp_cfg_result bgp_interface_l3vpn_multi_domain_switching_set(struct interface *ifp);
+extern enum bgp_cfg_result bgp_interface_l3vpn_multi_domain_switching_unset(struct interface *ifp);
 
 /*
  * Graceful restart and graceful shutdown as given outside an instance:

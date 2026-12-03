@@ -16,6 +16,7 @@
 #include "vrf.h"
 
 #include "frrevent.h"
+#include "if.h"
 #include "ipaddr.h"
 #include "linklist.h"
 #include "prefix.h"
@@ -31,6 +32,7 @@
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_process_cfg.h"
 
 /*
@@ -243,6 +245,75 @@ enum bgp_cfg_result bgp_process_advertisement_delay_unset(void)
 			bgp->advertisement_delay_over = 0;
 		}
 	}
+
+	return BGP_CFG_OK;
+}
+
+/* The BGP knobs of an interface. */
+
+enum bgp_cfg_result bgp_interface_bgp_data_rule(bool has_data, const char *name,
+						struct bgp_cfg_out *out)
+{
+	if (!has_data) {
+		bgp_cfg_out_add(out, "Interface %s not available\n", name);
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_interface_bgp_data_check(const struct interface *ifp,
+						 struct bgp_cfg_out *out)
+{
+	return bgp_interface_bgp_data_rule(ifp->info != NULL, ifp->name, out);
+}
+
+/*
+ * The flag of the BGP data of the interface as `set` says. Where that
+ * changes the flag, an interface that is operative gets its next hop
+ * update.
+ */
+static void bgp_interface_flag_write(struct interface *ifp, uint32_t flag, bool set)
+{
+	struct bgp_interface *iifp = ifp->info;
+	bool check;
+
+	check = CHECK_FLAG(iifp->flags, flag);
+	if (check == set)
+		return;
+	if (set)
+		SET_FLAG(iifp->flags, flag);
+	else
+		UNSET_FLAG(iifp->flags, flag);
+	/* trigger a nht update on eBGP sessions */
+	if (if_is_operative(ifp))
+		bgp_nht_ifp_up(ifp);
+}
+
+enum bgp_cfg_result bgp_interface_mpls_bgp_forwarding_set(struct interface *ifp)
+{
+	bgp_interface_flag_write(ifp, BGP_INTERFACE_MPLS_BGP_FORWARDING, true);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_interface_mpls_bgp_forwarding_unset(struct interface *ifp)
+{
+	bgp_interface_flag_write(ifp, BGP_INTERFACE_MPLS_BGP_FORWARDING, false);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_interface_l3vpn_multi_domain_switching_set(struct interface *ifp)
+{
+	bgp_interface_flag_write(ifp, BGP_INTERFACE_MPLS_L3VPN_SWITCHING, true);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_interface_l3vpn_multi_domain_switching_unset(struct interface *ifp)
+{
+	bgp_interface_flag_write(ifp, BGP_INTERFACE_MPLS_L3VPN_SWITCHING, false);
 
 	return BGP_CFG_OK;
 }
