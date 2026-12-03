@@ -24,3 +24,9 @@
  * they write the state of the process and then walk every instance. The
  * forms of one instance are in bgp_instance_cfg.c.
  */
+
+/*
+ * Update delay and the router advertisements for IPv6 as given outside an
+ * instance: they write the state of the process and then walk every
+ * instance. The forms of one instance are in bgp_instance_cfg.c.
+ */
