@@ -449,6 +449,30 @@ enum bgp_cfg_result bgp_instance_maxmed_onstartup_unset(struct bgp *bgp)
 	return BGP_CFG_OK;
 }
 
+/* The confederation: what bgpd.c does with it, which has no result. */
+
+enum bgp_cfg_result bgp_instance_confederation_id_set(struct bgp *bgp, as_t as, const char *as_str)
+{
+	bgp_confederation_id_set(bgp, as, as_str);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_confederation_peer_set(struct bgp *bgp, as_t as,
+							const char *as_str)
+{
+	bgp_confederation_peers_add(bgp, as, as_str);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_confederation_peer_unset(struct bgp *bgp, as_t as)
+{
+	bgp_confederation_peers_remove(bgp, as);
+
+	return BGP_CFG_OK;
+}
+
 /*
  * Restart, best path selection, capabilities and shutdown of an instance:
  * graceful restart notes, long-lived stale time, the remaining bestpath

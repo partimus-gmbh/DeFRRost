@@ -199,6 +199,26 @@ extern enum bgp_cfg_result bgp_instance_maxmed_onstartup_set(struct bgp *bgp, ui
 /* A waiting timer of max-med on startup is cancelled, and it is over then. */
 extern enum bgp_cfg_result bgp_instance_maxmed_onstartup_unset(struct bgp *bgp);
 
+/* CLI: bgp confederation identifier ASNUM */
+/*
+ * as_str: the AS as it is written in the configuration (plain or dotted).
+ * AS 0 is ignored. The sessions that the change concerns are reset.
+ */
+extern enum bgp_cfg_result bgp_instance_confederation_id_set(struct bgp *bgp, as_t as,
+							     const char *as_str);
+
+/* CLI: bgp confederation peers ASNUM... */
+/*
+ * One member AS of the confederation. The classic command calls it once
+ * per AS of its line. A member that is there stays as it is written.
+ */
+extern enum bgp_cfg_result bgp_instance_confederation_peer_set(struct bgp *bgp, as_t as,
+							       const char *as_str);
+
+/* CLI: no bgp confederation peers ASNUM... */
+/* One member AS, as above. An AS that is no member is ignored. */
+extern enum bgp_cfg_result bgp_instance_confederation_peer_unset(struct bgp *bgp, as_t as);
+
 /*
  * Restart, best path selection, capabilities and shutdown of an instance:
  * graceful restart notes, long-lived stale time, the remaining bestpath

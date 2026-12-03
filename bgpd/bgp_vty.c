@@ -2271,9 +2271,9 @@ DEFUN (bgp_confederation_identifier,
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	bgp_confederation_id_set(bgp, as, argv[idx_number]->arg);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty,
+				  bgp_instance_confederation_id_set(bgp, as, argv[idx_number]->arg),
+				  NULL);
 }
 
 DEFUN (no_bgp_confederation_identifier,
@@ -2311,7 +2311,7 @@ DEFUN (bgp_confederation_peers,
 			continue;
 		}
 
-		bgp_confederation_peers_add(bgp, as, argv[i]->arg);
+		bgp_instance_confederation_peer_set(bgp, as, argv[i]->arg);
 	}
 	return CMD_SUCCESS;
 }
@@ -2336,7 +2336,7 @@ DEFUN (no_bgp_confederation_peers,
 				argv[i]->arg);
 			continue;
 		}
-		bgp_confederation_peers_remove(bgp, as);
+		bgp_instance_confederation_peer_unset(bgp, as);
 	}
 	return CMD_SUCCESS;
 }
