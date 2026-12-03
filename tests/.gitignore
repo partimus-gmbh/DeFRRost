@@ -11,6 +11,7 @@ frr_northbound*
 /bgpd/test_bgp_ls_attr
 /bgpd/test_bgp_pbr
 /bgpd/test_bgp_cfg_out
+/bgpd/test_bgp_instance_cli
 /bgpd/test_bgp_table
 /bgpd/test_bgp_vpn_cfg_rules
 /bgpd/test_capability

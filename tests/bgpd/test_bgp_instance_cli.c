@@ -1,0 +1,828 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * What the simplest commands of a BGP instance call out to, observed
+ * through the classic CLI: every command line is parsed and run by
+ * cmd_execute_command() in a session that entered the instance, as a vty
+ * session does it. Nothing here names a handler or a function behind one,
+ * so the program is the same before and after the code behind a command
+ * moves.
+ *
+ * Three functions the commands call are replaced by stand-ins (linker
+ * option --wrap, see tests/bgpd/subdir.am): the best path run over an
+ * instance, the timer message to zebra and the notification of a peer.
+ * While a command under test runs, a stand-in records the call and what
+ * the instance holds AT THE CALL, and does nothing else. Outside of that
+ * it passes the call on.
+ *
+ * Each case gives one command twice, in the default instance and in the
+ * instance of a VRF. After each of the two calls it compares the result
+ * code, the fields of `struct state` (the VRF of the instance and what the
+ * commands store), the number of calls of EVERY stand-in (none where none
+ * is due) and the same fields at each call. The peer walk is observed in
+ * the default instance with two peers, on the fields of `struct cause`.
+ * What is due is typed here, command by command, from what the commands
+ * did before any of them was touched. The VRF that is due and the session
+ * a notification is due for are the ones from before the command ran.
+ *
+ * All of it holds for the inputs given here and for no others: two
+ * starting states (every probed value clear, every probed value set), a
+ * default instance with two peers that never were up or that had a
+ * session, and a VRF instance without peers whose VRF has no ID yet. The
+ * fields of `struct cause` are compared in the cases of the peer walk only.
+ *
+ * Not seen here: a call of a function without a stand-in, what the three
+ * functions do when they run, any field outside the two structures, a
+ * write to a peer by a command that walks none, a dependency between two
+ * knobs that only a mixed starting state shows, and a handler that runs
+ * its code twice where the second run calls nothing (a plain flag or
+ * field, and `bgp deterministic-med`, whose second run finds the flag
+ * set).
+ */
+
+#include <zebra.h>
+
+#include "command.h"
+#include "debug.h"
+#include "filter.h"
+#include "frr_pthread.h"
+#include "linklist.h"
+#include "memory.h"
+#include "northbound.h"
+#include "plist.h"
+#include "printfrr.h"
+#include "privs.h"
+#include "vrf.h"
+#include "vty.h"
+
+#include "bgpd/bgpd.h"
+#include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_clist.h"
+#include "bgpd/bgp_dump.h"
+#include "bgpd/bgp_evpn_mh.h"
+#include "bgpd/bgp_filter.h"
+#include "bgpd/bgp_label.h"
+#include "bgpd/bgp_labelpool.h"
+#include "bgpd/bgp_network.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_vty.h"
+#include "bgpd/bgp_zebra.h"
+
+#include "tests/bgpd/test_bgp_instance_cli.h"
+
+struct zebra_privs_t bgpd_privs = {};
+struct event_loop *master;
+
+/* The most calls of one stand-in that a command's record keeps. */
+#define CALLS_MAX 4
+
+/* A reset cause no command of this program writes. */
+#define CAUSE_BEFORE 0xee
+
+/* A time of the reset cause while down that the clock never gives. */
+#define TIME_BEFORE ((time_t)-1)
+
+/* The flags of an instance that the commands under test write. */
+#define PROBED_FLAGS                                                                              \
+	(BGP_FLAG_SHOW_HOSTNAME | BGP_FLAG_SHOW_NEXTHOP_HOSTNAME |                                \
+	 BGP_FLAG_EBGP_REQUIRES_POLICY | BGP_FLAG_NO_FAST_EXT_FAILOVER |                          \
+	 BGP_FLAG_GR_DISABLE_EOR | BGP_FLAG_LOG_NEIGHBOR_CHANGES | BGP_FLAG_ALWAYS_COMPARE_MED |  \
+	 BGP_FLAG_ASPATH_CONFED | BGP_FLAG_ASPATH_IGNORE | BGP_FLAG_COMPARE_ROUTER_ID |           \
+	 BGP_FLAG_PEERTYPE_MULTIPATH_RELAX | BGP_FLAG_ASPATH_MULTIPATH_RELAX |                    \
+	 BGP_FLAG_MULTIPATH_RELAX_AS_SET | BGP_FLAG_DETERMINISTIC_MED)
+
+/*
+ * What the commands under test store in an instance, and its VRF, which
+ * none of them may change and which the message to zebra carries.
+ */
+struct state {
+	vrf_id_t vrf_id;
+	uint64_t flags;
+	uint16_t min_holdtime;
+	bool fast_convergence;
+	uint32_t rib_stale_time;
+	bool reject_as_sets;
+};
+
+/* What a peer holds about its last reset. */
+struct cause {
+	uint8_t last_reset;
+	uint8_t down_last_reset;
+	uint32_t reset_established;
+	/* the time of the reset cause while down is no longer TIME_BEFORE */
+	bool down_time_written;
+};
+
+static int failed;
+
+/* The two peers of the default instance, in the order of its peer list. */
+static struct peer *peers[2];
+
+/* One case: its name, the call it is at, and what was not as due. */
+static const char *case_call;
+static char case_bad[8192];
+
+static void due(const char *when, const char *what, uint64_t got, uint64_t want)
+{
+	char line[256];
+
+	if (got == want)
+		return;
+	snprintfrr(line, sizeof(line),
+		   "  %s, %s: %s is 0x%" PRIx64 " where 0x%" PRIx64 " was due\n", case_call, when,
+		   what, got, want);
+	strlcat(case_bad, line, sizeof(case_bad));
+}
+
+static void end_case(const char *name, const char *start)
+{
+	if (!case_bad[0]) {
+		printf("%s, %s: OK\n", name, start);
+	} else {
+		printf("%s, %s: failed\n%s", name, start, case_bad);
+		failed = 1;
+	}
+	/* a whole line at once: the log lines of the library come in between */
+	fflush(stdout);
+	case_bad[0] = '\0';
+}
+
+static struct state state_of(const struct bgp *bgp)
+{
+	struct state state = {
+		.vrf_id = bgp->vrf_id,
+		.flags = bgp->flags,
+		.min_holdtime = bgp->default_min_holdtime,
+		.fast_convergence = bgp->fast_convergence,
+		.rib_stale_time = bgp->rib_stale_time,
+		.reject_as_sets = bgp->reject_as_sets,
+	};
+
+	return state;
+}
+
+/*
+ * No case sets the VRF of an instance to another one. It is written back
+ * all the same, so that a command that changed it fails its own case and
+ * not the start of every case after it.
+ */
+static void state_to(struct bgp *bgp, const struct state *state)
+{
+	bgp->vrf_id = state->vrf_id;
+	bgp->flags = state->flags;
+	bgp->default_min_holdtime = state->min_holdtime;
+	bgp->fast_convergence = state->fast_convergence;
+	bgp->rib_stale_time = state->rib_stale_time;
+	bgp->reject_as_sets = state->reject_as_sets;
+}
+
+static void state_due(const char *when, const struct state *got, const struct state *want)
+{
+	due(when, "the VRF", got->vrf_id, want->vrf_id);
+	due(when, "the flags", got->flags, want->flags);
+	due(when, "the minimum holdtime", got->min_holdtime, want->min_holdtime);
+	due(when, "fast convergence", got->fast_convergence, want->fast_convergence);
+	due(when, "the rib stale time", got->rib_stale_time, want->rib_stale_time);
+	due(when, "reject-as-sets", got->reject_as_sets, want->reject_as_sets);
+}
+
+static struct cause cause_of(const struct peer *peer)
+{
+	struct cause cause = {
+		.last_reset = peer->last_reset,
+		.down_last_reset = peer->down_last_reset,
+		.reset_established = peer->reset_established,
+		.down_time_written = peer->down_resettime != TIME_BEFORE,
+	};
+
+	return cause;
+}
+
+static void cause_due(const char *when, const struct cause *got, const struct cause *want)
+{
+	due(when, "the reset cause", got->last_reset, want->last_reset);
+	due(when, "the reset cause while down", got->down_last_reset, want->down_last_reset);
+	due(when, "the session count of the reset cause", got->reset_established,
+	    want->reset_established);
+	due(when, "the time of the reset cause while down being written", got->down_time_written,
+	    want->down_time_written);
+}
+
+/* Whether a command under test runs: the stand-ins record and answer. */
+static bool armed;
+
+/* Stand-in for the best path run of an instance. */
+static struct {
+	int calls;
+	struct bgp *bgp[CALLS_MAX];
+	struct state state[CALLS_MAX];
+} recalc;
+
+void __wrap_bgp_recalculate_all_bestpaths(struct bgp *bgp)
+{
+	if (!armed) {
+		__real_bgp_recalculate_all_bestpaths(bgp);
+		return;
+	}
+	if (recalc.calls < CALLS_MAX) {
+		recalc.bgp[recalc.calls] = bgp;
+		recalc.state[recalc.calls] = state_of(bgp);
+	}
+	recalc.calls++;
+}
+
+/* Stand-in for the timer message to zebra, which answers as it is told. */
+static struct {
+	int answer;
+	int calls;
+	struct bgp *bgp[CALLS_MAX];
+	vrf_id_t vrf_id[CALLS_MAX];
+	struct state state[CALLS_MAX];
+} zebra;
+
+int __wrap_bgp_zebra_stale_timer_update(struct bgp *bgp)
+{
+	if (!armed)
+		return __real_bgp_zebra_stale_timer_update(bgp);
+	if (zebra.calls < CALLS_MAX) {
+		zebra.bgp[zebra.calls] = bgp;
+		zebra.vrf_id[zebra.calls] = bgp->vrf_id;
+		zebra.state[zebra.calls] = state_of(bgp);
+	}
+	zebra.calls++;
+	return zebra.answer;
+}
+
+/*
+ * Stand-in for the notification of a peer about a changed configuration.
+ * It answers per call as it is told: the function itself says true after
+ * it notified a session in OpenSent, OpenConfirm or Established.
+ */
+static struct {
+	bool answer[CALLS_MAX];
+	int calls;
+	struct peer_connection *connection[CALLS_MAX];
+	struct state state[CALLS_MAX];
+	struct cause cause[CALLS_MAX][2];
+} notify;
+
+bool __wrap_peer_notify_config_change(struct peer_connection *connection)
+{
+	int call = notify.calls;
+
+	if (!armed)
+		return __real_peer_notify_config_change(connection);
+	notify.calls++;
+	if (call >= CALLS_MAX)
+		return false;
+	notify.connection[call] = connection;
+	notify.state[call] = state_of(connection->peer->bgp);
+	notify.cause[call][0] = cause_of(peers[0]);
+	notify.cause[call][1] = cause_of(peers[1]);
+	return notify.answer[call];
+}
+
+static int execute(struct vty *vty, const char *line)
+{
+	vector vline = cmd_make_strvec(line);
+	int ret = cmd_execute_command(vline, vty, NULL, 0);
+
+	cmd_free_strvec(vline);
+	return ret;
+}
+
+/*
+ * Give line in a new session after `enter` (NULL: in the configuration
+ * mode, outside any instance), with the stand-ins recording: the result.
+ */
+static int probe(const char *enter, const char *line)
+{
+	struct vty *vty = vty_new();
+	int ret;
+
+	vty->type = VTY_TERM;
+	vty->node = CONFIG_NODE;
+	if (enter)
+		assert(execute(vty, enter) == CMD_SUCCESS);
+
+	recalc.calls = 0;
+	zebra.calls = 0;
+	notify.calls = 0;
+	armed = true;
+	ret = execute(vty, line);
+	armed = false;
+
+	vty_close(vty);
+	return ret;
+}
+
+/*
+ * The calls of the best path run and of the message to zebra, as due. want
+ * comes from the state taken before the command ran, its VRF included.
+ */
+static void calls_due(const struct bgp *bgp, int runs, int messages, const struct state *want)
+{
+	int i;
+
+	due("after it", "the number of best path runs", recalc.calls, runs);
+	for (i = 0; i < recalc.calls && i < CALLS_MAX; i++) {
+		due("at the best path run", "another instance", recalc.bgp[i] != bgp, false);
+		state_due("at the best path run", &recalc.state[i], want);
+	}
+	due("after it", "the number of messages to zebra", zebra.calls, messages);
+	for (i = 0; i < zebra.calls && i < CALLS_MAX; i++) {
+		due("at the message to zebra", "another instance", zebra.bgp[i] != bgp, false);
+		due("at the message to zebra", "the VRF of the message", zebra.vrf_id[i],
+		    want->vrf_id);
+		state_due("at the message to zebra", &zebra.state[i], want);
+	}
+}
+
+/* The state every case starts from: all of it clear, or all of it set. */
+static struct state start_state(const struct bgp *bgp, bool set)
+{
+	struct state state = state_of(bgp);
+
+	if (set) {
+		state.flags |= PROBED_FLAGS;
+		state.min_holdtime = 30;
+		state.fast_convergence = true;
+		state.rib_stale_time = 120;
+		state.reject_as_sets = true;
+	} else {
+		state.flags &= ~PROBED_FLAGS;
+		state.min_holdtime = 0;
+		state.fast_convergence = false;
+		state.rib_stale_time = BGP_DEFAULT_RIB_STALE_TIME;
+		state.reject_as_sets = false;
+	}
+	return state;
+}
+
+/*
+ * A command that walks no peer, and what is due for it. The best path
+ * runs are per starting state (all clear, all set) and per call (first,
+ * second).
+ */
+struct command {
+	const char *line;
+	/* flags of the instance the command sets and clears */
+	uint64_t sets;
+	uint64_t clears;
+	/* the fields the command stores, NULL: none */
+	void (*stores)(struct state *state);
+	int runs[2][2];
+	/* messages to zebra per call */
+	int messages;
+};
+
+static void stores_fast_convergence(struct state *state)
+{
+	state->fast_convergence = true;
+}
+
+static void stores_no_fast_convergence(struct state *state)
+{
+	state->fast_convergence = false;
+}
+
+static void stores_no_min_holdtime(struct state *state)
+{
+	state->min_holdtime = 0;
+}
+
+static void stores_default_rib_stale_time(struct state *state)
+{
+	state->rib_stale_time = 500;
+}
+
+#define ONCE_EACH { { 1, 1 }, { 1, 1 } }
+
+static const struct command commands[] = {
+	/* a flag, no call */
+	{ .line = "bgp default show-hostname", .sets = BGP_FLAG_SHOW_HOSTNAME },
+	{ .line = "no bgp default show-hostname", .clears = BGP_FLAG_SHOW_HOSTNAME },
+	{ .line = "bgp default show-nexthop-hostname", .sets = BGP_FLAG_SHOW_NEXTHOP_HOSTNAME },
+	{ .line = "no bgp default show-nexthop-hostname",
+	  .clears = BGP_FLAG_SHOW_NEXTHOP_HOSTNAME },
+	{ .line = "bgp ebgp-requires-policy", .sets = BGP_FLAG_EBGP_REQUIRES_POLICY },
+	{ .line = "no bgp ebgp-requires-policy", .clears = BGP_FLAG_EBGP_REQUIRES_POLICY },
+	/* the flag says "no": the command clears it */
+	{ .line = "bgp fast-external-failover", .clears = BGP_FLAG_NO_FAST_EXT_FAILOVER },
+	{ .line = "no bgp fast-external-failover", .sets = BGP_FLAG_NO_FAST_EXT_FAILOVER },
+	{ .line = "bgp graceful-restart disable-eor", .sets = BGP_FLAG_GR_DISABLE_EOR },
+	{ .line = "no bgp graceful-restart disable-eor", .clears = BGP_FLAG_GR_DISABLE_EOR },
+	{ .line = "bgp log-neighbor-changes", .sets = BGP_FLAG_LOG_NEIGHBOR_CHANGES },
+	{ .line = "no bgp log-neighbor-changes", .clears = BGP_FLAG_LOG_NEIGHBOR_CHANGES },
+
+	/* a flag, then one best path run, whether the flag changed or not */
+	{ .line = "bgp always-compare-med", .sets = BGP_FLAG_ALWAYS_COMPARE_MED, .runs = ONCE_EACH },
+	{ .line = "no bgp always-compare-med",
+	  .clears = BGP_FLAG_ALWAYS_COMPARE_MED,
+	  .runs = ONCE_EACH },
+	{ .line = "bgp bestpath as-path confed", .sets = BGP_FLAG_ASPATH_CONFED, .runs = ONCE_EACH },
+	{ .line = "no bgp bestpath as-path confed",
+	  .clears = BGP_FLAG_ASPATH_CONFED,
+	  .runs = ONCE_EACH },
+	{ .line = "bgp bestpath as-path ignore", .sets = BGP_FLAG_ASPATH_IGNORE, .runs = ONCE_EACH },
+	{ .line = "no bgp bestpath as-path ignore",
+	  .clears = BGP_FLAG_ASPATH_IGNORE,
+	  .runs = ONCE_EACH },
+	{ .line = "bgp bestpath compare-routerid",
+	  .sets = BGP_FLAG_COMPARE_ROUTER_ID,
+	  .runs = ONCE_EACH },
+	{ .line = "no bgp bestpath compare-routerid",
+	  .clears = BGP_FLAG_COMPARE_ROUTER_ID,
+	  .runs = ONCE_EACH },
+	{ .line = "bgp bestpath peer-type multipath-relax",
+	  .sets = BGP_FLAG_PEERTYPE_MULTIPATH_RELAX,
+	  .runs = ONCE_EACH },
+	{ .line = "no bgp bestpath peer-type multipath-relax",
+	  .clears = BGP_FLAG_PEERTYPE_MULTIPATH_RELAX,
+	  .runs = ONCE_EACH },
+	/* both flags go, whichever keyword is given */
+	{ .line = "no bgp bestpath as-path multipath-relax",
+	  .clears = BGP_FLAG_ASPATH_MULTIPATH_RELAX | BGP_FLAG_MULTIPATH_RELAX_AS_SET,
+	  .runs = ONCE_EACH },
+	{ .line = "no bgp bestpath as-path multipath-relax as-set",
+	  .clears = BGP_FLAG_ASPATH_MULTIPATH_RELAX | BGP_FLAG_MULTIPATH_RELAX_AS_SET,
+	  .runs = ONCE_EACH },
+	{ .line = "no bgp bestpath as-path multipath-relax no-as-set",
+	  .clears = BGP_FLAG_ASPATH_MULTIPATH_RELAX | BGP_FLAG_MULTIPATH_RELAX_AS_SET,
+	  .runs = ONCE_EACH },
+
+	/* a flag, and one best path run only when the flag was clear */
+	{ .line = "bgp deterministic-med",
+	  .sets = BGP_FLAG_DETERMINISTIC_MED,
+	  .runs = { { 1, 0 }, { 0, 0 } } },
+
+	/* a field, no call */
+	{ .line = "bgp fast-convergence", .stores = stores_fast_convergence },
+	{ .line = "no bgp fast-convergence", .stores = stores_no_fast_convergence },
+	{ .line = "no bgp minimum-holdtime", .stores = stores_no_min_holdtime },
+	{ .line = "no bgp minimum-holdtime 99", .stores = stores_no_min_holdtime },
+};
+
+/* The default timer, then one message to zebra, whatever the timer was. */
+static const struct command rib_stale_time = {
+	.line = "no bgp graceful-restart rib-stale-time",
+	.stores = stores_default_rib_stale_time,
+	.messages = 1,
+};
+
+static const struct command rib_stale_time_number = {
+	.line = "no bgp graceful-restart rib-stale-time 120",
+	.stores = stores_default_rib_stale_time,
+	.messages = 1,
+};
+
+static void stores_reject_as_sets(struct state *state)
+{
+	state->reject_as_sets = true;
+}
+
+static void stores_no_reject_as_sets(struct state *state)
+{
+	state->reject_as_sets = false;
+}
+
+/* In an instance without peers: the value, and nobody to notify. */
+static const struct command reject_as_sets_alone[] = {
+	{ .line = "bgp reject-as-sets", .stores = stores_reject_as_sets },
+	{ .line = "no bgp reject-as-sets", .stores = stores_no_reject_as_sets },
+};
+
+/*
+ * One command from one starting state, given twice in the instance bgp
+ * that `enter` enters. ret is the result due for both calls.
+ */
+static void command_case(struct bgp *bgp, const char *enter, const struct command *command,
+			 bool set, int ret, const char *name)
+{
+	static const char *const calls[] = { "first call", "second call" };
+	struct state start = start_state(bgp, set);
+	struct state kept = state_of(bgp);
+	struct state want = start;
+	struct state got;
+	int call;
+
+	want.flags |= command->sets;
+	want.flags &= ~command->clears;
+	if (command->stores)
+		command->stores(&want);
+
+	state_to(bgp, &start);
+	for (call = 0; call < 2; call++) {
+		case_call = calls[call];
+		due("after it", "the result", probe(enter, command->line), ret);
+		got = state_of(bgp);
+		state_due("after it", &got, &want);
+		calls_due(bgp, command->runs[set][call], command->messages, &want);
+		due("after it", "the number of notifications", notify.calls, 0);
+	}
+	state_to(bgp, &kept);
+	end_case(name ? name : command->line, set ? "all set" : "all clear");
+}
+
+/*
+ * The command outside an instance: it has no object, warns and does
+ * nothing. The state of the default instance is compared.
+ */
+static void no_instance_case(struct bgp *bgp, const char *line)
+{
+	static const char *const calls[] = { "first call", "second call" };
+	struct state start = start_state(bgp, true);
+	struct state kept = state_of(bgp);
+	struct state got;
+	int call;
+
+	state_to(bgp, &start);
+	for (call = 0; call < 2; call++) {
+		case_call = calls[call];
+		due("after it", "the result", probe(NULL, line), CMD_WARNING);
+		got = state_of(bgp);
+		state_due("after it", &got, &start);
+		calls_due(bgp, 0, 0, &start);
+		due("after it", "the number of notifications", notify.calls, 0);
+	}
+	state_to(bgp, &kept);
+	end_case(line, "no instance");
+}
+
+/*
+ * `bgp reject-as-sets` and its `no` form: the value, then every peer of
+ * the instance in the order of its list gets the reset cause and the
+ * notification, whether the value changed or not and whatever the
+ * notification of the peer before answered.
+ *
+ * Peers that never had a session: the cause is the reset cause of the
+ * peer. Peers that had one: the first is in Established and takes the
+ * cause as its reset cause once per session, so the second call leaves
+ * it alone. The second is down and takes the cause as its reset cause
+ * while down, with the time of it. The stand-in answers true for the peer
+ * in Established, as the function does.
+ *
+ * Before each of the two calls both cause fields and the time are set to
+ * values no command writes, so each call shows its own writes.
+ */
+static void reject_as_sets_case(struct bgp *bgp, const char *line, bool value, bool set,
+				bool had_session, const char *name)
+{
+	static const char *const calls[] = { "first call", "second call" };
+	static const char *const at[] = { "at the first notification",
+					  "at the second notification" };
+	const struct cause before = { CAUSE_BEFORE, CAUSE_BEFORE, 0 };
+	/* [had a session][call][peer]: the causes after the peer's turn */
+	const struct cause after[2][2][2] = {
+		{
+			{ { PEER_DOWN_AS_SETS_REJECT, CAUSE_BEFORE, 0 },
+			  { PEER_DOWN_AS_SETS_REJECT, CAUSE_BEFORE, 0 } },
+			{ { PEER_DOWN_AS_SETS_REJECT, CAUSE_BEFORE, 0 },
+			  { PEER_DOWN_AS_SETS_REJECT, CAUSE_BEFORE, 0 } },
+		},
+		{
+			{ { PEER_DOWN_AS_SETS_REJECT, CAUSE_BEFORE, 1 },
+			  { CAUSE_BEFORE, PEER_DOWN_AS_SETS_REJECT, 0, true } },
+			{ { CAUSE_BEFORE, CAUSE_BEFORE, 1 },
+			  { CAUSE_BEFORE, PEER_DOWN_AS_SETS_REJECT, 0, true } },
+		},
+	};
+	/* [call][peer]: the causes before the peer's turn */
+	struct cause ahead[2][2] = { { before, before }, { before, before } };
+	struct state start = start_state(bgp, set);
+	struct state kept = state_of(bgp);
+	struct state want = start;
+	struct state got;
+	struct peer saved[2] = { *peers[0], *peers[1] };
+	enum bgp_fsm_status status = peers[0]->connection->status;
+	struct cause cause;
+	int call, i;
+
+	/* the first peer keeps the session count of its cause over the calls */
+	ahead[1][0].reset_established = after[had_session][0][0].reset_established;
+	want.reject_as_sets = value;
+
+	state_to(bgp, &start);
+	for (i = 0; i < 2; i++) {
+		peers[i]->established = had_session;
+		peers[i]->reset_established = 0;
+	}
+	if (had_session)
+		peers[0]->connection->status = Established;
+	notify.answer[0] = had_session;
+	notify.answer[1] = false;
+
+	for (call = 0; call < 2; call++) {
+		case_call = calls[call];
+		for (i = 0; i < 2; i++) {
+			peers[i]->last_reset = CAUSE_BEFORE;
+			peers[i]->down_last_reset = CAUSE_BEFORE;
+			peers[i]->down_resettime = TIME_BEFORE;
+		}
+		due("after it", "the result", probe("router bgp 65001", line), CMD_SUCCESS);
+		got = state_of(bgp);
+		state_due("after it", &got, &want);
+		calls_due(bgp, 0, 0, &want);
+		due("after it", "the number of notifications", notify.calls, 2);
+		for (i = 0; i < notify.calls && i < 2; i++) {
+			due(at[i], "another session", notify.connection[i] != saved[i].connection,
+			    false);
+			state_due(at[i], &notify.state[i], &want);
+			cause_due(at[i], &notify.cause[i][0], &after[had_session][call][0]);
+			cause_due(at[i], &notify.cause[i][1],
+				  i ? &after[had_session][call][1] : &ahead[call][1]);
+		}
+		for (i = 0; i < 2; i++) {
+			due("after it", "the session of a peer being another",
+			    peers[i]->connection != saved[i].connection, false);
+			cause = cause_of(peers[i]);
+			cause_due("after it", &cause, &after[had_session][call][i]);
+		}
+	}
+
+	peers[0]->connection->status = status;
+	for (i = 0; i < 2; i++) {
+		peers[i]->established = saved[i].established;
+		peers[i]->last_reset = saved[i].last_reset;
+		peers[i]->down_last_reset = saved[i].down_last_reset;
+		peers[i]->reset_established = saved[i].reset_established;
+		peers[i]->down_resettime = saved[i].down_resettime;
+	}
+	state_to(bgp, &kept);
+	end_case(name, set ? "all set" : "all clear");
+}
+
+static void bgp_startup(void)
+{
+	cmd_init(1);
+	debug_init();
+	zlog_aux_init("NONE: ", LOG_DEBUG);
+	zprivs_preinit(&bgpd_privs);
+	zprivs_init(&bgpd_privs);
+
+	master = event_master_create(NULL);
+	nb_init(master, NULL, 0, false, false);
+	bgp_master_init(master, BGP_SOCKET_SNDBUF_SIZE, list_new());
+	bgp_option_set(BGP_OPT_NO_LISTEN);
+	vrf_init(NULL, NULL, NULL, NULL);
+	frr_pthread_init();
+	bgp_init(0);
+	bgp_pthreads_run();
+}
+
+static void bgp_shutdown(void)
+{
+	struct bgp *bgp;
+	struct listnode *node, *nnode;
+
+	bgp_terminate();
+	bgp_close();
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
+		bgp_delete(bgp);
+	bgp_dump_finish();
+	bgp_route_finish();
+	bgp_route_map_terminate();
+	bgp_attr_finish();
+	bgp_labels_finish();
+	bgp_lp_finish();
+	bgp_evpn_mh_finish();
+	bgp_pthreads_finish();
+	access_list_add_hook(NULL);
+	access_list_delete_hook(NULL);
+	access_list_reset();
+	as_list_add_hook(NULL);
+	as_list_delete_hook(NULL);
+	bgp_filter_reset();
+	prefix_list_add_hook(NULL);
+	prefix_list_delete_hook(NULL);
+	prefix_list_reset();
+	community_list_terminate(bgp_clist);
+	vrf_terminate();
+	bgp_zebra_destroy();
+
+	bf_free(bm->rd_idspace);
+	list_delete(&bm->bgp);
+	list_delete(&bm->addresses);
+	memset(bm, 0, sizeof(*bm));
+
+	vty_terminate();
+	cmd_terminate();
+	nb_terminate();
+	yang_terminate();
+	zprivs_terminate(&bgpd_privs);
+	event_master_free(master);
+	master = NULL;
+}
+
+/* The instances and the peers the cases work on, made by their commands. */
+static void configure(void)
+{
+	static const char *const lines[] = {
+		"router bgp 65001",
+		"neighbor 192.0.2.2 remote-as 65002",
+		"neighbor 192.0.2.3 remote-as 65002",
+		"router bgp 65001 vrf RED",
+	};
+	struct vty *vty = vty_new();
+	size_t i;
+
+	vty->type = VTY_TERM;
+	vty->node = CONFIG_NODE;
+	for (i = 0; i < array_size(lines); i++) {
+		if (execute(vty, lines[i]) == CMD_SUCCESS)
+			continue;
+		printf("%s: no success\n", lines[i]);
+		exit(2);
+	}
+	vty_close(vty);
+}
+
+int main(void)
+{
+	static const int answers[] = { BGP_GR_SUCCESS, BGP_GR_FAILURE };
+	/* every command runs in both: the session enters the one it names */
+	static const struct {
+		const char *enter;
+		const char *suffix;
+	} instances[] = {
+		{ "router bgp 65001", "" },
+		{ "router bgp 65001 vrf RED", ", vrf RED" },
+	};
+	struct bgp *bgps[2];
+	struct bgp *bgp, *red;
+	struct listnode *node;
+	struct peer *peer;
+	char name[160];
+	size_t i, in;
+	int set, n = 0;
+
+	bgp_startup();
+	configure();
+
+	bgp = bgp_get_default();
+	red = bgp_lookup_by_name("RED");
+	assert(bgp && red && bgp != red);
+	assert(bgp->vrf_id != red->vrf_id);
+	bgps[0] = bgp;
+	bgps[1] = red;
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
+		assert(n < 2);
+		peers[n++] = peer;
+	}
+	assert(n == 2);
+	assert(list_isempty(red->peer));
+
+	for (in = 0; in < array_size(instances); in++)
+		for (i = 0; i < array_size(commands); i++)
+			for (set = 0; set < 2; set++) {
+				snprintfrr(name, sizeof(name), "%s%s", commands[i].line,
+					   instances[in].suffix);
+				command_case(bgps[in], instances[in].enter, &commands[i], set,
+					     CMD_SUCCESS, name);
+			}
+
+	/* the result is the answer of zebra, the timer is stored either way */
+	for (i = 0; i < array_size(answers); i++) {
+		const char *zebra_says = answers[i] ? ", zebra fails" : ", zebra takes it";
+		int ret = answers[i] ? CMD_WARNING : CMD_SUCCESS;
+
+		zebra.answer = answers[i];
+		for (set = 0; set < 2; set++)
+			for (in = 0; in < array_size(instances); in++) {
+				snprintfrr(name, sizeof(name), "%s%s%s", rib_stale_time.line,
+					   instances[in].suffix, zebra_says);
+				command_case(bgps[in], instances[in].enter, &rib_stale_time, set,
+					     ret, name);
+				snprintfrr(name, sizeof(name), "%s%s%s", rib_stale_time_number.line,
+					   instances[in].suffix, zebra_says);
+				command_case(bgps[in], instances[in].enter, &rib_stale_time_number,
+					     set, ret, name);
+			}
+	}
+	zebra.answer = BGP_GR_SUCCESS;
+	no_instance_case(bgp, "no bgp graceful-restart rib-stale-time");
+
+	for (set = 0; set < 2; set++) {
+		reject_as_sets_case(bgp, "bgp reject-as-sets", true, set, false,
+				    "bgp reject-as-sets, peers without a session");
+		reject_as_sets_case(bgp, "bgp reject-as-sets", true, set, true,
+				    "bgp reject-as-sets, peers with a session");
+		reject_as_sets_case(bgp, "no bgp reject-as-sets", false, set, false,
+				    "no bgp reject-as-sets, peers without a session");
+		reject_as_sets_case(bgp, "no bgp reject-as-sets", false, set, true,
+				    "no bgp reject-as-sets, peers with a session");
+	}
+	for (i = 0; i < array_size(reject_as_sets_alone); i++)
+		for (set = 0; set < 2; set++) {
+			snprintfrr(name, sizeof(name), "%s, vrf RED without peers",
+				   reject_as_sets_alone[i].line);
+			command_case(red, instances[1].enter, &reject_as_sets_alone[i], set,
+				     CMD_SUCCESS, name);
+		}
+
+	bgp_shutdown();
+	return failed;
+}

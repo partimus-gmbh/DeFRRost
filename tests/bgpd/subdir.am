@@ -187,3 +187,22 @@ tests_bgpd_test_unencodable_withdraw_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_unencodable_withdraw_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_unencodable_withdraw_SOURCES = tests/bgpd/test_unencodable_withdraw.c
 EXTRA_DIST += tests/bgpd/test_unencodable_withdraw.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_instance_cli
+endif
+tests_bgpd_test_bgp_instance_cli_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_instance_cli_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_instance_cli_LDADD = $(BGP_TEST_LDADD)
+# the stand-ins of the test take the place of what the commands call out to
+tests_bgpd_test_bgp_instance_cli_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_recalculate_all_bestpaths \
+	-Wl,--wrap=bgp_zebra_stale_timer_update \
+	-Wl,--wrap=peer_notify_config_change \
+	# end
+tests_bgpd_test_bgp_instance_cli_SOURCES = \
+	tests/bgpd/test_bgp_instance_cli.c \
+	tests/bgpd/test_bgp_instance_cli.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_instance_cli.py
