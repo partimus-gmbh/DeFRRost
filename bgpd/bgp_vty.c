@@ -1453,17 +1453,6 @@ static int bgp_clear_vty(struct vty *vty, const char *name, afi_t afi,
 	return bgp_clear(vty, bgp, afi, safi, sort, stype, arg);
 }
 
-/* clear soft outbound */
-static void bgp_clear_star_soft_out(struct vty *vty, const char *name)
-{
-	afi_t afi;
-	safi_t safi;
-
-	FOREACH_AFI_SAFI (afi, safi)
-		bgp_clear_vty(vty, name, afi, safi, clear_all,
-			      BGP_CLEAR_SOFT_OUT, NULL);
-}
-
 
 void bgp_clear_soft_in(struct bgp *bgp, afi_t afi, safi_t safi)
 {
@@ -1472,10 +1461,10 @@ void bgp_clear_soft_in(struct bgp *bgp, afi_t afi, safi_t safi)
 
 /*
  * The soft clear of every peer of bgp in every address family, for a
- * caller without a vty: what bgp_clear_star_soft_in() and
- * bgp_clear_star_soft_out() do for a classic command, with two
- * differences. The instance is given, not looked up by its name, so the
- * two texts of a failed lookup do not exist here. And what the clear says
+ * caller without a vty: what the classic commands did through
+ * bgp_clear_vty() for every address family, with two differences. The
+ * instance is given, not looked up by its name, so the two texts of a
+ * failed lookup do not exist here. And what the clear says
  * about a peer goes to out, as the bytes the vty got. bgp_clear.h says
  * which calls are made and when a text is added.
  */
