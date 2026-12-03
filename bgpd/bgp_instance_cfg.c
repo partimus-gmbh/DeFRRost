@@ -345,6 +345,12 @@ enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp)
 }
 
 /*
+ * Graceful restart and graceful shutdown of one instance. The forms that
+ * are given outside an instance and walk every instance are in
+ * bgp_process_cfg.c.
+ */
+
+/*
  * Route reflection, local preference and the connected check: commands
  * that end with a soft clear of every peer of the instance, in every
  * address family.
@@ -961,3 +967,8 @@ enum bgp_cfg_result bgp_instance_default_originate_timer_unset(struct bgp *bgp)
 {
 	return bgp_instance_default_originate_timer_set(bgp, 0);
 }
+
+/*
+ * Update delay, timers, the creation and the removal of an instance and
+ * further commands of an instance.
+ */

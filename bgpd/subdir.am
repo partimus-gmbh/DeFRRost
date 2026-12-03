@@ -89,6 +89,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_cfg.c \
 	bgpd/bgp_vpn_cfg.c \
 	bgpd/bgp_instance_cfg.c \
+	bgpd/bgp_process_cfg.c \
 	# end
 
 noinst_HEADERS += \
@@ -165,6 +166,7 @@ noinst_HEADERS += \
 	bgpd/bgp_clear.h \
 	bgpd/bgp_vpn_cfg.h \
 	bgpd/bgp_instance_cfg.h \
+	bgpd/bgp_process_cfg.h \
 	\
 	bgpd/bgp_nhc.h \
 	# end
