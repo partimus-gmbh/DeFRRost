@@ -445,6 +445,9 @@ static void capability_case(struct bgp *bgp, const char *enter,
 			probe_due("after it", "the session of a peer being another",
 				  probe_peer(i)->connection != connection[i], false);
 	}
+	/* the sessions the case found, so that a swap fails this case only */
+	for (i = 0; i < 2; i++)
+		probe_peer(i)->connection = connection[i];
 	snap_to(bgp, &kept);
 	probe_end_case(name, set ? "all set" : "all clear");
 }
@@ -721,6 +724,39 @@ static void period_case(struct bgp *bgp, const char *enter, const struct period_
 }
 
 /*
+ * The removal at the default period while both peers wait for the scanner,
+ * which marks them at any period: nothing happens, the peers keep waiting
+ * and the period is not set. The peers are the ones of the default
+ * instance.
+ */
+static void period_default_pending_case(struct bgp *bgp, const char *enter, const char *name)
+{
+	struct snap start = start_snap(bgp, false);
+	struct snap kept = snap_of(bgp);
+	struct snap want;
+	struct snap got;
+	struct counts counts = {};
+	int call;
+
+	start.sflags[0] |= PEER_STATUS_COND_ADV_PENDING;
+	start.sflags[1] |= PEER_STATUS_COND_ADV_PENDING;
+	want = start;
+
+	snap_to(bgp, &start);
+	for (call = 0; call < 2; call++) {
+		probe_call(calls[call]);
+		probe_due("after it", "the result",
+			  give(bgp, enter, "no bgp conditional-advertisement timer 100"),
+			  CMD_SUCCESS);
+		got = snap_of(bgp);
+		snap_due("after it", &got, &want);
+		calls_due(&counts, bgp, &want);
+	}
+	snap_to(bgp, &kept);
+	probe_end_case(name, "the default period");
+}
+
+/*
  * `bgp default-originate timer (0-65535)` and its `no` form, which takes a
  * number too and stores 0 whatever it is: the timer value, then the
  * running timer of the instance is cancelled, whether the value changed or
@@ -836,4 +872,7 @@ void instance_cli_cases_restart_notes(struct bgp *bgp, struct bgp *red)
 			shutdown_message_case(bgps[in], instances[in].enter, line, word, set, name);
 		}
 	}
+
+	period_default_pending_case(bgps[0], instances[0].enter,
+				    "no bgp conditional-advertisement timer 100, peers wait");
 }

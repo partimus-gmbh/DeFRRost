@@ -127,8 +127,9 @@ static void timer_to(struct event **timer, bool waits)
 
 /*
  * No case gives an instance another VRF, identifier or number of members.
- * The VRF and the identifier are written back all the same, so that a
- * command that changed one fails its own case and not the cases after it.
+ * All three are written back all the same, so that a command that changed
+ * one fails its own case and not the cases after it. The members themselves
+ * are behind a stand-in and never change.
  */
 static void state_to(struct bgp *bgp, const struct state *state)
 {
@@ -136,6 +137,7 @@ static void state_to(struct bgp *bgp, const struct state *state)
 	bgp->flags = state->flags;
 	bgp->router_id_static.s_addr = state->router_id_static;
 	bgp->confed_id = state->confed_id;
+	bgp->confed_peers_cnt = state->confed_peers;
 	bgp->v_maxmed_admin = state->maxmed_admin;
 	bgp->maxmed_admin_value = state->maxmed_admin_value;
 	bgp->v_maxmed_onstartup = state->maxmed_onstartup;
@@ -334,10 +336,37 @@ struct instance {
 };
 
 /* Give the command of a case: the result. The record starts anew. */
+/*
+ * What the instance of the command holds at each cancellation of a timer:
+ * the stand-in of event_cancel() is the frame's, which tells every call
+ * before it cancels.
+ */
+static struct {
+	struct bgp *bgp;
+	int calls;
+	struct state state[2];
+} at_cancel;
+
+static void note_cancel(const char *callee, struct bgp *bgp)
+{
+	if (strcmp(callee, "event_cancel") != 0)
+		return;
+	if (at_cancel.calls < (int)array_size(at_cancel.state))
+		at_cancel.state[at_cancel.calls] = state_of(at_cancel.bgp);
+	at_cancel.calls++;
+}
+
 static int command(const struct instance *in, const char *line)
 {
+	int ret;
+
 	rec.calls = 0;
-	return probe_command(in->enter, line);
+	at_cancel.bgp = in->bgp;
+	at_cancel.calls = 0;
+	probe_at_call = note_cancel;
+	ret = probe_command(in->enter, line);
+	probe_at_call = NULL;
+	return ret;
 }
 
 /*
@@ -644,9 +673,12 @@ static void maxmed_onstartup_timer_case(const struct instance *in, bool set, con
 		got = state_of(bgp);
 		state_due("after it", &got, &want);
 		counts_due(1, i == 0);
-		if (i == 0)
+		if (i == 0) {
 			probe_due("after it", "another timer being cancelled",
 				  probe_event_cancel_arg(0) != timer, false);
+			/* the timer waits and nothing is written yet */
+			state_due("at the cancellation", &at_cancel.state[0], &start);
+		}
 		call_due(0, "bgp_maxmed_update", bgp, &want);
 	}
 	state_to(bgp, &kept);
@@ -718,7 +750,10 @@ static void no_adv_delay_case(const struct instance *in, bool set, const char *l
 	timer_to(&bgp->t_update_delay, update_delay);
 	for (i = 0; i < 2; i++) {
 		int calls = advertises && i == 0;
+		/* at the cancellation: the default is stored, nothing else yet */
+		struct state at = i == 0 ? start : want;
 
+		at.adv_delay = BGP_ADVERTISEMENT_DELAY_DEFAULT;
 		probe_call(call_names[i]);
 		probe_due("after it", "the result", command(in, line), CMD_SUCCESS);
 		got = state_of(bgp);
@@ -726,6 +761,7 @@ static void no_adv_delay_case(const struct instance *in, bool set, const char *l
 		counts_due(calls, 1);
 		probe_due("after it", "another timer being cancelled",
 			  probe_event_cancel_arg(0) != timer, false);
+		state_due("at the cancellation", &at_cancel.state[0], &at);
 		if (calls)
 			call_due(0, "bgp_start_routeadv", bgp, &want);
 		probe_due("after it", "zebra's hold of the updates", bgp->main_zebra_update_hold,

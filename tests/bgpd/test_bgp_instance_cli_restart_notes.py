@@ -83,3 +83,7 @@ for instance in ["", ", vrf RED"]:
             TestBgpInstanceCliRestartNotes.okfail(
                 "%s, %s%s, %s" % (MESSAGE, message, instance, start)
             )
+
+TestBgpInstanceCliRestartNotes.okfail(
+    "no %s 100, peers wait, the default period" % CONDADV
+)
