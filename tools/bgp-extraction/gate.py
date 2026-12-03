@@ -3,21 +3,27 @@
 #
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 """
-The static gate of the bgpd configuration API extraction.
+A diagnostic for the reader of a move in the bgpd configuration API
+extraction. It ACCEPTS NOTHING. Every move is made by hand and read by a
+reviewer, this tool only points the reader at what it can see.
 
 A classic handler is moved into a setter (and a check) without a vty. The
-gate proves from the text alone that the body moved unchanged, or it sends
-the handler to the pile a reader reviews. It builds nothing and starts
-nothing. It is a token parser that fails closed: what it cannot resolve
-goes to the reader. It is deleted together with the classic commands.
+tool compares the texts and lists findings per handler. No finding does
+not mean the move is right. Known moves with a changed result that it
+passes: a setter with another return type, a definition under a
+conditional or defined twice, a macro in a new header that changes the
+handler that stays, an alias written as an index, a check that writes
+state, a callee in parentheses, a compiler-provided identifier other than
+the listed ones, a removed line of a build list. It builds nothing and
+starts nothing. It is deleted together with the classic commands.
 
     gate.py --repo . --range BASE..TIP --handlers a,b [--file bgpd/bgp_vty.c]
     gate.py --repo . --range TIP..TIP --overlay DIR --handlers a
     gate.py --old-dir OLD --new-dir NEW --handlers a,b
 
-Exit status 0: every handler accepted and no violation of the range.
+Exit status 0: no finding for any handler and no violation of the range.
 
-What it accepts is one shape of move and nothing else:
+It has no finding for one shape of move only:
 
 - The new handler keeps a prefix of the old body token for token, declares
   `struct bgp_cfg_out out = BGP_CFG_OUT_INIT;` and `enum bgp_cfg_result ret;`,
@@ -1565,8 +1571,12 @@ def run_gate(old, new, changed, handlers, handler_file, commits=(), audit=None):
     if audit is None:
         with open(os.path.join(HERE, "audited-callees.json"), encoding="utf-8") as f:
             audit = json.load(f)
-    text = new.read("python/clippy/uidhash.py")
-    if text and "_uidhash" not in audit:
+    # The ID helper of the tree this tool stands in, never the one of the
+    # tree it reads: a candidate is data and is not executed.
+    helper = os.path.join(HERE, "..", "..", "python", "clippy", "uidhash.py")
+    if os.path.exists(helper) and "_uidhash" not in audit:
+        with open(helper, encoding="utf-8") as f:
+            text = f.read()
         mod = types.ModuleType("uidhash")
         exec(compile(text, "uidhash.py", "exec"), mod.__dict__)
         audit["_uidhash"] = mod.uidhash
@@ -1599,7 +1609,7 @@ def run_gate(old, new, changed, handlers, handler_file, commits=(), audit=None):
         skipped = [c for c in CHECKS if res.get(c, ("skip",))[0] == "skip"]
         accepted = not failed and not skipped
         report["handlers"][h] = {
-            "verdict": "accepted" if accepted else "reader",
+            "verdict": "no finding" if accepted else "reader",
             "failed": failed,
             "skipped": skipped,
             "passed": [c for c in CHECKS if res.get(c, ("skip",))[0] == "pass"],
@@ -1610,7 +1620,7 @@ def run_gate(old, new, changed, handlers, handler_file, commits=(), audit=None):
             "sensitive": info.get("sensitive", []),
         }
     report["ok"] = not report["range"] and all(
-        h["verdict"] == "accepted" for h in report["handlers"].values()
+        h["verdict"] == "no finding" for h in report["handlers"].values()
     )
     return report
 
@@ -1654,7 +1664,11 @@ def render(report):
     )
     for name, v in bad.items():
         out.append("  %s: %s" % (name, ". ".join(dict.fromkeys(v))))
-    out.append("GATE %s" % ("PASSED" if report["ok"] else "FAILED"))
+    out.append(
+        "NO FINDING (a diagnostic, this accepts nothing)"
+        if report["ok"]
+        else "FINDINGS"
+    )
     return "\n".join(out)
 
 

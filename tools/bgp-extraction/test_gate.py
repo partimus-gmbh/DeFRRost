@@ -101,7 +101,7 @@ def test_accepted(tmp_path, capsys):
     status, report = run(tmp_path, capsys)
     h = report["handlers"]["fx_metric"]
     assert report["range"] == []
-    assert h["verdict"] == "accepted" and h["passed"] == list(gate.CHECKS)
+    assert h["verdict"] == "no finding" and h["passed"] == list(gate.CHECKS)
     assert status == 0 and report["ok"]
 
 
@@ -224,7 +224,7 @@ def test_aliased_by_value_move(tmp_path, capsys):
         handlers="fx_metric,fx_alias",
         append={CFG: ALIAS_SETTER},
     )
-    assert report["handlers"]["fx_metric"]["verdict"] == "accepted"
+    assert report["handlers"]["fx_metric"]["verdict"] == "no finding"
     rejected(report, status, "fx_alias", "values", "the address of `value` is taken")
     # every other check passes, the round trip and the types included
     assert report["handlers"]["fx_alias"]["passed"] == [
