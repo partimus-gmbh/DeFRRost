@@ -5,3 +5,6 @@
 
 /* This header as the first and only include of a file: see test_bgp_cfg_headers.c. */
 #include "bgpd/bgp_clear.h"
+
+/* The program prints this, so it does not link without this file. */
+char test_bgp_cfg_headers_clear[] = "bgpd/bgp_clear.h";
