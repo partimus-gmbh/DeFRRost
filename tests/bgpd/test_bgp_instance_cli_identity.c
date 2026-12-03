@@ -57,21 +57,7 @@
 #include "bgpd/bgpd.h"
 
 #include "tests/bgpd/test_bgp_instance_cli.h"
-
-void __wrap_bgp_router_id_static_set(struct bgp *bgp, struct in_addr id);
-void __real_bgp_router_id_static_set(struct bgp *bgp, struct in_addr id);
-void __wrap_bgp_confederation_id_set(struct bgp *bgp, as_t as, const char *as_str);
-void __real_bgp_confederation_id_set(struct bgp *bgp, as_t as, const char *as_str);
-void __wrap_bgp_confederation_peers_add(struct bgp *bgp, as_t as, const char *as_str);
-void __real_bgp_confederation_peers_add(struct bgp *bgp, as_t as, const char *as_str);
-void __wrap_bgp_confederation_peers_remove(struct bgp *bgp, as_t as);
-void __real_bgp_confederation_peers_remove(struct bgp *bgp, as_t as);
-void __wrap_bgp_maxmed_update(struct bgp *bgp);
-void __real_bgp_maxmed_update(struct bgp *bgp);
-void __wrap_bgp_start_routeadv(struct bgp *bgp);
-void __real_bgp_start_routeadv(struct bgp *bgp);
-void __wrap_peer_on_policy_change(struct peer *peer, afi_t afi, safi_t safi, int outbound);
-void __real_peer_on_policy_change(struct peer *peer, afi_t afi, safi_t safi, int outbound);
+#include "tests/bgpd/test_bgp_instance_cli_identity.h"
 
 /* The most calls of this file's stand-ins that a command's record keeps. */
 #define CALLS_MAX 128

@@ -16,6 +16,8 @@
 #ifndef _FRR_BGP_INSTANCE_CFG_H
 #define _FRR_BGP_INSTANCE_CFG_H
 
+#include "asn.h"
+
 #include "bgpd/bgp_cfg.h"
 
 struct bgp;
