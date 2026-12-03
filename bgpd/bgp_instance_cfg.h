@@ -492,4 +492,29 @@ extern enum bgp_cfg_result bgp_instance_write_quanta_unset(struct bgp *bgp);
 extern enum bgp_cfg_result bgp_instance_read_quanta_set(struct bgp *bgp, uint32_t quanta);
 extern enum bgp_cfg_result bgp_instance_read_quanta_unset(struct bgp *bgp);
 
+/* CLI: bgp route-reflector allow-outbound-policy */
+/*
+ * Nothing is called when the flag is set. Else it is set,
+ * update_group_announce_rrclients() is called and then
+ * bgp_clear_all_soft_out() (bgp_clear.h says what that calls). out gets
+ * what the clear says about a peer.
+ *
+ * The classic command hands the instance to the clear by its name. So
+ * this setter does what the command does only for an instance that the
+ * lookup by name returns for its own name (bgp_clear.h): not for an
+ * instance that carries the mark of one that EVPN made itself, and of two
+ * instances of one name only for the first. `router bgp` takes that mark
+ * away before its session gets the instance.
+ */
+extern enum bgp_cfg_result bgp_instance_rr_allow_outbound_policy_set(struct bgp *bgp,
+								     struct bgp_cfg_out *out);
+
+/* CLI: no bgp route-reflector allow-outbound-policy */
+/*
+ * Nothing is called when the flag is clear. Else it is cleared, with the
+ * same two calls and for the same instances only.
+ */
+extern enum bgp_cfg_result bgp_instance_rr_allow_outbound_policy_unset(struct bgp *bgp,
+								       struct bgp_cfg_out *out);
+
 #endif /* _FRR_BGP_INSTANCE_CFG_H */

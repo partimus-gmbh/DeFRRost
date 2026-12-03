@@ -4859,14 +4859,9 @@ DEFUN (bgp_rr_allow_outbound_policy,
        "on ibgp neighbors\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 
-	if (!CHECK_FLAG(bgp->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY)) {
-		SET_FLAG(bgp->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY);
-		update_group_announce_rrclients(bgp);
-		bgp_clear_star_soft_out(vty, bgp->name);
-	}
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_rr_allow_outbound_policy_set(bgp, &out), &out);
 }
 
 DEFUN (no_bgp_rr_allow_outbound_policy,
@@ -4878,14 +4873,10 @@ DEFUN (no_bgp_rr_allow_outbound_policy,
        "on ibgp neighbors\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY)) {
-		UNSET_FLAG(bgp->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY);
-		update_group_announce_rrclients(bgp);
-		bgp_clear_star_soft_out(vty, bgp->name);
-	}
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_rr_allow_outbound_policy_unset(bgp, &out),
+				  &out);
 }
 
 DEFUN (bgp_listen_limit,

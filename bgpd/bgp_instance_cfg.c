@@ -1022,3 +1022,33 @@ enum bgp_cfg_result bgp_instance_read_quanta_unset(struct bgp *bgp)
 {
 	return bgp_instance_read_quanta_set(bgp, BGP_READ_PACKET_MAX);
 }
+
+/*
+ * The two setters of the outbound policy of a route reflector clear the
+ * instance they are given. The classic commands cleared the instance that
+ * the lookup by name returns for the name of theirs: see the header for
+ * which instances that is the same.
+ */
+enum bgp_cfg_result bgp_instance_rr_allow_outbound_policy_set(struct bgp *bgp,
+							      struct bgp_cfg_out *out)
+{
+	if (!CHECK_FLAG(bgp->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY)) {
+		SET_FLAG(bgp->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY);
+		update_group_announce_rrclients(bgp);
+		bgp_clear_all_soft_out(bgp, out);
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_rr_allow_outbound_policy_unset(struct bgp *bgp,
+								struct bgp_cfg_out *out)
+{
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY)) {
+		UNSET_FLAG(bgp->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY);
+		update_group_announce_rrclients(bgp);
+		bgp_clear_all_soft_out(bgp, out);
+	}
+
+	return BGP_CFG_OK;
+}
