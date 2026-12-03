@@ -3798,13 +3798,14 @@ DEFPY (bgp_administrative_reset,
 	"Send Hard Reset CEASE Notification for 'Administrative Reset'\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	enum bgp_cfg_result ret;
 
 	if (no)
-		UNSET_FLAG(bgp->flags, BGP_FLAG_HARD_ADMIN_RESET);
+		ret = bgp_instance_hard_admin_reset_unset(bgp);
 	else
-		SET_FLAG(bgp->flags, BGP_FLAG_HARD_ADMIN_RESET);
+		ret = bgp_instance_hard_admin_reset_set(bgp);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 DEFUN (bgp_graceful_restart_disable,
@@ -4832,16 +4833,14 @@ DEFPY (bgp_default_software_version_capability,
        "Use the latest-encoding defined in draft-abraitis-bgp-version-capability-15\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	uint64_t encoding = latest_encoding ? BGP_FLAG_SOFT_VERSION_CAPABILITY_NEW
-					    : BGP_FLAG_SOFT_VERSION_CAPABILITY_OLD;
+	enum bgp_cfg_result ret;
 
 	if (no)
-		UNSET_FLAG(bgp->flags, encoding);
+		ret = bgp_instance_software_version_capability_unset(bgp, !!latest_encoding);
 	else
-		SET_FLAG(bgp->flags, encoding);
+		ret = bgp_instance_software_version_capability_set(bgp, !!latest_encoding);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 DEFPY (bgp_default_link_local_capability,
@@ -4853,13 +4852,14 @@ DEFPY (bgp_default_link_local_capability,
        "Advertise Link-Local Next Hop capability for all neighbors\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	enum bgp_cfg_result ret;
 
 	if (no)
-		UNSET_FLAG(bgp->flags, BGP_FLAG_LINK_LOCAL_CAPABILITY);
+		ret = bgp_instance_link_local_capability_unset(bgp);
 	else
-		SET_FLAG(bgp->flags, BGP_FLAG_LINK_LOCAL_CAPABILITY);
+		ret = bgp_instance_link_local_capability_set(bgp);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 DEFPY (bgp_default_dynamic_capability,
@@ -4871,13 +4871,14 @@ DEFPY (bgp_default_dynamic_capability,
        "Advertise dynamic capability for all neighbors\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	enum bgp_cfg_result ret;
 
 	if (no)
-		UNSET_FLAG(bgp->flags, BGP_FLAG_DYNAMIC_CAPABILITY);
+		ret = bgp_instance_dynamic_capability_unset(bgp);
 	else
-		SET_FLAG(bgp->flags, BGP_FLAG_DYNAMIC_CAPABILITY);
+		ret = bgp_instance_dynamic_capability_set(bgp);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 /* "bgp network import-check" configuration.  */
@@ -5405,8 +5406,14 @@ DEFUN (bgp_default_shutdown,
        "Apply administrative shutdown to newly configured peers\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	bgp->autoshutdown = !strmatch(argv[0]->text, "no");
-	return CMD_SUCCESS;
+	enum bgp_cfg_result ret;
+
+	if (strmatch(argv[0]->text, "no"))
+		ret = bgp_instance_default_shutdown_unset(bgp);
+	else
+		ret = bgp_instance_default_shutdown_set(bgp);
+
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 DEFPY(bgp_shutdown_msg, bgp_shutdown_msg_cmd, "bgp shutdown message MSG...",
@@ -5501,13 +5508,14 @@ DEFPY (bgp_allow_martian,
        "Allow Martian nexthops to be received in the NLRI from a peer\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	enum bgp_cfg_result ret;
 
 	if (no)
-		bgp->allow_martian = false;
+		ret = bgp_instance_allow_martian_nexthop_unset(bgp);
 	else
-		bgp->allow_martian = true;
+		ret = bgp_instance_allow_martian_nexthop_set(bgp);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 /* Enable fast convergence of bgp sessions. If this is enabled, bgp

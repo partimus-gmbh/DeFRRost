@@ -567,3 +567,86 @@ enum bgp_cfg_result bgp_instance_router_id_unset(struct bgp *bgp)
  * knobs, default capabilities, import-check, shutdown, MPLS on an
  * interface.
  */
+
+/* A flag or a field of the instance, nothing else. */
+
+enum bgp_cfg_result bgp_instance_hard_admin_reset_set(struct bgp *bgp)
+{
+	SET_FLAG(bgp->flags, BGP_FLAG_HARD_ADMIN_RESET);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_hard_admin_reset_unset(struct bgp *bgp)
+{
+	UNSET_FLAG(bgp->flags, BGP_FLAG_HARD_ADMIN_RESET);
+	return BGP_CFG_OK;
+}
+
+/* The two encodings of the software version capability are two flags. */
+static uint64_t bgp_software_version_flag(bool latest_encoding)
+{
+	return latest_encoding ? BGP_FLAG_SOFT_VERSION_CAPABILITY_NEW
+			       : BGP_FLAG_SOFT_VERSION_CAPABILITY_OLD;
+}
+
+enum bgp_cfg_result bgp_instance_software_version_capability_set(struct bgp *bgp,
+								 bool latest_encoding)
+{
+	SET_FLAG(bgp->flags, bgp_software_version_flag(latest_encoding));
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_software_version_capability_unset(struct bgp *bgp,
+								   bool latest_encoding)
+{
+	UNSET_FLAG(bgp->flags, bgp_software_version_flag(latest_encoding));
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_link_local_capability_set(struct bgp *bgp)
+{
+	SET_FLAG(bgp->flags, BGP_FLAG_LINK_LOCAL_CAPABILITY);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_link_local_capability_unset(struct bgp *bgp)
+{
+	UNSET_FLAG(bgp->flags, BGP_FLAG_LINK_LOCAL_CAPABILITY);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_dynamic_capability_set(struct bgp *bgp)
+{
+	SET_FLAG(bgp->flags, BGP_FLAG_DYNAMIC_CAPABILITY);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_dynamic_capability_unset(struct bgp *bgp)
+{
+	UNSET_FLAG(bgp->flags, BGP_FLAG_DYNAMIC_CAPABILITY);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_default_shutdown_set(struct bgp *bgp)
+{
+	bgp->autoshutdown = true;
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_default_shutdown_unset(struct bgp *bgp)
+{
+	bgp->autoshutdown = false;
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_allow_martian_nexthop_set(struct bgp *bgp)
+{
+	bgp->allow_martian = true;
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_allow_martian_nexthop_unset(struct bgp *bgp)
+{
+	bgp->allow_martian = false;
+	return BGP_CFG_OK;
+}

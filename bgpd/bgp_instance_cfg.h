@@ -265,4 +265,34 @@ extern enum bgp_cfg_result bgp_instance_router_id_unset(struct bgp *bgp);
  * interface.
  */
 
+/* CLI: [no$no] bgp hard-administrative-reset */
+extern enum bgp_cfg_result bgp_instance_hard_admin_reset_set(struct bgp *bgp);
+extern enum bgp_cfg_result bgp_instance_hard_admin_reset_unset(struct bgp *bgp);
+
+/* CLI: [no] bgp default software-version-capability [latest-encoding$latest_encoding] */
+/*
+ * latest_encoding: the keyword was given. Each encoding has a flag of its
+ * own: either form writes the flag of its encoding and leaves the other.
+ */
+extern enum bgp_cfg_result bgp_instance_software_version_capability_set(struct bgp *bgp,
+									bool latest_encoding);
+extern enum bgp_cfg_result bgp_instance_software_version_capability_unset(struct bgp *bgp,
+									  bool latest_encoding);
+
+/* CLI: [no] bgp default link-local-capability */
+extern enum bgp_cfg_result bgp_instance_link_local_capability_set(struct bgp *bgp);
+extern enum bgp_cfg_result bgp_instance_link_local_capability_unset(struct bgp *bgp);
+
+/* CLI: [no] bgp default dynamic-capability */
+extern enum bgp_cfg_result bgp_instance_dynamic_capability_set(struct bgp *bgp);
+extern enum bgp_cfg_result bgp_instance_dynamic_capability_unset(struct bgp *bgp);
+
+/* CLI: [no] bgp default shutdown */
+extern enum bgp_cfg_result bgp_instance_default_shutdown_set(struct bgp *bgp);
+extern enum bgp_cfg_result bgp_instance_default_shutdown_unset(struct bgp *bgp);
+
+/* CLI: [no]$no bgp allow-martian-nexthop */
+extern enum bgp_cfg_result bgp_instance_allow_martian_nexthop_set(struct bgp *bgp);
+extern enum bgp_cfg_result bgp_instance_allow_martian_nexthop_unset(struct bgp *bgp);
+
 #endif /* _FRR_BGP_INSTANCE_CFG_H */
