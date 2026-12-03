@@ -2215,6 +2215,7 @@ DEFUN (bgp_cluster_id,
        "Route-Reflector Cluster-id as 32 bit quantity\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	int idx_ipv4 = 2;
 	int ret;
 	struct in_addr cluster;
@@ -2225,14 +2226,7 @@ DEFUN (bgp_cluster_id,
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	if (CHECK_FLAG(bgp->config, BGP_CONFIG_CLUSTER_ID) &&
-	    IPV4_ADDR_SAME(&bgp->cluster_id, &cluster))
-		return CMD_SUCCESS;
-
-	bgp_cluster_id_set(bgp, &cluster);
-	bgp_clear_star_soft_out(vty, bgp->name);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_cluster_id_set(bgp, &cluster, &out), &out);
 }
 
 DEFUN (no_bgp_cluster_id,
@@ -2245,14 +2239,9 @@ DEFUN (no_bgp_cluster_id,
        "Route-Reflector Cluster-id as 32 bit quantity\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 
-	if (!CHECK_FLAG(bgp->config, BGP_CONFIG_CLUSTER_ID))
-		return CMD_SUCCESS;
-
-	bgp_cluster_id_unset(bgp);
-	bgp_clear_star_soft_out(vty, bgp->name);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_cluster_id_unset(bgp, &out), &out);
 }
 
 DEFPY (bgp_norib,
@@ -3190,13 +3179,10 @@ DEFUN (bgp_client_to_client_reflection,
        "reflection of routes allowed\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	if (!CHECK_FLAG(bgp->flags, BGP_FLAG_NO_CLIENT_TO_CLIENT))
-		return CMD_SUCCESS;
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 
-	UNSET_FLAG(bgp->flags, BGP_FLAG_NO_CLIENT_TO_CLIENT);
-	bgp_clear_star_soft_out(vty, bgp->name);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_client_to_client_reflection_set(bgp, &out),
+				  &out);
 }
 
 DEFUN (no_bgp_client_to_client_reflection,
@@ -3208,13 +3194,10 @@ DEFUN (no_bgp_client_to_client_reflection,
        "reflection of routes allowed\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_NO_CLIENT_TO_CLIENT))
-		return CMD_SUCCESS;
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 
-	SET_FLAG(bgp->flags, BGP_FLAG_NO_CLIENT_TO_CLIENT);
-	bgp_clear_star_soft_out(vty, bgp->name);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_client_to_client_reflection_unset(bgp, &out),
+				  &out);
 }
 
 /* "bgp always-compare-med" configuration. */

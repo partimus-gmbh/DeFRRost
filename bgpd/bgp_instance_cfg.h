@@ -168,6 +168,29 @@ extern enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp);
 extern void bgp_clear_all_soft_in(struct bgp *bgp, struct bgp_cfg_out *out);
 extern void bgp_clear_all_soft_out(struct bgp *bgp, struct bgp_cfg_out *out);
 
+/* CLI: bgp cluster-id <A.B.C.D|(1-4294967295)> */
+/*
+ * Nothing happens when cluster is the cluster-id that is set. Else every
+ * internal peer is notified of a configuration change, then every peer is
+ * cleared outbound. out: see bgp_clear_all_soft_out().
+ */
+extern enum bgp_cfg_result bgp_instance_cluster_id_set(struct bgp *bgp, struct in_addr *cluster,
+						       struct bgp_cfg_out *out);
+
+/* CLI: no bgp cluster-id [<A.B.C.D|(1-4294967295)>] */
+/* Nothing happens when no cluster-id is set. Else as for the set form. */
+extern enum bgp_cfg_result bgp_instance_cluster_id_unset(struct bgp *bgp, struct bgp_cfg_out *out);
+
+/* CLI: bgp client-to-client reflection */
+/* The clear outbound happens only when reflection was off. */
+extern enum bgp_cfg_result bgp_instance_client_to_client_reflection_set(struct bgp *bgp,
+									struct bgp_cfg_out *out);
+
+/* CLI: no bgp client-to-client reflection */
+/* The clear outbound happens only when reflection was on. */
+extern enum bgp_cfg_result bgp_instance_client_to_client_reflection_unset(struct bgp *bgp,
+									  struct bgp_cfg_out *out);
+
 /*
  * Identity and advertisement of an instance: local MAC, router-id,
  * community aliases, no-rib, confederation, max-med, advertisement delay

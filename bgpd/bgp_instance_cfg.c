@@ -349,6 +349,54 @@ enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp)
  * address family.
  */
 
+enum bgp_cfg_result bgp_instance_cluster_id_set(struct bgp *bgp, struct in_addr *cluster,
+						struct bgp_cfg_out *out)
+{
+	if (CHECK_FLAG(bgp->config, BGP_CONFIG_CLUSTER_ID) &&
+	    IPV4_ADDR_SAME(&bgp->cluster_id, cluster))
+		return BGP_CFG_OK;
+
+	bgp_cluster_id_set(bgp, cluster);
+	bgp_clear_all_soft_out(bgp, out);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_cluster_id_unset(struct bgp *bgp, struct bgp_cfg_out *out)
+{
+	if (!CHECK_FLAG(bgp->config, BGP_CONFIG_CLUSTER_ID))
+		return BGP_CFG_OK;
+
+	bgp_cluster_id_unset(bgp);
+	bgp_clear_all_soft_out(bgp, out);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_client_to_client_reflection_set(struct bgp *bgp,
+								 struct bgp_cfg_out *out)
+{
+	if (!CHECK_FLAG(bgp->flags, BGP_FLAG_NO_CLIENT_TO_CLIENT))
+		return BGP_CFG_OK;
+
+	UNSET_FLAG(bgp->flags, BGP_FLAG_NO_CLIENT_TO_CLIENT);
+	bgp_clear_all_soft_out(bgp, out);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_client_to_client_reflection_unset(struct bgp *bgp,
+								   struct bgp_cfg_out *out)
+{
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_NO_CLIENT_TO_CLIENT))
+		return BGP_CFG_OK;
+
+	SET_FLAG(bgp->flags, BGP_FLAG_NO_CLIENT_TO_CLIENT);
+	bgp_clear_all_soft_out(bgp, out);
+
+	return BGP_CFG_OK;
+}
+
 /*
  * Identity and advertisement of an instance: local MAC, router-id,
  * community aliases, no-rib, confederation, max-med, advertisement delay
