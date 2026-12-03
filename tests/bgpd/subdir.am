@@ -206,3 +206,19 @@ tests_bgpd_test_bgp_instance_cli_SOURCES = \
 	tests/bgpd/test_bgp_instance_cli.h \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_instance_cli.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_cfg_stored
+endif
+tests_bgpd_test_bgp_cfg_stored_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_cfg_stored_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_cfg_stored_LDADD = $(BGP_TEST_LDADD)
+# the stand-in of the test takes the place of the message to zebra
+tests_bgpd_test_bgp_cfg_stored_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_zebra_stale_timer_update \
+	# end
+tests_bgpd_test_bgp_cfg_stored_SOURCES = \
+	tests/bgpd/test_bgp_cfg_stored.c \
+	tests/bgpd/test_bgp_cfg_stored.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_cfg_stored.py
