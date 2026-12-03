@@ -3211,10 +3211,8 @@ DEFUN (bgp_always_compare_med,
        "Allow comparing MED from different neighbors\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	SET_FLAG(bgp->flags, BGP_FLAG_ALWAYS_COMPARE_MED);
-	bgp_recalculate_all_bestpaths(bgp);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_always_compare_med_set(bgp), NULL);
 }
 
 DEFUN (no_bgp_always_compare_med,
@@ -3225,10 +3223,8 @@ DEFUN (no_bgp_always_compare_med,
        "Allow comparing MED from different neighbors\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	UNSET_FLAG(bgp->flags, BGP_FLAG_ALWAYS_COMPARE_MED);
-	bgp_recalculate_all_bestpaths(bgp);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_always_compare_med_unset(bgp), NULL);
 }
 
 
@@ -4493,10 +4489,8 @@ DEFUN (bgp_bestpath_compare_router_id,
        "Compare router-id for identical EBGP paths\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	SET_FLAG(bgp->flags, BGP_FLAG_COMPARE_ROUTER_ID);
-	bgp_recalculate_all_bestpaths(bgp);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_bestpath_compare_router_id_set(bgp), NULL);
 }
 
 DEFUN (no_bgp_bestpath_compare_router_id,
@@ -4508,10 +4502,8 @@ DEFUN (no_bgp_bestpath_compare_router_id,
        "Compare router-id for identical EBGP paths\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	UNSET_FLAG(bgp->flags, BGP_FLAG_COMPARE_ROUTER_ID);
-	bgp_recalculate_all_bestpaths(bgp);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_bestpath_compare_router_id_unset(bgp), NULL);
 }
 
 /* "bgp bestpath as-path ignore" configuration.  */
@@ -4524,10 +4516,8 @@ DEFUN (bgp_bestpath_aspath_ignore,
        "Ignore as-path length in selecting a route\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	SET_FLAG(bgp->flags, BGP_FLAG_ASPATH_IGNORE);
-	bgp_recalculate_all_bestpaths(bgp);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_bestpath_aspath_ignore_set(bgp), NULL);
 }
 
 DEFUN (no_bgp_bestpath_aspath_ignore,
@@ -4540,10 +4530,8 @@ DEFUN (no_bgp_bestpath_aspath_ignore,
        "Ignore as-path length in selecting a route\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	UNSET_FLAG(bgp->flags, BGP_FLAG_ASPATH_IGNORE);
-	bgp_recalculate_all_bestpaths(bgp);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_bestpath_aspath_ignore_unset(bgp), NULL);
 }
 
 /* "bgp bestpath use-imported-attributes" configuration. */
@@ -4607,10 +4595,8 @@ DEFUN (bgp_bestpath_aspath_confed,
        "Compare path lengths including confederation sets & sequences in selecting a route\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	SET_FLAG(bgp->flags, BGP_FLAG_ASPATH_CONFED);
-	bgp_recalculate_all_bestpaths(bgp);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_bestpath_aspath_confed_set(bgp), NULL);
 }
 
 DEFUN (no_bgp_bestpath_aspath_confed,
@@ -4623,10 +4609,8 @@ DEFUN (no_bgp_bestpath_aspath_confed,
        "Compare path lengths including confederation sets & sequences in selecting a route\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	UNSET_FLAG(bgp->flags, BGP_FLAG_ASPATH_CONFED);
-	bgp_recalculate_all_bestpaths(bgp);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_bestpath_aspath_confed_unset(bgp), NULL);
 }
 
 /* "bgp bestpath as-path multipath-relax" configuration.  */
@@ -4668,11 +4652,9 @@ DEFUN (no_bgp_bestpath_aspath_multipath_relax,
        "Do not generate an AS_SET\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	UNSET_FLAG(bgp->flags, BGP_FLAG_ASPATH_MULTIPATH_RELAX);
-	UNSET_FLAG(bgp->flags, BGP_FLAG_MULTIPATH_RELAX_AS_SET);
-	bgp_recalculate_all_bestpaths(bgp);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_bestpath_aspath_multipath_relax_unset(bgp),
+				  NULL);
 }
 
 /* "bgp bestpath peer-type multipath-relax" configuration. */
@@ -4685,10 +4667,9 @@ DEFUN(bgp_bestpath_peer_type_multipath_relax,
       "Allow load sharing across routes learned from different peer types\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	SET_FLAG(bgp->flags, BGP_FLAG_PEERTYPE_MULTIPATH_RELAX);
-	bgp_recalculate_all_bestpaths(bgp);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_bestpath_peer_type_multipath_relax_set(bgp),
+				  NULL);
 }
 
 DEFUN(no_bgp_bestpath_peer_type_multipath_relax,
@@ -4700,10 +4681,9 @@ DEFUN(no_bgp_bestpath_peer_type_multipath_relax,
       "Allow load sharing across routes learned from different peer types\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	UNSET_FLAG(bgp->flags, BGP_FLAG_PEERTYPE_MULTIPATH_RELAX);
-	bgp_recalculate_all_bestpaths(bgp);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_bestpath_peer_type_multipath_relax_unset(bgp),
+				  NULL);
 }
 
 /* "bgp log-neighbor-changes" configuration.  */

@@ -56,4 +56,37 @@ extern enum bgp_cfg_result bgp_instance_show_nexthop_hostname_set(struct bgp *bg
 /* CLI: no bgp default show-nexthop-hostname */
 extern enum bgp_cfg_result bgp_instance_show_nexthop_hostname_unset(struct bgp *bgp);
 
+/* CLI: bgp always-compare-med */
+extern enum bgp_cfg_result bgp_instance_always_compare_med_set(struct bgp *bgp);
+
+/* CLI: no bgp always-compare-med */
+extern enum bgp_cfg_result bgp_instance_always_compare_med_unset(struct bgp *bgp);
+
+/* CLI: bgp bestpath compare-routerid */
+extern enum bgp_cfg_result bgp_instance_bestpath_compare_router_id_set(struct bgp *bgp);
+
+/* CLI: no bgp bestpath compare-routerid */
+extern enum bgp_cfg_result bgp_instance_bestpath_compare_router_id_unset(struct bgp *bgp);
+
+/* CLI: bgp bestpath as-path ignore */
+extern enum bgp_cfg_result bgp_instance_bestpath_aspath_ignore_set(struct bgp *bgp);
+
+/* CLI: no bgp bestpath as-path ignore */
+extern enum bgp_cfg_result bgp_instance_bestpath_aspath_ignore_unset(struct bgp *bgp);
+
+/* CLI: bgp bestpath as-path confed */
+extern enum bgp_cfg_result bgp_instance_bestpath_aspath_confed_set(struct bgp *bgp);
+
+/* CLI: no bgp bestpath as-path confed */
+extern enum bgp_cfg_result bgp_instance_bestpath_aspath_confed_unset(struct bgp *bgp);
+
+/* CLI: no bgp bestpath as-path multipath-relax [<as-set|no-as-set>] */
+extern enum bgp_cfg_result bgp_instance_bestpath_aspath_multipath_relax_unset(struct bgp *bgp);
+
+/* CLI: bgp bestpath peer-type multipath-relax */
+extern enum bgp_cfg_result bgp_instance_bestpath_peer_type_multipath_relax_set(struct bgp *bgp);
+
+/* CLI: no bgp bestpath peer-type multipath-relax */
+extern enum bgp_cfg_result bgp_instance_bestpath_peer_type_multipath_relax_unset(struct bgp *bgp);
+
 #endif /* _FRR_BGP_INSTANCE_CFG_H */

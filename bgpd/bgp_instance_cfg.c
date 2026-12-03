@@ -88,3 +88,86 @@ enum bgp_cfg_result bgp_instance_show_nexthop_hostname_unset(struct bgp *bgp)
 	UNSET_FLAG(bgp->flags, BGP_FLAG_SHOW_NEXTHOP_HOSTNAME);
 	return BGP_CFG_OK;
 }
+
+/*
+ * A flag of the instance, then a best path run over every table of the
+ * instance, in this order.
+ */
+
+enum bgp_cfg_result bgp_instance_always_compare_med_set(struct bgp *bgp)
+{
+	SET_FLAG(bgp->flags, BGP_FLAG_ALWAYS_COMPARE_MED);
+	bgp_recalculate_all_bestpaths(bgp);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_always_compare_med_unset(struct bgp *bgp)
+{
+	UNSET_FLAG(bgp->flags, BGP_FLAG_ALWAYS_COMPARE_MED);
+	bgp_recalculate_all_bestpaths(bgp);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_bestpath_compare_router_id_set(struct bgp *bgp)
+{
+	SET_FLAG(bgp->flags, BGP_FLAG_COMPARE_ROUTER_ID);
+	bgp_recalculate_all_bestpaths(bgp);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_bestpath_compare_router_id_unset(struct bgp *bgp)
+{
+	UNSET_FLAG(bgp->flags, BGP_FLAG_COMPARE_ROUTER_ID);
+	bgp_recalculate_all_bestpaths(bgp);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_bestpath_aspath_ignore_set(struct bgp *bgp)
+{
+	SET_FLAG(bgp->flags, BGP_FLAG_ASPATH_IGNORE);
+	bgp_recalculate_all_bestpaths(bgp);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_bestpath_aspath_ignore_unset(struct bgp *bgp)
+{
+	UNSET_FLAG(bgp->flags, BGP_FLAG_ASPATH_IGNORE);
+	bgp_recalculate_all_bestpaths(bgp);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_bestpath_aspath_confed_set(struct bgp *bgp)
+{
+	SET_FLAG(bgp->flags, BGP_FLAG_ASPATH_CONFED);
+	bgp_recalculate_all_bestpaths(bgp);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_bestpath_aspath_confed_unset(struct bgp *bgp)
+{
+	UNSET_FLAG(bgp->flags, BGP_FLAG_ASPATH_CONFED);
+	bgp_recalculate_all_bestpaths(bgp);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_bestpath_aspath_multipath_relax_unset(struct bgp *bgp)
+{
+	UNSET_FLAG(bgp->flags, BGP_FLAG_ASPATH_MULTIPATH_RELAX);
+	UNSET_FLAG(bgp->flags, BGP_FLAG_MULTIPATH_RELAX_AS_SET);
+	bgp_recalculate_all_bestpaths(bgp);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_bestpath_peer_type_multipath_relax_set(struct bgp *bgp)
+{
+	SET_FLAG(bgp->flags, BGP_FLAG_PEERTYPE_MULTIPATH_RELAX);
+	bgp_recalculate_all_bestpaths(bgp);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_bestpath_peer_type_multipath_relax_unset(struct bgp *bgp)
+{
+	UNSET_FLAG(bgp->flags, BGP_FLAG_PEERTYPE_MULTIPATH_RELAX);
+	bgp_recalculate_all_bestpaths(bgp);
+	return BGP_CFG_OK;
+}
