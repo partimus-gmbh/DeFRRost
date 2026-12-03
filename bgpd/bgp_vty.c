@@ -2024,18 +2024,14 @@ DEFPY (no_bgp_router_id,
        "Manually configured router identifier\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	enum bgp_cfg_result ret;
 
-	if (router_id_str) {
-		if (!IPV4_ADDR_SAME(&bgp->router_id_static, &router_id)) {
-			vty_out(vty, "%% BGP router-id doesn't match\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-	}
+	ret = bgp_instance_router_id_unset_check(bgp, router_id_str ? &router_id : NULL, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_instance_router_id_unset(bgp);
 
-	router_id.s_addr = 0;
-	bgp_router_id_static_set(bgp, router_id);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFPY(bgp_community_alias, bgp_community_alias_cmd,

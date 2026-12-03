@@ -13,6 +13,7 @@
 #include <zebra.h>
 
 #include "frrevent.h"
+#include "ipaddr.h"
 #include "linklist.h"
 
 #include "bgpd/bgpd.h"
@@ -525,6 +526,37 @@ enum bgp_cfg_result bgp_instance_enforce_first_as_unset(struct bgp *bgp)
 	UNSET_FLAG(bgp->flags, BGP_FLAG_ENFORCE_FIRST_AS);
 
 	bgp_instance_peers_policy_change_in(bgp);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_router_id_unset_rule(const struct in_addr *router_id,
+					     const struct in_addr *configured,
+					     struct bgp_cfg_out *out)
+{
+	if (router_id) {
+		if (!IPV4_ADDR_SAME(configured, router_id)) {
+			bgp_cfg_out_add(out, "%% BGP router-id doesn't match\n");
+			return BGP_CFG_REFUSED;
+		}
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_router_id_unset_check(const struct bgp *bgp,
+						       const struct in_addr *router_id,
+						       struct bgp_cfg_out *out)
+{
+	return bgp_router_id_unset_rule(router_id, &bgp->router_id_static, out);
+}
+
+enum bgp_cfg_result bgp_instance_router_id_unset(struct bgp *bgp)
+{
+	struct in_addr router_id;
+
+	router_id.s_addr = 0;
+	bgp_router_id_static_set(bgp, router_id);
 
 	return BGP_CFG_OK;
 }

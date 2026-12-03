@@ -236,6 +236,26 @@ extern enum bgp_cfg_result bgp_instance_advertisement_delay_unset(struct bgp *bg
 extern enum bgp_cfg_result bgp_instance_enforce_first_as_set(struct bgp *bgp);
 extern enum bgp_cfg_result bgp_instance_enforce_first_as_unset(struct bgp *bgp);
 
+struct in_addr;
+
+/* CLI: no bgp router-id [A.B.C.D] */
+/*
+ * Rule: a removal that names a router-id must name the configured one.
+ * router_id: the address of the command, NULL when it gives none.
+ * configured: the configured router-id, 0.0.0.0 when there is none.
+ */
+extern enum bgp_cfg_result bgp_router_id_unset_rule(const struct in_addr *router_id,
+						    const struct in_addr *configured,
+						    struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_instance_router_id_unset_check(const struct bgp *bgp,
+							      const struct in_addr *router_id,
+							      struct bgp_cfg_out *out);
+/*
+ * The instance has no configured router-id afterwards and takes the one
+ * zebra gave it. That is done also when none was configured.
+ */
+extern enum bgp_cfg_result bgp_instance_router_id_unset(struct bgp *bgp);
+
 /*
  * Restart, best path selection, capabilities and shutdown of an instance:
  * graceful restart notes, long-lived stale time, the remaining bestpath
