@@ -145,6 +145,19 @@ FRR_CFG_DEFAULT_ULONG(BGP_CONNECT_RETRY,
 
 extern void bgp_clear_soft_in(struct bgp *bgp, afi_t afi, safi_t safi);
 
+/*
+ * The soft clear that a setter ends with, without a vty: every peer of bgp
+ * in every address family, inbound or outbound. The value that the clear
+ * is to apply is stored before the call. out gets what the clear says
+ * about a peer, as the bytes the classic CLI prints: today one text,
+ * inbound only, for each address family of a peer with a session that
+ * offers no route refresh and keeps no copy of what it received. The other
+ * peers are cleared all the same, so a text is a note of an accepted
+ * change and no refusal.
+ */
+extern void bgp_clear_all_soft_in(struct bgp *bgp, struct bgp_cfg_out *out);
+extern void bgp_clear_all_soft_out(struct bgp *bgp, struct bgp_cfg_out *out);
+
 /* Peer show flags */
 /* Value of 0 means show all information */
 #define VTY_BGP_PEER_SHOW_GR_INFO (1 << 0)

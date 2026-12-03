@@ -156,17 +156,9 @@ extern enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp);
  */
 
 /*
- * The soft clear those commands end with, defined next to the clear
- * commands in bgp_vty.c: every peer of bgp in every address family, inbound
- * or outbound. The value that the clear is to apply is stored before the
- * call. out gets what the clear says about a peer, as the bytes the classic
- * CLI prints: today one text, inbound only, for each address family of a
- * peer with a session that offers no route refresh and keeps no copy of
- * what it received. The other peers are cleared all the same, so a text
- * is a note of an accepted change and no refusal.
+ * These setters end with bgp_clear_all_soft_in() or bgp_clear_all_soft_out()
+ * (bgp_vty.h). out gets what the clear says about a peer.
  */
-extern void bgp_clear_all_soft_in(struct bgp *bgp, struct bgp_cfg_out *out);
-extern void bgp_clear_all_soft_out(struct bgp *bgp, struct bgp_cfg_out *out);
 
 /* CLI: bgp cluster-id <A.B.C.D|(1-4294967295)> */
 /*

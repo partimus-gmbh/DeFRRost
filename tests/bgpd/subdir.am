@@ -247,6 +247,7 @@ tests_bgpd_test_bgp_instance_cli_SOURCES = \
 	tests/bgpd/test_bgp_instance_cli_restart_notes.c \
 	tests/bgpd/test_bgp_instance_cli_restart_notes.h \
 	tests/bgpd/test_bgp_instance_cli_soft_clear.c \
+	tests/bgpd/test_bgp_instance_cli_soft_clear.h \
 	# end
 EXTRA_DIST += \
 	tests/bgpd/test_bgp_instance_cli.py \

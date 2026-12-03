@@ -24,6 +24,7 @@
 #include "bgpd/bgp_open.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_route.h"
+#include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_zebra.h"
 
 /* A flag of the instance, nothing else. */
