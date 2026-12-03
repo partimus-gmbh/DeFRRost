@@ -45,6 +45,24 @@ EXTRA_DIST += tests/bgpd/test_bgp_vty_return.py
 
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_cfg_headers
+endif
+tests_bgpd_test_bgp_cfg_headers_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_cfg_headers_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_cfg_headers_LDADD = $(BGP_TEST_LDADD)
+# one file per header of the configuration API, with that header alone
+tests_bgpd_test_bgp_cfg_headers_SOURCES = \
+	tests/bgpd/test_bgp_cfg_headers.c \
+	tests/bgpd/test_bgp_cfg_headers_cfg.c \
+	tests/bgpd/test_bgp_cfg_headers_clear.c \
+	tests/bgpd/test_bgp_cfg_headers_instance_cfg.c \
+	tests/bgpd/test_bgp_cfg_headers_vpn_cfg.c \
+	tests/bgpd/test_bgp_cfg_headers_process_cfg.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_cfg_headers.py
+
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_table
 endif
 tests_bgpd_test_bgp_table_CFLAGS = $(TESTS_CFLAGS)

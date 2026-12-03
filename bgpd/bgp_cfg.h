@@ -12,6 +12,8 @@
 #ifndef _FRR_BGP_CFG_H
 #define _FRR_BGP_CFG_H
 
+#include <stddef.h>
+
 #include "compiler.h"
 
 /*
