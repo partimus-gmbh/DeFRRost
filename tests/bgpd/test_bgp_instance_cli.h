@@ -83,7 +83,8 @@ extern int probe_notifications(void);
  * reset the session when it answers false, others do not look). The answers stay until they are set
  * again: a case that sets them sets them back to false. The frame's record
  * of a notification holds the two peers of the DEFAULT instance, whatever
- * instance the call is for, and reads those two peers at every call: a
+ * instance the call is for, and reads those two peers at each of the first
+ * four calls of a command (later calls are counted and logged only): a
  * case for another instance reads the call from the log below, and no
  * case removes the default instance, its two peers or VRF RED. A case that
  * creates or deletes an instance uses one of its own.

@@ -22,8 +22,10 @@
  * THE CALL, and the cancellation then cancels for real. Outside of that a
  * stand-in passes the call on.
  *
- * Each case gives one command twice, in the default instance and in the
- * instance of a VRF. After each of the two calls it compares the result
+ * The cases of the commands in this file (not the two cases of the frame
+ * for further groups, which say what they do themselves) each give one
+ * command twice, in the default instance and in the instance of a VRF.
+ * After each of the two calls such a case compares the result
  * code, the fields of `struct state` (the VRF of the instance and what the
  * commands store), the number of calls of EVERY stand-in (none where none
  * is due) and the same fields at each call. The peer walk is observed in
@@ -38,11 +40,12 @@
  * session, and a VRF instance without peers whose VRF has no ID yet. The
  * fields of `struct cause` are compared in the cases of the peer walk only.
  * For `no bgp deterministic-med` the peer that needs it is the second one,
- * in IPv6 unicast. The cases of this file do not compare what a command
- * prints. The frame can (probe_answer()), and later groups do.
+ * in IPv6 unicast. The cases of the commands in this file do not compare
+ * what a command prints. The frame can (probe_answer()), its two own cases
+ * and later groups do.
  *
- * Not seen here: a call of a function without a stand-in, what the three
- * functions do when they run, any field outside the two structures, a
+ * Not seen here: a call of a function without a stand-in, what the
+ * replaced functions do when they run, any field outside the two structures, a
  * write to a peer by a command that walks none, a dependency between two
  * knobs that only a mixed starting state shows, and a handler that runs
  * its code twice where the second run calls nothing (a plain flag or
@@ -812,28 +815,31 @@ static void frame_clear_case(struct bgp *bgp)
 	armed = false;
 
 	/*
-	 * Three lines in ONE session: the first enters the instance of VRF
+	 * Four lines in ONE session: the first enters the instance of VRF
 	 * RED, the second sets a flag there and runs the best paths of that
-	 * instance, the third is refused. Were the lines given in sessions
-	 * of their own, the second and the third would not be in RED.
+	 * instance, the third and the fourth are refused with a text each.
+	 * Were the lines given in sessions of their own, none behind the
+	 * first would be in RED.
 	 */
-	probe_call("three commands in one session");
+	probe_call("four commands in one session");
 	{
 		static const char *const lines[] = { "router bgp 65001 vrf RED",
-						     "bgp always-compare-med",
-						     "bgp cluster-id +1" };
+						     "bgp always-compare-med", "bgp cluster-id +1",
+						     "no bgp router-id 9.9.9.9" };
 		struct bgp *red = bgp_lookup_by_name("RED");
 		uint64_t red_kept = red->flags;
 		uint64_t def_kept = bgp->flags;
-		int results[3] = { -1, -1, -1 };
+		int results[4] = { -1, -1, -1, -1 };
 
 		UNSET_FLAG(red->flags, BGP_FLAG_ALWAYS_COMPARE_MED);
 		UNSET_FLAG(bgp->flags, BGP_FLAG_ALWAYS_COMPARE_MED);
 		probe_due("after it", "the result of the last line",
-			  probe_session(NULL, lines, 3, results), CMD_WARNING_CONFIG_FAILED);
+			  probe_session(NULL, lines, 4, results), CMD_WARNING_CONFIG_FAILED);
 		probe_due("after it", "the result of the first line", results[0], CMD_SUCCESS);
 		probe_due("after it", "the result of the second line", results[1], CMD_SUCCESS);
 		probe_due("after it", "the result of the third line", results[2],
+			  CMD_WARNING_CONFIG_FAILED);
+		probe_due("after it", "the result of the fourth line", results[3],
 			  CMD_WARNING_CONFIG_FAILED);
 		probe_due("after it", "the node of the session", probe_node(), BGP_NODE);
 		probe_due("after it", "the flag of VRF RED",
@@ -848,8 +854,10 @@ static void frame_clear_case(struct bgp *bgp)
 		if (probe_logged(0))
 			probe_due("in the log", "another instance than VRF RED",
 				  probe_logged(0)->bgp != red, false);
+		/* the texts of two lines, one behind the other */
 		probe_due("after it", "what the commands printed being another",
-			  strcmp(probe_answer(), "% Malformed bgp cluster identifier\n") != 0,
+			  strcmp(probe_answer(), "% Malformed bgp cluster identifier\n"
+						 "% BGP router-id doesn't match\n") != 0,
 			  false);
 		red->flags = red_kept;
 		bgp->flags = def_kept;

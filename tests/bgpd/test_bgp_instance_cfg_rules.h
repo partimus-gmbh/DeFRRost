@@ -29,8 +29,12 @@ extern void rules_text_due(struct bgp_cfg_out *out, const char *want);
  * it: the list object as a whole (ends, count, flags, the two callbacks),
  * and of every node the node itself, both links and the member. Take it
  * before the check and compare after it, through the pointer taken
- * before the check. A case that finds the list changed prints its result
- * and frees nothing of it: a changed list may hold nodes that are gone.
+ * before the check. Two things the caller has to do: compare the owner's
+ * pointer with the saved one FIRST and not call rules_list_due() when the
+ * owner has another list (the saved one may be gone), and give lists of
+ * at most RULES_LIST_MAX nodes (a longer list never compares equal). A
+ * case that finds the list changed prints its result and frees nothing of
+ * it: a changed list may hold nodes that are gone.
  */
 #define RULES_LIST_MAX 8
 struct rules_list_shape {
