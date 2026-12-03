@@ -67,6 +67,26 @@ def on_off(command):
 MULTIPATH_RELAX = "bgp bestpath as-path multipath-relax"
 MIN_HOLDTIME = "bgp minimum-holdtime"
 RIB_STALE_TIME = "bgp graceful-restart rib-stale-time"
+DMED = "bgp deterministic-med"
+ADDPATH = "addpath-tx-bestpath-per-AS"
+
+
+def dmed_addpath(instance, neighbor):
+    """`no bgp deterministic-med` while a neighbor of the instance sends the
+    best path per AS, which needs it: refused with its text, and accepted
+    once the neighbor no longer does."""
+    family = instance + ["address-family ipv4 unicast"]
+    return [
+        (instance, "no " + DMED),
+        (family, "neighbor %s %s" % (neighbor, ADDPATH)),
+        (instance, "no " + DMED),
+        (instance, "no " + DMED),
+        (instance, DMED),
+        (family, "no neighbor %s %s" % (neighbor, ADDPATH)),
+        (instance, "no " + DMED),
+        (instance, "no " + DMED),
+    ]
+
 
 TABLES = {
     "show_hostname": on_off("bgp default show-hostname"),
@@ -125,8 +145,59 @@ TABLES = {
             "no " + RIB_STALE_TIME + " 0",
         ]
     ),
+    # The forms that store a value or a keyword: given twice, with another
+    # value, at both ends of the range and one step outside it (refused by
+    # the parser).
+    "minimum_holdtime_set": both(
+        [
+            MIN_HOLDTIME + " 30",
+            MIN_HOLDTIME + " 30",
+            MIN_HOLDTIME + " 45",
+            MIN_HOLDTIME + " 1",
+            MIN_HOLDTIME + " 65535",
+            MIN_HOLDTIME + " 0",
+            MIN_HOLDTIME + " 65536",
+            MIN_HOLDTIME,
+        ]
+    ),
+    "rib_stale_time_set": both(
+        [
+            RIB_STALE_TIME + " 120",
+            RIB_STALE_TIME + " 120",
+            RIB_STALE_TIME + " 600",
+            RIB_STALE_TIME + " 1",
+            RIB_STALE_TIME + " 3600",
+            RIB_STALE_TIME + " 500",
+            RIB_STALE_TIME + " 0",
+            RIB_STALE_TIME + " 3601",
+            RIB_STALE_TIME,
+        ]
+    ),
+    "aspath_multipath_relax_set": both(
+        [
+            MULTIPATH_RELAX,
+            MULTIPATH_RELAX,
+            MULTIPATH_RELAX + " as-set",
+            MULTIPATH_RELAX + " as-set",
+            MULTIPATH_RELAX,
+            MULTIPATH_RELAX + " as-set",
+            MULTIPATH_RELAX + " no-as-set",
+            MULTIPATH_RELAX + " no-as-set",
+            MULTIPATH_RELAX + " as-sets",
+        ]
+    ),
+    "deterministic_med_addpath": dmed_addpath(DEF, "192.0.2.2")
+    + dmed_addpath(RED, "192.0.2.6"),
     # The one command of these that is installed outside an instance too
     # (CONFIG_NODE): without an instance it has no object to work on.
+    "rib_stale_time_set_no_instance": [
+        ([], RIB_STALE_TIME + " 120"),
+        ([], RIB_STALE_TIME + " 120"),
+        ([], RIB_STALE_TIME + " 0"),
+        (DEF, RIB_STALE_TIME + " 120"),
+        ([], RIB_STALE_TIME + " 300"),
+        (DEF, RIB_STALE_TIME + " 300"),
+    ],
     "rib_stale_time_no_instance": [
         ([], "no " + RIB_STALE_TIME),
         ([], "no " + RIB_STALE_TIME),
@@ -162,7 +233,10 @@ def test_tables_start_alike(tgen):
         pytest.skip("the tables are being recorded")
     paths = sorted(glob.glob(os.path.join(CWD, "vty_rows", "*.json")))
     names = {os.path.basename(path)[: -len(".json")] for path in paths}
-    assert names == set(TABLES) | {"rib_stale_time_no_zebra"}, names
+    assert names == set(TABLES) | {
+        "rib_stale_time_no_zebra",
+        "rib_stale_time_set_no_zebra",
+    }, names
     other = [
         os.path.basename(path)
         for path in paths

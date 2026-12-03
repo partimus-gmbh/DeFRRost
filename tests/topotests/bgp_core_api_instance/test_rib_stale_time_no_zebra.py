@@ -9,7 +9,8 @@ The warning of `no bgp graceful-restart rib-stale-time`: bgpd writes the
 default timer and then tells zebra. Without a connection to zebra the
 command returns CMD_WARNING, and the timer is the default all the same.
 The recorded table holds both: the code of the warning and the line that
-left the configuration in the same row.
+left the configuration in the same row. A second table holds the same for
+the form that sets the timer.
 
 The table starts from the configuration r1 starts with, as every table
 of the suite does (test_tables_start_alike in
@@ -44,6 +45,19 @@ NO_ZEBRA = [
     (RED, UNSET),
     (RED, UNSET),
     ([], UNSET),
+]
+
+# The form that sets the timer: it stores its value and warns all the same,
+# given twice, with another value, in both instances and outside one.
+SET_NO_ZEBRA = [
+    (DEF, SET),
+    (DEF, SET),
+    (DEF, "bgp graceful-restart rib-stale-time 600"),
+    (RED, "bgp graceful-restart rib-stale-time 600"),
+    (RED, "bgp graceful-restart rib-stale-time 600"),
+    ([], SET),
+    (DEF, UNSET),
+    (RED, UNSET),
 ]
 
 
@@ -85,6 +99,18 @@ def test_unset_warns_after_the_write_without_zebra(tgen):
         r1,
         NO_ZEBRA,
         os.path.join(CWD, "vty_rows", "rib_stale_time_no_zebra.json"),
+        tgen.logdir,
+        vty_recorder.recording(),
+    )
+    assert not bad, "\n".join(bad)
+
+    # The table of the form that sets the timer, from the same start. It is
+    # in this test because a test that starts without zebra fails for that.
+    assert_baseline(r1, started)
+    bad = vty_recorder.check_table(
+        r1,
+        SET_NO_ZEBRA,
+        os.path.join(CWD, "vty_rows", "rib_stale_time_set_no_zebra.json"),
         tgen.logdir,
         vty_recorder.recording(),
     )
