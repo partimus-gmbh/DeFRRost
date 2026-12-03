@@ -235,6 +235,8 @@ test_bgp_instance_cli_wraps_restart_notes = \
 
 # the stand-ins of test_bgp_instance_cli_soft_clear.c
 test_bgp_instance_cli_wraps_c = \
+	-Wl,--wrap=peer_clear_soft \
+	-Wl,--wrap=bgp_zebra_send_capabilities \
 	# end
 
 tests_bgpd_test_bgp_instance_cli_SOURCES = \
