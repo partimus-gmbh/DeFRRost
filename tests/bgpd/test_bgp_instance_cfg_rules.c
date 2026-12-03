@@ -74,6 +74,39 @@ void rules_text_due(struct bgp_cfg_out *out, const char *want)
 	bgp_cfg_out_fini(out);
 }
 
+/*
+ * A list as a check may not leave it. The copy of a structure that holds
+ * the pointer to a list says nothing about the list itself.
+ */
+void rules_list_shape_of(const struct list *list, struct rules_list_shape *shape)
+{
+	struct listnode *node;
+
+	memset(shape, 0, sizeof(*shape));
+	shape->count = list->count;
+	shape->head = list->head;
+	shape->tail = list->tail;
+	for (node = list->head; node && shape->nodes < RULES_LIST_MAX; node = node->next) {
+		shape->node[shape->nodes] = node;
+		shape->prev[shape->nodes] = node->prev;
+		shape->next[shape->nodes] = node->next;
+		shape->data[shape->nodes] = node->data;
+		shape->nodes++;
+	}
+	/* a node beyond the ones kept: the shape then never compares equal */
+	shape->more = node != NULL;
+}
+
+void rules_list_due(const char *what, const struct list *list, const struct rules_list_shape *want)
+{
+	struct rules_list_shape got;
+	char line[128];
+
+	rules_list_shape_of(list, &got);
+	snprintfrr(line, sizeof(line), "%s being changed (count, ends, links or members)", what);
+	rules_due(line, want->more || got.more || memcmp(&got, want, sizeof(got)) != 0, false);
+}
+
 static void rule_case(const char *name, bool deterministic_med, bool in_use,
 		      enum bgp_cfg_result want, const char *text)
 {
@@ -97,8 +130,7 @@ static void adapter_case(const char *name, bool deterministic_med, bool in_use,
 	/* static: the two structures are large */
 	static struct bgp bgp, bgp_before;
 	static struct peer peers[2], peers_before[2];
-	struct listnode *node;
-	struct peer *peer;
+	struct rules_list_shape list_before;
 	size_t i;
 
 	rules_begin(name);
@@ -115,19 +147,14 @@ static void adapter_case(const char *name, bool deterministic_med, bool in_use,
 		peers[1].addpath_type[AFI_IP6][SAFI_UNICAST] = BGP_ADDPATH_BEST_PER_AS;
 	memcpy(&bgp_before, &bgp, sizeof(bgp));
 	memcpy(peers_before, peers, sizeof(peers));
+	rules_list_shape_of(bgp.peer, &list_before);
 
 	rules_due("the result", bgp_instance_deterministic_med_unset_check(&bgp, &out), want);
 	rules_text_due(&out, text);
 	rules_due("the instance being changed", memcmp(&bgp, &bgp_before, sizeof(bgp)) != 0, false);
 	rules_due("a peer being changed", memcmp(peers, peers_before, sizeof(peers)) != 0, false);
-	/* the list the check walks: the same peers in the same order */
-	rules_due("the number of peers", listcount(bgp.peer), array_size(peers));
-	i = 0;
-	for (ALL_LIST_ELEMENTS_RO(bgp.peer, node, peer)) {
-		if (i < array_size(peers))
-			rules_due("a peer of the list being another", peer != &peers[i], false);
-		i++;
-	}
+	/* the list the check walks: the same nodes, links, ends and members */
+	rules_list_due("the list of peers", bgp.peer, &list_before);
 
 	list_delete(&bgp.peer);
 	rules_end();

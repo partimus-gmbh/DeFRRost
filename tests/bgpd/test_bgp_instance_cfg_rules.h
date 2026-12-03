@@ -14,6 +14,8 @@
 #ifndef _FRR_TEST_BGP_INSTANCE_CFG_RULES_H
 #define _FRR_TEST_BGP_INSTANCE_CFG_RULES_H
 
+#include "linklist.h"
+
 #include "bgpd/bgp_cfg.h"
 
 extern void rules_begin(const char *name);
@@ -21,6 +23,27 @@ extern void rules_due(const char *what, uint64_t got, uint64_t want);
 extern void rules_end(void);
 /* The one text of out is want, or out is empty when want is NULL. out ends. */
 extern void rules_text_due(struct bgp_cfg_out *out, const char *want);
+
+/*
+ * What a list looks like, for a check that walks one and may not change
+ * it: its count, both ends, and of every node the node itself, both links
+ * and the member. Take it before the check and compare after it.
+ */
+#define RULES_LIST_MAX 8
+struct rules_list_shape {
+	unsigned int count;
+	struct listnode *head;
+	struct listnode *tail;
+	unsigned int nodes;
+	bool more;
+	struct listnode *node[RULES_LIST_MAX];
+	struct listnode *prev[RULES_LIST_MAX];
+	struct listnode *next[RULES_LIST_MAX];
+	void *data[RULES_LIST_MAX];
+};
+extern void rules_list_shape_of(const struct list *list, struct rules_list_shape *shape);
+extern void rules_list_due(const char *what, const struct list *list,
+			   const struct rules_list_shape *want);
 
 extern void instance_cfg_rules_cases_identity(void);
 extern void instance_cfg_rules_cases_restart_notes(void);
