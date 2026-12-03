@@ -357,4 +357,25 @@ extern enum bgp_cfg_result bgp_instance_bestpath_bandwidth_unset(struct bgp *bgp
 extern enum bgp_cfg_result bgp_instance_network_import_check_set(struct bgp *bgp);
 extern enum bgp_cfg_result bgp_instance_network_import_check_unset(struct bgp *bgp);
 
+/* CLI: [no$no] bgp conditional-advertisement timer (5-240)$period */
+/*
+ * The set hands the period to the scanner of the conditional
+ * advertisement, which stores it. The removal does nothing while the
+ * period is the default. Else it clears the pending flag of every peer of
+ * the instance and then hands the scanner the default. The number of the
+ * `no` form is not looked at.
+ */
+extern enum bgp_cfg_result bgp_instance_condadv_timer_set(struct bgp *bgp, uint32_t period);
+extern enum bgp_cfg_result bgp_instance_condadv_timer_unset(struct bgp *bgp);
+
+/* CLI: [no$no] bgp default-originate timer (0-65535)$timer */
+/*
+ * Both store the timer value (the removal: 0, whatever number it was
+ * given) and then cancel the running timer of the instance, whether the
+ * value changed or not. Neither starts it again.
+ */
+extern enum bgp_cfg_result bgp_instance_default_originate_timer_set(struct bgp *bgp,
+								    uint16_t timer);
+extern enum bgp_cfg_result bgp_instance_default_originate_timer_unset(struct bgp *bgp);
+
 #endif /* _FRR_BGP_INSTANCE_CFG_H */

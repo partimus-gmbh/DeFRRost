@@ -18,6 +18,7 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_addpath.h"
+#include "bgpd/bgp_conditional_adv.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_open.h"
@@ -821,4 +822,41 @@ enum bgp_cfg_result bgp_instance_network_import_check_unset(struct bgp *bgp)
 	}
 
 	return BGP_CFG_OK;
+}
+
+/* The two timers of an instance. */
+
+enum bgp_cfg_result bgp_instance_condadv_timer_set(struct bgp *bgp, uint32_t period)
+{
+	bgp_conditional_adv_period_set(bgp, period);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_condadv_timer_unset(struct bgp *bgp)
+{
+	struct listnode *node, *nnode = NULL;
+	struct peer *peer = NULL;
+
+	if (bgp->condition_check_period == DEFAULT_CONDITIONAL_ROUTES_POLL_TIME)
+		return BGP_CFG_OK;
+
+	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer))
+		UNSET_FLAG(peer->sflags, PEER_STATUS_COND_ADV_PENDING);
+
+	bgp_conditional_adv_period_set(bgp, DEFAULT_CONDITIONAL_ROUTES_POLL_TIME);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_default_originate_timer_set(struct bgp *bgp, uint16_t timer)
+{
+	bgp->rmap_def_originate_eval_timer = timer;
+
+	event_cancel(&bgp->t_rmap_def_originate_eval);
+	return BGP_CFG_OK;
+}
+
+/* The removal stores 0, and cancels the running timer like the set. */
+enum bgp_cfg_result bgp_instance_default_originate_timer_unset(struct bgp *bgp)
+{
+	return bgp_instance_default_originate_timer_set(bgp, 0);
 }

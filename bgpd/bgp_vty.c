@@ -9092,23 +9092,14 @@ DEFPY (bgp_condadv_period,
        "Period between BGP table scans, in seconds; default 60\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	enum bgp_cfg_result ret;
 
-	struct listnode *node, *nnode = NULL;
-	struct peer *peer = NULL;
+	if (no)
+		ret = bgp_instance_condadv_timer_unset(bgp);
+	else
+		ret = bgp_instance_condadv_timer_set(bgp, period);
 
-	if (no) {
-		if (bgp->condition_check_period == DEFAULT_CONDITIONAL_ROUTES_POLL_TIME)
-			return CMD_SUCCESS;
-
-		for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer))
-			UNSET_FLAG(peer->sflags, PEER_STATUS_COND_ADV_PENDING);
-
-		bgp_conditional_adv_period_set(bgp, DEFAULT_CONDITIONAL_ROUTES_POLL_TIME);
-	} else {
-		bgp_conditional_adv_period_set(bgp, period);
-	}
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 DEFPY (bgp_def_originate_eval,
@@ -9121,12 +9112,14 @@ DEFPY (bgp_def_originate_eval,
        "Period between BGP table scans, in seconds; default 5\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	enum bgp_cfg_result ret;
 
-	bgp->rmap_def_originate_eval_timer = no ? 0 : timer;
+	if (no)
+		ret = bgp_instance_default_originate_timer_unset(bgp);
+	else
+		ret = bgp_instance_default_originate_timer_set(bgp, timer);
 
-	event_cancel(&bgp->t_rmap_def_originate_eval);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 DEFPY (neighbor_advertise_map,
