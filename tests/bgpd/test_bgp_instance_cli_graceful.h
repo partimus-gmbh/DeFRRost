@@ -5,7 +5,7 @@
 
 /*
  * The stand-ins of test_bgp_instance_cli_graceful.c (see test_bgp_instance_cli.h
- * for the frame and for what --wrap does). None yet. A stand-in has its two
+ * for the frame and for what --wrap does). A stand-in has its two
  * prototypes here, __wrap_NAME and __real_NAME, and its option in the list
  * test_bgp_instance_cli_wraps_graceful of tests/bgpd/subdir.am.
  */
@@ -15,4 +15,13 @@
 
 #include "bgpd/bgpd.h"
 
-#endif /* _FRR_TEST_BGP_INSTANCE_CLI_D_H */
+extern void __wrap_bgp_session_reset_safe(struct peer *peer, struct listnode **nnode);
+extern void __real_bgp_session_reset_safe(struct peer *peer, struct listnode **nnode);
+extern void __wrap_bgp_notify_send(struct peer_connection *connection, uint8_t code,
+				   uint8_t sub_code);
+extern void __real_bgp_notify_send(struct peer_connection *connection, uint8_t code,
+				   uint8_t sub_code);
+extern void __wrap_bgp_redistribute_redo(struct bgp *bgp);
+extern void __real_bgp_redistribute_redo(struct bgp *bgp);
+
+#endif /* _FRR_TEST_BGP_INSTANCE_CLI_GRACEFUL_H */
