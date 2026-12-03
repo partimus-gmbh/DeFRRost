@@ -211,6 +211,13 @@ tests_bgpd_test_bgp_instance_cli_LDFLAGS = $(AM_LDFLAGS) \
 
 # the stand-ins of test_bgp_instance_cli_identity.c
 test_bgp_instance_cli_wraps_identity = \
+	-Wl,--wrap=bgp_router_id_static_set \
+	-Wl,--wrap=bgp_confederation_id_set \
+	-Wl,--wrap=bgp_confederation_peers_add \
+	-Wl,--wrap=bgp_confederation_peers_remove \
+	-Wl,--wrap=bgp_maxmed_update \
+	-Wl,--wrap=bgp_start_routeadv \
+	-Wl,--wrap=peer_on_policy_change \
 	# end
 
 
