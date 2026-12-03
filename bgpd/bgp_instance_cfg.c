@@ -597,6 +597,112 @@ enum bgp_cfg_result bgp_instance_gr_restart_time_unset(struct bgp *bgp)
 	return BGP_CFG_OK;
 }
 
+/* Graceful shutdown of an instance. */
+
+enum bgp_cfg_result bgp_graceful_shutdown_instance_set_rule(bool process_graceful_shutdown,
+							    struct bgp_cfg_out *out)
+{
+	/* if configured globally, per-instance config is not allowed */
+	if (process_graceful_shutdown) {
+		bgp_cfg_out_add(out,
+				"%%Failed: per-vrf graceful-shutdown config not permitted with global graceful-shutdown\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_graceful_shutdown_instance_unset_rule(bool process_graceful_shutdown,
+							      struct bgp_cfg_out *out)
+{
+	/* If configured globally, cannot remove from one bgp instance */
+	if (process_graceful_shutdown) {
+		bgp_cfg_out_add(out,
+				"%%Failed: bgp graceful-shutdown configured globally. Delete per-vrf not permitted\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_graceful_shutdown_set_check(struct bgp_cfg_out *out)
+{
+	return bgp_graceful_shutdown_instance_set_rule(!!CHECK_FLAG(bm->flags,
+								    BM_FLAG_GRACEFUL_SHUTDOWN),
+						       out);
+}
+
+enum bgp_cfg_result bgp_instance_graceful_shutdown_unset_check(struct bgp_cfg_out *out)
+{
+	return bgp_graceful_shutdown_instance_unset_rule(!!CHECK_FLAG(bm->flags,
+								      BM_FLAG_GRACEFUL_SHUTDOWN),
+							 out);
+}
+
+/*
+ * One direction of the soft clear for the instance that the name of bgp
+ * gives. The classic clear looks the instance up once per address family
+ * and says so each time it finds none. Nothing between two of its lookups
+ * makes or removes an instance, so one lookup per direction gives the same
+ * lines.
+ */
+static void bgp_instance_soft_clear_by_name(const struct bgp *bgp, bool inbound,
+					    struct bgp_cfg_out *out)
+{
+	struct bgp *named;
+	afi_t afi;
+	safi_t safi;
+
+	/* BGP structure lookup. */
+	if (bgp->name)
+		named = bgp_lookup_by_name(bgp->name);
+	else
+		named = bgp_get_default();
+
+	if (named == NULL) {
+		FOREACH_AFI_SAFI (afi, safi) {
+			if (bgp->name)
+				bgp_cfg_out_add(out, "Can't find BGP instance %s\n", bgp->name);
+			else
+				bgp_cfg_out_add(out, "No BGP process is configured\n");
+		}
+		return;
+	}
+
+	if (inbound)
+		bgp_clear_all_soft_in(named, out);
+	else
+		bgp_clear_all_soft_out(named, out);
+}
+
+void bgp_instance_graceful_shutdown_apply(struct bgp *bgp, struct bgp_cfg_out *out)
+{
+	bgp_static_redo_import_check(bgp);
+	bgp_redistribute_redo(bgp);
+	bgp_instance_soft_clear_by_name(bgp, false, out);
+	bgp_instance_soft_clear_by_name(bgp, true, out);
+}
+
+enum bgp_cfg_result bgp_instance_graceful_shutdown_set(struct bgp *bgp, struct bgp_cfg_out *out)
+{
+	if (!CHECK_FLAG(bgp->flags, BGP_FLAG_GRACEFUL_SHUTDOWN)) {
+		SET_FLAG(bgp->flags, BGP_FLAG_GRACEFUL_SHUTDOWN);
+		bgp_instance_graceful_shutdown_apply(bgp, out);
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_graceful_shutdown_unset(struct bgp *bgp, struct bgp_cfg_out *out)
+{
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_GRACEFUL_SHUTDOWN)) {
+		UNSET_FLAG(bgp->flags, BGP_FLAG_GRACEFUL_SHUTDOWN);
+		bgp_instance_graceful_shutdown_apply(bgp, out);
+	}
+
+	return BGP_CFG_OK;
+}
+
 /*
  * Route reflection, local preference and the connected check: commands
  * that end with a soft clear of every peer of the instance, in every

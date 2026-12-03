@@ -23,6 +23,7 @@
 #include "zclient.h"
 
 #include "memory.h"
+#include "vrf.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_fsm.h"
@@ -566,6 +567,97 @@ enum bgp_cfg_result bgp_process_gr_restart_time_unset(void)
 	bm->restart_time = BGP_DEFAULT_RESTART_TIME;
 	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
 		bgp_instance_gr_restart_time_unset(bgp);
+	return BGP_CFG_OK;
+}
+
+/* Graceful shutdown of the process. */
+
+enum bgp_cfg_result
+bgp_graceful_shutdown_process_set_rule(bool in_place,
+				       const struct bgp_graceful_shutdown_instance *instances,
+				       size_t count, struct bgp_cfg_out *out)
+{
+	bool vrf_cfg = false;
+	size_t i;
+
+	if (in_place)
+		return BGP_CFG_OK;
+
+	/* See if graceful-shutdown is set per-vrf and warn user to delete */
+	for (i = 0; i < count; i++) {
+		if (instances[i].graceful_shutdown) {
+			bgp_cfg_out_add(out, "%% graceful-shutdown configuration found in vrf %s\n",
+					instances[i].vrf_name);
+			vrf_cfg = true;
+		}
+	}
+
+	if (vrf_cfg) {
+		bgp_cfg_out_add(out, "%%Failed: global graceful-shutdown not permitted\n");
+		return BGP_CFG_WARNED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_process_graceful_shutdown_set_check(struct bgp_cfg_out *out)
+{
+	struct bgp_graceful_shutdown_instance *instances = NULL;
+	struct listnode *node;
+	struct bgp *bgp;
+	size_t count = 0;
+	enum bgp_cfg_result ret;
+
+	if (listcount(bm->bgp))
+		instances = XCALLOC(MTYPE_TMP, listcount(bm->bgp) * sizeof(*instances));
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		instances[count].vrf_name = bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT
+						    ? VRF_DEFAULT_NAME
+						    : bgp->name;
+		instances[count].graceful_shutdown = !!CHECK_FLAG(bgp->flags,
+								  BGP_FLAG_GRACEFUL_SHUTDOWN);
+		count++;
+	}
+	ret = bgp_graceful_shutdown_process_set_rule(!!CHECK_FLAG(bm->flags,
+								  BM_FLAG_GRACEFUL_SHUTDOWN),
+						     instances, count, out);
+	XFREE(MTYPE_TMP, instances);
+	return ret;
+}
+
+enum bgp_cfg_result bgp_process_graceful_shutdown_set(struct bgp_cfg_out *out)
+{
+	struct listnode *node, *nnode;
+	struct bgp *bgp;
+
+	if (CHECK_FLAG(bm->flags, BM_FLAG_GRACEFUL_SHUTDOWN))
+		return BGP_CFG_OK;
+
+	/* Set flag globally */
+	SET_FLAG(bm->flags, BM_FLAG_GRACEFUL_SHUTDOWN);
+
+	/* Initiate processing for all BGP instances. */
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
+		bgp_instance_graceful_shutdown_apply(bgp, out);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_process_graceful_shutdown_unset(struct bgp_cfg_out *out)
+{
+	struct listnode *node, *nnode;
+	struct bgp *bgp;
+
+	if (!CHECK_FLAG(bm->flags, BM_FLAG_GRACEFUL_SHUTDOWN))
+		return BGP_CFG_OK;
+
+	/* Unset flag globally */
+	UNSET_FLAG(bm->flags, BM_FLAG_GRACEFUL_SHUTDOWN);
+
+	/* Initiate processing for all BGP instances. */
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
+		bgp_instance_graceful_shutdown_apply(bgp, out);
+
 	return BGP_CFG_OK;
 }
 

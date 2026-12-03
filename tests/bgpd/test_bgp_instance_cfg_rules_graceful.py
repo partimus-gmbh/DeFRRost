@@ -36,3 +36,24 @@ for mode in ["restarting", "disabled"]:
         TestBgpInstanceCfgRulesGraceful.okfail(
             "%s mode of the process check: %s" % (mode, case)
         )
+
+for form in [
+    "graceful shutdown of an instance",
+    "graceful shutdown removal of an instance",
+]:
+    for has in ["the process has it not", "the process has it"]:
+        for kind in ["rule", "check"]:
+            TestBgpInstanceCfgRulesGraceful.okfail("%s %s: %s" % (form, kind, has))
+
+for kind in ["rule", "check"]:
+    for case in [
+        "no instance",
+        "no instance has it",
+        "the first instance has it",
+        "the second instance has it",
+        "every instance has it",
+        "the process has it, every instance has it",
+    ]:
+        TestBgpInstanceCfgRulesGraceful.okfail(
+            "graceful shutdown of the process %s: %s" % (kind, case)
+        )

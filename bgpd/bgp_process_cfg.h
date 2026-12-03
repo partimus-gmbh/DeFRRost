@@ -261,6 +261,50 @@ extern enum bgp_cfg_result bgp_process_gr_preserve_fw_unset(void);
 extern enum bgp_cfg_result bgp_process_gr_restart_time_set(uint32_t restart_time);
 extern enum bgp_cfg_result bgp_process_gr_restart_time_unset(void);
 
+/* CLI: bgp graceful-shutdown */
+/* CLI: no bgp graceful-shutdown */
+
+/* What the rule below needs to know about one instance. */
+struct bgp_graceful_shutdown_instance {
+	/*
+	 * the name of its VRF as the classic CLI prints it: VRF_DEFAULT_NAME
+	 * for the default instance, else the name of the instance
+	 */
+	const char *vrf_name;
+	bool graceful_shutdown;
+};
+
+/*
+ * Rule: the process takes graceful shutdown only while no instance has it
+ * of its own.
+ * in_place: the process has it. Accepted before anything else: the command
+ * then does nothing.
+ * instances, count: every instance of the process in the order of its
+ * list. Each one that has graceful shutdown of its own adds a line, and
+ * one such instance refuses the command with a closing line.
+ */
+extern enum bgp_cfg_result
+bgp_graceful_shutdown_process_set_rule(bool in_place,
+				       const struct bgp_graceful_shutdown_instance *instances,
+				       size_t count, struct bgp_cfg_out *out);
+/*
+ * The removal has no check: it is never refused, also not while an
+ * instance has graceful shutdown of its own, which it leaves.
+ */
+extern enum bgp_cfg_result bgp_process_graceful_shutdown_set_check(struct bgp_cfg_out *out);
+
+/*
+ * Nothing happens while the flag of the process is as the command wants
+ * it. Else the flag is written, and then every instance of the process, in
+ * the order of its list and an instance that EVPN made included, is handed
+ * to bgp_instance_graceful_shutdown_apply() (bgp_instance_cfg.h, which
+ * says what that does for an instance that its own name does not give).
+ * The flag of an instance is not written. The result is always BGP_CFG_OK:
+ * what the walk adds to out are notes.
+ */
+extern enum bgp_cfg_result bgp_process_graceful_shutdown_set(struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_process_graceful_shutdown_unset(struct bgp_cfg_out *out);
+
 /*
  * Update delay and the router advertisements for IPv6 as given outside an
  * instance: they write the state of the process and then walk every

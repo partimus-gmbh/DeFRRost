@@ -257,6 +257,56 @@ extern enum bgp_cfg_result bgp_instance_gr_select_defer_time_unset(struct bgp *b
 extern enum bgp_cfg_result bgp_instance_gr_preserve_fw_set(struct bgp *bgp);
 extern enum bgp_cfg_result bgp_instance_gr_preserve_fw_unset(struct bgp *bgp);
 
+/* CLI: bgp graceful-shutdown */
+/* CLI: no bgp graceful-shutdown */
+/*
+ * Rules: an instance takes graceful shutdown of its own, and gives it up,
+ * only while the process has none. process_graceful_shutdown: the process
+ * has it. Each of the two has a text of its own.
+ */
+extern enum bgp_cfg_result bgp_graceful_shutdown_instance_set_rule(bool process_graceful_shutdown,
+								   struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_graceful_shutdown_instance_unset_rule(bool process_graceful_shutdown,
+								     struct bgp_cfg_out *out);
+/* The checks read the flag of the process and look at no instance. */
+extern enum bgp_cfg_result bgp_instance_graceful_shutdown_set_check(struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_instance_graceful_shutdown_unset_check(struct bgp_cfg_out *out);
+
+/*
+ * What graceful shutdown and its removal do for one instance once the
+ * caller has written the flag of the instance or of the process. The
+ * setters below and their forms outside an instance (bgp_process_cfg.h)
+ * share it. It is no setter of the API and has no result. In this order:
+ * bgp_static_redo_import_check(bgp), bgp_redistribute_redo(bgp), then the
+ * soft clear outbound and then the soft clear inbound
+ * (bgp_clear_all_soft_out() and bgp_clear_all_soft_in(), bgp_clear.h).
+ *
+ * The two clears are NOT handed bgp. As the classic CLI, each is handed
+ * the instance that a lookup by the NAME of bgp gives: bgp_lookup_by_name()
+ * for an instance with a name, bgp_get_default() for one without. For an
+ * instance that a `router bgp` command gave, that is bgp. The lookup by
+ * name passes over an instance that EVPN made (BGP_VRF_AUTO). For such an
+ * instance it gives another instance of that name when there is one, and
+ * then THAT one is cleared here, and none otherwise.
+ *
+ * Where the lookup gives none, nothing is cleared, and out gets per
+ * direction one line per address family (FOREACH_AFI_SAFI): "Can't find
+ * BGP instance NAME", or "No BGP process is configured" for an instance
+ * without a name. out also gets what the clears say about a peer.
+ */
+extern void bgp_instance_graceful_shutdown_apply(struct bgp *bgp, struct bgp_cfg_out *out);
+
+/*
+ * The set sets the flag of the instance and the removal clears it. Where
+ * that changes the flag, bgp_instance_graceful_shutdown_apply() follows.
+ * Where the flag is as the command wants it, nothing happens. The result
+ * is always BGP_CFG_OK: what is added to out are notes.
+ */
+extern enum bgp_cfg_result bgp_instance_graceful_shutdown_set(struct bgp *bgp,
+							      struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_instance_graceful_shutdown_unset(struct bgp *bgp,
+								struct bgp_cfg_out *out);
+
 /*
  * Route reflection, local preference and the connected check: commands
  * that end with a soft clear of every peer of the instance, in every
