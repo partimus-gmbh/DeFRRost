@@ -79,14 +79,16 @@ extern int probe_zebra_messages(void);
 extern int probe_notifications(void);
 /*
  * What every notification of a peer answers from now on (the function
- * itself answers true after it notified a session, and its callers reset
- * the session when it answers false). The answers stay until they are set
+ * itself answers true after it notified a session. Some of its callers
+ * reset the session when it answers false, others do not look). The answers stay until they are set
  * again: a case that sets them sets them back to false. The frame's record
  * of a notification holds the two peers of the DEFAULT instance, whatever
- * instance the call is for: a case for another instance reads the call
- * from the log below.
+ * instance the call is for, and reads those two peers at every call: a
+ * case for another instance reads the call from the log below, and no
+ * case removes the default instance, its two peers or VRF RED. A case that
+ * creates or deletes an instance uses one of its own.
  */
-extern void probe_notification_answers(bool answer);
+extern void probe_notification_answers(bool notified);
 /*
  * event_cancel() belongs to the frame because more than one group meets
  * it. Its stand-in records the call and then cancels for real. The timers
@@ -152,7 +154,9 @@ extern int probe_calls_total(void);
  * command (of all stand-ins together, not of each). The count of calls is
  * not cut. A case checks that a record it reads is there. A pointer among
  * the arguments is the caller's and may be gone when the command is over:
- * what it points to is read at the call, from probe_at_call.
+ * what it points to is read at the call, from probe_at_call. A call with
+ * more than PROBE_ARGS arguments loses the rest here: its group gives it a
+ * stand-in with a record of its own.
  */
 #define PROBE_ARGS 5
 struct probe_logged {

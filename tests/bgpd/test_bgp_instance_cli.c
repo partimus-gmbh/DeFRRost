@@ -11,12 +11,16 @@
  * so the program is the same before and after the code behind a command
  * moves.
  *
- * Three functions the commands call are replaced by stand-ins (linker
- * option --wrap, see tests/bgpd/subdir.am): the best path run over an
- * instance, the timer message to zebra and the notification of a peer.
- * While a command under test runs, a stand-in records the call and what
- * the instance holds AT THE CALL, and does nothing else. Outside of that
- * it passes the call on.
+ * Functions the commands call are replaced by stand-ins (linker option
+ * --wrap, see tests/bgpd/subdir.am). The frame's own: the best path run
+ * over an instance, the timer message to zebra, the notification of a
+ * peer, the cancellation of a timer, the soft clear of a peer and the
+ * graceful restart message to zebra (test_bgp_instance_cli.h says what
+ * each records and which of them answer what a case chooses). The case
+ * files of the groups add theirs. While a command under test runs, a
+ * stand-in records the call, most of them with what the instance holds AT
+ * THE CALL, and the cancellation then cancels for real. Outside of that a
+ * stand-in passes the call on.
  *
  * Each case gives one command twice, in the default instance and in the
  * instance of a VRF. After each of the two calls it compares the result
@@ -34,7 +38,8 @@
  * session, and a VRF instance without peers whose VRF has no ID yet. The
  * fields of `struct cause` are compared in the cases of the peer walk only.
  * For `no bgp deterministic-med` the peer that needs it is the second one,
- * in IPv6 unicast. The probe does not see what a command prints.
+ * in IPv6 unicast. The cases of this file do not compare what a command
+ * prints. The frame can (probe_answer()), and later groups do.
  *
  * Not seen here: a call of a function without a stand-in, what the three
  * functions do when they run, any field outside the two structures, a
@@ -566,13 +571,13 @@ int probe_notifications(void)
 	return notify.calls;
 }
 
-void probe_notification_answers(bool answer)
+void probe_notification_answers(bool notified)
 {
 	int i;
 
 	for (i = 0; i < CALLS_MAX; i++)
-		notify.answer[i] = answer;
-	notify.answer_beyond = answer;
+		notify.answer[i] = notified;
+	notify.answer_beyond = notified;
 }
 
 void probe_call(const char *call)
@@ -806,25 +811,54 @@ static void frame_clear_case(struct bgp *bgp)
 		  __wrap_peer_notify_config_change(peers[0]->connection), false);
 	armed = false;
 
-	/* two lines in one session: both results, and the node at the end */
-	probe_call("two commands in one session");
-	bgp->default_local_pref = kept_pref;
+	/*
+	 * Three lines in ONE session: the first enters the instance of VRF
+	 * RED, the second sets a flag there and runs the best paths of that
+	 * instance, the third is refused. Were the lines given in sessions
+	 * of their own, the second and the third would not be in RED.
+	 */
+	probe_call("three commands in one session");
 	{
-		static const char *const lines[] = { "bgp default local-preference 150",
-						     "address-family ipv4 unicast" };
-		int results[2] = { -1, -1 };
+		static const char *const lines[] = { "router bgp 65001 vrf RED",
+						     "bgp always-compare-med",
+						     "bgp cluster-id +1" };
+		struct bgp *red = bgp_lookup_by_name("RED");
+		uint64_t red_kept = red->flags;
+		uint64_t def_kept = bgp->flags;
+		int results[3] = { -1, -1, -1 };
 
+		UNSET_FLAG(red->flags, BGP_FLAG_ALWAYS_COMPARE_MED);
+		UNSET_FLAG(bgp->flags, BGP_FLAG_ALWAYS_COMPARE_MED);
 		probe_due("after it", "the result of the last line",
-			  probe_session("router bgp 65001", lines, 2, results), CMD_SUCCESS);
+			  probe_session(NULL, lines, 3, results), CMD_WARNING_CONFIG_FAILED);
 		probe_due("after it", "the result of the first line", results[0], CMD_SUCCESS);
 		probe_due("after it", "the result of the second line", results[1], CMD_SUCCESS);
-		probe_due("after it", "the node of the session", probe_node(), BGP_IPV4_NODE);
-		probe_due("after it", "the number of clears", probe_clears(), 2);
+		probe_due("after it", "the result of the third line", results[2],
+			  CMD_WARNING_CONFIG_FAILED);
+		probe_due("after it", "the node of the session", probe_node(), BGP_NODE);
+		probe_due("after it", "the flag of VRF RED",
+			  CHECK_FLAG(red->flags, BGP_FLAG_ALWAYS_COMPARE_MED),
+			  BGP_FLAG_ALWAYS_COMPARE_MED);
+		probe_due("after it", "the flag of the default instance",
+			  CHECK_FLAG(bgp->flags, BGP_FLAG_ALWAYS_COMPARE_MED), 0);
+		probe_due("after it", "the number of best path runs", probe_best_path_runs(), 1);
+		probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(),
+			  1);
+		probe_due("in the log", "the record missing", probe_logged(0) == NULL, false);
+		if (probe_logged(0))
+			probe_due("in the log", "another instance than VRF RED",
+				  probe_logged(0)->bgp != red, false);
+		probe_due("after it", "what the commands printed being another",
+			  strcmp(probe_answer(), "% Malformed bgp cluster identifier\n") != 0,
+			  false);
+		red->flags = red_kept;
+		bgp->flags = def_kept;
 	}
 	probe_due("after one command", "the result",
-		  probe_command("router bgp 65001", "bgp default local-preference 150"),
-		  CMD_SUCCESS);
-	probe_due("after one command", "the node of the session", probe_node(), BGP_NODE);
+		  probe_command("router bgp 65001", "address-family ipv4 unicast"), CMD_SUCCESS);
+	probe_due("after one command", "the node of the session", probe_node(), BGP_IPV4_NODE);
+	probe_due("after one command", "the number of calls of all stand-ins", probe_calls_total(),
+		  0);
 
 	/* the walk refreshes the graceful restart flags of the peers for real */
 	for (i = 0; i < 2; i++) {
