@@ -804,6 +804,342 @@ static void timers_case(struct bgp *bgp, const char *enter, const char *suffix,
 	probe_end_case(name, set ? "other timers" : "the timers an instance starts with");
 }
 
+/*
+ * The update delay: `update-delay` and its `no` form in an instance, and
+ * `bgp update-delay` outside an instance.
+ *
+ * An instance takes no update delay of its own and gives none up while the
+ * process has one. The process takes its first update delay only while no
+ * instance has one of its own: each such instance gets a line, in the
+ * order of the instances, then the final text, with the result of a
+ * warning. Every form with an establish wait above the update delay is
+ * refused, and that is asked behind the two questions above. Every
+ * refusal stores nothing, in the process and in both instances. An
+ * accepted command outside an instance stores its values in the process
+ * and in every instance, and looks at no instance when the process had an
+ * update delay. No command of these calls a stand-in. `no bgp
+ * update-delay` only stores and has no case here.
+ *
+ * Each case has the update delay and the establish wait of the process, of
+ * the default instance and of the instance of VRF RED before the command,
+ * and what is due for all six afterwards.
+ */
+struct delays {
+	uint16_t delay;
+	uint16_t wait;
+};
+
+/* Where a command is given. */
+enum { IN_TOP, IN_DEF, IN_RED };
+
+struct delay_case {
+	int in;
+	const char *line;
+	const char *start_says;
+	/* the process, the default instance, the instance of VRF RED */
+	struct delays start[3];
+	int ret;
+	const char *text;
+	struct delays want[3];
+};
+
+#define NOT_WITH_GLOBAL                                                                           \
+	"%Failed: per-vrf update-delay config not permitted with global update-delay\n"
+#define WAIT_LONGER "%Failed: update-delay less than the establish-wait!\n"
+#define GLOBAL_STAYS                                                                              \
+	"%Failed: bgp update-delay configured globally. Delete per-vrf not permitted\n"
+#define FOUND_DEFAULT "% update-delay configuration found in vrf default\n"
+#define FOUND_RED     "% update-delay configuration found in vrf RED\n"
+#define NOT_PERMITTED "%Failed: global update-delay config not permitted\n"
+
+#define NONE	    { 0, 0 }
+#define NOWHERE	    "no update delay"
+#define OF_INSTANCE "an update delay of the instance"
+#define OF_PROCESS  "an update delay of the process"
+#define OF_BOTH	    "an update delay of both instances"
+#define REFUSED	    CMD_WARNING_CONFIG_FAILED
+
+static const struct delay_case delay_cases[] = {
+	/* in an instance, while the process has none: the other instance keeps its own */
+	{ IN_DEF,
+	  "update-delay 30",
+	  NOWHERE,
+	  { NONE, NONE, { 7, 5 } },
+	  CMD_SUCCESS,
+	  "",
+	  { NONE, { 30, 30 }, { 7, 5 } } },
+	{ IN_DEF,
+	  "update-delay 30 20",
+	  NOWHERE,
+	  { NONE, NONE, { 7, 5 } },
+	  CMD_SUCCESS,
+	  "",
+	  { NONE, { 30, 20 }, { 7, 5 } } },
+	{ IN_DEF,
+	  "update-delay 3600 1",
+	  NOWHERE,
+	  { NONE, NONE, { 7, 5 } },
+	  CMD_SUCCESS,
+	  "",
+	  { NONE, { 3600, 1 }, { 7, 5 } } },
+	{ IN_DEF,
+	  "update-delay 30 30",
+	  OF_INSTANCE,
+	  { NONE, { 50, 40 }, { 7, 5 } },
+	  CMD_SUCCESS,
+	  "",
+	  { NONE, { 30, 30 }, { 7, 5 } } },
+	{ IN_DEF,
+	  "update-delay 0",
+	  OF_INSTANCE,
+	  { NONE, { 50, 40 }, { 7, 5 } },
+	  CMD_SUCCESS,
+	  "",
+	  { NONE, NONE, { 7, 5 } } },
+	{ IN_DEF,
+	  "update-delay 30 31",
+	  OF_INSTANCE,
+	  { NONE, { 50, 40 }, { 7, 5 } },
+	  REFUSED,
+	  WAIT_LONGER,
+	  { NONE, { 50, 40 }, { 7, 5 } } },
+	{ IN_DEF,
+	  "update-delay 0 1",
+	  NOWHERE,
+	  { NONE, NONE, { 7, 5 } },
+	  REFUSED,
+	  WAIT_LONGER,
+	  { NONE, NONE, { 7, 5 } } },
+	{ IN_RED,
+	  "update-delay 30 20",
+	  NOWHERE,
+	  { NONE, { 7, 5 }, NONE },
+	  CMD_SUCCESS,
+	  "",
+	  { NONE, { 7, 5 }, { 30, 20 } } },
+	{ IN_RED,
+	  "update-delay 30 31",
+	  NOWHERE,
+	  { NONE, { 7, 5 }, NONE },
+	  REFUSED,
+	  WAIT_LONGER,
+	  { NONE, { 7, 5 }, NONE } },
+	/* in an instance, while the process has one: that is asked first */
+	{ IN_DEF,
+	  "update-delay 30",
+	  OF_PROCESS,
+	  { { 60, 60 }, { 60, 60 }, { 60, 60 } },
+	  REFUSED,
+	  NOT_WITH_GLOBAL,
+	  { { 60, 60 }, { 60, 60 }, { 60, 60 } } },
+	{ IN_DEF,
+	  "update-delay 30 31",
+	  OF_PROCESS,
+	  { { 60, 45 }, { 60, 45 }, { 60, 45 } },
+	  REFUSED,
+	  NOT_WITH_GLOBAL,
+	  { { 60, 45 }, { 60, 45 }, { 60, 45 } } },
+	{ IN_RED,
+	  "update-delay 30",
+	  OF_PROCESS,
+	  { { 60, 60 }, { 60, 60 }, { 60, 60 } },
+	  REFUSED,
+	  NOT_WITH_GLOBAL,
+	  { { 60, 60 }, { 60, 60 }, { 60, 60 } } },
+
+	/* the removal in an instance */
+	{ IN_DEF,
+	  "no update-delay",
+	  OF_INSTANCE,
+	  { NONE, { 50, 40 }, { 7, 5 } },
+	  CMD_SUCCESS,
+	  "",
+	  { NONE, NONE, { 7, 5 } } },
+	{ IN_DEF,
+	  "no update-delay 99 77",
+	  OF_INSTANCE,
+	  { NONE, { 50, 40 }, { 7, 5 } },
+	  CMD_SUCCESS,
+	  "",
+	  { NONE, NONE, { 7, 5 } } },
+	{ IN_DEF,
+	  "no update-delay",
+	  NOWHERE,
+	  { NONE, NONE, { 7, 5 } },
+	  CMD_SUCCESS,
+	  "",
+	  { NONE, NONE, { 7, 5 } } },
+	{ IN_RED,
+	  "no update-delay",
+	  OF_INSTANCE,
+	  { NONE, { 7, 5 }, { 50, 40 } },
+	  CMD_SUCCESS,
+	  "",
+	  { NONE, { 7, 5 }, NONE } },
+	{ IN_DEF,
+	  "no update-delay",
+	  OF_PROCESS,
+	  { { 60, 45 }, { 60, 45 }, { 60, 45 } },
+	  REFUSED,
+	  GLOBAL_STAYS,
+	  { { 60, 45 }, { 60, 45 }, { 60, 45 } } },
+	{ IN_RED,
+	  "no update-delay 30",
+	  OF_PROCESS,
+	  { { 60, 45 }, { 60, 45 }, { 60, 45 } },
+	  REFUSED,
+	  GLOBAL_STAYS,
+	  { { 60, 45 }, { 60, 45 }, { 60, 45 } } },
+
+	/* outside an instance: the process and every instance */
+	{ IN_TOP,
+	  "bgp update-delay 30",
+	  NOWHERE,
+	  { NONE, NONE, NONE },
+	  CMD_SUCCESS,
+	  "",
+	  { { 30, 30 }, { 30, 30 }, { 30, 30 } } },
+	{ IN_TOP,
+	  "bgp update-delay 30 20",
+	  NOWHERE,
+	  { NONE, NONE, NONE },
+	  CMD_SUCCESS,
+	  "",
+	  { { 30, 20 }, { 30, 20 }, { 30, 20 } } },
+	{ IN_TOP,
+	  "bgp update-delay 30 30",
+	  NOWHERE,
+	  { NONE, NONE, NONE },
+	  CMD_SUCCESS,
+	  "",
+	  { { 30, 30 }, { 30, 30 }, { 30, 30 } } },
+	{ IN_TOP,
+	  "bgp update-delay 0",
+	  NOWHERE,
+	  { NONE, NONE, NONE },
+	  CMD_SUCCESS,
+	  "",
+	  { NONE, NONE, NONE } },
+	{ IN_TOP,
+	  "bgp update-delay 30 20",
+	  OF_PROCESS,
+	  { { 60, 45 }, { 60, 45 }, { 60, 45 } },
+	  CMD_SUCCESS,
+	  "",
+	  { { 30, 20 }, { 30, 20 }, { 30, 20 } } },
+	/* the process has one: no instance is asked, and each takes the new one */
+	{ IN_TOP,
+	  "bgp update-delay 30",
+	  "an update delay of the process and another of an instance",
+	  { { 60, 60 }, { 7, 5 }, { 60, 60 } },
+	  CMD_SUCCESS,
+	  "",
+	  { { 30, 30 }, { 30, 30 }, { 30, 30 } } },
+	{ IN_TOP,
+	  "bgp update-delay 30 31",
+	  NOWHERE,
+	  { NONE, NONE, NONE },
+	  REFUSED,
+	  WAIT_LONGER,
+	  { NONE, NONE, NONE } },
+	{ IN_TOP,
+	  "bgp update-delay 0 1",
+	  NOWHERE,
+	  { NONE, NONE, NONE },
+	  REFUSED,
+	  WAIT_LONGER,
+	  { NONE, NONE, NONE } },
+	{ IN_TOP,
+	  "bgp update-delay 30 31",
+	  OF_PROCESS,
+	  { { 60, 45 }, { 60, 45 }, { 60, 45 } },
+	  REFUSED,
+	  WAIT_LONGER,
+	  { { 60, 45 }, { 60, 45 }, { 60, 45 } } },
+	/* the first one of the process, while an instance has its own */
+	{ IN_TOP,
+	  "bgp update-delay 30",
+	  "an update delay of the default instance",
+	  { NONE, { 10, 10 }, NONE },
+	  CMD_WARNING,
+	  FOUND_DEFAULT NOT_PERMITTED,
+	  { NONE, { 10, 10 }, NONE } },
+	{ IN_TOP,
+	  "bgp update-delay 30",
+	  "an update delay of VRF RED",
+	  { NONE, NONE, { 20, 5 } },
+	  CMD_WARNING,
+	  FOUND_RED NOT_PERMITTED,
+	  { NONE, NONE, { 20, 5 } } },
+	{ IN_TOP,
+	  "bgp update-delay 30",
+	  OF_BOTH,
+	  { NONE, { 10, 10 }, { 20, 5 } },
+	  CMD_WARNING,
+	  FOUND_DEFAULT FOUND_RED NOT_PERMITTED,
+	  { NONE, { 10, 10 }, { 20, 5 } } },
+	/* that is asked before the establish wait, and for an update delay of 0 too */
+	{ IN_TOP,
+	  "bgp update-delay 30 31",
+	  OF_BOTH,
+	  { NONE, { 10, 10 }, { 20, 5 } },
+	  CMD_WARNING,
+	  FOUND_DEFAULT FOUND_RED NOT_PERMITTED,
+	  { NONE, { 10, 10 }, { 20, 5 } } },
+	{ IN_TOP,
+	  "bgp update-delay 0",
+	  OF_BOTH,
+	  { NONE, { 10, 10 }, { 20, 5 } },
+	  CMD_WARNING,
+	  FOUND_DEFAULT FOUND_RED NOT_PERMITTED,
+	  { NONE, { 10, 10 }, { 20, 5 } } },
+};
+
+static void delay_case(struct bgp *bgp, struct bgp *red, const struct delay_case *c)
+{
+	static const char *const calls[] = { "first call", "second call" };
+	static const char *const enter[] = { NULL, "router bgp 65001", "router bgp 65001 vrf RED" };
+	static const char *const suffix[] = { "", "", ", vrf RED" };
+	static const char *const delay_of[] = { "the update delay of the process",
+						"the default instance", "the instance of VRF RED" };
+	static const char *const wait_of[] = { "the establish wait of the process",
+					       "the default instance", "the instance of VRF RED" };
+	struct bgp *const instance[2] = { bgp, red };
+	struct held kept[2] = { held_of(bgp), held_of(red) };
+	struct delays kept_process = { bm->v_update_delay, bm->v_establish_wait };
+	struct held want[2], got;
+	char name[160];
+	int call, i;
+
+	bm->v_update_delay = c->start[0].delay;
+	bm->v_establish_wait = c->start[0].wait;
+	for (i = 0; i < 2; i++) {
+		instance[i]->v_update_delay = c->start[i + 1].delay;
+		instance[i]->v_establish_wait = c->start[i + 1].wait;
+		want[i] = kept[i];
+		want[i].update_delay = c->want[i + 1].delay;
+		want[i].establish_wait = c->want[i + 1].wait;
+	}
+
+	for (call = 0; call < 2; call++) {
+		probe_call(calls[call]);
+		plain_give(enter[c->in], c->line, c->ret, c->text);
+		probe_due("after it", delay_of[0], bm->v_update_delay, c->want[0].delay);
+		probe_due("after it", wait_of[0], bm->v_establish_wait, c->want[0].wait);
+		for (i = 0; i < 2; i++) {
+			got = held_of(instance[i]);
+			held_due(delay_of[i + 1], &got, &want[i]);
+		}
+	}
+
+	bm->v_update_delay = kept_process.delay;
+	bm->v_establish_wait = kept_process.wait;
+	for (i = 0; i < 2; i++)
+		held_to(instance[i], &kept[i]);
+	snprintfrr(name, sizeof(name), "%s%s", c->line, suffix[c->in]);
+	probe_end_case(name, c->start_says);
+}
+
 void instance_cli_cases_timers(struct bgp *bgp, struct bgp *red)
 {
 	/* every command of an instance runs in both: the session enters the one it names */
@@ -825,4 +1161,7 @@ void instance_cli_cases_timers(struct bgp *bgp, struct bgp *red)
 			for (start = 0; start < 2; start++)
 				timers_case(instances[in].bgp, instances[in].enter,
 					    instances[in].suffix, &timers_commands[i], start);
+
+	for (i = 0; i < array_size(delay_cases); i++)
+		delay_case(bgp, red, &delay_cases[i]);
 }
