@@ -41,6 +41,12 @@ extern void __real_event_cancel(struct event **event);
  * result code. The counts below start at zero with each command.
  */
 extern int probe_command(const char *enter, const char *line);
+/*
+ * What the command under test has printed: while it runs (from a stand-in
+ * or from probe_at_call) the bytes so far, afterwards all of them, until
+ * the next probe_command(). The string is the frame's.
+ */
+extern const char *probe_answer(void);
 /* The same without recording: for what a case needs before its command. */
 extern int probe_setup(const char *enter, const char *line);
 /* A command under test runs: a stand-in of a case file records only then. */

@@ -39,8 +39,11 @@
  * instance has a text for. For the cluster-id the first peer is once an
  * internal one. For the message to zebra the instance was once told that
  * BGP restarts gracefully while no peer does, and once not while a peer
- * does. The probe does not see what a command prints: the recorded tables
- * of tests/topotests/bgp_core_api_instance/vty_rows_c hold that.
+ * does. Every case compares what its command printed: nothing, or for a
+ * clear that fails the text of each failed clear in the order of the
+ * clears, and at each call of a stand-in the texts of the clears before
+ * it, because the classic commands print a text when its clear has failed
+ * and not when the walk has ended.
  *
  * Not seen here: a call of a function without a stand-in (the walk of the
  * peers itself, the graceful restart flags it refreshes per peer), what
@@ -60,6 +63,9 @@
 
 /* The most calls that a command's record keeps. */
 #define CALLS_MAX 64
+
+/* The most bytes that are kept of what a command had printed at a call. */
+#define SAID_MAX 512
 
 /* A reset cause no command of this file writes. */
 #define CAUSE_BEFORE 0xee
@@ -207,6 +213,9 @@ static struct {
 	struct held held[CALLS_MAX];
 	/* the reset causes of the two peers of the instance of the command */
 	uint8_t cause[CALLS_MAX][2];
+	/* what the command had printed, and the clears that came before */
+	char said[CALLS_MAX][SAID_MAX];
+	int clears_before[CALLS_MAX];
 } seen;
 
 /* The instance the command under test runs in. */
@@ -232,8 +241,34 @@ static void at_call(const char *callee, struct bgp *bgp)
 			memset(&seen.held[seen.calls], 0, sizeof(seen.held[0]));
 		seen.cause[seen.calls][0] = given->peer[0]->last_reset;
 		seen.cause[seen.calls][1] = given->peer[1]->last_reset;
+		strlcpy(seen.said[seen.calls], probe_answer(), SAID_MAX);
+		/* the stand-in of the clear has counted its own call */
+		seen.clears_before[seen.calls] = clear.calls - (kind == 'c');
 	}
 	seen.calls++;
+}
+
+/*
+ * The text that is due for each clear of the command under test when the
+ * clear fails, in the order of the clears. None: no clear fails.
+ */
+static const char *const *due_text;
+/*
+ * Set: the reset causes of the peers stay as the command before left
+ * them, and are due to stay. Else every command starts from CAUSE_BEFORE.
+ */
+static bool keep_causes;
+
+/* The texts of the first n clears, as one answer. */
+static const char *texts_of(int n)
+{
+	static char texts[SAID_MAX];
+	int i;
+
+	texts[0] = '\0';
+	for (i = 0; due_text && i < n; i++)
+		strlcat(texts, due_text[i], sizeof(texts));
+	return texts;
 }
 
 static int count(const char *order, char kind)
@@ -260,11 +295,15 @@ static void give(const struct instance *in, const char *line, const struct held 
 {
 	int due_calls = strlen(order);
 	int in_order = 0;
+	uint8_t before[2];
 	struct held got;
 	int i, ret;
 
-	for (i = 0; i < 2; i++)
-		in->peer[i]->last_reset = CAUSE_BEFORE;
+	for (i = 0; i < 2; i++) {
+		if (!keep_causes)
+			in->peer[i]->last_reset = CAUSE_BEFORE;
+		before[i] = in->peer[i]->last_reset;
+	}
 	clear.calls = 0;
 	message.calls = 0;
 	seen.calls = 0;
@@ -276,6 +315,8 @@ static void give(const struct instance *in, const char *line, const struct held 
 	probe_at_call = NULL;
 
 	probe_due("after it", "the result", ret, CMD_SUCCESS);
+	probe_due("after it", "what the command printed being another",
+		  strcmp(probe_answer(), texts_of(count(order, 'c'))) != 0, false);
 	got = held_of(in->bgp);
 	held_due("after it", &got, want);
 
@@ -302,9 +343,12 @@ static void give(const struct instance *in, const char *line, const struct held 
 		probe_due("at a call", "another instance", seen.bgp[i] != in->bgp, false);
 		held_due("at a call", &seen.held[i], want);
 		probe_due("at a call", "the reset cause of the first peer", seen.cause[i][0],
-			  in->peer[0] == reset ? PEER_DOWN_CLID_CHANGE : CAUSE_BEFORE);
+			  in->peer[0] == reset ? PEER_DOWN_CLID_CHANGE : before[0]);
 		probe_due("at a call", "the reset cause of the second peer", seen.cause[i][1],
-			  in->peer[1] == reset ? PEER_DOWN_CLID_CHANGE : CAUSE_BEFORE);
+			  in->peer[1] == reset ? PEER_DOWN_CLID_CHANGE : before[1]);
+		/* the texts of the clears before this call, and no other */
+		probe_due("at a call", "what the command had printed being another",
+			  strcmp(seen.said[i], texts_of(seen.clears_before[i])) != 0, false);
 	}
 	for (i = 0; i < clear.calls && i < CALLS_MAX && i < in->n_clears; i++) {
 		probe_due("at a clear", "another peer", clear.call[i].peer != in->clears[i].peer,
@@ -322,7 +366,7 @@ static void give(const struct instance *in, const char *line, const struct held 
 			  i ? "the reset cause of the second peer"
 			    : "the reset cause of the first peer",
 			  in->peer[i]->last_reset,
-			  in->peer[i] == reset ? PEER_DOWN_CLID_CHANGE : CAUSE_BEFORE);
+			  in->peer[i] == reset ? PEER_DOWN_CLID_CHANGE : before[i]);
 }
 
 /* A command, the kind of its clear and what is due for it. */
@@ -360,6 +404,13 @@ static void stores_cluster_id_number_max(struct held *held)
 {
 	held->config |= BGP_CONFIG_CLUSTER_ID;
 	held->cluster_id = htonl(0xffffffff);
+}
+
+/* all zero and configured: not the same as no cluster-id */
+static void stores_cluster_id_zero(struct held *held)
+{
+	held->config |= BGP_CONFIG_CLUSTER_ID;
+	held->cluster_id = 0;
 }
 
 static void stores_no_cluster_id(struct held *held)
@@ -423,6 +474,11 @@ static const struct command commands[] = {
 	  BGP_CLEAR_SOFT_OUT,
 	  stores_cluster_id_number_max,
 	  { true, true } },
+	/*
+	 * From all clear the value is the one that is there and only the
+	 * mark is new: the command clears all the same.
+	 */
+	{ "bgp cluster-id 0.0.0.0", BGP_CLEAR_SOFT_OUT, stores_cluster_id_zero, { true, true } },
 	/* whatever the value of the command, the one that is set goes */
 	{ "no bgp cluster-id", BGP_CLEAR_SOFT_OUT, stores_no_cluster_id, { false, true } },
 	{ "no bgp cluster-id 10.0.0.10", BGP_CLEAR_SOFT_OUT, stores_no_cluster_id, { false, true } },
@@ -477,6 +533,10 @@ static const struct command clears_in = { "bgp default local-preference 300",
 					  BGP_CLEAR_SOFT_IN,
 					  stores_local_pref_300,
 					  { true, true } };
+static const struct command removes_cluster_id = { "no bgp cluster-id",
+						   BGP_CLEAR_SOFT_OUT,
+						   stores_no_cluster_id,
+						   { false, true } };
 static const struct command clears_out = { "bgp cluster-id 10.0.0.10",
 					   BGP_CLEAR_SOFT_OUT,
 					   stores_cluster_id_10,
@@ -488,11 +548,13 @@ static const struct command clears_out = { "bgp cluster-id 10.0.0.10",
  * cleared in each of its address families: the address families in their
  * order, and in each the peers in the order of the list. The value is
  * stored before the first clear. The walk goes to its end and the command
- * succeeds whatever the clear of a peer answers. Without a change, and on
- * the second call, nothing is called.
+ * succeeds whatever the clear of a peer answers. texts is what the command
+ * prints for each clear when the clear fails, NULL when none fails.
+ * Without a change, and on the second call, nothing is called and nothing
+ * is printed.
  */
 static void clear_case(const struct instance *in, const struct command *command, bool set,
-		       int answer, const char *name)
+		       int answer, const char *const *texts, const char *name)
 {
 	static const char *const calls[] = { "first call", "second call" };
 	struct held start = start_held(in->bgp, set);
@@ -504,11 +566,13 @@ static void clear_case(const struct instance *in, const struct command *command,
 	command->stores(&want);
 	held_to(in->bgp, &start);
 	clear.answer = answer;
+	due_text = texts;
 	for (call = 0; call < 2; call++) {
 		probe_call(calls[call]);
 		give(in, command->line, &want, call == 0 && command->clears[set] ? in->order : "",
 		     command->stype, false, NULL);
 	}
+	due_text = NULL;
 	clear.answer = 0;
 	in->peer[0]->last_reset = causes[0];
 	in->peer[1]->last_reset = causes[1];
@@ -520,14 +584,18 @@ static void clear_case(const struct instance *in, const struct command *command,
  * The cluster-id while the first peer of the instance is an internal one:
  * the peer has taken the change as its reset cause when the first clear
  * comes. The second peer, an external one, is left alone. The second call
- * does nothing. The notification of the internal peer is not seen here: it
+ * does nothing while the cause of the first call is still there, the third
+ * does nothing from a cause that no command writes. The notification of
+ * the internal peer is not seen here: it
  * is called from the file that defines it, where no stand-in gets in
  * front, and does nothing for a peer that never was up.
  */
 static void cluster_id_internal_peer_case(const struct instance *in, const struct command *command,
 					  bool set, const char *name)
 {
-	static const char *const calls[] = { "first call", "second call" };
+	static const char *const calls[] = { "first call",
+					     "second call, the cause of the first is there",
+					     "third call" };
 	struct held start = start_held(in->bgp, set);
 	struct held kept = held_of(in->bgp);
 	struct held want = start;
@@ -537,17 +605,21 @@ static void cluster_id_internal_peer_case(const struct instance *in, const struc
 	command->stores(&want);
 	held_to(in->bgp, &start);
 	in->peer[0]->sort = BGP_PEER_IBGP;
-	for (call = 0; call < 2; call++) {
+	for (call = 0; call < 3; call++) {
 		probe_call(calls[call]);
+		keep_causes = call == 1;
 		if (call == 0)
 			give(in, command->line, &want, "ccc", command->stype, false, in->peer[0]);
 		else
 			give(in, command->line, &want, "", command->stype, false, NULL);
+		keep_causes = false;
 		for (i = 0; i < 2; i++)
 			probe_due("after it", "the session of a peer being another",
 				  in->peer[i]->connection != saved[i].connection, false);
 	}
 	for (i = 0; i < 2; i++) {
+		/* the session the case found, so that a swap fails this case only */
+		in->peer[i]->connection = saved[i].connection;
 		in->peer[i]->sort = saved[i].sort;
 		in->peer[i]->last_reset = saved[i].last_reset;
 		in->peer[i]->down_last_reset = saved[i].down_last_reset;
@@ -606,6 +678,34 @@ static void zebra_case(const struct instance *in, const struct command *command,
 					   : "zebra was told that BGP restarts gracefully");
 }
 
+/*
+ * A number that the parser takes and the command refuses: the text, the
+ * result of a refusal, nothing stored and nothing called, also when the
+ * instance has a cluster-id.
+ */
+static void malformed_case(const struct instance *in, const char *line, bool set)
+{
+	struct held start = start_held(in->bgp, set);
+	struct held kept = held_of(in->bgp);
+	struct held got;
+	int ret;
+
+	held_to(in->bgp, &start);
+	probe_call("the call");
+	clear.calls = 0;
+	message.calls = 0;
+	ret = probe_command(in->enter, line);
+	probe_due("after it", "the result", ret, CMD_WARNING_CONFIG_FAILED);
+	probe_due("after it", "what the command printed being another",
+		  strcmp(probe_answer(), "% Malformed bgp cluster identifier\n") != 0, false);
+	got = held_of(in->bgp);
+	held_due("after it", &got, &start);
+	probe_due("after it", "the number of clears of a peer", clear.calls, 0);
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 0);
+	held_to(in->bgp, &kept);
+	probe_end_case(line, set ? "all set" : "all clear");
+}
+
 /* The peers of bgp in the order of its list, which are two. */
 static void peers_of(struct bgp *bgp, struct peer *peer[2])
 {
@@ -622,12 +722,29 @@ static void peers_of(struct bgp *bgp, struct peer *peer[2])
 
 void instance_cli_cases_soft_clear(struct bgp *bgp, struct bgp *red)
 {
+	/*
+	 * The three clears of the default instance: its first peer, then its
+	 * second peer in IPv4 unicast and in IPv6 unicast. The text for a
+	 * peer that cannot clear inbound does not name the address family.
+	 */
 	static const struct {
 		int answer;
 		const char *says;
+		const char *texts[3];
 	} answers[] = {
-		{ BGP_ERR_SOFT_RECONFIG_UNCONFIGURED, "the clear of a peer cannot clear inbound" },
-		{ BGP_ERR_AF_UNCONFIGURED, "the clear of a peer has no such address family" },
+		{ BGP_ERR_SOFT_RECONFIG_UNCONFIGURED,
+		  "the clear of a peer cannot clear inbound",
+		  { "% BGP: Inbound soft reconfig for 192.0.2.2 not possible as it\n"
+		    "      has neither refresh capability, nor inbound soft reconfig\n",
+		    "% BGP: Inbound soft reconfig for 192.0.2.3 not possible as it\n"
+		    "      has neither refresh capability, nor inbound soft reconfig\n",
+		    "% BGP: Inbound soft reconfig for 192.0.2.3 not possible as it\n"
+		    "      has neither refresh capability, nor inbound soft reconfig\n" } },
+		{ BGP_ERR_AF_UNCONFIGURED,
+		  "the clear of a peer has no such address family",
+		  { "% BGP: Enable IPv4 Unicast address family for the neighbor 192.0.2.2\n",
+		    "% BGP: Enable IPv4 Unicast address family for the neighbor 192.0.2.3\n",
+		    "% BGP: Enable IPv6 Unicast address family for the neighbor 192.0.2.3\n" } },
 	};
 	static const struct command *const directions[] = { &clears_in, &clears_out };
 	struct instance instances[2] = {
@@ -668,7 +785,7 @@ void instance_cli_cases_soft_clear(struct bgp *bgp, struct bgp *red)
 			for (set = 0; set < 2; set++) {
 				snprintfrr(name, sizeof(name), "%s%s", commands[i].line,
 					   instances[in].suffix);
-				clear_case(&instances[in], &commands[i], set, 0, name);
+				clear_case(&instances[in], &commands[i], set, 0, NULL, name);
 			}
 
 	for (i = 0; i < array_size(answers); i++)
@@ -676,12 +793,18 @@ void instance_cli_cases_soft_clear(struct bgp *bgp, struct bgp *red)
 			for (set = 0; set < 2; set++) {
 				snprintfrr(name, sizeof(name), "%s, %s", directions[d]->line,
 					   answers[i].says);
-				clear_case(def, directions[d], set, answers[i].answer, name);
+				clear_case(def, directions[d], set, answers[i].answer,
+					   answers[i].texts, name);
 			}
+
+	for (set = 0; set < 2; set++) {
+		malformed_case(def, "bgp cluster-id +1", set);
+		malformed_case(def, "bgp cluster-id 08", set);
+	}
 
 	cluster_id_internal_peer_case(def, &clears_out, false,
 				      "bgp cluster-id 10.0.0.10, the first peer is internal");
-	cluster_id_internal_peer_case(def, &commands[4], true,
+	cluster_id_internal_peer_case(def, &removes_cluster_id, true,
 				      "no bgp cluster-id, the first peer is internal");
 
 	for (d = 0; d < array_size(directions); d++)

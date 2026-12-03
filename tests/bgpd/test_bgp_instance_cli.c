@@ -47,6 +47,7 @@
 
 #include <zebra.h>
 
+#include "buffer.h"
 #include "command.h"
 #include "debug.h"
 #include "filter.h"
@@ -341,6 +342,10 @@ bool __wrap_peer_notify_config_change(struct peer_connection *connection)
 	return notify.answer[call];
 }
 
+/* The session of the command under test while it runs, and what it printed. */
+static struct vty *probe_vty;
+static char *answer;
+
 static int execute(struct vty *vty, const char *line)
 {
 	vector vline = cmd_make_strvec(line);
@@ -370,11 +375,34 @@ static int probe(const char *enter, const char *line)
 	cancel.calls = 0;
 	calls_total = 0;
 	armed = true;
+	probe_vty = vty;
 	ret = execute(vty, line);
+	/* what the command printed stays for probe_answer() */
+	probe_answer();
+	probe_vty = NULL;
 	armed = false;
 
 	vty_close(vty);
 	return ret;
+}
+
+/*
+ * The session of a terminal writes its lines with a carriage return in
+ * front of the line feed. The answer here has the bytes the command gave.
+ */
+const char *probe_answer(void)
+{
+	char *from, *to;
+
+	if (!probe_vty)
+		return answer ? answer : "";
+	XFREE(MTYPE_TMP, answer);
+	answer = buffer_getstr(probe_vty->obuf);
+	for (from = to = answer; *from; from++)
+		if (*from != '\r')
+			*to++ = *from;
+	*to = '\0';
+	return answer;
 }
 
 /* The frame for the case files of further groups (test_bgp_instance_cli.h). */

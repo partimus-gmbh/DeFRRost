@@ -107,9 +107,9 @@ def each_changes(instance):
 
 TABLES = {
     # The number is an address written as one number. Both ends of its
-    # range, one step outside it at each end and an address that is none
-    # are refused by the parser. The removal takes any value and removes
-    # the one that is set.
+    # range are taken. One step outside it at each end and an address that
+    # is none are refused by the parser. The removal takes any value and
+    # removes the one that is set.
     "cluster_id": both(
         [
             CLUSTER + " 10.0.0.9",
@@ -131,6 +131,20 @@ TABLES = {
             CLUSTER + " 10.0.0.9",
             "no " + CLUSTER + " 0",
             "no " + CLUSTER + " 10.0.0.256",
+        ]
+    ),
+    # All zero as the first cluster-id of an instance: the value is the one
+    # that is there, and the cluster-id shows from then on. Then two
+    # numbers that the parser takes and the command itself refuses, one
+    # with a leading zero that it takes, and the removal.
+    "cluster_id_more": both(
+        [
+            CLUSTER + " 0.0.0.0",
+            CLUSTER + " 0.0.0.0",
+            CLUSTER + " +1",
+            CLUSTER + " 08",
+            CLUSTER + " 010",
+            "no " + CLUSTER,
         ]
     ),
     # Reflection is on when r1 starts: the `no` form is the one that shows.

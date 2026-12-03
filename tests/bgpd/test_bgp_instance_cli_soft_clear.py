@@ -21,6 +21,7 @@ COMMANDS = [
     "bgp cluster-id 10.0.0.10",
     "bgp cluster-id 1",
     "bgp cluster-id 4294967295",
+    "bgp cluster-id 0.0.0.0",
     "no bgp cluster-id",
     "no bgp cluster-id 10.0.0.10",
     "bgp client-to-client reflection",
@@ -58,6 +59,11 @@ for answer in ANSWERS:
     for command in DIRECTIONS:
         for start in STARTS:
             TestBgpInstanceCliSoftClear.okfail("%s, %s, %s" % (command, answer, start))
+
+# Numbers that the parser takes and the command refuses.
+for start in STARTS:
+    for command in ["bgp cluster-id +1", "bgp cluster-id 08"]:
+        TestBgpInstanceCliSoftClear.okfail("%s, %s" % (command, start))
 
 TestBgpInstanceCliSoftClear.okfail(
     "bgp cluster-id 10.0.0.10, the first peer is internal, all clear"
