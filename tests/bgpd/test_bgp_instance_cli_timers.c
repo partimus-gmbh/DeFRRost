@@ -160,6 +160,29 @@ void __wrap_update_group_announce_rrclients(struct bgp *bgp)
 }
 
 /*
+ * One command that is due to call no stand-in: its result, the bytes it
+ * printed, and that no stand-in of the program was called.
+ */
+static void plain_give(const char *enter, const char *line, int ret, const char *text)
+{
+	announce.calls = 0;
+	probe_due("after it", "the result", probe_command(enter, line), ret);
+	probe_due("after it", "what the command printed being another",
+		  strcmp(probe_answer(), text) != 0, false);
+	probe_due("after it", "the number of announcements to the clients of a route reflector",
+		  announce.calls, 0);
+	probe_due("after it", "the number of clears of a peer", probe_clears(), 0);
+	probe_due("after it", "the number of messages to zebra about graceful restart",
+		  probe_gr_messages(), 0);
+	probe_due("after it", "the number of notifications", probe_notifications(), 0);
+	probe_due("after it", "the number of best path runs", probe_best_path_runs(), 0);
+	probe_due("after it", "the number of messages to zebra about the stale timer",
+		  probe_zebra_messages(), 0);
+	probe_due("after it", "the number of cancelled timers", probe_event_cancels(), 0);
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 0);
+}
+
+/*
  * The outbound policy of a route reflector:
  * `bgp route-reflector allow-outbound-policy` and its `no` form.
  *
@@ -687,7 +710,119 @@ static void rr_cases(struct bgp *bgp, struct bgp *red)
 	assert(list_isempty(red->peer));
 }
 
+/*
+ * The timers of an instance: `timers bgp` and its `no` form.
+ *
+ * An accepted command stores the keepalive and the holdtime, and with them
+ * the connect retry time and the delay of the open message that an
+ * instance starts with, whatever they were. A keepalive above a third of
+ * the holdtime is stored as that third, with a text and success. A
+ * holdtime of 1 or 2 is refused: the text, the result of a refusal,
+ * nothing stored. A holdtime of 3 is taken although the text says greater
+ * than 3. The removal stores what an instance starts with and looks at
+ * none of its numbers. No command of the two calls a stand-in.
+ *
+ * The inputs: the default instance and the instance of VRF RED, each from
+ * the timers an instance starts with and from four timers that no command
+ * here gives. The program runs with the defaults of the profile
+ * "traditional": 60, 180 and 30.
+ */
+struct timers_command {
+	const char *line;
+	int ret;
+	const char *text;
+	/* what an accepted command stores */
+	uint32_t keepalive;
+	uint32_t holdtime;
+};
+
+#define HOLDTIME_REFUSED "% hold time value must be either 0 or greater than 3\n"
+
+static const struct timers_command timers_commands[] = {
+	{ "timers bgp 10 30", CMD_SUCCESS, "", 10, 30 },
+	{ "timers bgp 20 60", CMD_SUCCESS, "", 20, 60 },
+	{ "timers bgp 0 0", CMD_SUCCESS, "", 0, 0 },
+	{ "timers bgp 21845 65535", CMD_SUCCESS, "", 21845, 65535 },
+	{ "timers bgp 11 30", CMD_SUCCESS,
+	  "% keepalive value 11 is larger than 1/3 of the holdtime, setting to 10\n", 10, 30 },
+	{ "timers bgp 65535 65535", CMD_SUCCESS,
+	  "% keepalive value 65535 is larger than 1/3 of the holdtime, setting to 21845\n", 21845,
+	  65535 },
+	{ "timers bgp 10 0", CMD_SUCCESS,
+	  "% keepalive value 10 is larger than 1/3 of the holdtime, setting to 0\n", 0, 0 },
+	/* a holdtime of 3 is taken */
+	{ "timers bgp 1 3", CMD_SUCCESS, "", 1, 3 },
+	{ "timers bgp 2 3", CMD_SUCCESS,
+	  "% keepalive value 2 is larger than 1/3 of the holdtime, setting to 1\n", 1, 3 },
+	{ "timers bgp 10 1", CMD_WARNING_CONFIG_FAILED, HOLDTIME_REFUSED, 0, 0 },
+	{ "timers bgp 10 2", CMD_WARNING_CONFIG_FAILED, HOLDTIME_REFUSED, 0, 0 },
+	{ "timers bgp 0 2", CMD_WARNING_CONFIG_FAILED, HOLDTIME_REFUSED, 0, 0 },
+	/* the removal asks nothing about its numbers */
+	{ "no timers bgp", CMD_SUCCESS, "", BGP_DEFAULT_KEEPALIVE, BGP_DEFAULT_HOLDTIME },
+	{ "no timers bgp 10 30", CMD_SUCCESS, "", BGP_DEFAULT_KEEPALIVE, BGP_DEFAULT_HOLDTIME },
+	{ "no timers bgp 10 1", CMD_SUCCESS, "", BGP_DEFAULT_KEEPALIVE, BGP_DEFAULT_HOLDTIME },
+};
+
+static void timers_case(struct bgp *bgp, const char *enter, const char *suffix,
+			const struct timers_command *command, bool set)
+{
+	static const char *const calls[] = { "first call", "second call" };
+	struct held kept = held_of(bgp);
+	struct held start = kept;
+	struct held want, got;
+	char name[160];
+	int call;
+
+	if (set) {
+		start.keepalive = 7;
+		start.holdtime = 21;
+		start.connect_retry = 33;
+		start.delayopen = 44;
+	} else {
+		start.keepalive = BGP_DEFAULT_KEEPALIVE;
+		start.holdtime = BGP_DEFAULT_HOLDTIME;
+		start.connect_retry = BGP_DEFAULT_CONNECT_RETRY;
+		start.delayopen = BGP_DEFAULT_DELAYOPEN;
+	}
+	want = start;
+	if (command->ret == CMD_SUCCESS) {
+		want.keepalive = command->keepalive;
+		want.holdtime = command->holdtime;
+		want.connect_retry = BGP_DEFAULT_CONNECT_RETRY;
+		want.delayopen = BGP_DEFAULT_DELAYOPEN;
+	}
+
+	held_to(bgp, &start);
+	for (call = 0; call < 2; call++) {
+		probe_call(calls[call]);
+		plain_give(enter, command->line, command->ret, command->text);
+		got = held_of(bgp);
+		held_due("after it", &got, &want);
+	}
+	held_to(bgp, &kept);
+	snprintfrr(name, sizeof(name), "%s%s", command->line, suffix);
+	probe_end_case(name, set ? "other timers" : "the timers an instance starts with");
+}
+
 void instance_cli_cases_timers(struct bgp *bgp, struct bgp *red)
 {
+	/* every command of an instance runs in both: the session enters the one it names */
+	const struct {
+		struct bgp *bgp;
+		const char *enter;
+		const char *suffix;
+	} instances[] = {
+		{ bgp, "router bgp 65001", "" },
+		{ red, "router bgp 65001 vrf RED", ", vrf RED" },
+	};
+	size_t in, i;
+	int start;
+
 	rr_cases(bgp, red);
+
+	for (in = 0; in < array_size(instances); in++)
+		for (i = 0; i < array_size(timers_commands); i++)
+			for (start = 0; start < 2; start++)
+				timers_case(instances[in].bgp, instances[in].enter,
+					    instances[in].suffix, &timers_commands[i], start);
 }

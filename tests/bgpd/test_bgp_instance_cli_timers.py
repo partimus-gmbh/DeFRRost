@@ -52,3 +52,28 @@ for answer in ANSWERS:
 for command, start in zip(RR_COMMANDS, RR_STARTS):
     for zebra in ZEBRA:
         TestBgpInstanceCliTimers.okfail("%s, %s, %s" % (command, zebra, start))
+
+# The timers of an instance.
+TIMERS_COMMANDS = [
+    "timers bgp 10 30",
+    "timers bgp 20 60",
+    "timers bgp 0 0",
+    "timers bgp 21845 65535",
+    "timers bgp 11 30",
+    "timers bgp 65535 65535",
+    "timers bgp 10 0",
+    "timers bgp 1 3",
+    "timers bgp 2 3",
+    "timers bgp 10 1",
+    "timers bgp 10 2",
+    "timers bgp 0 2",
+    "no timers bgp",
+    "no timers bgp 10 30",
+    "no timers bgp 10 1",
+]
+TIMERS_STARTS = ["the timers an instance starts with", "other timers"]
+
+for instance in INSTANCES:
+    for command in TIMERS_COMMANDS:
+        for start in TIMERS_STARTS:
+            TestBgpInstanceCliTimers.okfail("%s%s, %s" % (command, instance, start))
