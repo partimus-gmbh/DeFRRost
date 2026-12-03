@@ -96,7 +96,10 @@ void rules_list_shape_of(const struct list *list, struct rules_list_shape *shape
 	shape->more = node != NULL;
 }
 
-/* Compare list with what it was. False: it is another, see rules_list_restore(). */
+/*
+ * Compare list with what it was. False: it is another, and nothing about
+ * it or its nodes can be relied on, not even that they still exist.
+ */
 bool rules_list_due(const char *what, const struct list *list, const struct rules_list_shape *want)
 {
 	struct rules_list_shape got;
@@ -109,22 +112,6 @@ bool rules_list_due(const char *what, const struct list *list, const struct rule
 		   what);
 	rules_due(line, changed, false);
 	return !changed;
-}
-
-/*
- * Put a list back to its shape, so that a case that found it changed can
- * end and free it without walking what the check left.
- */
-void rules_list_restore(struct list *list, const struct rules_list_shape *shape)
-{
-	unsigned int i;
-
-	memcpy(list, &shape->list, sizeof(*list));
-	for (i = 0; i < shape->nodes; i++) {
-		shape->node[i]->prev = shape->prev[i];
-		shape->node[i]->next = shape->next[i];
-		shape->node[i]->data = shape->data[i];
-	}
 }
 
 static void rule_case(const char *name, bool deterministic_med, bool in_use,
@@ -151,6 +138,8 @@ static void adapter_case(const char *name, bool deterministic_med, bool in_use,
 	static struct bgp bgp, bgp_before;
 	static struct peer peers[2], peers_before[2];
 	struct rules_list_shape list_before;
+	struct list *list;
+	bool list_kept;
 	size_t i;
 
 	rules_begin(name);
@@ -167,18 +156,22 @@ static void adapter_case(const char *name, bool deterministic_med, bool in_use,
 		peers[1].addpath_type[AFI_IP6][SAFI_UNICAST] = BGP_ADDPATH_BEST_PER_AS;
 	memcpy(&bgp_before, &bgp, sizeof(bgp));
 	memcpy(peers_before, peers, sizeof(peers));
-	rules_list_shape_of(bgp.peer, &list_before);
+	list = bgp.peer;
+	rules_list_shape_of(list, &list_before);
 
 	rules_due("the result", bgp_instance_deterministic_med_unset_check(&bgp, &out), want);
 	rules_text_due(&out, text);
 	rules_due("the instance being changed", memcmp(&bgp, &bgp_before, sizeof(bgp)) != 0, false);
 	rules_due("a peer being changed", memcmp(peers, peers_before, sizeof(peers)) != 0, false);
-	/* the list the check walks: the same object, nodes, links and members */
-	if (!rules_list_due("the list of peers", bgp.peer, &list_before))
-		rules_list_restore(bgp.peer, &list_before);
-
-	list_delete(&bgp.peer);
+	/*
+	 * The list the check walks: the same object, nodes, links and
+	 * members, read through the pointer from before the check. The
+	 * result is printed before anything of the list is touched again.
+	 */
+	list_kept = rules_list_due("the list of peers", list, &list_before);
 	rules_end();
+	if (list_kept)
+		list_delete(&list);
 }
 
 int main(int argc, char **argv)
