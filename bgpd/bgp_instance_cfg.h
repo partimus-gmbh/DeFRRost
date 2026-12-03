@@ -153,6 +153,28 @@ extern enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp);
  * and the knobs next to them.
  */
 
+/* CLI: advertisement-delay (1-3600)$delay */
+extern enum bgp_cfg_result bgp_instance_advertisement_delay_set(struct bgp *bgp, uint16_t delay);
+
+/* CLI: [no] use-underlays-nexthop-weight */
+extern enum bgp_cfg_result bgp_instance_use_underlays_nexthop_weight_set(struct bgp *bgp);
+extern enum bgp_cfg_result bgp_instance_use_underlays_nexthop_weight_unset(struct bgp *bgp);
+
+/* CLI: [no] bgp labeled-unicast <explicit-null|ipv4-explicit-null|ipv6-explicit-null>$value */
+/*
+ * The explicit-null label for the local prefixes of the address families
+ * that are named. The other address family keeps what it has. The keyword
+ * explicit-null of the classic CLI names both.
+ */
+extern enum bgp_cfg_result bgp_instance_lu_explicit_null_set(struct bgp *bgp, bool ipv4, bool ipv6);
+extern enum bgp_cfg_result bgp_instance_lu_explicit_null_unset(struct bgp *bgp, bool ipv4,
+							       bool ipv6);
+
+/* CLI: [no$no] bgp default-originate set-only-unconditional */
+extern enum bgp_cfg_result bgp_instance_default_originate_setonly_unconditional_set(struct bgp *bgp);
+extern enum bgp_cfg_result
+bgp_instance_default_originate_setonly_unconditional_unset(struct bgp *bgp);
+
 /*
  * Restart, best path selection, capabilities and shutdown of an instance:
  * graceful restart notes, long-lived stale time, the remaining bestpath

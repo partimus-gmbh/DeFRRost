@@ -343,6 +343,62 @@ enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp)
  * and the knobs next to them.
  */
 
+/* A field or flags of the instance, nothing else. */
+
+enum bgp_cfg_result bgp_instance_advertisement_delay_set(struct bgp *bgp, uint16_t delay)
+{
+	bgp->v_advertisement_delay = delay;
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_use_underlays_nexthop_weight_set(struct bgp *bgp)
+{
+	SET_FLAG(bgp->flags, BGP_FLAG_USE_RECURSIVE_WEIGHT);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_use_underlays_nexthop_weight_unset(struct bgp *bgp)
+{
+	UNSET_FLAG(bgp->flags, BGP_FLAG_USE_RECURSIVE_WEIGHT);
+	return BGP_CFG_OK;
+}
+
+/* The flags of the explicit-null label for the address families named. */
+static uint64_t bgp_lu_explicit_null_flags(bool ipv4, bool ipv6)
+{
+	uint64_t label_mode = 0;
+
+	if (ipv4)
+		label_mode |= BGP_FLAG_LU_IPV4_EXPLICIT_NULL;
+	if (ipv6)
+		label_mode |= BGP_FLAG_LU_IPV6_EXPLICIT_NULL;
+	return label_mode;
+}
+
+enum bgp_cfg_result bgp_instance_lu_explicit_null_set(struct bgp *bgp, bool ipv4, bool ipv6)
+{
+	SET_FLAG(bgp->flags, bgp_lu_explicit_null_flags(ipv4, ipv6));
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_lu_explicit_null_unset(struct bgp *bgp, bool ipv4, bool ipv6)
+{
+	UNSET_FLAG(bgp->flags, bgp_lu_explicit_null_flags(ipv4, ipv6));
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_default_originate_setonly_unconditional_set(struct bgp *bgp)
+{
+	SET_FLAG(bgp->flags, BGP_FLAG_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_default_originate_setonly_unconditional_unset(struct bgp *bgp)
+{
+	UNSET_FLAG(bgp->flags, BGP_FLAG_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL);
+	return BGP_CFG_OK;
+}
+
 /*
  * Restart, best path selection, capabilities and shutdown of an instance:
  * graceful restart notes, long-lived stale time, the remaining bestpath

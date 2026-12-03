@@ -2745,9 +2745,7 @@ DEFPY(bgp_advertisement_delay, bgp_advertisement_delay_cmd, "advertisement-delay
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 
-	bgp->v_advertisement_delay = delay;
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_advertisement_delay_set(bgp, delay), NULL);
 }
 
 /* Per-instance advertisement-delay deconfiguration */
@@ -2898,13 +2896,14 @@ DEFPY (bgp_use_underlying_nexthop_weight,
        "Tell Zebra when resolving a route to use the underlays nexthop weight for when nexthops are resolved\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	enum bgp_cfg_result ret;
 
 	if (no)
-		UNSET_FLAG(bgp->flags, BGP_FLAG_USE_RECURSIVE_WEIGHT);
+		ret = bgp_instance_use_underlays_nexthop_weight_unset(bgp);
 	else
-		SET_FLAG(bgp->flags, BGP_FLAG_USE_RECURSIVE_WEIGHT);
+		ret = bgp_instance_use_underlays_nexthop_weight_set(bgp);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 /* Maximum-paths configuration */
@@ -3285,20 +3284,24 @@ DEFPY(bgp_lu_uses_explicit_null, bgp_lu_uses_explicit_null_cmd,
       "Use the IPv6 explicit-null label value for IPv6 local prefixes\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	uint64_t label_mode;
+	enum bgp_cfg_result ret;
+	bool ipv4, ipv6;
 
-	if (strmatch(value, "ipv4-explicit-null"))
-		label_mode = BGP_FLAG_LU_IPV4_EXPLICIT_NULL;
-	else if (strmatch(value, "ipv6-explicit-null"))
-		label_mode = BGP_FLAG_LU_IPV6_EXPLICIT_NULL;
-	else
-		label_mode = BGP_FLAG_LU_IPV4_EXPLICIT_NULL |
-			     BGP_FLAG_LU_IPV6_EXPLICIT_NULL;
+	if (strmatch(value, "ipv4-explicit-null")) {
+		ipv4 = true;
+		ipv6 = false;
+	} else if (strmatch(value, "ipv6-explicit-null")) {
+		ipv4 = false;
+		ipv6 = true;
+	} else {
+		ipv4 = true;
+		ipv6 = true;
+	}
 	if (no)
-		UNSET_FLAG(bgp->flags, label_mode);
+		ret = bgp_instance_lu_explicit_null_unset(bgp, ipv4, ipv6);
 	else
-		SET_FLAG(bgp->flags, label_mode);
-	return CMD_SUCCESS;
+		ret = bgp_instance_lu_explicit_null_set(bgp, ipv4, ipv6);
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 DEFUN(bgp_suppress_duplicates, bgp_suppress_duplicates_cmd,
@@ -3386,13 +3389,14 @@ DEFPY (bgp_default_originate_setonly_empty_table,
        "Permit set-only route-maps to originate default even with empty table\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	enum bgp_cfg_result ret;
 
 	if (no)
-		UNSET_FLAG(bgp->flags, BGP_FLAG_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL);
+		ret = bgp_instance_default_originate_setonly_unconditional_unset(bgp);
 	else
-		SET_FLAG(bgp->flags, BGP_FLAG_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL);
+		ret = bgp_instance_default_originate_setonly_unconditional_set(bgp);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 static int bgp_inst_gr_config_vty(struct vty *vty, struct bgp *bgp, bool on,
