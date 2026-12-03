@@ -15,11 +15,13 @@
 #include "frrevent.h"
 #include "ipaddr.h"
 #include "linklist.h"
+#include "log.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_addpath.h"
 #include "bgpd/bgp_clear.h"
 #include "bgpd/bgp_conditional_adv.h"
+#include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_io.h"
@@ -392,6 +394,77 @@ enum bgp_cfg_result bgp_instance_gr_preserve_fw_set(struct bgp *bgp)
 enum bgp_cfg_result bgp_instance_gr_preserve_fw_unset(struct bgp *bgp)
 {
 	UNSET_FLAG(bgp->flags, BGP_FLAG_GR_PRESERVE_FWD);
+	return BGP_CFG_OK;
+}
+
+/* The restart time, and what the peers of the instance are told about it. */
+
+/*
+ * Reset the BGP session since there's a change
+ * in GR capability
+ */
+static void bgp_update_graceful_restart_capability(struct peer *peer)
+{
+	enum peer_mode peer_gr_mode;
+	enum global_mode global_gr_mode;
+
+	global_gr_mode = bgp_global_gr_mode_get(peer->bgp);
+
+	peer_gr_mode = bgp_peer_gr_mode_get(peer);
+
+	/*
+	 * Skip if peer is not in graceful restart mode
+	 */
+	if (!((peer_gr_mode == PEER_GR) ||
+	      (peer_gr_mode == PEER_GLOBAL_INHERIT && global_gr_mode == GLOBAL_GR)))
+		return;
+
+	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
+		zlog_debug("Resetting session for %s: Peer GR mode %s, Global GR mode %s",
+			   peer->host, print_peer_gr_mode(peer_gr_mode),
+			   print_global_gr_mode(global_gr_mode));
+
+	/*
+	 * Reset the session so that the updated capability can be
+	 * exchanged again
+	 */
+	if (BGP_IS_VALID_STATE_FOR_NOTIF(peer->connection->status)) {
+		peer_set_last_reset(peer, PEER_DOWN_CAPABILITY_CHANGE);
+		bgp_notify_send(peer->connection, BGP_NOTIFY_CEASE, BGP_NOTIFY_CEASE_CONFIG_CHANGE);
+	}
+}
+
+static void bgp_graceful_restart_restart_time_set(struct bgp *bgp, uint32_t restart_time,
+						  int action)
+{
+	struct listnode *node, *nnode;
+	struct peer *peer;
+
+	if (bgp->restart_time == restart_time)
+		return;
+
+	bgp->restart_time = restart_time;
+
+	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
+		if (!CHECK_FLAG(peer->cap, PEER_CAP_DYNAMIC_RCV) ||
+		    !CHECK_FLAG(peer->cap, PEER_CAP_DYNAMIC_ADV))
+			bgp_update_graceful_restart_capability(peer);
+		else
+			bgp_capability_send(peer->connection, AFI_IP, SAFI_UNICAST,
+					    CAPABILITY_CODE_RESTART, action);
+	}
+}
+
+enum bgp_cfg_result bgp_instance_gr_restart_time_set(struct bgp *bgp, uint32_t restart_time)
+{
+	bgp_graceful_restart_restart_time_set(bgp, restart_time, CAPABILITY_ACTION_SET);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_gr_restart_time_unset(struct bgp *bgp)
+{
+	bgp_graceful_restart_restart_time_set(bgp, BGP_DEFAULT_RESTART_TIME,
+					      CAPABILITY_ACTION_UNSET);
 	return BGP_CFG_OK;
 }
 

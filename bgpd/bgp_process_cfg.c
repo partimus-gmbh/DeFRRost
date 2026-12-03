@@ -393,6 +393,30 @@ enum bgp_cfg_result bgp_process_gr_preserve_fw_unset(void)
 	return BGP_CFG_OK;
 }
 
+/* The restart time: the process, then every instance and its peers. */
+
+enum bgp_cfg_result bgp_process_gr_restart_time_set(uint32_t restart_time)
+{
+	struct listnode *node, *nnode;
+	struct bgp *bgp;
+
+	bm->restart_time = restart_time;
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
+		bgp_instance_gr_restart_time_set(bgp, restart_time);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_process_gr_restart_time_unset(void)
+{
+	struct listnode *node, *nnode;
+	struct bgp *bgp;
+
+	bm->restart_time = BGP_DEFAULT_RESTART_TIME;
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
+		bgp_instance_gr_restart_time_unset(bgp);
+	return BGP_CFG_OK;
+}
+
 /*
  * Update delay and the router advertisements for IPv6 as given outside an
  * instance: they write the state of the process and then walk every

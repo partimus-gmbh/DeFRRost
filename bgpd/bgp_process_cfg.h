@@ -186,6 +186,18 @@ extern enum bgp_cfg_result bgp_process_gr_select_defer_time_unset(void);
 extern enum bgp_cfg_result bgp_process_gr_preserve_fw_set(void);
 extern enum bgp_cfg_result bgp_process_gr_preserve_fw_unset(void);
 
+/* CLI: bgp graceful-restart restart-time (0-4095) */
+/* CLI: no bgp graceful-restart restart-time [(0-4095)] */
+/*
+ * The time of the process is stored first (for the removal that is
+ * BGP_DEFAULT_RESTART_TIME). Then every instance, in the order of the
+ * list of the process, is handed to the form of one instance
+ * (bgp_instance_cfg.h), which does nothing for an instance that has the
+ * time and else stores it and walks the peers of that instance.
+ */
+extern enum bgp_cfg_result bgp_process_gr_restart_time_set(uint32_t restart_time);
+extern enum bgp_cfg_result bgp_process_gr_restart_time_unset(void);
+
 /*
  * Update delay and the router advertisements for IPv6 as given outside an
  * instance: they write the state of the process and then walk every

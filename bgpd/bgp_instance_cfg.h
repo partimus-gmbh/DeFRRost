@@ -159,6 +159,27 @@ extern enum bgp_cfg_result bgp_instance_gr_stalepath_time_set(struct bgp *bgp,
 							      uint32_t stalepath_time);
 extern enum bgp_cfg_result bgp_instance_gr_stalepath_time_unset(struct bgp *bgp);
 
+/* CLI: bgp graceful-restart restart-time (0-4095) */
+/* CLI: no bgp graceful-restart restart-time [(0-4095)] */
+/*
+ * Nothing happens while the instance has the time (for the removal that
+ * is BGP_DEFAULT_RESTART_TIME, its number is not looked at). Else the time
+ * is stored, and then for every peer of the instance, in the order of its
+ * list:
+ * - a peer with both dynamic capabilities (PEER_CAP_DYNAMIC_ADV and
+ *   PEER_CAP_DYNAMIC_RCV): bgp_capability_send() for the graceful restart
+ *   capability in IPv4 unicast, with CAPABILITY_ACTION_SET from the set
+ *   and CAPABILITY_ACTION_UNSET from the removal,
+ * - any other peer whose own mode is PEER_GR, or that takes the mode of
+ *   an instance in the mode GLOBAL_GR, and whose session is in OpenSent,
+ *   OpenConfirm or Established: peer_set_last_reset() with
+ *   PEER_DOWN_CAPABILITY_CHANGE, then bgp_notify_send() with a cease of
+ *   the kind "configuration change",
+ * - no call for the rest.
+ */
+extern enum bgp_cfg_result bgp_instance_gr_restart_time_set(struct bgp *bgp, uint32_t restart_time);
+extern enum bgp_cfg_result bgp_instance_gr_restart_time_unset(struct bgp *bgp);
+
 /* CLI: bgp graceful-restart select-defer-time (0-3600) */
 /* CLI: no bgp graceful-restart select-defer-time [(0-3600)] */
 /*
