@@ -1482,10 +1482,8 @@ void bgp_clear_soft_in(struct bgp *bgp, afi_t afi, safi_t safi)
  * bgp_clear_star_soft_out() do for a classic command, with two
  * differences. The instance is given, not looked up by its name, so the
  * two texts of a failed lookup do not exist here. And what the clear says
- * about a peer goes to out, as the bytes the vty got. Today that is one
- * text, for a peer with a session that offers no route refresh and keeps
- * no copy of what it received, once per address family of that peer, and
- * only inbound. The clear of the other peers goes on.
+ * about a peer goes to out, as the bytes the vty got. bgp_clear.h says
+ * which calls are made and when a text is added.
  */
 void bgp_clear_all_soft_in(struct bgp *bgp, struct bgp_cfg_out *out)
 {

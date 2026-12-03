@@ -168,8 +168,8 @@ extern enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp);
 /*
  * Nothing is called when a cluster-id is set and cluster is that one. A
  * cluster-id of all zero that is set is not the same as none. Else
- * bgp_cluster_id_set() stores it and, for each internal peer, writes the
- * reset cause and calls peer_notify_config_change(). Then
+ * bgp_cluster_id_set() stores it and calls, for each internal peer,
+ * peer_set_last_reset() and peer_notify_config_change(). Then
  * bgp_clear_all_soft_out() is called.
  */
 extern enum bgp_cfg_result bgp_instance_cluster_id_set(struct bgp *bgp, struct in_addr cluster,
