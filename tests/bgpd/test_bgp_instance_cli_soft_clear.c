@@ -173,9 +173,9 @@ static struct {
 	struct held held[CALLS_MAX];
 	/* the reset causes of the two peers of the instance of the command */
 	uint8_t cause[CALLS_MAX][2];
-	/* what the command had printed, and the clears that came before */
+	/* what the command had printed, and whether all of it fit here */
 	char said[CALLS_MAX][SAID_MAX];
-	int clears_before[CALLS_MAX];
+	bool said_cut[CALLS_MAX];
 } seen;
 
 /* The instance the command under test runs in. */
@@ -201,9 +201,8 @@ static void at_call(const char *callee, struct bgp *bgp)
 			memset(&seen.held[seen.calls], 0, sizeof(seen.held[0]));
 		seen.cause[seen.calls][0] = given->peer[0]->last_reset;
 		seen.cause[seen.calls][1] = given->peer[1]->last_reset;
-		strlcpy(seen.said[seen.calls], probe_answer(), SAID_MAX);
-		/* the stand-in of the clear has counted its own call */
-		seen.clears_before[seen.calls] = probe_clears() - (kind == 'c');
+		seen.said_cut[seen.calls] = strlcpy(seen.said[seen.calls], probe_answer(),
+						    SAID_MAX) >= SAID_MAX;
 	}
 	seen.calls++;
 }
@@ -213,22 +212,42 @@ static void at_call(const char *callee, struct bgp *bgp)
  * clear fails, in the order of the clears. None: no clear fails.
  */
 static const char *const *due_text;
+/* How many such texts there are: the clears of the instance. */
+static int due_texts;
 /*
  * Set: the reset causes of the peers stay as the command before left
  * them, and are due to stay. Else every command starts from CAUSE_BEFORE.
  */
 static bool keep_causes;
 
-/* The texts of the first n clears, as one answer. */
-static const char *texts_of(int n)
+/*
+ * The texts of the first n clears that are due, as one answer. Never more
+ * texts than there are. cut says that the answer did not fit, which fails
+ * the case that asks.
+ */
+static const char *texts_of(int n, bool *cut)
 {
 	static char texts[SAID_MAX];
 	int i;
 
 	texts[0] = '\0';
-	for (i = 0; due_text && i < n; i++)
-		strlcat(texts, due_text[i], sizeof(texts));
+	*cut = false;
+	for (i = 0; due_text && i < n && i < due_texts; i++)
+		if (strlcat(texts, due_text[i], sizeof(texts)) >= sizeof(texts))
+			*cut = true;
 	return texts;
+}
+
+/* The clears among the first n calls that are due. */
+static int clears_due_before(const char *order, int n)
+{
+	int clears = 0;
+	int i;
+
+	for (i = 0; i < n && order[i]; i++)
+		if (order[i] == 'c')
+			clears++;
+	return clears;
 }
 
 static int count(const char *order, char kind)
@@ -257,6 +276,8 @@ static void give(const struct instance *in, const char *line, const struct held 
 	int in_order = 0;
 	uint8_t before[2];
 	struct held got;
+	const char *texts;
+	bool cut;
 	int i, ret;
 
 	for (i = 0; i < 2; i++) {
@@ -273,8 +294,10 @@ static void give(const struct instance *in, const char *line, const struct held 
 	probe_at_call = NULL;
 
 	probe_due("after it", "the result", ret, CMD_SUCCESS);
+	texts = texts_of(count(order, 'c'), &cut);
 	probe_due("after it", "what the command printed being another",
-		  strcmp(probe_answer(), texts_of(count(order, 'c'))) != 0, false);
+		  strcmp(probe_answer(), texts) != 0, false);
+	probe_due("after it", "the texts that are due not fitting the record", cut, false);
 	got = held_of(in->bgp);
 	held_due("after it", &got, want);
 
@@ -304,9 +327,15 @@ static void give(const struct instance *in, const char *line, const struct held 
 			  in->peer[0] == reset ? PEER_DOWN_CLID_CHANGE : before[0]);
 		probe_due("at a call", "the reset cause of the second peer", seen.cause[i][1],
 			  in->peer[1] == reset ? PEER_DOWN_CLID_CHANGE : before[1]);
-		/* the texts of the clears before this call, and no other */
+		/*
+		 * The texts of the clears that are due before this call,
+		 * and no other. A call beyond the due ones has all of them.
+		 */
+		texts = texts_of(clears_due_before(order, i), &cut);
 		probe_due("at a call", "what the command had printed being another",
-			  strcmp(seen.said[i], texts_of(seen.clears_before[i])) != 0, false);
+			  strcmp(seen.said[i], texts) != 0, false);
+		probe_due("at a call", "what the command had printed not fitting the record",
+			  seen.said_cut[i] || cut, false);
 	}
 	for (i = 0; i < probe_clears() && i < CALLS_MAX && i < in->n_clears; i++) {
 		probe_due("at a clear", "another peer", probe_clear(i)->peer != in->clears[i].peer,
@@ -526,12 +555,14 @@ static void clear_case(const struct instance *in, const struct command *command,
 	held_to(in->bgp, &start);
 	probe_clear_answers(answer);
 	due_text = texts;
+	due_texts = texts ? in->n_clears : 0;
 	for (call = 0; call < 2; call++) {
 		probe_call(calls[call]);
 		give(in, command->line, &want, call == 0 && command->clears[set] ? in->order : "",
 		     command->stype, false, NULL);
 	}
 	due_text = NULL;
+	due_texts = 0;
 	probe_clear_answers(0);
 	in->peer[0]->last_reset = causes[0];
 	in->peer[1]->last_reset = causes[1];
@@ -597,10 +628,12 @@ static void cluster_id_internal_peer_case(const struct instance *in, const struc
  * peer does, zebra is told to enable it. The stand-in does not write down
  * what zebra was told, so the message repeats for every address family,
  * the ones without a peer included: 36 of them, and the three clears among
- * them. The second call does nothing.
+ * them. The second call does nothing. With a clear that fails, the
+ * messages are the calls that come behind a text: the text of the last
+ * clear of an address family is there at the message that follows it.
  */
 static void zebra_case(const struct instance *in, const struct command *command,
-		       bool peer_restarts, const char *name)
+		       bool peer_restarts, int answer, const char *const *texts, const char *name)
 {
 	static const char *const calls[] = { "first call", "second call" };
 	/*
@@ -621,11 +654,17 @@ static void zebra_case(const struct instance *in, const struct command *command,
 	held_to(in->bgp, &start);
 	if (peer_restarts)
 		in->peer[0]->peer_gr_new_status_flag = PEER_GRACEFUL_RESTART_NEW_STATE_RESTART;
+	probe_clear_answers(answer);
+	due_text = texts;
+	due_texts = texts ? in->n_clears : 0;
 	for (call = 0; call < 2; call++) {
 		probe_call(calls[call]);
 		give(in, command->line, &want, call == 0 ? order : "", command->stype,
 		     !peer_restarts, NULL);
 	}
+	due_text = NULL;
+	due_texts = 0;
+	probe_clear_answers(0);
 	for (i = 0; i < 2; i++) {
 		in->peer[i]->peer_gr_new_status_flag = saved[i].peer_gr_new_status_flag;
 		in->peer[i]->flags = saved[i].flags;
@@ -715,7 +754,7 @@ void instance_cli_cases_soft_clear(struct bgp *bgp, struct bgp *red)
 	struct instance *vrf = &instances[1];
 	uint8_t kept_afc;
 	char name[160];
-	size_t in, i, d;
+	size_t in, i, d, a;
 	int set, restarts;
 
 	/* the VRF's instance gets two peers for these cases */
@@ -745,13 +784,17 @@ void instance_cli_cases_soft_clear(struct bgp *bgp, struct bgp *red)
 				clear_case(&instances[in], &commands[i], set, 0, NULL, name);
 			}
 
-	for (i = 0; i < array_size(answers); i++)
-		for (d = 0; d < array_size(directions); d++)
+	/*
+	 * Every command once more while the clear of a peer fails, so that
+	 * each handler's own output is the one that has to print in time.
+	 */
+	for (a = 0; a < array_size(answers); a++)
+		for (i = 0; i < array_size(commands); i++)
 			for (set = 0; set < 2; set++) {
-				snprintfrr(name, sizeof(name), "%s, %s", directions[d]->line,
-					   answers[i].says);
-				clear_case(def, directions[d], set, answers[i].answer,
-					   answers[i].texts, name);
+				snprintfrr(name, sizeof(name), "%s, %s", commands[i].line,
+					   answers[a].says);
+				clear_case(def, &commands[i], set, answers[a].answer,
+					   answers[a].texts, name);
 			}
 
 	for (set = 0; set < 2; set++) {
@@ -766,7 +809,11 @@ void instance_cli_cases_soft_clear(struct bgp *bgp, struct bgp *red)
 
 	for (d = 0; d < array_size(directions); d++)
 		for (restarts = 0; restarts < 2; restarts++)
-			zebra_case(def, directions[d], restarts, directions[d]->line);
+			zebra_case(def, directions[d], restarts, 0, NULL, directions[d]->line);
+	for (a = 0; a < array_size(answers); a++) {
+		snprintfrr(name, sizeof(name), "%s, %s", clears_in.line, answers[a].says);
+		zebra_case(def, &clears_in, false, answers[a].answer, answers[a].texts, name);
+	}
 
 	def->peer[1]->afc[AFI_IP6][SAFI_UNICAST] = kept_afc;
 	assert(probe_setup(vrf->enter, "no neighbor 192.0.2.7") == CMD_SUCCESS);
