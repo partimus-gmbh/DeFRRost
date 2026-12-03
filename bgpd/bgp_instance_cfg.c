@@ -1146,3 +1146,41 @@ enum bgp_cfg_result bgp_instance_update_delay_unset(struct bgp *bgp)
 
 	return BGP_CFG_OK;
 }
+
+enum bgp_cfg_result bgp_instance_default_afi_safi_set(struct bgp *bgp, afi_t afi, safi_t safi,
+						      struct bgp_cfg_out *out)
+{
+	if ((safi == SAFI_LABELED_UNICAST && bgp->default_af[afi][SAFI_UNICAST]) ||
+	    (safi == SAFI_UNICAST && bgp->default_af[afi][SAFI_LABELED_UNICAST])) {
+		const char *str = bgp_cfg_error_text(BGP_ERR_PEER_SAFI_CONFLICT);
+
+		/* a note: the command says this and succeeds */
+		if (str)
+			bgp_cfg_out_add(out, "%% %s\n", str);
+	} else {
+		bgp->default_af[afi][safi] = true;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_default_afi_safi_unset(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	bgp->default_af[afi][safi] = false;
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_ipv6_auto_ra_set(struct bgp *bgp)
+{
+	UNSET_FLAG(bgp->flags, BGP_FLAG_IPV6_NO_AUTO_RA);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_ipv6_auto_ra_unset(struct bgp *bgp)
+{
+	SET_FLAG(bgp->flags, BGP_FLAG_IPV6_NO_AUTO_RA);
+
+	return BGP_CFG_OK;
+}

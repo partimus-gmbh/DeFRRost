@@ -121,3 +121,27 @@ enum bgp_cfg_result bgp_global_update_delay_unset(void)
 
 	return BGP_CFG_OK;
 }
+
+enum bgp_cfg_result bgp_global_ipv6_auto_ra_set(void)
+{
+	struct listnode *node, *nnode;
+	struct bgp *bgp;
+
+	UNSET_FLAG(bm->flags, BM_FLAG_IPV6_NO_AUTO_RA);
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
+		UNSET_FLAG(bgp->flags, BGP_FLAG_IPV6_NO_AUTO_RA);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_global_ipv6_auto_ra_unset(void)
+{
+	struct listnode *node, *nnode;
+	struct bgp *bgp;
+
+	SET_FLAG(bm->flags, BM_FLAG_IPV6_NO_AUTO_RA);
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
+		SET_FLAG(bgp->flags, BGP_FLAG_IPV6_NO_AUTO_RA);
+
+	return BGP_CFG_OK;
+}

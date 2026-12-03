@@ -89,4 +89,15 @@ extern enum bgp_cfg_result bgp_global_update_delay_set(uint16_t update_delay,
  */
 extern enum bgp_cfg_result bgp_global_update_delay_unset(void);
 
+/* CLI: [no] bgp ipv6-auto-ra */
+/*
+ * The router advertisements for IPv6 as given outside an instance: the
+ * removal sets BM_FLAG_IPV6_NO_AUTO_RA of the process and then
+ * BGP_FLAG_IPV6_NO_AUTO_RA of every instance, the set form clears them,
+ * also in an instance that got its flag from the form of one instance
+ * (bgp_instance_cfg.h). Nothing is called.
+ */
+extern enum bgp_cfg_result bgp_global_ipv6_auto_ra_set(void);
+extern enum bgp_cfg_result bgp_global_ipv6_auto_ra_unset(void);
+
 #endif /* _FRR_BGP_PROCESS_CFG_H */

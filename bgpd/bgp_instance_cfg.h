@@ -595,4 +595,32 @@ extern enum bgp_cfg_result bgp_instance_update_delay_unset_check(struct bgp_cfg_
  */
 extern enum bgp_cfg_result bgp_instance_update_delay_unset(struct bgp *bgp);
 
+/*
+ * CLI: [no] bgp default <ipv4-unicast|ipv4-multicast|ipv4-vpn|
+ * ipv4-labeled-unicast|ipv4-flowspec|ipv6-unicast|ipv6-multicast|ipv6-vpn|
+ * ipv6-labeled-unicast|ipv6-flowspec|l2vpn-evpn>$afi_safi
+ */
+/*
+ * afi and safi: the address family a neighbor is in by default from then
+ * on. Unicast and labeled unicast of one address family do not go
+ * together: while the other of the two is set, nothing is stored and out
+ * gets the text of BGP_ERR_PEER_SAFI_CONFLICT (bgp_cfg_error_text()) as
+ * the classic CLI prints it. The result is BGP_CFG_OK then too, as the
+ * classic command succeeds: the text is a note.
+ */
+extern enum bgp_cfg_result bgp_instance_default_afi_safi_set(struct bgp *bgp, afi_t afi,
+							     safi_t safi, struct bgp_cfg_out *out);
+/* The removal asks nothing. */
+extern enum bgp_cfg_result bgp_instance_default_afi_safi_unset(struct bgp *bgp, afi_t afi,
+							       safi_t safi);
+
+/* CLI: [no] bgp ipv6-auto-ra */
+/*
+ * The router advertisements for IPv6 of one instance: the removal sets
+ * BGP_FLAG_IPV6_NO_AUTO_RA, the set form clears it. The form given outside
+ * an instance is in bgp_process_cfg.h.
+ */
+extern enum bgp_cfg_result bgp_instance_ipv6_auto_ra_set(struct bgp *bgp);
+extern enum bgp_cfg_result bgp_instance_ipv6_auto_ra_unset(struct bgp *bgp);
+
 #endif /* _FRR_BGP_INSTANCE_CFG_H */

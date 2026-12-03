@@ -4516,6 +4516,8 @@ DEFPY(bgp_default_afi_safi, bgp_default_afi_safi_cmd,
       "Activate l2vpn-evpn for a peer by default\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	char afi_safi_str[strlen(afi_safi) + 1];
 	char *afi_safi_str_tok;
 
@@ -4537,18 +4539,11 @@ DEFPY(bgp_default_afi_safi, bgp_default_afi_safi_cmd,
 
 	assert(safi != SAFI_MAX);
 	if (no)
-		bgp->default_af[afi][safi] = false;
-	else {
-		if ((safi == SAFI_LABELED_UNICAST
-		     && bgp->default_af[afi][SAFI_UNICAST])
-		    || (safi == SAFI_UNICAST
-			&& bgp->default_af[afi][SAFI_LABELED_UNICAST]))
-			bgp_vty_return(vty, BGP_ERR_PEER_SAFI_CONFLICT);
-		else
-			bgp->default_af[afi][safi] = true;
-	}
+		ret = bgp_instance_default_afi_safi_unset(bgp, afi, safi);
+	else
+		ret = bgp_instance_default_afi_safi_set(bgp, afi, safi, &out);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 /* Display hostname in certain command outputs */
@@ -5298,18 +5293,22 @@ DEFPY (bgp_ipv6_auto_ra,
        BGP_STR
        "Allow enabling IPv6 ND RA sending\n")
 {
-	if (vty->node == CONFIG_NODE) {
-		struct listnode *node, *nnode;
-		struct bgp *bgp;
+	enum bgp_cfg_result ret;
 
-		COND_FLAG(bm->flags, BM_FLAG_IPV6_NO_AUTO_RA, no);
-		for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
-			COND_FLAG(bgp->flags, BGP_FLAG_IPV6_NO_AUTO_RA, no);
+	if (vty->node == CONFIG_NODE) {
+		if (no)
+			ret = bgp_global_ipv6_auto_ra_unset();
+		else
+			ret = bgp_global_ipv6_auto_ra_set();
 	} else {
 		VTY_DECLVAR_CONTEXT(bgp, bgp);
-		COND_FLAG(bgp->flags, BGP_FLAG_IPV6_NO_AUTO_RA, no);
+
+		if (no)
+			ret = bgp_instance_ipv6_auto_ra_unset(bgp);
+		else
+			ret = bgp_instance_ipv6_auto_ra_set(bgp);
 	}
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 static int peer_conf_interface_get(struct vty *vty, const char *conf_if,
