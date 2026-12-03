@@ -2448,7 +2448,8 @@ DEFUN (bgp_maxmed_admin,
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 
-	return bgp_cfg_vty_result(vty, bgp_instance_maxmed_admin_set(bgp, NULL), NULL);
+	return bgp_cfg_vty_result(vty, bgp_instance_maxmed_admin_set(bgp, BGP_MAXMED_VALUE_DEFAULT),
+				  NULL);
 }
 
 DEFUN (bgp_maxmed_admin_medv,
@@ -2463,7 +2464,7 @@ DEFUN (bgp_maxmed_admin_medv,
 	int idx_number = 3;
 	uint32_t value = strtoul(argv[idx_number]->arg, NULL, 10);
 
-	return bgp_cfg_vty_result(vty, bgp_instance_maxmed_admin_set(bgp, &value), NULL);
+	return bgp_cfg_vty_result(vty, bgp_instance_maxmed_admin_set(bgp, value), NULL);
 }
 
 DEFUN (no_bgp_maxmed_admin,
@@ -2493,20 +2494,14 @@ DEFUN (bgp_maxmed_onstartup,
 	int idx = 0;
 	/* the period stays as it is where none is given, which no form allows */
 	uint32_t period = bgp->v_maxmed_onstartup;
-	uint32_t value = 0;
-	bool has_value = false;
+	uint32_t value = BGP_MAXMED_VALUE_DEFAULT;
 
 	if (argv_find(argv, argc, "(5-86400)", &idx))
 		period = strtoul(argv[idx]->arg, NULL, 10);
-	if (argv_find(argv, argc, "(0-4294967295)", &idx)) {
+	if (argv_find(argv, argc, "(0-4294967295)", &idx))
 		value = strtoul(argv[idx]->arg, NULL, 10);
-		has_value = true;
-	}
 
-	return bgp_cfg_vty_result(vty,
-				  bgp_instance_maxmed_onstartup_set(bgp, period,
-								    has_value ? &value : NULL),
-				  NULL);
+	return bgp_cfg_vty_result(vty, bgp_instance_maxmed_onstartup_set(bgp, period, value), NULL);
 }
 
 DEFUN (no_bgp_maxmed_onstartup,

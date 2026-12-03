@@ -510,10 +510,10 @@ enum bgp_cfg_result bgp_instance_default_originate_setonly_unconditional_unset(s
 
 /* The fields of max-med, then max-med is worked out anew, in this order. */
 
-enum bgp_cfg_result bgp_instance_maxmed_admin_set(struct bgp *bgp, const uint32_t *value)
+enum bgp_cfg_result bgp_instance_maxmed_admin_set(struct bgp *bgp, uint32_t value)
 {
 	bgp->v_maxmed_admin = 1;
-	bgp->maxmed_admin_value = value ? *value : BGP_MAXMED_VALUE_DEFAULT;
+	bgp->maxmed_admin_value = value;
 
 	bgp_maxmed_update(bgp);
 
@@ -530,10 +530,10 @@ enum bgp_cfg_result bgp_instance_maxmed_admin_unset(struct bgp *bgp)
 }
 
 enum bgp_cfg_result bgp_instance_maxmed_onstartup_set(struct bgp *bgp, uint32_t period,
-						      const uint32_t *value)
+						      uint32_t value)
 {
 	bgp->v_maxmed_onstartup = period;
-	bgp->maxmed_onstartup_value = value ? *value : BGP_MAXMED_VALUE_DEFAULT;
+	bgp->maxmed_onstartup_value = value;
 
 	bgp_maxmed_update(bgp);
 

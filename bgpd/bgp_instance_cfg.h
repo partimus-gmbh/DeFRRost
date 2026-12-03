@@ -16,11 +16,8 @@
 #ifndef _FRR_BGP_INSTANCE_CFG_H
 #define _FRR_BGP_INSTANCE_CFG_H
 
-#include "asn.h"
-
+#include "bgpd/bgpd.h"
 #include "bgpd/bgp_cfg.h"
-
-struct bgp;
 
 /* CLI: bgp ebgp-requires-policy */
 extern enum bgp_cfg_result bgp_instance_ebgp_requires_policy_set(struct bgp *bgp);
@@ -238,22 +235,24 @@ bgp_instance_default_originate_setonly_unconditional_unset(struct bgp *bgp);
 /* CLI: bgp max-med administrative  */
 /* CLI: bgp max-med administrative (0-4294967295) */
 /*
- * value: the MED to advertise, NULL for the default one. Every setter of
- * max-med stores its fields and then lets max-med be worked out anew
- * (bgp_maxmed_update), also when nothing changed.
+ * value: the MED to advertise, BGP_MAXMED_VALUE_DEFAULT where the command
+ * names none. Every setter of max-med stores its fields and then lets
+ * max-med be worked out anew (bgp_maxmed_update), also when nothing
+ * changed.
  */
-extern enum bgp_cfg_result bgp_instance_maxmed_admin_set(struct bgp *bgp, const uint32_t *value);
+extern enum bgp_cfg_result bgp_instance_maxmed_admin_set(struct bgp *bgp, uint32_t value);
 
 /* CLI: no bgp max-med administrative [(0-4294967295)] */
 extern enum bgp_cfg_result bgp_instance_maxmed_admin_unset(struct bgp *bgp);
 
 /* CLI: bgp max-med on-startup (5-86400) [(0-4294967295)] */
 /*
- * period: seconds. value: the MED to advertise, NULL for the default one.
- * The timer of max-med on startup is neither started nor changed.
+ * period: seconds. value: the MED to advertise, BGP_MAXMED_VALUE_DEFAULT
+ * where the command names none. The timer of max-med on startup is neither
+ * started nor changed.
  */
 extern enum bgp_cfg_result bgp_instance_maxmed_onstartup_set(struct bgp *bgp, uint32_t period,
-							     const uint32_t *value);
+							     uint32_t value);
 
 /* CLI: no bgp max-med on-startup [(5-86400) [(0-4294967295)]] */
 /* A waiting timer of max-med on startup is cancelled, and it is over then. */
