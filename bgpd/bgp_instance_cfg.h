@@ -456,4 +456,24 @@ extern enum bgp_cfg_result bgp_instance_default_originate_timer_unset(struct bgp
  * further commands of an instance.
  */
 
+/* CLI: coalesce-time (0-4294967295) */
+/*
+ * The coalesce time of the subgroups in milliseconds. From then on the
+ * instance does not work the time out by itself.
+ */
+extern enum bgp_cfg_result bgp_instance_coalesce_time_set(struct bgp *bgp, uint32_t coalesce_time);
+
+/* CLI: no coalesce-time (0-4294967295) */
+/*
+ * BGP_DEFAULT_SUBGROUP_COALESCE_TIME, and the instance works the time out
+ * by itself again. The number of the command is not looked at.
+ */
+extern enum bgp_cfg_result bgp_instance_coalesce_time_unset(struct bgp *bgp);
+
+/* CLI: bgp suppress-duplicates */
+extern enum bgp_cfg_result bgp_instance_suppress_duplicates_set(struct bgp *bgp);
+
+/* CLI: no bgp suppress-duplicates */
+extern enum bgp_cfg_result bgp_instance_suppress_duplicates_unset(struct bgp *bgp);
+
 #endif /* _FRR_BGP_INSTANCE_CFG_H */

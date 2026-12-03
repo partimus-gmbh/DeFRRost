@@ -25,6 +25,7 @@
 #include "bgpd/bgp_open.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_route.h"
+#include "bgpd/bgp_updgrp.h"
 #include "bgpd/bgp_zebra.h"
 
 /* A flag of the instance, nothing else. */
@@ -972,3 +973,29 @@ enum bgp_cfg_result bgp_instance_default_originate_timer_unset(struct bgp *bgp)
  * Update delay, timers, the creation and the removal of an instance and
  * further commands of an instance.
  */
+
+enum bgp_cfg_result bgp_instance_coalesce_time_set(struct bgp *bgp, uint32_t coalesce_time)
+{
+	bgp->heuristic_coalesce = false;
+	bgp->coalesce_time = coalesce_time;
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_coalesce_time_unset(struct bgp *bgp)
+{
+	bgp->heuristic_coalesce = true;
+	bgp->coalesce_time = BGP_DEFAULT_SUBGROUP_COALESCE_TIME;
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_suppress_duplicates_set(struct bgp *bgp)
+{
+	SET_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_DUPLICATES);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_suppress_duplicates_unset(struct bgp *bgp)
+{
+	UNSET_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_DUPLICATES);
+	return BGP_CFG_OK;
+}

@@ -2769,13 +2769,13 @@ DEFUN (bgp_coalesce_time,
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 
 	int idx = 0;
-
-	bgp->heuristic_coalesce = false;
+	/* the grammar gives the number: without one the time in place would stay */
+	uint32_t coalesce_time = bgp->coalesce_time;
 
 	if (argv_find(argv, argc, "(0-4294967295)", &idx))
-		bgp->coalesce_time = strtoul(argv[idx]->arg, NULL, 10);
+		coalesce_time = strtoul(argv[idx]->arg, NULL, 10);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_coalesce_time_set(bgp, coalesce_time), NULL);
 }
 
 DEFUN (no_bgp_coalesce_time,
@@ -2787,9 +2787,7 @@ DEFUN (no_bgp_coalesce_time,
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 
-	bgp->heuristic_coalesce = true;
-	bgp->coalesce_time = BGP_DEFAULT_SUBGROUP_COALESCE_TIME;
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_coalesce_time_unset(bgp), NULL);
 }
 
 DEFPY (bgp_use_underlying_nexthop_weight,
@@ -3194,8 +3192,8 @@ DEFUN(bgp_suppress_duplicates, bgp_suppress_duplicates_cmd,
       "Suppress duplicate updates if the route actually not changed\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	SET_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_DUPLICATES);
-	return CMD_SUCCESS;
+
+	return bgp_cfg_vty_result(vty, bgp_instance_suppress_duplicates_set(bgp), NULL);
 }
 
 DEFUN(no_bgp_suppress_duplicates, no_bgp_suppress_duplicates_cmd,
@@ -3205,8 +3203,8 @@ DEFUN(no_bgp_suppress_duplicates, no_bgp_suppress_duplicates_cmd,
       "Suppress duplicate updates if the route actually not changed\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	UNSET_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_DUPLICATES);
-	return CMD_SUCCESS;
+
+	return bgp_cfg_vty_result(vty, bgp_instance_suppress_duplicates_unset(bgp), NULL);
 }
 
 DEFUN(bgp_reject_as_sets, bgp_reject_as_sets_cmd,
