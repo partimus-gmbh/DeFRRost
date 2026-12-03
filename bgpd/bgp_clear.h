@@ -21,6 +21,15 @@ struct bgp;
  * The soft clear that a setter ends with, inbound or outbound. The caller
  * has stored the value that the clear is to apply.
  *
+ * The instance is the one the caller gives. The classic helpers
+ * (bgp_clear_star_soft_in() and _out()) find it again by its name, and
+ * that lookup returns no instance that EVPN made itself (BGP_VRF_AUTO)
+ * and, of two instances of one name, the first. So these functions do
+ * what the classic helpers do only for an instance that the lookup by
+ * name returns for its own name, which holds for the instance of a
+ * `router bgp` session. A caller that walks all instances of the process
+ * cannot rely on it.
+ *
  * For each address family, in the order of FOREACH_AFI_SAFI, and in it for
  * each peer of bgp in the order of its list: bgp_peer_gr_flags_update(),
  * and peer_clear_soft() when the peer is activated in that address family.
