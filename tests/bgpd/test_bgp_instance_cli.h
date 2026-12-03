@@ -50,7 +50,11 @@ extern int probe_command(const char *enter, const char *line);
 /*
  * What the command under test has printed: while it runs (from a stand-in
  * or from probe_at_call) the bytes so far, afterwards all of them, until
- * the next probe_command(). The string is the frame's.
+ * the next probe_command(). The string is the frame's. These are the bytes
+ * the command handed to its session, in the session's buffer: what a
+ * session writes to its socket and when is the session's. The session is
+ * one of a terminal (VTY_TERM). A text that a command gives only to
+ * another kind of session is not seen here.
  */
 extern const char *probe_answer(void);
 /* The same without recording: for what a case needs before its command. */

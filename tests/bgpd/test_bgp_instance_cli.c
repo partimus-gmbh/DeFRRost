@@ -453,6 +453,8 @@ static int probe(const char *enter, const char *line)
 	vty->node = CONFIG_NODE;
 	if (enter)
 		assert(execute(vty, enter) == CMD_SUCCESS);
+	/* what entering the node printed is not the command's */
+	buffer_reset(vty->obuf);
 
 	recalc.calls = 0;
 	zebra.calls = 0;
@@ -474,8 +476,12 @@ static int probe(const char *enter, const char *line)
 }
 
 /*
- * The session of a terminal writes its lines with a carriage return in
- * front of the line feed. The answer here has the bytes the command gave.
+ * The session is one of a terminal: it puts a carriage return in front of
+ * every line feed a command gives (buffer_put_crlf()). Exactly that one is
+ * taken out again, so the answer has the bytes the command gave, a
+ * carriage return of its own included. What the command that entered the
+ * node printed is not in it: the buffer is emptied before the command
+ * under test.
  */
 const char *probe_answer(void)
 {
@@ -485,9 +491,11 @@ const char *probe_answer(void)
 		return answer ? answer : "";
 	XFREE(MTYPE_TMP, answer);
 	answer = buffer_getstr(probe_vty->obuf);
-	for (from = to = answer; *from; from++)
-		if (*from != '\r')
-			*to++ = *from;
+	for (from = to = answer; *from; from++) {
+		if (from[0] == '\r' && from[1] == '\n')
+			continue;
+		*to++ = *from;
+	}
 	*to = '\0';
 	return answer;
 }
