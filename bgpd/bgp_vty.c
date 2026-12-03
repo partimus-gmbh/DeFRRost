@@ -4904,17 +4904,15 @@ DEFUN (bgp_default_local_preference,
        "Configure default local preference value\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	int idx_number = 3;
 	uint32_t local_pref;
 
 	local_pref = strtoul(argv[idx_number]->arg, NULL, 10);
-	if (bgp->default_local_pref == local_pref)
-		return CMD_SUCCESS;
 
-	bgp_default_local_preference_set(bgp, local_pref);
-	bgp_clear_star_soft_in(vty, bgp->name);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty,
+				  bgp_instance_default_local_preference_set(bgp, local_pref, &out),
+				  &out);
 }
 
 DEFUN (no_bgp_default_local_preference,
@@ -4927,13 +4925,10 @@ DEFUN (no_bgp_default_local_preference,
        "Configure default local preference value\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	if (bgp->default_local_pref == BGP_DEFAULT_LOCAL_PREF)
-		return CMD_SUCCESS;
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 
-	bgp_default_local_preference_unset(bgp);
-	bgp_clear_star_soft_in(vty, bgp->name);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_default_local_preference_unset(bgp, &out),
+				  &out);
 }
 
 
@@ -5287,13 +5282,10 @@ DEFUN (bgp_disable_connected_route_check,
        "Disable checking if nexthop is connected on ebgp sessions\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DISABLE_NH_CONNECTED_CHK))
-		return CMD_SUCCESS;
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 
-	SET_FLAG(bgp->flags, BGP_FLAG_DISABLE_NH_CONNECTED_CHK);
-	bgp_clear_star_soft_in(vty, bgp->name);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_disable_connected_route_check_set(bgp, &out),
+				  &out);
 }
 
 DEFUN (no_bgp_disable_connected_route_check,
@@ -5304,13 +5296,10 @@ DEFUN (no_bgp_disable_connected_route_check,
        "Disable checking if nexthop is connected on ebgp sessions\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	if (!CHECK_FLAG(bgp->flags, BGP_FLAG_DISABLE_NH_CONNECTED_CHK))
-		return CMD_SUCCESS;
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 
-	UNSET_FLAG(bgp->flags, BGP_FLAG_DISABLE_NH_CONNECTED_CHK);
-	bgp_clear_star_soft_in(vty, bgp->name);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_disable_connected_route_check_unset(bgp, &out),
+				  &out);
 }
 
 

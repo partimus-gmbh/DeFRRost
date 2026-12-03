@@ -397,6 +397,54 @@ enum bgp_cfg_result bgp_instance_client_to_client_reflection_unset(struct bgp *b
 	return BGP_CFG_OK;
 }
 
+enum bgp_cfg_result bgp_instance_default_local_preference_set(struct bgp *bgp, uint32_t local_pref,
+							      struct bgp_cfg_out *out)
+{
+	if (bgp->default_local_pref == local_pref)
+		return BGP_CFG_OK;
+
+	bgp_default_local_preference_set(bgp, local_pref);
+	bgp_clear_all_soft_in(bgp, out);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_default_local_preference_unset(struct bgp *bgp,
+								struct bgp_cfg_out *out)
+{
+	if (bgp->default_local_pref == BGP_DEFAULT_LOCAL_PREF)
+		return BGP_CFG_OK;
+
+	bgp_default_local_preference_unset(bgp);
+	bgp_clear_all_soft_in(bgp, out);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_disable_connected_route_check_set(struct bgp *bgp,
+								   struct bgp_cfg_out *out)
+{
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DISABLE_NH_CONNECTED_CHK))
+		return BGP_CFG_OK;
+
+	SET_FLAG(bgp->flags, BGP_FLAG_DISABLE_NH_CONNECTED_CHK);
+	bgp_clear_all_soft_in(bgp, out);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_disable_connected_route_check_unset(struct bgp *bgp,
+								     struct bgp_cfg_out *out)
+{
+	if (!CHECK_FLAG(bgp->flags, BGP_FLAG_DISABLE_NH_CONNECTED_CHK))
+		return BGP_CFG_OK;
+
+	UNSET_FLAG(bgp->flags, BGP_FLAG_DISABLE_NH_CONNECTED_CHK);
+	bgp_clear_all_soft_in(bgp, out);
+
+	return BGP_CFG_OK;
+}
+
 /*
  * Identity and advertisement of an instance: local MAC, router-id,
  * community aliases, no-rib, confederation, max-med, advertisement delay

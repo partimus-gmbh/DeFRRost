@@ -191,6 +191,30 @@ extern enum bgp_cfg_result bgp_instance_client_to_client_reflection_set(struct b
 extern enum bgp_cfg_result bgp_instance_client_to_client_reflection_unset(struct bgp *bgp,
 									  struct bgp_cfg_out *out);
 
+/* CLI: bgp default local-preference (0-4294967295) */
+/*
+ * Nothing happens when local_pref is the value in place. Else every peer
+ * is cleared inbound. out: see bgp_clear_all_soft_in().
+ */
+extern enum bgp_cfg_result bgp_instance_default_local_preference_set(struct bgp *bgp,
+								     uint32_t local_pref,
+								     struct bgp_cfg_out *out);
+
+/* CLI: no bgp default local-preference [(0-4294967295)] */
+/* Nothing happens when the default is in place. Else as for the set form. */
+extern enum bgp_cfg_result bgp_instance_default_local_preference_unset(struct bgp *bgp,
+								       struct bgp_cfg_out *out);
+
+/* CLI: bgp disable-ebgp-connected-route-check */
+/* The clear inbound happens only when the check was on. */
+extern enum bgp_cfg_result bgp_instance_disable_connected_route_check_set(struct bgp *bgp,
+									  struct bgp_cfg_out *out);
+
+/* CLI: no bgp disable-ebgp-connected-route-check */
+/* The clear inbound happens only when the check was off. */
+extern enum bgp_cfg_result
+bgp_instance_disable_connected_route_check_unset(struct bgp *bgp, struct bgp_cfg_out *out);
+
 /*
  * Identity and advertisement of an instance: local MAC, router-id,
  * community aliases, no-rib, confederation, max-med, advertisement delay
