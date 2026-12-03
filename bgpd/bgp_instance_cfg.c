@@ -18,13 +18,13 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_addpath.h"
+#include "bgpd/bgp_clear.h"
 #include "bgpd/bgp_conditional_adv.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_open.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_route.h"
-#include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_zebra.h"
 
 /* A flag of the instance, nothing else. */

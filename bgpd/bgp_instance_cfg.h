@@ -153,54 +153,60 @@ extern enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp);
  */
 
 /*
- * These setters end with bgp_clear_all_soft_in() or bgp_clear_all_soft_out()
- * (bgp_vty.h). out gets what the clear says about a peer.
+ * These setters end with a call of bgp_clear_all_soft_in() or
+ * bgp_clear_all_soft_out() (bgp_clear.h says what those call). out gets
+ * what the clear says about a peer.
  */
 
 /* CLI: bgp cluster-id <A.B.C.D|(1-4294967295)> */
 /*
- * Nothing happens when cluster is the cluster-id that is set. Else every
- * internal peer is notified of a configuration change, then every peer is
- * cleared outbound. out: see bgp_clear_all_soft_out().
+ * Nothing is called when a cluster-id is set and cluster is that one. A
+ * cluster-id of all zero that is set is not the same as none. Else
+ * bgp_cluster_id_set() stores it and, for each internal peer, writes the
+ * reset cause and calls peer_notify_config_change(). Then
+ * bgp_clear_all_soft_out() is called.
  */
 extern enum bgp_cfg_result bgp_instance_cluster_id_set(struct bgp *bgp, struct in_addr cluster,
 						       struct bgp_cfg_out *out);
 
 /* CLI: no bgp cluster-id [<A.B.C.D|(1-4294967295)>] */
-/* Nothing happens when no cluster-id is set. Else as for the set form. */
+/*
+ * Nothing is called when no cluster-id is set. Else the same calls with
+ * bgp_cluster_id_unset().
+ */
 extern enum bgp_cfg_result bgp_instance_cluster_id_unset(struct bgp *bgp, struct bgp_cfg_out *out);
 
 /* CLI: bgp client-to-client reflection */
-/* The clear outbound happens only when reflection was off. */
+/* bgp_clear_all_soft_out() is called only when reflection was off. */
 extern enum bgp_cfg_result bgp_instance_client_to_client_reflection_set(struct bgp *bgp,
 									struct bgp_cfg_out *out);
 
 /* CLI: no bgp client-to-client reflection */
-/* The clear outbound happens only when reflection was on. */
+/* bgp_clear_all_soft_out() is called only when reflection was on. */
 extern enum bgp_cfg_result bgp_instance_client_to_client_reflection_unset(struct bgp *bgp,
 									  struct bgp_cfg_out *out);
 
 /* CLI: bgp default local-preference (0-4294967295) */
 /*
- * Nothing happens when local_pref is the value in place. Else every peer
- * is cleared inbound. out: see bgp_clear_all_soft_in().
+ * Nothing is called when local_pref is the value in place. Else it is
+ * stored and bgp_clear_all_soft_in() is called.
  */
 extern enum bgp_cfg_result bgp_instance_default_local_preference_set(struct bgp *bgp,
 								     uint32_t local_pref,
 								     struct bgp_cfg_out *out);
 
 /* CLI: no bgp default local-preference [(0-4294967295)] */
-/* Nothing happens when the default is in place. Else as for the set form. */
+/* Nothing is called when the default is in place. Else as for the set form. */
 extern enum bgp_cfg_result bgp_instance_default_local_preference_unset(struct bgp *bgp,
 								       struct bgp_cfg_out *out);
 
 /* CLI: bgp disable-ebgp-connected-route-check */
-/* The clear inbound happens only when the check was on. */
+/* bgp_clear_all_soft_in() is called only when the check was on. */
 extern enum bgp_cfg_result bgp_instance_disable_connected_route_check_set(struct bgp *bgp,
 									  struct bgp_cfg_out *out);
 
 /* CLI: no bgp disable-ebgp-connected-route-check */
-/* The clear inbound happens only when the check was off. */
+/* bgp_clear_all_soft_in() is called only when the check was off. */
 extern enum bgp_cfg_result
 bgp_instance_disable_connected_route_check_unset(struct bgp *bgp, struct bgp_cfg_out *out);
 

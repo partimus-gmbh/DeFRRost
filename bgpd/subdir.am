@@ -162,6 +162,7 @@ noinst_HEADERS += \
 	bgpd/bgp_attr_srv6.h \
 	bgpd/bgp_srv6.h \
 	bgpd/bgp_cfg.h \
+	bgpd/bgp_clear.h \
 	bgpd/bgp_vpn_cfg.h \
 	bgpd/bgp_instance_cfg.h \
 	\
