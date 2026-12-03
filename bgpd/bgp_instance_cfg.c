@@ -171,3 +171,23 @@ enum bgp_cfg_result bgp_instance_bestpath_peer_type_multipath_relax_unset(struct
 	bgp_recalculate_all_bestpaths(bgp);
 	return BGP_CFG_OK;
 }
+
+/* A field of the instance, nothing else. */
+
+enum bgp_cfg_result bgp_instance_minimum_holdtime_unset(struct bgp *bgp)
+{
+	bgp->default_min_holdtime = 0;
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_fast_convergence_set(struct bgp *bgp)
+{
+	bgp->fast_convergence = true;
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_fast_convergence_unset(struct bgp *bgp)
+{
+	bgp->fast_convergence = false;
+	return BGP_CFG_OK;
+}

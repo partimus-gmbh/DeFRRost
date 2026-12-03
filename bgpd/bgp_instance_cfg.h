@@ -89,4 +89,13 @@ extern enum bgp_cfg_result bgp_instance_bestpath_peer_type_multipath_relax_set(s
 /* CLI: no bgp bestpath peer-type multipath-relax */
 extern enum bgp_cfg_result bgp_instance_bestpath_peer_type_multipath_relax_unset(struct bgp *bgp);
 
+/* CLI: no bgp minimum-holdtime [(1-65535)] */
+extern enum bgp_cfg_result bgp_instance_minimum_holdtime_unset(struct bgp *bgp);
+
+/* CLI: bgp fast-convergence */
+extern enum bgp_cfg_result bgp_instance_fast_convergence_set(struct bgp *bgp);
+
+/* CLI: no bgp fast-convergence */
+extern enum bgp_cfg_result bgp_instance_fast_convergence_unset(struct bgp *bgp);
+
 #endif /* _FRR_BGP_INSTANCE_CFG_H */

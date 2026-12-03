@@ -3131,9 +3131,7 @@ DEFUN(no_bgp_minimum_holdtime, no_bgp_minimum_holdtime_cmd,
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 
-	bgp->default_min_holdtime = 0;
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_minimum_holdtime_unset(bgp), NULL);
 }
 
 DEFPY(bgp_tcp_keepalive, bgp_tcp_keepalive_cmd,
@@ -5637,9 +5635,8 @@ DEFUN(bgp_fast_convergence, bgp_fast_convergence_cmd, "bgp fast-convergence",
       BGP_STR "Fast convergence for bgp sessions\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	bgp->fast_convergence = true;
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_fast_convergence_set(bgp), NULL);
 }
 
 DEFUN(no_bgp_fast_convergence, no_bgp_fast_convergence_cmd,
@@ -5647,9 +5644,8 @@ DEFUN(no_bgp_fast_convergence, no_bgp_fast_convergence_cmd,
       NO_STR BGP_STR "Fast convergence for bgp sessions\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	bgp->fast_convergence = false;
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_fast_convergence_unset(bgp), NULL);
 }
 
 DEFPY (bgp_ipv6_auto_ra,
