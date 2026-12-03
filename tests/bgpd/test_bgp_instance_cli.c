@@ -403,6 +403,8 @@ int __wrap_bgp_zebra_stale_timer_update(struct bgp *bgp)
  */
 static struct {
 	bool answer[CALLS_MAX];
+	/* the answer of every call beyond the first CALLS_MAX */
+	bool answer_beyond;
 	int calls;
 	struct peer_connection *connection[CALLS_MAX];
 	struct state state[CALLS_MAX];
@@ -419,7 +421,7 @@ bool __wrap_peer_notify_config_change(struct peer_connection *connection)
 	probe_note_call_args("peer_notify_config_change", connection->peer->bgp,
 			     (uintptr_t)connection, 0, 0, 0, 0);
 	if (call >= CALLS_MAX)
-		return false;
+		return notify.answer_beyond;
 	notify.connection[call] = connection;
 	notify.state[call] = state_of(connection->peer->bgp);
 	notify.cause[call][0] = cause_of(peers[0]);
@@ -430,6 +432,8 @@ bool __wrap_peer_notify_config_change(struct peer_connection *connection)
 /* The session of the command under test while it runs, and what it printed. */
 static struct vty *probe_vty;
 static char *answer;
+/* The node of that session when its last command had run. */
+static int node_after;
 
 static int execute(struct vty *vty, const char *line)
 {
@@ -444,10 +448,11 @@ static int execute(struct vty *vty, const char *line)
  * Give line in a new session after `enter` (NULL: in the configuration
  * mode, outside any instance), with the stand-ins recording: the result.
  */
-static int probe(const char *enter, const char *line)
+static int probe_lines(const char *enter, const char *const *lines, int n, int *results)
 {
 	struct vty *vty = vty_new();
-	int ret;
+	int ret = CMD_SUCCESS;
+	int i;
 
 	vty->type = VTY_TERM;
 	vty->node = CONFIG_NODE;
@@ -465,14 +470,34 @@ static int probe(const char *enter, const char *line)
 	calls_total = 0;
 	armed = true;
 	probe_vty = vty;
-	ret = execute(vty, line);
-	/* what the command printed stays for probe_answer() */
+	for (i = 0; i < n; i++) {
+		ret = execute(vty, lines[i]);
+		if (results)
+			results[i] = ret;
+	}
+	/* what the commands printed stays for probe_answer() */
 	probe_answer();
+	node_after = vty->node;
 	probe_vty = NULL;
 	armed = false;
 
 	vty_close(vty);
 	return ret;
+}
+
+static int probe(const char *enter, const char *line)
+{
+	return probe_lines(enter, &line, 1, NULL);
+}
+
+int probe_session(const char *enter, const char *const *lines, int n, int *results)
+{
+	return probe_lines(enter, lines, n, results);
+}
+
+int probe_node(void)
+{
+	return node_after;
 }
 
 /*
@@ -539,6 +564,15 @@ int probe_zebra_messages(void)
 int probe_notifications(void)
 {
 	return notify.calls;
+}
+
+void probe_notification_answers(bool answer)
+{
+	int i;
+
+	for (i = 0; i < CALLS_MAX; i++)
+		notify.answer[i] = answer;
+	notify.answer_beyond = answer;
 }
 
 void probe_call(const char *call)
@@ -643,7 +677,10 @@ static void frame_clear_case(struct bgp *bgp)
 	probe_due("after it", "the number of messages", probe_gr_messages(), 36);
 	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 38);
 	probe_due("after it", "what zebra was told", bgp->present_zebra_gr_state, ZEBRA_GR_ENABLE);
-	for (i = 0; i < 2 && probe_clear(i); i++) {
+	for (i = 0; i < 2; i++) {
+		probe_due("at a clear", "the record missing", probe_clear(i) == NULL, false);
+		if (!probe_clear(i))
+			continue;
 		probe_due("at a clear", "another peer", probe_clear(i)->peer != peers[i], false);
 		probe_due("at a clear", "the address family", probe_clear(i)->afi, AFI_IP);
 		probe_due("at a clear", "the subsequent address family", probe_clear(i)->safi,
@@ -653,7 +690,10 @@ static void frame_clear_case(struct bgp *bgp)
 	}
 	probe_due("after it", "a clear beyond the calls", probe_clear(2) != NULL, false);
 	/* the log of all stand-ins: two clears, then the first message */
-	for (i = 0; i < 2 && probe_logged(i); i++) {
+	for (i = 0; i < 2; i++) {
+		probe_due("in the log", "the record missing", probe_logged(i) == NULL, false);
+		if (!probe_logged(i))
+			continue;
 		probe_due("in the log", "another function",
 			  strcmp(probe_logged(i)->callee, "peer_clear_soft") != 0, false);
 		probe_due("in the log", "another instance", probe_logged(i)->bgp != bgp, false);
@@ -671,11 +711,21 @@ static void frame_clear_case(struct bgp *bgp)
 			  true);
 	}
 	probe_due("in the log", "a call beyond the calls", probe_logged(38) != NULL, false);
-	for (i = 0; i < 36 && probe_gr_message(i); i++) {
+	for (i = 0; i < 36; i++) {
+		probe_due("at a message", "the record missing", probe_gr_message(i) == NULL, false);
+		if (!probe_gr_message(i))
+			continue;
 		probe_due("at a message", "another instance", probe_gr_message(i)->bgp != bgp,
 			  false);
 		probe_due("at a message", "graceful restart being disabled",
 			  probe_gr_message(i)->disable, true);
+		/* every message is in the log too, behind the two clears */
+		probe_due("in the log", "the record missing", probe_logged(2 + i) == NULL, false);
+		if (probe_logged(2 + i))
+			probe_due("in the log", "another function",
+				  strcmp(probe_logged(2 + i)->callee,
+					 "bgp_zebra_send_capabilities") != 0,
+				  false);
 	}
 	probe_due("after it", "what the command printed being another",
 		  strcmp(probe_answer(), "") != 0, false);
@@ -686,6 +736,7 @@ static void frame_clear_case(struct bgp *bgp)
 	probe_due("after it", "the result", probe_command("router bgp 65001", line), CMD_SUCCESS);
 	probe_due("after it", "the number of clears", probe_clears(), 2);
 	probe_due("after it", "the number of messages", probe_gr_messages(), 1);
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 3);
 	probe_due("after it", "what zebra was told", bgp->present_zebra_gr_state, ZEBRA_GR_DISABLE);
 
 	probe_call("the message fails");
@@ -694,6 +745,7 @@ static void frame_clear_case(struct bgp *bgp)
 	probe_gr_message_answers(BGP_GR_FAILURE, true);
 	probe_due("after it", "the result", probe_command("router bgp 65001", line), CMD_SUCCESS);
 	probe_due("after it", "the number of messages", probe_gr_messages(), 36);
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 38);
 	probe_due("after it", "what zebra was told", bgp->present_zebra_gr_state, ZEBRA_GR_ENABLE);
 	probe_gr_message_answers(BGP_GR_SUCCESS, false);
 
@@ -702,6 +754,8 @@ static void frame_clear_case(struct bgp *bgp)
 	probe_clear_answers(BGP_ERR_AF_UNCONFIGURED);
 	probe_due("after it", "the result", probe_command("router bgp 65001", line), CMD_SUCCESS);
 	probe_due("after it", "the number of clears", probe_clears(), 2);
+	probe_due("after it", "the number of messages", probe_gr_messages(), 36);
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 38);
 	probe_due("after it", "what the command printed being another",
 		  strcmp(probe_answer(),
 			 "% BGP: Enable IPv4 Unicast address family for the neighbor 192.0.2.2\n"
@@ -709,6 +763,68 @@ static void frame_clear_case(struct bgp *bgp)
 			  0,
 		  false);
 	probe_clear_answers(0);
+
+	/*
+	 * What the two stand-ins ANSWER, asked directly: the command above
+	 * does not look at the answer of the message, so it cannot tell a
+	 * stand-in that answers failure from one that does not.
+	 */
+	probe_call("the stand-ins asked directly");
+	armed = true;
+	bgp->present_zebra_gr_state = ZEBRA_GR_DISABLE;
+	probe_gr_message_answers(BGP_GR_FAILURE, true);
+	probe_due("a message that fails", "the answer",
+		  __wrap_bgp_zebra_send_capabilities(bgp, false), BGP_GR_FAILURE);
+	probe_due("a message that fails", "what zebra was told", bgp->present_zebra_gr_state,
+		  ZEBRA_GR_DISABLE);
+	probe_gr_message_answers(BGP_GR_SUCCESS, true);
+	probe_due("a message that enables", "the answer",
+		  __wrap_bgp_zebra_send_capabilities(bgp, false), BGP_GR_SUCCESS);
+	probe_due("a message that enables", "what zebra was told", bgp->present_zebra_gr_state,
+		  ZEBRA_GR_ENABLE);
+	probe_due("a message that disables", "the answer",
+		  __wrap_bgp_zebra_send_capabilities(bgp, true), BGP_GR_SUCCESS);
+	probe_due("a message that disables", "what zebra was told", bgp->present_zebra_gr_state,
+		  ZEBRA_GR_DISABLE);
+	probe_gr_message_answers(BGP_GR_SUCCESS, false);
+	probe_due("a message that does not write down", "the answer",
+		  __wrap_bgp_zebra_send_capabilities(bgp, false), BGP_GR_SUCCESS);
+	probe_due("a message that does not write down", "what zebra was told",
+		  bgp->present_zebra_gr_state, ZEBRA_GR_DISABLE);
+	probe_clear_answers(BGP_ERR_SOFT_RECONFIG_UNCONFIGURED);
+	probe_due("a clear that fails", "the answer",
+		  __wrap_peer_clear_soft(peers[0], AFI_IP, SAFI_UNICAST, BGP_CLEAR_SOFT_IN),
+		  (uint64_t)BGP_ERR_SOFT_RECONFIG_UNCONFIGURED);
+	probe_clear_answers(0);
+	probe_due("a clear that succeeds", "the answer",
+		  __wrap_peer_clear_soft(peers[0], AFI_IP, SAFI_UNICAST, BGP_CLEAR_SOFT_IN), 0);
+	probe_notification_answers(true);
+	probe_due("a notification that is told to answer true", "the answer",
+		  __wrap_peer_notify_config_change(peers[0]->connection), true);
+	probe_notification_answers(false);
+	probe_due("a notification that is told to answer false", "the answer",
+		  __wrap_peer_notify_config_change(peers[0]->connection), false);
+	armed = false;
+
+	/* two lines in one session: both results, and the node at the end */
+	probe_call("two commands in one session");
+	bgp->default_local_pref = kept_pref;
+	{
+		static const char *const lines[] = { "bgp default local-preference 150",
+						     "address-family ipv4 unicast" };
+		int results[2] = { -1, -1 };
+
+		probe_due("after it", "the result of the last line",
+			  probe_session("router bgp 65001", lines, 2, results), CMD_SUCCESS);
+		probe_due("after it", "the result of the first line", results[0], CMD_SUCCESS);
+		probe_due("after it", "the result of the second line", results[1], CMD_SUCCESS);
+		probe_due("after it", "the node of the session", probe_node(), BGP_IPV4_NODE);
+		probe_due("after it", "the number of clears", probe_clears(), 2);
+	}
+	probe_due("after one command", "the result",
+		  probe_command("router bgp 65001", "bgp default local-preference 150"),
+		  CMD_SUCCESS);
+	probe_due("after one command", "the node of the session", probe_node(), BGP_NODE);
 
 	/* the walk refreshes the graceful restart flags of the peers for real */
 	for (i = 0; i < 2; i++) {

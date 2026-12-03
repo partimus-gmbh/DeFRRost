@@ -57,6 +57,17 @@ extern int probe_command(const char *enter, const char *line);
  * another kind of session is not seen here.
  */
 extern const char *probe_answer(void);
+/*
+ * Several commands in ONE session, for a command that changes the node of
+ * its session or whose effect shows in a command given behind it: the
+ * lines one after the other after `enter`, the stand-ins recording over
+ * all of them, the counts and the answer are those of all lines together.
+ * results gets the result of each line (NULL: not wanted), the result of
+ * the last line is returned. probe_node() is the node of the session after
+ * the last line of the last probe_command() or probe_session().
+ */
+extern int probe_session(const char *enter, const char *const *lines, int n, int *results);
+extern int probe_node(void);
 /* The same without recording: for what a case needs before its command. */
 extern int probe_setup(const char *enter, const char *line);
 /* A command under test runs: a stand-in of a case file records only then. */
@@ -66,6 +77,16 @@ extern bool probe_running(void);
 extern int probe_best_path_runs(void);
 extern int probe_zebra_messages(void);
 extern int probe_notifications(void);
+/*
+ * What every notification of a peer answers from now on (the function
+ * itself answers true after it notified a session, and its callers reset
+ * the session when it answers false). The answers stay until they are set
+ * again: a case that sets them sets them back to false. The frame's record
+ * of a notification holds the two peers of the DEFAULT instance, whatever
+ * instance the call is for: a case for another instance reads the call
+ * from the log below.
+ */
+extern void probe_notification_answers(bool answer);
 /*
  * event_cancel() belongs to the frame because more than one group meets
  * it. Its stand-in records the call and then cancels for real. The timers
@@ -80,7 +101,7 @@ extern struct event **probe_event_cancel_arg(int i);
  * tells zebra whether BGP restarts gracefully belong to the frame too:
  * every command that ends with a clear meets both. The calls of the last
  * command, in their order (NULL beyond the calls and beyond the first
- * PROBE_CALLS_KEPT).
+ * PROBE_CALLS_KEPT of each of the two).
  *
  * What a stand-in answers is the case's choice, because a caller may use
  * the answer: probe_clear_answers() sets what every clear answers (0, or
@@ -127,7 +148,9 @@ extern int probe_calls_total(void);
  * where there is none. So a group that meets a function another group
  * wraps reads the call here and needs no stand-in of its own:
  * probe_logged(i) is call i of the last command over ALL stand-ins, NULL
- * beyond the calls and beyond the first PROBE_CALLS_KEPT. A pointer among
+ * beyond the calls and beyond the first PROBE_CALLS_KEPT calls of the
+ * command (of all stand-ins together, not of each). The count of calls is
+ * not cut. A case checks that a record it reads is there. A pointer among
  * the arguments is the caller's and may be gone when the command is over:
  * what it points to is read at the call, from probe_at_call.
  */
