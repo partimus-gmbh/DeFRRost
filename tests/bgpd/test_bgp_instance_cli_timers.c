@@ -1140,6 +1140,105 @@ static void delay_case(struct bgp *bgp, struct bgp *red, const struct delay_case
 	probe_end_case(name, c->start_says);
 }
 
+/*
+ * The address families a neighbor is in by default: `bgp default` with an
+ * address family, and its `no` form.
+ *
+ * Unicast and labeled unicast of one address family do not go together:
+ * the second of the two is answered with the text of that conflict, which
+ * names IPv4 for IPv6 too, and with success, and is not stored. Every
+ * other command stores its one value. The removal asks nothing. No command
+ * calls a stand-in.
+ *
+ * The inputs: the default instance and the instance of VRF RED, each from
+ * three states: a neighbor in no address family by default, in unicast of
+ * IPv4 and of IPv6, and in labeled unicast of both.
+ */
+struct af_command {
+	const char *line;
+	afi_t afi;
+	safi_t safi;
+	bool on;
+	/* per starting state: the command meets the conflict */
+	bool conflict[3];
+};
+
+#define AF_CONFLICT "% Cannot activate peer for both 'ipv4 unicast' and 'ipv4 labeled-unicast'\n"
+
+static const char *const af_starts[] = {
+	"no address family",
+	"unicast of IPv4 and IPv6",
+	"labeled unicast of IPv4 and IPv6",
+};
+
+static const struct af_command af_commands[] = {
+	{ "bgp default ipv4-unicast", AFI_IP, SAFI_UNICAST, true, { false, false, true } },
+	{ "bgp default ipv4-multicast", AFI_IP, SAFI_MULTICAST, true, {} },
+	{ "bgp default ipv4-vpn", AFI_IP, SAFI_MPLS_VPN, true, {} },
+	{ "bgp default ipv4-labeled-unicast",
+	  AFI_IP,
+	  SAFI_LABELED_UNICAST,
+	  true,
+	  { false, true, false } },
+	{ "bgp default ipv4-flowspec", AFI_IP, SAFI_FLOWSPEC, true, {} },
+	{ "bgp default ipv6-unicast", AFI_IP6, SAFI_UNICAST, true, { false, false, true } },
+	{ "bgp default ipv6-multicast", AFI_IP6, SAFI_MULTICAST, true, {} },
+	{ "bgp default ipv6-vpn", AFI_IP6, SAFI_MPLS_VPN, true, {} },
+	{ "bgp default ipv6-labeled-unicast",
+	  AFI_IP6,
+	  SAFI_LABELED_UNICAST,
+	  true,
+	  { false, true, false } },
+	{ "bgp default ipv6-flowspec", AFI_IP6, SAFI_FLOWSPEC, true, {} },
+	{ "bgp default l2vpn-evpn", AFI_L2VPN, SAFI_EVPN, true, {} },
+	{ "no bgp default ipv4-unicast", AFI_IP, SAFI_UNICAST, false, {} },
+	{ "no bgp default ipv4-multicast", AFI_IP, SAFI_MULTICAST, false, {} },
+	{ "no bgp default ipv4-vpn", AFI_IP, SAFI_MPLS_VPN, false, {} },
+	{ "no bgp default ipv4-labeled-unicast", AFI_IP, SAFI_LABELED_UNICAST, false, {} },
+	{ "no bgp default ipv4-flowspec", AFI_IP, SAFI_FLOWSPEC, false, {} },
+	{ "no bgp default ipv6-unicast", AFI_IP6, SAFI_UNICAST, false, {} },
+	{ "no bgp default ipv6-multicast", AFI_IP6, SAFI_MULTICAST, false, {} },
+	{ "no bgp default ipv6-vpn", AFI_IP6, SAFI_MPLS_VPN, false, {} },
+	{ "no bgp default ipv6-labeled-unicast", AFI_IP6, SAFI_LABELED_UNICAST, false, {} },
+	{ "no bgp default ipv6-flowspec", AFI_IP6, SAFI_FLOWSPEC, false, {} },
+	{ "no bgp default l2vpn-evpn", AFI_L2VPN, SAFI_EVPN, false, {} },
+};
+
+static void af_case(struct bgp *bgp, const char *enter, const char *suffix,
+		    const struct af_command *command, int start_state)
+{
+	static const char *const calls[] = { "first call", "second call" };
+	struct held kept = held_of(bgp);
+	struct held start = kept;
+	struct held want, got;
+	bool conflict = command->conflict[start_state];
+	char name[160];
+	int call;
+
+	memset(start.default_af, 0, sizeof(start.default_af));
+	if (start_state == 1) {
+		start.default_af[AFI_IP][SAFI_UNICAST] = 1;
+		start.default_af[AFI_IP6][SAFI_UNICAST] = 1;
+	} else if (start_state == 2) {
+		start.default_af[AFI_IP][SAFI_LABELED_UNICAST] = 1;
+		start.default_af[AFI_IP6][SAFI_LABELED_UNICAST] = 1;
+	}
+	want = start;
+	if (!conflict)
+		want.default_af[command->afi][command->safi] = command->on;
+
+	held_to(bgp, &start);
+	for (call = 0; call < 2; call++) {
+		probe_call(calls[call]);
+		plain_give(enter, command->line, CMD_SUCCESS, conflict ? AF_CONFLICT : "");
+		got = held_of(bgp);
+		held_due("after it", &got, &want);
+	}
+	held_to(bgp, &kept);
+	snprintfrr(name, sizeof(name), "%s%s", command->line, suffix);
+	probe_end_case(name, af_starts[start_state]);
+}
+
 void instance_cli_cases_timers(struct bgp *bgp, struct bgp *red)
 {
 	/* every command of an instance runs in both: the session enters the one it names */
@@ -1164,4 +1263,10 @@ void instance_cli_cases_timers(struct bgp *bgp, struct bgp *red)
 
 	for (i = 0; i < array_size(delay_cases); i++)
 		delay_case(bgp, red, &delay_cases[i]);
+
+	for (in = 0; in < array_size(instances); in++)
+		for (i = 0; i < array_size(af_commands); i++)
+			for (start = 0; start < 3; start++)
+				af_case(instances[in].bgp, instances[in].enter,
+					instances[in].suffix, &af_commands[i], start);
 }

@@ -128,3 +128,31 @@ DELAY_CASES = [
 
 for command, instance, start in DELAY_CASES:
     TestBgpInstanceCliTimers.okfail("%s%s, %s" % (command, instance, start))
+
+# The address families a neighbor is in by default.
+FAMILIES = [
+    "ipv4-unicast",
+    "ipv4-multicast",
+    "ipv4-vpn",
+    "ipv4-labeled-unicast",
+    "ipv4-flowspec",
+    "ipv6-unicast",
+    "ipv6-multicast",
+    "ipv6-vpn",
+    "ipv6-labeled-unicast",
+    "ipv6-flowspec",
+    "l2vpn-evpn",
+]
+AF_STARTS = [
+    "no address family",
+    "unicast of IPv4 and IPv6",
+    "labeled unicast of IPv4 and IPv6",
+]
+
+for instance in INSTANCES:
+    for form in ["bgp default ", "no bgp default "]:
+        for family in FAMILIES:
+            for start in AF_STARTS:
+                TestBgpInstanceCliTimers.okfail(
+                    "%s%s%s, %s" % (form, family, instance, start)
+                )
