@@ -100,3 +100,5 @@ for start in STARTS:
 for command in ["bgp reject-as-sets", "no bgp reject-as-sets"]:
     for start in STARTS:
         TestBgpInstanceCli.okfail("%s, vrf RED without peers, %s" % (command, start))
+
+TestBgpInstanceCli.okfail("the frame for further groups, one best path run")

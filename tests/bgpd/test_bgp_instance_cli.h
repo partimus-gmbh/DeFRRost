@@ -22,6 +22,8 @@ extern int __wrap_bgp_zebra_stale_timer_update(struct bgp *bgp);
 extern int __real_bgp_zebra_stale_timer_update(struct bgp *bgp);
 extern bool __wrap_peer_notify_config_change(struct peer_connection *connection);
 extern bool __real_peer_notify_config_change(struct peer_connection *connection);
+extern void __wrap_event_cancel(struct event **event);
+extern void __real_event_cancel(struct event **event);
 
 /*
  * The frame. The program has one default instance (AS 65001) with two
@@ -44,14 +46,33 @@ extern int probe_setup(const char *enter, const char *line);
 /* A command under test runs: a stand-in of a case file records only then. */
 extern bool probe_running(void);
 
-/* The calls of the three stand-ins above during the last probe_command(). */
+/* The calls of the stand-ins above during the last probe_command(). */
 extern int probe_best_path_runs(void);
 extern int probe_zebra_messages(void);
 extern int probe_notifications(void);
 /*
- * Called by each of the three stand-ins above at every call while a command
- * under test runs, with the name of the function and the instance, so that
- * a case can take what the instance holds AT THE CALL. NULL: nobody.
+ * event_cancel() belongs to the frame because more than one group meets
+ * it. Its stand-in records the call and then cancels for real. The timers
+ * that were handed to it during the last command, in the order of the
+ * calls (i from 0, NULL beyond the calls and beyond the first eight).
+ */
+extern int probe_event_cancels(void);
+extern struct event **probe_event_cancel_arg(int i);
+
+/*
+ * EVERY stand-in of the program, the ones of the case files included,
+ * tells the frame each call it records while a command under test runs:
+ * its function's name and the instance it works on (NULL where it has
+ * none). probe_calls_total() is the number of such calls during the last
+ * command. A case compares it with the sum of the calls it expects, so a
+ * call of ANY stand-in that the case does not expect fails the case, also
+ * a stand-in of another group that the case knows nothing about.
+ */
+extern void probe_note_call(const char *callee, struct bgp *bgp);
+extern int probe_calls_total(void);
+/*
+ * Called at every probe_note_call(), so that a case can take what the
+ * instance holds AT THE CALL. NULL: nobody. A case sets it back to NULL.
  */
 extern void (*probe_at_call)(const char *callee, struct bgp *bgp);
 

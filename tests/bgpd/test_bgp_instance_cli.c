@@ -33,6 +33,8 @@
  * default instance with two peers that never were up or that had a
  * session, and a VRF instance without peers whose VRF has no ID yet. The
  * fields of `struct cause` are compared in the cases of the peer walk only.
+ * For `no bgp deterministic-med` the peer that needs it is the second one,
+ * in IPv6 unicast. The probe does not see what a command prints.
  *
  * Not seen here: a call of a function without a stand-in, what the three
  * functions do when they run, any field outside the two structures, a
@@ -217,6 +219,54 @@ static bool armed;
 
 void (*probe_at_call)(const char *callee, struct bgp *bgp);
 
+/* The calls that any stand-in of the program recorded during a command. */
+static int calls_total;
+
+void probe_note_call(const char *callee, struct bgp *bgp)
+{
+	calls_total++;
+	if (probe_at_call)
+		probe_at_call(callee, bgp);
+}
+
+int probe_calls_total(void)
+{
+	return calls_total;
+}
+
+/*
+ * Stand-in for the cancellation of a timer: the timer it is given, and
+ * then the cancellation itself, so that the command goes on as it does in
+ * the daemon.
+ */
+static struct {
+	int calls;
+	struct event **arg[8];
+} cancel;
+
+void __wrap_event_cancel(struct event **event)
+{
+	if (armed) {
+		if (cancel.calls < (int)array_size(cancel.arg))
+			cancel.arg[cancel.calls] = event;
+		cancel.calls++;
+		probe_note_call("event_cancel", NULL);
+	}
+	__real_event_cancel(event);
+}
+
+int probe_event_cancels(void)
+{
+	return cancel.calls;
+}
+
+struct event **probe_event_cancel_arg(int i)
+{
+	if (i < 0 || i >= cancel.calls || i >= (int)array_size(cancel.arg))
+		return NULL;
+	return cancel.arg[i];
+}
+
 /* Stand-in for the best path run of an instance. */
 static struct {
 	int calls;
@@ -235,8 +285,7 @@ void __wrap_bgp_recalculate_all_bestpaths(struct bgp *bgp)
 		recalc.state[recalc.calls] = state_of(bgp);
 	}
 	recalc.calls++;
-	if (probe_at_call)
-		probe_at_call("bgp_recalculate_all_bestpaths", bgp);
+	probe_note_call("bgp_recalculate_all_bestpaths", bgp);
 }
 
 /* Stand-in for the timer message to zebra, which answers as it is told. */
@@ -258,8 +307,7 @@ int __wrap_bgp_zebra_stale_timer_update(struct bgp *bgp)
 		zebra.state[zebra.calls] = state_of(bgp);
 	}
 	zebra.calls++;
-	if (probe_at_call)
-		probe_at_call("bgp_zebra_stale_timer_update", bgp);
+	probe_note_call("bgp_zebra_stale_timer_update", bgp);
 	return zebra.answer;
 }
 
@@ -283,8 +331,7 @@ bool __wrap_peer_notify_config_change(struct peer_connection *connection)
 	if (!armed)
 		return __real_peer_notify_config_change(connection);
 	notify.calls++;
-	if (probe_at_call)
-		probe_at_call("peer_notify_config_change", connection->peer->bgp);
+	probe_note_call("peer_notify_config_change", connection->peer->bgp);
 	if (call >= CALLS_MAX)
 		return false;
 	notify.connection[call] = connection;
@@ -320,6 +367,8 @@ static int probe(const char *enter, const char *line)
 	recalc.calls = 0;
 	zebra.calls = 0;
 	notify.calls = 0;
+	cancel.calls = 0;
+	calls_total = 0;
 	armed = true;
 	ret = execute(vty, line);
 	armed = false;
@@ -389,6 +438,64 @@ struct peer *probe_peer(int i)
 	return peers[i];
 }
 
+/* What the callback of frame_case() saw. */
+static struct {
+	int calls;
+	const char *callee;
+	struct bgp *bgp;
+	uint64_t flags;
+} seen;
+
+static void frame_at_call(const char *callee, struct bgp *bgp)
+{
+	seen.calls++;
+	seen.callee = callee;
+	seen.bgp = bgp;
+	seen.flags = bgp ? bgp->flags : 0;
+}
+
+/*
+ * The frame itself, through the entry points the case files use: a command
+ * with one best path run reaches the callback once, with the name of the
+ * function, its instance and the flag already set, and counts once. The
+ * same command given for setup reaches no stand-in.
+ */
+static void frame_case(struct bgp *bgp)
+{
+	uint64_t kept = bgp->flags;
+
+	UNSET_FLAG(bgp->flags, BGP_FLAG_ALWAYS_COMPARE_MED);
+	memset(&seen, 0, sizeof(seen));
+	probe_call("the command");
+	probe_at_call = frame_at_call;
+	probe_due("after it", "the result",
+		  probe_command("router bgp 65001", "bgp always-compare-med"), CMD_SUCCESS);
+	probe_at_call = NULL;
+	probe_due("after it", "the number of best path runs", probe_best_path_runs(), 1);
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 1);
+	probe_due("after it", "the number of callbacks", seen.calls, 1);
+	probe_due("at the call", "another function",
+		  !seen.callee || strcmp(seen.callee, "bgp_recalculate_all_bestpaths") != 0, false);
+	probe_due("at the call", "another instance", seen.bgp != bgp, false);
+	probe_due("at the call", "the flag", CHECK_FLAG(seen.flags, BGP_FLAG_ALWAYS_COMPARE_MED),
+		  BGP_FLAG_ALWAYS_COMPARE_MED);
+	probe_due("after it", "the flag", CHECK_FLAG(bgp->flags, BGP_FLAG_ALWAYS_COMPARE_MED),
+		  BGP_FLAG_ALWAYS_COMPARE_MED);
+
+	/* the removal runs the best paths too, for real: nothing is recorded */
+	probe_call("the command for setup");
+	probe_at_call = frame_at_call;
+	probe_due("after it", "the result",
+		  probe_setup("router bgp 65001", "no bgp always-compare-med"), CMD_SUCCESS);
+	probe_at_call = NULL;
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 1);
+	probe_due("after it", "the number of callbacks", seen.calls, 1);
+	probe_due("after it", "the flag", CHECK_FLAG(bgp->flags, BGP_FLAG_ALWAYS_COMPARE_MED), 0);
+
+	bgp->flags = kept;
+	probe_end_case("the frame for further groups", "one best path run");
+}
+
 /*
  * The calls of the best path run and of the message to zebra, as due. want
  * comes from the state taken before the command ran, its VRF included.
@@ -403,6 +510,9 @@ static void calls_due(const struct bgp *bgp, int runs, int messages, const struc
 		state_due("at the best path run", &recalc.state[i], want);
 	}
 	due("after it", "the number of messages to zebra", zebra.calls, messages);
+	/* no stand-in of the program was called besides the ones a case names */
+	due("after it", "the number of calls of all stand-ins", calls_total,
+	    recalc.calls + zebra.calls + notify.calls);
 	for (i = 0; i < zebra.calls && i < CALLS_MAX; i++) {
 		due("at the message to zebra", "another instance", zebra.bgp[i] != bgp, false);
 		due("at the message to zebra", "the VRF of the message", zebra.vrf_id[i],
@@ -808,6 +918,8 @@ static void reject_as_sets_case(struct bgp *bgp, const char *line, bool value, b
 		}
 	}
 
+	for (i = 0; i < 2; i++)
+		peers[i]->connection = saved[i].connection;
 	peers[0]->connection->status = status;
 	for (i = 0; i < 2; i++) {
 		peers[i]->established = saved[i].established;
@@ -998,6 +1110,7 @@ int main(void)
 		}
 
 	/* the cases of further groups of commands, each in a file of its own */
+	frame_case(bgp);
 	instance_cli_cases_identity(bgp, red);
 	instance_cli_cases_restart_notes(bgp, red);
 	instance_cli_cases_soft_clear(bgp, red);
