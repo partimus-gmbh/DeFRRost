@@ -198,6 +198,27 @@ static void sid_per_vrf_case(const char *name, enum sid_mode mode, bool per_af, 
 	end();
 }
 
+struct bgp *stored_begin(const char *name)
+{
+	begin(name);
+	return &bgp;
+}
+
+void stored_due(const char *what, uint64_t got, uint64_t want)
+{
+	due(what, got, want);
+}
+
+void stored_text_due(const struct bgp_cfg_out *out, const char *want)
+{
+	text_due(out, want);
+}
+
+void stored_end(void)
+{
+	end();
+}
+
 int main(int argc, char **argv)
 {
 	rib_stale_time_case("timer removal, zebra takes it", 120, BGP_GR_SUCCESS, BGP_CFG_OK);
@@ -224,6 +245,10 @@ int main(int argc, char **argv)
 			 BGP_CFG_STORED_REFUSED, UNICAST);
 	sid_per_vrf_case("per-vrf sid removal, auto, a per-af and a unicast sid", SID_AUTO, true,
 			 true, BGP_CFG_STORED_REFUSED, PER_AF);
+
+	cfg_stored_cases_instance_graceful();
+	cfg_stored_cases_instance_timers();
+	cfg_stored_cases_instance_process();
 
 	return failed;
 }
