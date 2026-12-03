@@ -19,12 +19,44 @@
 #ifndef _FRR_BGP_PROCESS_CFG_H
 #define _FRR_BGP_PROCESS_CFG_H
 
+#include "prefix.h"
+#include "vxlan.h"
+
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_cfg.h"
 
 /*
  * Options of the process and the BGP knobs of an interface.
  */
+
+/* CLI: "bgp local-mac vni " CMD_VNI_RANGE " mac WORD seq (0-4294967295)" */
+/* CLI: "no bgp local-mac vni " CMD_VNI_RANGE " mac WORD" */
+/*
+ * Both commands work on the default instance of the process, which their
+ * caller looks up (bgp_get_default()).
+ *
+ * usable: the process has a default instance and it is not hidden.
+ */
+extern enum bgp_cfg_result bgp_default_instance_rule(bool usable, struct bgp_cfg_out *out);
+/* bgp: the default instance of the process, NULL: it has none. */
+extern enum bgp_cfg_result bgp_process_local_mac_check(const struct bgp *bgp,
+						       struct bgp_cfg_out *out);
+/*
+ * bgp: the default instance, for which the check answered BGP_CFG_OK.
+ *
+ * The setter calls bgp_evpn_local_macip_add() for the instance with the
+ * VNI, the MAC address, no IP address, no flags, the sequence number and
+ * the ESI of all zero. A negative answer of that call adds a text and is
+ * BGP_CFG_WARNED. The setter stores nothing of its own, on no path.
+ */
+extern enum bgp_cfg_result bgp_process_local_mac_set(struct bgp *bgp, vni_t vni, struct ethaddr mac,
+						     uint32_t seq, struct bgp_cfg_out *out);
+/*
+ * The same with bgp_evpn_local_macip_del(), for the VNI, the MAC address,
+ * no IP address and the state ZEBRA_NEIGH_ACTIVE.
+ */
+extern enum bgp_cfg_result bgp_process_local_mac_unset(struct bgp *bgp, vni_t vni,
+						       struct ethaddr mac, struct bgp_cfg_out *out);
 
 /*
  * Graceful restart and graceful shutdown as given outside an instance:

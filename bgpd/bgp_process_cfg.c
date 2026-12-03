@@ -15,13 +15,73 @@
 #include "linklist.h"
 #include "vrf.h"
 
+#include "ipaddr.h"
+#include "prefix.h"
+#include "zclient.h"
+
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_instance_cfg.h"
+#include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_process_cfg.h"
 
 /*
  * Options of the process and the BGP knobs of an interface.
  */
+
+/* The local MAC of a VNI of the default instance. */
+
+enum bgp_cfg_result bgp_default_instance_rule(bool usable, struct bgp_cfg_out *out)
+{
+	if (!usable) {
+		bgp_cfg_out_add(out, "Default BGP instance is not there\n");
+		return BGP_CFG_WARNED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_process_local_mac_check(const struct bgp *bgp, struct bgp_cfg_out *out)
+{
+	return bgp_default_instance_rule(bgp && !IS_BGP_INSTANCE_HIDDEN(bgp), out);
+}
+
+enum bgp_cfg_result bgp_process_local_mac_set(struct bgp *bgp, vni_t vni, struct ethaddr mac,
+					      uint32_t seq, struct bgp_cfg_out *out)
+{
+	struct ipaddr ip;
+	int rv;
+
+	memset(&ip, 0, sizeof(ip));
+
+	rv = bgp_evpn_local_macip_add(bgp, vni, &mac, &ip, 0 /* flags */, 0 /* arp_nd */, seq,
+				      zero_esi);
+	if (rv < 0) {
+		bgp_cfg_out_add(out, "Internal error\n");
+		return BGP_CFG_WARNED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_process_local_mac_unset(struct bgp *bgp, vni_t vni, struct ethaddr mac,
+						struct bgp_cfg_out *out)
+{
+	struct ipaddr ip;
+	int rv;
+
+	memset(&ip, 0, sizeof(ip));
+
+	rv = bgp_evpn_local_macip_del(bgp, vni, &mac, &ip, ZEBRA_NEIGH_ACTIVE);
+	if (rv < 0) {
+		bgp_cfg_out_add(out, "Internal error\n");
+		return BGP_CFG_WARNED;
+	}
+
+	return BGP_CFG_OK;
+}
 
 /*
  * Graceful restart and graceful shutdown as given outside an instance:

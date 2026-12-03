@@ -1585,35 +1585,26 @@ DEFUN_HIDDEN (bgp_local_mac,
               "mac-mobility sequence\n"
               "seq number\n")
 {
-	int rv;
+	enum bgp_cfg_result ret;
 	vni_t vni;
 	struct ethaddr mac;
-	struct ipaddr ip;
 	uint32_t seq;
 	struct bgp *bgp;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 
 	vni = strtoul(argv[3]->arg, NULL, 10);
 	if (!prefix_str2mac(argv[5]->arg, &mac)) {
 		vty_out(vty, "%% Malformed MAC address\n");
 		return CMD_WARNING;
 	}
-	memset(&ip, 0, sizeof(ip));
 	seq = strtoul(argv[7]->arg, NULL, 10);
 
 	bgp = bgp_get_default();
-	if (!bgp || IS_BGP_INSTANCE_HIDDEN(bgp)) {
-		vty_out(vty, "Default BGP instance is not there\n");
-		return CMD_WARNING;
-	}
+	ret = bgp_process_local_mac_check(bgp, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_process_local_mac_set(bgp, vni, mac, seq, &out);
 
-	rv = bgp_evpn_local_macip_add(bgp, vni, &mac, &ip, 0 /* flags */, 0 /* arp_nd */, seq,
-				      zero_esi);
-	if (rv < 0) {
-		vty_out(vty, "Internal error\n");
-		return CMD_WARNING;
-	}
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFUN_HIDDEN (no_bgp_local_mac,
@@ -1627,32 +1618,24 @@ DEFUN_HIDDEN (no_bgp_local_mac,
               "local mac\n"
               "mac address\n")
 {
-	int rv;
+	enum bgp_cfg_result ret;
 	vni_t vni;
 	struct ethaddr mac;
-	struct ipaddr ip;
 	struct bgp *bgp;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 
 	vni = strtoul(argv[4]->arg, NULL, 10);
 	if (!prefix_str2mac(argv[6]->arg, &mac)) {
 		vty_out(vty, "%% Malformed MAC address\n");
 		return CMD_WARNING;
 	}
-	memset(&ip, 0, sizeof(ip));
 
 	bgp = bgp_get_default();
-	if (!bgp || IS_BGP_INSTANCE_HIDDEN(bgp)) {
-		vty_out(vty, "Default BGP instance is not there\n");
-		return CMD_WARNING;
-	}
+	ret = bgp_process_local_mac_check(bgp, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_process_local_mac_unset(bgp, vni, mac, &out);
 
-	rv = bgp_evpn_local_macip_del(bgp, vni, &mac, &ip, ZEBRA_NEIGH_ACTIVE);
-	if (rv < 0) {
-		vty_out(vty, "Internal error\n");
-		return CMD_WARNING;
-	}
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 /* "router bgp" commands. */

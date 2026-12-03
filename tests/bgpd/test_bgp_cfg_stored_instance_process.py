@@ -5,6 +5,13 @@
 import frrtest
 
 
-# The cases that test_bgp_cfg_stored_instance_process.c adds to the program. None yet.
+# The cases that test_bgp_cfg_stored_instance_process.c adds to the program, in the order
+# the program prints them.
 class TestBgpCfgStoredInstanceProcess(frrtest.TestMultiOut):
     program = "./test_bgp_cfg_stored"
+
+
+TestBgpCfgStoredInstanceProcess.okfail("local MAC set, the call succeeds")
+TestBgpCfgStoredInstanceProcess.okfail("local MAC set, the call fails")
+TestBgpCfgStoredInstanceProcess.okfail("local MAC removal, the call succeeds")
+TestBgpCfgStoredInstanceProcess.okfail("local MAC removal, the call fails")
