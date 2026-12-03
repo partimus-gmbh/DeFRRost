@@ -21,6 +21,8 @@
 #include "bgpd/bgp_cfg.h"
 #include "bgpd/bgp_instance_cfg.h"
 
+#include "tests/bgpd/test_bgp_instance_cfg_rules.h"
+
 /* Satisfy link requirements from including bgpd.h */
 struct zebra_privs_t bgpd_privs = {};
 
@@ -33,13 +35,13 @@ static int failed;
 static const char *case_name;
 static char case_bad[2048];
 
-static void begin(const char *name)
+void rules_begin(const char *name)
 {
 	case_name = name;
 	case_bad[0] = '\0';
 }
 
-static void due(const char *what, uint64_t got, uint64_t want)
+void rules_due(const char *what, uint64_t got, uint64_t want)
 {
 	char line[256];
 
@@ -50,7 +52,7 @@ static void due(const char *what, uint64_t got, uint64_t want)
 	strlcat(case_bad, line, sizeof(case_bad));
 }
 
-static void end(void)
+void rules_end(void)
 {
 	if (!case_bad[0]) {
 		printf("%s: OK\n", case_name);
@@ -62,12 +64,12 @@ static void end(void)
 }
 
 /* The one text of out is want, or out is empty when want is NULL. out ends. */
-static void text_due(struct bgp_cfg_out *out, const char *want)
+void rules_text_due(struct bgp_cfg_out *out, const char *want)
 {
-	due("the presence of a text", out->first != NULL, want != NULL);
+	rules_due("the presence of a text", out->first != NULL, want != NULL);
 	if (want && out->first) {
-		due("the text being another", strcmp(out->first->text, want) != 0, false);
-		due("the presence of a second text", out->first->next != NULL, false);
+		rules_due("the text being another", strcmp(out->first->text, want) != 0, false);
+		rules_due("the presence of a second text", out->first->next != NULL, false);
 	}
 	bgp_cfg_out_fini(out);
 }
@@ -77,10 +79,11 @@ static void rule_case(const char *name, bool deterministic_med, bool in_use,
 {
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 
-	begin(name);
-	due("the result", bgp_deterministic_med_unset_rule(deterministic_med, in_use, &out), want);
-	text_due(&out, text);
-	end();
+	rules_begin(name);
+	rules_due("the result", bgp_deterministic_med_unset_rule(deterministic_med, in_use, &out),
+		  want);
+	rules_text_due(&out, text);
+	rules_end();
 }
 
 /*
@@ -96,7 +99,7 @@ static void adapter_case(const char *name, bool deterministic_med, bool in_use,
 	static struct peer peers[2], peers_before[2];
 	size_t i;
 
-	begin(name);
+	rules_begin(name);
 	memset(&bgp, 0, sizeof(bgp));
 	memset(peers, 0, sizeof(peers));
 	bgp.peer = list_new();
@@ -111,13 +114,13 @@ static void adapter_case(const char *name, bool deterministic_med, bool in_use,
 	bgp_before = bgp;
 	memcpy(peers_before, peers, sizeof(peers));
 
-	due("the result", bgp_instance_deterministic_med_unset_check(&bgp, &out), want);
-	text_due(&out, text);
-	due("the instance being changed", memcmp(&bgp, &bgp_before, sizeof(bgp)) != 0, false);
-	due("a peer being changed", memcmp(peers, peers_before, sizeof(peers)) != 0, false);
+	rules_due("the result", bgp_instance_deterministic_med_unset_check(&bgp, &out), want);
+	rules_text_due(&out, text);
+	rules_due("the instance being changed", memcmp(&bgp, &bgp_before, sizeof(bgp)) != 0, false);
+	rules_due("a peer being changed", memcmp(peers, peers_before, sizeof(peers)) != 0, false);
 
 	list_delete(&bgp.peer);
-	end();
+	rules_end();
 }
 
 int main(int argc, char **argv)
@@ -138,6 +141,11 @@ int main(int argc, char **argv)
 		     NULL);
 	adapter_case("deterministic-med check: set, a peer needs it", true, true, BGP_CFG_REFUSED,
 		     IN_USE);
+
+	/* the rules of further groups of commands, each in a file of its own */
+	instance_cfg_rules_cases_identity();
+	instance_cfg_rules_cases_restart_notes();
+	instance_cfg_rules_cases_soft_clear();
 
 	return failed;
 }

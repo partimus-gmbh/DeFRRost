@@ -204,8 +204,16 @@ tests_bgpd_test_bgp_instance_cli_LDFLAGS = $(AM_LDFLAGS) \
 tests_bgpd_test_bgp_instance_cli_SOURCES = \
 	tests/bgpd/test_bgp_instance_cli.c \
 	tests/bgpd/test_bgp_instance_cli.h \
+	tests/bgpd/test_bgp_instance_cli_identity.c \
+	tests/bgpd/test_bgp_instance_cli_restart_notes.c \
+	tests/bgpd/test_bgp_instance_cli_soft_clear.c \
 	# end
-EXTRA_DIST += tests/bgpd/test_bgp_instance_cli.py
+EXTRA_DIST += \
+	tests/bgpd/test_bgp_instance_cli.py \
+	tests/bgpd/test_bgp_instance_cli_identity.py \
+	tests/bgpd/test_bgp_instance_cli_restart_notes.py \
+	tests/bgpd/test_bgp_instance_cli_soft_clear.py \
+	# end
 
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_cfg_stored
@@ -229,5 +237,16 @@ endif
 tests_bgpd_test_bgp_instance_cfg_rules_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_instance_cfg_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_instance_cfg_rules_LDADD = $(BGP_TEST_LDADD)
-tests_bgpd_test_bgp_instance_cfg_rules_SOURCES = tests/bgpd/test_bgp_instance_cfg_rules.c
-EXTRA_DIST += tests/bgpd/test_bgp_instance_cfg_rules.py
+tests_bgpd_test_bgp_instance_cfg_rules_SOURCES = \
+	tests/bgpd/test_bgp_instance_cfg_rules.c \
+	tests/bgpd/test_bgp_instance_cfg_rules.h \
+	tests/bgpd/test_bgp_instance_cfg_rules_identity.c \
+	tests/bgpd/test_bgp_instance_cfg_rules_restart_notes.c \
+	tests/bgpd/test_bgp_instance_cfg_rules_soft_clear.c \
+	# end
+EXTRA_DIST += \
+	tests/bgpd/test_bgp_instance_cfg_rules.py \
+	tests/bgpd/test_bgp_instance_cfg_rules_identity.py \
+	tests/bgpd/test_bgp_instance_cfg_rules_restart_notes.py \
+	tests/bgpd/test_bgp_instance_cfg_rules_soft_clear.py \
+	# end

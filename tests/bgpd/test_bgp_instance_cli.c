@@ -215,6 +215,8 @@ static void cause_due(const char *when, const struct cause *got, const struct ca
 /* Whether a command under test runs: the stand-ins record and answer. */
 static bool armed;
 
+void (*probe_at_call)(const char *callee, struct bgp *bgp);
+
 /* Stand-in for the best path run of an instance. */
 static struct {
 	int calls;
@@ -233,6 +235,8 @@ void __wrap_bgp_recalculate_all_bestpaths(struct bgp *bgp)
 		recalc.state[recalc.calls] = state_of(bgp);
 	}
 	recalc.calls++;
+	if (probe_at_call)
+		probe_at_call("bgp_recalculate_all_bestpaths", bgp);
 }
 
 /* Stand-in for the timer message to zebra, which answers as it is told. */
@@ -254,6 +258,8 @@ int __wrap_bgp_zebra_stale_timer_update(struct bgp *bgp)
 		zebra.state[zebra.calls] = state_of(bgp);
 	}
 	zebra.calls++;
+	if (probe_at_call)
+		probe_at_call("bgp_zebra_stale_timer_update", bgp);
 	return zebra.answer;
 }
 
@@ -277,6 +283,8 @@ bool __wrap_peer_notify_config_change(struct peer_connection *connection)
 	if (!armed)
 		return __real_peer_notify_config_change(connection);
 	notify.calls++;
+	if (probe_at_call)
+		probe_at_call("peer_notify_config_change", connection->peer->bgp);
 	if (call >= CALLS_MAX)
 		return false;
 	notify.connection[call] = connection;
@@ -318,6 +326,67 @@ static int probe(const char *enter, const char *line)
 
 	vty_close(vty);
 	return ret;
+}
+
+/* The frame for the case files of further groups (test_bgp_instance_cli.h). */
+
+int probe_command(const char *enter, const char *line)
+{
+	return probe(enter, line);
+}
+
+int probe_setup(const char *enter, const char *line)
+{
+	struct vty *vty = vty_new();
+	int ret;
+
+	vty->type = VTY_TERM;
+	vty->node = CONFIG_NODE;
+	if (enter)
+		assert(execute(vty, enter) == CMD_SUCCESS);
+	ret = execute(vty, line);
+	vty_close(vty);
+	return ret;
+}
+
+bool probe_running(void)
+{
+	return armed;
+}
+
+int probe_best_path_runs(void)
+{
+	return recalc.calls;
+}
+
+int probe_zebra_messages(void)
+{
+	return zebra.calls;
+}
+
+int probe_notifications(void)
+{
+	return notify.calls;
+}
+
+void probe_call(const char *call)
+{
+	case_call = call;
+}
+
+void probe_due(const char *when, const char *what, uint64_t got, uint64_t want)
+{
+	due(when, what, got, want);
+}
+
+void probe_end_case(const char *name, const char *start)
+{
+	end_case(name, start);
+}
+
+struct peer *probe_peer(int i)
+{
+	return peers[i];
 }
 
 /*
@@ -927,6 +996,11 @@ int main(void)
 			command_case(red, instances[1].enter, &reject_as_sets_alone[i], set,
 				     CMD_SUCCESS, name);
 		}
+
+	/* the cases of further groups of commands, each in a file of its own */
+	instance_cli_cases_identity(bgp, red);
+	instance_cli_cases_restart_notes(bgp, red);
+	instance_cli_cases_soft_clear(bgp, red);
 
 	bgp_shutdown();
 	return failed;
