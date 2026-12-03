@@ -1190,12 +1190,21 @@ enum clear_sort {
 	clear_as
 };
 
-static void bgp_clear_vty_error(struct vty *vty, struct peer *peer, afi_t afi,
-				safi_t safi, int error)
+/*
+ * Say that peer could not be cleared: to out when the caller has one, else
+ * to the vty when there is one, else to the log. The bytes for out are the
+ * ones for the vty.
+ */
+static void bgp_clear_vty_error(struct vty *vty, struct bgp_cfg_out *out, struct peer *peer,
+				afi_t afi, safi_t safi, int error)
 {
 	switch (error) {
 	case BGP_ERR_AF_UNCONFIGURED:
-		if (vty)
+		if (out)
+			bgp_cfg_out_add(out,
+					"%% BGP: Enable %s address family for the neighbor %s\n",
+					get_afi_safi_str(afi, safi, false), peer->host);
+		else if (vty)
 			vty_out(vty,
 				"%% BGP: Enable %s address family for the neighbor %s\n",
 				get_afi_safi_str(afi, safi, false), peer->host);
@@ -1205,7 +1214,11 @@ static void bgp_clear_vty_error(struct vty *vty, struct peer *peer, afi_t afi,
 				get_afi_safi_str(afi, safi, false), peer->host);
 		break;
 	case BGP_ERR_SOFT_RECONFIG_UNCONFIGURED:
-		if (vty)
+		if (out)
+			bgp_cfg_out_add(out,
+					"%% BGP: Inbound soft reconfig for %s not possible as it\n      has neither refresh capability, nor inbound soft reconfig\n",
+					peer->host);
+		else if (vty)
 			vty_out(vty,
 				"%% BGP: Inbound soft reconfig for %s not possible as it\n      has neither refresh capability, nor inbound soft reconfig\n",
 				peer->host);
@@ -1276,10 +1289,15 @@ static int bgp_peer_clear(struct peer *peer, afi_t afi, safi_t safi,
 	return ret;
 }
 
-/* `clear ip bgp' functions. */
-static int bgp_clear(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t safi,
-		     enum clear_sort sort, enum bgp_clear_type stype,
-		     const char *arg)
+/*
+ * `clear ip bgp' functions. A caller without a vty passes NULL for it and
+ * may pass out, which then gets what is said about a peer that could not
+ * be cleared. Only the sort clear_all is free of other texts and so fit
+ * for a caller without a vty.
+ */
+static int bgp_clear_with_output(struct vty *vty, struct bgp_cfg_out *out, struct bgp *bgp,
+				 afi_t afi, safi_t safi, enum clear_sort sort,
+				 enum bgp_clear_type stype, const char *arg)
 {
 	int ret = 0;
 	bool found = false;
@@ -1317,7 +1335,7 @@ static int bgp_clear(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t safi,
 							  stype);
 
 			if (ret < 0)
-				bgp_clear_vty_error(vty, peer, afi, safi, ret);
+				bgp_clear_vty_error(vty, out, peer, afi, safi, ret);
 		}
 
 		if (gr_router_detected
@@ -1379,7 +1397,7 @@ static int bgp_clear(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t safi,
 			ret = BGP_ERR_AF_UNCONFIGURED;
 
 		if (ret < 0)
-			bgp_clear_vty_error(vty, peer, afi, safi, ret);
+			bgp_clear_vty_error(vty, out, peer, afi, safi, ret);
 
 		return CMD_SUCCESS;
 	}
@@ -1400,7 +1418,7 @@ static int bgp_clear(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t safi,
 			ret = bgp_peer_clear(peer, afi, safi, &nnode, stype);
 
 			if (ret < 0)
-				bgp_clear_vty_error(vty, peer, afi, safi, ret);
+				bgp_clear_vty_error(vty, out, peer, afi, safi, ret);
 			else
 				found = true;
 		}
@@ -1431,7 +1449,7 @@ static int bgp_clear(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t safi,
 			ret = bgp_peer_clear(peer, afi, safi, &nnode, stype);
 
 			if (ret < 0)
-				bgp_clear_vty_error(vty, peer, afi, safi, ret);
+				bgp_clear_vty_error(vty, out, peer, afi, safi, ret);
 			else
 				found = true;
 		}
@@ -1476,7 +1494,7 @@ static int bgp_clear(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t safi,
 			ret = bgp_peer_clear(peer, afi, safi, &nnode, stype);
 
 			if (ret < 0)
-				bgp_clear_vty_error(vty, peer, afi, safi, ret);
+				bgp_clear_vty_error(vty, out, peer, afi, safi, ret);
 			else
 				found = true;
 		}
@@ -1500,6 +1518,13 @@ static int bgp_clear(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t safi,
 	}
 
 	return CMD_SUCCESS;
+}
+
+/* The clear for a caller that has no output of its own. */
+static int bgp_clear(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t safi,
+		     enum clear_sort sort, enum bgp_clear_type stype, const char *arg)
+{
+	return bgp_clear_with_output(vty, NULL, bgp, afi, safi, sort, stype, arg);
 }
 
 static int bgp_clear_vty(struct vty *vty, const char *name, afi_t afi,
@@ -1552,6 +1577,37 @@ static void bgp_clear_star_soft_out(struct vty *vty, const char *name)
 void bgp_clear_soft_in(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	bgp_clear(NULL, bgp, afi, safi, clear_all, BGP_CLEAR_SOFT_IN, NULL);
+}
+
+/*
+ * The soft clear of every peer of bgp in every address family, for a
+ * caller without a vty: what bgp_clear_star_soft_in() and
+ * bgp_clear_star_soft_out() do for a classic command, with two
+ * differences. The instance is given, not looked up by its name, so the
+ * two texts of a failed lookup do not exist here. And what the clear says
+ * about a peer goes to out, as the bytes the vty got. Today that is one
+ * text, for a peer with a session that offers no route refresh and keeps
+ * no copy of what it received, once per address family of that peer, and
+ * only inbound. The clear of the other peers goes on.
+ */
+void bgp_clear_all_soft_in(struct bgp *bgp, struct bgp_cfg_out *out)
+{
+	afi_t afi;
+	safi_t safi;
+
+	FOREACH_AFI_SAFI (afi, safi)
+		bgp_clear_with_output(NULL, out, bgp, afi, safi, clear_all, BGP_CLEAR_SOFT_IN,
+				      NULL);
+}
+
+void bgp_clear_all_soft_out(struct bgp *bgp, struct bgp_cfg_out *out)
+{
+	afi_t afi;
+	safi_t safi;
+
+	FOREACH_AFI_SAFI (afi, safi)
+		bgp_clear_with_output(NULL, out, bgp, afi, safi, clear_all, BGP_CLEAR_SOFT_OUT,
+				      NULL);
 }
 
 static int peer_flag_modify_vty(struct vty *vty, const char *ip_str,

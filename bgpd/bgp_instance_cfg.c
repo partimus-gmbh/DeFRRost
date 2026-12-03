@@ -344,6 +344,12 @@ enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp)
 }
 
 /*
+ * Route reflection, local preference and the connected check: commands
+ * that end with a soft clear of every peer of the instance, in every
+ * address family.
+ */
+
+/*
  * Identity and advertisement of an instance: local MAC, router-id,
  * community aliases, no-rib, confederation, max-med, advertisement delay
  * and the knobs next to them.
