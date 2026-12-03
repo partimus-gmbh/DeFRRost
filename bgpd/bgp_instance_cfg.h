@@ -295,4 +295,22 @@ extern enum bgp_cfg_result bgp_instance_default_shutdown_unset(struct bgp *bgp);
 extern enum bgp_cfg_result bgp_instance_allow_martian_nexthop_set(struct bgp *bgp);
 extern enum bgp_cfg_result bgp_instance_allow_martian_nexthop_unset(struct bgp *bgp);
 
+/* CLI: [no$no] bgp graceful-restart notification */
+/*
+ * Both forms send every peer of the instance the graceful restart
+ * capability for IPv4 unicast as a set, whether the flag changed or not.
+ */
+extern enum bgp_cfg_result bgp_instance_gr_notification_set(struct bgp *bgp);
+extern enum bgp_cfg_result bgp_instance_gr_notification_unset(struct bgp *bgp);
+
+/* CLI: bgp long-lived-graceful-restart stale-time (1-16777215) */
+/* CLI: no bgp long-lived-graceful-restart stale-time [(1-16777215)] */
+/*
+ * Both send every peer of the instance the long-lived graceful restart
+ * capability for IPv4 unicast, whether the time changed or not: as a set
+ * with a time, as an unset with the removal, which stores the default.
+ */
+extern enum bgp_cfg_result bgp_instance_llgr_stale_time_set(struct bgp *bgp, uint32_t stale_time);
+extern enum bgp_cfg_result bgp_instance_llgr_stale_time_unset(struct bgp *bgp);
+
 #endif /* _FRR_BGP_INSTANCE_CFG_H */

@@ -3775,19 +3775,14 @@ DEFPY (bgp_graceful_restart_notification,
 	"Indicate Graceful Restart support for BGP NOTIFICATION messages\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct listnode *node, *nnode;
-	struct peer *peer;
+	enum bgp_cfg_result ret;
 
 	if (no)
-		UNSET_FLAG(bgp->flags, BGP_FLAG_GRACEFUL_NOTIFICATION);
+		ret = bgp_instance_gr_notification_unset(bgp);
 	else
-		SET_FLAG(bgp->flags, BGP_FLAG_GRACEFUL_NOTIFICATION);
+		ret = bgp_instance_gr_notification_set(bgp);
 
-	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer))
-		bgp_capability_send(peer->connection, AFI_IP, SAFI_UNICAST,
-				    CAPABILITY_CODE_RESTART, CAPABILITY_ACTION_SET);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 DEFPY (bgp_administrative_reset,
@@ -4175,17 +4170,11 @@ DEFUN(bgp_llgr_stalepath_time, bgp_llgr_stalepath_time_cmd,
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 
 	uint32_t llgr_stale_time;
-	struct listnode *node, *nnode;
-	struct peer *peer;
 
 	llgr_stale_time = strtoul(argv[3]->arg, NULL, 10);
-	bgp->llgr_stale_time = llgr_stale_time;
 
-	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer))
-		bgp_capability_send(peer->connection, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_LLGR,
-				    CAPABILITY_ACTION_SET);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_llgr_stale_time_set(bgp, llgr_stale_time),
+				  NULL);
 }
 
 DEFUN(no_bgp_llgr_stalepath_time, no_bgp_llgr_stalepath_time_cmd,
@@ -4196,16 +4185,8 @@ DEFUN(no_bgp_llgr_stalepath_time, no_bgp_llgr_stalepath_time_cmd,
       "Stale time value (seconds)\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct listnode *node, *nnode;
-	struct peer *peer;
 
-	bgp->llgr_stale_time = BGP_DEFAULT_LLGR_STALE_TIME;
-
-	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer))
-		bgp_capability_send(peer->connection, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_LLGR,
-				    CAPABILITY_ACTION_UNSET);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_llgr_stale_time_unset(bgp), NULL);
 }
 
 static inline void bgp_initiate_graceful_shut_unshut(struct vty *vty,

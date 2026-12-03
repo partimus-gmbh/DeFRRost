@@ -20,6 +20,8 @@
 #include "bgpd/bgp_addpath.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_instance_cfg.h"
+#include "bgpd/bgp_open.h"
+#include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_zebra.h"
 
@@ -648,5 +650,47 @@ enum bgp_cfg_result bgp_instance_allow_martian_nexthop_set(struct bgp *bgp)
 enum bgp_cfg_result bgp_instance_allow_martian_nexthop_unset(struct bgp *bgp)
 {
 	bgp->allow_martian = false;
+	return BGP_CFG_OK;
+}
+
+/* A flag or a field, then a capability message to every peer. */
+
+/* Send every peer of the instance a capability for IPv4 unicast. */
+static void bgp_instance_capability_to_peers(struct bgp *bgp, int capability_code, int action)
+{
+	struct listnode *node, *nnode;
+	struct peer *peer;
+
+	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer))
+		bgp_capability_send(peer->connection, AFI_IP, SAFI_UNICAST, capability_code,
+				    action);
+}
+
+enum bgp_cfg_result bgp_instance_gr_notification_set(struct bgp *bgp)
+{
+	SET_FLAG(bgp->flags, BGP_FLAG_GRACEFUL_NOTIFICATION);
+	bgp_instance_capability_to_peers(bgp, CAPABILITY_CODE_RESTART, CAPABILITY_ACTION_SET);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_gr_notification_unset(struct bgp *bgp)
+{
+	UNSET_FLAG(bgp->flags, BGP_FLAG_GRACEFUL_NOTIFICATION);
+	/* the capability is sent as a set here too, as the classic CLI has it */
+	bgp_instance_capability_to_peers(bgp, CAPABILITY_CODE_RESTART, CAPABILITY_ACTION_SET);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_llgr_stale_time_set(struct bgp *bgp, uint32_t stale_time)
+{
+	bgp->llgr_stale_time = stale_time;
+	bgp_instance_capability_to_peers(bgp, CAPABILITY_CODE_LLGR, CAPABILITY_ACTION_SET);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_llgr_stale_time_unset(struct bgp *bgp)
+{
+	bgp->llgr_stale_time = BGP_DEFAULT_LLGR_STALE_TIME;
+	bgp_instance_capability_to_peers(bgp, CAPABILITY_CODE_LLGR, CAPABILITY_ACTION_UNSET);
 	return BGP_CFG_OK;
 }
