@@ -29,9 +29,10 @@ A row is one command under test in a session of its own:
   (config_tree(), tree_delta()): from the observation before the row (the
   start of the table or the end of the row before) to the one after the
   setup, from there to the one after the command, and from there to the
-  one after the session ended. Each is compared, so no change between the
-  start of a table and the end of its last row goes unseen, whichever
-  command or session end made it.
+  one after the session ended. Each is compared, so a change that is still
+  there at one of the three observations shows, whichever command or
+  session end made it. A change made and undone between two observations
+  does not show.
 
 What a row does not see: anything that is not in the daemon's running
 configuration. A message to zebra, a hook into the routing code and state
