@@ -102,3 +102,6 @@ for command in ["bgp reject-as-sets", "no bgp reject-as-sets"]:
         TestBgpInstanceCli.okfail("%s, vrf RED without peers, %s" % (command, start))
 
 TestBgpInstanceCli.okfail("the frame for further groups, one best path run")
+TestBgpInstanceCli.okfail(
+    "the frame for further groups, a clear and the message to zebra"
+)

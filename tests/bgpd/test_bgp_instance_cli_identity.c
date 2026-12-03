@@ -235,7 +235,8 @@ static struct {
 	struct call call[CALLS_MAX];
 } rec;
 
-static struct call *record(const char *callee, struct bgp *bgp)
+static struct call *record(const char *callee, struct bgp *bgp, uintptr_t a0, uintptr_t a1,
+			   uintptr_t a2, uintptr_t a3)
 {
 	static struct call beyond;
 	struct call *call = rec.calls < CALLS_MAX ? &rec.call[rec.calls] : &beyond;
@@ -245,7 +246,7 @@ static struct call *record(const char *callee, struct bgp *bgp)
 	call->bgp = bgp;
 	call->state = state_of(bgp);
 	rec.calls++;
-	probe_note_call(callee, bgp);
+	probe_note_call_args(callee, bgp, a0, a1, a2, a3, 0);
 	return call;
 }
 
@@ -255,7 +256,7 @@ void __wrap_bgp_router_id_static_set(struct bgp *bgp, struct in_addr id)
 		__real_bgp_router_id_static_set(bgp, id);
 		return;
 	}
-	record("bgp_router_id_static_set", bgp)->id = id.s_addr;
+	record("bgp_router_id_static_set", bgp, id.s_addr, 0, 0, 0)->id = id.s_addr;
 }
 
 void __wrap_bgp_confederation_id_set(struct bgp *bgp, as_t as, const char *as_str)
@@ -266,7 +267,7 @@ void __wrap_bgp_confederation_id_set(struct bgp *bgp, as_t as, const char *as_st
 		__real_bgp_confederation_id_set(bgp, as, as_str);
 		return;
 	}
-	call = record("bgp_confederation_id_set", bgp);
+	call = record("bgp_confederation_id_set", bgp, as, (uintptr_t)as_str, 0, 0);
 	call->as = as;
 	strlcpy(call->as_str, as_str ? as_str : "(null)", sizeof(call->as_str));
 }
@@ -279,7 +280,7 @@ void __wrap_bgp_confederation_peers_add(struct bgp *bgp, as_t as, const char *as
 		__real_bgp_confederation_peers_add(bgp, as, as_str);
 		return;
 	}
-	call = record("bgp_confederation_peers_add", bgp);
+	call = record("bgp_confederation_peers_add", bgp, as, (uintptr_t)as_str, 0, 0);
 	call->as = as;
 	strlcpy(call->as_str, as_str ? as_str : "(null)", sizeof(call->as_str));
 }
@@ -290,7 +291,7 @@ void __wrap_bgp_confederation_peers_remove(struct bgp *bgp, as_t as)
 		__real_bgp_confederation_peers_remove(bgp, as);
 		return;
 	}
-	record("bgp_confederation_peers_remove", bgp)->as = as;
+	record("bgp_confederation_peers_remove", bgp, as, 0, 0, 0)->as = as;
 }
 
 void __wrap_bgp_maxmed_update(struct bgp *bgp)
@@ -299,7 +300,7 @@ void __wrap_bgp_maxmed_update(struct bgp *bgp)
 		__real_bgp_maxmed_update(bgp);
 		return;
 	}
-	record("bgp_maxmed_update", bgp);
+	record("bgp_maxmed_update", bgp, 0, 0, 0, 0);
 }
 
 void __wrap_bgp_start_routeadv(struct bgp *bgp)
@@ -308,7 +309,7 @@ void __wrap_bgp_start_routeadv(struct bgp *bgp)
 		__real_bgp_start_routeadv(bgp);
 		return;
 	}
-	record("bgp_start_routeadv", bgp);
+	record("bgp_start_routeadv", bgp, 0, 0, 0, 0);
 }
 
 void __wrap_peer_on_policy_change(struct peer *peer, afi_t afi, safi_t safi, int outbound)
@@ -319,7 +320,7 @@ void __wrap_peer_on_policy_change(struct peer *peer, afi_t afi, safi_t safi, int
 		__real_peer_on_policy_change(peer, afi, safi, outbound);
 		return;
 	}
-	call = record("peer_on_policy_change", peer->bgp);
+	call = record("peer_on_policy_change", peer->bgp, (uintptr_t)peer, afi, safi, outbound);
 	call->peer = peer;
 	call->afi = afi;
 	call->safi = safi;

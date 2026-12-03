@@ -203,7 +203,8 @@ void __wrap_bgp_capability_send(struct peer_connection *connection, afi_t afi, s
 		capability.arg[capability.calls].action = action;
 	}
 	capability.calls++;
-	probe_note_call("bgp_capability_send", connection->peer->bgp);
+	probe_note_call_args("bgp_capability_send", connection->peer->bgp, (uintptr_t)connection,
+			     afi, safi, capability_code, action);
 }
 
 /* Stand-in for the announcement of a table of an instance to zebra. */
@@ -226,7 +227,7 @@ void __wrap_bgp_zebra_announce_table(struct bgp *bgp, afi_t afi, safi_t safi)
 		announce.arg[announce.calls].safi = safi;
 	}
 	announce.calls++;
-	probe_note_call("bgp_zebra_announce_table", bgp);
+	probe_note_call_args("bgp_zebra_announce_table", bgp, afi, safi, 0, 0, 0);
 }
 
 /* Stand-in for the import check of the static routes of an instance. */
@@ -262,7 +263,7 @@ void __wrap_bgp_shutdown_enable(struct bgp *bgp, const char *msg, bool send_noti
 	strlcpy(shutdown_enable.msg, msg ? msg : "", sizeof(shutdown_enable.msg));
 	shutdown_enable.send_notify = send_notify;
 	shutdown_enable.calls++;
-	probe_note_call("bgp_shutdown_enable", bgp);
+	probe_note_call_args("bgp_shutdown_enable", bgp, (uintptr_t)msg, send_notify, 0, 0, 0);
 }
 
 /* Stand-in for the change of the period of the conditional advertisement. */
@@ -279,7 +280,7 @@ void __wrap_bgp_conditional_adv_period_set(struct bgp *bgp, uint32_t period)
 	}
 	period_set.period = period;
 	period_set.calls++;
-	probe_note_call("bgp_conditional_adv_period_set", bgp);
+	probe_note_call_args("bgp_conditional_adv_period_set", bgp, period, 0, 0, 0, 0);
 }
 
 /*

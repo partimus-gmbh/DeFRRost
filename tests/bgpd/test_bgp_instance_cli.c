@@ -222,12 +222,26 @@ void (*probe_at_call)(const char *callee, struct bgp *bgp);
 
 /* The calls that any stand-in of the program recorded during a command. */
 static int calls_total;
+static struct probe_logged logged[PROBE_CALLS_KEPT];
 
-void probe_note_call(const char *callee, struct bgp *bgp)
+void probe_note_call_args(const char *callee, struct bgp *bgp, uintptr_t a0, uintptr_t a1,
+			  uintptr_t a2, uintptr_t a3, uintptr_t a4)
 {
+	if (calls_total < PROBE_CALLS_KEPT)
+		logged[calls_total] = (struct probe_logged){ callee, bgp, { a0, a1, a2, a3, a4 } };
 	calls_total++;
 	if (probe_at_call)
 		probe_at_call(callee, bgp);
+}
+
+void probe_note_call(const char *callee, struct bgp *bgp)
+{
+	probe_note_call_args(callee, bgp, 0, 0, 0, 0, 0);
+}
+
+const struct probe_logged *probe_logged(int i)
+{
+	return i >= 0 && i < calls_total && i < PROBE_CALLS_KEPT ? &logged[i] : NULL;
 }
 
 int probe_calls_total(void)
@@ -251,7 +265,7 @@ void __wrap_event_cancel(struct event **event)
 		if (cancel.calls < (int)array_size(cancel.arg))
 			cancel.arg[cancel.calls] = event;
 		cancel.calls++;
-		probe_note_call("event_cancel", NULL);
+		probe_note_call_args("event_cancel", NULL, (uintptr_t)event, 0, 0, 0, 0);
 	}
 	__real_event_cancel(event);
 }
@@ -259,6 +273,76 @@ void __wrap_event_cancel(struct event **event)
 int probe_event_cancels(void)
 {
 	return cancel.calls;
+}
+
+/* Stand-in for the soft clear of one peer in one address family. */
+static struct {
+	int answer;
+	int calls;
+	struct probe_clear call[PROBE_CALLS_KEPT];
+} clear;
+
+int __wrap_peer_clear_soft(struct peer *peer, afi_t afi, safi_t safi, enum bgp_clear_type stype)
+{
+	if (!armed)
+		return __real_peer_clear_soft(peer, afi, safi, stype);
+	if (clear.calls < PROBE_CALLS_KEPT)
+		clear.call[clear.calls] = (struct probe_clear){ peer, afi, safi, stype };
+	clear.calls++;
+	probe_note_call_args("peer_clear_soft", peer->bgp, (uintptr_t)peer, afi, safi, stype, 0);
+	return clear.answer;
+}
+
+int probe_clears(void)
+{
+	return clear.calls;
+}
+
+const struct probe_clear *probe_clear(int i)
+{
+	return i >= 0 && i < clear.calls && i < PROBE_CALLS_KEPT ? &clear.call[i] : NULL;
+}
+
+void probe_clear_answers(int answer)
+{
+	clear.answer = answer;
+}
+
+/* Stand-in for the message to zebra about graceful restart. */
+static struct {
+	int answer;
+	bool writes_down;
+	int calls;
+	struct probe_gr_message call[PROBE_CALLS_KEPT];
+} gr_message = { .answer = BGP_GR_SUCCESS };
+
+int __wrap_bgp_zebra_send_capabilities(struct bgp *bgp, bool disable)
+{
+	if (!armed)
+		return __real_bgp_zebra_send_capabilities(bgp, disable);
+	if (gr_message.calls < PROBE_CALLS_KEPT)
+		gr_message.call[gr_message.calls] = (struct probe_gr_message){ bgp, disable };
+	gr_message.calls++;
+	probe_note_call_args("bgp_zebra_send_capabilities", bgp, disable, 0, 0, 0, 0);
+	if (gr_message.answer == BGP_GR_SUCCESS && gr_message.writes_down)
+		bgp->present_zebra_gr_state = disable ? ZEBRA_GR_DISABLE : ZEBRA_GR_ENABLE;
+	return gr_message.answer;
+}
+
+int probe_gr_messages(void)
+{
+	return gr_message.calls;
+}
+
+const struct probe_gr_message *probe_gr_message(int i)
+{
+	return i >= 0 && i < gr_message.calls && i < PROBE_CALLS_KEPT ? &gr_message.call[i] : NULL;
+}
+
+void probe_gr_message_answers(int answer, bool writes_down)
+{
+	gr_message.answer = answer;
+	gr_message.writes_down = writes_down;
 }
 
 struct event **probe_event_cancel_arg(int i)
@@ -332,7 +416,8 @@ bool __wrap_peer_notify_config_change(struct peer_connection *connection)
 	if (!armed)
 		return __real_peer_notify_config_change(connection);
 	notify.calls++;
-	probe_note_call("peer_notify_config_change", connection->peer->bgp);
+	probe_note_call_args("peer_notify_config_change", connection->peer->bgp,
+			     (uintptr_t)connection, 0, 0, 0, 0);
 	if (call >= CALLS_MAX)
 		return false;
 	notify.connection[call] = connection;
@@ -373,6 +458,8 @@ static int probe(const char *enter, const char *line)
 	zebra.calls = 0;
 	notify.calls = 0;
 	cancel.calls = 0;
+	clear.calls = 0;
+	gr_message.calls = 0;
 	calls_total = 0;
 	armed = true;
 	probe_vty = vty;
@@ -522,6 +609,109 @@ static void frame_case(struct bgp *bgp)
 
 	bgp->flags = kept;
 	probe_end_case("the frame for further groups", "one best path run");
+}
+
+/*
+ * The stand-ins of the clear and of the message to zebra about graceful
+ * restart, with each answer a case can choose. A command that clears
+ * inbound walks 36 address families. The two peers are in the first one.
+ * Zebra was told that BGP restarts gracefully while no peer does, so the
+ * walk of an address family ends with the message that takes that back,
+ * as long as the instance does not hold that zebra was told.
+ */
+static void frame_clear_case(struct bgp *bgp)
+{
+	static const char line[] = "bgp default local-preference 150";
+	uint32_t kept_pref = bgp->default_local_pref;
+	enum zebra_gr_mode kept_told = bgp->present_zebra_gr_state;
+	struct peer saved[2] = { *peers[0], *peers[1] };
+	int i;
+
+	bgp->present_zebra_gr_state = ZEBRA_GR_ENABLE;
+
+	probe_call("the answers the program starts with");
+	probe_due("after it", "the result", probe_command("router bgp 65001", line), CMD_SUCCESS);
+	probe_due("after it", "the number of clears", probe_clears(), 2);
+	probe_due("after it", "the number of messages", probe_gr_messages(), 36);
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 38);
+	probe_due("after it", "what zebra was told", bgp->present_zebra_gr_state, ZEBRA_GR_ENABLE);
+	for (i = 0; i < 2 && probe_clear(i); i++) {
+		probe_due("at a clear", "another peer", probe_clear(i)->peer != peers[i], false);
+		probe_due("at a clear", "the address family", probe_clear(i)->afi, AFI_IP);
+		probe_due("at a clear", "the subsequent address family", probe_clear(i)->safi,
+			  SAFI_UNICAST);
+		probe_due("at a clear", "the kind of clear", probe_clear(i)->stype,
+			  BGP_CLEAR_SOFT_IN);
+	}
+	probe_due("after it", "a clear beyond the calls", probe_clear(2) != NULL, false);
+	/* the log of all stand-ins: two clears, then the first message */
+	for (i = 0; i < 2 && probe_logged(i); i++) {
+		probe_due("in the log", "another function",
+			  strcmp(probe_logged(i)->callee, "peer_clear_soft") != 0, false);
+		probe_due("in the log", "another instance", probe_logged(i)->bgp != bgp, false);
+		probe_due("in the log", "another peer",
+			  probe_logged(i)->arg[0] != (uintptr_t)peers[i], false);
+		probe_due("in the log", "the kind of clear", probe_logged(i)->arg[3],
+			  BGP_CLEAR_SOFT_IN);
+	}
+	probe_due("in the log", "the third call missing", probe_logged(2) == NULL, false);
+	if (probe_logged(2)) {
+		probe_due("in the log", "another function",
+			  strcmp(probe_logged(2)->callee, "bgp_zebra_send_capabilities") != 0,
+			  false);
+		probe_due("in the log", "graceful restart being disabled", probe_logged(2)->arg[0],
+			  true);
+	}
+	probe_due("in the log", "a call beyond the calls", probe_logged(38) != NULL, false);
+	for (i = 0; i < 36 && probe_gr_message(i); i++) {
+		probe_due("at a message", "another instance", probe_gr_message(i)->bgp != bgp,
+			  false);
+		probe_due("at a message", "graceful restart being disabled",
+			  probe_gr_message(i)->disable, true);
+	}
+	probe_due("after it", "what the command printed being another",
+		  strcmp(probe_answer(), "") != 0, false);
+
+	probe_call("the message succeeds and writes down what zebra was told");
+	bgp->default_local_pref = kept_pref;
+	probe_gr_message_answers(BGP_GR_SUCCESS, true);
+	probe_due("after it", "the result", probe_command("router bgp 65001", line), CMD_SUCCESS);
+	probe_due("after it", "the number of clears", probe_clears(), 2);
+	probe_due("after it", "the number of messages", probe_gr_messages(), 1);
+	probe_due("after it", "what zebra was told", bgp->present_zebra_gr_state, ZEBRA_GR_DISABLE);
+
+	probe_call("the message fails");
+	bgp->default_local_pref = kept_pref;
+	bgp->present_zebra_gr_state = ZEBRA_GR_ENABLE;
+	probe_gr_message_answers(BGP_GR_FAILURE, true);
+	probe_due("after it", "the result", probe_command("router bgp 65001", line), CMD_SUCCESS);
+	probe_due("after it", "the number of messages", probe_gr_messages(), 36);
+	probe_due("after it", "what zebra was told", bgp->present_zebra_gr_state, ZEBRA_GR_ENABLE);
+	probe_gr_message_answers(BGP_GR_SUCCESS, false);
+
+	probe_call("the clear of a peer fails");
+	bgp->default_local_pref = kept_pref;
+	probe_clear_answers(BGP_ERR_AF_UNCONFIGURED);
+	probe_due("after it", "the result", probe_command("router bgp 65001", line), CMD_SUCCESS);
+	probe_due("after it", "the number of clears", probe_clears(), 2);
+	probe_due("after it", "what the command printed being another",
+		  strcmp(probe_answer(),
+			 "% BGP: Enable IPv4 Unicast address family for the neighbor 192.0.2.2\n"
+			 "% BGP: Enable IPv4 Unicast address family for the neighbor 192.0.2.3\n") !=
+			  0,
+		  false);
+	probe_clear_answers(0);
+
+	/* the walk refreshes the graceful restart flags of the peers for real */
+	for (i = 0; i < 2; i++) {
+		peers[i]->flags = saved[i].flags;
+		peers[i]->sflags = saved[i].sflags;
+		peers[i]->peer_gr_new_status_flag = saved[i].peer_gr_new_status_flag;
+		peers[i]->last_reset = saved[i].last_reset;
+	}
+	bgp->default_local_pref = kept_pref;
+	bgp->present_zebra_gr_state = kept_told;
+	probe_end_case("the frame for further groups", "a clear and the message to zebra");
 }
 
 /*
@@ -1139,9 +1329,13 @@ int main(void)
 
 	/* the cases of further groups of commands, each in a file of its own */
 	frame_case(bgp);
+	frame_clear_case(bgp);
 	instance_cli_cases_identity(bgp, red);
 	instance_cli_cases_restart_notes(bgp, red);
 	instance_cli_cases_soft_clear(bgp, red);
+	instance_cli_cases_graceful(bgp, red);
+	instance_cli_cases_timers(bgp, red);
+	instance_cli_cases_process(bgp, red);
 
 	bgp_shutdown();
 	return failed;

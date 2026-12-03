@@ -198,15 +198,19 @@ tests_bgpd_test_bgp_instance_cli_LDADD = $(BGP_TEST_LDADD)
 # The stand-ins of the test take the place of what the commands call out to.
 # The frame's are here, each group of case files has a list of its own
 # below, so that two groups never add a line at the same place. A function
-# is wrapped by one of the four lists only.
+# is wrapped by one list only. Group c has no stand-in of its own.
 tests_bgpd_test_bgp_instance_cli_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_recalculate_all_bestpaths \
 	-Wl,--wrap=bgp_zebra_stale_timer_update \
 	-Wl,--wrap=peer_notify_config_change \
 	-Wl,--wrap=event_cancel \
+	-Wl,--wrap=peer_clear_soft \
+	-Wl,--wrap=bgp_zebra_send_capabilities \
 	$(test_bgp_instance_cli_wraps_identity) \
 	$(test_bgp_instance_cli_wraps_restart_notes) \
-	$(test_bgp_instance_cli_wraps_c) \
+	$(test_bgp_instance_cli_wraps_graceful) \
+	$(test_bgp_instance_cli_wraps_timers) \
+	$(test_bgp_instance_cli_wraps_process) \
 	# end
 
 # the stand-ins of test_bgp_instance_cli_identity.c
@@ -233,10 +237,20 @@ test_bgp_instance_cli_wraps_restart_notes = \
 
 
 
-# the stand-ins of test_bgp_instance_cli_soft_clear.c
-test_bgp_instance_cli_wraps_c = \
-	-Wl,--wrap=peer_clear_soft \
-	-Wl,--wrap=bgp_zebra_send_capabilities \
+# the stand-ins of test_bgp_instance_cli_graceful.c
+test_bgp_instance_cli_wraps_graceful = \
+	# end
+
+
+
+# the stand-ins of test_bgp_instance_cli_timers.c
+test_bgp_instance_cli_wraps_timers = \
+	# end
+
+
+
+# the stand-ins of test_bgp_instance_cli_process.c
+test_bgp_instance_cli_wraps_process = \
 	# end
 
 tests_bgpd_test_bgp_instance_cli_SOURCES = \
@@ -247,13 +261,21 @@ tests_bgpd_test_bgp_instance_cli_SOURCES = \
 	tests/bgpd/test_bgp_instance_cli_restart_notes.c \
 	tests/bgpd/test_bgp_instance_cli_restart_notes.h \
 	tests/bgpd/test_bgp_instance_cli_soft_clear.c \
-	tests/bgpd/test_bgp_instance_cli_soft_clear.h \
+	tests/bgpd/test_bgp_instance_cli_graceful.c \
+	tests/bgpd/test_bgp_instance_cli_graceful.h \
+	tests/bgpd/test_bgp_instance_cli_timers.c \
+	tests/bgpd/test_bgp_instance_cli_timers.h \
+	tests/bgpd/test_bgp_instance_cli_process.c \
+	tests/bgpd/test_bgp_instance_cli_process.h \
 	# end
 EXTRA_DIST += \
 	tests/bgpd/test_bgp_instance_cli.py \
 	tests/bgpd/test_bgp_instance_cli_identity.py \
 	tests/bgpd/test_bgp_instance_cli_restart_notes.py \
 	tests/bgpd/test_bgp_instance_cli_soft_clear.py \
+	tests/bgpd/test_bgp_instance_cli_graceful.py \
+	tests/bgpd/test_bgp_instance_cli_timers.py \
+	tests/bgpd/test_bgp_instance_cli_process.py \
 	# end
 
 if BGPD
@@ -284,10 +306,16 @@ tests_bgpd_test_bgp_instance_cfg_rules_SOURCES = \
 	tests/bgpd/test_bgp_instance_cfg_rules_identity.c \
 	tests/bgpd/test_bgp_instance_cfg_rules_restart_notes.c \
 	tests/bgpd/test_bgp_instance_cfg_rules_soft_clear.c \
+	tests/bgpd/test_bgp_instance_cfg_rules_graceful.c \
+	tests/bgpd/test_bgp_instance_cfg_rules_timers.c \
+	tests/bgpd/test_bgp_instance_cfg_rules_process.c \
 	# end
 EXTRA_DIST += \
 	tests/bgpd/test_bgp_instance_cfg_rules.py \
 	tests/bgpd/test_bgp_instance_cfg_rules_identity.py \
 	tests/bgpd/test_bgp_instance_cfg_rules_restart_notes.py \
 	tests/bgpd/test_bgp_instance_cfg_rules_soft_clear.py \
+	tests/bgpd/test_bgp_instance_cfg_rules_graceful.py \
+	tests/bgpd/test_bgp_instance_cfg_rules_timers.py \
+	tests/bgpd/test_bgp_instance_cfg_rules_process.py \
 	# end

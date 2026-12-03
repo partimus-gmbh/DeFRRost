@@ -11,12 +11,13 @@
  * client-to-client reflection, the default local preference and the
  * connected check of eBGP.
  *
- * Two functions get a stand-in here: the soft clear of one peer in one
- * address family (peer_clear_soft) and the message that tells zebra
+ * Two stand-ins of the frame are met here: the soft clear of one peer in
+ * one address family (peer_clear_soft) and the message that tells zebra
  * whether BGP restarts gracefully (bgp_zebra_send_capabilities), which the
  * clear of an instance sends after the walk of an address family. While a
  * command under test runs they record the call and do nothing else. The
- * clear of a peer answers what the case tells it to.
+ * clear of a peer answers what the case tells it to. The message answers
+ * success and does not write down what zebra was told.
  *
  * Each case gives one command twice. After each of the two calls it
  * compares: the result code, the fields of `struct held` (the VRF of the
@@ -59,10 +60,9 @@
 #include "bgpd/bgpd.h"
 
 #include "tests/bgpd/test_bgp_instance_cli.h"
-#include "tests/bgpd/test_bgp_instance_cli_soft_clear.h"
 
 /* The most calls that a command's record keeps. */
-#define CALLS_MAX 64
+#define CALLS_MAX PROBE_CALLS_KEPT
 
 /* The most bytes that are kept of what a command had printed at a call. */
 #define SAID_MAX 512
@@ -160,46 +160,6 @@ static struct held start_held(const struct bgp *bgp, bool set)
 	return held;
 }
 
-/* Stand-in for the soft clear of one peer in one address family. */
-static struct {
-	int answer;
-	int calls;
-	struct clear_call call[CALLS_MAX];
-	enum bgp_clear_type stype[CALLS_MAX];
-} clear;
-
-int __wrap_peer_clear_soft(struct peer *peer, afi_t afi, safi_t safi, enum bgp_clear_type stype)
-{
-	if (!probe_running())
-		return __real_peer_clear_soft(peer, afi, safi, stype);
-	if (clear.calls < CALLS_MAX) {
-		clear.call[clear.calls].peer = peer;
-		clear.call[clear.calls].afi = afi;
-		clear.call[clear.calls].safi = safi;
-		clear.stype[clear.calls] = stype;
-	}
-	clear.calls++;
-	probe_note_call("peer_clear_soft", peer->bgp);
-	return clear.answer;
-}
-
-/* Stand-in for the message to zebra about graceful restart. */
-static struct {
-	int calls;
-	bool disable[CALLS_MAX];
-} message;
-
-int __wrap_bgp_zebra_send_capabilities(struct bgp *bgp, bool disable)
-{
-	if (!probe_running())
-		return __real_bgp_zebra_send_capabilities(bgp, disable);
-	if (message.calls < CALLS_MAX)
-		message.disable[message.calls] = disable;
-	message.calls++;
-	probe_note_call("bgp_zebra_send_capabilities", bgp);
-	return BGP_GR_SUCCESS;
-}
-
 /*
  * Every call of a stand-in of the program during a command, in order: c a
  * clear of a peer, z the message to zebra about graceful restart, n the
@@ -243,7 +203,7 @@ static void at_call(const char *callee, struct bgp *bgp)
 		seen.cause[seen.calls][1] = given->peer[1]->last_reset;
 		strlcpy(seen.said[seen.calls], probe_answer(), SAID_MAX);
 		/* the stand-in of the clear has counted its own call */
-		seen.clears_before[seen.calls] = clear.calls - (kind == 'c');
+		seen.clears_before[seen.calls] = probe_clears() - (kind == 'c');
 	}
 	seen.calls++;
 }
@@ -304,8 +264,6 @@ static void give(const struct instance *in, const char *line, const struct held 
 			in->peer[i]->last_reset = CAUSE_BEFORE;
 		before[i] = in->peer[i]->last_reset;
 	}
-	clear.calls = 0;
-	message.calls = 0;
 	seen.calls = 0;
 	seen.order[0] = '\0';
 
@@ -320,9 +278,9 @@ static void give(const struct instance *in, const char *line, const struct held 
 	got = held_of(in->bgp);
 	held_due("after it", &got, want);
 
-	probe_due("after it", "the number of clears of a peer", clear.calls, count(order, 'c'));
+	probe_due("after it", "the number of clears of a peer", probe_clears(), count(order, 'c'));
 	probe_due("after it", "the number of messages to zebra about graceful restart",
-		  message.calls, count(order, 'z'));
+		  probe_gr_messages(), count(order, 'z'));
 	probe_due("after it", "the number of notifications", probe_notifications(),
 		  count(order, 'n'));
 	probe_due("after it", "the number of best path runs", probe_best_path_runs(), 0);
@@ -350,17 +308,18 @@ static void give(const struct instance *in, const char *line, const struct held 
 		probe_due("at a call", "what the command had printed being another",
 			  strcmp(seen.said[i], texts_of(seen.clears_before[i])) != 0, false);
 	}
-	for (i = 0; i < clear.calls && i < CALLS_MAX && i < in->n_clears; i++) {
-		probe_due("at a clear", "another peer", clear.call[i].peer != in->clears[i].peer,
+	for (i = 0; i < probe_clears() && i < CALLS_MAX && i < in->n_clears; i++) {
+		probe_due("at a clear", "another peer", probe_clear(i)->peer != in->clears[i].peer,
 			  false);
-		probe_due("at a clear", "the address family", clear.call[i].afi, in->clears[i].afi);
-		probe_due("at a clear", "the subsequent address family", clear.call[i].safi,
+		probe_due("at a clear", "the address family", probe_clear(i)->afi,
+			  in->clears[i].afi);
+		probe_due("at a clear", "the subsequent address family", probe_clear(i)->safi,
 			  in->clears[i].safi);
-		probe_due("at a clear", "the kind of clear", clear.stype[i], stype);
+		probe_due("at a clear", "the kind of clear", probe_clear(i)->stype, stype);
 	}
-	for (i = 0; i < message.calls && i < CALLS_MAX; i++)
+	for (i = 0; i < probe_gr_messages() && i < CALLS_MAX; i++)
 		probe_due("at a message to zebra", "graceful restart being disabled",
-			  message.disable[i], disable);
+			  probe_gr_message(i)->disable, disable);
 	for (i = 0; i < 2; i++)
 		probe_due("after it",
 			  i ? "the reset cause of the second peer"
@@ -565,7 +524,7 @@ static void clear_case(const struct instance *in, const struct command *command,
 
 	command->stores(&want);
 	held_to(in->bgp, &start);
-	clear.answer = answer;
+	probe_clear_answers(answer);
 	due_text = texts;
 	for (call = 0; call < 2; call++) {
 		probe_call(calls[call]);
@@ -573,7 +532,7 @@ static void clear_case(const struct instance *in, const struct command *command,
 		     command->stype, false, NULL);
 	}
 	due_text = NULL;
-	clear.answer = 0;
+	probe_clear_answers(0);
 	in->peer[0]->last_reset = causes[0];
 	in->peer[1]->last_reset = causes[1];
 	held_to(in->bgp, &kept);
@@ -692,15 +651,13 @@ static void malformed_case(const struct instance *in, const char *line, bool set
 
 	held_to(in->bgp, &start);
 	probe_call("the call");
-	clear.calls = 0;
-	message.calls = 0;
 	ret = probe_command(in->enter, line);
 	probe_due("after it", "the result", ret, CMD_WARNING_CONFIG_FAILED);
 	probe_due("after it", "what the command printed being another",
 		  strcmp(probe_answer(), "% Malformed bgp cluster identifier\n") != 0, false);
 	got = held_of(in->bgp);
 	held_due("after it", &got, &start);
-	probe_due("after it", "the number of clears of a peer", clear.calls, 0);
+	probe_due("after it", "the number of clears of a peer", probe_clears(), 0);
 	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 0);
 	held_to(in->bgp, &kept);
 	probe_end_case(line, set ? "all set" : "all clear");

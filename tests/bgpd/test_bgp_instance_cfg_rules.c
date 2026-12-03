@@ -204,6 +204,9 @@ int main(int argc, char **argv)
 	instance_cfg_rules_cases_identity();
 	instance_cfg_rules_cases_restart_notes();
 	instance_cfg_rules_cases_soft_clear();
+	instance_cfg_rules_cases_graceful();
+	instance_cfg_rules_cases_timers();
+	instance_cfg_rules_cases_process();
 
 	return failed;
 }

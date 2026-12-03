@@ -24,6 +24,12 @@ extern bool __wrap_peer_notify_config_change(struct peer_connection *connection)
 extern bool __real_peer_notify_config_change(struct peer_connection *connection);
 extern void __wrap_event_cancel(struct event **event);
 extern void __real_event_cancel(struct event **event);
+extern int __wrap_peer_clear_soft(struct peer *peer, afi_t afi, safi_t safi,
+				  enum bgp_clear_type stype);
+extern int __real_peer_clear_soft(struct peer *peer, afi_t afi, safi_t safi,
+				  enum bgp_clear_type stype);
+extern int __wrap_bgp_zebra_send_capabilities(struct bgp *bgp, bool disable);
+extern int __real_bgp_zebra_send_capabilities(struct bgp *bgp, bool disable);
 
 /*
  * The frame. The program has one default instance (AS 65001) with two
@@ -66,6 +72,40 @@ extern int probe_event_cancels(void);
 extern struct event **probe_event_cancel_arg(int i);
 
 /*
+ * The soft clear of one peer in one address family and the message that
+ * tells zebra whether BGP restarts gracefully belong to the frame too:
+ * every command that ends with a clear meets both. The calls of the last
+ * command, in their order (NULL beyond the calls and beyond the first
+ * PROBE_CALLS_KEPT).
+ *
+ * What a stand-in answers is the case's choice, because a caller may use
+ * the answer: probe_clear_answers() sets what every clear answers (0, or
+ * an error of the clear), probe_gr_message_answers() what every message
+ * answers (BGP_GR_SUCCESS or BGP_GR_FAILURE) and whether a message that
+ * succeeds writes down what zebra was told, as the function itself does.
+ * Without that the instance looks unchanged to the next address family and
+ * the message repeats. A case sets both back: 0, and BGP_GR_SUCCESS without
+ * the write, are what the program starts with.
+ */
+#define PROBE_CALLS_KEPT 128
+struct probe_clear {
+	struct peer *peer;
+	afi_t afi;
+	safi_t safi;
+	enum bgp_clear_type stype;
+};
+extern int probe_clears(void);
+extern const struct probe_clear *probe_clear(int i);
+extern void probe_clear_answers(int answer);
+struct probe_gr_message {
+	struct bgp *bgp;
+	bool disable;
+};
+extern int probe_gr_messages(void);
+extern const struct probe_gr_message *probe_gr_message(int i);
+extern void probe_gr_message_answers(int answer, bool writes_down);
+
+/*
  * EVERY stand-in of the program, the ones of the case files included,
  * tells the frame each call it records while a command under test runs:
  * its function's name and the instance it works on (NULL where it has
@@ -76,6 +116,26 @@ extern struct event **probe_event_cancel_arg(int i);
  */
 extern void probe_note_call(const char *callee, struct bgp *bgp);
 extern int probe_calls_total(void);
+/*
+ * The same with the arguments of the call, which the frame keeps: the
+ * callee's own arguments in their order, without a leading instance (that
+ * is bgp), each as a number (a pointer, an enumerator or an integer), 0
+ * where there is none. So a group that meets a function another group
+ * wraps reads the call here and needs no stand-in of its own:
+ * probe_logged(i) is call i of the last command over ALL stand-ins, NULL
+ * beyond the calls and beyond the first PROBE_CALLS_KEPT. A pointer among
+ * the arguments is the caller's and may be gone when the command is over:
+ * what it points to is read at the call, from probe_at_call.
+ */
+#define PROBE_ARGS 5
+struct probe_logged {
+	const char *callee;
+	struct bgp *bgp;
+	uintptr_t arg[PROBE_ARGS];
+};
+extern void probe_note_call_args(const char *callee, struct bgp *bgp, uintptr_t a0, uintptr_t a1,
+				 uintptr_t a2, uintptr_t a3, uintptr_t a4);
+extern const struct probe_logged *probe_logged(int i);
 /*
  * Called at every probe_note_call(), so that a case can take what the
  * instance holds AT THE CALL. NULL: nobody. A case sets it back to NULL.
@@ -93,5 +153,8 @@ extern struct peer *probe_peer(int i);
 extern void instance_cli_cases_identity(struct bgp *bgp, struct bgp *red);
 extern void instance_cli_cases_restart_notes(struct bgp *bgp, struct bgp *red);
 extern void instance_cli_cases_soft_clear(struct bgp *bgp, struct bgp *red);
+extern void instance_cli_cases_graceful(struct bgp *bgp, struct bgp *red);
+extern void instance_cli_cases_timers(struct bgp *bgp, struct bgp *red);
+extern void instance_cli_cases_process(struct bgp *bgp, struct bgp *red);
 
 #endif /* _FRR_TEST_BGP_INSTANCE_CLI_H */
