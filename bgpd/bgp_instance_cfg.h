@@ -261,8 +261,7 @@ extern enum bgp_cfg_result bgp_instance_router_id_unset(struct bgp *bgp);
 /*
  * Restart, best path selection, capabilities and shutdown of an instance:
  * graceful restart notes, long-lived stale time, the remaining bestpath
- * knobs, default capabilities, import-check, shutdown, MPLS on an
- * interface.
+ * knobs, default capabilities, import-check and shutdown.
  */
 
 /* CLI: [no$no] bgp hard-administrative-reset */

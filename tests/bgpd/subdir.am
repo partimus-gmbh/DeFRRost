@@ -243,6 +243,7 @@ tests_bgpd_test_bgp_instance_cli_SOURCES = \
 	tests/bgpd/test_bgp_instance_cli_identity.c \
 	tests/bgpd/test_bgp_instance_cli_identity.h \
 	tests/bgpd/test_bgp_instance_cli_restart_notes.c \
+	tests/bgpd/test_bgp_instance_cli_restart_notes.h \
 	tests/bgpd/test_bgp_instance_cli_soft_clear.c \
 	# end
 EXTRA_DIST += \

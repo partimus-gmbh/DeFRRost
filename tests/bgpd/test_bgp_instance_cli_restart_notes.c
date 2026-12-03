@@ -57,19 +57,7 @@
 #include "bgpd/bgp_zebra.h"
 
 #include "tests/bgpd/test_bgp_instance_cli.h"
-
-void __wrap_bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t safi,
-				int capability_code, int action);
-void __real_bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t safi,
-				int capability_code, int action);
-void __wrap_bgp_zebra_announce_table(struct bgp *bgp, afi_t afi, safi_t safi);
-void __real_bgp_zebra_announce_table(struct bgp *bgp, afi_t afi, safi_t safi);
-void __wrap_bgp_static_redo_import_check(struct bgp *bgp);
-void __real_bgp_static_redo_import_check(struct bgp *bgp);
-void __wrap_bgp_shutdown_enable(struct bgp *bgp, const char *msg, bool send_notify);
-void __real_bgp_shutdown_enable(struct bgp *bgp, const char *msg, bool send_notify);
-void __wrap_bgp_conditional_adv_period_set(struct bgp *bgp, uint32_t period);
-void __real_bgp_conditional_adv_period_set(struct bgp *bgp, uint32_t period);
+#include "tests/bgpd/test_bgp_instance_cli_restart_notes.h"
 
 /* The flags of an instance that the commands under test write. */
 #define PROBED_FLAGS                                                                              \
