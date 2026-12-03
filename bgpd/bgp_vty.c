@@ -52,6 +52,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_vpn_cfg.h"
+#include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_vty.h"
@@ -3237,8 +3238,8 @@ DEFUN(bgp_ebgp_requires_policy, bgp_ebgp_requires_policy_cmd,
       "Require in and out policy for eBGP peers (RFC8212)\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	SET_FLAG(bgp->flags, BGP_FLAG_EBGP_REQUIRES_POLICY);
-	return CMD_SUCCESS;
+
+	return bgp_cfg_vty_result(vty, bgp_instance_ebgp_requires_policy_set(bgp), NULL);
 }
 
 DEFUN(no_bgp_ebgp_requires_policy, no_bgp_ebgp_requires_policy_cmd,
@@ -3248,8 +3249,8 @@ DEFUN(no_bgp_ebgp_requires_policy, no_bgp_ebgp_requires_policy_cmd,
       "Require in and out policy for eBGP peers (RFC8212)\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	UNSET_FLAG(bgp->flags, BGP_FLAG_EBGP_REQUIRES_POLICY);
-	return CMD_SUCCESS;
+
+	return bgp_cfg_vty_result(vty, bgp_instance_ebgp_requires_policy_unset(bgp), NULL);
 }
 
 DEFPY(bgp_enforce_first_as,
@@ -4222,9 +4223,8 @@ DEFUN_HIDDEN (bgp_graceful_restart_disable_eor,
               "Disable EOR Check\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	SET_FLAG(bgp->flags, BGP_FLAG_GR_DISABLE_EOR);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_gr_disable_eor_set(bgp), NULL);
 }
 
 DEFUN_HIDDEN (no_bgp_graceful_restart_disable_eor,
@@ -4236,9 +4236,8 @@ DEFUN_HIDDEN (no_bgp_graceful_restart_disable_eor,
               "Disable EOR Check\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	UNSET_FLAG(bgp->flags, BGP_FLAG_GR_DISABLE_EOR);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_gr_disable_eor_unset(bgp), NULL);
 }
 
 DEFUN (bgp_graceful_restart_rib_stale_time,
@@ -4449,8 +4448,8 @@ DEFUN (bgp_fast_external_failover,
        "Immediately reset session if a link to a directly connected external peer goes down\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	UNSET_FLAG(bgp->flags, BGP_FLAG_NO_FAST_EXT_FAILOVER);
-	return CMD_SUCCESS;
+
+	return bgp_cfg_vty_result(vty, bgp_instance_fast_external_failover_set(bgp), NULL);
 }
 
 DEFUN (no_bgp_fast_external_failover,
@@ -4461,8 +4460,8 @@ DEFUN (no_bgp_fast_external_failover,
        "Immediately reset session if a link to a directly connected external peer goes down\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	SET_FLAG(bgp->flags, BGP_FLAG_NO_FAST_EXT_FAILOVER);
-	return CMD_SUCCESS;
+
+	return bgp_cfg_vty_result(vty, bgp_instance_fast_external_failover_unset(bgp), NULL);
 }
 
 DEFPY (bgp_bestpath_aigp,
@@ -4715,8 +4714,8 @@ DEFUN (bgp_log_neighbor_changes,
        "Log neighbor up/down and reset reason\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	SET_FLAG(bgp->flags, BGP_FLAG_LOG_NEIGHBOR_CHANGES);
-	return CMD_SUCCESS;
+
+	return bgp_cfg_vty_result(vty, bgp_instance_log_neighbor_changes_set(bgp), NULL);
 }
 
 DEFUN (no_bgp_log_neighbor_changes,
@@ -4727,8 +4726,8 @@ DEFUN (no_bgp_log_neighbor_changes,
        "Log neighbor up/down and reset reason\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	UNSET_FLAG(bgp->flags, BGP_FLAG_LOG_NEIGHBOR_CHANGES);
-	return CMD_SUCCESS;
+
+	return bgp_cfg_vty_result(vty, bgp_instance_log_neighbor_changes_unset(bgp), NULL);
 }
 
 /* "bgp bestpath med" configuration. */
@@ -4919,8 +4918,8 @@ DEFUN (bgp_default_show_hostname,
        "Show hostname in certain command outputs\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	SET_FLAG(bgp->flags, BGP_FLAG_SHOW_HOSTNAME);
-	return CMD_SUCCESS;
+
+	return bgp_cfg_vty_result(vty, bgp_instance_show_hostname_set(bgp), NULL);
 }
 
 DEFUN (no_bgp_default_show_hostname,
@@ -4932,8 +4931,8 @@ DEFUN (no_bgp_default_show_hostname,
        "Show hostname in certain command outputs\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	UNSET_FLAG(bgp->flags, BGP_FLAG_SHOW_HOSTNAME);
-	return CMD_SUCCESS;
+
+	return bgp_cfg_vty_result(vty, bgp_instance_show_hostname_unset(bgp), NULL);
 }
 
 /* Display hostname in certain command outputs */
@@ -4945,8 +4944,8 @@ DEFUN (bgp_default_show_nexthop_hostname,
        "Show hostname for nexthop in certain command outputs\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	SET_FLAG(bgp->flags, BGP_FLAG_SHOW_NEXTHOP_HOSTNAME);
-	return CMD_SUCCESS;
+
+	return bgp_cfg_vty_result(vty, bgp_instance_show_nexthop_hostname_set(bgp), NULL);
 }
 
 DEFUN (no_bgp_default_show_nexthop_hostname,
@@ -4958,8 +4957,8 @@ DEFUN (no_bgp_default_show_nexthop_hostname,
        "Show hostname for nexthop in certain command outputs\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	UNSET_FLAG(bgp->flags, BGP_FLAG_SHOW_NEXTHOP_HOSTNAME);
-	return CMD_SUCCESS;
+
+	return bgp_cfg_vty_result(vty, bgp_instance_show_nexthop_hostname_unset(bgp), NULL);
 }
 
 DEFPY (bgp_default_software_version_capability,
