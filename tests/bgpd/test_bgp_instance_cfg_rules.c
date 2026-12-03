@@ -83,9 +83,8 @@ void rules_list_shape_of(const struct list *list, struct rules_list_shape *shape
 	struct listnode *node;
 
 	memset(shape, 0, sizeof(*shape));
-	shape->count = list->count;
-	shape->head = list->head;
-	shape->tail = list->tail;
+	/* every byte of the object, so that no field of it is left out */
+	memcpy(&shape->list, list, sizeof(*list));
 	for (node = list->head; node && shape->nodes < RULES_LIST_MAX; node = node->next) {
 		shape->node[shape->nodes] = node;
 		shape->prev[shape->nodes] = node->prev;
@@ -97,14 +96,35 @@ void rules_list_shape_of(const struct list *list, struct rules_list_shape *shape
 	shape->more = node != NULL;
 }
 
-void rules_list_due(const char *what, const struct list *list, const struct rules_list_shape *want)
+/* Compare list with what it was. False: it is another, see rules_list_restore(). */
+bool rules_list_due(const char *what, const struct list *list, const struct rules_list_shape *want)
 {
 	struct rules_list_shape got;
 	char line[128];
+	bool changed;
 
 	rules_list_shape_of(list, &got);
-	snprintfrr(line, sizeof(line), "%s being changed (count, ends, links or members)", what);
-	rules_due(line, want->more || got.more || memcmp(&got, want, sizeof(got)) != 0, false);
+	changed = want->more || got.more || memcmp(&got, want, sizeof(got)) != 0;
+	snprintfrr(line, sizeof(line), "%s being changed (the list object, links or members)",
+		   what);
+	rules_due(line, changed, false);
+	return !changed;
+}
+
+/*
+ * Put a list back to its shape, so that a case that found it changed can
+ * end and free it without walking what the check left.
+ */
+void rules_list_restore(struct list *list, const struct rules_list_shape *shape)
+{
+	unsigned int i;
+
+	memcpy(list, &shape->list, sizeof(*list));
+	for (i = 0; i < shape->nodes; i++) {
+		shape->node[i]->prev = shape->prev[i];
+		shape->node[i]->next = shape->next[i];
+		shape->node[i]->data = shape->data[i];
+	}
 }
 
 static void rule_case(const char *name, bool deterministic_med, bool in_use,
@@ -153,8 +173,9 @@ static void adapter_case(const char *name, bool deterministic_med, bool in_use,
 	rules_text_due(&out, text);
 	rules_due("the instance being changed", memcmp(&bgp, &bgp_before, sizeof(bgp)) != 0, false);
 	rules_due("a peer being changed", memcmp(peers, peers_before, sizeof(peers)) != 0, false);
-	/* the list the check walks: the same nodes, links, ends and members */
-	rules_list_due("the list of peers", bgp.peer, &list_before);
+	/* the list the check walks: the same object, nodes, links and members */
+	if (!rules_list_due("the list of peers", bgp.peer, &list_before))
+		rules_list_restore(bgp.peer, &list_before);
 
 	list_delete(&bgp.peer);
 	rules_end();

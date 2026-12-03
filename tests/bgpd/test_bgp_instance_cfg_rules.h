@@ -26,14 +26,15 @@ extern void rules_text_due(struct bgp_cfg_out *out, const char *want);
 
 /*
  * What a list looks like, for a check that walks one and may not change
- * it: its count, both ends, and of every node the node itself, both links
- * and the member. Take it before the check and compare after it.
+ * it: the list object as a whole (ends, count, flags, the two callbacks),
+ * and of every node the node itself, both links and the member. Take it
+ * before the check and compare after it. A case that finds the list
+ * changed puts it back before it frees it.
  */
 #define RULES_LIST_MAX 8
 struct rules_list_shape {
-	unsigned int count;
-	struct listnode *head;
-	struct listnode *tail;
+	/* the list object itself: ends, count, flags and both callbacks */
+	struct list list;
 	unsigned int nodes;
 	bool more;
 	struct listnode *node[RULES_LIST_MAX];
@@ -42,8 +43,9 @@ struct rules_list_shape {
 	void *data[RULES_LIST_MAX];
 };
 extern void rules_list_shape_of(const struct list *list, struct rules_list_shape *shape);
-extern void rules_list_due(const char *what, const struct list *list,
+extern bool rules_list_due(const char *what, const struct list *list,
 			   const struct rules_list_shape *want);
+extern void rules_list_restore(struct list *list, const struct rules_list_shape *shape);
 
 extern void instance_cfg_rules_cases_identity(void);
 extern void instance_cfg_rules_cases_restart_notes(void);
