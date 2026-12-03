@@ -10,7 +10,9 @@
  * process, and for the two BGP commands of an interface: the local MAC of
  * a VNI, the alias of a community, no-rib, the removal of the
  * advertisement delay of the process, MPLS forwarding and the L3VPN
- * switching of an interface.
+ * switching of an interface. And for one command of an instance, the
+ * shutdown with a message, with the messages that test_bgp_instance_cli_restart_notes.c leaves out: the
+ * ones that are too long.
  *
  * Five functions these commands call have a stand-in here (see
  * test_bgp_instance_cli_wraps_process in tests/bgpd/subdir.am): the two that give
@@ -20,9 +22,10 @@
  * frame and does NOTHING else, so what the function itself would store is
  * not stored (the option of no-rib). The two of the local MAC answer what
  * the case tells them to. Outside of that a stand-in passes the call on.
- * Two functions that other groups wrap are met here: the cancellation of a
- * timer (the frame's) and the start of the advertisement to the peers
- * (group a's). Their calls are read from the frame's log.
+ * Three functions that other files wrap are met here: the cancellation of
+ * a timer (the frame's), the start of the advertisement to the peers
+ * (test_bgp_instance_cli_identity.c's) and the shutdown of an instance (test_bgp_instance_cli_restart_notes.c's). Their calls are
+ * read from the frame's log, the message of a shutdown at its call.
  *
  * Each case gives one command twice. After each of the two calls it
  * compares the result code, what the command printed, the fields of
@@ -41,7 +44,9 @@
  * its timer waits, the hold of the updates to the peers, zebra's hold of
  * the updates and whether an update delay runs. The two alias tables of
  * the process are compared in the cases of the alias, the BGP flags of an
- * interface in the cases of the interface.
+ * interface in the cases of the interface. The cases of the shutdown
+ * message compare the number of allocations of temporary memory before
+ * and after the command, which is where the joined message lives.
  *
  * All of it holds for the inputs given here and for no others: two
  * starting states (every value of the structure that the commands store
@@ -101,6 +106,9 @@
 
 /* The most bytes that are kept of what a command had printed at a call. */
 #define SAID_MAX 256
+
+/* The most bytes that are kept of the message of a shutdown. */
+#define MSG_MAX 512
 
 /* The instances, in the order of the list of the process. */
 static struct bgp *instance[INSTANCES];
@@ -259,31 +267,48 @@ static struct interface *probe_ifp;
  * Every call of a stand-in of the program during the command under test,
  * in order: the function, the instance it was told to the frame with, what
  * the process held, what the command had printed and the BGP flags of the
- * interface of the case.
+ * interface of the case. For a shutdown of an instance also its two
+ * arguments, the message as it reads at the call.
  */
+struct seen_call {
+	const char *callee;
+	struct bgp *bgp;
+	struct snap snap;
+	char said[SAID_MAX];
+	bool said_cut;
+	uint32_t if_flags;
+	bool has_msg;
+	char msg[MSG_MAX];
+	bool msg_cut;
+	bool notify;
+};
+
 static struct {
 	int calls;
-	struct {
-		const char *callee;
-		struct bgp *bgp;
-		struct snap snap;
-		char said[SAID_MAX];
-		bool said_cut;
-		uint32_t if_flags;
-	} call[SEEN_MAX];
+	struct seen_call call[SEEN_MAX];
 } seen;
 
 static void at_call(const char *callee, struct bgp *bgp)
 {
 	if (seen.calls < SEEN_MAX) {
 		const struct bgp_interface *iifp = probe_ifp ? probe_ifp->info : NULL;
+		/* the frame has logged the call that it tells here */
+		const struct probe_logged *logged = probe_logged(probe_calls_total() - 1);
+		struct seen_call *call = &seen.call[seen.calls];
 
-		seen.call[seen.calls].callee = callee;
-		seen.call[seen.calls].bgp = bgp;
-		seen.call[seen.calls].snap = snap_of();
-		seen.call[seen.calls].said_cut = strlcpy(seen.call[seen.calls].said,
-							 probe_answer(), SAID_MAX) >= SAID_MAX;
-		seen.call[seen.calls].if_flags = iifp ? iifp->flags : 0;
+		call->callee = callee;
+		call->bgp = bgp;
+		call->snap = snap_of();
+		call->said_cut = strlcpy(call->said, probe_answer(), SAID_MAX) >= SAID_MAX;
+		call->if_flags = iifp ? iifp->flags : 0;
+		if (logged && !strcmp(callee, "bgp_shutdown_enable")) {
+			const char *msg = (const char *)logged->arg[0];
+
+			call->has_msg = msg != NULL;
+			if (msg)
+				call->msg_cut = strlcpy(call->msg, msg, MSG_MAX) >= MSG_MAX;
+			call->notify = logged->arg[1];
+		}
 	}
 	seen.calls++;
 }
@@ -450,6 +475,7 @@ static int logged_calls(const char *callee)
 struct counts {
 	int event_cancels;
 	int advertisement_starts;
+	int shutdowns;
 	int macip_adds;
 	int macip_dels;
 	int norib_sets;
@@ -459,9 +485,9 @@ struct counts {
 
 static void counts_due(const struct counts *counts)
 {
-	int total = counts->event_cancels + counts->advertisement_starts + counts->macip_adds +
-		    counts->macip_dels + counts->norib_sets + counts->norib_unsets +
-		    counts->nht_ups;
+	int total = counts->event_cancels + counts->advertisement_starts + counts->shutdowns +
+		    counts->macip_adds + counts->macip_dels + counts->norib_sets +
+		    counts->norib_unsets + counts->nht_ups;
 
 	probe_due("after it", "the number of best path runs", probe_best_path_runs(), 0);
 	probe_due("after it", "the number of messages to zebra about the stale timer",
@@ -474,6 +500,8 @@ static void counts_due(const struct counts *counts)
 		  counts->event_cancels);
 	probe_due("after it", "the number of starts of the advertisement",
 		  logged_calls("bgp_start_routeadv"), counts->advertisement_starts);
+	probe_due("after it", "the number of shutdowns of an instance",
+		  logged_calls("bgp_shutdown_enable"), counts->shutdowns);
 	probe_due("after it", "the number of local MACs given", macip_add.calls,
 		  counts->macip_adds);
 	probe_due("after it", "the number of local MACs taken", macip_del.calls,
@@ -1186,8 +1214,84 @@ static void interface_no_data_case(const struct if_command *command, bool up)
 	probe_end_case(name, "no BGP data");
 }
 
+/*
+ * `bgp shutdown message MSG...`: the words of the message joined by one
+ * space each. A message of at most 255 bytes: the instance is shut down
+ * with it and with a notification, which is one call of the restart notes'
+ * stand-in. A longer message is refused with a text and without a call.
+ * Either way the command keeps no memory of the joined message: the
+ * number of allocations of temporary memory is after the command what it
+ * was before it. The frame replaces its copy of what a command printed one
+ * for one, and commands ran before these.
+ *
+ * in: the instance. len: the bytes of the message. two_words: it is given
+ * as two words.
+ */
+static void shutdown_message_case(int in, size_t len, bool two_words, bool set)
+{
+	static const char *const enter[INSTANCES] = { "router bgp 65001",
+						      "router bgp 65001 vrf RED" };
+	static const char *const suffix[INSTANCES] = { "", ", vrf RED" };
+	bool taken = len <= BGP_ADMIN_SHUTDOWN_MSG_LEN;
+	struct snap kept = snap_of();
+	struct snap start = start_snap(set);
+	struct snap got;
+	struct counts counts = { .shutdowns = taken };
+	char msg[MSG_MAX];
+	char line[MSG_MAX + 32];
+	char name[160];
+	size_t before, first;
+	int call;
+
+	assert(len > 2 && len < MSG_MAX);
+	memset(msg, 'm', len);
+	msg[len] = '\0';
+	if (two_words) {
+		first = (len - 1) / 2;
+		msg[first] = ' ';
+		memset(msg + first + 1, 'n', len - first - 1);
+	}
+	snprintfrr(line, sizeof(line), "bgp shutdown message %s", msg);
+
+	snap_to(&start);
+	for (call = 0; call < 2; call++) {
+		probe_call(calls[call]);
+		before = mtype_stats_alloc(MTYPE_TMP);
+		probe_due("after it", "the result", give(enter[in], line),
+			  taken ? CMD_SUCCESS : CMD_WARNING_CONFIG_FAILED);
+		probe_due("after it", "the allocations of temporary memory that the command left",
+			  mtype_stats_alloc(MTYPE_TMP) - before, 0);
+		said_due("after it", probe_answer(),
+			 taken ? "" : "% Shutdown message size exceeded 255\n");
+		got = snap_of();
+		snap_due("after it", &got, &start);
+		counts_due(&counts);
+		call_due(0, "bgp_shutdown_enable", instance[in], &start, "");
+		if (taken && seen.calls == 1) {
+			probe_due("at the shutdown", "the presence of a message",
+				  seen.call[0].has_msg, true);
+			probe_due("at the shutdown", "the message being another",
+				  strcmp(seen.call[0].msg, msg) != 0, false);
+			probe_due("at the shutdown", "the message not fitting the record",
+				  seen.call[0].msg_cut, false);
+			probe_due("at the shutdown", "the notification", seen.call[0].notify, true);
+		}
+	}
+	snap_to(&kept);
+	snprintfrr(name, sizeof(name), "bgp shutdown message, %zu bytes in %s%s", len,
+		   two_words ? "two words" : "one word", suffix[in]);
+	probe_end_case(name, start_name(set));
+}
+
 void instance_cli_cases_process(struct bgp *bgp, struct bgp *red)
 {
+	/* the messages of a shutdown: their bytes, and whether in two words */
+	static const struct {
+		size_t len;
+		bool two_words;
+	} messages[] = {
+		{ 255, false }, { 255, true }, { 256, false }, { 256, true }, { 300, false }
+	};
 	/* the ways of the two instances that differ */
 	static const int mixed[][INSTANCES] = { { 1, 0 }, { 0, 1 }, { 1, 5 }, { 9, 1 }, { 2, 1 } };
 	struct listnode *node;
@@ -1257,4 +1361,10 @@ void instance_cli_cases_process(struct bgp *bgp, struct bgp *red)
 			interface_no_data_case(&if_commands[i], up);
 	}
 	if_delete(&probe_ifp);
+
+	for (n = 0; n < INSTANCES; n++)
+		for (i = 0; i < array_size(messages); i++)
+			for (set = 0; set < 2; set++)
+				shutdown_message_case(n, messages[i].len, messages[i].two_words,
+						      set);
 }
