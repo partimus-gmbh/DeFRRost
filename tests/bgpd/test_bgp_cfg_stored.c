@@ -108,6 +108,20 @@ static void rib_stale_time_case(const char *name, uint32_t before, int zebra_ans
 	end();
 }
 
+/* The same for the form that stores a timer of its own. */
+static void rib_stale_time_set_case(const char *name, uint32_t before, uint32_t timer,
+				    int zebra_answer, enum bgp_cfg_result want)
+{
+	begin(name);
+	zebra.answer = zebra_answer;
+	zebra.calls = 0;
+	bgp.rib_stale_time = before;
+	due("the result", bgp_instance_gr_rib_stale_time_set(&bgp, timer), want);
+	due("the stored timer", bgp.rib_stale_time, timer);
+	due("the number of messages to zebra", zebra.calls, 1);
+	end();
+}
+
 /* The one text of out is want, or out is empty when want is NULL. */
 static void text_due(const struct bgp_cfg_out *out, const char *want)
 {
@@ -190,6 +204,12 @@ int main(int argc, char **argv)
 			    BGP_CFG_STORED_WARNED);
 	rib_stale_time_case("timer removal, the default before, zebra fails",
 			    BGP_DEFAULT_RIB_STALE_TIME, BGP_GR_FAILURE, BGP_CFG_STORED_WARNED);
+
+	rib_stale_time_set_case("timer set, zebra takes it", 120, 600, BGP_GR_SUCCESS, BGP_CFG_OK);
+	rib_stale_time_set_case("timer set, zebra fails", 120, 600, BGP_GR_FAILURE,
+				BGP_CFG_STORED_WARNED);
+	rib_stale_time_set_case("timer set, the same before, zebra fails", 600, 600,
+				BGP_GR_FAILURE, BGP_CFG_STORED_WARNED);
 
 	sid_per_vrf_case("per-vrf sid removal, none configured, a per-af sid", SID_NONE, true,
 			 false, BGP_CFG_OK, NULL);

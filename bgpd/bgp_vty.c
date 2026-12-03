@@ -4216,12 +4216,8 @@ DEFUN (bgp_graceful_restart_rib_stale_time,
 	uint32_t stale_time;
 
 	stale_time = strtoul(argv[idx_number]->arg, NULL, 10);
-	bgp->rib_stale_time = stale_time;
-	/* Send the stale timer update message to RIB */
-	if (bgp_zebra_stale_timer_update(bgp))
-		return CMD_WARNING;
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_gr_rib_stale_time_set(bgp, stale_time), NULL);
 }
 
 DEFUN (no_bgp_graceful_restart_rib_stale_time,

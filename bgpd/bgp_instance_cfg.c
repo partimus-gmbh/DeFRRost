@@ -202,18 +202,24 @@ enum bgp_cfg_result bgp_instance_fast_convergence_unset(struct bgp *bgp)
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_instance_gr_rib_stale_time_unset(struct bgp *bgp)
+enum bgp_cfg_result bgp_instance_gr_rib_stale_time_set(struct bgp *bgp, uint32_t stale_time)
 {
 	/*
-	 * The default is stored whatever zebra says afterwards, as the
+	 * The timer is stored whatever zebra says afterwards, as the
 	 * classic CLI has it. No refusal: the result says so.
 	 */
-	bgp->rib_stale_time = BGP_DEFAULT_RIB_STALE_TIME;
+	bgp->rib_stale_time = stale_time;
 	/* Send the stale timer update message to RIB */
 	if (bgp_zebra_stale_timer_update(bgp))
 		return BGP_CFG_STORED_WARNED;
 
 	return BGP_CFG_OK;
+}
+
+/* The removal is the default set: the two classic handlers were alike. */
+enum bgp_cfg_result bgp_instance_gr_rib_stale_time_unset(struct bgp *bgp)
+{
+	return bgp_instance_gr_rib_stale_time_set(bgp, BGP_DEFAULT_RIB_STALE_TIME);
 }
 
 enum bgp_cfg_result bgp_instance_deterministic_med_set(struct bgp *bgp)
