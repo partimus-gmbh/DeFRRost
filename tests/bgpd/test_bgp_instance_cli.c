@@ -59,6 +59,7 @@
 #include "vty.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_addpath.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_clist.h"
 #include "bgpd/bgp_dump.h"
@@ -399,6 +400,21 @@ static void stores_default_rib_stale_time(struct state *state)
 	state->rib_stale_time = 500;
 }
 
+static void stores_min_holdtime_45(struct state *state)
+{
+	state->min_holdtime = 45;
+}
+
+static void stores_min_holdtime_65535(struct state *state)
+{
+	state->min_holdtime = 65535;
+}
+
+static void stores_rib_stale_time_600(struct state *state)
+{
+	state->rib_stale_time = 600;
+}
+
 #define ONCE_EACH { { 1, 1 }, { 1, 1 } }
 
 static const struct command commands[] = {
@@ -464,6 +480,26 @@ static const struct command commands[] = {
 	{ .line = "no bgp fast-convergence", .stores = stores_no_fast_convergence },
 	{ .line = "no bgp minimum-holdtime", .stores = stores_no_min_holdtime },
 	{ .line = "no bgp minimum-holdtime 99", .stores = stores_no_min_holdtime },
+
+	/* the field takes the number of the command, no call */
+	{ .line = "bgp minimum-holdtime 45", .stores = stores_min_holdtime_45 },
+	{ .line = "bgp minimum-holdtime 65535", .stores = stores_min_holdtime_65535 },
+
+	/*
+	 * one flag goes on and the other is as the keyword says, then one
+	 * best path run, whether a flag changed or not
+	 */
+	{ .line = "bgp bestpath as-path multipath-relax",
+	  .sets = BGP_FLAG_ASPATH_MULTIPATH_RELAX,
+	  .clears = BGP_FLAG_MULTIPATH_RELAX_AS_SET,
+	  .runs = ONCE_EACH },
+	{ .line = "bgp bestpath as-path multipath-relax as-set",
+	  .sets = BGP_FLAG_ASPATH_MULTIPATH_RELAX | BGP_FLAG_MULTIPATH_RELAX_AS_SET,
+	  .runs = ONCE_EACH },
+	{ .line = "bgp bestpath as-path multipath-relax no-as-set",
+	  .sets = BGP_FLAG_ASPATH_MULTIPATH_RELAX,
+	  .clears = BGP_FLAG_MULTIPATH_RELAX_AS_SET,
+	  .runs = ONCE_EACH },
 };
 
 /* The default timer, then one message to zebra, whatever the timer was. */
@@ -477,6 +513,20 @@ static const struct command rib_stale_time_number = {
 	.line = "no bgp graceful-restart rib-stale-time 120",
 	.stores = stores_default_rib_stale_time,
 	.messages = 1,
+};
+
+/* The timer of the command, then one message to zebra with it. */
+static const struct command rib_stale_time_set = {
+	.line = "bgp graceful-restart rib-stale-time 600",
+	.stores = stores_rib_stale_time_600,
+	.messages = 1,
+};
+
+/* The three commands of the timer, each with both answers of zebra. */
+static const struct command *const rib_stale_time_commands[] = {
+	&rib_stale_time,
+	&rib_stale_time_number,
+	&rib_stale_time_set,
 };
 
 static void stores_reject_as_sets(struct state *state)
@@ -550,6 +600,52 @@ static void no_instance_case(struct bgp *bgp, const char *line)
 	}
 	state_to(bgp, &kept);
 	end_case(line, "no instance");
+}
+
+/*
+ * `no bgp deterministic-med`. While a peer of the instance sends the best
+ * path per AS in an address family and the flag is set: refused, the flag
+ * stays and no best path runs. Else the flag goes, with one best path run
+ * when it was set and none when it was not.
+ *
+ * The peer that sends it is the second of the list, in the address family
+ * IPv6 unicast, so the first peer and the first address family do not
+ * answer the question. The text of the refusal is not seen here, the
+ * recorded table deterministic_med_addpath holds it.
+ */
+static void no_deterministic_med_case(struct bgp *bgp, const char *enter, bool set, bool in_use,
+				      const char *name)
+{
+	static const char *const calls[] = { "first call", "second call" };
+	struct state start = start_state(bgp, set);
+	struct state kept = state_of(bgp);
+	struct state want = start;
+	struct state got;
+	enum bgp_addpath_strat saved = BGP_ADDPATH_NONE;
+	bool refused = set && in_use;
+	int call;
+
+	if (!refused)
+		want.flags &= ~BGP_FLAG_DETERMINISTIC_MED;
+
+	state_to(bgp, &start);
+	if (in_use) {
+		saved = peers[1]->addpath_type[AFI_IP6][SAFI_UNICAST];
+		peers[1]->addpath_type[AFI_IP6][SAFI_UNICAST] = BGP_ADDPATH_BEST_PER_AS;
+	}
+	for (call = 0; call < 2; call++) {
+		case_call = calls[call];
+		due("after it", "the result", probe(enter, "no bgp deterministic-med"),
+		    refused ? CMD_WARNING_CONFIG_FAILED : CMD_SUCCESS);
+		got = state_of(bgp);
+		state_due("after it", &got, &want);
+		calls_due(bgp, set && !in_use && call == 0, 0, &want);
+		due("after it", "the number of notifications", notify.calls, 0);
+	}
+	if (in_use)
+		peers[1]->addpath_type[AFI_IP6][SAFI_UNICAST] = saved;
+	state_to(bgp, &kept);
+	end_case(name, set ? "all set" : "all clear");
 }
 
 /*
@@ -756,7 +852,7 @@ int main(void)
 	struct listnode *node;
 	struct peer *peer;
 	char name[160];
-	size_t i, in;
+	size_t i, in, c;
 	int set, n = 0;
 
 	bgp_startup();
@@ -791,19 +887,28 @@ int main(void)
 
 		zebra.answer = answers[i];
 		for (set = 0; set < 2; set++)
-			for (in = 0; in < array_size(instances); in++) {
-				snprintfrr(name, sizeof(name), "%s%s%s", rib_stale_time.line,
-					   instances[in].suffix, zebra_says);
-				command_case(bgps[in], instances[in].enter, &rib_stale_time, set,
-					     ret, name);
-				snprintfrr(name, sizeof(name), "%s%s%s", rib_stale_time_number.line,
-					   instances[in].suffix, zebra_says);
-				command_case(bgps[in], instances[in].enter, &rib_stale_time_number,
-					     set, ret, name);
-			}
+			for (in = 0; in < array_size(instances); in++)
+				for (c = 0; c < array_size(rib_stale_time_commands); c++) {
+					snprintfrr(name, sizeof(name), "%s%s%s",
+						   rib_stale_time_commands[c]->line,
+						   instances[in].suffix, zebra_says);
+					command_case(bgps[in], instances[in].enter,
+						     rib_stale_time_commands[c], set, ret, name);
+				}
 	}
 	zebra.answer = BGP_GR_SUCCESS;
 	no_instance_case(bgp, "no bgp graceful-restart rib-stale-time");
+	no_instance_case(bgp, "bgp graceful-restart rib-stale-time 600");
+
+	for (in = 0; in < array_size(instances); in++)
+		for (set = 0; set < 2; set++) {
+			snprintfrr(name, sizeof(name), "no bgp deterministic-med%s",
+				   instances[in].suffix);
+			no_deterministic_med_case(bgps[in], instances[in].enter, set, false, name);
+		}
+	for (set = 0; set < 2; set++)
+		no_deterministic_med_case(bgp, instances[0].enter, set, true,
+					  "no bgp deterministic-med, a peer sends the best path per AS");
 
 	for (set = 0; set < 2; set++) {
 		reject_as_sets_case(bgp, "bgp reject-as-sets", true, set, false,

@@ -43,9 +43,16 @@ COMMANDS = [
     "no bgp fast-convergence",
     "no bgp minimum-holdtime",
     "no bgp minimum-holdtime 99",
+    "bgp minimum-holdtime 45",
+    "bgp minimum-holdtime 65535",
+    "bgp bestpath as-path multipath-relax",
+    "bgp bestpath as-path multipath-relax as-set",
+    "bgp bestpath as-path multipath-relax no-as-set",
 ]
 
 RIB_STALE_TIME = "no bgp graceful-restart rib-stale-time"
+RIB_STALE_TIME_SET = "bgp graceful-restart rib-stale-time 600"
+NO_DMED = "no bgp deterministic-med"
 
 REJECT_AS_SETS = [
     "bgp reject-as-sets, peers without a session",
@@ -65,12 +72,26 @@ for instance in INSTANCES:
 for zebra in ["zebra takes it", "zebra fails"]:
     for start in STARTS:
         for instance in INSTANCES:
-            for command in [RIB_STALE_TIME, RIB_STALE_TIME + " 120"]:
+            for command in [
+                RIB_STALE_TIME,
+                RIB_STALE_TIME + " 120",
+                RIB_STALE_TIME_SET,
+            ]:
                 TestBgpInstanceCli.okfail(
                     "%s%s, %s, %s" % (command, instance, zebra, start)
                 )
 
 TestBgpInstanceCli.okfail(RIB_STALE_TIME + ", no instance")
+TestBgpInstanceCli.okfail(RIB_STALE_TIME_SET + ", no instance")
+
+for instance in INSTANCES:
+    for start in STARTS:
+        TestBgpInstanceCli.okfail("%s%s, %s" % (NO_DMED, instance, start))
+
+for start in STARTS:
+    TestBgpInstanceCli.okfail(
+        "%s, a peer sends the best path per AS, %s" % (NO_DMED, start)
+    )
 
 for start in STARTS:
     for case in REJECT_AS_SETS:
