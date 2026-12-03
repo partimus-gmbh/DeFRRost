@@ -3064,106 +3064,6 @@ DEFPY (bgp_default_originate_setonly_empty_table,
 	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
-static int bgp_inst_gr_config_vty(struct vty *vty, struct bgp *bgp, bool on,
-				  bool disable)
-{
-	int ret = BGP_GR_FAILURE;
-
-	/*
-	 * Reset gr_select_defer_evaluated if startup timer is running
-	 * so that deferred path selection can be reevaluated once
-	 * sessions come back up after BGP session reset
-	 */
-	if (event_is_scheduled(bgp->t_startup))
-		bgp->gr_select_defer_evaluated = false;
-
-	/*
-	 * Update the instance and all its peers, if appropriate.
-	 * Then, inform zebra of BGP's GR capabilities, if needed.
-	 */
-	if (disable)
-		ret = bgp_gr_update_all(bgp, on ? GLOBAL_DISABLE_CMD
-						: NO_GLOBAL_DISABLE_CMD);
-	else
-		ret = bgp_gr_update_all(bgp,
-					on ? GLOBAL_GR_CMD : NO_GLOBAL_GR_CMD);
-
-	VTY_BGP_GR_ROUTER_DETECT_AND_SEND_CAPABILITY_TO_ZEBRA(bgp, bgp->peer,
-							      ret);
-	return ret;
-}
-
-static int bgp_global_gr_config_vty(struct vty *vty, bool on, bool disable)
-{
-	struct listnode *node, *nnode;
-	struct bgp *bgp;
-	bool vrf_cfg = false;
-	int ret = BGP_GR_FAILURE;
-
-	if (disable) {
-		if ((on && CHECK_FLAG(bm->flags, BM_FLAG_GR_DISABLED)) ||
-		    (!on && !CHECK_FLAG(bm->flags, BM_FLAG_GR_DISABLED)))
-			return CMD_SUCCESS;
-	} else {
-		if ((on && CHECK_FLAG(bm->flags, BM_FLAG_GR_RESTARTER)) ||
-		    (!on && !CHECK_FLAG(bm->flags, BM_FLAG_GR_RESTARTER)))
-			return CMD_SUCCESS;
-	}
-
-	/* See if GR is set per-vrf and warn user to delete */
-	if (!CHECK_FLAG(bm->flags, BM_FLAG_GR_CONFIGURED)) {
-		for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
-			enum global_mode gr_mode = bgp_global_gr_mode_get(bgp);
-
-			if (gr_mode != GLOBAL_HELPER) {
-				vty_out(vty,
-					"%% graceful-restart configuration found in %s, mode %d\n",
-					bgp->name_pretty, gr_mode);
-				vrf_cfg = true;
-			}
-		}
-	}
-
-	if (vrf_cfg) {
-		vty_out(vty,
-			"%%Failed: global graceful-restart not permitted with per-vrf configuration\n");
-		return CMD_WARNING;
-	}
-
-	/* Set flag globally */
-	if (on) {
-		if (disable) {
-			UNSET_FLAG(bm->flags, BM_FLAG_GR_RESTARTER);
-			SET_FLAG(bm->flags, BM_FLAG_GR_DISABLED);
-		} else {
-			SET_FLAG(bm->flags, BM_FLAG_GR_RESTARTER);
-			UNSET_FLAG(bm->flags, BM_FLAG_GR_DISABLED);
-		}
-	} else {
-		if (disable)
-			UNSET_FLAG(bm->flags, BM_FLAG_GR_DISABLED);
-		else
-			UNSET_FLAG(bm->flags, BM_FLAG_GR_RESTARTER);
-	}
-
-	/* Initiate processing for all BGP instances. */
-	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
-		ret = bgp_inst_gr_config_vty(vty, bgp, on, disable);
-		if (ret != BGP_GR_SUCCESS)
-			vty_out(vty,
-				"%% Applying global graceful-restart %s config to vrf %s failed, error %d\n",
-				(disable) ? "disable" : "",
-				bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT
-					? "Default"
-					: bgp->name,
-				ret);
-	}
-
-	vty_out(vty,
-		"Graceful restart configuration changed, reset all peers to take effect\n");
-	return bgp_vty_return(vty, ret);
-}
-
 /* "bgp graceful-restart mode" configuration. */
 DEFUN (bgp_graceful_restart,
 	bgp_graceful_restart_cmd,
@@ -3172,19 +3072,19 @@ DEFUN (bgp_graceful_restart,
 	GR_CMD
       )
 {
-	if (vty->node == CONFIG_NODE)
-		return bgp_global_gr_config_vty(vty, true, false);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 
-	int ret = BGP_GR_FAILURE;
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	ret = bgp_inst_gr_config_vty(vty, bgp, true, false);
-	if (ret == BGP_GR_SUCCESS) {
-		vty_out(vty,
-			"Graceful restart configuration changed, reset all peers to take effect\n");
+	if (vty->node == CONFIG_NODE) {
+		ret = bgp_process_gr_restarter_set_check(&out);
+		if (ret == BGP_CFG_OK)
+			ret = bgp_process_gr_restarter_set(&out);
+		return bgp_cfg_vty_result(vty, ret, &out);
 	}
 
-	return bgp_vty_return(vty, ret);
+	VTY_DECLVAR_CONTEXT(bgp, bgp);
+
+	return bgp_cfg_vty_result(vty, bgp_instance_gr_restarter_set(bgp, &out), &out);
 }
 
 DEFUN (no_bgp_graceful_restart,
@@ -3195,22 +3095,14 @@ DEFUN (no_bgp_graceful_restart,
 	NO_GR_CMD
       )
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+
 	if (vty->node == CONFIG_NODE)
-		return bgp_global_gr_config_vty(vty, false, false);
+		return bgp_cfg_vty_result(vty, bgp_process_gr_restarter_unset(&out), &out);
 
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int ret = BGP_GR_FAILURE;
 
-	ret = bgp_inst_gr_config_vty(vty, bgp, false, false);
-	if (ret == BGP_GR_SUCCESS) {
-		VTY_BGP_GR_ROUTER_DETECT_AND_SEND_CAPABILITY_TO_ZEBRA(bgp,
-								      bgp->peer,
-								      ret);
-		vty_out(vty,
-			"Graceful restart configuration changed, reset all peers to take effect\n");
-	}
-
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, bgp_instance_gr_restarter_unset(bgp, &out), &out);
 }
 
 DEFUN (bgp_graceful_restart_stalepath_time,
@@ -3401,29 +3293,19 @@ DEFUN (bgp_graceful_restart_disable,
 	BGP_STR
 	GR_DISABLE)
 {
-	if (vty->node == CONFIG_NODE)
-		return bgp_global_gr_config_vty(vty, true, true);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 
-	int ret = BGP_GR_FAILURE;
-	struct listnode *node, *nnode;
-	struct peer *peer;
+	if (vty->node == CONFIG_NODE) {
+		ret = bgp_process_gr_disabled_set_check(&out);
+		if (ret == BGP_CFG_OK)
+			ret = bgp_process_gr_disabled_set(&out);
+		return bgp_cfg_vty_result(vty, ret, &out);
+	}
 
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 
-	ret = bgp_inst_gr_config_vty(vty, bgp, true, true);
-	if (ret == BGP_GR_SUCCESS) {
-		vty_out(vty,
-			"Graceful restart configuration changed, reset all peers to take effect\n");
-
-		for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
-			bgp_capability_send(peer->connection, AFI_IP, SAFI_UNICAST,
-					    CAPABILITY_CODE_RESTART, CAPABILITY_ACTION_UNSET);
-			bgp_capability_send(peer->connection, AFI_IP, SAFI_UNICAST,
-					    CAPABILITY_CODE_LLGR, CAPABILITY_ACTION_UNSET);
-		}
-	}
-
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, bgp_instance_gr_disabled_set(bgp, &out), &out);
 }
 
 DEFUN (no_bgp_graceful_restart_disable,
@@ -3434,19 +3316,14 @@ DEFUN (no_bgp_graceful_restart_disable,
 	NO_GR_DISABLE
       )
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+
 	if (vty->node == CONFIG_NODE)
-		return bgp_global_gr_config_vty(vty, false, true);
+		return bgp_cfg_vty_result(vty, bgp_process_gr_disabled_unset(&out), &out);
 
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int ret = BGP_GR_FAILURE;
 
-	ret = bgp_inst_gr_config_vty(vty, bgp, false, true);
-	if (ret == BGP_GR_SUCCESS) {
-		vty_out(vty,
-			"Graceful restart configuration changed, reset all peers to take effect\n");
-	}
-
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, bgp_instance_gr_disabled_unset(bgp, &out), &out);
 }
 
 DEFUN (bgp_neighbor_graceful_restart_set,

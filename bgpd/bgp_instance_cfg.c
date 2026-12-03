@@ -354,6 +354,135 @@ enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp)
  * bgp_process_cfg.c.
  */
 
+/* The mode of graceful restart of an instance. */
+
+/*
+ * Tell zebra whether BGP restarts gracefully in this instance, when what
+ * zebra was told last is not what the peers of the instance say. false:
+ * the message was sent and answered a failure.
+ */
+static bool bgp_instance_gr_tell_zebra(struct bgp *bgp)
+{
+	struct listnode *node, *nnode;
+	struct peer *peer;
+	bool gr_router_detected = false;
+
+	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
+		if (CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART))
+			gr_router_detected = true;
+	}
+	if (gr_router_detected && bgp->present_zebra_gr_state == ZEBRA_GR_DISABLE) {
+		if (bgp_zebra_send_capabilities(bgp, false))
+			return false;
+	} else if (!gr_router_detected && bgp->present_zebra_gr_state == ZEBRA_GR_ENABLE) {
+		if (bgp_zebra_send_capabilities(bgp, true))
+			return false;
+	}
+	return true;
+}
+
+int bgp_instance_gr_mode_command(struct bgp *bgp, enum global_gr_command command)
+{
+	int ret;
+
+	/*
+	 * Reset gr_select_defer_evaluated if startup timer is running
+	 * so that deferred path selection can be reevaluated once
+	 * sessions come back up after BGP session reset
+	 */
+	if (event_is_scheduled(bgp->t_startup))
+		bgp->gr_select_defer_evaluated = false;
+
+	/*
+	 * Update the instance and all its peers, if appropriate.
+	 * Then, inform zebra of BGP's GR capabilities, if needed.
+	 */
+	ret = bgp_gr_update_all(bgp, command);
+	if (!bgp_instance_gr_tell_zebra(bgp))
+		ret = BGP_ERR_INVALID_VALUE;
+	return ret;
+}
+
+/*
+ * The end of a command of the mode in an instance: the text the classic
+ * CLI has for the code, and the result (bgp_instance_cfg.h).
+ */
+static enum bgp_cfg_result bgp_instance_gr_mode_result(int code, struct bgp_cfg_out *out)
+{
+	const char *str = bgp_cfg_error_text(code);
+
+	if (!str)
+		return BGP_CFG_OK;
+	bgp_cfg_out_add(out, "%% %s\n", str);
+	/* this code is a failed message to zebra, which comes behind the mode */
+	if (code == BGP_ERR_INVALID_VALUE)
+		return BGP_CFG_STORED_REFUSED;
+	return BGP_CFG_REFUSED;
+}
+
+enum bgp_cfg_result bgp_instance_gr_restarter_set(struct bgp *bgp, struct bgp_cfg_out *out)
+{
+	int ret;
+
+	ret = bgp_instance_gr_mode_command(bgp, GLOBAL_GR_CMD);
+	if (ret == BGP_GR_SUCCESS) {
+		bgp_cfg_out_add(out,
+				"Graceful restart configuration changed, reset all peers to take effect\n");
+	}
+
+	return bgp_instance_gr_mode_result(ret, out);
+}
+
+enum bgp_cfg_result bgp_instance_gr_restarter_unset(struct bgp *bgp, struct bgp_cfg_out *out)
+{
+	int ret;
+
+	ret = bgp_instance_gr_mode_command(bgp, NO_GLOBAL_GR_CMD);
+	if (ret == BGP_GR_SUCCESS) {
+		if (!bgp_instance_gr_tell_zebra(bgp))
+			ret = BGP_ERR_INVALID_VALUE;
+		bgp_cfg_out_add(out,
+				"Graceful restart configuration changed, reset all peers to take effect\n");
+	}
+
+	return bgp_instance_gr_mode_result(ret, out);
+}
+
+enum bgp_cfg_result bgp_instance_gr_disabled_set(struct bgp *bgp, struct bgp_cfg_out *out)
+{
+	int ret;
+	struct listnode *node, *nnode;
+	struct peer *peer;
+
+	ret = bgp_instance_gr_mode_command(bgp, GLOBAL_DISABLE_CMD);
+	if (ret == BGP_GR_SUCCESS) {
+		bgp_cfg_out_add(out,
+				"Graceful restart configuration changed, reset all peers to take effect\n");
+
+		for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
+			bgp_capability_send(peer->connection, AFI_IP, SAFI_UNICAST,
+					    CAPABILITY_CODE_RESTART, CAPABILITY_ACTION_UNSET);
+			bgp_capability_send(peer->connection, AFI_IP, SAFI_UNICAST,
+					    CAPABILITY_CODE_LLGR, CAPABILITY_ACTION_UNSET);
+		}
+	}
+
+	return bgp_instance_gr_mode_result(ret, out);
+}
+
+enum bgp_cfg_result bgp_instance_gr_disabled_unset(struct bgp *bgp, struct bgp_cfg_out *out)
+{
+	int ret;
+
+	ret = bgp_instance_gr_mode_command(bgp, NO_GLOBAL_DISABLE_CMD);
+	if (ret == BGP_GR_SUCCESS) {
+		bgp_cfg_out_add(out,
+				"Graceful restart configuration changed, reset all peers to take effect\n");
+	}
+
+	return bgp_instance_gr_mode_result(ret, out);
+}
+
 /* A time or a flag of graceful restart, nothing else. */
 
 enum bgp_cfg_result bgp_instance_gr_stalepath_time_set(struct bgp *bgp, uint32_t stalepath_time)

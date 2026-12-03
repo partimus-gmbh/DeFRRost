@@ -6,16 +6,358 @@
 /*
  * Direct cases of setters that store and then report a refusal or a
  * failed later step (test_bgp_cfg_stored.c, whose frame
- * test_bgp_cfg_stored.h describes) for one further group of setters. None
- * yet.
+ * test_bgp_cfg_stored.h describes): the four setters of the mode of
+ * graceful restart of an instance and the four of the process. Their
+ * results on the paths that the classic CLI gives one result code: a mode
+ * that is none (a refusal), and a message to zebra that failed behind the
+ * mode (no refusal), each with the state in the structures, the texts and
+ * the messages that were tried.
+ *
+ * The message to zebra has a stand-in here that answers per call what the
+ * case says. An instance is a zeroed structure with the table of the modes
+ * typed here and no peer, so a message is due exactly when zebra was told
+ * that BGP restarts gracefully. The setters of the process get a process
+ * of their own: a zeroed structure with a list of two such instances.
+ *
+ * Not seen here: the walk over the peers of an instance and what the
+ * setters call behind their step for a peer (the probe has both).
  */
 
 #include <zebra.h>
 
+#include "linklist.h"
+#include "printfrr.h"
+
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_cfg.h"
+#include "bgpd/bgp_instance_cfg.h"
+#include "bgpd/bgp_process_cfg.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_zebra.h"
 
 #include "tests/bgpd/test_bgp_cfg_stored.h"
 
+#define NOTE	"Graceful restart configuration changed, reset all peers to take effect\n"
+#define INVALID "% Invalid value\n"
+#define FAILED	"% The Graceful Restart Operation failed due to an err.\n"
+
+/* The stand-in has the type of the function it stands in for. */
+__typeof__(bgp_zebra_send_capabilities) __wrap_bgp_zebra_send_capabilities;
+
+/*
+ * Stand-in for the message to zebra about graceful restart. One letter per
+ * call and the last letter for every further call: W success, and what
+ * zebra was told is written down as the function does, S success without
+ * that, F failure.
+ */
+static struct {
+	const char *answers;
+	int calls;
+	struct bgp *bgp[4];
+	bool disable[4];
+} zebra;
+
+int __wrap_bgp_zebra_send_capabilities(struct bgp *bgp, bool disable)
+{
+	int n = strlen(zebra.answers);
+	char answer = zebra.answers[zebra.calls < n ? zebra.calls : n - 1];
+
+	if (zebra.calls < (int)array_size(zebra.bgp)) {
+		zebra.bgp[zebra.calls] = bgp;
+		zebra.disable[zebra.calls] = disable;
+	}
+	zebra.calls++;
+	if (answer == 'W')
+		bgp->present_zebra_gr_state = disable ? ZEBRA_GR_DISABLE : ZEBRA_GR_ENABLE;
+	return answer == 'F' ? BGP_GR_FAILURE : BGP_GR_SUCCESS;
+}
+
+/* Every text of out in order is want, "" for none. out ends. */
+static void texts_due(struct bgp_cfg_out *out, const char *want)
+{
+	const struct bgp_cfg_out_chunk *chunk;
+	char texts[1024] = "";
+
+	for (chunk = out->first; chunk; chunk = chunk->next)
+		stored_due("the texts not fitting the case",
+			   strlcat(texts, chunk->text, sizeof(texts)) >= sizeof(texts), false);
+	stored_due("the texts being others", strcmp(texts, want) != 0, false);
+	bgp_cfg_out_fini(out);
+}
+
+/*
+ * An instance without peers: the table of the modes as an instance gets it
+ * when it is made, the mode in place and what zebra was told.
+ */
+static void arrange(struct bgp *bgp, enum global_mode mode, enum zebra_gr_mode told)
+{
+	/* [the mode in place][the command]: set, removal, disable, its removal */
+	static const enum global_mode table[BGP_GLOBAL_GR_MODE][BGP_GLOBAL_GR_EVENT_CMD] = {
+		[GLOBAL_HELPER] = { GLOBAL_GR, GLOBAL_INVALID, GLOBAL_DISABLE, GLOBAL_INVALID },
+		[GLOBAL_GR] = { GLOBAL_GR, GLOBAL_HELPER, GLOBAL_DISABLE, GLOBAL_INVALID },
+		[GLOBAL_DISABLE] = { GLOBAL_GR, GLOBAL_INVALID, GLOBAL_DISABLE, GLOBAL_HELPER },
+		[GLOBAL_INVALID] = { GLOBAL_INVALID, GLOBAL_INVALID, GLOBAL_INVALID,
+				     GLOBAL_INVALID },
+	};
+	int m, c;
+
+	for (m = 0; m < BGP_GLOBAL_GR_MODE; m++)
+		for (c = 0; c < BGP_GLOBAL_GR_EVENT_CMD; c++)
+			bgp->GLOBAL_GR_FSM[m][c] = table[m][c];
+	bgp->global_gr_present_state = mode;
+	bgp->present_zebra_gr_state = told;
+}
+
+/* The four commands of the mode: what each changes, and where it has nothing to do. */
+static const struct form {
+	const char *says;
+	enum bgp_cfg_result (*instance)(struct bgp *bgp, struct bgp_cfg_out *out);
+	enum bgp_cfg_result (*process)(struct bgp_cfg_out *out);
+	enum global_mode from;
+	enum global_mode to;
+	enum global_mode idle;
+	/* the setter of an instance looks at zebra again behind a change */
+	bool second_look;
+	/*
+	 * The two flags of the mode of the process: with which the command
+	 * has something to do, what it leaves then, and with which it finds
+	 * its flag in place. Then the word of its line.
+	 */
+	uint32_t flags_before;
+	uint32_t flags_after;
+	uint32_t flags_in_place;
+	const char *word;
+} forms[] = {
+	/* set over the other mode, which goes */
+	{ "restarting mode set", bgp_instance_gr_restarter_set, bgp_process_gr_restarter_set,
+	  GLOBAL_HELPER, GLOBAL_GR, GLOBAL_GR, false, BM_FLAG_GR_DISABLED, BM_FLAG_GR_RESTARTER,
+	  BM_FLAG_GR_RESTARTER, "" },
+	/* a removal finds its flag clear while the other mode is there */
+	{ "restarting mode removal", bgp_instance_gr_restarter_unset,
+	  bgp_process_gr_restarter_unset, GLOBAL_GR, GLOBAL_HELPER, GLOBAL_HELPER, true,
+	  BM_FLAG_GR_RESTARTER, 0, BM_FLAG_GR_DISABLED, "" },
+	{ "disabled mode set", bgp_instance_gr_disabled_set, bgp_process_gr_disabled_set,
+	  GLOBAL_HELPER, GLOBAL_DISABLE, GLOBAL_DISABLE, false, 0, BM_FLAG_GR_DISABLED,
+	  BM_FLAG_GR_DISABLED, "disable" },
+	{ "disabled mode removal", bgp_instance_gr_disabled_unset, bgp_process_gr_disabled_unset,
+	  GLOBAL_DISABLE, GLOBAL_HELPER, GLOBAL_HELPER, false, BM_FLAG_GR_DISABLED, 0,
+	  BM_FLAG_GR_RESTARTER, "disable" },
+};
+
+/* From which mode a case of an instance starts. */
+enum start { CHANGE, IDLE, NO_MODE };
+
+static const struct scenario {
+	const char *says;
+	enum start start;
+	enum zebra_gr_mode told;
+	const char *answers;
+	enum bgp_cfg_result want;
+	int messages;
+	const char *texts;
+	/* only for a setter that looks at zebra twice */
+	bool second_look;
+} scenarios[] = {
+	{ "the mode changes, nothing to tell zebra", CHANGE, ZEBRA_GR_DISABLE, "W", BGP_CFG_OK, 0,
+	  NOTE },
+	{ "the mode changes, zebra takes the message", CHANGE, ZEBRA_GR_ENABLE, "W", BGP_CFG_OK, 1,
+	  NOTE },
+	{ "the mode changes, the message fails", CHANGE, ZEBRA_GR_ENABLE, "F",
+	  BGP_CFG_STORED_REFUSED, 1, INVALID },
+	{ "the mode changes, both messages succeed", CHANGE, ZEBRA_GR_ENABLE, "S", BGP_CFG_OK, 2,
+	  NOTE, true },
+	{ "the mode changes, the second message fails", CHANGE, ZEBRA_GR_ENABLE, "SF",
+	  BGP_CFG_STORED_REFUSED, 2, NOTE INVALID, true },
+	{ "nothing to do, nothing to tell zebra", IDLE, ZEBRA_GR_DISABLE, "W", BGP_CFG_OK, 0, "" },
+	{ "nothing to do, zebra takes the message", IDLE, ZEBRA_GR_ENABLE, "W", BGP_CFG_OK, 1, "" },
+	{ "nothing to do, the message fails", IDLE, ZEBRA_GR_ENABLE, "F", BGP_CFG_STORED_REFUSED,
+	  1, INVALID },
+	{ "the mode in place is none, nothing to tell zebra", NO_MODE, ZEBRA_GR_DISABLE, "W",
+	  BGP_CFG_REFUSED, 0, FAILED },
+	{ "the mode in place is none, zebra takes the message", NO_MODE, ZEBRA_GR_ENABLE, "W",
+	  BGP_CFG_REFUSED, 1, FAILED },
+	{ "the mode in place is none, the message fails", NO_MODE, ZEBRA_GR_ENABLE, "F",
+	  BGP_CFG_STORED_REFUSED, 1, INVALID },
+};
+
+/*
+ * A setter of the mode of an instance, and then once more while zebra
+ * takes every message: the second call finds the mode the first one left,
+ * has nothing to do and tries the message when it is still due.
+ */
+static void instance_case(const struct form *form, const struct scenario *scenario)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	enum global_mode before = scenario->start == CHANGE ? form->from
+				  : scenario->start == IDLE ? form->idle
+							    : GLOBAL_INVALID;
+	enum global_mode after = scenario->start == CHANGE ? form->to : before;
+	enum zebra_gr_mode told;
+	char name[160];
+	struct bgp *bgp;
+	int i;
+
+	snprintfrr(name, sizeof(name), "%s of an instance: %s", form->says, scenario->says);
+	bgp = stored_begin(name);
+	arrange(bgp, before, scenario->told);
+	zebra.answers = scenario->answers;
+	zebra.calls = 0;
+
+	stored_due("the result", form->instance(bgp, &out), scenario->want);
+	texts_due(&out, scenario->texts);
+	stored_due("the mode", bgp->global_gr_present_state, after);
+	stored_due("the number of messages to zebra", zebra.calls, scenario->messages);
+	for (i = 0; i < zebra.calls && i < (int)array_size(zebra.bgp); i++) {
+		stored_due("a message for another instance", zebra.bgp[i] != bgp, false);
+		stored_due("a message that BGP restarts gracefully", !zebra.disable[i], false);
+	}
+
+	told = bgp->present_zebra_gr_state;
+	zebra.answers = "W";
+	zebra.calls = 0;
+	stored_due("the result of the second call", form->instance(bgp, &out),
+		   after == GLOBAL_INVALID ? BGP_CFG_REFUSED : BGP_CFG_OK);
+	texts_due(&out, after == GLOBAL_INVALID ? FAILED : "");
+	stored_due("the mode after the second call", bgp->global_gr_present_state, after);
+	stored_due("the number of messages to zebra of the second call", zebra.calls,
+		   told == ZEBRA_GR_ENABLE);
+	stored_end();
+}
+
+/* The process of a case, its two instances, and what a case finds in bm. */
+static struct bgp_master process;
+/* static: the structures are large */
+static struct bgp instances[2];
+/* the name of the second instance: an instance holds its name as its own */
+static char vrf_name[8];
+
+/* What the walk says about an instance whose code is not 0. */
+static void line(char *to, size_t size, const struct form *form, int in, int code)
+{
+	char text[160];
+
+	snprintfrr(text, sizeof(text),
+		   "%% Applying global graceful-restart %s config to vrf %s failed, error %d\n",
+		   form->word, in ? "RED" : "Default", code);
+	strlcat(to, text, size);
+}
+
+/*
+ * A setter of the mode of the process with the default instance and the
+ * instance of a VRF behind it, or with no instance. before: the mode of
+ * each instance. told: what zebra was told about each. codes: the code
+ * that is due for each. A second call follows.
+ */
+static void process_case(const struct form *form, const char *says, bool in_place, int count,
+			 const enum global_mode *before, const enum zebra_gr_mode *told,
+			 const char *answers, const int *codes, const enum global_mode *after,
+			 int messages)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp_master *kept = bm;
+	/* a flag of the process that the command has no business with */
+	uint32_t before_flags = BM_FLAG_GRACEFUL_SHUTDOWN |
+				(in_place ? form->flags_in_place : form->flags_before);
+	uint32_t after_flags = BM_FLAG_GRACEFUL_SHUTDOWN |
+			       (in_place ? form->flags_in_place : form->flags_after);
+	enum bgp_cfg_result want = BGP_CFG_OK;
+	char texts[1024] = "";
+	char name[160];
+	int i;
+
+	snprintfrr(name, sizeof(name), "%s of the process: %s", form->says, says);
+	stored_begin(name);
+	memset(&process, 0, sizeof(process));
+	memset(instances, 0, sizeof(instances));
+	process.flags = before_flags;
+	process.bgp = list_new();
+	instances[0].inst_type = BGP_INSTANCE_TYPE_DEFAULT;
+	instances[1].inst_type = BGP_INSTANCE_TYPE_VRF;
+	strlcpy(vrf_name, "RED", sizeof(vrf_name));
+	instances[1].name = vrf_name;
+	for (i = 0; i < count; i++) {
+		arrange(&instances[i], before[i], told[i]);
+		listnode_add(process.bgp, &instances[i]);
+	}
+	bm = &process;
+	zebra.answers = answers;
+	zebra.calls = 0;
+
+	if (!in_place) {
+		for (i = 0; i < count; i++)
+			if (codes[i])
+				line(texts, sizeof(texts), form, i, codes[i]);
+		strlcat(texts, NOTE, sizeof(texts));
+		if (count && codes[count - 1] == BGP_ERR_INVALID_VALUE) {
+			strlcat(texts, INVALID, sizeof(texts));
+			want = BGP_CFG_STORED_REFUSED;
+		} else if (count && codes[count - 1] == BGP_ERR_GR_OPERATION_FAILED) {
+			strlcat(texts, FAILED, sizeof(texts));
+			want = BGP_CFG_STORED_REFUSED;
+		}
+	}
+
+	stored_due("the result", form->process(&out), want);
+	texts_due(&out, texts);
+	stored_due("the flags of the process", process.flags, after_flags);
+	for (i = 0; i < count; i++)
+		stored_due(i ? "the mode of the second instance" : "the mode of the first instance",
+			   instances[i].global_gr_present_state, in_place ? before[i] : after[i]);
+	stored_due("the number of messages to zebra", zebra.calls, messages);
+
+	/* again: the flag is in place and nothing is done */
+	zebra.answers = "W";
+	zebra.calls = 0;
+	stored_due("the result of the second call", form->process(&out), BGP_CFG_OK);
+	texts_due(&out, "");
+	stored_due("the flags of the process after the second call", process.flags, after_flags);
+	stored_due("the number of messages to zebra of the second call", zebra.calls, 0);
+
+	bm = kept;
+	list_delete(&process.bgp);
+	stored_end();
+}
+
+static void process_cases(const struct form *form)
+{
+	const enum zebra_gr_mode quiet[2] = { ZEBRA_GR_DISABLE, ZEBRA_GR_DISABLE };
+	const enum zebra_gr_mode first_due[2] = { ZEBRA_GR_ENABLE, ZEBRA_GR_DISABLE };
+	const enum zebra_gr_mode last_due[2] = { ZEBRA_GR_DISABLE, ZEBRA_GR_ENABLE };
+	const enum global_mode change[2] = { form->from, form->from };
+	const enum global_mode changed[2] = { form->to, form->to };
+	const enum global_mode last_idle[2] = { form->from, form->idle };
+	const enum global_mode last_none[2] = { form->from, GLOBAL_INVALID };
+	const enum global_mode last_none_after[2] = { form->to, GLOBAL_INVALID };
+	const int fine[2] = { 0, 0 };
+	const int last_fails[2] = { 0, BGP_ERR_INVALID_VALUE };
+	const int first_fails[2] = { BGP_ERR_INVALID_VALUE, 0 };
+	const int last_nothing[2] = { 0, BGP_GR_NO_OPERATION };
+	const int last_failed[2] = { 0, BGP_ERR_GR_OPERATION_FAILED };
+
+	process_case(form, "the flag is in place", true, 2, change, last_due, "F", fine, change, 0);
+	process_case(form, "no instance", false, 0, change, quiet, "W", fine, changed, 0);
+	process_case(form, "both instances change, nothing to tell zebra", false, 2, change, quiet,
+		     "W", fine, changed, 0);
+	process_case(form, "the message about the last instance fails", false, 2, change, last_due,
+		     "F", last_fails, changed, 1);
+	process_case(form, "the message about the first instance fails", false, 2, change,
+		     first_due, "F", first_fails, changed, 1);
+	process_case(form, "the last instance has nothing to do", false, 2, last_idle, quiet, "W",
+		     last_nothing, changed, 0);
+	process_case(form, "the mode of the last instance is none", false, 2, last_none, quiet,
+		     "W", last_failed, last_none_after, 0);
+}
+
 void cfg_stored_cases_instance_graceful(void)
 {
+	size_t f, s;
+
+	for (f = 0; f < array_size(forms); f++)
+		for (s = 0; s < array_size(scenarios); s++) {
+			if (scenarios[s].second_look && !forms[f].second_look)
+				continue;
+			instance_case(&forms[f], &scenarios[s]);
+		}
+	for (f = 0; f < array_size(forms); f++)
+		process_cases(&forms[f]);
 }

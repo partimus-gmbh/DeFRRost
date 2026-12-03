@@ -4,17 +4,249 @@
  */
 
 /*
- * The rules and classic adapters of one further group of commands of the
- * instance area (see test_bgp_instance_cfg_rules.c and its header). None
- * yet.
+ * The rules and classic adapters of graceful restart and graceful shutdown
+ * (see test_bgp_instance_cfg_rules.c and its header): the mode of graceful
+ * restart of the process against the modes of the instances.
+ *
+ * A rule here can add more than one text, so the cases compare every text
+ * of an output in order. The adapters read the process and its list of
+ * instances: the cases give them a process of their own, which is nothing
+ * but a zeroed structure with a list of zeroed instances, and compare the
+ * process, the list and every instance afterwards.
  */
 
 #include <zebra.h>
 
+#include "linklist.h"
+#include "printfrr.h"
+
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_process_cfg.h"
 
 #include "tests/bgpd/test_bgp_instance_cfg_rules.h"
 
+#define INSTANCES_MAX 3
+
+#define FOUND_DEFAULT_1 "% graceful-restart configuration found in VRF default, mode 1\n"
+#define FOUND_RED_2	"% graceful-restart configuration found in VRF RED, mode 2\n"
+#define FOUND_BLUE_3	"% graceful-restart configuration found in VIEW BLUE, mode 3\n"
+#define GR_FAILED "%Failed: global graceful-restart not permitted with per-vrf configuration\n"
+
+/* Every text of out in order is want, "" for none. out ends. */
+static void texts_due(struct bgp_cfg_out *out, const char *want)
+{
+	const struct bgp_cfg_out_chunk *chunk;
+	char texts[1024] = "";
+
+	for (chunk = out->first; chunk; chunk = chunk->next)
+		rules_due("the texts not fitting the case",
+			  strlcat(texts, chunk->text, sizeof(texts)) >= sizeof(texts), false);
+	rules_due("the texts being others", strcmp(texts, want) != 0, false);
+	bgp_cfg_out_fini(out);
+}
+
+/* The instances of a case: their names and modes, in the order of the list. */
+struct fixture {
+	size_t count;
+	struct bgp_gr_instance_mode instance[INSTANCES_MAX];
+};
+
+static const struct fixture none = { 0 };
+static const struct fixture helpers = { 3,
+					{ { "VRF default", GLOBAL_HELPER },
+					  { "VRF RED", GLOBAL_HELPER },
+					  { "VIEW BLUE", GLOBAL_HELPER } } };
+static const struct fixture first = { 3,
+				      { { "VRF default", GLOBAL_GR },
+					{ "VRF RED", GLOBAL_HELPER },
+					{ "VIEW BLUE", GLOBAL_HELPER } } };
+static const struct fixture second = { 3,
+				       { { "VRF default", GLOBAL_HELPER },
+					 { "VRF RED", GLOBAL_DISABLE },
+					 { "VIEW BLUE", GLOBAL_HELPER } } };
+static const struct fixture all = { 3,
+				    { { "VRF default", GLOBAL_GR },
+				      { "VRF RED", GLOBAL_DISABLE },
+				      { "VIEW BLUE", GLOBAL_INVALID } } };
+
+static const struct {
+	const char *name;
+	bool in_place;
+	bool process_has_mode;
+	const struct fixture *instances;
+	enum bgp_cfg_result want;
+	const char *texts;
+} mode_cases[] = {
+	{ "no instance", false, false, &none, BGP_CFG_OK, "" },
+	{ "every instance is a helper", false, false, &helpers, BGP_CFG_OK, "" },
+	{ "the first instance restarts", false, false, &first, BGP_CFG_WARNED,
+	  FOUND_DEFAULT_1 GR_FAILED },
+	{ "the second instance has it disabled", false, false, &second, BGP_CFG_WARNED,
+	  FOUND_RED_2 GR_FAILED },
+	{ "every instance has a mode", false, false, &all, BGP_CFG_WARNED,
+	  FOUND_DEFAULT_1 FOUND_RED_2 FOUND_BLUE_3 GR_FAILED },
+	/* an early accept shadows the modes of the instances */
+	{ "the flag is in place, every instance has a mode", true, false, &all, BGP_CFG_OK, "" },
+	{ "the process has a mode, every instance has a mode", false, true, &all, BGP_CFG_OK, "" },
+	{ "the flag is in place and the process has a mode", true, true, &all, BGP_CFG_OK, "" },
+};
+
+/* The rule of the mode of the process, on facts alone. */
+static void mode_rule_cases(void)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	char name[128];
+	size_t i;
+
+	for (i = 0; i < array_size(mode_cases); i++) {
+		snprintfrr(name, sizeof(name), "mode of the process rule: %s", mode_cases[i].name);
+		rules_begin(name);
+		rules_due("the result",
+			  bgp_gr_process_mode_rule(mode_cases[i].in_place,
+						   mode_cases[i].process_has_mode,
+						   mode_cases[i].instances->count
+							   ? mode_cases[i].instances->instance
+							   : NULL,
+						   mode_cases[i].instances->count, &out),
+			  mode_cases[i].want);
+		texts_due(&out, mode_cases[i].texts);
+		rules_end();
+	}
+}
+
+/* A process of a case: the structure, its list and its instances. */
+static struct bgp_master process, process_before;
+/* static: the structures are large */
+static struct bgp instances[INSTANCES_MAX], instances_before[INSTANCES_MAX];
+static char names[INSTANCES_MAX][32];
+static struct rules_list_shape list_before;
+static struct bgp_master *bm_before;
+
+/* Give the adapters a process with the instances of fixture and flags. */
+static void process_begin(const struct fixture *fixture, uint32_t flags)
+{
+	size_t i;
+
+	bm_before = bm;
+	memset(&process, 0, sizeof(process));
+	memset(instances, 0, sizeof(instances));
+	process.flags = flags;
+	process.bgp = list_new();
+	for (i = 0; i < fixture->count; i++) {
+		strlcpy(names[i], fixture->instance[i].name, sizeof(names[i]));
+		instances[i].name_pretty = names[i];
+		instances[i].global_gr_present_state = fixture->instance[i].mode;
+		listnode_add(process.bgp, &instances[i]);
+	}
+	memcpy(&process_before, &process, sizeof(process));
+	memcpy(instances_before, instances, sizeof(instances));
+	rules_list_shape_of(process.bgp, &list_before);
+	bm = &process;
+}
+
+/* The adapter changed nothing of the process. The process ends. */
+static void process_end(void)
+{
+	bm = bm_before;
+	rules_due("the process being changed",
+		  memcmp(&process, &process_before, sizeof(process)) != 0, false);
+	rules_due("an instance being changed",
+		  memcmp(instances, instances_before, sizeof(instances)) != 0, false);
+	/* the list is read only where the process still has the one it had */
+	if (process.bgp == process_before.bgp) {
+		rules_list_due("the list of the instances", process.bgp, &list_before);
+		list_delete(&process.bgp);
+	}
+}
+
+/*
+ * The two adapters of the mode on a process: the flags it has, and the
+ * instances of the fixture.
+ */
+static void mode_check_case(const char *name, bool disabled, uint32_t flags,
+			    const struct fixture *fixture, enum bgp_cfg_result want,
+			    const char *texts)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	enum bgp_cfg_result ret;
+
+	rules_begin(name);
+	process_begin(fixture, flags);
+	if (disabled)
+		ret = bgp_process_gr_disabled_set_check(&out);
+	else
+		ret = bgp_process_gr_restarter_set_check(&out);
+	process_end();
+	rules_due("the result", ret, want);
+	texts_due(&out, texts);
+	rules_end();
+}
+
+static void mode_check_cases(void)
+{
+	static const struct {
+		const char *name;
+		uint32_t flags;
+		const struct fixture *fixture;
+		/* [the command sets the mode that disables] */
+		enum bgp_cfg_result want[2];
+		const char *texts[2];
+	} cases[] = {
+		{ "the process has no mode, no instance",
+		  0,
+		  &none,
+		  { BGP_CFG_OK, BGP_CFG_OK },
+		  { "", "" } },
+		{ "the process has no mode, every instance is a helper",
+		  0,
+		  &helpers,
+		  { BGP_CFG_OK, BGP_CFG_OK },
+		  { "", "" } },
+		{ "the process has no mode, the first instance restarts",
+		  0,
+		  &first,
+		  { BGP_CFG_WARNED, BGP_CFG_WARNED },
+		  { FOUND_DEFAULT_1 GR_FAILED, FOUND_DEFAULT_1 GR_FAILED } },
+		{ "the process has no mode, every instance has a mode",
+		  0,
+		  &all,
+		  { BGP_CFG_WARNED, BGP_CFG_WARNED },
+		  { FOUND_DEFAULT_1 FOUND_RED_2 FOUND_BLUE_3 GR_FAILED,
+		    FOUND_DEFAULT_1 FOUND_RED_2 FOUND_BLUE_3 GR_FAILED } },
+		/* a flag of the process that the check has no business with */
+		{ "the process has no mode but another flag, the second instance has it disabled",
+		  BM_FLAG_GRACEFUL_SHUTDOWN,
+		  &second,
+		  { BGP_CFG_WARNED, BGP_CFG_WARNED },
+		  { FOUND_RED_2 GR_FAILED, FOUND_RED_2 GR_FAILED } },
+		{ "the process restarts, every instance has a mode",
+		  BM_FLAG_GR_RESTARTER,
+		  &all,
+		  { BGP_CFG_OK, BGP_CFG_OK },
+		  { "", "" } },
+		{ "the process has it disabled, every instance has a mode",
+		  BM_FLAG_GR_DISABLED,
+		  &all,
+		  { BGP_CFG_OK, BGP_CFG_OK },
+		  { "", "" } },
+	};
+	char name[160];
+	size_t i;
+	int disabled;
+
+	for (disabled = 0; disabled < 2; disabled++)
+		for (i = 0; i < array_size(cases); i++) {
+			snprintfrr(name, sizeof(name), "%s check: %s",
+				   disabled ? "disabled mode of the process"
+					    : "restarting mode of the process",
+				   cases[i].name);
+			mode_check_case(name, disabled, cases[i].flags, cases[i].fixture,
+					cases[i].want[disabled], cases[i].texts[disabled]);
+		}
+}
+
 void instance_cfg_rules_cases_graceful(void)
 {
+	mode_rule_cases();
+	mode_check_cases();
 }

@@ -332,6 +332,7 @@ tests_bgpd_test_bgp_cfg_stored_LDFLAGS = $(AM_LDFLAGS) \
 
 # the stand-ins of test_bgp_cfg_stored_instance_graceful.c
 test_bgp_cfg_stored_wraps_instance_graceful = \
+	-Wl,--wrap=bgp_zebra_send_capabilities \
 	# end
 
 

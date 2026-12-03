@@ -22,8 +22,10 @@
 #include "prefix.h"
 #include "zclient.h"
 
+#include "memory.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_community.h"
@@ -324,6 +326,156 @@ enum bgp_cfg_result bgp_interface_l3vpn_multi_domain_switching_unset(struct inte
  * they write the state of the process and then walk every instance. The
  * forms of one instance are in bgp_instance_cfg.c.
  */
+
+/* The mode of graceful restart of the process. */
+
+enum bgp_cfg_result bgp_gr_process_mode_rule(bool in_place, bool process_has_mode,
+					     const struct bgp_gr_instance_mode *instances,
+					     size_t count, struct bgp_cfg_out *out)
+{
+	bool vrf_cfg = false;
+	size_t i;
+
+	if (in_place)
+		return BGP_CFG_OK;
+
+	/* See if GR is set per-vrf and warn user to delete */
+	if (!process_has_mode) {
+		for (i = 0; i < count; i++) {
+			if (instances[i].mode != GLOBAL_HELPER) {
+				bgp_cfg_out_add(out,
+						"%% graceful-restart configuration found in %s, mode %d\n",
+						instances[i].name, instances[i].mode);
+				vrf_cfg = true;
+			}
+		}
+	}
+
+	if (vrf_cfg) {
+		bgp_cfg_out_add(out,
+				"%%Failed: global graceful-restart not permitted with per-vrf configuration\n");
+		return BGP_CFG_WARNED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+/* The facts of the rule from the running state, for the command that sets flag. */
+static enum bgp_cfg_result bgp_process_gr_mode_set_check(uint32_t flag, struct bgp_cfg_out *out)
+{
+	struct bgp_gr_instance_mode *instances = NULL;
+	struct listnode *node;
+	struct bgp *bgp;
+	size_t count = 0;
+	enum bgp_cfg_result ret;
+
+	if (listcount(bm->bgp))
+		instances = XCALLOC(MTYPE_TMP, listcount(bm->bgp) * sizeof(*instances));
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		instances[count].name = bgp->name_pretty;
+		instances[count].mode = bgp_global_gr_mode_get(bgp);
+		count++;
+	}
+	ret = bgp_gr_process_mode_rule(!!CHECK_FLAG(bm->flags, flag),
+				       !!CHECK_FLAG(bm->flags, BM_FLAG_GR_CONFIGURED), instances,
+				       count, out);
+	XFREE(MTYPE_TMP, instances);
+	return ret;
+}
+
+enum bgp_cfg_result bgp_process_gr_restarter_set_check(struct bgp_cfg_out *out)
+{
+	return bgp_process_gr_mode_set_check(BM_FLAG_GR_RESTARTER, out);
+}
+
+enum bgp_cfg_result bgp_process_gr_disabled_set_check(struct bgp_cfg_out *out)
+{
+	return bgp_process_gr_mode_set_check(BM_FLAG_GR_DISABLED, out);
+}
+
+/*
+ * The four commands of the mode given outside an instance: on sets and
+ * the other removes, disable is the mode that disables.
+ */
+static enum bgp_cfg_result bgp_process_gr_mode_change(bool on, bool disable,
+						      struct bgp_cfg_out *out)
+{
+	struct listnode *node, *nnode;
+	struct bgp *bgp;
+	enum global_gr_command command;
+	const char *str;
+	int ret = BGP_GR_FAILURE;
+
+	if (disable) {
+		if ((on && CHECK_FLAG(bm->flags, BM_FLAG_GR_DISABLED)) ||
+		    (!on && !CHECK_FLAG(bm->flags, BM_FLAG_GR_DISABLED)))
+			return BGP_CFG_OK;
+		command = on ? GLOBAL_DISABLE_CMD : NO_GLOBAL_DISABLE_CMD;
+	} else {
+		if ((on && CHECK_FLAG(bm->flags, BM_FLAG_GR_RESTARTER)) ||
+		    (!on && !CHECK_FLAG(bm->flags, BM_FLAG_GR_RESTARTER)))
+			return BGP_CFG_OK;
+		command = on ? GLOBAL_GR_CMD : NO_GLOBAL_GR_CMD;
+	}
+
+	/* Set flag globally */
+	if (on) {
+		if (disable) {
+			UNSET_FLAG(bm->flags, BM_FLAG_GR_RESTARTER);
+			SET_FLAG(bm->flags, BM_FLAG_GR_DISABLED);
+		} else {
+			SET_FLAG(bm->flags, BM_FLAG_GR_RESTARTER);
+			UNSET_FLAG(bm->flags, BM_FLAG_GR_DISABLED);
+		}
+	} else {
+		if (disable)
+			UNSET_FLAG(bm->flags, BM_FLAG_GR_DISABLED);
+		else
+			UNSET_FLAG(bm->flags, BM_FLAG_GR_RESTARTER);
+	}
+
+	/* Initiate processing for all BGP instances. */
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
+		ret = bgp_instance_gr_mode_command(bgp, command);
+		if (ret != BGP_GR_SUCCESS)
+			bgp_cfg_out_add(out,
+					"%% Applying global graceful-restart %s config to vrf %s failed, error %d\n",
+					(disable) ? "disable" : "",
+					bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT ? "Default"
+										    : bgp->name,
+					ret);
+	}
+
+	bgp_cfg_out_add(out,
+			"Graceful restart configuration changed, reset all peers to take effect\n");
+
+	/* the code of the last instance ends the command, as in the classic CLI */
+	str = bgp_cfg_error_text(ret);
+	if (!str)
+		return BGP_CFG_OK;
+	bgp_cfg_out_add(out, "%% %s\n", str);
+	return BGP_CFG_STORED_REFUSED;
+}
+
+enum bgp_cfg_result bgp_process_gr_restarter_set(struct bgp_cfg_out *out)
+{
+	return bgp_process_gr_mode_change(true, false, out);
+}
+
+enum bgp_cfg_result bgp_process_gr_restarter_unset(struct bgp_cfg_out *out)
+{
+	return bgp_process_gr_mode_change(false, false, out);
+}
+
+enum bgp_cfg_result bgp_process_gr_disabled_set(struct bgp_cfg_out *out)
+{
+	return bgp_process_gr_mode_change(true, true, out);
+}
+
+enum bgp_cfg_result bgp_process_gr_disabled_unset(struct bgp_cfg_out *out)
+{
+	return bgp_process_gr_mode_change(false, true, out);
+}
 
 /* A time or a flag of graceful restart: the process, then every instance. */
 

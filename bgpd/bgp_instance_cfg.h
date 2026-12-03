@@ -152,6 +152,66 @@ extern enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp);
  * bgp_process_cfg.h.
  */
 
+/* CLI: bgp graceful-restart */
+/* CLI: no bgp graceful-restart */
+/* CLI: bgp graceful-restart-disable */
+/* CLI: no bgp graceful-restart-disable */
+/*
+ * The mode of graceful restart of an instance: helper (no command),
+ * restarting (`bgp graceful-restart`) or disabled (`bgp
+ * graceful-restart-disable`).
+ *
+ * bgp_instance_gr_mode_command() is the step that the four setters below
+ * share with their forms outside an instance (bgp_process_cfg.h). It is no
+ * setter of the API: it returns the code of bgpd's own functions (enum
+ * bgp_create_error_code), because the walk outside an instance prints
+ * that number for an instance. In this order:
+ * - where the startup timer of the instance is scheduled, the mark that
+ *   the deferral of the path selection was evaluated is cleared, whatever
+ *   follows,
+ * - bgp_gr_update_all() with the command. Its answer is the code. With
+ *   BGP_GR_SUCCESS the instance has another mode than before. With
+ *   BGP_GR_NO_OPERATION (the command has nothing to do in the mode in
+ *   place) and with BGP_ERR_GR_OPERATION_FAILED (the mode in place is
+ *   none) the mode is the one that was in place,
+ * - whatever that answer: when a peer of the instance has
+ *   PEER_FLAG_GRACEFUL_RESTART and zebra was last told that BGP does not
+ *   restart gracefully here, or when no peer has it and zebra was told
+ *   that it does, bgp_zebra_send_capabilities() with the other. When that
+ *   call answers a failure, the code is BGP_ERR_INVALID_VALUE, whatever it
+ *   was.
+ */
+extern int bgp_instance_gr_mode_command(struct bgp *bgp, enum global_gr_command command);
+
+/*
+ * The four setters take the step with their command. When its code is
+ * BGP_GR_SUCCESS they add the note "Graceful restart configuration
+ * changed, reset all peers to take effect", and two of them call more:
+ * - the removal of the restarting mode looks at zebra a second time, in
+ *   front of the note: the rule and the call of the step, and a failure
+ *   makes the code BGP_ERR_INVALID_VALUE,
+ * - the mode that disables, behind the note, calls bgp_capability_send()
+ *   twice for every peer of the instance in the order of its list, a peer
+ *   with a mode of its own included: the withdrawal of the graceful
+ *   restart capability and of the long-lived one, in IPv4 unicast.
+ *
+ * Results, from the code at the end:
+ * - BGP_GR_SUCCESS and BGP_GR_NO_OPERATION: BGP_CFG_OK. Only the first
+ *   comes with the note.
+ * - BGP_ERR_GR_OPERATION_FAILED: BGP_CFG_REFUSED with its text.
+ * - BGP_ERR_INVALID_VALUE: BGP_CFG_STORED_REFUSED with its text. A message
+ *   to zebra was tried and answered a failure. The mode is what the step
+ *   left: another one than before, or the one that was in place. A second
+ *   call tries the message again when it is still due.
+ * The mark of the deferral is no configuration. It can be cleared with
+ * every result.
+ */
+extern enum bgp_cfg_result bgp_instance_gr_restarter_set(struct bgp *bgp, struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_instance_gr_restarter_unset(struct bgp *bgp,
+							   struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_instance_gr_disabled_set(struct bgp *bgp, struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_instance_gr_disabled_unset(struct bgp *bgp, struct bgp_cfg_out *out);
+
 /* CLI: bgp graceful-restart stalepath-time (1-4095) */
 /* CLI: no bgp graceful-restart stalepath-time [(1-4095)] */
 /* The removal stores BGP_DEFAULT_STALEPATH_TIME. Its number is not looked at. */

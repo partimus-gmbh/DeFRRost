@@ -167,6 +167,69 @@ extern enum bgp_cfg_result bgp_interface_l3vpn_multi_domain_switching_unset(stru
  * forms of one instance are in bgp_instance_cfg.h.
  */
 
+/* CLI: bgp graceful-restart */
+/* CLI: no bgp graceful-restart */
+/* CLI: bgp graceful-restart-disable */
+/* CLI: no bgp graceful-restart-disable */
+/*
+ * The mode of graceful restart of the process: none, restarting or
+ * disabled. An instance that is made later starts in it.
+ */
+
+/* What the rule below needs to know about one instance. */
+struct bgp_gr_instance_mode {
+	/* the name of the instance as the classic CLI prints it (name_pretty) */
+	const char *name;
+	enum global_mode mode;
+};
+
+/*
+ * Rule: the process takes a mode only while no instance has one of its
+ * own.
+ * in_place: the flag of the process is as the command wants it. Accepted
+ * before anything else: the command then does nothing.
+ * process_has_mode: the process has one of the two modes. The instances
+ * are not looked at then.
+ * instances, count: every instance of the process in the order of its
+ * list. Each one whose mode is not GLOBAL_HELPER adds a line, and one such
+ * instance refuses the command with a closing line.
+ */
+extern enum bgp_cfg_result bgp_gr_process_mode_rule(bool in_place, bool process_has_mode,
+						    const struct bgp_gr_instance_mode *instances,
+						    size_t count, struct bgp_cfg_out *out);
+/*
+ * The two commands that set a mode. A removal has no check: it either
+ * finds its flag clear and does nothing, or the process has a mode.
+ */
+extern enum bgp_cfg_result bgp_process_gr_restarter_set_check(struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_process_gr_disabled_set_check(struct bgp_cfg_out *out);
+
+/*
+ * Nothing happens and the result is BGP_CFG_OK while the flag of the
+ * process is as the command wants it. Else, in this order: the flags of
+ * the process are written (a mode that is set clears the other one). Every
+ * instance, in the order of the list of the process, takes the step
+ * bgp_instance_gr_mode_command() (bgp_instance_cfg.h) with the command of
+ * its form of one instance. An instance whose code is not BGP_GR_SUCCESS
+ * adds a line with that code, also for BGP_GR_NO_OPERATION, and the walk
+ * goes on. Then the note "Graceful restart configuration changed, reset
+ * all peers to take effect" is added, whatever the instances answered.
+ * The code of the LAST instance of the list decides the end:
+ * - a code that has no text, and no instance at all: BGP_CFG_OK, whatever
+ *   lines the walk added,
+ * - a code that has one (BGP_ERR_INVALID_VALUE: the message to zebra
+ *   about the last instance failed. BGP_ERR_GR_OPERATION_FAILED: its mode
+ *   was none): that text and BGP_CFG_STORED_REFUSED. The flags of the
+ *   process are written and every instance took the step. A second call
+ *   finds the flag in place and does nothing.
+ * What the forms of one instance call behind their step (a second look at
+ * zebra, the capability messages) is not called here.
+ */
+extern enum bgp_cfg_result bgp_process_gr_restarter_set(struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_process_gr_restarter_unset(struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_process_gr_disabled_set(struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_process_gr_disabled_unset(struct bgp_cfg_out *out);
+
 /* CLI: bgp graceful-restart stalepath-time (1-4095) */
 /* CLI: no bgp graceful-restart stalepath-time [(1-4095)] */
 /* CLI: bgp graceful-restart select-defer-time (0-3600) */
