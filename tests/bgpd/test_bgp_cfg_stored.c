@@ -4,9 +4,10 @@
  */
 
 /*
- * The two setters of bgpd's configuration API that go through their local
- * change and then say that what comes after it did not happen: the result
- * they return, which the classic CLI cannot tell from a refusal (the same
+ * The setters of bgpd's configuration API that go through their local
+ * change and then report that a later step failed or was refused (the two
+ * forms of the timer, the removal of the per-VRF SID): the result they
+ * return, which the classic CLI cannot tell from a refusal (the same
  * command code), and the state they leave.
  *
  * The setters are called on an instance that is nothing but a zeroed

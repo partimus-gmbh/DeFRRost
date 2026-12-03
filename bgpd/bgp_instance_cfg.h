@@ -109,10 +109,11 @@ extern enum bgp_cfg_result bgp_instance_fast_convergence_unset(struct bgp *bgp);
 /* CLI: bgp graceful-restart rib-stale-time (1-3600) */
 /* CLI: no bgp graceful-restart rib-stale-time [(1-3600)] */
 /*
- * Both return BGP_CFG_STORED_WARNED when the message of the timer to zebra
- * reported a failure. The timer (the default for the removal) is stored by
- * then and stays. The message was tried: the result does not say what
- * zebra holds.
+ * Both return BGP_CFG_STORED_WARNED when telling zebra the timer reported
+ * a failure, which can happen before anything is sent. The timer (the
+ * default for the removal) is stored by then and stays. The result does not
+ * say what zebra holds. A second call stores the timer again and tells
+ * zebra again.
  */
 extern enum bgp_cfg_result bgp_instance_gr_rib_stale_time_set(struct bgp *bgp, uint32_t stale_time);
 extern enum bgp_cfg_result bgp_instance_gr_rib_stale_time_unset(struct bgp *bgp);

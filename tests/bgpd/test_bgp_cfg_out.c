@@ -118,7 +118,7 @@ int main(int argc, char **argv)
 	result("stored, then refused", printed(vty, &out, BGP_CFG_STORED_REFUSED,
 					       CMD_WARNING_CONFIG_FAILED, "Remove it first\n"));
 
-	/* A handler of a silent setter has no output: nothing is printed. */
+	/* A handler on whose path nothing can add a text has no output: nothing is printed. */
 	result("no output, accepted",
 	       bgp_cfg_vty_result(vty, BGP_CFG_OK, NULL) == CMD_SUCCESS && nothing(vty));
 	result("no output, refused",

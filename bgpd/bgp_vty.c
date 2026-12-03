@@ -10678,8 +10678,9 @@ static void bgp_cfg_vty_out(struct vty *vty, struct bgp_cfg_out *out)
 /*
  * What a check or a setter of the configuration API said, for the vty: its
  * text and the command result the classic CLI gave for it. The last call
- * of a handler: it ends out, the handler's output. A handler of a setter
- * that has nothing to say has no output and passes NULL.
+ * of a handler: it ends out, the handler's output. A handler on whose
+ * whole path nothing can add a text (no check, no rule, no setter with an
+ * output) has no output and passes NULL.
  */
 int bgp_cfg_vty_result(struct vty *vty, enum bgp_cfg_result ret, struct bgp_cfg_out *out)
 {

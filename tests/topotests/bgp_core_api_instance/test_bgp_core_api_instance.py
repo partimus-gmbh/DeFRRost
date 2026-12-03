@@ -18,8 +18,8 @@ recorded table of the same name under vty_rows/, taken from the code
 before the commands were touched (pytest option --vty-record) and never
 written by a comparing run.
 
-Every table starts from the configuration r1 starts with: both instances
-are made anew before its first row (instance_tables.py), so no table
+Every table of this module starts from the configuration r1 starts with:
+both instances are made anew before its first row (instance_tables.py), so no table
 depends on the one before it: test_tables_start_alike checks that the
 recorded starts are one. Within a table the commands repeat on what the
 rows before left.
@@ -29,7 +29,10 @@ and outside an instance where it is installed there too: it then has no
 instance to work on and says so. Each instance has a neighbor, so a
 command that walks the peers has one to walk. A table sees no session
 reset, no best path run and no message to zebra: the probe of the calls
-(tests/bgpd/test_bgp_instance_cli.c) counts those.
+(tests/bgpd/test_bgp_instance_cli.c) counts the calls of those functions.
+The two tables without zebra are one scenario in a module of its own
+(test_rib_stale_time_no_zebra.py): they run one after the other on a
+router whose zebra is gone, and cannot be selected one by one.
 """
 
 import os

@@ -36,8 +36,9 @@
  * asked after the local change refused to go on. Which step that is, what
  * is known about it and what a second call does is said at the setter.
  *
- * No value is a changed bit. None says that the call changed something,
- * and only a refusal says that it changed nothing.
+ * No value is a changed bit. None says that the call changed something.
+ * Of the results of a setter, only a refusal says that the configuration
+ * of BGP is as it was.
  */
 enum bgp_cfg_result {
 	BGP_CFG_OK = 0,
