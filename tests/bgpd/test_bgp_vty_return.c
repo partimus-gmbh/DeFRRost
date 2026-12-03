@@ -83,6 +83,34 @@ static const char *due(int code, char *answer, size_t size)
 	return answer;
 }
 
+/* text on one line: a line feed shows as a backslash and an n. */
+static const char *shown(const char *text, char *line, size_t size)
+{
+	size_t n = 0;
+
+	for (; *text && n + 3 < size; text++) {
+		if (*text == '\n') {
+			line[n++] = '\\';
+			line[n++] = 'n';
+		} else {
+			line[n++] = *text;
+		}
+	}
+	line[n] = '\0';
+	return line;
+}
+
+/* A case's line, and what was found under it when the case failed. */
+static void found(bool ok, int result, const char *got, const char *want)
+{
+	char got_line[400], want_line[400];
+
+	if (!ok)
+		printf("  result %d and '%s' where '%s' was due\n", result,
+		       shown(got, got_line, sizeof(got_line)),
+		       shown(want, want_line, sizeof(want_line)));
+}
+
 static void result(const char *what, int code, bool ok)
 {
 	printf("%s %d: %s\n", what, code, ok ? "OK" : "failed");
@@ -96,6 +124,7 @@ int main(int argc, char **argv)
 	char want[200];
 	char *got;
 	int code, cmd;
+	bool ok;
 
 	/* the vty keeps the bytes as they are given and writes them nowhere */
 	vty->type = VTY_FILE;
@@ -106,11 +135,10 @@ int main(int argc, char **argv)
 		cmd = bgp_vty_return(vty, code);
 		got = buffer_getstr(vty->obuf);
 		buffer_reset(vty->obuf);
-		if (strcmp(got, want) || cmd != (want[0] ? CMD_WARNING_CONFIG_FAILED : CMD_SUCCESS))
-			printf("  result %d and '%s' where '%s' was due\n", cmd, got, want);
-		result("code", code,
-		       !strcmp(got, want) &&
-			       cmd == (want[0] ? CMD_WARNING_CONFIG_FAILED : CMD_SUCCESS));
+		ok = !strcmp(got, want) &&
+		     cmd == (want[0] ? CMD_WARNING_CONFIG_FAILED : CMD_SUCCESS);
+		result("code", code, ok);
+		found(ok, cmd, got, want);
 		XFREE(MTYPE_TMP, got);
 	}
 
@@ -119,14 +147,12 @@ int main(int argc, char **argv)
 		struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 		enum bgp_cfg_result ret = bgp_cfg_error_result(code, &out);
 		const char *text = out.first ? out.first->text : "";
-		bool ok;
 
 		due(code, want, sizeof(want));
 		ok = !strcmp(text, want) && (!out.first || !out.first->next) &&
 		     !!out.first == !!want[0] && ret == (want[0] ? BGP_CFG_REFUSED : BGP_CFG_OK);
-		if (!ok)
-			printf("  result %d and '%s' where '%s' was due\n", ret, text, want);
 		result("without a vty, code", code, ok);
+		found(ok, ret, text, want);
 		bgp_cfg_out_fini(&out);
 	}
 
