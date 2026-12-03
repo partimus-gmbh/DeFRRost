@@ -2963,21 +2963,17 @@ DEFUN (bgp_timers,
 	int idx_number_2 = 3;
 	unsigned long keepalive = 0;
 	unsigned long holdtime = 0;
+	enum bgp_cfg_result ret;
 
 	keepalive = strtoul(argv[idx_number]->arg, NULL, 10);
 	holdtime = strtoul(argv[idx_number_2]->arg, NULL, 10);
 
-	/* Holdtime value check. */
-	if (holdtime < 3 && holdtime != 0) {
-		vty_out(vty,
-			"%% hold time value must be either 0 or greater than 3\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
+	ret = bgp_timers_set_rule(holdtime, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_instance_timers_set(bgp, keepalive, holdtime, DFLT_BGP_CONNECT_RETRY,
+					      &out);
 
-	bgp_timers_set(&out, bgp, keepalive, holdtime, DFLT_BGP_CONNECT_RETRY,
-		       BGP_DEFAULT_DELAYOPEN);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFUN (no_bgp_timers,
@@ -2991,11 +2987,12 @@ DEFUN (no_bgp_timers,
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 
-	bgp_timers_set(&out, bgp, DFLT_BGP_KEEPALIVE, DFLT_BGP_HOLDTIME, DFLT_BGP_CONNECT_RETRY,
-		       BGP_DEFAULT_DELAYOPEN);
+	ret = bgp_instance_timers_unset(bgp, DFLT_BGP_KEEPALIVE, DFLT_BGP_HOLDTIME,
+					DFLT_BGP_CONNECT_RETRY, &out);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 /* BGP minimum holdtime.  */

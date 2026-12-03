@@ -517,4 +517,34 @@ extern enum bgp_cfg_result bgp_instance_rr_allow_outbound_policy_set(struct bgp 
 extern enum bgp_cfg_result bgp_instance_rr_allow_outbound_policy_unset(struct bgp *bgp,
 								       struct bgp_cfg_out *out);
 
+/* CLI: timers bgp (0-65535) (0-65535) */
+/*
+ * Rule: a holdtime is 0 or at least 3 seconds. The text says "greater
+ * than 3", and 3 is taken. The rule asks nothing of the running state, so
+ * the classic command asks it without an adapter.
+ */
+extern enum bgp_cfg_result bgp_timers_set_rule(uint32_t holdtime, struct bgp_cfg_out *out);
+/*
+ * keepalive and holdtime in seconds. connect_retry: the connect retry
+ * time the instance gets with them, for the classic command the default
+ * of the profile. Calls bgp_timers_set() with these and with
+ * BGP_DEFAULT_DELAYOPEN. That function adds a text to out when the
+ * keepalive is above a third of the holdtime: a note of an accepted
+ * command.
+ */
+extern enum bgp_cfg_result bgp_instance_timers_set(struct bgp *bgp, uint32_t keepalive,
+						   uint32_t holdtime, uint32_t connect_retry,
+						   struct bgp_cfg_out *out);
+
+/* CLI: no timers bgp [(0-65535) (0-65535)] */
+/*
+ * keepalive, holdtime and connect_retry: the defaults of the profile,
+ * which the caller has (bgp_vty.h defines them for each file that includes
+ * it, and this file does not). The numbers of the command are not looked
+ * at. Calls bgp_timers_set() as the set form does, and no rule is asked.
+ */
+extern enum bgp_cfg_result bgp_instance_timers_unset(struct bgp *bgp, uint32_t keepalive,
+						     uint32_t holdtime, uint32_t connect_retry,
+						     struct bgp_cfg_out *out);
+
 #endif /* _FRR_BGP_INSTANCE_CFG_H */

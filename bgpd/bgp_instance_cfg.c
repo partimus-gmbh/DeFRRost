@@ -1052,3 +1052,31 @@ enum bgp_cfg_result bgp_instance_rr_allow_outbound_policy_unset(struct bgp *bgp,
 
 	return BGP_CFG_OK;
 }
+
+enum bgp_cfg_result bgp_timers_set_rule(uint32_t holdtime, struct bgp_cfg_out *out)
+{
+	/* Holdtime value check. */
+	if (holdtime < 3 && holdtime != 0) {
+		bgp_cfg_out_add(out, "%% hold time value must be either 0 or greater than 3\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_timers_set(struct bgp *bgp, uint32_t keepalive, uint32_t holdtime,
+					    uint32_t connect_retry, struct bgp_cfg_out *out)
+{
+	bgp_timers_set(out, bgp, keepalive, holdtime, connect_retry, BGP_DEFAULT_DELAYOPEN);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_timers_unset(struct bgp *bgp, uint32_t keepalive,
+					      uint32_t holdtime, uint32_t connect_retry,
+					      struct bgp_cfg_out *out)
+{
+	bgp_timers_set(out, bgp, keepalive, holdtime, connect_retry, BGP_DEFAULT_DELAYOPEN);
+
+	return BGP_CFG_OK;
+}
