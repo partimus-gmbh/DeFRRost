@@ -8,7 +8,8 @@
  * functions (bgp_vty_return()): the text and the command result for every
  * number from CODE_FIRST to CODE_LAST, the codes, the gaps between them
  * and the numbers beyond them. The texts are typed here from the function
- * as it was before any of it moved.
+ * as it was before any of it moved. And the same for the form without a
+ * vty (bgp_cfg_error_result()), which gives the text to an output.
  */
 
 #include <zebra.h>
@@ -21,6 +22,7 @@
 #include "vty.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_cfg.h"
 #include "bgpd/bgp_vty.h"
 
 /* Satisfy link requirements from including bgpd.h */
@@ -110,6 +112,22 @@ int main(int argc, char **argv)
 		       !strcmp(got, want) &&
 			       cmd == (want[0] ? CMD_WARNING_CONFIG_FAILED : CMD_SUCCESS));
 		XFREE(MTYPE_TMP, got);
+	}
+
+	/* the form without a vty: the same text as one chunk, and a refusal */
+	for (code = CODE_FIRST; code <= CODE_LAST; code++) {
+		struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+		enum bgp_cfg_result ret = bgp_cfg_error_result(code, &out);
+		const char *text = out.first ? out.first->text : "";
+		bool ok;
+
+		due(code, want, sizeof(want));
+		ok = !strcmp(text, want) && (!out.first || !out.first->next) &&
+		     !!out.first == !!want[0] && ret == (want[0] ? BGP_CFG_REFUSED : BGP_CFG_OK);
+		if (!ok)
+			printf("  result %d and '%s' where '%s' was due\n", ret, text, want);
+		result("without a vty, code", code, ok);
+		bgp_cfg_out_fini(&out);
 	}
 
 	vty_close(vty);

@@ -105,4 +105,19 @@ extern void bgp_cfg_out_fini(struct bgp_cfg_out *out);
  */
 extern void bgp_cfg_out_add(struct bgp_cfg_out *out, const char *fmt, ...) PRINTFRR(2, 3);
 
+/*
+ * A result code of bgpd's own configuration functions (enum
+ * bgp_create_error_code of bgpd.h, as peer_flag_set() or bgp_gr_update_all()
+ * return it) for a caller of this API. A code that the classic CLI has a
+ * text for gives that text to out ("% <text>" and a newline) and
+ * BGP_CFG_REFUSED. Every other number gives no text and BGP_CFG_OK: the
+ * codes of a success, BGP_GR_NO_OPERATION, and a number that is no code.
+ *
+ * The result is what the classic CLI answers for the code. Whether the
+ * function that returned the code left the configuration as it was is
+ * that function's to say: a setter that hands on a code from a function
+ * that stores before it fails returns BGP_CFG_STORED_REFUSED.
+ */
+extern enum bgp_cfg_result bgp_cfg_error_result(int code, struct bgp_cfg_out *out);
+
 #endif /* _FRR_BGP_CFG_H */
