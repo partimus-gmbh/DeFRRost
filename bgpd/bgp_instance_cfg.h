@@ -333,6 +333,22 @@ extern enum bgp_cfg_result bgp_instance_router_id_unset(struct bgp *bgp);
  * knobs, default capabilities, import-check and shutdown.
  */
 
+/* CLI: bgp shutdown message MSG... */
+/*
+ * len: the bytes of the message, which is the words of the command joined
+ * by one space each. More than BGP_ADMIN_SHUTDOWN_MSG_LEN of them are
+ * refused with a text.
+ */
+extern enum bgp_cfg_result bgp_shutdown_message_rule(size_t len, struct bgp_cfg_out *out);
+/* msg: the message, NULL: none. The check reads no instance. */
+extern enum bgp_cfg_result bgp_instance_shutdown_message_set_check(const char *msg,
+								   struct bgp_cfg_out *out);
+/*
+ * Calls bgp_shutdown_enable() for the instance with the message (NULL:
+ * none) and with a notification. The message stays the caller's.
+ */
+extern enum bgp_cfg_result bgp_instance_shutdown_message_set(struct bgp *bgp, const char *msg);
+
 /* CLI: [no$no] bgp hard-administrative-reset */
 extern enum bgp_cfg_result bgp_instance_hard_admin_reset_set(struct bgp *bgp);
 extern enum bgp_cfg_result bgp_instance_hard_admin_reset_unset(struct bgp *bgp);

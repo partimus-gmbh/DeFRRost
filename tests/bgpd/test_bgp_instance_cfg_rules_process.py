@@ -5,7 +5,16 @@
 import frrtest
 
 
-# The cases that test_bgp_instance_cfg_rules_process.c adds to the program. None
-# yet.
+# The cases that test_bgp_instance_cfg_rules_process.c adds to the program, in
+# the order the program prints them.
 class TestBgpInstanceCfgRulesProcess(frrtest.TestMultiOut):
     program = "./test_bgp_instance_cfg_rules"
+
+
+MESSAGES = [0, 1, 255, 256, 300]
+
+for length in MESSAGES:
+    TestBgpInstanceCfgRulesProcess.okfail("shutdown message rule: %d bytes" % length)
+TestBgpInstanceCfgRulesProcess.okfail("shutdown message check: no message")
+for length in MESSAGES:
+    TestBgpInstanceCfgRulesProcess.okfail("shutdown message check: %d bytes" % length)

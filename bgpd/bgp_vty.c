@@ -5170,23 +5170,20 @@ DEFPY(bgp_shutdown_msg, bgp_shutdown_msg_cmd, "bgp shutdown message MSG...",
       "Shutdown message\n")
 {
 	char *msgstr = NULL;
+	enum bgp_cfg_result ret;
 
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 
 	if (argc > 3)
 		msgstr = argv_concat(argv, argc, 3);
 
-	if (msgstr && strlen(msgstr) > BGP_ADMIN_SHUTDOWN_MSG_LEN) {
-		vty_out(vty, "%% Shutdown message size exceeded %d\n",
-			BGP_ADMIN_SHUTDOWN_MSG_LEN);
-		XFREE(MTYPE_TMP, msgstr);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	bgp_shutdown_enable(bgp, msgstr, true);
+	ret = bgp_instance_shutdown_message_set_check(msgstr, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_instance_shutdown_message_set(bgp, msgstr);
 	XFREE(MTYPE_TMP, msgstr);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFPY(bgp_shutdown, bgp_shutdown_cmd, "bgp shutdown",

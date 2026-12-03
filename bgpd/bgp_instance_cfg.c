@@ -680,6 +680,32 @@ enum bgp_cfg_result bgp_instance_router_id_unset(struct bgp *bgp)
  * knobs, default capabilities, import-check and shutdown.
  */
 
+/* The shutdown of an instance with a message. */
+
+enum bgp_cfg_result bgp_shutdown_message_rule(size_t len, struct bgp_cfg_out *out)
+{
+	if (len > BGP_ADMIN_SHUTDOWN_MSG_LEN) {
+		bgp_cfg_out_add(out, "%% Shutdown message size exceeded %d\n",
+				BGP_ADMIN_SHUTDOWN_MSG_LEN);
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_shutdown_message_set_check(const char *msg,
+							    struct bgp_cfg_out *out)
+{
+	return bgp_shutdown_message_rule(msg ? strlen(msg) : 0, out);
+}
+
+enum bgp_cfg_result bgp_instance_shutdown_message_set(struct bgp *bgp, const char *msg)
+{
+	bgp_shutdown_enable(bgp, msg, true);
+
+	return BGP_CFG_OK;
+}
+
 /* A flag or a field of the instance, nothing else. */
 
 enum bgp_cfg_result bgp_instance_hard_admin_reset_set(struct bgp *bgp)
