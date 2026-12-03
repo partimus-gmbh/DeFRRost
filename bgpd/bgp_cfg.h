@@ -67,14 +67,29 @@ enum bgp_cfg_result {
  *
  * BGP_CFG_OUT_INIT keeps the texts, as an ordered list of chunks that
  * grows. The caller shows the chunks in order when the call is over and
- * ends the output with bgp_cfg_out_fini(). An output that got no chunk
- * says nothing, there is no text left from an earlier call in it.
+ * ends the output with bgp_cfg_out_fini(). A new output and one that was
+ * ended hold no chunk. A call that adds nothing leaves the chunks of
+ * earlier calls in place, so a caller that asks one output more than once
+ * ends it in between or reads all of it at the end. This is the output
+ * for a caller that wants the result before it shows any text.
  *
  * BGP_CFG_OUT_TO(tell, arg) hands every text to tell() when it is added
  * and keeps none: the texts of a walk arrive while the walk goes on, and
- * the memory in use does not grow with their number. The classic CLI has
- * such an output (BGP_CFG_VTY_OUT), because its commands print a text
- * when they find its cause and whatever they print later comes behind it.
+ * the output itself holds no memory that grows with their number (what
+ * tell() does with a text is tell()'s). The classic CLI has such an output
+ * (BGP_CFG_VTY_OUT), because its commands print a text when they find its
+ * cause.
+ *
+ * What tell() has to keep to, because it runs INSIDE the check or the
+ * setter, before that returns, also inside a walk over peers or instances:
+ * - It changes no configuration of BGP and calls no check and no setter
+ *   of this API. A check changes nothing by itself, and with such an
+ *   output the caller's function runs during the check: that it changes
+ *   nothing is the caller's part of that promise.
+ * - The text is the output's and is gone when tell() returns. tell() copies
+ *   what it wants to keep.
+ * - bgp_cfg_out_fini() does not end the handing on: the output keeps its
+ *   function and argument and can be used again.
  */
 struct bgp_cfg_out_chunk {
 	struct bgp_cfg_out_chunk *next;
