@@ -110,4 +110,15 @@ extern enum bgp_cfg_result bgp_instance_gr_rib_stale_time_unset(struct bgp *bgp)
 /* The best path run happens only when the flag was not set. */
 extern enum bgp_cfg_result bgp_instance_deterministic_med_set(struct bgp *bgp);
 
+/* CLI: bgp reject-as-sets */
+/*
+ * Both forms walk every peer of the instance and notify a session in
+ * OpenSent, OpenConfirm or Established of a configuration change, also
+ * when the value is the one already set.
+ */
+extern enum bgp_cfg_result bgp_instance_reject_as_sets_set(struct bgp *bgp);
+
+/* CLI: no bgp reject-as-sets */
+extern enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp);
+
 #endif /* _FRR_BGP_INSTANCE_CFG_H */

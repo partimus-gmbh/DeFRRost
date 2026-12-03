@@ -12,6 +12,8 @@
 
 #include <zebra.h>
 
+#include "linklist.h"
+
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_route.h"
@@ -213,6 +215,42 @@ enum bgp_cfg_result bgp_instance_deterministic_med_set(struct bgp *bgp)
 	if (!CHECK_FLAG(bgp->flags, BGP_FLAG_DETERMINISTIC_MED)) {
 		SET_FLAG(bgp->flags, BGP_FLAG_DETERMINISTIC_MED);
 		bgp_recalculate_all_bestpaths(bgp);
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_reject_as_sets_set(struct bgp *bgp)
+{
+	struct listnode *node, *nnode;
+	struct peer *peer;
+
+	bgp->reject_as_sets = true;
+
+	/* Reset existing BGP sessions to reject routes
+	 * with aspath containing AS_SET or AS_CONFED_SET.
+	 */
+	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
+		peer_set_last_reset(peer, PEER_DOWN_AS_SETS_REJECT);
+		peer_notify_config_change(peer->connection);
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp)
+{
+	struct listnode *node, *nnode;
+	struct peer *peer;
+
+	bgp->reject_as_sets = false;
+
+	/* Reset existing BGP sessions to reject routes
+	 * with aspath containing AS_SET or AS_CONFED_SET.
+	 */
+	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
+		peer_set_last_reset(peer, PEER_DOWN_AS_SETS_REJECT);
+		peer_notify_config_change(peer->connection);
 	}
 
 	return BGP_CFG_OK;
