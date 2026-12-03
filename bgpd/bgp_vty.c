@@ -2076,15 +2076,9 @@ DEFPY (bgp_norib,
        BGP_STR
        "Disable BGP route installation to RIB (Zebra)\n")
 {
-	if (bgp_option_check(BGP_OPT_NO_FIB)) {
-		vty_out(vty,
-			"%% No-RIB option is already set, nothing to do here.\n");
-		return CMD_SUCCESS;
-	}
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 
-	bgp_option_norib_set_runtime();
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_process_no_rib_set(&out), &out);
 }
 
 DEFPY (no_bgp_norib,
@@ -2094,15 +2088,9 @@ DEFPY (no_bgp_norib,
        BGP_STR
        "Disable BGP route installation to RIB (Zebra)\n")
 {
-	if (!bgp_option_check(BGP_OPT_NO_FIB)) {
-		vty_out(vty,
-			"%% No-RIB option is not set, nothing to do here.\n");
-		return CMD_SUCCESS;
-	}
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 
-	bgp_option_norib_unset_runtime();
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_process_no_rib_unset(&out), &out);
 }
 
 DEFPY (no_bgp_send_extra_data,
@@ -2446,15 +2434,7 @@ DEFPY(bgp_global_advertisement_delay, bgp_global_advertisement_delay_cmd,
       "Hold route advertisements to peers for configured seconds after first peer establishes\n"
       "Delay in seconds\n")
 {
-	struct listnode *node, *nnode;
-	struct bgp *bgp;
-
-	bm->v_advertisement_delay = delay;
-
-	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
-		bgp->v_advertisement_delay = bm->v_advertisement_delay;
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_process_advertisement_delay_set(delay), NULL);
 }
 
 /* Global advertisement-delay deconfiguration */
@@ -2464,29 +2444,7 @@ DEFPY(no_bgp_global_advertisement_delay, no_bgp_global_advertisement_delay_cmd,
       "Hold route advertisements to peers for configured seconds after first peer establishes\n"
       "Delay in seconds\n")
 {
-	struct listnode *node, *nnode;
-	struct bgp *bgp;
-
-	bm->v_advertisement_delay = BGP_ADVERTISEMENT_DELAY_DEFAULT;
-
-	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
-		bgp->v_advertisement_delay = BGP_ADVERTISEMENT_DELAY_DEFAULT;
-		if (bgp->advertisement_delay_started && !bgp->advertisement_delay_over) {
-			event_cancel(&bgp->t_advertisement_delay);
-			bgp->advertisement_delay_started = 0;
-			bgp->advertisement_delay_over = 0;
-			if (!bgp_update_delay_active(bgp) && !bgp->main_zebra_update_hold) {
-				bgp->main_peers_update_hold = 0;
-				bgp_start_routeadv(bgp);
-			}
-		} else {
-			event_cancel(&bgp->t_advertisement_delay);
-			bgp->advertisement_delay_started = 0;
-			bgp->advertisement_delay_over = 0;
-		}
-	}
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_process_advertisement_delay_unset(), NULL);
 }
 
 /* Per-instance advertisement-delay configuration */

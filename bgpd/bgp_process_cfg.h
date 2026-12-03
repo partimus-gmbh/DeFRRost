@@ -100,6 +100,40 @@ extern enum bgp_cfg_result bgp_process_community_alias_set(const char *community
 extern enum bgp_cfg_result bgp_process_community_alias_unset(const char *community,
 							     const char *alias);
 
+/* CLI: bgp no-rib */
+/*
+ * While the option of no-rib is set: a text and nothing else. Else the
+ * setter calls bgp_option_norib_set_runtime(). BGP_CFG_OK either way.
+ */
+extern enum bgp_cfg_result bgp_process_no_rib_set(struct bgp_cfg_out *out);
+
+/* CLI: no bgp no-rib */
+/*
+ * While the option of no-rib is not set: a text and nothing else. Else the
+ * setter calls bgp_option_norib_unset_runtime(). BGP_CFG_OK either way.
+ */
+extern enum bgp_cfg_result bgp_process_no_rib_unset(struct bgp_cfg_out *out);
+
+/* CLI: bgp advertisement-delay (1-3600)$delay */
+/*
+ * The delay of the process, and then the same delay of every instance, in
+ * the order of the list of the process, also of an instance that has a
+ * delay of its own.
+ */
+extern enum bgp_cfg_result bgp_process_advertisement_delay_set(uint16_t delay);
+
+/* CLI: no bgp advertisement-delay [(1-3600)] */
+/*
+ * The default delay of the process, and then every instance in the order
+ * of the list of the process: its default delay, event_cancel() for its
+ * timer of the delay, and both its marks of the delay cleared. Only where
+ * the delay of the instance had started and was not over, no update delay
+ * of it runs (bgp_update_delay_active()) and zebra does not hold its
+ * updates: its hold of the updates to peers is cleared and
+ * bgp_start_routeadv() is called for it, before the next instance.
+ */
+extern enum bgp_cfg_result bgp_process_advertisement_delay_unset(void);
+
 /*
  * Graceful restart and graceful shutdown as given outside an instance:
  * they write the state of the process and then walk every instance. The

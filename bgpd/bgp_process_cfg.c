@@ -15,7 +15,9 @@
 #include "linklist.h"
 #include "vrf.h"
 
+#include "frrevent.h"
 #include "ipaddr.h"
+#include "linklist.h"
 #include "prefix.h"
 #include "zclient.h"
 
@@ -28,6 +30,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_mh.h"
+#include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_process_cfg.h"
 
 /*
@@ -174,6 +177,72 @@ enum bgp_cfg_result bgp_process_community_alias_unset(const char *community, con
 
 	bgp_ca_alias_delete(&ca);
 	bgp_ca_community_delete(&ca);
+
+	return BGP_CFG_OK;
+}
+
+/* No-rib and the advertisement delay of the process. */
+
+enum bgp_cfg_result bgp_process_no_rib_set(struct bgp_cfg_out *out)
+{
+	if (bgp_option_check(BGP_OPT_NO_FIB)) {
+		bgp_cfg_out_add(out, "%% No-RIB option is already set, nothing to do here.\n");
+		return BGP_CFG_OK;
+	}
+
+	bgp_option_norib_set_runtime();
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_process_no_rib_unset(struct bgp_cfg_out *out)
+{
+	if (!bgp_option_check(BGP_OPT_NO_FIB)) {
+		bgp_cfg_out_add(out, "%% No-RIB option is not set, nothing to do here.\n");
+		return BGP_CFG_OK;
+	}
+
+	bgp_option_norib_unset_runtime();
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_process_advertisement_delay_set(uint16_t delay)
+{
+	struct listnode *node, *nnode;
+	struct bgp *bgp;
+
+	bm->v_advertisement_delay = delay;
+
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
+		bgp->v_advertisement_delay = bm->v_advertisement_delay;
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_process_advertisement_delay_unset(void)
+{
+	struct listnode *node, *nnode;
+	struct bgp *bgp;
+
+	bm->v_advertisement_delay = BGP_ADVERTISEMENT_DELAY_DEFAULT;
+
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
+		bgp->v_advertisement_delay = BGP_ADVERTISEMENT_DELAY_DEFAULT;
+		if (bgp->advertisement_delay_started && !bgp->advertisement_delay_over) {
+			event_cancel(&bgp->t_advertisement_delay);
+			bgp->advertisement_delay_started = 0;
+			bgp->advertisement_delay_over = 0;
+			if (!bgp_update_delay_active(bgp) && !bgp->main_zebra_update_hold) {
+				bgp->main_peers_update_hold = 0;
+				bgp_start_routeadv(bgp);
+			}
+		} else {
+			event_cancel(&bgp->t_advertisement_delay);
+			bgp->advertisement_delay_started = 0;
+			bgp->advertisement_delay_over = 0;
+		}
+	}
 
 	return BGP_CFG_OK;
 }
