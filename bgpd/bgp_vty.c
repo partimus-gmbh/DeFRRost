@@ -2419,126 +2419,6 @@ DEFUN (no_bgp_maxmed_onstartup,
 	return bgp_cfg_vty_result(vty, bgp_instance_maxmed_onstartup_unset(bgp), NULL);
 }
 
-static int bgp_global_update_delay_config_vty(struct vty *vty,
-					      uint16_t update_delay,
-					      uint16_t establish_wait)
-{
-	struct listnode *node, *nnode;
-	struct bgp *bgp;
-	bool vrf_cfg = false;
-
-	/*
-	 * See if update-delay is set per-vrf and warn user to delete it
-	 * Note that we only need to check this if this is the first time
-	 * setting the global config.
-	 */
-	if (bm->v_update_delay == BGP_UPDATE_DELAY_DEFAULT) {
-		for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
-			if (bgp->v_update_delay != BGP_UPDATE_DELAY_DEFAULT) {
-				vty_out(vty,
-					"%% update-delay configuration found in vrf %s\n",
-					bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT
-						? VRF_DEFAULT_NAME
-						: bgp->name);
-				vrf_cfg = true;
-			}
-		}
-	}
-
-	if (vrf_cfg) {
-		vty_out(vty,
-			"%%Failed: global update-delay config not permitted\n");
-		return CMD_WARNING;
-	}
-
-	if (!establish_wait) { /* update-delay <delay> */
-		bm->v_update_delay = update_delay;
-		bm->v_establish_wait = bm->v_update_delay;
-	} else {
-		/* update-delay <delay> <establish-wait> */
-		if (update_delay < establish_wait) {
-			vty_out(vty,
-				"%%Failed: update-delay less than the establish-wait!\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-
-		bm->v_update_delay = update_delay;
-		bm->v_establish_wait = establish_wait;
-	}
-
-	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
-		bgp->v_update_delay = bm->v_update_delay;
-		bgp->v_establish_wait = bm->v_establish_wait;
-	}
-
-	return CMD_SUCCESS;
-}
-
-static int bgp_global_update_delay_deconfig_vty(struct vty *vty)
-{
-	struct listnode *node, *nnode;
-	struct bgp *bgp;
-
-	bm->v_update_delay = BGP_UPDATE_DELAY_DEFAULT;
-	bm->v_establish_wait = bm->v_update_delay;
-
-	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
-		bgp->v_update_delay = bm->v_update_delay;
-		bgp->v_establish_wait = bm->v_establish_wait;
-	}
-
-	return CMD_SUCCESS;
-}
-
-static int bgp_update_delay_config_vty(struct vty *vty, uint16_t update_delay,
-				       uint16_t establish_wait)
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	/* if configured globally, per-instance config is not allowed */
-	if (bm->v_update_delay) {
-		vty_out(vty,
-			"%%Failed: per-vrf update-delay config not permitted with global update-delay\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-
-	if (!establish_wait) /* update-delay <delay> */
-	{
-		bgp->v_update_delay = update_delay;
-		bgp->v_establish_wait = bgp->v_update_delay;
-		return CMD_SUCCESS;
-	}
-
-	/* update-delay <delay> <establish-wait> */
-	if (update_delay < establish_wait) {
-		vty_out(vty,
-			"%%Failed: update-delay less than the establish-wait!\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	bgp->v_update_delay = update_delay;
-	bgp->v_establish_wait = establish_wait;
-
-	return CMD_SUCCESS;
-}
-
-static int bgp_update_delay_deconfig_vty(struct vty *vty)
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	/* If configured globally, cannot remove from one bgp instance */
-	if (bm->v_update_delay) {
-		vty_out(vty,
-			"%%Failed: bgp update-delay configured globally. Delete per-vrf not permitted\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	bgp->v_update_delay = BGP_UPDATE_DELAY_DEFAULT;
-	bgp->v_establish_wait = bgp->v_update_delay;
-
-	return CMD_SUCCESS;
-}
-
 void bgp_config_write_update_delay(struct vty *vty, struct bgp *bgp)
 {
 	/* If configured globally, no need to display per-instance value */
@@ -2566,7 +2446,16 @@ DEFPY (bgp_global_update_delay,
        "Max delay in seconds\n"
        "Establish wait in seconds\n")
 {
-	return bgp_global_update_delay_config_vty(vty, delay, wait);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	/* without an establish wait the update delay is the wait too */
+	uint16_t establish_wait = wait ? wait : delay;
+	enum bgp_cfg_result ret;
+
+	ret = bgp_global_update_delay_set_check(delay, establish_wait, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_global_update_delay_set(delay, establish_wait);
+
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 /* Global update-delay deconfiguration */
@@ -2579,7 +2468,7 @@ DEFPY (no_bgp_global_update_delay,
        "Max delay in seconds\n"
        "Establish wait in seconds\n")
 {
-	return bgp_global_update_delay_deconfig_vty(vty);
+	return bgp_cfg_vty_result(vty, bgp_global_update_delay_unset(), NULL);
 }
 
 /* Update-delay configuration */
@@ -2591,7 +2480,17 @@ DEFPY (bgp_update_delay,
        "Max delay in seconds\n"
        "Establish wait in seconds\n")
 {
-	return bgp_update_delay_config_vty(vty, delay, wait);
+	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	/* without an establish wait the update delay is the wait too */
+	uint16_t establish_wait = wait ? wait : delay;
+	enum bgp_cfg_result ret;
+
+	ret = bgp_instance_update_delay_set_check(delay, establish_wait, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_instance_update_delay_set(bgp, delay, establish_wait);
+
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 /* Update-delay deconfiguration */
@@ -2603,7 +2502,15 @@ DEFPY (no_bgp_update_delay,
        "Max delay in seconds\n"
        "Establish wait in seconds\n")
 {
-	return bgp_update_delay_deconfig_vty(vty);
+	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
+
+	ret = bgp_instance_update_delay_unset_check(&out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_instance_update_delay_unset(bgp);
+
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 /* Global advertisement-delay configuration */

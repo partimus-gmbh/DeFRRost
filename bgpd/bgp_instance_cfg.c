@@ -1080,3 +1080,69 @@ enum bgp_cfg_result bgp_instance_timers_unset(struct bgp *bgp, uint32_t keepaliv
 
 	return BGP_CFG_OK;
 }
+
+enum bgp_cfg_result bgp_update_delay_wait_rule(uint16_t update_delay, uint16_t establish_wait,
+					       struct bgp_cfg_out *out)
+{
+	if (update_delay < establish_wait) {
+		bgp_cfg_out_add(out, "%%Failed: update-delay less than the establish-wait!\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_update_delay_set_rule(uint16_t global_update_delay, uint16_t update_delay,
+					      uint16_t establish_wait, struct bgp_cfg_out *out)
+{
+	/* if configured globally, per-instance config is not allowed */
+	if (global_update_delay) {
+		bgp_cfg_out_add(out,
+				"%%Failed: per-vrf update-delay config not permitted with global update-delay\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return bgp_update_delay_wait_rule(update_delay, establish_wait, out);
+}
+
+enum bgp_cfg_result bgp_instance_update_delay_set_check(uint16_t update_delay,
+							uint16_t establish_wait,
+							struct bgp_cfg_out *out)
+{
+	return bgp_update_delay_set_rule(bm->v_update_delay, update_delay, establish_wait, out);
+}
+
+enum bgp_cfg_result bgp_instance_update_delay_set(struct bgp *bgp, uint16_t update_delay,
+						  uint16_t establish_wait)
+{
+	bgp->v_update_delay = update_delay;
+	bgp->v_establish_wait = establish_wait;
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_update_delay_unset_rule(uint16_t global_update_delay,
+						struct bgp_cfg_out *out)
+{
+	/* If configured globally, cannot remove from one bgp instance */
+	if (global_update_delay) {
+		bgp_cfg_out_add(out,
+				"%%Failed: bgp update-delay configured globally. Delete per-vrf not permitted\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_update_delay_unset_check(struct bgp_cfg_out *out)
+{
+	return bgp_update_delay_unset_rule(bm->v_update_delay, out);
+}
+
+enum bgp_cfg_result bgp_instance_update_delay_unset(struct bgp *bgp)
+{
+	bgp->v_update_delay = BGP_UPDATE_DELAY_DEFAULT;
+	bgp->v_establish_wait = bgp->v_update_delay;
+
+	return BGP_CFG_OK;
+}

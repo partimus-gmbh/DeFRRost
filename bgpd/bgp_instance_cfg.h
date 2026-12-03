@@ -547,4 +547,52 @@ extern enum bgp_cfg_result bgp_instance_timers_unset(struct bgp *bgp, uint32_t k
 						     uint32_t holdtime, uint32_t connect_retry,
 						     struct bgp_cfg_out *out);
 
+/* CLI: update-delay (0-3600)$delay [(1-3600)$wait] */
+/*
+ * Everywhere below establish_wait is the wait that is stored: a caller
+ * whose command names none passes the update delay itself. The form given
+ * outside an instance is in bgp_process_cfg.h.
+ */
+/*
+ * Rule, shared with the form outside an instance: the establish wait is
+ * not longer than the update delay.
+ */
+extern enum bgp_cfg_result bgp_update_delay_wait_rule(uint16_t update_delay,
+						      uint16_t establish_wait,
+						      struct bgp_cfg_out *out);
+/*
+ * Rule: an instance takes no update delay of its own while the process has
+ * one, and that is asked before the establish wait.
+ * global_update_delay: the update delay of the process, 0 for none.
+ */
+extern enum bgp_cfg_result bgp_update_delay_set_rule(uint16_t global_update_delay,
+						     uint16_t update_delay, uint16_t establish_wait,
+						     struct bgp_cfg_out *out);
+/*
+ * The check of the classic command. It reads the update delay of the
+ * process and nothing of an instance, so it takes none.
+ */
+extern enum bgp_cfg_result bgp_instance_update_delay_set_check(uint16_t update_delay,
+							       uint16_t establish_wait,
+							       struct bgp_cfg_out *out);
+/* Stores both values. Nothing is called. */
+extern enum bgp_cfg_result bgp_instance_update_delay_set(struct bgp *bgp, uint16_t update_delay,
+							 uint16_t establish_wait);
+
+/* CLI: no update-delay [(0-3600) [(1-3600)]] */
+/*
+ * Rule: an instance gives up no update delay while the process has one,
+ * whether the instance has one of its own or not.
+ * global_update_delay: the update delay of the process, 0 for none.
+ */
+extern enum bgp_cfg_result bgp_update_delay_unset_rule(uint16_t global_update_delay,
+						       struct bgp_cfg_out *out);
+/* The check of the classic command, which reads the process as above. */
+extern enum bgp_cfg_result bgp_instance_update_delay_unset_check(struct bgp_cfg_out *out);
+/*
+ * Stores BGP_UPDATE_DELAY_DEFAULT for both values. The numbers of the
+ * command are not looked at. Nothing is called.
+ */
+extern enum bgp_cfg_result bgp_instance_update_delay_unset(struct bgp *bgp);
+
 #endif /* _FRR_BGP_INSTANCE_CFG_H */

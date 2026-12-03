@@ -12,7 +12,11 @@
 
 #include <zebra.h>
 
+#include "linklist.h"
+#include "vrf.h"
+
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_process_cfg.h"
 
 /*
@@ -30,3 +34,90 @@
  * instance: they write the state of the process and then walk every
  * instance. The forms of one instance are in bgp_instance_cfg.c.
  */
+
+enum bgp_cfg_result bgp_global_update_delay_instance_rule(uint16_t global_update_delay,
+							  uint16_t instance_update_delay,
+							  const char *vrf_name,
+							  struct bgp_cfg_out *out)
+{
+	if (global_update_delay == BGP_UPDATE_DELAY_DEFAULT &&
+	    instance_update_delay != BGP_UPDATE_DELAY_DEFAULT) {
+		bgp_cfg_out_add(out, "%% update-delay configuration found in vrf %s\n", vrf_name);
+		return BGP_CFG_WARNED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_global_update_delay_set_rule(bool instance_conflict, uint16_t update_delay,
+						     uint16_t establish_wait,
+						     struct bgp_cfg_out *out)
+{
+	if (instance_conflict) {
+		bgp_cfg_out_add(out, "%%Failed: global update-delay config not permitted\n");
+		return BGP_CFG_WARNED;
+	}
+
+	return bgp_update_delay_wait_rule(update_delay, establish_wait, out);
+}
+
+enum bgp_cfg_result bgp_global_update_delay_set_check(uint16_t update_delay,
+						      uint16_t establish_wait,
+						      struct bgp_cfg_out *out)
+{
+	struct listnode *node;
+	struct bgp *bgp;
+	bool vrf_cfg = false;
+
+	/*
+	 * See if update-delay is set per-vrf and warn user to delete it
+	 * Note that we only need to check this if this is the first time
+	 * setting the global config.
+	 */
+	if (bm->v_update_delay == BGP_UPDATE_DELAY_DEFAULT) {
+		for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+			const char *vrf_name = bgp->name;
+
+			if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
+				vrf_name = VRF_DEFAULT_NAME;
+			if (bgp_global_update_delay_instance_rule(bm->v_update_delay,
+								  bgp->v_update_delay, vrf_name,
+								  out) != BGP_CFG_OK)
+				vrf_cfg = true;
+		}
+	}
+
+	return bgp_global_update_delay_set_rule(vrf_cfg, update_delay, establish_wait, out);
+}
+
+enum bgp_cfg_result bgp_global_update_delay_set(uint16_t update_delay, uint16_t establish_wait)
+{
+	struct listnode *node, *nnode;
+	struct bgp *bgp;
+
+	bm->v_update_delay = update_delay;
+	bm->v_establish_wait = establish_wait;
+
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
+		bgp->v_update_delay = bm->v_update_delay;
+		bgp->v_establish_wait = bm->v_establish_wait;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_global_update_delay_unset(void)
+{
+	struct listnode *node, *nnode;
+	struct bgp *bgp;
+
+	bm->v_update_delay = BGP_UPDATE_DELAY_DEFAULT;
+	bm->v_establish_wait = bm->v_update_delay;
+
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
+		bgp->v_update_delay = bm->v_update_delay;
+		bgp->v_establish_wait = bm->v_establish_wait;
+	}
+
+	return BGP_CFG_OK;
+}
