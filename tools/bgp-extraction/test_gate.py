@@ -41,7 +41,7 @@ ALIAS_OLD = """
 	fx_record(bgp, value);
 	return CMD_SUCCESS;
 """
-ALIAS_NEW = """	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+ALIAS_NEW = """	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	enum bgp_cfg_result ret;
 
 	ret = fx_alias_set(bgp, p, value);

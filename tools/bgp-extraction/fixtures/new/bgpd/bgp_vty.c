@@ -61,7 +61,7 @@ DEFPY(fx_metric,
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	uint32_t metric = 20;
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	enum bgp_cfg_result ret;
 
 	if (no) {

@@ -26,7 +26,7 @@ Exit status 0: no finding for any handler and no violation of the range.
 It has no finding for one shape of move only:
 
 - The new handler keeps a prefix of the old body token for token, declares
-  `struct bgp_cfg_out out = BGP_CFG_OUT_INIT;` and `enum bgp_cfg_result ret;`,
+  `struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);` and `enum bgp_cfg_result ret;`,
   makes one call sequence (`ret = f(...)`, or `ret = f_check(...)` and
   `if (ret == BGP_CFG_OK) ret = f(...)`), alone or once in each branch of
   one if and else, and ends with `return bgp_cfg_vty_result(vty, ret, &out);`.
@@ -102,7 +102,7 @@ CONTEXT_MACROS = (
     "VTY_DECLVAR_CONTEXT_SUB",
     "VTY_DECLVAR_INSTANCE_CONTEXT",
 )
-DECL_OUT = "struct bgp_cfg_out out = BGP_CFG_OUT_INIT ;"
+DECL_OUT = "struct bgp_cfg_out out = BGP_CFG_VTY_OUT ( vty ) ;"
 DECL_RET = "enum bgp_cfg_result ret ;"
 TAIL = "return bgp_cfg_vty_result ( vty , ret , & out ) ;"
 OUT_TYPE = "struct bgp_cfg_out *"
