@@ -15,10 +15,22 @@
 #include "compiler.h"
 
 /*
- * What a check or a setter says. Anything but BGP_CFG_OK is a refusal.
- * The classic CLI handlers returned three different codes for a refusal,
- * the three values keep them apart so that the handlers still do. A caller
- * that has only "refused" treats the three alike.
+ * What a check or a setter says.
+ *
+ * A check (a rule or a classic adapter) changes nothing, whatever it says.
+ *
+ * A setter that says BGP_CFG_OK or BGP_CFG_STORED_WARNED has stored what
+ * it was given. The second is not a refusal: the value is in place and a
+ * step behind the write failed, for example a message to another daemon.
+ * A caller that takes it for a refusal believes that nothing changed, and
+ * is wrong.
+ *
+ * The three other values are refusals. The classic CLI handlers returned
+ * three different codes for a refusal, the values keep them apart so that
+ * the handlers still do. A caller that has only "refused" treats the
+ * three alike. A setter refuses before its first write, unless the comment
+ * at its refusal says that state changed before it (one does today,
+ * bgp_vpn_sid_per_vrf_export_unset()).
  */
 enum bgp_cfg_result {
 	BGP_CFG_OK = 0,
@@ -28,6 +40,8 @@ enum bgp_cfg_result {
 	BGP_CFG_WARNED,
 	/* refused, CMD_ERR_NO_MATCH in the classic CLI */
 	BGP_CFG_NO_MATCH,
+	/* stored, then a later step failed, CMD_WARNING in the classic CLI */
+	BGP_CFG_STORED_WARNED,
 };
 
 /*

@@ -43,6 +43,16 @@ static char *emitted(struct vty *vty)
 	return bytes;
 }
 
+/* The vty got no byte since the last call. */
+static bool nothing(struct vty *vty)
+{
+	char *got = emitted(vty);
+	bool ok = !got || !got[0];
+
+	XFREE(MTYPE_TMP, got);
+	return ok;
+}
+
 /* The vty got exactly want, the command result is cmd, and out is ended. */
 static bool printed(struct vty *vty, struct bgp_cfg_out *out, enum bgp_cfg_result ret, int cmd,
 		    const char *want)
@@ -101,6 +111,21 @@ int main(int argc, char **argv)
 
 	result("ended output is empty again",
 	       printed(vty, &out, BGP_CFG_NO_MATCH, CMD_ERR_NO_MATCH, ""));
+
+	result("stored, then warned", printed(vty, &out, BGP_CFG_STORED_WARNED, CMD_WARNING, ""));
+
+	/* A handler of a silent setter has no output: nothing is printed. */
+	result("no output, accepted",
+	       bgp_cfg_vty_result(vty, BGP_CFG_OK, NULL) == CMD_SUCCESS && nothing(vty));
+	result("no output, refused",
+	       bgp_cfg_vty_result(vty, BGP_CFG_REFUSED, NULL) == CMD_WARNING_CONFIG_FAILED &&
+		       nothing(vty));
+	result("no output, warned",
+	       bgp_cfg_vty_result(vty, BGP_CFG_WARNED, NULL) == CMD_WARNING && nothing(vty));
+	result("no output, no match",
+	       bgp_cfg_vty_result(vty, BGP_CFG_NO_MATCH, NULL) == CMD_ERR_NO_MATCH && nothing(vty));
+	result("no output, stored then warned",
+	       bgp_cfg_vty_result(vty, BGP_CFG_STORED_WARNED, NULL) == CMD_WARNING && nothing(vty));
 
 	bgp_cfg_out_add(&out, "freed by fini\n");
 	bgp_cfg_out_fini(&out);

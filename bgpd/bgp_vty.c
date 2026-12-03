@@ -10758,10 +10758,13 @@ void bgp_route_distinguisher_update_call(struct bgp *bgp, afi_t afi, bool precon
 	hook_call(bgp_route_distinguisher_update, bgp, afi, preconfig);
 }
 
-/* Print the chunks of out in their order and end out. */
+/* Print the chunks of out in their order and end out. NULL: no output. */
 static void bgp_cfg_vty_out(struct vty *vty, struct bgp_cfg_out *out)
 {
 	const struct bgp_cfg_out_chunk *chunk;
+
+	if (!out)
+		return;
 
 	for (chunk = out->first; chunk; chunk = chunk->next)
 		vty_out(vty, "%s", chunk->text);
@@ -10771,7 +10774,8 @@ static void bgp_cfg_vty_out(struct vty *vty, struct bgp_cfg_out *out)
 /*
  * What a check or a setter of the configuration API said, for the vty: its
  * text and the command result the classic CLI gave for it. The last call
- * of a handler: it ends out, the handler's output.
+ * of a handler: it ends out, the handler's output. A handler of a setter
+ * that has nothing to say has no output and passes NULL.
  */
 int bgp_cfg_vty_result(struct vty *vty, enum bgp_cfg_result ret, struct bgp_cfg_out *out)
 {
@@ -10786,6 +10790,8 @@ int bgp_cfg_vty_result(struct vty *vty, enum bgp_cfg_result ret, struct bgp_cfg_
 		return CMD_WARNING;
 	case BGP_CFG_NO_MATCH:
 		return CMD_ERR_NO_MATCH;
+	case BGP_CFG_STORED_WARNED:
+		return CMD_WARNING;
 	}
 
 	assert(!"Reached end of function where we did not expect to");
