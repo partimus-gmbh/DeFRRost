@@ -167,6 +167,25 @@ extern enum bgp_cfg_result bgp_interface_l3vpn_multi_domain_switching_unset(stru
  * forms of one instance are in bgp_instance_cfg.h.
  */
 
+/* CLI: bgp graceful-restart stalepath-time (1-4095) */
+/* CLI: no bgp graceful-restart stalepath-time [(1-4095)] */
+/* CLI: bgp graceful-restart select-defer-time (0-3600) */
+/* CLI: no bgp graceful-restart select-defer-time [(0-3600)] */
+/* CLI: bgp graceful-restart preserve-fw-state */
+/* CLI: no bgp graceful-restart preserve-fw-state */
+/*
+ * Each stores its value for the process and then, for every instance in
+ * the order of the list of the process, does what its form of one
+ * instance does (bgp_instance_cfg.h): a value an instance had of its own
+ * is gone afterwards.
+ */
+extern enum bgp_cfg_result bgp_process_gr_stalepath_time_set(uint32_t stalepath_time);
+extern enum bgp_cfg_result bgp_process_gr_stalepath_time_unset(void);
+extern enum bgp_cfg_result bgp_process_gr_select_defer_time_set(uint32_t defer_time);
+extern enum bgp_cfg_result bgp_process_gr_select_defer_time_unset(void);
+extern enum bgp_cfg_result bgp_process_gr_preserve_fw_set(void);
+extern enum bgp_cfg_result bgp_process_gr_preserve_fw_unset(void);
+
 /*
  * Update delay and the router advertisements for IPv6 as given outside an
  * instance: they write the state of the process and then walk every

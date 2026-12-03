@@ -3225,18 +3225,12 @@ DEFUN (bgp_graceful_restart_stalepath_time,
 	uint32_t stalepath;
 
 	stalepath = strtoul(argv[idx_number]->arg, NULL, 10);
-	if (vty->node == CONFIG_NODE) {
-		struct listnode *node, *nnode;
-		struct bgp *bgp;
+	if (vty->node == CONFIG_NODE)
+		return bgp_cfg_vty_result(vty, bgp_process_gr_stalepath_time_set(stalepath), NULL);
 
-		bm->stalepath_time = stalepath;
-		for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
-			bgp->stalepath_time = stalepath;
-	} else {
-		VTY_DECLVAR_CONTEXT(bgp, bgp);
-		bgp->stalepath_time = stalepath;
-	}
-	return CMD_SUCCESS;
+	VTY_DECLVAR_CONTEXT(bgp, bgp);
+
+	return bgp_cfg_vty_result(vty, bgp_instance_gr_stalepath_time_set(bgp, stalepath), NULL);
 }
 
 /*
@@ -3335,30 +3329,14 @@ DEFUN (bgp_graceful_restart_select_defer_time,
 	uint32_t defer_time;
 
 	defer_time = strtoul(argv[idx_number]->arg, NULL, 10);
-	if (vty->node == CONFIG_NODE) {
-		struct listnode *node, *nnode;
-		struct bgp *bgp;
+	if (vty->node == CONFIG_NODE)
+		return bgp_cfg_vty_result(vty, bgp_process_gr_select_defer_time_set(defer_time),
+					  NULL);
 
-		bm->select_defer_time = defer_time;
-		for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
-			bgp->select_defer_time = defer_time;
-			if (defer_time == 0)
-				SET_FLAG(bgp->flags,
-					 BGP_FLAG_SELECT_DEFER_DISABLE);
-			else
-				UNSET_FLAG(bgp->flags,
-					   BGP_FLAG_SELECT_DEFER_DISABLE);
-		}
-	} else {
-		VTY_DECLVAR_CONTEXT(bgp, bgp);
-		bgp->select_defer_time = defer_time;
-		if (defer_time == 0)
-			SET_FLAG(bgp->flags, BGP_FLAG_SELECT_DEFER_DISABLE);
-		else
-			UNSET_FLAG(bgp->flags, BGP_FLAG_SELECT_DEFER_DISABLE);
-	}
+	VTY_DECLVAR_CONTEXT(bgp, bgp);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_gr_select_defer_time_set(bgp, defer_time),
+				  NULL);
 }
 
 DEFUN (no_bgp_graceful_restart_stalepath_time,
@@ -3370,18 +3348,12 @@ DEFUN (no_bgp_graceful_restart_stalepath_time,
 	"Set the max time to hold onto restarting peer's stale paths\n"
 	"Delay value (seconds)\n")
 {
-	if (vty->node == CONFIG_NODE) {
-		struct listnode *node, *nnode;
-		struct bgp *bgp;
+	if (vty->node == CONFIG_NODE)
+		return bgp_cfg_vty_result(vty, bgp_process_gr_stalepath_time_unset(), NULL);
 
-		bm->stalepath_time = BGP_DEFAULT_STALEPATH_TIME;
-		for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
-			bgp->stalepath_time = BGP_DEFAULT_STALEPATH_TIME;
-	} else {
-		VTY_DECLVAR_CONTEXT(bgp, bgp);
-		bgp->stalepath_time = BGP_DEFAULT_STALEPATH_TIME;
-	}
-	return CMD_SUCCESS;
+	VTY_DECLVAR_CONTEXT(bgp, bgp);
+
+	return bgp_cfg_vty_result(vty, bgp_instance_gr_stalepath_time_unset(bgp), NULL);
 }
 
 DEFUN (no_bgp_graceful_restart_restart_time,
@@ -3419,23 +3391,12 @@ DEFUN (no_bgp_graceful_restart_select_defer_time,
        "Set the time to defer the BGP route selection after restart\n"
        "Delay value (seconds)\n")
 {
-	if (vty->node == CONFIG_NODE) {
-		struct listnode *node, *nnode;
-		struct bgp *bgp;
+	if (vty->node == CONFIG_NODE)
+		return bgp_cfg_vty_result(vty, bgp_process_gr_select_defer_time_unset(), NULL);
 
-		bm->select_defer_time = BGP_DEFAULT_SELECT_DEFERRAL_TIME;
-		for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
-			bgp->select_defer_time =
-				BGP_DEFAULT_SELECT_DEFERRAL_TIME;
-			UNSET_FLAG(bgp->flags, BGP_FLAG_SELECT_DEFER_DISABLE);
-		}
-	} else {
-		VTY_DECLVAR_CONTEXT(bgp, bgp);
-		bgp->select_defer_time = BGP_DEFAULT_SELECT_DEFERRAL_TIME;
-		UNSET_FLAG(bgp->flags, BGP_FLAG_SELECT_DEFER_DISABLE);
-	}
+	VTY_DECLVAR_CONTEXT(bgp, bgp);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_gr_select_defer_time_unset(bgp), NULL);
 }
 
 DEFUN (bgp_graceful_restart_preserve_fw,
@@ -3445,18 +3406,12 @@ DEFUN (bgp_graceful_restart_preserve_fw,
 	"Graceful restart capability parameters\n"
 	"Sets F-bit indication that fib is preserved while doing Graceful Restart\n")
 {
-	if (vty->node == CONFIG_NODE) {
-		struct listnode *node, *nnode;
-		struct bgp *bgp;
+	if (vty->node == CONFIG_NODE)
+		return bgp_cfg_vty_result(vty, bgp_process_gr_preserve_fw_set(), NULL);
 
-		SET_FLAG(bm->flags, BM_FLAG_GR_PRESERVE_FWD);
-		for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
-			SET_FLAG(bgp->flags, BGP_FLAG_GR_PRESERVE_FWD);
-	} else {
-		VTY_DECLVAR_CONTEXT(bgp, bgp);
-		SET_FLAG(bgp->flags, BGP_FLAG_GR_PRESERVE_FWD);
-	}
-	return CMD_SUCCESS;
+	VTY_DECLVAR_CONTEXT(bgp, bgp);
+
+	return bgp_cfg_vty_result(vty, bgp_instance_gr_preserve_fw_set(bgp), NULL);
 }
 
 DEFUN (no_bgp_graceful_restart_preserve_fw,
@@ -3467,18 +3422,12 @@ DEFUN (no_bgp_graceful_restart_preserve_fw,
 	"Graceful restart capability parameters\n"
 	"Unsets F-bit indication that fib is preserved while doing Graceful Restart\n")
 {
-	if (vty->node == CONFIG_NODE) {
-		struct listnode *node, *nnode;
-		struct bgp *bgp;
+	if (vty->node == CONFIG_NODE)
+		return bgp_cfg_vty_result(vty, bgp_process_gr_preserve_fw_unset(), NULL);
 
-		UNSET_FLAG(bm->flags, BM_FLAG_GR_PRESERVE_FWD);
-		for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
-			UNSET_FLAG(bgp->flags, BGP_FLAG_GR_PRESERVE_FWD);
-	} else {
-		VTY_DECLVAR_CONTEXT(bgp, bgp);
-		UNSET_FLAG(bgp->flags, BGP_FLAG_GR_PRESERVE_FWD);
-	}
-	return CMD_SUCCESS;
+	VTY_DECLVAR_CONTEXT(bgp, bgp);
+
+	return bgp_cfg_vty_result(vty, bgp_instance_gr_preserve_fw_unset(bgp), NULL);
 }
 
 DEFPY (bgp_graceful_restart_notification,

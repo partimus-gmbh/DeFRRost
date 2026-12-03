@@ -22,6 +22,7 @@
 #include "prefix.h"
 #include "zclient.h"
 
+
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_attr.h"
@@ -323,6 +324,74 @@ enum bgp_cfg_result bgp_interface_l3vpn_multi_domain_switching_unset(struct inte
  * they write the state of the process and then walk every instance. The
  * forms of one instance are in bgp_instance_cfg.c.
  */
+
+/* A time or a flag of graceful restart: the process, then every instance. */
+
+enum bgp_cfg_result bgp_process_gr_stalepath_time_set(uint32_t stalepath_time)
+{
+	struct listnode *node, *nnode;
+	struct bgp *bgp;
+
+	bm->stalepath_time = stalepath_time;
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
+		bgp_instance_gr_stalepath_time_set(bgp, stalepath_time);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_process_gr_stalepath_time_unset(void)
+{
+	struct listnode *node, *nnode;
+	struct bgp *bgp;
+
+	bm->stalepath_time = BGP_DEFAULT_STALEPATH_TIME;
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
+		bgp_instance_gr_stalepath_time_unset(bgp);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_process_gr_select_defer_time_set(uint32_t defer_time)
+{
+	struct listnode *node, *nnode;
+	struct bgp *bgp;
+
+	bm->select_defer_time = defer_time;
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
+		bgp_instance_gr_select_defer_time_set(bgp, defer_time);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_process_gr_select_defer_time_unset(void)
+{
+	struct listnode *node, *nnode;
+	struct bgp *bgp;
+
+	bm->select_defer_time = BGP_DEFAULT_SELECT_DEFERRAL_TIME;
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
+		bgp_instance_gr_select_defer_time_unset(bgp);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_process_gr_preserve_fw_set(void)
+{
+	struct listnode *node, *nnode;
+	struct bgp *bgp;
+
+	SET_FLAG(bm->flags, BM_FLAG_GR_PRESERVE_FWD);
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
+		bgp_instance_gr_preserve_fw_set(bgp);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_process_gr_preserve_fw_unset(void)
+{
+	struct listnode *node, *nnode;
+	struct bgp *bgp;
+
+	UNSET_FLAG(bm->flags, BM_FLAG_GR_PRESERVE_FWD);
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
+		bgp_instance_gr_preserve_fw_unset(bgp);
+	return BGP_CFG_OK;
+}
 
 /*
  * Update delay and the router advertisements for IPv6 as given outside an

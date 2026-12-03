@@ -352,6 +352,49 @@ enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp)
  * bgp_process_cfg.c.
  */
 
+/* A time or a flag of graceful restart, nothing else. */
+
+enum bgp_cfg_result bgp_instance_gr_stalepath_time_set(struct bgp *bgp, uint32_t stalepath_time)
+{
+	bgp->stalepath_time = stalepath_time;
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_gr_stalepath_time_unset(struct bgp *bgp)
+{
+	bgp->stalepath_time = BGP_DEFAULT_STALEPATH_TIME;
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_gr_select_defer_time_set(struct bgp *bgp, uint32_t defer_time)
+{
+	bgp->select_defer_time = defer_time;
+	if (defer_time == 0)
+		SET_FLAG(bgp->flags, BGP_FLAG_SELECT_DEFER_DISABLE);
+	else
+		UNSET_FLAG(bgp->flags, BGP_FLAG_SELECT_DEFER_DISABLE);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_gr_select_defer_time_unset(struct bgp *bgp)
+{
+	bgp->select_defer_time = BGP_DEFAULT_SELECT_DEFERRAL_TIME;
+	UNSET_FLAG(bgp->flags, BGP_FLAG_SELECT_DEFER_DISABLE);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_gr_preserve_fw_set(struct bgp *bgp)
+{
+	SET_FLAG(bgp->flags, BGP_FLAG_GR_PRESERVE_FWD);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_gr_preserve_fw_unset(struct bgp *bgp)
+{
+	UNSET_FLAG(bgp->flags, BGP_FLAG_GR_PRESERVE_FWD);
+	return BGP_CFG_OK;
+}
+
 /*
  * Route reflection, local preference and the connected check: commands
  * that end with a soft clear of every peer of the instance, in every

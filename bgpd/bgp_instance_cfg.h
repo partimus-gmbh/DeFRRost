@@ -152,6 +152,30 @@ extern enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp);
  * bgp_process_cfg.h.
  */
 
+/* CLI: bgp graceful-restart stalepath-time (1-4095) */
+/* CLI: no bgp graceful-restart stalepath-time [(1-4095)] */
+/* The removal stores BGP_DEFAULT_STALEPATH_TIME. Its number is not looked at. */
+extern enum bgp_cfg_result bgp_instance_gr_stalepath_time_set(struct bgp *bgp,
+							      uint32_t stalepath_time);
+extern enum bgp_cfg_result bgp_instance_gr_stalepath_time_unset(struct bgp *bgp);
+
+/* CLI: bgp graceful-restart select-defer-time (0-3600) */
+/* CLI: no bgp graceful-restart select-defer-time [(0-3600)] */
+/*
+ * The time, and the flag that says the deferral is off: set for 0, clear
+ * for every other time. The removal stores
+ * BGP_DEFAULT_SELECT_DEFERRAL_TIME and clears the flag. Its number is not
+ * looked at.
+ */
+extern enum bgp_cfg_result bgp_instance_gr_select_defer_time_set(struct bgp *bgp,
+								 uint32_t defer_time);
+extern enum bgp_cfg_result bgp_instance_gr_select_defer_time_unset(struct bgp *bgp);
+
+/* CLI: bgp graceful-restart preserve-fw-state */
+/* CLI: no bgp graceful-restart preserve-fw-state */
+extern enum bgp_cfg_result bgp_instance_gr_preserve_fw_set(struct bgp *bgp);
+extern enum bgp_cfg_result bgp_instance_gr_preserve_fw_unset(struct bgp *bgp);
+
 /*
  * Route reflection, local preference and the connected check: commands
  * that end with a soft clear of every peer of the instance, in every
