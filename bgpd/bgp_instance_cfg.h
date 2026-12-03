@@ -205,9 +205,8 @@ extern enum bgp_cfg_result
 bgp_instance_disable_connected_route_check_unset(struct bgp *bgp, struct bgp_cfg_out *out);
 
 /*
- * Identity and advertisement of an instance: local MAC, router-id,
- * community aliases, no-rib, confederation, max-med, advertisement delay
- * and the knobs next to them.
+ * Identity and advertisement of an instance: router-id, confederation,
+ * max-med, advertisement delay and the knobs next to them.
  */
 
 /* CLI: advertisement-delay (1-3600)$delay */
@@ -289,8 +288,9 @@ extern enum bgp_cfg_result bgp_instance_advertisement_delay_unset(struct bgp *bg
 
 /* CLI: [no] bgp enforce-first-as */
 /*
- * Where the flag changes, the inbound policy of every peer of the instance
- * is applied anew in every address family. Else nothing happens.
+ * Where the flag changes, peer_on_policy_change() is called inbound for
+ * every peer of the instance and every address family, which does nothing
+ * for a peer without a session. Else nothing happens.
  */
 extern enum bgp_cfg_result bgp_instance_enforce_first_as_set(struct bgp *bgp);
 extern enum bgp_cfg_result bgp_instance_enforce_first_as_unset(struct bgp *bgp);
@@ -353,8 +353,10 @@ extern enum bgp_cfg_result bgp_instance_allow_martian_nexthop_unset(struct bgp *
 
 /* CLI: [no$no] bgp graceful-restart notification */
 /*
- * Both forms send every peer of the instance the graceful restart
- * capability for IPv4 unicast as a set, whether the flag changed or not.
+ * Both forms call bgp_capability_send() for every peer of the instance
+ * with the graceful restart capability for IPv4 unicast as a set, whether
+ * the flag changed or not. That sends a message only to a peer with a
+ * session that negotiated dynamic capabilities.
  */
 extern enum bgp_cfg_result bgp_instance_gr_notification_set(struct bgp *bgp);
 extern enum bgp_cfg_result bgp_instance_gr_notification_unset(struct bgp *bgp);
@@ -362,9 +364,11 @@ extern enum bgp_cfg_result bgp_instance_gr_notification_unset(struct bgp *bgp);
 /* CLI: bgp long-lived-graceful-restart stale-time (1-16777215) */
 /* CLI: no bgp long-lived-graceful-restart stale-time [(1-16777215)] */
 /*
- * Both send every peer of the instance the long-lived graceful restart
- * capability for IPv4 unicast, whether the time changed or not: as a set
- * with a time, as an unset with the removal, which stores the default.
+ * Both call bgp_capability_send() for every peer of the instance with the
+ * long-lived graceful restart capability for IPv4 unicast, whether the
+ * time changed or not: as a set with a time, as an unset with the removal,
+ * which stores the default. A message goes only to a peer with a session
+ * that negotiated dynamic capabilities.
  */
 extern enum bgp_cfg_result bgp_instance_llgr_stale_time_set(struct bgp *bgp, uint32_t stale_time);
 extern enum bgp_cfg_result bgp_instance_llgr_stale_time_unset(struct bgp *bgp);
@@ -399,8 +403,9 @@ extern enum bgp_cfg_result bgp_instance_bestpath_med_unset(struct bgp *bgp, bool
 /* CLI: bgp bestpath bandwidth <ignore|skip-missing|default-weight-for-missing>$bw_cfg */
 /* CLI: no bgp bestpath bandwidth [<ignore|skip-missing|default-weight-for-missing>$bw_cfg] */
 /*
- * Both announce every table of the instance that goes to the FIB to zebra
- * anew, whether the handling changed or not. The removal stores the
+ * Both call bgp_zebra_announce_table() for every table of the instance
+ * that goes to the FIB, whether the handling changed or not. That function
+ * decides itself whether it announces anything. The removal stores the
  * default, BGP_LINK_BW_ECMP, whatever keyword it was given.
  */
 extern enum bgp_cfg_result bgp_instance_bestpath_bandwidth_set(struct bgp *bgp,

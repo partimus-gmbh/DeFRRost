@@ -447,9 +447,8 @@ enum bgp_cfg_result bgp_instance_disable_connected_route_check_unset(struct bgp 
 }
 
 /*
- * Identity and advertisement of an instance: local MAC, router-id,
- * community aliases, no-rib, confederation, max-med, advertisement delay
- * and the knobs next to them.
+ * Identity and advertisement of an instance: router-id, confederation,
+ * max-med, advertisement delay and the knobs next to them.
  */
 
 /* A field or flags of the instance, nothing else. */
