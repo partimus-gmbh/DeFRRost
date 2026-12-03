@@ -97,17 +97,26 @@ void rules_list_shape_of(const struct list *list, struct rules_list_shape *shape
 }
 
 /*
- * Compare list with what it was. False: it is another, and nothing about
- * it or its nodes can be relied on, not even that they still exist.
+ * Compare list with what it was: the object first, and then the nodes it
+ * had, each at the address it had. No pointer that the check left behind
+ * is followed. The object and the nodes are read where they were, so a
+ * check that freed one of them ends the program through the sanitizer of
+ * the test build and not through the line of its case. False: the list
+ * is another, and nothing about it can be relied on.
  */
 bool rules_list_due(const char *what, const struct list *list, const struct rules_list_shape *want)
 {
-	struct rules_list_shape got;
 	char line[128];
 	bool changed;
+	unsigned int i;
 
-	rules_list_shape_of(list, &got);
-	changed = want->more || got.more || memcmp(&got, want, sizeof(got)) != 0;
+	changed = want->more || memcmp(list, &want->list, sizeof(*list)) != 0;
+	for (i = 0; !changed && i < want->nodes; i++) {
+		const struct listnode *node = want->node[i];
+
+		changed = node->prev != want->prev[i] || node->next != want->next[i] ||
+			  node->data != want->data[i];
+	}
 	snprintfrr(line, sizeof(line), "%s being changed (the list object, links or members)",
 		   what);
 	rules_due(line, changed, false);
@@ -168,6 +177,7 @@ static void adapter_case(const char *name, bool deterministic_med, bool in_use,
 	 * members, read through the pointer from before the check. The
 	 * result is printed before anything of the list is touched again.
 	 */
+	rules_due("the instance having another list", bgp.peer != list, false);
 	list_kept = rules_list_due("the list of peers", list, &list_before);
 	rules_end();
 	if (list_kept)
