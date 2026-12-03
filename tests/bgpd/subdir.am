@@ -355,6 +355,7 @@ tests_bgpd_test_bgp_cfg_stored_SOURCES = \
 	tests/bgpd/test_bgp_cfg_stored_instance_graceful.c \
 	tests/bgpd/test_bgp_cfg_stored_instance_timers.c \
 	tests/bgpd/test_bgp_cfg_stored_instance_process.c \
+	tests/bgpd/test_bgp_instance_cli_process.h \
 	# end
 EXTRA_DIST += \
 	tests/bgpd/test_bgp_cfg_stored.py \

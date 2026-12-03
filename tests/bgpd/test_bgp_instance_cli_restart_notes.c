@@ -634,9 +634,8 @@ static void bandwidth_case(struct bgp *bgp, const char *enter,
  * instance is shut down with the words of the message joined by one space
  * each, and with a notification. The command itself stores nothing.
  *
- * A longer message is refused. The refusal keeps the memory of the
- * message, which the leak check at the end of this program reports, so no
- * case gives it.
+ * A longer message is refused. The cases of test_bgp_instance_cli_process.c give it: the refusal
+ * keeps no memory of the message.
  */
 static void shutdown_message_case(struct bgp *bgp, const char *enter, const char *line,
 				  const char *msg, bool set, const char *name)
