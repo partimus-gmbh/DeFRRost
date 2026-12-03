@@ -230,11 +230,14 @@ def config_tree(output):
     configuration and are left out. The list keeps every line as often as
     it is there and where it is, so the same line in another address
     family, a doubled line and two lines that exchanged places are all
-    another tree."""
+    another tree. The line of the version depends on the build and is
+    left out here, in the one place every observation passes: the start
+    of a table, its snapshots and the positions of its changes are all
+    taken from this same tree."""
     entries = []
     stack = []
     for raw in text(output).split("\n"):
-        if raw.strip() in ("", "!"):
+        if raw.strip() in ("", "!") or raw.startswith(VERSION_LINE):
             continue
         depth = len(raw) - len(raw.lstrip(" "))
         while stack and stack[-1][0] >= depth:
@@ -258,6 +261,36 @@ def tree_delta(before, after):
         for tag, i1, i2, j1, j2 in matcher.get_opcodes()
         if tag != "equal"
     ]
+
+
+def apply_delta(tree, delta):
+    """The tree after the edit script delta (see tree_delta()). The entries
+    it removes must stand where it says, or the script is not one of this
+    tree."""
+    after = list(tree)
+    for edit in reversed(delta):
+        at, removed = edit["at"], edit["removed"]
+        if after[at : at + len(removed)] != removed:
+            raise ValueError(
+                "the change at %d removes %s, the tree has %s there"
+                % (at, json.dumps(removed), json.dumps(after[at : at + len(removed)]))
+            )
+        after[at : at + len(removed)] = edit["added"]
+    return after
+
+
+def rebuild(table):
+    """The configuration tree after the last row of a table, from its
+    saved start and the saved changes of its rows alone. A table whose
+    changes do not fit its start is refused with the number of the row."""
+    tree = table["start"]
+    for number, row in enumerate(table["rows"]):
+        for key, _ in CHANGES:
+            try:
+                tree = apply_delta(tree, row.get(key, []))
+            except ValueError as error:
+                raise ValueError("row %d, %s: %s" % (number, key, error)) from error
+    return tree
 
 
 def reply_row(line, reply):
@@ -358,10 +391,8 @@ class Recorder:
         return self.last
 
     def start(self):
-        """The configuration tree of the daemon now, without the line of
-        the version: the state a table starts from."""
-        tree = self.observe()
-        return [entry for entry in tree if not entry[1].startswith(VERSION_LINE)]
+        "The configuration tree of the daemon now: the state a table starts from."
+        return self.observe()
 
     def row(self, context, command):
         """Run command in a new session after `enable`, `configure
@@ -403,9 +434,12 @@ class Recorder:
 
     def table(self, steps):
         "Observe the rows of steps, a list of (context, command): the table."
-        table = {"daemon": self.daemon, "start": self.start(), "rows": []}
+        # the name of the daemon, also when it was reached by a socket path
+        name = os.path.basename(self.daemon)
+        table = {"daemon": name, "start": self.start(), "rows": []}
         for context, command in steps:
             table["rows"].append(self.row(context, command))
+        assert rebuild(table) == self.last, "the table does not give its last snapshot"
         return table
 
 
@@ -417,6 +451,10 @@ def table_differences(want, got):
             % (len(got["rows"]), len(want["rows"]))
         ]
     bad = []
+    if want["daemon"] != got["daemon"]:
+        bad.append(
+            "the table is of %s where %s was due" % (got["daemon"], want["daemon"])
+        )
     if want["start"] != got["start"]:
         bad.append(
             "the table starts from another configuration: %s"
@@ -465,7 +503,10 @@ def replay(path, number, chunks):
     reads = list(chunks)
     reply = read_reply(lambda _size: reads.pop(0) if reads else b"")
     want = load_table(path)["rows"][number]
-    return reply_differences("%r" % want["line"], want, reply_row(want["line"], reply))
+    bad = reply_differences("%r" % want["line"], want, reply_row(want["line"], reply))
+    if any(reads):
+        bad.append("%r: bytes after the reply: %r" % (want["line"], b"".join(reads)))
+    return bad
 
 
 def delta(path, number, before, after):
@@ -491,11 +532,18 @@ def main(argv):
     elif argv[:1] == ["delta"] and len(argv) == 5:
         with open(argv[3], "rb") as before, open(argv[4], "rb") as after:
             bad = delta(argv[1], int(argv[2]), before.read(), after.read())
+    elif argv[:1] == ["rebuild"] and len(argv) == 2:
+        try:
+            rebuild(load_table(argv[1]))
+            bad = []
+        except ValueError as error:
+            bad = [str(error)]
     else:
         sys.stderr.write(
             "usage: vty_recorder.py serve STEPS_AS_JSON\n"
             "       vty_recorder.py replay TABLE ROW HEX_OF_ONE_READ...\n"
             "       vty_recorder.py delta TABLE ROW BEFORE_FILE AFTER_FILE\n"
+            "       vty_recorder.py rebuild TABLE\n"
         )
         return 2
     for line in bad:

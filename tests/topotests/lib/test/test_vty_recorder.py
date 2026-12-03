@@ -25,6 +25,7 @@ byte and sees every change of the configuration. No topology.
   the change passes.
 """
 
+import glob
 import os
 import shutil
 import socket
@@ -172,7 +173,7 @@ def test_the_fixed_ipv4_row_is_the_recorded_change():
     row = vty_recorder.load_table(ROWS)["rows"][IPV4_ROW]
     family = ["router bgp 65001 vrf RED", "address-family ipv4 unicast"]
     assert row["delta"] == [
-        {"at": 10, "removed": [], "added": [[family, "nexthop vpn export 10.0.0.9"]]}
+        {"at": 9, "removed": [], "added": [[family, "nexthop vpn export 10.0.0.9"]]}
     ]
 
 
@@ -330,7 +331,7 @@ def test_record_writes_and_compare_leaves_the_table(tmp_path, daemons):
     assert table["rows"][1]["output"] == "% [BGP] Unknown command: nexthop vpn export\n"
     assert table["rows"][0]["delta"] == [
         {
-            "at": 5,
+            "at": 4,
             "removed": [],
             "added": [
                 [["router bgp 65001", FAMILIES[0]], "nexthop vpn export 10.0.0.9"]
@@ -486,7 +487,7 @@ def test_the_fixed_table_passes_without_a_drift(tmp_path):
 def test_a_change_during_the_setup_fails_the_fixed_table(tmp_path, number):
     """The context line succeeds with its recorded reply and the reply and
     the change of the command are the recorded ones."""
-    change = [{"at": 6, "removed": [ROUTER_ID], "added": [DRIFTED]}]
+    change = [{"at": 5, "removed": [ROUTER_ID], "added": [DRIFTED]}]
     line = vty_recorder.load_table(ROWS)["rows"][number]["line"]
     assert drift_check(tmp_path, ("setup", number)) == [
         "row %d: %r: configuration change during the setup %s where [] was due"
@@ -497,9 +498,57 @@ def test_a_change_during_the_setup_fails_the_fixed_table(tmp_path, number):
 @pytest.mark.parametrize("number", [IPV4_ROW, SID_ROW])
 def test_a_change_at_the_end_of_the_session_fails_the_fixed_table(tmp_path, number):
     "Also behind the last command of the table, where no row follows."
-    change = [{"at": 6, "removed": [ROUTER_ID], "added": [DRIFTED]}]
+    change = [{"at": 5, "removed": [ROUTER_ID], "added": [DRIFTED]}]
     line = vty_recorder.load_table(ROWS)["rows"][number]["line"]
     assert drift_check(tmp_path, ("close", number)) == [
         "row %d: %r: configuration change at the end of the session %s"
         " where [] was due" % (number, line, vty_recorder.json.dumps(change))
     ]
+
+
+def test_the_saved_start_and_changes_give_the_last_snapshot():
+    """The file alone replays: its start and the changes of its rows give
+    the configuration after the last row, the line of the version left out
+    of both."""
+    table = vty_recorder.load_table(ROWS)
+    assert vty_recorder.rebuild(table) == vty_recorder.config_tree(data("ipv4.conf"))
+    assert table["start"] == vty_recorder.config_tree(data("before.conf"))
+
+
+def test_a_change_that_does_not_fit_the_start_is_refused():
+    "A position counted in another tree than the saved start does not replay."
+    table = vty_recorder.load_table(ROWS)
+    edit = table["rows"][IPV4_ROW]["delta"][0]
+    edit["at"] += 1
+    assert vty_recorder.rebuild(table) != vty_recorder.config_tree(data("ipv4.conf"))
+    edit["removed"] = [ROUTER_ID]
+    with pytest.raises(ValueError, match="row 0, delta"):
+        vty_recorder.rebuild(table)
+
+
+def test_every_table_of_the_tree_replays():
+    "Each committed table gives a tree from its own start and changes."
+    here = os.path.dirname(os.path.abspath(__file__))
+    top = os.path.dirname(os.path.dirname(here))
+    tables = sorted(glob.glob(os.path.join(top, "*", "vty_rows", "*.json")))
+    assert tables
+    for path in tables:
+        table = vty_recorder.load_table(path)
+        assert not any(e[1].startswith("frr version ") for e in table["start"]), path
+        vty_recorder.rebuild(table)
+
+
+def test_a_table_of_another_daemon_differs():
+    table = vty_recorder.load_table(ROWS)
+    other = dict(table, daemon="zebra")
+    assert vty_recorder.table_differences(table, other) == [
+        "the table is of zebra where bgpd was due"
+    ]
+
+
+def test_bytes_after_the_reply_fail_the_fixed_expectation():
+    "A second chunk behind a whole reply is no part of one answer."
+    whole = ANSWER + b"\0\0\0\x0d"
+    assert vty_recorder.replay(ROWS, SID_ROW, [whole]) == []
+    bad = vty_recorder.replay(ROWS, SID_ROW, [whole, b"x"])
+    assert len(bad) == 1 and "bytes after the reply" in bad[0], bad

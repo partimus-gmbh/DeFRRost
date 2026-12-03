@@ -19,7 +19,7 @@
   [[], "end"]
  ],
  "rows": [
-  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001 vrf RED", "output": "", "code": 0}, {"line": "address-family ipv4 unicast", "output": "", "code": 0}], "line": "nexthop vpn export 10.0.0.9", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 10, "removed": [], "added": [[["router bgp 65001 vrf RED", "address-family ipv4 unicast"], "nexthop vpn export 10.0.0.9"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001 vrf RED", "output": "", "code": 0}, {"line": "address-family ipv4 unicast", "output": "", "code": 0}], "line": "nexthop vpn export 10.0.0.9", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 9, "removed": [], "added": [[["router bgp 65001 vrf RED", "address-family ipv4 unicast"], "nexthop vpn export 10.0.0.9"]]}], "close_delta": []},
   {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001 vrf RED", "output": "", "code": 0}, {"line": "address-family ipv4 unicast", "output": "", "code": 0}], "line": "sid vpn export auto", "output": "sid export is configured on unicast\nRemove it before configuring sid vpn", "code": 13, "setup_delta": [], "delta": [], "close_delta": []}
  ]
 }
