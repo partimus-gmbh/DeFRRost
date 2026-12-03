@@ -163,7 +163,7 @@ extern enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp);
  * internal peer is notified of a configuration change, then every peer is
  * cleared outbound. out: see bgp_clear_all_soft_out().
  */
-extern enum bgp_cfg_result bgp_instance_cluster_id_set(struct bgp *bgp, struct in_addr *cluster,
+extern enum bgp_cfg_result bgp_instance_cluster_id_set(struct bgp *bgp, struct in_addr cluster,
 						       struct bgp_cfg_out *out);
 
 /* CLI: no bgp cluster-id [<A.B.C.D|(1-4294967295)>] */

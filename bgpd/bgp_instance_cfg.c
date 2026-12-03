@@ -350,14 +350,14 @@ enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp)
  * address family.
  */
 
-enum bgp_cfg_result bgp_instance_cluster_id_set(struct bgp *bgp, struct in_addr *cluster,
+enum bgp_cfg_result bgp_instance_cluster_id_set(struct bgp *bgp, struct in_addr cluster,
 						struct bgp_cfg_out *out)
 {
 	if (CHECK_FLAG(bgp->config, BGP_CONFIG_CLUSTER_ID) &&
-	    IPV4_ADDR_SAME(&bgp->cluster_id, cluster))
+	    IPV4_ADDR_SAME(&bgp->cluster_id, &cluster))
 		return BGP_CFG_OK;
 
-	bgp_cluster_id_set(bgp, cluster);
+	bgp_cluster_id_set(bgp, &cluster);
 	bgp_clear_all_soft_out(bgp, out);
 
 	return BGP_CFG_OK;

@@ -2226,7 +2226,7 @@ DEFUN (bgp_cluster_id,
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	return bgp_cfg_vty_result(vty, bgp_instance_cluster_id_set(bgp, &cluster, &out), &out);
+	return bgp_cfg_vty_result(vty, bgp_instance_cluster_id_set(bgp, cluster, &out), &out);
 }
 
 DEFUN (no_bgp_cluster_id,
