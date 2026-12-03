@@ -4,9 +4,10 @@
  */
 
 /*
- * The stand-ins of test_bgp_instance_cli_timers.c (see test_bgp_instance_cli.h
- * for the frame and for what --wrap does). None yet. A stand-in has its two
- * prototypes here, __wrap_NAME and __real_NAME, and its option in the list
+ * The stand-in of test_bgp_instance_cli_timers.c (see test_bgp_instance_cli.h
+ * for the frame and for what --wrap does): the announcement to the clients
+ * of a route reflector. A stand-in has its two prototypes here,
+ * __wrap_NAME and __real_NAME, and its option in the list
  * test_bgp_instance_cli_wraps_timers of tests/bgpd/subdir.am.
  */
 
@@ -15,4 +16,7 @@
 
 #include "bgpd/bgpd.h"
 
-#endif /* _FRR_TEST_BGP_INSTANCE_CLI_E_H */
+extern void __wrap_update_group_announce_rrclients(struct bgp *bgp);
+extern void __real_update_group_announce_rrclients(struct bgp *bgp);
+
+#endif /* _FRR_TEST_BGP_INSTANCE_CLI_TIMERS_H */

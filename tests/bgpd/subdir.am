@@ -274,6 +274,7 @@ test_bgp_instance_cli_wraps_graceful = \
 
 # the stand-ins of test_bgp_instance_cli_timers.c
 test_bgp_instance_cli_wraps_timers = \
+	-Wl,--wrap=update_group_announce_rrclients \
 	# end
 
 
