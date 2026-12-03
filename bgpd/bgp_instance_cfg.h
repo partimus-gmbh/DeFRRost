@@ -476,4 +476,20 @@ extern enum bgp_cfg_result bgp_instance_suppress_duplicates_set(struct bgp *bgp)
 /* CLI: no bgp suppress-duplicates */
 extern enum bgp_cfg_result bgp_instance_suppress_duplicates_unset(struct bgp *bgp);
 
+/* CLI: [no] write-quanta (1-64)$quanta */
+/*
+ * The packets written to the socket of a peer per run. The removal stores
+ * BGP_WRITE_PACKET_MAX. The number of the `no` form is not looked at.
+ */
+extern enum bgp_cfg_result bgp_instance_write_quanta_set(struct bgp *bgp, uint32_t quanta);
+extern enum bgp_cfg_result bgp_instance_write_quanta_unset(struct bgp *bgp);
+
+/* CLI: [no] read-quanta (1-10)$quanta */
+/*
+ * The packets read from the socket of a peer per run. The removal stores
+ * BGP_READ_PACKET_MAX. The number of the `no` form is not looked at.
+ */
+extern enum bgp_cfg_result bgp_instance_read_quanta_set(struct bgp *bgp, uint32_t quanta);
+extern enum bgp_cfg_result bgp_instance_read_quanta_unset(struct bgp *bgp);
+
 #endif /* _FRR_BGP_INSTANCE_CFG_H */

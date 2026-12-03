@@ -22,6 +22,7 @@
 #include "bgpd/bgp_conditional_adv.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_instance_cfg.h"
+#include "bgpd/bgp_io.h"
 #include "bgpd/bgp_open.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_route.h"
@@ -998,4 +999,26 @@ enum bgp_cfg_result bgp_instance_suppress_duplicates_unset(struct bgp *bgp)
 {
 	UNSET_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_DUPLICATES);
 	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_write_quanta_set(struct bgp *bgp, uint32_t quanta)
+{
+	atomic_store_explicit(&bgp->wpkt_quanta, quanta, memory_order_relaxed);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_write_quanta_unset(struct bgp *bgp)
+{
+	return bgp_instance_write_quanta_set(bgp, BGP_WRITE_PACKET_MAX);
+}
+
+enum bgp_cfg_result bgp_instance_read_quanta_set(struct bgp *bgp, uint32_t quanta)
+{
+	atomic_store_explicit(&bgp->rpkt_quanta, quanta, memory_order_relaxed);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_read_quanta_unset(struct bgp *bgp)
+{
+	return bgp_instance_read_quanta_set(bgp, BGP_READ_PACKET_MAX);
 }

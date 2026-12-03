@@ -2678,28 +2678,6 @@ DEFPY(no_bgp_advertisement_delay, no_bgp_advertisement_delay_cmd,
 	return bgp_cfg_vty_result(vty, bgp_instance_advertisement_delay_unset(bgp), NULL);
 }
 
-static int bgp_wpkt_quanta_config_vty(struct vty *vty, uint32_t quanta,
-				      bool set)
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	quanta = set ? quanta : BGP_WRITE_PACKET_MAX;
-	atomic_store_explicit(&bgp->wpkt_quanta, quanta, memory_order_relaxed);
-
-	return CMD_SUCCESS;
-}
-
-static int bgp_rpkt_quanta_config_vty(struct vty *vty, uint32_t quanta,
-				      bool set)
-{
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	quanta = set ? quanta : BGP_READ_PACKET_MAX;
-	atomic_store_explicit(&bgp->rpkt_quanta, quanta, memory_order_relaxed);
-
-	return CMD_SUCCESS;
-}
-
 void bgp_config_write_wpkt_quanta(struct vty *vty, struct bgp *bgp)
 {
 	uint32_t quanta =
@@ -2731,7 +2709,14 @@ DEFPY (bgp_wpkt_quanta,
        "How many packets to write to peer socket per run\n"
        "Number of packets\n")
 {
-	return bgp_wpkt_quanta_config_vty(vty, quanta, !no);
+	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	enum bgp_cfg_result ret;
+
+	if (no)
+		ret = bgp_instance_write_quanta_unset(bgp);
+	else
+		ret = bgp_instance_write_quanta_set(bgp, quanta);
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 DEFPY (bgp_rpkt_quanta,
@@ -2741,7 +2726,14 @@ DEFPY (bgp_rpkt_quanta,
        "How many packets to read from peer socket per I/O cycle\n"
        "Number of packets\n")
 {
-	return bgp_rpkt_quanta_config_vty(vty, quanta, !no);
+	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	enum bgp_cfg_result ret;
+
+	if (no)
+		ret = bgp_instance_read_quanta_unset(bgp);
+	else
+		ret = bgp_instance_read_quanta_set(bgp, quanta);
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 void bgp_config_write_coalesce_time(struct vty *vty, struct bgp *bgp)
