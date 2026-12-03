@@ -149,7 +149,7 @@ extern enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp);
 /*
  * Graceful restart and graceful shutdown of one instance. The forms that
  * are given outside an instance and walk every instance are in
- * bgp_process_cfg.h.
+ * bgp_global_cfg.h.
  */
 
 /* CLI: bgp graceful-restart */
@@ -162,7 +162,7 @@ extern enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp);
  * graceful-restart-disable`).
  *
  * bgp_instance_gr_mode_command() is the step that the four setters below
- * share with their forms outside an instance (bgp_process_cfg.h). It is no
+ * share with their forms outside an instance (bgp_global_cfg.h). It is no
  * setter of the API: it returns the code of bgpd's own functions (enum
  * bgp_create_error_code), because the walk outside an instance prints
  * that number for an instance. In this order:
@@ -275,7 +275,7 @@ extern enum bgp_cfg_result bgp_instance_graceful_shutdown_unset_check(struct bgp
 /*
  * What graceful shutdown and its removal do for one instance once the
  * caller has written the flag of the instance or of the process. The
- * setters below and their forms outside an instance (bgp_process_cfg.h)
+ * setters below and their forms outside an instance (bgp_global_cfg.h)
  * share it. It is no setter of the API and has no result. In this order:
  * bgp_static_redo_import_check(bgp), bgp_redistribute_redo(bgp), then the
  * soft clear outbound and then the soft clear inbound
@@ -722,7 +722,7 @@ extern enum bgp_cfg_result bgp_instance_timers_unset(struct bgp *bgp, uint32_t k
 /*
  * Everywhere below establish_wait is the wait that is stored: a caller
  * whose command names none passes the update delay itself. The form given
- * outside an instance is in bgp_process_cfg.h.
+ * outside an instance is in bgp_global_cfg.h.
  */
 /*
  * Rule, shared with the form outside an instance: the establish wait is
@@ -789,7 +789,7 @@ extern enum bgp_cfg_result bgp_instance_default_afi_safi_unset(struct bgp *bgp, 
 /*
  * The router advertisements for IPv6 of one instance: the removal sets
  * BGP_FLAG_IPV6_NO_AUTO_RA, the set form clears it. The form given outside
- * an instance is in bgp_process_cfg.h.
+ * an instance is in bgp_global_cfg.h.
  */
 extern enum bgp_cfg_result bgp_instance_ipv6_auto_ra_set(struct bgp *bgp);
 extern enum bgp_cfg_result bgp_instance_ipv6_auto_ra_unset(struct bgp *bgp);

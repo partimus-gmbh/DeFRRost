@@ -31,7 +31,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_cfg.h"
 #include "bgpd/bgp_instance_cfg.h"
-#include "bgpd/bgp_process_cfg.h"
+#include "bgpd/bgp_global_cfg.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_zebra.h"
 
@@ -129,17 +129,17 @@ static const struct form {
 	const char *word;
 } forms[] = {
 	/* set over the other mode, which goes */
-	{ "restarting mode set", bgp_instance_gr_restarter_set, bgp_process_gr_restarter_set,
+	{ "restarting mode set", bgp_instance_gr_restarter_set, bgp_global_gr_restarter_set,
 	  GLOBAL_HELPER, GLOBAL_GR, GLOBAL_GR, false, BM_FLAG_GR_DISABLED, BM_FLAG_GR_RESTARTER,
 	  BM_FLAG_GR_RESTARTER, "" },
 	/* a removal finds its flag clear while the other mode is there */
 	{ "restarting mode removal", bgp_instance_gr_restarter_unset,
-	  bgp_process_gr_restarter_unset, GLOBAL_GR, GLOBAL_HELPER, GLOBAL_HELPER, true,
+	  bgp_global_gr_restarter_unset, GLOBAL_GR, GLOBAL_HELPER, GLOBAL_HELPER, true,
 	  BM_FLAG_GR_RESTARTER, 0, BM_FLAG_GR_DISABLED, "" },
-	{ "disabled mode set", bgp_instance_gr_disabled_set, bgp_process_gr_disabled_set,
+	{ "disabled mode set", bgp_instance_gr_disabled_set, bgp_global_gr_disabled_set,
 	  GLOBAL_HELPER, GLOBAL_DISABLE, GLOBAL_DISABLE, false, 0, BM_FLAG_GR_DISABLED,
 	  BM_FLAG_GR_DISABLED, "disable" },
-	{ "disabled mode removal", bgp_instance_gr_disabled_unset, bgp_process_gr_disabled_unset,
+	{ "disabled mode removal", bgp_instance_gr_disabled_unset, bgp_global_gr_disabled_unset,
 	  GLOBAL_DISABLE, GLOBAL_HELPER, GLOBAL_HELPER, false, BM_FLAG_GR_DISABLED, 0,
 	  BM_FLAG_GR_RESTARTER, "disable" },
 };

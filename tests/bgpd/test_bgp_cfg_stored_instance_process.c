@@ -38,7 +38,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_mh.h"
-#include "bgpd/bgp_process_cfg.h"
+#include "bgpd/bgp_global_cfg.h"
 
 #include "tests/bgpd/test_bgp_cfg_stored.h"
 /* the prototypes of the two stand-ins, which the probe has too */
@@ -128,9 +128,9 @@ static void local_mac_case(const char *name, bool no, int answer, enum bgp_cfg_r
 	memcpy(&before, bgp, sizeof(before));
 
 	if (no)
-		stored_due("the result", bgp_process_local_mac_unset(bgp, 100, mac, &out), want);
+		stored_due("the result", bgp_global_local_mac_unset(bgp, 100, mac, &out), want);
 	else
-		stored_due("the result", bgp_process_local_mac_set(bgp, 100, mac, 7, &out), want);
+		stored_due("the result", bgp_global_local_mac_set(bgp, 100, mac, 7, &out), want);
 	stored_text_due(&out, text);
 	bgp_cfg_out_fini(&out);
 
@@ -203,7 +203,7 @@ static void alias_set_due(const char *community, const char *alias, enum bgp_cfg
 {
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 
-	stored_due("the result", bgp_process_community_alias_set(community, alias, &out), want);
+	stored_due("the result", bgp_global_community_alias_set(community, alias, &out), want);
 	stored_text_due(&out, text);
 	bgp_cfg_out_fini(&out);
 }
@@ -253,7 +253,7 @@ static void alias_warned_case(const char *name, bool left_behind)
 	alias_set_due("65000:1", "A", BGP_CFG_OK, NULL);
 	alias_set_due("65000:2", "B", BGP_CFG_OK, NULL);
 	stored_due("the result of the removal",
-		   bgp_process_community_alias_unset("65000:1", left_behind ? "X" : "A"),
+		   bgp_global_community_alias_unset("65000:1", left_behind ? "X" : "A"),
 		   BGP_CFG_OK);
 	entries_due("65000:1", NULL, "A", left_behind ? "65000:1" : NULL);
 	entries_due("65000:2", "B", "B", "65000:2");

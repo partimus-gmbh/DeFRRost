@@ -58,7 +58,7 @@ tests_bgpd_test_bgp_cfg_headers_SOURCES = \
 	tests/bgpd/test_bgp_cfg_headers_clear.c \
 	tests/bgpd/test_bgp_cfg_headers_instance_cfg.c \
 	tests/bgpd/test_bgp_cfg_headers_vpn_cfg.c \
-	tests/bgpd/test_bgp_cfg_headers_process_cfg.c \
+	tests/bgpd/test_bgp_cfg_headers_global_cfg.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_cfg_headers.py
 

@@ -30,7 +30,7 @@ int main(int argc, char **argv)
 	const char *const headers[] = {
 		test_bgp_cfg_headers_cfg,	   test_bgp_cfg_headers_clear,
 		test_bgp_cfg_headers_instance_cfg, test_bgp_cfg_headers_vpn_cfg,
-		test_bgp_cfg_headers_process_cfg,
+		test_bgp_cfg_headers_global_cfg,
 	};
 	size_t i;
 

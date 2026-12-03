@@ -23,7 +23,7 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_instance_cfg.h"
-#include "bgpd/bgp_process_cfg.h"
+#include "bgpd/bgp_global_cfg.h"
 
 #include "tests/bgpd/test_bgp_instance_cfg_rules.h"
 
@@ -104,12 +104,12 @@ static void mode_rule_cases(void)
 		snprintfrr(name, sizeof(name), "mode of the process rule: %s", mode_cases[i].name);
 		rules_begin(name);
 		rules_due("the result",
-			  bgp_gr_process_mode_rule(mode_cases[i].in_place,
-						   mode_cases[i].process_has_mode,
-						   mode_cases[i].instances->count
-							   ? mode_cases[i].instances->instance
-							   : NULL,
-						   mode_cases[i].instances->count, &out),
+			  bgp_gr_global_mode_rule(mode_cases[i].in_place,
+						  mode_cases[i].process_has_mode,
+						  mode_cases[i].instances->count
+							  ? mode_cases[i].instances->instance
+							  : NULL,
+						  mode_cases[i].instances->count, &out),
 			  mode_cases[i].want);
 		texts_due(&out, mode_cases[i].texts);
 		rules_end();
@@ -186,9 +186,9 @@ static void mode_check_case(const char *name, bool disabled, uint32_t flags,
 	}
 	process_ready();
 	if (disabled)
-		ret = bgp_process_gr_disabled_set_check(&out);
+		ret = bgp_global_gr_disabled_set_check(&out);
 	else
-		ret = bgp_process_gr_restarter_set_check(&out);
+		ret = bgp_global_gr_restarter_set_check(&out);
 	process_end();
 	rules_due("the result", ret, want);
 	texts_due(&out, texts);
@@ -377,9 +377,9 @@ static void shutdown_process_cases(void)
 			facts[i].graceful_shutdown = rows[c].has[i];
 		}
 		rules_due("the result",
-			  bgp_graceful_shutdown_process_set_rule(rows[c].in_place,
-								 rows[c].count ? facts : NULL,
-								 rows[c].count, &out),
+			  bgp_graceful_shutdown_global_set_rule(rows[c].in_place,
+								rows[c].count ? facts : NULL,
+								rows[c].count, &out),
 			  rows[c].want);
 		texts_due(&out, rows[c].texts);
 		rules_end();
@@ -404,7 +404,7 @@ static void shutdown_process_cases(void)
 			if (rows[c].has[i])
 				SET_FLAG(instances[i].flags, BGP_FLAG_GRACEFUL_SHUTDOWN);
 		process_ready();
-		ret = bgp_process_graceful_shutdown_set_check(&out);
+		ret = bgp_global_graceful_shutdown_set_check(&out);
 		process_end();
 		rules_due("the result", ret, rows[c].want);
 		texts_due(&out, rows[c].texts);

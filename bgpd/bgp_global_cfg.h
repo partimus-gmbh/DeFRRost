@@ -16,8 +16,8 @@
  * command string of its handler in bgp_vty.c.
  */
 
-#ifndef _FRR_BGP_PROCESS_CFG_H
-#define _FRR_BGP_PROCESS_CFG_H
+#ifndef _FRR_BGP_GLOBAL_CFG_H
+#define _FRR_BGP_GLOBAL_CFG_H
 
 #include "if.h"
 #include "prefix.h"
@@ -40,8 +40,8 @@
  */
 extern enum bgp_cfg_result bgp_default_instance_rule(bool usable, struct bgp_cfg_out *out);
 /* bgp: the default instance of the process, NULL: it has none. */
-extern enum bgp_cfg_result bgp_process_local_mac_check(const struct bgp *bgp,
-						       struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_global_local_mac_check(const struct bgp *bgp,
+						      struct bgp_cfg_out *out);
 /*
  * bgp: the default instance, for which the check answered BGP_CFG_OK.
  *
@@ -50,14 +50,14 @@ extern enum bgp_cfg_result bgp_process_local_mac_check(const struct bgp *bgp,
  * the ESI of all zero. A negative answer of that call adds a text and is
  * BGP_CFG_WARNED. The setter stores nothing of its own, on no path.
  */
-extern enum bgp_cfg_result bgp_process_local_mac_set(struct bgp *bgp, vni_t vni, struct ethaddr mac,
-						     uint32_t seq, struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_global_local_mac_set(struct bgp *bgp, vni_t vni, struct ethaddr mac,
+						    uint32_t seq, struct bgp_cfg_out *out);
 /*
  * The same with bgp_evpn_local_macip_del(), for the VNI, the MAC address,
  * no IP address and the state ZEBRA_NEIGH_ACTIVE.
  */
-extern enum bgp_cfg_result bgp_process_local_mac_unset(struct bgp *bgp, vni_t vni,
-						       struct ethaddr mac, struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_global_local_mac_unset(struct bgp *bgp, vni_t vni,
+						      struct ethaddr mac, struct bgp_cfg_out *out);
 
 /* CLI: [no$no] bgp community alias WORD$community ALIAS_NAME$alias_name */
 /*
@@ -66,8 +66,8 @@ extern enum bgp_cfg_result bgp_process_local_mac_unset(struct bgp *bgp, vni_t vn
  */
 extern enum bgp_cfg_result bgp_community_alias_rule(bool is_community, bool is_large_community,
 						    struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_process_community_alias_check(const char *community,
-							     struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_global_community_alias_check(const char *community,
+							    struct bgp_cfg_out *out);
 /*
  * The process has two alias tables: one finds an entry by its community,
  * the other by its alias. The setter stores the pair in both. Before that
@@ -91,29 +91,29 @@ extern enum bgp_cfg_result bgp_process_community_alias_check(const char *communi
  * Then it stores the community and the alias it went on with in both
  * tables. That is not always the pair it was given.
  */
-extern enum bgp_cfg_result bgp_process_community_alias_set(const char *community, const char *alias,
-							   struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_global_community_alias_set(const char *community, const char *alias,
+							  struct bgp_cfg_out *out);
 /*
  * Deletes the entry with the alias from the table of the aliases and the
  * entry with the community from the table of the communities, each
  * whatever the other half of that entry is.
  */
-extern enum bgp_cfg_result bgp_process_community_alias_unset(const char *community,
-							     const char *alias);
+extern enum bgp_cfg_result bgp_global_community_alias_unset(const char *community,
+							    const char *alias);
 
 /* CLI: bgp no-rib */
 /*
  * While the option of no-rib is set: a text and nothing else. Else the
  * setter calls bgp_option_norib_set_runtime(). BGP_CFG_OK either way.
  */
-extern enum bgp_cfg_result bgp_process_no_rib_set(struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_global_no_rib_set(struct bgp_cfg_out *out);
 
 /* CLI: no bgp no-rib */
 /*
  * While the option of no-rib is not set: a text and nothing else. Else the
  * setter calls bgp_option_norib_unset_runtime(). BGP_CFG_OK either way.
  */
-extern enum bgp_cfg_result bgp_process_no_rib_unset(struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_global_no_rib_unset(struct bgp_cfg_out *out);
 
 /* CLI: bgp advertisement-delay (1-3600)$delay */
 /*
@@ -121,7 +121,7 @@ extern enum bgp_cfg_result bgp_process_no_rib_unset(struct bgp_cfg_out *out);
  * the order of the list of the process, also of an instance that has a
  * delay of its own.
  */
-extern enum bgp_cfg_result bgp_process_advertisement_delay_set(uint16_t delay);
+extern enum bgp_cfg_result bgp_global_advertisement_delay_set(uint16_t delay);
 
 /* CLI: no bgp advertisement-delay [(1-3600)] */
 /*
@@ -133,7 +133,7 @@ extern enum bgp_cfg_result bgp_process_advertisement_delay_set(uint16_t delay);
  * updates: its hold of the updates to peers is cleared and
  * bgp_start_routeadv() is called for it, before the next instance.
  */
-extern enum bgp_cfg_result bgp_process_advertisement_delay_unset(void);
+extern enum bgp_cfg_result bgp_global_advertisement_delay_unset(void);
 
 /* CLI: [no$no] mpls bgp forwarding */
 /* CLI: [no$no] mpls bgp l3vpn-multi-domain-switching */
@@ -194,15 +194,15 @@ struct bgp_gr_instance_mode {
  * list. Each one whose mode is not GLOBAL_HELPER adds a line, and one such
  * instance refuses the command with a closing line.
  */
-extern enum bgp_cfg_result bgp_gr_process_mode_rule(bool in_place, bool process_has_mode,
-						    const struct bgp_gr_instance_mode *instances,
-						    size_t count, struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_gr_global_mode_rule(bool in_place, bool process_has_mode,
+						   const struct bgp_gr_instance_mode *instances,
+						   size_t count, struct bgp_cfg_out *out);
 /*
  * The two commands that set a mode. A removal has no check: it either
  * finds its flag clear and does nothing, or the process has a mode.
  */
-extern enum bgp_cfg_result bgp_process_gr_restarter_set_check(struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_process_gr_disabled_set_check(struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_global_gr_restarter_set_check(struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_global_gr_disabled_set_check(struct bgp_cfg_out *out);
 
 /*
  * Nothing happens and the result is BGP_CFG_OK while the flag of the
@@ -225,10 +225,10 @@ extern enum bgp_cfg_result bgp_process_gr_disabled_set_check(struct bgp_cfg_out 
  * What the forms of one instance call behind their step (a second look at
  * zebra, the capability messages) is not called here.
  */
-extern enum bgp_cfg_result bgp_process_gr_restarter_set(struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_process_gr_restarter_unset(struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_process_gr_disabled_set(struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_process_gr_disabled_unset(struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_global_gr_restarter_set(struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_global_gr_restarter_unset(struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_global_gr_disabled_set(struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_global_gr_disabled_unset(struct bgp_cfg_out *out);
 
 /* CLI: bgp graceful-restart stalepath-time (1-4095) */
 /* CLI: no bgp graceful-restart stalepath-time [(1-4095)] */
@@ -242,12 +242,12 @@ extern enum bgp_cfg_result bgp_process_gr_disabled_unset(struct bgp_cfg_out *out
  * instance does (bgp_instance_cfg.h): a value an instance had of its own
  * is gone afterwards.
  */
-extern enum bgp_cfg_result bgp_process_gr_stalepath_time_set(uint32_t stalepath_time);
-extern enum bgp_cfg_result bgp_process_gr_stalepath_time_unset(void);
-extern enum bgp_cfg_result bgp_process_gr_select_defer_time_set(uint32_t defer_time);
-extern enum bgp_cfg_result bgp_process_gr_select_defer_time_unset(void);
-extern enum bgp_cfg_result bgp_process_gr_preserve_fw_set(void);
-extern enum bgp_cfg_result bgp_process_gr_preserve_fw_unset(void);
+extern enum bgp_cfg_result bgp_global_gr_stalepath_time_set(uint32_t stalepath_time);
+extern enum bgp_cfg_result bgp_global_gr_stalepath_time_unset(void);
+extern enum bgp_cfg_result bgp_global_gr_select_defer_time_set(uint32_t defer_time);
+extern enum bgp_cfg_result bgp_global_gr_select_defer_time_unset(void);
+extern enum bgp_cfg_result bgp_global_gr_preserve_fw_set(void);
+extern enum bgp_cfg_result bgp_global_gr_preserve_fw_unset(void);
 
 /* CLI: bgp graceful-restart restart-time (0-4095) */
 /* CLI: no bgp graceful-restart restart-time [(0-4095)] */
@@ -258,8 +258,8 @@ extern enum bgp_cfg_result bgp_process_gr_preserve_fw_unset(void);
  * (bgp_instance_cfg.h), which does nothing for an instance that has the
  * time and else stores it and walks the peers of that instance.
  */
-extern enum bgp_cfg_result bgp_process_gr_restart_time_set(uint32_t restart_time);
-extern enum bgp_cfg_result bgp_process_gr_restart_time_unset(void);
+extern enum bgp_cfg_result bgp_global_gr_restart_time_set(uint32_t restart_time);
+extern enum bgp_cfg_result bgp_global_gr_restart_time_unset(void);
 
 /* CLI: bgp graceful-shutdown */
 /* CLI: no bgp graceful-shutdown */
@@ -284,14 +284,14 @@ struct bgp_graceful_shutdown_instance {
  * one such instance refuses the command with a closing line.
  */
 extern enum bgp_cfg_result
-bgp_graceful_shutdown_process_set_rule(bool in_place,
-				       const struct bgp_graceful_shutdown_instance *instances,
-				       size_t count, struct bgp_cfg_out *out);
+bgp_graceful_shutdown_global_set_rule(bool in_place,
+				      const struct bgp_graceful_shutdown_instance *instances,
+				      size_t count, struct bgp_cfg_out *out);
 /*
  * The removal has no check: it is never refused, also not while an
  * instance has graceful shutdown of its own, which it leaves.
  */
-extern enum bgp_cfg_result bgp_process_graceful_shutdown_set_check(struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_global_graceful_shutdown_set_check(struct bgp_cfg_out *out);
 
 /*
  * Nothing happens while the flag of the process is as the command wants
@@ -302,8 +302,8 @@ extern enum bgp_cfg_result bgp_process_graceful_shutdown_set_check(struct bgp_cf
  * The flag of an instance is not written. The result is always BGP_CFG_OK:
  * what the walk adds to out are notes.
  */
-extern enum bgp_cfg_result bgp_process_graceful_shutdown_set(struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_process_graceful_shutdown_unset(struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_global_graceful_shutdown_set(struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_global_graceful_shutdown_unset(struct bgp_cfg_out *out);
 
 /*
  * Update delay and the router advertisements for IPv6 as given outside an
@@ -373,4 +373,4 @@ extern enum bgp_cfg_result bgp_global_update_delay_unset(void);
 extern enum bgp_cfg_result bgp_global_ipv6_auto_ra_set(void);
 extern enum bgp_cfg_result bgp_global_ipv6_auto_ra_unset(void);
 
-#endif /* _FRR_BGP_PROCESS_CFG_H */
+#endif /* _FRR_BGP_GLOBAL_CFG_H */

@@ -5,39 +5,35 @@
 
 /*
  * Configuration API of what is not of one BGP instance, see
- * bgp_process_cfg.h. The bodies of the setters are the ones of the
+ * bgp_global_cfg.h. The bodies of the setters are the ones of the
  * classic CLI handlers: the same order of side effects, the same result
  * when the value is already set.
  */
 
 #include <zebra.h>
 
-#include "linklist.h"
-#include "vrf.h"
-
 #include "frrevent.h"
 #include "if.h"
 #include "ipaddr.h"
 #include "linklist.h"
+#include "memory.h"
 #include "prefix.h"
+#include "vrf.h"
 #include "zclient.h"
 
-#include "memory.h"
-#include "vrf.h"
-
 #include "bgpd/bgpd.h"
-#include "bgpd/bgp_fsm.h"
-#include "bgpd/bgp_instance_cfg.h"
+/* bgp_evpn.h and others need these two in front of them */
 #include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_route.h"
 #include "bgpd/bgp_community.h"
 #include "bgpd/bgp_community_alias.h"
-#include "bgpd/bgp_lcommunity.h"
-#include "bgpd/bgp_route.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_global_cfg.h"
+#include "bgpd/bgp_instance_cfg.h"
+#include "bgpd/bgp_lcommunity.h"
 #include "bgpd/bgp_nht.h"
-#include "bgpd/bgp_process_cfg.h"
 
 /*
  * Options of the process and the BGP knobs of an interface.
@@ -55,13 +51,13 @@ enum bgp_cfg_result bgp_default_instance_rule(bool usable, struct bgp_cfg_out *o
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_process_local_mac_check(const struct bgp *bgp, struct bgp_cfg_out *out)
+enum bgp_cfg_result bgp_global_local_mac_check(const struct bgp *bgp, struct bgp_cfg_out *out)
 {
 	return bgp_default_instance_rule(bgp && !IS_BGP_INSTANCE_HIDDEN(bgp), out);
 }
 
-enum bgp_cfg_result bgp_process_local_mac_set(struct bgp *bgp, vni_t vni, struct ethaddr mac,
-					      uint32_t seq, struct bgp_cfg_out *out)
+enum bgp_cfg_result bgp_global_local_mac_set(struct bgp *bgp, vni_t vni, struct ethaddr mac,
+					     uint32_t seq, struct bgp_cfg_out *out)
 {
 	struct ipaddr ip;
 	int rv;
@@ -78,8 +74,8 @@ enum bgp_cfg_result bgp_process_local_mac_set(struct bgp *bgp, vni_t vni, struct
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_process_local_mac_unset(struct bgp *bgp, vni_t vni, struct ethaddr mac,
-						struct bgp_cfg_out *out)
+enum bgp_cfg_result bgp_global_local_mac_unset(struct bgp *bgp, vni_t vni, struct ethaddr mac,
+					       struct bgp_cfg_out *out)
 {
 	struct ipaddr ip;
 	int rv;
@@ -108,8 +104,7 @@ enum bgp_cfg_result bgp_community_alias_rule(bool is_community, bool is_large_co
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_process_community_alias_check(const char *community,
-						      struct bgp_cfg_out *out)
+enum bgp_cfg_result bgp_global_community_alias_check(const char *community, struct bgp_cfg_out *out)
 {
 	struct community *comm;
 	struct lcommunity *lcomm;
@@ -126,8 +121,8 @@ enum bgp_cfg_result bgp_process_community_alias_check(const char *community,
 	return bgp_community_alias_rule(is_community, is_large_community, out);
 }
 
-enum bgp_cfg_result bgp_process_community_alias_set(const char *community, const char *alias,
-						    struct bgp_cfg_out *out)
+enum bgp_cfg_result bgp_global_community_alias_set(const char *community, const char *alias,
+						   struct bgp_cfg_out *out)
 {
 	struct community_alias ca = {};
 	struct community_alias *lookup_community;
@@ -174,7 +169,7 @@ enum bgp_cfg_result bgp_process_community_alias_set(const char *community, const
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_process_community_alias_unset(const char *community, const char *alias)
+enum bgp_cfg_result bgp_global_community_alias_unset(const char *community, const char *alias)
 {
 	struct community_alias ca = {};
 
@@ -189,7 +184,7 @@ enum bgp_cfg_result bgp_process_community_alias_unset(const char *community, con
 
 /* No-rib and the advertisement delay of the process. */
 
-enum bgp_cfg_result bgp_process_no_rib_set(struct bgp_cfg_out *out)
+enum bgp_cfg_result bgp_global_no_rib_set(struct bgp_cfg_out *out)
 {
 	if (bgp_option_check(BGP_OPT_NO_FIB)) {
 		bgp_cfg_out_add(out, "%% No-RIB option is already set, nothing to do here.\n");
@@ -201,7 +196,7 @@ enum bgp_cfg_result bgp_process_no_rib_set(struct bgp_cfg_out *out)
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_process_no_rib_unset(struct bgp_cfg_out *out)
+enum bgp_cfg_result bgp_global_no_rib_unset(struct bgp_cfg_out *out)
 {
 	if (!bgp_option_check(BGP_OPT_NO_FIB)) {
 		bgp_cfg_out_add(out, "%% No-RIB option is not set, nothing to do here.\n");
@@ -213,7 +208,7 @@ enum bgp_cfg_result bgp_process_no_rib_unset(struct bgp_cfg_out *out)
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_process_advertisement_delay_set(uint16_t delay)
+enum bgp_cfg_result bgp_global_advertisement_delay_set(uint16_t delay)
 {
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
@@ -226,7 +221,7 @@ enum bgp_cfg_result bgp_process_advertisement_delay_set(uint16_t delay)
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_process_advertisement_delay_unset(void)
+enum bgp_cfg_result bgp_global_advertisement_delay_unset(void)
 {
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
@@ -330,9 +325,9 @@ enum bgp_cfg_result bgp_interface_l3vpn_multi_domain_switching_unset(struct inte
 
 /* The mode of graceful restart of the process. */
 
-enum bgp_cfg_result bgp_gr_process_mode_rule(bool in_place, bool process_has_mode,
-					     const struct bgp_gr_instance_mode *instances,
-					     size_t count, struct bgp_cfg_out *out)
+enum bgp_cfg_result bgp_gr_global_mode_rule(bool in_place, bool process_has_mode,
+					    const struct bgp_gr_instance_mode *instances,
+					    size_t count, struct bgp_cfg_out *out)
 {
 	bool vrf_cfg = false;
 	size_t i;
@@ -362,7 +357,7 @@ enum bgp_cfg_result bgp_gr_process_mode_rule(bool in_place, bool process_has_mod
 }
 
 /* The facts of the rule from the running state, for the command that sets flag. */
-static enum bgp_cfg_result bgp_process_gr_mode_set_check(uint32_t flag, struct bgp_cfg_out *out)
+static enum bgp_cfg_result bgp_global_gr_mode_set_check(uint32_t flag, struct bgp_cfg_out *out)
 {
 	struct bgp_gr_instance_mode *instances = NULL;
 	struct listnode *node;
@@ -377,29 +372,28 @@ static enum bgp_cfg_result bgp_process_gr_mode_set_check(uint32_t flag, struct b
 		instances[count].mode = bgp_global_gr_mode_get(bgp);
 		count++;
 	}
-	ret = bgp_gr_process_mode_rule(!!CHECK_FLAG(bm->flags, flag),
-				       !!CHECK_FLAG(bm->flags, BM_FLAG_GR_CONFIGURED), instances,
-				       count, out);
+	ret = bgp_gr_global_mode_rule(!!CHECK_FLAG(bm->flags, flag),
+				      !!CHECK_FLAG(bm->flags, BM_FLAG_GR_CONFIGURED), instances,
+				      count, out);
 	XFREE(MTYPE_TMP, instances);
 	return ret;
 }
 
-enum bgp_cfg_result bgp_process_gr_restarter_set_check(struct bgp_cfg_out *out)
+enum bgp_cfg_result bgp_global_gr_restarter_set_check(struct bgp_cfg_out *out)
 {
-	return bgp_process_gr_mode_set_check(BM_FLAG_GR_RESTARTER, out);
+	return bgp_global_gr_mode_set_check(BM_FLAG_GR_RESTARTER, out);
 }
 
-enum bgp_cfg_result bgp_process_gr_disabled_set_check(struct bgp_cfg_out *out)
+enum bgp_cfg_result bgp_global_gr_disabled_set_check(struct bgp_cfg_out *out)
 {
-	return bgp_process_gr_mode_set_check(BM_FLAG_GR_DISABLED, out);
+	return bgp_global_gr_mode_set_check(BM_FLAG_GR_DISABLED, out);
 }
 
 /*
  * The four commands of the mode given outside an instance: on sets and
  * the other removes, disable is the mode that disables.
  */
-static enum bgp_cfg_result bgp_process_gr_mode_change(bool on, bool disable,
-						      struct bgp_cfg_out *out)
+static enum bgp_cfg_result bgp_global_gr_mode_change(bool on, bool disable, struct bgp_cfg_out *out)
 {
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
@@ -458,29 +452,29 @@ static enum bgp_cfg_result bgp_process_gr_mode_change(bool on, bool disable,
 	return BGP_CFG_STORED_REFUSED;
 }
 
-enum bgp_cfg_result bgp_process_gr_restarter_set(struct bgp_cfg_out *out)
+enum bgp_cfg_result bgp_global_gr_restarter_set(struct bgp_cfg_out *out)
 {
-	return bgp_process_gr_mode_change(true, false, out);
+	return bgp_global_gr_mode_change(true, false, out);
 }
 
-enum bgp_cfg_result bgp_process_gr_restarter_unset(struct bgp_cfg_out *out)
+enum bgp_cfg_result bgp_global_gr_restarter_unset(struct bgp_cfg_out *out)
 {
-	return bgp_process_gr_mode_change(false, false, out);
+	return bgp_global_gr_mode_change(false, false, out);
 }
 
-enum bgp_cfg_result bgp_process_gr_disabled_set(struct bgp_cfg_out *out)
+enum bgp_cfg_result bgp_global_gr_disabled_set(struct bgp_cfg_out *out)
 {
-	return bgp_process_gr_mode_change(true, true, out);
+	return bgp_global_gr_mode_change(true, true, out);
 }
 
-enum bgp_cfg_result bgp_process_gr_disabled_unset(struct bgp_cfg_out *out)
+enum bgp_cfg_result bgp_global_gr_disabled_unset(struct bgp_cfg_out *out)
 {
-	return bgp_process_gr_mode_change(false, true, out);
+	return bgp_global_gr_mode_change(false, true, out);
 }
 
 /* A time or a flag of graceful restart: the process, then every instance. */
 
-enum bgp_cfg_result bgp_process_gr_stalepath_time_set(uint32_t stalepath_time)
+enum bgp_cfg_result bgp_global_gr_stalepath_time_set(uint32_t stalepath_time)
 {
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
@@ -491,7 +485,7 @@ enum bgp_cfg_result bgp_process_gr_stalepath_time_set(uint32_t stalepath_time)
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_process_gr_stalepath_time_unset(void)
+enum bgp_cfg_result bgp_global_gr_stalepath_time_unset(void)
 {
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
@@ -502,7 +496,7 @@ enum bgp_cfg_result bgp_process_gr_stalepath_time_unset(void)
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_process_gr_select_defer_time_set(uint32_t defer_time)
+enum bgp_cfg_result bgp_global_gr_select_defer_time_set(uint32_t defer_time)
 {
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
@@ -513,7 +507,7 @@ enum bgp_cfg_result bgp_process_gr_select_defer_time_set(uint32_t defer_time)
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_process_gr_select_defer_time_unset(void)
+enum bgp_cfg_result bgp_global_gr_select_defer_time_unset(void)
 {
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
@@ -524,7 +518,7 @@ enum bgp_cfg_result bgp_process_gr_select_defer_time_unset(void)
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_process_gr_preserve_fw_set(void)
+enum bgp_cfg_result bgp_global_gr_preserve_fw_set(void)
 {
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
@@ -535,7 +529,7 @@ enum bgp_cfg_result bgp_process_gr_preserve_fw_set(void)
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_process_gr_preserve_fw_unset(void)
+enum bgp_cfg_result bgp_global_gr_preserve_fw_unset(void)
 {
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
@@ -548,7 +542,7 @@ enum bgp_cfg_result bgp_process_gr_preserve_fw_unset(void)
 
 /* The restart time: the process, then every instance and its peers. */
 
-enum bgp_cfg_result bgp_process_gr_restart_time_set(uint32_t restart_time)
+enum bgp_cfg_result bgp_global_gr_restart_time_set(uint32_t restart_time)
 {
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
@@ -559,7 +553,7 @@ enum bgp_cfg_result bgp_process_gr_restart_time_set(uint32_t restart_time)
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_process_gr_restart_time_unset(void)
+enum bgp_cfg_result bgp_global_gr_restart_time_unset(void)
 {
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
@@ -573,9 +567,9 @@ enum bgp_cfg_result bgp_process_gr_restart_time_unset(void)
 /* Graceful shutdown of the process. */
 
 enum bgp_cfg_result
-bgp_graceful_shutdown_process_set_rule(bool in_place,
-				       const struct bgp_graceful_shutdown_instance *instances,
-				       size_t count, struct bgp_cfg_out *out)
+bgp_graceful_shutdown_global_set_rule(bool in_place,
+				      const struct bgp_graceful_shutdown_instance *instances,
+				      size_t count, struct bgp_cfg_out *out)
 {
 	bool vrf_cfg = false;
 	size_t i;
@@ -600,7 +594,7 @@ bgp_graceful_shutdown_process_set_rule(bool in_place,
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_process_graceful_shutdown_set_check(struct bgp_cfg_out *out)
+enum bgp_cfg_result bgp_global_graceful_shutdown_set_check(struct bgp_cfg_out *out)
 {
 	struct bgp_graceful_shutdown_instance *instances = NULL;
 	struct listnode *node;
@@ -618,14 +612,14 @@ enum bgp_cfg_result bgp_process_graceful_shutdown_set_check(struct bgp_cfg_out *
 								  BGP_FLAG_GRACEFUL_SHUTDOWN);
 		count++;
 	}
-	ret = bgp_graceful_shutdown_process_set_rule(!!CHECK_FLAG(bm->flags,
-								  BM_FLAG_GRACEFUL_SHUTDOWN),
-						     instances, count, out);
+	ret = bgp_graceful_shutdown_global_set_rule(!!CHECK_FLAG(bm->flags,
+								 BM_FLAG_GRACEFUL_SHUTDOWN),
+						    instances, count, out);
 	XFREE(MTYPE_TMP, instances);
 	return ret;
 }
 
-enum bgp_cfg_result bgp_process_graceful_shutdown_set(struct bgp_cfg_out *out)
+enum bgp_cfg_result bgp_global_graceful_shutdown_set(struct bgp_cfg_out *out)
 {
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
@@ -643,7 +637,7 @@ enum bgp_cfg_result bgp_process_graceful_shutdown_set(struct bgp_cfg_out *out)
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_process_graceful_shutdown_unset(struct bgp_cfg_out *out)
+enum bgp_cfg_result bgp_global_graceful_shutdown_unset(struct bgp_cfg_out *out)
 {
 	struct listnode *node, *nnode;
 	struct bgp *bgp;

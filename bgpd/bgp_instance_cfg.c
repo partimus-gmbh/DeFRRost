@@ -351,7 +351,7 @@ enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp)
 /*
  * Graceful restart and graceful shutdown of one instance. The forms that
  * are given outside an instance and walk every instance are in
- * bgp_process_cfg.c.
+ * bgp_global_cfg.c.
  */
 
 /* The mode of graceful restart of an instance. */

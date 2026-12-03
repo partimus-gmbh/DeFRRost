@@ -18,7 +18,7 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_instance_cfg.h"
-#include "bgpd/bgp_process_cfg.h"
+#include "bgpd/bgp_global_cfg.h"
 
 #include "tests/bgpd/test_bgp_instance_cfg_rules.h"
 
@@ -99,7 +99,7 @@ static void local_mac_check_case(const char *name, bool there, bool hidden,
 		SET_FLAG(bgp.flags, BGP_FLAG_INSTANCE_HIDDEN);
 	memcpy(&bgp_before, &bgp, sizeof(bgp));
 
-	rules_due("the result", bgp_process_local_mac_check(there ? &bgp : NULL, &out), want);
+	rules_due("the result", bgp_global_local_mac_check(there ? &bgp : NULL, &out), want);
 	rules_text_due(&out, text);
 	rules_due("the instance being changed", memcmp(&bgp, &bgp_before, sizeof(bgp)) != 0, false);
 	rules_end();
@@ -132,7 +132,7 @@ static void community_alias_check_case(const char *community, enum bgp_cfg_resul
 	memcpy(given_before, given, sizeof(given));
 	snprintfrr(name, sizeof(name), "community alias check: %s", community);
 	rules_begin(name);
-	rules_due("the result", bgp_process_community_alias_check(given, &out), want);
+	rules_due("the result", bgp_global_community_alias_check(given, &out), want);
 	rules_text_due(&out, text);
 	rules_due("the text of the community being changed",
 		  memcmp(given, given_before, sizeof(given)) != 0, false);

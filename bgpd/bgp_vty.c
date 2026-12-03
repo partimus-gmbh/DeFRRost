@@ -53,7 +53,7 @@
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_vpn_cfg.h"
 #include "bgpd/bgp_instance_cfg.h"
-#include "bgpd/bgp_process_cfg.h"
+#include "bgpd/bgp_global_cfg.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_vty.h"
@@ -1578,9 +1578,9 @@ DEFUN_HIDDEN (bgp_local_mac,
 	seq = strtoul(argv[7]->arg, NULL, 10);
 
 	bgp = bgp_get_default();
-	ret = bgp_process_local_mac_check(bgp, &out);
+	ret = bgp_global_local_mac_check(bgp, &out);
 	if (ret == BGP_CFG_OK)
-		ret = bgp_process_local_mac_set(bgp, vni, mac, seq, &out);
+		ret = bgp_global_local_mac_set(bgp, vni, mac, seq, &out);
 
 	return bgp_cfg_vty_result(vty, ret, &out);
 }
@@ -1609,9 +1609,9 @@ DEFUN_HIDDEN (no_bgp_local_mac,
 	}
 
 	bgp = bgp_get_default();
-	ret = bgp_process_local_mac_check(bgp, &out);
+	ret = bgp_global_local_mac_check(bgp, &out);
 	if (ret == BGP_CFG_OK)
-		ret = bgp_process_local_mac_unset(bgp, vni, mac, &out);
+		ret = bgp_global_local_mac_unset(bgp, vni, mac, &out);
 
 	return bgp_cfg_vty_result(vty, ret, &out);
 }
@@ -1962,12 +1962,12 @@ DEFPY(bgp_community_alias, bgp_community_alias_cmd,
 	enum bgp_cfg_result ret;
 	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 
-	ret = bgp_process_community_alias_check(community, &out);
+	ret = bgp_global_community_alias_check(community, &out);
 	if (ret == BGP_CFG_OK) {
 		if (no)
-			ret = bgp_process_community_alias_unset(community, alias_name);
+			ret = bgp_global_community_alias_unset(community, alias_name);
 		else
-			ret = bgp_process_community_alias_set(community, alias_name, &out);
+			ret = bgp_global_community_alias_set(community, alias_name, &out);
 	}
 
 	return bgp_cfg_vty_result(vty, ret, &out);
@@ -2056,7 +2056,7 @@ DEFPY (bgp_norib,
 {
 	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 
-	return bgp_cfg_vty_result(vty, bgp_process_no_rib_set(&out), &out);
+	return bgp_cfg_vty_result(vty, bgp_global_no_rib_set(&out), &out);
 }
 
 DEFPY (no_bgp_norib,
@@ -2068,7 +2068,7 @@ DEFPY (no_bgp_norib,
 {
 	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 
-	return bgp_cfg_vty_result(vty, bgp_process_no_rib_unset(&out), &out);
+	return bgp_cfg_vty_result(vty, bgp_global_no_rib_unset(&out), &out);
 }
 
 DEFPY (no_bgp_send_extra_data,
@@ -2412,7 +2412,7 @@ DEFPY(bgp_global_advertisement_delay, bgp_global_advertisement_delay_cmd,
       "Hold route advertisements to peers for configured seconds after first peer establishes\n"
       "Delay in seconds\n")
 {
-	return bgp_cfg_vty_result(vty, bgp_process_advertisement_delay_set(delay), NULL);
+	return bgp_cfg_vty_result(vty, bgp_global_advertisement_delay_set(delay), NULL);
 }
 
 /* Global advertisement-delay deconfiguration */
@@ -2422,7 +2422,7 @@ DEFPY(no_bgp_global_advertisement_delay, no_bgp_global_advertisement_delay_cmd,
       "Hold route advertisements to peers for configured seconds after first peer establishes\n"
       "Delay in seconds\n")
 {
-	return bgp_cfg_vty_result(vty, bgp_process_advertisement_delay_unset(), NULL);
+	return bgp_cfg_vty_result(vty, bgp_global_advertisement_delay_unset(), NULL);
 }
 
 /* Per-instance advertisement-delay configuration */
@@ -3054,9 +3054,9 @@ DEFUN (bgp_graceful_restart,
 	enum bgp_cfg_result ret;
 
 	if (vty->node == CONFIG_NODE) {
-		ret = bgp_process_gr_restarter_set_check(&out);
+		ret = bgp_global_gr_restarter_set_check(&out);
 		if (ret == BGP_CFG_OK)
-			ret = bgp_process_gr_restarter_set(&out);
+			ret = bgp_global_gr_restarter_set(&out);
 		return bgp_cfg_vty_result(vty, ret, &out);
 	}
 
@@ -3076,7 +3076,7 @@ DEFUN (no_bgp_graceful_restart,
 	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 
 	if (vty->node == CONFIG_NODE)
-		return bgp_cfg_vty_result(vty, bgp_process_gr_restarter_unset(&out), &out);
+		return bgp_cfg_vty_result(vty, bgp_global_gr_restarter_unset(&out), &out);
 
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 
@@ -3096,7 +3096,7 @@ DEFUN (bgp_graceful_restart_stalepath_time,
 
 	stalepath = strtoul(argv[idx_number]->arg, NULL, 10);
 	if (vty->node == CONFIG_NODE)
-		return bgp_cfg_vty_result(vty, bgp_process_gr_stalepath_time_set(stalepath), NULL);
+		return bgp_cfg_vty_result(vty, bgp_global_gr_stalepath_time_set(stalepath), NULL);
 
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 
@@ -3117,7 +3117,7 @@ DEFUN (bgp_graceful_restart_restart_time,
 	restart = strtoul(argv[idx_number]->arg, NULL, 10);
 
 	if (vty->node == CONFIG_NODE)
-		return bgp_cfg_vty_result(vty, bgp_process_gr_restart_time_set(restart), NULL);
+		return bgp_cfg_vty_result(vty, bgp_global_gr_restart_time_set(restart), NULL);
 
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 
@@ -3137,7 +3137,7 @@ DEFUN (bgp_graceful_restart_select_defer_time,
 
 	defer_time = strtoul(argv[idx_number]->arg, NULL, 10);
 	if (vty->node == CONFIG_NODE)
-		return bgp_cfg_vty_result(vty, bgp_process_gr_select_defer_time_set(defer_time),
+		return bgp_cfg_vty_result(vty, bgp_global_gr_select_defer_time_set(defer_time),
 					  NULL);
 
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
@@ -3156,7 +3156,7 @@ DEFUN (no_bgp_graceful_restart_stalepath_time,
 	"Delay value (seconds)\n")
 {
 	if (vty->node == CONFIG_NODE)
-		return bgp_cfg_vty_result(vty, bgp_process_gr_stalepath_time_unset(), NULL);
+		return bgp_cfg_vty_result(vty, bgp_global_gr_stalepath_time_unset(), NULL);
 
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 
@@ -3173,7 +3173,7 @@ DEFUN (no_bgp_graceful_restart_restart_time,
 	"Delay value (seconds)\n")
 {
 	if (vty->node == CONFIG_NODE)
-		return bgp_cfg_vty_result(vty, bgp_process_gr_restart_time_unset(), NULL);
+		return bgp_cfg_vty_result(vty, bgp_global_gr_restart_time_unset(), NULL);
 
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 
@@ -3190,7 +3190,7 @@ DEFUN (no_bgp_graceful_restart_select_defer_time,
        "Delay value (seconds)\n")
 {
 	if (vty->node == CONFIG_NODE)
-		return bgp_cfg_vty_result(vty, bgp_process_gr_select_defer_time_unset(), NULL);
+		return bgp_cfg_vty_result(vty, bgp_global_gr_select_defer_time_unset(), NULL);
 
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 
@@ -3205,7 +3205,7 @@ DEFUN (bgp_graceful_restart_preserve_fw,
 	"Sets F-bit indication that fib is preserved while doing Graceful Restart\n")
 {
 	if (vty->node == CONFIG_NODE)
-		return bgp_cfg_vty_result(vty, bgp_process_gr_preserve_fw_set(), NULL);
+		return bgp_cfg_vty_result(vty, bgp_global_gr_preserve_fw_set(), NULL);
 
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 
@@ -3221,7 +3221,7 @@ DEFUN (no_bgp_graceful_restart_preserve_fw,
 	"Unsets F-bit indication that fib is preserved while doing Graceful Restart\n")
 {
 	if (vty->node == CONFIG_NODE)
-		return bgp_cfg_vty_result(vty, bgp_process_gr_preserve_fw_unset(), NULL);
+		return bgp_cfg_vty_result(vty, bgp_global_gr_preserve_fw_unset(), NULL);
 
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 
@@ -3275,9 +3275,9 @@ DEFUN (bgp_graceful_restart_disable,
 	enum bgp_cfg_result ret;
 
 	if (vty->node == CONFIG_NODE) {
-		ret = bgp_process_gr_disabled_set_check(&out);
+		ret = bgp_global_gr_disabled_set_check(&out);
 		if (ret == BGP_CFG_OK)
-			ret = bgp_process_gr_disabled_set(&out);
+			ret = bgp_global_gr_disabled_set(&out);
 		return bgp_cfg_vty_result(vty, ret, &out);
 	}
 
@@ -3297,7 +3297,7 @@ DEFUN (no_bgp_graceful_restart_disable,
 	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 
 	if (vty->node == CONFIG_NODE)
-		return bgp_cfg_vty_result(vty, bgp_process_gr_disabled_unset(&out), &out);
+		return bgp_cfg_vty_result(vty, bgp_global_gr_disabled_unset(&out), &out);
 
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 
@@ -3647,9 +3647,9 @@ DEFUN (bgp_graceful_shutdown,
 	enum bgp_cfg_result ret;
 
 	if (vty->node == CONFIG_NODE) {
-		ret = bgp_process_graceful_shutdown_set_check(&out);
+		ret = bgp_global_graceful_shutdown_set_check(&out);
 		if (ret == BGP_CFG_OK)
-			ret = bgp_process_graceful_shutdown_set(&out);
+			ret = bgp_global_graceful_shutdown_set(&out);
 		return bgp_cfg_vty_result(vty, ret, &out);
 	}
 
@@ -3673,7 +3673,7 @@ DEFUN (no_bgp_graceful_shutdown,
 	enum bgp_cfg_result ret;
 
 	if (vty->node == CONFIG_NODE)
-		return bgp_cfg_vty_result(vty, bgp_process_graceful_shutdown_unset(&out), &out);
+		return bgp_cfg_vty_result(vty, bgp_global_graceful_shutdown_unset(&out), &out);
 
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 

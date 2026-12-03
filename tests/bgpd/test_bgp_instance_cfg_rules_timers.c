@@ -23,7 +23,7 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_instance_cfg.h"
-#include "bgpd/bgp_process_cfg.h"
+#include "bgpd/bgp_global_cfg.h"
 
 #include "tests/bgpd/test_bgp_instance_cfg_rules.h"
 

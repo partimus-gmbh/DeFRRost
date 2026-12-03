@@ -15,6 +15,6 @@ extern char test_bgp_cfg_headers_cfg[];
 extern char test_bgp_cfg_headers_clear[];
 extern char test_bgp_cfg_headers_instance_cfg[];
 extern char test_bgp_cfg_headers_vpn_cfg[];
-extern char test_bgp_cfg_headers_process_cfg[];
+extern char test_bgp_cfg_headers_global_cfg[];
 
 #endif /* _FRR_TEST_BGP_CFG_HEADERS_H */
