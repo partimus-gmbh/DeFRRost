@@ -219,6 +219,23 @@ extern enum bgp_cfg_result bgp_instance_confederation_peer_set(struct bgp *bgp, 
 /* One member AS, as above. An AS that is no member is ignored. */
 extern enum bgp_cfg_result bgp_instance_confederation_peer_unset(struct bgp *bgp, as_t as);
 
+/* CLI: no advertisement-delay [(1-3600)] */
+/*
+ * The default delay. The timer of the delay is cancelled and the delay
+ * counts as not started. Where it had started and was not over, the
+ * advertisement to the peers starts unless an update delay runs or the
+ * updates wait for zebra.
+ */
+extern enum bgp_cfg_result bgp_instance_advertisement_delay_unset(struct bgp *bgp);
+
+/* CLI: [no] bgp enforce-first-as */
+/*
+ * Where the flag changes, the inbound policy of every peer of the instance
+ * is applied anew in every address family. Else nothing happens.
+ */
+extern enum bgp_cfg_result bgp_instance_enforce_first_as_set(struct bgp *bgp);
+extern enum bgp_cfg_result bgp_instance_enforce_first_as_unset(struct bgp *bgp);
+
 /*
  * Restart, best path selection, capabilities and shutdown of an instance:
  * graceful restart notes, long-lived stale time, the remaining bestpath

@@ -2739,22 +2739,7 @@ DEFPY(no_bgp_advertisement_delay, no_bgp_advertisement_delay_cmd,
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 
-	bgp->v_advertisement_delay = BGP_ADVERTISEMENT_DELAY_DEFAULT;
-	if (bgp->advertisement_delay_started && !bgp->advertisement_delay_over) {
-		event_cancel(&bgp->t_advertisement_delay);
-		bgp->advertisement_delay_started = 0;
-		bgp->advertisement_delay_over = 0;
-		if (!bgp_update_delay_active(bgp) && !bgp->main_zebra_update_hold) {
-			bgp->main_peers_update_hold = 0;
-			bgp_start_routeadv(bgp);
-		}
-	} else {
-		event_cancel(&bgp->t_advertisement_delay);
-		bgp->advertisement_delay_started = 0;
-		bgp->advertisement_delay_over = 0;
-	}
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_advertisement_delay_unset(bgp), NULL);
 }
 
 static int bgp_wpkt_quanta_config_vty(struct vty *vty, uint32_t quanta,
@@ -3234,27 +3219,14 @@ DEFPY(bgp_enforce_first_as,
       "Enforce the first AS for EBGP routes\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct listnode *node;
-	struct peer *peer;
-	afi_t afi;
-	safi_t safi;
+	enum bgp_cfg_result ret;
 
-	if (no) {
-		if (!CHECK_FLAG(bgp->flags, BGP_FLAG_ENFORCE_FIRST_AS))
-			return CMD_SUCCESS;
-		UNSET_FLAG(bgp->flags, BGP_FLAG_ENFORCE_FIRST_AS);
-	} else {
-		if (CHECK_FLAG(bgp->flags, BGP_FLAG_ENFORCE_FIRST_AS))
-			return CMD_SUCCESS;
-		SET_FLAG(bgp->flags, BGP_FLAG_ENFORCE_FIRST_AS);
-	}
+	if (no)
+		ret = bgp_instance_enforce_first_as_unset(bgp);
+	else
+		ret = bgp_instance_enforce_first_as_set(bgp);
 
-	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
-		FOREACH_AFI_SAFI (afi, safi)
-			peer_on_policy_change(peer, afi, safi, 0);
-	}
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 DEFPY(bgp_lu_uses_explicit_null, bgp_lu_uses_explicit_null_cmd,
