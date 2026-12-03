@@ -774,3 +774,51 @@ enum bgp_cfg_result bgp_instance_bestpath_med_unset(struct bgp *bgp, bool confed
 	bgp_recalculate_all_bestpaths(bgp);
 	return BGP_CFG_OK;
 }
+
+/* The handling of the link bandwidth, then the routes go to zebra anew. */
+
+enum bgp_cfg_result bgp_instance_bestpath_bandwidth_set(struct bgp *bgp,
+							enum bgp_link_bw_handling handling)
+{
+	afi_t afi;
+	safi_t safi;
+
+	bgp->lb_handling = handling;
+
+	/* This config is used in route install, so redo that. */
+	FOREACH_AFI_SAFI (afi, safi) {
+		if (!bgp_fibupd_safi(safi))
+			continue;
+		bgp_zebra_announce_table(bgp, afi, safi);
+	}
+
+	return BGP_CFG_OK;
+}
+
+/* The removal is the default set: the two classic handlers were alike. */
+enum bgp_cfg_result bgp_instance_bestpath_bandwidth_unset(struct bgp *bgp)
+{
+	return bgp_instance_bestpath_bandwidth_set(bgp, BGP_LINK_BW_ECMP);
+}
+
+/* A flag, then the import check of the static routes of the instance. */
+
+enum bgp_cfg_result bgp_instance_network_import_check_set(struct bgp *bgp)
+{
+	if (!CHECK_FLAG(bgp->flags, BGP_FLAG_IMPORT_CHECK)) {
+		SET_FLAG(bgp->flags, BGP_FLAG_IMPORT_CHECK);
+		bgp_static_redo_import_check(bgp);
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_network_import_check_unset(struct bgp *bgp)
+{
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_IMPORT_CHECK)) {
+		UNSET_FLAG(bgp->flags, BGP_FLAG_IMPORT_CHECK);
+		bgp_static_redo_import_check(bgp);
+	}
+
+	return BGP_CFG_OK;
+}

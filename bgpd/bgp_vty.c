@@ -4623,30 +4623,22 @@ DEFPY (bgp_bestpath_bw,
        "Assign a low default weight (value 1) to paths not having link bandwidth\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	afi_t afi;
-	safi_t safi;
+	enum bgp_link_bw_handling handling;
 
 	if (!bw_cfg) {
 		vty_out(vty, "%% Bandwidth configuration must be specified\n");
 		return CMD_ERR_INCOMPLETE;
 	}
 	if (!strcmp(bw_cfg, "ignore"))
-		bgp->lb_handling = BGP_LINK_BW_IGNORE_BW;
+		handling = BGP_LINK_BW_IGNORE_BW;
 	else if (!strcmp(bw_cfg, "skip-missing"))
-		bgp->lb_handling = BGP_LINK_BW_SKIP_MISSING;
+		handling = BGP_LINK_BW_SKIP_MISSING;
 	else if (!strcmp(bw_cfg, "default-weight-for-missing"))
-		bgp->lb_handling = BGP_LINK_BW_DEFWT_4_MISSING;
+		handling = BGP_LINK_BW_DEFWT_4_MISSING;
 	else
 		return CMD_ERR_NO_MATCH;
 
-	/* This config is used in route install, so redo that. */
-	FOREACH_AFI_SAFI (afi, safi) {
-		if (!bgp_fibupd_safi(safi))
-			continue;
-		bgp_zebra_announce_table(bgp, afi, safi);
-	}
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_bestpath_bandwidth_set(bgp, handling), NULL);
 }
 
 DEFPY (no_bgp_bestpath_bw,
@@ -4661,18 +4653,8 @@ DEFPY (no_bgp_bestpath_bw,
        "Assign a low default weight (value 1) to paths not having link bandwidth\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	afi_t afi;
-	safi_t safi;
 
-	bgp->lb_handling = BGP_LINK_BW_ECMP;
-
-	/* This config is used in route install, so redo that. */
-	FOREACH_AFI_SAFI (afi, safi) {
-		if (!bgp_fibupd_safi(safi))
-			continue;
-		bgp_zebra_announce_table(bgp, afi, safi);
-	}
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_bestpath_bandwidth_unset(bgp), NULL);
 }
 
 DEFPY(bgp_default_afi_safi, bgp_default_afi_safi_cmd,
@@ -4857,12 +4839,8 @@ DEFUN (bgp_network_import_check,
        "Check BGP network route exists in IGP\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	if (!CHECK_FLAG(bgp->flags, BGP_FLAG_IMPORT_CHECK)) {
-		SET_FLAG(bgp->flags, BGP_FLAG_IMPORT_CHECK);
-		bgp_static_redo_import_check(bgp);
-	}
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_network_import_check_set(bgp), NULL);
 }
 
 DEFUN (no_bgp_network_import_check,
@@ -4874,12 +4852,8 @@ DEFUN (no_bgp_network_import_check,
        "Check BGP network route exists in IGP\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_IMPORT_CHECK)) {
-		UNSET_FLAG(bgp->flags, BGP_FLAG_IMPORT_CHECK);
-		bgp_static_redo_import_check(bgp);
-	}
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_instance_network_import_check_unset(bgp), NULL);
 }
 
 DEFUN (bgp_default_local_preference,

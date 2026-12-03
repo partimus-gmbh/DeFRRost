@@ -340,4 +340,21 @@ extern enum bgp_cfg_result bgp_instance_bestpath_med_set(struct bgp *bgp, bool c
 extern enum bgp_cfg_result bgp_instance_bestpath_med_unset(struct bgp *bgp, bool confed,
 							   bool missing_as_worst);
 
+/* CLI: bgp bestpath bandwidth <ignore|skip-missing|default-weight-for-missing>$bw_cfg */
+/* CLI: no bgp bestpath bandwidth [<ignore|skip-missing|default-weight-for-missing>$bw_cfg] */
+/*
+ * Both announce every table of the instance that goes to the FIB to zebra
+ * anew, whether the handling changed or not. The removal stores the
+ * default, BGP_LINK_BW_ECMP, whatever keyword it was given.
+ */
+extern enum bgp_cfg_result bgp_instance_bestpath_bandwidth_set(struct bgp *bgp,
+							       enum bgp_link_bw_handling handling);
+extern enum bgp_cfg_result bgp_instance_bestpath_bandwidth_unset(struct bgp *bgp);
+
+/* CLI: bgp network import-check */
+/* CLI: no bgp network import-check */
+/* The import check of the static routes runs only when the flag changes. */
+extern enum bgp_cfg_result bgp_instance_network_import_check_set(struct bgp *bgp);
+extern enum bgp_cfg_result bgp_instance_network_import_check_unset(struct bgp *bgp);
+
 #endif /* _FRR_BGP_INSTANCE_CFG_H */
