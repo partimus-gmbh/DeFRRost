@@ -516,10 +516,9 @@ extern enum bgp_cfg_result bgp_global_sole_instance_set(struct bgp *bgp);
  * that is made, taken back or taken over stores. The setter takes a copy
  * of it before it does anything else and works on that, so a caller may
  * pass storage that the instance owns (the spelling the instance has):
- * the setter itself frees that on the way. That is the one argument the
- * setter can make invalid by itself. Every argument by pointer is lent
- * for the call as bgp_cfg.h says, the caller leaves it alone. name: NULL
- * for the
+ * the setter itself frees that on the way (bgp_cfg.h: a setter does not
+ * make an argument invalid by itself). Every argument by pointer is lent
+ * for the call, the caller leaves it alone. name: NULL for the
  * default instance, else the name of the VRF or of the view, which an
  * instance that is made stores. inst_type: the kind that is asked for.
  * asnotation: ASNOTATION_UNDEFINED where none is asked for.

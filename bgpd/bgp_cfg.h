@@ -93,6 +93,12 @@ enum bgp_cfg_result {
  *   it is until the call returns, so tell() does not change it either. A
  *   check or a setter reads such an argument when it needs it and takes no
  *   copy to guard against its caller.
+ *
+ * The other side of that: a setter does not make an argument invalid by
+ * itself. A text it is handed may point into the very string of the
+ * configuration that it replaces (the spelling an instance holds, handed
+ * back to it), so a setter that replaces a string has its copy of the new
+ * one before it releases the old one.
  * - bgp_cfg_out_fini() does not end the handing on: the output keeps its
  *   function and argument and can be used again.
  */
