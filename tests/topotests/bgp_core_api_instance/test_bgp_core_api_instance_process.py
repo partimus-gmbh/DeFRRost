@@ -383,17 +383,26 @@ def test_table(tgen, name):
 
 
 def vni_known(r1):
-    """Whether bgpd on r1 has VNI 100. The reply is parsed here and has to be
-    a well-formed one of that command: the count is a number, every entry
-    under a number is an object, and there are as many entries as the count
-    says. An empty or broken reply is an error, not "no VNI"."""
-    reply = json.loads(r1.vtysh_cmd("show bgp l2vpn evpn vni json"))
+    """Whether bgpd on r1 has VNI 100. The command has to succeed and its
+    reply is parsed here and has to agree with itself: the three counts are
+    numbers, the total is the sum of the two kinds, every entry stands under
+    its own VNI and has one of the two kinds, and there are as many entries
+    of each kind as its count says. An empty, broken or contradictory reply
+    is an error, not "no VNI". Fields that only describe a VNI are not
+    looked at."""
+    reply = json.loads(r1.vtysh_cmd("show bgp l2vpn evpn vni json", raises=True))
     assert isinstance(reply, dict), reply
-    count = reply.get("numVnis")
-    assert isinstance(count, int) and not isinstance(count, bool), reply
-    entries = [key for key in reply if key.isdigit()]
-    assert all(isinstance(reply[key], dict) for key in entries), reply
-    assert len(entries) == count, reply
+    counts = [reply.get(key) for key in ("numVnis", "numL2Vnis", "numL3Vnis")]
+    assert all(type(count) is int for count in counts), reply
+    assert counts[0] == counts[1] + counts[2], reply
+    entries = {key: reply[key] for key in reply if key.isdigit()}
+    kinds = {"L2": 0, "L3": 0}
+    for key, entry in entries.items():
+        assert isinstance(entry, dict), reply
+        assert str(entry.get("vni")) == key, reply
+        assert entry.get("type") in kinds, reply
+        kinds[entry["type"]] += 1
+    assert [kinds["L2"], kinds["L3"]] == counts[1:], reply
     return "100" in entries
 
 
