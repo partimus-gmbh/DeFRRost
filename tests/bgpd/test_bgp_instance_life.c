@@ -36,7 +36,7 @@
  * instance of the call, the number, the number as it was given, the name,
  * the notation, the configured marks, the flags, the flags of the VRF and
  * the local number of its first peer as they were at the call. A text
- * that does not fit its record ends the program with a line that says so.
+ * that does not fit its record fails the case that runs.
  *
  * What the linker cannot give: a call inside the object file that defines
  * the callee is not sent to a stand-in. bgp_get() and bgp_delete() call
@@ -60,17 +60,19 @@
  * compared by identities: the number of the QOBJ node of an instance,
  * taken while the instance is there. The stand-in of bgp_delete() records
  * that number before the function runs. The instances that are due to
- * stay are compared by it in the list of the process, and no field of
- * them is read before that comparison held. When it does not hold, the
- * case is printed and the program ends with it: every pointer of the
- * cases behind it may be of an instance that ended. A pointer to an
- * instance that was due to end is not compared and not read afterwards.
+ * stay are compared by it in the list of the process behind every line
+ * the program gives (the runner, run(), says exactly what that covers).
+ * When it does not hold, the case is printed and the program ends with
+ * it: every pointer of the cases behind it may be of an instance that
+ * ended. A pointer to an instance that was due to end is not compared and
+ * not read afterwards.
  *
  * State that the lines of these cases do not make is set by hand and
  * named "by hand" where it is: the mark of an instance that EVPN made
  * (BGP_VRF_AUTO), an L3VNI, the flags of the VPN and EVPN configuration
- * of a VRF (commands of an address family set those, the cases give none
- * of them), a flag of a deletion in progress, and a node in the VPN
+ * of a VRF (commands of an address family set those, and the cases give
+ * one of them, `import vrf GREEN`, in one setup), a flag of a deletion in
+ * progress, and a node in the VPN
  * table of the default instance. The process listens on no socket
  * (BGP_OPT_NO_LISTEN), so bgp_handle_socket() itself does nothing here:
  * the attempt and the flag in front of it are seen, a socket is not. The
@@ -124,11 +126,11 @@ static int failed;
 static const char *case_name;
 static char case_bad[8192];
 
-static void begin(const char *name)
-{
-	case_name = name;
-	case_bad[0] = '\0';
-}
+/* The case that ended last, for what is found between two cases. */
+static const char *last_name = "the start of the program";
+/* What is found between two cases is a case of its own, printed only when it failed. */
+static char between_name[256];
+static bool between;
 
 static void end(void)
 {
@@ -140,6 +142,48 @@ static void end(void)
 	}
 	/* a whole line at once: the log lines of the library come in between */
 	fflush(stdout);
+	/* the case is over: what is found from here on is not its own */
+	if (!between)
+		last_name = case_name;
+	case_name = NULL;
+	case_bad[0] = '\0';
+	between = false;
+}
+
+static void begin(const char *name)
+{
+	/* what was found since the last case ended is printed under its own name */
+	if (between && case_bad[0])
+		end();
+	between = false;
+	case_name = name;
+	case_bad[0] = '\0';
+}
+
+/* The case that runs, or the one that ended last: for a line outside the cases' output. */
+static const char *where(void)
+{
+	if (case_name)
+		return case_name;
+	return last_name;
+}
+
+/*
+ * A line about something that is not as due goes to the case that runs.
+ * Between two cases (a setup or a snapshot in front of the next begin())
+ * it goes to a case of its own, named for the case behind which it was
+ * found, so that it neither fails a case that had ended nor is lost.
+ */
+static void bad(const char *line)
+{
+	if (!case_name) {
+		snprintfrr(between_name, sizeof(between_name), "between the cases, behind \"%s\"",
+			   last_name);
+		case_name = between_name;
+		case_bad[0] = '\0';
+		between = true;
+	}
+	strlcat(case_bad, line, sizeof(case_bad));
 }
 
 static void due(const char *what, uint64_t got, uint64_t want)
@@ -150,7 +194,7 @@ static void due(const char *what, uint64_t got, uint64_t want)
 		return;
 	snprintfrr(line, sizeof(line), "  %s is 0x%" PRIx64 " where 0x%" PRIx64 " was due\n", what,
 		   got, want);
-	strlcat(case_bad, line, sizeof(case_bad));
+	bad(line);
 }
 
 /* A text on one line: a line feed inside it is shown as a bar. */
@@ -165,8 +209,8 @@ static void text_due(const char *what, const char *got, const char *want)
 	for (c = line; *c; c++)
 		if (*c == '\n')
 			*c = '|';
-	strlcat(case_bad, line, sizeof(case_bad));
-	strlcat(case_bad, "\n", sizeof(case_bad));
+	bad(line);
+	bad("\n");
 }
 
 /* The session of the command under test while it runs, and what it left. */
@@ -244,19 +288,15 @@ static int socket_answer;
 
 /*
  * A text into its record. One that does not fit may come from the code
- * under test: it fails the case that is running (the record holds the cut
- * text, which then compares as another). Outside a case the program ends.
+ * under test: it fails the case that is running, or the case of what is
+ * found between two cases (the record holds the cut text, which then
+ * compares as another).
  */
 static void record_text(char *to, size_t size, const char *from)
 {
 	if (strlcpy(to, from ? from : "", size) < size)
 		return;
-	if (case_name) {
-		due("a text of a call that does not fit its record", true, false);
-		return;
-	}
-	printf("a text does not fit its record outside a case: %s\n", from);
-	exit(2);
+	due("a text of a call that does not fit its record", true, false);
 }
 
 static struct life_call *note(enum callee callee, struct bgp *bgp)
@@ -357,7 +397,7 @@ static uint64_t ident(const struct bgp *bgp)
  */
 static void stop(void)
 {
-	strlcat(case_bad, "  the cases behind this one did not run\n", sizeof(case_bad));
+	bad("  the cases behind this one did not run\n");
 	end();
 	_exit(1);
 }
@@ -483,10 +523,16 @@ static void kept_or_stop(const char *when)
  * Behind EVERY line, also inside a session of several, before anything
  * else is read: no instance that is due to stay is gone. Those are the ones
  * the case named with keep(), or, where it named none, every instance from
- * before the lines. Behind the last line the instances are exactly the
- * named ones, where the case named them. Else the program ends with the
- * case. So no line of this program, a line of a setup included, can end an
- * instance that the code behind it still reads.
+ * before the FIRST line. Behind the last line, before the session ends,
+ * the instances are exactly the named ones, where the case named them.
+ * Else the program ends with the case.
+ *
+ * What this guard does not see, said once: an instance that a line of a
+ * session makes and a later line of the same session ends (it was in no
+ * list from before), on which line an instance that was due to end went
+ * (only that the ones due to stay are there behind each line), and the
+ * peers and the records of an instance. A case reads an instance that it
+ * named or that was there before its lines, and those the guard covers.
  */
 static int run(const char *const *lines, int n, int *results, bool record)
 {
@@ -520,6 +566,9 @@ static int run(const char *const *lines, int n, int *results, bool record)
 		 * line)
 		 */
 		survivors_or_stop();
+		/* behind the last line: exactly the named ones, before the session ends */
+		if (named && i == n - 1)
+			kept_or_stop("behind the lines");
 	}
 	if (record) {
 		armed = false;
@@ -530,8 +579,6 @@ static int run(const char *const *lines, int n, int *results, bool record)
 		life_vty = NULL;
 	}
 	vty_close(vty);
-	if (named)
-		kept_or_stop("behind the lines");
 	return ret;
 }
 
@@ -552,7 +599,7 @@ static void setup_lines(const char *const *lines, int n)
 	for (i = 0; i < n; i++) {
 		if (results[i] == CMD_SUCCESS)
 			continue;
-		printf("%s: no success (%d) in the setup of %s\n", lines[i], results[i], case_name);
+		printf("%s: no success (%d) in the setup of %s\n", lines[i], results[i], where());
 		exit(2);
 	}
 }
@@ -585,8 +632,7 @@ static struct bgp *instance(const char *name)
 	struct bgp *bgp = name ? bgp_lookup_by_name_filter(name, false) : bgp_get_default();
 
 	if (!bgp) {
-		printf("%s is not there in the setup of %s\n", name ? name : "(default)",
-		       case_name);
+		printf("%s is not there in the setup of %s\n", name ? name : "(default)", where());
 		exit(2);
 	}
 	return bgp;
@@ -614,7 +660,7 @@ static void wipe(void)
 		bm->terminating = false;
 	}
 	if (listcount(bm->bgp)) {
-		printf("%u instances left behind %s\n", listcount(bm->bgp), case_name);
+		printf("%u instances left behind %s\n", listcount(bm->bgp), where());
 		exit(2);
 	}
 }
@@ -2028,6 +2074,9 @@ int main(void)
 	dependent_cases();
 	walk_cases();
 	hidden_cases();
+	/* what was found behind the last case */
+	if (between && case_bad[0])
+		end();
 
 	cli_process_shutdown();
 	return failed;
