@@ -34,5 +34,9 @@ extern void __wrap_bgp_vpn_leak_export(struct bgp *from_bgp);
 extern void __real_bgp_vpn_leak_export(struct bgp *from_bgp);
 extern int __wrap_bgp_delete(struct bgp *bgp);
 extern int __real_bgp_delete(struct bgp *bgp);
+/* in the direct test of the setters only */
+extern int __wrap_bgp_get_vty(struct bgp **bgp, as_t *as, const char *name,
+			      enum bgp_instance_type inst_type, const char *as_pretty,
+			      enum asnotation_mode asnotation);
 
 #endif /* _FRR_TEST_BGP_INSTANCE_CLI_LIFECYCLE_H */

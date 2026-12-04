@@ -359,6 +359,7 @@ tests_bgpd_test_bgp_cfg_stored_LDFLAGS = $(AM_LDFLAGS) \
 	$(test_bgp_cfg_stored_wraps_instance_graceful) \
 	$(test_bgp_cfg_stored_wraps_instance_timers) \
 	$(test_bgp_cfg_stored_wraps_instance_process) \
+	$(test_bgp_cfg_stored_wraps_instance_lifecycle) \
 	# end
 
 # the stand-ins of test_bgp_cfg_stored_instance_graceful.c
@@ -380,19 +381,29 @@ test_bgp_cfg_stored_wraps_instance_process = \
 	-Wl,--wrap=bgp_evpn_local_macip_del \
 	# end
 
+# the stand-ins of test_bgp_cfg_stored_instance_lifecycle.c
+test_bgp_cfg_stored_wraps_instance_lifecycle = \
+	-Wl,--wrap=bgp_delete \
+	-Wl,--wrap=bgp_lookup_by_as_name_type \
+	-Wl,--wrap=bgp_get_vty \
+	# end
+
 tests_bgpd_test_bgp_cfg_stored_SOURCES = \
 	tests/bgpd/test_bgp_cfg_stored.c \
 	tests/bgpd/test_bgp_cfg_stored.h \
 	tests/bgpd/test_bgp_cfg_stored_instance_graceful.c \
 	tests/bgpd/test_bgp_cfg_stored_instance_timers.c \
 	tests/bgpd/test_bgp_cfg_stored_instance_process.c \
+	tests/bgpd/test_bgp_cfg_stored_instance_lifecycle.c \
 	tests/bgpd/test_bgp_instance_cli_process.h \
+	tests/bgpd/test_bgp_instance_cli_lifecycle.h \
 	# end
 EXTRA_DIST += \
 	tests/bgpd/test_bgp_cfg_stored.py \
 	tests/bgpd/test_bgp_cfg_stored_instance_graceful.py \
 	tests/bgpd/test_bgp_cfg_stored_instance_timers.py \
 	tests/bgpd/test_bgp_cfg_stored_instance_process.py \
+	tests/bgpd/test_bgp_cfg_stored_instance_lifecycle.py \
 	# end
 
 if BGPD
@@ -410,6 +421,7 @@ tests_bgpd_test_bgp_instance_cfg_rules_SOURCES = \
 	tests/bgpd/test_bgp_instance_cfg_rules_graceful.c \
 	tests/bgpd/test_bgp_instance_cfg_rules_timers.c \
 	tests/bgpd/test_bgp_instance_cfg_rules_process.c \
+	tests/bgpd/test_bgp_instance_cfg_rules_lifecycle.c \
 	# end
 EXTRA_DIST += \
 	tests/bgpd/test_bgp_instance_cfg_rules.py \
@@ -419,4 +431,5 @@ EXTRA_DIST += \
 	tests/bgpd/test_bgp_instance_cfg_rules_graceful.py \
 	tests/bgpd/test_bgp_instance_cfg_rules_timers.py \
 	tests/bgpd/test_bgp_instance_cfg_rules_process.py \
+	tests/bgpd/test_bgp_instance_cfg_rules_lifecycle.py \
 	# end

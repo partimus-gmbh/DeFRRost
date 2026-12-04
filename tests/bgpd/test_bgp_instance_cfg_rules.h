@@ -57,5 +57,6 @@ extern void instance_cfg_rules_cases_soft_clear(void);
 extern void instance_cfg_rules_cases_graceful(void);
 extern void instance_cfg_rules_cases_timers(void);
 extern void instance_cfg_rules_cases_process(void);
+extern void instance_cfg_rules_cases_lifecycle(void);
 
 #endif /* _FRR_TEST_BGP_INSTANCE_CFG_RULES_H */

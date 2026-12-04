@@ -249,6 +249,7 @@ int main(int argc, char **argv)
 	cfg_stored_cases_instance_graceful();
 	cfg_stored_cases_instance_timers();
 	cfg_stored_cases_instance_process();
+	cfg_stored_cases_instance_lifecycle();
 
 	return failed;
 }

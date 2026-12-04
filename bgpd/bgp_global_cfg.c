@@ -22,6 +22,7 @@
 #include "zclient.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_aspath.h"
 /* bgp_evpn.h and others need these two in front of them */
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_route.h"
@@ -33,6 +34,8 @@
 #include "bgpd/bgp_global_cfg.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_lcommunity.h"
+#include "bgpd/bgp_memory.h"
+#include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_nht.h"
 
@@ -805,4 +808,226 @@ void bgp_need_listening(struct bgp *bgp)
 		vrf = bgp_vrf_lookup_by_instance_type(bgp);
 		bgp_handle_socket(bgp, vrf, VRF_UNKNOWN, true);
 	}
+}
+
+enum bgp_cfg_result bgp_sole_instance_rule(bool has_default, unsigned int instances,
+					   struct bgp_cfg_out *out)
+{
+	if (!has_default) {
+		bgp_cfg_out_add(out, "%% No BGP process is configured\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	if (instances > 1) {
+		bgp_cfg_out_add(out, "%% Please specify ASN and VRF\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_found_rule(bool found, struct bgp_cfg_out *out)
+{
+	if (!found) {
+		bgp_cfg_out_add(out, "%% Can't find BGP instance\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_l3vni_rule(vni_t l3vni, struct bgp_cfg_out *out)
+{
+	if (l3vni) {
+		bgp_cfg_out_add(out, "%% Please unconfigure l3vni %u\n", l3vni);
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_instance_dependent_vrf_rule(bool vpn_leak, bool evpn_advertise, bool l3vni,
+						    struct bgp_cfg_out *out)
+{
+	if (vpn_leak || evpn_advertise || l3vni) {
+		bgp_cfg_out_add(out,
+				"%% Cannot delete default BGP instance. Dependent VRF instances exist\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_global_sole_instance_set_check(const struct bgp *bgp,
+						       struct bgp_cfg_out *out)
+{
+	return bgp_sole_instance_rule(bgp != NULL, listcount(bm->bgp), out);
+}
+
+enum bgp_cfg_result bgp_global_sole_instance_unset_check(const struct bgp *bgp,
+							 struct bgp_cfg_out *out)
+{
+	enum bgp_cfg_result ret;
+
+	ret = bgp_sole_instance_rule(bgp != NULL, listcount(bm->bgp), out);
+	if (ret != BGP_CFG_OK)
+		return ret;
+
+	return bgp_instance_l3vni_rule(bgp->l3vni, out);
+}
+
+enum bgp_cfg_result bgp_global_instance_unset_check(const struct bgp *bgp, struct bgp_cfg_out *out)
+{
+	enum bgp_cfg_result ret;
+
+	ret = bgp_instance_found_rule(bgp != NULL, out);
+	if (ret != BGP_CFG_OK)
+		return ret;
+
+	return bgp_instance_l3vni_rule(bgp->l3vni, out);
+}
+
+enum bgp_cfg_result bgp_global_sole_instance_set(struct bgp *bgp)
+{
+	/* unset the auto created flag as the user config is now present */
+	UNSET_FLAG(bgp->vrf_flags, BGP_VRF_AUTO);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_global_instance_set(as_t as, const char *as_pretty, const char *name,
+					    enum bgp_instance_type inst_type,
+					    enum asnotation_mode asnotation, struct bgp **bgp_val,
+					    struct bgp_cfg_out *out)
+{
+	struct bgp *bgp = NULL;
+	int ret;
+
+	if (as == BGP_PRIVATE_AS_MAX || as == BGP_AS4_MAX)
+		bgp_cfg_out_add(out, "Reserved AS used (%u|%u); AS is %u\n", BGP_PRIVATE_AS_MAX,
+				BGP_AS4_MAX, as);
+
+	ret = bgp_lookup_by_as_name_type(&bgp, &as, as_pretty, asnotation, name, inst_type, true);
+	if (bgp && ret == BGP_INSTANCE_EXISTS)
+		ret = BGP_SUCCESS;
+	else if (bgp == NULL && ret == BGP_SUCCESS)
+		/* SUCCESS and bgp is NULL */
+		ret = bgp_get_vty(&bgp, &as, name, inst_type, as_pretty, asnotation);
+	/*
+	 * Each refusal below comes from an answer behind which the two
+	 * functions have written nothing: plain refusals.
+	 */
+	switch (ret) {
+	case BGP_ERR_AS_MISMATCH:
+		bgp_cfg_out_add(out, "BGP is already running; AS is %s\n",
+				bgp ? bgp->as_pretty : "unknown");
+		return BGP_CFG_REFUSED;
+	case BGP_ERR_INSTANCE_MISMATCH:
+		bgp_cfg_out_add(out, "BGP instance name and AS number mismatch\n");
+		bgp_cfg_out_add(out, "BGP instance is already running; AS is %s\n",
+				bgp ? bgp->as_pretty : "unknown");
+		return BGP_CFG_REFUSED;
+	}
+
+	if (!bgp) {
+		bgp_cfg_out_add(out, "BGP instance not found\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	if (inst_type == BGP_INSTANCE_TYPE_DEFAULT)
+		bgp_need_listening(bgp);
+
+	if (inst_type == BGP_INSTANCE_TYPE_VRF || IS_BGP_INSTANCE_HIDDEN(bgp)) {
+		bgp_vpn_leak_export(bgp);
+		UNSET_FLAG(bgp->flags, BGP_FLAG_INSTANCE_HIDDEN);
+		UNSET_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	}
+	/* Pending: handle when user tries to change a view to vrf n vv.
+	 */
+	/* for pre-existing bgp instance,
+	 * - update as_pretty
+	 * - update asnotation if explicitly mentioned
+	 */
+	if (CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO)) {
+		XFREE(MTYPE_BGP_NAME, bgp->as_pretty);
+		bgp->as_pretty = XSTRDUP(MTYPE_BGP_NAME, as_pretty);
+		if (!CHECK_FLAG(bgp->config, BGP_CONFIG_ASNOTATION) &&
+		    asnotation != ASNOTATION_UNDEFINED) {
+			SET_FLAG(bgp->config, BGP_CONFIG_ASNOTATION);
+			bgp->asnotation = asnotation;
+		}
+	}
+
+	/* unset the auto created flag as the user config is now present */
+	UNSET_FLAG(bgp->vrf_flags, BGP_VRF_AUTO);
+
+	*bgp_val = bgp;
+	return BGP_CFG_OK;
+}
+
+/*
+ * What the rule of the dependent VRF asks about the VPN configuration of
+ * an instance of a VRF.
+ */
+static bool bgp_instance_vpn_leak(const struct bgp *bgp)
+{
+	return CHECK_FLAG(bgp->af_flags[AFI_IP][SAFI_UNICAST], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT) ||
+	       CHECK_FLAG(bgp->af_flags[AFI_IP6][SAFI_UNICAST], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT) ||
+	       CHECK_FLAG(bgp->af_flags[AFI_IP][SAFI_UNICAST], BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT) ||
+	       CHECK_FLAG(bgp->af_flags[AFI_IP6][SAFI_UNICAST], BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT) ||
+	       CHECK_FLAG(bgp->af_flags[AFI_IP][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_EXPORT) ||
+	       CHECK_FLAG(bgp->af_flags[AFI_IP6][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_EXPORT);
+}
+
+/* The same about what it advertises in EVPN. */
+static bool bgp_instance_evpn_advertise(const struct bgp *bgp)
+{
+	return CHECK_FLAG(bgp->af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST) ||
+	       CHECK_FLAG(bgp->af_flags[AFI_L2VPN][SAFI_EVPN],
+			  BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP) ||
+	       CHECK_FLAG(bgp->af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV6_UNICAST) ||
+	       CHECK_FLAG(bgp->af_flags[AFI_L2VPN][SAFI_EVPN],
+			  BGP_L2VPN_EVPN_ADV_IPV6_UNICAST_GW_IP);
+}
+
+enum bgp_cfg_result bgp_global_instance_unset(struct bgp *bgp, struct bgp_cfg_out *out)
+{
+	/* an instance that EVPN made was ended by the walk */
+	bool ended = false;
+
+	/* Cannot delete default instance if vrf instances exist */
+	if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) {
+		struct listnode *node, *nnode;
+		struct bgp *tmp_bgp;
+		enum bgp_cfg_result ret;
+		bool evpn_advertise;
+
+		for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, tmp_bgp)) {
+			if (tmp_bgp->inst_type != BGP_INSTANCE_TYPE_VRF)
+				continue;
+
+			if (CHECK_FLAG(tmp_bgp->vrf_flags, BGP_VRF_AUTO)) {
+				bgp_delete(tmp_bgp);
+				ended = true;
+				continue;
+			}
+
+			/*
+			 * A refusal comes behind the deletions of the walk
+			 * so far, which stay: the facts are read now, not
+			 * before the walk.
+			 */
+			evpn_advertise = bgp == bgp_get_evpn() &&
+					 bgp_instance_evpn_advertise(tmp_bgp);
+			ret = bgp_instance_dependent_vrf_rule(bgp_instance_vpn_leak(tmp_bgp),
+							      evpn_advertise, tmp_bgp->l3vni != 0,
+							      out);
+			if (ret != BGP_CFG_OK)
+				return ended ? BGP_CFG_STORED_REFUSED : BGP_CFG_REFUSED;
+		}
+	}
+
+	bgp_delete(bgp);
+
+	return BGP_CFG_OK;
 }
