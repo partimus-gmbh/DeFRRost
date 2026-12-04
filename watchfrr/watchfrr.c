@@ -387,28 +387,17 @@ static struct restart_info *find_child(pid_t child)
 	return NULL;
 }
 
-static void sigchild(void)
+/* The child ended with status, it is reaped. True: a phase may move on. */
+static bool child_exited(pid_t child, int status)
 {
-	pid_t child;
-	int status;
 	const char *name;
 	const char *what;
 	struct restart_info *restart;
 	struct daemon *dmn;
 
-	switch (child = waitpid(-1, &status, WNOHANG)) {
-	case -1:
-		flog_err_sys(EC_LIB_SYSTEM_CALL, "waitpid failed: %s",
-			     safe_strerror(errno));
-		return;
-	case 0:
-		zlog_warn("SIGCHLD received, but waitpid did not reap a child");
-		return;
-	}
-
 	if (child == integrated_write_pid) {
 		integrated_write_sigchld(status);
-		return;
+		return false;
 	}
 
 	if ((restart = find_child(child)) != NULL) {
@@ -457,7 +446,43 @@ static void sigchild(void)
 			EC_LIB_SYSTEM_CALL,
 			"cannot interpret %s %s process %d wait status 0x%x",
 			what, name, (int)child, status);
-	phase_check();
+	return true;
+}
+
+/*
+ * Signals coalesce (lib/sigevent.c, one caught flag per signal): one
+ * dispatch can stand for many children that ended. Every child that can be
+ * reaped is reaped here. A restart job that is not reaped keeps its pid,
+ * and run_job() then refuses every later job of its daemon, and gs.numpids
+ * holds off the phased restart. An integrated write that is not reaped
+ * leaves its vtysh session without an answer and refuses every later
+ * write.
+ */
+static void sigchild(void)
+{
+	bool reaped = false, phase = false;
+	pid_t child;
+	int status;
+
+	for (;;) {
+		child = waitpid(-1, &status, WNOHANG);
+		if (child < 0 && errno == EINTR)
+			continue;
+		if (child <= 0)
+			break;
+		reaped = true;
+		if (child_exited(child, status))
+			phase = true;
+	}
+
+	if (child < 0 && errno != ECHILD)
+		flog_err_sys(EC_LIB_SYSTEM_CALL, "waitpid failed: %s", safe_strerror(errno));
+	else if (!reaped)
+		/* an earlier dispatch reaped the child of this signal */
+		zlog_debug("SIGCHLD received, but waitpid did not reap a child");
+
+	if (phase)
+		phase_check();
 }
 
 static int run_job(struct restart_info *restart, const char *cmdtype,
