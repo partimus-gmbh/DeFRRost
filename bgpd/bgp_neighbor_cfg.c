@@ -12,12 +12,18 @@
 
 #include <zebra.h>
 
+#include "frrevent.h"
 #include "linklist.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_clear.h"
+#include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_neighbor_cfg.h"
 #include "bgpd/bgp_open.h"
 #include "bgpd/bgp_packet.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_updgrp.h"
 
 /* The part that all groups share. */
 
@@ -587,3 +593,237 @@ enum bgp_cfg_result bgp_neighbor_ttl_security_unset(struct peer *peer, struct bg
 /* Making, removing and listening. */
 
 /* Graceful restart, shutdown, role, attributes, BGP-LS. */
+
+#define BGP_NEIGHBOR_GR_NOTE                                                                      \
+	"Graceful restart configuration changed, reset this peer to take effect\n"
+
+/*
+ * Behind a step that changed the mode of peer: the message to zebra when
+ * due, the note when the command has one, and the result (see
+ * bgp_neighbor_cfg.h). Upstream FRR: bgp_vty.c (the end of the six handlers,
+ * VTY_BGP_GR_ROUTER_DETECT() and VTY_SEND_BGP_GR_CAPABILITY_TO_ZEBRA() for
+ * the instance of peer, which bgp_instance_gr_tell_zebra() does alike).
+ */
+static enum bgp_cfg_result bgp_neighbor_gr_changed(struct peer *peer, bool note,
+						   struct bgp_cfg_out *out)
+{
+	bool told = bgp_instance_gr_tell_zebra(peer->bgp);
+
+	if (note)
+		bgp_cfg_out_add(out, BGP_NEIGHBOR_GR_NOTE);
+	if (!told) {
+		/* the new mode is in place, the message to zebra failed */
+		bgp_cfg_out_add(out, "%% %s\n", bgp_cfg_error_text(BGP_ERR_INVALID_VALUE));
+		return BGP_CFG_STORED_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's bgp_neighbor_graceful_restart_set (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_gr_restarter_set(struct peer *peer, struct bgp_cfg_out *out)
+{
+	int ret = bgp_neighbor_graceful_restart(peer, PEER_GR_CMD);
+
+	/* kept: the classic handler answered an error of the step with success */
+	if (ret != BGP_GR_SUCCESS)
+		return BGP_CFG_OK;
+
+	return bgp_neighbor_gr_changed(peer, true, out);
+}
+
+/* The body of upstream FRR's no_bgp_neighbor_graceful_restart (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_gr_restarter_unset(struct peer *peer, struct bgp_cfg_out *out)
+{
+	int ret = bgp_neighbor_graceful_restart(peer, NO_PEER_GR_CMD);
+
+	/*
+	 * kept: the classic handler tested its other variable here, so the
+	 * message and the note come whatever the step answered, and the
+	 * answer of the message is not looked at
+	 */
+	bgp_instance_gr_tell_zebra(peer->bgp);
+	bgp_cfg_out_add(out, BGP_NEIGHBOR_GR_NOTE);
+
+	return bgp_neighbor_refused(ret, out);
+}
+
+/* The body of upstream FRR's bgp_neighbor_graceful_restart_helper_set (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_gr_helper_set(struct peer *peer, struct bgp_cfg_out *out)
+{
+	int ret = bgp_neighbor_graceful_restart(peer, PEER_HELPER_CMD);
+
+	if (ret != BGP_GR_SUCCESS)
+		return bgp_neighbor_refused(ret, out);
+
+	return bgp_neighbor_gr_changed(peer, true, out);
+}
+
+/* The body of upstream FRR's no_bgp_neighbor_graceful_restart_helper (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_gr_helper_unset(struct peer *peer, struct bgp_cfg_out *out)
+{
+	int ret = bgp_neighbor_graceful_restart(peer, NO_PEER_HELPER_CMD);
+
+	if (ret != BGP_GR_SUCCESS)
+		return bgp_neighbor_refused(ret, out);
+
+	return bgp_neighbor_gr_changed(peer, true, out);
+}
+
+/* The body of upstream FRR's bgp_neighbor_graceful_restart_disable_set (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_gr_disabled_set(struct peer *peer, struct bgp_cfg_out *out)
+{
+	int ret = bgp_neighbor_graceful_restart(peer, PEER_DISABLE_CMD);
+
+	if (ret != BGP_GR_SUCCESS)
+		return bgp_neighbor_refused(ret, out);
+
+	if (event_is_scheduled(peer->bgp->t_startup) || bgp_in_graceful_restart())
+		bgp_peer_gr_flags_update(peer);
+
+	return bgp_neighbor_gr_changed(peer, false, out);
+}
+
+/* The body of upstream FRR's no_bgp_neighbor_graceful_restart_disable (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_gr_disabled_unset(struct peer *peer, struct bgp_cfg_out *out)
+{
+	int ret = bgp_neighbor_graceful_restart(peer, NO_PEER_DISABLE_CMD);
+
+	if (ret != BGP_GR_SUCCESS)
+		return bgp_neighbor_refused(ret, out);
+
+	return bgp_neighbor_gr_changed(peer, false, out);
+}
+
+/* The body of upstream FRR's bgp_peer_announce_routes() (bgp_vty.c). */
+static void bgp_neighbor_announce_routes(struct peer *peer)
+{
+	afi_t afi;
+	safi_t safi;
+	struct peer_af *paf = NULL;
+
+	FOREACH_AFI_SAFI (afi, safi) {
+		if (!peer->afc[afi][safi])
+			continue;
+		paf = peer_af_find(peer, afi, safi);
+		if (paf) {
+			update_group_adjust_peer(paf);
+			bgp_announce_route(peer, afi, safi, false);
+		}
+	}
+}
+
+/*
+ * Upstream FRR: bgp_vty.c (bgp_peer_soft_reset()). The classic clear is of
+ * the instance of the session's node, which is the instance of peer (the
+ * lookup of the command found peer there), by the text the command gave,
+ * which names the same neighbor or group as the name given here.
+ */
+static void bgp_neighbor_soft_reset(struct peer *peer, struct bgp_cfg_out *out)
+{
+	struct listnode *node, *nnode;
+	struct peer_group *group;
+
+	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
+		bgp_clear_group_soft_in(peer->bgp, peer->group->name, out);
+		group = peer->group;
+		for (ALL_LIST_ELEMENTS(group->peer, node, nnode, peer))
+			bgp_neighbor_announce_routes(peer);
+	} else {
+		bgp_clear_peer_soft_in(peer->bgp, peer->conf_if ? peer->conf_if : peer->host, out);
+		bgp_neighbor_announce_routes(peer);
+	}
+}
+
+/* The body of upstream FRR's neighbor_graceful_shutdown (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_graceful_shutdown_set(struct peer *peer, struct bgp_cfg_out *out)
+{
+	enum bgp_cfg_result ret = bgp_neighbor_flag_set(peer, PEER_FLAG_GRACEFUL_SHUTDOWN, out);
+
+	if (ret == BGP_CFG_OK)
+		bgp_neighbor_soft_reset(peer, out);
+
+	return ret;
+}
+
+enum bgp_cfg_result bgp_neighbor_graceful_shutdown_unset(struct peer *peer, struct bgp_cfg_out *out)
+{
+	enum bgp_cfg_result ret = bgp_neighbor_flag_unset(peer, PEER_FLAG_GRACEFUL_SHUTDOWN, out);
+
+	if (ret == BGP_CFG_OK)
+		bgp_neighbor_soft_reset(peer, out);
+
+	return ret;
+}
+
+enum bgp_cfg_result bgp_neighbor_role_set_rule(bool external, struct bgp_cfg_out *out)
+{
+	if (!external)
+		return bgp_neighbor_refused(BGP_ERR_INVALID_INTERNAL_ROLE, out);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_role_set_check(struct peer *peer, struct bgp_cfg_out *out)
+{
+	enum bgp_cfg_result ret = BGP_CFG_OK;
+	struct listnode *node;
+	struct peer *member;
+
+	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
+		return bgp_neighbor_role_set_rule(peer->sort == BGP_PEER_EBGP, out);
+
+	for (ALL_LIST_ELEMENTS_RO(peer->group->peer, node, member)) {
+		ret = bgp_neighbor_role_set_rule(member->sort == BGP_PEER_EBGP, out);
+		if (ret != BGP_CFG_OK)
+			break;
+	}
+
+	return ret;
+}
+
+/* Upstream FRR's bgp_vty_role_update() (bgp_vty.c): re-evaluate routes when the role changes. */
+static void bgp_neighbor_role_update(struct peer *peer, int action)
+{
+	struct listnode *node;
+	struct peer *member;
+
+	bgp_neighbor_capability_send(peer, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_ROLE, action);
+
+	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
+		for (ALL_LIST_ELEMENTS_RO(peer->group->peer, node, member)) {
+			peer_clear_soft(member, AFI_IP, SAFI_UNICAST, BGP_CLEAR_SOFT_BOTH);
+			peer_clear_soft(member, AFI_IP6, SAFI_UNICAST, BGP_CLEAR_SOFT_BOTH);
+		}
+
+		return;
+	}
+
+	peer_clear_soft(peer, AFI_IP, SAFI_UNICAST, BGP_CLEAR_SOFT_BOTH);
+	peer_clear_soft(peer, AFI_IP6, SAFI_UNICAST, BGP_CLEAR_SOFT_BOTH);
+}
+
+/* Upstream FRR's peer_role_set_vty() (bgp_vty.c), neighbor_role, neighbor_role_strict. */
+enum bgp_cfg_result bgp_neighbor_role_set(struct peer *peer, uint8_t role, bool strict_mode,
+					  struct bgp_cfg_out *out)
+{
+	enum bgp_cfg_result ret = bgp_neighbor_refused(peer_role_set(peer, role, strict_mode), out);
+
+	if (ret != BGP_CFG_OK)
+		return ret;
+
+	bgp_neighbor_role_update(peer, CAPABILITY_ACTION_SET);
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's no_neighbor_role (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_role_unset(struct peer *peer)
+{
+	/* it answers CMD_SUCCESS on its one path */
+	peer_role_unset(peer);
+
+	bgp_neighbor_role_update(peer, CAPABILITY_ACTION_UNSET);
+
+	return BGP_CFG_OK;
+}

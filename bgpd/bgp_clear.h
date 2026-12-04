@@ -58,4 +58,36 @@ struct bgp;
 extern void bgp_clear_named_soft_in(const struct bgp *bgp, struct bgp_cfg_out *out);
 extern void bgp_clear_named_soft_out(const struct bgp *bgp, struct bgp_cfg_out *out);
 
+/*
+ * The inbound soft clear of one neighbor, or of the members of one
+ * peer-group, of bgp itself (no lookup of the instance): the clear of
+ * `neighbor X graceful-shutdown`, with every text into out (required) as
+ * the bytes the classic CLI printed.
+ *
+ * The neighbor is looked up by name as the classic clear does it: an
+ * address with peer_lookup(), else the interface of a neighbor
+ * (peer_lookup_by_conf_if()), else a host name
+ * (peer_lookup_by_hostname()). None found: "Malformed address or name:
+ * NAME" (no address) or "% BGP: Unknown neighbor - "NAME"" (an address),
+ * and nothing more. Else bgp_peer_gr_flags_update() of the neighbor,
+ * bgp_zebra_send_capabilities() for the instance of the neighbor when
+ * what zebra was told last about graceful restart differs from what the
+ * peers say (its result is not looked at), then peer_clear_soft() in each
+ * address family the neighbor is activated in, and when the LAST of these
+ * calls answered BGP_ERR_SOFT_RECONFIG_UNCONFIGURED or
+ * BGP_ERR_AF_UNCONFIGURED one text for it (as in bgp_clear_named_soft_in()).
+ *
+ * The group is looked up by name (peer_group_lookup()). None: "% BGP: No
+ * such peer-group NAME". Else, between bgp_clearing_batch_begin() and
+ * bgp_clearing_batch_end_event_start() of bgp, for each member in the
+ * order of the group's list the same calls of peer_clear_soft() and the
+ * same text when the last one answered one of the two errors, and behind
+ * the walk "% BGP: No Unknown peer belonging to peer-group NAME is
+ * configured" when no member's last call answered 0 or more (a group
+ * without members, or each member's last clear answered an error). No
+ * update of the graceful restart flags and no message to zebra here.
+ */
+extern void bgp_clear_peer_soft_in(struct bgp *bgp, const char *name, struct bgp_cfg_out *out);
+extern void bgp_clear_group_soft_in(struct bgp *bgp, const char *name, struct bgp_cfg_out *out);
+
 #endif /* _FRR_BGP_CLEAR_H */

@@ -469,4 +469,124 @@ extern enum bgp_cfg_result bgp_neighbor_ttl_security_unset(struct peer *peer,
 
 /* Graceful restart, shutdown, role, attributes, BGP-LS. */
 
+/*
+ * The mode of graceful restart of a neighbor or of a peer-group (the
+ * group's conf). Each setter gives its command to the state machine of
+ * the peer (bgp_neighbor_graceful_restart(), bgp_fsm.c), which answers an
+ * error before its first write, BGP_GR_NO_OPERATION where the command has
+ * nothing to do in the mode in place (nothing written, no call), or
+ * BGP_GR_SUCCESS with the mode changed. Only behind a change the setter
+ * asks bgp_instance_gr_tell_zebra() for the instance of peer, unless said
+ * otherwise. No setter has a check: the lookup of the neighbor is the
+ * caller's, and no input of the classic CLI reaches an error of the
+ * state machine (the mode PEER_INVALID is never in place).
+ *
+ * The results where the step changed the mode: BGP_CFG_OK when the
+ * message to zebra was not due or succeeded, BGP_CFG_STORED_REFUSED with
+ * "% Invalid value" when it failed (the new mode is in place). Where the
+ * step had nothing to do: BGP_CFG_OK without a text. Where it answered an
+ * error: the text of the classic CLI for it and BGP_CFG_REFUSED, unless
+ * said otherwise.
+ */
+/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> graceful-restart */
+/*
+ * Behind a change the message, then the note "Graceful restart
+ * configuration changed, reset this peer to take effect". Kept: an error
+ * of the step gives BGP_CFG_OK without a text, as the classic handler
+ * answered it.
+ */
+extern enum bgp_cfg_result bgp_neighbor_gr_restarter_set(struct peer *peer,
+							 struct bgp_cfg_out *out);
+/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> graceful-restart */
+/*
+ * Kept as the classic handler did it, whatever the step answered: the
+ * message to zebra when due, then the note, also where the step had
+ * nothing to do. A failed message is not looked at (BGP_CFG_OK). The
+ * result is the step's: an error gives its text behind the note and
+ * BGP_CFG_REFUSED.
+ */
+extern enum bgp_cfg_result bgp_neighbor_gr_restarter_unset(struct peer *peer,
+							   struct bgp_cfg_out *out);
+/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> graceful-restart-helper */
+/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> graceful-restart-helper */
+/* Behind a change the message, then the note, then the text of a failed message. */
+extern enum bgp_cfg_result bgp_neighbor_gr_helper_set(struct peer *peer, struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_gr_helper_unset(struct peer *peer, struct bgp_cfg_out *out);
+/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> graceful-restart-disable */
+/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> graceful-restart-disable */
+/*
+ * No note. The set calls, behind a change and before the message,
+ * bgp_peer_gr_flags_update() for peer once more while the startup timer
+ * of the instance is scheduled or BGP restarts gracefully.
+ */
+extern enum bgp_cfg_result bgp_neighbor_gr_disabled_set(struct peer *peer, struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_gr_disabled_unset(struct peer *peer,
+							  struct bgp_cfg_out *out);
+
+/* CLI: [no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor_str graceful-shutdown */
+/*
+ * The check is the one of the flag helper above
+ * (bgp_neighbor_flag_set_check() and bgp_neighbor_flag_unset_check() with
+ * PEER_FLAG_GRACEFUL_SHUTDOWN). The setter calls bgp_neighbor_flag_set()
+ * or bgp_neighbor_flag_unset() with that flag and returns its result.
+ * Only when that is BGP_CFG_OK it then calls, for a neighbor,
+ * bgp_clear_peer_soft_in() with the instance of peer and the name the
+ * classic command looked the neighbor up by (the interface of a neighbor
+ * on an interface, else its address as peer->host holds it), and for a
+ * group bgp_clear_group_soft_in() with the name of the group
+ * (bgp_clear.h says what they call and print, into out). Behind the clear
+ * it calls, for the neighbor or for each member of the group in the order
+ * of its list, update_group_adjust_peer() and bgp_announce_route() in
+ * each address family that is activated and has its peer_af.
+ */
+extern enum bgp_cfg_result bgp_neighbor_graceful_shutdown_set(struct peer *peer,
+							      struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_graceful_shutdown_unset(struct peer *peer,
+								struct bgp_cfg_out *out);
+
+/*
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor local-role
+ * <provider|rs-server|rs-client|customer|peer>$role
+ */
+/*
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor local-role
+ * <provider|rs-server|rs-client|customer|peer>$role strict-mode
+ */
+/*
+ * Rule: a role is set for an external session only. external: the sort
+ * of the neighbor, or of one member of the group, is BGP_PEER_EBGP.
+ */
+extern enum bgp_cfg_result bgp_neighbor_role_set_rule(bool external, struct bgp_cfg_out *out);
+/*
+ * The check: for a neighbor the rule with its sort (the field
+ * peer->sort, as peer_role_set() reads it), for a group the rule with the
+ * sort of each member in the order of the group's list up to the first
+ * refusal (a group without members is accepted).
+ */
+extern enum bgp_cfg_result bgp_neighbor_role_set_check(struct peer *peer, struct bgp_cfg_out *out);
+/*
+ * role is one of ROLE_PROVIDER, ROLE_RS_SERVER, ROLE_RS_CLIENT,
+ * ROLE_CUSTOMER, ROLE_PEER. peer_role_set() with role and strict_mode,
+ * which answers its refusal before its first write (BGP_CFG_REFUSED with
+ * the text of the classic CLI, nothing more is called). Else
+ * bgp_neighbor_capability_send() of the role capability (SET), then
+ * peer_clear_soft() in both directions in IPv4 unicast and in IPv6
+ * unicast, of peer or of each member of the group in the order of its
+ * list. The answers of the clears are not looked at.
+ */
+extern enum bgp_cfg_result bgp_neighbor_role_set(struct peer *peer, uint8_t role, bool strict_mode,
+						 struct bgp_cfg_out *out);
+/*
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor local-role
+ * <provider|rs-server|rs-client|customer|peer> [strict-mode]
+ */
+/*
+ * Kept: the role the command names is not looked at. peer_role_unset()
+ * (it answers CMD_SUCCESS on its one path), then the capability (UNSET)
+ * and the clears as above, also when peer had no role. The role value
+ * itself (peer->local_role) stays. BGP_CFG_OK.
+ */
+extern enum bgp_cfg_result bgp_neighbor_role_unset(struct peer *peer);
+
+
 #endif /* _FRR_BGP_NEIGHBOR_CFG_H */
