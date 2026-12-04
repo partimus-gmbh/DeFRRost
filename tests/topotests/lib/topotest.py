@@ -2276,8 +2276,13 @@ class Router(Node):
             log = file.read()
         return log
 
-    def startRouterDaemons(self, daemons=None, tgen=None):
-        "Starts FRR daemons for this router."
+    def startRouterDaemons(self, daemons=None, tgen=None, replay_config=True):
+        """Starts FRR daemons for this router. With a unified config the
+        start then waits until no datastore is locked and loads
+        /etc/frr/frr.conf ("vtysh -f", see skip_unified_vtysh).
+        replay_config=False skips both: the daemons started take only what
+        mgmtd sends them, and a lock that a test holds on purpose does not
+        hold up the start."""
 
         asan_abort = bool(g_pytest_config.option.asan_abort)
         cov_option = bool(g_pytest_config.option.cov_topotest)
@@ -2885,7 +2890,7 @@ class Router(Node):
         for tailf in tail_log_files:
             self.run_in_window("tail -n10000 -F " + tailf, title=tailf, background=True)
 
-        if self.unified_config:
+        if self.unified_config and replay_config:
             # Check that none of the datastores are locked before proceeding
             def check_datastores_unlocked():
                 """Check that all datastores are unlocked"""
