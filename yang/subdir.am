@@ -93,17 +93,13 @@ dist_yangmodels_DATA += yang/frr-pim-candidate.yang
 endif
 
 if BGPD
-dist_yangmodels_DATA += yang/frr-bgp-common-structure.yang
-dist_yangmodels_DATA += yang/frr-bgp-common.yang
-dist_yangmodels_DATA += yang/frr-bgp-common-multiprotocol.yang
-dist_yangmodels_DATA += yang/frr-bgp-neighbor.yang
-dist_yangmodels_DATA += yang/frr-bgp-peer-group.yang
-dist_yangmodels_DATA += yang/frr-deviations-bgp-datacenter.yang
 dist_yangmodels_DATA += yang/frr-bgp-rpki.yang
 dist_yangmodels_DATA += yang/frr-bgp-bmp.yang
-dist_yangmodels_DATA += yang/frr-bgp-evpn.yang
 dist_yangmodels_DATA += yang/frr-bgp-types.yang
 dist_yangmodels_DATA += yang/frr-bgp.yang
+dist_yangmodels_DATA += yang/frr-bgp-policy.yang
+dist_yangmodels_DATA += yang/frr-defaults.yang
+dist_yangmodels_DATA += yang/frr-vpn-types.yang
 endif
 
 if OSPFD

@@ -77,6 +77,8 @@ nodist_mgmtd_mgmtd_SOURCES = \
 	yang/frr-zebra.yang.c \
 	yang/frr-zebra-route-map.yang.c \
 	yang/frr-services.yang.c \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
 	yang/ietf/ietf-netconf.yang.c \
 	yang/ietf/ietf-netconf-with-defaults.yang.c \
 	# nothing

@@ -196,6 +196,16 @@ static const struct frr_yang_module_info frr_test_config_info = {
  * List of YANG modules to be loaded in the process context of
  * MGMTd.
  */
+/*
+ * The BGP model. Its backend is a bgpd in model mode (bgpd --model), mgmtd
+ * holds the configuration and has no callback of it.
+ */
+static const struct frr_yang_module_info frr_bgp_cli_info = {
+	.name = "frr-bgp",
+	.ignore_cfg_cbs = true,
+	.nodes = { { .xpath = NULL } },
+};
+
 static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	&frr_backend_info,
 	&frr_cli_info,
@@ -217,6 +227,7 @@ static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 
 	&frr_zebra_cli_info,
 	&frr_services_cli_info,
+	&frr_bgp_cli_info,
 	&zebra_route_map_info,
 	&ietf_key_chain_cli_info,
 	&ietf_key_chain_deviation_info,

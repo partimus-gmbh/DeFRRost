@@ -1,26 +1,36 @@
 // SPDX-License-Identifier: BSD-2-Clause
 module frr-bgp-rpki {
   yang-version 1.1;
-  namespace "http://frrouting.org/yang/frr-bgp-rpki";
+  namespace "http://frrouting.org/yang/bgp-rpki";
   prefix frr-bgp-rpki;
 
   import ietf-inet-types {
     prefix inet;
   }
-
-  import frr-vrf {
-    prefix frr-vrf;
+  import frr-cli {
+    prefix frr-cli;
   }
+  import frr-services {
+    prefix frr-svc;
+  }
+  import frr-bgp {
+    prefix frr-bgp;
+  }
+
+  frr-cli:model-driven;
 
   organization
     "FRRouting";
   contact
-    "FRR Users List: <mailto:frog@lists.frrouting.org> FRR Development
-     List: <mailto:dev@lists.frrouting.org>";
+    "FRR Users List: <mailto:frog@lists.frrouting.org>
+     FRR Development List: <mailto:dev@lists.frrouting.org>";
   description
-    "This module defines a model for managing FRR BGP RPKI.
+    "RPKI origin validation of BGP (RFC 6811) with caches reached by the
+     RPKI to Router protocol (RFC 8210). Present while bgpd runs with
+     the rpki module: the module registers this schema, so without it
+     the configuration is refused instead of being kept without effect.
 
-     Copyright 2020 FRRouting
+     Copyright (c) 2026 Robin Christ for partimus GmbH
 
      Redistribution and use in source and binary forms, with or without
      modification, are permitted provided that the following conditions
@@ -45,194 +55,120 @@ module frr-bgp-rpki {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
-  revision 2026-07-21 {
+  revision 2026-12-04 {
     description
-      "Add source-address for TCP/SSH caches; align server-public-key
-       with known-hosts CLI; support northbound conversion.
-       Constrain expire-time >= polling-time via YANG must.";
-    reference
-      "FRRouting.";
+      "Initial revision, reshaped from proteus-bgp-rpki.";
   }
 
-  revision 2019-12-03 {
+  grouping rpki {
     description
-      "Initial revision.";
-    reference
-      "FRRouting.";
-  }
-
-  typedef transport-type {
-    type enumeration {
-      enum "TCP" {
-        value 1;
-        description
-          "Connection to server is TCP based.";
+      "RPKI settings of one instance.";
+    container rpki {
+      must "not(expire-interval) or expire-interval >= polling-period" {
+        error-message "expire-interval must not be shorter than polling-period.";
       }
-      enum "SSH" {
-        value 2;
-        description
-          "Connection to server is SSH based.";
-      }
-    }
-    description
-      "Type of transport for RPKI cache connection.";
-  }
-
-  grouping bgp-rpki-timers {
-    description
-      "RPKI timer configuration parameters.";
-    container rpki-timers {
       description
-        "RPKI timers config.";
-      leaf polling-time {
+        "RPKI caches of the instance's VRF. Validation runs while a cache
+         is configured.";
+      leaf polling-period {
         type uint32 {
           range "1..86400";
         }
         units "seconds";
         default "3600";
         description
-          "Set the number of seconds the router waits until the
-           router asks the cache again for updated data.";
+          "Interval between Serial Query messages to the cache.";
       }
-
-      leaf expire-time {
-        type uint32 {
-          range "600..172800";
-        }
-        units "seconds";
-        default "7200";
-        must ". >= ../polling-time" {
-          error-message
-            "RPKI expire-time must be greater than or equal to polling-time.";
-        }
-        description
-          "Set the expire interval.";
-      }
-
-      leaf retry-time {
+      leaf retry-interval {
         type uint16 {
           range "1..7200";
         }
         units "seconds";
         default "600";
         description
-          "Set the retry interval.";
+          "Wait before a failed cache connection is retried.";
       }
-    }
-  }
-
-  grouping bgp-rpki-cache-server {
-    description
-      "RPKI cache server configuration parameters.";
-    container rpki-cache-server {
-      description
-        "Add a cache server to the socket.";
-      list cache-list {
+      leaf expire-interval {
+        type uint32 {
+          range "600..172800";
+        }
+        units "seconds";
+        default "7200";
+        description
+          "How long validation data stays usable without a successful
+           refresh.";
+      }
+      list cache {
         key "preference";
         description
-          "List of RPKI cache servers.";
+          "A cache server. Caches with the lowest preference are used,
+           the others while those are unreachable.";
         leaf preference {
           type uint8 {
             range "1..255";
           }
           description
-            "Preference of the cache server.";
+            "Preference, lower is preferred. Identifies the cache.";
         }
-
-        leaf cache-type {
-          type transport-type;
+        leaf host {
+          type inet:host;
           mandatory true;
           description
-            "Specifies a transport method for the RPKI cache.";
+            "Address or name of the cache.";
         }
-
-        choice server {
+        leaf source-address {
+          type inet:ip-address-no-zone;
           description
-            "Choice of server address type.";
-          case ip-address {
-            leaf ip-address {
-              type inet:ip-address;
-              mandatory true;
-              description
-                "IP address of the RPKI cache server.";
-            }
-          }
-
-          case host-name {
-            leaf ip-host-address {
-              type inet:host;
-              mandatory true;
-              description
-                "Hostname of the RPKI cache server.";
-            }
-          }
+            "Address the connection is opened from. Unset: chosen by the
+             kernel.";
         }
-
-        container transport {
+        choice transport {
+          mandatory true;
           description
-            "Transport configuration for the cache server.";
+            "How the cache is reached.";
           container tcp {
-            when "../../cache-type = 'TCP'";
             description
-              "TCP server details.";
-            leaf tcp-port {
-              type uint32;
+              "Plain TCP.";
+            leaf port {
+              type inet:port-number;
+              mandatory true;
               description
-                "TCP port for the RPKI cache server.";
-            }
-
-            leaf source-address {
-              type inet:ip-address;
-              description
-                "Source address for the TCP connection to the cache.
-                 Maps to: rpki cache tcp ... source A.B.C.D.";
+                "TCP port of the cache.";
             }
           }
-
           container ssh {
-            when "../../cache-type = 'SSH'";
             description
-              "SSH login details";
-            leaf ssh-port {
-              type uint32 {
-                range "1..65535";
+              "SSH (RFC 8210 section 9), if FRR is built with SSH support
+               in rtrlib.";
+            leaf port {
+              type inet:port-number;
+              mandatory true;
+              description
+                "SSH port of the cache.";
+            }
+            leaf user {
+              type string {
+                length "1..255";
+              }
+              mandatory true;
+              description
+                "SSH user name.";
+            }
+            leaf private-key-file {
+              type string {
+                length "1..4096";
+              }
+              mandatory true;
+              description
+                "File with this router's private key.";
+            }
+            leaf known-hosts-file {
+              type string {
+                length "1..4096";
               }
               description
-                "SSH port on which session gets opened.";
-            }
-
-            leaf user-name {
-              type string;
-              description
-                "SSH username to establish an SSH connection to the
-                 cache server.";
-            }
-
-            leaf private-key {
-              type string;
-              description
-                "Local path that includes the private key file of the router.";
-            }
-
-            leaf public-key {
-              type string;
-              description
-                "Local path that includes the public key file of the router.";
-            }
-
-            leaf server-public-key {
-              type string;
-              description
-                "Known-hosts / server hostkey path.
-                 Maps to: optional KNOWN_HOSTS_PATH on
-                 rpki cache ssh ....";
-            }
-
-            leaf source-address {
-              type inet:ip-address;
-              description
-                "Source address for the SSH connection to the cache.
-                 Maps to: rpki cache ssh ... source A.B.C.D.";
+                "File with the cache's host key. Unset: the host key is
+                 not checked.";
             }
           }
         }
@@ -240,22 +176,15 @@ module frr-bgp-rpki {
     }
   }
 
-  augment "/frr-vrf:lib/frr-vrf:vrf" {
+  augment "/frr-bgp:bgp" {
     description
-      "Augment VRF with BGP RPKI configuration.";
-    container bgp-rpki {
-      description
-        "RPKI configuration parameters.";
-      leaf enable {
-        type boolean;
-        default "false";
-        description
-          "When set to 'true' it enables the RPKI.";
-      }
+      "RPKI of the default VRF.";
+    uses rpki;
+  }
 
-      uses bgp-rpki-timers;
-
-      uses bgp-rpki-cache-server;
-    }
+  augment "/frr-svc:services/frr-svc:l3vpn/frr-bgp:bgp" {
+    description
+      "RPKI of a tenant's VRF.";
+    uses rpki;
   }
 }

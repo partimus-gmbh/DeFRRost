@@ -149,6 +149,7 @@ nodist_lib_libfrr_la_SOURCES = \
 	yang/frr-affinity-map.yang.c \
 	yang/frr-backend.yang.c \
 	yang/frr-cli.yang.c \
+	yang/frr-defaults.yang.c \
 	yang/frr-filter.yang.c \
 	yang/frr-host.yang.c \
 	yang/frr-if-rmap.yang.c \
@@ -157,6 +158,7 @@ nodist_lib_libfrr_la_SOURCES = \
 	yang/frr-route-map.yang.c \
 	yang/frr-route-types.yang.c \
 	yang/frr-vrf.yang.c \
+	yang/frr-vpn-types.yang.c \
 	yang/frr-routing.yang.c \
 	yang/frr-nexthop.yang.c \
 	yang/ietf/frr-deviations-ietf-key-chain.yang.c \
