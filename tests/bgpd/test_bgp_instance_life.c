@@ -525,7 +525,7 @@ static void kept_or_stop(const char *when)
  * list from before), on which line an instance that was due to end went
  * (only that the ones due to stay are there behind each line), and the
  * peers and the records of an instance. Covered, for ONE call of this
- * function: the instances of the list the case handed over with keep()
+ * function: the instances of the list the case handed over
  * (which can be an empty list: no instance is due to stay), or, when the
  * case handed over no list, every instance from before the first line. An
  * instance that was there and is not on a list that was handed over is
