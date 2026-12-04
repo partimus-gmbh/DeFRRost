@@ -149,10 +149,18 @@ enum bgp_cfg_result bgp_neighbor_flag_unset(struct peer *peer, uint64_t flag,
 enum bgp_cfg_result bgp_neighbor_shutdown_set(struct peer *peer, const char *message,
 					      struct bgp_cfg_out *out)
 {
+	enum bgp_cfg_result ret;
+
 	if (message)
 		peer_tx_shutdown_message_set(peer, message);
 
-	return bgp_neighbor_flag_set(peer, PEER_FLAG_SHUTDOWN, out);
+	ret = bgp_neighbor_flag_set(peer, PEER_FLAG_SHUTDOWN, out);
+
+	/* kept: a refusal of the flag comes behind the write of the message */
+	if (ret != BGP_CFG_OK && message)
+		return BGP_CFG_STORED_REFUSED;
+
+	return ret;
 }
 
 /* The body of upstream FRR's neighbor_shutdown_rtt (bgp_vty.c). */
@@ -164,7 +172,11 @@ enum bgp_cfg_result bgp_neighbor_shutdown_rtt_set(struct peer *peer, int rtt, ui
 	if (count)
 		peer->rtt_keepalive_conf = count;
 
-	return bgp_neighbor_flag_set(peer, PEER_FLAG_RTT_SHUTDOWN, out);
+	/* kept: a refusal of the flag comes behind the write of the values */
+	if (bgp_neighbor_flag_set(peer, PEER_FLAG_RTT_SHUTDOWN, out) != BGP_CFG_OK)
+		return BGP_CFG_STORED_REFUSED;
+
+	return BGP_CFG_OK;
 }
 
 /* The body of upstream FRR's no_neighbor_shutdown_rtt (bgp_vty.c). */
@@ -313,15 +325,31 @@ enum bgp_cfg_result bgp_neighbor_capability_link_local_unset(struct peer *peer,
 	return ret;
 }
 
+/*
+ * The result of peer_flag_set() or peer_flag_unset() for the setters whose
+ * classic handler returned that answer as its own code, without a text.
+ * BGP_ERR_PEER_FLAG_CONFLICT comes before the first write. The other error
+ * of peer_flag_modify(), BGP_ERR_INVALID_FLAG, is for a flag that
+ * peer_flag_action_list lacks, which the callers' flags are not: the
+ * classic code returned -2 there, this gives BGP_CFG_REFUSED.
+ */
+static enum bgp_cfg_result bgp_neighbor_flag_code(int ret)
+{
+	if (ret == BGP_ERR_PEER_FLAG_CONFLICT)
+		return BGP_CFG_FLAG_CONFLICT;
+
+	return ret ? BGP_CFG_REFUSED : BGP_CFG_OK;
+}
+
 /* The body of upstream FRR's neighbor_rpki_strict (bgp_vty.c): no text for an error. */
 enum bgp_cfg_result bgp_neighbor_rpki_strict_set(struct peer *peer)
 {
-	return peer_flag_set(peer, PEER_FLAG_RPKI_STRICT) ? BGP_CFG_REFUSED : BGP_CFG_OK;
+	return bgp_neighbor_flag_code(peer_flag_set(peer, PEER_FLAG_RPKI_STRICT));
 }
 
 enum bgp_cfg_result bgp_neighbor_rpki_strict_unset(struct peer *peer)
 {
-	return peer_flag_unset(peer, PEER_FLAG_RPKI_STRICT) ? BGP_CFG_REFUSED : BGP_CFG_OK;
+	return bgp_neighbor_flag_code(peer_flag_unset(peer, PEER_FLAG_RPKI_STRICT));
 }
 
 enum bgp_cfg_result bgp_neighbor_ip_transparent_set_rule(bool update_source,
@@ -418,12 +446,12 @@ enum bgp_cfg_result bgp_neighbor_bfd_strict_set(struct peer *peer)
 	} else
 		bgp_peer_bfd_update_source(peer);
 
-	return ret ? BGP_CFG_REFUSED : BGP_CFG_OK;
+	return bgp_neighbor_flag_code(ret);
 }
 
 enum bgp_cfg_result bgp_neighbor_bfd_strict_unset(struct peer *peer)
 {
-	return peer_flag_unset(peer, PEER_FLAG_BFD_STRICT) ? BGP_CFG_REFUSED : BGP_CFG_OK;
+	return bgp_neighbor_flag_code(peer_flag_unset(peer, PEER_FLAG_BFD_STRICT));
 }
 
 /* The body of upstream FRR's neighbor_bfd_strict_hold_time (bgp_bfd.c). */
@@ -755,12 +783,6 @@ enum bgp_cfg_result bgp_neighbor_local_as_set_rule(as_t as, as_t bgp_as, struct 
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_neighbor_local_as_set_check(struct peer *peer, as_t as,
-						    struct bgp_cfg_out *out)
-{
-	return bgp_neighbor_local_as_set_rule(as, peer->bgp->as, out);
-}
-
 /*
  * Upstream FRR: bgp_vty.c (neighbor_local_as, neighbor_local_as_no_prepend,
  * neighbor_local_as_no_prepend_replace_as).
@@ -771,6 +793,7 @@ enum bgp_cfg_result bgp_neighbor_local_as_set(struct peer *peer, as_t as, bool n
 {
 	int ret = peer_local_as_set(peer, as, no_prepend, replace_as, dual_as, as_str);
 
+	/* kept: refused behind the refresh of the cached sort */
 	return bgp_neighbor_refused(ret, out);
 }
 
@@ -916,7 +939,11 @@ enum bgp_cfg_result bgp_neighbor_remote_as_set(struct bgp *bgp, union sockunion 
 	bgp_need_listening(bgp);
 
 	/* kept: a dynamic neighbor is refused behind bgp_need_listening() */
-	return bgp_neighbor_refused(peer_remote_as(bgp, &su, NULL, &as, as_type, as_str), out);
+	if (bgp_neighbor_refused(peer_remote_as(bgp, &su, NULL, &as, as_type, as_str), out) !=
+	    BGP_CFG_OK)
+		return BGP_CFG_STORED_REFUSED;
+
+	return BGP_CFG_OK;
 }
 
 /* A neighbor on an interface or a group of that name is there. */
@@ -1630,7 +1657,10 @@ enum bgp_cfg_result bgp_listen_range_set(struct bgp *bgp, struct prefix range,
 	if (!ret && !bgp_config_inprocess())
 		bgp_listen_range_warn(group, &range, out);
 
-	return bgp_neighbor_refused(ret, out);
+	if (bgp_neighbor_refused(ret, out) != BGP_CFG_OK)
+		return BGP_CFG_STORED_REFUSED;
+
+	return BGP_CFG_OK;
 }
 
 enum bgp_cfg_result bgp_listen_range_group_rule(bool found, struct bgp_cfg_out *out)
@@ -1670,9 +1700,12 @@ enum bgp_cfg_result bgp_listen_range_unset(struct bgp *bgp, struct prefix range,
 	/*
 	 * kept: a range that is not there is refused behind the stop of the
 	 * listening. peer_group_listen_range_del() answers that before its
-	 * first write.
+	 * first write: the range is absent, as the removal promises.
 	 */
-	return bgp_neighbor_refused(ret, out);
+	if (bgp_neighbor_refused(ret, out) != BGP_CFG_OK)
+		return BGP_CFG_STORED_REFUSED;
+
+	return BGP_CFG_OK;
 }
 
 enum bgp_cfg_result bgp_neighbor_password_set_rule(size_t len, struct bgp_cfg_out *out)
@@ -1841,42 +1874,46 @@ static void bgp_neighbor_announce_routes(struct peer *peer)
 /*
  * Upstream FRR: bgp_vty.c (bgp_peer_soft_reset()). The classic clear is of
  * the instance of the session's node, which is the instance of peer (the
- * lookup of the command found peer there), by the text the command gave,
- * which names the same neighbor or group as the name given here.
+ * lookup of the command found peer there), by the text the command gave:
+ * name is that text. Not one made from peer: an address finds a neighbor
+ * on an interface by the address of its other end, and the name of the
+ * interface, read again, can be another address.
  */
-static void bgp_neighbor_soft_reset(struct peer *peer, struct bgp_cfg_out *out)
+static void bgp_neighbor_soft_reset(struct peer *peer, const char *name, struct bgp_cfg_out *out)
 {
 	struct listnode *node, *nnode;
 	struct peer_group *group;
 
 	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		bgp_clear_group_soft_in(peer->bgp, peer->group->name, out);
+		bgp_clear_group_soft_in(peer->bgp, name, out);
 		group = peer->group;
 		for (ALL_LIST_ELEMENTS(group->peer, node, nnode, peer))
 			bgp_neighbor_announce_routes(peer);
 	} else {
-		bgp_clear_peer_soft_in(peer->bgp, peer->conf_if ? peer->conf_if : peer->host, out);
+		bgp_clear_peer_soft_in(peer->bgp, name, out);
 		bgp_neighbor_announce_routes(peer);
 	}
 }
 
 /* The body of upstream FRR's neighbor_graceful_shutdown (bgp_vty.c). */
-enum bgp_cfg_result bgp_neighbor_graceful_shutdown_set(struct peer *peer, struct bgp_cfg_out *out)
+enum bgp_cfg_result bgp_neighbor_graceful_shutdown_set(struct peer *peer, const char *name,
+						       struct bgp_cfg_out *out)
 {
 	enum bgp_cfg_result ret = bgp_neighbor_flag_set(peer, PEER_FLAG_GRACEFUL_SHUTDOWN, out);
 
 	if (ret == BGP_CFG_OK)
-		bgp_neighbor_soft_reset(peer, out);
+		bgp_neighbor_soft_reset(peer, name, out);
 
 	return ret;
 }
 
-enum bgp_cfg_result bgp_neighbor_graceful_shutdown_unset(struct peer *peer, struct bgp_cfg_out *out)
+enum bgp_cfg_result bgp_neighbor_graceful_shutdown_unset(struct peer *peer, const char *name,
+							 struct bgp_cfg_out *out)
 {
 	enum bgp_cfg_result ret = bgp_neighbor_flag_unset(peer, PEER_FLAG_GRACEFUL_SHUTDOWN, out);
 
 	if (ret == BGP_CFG_OK)
-		bgp_neighbor_soft_reset(peer, out);
+		bgp_neighbor_soft_reset(peer, name, out);
 
 	return ret;
 }

@@ -35,6 +35,7 @@ for case in [
     "graceful-shutdown removed from a neighbor",
     "graceful-shutdown refused by the flag check",
     "graceful-shutdown of the interface neighbor",
+    "graceful-shutdown of an interface neighbor named by an address",
     "graceful-shutdown of the group, every clear fails",
     "graceful-shutdown of a group without members",
     # the role

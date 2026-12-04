@@ -3334,12 +3334,12 @@ DEFPY (neighbor_graceful_shutdown,
 		ret = bgp_neighbor_flag_unset_check(peer, PEER_FLAG_GRACEFUL_SHUTDOWN,
 						    neighbor_str, &out);
 		if (ret == BGP_CFG_OK)
-			ret = bgp_neighbor_graceful_shutdown_unset(peer, &out);
+			ret = bgp_neighbor_graceful_shutdown_unset(peer, neighbor_str, &out);
 	} else {
 		ret = bgp_neighbor_flag_set_check(peer, PEER_FLAG_GRACEFUL_SHUTDOWN, neighbor_str,
 						  &out);
 		if (ret == BGP_CFG_OK)
-			ret = bgp_neighbor_graceful_shutdown_set(peer, &out);
+			ret = bgp_neighbor_graceful_shutdown_set(peer, neighbor_str, &out);
 	}
 
 	return bgp_cfg_vty_result(vty, ret, &out);
@@ -4773,10 +4773,8 @@ DEFUN (neighbor_local_as,
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	ret = bgp_neighbor_local_as_set_check(peer, as, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_neighbor_local_as_set(peer, as, false, false, false,
-						argv[idx_number]->arg, &out);
+	/* no check first: peer_local_as_set() refreshes the cached sort before it refuses */
+	ret = bgp_neighbor_local_as_set(peer, as, false, false, false, argv[idx_number]->arg, &out);
 
 	return bgp_cfg_vty_result(vty, ret, &out);
 }
@@ -4807,10 +4805,8 @@ DEFUN (neighbor_local_as_no_prepend,
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	ret = bgp_neighbor_local_as_set_check(peer, as, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_neighbor_local_as_set(peer, as, true, false, false,
-						argv[idx_number]->arg, &out);
+	/* no check first: peer_local_as_set() refreshes the cached sort before it refuses */
+	ret = bgp_neighbor_local_as_set(peer, as, true, false, false, argv[idx_number]->arg, &out);
 
 	return bgp_cfg_vty_result(vty, ret, &out);
 }
@@ -4843,10 +4839,9 @@ DEFPY (neighbor_local_as_no_prepend_replace_as,
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	ret = bgp_neighbor_local_as_set_check(peer, as, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_neighbor_local_as_set(peer, as, true, true, dual_as != NULL,
-						argv[idx_number]->arg, &out);
+	/* no check first: peer_local_as_set() refreshes the cached sort before it refuses */
+	ret = bgp_neighbor_local_as_set(peer, as, true, true, dual_as != NULL,
+					argv[idx_number]->arg, &out);
 
 	return bgp_cfg_vty_result(vty, ret, &out);
 }
@@ -9322,6 +9317,9 @@ int bgp_cfg_vty_result(struct vty *vty, enum bgp_cfg_result ret, struct bgp_cfg_
 		return CMD_WARNING;
 	case BGP_CFG_STORED_REFUSED:
 		return CMD_WARNING_CONFIG_FAILED;
+	case BGP_CFG_FLAG_CONFLICT:
+		/* kept: bgpd.c's code as the command's, as the classic handlers did */
+		return BGP_ERR_PEER_FLAG_CONFLICT;
 	}
 
 	assert(!"Reached end of function where we did not expect to");

@@ -12,8 +12,8 @@
  * by hand: the result, the text, and every byte of the peer as it was
  * before the check. The check of ebgp-multihop on a group also walks the
  * members: there the group, the member and the list are compared too.
- * The check of local-as reads the AS of the peer's instance: there the
- * instance, a zeroed structure too, is compared as well.
+ * local-as has a rule and no check: the classic CLI asks none (see
+ * bgp_neighbor_cfg.h).
  */
 
 #include <zebra.h>
@@ -198,27 +198,6 @@ static void transport_checks(void)
 			    &out, NULL);
 }
 
-/* The check of local-as on a peer of an instance of AS 65001. */
-static void transport_local_as_check_case(const char *name, as_t as, enum bgp_cfg_result want,
-					  const char *text)
-{
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
-	static struct bgp bgp, bgp_before;
-
-	rules_begin(name);
-	memset(&bgp, 0, sizeof(bgp));
-	bgp.as = 65001;
-	memcpy(&bgp_before, &bgp, sizeof(bgp));
-	transport_peer(false, 0);
-	peer.bgp = &bgp;
-	memcpy(&peer_before, &peer, sizeof(peer));
-	rules_due("the result", bgp_neighbor_local_as_set_check(&peer, as, &out), want);
-	rules_text_due(&out, text);
-	rules_due("the peer being changed", memcmp(&peer, &peer_before, sizeof(peer)) != 0, false);
-	rules_due("the instance being changed", memcmp(&bgp, &bgp_before, sizeof(bgp)) != 0, false);
-	rules_end();
-}
-
 /*
  * The check of ebgp-multihop on a group: the conf (the peer itself) with
  * ttl-security, or a member of the list with it. The peer is the group's
@@ -276,7 +255,4 @@ void neighbor_cfg_rules_cases_transport(void)
 			     BGP_CFG_REFUSED, TTLHACK);
 	transport_group_case("ebgp-multihop check: a group without ttl-security", 0, 0, BGP_CFG_OK,
 			     NULL);
-	transport_local_as_check_case("local-as check: the AS of the instance", 65001,
-				      BGP_CFG_REFUSED, SAME_AS);
-	transport_local_as_check_case("local-as check: another AS", 65010, BGP_CFG_OK, NULL);
 }
