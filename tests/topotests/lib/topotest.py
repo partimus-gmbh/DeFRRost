@@ -1770,6 +1770,11 @@ class Router(Node):
         # Individual tests can override this flag (e.g., to drive config via
         # tools/frr-reload.py instead).
         self.skip_unified_vtysh = False
+        # (exit status, output) of every "vtysh -f /etc/frr/frr.conf" the
+        # start of daemons ran, in order. Nothing here fails on a status
+        # other than 0: a suite that requires a clean load checks the list
+        # (lib/mgmt_edit.py, config_loads_ok()).
+        self.config_loads = []
         # Control whether startRouter() flushes all IP addresses from kernel
         # interfaces before daemons are started. Some tests intentionally
         # manage all interface addresses via Linux iproute2 (not via FRR
@@ -2877,7 +2882,10 @@ class Router(Node):
             # mechanisms) can set skip_unified_vtysh = True on the router
             # instance before calling start_router().
             if not self.skip_unified_vtysh:
-                self.cmd("vtysh -f /etc/frr/frr.conf")
+                status, out, _ = self.cmd_status(
+                    "vtysh -f /etc/frr/frr.conf", stderr=subprocess.STDOUT
+                )
+                self.config_loads.append((status, out))
             else:
                 logger.info(
                     "%s: skipping 'vtysh -f /etc/frr/frr.conf'; "

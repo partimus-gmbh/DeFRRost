@@ -13,7 +13,10 @@ they must fail when it did not. No topology, the node is a stand-in.
 - The helpers offer no edit whose result the caller may drop.
 - edit_refused() fails when the refused edit changed the running or the
   candidate configuration, on another message, and when the caller's
-  check of what the configuration drives fails.
+  check of what the configuration drives fails: it raises, or it answers
+  anything but None and True.
+- config_loads_ok() fails on a load of frr.conf that did not exit 0 and
+  when no load ran.
 - No suite of the fork configures through vtysh on its own: each such
   copy had to be found and checked one by one.
 """
@@ -32,7 +35,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import mgmt_edit
-from lib.mgmt_edit import config, config_refused, edit_ok, edit_refused
+from lib.mgmt_edit import config, config_loads_ok, config_refused, edit_ok, edit_refused
 
 ROOT = "/frr-services:services"
 REFUSAL = "% Failed to edit configuration.\nerror: refused for a reason"
@@ -276,6 +279,44 @@ def test_edit_refused_checks_what_the_configuration_drives():
 
     with pytest.raises(AssertionError, match="routes changed"):
         refuse(Node(), unchanged=routes_changed)
+
+
+@pytest.mark.parametrize("answer", [None, True])
+def test_edit_refused_passes_with_a_check_that_holds(answer):
+    "A check that asserts by itself (None) or answers True passes."
+    refuse(Node(), unchanged=lambda: answer)
+
+
+@pytest.mark.parametrize("answer", [False, "AS 65002 where 65001 was due", 0])
+def test_edit_refused_fails_with_a_check_that_answers_no(answer):
+    "A check that answers False, or anything but None and True, fails."
+    with pytest.raises(AssertionError, match="the check answered"):
+        refuse(Node(), unchanged=lambda: answer)
+
+
+def loads_of(*loads):
+    node = Node()
+    node.net.config_loads = list(loads)
+    return node
+
+
+def test_config_loads_ok_passes_and_takes_the_loads():
+    node = loads_of((0, "done"), (0, "done"))
+    config_loads_ok(node)
+    assert node.net.config_loads == []
+
+
+def test_config_loads_ok_fails_on_a_failed_load():
+    "One load that exited 2 among good ones fails, with its output."
+    node = loads_of((0, "done"), (2, "% [BGP] Unknown command: log x"))
+    with pytest.raises(AssertionError, match="Unknown command: log x"):
+        config_loads_ok(node)
+
+
+def test_config_loads_ok_fails_without_a_load():
+    "A start that loaded nothing is no clean load."
+    with pytest.raises(AssertionError, match="no configuration load ran"):
+        config_loads_ok(loads_of())
 
 
 def test_receive_policy_reset_is_checked():
