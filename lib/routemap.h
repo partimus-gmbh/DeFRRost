@@ -118,6 +118,17 @@ struct route_map_rule_cmd {
 
 	/** To get the rule key after Compilation **/
 	void *(*func_get_rmap_rule_key)(void *val);
+
+	/*
+	 * For a set command whose argument can name a list: the name of the
+	 * list arg names, written into name (namesz bytes), and the ADDED
+	 * event of the list's kind into event; false where arg names none.
+	 * The library registers the dependency with the rule (as a match
+	 * registers the event its caller passes) and takes it back when the
+	 * rule goes.
+	 */
+	bool (*func_get_dependency)(const char *arg, char *name, size_t namesz,
+				    route_map_event_t *event);
 };
 
 /* Route map apply error. */
@@ -142,6 +153,16 @@ struct route_map_rule {
 
 	/* Pre-compiled match rule. */
 	void *value;
+
+	/*
+	 * The named entity (a list) this rule depends on, NULL for none, and
+	 * the ADDED event it is registered under. The rule owns that one
+	 * registration in the dependency tables: whatever removes the rule (its
+	 * own delete, a replacement, the delete of its sequence or of its map)
+	 * takes it back in route_map_rule_delete().
+	 */
+	char *dep_name;
+	route_map_event_t dep_event;
 
 	/* Linked list. */
 	struct route_map_rule *next;
