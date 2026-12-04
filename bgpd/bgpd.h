@@ -203,6 +203,14 @@ struct bgp_master {
 	 */
 	bool route_notify_requested;
 
+	/*
+	 * The router ID that zebra gave the default VRF last. Every instance
+	 * of the default VRF (the base instance and each view) has it as its
+	 * router_id_zebra, also one made after zebra told it (bgp_get()).
+	 * bgpd asks for it as long as it is connected, whatever instances run.
+	 */
+	struct in_addr router_id_zebra;
+
 	/* EVPN multihoming */
 	struct bgp_evpn_mh_info *mh_info;
 
@@ -2755,6 +2763,7 @@ extern struct bgp *bgp_get_default(void);
 extern struct bgp *bgp_lookup(as_t as, const char *name);
 extern struct bgp *bgp_lookup_by_name(const char *name);
 extern struct bgp *bgp_lookup_by_name_filter(const char *name, bool filter_auto);
+extern struct bgp *bgp_lookup_vrf_instance(const char *name, bool filter_auto);
 extern struct bgp *bgp_lookup_by_vrf_id(vrf_id_t vrf_id);
 extern struct bgp *bgp_get_evpn(void);
 extern void bgp_set_evpn(struct bgp *bgp);
@@ -2763,7 +2772,6 @@ extern struct peer *peer_lookup_by_conf_if(struct bgp *bgp, const char *ifname);
 extern struct peer *peer_lookup_by_hostname(struct bgp *bgp, const char *hostname);
 extern void bgp_peer_conf_if_to_su_update(struct peer_connection *connection);
 extern int peer_group_listen_range_del(struct peer_group *group, struct prefix *range);
-extern struct bgp *bgp_lookup_vrf_instance(const char *name, bool filter_auto);
 extern struct peer_group *peer_group_lookup(struct bgp *bgp, const char *name);
 extern struct peer_group *peer_group_get(struct bgp *bgp, const char *name);
 extern struct peer *peer_create_bind_dynamic_neighbor(struct bgp *bgp,
