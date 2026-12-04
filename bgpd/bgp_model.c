@@ -62,6 +62,41 @@ static void out_line(struct bgp_cfg_out *out, char *buf, size_t len)
 	bgp_cfg_out_fini(out);
 }
 
+/* Whether a tree (NULL: none) writes a leaf. */
+static bool written(const struct lyd_node *inst, const char *path)
+{
+	return inst && yang_dnode_exists(inst, path);
+}
+
+/* A number leaf of a tree, dflt when the tree does not write it. */
+static uint32_t number(const struct lyd_node *inst, const char *path, uint32_t dflt)
+{
+	if (!written(inst, path))
+		return dflt;
+	return strtoul(yang_dnode_get_string(inst, "%s", path), NULL, 10);
+}
+
+/* An on/off leaf of a tree, dflt when the tree does not write it. */
+static bool onoff(const struct lyd_node *inst, const char *path, bool dflt)
+{
+	if (!written(inst, path))
+		return dflt;
+	return yang_dnode_get_bool(inst, "%s", path);
+}
+
+/*
+ * Where a setting that exists for one instance and for all instances is
+ * read: the instance where it writes the leaf, else the settings of all
+ * instances (all, NULL where the tree has none). bgpd keeps such a setting
+ * in each instance and nowhere else, so an instance's own value wins by
+ * being the one that is read.
+ */
+static const struct lyd_node *shared(const struct lyd_node *inst, const struct lyd_node *all,
+				     const char *path)
+{
+	return written(inst, path) ? inst : all;
+}
+
 /* The AS of the base instance in a tree, 0 when the tree gives it none. */
 static as_t base_as(const struct lyd_node *root)
 {
@@ -102,6 +137,8 @@ struct bgp_model_onoff {
 	uint64_t flag;
 	bool (*has)(const struct bgp *bgp);
 	bool inverted;
+	/* also a setting of all instances, read there where the instance has none */
+	bool shared;
 	enum bgp_cfg_result (*set)(struct bgp *bgp);
 	enum bgp_cfg_result (*unset)(struct bgp *bgp);
 	enum bgp_cfg_result (*set_out)(struct bgp *bgp, struct bgp_cfg_out *out);
@@ -204,7 +241,7 @@ static const struct bgp_model_onoff bgp_model_onoffs[] = {
 	  .set = bgp_instance_gr_disable_eor_set,
 	  .unset = bgp_instance_gr_disable_eor_unset },
 	{ .path = "graceful-restart/preserve-forwarding-state",
-	  .dflt = false, .flag = BGP_FLAG_GR_PRESERVE_FWD,
+	  .dflt = false, .flag = BGP_FLAG_GR_PRESERVE_FWD, .shared = true,
 	  .set = bgp_instance_gr_preserve_fw_set,
 	  .unset = bgp_instance_gr_preserve_fw_unset },
 	{ .path = "use-underlay-next-hop-weight",
@@ -281,7 +318,7 @@ static const struct bgp_model_onoff bgp_model_onoffs[] = {
 	  .set = bgp_instance_link_local_capability_set,
 	  .unset = bgp_instance_link_local_capability_unset },
 	{ .path = "router-advertisement-on-interface-neighbors",
-	  .dflt = true, .flag = BGP_FLAG_IPV6_NO_AUTO_RA, .inverted = true,
+	  .dflt = true, .flag = BGP_FLAG_IPV6_NO_AUTO_RA, .inverted = true, .shared = true,
 	  .set = bgp_instance_ipv6_auto_ra_unset,
 	  .unset = bgp_instance_ipv6_auto_ra_set },
 	{ .path = "best-path/med/deterministic",
@@ -302,7 +339,7 @@ static const struct bgp_model_onoff bgp_model_onoffs[] = {
 	  .set_out = bgp_instance_rr_allow_outbound_policy_set,
 	  .unset_out = bgp_instance_rr_allow_outbound_policy_unset },
 	{ .path = "graceful-shutdown",
-	  .dflt = false, .flag = BGP_FLAG_GRACEFUL_SHUTDOWN,
+	  .dflt = false, .flag = BGP_FLAG_GRACEFUL_SHUTDOWN, .shared = true,
 	  .set_out = bgp_instance_graceful_shutdown_set,
 	  .unset_out = bgp_instance_graceful_shutdown_unset },
 	{ .path = "ebgp-next-hop-connected-check",
@@ -313,12 +350,14 @@ static const struct bgp_model_onoff bgp_model_onoffs[] = {
 /* clang-format on */
 
 /* The state a tree asks of a row, and the state the instance has. */
-static bool onoff_want(const struct bgp_model_onoff *row, const struct lyd_node *inst)
+static bool onoff_want(const struct bgp_model_onoff *row, const struct lyd_node *inst,
+		       const struct lyd_node *all)
 {
+	const struct lyd_node *from = row->shared ? shared(inst, all, row->path) : inst;
 	bool want;
 
-	if (yang_dnode_exists(inst, row->path))
-		want = yang_dnode_get_bool(inst, "%s", row->path);
+	if (written(from, row->path))
+		want = yang_dnode_get_bool(from, "%s", row->path);
 	else if (row->profile != BGP_PROFILE_BOOL_NONE)
 		want = bgp_profile_bool(row->profile);
 	else
@@ -333,7 +372,7 @@ static bool onoff_has(const struct bgp_model_onoff *row, const struct bgp *bgp)
 
 /* What the on/off rows refuse of a tree for an instance that runs. */
 static int bgp_model_onoffs_validate(const struct bgp *bgp, const struct lyd_node *inst,
-				     char *errmsg, size_t errmsg_len)
+				     const struct lyd_node *all, char *errmsg, size_t errmsg_len)
 {
 	const struct bgp_model_onoff *row;
 	size_t i;
@@ -342,7 +381,7 @@ static int bgp_model_onoffs_validate(const struct bgp *bgp, const struct lyd_nod
 		struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 
 		row = &bgp_model_onoffs[i];
-		if (!row->unset_check || onoff_want(row, inst) || !onoff_has(row, bgp))
+		if (!row->unset_check || onoff_want(row, inst, all) || !onoff_has(row, bgp))
 			continue;
 		if (row->unset_check(bgp, &out) != BGP_CFG_OK) {
 			out_line(&out, errmsg, errmsg_len);
@@ -353,7 +392,8 @@ static int bgp_model_onoffs_validate(const struct bgp *bgp, const struct lyd_nod
 	return NB_OK;
 }
 
-static void bgp_model_onoffs_apply(struct bgp *bgp, const struct lyd_node *inst)
+static void bgp_model_onoffs_apply(struct bgp *bgp, const struct lyd_node *inst,
+				   const struct lyd_node *all)
 {
 	const struct bgp_model_onoff *row;
 	enum bgp_cfg_result ret;
@@ -363,7 +403,7 @@ static void bgp_model_onoffs_apply(struct bgp *bgp, const struct lyd_node *inst)
 
 	for (i = 0; i < array_size(bgp_model_onoffs); i++) {
 		row = &bgp_model_onoffs[i];
-		want = onoff_want(row, inst);
+		want = onoff_want(row, inst, all);
 		has = onoff_has(row, bgp);
 		if (want == has)
 			continue;
@@ -393,6 +433,8 @@ static void bgp_model_onoffs_apply(struct bgp *bgp, const struct lyd_node *inst)
 struct bgp_model_number {
 	const char *path;
 	uint32_t dflt;
+	/* also a setting of all instances, read there where the instance has none */
+	bool shared;
 	uint32_t (*get)(const struct bgp *bgp);
 	enum bgp_cfg_result (*set)(struct bgp *bgp, uint32_t value);
 	enum bgp_cfg_result (*unset)(struct bgp *bgp);
@@ -489,26 +531,26 @@ static enum bgp_cfg_result set_packet_queue_limit(struct bgp *bgp, uint32_t valu
 
 /* clang-format off */
 static const struct bgp_model_number bgp_model_numbers[] = {
-	{ .path = "advertisement-delay",
+	{ .path = "advertisement-delay", .shared = true,
 	  .dflt = BGP_ADVERTISEMENT_DELAY_DEFAULT, .get = get_advertisement_delay,
 	  .set = set_advertisement_delay,
 	  .unset = bgp_instance_advertisement_delay_unset },
 	{ .path = "update-group-packet-queue-limit",
 	  .dflt = BGP_DEFAULT_SUBGROUP_PKT_QUEUE_MAX, .get = get_packet_queue_limit,
 	  .set = set_packet_queue_limit },
-	{ .path = "graceful-restart/restart-time",
+	{ .path = "graceful-restart/restart-time", .shared = true,
 	  .dflt = BGP_DEFAULT_RESTART_TIME, .get = get_gr_restart_time,
 	  .set = bgp_instance_gr_restart_time_set,
 	  .unset = bgp_instance_gr_restart_time_unset },
-	{ .path = "graceful-restart/stale-path-time",
+	{ .path = "graceful-restart/stale-path-time", .shared = true,
 	  .dflt = BGP_DEFAULT_STALEPATH_TIME, .get = get_gr_stalepath_time,
 	  .set = bgp_instance_gr_stalepath_time_set,
 	  .unset = bgp_instance_gr_stalepath_time_unset },
-	{ .path = "graceful-restart/select-defer-time",
+	{ .path = "graceful-restart/select-defer-time", .shared = true,
 	  .dflt = BGP_DEFAULT_SELECT_DEFERRAL_TIME, .get = get_gr_select_defer_time,
 	  .set = bgp_instance_gr_select_defer_time_set,
 	  .unset = bgp_instance_gr_select_defer_time_unset },
-	{ .path = "graceful-restart/rib-stale-time",
+	{ .path = "graceful-restart/rib-stale-time", .shared = true,
 	  .dflt = BGP_DEFAULT_RIB_STALE_TIME, .get = get_gr_rib_stale_time,
 	  .set = bgp_instance_gr_rib_stale_time_set,
 	  .unset = bgp_instance_gr_rib_stale_time_unset },
@@ -543,29 +585,31 @@ static const struct bgp_model_number bgp_model_numbers[] = {
 };
 /* clang-format on */
 
-static void bgp_model_numbers_apply(struct bgp *bgp, const struct lyd_node *inst)
+static void bgp_model_numbers_apply(struct bgp *bgp, const struct lyd_node *inst,
+				    const struct lyd_node *all)
 {
 	const struct bgp_model_number *row;
+	const struct lyd_node *from;
 	enum bgp_cfg_result ret;
 	uint32_t want;
-	bool written;
+	bool given;
 	char text[256];
 	size_t i;
 
 	for (i = 0; i < array_size(bgp_model_numbers); i++) {
 		row = &bgp_model_numbers[i];
-		written = yang_dnode_exists(inst, row->path);
-		want = written ? strtoul(yang_dnode_get_string(inst, "%s", row->path), NULL, 10)
-			       : row->dflt;
+		from = row->shared ? shared(inst, all, row->path) : inst;
+		given = written(from, row->path);
+		want = number(from, row->path, row->dflt);
 		if (want == row->get(bgp))
 			continue;
 		text[0] = '\0';
 		if (row->set_out) {
 			struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 
-			ret = written ? row->set_out(bgp, want, &out) : row->unset_out(bgp, &out);
+			ret = given ? row->set_out(bgp, want, &out) : row->unset_out(bgp, &out);
 			out_line(&out, text, sizeof(text));
-		} else if (!written && row->unset) {
+		} else if (!given && row->unset) {
 			ret = row->unset(bgp);
 		} else {
 			ret = row->set(bgp, want);
@@ -839,22 +883,6 @@ static void bgp_model_coalesce_time_apply(struct bgp *bgp, const struct lyd_node
 		bgp_instance_coalesce_time_set(bgp, want);
 }
 
-/* A number leaf of a tree, dflt when the tree does not write it. */
-static uint32_t number(const struct lyd_node *inst, const char *path, uint32_t dflt)
-{
-	if (!yang_dnode_exists(inst, path))
-		return dflt;
-	return strtoul(yang_dnode_get_string(inst, "%s", path), NULL, 10);
-}
-
-/* An on/off leaf of a tree, dflt when the tree does not write it. */
-static bool onoff(const struct lyd_node *inst, const char *path, bool dflt)
-{
-	if (!yang_dnode_exists(inst, path))
-		return dflt;
-	return yang_dnode_get_bool(inst, "%s", path);
-}
-
 /*
  * The session timers a neighbor of the instance starts with. Not written:
  * the ones of the profile. bgpd holds a keepalive of at most a third of the
@@ -875,11 +903,17 @@ static void bgp_model_timers_apply(struct bgp *bgp, const struct lyd_node *inst)
 		bgp_instance_timers_set(bgp, keepalive, holdtime, connect_retry, &out), &out);
 }
 
-/* The update delay of the instance and its wait for the peers. */
-static void bgp_model_update_delay_apply(struct bgp *bgp, const struct lyd_node *inst)
+/*
+ * The update delay of the instance and its wait for the peers. The two are
+ * read together: from the instance where it writes the delay, else from the
+ * settings of all instances.
+ */
+static void bgp_model_update_delay_apply(struct bgp *bgp, const struct lyd_node *inst,
+					 const struct lyd_node *all)
 {
-	uint32_t delay = number(inst, "update-delay/maximum-delay", BGP_UPDATE_DELAY_DEFAULT);
-	uint32_t wait = delay ? number(inst, "update-delay/establish-wait", delay) : 0;
+	const struct lyd_node *from = shared(inst, all, "update-delay/maximum-delay");
+	uint32_t delay = number(from, "update-delay/maximum-delay", BGP_UPDATE_DELAY_DEFAULT);
+	uint32_t wait = delay ? number(from, "update-delay/establish-wait", delay) : 0;
 
 	if (delay == bgp->v_update_delay && wait == bgp->v_establish_wait)
 		return;
@@ -933,14 +967,17 @@ static void bgp_model_tcp_keepalive_apply(struct bgp *bgp, const struct lyd_node
 }
 
 /* Routes are advertised only once zebra installed them, and how long after. */
-static void bgp_model_fib_install_apply(struct bgp *bgp, const struct lyd_node *inst)
+static void bgp_model_fib_install_apply(struct bgp *bgp, const struct lyd_node *inst,
+					const struct lyd_node *all)
 {
-	bool want = onoff(inst, "advertise-after-fib-install", false);
+	bool want = onoff(shared(inst, all, "advertise-after-fib-install"),
+			  "advertise-after-fib-install", false);
 	bool has = CHECK_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
 	uint32_t delay = BGP_DEFAULT_SUPPRESS_FIB_ADV_DELAY;
 
 	if (want)
-		delay = number(inst, "advertise-after-fib-install-delay",
+		delay = number(shared(inst, all, "advertise-after-fib-install-delay"),
+			       "advertise-after-fib-install-delay",
 			       BGP_DEFAULT_SUPPRESS_FIB_ADV_DELAY);
 	if (want == has && (!want || delay == bgp->suppress_fib_adv_delay))
 		return;
@@ -977,19 +1014,22 @@ static void bgp_model_shutdown_apply(struct bgp *bgp, const struct lyd_node *ins
 }
 
 /*
- * The mode of graceful restart of the instance. Not written: helper. Each
- * mode is reached from each other one in one step.
+ * The mode of graceful restart of the instance. Not written: the one of all
+ * instances, which is helper where that is not written either. Each mode is
+ * reached from each other one in one step.
  */
-static void bgp_model_gr_mode_apply(struct bgp *bgp, const struct lyd_node *inst)
+static void bgp_model_gr_mode_apply(struct bgp *bgp, const struct lyd_node *inst,
+				    const struct lyd_node *all)
 {
+	const struct lyd_node *from = shared(inst, all, "graceful-restart/mode");
 	enum global_mode has = bgp_global_gr_mode_get(bgp);
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	enum global_mode want = GLOBAL_HELPER;
 	enum bgp_cfg_result ret;
 	const char *mode;
 
-	if (yang_dnode_exists(inst, "graceful-restart/mode")) {
-		mode = yang_dnode_get_string(inst, "graceful-restart/mode");
+	if (written(from, "graceful-restart/mode")) {
+		mode = yang_dnode_get_string(from, "graceful-restart/mode");
 		if (!strcmp(mode, "restarter"))
 			want = GLOBAL_GR;
 		else if (!strcmp(mode, "disable"))
@@ -1006,6 +1046,97 @@ static void bgp_model_gr_mode_apply(struct bgp *bgp, const struct lyd_node *inst
 	else
 		ret = bgp_instance_gr_disabled_unset(bgp, &out);
 	applied("graceful-restart/mode", ret, &out);
+}
+
+/*
+ * The address families a neighbor of the instance is in without a word of
+ * its own. The model refuses unicast together with labeled unicast of one
+ * address family (a must), so a commit that moves from one to the other
+ * needs the removals first.
+ */
+static const struct {
+	const char *name;
+	afi_t afi;
+	safi_t safi;
+	bool dflt;
+} bgp_model_default_afs[] = {
+	{ "ipv4-unicast", AFI_IP, SAFI_UNICAST, true },
+	{ "ipv4-multicast", AFI_IP, SAFI_MULTICAST, false },
+	{ "ipv4-labeled-unicast", AFI_IP, SAFI_LABELED_UNICAST, false },
+	{ "ipv4-vpn", AFI_IP, SAFI_MPLS_VPN, false },
+	{ "ipv4-flowspec", AFI_IP, SAFI_FLOWSPEC, false },
+	{ "ipv6-unicast", AFI_IP6, SAFI_UNICAST, false },
+	{ "ipv6-multicast", AFI_IP6, SAFI_MULTICAST, false },
+	{ "ipv6-labeled-unicast", AFI_IP6, SAFI_LABELED_UNICAST, false },
+	{ "ipv6-vpn", AFI_IP6, SAFI_MPLS_VPN, false },
+	{ "ipv6-flowspec", AFI_IP6, SAFI_FLOWSPEC, false },
+	{ "l2vpn-evpn", AFI_L2VPN, SAFI_EVPN, false },
+};
+
+static bool default_af_want(const struct lyd_node *inst, size_t at)
+{
+	char path[128];
+
+	snprintf(path, sizeof(path), "neighbor-defaults/address-family/%s/admin-state",
+		 bgp_model_default_afs[at].name);
+	if (!written(inst, path))
+		return bgp_model_default_afs[at].dflt;
+	return !strcmp(yang_dnode_get_string(inst, "%s", path), "enable");
+}
+
+static void bgp_model_default_afs_apply(struct bgp *bgp, const struct lyd_node *inst)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	afi_t afi;
+	safi_t safi;
+	size_t i;
+
+	for (i = 0; i < array_size(bgp_model_default_afs); i++) {
+		afi = bgp_model_default_afs[i].afi;
+		safi = bgp_model_default_afs[i].safi;
+		if (!default_af_want(inst, i) && bgp->default_af[afi][safi])
+			bgp_instance_default_afi_safi_unset(bgp, afi, safi);
+	}
+	for (i = 0; i < array_size(bgp_model_default_afs); i++) {
+		afi = bgp_model_default_afs[i].afi;
+		safi = bgp_model_default_afs[i].safi;
+		if (default_af_want(inst, i) && !bgp->default_af[afi][safi])
+			bgp_instance_default_afi_safi_set(bgp, afi, safi, &out);
+	}
+	applied("neighbor-defaults/address-family", BGP_CFG_OK, &out);
+}
+
+/*
+ * The settings of the process that no instance has a value of: all is the
+ * node of the settings of all instances, NULL where the tree has none, and
+ * then each has its default.
+ */
+static void bgp_model_process_apply(const struct lyd_node *all)
+{
+	bool rib = onoff(all, "install-routes-in-rib", true);
+	bool extra = onoff(all, "send-extra-data-to-zebra", false);
+	uint32_t tos = number(all, "session-dscp", IPTOS_PREC_INTERNETCONTROL >> 2) << 2;
+	uint32_t delay = number(all, "route-map-change-delay", RMAP_DEFAULT_UPDATE_TIMER);
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+
+	if (rib == !!bgp_option_check(BGP_OPT_NO_FIB))
+		applied("all-instances/install-routes-in-rib",
+			rib ? bgp_global_no_rib_unset(&out) : bgp_global_no_rib_set(&out), &out);
+	if (extra)
+		SET_FLAG(bm->flags, BM_FLAG_SEND_EXTRA_DATA_TO_ZEBRA);
+	else
+		UNSET_FLAG(bm->flags, BM_FLAG_SEND_EXTRA_DATA_TO_ZEBRA);
+	bm->ip_tos = tos;
+	bm->inq_limit = number(all, "input-queue-limit", BM_DEFAULT_Q_LIMIT);
+	bm->outq_limit = number(all, "output-queue-limit", BM_DEFAULT_Q_LIMIT);
+	if (delay != bm->rmap_update_timer) {
+		bm->rmap_update_timer = delay;
+		/* no delay any more: a waiting timer counts as over, as in the classic command */
+		if (!delay && event_is_scheduled(bm->t_rmap_update)) {
+			event_cancel(&bm->t_rmap_update);
+			event_execute(bm->master, bgp_route_map_update_timer, NULL, 0, NULL);
+		}
+	}
 }
 
 /*
@@ -1045,14 +1176,18 @@ static int bgp_model_validate_candidate(const struct nb_config *candidate,
 		}
 		bgp_cfg_out_fini(&out);
 	}
-	if (was && is && bgp)
-		return bgp_model_onoffs_validate(bgp, yang_dnode_get(candidate->dnode, BGP_BASE),
+	if (was && is && bgp) {
+		const struct lyd_node *inst = yang_dnode_get(candidate->dnode, BGP_BASE);
+
+		return bgp_model_onoffs_validate(bgp, inst, yang_dnode_get(inst, "all-instances"),
 						 errmsg, errmsg_len);
+	}
 	return NB_OK;
 }
 
 static void bgp_model_base_apply(const struct lyd_node *old, const struct lyd_node *new)
 {
+	const struct lyd_node *all = new ? yang_dnode_get(new, "all-instances") : NULL;
 	bool was = old && yang_dnode_exists(old, "autonomous-system");
 	bool is = new && yang_dnode_exists(new, "autonomous-system");
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
@@ -1074,10 +1209,10 @@ static void bgp_model_base_apply(const struct lyd_node *old, const struct lyd_no
 	} else if (is) {
 		bgp = bgp_get_default();
 	}
-	if (is && bgp && ret == BGP_CFG_OK)
-		bgp_model_onoffs_apply(bgp, new);
+	bgp_model_process_apply(all);
 	if (is && bgp && ret == BGP_CFG_OK) {
-		bgp_model_numbers_apply(bgp, new);
+		bgp_model_onoffs_apply(bgp, new, all);
+		bgp_model_numbers_apply(bgp, new, all);
 		bgp_model_choices_apply(bgp, new);
 		bgp_model_multipath_relax_apply(bgp, new);
 		bgp_model_router_id_apply(bgp, new);
@@ -1085,11 +1220,12 @@ static void bgp_model_base_apply(const struct lyd_node *old, const struct lyd_no
 		bgp_model_confederation_apply(bgp, new);
 		bgp_model_coalesce_time_apply(bgp, new);
 		bgp_model_timers_apply(bgp, new);
-		bgp_model_update_delay_apply(bgp, new);
+		bgp_model_default_afs_apply(bgp, new);
+		bgp_model_update_delay_apply(bgp, new, all);
 		bgp_model_max_med_apply(bgp, new);
 		bgp_model_tcp_keepalive_apply(bgp, new);
-		bgp_model_fib_install_apply(bgp, new);
-		bgp_model_gr_mode_apply(bgp, new);
+		bgp_model_fib_install_apply(bgp, new, all);
+		bgp_model_gr_mode_apply(bgp, new, all);
 		bgp_model_shutdown_apply(bgp, new);
 	}
 	/*

@@ -2505,6 +2505,12 @@ module frr-bgp {
           uses neighbor-af-default;
         }
         container ipv4-labeled-unicast {
+          must "not(admin-state = 'enable' and "
+             + "../ipv4-unicast/admin-state = 'enable')" {
+            error-message
+              "A neighbor is in unicast or in labeled unicast of IPv4 by
+               default, not in both.";
+          }
           description
             "IPv4 labeled unicast.";
           uses neighbor-af-default;
@@ -2520,6 +2526,12 @@ module frr-bgp {
           uses neighbor-af-default;
         }
         container ipv6-labeled-unicast {
+          must "not(admin-state = 'enable' and "
+             + "../ipv6-unicast/admin-state = 'enable')" {
+            error-message
+              "A neighbor is in unicast or in labeled unicast of IPv6 by
+               default, not in both.";
+          }
           description
             "IPv6 labeled unicast.";
           uses neighbor-af-default;
