@@ -92,6 +92,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_global_cfg.c \
 	bgpd/bgp_model.c \
 	bgpd/bgp_model_policy.c \
+	bgpd/bgp_model_rules.c \
 	# end
 
 noinst_HEADERS += \
@@ -105,6 +106,7 @@ noinst_HEADERS += \
 	bgpd/bgp_clist.h \
 	bgpd/bgp_community.h \
 	bgpd/bgp_community_alias.h \
+	bgpd/bgp_community_wellknown.h \
 	bgpd/bgp_conditional_adv.h \
 	bgpd/bgp_damp.h \
 	bgpd/bgp_debug.h \

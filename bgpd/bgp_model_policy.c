@@ -8,7 +8,8 @@
  * tree, not text, so a value keeps its kind and its sequence number.
  * What the setters refuse, and an entry they would leave out because it
  * repeats another one, is refused by the validation of the candidate,
- * before anything is applied. The aliases are few and are compared as a
+ * before anything is applied: the rules of bgpd/bgp_model_rules.c, which
+ * mgmtd runs at the commit too. The aliases are few and are compared as a
  * whole with what bgpd holds.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
@@ -30,7 +31,6 @@
 #include "bgpd/bgp_filter.h"
 #include "bgpd/bgp_lcommunity.h"
 #include "bgpd/bgp_model.h"
-#include "bgpd/bgp_regex.h"
 
 #define POLICY "/frr-bgp-policy:bgp-policy"
 
@@ -97,47 +97,12 @@ static void as_path_list_finish(struct nb_cb_apply_finish_args *args)
 		zlog_err("BGP model: as-path-list %s was not applied (%s)", name, text);
 }
 
-/* What the AS path lists of a tree hold that bgpd refuses or leaves out. */
-static int as_path_lists_validate(const struct lyd_node *policy, char *errmsg, size_t errmsg_len)
-{
-	const struct lyd_node *list, *entry, *other;
-	const char *regex;
-
-	LY_LIST_FOR (lyd_child(policy), list) {
-		if (!is_named(list, "as-path-list"))
-			continue;
-		LY_LIST_FOR (lyd_child(list), entry) {
-			struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
-
-			if (!is_named(entry, "entry"))
-				continue;
-			regex = yang_dnode_get_string(entry, "regex");
-			if (bgp_as_path_regex_check(regex, &out) != BGP_CFG_OK) {
-				bgp_model_out_line(&out, errmsg, errmsg_len);
-				return NB_ERR_VALIDATION;
-			}
-			bgp_cfg_out_fini(&out);
-			for (other = lyd_child(list); other != entry; other = other->next) {
-				if (!is_named(other, "entry") || permits(other) != permits(entry) ||
-				    strcmp(yang_dnode_get_string(other, "regex"), regex))
-					continue;
-				snprintf(errmsg, errmsg_len,
-					 "as-path-list %s: entry %s repeats entry %s",
-					 yang_dnode_get_string(list, "name"),
-					 yang_dnode_get_string(entry, "sequence"),
-					 yang_dnode_get_string(other, "sequence"));
-				return NB_ERR_VALIDATION;
-			}
-		}
-	}
-	return NB_OK;
-}
-
 /*
  * The three kinds of community lists. They differ in the values of a
  * standard entry: how the model writes them, and how bgpd's value of them
- * is built. The value built is the one the validation compares and the one
- * the list takes, so both see the same value.
+ * is built. The validation compares the typed values of the tree
+ * (bgpd/bgp_model_rules.c), and the value built holds the same set of
+ * them: the list takes it.
  */
 
 struct clist_kind {
@@ -147,11 +112,8 @@ struct clist_kind {
 	int master;
 	int standard;
 	int expanded;
-	/* the value of a standard entry, NULL where bgpd does not read it */
+	/* the value of a standard entry */
 	void *(*build)(const struct lyd_node *entry);
-	/* two values are equal */
-	bool (*same)(const void *one, const void *other);
-	void (*free)(void *built);
 };
 
 static char *standard_community_values(const struct lyd_node *entry)
@@ -182,18 +144,6 @@ static void *standard_community_build(const struct lyd_node *entry)
 	return com;
 }
 
-static bool standard_community_same(const void *one, const void *other)
-{
-	return community_cmp(one, other);
-}
-
-static void standard_community_free(void *parsed)
-{
-	struct community *com = parsed;
-
-	community_free(&com);
-}
-
 static char *large_community_values(const struct lyd_node *entry)
 {
 	const struct lyd_node *value;
@@ -214,13 +164,6 @@ static void *large_community_build(const struct lyd_node *entry)
 
 	XFREE(MTYPE_TMP, text);
 	return lcom;
-}
-
-static void large_community_read_free(void *parsed)
-{
-	struct lcommunity *lcom = parsed;
-
-	lcommunity_free(&lcom);
 }
 
 /*
@@ -272,20 +215,12 @@ static void *ext_community_build(const struct lyd_node *entry)
 	return ecom;
 }
 
-static void ext_community_read_free(void *parsed)
-{
-	struct ecommunity *ecom = parsed;
-
-	ecommunity_free(&ecom);
-}
-
 /* clang-format off */
 static const struct clist_kind community_kind = {
 	.node = "community-list",
 	.master = COMMUNITY_LIST_MASTER,
 	.standard = COMMUNITY_LIST_STANDARD, .expanded = COMMUNITY_LIST_EXPANDED,
 	.build = standard_community_build,
-	.same = standard_community_same, .free = standard_community_free,
 };
 
 static const struct clist_kind large_community_kind = {
@@ -293,7 +228,6 @@ static const struct clist_kind large_community_kind = {
 	.master = LARGE_COMMUNITY_LIST_MASTER,
 	.standard = LARGE_COMMUNITY_LIST_STANDARD, .expanded = LARGE_COMMUNITY_LIST_EXPANDED,
 	.build = large_community_build,
-	.same = lcommunity_cmp, .free = large_community_read_free,
 };
 
 static const struct clist_kind ext_community_kind = {
@@ -301,7 +235,6 @@ static const struct clist_kind ext_community_kind = {
 	.master = EXTCOMMUNITY_LIST_MASTER,
 	.standard = EXTCOMMUNITY_LIST_STANDARD, .expanded = EXTCOMMUNITY_LIST_EXPANDED,
 	.build = ext_community_build,
-	.same = ecommunity_cmp, .free = ext_community_read_free,
 };
 /* clang-format on */
 
@@ -363,66 +296,6 @@ static void large_community_list_finish(struct nb_cb_apply_finish_args *args)
 static void ext_community_list_finish(struct nb_cb_apply_finish_args *args)
 {
 	clist_finish(&ext_community_kind, args);
-}
-
-/* What the lists of a kind hold in a tree that bgpd refuses or leaves out. */
-static int clists_validate(const struct clist_kind *kind, const struct lyd_node *policy,
-			   char *errmsg, size_t errmsg_len)
-{
-	const struct lyd_node *list, *entry, *other;
-	const char *regex_str = NULL;
-	void *built, *other_built;
-	struct frregex *regex;
-	bool expanded, same, reads;
-	const char *bad = NULL;
-
-	LY_LIST_FOR (lyd_child(policy), list) {
-		if (!is_named(list, kind->node))
-			continue;
-		expanded = bgp_model_value_is(list, "type", "expanded");
-		LY_LIST_FOR (lyd_child(list), entry) {
-			if (!is_named(entry, "entry"))
-				continue;
-			built = NULL;
-			if (expanded) {
-				regex_str = yang_dnode_get_string(entry, "regex");
-				regex = bgp_regcomp(regex_str);
-				reads = regex != NULL;
-				if (regex)
-					bgp_regex_free(regex);
-			} else {
-				/* the value the list takes in clist_finish() */
-				built = kind->build(entry);
-				reads = built != NULL;
-			}
-			if (!reads)
-				bad = "its value is not one bgpd reads";
-			/* the entries in front of it: bgpd leaves a repeated one out */
-			for (other = lyd_child(list); !bad && other != entry; other = other->next) {
-				if (!is_named(other, "entry") || permits(other) != permits(entry))
-					continue;
-				if (expanded) {
-					same = !strcmp(yang_dnode_get_string(other, "regex"), regex_str);
-				} else {
-					other_built = kind->build(other);
-					same = other_built && kind->same(other_built, built);
-					if (other_built)
-						kind->free(other_built);
-				}
-				if (same)
-					bad = "it repeats an entry in front of it";
-			}
-			if (built)
-				kind->free(built);
-			if (bad) {
-				snprintf(errmsg, errmsg_len, "%s %s entry %s: %s", kind->node,
-					 yang_dnode_get_string(list, "name"),
-					 yang_dnode_get_string(entry, "sequence"), bad);
-				return NB_ERR_VALIDATION;
-			}
-		}
-	}
-	return NB_OK;
 }
 
 /*
@@ -542,47 +415,14 @@ static void alias_finish(struct nb_cb_apply_finish_args *args)
 	}
 }
 
-/* An alias names one community: of the two lists together. */
-static int aliases_validate(const struct lyd_node *policy, char *errmsg, size_t errmsg_len)
-{
-	const struct lyd_node *entry, *other;
-	const char *alias;
-
-	LY_LIST_FOR (lyd_child(policy), entry) {
-		if (!is_named(entry, "large-community-alias"))
-			continue;
-		alias = yang_dnode_get_string(entry, "alias");
-		LY_LIST_FOR (lyd_child(policy), other) {
-			if (!is_named(other, "community-alias") ||
-			    strcmp(yang_dnode_get_string(other, "alias"), alias))
-				continue;
-			snprintf(errmsg, errmsg_len,
-				 "The alias %s names a community and a large community", alias);
-			return NB_ERR_VALIDATION;
-		}
-	}
-	return NB_OK;
-}
-
+/* The rules mgmtd runs at the commit too (bgpd/bgp_model_rules.c). */
 static int bgp_model_policy_validate_candidate(const struct nb_config *candidate,
 					       const struct nb_config_cbs *changes, char *errmsg,
 					       size_t errmsg_len)
 {
-	const struct lyd_node *policy = yang_dnode_get(candidate->dnode, POLICY);
-	int ret;
-
-	if (!bgp_model_mode() || !policy)
+	if (!bgp_model_mode())
 		return NB_OK;
-	ret = as_path_lists_validate(policy, errmsg, errmsg_len);
-	if (ret == NB_OK)
-		ret = clists_validate(&community_kind, policy, errmsg, errmsg_len);
-	if (ret == NB_OK)
-		ret = clists_validate(&large_community_kind, policy, errmsg, errmsg_len);
-	if (ret == NB_OK)
-		ret = clists_validate(&ext_community_kind, policy, errmsg, errmsg_len);
-	if (ret == NB_OK)
-		ret = aliases_validate(policy, errmsg, errmsg_len);
-	return ret;
+	return bgp_model_policy_rules(candidate, changes, errmsg, errmsg_len);
 }
 
 /* clang-format off */

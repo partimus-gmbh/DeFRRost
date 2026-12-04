@@ -22,6 +22,7 @@
 #include "routemap.h"
 #include "routing_nb.h"
 #include "srv6.h"
+#include "bgpd/bgp_model.h"
 #include "zebra/zebra_cli.h"
 #include "zebra/zebra_services.h"
 
@@ -198,16 +199,12 @@ static const struct frr_yang_module_info frr_test_config_info = {
  */
 /*
  * The BGP model. Its backend is a bgpd in model mode (bgpd --model), mgmtd
- * holds the configuration and has no callback of it.
+ * holds the configuration and has no callback of it. The rules of
+ * frr-bgp-policy that read only the candidate run here too
+ * (frr_bgp_policy_cli_info, bgpd/bgp_model_rules.c).
  */
 static const struct frr_yang_module_info frr_bgp_cli_info = {
 	.name = "frr-bgp",
-	.ignore_cfg_cbs = true,
-	.nodes = { { .xpath = NULL } },
-};
-
-static const struct frr_yang_module_info frr_bgp_policy_cli_info = {
-	.name = "frr-bgp-policy",
 	.ignore_cfg_cbs = true,
 	.nodes = { { .xpath = NULL } },
 };

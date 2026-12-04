@@ -104,28 +104,10 @@ static bool onoff(const struct lyd_node *inst, const char *path, bool dflt)
 	return yang_dnode_get_bool(inst, "%s", path);
 }
 
-/*
- * Whether a tree writes a leaf of named values with the value name. A name
- * the model does not have is a defect of this file and no configuration can
- * make it true: it stops bgpd where a silent "no" would read the leaf as
- * another value.
- */
+/* bgp_model_value_is(), in bgpd/bgp_model_rules.c: mgmtd's rules use it too. */
 static bool value_is(const struct lyd_node *inst, const char *path, const char *name)
 {
-	const struct lyd_node *leaf = inst ? yang_dnode_get(inst, path) : NULL;
-	const struct lysc_type_enum *named;
-	unsigned int at;
-	bool known = false;
-
-	if (!leaf)
-		return false;
-	named = (const struct lysc_type_enum *)((const struct lysc_node_leaf *)leaf->schema)->type;
-	if (named->basetype == LY_TYPE_ENUM)
-		for (at = 0; at < LYA_COUNT(named->enums); at++)
-			if (!strcmp(named->enums[at].name, name))
-				known = true;
-	assertf(known, "the model has no value %s of %s", name, path);
-	return !strcmp(yang_dnode_get_string(leaf, NULL), name);
+	return bgp_model_value_is(inst, path, name);
 }
 
 /*
@@ -1786,11 +1768,6 @@ static struct mgmt_be_client_cbs bgp_be_client_data = {
 void bgp_model_out_line(struct bgp_cfg_out *out, char *buf, size_t len)
 {
 	out_line(out, buf, len);
-}
-
-bool bgp_model_value_is(const struct lyd_node *inst, const char *path, const char *name)
-{
-	return value_is(inst, path, name);
 }
 
 void bgp_model_init(struct event_loop *master)
