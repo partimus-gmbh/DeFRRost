@@ -158,10 +158,12 @@ struct member {
 #define ALL_FACTS ((1u << array_size(facts)) - 1)
 #define FACT(i)	  (1u << (i))
 /*
- * Every fact that one instance can have at a time. The command that
- * selects the advertisement of an address family with a gateway clears
- * the one without, and the other way round (bgpd/bgp_evpn_vty.c, the
- * handler of `advertise ipv4|ipv6 unicast`), so there are two such sets.
+ * Two sets of facts that one instance can have at a time, as controls:
+ * every fact with the advertisement without a gateway in both address
+ * families, and every fact with the one with a gateway in both. The two
+ * address families choose their kind of advertisement each for itself
+ * (bgpd/bgp_evpn_vty.c, the handler of `advertise ipv4|ipv6 unicast`), so
+ * these are two of the four largest sets.
  */
 #define FACT_L3VNI	 FACT(6)
 #define FACTS_NO_GATEWAY (ALL_FACTS & ~(FACT(8) | FACT(10)))
@@ -179,6 +181,7 @@ static void unset_call(const char *call, int target, enum bgp_cfg_result want, c
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	struct bgp_cfg_out check_out = BGP_CFG_OUT_INIT;
 	char what[128];
+	enum bgp_cfg_result checked;
 	int i;
 
 	memset(&deleted, 0, sizeof(deleted));
@@ -186,11 +189,14 @@ static void unset_call(const char *call, int target, enum bgp_cfg_result want, c
 	memcpy(instances_before, instances, sizeof(instances));
 	/* what the setter asks of its caller */
 	snprintfrr(what, sizeof(what), "the check in front of %s", call);
-	stored_due(what, bgp_global_instance_unset_check(&instances[target], &check_out),
-		   BGP_CFG_OK);
+	checked = bgp_global_instance_unset_check(&instances[target], &check_out);
+	stored_due(what, checked, BGP_CFG_OK);
 	snprintfrr(what, sizeof(what), "the check in front of %s having a text", call);
 	stored_due(what, check_out.first != NULL, false);
 	bgp_cfg_out_fini(&check_out);
+	/* the setter is for an instance that its check let through: no call without that */
+	if (checked != BGP_CFG_OK)
+		return;
 	snprintfrr(what, sizeof(what), "the result of %s", call);
 	stored_due(what, bgp_global_instance_unset(&instances[target], &out), want);
 	/* a removal has one text or none */
