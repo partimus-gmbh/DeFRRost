@@ -342,16 +342,16 @@ extern enum bgp_cfg_result bgp_neighbor_port_unset(struct peer *peer);
  * that the helper also prints when its lookup finds no neighbor: "% BGP
  * invalid peer <name>".
  */
-extern enum bgp_cfg_result bgp_neighbor_interface_rule(bool on_interface, const char *name,
-						       struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_neighbor_interface_set_check(struct peer *peer, const char *name,
-							    struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_neighbor_interface_unset_check(struct peer *peer, const char *name,
-							      struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_ifname_rule(bool on_interface, const char *name,
+						    struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_ifname_set_check(struct peer *peer, const char *name,
+							 struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_ifname_unset_check(struct peer *peer, const char *name,
+							   struct bgp_cfg_out *out);
 /* peer_interface_set() with ifname. */
-extern enum bgp_cfg_result bgp_neighbor_interface_set(struct peer *peer, const char *ifname);
+extern enum bgp_cfg_result bgp_neighbor_ifname_set(struct peer *peer, const char *ifname);
 /* peer_interface_unset(), whatever name the command gives. */
-extern enum bgp_cfg_result bgp_neighbor_interface_unset(struct peer *peer);
+extern enum bgp_cfg_result bgp_neighbor_ifname_unset(struct peer *peer);
 
 /*
  * The helper of the classic commands (peer_tcp_mss_vty() in bgp_vty.c),
