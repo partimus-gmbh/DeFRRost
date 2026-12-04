@@ -33,17 +33,29 @@
  *   restart, what zebra was told last, the mark that the deferral was
  *   evaluated and the restart time, and for each of its peers the three
  *   flags of graceful restart, the bits they follow, the mode of the peer,
- *   its reset cause and its session,
+ *   its reset cause, its session and the address families it is activated
+ *   in,
  * - the same structure after the command,
  * - the number of calls of every stand-in the frame counts, of the three
  *   of this file, and of all stand-ins together.
  *
  * What is due is not read from the code under test. A model in this file,
  * typed from what the handlers did before any of them was touched, takes
- * the world as it is BEFORE the command and says which calls and texts are
- * due in which order and what the world holds at each call and afterwards.
- * An object that a call names (an instance, a peer, a session) is the one
- * the case took before the command.
+ * the world as the case arranged it, once, BEFORE the first command, and
+ * says which calls and texts are due in which order and what the world
+ * holds at each call and afterwards. The second command of a case starts
+ * from what the model says the first one left, not from the objects. An
+ * object that a call names (an instance, a peer, a session) is the one the
+ * case took before the command, and so are the name of a peer in a text
+ * and the address families a peer is activated in. The model walks the
+ * address families with loops of its own. Their bounds (AFI_MAX, SAFI_MAX)
+ * are those of the build: a change of how many families there are is not
+ * a change the model notices.
+ *
+ * A mode of graceful restart is kept as the number the instance holds. A
+ * case in which a command leaves a number that the table of the modes has
+ * no row for ends there and does not give its second command: the code
+ * under test reads its table with that number.
  *
  * What the stand-ins answer is the case's: the message to zebra answers
  * per call (success and writes down what zebra was told, success without
@@ -58,7 +70,8 @@
  * the instance and that these cases add and remove, and for graceful
  * shutdown once a third and a fourth instance (a VRF that carries the mark
  * of an instance that EVPN made, and a view), which the case makes and
- * removes. Every command is given twice in a row.
+ * removes. Every command is given twice in a row. A case puts back what it
+ * found, the activation of the address families included.
  *
  * Not seen here: a call of a function without a stand-in, what the
  * replaced functions do when they run (a session reset that takes place, a
@@ -104,17 +117,21 @@
 struct peer_held {
 	uint64_t gr_flags;
 	uint8_t new_status;
-	uint8_t mode;
+	/* enum peer_mode, as the number the peer holds */
+	int mode;
 	uint8_t last_reset;
 	struct peer_connection *connection;
+	/* no command of this file activates an address family or takes one away */
+	uint8_t afc[AFI_MAX][SAFI_MAX];
 };
 
 /* What a command of this file may write in an instance, and its VRF. */
 struct instance_held {
 	vrf_id_t vrf_id;
 	uint64_t flags;
-	uint8_t mode;
-	uint8_t told;
+	/* enum global_mode and enum zebra_gr_mode, as the numbers the instance holds */
+	int mode;
+	int told;
 	bool deferral_evaluated;
 	uint32_t restart_time;
 	struct peer_held peer[PEERS_MAX];
@@ -140,6 +157,8 @@ struct instance {
 	const char *shutdown_text;
 	int n_peers;
 	struct peer *peer[PEERS_MAX];
+	/* how a text names the peer, taken when the peer was taken */
+	char host[PEERS_MAX][64];
 	/* the startup timer of the instance runs */
 	bool timer;
 	/* the peer has both dynamic capabilities, its session can be notified */
@@ -223,6 +242,7 @@ static struct world world_of(void)
 			held->peer[p].mode = peer->peer_gr_present_state;
 			held->peer[p].last_reset = peer->last_reset;
 			held->peer[p].connection = peer->connection;
+			memcpy(held->peer[p].afc, peer->afc, sizeof(held->peer[p].afc));
 		}
 	}
 	return world;
@@ -273,6 +293,13 @@ static void world_due(const char *when, const struct world *got, const struct wo
 				   "the session of the %s peer of %s being another", ordinal[p],
 				   inst[i].label);
 			probe_due(when, what, g->peer[p].connection != w->peer[p].connection,
+				  false);
+			snprintfrr(what, sizeof(what),
+				   "the activation of the address families of the %s peer of %s being changed",
+				   ordinal[p], inst[i].label);
+			probe_due(when, what,
+				  memcmp(g->peer[p].afc, w->peer[p].afc, sizeof(g->peer[p].afc)) !=
+					  0,
 				  false);
 		}
 	}
@@ -351,6 +378,7 @@ static void fixture_put(void)
 			peer->peer_gr_new_status_flag = held->peer[p].new_status;
 			peer->peer_gr_present_state = held->peer[p].mode;
 			peer->last_reset = held->peer[p].last_reset;
+			memcpy(peer->afc, held->peer[p].afc, sizeof(peer->afc));
 			peer->down_last_reset = kept.peer[i][p].down_last_reset;
 			peer->reset_established = kept.peer[i][p].reset_established;
 			peer->established = kept.peer[i][p].established;
@@ -374,7 +402,7 @@ static uint64_t flags_of_bits(uint8_t new_status)
 }
 
 /* The bits of a peer that takes the mode of its instance, for that mode. */
-static uint8_t bits_of_mode(uint8_t new_status, uint8_t mode)
+static uint8_t bits_of_mode(uint8_t new_status, int mode)
 {
 	UNSET_FLAG(new_status, PEER_GRACEFUL_RESTART_NEW_STATE_HELPER);
 	UNSET_FLAG(new_status, PEER_GRACEFUL_RESTART_NEW_STATE_RESTART);
@@ -522,7 +550,8 @@ static bool model_restarting_peer(int in)
 
 /*
  * The look at zebra: a message when what zebra was told last differs from
- * what the peers of the instance say. false: a message was sent and failed.
+ * what the peers of the instance say. false: a message was due and its
+ * stand-in answered a failure.
  */
 static bool model_look_at_zebra(int in)
 {
@@ -564,6 +593,29 @@ static const uint8_t next_mode[3][4] = {
 	[GLOBAL_DISABLE] = { GLOBAL_GR, NONE, NONE, GLOBAL_HELPER },
 };
 
+/* The model has a row for the mode. A mode that is none has no row and needs none. */
+static bool model_has_row(int mode)
+{
+	return mode >= 0 && mode < (int)array_size(next_mode);
+}
+
+/*
+ * The modes that the instances hold are numbers that the code under test
+ * can read its table of the modes with: one of its four rows.
+ */
+static bool live_modes_fit(void)
+{
+	int i;
+
+	for (i = 0; i < n_inst; i++) {
+		int mode = inst[i].bgp->global_gr_present_state;
+
+		if (mode < 0 || mode >= BGP_GLOBAL_GR_MODE)
+			return false;
+	}
+	return true;
+}
+
 /*
  * What a command of the mode does for one instance, in an instance and in
  * the walk outside: the mark of the deferral goes when the startup timer
@@ -578,13 +630,20 @@ static const uint8_t next_mode[3][4] = {
 static int model_instance_step(int in, enum form form)
 {
 	struct instance_held *held = &model.instance[in];
-	uint8_t next = held->mode == GLOBAL_INVALID ? NONE : next_mode[held->mode][form];
+	uint8_t next = NONE;
 	int code, p;
 
 	if (inst[in].timer)
 		held->deferral_evaluated = false;
 
-	if (held->mode == GLOBAL_INVALID) {
+	/* the table is read only with a mode it has a row for */
+	if (model_has_row(held->mode))
+		next = next_mode[held->mode][form];
+	else
+		probe_due("the case", "the model having no row for the mode of an instance",
+			  held->mode, GLOBAL_INVALID);
+
+	if (!model_has_row(held->mode)) {
 		code = BGP_ERR_GR_OPERATION_FAILED;
 	} else if (next == NONE) {
 		code = BGP_GR_NO_OPERATION;
@@ -759,37 +818,37 @@ static int model_restart_time(int in, uint32_t restart_time, int action)
 }
 
 /* What the clear says about a peer whose clear answered a failure. */
-static void model_clear_text(const struct peer *peer)
+static void model_clear_text(int in, int p)
 {
 	if (clear_answer == BGP_ERR_SOFT_RECONFIG_UNCONFIGURED)
 		due_text("%% BGP: Inbound soft reconfig for %s not possible as it\n      has neither refresh capability, nor inbound soft reconfig\n",
-			 peer->host);
+			 inst[in].host[p]);
 }
 
 /*
  * The soft clear of every peer of the instance `in` in every address
  * family: per address family the peers that are in it, in the order of the
  * list, each with its text when its clear failed, and then the look at
- * zebra, whose answer nobody uses.
+ * zebra, whose answer nobody uses. The families are walked by loops of
+ * this file, the first kind of address outside and the kind of route
+ * inside, and a peer is in a family as the model has it from before the
+ * first command.
  */
 static void model_clear(int in, enum bgp_clear_type stype)
 {
-	afi_t afi;
-	safi_t safi;
-	int p;
+	int afi, safi, p;
 
-	FOREACH_AFI_SAFI (afi, safi) {
-		for (p = 0; p < inst[in].n_peers; p++) {
-			const struct peer *peer = inst[in].peer[p];
-
-			if (!peer->afc[afi][safi])
-				continue;
-			due_call("peer_clear_soft", inst[in].bgp, (uintptr_t)peer, afi, safi,
-				 stype, 0);
-			model_clear_text(peer);
+	for (afi = AFI_IP; afi < AFI_MAX; afi++)
+		for (safi = SAFI_UNICAST; safi < SAFI_MAX; safi++) {
+			for (p = 0; p < inst[in].n_peers; p++) {
+				if (!model.instance[in].peer[p].afc[afi][safi])
+					continue;
+				due_call("peer_clear_soft", inst[in].bgp,
+					 (uintptr_t)inst[in].peer[p], afi, safi, stype, 0);
+				model_clear_text(in, p);
+			}
+			model_look_at_zebra(in);
 		}
-		model_look_at_zebra(in);
-	}
 }
 
 /*
@@ -802,16 +861,17 @@ static void model_clear(int in, enum bgp_clear_type stype)
 static void model_shutdown_apply(int in)
 {
 	static const enum bgp_clear_type directions[] = { BGP_CLEAR_SOFT_OUT, BGP_CLEAR_SOFT_IN };
-	afi_t afi;
-	safi_t safi;
+	int afi, safi;
 	size_t d;
 
 	due_call("bgp_static_redo_import_check", inst[in].bgp, 0, 0, 0, 0, 0);
 	due_call("bgp_redistribute_redo", inst[in].bgp, 0, 0, 0, 0, 0);
 	for (d = 0; d < array_size(directions); d++) {
 		if (inst[in].named < 0) {
-			FOREACH_AFI_SAFI (afi, safi)
-				due_text("%s", inst[in].not_found);
+			/* one line per address family, by loops of this file */
+			for (afi = AFI_IP; afi < AFI_MAX; afi++)
+				for (safi = SAFI_UNICAST; safi < SAFI_MAX; safi++)
+					due_text("%s", inst[in].not_found);
 			continue;
 		}
 		model_clear(inst[in].named, directions[d]);
@@ -893,10 +953,16 @@ static void at_call(const char *callee, struct bgp *bgp)
 	}
 }
 
-/* Start what is due for the next command from the world as it is now. */
-static void begin(void)
+/*
+ * Start what is due for the next command. first: the model takes the world
+ * as the case arranged it. For a further command of the case the model
+ * keeps what it said the command before left: a repetition is predicted
+ * from what was due, not from what the objects hold.
+ */
+static void begin(bool first)
 {
-	model = world_of();
+	if (first)
+		model = world_of();
 	due.calls = 0;
 	due.said[0] = '\0';
 	due.cut = false;
@@ -928,9 +994,10 @@ static int logged_count(const char *callee)
 /*
  * Give line in a session that entered `enter` (NULL: outside an instance)
  * and compare everything with what the model said is due. ret is the
- * result that is due.
+ * result that is due. false: an instance holds a mode that is no row of
+ * the table of the modes, and the case gives no further command.
  */
-static void give(const char *enter, const char *line, int ret)
+static bool give(const char *enter, const char *line, int ret)
 {
 	struct world after;
 	char when[96];
@@ -1005,6 +1072,10 @@ static void give(const char *enter, const char *line, int ret)
 			  seen.said_cut[i], false);
 		world_due(when, &seen.world[i], &call->world);
 	}
+
+	probe_due("after it", "an instance holding a mode outside the table of the modes",
+		  !live_modes_fit(), false);
+	return live_modes_fit();
 }
 
 static const char *const calls[] = { "first call", "second call" };
@@ -1028,8 +1099,9 @@ static void gr_instance_case(int in, enum form form, enum global_mode mode,
 	notified = notify_answer;
 	for (call = 0; call < 2; call++) {
 		probe_call(calls[call]);
-		begin();
-		give(inst[in].enter, form_line[form], model_gr_instance(in, form));
+		begin(call == 0);
+		if (!give(inst[in].enter, form_line[form], model_gr_instance(in, form)))
+			break;
 	}
 	notified = false;
 	z_answers = "W";
@@ -1058,8 +1130,9 @@ static void gr_process_case(enum form form, uint32_t process_flags, enum global_
 	notified = notify_answer;
 	for (call = 0; call < 2; call++) {
 		probe_call(calls[call]);
-		begin();
-		give(NULL, form_line[form], model_gr_process(form));
+		begin(call == 0);
+		if (!give(NULL, form_line[form], model_gr_process(form)))
+			break;
 	}
 	notified = false;
 	z_answers = "W";
@@ -1162,9 +1235,10 @@ static void restart_time_case(int in, const struct restart_command *command,
 	inst[1].bgp->restart_time = vrf_before;
 	for (call = 0; call < 2; call++) {
 		probe_call(calls[call]);
-		begin();
-		give(in < 0 ? NULL : inst[in].enter, command->line,
-		     model_restart_time(in, command->restart_time, command->action));
+		begin(call == 0);
+		if (!give(in < 0 ? NULL : inst[in].enter, command->line,
+			  model_restart_time(in, command->restart_time, command->action)))
+			break;
 	}
 	fixture_put();
 	probe_end_case(name, start);
@@ -1202,10 +1276,11 @@ static void shutdown_case(int in, bool on, bool process, const bool *flags, int 
 	clear_answer = clear;
 	for (call = 0; call < 2; call++) {
 		probe_call(calls[call]);
-		begin();
-		give(in < 0 ? NULL : inst[in].enter,
-		     on ? "bgp graceful-shutdown" : "no bgp graceful-shutdown",
-		     model_shutdown(in, on));
+		begin(call == 0);
+		if (!give(in < 0 ? NULL : inst[in].enter,
+			  on ? "bgp graceful-shutdown" : "no bgp graceful-shutdown",
+			  model_shutdown(in, on)))
+			break;
 	}
 	clear_answer = 0;
 	z_answers = "W";
@@ -1222,6 +1297,8 @@ static void peers_of(int in)
 	inst[in].n_peers = 0;
 	for (ALL_LIST_ELEMENTS_RO(inst[in].bgp->peer, node, peer)) {
 		assert(inst[in].n_peers < PEERS_MAX);
+		assert(strlcpy(inst[in].host[inst[in].n_peers], peer->host,
+			       sizeof(inst[in].host[0])) < sizeof(inst[in].host[0]));
 		inst[in].peer[inst[in].n_peers++] = peer;
 	}
 }
