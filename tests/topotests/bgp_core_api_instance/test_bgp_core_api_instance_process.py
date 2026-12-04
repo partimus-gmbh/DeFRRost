@@ -343,10 +343,29 @@ def tgen(request):
     tgen.stop_topology()
 
 
+# What the table with a VNI starts with beyond the configuration r1 starts
+# with: the entries its test configures, each with the lines it stands under.
+VNI_START = [
+    [["router bgp 65001"], "address-family l2vpn evpn"],
+    [["router bgp 65001", "address-family l2vpn evpn"], "advertise-all-vni"],
+    [["router bgp 65001"], "exit-address-family"],
+]
+
+
+def start_additions(started, start):
+    """The entries that start has and started has not, each with the lines
+    above it (the same line under another instance is another entry).
+    started has nothing that start lacks."""
+    more = vty_recorder.tree_delta(started, start)
+    removed = [entry for change in more for entry in change["removed"]]
+    assert not removed, removed
+    return [entry for change in more for entry in change["added"]]
+
+
 def test_tables_start_alike(tgen):
     """Every recorded table of this module starts from the same
     configuration: the one r1 starts with. The table with a VNI has the
-    two lines more that its test gives."""
+    three entries more that its test gives, under the default instance."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     if vty_recorder.recording():
@@ -354,15 +373,7 @@ def test_tables_start_alike(tgen):
     other = tables_with_another_start(ROWS, set(TABLES) | {VNI}, STARTED["tree"])
     assert other == [VNI + ".json"], "tables with another start: %s" % other
     start = vty_recorder.load_table(os.path.join(ROWS, VNI + ".json"))["start"]
-    more = vty_recorder.tree_delta(STARTED["tree"], start)
-    added = [line for change in more for line in change["added"]]
-    removed = [line for change in more for line in change["removed"]]
-    assert not removed, removed
-    assert [line for _, line in added] == [
-        "address-family l2vpn evpn",
-        "advertise-all-vni",
-        "exit-address-family",
-    ], added
+    assert start_additions(STARTED["tree"], start) == VNI_START
 
 
 @pytest.mark.parametrize("name", sorted(TABLES))
