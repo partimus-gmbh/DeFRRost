@@ -594,6 +594,12 @@ static struct log_ref ferr_bgp_err[] = {
 		.suggestion = "Check for excessive number of UPA originators (>200 Router-IDs per prefix). Review UPA configuration on upstream routers.",
 	},
 	{
+		.code = EC_BGP_MGMTD_LOST,
+		.title = "A bgpd in model mode lost its connection to mgmtd",
+		.description = "A bgpd started with --model lives for one connection to mgmtd. When mgmtd ends, closes the connection (for example after it refused bgpd's initial configuration) or the connection breaks, bgpd ends through its normal termination path with exit status 75 (EX_TEMPFAIL). A new bgpd takes the configuration of mgmtd.",
+		.suggestion = "Start bgpd again, or let watchfrr do it. If bgpd keeps ending right after its start, look in mgmtd's log for the refusal of bgpd's configuration, repair the configuration in mgmtd and start bgpd again.",
+	},
+	{
 		.code = END_FERR,
 	}
 };

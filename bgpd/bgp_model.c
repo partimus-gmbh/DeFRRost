@@ -1804,12 +1804,42 @@ static const char *const bgp_config_xpaths[] = {
 };
 
 /*
+ * A model-mode bgpd lives for one connection to mgmtd. When that connection
+ * closes, for any cause and also before any configuration arrived, bgpd ends
+ * and a new bgpd takes the configuration of mgmtd. A connect attempt that
+ * finds no mgmtd is no loss: bgpd waits for mgmtd.
+ */
+static struct event_loop *bgp_model_master;
+static void (*bgp_model_end)(void);
+static struct event *bgp_model_end_ev;
+
+static void bgp_model_end_event(struct event *event)
+{
+	bgp_model_end();
+}
+
+static void bgp_model_connect_notify(struct mgmt_be_client *client, uintptr_t usr_data,
+				     bool connected)
+{
+	if (connected)
+		return;
+	/*
+	 * The library must not see its client destroyed inside this call
+	 * (mgmt_be_client.h): the end is an event. A second loss before it
+	 * runs finds it scheduled, and a signal caught meanwhile is handled
+	 * before it (event_fetch).
+	 */
+	event_add_event(bgp_model_master, bgp_model_end_event, NULL, 0, &bgp_model_end_ev);
+}
+
+/*
  * Only a model-mode bgpd creates the client (bgp_model_init), so only it asks
  * for the full configuration before any commit: a commit with the AS alone
  * would make the instance before the snapshot sets what its creation reads
  * (bm->ip_tos for the listener).
  */
 static struct mgmt_be_client_cbs bgp_be_client_data = {
+	.client_connect_notify = bgp_model_connect_notify,
 	.config_first = true,
 	.config_xpaths = bgp_config_xpaths,
 	.nconfig_xpaths = array_size(bgp_config_xpaths),
@@ -1843,7 +1873,7 @@ static int bgp_model_defaults_change(void)
 	return 0;
 }
 
-void bgp_model_init(struct event_loop *master)
+void bgp_model_init(struct event_loop *master, void (*end)(void))
 {
 	if (!model_mode)
 		return;
@@ -1852,6 +1882,8 @@ void bgp_model_init(struct event_loop *master)
 		no_fib_start = "-Z/--no_zebra";
 	else if (bgp_option_check(BGP_OPT_NO_FIB))
 		no_fib_start = "-n/--no_kernel";
+	bgp_model_master = master;
+	bgp_model_end = end;
 	bgp_be_client = mgmt_be_client_create("bgpd", &bgp_be_client_data, 0, master);
 }
 
@@ -1859,6 +1891,8 @@ void bgp_model_terminate(void)
 {
 	if (model_mode)
 		hook_unregister(frr_defaults_change, bgp_model_defaults_change);
+	/* a stop that came first: the end of a lost connection is moot */
+	event_cancel(&bgp_model_end_ev);
 	if (!bgp_be_client)
 		return;
 	mgmt_be_client_destroy(bgp_be_client);

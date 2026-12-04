@@ -6,6 +6,7 @@
 #include <zebra.h>
 
 #include <pthread.h>
+#include <sysexits.h>
 #include "vector.h"
 #include "command.h"
 #include "getopt.h"
@@ -79,7 +80,7 @@ void sighup(void);
 void sigint(void);
 void sigusr1(void);
 
-static void bgp_exit(int);
+static FRR_NORETURN void bgp_exit(int);
 static void bgp_vrf_terminate(void);
 
 static struct frr_signal_t bgp_signals[] = {
@@ -126,10 +127,14 @@ void sighup(void)
 	zlog_info("SIGHUP received, ignoring");
 }
 
-/* SIGINT handler. */
-FRR_NORETURN void sigint(void)
+/*
+ * The one way bgpd ends: on SIGINT or SIGTERM with status 0, in a model mode
+ * also on the loss of mgmtd with EX_TEMPFAIL. Runs from the main event loop
+ * only (a signal handler of sigevent or an event), never inside a callback
+ * of a library that still uses its own state after the call.
+ */
+static FRR_NORETURN void bgp_shutdown(int status)
 {
-	zlog_notice("Terminating on signal");
 	assert(bm->terminating == false);
 	bm->terminating = true;	/* global flag that shutting down */
 
@@ -138,7 +143,24 @@ FRR_NORETURN void sigint(void)
 
 	bgp_terminate();
 
-	bgp_exit(0);
+	bgp_exit(status);
+}
+
+/* In a model mode: the connection to mgmtd is lost, see bgp_model_init(). */
+static FRR_NORETURN void bgp_end_mgmtd_lost(void)
+{
+	flog_err(EC_BGP_MGMTD_LOST,
+		 "bgpd ends: the connection to mgmtd is lost, a new bgpd takes the configuration of mgmtd (exit status %d)",
+		 EX_TEMPFAIL);
+	bgp_shutdown(EX_TEMPFAIL);
+}
+
+/* SIGINT handler. */
+FRR_NORETURN void sigint(void)
+{
+	zlog_notice("Terminating on signal");
+
+	bgp_shutdown(0);
 
 	/*
 	 * This is being done after bgp_exit because items may be removed
@@ -169,8 +191,11 @@ static FRR_NORETURN void bgp_exit(int status)
 	struct bgp *bgp, *bgp_default, *bgp_evpn;
 	struct listnode *node, *nnode;
 
-	/* it only makes sense for this to be called on a clean exit */
-	assert(status == 0);
+	/*
+	 * it only makes sense for this to be called on a clean exit: a stop,
+	 * or the end of a model-mode bgpd that lost mgmtd
+	 */
+	assert(status == 0 || status == EX_TEMPFAIL);
 
 	frr_early_fini();
 
@@ -574,7 +599,7 @@ CPP_NOTICE("Remove `--no_zebra` option as that it is deprecated")
 
 	/* BGP related initialization.  */
 	bgp_init((unsigned short)instance);
-	bgp_model_init(bm->master);
+	bgp_model_init(bm->master, bgp_end_mgmtd_lost);
 
 	if (list_isempty(bm->addresses)) {
 		snprintf(bgpd_di.startinfo, sizeof(bgpd_di.startinfo),
