@@ -214,8 +214,11 @@ extern enum bgp_cfg_result bgp_neighbor_capability_link_local_unset(struct peer 
 /*
  * peer_flag_set() or peer_flag_unset(). The classic handler printed no
  * text for an error of bgpd.c and returned its code as the code of the
- * command: an error gives BGP_CFG_REFUSED without a text. No input of the
- * classic CLI reaches one.
+ * command. No text for an error: BGP_ERR_PEER_FLAG_CONFLICT gives
+ * BGP_CFG_FLAG_CONFLICT, any other error BGP_CFG_REFUSED. The set meets
+ * the conflict on a member that holds both capability flags, one of them
+ * from its group (the group's flag is copied to the member without a look
+ * at the member's other flag); the removal meets none.
  */
 extern enum bgp_cfg_result bgp_neighbor_rpki_strict_set(struct peer *peer);
 extern enum bgp_cfg_result bgp_neighbor_rpki_strict_unset(struct peer *peer);
@@ -233,11 +236,12 @@ extern enum bgp_cfg_result bgp_neighbor_ip_transparent_unset(struct peer *peer,
 							     struct bgp_cfg_out *out);
 
 /*
- * The BFD commands of a neighbor (bgp_bfd.c). They have no refusal and no
- * text: a setter takes no output. Where a setter "configures BFD" first,
- * that is bgp_group_configure_bfd() for a group (the group's BFD with the
- * defaults and the BFD of each member, not manual, when the group has
- * none yet) and bgp_peer_configure_bfd() with manual for a neighbor (its
+ * The BFD commands of a neighbor (bgp_bfd.c). They have no text: a setter
+ * takes no output. Only bfd strict can be refused (see there). Where a
+ * setter "configures BFD" first, that is bgp_group_configure_bfd() for a
+ * group (the group's BFD with the defaults and the BFD of each member, not
+ * manual, when the group has none yet) and bgp_peer_configure_bfd() with
+ * manual for a neighbor (its
  * BFD session when it has none yet, else the manual mark when it lacks
  * it). bgp_peer_config_apply() then hands the configuration to the
  * session of the neighbor, or of each member of a group. No input of the
@@ -274,8 +278,8 @@ extern enum bgp_cfg_result bgp_neighbor_bfd_unset(struct peer *peer);
  * peer_flag_unset(). Neither configures BFD: without it the flag is stored
  * and the configuration does not show it. The classic handler printed no
  * text for an error of bgpd.c and returned its code as the code of the
- * command: an error gives BGP_CFG_REFUSED without a text. No input of the
- * classic CLI reaches one.
+ * command. As rpki strict: BGP_CFG_FLAG_CONFLICT on a member that holds
+ * both capability flags, BGP_CFG_REFUSED for any other error, no text.
  */
 extern enum bgp_cfg_result bgp_neighbor_bfd_strict_set(struct peer *peer);
 extern enum bgp_cfg_result bgp_neighbor_bfd_strict_unset(struct peer *peer);

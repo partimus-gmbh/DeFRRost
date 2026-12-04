@@ -104,6 +104,7 @@ int main(int argc, char **argv)
 	struct vty *vty = vty_new();
 	struct bgp_cfg_out to_vty = BGP_CFG_VTY_OUT(vty);
 	char *got;
+	int code;
 	char filler[301];
 	char want[400];
 	size_t i;
@@ -164,6 +165,9 @@ int main(int argc, char **argv)
 	result("no output, stored then refused",
 	       bgp_cfg_vty_result(vty, BGP_CFG_STORED_REFUSED, NULL) == CMD_WARNING_CONFIG_FAILED &&
 		       nothing(vty));
+	/* the code of bgpd.c that two classic handlers returned as their own */
+	code = bgp_cfg_vty_result(vty, BGP_CFG_FLAG_CONFLICT, NULL);
+	result("no output, flag conflict", code == BGP_ERR_PEER_FLAG_CONFLICT && nothing(vty));
 
 	bgp_cfg_out_add(&out, "freed by fini\n");
 	bgp_cfg_out_fini(&out);

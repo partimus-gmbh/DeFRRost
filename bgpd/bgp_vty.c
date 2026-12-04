@@ -9317,6 +9317,9 @@ int bgp_cfg_vty_result(struct vty *vty, enum bgp_cfg_result ret, struct bgp_cfg_
 	case BGP_CFG_WARNED:
 		return CMD_WARNING;
 	case BGP_CFG_NO_MATCH:
+	case BGP_CFG_FLAG_CONFLICT:
+		/* kept: bgpd.c's code as the command's, as the classic handlers did */
+		return BGP_ERR_PEER_FLAG_CONFLICT;
 		return CMD_ERR_NO_MATCH;
 	case BGP_CFG_STORED_WARNED:
 		return CMD_WARNING;

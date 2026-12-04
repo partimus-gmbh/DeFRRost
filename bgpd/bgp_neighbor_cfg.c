@@ -316,15 +316,31 @@ enum bgp_cfg_result bgp_neighbor_capability_link_local_unset(struct peer *peer,
 /* The body of upstream FRR's neighbor_rpki_strict (bgp_vty.c): no text for an error. */
 enum bgp_cfg_result bgp_neighbor_rpki_strict_set(struct peer *peer)
 {
-	return peer_flag_set(peer, PEER_FLAG_RPKI_STRICT) ? BGP_CFG_REFUSED : BGP_CFG_OK;
+	return bgp_neighbor_flag_code(peer_flag_set(peer, PEER_FLAG_RPKI_STRICT));
 }
 
 enum bgp_cfg_result bgp_neighbor_rpki_strict_unset(struct peer *peer)
 {
-	return peer_flag_unset(peer, PEER_FLAG_RPKI_STRICT) ? BGP_CFG_REFUSED : BGP_CFG_OK;
+	return bgp_neighbor_flag_code(peer_flag_unset(peer, PEER_FLAG_RPKI_STRICT));
 }
 
 enum bgp_cfg_result bgp_neighbor_ip_transparent_set_rule(bool update_source,
+/*
+ * The result of peer_flag_set() or peer_flag_unset() for the setters whose
+ * classic handler returned that answer as its own code, without a text.
+ * BGP_ERR_PEER_FLAG_CONFLICT comes before the first write. The other error
+ * of peer_flag_modify(), BGP_ERR_INVALID_FLAG, is for a flag that
+ * peer_flag_action_list lacks, which the callers' flags are not: the
+ * classic code returned -2 there, this gives BGP_CFG_REFUSED.
+ */
+static enum bgp_cfg_result bgp_neighbor_flag_code(int ret)
+{
+	if (ret == BGP_ERR_PEER_FLAG_CONFLICT)
+		return BGP_CFG_FLAG_CONFLICT;
+
+	return ret ? BGP_CFG_REFUSED : BGP_CFG_OK;
+}
+
 							 struct bgp_cfg_out *out)
 {
 	if (!update_source) {
@@ -418,12 +434,12 @@ enum bgp_cfg_result bgp_neighbor_bfd_strict_set(struct peer *peer)
 	} else
 		bgp_peer_bfd_update_source(peer);
 
-	return ret ? BGP_CFG_REFUSED : BGP_CFG_OK;
+	return bgp_neighbor_flag_code(ret);
 }
 
 enum bgp_cfg_result bgp_neighbor_bfd_strict_unset(struct peer *peer)
 {
-	return peer_flag_unset(peer, PEER_FLAG_BFD_STRICT) ? BGP_CFG_REFUSED : BGP_CFG_OK;
+	return bgp_neighbor_flag_code(peer_flag_unset(peer, PEER_FLAG_BFD_STRICT));
 }
 
 /* The body of upstream FRR's neighbor_bfd_strict_hold_time (bgp_bfd.c). */
