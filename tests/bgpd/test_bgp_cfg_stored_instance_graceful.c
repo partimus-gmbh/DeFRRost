@@ -16,8 +16,15 @@
  * The message to zebra has a stand-in here that answers per call what the
  * case says. An instance is a zeroed structure with the table of the modes
  * typed here and no peer, so a message is due exactly when zebra was told
- * that BGP restarts gracefully. The setters of the process get a process
- * of their own: a zeroed structure with a list of two such instances.
+ * that BGP restarts gracefully, and it says that BGP does not. The setters
+ * of the process get a process of their own: a zeroed structure with a
+ * list of two such instances.
+ *
+ * What zebra was told last after a call is not read from the instance to
+ * say what the next call has to do: it follows from what the case starts
+ * with and from the answers the case gives the messages that are due
+ * (told_due()), is compared with the instance after the first call, and
+ * says how many messages the second call owes.
  *
  * Not seen here: the walk over the peers of an instance and what the
  * setters call behind their step for a peer (the probe has both).
@@ -70,6 +77,34 @@ int __wrap_bgp_zebra_send_capabilities(struct bgp *bgp, bool disable)
 	if (answer == 'W')
 		bgp->present_zebra_gr_state = disable ? ZEBRA_GR_DISABLE : ZEBRA_GR_ENABLE;
 	return answer == 'F' ? BGP_GR_FAILURE : BGP_GR_SUCCESS;
+}
+
+/*
+ * What zebra was told last once `messages` messages got the answers of
+ * the case, starting from told: only a message that is written down
+ * changes it, and every message of an instance without peers says that
+ * BGP does not restart gracefully.
+ */
+static enum zebra_gr_mode told_due(enum zebra_gr_mode told, const char *answers, int messages)
+{
+	int n = strlen(answers);
+	int i;
+
+	for (i = 0; i < messages; i++)
+		if (answers[i < n ? i : n - 1] == 'W')
+			told = ZEBRA_GR_DISABLE;
+	return told;
+}
+
+/* The messages of the last call were for bgp and said that BGP does not restart. */
+static void messages_due(const struct bgp *bgp)
+{
+	int i;
+
+	for (i = 0; i < zebra.calls && i < (int)array_size(zebra.bgp); i++) {
+		stored_due("a message for another instance", zebra.bgp[i] != bgp, false);
+		stored_due("a message that BGP restarts gracefully", !zebra.disable[i], false);
+	}
 }
 
 /* Every text of out in order is want, "" for none. out ends. */
@@ -182,8 +217,10 @@ static const struct scenario {
 
 /*
  * A setter of the mode of an instance, and then once more while zebra
- * takes every message: the second call finds the mode the first one left,
- * has nothing to do and tries the message when it is still due.
+ * takes every message and writes it down: the second call finds the mode
+ * the first one left, has nothing to do and tries the message when it is
+ * still due, which is when the first call left zebra told that BGP
+ * restarts gracefully.
  */
 static void instance_case(const struct form *form, const struct scenario *scenario)
 {
@@ -192,10 +229,10 @@ static void instance_case(const struct form *form, const struct scenario *scenar
 				  : scenario->start == IDLE ? form->idle
 							    : GLOBAL_INVALID;
 	enum global_mode after = scenario->start == CHANGE ? form->to : before;
-	enum zebra_gr_mode told;
+	/* from the fixture and the answers of the case, not from the instance */
+	enum zebra_gr_mode told = told_due(scenario->told, scenario->answers, scenario->messages);
 	char name[160];
 	struct bgp *bgp;
-	int i;
 
 	snprintfrr(name, sizeof(name), "%s of an instance: %s", form->says, scenario->says);
 	bgp = stored_begin(name);
@@ -207,12 +244,9 @@ static void instance_case(const struct form *form, const struct scenario *scenar
 	texts_due(&out, scenario->texts);
 	stored_due("the mode", bgp->global_gr_present_state, after);
 	stored_due("the number of messages to zebra", zebra.calls, scenario->messages);
-	for (i = 0; i < zebra.calls && i < (int)array_size(zebra.bgp); i++) {
-		stored_due("a message for another instance", zebra.bgp[i] != bgp, false);
-		stored_due("a message that BGP restarts gracefully", !zebra.disable[i], false);
-	}
+	messages_due(bgp);
+	stored_due("what zebra was told last", bgp->present_zebra_gr_state, told);
 
-	told = bgp->present_zebra_gr_state;
 	zebra.answers = "W";
 	zebra.calls = 0;
 	stored_due("the result of the second call", form->instance(bgp, &out),
@@ -221,6 +255,10 @@ static void instance_case(const struct form *form, const struct scenario *scenar
 	stored_due("the mode after the second call", bgp->global_gr_present_state, after);
 	stored_due("the number of messages to zebra of the second call", zebra.calls,
 		   told == ZEBRA_GR_ENABLE);
+	messages_due(bgp);
+	/* written down by the second call, or left by the first */
+	stored_due("what zebra was told last after the second call", bgp->present_zebra_gr_state,
+		   ZEBRA_GR_DISABLE);
 	stored_end();
 }
 
