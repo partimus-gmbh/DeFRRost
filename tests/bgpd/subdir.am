@@ -697,6 +697,8 @@ test_bgp_af_cli_wraps_activation = \
 	-Wl,--wrap=bgp_timer_set \
 	-Wl,--wrap=bgp_peer_damp_enable \
 	-Wl,--wrap=bgp_peer_damp_disable \
+	-Wl,--wrap=bgp_maximum_prefix_overflow \
+	-Wl,--wrap=bgp_addpath_set_peer_type \
 	# end
 
 # the stand-ins of test_bgp_af_cli_networks.c
