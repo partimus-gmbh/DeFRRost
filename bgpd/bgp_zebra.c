@@ -4962,11 +4962,27 @@ void bgp_zebra_announce_default(struct bgp *bgp, struct nexthop *nh,
 			   bgp_zclient, &api);
 }
 
+/*
+ * Whether zebra keeps a graceful restart record of the instance: zebra
+ * keeps one per VRF for the routes bgpd installed there. A view installs
+ * none, and its VRF ID is the default VRF's: a message of a view would
+ * change the record of the base instance. The messages of
+ * ZEBRA_CLIENT_CAPABILITIES are not sent for a view, and that is no
+ * failure.
+ */
+static bool bgp_zebra_gr_record_of(const struct bgp *bgp)
+{
+	return bgp->inst_type != BGP_INSTANCE_TYPE_VIEW;
+}
+
 /* Send capabilities to RIB */
 int bgp_zebra_send_capabilities(struct bgp *bgp, bool disable)
 {
 	struct zapi_cap api;
 	int ret = BGP_GR_SUCCESS;
+
+	if (!bgp_zebra_gr_record_of(bgp))
+		return BGP_GR_SUCCESS;
 
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("%s: Sending %sable for %s", __func__,
@@ -5041,6 +5057,9 @@ int bgp_zebra_update(struct bgp *bgp, afi_t afi, safi_t safi,
 {
 	struct zapi_cap api = {0};
 
+	if (!bgp_zebra_gr_record_of(bgp))
+		return BGP_GR_SUCCESS;
+
 	/*
 	 * For non-default VRF do not communicate UPDATE_PENDING or
 	 * UPDATE_COMPLTETE for l2vpn evpn AFI SAFI.
@@ -5110,6 +5129,9 @@ int bgp_zebra_update(struct bgp *bgp, afi_t afi, safi_t safi,
 int bgp_zebra_stale_timer_update(struct bgp *bgp)
 {
 	struct zapi_cap api;
+
+	if (!bgp_zebra_gr_record_of(bgp))
+		return BGP_GR_SUCCESS;
 
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("%s: %s Timer Update to %u", __func__,

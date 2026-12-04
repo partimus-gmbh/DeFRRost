@@ -123,6 +123,34 @@ static const struct lyd_node *shared(const struct lyd_node *inst, const struct l
 	return written(inst, path) ? inst : all;
 }
 
+/*
+ * The settings of an instance that a view does not have, because a view
+ * installs no routes in the RIB: whether routes wait for their install
+ * (the classic setter returns at once for a view,
+ * bgp_suppress_fib_pending_set()), and how long zebra keeps the routes of
+ * the instance after a restart (zebra keeps that per VRF, and the VRF of a
+ * view is the one of the base instance). The validation refuses them
+ * written in a view, and a view does not take them from all instances.
+ */
+static const char *const bgp_model_not_of_view[] = {
+	"advertise-after-fib-install",
+	"advertise-after-fib-install-delay",
+	"graceful-restart/rib-stale-time",
+};
+
+/* Whether the instance has the setting of path: a view not one of bgp_model_not_of_view. */
+static bool has_setting(const struct bgp *bgp, const char *path)
+{
+	size_t i;
+
+	if (bgp->inst_type != BGP_INSTANCE_TYPE_VIEW)
+		return true;
+	for (i = 0; i < array_size(bgp_model_not_of_view); i++)
+		if (!strcmp(path, bgp_model_not_of_view[i]))
+			return false;
+	return true;
+}
+
 /* The AS of the base instance in a tree, 0 when the tree gives it none. */
 static as_t base_as(const struct lyd_node *root)
 {
@@ -650,6 +678,8 @@ static void bgp_model_numbers_apply(struct bgp *bgp, const struct lyd_node *inst
 
 	for (i = 0; i < array_size(bgp_model_numbers); i++) {
 		row = &bgp_model_numbers[i];
+		if (!has_setting(bgp, row->path))
+			continue;
 		from = row->shared ? shared(inst, all, row->path) : inst;
 		given = written(from, row->path);
 		want = number(from, row->path, row->dflt);
@@ -1029,9 +1059,7 @@ static void bgp_model_tcp_keepalive_apply(struct bgp *bgp, const struct lyd_node
 
 /*
  * Routes are advertised only once zebra installed them, and how long after.
- * A view installs nothing and its setter changes nothing there: a view
- * does not take the setting, also not from all instances (the validation
- * refuses the leaves written in a view).
+ * A view does not have the setting (bgp_model_not_of_view).
  */
 static void bgp_model_fib_install_apply(struct bgp *bgp, const struct lyd_node *inst,
 					const struct lyd_node *all)
@@ -1041,7 +1069,7 @@ static void bgp_model_fib_install_apply(struct bgp *bgp, const struct lyd_node *
 	bool has = CHECK_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
 	uint32_t delay = BGP_DEFAULT_SUPPRESS_FIB_ADV_DELAY;
 
-	if (bgp->inst_type == BGP_INSTANCE_TYPE_VIEW)
+	if (!has_setting(bgp, "advertise-after-fib-install"))
 		return;
 	if (want)
 		delay = number(shared(inst, all, "advertise-after-fib-install-delay"),
@@ -1372,16 +1400,6 @@ static struct bgp *running_view(const char *name)
 			return bgp;
 	return NULL;
 }
-
-/*
- * The settings of an instance that a view does not have: the classic
- * setter returns at once for a view (bgp_suppress_fib_pending_set()), a
- * view installs no routes in the RIB to wait for.
- */
-static const char *const bgp_model_not_of_view[] = {
-	"advertise-after-fib-install",
-	"advertise-after-fib-install-delay",
-};
 
 /* A refusal of the checks of an instance, for the view name. */
 static int view_refused(const char *name, char *errmsg, size_t errmsg_len)
