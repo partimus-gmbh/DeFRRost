@@ -13,9 +13,21 @@
 #ifndef _FRR_BGP_CLEAR_H
 #define _FRR_BGP_CLEAR_H
 
+#include <zebra.h>
+
 #include "bgpd/bgp_cfg.h"
 
 struct bgp;
+
+/*
+ * The inbound soft clear of every peer of bgp itself (no lookup of the
+ * instance) in one address family, for a caller without an output: the
+ * clear of the classic CLI (bgp_clear() in bgp_vty.c) with clear_all and
+ * no vty, so what it would print goes to the log. Moved here from
+ * bgp_vty.h unchanged. Callers: the handler of `nexthop prefer-global`
+ * (bgp_vty.c) and vpn_leak_postchange() (bgp_mplsvpn.h).
+ */
+extern void bgp_clear_soft_in(struct bgp *bgp, afi_t afi, safi_t safi);
 
 /*
  * The soft clear that a setter ends with, inbound or outbound. The caller

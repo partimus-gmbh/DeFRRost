@@ -2221,3 +2221,12 @@ enum bgp_cfg_result bgp_neighbor_ls_remote_link_id_unset(struct peer *peer)
 
 	return BGP_CFG_OK;
 }
+
+
+/* Flags of a neighbor in an address family. */
+
+
+/* Policies of a neighbor in an address family. */
+
+
+/* Activation, limits and addpath of a neighbor. */

@@ -69,6 +69,7 @@
 #include "bgpd/bgp_bfd.h"
 #include "bgpd/bgp_ls_nlri.h"
 #include "bgpd/bgp_ls.h"
+#include "bgpd/bgp_af_cfg.h"
 
 #include "bgpd/bgp_encap_types.h"
 #include "bgpd/bgp_encap_tlv.h"
@@ -8866,12 +8867,12 @@ static void bgp_nexthop_reachability_check(afi_t afi, safi_t safi,
 	}
 }
 
-static struct bgp_static *bgp_static_new(void)
+struct bgp_static *bgp_static_new(void)
 {
 	return XCALLOC(MTYPE_BGP_STATIC, sizeof(struct bgp_static));
 }
 
-static void bgp_static_free(struct bgp_static *bgp_static)
+void bgp_static_free(struct bgp_static *bgp_static)
 {
 	XFREE(MTYPE_ROUTE_MAP_NAME, bgp_static->rmap.name);
 	route_map_counter_decrement(bgp_static->rmap.map);
@@ -9737,7 +9738,7 @@ DEFPY(ipv6_bgp_network,
 			      NULL, NULL, NULL, NULL);
 }
 
-static struct bgp_aggregate *bgp_aggregate_new(void)
+struct bgp_aggregate *bgp_aggregate_new(void)
 {
 	return XCALLOC(MTYPE_BGP_AGGREGATE, sizeof(struct bgp_aggregate));
 }
@@ -10410,11 +10411,10 @@ static bool aggr_unsuppress_path(struct bgp_aggregate *aggregate,
 	return false;
 }
 
-static void bgp_aggregate_install(
-	struct bgp *bgp, afi_t afi, safi_t safi, const struct prefix *p,
-	uint8_t origin, struct aspath *aspath, struct community *community,
-	struct ecommunity *ecommunity, struct lcommunity *lcommunity,
-	uint8_t atomic_aggregate, struct bgp_aggregate *aggregate)
+void bgp_aggregate_install(struct bgp *bgp, afi_t afi, safi_t safi, const struct prefix *p,
+			   uint8_t origin, struct aspath *aspath, struct community *community,
+			   struct ecommunity *ecommunity, struct lcommunity *lcommunity,
+			   uint8_t atomic_aggregate, struct bgp_aggregate *aggregate)
 {
 	struct bgp_dest *dest;
 	struct bgp_table *table;
@@ -11522,10 +11522,10 @@ static int bgp_aggregate_unset(struct vty *vty, const char *prefix_str,
 	return CMD_SUCCESS;
 }
 
-static bool bgp_aggregate_cmp_params(struct bgp_aggregate *aggregate, const char *rmap,
-				     uint8_t summary_only, uint8_t as_set, uint8_t origin,
-				     bool match_med, const char *suppress_map, bool upa_enabled,
-				     bool upa_drop, uint32_t upa_max_routes)
+bool bgp_aggregate_cmp_params(struct bgp_aggregate *aggregate, const char *rmap,
+			      uint8_t summary_only, uint8_t as_set, uint8_t origin, bool match_med,
+			      const char *suppress_map, bool upa_enabled, bool upa_drop,
+			      uint32_t upa_max_routes)
 {
 	if ((aggregate->origin != origin) || (aggregate->as_set != as_set) ||
 	    (aggregate->match_med != match_med) || (aggregate->summary_only != summary_only) ||
@@ -19393,14 +19393,6 @@ DEFPY (show_ip_bgp_neighbor_routes,
 
 struct bgp_table *bgp_distance_table[AFI_MAX][SAFI_MAX];
 
-struct bgp_distance {
-	/* Distance value for the IP source prefix. */
-	uint8_t distance;
-
-	/* Name of the access-list to be matched. */
-	char *access_list;
-};
-
 DEFUN (show_bgp_afi_vpn_rd_route,
        show_bgp_afi_vpn_rd_route_cmd,
        "show bgp "BGP_AFI_CMD_STR" vpn rd <ASN:NN_OR_IP-ADDRESS:NN|all> <A.B.C.D/M|X:X::X:X/M> [json]",
@@ -19440,12 +19432,12 @@ DEFUN (show_bgp_afi_vpn_rd_route,
 			      BGP_PATH_SHOW_ALL, RPKI_NOT_BEING_USED, use_json(argc, argv), 0);
 }
 
-static struct bgp_distance *bgp_distance_new(void)
+struct bgp_distance *bgp_distance_new(void)
 {
 	return XCALLOC(MTYPE_BGP_DISTANCE, sizeof(struct bgp_distance));
 }
 
-static void bgp_distance_free(struct bgp_distance *bdistance)
+void bgp_distance_free(struct bgp_distance *bdistance)
 {
 	XFREE(MTYPE_BGP_DISTANCE, bdistance);
 }
@@ -19642,9 +19634,7 @@ uint8_t bgp_distance_apply(const struct prefix *p, struct bgp_path_info *pinfo,
  * we should tell ZEBRA update the routes for a specific
  * AFI/SAFI to reflect changes in RIB.
  */
-static void bgp_announce_routes_distance_update(struct bgp *bgp,
-						afi_t update_afi,
-						safi_t update_safi)
+void bgp_announce_routes_distance_update(struct bgp *bgp, afi_t update_afi, safi_t update_safi)
 {
 	afi_t afi;
 	safi_t safi;
