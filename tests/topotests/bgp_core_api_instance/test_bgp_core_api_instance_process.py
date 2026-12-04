@@ -382,24 +382,37 @@ def test_table(tgen, name):
     assert_baseline(tgen.gears["r1"], STARTED["tree"])
 
 
+def bgpd_json(r1, command):
+    """What bgpd on r1 answers to a show command, parsed: bgpd itself has to
+    answer success (vtysh exits 0 on a warning of the daemon, so its exit
+    status says nothing about that)."""
+    enable, reply = vty_recorder.Recorder(r1).run(["enable", command])
+    assert (enable.code, reply.code) == (
+        vty_recorder.CMD_SUCCESS,
+        vty_recorder.CMD_SUCCESS,
+    ), (enable, reply)
+    return json.loads(vty_recorder.text(reply.output))
+
+
 def vni_known(r1):
-    """Whether bgpd on r1 has VNI 100. The command has to succeed and its
-    reply is parsed here and has to agree with itself: the three counts are
-    numbers, the total is the sum of the two kinds, every entry stands under
-    its own VNI and has one of the two kinds, and there are as many entries
-    of each kind as its count says. An empty, broken or contradictory reply
-    is an error, not "no VNI". Fields that only describe a VNI are not
-    looked at."""
-    reply = json.loads(r1.vtysh_cmd("show bgp l2vpn evpn vni json", raises=True))
+    """Whether bgpd on r1 has VNI 100. The reply has to agree with itself:
+    the three counts are numbers, the total is the sum of the two kinds,
+    every member that is an object is a VNI entry, stands under the decimal
+    spelling of its VNI as bgpd writes it and has one of the two kinds, and
+    there are as many entries of each kind as its count says. An empty,
+    broken or contradictory reply is an error, not "no VNI". Fields that
+    only describe a VNI are not looked at."""
+    reply = bgpd_json(r1, "show bgp l2vpn evpn vni json")
     assert isinstance(reply, dict), reply
     counts = [reply.get(key) for key in ("numVnis", "numL2Vnis", "numL3Vnis")]
     assert all(type(count) is int for count in counts), reply
     assert counts[0] == counts[1] + counts[2], reply
-    entries = {key: reply[key] for key in reply if key.isdigit()}
+    entries = {key: value for key, value in reply.items() if isinstance(value, dict)}
     kinds = {"L2": 0, "L3": 0}
     for key, entry in entries.items():
-        assert isinstance(entry, dict), reply
-        assert str(entry.get("vni")) == key, reply
+        # the key and the entry's own VNI: the same canonical decimal string
+        assert key.isdigit() and key == str(int(key)), reply
+        assert entry.get("vni") == key, reply
         assert entry.get("type") in kinds, reply
         kinds[entry["type"]] += 1
     assert [kinds["L2"], kinds["L3"]] == counts[1:], reply
@@ -414,11 +427,13 @@ def link_names(r1):
 
 
 def local_mac_routes(r1):
-    "The number of MAC routes that bgpd on r1 has in VNI 100."
-    routes = r1.vtysh_cmd(
-        "show bgp l2vpn evpn route vni 100 type macip json", isjson=True
-    )
-    return routes["numPrefix"]
+    """The number of MAC routes that bgpd on r1 has in VNI 100: in the table
+    of the MACs of the VNI, which is where a MAC without an address goes."""
+    routes = bgpd_json(r1, "show bgp vni 100 type macip mac json")
+    assert isinstance(routes, dict), routes
+    count = routes.get("numPrefix")
+    assert type(count) is int, routes
+    return count
 
 
 def test_local_mac_of_a_vni(tgen):
