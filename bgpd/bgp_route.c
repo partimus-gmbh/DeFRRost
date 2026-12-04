@@ -9171,14 +9171,15 @@ int bgp_static_set(struct vty *vty, bool negate, const char *ip_str,
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	int ret;
 	struct prefix p;
-	struct bgp_static *bgp_static;
 	struct prefix_rd prd = {};
-	struct bgp_dest *pdest;
-	struct bgp_dest *dest;
-	struct bgp_table *table;
-	uint8_t need_update = 0;
 	mpls_label_t label = MPLS_INVALID_LABEL;
 	struct prefix gw_ip;
+	esi_t esi_val = {};
+	struct ethaddr mac = {};
+	bool is_evpn = safi == SAFI_EVPN;
+	bool has_rd = safi == SAFI_MPLS_VPN || safi == SAFI_EVPN;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result res;
 
 	/* Convert IP prefix string to struct prefix. */
 	ret = str2prefix(ip_str, &p);
@@ -9216,11 +9217,11 @@ int bgp_static_set(struct vty *vty, bool negate, const char *ip_str,
 	}
 
 	if (safi == SAFI_EVPN) {
-		if (esi && str2esi(esi, NULL) == 0) {
+		if (esi && str2esi(esi, &esi_val) == 0) {
 			vty_out(vty, "%% Malformed ESI\n");
 			return CMD_WARNING_CONFIG_FAILED;
 		}
-		if (routermac && prefix_str2mac(routermac, NULL) == 0) {
+		if (routermac && prefix_str2mac(routermac, &mac) == 0) {
 			vty_out(vty, "%% Malformed Router MAC\n");
 			return CMD_WARNING_CONFIG_FAILED;
 		}
@@ -9243,180 +9244,17 @@ int bgp_static_set(struct vty *vty, bool negate, const char *ip_str,
 		}
 	}
 
-	if (safi == SAFI_MPLS_VPN || safi == SAFI_EVPN) {
-		pdest = bgp_node_lookup(bgp->static_routes[afi][safi], (struct prefix *)&prd);
-		if (!negate) {
-			if (!pdest)
-				pdest = bgp_node_get(bgp->static_routes[afi][safi],
-						     (struct prefix *)&prd);
-			if (!bgp_dest_has_bgp_path_info_data(pdest))
-				bgp_dest_set_bgp_table_info(pdest, bgp_table_init(bgp, afi, safi));
-		} else if (!pdest) {
-			vty_out(vty, "%% Can't find static route RD specified %s\n", rd_str);
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-		table = bgp_dest_get_bgp_table_info(pdest);
-	} else {
-		table = bgp->static_routes[afi][safi];
-	}
+	if (negate)
+		res = bgp_af_network_unset(bgp, afi, safi, &p, has_rd ? &prd : NULL, rd_str,
+					   label_index, rmap, &out);
+	else
+		res = bgp_af_network_set(bgp, afi, safi, &p, has_rd ? &prd : NULL, rd_str, label,
+					 rmap, backdoor, label_index,
+					 is_evpn && esi ? &esi_val : NULL,
+					 is_evpn && routermac ? &mac : NULL,
+					 is_evpn && gwip ? &gw_ip : NULL, &out);
 
-	if (negate) {
-		/* Set BGP static route configuration. */
-		dest = bgp_node_lookup(table, &p);
-
-		if (!dest) {
-			vty_out(vty, "%% Can't find static route specified\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-
-		bgp_static = bgp_dest_get_bgp_static_info(dest);
-		if (bgp_static) {
-			if ((label_index != BGP_INVALID_LABEL_INDEX) &&
-			    (label_index != bgp_static->label_index)) {
-				vty_out(vty,
-					"%% label-index doesn't match static route\n");
-				bgp_dest_unlock_node(dest);
-				return CMD_WARNING_CONFIG_FAILED;
-			}
-
-			if ((rmap && bgp_static->rmap.name) &&
-			    strcmp(rmap, bgp_static->rmap.name)) {
-				vty_out(vty,
-					"%% route-map name doesn't match static route\n");
-				bgp_dest_unlock_node(dest);
-				return CMD_WARNING_CONFIG_FAILED;
-			}
-
-			/* Update BGP RIB. */
-			if (!bgp_static->backdoor) {
-				if (safi == SAFI_MPLS_VPN || safi == SAFI_EVPN)
-					bgp_static_withdraw(bgp, &p, afi, safi, &prd);
-				else
-					bgp_static_withdraw(bgp, &p, afi, safi, NULL);
-			}
-
-			/* Clear configuration. */
-			bgp_static_free(bgp_static);
-		}
-
-		bgp_dest_set_bgp_static_info(dest, NULL);
-		dest = bgp_dest_unlock_node(dest);
-		assert(dest);
-		bgp_dest_unlock_node(dest);
-	} else {
-		dest = bgp_node_get(table, &p);
-
-		bgp_static = bgp_dest_get_bgp_static_info(dest);
-		if (bgp_static) {
-			/* Configuration change. */
-			/* Label index cannot be changed. */
-			if (bgp_static->label_index != label_index) {
-				vty_out(vty, "%% cannot change label-index\n");
-				bgp_dest_unlock_node(dest);
-				return CMD_WARNING_CONFIG_FAILED;
-			}
-
-			/* Check previous routes are installed into BGP.  */
-			if (bgp_static->valid
-			    && bgp_static->backdoor != backdoor)
-				need_update = 1;
-
-			bgp_static->backdoor = backdoor;
-
-			if (rmap) {
-				XFREE(MTYPE_ROUTE_MAP_NAME,
-				      bgp_static->rmap.name);
-				route_map_counter_decrement(
-					bgp_static->rmap.map);
-				bgp_static->rmap.name =
-					XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap);
-				bgp_static->rmap.map =
-					route_map_lookup_by_name(rmap);
-				route_map_counter_increment(
-					bgp_static->rmap.map);
-			} else {
-				XFREE(MTYPE_ROUTE_MAP_NAME,
-				      bgp_static->rmap.name);
-				route_map_counter_decrement(
-					bgp_static->rmap.map);
-				bgp_static->rmap.map = NULL;
-				bgp_static->valid = 0;
-			}
-
-			if (safi == SAFI_EVPN) {
-				if (esi) {
-					XFREE(MTYPE_ATTR, bgp_static->eth_s_id);
-					bgp_static->eth_s_id = XCALLOC(MTYPE_ATTR, sizeof(esi_t));
-					str2esi(esi, bgp_static->eth_s_id);
-				}
-				if (routermac) {
-					XFREE(MTYPE_ATTR, bgp_static->router_mac);
-					bgp_static->router_mac = XCALLOC(MTYPE_ATTR, ETH_ALEN + 1);
-					(void)prefix_str2mac(routermac, bgp_static->router_mac);
-				}
-				if (gwip)
-					prefix_copy(&bgp_static->gatewayIp, &gw_ip);
-			}
-			bgp_dest_unlock_node(dest);
-		} else {
-			/* New configuration. */
-			bgp_static = bgp_static_new();
-			bgp_static->backdoor = backdoor;
-			bgp_static->valid = 0;
-			bgp_static->igpmetric = 0;
-			bgp_static->igpnexthop.s_addr = INADDR_ANY;
-			bgp_static->label_index = label_index;
-			bgp_static->label = label;
-			bgp_static->prd = prd;
-
-			if (rd_str)
-				bgp_static->prd_pretty = XSTRDUP(MTYPE_BGP_NAME,
-								 rd_str);
-
-			if (rmap) {
-				XFREE(MTYPE_ROUTE_MAP_NAME,
-				      bgp_static->rmap.name);
-				route_map_counter_decrement(
-					bgp_static->rmap.map);
-				bgp_static->rmap.name =
-					XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap);
-				bgp_static->rmap.map =
-					route_map_lookup_by_name(rmap);
-				route_map_counter_increment(
-					bgp_static->rmap.map);
-			}
-
-			if (safi == SAFI_EVPN) {
-				if (esi) {
-					bgp_static->eth_s_id =
-						XCALLOC(MTYPE_ATTR,
-							sizeof(esi_t));
-					str2esi(esi, bgp_static->eth_s_id);
-				}
-				if (routermac) {
-					bgp_static->router_mac =
-						XCALLOC(MTYPE_ATTR,
-							ETH_ALEN + 1);
-					(void)prefix_str2mac(routermac,
-							     bgp_static->router_mac);
-				}
-				if (gwip)
-					prefix_copy(&bgp_static->gatewayIp,
-						    &gw_ip);
-			}
-
-			bgp_dest_set_bgp_static_info(dest, bgp_static);
-		}
-
-		bgp_static->valid = 1;
-		if (need_update)
-			bgp_static_withdraw(bgp, &p, afi, safi, NULL);
-
-		if (!bgp_static->backdoor)
-			bgp_static_update(bgp, &p, bgp_static, afi, safi);
-	}
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, res, &out);
 }
 
 void bgp_static_add(struct bgp *bgp)
@@ -11417,8 +11255,6 @@ void bgp_aggregate_decrement(struct bgp *bgp, const struct prefix *p,
 
 /* Aggregate route attribute. */
 #define AGGREGATE_SUMMARY_ONLY 1
-#define AGGREGATE_AS_SET       1
-#define AGGREGATE_AS_UNSET     0
 
 static const char *bgp_origin2str(uint8_t origin)
 {
@@ -11473,8 +11309,8 @@ static int bgp_aggregate_unset(struct vty *vty, const char *prefix_str,
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	int ret;
 	struct prefix p;
-	struct bgp_dest *dest;
-	struct bgp_aggregate *aggregate;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result res;
 
 	/* Convert string to prefix structure. */
 	ret = str2prefix(prefix_str, &p);
@@ -11484,42 +11320,11 @@ static int bgp_aggregate_unset(struct vty *vty, const char *prefix_str,
 	}
 	apply_mask(&p);
 
-	/* Old configuration check. */
-	dest = bgp_node_lookup(bgp->aggregate[afi][safi], &p);
-	if (!dest) {
-		vty_out(vty,
-			"%% There is no aggregate-address configuration.\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
+	res = bgp_af_aggregate_unset_check(bgp, afi, safi, &p, &out);
+	if (res == BGP_CFG_OK)
+		res = bgp_af_aggregate_unset(bgp, afi, safi, &p, &out);
 
-	aggregate = bgp_dest_get_bgp_aggregate_info(dest);
-	if (!aggregate) {
-		vty_out(vty, "%% There is no aggregate-address configuration.\n");
-		bgp_dest_unlock_node(dest);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	bgp_aggregate_delete(bgp, &p, afi, safi, aggregate);
-
-	/*
-	 * Ensure count is 0 to force bgp_aggregate_install() to uninstall.
-	 * bgp_aggregate_delete() should have already decremented the count,
-	 * but we set it explicitly to be certain.
-	 */
-	aggregate->count = 0;
-
-	bgp_aggregate_install(bgp, afi, safi, &p, 0, NULL, NULL,
-			      NULL, NULL,  0, aggregate);
-
-	/* Unlock aggregate address configuration. */
-	bgp_dest_set_bgp_aggregate_info(dest, NULL);
-
-	bgp_free_aggregate_info(aggregate);
-	dest = bgp_dest_unlock_node(dest);
-	assert(dest);
-	bgp_dest_unlock_node(dest);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, res, &out);
 }
 
 bool bgp_aggregate_cmp_params(struct bgp_aggregate *aggregate, const char *rmap,
@@ -11554,15 +11359,12 @@ static int bgp_aggregate_set(struct vty *vty, const char *prefix_str, afi_t afi,
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	int ret;
 	struct prefix p;
-	struct bgp_dest *dest;
-	struct bgp_aggregate *aggregate;
-	bool old_upa_enabled = false;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result res;
 
-	if (suppress_map && summary_only) {
-		vty_out(vty,
-			"'summary-only' and 'suppress-map' can't be used at the same time\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
+	res = bgp_af_aggregate_summary_only_rule(summary_only, suppress_map != NULL, &out);
+	if (res != BGP_CFG_OK)
+		return bgp_cfg_vty_result(vty, res, &out);
 
 	/* Convert string to prefix structure. */
 	ret = str2prefix(prefix_str, &p);
@@ -11572,126 +11374,13 @@ static int bgp_aggregate_set(struct vty *vty, const char *prefix_str, afi_t afi,
 	}
 	apply_mask(&p);
 
-	if ((afi == AFI_IP && p.prefixlen == IPV4_MAX_BITLEN) ||
-	    (afi == AFI_IP6 && p.prefixlen == IPV6_MAX_BITLEN)) {
-		vty_out(vty, "Specified prefix: %s will not result in any useful aggregation, disallowing\n",
-			prefix_str);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
+	res = bgp_af_aggregate_prefix_rule(afi, p.prefixlen, prefix_str, &out);
+	if (res == BGP_CFG_OK)
+		res = bgp_af_aggregate_set(bgp, afi, safi, &p, rmap, summary_only, as_set, origin,
+					   match_med, suppress_map, upa_enabled, upa_drop,
+					   upa_max_routes, &out);
 
-	/* Old configuration check. */
-	dest = bgp_node_get(bgp->aggregate[afi][safi], &p);
-	aggregate = bgp_dest_get_bgp_aggregate_info(dest);
-
-	if (aggregate) {
-		old_upa_enabled = aggregate->upa_enabled;
-
-		/* Check for duplicate configs */
-		if (bgp_aggregate_cmp_params(aggregate, rmap, summary_only, as_set, origin,
-					     match_med, suppress_map, upa_enabled, upa_drop,
-					     upa_max_routes)) {
-			bgp_dest_unlock_node(dest);
-			return CMD_SUCCESS;
-		}
-
-		vty_out(vty, "There is already same aggregate network.\n");
-		/* try to remove the old entry */
-		ret = bgp_aggregate_unset(vty, prefix_str, afi, safi);
-		if (ret) {
-			vty_out(vty, "Error deleting aggregate.\n");
-			bgp_dest_unlock_node(dest);
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-	}
-
-	/* Make aggregate address structure. */
-	aggregate = bgp_aggregate_new();
-	aggregate->summary_only = summary_only;
-	aggregate->match_med = match_med;
-
-	/* Network operators MUST NOT locally generate any new
-	 * announcements containing AS_SET or AS_CONFED_SET. If they have
-	 * announced routes with AS_SET or AS_CONFED_SET in them, then they
-	 * SHOULD withdraw those routes and re-announce routes for the
-	 * aggregate or component prefixes (i.e., the more-specific routes
-	 * subsumed by the previously aggregated route) without AS_SET
-	 * or AS_CONFED_SET in the updates.
-	 */
-	if (bgp->reject_as_sets) {
-		if (as_set == AGGREGATE_AS_SET) {
-			zlog_warn(
-				"%s: Ignoring as-set because `bgp reject-as-sets` is enabled.",
-				__func__);
-			vty_out(vty,
-				"Ignoring as-set because `bgp reject-as-sets` is enabled.\n");
-		}
-	}
-
-	aggregate->as_set = as_set;
-
-	/* Override ORIGIN attribute if defined.
-	 * E.g.: Cisco and Juniper set ORIGIN for aggregated address
-	 * to IGP which is not what rfc4271 says.
-	 * This enables the same behavior, optionally.
-	 */
-	aggregate->origin = origin;
-
-	if (rmap) {
-		XFREE(MTYPE_ROUTE_MAP_NAME, aggregate->rmap.name);
-		route_map_counter_decrement(aggregate->rmap.map);
-		aggregate->rmap.name =
-			XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap);
-		aggregate->rmap.map = route_map_lookup_by_name(rmap);
-		route_map_counter_increment(aggregate->rmap.map);
-	}
-
-	if (suppress_map) {
-		XFREE(MTYPE_ROUTE_MAP_NAME, aggregate->suppress_map_name);
-		route_map_counter_decrement(aggregate->suppress_map);
-
-		aggregate->suppress_map_name =
-			XSTRDUP(MTYPE_ROUTE_MAP_NAME, suppress_map);
-		aggregate->suppress_map =
-			route_map_lookup_by_name(aggregate->suppress_map_name);
-		route_map_counter_increment(aggregate->suppress_map);
-	}
-
-	/* UPA (Unreachable Prefix Announcement) configuration */
-	aggregate->upa_enabled = upa_enabled;
-	aggregate->upa_drop = upa_drop;
-	aggregate->upa_max_routes = upa_max_routes;
-
-	if (BGP_DEBUG(upa, UPA))
-		zlog_debug("%s: aggregate %pFX upa_enabled=%d upa_drop=%d upa_max_routes=%u",
-			   __func__, &p, upa_enabled, upa_drop, upa_max_routes);
-
-	bgp_dest_set_bgp_aggregate_info(dest, aggregate);
-
-	/* Aggregate address insert into BGP routing table. */
-	if (!bgp_aggregate_route(bgp, &p, afi, safi, aggregate)) {
-		/* Keep table state consistent and avoid stale aggregate pointer. */
-		bgp_dest_set_bgp_aggregate_info(dest, NULL);
-		bgp_aggregate_free(aggregate);
-		bgp_dest_unlock_node(dest);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	/* Handle UPA origination/withdrawal based on configuration change */
-	if (upa_enabled && !old_upa_enabled) {
-		/* UPA was just enabled - originate for existing unreachable prefixes */
-		if (BGP_DEBUG(upa, UPA))
-			zlog_debug("%s: UPA enabled on aggregate %pFX, originating UPA routes",
-				   __func__, &p);
-		bgp_upa_originate_all(bgp, &p, afi, safi, aggregate);
-	} else if (!upa_enabled && old_upa_enabled) {
-		/* UPA was just disabled - withdraw all active UPA routes */
-		if (BGP_DEBUG(upa, UPA))
-			zlog_debug("%s: UPA disabled on aggregate %pFX, withdrawing UPA routes",
-				   __func__, &p);
-		bgp_upa_withdraw_all(bgp, &p, afi, safi);
-	}
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, res, &out);
 }
 
 DEFPY(aggregate_addressv4, aggregate_addressv4_cmd,

@@ -440,6 +440,11 @@ test_bgp_cfg_stored_wraps_af_activation = \
 
 # the stand-ins of test_bgp_cfg_stored_af_networks.c
 test_bgp_cfg_stored_wraps_af_networks = \
+	-Wl,--wrap=bgp_aggregate_delete \
+	-Wl,--wrap=bgp_aggregate_install \
+	-Wl,--wrap=bgp_aggregate_route \
+	-Wl,--wrap=bgp_upa_originate_all \
+	-Wl,--wrap=bgp_upa_withdraw_all \
 	# end
 
 # the stand-ins of test_bgp_cfg_stored_af_redistribute.c
