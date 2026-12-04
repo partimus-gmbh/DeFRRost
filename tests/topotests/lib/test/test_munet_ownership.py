@@ -121,6 +121,7 @@ def make_router_class():
             LinuxNamespace.__init__(self, name, **kwargs)
             self.routertype = "frr"
             self.core_checks = 0
+            self.killed_by_test = set()
 
         def checkRouterCores(self, reportLeaks=True, reportOnce=False):
             self.core_checks += 1
@@ -657,7 +658,9 @@ def scenario_list_daemons_pidfiles():
 
 def scenario_kill_daemons():
     """killRouterDaemons() reports what it killed by the exact names asked
-    for, and checks for cores also when a daemon had exited already."""
+    for, and checks for cores also when a daemon had exited already. Only
+    the names a daemon was killed for are recorded as killed by the test:
+    a daemon that had exited before stays expected to run."""
     bins = bindir()
     FakeRouter = make_router_class()
 
@@ -681,6 +684,8 @@ def scenario_kill_daemons():
         assert r1.killRouterDaemons(["bgpd"]) == ""
         assert bgpd.wait(10) == -signal.SIGKILL
         assert r1.core_checks == 1
+        assert r1.killed_by_test == {"bgpd"}
+        r1.killed_by_test.clear()
 
         # crashed before: its stale pidfile is all that is left
         bgpd = daemon(r1, bins, "bgpd")
@@ -689,6 +694,7 @@ def scenario_kill_daemons():
         result = r1.killRouterDaemons(["bgpd"])
         assert result and result[-1] == ["bgpd"], result
         assert r1.core_checks == 2, "no core check for a crashed daemon"
+        assert r1.killed_by_test == set(), "a crashed daemon counts as killed"
 
         # exits between the claim and the signal
         bgpd = daemon(r1, bins, "bgpd")
@@ -698,6 +704,7 @@ def scenario_kill_daemons():
         r1.racing = []
         assert result and result[-1] == ["bgpd"], result
         assert r1.core_checks == 3
+        assert r1.killed_by_test == set()
 
         # exact names: an instance, all instances, not a prefix
         ospf1 = daemon(r1, bins, "ospfd", "ospfd-1")
@@ -706,10 +713,13 @@ def scenario_kill_daemons():
         result = r1.killRouterDaemons(["ospf"])
         assert result and result[-1] == ["ospf"], result
         assert ospf1.poll() is None and ospf2.poll() is None
+        assert r1.killed_by_test == set()
         assert r1.killRouterDaemons(["ospfd-1"]) == ""
         assert ospf1.wait(10) == -signal.SIGKILL and ospf2.poll() is None
+        assert r1.killed_by_test == {"ospfd-1"}
         assert r1.killRouterDaemons(["ospfd"]) == ""
         assert ospf2.wait(10) == -signal.SIGKILL
+        assert r1.killed_by_test == {"ospfd-1", "ospfd"}
     finally:
         stop(*procs)
         asyncio.run(unet.async_delete())
