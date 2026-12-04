@@ -62,6 +62,8 @@ static const char start[] = "the instances of the frame";
 struct shot {
 	as_t as;
 	char as_pretty[32];
+	/* the spelling did not fit as_pretty */
+	bool cut;
 	enum asnotation_mode asnotation;
 	uint16_t config;
 	uint64_t flags;
@@ -78,7 +80,10 @@ static struct shot shot_of(const struct bgp *bgp)
 		.vrf_flags = bgp->vrf_flags,
 	};
 
-	strlcpy(shot.as_pretty, bgp->as_pretty ? bgp->as_pretty : "", sizeof(shot.as_pretty));
+	/* a spelling that does not fit is cut here and marked, which compares as another */
+	if (strlcpy(shot.as_pretty, bgp->as_pretty ? bgp->as_pretty : "",
+		    sizeof(shot.as_pretty)) >= sizeof(shot.as_pretty))
+		shot.cut = true;
 	return shot;
 }
 
@@ -87,6 +92,8 @@ static void shot_due(const char *when, const struct bgp *bgp, const struct shot 
 	struct shot got = shot_of(bgp);
 
 	probe_due(when, "the number", got.as, want->as);
+	probe_due(when, "the number as it was given not fitting its record", got.cut || want->cut,
+		  false);
 	probe_due(when, "the number as it was given being another",
 		  strcmp(got.as_pretty, want->as_pretty) != 0, false);
 	probe_due(when, "the notation", got.asnotation, want->asnotation);
@@ -309,6 +316,8 @@ static void session_cases(struct bgp *bgp, struct bgp *red)
 			  works_on >= 0 ? 1 : 0);
 		probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(),
 			  works_on >= 0 ? 1 : 0);
+		/* first: the two instances are there, then pointers to them are compared */
+		instances_or_stop("after it", sessions[i].name);
 		if (works_on >= 0) {
 			probe_due("in the log", "the record missing", probe_logged(0) == NULL,
 				  false);
@@ -316,7 +325,6 @@ static void session_cases(struct bgp *bgp, struct bgp *red)
 				probe_due("in the log", "the best paths of another instance",
 					  probe_logged(0)->bgp != instances[works_on], false);
 		}
-		instances_or_stop("after it", sessions[i].name);
 		shot_due("after it, of the default instance", bgp, &want[0]);
 		shot_due("after it, of VRF RED", red, &want[1]);
 		probe_end_case(sessions[i].name, start);
