@@ -9,5 +9,5 @@ class TestBgpCfgHeaders(frrtest.TestMultiOut):
     program = "./test_bgp_cfg_headers"
 
 
-for header in ["cfg", "clear", "instance_cfg", "vpn_cfg", "global_cfg"]:
+for header in ["cfg", "clear", "instance_cfg", "vpn_cfg", "global_cfg", "neighbor_cfg"]:
     TestBgpCfgHeaders.okfail("bgpd/bgp_%s.h alone" % header)

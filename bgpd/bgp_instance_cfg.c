@@ -356,15 +356,8 @@ enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp)
 
 /* The mode of graceful restart of an instance. */
 
-/*
- * Tell zebra whether BGP restarts gracefully in this instance, when what
- * zebra was told last is not what the peers of the instance say. false: a
- * message was due and bgp_zebra_send_capabilities() answered a failure.
- * That is the answer of the function on this side, which it can give
- * before it sent anything. Neither of its answers is an acknowledgement
- * of zebra.
- */
-static bool bgp_instance_gr_tell_zebra(struct bgp *bgp)
+/* See bgp_instance_cfg.h. */
+bool bgp_instance_gr_tell_zebra(struct bgp *bgp)
 {
 	struct listnode *node, *nnode;
 	struct peer *peer;

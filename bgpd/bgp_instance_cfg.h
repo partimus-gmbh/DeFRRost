@@ -191,6 +191,17 @@ extern enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp);
  *   the one of the function on this side, which it can give before it
  *   sent anything. Neither of its answers is an acknowledgement of zebra.
  */
+/*
+ * Tell zebra whether BGP restarts gracefully in this instance, when what
+ * zebra was told last is not what the peers of the instance say. false: a
+ * message was due and bgp_zebra_send_capabilities() answered a failure.
+ * That is the answer of the function on this side, which it can give
+ * before it sent anything. Neither of its answers is an acknowledgement
+ * of zebra. The step below calls it. It is extern for the graceful restart
+ * setters of a neighbor (bgp_neighbor_cfg.c).
+ */
+extern bool bgp_instance_gr_tell_zebra(struct bgp *bgp);
+
 struct bgp_gr_mode_step {
 	/* what bgp_gr_update_all() answered */
 	int mode_code;

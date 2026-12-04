@@ -59,6 +59,7 @@ tests_bgpd_test_bgp_cfg_headers_SOURCES = \
 	tests/bgpd/test_bgp_cfg_headers_instance_cfg.c \
 	tests/bgpd/test_bgp_cfg_headers_vpn_cfg.c \
 	tests/bgpd/test_bgp_cfg_headers_global_cfg.c \
+	tests/bgpd/test_bgp_cfg_headers_neighbor_cfg.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_cfg_headers.py
 
@@ -306,6 +307,8 @@ test_bgp_instance_cli_wraps_lifecycle = \
 	# end
 
 tests_bgpd_test_bgp_instance_cli_SOURCES = \
+	tests/bgpd/test_bgp_cli_probe.c \
+	tests/bgpd/test_bgp_cli_probe.h \
 	tests/bgpd/test_bgp_cli_process.c \
 	tests/bgpd/test_bgp_cli_process.h \
 	tests/bgpd/test_bgp_instance_cli.c \
@@ -369,6 +372,10 @@ tests_bgpd_test_bgp_cfg_stored_LDFLAGS = $(AM_LDFLAGS) \
 	$(test_bgp_cfg_stored_wraps_instance_timers) \
 	$(test_bgp_cfg_stored_wraps_instance_process) \
 	$(test_bgp_cfg_stored_wraps_instance_lifecycle) \
+	$(test_bgp_cfg_stored_wraps_neighbor_flags) \
+	$(test_bgp_cfg_stored_wraps_neighbor_transport) \
+	$(test_bgp_cfg_stored_wraps_neighbor_lifecycle) \
+	$(test_bgp_cfg_stored_wraps_neighbor_graceful) \
 	# end
 
 # the stand-ins of test_bgp_cfg_stored_instance_graceful.c
@@ -397,6 +404,22 @@ test_bgp_cfg_stored_wraps_instance_lifecycle = \
 	-Wl,--wrap=bgp_get_vty \
 	# end
 
+# the stand-ins of test_bgp_cfg_stored_neighbor_flags.c
+test_bgp_cfg_stored_wraps_neighbor_flags = \
+	# end
+
+# the stand-ins of test_bgp_cfg_stored_neighbor_transport.c
+test_bgp_cfg_stored_wraps_neighbor_transport = \
+	# end
+
+# the stand-ins of test_bgp_cfg_stored_neighbor_lifecycle.c
+test_bgp_cfg_stored_wraps_neighbor_lifecycle = \
+	# end
+
+# the stand-ins of test_bgp_cfg_stored_neighbor_graceful.c
+test_bgp_cfg_stored_wraps_neighbor_graceful = \
+	# end
+
 tests_bgpd_test_bgp_cfg_stored_SOURCES = \
 	tests/bgpd/test_bgp_cfg_stored.c \
 	tests/bgpd/test_bgp_cfg_stored.h \
@@ -404,6 +427,10 @@ tests_bgpd_test_bgp_cfg_stored_SOURCES = \
 	tests/bgpd/test_bgp_cfg_stored_instance_timers.c \
 	tests/bgpd/test_bgp_cfg_stored_instance_process.c \
 	tests/bgpd/test_bgp_cfg_stored_instance_lifecycle.c \
+	tests/bgpd/test_bgp_cfg_stored_neighbor_flags.c \
+	tests/bgpd/test_bgp_cfg_stored_neighbor_transport.c \
+	tests/bgpd/test_bgp_cfg_stored_neighbor_lifecycle.c \
+	tests/bgpd/test_bgp_cfg_stored_neighbor_graceful.c \
 	tests/bgpd/test_bgp_instance_cli_process.h \
 	tests/bgpd/test_bgp_instance_cli_lifecycle.h \
 	# end
@@ -413,6 +440,10 @@ EXTRA_DIST += \
 	tests/bgpd/test_bgp_cfg_stored_instance_timers.py \
 	tests/bgpd/test_bgp_cfg_stored_instance_process.py \
 	tests/bgpd/test_bgp_cfg_stored_instance_lifecycle.py \
+	tests/bgpd/test_bgp_cfg_stored_neighbor_flags.py \
+	tests/bgpd/test_bgp_cfg_stored_neighbor_transport.py \
+	tests/bgpd/test_bgp_cfg_stored_neighbor_lifecycle.py \
+	tests/bgpd/test_bgp_cfg_stored_neighbor_graceful.py \
 	# end
 
 if BGPD
@@ -422,6 +453,8 @@ tests_bgpd_test_bgp_instance_cfg_rules_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_instance_cfg_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_instance_cfg_rules_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_instance_cfg_rules_SOURCES = \
+	tests/bgpd/test_bgp_cfg_rules.c \
+	tests/bgpd/test_bgp_cfg_rules.h \
 	tests/bgpd/test_bgp_instance_cfg_rules.c \
 	tests/bgpd/test_bgp_instance_cfg_rules.h \
 	tests/bgpd/test_bgp_instance_cfg_rules_identity.c \
@@ -441,4 +474,97 @@ EXTRA_DIST += \
 	tests/bgpd/test_bgp_instance_cfg_rules_timers.py \
 	tests/bgpd/test_bgp_instance_cfg_rules_process.py \
 	tests/bgpd/test_bgp_instance_cfg_rules_lifecycle.py \
+	# end
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_neighbor_cli
+endif
+tests_bgpd_test_bgp_neighbor_cli_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_neighbor_cli_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_neighbor_cli_LDADD = $(BGP_TEST_LDADD)
+# The stand-ins of the neighbor probe: the generic frame's three
+# (test_bgp_cli_probe.c), the neighbor frame's (test_bgp_neighbor_cli.c),
+# then one list per group of case files, so that two groups never add a
+# line at the same place. A function is wrapped by one list only.
+tests_bgpd_test_bgp_neighbor_cli_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=event_cancel \
+	-Wl,--wrap=peer_clear_soft \
+	-Wl,--wrap=bgp_zebra_send_capabilities \
+	-Wl,--wrap=bgp_capability_send \
+	-Wl,--wrap=bgp_zebra_initiate_radv \
+	-Wl,--wrap=bgp_zebra_terminate_radv \
+	-Wl,--wrap=peer_notify_config_change \
+	-Wl,--wrap=peer_notify_unconfig \
+	-Wl,--wrap=bgp_session_reset \
+	-Wl,--wrap=bgp_notify_send \
+	-Wl,--wrap=bgp_notify_send_with_data \
+	-Wl,--wrap=_event_add_event \
+	$(test_bgp_neighbor_cli_wraps_flags) \
+	$(test_bgp_neighbor_cli_wraps_transport) \
+	$(test_bgp_neighbor_cli_wraps_lifecycle) \
+	$(test_bgp_neighbor_cli_wraps_graceful) \
+	# end
+
+# the stand-ins of test_bgp_neighbor_cli_flags.c
+test_bgp_neighbor_cli_wraps_flags = \
+	# end
+
+# the stand-ins of test_bgp_neighbor_cli_transport.c
+test_bgp_neighbor_cli_wraps_transport = \
+	# end
+
+# the stand-ins of test_bgp_neighbor_cli_lifecycle.c
+test_bgp_neighbor_cli_wraps_lifecycle = \
+	# end
+
+# the stand-ins of test_bgp_neighbor_cli_graceful.c
+test_bgp_neighbor_cli_wraps_graceful = \
+	# end
+
+tests_bgpd_test_bgp_neighbor_cli_SOURCES = \
+	tests/bgpd/test_bgp_cli_probe.c \
+	tests/bgpd/test_bgp_cli_probe.h \
+	tests/bgpd/test_bgp_cli_process.c \
+	tests/bgpd/test_bgp_cli_process.h \
+	tests/bgpd/test_bgp_neighbor_cli.c \
+	tests/bgpd/test_bgp_neighbor_cli.h \
+	tests/bgpd/test_bgp_neighbor_cli_flags.c \
+	tests/bgpd/test_bgp_neighbor_cli_flags.h \
+	tests/bgpd/test_bgp_neighbor_cli_transport.c \
+	tests/bgpd/test_bgp_neighbor_cli_transport.h \
+	tests/bgpd/test_bgp_neighbor_cli_lifecycle.c \
+	tests/bgpd/test_bgp_neighbor_cli_lifecycle.h \
+	tests/bgpd/test_bgp_neighbor_cli_graceful.c \
+	tests/bgpd/test_bgp_neighbor_cli_graceful.h \
+	# end
+EXTRA_DIST += \
+	tests/bgpd/test_bgp_neighbor_cli.py \
+	tests/bgpd/test_bgp_neighbor_cli_flags.py \
+	tests/bgpd/test_bgp_neighbor_cli_transport.py \
+	tests/bgpd/test_bgp_neighbor_cli_lifecycle.py \
+	tests/bgpd/test_bgp_neighbor_cli_graceful.py \
+	# end
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_neighbor_cfg_rules
+endif
+tests_bgpd_test_bgp_neighbor_cfg_rules_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_neighbor_cfg_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_neighbor_cfg_rules_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_neighbor_cfg_rules_SOURCES = \
+	tests/bgpd/test_bgp_cfg_rules.c \
+	tests/bgpd/test_bgp_cfg_rules.h \
+	tests/bgpd/test_bgp_neighbor_cfg_rules.c \
+	tests/bgpd/test_bgp_neighbor_cfg_rules.h \
+	tests/bgpd/test_bgp_neighbor_cfg_rules_flags.c \
+	tests/bgpd/test_bgp_neighbor_cfg_rules_transport.c \
+	tests/bgpd/test_bgp_neighbor_cfg_rules_lifecycle.c \
+	tests/bgpd/test_bgp_neighbor_cfg_rules_graceful.c \
+	# end
+EXTRA_DIST += \
+	tests/bgpd/test_bgp_neighbor_cfg_rules.py \
+	tests/bgpd/test_bgp_neighbor_cfg_rules_flags.py \
+	tests/bgpd/test_bgp_neighbor_cfg_rules_transport.py \
+	tests/bgpd/test_bgp_neighbor_cfg_rules_lifecycle.py \
+	tests/bgpd/test_bgp_neighbor_cfg_rules_graceful.py \
 	# end

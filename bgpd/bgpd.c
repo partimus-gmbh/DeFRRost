@@ -1196,6 +1196,32 @@ bool peer_af_flag_check(struct peer *peer, afi_t afi, safi_t safi,
 	return !!CHECK_FLAG(peer->af_flags[afi][safi], flag);
 }
 
+/* peer-group helpers for config-write */
+
+bool peergroup_flag_check(struct peer *peer, uint64_t flag)
+{
+	if (!peer_group_active(peer)) {
+		if (CHECK_FLAG(peer->flags_invert, flag))
+			return !CHECK_FLAG(peer->flags, flag);
+		else
+			return !!CHECK_FLAG(peer->flags, flag);
+	}
+
+	return !!CHECK_FLAG(peer->flags_override, flag);
+}
+
+bool peergroup_af_flag_check(struct peer *peer, afi_t afi, safi_t safi, uint64_t flag)
+{
+	if (!peer_group_active(peer)) {
+		if (CHECK_FLAG(peer->af_flags_invert[afi][safi], flag))
+			return !peer_af_flag_check(peer, afi, safi, flag);
+		else
+			return peer_af_flag_check(peer, afi, safi, flag);
+	}
+
+	return !!CHECK_FLAG(peer->af_flags_override[afi][safi], flag);
+}
+
 void peer_af_flag_inherit(struct peer *peer, afi_t afi, safi_t safi,
 			  uint64_t flag)
 {

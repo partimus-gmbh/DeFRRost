@@ -250,6 +250,10 @@ int main(int argc, char **argv)
 	cfg_stored_cases_instance_timers();
 	cfg_stored_cases_instance_process();
 	cfg_stored_cases_instance_lifecycle();
+	cfg_stored_cases_neighbor_flags();
+	cfg_stored_cases_neighbor_transport();
+	cfg_stored_cases_neighbor_lifecycle();
+	cfg_stored_cases_neighbor_graceful();
 
 	return failed;
 }
