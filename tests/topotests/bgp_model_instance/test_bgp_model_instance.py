@@ -643,6 +643,69 @@ def test_the_instance_wins_over_the_setting_of_all_instances(tgen, path, everyon
     assert shown() == [], state_lines(r1)
 
 
+def test_the_notation_of_as_numbers(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+
+    def shown():
+        return [text for text in state_lines(r1) if text.startswith("router bgp")]
+
+    assert shown() == ["router bgp 65002"]
+    # the value of the model, the AS as bgpd writes it, and the classic keyword
+    for value, number, keyword in (
+        ("dot", "65002", "dot"),
+        ("dot-plus", "0.65002", "dot+"),
+    ):
+        edit_ok(r1, "merge", BGP, {MODULE: {"as-notation": value}})
+        assert shown() == ["router bgp %s as-notation %s" % (number, keyword)]
+    edit_ok(r1, "delete", BGP + "/as-notation")
+    assert shown() == ["router bgp 65002"]
+
+
+@retry(retry_timeout=30)
+def wait_lines(router, lines):
+    got = state_lines(router)
+    missing = [line for line in lines if line not in got]
+    return "not shown: %s in %s" % (missing, got) if missing else None
+
+
+def test_saved_settings_are_there_after_a_restart(tgen):
+    "write memory keeps the BGP settings, a restart of the router applies them."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    data = {
+        "router-id": "10.9.9.9",
+        "best-path": {"compare-router-id": True},
+        "graceful-restart": {"restart-time": 77, "mode": "restarter"},
+        "confederation": {"identifier": 65100, "member-as": [65101, 65102]},
+        "neighbor-defaults": {"timers": {"keepalive": 10, "holdtime": 30}},
+        "all-instances": {"session-dscp": 40, "graceful-shutdown": True},
+    }
+    lines = [
+        "router bgp 65002",
+        "bgp router-id 10.9.9.9",
+        "bgp bestpath compare-routerid",
+        "bgp graceful-restart restart-time 77",
+        "bgp graceful-restart",
+        "bgp confederation identifier 65100",
+        "bgp confederation peers 65101 65102",
+        "timers bgp 10 30",
+        "bgp session-dscp 40",
+        "bgp graceful-shutdown",
+    ]
+    edit_ok(r1, "merge", BGP, {MODULE: data})
+    assert wait_lines(r1, lines) is None
+    assert "[OK]" in r1.vtysh_cmd("write memory")
+    r1.stop()
+    r1.start()
+    assert wait_backend(r1) is None
+    assert wait_local_as(r1, 65002) is None
+    assert wait_lines(r1, lines) is None
+    assert "router bgp" not in r1.vtysh_cmd("show running-config")
+
+
 def test_the_classic_mode_is_as_before(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
