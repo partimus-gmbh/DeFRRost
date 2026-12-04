@@ -126,6 +126,16 @@ ONOFF = [
         "bgp bestpath use-imported-attributes",
     ),
     ("best-path/compare-as-path-length", False, "bgp bestpath as-path ignore"),
+    (
+        "best-path/multipath/allow-ebgp-and-ibgp",
+        True,
+        "bgp bestpath peer-type multipath-relax",
+    ),
+    ("fast-external-failover", False, "no bgp fast-external-failover"),
+    ("graceful-restart/send-end-of-rib", False, "bgp graceful-restart disable-eor"),
+    ("use-underlay-next-hop-weight", True, "use-underlays-nexthop-weight"),
+    ("fast-convergence", True, "bgp fast-convergence"),
+    ("accept-martian-next-hop", True, "bgp allow-martian-nexthop"),
 ]
 
 

@@ -119,36 +119,62 @@ static enum asnotation_mode base_notation(const struct lyd_node *dnode)
 /* The base instance as it was (old) and as it is (new), either can be NULL. */
 /*
  * The on/off settings of an instance: the leaf (below the instance), the
- * value the leaf has when it is not written, the flag of the instance that
- * holds the state, whether the flag means the opposite of the leaf, and the
- * setters. A row is applied when the tree and the instance disagree, so the
+ * value the leaf has when it is not written, where the instance holds the
+ * state (a flag, or a reader for a field), whether that state means the
+ * opposite of the leaf, and the setters of the state (set makes the state
+ * true). A row is applied when the tree and the instance disagree, so the
  * instance is compared and not an earlier tree.
  */
 struct bgp_model_onoff {
 	const char *path;
 	bool dflt;
 	uint64_t flag;
+	bool (*has)(const struct bgp *bgp);
 	bool inverted;
 	enum bgp_cfg_result (*set)(struct bgp *bgp);
 	enum bgp_cfg_result (*unset)(struct bgp *bgp);
 };
 
+static bool has_fast_convergence(const struct bgp *bgp)
+{
+	return bgp->fast_convergence;
+}
+
+static bool has_allow_martian(const struct bgp *bgp)
+{
+	return bgp->allow_martian;
+}
+
 /* clang-format off */
 static const struct bgp_model_onoff bgp_model_onoffs[] = {
-	{ "best-path/compare-as-path-length", true, BGP_FLAG_ASPATH_IGNORE, true,
+	{ "best-path/compare-as-path-length", true, BGP_FLAG_ASPATH_IGNORE, NULL, true,
 	  bgp_instance_bestpath_aspath_ignore_set, bgp_instance_bestpath_aspath_ignore_unset },
-	{ "best-path/include-confederation-in-as-path-length", false, BGP_FLAG_ASPATH_CONFED, false,
+	{ "best-path/include-confederation-in-as-path-length", false, BGP_FLAG_ASPATH_CONFED, NULL, false,
 	  bgp_instance_bestpath_aspath_confed_set, bgp_instance_bestpath_aspath_confed_unset },
-	{ "best-path/compare-router-id", false, BGP_FLAG_COMPARE_ROUTER_ID, false,
+	{ "best-path/compare-router-id", false, BGP_FLAG_COMPARE_ROUTER_ID, NULL, false,
 	  bgp_instance_bestpath_compare_router_id_set,
 	  bgp_instance_bestpath_compare_router_id_unset },
-	{ "best-path/use-imported-attributes", false, BGP_FLAG_BESTPATH_USE_IMPORTED_ATTRS, false,
+	{ "best-path/use-imported-attributes", false, BGP_FLAG_BESTPATH_USE_IMPORTED_ATTRS, NULL, false,
 	  bgp_instance_bestpath_use_imported_attrs_set,
 	  bgp_instance_bestpath_use_imported_attrs_unset },
-	{ "best-path/compare-aigp", false, BGP_FLAG_COMPARE_AIGP, false,
+	{ "best-path/compare-aigp", false, BGP_FLAG_COMPARE_AIGP, NULL, false,
 	  bgp_instance_bestpath_aigp_set, bgp_instance_bestpath_aigp_unset },
-	{ "best-path/med/always-compare", false, BGP_FLAG_ALWAYS_COMPARE_MED, false,
+	{ "best-path/med/always-compare", false, BGP_FLAG_ALWAYS_COMPARE_MED, NULL, false,
 	  bgp_instance_always_compare_med_set, bgp_instance_always_compare_med_unset },
+	{ "best-path/multipath/allow-ebgp-and-ibgp", false, BGP_FLAG_PEERTYPE_MULTIPATH_RELAX, NULL,
+	  false, bgp_instance_bestpath_peer_type_multipath_relax_set,
+	  bgp_instance_bestpath_peer_type_multipath_relax_unset },
+	{ "fast-external-failover", true, BGP_FLAG_NO_FAST_EXT_FAILOVER, NULL, true,
+	  bgp_instance_fast_external_failover_unset, bgp_instance_fast_external_failover_set },
+	{ "graceful-restart/send-end-of-rib", true, BGP_FLAG_GR_DISABLE_EOR, NULL, true,
+	  bgp_instance_gr_disable_eor_set, bgp_instance_gr_disable_eor_unset },
+	{ "use-underlay-next-hop-weight", false, BGP_FLAG_USE_RECURSIVE_WEIGHT, NULL, false,
+	  bgp_instance_use_underlays_nexthop_weight_set,
+	  bgp_instance_use_underlays_nexthop_weight_unset },
+	{ "fast-convergence", false, 0, has_fast_convergence, false,
+	  bgp_instance_fast_convergence_set, bgp_instance_fast_convergence_unset },
+	{ "accept-martian-next-hop", false, 0, has_allow_martian, false,
+	  bgp_instance_allow_martian_nexthop_set, bgp_instance_allow_martian_nexthop_unset },
 };
 /* clang-format on */
 
@@ -165,7 +191,7 @@ static void bgp_model_onoffs_apply(struct bgp *bgp, const struct lyd_node *inst)
 							  : row->dflt;
 		if (row->inverted)
 			want = !want;
-		has = !!CHECK_FLAG(bgp->flags, row->flag);
+		has = row->has ? row->has(bgp) : !!CHECK_FLAG(bgp->flags, row->flag);
 		if (want == has)
 			continue;
 		ret = want ? row->set(bgp) : row->unset(bgp);
