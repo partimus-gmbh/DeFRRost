@@ -15,9 +15,9 @@ The tests pin today's behaviour, the odd parts included, so that a change
 of the code behind the commands shows here. Each table is a list of steps
 (context, command): the command is given in a session of its own after
 the lines of the context. What is due is not written here. It is the
-recorded table of the same name under vty_rows/, taken from the code
-before the commands were touched (pytest option --vty-record) and never
-written by a comparing run.
+recorded table of the same name under vty_rows/ (pytest option
+--vty-record), never written by a comparing run. A changed answer shows as
+a difference to the recorded table.
 
 A row does not see what the configuration does not print: which
 route-map entries wait for an AS path list that is not there, and what a
