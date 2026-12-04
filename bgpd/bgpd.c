@@ -80,6 +80,7 @@
 #include "bgpd/bgp_ls_ted.h"
 #include "bgpd/bgp_model.h"
 
+#include "bgpd/bgp_session_hold.h"
 DEFINE_MTYPE_STATIC(BGPD, PEER_TX_SHUTDOWN_MSG, "Peer shutdown message (TX)");
 DEFINE_MTYPE_STATIC(BGPD, PEER_AF_RX_DISABLED, "Peer address family receive disable");
 DEFINE_QOBJ_TYPE(bgp_master);
@@ -174,6 +175,9 @@ static int bgp_check_main_socket(bool create, struct bgp *bgp)
 void bgp_session_reset(struct peer *peer)
 {
 	if (peer->doppelganger && (peer->doppelganger->connection->status != Deleted) &&
+	if (bgp_session_record(peer, BGP_SESSION_RESET, PEER_DOWN_NONE))
+		return;
+
 	    !peer_is_config_node(peer->doppelganger))
 		peer_delete(peer->doppelganger);
 
@@ -192,6 +196,10 @@ void bgp_session_reset_safe(struct peer *peer, struct listnode **nnode)
 	struct peer *npeer;
 
 	n = (nnode) ? *nnode : NULL;
+	/* held: the doppelganger stays until the release, nnode stays valid */
+	if (bgp_session_record(peer, BGP_SESSION_RESET, PEER_DOWN_NONE))
+		return;
+
 	npeer = (n) ? listgetdata(n) : NULL;
 
 	if (peer->doppelganger && (peer->doppelganger->connection->status != Deleted) &&
@@ -1506,6 +1514,8 @@ static void peer_free(struct peer *peer)
 
 	assert(connection->status == Deleted);
 
+	/* the release of a hold took its plan */
+	assert(!peer->session_plan);
 	peer_af_rx_disable_end_all(peer);
 
 	QOBJ_UNREG(peer);
@@ -3755,7 +3765,8 @@ int peer_group_remote_as(struct bgp *bgp, const char *group_name, as_t *as,
 			 * NOTE: the connection is triggered upon start
 			 * timer expiry.
 			 */
-			if (!BGP_PEER_START_SUPPRESSED(peer))
+			if (!BGP_PEER_START_SUPPRESSED(peer) &&
+			    !bgp_session_record(peer, BGP_SESSION_START, PEER_DOWN_NONE))
 				BGP_EVENT_ADD(peer->connection, BGP_Start);
 		}
 	}
@@ -3771,6 +3782,9 @@ bool peer_notify_config_change(struct peer_connection *connection)
 	}
 
 	return false;
+		/* held: the session is told at the release */
+		if (bgp_session_record(connection->peer, BGP_SESSION_RESET, PEER_DOWN_NONE))
+			return true;
 }
 
 void peer_notify_unconfig(struct peer_connection *connection)
@@ -5984,6 +5998,16 @@ static void peer_flag_modify_action(struct peer *peer, uint64_t flag)
 	else if (flag == PEER_FLAG_PASSIVE)
 		peer_set_last_reset(peer, PEER_DOWN_PASSIVE_CHANGE);
 	else if (flag == PEER_FLAG_DISABLE_CONNECTED_CHECK)
+/* The text of the admin shutdown of peer: its own, else its group's, else NULL. */
+static const char *peer_shutdown_text(const struct peer *peer)
+{
+	if (peer->tx_shutdown_message)
+		return peer->tx_shutdown_message;
+	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP) && peer->group)
+		return peer->group->conf->tx_shutdown_message;
+	return NULL;
+}
+
 		peer_set_last_reset(peer, PEER_DOWN_MULTIHOP_CHANGE);
 
 	if (flag == PEER_FLAG_SHUTDOWN) {
@@ -6012,6 +6036,10 @@ static void peer_flag_modify_action(struct peer *peer, uint64_t flag)
 						      ->tx_shutdown_message;
 				msglen = msg ? strlen(msg) : 0;
 				if (msglen > BGP_ADMIN_SHUTDOWN_MSG_LEN)
+			/* held: one Cease with this text at the release */
+			if (bgp_session_record_shutdown(peer, peer_shutdown_text(peer), true))
+				return;
+
 					msglen = BGP_ADMIN_SHUTDOWN_MSG_LEN;
 
 				if (msglen) {
@@ -6043,6 +6071,8 @@ static void peer_flag_modify_action(struct peer *peer, uint64_t flag)
 		bgp_session_reset(peer);
 }
 
+			if (bgp_session_record(peer, BGP_SESSION_START, PEER_DOWN_NONE))
+				return;
 /* Enable global administrative shutdown of all peers of BGP instance */
 void bgp_shutdown_enable(struct bgp *bgp, const char *msg, bool send_notify)
 {
@@ -6076,6 +6106,10 @@ void bgp_shutdown_enable(struct bgp *bgp, const char *msg, bool send_notify)
 		 * the BGP notification should not be sent out in order to
 		 * preserve BGP Graceful Restart state on the receiver.
 		 */
+		/* held: one Cease with msg, or a silent stop, at the release */
+		if (bgp_session_record_shutdown(peer, msg, send_notify))
+			continue;
+
 		if (send_notify && BGP_IS_VALID_STATE_FOR_NOTIF(peer->connection->status)) {
 			if (msg) {
 				size_t datalen = strlen(msg);
@@ -7479,7 +7513,9 @@ int peer_timers_connect_set(struct peer *peer, uint32_t connect)
 
 	/* Skip peer-group mechanics for regular peers. */
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		if (!peer_established(peer->connection)) {
+		/* held: the restart is a start at the release */
+		if (!peer_established(peer->connection) &&
+		    !bgp_session_record(peer, BGP_SESSION_START, PEER_DOWN_NONE)) {
 			if (peer_active(peer->connection) == BGP_PEER_ACTIVE)
 				BGP_EVENT_ADD(peer->connection, BGP_Stop);
 			BGP_EVENT_ADD(peer->connection, BGP_Start);
@@ -7500,7 +7536,8 @@ int peer_timers_connect_set(struct peer *peer, uint32_t connect)
 		member->connect = connect;
 		member->v_connect = connect;
 
-		if (!peer_established(member->connection)) {
+		if (!peer_established(member->connection) &&
+		    !bgp_session_record(member, BGP_SESSION_START, PEER_DOWN_NONE)) {
 			if (peer_active(member->connection) == BGP_PEER_ACTIVE)
 				BGP_EVENT_ADD(member->connection, BGP_Stop);
 			BGP_EVENT_ADD(member->connection, BGP_Start);
@@ -7530,7 +7567,9 @@ int peer_timers_connect_unset(struct peer *peer)
 
 	/* Skip peer-group mechanics for regular peers. */
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		if (!peer_established(peer->connection)) {
+		/* held: the restart is a start at the release */
+		if (!peer_established(peer->connection) &&
+		    !bgp_session_record(peer, BGP_SESSION_START, PEER_DOWN_NONE)) {
 			if (peer_active(peer->connection) == BGP_PEER_ACTIVE)
 				BGP_EVENT_ADD(peer->connection, BGP_Stop);
 			BGP_EVENT_ADD(peer->connection, BGP_Start);
@@ -7551,7 +7590,8 @@ int peer_timers_connect_unset(struct peer *peer)
 		member->connect = 0;
 		member->v_connect = peer_cfg_connect_retry(member);
 
-		if (!peer_established(member->connection)) {
+		if (!peer_established(member->connection) &&
+		    !bgp_session_record(member, BGP_SESSION_START, PEER_DOWN_NONE)) {
 			if (peer_active(member->connection) == BGP_PEER_ACTIVE)
 				BGP_EVENT_ADD(member->connection, BGP_Stop);
 			BGP_EVENT_ADD(member->connection, BGP_Start);
@@ -8055,7 +8095,8 @@ int peer_local_as_unset(struct peer *peer)
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
 		peer_set_last_reset(peer, PEER_DOWN_LOCAL_AS_CHANGE);
 		/* Send notification or stop peer depending on state. */
-		if (!peer_notify_config_change(peer->connection))
+		if (!peer_notify_config_change(peer->connection) &&
+		    !bgp_session_record(peer, BGP_SESSION_RESET, PEER_DOWN_NONE))
 			BGP_EVENT_ADD(peer->connection, BGP_Stop);
 
 		if (peer->bfd_config)

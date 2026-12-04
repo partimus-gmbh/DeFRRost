@@ -609,3 +609,28 @@ EXTRA_DIST += \
 	tests/bgpd/test_bgp_neighbor_cfg_rules_lifecycle.py \
 	tests/bgpd/test_bgp_neighbor_cfg_rules_graceful.py \
 	# end
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_session_hold
+endif
+tests_bgpd_test_bgp_session_hold_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_session_hold_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_session_hold_LDADD = $(BGP_TEST_LDADD)
+# The generic frame's three stand-ins (test_bgp_cli_probe.c), then the
+# program's: the NOTIFICATION and the events of bgp_event()
+tests_bgpd_test_bgp_session_hold_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=event_cancel \
+	-Wl,--wrap=peer_clear_soft \
+	-Wl,--wrap=bgp_zebra_send_capabilities \
+	-Wl,--wrap=bgp_notify_send \
+	-Wl,--wrap=bgp_notify_send_with_data \
+	-Wl,--wrap=_event_add_event \
+	# end
+tests_bgpd_test_bgp_session_hold_SOURCES = \
+	tests/bgpd/test_bgp_cli_probe.c \
+	tests/bgpd/test_bgp_cli_probe.h \
+	tests/bgpd/test_bgp_cli_process.c \
+	tests/bgpd/test_bgp_cli_process.h \
+	tests/bgpd/test_bgp_session_hold.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_session_hold.py

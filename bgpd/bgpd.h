@@ -1670,6 +1670,8 @@ extern void bgp_peer_connection_buffers_free(struct peer_connection *connection)
 struct peer {
 	/* BGP structure.  */
 	struct bgp *bgp;
+struct bgp_session_plan;
+
 
 	/* reference count, primarily to allow bgp_process'ing of route_node's
 	 * to be done after a struct peer is deleted.
@@ -1721,6 +1723,9 @@ struct peer {
 	uint16_t table_dump_index;
 
 	/* Peer information */
+	/* The session action recorded while held (bgp_session_hold.h), else NULL. */
+	struct bgp_session_plan *session_plan;
+
 
 	/*
 	 * We will have 2 `struct peer_connection` data structures
