@@ -34,6 +34,7 @@ from lib.md_cli import md_ok, terminal
 from lib.mgmt_edit import datastore, edit_ok, vtysh_ok
 from lib.topogen import Topogen
 from lib.topolog import logger
+from lib.topotest import write_daemon_file
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd, pytest.mark.staticd]
 
@@ -195,16 +196,6 @@ def restart(tgen):
     expect(check_text_config, r1)
 
 
-def write_file(node, path, content):
-    "Write a file the daemons can read: mgmtd runs as frr."
-    fname = topotest.get_file(content)
-    try:
-        node.cmd_raises("cp %s %s" % (fname, path))
-        node.cmd_raises("chown frr:frr %s && chmod 0644 %s" % (path, path))
-    finally:
-        os.unlink(fname)
-
-
 def text_part(node):
     "The text part of the saved frr.conf."
     saved = node.cmd_raises("cat " + CONF)
@@ -346,20 +337,20 @@ def test_replace_divider_kept(tgen):
             (invalid, RELOAD + " --reload "),
         ):
             r1.cmd("rm -f %s.yang-rejected" % path)
-            write_file(r1, path, text + "\n" + replace + "\n" + section)
+            write_daemon_file(r1, path, text + "\n" + replace + "\n" + section)
             status, out, err = r1.net.cmd_status(loader + path, warn=False)
             assert status != 0, "%s of an invalid section succeeded" % loader
             kept = r1.cmd_raises("cat %s.yang-rejected" % path)
             assert kept == replace + "\n" + section, (loader, kept)
             assert {MODULE: services(r1)} == EXPECTED
 
-        write_file(r1, path, text + "\n" + replace + "\n{}\n")
+        write_daemon_file(r1, path, text + "\n" + replace + "\n{}\n")
         status, out = vtysh_status(r1, "-m -f " + path)
         assert status == 0, out
         assert replace in out.splitlines(), (
             "vtysh -m dropped the replace divider:\n" + out
         )
-        write_file(r1, marked, out)
+        write_daemon_file(r1, marked, out)
         status, out = vtysh_status(r1, "-f " + marked)
         vtysh_ok(r1, "vtysh -f", status, out)
         assert services(r1) == {}, "the marked file merged instead of replacing"
@@ -388,7 +379,7 @@ def test_dry_run(tgen):
     ]
     for content, ok in cases:
         path = "/tmp/dry-run.conf"
-        write_file(r1, path, content)
+        write_daemon_file(r1, path, content)
         status, out = vtysh_status(r1, "-C -f " + path)
         if ok:
             assert status == 0, out
@@ -396,18 +387,6 @@ def test_dry_run(tgen):
             assert status != 0, content + out
             assert "The YANG section is not one JSON object" in out, out
     assert {MODULE: services(r1)} == EXPECTED
-
-
-def write_bytes(node, path, data):
-    "Write bytes to a file in node, as they are."
-    fname = topotest.get_file("")
-    try:
-        with open(fname, "wb") as fh:
-            fh.write(data)
-        node.cmd_raises("cp %s %s" % (fname, path))
-        node.cmd_raises("chown frr:frr %s && chmod 0644 %s" % (path, path))
-    finally:
-        os.unlink(fname)
 
 
 # Sections no loader may take: whitespace and a NUL byte before a valid
@@ -422,7 +401,7 @@ BAD_BYTES = [
 def same_bytes(node, cmd, section):
     "The bytes cmd prints are those of section."
     node.cmd_raises("rm -f /tmp/section.bin")
-    write_bytes(node, "/tmp/section.bin", section)
+    write_daemon_file(node, "/tmp/section.bin", section)
     return "same" in node.cmd("%s | cmp - /tmp/section.bin && echo same" % cmd)
 
 
@@ -436,7 +415,9 @@ def test_section_bytes(tgen):
     path = "/tmp/bytes.conf"
     after = "sed -n '/^yang-config json/,$p' %s | tail -n +2"
     for section in BAD_BYTES:
-        write_bytes(r1, path, text + b"\n" + REPLACE_DIVIDER.encode() + b"\n" + section)
+        write_daemon_file(
+            r1, path, text + b"\n" + REPLACE_DIVIDER.encode() + b"\n" + section
+        )
         status, out = vtysh_status(r1, "-C -f " + path)
         assert status != 0, (section, out)
         assert "The YANG section is not one JSON object" in out, out
@@ -474,7 +455,7 @@ def refused_section(tgen, section, message):
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     r1.cmd("rm -f " + REJECTED)
-    write_file(r1, CONF, with_section(text, section))
+    write_daemon_file(r1, CONF, with_section(text, section))
 
     restart(tgen)
     assert services(r1) == {}
@@ -492,7 +473,7 @@ def refused_section(tgen, section, message):
     # Saving now writes the empty section, the refused one stays aside.
     assert "[OK]" in r1.vtysh_cmd("write memory")
     assert r1.cmd_raises("cat " + REJECTED) == kept
-    write_file(r1, CONF, with_section(text, EXPECTED))
+    write_daemon_file(r1, CONF, with_section(text, EXPECTED))
     r1.cmd("rm -f " + REJECTED)
 
 
@@ -543,7 +524,7 @@ def test_file_without_section(tgen):
     r1 = tgen.gears["r1"]
     path = "/tmp/text-only.conf"
     for content in (text_part(r1), with_section(text_part(r1), "{}\n")):
-        write_file(r1, path, content)
+        write_daemon_file(r1, path, content)
         status, out = vtysh_status(r1, "-f " + path)
         vtysh_ok(r1, "vtysh -f", status, out)
         assert {MODULE: services(r1)} == EXPECTED
@@ -578,7 +559,7 @@ def test_file_load_batch_refused(tgen):
         )
 
     def load(name, content):
-        write_file(r1, path, content)
+        write_daemon_file(r1, path, content)
         status, out, err = r1.net.cmd_status(vtysh + "-f " + path, warn=False)
         logger.info("%s: %d\n%s%s", name, status, out, err)
         return status, out + err
@@ -636,14 +617,14 @@ def test_file_load_merges(tgen):
     path = "/tmp/t20.conf"
     try:
         for section in (T20, {}):
-            write_file(r1, path, with_section(text, section))
+            write_daemon_file(r1, path, with_section(text, section))
             status, out = vtysh_status(r1, "-f " + path)
             vtysh_ok(r1, "vtysh -f", status, out)
             assert l3vpns(r1) == ["T10", "T20"], services(r1)
             assert cli_engines(r1) == ["legacy-cli", "md-cli"]
             assert services(r1, "candidate") == services(r1)
 
-        write_file(r1, path, with_section(text, T20))
+        write_daemon_file(r1, path, with_section(text, T20))
         r1.cmd_raises("%s --reload %s" % (RELOAD, path))
         assert {MODULE: services(r1)} == T20
         assert cli_engines(r1) == []
@@ -652,7 +633,7 @@ def test_file_load_merges(tgen):
         assert {MODULE: services(r1)} == T20
         assert cli_engines(r1) == []
     finally:
-        write_file(r1, CONF, with_section(text, EXPECTED))
+        write_daemon_file(r1, CONF, with_section(text, EXPECTED))
         restart(tgen)
     assert {MODULE: services(r1)} == EXPECTED
     assert cli_engines(r1) == []
@@ -670,8 +651,8 @@ def test_file_load_refused_with_global_edits(tgen):
     same = copy(EXPECTED)
     same[MODULE]["l3vpn"][0]["vrf"] = "from-file"
     files = ["/tmp/same.conf", "/tmp/t20.conf"]
-    write_file(r1, files[0], with_section(text, same))
-    write_file(r1, files[1], with_section(text, T20))
+    write_daemon_file(r1, files[0], with_section(text, same))
+    write_daemon_file(r1, files[1], with_section(text, T20))
     t10 = copy(EXPECTED)
     t10[MODULE]["l3vpn"][0]["vrf"] = "pending"
     t31 = copy(EXPECTED)
@@ -723,7 +704,7 @@ def test_file_load_refused_with_explicit_default(tgen):
     route = "198.51.100.120/32"
     path = "/tmp/default.conf"
     section = json.dumps(T20, indent=2) + "\n"
-    write_file(
+    write_daemon_file(
         r1,
         path,
         with_section(text_part(r1) + "\nip route %s blackhole" % route, section),
@@ -775,7 +756,7 @@ def test_section_in_chunks(tgen):
     content = with_section(text_part(r1), data)
     assert len(content) > 3 * 3000
     path = "/tmp/big.conf"
-    write_file(r1, path, content)
+    write_daemon_file(r1, path, content)
     status, out = vtysh_status(r1, "-f " + path)
     vtysh_ok(r1, "vtysh -f", status, out)
     assert {MODULE: services(r1)} == data
@@ -841,7 +822,7 @@ def test_section_delivery_lost(tgen):
     path = "/tmp/lost.conf"
     section = json.dumps(big_services(100), indent=2) + "\n"
     assert len(section) > 2 * 3000
-    write_file(r1, path, with_section("!", section))
+    write_daemon_file(r1, path, with_section("!", section))
     script = topotest.get_file(FAKE_MGMTD)
     try:
         for mode in ("chunk", "load"):
@@ -948,7 +929,7 @@ def test_section_load_not_retried(tgen):
     section = json.dumps(big_services(100), indent=2) + "\n"
     chunks = (len(section.encode()) + 2999) // 3000
     assert chunks > 2
-    write_file(r1, path, "!\n" + REPLACE_DIVIDER + "\n" + section)
+    write_daemon_file(r1, path, "!\n" + REPLACE_DIVIDER + "\n" + section)
     script = topotest.get_file(RELAY_MGMTD)
     r1.cmd("rm -rf %s %s.yang-rejected; mkdir -p %s" % (sockdir, path, sockdir))
     try:
@@ -1124,8 +1105,8 @@ def read_error_parts(text, where):
 
 def put_parts(node, a, b):
     "The parts in /tmp/part-a and /tmp/part-b of node."
-    write_file(node, "/tmp/part-a", a)
-    write_file(node, "/tmp/part-b", b)
+    write_daemon_file(node, "/tmp/part-a", a)
+    write_daemon_file(node, "/tmp/part-b", b)
 
 
 # what a reader says about a read error, by the place of the error
@@ -1169,7 +1150,7 @@ def test_section_read_error(tgen):
     )
     try:
         r1.cmd_raises("mkdir -p %s" % wrapdir)
-        write_file(r1, wrapdir + "/vtysh", wrapper)
+        write_daemon_file(r1, wrapdir + "/vtysh", wrapper)
         r1.cmd_raises("chmod 0755 %s/vtysh" % wrapdir)
 
         def reload(where):
@@ -1188,7 +1169,7 @@ def test_section_read_error(tgen):
         for where in ("text", "divider", "object"):
             a, b = read_error_parts(text, where)
             put_parts(r1, a, b)
-            write_file(r1, path, a + b)
+            write_daemon_file(r1, path, a + b)
             if where == "text":
                 reload(where)
             for args in ("-C -f {}", "-m -f {}", "--no-fork -f {}"):
@@ -1245,7 +1226,7 @@ def test_mgmtd_own_file_read_error(tgen):
     script = topotest.get_file(INJECT)
     log = os.path.join(r1.gearlogdir, "mgmtd.log")
     try:
-        write_file(r1, CONF, text + "\n")
+        write_daemon_file(r1, CONF, text + "\n")
         a, b = read_error_parts("!", "object")
         put_parts(r1, a, b)
         r1.cmd_raises(
@@ -1267,7 +1248,7 @@ def test_mgmtd_own_file_read_error(tgen):
             "rm -f %s %s.yang-rejected /tmp/part-a /tmp/part-b"
             % (MGMTD_CONF, MGMTD_CONF)
         )
-        write_file(r1, CONF, with_section(text, EXPECTED))
+        write_daemon_file(r1, CONF, with_section(text, EXPECTED))
     restart(tgen)
     assert {MODULE: services(r1)} == EXPECTED
 
@@ -1320,7 +1301,7 @@ def test_section_control_bytes(tgen):
     load = "/tmp/control.json"
     try:
         for byte in CONTROL_BYTES:
-            write_file(r1, path, text + "\n" + REPLACE_DIVIDER + "\n" + byte)
+            write_daemon_file(r1, path, text + "\n" + REPLACE_DIVIDER + "\n" + byte)
             status, out = vtysh_status(r1, "-C -f " + path)
             assert status != 0, (repr(byte), out)
             for cmd in ("vtysh -f " + path, RELOAD + " --reload " + path):
@@ -1332,7 +1313,7 @@ def test_section_control_bytes(tgen):
                     cmd,
                     repr(byte),
                 )
-            write_file(r1, load, byte)
+            write_daemon_file(r1, load, byte)
             status, out = vtysh_status(
                 r1,
                 "-c '/!md-cli' -c 'edit-config exclusive' -c 'load replace %s'"
@@ -1342,7 +1323,9 @@ def test_section_control_bytes(tgen):
             assert {MODULE: services(r1)} == EXPECTED, repr(byte)
 
         # mgmtd's own file: refused and kept aside at the start
-        write_file(r1, MGMTD_CONF, "!\n" + REPLACE_DIVIDER + "\n" + CONTROL_BYTES[0])
+        write_daemon_file(
+            r1, MGMTD_CONF, "!\n" + REPLACE_DIVIDER + "\n" + CONTROL_BYTES[0]
+        )
         r1.cmd("rm -f %s.yang-rejected" % MGMTD_CONF)
         restart(tgen)
         kept = r1.cmd("cat %s.yang-rejected" % MGMTD_CONF)
@@ -1371,7 +1354,9 @@ def test_frr_reload_c_locale(tgen):
     section = json.dumps(data, indent=2, ensure_ascii=False).encode() + b"\n"
     assert b"caf\xc3\xa9" in section
     try:
-        write_bytes(r1, path, text + b"\n" + REPLACE_DIVIDER.encode() + b"\n" + section)
+        write_daemon_file(
+            r1, path, text + b"\n" + REPLACE_DIVIDER.encode() + b"\n" + section
+        )
         status, out, err = r1.net.cmd_status(reload, warn=False)
         assert status == 0, out + err
         value = datastore(r1, "running", TEST_ROOT)
@@ -1380,7 +1365,9 @@ def test_frr_reload_c_locale(tgen):
 
         bad = section.replace(b'"T10"', b'"T10\xff"')
         assert bad != section
-        write_bytes(r1, path, text + b"\n" + REPLACE_DIVIDER.encode() + b"\n" + bad)
+        write_daemon_file(
+            r1, path, text + b"\n" + REPLACE_DIVIDER.encode() + b"\n" + bad
+        )
         r1.cmd("rm -f %s.yang-rejected" % path)
         status, out, err = r1.net.cmd_status(reload, warn=False)
         assert status != 0, out + err
@@ -1440,7 +1427,7 @@ def test_frr_reload_c_locale_text(tgen):
         return r1.vtysh_cmd("show running-config").splitlines()
 
     def reload(what, content):
-        write_bytes(r1, path, content.encode())
+        write_daemon_file(r1, path, content.encode())
         status, out, err = r1.net.cmd_status(
             "%s%s --reload %s" % (env, RELOAD, path), warn=False
         )
@@ -1452,8 +1439,8 @@ def test_frr_reload_c_locale_text(tgen):
         # the whole output of --test-reset: the lines to add, then the
         # section behind the divider that asks for replacement
         now = r1.vtysh_cmd("show running-config no-header")
-        write_bytes(r1, "/tmp/locale-running.conf", now.encode())
-        write_bytes(r1, path, (more + "\n" + DIVIDER + "\n" + section).encode())
+        write_daemon_file(r1, "/tmp/locale-running.conf", now.encode())
+        write_daemon_file(r1, path, (more + "\n" + DIVIDER + "\n" + section).encode())
         status = r1.cmd(
             "%s%s --test-reset --input /tmp/locale-running.conf --test %s"
             " > /tmp/locale-reset.out 2> /tmp/locale-reset.err; echo $?"
@@ -1494,7 +1481,7 @@ def test_frr_reload_c_locale_text(tgen):
             problems.append("vtysh -c: status %d\n%s%s" % (status, out, err))
 
         # frr-reload reads vtysh.conf, here with a comment that is not ASCII
-        write_bytes(r1, vtysh_conf, (saved + "! caf\u00e9\n").encode())
+        write_daemon_file(r1, vtysh_conf, (saved + "! caf\u00e9\n").encode())
         status, out, err = r1.net.cmd_status(
             "%s%s --test %s" % (env, RELOAD, path), warn=False
         )
@@ -1504,14 +1491,14 @@ def test_frr_reload_c_locale_text(tgen):
         assert not problems, "\n".join(problems)
     finally:
         os.unlink(script)
-        write_bytes(r1, vtysh_conf, saved.encode())
+        write_daemon_file(r1, vtysh_conf, saved.encode())
         r1.cmd(
             "rm -f %s %s.yang-rejected /tmp/locale-* /tmp/section.bin" % (path, path)
         )
         r1.vtysh_cmd("configure terminal\ninterface lo\nno description")
         left = ["no " + line for line in (plist, rmap) if line in running()]
         if left:
-            write_bytes(r1, path, ("\n".join(left) + "\n").encode())
+            write_daemon_file(r1, path, ("\n".join(left) + "\n").encode())
             r1.cmd("vtysh -f %s; rm -f %s" % (path, path))
         if {MODULE: services(r1)} != EXPECTED:
             configure(r1, EXPECTED)
@@ -1687,7 +1674,7 @@ def bindir(node, path, script):
     "A --bindir for frr-reload: script as its vtysh, VTYSH the real one."
     vtysh = node.cmd_raises("command -v vtysh").strip()
     node.cmd_raises("mkdir -p %s" % path)
-    write_file(node, path + "/vtysh", script.replace("VTYSH", repr(vtysh)))
+    write_daemon_file(node, path + "/vtysh", script.replace("VTYSH", repr(vtysh)))
     node.cmd_raises("chmod 0755 %s/vtysh" % path)
 
 
@@ -1702,7 +1689,7 @@ def test_frr_reload_marker_rejects_early(tgen):
     path = "/tmp/big-running.conf"
     try:
         bindir(r1, wrapdir, BIG_RUNNING)
-        write_file(r1, path, with_section(text_part(r1), EXPECTED))
+        write_daemon_file(r1, path, with_section(text_part(r1), EXPECTED))
         for mode in ("--test", "--test --test-reset", "--reload"):
             # 124 is the timeout: the reload waited for show running-config
             status, out, err = r1.net.cmd_status(
@@ -1752,16 +1739,16 @@ def test_frr_reload_running_not_utf8(tgen):
     problems = []
     try:
         bindir(r1, wrapdir, LATIN1_RUNNING)
-        write_file(r1, path, with_section(text_part(r1), EXPECTED))
+        write_daemon_file(r1, path, with_section(text_part(r1), EXPECTED))
         # the fixture: both lines are in what frr-reload reads
-        write_bytes(r1, "/tmp/latin1.pattern", b"caf\xe9\n")
+        write_daemon_file(r1, "/tmp/latin1.pattern", b"caf\xe9\n")
         count = r1.cmd(
             "%s/vtysh -c 'show running-config no-header'"
             " | LC_ALL=C grep -a -c -F -f /tmp/latin1.pattern" % wrapdir
         ).strip()
         assert count == "2", count
 
-        write_bytes(r1, "/tmp/latin1.pattern", plist)
+        write_daemon_file(r1, "/tmp/latin1.pattern", plist)
         for env in ("", "LC_ALL=C PYTHONUTF8=0 "):
             status = r1.cmd(
                 "%s%s --test --bindir %s %s > /tmp/latin1.out 2> /tmp/latin1.err;"
@@ -1798,7 +1785,7 @@ def test_frr_reload_section_equal_to_running(tgen):
     route = "198.51.100.121/32"
     path = "/tmp/equal.conf"
     section = json.dumps(EXPECTED, indent=2) + "\n"
-    write_file(
+    write_daemon_file(
         r1,
         path,
         with_section(text_part(r1) + "\nip route %s blackhole" % route, section),
@@ -1830,7 +1817,7 @@ def test_frr_reload_section_equal_to_running(tgen):
         r1.cmd("rm -f %s.yang-rejected" % path)
         dup = section.replace('"vni": 100', '"vni": "invalid", "vni": 100')
         assert dup != section
-        write_file(r1, path, with_section(text_part(r1), dup))
+        write_daemon_file(r1, path, with_section(text_part(r1), dup))
         status, out, err = r1.net.cmd_status(RELOAD + " --reload " + path, warn=False)
         assert status != 0, out + err
         kept = r1.cmd_raises("cat %s.yang-rejected" % path)
@@ -1881,7 +1868,7 @@ def test_frr_reload_bad_section(tgen):
             r1.cmd("rm -f %s.yang-rejected /var/run/frr/reload-yang-*" % path)
             r1.vtysh_cmd("configure terminal\nno ip route %s blackhole" % route)
             content = with_section(text + "\nip route %s blackhole" % route, bad)
-            write_file(r1, path, content)
+            write_daemon_file(r1, path, content)
             status, out, err = r1.net.cmd_status(
                 "%s --reload %s" % (RELOAD, path), warn=False
             )
@@ -1899,7 +1886,7 @@ def test_frr_reload_bad_section(tgen):
         )
         assert bgp != text
         r1.cmd("rm -f %s.yang-rejected" % path)
-        write_file(r1, path, with_section(bgp, BAD_SECTIONS[-1]))
+        write_daemon_file(r1, path, with_section(bgp, BAD_SECTIONS[-1]))
         r1.cmd_raises("%s --reload --daemon bgpd %s" % (RELOAD, path))
         assert "timers bgp 10 30" in r1.vtysh_cmd("show running-config bgpd")
         assert r1.cmd("ls %s.yang-rejected 2>/dev/null" % path).strip() == ""
@@ -1909,7 +1896,7 @@ def test_frr_reload_bad_section(tgen):
             "configure terminal\nno ip route %s blackhole\nrouter bgp 65000\n"
             "no timers bgp" % route
         )
-        write_file(r1, CONF, with_section(text, EXPECTED))
+        write_daemon_file(r1, CONF, with_section(text, EXPECTED))
     expect(check_text_config, r1)
 
 
@@ -1922,12 +1909,12 @@ def test_frr_reload_daemon_mgmtd(tgen):
     new = copy(EXPECTED)
     new[MODULE]["l3vpn"].append({"name": "T30", "vrf": "t30"})
     path = "/tmp/mgmtd.conf"
-    write_file(r1, path, with_section(text, new))
+    write_daemon_file(r1, path, with_section(text, new))
     out = r1.cmd_raises("%s --test --daemon mgmtd %s" % (RELOAD, path))
     assert "YANG Section To Load" in out, out
     r1.cmd_raises("%s --reload --daemon mgmtd %s" % (RELOAD, path))
     assert {MODULE: services(r1)} == new
-    write_file(r1, path, with_section(text, EXPECTED))
+    write_daemon_file(r1, path, with_section(text, EXPECTED))
     r1.cmd_raises("%s --reload --daemon mgmtd %s" % (RELOAD, path))
     assert {MODULE: services(r1)} == EXPECTED
 
@@ -1938,7 +1925,7 @@ def test_section_without_mgmtd(tgen):
     r1 = tgen.gears["r1"]
     section = json.dumps(T20, indent=2) + "\n"
     path = "/tmp/no-mgmtd.conf"
-    write_file(r1, path, with_section(text_part(r1), section))
+    write_daemon_file(r1, path, with_section(text_part(r1), section))
     pid = r1.cmd_raises("cat /var/run/frr/mgmtd.pid").strip()
     try:
         r1.cmd_raises("kill %s" % pid)
@@ -1968,11 +1955,11 @@ def test_startup_without_section(tgen):
     text = text_part(r1)
     assert {MODULE: services(r1)} == EXPECTED
     try:
-        write_file(r1, CONF, text + "\n")
+        write_daemon_file(r1, CONF, text + "\n")
         restart(tgen)
         assert services(r1) == {}
     finally:
-        write_file(r1, CONF, with_section(text, EXPECTED))
+        write_daemon_file(r1, CONF, with_section(text, EXPECTED))
     restart(tgen)
     assert {MODULE: services(r1)} == EXPECTED
 
@@ -1985,8 +1972,8 @@ def test_mgmtd_own_file(tgen):
     r1 = tgen.gears["r1"]
     text = text_part(r1)
     try:
-        write_file(r1, CONF, text + "\n")
-        write_file(r1, MGMTD_CONF, with_section("!", EXPECTED))
+        write_daemon_file(r1, CONF, text + "\n")
+        write_daemon_file(r1, MGMTD_CONF, with_section("!", EXPECTED))
         restart(tgen)
         assert {MODULE: services(r1)} == EXPECTED
         expect(check_irb_resolved, r1)
@@ -1995,7 +1982,7 @@ def test_mgmtd_own_file(tgen):
         del bad[MODULE]["l3vpn"][0]["vpls"][0]["domain"][0]["evpn"]["vni"]
         bad = json.dumps(bad, indent=2) + "\n"
         r1.cmd("rm -f %s.yang-rejected" % MGMTD_CONF)
-        write_file(r1, MGMTD_CONF, with_section("!", bad))
+        write_daemon_file(r1, MGMTD_CONF, with_section("!", bad))
         restart(tgen)
         assert services(r1) == {}
         kept = r1.cmd_raises("cat %s.yang-rejected" % MGMTD_CONF)
@@ -2003,14 +1990,14 @@ def test_mgmtd_own_file(tgen):
 
         # a refused replacement keeps its divider in the sidecar
         r1.cmd("rm -f %s.yang-rejected" % MGMTD_CONF)
-        write_file(r1, MGMTD_CONF, "!\n" + REPLACE_DIVIDER + "\n" + bad)
+        write_daemon_file(r1, MGMTD_CONF, "!\n" + REPLACE_DIVIDER + "\n" + bad)
         restart(tgen)
         assert services(r1) == {}
         kept = r1.cmd_raises("cat %s.yang-rejected" % MGMTD_CONF)
         assert kept == REPLACE_DIVIDER + "\n" + bad, kept
     finally:
         r1.cmd("rm -f %s %s.yang-rejected" % (MGMTD_CONF, MGMTD_CONF))
-        write_file(r1, CONF, with_section(text, EXPECTED))
+        write_daemon_file(r1, CONF, with_section(text, EXPECTED))
     restart(tgen)
     assert {MODULE: services(r1)} == EXPECTED
 
