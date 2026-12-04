@@ -1410,7 +1410,9 @@ static void frame_named_clear_case(void)
 	char none[36 * sizeof(not_found)];
 	struct bgp *marked, *visible;
 	struct peer *marked_peer, *visible_peer;
-	char *kept_name;
+	/* the two names as the case found them: the pointers and, apart from them, the bytes */
+	char *kept_name, *visible_name;
+	char kept_bytes[16], visible_bytes[16];
 	char name[128];
 	size_t i, twin;
 	int n;
@@ -1427,6 +1429,9 @@ static void frame_named_clear_case(void)
 	visible_peer = listgetdata(listhead(visible->peer));
 	marked_peer = listgetdata(listhead(marked->peer));
 	kept_name = marked->name;
+	visible_name = visible->name;
+	assert(strlcpy(kept_bytes, kept_name, sizeof(kept_bytes)) < sizeof(kept_bytes));
+	assert(strlcpy(visible_bytes, visible_name, sizeof(visible_bytes)) < sizeof(visible_bytes));
 	none[0] = '\0';
 	for (n = 0; n < 36; n++)
 		strlcat(none, not_found, sizeof(none));
@@ -1434,7 +1439,7 @@ static void frame_named_clear_case(void)
 	for (twin = 0; twin < 2; twin++)
 		for (i = 0; i < array_size(lines); i++) {
 			struct named_clear_step step = { .marked = marked,
-							 .name = twin ? visible->name : NULL };
+							 .name = twin ? visible_name : NULL };
 			uint64_t visible_before = named_clear_value(visible, i / 2);
 			int clears = twin ? 1 : 0;
 
@@ -1450,10 +1455,22 @@ static void frame_named_clear_case(void)
 			 */
 			probe_due("after it", "the mark of an instance that EVPN made",
 				  !!CHECK_FLAG(marked->vrf_flags, BGP_VRF_AUTO), true);
-			probe_due("after it", "the name of the instance being another",
-				  marked->name != (twin ? visible->name : kept_name), false);
+			probe_due("after it", "the name of the instance being another pointer",
+				  marked->name != (twin ? visible_name : kept_name), false);
+			probe_due("after it",
+				  "the name of the other instance being another pointer",
+				  visible->name != visible_name, false);
+			/* the bytes of both names, read where they were before the command */
+			probe_due("after it",
+				  "the bytes of the name of the instance of the session",
+				  strcmp(kept_name, kept_bytes) != 0, false);
+			probe_due("after it", "the bytes of the name of the other instance",
+				  strcmp(visible_name, visible_bytes) != 0, false);
 			UNSET_FLAG(marked->vrf_flags, BGP_VRF_AUTO);
 			marked->name = kept_name;
+			visible->name = visible_name;
+			strlcpy(kept_name, kept_bytes, sizeof(kept_bytes));
+			strlcpy(visible_name, visible_bytes, sizeof(visible_bytes));
 
 			probe_due("after it", "the value of the instance of the session",
 				  named_clear_value(marked, i / 2), lines[i].value_after);
@@ -1486,18 +1503,22 @@ static void frame_named_clear_case(void)
 				}
 			}
 			if (clears) {
-				const struct probe_logged *logged =
+				const struct probe_logged *record =
 					probe_logged(lines[i].calls_before);
 				const struct probe_clear *call = probe_clears() ? probe_clear(0)
 										: NULL;
 
 				probe_due("in the log", "the record of the clear missing",
-					  logged == NULL, false);
-				if (logged)
+					  record == NULL, false);
+				if (record) {
 					probe_due("in the log",
 						  "another callee than the clear behind the calls before it",
-						  strcmp(logged->callee, "peer_clear_soft") != 0,
+						  strcmp(record->callee, "peer_clear_soft") != 0,
 						  false);
+					probe_due("in the log",
+						  "the clear for another instance than the other one",
+						  record->bgp != visible, false);
+				}
 				probe_due("at the clear", "the record missing", call == NULL,
 					  false);
 				if (call) {
