@@ -404,10 +404,10 @@ static void keep_all(void)
 }
 
 /*
- * Behind lines for which no case named the instances that stay: every
- * instance from before is in the list, in its order, among whatever was
- * made. Read from the members of the list only. Else the program ends with
- * this case.
+ * Behind a line: every instance that is due to stay (the ones the case
+ * named, or every instance from before the lines) is in the list, in its
+ * order, among whatever else is there. Read from the members of the list
+ * only. Else the program ends with this case.
  */
 static void survivors_or_stop(void)
 {
@@ -480,9 +480,11 @@ static void kept_or_stop(const char *when)
  * record and the answer, the node and the instance of the session are
  * kept. The result of the last line.
  *
- * Behind the lines, before anything else is read: the instances are the
- * ones the case named with keep(), or, where it named none, every instance
- * from before the lines is still there. Else the program ends with the
+ * Behind EVERY line, also inside a session of several, before anything
+ * else is read: no instance that is due to stay is gone. Those are the ones
+ * the case named with keep(), or, where it named none, every instance from
+ * before the lines. Behind the last line the instances are exactly the
+ * named ones, where the case named them. Else the program ends with the
  * case. So no line of this program, a line of a setup included, can end an
  * instance that the code behind it still reads.
  */
@@ -511,6 +513,13 @@ static int run(const char *const *lines, int n, int *results, bool record)
 		cmd_free_strvec(vline);
 		if (results)
 			results[i] = ret;
+		/*
+		 * behind every line, also inside a session of several: no
+		 * instance that is due to stay is gone (the instances that
+		 * the case named are all that is left only behind the last
+		 * line)
+		 */
+		survivors_or_stop();
 	}
 	if (record) {
 		armed = false;
@@ -523,8 +532,6 @@ static int run(const char *const *lines, int n, int *results, bool record)
 	vty_close(vty);
 	if (named)
 		kept_or_stop("behind the lines");
-	else
-		survivors_or_stop();
 	return ret;
 }
 
