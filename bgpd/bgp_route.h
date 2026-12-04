@@ -1043,6 +1043,9 @@ extern bool bgp_aggregate_cmp_params(struct bgp_aggregate *aggregate, const char
 				     uint8_t summary_only, uint8_t as_set, uint8_t origin,
 				     bool match_med, const char *suppress_map, bool upa_enabled,
 				     bool upa_drop, uint32_t upa_max_routes);
+/* The as_set of an aggregate (declared here for bgp_af_cfg.c). */
+#define AGGREGATE_AS_SET   1
+#define AGGREGATE_AS_UNSET 0
 
 extern afi_t bgp_node_afi(struct vty *vty);
 extern safi_t bgp_node_safi(struct vty *vty);
