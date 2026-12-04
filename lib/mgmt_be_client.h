@@ -55,6 +55,22 @@ struct mgmt_be_client_txn_ctx {
  *
  */
 struct mgmt_be_client_cbs {
+	/*
+	 * connected true: a connection to mgmtd is open and SUBSCRIBE is
+	 * queued (queued only: it proves nothing about mgmtd).
+	 *
+	 * connected false: called once for each connection to mgmtd that was
+	 * open and closed, for any cause: EOF or read error, write error, a
+	 * close by this library after a protocol error, a failed SUBSCRIBE,
+	 * a close by mgmtd. It is not called for a connect attempt that found
+	 * no mgmtd, and not from mgmt_be_client_destroy(). It comes after the
+	 * library dropped the open txn and the notify filters of the
+	 * connection.
+	 *
+	 * The callback must not destroy the client or exit inside the call.
+	 * A daemon that ends schedules its end. If the daemon goes on, the
+	 * library reconnects as usual.
+	 */
 	void (*client_connect_notify)(struct mgmt_be_client *client, uintptr_t usr_data,
 				      bool connected);
 	/* the initial configuration is applied, see struct mgmt_msg_cfg_init_done */

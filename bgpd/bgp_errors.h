@@ -110,6 +110,7 @@ enum bgp_log_refs {
 	EC_BGP_UNREACH_PARSE_FAILURE,
 	EC_BGP_UPA,
 	EC_BGP_EVPN_ECOM_REPEATED,
+	EC_BGP_MGMTD_LOST,
 };
 
 extern void bgp_error_init(void);

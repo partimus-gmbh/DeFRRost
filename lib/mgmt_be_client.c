@@ -1249,18 +1249,20 @@ static int _notify_conenct_disconnect(struct msg_client *msg_client,
 				msg_client->conn.fd);
 	}
 
-	/* Notify BE client through registered callback (if any) */
-	if (client->cbs.client_connect_notify)
-		(void)(*client->cbs.client_connect_notify)(client,
-							   client->user_data,
-							   connected);
-
 	if (!connected) {
 		/* Remove all our notify selectors - they'll be added back on reconnect */
 		nb_notif_set_filters(NULL, true);
 		/* Cleanup any in-progress TXN on disconnect */
 		mgmt_be_cleanup_all_txns(client);
 	}
+
+	/*
+	 * Notify BE client through registered callback (if any). On a loss
+	 * this comes after the cleanup, so the callback sees no open txn
+	 * (contract in mgmt_be_client.h).
+	 */
+	if (client->cbs.client_connect_notify)
+		(void)(*client->cbs.client_connect_notify)(client, client->user_data, connected);
 
 	return 0;
 }

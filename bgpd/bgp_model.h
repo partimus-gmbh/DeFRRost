@@ -25,8 +25,12 @@ extern bool bgp_model_mode(void);
 /* Choose the model mode. Before frr_init() and before any command is installed. */
 extern void bgp_model_mode_set(void);
 
-/* In model mode: connect to mgmtd as the backend of the BGP model. */
-extern void bgp_model_init(struct event_loop *master);
+/*
+ * In model mode: connect to mgmtd as the backend of the BGP model. When an
+ * open connection to mgmtd closes, end is called from an event of master: it
+ * ends bgpd and does not return.
+ */
+extern void bgp_model_init(struct event_loop *master, void (*end)(void));
 
 /* At exit: end the connection to mgmtd, before the instances go. */
 extern void bgp_model_terminate(void);
