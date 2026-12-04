@@ -9758,6 +9758,12 @@ void bgp_evpn_cleanup(struct bgp *bgp)
 
 	list_delete(&bgp->l2vnis);
 
+	/*
+	 * bgp_evpn_init() made it: a hiding bgp_delete() skips
+	 * bgp_evpn_vrf_delete(), and the revival runs bgp_evpn_init() again.
+	 */
+	bgp_evpn_nh_finish(bgp);
+
 	if (bgp->evpn_info) {
 		ecommunity_free(&bgp->evpn_info->soo);
 		darr_free(bgp->evpn_info->zebra_prefixes);
