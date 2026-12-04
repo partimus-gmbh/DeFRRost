@@ -595,6 +595,55 @@ static int mgmt_be_send_apply_reply(struct mgmt_be_client *client_ctx, uint64_t 
 	return ret;
 }
 
+/*
+ * running_config has two writers in a daemon that is a backend and keeps
+ * commands of the classic CLI (bgpd --model: route-maps, prefix-lists, the
+ * host and logging commands): this client, and the vty. The vty commits from
+ * vty_shared_candidate_config and makes running what that candidate holds, so
+ * a candidate without what mgmtd sent would take it all away at the next
+ * local command. After every commit of mgmtd the client's subtrees of the
+ * shared candidate are made those of running. The vty does not write them: a
+ * model-driven module is refused there, and a module that mgmtd sends has its
+ * commands in mgmtd. So the commands the vty has not committed yet are in
+ * other subtrees and stay.
+ */
+static void be_client_shared_candidate_sync(struct mgmt_be_client *client)
+{
+	struct nb_config *candidate = vty_shared_candidate_config;
+	struct lyd_node *node, *dup;
+	struct ly_set *set;
+
+	if (!candidate)
+		return;
+	for (uint i = 0; i < client->cbs.nconfig_xpaths; i++) {
+		const char *xpath = client->cbs.config_xpaths[i];
+
+		if (candidate->dnode && !lyd_find_xpath(candidate->dnode, xpath, &set)) {
+			for (uint32_t k = 0; k < set->count; k++) {
+				node = set->dnodes[k];
+				/* the first top-level node: the next is first now */
+				if (node == candidate->dnode)
+					candidate->dnode = node->next;
+				lyd_free_tree(node);
+			}
+			ly_set_free(set, NULL);
+		}
+		if (!running_config->dnode || lyd_find_xpath(running_config->dnode, xpath, &set))
+			continue;
+		for (uint32_t k = 0; k < set->count; k++) {
+			if (lyd_dup_single(set->dnodes[k], NULL,
+					   LYD_DUP_RECURSIVE | LYD_DUP_WITH_PARENTS |
+						   LYD_DUP_WITH_FLAGS,
+					   &dup))
+				continue;
+			while (lyd_parent(dup))
+				dup = lyd_parent(dup);
+			yang_config_merge(&candidate->dnode, dup, LYD_MERGE_DESTRUCT);
+		}
+		ly_set_free(set, NULL);
+	}
+}
+
 static bool mgmt_be_txn_proc_cfgapply(struct mgmt_be_txn_ctx *txn)
 {
 	struct mgmt_be_client *client_ctx;
@@ -615,6 +664,7 @@ static bool mgmt_be_txn_proc_cfgapply(struct mgmt_be_txn_ctx *txn)
 	 */
 	gettimeofday(&apply_nb_cfg_start, NULL);
 	nb_candidate_commit_apply(txn->nb_txn, err_buf, sizeof(err_buf) - 1);
+	be_client_shared_candidate_sync(client_ctx);
 	gettimeofday(&apply_nb_cfg_end, NULL);
 
 	apply_nb_cfg_tm = timeval_elapsed(apply_nb_cfg_end, apply_nb_cfg_start);
