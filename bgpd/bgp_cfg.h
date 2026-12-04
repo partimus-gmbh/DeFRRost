@@ -101,9 +101,10 @@ enum bgp_cfg_result {
  *   message, a parsed structure) stands in storage that BGP's state does
  *   not hold, and stays unchanged until the setter returns. A setter
  *   replaces strings, sends, grows lists and ends objects on its way and
- *   may do so before it has read such a value for the last time, and none
- *   copies it first for a caller that hands it storage of an instance, a
- *   peer or the process. A caller that hands back what BGP holds (to apply
+ *   may do so before it has read such a value for the last time, and no
+ *   caller can rely on a setter copying it first (a setter may copy for
+ *   its own use) when it hands it storage of an instance, a peer or the
+ *   process. A caller that hands back what BGP holds (to apply
  *   a running configuration again) copies it first. A value from a command
  *   or from a candidate configuration is such storage where its own
  *   storage is apart from BGP's (a candidate that only kept a pointer to
