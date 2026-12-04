@@ -613,12 +613,15 @@ static int mgmt_be_send_apply_reply(struct mgmt_be_client *client_ctx, uint64_t 
  * commands in mgmtd. So the commands the vty has not committed yet are in
  * other subtrees and stay.
  *
- * The candidate then holds running plus the uncommitted commands of the vty,
- * so it carries running's version: the vty replaces a candidate older than
- * running by running before its next command (cmd_execute_command_real()),
- * which would drop those commands, and a commit of an older candidate would
- * set running's version back (nb_candidate_commit_apply() increments the
- * candidate's).
+ * The apply made running a version newer, and a vty takes a candidate older
+ * than running for stale and replaces it with running before its next
+ * command (cmd_execute_command_real()). That would drop the commands of a
+ * file load that wait for their commit in a batch, and a commit of an older
+ * candidate would set running's version back (nb_candidate_commit_apply()
+ * increments the candidate's). So a candidate that was in step with running
+ * before the apply (version before) is in step after it too. One that was
+ * behind stays behind: another writer changed running outside the subtrees
+ * copied here, and the vty must still take running for it.
  *
  * The new tree is made on a copy. Where a step fails (a lookup, a copy of a
  * subtree, a merge) the copy goes, the candidate stays as it was with its
@@ -672,7 +675,7 @@ static bool be_client_shared_candidate_rebuild(struct mgmt_be_client *client,
 	return true;
 }
 
-static void be_client_shared_candidate_sync(struct mgmt_be_client *client)
+static void be_client_shared_candidate_sync(struct mgmt_be_client *client, uint64_t before)
 {
 	struct nb_config *candidate = vty_shared_candidate_config;
 	struct lyd_node *tree;
@@ -690,7 +693,8 @@ static void be_client_shared_candidate_sync(struct mgmt_be_client *client)
 	if (candidate->dnode)
 		yang_dnode_free(candidate->dnode);
 	candidate->dnode = tree;
-	candidate->version = running_config->version;
+	if (candidate->version == before)
+		candidate->version = running_config->version;
 }
 
 static bool mgmt_be_txn_proc_cfgapply(struct mgmt_be_txn_ctx *txn)
@@ -701,6 +705,7 @@ static bool mgmt_be_txn_proc_cfgapply(struct mgmt_be_txn_ctx *txn)
 	unsigned long apply_nb_cfg_tm;
 	char err_buf[BUFSIZ] = {};
 	bool disconnect;
+	uint64_t before = running_config->version;
 
 	assert(txn && txn->client);
 	client_ctx = txn->client;
@@ -715,7 +720,7 @@ static bool mgmt_be_txn_proc_cfgapply(struct mgmt_be_txn_ctx *txn)
 	/* before the apply: a partial apply also leaves configuration behind */
 	client_ctx->holds_config = true;
 	nb_candidate_commit_apply(txn->nb_txn, err_buf, sizeof(err_buf) - 1);
-	be_client_shared_candidate_sync(client_ctx);
+	be_client_shared_candidate_sync(client_ctx, before);
 	gettimeofday(&apply_nb_cfg_end, NULL);
 
 	apply_nb_cfg_tm = timeval_elapsed(apply_nb_cfg_end, apply_nb_cfg_start);

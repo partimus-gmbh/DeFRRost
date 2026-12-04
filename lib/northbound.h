@@ -911,6 +911,8 @@ DECLARE_HOOK(nb_notification_send, (const char *xpath, struct list *arguments),
 	     (xpath, arguments));
 DECLARE_HOOK(nb_notification_tree_send,
 	     (const char *xpath, const struct lyd_node *tree), (xpath, tree));
+/* A transaction ended (nb_transaction_open()). */
+DECLARE_HOOK(nb_transaction_end, (), ());
 
 /* Northbound debugging records */
 extern struct debug nb_dbg_cbs_config;
@@ -1557,6 +1559,19 @@ extern int nb_running_unlock(enum nb_client client, const void *user);
  *    lock, -1 otherwise.
  */
 extern int nb_running_lock_check(enum nb_client client, const void *user);
+
+/*
+ * The transaction that is open, by its number, 0 when none is. One
+ * transaction is open at a time, and another commit is refused meanwhile
+ * ("there's already another transaction in progress"). A commit of
+ * nb_candidate_commit() opens and ends its own within the call. A
+ * transaction stays open across events only in phased commits: a backend's
+ * commit of mgmtd from its CFG_REQ to its CFG_APPLY (lib/mgmt_be_client.c),
+ * mgmtd's own part of a commit, the phased commits of gRPC and sysrepo. The
+ * hook nb_transaction_end runs at the end of every transaction, applied or
+ * aborted.
+ */
+extern uint64_t nb_transaction_open(void);
 
 /*
  * Iterate over operational data -- deprecated.

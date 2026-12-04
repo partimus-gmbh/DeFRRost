@@ -52,6 +52,10 @@ static struct {
  * happening concurrently.
  */
 static bool transaction_in_progress;
+/* the number of the last transaction, see nb_transaction_open() */
+static uint64_t transaction_seq;
+
+DEFINE_HOOK(nb_transaction_end, (), ());
 
 static int nb_callback_pre_validate(struct nb_context *context,
 				    const struct nb_node *nb_node,
@@ -2574,6 +2578,7 @@ static struct nb_transaction *nb_transaction_new(struct nb_context context,
 		return NULL;
 	}
 	transaction_in_progress = true;
+	transaction_seq++;
 
 	transaction = XCALLOC(MTYPE_NB_TRANS, sizeof(*transaction));
 	transaction->context = context;
@@ -2588,6 +2593,12 @@ static void nb_transaction_free(struct nb_transaction *transaction)
 	nb_config_diff_del_changes(&transaction->changes);
 	XFREE(MTYPE_NB_TRANS, transaction);
 	transaction_in_progress = false;
+	hook_call(nb_transaction_end);
+}
+
+uint64_t nb_transaction_open(void)
+{
+	return transaction_in_progress ? transaction_seq : 0;
 }
 
 /* Process all configuration changes associated to a transaction. */
