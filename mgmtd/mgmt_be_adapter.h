@@ -49,6 +49,13 @@ struct mgmt_be_client_adapter {
 
 	struct mgmt_commit_stats cfg_stats;
 
+	/*
+	 * Subscribed with fresh set and has no CFG_INIT_DONE yet: commits leave
+	 * it out (mgmt_be_cfg_pending_clients()). Lives and dies with the
+	 * adapter, so a disconnect leaves nothing behind.
+	 */
+	bool cfg_pending;
+
 	LIST_ENTRY(mgmt_be_client_adapter) link;
 };
 
@@ -117,8 +124,18 @@ extern void mgmt_be_adapter_destroy(void);
 /* Fetch backend adapter given an client ID. */
 extern struct mgmt_be_client_adapter *mgmt_be_get_adapter_by_id(mgmt_be_client_id_t id);
 
-/* The initial configuration of adapter is applied, or there is none. */
+/*
+ * The initial configuration of adapter is applied, or there is none. Ends
+ * the adapter's cfg_pending.
+ */
 extern void mgmt_be_adapter_send_cfg_init_done(struct mgmt_be_client_adapter *adapter);
+
+/*
+ * The clients that wait for their full configuration (cfg_pending). An
+ * ordinary commit, validate-only included, leaves them out: the full
+ * configuration they get later carries the commit.
+ */
+extern uint64_t mgmt_be_cfg_pending_clients(void);
 
 /* Toggle debug on or off for connected clients. */
 extern void mgmt_be_adapter_toggle_client_debug(bool set);

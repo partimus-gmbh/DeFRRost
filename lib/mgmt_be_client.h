@@ -59,6 +59,15 @@ struct mgmt_be_client_cbs {
 				      bool connected);
 	/* the initial configuration is applied, see struct mgmt_msg_cfg_init_done */
 	void (*config_init_done)(struct mgmt_be_client *client, uintptr_t usr_data);
+	/*
+	 * Opt in: as long as this process has applied no configuration from
+	 * mgmtd, ask mgmtd for nothing but the full configuration until it is
+	 * applied (struct mgmt_msg_subscribe, fresh). A client that applied
+	 * something keeps the old order on a reconnect: its full configuration
+	 * is merged into what it holds and cannot carry a delete, so it must
+	 * not miss a commit.
+	 */
+	bool config_first;
 	const char *const *config_xpaths;
 	uint nconfig_xpaths;
 	const char *const *oper_xpaths;
