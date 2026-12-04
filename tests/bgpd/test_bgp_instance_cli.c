@@ -1414,12 +1414,17 @@ struct named_clear_command {
 	uint64_t value_after;
 };
 
-/* What the commands of the case store, as one number each. */
+/*
+ * What the commands of the case store, as one number each. The cluster-id
+ * in host order, with the mark of a configured one above it: none and a
+ * configured one of all zero are two states.
+ */
 static uint64_t named_clear_value(const struct bgp *bgp, size_t pair)
 {
 	switch (pair) {
 	case 0:
-		return CHECK_FLAG(bgp->config, BGP_CONFIG_CLUSTER_ID) ? bgp->cluster_id.s_addr : 0;
+		return ((uint64_t)!!CHECK_FLAG(bgp->config, BGP_CONFIG_CLUSTER_ID) << 32) |
+		       ntohl(bgp->cluster_id.s_addr);
 	case 1:
 		return !!CHECK_FLAG(bgp->flags, BGP_FLAG_NO_CLIENT_TO_CLIENT);
 	case 2:
@@ -1449,7 +1454,8 @@ static void frame_named_clear_case(void)
 {
 	/* in pairs: the command that sets and the one that removes */
 	static const struct named_clear_command lines[] = {
-		{ "bgp cluster-id 10.0.0.1", BGP_CLEAR_SOFT_OUT, 0, 0x0100000a },
+		{ "bgp cluster-id 10.0.0.1", BGP_CLEAR_SOFT_OUT, 0,
+		  (UINT64_C(1) << 32) | 0x0a000001 },
 		{ "no bgp cluster-id", BGP_CLEAR_SOFT_OUT, 0, 0 },
 		{ "no bgp client-to-client reflection", BGP_CLEAR_SOFT_OUT, 0, 1 },
 		{ "bgp client-to-client reflection", BGP_CLEAR_SOFT_OUT, 0, 0 },
@@ -1495,14 +1501,21 @@ static void frame_named_clear_case(void)
 							 .name = twin ? visible->name : NULL };
 			uint64_t visible_before = named_clear_value(visible, i / 2);
 			int clears = twin ? 1 : 0;
-			int c;
 
 			probe_clear_answers(0);
 			probe_after_enter(named_clear_mark, &step);
 			probe_call("after it");
 			probe_due("after it", "the result", probe_command(enter, lines[i].line),
 				  CMD_SUCCESS);
-			/* the instance as `router bgp` leaves it, for the next entry */
+			/*
+			 * what the command left of the mark and of the name,
+			 * then the instance as `router bgp` leaves it, for the
+			 * next entry
+			 */
+			probe_due("after it", "the mark of an instance that EVPN made",
+				  !!CHECK_FLAG(marked->vrf_flags, BGP_VRF_AUTO), true);
+			probe_due("after it", "the name of the instance being another",
+				  marked->name != (twin ? visible->name : kept_name), false);
 			UNSET_FLAG(marked->vrf_flags, BGP_VRF_AUTO);
 			marked->name = kept_name;
 
@@ -1513,18 +1526,57 @@ static void frame_named_clear_case(void)
 			probe_due("after it", "the number of clears", probe_clears(), clears);
 			probe_due("after it", "the number of calls of all stand-ins",
 				  probe_calls_total(), clears + lines[i].calls_before);
-			for (c = 0; c < probe_clears(); c++) {
-				const struct probe_clear *call = probe_clear(c);
+			/*
+			 * The calls in their order, each record only when it is
+			 * there: the announcement to the clients of a route
+			 * reflector for the instance of the SESSION, and behind
+			 * it the one clear that is due, of the peer of the
+			 * other instance.
+			 */
+			if (lines[i].calls_before) {
+				const struct probe_logged *call = probe_logged(0);
 
-				probe_due("at a clear", "a peer of the instance of the session",
-					  call->peer == marked_peer, false);
-				probe_due("at a clear",
-					  "another peer than the one of the other instance",
-					  call->peer != visible_peer, false);
-				probe_due("at a clear", "the address family",
-					  call->afi == AFI_IP && call->safi == SAFI_UNICAST, true);
-				probe_due("at a clear", "the kind of clear", call->stype,
-					  lines[i].stype);
+				probe_due("in the log", "the record of the first call missing",
+					  call == NULL, false);
+				if (call) {
+					probe_due("at the first call",
+						  "another callee than the announcement",
+						  strcmp(call->callee,
+							 "update_group_announce_rrclients") != 0,
+						  false);
+					probe_due("at the first call",
+						  "another instance than the one of the session",
+						  call->bgp != marked, false);
+				}
+			}
+			if (clears) {
+				const struct probe_logged *logged =
+					probe_logged(lines[i].calls_before);
+				const struct probe_clear *call = probe_clears() ? probe_clear(0)
+										: NULL;
+
+				probe_due("in the log", "the record of the clear missing",
+					  logged == NULL, false);
+				if (logged)
+					probe_due("in the log",
+						  "another callee than the clear behind the calls before it",
+						  strcmp(logged->callee, "peer_clear_soft") != 0,
+						  false);
+				probe_due("at the clear", "the record missing", call == NULL,
+					  false);
+				if (call) {
+					probe_due("at the clear",
+						  "a peer of the instance of the session",
+						  call->peer == marked_peer, false);
+					probe_due("at the clear",
+						  "another peer than the one of the other instance",
+						  call->peer != visible_peer, false);
+					probe_due("at the clear", "the address family",
+						  call->afi == AFI_IP && call->safi == SAFI_UNICAST,
+						  true);
+					probe_due("at the clear", "the kind of clear", call->stype,
+						  lines[i].stype);
+				}
 			}
 			probe_due("after it", "what the command printed being another",
 				  strcmp(probe_answer(), twin ? "" : none) != 0, false);
