@@ -391,6 +391,11 @@ static void process_case(const struct form *form, const char *says, bool in_plac
 		texts_due(&out, "");
 		stored_due("the flags of the process after the second call", process.flags,
 			   after_flags);
+		for (i = 0; i < count; i++)
+			stored_due(i ? "the mode of the second instance after the second call"
+				     : "the mode of the first instance after the second call",
+				   instances[i].global_gr_present_state,
+				   in_place ? before[i] : after[i]);
 		stored_due("the number of messages to zebra of the second call", zebra.calls, 0);
 	}
 
