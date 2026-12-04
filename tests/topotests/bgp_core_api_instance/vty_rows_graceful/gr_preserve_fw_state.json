@@ -1,0 +1,38 @@
+{
+ "daemon": "bgpd",
+ "start": [
+  [[], "frr defaults traditional"],
+  [[], "hostname r1"],
+  [[], "vrf RED"],
+  [[], "exit-vrf"],
+  [[], "router bgp 65001"],
+  [["router bgp 65001"], "bgp router-id 10.0.0.1"],
+  [["router bgp 65001"], "neighbor 192.0.2.2 remote-as 65002"],
+  [[], "exit"],
+  [[], "router bgp 65001 vrf RED"],
+  [["router bgp 65001 vrf RED"], "bgp router-id 10.0.0.1"],
+  [["router bgp 65001 vrf RED"], "neighbor 192.0.2.6 remote-as 65002"],
+  [[], "exit"],
+  [[], "log commands"]
+ ],
+ "rows": [
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "bgp graceful-restart preserve-fw-state", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 6, "removed": [], "added": [[["router bgp 65001"], "bgp graceful-restart preserve-fw-state"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "bgp graceful-restart preserve-fw-state", "output": "", "code": 0, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "no bgp graceful-restart preserve-fw-state", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 6, "removed": [[["router bgp 65001"], "bgp graceful-restart preserve-fw-state"]], "added": []}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "no bgp graceful-restart preserve-fw-state", "output": "", "code": 0, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001 vrf RED", "output": "", "code": 0}], "line": "bgp graceful-restart preserve-fw-state", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 10, "removed": [], "added": [[["router bgp 65001 vrf RED"], "bgp graceful-restart preserve-fw-state"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001 vrf RED", "output": "", "code": 0}], "line": "bgp graceful-restart preserve-fw-state", "output": "", "code": 0, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001 vrf RED", "output": "", "code": 0}], "line": "no bgp graceful-restart preserve-fw-state", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 10, "removed": [[["router bgp 65001 vrf RED"], "bgp graceful-restart preserve-fw-state"]], "added": []}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001 vrf RED", "output": "", "code": 0}], "line": "no bgp graceful-restart preserve-fw-state", "output": "", "code": 0, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "bgp graceful-restart preserve-fw-state", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 4, "removed": [], "added": [[[], "bgp graceful-restart preserve-fw-state"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "bgp graceful-restart preserve-fw-state", "output": "", "code": 0, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "no bgp graceful-restart preserve-fw-state", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 4, "removed": [[[], "bgp graceful-restart preserve-fw-state"]], "added": []}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "no bgp graceful-restart preserve-fw-state", "output": "", "code": 0, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "bgp graceful-restart preserve-fw-state", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 6, "removed": [], "added": [[["router bgp 65001"], "bgp graceful-restart preserve-fw-state"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "bgp graceful-restart preserve-fw-state", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 4, "removed": [], "added": [[[], "bgp graceful-restart preserve-fw-state"]]}, {"at": 6, "removed": [[["router bgp 65001"], "bgp graceful-restart preserve-fw-state"]], "added": []}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "no bgp graceful-restart preserve-fw-state", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 4, "removed": [[[], "bgp graceful-restart preserve-fw-state"]], "added": []}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "bgp graceful-restart preserve-fw-state", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 4, "removed": [], "added": [[[], "bgp graceful-restart preserve-fw-state"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001 vrf RED", "output": "", "code": 0}], "line": "no bgp graceful-restart preserve-fw-state", "output": "", "code": 0, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "no bgp graceful-restart preserve-fw-state", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 4, "removed": [[[], "bgp graceful-restart preserve-fw-state"]], "added": []}], "close_delta": []}
+ ]
+}

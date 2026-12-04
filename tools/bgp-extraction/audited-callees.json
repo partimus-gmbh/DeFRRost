@@ -1,0 +1,153 @@
+{
+ "about": "Definitions a purity audit of the callees of rules and adapters read, with the fingerprint gate.py --fingerprint gives for the definition that was read. reach read: the audit states what the definition reaches, the gate does not follow it. A new entry is added by the reader of the definition, never by a batch.",
+ "pinned": {
+  "bgp_cfg_vty_result": {
+   "file": "<handler file>",
+   "sha": "a338c45e2231940b"
+  },
+  "bgp_cfg_vty_out": {
+   "file": "<handler file>",
+   "sha": "fb939b6f705beca5"
+  },
+  "VTY_DECLVAR_CONTEXT": {
+   "file": "lib/vty.h",
+   "sha": "3c178c6732f55af6"
+  },
+  "BGP_CFG_OUT_INIT": {
+   "file": "bgpd/bgp_cfg.h",
+   "sha": "2827c982b1a9dabf"
+  }
+ },
+ "callees": {
+  "bgp_vpn_leak_rule": {
+   "file": "bgpd/bgp_vpn_cfg.c",
+   "sha": "b9c7b757467eff1c"
+  },
+  "bgp_vrf_import_rule": {
+   "file": "bgpd/bgp_vpn_cfg.c",
+   "sha": "c86c89b42509cb36"
+  },
+  "bgp_vpn_label_export_mode_unset_rule": {
+   "file": "bgpd/bgp_vpn_cfg.c",
+   "sha": "0738dc0cb66166cc"
+  },
+  "bgp_vpn_label_export_unset_rule": {
+   "file": "bgpd/bgp_vpn_cfg.c",
+   "sha": "41ca3d227b4f068c"
+  },
+  "bgp_sid_alloc_mode_rule": {
+   "file": "bgpd/bgp_vpn_cfg.c",
+   "sha": "ac2897f1b6d49596"
+  },
+  "bgp_vpn_sid_export_set_rule": {
+   "file": "bgpd/bgp_vpn_cfg.c",
+   "sha": "9350a8d0611f9a6a"
+  },
+  "bgp_vpn_sid_per_vrf_exclusion_rule": {
+   "file": "bgpd/bgp_vpn_cfg.c",
+   "sha": "8174de1ad93a2986"
+  },
+  "bgp_vpn_sid_per_vrf_export_set_rule": {
+   "file": "bgpd/bgp_vpn_cfg.c",
+   "sha": "348d3975dc78baab"
+  },
+  "bgp_srv6_unicast_sid_exclusion_rule": {
+   "file": "bgpd/bgp_vpn_cfg.c",
+   "sha": "b14e13fff37085ae"
+  },
+  "bgp_srv6_unicast_sid_export_set_rule": {
+   "file": "bgpd/bgp_vpn_cfg.c",
+   "sha": "151e2bbf72437dc3"
+  },
+  "bgp_sid_state_is_set": {
+   "file": "bgpd/bgp_vpn_cfg.c",
+   "sha": "5e9d3be04f4676d4"
+  },
+  "bgp_sid_alloc_is_set": {
+   "file": "bgpd/bgp_vpn_cfg.c",
+   "sha": "3a40819f86611d21"
+  },
+  "bgp_vpn_leak_cfg_check": {
+   "file": "bgpd/bgp_vpn_cfg.c",
+   "sha": "a4549e8060827c17"
+  },
+  "bgp_vpn_sid_state": {
+   "file": "bgpd/bgp_vpn_cfg.c",
+   "sha": "b5101e95e962069e"
+  },
+  "bgp_vpn_sid_per_vrf_state": {
+   "file": "bgpd/bgp_vpn_cfg.c",
+   "sha": "82148968ae98d0c1"
+  },
+  "bgp_srv6_unicast_sid_state": {
+   "file": "bgpd/bgp_vpn_cfg.c",
+   "sha": "dde838ac1dc2e270"
+  },
+  "bgp_vpn_sid_any_afi_is_set": {
+   "file": "bgpd/bgp_vpn_cfg.c",
+   "sha": "4089bc5338db27d1"
+  },
+  "bgp_srv6_unicast_sid_any_afi_is_set": {
+   "file": "bgpd/bgp_vpn_cfg.c",
+   "sha": "484c1160f8824f92"
+  },
+  "bgp_cfg_out_add": {
+   "file": "bgpd/bgp_cfg.c",
+   "sha": "f7b0939e56a656ca"
+  },
+  "afi2str": {
+   "file": "lib/prefix.c",
+   "sha": "50980f5378fb8787"
+  },
+  "IPV6_ADDR_SAME": {
+   "file": "lib/ipaddr.h",
+   "sha": "dd06f4a5539276d9",
+   "reach": "read"
+  },
+  "IPV6_ADDR_COPY": {
+   "file": "lib/ipaddr.h",
+   "sha": "71ce3430e567fa36",
+   "reach": "read"
+  },
+  "CHECK_FLAG": {
+   "file": "lib/zebra.h",
+   "sha": "92b5c9b2acb5e0ea",
+   "reach": "read"
+  },
+  "vsnprintfrr": {
+   "file": "lib/printf/glue.c",
+   "sha": "b3ba94be7e38d842",
+   "reach": "read"
+  },
+  "XCALLOC": {
+   "file": "lib/memory.h",
+   "sha": "1f91988fcd443341",
+   "reach": "read"
+  },
+  "assert": {
+   "file": "lib/assert/assert.h",
+   "sha": "1af013b876b180ef",
+   "reach": "read"
+  },
+  "is_srv6_vpn_afi_enabled": {
+   "file": "bgpd/bgp_mplsvpn.h",
+   "sha": "190639f715e06537"
+  },
+  "is_srv6_vpn_vrf_enabled": {
+   "file": "bgpd/bgp_mplsvpn.h",
+   "sha": "58e5e83e2744df12"
+  },
+  "is_srv6_unicast_enabled": {
+   "file": "bgpd/bgp_srv6.h",
+   "sha": "7b59c182bdfb3f09"
+  },
+  "va_start": {
+   "file": "<system>",
+   "note": "stdarg of the compiler, not named in the audit"
+  },
+  "va_end": {
+   "file": "<system>",
+   "note": "stdarg of the compiler, not named in the audit"
+  }
+ }
+}

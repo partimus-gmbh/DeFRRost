@@ -15,7 +15,9 @@ The suites of the fork use these helpers and none of their own.
 There is no helper that applies an edit and leaves the result to the
 caller: an edit either must succeed (edit_ok()) or must be refused
 (edit_refused()), and vtysh configuration either must succeed (config())
-or must have its last command rejected and nothing else (config_refused()). To take a node
+or must have its last command rejected and nothing else
+(config_refused()). The exact bytes and the result code of a daemon's
+answer are for lib/vty_recorder.py. To take a node
 away that may not be there, use
 edit_ok() with "remove", which mgmtd applies to an absent node too
 ("delete" fails on one).

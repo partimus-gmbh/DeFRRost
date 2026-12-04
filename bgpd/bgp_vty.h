@@ -6,6 +6,7 @@
 #ifndef _QUAGGA_BGP_VTY_H
 #define _QUAGGA_BGP_VTY_H
 
+#include "bgpd/bgp_cfg.h"
 #include "bgpd/bgpd.h"
 #include "stream.h"
 struct bgp;
@@ -159,9 +160,16 @@ extern void bgp_clear_soft_in(struct bgp *bgp, afi_t afi, safi_t safi);
 extern void bgp_vty_init(void);
 extern void community_alias_vty(void);
 extern const char *get_afi_safi_str(afi_t afi, safi_t safi, bool for_json);
-extern int bgp_get_vty(struct bgp **bgp, as_t *as, const char *name,
-		       enum bgp_instance_type inst_type, const char *as_pretty,
-		       enum asnotation_mode asnotation);
+extern void bgp_snmp_update_last_changed_call(struct bgp *bgp);
+extern void bgp_route_distinguisher_update_call(struct bgp *bgp, afi_t afi, bool preconfig);
+/*
+ * The output of a classic handler: a text is printed to vty when a check
+ * or a setter adds it, as the handlers printed it themselves. Declared as
+ * `struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);`.
+ */
+extern void bgp_cfg_vty_tell(void *vty, const char *text, size_t len);
+#define BGP_CFG_VTY_OUT(vty) BGP_CFG_OUT_TO(bgp_cfg_vty_tell, (vty))
+extern int bgp_cfg_vty_result(struct vty *vty, enum bgp_cfg_result ret, struct bgp_cfg_out *out);
 extern void bgp_config_write_update_delay(struct vty *vty, struct bgp *bgp);
 extern void bgp_config_write_advertisement_delay(struct vty *vty, struct bgp *bgp);
 extern void bgp_config_write_wpkt_quanta(struct vty *vty, struct bgp *bgp);
