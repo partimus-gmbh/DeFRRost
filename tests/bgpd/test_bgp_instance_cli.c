@@ -715,6 +715,9 @@ static void frame_clear_case(struct bgp *bgp)
 			continue;
 		probe_due("in the log", "another function",
 			  strcmp(probe_logged(i)->callee, "peer_clear_soft") != 0, false);
+		/* the arguments of a record are those of its own function */
+		if (strcmp(probe_logged(i)->callee, "peer_clear_soft") != 0)
+			continue;
 		probe_due("in the log", "another instance", probe_logged(i)->bgp != bgp, false);
 		probe_due("in the log", "another peer",
 			  probe_logged(i)->arg[0] != (uintptr_t)peers[i], false);
@@ -1498,9 +1501,11 @@ static void frame_named_clear_case(void)
 						  strcmp(call->callee,
 							 "update_group_announce_rrclients") != 0,
 						  false);
-					probe_due("at the first call",
-						  "another instance than the one of the session",
-						  call->bgp != marked, false);
+					if (!strcmp(call->callee,
+						    "update_group_announce_rrclients"))
+						probe_due("at the first call",
+							  "another instance than the one of the session",
+							  call->bgp != marked, false);
 				}
 			}
 			if (clears) {
@@ -1516,9 +1521,11 @@ static void frame_named_clear_case(void)
 						  "another callee than the clear behind the calls before it",
 						  strcmp(record->callee, "peer_clear_soft") != 0,
 						  false);
-					probe_due("in the log",
-						  "the clear for another instance than the other one",
-						  record->bgp != visible, false);
+					/* the instance of a record of another function is not the clear's */
+					if (!strcmp(record->callee, "peer_clear_soft"))
+						probe_due("in the log",
+							  "the clear for another instance than the other one",
+							  record->bgp != visible, false);
 				}
 				probe_due("at the clear", "the record missing", call == NULL,
 					  false);

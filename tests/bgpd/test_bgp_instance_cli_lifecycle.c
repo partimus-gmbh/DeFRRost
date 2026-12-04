@@ -321,9 +321,18 @@ static void session_cases(struct bgp *bgp, struct bgp *red)
 		if (works_on >= 0) {
 			probe_due("in the log", "the record missing", probe_logged(0) == NULL,
 				  false);
-			if (probe_logged(0))
-				probe_due("in the log", "the best paths of another instance",
-					  probe_logged(0)->bgp != instances[works_on], false);
+			if (probe_logged(0)) {
+				probe_due("in the log", "another function than the best path run",
+					  strcmp(probe_logged(0)->callee,
+						 "bgp_recalculate_all_bestpaths") != 0,
+					  false);
+				if (!strcmp(probe_logged(0)->callee,
+					    "bgp_recalculate_all_bestpaths"))
+					probe_due("in the log",
+						  "the best paths of another instance",
+						  probe_logged(0)->bgp != instances[works_on],
+						  false);
+			}
 		}
 		shot_due("after it, of the default instance", bgp, &want[0]);
 		shot_due("after it, of VRF RED", red, &want[1]);
