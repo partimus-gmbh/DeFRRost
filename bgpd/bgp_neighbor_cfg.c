@@ -14,16 +14,20 @@
 
 #include "frrevent.h"
 #include "linklist.h"
+#include "sockunion.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_clear.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_instance_cfg.h"
+#include "bgpd/bgp_global_cfg.h"
 #include "bgpd/bgp_neighbor_cfg.h"
+#include "bgpd/bgp_network.h"
 #include "bgpd/bgp_open.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_updgrp.h"
+#include "bgpd/bgp_zebra.h"
 
 /* The part that all groups share. */
 
@@ -589,8 +593,436 @@ enum bgp_cfg_result bgp_neighbor_ttl_security_unset(struct peer *peer, struct bg
 	return BGP_CFG_OK;
 }
 
-
 /* Making, removing and listening. */
+
+enum bgp_cfg_result bgp_neighbor_self_rule(bool self, struct bgp_cfg_out *out)
+{
+	if (self) {
+		bgp_cfg_out_add(out, "%% Can not configure the local system as neighbor\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_dynamic_rule(bool dynamic, struct bgp_cfg_out *out)
+{
+	if (dynamic) {
+		bgp_cfg_out_add(out, "%% Operation not allowed on a dynamic neighbor\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_interface_or_group_rule(bool found, struct bgp_cfg_out *out)
+{
+	if (!found) {
+		bgp_cfg_out_add(out, "%% Create the peer-group or interface first\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_group_found_rule(bool found, struct bgp_cfg_out *out)
+{
+	if (!found) {
+		bgp_cfg_out_add(out, "%% Configure the peer-group first\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's peer_address_self_check() (bgp_vty.c), a reader of facts. */
+static bool bgp_neighbor_address_is_self(const struct bgp *bgp, union sockunion *su)
+{
+	struct interface *ifp = NULL;
+	struct listnode *node;
+	struct bgp_listener *listener;
+	union sockunion all_su;
+
+	if (su->sa.sa_family == AF_INET) {
+		(void)str2sockunion("0.0.0.0", &all_su);
+		ifp = if_lookup_by_ipv4_exact(&su->sin.sin_addr, bgp->vrf_id);
+	} else if (su->sa.sa_family == AF_INET6) {
+		(void)str2sockunion("::", &all_su);
+		ifp = if_lookup_by_ipv6_exact(&su->sin6.sin6_addr, su->sin6.sin6_scope_id,
+					      bgp->vrf_id);
+	}
+
+	if (ifp) {
+		for (ALL_LIST_ELEMENTS_RO(bm->listen_sockets, node, listener)) {
+			if (sockunion_family(su) != sockunion_family(&listener->su))
+				continue;
+
+			/* If 0.0.0.0/:: is a listener, then treat as self and
+			 * reject.
+			 */
+			if (!sockunion_cmp(&listener->su, su) ||
+			    !sockunion_cmp(&listener->su, &all_su))
+				return true;
+		}
+	}
+
+	return false;
+}
+
+enum bgp_cfg_result bgp_neighbor_remote_as_set_check(const struct bgp *bgp, union sockunion su,
+						     struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_self_rule(bgp_neighbor_address_is_self(bgp, &su), out);
+}
+
+/* The body of upstream FRR's peer_remote_as_vty() (bgp_vty.c), the address. */
+enum bgp_cfg_result bgp_neighbor_remote_as_set(struct bgp *bgp, union sockunion su, as_t as,
+					       enum peer_asn_type as_type, const char *as_str,
+					       struct bgp_cfg_out *out)
+{
+	/* if need start listening */
+	bgp_need_listening(bgp);
+
+	/* kept: a dynamic neighbor is refused behind bgp_need_listening() */
+	return bgp_neighbor_refused(peer_remote_as(bgp, &su, NULL, &as, as_type, as_str), out);
+}
+
+/* A neighbor on an interface or a group of that name is there. */
+static bool bgp_neighbor_interface_or_group(struct bgp *bgp, const char *name)
+{
+	return peer_lookup_by_conf_if(bgp, name) || peer_group_lookup(bgp, name);
+}
+
+enum bgp_cfg_result bgp_neighbor_remote_as_name_set_check(struct bgp *bgp, const char *name,
+							  struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_interface_or_group_rule(bgp_neighbor_interface_or_group(bgp, name),
+						    out);
+}
+
+/* The body of upstream FRR's peer_remote_as_vty() (bgp_vty.c), the name. */
+enum bgp_cfg_result bgp_neighbor_remote_as_name_set(struct bgp *bgp, const char *name, as_t as,
+						    enum peer_asn_type as_type, const char *as_str,
+						    struct bgp_cfg_out *out)
+{
+	struct peer *peer;
+	int ret;
+
+	/* Check if existing interface peer */
+	peer = peer_lookup_by_conf_if(bgp, name);
+
+	ret = peer_remote_as(bgp, NULL, name, &as, as_type, as_str);
+
+	/* if not interface peer, check peer-group settings */
+	if (ret < 0 && !peer) {
+		ret = peer_group_remote_as(bgp, name, &as, as_type, as_str);
+		if (ret < 0)
+			return bgp_neighbor_interface_or_group_rule(false, out);
+		/* if need start listening */
+		bgp_need_listening(bgp);
+		return BGP_CFG_OK;
+	}
+
+	return bgp_neighbor_refused(ret, out);
+}
+
+enum bgp_cfg_result bgp_neighbor_remote_as_name_unset_check(struct bgp *bgp, const char *name,
+							    struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_interface_or_group_rule(bgp_neighbor_interface_or_group(bgp, name),
+						    out);
+}
+
+/* The body of upstream FRR's no_neighbor_interface_peer_group_remote_as (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_remote_as_name_unset(struct bgp *bgp, const char *name,
+						      struct bgp_cfg_out *out)
+{
+	struct peer_group *group;
+	struct peer *peer;
+
+	/* look up for neighbor by interface name config. */
+	peer = peer_lookup_by_conf_if(bgp, name);
+	if (peer) {
+		peer_as_change(peer, 0, AS_UNSPECIFIED, NULL);
+		return BGP_CFG_OK;
+	}
+
+	group = peer_group_lookup(bgp, name);
+	if (!group)
+		return bgp_neighbor_interface_or_group_rule(false, out);
+
+	peer_group_remote_as_delete(group);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_interface_name_rule(bool group_named, struct bgp_cfg_out *out)
+{
+	if (group_named) {
+		bgp_cfg_out_add(out, "%% Name conflict with peer-group \n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_interface_set_check(struct bgp *bgp, const char *conf_if,
+						     struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_interface_name_rule(peer_group_lookup(bgp, conf_if) != NULL, out);
+}
+
+/* The body of upstream FRR's peer_conf_interface_get() (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_interface_set(struct bgp *bgp, const char *conf_if, bool v6only,
+					       const char *group_name, as_t as,
+					       enum peer_asn_type as_type, const char *as_str,
+					       struct bgp_cfg_out *out)
+{
+	struct peer *peer;
+	struct peer_group *group;
+	int ret = 0;
+
+	peer = peer_lookup_by_conf_if(bgp, conf_if);
+	if (peer) {
+		if (as_str)
+			ret = peer_remote_as(bgp, NULL, conf_if, &as, as_type, as_str);
+	} else {
+		peer = peer_create(NULL, conf_if, bgp, bgp->as, as, as_type, NULL, true, as_str,
+				   CONNECTION_OUTGOING);
+
+		if (!peer) {
+			bgp_cfg_out_add(out, "%% BGP failed to create peer\n");
+			return BGP_CFG_REFUSED;
+		}
+
+		if (v6only)
+			peer_flag_set(peer, PEER_FLAG_IFPEER_V6ONLY);
+
+		/* Request zebra to initiate IPv6 RAs on this interface. We do
+		 * this
+		 * any unnumbered peer in order to not worry about run-time
+		 * transitions
+		 * (e.g., peering is initially IPv4, but the IPv4 /30 or /31
+		 * address
+		 * gets deleted later etc.)
+		 */
+		if (peer->ifp)
+			bgp_zebra_initiate_radv(bgp, peer);
+	}
+
+	if ((v6only && !CHECK_FLAG(peer->flags, PEER_FLAG_IFPEER_V6ONLY)) ||
+	    (!v6only && CHECK_FLAG(peer->flags, PEER_FLAG_IFPEER_V6ONLY))) {
+		if (v6only)
+			peer_flag_set(peer, PEER_FLAG_IFPEER_V6ONLY);
+		else
+			peer_flag_unset(peer, PEER_FLAG_IFPEER_V6ONLY);
+
+		peer_set_last_reset(peer, PEER_DOWN_V6ONLY_CHANGE);
+
+		/* v6only flag changed. Reset bgp seession */
+		if (!peer_notify_config_change(peer->connection))
+			bgp_session_reset(peer);
+	}
+
+	if (!CHECK_FLAG(peer->flags_invert, PEER_FLAG_CAPABILITY_ENHE)) {
+		SET_FLAG(peer->flags, PEER_FLAG_CAPABILITY_ENHE);
+		SET_FLAG(peer->flags_invert, PEER_FLAG_CAPABILITY_ENHE);
+		SET_FLAG(peer->flags_override, PEER_FLAG_CAPABILITY_ENHE);
+	}
+
+	if (group_name) {
+		group = peer_group_lookup(bgp, group_name);
+		if (!group) {
+			/* kept: refused behind the neighbor and its flags */
+			bgp_neighbor_group_found_rule(false, out);
+			return BGP_CFG_STORED_REFUSED;
+		}
+
+		ret = peer_group_bind(bgp, NULL, peer, group, &as);
+	}
+
+	/* if need start listening */
+	bgp_need_listening(bgp);
+
+	/*
+	 * kept: a refusal of peer_group_bind() comes behind the neighbor, its
+	 * flags and bgp_need_listening(). peer_remote_as() of a neighbor on
+	 * an interface that is there answers 0.
+	 */
+	if (bgp_neighbor_refused(ret, out) != BGP_CFG_OK)
+		return BGP_CFG_STORED_REFUSED;
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_group_name_rule(bool interface_named, struct bgp_cfg_out *out)
+{
+	if (interface_named) {
+		bgp_cfg_out_add(out, "%% Name conflict with interface: \n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_group_set_check(struct bgp *bgp, const char *name,
+						 struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_group_name_rule(peer_lookup_by_conf_if(bgp, name) != NULL, out);
+}
+
+/* The body of upstream FRR's neighbor_peer_group (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_group_set(struct bgp *bgp, const char *name,
+					   struct bgp_cfg_out *out)
+{
+	if (!peer_group_get(bgp, name)) {
+		bgp_cfg_out_add(out, "%% BGP failed to find or create peer-group\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_member_name_rule(bool found, const char *name,
+						  struct bgp_cfg_out *out)
+{
+	if (!found) {
+		bgp_cfg_out_add(out, "%% Malformed address or name: %s\n", name);
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_bind_rule(bool member, bool same_group, bool ttl_conflict,
+					   struct bgp_cfg_out *out)
+{
+	if (member) {
+		if (same_group)
+			return BGP_CFG_OK;
+		return bgp_neighbor_refused(BGP_ERR_PEER_GROUP_CANT_CHANGE, out);
+	}
+
+	if (ttl_conflict)
+		return bgp_neighbor_refused(BGP_ERR_NO_EBGP_MULTIHOP_WITH_TTLHACK, out);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_bind_new_rule(bool no_remote_as, struct bgp_cfg_out *out)
+{
+	if (no_remote_as)
+		return bgp_neighbor_refused(BGP_ERR_PEER_GROUP_NO_REMOTE_AS, out);
+
+	return BGP_CFG_OK;
+}
+
+/* The bind rules with the facts that peer_group_bind() reads. */
+static enum bgp_cfg_result bgp_neighbor_bind_check(struct peer *peer, struct peer_group *group,
+						   struct bgp_cfg_out *out)
+{
+	if (!peer)
+		return bgp_neighbor_bind_new_rule(group->conf->as_type == AS_SPECIFIED &&
+							  !group->conf->as,
+						  out);
+
+	return bgp_neighbor_bind_rule(peer_group_active(peer),
+				      peer_group_active(peer) &&
+					      strcmp(peer->group->name, group->name) == 0,
+				      (CHECK_FLAG(peer->flags, PEER_FLAG_EBGP_MULTIHOP) &&
+				       group->conf->gtsm_hops != BGP_GTSM_HOPS_DISABLED) ||
+					      (peer->gtsm_hops != BGP_GTSM_HOPS_DISABLED &&
+					       group->conf->cfg_ttl != 0),
+				      out);
+}
+
+enum bgp_cfg_result bgp_neighbor_member_set_check(struct bgp *bgp, union sockunion su,
+						  const char *group_name, struct bgp_cfg_out *out)
+{
+	enum bgp_cfg_result ret;
+	struct peer_group *group;
+	struct peer *peer;
+
+	ret = bgp_neighbor_self_rule(bgp_neighbor_address_is_self(bgp, &su), out);
+	if (ret != BGP_CFG_OK)
+		return ret;
+
+	peer = peer_lookup(bgp, &su);
+	ret = bgp_neighbor_dynamic_rule(peer && peer_dynamic_neighbor(peer), out);
+	if (ret != BGP_CFG_OK)
+		return ret;
+
+	group = peer_group_lookup(bgp, group_name);
+	ret = bgp_neighbor_group_found_rule(group != NULL, out);
+	if (ret != BGP_CFG_OK)
+		return ret;
+
+	return bgp_neighbor_bind_check(peer, group, out);
+}
+
+enum bgp_cfg_result bgp_neighbor_interface_member_set_check(struct bgp *bgp, const char *conf_if,
+							    const char *group_name,
+							    struct bgp_cfg_out *out)
+{
+	enum bgp_cfg_result ret;
+	struct peer_group *group;
+	struct peer *peer;
+
+	peer = peer_lookup_by_conf_if(bgp, conf_if);
+	ret = bgp_neighbor_member_name_rule(peer != NULL, conf_if, out);
+	if (ret != BGP_CFG_OK)
+		return ret;
+
+	group = peer_group_lookup(bgp, group_name);
+	ret = bgp_neighbor_group_found_rule(group != NULL, out);
+	if (ret != BGP_CFG_OK)
+		return ret;
+
+	return bgp_neighbor_bind_check(peer, group, out);
+}
+
+/*
+ * Upstream FRR: bgp_vty.c (neighbor_set_peer_group): peer is the neighbor
+ * that is there (NULL: su is made a member).
+ */
+static enum bgp_cfg_result bgp_neighbor_bind(struct bgp *bgp, union sockunion *su,
+					     struct peer *peer, const char *group_name,
+					     struct bgp_cfg_out *out)
+{
+	struct peer_group *group;
+	as_t as = 0;
+	int ret;
+
+	group = peer_group_lookup(bgp, group_name);
+	if (!group)
+		return bgp_neighbor_group_found_rule(false, out);
+
+	ret = peer_group_bind(bgp, su, peer, group, &as);
+
+	if (ret == 0 && group->conf->as_type != AS_UNSPECIFIED)
+		bgp_need_listening(bgp);
+
+	return bgp_neighbor_refused(ret, out);
+}
+
+enum bgp_cfg_result bgp_neighbor_member_set(struct bgp *bgp, union sockunion su,
+					    const char *group_name, struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_bind(bgp, &su, peer_lookup(bgp, &su), group_name, out);
+}
+
+enum bgp_cfg_result bgp_neighbor_interface_member_set(struct bgp *bgp, const char *conf_if,
+						      const char *group_name,
+						      struct bgp_cfg_out *out)
+{
+	struct peer *peer = peer_lookup_by_conf_if(bgp, conf_if);
+
+	if (!peer)
+		return bgp_neighbor_member_name_rule(false, conf_if, out);
+
+	/* the classic handler passed an address it had not set: not read */
+	return bgp_neighbor_bind(bgp, NULL, peer, group_name, out);
+}
+
 
 /* Graceful restart, shutdown, role, attributes, BGP-LS. */
 

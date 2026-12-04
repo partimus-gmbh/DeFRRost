@@ -7,7 +7,11 @@
  * Direct cases of setters that store and then report a refusal or a failed
  * later step (test_bgp_cfg_stored.c, whose frame test_bgp_cfg_stored.h
  * describes) for the neighbor area: making and removing neighbors and groups,
- * and listening. None yet.
+ * and listening. None here: the setters of making a neighbor or a group
+ * need a live instance (its lists, its hash of sessions), which this
+ * program does not have. Their direct cases, the STORED_REFUSED of the
+ * interface forms among them, are in the probe program
+ * (test_bgp_neighbor_cli_lifecycle.c, the cases named "direct").
  */
 
 #include <zebra.h>

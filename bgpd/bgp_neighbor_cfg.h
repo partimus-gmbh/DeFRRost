@@ -467,6 +467,179 @@ extern enum bgp_cfg_result bgp_neighbor_ttl_security_unset(struct peer *peer,
 
 /* Making, removing and listening. */
 
+/*
+ * Making a neighbor or a peer-group and binding a member. A check reads
+ * the instance and what the lookups of bgpd.c find there (peer_lookup(),
+ * peer_lookup_by_conf_if(), peer_group_lookup()) and changes nothing. It
+ * takes no const instance because those lookups take none. The parse of
+ * an AS (asn_str2asn() and the keywords internal, external, auto) stays in
+ * the classic helper, which passes the parsed value and as_str, the text
+ * that a neighbor keeps as its AS as given.
+ */
+
+/* Rule: the address is one of the local system. self: it is. */
+extern enum bgp_cfg_result bgp_neighbor_self_rule(bool self, struct bgp_cfg_out *out);
+/* Rule: the neighbor is a dynamic one (made by a listen range). */
+extern enum bgp_cfg_result bgp_neighbor_dynamic_rule(bool dynamic, struct bgp_cfg_out *out);
+/* Rule: a name is a neighbor on an interface or a peer-group. found: it is. */
+extern enum bgp_cfg_result bgp_neighbor_interface_or_group_rule(bool found,
+								struct bgp_cfg_out *out);
+/* Rule: the peer-group to bind to is there. found: it is. */
+extern enum bgp_cfg_result bgp_neighbor_group_found_rule(bool found, struct bgp_cfg_out *out);
+
+/*
+ * The classic helper peer_remote_as_vty(), whose handler stays as it is:
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> remote-as <ASNUM|internal|external|auto>
+ *
+ * The check of an address: the self rule. The address is one of the local
+ * system when an interface of the VRF of the instance has it and a
+ * listening socket of BGP has it or is the one of every address
+ * (0.0.0.0 or ::) of its family.
+ */
+extern enum bgp_cfg_result bgp_neighbor_remote_as_set_check(const struct bgp *bgp,
+							    union sockunion su,
+							    struct bgp_cfg_out *out);
+/*
+ * bgp_need_listening(), then peer_remote_as() with the address: a new
+ * neighbor is made, the AS of one that is there changed. peer_remote_as()
+ * refuses a dynamic neighbor before its first write: BGP_CFG_REFUSED with
+ * the text of the classic CLI. Kept: bgp_need_listening() ran before that
+ * refusal.
+ */
+extern enum bgp_cfg_result bgp_neighbor_remote_as_set(struct bgp *bgp, union sockunion su, as_t as,
+						      enum peer_asn_type as_type,
+						      const char *as_str, struct bgp_cfg_out *out);
+/* The check of a name: the interface or group rule. */
+extern enum bgp_cfg_result bgp_neighbor_remote_as_name_set_check(struct bgp *bgp, const char *name,
+								 struct bgp_cfg_out *out);
+/*
+ * A name of a neighbor on an interface: peer_remote_as() with it, nothing
+ * more (kept: no bgp_need_listening()). Else the name of a peer-group:
+ * peer_group_remote_as() (the group and its members without an AS of
+ * their own), then bgp_need_listening(). Else the interface or group rule,
+ * which the check asked before.
+ */
+extern enum bgp_cfg_result bgp_neighbor_remote_as_name_set(struct bgp *bgp, const char *name,
+							   as_t as, enum peer_asn_type as_type,
+							   const char *as_str,
+							   struct bgp_cfg_out *out);
+
+/* CLI: no neighbor WORD remote-as <ASNUM|internal|external|auto> */
+/* The check: the interface or group rule. */
+extern enum bgp_cfg_result bgp_neighbor_remote_as_name_unset_check(struct bgp *bgp,
+								   const char *name,
+								   struct bgp_cfg_out *out);
+/*
+ * Kept: the AS of the command is not looked at. A neighbor on an interface
+ * of that name: peer_as_change() to no AS. Else a peer-group of that name:
+ * peer_group_remote_as_delete(). Else the interface or group rule, which
+ * the check asked before.
+ */
+extern enum bgp_cfg_result bgp_neighbor_remote_as_name_unset(struct bgp *bgp, const char *name,
+							     struct bgp_cfg_out *out);
+
+/*
+ * The classic helper peer_conf_interface_get(), whose handlers stay as
+ * they are:
+ * CLI: neighbor WORD interface [peer-group PGNAME]
+ * CLI: neighbor WORD interface v6only [peer-group PGNAME]
+ * CLI: neighbor WORD interface remote-as <ASNUM|internal|external|auto>
+ * CLI: neighbor WORD interface v6only remote-as <ASNUM|internal|external|auto>
+ */
+/* Rule: a neighbor on an interface is not named like a peer-group. */
+extern enum bgp_cfg_result bgp_neighbor_interface_name_rule(bool group_named,
+							    struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_interface_set_check(struct bgp *bgp, const char *conf_if,
+							    struct bgp_cfg_out *out);
+/*
+ * The neighbor on the interface conf_if. When it is there and as_str is
+ * given (NULL: not given), peer_remote_as() with as and as_type (kept: an
+ * AS that the classic helper could not parse is given as AS_UNSPECIFIED).
+ * When it is not there, peer_create() with as and as_type, the flag
+ * PEER_FLAG_IFPEER_V6ONLY when v6only, and bgp_zebra_initiate_radv() when
+ * the interface exists. Then, when the flag differs from v6only, the flag
+ * is set or removed, the reset cause written, and
+ * peer_notify_config_change() called and, when it answers false,
+ * bgp_session_reset(). Extended next-hop is set as a default the neighbor
+ * did not configure, unless it was configured. When group_name is given
+ * (NULL: not given, the classic forms give it or as_str, never both) the
+ * group is looked up, and peer_group_bind() binds the neighbor. Last
+ * bgp_need_listening().
+ *
+ * Kept, refusals behind the steps above: a group that is not there gives
+ * the text of the group rule and BGP_CFG_STORED_REFUSED, without
+ * bgp_need_listening(). A refusal of peer_group_bind() (another group, or
+ * ebgp-multihop against ttl-security) gives BGP_CFG_STORED_REFUSED with the
+ * text of the classic CLI, after bgp_need_listening(). In both the
+ * neighbor is in place with its v6only flag as given. peer_create() makes
+ * a neighbor in every case: the classic text for a NULL answer stays, as
+ * BGP_CFG_REFUSED.
+ */
+extern enum bgp_cfg_result bgp_neighbor_interface_set(struct bgp *bgp, const char *conf_if,
+						      bool v6only, const char *group_name, as_t as,
+						      enum peer_asn_type as_type,
+						      const char *as_str, struct bgp_cfg_out *out);
+
+/* CLI: neighbor WORD peer-group */
+/* Rule: a peer-group is not named like a neighbor on an interface. */
+extern enum bgp_cfg_result bgp_neighbor_group_name_rule(bool interface_named,
+							struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_group_set_check(struct bgp *bgp, const char *name,
+							struct bgp_cfg_out *out);
+/*
+ * peer_group_get(): the group is made unless it is there. It never
+ * answers NULL: the classic text for that stays, as BGP_CFG_REFUSED.
+ */
+extern enum bgp_cfg_result bgp_neighbor_group_set(struct bgp *bgp, const char *name,
+						  struct bgp_cfg_out *out);
+
+/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> peer-group PGNAME */
+/* Rule: a name that is no address is a neighbor on an interface. */
+extern enum bgp_cfg_result bgp_neighbor_member_name_rule(bool found, const char *name,
+							 struct bgp_cfg_out *out);
+/*
+ * Rule: the refusals of peer_group_bind() for a neighbor that is there.
+ * member: it is a member of a group. same_group: of the group to bind to,
+ * which accepts before the rest (an early accept). ttl_conflict: it has
+ * ebgp-multihop and the group ttl-security, or it has ttl-security and the
+ * group a configured ebgp-multihop.
+ */
+extern enum bgp_cfg_result bgp_neighbor_bind_rule(bool member, bool same_group, bool ttl_conflict,
+						  struct bgp_cfg_out *out);
+/*
+ * Rule: the refusal of peer_group_bind() for a new neighbor. no_remote_as:
+ * the group has a specified AS that is 0.
+ */
+extern enum bgp_cfg_result bgp_neighbor_bind_new_rule(bool no_remote_as, struct bgp_cfg_out *out);
+/*
+ * The checks of an address and of a name, in the order of the classic
+ * handler: the self rule, the dynamic rule (an address) or the member name
+ * rule (a name), the group found rule, then the bind rules with what
+ * peer_group_bind() reads.
+ */
+extern enum bgp_cfg_result bgp_neighbor_member_set_check(struct bgp *bgp, union sockunion su,
+							 const char *group_name,
+							 struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_interface_member_set_check(struct bgp *bgp,
+								   const char *conf_if,
+								   const char *group_name,
+								   struct bgp_cfg_out *out);
+/*
+ * peer_group_bind() of the neighbor (an address: made when it is not
+ * there) to the group, then bgp_need_listening() when the bind succeeded
+ * and the group has an AS, also when the neighbor was a member of it
+ * already. peer_group_bind() answers its errors before its first write:
+ * BGP_CFG_REFUSED with the text of the classic CLI. A name that is no
+ * neighbor and a group that is not there give the texts of their rules,
+ * which the checks asked before.
+ */
+extern enum bgp_cfg_result bgp_neighbor_member_set(struct bgp *bgp, union sockunion su,
+						   const char *group_name, struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_interface_member_set(struct bgp *bgp, const char *conf_if,
+							     const char *group_name,
+							     struct bgp_cfg_out *out);
+
+
 /* Graceful restart, shutdown, role, attributes, BGP-LS. */
 
 /*

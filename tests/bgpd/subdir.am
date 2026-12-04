@@ -515,6 +515,7 @@ test_bgp_neighbor_cli_wraps_transport = \
 
 # the stand-ins of test_bgp_neighbor_cli_lifecycle.c
 test_bgp_neighbor_cli_wraps_lifecycle = \
+	-Wl,--wrap=bgp_handle_socket \
 	# end
 
 # the stand-ins of test_bgp_neighbor_cli_graceful.c
