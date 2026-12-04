@@ -1,0 +1,20 @@
+{
+ "daemon": "bgpd",
+ "start": [
+  [[], "frr defaults traditional"],
+  [[], "hostname r1"],
+  [[], "route-map RM1 permit 10"],
+  [[], "exit"],
+  [[], "router bgp 65001"],
+  [["router bgp 65001"], "bgp router-id 10.0.0.1"],
+  [["router bgp 65001"], "no bgp ebgp-requires-policy"],
+  [[], "exit"],
+  [[], "log commands"]
+ ],
+ "rows": [
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "bgp community-list expanded C permit foo", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 8, "removed": [], "added": [[[], "bgp community-list expanded C seq 5 permit foo"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "no bgp community-list standard C permit foo", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 8, "removed": [[[], "bgp community-list expanded C seq 5 permit foo"]], "added": []}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "bgp extcommunity-list expanded E permit foo", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 8, "removed": [], "added": [[[], "bgp extcommunity-list expanded E seq 5 permit foo"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}], "line": "no bgp extcommunity-list standard E permit foo", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 8, "removed": [[[], "bgp extcommunity-list expanded E seq 5 permit foo"]], "added": []}], "close_delta": []}
+ ]
+}
