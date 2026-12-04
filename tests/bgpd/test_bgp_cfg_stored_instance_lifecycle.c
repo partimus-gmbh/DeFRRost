@@ -315,6 +315,7 @@ static void unset_cases(void)
 	static const int the_vrf[] = { 2 };
 	static const int the_view[] = { 3 };
 	struct member holder[2] = { M_DEFAULT, M_VRF(0) };
+	struct member other_owner[3] = { M_DEFAULT, M_VRF(0), M_VRF(0) };
 	struct bgp_master *kept;
 	char name[160];
 	size_t f;
@@ -341,6 +342,21 @@ static void unset_cases(void)
 			   "instance removal, a VRF that %s, the process has no EVPN instance",
 			   facts[f].what);
 		unset_case(name, holder, 2, -1, 0, BGP_CFG_OK, "", first, 1, marked_first, 1);
+	}
+	/*
+	 * Another instance than the default one is the EVPN instance of the
+	 * process and stays it: what the VRF advertises does not hold the
+	 * default instance. A walk that asked only whether the process has
+	 * an EVPN instance would refuse here.
+	 */
+	for (f = 0; f < array_size(facts); f++) {
+		if (!facts[f].evpn)
+			continue;
+		other_owner[1].facts = FACT(f);
+		snprintfrr(name, sizeof(name),
+			   "instance removal, a VRF that %s, another VRF is the EVPN instance",
+			   facts[f].what);
+		unset_case(name, other_owner, 3, 2, 0, BGP_CFG_OK, "", first, 1, left_12, 2);
 	}
 
 	/*

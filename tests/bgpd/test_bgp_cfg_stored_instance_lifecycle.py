@@ -38,6 +38,7 @@ REMOVAL = (
     ]
     + ["a VRF that %s" % fact for fact in FACTS + EVPN_FACTS]
     + ["a VRF that %s, the process has no EVPN instance" % fact for fact in EVPN_FACTS]
+    + ["a VRF that %s, another VRF is the EVPN instance" % fact for fact in EVPN_FACTS]
     + [
         "a marked VRF, a VRF that holds, a marked VRF, a VRF",
         "a marked VRF with every fact, none with a gateway",

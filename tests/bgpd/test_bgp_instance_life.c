@@ -66,7 +66,11 @@
  * of a VRF, a flag of a deletion in progress, and a node in the VPN
  * table of the default instance. The process listens on no socket
  * (BGP_OPT_NO_LISTEN), so bgp_handle_socket() itself does nothing here:
- * the attempt and the flag in front of it are seen, a listener is not.
+ * the attempt and the flag in front of it are seen, a socket is not. The
+ * listener that an attempt leaves in the list of the process when it
+ * listens is put there by hand, for the instance and for another one.
+ * The answer that a case selects for the stand-in of the socket is
+ * compared by asking the stand-in itself: the command drops it.
  *
  * Not seen here: a call of a function without a stand-in, what the four
  * functions do when they run (routes, zebra, peers, timers), a second
@@ -90,6 +94,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_network.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 
@@ -763,14 +768,49 @@ static void no_instance_cases(void)
 }
 
 /*
- * The default instance is made, entered again, and entered while the
- * attempt at a socket answers an error.
+ * The stand-in of the socket is asked itself, as a command calls it: it
+ * answers the error that a case selects, and what the function answers
+ * where none is selected (0: the process does not listen). That the
+ * function is not run behind a selected answer is not seen: it does
+ * nothing in this process.
+ */
+static void socket_stand_in_case(struct bgp *bgp, struct vrf *vrf)
+{
+	struct vty *vty = vty_new();
+	int selected, plain;
+
+	begin("the stand-in of the socket, asked for the answer a case selects");
+	vty->type = VTY_TERM;
+	life_vty = vty;
+	ncalls = 0;
+	armed = true;
+	socket_answer = BGP_ERR_INVALID_VALUE;
+	selected = __wrap_bgp_handle_socket(bgp, vrf, VRF_UNKNOWN, true);
+	socket_answer = 0;
+	plain = __wrap_bgp_handle_socket(bgp, vrf, VRF_UNKNOWN, true);
+	armed = false;
+	life_vty = NULL;
+	vty_close(vty);
+	due("the answer that was selected", selected, BGP_ERR_INVALID_VALUE);
+	due("the answer of the function itself", plain, 0);
+	due("the number of calls of all stand-ins", ncalls, 2);
+	socket_due(0, bgp, vrf);
+	socket_due(1, bgp, vrf);
+	end();
+}
+
+/*
+ * The default instance is made, entered again, entered while the attempt
+ * at a socket answers an error, and entered while the process has a
+ * listener of it or of another instance.
  */
 static void default_made_cases(void)
 {
+	/* by hand: what an attempt at a socket leaves when the process listens */
+	static struct bgp_listener listener = { .fd = -1 };
 	struct vrf *vrf = vrf_lookup_by_id(VRF_DEFAULT);
 	const struct life_call *call;
-	struct bgp *bgp;
+	struct bgp *bgp, *view;
 	struct shot want;
 	int ret;
 
@@ -845,6 +885,40 @@ static void default_made_cases(void)
 	lookup_due(0, 65001, "65001", ASNOTATION_UNDEFINED, NULL, BGP_INSTANCE_TYPE_DEFAULT, "");
 	socket_due(1, bgp, vrf);
 	shot_due("the default instance", bgp, &want);
+	end();
+
+	socket_stand_in_case(bgp, vrf);
+
+	/*
+	 * A listener of this instance: the entry neither sets the flag nor
+	 * tries the socket. The flag is cleared by hand before, so that
+	 * setting it would show.
+	 */
+	begin("router bgp 65001, a listener of the default instance by hand");
+	listener.bgp = bgp;
+	listnode_add(bm->listen_sockets, &listener);
+	UNSET_FLAG(bgp->flags, BGP_FLAG_VRF_MAY_LISTEN);
+	want = shot_of(bgp);
+	outcome(command("router bgp 65001"), CMD_SUCCESS, "", 1, BGP_NODE, bgp);
+	lookup_due(0, 65001, "65001", ASNOTATION_UNDEFINED, NULL, BGP_INSTANCE_TYPE_DEFAULT, "");
+	shot_due("the default instance", bgp, &want);
+	listnode_delete(bm->listen_sockets, &listener);
+	end();
+
+	/* the one listener of the process is of another instance: the socket is tried */
+	begin("router bgp 65001, a listener of another instance by hand");
+	setup("router bgp 65010 view V1");
+	view = instance("V1");
+	listener.bgp = view;
+	listnode_add(bm->listen_sockets, &listener);
+	SET_FLAG(want.flags, BGP_FLAG_VRF_MAY_LISTEN);
+	outcome(command("router bgp 65001"), CMD_SUCCESS, "", 2, BGP_NODE, bgp);
+	lookup_due(0, 65001, "65001", ASNOTATION_UNDEFINED, NULL, BGP_INSTANCE_TYPE_DEFAULT, "");
+	socket_due(1, bgp, vrf);
+	shot_due("the default instance", bgp, &want);
+	/* out of the list before its instance ends: the end of an instance walks the list */
+	listnode_delete(bm->listen_sockets, &listener);
+	due("the number of listeners left", listcount(bm->listen_sockets), 0);
 	end();
 
 	wipe();
