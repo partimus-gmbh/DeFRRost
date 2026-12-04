@@ -70,8 +70,15 @@ extern enum bgp_cfg_result bgp_global_community_alias_check(const char *communit
 							    struct bgp_cfg_out *out);
 /*
  * The process has two alias tables: one finds an entry by its community,
- * the other by its alias. The setter stores the pair in both. Before that
- * it looks for what stands in its way, in this order:
+ * the other by its alias. The key of a table is ALL of the fixed-width
+ * field, also the bytes behind the end of the text, while two entries are
+ * the same when their texts are. A lookup or a deletion below finds an
+ * entry only where every byte of the field is the same: the setters start
+ * from fields of all zero, so they find the entries that were stored with
+ * nothing behind their text.
+ *
+ * The setter stores the pair in both. Before that it looks for what
+ * stands in its way, in this order:
  *
  * 1. An entry with the alias, in the table of the aliases. When the table
  *    of the communities has the community of that entry: a text and
@@ -96,7 +103,8 @@ extern enum bgp_cfg_result bgp_global_community_alias_set(const char *community,
 /*
  * Deletes the entry with the alias from the table of the aliases and the
  * entry with the community from the table of the communities, each
- * whatever the other half of that entry is.
+ * whatever the other half of that entry is, and each only where the key
+ * of all zero behind the text finds it (see above).
  */
 extern enum bgp_cfg_result bgp_global_community_alias_unset(const char *community,
 							    const char *alias);
