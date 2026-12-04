@@ -742,7 +742,6 @@ void bgp_confederation_id_set(struct bgp *bgp, as_t as, const char *as_str)
 	struct peer *peer;
 	struct listnode *node, *nnode;
 	int already_confed;
-	char *pretty;
 
 	if (as == 0)
 		return;
@@ -755,13 +754,10 @@ void bgp_confederation_id_set(struct bgp *bgp, as_t as, const char *as_str)
 			return;
 		}
 
-		/*
-		 * confed_id same, but pretty string changed - update only the
-		 * string. The new one first: as_str may point into the old one.
-		 */
-		pretty = XSTRDUP(MTYPE_BGP_NAME, as_str);
-		XFREE(MTYPE_BGP_NAME, bgp->confed_id_pretty);
-		bgp->confed_id_pretty = pretty;
+		/* confed_id same, but pretty string changed - update only the string */
+		if (bgp->confed_id_pretty)
+			XFREE(MTYPE_BGP_NAME, bgp->confed_id_pretty);
+		bgp->confed_id_pretty = XSTRDUP(MTYPE_BGP_NAME, as_str);
 		/* No peer reset needed */
 		return;
 	}
@@ -769,10 +765,9 @@ void bgp_confederation_id_set(struct bgp *bgp, as_t as, const char *as_str)
 	/* Remember - were we doing confederation before? */
 	already_confed = bgp_config_check(bgp, BGP_CONFIG_CONFEDERATION);
 	bgp->confed_id = as;
-	/* the new string first: as_str may point into the old one */
-	pretty = XSTRDUP(MTYPE_BGP_NAME, as_str);
-	XFREE(MTYPE_BGP_NAME, bgp->confed_id_pretty);
-	bgp->confed_id_pretty = pretty;
+	if (bgp->confed_id_pretty)
+		XFREE(MTYPE_BGP_NAME, bgp->confed_id_pretty);
+	bgp->confed_id_pretty = XSTRDUP(MTYPE_BGP_NAME, as_str);
 	bgp_config_set(bgp, BGP_CONFIG_CONFEDERATION);
 
 	/* If we were doing confederation already, this is just an external

@@ -94,13 +94,14 @@ enum bgp_cfg_result {
  *   check or a setter reads such an argument when it needs it and takes no
  *   copy to guard against its caller.
  *
- * The other side of that: a setter does not make an argument invalid by
- * itself. A text it is handed may point into the very string of the
- * configuration that it replaces (the spelling an instance holds, handed
- * back to it), so a setter that replaces a string has its copy of the new
- * one before it releases the old one.
- * - bgp_cfg_out_fini() does not end the handing on: the output keeps its
- *   function and argument and can be used again.
+ * Where such an argument points, for every check and setter of this API:
+ * to storage of the caller's own. Not into a string, a buffer or a list
+ * that BGP holds for an instance, a peer or the process (the spelling an
+ * instance stores, handed back to its setter). A setter replaces strings,
+ * sends, grows lists and ends objects on its way, and it may do so before
+ * it has read the argument for the last time. No setter copies an
+ * argument to make such a caller work: the rule is the caller's, as for
+ * any function whose arguments may not overlap what it writes.
  */
 struct bgp_cfg_out_chunk {
 	struct bgp_cfg_out_chunk *next;

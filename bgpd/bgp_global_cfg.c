@@ -910,26 +910,18 @@ enum bgp_cfg_result bgp_global_instance_set(as_t as, const char *as_pretty, cons
 					    struct bgp_cfg_out *out)
 {
 	struct bgp *bgp = NULL;
-	char *spelling;
 	int ret;
-
-	/*
-	 * A copy of the spelling, before anything else: an instance that is
-	 * taken back or taken over frees the one it has before it stores
-	 * this one, and a caller may have passed that very one.
-	 */
-	spelling = XSTRDUP(MTYPE_TMP, as_pretty);
 
 	if (as == BGP_PRIVATE_AS_MAX || as == BGP_AS4_MAX)
 		bgp_cfg_out_add(out, "Reserved AS used (%u|%u); AS is %u\n", BGP_PRIVATE_AS_MAX,
 				BGP_AS4_MAX, as);
 
-	ret = bgp_lookup_by_as_name_type(&bgp, &as, spelling, asnotation, name, inst_type, true);
+	ret = bgp_lookup_by_as_name_type(&bgp, &as, as_pretty, asnotation, name, inst_type, true);
 	if (bgp && ret == BGP_INSTANCE_EXISTS)
 		ret = BGP_SUCCESS;
 	else if (bgp == NULL && ret == BGP_SUCCESS)
 		/* SUCCESS and bgp is NULL */
-		ret = bgp_get_vty(&bgp, &as, name, inst_type, spelling, asnotation);
+		ret = bgp_get_vty(&bgp, &as, name, inst_type, as_pretty, asnotation);
 	/*
 	 * Each refusal below comes from an answer behind which the two
 	 * functions have written nothing of BGP's configuration: plain
@@ -939,19 +931,16 @@ enum bgp_cfg_result bgp_global_instance_set(as_t as, const char *as_pretty, cons
 	case BGP_ERR_AS_MISMATCH:
 		bgp_cfg_out_add(out, "BGP is already running; AS is %s\n",
 				bgp ? bgp->as_pretty : "unknown");
-		XFREE(MTYPE_TMP, spelling);
 		return BGP_CFG_REFUSED;
 	case BGP_ERR_INSTANCE_MISMATCH:
 		bgp_cfg_out_add(out, "BGP instance name and AS number mismatch\n");
 		bgp_cfg_out_add(out, "BGP instance is already running; AS is %s\n",
 				bgp ? bgp->as_pretty : "unknown");
-		XFREE(MTYPE_TMP, spelling);
 		return BGP_CFG_REFUSED;
 	}
 
 	if (!bgp) {
 		bgp_cfg_out_add(out, "BGP instance not found\n");
-		XFREE(MTYPE_TMP, spelling);
 		return BGP_CFG_REFUSED;
 	}
 
@@ -971,7 +960,7 @@ enum bgp_cfg_result bgp_global_instance_set(as_t as, const char *as_pretty, cons
 	 */
 	if (CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO)) {
 		XFREE(MTYPE_BGP_NAME, bgp->as_pretty);
-		bgp->as_pretty = XSTRDUP(MTYPE_BGP_NAME, spelling);
+		bgp->as_pretty = XSTRDUP(MTYPE_BGP_NAME, as_pretty);
 		if (!CHECK_FLAG(bgp->config, BGP_CONFIG_ASNOTATION) &&
 		    asnotation != ASNOTATION_UNDEFINED) {
 			SET_FLAG(bgp->config, BGP_CONFIG_ASNOTATION);
@@ -982,7 +971,6 @@ enum bgp_cfg_result bgp_global_instance_set(as_t as, const char *as_pretty, cons
 	/* unset the auto created flag as the user config is now present */
 	UNSET_FLAG(bgp->vrf_flags, BGP_VRF_AUTO);
 
-	XFREE(MTYPE_TMP, spelling);
 	*bgp_val = bgp;
 	return BGP_CFG_OK;
 }
@@ -1019,7 +1007,8 @@ enum bgp_cfg_result bgp_global_instance_unset(struct bgp *bgp, struct bgp_cfg_ou
 
 	/*
 	 * A default instance does not go while an instance of a VRF depends
-	 * on it. One that does not depend on it stays behind.
+	 * on it. One without the mark of EVPN that does not depend on it
+	 * stays behind, one with that mark is ended on the way.
 	 */
 	if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) {
 		struct listnode *node, *nnode;

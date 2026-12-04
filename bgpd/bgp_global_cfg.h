@@ -513,12 +513,9 @@ extern enum bgp_cfg_result bgp_global_sole_instance_set(struct bgp *bgp);
  * `router bgp` with a number: finds the instance or makes it, and leaves
  * it as a session needs it.
  * as: the number. as_pretty: the number as it was given, which an instance
- * that is made, taken back or taken over stores. The setter takes a copy
- * of it before it does anything else and works on that, so a caller may
- * pass storage that the instance owns (the spelling the instance has):
- * the setter itself frees that on the way (bgp_cfg.h: a setter does not
- * make an argument invalid by itself). Every argument by pointer is lent
- * for the call, the caller leaves it alone. name: NULL for the
+ * that is made, taken back or taken over stores (the instance releases the
+ * spelling it holds first: as for every text of this API, the caller hands
+ * storage of its own, bgp_cfg.h). name: NULL for the
  * default instance, else the name of the VRF or of the view, which an
  * instance that is made stores. inst_type: the kind that is asked for.
  * asnotation: ASNOTATION_UNDEFINED where none is asked for.
@@ -552,8 +549,9 @@ extern enum bgp_cfg_result bgp_global_sole_instance_set(struct bgp *bgp);
  *    none answers success and gives no instance behind bgp_get_vty().
  *    Both have a text and BGP_CFG_REFUSED all the same, as in the classic
  *    command. Where the functions of today can answer a refusal they have
- *    written nothing of BGP's configuration (the lookup writes its two
- *    output arguments, which are variables of the setter).
+ *    written nothing of BGP's configuration (what the lookup writes
+ *    through its output arguments, as said above per answer, goes to
+ *    variables of the setter).
  * 3. Where the default kind was asked for: bgp_need_listening().
  * 4. Where the kind of a VRF was asked for, or the instance is hidden:
  *    bgp_vpn_leak_export() for it, and then its flags of a hidden instance

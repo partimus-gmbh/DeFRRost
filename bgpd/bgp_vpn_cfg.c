@@ -343,8 +343,6 @@ enum bgp_cfg_result bgp_vpn_rd_export_set_check(const struct bgp *bgp, afi_t afi
 enum bgp_cfg_result bgp_vpn_rd_export_set(struct bgp *bgp, afi_t afi, const char *rd_str,
 					  const struct prefix_rd *prd)
 {
-	char *rd_pretty;
-
 	/*
 	 * pre-change: un-export vpn routes (vpn->vrf routes unaffected)
 	 */
@@ -356,10 +354,9 @@ enum bgp_cfg_result bgp_vpn_rd_export_set(struct bgp *bgp, afi_t afi, const char
 		return BGP_CFG_OK;
 
 	bgp_route_distinguisher_update_call(bgp, afi, true);
-	/* the new string first: rd_str may point into the old one */
-	rd_pretty = XSTRDUP(MTYPE_BGP_NAME, rd_str);
-	XFREE(MTYPE_BGP_NAME, bgp->vpn_policy[afi].tovpn_rd_pretty);
-	bgp->vpn_policy[afi].tovpn_rd_pretty = rd_pretty;
+	if (bgp->vpn_policy[afi].tovpn_rd_pretty)
+		XFREE(MTYPE_BGP_NAME, bgp->vpn_policy[afi].tovpn_rd_pretty);
+	bgp->vpn_policy[afi].tovpn_rd_pretty = XSTRDUP(MTYPE_BGP_NAME, rd_str);
 	bgp->vpn_policy[afi].tovpn_rd = *prd;
 	SET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_RD_SET);
 	SET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_RD_CLI_SET);
@@ -761,7 +758,6 @@ enum bgp_cfg_result bgp_srv6_unicast_sid_export_set(struct bgp *bgp, afi_t afi,
 						    const char *rmap)
 {
 	struct in6_addr *unicast_sid_explicit;
-	char *rmap_name;
 
 	/* configured */
 	if (bgp_srv6_unicast_sid_export_is_set(bgp, afi, sid)) {
@@ -770,15 +766,13 @@ enum bgp_cfg_result bgp_srv6_unicast_sid_export_set(struct bgp *bgp, afi_t afi,
 			      !strcmp(rmap, bgp->srv6_unicast[afi].rmap_name)))
 			return BGP_CFG_OK;
 
-		/* the new name first: rmap may point into the old one */
-		rmap_name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap);
 		if (bgp->srv6_unicast[afi].rmap_name) {
 			route_map_counter_decrement(
 				route_map_lookup_by_name(bgp->srv6_unicast[afi].rmap_name));
 			XFREE(MTYPE_ROUTE_MAP_NAME, bgp->srv6_unicast[afi].rmap_name);
 		}
 
-		bgp->srv6_unicast[afi].rmap_name = rmap_name;
+		bgp->srv6_unicast[afi].rmap_name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap);
 		route_map_counter_increment(
 			route_map_lookup_by_name(bgp->srv6_unicast[afi].rmap_name));
 
