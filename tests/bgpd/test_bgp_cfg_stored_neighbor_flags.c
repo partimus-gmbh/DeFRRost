@@ -65,4 +65,11 @@ void cfg_stored_cases_neighbor_flags(void)
 	/* the classic handler printed the text and answered success */
 	p = flags_peer("neighbor flags, ip-transparent refused by bgpd.c");
 	flags_end(bgp_neighbor_ip_transparent_set(p, &out), &out, CONFLICT);
+
+	/*
+	 * the classic handler printed nothing and returned bgpd.c's code; the
+	 * update of the session's source behind it finds no BFD here
+	 */
+	p = flags_peer("neighbor flags, bfd strict refused by bgpd.c");
+	flags_end(bgp_neighbor_bfd_strict_set(p), &out, NULL);
 }

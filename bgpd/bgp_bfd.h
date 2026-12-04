@@ -50,6 +50,14 @@ extern void bgp_peer_config_apply(struct peer *p, struct peer_group *pg);
 extern void bgp_peer_configure_bfd(struct peer *p, bool manual);
 
 /**
+ * Allocates the BFD configuration of a peer-group (its conf) with the
+ * defaults and calls `bgp_peer_configure_bfd` (not manual) for each member,
+ * in the order of the group's list. If it is already allocated, then it
+ * does nothing. The setters of bgp_neighbor_cfg.c call it.
+ */
+extern void bgp_group_configure_bfd(struct peer *p);
+
+/**
  * Removes BFD configuration from either peer or peer group.
  */
 extern void bgp_peer_remove_bfd_config(struct peer *p);

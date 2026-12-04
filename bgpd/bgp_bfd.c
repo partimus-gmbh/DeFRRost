@@ -602,7 +602,7 @@ static void bgp_peer_remove_bfd(struct peer *p)
 	XFREE(MTYPE_BFD_CONFIG, p->bfd_config);
 }
 
-static void bgp_group_configure_bfd(struct peer *p)
+void bgp_group_configure_bfd(struct peer *p)
 {
 	struct listnode *n;
 	struct peer *pn;
@@ -718,14 +718,7 @@ DEFUN (neighbor_bfd,
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-		bgp_group_configure_bfd(peer);
-	else
-		bgp_peer_configure_bfd(peer, true);
-
-	bgp_peer_config_apply(peer, peer->group);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_neighbor_bfd_set(peer), NULL);
 }
 
 #if HAVE_BFDD == 0
@@ -755,17 +748,10 @@ DEFUN(
 	min_rx = strtol(argv[idx_number_2]->arg, NULL, 10);
 	min_tx = strtol(argv[idx_number_3]->arg, NULL, 10);
 
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-		bgp_group_configure_bfd(peer);
-	else
-		bgp_peer_configure_bfd(peer, true);
-
-	peer->bfd_config->detection_multiplier = detection_multiplier;
-	peer->bfd_config->min_rx = min_rx;
-	peer->bfd_config->min_tx = min_tx;
-	bgp_peer_config_apply(peer, peer->group);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty,
+				  bgp_neighbor_bfd_param_set(peer, detection_multiplier, min_rx,
+							     min_tx),
+				  NULL);
 }
 #endif
 
@@ -796,17 +782,10 @@ DEFUN_HIDDEN(
 	min_rx = strtol(argv[idx_number_2]->arg, NULL, 10);
 	min_tx = strtol(argv[idx_number_3]->arg, NULL, 10);
 
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-		bgp_group_configure_bfd(peer);
-	else
-		bgp_peer_configure_bfd(peer, true);
-
-	peer->bfd_config->detection_multiplier = detection_multiplier;
-	peer->bfd_config->min_rx = min_rx;
-	peer->bfd_config->min_tx = min_tx;
-	bgp_peer_config_apply(peer, peer->group);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty,
+				  bgp_neighbor_bfd_param_set(peer, detection_multiplier, min_rx,
+							     min_tx),
+				  NULL);
 }
 #endif
 
@@ -819,29 +798,16 @@ DEFPY (neighbor_bfd_strict,
        "BFD support\n"
        "Strict mode\n")
 {
-	struct peer *peer, *pn;
-	struct listnode *n;
-	int ret;
+	struct peer *peer;
 
 	peer = peer_and_group_lookup_vty(vty, neighbor);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
 	if (no)
-		ret = peer_flag_unset(peer, PEER_FLAG_BFD_STRICT);
-	else
-		ret = peer_flag_set(peer, PEER_FLAG_BFD_STRICT);
+		return bgp_cfg_vty_result(vty, bgp_neighbor_bfd_strict_unset(peer), NULL);
 
-	/* Strict mode needs the session installed for BGP to come up. */
-	if (!no) {
-		if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-			for (ALL_LIST_ELEMENTS_RO(peer->group->peer, n, pn))
-				bgp_peer_bfd_update_source(pn);
-		} else
-			bgp_peer_bfd_update_source(peer);
-	}
-
-	return ret;
+	return bgp_cfg_vty_result(vty, bgp_neighbor_bfd_strict_set(peer), NULL);
 }
 
 DEFPY (neighbor_bfd_strict_hold_time,
@@ -861,24 +827,11 @@ DEFPY (neighbor_bfd_strict_hold_time,
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-		bgp_group_configure_bfd(peer);
-	else
-		bgp_peer_configure_bfd(peer, true);
+	if (no)
+		return bgp_cfg_vty_result(vty, bgp_neighbor_bfd_strict_hold_time_unset(peer), NULL);
 
-	event_cancel(&peer->bfd_config->t_hold_timer);
-
-	if (no) {
-		peer->bfd_config->hold_time = BFD_DEF_STRICT_HOLD_TIME;
-		peer_flag_unset(peer, PEER_FLAG_BFD_STRICT);
-	} else {
-		peer->bfd_config->hold_time = hold_time;
-		peer_flag_set(peer, PEER_FLAG_BFD_STRICT);
-	}
-
-	bgp_peer_config_apply(peer, peer->group);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_neighbor_bfd_strict_hold_time_set(peer, hold_time),
+				  NULL);
 }
 
 DEFUN (neighbor_bfd_check_controlplane_failure,
@@ -902,15 +855,13 @@ DEFUN (neighbor_bfd_check_controlplane_failure,
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-		bgp_group_configure_bfd(peer);
-	else
-		bgp_peer_configure_bfd(peer, true);
+	if (no)
+		return bgp_cfg_vty_result(vty,
+					  bgp_neighbor_bfd_check_control_plane_failure_unset(peer),
+					  NULL);
 
-	peer->bfd_config->cbit = no == NULL;
-	bgp_peer_config_apply(peer, peer->group);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_neighbor_bfd_check_control_plane_failure_set(peer),
+				  NULL);
  }
 
 #if HAVE_BFDD > 0
@@ -929,12 +880,7 @@ DEFUN (no_neighbor_bfd,
 	 if (!peer)
 		 return CMD_WARNING_CONFIG_FAILED;
 
-	 if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-		 bgp_group_remove_bfd(peer);
-	 else
-		 bgp_peer_remove_bfd(peer);
-
-	 return CMD_SUCCESS;
+	 return bgp_cfg_vty_result(vty, bgp_neighbor_bfd_unset(peer), NULL);
  }
 #endif
 
@@ -957,12 +903,7 @@ DEFUN (no_neighbor_bfd,
 	 if (!peer)
 		 return CMD_WARNING_CONFIG_FAILED;
 
-	 if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-		 bgp_group_remove_bfd(peer);
-	 else
-		 bgp_peer_remove_bfd(peer);
-
-	 return CMD_SUCCESS;
+	 return bgp_cfg_vty_result(vty, bgp_neighbor_bfd_unset(peer), NULL);
 }
 #endif
 
@@ -982,16 +923,8 @@ DEFUN(neighbor_bfd_profile, neighbor_bfd_profile_cmd,
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-		bgp_group_configure_bfd(peer);
-	else
-		bgp_peer_configure_bfd(peer, true);
-
-	strlcpy(peer->bfd_config->profile, argv[idx_prof]->arg,
-		sizeof(peer->bfd_config->profile));
-	bgp_peer_config_apply(peer, peer->group);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_neighbor_bfd_profile_set(peer, argv[idx_prof]->arg),
+				  NULL);
 }
 
 DEFUN(no_neighbor_bfd_profile, no_neighbor_bfd_profile_cmd,
@@ -1010,18 +943,7 @@ DEFUN(no_neighbor_bfd_profile, no_neighbor_bfd_profile_cmd,
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	if (!peer->bfd_config)
-		return CMD_SUCCESS;
-
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-		bgp_group_configure_bfd(peer);
-	else
-		bgp_peer_configure_bfd(peer, true);
-
-	peer->bfd_config->profile[0] = 0;
-	bgp_peer_config_apply(peer, peer->group);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_neighbor_bfd_profile_unset(peer), NULL);
 }
 #endif /* HAVE_BFDD */
 
