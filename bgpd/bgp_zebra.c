@@ -3375,15 +3375,19 @@ static void bgp_zebra_disconnected(struct zclient *zclient)
 	 * The router IDs zebra told are those of the zebra that went away.
 	 * The next zebra tells its own at the registration, but only one it
 	 * has: an ID kept from now would seed an instance made later (and an
-	 * instance's fallback from its static ID or from its last established
-	 * peer) with an address the next zebra may not have. The router ID an
-	 * instance runs with stays until the next zebra changes it, so peers
-	 * and the RDs derived from it do not move for a restart of zebra.
+	 * instance's fallback from its static ID) with an address the next
+	 * zebra may not have. The router ID an instance runs with stays until
+	 * the next zebra tells one, so peers and the RDs derived from it do not
+	 * move for a restart of zebra. A router ID that waited for an instance's
+	 * last established peer to go is one of the zebra that went away as
+	 * well: it is dropped, the instance keeps the ID it runs with when that
+	 * peer goes (bgp_router_id_zebra_pending_apply()).
 	 */
 	bm->router_id_zebra.s_addr = INADDR_ANY;
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
 		bgp->router_id_zebra.s_addr = INADDR_ANY;
+		bgp->router_id_zebra_pending = false;
 
 		/* zebra has lost the SIDs of BGP */
 		vpn_leak_zebra_vrf_sids_forget(bgp);

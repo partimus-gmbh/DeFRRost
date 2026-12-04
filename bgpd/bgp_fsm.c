@@ -2103,12 +2103,12 @@ void bgp_fsm_change_status(struct peer_connection *connection,
 			   bgp_peer_get_connection_direction_string(connection));
 	}
 
-	/* Set to router ID to the value provided by RIB if there are no peers
-	 * in the established state and peer count did not change
+	/* The last established peer went: take the router ID zebra told
+	 * meanwhile, if it told one
 	 */
 	if ((peer_count != bgp->established_peers) &&
 	    (bgp->established_peers == 0))
-		bgp_router_id_zebra_bump(bgp->vrf_id, NULL);
+		bgp_router_id_zebra_pending_apply(bgp);
 
 	/* Transition into Clearing or Deleted must clear all routes,
 	 * and must do so before actually changing into Deleted.

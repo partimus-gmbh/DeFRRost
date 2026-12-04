@@ -682,6 +682,12 @@ struct bgp {
 	struct in_addr router_id;
 	struct in_addr router_id_static;
 	struct in_addr router_id_zebra;
+	/*
+	 * Whether router_id_zebra waits for the last established peer to go
+	 * (bgp_router_id_zebra_pending_apply()). Only a router ID that zebra
+	 * told is ever pending: a loss of zebra clears it.
+	 */
+	bool router_id_zebra_pending;
 
 	/* BGP route reflector cluster ID.  */
 	struct in_addr cluster_id;
@@ -2846,6 +2852,12 @@ extern void bgp_init(unsigned short instance);
 extern void bgp_pthreads_run(void);
 extern void bgp_pthreads_finish(void);
 extern void bgp_route_map_init(void);
+/*
+ * Whether arg is a rule of `set as-path replace` (the text of the leaf
+ * replace-as-path); false with the reason in errmsg. The compiler of the
+ * rule refuses the same texts.
+ */
+extern bool bgp_route_set_aspath_replace_check(const char *arg, char *errmsg, size_t errmsg_len);
 extern void bgp_session_reset(struct peer *peer);
 
 extern int bgp_option_set(int flag);
@@ -2869,6 +2881,7 @@ extern int bgp_handle_socket(struct bgp *bgp, struct vrf *vrf,
 			     vrf_id_t old_vrf_id, bool create);
 
 extern void bgp_router_id_zebra_bump(vrf_id_t vrf_id, const struct prefix *prefix);
+extern void bgp_router_id_zebra_pending_apply(struct bgp *bgp);
 extern void bgp_router_id_static_set(struct bgp *bgp, struct in_addr router_id);
 
 extern void bm_wait_for_fib_set(bool set, uint16_t adv_delay);

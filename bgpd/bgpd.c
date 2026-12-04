@@ -364,14 +364,40 @@ static int bgp_router_id_set(struct bgp *bgp, const struct in_addr *id,
 	return 0;
 }
 
+/*
+ * bgp takes the router ID zebra told it last (bgp->router_id_zebra). A
+ * static router ID rules over it. An established peer holds the router ID
+ * bgp runs with: the one of zebra waits as pending until the last
+ * established peer goes (bgp_router_id_zebra_pending_apply()).
+ */
+static void bgp_router_id_zebra_take(struct bgp *bgp)
+{
+	bgp->router_id_zebra_pending = false;
+
+	if (bgp->router_id_static.s_addr != INADDR_ANY)
+		return;
+
+	if (bgp->established_peers != 0) {
+		bgp->router_id_zebra_pending = true;
+		return;
+	}
+
+	if (BGP_DEBUG(zebra, ZEBRA))
+		zlog_debug("RID change : vrf %s(%u), RTR ID %pI4", bgp->name_pretty, bgp->vrf_id,
+			   &bgp->router_id_zebra);
+	/* if old router-id was 0x0, set flag to use this new value */
+	bgp_router_id_set(bgp, &bgp->router_id_zebra, bgp->router_id.s_addr == INADDR_ANY);
+}
+
+/*
+ * zebra told the router ID of vrf_id. Only a router ID that zebra tells
+ * changes the one an instance runs with: a lost zebra tells nothing
+ * (bgp_zebra_disconnected()).
+ */
 void bgp_router_id_zebra_bump(vrf_id_t vrf_id, const struct prefix *router_id)
 {
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
-	struct in_addr *addr = NULL;
-
-	if (router_id != NULL)
-		addr = (struct in_addr *)&(router_id->u.prefix4);
 
 	if (vrf_id == VRF_DEFAULT) {
 		/*
@@ -379,73 +405,39 @@ void bgp_router_id_zebra_bump(vrf_id_t vrf_id, const struct prefix *router_id)
 		 * instance in it, the base instance and the views. bm keeps
 		 * it for an instance made later.
 		 */
-		if (addr)
-			bm->router_id_zebra = *addr;
-		addr = &bm->router_id_zebra;
+		bm->router_id_zebra = router_id->u.prefix4;
 		for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
 			if (bgp->inst_type == BGP_INSTANCE_TYPE_VRF)
 				continue;
 
-			bgp->router_id_zebra = *addr;
-
-			if (!bgp->router_id_static.s_addr) {
-				/* Router ID is updated if there are no active
-				 * peer sessions
-				 */
-				if (bgp->established_peers == 0) {
-					if (BGP_DEBUG(zebra, ZEBRA))
-						zlog_debug(
-							"RID change : vrf %s(%u), RTR ID %pI4",
-							bgp->name_pretty,
-							bgp->vrf_id, addr);
-					/*
-					 * if old router-id was 0x0, set flag
-					 * to use this new value
-					 */
-					bgp_router_id_set(bgp, addr,
-							  (bgp->router_id.s_addr
-							   == INADDR_ANY)
-								  ? true
-								  : false);
-				}
-			}
+			bgp->router_id_zebra = bm->router_id_zebra;
+			bgp_router_id_zebra_take(bgp);
 		}
 	} else {
 		bgp = bgp_lookup_by_vrf_id(vrf_id);
 		if (bgp) {
-			if (addr)
-				bgp->router_id_zebra = *addr;
-			else
-				addr = &bgp->router_id_zebra;
-
-			if (!bgp->router_id_static.s_addr) {
-				/* Router ID is updated if there are no active
-				 * peer sessions
-				 */
-				if (bgp->established_peers == 0) {
-					if (BGP_DEBUG(zebra, ZEBRA))
-						zlog_debug(
-							"RID change : vrf %s(%u), RTR ID %pI4",
-							bgp->name_pretty,
-							bgp->vrf_id, addr);
-					/*
-					 * if old router-id was 0x0, set flag
-					 * to use this new value
-					 */
-					bgp_router_id_set(bgp, addr,
-							  (bgp->router_id.s_addr
-							   == INADDR_ANY)
-								  ? true
-								  : false);
-				}
-			}
-
+			bgp->router_id_zebra = router_id->u.prefix4;
+			bgp_router_id_zebra_take(bgp);
 		}
 	}
 }
 
+/*
+ * The last established peer of bgp went: bgp takes the router ID that zebra
+ * told while the peer held the old one. Without one pending it keeps the
+ * router ID it runs with. That is also the case after zebra went away,
+ * which drops what is pending: an event of one instance changes no other.
+ */
+void bgp_router_id_zebra_pending_apply(struct bgp *bgp)
+{
+	if (bgp->router_id_zebra_pending)
+		bgp_router_id_zebra_take(bgp);
+}
+
 void bgp_router_id_static_set(struct bgp *bgp, struct in_addr id)
 {
+	if (id.s_addr == INADDR_ANY)
+		bgp->router_id_zebra_pending = false;
 	bgp->router_id_static = id;
 	bgp_router_id_set(bgp,
 			  id.s_addr != INADDR_ANY ? &id : &bgp->router_id_zebra,
