@@ -22,5 +22,7 @@ for case in [
     "af filters, filter-list removal of a bad direction",
     "af filters, route-map of a bad direction",
     "af filters, route-map removal of a bad direction",
+    "af filters, allowas-in 0 without origin",
+    "af filters, allowas-in 11 with a route-map",
 ]:
     TestBgpCfgStoredAfFilters.okfail(case)

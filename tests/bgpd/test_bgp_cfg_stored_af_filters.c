@@ -19,6 +19,11 @@
  * the direction and the names of the filter. The direction that is
  * neither in nor out is no input of the classic CLI (its helpers parse
  * only "in" and "out").
+ *
+ * allowas-in has no setter with a STORED result either: its one refusal is
+ * the number of allowas-in, which peer_allowas_in_set() refuses before it
+ * reads peer. The grammar gives no such number (1 to 10, or the default
+ * of the handler, or 0 with origin).
  */
 
 #include <zebra.h>
@@ -125,5 +130,17 @@ void cfg_stored_cases_af_filters(void)
 			      false);
 	filters_end(bgp_neighbor_af_route_map_unset(p, AFI_IP, SAFI_UNICAST, FILTERS_DIRECT_BAD,
 						    &out),
+		    &out, FILTERS_INVALID);
+
+	/*
+	 * The one refusal, a number of allowas-in outside 1 to 10
+	 * without origin, before peer_allowas_in_set() reads peer.
+	 */
+	p = filters_peer_with("af filters, allowas-in 0 without origin", FILTER_IN, false, false);
+	filters_end(bgp_neighbor_af_allowas_in_set(p, AFI_IP, SAFI_UNICAST, 0, false, NULL, &out),
+		    &out, FILTERS_INVALID);
+	p = filters_peer_with("af filters, allowas-in 11 with a route-map", FILTER_IN, false,
+			      false);
+	filters_end(bgp_neighbor_af_allowas_in_set(p, AFI_IP, SAFI_UNICAST, 11, false, "R1", &out),
 		    &out, FILTERS_INVALID);
 }
