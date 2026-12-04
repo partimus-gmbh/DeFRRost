@@ -17,6 +17,7 @@
 #include "sockunion.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_bfd.h"
 #include "bgpd/bgp_clear.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_instance_cfg.h"
@@ -351,6 +352,157 @@ enum bgp_cfg_result bgp_neighbor_ip_transparent_unset(struct peer *peer, struct 
 	return bgp_neighbor_flag_unset(peer, PEER_FLAG_IP_TRANSPARENT, out);
 }
 
+/*
+ * Upstream FRR: bgp_bfd.c (the handlers of the BFD commands): the BFD
+ * configuration of a group, or the manual one of a neighbor.
+ */
+static void bgp_neighbor_bfd_configure(struct peer *peer)
+{
+	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
+		bgp_group_configure_bfd(peer);
+	else
+		bgp_peer_configure_bfd(peer, true);
+}
+
+/* The body of upstream FRR's neighbor_bfd (bgp_bfd.c). */
+enum bgp_cfg_result bgp_neighbor_bfd_set(struct peer *peer)
+{
+	bgp_neighbor_bfd_configure(peer);
+
+	bgp_peer_config_apply(peer, peer->group);
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's neighbor_bfd_param (bgp_bfd.c), both forms. */
+enum bgp_cfg_result bgp_neighbor_bfd_param_set(struct peer *peer, uint8_t detection_multiplier,
+					       uint32_t min_rx, uint32_t min_tx)
+{
+	bgp_neighbor_bfd_configure(peer);
+
+	peer->bfd_config->detection_multiplier = detection_multiplier;
+	peer->bfd_config->min_rx = min_rx;
+	peer->bfd_config->min_tx = min_tx;
+	bgp_peer_config_apply(peer, peer->group);
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's no_neighbor_bfd (bgp_bfd.c), both forms. */
+enum bgp_cfg_result bgp_neighbor_bfd_unset(struct peer *peer)
+{
+	/* the same choice between a group and a neighbor as the handlers made */
+	bgp_peer_remove_bfd_config(peer);
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's neighbor_bfd_strict (bgp_bfd.c). */
+enum bgp_cfg_result bgp_neighbor_bfd_strict_set(struct peer *peer)
+{
+	struct listnode *n;
+	struct peer *pn;
+	int ret;
+
+	ret = peer_flag_set(peer, PEER_FLAG_BFD_STRICT);
+
+	/*
+	 * Strict mode needs the session installed for BGP to come up.
+	 * kept: also behind a refusal of the flag step
+	 */
+	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
+		for (ALL_LIST_ELEMENTS_RO(peer->group->peer, n, pn))
+			bgp_peer_bfd_update_source(pn);
+	} else
+		bgp_peer_bfd_update_source(peer);
+
+	return ret ? BGP_CFG_REFUSED : BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_bfd_strict_unset(struct peer *peer)
+{
+	return peer_flag_unset(peer, PEER_FLAG_BFD_STRICT) ? BGP_CFG_REFUSED : BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's neighbor_bfd_strict_hold_time (bgp_bfd.c). */
+enum bgp_cfg_result bgp_neighbor_bfd_strict_hold_time_set(struct peer *peer, uint32_t hold_time)
+{
+	bgp_neighbor_bfd_configure(peer);
+
+	event_cancel(&peer->bfd_config->t_hold_timer);
+
+	peer->bfd_config->hold_time = hold_time;
+	/* kept: the answer of the flag step is not looked at */
+	peer_flag_set(peer, PEER_FLAG_BFD_STRICT);
+
+	bgp_peer_config_apply(peer, peer->group);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_bfd_strict_hold_time_unset(struct peer *peer)
+{
+	/* kept: the removal gives a neighbor or a group without BFD its BFD */
+	bgp_neighbor_bfd_configure(peer);
+
+	event_cancel(&peer->bfd_config->t_hold_timer);
+
+	peer->bfd_config->hold_time = BFD_DEF_STRICT_HOLD_TIME;
+	/* kept: the answer of the flag step is not looked at */
+	peer_flag_unset(peer, PEER_FLAG_BFD_STRICT);
+
+	bgp_peer_config_apply(peer, peer->group);
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's neighbor_bfd_check_controlplane_failure (bgp_bfd.c). */
+enum bgp_cfg_result bgp_neighbor_bfd_check_control_plane_failure_set(struct peer *peer)
+{
+	bgp_neighbor_bfd_configure(peer);
+
+	peer->bfd_config->cbit = true;
+	bgp_peer_config_apply(peer, peer->group);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_bfd_check_control_plane_failure_unset(struct peer *peer)
+{
+	/* kept: the removal gives a neighbor or a group without BFD its BFD */
+	bgp_neighbor_bfd_configure(peer);
+
+	peer->bfd_config->cbit = false;
+	bgp_peer_config_apply(peer, peer->group);
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's neighbor_bfd_profile (bgp_bfd.c). */
+enum bgp_cfg_result bgp_neighbor_bfd_profile_set(struct peer *peer, const char *profile)
+{
+	bgp_neighbor_bfd_configure(peer);
+
+	strlcpy(peer->bfd_config->profile, profile, sizeof(peer->bfd_config->profile));
+	bgp_peer_config_apply(peer, peer->group);
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's no_neighbor_bfd_profile (bgp_bfd.c). */
+enum bgp_cfg_result bgp_neighbor_bfd_profile_unset(struct peer *peer)
+{
+	if (!peer->bfd_config)
+		return BGP_CFG_OK;
+
+	/* kept: a member whose BFD is its group's gets the manual mark */
+	bgp_neighbor_bfd_configure(peer);
+
+	peer->bfd_config->profile[0] = 0;
+	bgp_peer_config_apply(peer, peer->group);
+
+	return BGP_CFG_OK;
+}
 
 /* Transport, timers and identity of a neighbor. */
 

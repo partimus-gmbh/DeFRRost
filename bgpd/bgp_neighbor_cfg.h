@@ -232,6 +232,91 @@ extern enum bgp_cfg_result bgp_neighbor_ip_transparent_set(struct peer *peer,
 extern enum bgp_cfg_result bgp_neighbor_ip_transparent_unset(struct peer *peer,
 							     struct bgp_cfg_out *out);
 
+/*
+ * The BFD commands of a neighbor (bgp_bfd.c). They have no refusal and no
+ * text: a setter takes no output. Where a setter "configures BFD" first,
+ * that is bgp_group_configure_bfd() for a group (the group's BFD with the
+ * defaults and the BFD of each member, not manual, when the group has
+ * none yet) and bgp_peer_configure_bfd() with manual for a neighbor (its
+ * BFD session when it has none yet, else the manual mark when it lacks
+ * it). bgp_peer_config_apply() then hands the configuration to the
+ * session of the neighbor, or of each member of a group. No input of the
+ * classic CLI gives a setter a dynamic neighbor.
+ */
+
+/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> bfd */
+/* Configures BFD, then bgp_peer_config_apply() with the peer's group. */
+extern enum bgp_cfg_result bgp_neighbor_bfd_set(struct peer *peer);
+
+/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> bfd (2-255) (50-60000) (50-60000) */
+/*
+ * Configures BFD, stores the three timers, then bgp_peer_config_apply().
+ * With bfdd the command is hidden and the configuration shows "bfd" only.
+ */
+extern enum bgp_cfg_result bgp_neighbor_bfd_param_set(struct peer *peer,
+						      uint8_t detection_multiplier,
+						      uint32_t min_rx, uint32_t min_tx);
+
+/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> bfd */
+/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> bfd [(2-255) (50-60000) (50-60000)] */
+/*
+ * bgp_peer_remove_bfd_config(): a group loses its BFD and each member its
+ * own unless it is manual; a neighbor loses its BFD unless its group has
+ * BFD, then it keeps the group's. Nothing without BFD.
+ */
+extern enum bgp_cfg_result bgp_neighbor_bfd_unset(struct peer *peer);
+
+/* CLI: [no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor bfd strict */
+/*
+ * Set: peer_flag_set() of PEER_FLAG_BFD_STRICT, then
+ * bgp_peer_bfd_update_source() for the peer or for each member of a group
+ * in the order of its list, whatever the flag step answered. Removed:
+ * peer_flag_unset(). Neither configures BFD: without it the flag is stored
+ * and the configuration does not show it. The classic handler printed no
+ * text for an error of bgpd.c and returned its code as the code of the
+ * command: an error gives BGP_CFG_REFUSED without a text. No input of the
+ * classic CLI reaches one.
+ */
+extern enum bgp_cfg_result bgp_neighbor_bfd_strict_set(struct peer *peer);
+extern enum bgp_cfg_result bgp_neighbor_bfd_strict_unset(struct peer *peer);
+
+/*
+ * CLI: [no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor bfd strict hold-time
+ * ![(1-4294967295)$hold_time]
+ */
+/*
+ * Configures BFD (the removal too), event_cancel() of the hold timer,
+ * stores hold_time (the removal: BFD_DEF_STRICT_HOLD_TIME), then
+ * peer_flag_set() (the removal: peer_flag_unset()) of
+ * PEER_FLAG_BFD_STRICT, whose answer is not looked at, then
+ * bgp_peer_config_apply(). Always BGP_CFG_OK.
+ */
+extern enum bgp_cfg_result bgp_neighbor_bfd_strict_hold_time_set(struct peer *peer,
+								 uint32_t hold_time);
+extern enum bgp_cfg_result bgp_neighbor_bfd_strict_hold_time_unset(struct peer *peer);
+
+/* CLI: [no] neighbor <A.B.C.D|X:X::X:X|WORD> bfd check-control-plane-failure */
+/*
+ * Configures BFD (the removal too), stores the control plane bit (set:
+ * true, removed: false), then bgp_peer_config_apply().
+ */
+extern enum bgp_cfg_result bgp_neighbor_bfd_check_control_plane_failure_set(struct peer *peer);
+extern enum bgp_cfg_result bgp_neighbor_bfd_check_control_plane_failure_unset(struct peer *peer);
+
+/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> bfd profile BFDPROF */
+/*
+ * Configures BFD, stores profile (strlcpy(): a longer name is cut to
+ * BFD_PROFILE_NAME_LEN - 1 bytes), then bgp_peer_config_apply().
+ */
+extern enum bgp_cfg_result bgp_neighbor_bfd_profile_set(struct peer *peer, const char *profile);
+
+/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> bfd profile [BFDPROF] */
+/*
+ * Without BFD nothing. Else configures BFD (a member whose BFD is its
+ * group's becomes manual), clears the profile, then
+ * bgp_peer_config_apply().
+ */
+extern enum bgp_cfg_result bgp_neighbor_bfd_profile_unset(struct peer *peer);
 
 /* Transport, timers and identity of a neighbor. */
 
