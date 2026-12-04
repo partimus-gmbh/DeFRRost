@@ -4325,6 +4325,15 @@ peer_init:
 	bgp_clearing_info_init(&bgp->clearing_list);
 
 	/*
+	 * bgp_delete() runs bgp_evpn_cleanup() for the EVPN instance also when
+	 * it only hides it. The revived instance needs what that freed (the
+	 * VNI hashes, the route-target lists, evpn_info): the configuration
+	 * writer and the EVPN commands read them without a check.
+	 */
+	if (hidden && !bgp->vnihash)
+		bgp_evpn_init(bgp);
+
+	/*
 	 * The non-hidden path above records the first default instance as the
 	 * EVPN instance (bm->bgp_evpn). That block is skipped on the hidden
 	 * revival path ("goto peer_init"), and bgp_delete() cleared
