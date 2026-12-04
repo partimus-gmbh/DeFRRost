@@ -292,6 +292,12 @@ int main(int argc, char **argv)
 	printchk("\"\"", "%pSQqn", (char *)NULL);
 	printchk("(null)", "%pSQq", (char *)NULL);
 
+	printchk("\"bl\\\"ah\\u0001te[st\\nab]c\\\\\xc3\xa9\"", "%pSJ",
+		 "bl\"ah\x01te[st\nab]c\\\xc3\xa9");
+	printchk("\"nu\\u0000ll\"", "%5pSJ", nulltest);
+	printchk("\"\"", "%pSJ", "");
+	printchk("null", "%pSJ", (char *)NULL);
+
 
 	printchk("first,second,third", "%pSA", sarr);
 	printchk("first,second,third", "%pSA", sptr);

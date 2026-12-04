@@ -100,10 +100,13 @@ def views_listed(router):
 
 
 def show_json(router, command):
+    """The JSON of a show. Output that is no JSON fails the test: read as
+    {}, it would pass a check that something is absent."""
+    out = router.vtysh_cmd(command)
     try:
-        return json.loads(router.vtysh_cmd(command))
-    except ValueError:
-        return {}
+        return json.loads(out)
+    except ValueError as error:
+        raise AssertionError("%s: no JSON (%s):\n%s" % (command, error, out))
 
 
 def local_as(router):
@@ -128,7 +131,9 @@ def wait_instances(router, base, views):
     are views, a name to its AS: in the state text, in `show bgp views` and
     in the classic show of each table."""
     got = blocks(router)
-    want = {name: "router bgp %s view %s" % (number, name) for name, number in views.items()}
+    want = {
+        name: "router bgp %s view %s" % (number, name) for name, number in views.items()
+    }
     if base is not None:
         want[BASE] = "router bgp %s" % base
     heads = {name: lines[0] for name, lines in got.items()}
@@ -214,7 +219,10 @@ SETTINGS = [
     (
         "default-local-preference",
         "bgp default local-preference",
-        [(250, "bgp default local-preference 250"), (300, "bgp default local-preference 300")],
+        [
+            (250, "bgp default local-preference 250"),
+            (300, "bgp default local-preference 300"),
+        ],
     ),
     # a choice row
     (
@@ -226,12 +234,18 @@ SETTINGS = [
     (
         "router-id",
         "bgp router-id",
-        [("10.9.9.9", "bgp router-id 10.9.9.9"), ("10.9.9.8", "bgp router-id 10.9.9.8")],
+        [
+            ("10.9.9.9", "bgp router-id 10.9.9.9"),
+            ("10.9.9.8", "bgp router-id 10.9.9.8"),
+        ],
     ),
     (
         "route-reflection/cluster-id",
         "bgp cluster-id",
-        [("10.8.8.8", "bgp cluster-id 10.8.8.8"), ("10.8.8.7", "bgp cluster-id 10.8.8.7")],
+        [
+            ("10.8.8.8", "bgp cluster-id 10.8.8.8"),
+            ("10.8.8.7", "bgp cluster-id 10.8.8.7"),
+        ],
     ),
 ]
 
@@ -295,7 +309,12 @@ def test_a_view_inherits_from_all_instances(tgen):
     for name in ("v1", "v2", BASE):
         assert shown(name) == [], block(r1, name)
     # for all instances: every view and the base instance, none writes one
-    edit_ok(r1, "merge", BGP, {MODULE: {"all-instances": {"graceful-restart": {"restart-time": 99}}}})
+    edit_ok(
+        r1,
+        "merge",
+        BGP,
+        {MODULE: {"all-instances": {"graceful-restart": {"restart-time": 99}}}},
+    )
     for name in ("v1", "v2", BASE):
         assert shown(name) == [start + " 99"], block(r1, name)
     # the view's own value wins, in that view only
@@ -317,7 +336,12 @@ def test_advertise_after_fib_install_of_all_instances_does_not_reach_a_view(tgen
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     line = "bgp suppress-fib-pending"
-    edit_ok(r1, "merge", BGP, {MODULE: {"all-instances": {"advertise-after-fib-install": True}}})
+    edit_ok(
+        r1,
+        "merge",
+        BGP,
+        {MODULE: {"all-instances": {"advertise-after-fib-install": True}}},
+    )
     assert line in block(r1, BASE), block(r1, BASE)
     for name in ("v1", "v2"):
         assert line not in block(r1, name), block(r1, name)
@@ -469,7 +493,12 @@ def test_the_update_delay_pair_of_a_view_and_all_instances(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     edit_ok(r1, "merge", BGP, view("v1", **{"update-delay": {"establish-wait": 20}}))
-    edit_ok(r1, "merge", BGP, {MODULE: {"all-instances": {"update-delay": {"maximum-delay": 90}}}})
+    edit_ok(
+        r1,
+        "merge",
+        BGP,
+        {MODULE: {"all-instances": {"update-delay": {"maximum-delay": 90}}}},
+    )
     assert "update-delay 90 20" in block(r1, "v1"), block(r1, "v1")
     assert "update-delay 90" in block(r1, "v2"), block(r1, "v2")
 

@@ -1286,7 +1286,7 @@ static void bgp_show_all_instances_nexthops_vty(struct vty *vty, bool uj, afi_t 
 				    ? VRF_DEFAULT_NAME
 				    : bgp->name;
 		if (uj)
-			vty_out(vty, "%s\"%s\":{", firstinst ? "" : ",", inst_name);
+			vty_out(vty, "%s%pSJ:{", firstinst ? "" : ",", inst_name);
 
 		else
 			vty_out(vty, "\nInstance %s:\n", inst_name);

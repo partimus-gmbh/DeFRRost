@@ -15135,7 +15135,7 @@ static int bgp_show_table(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t sa
 			vty_out(vty, " \"routes\": { ");
 		} else {
 			vty_out(vty,
-				" \"vrfId\": %d,\n \"vrfName\": \"%s\",\n \"tableVersion\": %" PRId64
+				" \"vrfId\": %d,\n \"vrfName\": %pSJ,\n \"tableVersion\": %" PRId64
 				",\n \"routerId\": \"%pI4\",\n \"defaultLocPrf\": %u,\n"
 				" \"localAS\": ",
 				bgp->vrf_id == VRF_UNKNOWN ? -1 : (int)bgp->vrf_id,
@@ -15783,10 +15783,9 @@ static void bgp_show_all_instances_routes_vty(struct vty *vty, afi_t afi,
 			else
 				is_first = 0;
 
-			vty_out(vty, "\"%s\":",
-				(bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
-					? VRF_DEFAULT_NAME
-					: bgp->name);
+			vty_out(vty, "%pSJ:",
+				(bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) ? VRF_DEFAULT_NAME
+									      : bgp->name);
 		} else {
 			vty_out(vty, "\nInstance %s:\n",
 				(bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
