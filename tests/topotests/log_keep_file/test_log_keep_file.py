@@ -24,6 +24,8 @@ pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 
 # mgmtd applies the logging configuration itself and sends it to the others
 DAEMONS = ["mgmtd", "zebra", "staticd"]
+# the name each daemon gives its records (lib/zlog.c, zlog_init())
+PROTO = {"mgmtd": "MGMTD", "zebra": "ZEBRA", "staticd": "STATIC"}
 # a timestamp of the file log with 6 digits after the second (lib/zlog.c)
 PRECISION_6 = re.compile(r"^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d\.\d{6} ")
 
@@ -70,6 +72,28 @@ def logged(path, offset, text):
     assert False, "%s is not in %s after byte %d" % (text, path, offset)
 
 
+@retry(retry_timeout=30, retry_sleep=0.1, expected=False)
+def logged_by_each(path, offset, text):
+    """The record text of each daemon in the file at path after offset: a
+    record of the message itself (PROTO: text), not the echo of the command
+    that sent it."""
+    with open(path, "rb") as fh:
+        fh.seek(offset)
+        lines = fh.read().decode("utf-8", "replace").splitlines()
+    missing = [
+        daemon
+        for daemon, proto in PROTO.items()
+        if not any(line.endswith(" %s: %s" % (proto, text)) for line in lines)
+    ]
+    assert not missing, "%s has no record %s of %s after byte %d" % (
+        path,
+        text,
+        missing,
+        offset,
+    )
+    return lines
+
+
 def send_log(r1, rundir, names, text):
     "Send text to the daemons' logs, return the line of each file of names."
     before = sizes(rundir, names)
@@ -104,7 +128,10 @@ def test_failed_new_file_keeps_old(tgen):
     other = r1.rundir / "other.log"
 
     r1.cmd_raises("vtysh -c 'configure terminal' -c 'log file %s'" % common)
-    send_log(r1, r1.rundir, ["frr.log"], "KEEP-FILE-OPENED-%d" % os.getpid())
+    text = "KEEP-FILE-OPENED-%d" % os.getpid()
+    offset = sizes(r1.rundir, ["frr.log"])["frr.log"]
+    send_log(r1, r1.rundir, ["frr.log"], text)
+    assert logged_by_each(common, offset, text)
 
     with frr_locked_out(r1.rundir):
         before = sizes(r1.rundir, logs)
@@ -113,5 +140,8 @@ def test_failed_new_file_keeps_old(tgen):
         for name in logs:
             logged(r1.rundir / name, before[name], "Can't open log file %s" % other)
 
-        send_log(r1, r1.rundir, ["frr.log"] + logs, "KEEP-FILE-OLD-%d" % os.getpid())
+        text = "KEEP-FILE-OLD-%d" % os.getpid()
+        offset = sizes(r1.rundir, ["frr.log"])["frr.log"]
+        send_log(r1, r1.rundir, ["frr.log"] + logs, text)
+        assert logged_by_each(common, offset, text)
     assert not other.exists()

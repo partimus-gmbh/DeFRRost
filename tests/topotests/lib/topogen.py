@@ -52,8 +52,10 @@ from lib import topotest
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
-# what log_test_start() sends to the daemons' logs before each test
+# what log_test_start() and log_test_end() send to the daemons' logs before
+# and after each test
 TEST_START_MARK = "=== TEST-START:"
+TEST_END_MARK = "=== TEST-END:"
 
 # pylint: disable=C0103
 # Global Topogen variable. This is being used to keep the Topogen available on
@@ -603,12 +605,23 @@ class Topogen(object):
 
     def log_test_start(self, test_path):
         """Log the start of a test. Returns an error text that names the file
-        logs the marker did not reach, "" when it reached all of them.
+        logs the marker did not reach, "" when it reached all of them
+        (log_test_mark())."""
+        return self.log_test_mark(TEST_START_MARK, test_path)
+
+    def log_test_mark(self, mark, test_path):
+        """Send mark and test_path to the daemons' logs and check that it
+        reached their file logs. Returns an error text that names the file
+        logs the mark did not reach, "" when it reached all of them.
 
         Only routers of a topology that runs are looked at: the global
         Topogen of an earlier module stays after its stop_topology(), and a
         module without a topology of its own runs its tests with it. A
-        failure of the check itself is logged and fails no test."""
+        router with no file log to check (none known, or its daemons were
+        killed by the test) fails nothing, also when sending the mark
+        fails. A check that could not be done for a router with file logs
+        to check is an error: it would otherwise pass a daemon that lost its
+        log."""
         errors = []
         if self.topology_stopped:
             return ""
@@ -618,20 +631,23 @@ class Topogen(object):
             except KeyError:
                 # not in the network (any more)
                 continue
+            sizes = {}
+            if hasattr(net, "file_log_sizes"):
+                sizes = net.file_log_sizes()
             try:
-                sizes = {}
-                if hasattr(net, "file_log_sizes"):
-                    sizes = net.file_log_sizes()
                 # notifications: the daemons write it before they answer
                 net.cmd_nostatus(
                     "vtysh -c 'send log level notifications "
-                    f"{TEST_START_MARK} {shlex.quote(test_path)}'"
+                    f"{mark} {shlex.quote(test_path)}'"
                 )
                 if not sizes:
                     continue
-                missing = net.file_logs_without(TEST_START_MARK, sizes)
+                missing = net.file_logs_without(mark, sizes)
             except Exception as error:
-                logger.warning("%s: file log check not done: %s", name, error)
+                if not sizes:
+                    logger.warning("%s: %s not sent: %s", name, mark, error)
+                    continue
+                errors.append("%s: the check failed: %s" % (name, error))
                 continue
             if missing:
                 paths = ", ".join(net.file_logs[d] for d in missing)
@@ -640,7 +656,7 @@ class Topogen(object):
             return ""
         return (
             "Running daemons do not log to their log files, the %s marker of "
-            "this test is not in: %s" % (TEST_START_MARK, "; ".join(errors))
+            "this test is not in: %s" % (mark, "; ".join(errors))
         )
 
     def log_test_result(self, test_path, result):
@@ -654,14 +670,11 @@ class Topogen(object):
                 pass
 
     def log_test_end(self, test_path):
-        "Log the end of a test"
-        for router in self.routers().values():
-            try:
-                router.net.cmd_nostatus(
-                    f"vtysh -c 'send log level info === TEST-END: {shlex.quote(test_path)}'"
-                )
-            except Exception:
-                pass
+        """Log the end of a test. Returns an error text that names the file
+        logs the marker did not reach, "" when it reached all of them
+        (log_test_mark()): a daemon that lost its log in the last test of a
+        module has no next start marker to show it."""
+        return self.log_test_mark(TEST_END_MARK, test_path)
 
 
 #
