@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * bgpd as a backend of mgmtd for the BGP model (frr-bgp).
+ *
+ * The base instance (/frr-bgp:bgp) is one northbound object
+ * (F_NB_CB_FINISH_OBJECT): its finish gets the node as it was and as it
+ * is and calls the setters of the configuration API (bgp_global_cfg.h)
+ * where the two differ. What bgpd refuses is refused by the validation
+ * of the candidate, before anything is applied.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "lib/version.h"
+#include "log.h"
+#include "mgmt_be_client.h"
+#include "northbound.h"
+#include "yang.h"
+
+#include "bgpd/bgpd.h"
+#include "bgpd/bgp_cfg.h"
+#include "bgpd/bgp_global_cfg.h"
+#include "bgpd/bgp_model.h"
+
+#define BGP_BASE   "/frr-bgp:bgp"
+#define BGP_TENANT "/frr-services:services/l3vpn/frr-bgp:bgp"
+
+static bool model_mode;
+static struct mgmt_be_client *bgp_be_client;
+
+bool bgp_model_mode(void)
+{
+	return model_mode;
+}
+
+void bgp_model_mode_set(void)
+{
+	model_mode = true;
+}
+
+/* The texts of out as one line in buf, and out is ended. */
+static void out_line(struct bgp_cfg_out *out, char *buf, size_t len)
+{
+	struct bgp_cfg_out_chunk *chunk;
+	size_t at;
+
+	buf[0] = '\0';
+	for (chunk = out->first; chunk; chunk = chunk->next)
+		strlcat(buf, chunk->text, len);
+	for (at = strlen(buf); at > 0 && (buf[at - 1] == '\n' || buf[at - 1] == '\r'); at--)
+		buf[at - 1] = '\0';
+	for (at = 0; buf[at]; at++)
+		if (buf[at] == '\n' || buf[at] == '\r')
+			buf[at] = ' ';
+	bgp_cfg_out_fini(out);
+}
+
+/* The AS of the base instance in a tree, 0 when the tree gives it none. */
+static as_t base_as(const struct lyd_node *root)
+{
+	if (!root || !yang_dnode_exists(root, BGP_BASE "/autonomous-system"))
+		return 0;
+	return yang_dnode_get_uint32(root, BGP_BASE "/autonomous-system");
+}
+
+/*
+ * What bgpd refuses of a candidate. Runs before any backend applies:
+ * - The AS of the base instance does not change while the instance is
+ *   there. Giving it another one means ending it with all it holds, and
+ *   that is asked for by removing it, in a commit of its own.
+ * - The base instance ends only where the classic command would end it
+ *   (the check of `no router bgp`).
+ */
+static int bgp_model_validate_candidate(const struct nb_config *candidate,
+					const struct nb_config_cbs *changes, char *errmsg,
+					size_t errmsg_len)
+{
+	as_t was = base_as(running_config->dnode);
+	as_t is = base_as(candidate->dnode);
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	enum bgp_cfg_result ret;
+
+	if (!model_mode)
+		return NB_OK;
+	if (was && is && was != is) {
+		snprintf(errmsg, errmsg_len,
+			 "The base instance runs with AS %u: remove it before giving it AS %u",
+			 was, is);
+		return NB_ERR_VALIDATION;
+	}
+	if (was && !is && bgp_get_default()) {
+		ret = bgp_global_instance_unset_check(bgp_get_default(), &out);
+		if (ret != BGP_CFG_OK) {
+			out_line(&out, errmsg, errmsg_len);
+			return NB_ERR_VALIDATION;
+		}
+		bgp_cfg_out_fini(&out);
+	}
+	return NB_OK;
+}
+
+static enum asnotation_mode base_notation(const struct lyd_node *dnode)
+{
+	const char *notation;
+
+	if (!yang_dnode_exists(dnode, "as-notation"))
+		return ASNOTATION_UNDEFINED;
+	notation = yang_dnode_get_string(dnode, "as-notation");
+	if (!strcmp(notation, "dot"))
+		return ASNOTATION_DOT;
+	if (!strcmp(notation, "dot+"))
+		return ASNOTATION_DOTPLUS;
+	return ASNOTATION_PLAIN;
+}
+
+/* The base instance as it was (old) and as it is (new), either can be NULL. */
+static void bgp_model_base_apply(const struct lyd_node *old, const struct lyd_node *new)
+{
+	bool was = old && yang_dnode_exists(old, "autonomous-system");
+	bool is = new && yang_dnode_exists(new, "autonomous-system");
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	enum bgp_cfg_result ret = BGP_CFG_OK;
+	struct bgp *bgp = NULL;
+	char as_pretty[16];
+	char text[256];
+	as_t as;
+
+	if (was && !is) {
+		bgp = bgp_get_default();
+		if (bgp)
+			ret = bgp_global_instance_unset(bgp, &out);
+	} else if (is && !was) {
+		as = yang_dnode_get_uint32(new, "autonomous-system");
+		snprintf(as_pretty, sizeof(as_pretty), "%u", as);
+		ret = bgp_global_instance_set(as, as_pretty, NULL, BGP_INSTANCE_TYPE_DEFAULT,
+					      base_notation(new), &bgp, &out);
+	}
+	/*
+	 * The validation of the candidate refuses what the setters refuse. A
+	 * refusal here is a defect of that validation: say so loudly, the
+	 * commit is published all the same.
+	 */
+	out_line(&out, text, sizeof(text));
+	if (ret != BGP_CFG_OK)
+		zlog_err("BGP model: the base instance was not %s (%s)", is ? "made" : "ended",
+			 text);
+}
+
+static void bgp_model_base_finish(struct nb_cb_apply_finish_args *args)
+{
+	if (args->deleted)
+		bgp_model_base_apply(args->dnode, NULL);
+	else
+		bgp_model_base_apply(args->old_dnode, args->dnode);
+}
+
+/*
+ * The BGP of a tenant (/frr-services:services/l3vpn/frr-bgp:bgp) is not built
+ * yet: bgpd does not ask mgmtd for it, so no commit of it arrives here. The
+ * node is an object so that its settings need no callbacks of their own.
+ */
+static void bgp_model_tenant_finish(struct nb_cb_apply_finish_args *args)
+{
+	char xpath[XPATH_MAXLEN];
+
+	yang_dnode_get_path(args->dnode, xpath, sizeof(xpath));
+	zlog_err("%s: the BGP of a tenant is not built yet, nothing was applied", xpath);
+}
+
+/* clang-format off */
+const struct frr_yang_module_info frr_bgp_info = {
+	.name = "frr-bgp",
+	.validate_candidate = bgp_model_validate_candidate,
+	.nodes = {
+		{
+			.xpath = BGP_BASE,
+			.cbs.apply_finish = bgp_model_base_finish,
+			.cbs.flags = F_NB_CB_FINISH_OBJECT,
+		},
+		{
+			.xpath = BGP_TENANT,
+			.cbs.apply_finish = bgp_model_tenant_finish,
+			.cbs.flags = F_NB_CB_FINISH_OBJECT,
+		},
+		{
+			.xpath = NULL,
+		},
+	}
+};
+
+static const char *const bgp_config_xpaths[] = {
+	BGP_BASE,
+};
+
+static struct mgmt_be_client_cbs bgp_be_client_data = {
+	.config_xpaths = bgp_config_xpaths,
+	.nconfig_xpaths = array_size(bgp_config_xpaths),
+};
+/* clang-format on */
+
+void bgp_model_init(struct event_loop *master)
+{
+	if (!model_mode)
+		return;
+	bgp_be_client = mgmt_be_client_create("bgpd", &bgp_be_client_data, 0, master);
+}
+
+void bgp_model_terminate(void)
+{
+	if (!bgp_be_client)
+		return;
+	mgmt_be_client_destroy(bgp_be_client);
+	bgp_be_client = NULL;
+}
