@@ -331,7 +331,10 @@ TABLES = {
     # refused: "Peer r1-eth0 cannot have capability extended-nexthop turned
     # off".
     "capability_extended_nexthop": neighbors("capability extended-nexthop"),
-    # The answer is the code of bgpd.c, 0 on every path: no text, success.
+    # The answer is the code of bgpd.c, 0 on every path of this table: no
+    # text, success. On a member that holds both capability flags it is
+    # BGP_ERR_PEER_FLAG_CONFLICT (capability_conflict of
+    # test_bgp_core_api_neighbor_sequences.py).
     "rpki_strict": neighbors("rpki strict"),
     "ip_transparent": IP_TRANSPARENT,
     "bfd": BFD,
