@@ -9,8 +9,10 @@
  * restart of the process against the modes of the instances, and graceful
  * shutdown of the process and of an instance against each other.
  *
- * A rule here can add more than one text, so the cases compare every text
- * of an output in order. The adapters read the process and its list of
+ * The rules are asked for one instance at a time, and a closing rule
+ * takes whether one of them warned. An adapter walks the instances and can
+ * add more than one text, so the cases compare every text of an output in
+ * order. The adapters read the process and its list of
  * instances: the cases give them a process of their own, which is nothing
  * but a zeroed structure with a list of zeroed instances, and compare
  * afterwards: the pointer to the process, the process, the list, every
@@ -53,7 +55,10 @@ static void texts_due(struct bgp_cfg_out *out, const char *want)
 /* The instances of a case: their names and modes, in the order of the list. */
 struct fixture {
 	size_t count;
-	struct bgp_gr_instance_mode instance[INSTANCES_MAX];
+	struct {
+		const char *name;
+		enum global_mode mode;
+	} instance[INSTANCES_MAX];
 };
 
 static const struct fixture none = { 0 };
@@ -74,47 +79,58 @@ static const struct fixture all = { 3,
 				      { "VRF RED", GLOBAL_DISABLE },
 				      { "VIEW BLUE", GLOBAL_INVALID } } };
 
-static const struct {
-	const char *name;
-	bool in_place;
-	bool process_has_mode;
-	const struct fixture *instances;
-	enum bgp_cfg_result want;
-	const char *texts;
-} mode_cases[] = {
-	{ "no instance", false, false, &none, BGP_CFG_OK, "" },
-	{ "every instance is a helper", false, false, &helpers, BGP_CFG_OK, "" },
-	{ "the first instance restarts", false, false, &first, BGP_CFG_WARNED,
-	  FOUND_DEFAULT_1 GR_FAILED },
-	{ "the second instance has it disabled", false, false, &second, BGP_CFG_WARNED,
-	  FOUND_RED_2 GR_FAILED },
-	{ "every instance has a mode", false, false, &all, BGP_CFG_WARNED,
-	  FOUND_DEFAULT_1 FOUND_RED_2 FOUND_BLUE_3 GR_FAILED },
-	/* an early accept shadows the modes of the instances */
-	{ "the flag is in place, every instance has a mode", true, false, &all, BGP_CFG_OK, "" },
-	{ "the process has a mode, every instance has a mode", false, true, &all, BGP_CFG_OK, "" },
-	{ "the flag is in place and the process has a mode", true, true, &all, BGP_CFG_OK, "" },
-};
-
-/* The rule of the mode of the process, on facts alone. */
+/*
+ * The two rules of the mode of the process, on facts alone: the rule about
+ * one instance, and the closing rule. A name that the rule does not look
+ * at is NULL here.
+ */
 static void mode_rule_cases(void)
 {
+	static const struct {
+		const char *says;
+		bool process_has_mode;
+		enum global_mode mode;
+		const char *name;
+		enum bgp_cfg_result want;
+		const char *texts;
+	} rows[] = {
+		{ "the process has no mode, a helper", false, GLOBAL_HELPER, NULL, BGP_CFG_OK, "" },
+		{ "the process has no mode, the instance restarts", false, GLOBAL_GR,
+		  "VRF default", BGP_CFG_WARNED, FOUND_DEFAULT_1 },
+		{ "the process has no mode, the instance has it disabled", false, GLOBAL_DISABLE,
+		  "VRF RED", BGP_CFG_WARNED, FOUND_RED_2 },
+		{ "the process has no mode, the mode of the instance is none", false,
+		  GLOBAL_INVALID, "VIEW BLUE", BGP_CFG_WARNED, FOUND_BLUE_3 },
+		/* an early accept shadows the mode of the instance */
+		{ "the process has a mode, a helper", true, GLOBAL_HELPER, NULL, BGP_CFG_OK, "" },
+		{ "the process has a mode, the instance restarts", true, GLOBAL_GR, NULL,
+		  BGP_CFG_OK, "" },
+		{ "the process has a mode, the mode of the instance is none", true, GLOBAL_INVALID,
+		  NULL, BGP_CFG_OK, "" },
+	};
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	char name[128];
 	size_t i;
+	int conflict;
 
-	for (i = 0; i < array_size(mode_cases); i++) {
-		snprintfrr(name, sizeof(name), "mode of the process rule: %s", mode_cases[i].name);
+	for (i = 0; i < array_size(rows); i++) {
+		snprintfrr(name, sizeof(name), "mode of the process rule of one instance: %s",
+			   rows[i].says);
 		rules_begin(name);
 		rules_due("the result",
-			  bgp_gr_global_mode_rule(mode_cases[i].in_place,
-						  mode_cases[i].process_has_mode,
-						  mode_cases[i].instances->count
-							  ? mode_cases[i].instances->instance
-							  : NULL,
-						  mode_cases[i].instances->count, &out),
-			  mode_cases[i].want);
-		texts_due(&out, mode_cases[i].texts);
+			  bgp_gr_global_mode_instance_rule(rows[i].process_has_mode, rows[i].mode,
+							   rows[i].name, &out),
+			  rows[i].want);
+		texts_due(&out, rows[i].texts);
+		rules_end();
+	}
+	for (conflict = 0; conflict < 2; conflict++) {
+		snprintfrr(name, sizeof(name), "mode of the process closing rule: %s",
+			   conflict ? "an instance has a mode" : "no instance has a mode");
+		rules_begin(name);
+		rules_due("the result", bgp_gr_global_mode_set_rule(conflict, &out),
+			  conflict ? BGP_CFG_WARNED : BGP_CFG_OK);
+		texts_due(&out, conflict ? GR_FAILED : "");
 		rules_end();
 	}
 }
@@ -195,7 +211,9 @@ static void process_free(bool list_kept)
 
 /*
  * The two adapters of the mode on a process: the flags it has, and the
- * instances of the fixture.
+ * instances of the fixture. Where the flag of the command is in place or
+ * the process has the other mode, the instances of the case are such that
+ * a check that walked them would add their lines.
  */
 static void mode_check_case(const char *name, bool disabled, uint32_t flags,
 			    const struct fixture *fixture, enum bgp_cfg_result want,
@@ -351,9 +369,12 @@ static void shutdown_instance_cases(void)
 }
 
 /*
- * Graceful shutdown of the process: the rule on facts, and the adapter on
- * a process with the default instance, the instance of a VRF and a view.
- * has: which of the three have graceful shutdown of their own.
+ * Graceful shutdown of the process: the rule about one instance and the
+ * closing rule on facts (a name that the rule does not look at is NULL),
+ * and the adapter on a process with the default instance, the instance of
+ * a VRF and a view. has: which of the three have graceful shutdown of
+ * their own. Where the process has it, every instance has it too: a check
+ * that walked them would add their lines.
  */
 static void shutdown_process_cases(void)
 {
@@ -393,28 +414,50 @@ static void shutdown_process_cases(void)
 		  BGP_CFG_OK,
 		  "" },
 	};
+	static const struct {
+		const char *says;
+		bool process;
+		bool instance;
+		const char *vrf_name;
+		enum bgp_cfg_result want;
+		const char *texts;
+	} facts[] = {
+		{ "neither has it", false, false, NULL, BGP_CFG_OK, "" },
+		{ "the default instance has it", false, true, "default", BGP_CFG_WARNED,
+		  SHUT_DEFAULT },
+		{ "the instance has it", false, true, "RED", BGP_CFG_WARNED, SHUT_RED },
+		/* an early accept shadows the instance */
+		{ "both have it", true, true, NULL, BGP_CFG_OK, "" },
+		{ "the process has it", true, false, NULL, BGP_CFG_OK, "" },
+	};
 	static const char *const vrf_names[INSTANCES_MAX] = { "default", "RED", "BLUE" };
-	struct bgp_graceful_shutdown_instance facts[INSTANCES_MAX];
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	enum bgp_cfg_result ret;
 	bool list_kept;
 	char name[128];
 	size_t c, i;
+	int conflict;
 
-	for (c = 0; c < array_size(rows); c++) {
-		snprintfrr(name, sizeof(name), "graceful shutdown of the process rule: %s",
-			   rows[c].says);
+	for (c = 0; c < array_size(facts); c++) {
+		snprintfrr(name, sizeof(name),
+			   "graceful shutdown of the process rule of one instance: %s",
+			   facts[c].says);
 		rules_begin(name);
-		for (i = 0; i < rows[c].count; i++) {
-			facts[i].vrf_name = vrf_names[i];
-			facts[i].graceful_shutdown = rows[c].has[i];
-		}
 		rules_due("the result",
-			  bgp_graceful_shutdown_global_set_rule(rows[c].in_place,
-								rows[c].count ? facts : NULL,
-								rows[c].count, &out),
-			  rows[c].want);
-		texts_due(&out, rows[c].texts);
+			  bgp_graceful_shutdown_global_instance_rule(facts[c].process,
+								     facts[c].instance,
+								     facts[c].vrf_name, &out),
+			  facts[c].want);
+		texts_due(&out, facts[c].texts);
+		rules_end();
+	}
+	for (conflict = 0; conflict < 2; conflict++) {
+		snprintfrr(name, sizeof(name), "graceful shutdown of the process closing rule: %s",
+			   conflict ? "an instance has it" : "no instance has it");
+		rules_begin(name);
+		rules_due("the result", bgp_graceful_shutdown_global_set_rule(conflict, &out),
+			  conflict ? BGP_CFG_WARNED : BGP_CFG_OK);
+		texts_due(&out, conflict ? SHUT_FAILED : "");
 		rules_end();
 	}
 

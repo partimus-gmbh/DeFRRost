@@ -184,30 +184,41 @@ extern enum bgp_cfg_result bgp_interface_l3vpn_multi_domain_switching_unset(stru
  * disabled. An instance that is made later starts in it.
  */
 
-/* What the rule below needs to know about one instance. */
-struct bgp_gr_instance_mode {
-	/* the name of the instance as the classic CLI prints it (name_pretty) */
-	const char *name;
-	enum global_mode mode;
-};
-
 /*
- * Rule: the process takes a mode only while no instance has one of its
- * own.
- * in_place: the flag of the process is as the command wants it. Accepted
- * before anything else: the command then does nothing.
- * process_has_mode: the process has one of the two modes. The instances
- * are not looked at then.
- * instances, count: every instance of the process in the order of its
- * list. Each one whose mode is not GLOBAL_HELPER adds a line, and one such
- * instance refuses the command with a closing line.
+ * Rule about one instance: the process takes a mode only while no instance
+ * has one of its own.
+ * process_has_mode: the process has one of the two modes. Accepted before
+ * the instance is looked at: the command then finds its mode in place and
+ * does nothing, or it changes the mode of the process.
+ * instance_mode: the mode of the instance. Every mode but GLOBAL_HELPER is
+ * one of its own, GLOBAL_INVALID included.
+ * name: how the text names the instance (the classic CLI: name_pretty).
+ * Looked at only for a mode of its own while the process has none, so a
+ * caller may pass NULL in every other case.
+ * BGP_CFG_WARNED with a line about the instance, else BGP_CFG_OK.
  */
-extern enum bgp_cfg_result bgp_gr_global_mode_rule(bool in_place, bool process_has_mode,
-						   const struct bgp_gr_instance_mode *instances,
-						   size_t count, struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_gr_global_mode_instance_rule(bool process_has_mode,
+							    enum global_mode instance_mode,
+							    const char *name,
+							    struct bgp_cfg_out *out);
 /*
- * The two commands that set a mode. A removal has no check: it either
- * finds its flag clear and does nothing, or the process has a mode.
+ * Rule: the command is not taken when the rule above warned about an
+ * instance (instance_conflict). BGP_CFG_WARNED with the closing line.
+ */
+extern enum bgp_cfg_result bgp_gr_global_mode_set_rule(bool instance_conflict,
+						       struct bgp_cfg_out *out);
+/*
+ * The checks of the two classic commands that set a mode. In this order:
+ * the flag of the process that the command sets is in place: BGP_CFG_OK,
+ * and nothing else is read. The process has the other mode: BGP_CFG_OK,
+ * and no instance is read. Else the instances in the order of their list:
+ * the mode of each is read and handed to the first rule, whatever the rule
+ * said for the one before, so out gets a line for every instance with a
+ * mode of its own, each when the walk finds it. The name of an instance is
+ * read only for such an instance. Then the second rule.
+ *
+ * A removal has no check: it either finds its flag clear and does
+ * nothing, or the process has a mode.
  */
 extern enum bgp_cfg_result bgp_global_gr_restarter_set_check(struct bgp_cfg_out *out);
 extern enum bgp_cfg_result bgp_global_gr_disabled_set_check(struct bgp_cfg_out *out);
@@ -277,30 +288,39 @@ extern enum bgp_cfg_result bgp_global_gr_restart_time_unset(void);
 /* CLI: bgp graceful-shutdown */
 /* CLI: no bgp graceful-shutdown */
 
-/* What the rule below needs to know about one instance. */
-struct bgp_graceful_shutdown_instance {
-	/*
-	 * the name of its VRF as the classic CLI prints it: VRF_DEFAULT_NAME
-	 * for the default instance, else the name of the instance
-	 */
-	const char *vrf_name;
-	bool graceful_shutdown;
-};
-
 /*
- * Rule: the process takes graceful shutdown only while no instance has it
- * of its own.
- * in_place: the process has it. Accepted before anything else: the command
- * then does nothing.
- * instances, count: every instance of the process in the order of its
- * list. Each one that has graceful shutdown of its own adds a line, and
- * one such instance refuses the command with a closing line.
+ * Rule about one instance: the process takes graceful shutdown only while
+ * no instance has it of its own.
+ * process_graceful_shutdown: the process has it. Accepted before the
+ * instance is looked at: the command then does nothing.
+ * instance_graceful_shutdown: the instance has it of its own.
+ * vrf_name: how the text names the instance (the classic CLI:
+ * VRF_DEFAULT_NAME for the default instance, else the name of the
+ * instance, a view included). Looked at only for an instance that has it
+ * while the process has it not, so a caller may pass NULL in every other
+ * case.
+ * BGP_CFG_WARNED with a line about the instance, else BGP_CFG_OK.
  */
 extern enum bgp_cfg_result
-bgp_graceful_shutdown_global_set_rule(bool in_place,
-				      const struct bgp_graceful_shutdown_instance *instances,
-				      size_t count, struct bgp_cfg_out *out);
+bgp_graceful_shutdown_global_instance_rule(bool process_graceful_shutdown,
+					   bool instance_graceful_shutdown, const char *vrf_name,
+					   struct bgp_cfg_out *out);
 /*
+ * Rule: the command is not taken when the rule above warned about an
+ * instance (instance_conflict). BGP_CFG_WARNED with the closing line.
+ */
+extern enum bgp_cfg_result bgp_graceful_shutdown_global_set_rule(bool instance_conflict,
+								 struct bgp_cfg_out *out);
+/*
+ * The check of the classic command that sets it. In this order: the flag
+ * of the process is in place: BGP_CFG_OK, and no instance is read. Else
+ * the instances in the order of their list: the flag of each is read and
+ * handed to the first rule, whatever the rule said for the one before, so
+ * out gets a line for every instance that has it, each when the walk finds
+ * it. The type and the name of an instance are read, and the name of the
+ * default VRF is asked for (vrf_get_default_name()), only for such an
+ * instance. Then the second rule.
+ *
  * The removal has no check: it is never refused, also not while an
  * instance has graceful shutdown of its own, which it leaves.
  */

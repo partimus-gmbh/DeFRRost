@@ -11,16 +11,21 @@ class TestBgpInstanceCfgRulesGraceful(frrtest.TestMultiOut):
 
 
 for case in [
-    "no instance",
-    "every instance is a helper",
-    "the first instance restarts",
-    "the second instance has it disabled",
-    "every instance has a mode",
-    "the flag is in place, every instance has a mode",
-    "the process has a mode, every instance has a mode",
-    "the flag is in place and the process has a mode",
+    "the process has no mode, a helper",
+    "the process has no mode, the instance restarts",
+    "the process has no mode, the instance has it disabled",
+    "the process has no mode, the mode of the instance is none",
+    "the process has a mode, a helper",
+    "the process has a mode, the instance restarts",
+    "the process has a mode, the mode of the instance is none",
 ]:
-    TestBgpInstanceCfgRulesGraceful.okfail("mode of the process rule: %s" % case)
+    TestBgpInstanceCfgRulesGraceful.okfail(
+        "mode of the process rule of one instance: %s" % case
+    )
+for case in ["no instance has a mode", "an instance has a mode"]:
+    TestBgpInstanceCfgRulesGraceful.okfail(
+        "mode of the process closing rule: %s" % case
+    )
 
 for mode in ["restarting", "disabled"]:
     for case in [
@@ -45,15 +50,28 @@ for form in [
         for kind in ["rule", "check"]:
             TestBgpInstanceCfgRulesGraceful.okfail("%s %s: %s" % (form, kind, has))
 
-for kind in ["rule", "check"]:
-    for case in [
-        "no instance",
-        "no instance has it",
-        "the first instance has it",
-        "the second instance has it",
-        "every instance has it",
-        "the process has it, every instance has it",
-    ]:
-        TestBgpInstanceCfgRulesGraceful.okfail(
-            "graceful shutdown of the process %s: %s" % (kind, case)
-        )
+for case in [
+    "neither has it",
+    "the default instance has it",
+    "the instance has it",
+    "both have it",
+    "the process has it",
+]:
+    TestBgpInstanceCfgRulesGraceful.okfail(
+        "graceful shutdown of the process rule of one instance: %s" % case
+    )
+for case in ["no instance has it", "an instance has it"]:
+    TestBgpInstanceCfgRulesGraceful.okfail(
+        "graceful shutdown of the process closing rule: %s" % case
+    )
+for case in [
+    "no instance",
+    "no instance has it",
+    "the first instance has it",
+    "the second instance has it",
+    "every instance has it",
+    "the process has it, every instance has it",
+]:
+    TestBgpInstanceCfgRulesGraceful.okfail(
+        "graceful shutdown of the process check: %s" % case
+    )

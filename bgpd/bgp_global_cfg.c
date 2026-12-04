@@ -325,29 +325,22 @@ enum bgp_cfg_result bgp_interface_l3vpn_multi_domain_switching_unset(struct inte
 
 /* The mode of graceful restart of the process. */
 
-enum bgp_cfg_result bgp_gr_global_mode_rule(bool in_place, bool process_has_mode,
-					    const struct bgp_gr_instance_mode *instances,
-					    size_t count, struct bgp_cfg_out *out)
+enum bgp_cfg_result bgp_gr_global_mode_instance_rule(bool process_has_mode,
+						     enum global_mode instance_mode,
+						     const char *name, struct bgp_cfg_out *out)
 {
-	bool vrf_cfg = false;
-	size_t i;
-
-	if (in_place)
-		return BGP_CFG_OK;
-
-	/* See if GR is set per-vrf and warn user to delete */
-	if (!process_has_mode) {
-		for (i = 0; i < count; i++) {
-			if (instances[i].mode != GLOBAL_HELPER) {
-				bgp_cfg_out_add(out,
-						"%% graceful-restart configuration found in %s, mode %d\n",
-						instances[i].name, instances[i].mode);
-				vrf_cfg = true;
-			}
-		}
+	if (!process_has_mode && instance_mode != GLOBAL_HELPER) {
+		bgp_cfg_out_add(out, "%% graceful-restart configuration found in %s, mode %d\n",
+				name, instance_mode);
+		return BGP_CFG_WARNED;
 	}
 
-	if (vrf_cfg) {
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_gr_global_mode_set_rule(bool instance_conflict, struct bgp_cfg_out *out)
+{
+	if (instance_conflict) {
 		bgp_cfg_out_add(out,
 				"%%Failed: global graceful-restart not permitted with per-vrf configuration\n");
 		return BGP_CFG_WARNED;
@@ -356,27 +349,36 @@ enum bgp_cfg_result bgp_gr_global_mode_rule(bool in_place, bool process_has_mode
 	return BGP_CFG_OK;
 }
 
-/* The facts of the rule from the running state, for the command that sets flag. */
+/*
+ * The check of the classic command that sets flag, on the running state.
+ * As the classic handler: the flag first, then the instances only while
+ * the process has no mode, each line when its instance is found.
+ */
 static enum bgp_cfg_result bgp_global_gr_mode_set_check(uint32_t flag, struct bgp_cfg_out *out)
 {
-	struct bgp_gr_instance_mode *instances = NULL;
 	struct listnode *node;
 	struct bgp *bgp;
-	size_t count = 0;
-	enum bgp_cfg_result ret;
+	bool process_has_mode;
+	bool vrf_cfg = false;
 
-	if (listcount(bm->bgp))
-		instances = XCALLOC(MTYPE_TMP, listcount(bm->bgp) * sizeof(*instances));
-	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
-		instances[count].name = bgp->name_pretty;
-		instances[count].mode = bgp_global_gr_mode_get(bgp);
-		count++;
+	if (CHECK_FLAG(bm->flags, flag))
+		return BGP_CFG_OK;
+
+	/* See if GR is set per-vrf and warn user to delete */
+	process_has_mode = !!CHECK_FLAG(bm->flags, BM_FLAG_GR_CONFIGURED);
+	if (!process_has_mode) {
+		for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+			enum global_mode gr_mode = bgp_global_gr_mode_get(bgp);
+			/* the name only of an instance that the rule has a line for */
+			const char *name = gr_mode == GLOBAL_HELPER ? NULL : bgp->name_pretty;
+
+			if (bgp_gr_global_mode_instance_rule(process_has_mode, gr_mode, name,
+							     out) != BGP_CFG_OK)
+				vrf_cfg = true;
+		}
 	}
-	ret = bgp_gr_global_mode_rule(!!CHECK_FLAG(bm->flags, flag),
-				      !!CHECK_FLAG(bm->flags, BM_FLAG_GR_CONFIGURED), instances,
-				      count, out);
-	XFREE(MTYPE_TMP, instances);
-	return ret;
+
+	return bgp_gr_global_mode_set_rule(vrf_cfg, out);
 }
 
 enum bgp_cfg_result bgp_global_gr_restarter_set_check(struct bgp_cfg_out *out)
@@ -567,27 +569,24 @@ enum bgp_cfg_result bgp_global_gr_restart_time_unset(void)
 
 /* Graceful shutdown of the process. */
 
-enum bgp_cfg_result
-bgp_graceful_shutdown_global_set_rule(bool in_place,
-				      const struct bgp_graceful_shutdown_instance *instances,
-				      size_t count, struct bgp_cfg_out *out)
+enum bgp_cfg_result bgp_graceful_shutdown_global_instance_rule(bool process_graceful_shutdown,
+							       bool instance_graceful_shutdown,
+							       const char *vrf_name,
+							       struct bgp_cfg_out *out)
 {
-	bool vrf_cfg = false;
-	size_t i;
-
-	if (in_place)
-		return BGP_CFG_OK;
-
-	/* See if graceful-shutdown is set per-vrf and warn user to delete */
-	for (i = 0; i < count; i++) {
-		if (instances[i].graceful_shutdown) {
-			bgp_cfg_out_add(out, "%% graceful-shutdown configuration found in vrf %s\n",
-					instances[i].vrf_name);
-			vrf_cfg = true;
-		}
+	if (!process_graceful_shutdown && instance_graceful_shutdown) {
+		bgp_cfg_out_add(out, "%% graceful-shutdown configuration found in vrf %s\n",
+				vrf_name);
+		return BGP_CFG_WARNED;
 	}
 
-	if (vrf_cfg) {
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_graceful_shutdown_global_set_rule(bool instance_conflict,
+							  struct bgp_cfg_out *out)
+{
+	if (instance_conflict) {
 		bgp_cfg_out_add(out, "%%Failed: global graceful-shutdown not permitted\n");
 		return BGP_CFG_WARNED;
 	}
@@ -597,27 +596,33 @@ bgp_graceful_shutdown_global_set_rule(bool in_place,
 
 enum bgp_cfg_result bgp_global_graceful_shutdown_set_check(struct bgp_cfg_out *out)
 {
-	struct bgp_graceful_shutdown_instance *instances = NULL;
 	struct listnode *node;
 	struct bgp *bgp;
-	size_t count = 0;
-	enum bgp_cfg_result ret;
+	bool process_graceful_shutdown;
+	bool vrf_cfg = false;
 
-	if (listcount(bm->bgp))
-		instances = XCALLOC(MTYPE_TMP, listcount(bm->bgp) * sizeof(*instances));
+	process_graceful_shutdown = !!CHECK_FLAG(bm->flags, BM_FLAG_GRACEFUL_SHUTDOWN);
+	if (process_graceful_shutdown)
+		return BGP_CFG_OK;
+
+	/* See if graceful-shutdown is set per-vrf and warn user to delete */
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
-		instances[count].vrf_name = bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT
-						    ? VRF_DEFAULT_NAME
-						    : bgp->name;
-		instances[count].graceful_shutdown = !!CHECK_FLAG(bgp->flags,
-								  BGP_FLAG_GRACEFUL_SHUTDOWN);
-		count++;
+		bool has = !!CHECK_FLAG(bgp->flags, BGP_FLAG_GRACEFUL_SHUTDOWN);
+		const char *vrf_name = NULL;
+
+		/*
+		 * the name only of an instance that the rule has a line for:
+		 * the name of the default VRF is a call
+		 */
+		if (has)
+			vrf_name = bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT ? VRF_DEFAULT_NAME
+									       : bgp->name;
+		if (bgp_graceful_shutdown_global_instance_rule(process_graceful_shutdown, has,
+							       vrf_name, out) != BGP_CFG_OK)
+			vrf_cfg = true;
 	}
-	ret = bgp_graceful_shutdown_global_set_rule(!!CHECK_FLAG(bm->flags,
-								 BM_FLAG_GRACEFUL_SHUTDOWN),
-						    instances, count, out);
-	XFREE(MTYPE_TMP, instances);
-	return ret;
+
+	return bgp_graceful_shutdown_global_set_rule(vrf_cfg, out);
 }
 
 enum bgp_cfg_result bgp_global_graceful_shutdown_set(struct bgp_cfg_out *out)
