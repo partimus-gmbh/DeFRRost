@@ -1956,9 +1956,38 @@ int nb_candidate_commit(struct nb_context context, struct nb_config *candidate, 
 	return ret;
 }
 
+/* see nb_config_writers_restrict() */
+static const char *nb_config_writers_why;
+
+void nb_config_writers_restrict(const char *why)
+{
+	nb_config_writers_why = why;
+}
+
+const char *nb_config_writer_refused(enum nb_client client)
+{
+	if (!nb_config_writers_why)
+		return NULL;
+	switch (client) {
+	case NB_CLIENT_NONE:
+	case NB_CLIENT_CLI:
+	case NB_CLIENT_MGMTD_BE:
+		return NULL;
+	case NB_CLIENT_SYSREPO:
+	case NB_CLIENT_GRPC:
+	case NB_CLIENT_PCEP:
+	case NB_CLIENT_MGMTD_SERVER:
+		break;
+	}
+	return nb_config_writers_why;
+}
+
 int nb_running_lock(enum nb_client client, const void *user)
 {
 	int ret = -1;
+
+	if (nb_config_writer_refused(client))
+		return -1;
 
 	frr_with_mutex (&running_config_mgmt_lock.mtx) {
 		if (!running_config_mgmt_lock.locked) {
@@ -2563,6 +2592,12 @@ static struct nb_transaction *nb_transaction_new(struct nb_context context,
 						 size_t errmsg_len)
 {
 	struct nb_transaction *transaction;
+	const char *refused = nb_config_writer_refused(context.client);
+
+	if (refused) {
+		strlcpy(errmsg, refused, errmsg_len);
+		return NULL;
+	}
 
 	if (nb_running_lock_check(context.client, context.user)) {
 		strlcpy(errmsg,

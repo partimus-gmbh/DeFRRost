@@ -1561,6 +1561,24 @@ extern int nb_running_unlock(enum nb_client client, const void *user);
 extern int nb_running_lock_check(enum nb_client client, const void *user);
 
 /*
+ * The writers of configuration of a daemon whose configuration comes from
+ * mgmtd alone (a model-mode bgpd): from then on only the daemon's own vty
+ * (NB_CLIENT_CLI), mgmtd (NB_CLIENT_MGMTD_BE) and the daemon itself
+ * (NB_CLIENT_NONE) commit or lock the running configuration. Another client
+ * (gRPC, sysrepo, PCEP) is refused with why, a text the daemon gives; it can
+ * still read. A second writer next to mgmtd would change the daemon's
+ * running configuration behind mgmtd's back, and its commits would race the
+ * vty's pending batches on the shared candidate.
+ */
+extern void nb_config_writers_restrict(const char *why);
+
+/*
+ * The text a commit or lock of the running configuration by client is
+ * refused with (nb_config_writers_restrict()), NULL when it is not refused.
+ */
+extern const char *nb_config_writer_refused(enum nb_client client);
+
+/*
  * The transaction that is open, by its number, 0 when none is. One
  * transaction is open at a time, and another commit is refused meanwhile
  * ("there's already another transaction in progress"). A commit of

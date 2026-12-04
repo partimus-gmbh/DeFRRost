@@ -1671,6 +1671,9 @@ void bgp_model_init(struct event_loop *master, void (*end)(void))
 		no_fib_start = "-n/--no_kernel";
 	bgp_model_master = master;
 	bgp_model_end = end;
+	/* mgmtd is the writer of the model: no second one (the gRPC module) */
+	nb_config_writers_restrict(
+		"bgpd in model mode (--model) takes its configuration from mgmtd only");
 	bgp_be_client = mgmt_be_client_create("bgpd", &bgp_be_client_data, 0, master);
 }
 

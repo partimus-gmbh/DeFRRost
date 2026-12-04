@@ -164,6 +164,17 @@ EXTRA_DIST += \
 	# end
 
 
+check_PROGRAMS += tests/lib/northbound/test_config_writers
+tests_lib_northbound_test_config_writers_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_config_writers_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_config_writers_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_northbound_test_config_writers_SOURCES = tests/lib/northbound/test_config_writers.c
+EXTRA_DIST += \
+	tests/lib/northbound/test_config_writers.py \
+	tests/lib/northbound/test_config_writers.refout \
+	# end
+
+
 check_PROGRAMS += tests/lib/northbound/test_oper_exists
 tests_lib_northbound_test_oper_exists_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_northbound_test_oper_exists_CPPFLAGS = $(TESTS_CPPFLAGS)
