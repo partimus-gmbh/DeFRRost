@@ -118,9 +118,15 @@ static int nb_node_set_config_only(const struct lysc_node *snode)
 {
 	const struct lysc_node *child;
 	struct nb_node *nb_node = snode->priv;
-	bool have_oper_state = (CHECK_FLAG(snode->flags, LYS_CONFIG_R) || nb_node->cbs.get ||
-				nb_node->cbs.get_elem || nb_node->cbs.get_next ||
-				nb_node->cbs.lookup_entry);
+	bool have_oper_state;
+
+	/* A node another module put here, and that module is not loaded as ours. */
+	if (!nb_node)
+		return false;
+
+	have_oper_state = (CHECK_FLAG(snode->flags, LYS_CONFIG_R) || nb_node->cbs.get ||
+			   nb_node->cbs.get_elem || nb_node->cbs.get_next ||
+			   nb_node->cbs.lookup_entry);
 
 	/* post-order walk of tree (i.e., children first) */
 	if (!CHECK_FLAG(snode->nodetype, LYS_LEAF | LYS_LEAFLIST)) {
@@ -138,21 +144,24 @@ static int nb_node_set_config_only(const struct lysc_node *snode)
 	return have_oper_state;
 }
 
+/*
+ * The tops of a module's own nodes: its root level nodes, and the top nodes
+ * of what it augments into the tree of another module. The nodes of an augment
+ * get their flag here too, also when the daemon does not load the module they
+ * are augmented into.
+ */
+static int nb_node_set_config_only_cb(const struct lysc_node *snode, void *arg)
+{
+	if (!snode->parent || snode->parent->module != snode->module)
+		nb_node_set_config_only(snode);
+	return YANG_ITER_CONTINUE;
+}
+
 static void nb_module_set_config_only(const struct lys_module *module)
 {
-	struct lysc_node *snode;
-
 	if (!module->implemented)
 		return;
-	/* Walk all root level nodes */
-	LY_LIST_FOR (module->compiled->data, snode)
-		nb_node_set_config_only(snode);
-	if (module->compiled->rpcs)
-		LY_LIST_FOR (&module->compiled->rpcs->node, snode)
-			nb_node_set_config_only(snode);
-	if (module->compiled->notifs)
-		LY_LIST_FOR (&module->compiled->notifs->node, snode)
-			nb_node_set_config_only(snode);
+	yang_snodes_iterate(module, nb_node_set_config_only_cb, 0, NULL);
 }
 
 static int nb_node_del_cb(const struct lysc_node *snode, void *arg)
