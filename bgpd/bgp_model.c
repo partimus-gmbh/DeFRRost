@@ -1000,6 +1000,28 @@ static void update_delay_want(const struct lyd_node *inst, const struct lyd_node
 	*wait = *delay ? number(shared(inst, all, wait_path), wait_path, *delay) : 0;
 }
 
+/*
+ * The pair that the validation checks, as the YANG checks it within one
+ * node, but each leaf read where it comes from: a maximum-delay written in
+ * the instance or for all instances, 0 included, bounds the wait written in
+ * either (unset: the delay). Without a maximum-delay written anywhere there
+ * is nothing to check (false), and no delay. update_delay_want() makes no
+ * wait of a delay of 0: the check comes first, so that a written wait is
+ * refused and not dropped.
+ */
+static bool update_delay_bounded(const struct lyd_node *inst, const struct lyd_node *all,
+				 uint32_t *delay, uint32_t *wait)
+{
+	const char *delay_path = "update-delay/maximum-delay";
+	const char *wait_path = "update-delay/establish-wait";
+
+	if (!written_itself(inst, delay_path) && !written_itself(all, delay_path))
+		return false;
+	*delay = number(shared(inst, all, delay_path), delay_path, BGP_UPDATE_DELAY_DEFAULT);
+	*wait = number(shared(inst, all, wait_path), wait_path, *delay);
+	return true;
+}
+
 static void bgp_model_update_delay_apply(struct bgp *bgp, const struct lyd_node *inst,
 					 const struct lyd_node *all)
 {
@@ -1318,10 +1340,10 @@ static int bgp_model_not_built_validate(const struct lyd_node *node, bool base, 
 }
 
 /*
- * What bgpd refuses of the base instance in a tree, whether it runs or is
- * made by the commit: the checks of the configuration API that read no
- * instance, and the pairs of leaves that the YANG cannot check because the
- * two may come from the instance and from all instances.
+ * What bgpd refuses of the base instance in a tree, whether it runs, is
+ * made by the commit or has no AS yet: the checks of the configuration API
+ * that read no instance, and the pairs of leaves that the YANG cannot check
+ * because the two may come from the instance and from all instances.
  */
 static int bgp_model_instance_validate(const struct lyd_node *inst, const struct lyd_node *all,
 				       char *errmsg, size_t errmsg_len)
@@ -1329,7 +1351,7 @@ static int bgp_model_instance_validate(const struct lyd_node *inst, const struct
 	struct in_addr router_id = { .s_addr = INADDR_NONE };
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	const char *message = NULL;
-	uint32_t delay, wait;
+	uint32_t delay = 0, wait = 0;
 
 	if (written(inst, "router-id"))
 		inet_pton(AF_INET, yang_dnode_get_string(inst, "router-id"), &router_id);
@@ -1345,8 +1367,8 @@ static int bgp_model_instance_validate(const struct lyd_node *inst, const struct
 		out_line(&out, errmsg, errmsg_len);
 		return NB_ERR_VALIDATION;
 	}
-	update_delay_want(inst, all, &delay, &wait);
-	if (bgp_update_delay_wait_rule(delay, wait, &out) != BGP_CFG_OK) {
+	if (update_delay_bounded(inst, all, &delay, &wait) &&
+	    bgp_update_delay_wait_rule(delay, wait, &out) != BGP_CFG_OK) {
 		out_line(&out, errmsg, errmsg_len);
 		return NB_ERR_VALIDATION;
 	}
@@ -1524,7 +1546,7 @@ static int bgp_model_views_validate(const struct lyd_node *base, const struct ly
  *   (bgp_model_not_built).
  * - A bgpd started without the RIB is not told to install routes in it.
  * - The base instance is refused what bgp_model_instance_validate()
- *   refuses, also in the commit that makes it.
+ *   refuses, also in the commit that makes it and while it has no AS.
  * - A setting of the instance that runs is refused where its setter would
  *   refuse it (the checks of the configuration API).
  * - The views as bgp_model_views_validate() says, independent of the base
@@ -1577,7 +1599,12 @@ static int bgp_model_validate_candidate(const struct nb_config *candidate,
 			 no_fib_start);
 		return NB_ERR_VALIDATION;
 	}
-	if (is) {
+	/*
+	 * Also without an AS: the leaves of the base instance are what the
+	 * instance runs with once a commit gives it one, and that commit is
+	 * not the place to refuse what an earlier one took.
+	 */
+	if (base) {
 		nb_ret = bgp_model_instance_validate(base, all, errmsg, errmsg_len);
 		if (nb_ret != NB_OK)
 			return nb_ret;
