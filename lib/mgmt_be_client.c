@@ -625,9 +625,12 @@ static int mgmt_be_send_apply_reply(struct mgmt_be_client *client_ctx, uint64_t 
  *
  * The new tree is made on a copy. Where a step fails (a lookup, a copy of a
  * subtree, a merge) the copy goes, the candidate stays as it was with its
- * older version, and the failure is logged: the vty then replaces the
- * candidate by running before its next command, so nothing incomplete is
- * committed. Returns false on a failure.
+ * older version, and the failure is logged. The candidate's own subtrees are
+ * then older than running's, so it is never committed as it is: the vty
+ * replaces it by running before its next command, and commands of a batch
+ * that wait in it for their commit are refused, at their next command, at
+ * the end of the batch or when the session closes
+ * (nb_cli_pending_commit_check()). Returns false on a failure.
  */
 static bool be_client_shared_candidate_rebuild(struct mgmt_be_client *client,
 					       struct lyd_node **tree)

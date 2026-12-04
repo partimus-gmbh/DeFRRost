@@ -997,10 +997,17 @@ static int cmd_execute_command_real(vector vline, struct vty *vty,
 			vty->cfg_changes_overflow = false;
 			memset(&vty->cfg_changes, 0, sizeof(vty->cfg_changes));
 
-			/* Regenerate candidate configuration if necessary. */
-			if (running_config->version > vty->candidate_config->version)
+			/*
+			 * Regenerate candidate configuration if necessary. The
+			 * commands that wait in the older candidate for their
+			 * commit are refused first, with a word, not dropped
+			 * with it (nb_cli_pending_commit_check()).
+			 */
+			if (running_config->version > vty->candidate_config->version) {
+				nb_cli_pending_commit_flush(vty);
 				nb_config_replace(vty->candidate_config,
 						  running_config, true);
+			}
 
 			/*
 			 * Perform pending commit (if any) before executing

@@ -88,14 +88,31 @@ static void nb_cli_pending_commit_clear(struct vty *vty)
 	vty->pending_cmds_bufpos = 0;
 }
 
+/*
+ * The commit of the commands that wait for it. The candidate they are in
+ * must still be in step with running: one that is older holds, outside these
+ * commands, what running held before another writer committed (a commit of
+ * mgmtd whose synchronisation of the shared candidate failed, a gRPC
+ * commit, a private candidate), and its commit would take that back. Such a
+ * batch is refused and the candidate made running, not committed and not
+ * dropped without a word.
+ */
 int nb_cli_pending_commit_check(struct vty *vty)
 {
 	int ret = CMD_SUCCESS;
 
-	if (vty->pending_commit) {
+	if (!vty->pending_commit)
+		return ret;
+
+	if (nb_candidate_needs_update(vty->candidate_config)) {
+		vty_out(vty,
+			"%% Configuration failed.\n\nError description: the running configuration changed while these commands waited for their commit\nThe following commands were dynamically grouped into the same transaction and rejected:\n%s",
+			vty->pending_cmds_buf ? vty->pending_cmds_buf : "");
+		nb_config_replace(vty->candidate_config, running_config, true);
+		ret = CMD_WARNING_CONFIG_FAILED;
+	} else
 		ret = nb_cli_classic_commit(vty);
-		nb_cli_pending_commit_clear(vty);
-	}
+	nb_cli_pending_commit_clear(vty);
 
 	return ret;
 }
