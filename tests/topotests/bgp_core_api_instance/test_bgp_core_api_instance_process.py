@@ -407,11 +407,18 @@ def vni_known(r1):
     counts = [reply.get(key) for key in ("numVnis", "numL2Vnis", "numL3Vnis")]
     assert all(type(count) is int for count in counts), reply
     assert counts[0] == counts[1] + counts[2], reply
-    entries = {key: value for key, value in reply.items() if isinstance(value, dict)}
+    # a member under a number or with an object as its value is an entry
+    entries = {
+        key: value
+        for key, value in reply.items()
+        if key.isdigit() or isinstance(value, dict)
+    }
     kinds = {"L2": 0, "L3": 0}
     for key, entry in entries.items():
+        assert isinstance(entry, dict), reply
         # the key and the entry's own VNI: the same canonical decimal string
         assert key.isdigit() and key == str(int(key)), reply
+        assert 1 <= int(key) <= 16777215, reply
         assert entry.get("vni") == key, reply
         assert entry.get("type") in kinds, reply
         kinds[entry["type"]] += 1
@@ -431,9 +438,14 @@ def local_mac_routes(r1):
     of the MACs of the VNI, which is where a MAC without an address goes."""
     routes = bgpd_json(r1, "show bgp vni 100 type macip mac json")
     assert isinstance(routes, dict), routes
-    count = routes.get("numPrefix")
-    assert type(count) is int, routes
-    return count
+    prefixes, paths = routes.get("numPrefix"), routes.get("numPaths")
+    assert type(prefixes) is int and type(paths) is int, routes
+    # a route is a member with an object as its value: as many as the count says
+    entries = [key for key, value in routes.items() if isinstance(value, dict)]
+    assert len(entries) == prefixes, routes
+    # no route has no path, and a route has at least one
+    assert (prefixes == 0) == (paths == 0), routes
+    return prefixes
 
 
 def test_local_mac_of_a_vni(tgen):

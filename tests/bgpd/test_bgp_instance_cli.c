@@ -652,9 +652,13 @@ static void frame_case(struct bgp *bgp)
 	probe_due("after it", "the number of callbacks", seen.calls, 1);
 	probe_due("at the call", "another function",
 		  !seen.callee || strcmp(seen.callee, "bgp_recalculate_all_bestpaths") != 0, false);
-	probe_due("at the call", "another instance", seen.bgp != bgp, false);
-	probe_due("at the call", "the flag", CHECK_FLAG(seen.flags, BGP_FLAG_ALWAYS_COMPARE_MED),
-		  BGP_FLAG_ALWAYS_COMPARE_MED);
+	/* what the callback saw is the best path run's only when it was that function */
+	if (seen.callee && !strcmp(seen.callee, "bgp_recalculate_all_bestpaths")) {
+		probe_due("at the call", "another instance", seen.bgp != bgp, false);
+		probe_due("at the call", "the flag",
+			  CHECK_FLAG(seen.flags, BGP_FLAG_ALWAYS_COMPARE_MED),
+			  BGP_FLAG_ALWAYS_COMPARE_MED);
+	}
 	probe_due("after it", "the flag", CHECK_FLAG(bgp->flags, BGP_FLAG_ALWAYS_COMPARE_MED),
 		  BGP_FLAG_ALWAYS_COMPARE_MED);
 

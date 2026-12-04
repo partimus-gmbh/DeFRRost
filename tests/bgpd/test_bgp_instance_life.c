@@ -523,8 +523,9 @@ static void kept_or_stop(const char *when)
  * session makes and a later line of the same session ends (it was in no
  * list from before), on which line an instance that was due to end went
  * (only that the ones due to stay are there behind each line), and the
- * peers and the records of an instance. A case reads an instance that it
- * named or that was there before its lines, and those the guard covers.
+ * peers and the records of an instance. An instance that a case named or
+ * that was there before its lines is covered. One that a command makes
+ * and the case looks up behind it is not: it is read as it is found.
  */
 static int run(const char *const *lines, int n, int *results, bool record)
 {
