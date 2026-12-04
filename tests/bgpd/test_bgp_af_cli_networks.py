@@ -18,5 +18,12 @@ for case in [
     "networks, no network",
     "networks, network in RED",
     "networks, aggregate-address, replaced, removed",
+    "networks, table-map in IPv4 unicast",
+    "networks, table-map in the node of the instance",
+    "networks, table-map in IPv6 unicast of RED",
+    "networks, distance bgp in IPv4 unicast",
+    "networks, distance bgp in IPv6 multicast of RED",
+    "networks, bgp dampening in IPv4 unicast",
+    "networks, bgp dampening in the node of RED",
 ]:
     TestBgpAfCliNetworks.okfail(case)
