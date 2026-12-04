@@ -57,6 +57,7 @@
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_global_cfg.h"
 #include "bgpd/bgp_neighbor_cfg.h"
+#include "bgpd/bgp_af_cfg.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_vty.h"

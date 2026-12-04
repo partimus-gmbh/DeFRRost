@@ -60,6 +60,7 @@ tests_bgpd_test_bgp_cfg_headers_SOURCES = \
 	tests/bgpd/test_bgp_cfg_headers_vpn_cfg.c \
 	tests/bgpd/test_bgp_cfg_headers_global_cfg.c \
 	tests/bgpd/test_bgp_cfg_headers_neighbor_cfg.c \
+	tests/bgpd/test_bgp_cfg_headers_af_cfg.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_cfg_headers.py
 
@@ -376,6 +377,11 @@ tests_bgpd_test_bgp_cfg_stored_LDFLAGS = $(AM_LDFLAGS) \
 	$(test_bgp_cfg_stored_wraps_neighbor_transport) \
 	$(test_bgp_cfg_stored_wraps_neighbor_lifecycle) \
 	$(test_bgp_cfg_stored_wraps_neighbor_graceful) \
+	$(test_bgp_cfg_stored_wraps_af_flags) \
+	$(test_bgp_cfg_stored_wraps_af_filters) \
+	$(test_bgp_cfg_stored_wraps_af_activation) \
+	$(test_bgp_cfg_stored_wraps_af_networks) \
+	$(test_bgp_cfg_stored_wraps_af_redistribute) \
 	# end
 
 # the stand-ins of test_bgp_cfg_stored_instance_graceful.c
@@ -420,6 +426,26 @@ test_bgp_cfg_stored_wraps_neighbor_lifecycle = \
 test_bgp_cfg_stored_wraps_neighbor_graceful = \
 	# end
 
+# the stand-ins of test_bgp_cfg_stored_af_flags.c
+test_bgp_cfg_stored_wraps_af_flags = \
+	# end
+
+# the stand-ins of test_bgp_cfg_stored_af_filters.c
+test_bgp_cfg_stored_wraps_af_filters = \
+	# end
+
+# the stand-ins of test_bgp_cfg_stored_af_activation.c
+test_bgp_cfg_stored_wraps_af_activation = \
+	# end
+
+# the stand-ins of test_bgp_cfg_stored_af_networks.c
+test_bgp_cfg_stored_wraps_af_networks = \
+	# end
+
+# the stand-ins of test_bgp_cfg_stored_af_redistribute.c
+test_bgp_cfg_stored_wraps_af_redistribute = \
+	# end
+
 tests_bgpd_test_bgp_cfg_stored_SOURCES = \
 	tests/bgpd/test_bgp_cfg_stored.c \
 	tests/bgpd/test_bgp_cfg_stored.h \
@@ -431,6 +457,11 @@ tests_bgpd_test_bgp_cfg_stored_SOURCES = \
 	tests/bgpd/test_bgp_cfg_stored_neighbor_transport.c \
 	tests/bgpd/test_bgp_cfg_stored_neighbor_lifecycle.c \
 	tests/bgpd/test_bgp_cfg_stored_neighbor_graceful.c \
+	tests/bgpd/test_bgp_cfg_stored_af_flags.c \
+	tests/bgpd/test_bgp_cfg_stored_af_filters.c \
+	tests/bgpd/test_bgp_cfg_stored_af_activation.c \
+	tests/bgpd/test_bgp_cfg_stored_af_networks.c \
+	tests/bgpd/test_bgp_cfg_stored_af_redistribute.c \
 	tests/bgpd/test_bgp_instance_cli_process.h \
 	tests/bgpd/test_bgp_instance_cli_lifecycle.h \
 	# end
@@ -444,6 +475,11 @@ EXTRA_DIST += \
 	tests/bgpd/test_bgp_cfg_stored_neighbor_transport.py \
 	tests/bgpd/test_bgp_cfg_stored_neighbor_lifecycle.py \
 	tests/bgpd/test_bgp_cfg_stored_neighbor_graceful.py \
+	tests/bgpd/test_bgp_cfg_stored_af_flags.py \
+	tests/bgpd/test_bgp_cfg_stored_af_filters.py \
+	tests/bgpd/test_bgp_cfg_stored_af_activation.py \
+	tests/bgpd/test_bgp_cfg_stored_af_networks.py \
+	tests/bgpd/test_bgp_cfg_stored_af_redistribute.py \
 	# end
 
 if BGPD
@@ -575,6 +611,9 @@ tests_bgpd_test_bgp_neighbor_cfg_rules_SOURCES = \
 	tests/bgpd/test_bgp_neighbor_cfg_rules_transport.c \
 	tests/bgpd/test_bgp_neighbor_cfg_rules_lifecycle.c \
 	tests/bgpd/test_bgp_neighbor_cfg_rules_graceful.c \
+	tests/bgpd/test_bgp_neighbor_cfg_rules_af_flags.c \
+	tests/bgpd/test_bgp_neighbor_cfg_rules_af_filters.c \
+	tests/bgpd/test_bgp_neighbor_cfg_rules_af_activation.c \
 	# end
 EXTRA_DIST += \
 	tests/bgpd/test_bgp_neighbor_cfg_rules.py \
@@ -582,4 +621,101 @@ EXTRA_DIST += \
 	tests/bgpd/test_bgp_neighbor_cfg_rules_transport.py \
 	tests/bgpd/test_bgp_neighbor_cfg_rules_lifecycle.py \
 	tests/bgpd/test_bgp_neighbor_cfg_rules_graceful.py \
+	tests/bgpd/test_bgp_neighbor_cfg_rules_af_flags.py \
+	tests/bgpd/test_bgp_neighbor_cfg_rules_af_filters.py \
+	tests/bgpd/test_bgp_neighbor_cfg_rules_af_activation.py \
+	# end
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_af_cfg_rules
+endif
+tests_bgpd_test_bgp_af_cfg_rules_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_af_cfg_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_af_cfg_rules_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_af_cfg_rules_SOURCES = \
+	tests/bgpd/test_bgp_cfg_rules.c \
+	tests/bgpd/test_bgp_cfg_rules.h \
+	tests/bgpd/test_bgp_af_cfg_rules.c \
+	tests/bgpd/test_bgp_af_cfg_rules.h \
+	tests/bgpd/test_bgp_af_cfg_rules_networks.c \
+	tests/bgpd/test_bgp_af_cfg_rules_redistribute.c \
+	# end
+EXTRA_DIST += \
+	tests/bgpd/test_bgp_af_cfg_rules.py \
+	tests/bgpd/test_bgp_af_cfg_rules_networks.py \
+	tests/bgpd/test_bgp_af_cfg_rules_redistribute.py \
+	# end
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_af_cli
+endif
+tests_bgpd_test_bgp_af_cli_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_af_cli_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_af_cli_LDADD = $(BGP_TEST_LDADD)
+# The stand-ins of the address-family probe: the generic frame's three
+# (test_bgp_cli_probe.c), the address-family frame's (test_bgp_af_cli.c),
+# then one list per group of case files, so that two groups never add a line
+# at the same place. A function is wrapped by one list only.
+tests_bgpd_test_bgp_af_cli_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=event_cancel \
+	-Wl,--wrap=peer_clear_soft \
+	-Wl,--wrap=bgp_zebra_send_capabilities \
+	-Wl,--wrap=bgp_capability_send \
+	-Wl,--wrap=update_group_adjust_peer \
+	-Wl,--wrap=bgp_announce_route \
+	-Wl,--wrap=bgp_notify_send \
+	-Wl,--wrap=bgp_route_refresh_send \
+	-Wl,--wrap=_event_add_event \
+	$(test_bgp_af_cli_wraps_flags) \
+	$(test_bgp_af_cli_wraps_filters) \
+	$(test_bgp_af_cli_wraps_activation) \
+	$(test_bgp_af_cli_wraps_networks) \
+	$(test_bgp_af_cli_wraps_redistribute) \
+	# end
+
+# the stand-ins of test_bgp_af_cli_flags.c
+test_bgp_af_cli_wraps_flags = \
+	# end
+
+# the stand-ins of test_bgp_af_cli_filters.c
+test_bgp_af_cli_wraps_filters = \
+	# end
+
+# the stand-ins of test_bgp_af_cli_activation.c
+test_bgp_af_cli_wraps_activation = \
+	# end
+
+# the stand-ins of test_bgp_af_cli_networks.c
+test_bgp_af_cli_wraps_networks = \
+	# end
+
+# the stand-ins of test_bgp_af_cli_redistribute.c
+test_bgp_af_cli_wraps_redistribute = \
+	# end
+
+tests_bgpd_test_bgp_af_cli_SOURCES = \
+	tests/bgpd/test_bgp_cli_probe.c \
+	tests/bgpd/test_bgp_cli_probe.h \
+	tests/bgpd/test_bgp_cli_process.c \
+	tests/bgpd/test_bgp_cli_process.h \
+	tests/bgpd/test_bgp_af_cli.c \
+	tests/bgpd/test_bgp_af_cli.h \
+	tests/bgpd/test_bgp_af_cli_flags.c \
+	tests/bgpd/test_bgp_af_cli_flags.h \
+	tests/bgpd/test_bgp_af_cli_filters.c \
+	tests/bgpd/test_bgp_af_cli_filters.h \
+	tests/bgpd/test_bgp_af_cli_activation.c \
+	tests/bgpd/test_bgp_af_cli_activation.h \
+	tests/bgpd/test_bgp_af_cli_networks.c \
+	tests/bgpd/test_bgp_af_cli_networks.h \
+	tests/bgpd/test_bgp_af_cli_redistribute.c \
+	tests/bgpd/test_bgp_af_cli_redistribute.h \
+	# end
+EXTRA_DIST += \
+	tests/bgpd/test_bgp_af_cli.py \
+	tests/bgpd/test_bgp_af_cli_flags.py \
+	tests/bgpd/test_bgp_af_cli_filters.py \
+	tests/bgpd/test_bgp_af_cli_activation.py \
+	tests/bgpd/test_bgp_af_cli_networks.py \
+	tests/bgpd/test_bgp_af_cli_redistribute.py \
 	# end

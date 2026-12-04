@@ -1275,4 +1275,25 @@ extern enum bgp_cfg_result bgp_neighbor_ls_remote_link_id_set(struct peer *peer,
 extern enum bgp_cfg_result bgp_neighbor_ls_remote_link_id_unset(struct peer *peer);
 
 
+/*
+ * The sections below are of the commands of a neighbor in an address family
+ * (the nodes of `address-family ...`). Their setters are
+ * bgp_neighbor_af_<leaf>_set() and bgp_neighbor_af_<leaf>_unset() and
+ * take the peer that the caller looked up (as above) and the address
+ * family: (struct peer *peer, afi_t afi, safi_t safi, ...). The mapping
+ * of the node of a session to afi and safi (bgp_node_afi(),
+ * bgp_node_safi()) stays in the handlers. No setter derives a key from
+ * peer->host or peer->conf_if where the classic code looked something up
+ * by the text of the command.
+ */
+
+/* Flags of a neighbor in an address family. */
+
+
+/* Policies of a neighbor in an address family. */
+
+
+/* Activation, limits and addpath of a neighbor. */
+
+
 #endif /* _FRR_BGP_NEIGHBOR_CFG_H */
