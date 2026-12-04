@@ -15146,8 +15146,7 @@ static int bgp_show_table(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t sa
 				bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT ? VRF_DEFAULT_NAME
 									    : bgp->name,
 				table->version, &bgp->router_id, bgp->default_local_pref);
-			if ((bgp->asnotation == ASNOTATION_PLAIN) ||
-			    ((bgp->asnotation == ASNOTATION_DOT) && (bgp->as < UINT16_MAX)))
+			if (asn_is_plain(bgp->as, bgp->asnotation))
 				vty_out(vty, "%u", bgp->as);
 			else {
 				vty_out(vty, "\"");

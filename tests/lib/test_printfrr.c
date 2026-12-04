@@ -446,6 +446,19 @@ int main(int argc, char **argv)
 	printchk("65400", "%pASP", &asn);
 	printchk("0.65400", "%pASE", &asn);
 	printchk("65400", "%pASD", &asn);
+	/* asdot is asplain below 65536, 65535 included (RFC 5396, section 1) */
+	asn = 65534;
+	printchk("65534", "%pASP", &asn);
+	printchk("65534", "%pASD", &asn);
+	printchk("0.65534", "%pASE", &asn);
+	asn = 65535;
+	printchk("65535", "%pASP", &asn);
+	printchk("65535", "%pASD", &asn);
+	printchk("0.65535", "%pASE", &asn);
+	asn = 65536;
+	printchk("65536", "%pASP", &asn);
+	printchk("1.0", "%pASD", &asn);
+	printchk("1.0", "%pASE", &asn);
 
 	return !!errors;
 }
