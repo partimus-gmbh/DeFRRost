@@ -41,9 +41,28 @@ struct bgp_cfg_out;
 extern void bgp_model_out_line(struct bgp_cfg_out *out, char *buf, size_t len);
 
 /*
+ * bgpd/bgp_model_rules.c, compiled into mgmtd and bgpd.
+ */
+
+/*
  * Whether a tree (NULL: none) writes the leaf of named values at path with
- * the value name. A name the model does not have stops bgpd.
+ * the value name. A name the model does not have is a defect of the code
+ * and no configuration can make it true: it stops the daemon where a
+ * silent "no" would read the leaf as another value.
  */
 extern bool bgp_model_value_is(const struct lyd_node *inst, const char *path, const char *name);
+
+/*
+ * The rules of frr-bgp-policy that read nothing but the candidate: what
+ * bgpd would refuse of the lists and aliases, or leave out as a repeat.
+ * mgmtd runs them at the commit, also while bgpd is away, and bgpd runs
+ * them on what it receives.
+ */
+extern int bgp_model_policy_rules(const struct nb_config *candidate,
+				  const struct nb_config_cbs *changes, char *errmsg,
+				  size_t errmsg_len);
+
+/* mgmtd's view of frr-bgp-policy: no config callbacks, only the rules. */
+extern const struct frr_yang_module_info frr_bgp_policy_cli_info;
 
 #endif /* _FRR_BGP_MODEL_H */

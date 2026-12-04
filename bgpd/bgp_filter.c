@@ -422,28 +422,12 @@ static bool as_list_dup_check(struct as_list *aslist, struct as_filter *new)
 	return false;
 }
 
-bool config_bgp_aspath_validate(const char *regstr)
-{
-	char valid_chars[] = "1234567890_^|[,{}() ]$*+.?-\\";
-
-	if (strspn(regstr, valid_chars) == strlen(regstr))
-		return true;
-	return false;
-}
-
 enum bgp_cfg_result bgp_as_path_regex_check(const char *regstr, struct bgp_cfg_out *out)
 {
-	struct frregex *regex;
+	const char *refusal = bgp_as_path_regex_refusal(regstr);
 
-	regex = bgp_regcomp(regstr);
-	if (!regex) {
-		bgp_cfg_out_add(out, "can't compile regexp %s\n", regstr);
-		return BGP_CFG_REFUSED;
-	}
-	bgp_regex_free(regex);
-
-	if (!config_bgp_aspath_validate(regstr)) {
-		bgp_cfg_out_add(out, "Invalid character in as-path access-list %s\n", regstr);
+	if (refusal) {
+		bgp_cfg_out_add(out, "%s %s\n", refusal, regstr);
 		return BGP_CFG_REFUSED;
 	}
 	return BGP_CFG_OK;

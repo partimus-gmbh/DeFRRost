@@ -54,7 +54,6 @@ extern enum as_filter_type as_list_apply(struct as_list *aslist, void *object);
 extern struct as_list *as_list_lookup(const char *);
 extern void as_list_add_hook(void (*func)(char *));
 extern void as_list_delete_hook(void (*func)(const char *));
-extern bool config_bgp_aspath_validate(const char *regstr);
 
 /* The AS path lists as the text of the classic commands, and how many lines. */
 struct vty;
