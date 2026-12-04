@@ -8,6 +8,8 @@
 
 #include <typesafe.h>
 
+#include "bgpd/bgp_cfg.h"
+
 struct frregex;
 
 #define ASPATH_SEQ_NUMBER_AUTO -1
@@ -53,5 +55,45 @@ extern struct as_list *as_list_lookup(const char *);
 extern void as_list_add_hook(void (*func)(char *));
 extern void as_list_delete_hook(void (*func)(const char *));
 extern bool config_bgp_aspath_validate(const char *regstr);
+
+/*
+ * The configuration of AS path lists without a vty. The texts are the ones
+ * the classic commands print, and a refusal changes nothing.
+ */
+/* CLI: bgp as-path access-list AS_PATH_FILTER_NAME [seq (0-4294967295)] <deny|permit> LINE... */
+/*
+ * regstr: the regular expression, the words of the command joined by one
+ * space each. seq: ASPATH_SEQ_NUMBER_AUTO for the next multiple of five
+ * above the highest one. Refused for an expression that does not compile,
+ * then for one with a character outside the set of AS path expressions.
+ * An entry of the same type and expression that is there stays, whatever
+ * its sequence number. Else the entry is added, in the place of one with
+ * the same sequence number, and the hook of an added list runs. Either way
+ * the route-map entries that exclude by a list of this name and waited for
+ * one become members of the list.
+ */
+extern enum bgp_cfg_result bgp_as_path_list_entry_set(const char *name, int64_t seq,
+						      enum as_filter_type type, const char *regstr,
+						      struct bgp_cfg_out *out);
+
+/* CLI: no bgp as-path access-list AS_PATH_FILTER_NAME [seq (0-4294967295)] <deny|permit> LINE... */
+/*
+ * Refused, in this order: no list of the name, a character outside the
+ * set, an expression that does not compile, no entry with the expression.
+ * The entry is the first one with the expression: the command's deny or
+ * permit and its sequence number are not looked at, so the setter takes
+ * neither. The last entry takes the list with it. The hook of a removed
+ * list runs.
+ */
+extern enum bgp_cfg_result bgp_as_path_list_entry_unset(const char *name, const char *regstr,
+							struct bgp_cfg_out *out);
+
+/* CLI: no bgp as-path access-list AS_PATH_FILTER_NAME */
+/*
+ * Refused where no list has the name. Else the list goes with its entries,
+ * the route-map entries that exclude by it wait for the next list of the
+ * name, and the hook of a removed list runs.
+ */
+extern enum bgp_cfg_result bgp_as_path_list_unset(const char *name, struct bgp_cfg_out *out);
 
 #endif /* _QUAGGA_BGP_FILTER_H */

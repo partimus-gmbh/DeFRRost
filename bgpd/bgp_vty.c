@@ -24400,19 +24400,10 @@ static const char *community_direct_str(int direct)
 /* Display error string.  */
 static void community_list_perror(struct vty *vty, int ret)
 {
-	switch (ret) {
-	case COMMUNITY_LIST_ERR_MALFORMED_VAL:
-		vty_out(vty, "%% Malformed community-list value\n");
-		break;
-	case COMMUNITY_LIST_ERR_STANDARD_CONFLICT:
-		vty_out(vty,
-			"%% Community name conflict, previously defined as standard community\n");
-		break;
-	case COMMUNITY_LIST_ERR_EXPANDED_CONFLICT:
-		vty_out(vty,
-			"%% Community name conflict, previously defined as expanded community\n");
-		break;
-	}
+	const char *text = community_list_error_text(ret);
+
+	if (text)
+		vty_out(vty, "%s", text);
 }
 
 /* "community-list" keyword help string.  */
