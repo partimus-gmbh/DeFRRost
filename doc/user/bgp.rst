@@ -122,12 +122,25 @@ LABEL MANAGER
 BGP in model mode
 -----------------
 
-With :option:`--model` bgpd is a backend of mgmtd for the modules
-``frr-bgp`` and ``frr-bgp-policy``. The MD-CLI configures them
-(:ref:`md-cli`), mgmtd holds and saves their configuration. Other classic
-commands of bgpd, such as route maps, prefix lists and the logging commands,
-stay with bgpd: vtysh loads them from the text part of the configuration
-file as for a classic bgpd.
+With :option:`--model` bgpd is a backend of mgmtd for the BGP of the base
+instance and its views (``/frr-bgp:bgp``) and for ``frr-bgp-policy``. The
+MD-CLI configures them (:ref:`md-cli`), mgmtd holds and saves their
+configuration. The BGP of a tenant (``/frr-services:services/l3vpn``, which
+the module ``frr-bgp`` augments) is not built in bgpd yet: bgpd does not
+subscribe to it and receives none of it. Other classic commands of bgpd,
+such as route maps, prefix lists and the logging commands, stay with bgpd:
+vtysh loads them from the text part of the configuration file as for a
+classic bgpd.
+
+A bgpd in model mode prints no BGP configuration in its own ``show
+running-config``: mgmtd holds it, and mgmtd's writer prints it in the
+``show running-config`` of vtysh. bgpd's own ``show running-config`` does
+not print its logging settings either (also those of a classic bgpd): vtysh
+sends the logging commands to mgmtd too, and mgmtd's writer prints them.
+``show bgp state-text`` (enable mode, installed in model mode only) shows
+what bgpd runs with: its BGP settings, AS path and community lists and
+community aliases, as the text of the classic commands. It is no
+configuration, nothing reads it back.
 
 One bgpd for one connection to mgmtd
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -145,9 +158,11 @@ A stop by SIGINT or SIGTERM exits with status 0. When all daemons stop at
 once, bgpd can see the loss of mgmtd before its own signal and exit with 75.
 
 A new bgpd gets its initial configuration from mgmtd: everything mgmtd's
-running datastore holds of the two modules. Until that is complete, mgmtd
-sends the new bgpd no other configuration: a commit in that time leaves bgpd
-out, and the initial configuration carries the changes of the commit. This
+running datastore holds below ``/frr-bgp:bgp`` and
+``/frr-bgp-policy:bgp-policy``, the BGP of tenants not. Until that is
+complete, mgmtd sends the new bgpd no other configuration: a commit in that
+time leaves bgpd out, and the initial configuration carries the changes of
+the commit. This
 holds for configuration only, the notification selectors are sent at the
 registration. A validate (without commit) in that time does not reach bgpd,
 it checks only what mgmtd checks.
@@ -156,8 +171,8 @@ it checks only what mgmtd checks.
 listed bgpd has not necessarily received its configuration: while another
 session holds the lock on mgmtd's running datastore (a file load,
 ``configure terminal file-lock``), the initial configuration waits, and bgpd
-is listed. bgpd's own commands (``show bgp summary``, ``show running-config``)
-show the configuration it runs with.
+is listed. bgpd's own commands (``show bgp summary``, ``show bgp
+state-text``) show the configuration it runs with.
 
 One mgmtd has one bgpd in model mode. Two of them register under the same
 name ``bgpd``, and the second registration removes the first: the first bgpd
@@ -210,7 +225,8 @@ Repair in this order:
    commit while bgpd is down is accepted.
 2. Start bgpd, or wait for the next attempt of watchfrr.
 3. Check that bgpd runs with the configuration: it is listed by ``show mgmt
-   backend-adapter all`` and its own commands show the configuration.
+   backend-adapter all`` and ``show bgp state-text`` shows the
+   configuration.
 4. Save with ``write memory``. watchfrr refuses the save while a daemon is
    down (``Not all daemons are up, cannot write config.``), so a save before
    step 3 fails. If mgmtd restarts before the save, the saved file brings the
