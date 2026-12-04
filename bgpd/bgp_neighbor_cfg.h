@@ -1323,9 +1323,11 @@ extern enum bgp_cfg_result bgp_neighbor_ls_remote_link_id_unset(struct peer *pee
  * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> nexthop-local unchanged
  * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> disable-addpath-rx
  * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> disable-addpath-rx
- * The handlers of ORF, send-community by type, attribute-unchanged and
- * paths-limit call the same helper. Two handlers call the setters
- * directly, with the peer they looked up:
+ * The handlers of send-community by type and of the encapsulation flags
+ * of the vpn nodes call the same helper (see below). The setters of ORF,
+ * attribute-unchanged, encapsulation-srv6 and paths-limit below call
+ * these. Two handlers call the setters directly, with the peer they
+ * looked up:
  * CLI: [no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor upa
  * CLI: [no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor accept-own
  */
@@ -1380,6 +1382,122 @@ extern enum bgp_cfg_result bgp_neighbor_af_flag_set(struct peer *peer, afi_t afi
 extern enum bgp_cfg_result bgp_neighbor_af_flag_unset(struct peer *peer, afi_t afi, safi_t safi,
 						      uint64_t flag, struct bgp_cfg_out *out);
 
+/*
+ * The commands below make one or more flag calls through the setters
+ * above, with the peer their handler looked up by the text the operator
+ * typed (the classic code looked it up again by that text for each call,
+ * and found the same peer: peer_lookup() finds only a configured neighbor,
+ * and no flag call deletes one). None of their flags is refused by
+ * peer_af_flag_modify() (it refuses an unknown flag and three flags by
+ * the sort, none of them here), so on every input today each flag call
+ * answers OK. Where a command makes several calls, its result says per
+ * flag what is stored: OK when no call refused, BGP_CFG_STORED_REFUSED when
+ * one refused and another answered OK (that flag is in place), a plain
+ * BGP_CFG_REFUSED when every call refused. The text of a refused call is
+ * added when the call returns.
+ */
+/*
+ * The kinds of send-community and the encapsulation flags of the vpn nodes
+ * are flag calls of the helper above, by the text of the command, from
+ * handlers that stay as they are (`both` and `all` OR the CMD codes of two
+ * or three calls):
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> send-community <both|all|extended|standard|large>
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> send-community <both|all|extended|standard|large>
+ * CLI: [no] neighbor <A.B.C.D|X:X::X:X|WORD>$peer_str <encapsulation-srv6$srv6|encapsulation-mpls$mpls>
+ */
+/*
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> capability orf prefix-list <both|send|receive>
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> capability orf prefix-list <both|send|receive>
+ * The flag calls of the directions given (send: PEER_FLAG_ORF_PREFIX_SM,
+ * receive: PEER_FLAG_ORF_PREFIX_RM, in that order; `both` is both), then
+ * bgp_capability_send() of CAPABILITY_CODE_ORF with CAPABILITY_ACTION_SET
+ * or _UNSET for the session of peer (for a group its conf, not its
+ * members), also after a refusal of a flag call.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_orf_prefix_set(struct peer *peer, afi_t afi,
+							  safi_t safi, bool send, bool receive,
+							  struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_af_orf_prefix_unset(struct peer *peer, afi_t afi,
+							    safi_t safi, bool send, bool receive,
+							    struct bgp_cfg_out *out);
+/*
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> attribute-unchanged [{as-path|next-hop|med}]
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> attribute-unchanged [{as-path|next-hop|med}]
+ * The flags PEER_FLAG_AS_PATH_UNCHANGED, PEER_FLAG_NEXTHOP_UNCHANGED and
+ * PEER_FLAG_MED_UNCHANGED, in that order; none of the three named means
+ * all three. The set sets each named flag and removes each other one
+ * only where peer_af_flag_check() finds it set (no call for one that is
+ * not: such a call would write the mark of an own setting). The removal
+ * removes each named flag, set or not. Kept: in l2vpn evpn a neighbor
+ * holds next-hop-unchanged from its creation, and a set that does not
+ * name next-hop removes it.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_attr_unchanged_set(struct peer *peer, afi_t afi,
+							      safi_t safi, bool as_path,
+							      bool next_hop, bool med,
+							      struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_af_attr_unchanged_unset(struct peer *peer, afi_t afi,
+								safi_t safi, bool as_path,
+								bool next_hop, bool med,
+								struct bgp_cfg_out *out);
+/*
+ * CLI: [no] neighbor <X:X::X:X|WORD>$neighbor <encapsulation-srv6|encapsulation-srv6-relax>$encap
+ * One of two flags, PEER_FLAG_CONFIG_ENCAPSULATION_SRV6 or (relax)
+ * PEER_FLAG_CONFIG_ENCAPSULATION_SRV6_RELAX. "Configured" is
+ * peergroup_af_flag_check(): for a member of a peer-group its mark of an
+ * own setting, so a flag the member holds from its group is not
+ * configured. The handler passes SAFI_UNICAST whatever its node (it is
+ * installed in IPv4 and IPv6 unicast only).
+ *
+ * Rule of the set: the form configured is accepted (and the setter does
+ * nothing), else either form configured is refused ("% Peer is already
+ * configured, unset it first.").
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_encap_srv6_set_rule(bool configured,
+							       bool either_configured,
+							       struct bgp_cfg_out *out);
+/* Rule of the removal: the form not configured is refused ("% Peer is not configured."). */
+extern enum bgp_cfg_result bgp_neighbor_af_encap_srv6_unset_rule(bool configured,
+								 struct bgp_cfg_out *out);
+/*
+ * The checks read the flags with peergroup_af_flag_check() in the order
+ * of the classic handler (the form given, then encapsulation-srv6, then
+ * the relaxed form) and ask the rules. They change nothing.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_encap_srv6_set_check(struct peer *peer, afi_t afi,
+								safi_t safi, bool relax,
+								struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_af_encap_srv6_unset_check(struct peer *peer, afi_t afi,
+								  safi_t safi, bool relax,
+								  struct bgp_cfg_out *out);
+/*
+ * The set: nothing for the form configured, else its flag call. The
+ * removal: its flag call.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_encap_srv6_set(struct peer *peer, afi_t afi, safi_t safi,
+							  bool relax, struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_af_encap_srv6_unset(struct peer *peer, afi_t afi,
+							    safi_t safi, bool relax,
+							    struct bgp_cfg_out *out);
+/*
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor addpath-rx-paths-limit (1-65535)$paths_limit
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor addpath-rx-paths-limit [(1-65535)]
+ * The flag call of PEER_FLAG_ADDPATH_RX_PATHS_LIMIT, then the limit of
+ * paths to receive (addpath_paths_limit[afi][safi].send) written, limit
+ * for the set and 0 for the removal (the removal takes no limit: the one
+ * typed is not compared), then bgp_capability_send() of
+ * CAPABILITY_CODE_PATHS_LIMIT for the session of peer: SET for the set,
+ * UNSET and then SET for the removal. The limit is written and the
+ * capability sent whatever the flag call answered: a refusal of it is
+ * BGP_CFG_STORED_REFUSED (the limit is in place). A group's limit is not
+ * copied to its members, which take the flag (by reading: bgpd.c copies
+ * the limit in peer_xfer_config() only).
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_paths_limit_set(struct peer *peer, afi_t afi,
+							   safi_t safi, uint16_t limit,
+							   struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_af_paths_limit_unset(struct peer *peer, afi_t afi,
+							     safi_t safi, struct bgp_cfg_out *out);
 
 /* Policies of a neighbor in an address family. */
 

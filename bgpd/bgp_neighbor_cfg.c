@@ -2258,6 +2258,263 @@ enum bgp_cfg_result bgp_neighbor_af_flag_unset(struct peer *peer, afi_t afi, saf
 	return bgp_neighbor_refused(peer_af_flag_unset(peer, afi, safi, flag), out);
 }
 
+/*
+ * The result of a command that made several flag calls, from the number
+ * of calls that answered OK and that refused (the classic handlers OR-ed
+ * their CMD codes): no refusal, OK; a refusal and a flag in place,
+ * stored-then-refused; every call refused, a plain refusal.
+ */
+static enum bgp_cfg_result bgp_neighbor_af_flag_calls_result(int accepted, int refused)
+{
+	if (!refused)
+		return BGP_CFG_OK;
+	return accepted ? BGP_CFG_STORED_REFUSED : BGP_CFG_REFUSED;
+}
+
+/* Count the answer of one flag call for bgp_neighbor_af_flag_calls_result(). */
+static void bgp_neighbor_af_flag_call_count(enum bgp_cfg_result ret, int *accepted, int *refused)
+{
+	if (ret == BGP_CFG_OK)
+		(*accepted)++;
+	else
+		(*refused)++;
+}
+
+/*
+ * Upstream FRR: bgp_vty.c (neighbor_capability_orf_prefix). The flag calls in
+ * the classic order (`both`: send, then receive, which the classic `|` left
+ * to the compiler), then the capability whatever they answered.
+ */
+enum bgp_cfg_result bgp_neighbor_af_orf_prefix_set(struct peer *peer, afi_t afi, safi_t safi,
+						   bool send, bool receive, struct bgp_cfg_out *out)
+{
+	int accepted = 0;
+	int refused = 0;
+
+	if (send)
+		bgp_neighbor_af_flag_call_count(bgp_neighbor_af_flag_set(peer, afi, safi,
+									 PEER_FLAG_ORF_PREFIX_SM,
+									 out),
+						&accepted, &refused);
+	if (receive)
+		bgp_neighbor_af_flag_call_count(bgp_neighbor_af_flag_set(peer, afi, safi,
+									 PEER_FLAG_ORF_PREFIX_RM,
+									 out),
+						&accepted, &refused);
+	bgp_capability_send(peer->connection, afi, safi, CAPABILITY_CODE_ORF,
+			    CAPABILITY_ACTION_SET);
+
+	return bgp_neighbor_af_flag_calls_result(accepted, refused);
+}
+
+/* The body of upstream FRR's no_neighbor_capability_orf_prefix (bgp_vty.c), as the set. */
+enum bgp_cfg_result bgp_neighbor_af_orf_prefix_unset(struct peer *peer, afi_t afi, safi_t safi,
+						     bool send, bool receive,
+						     struct bgp_cfg_out *out)
+{
+	int accepted = 0;
+	int refused = 0;
+
+	if (send)
+		bgp_neighbor_af_flag_call_count(bgp_neighbor_af_flag_unset(peer, afi, safi,
+									   PEER_FLAG_ORF_PREFIX_SM,
+									   out),
+						&accepted, &refused);
+	if (receive)
+		bgp_neighbor_af_flag_call_count(bgp_neighbor_af_flag_unset(peer, afi, safi,
+									   PEER_FLAG_ORF_PREFIX_RM,
+									   out),
+						&accepted, &refused);
+	bgp_capability_send(peer->connection, afi, safi, CAPABILITY_CODE_ORF,
+			    CAPABILITY_ACTION_UNSET);
+
+	return bgp_neighbor_af_flag_calls_result(accepted, refused);
+}
+
+/*
+ * Upstream FRR: bgp_vty.c (neighbor_attr_unchanged). Without an attribute all
+ * three are set. With attributes, each named one is set and each other one
+ * removed only where the flag of peer is set (peer_af_flag_check()), in the
+ * order as-path, next-hop, med.
+ */
+enum bgp_cfg_result bgp_neighbor_af_attr_unchanged_set(struct peer *peer, afi_t afi, safi_t safi,
+						       bool as_path, bool next_hop, bool med,
+						       struct bgp_cfg_out *out)
+{
+	static const uint64_t flags[] = { PEER_FLAG_AS_PATH_UNCHANGED, PEER_FLAG_NEXTHOP_UNCHANGED,
+					  PEER_FLAG_MED_UNCHANGED };
+	bool named[] = { as_path, next_hop, med };
+	bool all = !as_path && !next_hop && !med;
+	int accepted = 0;
+	int refused = 0;
+	size_t i;
+
+	for (i = 0; i < array_size(flags); i++) {
+		if (all || named[i])
+			bgp_neighbor_af_flag_call_count(bgp_neighbor_af_flag_set(peer, afi, safi,
+										 flags[i], out),
+							&accepted, &refused);
+		else if (peer_af_flag_check(peer, afi, safi, flags[i]))
+			bgp_neighbor_af_flag_call_count(bgp_neighbor_af_flag_unset(peer, afi, safi,
+										   flags[i], out),
+							&accepted, &refused);
+	}
+
+	return bgp_neighbor_af_flag_calls_result(accepted, refused);
+}
+
+/*
+ * Upstream FRR: bgp_vty.c (no_neighbor_attr_unchanged). Without an attribute
+ * all three are removed (the classic `|` left their order to the compiler,
+ * here as-path, next-hop, med), else each named one, also where its flag
+ * is not set.
+ */
+enum bgp_cfg_result bgp_neighbor_af_attr_unchanged_unset(struct peer *peer, afi_t afi, safi_t safi,
+							 bool as_path, bool next_hop, bool med,
+							 struct bgp_cfg_out *out)
+{
+	static const uint64_t flags[] = { PEER_FLAG_AS_PATH_UNCHANGED, PEER_FLAG_NEXTHOP_UNCHANGED,
+					  PEER_FLAG_MED_UNCHANGED };
+	bool named[] = { as_path, next_hop, med };
+	bool all = !as_path && !next_hop && !med;
+	int accepted = 0;
+	int refused = 0;
+	size_t i;
+
+	for (i = 0; i < array_size(flags); i++)
+		if (all || named[i])
+			bgp_neighbor_af_flag_call_count(bgp_neighbor_af_flag_unset(peer, afi, safi,
+										   flags[i], out),
+							&accepted, &refused);
+
+	return bgp_neighbor_af_flag_calls_result(accepted, refused);
+}
+
+/* The flag of encapsulation-srv6 or of its relaxed form. */
+static uint64_t bgp_neighbor_af_encap_srv6_flag(bool relax)
+{
+	return relax ? PEER_FLAG_CONFIG_ENCAPSULATION_SRV6_RELAX
+		     : PEER_FLAG_CONFIG_ENCAPSULATION_SRV6;
+}
+
+enum bgp_cfg_result bgp_neighbor_af_encap_srv6_set_rule(bool configured, bool either_configured,
+							struct bgp_cfg_out *out)
+{
+	if (configured)
+		return BGP_CFG_OK;
+
+	if (either_configured) {
+		bgp_cfg_out_add(out, "%% Peer is already configured, unset it first.\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_af_encap_srv6_unset_rule(bool configured, struct bgp_cfg_out *out)
+{
+	if (!configured) {
+		bgp_cfg_out_add(out, "%% Peer is not configured.\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's neighbor_encap_srv6 (bgp_vty.c), the refusal of the set. */
+enum bgp_cfg_result bgp_neighbor_af_encap_srv6_set_check(struct peer *peer, afi_t afi, safi_t safi,
+							 bool relax, struct bgp_cfg_out *out)
+{
+	bool configured = peergroup_af_flag_check(peer, afi, safi,
+						  bgp_neighbor_af_encap_srv6_flag(relax));
+
+	if (configured)
+		return bgp_neighbor_af_encap_srv6_set_rule(true, true, out);
+
+	return bgp_neighbor_af_encap_srv6_set_rule(
+		false,
+		peergroup_af_flag_check(peer, afi, safi, PEER_FLAG_CONFIG_ENCAPSULATION_SRV6) ||
+			peergroup_af_flag_check(peer, afi, safi,
+						PEER_FLAG_CONFIG_ENCAPSULATION_SRV6_RELAX),
+		out);
+}
+
+/* The body of upstream FRR's neighbor_encap_srv6 (bgp_vty.c), the refusal of the removal. */
+enum bgp_cfg_result bgp_neighbor_af_encap_srv6_unset_check(struct peer *peer, afi_t afi,
+							   safi_t safi, bool relax,
+							   struct bgp_cfg_out *out)
+{
+	bool configured = peergroup_af_flag_check(peer, afi, safi,
+						  bgp_neighbor_af_encap_srv6_flag(relax));
+
+	return bgp_neighbor_af_encap_srv6_unset_rule(configured, out);
+}
+
+/*
+ * Upstream FRR: bgp_vty.c (neighbor_encap_srv6). Kept: the form in place
+ * (peergroup_af_flag_check()) is accepted without the flag call, so its
+ * mark of an own setting is not written.
+ */
+enum bgp_cfg_result bgp_neighbor_af_encap_srv6_set(struct peer *peer, afi_t afi, safi_t safi,
+						   bool relax, struct bgp_cfg_out *out)
+{
+	uint64_t flag = bgp_neighbor_af_encap_srv6_flag(relax);
+
+	if (peergroup_af_flag_check(peer, afi, safi, flag))
+		return BGP_CFG_OK;
+
+	return bgp_neighbor_af_flag_set(peer, afi, safi, flag, out);
+}
+
+/* The body of upstream FRR's neighbor_encap_srv6 (bgp_vty.c), the removal. */
+enum bgp_cfg_result bgp_neighbor_af_encap_srv6_unset(struct peer *peer, afi_t afi, safi_t safi,
+						     bool relax, struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_af_flag_unset(peer, afi, safi, bgp_neighbor_af_encap_srv6_flag(relax),
+					  out);
+}
+
+/*
+ * Upstream FRR: bgp_vty.c (neighbor_addpath_paths_limit). Kept: the limit is
+ * written and the capability sent whatever the flag call answered.
+ */
+enum bgp_cfg_result bgp_neighbor_af_paths_limit_set(struct peer *peer, afi_t afi, safi_t safi,
+						    uint16_t limit, struct bgp_cfg_out *out)
+{
+	enum bgp_cfg_result ret;
+
+	ret = bgp_neighbor_af_flag_set(peer, afi, safi, PEER_FLAG_ADDPATH_RX_PATHS_LIMIT, out);
+
+	peer->addpath_paths_limit[afi][safi].send = limit;
+
+	bgp_capability_send(peer->connection, afi, safi, CAPABILITY_CODE_PATHS_LIMIT,
+			    CAPABILITY_ACTION_SET);
+
+	return ret == BGP_CFG_OK ? BGP_CFG_OK : BGP_CFG_STORED_REFUSED;
+}
+
+/* The body of upstream FRR's no_neighbor_addpath_paths_limit (bgp_vty.c), as the set. */
+enum bgp_cfg_result bgp_neighbor_af_paths_limit_unset(struct peer *peer, afi_t afi, safi_t safi,
+						      struct bgp_cfg_out *out)
+{
+	enum bgp_cfg_result ret;
+
+	ret = bgp_neighbor_af_flag_unset(peer, afi, safi, PEER_FLAG_ADDPATH_RX_PATHS_LIMIT, out);
+
+	peer->addpath_paths_limit[afi][safi].send = 0;
+
+	/* A tuple with zero Paths Limit is ignored by the receiver, so
+	 * re-sending the capability alone would not clear the old limit.
+	 * Withdraw the capability (clears all limits), and advertise it
+	 * again with the limits still configured for other AFI/SAFIs.
+	 */
+	bgp_capability_send(peer->connection, afi, safi, CAPABILITY_CODE_PATHS_LIMIT,
+			    CAPABILITY_ACTION_UNSET);
+	bgp_capability_send(peer->connection, afi, safi, CAPABILITY_CODE_PATHS_LIMIT,
+			    CAPABILITY_ACTION_SET);
+
+	return ret == BGP_CFG_OK ? BGP_CFG_OK : BGP_CFG_STORED_REFUSED;
+}
 
 /* Policies of a neighbor in an address family. */
 
