@@ -941,24 +941,19 @@ static const struct alias_step alias_other_removed[] = {
 
 /*
  * A longer community behind a shorter one that has the alias. The command
- * copies the shorter community over the longer one of its own, the rest
- * of the longer one stays behind the end of the text, and the key of the
- * tables is all of the field. So the community with the alias is not
- * found, the entry of the alias is deleted and made anew, and the
- * community table gets a second entry that prints as the first: the
- * configuration has the line of the pair twice and no other line. The
- * same command given again warns: that it is the SECOND entry which its
- * rebuilt key finds is from reading the setter, the warning names the
- * alias and both entries print alike. The case empties the tables by
- * ending and starting them.
+ * copies the shorter community over the longer one of its own, and the
+ * rest of the longer one stays behind the end of the text. Classic bgpd
+ * keyed the tables by all of the field, so it did not find the community
+ * with the alias and stored a second entry that printed as the first. The
+ * key is the community as bgpd spells it, made from the text alone
+ * (bgp_ca_key_fill(), since cb9b2399bc): the community with the alias is
+ * found and the command warns, as the same command given again does, and
+ * both tables stay as they were.
  */
-static const struct tables printed_twice = { 2, { PAIR_1A }, 1, { PAIR_1A }, { 1 } };
-
 static const struct alias_step alias_longer[] = {
 	{ "bgp community alias 65000:1 A", CMD_SUCCESS, "", &one_a },
-	{ "bgp community alias 65000:222 A", CMD_SUCCESS, "", &printed_twice },
-	{ "bgp community alias 65000:222 A", CMD_WARNING, HAS_ALIAS("65000:1", "A"),
-	  &printed_twice },
+	{ "bgp community alias 65000:222 A", CMD_WARNING, HAS_ALIAS("65000:1", "A"), &one_a },
+	{ "bgp community alias 65000:222 A", CMD_WARNING, HAS_ALIAS("65000:1", "A"), &one_a },
 };
 
 static void alias_case(const char *name, const struct alias_step *steps, int n, bool set)
