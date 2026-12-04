@@ -349,7 +349,9 @@ def instance_count(r1):
         vty_recorder.CMD_SUCCESS,
         vty_recorder.CMD_SUCCESS,
     ), (enable, reply)
-    return json.loads(vty_recorder.text(reply.output))["bgpInstanceCount"]
+    count = json.loads(vty_recorder.text(reply.output))["bgpInstanceCount"]
+    assert type(count) is int, count
+    return count
 
 
 def baseline_errors(r1):
@@ -386,20 +388,27 @@ def instances_back(r1):
     one that the configuration does not print, and the baseline makes both
     instances anew.
 
-    Every reply is kept and checked. A command that is refused does not
-    stop the ones behind it, and the baseline is still tried and still
-    compared: a step that fails by itself is a line of the error and the
-    steps behind it still run. Raises with every refusal and every
+    Every reply that the recorder returns is kept and checked. A command
+    that is refused does not stop the ones behind it, and the baseline is
+    still tried and still compared: a step that fails by itself (the first
+    look at the configuration, the session of the lines, the baseline) is
+    a line of the error and the steps behind it still run. When the
+    session of the lines itself fails, the replies it had are lost with it. Raises with every refusal and every
     difference when there is one. An instance that the configuration does
     not print and that no command here names is not ended by name (ending
     the default instance ends the VRF instances that EVPN made with it):
     one that is left shows in the count of instances, which is compared
     too, and fails the test."""
-    printed = [
-        line.split()
-        for path, line in observe(r1)
-        if not path and line.startswith("router bgp ")
-    ]
+    errors = []
+    printed = []
+    try:
+        printed = [
+            line.split()
+            for path, line in observe(r1)
+            if not path and line.startswith("router bgp ")
+        ]
+    except Exception as error:  # pylint: disable=broad-except
+        errors.append("the configuration could not be read: %r" % error)
     named = [words for words in printed if words[3:4] in (["view"], ["vrf"])]
     plain = [words for words in printed if words not in named]
     lines = ["enable", "configure terminal"]
@@ -407,14 +416,18 @@ def instances_back(r1):
     lines += ["no " + " ".join(words[:3]) for words in plain]
     # the baseline ends both instances first, so both have to be there
     lines += ["router bgp 65001", "exit", "router bgp 65001 vrf RED"]
-    replies = vty_recorder.Recorder(r1).run(lines)
-    errors = [
-        "%r: %s" % (line, vty_recorder.code_name(reply.code))
-        for line, reply in zip(lines, replies)
-        if reply.code != vty_recorder.CMD_SUCCESS
-    ]
-    if len(replies) != len(lines):
-        errors.append("%d replies to %d lines" % (len(replies), len(lines)))
+    try:
+        replies = vty_recorder.Recorder(r1).run(lines)
+        errors += [
+            "%r: %s" % (line, vty_recorder.code_name(reply.code))
+            for line, reply in zip(lines, replies)
+            if reply.code != vty_recorder.CMD_SUCCESS
+        ]
+        if len(replies) != len(lines):
+            errors.append("%d replies to %d lines" % (len(replies), len(lines)))
+    except Exception as error:  # pylint: disable=broad-except
+        # the replies of the lines before the failure are the recorder's and lost
+        errors.append("the lines that end the instances: %r" % error)
     try:
         to_baseline(r1, STARTED["tree"])
     except Exception as error:  # pylint: disable=broad-except
