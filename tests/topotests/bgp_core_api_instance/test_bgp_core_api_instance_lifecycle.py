@@ -6,18 +6,35 @@
 
 """
 What the two commands answer and change that make and end an instance:
-`router bgp` and `no router bgp`, in every form, with every refusal and
-note. The tables are built and checked as test_bgp_core_api_instance.py
+`router bgp` and `no router bgp`, in the forms and with the refusals and
+notes that the comment of each table names (no more: a spelling or a
+notation is not repeated in every table, and the repeated forms are the
+ones a table lists twice). The tables are built and checked as
+test_bgp_core_api_instance.py
 says, on the helpers of instance_tables.py. Their recorded files are
 under vty_rows_lifecycle/, taken from the code before the commands were touched
 (pytest option --vty-record) and never written by a comparing run.
 
 Every table starts from the configuration r1 starts with and passes
-alone. These tables make and end instances, the two of r1/frr.conf
-included: the last rows of every table end what the table made and make
-the two instances of r1/frr.conf again, in their order. A test whose
-table failed puts the instances back all the same (to_baseline() in a
-cleanup), so the table behind it starts from the baseline.
+alone. router_bgp_entry makes and ends nothing. router_bgp_made ends the
+instances it made in its last rows and keeps the two of r1/frr.conf. The
+three other tables end those two as well and make them again in their
+last rows (INSTANCES_AGAIN). All five end at the configuration r1
+started with.
+
+What a test checks behind its table, and what the fixture checks when
+r1 has started (these two moments, not every row): the configuration
+bgpd prints is the one r1 started with, AND bgpd has two instances
+(bgpInstanceCount of `show bgp router json`, the count of its list, in
+which an instance that the configuration does not print counts). A test
+whose table failed, or whose table did not leave that state, takes the
+instances back (instances_back()): every command of that is checked, one
+that is refused does not stop the others and is an error of the test.
+The same two checks run once more as the last thing of every test,
+whatever happened before, so a test that leaves another state for the
+table behind it says so itself. No step of this module is taken on the
+router outside bgpd (no device, no address), so nothing is registered
+with lib/owned_steps.py.
 
 A row sees the answer, the result code and what the configuration
 prints. It does not see an instance that the configuration does not
@@ -28,11 +45,12 @@ those.
 
 Not in a table: the answer for an AS number that does not parse behind
 the token matcher (the matcher uses the same parser, so no command line
-gets there), and the two refusals for an instance with an L3VNI except in
-the table with a VNI of its own, when that one is there.
+gets there), and the two refusals for an instance with an L3VNI (no
+table of this module has a VNI).
 """
 
 import contextlib
+import json
 import os
 import sys
 
@@ -47,7 +65,6 @@ sys.path.append(CWD)
 from instance_tables import (
     DEF,
     RED,
-    assert_baseline,
     observe,
     table_differences,
     tables_with_another_start,
@@ -89,8 +106,9 @@ def config(commands):
 
 
 TABLES = {
-    # The entry of an instance that is there, each form twice, and every
-    # refusal of the entry: no number while there are two instances,
+    # The entry of an instance that is there (the two forms of a number
+    # alone and of a number with the VRF twice, the others once), and
+    # these refusals of the entry: no number while there are two instances,
     # another number for the name, another kind for the name. The two
     # reserved numbers with their note, both ends of the range of a number
     # and one step outside each, spellings of a number, a line that ends
@@ -181,7 +199,7 @@ TABLES = {
             NO_ROUTER + " 65001 view default",
         ]
     ),
-    # The removal: every refusal that names no instance, the keyword of
+    # The removal: the refusals that name no instance, the keyword of
     # the kind (the removal looks only at the number and the name, and
     # reads an abbreviated keyword as no name at all), the notation, which
     # it takes and does not look at, and the removal from inside an
@@ -297,13 +315,19 @@ def tgen(request):
     "Setup/Teardown the environment and provide tgen argument to tests"
 
     tgen = Topogen({"s1": ("r1",)}, request.module.__name__)
-    tgen.start_topology()
-    for router in tgen.routers().values():
-        router.load_frr_config()
-    tgen.start_router()
-    STARTED["tree"] = observe(tgen.gears["r1"])
-    yield tgen
-    tgen.stop_topology()
+    # from here on the topology is ended whatever fails, the start included
+    try:
+        tgen.start_topology()
+        for router in tgen.routers().values():
+            router.load_frr_config()
+        tgen.start_router()
+        r1 = tgen.gears["r1"]
+        STARTED["tree"] = observe(r1)
+        count = instance_count(r1)
+        assert count == 2, "bgpd started with %d instances where 2 were due" % count
+        yield tgen
+    finally:
+        tgen.stop_topology()
 
 
 def test_tables_start_alike(tgen):
@@ -317,12 +341,51 @@ def test_tables_start_alike(tgen):
     assert not other, "tables with another start: %s" % other
 
 
+def instance_count(r1):
+    """The number of instances bgpd on r1 has, printed by the
+    configuration or not: the count of its list."""
+    enable, reply = vty_recorder.Recorder(r1).run(["enable", "show bgp router json"])
+    assert (enable.code, reply.code) == (
+        vty_recorder.CMD_SUCCESS,
+        vty_recorder.CMD_SUCCESS,
+    ), (enable, reply)
+    return json.loads(vty_recorder.text(reply.output))["bgpInstanceCount"]
+
+
+def baseline_errors(r1):
+    """What bgpd on r1 has that is not the state r1 started with: the
+    configuration it prints, and two instances in its list. Both are
+    looked at, each gives a line."""
+    errors = []
+    change = vty_recorder.tree_delta(STARTED["tree"], observe(r1))
+    if change:
+        errors.append("not the configuration r1 started with: %s" % change)
+    count = instance_count(r1)
+    if count != 2:
+        errors.append("bgpd has %d instances where 2 were due" % count)
+    return errors
+
+
+def baseline_due(r1):
+    "bgpd on r1 is in the state r1 started with (baseline_errors())."
+    errors = baseline_errors(r1)
+    assert not errors, "\n".join(errors)
+
+
 def instances_back(r1):
-    """The two instances of r1/frr.conf and no other, whatever a table
-    left: every instance that the configuration prints is ended, the ones
-    with a name first. `router bgp 65001` then makes a default instance or
-    takes over one that the configuration does not print, and the baseline
-    makes both instances anew. Raises when that fails."""
+    """The two instances of r1/frr.conf, whatever a table left: every
+    instance that the configuration prints is ended, the ones with a name
+    first. `router bgp 65001` then makes a default instance or takes over
+    one that the configuration does not print, and the baseline makes both
+    instances anew.
+
+    Every reply is kept and checked. A command that is refused does not
+    stop the ones behind it, and the baseline is still tried and still
+    compared. Raises with every refusal and every difference when there
+    is one. An instance that the configuration does not print and that no
+    command here names (one that EVPN made) is not ended by this: it
+    shows in the count of instances, which is compared too, and fails the
+    test."""
     printed = [
         line.split()
         for path, line in observe(r1)
@@ -335,30 +398,47 @@ def instances_back(r1):
     lines += ["no " + " ".join(words[:3]) for words in plain]
     # the baseline ends both instances first, so both have to be there
     lines += ["router bgp 65001", "exit", "router bgp 65001 vrf RED"]
-    vty_recorder.Recorder(r1).run(lines)
-    to_baseline(r1, STARTED["tree"])
+    replies = vty_recorder.Recorder(r1).run(lines)
+    errors = [
+        "%r: %s" % (line, vty_recorder.code_name(reply.code))
+        for line, reply in zip(lines, replies)
+        if reply.code != vty_recorder.CMD_SUCCESS
+    ]
+    if len(replies) != len(lines):
+        errors.append("%d replies to %d lines" % (len(replies), len(lines)))
+    try:
+        to_baseline(r1, STARTED["tree"])
+    except AssertionError as error:
+        errors.append("the baseline: %s" % error)
+    errors += baseline_errors(r1)
+    assert not errors, "the instances were not put back:\n" + "\n".join(errors)
 
 
 @pytest.mark.parametrize("name", sorted(TABLES))
 def test_table(tgen, name):
     """The steps of the table answer and change what its recorded table
-    says, and the table leaves the configuration r1 started with. When it
-    does not, the instances are put back before the next table."""
+    says, and the table leaves the state r1 started with: the
+    configuration and two instances. When it does not, the instances are
+    put back before the next table, and the state is compared once more
+    as the last thing, whatever failed before."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    with contextlib.ExitStack() as cleanup:
-        # only when the table or its last comparison failed
-        cleanup.callback(instances_back, r1)
-        bad = table_differences(
-            r1,
-            STARTED["tree"],
-            TABLES[name],
-            ROWS,
-            name,
-            tgen.logdir,
-        )
-        assert not bad, "\n".join(bad)
-        # the table itself made the instances of r1/frr.conf again
-        assert_baseline(r1, STARTED["tree"])
-        cleanup.pop_all()
+    with contextlib.ExitStack() as last:
+        # registered first, so it runs last, also behind a failed recovery
+        last.callback(baseline_due, r1)
+        with contextlib.ExitStack() as recovery:
+            # only when the table or the comparison behind it failed
+            recovery.callback(instances_back, r1)
+            bad = table_differences(
+                r1,
+                STARTED["tree"],
+                TABLES[name],
+                ROWS,
+                name,
+                tgen.logdir,
+            )
+            assert not bad, "\n".join(bad)
+            # the table itself left the state r1 started with
+            baseline_due(r1)
+            recovery.pop_all()
