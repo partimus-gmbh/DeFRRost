@@ -5489,42 +5489,26 @@ DEFUN (neighbor_capability_orf_prefix,
 {
 	int idx_send_recv = 5;
 	char *peer_str = argv[1]->arg;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	struct peer *peer;
 	afi_t afi = bgp_node_afi(vty);
 	safi_t safi = bgp_node_safi(vty);
-	int ret;
+	enum bgp_cfg_result ret;
+	bool both;
 
 	peer = peer_and_group_lookup_vty(vty, peer_str);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	if (strmatch(argv[idx_send_recv]->text, "send")) {
-		ret = peer_af_flag_set_vty(vty, peer_str, afi, safi,
-					   PEER_FLAG_ORF_PREFIX_SM);
-		bgp_capability_send(peer->connection, afi, safi, CAPABILITY_CODE_ORF,
-				    CAPABILITY_ACTION_SET);
-		return ret;
-	}
+	both = strmatch(argv[idx_send_recv]->text, "both");
+	if (both || strmatch(argv[idx_send_recv]->text, "send"))
+		ret = bgp_neighbor_af_orf_prefix_set(peer, afi, safi, true, both, &out);
+	else if (strmatch(argv[idx_send_recv]->text, "receive"))
+		ret = bgp_neighbor_af_orf_prefix_set(peer, afi, safi, false, true, &out);
+	else
+		return CMD_WARNING_CONFIG_FAILED;
 
-	if (strmatch(argv[idx_send_recv]->text, "receive")) {
-		ret = peer_af_flag_set_vty(vty, peer_str, afi, safi,
-					   PEER_FLAG_ORF_PREFIX_RM);
-		bgp_capability_send(peer->connection, afi, safi, CAPABILITY_CODE_ORF,
-				    CAPABILITY_ACTION_SET);
-		return ret;
-	}
-
-	if (strmatch(argv[idx_send_recv]->text, "both")) {
-		ret = peer_af_flag_set_vty(vty, peer_str, afi, safi,
-					   PEER_FLAG_ORF_PREFIX_SM) |
-		      peer_af_flag_set_vty(vty, peer_str, afi, safi,
-					   PEER_FLAG_ORF_PREFIX_RM);
-		bgp_capability_send(peer->connection, afi, safi, CAPABILITY_CODE_ORF,
-				    CAPABILITY_ACTION_SET);
-		return ret;
-	}
-
-	return CMD_WARNING_CONFIG_FAILED;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 ALIAS_HIDDEN(
@@ -5554,42 +5538,26 @@ DEFUN (no_neighbor_capability_orf_prefix,
 {
 	int idx_send_recv = 6;
 	char *peer_str = argv[2]->arg;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	struct peer *peer;
 	afi_t afi = bgp_node_afi(vty);
 	safi_t safi = bgp_node_safi(vty);
-	int ret;
+	enum bgp_cfg_result ret;
+	bool both;
 
 	peer = peer_and_group_lookup_vty(vty, peer_str);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	if (strmatch(argv[idx_send_recv]->text, "send")) {
-		ret = peer_af_flag_unset_vty(vty, peer_str, afi, safi,
-					     PEER_FLAG_ORF_PREFIX_SM);
-		bgp_capability_send(peer->connection, afi, safi, CAPABILITY_CODE_ORF,
-				    CAPABILITY_ACTION_UNSET);
-		return ret;
-	}
+	both = strmatch(argv[idx_send_recv]->text, "both");
+	if (both || strmatch(argv[idx_send_recv]->text, "send"))
+		ret = bgp_neighbor_af_orf_prefix_unset(peer, afi, safi, true, both, &out);
+	else if (strmatch(argv[idx_send_recv]->text, "receive"))
+		ret = bgp_neighbor_af_orf_prefix_unset(peer, afi, safi, false, true, &out);
+	else
+		return CMD_WARNING_CONFIG_FAILED;
 
-	if (strmatch(argv[idx_send_recv]->text, "receive")) {
-		ret = peer_af_flag_unset_vty(vty, peer_str, afi, safi,
-					     PEER_FLAG_ORF_PREFIX_RM);
-		bgp_capability_send(peer->connection, afi, safi, CAPABILITY_CODE_ORF,
-				    CAPABILITY_ACTION_UNSET);
-		return ret;
-	}
-
-	if (strmatch(argv[idx_send_recv]->text, "both")) {
-		ret = peer_af_flag_unset_vty(vty, peer_str, afi, safi,
-					     PEER_FLAG_ORF_PREFIX_SM) |
-		      peer_af_flag_unset_vty(vty, peer_str, afi, safi,
-					     PEER_FLAG_ORF_PREFIX_RM);
-		bgp_capability_send(peer->connection, afi, safi, CAPABILITY_CODE_ORF,
-				    CAPABILITY_ACTION_UNSET);
-		return ret;
-	}
-
-	return CMD_WARNING_CONFIG_FAILED;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 ALIAS_HIDDEN(
@@ -6276,13 +6244,14 @@ DEFUN (neighbor_attr_unchanged,
 {
 	int idx = 0;
 	char *peer_str = argv[1]->arg;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	struct peer *peer;
 	bool aspath = false;
 	bool nexthop = false;
 	bool med = false;
 	afi_t afi = bgp_node_afi(vty);
 	safi_t safi = bgp_node_safi(vty);
-	int ret = 0;
+	enum bgp_cfg_result ret;
 
 	peer = peer_and_group_lookup_vty(vty, peer_str);
 	if (!peer)
@@ -6299,52 +6268,9 @@ DEFUN (neighbor_attr_unchanged,
 	if (argv_find(argv, argc, "med", &idx))
 		med = true;
 
-	/* no flags means all of them! */
-	if (!aspath && !nexthop && !med) {
-		ret = peer_af_flag_set_vty(vty, peer_str, afi, safi,
-					   PEER_FLAG_AS_PATH_UNCHANGED);
-		ret |= peer_af_flag_set_vty(vty, peer_str, afi, safi,
-					    PEER_FLAG_NEXTHOP_UNCHANGED);
-		ret |= peer_af_flag_set_vty(vty, peer_str, afi, safi,
-					    PEER_FLAG_MED_UNCHANGED);
-	} else {
-		if (!aspath) {
-			if (peer_af_flag_check(peer, afi, safi,
-					       PEER_FLAG_AS_PATH_UNCHANGED)) {
-				ret |= peer_af_flag_unset_vty(
-					vty, peer_str, afi, safi,
-					PEER_FLAG_AS_PATH_UNCHANGED);
-			}
-		} else
-			ret |= peer_af_flag_set_vty(
-				vty, peer_str, afi, safi,
-				PEER_FLAG_AS_PATH_UNCHANGED);
+	ret = bgp_neighbor_af_attr_unchanged_set(peer, afi, safi, aspath, nexthop, med, &out);
 
-		if (!nexthop) {
-			if (peer_af_flag_check(peer, afi, safi,
-					       PEER_FLAG_NEXTHOP_UNCHANGED)) {
-				ret |= peer_af_flag_unset_vty(
-					vty, peer_str, afi, safi,
-					PEER_FLAG_NEXTHOP_UNCHANGED);
-			}
-		} else
-			ret |= peer_af_flag_set_vty(
-				vty, peer_str, afi, safi,
-				PEER_FLAG_NEXTHOP_UNCHANGED);
-
-		if (!med) {
-			if (peer_af_flag_check(peer, afi, safi,
-					       PEER_FLAG_MED_UNCHANGED)) {
-				ret |= peer_af_flag_unset_vty(
-					vty, peer_str, afi, safi,
-					PEER_FLAG_MED_UNCHANGED);
-			}
-		} else
-			ret |= peer_af_flag_set_vty(vty, peer_str, afi, safi,
-						    PEER_FLAG_MED_UNCHANGED);
-	}
-
-	return ret;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 ALIAS_HIDDEN(
@@ -6369,13 +6295,14 @@ DEFUN (no_neighbor_attr_unchanged,
 {
 	int idx = 0;
 	char *peer_str = argv[2]->arg;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	struct peer *peer;
 	bool aspath = false;
 	bool nexthop = false;
 	bool med = false;
 	afi_t afi = bgp_node_afi(vty);
 	safi_t safi = bgp_node_safi(vty);
-	int ret = 0;
+	enum bgp_cfg_result ret;
 
 	peer = peer_and_group_lookup_vty(vty, peer_str);
 	if (!peer)
@@ -6392,27 +6319,9 @@ DEFUN (no_neighbor_attr_unchanged,
 	if (argv_find(argv, argc, "med", &idx))
 		med = true;
 
-	if (!aspath && !nexthop && !med) // no flags means all of them!
-		return peer_af_flag_unset_vty(vty, peer_str, afi, safi,
-					      PEER_FLAG_AS_PATH_UNCHANGED)
-		       | peer_af_flag_unset_vty(vty, peer_str, afi, safi,
-						PEER_FLAG_NEXTHOP_UNCHANGED)
-		       | peer_af_flag_unset_vty(vty, peer_str, afi, safi,
-						PEER_FLAG_MED_UNCHANGED);
+	ret = bgp_neighbor_af_attr_unchanged_unset(peer, afi, safi, aspath, nexthop, med, &out);
 
-	if (aspath)
-		ret |= peer_af_flag_unset_vty(vty, peer_str, afi, safi,
-					      PEER_FLAG_AS_PATH_UNCHANGED);
-
-	if (nexthop)
-		ret |= peer_af_flag_unset_vty(vty, peer_str, afi, safi,
-					      PEER_FLAG_NEXTHOP_UNCHANGED);
-
-	if (med)
-		ret |= peer_af_flag_unset_vty(vty, peer_str, afi, safi,
-					      PEER_FLAG_MED_UNCHANGED);
-
-	return ret;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 ALIAS_HIDDEN(
@@ -8869,24 +8778,19 @@ DEFPY (neighbor_addpath_paths_limit,
        "Paths Limit for Addpath to receive from the peer\n"
        "Maximum number of paths\n")
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	struct peer *peer;
 	afi_t afi = bgp_node_afi(vty);
 	safi_t safi = bgp_node_safi(vty);
-	int ret;
 
 	peer = peer_and_group_lookup_vty(vty, neighbor);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	ret = peer_af_flag_set_vty(vty, neighbor, afi, safi,
-				   PEER_FLAG_ADDPATH_RX_PATHS_LIMIT);
-
-	peer->addpath_paths_limit[afi][safi].send = paths_limit;
-
-	bgp_capability_send(peer->connection, afi, safi, CAPABILITY_CODE_PATHS_LIMIT,
-			    CAPABILITY_ACTION_SET);
-
-	return ret;
+	return bgp_cfg_vty_result(vty,
+				  bgp_neighbor_af_paths_limit_set(peer, afi, safi, paths_limit,
+								  &out),
+				  &out);
 }
 
 DEFPY (no_neighbor_addpath_paths_limit,
@@ -8898,31 +8802,17 @@ DEFPY (no_neighbor_addpath_paths_limit,
        "Paths Limit for Addpath to receive from the peer\n"
        "Maximum number of paths\n")
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	struct peer *peer;
 	afi_t afi = bgp_node_afi(vty);
 	safi_t safi = bgp_node_safi(vty);
-	int ret;
 
 	peer = peer_and_group_lookup_vty(vty, neighbor);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	ret = peer_af_flag_unset_vty(vty, neighbor, afi, safi,
-				     PEER_FLAG_ADDPATH_RX_PATHS_LIMIT);
-
-	peer->addpath_paths_limit[afi][safi].send = 0;
-
-	/* A tuple with zero Paths Limit is ignored by the receiver, so
-	 * re-sending the capability alone would not clear the old limit.
-	 * Withdraw the capability (clears all limits), and advertise it
-	 * again with the limits still configured for other AFI/SAFIs.
-	 */
-	bgp_capability_send(peer->connection, afi, safi, CAPABILITY_CODE_PATHS_LIMIT,
-			    CAPABILITY_ACTION_UNSET);
-	bgp_capability_send(peer->connection, afi, safi, CAPABILITY_CODE_PATHS_LIMIT,
-			    CAPABILITY_ACTION_SET);
-
-	return ret;
+	return bgp_cfg_vty_result(vty, bgp_neighbor_af_paths_limit_unset(peer, afi, safi, &out),
+				  &out);
 }
 
 DEFPY(
@@ -9078,9 +8968,10 @@ DEFPY(neighbor_encap_srv6,
       "Advertise routes with SRv6 prefix SID to the neighbor\n"
       "Advertise routes with and without SRv6 prefix SID the neighbor\n")
 {
-	int ret;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	afi_t afi;
-	uint64_t flag;
+	bool relax;
 	struct peer *peer;
 	safi_t safi = SAFI_UNICAST;
 
@@ -9090,34 +8981,19 @@ DEFPY(neighbor_encap_srv6,
 		return CMD_WARNING_CONFIG_FAILED;
 
 	afi = bgp_node_afi(vty);
-	if (strncmp(encap, "encapsulation-srv6-relax", 25))
-		flag = PEER_FLAG_CONFIG_ENCAPSULATION_SRV6;
-	else
-		flag = PEER_FLAG_CONFIG_ENCAPSULATION_SRV6_RELAX;
+	relax = !strncmp(encap, "encapsulation-srv6-relax", 25);
 
 	if (no) {
-		if (!peergroup_af_flag_check(peer, afi, safi, flag)) {
-			vty_out(vty, "%% Peer is not configured.\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-
-		ret = peer_af_flag_unset_vty(vty, neighbor, afi, safi, flag);
-
-		return ret;
+		ret = bgp_neighbor_af_encap_srv6_unset_check(peer, afi, safi, relax, &out);
+		if (ret == BGP_CFG_OK)
+			ret = bgp_neighbor_af_encap_srv6_unset(peer, afi, safi, relax, &out);
+	} else {
+		ret = bgp_neighbor_af_encap_srv6_set_check(peer, afi, safi, relax, &out);
+		if (ret == BGP_CFG_OK)
+			ret = bgp_neighbor_af_encap_srv6_set(peer, afi, safi, relax, &out);
 	}
 
-	if (peergroup_af_flag_check(peer, afi, safi, flag))
-		return CMD_SUCCESS;
-
-	if (peergroup_af_flag_check(peer, afi, safi, PEER_FLAG_CONFIG_ENCAPSULATION_SRV6) ||
-	    peergroup_af_flag_check(peer, afi, safi, PEER_FLAG_CONFIG_ENCAPSULATION_SRV6_RELAX)) {
-		vty_out(vty, "%% Peer is already configured, unset it first.\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	ret = peer_af_flag_set_vty(vty, neighbor, afi, safi, flag);
-
-	return ret;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFPY(sid_export,

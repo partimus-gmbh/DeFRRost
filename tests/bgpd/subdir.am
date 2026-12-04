@@ -428,6 +428,9 @@ test_bgp_cfg_stored_wraps_neighbor_graceful = \
 
 # the stand-ins of test_bgp_cfg_stored_af_flags.c
 test_bgp_cfg_stored_wraps_af_flags = \
+	-Wl,--wrap=peer_af_flag_set \
+	-Wl,--wrap=peer_af_flag_unset \
+	-Wl,--wrap=bgp_capability_send \
 	# end
 
 # the stand-ins of test_bgp_cfg_stored_af_filters.c
