@@ -1386,5 +1386,110 @@ extern enum bgp_cfg_result bgp_neighbor_af_flag_unset(struct peer *peer, afi_t a
 
 /* Activation, limits and addpath of a neighbor. */
 
+/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> activate */
+/*
+ * Also the hidden alias of the instance's node, where the handler's
+ * bgp_node_afi() and bgp_node_safi() give IPv4 unicast.
+ *
+ * Rule: the refusals that peer_activate() (bgpd.c) makes before its first
+ * write, in its order. Already active in the family: accepted, nothing more
+ * is looked at. Active in the other one of unicast and labeled-unicast of
+ * the afi: BGP_CFG_REFUSED with the text of BGP_ERR_PEER_SAFI_CONFLICT,
+ * "% Cannot activate peer for both 'ipv4 unicast' and 'ipv4
+ * labeled-unicast'", which names IPv4 also for IPv6 (kept). activated is
+ * the activation in the family, other_activated the one in the other
+ * family (false where safi is neither unicast nor labeled-unicast).
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_activate_set_rule(bool activated, bool other_activated,
+							     struct bgp_cfg_out *out);
+/*
+ * The rule with the activations of peer (a neighbor, or the conf of a
+ * group) in afi and safi. A conflict of a MEMBER of a group is not the
+ * rule's: peer_activate() finds it after it has written the group's
+ * activation, so the setter reports it.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_activate_set_check(const struct peer *peer, afi_t afi,
+							      safi_t safi, struct bgp_cfg_out *out);
+/*
+ * peer_activate(peer, afi, safi), and its code as the classic CLI printed
+ * it (bgp_vty_return()): a code with a text gives the text, a code without
+ * one (0, 1) gives BGP_CFG_OK. Of a code with a text the result tells:
+ * - BGP_CFG_REFUSED: peer is not active in the family. The code came
+ *   before peer_activate() wrote anything: the conflict of unicast and
+ *   labeled-unicast of the neighbor or of the group itself.
+ * - BGP_CFG_STORED_REFUSED: peer is active in the family (an error comes
+ *   only where peer_activate() found it inactive, so this call wrote it).
+ *   Two paths. A group: its activation is written, then each member is
+ *   activated and the codes of the members are OR-ed. A member active in
+ *   the other one of unicast and labeled-unicast stays inactive and gives
+ *   the code of the conflict, the others are active. With that code the
+ *   first activation of labeled-unicast or vpn in the instance does not
+ *   allocate labels (kept). Link-state: the activation is written, then
+ *   bgp_ls_register() is called when the instance is not registered yet,
+ *   and when it answers false the code is -1, "% Invalid value". A second
+ *   call finds the activation in place and answers BGP_CFG_OK without a
+ *   registration (kept).
+ * Its one call that changes state is peer_activate().
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_activate_set(struct peer *peer, afi_t afi, safi_t safi,
+							struct bgp_cfg_out *out);
+/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> activate */
+/*
+ * Also the hidden alias of the instance's node. peer_deactivate(peer, afi,
+ * safi), no refusal: BGP_CFG_OK on every path. Its codes are 0 and 1, and
+ * the classic CLI printed nothing for either and answered success
+ * (bgp_vty_return() has no text for 1). 1 is the code of a neighbor whose
+ * family structure peer_af_delete() did not find: its activation was
+ * cleared BEFORE that and stays cleared, bgpd.c logs the failure and goes
+ * on with the next member (kept).
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_activate_unset(struct peer *peer, afi_t afi,
+							  safi_t safi);
+
+/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> maximum-prefix-out (1-4294967295) */
+/*
+ * Also in the instance's node, where the handler's afi and safi are IPv4
+ * unicast. peer_maximum_prefix_out_set(peer, afi, safi, max), which answers
+ * 0 on every path: no refusal. It writes the flag and the value also in a
+ * family that peer is not active in (kept).
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_maximum_prefix_out_set(struct peer *peer, afi_t afi,
+								  safi_t safi, uint32_t max);
+/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> maximum-prefix-out [(1-4294967295)] */
+/*
+ * peer_maximum_prefix_out_unset(peer, afi, safi), which answers 0 on every
+ * path: no refusal. Kept: the number given is not looked at.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_maximum_prefix_out_unset(struct peer *peer, afi_t afi,
+								    safi_t safi);
+
+/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor dampening [(1-45)$half [(1-20000)$reuse (1-20000)$suppress (1-255)$max]] */
+/*
+ * Also in the instance's node (IPv4 unicast). The values the handler gives
+ * when they are absent stay in the handler: half DEFAULT_HALF_LIFE, and
+ * without reuse DEFAULT_REUSE, DEFAULT_SUPPRESS and four times half as max
+ * (also when half was given).
+ *
+ * Rule: suppress less than reuse is refused, BGP_CFG_REFUSED with
+ * "Suppress value cannot be less than reuse value" and its newline, no "% "
+ * (kept). Equal values are accepted.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_damp_set_rule(unsigned int reuse, unsigned int suppress,
+							 struct bgp_cfg_out *out);
+/*
+ * bgp_peer_damp_enable() (bgp_damp.c) with half and max in seconds (the
+ * minutes given times 60), no refusal. Kept: for a group only the group's
+ * conf gets the values, not its members.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_damp_set(struct peer *peer, afi_t afi, safi_t safi,
+						    unsigned int half, unsigned int reuse,
+						    unsigned int suppress, unsigned int max);
+/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor dampening [HALF [REUSE SUPPRESS MAX]] */
+/*
+ * bgp_peer_damp_disable() (bgp_damp.c), no refusal. Kept: the words given
+ * behind dampening are not looked at, any word is accepted.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_damp_unset(struct peer *peer, afi_t afi, safi_t safi);
+
 
 #endif /* _FRR_BGP_NEIGHBOR_CFG_H */

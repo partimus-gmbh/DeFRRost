@@ -4958,15 +4958,21 @@ DEFUN (neighbor_activate,
        "Enable the Address Family for this Neighbor\n")
 {
 	int idx_peer = 1;
-	int ret;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
+	afi_t afi = bgp_node_afi(vty);
+	safi_t safi = bgp_node_safi(vty);
 
 	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	ret = peer_activate(peer, bgp_node_afi(vty), bgp_node_safi(vty));
-	return bgp_vty_return(vty, ret);
+	ret = bgp_neighbor_af_activate_set_check(peer, afi, safi, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_neighbor_af_activate_set(peer, afi, safi, &out);
+
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 ALIAS_HIDDEN(neighbor_activate, neighbor_activate_hidden_cmd,
@@ -4983,7 +4989,6 @@ DEFUN (no_neighbor_activate,
        "Enable the Address Family for this Neighbor\n")
 {
 	int idx_peer = 2;
-	int ret;
 	struct peer *peer;
 
 	/* Lookup peer. */
@@ -4991,8 +4996,10 @@ DEFUN (no_neighbor_activate,
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	ret = peer_deactivate(peer, bgp_node_afi(vty), bgp_node_safi(vty));
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty,
+				  bgp_neighbor_af_activate_unset(peer, bgp_node_afi(vty),
+								 bgp_node_safi(vty)),
+				  NULL);
 }
 
 ALIAS_HIDDEN(no_neighbor_activate, no_neighbor_activate_hidden_cmd,
@@ -8096,7 +8103,6 @@ DEFUN(neighbor_maximum_prefix_out,
       "Maximum number of prefixes to be sent to this peer\n"
       "Maximum no. of prefix limit\n")
 {
-	int ret;
 	int idx_peer = 1;
 	int idx_number = 3;
 	struct peer *peer;
@@ -8110,9 +8116,8 @@ DEFUN(neighbor_maximum_prefix_out,
 
 	max = strtoul(argv[idx_number]->arg, NULL, 10);
 
-	ret = peer_maximum_prefix_out_set(peer, afi, safi, max);
-
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, bgp_neighbor_af_maximum_prefix_out_set(peer, afi, safi, max),
+				  NULL);
 }
 
 DEFUN(no_neighbor_maximum_prefix_out,
@@ -8124,7 +8129,6 @@ DEFUN(no_neighbor_maximum_prefix_out,
       "Maximum number of prefixes to be sent to this peer\n"
       "Maximum no. of prefix limit\n")
 {
-	int ret;
 	int idx_peer = 2;
 	struct peer *peer;
 	afi_t afi = bgp_node_afi(vty);
@@ -8134,9 +8138,8 @@ DEFUN(no_neighbor_maximum_prefix_out,
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	ret = peer_maximum_prefix_out_unset(peer, afi, safi);
-
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, bgp_neighbor_af_maximum_prefix_out_unset(peer, afi, safi),
+				  NULL);
 }
 
 /* Maximum number of prefix configuration. Prefix count is different
@@ -9151,6 +9154,8 @@ DEFPY(neighbor_damp,
       "Value to start suppressing a route\n"
       "Maximum duration to suppress a stable route\n")
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer = peer_and_group_lookup_vty(vty, neighbor);
 
 	if (!peer)
@@ -9162,13 +9167,11 @@ DEFPY(neighbor_damp,
 		suppress = DEFAULT_SUPPRESS;
 		max = half * 4;
 	}
-	if (suppress < reuse) {
-		vty_out(vty, "Suppress value cannot be less than reuse value\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	bgp_peer_damp_enable(peer, bgp_node_afi(vty), bgp_node_safi(vty),
-			     half * 60, reuse, suppress, max * 60);
-	return CMD_SUCCESS;
+	ret = bgp_neighbor_af_damp_set_rule(reuse, suppress, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_neighbor_af_damp_set(peer, bgp_node_afi(vty), bgp_node_safi(vty), half,
+					       reuse, suppress, max);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFPY(no_neighbor_damp,
@@ -9187,8 +9190,10 @@ DEFPY(no_neighbor_damp,
 
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
-	bgp_peer_damp_disable(peer, bgp_node_afi(vty), bgp_node_safi(vty));
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty,
+				  bgp_neighbor_af_damp_unset(peer, bgp_node_afi(vty),
+							     bgp_node_safi(vty)),
+				  NULL);
 }
 
 DEFPY (show_ip_bgp_neighbor_damp_param,
