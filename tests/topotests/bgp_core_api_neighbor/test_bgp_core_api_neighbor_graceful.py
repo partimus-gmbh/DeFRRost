@@ -5,10 +5,11 @@
 #
 
 """
-What the graceful restart, graceful shutdown and role commands of a
-neighbor answer and change, command by command: the exact bytes and the
-result code of every answer, taken from bgpd's vty socket, and the
-complete change of bgpd's running configuration (lib/vty_recorder.py).
+What the graceful restart, graceful shutdown, role, path-attribute and
+BGP-LS link id commands of a neighbor answer and change, command by
+command: the exact bytes and the result code of every answer, taken from
+bgpd's vty socket, and the complete change of bgpd's running
+configuration (lib/vty_recorder.py).
 
 The tables are built like the ones of test_bgp_core_api_neighbor.py, on
 neighbor_tables.py: each is a list of steps (context, command), what is
@@ -27,7 +28,8 @@ remote-as or peer-group commands first" with CMD_WARNING_CONFIG_FAILED.
 The others are named at their table.
 
 A table sees no call out of a command: no message to zebra, no session
-reset, no clear, no capability sent. The probe of the calls
+reset, no clear, no capability sent, no BGP-LS link withdrawn or
+originated (r1 does not distribute BGP-LS). The probe of the calls
 (tests/bgpd/test_bgp_neighbor_cli_graceful.c) counts those. r1 has no session,
 so no clear prints a text here.
 """
@@ -175,12 +177,103 @@ LOCAL_ROLE = neighbors("local-role customer") + [
     on("r1-eth0", "local-role customer strict-mode"),
 ]
 
+# The attributes of a path-attribute command, each with its number: 1
+# ORIGIN, 2 AS_PATH, 3 NEXT_HOP, 4 MULTI_EXIT_DISC, 14 MP_REACH_NLRI, 15
+# MP_UNREACH_NLRI, 16 EXT_COMMUNITIES and 35 OTC can never be ignored, 5
+# LOCAL_PREF, 9 ORIGINATOR_ID and 10 CLUSTER_LIST only by an external
+# neighbor, 8 COMMUNITY and 32 LARGE_COMMUNITY always.
+#
+# Every command prints, per attribute that is passed over and in the order
+# given, "% Can't discard path-attribute NAME, ignoring." or "% Can discard
+# path-attribute NAME only for eBGP, ignoring." and answers success.
+# Kept: the set replaces the whole list (a set of only refused attributes
+# leaves none), the removal names one attribute or none (none takes off
+# all), a removal prints the texts too, a number given twice prints twice,
+# and an attribute stored while the neighbor was external cannot be taken
+# off by name once it is internal (only the removal without a number takes
+# it off). The internal neighbor, the group (by the sort of its conf) and
+# the member each decide by their own sort. 0 and 256 are refused by the
+# command parser.
+DISCARD = "path-attribute discard"
+PATH_ATTRIBUTE_DISCARD = neighbors(DISCARD + " 8 32", DISCARD) + [
+    on("192.0.2.2", "path-attribute discard 8 32 8"),
+    on("192.0.2.2", "path-attribute discard 1 2 3 4 14 15 16 35"),
+    on("192.0.2.2", "path-attribute discard 5 9 10 255"),
+    off("192.0.2.2", "path-attribute discard 9"),
+    off("192.0.2.2", "path-attribute discard 1"),
+    off("192.0.2.2", "path-attribute discard 32"),
+    on("192.0.2.4", "path-attribute discard 5 8 9 10 1"),
+    off("192.0.2.4", "path-attribute discard 5"),
+    off("192.0.2.4", "path-attribute discard 8"),
+    on("PG", "path-attribute discard 5 8"),
+    on("192.0.2.3", "path-attribute discard 10 32"),
+    (DEF, "neighbor 192.0.2.2 remote-as 65001"),
+    off("192.0.2.2", "path-attribute discard 5"),
+    off("192.0.2.2", "path-attribute discard"),
+    (DEF, "neighbor 192.0.2.2 remote-as 65002"),
+    on("192.0.2.2", "path-attribute discard 0"),
+    on("192.0.2.2", "path-attribute discard 256"),
+    off("192.0.2.2", "path-attribute discard 8 32"),
+]
+
+# As the discard table, with "treat-as-withdraw" for "discard" in the
+# texts. Kept: the removal needs a number, the removal without one is
+# refused by the command parser, so no command takes off all at once.
+WITHDRAW = "path-attribute treat-as-withdraw"
+PATH_ATTRIBUTE_TREAT_AS_WITHDRAW = neighbors(WITHDRAW + " 8 32", WITHDRAW + " 8") + [
+    on("192.0.2.2", "path-attribute treat-as-withdraw 8 32 8"),
+    on("192.0.2.2", "path-attribute treat-as-withdraw 1 2 3 4 14 15 16 35"),
+    on("192.0.2.2", "path-attribute treat-as-withdraw 5 9 10 255"),
+    off("192.0.2.2", "path-attribute treat-as-withdraw 9 10"),
+    off("192.0.2.2", "path-attribute treat-as-withdraw 1"),
+    off("192.0.2.2", "path-attribute treat-as-withdraw"),
+    on("192.0.2.4", "path-attribute treat-as-withdraw 5 8 9 10 1"),
+    off("192.0.2.4", "path-attribute treat-as-withdraw 5 8"),
+    on("PG", "path-attribute treat-as-withdraw 5 8"),
+    on("192.0.2.3", "path-attribute treat-as-withdraw 10 32"),
+    (DEF, "neighbor 192.0.2.2 remote-as 65001"),
+    off("192.0.2.2", "path-attribute treat-as-withdraw 5"),
+    (DEF, "neighbor 192.0.2.2 remote-as 65002"),
+    off("192.0.2.2", "path-attribute treat-as-withdraw 5 255"),
+    on("192.0.2.2", "path-attribute treat-as-withdraw 0"),
+    on("192.0.2.2", "path-attribute treat-as-withdraw 256"),
+]
+
+
+def link_id(command):
+    """A table of a BGP-LS link id command: no text, success, and only the
+    unknown neighbor refused. Kept: the removal does not look at the value
+    it names. 0 and 4294967296 are refused by the command parser. The
+    group's value is the group's: its member is not changed."""
+    return neighbors("%s 7" % command, command) + [
+        on("192.0.2.2", "%s 8" % command),
+        on("192.0.2.2", "%s 8" % command),
+        on("192.0.2.2", "%s 1" % command),
+        on("192.0.2.2", "%s 4294967295" % command),
+        off("192.0.2.2", "%s 9" % command),
+        off("192.0.2.2", "%s 9" % command),
+        on("192.0.2.2", "%s 0" % command),
+        on("192.0.2.2", "%s 4294967296" % command),
+        on("PG", "%s 5" % command),
+        on("192.0.2.3", "%s 6" % command),
+        off("PG", command),
+        on("192.0.2.2", "%s 3" % command),
+        on("192.0.2.2", "local-link-id 4"),
+        on("192.0.2.2", "remote-link-id 4"),
+        off("192.0.2.2", "%s 3" % command),
+    ]
+
+
 TABLES = {
     "graceful_restart": GRACEFUL_RESTART,
     "graceful_restart_helper": GRACEFUL_RESTART_HELPER,
     "graceful_restart_disable": GRACEFUL_RESTART_DISABLE,
     "graceful_shutdown": GRACEFUL_SHUTDOWN,
     "local_role": LOCAL_ROLE,
+    "path_attribute_discard": PATH_ATTRIBUTE_DISCARD,
+    "path_attribute_treat_as_withdraw": PATH_ATTRIBUTE_TREAT_AS_WITHDRAW,
+    "local_link_id": link_id("local-link-id"),
+    "remote_link_id": link_id("remote-link-id"),
 }
 
 
