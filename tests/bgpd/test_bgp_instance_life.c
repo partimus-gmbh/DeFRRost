@@ -27,8 +27,10 @@
  * - bgp_vpn_leak_export() and bgp_delete(): the instance.
  * Every record also holds what the command had printed at the call, the
  * number of instances of the process, its EVPN instance and, of the
- * instance of the call, the number, the name, the flags and the flags of
- * the VRF as they were at the call.
+ * instance of the call, the number, the number as it was given, the name,
+ * the notation, the configured marks, the flags, the flags of the VRF and
+ * the local number of its first peer as they were at the call. A text
+ * that does not fit its record ends the program with a line that says so.
  *
  * What the linker cannot give: a call inside the object file that defines
  * the callee is not sent to a stand-in. bgp_get() and bgp_delete() call
@@ -198,6 +200,10 @@ struct life_call {
 	char as_pretty[32];
 	uint64_t flags;
 	uint32_t vrf_flags;
+	enum asnotation_mode notation;
+	uint16_t config;
+	bool has_peer;
+	as_t peer_local_as;
 	/* the arguments of the lookup */
 	bool has_result;
 	as_t as_arg;
@@ -224,6 +230,19 @@ static int ncalls;
 /* not 0: what the stand-in of bgp_handle_socket() answers in its place */
 static int socket_answer;
 
+/* A text into its record. One that does not fit is no case: the program ends. */
+static void record_text(char *to, size_t size, const char *from)
+{
+	const char *in = case_name;
+
+	if (strlcpy(to, from ? from : "", size) < size)
+		return;
+	if (!in)
+		in = "(no case)";
+	printf("a text does not fit its record in %s: %s\n", in, from);
+	exit(2);
+}
+
 static struct life_call *note(enum callee callee, struct bgp *bgp)
 {
 	struct life_call *call;
@@ -241,11 +260,18 @@ static struct life_call *note(enum callee callee, struct bgp *bgp)
 	if (bgp) {
 		call->id = bgp->qobj_node.nid;
 		call->as = bgp->as;
-		strlcpy(call->name, bgp->name ? bgp->name : "", sizeof(call->name));
-		strlcpy(call->as_pretty, bgp->as_pretty ? bgp->as_pretty : "",
-			sizeof(call->as_pretty));
+		record_text(call->name, sizeof(call->name), bgp->name);
+		record_text(call->as_pretty, sizeof(call->as_pretty), bgp->as_pretty);
 		call->flags = bgp->flags;
 		call->vrf_flags = bgp->vrf_flags;
+		call->notation = bgp->asnotation;
+		call->config = bgp->config;
+		if (bgp->peer && listcount(bgp->peer)) {
+			const struct peer *peer = listgetdata(listhead(bgp->peer));
+
+			call->has_peer = true;
+			call->peer_local_as = peer->local_as;
+		}
 	}
 	call->instances = listcount(bm->bgp);
 	call->evpn = bm->bgp_evpn;
@@ -263,10 +289,10 @@ int __wrap_bgp_lookup_by_as_name_type(struct bgp **bgp_val, as_t *as, const char
 		call->has_result = bgp_val != NULL;
 		call->as_arg = as ? *as : 0;
 		call->has_as_text = as_pretty != NULL;
-		strlcpy(call->as_text, as_pretty ? as_pretty : "", sizeof(call->as_text));
+		record_text(call->as_text, sizeof(call->as_text), as_pretty);
 		call->asnotation = asnotation;
 		call->has_name_arg = name != NULL;
-		strlcpy(call->name_arg, name ? name : "", sizeof(call->name_arg));
+		record_text(call->name_arg, sizeof(call->name_arg), name);
 		call->inst_type = inst_type;
 		call->force_config = force_config;
 	}
@@ -554,8 +580,8 @@ static struct shot shot_of(const struct bgp *bgp)
 		.inst_type = bgp->inst_type,
 	};
 
-	strlcpy(shot.as_pretty, bgp->as_pretty ? bgp->as_pretty : "", sizeof(shot.as_pretty));
-	strlcpy(shot.name, bgp->name ? bgp->name : "", sizeof(shot.name));
+	record_text(shot.as_pretty, sizeof(shot.as_pretty), bgp->as_pretty);
+	record_text(shot.name, sizeof(shot.name), bgp->name);
 	return shot;
 }
 
@@ -760,13 +786,22 @@ static void default_made_cases(void)
 	roster_due("after it", 1, bgp);
 	call = lookup_due(0, 65001, "65001", ASNOTATION_UNDEFINED, NULL, BGP_INSTANCE_TYPE_DEFAULT,
 			  "");
-	if (call)
+	if (call) {
 		due("the number of instances at the lookup", call->instances, 0);
+		due("the EVPN instance of the process being there at the lookup",
+		    call->evpn != NULL, false);
+	}
 	call = socket_due(1, bgp, vrf);
 	if (call) {
 		due("the number of instances at the socket", call->instances, 1);
 		due("the flags of a hidden instance at the socket",
 		    CHECK_FLAG(call->flags, HIDDEN_FLAGS), 0);
+		/* the making is done at the attempt: the default of the release and the owner */
+		due("the default of suppressed duplicates at the socket",
+		    CHECK_FLAG(call->flags, BGP_FLAG_SUPPRESS_DUPLICATES),
+		    BGP_FLAG_SUPPRESS_DUPLICATES);
+		due("the EVPN instance of the process at the socket being another",
+		    call->evpn != bgp, false);
 	}
 	due("the VRF of the process being there", vrf != NULL, true);
 	due("the number of the instance", bgp->as, 65001);
@@ -1155,6 +1190,11 @@ static void made_cases(void)
 				    i + 2);
 				due("the flag of a deletion in progress at the export",
 				    CHECK_FLAG(call->flags, BGP_FLAG_DELETE_IN_PROGRESS), 0);
+				due("the default of suppressed duplicates at the export",
+				    CHECK_FLAG(call->flags, BGP_FLAG_SUPPRESS_DUPLICATES),
+				    BGP_FLAG_SUPPRESS_DUPLICATES);
+				due("the EVPN instance of the process at the export being another",
+				    call->evpn != bgp, false);
 			}
 		}
 		/* behind the instances that were there, in the order of their making */
@@ -1222,6 +1262,11 @@ static void marked_cases(void)
 		text_due("the number as it was given, at the export", call->as_pretty, "65001");
 		due("the mark at the export", CHECK_FLAG(call->vrf_flags, BGP_VRF_AUTO),
 		    BGP_VRF_AUTO);
+		/* the lookup gave the peer the number, the notation comes behind the export */
+		due("a peer being there at the export", call->has_peer, true);
+		due("the local number of the peer at the export", call->peer_local_as, 65077);
+		due("the notation at the export", call->notation, want.asnotation);
+		due("the configured marks at the export", call->config, want.config);
 	}
 	want.as = 65077;
 	strlcpy(want.as_pretty, "65077", sizeof(want.as_pretty));
@@ -1239,7 +1284,13 @@ static void marked_cases(void)
 	outcome(command("router bgp 0.65077 vrf GREEN as-notation plain"), CMD_SUCCESS, "", 2,
 		BGP_NODE, green);
 	lookup_due(0, 65077, "0.65077", ASNOTATION_PLAIN, "GREEN", BGP_INSTANCE_TYPE_VRF, "");
-	call_due(1, CALL_EXPORT, green, "");
+	call = call_due(1, CALL_EXPORT, green, "");
+	if (call) {
+		text_due("the number as it was given, at the export", call->as_pretty, "65077");
+		due("the notation at the export", call->notation, want.asnotation);
+		due("the configured marks at the export", call->config, want.config);
+		due("the local number of the peer at the export", call->peer_local_as, 65077);
+	}
 	/* the spelling is taken, the notation is not: one is configured */
 	strlcpy(want.as_pretty, "0.65077", sizeof(want.as_pretty));
 	shot_due("the instance of the VRF", green, &want);
@@ -1352,11 +1403,13 @@ static void removal_cases(void)
 	begin("no router bgp 65010 view V1, an L3VNI by hand");
 	view->l3vni = 4711;
 	removal("no router bgp 65010 view V1", L3VNI, NULL, 4, bgp, blue, view, other);
+	due("the L3VNI of the view", view->l3vni, 4711);
 	view->l3vni = 0;
 	end();
 	begin("no router bgp 65001 vrf BLUE, an L3VNI by hand");
 	blue->l3vni = 4711;
 	removal("no router bgp 65001 vrf BLUE", L3VNI, NULL, 4, bgp, blue, view, other);
+	due("the L3VNI of the instance of the VRF", blue->l3vni, 4711);
 	blue->l3vni = 0;
 	end();
 	/* the instance of the VRF carries the mark by hand: it is not reached */
@@ -1364,6 +1417,9 @@ static void removal_cases(void)
 	bgp->l3vni = 4711;
 	SET_FLAG(blue->vrf_flags, BGP_VRF_AUTO);
 	removal("no router bgp 65001", L3VNI, NULL, 4, bgp, blue, view, other);
+	due("the L3VNI of the default instance", bgp->l3vni, 4711);
+	due("the mark of the instance of the VRF", CHECK_FLAG(blue->vrf_flags, BGP_VRF_AUTO),
+	    BGP_VRF_AUTO);
 	UNSET_FLAG(blue->vrf_flags, BGP_VRF_AUTO);
 	bgp->l3vni = 0;
 	end();
@@ -1504,6 +1560,7 @@ static void dependent_cases(void)
 	want[0] = shot_of(bgp);
 	removal("no router bgp 65001 vrf default", DEPENDENT, NULL, 3, bgp, view, blue);
 	shot_due("the default instance", bgp, &want[0]);
+	due("the L3VNI of the VRF", blue->l3vni, 4711);
 	blue->l3vni = 0;
 	end();
 
@@ -1587,6 +1644,9 @@ static void walk_cases(void)
 	}
 	/* the first one is gone: what was due to stay is there before it is read */
 	kept_or_stop("after it");
+	if (call)
+		due("the EVPN instance of the process at the deletion being another",
+		    call->evpn != bgp, false);
 	shot_due("the default instance", bgp, &want[0]);
 	shot_due("the VRF that holds", holder, &want[1]);
 	shot_due("the marked VRF behind it", second, &want[2]);

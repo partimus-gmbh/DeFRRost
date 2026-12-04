@@ -30,9 +30,13 @@
  *
  * bgp_global_instance_set() refuses behind bgp_lookup_by_as_name_type()
  * and bgp_get_vty(). Both have a stand-in here that answers what the case
- * tells it to and writes nothing but the instance it is told to give.
- * Two of the four refusals have no path in the functions of today: their
- * cases are INJECTED answers and say so in their names.
+ * tells it to. Neither runs the function: an answer is a return shape
+ * that the stand-in gives, with the writes that the function makes on
+ * that return (see the stand-in of the lookup). Each keeps the arguments
+ * of its own last call, a text that does not fit its record fails the
+ * case, and the texts of an output are compared one by one, with their
+ * number. Two of the four refusals have no path in the functions of
+ * today: their cases are INJECTED answers and say so in their names.
  */
 
 #include <zebra.h>
@@ -60,15 +64,20 @@ static struct bgp_master process;
 /* static: the structures are large */
 static struct bgp instances[INSTANCES], instances_before[INSTANCES];
 
-/* The texts of out, one behind the other, are want. */
-static void texts_due(const struct bgp_cfg_out *out, const char *want)
+/* The texts of out are these n, each a text of its own, and no other. */
+static void texts_due(const struct bgp_cfg_out *out, const char *const *want, int n)
 {
 	const struct bgp_cfg_out_chunk *chunk;
-	char all[1024] = "";
+	char what[64];
+	int i = 0;
 
-	for (chunk = out->first; chunk; chunk = chunk->next)
-		strlcat(all, chunk->text, sizeof(all));
-	stored_due("the texts being others", strcmp(all, want) != 0, false);
+	for (chunk = out->first; chunk; chunk = chunk->next, i++) {
+		if (i >= n)
+			continue;
+		snprintfrr(what, sizeof(what), "text %d being another", i);
+		stored_due(what, strcmp(chunk->text, want[i]) != 0, false);
+	}
+	stored_due("the number of texts", i, n);
 }
 
 /* Stand-in for the end of an instance. */
@@ -183,7 +192,8 @@ static void unset_call(const char *call, int target, enum bgp_cfg_result want, c
 	bgp_cfg_out_fini(&check_out);
 	snprintfrr(what, sizeof(what), "the result of %s", call);
 	stored_due(what, bgp_global_instance_unset(&instances[target], &out), want);
-	texts_due(&out, texts);
+	/* a removal has one text or none */
+	texts_due(&out, &texts, texts[0] ? 1 : 0);
 	bgp_cfg_out_fini(&out);
 	snprintfrr(what, sizeof(what), "the number of deletions of %s", call);
 	stored_due(what, deleted.calls, n_ends);
@@ -382,6 +392,17 @@ static void unset_cases(void)
 		   4);
 }
 
+/* The arguments of one call of a function that finds or makes an instance. */
+struct found_args {
+	as_t as;
+	char as_pretty[32];
+	char name[32];
+	bool has_name;
+	enum bgp_instance_type inst_type;
+	enum asnotation_mode asnotation;
+	bool force_config;
+};
+
 /* Stand-ins for the two functions that find and make an instance. */
 static struct {
 	int lookup_answer;
@@ -390,31 +411,51 @@ static struct {
 	int make_answer;
 	struct bgp *make_gives;
 	int makes;
-	/* the arguments of the last call of each */
-	as_t as;
-	char as_pretty[32];
-	char name[32];
-	bool has_name;
-	enum bgp_instance_type inst_type;
-	enum asnotation_mode asnotation;
-	bool force_config;
+	/* the arguments of the last call of each, the lookup's are not the making's */
+	struct found_args lookup, make;
 } found;
 
+static void found_text(char *to, size_t size, const char *from)
+{
+	if (strlcpy(to, from ? from : "", size) >= size)
+		stored_due("a text of a call that does not fit its record", true, false);
+}
+
+static void found_take(struct found_args *args, as_t as, const char *as_pretty, const char *name,
+		       enum bgp_instance_type inst_type, enum asnotation_mode asnotation)
+{
+	args->as = as;
+	found_text(args->as_pretty, sizeof(args->as_pretty), as_pretty);
+	args->has_name = name != NULL;
+	found_text(args->name, sizeof(args->name), name);
+	args->inst_type = inst_type;
+	args->asnotation = asnotation;
+}
+
+/*
+ * What it writes is what the function writes on the return it stands for
+ * (bgp_lookup_by_as_name_type() in bgpd/bgpd.c): with an instance and the
+ * answer of a mismatch, the instance and its number through the two
+ * pointers (the name has another number). With that answer and no
+ * instance, nothing (the same number, another kind). With the answer of
+ * success and no instance, NULL through the pointer (no instance of the
+ * name). What the function changes in an instance it takes over or takes
+ * back is not copied: no case here gets that far.
+ */
 int __wrap_bgp_lookup_by_as_name_type(struct bgp **bgp_val, as_t *as, const char *as_pretty,
 				      enum asnotation_mode asnotation, const char *name,
 				      enum bgp_instance_type inst_type, bool force_config)
 {
 	found.lookups++;
-	found.as = *as;
-	strlcpy(found.as_pretty, as_pretty ? as_pretty : "", sizeof(found.as_pretty));
-	found.has_name = name != NULL;
-	strlcpy(found.name, name ? name : "", sizeof(found.name));
-	found.inst_type = inst_type;
-	found.asnotation = asnotation;
-	found.force_config = force_config;
-	/* the function itself leaves the caller's pointer alone where it gives none */
-	if (found.lookup_gives)
+	found_take(&found.lookup, *as, as_pretty, name, inst_type, asnotation);
+	found.lookup.force_config = force_config;
+	if (found.lookup_gives) {
 		*bgp_val = found.lookup_gives;
+		if (found.lookup_answer == BGP_ERR_INSTANCE_MISMATCH)
+			*as = found.lookup_gives->as;
+	} else if (found.lookup_answer == BGP_SUCCESS) {
+		*bgp_val = NULL;
+	}
 	return found.lookup_answer;
 }
 
@@ -423,24 +464,39 @@ int __wrap_bgp_get_vty(struct bgp **bgp, as_t *as, const char *name,
 		       enum asnotation_mode asnotation)
 {
 	found.makes++;
-	found.as = *as;
-	strlcpy(found.as_pretty, as_pretty ? as_pretty : "", sizeof(found.as_pretty));
-	found.has_name = name != NULL;
-	strlcpy(found.name, name ? name : "", sizeof(found.name));
-	found.inst_type = inst_type;
-	found.asnotation = asnotation;
+	found_take(&found.make, *as, as_pretty, name, inst_type, asnotation);
 	if (found.make_gives)
 		*bgp = found.make_gives;
 	return found.make_answer;
 }
 
+/* The arguments of a call are the ones the case gave the setter. */
+static void found_args_due(const char *who, const struct found_args *args, as_t as,
+			   const char *as_pretty)
+{
+	char what[96];
+
+	snprintfrr(what, sizeof(what), "the number of %s", who);
+	stored_due(what, args->as, as);
+	snprintfrr(what, sizeof(what), "the number as it was given of %s being another", who);
+	stored_due(what, strcmp(args->as_pretty, as_pretty) != 0, false);
+	snprintfrr(what, sizeof(what), "the name of %s being another", who);
+	stored_due(what, !args->has_name || strcmp(args->name, "BLUE") != 0, false);
+	snprintfrr(what, sizeof(what), "the kind of %s", who);
+	stored_due(what, args->inst_type, BGP_INSTANCE_TYPE_VRF);
+	snprintfrr(what, sizeof(what), "the notation of %s", who);
+	stored_due(what, args->asnotation, ASNOTATION_DOT);
+}
+
 /*
  * A refusal of the setter that finds or makes an instance: the answers of
- * the two functions, the raw result, the texts, the calls, and that the
- * instance the function gave and the caller's pointer are as they were.
+ * the two functions, the raw result, the texts, the calls with the
+ * arguments of each, and that the instance the function gave and the
+ * caller's pointer are as they were. The number is given to the setter in
+ * its plain spelling.
  */
 static void set_refused_case(const char *name, as_t as, int lookup_answer, bool lookup_gives,
-			     int make_answer, int makes, const char *texts)
+			     int make_answer, int makes, const char *const *texts, int n_texts)
 {
 	/* static: the structure is large */
 	static struct bgp before, untouched;
@@ -448,30 +504,31 @@ static void set_refused_case(const char *name, as_t as, int lookup_answer, bool 
 	struct bgp *bgp = &untouched;
 	struct bgp *given;
 	char pretty[] = "65001";
+	char spelling[16];
 
 	given = stored_begin(name);
+	given->as = 65001;
 	given->as_pretty = pretty;
 	memcpy(&before, given, sizeof(before));
 	memset(&found, 0, sizeof(found));
 	found.lookup_answer = lookup_answer;
 	found.lookup_gives = lookup_gives ? given : NULL;
 	found.make_answer = make_answer;
+	snprintfrr(spelling, sizeof(spelling), "%u", as);
 
 	stored_due("the result",
-		   bgp_global_instance_set(as, "65009", "BLUE", BGP_INSTANCE_TYPE_VRF,
+		   bgp_global_instance_set(as, spelling, "BLUE", BGP_INSTANCE_TYPE_VRF,
 					   ASNOTATION_DOT, &bgp, &out),
 		   BGP_CFG_REFUSED);
-	texts_due(&out, texts);
+	texts_due(&out, texts, n_texts);
 	bgp_cfg_out_fini(&out);
 	stored_due("the number of lookups", found.lookups, 1);
 	stored_due("the number of calls that make an instance", found.makes, makes);
-	stored_due("the number of the last call", found.as, as);
-	stored_due("the number as it was given being another", strcmp(found.as_pretty, "65009"), 0);
-	stored_due("the name being another", strcmp(found.name, "BLUE"), 0);
-	stored_due("the kind", found.inst_type, BGP_INSTANCE_TYPE_VRF);
-	stored_due("the notation", found.asnotation, ASNOTATION_DOT);
-	if (!makes)
-		stored_due("the lookup of an instance that EVPN made", found.force_config, true);
+	/* the lookup of every case, also where the making follows it */
+	found_args_due("the lookup", &found.lookup, as, spelling);
+	stored_due("the lookup of an instance that EVPN made", found.lookup.force_config, true);
+	if (makes)
+		found_args_due("the making", &found.make, as, spelling);
 	stored_due("the instance of the lookup being changed",
 		   memcmp(&before, given, sizeof(before)) != 0, false);
 	stored_due("the pointer of the caller being written", bgp != &untouched, false);
@@ -480,31 +537,36 @@ static void set_refused_case(const char *name, as_t as, int lookup_answer, bool 
 
 static void set_cases(void)
 {
+	static const char *const number[] = { MISMATCH, RUNNING "65001\n" };
+	static const char *const kind[] = { MISMATCH, RUNNING "unknown\n" };
+	static const char *const reserved_number[] = { RESERVED "65535\n", MISMATCH,
+						       RUNNING "65001\n" };
+	static const char *const reserved_kind[] = { RESERVED "4294967295\n", MISMATCH,
+						     RUNNING "unknown\n" };
+	static const char *const as_there[] = { "BGP is already running; AS is 65001\n" };
+	static const char *const as_unknown[] = { "BGP is already running; AS is unknown\n" };
+	static const char *const not_found[] = { "BGP instance not found\n" };
+
+	/* the two return shapes of the lookup that refuse today, given by the stand-in */
 	set_refused_case("instance set, the name has another number", 65009,
-			 BGP_ERR_INSTANCE_MISMATCH, true, 0, 0, MISMATCH RUNNING "65001\n");
+			 BGP_ERR_INSTANCE_MISMATCH, true, 0, 0, number, 2);
 	set_refused_case("instance set, the name has another kind", 65009,
-			 BGP_ERR_INSTANCE_MISMATCH, false, 0, 0, MISMATCH RUNNING "unknown\n");
+			 BGP_ERR_INSTANCE_MISMATCH, false, 0, 0, kind, 2);
 	set_refused_case("instance set, a reserved number and the name has another number", 65535,
-			 BGP_ERR_INSTANCE_MISMATCH, true, 0, 0,
-			 RESERVED "65535\n" MISMATCH RUNNING "65001\n");
+			 BGP_ERR_INSTANCE_MISMATCH, true, 0, 0, reserved_number, 3);
 	set_refused_case("instance set, a reserved number and the name has another kind",
-			 4294967295, BGP_ERR_INSTANCE_MISMATCH, false, 0, 0,
-			 RESERVED "4294967295\n" MISMATCH RUNNING "unknown\n");
+			 4294967295, BGP_ERR_INSTANCE_MISMATCH, false, 0, 0, reserved_kind, 3);
 	/* no function answers like this today */
 	set_refused_case("instance set, INJECTED: the lookup answers a mismatch of the number",
-			 65009, BGP_ERR_AS_MISMATCH, true, 0, 0,
-			 "BGP is already running; AS is 65001\n");
+			 65009, BGP_ERR_AS_MISMATCH, true, 0, 0, as_there, 1);
 	set_refused_case("instance set, INJECTED: the same without an instance", 65009,
-			 BGP_ERR_AS_MISMATCH, false, 0, 0,
-			 "BGP is already running; AS is unknown\n");
+			 BGP_ERR_AS_MISMATCH, false, 0, 0, as_unknown, 1);
 	set_refused_case("instance set, INJECTED: the making answers a mismatch of the number",
-			 65009, BGP_SUCCESS, false, BGP_ERR_AS_MISMATCH, 1,
-			 "BGP is already running; AS is unknown\n");
+			 65009, BGP_SUCCESS, false, BGP_ERR_AS_MISMATCH, 1, as_unknown, 1);
 	set_refused_case("instance set, INJECTED: the making answers a mismatch of the kind",
-			 65009, BGP_SUCCESS, false, BGP_ERR_INSTANCE_MISMATCH, 1,
-			 MISMATCH RUNNING "unknown\n");
+			 65009, BGP_SUCCESS, false, BGP_ERR_INSTANCE_MISMATCH, 1, kind, 2);
 	set_refused_case("instance set, INJECTED: the making gives no instance", 65009,
-			 BGP_SUCCESS, false, BGP_SUCCESS, 1, "BGP instance not found\n");
+			 BGP_SUCCESS, false, BGP_SUCCESS, 1, not_found, 1);
 }
 
 void cfg_stored_cases_instance_lifecycle(void)
