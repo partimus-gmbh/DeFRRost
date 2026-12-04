@@ -3515,6 +3515,52 @@ module frr-bgp {
       }
     }
 
+    list view {
+      key "name";
+      description
+        "A BGP view (classic `router bgp AS view NAME`): an instance of
+         its own in the default VRF, with its own AS, neighbors and
+         tables. A view installs no routes in the RIB, resolves no next
+         hops through zebra and leaks no routes to other instances. It
+         runs while it is in this list, with or without the base
+         instance. Settings of all-instances reach a view as they reach
+         the base instance. Not taken in a view:
+         advertise-after-fib-install and advertise-after-fib-install-delay
+         (refused, the instance installs nothing to wait for).";
+      leaf name {
+        type string {
+          length "1..max";
+          pattern '\S+';
+        }
+        must ". != 'default'" {
+          error-message "'default' is reserved (it names the default VRF and its instance).";
+        }
+        must ". != 'all'" {
+          error-message "'all' is reserved (show bgp view all names every instance).";
+        }
+        must ". != 'base'" {
+          error-message "'base' is reserved (it names the base instance where an instance is referenced).";
+        }
+        must "not(/frr-svc:services/frr-svc:l3vpn[frr-svc:name = current()]"
+           + " or /frr-svc:services/frr-svc:l3vpn[frr-svc:vrf = current()])" {
+          error-message "The name of an l3vpn or of its VRF is no view name.";
+        }
+        description
+          "Name of the view, one word as in the classic command. It is
+           unique among the BGP instances: the names of VRFs are taken,
+           which bgpd checks against the VRFs it knows when the view is
+           made.";
+      }
+      uses bgp-instance {
+        refine "autonomous-system" {
+          mandatory true;
+          description
+            "AS of the view. It does not change while the view runs:
+             another AS is given by removing the view first.";
+        }
+      }
+    }
+
     container all-instances {
       description
         "Settings of the BGP daemon for every instance. Where an instance
