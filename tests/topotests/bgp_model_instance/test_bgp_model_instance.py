@@ -500,6 +500,170 @@ def test_an_instance_that_is_shut_down_changes_its_notification(tgen):
     assert shown() == []
 
 
+# The address families a neighbor is in by default: the family, the value that
+# is not its default, and the classic line bgpd shows for it.
+DEFAULT_FAMILIES = [
+    ("ipv4-unicast", "disable", "no bgp default ipv4-unicast"),
+    ("ipv4-multicast", "enable", "bgp default ipv4-multicast"),
+    ("ipv4-vpn", "enable", "bgp default ipv4-vpn"),
+    ("ipv4-flowspec", "enable", "bgp default ipv4-flowspec"),
+    ("ipv6-unicast", "enable", "bgp default ipv6-unicast"),
+    ("ipv6-multicast", "enable", "bgp default ipv6-multicast"),
+    ("ipv6-labeled-unicast", "enable", "bgp default ipv6-labeled-unicast"),
+    ("ipv6-vpn", "enable", "bgp default ipv6-vpn"),
+    ("ipv6-flowspec", "enable", "bgp default ipv6-flowspec"),
+    ("l2vpn-evpn", "enable", "bgp default l2vpn-evpn"),
+]
+
+
+def family(name, value):
+    return {"neighbor-defaults": {"address-family": {name: {"admin-state": value}}}}
+
+
+@pytest.mark.parametrize("name,value,line", DEFAULT_FAMILIES)
+def test_a_default_family_of_neighbors_reaches_the_instance(tgen, name, value, line):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    assert line not in state_lines(r1), "%s is shown before the commit" % line
+    edit_ok(r1, "merge", BGP, {MODULE: family(name, value)})
+    assert line in state_lines(r1), state_lines(r1)
+    edit_ok(r1, "delete", "%s/neighbor-defaults/address-family/%s" % (BGP, name))
+    assert line not in state_lines(r1), state_lines(r1)
+
+
+def test_unicast_and_labeled_unicast_are_not_both_a_default(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    labeled = "bgp default ipv4-labeled-unicast"
+    edit_refused(
+        r1,
+        "merge",
+        BGP,
+        {MODULE: family("ipv4-labeled-unicast", "enable")},
+        "not in both",
+        BGP,
+        unchanged=lambda: labeled not in state_lines(r1),
+    )
+    # one commit moves the default from unicast to labeled unicast, and back
+    both = family("ipv4-labeled-unicast", "enable")
+    both["neighbor-defaults"]["address-family"]["ipv4-unicast"] = {
+        "admin-state": "disable"
+    }
+    edit_ok(r1, "merge", BGP, {MODULE: both})
+    assert labeled in state_lines(r1), state_lines(r1)
+    assert "no bgp default ipv4-unicast" in state_lines(r1), state_lines(r1)
+    edit_ok(r1, "delete", BGP + "/neighbor-defaults/address-family")
+    assert labeled not in state_lines(r1), state_lines(r1)
+    assert "no bgp default ipv4-unicast" not in state_lines(r1), state_lines(r1)
+
+
+# The settings of the daemon that no instance has a value of: the leaf below
+# all-instances, a value that is not its default, and the classic line.
+PROCESS = [
+    ("install-routes-in-rib", False, "bgp no-rib"),
+    ("send-extra-data-to-zebra", True, "bgp send-extra-data zebra"),
+    ("session-dscp", 40, "bgp session-dscp 40"),
+    ("input-queue-limit", 5000, "bgp input-queue-limit 5000"),
+    ("output-queue-limit", 6000, "bgp output-queue-limit 6000"),
+    ("route-map-change-delay", 9, "bgp route-map delay-timer 9"),
+]
+
+
+@pytest.mark.parametrize("path,value,line", PROCESS)
+def test_a_setting_of_the_daemon_reaches_bgpd(tgen, path, value, line):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    assert line not in state_lines(r1), "%s is shown before the commit" % line
+    edit_ok(r1, "merge", BGP, {MODULE: {"all-instances": nested(path, value)}})
+    assert line in state_lines(r1), state_lines(r1)
+    edit_ok(r1, "delete", "%s/all-instances/%s" % (BGP, path))
+    assert line not in state_lines(r1), state_lines(r1)
+
+
+# Settings that exist for all instances and for one: the leaf, the value for
+# all instances with its classic line, and the instance's own with its line.
+SHARED = [
+    (
+        "graceful-restart/restart-time",
+        (99, "bgp graceful-restart restart-time 99"),
+        (77, "bgp graceful-restart restart-time 77"),
+    ),
+    (
+        "graceful-restart/stale-path-time",
+        (98, "bgp graceful-restart stalepath-time 98"),
+        (78, "bgp graceful-restart stalepath-time 78"),
+    ),
+    (
+        "graceful-restart/select-defer-time",
+        (97, "bgp graceful-restart select-defer-time 97"),
+        (79, "bgp graceful-restart select-defer-time 79"),
+    ),
+    (
+        "graceful-restart/rib-stale-time",
+        (96, "bgp graceful-restart rib-stale-time 96"),
+        (80, "bgp graceful-restart rib-stale-time 80"),
+    ),
+    (
+        "graceful-restart/mode",
+        ("restarter", "bgp graceful-restart"),
+        ("disable", "bgp graceful-restart-disable"),
+    ),
+    (
+        "graceful-restart/preserve-forwarding-state",
+        (True, "bgp graceful-restart preserve-fw-state"),
+        (False, None),
+    ),
+    ("graceful-shutdown", (True, "bgp graceful-shutdown"), (False, None)),
+    (
+        "router-advertisement-on-interface-neighbors",
+        (False, "no bgp ipv6-auto-ra"),
+        (True, None),
+    ),
+    (
+        "advertisement-delay",
+        (95, "advertisement-delay 95"),
+        (44, "advertisement-delay 44"),
+    ),
+    (
+        "advertise-after-fib-install",
+        (True, "bgp suppress-fib-pending"),
+        (False, None),
+    ),
+    (
+        "update-delay/maximum-delay",
+        (94, "update-delay 94"),
+        (50, "update-delay 50"),
+    ),
+]
+
+
+@pytest.mark.parametrize("path,everyone,own", SHARED)
+def test_the_instance_wins_over_the_setting_of_all_instances(tgen, path, everyone, own):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    lines = [line for _, line in (everyone, own) if line]
+
+    def shown():
+        return [text for text in state_lines(r1) if text in lines]
+
+    assert shown() == [], state_lines(r1)
+    # for all instances: the instance, which writes nothing, has it
+    edit_ok(r1, "merge", BGP, {MODULE: {"all-instances": nested(path, everyone[0])}})
+    assert shown() == [everyone[1]], state_lines(r1)
+    # the instance's own value wins
+    edit_ok(r1, "merge", BGP, {MODULE: nested(path, own[0])})
+    assert shown() == [line for line in (own[1],) if line], state_lines(r1)
+    # the instance writes none any more: the one of all instances again
+    edit_ok(r1, "delete", "%s/%s" % (BGP, path))
+    assert shown() == [everyone[1]], state_lines(r1)
+    edit_ok(r1, "delete", "%s/all-instances/%s" % (BGP, path))
+    assert shown() == [], state_lines(r1)
+
+
 def test_the_classic_mode_is_as_before(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
