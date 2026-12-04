@@ -44,6 +44,7 @@ import sys
 import pytest
 from lib import topotest
 from lib import vty_recorder
+from lib.owned_steps import owned_steps
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -396,22 +397,28 @@ def local_mac_routes(r1):
 def test_local_mac_of_a_vni(tgen):
     """The table of the local MAC while r1 has VNI 100. r1 gets the VXLAN
     device for it and loses it afterwards, so the other tables see no VNI
-    whenever they run. Whatever fails, each device that was made is removed
-    and the configuration is put back: every step is taken back by a
-    callback of its own, registered before the next step, and a callback
-    that fails does not stop the others."""
+    whenever they run. Whatever fails: the devices that THIS test made are
+    removed (a device that was there before is not touched, and a removal
+    that fails is an error), the configuration is put back from the first
+    change on, and that neither a device nor the VNI is left is asserted
+    last of all."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     bad = None
+
+    def nothing_left():
+        links = r1.cmd_raises("ip -o link show")
+        assert "vxlan100" not in links and "br100" not in links, links
+        assert not vni_known(r1)
+
     with contextlib.ExitStack() as cleanup:
-        # registered first, so it runs last: when the devices are gone
+        # registered first, so it runs last: behind every other cleanup
+        cleanup.callback(nothing_left)
+        cleanup.enter_context(owned_steps(r1, VNI_DEVICES))
+        # before the first change of the configuration. It runs before the
+        # devices go: bgpd then has no VNI of its own accord
         cleanup.callback(to_baseline, r1, STARTED["tree"])
-        for line, undo in VNI_DEVICES:
-            if undo:
-                # before the step: a step that fails may have made its device
-                cleanup.callback(r1.net.cmd_nostatus, undo)
-            r1.cmd_raises(line)
         to_baseline(r1, STARTED["tree"])
         r1.vtysh_cmd(VNI_CONFIG)
         known = functools.partial(vni_known, r1)
@@ -428,7 +435,4 @@ def test_local_mac_of_a_vni(tgen):
         # looked at between the rows), and no address of the table is left
         assert vni_known(r1)
         assert local_mac_routes(r1) == 0
-    # the devices are gone: a table behind this one sees no VNI
-    assert "vxlan100" not in r1.net.cmd_nostatus("ip -o link show")
-    assert "br100" not in r1.net.cmd_nostatus("ip -o link show")
     assert not bad, "\n".join(bad)
