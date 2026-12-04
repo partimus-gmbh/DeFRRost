@@ -118,11 +118,148 @@ extern bool bgp_update_delay_wait_refused(uint16_t update_delay, uint16_t establ
 					  char *text, size_t size);
 
 /*
+ * The neighbors of the base instance.
+ *
+ * A neighbor takes a setting it does not write from the peer-group its
+ * peer-group leaf names, then from the instance's neighbor-defaults where
+ * that has the setting at the same relative path, then from the default of
+ * the setting (the layers, nearest first). A leaf resolves alone: from the
+ * nearest layer that writes it. The leaves of a unit resolve together:
+ * all from the nearest layer that writes a key of the unit, each one that
+ * layer does not write at its own default. A leaf-list resolves as a
+ * whole: from the nearest layer with an item.
+ */
+
+/* A neighbor (or interface neighbor) entry, its peer-group entry and the
+ * neighbor-defaults of its instance; NULL for a layer the tree has not. */
+struct bgp_model_layers {
+	const struct lyd_node *own;
+	const struct lyd_node *group;
+	const struct lyd_node *defaults;
+};
+
+/* The layers of entry, a neighbor, interface neighbor or peer-group entry
+ * (a peer-group has no group layer). */
+extern void bgp_model_layers_of(const struct lyd_node *entry, struct bgp_model_layers *layers);
+
+/* The leaves that resolve together, and the keys that choose their layer. */
+enum bgp_model_unit {
+	/* the leaf resolves alone */
+	BGP_MODEL_ALONE = 0,
+	/* local-as/as-number keys local-as/ (all four leaves) */
+	BGP_MODEL_UNIT_LOCAL_AS,
+	/* either of transport/source-address and transport/source-interface */
+	BGP_MODEL_UNIT_SOURCE,
+	/* either of ebgp-multihop and ttl-security-hops */
+	BGP_MODEL_UNIT_TTL,
+};
+
+/*
+ * Who in bgpd applies a leaf (bgpd/bgp_model_neighbor.c): a plain row (one
+ * leaf, one stored field, one setter pair), or the owner that compares and
+ * moves the leaves it holds together.
+ */
+enum bgp_model_owner {
+	BGP_MODEL_PLAIN = 0,
+	/* remote-as */
+	BGP_MODEL_IDENTITY,
+	/* peer-group */
+	BGP_MODEL_MEMBERSHIP,
+	/* admin-state, shutdown-message */
+	BGP_MODEL_ADMIN,
+	/* timers/keepalive, timers/holdtime */
+	BGP_MODEL_TIMERS,
+	/* capability/software-version and its encoding */
+	BGP_MODEL_SOFT_VERSION,
+	/* address-family/F/admin-state */
+	BGP_MODEL_FAMILIES,
+};
+
+/* The name of an owner, "plain" for BGP_MODEL_PLAIN. */
+extern const char *bgp_model_owner_name(enum bgp_model_owner owner);
+
+/*
+ * A leaf below neighbor and peer-group that bgpd builds. A leaf the table
+ * lacks is refused where a tree writes it (bgp_model_instance_rules()).
+ */
+struct bgp_model_neighbor_leaf {
+	/* the data path below the entry, as "timers/holdtime" */
+	const char *path;
+	enum bgp_model_unit unit;
+	/* neighbor-defaults has a leaf at the same relative path */
+	bool defaults;
+	/* only a neighbor has it, a peer-group not */
+	bool member_only;
+	enum bgp_model_owner owner;
+};
+
+extern const struct bgp_model_neighbor_leaf bgp_model_neighbor_leaves[];
+extern const size_t bgp_model_neighbor_leaves_count;
+
+/* The row of path, NULL where bgpd does not build the leaf. */
+extern const struct bgp_model_neighbor_leaf *bgp_model_neighbor_leaf(const char *path);
+
+/* Whether path is a leaf of unit (a key or one of the others). */
+extern bool bgp_model_unit_has(enum bgp_model_unit unit, const char *path);
+
+/*
+ * The layer path resolves from, NULL where no layer writes it: then the
+ * reader's default holds. path must have a row in the table: a reader of a
+ * leaf bgpd does not build is a defect of the code and stops the daemon.
+ */
+extern const struct lyd_node *bgp_model_inherited(const struct bgp_model_layers *layers,
+						  const char *path);
+
+/*
+ * bgp_model_inherited() with the unit and the neighbor-defaults flag given
+ * instead of taken from the table: for a leaf the table has no row of.
+ */
+extern const struct lyd_node *bgp_model_resolve(const struct bgp_model_layers *layers,
+						const char *path, enum bgp_model_unit unit,
+						bool defaults);
+
+/* The resolved value of a leaf of the table, dflt where no layer writes it. */
+extern bool bgp_model_inherited_bool(const struct bgp_model_layers *layers, const char *path,
+				     bool dflt);
+extern uint32_t bgp_model_inherited_number(const struct bgp_model_layers *layers, const char *path,
+					   uint32_t dflt);
+extern const char *bgp_model_inherited_string(const struct bgp_model_layers *layers,
+					      const char *path, const char *dflt);
+/*
+ * Whether the resolved value of a leaf of named values is name, the value
+ * dflt where no layer writes it. A name the leaf does not have stops the
+ * daemon, as in bgp_model_value_is().
+ */
+extern bool bgp_model_inherited_is(const struct bgp_model_layers *layers, const char *path,
+				   const char *name, const char *dflt);
+
+/*
+ * The items of a leaf-list at path below layer (the layer
+ * bgp_model_inherited() gave), one after the other: the first with at
+ * NULL, the one behind at else, NULL after the last.
+ */
+extern const struct lyd_node *bgp_model_item_next(const struct lyd_node *layer, const char *path,
+						  const struct lyd_node *at);
+
+/*
+ * The rules of a neighbor on its resolved values: whether they refuse, and
+ * the text in text, as one line. The walk of bgp_model_instance_rules()
+ * puts "neighbor ADDRESS: " in front.
+ */
+/* remote_as: the resolved remote-as, NULL for none; group: its peer-group, NULL for none. */
+extern bool bgp_model_remote_as_refused(const char *remote_as, const char *group, char *text,
+					size_t size);
+/* afi: "ipv4" or "ipv6"; whether unicast and labeled unicast resolve to enable. */
+extern bool bgp_model_unicast_labeled_refused(const char *afi, bool unicast, bool labeled,
+					      char *text, size_t size);
+
+/*
  * The rules of frr-bgp that read nothing but the candidate: what bgpd
  * would refuse of the base instance and of the views, whether they run or
- * not. mgmtd runs them at the commit, also while bgpd is away, and bgpd
- * runs them first on what it receives. The rules that read bgpd's start
- * options or what bgpd runs stay in bgpd (bgpd/bgp_model.c).
+ * not, and the neighbors that bgpd does not build in any instance. mgmtd
+ * runs them at the commit, also while bgpd is away, and bgpd runs them
+ * first on what it receives. The rules that read bgpd's start options or
+ * what bgpd runs stay in bgpd (bgpd/bgp_model.c).
  */
 extern int bgp_model_instance_rules(const struct nb_config *candidate,
 				    const struct nb_config_cbs *changes, char *errmsg,

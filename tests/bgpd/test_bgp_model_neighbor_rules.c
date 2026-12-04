@@ -1,0 +1,691 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The neighbors of the BGP model as mgmtd and bgpd read and check them
+ * (bgpd/bgp_model_rules.c), on trees of the real schema (frr-bgp):
+ * - the resolver at each layer (the neighbor, its peer-group,
+ *   neighbor-defaults, the default), for a leaf alone, each unit and a
+ *   leaf-list, with the readers of a bool, a number, a string and an enum;
+ * - each rule on values, with its text;
+ * - the walk of the rules on whole trees: what bgpd builds is
+ *   accepted, what it does not build is refused by the path of the leaf,
+ *   and the rules refuse on resolved values;
+ * - the leaf table against the schema: every leaf below neighbor and
+ *   peer-group is either a row of the table or refused as not built, so
+ *   that a new leaf of the schema cannot be taken and ignored.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "command.h"
+#include "debug.h"
+#include "frrevent.h"
+#include "lib_vty.h"
+#include "northbound.h"
+#include "printfrr.h"
+#include "vty.h"
+#include "yang.h"
+#include "yang_wrappers.h"
+
+#include "bgpd/bgp_model.h"
+
+#define NOT_BUILT "this setting is not built yet in bgpd, remove it from the configuration"
+
+#define REMOTE_AS_G "remote-as: neither the neighbor nor its peer-group G sets it"
+
+#define REMOTE_AS_NONE "remote-as: a neighbor needs it, from itself or from its peer-group"
+
+/* The text of the families rule for afi, named name in the text. */
+#define BOTH(afi, name)                                                                              \
+	"address-family/" afi "-unicast and address-family/" afi                                     \
+	"-labeled-unicast are both enabled: a neighbor is in unicast or in labeled unicast of " name \
+	", not in both"
+
+static struct event_loop *master;
+
+static const struct frr_yang_module_info *const modules[] = {
+	&frr_bgp_cli_info,
+	&frr_bgp_policy_cli_info,
+};
+
+static int failed;
+
+/* One case: its name and whether it held. */
+static void check(const char *name, bool ok)
+{
+	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok)
+		failed = 1;
+}
+
+/* A validated tree of json, as mgmtd holds a candidate (implicit defaults included). */
+static struct lyd_node *tree_of(const char *json)
+{
+	struct lyd_node *dnode = NULL;
+
+	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_STRICT,
+			       LYD_VALIDATE_NO_STATE, &dnode)) {
+		printf("cannot parse %s: %s\n", json, ly_last_errmsg());
+		exit(1);
+	}
+	return dnode;
+}
+
+/* The rules on the tree of json: the result, the text in errmsg. */
+static int rules_on(const char *json, char *errmsg, size_t size)
+{
+	struct nb_config *config = nb_config_new(tree_of(json));
+	int ret;
+
+	errmsg[0] = '\0';
+	ret = bgp_model_instance_rules(config, NULL, errmsg, size);
+	nb_config_free(config);
+	return ret;
+}
+
+/* The rules accept the tree of json. */
+static void accepted(const char *name, const char *json)
+{
+	char errmsg[1024];
+	bool ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_OK;
+
+	if (!ok)
+		printf("refused: %s\n", errmsg);
+	check(name, ok);
+}
+
+/* The rules refuse the tree of json with exactly want. */
+static void refused(const char *name, const char *json, const char *want)
+{
+	char errmsg[1024];
+	bool ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_ERR_VALIDATION &&
+		  !strcmp(errmsg, want);
+
+	if (!ok)
+		printf("got '%s' where '%s' was due\n", errmsg, want);
+	check(name, ok);
+}
+
+/* The rules refuse the tree of json as not built, by a path that holds leaf. */
+static void not_built(const char *name, const char *json, const char *leaf)
+{
+	char errmsg[1024];
+	bool ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_ERR_VALIDATION &&
+		  strstr(errmsg, leaf) && strstr(errmsg, NOT_BUILT);
+
+	if (!ok)
+		printf("got '%s' where '%s: %s' was due\n", errmsg, leaf, NOT_BUILT);
+	check(name, ok);
+}
+
+#define BGP(body) "{\"frr-bgp:bgp\":{\"autonomous-system\":65001," body "}}"
+
+/*
+ * The resolver.
+ */
+
+/*
+ * G sets several leaves, neighbor-defaults some others. 192.0.2.1 is a
+ * member of G that sets its own admin-state, connect-retry, a local-as
+ * option without as-number, a source address, ttl-security-hops and a
+ * discard list. 192.0.2.2 is a member that sets nothing. 192.0.2.3 is in
+ * no group. 192.0.2.4 is a member with its own local-as as-number only.
+ */
+static const char layered[] = BGP(
+	"\"neighbor-defaults\":{\"admin-state\":\"disable\",\"enforce-first-as\":true,"
+	"\"timers\":{\"holdtime\":90}},"
+	"\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\",\"enforce-first-as\":false,"
+	"\"shutdown-message\":\"group\",\"timers\":{\"keepalive\":20},"
+	"\"local-as\":{\"as-number\":65100,\"dual-as\":true},"
+	"\"transport\":{\"source-interface\":\"eth0\"},\"ebgp-multihop\":5,"
+	"\"discard-attributes\":[5,6]}],"
+	"\"neighbor\":["
+	"{\"address\":\"192.0.2.1\",\"peer-group\":\"G\",\"admin-state\":\"enable\","
+	"\"timers\":{\"connect-retry\":7},\"local-as\":{\"prepend-on-receive\":false},"
+	"\"transport\":{\"source-address\":\"192.0.2.100\"},\"ttl-security-hops\":2,"
+	"\"discard-attributes\":[7]},"
+	"{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"},"
+	"{\"address\":\"192.0.2.3\",\"remote-as\":65003},"
+	"{\"address\":\"192.0.2.4\",\"peer-group\":\"G\",\"local-as\":{\"as-number\":65200}}]");
+
+static void layers_of_entry(const struct lyd_node *tree, const char *xpath,
+			    struct bgp_model_layers *layers)
+{
+	const struct lyd_node *entry = yang_dnode_get(tree, xpath);
+
+	assert(entry);
+	bgp_model_layers_of(entry, layers);
+}
+
+#define NEIGHBOR(address) "/frr-bgp:bgp/neighbor[address='" address "']"
+
+/* The items of the leaf-list path below layer, as "5 6". */
+static void items_of(const struct lyd_node *layer, const char *path, char *buf, size_t size)
+{
+	const struct lyd_node *item;
+
+	buf[0] = '\0';
+	for (item = bgp_model_item_next(layer, path, NULL); item;
+	     item = bgp_model_item_next(layer, path, item)) {
+		if (buf[0])
+			strlcat(buf, " ", size);
+		strlcat(buf, yang_dnode_get_string(item, NULL), size);
+	}
+}
+
+/* A bool leaf of a unit, from the layer of the unit: dflt where that does not write it. */
+static bool unit_bool(const struct bgp_model_layers *layers, const char *path,
+		      enum bgp_model_unit unit, bool dflt)
+{
+	const struct lyd_node *from = bgp_model_resolve(layers, path, unit, false);
+
+	if (!bgp_model_written(from, path))
+		return dflt;
+	return yang_dnode_get_bool(from, "%s", path);
+}
+
+static void resolver_cases(void)
+{
+	struct lyd_node *tree = tree_of(layered);
+	struct bgp_model_layers n1, n2, n3, n4, group;
+	const struct lyd_node *from;
+	char items[64];
+
+	layers_of_entry(tree, NEIGHBOR("192.0.2.1"), &n1);
+	layers_of_entry(tree, NEIGHBOR("192.0.2.2"), &n2);
+	layers_of_entry(tree, NEIGHBOR("192.0.2.3"), &n3);
+	layers_of_entry(tree, NEIGHBOR("192.0.2.4"), &n4);
+	layers_of_entry(tree, "/frr-bgp:bgp/peer-group[name='G']", &group);
+
+	check("layers: a member has its group and neighbor-defaults",
+	      n1.group == group.own && n1.defaults && n1.own != n1.group);
+	check("layers: a neighbor in no group has none", !n3.group && n3.defaults == n1.defaults);
+	check("layers: a peer-group has no group layer", !group.group && group.defaults);
+
+	/* a leaf alone */
+	check("alone: the neighbor's own value",
+	      bgp_model_inherited(&n1, "admin-state") == n1.own &&
+		      bgp_model_inherited_is(&n1, "admin-state", "enable", "enable"));
+	check("alone: the group's value",
+	      bgp_model_inherited(&n2, "enforce-first-as") == n2.group &&
+		      !bgp_model_inherited_bool(&n2, "enforce-first-as", true));
+	check("alone: the value of neighbor-defaults",
+	      bgp_model_inherited(&n3, "enforce-first-as") == n3.defaults &&
+		      bgp_model_inherited_bool(&n3, "enforce-first-as", false));
+	check("alone: neighbor-defaults under a group that does not set it",
+	      bgp_model_inherited_is(&n2, "admin-state", "disable", "enable"));
+	check("alone: the default where no layer writes it",
+	      !bgp_model_inherited(&n3, "capability/dynamic") &&
+		      bgp_model_inherited_bool(&n3, "capability/dynamic", true) &&
+		      !bgp_model_inherited_bool(&n3, "capability/dynamic", false));
+	check("alone: a YANG default of neighbor-defaults is a layer that writes",
+	      bgp_model_inherited(&n3, "address-family/ipv4-unicast/admin-state") == n3.defaults &&
+		      bgp_model_inherited_is(&n3, "address-family/ipv4-unicast/admin-state",
+					     "enable", "disable") &&
+		      bgp_model_inherited_is(&n3, "address-family/ipv6-unicast/admin-state",
+					     "disable", "enable"));
+	check("alone: a leaf neighbor-defaults has not comes from the group or the default",
+	      !strcmp(bgp_model_inherited_string(&n2, "shutdown-message", "none"), "group") &&
+		      !strcmp(bgp_model_inherited_string(&n3, "shutdown-message", "none"), "none"));
+	check("number: own, group, neighbor-defaults and default",
+	      bgp_model_inherited_number(&n1, "timers/connect-retry", 30) == 7 &&
+		      bgp_model_inherited_number(&n1, "timers/keepalive", 60) == 20 &&
+		      bgp_model_inherited_number(&n1, "timers/holdtime", 180) == 90 &&
+		      bgp_model_inherited_number(&n3, "timers/keepalive", 60) == 60);
+	check("string: remote-as from the group, a number of its own",
+	      !strcmp(bgp_model_inherited_string(&n2, "remote-as", ""), "external") &&
+		      !strcmp(bgp_model_inherited_string(&n3, "remote-as", ""), "65003"));
+	check("peer-group: only the neighbor's own",
+	      !strcmp(bgp_model_inherited_string(&n1, "peer-group", ""), "G") &&
+		      !bgp_model_inherited_string(&n3, "peer-group", NULL));
+	check("a peer-group resolves from itself and neighbor-defaults",
+	      bgp_model_inherited(&group, "enforce-first-as") == group.own &&
+		      bgp_model_inherited_is(&group, "admin-state", "disable", "enable"));
+
+	/* the units */
+	check("unit local-as: an option without the key takes the layer of the key",
+	      bgp_model_resolve(&n1, "local-as/prepend-on-receive", BGP_MODEL_UNIT_LOCAL_AS,
+				false) == n1.group &&
+		      unit_bool(&n1, "local-as/prepend-on-receive", BGP_MODEL_UNIT_LOCAL_AS, true) &&
+		      unit_bool(&n1, "local-as/dual-as", BGP_MODEL_UNIT_LOCAL_AS, false));
+	check("unit local-as: the key at the neighbor leaves the group's options",
+	      bgp_model_resolve(&n4, "local-as/dual-as", BGP_MODEL_UNIT_LOCAL_AS, false) == n4.own &&
+		      !unit_bool(&n4, "local-as/dual-as", BGP_MODEL_UNIT_LOCAL_AS, false));
+	from = bgp_model_resolve(&n1, "transport/source-interface", BGP_MODEL_UNIT_SOURCE, false);
+	check("unit source: the neighbor's address replaces the group's interface",
+	      from == n1.own && !bgp_model_written(from, "transport/source-interface") &&
+		      bgp_model_written(from, "transport/source-address"));
+	from = bgp_model_resolve(&n2, "transport/source-interface", BGP_MODEL_UNIT_SOURCE, false);
+	check("unit source: the group's interface",
+	      from == n2.group && bgp_model_written(from, "transport/source-interface"));
+	from = bgp_model_resolve(&n1, "ebgp-multihop", BGP_MODEL_UNIT_TTL, false);
+	check("unit ttl: ttl-security-hops of the neighbor replaces the group's multihop",
+	      from == n1.own && !bgp_model_written(from, "ebgp-multihop"));
+	from = bgp_model_resolve(&n2, "ebgp-multihop", BGP_MODEL_UNIT_TTL, false);
+	check("unit ttl: the group's multihop",
+	      from == n2.group && bgp_model_leaf_number(from, "ebgp-multihop", 0) == 5);
+	check("unit: none where no layer writes a key",
+	      !bgp_model_resolve(&n3, "local-as/dual-as", BGP_MODEL_UNIT_LOCAL_AS, false) &&
+		      !bgp_model_resolve(&n3, "ttl-security-hops", BGP_MODEL_UNIT_TTL, false));
+	check("unit: the leaves of each unit",
+	      bgp_model_unit_has(BGP_MODEL_UNIT_LOCAL_AS, "local-as/as-number") &&
+		      bgp_model_unit_has(BGP_MODEL_UNIT_LOCAL_AS, "local-as/dual-as") &&
+		      bgp_model_unit_has(BGP_MODEL_UNIT_SOURCE, "transport/source-address") &&
+		      bgp_model_unit_has(BGP_MODEL_UNIT_TTL, "ttl-security-hops") &&
+		      !bgp_model_unit_has(BGP_MODEL_UNIT_TTL, "remote-as") &&
+		      !bgp_model_unit_has(BGP_MODEL_ALONE, "remote-as"));
+
+	/* a leaf-list */
+	from = bgp_model_resolve(&n1, "discard-attributes", BGP_MODEL_ALONE, false);
+	items_of(from, "discard-attributes", items, sizeof(items));
+	check("leaf-list: the neighbor's list replaces the group's", !strcmp(items, "7"));
+	from = bgp_model_resolve(&n2, "discard-attributes", BGP_MODEL_ALONE, false);
+	items_of(from, "discard-attributes", items, sizeof(items));
+	check("leaf-list: the group's list whole", !strcmp(items, "5 6"));
+	from = bgp_model_resolve(&n3, "discard-attributes", BGP_MODEL_ALONE, false);
+	items_of(from, "discard-attributes", items, sizeof(items));
+	check("leaf-list: none", !from && !items[0]);
+
+	yang_dnode_free(tree);
+}
+
+/*
+ * The rules on values.
+ */
+
+static void value_rule_cases(void)
+{
+	char text[512] = "";
+	char message[300];
+	bool refuses;
+
+	refuses = bgp_model_remote_as_refused("65002", "G", text, sizeof(text));
+	check("rule remote-as: resolved", !refuses);
+	check("rule remote-as: neither the neighbor nor its group",
+	      bgp_model_remote_as_refused(NULL, "G", text, sizeof(text)) &&
+		      !strcmp(text, REMOTE_AS_G));
+	check("rule remote-as: no group",
+	      bgp_model_remote_as_refused(NULL, NULL, text, sizeof(text)) &&
+		      !strcmp(text, REMOTE_AS_NONE));
+
+	memset(message, 'x', 255);
+	message[255] = '\0';
+	check("rule shutdown-message: 255 bytes",
+	      !bgp_shutdown_message_refused(strlen(message), text, sizeof(text)));
+	check("rule shutdown-message: 256 bytes",
+	      bgp_shutdown_message_refused(256, text, sizeof(text)) &&
+		      !strcmp(text, "% Shutdown message size exceeded 255"));
+
+	check("rule families: unicast alone",
+	      !bgp_model_unicast_labeled_refused("ipv4", true, false, text, sizeof(text)));
+	check("rule families: labeled unicast alone",
+	      !bgp_model_unicast_labeled_refused("ipv4", false, true, text, sizeof(text)));
+	check("rule families: both of IPv4",
+	      bgp_model_unicast_labeled_refused("ipv4", true, true, text, sizeof(text)) &&
+		      !strcmp(text, BOTH("ipv4", "IPv4")));
+	check("rule families: both of IPv6",
+	      bgp_model_unicast_labeled_refused("ipv6", true, true, text, sizeof(text)) &&
+		      !strcmp(text, BOTH("ipv6", "IPv6")));
+}
+
+/*
+ * The walk on trees.
+ */
+
+#define NEIGHBOR_REMOTE "{\"address\":\"192.0.2.2\",\"remote-as\":65002"
+
+/* Every basic leaf at a group and at a member of it. */
+#define BASIC_LEAVES                                                                              \
+	"\"admin-state\":\"disable\",\"shutdown-message\":\"maintenance\","                       \
+	"\"enforce-first-as\":true,"                                                              \
+	"\"timers\":{\"keepalive\":10,\"holdtime\":30,\"connect-retry\":5},"                      \
+	"\"capability\":{\"dynamic\":true,\"software-version\":true,"                             \
+	"\"software-version-latest-encoding\":true,\"link-local-next-hop\":true},"                \
+	"\"transport\":{\"passive-mode\":true},"                                                  \
+	"\"address-family\":{"                                                                    \
+	"\"ipv4-unicast\":{\"admin-state\":\"disable\"},"                                         \
+	"\"ipv4-multicast\":{\"admin-state\":\"enable\"},"                                        \
+	"\"ipv4-labeled-unicast\":{\"admin-state\":\"enable\"},"                                  \
+	"\"ipv6-unicast\":{\"admin-state\":\"enable\"},"                                          \
+	"\"ipv6-multicast\":{\"admin-state\":\"enable\"},"                                        \
+	"\"ipv6-labeled-unicast\":{\"admin-state\":\"disable\"},"                                 \
+	"\"ipv4-vpn\":{\"admin-state\":\"enable\"},"                                              \
+	"\"ipv6-vpn\":{\"admin-state\":\"enable\"},"                                              \
+	"\"ipv4-flowspec\":{\"admin-state\":\"enable\"},"                                         \
+	"\"ipv6-flowspec\":{\"admin-state\":\"enable\"},"                                         \
+	"\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}"
+
+/* 128 characters of 2 bytes each in UTF-8. */
+#define E2	 "\xc3\xa9\xc3\xa9"
+#define E8	 E2 E2 E2 E2
+#define E32	 E8 E8 E8 E8
+#define TOO_LONG E32 E32 E32 E32
+
+static void walk_cases(void)
+{
+	accepted("walk: every basic leaf at a group and a member",
+		 BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"," BASIC_LEAVES "}],"
+		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"," BASIC_LEAVES
+		     "}]"));
+	accepted("walk: an empty peer-group of the base instance",
+		 BGP("\"peer-group\":[{\"name\":\"G\"}]"));
+	not_built("walk: a neighbor leaf that is not built",
+		  BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"description\":\"r2\"}]"),
+		  "/frr-bgp:bgp/neighbor[address='192.0.2.2']/description");
+	not_built("walk: a peer-group leaf that is not built",
+		  BGP("\"peer-group\":[{\"name\":\"G\",\"tcp-md5-password\":\"secret\"}]"),
+		  "/frr-bgp:bgp/peer-group[name='G']/tcp-md5-password");
+	not_built("walk: a family leaf that is not built",
+		  BGP("\"neighbor\":[" NEIGHBOR_REMOTE
+		      ",\"address-family\":{\"ipv4-unicast\":{\"weight\":10}}}]"),
+		  "/frr-bgp:bgp/neighbor[address='192.0.2.2']/address-family/ipv4-unicast/weight");
+	not_built("walk: a family admin-state neighbor-defaults has not",
+		  BGP("\"neighbor\":[" NEIGHBOR_REMOTE
+		      ",\"address-family\":{\"link-state\":{\"admin-state\":\"enable\"}}}]"),
+		  "/address-family/link-state/admin-state");
+	not_built("walk: a leaf-list of the session leaves is not built",
+		  BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"discard-attributes\":[5]}]"),
+		  "/frr-bgp:bgp/neighbor[address='192.0.2.2']/discard-attributes");
+	not_built("walk: an interface neighbor",
+		  BGP("\"interface-neighbor\":[{\"interface\":\"eth0\","
+		      "\"remote-as\":\"external\"}]"),
+		  "/frr-bgp:bgp/interface-neighbor[interface='eth0']/remote-as");
+	not_built("walk: a range of dynamic neighbors",
+		  BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"}],"
+		      "\"dynamic-neighbors\":{\"range\":[{\"prefix\":\"192.0.2.0/24\","
+		      "\"peer-group\":\"G\"}]}"),
+		  "/frr-bgp:bgp/dynamic-neighbors/range[prefix='192.0.2.0/24']/peer-group");
+	not_built("walk: a neighbor of a view",
+		  BGP("\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010,"
+		      "\"neighbor\":[" NEIGHBOR_REMOTE "}]}]"),
+		  "view v1: /frr-bgp:bgp/view[name='v1']/neighbor[address='192.0.2.2']/remote-as");
+	not_built("walk: a peer-group of a view with its name only",
+		  BGP("\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010,"
+		      "\"peer-group\":[{\"name\":\"G\"}]}]"),
+		  "view v1: /frr-bgp:bgp/view[name='v1']/peer-group[name='G']");
+	not_built("walk: a neighbor of the BGP of a tenant",
+		  "{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\",\"frr-bgp:bgp\":{"
+		  "\"neighbor\":[" NEIGHBOR_REMOTE "}]}}]}}",
+		  "/frr-services:services/l3vpn[name='t1']/frr-bgp:bgp"
+		  "/neighbor[address='192.0.2.2']/remote-as");
+
+	refused("walk: remote-as from neither the neighbor nor its peer-group",
+		BGP("\"peer-group\":[{\"name\":\"G\"}],"
+		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
+		"neighbor 192.0.2.2: " REMOTE_AS_G);
+	accepted("walk: remote-as from the peer-group",
+		 BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"internal\"}],"
+		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"));
+	refused("walk: a shutdown message of 256 bytes from the peer-group",
+		BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"internal\","
+		    "\"shutdown-message\":\"" TOO_LONG "\"}],"
+		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
+		"neighbor 192.0.2.2: % Shutdown message size exceeded 255");
+	refused("walk: a shutdown message of 256 bytes of the neighbor",
+		BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"shutdown-message\":\"" TOO_LONG "\"}]"),
+		"neighbor 192.0.2.2: % Shutdown message size exceeded 255");
+	accepted("walk: the same message at a peer-group without members",
+		 BGP("\"peer-group\":[{\"name\":\"G\",\"shutdown-message\":\"" TOO_LONG "\"}]"));
+	refused("walk: labeled unicast of the group beside unicast of neighbor-defaults",
+		BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"internal\","
+		    "\"address-family\":{\"ipv4-labeled-unicast\":{\"admin-state\":\"enable\"}}}],"
+		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
+		"neighbor 192.0.2.2: " BOTH("ipv4", "IPv4"));
+	accepted("walk: labeled unicast where neighbor-defaults disables unicast",
+		 BGP("\"neighbor-defaults\":{\"address-family\":{\"ipv4-unicast\":"
+		     "{\"admin-state\":\"disable\"}}},"
+		     "\"neighbor\":[" NEIGHBOR_REMOTE
+		     ",\"address-family\":{\"ipv4-labeled-unicast\":"
+		     "{\"admin-state\":\"enable\"}}}]"));
+	refused("walk: both of IPv6 at the neighbor",
+		BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{"
+		    "\"ipv6-unicast\":{\"admin-state\":\"enable\"},"
+		    "\"ipv6-labeled-unicast\":{\"admin-state\":\"enable\"}}}]"),
+		"neighbor 192.0.2.2: " BOTH("ipv6", "IPv6"));
+}
+
+/*
+ * The leaf table against the schema.
+ */
+
+static const struct lysc_node *schema_at(const struct lysc_node *from, const char *path)
+{
+	uint32_t quiet = 0;
+	const struct lysc_node *found;
+
+	/* a path the schema lacks is an answer here, not an error to log */
+	ly_temp_log_options(&quiet);
+	found = lys_find_path(from ? NULL : ly_native_ctx, from, path, 0);
+	ly_temp_log_options(NULL);
+	return found;
+}
+
+/* The data path of node below list, without choice and case: "transport/source-address". */
+static void schema_path(const struct lysc_node *list, const struct lysc_node *node, char *path,
+			size_t size)
+{
+	char below[XPATH_MAXLEN];
+
+	path[0] = '\0';
+	for (; node && node != list; node = node->parent) {
+		if (CHECK_FLAG(node->nodetype, LYS_CHOICE | LYS_CASE))
+			continue;
+		strlcpy(below, path, sizeof(below));
+		snprintfrr(path, size, "%s%s%s", node->name, below[0] ? "/" : "", below);
+	}
+}
+
+static bool is_leaf(const struct lysc_node *node)
+{
+	return node && CHECK_FLAG(node->nodetype, LYS_LEAF | LYS_LEAFLIST);
+}
+
+static void table_cases(void)
+{
+	const struct lysc_node *neighbor = schema_at(NULL, "/frr-bgp:bgp/neighbor");
+	const struct lysc_node *group = schema_at(NULL, "/frr-bgp:bgp/peer-group");
+	const struct lysc_node *defaults = schema_at(NULL, "/frr-bgp:bgp/neighbor-defaults");
+	const struct bgp_model_neighbor_leaf *row;
+	bool of_neighbor = true, of_group = true, of_defaults = true, of_unit = true;
+	bool units_known = true, named_plain;
+	static const char *const unit_leaves[] = {
+		"local-as/as-number",
+		"local-as/prepend-on-receive",
+		"local-as/prepend-instance-as-on-send",
+		"local-as/dual-as",
+		"transport/source-address",
+		"transport/source-interface",
+		"ebgp-multihop",
+		"ttl-security-hops",
+	};
+	size_t i;
+
+	assert(neighbor && group && defaults);
+	for (i = 0; i < bgp_model_neighbor_leaves_count; i++) {
+		row = &bgp_model_neighbor_leaves[i];
+		if (!is_leaf(schema_at(neighbor, row->path))) {
+			printf("no leaf of neighbor: %s\n", row->path);
+			of_neighbor = false;
+		}
+		if (is_leaf(schema_at(group, row->path)) == row->member_only) {
+			printf("member_only wrong: %s\n", row->path);
+			of_group = false;
+		}
+		if (is_leaf(schema_at(defaults, row->path)) != row->defaults) {
+			printf("defaults wrong: %s\n", row->path);
+			of_defaults = false;
+		}
+		if (row->unit != BGP_MODEL_ALONE && !bgp_model_unit_has(row->unit, row->path)) {
+			printf("not of its unit: %s\n", row->path);
+			of_unit = false;
+		}
+		if (bgp_model_neighbor_leaf(row->path) != row) {
+			printf("two rows: %s\n", row->path);
+			of_neighbor = false;
+		}
+		named_plain = !strcmp(bgp_model_owner_name(row->owner), "plain");
+		if (named_plain != (row->owner == BGP_MODEL_PLAIN)) {
+			printf("owner name: %s\n", row->path);
+			of_neighbor = false;
+		}
+	}
+	for (i = 0; i < array_size(unit_leaves); i++)
+		if (!is_leaf(schema_at(neighbor, unit_leaves[i])) ||
+		    (!bgp_model_unit_has(BGP_MODEL_UNIT_LOCAL_AS, unit_leaves[i]) &&
+		     !bgp_model_unit_has(BGP_MODEL_UNIT_SOURCE, unit_leaves[i]) &&
+		     !bgp_model_unit_has(BGP_MODEL_UNIT_TTL, unit_leaves[i]))) {
+			printf("unit leaf: %s\n", unit_leaves[i]);
+			units_known = false;
+		}
+	check("table: every row is one leaf of neighbor, with its owner's name", of_neighbor);
+	check("table: every row is a leaf of peer-group, but a member's peer-group", of_group);
+	check("table: neighbor-defaults has a row's leaf exactly where the row says", of_defaults);
+	check("table: a row of a unit is a leaf of the unit", of_unit);
+	check("table: the leaves of the units are leaves of neighbor", units_known);
+}
+
+/* The names of an enumeration in type, also in a union and behind a leafref. */
+static void enum_names(const struct lysc_type *type, const char **names, size_t *count, size_t max)
+{
+	const struct lysc_type_enum *named;
+	const struct lysc_type_union *one_of;
+	unsigned int at;
+
+	if (type->basetype == LY_TYPE_ENUM) {
+		named = (const struct lysc_type_enum *)type;
+		for (at = 0; at < LYA_COUNT(named->enums) && *count < max; at++)
+			names[(*count)++] = named->enums[at].name;
+	} else if (type->basetype == LY_TYPE_UNION) {
+		one_of = (const struct lysc_type_union *)type;
+		for (at = 0; at < LYA_COUNT(one_of->types); at++)
+			enum_names(one_of->types[at], names, count, max);
+	} else if (type->basetype == LY_TYPE_LEAFREF) {
+		enum_names(((const struct lysc_type_leafref *)type)->realtype, names, count, max);
+	}
+}
+
+/*
+ * Values that the types below neighbor take, tried in turn: the lowest
+ * ends of their ranges (holdtime 0 | 3.., detect-multiplier 2..,
+ * BFD intervals 50..), a bool, a string, addresses and a prefix.
+ */
+static const char *const guesses[] = {
+	"1", "0", "2", "3", "50", "true", "x", "192.0.2.9", "2001:db8::9", "192.0.2.0/24",
+};
+
+/*
+ * A tree of the base instance with entry (a neighbor with remote-as or the
+ * peer-group G) and the leaf of path below it, with implicit defaults:
+ * NULL where none of the values tried is one the leaf takes.
+ */
+static struct lyd_node *tree_with(const char *entry, const struct lysc_node *leaf, const char *path)
+{
+	const struct lysc_type *type = CHECK_FLAG(leaf->nodetype, LYS_LEAF)
+					       ? ((const struct lysc_node_leaf *)leaf)->type
+					       : ((const struct lysc_node_leaflist *)leaf)->type;
+	const char *values[32];
+	char xpath[XPATH_MAXLEN];
+	struct lyd_node *tree;
+	size_t count = 0, i;
+	uint32_t quiet = 0;
+	LY_ERR err;
+
+	enum_names(type, values, &count, array_size(values) - array_size(guesses));
+	for (i = 0; i < array_size(guesses); i++)
+		values[count++] = guesses[i];
+	snprintfrr(xpath, sizeof(xpath), "%s/%s", entry, path);
+	for (i = 0; i < count; i++) {
+		tree = NULL;
+		lyd_new_path(NULL, ly_native_ctx, "/frr-bgp:bgp/autonomous-system", "65001", 0,
+			     &tree);
+		if (strstr(entry, "/neighbor["))
+			lyd_new_path(tree, ly_native_ctx, NEIGHBOR("192.0.2.2") "/remote-as",
+				     "65002", 0, NULL);
+		/* a value the leaf does not take is the next one to try; remote-as is there */
+		ly_temp_log_options(&quiet);
+		err = lyd_new_path(tree, ly_native_ctx, xpath, values[i], LYD_NEW_PATH_UPDATE,
+				   NULL);
+		ly_temp_log_options(NULL);
+		if (err == LY_SUCCESS) {
+			lyd_new_implicit_all(&tree, ly_native_ctx, LYD_IMPLICIT_NO_STATE, NULL);
+			return tree;
+		}
+		lyd_free_all(tree);
+	}
+	return NULL;
+}
+
+/*
+ * Every leaf below list (neighbor or peer-group of the base instance): a
+ * tree that writes it alone is refused as not built where the table lacks
+ * it, by its path, and is not where the table has it.
+ */
+static void schema_cases(const char *name, const char *list_path, const char *entry)
+{
+	const struct lysc_node *list = schema_at(NULL, list_path);
+	const struct lysc_node *node;
+	struct nb_config *config;
+	struct lyd_node *tree;
+	char path[XPATH_MAXLEN], errmsg[1024];
+	bool ok = true, built, is_refused;
+	size_t leaves = 0;
+
+	assert(list);
+	LYSC_TREE_DFS_BEGIN(list, node)
+	{
+		if (is_leaf(node) && !lysc_is_key(node)) {
+			leaves++;
+			schema_path(list, node, path, sizeof(path));
+			built = bgp_model_neighbor_leaf(path) != NULL;
+			tree = tree_with(entry, node, path);
+			if (!tree) {
+				printf("no value for %s\n", path);
+				ok = false;
+			} else {
+				config = nb_config_new(tree);
+				errmsg[0] = '\0';
+				bgp_model_instance_rules(config, NULL, errmsg, sizeof(errmsg));
+				nb_config_free(config);
+				is_refused = strstr(errmsg, NOT_BUILT) && strstr(errmsg, path);
+				if (is_refused == built) {
+					printf("%s: %s, the rules said '%s'\n", path,
+					       built ? "built" : "not built", errmsg);
+					ok = false;
+				}
+			}
+		}
+		LYSC_TREE_DFS_END(list, node);
+	}
+	printf("%zu leaves below %s\n", leaves, list_path);
+	check(name, ok && leaves > bgp_model_neighbor_leaves_count);
+}
+
+int main(int argc, char **argv)
+{
+	master = event_master_create(NULL);
+	cmd_init(1);
+	cmd_hostname_set("test");
+	vty_init(master, false);
+	lib_cmd_init();
+	debug_init();
+	nb_init(master, modules, array_size(modules), false);
+
+	resolver_cases();
+	value_rule_cases();
+	walk_cases();
+	table_cases();
+	schema_cases("schema: every leaf below neighbor is built or refused by its path",
+		     "/frr-bgp:bgp/neighbor", NEIGHBOR("192.0.2.2"));
+	schema_cases("schema: every leaf below peer-group is built or refused by its path",
+		     "/frr-bgp:bgp/peer-group", "/frr-bgp:bgp/peer-group[name='G']");
+
+	printf("end.\n");
+
+	cmd_terminate();
+	vty_terminate();
+	nb_terminate();
+	yang_terminate();
+	event_master_free(master);
+	return failed;
+}
