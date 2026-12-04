@@ -133,6 +133,11 @@ ONOFF = [
     ),
     ("fast-external-failover", False, "no bgp fast-external-failover"),
     ("graceful-restart/send-end-of-rib", False, "bgp graceful-restart disable-eor"),
+    (
+        "graceful-restart/preserve-forwarding-state",
+        True,
+        "bgp graceful-restart preserve-fw-state",
+    ),
     ("use-underlay-next-hop-weight", True, "use-underlays-nexthop-weight"),
     ("fast-convergence", True, "bgp fast-convergence"),
     ("accept-martian-next-hop", True, "bgp allow-martian-nexthop"),
@@ -213,6 +218,23 @@ NUMBERS = [
     ("minimum-holdtime", 9, "bgp minimum-holdtime 9"),
     ("packets-per-read", 7, "read-quanta 7"),
     ("default-originate/evaluation-interval", 21, "bgp default-originate timer 21"),
+    ("graceful-restart/restart-time", 77, "bgp graceful-restart restart-time 77"),
+    (
+        "graceful-restart/stale-path-time",
+        78,
+        "bgp graceful-restart stalepath-time 78",
+    ),
+    (
+        "graceful-restart/select-defer-time",
+        79,
+        "bgp graceful-restart select-defer-time 79",
+    ),
+    ("graceful-restart/rib-stale-time", 80, "bgp graceful-restart rib-stale-time 80"),
+    (
+        "graceful-restart/long-lived-stale-time",
+        81,
+        "bgp long-lived-graceful-restart stale-time 81",
+    ),
 ]
 
 

@@ -196,6 +196,10 @@ static const struct bgp_model_onoff bgp_model_onoffs[] = {
 	  .dflt = true, .flag = BGP_FLAG_GR_DISABLE_EOR, .inverted = true,
 	  .set = bgp_instance_gr_disable_eor_set,
 	  .unset = bgp_instance_gr_disable_eor_unset },
+	{ .path = "graceful-restart/preserve-forwarding-state",
+	  .dflt = false, .flag = BGP_FLAG_GR_PRESERVE_FWD,
+	  .set = bgp_instance_gr_preserve_fw_set,
+	  .unset = bgp_instance_gr_preserve_fw_unset },
 	{ .path = "use-underlay-next-hop-weight",
 	  .dflt = false, .flag = BGP_FLAG_USE_RECURSIVE_WEIGHT,
 	  .set = bgp_instance_use_underlays_nexthop_weight_set,
@@ -354,8 +358,54 @@ static enum bgp_cfg_result set_minimum_holdtime(struct bgp *bgp, uint32_t value)
 	return bgp_instance_minimum_holdtime_set(bgp, value);
 }
 
+static uint32_t get_gr_restart_time(const struct bgp *bgp)
+{
+	return bgp->restart_time;
+}
+
+static uint32_t get_gr_stalepath_time(const struct bgp *bgp)
+{
+	return bgp->stalepath_time;
+}
+
+static uint32_t get_gr_select_defer_time(const struct bgp *bgp)
+{
+	return bgp->select_defer_time;
+}
+
+static uint32_t get_gr_rib_stale_time(const struct bgp *bgp)
+{
+	return bgp->rib_stale_time;
+}
+
+static uint32_t get_llgr_stale_time(const struct bgp *bgp)
+{
+	return bgp->llgr_stale_time;
+}
+
 /* clang-format off */
 static const struct bgp_model_number bgp_model_numbers[] = {
+	{ .path = "graceful-restart/restart-time",
+	  .dflt = BGP_DEFAULT_RESTART_TIME, .get = get_gr_restart_time,
+	  .set = bgp_instance_gr_restart_time_set,
+	  .unset = bgp_instance_gr_restart_time_unset },
+	{ .path = "graceful-restart/stale-path-time",
+	  .dflt = BGP_DEFAULT_STALEPATH_TIME, .get = get_gr_stalepath_time,
+	  .set = bgp_instance_gr_stalepath_time_set,
+	  .unset = bgp_instance_gr_stalepath_time_unset },
+	{ .path = "graceful-restart/select-defer-time",
+	  .dflt = BGP_DEFAULT_SELECT_DEFERRAL_TIME, .get = get_gr_select_defer_time,
+	  .set = bgp_instance_gr_select_defer_time_set,
+	  .unset = bgp_instance_gr_select_defer_time_unset },
+	{ .path = "graceful-restart/rib-stale-time",
+	  .dflt = BGP_DEFAULT_RIB_STALE_TIME, .get = get_gr_rib_stale_time,
+	  .set = bgp_instance_gr_rib_stale_time_set,
+	  .unset = bgp_instance_gr_rib_stale_time_unset },
+	/* not written: no long-lived graceful restart, which the instance holds as 0 */
+	{ .path = "graceful-restart/long-lived-stale-time",
+	  .dflt = BGP_DEFAULT_LLGR_STALE_TIME, .get = get_llgr_stale_time,
+	  .set = bgp_instance_llgr_stale_time_set,
+	  .unset = bgp_instance_llgr_stale_time_unset },
 	{ .path = "conditional-advertisement-interval",
 	  .dflt = DEFAULT_CONDITIONAL_ROUTES_POLL_TIME, .get = get_condadv_period,
 	  .set = bgp_instance_condadv_timer_set,
