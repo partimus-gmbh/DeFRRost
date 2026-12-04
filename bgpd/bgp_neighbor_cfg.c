@@ -593,6 +593,84 @@ enum bgp_cfg_result bgp_neighbor_ttl_security_unset(struct peer *peer, struct bg
 	return BGP_CFG_OK;
 }
 
+enum bgp_cfg_result bgp_neighbor_local_as_set_rule(as_t as, as_t bgp_as, struct bgp_cfg_out *out)
+{
+	if (as == bgp_as)
+		return bgp_neighbor_refused(BGP_ERR_CANNOT_HAVE_LOCAL_AS_SAME_AS, out);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_local_as_set_check(struct peer *peer, as_t as,
+						    struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_local_as_set_rule(as, peer->bgp->as, out);
+}
+
+/*
+ * Upstream FRR: bgp_vty.c (neighbor_local_as, neighbor_local_as_no_prepend,
+ * neighbor_local_as_no_prepend_replace_as).
+ */
+enum bgp_cfg_result bgp_neighbor_local_as_set(struct peer *peer, as_t as, bool no_prepend,
+					      bool replace_as, bool dual_as, const char *as_str,
+					      struct bgp_cfg_out *out)
+{
+	int ret = peer_local_as_set(peer, as, no_prepend, replace_as, dual_as, as_str);
+
+	return bgp_neighbor_refused(ret, out);
+}
+
+/* The body of upstream FRR's no_neighbor_local_as (bgp_vty.c): its callee answers 0. */
+enum bgp_cfg_result bgp_neighbor_local_as_unset(struct peer *peer)
+{
+	peer_local_as_unset(peer);
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's neighbor_description (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_description_set(struct peer *peer, const char *desc)
+{
+	peer_description_set(peer, desc);
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's no_neighbor_description (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_description_unset(struct peer *peer)
+{
+	peer_description_unset(peer);
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's neighbor_solo (bgp_vty.c): its callee answers 0. */
+enum bgp_cfg_result bgp_neighbor_solo_set(struct peer *peer)
+{
+	update_group_adjust_soloness(peer, 1);
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's no_neighbor_solo (bgp_vty.c): its callee answers 0. */
+enum bgp_cfg_result bgp_neighbor_solo_unset(struct peer *peer)
+{
+	update_group_adjust_soloness(peer, 0);
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's neighbor_oad (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_oad_set(struct peer *peer)
+{
+	/* kept: the cached sort, and nothing for another sort */
+	if (peer->sort == BGP_PEER_EBGP)
+		peer->sub_sort = BGP_PEER_EBGP_OAD;
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's neighbor_oad (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_oad_unset(struct peer *peer)
+{
+	peer->sub_sort = 0;
+	return BGP_CFG_OK;
+}
+
 /* Making, removing and listening. */
 
 enum bgp_cfg_result bgp_neighbor_self_rule(bool self, struct bgp_cfg_out *out)

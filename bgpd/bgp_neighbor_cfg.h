@@ -464,6 +464,102 @@ extern enum bgp_cfg_result bgp_neighbor_ttl_security_set(struct peer *peer, int 
 extern enum bgp_cfg_result bgp_neighbor_ttl_security_unset(struct peer *peer,
 							   struct bgp_cfg_out *out);
 
+/*
+ * The identity of a neighbor or of a peer-group: its local AS, its
+ * description, solo and EBGP-OAD. A check and a setter take the live peer
+ * that the caller looked up (the group's conf for a group).
+ */
+
+/*
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> local-as ASNUM
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> local-as ASNUM no-prepend
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> local-as ASNUM no-prepend replace-as [dual-as$dual_as]
+ */
+/*
+ * Rule: the local AS of a neighbor is not the AS of its instance
+ * (bgp_as): the text of BGP_ERR_CANNOT_HAVE_LOCAL_AS_SAME_AS. Only the AS
+ * of the instance is compared, not a confederation identifier.
+ */
+extern enum bgp_cfg_result bgp_neighbor_local_as_set_rule(as_t as, as_t bgp_as,
+							  struct bgp_cfg_out *out);
+/* The rule with the AS of the instance of peer. */
+extern enum bgp_cfg_result bgp_neighbor_local_as_set_check(struct peer *peer, as_t as,
+							   struct bgp_cfg_out *out);
+/*
+ * peer_local_as_set() with the local AS as, the three options as given
+ * (each false when the command does not name it) and as_str, the spelling
+ * the configuration prints. Its one refusal (the AS of the instance) comes
+ * before its first write of the configuration and is the rule's: behind
+ * the check no input reaches it. Before that refusal it computes whether
+ * the peer is multihop (PEER_IS_MULTIHOP()), which can write the cached
+ * sort of the peer and of the members of a group (peer_sort()). Kept:
+ * the same AS in the same options and the same spelling does nothing, the
+ * same AS in another spelling is set again; a member of a group whose
+ * local AS it only inherits takes the new AS without the mark of its own
+ * setting (PEER_FLAG_LOCAL_AS is not set again, so the configuration of
+ * the member does not print it); a neighbor that has a local AS already
+ * gets the new one without a session reset of its own (peer_ttl_apply()
+ * resets only when the TTL or multihop changed).
+ */
+extern enum bgp_cfg_result bgp_neighbor_local_as_set(struct peer *peer, as_t as, bool no_prepend,
+						     bool replace_as, bool dual_as,
+						     const char *as_str, struct bgp_cfg_out *out);
+/*
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> local-as [ASNUM [no-prepend [replace-as] [dual-as]]]
+ */
+/*
+ * peer_local_as_unset(), whatever AS and options the command gives. It has
+ * no refusal. Kept: a member of a group takes the flags and the AS of the
+ * group but keeps its own spelling (change_local_as_pretty), and a member
+ * whose local AS is the group's only gets its session reset all the same
+ * (peer_notify_config_change() or the BGP_Stop event).
+ */
+extern enum bgp_cfg_result bgp_neighbor_local_as_unset(struct peer *peer);
+
+/*
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> description LINE...
+ */
+/*
+ * peer_description_set() with desc, the words of the command joined by
+ * single spaces. Kept: no limit of length ("Up to 80 characters" is the
+ * help text only), and a group's description stays on the group's conf
+ * (its members neither take it nor print it).
+ */
+extern enum bgp_cfg_result bgp_neighbor_description_set(struct peer *peer, const char *desc);
+/*
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> description
+ * and its alias, whose text is not looked at:
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> description LINE...
+ */
+/* peer_description_unset(). */
+extern enum bgp_cfg_result bgp_neighbor_description_unset(struct peer *peer);
+
+/*
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> solo
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> solo
+ */
+/*
+ * update_group_adjust_soloness() with set true and false, which answers 0
+ * on every path: no refusal. Kept: on a neighbor it writes the flag
+ * without its mark of override (peer_lonesoul_or_not()), so the
+ * configuration of a member of a group does not print the solo of its
+ * own; on a group it calls peer_flag_set() or peer_flag_unset() of the
+ * conf without reading their answer and then writes the flag of every
+ * member, also of one that set its own.
+ */
+extern enum bgp_cfg_result bgp_neighbor_solo_set(struct peer *peer);
+extern enum bgp_cfg_result bgp_neighbor_solo_unset(struct peer *peer);
+
+/* CLI: [no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor oad */
+/*
+ * The sub-sort of the peer: BGP_PEER_EBGP_OAD when the sort that the peer
+ * has cached (peer->sort, not peer_sort()) is BGP_PEER_EBGP, else nothing.
+ * The removal writes 0 whatever the sort. No refusal, no session reset.
+ * Kept: a peer of another sort answers OK and keeps what it has, and a
+ * group's sub-sort is not given to its members.
+ */
+extern enum bgp_cfg_result bgp_neighbor_oad_set(struct peer *peer);
+extern enum bgp_cfg_result bgp_neighbor_oad_unset(struct peer *peer);
 
 /* Making, removing and listening. */
 

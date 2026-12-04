@@ -18,6 +18,11 @@
  * input that the command line cannot give. Each peer is a zeroed structure
  * with the fields the callee reads set by hand. Compared: the result, the
  * text, every byte of the peer (and of the group and its conf).
+ *
+ * local-as refuses the AS of the instance before its first write of the
+ * configuration, but after PEER_IS_MULTIHOP(), which computes the sort of
+ * the peer and caches it (peer_sort()): the external peer of the two
+ * local-as cases has the sort cached or another one.
  */
 
 #include <zebra.h>
@@ -29,6 +34,7 @@
 
 #define TTLHACK "% ebgp-multihop and ttl-security cannot be configured together\n"
 #define INVALID "% Invalid value\n"
+#define SAME_AS "% Cannot have local-as same as BGP AS number\n"
 
 static struct peer peer;
 static struct peer peer_due;
@@ -88,6 +94,28 @@ static void transport_ttl_security_removal(void)
 	stored_end();
 }
 
+/*
+ * The setter of local-as given the AS of the instance (65001), behind the
+ * check of the classic CLI, for an external peer (AS 65002, local AS
+ * 65001) whose cached sort is cached_sort: the cached sort is written
+ * (kept), nothing else.
+ */
+static void transport_local_as_refused(const char *name, enum bgp_peer_sort cached_sort)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct peer *p = transport_peer(name);
+
+	p->bgp->as = 65001;
+	p->as_type = AS_SPECIFIED;
+	p->as = 65002;
+	p->local_as = 65001;
+	p->sort = cached_sort;
+	transport_due_as_now();
+	peer_due.sort = BGP_PEER_EBGP;
+	transport_end(bgp_neighbor_local_as_set(p, 65001, true, true, true, "65001", &out),
+		      BGP_CFG_REFUSED, &out, SAME_AS);
+}
+
 void cfg_stored_cases_neighbor_transport(void)
 {
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
@@ -123,4 +151,8 @@ void cfg_stored_cases_neighbor_transport(void)
 	transport_due_as_now();
 	transport_end(bgp_neighbor_advertise_interval_set(p, 601, &out), BGP_CFG_REFUSED, &out,
 		      INVALID);
+
+	transport_local_as_refused("neighbor transport, local-as refused by bgpd.c", BGP_PEER_EBGP);
+	transport_local_as_refused("neighbor transport, local-as refused by bgpd.c writes the cached sort",
+				   BGP_PEER_UNSPECIFIED);
 }

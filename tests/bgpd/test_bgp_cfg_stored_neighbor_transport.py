@@ -19,5 +19,7 @@ for case in [
     "neighbor transport, ttl-security refused by bgpd.c",
     "neighbor transport, timers connect refused by bgpd.c",
     "neighbor transport, advertisement-interval refused by bgpd.c",
+    "neighbor transport, local-as refused by bgpd.c",
+    "neighbor transport, local-as refused by bgpd.c writes the cached sort",
 ]:
     TestBgpCfgStoredNeighborTransport.okfail(case)

@@ -4965,8 +4965,9 @@ DEFUN (neighbor_local_as,
 {
 	int idx_peer = 1;
 	int idx_number = 3;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
-	int ret;
 	as_t as = 0;
 
 	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
@@ -4979,8 +4980,12 @@ DEFUN (neighbor_local_as,
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	ret = peer_local_as_set(peer, as, 0, 0, 0, argv[idx_number]->arg);
-	return bgp_vty_return(vty, ret);
+	ret = bgp_neighbor_local_as_set_check(peer, as, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_neighbor_local_as_set(peer, as, false, false, false,
+						argv[idx_number]->arg, &out);
+
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFUN (neighbor_local_as_no_prepend,
@@ -4994,8 +4999,9 @@ DEFUN (neighbor_local_as_no_prepend,
 {
 	int idx_peer = 1;
 	int idx_number = 3;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
-	int ret;
 	as_t as = 0;
 
 	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
@@ -5008,8 +5014,12 @@ DEFUN (neighbor_local_as_no_prepend,
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	ret = peer_local_as_set(peer, as, 1, 0, 0, argv[idx_number]->arg);
-	return bgp_vty_return(vty, ret);
+	ret = bgp_neighbor_local_as_set_check(peer, as, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_neighbor_local_as_set(peer, as, true, false, false,
+						argv[idx_number]->arg, &out);
+
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFPY (neighbor_local_as_no_prepend_replace_as,
@@ -5025,8 +5035,9 @@ DEFPY (neighbor_local_as_no_prepend_replace_as,
 {
 	int idx_peer = 1;
 	int idx_number = 3;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
-	int ret;
 	as_t as = 0;
 
 	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
@@ -5039,8 +5050,12 @@ DEFPY (neighbor_local_as_no_prepend_replace_as,
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	ret = peer_local_as_set(peer, as, 1, 1, dual_as, argv[idx_number]->arg);
-	return bgp_vty_return(vty, ret);
+	ret = bgp_neighbor_local_as_set_check(peer, as, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_neighbor_local_as_set(peer, as, true, true, dual_as != NULL,
+						argv[idx_number]->arg, &out);
+
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFUN (no_neighbor_local_as,
@@ -5057,14 +5072,12 @@ DEFUN (no_neighbor_local_as,
 {
 	int idx_peer = 2;
 	struct peer *peer;
-	int ret;
 
 	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	ret = peer_local_as_unset(peer);
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, bgp_neighbor_local_as_unset(peer), NULL);
 }
 
 
@@ -5077,14 +5090,12 @@ DEFUN (neighbor_solo,
 {
 	int idx_peer = 1;
 	struct peer *peer;
-	int ret;
 
 	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	ret = update_group_adjust_soloness(peer, 1);
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, bgp_neighbor_solo_set(peer), NULL);
 }
 
 DEFUN (no_neighbor_solo,
@@ -5097,14 +5108,12 @@ DEFUN (no_neighbor_solo,
 {
 	int idx_peer = 2;
 	struct peer *peer;
-	int ret;
 
 	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	ret = update_group_adjust_soloness(peer, 0);
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, bgp_neighbor_solo_unset(peer), NULL);
 }
 
 DEFUN (neighbor_password,
@@ -6844,11 +6853,9 @@ DEFPY (neighbor_oad,
 		return CMD_WARNING_CONFIG_FAILED;
 
 	if (no)
-		peer->sub_sort = 0;
-	else if (peer->sort == BGP_PEER_EBGP)
-		peer->sub_sort = BGP_PEER_EBGP_OAD;
+		return bgp_cfg_vty_result(vty, bgp_neighbor_oad_unset(peer), NULL);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_neighbor_oad_set(peer), NULL);
 }
 
 /* disable-connected-check */
@@ -7008,6 +7015,7 @@ DEFUN (neighbor_description,
 {
 	int idx_peer = 1;
 	int idx_line = 3;
+	enum bgp_cfg_result ret;
 	struct peer *peer;
 	char *str;
 
@@ -7017,11 +7025,11 @@ DEFUN (neighbor_description,
 
 	str = argv_concat(argv, argc, idx_line);
 
-	peer_description_set(peer, str);
+	ret = bgp_neighbor_description_set(peer, str);
 
 	XFREE(MTYPE_TMP, str);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 DEFUN (no_neighbor_description,
@@ -7039,9 +7047,7 @@ DEFUN (no_neighbor_description,
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	peer_description_unset(peer);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_neighbor_description_unset(peer), NULL);
 }
 
 ALIAS(no_neighbor_description, no_neighbor_description_comment_cmd,
