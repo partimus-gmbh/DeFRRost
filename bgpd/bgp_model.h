@@ -32,5 +32,18 @@ extern void bgp_model_init(struct event_loop *master);
 extern void bgp_model_terminate(void);
 
 extern const struct frr_yang_module_info frr_bgp_info;
+/* The match lists and aliases of BGP (frr-bgp-policy), bgpd/bgp_model_policy.c. */
+extern const struct frr_yang_module_info frr_bgp_policy_info;
+
+struct bgp_cfg_out;
+
+/* The texts of out as one line in buf, and out is ended. */
+extern void bgp_model_out_line(struct bgp_cfg_out *out, char *buf, size_t len);
+
+/*
+ * Whether a tree (NULL: none) writes the leaf of named values at path with
+ * the value name. A name the model does not have stops bgpd.
+ */
+extern bool bgp_model_value_is(const struct lyd_node *inst, const char *path, const char *name);
 
 #endif /* _FRR_BGP_MODEL_H */

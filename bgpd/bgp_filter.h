@@ -56,10 +56,20 @@ extern void as_list_add_hook(void (*func)(char *));
 extern void as_list_delete_hook(void (*func)(const char *));
 extern bool config_bgp_aspath_validate(const char *regstr);
 
+/* The AS path lists as the text of the classic commands, and how many lines. */
+struct vty;
+extern int bgp_as_path_lists_text(struct vty *vty);
+
 /*
  * The configuration of AS path lists without a vty. The texts are the ones
  * the classic commands print, and a refusal changes nothing.
  */
+/*
+ * What the set below refuses of an expression, with its texts and in its
+ * order. A check: it changes nothing.
+ */
+extern enum bgp_cfg_result bgp_as_path_regex_check(const char *regstr, struct bgp_cfg_out *out);
+
 /* CLI: bgp as-path access-list AS_PATH_FILTER_NAME [seq (0-4294967295)] <deny|permit> LINE... */
 /*
  * regstr: the regular expression, the words of the command joined by one

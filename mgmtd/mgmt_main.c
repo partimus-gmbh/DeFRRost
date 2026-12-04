@@ -206,6 +206,12 @@ static const struct frr_yang_module_info frr_bgp_cli_info = {
 	.nodes = { { .xpath = NULL } },
 };
 
+static const struct frr_yang_module_info frr_bgp_policy_cli_info = {
+	.name = "frr-bgp-policy",
+	.ignore_cfg_cbs = true,
+	.nodes = { { .xpath = NULL } },
+};
+
 static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	&frr_backend_info,
 	&frr_cli_info,
@@ -228,6 +234,7 @@ static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	&frr_zebra_cli_info,
 	&frr_services_cli_info,
 	&frr_bgp_cli_info,
+	&frr_bgp_policy_cli_info,
 	&zebra_route_map_info,
 	&ietf_key_chain_cli_info,
 	&ietf_key_chain_deviation_info,
