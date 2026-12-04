@@ -45,8 +45,18 @@
  * with its arguments, what was printed at each call, the instances of the
  * process in the order of its list, and the fields of an instance that
  * the commands write (struct shot). An expected instance is a pointer
- * taken before the command. An instance that ended is only looked up in
- * the list, never read.
+ * taken before the command, and an instance that a command makes is
+ * looked up behind it.
+ *
+ * A command that can end an instance (every form of `no router bgp`) is
+ * compared by identities: the number of the QOBJ node of an instance,
+ * taken while the instance is there. The stand-in of bgp_delete() records
+ * that number before the function runs. The instances that are due to
+ * stay are compared by it in the list of the process, and no field of
+ * them is read before that comparison held. When it does not hold, the
+ * case is printed and the program ends with it: every pointer of the
+ * cases behind it may be of an instance that ended. A pointer to an
+ * instance that was due to end is not compared and not read afterwards.
  *
  * State that no command of this program can make is set by hand and
  * named "by hand" where it is: the mark of an instance that EVPN made
@@ -180,6 +190,8 @@ struct life_call {
 	enum callee callee;
 	/* the instance of the call, NULL for the lookup */
 	struct bgp *bgp;
+	/* the number of its QOBJ node, read before the function runs */
+	uint64_t id;
 	/* of that instance, at the call */
 	as_t as;
 	char name[32];
@@ -227,6 +239,7 @@ static struct life_call *note(enum callee callee, struct bgp *bgp)
 	call->callee = callee;
 	call->bgp = bgp;
 	if (bgp) {
+		call->id = bgp->qobj_node.nid;
 		call->as = bgp->as;
 		strlcpy(call->name, bgp->name ? bgp->name : "", sizeof(call->name));
 		strlcpy(call->as_pretty, bgp->as_pretty ? bgp->as_pretty : "",
@@ -392,22 +405,32 @@ static void wipe(void)
 	}
 }
 
-/* The instances of the process are these n, in this order. */
-static void roster_is(const char *when, int n, struct bgp *const *want)
+/*
+ * The instances of the process are these n, in this order: for a moment
+ * at which every one of them is there (before a command, or behind one
+ * that ends none). Only the pointers are compared. Whether they are.
+ */
+static bool roster_is(const char *when, int n, struct bgp *const *want)
 {
 	struct listnode *node = listhead(bm->bgp);
+	bool same = listcount(bm->bgp) == (unsigned int)n;
 	char what[128];
 	int i;
 
 	snprintfrr(what, sizeof(what), "%s, the number of instances", when);
 	due(what, listcount(bm->bgp), n);
 	for (i = 0; i < n; i++) {
+		bool other = !node || listgetdata(node) != want[i];
+
 		snprintfrr(what, sizeof(what), "%s, instance %d of the list being another", when,
 			   i);
-		due(what, !node || listgetdata(node) != want[i], false);
+		due(what, other, false);
+		if (other)
+			same = false;
 		if (node)
 			node = listnextnode(node);
 	}
+	return same;
 }
 
 #define ROSTER_MAX 8
@@ -423,6 +446,89 @@ static void roster_due(const char *when, int n, ...)
 		want[i] = va_arg(ap, struct bgp *);
 	va_end(ap);
 	roster_is(when, n, want);
+}
+
+/* The identity of an instance that is there: the number of its QOBJ node. */
+static uint64_t ident(const struct bgp *bgp)
+{
+	return bgp->qobj_node.nid;
+}
+
+/*
+ * The case is printed as it stands and the program ends with it, without
+ * any cleanup: what the cases behind it and the cleanup would read may be
+ * an instance that ended.
+ */
+static void stop(void)
+{
+	strlcat(case_bad, "  the cases behind this one did not run\n", sizeof(case_bad));
+	end();
+	_exit(1);
+}
+
+/*
+ * The instances that are due to be there behind the next command, in the
+ * order of the list, by their identities. They are taken now, while every
+ * one of them is there.
+ */
+static struct {
+	int n;
+	uint64_t id[ROSTER_MAX];
+} kept;
+
+static void keep_list(int n, struct bgp *const *stay)
+{
+	int i;
+
+	assert(n <= ROSTER_MAX);
+	kept.n = n;
+	for (i = 0; i < n; i++)
+		kept.id[i] = ident(stay[i]);
+}
+
+static void keep(int n, ...)
+{
+	struct bgp *stay[ROSTER_MAX];
+	va_list ap;
+	int i;
+
+	assert(n <= ROSTER_MAX);
+	va_start(ap, n);
+	for (i = 0; i < n; i++)
+		stay[i] = va_arg(ap, struct bgp *);
+	va_end(ap);
+	keep_list(n, stay);
+}
+
+/*
+ * Behind a command that can end an instance: the instances of the process
+ * are the kept ones. The identities are read from the members of the list,
+ * which are there, and from nothing else. Where they are others the
+ * program ends with this case (stop()), so what follows a call of this
+ * function may read the instances that were kept.
+ */
+static void kept_or_stop(const char *when)
+{
+	struct listnode *node = listhead(bm->bgp);
+	bool same = listcount(bm->bgp) == (unsigned int)kept.n;
+	char what[128];
+	int i;
+
+	snprintfrr(what, sizeof(what), "%s, the number of instances", when);
+	due(what, listcount(bm->bgp), kept.n);
+	for (i = 0; i < kept.n; i++) {
+		bool other = !node || ident(listgetdata(node)) != kept.id[i];
+
+		snprintfrr(what, sizeof(what), "%s, instance %d of the list being another", when,
+			   i);
+		due(what, other, false);
+		if (other)
+			same = false;
+		if (node)
+			node = listnextnode(node);
+	}
+	if (!same)
+		stop();
 }
 
 /* What the two commands write in an instance. */
@@ -498,12 +604,10 @@ static void refused(int ret, const char *want_answer, int want_calls)
 }
 
 /*
- * Call i of the log: it is there, it is of callee for bgp, and the
- * command had printed `printed` when it was made. NULL when it is not
- * there.
+ * Call i of the log: it is there, it is of callee, and the command had
+ * printed `printed` when it was made. NULL when it is not there.
  */
-static const struct life_call *call_due(int i, enum callee callee, const struct bgp *bgp,
-					const char *printed)
+static const struct life_call *call_there(int i, enum callee callee, const char *printed)
 {
 	char what[64];
 
@@ -513,11 +617,40 @@ static const struct life_call *call_due(int i, enum callee callee, const struct 
 		return NULL;
 	snprintfrr(what, sizeof(what), "the function of call %d", i);
 	due(what, calls[i].callee, callee);
-	snprintfrr(what, sizeof(what), "the instance of call %d being another", i);
-	due(what, calls[i].bgp != bgp, false);
 	snprintfrr(what, sizeof(what), "what was printed at call %d", i);
 	text_due(what, calls[i].printed, printed);
 	return &calls[i];
+}
+
+/* Call i is of callee for bgp, an instance that is there behind the command. */
+static const struct life_call *call_due(int i, enum callee callee, const struct bgp *bgp,
+					const char *printed)
+{
+	const struct life_call *call = call_there(i, callee, printed);
+	char what[64];
+
+	if (!call)
+		return NULL;
+	snprintfrr(what, sizeof(what), "the instance of call %d being another", i);
+	due(what, call->bgp != bgp, false);
+	return call;
+}
+
+/*
+ * Call i is the end of the instance with this identity, which was taken
+ * before the command. The pointer of the record is not compared: its
+ * instance may be gone.
+ */
+static const struct life_call *delete_due(int i, uint64_t id, const char *printed)
+{
+	const struct life_call *call = call_there(i, CALL_DELETE, printed);
+	char what[64];
+
+	if (!call)
+		return NULL;
+	snprintfrr(what, sizeof(what), "the instance of call %d being another", i);
+	due(what, call->id != id, false);
+	return call;
 }
 
 /* Call i is the lookup with these arguments (NULL: no such argument). */
@@ -595,9 +728,10 @@ static void no_instance_cases(void)
 	begin("router bgp and no router bgp, the instance of a VRF and no default instance");
 	setup("router bgp 65001 vrf BLUE");
 	blue = instance("BLUE");
+	keep(1, blue);
 	refused(command("router bgp"), NO_PROCESS, 0);
 	refused(command("no router bgp"), NO_PROCESS, 0);
-	roster_due("after both", 1, blue);
+	kept_or_stop("after both");
 	wipe();
 	end();
 }
@@ -687,6 +821,7 @@ static void sole_cases(void)
 	const struct life_call *call;
 	struct bgp *bgp, *view;
 	struct shot want;
+	uint64_t id;
 
 	begin("router bgp, the default instance alone");
 	setup("router bgp 65001");
@@ -726,25 +861,28 @@ static void sole_cases(void)
 
 	begin("no router bgp, two instances");
 	want = shot_of(bgp);
+	keep(2, bgp, view);
 	refused(command("no router bgp"), SPECIFY, 0);
+	kept_or_stop("after it");
 	shot_due("the default instance", bgp, &want);
-	roster_due("after it", 2, bgp, view);
 	end();
 
 	begin("no router bgp, the default instance alone with an L3VNI by hand");
 	setup("no router bgp 65010 view V1");
 	bgp->l3vni = 4711;
 	want = shot_of(bgp);
+	keep(1, bgp);
 	refused(command("no router bgp"), L3VNI, 0);
+	kept_or_stop("after it");
 	due("the L3VNI", bgp->l3vni, 4711);
 	bgp->l3vni = 0;
 	shot_due("the default instance", bgp, &want);
-	roster_due("after it", 1, bgp);
 	end();
 
 	begin("no router bgp, the default instance alone");
+	id = ident(bgp);
 	outcome(command("no router bgp"), CMD_SUCCESS, "", 1, CONFIG_NODE, NULL);
-	call = call_due(0, CALL_DELETE, bgp, "");
+	call = delete_due(0, id, "");
 	if (call)
 		due("the number of instances at the deletion", call->instances, 1);
 	roster_due("after it", 0);
@@ -1134,12 +1272,14 @@ static void marked_cases(void)
 /*
  * One removal: the n instances of the process before it, in the order of
  * the list, the line, what it prints and which of the instances it ends
- * (NULL: none, the line is refused). The others stay.
+ * (NULL: none, the line is refused). The others stay, which is compared
+ * by their identities: behind this function the case may read them.
  */
 static void removal(const char *line, const char *text, struct bgp *ends, int n, ...)
 {
 	const struct life_call *call;
 	struct bgp *before[ROSTER_MAX], *left[ROSTER_MAX];
+	uint64_t id;
 	va_list ap;
 	int i, k = 0;
 
@@ -1151,16 +1291,20 @@ static void removal(const char *line, const char *text, struct bgp *ends, int n,
 			left[k++] = before[i];
 	}
 	va_end(ap);
-	roster_is("before it", n, before);
+	/* the identities are read from instances that are there */
+	if (!roster_is("before it", n, before))
+		stop();
+	keep_list(k, left);
 	if (ends) {
+		id = ident(ends);
 		outcome(command(line), CMD_SUCCESS, text, 1, CONFIG_NODE, NULL);
-		call = call_due(0, CALL_DELETE, ends, "");
+		call = delete_due(0, id, "");
 		if (call)
 			due("the number of instances at the deletion", call->instances, n);
 	} else {
 		refused(command(line), text, 0);
 	}
-	roster_is("after it", k, left);
+	kept_or_stop("after it");
 }
 
 /*
@@ -1177,6 +1321,7 @@ static void removal_cases(void)
 						      "bgp router-id 10.9.9.9" };
 	struct bgp *bgp, *blue, *view, *other;
 	int results[3] = { -1, -1, -1 };
+	uint64_t id;
 
 	setup("router bgp 65001");
 	setup("router bgp 65001 vrf BLUE");
@@ -1254,6 +1399,8 @@ static void removal_cases(void)
 	begin("no router bgp 65010 view V1 from inside that view, and a command behind it");
 	setup("router bgp 65010 view V1");
 	view = instance("V1");
+	id = ident(view);
+	keep(1, blue);
 	due("the result of the last line", run(inside, 3, results, true), CMD_ERR_NO_MATCH);
 	due("the result of the entry", results[0], CMD_SUCCESS);
 	due("the result of the removal", results[1], CMD_SUCCESS);
@@ -1261,13 +1408,14 @@ static void removal_cases(void)
 	text_due("what the lines printed", answer, "");
 	due("the number of calls of all stand-ins", ncalls, 2);
 	lookup_due(0, 65010, "65010", ASNOTATION_UNDEFINED, "V1", BGP_INSTANCE_TYPE_VIEW, "");
-	call_due(1, CALL_DELETE, view, "");
-	roster_due("after it", 1, blue);
+	delete_due(1, id, "");
+	kept_or_stop("after it");
 	end();
 
 	begin("no router bgp 65009 from inside the default instance, and a command behind it");
 	setup("router bgp 65001");
 	bgp = instance(NULL);
+	keep(2, blue, bgp);
 	due("the result of the last line", run(refused_inside, 3, results, true), CMD_ERR_NO_MATCH);
 	due("the result of the entry", results[0], CMD_SUCCESS);
 	due("the result of the removal", results[1], CMD_WARNING_CONFIG_FAILED);
@@ -1275,9 +1423,9 @@ static void removal_cases(void)
 	text_due("what the lines printed", answer, CANT_FIND);
 	due("the number of calls of all stand-ins", ncalls, 2);
 	lookup_due(0, 65001, "65001", ASNOTATION_UNDEFINED, NULL, BGP_INSTANCE_TYPE_DEFAULT, "");
+	kept_or_stop("after it");
 	socket_due(1, bgp, vrf_lookup_by_id(VRF_DEFAULT));
 	due("the router ID of the default instance", bgp->router_id_static.s_addr, 0);
-	roster_due("after it", 2, blue, bgp);
 	end();
 
 	wipe();
@@ -1403,6 +1551,7 @@ static void walk_cases(void)
 	struct bgp *bgp, *first, *holder, *second, *plain;
 	const struct life_call *call;
 	struct shot want[4];
+	uint64_t id, id_default;
 
 	setup("router bgp 65001");
 	setup("router bgp 65001 vrf A1");
@@ -1426,15 +1575,18 @@ static void walk_cases(void)
 	want[2] = shot_of(second);
 	want[3] = shot_of(plain);
 	roster_due("before it", 5, bgp, first, holder, second, plain);
+	id = ident(first);
+	keep(4, bgp, holder, second, plain);
 	refused(command("no router bgp 65001"), DEPENDENT, 1);
-	call = call_due(0, CALL_DELETE, first, "");
+	call = delete_due(0, id, "");
 	if (call) {
 		due("the number of instances at the deletion", call->instances, 5);
 		text_due("the name of the instance at the deletion", call->name, "A1");
 		due("its mark at the deletion", CHECK_FLAG(call->vrf_flags, BGP_VRF_AUTO),
 		    BGP_VRF_AUTO);
 	}
-	roster_due("after it", 4, bgp, holder, second, plain);
+	/* the first one is gone: what was due to stay is there before it is read */
+	kept_or_stop("after it");
 	shot_due("the default instance", bgp, &want[0]);
 	shot_due("the VRF that holds", holder, &want[1]);
 	shot_due("the marked VRF behind it", second, &want[2]);
@@ -1442,8 +1594,9 @@ static void walk_cases(void)
 	end();
 
 	begin("no router bgp 65001 again, a VRF that holds, a marked VRF, a plain VRF");
+	keep(4, bgp, holder, second, plain);
 	refused(command("no router bgp 65001"), DEPENDENT, 0);
-	roster_due("after it", 4, bgp, holder, second, plain);
+	kept_or_stop("after it");
 	shot_due("the default instance", bgp, &want[0]);
 	shot_due("the VRF that holds", holder, &want[1]);
 	shot_due("the marked VRF behind it", second, &want[2]);
@@ -1453,14 +1606,17 @@ static void walk_cases(void)
 	begin("no router bgp 65001, a VRF that holds no longer, a marked VRF, a plain VRF");
 	UNSET_FLAG(holder->af_flags[AFI_IP][SAFI_UNICAST], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT);
 	want[1] = shot_of(holder);
+	id = ident(second);
+	id_default = ident(bgp);
+	keep(2, holder, plain);
 	outcome(command("no router bgp 65001"), CMD_SUCCESS, "", 2, CONFIG_NODE, NULL);
-	call = call_due(0, CALL_DELETE, second, "");
+	call = delete_due(0, id, "");
 	if (call)
 		due("the number of instances at the first deletion", call->instances, 4);
-	call = call_due(1, CALL_DELETE, bgp, "");
+	call = delete_due(1, id_default, "");
 	if (call)
 		due("the number of instances at the second deletion", call->instances, 3);
-	roster_due("after it", 2, holder, plain);
+	kept_or_stop("after it");
 	shot_due("the VRF that held", holder, &want[1]);
 	shot_due("the plain VRF", plain, &want[3]);
 	end();
@@ -1497,6 +1653,7 @@ static void hidden_cases(void)
 	struct vrf *vrf = vrf_lookup_by_id(VRF_DEFAULT);
 	struct bgp *bgp, *blue;
 	const struct life_call *call;
+	uint64_t id;
 
 	begin("the setup of a default instance without a number");
 	setup_lines(import, 3);
@@ -1533,17 +1690,15 @@ static void hidden_cases(void)
 	begin("no router bgp 65001, a node in the VPN table by hand");
 	setup("no router bgp 65001 vrf BLUE");
 	vpn_node(bgp);
+	id = ident(bgp);
+	keep(1, bgp);
 	outcome(command("no router bgp 65001"), CMD_SUCCESS, "", 1, CONFIG_NODE, NULL);
-	call = call_due(0, CALL_DELETE, bgp, "");
+	call = delete_due(0, id, "");
 	if (call)
 		due("the flags of a hidden instance at the deletion",
 		    CHECK_FLAG(call->flags, HIDDEN_FLAGS), 0);
-	/* the instance stays in the list */
-	roster_due("after it", 1, bgp);
-	if (!listnode_lookup(bm->bgp, bgp)) {
-		end();
-		return;
-	}
+	/* the instance stays in the list, with the identity it had */
+	kept_or_stop("after it");
 	due("the flags of a hidden instance", CHECK_FLAG(bgp->flags, HIDDEN_FLAGS), HIDDEN_FLAGS);
 	due("the EVPN instance of the process being there", bm->bgp_evpn != NULL, false);
 	end();
@@ -1574,13 +1729,11 @@ static void hidden_cases(void)
 
 	begin("no router bgp, the default instance alone, a node in the VPN table by hand");
 	vpn_node(bgp);
+	id = ident(bgp);
+	keep(1, bgp);
 	outcome(command("no router bgp"), CMD_SUCCESS, "", 1, CONFIG_NODE, NULL);
-	call_due(0, CALL_DELETE, bgp, "");
-	roster_due("after it", 1, bgp);
-	if (!listnode_lookup(bm->bgp, bgp)) {
-		end();
-		return;
-	}
+	delete_due(0, id, "");
+	kept_or_stop("after it");
 	due("the flags of a hidden instance", CHECK_FLAG(bgp->flags, HIDDEN_FLAGS), HIDDEN_FLAGS);
 	end();
 

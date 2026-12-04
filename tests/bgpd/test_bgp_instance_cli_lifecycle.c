@@ -20,6 +20,19 @@
  * Which instance a session is in shows in the command given behind the
  * entry, in the same session.
  *
+ * The two instances are compared by their identities (the number of the
+ * QOBJ node, taken before the cases), read from the members of the list.
+ * Where they are not the two of the frame, the case is printed and the
+ * program ends with it: no case of any group can read them any more.
+ *
+ * What a shot holds is taken ONCE, before the cases of this file, and is
+ * what every form is compared with. It is put back behind every case, so
+ * a form that changes a field fails its own case and neither starts nor
+ * measures the next one. By hand for that one snapshot: the flag of a
+ * listener in the default instance, which every entry of it sets in front
+ * of its attempt at a socket (test_bgp_instance_life.c has that with the
+ * flag clear before). The flags are put back as they were at the end.
+ *
  * The cases that make and end instances, with stand-ins for what the two
  * commands call, are a program of their own: test_bgp_instance_life.c.
  */
@@ -31,6 +44,7 @@
 #include "printfrr.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_memory.h"
 
 #include "tests/bgpd/test_bgp_instance_cli.h"
 
@@ -80,14 +94,47 @@ static void shot_due(const char *when, const struct bgp *bgp, const struct shot 
 	probe_due(when, "the flags of the VRF", got.vrf_flags, want->vrf_flags);
 }
 
-/* The process has the two instances of the frame, in their order, and no other. */
-static void instances_due(const char *when, const struct bgp *bgp, const struct bgp *red)
+/* The two instances of the frame as they were before the cases of this file. */
+static uint64_t ids[2];
+static struct shot base[2];
+
+/* Everything a shot compares is put back, also what no command should change. */
+static void put_back(struct bgp *bgp, const struct shot *shot)
 {
+	bgp->as = shot->as;
+	if (strcmp(bgp->as_pretty ? bgp->as_pretty : "", shot->as_pretty)) {
+		XFREE(MTYPE_BGP_NAME, bgp->as_pretty);
+		bgp->as_pretty = XSTRDUP(MTYPE_BGP_NAME, shot->as_pretty);
+	}
+	bgp->asnotation = shot->asnotation;
+	bgp->config = shot->config;
+	bgp->flags = shot->flags;
+	bgp->vrf_flags = shot->vrf_flags;
+}
+
+/*
+ * The process has the two instances of the frame, in their order, and no
+ * other. The identities are read from the members of the list, and from
+ * a list that has members. Where they are others, the case `name` is
+ * printed and the program ends: the instances of the frame are every
+ * group's, and a pointer to one that ended is not read.
+ */
+static void instances_or_stop(const char *when, const char *name)
+{
+	const struct bgp *first = listcount(bm->bgp) ? listgetdata(listhead(bm->bgp)) : NULL;
+	const struct bgp *last = listcount(bm->bgp) ? listgetdata(listtail(bm->bgp)) : NULL;
+	bool first_other = !first || first->qobj_node.nid != ids[0];
+	bool last_other = !last || last->qobj_node.nid != ids[1];
+
 	probe_due(when, "the number of instances", listcount(bm->bgp), 2);
-	probe_due(when, "the first instance of the process being another",
-		  listgetdata(listhead(bm->bgp)) != bgp, false);
-	probe_due(when, "the last instance of the process being another",
-		  listgetdata(listtail(bm->bgp)) != red, false);
+	probe_due(when, "the first instance of the process being another", first_other, false);
+	probe_due(when, "the last instance of the process being another", last_other, false);
+	if (listcount(bm->bgp) == 2 && !first_other && !last_other)
+		return;
+	probe_due(when, "the cases behind this one not running", true, false);
+	probe_end_case(name, start);
+	fflush(stdout);
+	_exit(1);
 }
 
 /*
@@ -102,13 +149,10 @@ static void entry_cases(struct bgp *bgp, struct bgp *red)
 		"router bgp 65001 vrf RED", "router bgp 65001 vr RED as-notation dot+",
 	};
 	static const char *const calls[] = { "the first call", "the second call" };
-	struct shot want[2];
 	size_t i;
 	int call;
 
 	for (i = 0; i < array_size(lines); i++) {
-		want[0] = shot_of(bgp);
-		want[1] = shot_of(red);
 		for (call = 0; call < 2; call++) {
 			probe_call(calls[call]);
 			probe_due("after it", "the result", probe_command(NULL, lines[i]),
@@ -118,15 +162,22 @@ static void entry_cases(struct bgp *bgp, struct bgp *red)
 			probe_due("after it", "the node of the session", probe_node(), BGP_NODE);
 			probe_due("after it", "the number of calls of all stand-ins",
 				  probe_calls_total(), 0);
-			instances_due("after it", bgp, red);
-			shot_due("after it, of the default instance", bgp, &want[0]);
-			shot_due("after it, of VRF RED", red, &want[1]);
+			instances_or_stop("after it", lines[i]);
+			shot_due("after it, of the default instance", bgp, &base[0]);
+			shot_due("after it, of VRF RED", red, &base[1]);
 		}
 		probe_end_case(lines[i], start);
+		put_back(bgp, &base[0]);
+		put_back(red, &base[1]);
 	}
 }
 
-/* Every refusal that ends no instance: the text, and nothing changed. */
+/*
+ * The refusals of the table below, none of which ends an instance: the
+ * text, and nothing changed. The refusals that need another process (no
+ * instance, one instance, an L3VNI, a VRF that holds) are in
+ * test_bgp_instance_life.c.
+ */
 static void refusal_cases(struct bgp *bgp, struct bgp *red)
 {
 	static const struct {
@@ -147,13 +198,10 @@ static void refusal_cases(struct bgp *bgp, struct bgp *red)
 		{ "no router bgp 65535", CANT_FIND },
 	};
 	static const char *const calls[] = { "the first call", "the second call" };
-	struct shot want[2];
 	size_t i;
 	int call;
 
 	for (i = 0; i < array_size(lines); i++) {
-		want[0] = shot_of(bgp);
-		want[1] = shot_of(red);
 		for (call = 0; call < 2; call++) {
 			probe_call(calls[call]);
 			probe_due("after it", "the result", probe_command(NULL, lines[i].line),
@@ -163,11 +211,13 @@ static void refusal_cases(struct bgp *bgp, struct bgp *red)
 			probe_due("after it", "the node of the session", probe_node(), CONFIG_NODE);
 			probe_due("after it", "the number of calls of all stand-ins",
 				  probe_calls_total(), 0);
-			instances_due("after it", bgp, red);
-			shot_due("after it, of the default instance", bgp, &want[0]);
-			shot_due("after it, of VRF RED", red, &want[1]);
+			instances_or_stop("after it", lines[i].line);
+			shot_due("after it, of the default instance", bgp, &base[0]);
+			shot_due("after it, of VRF RED", red, &base[1]);
 		}
 		probe_end_case(lines[i].line, start);
+		put_back(bgp, &base[0]);
+		put_back(red, &base[1]);
 	}
 }
 
@@ -227,19 +277,20 @@ static void session_cases(struct bgp *bgp, struct bgp *red)
 		  -1 },
 	};
 	struct bgp *const instances[] = { bgp, red };
-	uint64_t kept[2] = { bgp->flags, red->flags };
 	struct shot want[2];
 	size_t i;
-	int in;
 
 	for (i = 0; i < array_size(sessions); i++) {
 		int results[3] = { -1, -1, -1 };
 		int works_on = sessions[i].works_on;
 
+		/* by hand: the flag of the third line is clear in both */
 		UNSET_FLAG(bgp->flags, BGP_FLAG_ALWAYS_COMPARE_MED);
 		UNSET_FLAG(red->flags, BGP_FLAG_ALWAYS_COMPARE_MED);
-		want[0] = shot_of(bgp);
-		want[1] = shot_of(red);
+		want[0] = base[0];
+		want[1] = base[1];
+		UNSET_FLAG(want[0].flags, BGP_FLAG_ALWAYS_COMPARE_MED);
+		UNSET_FLAG(want[1].flags, BGP_FLAG_ALWAYS_COMPARE_MED);
 		if (works_on >= 0)
 			SET_FLAG(want[works_on].flags, BGP_FLAG_ALWAYS_COMPARE_MED);
 
@@ -264,27 +315,37 @@ static void session_cases(struct bgp *bgp, struct bgp *red)
 				probe_due("in the log", "the best paths of another instance",
 					  probe_logged(0)->bgp != instances[works_on], false);
 		}
-		instances_due("after it", bgp, red);
+		instances_or_stop("after it", sessions[i].name);
 		shot_due("after it, of the default instance", bgp, &want[0]);
 		shot_due("after it, of VRF RED", red, &want[1]);
 		probe_end_case(sessions[i].name, start);
-	}
-
-	for (in = 0; in < 2; in++) {
-		UNSET_FLAG(instances[in]->flags, BGP_FLAG_ALWAYS_COMPARE_MED);
-		SET_FLAG(instances[in]->flags, kept[in] & BGP_FLAG_ALWAYS_COMPARE_MED);
+		put_back(bgp, &base[0]);
+		put_back(red, &base[1]);
 	}
 }
 
 void instance_cli_cases_lifecycle(struct bgp *bgp, struct bgp *red)
 {
+	static const char first[] = "router bgp and no router bgp, the instances of the process";
+	uint64_t flags = bgp->flags;
+
+	/* the frame hands over its two instances: they are there */
+	ids[0] = bgp->qobj_node.nid;
+	ids[1] = red->qobj_node.nid;
 	probe_call("before the cases");
-	instances_due("before them", bgp, red);
+	instances_or_stop("before them", first);
 	probe_due("before them", "the number of the default instance", bgp->as, 65001);
 	probe_due("before them", "the number of VRF RED", red->as, 65001);
-	probe_end_case("router bgp and no router bgp, the instances of the process", start);
+	probe_end_case(first, start);
+
+	/* by hand, see the head of this file */
+	SET_FLAG(bgp->flags, BGP_FLAG_VRF_MAY_LISTEN);
+	base[0] = shot_of(bgp);
+	base[1] = shot_of(red);
 
 	entry_cases(bgp, red);
 	refusal_cases(bgp, red);
 	session_cases(bgp, red);
+
+	bgp->flags = flags;
 }
