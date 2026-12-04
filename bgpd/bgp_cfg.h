@@ -88,20 +88,27 @@ enum bgp_cfg_result {
  *   nothing is the caller's part of that promise.
  * - The text is the output's and is gone when tell() returns. tell() copies
  *   what it wants to keep.
- * - What the caller handed the running check or setter by pointer (a name,
- *   a spelling, an output) is lent for the call: the caller leaves it as
- *   it is until the call returns, so tell() does not change it either. A
- *   check or a setter reads such an argument when it needs it and takes no
- *   copy to guard against its caller.
+ * - What the caller handed the running check or setter stays as it is
+ *   until the call returns: tell() changes none of it.
+ * - bgp_cfg_out_fini() does not end the handing on: the output keeps its
+ *   function and argument and can be used again.
  *
- * Where such an argument points, for every check and setter of this API:
- * to storage of the caller's own. Not into a string, a buffer or a list
- * that BGP holds for an instance, a peer or the process (the spelling an
- * instance stores, handed back to its setter). A setter replaces strings,
- * sends, grows lists and ends objects on its way, and it may do so before
- * it has read the argument for the last time. No setter copies an
- * argument to make such a caller work: the rule is the caller's, as for
- * any function whose arguments may not overlap what it writes.
+ * What a caller hands a check or a setter by pointer, kind by kind:
+ * - The object the call is about (an instance, an interface) is the live
+ *   one, as the function says. A setter changes it and the setter that
+ *   ends an instance ends it.
+ * - A value that a SETTER is to store or to use (a name, a spelling, a
+ *   message, a parsed structure) stands in storage that BGP's state does
+ *   not hold, and stays unchanged until the setter returns. A setter
+ *   replaces strings, sends, grows lists and ends objects on its way and
+ *   may do so before it has read such a value for the last time, and none
+ *   copies it first for a caller that hands it storage of an instance, a
+ *   peer or the process. A caller that hands back what BGP holds (to apply
+ *   a running configuration again) copies it first. A value from a command
+ *   or from a candidate configuration is such storage already.
+ * - A RULE or a CHECK only reads: it may be handed fields of the live
+ *   state for the call (a name of an instance, an address it holds).
+ * - The output and a place for a result are the caller's.
  */
 struct bgp_cfg_out_chunk {
 	struct bgp_cfg_out_chunk *next;

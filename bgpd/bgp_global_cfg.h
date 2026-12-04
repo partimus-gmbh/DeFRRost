@@ -527,8 +527,9 @@ extern enum bgp_cfg_result bgp_global_sole_instance_set(struct bgp *bgp);
  * 2. bgp_lookup_by_as_name_type() for the arguments, with force_config:
  *    an instance of the name counts also when EVPN made it. That function
  *    is no pure lookup. What it has written when it answers:
- *    - BGP_ERR_INSTANCE_MISMATCH with the instance (it has another number,
- *      is not hidden and not one that EVPN made): nothing of BGP's
+ *    - BGP_ERR_INSTANCE_MISMATCH with the instance (it has another number
+ *      and is not one that EVPN made, and it is not hidden or the number
+ *      that is asked for is 0): nothing of BGP's
  *      configuration, both of its output arguments. Two texts, the second
  *      with the number of the instance as it was given, and
  *      BGP_CFG_REFUSED.
@@ -536,8 +537,9 @@ extern enum bgp_cfg_result bgp_global_sole_instance_set(struct bgp *bgp);
  *      another kind): nothing at all, neither output argument. The same
  *      two texts, the second with "unknown", and BGP_CFG_REFUSED.
  *    - BGP_INSTANCE_EXISTS: the instance is there. It was left alone
- *      (the same number and kind, not hidden), or it was hidden, the
- *      number that is asked for is not 0, and it has
+ *      (the same number and kind, and it is not hidden or the number that
+ *      is asked for is 0), or it was hidden, the number that is asked for
+ *      is not 0, and it has
  *      been made anew in place by bgp_create() (with the same number its
  *      flags of a hidden instance are still set, with another number they
  *      are cleared), or EVPN had made it with another number and it has

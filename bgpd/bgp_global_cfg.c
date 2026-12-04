@@ -1008,7 +1008,7 @@ enum bgp_cfg_result bgp_global_instance_unset(struct bgp *bgp, struct bgp_cfg_ou
 	/*
 	 * A default instance does not go while an instance of a VRF depends
 	 * on it. One without the mark of EVPN that does not depend on it
-	 * stays behind, one with that mark is ended on the way.
+	 * stays behind, one with that mark is ended when the walk gets to it.
 	 */
 	if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) {
 		struct listnode *node, *nnode;
