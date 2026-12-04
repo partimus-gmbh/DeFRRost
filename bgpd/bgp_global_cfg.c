@@ -858,10 +858,19 @@ enum bgp_cfg_result bgp_instance_dependent_vrf_rule(bool vpn_leak, bool evpn_adv
 	return BGP_CFG_OK;
 }
 
+/*
+ * The list of the process is read only when there is a default instance,
+ * as in the classic commands: without one they refuse first.
+ */
+static unsigned int bgp_instances_beside(const struct bgp *bgp)
+{
+	return bgp ? listcount(bm->bgp) : 0;
+}
+
 enum bgp_cfg_result bgp_global_sole_instance_set_check(const struct bgp *bgp,
 						       struct bgp_cfg_out *out)
 {
-	return bgp_sole_instance_rule(bgp != NULL, listcount(bm->bgp), out);
+	return bgp_sole_instance_rule(bgp != NULL, bgp_instances_beside(bgp), out);
 }
 
 enum bgp_cfg_result bgp_global_sole_instance_unset_check(const struct bgp *bgp,
@@ -869,7 +878,7 @@ enum bgp_cfg_result bgp_global_sole_instance_unset_check(const struct bgp *bgp,
 {
 	enum bgp_cfg_result ret;
 
-	ret = bgp_sole_instance_rule(bgp != NULL, listcount(bm->bgp), out);
+	ret = bgp_sole_instance_rule(bgp != NULL, bgp_instances_beside(bgp), out);
 	if (ret != BGP_CFG_OK)
 		return ret;
 
