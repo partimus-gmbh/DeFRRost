@@ -1383,6 +1383,7 @@ static void lifecycle_direct_setter_cases(void)
 	struct peer *dynamic = probe_neighbor(PROBE_DYNAMIC);
 	struct peer *member = probe_neighbor(PROBE_MEMBER);
 	enum bgp_cfg_result ret;
+	bool may_listen;
 
 	probe_call("the interface setter, a group that is not there");
 	ret = bgp_neighbor_interface_set(lifecycle_bgp, "nl-eth6", false, "NLX", 0, AS_UNSPECIFIED, NULL,
@@ -1417,12 +1418,21 @@ static void lifecycle_direct_setter_cases(void)
 			     CANT_CHANGE);
 	lifecycle_setup("after it", "no neighbor NLG peer-group");
 
+	/*
+	 * the refusal comes behind bgp_need_listening(): the mark it sets is
+	 * taken away first, so that its write shows, and put back
+	 */
 	probe_call("the remote-as setter without its check, the dynamic neighbor");
+	may_listen = CHECK_FLAG(lifecycle_bgp->flags, BGP_FLAG_VRF_MAY_LISTEN);
+	UNSET_FLAG(lifecycle_bgp->flags, BGP_FLAG_VRF_MAY_LISTEN);
 	ret = bgp_neighbor_remote_as_set(lifecycle_bgp, lifecycle_su("192.0.2.130"), 65005, AS_SPECIFIED,
 					 "65005", &out);
 	probe_due("after it", "the AS", dynamic->as, 65003);
-	lifecycle_direct_setter_end("direct: remote-as setter refused by bgpd.c", ret, BGP_CFG_REFUSED,
-			     &out, DYNAMIC);
+	probe_due("after it", "the mark that the instance may listen",
+		  CHECK_FLAG(lifecycle_bgp->flags, BGP_FLAG_VRF_MAY_LISTEN), BGP_FLAG_VRF_MAY_LISTEN);
+	COND_FLAG(lifecycle_bgp->flags, BGP_FLAG_VRF_MAY_LISTEN, may_listen);
+	lifecycle_direct_setter_end("direct: remote-as setter refused by bgpd.c", ret,
+			     BGP_CFG_STORED_REFUSED, &out, DYNAMIC);
 
 	probe_call("the remote-as setter of a name without its check");
 	ret = bgp_neighbor_remote_as_name_set(lifecycle_bgp, "NLX", 65070, AS_SPECIFIED, "65070", &out);
@@ -1582,6 +1592,7 @@ static void nl2_direct_setter_cases(void)
 	struct peer_group *group;
 	enum bgp_cfg_result ret;
 	struct peer *peer;
+	bool may_listen;
 
 	/* the stand-ins answer as in a command: bgp_md5_set() refuses */
 	probe_call("the password setter, the socket refuses");
@@ -1627,14 +1638,23 @@ static void nl2_direct_setter_cases(void)
 	lifecycle_direct_setter_end("direct: group removal setter without the group", ret,
 			     BGP_CFG_REFUSED, &out, NO_GROUP_RM);
 
+	/*
+	 * the refusal comes behind bgp_need_listening(): the mark it sets is
+	 * taken away first, so that its write shows, and put back
+	 */
 	probe_call("the listen range setter without its check, a group without an AS");
 	lifecycle_setup("before it", "neighbor NL2H peer-group");
+	may_listen = CHECK_FLAG(lifecycle_bgp->flags, BGP_FLAG_VRF_MAY_LISTEN);
+	UNSET_FLAG(lifecycle_bgp->flags, BGP_FLAG_VRF_MAY_LISTEN);
 	ret = bgp_listen_range_set(lifecycle_bgp, nl2_prefix("203.0.113.0/24"), "NL2H", &out);
 	group = lifecycle_group("NL2H");
 	probe_due("after it", "the ranges of NL2H",
 		  group ? listcount(group->listen_range[AFI_IP]) : 1, 0);
-	lifecycle_direct_setter_end("direct: listen range setter refused by bgpd.c", ret, BGP_CFG_REFUSED,
-			     &out, NO_AS);
+	probe_due("after it", "the mark that the instance may listen",
+		  CHECK_FLAG(lifecycle_bgp->flags, BGP_FLAG_VRF_MAY_LISTEN), BGP_FLAG_VRF_MAY_LISTEN);
+	COND_FLAG(lifecycle_bgp->flags, BGP_FLAG_VRF_MAY_LISTEN, may_listen);
+	lifecycle_direct_setter_end("direct: listen range setter refused by bgpd.c", ret,
+			     BGP_CFG_STORED_REFUSED, &out, NO_AS);
 	lifecycle_setup("after it", "no neighbor NL2H peer-group");
 
 	probe_call("the listen range setter, the range in place");
@@ -1644,12 +1664,19 @@ static void nl2_direct_setter_cases(void)
 	lifecycle_direct_setter_end("direct: listen range setter of the range in place", ret, BGP_CFG_OK,
 			     &out, NULL);
 
+	/*
+	 * the refusal comes behind the stop of the listening, which the
+	 * default instance passes over: its mark stays
+	 */
 	probe_call("the listen range removal setter, a range that is not there");
+	may_listen = CHECK_FLAG(lifecycle_bgp->flags, BGP_FLAG_VRF_MAY_LISTEN);
 	ret = bgp_listen_range_unset(lifecycle_bgp, nl2_prefix("203.0.113.0/24"), "PG", &out);
 	probe_due("after it", "the ranges of PG", listcount(probe_group()->listen_range[AFI_IP]),
 		  1);
+	probe_due("after it", "the mark that the instance may listen",
+		  CHECK_FLAG(lifecycle_bgp->flags, BGP_FLAG_VRF_MAY_LISTEN) != 0, may_listen);
 	lifecycle_direct_setter_end("direct: listen range removal setter refused by bgpd.c", ret,
-			     BGP_CFG_REFUSED, &out, NOT_FOUND_LR);
+			     BGP_CFG_STORED_REFUSED, &out, NOT_FOUND_LR);
 
 	probe_call("the password removal setter of a group with a range of every address");
 	lifecycle_setup("before it", "neighbor NL2G peer-group");
