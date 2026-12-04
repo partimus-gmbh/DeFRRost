@@ -344,6 +344,246 @@ enum bgp_cfg_result bgp_neighbor_ip_transparent_unset(struct peer *peer, struct 
 
 /* Transport, timers and identity of a neighbor. */
 
+enum bgp_cfg_result bgp_neighbor_ebgp_multihop_set_rule(bool on_interface, bool ttl_security,
+							struct bgp_cfg_out *out)
+{
+	if (on_interface)
+		return bgp_neighbor_refused(BGP_ERR_INVALID_FOR_DIRECT_PEER, out);
+
+	if (ttl_security)
+		return bgp_neighbor_refused(BGP_ERR_NO_EBGP_MULTIHOP_WITH_TTLHACK, out);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_ebgp_multihop_set_check(struct peer *peer, struct bgp_cfg_out *out)
+{
+	/* the walk of peer_gtsm_configured() only after the first refusal */
+	if (peer->conf_if)
+		return bgp_neighbor_ebgp_multihop_set_rule(true, false, out);
+
+	return bgp_neighbor_ebgp_multihop_set_rule(false, peer_gtsm_configured(peer), out);
+}
+
+/* The body of upstream FRR's peer_ebgp_multihop_set_vty() (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_ebgp_multihop_set(struct peer *peer, int ttl,
+						   struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_refused(peer_ebgp_multihop_set(peer, ttl, true), out);
+}
+
+/* The body of upstream FRR's peer_ebgp_multihop_unset_vty() (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_ebgp_multihop_unset(struct peer *peer, struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_refused(peer_ebgp_multihop_unset(peer, true), out);
+}
+
+enum bgp_cfg_result bgp_neighbor_update_source_rule(bool on_interface, struct bgp_cfg_out *out)
+{
+	/* kept: a warning without a text */
+	if (on_interface)
+		return BGP_CFG_WARNED;
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_update_source_set_check(struct peer *peer, struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_update_source_rule(peer->conf_if != NULL, out);
+}
+
+enum bgp_cfg_result bgp_neighbor_update_source_unset_check(struct peer *peer,
+							   struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_update_source_rule(peer->conf_if != NULL, out);
+}
+
+/* The body of upstream FRR's peer_update_source_vty() (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_update_source_addr_set(struct peer *peer, union sockunion addr)
+{
+	peer_update_source_addr_set(peer, &addr);
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's peer_update_source_vty() (bgp_vty.c): its answer is not read. */
+enum bgp_cfg_result bgp_neighbor_update_source_if_set(struct peer *peer, const char *ifname)
+{
+	peer_update_source_if_set(peer, ifname);
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's peer_update_source_vty() (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_update_source_unset(struct peer *peer)
+{
+	peer_update_source_unset(peer);
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's peer_port_vty() (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_port_set(struct peer *peer, uint16_t port)
+{
+	peer_port_set(peer, port);
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's peer_port_vty() (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_port_unset(struct peer *peer)
+{
+	struct servent *sp;
+	uint16_t port;
+
+	sp = getservbyname("bgp", "tcp");
+	port = (sp == NULL) ? BGP_PORT_DEFAULT : ntohs(sp->s_port);
+
+	/* kept: the flag of the port is set */
+	peer_port_set(peer, port);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_interface_rule(bool on_interface, const char *name,
+						struct bgp_cfg_out *out)
+{
+	if (on_interface) {
+		bgp_cfg_out_add(out, "%% BGP invalid peer %s\n", name);
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_interface_set_check(struct peer *peer, const char *name,
+						     struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_interface_rule(peer->conf_if != NULL, name, out);
+}
+
+enum bgp_cfg_result bgp_neighbor_interface_unset_check(struct peer *peer, const char *name,
+						       struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_interface_rule(peer->conf_if != NULL, name, out);
+}
+
+/* The body of upstream FRR's peer_interface_vty() (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_interface_set(struct peer *peer, const char *ifname)
+{
+	peer_interface_set(peer, ifname);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_interface_unset(struct peer *peer)
+{
+	peer_interface_unset(peer);
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's peer_tcp_mss_vty() (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_tcp_mss_set(struct peer *peer, uint32_t tcp_mss)
+{
+	peer_tcp_mss_set(peer, tcp_mss);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_tcp_mss_unset(struct peer *peer)
+{
+	peer_tcp_mss_unset(peer);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_timers_set_rule(uint32_t keepalive, uint32_t holdtime,
+						 struct bgp_cfg_out *out)
+{
+	if (keepalive > UINT16_MAX || holdtime > UINT16_MAX || (holdtime < 3 && holdtime != 0))
+		return bgp_neighbor_refused(BGP_ERR_INVALID_VALUE, out);
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's peer_timers_set_vty() (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_timers_set(struct peer *peer, uint32_t keepalive,
+					    uint32_t holdtime, struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_refused(peer_timers_set(peer, keepalive, holdtime), out);
+}
+
+/* The body of upstream FRR's peer_timers_unset_vty() (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_timers_unset(struct peer *peer, struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_refused(peer_timers_unset(peer), out);
+}
+
+/* The body of upstream FRR's peer_timers_connect_set_vty() (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_timers_connect_set(struct peer *peer, uint32_t connect,
+						    struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_refused(peer_timers_connect_set(peer, connect), out);
+}
+
+/* The body of upstream FRR's peer_timers_connect_unset_vty() (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_timers_connect_unset(struct peer *peer, struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_refused(peer_timers_connect_unset(peer), out);
+}
+
+/* The body of upstream FRR's peer_advertise_interval_vty() (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_advertise_interval_set(struct peer *peer, uint32_t routeadv,
+							struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_refused(peer_advertise_interval_set(peer, routeadv), out);
+}
+
+enum bgp_cfg_result bgp_neighbor_advertise_interval_unset(struct peer *peer,
+							  struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_refused(peer_advertise_interval_unset(peer), out);
+}
+
+/* The body of upstream FRR's neighbor_timers_delayopen (bgp_vty.c): no text for an error. */
+enum bgp_cfg_result bgp_neighbor_timers_delayopen_set(struct peer *peer, uint32_t delayopen)
+{
+	return peer_timers_delayopen_set(peer, delayopen) ? BGP_CFG_REFUSED : BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's no_neighbor_timers_delayopen (bgp_vty.c): no text for an error. */
+enum bgp_cfg_result bgp_neighbor_timers_delayopen_unset(struct peer *peer)
+{
+	return peer_timers_delayopen_unset(peer) ? BGP_CFG_REFUSED : BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_ttl_security_set_rule(bool on_interface, int gtsm_hops,
+						       const char *name, struct bgp_cfg_out *out)
+{
+	if (on_interface && gtsm_hops > BGP_GTSM_HOPS_CONNECTED) {
+		bgp_cfg_out_add(out, "%s is directly connected peer, hops cannot exceed 1\n", name);
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_ttl_security_set_check(struct peer *peer, int gtsm_hops,
+							const char *name, struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_ttl_security_set_rule(peer->conf_if != NULL, gtsm_hops, name, out);
+}
+
+/* The body of upstream FRR's neighbor_ttl_security (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_ttl_security_set(struct peer *peer, int gtsm_hops,
+						  struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_refused(peer_ttl_security_hops_set(peer, gtsm_hops), out);
+}
+
+/* The body of upstream FRR's no_neighbor_ttl_security (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_ttl_security_unset(struct peer *peer, struct bgp_cfg_out *out)
+{
+	/* kept: the refusal comes behind the write of the hop count */
+	if (bgp_neighbor_refused(peer_ttl_security_hops_unset(peer), out) != BGP_CFG_OK)
+		return BGP_CFG_STORED_REFUSED;
+
+	return BGP_CFG_OK;
+}
+
+
 /* Making, removing and listening. */
 
 /* Graceful restart, shutdown, role, attributes, BGP-LS. */

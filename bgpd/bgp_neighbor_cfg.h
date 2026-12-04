@@ -235,6 +235,236 @@ extern enum bgp_cfg_result bgp_neighbor_ip_transparent_unset(struct peer *peer,
 
 /* Transport, timers and identity of a neighbor. */
 
+/*
+ * The transport and the timers of a neighbor or of a peer-group. A check
+ * and a setter take the live peer that the caller looked up (the group's
+ * conf for a group), as for the flags. A check only reads it: it is not const
+ * because the readers of bgpd.c that it calls (peer_gtsm_configured()) take
+ * none. name is the neighbor as the caller names it: the texts of two
+ * rules print it, nothing looks it up.
+ *
+ * The setters whose callee of bgpd.c answers an error code give, for an
+ * error, BGP_CFG_REFUSED with the text that the classic CLI printed for it
+ * (bgp_vty_return()), where the callee answers it before its first write.
+ * Named at each setter: which errors the callee has, and whether a check
+ * asks them first. The callees of bgpd.c that answer nothing (void) give
+ * BGP_CFG_OK.
+ */
+
+/*
+ * The helpers of the classic commands (peer_ebgp_multihop_set_vty() and
+ * peer_ebgp_multihop_unset_vty() in bgp_vty.c), whose handlers stay:
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> ebgp-multihop
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> ebgp-multihop (1-255)
+ */
+/*
+ * Rule: ebgp-multihop is refused on a neighbor on an interface (the text of
+ * BGP_ERR_INVALID_FOR_DIRECT_PEER), then beside ttl-security (the text of
+ * BGP_ERR_NO_EBGP_MULTIHOP_WITH_TTLHACK). on_interface: the neighbor is one
+ * on an interface. ttl_security: ttl-security is configured on the peer,
+ * or for a group on the group or on any of its members.
+ */
+extern enum bgp_cfg_result bgp_neighbor_ebgp_multihop_set_rule(bool on_interface, bool ttl_security,
+							       struct bgp_cfg_out *out);
+/* The rule with the facts of peer (peer_gtsm_configured()). */
+extern enum bgp_cfg_result bgp_neighbor_ebgp_multihop_set_check(struct peer *peer,
+								struct bgp_cfg_out *out);
+/*
+ * peer_ebgp_multihop_set() with ttl as the configured hop count. ttl:
+ * MAXTTL when the command gives none. Its refusals (beside ttl-security,
+ * for a hop count below MAXTTL) come before its first write and are a part
+ * of what the check asks: behind the check no input reaches one.
+ */
+extern enum bgp_cfg_result bgp_neighbor_ebgp_multihop_set(struct peer *peer, int ttl,
+							  struct bgp_cfg_out *out);
+/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> ebgp-multihop [(1-255)] */
+/*
+ * peer_ebgp_multihop_unset() of the configured hop count, whatever count
+ * the command gives. It has no refusal on this path.
+ */
+extern enum bgp_cfg_result bgp_neighbor_ebgp_multihop_unset(struct peer *peer,
+							    struct bgp_cfg_out *out);
+
+/*
+ * The helper of the classic commands (peer_update_source_vty() in
+ * bgp_vty.c), whose handlers stay:
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> update-source <A.B.C.D|X:X::X:X|WORD>
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> update-source [<A.B.C.D|X:X::X:X|WORD>]
+ */
+/*
+ * Rule: a neighbor on an interface keeps its update-source, in both forms:
+ * BGP_CFG_WARNED without a text (kept: the classic CLI answers CMD_WARNING
+ * and prints nothing).
+ */
+extern enum bgp_cfg_result bgp_neighbor_update_source_rule(bool on_interface,
+							   struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_update_source_set_check(struct peer *peer,
+								struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_update_source_unset_check(struct peer *peer,
+								  struct bgp_cfg_out *out);
+/*
+ * The two kinds of source, each a setter of its own (bgpd.c keeps them in
+ * two fields, and a source of one kind drops the other):
+ * peer_update_source_addr_set() with addr, peer_update_source_if_set()
+ * with the name of an interface. A text of the command that is a prefix is
+ * refused by the caller while it parses ("Invalid update-source").
+ */
+extern enum bgp_cfg_result bgp_neighbor_update_source_addr_set(struct peer *peer,
+							       union sockunion addr);
+extern enum bgp_cfg_result bgp_neighbor_update_source_if_set(struct peer *peer, const char *ifname);
+/* peer_update_source_unset(), whatever source the command gives. */
+extern enum bgp_cfg_result bgp_neighbor_update_source_unset(struct peer *peer);
+
+/*
+ * The helper of the classic commands (peer_port_vty() in bgp_vty.c), whose
+ * handlers stay:
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> port (0-65535)
+ */
+/* peer_port_set(): the port, then the flag. */
+extern enum bgp_cfg_result bgp_neighbor_port_set(struct peer *peer, uint16_t port);
+/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> port [(0-65535)] */
+/*
+ * Kept as the classic CLI does it: peer_port_set() (not peer_port_unset())
+ * with the port of the service "bgp" over TCP (getservbyname()), or
+ * BGP_PORT_DEFAULT when the system has none. The flag of the port is SET,
+ * whatever port the command gives.
+ */
+extern enum bgp_cfg_result bgp_neighbor_port_unset(struct peer *peer);
+
+/*
+ * The helper of the classic commands (peer_interface_vty() in bgp_vty.c),
+ * whose handlers stay:
+ * CLI: neighbor <A.B.C.D|X:X::X:X> interface WORD
+ * CLI: no neighbor <A.B.C.D|X:X::X:X> interface WORD
+ */
+/*
+ * Rule: a neighbor on an interface is refused in both forms, with the text
+ * that the helper also prints when its lookup finds no neighbor: "% BGP
+ * invalid peer <name>".
+ */
+extern enum bgp_cfg_result bgp_neighbor_interface_rule(bool on_interface, const char *name,
+						       struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_interface_set_check(struct peer *peer, const char *name,
+							    struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_interface_unset_check(struct peer *peer, const char *name,
+							      struct bgp_cfg_out *out);
+/* peer_interface_set() with ifname. */
+extern enum bgp_cfg_result bgp_neighbor_interface_set(struct peer *peer, const char *ifname);
+/* peer_interface_unset(), whatever name the command gives. */
+extern enum bgp_cfg_result bgp_neighbor_interface_unset(struct peer *peer);
+
+/*
+ * The helper of the classic commands (peer_tcp_mss_vty() in bgp_vty.c),
+ * whose handlers stay with the warning they print before the lookup:
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> tcp-mss (1-65535)
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> tcp-mss [(1-65535)]
+ */
+/* peer_tcp_mss_set() with tcp_mss, peer_tcp_mss_unset() whatever size is given. */
+extern enum bgp_cfg_result bgp_neighbor_tcp_mss_set(struct peer *peer, uint32_t tcp_mss);
+extern enum bgp_cfg_result bgp_neighbor_tcp_mss_unset(struct peer *peer);
+
+/*
+ * The helpers of the classic commands (peer_timers_set_vty() and
+ * peer_timers_unset_vty() in bgp_vty.c), whose handlers stay:
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> timers (0-65535) (0-65535)
+ */
+/*
+ * Rule: the refusals of peer_timers_set(), in its order, with the text of
+ * BGP_ERR_INVALID_VALUE: a keepalive or a holdtime above UINT16_MAX, a
+ * holdtime of 1 or 2. Only the last one is an input of the classic CLI.
+ */
+extern enum bgp_cfg_result bgp_neighbor_timers_set_rule(uint32_t keepalive, uint32_t holdtime,
+							struct bgp_cfg_out *out);
+/*
+ * peer_timers_set(): the flag, the holdtime, and as keepalive the smaller
+ * of keepalive and a third of the holdtime (kept). Its refusals come before
+ * its first write and are the rule's: behind the rule no input reaches one.
+ */
+extern enum bgp_cfg_result bgp_neighbor_timers_set(struct peer *peer, uint32_t keepalive,
+						   uint32_t holdtime, struct bgp_cfg_out *out);
+/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> timers [(0-65535) (0-65535)] */
+/* peer_timers_unset(), whatever values are given. It has no refusal. */
+extern enum bgp_cfg_result bgp_neighbor_timers_unset(struct peer *peer, struct bgp_cfg_out *out);
+
+/*
+ * The helpers of the classic commands (peer_timers_connect_set_vty() and
+ * peer_timers_connect_unset_vty() in bgp_vty.c), whose handlers stay:
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> timers connect (1-65535)
+ */
+/*
+ * peer_timers_connect_set(). Its one refusal (above UINT16_MAX, before its
+ * first write) is no input of the classic CLI and has no check.
+ */
+extern enum bgp_cfg_result bgp_neighbor_timers_connect_set(struct peer *peer, uint32_t connect,
+							   struct bgp_cfg_out *out);
+/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> timers connect [(1-65535)] */
+/* peer_timers_connect_unset(), whatever value is given. It has no refusal. */
+extern enum bgp_cfg_result bgp_neighbor_timers_connect_unset(struct peer *peer,
+							     struct bgp_cfg_out *out);
+
+/*
+ * The helper of the classic commands (peer_advertise_interval_vty() in
+ * bgp_vty.c), whose handlers stay:
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> advertisement-interval (0-600)
+ */
+/*
+ * peer_advertise_interval_set(). Its one refusal (above 600, before its
+ * first write) is no input of the classic CLI and has no check.
+ */
+extern enum bgp_cfg_result bgp_neighbor_advertise_interval_set(struct peer *peer, uint32_t routeadv,
+							       struct bgp_cfg_out *out);
+/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> advertisement-interval [(0-600)] */
+/* peer_advertise_interval_unset(), whatever value is given. It has no refusal. */
+extern enum bgp_cfg_result bgp_neighbor_advertise_interval_unset(struct peer *peer,
+								 struct bgp_cfg_out *out);
+
+/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor timers delayopen (1-240)$interval */
+/*
+ * peer_timers_delayopen_set(). The classic handler printed no text for an
+ * error and answered CMD_WARNING_CONFIG_FAILED: an error gives
+ * BGP_CFG_REFUSED without a text. The callee has none.
+ */
+extern enum bgp_cfg_result bgp_neighbor_timers_delayopen_set(struct peer *peer, uint32_t delayopen);
+/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor timers delayopen [(0-65535)] */
+/* peer_timers_delayopen_unset(), whatever value is given, as the setter above. */
+extern enum bgp_cfg_result bgp_neighbor_timers_delayopen_unset(struct peer *peer);
+
+/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> ttl-security hops (1-254) */
+/*
+ * Rule: a neighbor on an interface takes at most BGP_GTSM_HOPS_CONNECTED
+ * hops: "<name> is directly connected peer, hops cannot exceed 1".
+ */
+extern enum bgp_cfg_result bgp_neighbor_ttl_security_set_rule(bool on_interface, int gtsm_hops,
+							      const char *name,
+							      struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_ttl_security_set_check(struct peer *peer, int gtsm_hops,
+							       const char *name,
+							       struct bgp_cfg_out *out);
+/*
+ * peer_ttl_security_hops_set(). It refuses beside a configured
+ * ebgp-multihop (the text of BGP_ERR_NO_EBGP_MULTIHOP_WITH_TTLHACK) before
+ * its first write: BGP_CFG_REFUSED. The check does not ask that, because
+ * the reader it needs (peer_ebgp_multihop_cfg()) is static in bgpd.c. Its
+ * other error code, of peer_ebgp_multihop_set() with MAXTTL behind the
+ * write, does not occur: that call has no refusal for MAXTTL.
+ */
+extern enum bgp_cfg_result bgp_neighbor_ttl_security_set(struct peer *peer, int gtsm_hops,
+							 struct bgp_cfg_out *out);
+/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> ttl-security hops (1-254) */
+/*
+ * peer_ttl_security_hops_unset(), whatever count is given. It writes the
+ * hop count first (a member takes its group's, any other peer
+ * BGP_GTSM_HOPS_DISABLED, and each member of a group BGP_GTSM_HOPS_DISABLED)
+ * and then, for an external neighbor, asks peer_ebgp_multihop_unset(),
+ * which can answer BGP_ERR_NO_EBGP_MULTIHOP_WITH_TTLHACK: then
+ * BGP_CFG_STORED_REFUSED with its text, the hop count of peer in place
+ * (kept: the classic CLI printed the text and answered
+ * CMD_WARNING_CONFIG_FAILED behind the write).
+ */
+extern enum bgp_cfg_result bgp_neighbor_ttl_security_unset(struct peer *peer,
+							   struct bgp_cfg_out *out);
+
+
 /* Making, removing and listening. */
 
 /* Graceful restart, shutdown, role, attributes, BGP-LS. */
