@@ -20,6 +20,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_bfd.h"
 #include "bgpd/bgp_clear.h"
+#include "bgpd/bgp_damp.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_global_cfg.h"
@@ -2262,3 +2263,100 @@ enum bgp_cfg_result bgp_neighbor_af_flag_unset(struct peer *peer, afi_t afi, saf
 
 
 /* Activation, limits and addpath of a neighbor. */
+
+enum bgp_cfg_result bgp_neighbor_af_activate_set_rule(bool activated, bool other_activated,
+						      struct bgp_cfg_out *out)
+{
+	/* peer_activate(): nothing to do when active already */
+	if (activated)
+		return BGP_CFG_OK;
+	if (other_activated) {
+		bgp_cfg_out_add(out, "%% %s\n", bgp_cfg_error_text(BGP_ERR_PEER_SAFI_CONFLICT));
+		return BGP_CFG_REFUSED;
+	}
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_af_activate_set_check(const struct peer *peer, afi_t afi,
+						       safi_t safi, struct bgp_cfg_out *out)
+{
+	bool other_activated = false;
+
+	/* the conflict of peer_activate() and peer_activate_af() */
+	if (safi == SAFI_UNICAST)
+		other_activated = peer->afc[afi][SAFI_LABELED_UNICAST];
+	else if (safi == SAFI_LABELED_UNICAST)
+		other_activated = peer->afc[afi][SAFI_UNICAST];
+
+	return bgp_neighbor_af_activate_set_rule(peer->afc[afi][safi], other_activated, out);
+}
+
+enum bgp_cfg_result bgp_neighbor_af_activate_set(struct peer *peer, afi_t afi, safi_t safi,
+						 struct bgp_cfg_out *out)
+{
+	int ret = peer_activate(peer, afi, safi);
+	const char *str = bgp_cfg_error_text(ret);
+
+	if (!str)
+		return BGP_CFG_OK;
+	bgp_cfg_out_add(out, "%% %s\n", str);
+	/*
+	 * Refused after the write: peer_activate() answers an error only where
+	 * it found peer inactive, so an activation in place is this call's (a
+	 * group with a member in conflict, a failed registration of
+	 * link-state).
+	 */
+	if (peer->afc[afi][safi])
+		return BGP_CFG_STORED_REFUSED;
+	return BGP_CFG_REFUSED;
+}
+
+enum bgp_cfg_result bgp_neighbor_af_activate_unset(struct peer *peer, afi_t afi, safi_t safi)
+{
+	/*
+	 * 0 or 1, neither has a text: the classic CLI answered success also
+	 * when peer_af_delete() failed behind the cleared activation.
+	 */
+	peer_deactivate(peer, afi, safi);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_af_maximum_prefix_out_set(struct peer *peer, afi_t afi,
+							   safi_t safi, uint32_t max)
+{
+	/* answers 0 on every path */
+	peer_maximum_prefix_out_set(peer, afi, safi, max);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_af_maximum_prefix_out_unset(struct peer *peer, afi_t afi,
+							     safi_t safi)
+{
+	/* answers 0 on every path */
+	peer_maximum_prefix_out_unset(peer, afi, safi);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_af_damp_set_rule(unsigned int reuse, unsigned int suppress,
+						  struct bgp_cfg_out *out)
+{
+	if (suppress < reuse) {
+		bgp_cfg_out_add(out, "Suppress value cannot be less than reuse value\n");
+		return BGP_CFG_REFUSED;
+	}
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_af_damp_set(struct peer *peer, afi_t afi, safi_t safi,
+					     unsigned int half, unsigned int reuse,
+					     unsigned int suppress, unsigned int max)
+{
+	bgp_peer_damp_enable(peer, afi, safi, (time_t)half * 60, reuse, suppress, (time_t)max * 60);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_af_damp_unset(struct peer *peer, afi_t afi, safi_t safi)
+{
+	bgp_peer_damp_disable(peer, afi, safi);
+	return BGP_CFG_OK;
+}
