@@ -95,8 +95,8 @@ enum bgp_cfg_result {
  *
  * What a caller hands a check or a setter by pointer, kind by kind:
  * - The object the call is about (an instance, an interface) is the live
- *   one, as the function says. A setter changes it and the setter that
- *   ends an instance ends it.
+ *   one, as the function says. A setter may change it, and the setter
+ *   that ends an instance may end it (each function says what it does).
  * - A value that a SETTER is to store or to use (a name, a spelling, a
  *   message, a parsed structure) stands in storage that BGP's state does
  *   not hold, and stays unchanged until the setter returns. A setter
@@ -105,9 +105,13 @@ enum bgp_cfg_result {
  *   copies it first for a caller that hands it storage of an instance, a
  *   peer or the process. A caller that hands back what BGP holds (to apply
  *   a running configuration again) copies it first. A value from a command
- *   or from a candidate configuration is such storage already.
- * - A RULE or a CHECK only reads: it may be handed fields of the live
- *   state for the call (a name of an instance, an address it holds).
+ *   or from a candidate configuration is such storage where its own
+ *   storage is apart from BGP's (a candidate that only kept a pointer to
+ *   what BGP holds is not).
+ * - A RULE or a CHECK changes none of its values and nothing of BGP's
+ *   configuration (it writes to the caller's output): it may be handed
+ *   fields of the live state for the call (a name of an instance, an
+ *   address it holds).
  * - The output and a place for a result are the caller's.
  */
 struct bgp_cfg_out_chunk {

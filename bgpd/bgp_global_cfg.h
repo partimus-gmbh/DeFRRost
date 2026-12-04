@@ -514,8 +514,9 @@ extern enum bgp_cfg_result bgp_global_sole_instance_set(struct bgp *bgp);
  * it as a session needs it.
  * as: the number. as_pretty: the number as it was given, which an instance
  * that is made, taken back or taken over stores (the instance releases the
- * spelling it holds first: as for every text of this API, the caller hands
- * storage of its own, bgp_cfg.h). name: NULL for the
+ * spelling it holds first: as for every value that a setter of this API
+ * stores, the caller hands storage that BGP does not hold, bgp_cfg.h).
+ * name: NULL for the
  * default instance, else the name of the VRF or of the view, which an
  * instance that is made stores. inst_type: the kind that is asked for.
  * asnotation: ASNOTATION_UNDEFINED where none is asked for.
