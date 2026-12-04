@@ -17,11 +17,13 @@
 #include "sockunion.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_bfd.h"
 #include "bgpd/bgp_clear.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_global_cfg.h"
+#include "bgpd/bgp_ls.h"
 #include "bgpd/bgp_neighbor_cfg.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_open.h"
@@ -1486,6 +1488,238 @@ enum bgp_cfg_result bgp_neighbor_role_unset(struct peer *peer)
 	peer_role_unset(peer);
 
 	bgp_neighbor_role_update(peer, CAPABILITY_ACTION_UNSET);
+
+	return BGP_CFG_OK;
+}
+
+/* An attribute that no neighbor may ignore. */
+static bool bgp_neighbor_path_attribute_fixed(uint8_t attr)
+{
+	/*
+	 * OTC is in this list because RFC 9234 forbids the operator from
+	 * altering the route leak prevention procedures. Discarding it on
+	 * ingress would let a Provider or an RS accept a leaked route.
+	 */
+	return attr == BGP_ATTR_ORIGIN || attr == BGP_ATTR_AS_PATH || attr == BGP_ATTR_NEXT_HOP ||
+	       attr == BGP_ATTR_MULTI_EXIT_DISC || attr == BGP_ATTR_MP_REACH_NLRI ||
+	       attr == BGP_ATTR_MP_UNREACH_NLRI || attr == BGP_ATTR_EXT_COMMUNITIES ||
+	       attr == BGP_ATTR_OTC;
+}
+
+/* An attribute that only an external neighbor may ignore. */
+static bool bgp_neighbor_path_attribute_ebgp_only(uint8_t attr)
+{
+	return attr == BGP_ATTR_LOCAL_PREF || attr == BGP_ATTR_ORIGINATOR_ID ||
+	       attr == BGP_ATTR_CLUSTER_LIST;
+}
+
+/* The body of upstream FRR's bgp_path_attribute_discard_vty() (bgp_attr.c). */
+enum bgp_cfg_result bgp_neighbor_path_attribute_discard_rule(uint8_t attr, bool external,
+							     struct bgp_cfg_out *out)
+{
+	if (bgp_neighbor_path_attribute_fixed(attr)) {
+		bgp_cfg_out_add(out, "%% Can't discard path-attribute %s, ignoring.\n",
+				bgp_path_attribute_type_name(attr));
+		return BGP_CFG_REFUSED;
+	}
+
+	if (!external && bgp_neighbor_path_attribute_ebgp_only(attr)) {
+		bgp_cfg_out_add(out, "%% Can discard path-attribute %s only for eBGP, ignoring.\n",
+				bgp_path_attribute_type_name(attr));
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's bgp_path_attribute_withdraw_vty() (bgp_attr.c). */
+enum bgp_cfg_result bgp_neighbor_path_attribute_treat_as_withdraw_rule(uint8_t attr, bool external,
+								       struct bgp_cfg_out *out)
+{
+	if (bgp_neighbor_path_attribute_fixed(attr)) {
+		bgp_cfg_out_add(out, "%% Can't treat-as-withdraw path-attribute %s, ignoring.\n",
+				bgp_path_attribute_type_name(attr));
+		return BGP_CFG_REFUSED;
+	}
+
+	if (!external && bgp_neighbor_path_attribute_ebgp_only(attr)) {
+		bgp_cfg_out_add(out,
+				"%% Can treat-as-withdraw path-attribute %s only for eBGP, ignoring.\n",
+				bgp_path_attribute_type_name(attr));
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+/*
+ * Upstream FRR: bgp_attr.c (bgp_path_attribute_discard_vty() and
+ * bgp_path_attribute_withdraw_vty(), which were alike but for the table
+ * and the texts). The classic helper flushed the table for a removal
+ * without attributes and for a set; a set without attributes is reached
+ * by no classic input and flushes here too.
+ */
+static void bgp_neighbor_path_attributes_modify(
+	struct peer *peer, bool *table, const uint8_t *attrs, int count, bool set,
+	enum bgp_cfg_result (*rule)(uint8_t attr, bool external, struct bgp_cfg_out *out),
+	struct bgp_cfg_out *out)
+{
+	int i;
+	afi_t afi;
+	safi_t safi;
+
+	if (set || count == 0)
+		for (i = 1; i <= BGP_ATTR_MAX; i++)
+			table[i] = false;
+
+	for (i = 0; i < count; i++) {
+		/* the attribute is passed over, the command goes on */
+		if (rule(attrs[i], peer->sort == BGP_PEER_EBGP, out) != BGP_CFG_OK)
+			continue;
+		table[attrs[i]] = set;
+	}
+
+	/*
+	 * Configuring path attributes to be ignored triggers an inbound
+	 * Route Refresh to ensure that the routing table is up to date.
+	 */
+	FOREACH_AFI_SAFI (afi, safi)
+		peer_clear_soft(peer, afi, safi, BGP_CLEAR_SOFT_IN);
+}
+
+enum bgp_cfg_result bgp_neighbor_path_attribute_discard_set(struct peer *peer, const uint8_t *attrs,
+							    int count, struct bgp_cfg_out *out)
+{
+	bgp_neighbor_path_attributes_modify(peer, peer->discard_attrs, attrs, count, true,
+					    bgp_neighbor_path_attribute_discard_rule, out);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_path_attribute_discard_unset(struct peer *peer,
+							      const uint8_t *attrs, int count,
+							      struct bgp_cfg_out *out)
+{
+	bgp_neighbor_path_attributes_modify(peer, peer->discard_attrs, attrs, count, false,
+					    bgp_neighbor_path_attribute_discard_rule, out);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_path_attribute_treat_as_withdraw_set(struct peer *peer,
+								      const uint8_t *attrs,
+								      int count,
+								      struct bgp_cfg_out *out)
+{
+	bgp_neighbor_path_attributes_modify(peer, peer->withdraw_attrs, attrs, count, true,
+					    bgp_neighbor_path_attribute_treat_as_withdraw_rule,
+					    out);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_path_attribute_treat_as_withdraw_unset(struct peer *peer,
+									const uint8_t *attrs,
+									int count,
+									struct bgp_cfg_out *out)
+{
+	bgp_neighbor_path_attributes_modify(peer, peer->withdraw_attrs, attrs, count, false,
+					    bgp_neighbor_path_attribute_treat_as_withdraw_rule,
+					    out);
+	return BGP_CFG_OK;
+}
+
+/* BGP-LS of the instance of peer distributes. */
+static bool bgp_neighbor_ls_distributes(const struct bgp *bgp)
+{
+	return bgp->ls_info && bgp->ls_info->enable_distribution;
+}
+
+/* The body of upstream FRR's neighbor_ls_local_link_id (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_ls_local_link_id_set(struct peer *peer, uint32_t link_id)
+{
+	struct bgp *bgp = peer->bgp;
+
+	/* If link ID unchanged, nothing to do. */
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_LS_LOCAL_LINK_ID) &&
+	    peer->ls_local_link_id == link_id)
+		return BGP_CFG_OK;
+
+	/* Withdraw the existing link NLRI before changing the key. */
+	if (bgp_neighbor_ls_distributes(bgp))
+		bgp_ls_withdraw_bgp_link(bgp, peer);
+
+	peer->ls_local_link_id = link_id;
+	SET_FLAG(peer->flags, PEER_FLAG_LS_LOCAL_LINK_ID);
+
+	/* Re-originate with the new local link ID. */
+	if (bgp_neighbor_ls_distributes(bgp))
+		bgp_ls_originate_bgp_link(bgp, peer);
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's no_neighbor_ls_local_link_id (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_ls_local_link_id_unset(struct peer *peer)
+{
+	struct bgp *bgp = peer->bgp;
+
+	if (!CHECK_FLAG(peer->flags, PEER_FLAG_LS_LOCAL_LINK_ID))
+		return BGP_CFG_OK;
+
+	/* Withdraw the existing link NLRI before clearing the key. */
+	if (bgp_neighbor_ls_distributes(bgp))
+		bgp_ls_withdraw_bgp_link(bgp, peer);
+
+	peer->ls_local_link_id = 0;
+	UNSET_FLAG(peer->flags, PEER_FLAG_LS_LOCAL_LINK_ID);
+
+	/* Re-originate using the fallback local link ID (ifindex). */
+	if (bgp_neighbor_ls_distributes(bgp))
+		bgp_ls_originate_bgp_link(bgp, peer);
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's neighbor_ls_remote_link_id (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_ls_remote_link_id_set(struct peer *peer, uint32_t link_id)
+{
+	struct bgp *bgp = peer->bgp;
+
+	/* If link ID unchanged, nothing to do. */
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_LS_REMOTE_LINK_ID) &&
+	    peer->ls_remote_link_id == link_id)
+		return BGP_CFG_OK;
+
+	/* Withdraw the existing link NLRI before changing the key. */
+	if (bgp_neighbor_ls_distributes(bgp))
+		bgp_ls_withdraw_bgp_link(bgp, peer);
+
+	peer->ls_remote_link_id = link_id;
+	SET_FLAG(peer->flags, PEER_FLAG_LS_REMOTE_LINK_ID);
+
+	/* Re-originate with the new remote link ID. */
+	if (bgp_neighbor_ls_distributes(bgp))
+		bgp_ls_originate_bgp_link(bgp, peer);
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's no_neighbor_ls_remote_link_id (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_ls_remote_link_id_unset(struct peer *peer)
+{
+	struct bgp *bgp = peer->bgp;
+
+	if (!CHECK_FLAG(peer->flags, PEER_FLAG_LS_REMOTE_LINK_ID))
+		return BGP_CFG_OK;
+
+	/* Withdraw the existing link NLRI before clearing the key. */
+	if (bgp_neighbor_ls_distributes(bgp))
+		bgp_ls_withdraw_bgp_link(bgp, peer);
+
+	peer->ls_remote_link_id = 0;
+	UNSET_FLAG(peer->flags, PEER_FLAG_LS_REMOTE_LINK_ID);
+
+	/* Re-originate using the fallback remote link ID (0). */
+	if (bgp_neighbor_ls_distributes(bgp))
+		bgp_ls_originate_bgp_link(bgp, peer);
 
 	return BGP_CFG_OK;
 }

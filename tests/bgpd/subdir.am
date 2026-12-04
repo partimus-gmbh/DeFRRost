@@ -531,6 +531,8 @@ test_bgp_neighbor_cli_wraps_lifecycle = \
 
 # the stand-ins of test_bgp_neighbor_cli_graceful.c
 test_bgp_neighbor_cli_wraps_graceful = \
+	-Wl,--wrap=bgp_ls_withdraw_bgp_link \
+	-Wl,--wrap=bgp_ls_originate_bgp_link \
 	# end
 
 tests_bgpd_test_bgp_neighbor_cli_SOURCES = \

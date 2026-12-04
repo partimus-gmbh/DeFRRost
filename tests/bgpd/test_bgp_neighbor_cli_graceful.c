@@ -6,7 +6,8 @@
 /*
  * Cases of the call probe of the neighbor commands (test_bgp_neighbor_cli.c,
  * whose frame test_bgp_neighbor_cli.h describes) for graceful restart,
- * graceful shutdown and the role of a neighbor.
+ * graceful shutdown, the role, the path attributes and the BGP-LS link ids
+ * of a neighbor.
  *
  * What a case compares: the result, the bytes the command printed, the
  * number of calls of all stand-ins, each call in its order with its
@@ -45,6 +46,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_cfg.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_ls.h"
 #include "bgpd/bgp_neighbor_cfg.h"
 #include "bgpd/bgp_open.h"
 #include "bgpd/bgp_packet.h"
@@ -141,6 +143,11 @@ static struct {
 	enum peer_mode mode_at[GRACEFUL_AT_MAX];
 	char answer_at[GRACEFUL_AT_MAX][GRACEFUL_TEXT_MAX];
 	bool answer_fits[GRACEFUL_AT_MAX];
+	/* one entry of a table of path attributes, one link id (or NULL) */
+	const bool *entry;
+	bool entry_at[GRACEFUL_AT_MAX];
+	const uint32_t *value;
+	uint32_t value_at[GRACEFUL_AT_MAX];
 } at;
 
 static void graceful_at_call(const char *callee, struct bgp *bgp)
@@ -150,6 +157,8 @@ static void graceful_at_call(const char *callee, struct bgp *bgp)
 	if (i < 0 || i >= GRACEFUL_AT_MAX)
 		return;
 	at.flag_at[i] = at.peer ? CHECK_FLAG(at.peer->flags, at.flag) : 0;
+	at.entry_at[i] = at.entry ? *at.entry : false;
+	at.value_at[i] = at.value ? *at.value : 0;
 	at.mode_at[i] = at.peer ? at.peer->peer_gr_present_state : PEER_INVALID;
 	at.answer_fits[i] = strlcpy(at.answer_at[i], probe_answer(), GRACEFUL_TEXT_MAX) <
 			    GRACEFUL_TEXT_MAX;
@@ -837,6 +846,399 @@ static void graceful_role_group_cases(void)
 	probe_end_case("graceful", "local-role of the group refused for an internal member");
 }
 
+/* ---- path attributes ---- */
+
+#define CANT_D(a)      "% Can't discard path-attribute " a ", ignoring.\n"
+#define EBGP_D(a)      "% Can discard path-attribute " a " only for eBGP, ignoring.\n"
+#define CANT_W(a)      "% Can't treat-as-withdraw path-attribute " a ", ignoring.\n"
+#define EBGP_W(a)      "% Can treat-as-withdraw path-attribute " a " only for eBGP, ignoring.\n"
+#define GRACEFUL_GROUP (-1)
+/* An attribute below 64 in a set of attributes of a case. */
+#define GRACEFUL_A(attr) (1ULL << (attr))
+
+/* The neighbor of the fixture, or the conf of PG for GRACEFUL_GROUP. */
+static struct peer *graceful_target(int which)
+{
+	return which == GRACEFUL_GROUP ? probe_group()->conf : probe_neighbor(which);
+}
+
+/*
+ * A path-attribute command on one neighbor: the attributes its table
+ * holds before (none else), the ones it holds after (none else, each set
+ * of attributes below 64), the
+ * texts, and one attribute whose entry is read at the first clear. The
+ * command's table (discard or treat-as-withdraw) is the one of withdraw.
+ * Due in every form: success, the other table unchanged, and the inbound
+ * soft clear of the neighbor in every address family in the order of
+ * FOREACH_AFI_SAFI, all of them although every clear fails. The case
+ * counts the address families with that production macro: it does not
+ * show a change of the macro itself. A group's members keep both tables.
+ */
+static const struct graceful_pa_form {
+	const char *start;
+	const char *line;
+	int which;
+	enum bgp_peer_sort sort;
+	bool withdraw;
+	uint64_t before;
+	uint64_t after;
+	const char *text;
+	uint8_t watched;
+	bool watched_at;
+} graceful_pa_forms[] = {
+	/* the set flushes first: 20 goes */
+	{ "path-attribute discard of the external neighbor",
+	  "neighbor 192.0.2.2 path-attribute discard 8 1 5 8", PROBE_EBGP, BGP_PEER_EBGP, false,
+	  GRACEFUL_A(20), GRACEFUL_A(5) | GRACEFUL_A(8), CANT_D("ORIGIN"), 5, true },
+	/* kept: a set of only refused attributes leaves the table empty */
+	{ "path-attribute discard of refused attributes only",
+	  "neighbor 192.0.2.2 path-attribute discard 35 16", PROBE_EBGP, BGP_PEER_EBGP, false,
+	  GRACEFUL_A(8), 0, CANT_D("OTC") CANT_D("EXT_COMMUNITIES"), 8, false },
+	{ "path-attribute discard of the internal neighbor",
+	  "neighbor 192.0.2.4 path-attribute discard 9 8 1", PROBE_IBGP, BGP_PEER_IBGP, false, 0,
+	  GRACEFUL_A(8), EBGP_D("ORIGINATOR_ID") CANT_D("ORIGIN"), 8, true },
+	{ "no path-attribute discard of one attribute",
+	  "no neighbor 192.0.2.2 path-attribute discard 8", PROBE_EBGP, BGP_PEER_EBGP, false,
+	  GRACEFUL_A(8) | GRACEFUL_A(32), GRACEFUL_A(32), "", 8, false },
+	{ "no path-attribute discard without a number",
+	  "no neighbor 192.0.2.2 path-attribute discard", PROBE_EBGP, BGP_PEER_EBGP, false,
+	  GRACEFUL_A(8) | GRACEFUL_A(32), 0, "", 32, false },
+	/* kept: what an external neighbor stored stays when it is internal now */
+	{ "no path-attribute discard of LOCAL_PREF on the internal neighbor",
+	  "no neighbor 192.0.2.4 path-attribute discard 5", PROBE_IBGP, BGP_PEER_IBGP, false,
+	  GRACEFUL_A(5), GRACEFUL_A(5), EBGP_D("LOCAL_PREF"), 5, true },
+	/* the sort of the group's conf is not looked at for 8 */
+	{ "path-attribute discard of the group", "neighbor PG path-attribute discard 8",
+	  GRACEFUL_GROUP, BGP_PEER_UNSPECIFIED, false, 0, GRACEFUL_A(8), "", 8, true },
+	{ "path-attribute treat-as-withdraw of the external neighbor",
+	  "neighbor 192.0.2.2 path-attribute treat-as-withdraw 32 35 10", PROBE_EBGP, BGP_PEER_EBGP,
+	  true, GRACEFUL_A(8), GRACEFUL_A(10) | GRACEFUL_A(32), CANT_W("OTC"), 10, true },
+	{ "no path-attribute treat-as-withdraw on the internal neighbor",
+	  "no neighbor 192.0.2.4 path-attribute treat-as-withdraw 9 8", PROBE_IBGP, BGP_PEER_IBGP,
+	  true, GRACEFUL_A(8) | GRACEFUL_A(9), GRACEFUL_A(9), EBGP_W("ORIGINATOR_ID"), 8, false },
+};
+
+/* What a case puts back of the two tables of a peer. */
+struct graceful_pa_kept {
+	struct peer *peer;
+	bool discard[BGP_ATTR_MAX + 1];
+	bool withdraw[BGP_ATTR_MAX + 1];
+};
+
+static void graceful_pa_keep(struct graceful_pa_kept *kept, struct peer *peer)
+{
+	kept->peer = peer;
+	memcpy(kept->discard, peer->discard_attrs, sizeof(kept->discard));
+	memcpy(kept->withdraw, peer->withdraw_attrs, sizeof(kept->withdraw));
+}
+
+static void graceful_pa_put_back(const struct graceful_pa_kept *kept)
+{
+	memcpy(kept->peer->discard_attrs, kept->discard, sizeof(kept->discard));
+	memcpy(kept->peer->withdraw_attrs, kept->withdraw, sizeof(kept->withdraw));
+}
+
+/* The two tables of a peer are as kept. */
+static void graceful_pa_same_due(const char *what, const struct graceful_pa_kept *kept)
+{
+	probe_due("after it", what,
+		  memcmp(kept->peer->discard_attrs, kept->discard, sizeof(kept->discard)) != 0 ||
+			  memcmp(kept->peer->withdraw_attrs, kept->withdraw,
+				 sizeof(kept->withdraw)) != 0,
+		  false);
+}
+
+/* attr is in the set of a case. */
+static bool graceful_pa_listed(uint64_t set, int attr)
+{
+	return attr < 64 && (set & GRACEFUL_A(attr));
+}
+
+static void graceful_pa_case(const struct graceful_pa_form *f)
+{
+	struct peer *peer = graceful_target(f->which);
+	struct peer *members[2] = { probe_neighbor(PROBE_MEMBER), probe_neighbor(PROBE_DYNAMIC) };
+	struct graceful_pa_kept kept, kept_members[2], other;
+	bool *table = f->withdraw ? peer->withdraw_attrs : peer->discard_attrs;
+	afi_t afi;
+	safi_t safi;
+	int attr, k = 0, i;
+
+	probe_call(f->line);
+	if (f->which != GRACEFUL_GROUP)
+		probe_due("before it", "the sort of the neighbor", peer->sort, f->sort);
+	graceful_pa_keep(&kept, peer);
+	for (i = 0; i < 2; i++)
+		graceful_pa_keep(&kept_members[i], members[i]);
+	for (attr = 0; attr <= BGP_ATTR_MAX; attr++)
+		table[attr] = graceful_pa_listed(f->before, attr);
+	graceful_pa_keep(&other, peer);
+	probe_clear_answers(BGP_ERR_AF_UNCONFIGURED);
+	graceful_watch(peer, 0);
+	at.entry = &table[f->watched];
+	probe_due("after it", "the result", probe_command(DEF, f->line), CMD_SUCCESS);
+	graceful_answer_due(f->text);
+	for (attr = 0; attr <= BGP_ATTR_MAX; attr++)
+		probe_due("after it", "an entry of the table", table[attr],
+			  graceful_pa_listed(f->after, attr));
+	/* the other table, compared with itself as it was before the command */
+	if (f->withdraw)
+		memcpy(other.withdraw, table, sizeof(other.withdraw));
+	else
+		memcpy(other.discard, table, sizeof(other.discard));
+	graceful_pa_same_due("the other table", &other);
+	if (f->which == GRACEFUL_GROUP)
+		for (i = 0; i < 2; i++)
+			graceful_pa_same_due("the tables of a member", &kept_members[i]);
+	FOREACH_AFI_SAFI (afi, safi)
+		k++;
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), k);
+	k = 0;
+	FOREACH_AFI_SAFI (afi, safi)
+		graceful_clear_due("a clear", k++, peer, afi, safi, BGP_CLEAR_SOFT_IN);
+	/* every text comes before the first clear, the table is written then */
+	graceful_printed_at_due("at the first clear", 0, f->text);
+	probe_due("at the first clear", "the watched entry", at.entry_at[0], f->watched_at);
+	probe_clear_answers(0);
+	graceful_unwatch();
+	graceful_pa_put_back(&kept);
+	for (i = 0; i < 2; i++)
+		graceful_pa_put_back(&kept_members[i]);
+	probe_end_case("graceful", f->start);
+}
+
+static void graceful_pa_cases(void)
+{
+	size_t i;
+
+	for (i = 0; i < array_size(graceful_pa_forms); i++)
+		graceful_pa_case(&graceful_pa_forms[i]);
+}
+
+/* ---- the BGP-LS link ids ---- */
+
+#define LS_WITHDRAW  "bgp_ls_withdraw_bgp_link"
+#define LS_ORIGINATE "bgp_ls_originate_bgp_link"
+
+/* What both stand-ins of BGP-LS answer while a command runs. */
+static int graceful_ls_answer;
+
+int __wrap_bgp_ls_withdraw_bgp_link(struct bgp *bgp, struct peer *peer)
+{
+	if (!probe_running())
+		return __real_bgp_ls_withdraw_bgp_link(bgp, peer);
+	probe_note_call_args(LS_WITHDRAW, bgp, (uintptr_t)peer, 0, 0, 0, 0);
+	return graceful_ls_answer;
+}
+
+int __wrap_bgp_ls_originate_bgp_link(struct bgp *bgp, struct peer *peer)
+{
+	if (!probe_running())
+		return __real_bgp_ls_originate_bgp_link(bgp, peer);
+	probe_note_call_args(LS_ORIGINATE, bgp, (uintptr_t)peer, 0, 0, 0, 0);
+	return graceful_ls_answer;
+}
+
+/* The stand-ins asked directly: their answer and their record. */
+static void graceful_ls_stand_in_case(struct bgp *bgp)
+{
+	struct peer *peer = probe_neighbor(PROBE_EBGP);
+	const struct probe_logged *record;
+	int before;
+
+	probe_call("the stand-ins of BGP-LS asked directly");
+	graceful_ls_answer = -1;
+	probe_set_running(true);
+	before = probe_calls_total();
+	probe_due("after it", "the answer of the withdrawal",
+		  __wrap_bgp_ls_withdraw_bgp_link(bgp, peer), (uint64_t)-1);
+	probe_due("after it", "the answer of the origination",
+		  __wrap_bgp_ls_originate_bgp_link(bgp, peer), (uint64_t)-1);
+	probe_set_running(false);
+	graceful_ls_answer = 0;
+	probe_due("after it", "the number of calls", probe_calls_total() - before, 2);
+	if (graceful_logged_due("first", before, LS_WITHDRAW, (uintptr_t)peer)) {
+		record = probe_logged(before);
+		probe_due("first", "another instance", record->bgp != bgp, false);
+	}
+	if (graceful_logged_due("second", before + 1, LS_ORIGINATE, (uintptr_t)peer)) {
+		record = probe_logged(before + 1);
+		probe_due("second", "another instance", record->bgp != bgp, false);
+	}
+	probe_end_case("graceful", "the stand-ins of BGP-LS asked directly");
+}
+
+/*
+ * A link id command: the instance's BGP-LS distribution (of the default
+ * instance, whose BGP-LS the fixture has; VRF RED has none), what the
+ * stand-ins answer, the flag and the value before and after. When calls
+ * are due: the withdrawal of the link of the neighbor in its instance
+ * with the flag and the value from before, then the origination with the
+ * ones from after, also where the withdrawal failed. Due in every form:
+ * success, no text, the other link id unchanged, and for the group its
+ * members unchanged.
+ */
+static const struct graceful_ls_form {
+	const char *start;
+	const char *enter;
+	const char *line;
+	int which;
+	bool remote;
+	bool distribute;
+	int answer;
+	bool flag_before;
+	uint32_t value_before;
+	bool flag_after;
+	uint32_t value_after;
+	bool calls;
+} graceful_ls_forms[] = {
+	{ "local-link-id set while BGP-LS distributes, the withdrawal fails", DEF,
+	  "neighbor 192.0.2.2 local-link-id 7", PROBE_EBGP, false, true, -1, false, 0, true, 7,
+	  true },
+	{ "local-link-id changed", DEF, "neighbor 192.0.2.2 local-link-id 7", PROBE_EBGP, false,
+	  true, 0, true, 5, true, 7, true },
+	{ "local-link-id in place", DEF, "neighbor 192.0.2.2 local-link-id 7", PROBE_EBGP, false,
+	  true, 0, true, 7, true, 7, false },
+	{ "local-link-id without distribution", DEF, "neighbor 192.0.2.2 local-link-id 7",
+	  PROBE_EBGP, false, false, 0, false, 0, true, 7, false },
+	/* kept: the value the removal names is not looked at */
+	{ "no local-link-id naming another value", DEF, "no neighbor 192.0.2.2 local-link-id 9",
+	  PROBE_EBGP, false, true, 0, true, 7, false, 0, true },
+	/* kept: without the flag the value stays */
+	{ "no local-link-id without the flag", DEF, "no neighbor 192.0.2.2 local-link-id",
+	  PROBE_EBGP, false, true, 0, false, 5, false, 5, false },
+	{ "local-link-id in VRF RED", "router bgp 65001 vrf RED",
+	  "neighbor 192.0.2.6 local-link-id 7", PROBE_RED, false, true, 0, false, 0, true, 7,
+	  false },
+	{ "remote-link-id set while BGP-LS distributes, the withdrawal fails", DEF,
+	  "neighbor 192.0.2.2 remote-link-id 7", PROBE_EBGP, true, true, -1, false, 0, true, 7,
+	  true },
+	{ "remote-link-id in place", DEF, "neighbor 192.0.2.2 remote-link-id 7", PROBE_EBGP, true,
+	  true, 0, true, 7, true, 7, false },
+	{ "no remote-link-id", DEF, "no neighbor 192.0.2.2 remote-link-id", PROBE_EBGP, true, true,
+	  0, true, 7, false, 0, true },
+	{ "no remote-link-id without the flag", DEF, "no neighbor 192.0.2.2 remote-link-id 3",
+	  PROBE_EBGP, true, true, 0, false, 5, false, 5, false },
+	{ "remote-link-id of the group", DEF, "neighbor PG remote-link-id 9", GRACEFUL_GROUP, true,
+	  true, 0, false, 0, true, 9, true },
+};
+
+/* What a case puts back of the link ids of a peer. */
+struct graceful_ls_kept {
+	struct peer *peer;
+	uint64_t flags;
+	uint32_t local;
+	uint32_t remote;
+};
+
+static struct graceful_ls_kept graceful_ls_kept_of(struct peer *peer)
+{
+	struct graceful_ls_kept kept = {
+		.peer = peer,
+		.flags = peer->flags & (PEER_FLAG_LS_LOCAL_LINK_ID | PEER_FLAG_LS_REMOTE_LINK_ID),
+		.local = peer->ls_local_link_id,
+		.remote = peer->ls_remote_link_id,
+	};
+
+	return kept;
+}
+
+static void graceful_ls_kept_to(const struct graceful_ls_kept *kept)
+{
+	struct peer *peer = kept->peer;
+
+	UNSET_FLAG(peer->flags, PEER_FLAG_LS_LOCAL_LINK_ID | PEER_FLAG_LS_REMOTE_LINK_ID);
+	SET_FLAG(peer->flags, kept->flags);
+	peer->ls_local_link_id = kept->local;
+	peer->ls_remote_link_id = kept->remote;
+}
+
+static bool graceful_ls_same(const struct graceful_ls_kept *kept)
+{
+	struct graceful_ls_kept now = graceful_ls_kept_of(kept->peer);
+
+	return now.flags == kept->flags && now.local == kept->local && now.remote == kept->remote;
+}
+
+static void graceful_ls_case(struct bgp *bgp, const struct graceful_ls_form *f)
+{
+	struct peer *peer = graceful_target(f->which);
+	struct peer *members[2] = { probe_neighbor(PROBE_MEMBER), probe_neighbor(PROBE_DYNAMIC) };
+	uint64_t flag = f->remote ? PEER_FLAG_LS_REMOTE_LINK_ID : PEER_FLAG_LS_LOCAL_LINK_ID;
+	uint32_t *value = f->remote ? &peer->ls_remote_link_id : &peer->ls_local_link_id;
+	struct graceful_ls_kept kept = graceful_ls_kept_of(peer), other, kept_members[2];
+	bool distributed;
+	int i;
+
+	probe_call(f->line);
+	probe_due("before it", "BGP-LS of the default instance", bgp->ls_info == NULL, false);
+	if (!bgp->ls_info) {
+		probe_end_case("graceful", f->start);
+		return;
+	}
+	probe_due("before it", "BGP-LS of VRF RED",
+		  probe_neighbor(PROBE_RED)->bgp->ls_info == NULL, true);
+	for (i = 0; i < 2; i++)
+		kept_members[i] = graceful_ls_kept_of(members[i]);
+	distributed = bgp->ls_info->enable_distribution;
+	bgp->ls_info->enable_distribution = f->distribute;
+	graceful_ls_answer = f->answer;
+	UNSET_FLAG(peer->flags, flag);
+	if (f->flag_before)
+		SET_FLAG(peer->flags, flag);
+	*value = f->value_before;
+	other = graceful_ls_kept_of(peer);
+	graceful_watch(peer, flag);
+	at.value = value;
+	probe_due("after it", "the result", probe_command(f->enter, f->line), CMD_SUCCESS);
+	graceful_answer_due("");
+	probe_due("after it", "the flag", CHECK_FLAG(peer->flags, flag), f->flag_after ? flag : 0);
+	probe_due("after it", "the value", *value, f->value_after);
+	/* the other link id, compared with itself as it was before the command */
+	if (f->remote)
+		other.remote = *value;
+	else
+		other.local = *value;
+	other.flags = (other.flags & ~flag) | (f->flag_after ? flag : 0);
+	probe_due("after it", "the other link id", graceful_ls_same(&other), true);
+	if (f->which == GRACEFUL_GROUP)
+		for (i = 0; i < 2; i++)
+			probe_due("after it", "the link ids of a member",
+				  graceful_ls_same(&kept_members[i]), true);
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(),
+		  f->calls ? 2 : 0);
+	if (f->calls) {
+		if (graceful_logged_due("first", 0, LS_WITHDRAW, (uintptr_t)peer))
+			probe_due("first", "another instance", probe_logged(0)->bgp != peer->bgp,
+				  false);
+		probe_due("at the withdrawal", "the flag", at.flag_at[0],
+			  f->flag_before ? flag : 0);
+		probe_due("at the withdrawal", "the value", at.value_at[0], f->value_before);
+		if (graceful_logged_due("second", 1, LS_ORIGINATE, (uintptr_t)peer))
+			probe_due("second", "another instance", probe_logged(1)->bgp != peer->bgp,
+				  false);
+		probe_due("at the origination", "the flag", at.flag_at[1],
+			  f->flag_after ? flag : 0);
+		probe_due("at the origination", "the value", at.value_at[1], f->value_after);
+	}
+	graceful_unwatch();
+	graceful_ls_answer = 0;
+	bgp->ls_info->enable_distribution = distributed;
+	graceful_ls_kept_to(&kept);
+	for (i = 0; i < 2; i++)
+		graceful_ls_kept_to(&kept_members[i]);
+	probe_end_case("graceful", f->start);
+}
+
+static void graceful_ls_cases(struct bgp *bgp)
+{
+	size_t i;
+
+	graceful_ls_stand_in_case(bgp);
+	for (i = 0; i < array_size(graceful_ls_forms); i++)
+		graceful_ls_case(bgp, &graceful_ls_forms[i]);
+}
+
 /* ---- direct cases of the setters of graceful restart (with the move) ---- */
 
 /*
@@ -917,6 +1319,44 @@ static void graceful_gr_direct_cases(void)
 		graceful_gr_direct_case(&graceful_gr_directs[i]);
 }
 
+/*
+ * The removal of treat-as-withdraw without attributes, which no classic
+ * input reaches (the classic removal always names one): every attribute
+ * taken off, no text, the discard table unchanged, and the inbound clears
+ * of the neighbor in every address family, counted with FOREACH_AFI_SAFI.
+ */
+static void graceful_pa_direct_case(void)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct peer *peer = probe_neighbor(PROBE_EBGP);
+	struct graceful_pa_kept kept, other;
+	afi_t afi;
+	safi_t safi;
+	int attr, before, clears = 0;
+
+	probe_call("treat-as-withdraw removed without attributes");
+	graceful_pa_keep(&kept, peer);
+	peer->withdraw_attrs[8] = true;
+	peer->withdraw_attrs[32] = true;
+	graceful_pa_keep(&other, peer);
+	probe_set_running(true);
+	before = probe_calls_total();
+	probe_due("after it", "the result",
+		  bgp_neighbor_path_attribute_treat_as_withdraw_unset(peer, NULL, 0, &out),
+		  BGP_CFG_OK);
+	probe_set_running(false);
+	graceful_texts_due(&out, "");
+	for (attr = 0; attr <= BGP_ATTR_MAX; attr++)
+		probe_due("after it", "an entry of the table", peer->withdraw_attrs[attr], false);
+	memcpy(other.withdraw, peer->withdraw_attrs, sizeof(other.withdraw));
+	graceful_pa_same_due("the discard table", &other);
+	FOREACH_AFI_SAFI (afi, safi)
+		clears++;
+	probe_due("after it", "the number of calls", probe_calls_total() - before, clears);
+	graceful_pa_put_back(&kept);
+	probe_end_case("graceful, direct", "treat-as-withdraw removed without attributes");
+}
+
 void neighbor_cli_cases_graceful(struct bgp *bgp, struct bgp *red)
 {
 	/* graceful restart */
@@ -929,6 +1369,12 @@ void neighbor_cli_cases_graceful(struct bgp *bgp, struct bgp *red)
 	/* the role */
 	graceful_role_peer_cases();
 	graceful_role_group_cases();
+	/* the path attributes */
+	graceful_pa_cases();
+	/* the BGP-LS link ids */
+	graceful_ls_cases(bgp);
 	/* the setters of graceful restart, directly */
 	graceful_gr_direct_cases();
+	/* the setters of the path attributes, directly */
+	graceful_pa_direct_case();
 }
