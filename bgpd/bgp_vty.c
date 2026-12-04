@@ -992,41 +992,6 @@ int bgp_vty_find_and_parse_afi_safi_bgp(struct vty *vty,
 	return *idx;
 }
 
-static bool peer_address_self_check(struct bgp *bgp, union sockunion *su)
-{
-	struct interface *ifp = NULL;
-	struct listnode *node;
-	struct bgp_listener *listener;
-	union sockunion all_su;
-
-	if (su->sa.sa_family == AF_INET) {
-		(void)str2sockunion("0.0.0.0", &all_su);
-		ifp = if_lookup_by_ipv4_exact(&su->sin.sin_addr, bgp->vrf_id);
-	} else if (su->sa.sa_family == AF_INET6) {
-		(void)str2sockunion("::", &all_su);
-		ifp = if_lookup_by_ipv6_exact(&su->sin6.sin6_addr,
-					      su->sin6.sin6_scope_id,
-					      bgp->vrf_id);
-	}
-
-	if (ifp) {
-		for (ALL_LIST_ELEMENTS_RO(bm->listen_sockets, node, listener)) {
-			if (sockunion_family(su) !=
-			    sockunion_family(&listener->su))
-				continue;
-
-			/* If 0.0.0.0/:: is a listener, then treat as self and
-			 * reject.
-			 */
-			if (!sockunion_cmp(&listener->su, su) ||
-			    !sockunion_cmp(&listener->su, &all_su))
-				return true;
-		}
-	}
-
-	return false;
-}
-
 /* Utility function for looking up peer from VTY.  */
 /* This is used only for configuration, so disallow if attempted on
  * a dynamic neighbor.
@@ -4464,7 +4429,8 @@ static int peer_remote_as_vty(struct vty *vty, const char *peer_str,
 			      const char *as_str)
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int ret;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	as_t as = 0;
 	enum peer_asn_type as_type = AS_SPECIFIED;
 	union sockunion su;
@@ -4486,41 +4452,18 @@ static int peer_remote_as_vty(struct vty *vty, const char *peer_str,
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 	/* If peer is peer group or interface peer, call proper function. */
-	ret = str2sockunion(peer_str, &su);
-	if (ret < 0) {
-		struct peer *peer;
-
-		/* Check if existing interface peer */
-		peer = peer_lookup_by_conf_if(bgp, peer_str);
-
-		ret = peer_remote_as(bgp, NULL, peer_str, &as, as_type, as_str);
-
-		/* if not interface peer, check peer-group settings */
-		if (ret < 0 && !peer) {
-			ret = peer_group_remote_as(bgp, peer_str, &as, as_type,
-						   as_str);
-			if (ret < 0) {
-				vty_out(vty,
-					"%% Create the peer-group or interface first\n");
-				return CMD_WARNING_CONFIG_FAILED;
-			}
-			/* if need start listening */
-			bgp_need_listening(bgp);
-			return CMD_SUCCESS;
-		}
+	if (str2sockunion(peer_str, &su) < 0) {
+		ret = bgp_neighbor_remote_as_name_set_check(bgp, peer_str, &out);
+		if (ret == BGP_CFG_OK)
+			ret = bgp_neighbor_remote_as_name_set(bgp, peer_str, as, as_type, as_str,
+							      &out);
 	} else {
-		if (peer_address_self_check(bgp, &su)) {
-			vty_out(vty,
-				"%% Can not configure the local system as neighbor\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-
-		/* if need start listening */
-		bgp_need_listening(bgp);
-		ret = peer_remote_as(bgp, &su, NULL, &as, as_type, as_str);
+		ret = bgp_neighbor_remote_as_set_check(bgp, su, &out);
+		if (ret == BGP_CFG_OK)
+			ret = bgp_neighbor_remote_as_set(bgp, su, as, as_type, as_str, &out);
 	}
 
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFUN (bgp_default_shutdown,
@@ -4694,18 +4637,14 @@ static int peer_conf_interface_get(struct vty *vty, const char *conf_if,
 				   const char *as_str)
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	as_t as = 0;
 	enum peer_asn_type as_type = AS_UNSPECIFIED;
-	struct peer *peer;
-	struct peer_group *group;
-	int ret = 0;
+	enum bgp_cfg_result ret;
 
-	group = peer_group_lookup(bgp, conf_if);
-
-	if (group) {
-		vty_out(vty, "%% Name conflict with peer-group \n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
+	ret = bgp_neighbor_interface_set_check(bgp, conf_if, &out);
+	if (ret != BGP_CFG_OK)
+		return bgp_cfg_vty_result(vty, ret, &out);
 
 	if (as_str) {
 		if (as_str[0] == 'i') {
@@ -4721,69 +4660,10 @@ static int peer_conf_interface_get(struct vty *vty, const char *conf_if,
 		}
 	}
 
-	peer = peer_lookup_by_conf_if(bgp, conf_if);
-	if (peer) {
-		if (as_str)
-			ret = peer_remote_as(bgp, NULL, conf_if, &as, as_type,
-					     as_str);
-	} else {
-		peer = peer_create(NULL, conf_if, bgp, bgp->as, as, as_type, NULL, true, as_str,
-				   CONNECTION_OUTGOING);
+	ret = bgp_neighbor_interface_set(bgp, conf_if, v6only, peer_group_name, as, as_type,
+					 as_str, &out);
 
-		if (!peer) {
-			vty_out(vty, "%% BGP failed to create peer\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-
-		if (v6only)
-			peer_flag_set(peer, PEER_FLAG_IFPEER_V6ONLY);
-
-		/* Request zebra to initiate IPv6 RAs on this interface. We do
-		 * this
-		 * any unnumbered peer in order to not worry about run-time
-		 * transitions
-		 * (e.g., peering is initially IPv4, but the IPv4 /30 or /31
-		 * address
-		 * gets deleted later etc.)
-		 */
-		if (peer->ifp)
-			bgp_zebra_initiate_radv(bgp, peer);
-	}
-
-	if ((v6only && !CHECK_FLAG(peer->flags, PEER_FLAG_IFPEER_V6ONLY))
-	    || (!v6only && CHECK_FLAG(peer->flags, PEER_FLAG_IFPEER_V6ONLY))) {
-		if (v6only)
-			peer_flag_set(peer, PEER_FLAG_IFPEER_V6ONLY);
-		else
-			peer_flag_unset(peer, PEER_FLAG_IFPEER_V6ONLY);
-
-		peer_set_last_reset(peer, PEER_DOWN_V6ONLY_CHANGE);
-
-		/* v6only flag changed. Reset bgp seession */
-		if (!peer_notify_config_change(peer->connection))
-			bgp_session_reset(peer);
-	}
-
-	if (!CHECK_FLAG(peer->flags_invert, PEER_FLAG_CAPABILITY_ENHE)) {
-		SET_FLAG(peer->flags, PEER_FLAG_CAPABILITY_ENHE);
-		SET_FLAG(peer->flags_invert, PEER_FLAG_CAPABILITY_ENHE);
-		SET_FLAG(peer->flags_override, PEER_FLAG_CAPABILITY_ENHE);
-	}
-
-	if (peer_group_name) {
-		group = peer_group_lookup(bgp, peer_group_name);
-		if (!group) {
-			vty_out(vty, "%% Configure the peer-group first\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-
-		ret = peer_group_bind(bgp, NULL, peer, group, &as);
-	}
-
-	/* if need start listening */
-	bgp_need_listening(bgp);
-
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFUN (neighbor_interface_config,
@@ -4874,23 +4754,15 @@ DEFUN (neighbor_peer_group,
        "Configure peer-group\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	int idx_word = 1;
-	struct peer *peer;
-	struct peer_group *group;
+	enum bgp_cfg_result ret;
 
-	peer = peer_lookup_by_conf_if(bgp, argv[idx_word]->arg);
-	if (peer) {
-		vty_out(vty, "%% Name conflict with interface: \n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
+	ret = bgp_neighbor_group_set_check(bgp, argv[idx_word]->arg, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_neighbor_group_set(bgp, argv[idx_word]->arg, &out);
 
-	group = peer_group_get(bgp, argv[idx_word]->arg);
-	if (!group) {
-		vty_out(vty, "%% BGP failed to find or create peer-group\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFUN (no_neighbor,
@@ -5072,25 +4944,15 @@ DEFUN (no_neighbor_interface_peer_group_remote_as,
        "Automatically detect remote ASN\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	int idx_word = 2;
-	struct peer_group *group;
-	struct peer *peer;
+	enum bgp_cfg_result ret;
 
-	/* look up for neighbor by interface name config. */
-	peer = peer_lookup_by_conf_if(bgp, argv[idx_word]->arg);
-	if (peer) {
-		peer_as_change(peer, 0, AS_UNSPECIFIED, NULL);
-		return CMD_SUCCESS;
-	}
+	ret = bgp_neighbor_remote_as_name_unset_check(bgp, argv[idx_word]->arg, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_neighbor_remote_as_name_unset(bgp, argv[idx_word]->arg, &out);
 
-	group = peer_group_lookup(bgp, argv[idx_word]->arg);
-	if (group)
-		peer_group_remote_as_delete(group);
-	else {
-		vty_out(vty, "%% Create the peer-group or interface first\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFUN (neighbor_local_as,
@@ -5350,50 +5212,25 @@ DEFUN (neighbor_set_peer_group,
        "Peer-group name\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	int idx_peer = 1;
 	int idx_word = 3;
-	int ret;
-	as_t as = 0;
+	enum bgp_cfg_result ret;
 	union sockunion su;
-	struct peer *peer;
-	struct peer_group *group;
 
-	ret = str2sockunion(argv[idx_peer]->arg, &su);
-	if (ret < 0) {
-		peer = peer_lookup_by_conf_if(bgp, argv[idx_peer]->arg);
-		if (!peer) {
-			vty_out(vty, "%% Malformed address or name: %s\n",
-				argv[idx_peer]->arg);
-			return CMD_WARNING_CONFIG_FAILED;
-		}
+	if (str2sockunion(argv[idx_peer]->arg, &su) < 0) {
+		ret = bgp_neighbor_interface_member_set_check(bgp, argv[idx_peer]->arg,
+							      argv[idx_word]->arg, &out);
+		if (ret == BGP_CFG_OK)
+			ret = bgp_neighbor_interface_member_set(bgp, argv[idx_peer]->arg,
+								argv[idx_word]->arg, &out);
 	} else {
-		if (peer_address_self_check(bgp, &su)) {
-			vty_out(vty,
-				"%% Can not configure the local system as neighbor\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-
-		/* Disallow for dynamic neighbor. */
-		peer = peer_lookup(bgp, &su);
-		if (peer && peer_dynamic_neighbor(peer)) {
-			vty_out(vty,
-				"%% Operation not allowed on a dynamic neighbor\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
+		ret = bgp_neighbor_member_set_check(bgp, su, argv[idx_word]->arg, &out);
+		if (ret == BGP_CFG_OK)
+			ret = bgp_neighbor_member_set(bgp, su, argv[idx_word]->arg, &out);
 	}
 
-	group = peer_group_lookup(bgp, argv[idx_word]->arg);
-	if (!group) {
-		vty_out(vty, "%% Configure the peer-group first\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	ret = peer_group_bind(bgp, &su, peer, group, &as);
-
-	if (ret == 0 && group->conf->as_type != AS_UNSPECIFIED)
-		bgp_need_listening(bgp);
-
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 ALIAS_HIDDEN(neighbor_set_peer_group, neighbor_set_peer_group_hidden_cmd,
