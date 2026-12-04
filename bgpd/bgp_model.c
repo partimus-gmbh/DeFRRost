@@ -34,6 +34,12 @@
 
 static bool model_mode;
 static struct mgmt_be_client *bgp_be_client;
+/*
+ * The start option that keeps routes out of the RIB (-n, or -Z, which
+ * implies it), NULL when bgpd was started without one. The restriction
+ * holds whatever the model says: the operator chose it for the process.
+ */
+static const char *no_fib_start;
 
 bool bgp_model_mode(void)
 {
@@ -66,6 +72,18 @@ static void out_line(struct bgp_cfg_out *out, char *buf, size_t len)
 static bool written(const struct lyd_node *inst, const char *path)
 {
 	return inst && yang_dnode_exists(inst, path);
+}
+
+/*
+ * Whether a tree writes a leaf itself. A leaf with a YANG default is in the
+ * tree without being written, as a node libyang marks as a default, and
+ * written() finds that one too.
+ */
+static bool written_itself(const struct lyd_node *inst, const char *path)
+{
+	const struct lyd_node *leaf = inst ? yang_dnode_get(inst, path) : NULL;
+
+	return leaf && !CHECK_FLAG(leaf->flags, LYD_DEFAULT);
 }
 
 /* A number leaf of a tree, dflt when the tree does not write it. */
@@ -876,8 +894,12 @@ static int confederation_member_add(const struct lyd_node *dnode, void *arg)
 	as_t as = yang_dnode_get_uint32(dnode, NULL);
 	char text[ASN_STRING_MAX_SIZE];
 
+	as_text(bgp, as, text, sizeof(text));
 	if (!bgp_confederation_peers_check(bgp, as))
-		bgp_instance_confederation_peer_set(bgp, as, as_text(bgp, as, text, sizeof(text)));
+		bgp_instance_confederation_peer_set(bgp, as, text);
+	else
+		/* a member in another notation: its text, not its sessions */
+		bgp_confederation_peers_text_set(bgp, as, text);
 	return YANG_ITER_CONTINUE;
 }
 
@@ -949,17 +971,27 @@ static void bgp_model_timers_apply(struct bgp *bgp, const struct lyd_node *inst)
 }
 
 /*
- * The update delay of the instance and its wait for the peers. The two are
- * read together: from the instance where it writes the delay, else from the
- * settings of all instances.
+ * The update delay of an instance and its wait for the peers. Each leaf is
+ * read by itself: from the instance where it writes it, else from the
+ * settings of all instances. A wait written nowhere is the delay, as bgpd
+ * stores it for the classic command without one; no delay, no wait.
  */
+static void update_delay_want(const struct lyd_node *inst, const struct lyd_node *all,
+			      uint32_t *delay, uint32_t *wait)
+{
+	const char *delay_path = "update-delay/maximum-delay";
+	const char *wait_path = "update-delay/establish-wait";
+
+	*delay = number(shared(inst, all, delay_path), delay_path, BGP_UPDATE_DELAY_DEFAULT);
+	*wait = *delay ? number(shared(inst, all, wait_path), wait_path, *delay) : 0;
+}
+
 static void bgp_model_update_delay_apply(struct bgp *bgp, const struct lyd_node *inst,
 					 const struct lyd_node *all)
 {
-	const struct lyd_node *from = shared(inst, all, "update-delay/maximum-delay");
-	uint32_t delay = number(from, "update-delay/maximum-delay", BGP_UPDATE_DELAY_DEFAULT);
-	uint32_t wait = delay ? number(from, "update-delay/establish-wait", delay) : 0;
+	uint32_t delay, wait;
 
+	update_delay_want(inst, all, &delay, &wait);
 	if (delay == bgp->v_update_delay && wait == bgp->v_establish_wait)
 		return;
 	if (delay)
@@ -1149,11 +1181,12 @@ static void bgp_model_default_afs_apply(struct bgp *bgp, const struct lyd_node *
 /*
  * The settings of the process that no instance has a value of: all is the
  * node of the settings of all instances, NULL where the tree has none, and
- * then each has its default.
+ * then each has its default. A start option that keeps routes out of the
+ * RIB wins over the leaf (the validation refuses it written as true).
  */
 static void bgp_model_process_apply(const struct lyd_node *all)
 {
-	bool rib = onoff(all, "install-routes-in-rib", true);
+	bool rib = !no_fib_start && onoff(all, "install-routes-in-rib", true);
 	bool extra = onoff(all, "send-extra-data-to-zebra", false);
 	uint32_t tos = number(all, "session-dscp", IPTOS_PREC_INTERNETCONTROL >> 2) << 2;
 	uint32_t delay = number(all, "route-map-change-delay", RMAP_DEFAULT_UPDATE_TIMER);
@@ -1180,12 +1213,110 @@ static void bgp_model_process_apply(const struct lyd_node *all)
 }
 
 /*
+ * The settings below /frr-bgp:bgp, outside the neighbors, peer-groups,
+ * address families and dynamic neighbors, that the model has and bgpd does
+ * not build yet. A tree that writes a leaf below one of them itself is
+ * refused, so that no commit succeeds that changes nothing in bgpd.
+ */
+static const char *const bgp_model_not_built[] = {
+	"srv6",
+	"all-instances/snmp",
+	"all-instances/mrt-dump",
+	"all-instances/interface/mpls-forwarding",
+	"all-instances/interface/l3vpn-multi-domain-switching",
+};
+
+/* The first leaf at or below node that the tree writes itself and that is no list key. */
+static const struct lyd_node *first_written_below(const struct lyd_node *node)
+{
+	struct lyd_node *at;
+
+	LYD_TREE_DFS_BEGIN (node, at) {
+		if (CHECK_FLAG(at->schema->nodetype, LYS_LEAF | LYS_LEAFLIST) &&
+		    !CHECK_FLAG(at->flags, LYD_DEFAULT) && !lysc_is_key(at->schema))
+			return at;
+		LYD_TREE_DFS_END(node, at);
+	}
+	return NULL;
+}
+
+static int bgp_model_not_built_validate(const struct lyd_node *base, char *errmsg,
+					size_t errmsg_len)
+{
+	const struct lyd_node *leaf = NULL;
+	char xpath[XPATH_MAXLEN];
+	struct ly_set *set;
+	LY_ERR err;
+	uint32_t at;
+	size_t i;
+
+	for (i = 0; !leaf && i < array_size(bgp_model_not_built); i++) {
+		set = NULL;
+		err = lyd_find_xpath(base, bgp_model_not_built[i], &set);
+		/* a path libyang cannot evaluate is a defect of the table */
+		assertf(err == LY_SUCCESS, "no data path: %s", bgp_model_not_built[i]);
+		for (at = 0; !leaf && at < set->count; at++)
+			leaf = first_written_below(set->dnodes[at]);
+		ly_set_free(set, NULL);
+	}
+	if (!leaf)
+		return NB_OK;
+	yang_dnode_get_path(leaf, xpath, sizeof(xpath));
+	snprintf(errmsg, errmsg_len,
+		 "%s: this setting is not built yet in bgpd, remove it from the configuration",
+		 xpath);
+	return NB_ERR_VALIDATION;
+}
+
+/*
+ * What bgpd refuses of the base instance in a tree, whether it runs or is
+ * made by the commit: the checks of the configuration API that read no
+ * instance, and the pairs of leaves that the YANG cannot check because the
+ * two may come from the instance and from all instances.
+ */
+static int bgp_model_instance_validate(const struct lyd_node *inst, const struct lyd_node *all,
+				       char *errmsg, size_t errmsg_len)
+{
+	struct in_addr router_id = { .s_addr = INADDR_NONE };
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	const char *message = NULL;
+	uint32_t delay, wait;
+
+	if (written(inst, "router-id"))
+		inet_pton(AF_INET, yang_dnode_get_string(inst, "router-id"), &router_id);
+	if (router_id.s_addr == INADDR_ANY) {
+		snprintf(errmsg, errmsg_len,
+			 "router-id 0.0.0.0 is no BGP identifier: remove router-id to let zebra choose one");
+		return NB_ERR_VALIDATION;
+	}
+	/* the YANG counts characters, the message goes out in at most so many bytes */
+	if (written(inst, "shutdown-message"))
+		message = yang_dnode_get_string(inst, "shutdown-message");
+	if (bgp_instance_shutdown_message_set_check(message, &out) != BGP_CFG_OK) {
+		out_line(&out, errmsg, errmsg_len);
+		return NB_ERR_VALIDATION;
+	}
+	update_delay_want(inst, all, &delay, &wait);
+	if (bgp_update_delay_wait_rule(delay, wait, &out) != BGP_CFG_OK) {
+		out_line(&out, errmsg, errmsg_len);
+		return NB_ERR_VALIDATION;
+	}
+	bgp_cfg_out_fini(&out);
+	return NB_OK;
+}
+
+/*
  * What bgpd refuses of a candidate. Runs before any backend applies:
  * - The AS of the base instance does not change while the instance is
  *   there. Giving it another one means ending it with all it holds, and
  *   that is asked for by removing it, in a commit of its own.
  * - The base instance ends only where the classic command would end it
  *   (the check of `no router bgp`).
+ * - A setting bgpd does not build yet is not written
+ *   (bgp_model_not_built).
+ * - A bgpd started without the RIB is not told to install routes in it.
+ * - The base instance is refused what bgp_model_instance_validate()
+ *   refuses, also in the commit that makes it.
  * - A setting of the instance that runs is refused where its setter would
  *   refuse it (the checks of the configuration API).
  */
@@ -1195,12 +1326,18 @@ static int bgp_model_validate_candidate(const struct nb_config *candidate,
 {
 	as_t was = base_as(running_config->dnode);
 	as_t is = base_as(candidate->dnode);
+	const struct lyd_node *base = NULL, *all = NULL;
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	enum bgp_cfg_result ret;
 	struct bgp *bgp;
+	int nb_ret;
 
 	if (!model_mode)
 		return NB_OK;
+	if (candidate->dnode)
+		base = yang_dnode_get(candidate->dnode, BGP_BASE);
+	if (base)
+		all = yang_dnode_get(base, "all-instances");
 	bgp = bgp_get_default();
 	if (was && is && was != is) {
 		snprintf(errmsg, errmsg_len,
@@ -1216,12 +1353,25 @@ static int bgp_model_validate_candidate(const struct nb_config *candidate,
 		}
 		bgp_cfg_out_fini(&out);
 	}
-	if (was && is && bgp) {
-		const struct lyd_node *inst = yang_dnode_get(candidate->dnode, BGP_BASE);
-
-		return bgp_model_onoffs_validate(bgp, inst, yang_dnode_get(inst, "all-instances"),
-						 errmsg, errmsg_len);
+	if (base) {
+		nb_ret = bgp_model_not_built_validate(base, errmsg, errmsg_len);
+		if (nb_ret != NB_OK)
+			return nb_ret;
 	}
+	if (no_fib_start && written_itself(all, "install-routes-in-rib") &&
+	    yang_dnode_get_bool(all, "install-routes-in-rib")) {
+		snprintf(errmsg, errmsg_len,
+			 "bgpd was started with %s and installs no routes in the RIB: all-instances/install-routes-in-rib cannot be true",
+			 no_fib_start);
+		return NB_ERR_VALIDATION;
+	}
+	if (is) {
+		nb_ret = bgp_model_instance_validate(base, all, errmsg, errmsg_len);
+		if (nb_ret != NB_OK)
+			return nb_ret;
+	}
+	if (was && is && bgp)
+		return bgp_model_onoffs_validate(bgp, base, all, errmsg, errmsg_len);
 	return NB_OK;
 }
 
@@ -1238,10 +1388,19 @@ static void bgp_model_base_apply(const struct lyd_node *old, const struct lyd_no
 	char text[256];
 	as_t as;
 
+	/*
+	 * The settings of the process first: the instance that is made opens
+	 * its listening sockets with them (the DSCP). Where the instance ends
+	 * they follow its end, so that a RIB setting of the same commit does
+	 * not hand the routes of the ending instance to zebra first.
+	 */
+	if (!was || is)
+		bgp_model_process_apply(all);
 	if (was && !is) {
 		bgp = bgp_get_default();
 		if (bgp)
 			ret = bgp_global_instance_unset(bgp, &out);
+		bgp_model_process_apply(all);
 	} else if (is && !was) {
 		as = yang_dnode_get_uint32(new, "autonomous-system");
 		notation = base_notation(new);
@@ -1254,7 +1413,6 @@ static void bgp_model_base_apply(const struct lyd_node *old, const struct lyd_no
 	} else if (is) {
 		bgp = bgp_get_default();
 	}
-	bgp_model_process_apply(all);
 	if (is && bgp && ret == BGP_CFG_OK) {
 		bgp_model_notation_apply(bgp, new);
 		bgp_model_onoffs_apply(bgp, new, all);
@@ -1352,6 +1510,10 @@ void bgp_model_init(struct event_loop *master)
 {
 	if (!model_mode)
 		return;
+	if (bgp_option_check(BGP_OPT_NO_ZEBRA))
+		no_fib_start = "-Z/--no_zebra";
+	else if (bgp_option_check(BGP_OPT_NO_FIB))
+		no_fib_start = "-n/--no_kernel";
 	bgp_be_client = mgmt_be_client_create("bgpd", &bgp_be_client_data, 0, master);
 }
 

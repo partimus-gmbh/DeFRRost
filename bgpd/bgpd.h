@@ -2869,6 +2869,7 @@ extern as_t bgp_local_as_for_peer(struct peer *peer);
 
 extern void bgp_confederation_peers_add(struct bgp *bgp, as_t as,
 					const char *as_str);
+extern void bgp_confederation_peers_text_set(struct bgp *bgp, as_t as, const char *as_str);
 extern void bgp_confederation_peers_remove(struct bgp *bgp, as_t as);
 
 /* out: the output of bgp_cfg.h that gets the text of this function, NULL for none. */
