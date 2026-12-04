@@ -210,12 +210,16 @@ def run_steps(node, steps):
         % (shlex.quote(os.path.abspath(__file__)), shlex.quote(json.dumps(steps))),
         warn=False,
     )
-    assert status == 0, "%s: the socket client failed (%s): %s%s" % (
-        node.name,
-        status,
-        out,
-        err,
-    )
+    if status != 0:
+        raise AssertionError(
+            "%s: the socket client failed (%s): %s%s"
+            % (
+                node.name,
+                status,
+                out,
+                err,
+            )
+        )
     return [
         Reply(reply[0].encode("latin-1"), reply[1]) if reply else None
         for reply in json.loads(out)
@@ -387,7 +391,8 @@ class Recorder:
     def observe(self):
         "The configuration tree of the daemon now, from a session of its own."
         enable, reply = self.run(["enable", SHOW])
-        assert (enable.code, reply.code) == (CMD_SUCCESS, CMD_SUCCESS), (enable, reply)
+        if (enable.code, reply.code) != (CMD_SUCCESS, CMD_SUCCESS):
+            raise AssertionError((enable, reply))
         self.last = config_tree(reply.output)
         return self.last
 
@@ -420,7 +425,8 @@ class Recorder:
         for step, reply in zip(row["setup"], replies):
             step.update(reply_row(step["line"], reply))
         if len(replies) < len(steps):
-            assert len(replies) <= len(setup), "a snapshot failed: %s" % (replies,)
+            if len(replies) > len(setup):
+                raise AssertionError("a snapshot failed: %s" % (replies,))
             row["close_delta"] = tree_delta(previous, self.observe())
             return row
         entered, target, returned, _, closed = replies[-5:]
@@ -440,7 +446,8 @@ class Recorder:
         table = {"daemon": name, "start": self.start(), "rows": []}
         for context, command in steps:
             table["rows"].append(self.row(context, command))
-        assert rebuild(table) == self.last, "the table does not give its last snapshot"
+        if rebuild(table) != self.last:
+            raise AssertionError("the table does not give its last snapshot")
         return table
 
 

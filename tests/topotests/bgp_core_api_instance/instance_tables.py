@@ -53,13 +53,15 @@ def strict_json(text):
     stands twice in one object is an error (the standard reader keeps the
     last and drops what the first said), and so is a number that JSON does
     not have (NaN, an infinity). What is read is the text as the recorder
-    hands it over: the encoding of the reply's bytes is not judged, so two
-    spellings of one name outside ASCII are two names here."""
+    hands it over: the encoding of the reply's bytes is not judged, so the
+    recorder can make two names of two spellings of one name outside ASCII.
+
+    Every check of this file is raised, none is an assert statement: the
+    file is no test module, pytest does not rewrite it, and python -O takes
+    the assert statements of such a file away."""
 
     def no_repeats(pairs):
         names = [name for name, _ in pairs]
-        # raised, not asserted: this file is no test module, and python -O
-        # takes the assertions of such a file away
         if len(names) != len(set(names)):
             raise ValueError("a name twice in one object: %r" % names)
         return dict(pairs)
@@ -79,14 +81,16 @@ def to_baseline(r1, baseline):
         for line, reply in zip(BASELINE, replies)
         if reply.code != vty_recorder.CMD_SUCCESS
     ]
-    assert not bad, "\n".join(bad)
+    if bad:
+        raise AssertionError("\n".join(bad))
     assert_baseline(r1, baseline)
 
 
 def assert_baseline(r1, baseline):
     "bgpd's configuration on r1 is baseline."
     change = vty_recorder.tree_delta(baseline, observe(r1))
-    assert not change, "not the configuration r1 started with: %s" % change
+    if change:
+        raise AssertionError("not the configuration r1 started with: %s" % change)
 
 
 def table_differences(r1, started, steps, rows_dir, name, logdir):
@@ -109,7 +113,8 @@ def tables_with_another_start(rows_dir, names, started):
     the router had started."""
     paths = sorted(glob.glob(os.path.join(rows_dir, "*.json")))
     found = {os.path.basename(path)[: -len(".json")] for path in paths}
-    assert found == set(names), sorted(found ^ set(names))
+    if found != set(names):
+        raise AssertionError(sorted(found ^ set(names)))
     return [
         os.path.basename(path)
         for path in paths

@@ -514,10 +514,11 @@ static void kept_or_stop(const char *when)
  *
  * Behind EVERY line, also inside a session of several, before anything
  * else is read: no instance that is due to stay is gone. Those are the ones
- * on the list the case handed over with keep(), or, when it handed over
- * none, every instance from before the FIRST line. Behind the last line, before the session ends,
- * the instances are exactly the named ones, where the case named them.
- * Else the program ends with the case.
+ * on the list the case handed over (with keep(), or through setup_ends()
+ * or removal(), and the list can be empty), or, when it handed over none,
+ * every instance from before the FIRST line. Behind the last line, before
+ * the session ends, the instances are exactly the ones on a list that was
+ * handed over, an empty one included. Else the program ends with the case.
  *
  * What this guard does not see, said once: an instance that a line of a
  * session makes and a later line of the same session ends (it was in no

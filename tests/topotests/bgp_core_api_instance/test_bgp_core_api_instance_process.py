@@ -400,8 +400,8 @@ def vni_known(r1):
     the three counts are numbers, the total is the sum of the two kinds,
     every member that is an object is a VNI entry, stands under the decimal
     spelling of its VNI as bgpd writes it and has one of the two kinds, and
-    there are as many entries of each kind as its count says. An empty,
-    broken or contradictory reply is an error. False says only that VNI 100
+    there are as many entries of each kind as its count says. A reply that
+    is no JSON object, or whose counts or entries do not agree, is an error. False says only that VNI 100
     is not established as present by this reply (the caller that waits for
     the VNI asks again): that there is NO VNI is no_vni()'s to say. Fields
     that only describe a VNI are not looked at."""
@@ -437,7 +437,8 @@ def link_names(r1):
 
 
 # What bgpd answers when it has no VNI at all, and when the MAC table of a
-# VNI is empty: the whole documents, as bgpd writes them.
+# VNI is empty: the members of those documents (the counts are compared,
+# a member that describes has to be a text and is not read).
 NO_VNI_KEYS = {
     "advertiseAllVnis",
     "flooding",
