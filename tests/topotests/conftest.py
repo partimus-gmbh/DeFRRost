@@ -548,7 +548,7 @@ def pytest_runtest_call(item: pytest.Item) -> None:
             pytest.fail(dead_logs, pytrace=False)
 
     # Let the default pytest_runtest_call execute the test function
-    yield
+    outcome = yield
 
     if not item.config.option.ignore_backtraces:
         check_for_backtraces(item)
@@ -562,7 +562,13 @@ def pytest_runtest_call(item: pytest.Item) -> None:
         check_for_memleaks(item)
 
     if tgen:
-        tgen.log_test_end(item.nodeid)
+        # a daemon that lost its file log in the test fails it, also in the
+        # last test of a module; a test that failed already keeps its error
+        dead_logs = tgen.log_test_end(item.nodeid)
+        if dead_logs:
+            logger.error(dead_logs)
+            if outcome.excinfo is None:
+                pytest.fail(dead_logs, pytrace=False)
 
 
 def pytest_assertrepr_compare(op, left, right):
@@ -633,6 +639,35 @@ def setup_coverage(config):
         commander.cmd_raises(f"chmod 2775 {gcdadir}")
 
 
+def make_rundir(rundir):
+    """Create rundir and its missing parents with mode 0755. The daemons run
+    as frr and open files below the rundir by name (a log file, a file to
+    load): a directory the harness makes gets its mode here, not from the
+    umask of whatever started the run. A directory that exists is not the
+    harness's to change (/tmp, a group's setgid directory): it keeps its
+    mode, and a mode that keeps others out is only warned about."""
+    path = os.path.abspath(rundir)
+    missing = []
+    while not os.path.isdir(path):
+        missing.append(path)
+        path = os.path.dirname(path)
+    for directory in reversed(missing):
+        try:
+            os.mkdir(directory)
+        except FileExistsError:
+            # another process of the run made it
+            continue
+        os.chmod(directory, 0o755)
+    mode = os.stat(rundir).st_mode
+    if mode & 0o005 != 0o005:
+        logger.warning(
+            "the run directory %s has mode %o: daemons that run as frr may not "
+            "reach their files below it",
+            rundir,
+            mode & 0o7777,
+        )
+
+
 def pytest_configure(config):
     """
     Assert that the environment is correctly configured, and get extra config.
@@ -672,12 +707,7 @@ def pytest_configure(config):
     if not rundir:
         rundir = "/tmp/topotests"
     config.option.rundir = rundir
-    # The daemons run as frr and open files below the rundir by name (a log
-    # file, a file to load): its mode is set here, not left to the umask of
-    # whatever started the run.
-    os.makedirs(rundir, exist_ok=True)
-    if os.stat(rundir).st_uid == os.geteuid():
-        os.chmod(rundir, 0o755)
+    make_rundir(rundir)
 
     if not config.getoption("--junitxml"):
         config.option.xmlpath = os.path.join(rundir, "topotests.xml")
