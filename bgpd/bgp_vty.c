@@ -56,6 +56,7 @@
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_global_cfg.h"
+#include "bgpd/bgp_neighbor_cfg.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_vty.h"
@@ -5778,33 +5779,6 @@ DEFPY (neighbor_capability_fqdn,
 	return ret;
 }
 
-/*
- * Send dynamic capability on the peer(s) that own the TCP BGP session.
- * The peer-group template (PEER_STATUS_GROUP) stays Idle; members in
- * peer->group->peer are Established.
- */
-static void bgp_vty_capability_send_dynamic_peer_group(struct peer *peer, afi_t afi, safi_t safi,
-						       int capability_code, int action)
-{
-	struct listnode *node;
-	struct peer *member;
-	struct peer_group *pg;
-
-	if (!peer)
-		return;
-
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		pg = peer->group;
-		if (!pg)
-			return;
-		for (ALL_LIST_ELEMENTS_RO(pg->peer, node, member))
-			bgp_capability_send(member->connection, afi, safi, capability_code,
-					    action);
-	} else {
-		bgp_capability_send(peer->connection, afi, safi, capability_code, action);
-	}
-}
-
 /* neighbor capability extended next hop encoding */
 DEFUN (neighbor_capability_enhe,
        neighbor_capability_enhe_cmd,
@@ -5827,8 +5801,8 @@ DEFUN (neighbor_capability_enhe,
 
 	ret = peer_flag_set_vty(vty, argv[idx_peer]->arg, PEER_FLAG_CAPABILITY_ENHE);
 
-	bgp_vty_capability_send_dynamic_peer_group(peer, AFI_IP, SAFI_UNICAST,
-						   CAPABILITY_CODE_ENHE, CAPABILITY_ACTION_SET);
+	bgp_neighbor_capability_send(peer, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_ENHE,
+				     CAPABILITY_ACTION_SET);
 
 	return ret;
 }
@@ -5862,8 +5836,8 @@ DEFUN (no_neighbor_capability_enhe,
 	 * bgp_capability_send() only encodes ENHE TLVs when that flag is set;
 	 * peer_flag_unset_vty clears it on members first.
 	 */
-	bgp_vty_capability_send_dynamic_peer_group(peer, AFI_IP, SAFI_UNICAST,
-						   CAPABILITY_CODE_ENHE, CAPABILITY_ACTION_UNSET);
+	bgp_neighbor_capability_send(peer, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_ENHE,
+				     CAPABILITY_ACTION_UNSET);
 
 	ret = peer_flag_unset_vty(vty, argv[idx_peer]->arg, PEER_FLAG_CAPABILITY_ENHE);
 
@@ -7064,8 +7038,7 @@ static void bgp_vty_role_update(struct peer *peer, int action)
 	struct listnode *node;
 	struct peer *member;
 
-	bgp_vty_capability_send_dynamic_peer_group(peer, AFI_IP, SAFI_UNICAST,
-						   CAPABILITY_CODE_ROLE, action);
+	bgp_neighbor_capability_send(peer, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_ROLE, action);
 
 	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
 		for (ALL_LIST_ELEMENTS_RO(peer->group->peer, node, member)) {
@@ -20129,32 +20102,10 @@ static void bgp_config_write_redistribute(struct vty *vty, struct bgp *bgp,
 	}
 }
 
-/* peer-group helpers for config-write */
-
-bool peergroup_flag_check(struct peer *peer, uint64_t flag)
-{
-	if (!peer_group_active(peer)) {
-		if (CHECK_FLAG(peer->flags_invert, flag))
-			return !CHECK_FLAG(peer->flags, flag);
-		else
-			return !!CHECK_FLAG(peer->flags, flag);
-	}
-
-	return !!CHECK_FLAG(peer->flags_override, flag);
-}
-
-bool peergroup_af_flag_check(struct peer *peer, afi_t afi, safi_t safi,
-			     uint64_t flag)
-{
-	if (!peer_group_active(peer)) {
-		if (CHECK_FLAG(peer->af_flags_invert[afi][safi], flag))
-			return !peer_af_flag_check(peer, afi, safi, flag);
-		else
-			return peer_af_flag_check(peer, afi, safi, flag);
-	}
-
-	return !!CHECK_FLAG(peer->af_flags_override[afi][safi], flag);
-}
+/*
+ * peer-group helpers for config-write (peergroup_flag_check() and
+ * peergroup_af_flag_check() are in bgpd.c)
+ */
 
 static bool peergroup_filter_check(struct peer *peer, afi_t afi, safi_t safi,
 				   uint8_t type, int direct)

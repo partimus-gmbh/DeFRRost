@@ -24,6 +24,7 @@
 #include "bgp_fsm.h"
 #include "bgpd/bgp_bfd.h"
 #include "bgpd/bgp_debug.h"
+#include "bgpd/bgp_neighbor_cfg.h"
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_network.h"

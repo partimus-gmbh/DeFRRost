@@ -2963,6 +2963,14 @@ extern bool peer_af_flag_check(struct peer *peer, afi_t afi, safi_t safi,
 			       uint64_t flag);
 extern void peer_af_flag_inherit(struct peer *peer, afi_t afi, safi_t safi,
 				 uint64_t flag);
+/*
+ * Whether the configuration of peer itself has flag: the flag as the peer
+ * holds it, the inversion taken into account, for a peer outside a group,
+ * and whether it overrides its group for a member. The writer of the
+ * configuration prints such a flag.
+ */
+extern bool peergroup_flag_check(struct peer *peer, uint64_t flag);
+extern bool peergroup_af_flag_check(struct peer *peer, afi_t afi, safi_t safi, uint64_t flag);
 extern void peer_change_action(struct peer *peer, afi_t afi, safi_t safi,
 			       enum peer_change_type type);
 
