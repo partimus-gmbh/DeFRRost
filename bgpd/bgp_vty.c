@@ -7661,13 +7661,13 @@ static int peer_interface_vty(struct vty *vty, const char *ip_str,
 	}
 
 	if (str) {
-		ret = bgp_neighbor_interface_set_check(peer, ip_str, &out);
+		ret = bgp_neighbor_ifname_set_check(peer, ip_str, &out);
 		if (ret == BGP_CFG_OK)
-			ret = bgp_neighbor_interface_set(peer, str);
+			ret = bgp_neighbor_ifname_set(peer, str);
 	} else {
-		ret = bgp_neighbor_interface_unset_check(peer, ip_str, &out);
+		ret = bgp_neighbor_ifname_unset_check(peer, ip_str, &out);
 		if (ret == BGP_CFG_OK)
-			ret = bgp_neighbor_interface_unset(peer);
+			ret = bgp_neighbor_ifname_unset(peer);
 	}
 
 	return bgp_cfg_vty_result(vty, ret, &out);

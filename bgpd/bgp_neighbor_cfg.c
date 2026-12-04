@@ -450,7 +450,7 @@ enum bgp_cfg_result bgp_neighbor_port_unset(struct peer *peer)
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_neighbor_interface_rule(bool on_interface, const char *name,
+enum bgp_cfg_result bgp_neighbor_ifname_rule(bool on_interface, const char *name,
 						struct bgp_cfg_out *out)
 {
 	if (on_interface) {
@@ -461,26 +461,26 @@ enum bgp_cfg_result bgp_neighbor_interface_rule(bool on_interface, const char *n
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_neighbor_interface_set_check(struct peer *peer, const char *name,
+enum bgp_cfg_result bgp_neighbor_ifname_set_check(struct peer *peer, const char *name,
 						     struct bgp_cfg_out *out)
 {
-	return bgp_neighbor_interface_rule(peer->conf_if != NULL, name, out);
+	return bgp_neighbor_ifname_rule(peer->conf_if != NULL, name, out);
 }
 
-enum bgp_cfg_result bgp_neighbor_interface_unset_check(struct peer *peer, const char *name,
+enum bgp_cfg_result bgp_neighbor_ifname_unset_check(struct peer *peer, const char *name,
 						       struct bgp_cfg_out *out)
 {
-	return bgp_neighbor_interface_rule(peer->conf_if != NULL, name, out);
+	return bgp_neighbor_ifname_rule(peer->conf_if != NULL, name, out);
 }
 
 /* The body of upstream FRR's peer_interface_vty() (bgp_vty.c). */
-enum bgp_cfg_result bgp_neighbor_interface_set(struct peer *peer, const char *ifname)
+enum bgp_cfg_result bgp_neighbor_ifname_set(struct peer *peer, const char *ifname)
 {
 	peer_interface_set(peer, ifname);
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_neighbor_interface_unset(struct peer *peer)
+enum bgp_cfg_result bgp_neighbor_ifname_unset(struct peer *peer)
 {
 	peer_interface_unset(peer);
 	return BGP_CFG_OK;

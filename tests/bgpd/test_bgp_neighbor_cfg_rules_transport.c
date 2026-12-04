@@ -63,10 +63,11 @@ static void transport_rules(void)
 	transport_rule_case("update-source rule: not on an interface",
 			    bgp_neighbor_update_source_rule(false, &out), BGP_CFG_OK, &out, NULL);
 	transport_rule_case("interface rule: on an interface",
-		     bgp_neighbor_interface_rule(true, "r1-eth0", &out), BGP_CFG_REFUSED, &out,
-		     BAD_PEER);
+			    bgp_neighbor_ifname_rule(true, "r1-eth0", &out), BGP_CFG_REFUSED, &out,
+			    BAD_PEER);
 	transport_rule_case("interface rule: not on an interface",
-		     bgp_neighbor_interface_rule(false, "r1-eth0", &out), BGP_CFG_OK, &out, NULL);
+			    bgp_neighbor_ifname_rule(false, "r1-eth0", &out), BGP_CFG_OK, &out,
+			    NULL);
 	transport_rule_case("timers rule: holdtime 1", bgp_neighbor_timers_set_rule(0, 1, &out),
 			    BGP_CFG_REFUSED, &out, INVALID);
 	transport_rule_case("timers rule: holdtime 2", bgp_neighbor_timers_set_rule(60, 2, &out),
@@ -154,22 +155,23 @@ static void transport_checks(void)
 
 	rules_begin("interface set check: on an interface");
 	p = transport_peer(true, 0);
-	transport_check_end(bgp_neighbor_interface_set_check(p, "r1-eth0", &out), BGP_CFG_REFUSED, &out,
-		     BAD_PEER);
+	transport_check_end(bgp_neighbor_ifname_set_check(p, "r1-eth0", &out), BGP_CFG_REFUSED,
+			    &out, BAD_PEER);
 
 	rules_begin("interface set check: not on an interface");
 	p = transport_peer(false, 0);
-	transport_check_end(bgp_neighbor_interface_set_check(p, "r1-eth0", &out), BGP_CFG_OK, &out, NULL);
+	transport_check_end(bgp_neighbor_ifname_set_check(p, "r1-eth0", &out), BGP_CFG_OK, &out,
+			    NULL);
 
 	rules_begin("interface unset check: on an interface");
 	p = transport_peer(true, 0);
-	transport_check_end(bgp_neighbor_interface_unset_check(p, "r1-eth0", &out), BGP_CFG_REFUSED, &out,
-		     BAD_PEER);
+	transport_check_end(bgp_neighbor_ifname_unset_check(p, "r1-eth0", &out), BGP_CFG_REFUSED,
+			    &out, BAD_PEER);
 
 	rules_begin("interface unset check: not on an interface");
 	p = transport_peer(false, 0);
-	transport_check_end(bgp_neighbor_interface_unset_check(p, "r1-eth0", &out), BGP_CFG_OK, &out,
-		     NULL);
+	transport_check_end(bgp_neighbor_ifname_unset_check(p, "r1-eth0", &out), BGP_CFG_OK, &out,
+			    NULL);
 
 	rules_begin("ttl-security check: 2 hops on an interface");
 	p = transport_peer(true, 0);
