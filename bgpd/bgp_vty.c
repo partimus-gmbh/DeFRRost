@@ -53,6 +53,7 @@
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_vpn_cfg.h"
 #include "bgpd/bgp_instance_cfg.h"
+#include "bgpd/bgp_model.h"
 #include "bgpd/bgp_global_cfg.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_table.h"
@@ -73,6 +74,19 @@
 #include "bgpd/bgp_srv6.h"
 #include "bgpd/bgp_unreach.h"
 #include "bgpd/bgp_ls.h"
+
+/*
+ * A classic command that configures BGP: installed only where this bgpd is
+ * configured by classic commands (bgp_model_mode()). Everything below
+ * `router bgp` is reached through that command, so the commands of the
+ * configuration node are the ones that need it. A macro: install_element()
+ * records its arguments at build time.
+ */
+#define bgp_install_classic(node, cmd)                                                            \
+	do {                                                                                      \
+		if (!bgp_model_mode())                                                            \
+			install_element(node, cmd);                                               \
+	} while (0)
 
 extern struct host host;
 
@@ -21293,6 +21307,10 @@ int bgp_config_write(struct vty *vty)
 	safi_t safi;
 	uint32_t tovpn_sid_index = 0;
 
+	/* the model holds the configuration of BGP, bgpd writes no text of it */
+	if (bgp_model_mode())
+		return 0;
+
 	hook_call(bgp_snmp_traps_config_write, vty);
 
 	vty_out(vty, "!\n");
@@ -22332,9 +22350,8 @@ static void bgp_vty_if_init(void)
 	if_cmd_init(config_write_interface);
 
 	/* "mpls bgp forwarding" commands. */
-	install_element(INTERFACE_NODE, &mpls_bgp_forwarding_cmd);
-	install_element(INTERFACE_NODE,
-			&mpls_bgp_l3vpn_multi_domain_switching_cmd);
+	bgp_install_classic(INTERFACE_NODE, &mpls_bgp_forwarding_cmd);
+	bgp_install_classic(INTERFACE_NODE, &mpls_bgp_l3vpn_multi_domain_switching_cmd);
 }
 
 /* Forward declaration for show_bgp_neighbor_upa_cmd defined after bgp_vty_init */
@@ -22513,21 +22530,21 @@ void bgp_vty_init(void)
 	install_default(BGP_LS_NODE);
 
 	/* "global bgp inq-limit command */
-	install_element(CONFIG_NODE, &bgp_inq_limit_cmd);
-	install_element(CONFIG_NODE, &no_bgp_inq_limit_cmd);
-	install_element(CONFIG_NODE, &bgp_outq_limit_cmd);
-	install_element(CONFIG_NODE, &no_bgp_outq_limit_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_inq_limit_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_inq_limit_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_outq_limit_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_outq_limit_cmd);
 
 	/* "bgp local-mac" hidden commands. */
-	install_element(CONFIG_NODE, &bgp_local_mac_cmd);
-	install_element(CONFIG_NODE, &no_bgp_local_mac_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_local_mac_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_local_mac_cmd);
 
 	/* "bgp suppress-fib-pending" global */
-	install_element(CONFIG_NODE, &bgp_global_suppress_fib_pending_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_global_suppress_fib_pending_cmd);
 
 	/* bgp route-map delay-timer commands. */
-	install_element(CONFIG_NODE, &bgp_set_route_map_delay_timer_cmd);
-	install_element(CONFIG_NODE, &no_bgp_set_route_map_delay_timer_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_set_route_map_delay_timer_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_set_route_map_delay_timer_cmd);
 
 	install_element(BGP_NODE, &bgp_allow_martian_cmd);
 
@@ -22536,52 +22553,48 @@ void bgp_vty_init(void)
 	install_element(BGP_NODE, &no_bgp_fast_convergence_cmd);
 
 	/* global bgp ipv6-auto-ra command */
-	install_element(CONFIG_NODE, &bgp_ipv6_auto_ra_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_ipv6_auto_ra_cmd);
 
 	/* bgp ipv6-auto-ra command */
 	install_element(BGP_NODE, &bgp_ipv6_auto_ra_cmd);
 
 	/* global bgp update-delay command */
-	install_element(CONFIG_NODE, &bgp_global_update_delay_cmd);
-	install_element(CONFIG_NODE, &no_bgp_global_update_delay_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_global_update_delay_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_global_update_delay_cmd);
 
 	/* global bgp advertisement-delay command */
-	install_element(CONFIG_NODE, &bgp_global_advertisement_delay_cmd);
-	install_element(CONFIG_NODE, &no_bgp_global_advertisement_delay_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_global_advertisement_delay_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_global_advertisement_delay_cmd);
 
 	/* global bgp graceful-shutdown command */
-	install_element(CONFIG_NODE, &bgp_graceful_shutdown_cmd);
-	install_element(CONFIG_NODE, &no_bgp_graceful_shutdown_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_graceful_shutdown_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_graceful_shutdown_cmd);
 
 	/* BGP-wide graceful-restart commands. */
-	install_element(CONFIG_NODE, &bgp_graceful_restart_cmd);
-	install_element(CONFIG_NODE, &no_bgp_graceful_restart_cmd);
-	install_element(CONFIG_NODE, &bgp_graceful_restart_disable_cmd);
-	install_element(CONFIG_NODE, &no_bgp_graceful_restart_disable_cmd);
-	install_element(CONFIG_NODE, &bgp_graceful_restart_stalepath_time_cmd);
-	install_element(CONFIG_NODE,
-			&no_bgp_graceful_restart_stalepath_time_cmd);
-	install_element(CONFIG_NODE, &bgp_graceful_restart_restart_time_cmd);
-	install_element(CONFIG_NODE, &no_bgp_graceful_restart_restart_time_cmd);
-	install_element(CONFIG_NODE,
-			&bgp_graceful_restart_select_defer_time_cmd);
-	install_element(CONFIG_NODE,
-			&no_bgp_graceful_restart_select_defer_time_cmd);
-	install_element(CONFIG_NODE, &bgp_graceful_restart_preserve_fw_cmd);
-	install_element(CONFIG_NODE, &no_bgp_graceful_restart_preserve_fw_cmd);
-	install_element(CONFIG_NODE, &bgp_graceful_restart_rib_stale_time_cmd);
-	install_element(CONFIG_NODE,
-			&no_bgp_graceful_restart_rib_stale_time_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_graceful_restart_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_graceful_restart_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_graceful_restart_disable_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_graceful_restart_disable_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_graceful_restart_stalepath_time_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_graceful_restart_stalepath_time_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_graceful_restart_restart_time_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_graceful_restart_restart_time_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_graceful_restart_select_defer_time_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_graceful_restart_select_defer_time_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_graceful_restart_preserve_fw_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_graceful_restart_preserve_fw_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_graceful_restart_rib_stale_time_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_graceful_restart_rib_stale_time_cmd);
 
 	/* "router bgp" commands. */
-	install_element(CONFIG_NODE, &router_bgp_cmd);
+	bgp_install_classic(CONFIG_NODE, &router_bgp_cmd);
 
 	/* "no router bgp" commands. */
-	install_element(CONFIG_NODE, &no_router_bgp_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_router_bgp_cmd);
 
 	/* "bgp session-dscp command */
-	install_element(CONFIG_NODE, &bgp_session_dscp_cmd);
-	install_element(CONFIG_NODE, &no_bgp_session_dscp_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_session_dscp_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_session_dscp_cmd);
 
 	/* "bgp router-id" commands. */
 	install_element(BGP_NODE, &bgp_router_id_cmd);
@@ -22595,10 +22608,10 @@ void bgp_vty_init(void)
 	install_element(BGP_NODE, &no_bgp_cluster_id_cmd);
 
 	/* "bgp no-rib" commands. */
-	install_element(CONFIG_NODE, &bgp_norib_cmd);
-	install_element(CONFIG_NODE, &no_bgp_norib_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_norib_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_norib_cmd);
 
-	install_element(CONFIG_NODE, &no_bgp_send_extra_data_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_send_extra_data_cmd);
 
 	/* "bgp confederation" commands. */
 	install_element(BGP_NODE, &bgp_confederation_identifier_cmd);
@@ -25396,41 +25409,37 @@ static void community_list_vty(void)
 	install_node(&community_list_node);
 
 	/* Community-list.  */
-	install_element(CONFIG_NODE, &bgp_community_list_standard_cmd);
-	install_element(CONFIG_NODE, &bgp_community_list_expanded_all_cmd);
-	install_element(CONFIG_NODE, &no_bgp_community_list_standard_all_cmd);
-	install_element(CONFIG_NODE, &no_bgp_community_list_standard_all_list_cmd);
-	install_element(CONFIG_NODE, &no_bgp_community_list_expanded_all_cmd);
-	install_element(CONFIG_NODE, &no_bgp_community_list_expanded_all_list_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_community_list_standard_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_community_list_expanded_all_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_community_list_standard_all_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_community_list_standard_all_list_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_community_list_expanded_all_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_community_list_expanded_all_list_cmd);
 	install_element(VIEW_NODE, &show_bgp_community_list_cmd);
 	install_element(VIEW_NODE, &show_bgp_community_list_arg_cmd);
 
 	/* Extcommunity-list.  */
-	install_element(CONFIG_NODE, &bgp_extcommunity_list_standard_cmd);
-	install_element(CONFIG_NODE, &bgp_extcommunity_list_name_expanded_cmd);
-	install_element(CONFIG_NODE, &no_bgp_extcommunity_list_standard_all_cmd);
-	install_element(CONFIG_NODE,
-			&no_bgp_extcommunity_list_standard_all_list_cmd);
-	install_element(CONFIG_NODE, &no_bgp_extcommunity_list_expanded_all_cmd);
-	install_element(CONFIG_NODE,
-			&no_bgp_extcommunity_list_expanded_all_list_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_extcommunity_list_standard_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_extcommunity_list_name_expanded_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_extcommunity_list_standard_all_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_extcommunity_list_standard_all_list_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_extcommunity_list_expanded_all_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_extcommunity_list_expanded_all_list_cmd);
 	install_element(VIEW_NODE, &show_bgp_extcommunity_list_cmd);
 	install_element(VIEW_NODE, &show_bgp_extcommunity_list_arg_cmd);
 
 	/* Large Community List */
-	install_element(CONFIG_NODE, &bgp_lcommunity_list_standard_cmd);
-	install_element(CONFIG_NODE, &bgp_lcommunity_list_expanded_cmd);
-	install_element(CONFIG_NODE, &bgp_lcommunity_list_name_standard_cmd);
-	install_element(CONFIG_NODE, &bgp_lcommunity_list_name_expanded_cmd);
-	install_element(CONFIG_NODE, &no_bgp_lcommunity_list_all_cmd);
-	install_element(CONFIG_NODE,
-			&no_bgp_lcommunity_list_name_standard_all_cmd);
-	install_element(CONFIG_NODE,
-			&no_bgp_lcommunity_list_name_expanded_all_cmd);
-	install_element(CONFIG_NODE, &no_bgp_lcommunity_list_standard_cmd);
-	install_element(CONFIG_NODE, &no_bgp_lcommunity_list_expanded_cmd);
-	install_element(CONFIG_NODE, &no_bgp_lcommunity_list_name_standard_cmd);
-	install_element(CONFIG_NODE, &no_bgp_lcommunity_list_name_expanded_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_lcommunity_list_standard_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_lcommunity_list_expanded_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_lcommunity_list_name_standard_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_lcommunity_list_name_expanded_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_lcommunity_list_all_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_lcommunity_list_name_standard_all_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_lcommunity_list_name_expanded_all_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_lcommunity_list_standard_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_lcommunity_list_expanded_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_lcommunity_list_name_standard_cmd);
+	bgp_install_classic(CONFIG_NODE, &no_bgp_lcommunity_list_name_expanded_cmd);
 	install_element(VIEW_NODE, &show_bgp_lcommunity_list_cmd);
 	install_element(VIEW_NODE, &show_bgp_lcommunity_list_arg_cmd);
 
@@ -25449,7 +25458,7 @@ void community_alias_vty(void)
 	install_node(&community_alias_node);
 
 	/* Community-list.  */
-	install_element(CONFIG_NODE, &bgp_community_alias_cmd);
+	bgp_install_classic(CONFIG_NODE, &bgp_community_alias_cmd);
 
 	bgp_community_alias_command_completion_setup();
 }

@@ -48,6 +48,7 @@
 #include "bgpd/bgp_script.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_nhg.h"
+#include "bgpd/bgp_model.h"
 #include "bgpd/bgp_routemap_nb.h"
 #include "bgpd/bgp_community_alias.h"
 
@@ -58,6 +59,9 @@ DEFINE_HOOK(bgp_hook_vrf_update, (struct vrf *vrf, bool enabled),
 	    (vrf, enabled));
 
 /* bgpd options, we use GNU getopt library. */
+/* an option without a letter (-M is the library's --module, 1000 to 1009 are its long options) */
+#define OPTION_MODEL 2000
+
 static const struct option longopts[] = { { "bgp_port", required_argument, NULL, 'p' },
 					  { "listenon", required_argument, NULL, 'l' },
 					  { "no_kernel", no_argument, NULL, 'n' },
@@ -67,6 +71,7 @@ static const struct option longopts[] = { { "bgp_port", required_argument, NULL,
 					  { "no_zebra", no_argument, NULL, 'Z' },
 					  { "socket_size", required_argument, NULL, 's' },
 					  { "v6-with-v4-nexthops", no_argument, NULL, 'x' },
+					  { "model", no_argument, NULL, OPTION_MODEL },
 					  { 0 } };
 
 /* signal definitions */
@@ -168,6 +173,8 @@ static FRR_NORETURN void bgp_exit(int status)
 	assert(status == 0);
 
 	frr_early_fini();
+
+	bgp_model_terminate();
 
 	bgp_close();
 
@@ -395,6 +402,12 @@ static const struct frr_yang_module_info *const bgpd_yang_modules[] = {
 	&frr_bgp_route_map_info,
 };
 
+/* In model mode (--model): the same and the BGP model. */
+static const struct frr_yang_module_info *const bgpd_model_yang_modules[] = {
+	&frr_filter_info, &frr_interface_info,	   &frr_route_map_info,
+	&frr_vrf_info,	  &frr_bgp_route_map_info, &frr_bgp_info,
+};
+
 /* clang-format off */
 FRR_DAEMON_INFO(bgpd, BGP,
 	.vty_port = BGP_VTY_PORT,
@@ -446,7 +459,8 @@ CPP_NOTICE("Remove `--no_zebra` option as that it is deprecated")
 		    "  -e, --ecmp               Specify ECMP to use.\n"
 		    "  -I, --int_num            Set instance number (label-manager)\n"
 		    "  -s, --socket_size        Set BGP peer socket send buffer size\n"
-		    "  -x, --v6-with-v4-nexthop Allow BGP to form v6 neighbors using v4 nexthops\n");
+		    "  -x, --v6-with-v4-nexthop Allow BGP to form v6 neighbors using v4 nexthops\n"
+		    "      --model              BGP is configured through the model (mgmtd), not by classic commands\n");
 
 	/* Command line argument treatment. */
 	while (1) {
@@ -514,6 +528,12 @@ CPP_NOTICE("Remove `--no_zebra` option as that it is deprecated")
 		case 'x':
 			v6_with_v4_nexthops = true;
 			break;
+		case OPTION_MODEL:
+			bgp_model_mode_set();
+			bgpd_di.flags |= FRR_MGMTD_BACKEND;
+			bgpd_di.yang_modules = bgpd_model_yang_modules;
+			bgpd_di.n_yang_modules = array_size(bgpd_model_yang_modules);
+			break;
 		default:
 			frr_help_exit(1);
 		}
@@ -548,6 +568,7 @@ CPP_NOTICE("Remove `--no_zebra` option as that it is deprecated")
 
 	/* BGP related initialization.  */
 	bgp_init((unsigned short)instance);
+	bgp_model_init(bm->master);
 
 	if (list_isempty(bm->addresses)) {
 		snprintf(bgpd_di.startinfo, sizeof(bgpd_di.startinfo),
