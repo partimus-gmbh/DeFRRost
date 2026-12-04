@@ -606,42 +606,85 @@ static int mgmt_be_send_apply_reply(struct mgmt_be_client *client_ctx, uint64_t 
  * model-driven module is refused there, and a module that mgmtd sends has its
  * commands in mgmtd. So the commands the vty has not committed yet are in
  * other subtrees and stay.
+ *
+ * The candidate then holds running plus the uncommitted commands of the vty,
+ * so it carries running's version: the vty replaces a candidate older than
+ * running by running before its next command (cmd_execute_command_real()),
+ * which would drop those commands, and a commit of an older candidate would
+ * set running's version back (nb_candidate_commit_apply() increments the
+ * candidate's).
+ *
+ * The new tree is made on a copy. Where a step fails (a lookup, a copy of a
+ * subtree, a merge) the copy goes, the candidate stays as it was with its
+ * older version, and the failure is logged: the vty then replaces the
+ * candidate by running before its next command, so nothing incomplete is
+ * committed. Returns false on a failure.
  */
-static void be_client_shared_candidate_sync(struct mgmt_be_client *client)
+static bool be_client_shared_candidate_rebuild(struct mgmt_be_client *client,
+					       struct lyd_node **tree)
 {
-	struct nb_config *candidate = vty_shared_candidate_config;
+	const uint32_t dup_flags = LYD_DUP_RECURSIVE | LYD_DUP_WITH_PARENTS | LYD_DUP_WITH_FLAGS;
 	struct lyd_node *node, *dup;
 	struct ly_set *set;
 
-	if (!candidate)
-		return;
 	for (uint i = 0; i < client->cbs.nconfig_xpaths; i++) {
 		const char *xpath = client->cbs.config_xpaths[i];
 
-		if (candidate->dnode && !lyd_find_xpath(candidate->dnode, xpath, &set)) {
+		if (*tree) {
+			if (lyd_find_xpath(*tree, xpath, &set))
+				return false;
 			for (uint32_t k = 0; k < set->count; k++) {
 				node = set->dnodes[k];
 				/* the first top-level node: the next is first now */
-				if (node == candidate->dnode)
-					candidate->dnode = node->next;
+				if (node == *tree)
+					*tree = node->next;
 				lyd_free_tree(node);
 			}
 			ly_set_free(set, NULL);
 		}
-		if (!running_config->dnode || lyd_find_xpath(running_config->dnode, xpath, &set))
+		if (!running_config->dnode)
 			continue;
+		if (lyd_find_xpath(running_config->dnode, xpath, &set))
+			return false;
 		for (uint32_t k = 0; k < set->count; k++) {
-			if (lyd_dup_single(set->dnodes[k], NULL,
-					   LYD_DUP_RECURSIVE | LYD_DUP_WITH_PARENTS |
-						   LYD_DUP_WITH_FLAGS,
-					   &dup))
-				continue;
+			if (lyd_dup_single(set->dnodes[k], NULL, dup_flags, &dup)) {
+				ly_set_free(set, NULL);
+				return false;
+			}
 			while (lyd_parent(dup))
 				dup = lyd_parent(dup);
-			yang_config_merge(&candidate->dnode, dup, LYD_MERGE_DESTRUCT);
+			/* not destructive: dup is whole after a failed merge */
+			if (yang_config_merge(tree, dup, 0)) {
+				lyd_free_all(dup);
+				ly_set_free(set, NULL);
+				return false;
+			}
+			lyd_free_all(dup);
 		}
 		ly_set_free(set, NULL);
 	}
+	return true;
+}
+
+static void be_client_shared_candidate_sync(struct mgmt_be_client *client)
+{
+	struct nb_config *candidate = vty_shared_candidate_config;
+	struct lyd_node *tree;
+
+	if (!candidate)
+		return;
+	tree = candidate->dnode ? yang_dnode_dup(candidate->dnode) : NULL;
+	if (!be_client_shared_candidate_rebuild(client, &tree)) {
+		if (tree)
+			yang_dnode_free(tree);
+		log_err_be_client("client %s: shared candidate not synchronised, kept until the vty replaces it by running",
+				  client->name);
+		return;
+	}
+	if (candidate->dnode)
+		yang_dnode_free(candidate->dnode);
+	candidate->dnode = tree;
+	candidate->version = running_config->version;
 }
 
 static bool mgmt_be_txn_proc_cfgapply(struct mgmt_be_txn_ctx *txn)
