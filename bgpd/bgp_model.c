@@ -1814,10 +1814,33 @@ void bgp_model_out_line(struct bgp_cfg_out *out, char *buf, size_t len)
 	out_line(out, buf, len);
 }
 
+/*
+ * The profile of defaults (frr defaults) or its version (frr version)
+ * changed: what the tree does not write is the default of the profile as it
+ * is now, so the running tree is applied again, as a commit of it would
+ * be. Every setting compares the tree with what the instance holds, so
+ * what the change leaves alone is not touched, and a value the tree writes
+ * stays. A transaction of mgmtd that is prepared and not applied yet
+ * applies its tree with the new defaults when it is applied.
+ */
+static int bgp_model_defaults_change(void)
+{
+	const struct lyd_node *base = NULL;
+
+	if (running_config->dnode)
+		base = yang_dnode_get(running_config->dnode, BGP_BASE);
+	if (!base)
+		return 0;
+	bgp_model_base_apply(base, base);
+	bgp_model_views_apply(base);
+	return 0;
+}
+
 void bgp_model_init(struct event_loop *master)
 {
 	if (!model_mode)
 		return;
+	hook_register(frr_defaults_change, bgp_model_defaults_change);
 	if (bgp_option_check(BGP_OPT_NO_ZEBRA))
 		no_fib_start = "-Z/--no_zebra";
 	else if (bgp_option_check(BGP_OPT_NO_FIB))
@@ -1827,6 +1850,8 @@ void bgp_model_init(struct event_loop *master)
 
 void bgp_model_terminate(void)
 {
+	if (model_mode)
+		hook_unregister(frr_defaults_change, bgp_model_defaults_change);
 	if (!bgp_be_client)
 		return;
 	mgmt_be_client_destroy(bgp_be_client);

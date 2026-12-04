@@ -10,6 +10,7 @@
 #include <stdbool.h>
 
 #include "compiler.h"
+#include "hook.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -125,6 +126,16 @@ extern void frr_defaults_apply(void);
 
 extern const char *frr_defaults_profiles[];
 extern bool frr_defaults_profile_valid(const char *profile);
+
+/*
+ * Called after frr_defaults_profile_set() or frr_defaults_version_set()
+ * changed the profile or the version, once the DFLT_ and SAVE_ variables
+ * hold the values of the new one. A daemon whose objects take a default
+ * at each change of their configuration (and not once, when they are
+ * made) applies its configuration again here. The start option (-F) is
+ * given before any daemon can register.
+ */
+DECLARE_HOOK(frr_defaults_change, (), ());
 
 /* The available default profiles */
 enum frr_default_profile {
