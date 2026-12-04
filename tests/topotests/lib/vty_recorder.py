@@ -374,6 +374,15 @@ def save_table(path, table):
         f.write(",\n".join(lists) + "\n}\n")
 
 
+def snapshot(reply):
+    """The configuration tree in the Reply to SHOW. Every tree the recorder
+    compares or saves comes through here: a reply that did not succeed is
+    no snapshot, whatever bytes it has and wherever it stands in a row."""
+    if reply.code != CMD_SUCCESS:
+        raise AssertionError("a snapshot failed: %r" % (reply,))
+    return config_tree(reply.output)
+
+
 class Recorder:
     """Observes rows on one daemon of a router. It keeps the last
     configuration tree it observed (last), which is where the first change
@@ -391,9 +400,9 @@ class Recorder:
     def observe(self):
         "The configuration tree of the daemon now, from a session of its own."
         enable, reply = self.run(["enable", SHOW])
-        if (enable.code, reply.code) != (CMD_SUCCESS, CMD_SUCCESS):
-            raise AssertionError((enable, reply))
-        self.last = config_tree(reply.output)
+        if enable.code != CMD_SUCCESS:
+            raise AssertionError("no snapshot, enable failed: %r" % (enable,))
+        self.last = snapshot(reply)
         return self.last
 
     def start(self):
@@ -431,9 +440,7 @@ class Recorder:
             return row
         entered, target, returned, _, closed = replies[-5:]
         row.update(reply_row(command, target))
-        trees = [previous] + [
-            config_tree(r.output) for r in (entered, returned, closed)
-        ]
+        trees = [previous] + [snapshot(r) for r in (entered, returned, closed)]
         for (key, _), before, after in zip(CHANGES, trees, trees[1:]):
             row[key] = tree_delta(before, after)
         self.last = trees[-1]

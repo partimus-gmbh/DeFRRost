@@ -413,6 +413,37 @@ def test_the_snapshots_are_taken_around_the_command(tmp_path, daemons):
     assert daemon.seen == setup + OBSERVE + ["x y", SHOW, "ended", SHOW]
 
 
+class WarningShow(Daemon):
+    """A stand-in whose show running-config number `which` (counted from 1)
+    answers with the configuration and CMD_WARNING in place of success."""
+
+    def __init__(self, directory, which):
+        self.which = which
+        self.shows = 0
+        super().__init__(directory)
+
+    def command(self, mode, line):
+        output, code = super().command(mode, line)
+        if line == SHOW:
+            self.shows += 1
+            if self.shows == self.which:
+                code = vty_recorder.CMD_WARNING
+        return output, code
+
+
+# the start of the table, then the three snapshots of its first row: after
+# the setup, after the command, after the end of the command's session
+@pytest.mark.parametrize("which", [1, 2, 3, 4])
+def test_a_snapshot_that_did_not_succeed_is_no_snapshot(tmp_path, which):
+    daemon = WarningShow(str(tmp_path), which)
+    try:
+        with pytest.raises(AssertionError, match="snapshot"):
+            check(daemon.path[: -len(".vty")], tmp_path, record=True)
+    finally:
+        daemon.close()
+    assert daemon.shows == which
+
+
 def test_a_table_without_the_three_changes_differs():
     "A row recorded before the three observations has to be recorded again."
     row = vty_recorder.load_table(ROWS)["rows"][IPV4_ROW]
