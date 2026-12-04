@@ -244,7 +244,8 @@ extern int bgp_gr_mode_step_code(struct bgp_gr_mode_step step);
  *   err.", or "% Invalid value" when a message to zebra was due and
  *   answered a failure. A second call refuses again. Whether it has a
  *   message to send again is another matter: a message of the first call
- *   that went out wrote down what zebra was told, and then none is due.
+ *   that the sending side took (sent or queued) wrote down what zebra
+ *   was told, and then none is due.
  * The mark of the deferral and what zebra was told last are no
  * configuration. They can be written with every result, a refusal
  * included.
