@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * The stand-ins of group g, which has none in the call probe itself
+ * (test_bgp_instance_cli_lifecycle.c): they are the ones of its own program,
+ * test_bgp_instance_life.c, and bgp_delete() also in the direct test of the
+ * setters (test_bgp_cfg_stored_instance_lifecycle.c). The linker option --wrap=NAME sends
+ * every call of NAME from another object file to __wrap_NAME and gives the
+ * function itself the name __real_NAME. Each has its option in
+ * tests/bgpd/subdir.am.
+ */
+
+#ifndef _FRR_TEST_BGP_INSTANCE_CLI_LIFECYCLE_H
+#define _FRR_TEST_BGP_INSTANCE_CLI_LIFECYCLE_H
+
+#include "vrf.h"
+
+#include "bgpd/bgpd.h"
+
+extern int __wrap_bgp_lookup_by_as_name_type(struct bgp **bgp_val, as_t *as, const char *as_pretty,
+					     enum asnotation_mode asnotation, const char *name,
+					     enum bgp_instance_type inst_type, bool force_config);
+extern int __real_bgp_lookup_by_as_name_type(struct bgp **bgp_val, as_t *as, const char *as_pretty,
+					     enum asnotation_mode asnotation, const char *name,
+					     enum bgp_instance_type inst_type, bool force_config);
+extern int __wrap_bgp_handle_socket(struct bgp *bgp, struct vrf *vrf, vrf_id_t old_vrf_id,
+				    bool create);
+extern int __real_bgp_handle_socket(struct bgp *bgp, struct vrf *vrf, vrf_id_t old_vrf_id,
+				    bool create);
+extern void __wrap_bgp_vpn_leak_export(struct bgp *from_bgp);
+extern void __real_bgp_vpn_leak_export(struct bgp *from_bgp);
+extern int __wrap_bgp_delete(struct bgp *bgp);
+extern int __real_bgp_delete(struct bgp *bgp);
+
+#endif /* _FRR_TEST_BGP_INSTANCE_CLI_LIFECYCLE_H */

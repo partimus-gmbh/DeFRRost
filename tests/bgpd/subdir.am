@@ -240,6 +240,7 @@ tests_bgpd_test_bgp_instance_cli_LDFLAGS = $(AM_LDFLAGS) \
 	$(test_bgp_instance_cli_wraps_graceful) \
 	$(test_bgp_instance_cli_wraps_timers) \
 	$(test_bgp_instance_cli_wraps_process) \
+	$(test_bgp_instance_cli_wraps_lifecycle) \
 	# end
 
 # the stand-ins of test_bgp_instance_cli_identity.c
@@ -291,6 +292,10 @@ test_bgp_instance_cli_wraps_process = \
 	-Wl,--wrap=bgp_nht_ifp_up \
 	# end
 
+# the stand-ins of test_bgp_instance_cli_lifecycle.c: none, see test_bgp_instance_life
+test_bgp_instance_cli_wraps_lifecycle = \
+	# end
+
 tests_bgpd_test_bgp_instance_cli_SOURCES = \
 	tests/bgpd/test_bgp_cli_process.c \
 	tests/bgpd/test_bgp_cli_process.h \
@@ -307,6 +312,7 @@ tests_bgpd_test_bgp_instance_cli_SOURCES = \
 	tests/bgpd/test_bgp_instance_cli_timers.h \
 	tests/bgpd/test_bgp_instance_cli_process.c \
 	tests/bgpd/test_bgp_instance_cli_process.h \
+	tests/bgpd/test_bgp_instance_cli_lifecycle.c \
 	# end
 EXTRA_DIST += \
 	tests/bgpd/test_bgp_instance_cli.py \
@@ -316,7 +322,30 @@ EXTRA_DIST += \
 	tests/bgpd/test_bgp_instance_cli_graceful.py \
 	tests/bgpd/test_bgp_instance_cli_timers.py \
 	tests/bgpd/test_bgp_instance_cli_process.py \
+	tests/bgpd/test_bgp_instance_cli_lifecycle.py \
 	# end
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_instance_life
+endif
+tests_bgpd_test_bgp_instance_life_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_instance_life_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_instance_life_LDADD = $(BGP_TEST_LDADD)
+# The stand-ins of the program, which are the lifecycle's: what `router bgp` and
+# `no router bgp` call out to. The function itself runs behind each.
+tests_bgpd_test_bgp_instance_life_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_lookup_by_as_name_type \
+	-Wl,--wrap=bgp_handle_socket \
+	-Wl,--wrap=bgp_vpn_leak_export \
+	-Wl,--wrap=bgp_delete \
+	# end
+tests_bgpd_test_bgp_instance_life_SOURCES = \
+	tests/bgpd/test_bgp_cli_process.c \
+	tests/bgpd/test_bgp_cli_process.h \
+	tests/bgpd/test_bgp_instance_cli_lifecycle.h \
+	tests/bgpd/test_bgp_instance_life.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_instance_life.py
 
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_cfg_stored

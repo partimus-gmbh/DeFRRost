@@ -1,0 +1,1625 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * The two commands that make and end a BGP instance, `router bgp` and
+ * `no router bgp`, observed through the classic CLI in a process that
+ * owns every instance it has: each case starts without any instance, makes
+ * the ones it needs by their commands and ends them. So a case can end
+ * the default instance, have a process with none or with exactly one, and
+ * end an instance for real while the stand-ins record. The shared probe
+ * (test_bgp_instance_cli.c) cannot: its instances belong to every group.
+ *
+ * Every line is parsed and run by cmd_execute_command() in a session of a
+ * terminal that starts in the configuration node, as a vty session does
+ * it. Nothing here names a handler or a function behind one, so the
+ * program is the same before and after the code behind the commands
+ * moves.
+ *
+ * Four functions the two commands call have a stand-in (linker option
+ * --wrap, see tests/bgpd/subdir.am). Each records its call into ONE log,
+ * in the order of the calls, and then runs the function itself:
+ * - bgp_lookup_by_as_name_type(): all seven arguments, the texts copied,
+ * - bgp_handle_socket(): its arguments. A case can make it answer an
+ *   error in place of the function,
+ * - bgp_vpn_leak_export() and bgp_delete(): the instance.
+ * Every record also holds what the command had printed at the call, the
+ * number of instances of the process, its EVPN instance and, of the
+ * instance of the call, the number, the name, the flags and the flags of
+ * the VRF as they were at the call.
+ *
+ * What the linker cannot give: a call inside the object file that defines
+ * the callee is not sent to a stand-in. bgp_get() and bgp_delete() call
+ * bgp_handle_socket() from bgpd.c, bgp_get() calls
+ * bgp_lookup_by_as_name_type() from bgpd.c: those calls are not in the
+ * log. The log has the calls from the file of the handlers and from the
+ * file of the setters, which is where the two commands call from before
+ * and after the move. bgp_get_vty() has no stand-in: its caller was in
+ * its own file before the move.
+ *
+ * A case compares, each for itself: the result code, every byte the
+ * command printed, the node of the session and the instance it is in
+ * afterwards, the number of calls of all four stand-ins and each call
+ * with its arguments, what was printed at each call, the instances of the
+ * process in the order of its list, and the fields of an instance that
+ * the commands write (struct shot). An expected instance is a pointer
+ * taken before the command. An instance that ended is only looked up in
+ * the list, never read.
+ *
+ * State that no command of this program can make is set by hand and
+ * named "by hand" where it is: the mark of an instance that EVPN made
+ * (BGP_VRF_AUTO), an L3VNI, the flags of the VPN and EVPN configuration
+ * of a VRF, a flag of a deletion in progress, and a node in the VPN
+ * table of the default instance. The process listens on no socket
+ * (BGP_OPT_NO_LISTEN), so bgp_handle_socket() itself does nothing here:
+ * the attempt and the flag in front of it are seen, a listener is not.
+ *
+ * Not seen here: a call of a function without a stand-in, what the four
+ * functions do when they run (routes, zebra, peers, timers), a second
+ * session inside an instance that ends, and what a session writes to its
+ * socket.
+ */
+
+#include <zebra.h>
+
+#include "buffer.h"
+#include "command.h"
+#include "defaults.h"
+#include "linklist.h"
+#include "memory.h"
+#include "prefix.h"
+#include "printfrr.h"
+#include "qobj.h"
+#include "vrf.h"
+#include "vty.h"
+
+#include "bgpd/bgpd.h"
+#include "bgpd/bgp_aspath.h"
+#include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_table.h"
+
+#include "tests/bgpd/test_bgp_cli_process.h"
+#include "tests/bgpd/test_bgp_instance_cli_lifecycle.h"
+
+#define NO_PROCESS "% No BGP process is configured\n"
+#define SPECIFY	   "% Please specify ASN and VRF\n"
+#define MISMATCH   "BGP instance name and AS number mismatch\n"
+#define RUNNING	   "BGP instance is already running; AS is "
+#define CANT_FIND  "% Can't find BGP instance\n"
+#define L3VNI	   "% Please unconfigure l3vni 4711\n"
+#define DEPENDENT  "% Cannot delete default BGP instance. Dependent VRF instances exist\n"
+/* BGP_PRIVATE_AS_MAX and BGP_AS4_MAX */
+#define RESERVED "Reserved AS used (65535|4294967295); AS is "
+
+static int failed;
+
+/* One case: its name, and what was not as due. */
+static const char *case_name;
+static char case_bad[8192];
+
+static void begin(const char *name)
+{
+	case_name = name;
+	case_bad[0] = '\0';
+}
+
+static void end(void)
+{
+	if (!case_bad[0]) {
+		printf("%s: OK\n", case_name);
+	} else {
+		printf("%s: failed\n%s", case_name, case_bad);
+		failed = 1;
+	}
+	/* a whole line at once: the log lines of the library come in between */
+	fflush(stdout);
+}
+
+static void due(const char *what, uint64_t got, uint64_t want)
+{
+	char line[256];
+
+	if (got == want)
+		return;
+	snprintfrr(line, sizeof(line), "  %s is 0x%" PRIx64 " where 0x%" PRIx64 " was due\n", what,
+		   got, want);
+	strlcat(case_bad, line, sizeof(case_bad));
+}
+
+/* A text on one line: a line feed inside it is shown as a bar. */
+static void text_due(const char *what, const char *got, const char *want)
+{
+	char line[1024];
+	char *c;
+
+	if (!strcmp(got, want))
+		return;
+	snprintfrr(line, sizeof(line), "  %s is \"%s\" where \"%s\" was due", what, got, want);
+	for (c = line; *c; c++)
+		if (*c == '\n')
+			*c = '|';
+	strlcat(case_bad, line, sizeof(case_bad));
+	strlcat(case_bad, "\n", sizeof(case_bad));
+}
+
+/* The session of the command under test while it runs, and what it left. */
+static bool armed;
+static struct vty *life_vty;
+static char answer[2048];
+static int node_after;
+static struct bgp *context_after;
+
+/*
+ * What the session has printed so far. The session is one of a terminal:
+ * it puts a carriage return in front of every line feed a command gives.
+ * Exactly that one is taken out again.
+ */
+static void answer_now(char *to, size_t size)
+{
+	char *all = buffer_getstr(life_vty->obuf);
+	char *from, *at;
+
+	for (from = at = all; *from; from++) {
+		if (from[0] == '\r' && from[1] == '\n')
+			continue;
+		*at++ = *from;
+	}
+	*at = '\0';
+	if (strlcpy(to, all, size) >= size)
+		due("a text that does not fit its record", true, false);
+	XFREE(MTYPE_TMP, all);
+}
+
+/* The log of the calls of all four stand-ins during the last command. */
+enum callee { CALL_LOOKUP, CALL_SOCKET, CALL_EXPORT, CALL_DELETE };
+
+struct life_call {
+	enum callee callee;
+	/* the instance of the call, NULL for the lookup */
+	struct bgp *bgp;
+	/* of that instance, at the call */
+	as_t as;
+	char name[32];
+	char as_pretty[32];
+	uint64_t flags;
+	uint32_t vrf_flags;
+	/* the arguments of the lookup */
+	bool has_result;
+	as_t as_arg;
+	bool has_as_text;
+	char as_text[32];
+	enum asnotation_mode asnotation;
+	bool has_name_arg;
+	char name_arg[32];
+	enum bgp_instance_type inst_type;
+	bool force_config;
+	/* the arguments of the socket */
+	struct vrf *vrf;
+	vrf_id_t old_vrf_id;
+	bool create;
+	/* the process at the call */
+	unsigned int instances;
+	struct bgp *evpn;
+	char printed[512];
+};
+
+#define CALLS_KEPT 16
+static struct life_call calls[CALLS_KEPT];
+static int ncalls;
+/* not 0: what the stand-in of bgp_handle_socket() answers in its place */
+static int socket_answer;
+
+static struct life_call *note(enum callee callee, struct bgp *bgp)
+{
+	struct life_call *call;
+
+	if (!armed)
+		return NULL;
+	if (ncalls >= CALLS_KEPT) {
+		ncalls++;
+		return NULL;
+	}
+	call = &calls[ncalls++];
+	memset(call, 0, sizeof(*call));
+	call->callee = callee;
+	call->bgp = bgp;
+	if (bgp) {
+		call->as = bgp->as;
+		strlcpy(call->name, bgp->name ? bgp->name : "", sizeof(call->name));
+		strlcpy(call->as_pretty, bgp->as_pretty ? bgp->as_pretty : "",
+			sizeof(call->as_pretty));
+		call->flags = bgp->flags;
+		call->vrf_flags = bgp->vrf_flags;
+	}
+	call->instances = listcount(bm->bgp);
+	call->evpn = bm->bgp_evpn;
+	answer_now(call->printed, sizeof(call->printed));
+	return call;
+}
+
+int __wrap_bgp_lookup_by_as_name_type(struct bgp **bgp_val, as_t *as, const char *as_pretty,
+				      enum asnotation_mode asnotation, const char *name,
+				      enum bgp_instance_type inst_type, bool force_config)
+{
+	struct life_call *call = note(CALL_LOOKUP, NULL);
+
+	if (call) {
+		call->has_result = bgp_val != NULL;
+		call->as_arg = as ? *as : 0;
+		call->has_as_text = as_pretty != NULL;
+		strlcpy(call->as_text, as_pretty ? as_pretty : "", sizeof(call->as_text));
+		call->asnotation = asnotation;
+		call->has_name_arg = name != NULL;
+		strlcpy(call->name_arg, name ? name : "", sizeof(call->name_arg));
+		call->inst_type = inst_type;
+		call->force_config = force_config;
+	}
+	return __real_bgp_lookup_by_as_name_type(bgp_val, as, as_pretty, asnotation, name,
+						 inst_type, force_config);
+}
+
+int __wrap_bgp_handle_socket(struct bgp *bgp, struct vrf *vrf, vrf_id_t old_vrf_id, bool create)
+{
+	struct life_call *call = note(CALL_SOCKET, bgp);
+
+	if (call) {
+		call->vrf = vrf;
+		call->old_vrf_id = old_vrf_id;
+		call->create = create;
+	}
+	if (armed && socket_answer)
+		return socket_answer;
+	return __real_bgp_handle_socket(bgp, vrf, old_vrf_id, create);
+}
+
+void __wrap_bgp_vpn_leak_export(struct bgp *from_bgp)
+{
+	note(CALL_EXPORT, from_bgp);
+	__real_bgp_vpn_leak_export(from_bgp);
+}
+
+int __wrap_bgp_delete(struct bgp *bgp)
+{
+	note(CALL_DELETE, bgp);
+	return __real_bgp_delete(bgp);
+}
+
+/*
+ * The lines one after the other in ONE new session that starts in the
+ * configuration node. record: the lines are under test, the stand-ins
+ * record and the answer, the node and the instance of the session are
+ * kept. The result of the last line.
+ */
+static int run(const char *const *lines, int n, int *results, bool record)
+{
+	struct vty *vty = vty_new();
+	int ret = CMD_SUCCESS;
+	int i;
+
+	vty->type = VTY_TERM;
+	vty->node = CONFIG_NODE;
+	if (record) {
+		ncalls = 0;
+		life_vty = vty;
+		armed = true;
+	}
+	for (i = 0; i < n; i++) {
+		vector vline = cmd_make_strvec(lines[i]);
+
+		ret = cmd_execute_command(vline, vty, NULL, 0);
+		cmd_free_strvec(vline);
+		if (results)
+			results[i] = ret;
+	}
+	if (record) {
+		armed = false;
+		answer_now(answer, sizeof(answer));
+		node_after = vty->node;
+		context_after = vty->node == BGP_NODE ? QOBJ_GET_TYPESAFE(vty->qobj_index, bgp)
+						      : NULL;
+		life_vty = NULL;
+	}
+	vty_close(vty);
+	return ret;
+}
+
+/* One line under test in a session of its own. */
+static int command(const char *line)
+{
+	return run(&line, 1, NULL, true);
+}
+
+/* What a case needs before its command: every line has to succeed. */
+static void setup_lines(const char *const *lines, int n)
+{
+	int results[8];
+	int i;
+
+	assert(n <= (int)array_size(results));
+	run(lines, n, results, false);
+	for (i = 0; i < n; i++) {
+		if (results[i] == CMD_SUCCESS)
+			continue;
+		printf("%s: no success (%d) in the setup of %s\n", lines[i], results[i], case_name);
+		exit(2);
+	}
+}
+
+static void setup(const char *line)
+{
+	setup_lines(&line, 1);
+}
+
+static struct bgp *instance(const char *name)
+{
+	struct bgp *bgp = name ? bgp_lookup_by_name_filter(name, false) : bgp_get_default();
+
+	if (!bgp) {
+		printf("%s is not there in the setup of %s\n", name ? name : "(default)",
+		       case_name);
+		exit(2);
+	}
+	return bgp;
+}
+
+/*
+ * End every instance that is left, the default one last. A default
+ * instance that a deletion leaves hidden goes as it does when the process
+ * ends.
+ */
+static void wipe(void)
+{
+	struct listnode *node, *nnode;
+	struct bgp *bgp;
+
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp))
+		if (bgp->inst_type != BGP_INSTANCE_TYPE_DEFAULT)
+			__real_bgp_delete(bgp);
+	bgp = bgp_get_default();
+	if (bgp)
+		__real_bgp_delete(bgp);
+	if (bgp_get_default()) {
+		bm->terminating = true;
+		__real_bgp_delete(bgp_get_default());
+		bm->terminating = false;
+	}
+	if (listcount(bm->bgp)) {
+		printf("%u instances left behind %s\n", listcount(bm->bgp), case_name);
+		exit(2);
+	}
+}
+
+/* The instances of the process are these n, in this order. */
+static void roster_is(const char *when, int n, struct bgp *const *want)
+{
+	struct listnode *node = listhead(bm->bgp);
+	char what[128];
+	int i;
+
+	snprintfrr(what, sizeof(what), "%s, the number of instances", when);
+	due(what, listcount(bm->bgp), n);
+	for (i = 0; i < n; i++) {
+		snprintfrr(what, sizeof(what), "%s, instance %d of the list being another", when,
+			   i);
+		due(what, !node || listgetdata(node) != want[i], false);
+		if (node)
+			node = listnextnode(node);
+	}
+}
+
+#define ROSTER_MAX 8
+static void roster_due(const char *when, int n, ...)
+{
+	struct bgp *want[ROSTER_MAX];
+	va_list ap;
+	int i;
+
+	assert(n <= ROSTER_MAX);
+	va_start(ap, n);
+	for (i = 0; i < n; i++)
+		want[i] = va_arg(ap, struct bgp *);
+	va_end(ap);
+	roster_is(when, n, want);
+}
+
+/* What the two commands write in an instance. */
+struct shot {
+	as_t as;
+	char as_pretty[32];
+	char name[32];
+	enum asnotation_mode asnotation;
+	uint16_t config;
+	uint64_t flags;
+	uint32_t vrf_flags;
+	enum bgp_instance_type inst_type;
+};
+
+static struct shot shot_of(const struct bgp *bgp)
+{
+	struct shot shot = {
+		.as = bgp->as,
+		.asnotation = bgp->asnotation,
+		.config = bgp->config,
+		.flags = bgp->flags,
+		.vrf_flags = bgp->vrf_flags,
+		.inst_type = bgp->inst_type,
+	};
+
+	strlcpy(shot.as_pretty, bgp->as_pretty ? bgp->as_pretty : "", sizeof(shot.as_pretty));
+	strlcpy(shot.name, bgp->name ? bgp->name : "", sizeof(shot.name));
+	return shot;
+}
+
+static void shot_due(const char *who, const struct bgp *bgp, const struct shot *want)
+{
+	struct shot got = shot_of(bgp);
+	char what[128];
+
+	snprintfrr(what, sizeof(what), "the number of %s", who);
+	due(what, got.as, want->as);
+	snprintfrr(what, sizeof(what), "the number of %s as it was given", who);
+	text_due(what, got.as_pretty, want->as_pretty);
+	snprintfrr(what, sizeof(what), "the name of %s", who);
+	text_due(what, got.name, want->name);
+	snprintfrr(what, sizeof(what), "the notation of %s", who);
+	due(what, got.asnotation, want->asnotation);
+	snprintfrr(what, sizeof(what), "the configured marks of %s", who);
+	due(what, got.config, want->config);
+	snprintfrr(what, sizeof(what), "the flags of %s", who);
+	due(what, got.flags, want->flags);
+	snprintfrr(what, sizeof(what), "the flags of the VRF of %s", who);
+	due(what, got.vrf_flags, want->vrf_flags);
+	snprintfrr(what, sizeof(what), "the kind of %s", who);
+	due(what, got.inst_type, want->inst_type);
+}
+
+/*
+ * What a command left: its result, every byte it printed, the number of
+ * calls of all stand-ins, the node of its session and the instance the
+ * session is in (NULL outside an instance).
+ */
+static void outcome(int ret, int want_ret, const char *want_answer, int want_calls, int want_node,
+		    const struct bgp *want_context)
+{
+	due("the result", ret, want_ret);
+	text_due("what the command printed", answer, want_answer);
+	due("the number of calls of all stand-ins", ncalls, want_calls);
+	due("the node of the session", node_after, want_node);
+	due("the instance of the session being another", context_after != want_context, false);
+}
+
+/* A refusal: the configuration node, no instance, the text. */
+static void refused(int ret, const char *want_answer, int want_calls)
+{
+	outcome(ret, CMD_WARNING_CONFIG_FAILED, want_answer, want_calls, CONFIG_NODE, NULL);
+}
+
+/*
+ * Call i of the log: it is there, it is of callee for bgp, and the
+ * command had printed `printed` when it was made. NULL when it is not
+ * there.
+ */
+static const struct life_call *call_due(int i, enum callee callee, const struct bgp *bgp,
+					const char *printed)
+{
+	char what[64];
+
+	snprintfrr(what, sizeof(what), "call %d being there", i);
+	due(what, i < ncalls && i < CALLS_KEPT, true);
+	if (i >= ncalls || i >= CALLS_KEPT)
+		return NULL;
+	snprintfrr(what, sizeof(what), "the function of call %d", i);
+	due(what, calls[i].callee, callee);
+	snprintfrr(what, sizeof(what), "the instance of call %d being another", i);
+	due(what, calls[i].bgp != bgp, false);
+	snprintfrr(what, sizeof(what), "what was printed at call %d", i);
+	text_due(what, calls[i].printed, printed);
+	return &calls[i];
+}
+
+/* Call i is the lookup with these arguments (NULL: no such argument). */
+static const struct life_call *lookup_due(int i, as_t as, const char *as_text,
+					  enum asnotation_mode asnotation, const char *name,
+					  enum bgp_instance_type inst_type, const char *printed)
+{
+	const struct life_call *call = call_due(i, CALL_LOOKUP, NULL, printed);
+	char what[64];
+
+	if (!call)
+		return NULL;
+	snprintfrr(what, sizeof(what), "the lookup of call %d", i);
+	due(what, call->has_result, true);
+	due(what, call->as_arg, as);
+	due(what, call->has_as_text, true);
+	text_due(what, call->as_text, as_text);
+	due(what, call->asnotation, asnotation);
+	due(what, call->has_name_arg, name != NULL);
+	text_due(what, call->name_arg, name ? name : "");
+	due(what, call->inst_type, inst_type);
+	/* the command asks for an instance that EVPN made too */
+	due(what, call->force_config, true);
+	return call;
+}
+
+/*
+ * Call i is the attempt at a listening socket for bgp, with the flag that
+ * allows a listener set in front of it.
+ */
+static const struct life_call *socket_due(int i, const struct bgp *bgp, const struct vrf *vrf)
+{
+	const struct life_call *call = call_due(i, CALL_SOCKET, bgp, "");
+	char what[64];
+
+	if (!call)
+		return NULL;
+	snprintfrr(what, sizeof(what), "the socket of call %d", i);
+	due(what, call->vrf != vrf, false);
+	due(what, call->old_vrf_id, VRF_UNKNOWN);
+	due(what, call->create, true);
+	snprintfrr(what, sizeof(what), "the flag of a listener at call %d", i);
+	due(what, CHECK_FLAG(call->flags, BGP_FLAG_VRF_MAY_LISTEN), BGP_FLAG_VRF_MAY_LISTEN);
+	return call;
+}
+
+#define HIDDEN_FLAGS (BGP_FLAG_INSTANCE_HIDDEN | BGP_FLAG_DELETE_IN_PROGRESS)
+
+/* The process without any instance: every form that names one is refused. */
+static void no_instance_cases(void)
+{
+	static const struct {
+		const char *line;
+		const char *text;
+	} lines[] = {
+		{ "router bgp", NO_PROCESS },
+		{ "no router bgp", NO_PROCESS },
+		{ "no router bgp 65001", CANT_FIND },
+		{ "no router bgp 65001 vrf BLUE", CANT_FIND },
+		{ "no router bgp 65001 view V1 as-notation dot", CANT_FIND },
+	};
+	char name[128];
+	struct bgp *blue;
+	size_t i;
+
+	for (i = 0; i < array_size(lines); i++) {
+		snprintfrr(name, sizeof(name), "%s, no instance", lines[i].line);
+		begin(name);
+		refused(command(lines[i].line), lines[i].text, 0);
+		roster_due("after it", 0);
+		end();
+	}
+
+	/* an instance of a VRF alone is no process for the forms without a number */
+	begin("router bgp and no router bgp, the instance of a VRF and no default instance");
+	setup("router bgp 65001 vrf BLUE");
+	blue = instance("BLUE");
+	refused(command("router bgp"), NO_PROCESS, 0);
+	refused(command("no router bgp"), NO_PROCESS, 0);
+	roster_due("after both", 1, blue);
+	wipe();
+	end();
+}
+
+/*
+ * The default instance is made, entered again, and entered while the
+ * attempt at a socket answers an error.
+ */
+static void default_made_cases(void)
+{
+	struct vrf *vrf = vrf_lookup_by_id(VRF_DEFAULT);
+	const struct life_call *call;
+	struct bgp *bgp;
+	struct shot want;
+	int ret;
+
+	begin("router bgp 65001, no instance");
+	ret = command("router bgp 65001");
+	bgp = bgp_get_default();
+	outcome(ret, CMD_SUCCESS, "", 2, BGP_NODE, bgp);
+	due("a default instance being there", bgp != NULL, true);
+	if (!bgp) {
+		end();
+		return;
+	}
+	roster_due("after it", 1, bgp);
+	call = lookup_due(0, 65001, "65001", ASNOTATION_UNDEFINED, NULL, BGP_INSTANCE_TYPE_DEFAULT,
+			  "");
+	if (call)
+		due("the number of instances at the lookup", call->instances, 0);
+	call = socket_due(1, bgp, vrf);
+	if (call) {
+		due("the number of instances at the socket", call->instances, 1);
+		due("the flags of a hidden instance at the socket",
+		    CHECK_FLAG(call->flags, HIDDEN_FLAGS), 0);
+	}
+	due("the VRF of the process being there", vrf != NULL, true);
+	due("the number of the instance", bgp->as, 65001);
+	text_due("the number as it was given", bgp->as_pretty, "65001");
+	due("the name of the instance being there", bgp->name != NULL, false);
+	due("the kind of the instance", bgp->inst_type, BGP_INSTANCE_TYPE_DEFAULT);
+	due("the notation", bgp->asnotation, ASNOTATION_PLAIN);
+	due("the mark of a configured notation", CHECK_FLAG(bgp->config, BGP_CONFIG_ASNOTATION), 0);
+	due("the mark of an instance that EVPN made", CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO), 0);
+	due("the flags of a hidden instance", CHECK_FLAG(bgp->flags, HIDDEN_FLAGS), 0);
+	/* a default of the release, which only an instance that is made gets */
+	due("the default of suppressed duplicates",
+	    CHECK_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_DUPLICATES), BGP_FLAG_SUPPRESS_DUPLICATES);
+	due("the EVPN instance of the process being another", bm->bgp_evpn != bgp, false);
+	end();
+
+	/*
+	 * Again: the instance is there. The flag of a listener and a
+	 * default of the release are cleared by hand before: the flag is
+	 * set again in front of the attempt, the default is not given again.
+	 */
+	begin("router bgp 65001, the default instance is there");
+	UNSET_FLAG(bgp->flags, BGP_FLAG_VRF_MAY_LISTEN);
+	UNSET_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_DUPLICATES);
+	want = shot_of(bgp);
+	SET_FLAG(want.flags, BGP_FLAG_VRF_MAY_LISTEN);
+	outcome(command("router bgp 65001"), CMD_SUCCESS, "", 2, BGP_NODE, bgp);
+	call = lookup_due(0, 65001, "65001", ASNOTATION_UNDEFINED, NULL, BGP_INSTANCE_TYPE_DEFAULT,
+			  "");
+	if (call)
+		due("the number of instances at the lookup", call->instances, 1);
+	socket_due(1, bgp, vrf);
+	roster_due("after it", 1, bgp);
+	shot_due("the default instance", bgp, &want);
+	end();
+
+	begin("router bgp 65001, the attempt at a socket answers an error");
+	socket_answer = BGP_ERR_INVALID_VALUE;
+	outcome(command("router bgp 65001"), CMD_SUCCESS, "", 2, BGP_NODE, bgp);
+	socket_answer = 0;
+	lookup_due(0, 65001, "65001", ASNOTATION_UNDEFINED, NULL, BGP_INSTANCE_TYPE_DEFAULT, "");
+	socket_due(1, bgp, vrf);
+	shot_due("the default instance", bgp, &want);
+	end();
+
+	wipe();
+}
+
+/* The forms without a number: one instance, two, and an L3VNI. */
+static void sole_cases(void)
+{
+	const struct life_call *call;
+	struct bgp *bgp, *view;
+	struct shot want;
+
+	begin("router bgp, the default instance alone");
+	setup("router bgp 65001");
+	bgp = instance(NULL);
+	want = shot_of(bgp);
+	outcome(command("router bgp"), CMD_SUCCESS, "", 0, BGP_NODE, bgp);
+	shot_due("the default instance", bgp, &want);
+	roster_due("after it", 1, bgp);
+	end();
+
+	/*
+	 * By hand: the mark of an instance that EVPN made and the flags of
+	 * a hidden instance. The mark goes, the flags stay: the form without
+	 * a number enters a hidden instance and leaves it hidden.
+	 */
+	begin("router bgp, the default instance alone, marked and hidden by hand");
+	SET_FLAG(bgp->vrf_flags, BGP_VRF_AUTO);
+	SET_FLAG(bgp->flags, HIDDEN_FLAGS);
+	want = shot_of(bgp);
+	UNSET_FLAG(want.vrf_flags, BGP_VRF_AUTO);
+	outcome(command("router bgp"), CMD_SUCCESS, "", 0, BGP_NODE, bgp);
+	shot_due("the default instance", bgp, &want);
+	UNSET_FLAG(bgp->flags, HIDDEN_FLAGS);
+	end();
+
+	begin("router bgp, two instances");
+	setup("router bgp 65010 view V1");
+	view = instance("V1");
+	/* by hand: a refusal leaves the mark */
+	SET_FLAG(bgp->vrf_flags, BGP_VRF_AUTO);
+	want = shot_of(bgp);
+	refused(command("router bgp"), SPECIFY, 0);
+	shot_due("the default instance", bgp, &want);
+	UNSET_FLAG(bgp->vrf_flags, BGP_VRF_AUTO);
+	roster_due("after it", 2, bgp, view);
+	end();
+
+	begin("no router bgp, two instances");
+	want = shot_of(bgp);
+	refused(command("no router bgp"), SPECIFY, 0);
+	shot_due("the default instance", bgp, &want);
+	roster_due("after it", 2, bgp, view);
+	end();
+
+	begin("no router bgp, the default instance alone with an L3VNI by hand");
+	setup("no router bgp 65010 view V1");
+	bgp->l3vni = 4711;
+	want = shot_of(bgp);
+	refused(command("no router bgp"), L3VNI, 0);
+	due("the L3VNI", bgp->l3vni, 4711);
+	bgp->l3vni = 0;
+	shot_due("the default instance", bgp, &want);
+	roster_due("after it", 1, bgp);
+	end();
+
+	begin("no router bgp, the default instance alone");
+	outcome(command("no router bgp"), CMD_SUCCESS, "", 1, CONFIG_NODE, NULL);
+	call = call_due(0, CALL_DELETE, bgp, "");
+	if (call)
+		due("the number of instances at the deletion", call->instances, 1);
+	roster_due("after it", 0);
+	end();
+
+	wipe();
+}
+
+/*
+ * A default instance, a view and the instance of a VRF: every refusal of
+ * the entry, with what it printed at the lookup, and nothing changed.
+ */
+static void entry_refused_cases(void)
+{
+	static const struct {
+		const char *line;
+		as_t as;
+		const char *as_text;
+		const char *name;
+		enum bgp_instance_type inst_type;
+		enum asnotation_mode asked;
+		/* in front of the lookup */
+		const char *note;
+		/* the number the second line names */
+		const char *running;
+	} lines[] = {
+		{ "router bgp 65009", 65009, "65009", NULL, BGP_INSTANCE_TYPE_DEFAULT,
+		  ASNOTATION_UNDEFINED, "", "65001" },
+		{ "router bgp 65011 view V1", 65011, "65011", "V1", BGP_INSTANCE_TYPE_VIEW,
+		  ASNOTATION_UNDEFINED, "", "65010" },
+		{ "router bgp 65009 vrf BLUE as-notation dot", 65009, "65009", "BLUE",
+		  BGP_INSTANCE_TYPE_VRF, ASNOTATION_DOT, "", "65001" },
+		{ "router bgp 65010 vrf V1", 65010, "65010", "V1", BGP_INSTANCE_TYPE_VRF,
+		  ASNOTATION_UNDEFINED, "", "unknown" },
+		{ "router bgp 65001 view BLUE", 65001, "65001", "BLUE", BGP_INSTANCE_TYPE_VIEW,
+		  ASNOTATION_UNDEFINED, "", "unknown" },
+		{ "router bgp 65535", 65535, "65535", NULL, BGP_INSTANCE_TYPE_DEFAULT,
+		  ASNOTATION_UNDEFINED, RESERVED "65535\n", "65001" },
+		{ "router bgp 4294967295 vrf BLUE", 4294967295, "4294967295", "BLUE",
+		  BGP_INSTANCE_TYPE_VRF, ASNOTATION_UNDEFINED, RESERVED "4294967295\n", "65001" },
+		{ "router bgp 65040 vrf default", 65040, "65040", NULL, BGP_INSTANCE_TYPE_DEFAULT,
+		  ASNOTATION_UNDEFINED, "", "65001" },
+	};
+	static const char *const inside[] = { "router bgp 65001", "router bgp 65009",
+					      "bgp router-id 10.9.9.9" };
+	struct bgp *bgp, *view, *blue;
+	struct shot want[3];
+	int results[3] = { -1, -1, -1 };
+	char name[128], text[512];
+	size_t i;
+
+	begin("the setup of the refusals of router bgp");
+	setup("router bgp 65001");
+	setup("router bgp 65010 view V1");
+	setup("router bgp 65001 vrf BLUE");
+	bgp = instance(NULL);
+	view = instance("V1");
+	blue = instance("BLUE");
+	roster_due("after the setup", 3, bgp, view, blue);
+	end();
+
+	for (i = 0; i < array_size(lines); i++) {
+		snprintfrr(name, sizeof(name), "%s, refused", lines[i].line);
+		begin(name);
+		want[0] = shot_of(bgp);
+		want[1] = shot_of(view);
+		want[2] = shot_of(blue);
+		snprintfrr(text, sizeof(text), "%s" MISMATCH RUNNING "%s\n", lines[i].note,
+			   lines[i].running);
+		refused(command(lines[i].line), text, 1);
+		lookup_due(0, lines[i].as, lines[i].as_text, lines[i].asked, lines[i].name,
+			   lines[i].inst_type, lines[i].note);
+		shot_due("the default instance", bgp, &want[0]);
+		shot_due("the view", view, &want[1]);
+		shot_due("the instance of the VRF", blue, &want[2]);
+		roster_due("after it", 3, bgp, view, blue);
+		end();
+	}
+
+	/*
+	 * From inside an instance: the command is found in the node above,
+	 * and a refusal leaves the session there. The line behind it is
+	 * one of an instance and finds no command.
+	 */
+	begin("router bgp 65009 from inside the default instance, and a command behind it");
+	want[0] = shot_of(bgp);
+	SET_FLAG(want[0].flags, BGP_FLAG_VRF_MAY_LISTEN);
+	due("the result of the last line", run(inside, 3, results, true), CMD_ERR_NO_MATCH);
+	due("the result of the entry", results[0], CMD_SUCCESS);
+	due("the result of the refused entry", results[1], CMD_WARNING_CONFIG_FAILED);
+	due("the node of the session", node_after, CONFIG_NODE);
+	text_due("what the lines printed", answer, MISMATCH RUNNING "65001\n");
+	due("the number of calls of all stand-ins", ncalls, 3);
+	lookup_due(0, 65001, "65001", ASNOTATION_UNDEFINED, NULL, BGP_INSTANCE_TYPE_DEFAULT, "");
+	socket_due(1, bgp, vrf_lookup_by_id(VRF_DEFAULT));
+	lookup_due(2, 65009, "65009", ASNOTATION_UNDEFINED, NULL, BGP_INSTANCE_TYPE_DEFAULT, "");
+	due("the router ID of the default instance", bgp->router_id_static.s_addr, 0);
+	due("the router ID of the view", view->router_id_static.s_addr, 0);
+	due("the router ID of the instance of the VRF", blue->router_id_static.s_addr, 0);
+	shot_due("the default instance", bgp, &want[0]);
+	end();
+
+	wipe();
+}
+
+/*
+ * The same three instances: the forms that enter one that is there. What
+ * is given behind the number does not change it.
+ */
+static void entry_cases(void)
+{
+	static const char *const inside[] = { "router bgp 65001", "router bgp 65001 vrf BLUE",
+					      "bgp router-id 10.9.9.9" };
+	struct vrf *vrf = vrf_lookup_by_id(VRF_DEFAULT);
+	struct bgp *bgp, *view, *blue, *other;
+	struct shot want[3];
+	int results[3] = { -1, -1, -1 };
+	const struct life_call *call;
+	int ret;
+
+	begin("the setup of the entries of router bgp");
+	setup("router bgp 65001");
+	setup("router bgp 65010 view V1");
+	setup("router bgp 65001 vrf BLUE");
+	bgp = instance(NULL);
+	view = instance("V1");
+	blue = instance("BLUE");
+	roster_due("after the setup", 3, bgp, view, blue);
+	end();
+	want[0] = shot_of(bgp);
+	want[1] = shot_of(view);
+	want[2] = shot_of(blue);
+
+	begin("router bgp 65001 as-notation dot, the default instance is there");
+	outcome(command("router bgp 65001 as-notation dot"), CMD_SUCCESS, "", 2, BGP_NODE, bgp);
+	lookup_due(0, 65001, "65001", ASNOTATION_DOT, NULL, BGP_INSTANCE_TYPE_DEFAULT, "");
+	socket_due(1, bgp, vrf);
+	shot_due("the default instance", bgp, &want[0]);
+	end();
+
+	begin("router bgp 0.65001 vrf default, the default instance is there");
+	outcome(command("router bgp 0.65001 vrf default"), CMD_SUCCESS, "", 2, BGP_NODE, bgp);
+	lookup_due(0, 65001, "0.65001", ASNOTATION_UNDEFINED, NULL, BGP_INSTANCE_TYPE_DEFAULT, "");
+	socket_due(1, bgp, vrf);
+	shot_due("the default instance", bgp, &want[0]);
+	end();
+
+	begin("router bgp 65010 view V1 as-notation dot+, the view is there");
+	outcome(command("router bgp 65010 view V1 as-notation dot+"), CMD_SUCCESS, "", 1, BGP_NODE,
+		view);
+	lookup_due(0, 65010, "65010", ASNOTATION_DOTPLUS, "V1", BGP_INSTANCE_TYPE_VIEW, "");
+	shot_due("the view", view, &want[1]);
+	end();
+
+	/* by hand: the flag of a deletion in progress, which the entry of a VRF clears */
+	begin("router bgp 65001 vr BLUE, the instance of the VRF is there");
+	SET_FLAG(blue->flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	outcome(command("router bgp 65001 vr BLUE"), CMD_SUCCESS, "", 2, BGP_NODE, blue);
+	lookup_due(0, 65001, "65001", ASNOTATION_UNDEFINED, "BLUE", BGP_INSTANCE_TYPE_VRF, "");
+	call = call_due(1, CALL_EXPORT, blue, "");
+	if (call) {
+		due("the flag of a deletion in progress at the export",
+		    CHECK_FLAG(call->flags, BGP_FLAG_DELETE_IN_PROGRESS),
+		    BGP_FLAG_DELETE_IN_PROGRESS);
+		due("the number of instances at the export", call->instances, 3);
+	}
+	shot_due("the instance of the VRF", blue, &want[2]);
+	end();
+
+	begin("router bgp 65001 view default, a view with the name of the default VRF is made");
+	ret = command("router bgp 65001 view default");
+	other = bgp_lookup_by_name_filter("default", false);
+	outcome(ret, CMD_SUCCESS, "", 1, BGP_NODE, other);
+	lookup_due(0, 65001, "65001", ASNOTATION_UNDEFINED, "default", BGP_INSTANCE_TYPE_VIEW, "");
+	due("a view of that name being there", other != NULL, true);
+	due("the view being the default instance", other == bgp, false);
+	shot_due("the default instance", bgp, &want[0]);
+	if (other)
+		setup("no router bgp 65001 view default");
+	roster_due("after its removal", 3, bgp, view, blue);
+	end();
+
+	/*
+	 * From inside an instance into another one: the line behind it
+	 * works on the second.
+	 */
+	begin("router bgp 65001 vrf BLUE from inside the default instance, and a command behind it");
+	outcome(run(inside, 3, results, true), CMD_SUCCESS, "", 4, BGP_NODE, blue);
+	due("the result of the first entry", results[0], CMD_SUCCESS);
+	due("the result of the second entry", results[1], CMD_SUCCESS);
+	lookup_due(0, 65001, "65001", ASNOTATION_UNDEFINED, NULL, BGP_INSTANCE_TYPE_DEFAULT, "");
+	socket_due(1, bgp, vrf);
+	lookup_due(2, 65001, "65001", ASNOTATION_UNDEFINED, "BLUE", BGP_INSTANCE_TYPE_VRF, "");
+	call_due(3, CALL_EXPORT, blue, "");
+	due("the router ID of the instance of the VRF", blue->router_id_static.s_addr,
+	    htonl(0x0a090909));
+	due("the router ID of the default instance", bgp->router_id_static.s_addr, 0);
+	due("the router ID of the view", view->router_id_static.s_addr, 0);
+	end();
+
+	wipe();
+}
+
+/* Instances that are made, beside a default instance. */
+static void made_cases(void)
+{
+	static const struct {
+		const char *line;
+		as_t as;
+		const char *as_text;
+		enum asnotation_mode asked;
+		const char *name;
+		enum bgp_instance_type inst_type;
+		const char *note;
+		/* the notation the instance has, and whether it is a configured one */
+		enum asnotation_mode asnotation;
+		bool configured;
+	} lines[] = {
+		{ "router bgp 65010 view V1", 65010, "65010", ASNOTATION_UNDEFINED, "V1",
+		  BGP_INSTANCE_TYPE_VIEW, "", ASNOTATION_PLAIN, false },
+		{ "router bgp 65001 vrf BLUE", 65001, "65001", ASNOTATION_UNDEFINED, "BLUE",
+		  BGP_INSTANCE_TYPE_VRF, "", ASNOTATION_PLAIN, false },
+		{ "router bgp 1.5 view V3", 65541, "1.5", ASNOTATION_UNDEFINED, "V3",
+		  BGP_INSTANCE_TYPE_VIEW, "", ASNOTATION_DOT, false },
+		{ "router bgp 65541 view V4 as-notation dot+", 65541, "65541", ASNOTATION_DOTPLUS,
+		  "V4", BGP_INSTANCE_TYPE_VIEW, "", ASNOTATION_DOTPLUS, true },
+		{ "router bgp 65535 view V5", 65535, "65535", ASNOTATION_UNDEFINED, "V5",
+		  BGP_INSTANCE_TYPE_VIEW, RESERVED "65535\n", ASNOTATION_PLAIN, false },
+		{ "router bgp 4294967295 vrf V6 as-notation plain", 4294967295, "4294967295",
+		  ASNOTATION_PLAIN, "V6", BGP_INSTANCE_TYPE_VRF, RESERVED "4294967295\n",
+		  ASNOTATION_PLAIN, true },
+		{ "router bgp 65030abc view V7", 65030, "65030abc", ASNOTATION_UNDEFINED, "V7",
+		  BGP_INSTANCE_TYPE_VIEW, "", ASNOTATION_PLAIN, false },
+	};
+	struct bgp *bgp, *made;
+	struct bgp *all[1 + array_size(lines)];
+	struct shot want;
+	const struct life_call *call;
+	char name[128];
+	size_t i;
+	int ret;
+
+	begin("the setup of the instances that are made");
+	setup("router bgp 65001");
+	bgp = instance(NULL);
+	all[0] = bgp;
+	end();
+	want = shot_of(bgp);
+
+	for (i = 0; i < array_size(lines); i++) {
+		bool vrf = lines[i].inst_type == BGP_INSTANCE_TYPE_VRF;
+
+		snprintfrr(name, sizeof(name), "%s, no instance of that name", lines[i].line);
+		begin(name);
+		due("an instance of that name being there before",
+		    bgp_lookup_by_name_filter(lines[i].name, false) != NULL, false);
+		ret = command(lines[i].line);
+		made = bgp_lookup_by_name_filter(lines[i].name, false);
+		all[i + 1] = made;
+		due("the instance being there", made != NULL, true);
+		outcome(ret, CMD_SUCCESS, lines[i].note, vrf ? 2 : 1, BGP_NODE, made);
+		call = lookup_due(0, lines[i].as, lines[i].as_text, lines[i].asked, lines[i].name,
+				  lines[i].inst_type, lines[i].note);
+		if (call)
+			due("the number of instances at the lookup", call->instances, i + 1);
+		if (vrf) {
+			call = call_due(1, CALL_EXPORT, made, lines[i].note);
+			if (call) {
+				due("the number of instances at the export", call->instances,
+				    i + 2);
+				due("the flag of a deletion in progress at the export",
+				    CHECK_FLAG(call->flags, BGP_FLAG_DELETE_IN_PROGRESS), 0);
+			}
+		}
+		/* behind the instances that were there, in the order of their making */
+		roster_is("after it", i + 2, all);
+		if (made) {
+			due("the number", made->as, lines[i].as);
+			text_due("the number as it was given", made->as_pretty, lines[i].as_text);
+			text_due("the name", made->name ? made->name : "", lines[i].name);
+			due("the kind", made->inst_type, lines[i].inst_type);
+			due("the notation", made->asnotation, lines[i].asnotation);
+			due("the mark of a configured notation",
+			    !!CHECK_FLAG(made->config, BGP_CONFIG_ASNOTATION), lines[i].configured);
+			due("the mark of an instance that EVPN made",
+			    CHECK_FLAG(made->vrf_flags, BGP_VRF_AUTO), 0);
+			due("the flags of a hidden instance",
+			    CHECK_FLAG(made->flags, HIDDEN_FLAGS), 0);
+			due("the default of suppressed duplicates",
+			    CHECK_FLAG(made->flags, BGP_FLAG_SUPPRESS_DUPLICATES),
+			    BGP_FLAG_SUPPRESS_DUPLICATES);
+		}
+		shot_due("the default instance", bgp, &want);
+		end();
+	}
+
+	wipe();
+}
+
+/*
+ * An instance with the mark of one that EVPN made (by hand: EVPN makes
+ * such an instance for the L3VNI of a VRF that has none): the entry takes
+ * it over. The number as it was given replaces the one it had, also the
+ * same number in another spelling, a notation is taken only while none is
+ * configured, and the mark goes. Another number is taken without a look
+ * at the kind that was asked for.
+ */
+static void marked_cases(void)
+{
+	static const char *const peer[] = { "router bgp 65001 vrf GREEN",
+					    "neighbor 192.0.2.9 remote-as 65002" };
+	struct bgp *bgp, *green;
+	struct peer *neighbor;
+	struct shot want, want_default;
+	const struct life_call *call;
+
+	begin("the setup of an instance with the mark of one that EVPN made");
+	setup("router bgp 65001");
+	setup_lines(peer, 2);
+	bgp = instance(NULL);
+	green = instance("GREEN");
+	due("the number of peers", listcount(green->peer), 1);
+	neighbor = listgetdata(listhead(green->peer));
+	due("the local number of the peer", neighbor->local_as, 65001);
+	end();
+	want_default = shot_of(bgp);
+
+	begin("router bgp 65077 vrf GREEN as-notation dot, marked, another number");
+	SET_FLAG(green->vrf_flags, BGP_VRF_AUTO);
+	want = shot_of(green);
+	outcome(command("router bgp 65077 vrf GREEN as-notation dot"), CMD_SUCCESS, "", 2,
+		BGP_NODE, green);
+	lookup_due(0, 65077, "65077", ASNOTATION_DOT, "GREEN", BGP_INSTANCE_TYPE_VRF, "");
+	call = call_due(1, CALL_EXPORT, green, "");
+	if (call) {
+		due("the number at the export", call->as, 65077);
+		text_due("the number as it was given, at the export", call->as_pretty, "65001");
+		due("the mark at the export", CHECK_FLAG(call->vrf_flags, BGP_VRF_AUTO),
+		    BGP_VRF_AUTO);
+	}
+	want.as = 65077;
+	strlcpy(want.as_pretty, "65077", sizeof(want.as_pretty));
+	want.asnotation = ASNOTATION_DOT;
+	SET_FLAG(want.config, BGP_CONFIG_ASNOTATION);
+	UNSET_FLAG(want.vrf_flags, BGP_VRF_AUTO);
+	shot_due("the instance of the VRF", green, &want);
+	due("the local number of the peer", neighbor->local_as, 65077);
+	shot_due("the default instance", bgp, &want_default);
+	roster_due("after it", 2, bgp, green);
+	end();
+
+	begin("router bgp 0.65077 vrf GREEN as-notation plain, marked, the same number");
+	SET_FLAG(green->vrf_flags, BGP_VRF_AUTO);
+	outcome(command("router bgp 0.65077 vrf GREEN as-notation plain"), CMD_SUCCESS, "", 2,
+		BGP_NODE, green);
+	lookup_due(0, 65077, "0.65077", ASNOTATION_PLAIN, "GREEN", BGP_INSTANCE_TYPE_VRF, "");
+	call_due(1, CALL_EXPORT, green, "");
+	/* the spelling is taken, the notation is not: one is configured */
+	strlcpy(want.as_pretty, "0.65077", sizeof(want.as_pretty));
+	shot_due("the instance of the VRF", green, &want);
+	due("the local number of the peer", neighbor->local_as, 65077);
+	end();
+
+	begin("router bgp 65078 view GREEN, marked, another number and another kind");
+	SET_FLAG(green->vrf_flags, BGP_VRF_AUTO);
+	outcome(command("router bgp 65078 view GREEN"), CMD_SUCCESS, "", 1, BGP_NODE, green);
+	lookup_due(0, 65078, "65078", ASNOTATION_UNDEFINED, "GREEN", BGP_INSTANCE_TYPE_VIEW, "");
+	want.as = 65078;
+	strlcpy(want.as_pretty, "65078", sizeof(want.as_pretty));
+	shot_due("the instance of the VRF", green, &want);
+	due("the local number of the peer", neighbor->local_as, 65078);
+	end();
+
+	begin("router bgp 65078 view GREEN, marked, the same number and another kind");
+	SET_FLAG(green->vrf_flags, BGP_VRF_AUTO);
+	want = shot_of(green);
+	refused(command("router bgp 65078 view GREEN"), MISMATCH RUNNING "unknown\n", 1);
+	lookup_due(0, 65078, "65078", ASNOTATION_UNDEFINED, "GREEN", BGP_INSTANCE_TYPE_VIEW, "");
+	shot_due("the instance of the VRF", green, &want);
+	shot_due("the default instance", bgp, &want_default);
+	roster_due("after it", 2, bgp, green);
+	end();
+
+	wipe();
+}
+
+/*
+ * One removal: the n instances of the process before it, in the order of
+ * the list, the line, what it prints and which of the instances it ends
+ * (NULL: none, the line is refused). The others stay.
+ */
+static void removal(const char *line, const char *text, struct bgp *ends, int n, ...)
+{
+	const struct life_call *call;
+	struct bgp *before[ROSTER_MAX], *left[ROSTER_MAX];
+	va_list ap;
+	int i, k = 0;
+
+	assert(n <= ROSTER_MAX);
+	va_start(ap, n);
+	for (i = 0; i < n; i++) {
+		before[i] = va_arg(ap, struct bgp *);
+		if (before[i] != ends)
+			left[k++] = before[i];
+	}
+	va_end(ap);
+	roster_is("before it", n, before);
+	if (ends) {
+		outcome(command(line), CMD_SUCCESS, text, 1, CONFIG_NODE, NULL);
+		call = call_due(0, CALL_DELETE, ends, "");
+		if (call)
+			due("the number of instances at the deletion", call->instances, n);
+	} else {
+		refused(command(line), text, 0);
+	}
+	roster_is("after it", k, left);
+}
+
+/*
+ * The removal looks at the number and the name alone: the kind and the
+ * notation it is given are not looked at, a keyword that is not written
+ * out leaves it without a name, and a reserved number gets no note.
+ */
+static void removal_cases(void)
+{
+	static const char *const inside[] = { "router bgp 65010 view V1",
+					      "no router bgp 65010 view V1",
+					      "bgp router-id 10.9.9.9" };
+	static const char *const refused_inside[] = { "router bgp 65001", "no router bgp 65009",
+						      "bgp router-id 10.9.9.9" };
+	struct bgp *bgp, *blue, *view, *other;
+	int results[3] = { -1, -1, -1 };
+
+	setup("router bgp 65001");
+	setup("router bgp 65001 vrf BLUE");
+	setup("router bgp 65010 view V1");
+	setup("router bgp 65001 view default");
+	bgp = instance(NULL);
+	blue = instance("BLUE");
+	view = instance("V1");
+	other = instance("default");
+
+	begin("no router bgp 65009, no instance with that number");
+	removal("no router bgp 65009", CANT_FIND, NULL, 4, bgp, blue, view, other);
+	end();
+	begin("no router bgp 65001 vrf NONE, no instance of that name");
+	removal("no router bgp 65001 vrf NONE", CANT_FIND, NULL, 4, bgp, blue, view, other);
+	end();
+	begin("no router bgp 65011 view V1, the view has another number");
+	removal("no router bgp 65011 view V1", CANT_FIND, NULL, 4, bgp, blue, view, other);
+	end();
+	begin("no router bgp 65535, a reserved number");
+	removal("no router bgp 65535", CANT_FIND, NULL, 4, bgp, blue, view, other);
+	end();
+	begin("no router bgp 65010 vi V1, the keyword not written out");
+	removal("no router bgp 65010 vi V1", CANT_FIND, NULL, 4, bgp, blue, view, other);
+	end();
+
+	/* by hand: an L3VNI, of each kind of instance */
+	begin("no router bgp 65010 view V1, an L3VNI by hand");
+	view->l3vni = 4711;
+	removal("no router bgp 65010 view V1", L3VNI, NULL, 4, bgp, blue, view, other);
+	view->l3vni = 0;
+	end();
+	begin("no router bgp 65001 vrf BLUE, an L3VNI by hand");
+	blue->l3vni = 4711;
+	removal("no router bgp 65001 vrf BLUE", L3VNI, NULL, 4, bgp, blue, view, other);
+	blue->l3vni = 0;
+	end();
+	/* the instance of the VRF carries the mark by hand: it is not reached */
+	begin("no router bgp 65001, an L3VNI by hand, the instance of the VRF marked");
+	bgp->l3vni = 4711;
+	SET_FLAG(blue->vrf_flags, BGP_VRF_AUTO);
+	removal("no router bgp 65001", L3VNI, NULL, 4, bgp, blue, view, other);
+	UNSET_FLAG(blue->vrf_flags, BGP_VRF_AUTO);
+	bgp->l3vni = 0;
+	end();
+
+	begin("no router bgp 65001 view default, the view with the name of the default VRF");
+	removal("no router bgp 65001 view default", "", other, 4, bgp, blue, view, other);
+	end();
+	begin("no router bgp 65010 vrf V1 as-notation dot, the view under the other keyword");
+	removal("no router bgp 65010 vrf V1 as-notation dot", "", view, 3, bgp, blue, view);
+	end();
+	begin("no router bgp 65001 view BLUE, the instance of the VRF under the other keyword");
+	removal("no router bgp 65001 view BLUE", "", blue, 2, bgp, blue);
+	end();
+
+	/* the keyword not written out: no name, so the default instance ends */
+	begin("no router bgp 65001 vr BLUE, the keyword not written out");
+	setup("router bgp 65001 vrf BLUE");
+	blue = instance("BLUE");
+	removal("no router bgp 65001 vr BLUE", "", bgp, 2, bgp, blue);
+	end();
+
+	begin("no router bgp 65001 vrf default, the instance of a VRF stays");
+	setup("router bgp 65001");
+	bgp = instance(NULL);
+	removal("no router bgp 65001 vrf default", "", bgp, 2, blue, bgp);
+	end();
+
+	/*
+	 * From inside the instance that ends, and from inside another one
+	 * with a refusal: the command is found in the node above and the
+	 * session stays there. The line behind it finds no command.
+	 */
+	begin("no router bgp 65010 view V1 from inside that view, and a command behind it");
+	setup("router bgp 65010 view V1");
+	view = instance("V1");
+	due("the result of the last line", run(inside, 3, results, true), CMD_ERR_NO_MATCH);
+	due("the result of the entry", results[0], CMD_SUCCESS);
+	due("the result of the removal", results[1], CMD_SUCCESS);
+	due("the node of the session", node_after, CONFIG_NODE);
+	text_due("what the lines printed", answer, "");
+	due("the number of calls of all stand-ins", ncalls, 2);
+	lookup_due(0, 65010, "65010", ASNOTATION_UNDEFINED, "V1", BGP_INSTANCE_TYPE_VIEW, "");
+	call_due(1, CALL_DELETE, view, "");
+	roster_due("after it", 1, blue);
+	end();
+
+	begin("no router bgp 65009 from inside the default instance, and a command behind it");
+	setup("router bgp 65001");
+	bgp = instance(NULL);
+	due("the result of the last line", run(refused_inside, 3, results, true), CMD_ERR_NO_MATCH);
+	due("the result of the entry", results[0], CMD_SUCCESS);
+	due("the result of the removal", results[1], CMD_WARNING_CONFIG_FAILED);
+	due("the node of the session", node_after, CONFIG_NODE);
+	text_due("what the lines printed", answer, CANT_FIND);
+	due("the number of calls of all stand-ins", ncalls, 2);
+	lookup_due(0, 65001, "65001", ASNOTATION_UNDEFINED, NULL, BGP_INSTANCE_TYPE_DEFAULT, "");
+	socket_due(1, bgp, vrf_lookup_by_id(VRF_DEFAULT));
+	due("the router ID of the default instance", bgp->router_id_static.s_addr, 0);
+	roster_due("after it", 2, blue, bgp);
+	end();
+
+	wipe();
+}
+
+/*
+ * The removal of a default instance walks the instances of VRFs in the
+ * order of the list. Each fact of a VRF that holds the default instance,
+ * set by hand, one at a time.
+ */
+static void dependent_cases(void)
+{
+	static const struct {
+		const char *what;
+		afi_t afi;
+		safi_t safi;
+		uint64_t flag;
+		/* only while the default instance is the EVPN instance */
+		bool evpn;
+	} facts[] = {
+		{ "imports IPv4 from the VPN table", AFI_IP, SAFI_UNICAST,
+		  BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT, false },
+		{ "imports IPv6 from the VPN table", AFI_IP6, SAFI_UNICAST,
+		  BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT, false },
+		{ "exports IPv4 to the VPN table", AFI_IP, SAFI_UNICAST,
+		  BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT, false },
+		{ "exports IPv6 to the VPN table", AFI_IP6, SAFI_UNICAST,
+		  BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT, false },
+		{ "exports IPv4 to a VRF", AFI_IP, SAFI_UNICAST, BGP_CONFIG_VRF_TO_VRF_EXPORT,
+		  false },
+		{ "exports IPv6 to a VRF", AFI_IP6, SAFI_UNICAST, BGP_CONFIG_VRF_TO_VRF_EXPORT,
+		  false },
+		{ "advertises IPv4 unicast in EVPN", AFI_L2VPN, SAFI_EVPN,
+		  BGP_L2VPN_EVPN_ADV_IPV4_UNICAST, true },
+		{ "advertises IPv4 unicast in EVPN with a gateway", AFI_L2VPN, SAFI_EVPN,
+		  BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP, true },
+		{ "advertises IPv6 unicast in EVPN", AFI_L2VPN, SAFI_EVPN,
+		  BGP_L2VPN_EVPN_ADV_IPV6_UNICAST, true },
+		{ "advertises IPv6 unicast in EVPN with a gateway", AFI_L2VPN, SAFI_EVPN,
+		  BGP_L2VPN_EVPN_ADV_IPV6_UNICAST_GW_IP, true },
+	};
+	struct bgp *bgp, *view, *blue;
+	struct shot want[2];
+	char name[160];
+	size_t i;
+
+	setup("router bgp 65001");
+	setup("router bgp 65010 view V1");
+	setup("router bgp 65001 vrf BLUE");
+	bgp = instance(NULL);
+	view = instance("V1");
+	blue = instance("BLUE");
+
+	begin("the setup of the VRF that holds the default instance");
+	due("the default instance being the EVPN instance", bm->bgp_evpn == bgp, true);
+	end();
+
+	for (i = 0; i < array_size(facts); i++) {
+		snprintfrr(name, sizeof(name), "no router bgp 65001, the VRF %s", facts[i].what);
+		begin(name);
+		SET_FLAG(blue->af_flags[facts[i].afi][facts[i].safi], facts[i].flag);
+		want[0] = shot_of(bgp);
+		want[1] = shot_of(blue);
+		removal("no router bgp 65001", DEPENDENT, NULL, 3, bgp, view, blue);
+		shot_due("the default instance", bgp, &want[0]);
+		shot_due("the instance of the VRF", blue, &want[1]);
+		due("the fact of the VRF",
+		    CHECK_FLAG(blue->af_flags[facts[i].afi][facts[i].safi], facts[i].flag),
+		    facts[i].flag);
+		UNSET_FLAG(blue->af_flags[facts[i].afi][facts[i].safi], facts[i].flag);
+		end();
+	}
+
+	begin("no router bgp 65001, the VRF has an L3VNI");
+	blue->l3vni = 4711;
+	want[0] = shot_of(bgp);
+	removal("no router bgp 65001 vrf default", DEPENDENT, NULL, 3, bgp, view, blue);
+	shot_due("the default instance", bgp, &want[0]);
+	blue->l3vni = 0;
+	end();
+
+	/*
+	 * What does not hold the default instance: a view with all of it,
+	 * a VRF that imports from another VRF, and a VRF that advertises in
+	 * EVPN while the default instance is not the EVPN instance (by
+	 * hand: the process has none).
+	 */
+	begin("no router bgp 65001, a view with every fact and a VRF without one that holds");
+	view->l3vni = 4711;
+	SET_FLAG(view->af_flags[AFI_IP][SAFI_UNICAST], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT |
+							       BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT |
+							       BGP_CONFIG_VRF_TO_VRF_EXPORT);
+	SET_FLAG(blue->af_flags[AFI_IP][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_IMPORT);
+	SET_FLAG(blue->af_flags[AFI_IP6][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_IMPORT);
+	SET_FLAG(blue->af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST);
+	bgp_set_evpn(NULL);
+	want[1] = shot_of(blue);
+	removal("no router bgp 65001", "", bgp, 3, bgp, view, blue);
+	shot_due("the instance of the VRF", blue, &want[1]);
+	due("the fact of the VRF",
+	    CHECK_FLAG(blue->af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST),
+	    BGP_L2VPN_EVPN_ADV_IPV4_UNICAST);
+	view->l3vni = 0;
+	UNSET_FLAG(view->af_flags[AFI_IP][SAFI_UNICAST], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT |
+								 BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT |
+								 BGP_CONFIG_VRF_TO_VRF_EXPORT);
+	UNSET_FLAG(blue->af_flags[AFI_IP][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_IMPORT);
+	UNSET_FLAG(blue->af_flags[AFI_IP6][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_IMPORT);
+	UNSET_FLAG(blue->af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST);
+	end();
+
+	wipe();
+}
+
+/*
+ * The walk ends an instance with the mark of one that EVPN made (by hand)
+ * when it meets it, whatever that instance holds, and stops at the first
+ * instance that holds the default one: what stood behind it is not
+ * visited.
+ */
+static void walk_cases(void)
+{
+	struct bgp *bgp, *first, *holder, *second, *plain;
+	const struct life_call *call;
+	struct shot want[4];
+
+	setup("router bgp 65001");
+	setup("router bgp 65001 vrf A1");
+	setup("router bgp 65001 vrf HOLDER");
+	setup("router bgp 65001 vrf A2");
+	setup("router bgp 65001 vrf PLAIN");
+	bgp = instance(NULL);
+	first = instance("A1");
+	holder = instance("HOLDER");
+	second = instance("A2");
+	plain = instance("PLAIN");
+	SET_FLAG(first->vrf_flags, BGP_VRF_AUTO);
+	SET_FLAG(second->vrf_flags, BGP_VRF_AUTO);
+	/* a marked instance is ended before any of this is looked at */
+	SET_FLAG(first->af_flags[AFI_IP6][SAFI_UNICAST], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT);
+	SET_FLAG(holder->af_flags[AFI_IP][SAFI_UNICAST], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT);
+
+	begin("no router bgp 65001, a marked VRF, a VRF that holds, a marked VRF, a plain VRF");
+	want[0] = shot_of(bgp);
+	want[1] = shot_of(holder);
+	want[2] = shot_of(second);
+	want[3] = shot_of(plain);
+	roster_due("before it", 5, bgp, first, holder, second, plain);
+	refused(command("no router bgp 65001"), DEPENDENT, 1);
+	call = call_due(0, CALL_DELETE, first, "");
+	if (call) {
+		due("the number of instances at the deletion", call->instances, 5);
+		text_due("the name of the instance at the deletion", call->name, "A1");
+		due("its mark at the deletion", CHECK_FLAG(call->vrf_flags, BGP_VRF_AUTO),
+		    BGP_VRF_AUTO);
+	}
+	roster_due("after it", 4, bgp, holder, second, plain);
+	shot_due("the default instance", bgp, &want[0]);
+	shot_due("the VRF that holds", holder, &want[1]);
+	shot_due("the marked VRF behind it", second, &want[2]);
+	shot_due("the plain VRF", plain, &want[3]);
+	end();
+
+	begin("no router bgp 65001 again, a VRF that holds, a marked VRF, a plain VRF");
+	refused(command("no router bgp 65001"), DEPENDENT, 0);
+	roster_due("after it", 4, bgp, holder, second, plain);
+	shot_due("the default instance", bgp, &want[0]);
+	shot_due("the VRF that holds", holder, &want[1]);
+	shot_due("the marked VRF behind it", second, &want[2]);
+	shot_due("the plain VRF", plain, &want[3]);
+	end();
+
+	begin("no router bgp 65001, a VRF that holds no longer, a marked VRF, a plain VRF");
+	UNSET_FLAG(holder->af_flags[AFI_IP][SAFI_UNICAST], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT);
+	want[1] = shot_of(holder);
+	outcome(command("no router bgp 65001"), CMD_SUCCESS, "", 2, CONFIG_NODE, NULL);
+	call = call_due(0, CALL_DELETE, second, "");
+	if (call)
+		due("the number of instances at the first deletion", call->instances, 4);
+	call = call_due(1, CALL_DELETE, bgp, "");
+	if (call)
+		due("the number of instances at the second deletion", call->instances, 3);
+	roster_due("after it", 2, holder, plain);
+	shot_due("the VRF that held", holder, &want[1]);
+	shot_due("the plain VRF", plain, &want[3]);
+	end();
+
+	wipe();
+}
+
+/* By hand: a node in the IPv4 VPN table of bgp, which holds no route. */
+static void vpn_node(struct bgp *bgp)
+{
+	struct prefix_rd prd = { .family = AF_UNSPEC, .prefixlen = 64 };
+	struct prefix p;
+	struct bgp_dest *dest;
+
+	prd.val[1] = 2;
+	prd.val[7] = 1;
+	assert(str2prefix("10.9.9.0/24", &p));
+	dest = bgp_afi_node_get(bgp->rib[AFI_IP][SAFI_MPLS_VPN], AFI_IP, SAFI_MPLS_VPN, &p, &prd);
+	bgp_dest_unlock_node(dest);
+}
+
+/*
+ * The hidden default instance and its three ways in. It comes about in
+ * two ways: a VRF that imports from another VRF while there is no default
+ * instance makes one without a number, and the deletion of a default
+ * instance whose VPN table holds a node (by hand) leaves it in the list.
+ * The cases of this function are the last of the program, and what they
+ * leave is ended as the end of the process does it.
+ */
+static void hidden_cases(void)
+{
+	static const char *const import[] = { "router bgp 65001 vrf BLUE",
+					      "address-family ipv4 unicast", "import vrf GREEN" };
+	struct vrf *vrf = vrf_lookup_by_id(VRF_DEFAULT);
+	struct bgp *bgp, *blue;
+	const struct life_call *call;
+
+	begin("the setup of a default instance without a number");
+	setup_lines(import, 3);
+	blue = instance("BLUE");
+	bgp = instance(NULL);
+	due("the number of the default instance", bgp->as, BGP_AS_ZERO);
+	due("its flag of a hidden instance", CHECK_FLAG(bgp->flags, HIDDEN_FLAGS),
+	    BGP_FLAG_INSTANCE_HIDDEN);
+	roster_due("after the setup", 2, blue, bgp);
+	end();
+
+	begin("router bgp, a hidden default instance and the instance of a VRF");
+	refused(command("router bgp"), SPECIFY, 0);
+	due("the flags of the hidden instance", CHECK_FLAG(bgp->flags, HIDDEN_FLAGS),
+	    BGP_FLAG_INSTANCE_HIDDEN);
+	end();
+
+	/* the lookup itself takes the instance back: the flags are clear at the socket */
+	begin("router bgp 65001, a hidden default instance without a number");
+	outcome(command("router bgp 65001"), CMD_SUCCESS, "", 2, BGP_NODE, bgp);
+	lookup_due(0, 65001, "65001", ASNOTATION_UNDEFINED, NULL, BGP_INSTANCE_TYPE_DEFAULT, "");
+	call = socket_due(1, bgp, vrf);
+	if (call) {
+		due("the flags of a hidden instance at the socket",
+		    CHECK_FLAG(call->flags, HIDDEN_FLAGS), 0);
+		due("the number at the socket", call->as, 65001);
+	}
+	due("the number", bgp->as, 65001);
+	text_due("the number as it was given", bgp->as_pretty, "65001");
+	due("the flags of a hidden instance", CHECK_FLAG(bgp->flags, HIDDEN_FLAGS), 0);
+	roster_due("after it", 2, blue, bgp);
+	end();
+
+	begin("no router bgp 65001, a node in the VPN table by hand");
+	setup("no router bgp 65001 vrf BLUE");
+	vpn_node(bgp);
+	outcome(command("no router bgp 65001"), CMD_SUCCESS, "", 1, CONFIG_NODE, NULL);
+	call = call_due(0, CALL_DELETE, bgp, "");
+	if (call)
+		due("the flags of a hidden instance at the deletion",
+		    CHECK_FLAG(call->flags, HIDDEN_FLAGS), 0);
+	/* the instance stays in the list */
+	roster_due("after it", 1, bgp);
+	if (!listnode_lookup(bm->bgp, bgp)) {
+		end();
+		return;
+	}
+	due("the flags of a hidden instance", CHECK_FLAG(bgp->flags, HIDDEN_FLAGS), HIDDEN_FLAGS);
+	due("the EVPN instance of the process being there", bm->bgp_evpn != NULL, false);
+	end();
+
+	begin("router bgp, the hidden default instance alone");
+	outcome(command("router bgp"), CMD_SUCCESS, "", 0, BGP_NODE, bgp);
+	due("the flags of a hidden instance", CHECK_FLAG(bgp->flags, HIDDEN_FLAGS), HIDDEN_FLAGS);
+	roster_due("after it", 1, bgp);
+	end();
+
+	/* the flags are still set at the socket and at the export, and clear afterwards */
+	begin("router bgp 65001, the hidden default instance has that number");
+	outcome(command("router bgp 65001"), CMD_SUCCESS, "", 3, BGP_NODE, bgp);
+	lookup_due(0, 65001, "65001", ASNOTATION_UNDEFINED, NULL, BGP_INSTANCE_TYPE_DEFAULT, "");
+	call = socket_due(1, bgp, vrf);
+	if (call)
+		due("the flags of a hidden instance at the socket",
+		    CHECK_FLAG(call->flags, HIDDEN_FLAGS), HIDDEN_FLAGS);
+	call = call_due(2, CALL_EXPORT, bgp, "");
+	if (call)
+		due("the flags of a hidden instance at the export",
+		    CHECK_FLAG(call->flags, HIDDEN_FLAGS), HIDDEN_FLAGS);
+	due("the flags of a hidden instance", CHECK_FLAG(bgp->flags, HIDDEN_FLAGS), 0);
+	due("the number", bgp->as, 65001);
+	due("the EVPN instance of the process being another", bm->bgp_evpn != bgp, false);
+	roster_due("after it", 1, bgp);
+	end();
+
+	begin("no router bgp, the default instance alone, a node in the VPN table by hand");
+	vpn_node(bgp);
+	outcome(command("no router bgp"), CMD_SUCCESS, "", 1, CONFIG_NODE, NULL);
+	call_due(0, CALL_DELETE, bgp, "");
+	roster_due("after it", 1, bgp);
+	if (!listnode_lookup(bm->bgp, bgp)) {
+		end();
+		return;
+	}
+	due("the flags of a hidden instance", CHECK_FLAG(bgp->flags, HIDDEN_FLAGS), HIDDEN_FLAGS);
+	end();
+
+	begin("router bgp 65002, the hidden default instance has another number");
+	outcome(command("router bgp 65002"), CMD_SUCCESS, "", 2, BGP_NODE, bgp);
+	lookup_due(0, 65002, "65002", ASNOTATION_UNDEFINED, NULL, BGP_INSTANCE_TYPE_DEFAULT, "");
+	call = socket_due(1, bgp, vrf);
+	if (call) {
+		due("the flags of a hidden instance at the socket",
+		    CHECK_FLAG(call->flags, HIDDEN_FLAGS), 0);
+		due("the number at the socket", call->as, 65002);
+	}
+	due("the flags of a hidden instance", CHECK_FLAG(bgp->flags, HIDDEN_FLAGS), 0);
+	due("the number", bgp->as, 65002);
+	text_due("the number as it was given", bgp->as_pretty, "65002");
+	roster_due("after it", 1, bgp);
+	end();
+
+	wipe();
+}
+
+int main(void)
+{
+	cli_process_startup();
+	/* the defaults of the release, as the start of a daemon applies them */
+	frr_defaults_apply();
+
+	no_instance_cases();
+	default_made_cases();
+	sole_cases();
+	entry_refused_cases();
+	entry_cases();
+	made_cases();
+	marked_cases();
+	removal_cases();
+	dependent_cases();
+	walk_cases();
+	hidden_cases();
+
+	cli_process_shutdown();
+	return failed;
+}

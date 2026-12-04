@@ -195,5 +195,6 @@ extern void instance_cli_cases_soft_clear(struct bgp *bgp, struct bgp *red);
 extern void instance_cli_cases_graceful(struct bgp *bgp, struct bgp *red);
 extern void instance_cli_cases_timers(struct bgp *bgp, struct bgp *red);
 extern void instance_cli_cases_process(struct bgp *bgp, struct bgp *red);
+extern void instance_cli_cases_lifecycle(struct bgp *bgp, struct bgp *red);
 
 #endif /* _FRR_TEST_BGP_INSTANCE_CLI_H */
