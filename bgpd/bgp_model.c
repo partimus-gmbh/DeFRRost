@@ -24,6 +24,7 @@
 #include "bgpd/bgp_global_cfg.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_conditional_adv.h"
+#include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_io.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_vty.h"
@@ -838,6 +839,175 @@ static void bgp_model_coalesce_time_apply(struct bgp *bgp, const struct lyd_node
 		bgp_instance_coalesce_time_set(bgp, want);
 }
 
+/* A number leaf of a tree, dflt when the tree does not write it. */
+static uint32_t number(const struct lyd_node *inst, const char *path, uint32_t dflt)
+{
+	if (!yang_dnode_exists(inst, path))
+		return dflt;
+	return strtoul(yang_dnode_get_string(inst, "%s", path), NULL, 10);
+}
+
+/* An on/off leaf of a tree, dflt when the tree does not write it. */
+static bool onoff(const struct lyd_node *inst, const char *path, bool dflt)
+{
+	if (!yang_dnode_exists(inst, path))
+		return dflt;
+	return yang_dnode_get_bool(inst, "%s", path);
+}
+
+/*
+ * The session timers a neighbor of the instance starts with. Not written:
+ * the ones of the profile. bgpd holds a keepalive of at most a third of the
+ * holdtime, so that is what the tree is compared with.
+ */
+static void bgp_model_timers_apply(struct bgp *bgp, const struct lyd_node *inst)
+{
+	uint32_t keepalive = number(inst, "neighbor-defaults/timers/keepalive", DFLT_BGP_KEEPALIVE);
+	uint32_t holdtime = number(inst, "neighbor-defaults/timers/holdtime", DFLT_BGP_HOLDTIME);
+	uint32_t connect_retry = number(inst, "neighbor-defaults/timers/connect-retry",
+					DFLT_BGP_CONNECT_RETRY);
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+
+	if (MIN(keepalive, holdtime / 3) == bgp->default_keepalive &&
+	    holdtime == bgp->default_holdtime && connect_retry == bgp->default_connect_retry)
+		return;
+	applied("neighbor-defaults/timers",
+		bgp_instance_timers_set(bgp, keepalive, holdtime, connect_retry, &out), &out);
+}
+
+/* The update delay of the instance and its wait for the peers. */
+static void bgp_model_update_delay_apply(struct bgp *bgp, const struct lyd_node *inst)
+{
+	uint32_t delay = number(inst, "update-delay/maximum-delay", BGP_UPDATE_DELAY_DEFAULT);
+	uint32_t wait = delay ? number(inst, "update-delay/establish-wait", delay) : 0;
+
+	if (delay == bgp->v_update_delay && wait == bgp->v_establish_wait)
+		return;
+	if (delay)
+		bgp_instance_update_delay_set(bgp, delay, wait);
+	else
+		bgp_instance_update_delay_unset(bgp);
+}
+
+/* Max-med: the administrative one and the one after startup. */
+static void bgp_model_max_med_apply(struct bgp *bgp, const struct lyd_node *inst)
+{
+	bool admin = onoff(inst, "max-med/administrative", false);
+	uint32_t admin_med = BGP_MAXMED_VALUE_DEFAULT;
+	uint32_t period = number(inst, "max-med/on-startup-period",
+				 BGP_MAXMED_ONSTARTUP_UNCONFIGURED);
+	uint32_t startup_med = BGP_MAXMED_VALUE_DEFAULT;
+
+	if (admin)
+		admin_med = number(inst, "max-med/administrative-med", BGP_MAXMED_VALUE_DEFAULT);
+	if (period)
+		startup_med = number(inst, "max-med/on-startup-med", BGP_MAXMED_VALUE_DEFAULT);
+	if (admin != !!bgp->v_maxmed_admin || admin_med != bgp->maxmed_admin_value) {
+		if (admin)
+			bgp_instance_maxmed_admin_set(bgp, admin_med);
+		else
+			bgp_instance_maxmed_admin_unset(bgp);
+	}
+	if (period != bgp->v_maxmed_onstartup || startup_med != bgp->maxmed_onstartup_value) {
+		if (period)
+			bgp_instance_maxmed_onstartup_set(bgp, period, startup_med);
+		else
+			bgp_instance_maxmed_onstartup_unset(bgp);
+	}
+}
+
+/* The TCP keepalive of the sessions: the model takes all three or none. */
+static void bgp_model_tcp_keepalive_apply(struct bgp *bgp, const struct lyd_node *inst)
+{
+	uint32_t idle = number(inst, "tcp-keepalive/idle", 0);
+	uint32_t interval = number(inst, "tcp-keepalive/interval", 0);
+	uint32_t probes = number(inst, "tcp-keepalive/probes", 0);
+
+	if (idle == bgp->tcp_keepalive_idle && interval == bgp->tcp_keepalive_intvl &&
+	    probes == bgp->tcp_keepalive_probes)
+		return;
+	if (idle)
+		bgp_tcp_keepalive_set(bgp, idle, interval, probes);
+	else
+		bgp_tcp_keepalive_unset(bgp);
+}
+
+/* Routes are advertised only once zebra installed them, and how long after. */
+static void bgp_model_fib_install_apply(struct bgp *bgp, const struct lyd_node *inst)
+{
+	bool want = onoff(inst, "advertise-after-fib-install", false);
+	bool has = CHECK_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
+	uint32_t delay = BGP_DEFAULT_SUPPRESS_FIB_ADV_DELAY;
+
+	if (want)
+		delay = number(inst, "advertise-after-fib-install-delay",
+			       BGP_DEFAULT_SUPPRESS_FIB_ADV_DELAY);
+	if (want == has && (!want || delay == bgp->suppress_fib_adv_delay))
+		return;
+	bgp_suppress_fib_pending_set(bgp, want, delay);
+}
+
+/*
+ * The shutdown of the instance. The message and whether the peers are told
+ * count when the sessions go down: later they change what the instance
+ * holds and nothing on the wire.
+ */
+static void bgp_model_shutdown_apply(struct bgp *bgp, const struct lyd_node *inst)
+{
+	bool want = yang_dnode_exists(inst, "admin-state") &&
+		    !strcmp(yang_dnode_get_string(inst, "admin-state"), "disable");
+	bool notify = onoff(inst, "shutdown-sends-notification", true);
+	bool has = CHECK_FLAG(bgp->flags, BGP_FLAG_SHUTDOWN);
+	const char *message = NULL;
+
+	if (!want) {
+		if (has)
+			bgp_shutdown_disable(bgp);
+		return;
+	}
+	if (!has) {
+		if (yang_dnode_exists(inst, "shutdown-message"))
+			message = yang_dnode_get_string(inst, "shutdown-message");
+		bgp_shutdown_enable(bgp, message, notify);
+	} else if (notify) {
+		UNSET_FLAG(bgp->flags, BGP_FLAG_SHUTDOWN_NO_NOTIFY);
+	} else {
+		SET_FLAG(bgp->flags, BGP_FLAG_SHUTDOWN_NO_NOTIFY);
+	}
+}
+
+/*
+ * The mode of graceful restart of the instance. Not written: helper. Each
+ * mode is reached from each other one in one step.
+ */
+static void bgp_model_gr_mode_apply(struct bgp *bgp, const struct lyd_node *inst)
+{
+	enum global_mode has = bgp_global_gr_mode_get(bgp);
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	enum global_mode want = GLOBAL_HELPER;
+	enum bgp_cfg_result ret;
+	const char *mode;
+
+	if (yang_dnode_exists(inst, "graceful-restart/mode")) {
+		mode = yang_dnode_get_string(inst, "graceful-restart/mode");
+		if (!strcmp(mode, "restarter"))
+			want = GLOBAL_GR;
+		else if (!strcmp(mode, "disable"))
+			want = GLOBAL_DISABLE;
+	}
+	if (want == has)
+		return;
+	if (want == GLOBAL_GR)
+		ret = bgp_instance_gr_restarter_set(bgp, &out);
+	else if (want == GLOBAL_DISABLE)
+		ret = bgp_instance_gr_disabled_set(bgp, &out);
+	else if (has == GLOBAL_GR)
+		ret = bgp_instance_gr_restarter_unset(bgp, &out);
+	else
+		ret = bgp_instance_gr_disabled_unset(bgp, &out);
+	applied("graceful-restart/mode", ret, &out);
+}
+
 /*
  * What bgpd refuses of a candidate. Runs before any backend applies:
  * - The AS of the base instance does not change while the instance is
@@ -914,6 +1084,13 @@ static void bgp_model_base_apply(const struct lyd_node *old, const struct lyd_no
 		bgp_model_cluster_id_apply(bgp, new);
 		bgp_model_confederation_apply(bgp, new);
 		bgp_model_coalesce_time_apply(bgp, new);
+		bgp_model_timers_apply(bgp, new);
+		bgp_model_update_delay_apply(bgp, new);
+		bgp_model_max_med_apply(bgp, new);
+		bgp_model_tcp_keepalive_apply(bgp, new);
+		bgp_model_fib_install_apply(bgp, new);
+		bgp_model_gr_mode_apply(bgp, new);
+		bgp_model_shutdown_apply(bgp, new);
 	}
 	/*
 	 * The validation of the candidate refuses what the setters refuse. A

@@ -307,6 +307,14 @@ CHOICES = [
         ],
     ),
     (
+        "graceful-restart/mode",
+        [
+            ("restarter", "bgp graceful-restart"),
+            ("disable", "bgp graceful-restart-disable"),
+            ("restarter", "bgp graceful-restart"),
+        ],
+    ),
+    (
         "best-path/link-bandwidth",
         [
             ("ignore", "bgp bestpath bandwidth ignore"),
@@ -407,6 +415,88 @@ def test_the_members_of_the_confederation(tgen):
     edit_ok(r1, "merge", BGP, {MODULE: nested("confederation/member-as", [65103])})
     assert shown() == [start + " 65102 65103"]
     edit_ok(r1, "delete", BGP + "/confederation")
+    assert shown() == []
+
+
+# Settings of the instance that several leaves make together: the JSON below
+# the instance, and the classic line bgpd shows for it.
+TOGETHER = [
+    (
+        {"neighbor-defaults": {"timers": {"keepalive": 10, "holdtime": 30}}},
+        "timers bgp 10 30",
+    ),
+    # bgpd holds a keepalive of at most a third of the holdtime
+    (
+        {"neighbor-defaults": {"timers": {"keepalive": 60, "holdtime": 90}}},
+        "timers bgp 30 90",
+    ),
+    ({"update-delay": {"maximum-delay": 50}}, "update-delay 50"),
+    (
+        {"update-delay": {"maximum-delay": 50, "establish-wait": 20}},
+        "update-delay 50 20",
+    ),
+    ({"max-med": {"administrative": True}}, "bgp max-med administrative"),
+    (
+        {"max-med": {"administrative": True, "administrative-med": 4000}},
+        "bgp max-med administrative 4000",
+    ),
+    ({"max-med": {"on-startup-period": 600}}, "bgp max-med on-startup 600"),
+    (
+        {"max-med": {"on-startup-period": 600, "on-startup-med": 5000}},
+        "bgp max-med on-startup 600 5000",
+    ),
+    (
+        {"tcp-keepalive": {"idle": 30, "interval": 5, "probes": 3}},
+        "bgp tcp-keepalive 30 5 3",
+    ),
+    ({"advertise-after-fib-install": True}, "bgp suppress-fib-pending"),
+    (
+        {
+            "advertise-after-fib-install": True,
+            "advertise-after-fib-install-delay": 2000,
+        },
+        "bgp suppress-fib-pending 2000",
+    ),
+    ({"admin-state": "disable"}, "bgp shutdown"),
+    (
+        {"admin-state": "disable", "shutdown-sends-notification": False},
+        "bgp shutdown no-notify",
+    ),
+    ({"admin-state": "disable", "shutdown-message": "maintenance"}, "bgp shutdown"),
+]
+
+
+@pytest.mark.parametrize("data,line", TOGETHER)
+def test_leaves_that_make_one_setting_reach_the_instance(tgen, data, line):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    assert line not in state_lines(r1), "%s is shown before the commit" % line
+    edit_ok(r1, "merge", BGP, {MODULE: data})
+    assert line in state_lines(r1), state_lines(r1)
+    # not written: the default, which bgpd does not show
+    for top in data:
+        edit_ok(r1, "delete", "%s/%s" % (BGP, top))
+    assert line not in state_lines(r1), state_lines(r1)
+
+
+def test_an_instance_that_is_shut_down_changes_its_notification(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+
+    def shown():
+        return [text for text in state_lines(r1) if text.startswith("bgp shutdown")]
+
+    edit_ok(r1, "merge", BGP, {MODULE: {"admin-state": "disable"}})
+    assert shown() == ["bgp shutdown"]
+    edit_ok(r1, "merge", BGP, {MODULE: {"shutdown-sends-notification": False}})
+    assert shown() == ["bgp shutdown no-notify"]
+    edit_ok(r1, "delete", BGP + "/shutdown-sends-notification")
+    assert shown() == ["bgp shutdown"]
+    edit_ok(r1, "merge", BGP, {MODULE: {"admin-state": "enable"}})
+    assert shown() == []
+    edit_ok(r1, "delete", BGP + "/admin-state")
     assert shown() == []
 
 
