@@ -19,6 +19,7 @@ of its own steps.
 """
 
 import glob
+import json
 import os
 
 from lib import vty_recorder
@@ -45,6 +46,23 @@ BASELINE = [
 def observe(r1):
     "The configuration tree of bgpd on r1 now."
     return vty_recorder.Recorder(r1).observe()
+
+
+def strict_json(text):
+    """A reply of a daemon as a JSON document, read strictly: a name that
+    stands twice in one object is an error (the standard reader keeps the
+    last and drops what the first said), and so is a number that JSON does
+    not have (NaN, an infinity)."""
+
+    def no_repeats(pairs):
+        names = [name for name, _ in pairs]
+        assert len(names) == len(set(names)), "a name twice in one object: %r" % names
+        return dict(pairs)
+
+    def no_constant(name):
+        raise ValueError("not a JSON number: %s" % name)
+
+    return json.loads(text, object_pairs_hook=no_repeats, parse_constant=no_constant)
 
 
 def to_baseline(r1, baseline):

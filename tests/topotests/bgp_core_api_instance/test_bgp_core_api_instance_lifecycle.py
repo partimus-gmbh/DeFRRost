@@ -50,7 +50,6 @@ table of this module has a VNI).
 """
 
 import contextlib
-import json
 import os
 import sys
 
@@ -63,6 +62,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from instance_tables import (
+    strict_json,
     DEF,
     RED,
     observe,
@@ -349,7 +349,7 @@ def instance_count(r1):
         vty_recorder.CMD_SUCCESS,
         vty_recorder.CMD_SUCCESS,
     ), (enable, reply)
-    count = json.loads(vty_recorder.text(reply.output))["bgpInstanceCount"]
+    count = strict_json(vty_recorder.text(reply.output))["bgpInstanceCount"]
     assert type(count) is int, count
     return count
 

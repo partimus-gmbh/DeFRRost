@@ -53,6 +53,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from instance_tables import (
+    strict_json,
     DEF,
     RED,
     assert_baseline,
@@ -391,7 +392,7 @@ def bgpd_json(r1, command):
         vty_recorder.CMD_SUCCESS,
         vty_recorder.CMD_SUCCESS,
     ), (enable, reply)
-    return json.loads(vty_recorder.text(reply.output))
+    return strict_json(vty_recorder.text(reply.output))
 
 
 def vni_known(r1):
@@ -433,19 +434,48 @@ def link_names(r1):
     return {link["ifname"] for link in links}
 
 
-def local_mac_routes(r1):
-    """The number of MAC routes that bgpd on r1 has in VNI 100: in the table
-    of the MACs of the VNI, which is where a MAC without an address goes."""
-    routes = bgpd_json(r1, "show bgp vni 100 type macip mac json")
-    assert isinstance(routes, dict), routes
-    prefixes, paths = routes.get("numPrefix"), routes.get("numPaths")
-    assert type(prefixes) is int and type(paths) is int, routes
-    # a route is a member with an object as its value: as many as the count says
-    entries = [key for key, value in routes.items() if isinstance(value, dict)]
-    assert len(entries) == prefixes, routes
-    # no route has no path, and a route has at least one
-    assert (prefixes == 0) == (paths == 0), routes
-    return prefixes
+# What bgpd answers when it has no VNI at all, and when the MAC table of a
+# VNI is empty: the whole documents, as bgpd writes them.
+NO_VNI_KEYS = {
+    "advertiseAllVnis",
+    "flooding",
+    "vxlanFlooding",
+    "numVnis",
+    "numL2Vnis",
+    "numL3Vnis",
+}
+NO_MAC = {"numPrefix": 0, "numPaths": 0}
+
+
+def all_zero(document, names):
+    "Each of these members of the document is the integer 0 (False is not)."
+    return all(
+        type(document.get(name)) is int and document[name] == 0 for name in names
+    )
+
+
+def no_vni(r1):
+    """bgpd on r1 has no VNI: its reply is exactly the document it writes
+    for that, the members it always has and the three counts at 0. "Nothing
+    there" is not concluded from a reply that has anything else in it."""
+    reply = bgpd_json(r1, "show bgp l2vpn evpn vni json")
+    return (
+        isinstance(reply, dict)
+        and set(reply) == NO_VNI_KEYS
+        and all_zero(reply, ["numVnis", "numL2Vnis", "numL3Vnis"])
+    )
+
+
+def no_local_mac(r1):
+    """The MAC table of VNI 100 on r1 is empty (a MAC without an address is
+    in that table): the reply is exactly the document bgpd writes for an
+    empty table, two counts at 0 and no other member."""
+    reply = bgpd_json(r1, "show bgp vni 100 type macip mac json")
+    return (
+        isinstance(reply, dict)
+        and set(reply) == set(NO_MAC)
+        and all_zero(reply, list(NO_MAC))
+    )
 
 
 def test_local_mac_of_a_vni(tgen):
@@ -494,7 +524,7 @@ def test_local_mac_of_a_vni(tgen):
         # the VNI is there after the last row as it was before the first (not
         # looked at between the rows), and no address of the table is left
         assert vni_known(r1)
-        assert local_mac_routes(r1) == 0
+        assert no_local_mac(r1)
     # every step before this went without an error
     assert link_names(r1) == links_before
-    assert not vni_known(r1)
+    assert no_vni(r1)
