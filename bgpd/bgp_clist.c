@@ -400,14 +400,20 @@ static void community_list_entry_add(struct community_list *list,
 	}
 }
 
-/* Lookup community-list entry from the list.  */
+/*
+ * Lookup community-list entry from the list. style says what arg is: the
+ * parsed value of a standard style, or the text of an expanded one. An
+ * entry of another style is no match, its value is not of arg's type.
+ */
 static struct community_entry *
-community_list_entry_lookup(struct community_list *list, const void *arg,
+community_list_entry_lookup(struct community_list *list, int style, const void *arg,
 			    int direct)
 {
 	struct community_entry *entry;
 
 	for (entry = list->head; entry; entry = entry->next) {
+		if (entry->style != style)
+			continue;
 		switch (entry->style) {
 		case COMMUNITY_LIST_STANDARD:
 			if (entry->direct == direct
@@ -1011,10 +1017,10 @@ void community_list_unset(struct community_list_handler *ch, const char *name,
 		com = community_str2com(str);
 
 	if (com) {
-		entry = community_list_entry_lookup(list, com, direct);
+		entry = community_list_entry_lookup(list, COMMUNITY_LIST_STANDARD, com, direct);
 		community_free(&com);
 	} else
-		entry = community_list_entry_lookup(list, str, direct);
+		entry = community_list_entry_lookup(list, COMMUNITY_LIST_EXPANDED, str, direct);
 
 	if (!entry)
 		return;
@@ -1307,9 +1313,11 @@ void lcommunity_list_unset(struct community_list_handler *ch, const char *name,
 		return;
 
 	if (lcom)
-		entry = community_list_entry_lookup(list, lcom, direct);
+		entry = community_list_entry_lookup(list, LARGE_COMMUNITY_LIST_STANDARD, lcom,
+						    direct);
 	else
-		entry = community_list_entry_lookup(list, str, direct);
+		entry = community_list_entry_lookup(list, LARGE_COMMUNITY_LIST_EXPANDED, str,
+						    direct);
 
 	if (lcom)
 		lcommunity_free(&lcom);
@@ -1426,10 +1434,10 @@ void extcommunity_list_unset(struct community_list_handler *ch,
 		ecom = ecommunity_str2com(str, 0, 1);
 
 	if (ecom) {
-		entry = community_list_entry_lookup(list, ecom, direct);
+		entry = community_list_entry_lookup(list, EXTCOMMUNITY_LIST_STANDARD, ecom, direct);
 		ecommunity_free(&ecom);
 	} else
-		entry = community_list_entry_lookup(list, str, direct);
+		entry = community_list_entry_lookup(list, EXTCOMMUNITY_LIST_EXPANDED, str, direct);
 
 	if (!entry)
 		return;

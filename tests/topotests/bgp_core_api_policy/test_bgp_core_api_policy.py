@@ -6,7 +6,7 @@
 
 """
 What the match list commands of bgpd answer and change, command by
-command: AS path lists. The exact
+command: AS path lists and the three kinds of community lists. The exact
 bytes and the result code of every answer are taken from bgpd's vty
 socket, with the complete change of bgpd's running configuration
 (lib/vty_recorder.py).
@@ -89,6 +89,101 @@ AS_PATH_USED = [
     (CFG, "no bgp as-path access-list APX"),
 ]
 
+COMMUNITY = [
+    (CFG, "no bgp community-list standard CL1"),
+    (CFG, "no bgp community-list standard CL1 permit 65001:100"),
+    (CFG, "bgp community-list standard CL1 permit 65001:100"),
+    (CFG, "bgp community-list standard CL1 permit 65001:100"),
+    (CFG, "bgp community-list standard CL1 deny 65001:100"),
+    (CFG, "bgp community-list standard CL1 seq 3 deny 65001:200 no-export"),
+    (CFG, "bgp community-list standard CL1 seq 3 permit 65001:300"),
+    (CFG, "bgp community-list standard CL1 permit internet local-AS"),
+    (CFG, "bgp community-list standard CL1 permit foo"),
+    (CFG, "bgp community-list standard CL1 permit 65001:100 65536:1"),
+    (CFG, "bgp community-list expanded CL1 permit 65001:.*"),
+    (CFG, "bgp community-list expanded CL2 permit 65001:.*"),
+    (CFG, "bgp community-list expanded CL2 seq 7 deny ^65002:[0-9]+$"),
+    (CFG, "bgp community-list expanded CL2 permit ["),
+    (CFG, "bgp community-list standard CL2 permit 65001:100"),
+    (CFG, "bgp community-list 5 permit 65001:5"),
+    (CFG, "bgp community-list 5 permit foo"),
+    (CFG, "bgp community-list 150 permit 65001:.*"),
+    (CFG, "no bgp community-list standard CL1 permit 65001:999"),
+    (CFG, "no bgp community-list standard CL1 permit foo"),
+    (CFG, "no bgp community-list expanded CL1 permit 65001:.*"),
+    (CFG, "no bgp community-list standard CL1 seq 3 deny 65001:200 no-export"),
+    (CFG, "no bgp community-list standard CL1 seq 99 permit 65001:100"),
+    (CFG, "no bgp community-list standard CL1 permit 65001:100"),
+    (CFG, "no bgp community-list expanded CL1"),
+    (CFG, "no bgp community-list standard CL1"),
+    (CFG, "no bgp community-list standard CL2"),
+    (CFG, "no bgp community-list expanded CL2 seq 7 deny ^65002:[0-9]+$"),
+    (CFG, "no bgp community-list expanded CL2"),
+    (CFG, "no bgp community-list 5"),
+    (CFG, "no bgp community-list 150 permit 65001:.*"),
+    (CFG, "no bgp community-list 150"),
+]
+
+LARGE_COMMUNITY = [
+    (CFG, "no bgp large-community-list standard LC1"),
+    (CFG, "no bgp large-community-list standard LC1 permit 65001:1:1"),
+    (CFG, "bgp large-community-list standard LC1 permit 65001:1:1"),
+    (CFG, "bgp large-community-list standard LC1 permit 65001:1:1"),
+    (CFG, "bgp large-community-list standard LC1 seq 3 deny 65001:2:2 65001:3:3"),
+    (CFG, "bgp large-community-list standard LC1 seq 3 permit 65001:4:4"),
+    (CFG, "bgp large-community-list standard LC1 permit foo"),
+    (CFG, "bgp large-community-list standard LC1 permit 65001:1"),
+    (CFG, "bgp large-community-list standard 123 permit 65001:1:1"),
+    (CFG, "bgp large-community-list expanded 123 permit 65001:.*"),
+    (CFG, "bgp large-community-list expanded LC1 permit 65001:.*"),
+    (CFG, "bgp large-community-list expanded LC2 permit 65001:.*:.*"),
+    (CFG, "bgp large-community-list expanded LC2 seq 7 deny ^65002:[0-9]+:1$"),
+    (CFG, "bgp large-community-list expanded LC2 permit ["),
+    (CFG, "bgp large-community-list standard LC2 permit 65001:1:1"),
+    (CFG, "bgp large-community-list 7 permit 65001:7:7"),
+    (CFG, "bgp large-community-list 107 permit 65001:.*"),
+    (CFG, "no bgp large-community-list standard LC1 permit 65001:9:9"),
+    (CFG, "no bgp large-community-list standard LC1 seq 3 deny 65001:2:2 65001:3:3"),
+    (CFG, "no bgp large-community-list standard LC1 permit 65001:1:1"),
+    (CFG, "no bgp large-community-list expanded LC1"),
+    (CFG, "no bgp large-community-list standard LC1"),
+    (CFG, "no bgp large-community-list expanded LC2 seq 7 deny ^65002:[0-9]+:1$"),
+    (CFG, "no bgp large-community-list LC2"),
+    (CFG, "no bgp large-community-list 7 permit 65001:7:7"),
+    (CFG, "no bgp large-community-list 7"),
+    (CFG, "no bgp large-community-list 107 permit 65001:.*"),
+    (CFG, "no bgp large-community-list 107"),
+]
+
+EXT_COMMUNITY = [
+    (CFG, "no bgp extcommunity-list standard EC1"),
+    (CFG, "no bgp extcommunity-list standard EC1 permit rt 65001:1"),
+    (CFG, "bgp extcommunity-list standard EC1 permit rt 65001:1"),
+    (CFG, "bgp extcommunity-list standard EC1 permit rt 65001:1"),
+    (CFG, "bgp extcommunity-list standard EC1 seq 3 deny soo 65001:2 rt 10.0.0.1:3"),
+    (CFG, "bgp extcommunity-list standard EC1 seq 3 permit rt 65001:4"),
+    (CFG, "bgp extcommunity-list standard EC1 permit foo"),
+    (CFG, "bgp extcommunity-list standard EC1 permit rt foo"),
+    (CFG, "bgp extcommunity-list expanded EC1 permit 65001:.*"),
+    (CFG, "bgp extcommunity-list expanded EC2 permit 65001:.*"),
+    (CFG, "bgp extcommunity-list expanded EC2 seq 7 deny ^RT:65002:[0-9]+$"),
+    (CFG, "bgp extcommunity-list expanded EC2 permit ["),
+    (CFG, "bgp extcommunity-list standard EC2 permit rt 65001:1"),
+    (CFG, "bgp extcommunity-list 8 permit rt 65001:8"),
+    (CFG, "bgp extcommunity-list 108 permit 65001:.*"),
+    (CFG, "no bgp extcommunity-list standard EC1 permit rt 65001:9"),
+    (CFG, "no bgp extcommunity-list standard EC1 seq 3 deny soo 65001:2 rt 10.0.0.1:3"),
+    (CFG, "no bgp extcommunity-list standard EC1 permit rt 65001:1"),
+    (CFG, "no bgp extcommunity-list expanded EC1"),
+    (CFG, "no bgp extcommunity-list standard EC1"),
+    (CFG, "no bgp extcommunity-list expanded EC2 seq 7 deny ^RT:65002:[0-9]+$"),
+    (CFG, "no bgp extcommunity-list expanded EC2"),
+    (CFG, "no bgp extcommunity-list 8"),
+    (CFG, "no bgp extcommunity-list 108 permit 65001:.*"),
+    (CFG, "no bgp extcommunity-list 108"),
+]
+
+
 @pytest.fixture(scope="module")
 def tgen(request):
     "Setup/Teardown the environment and provide tgen argument to tests"
@@ -122,3 +217,15 @@ def test_as_path_list(tgen):
 
 def test_as_path_list_a_route_map_names(tgen):
     check(tgen, "as_path_used", AS_PATH_USED)
+
+
+def test_community_list(tgen):
+    check(tgen, "community", COMMUNITY)
+
+
+def test_large_community_list(tgen):
+    check(tgen, "large_community", LARGE_COMMUNITY)
+
+
+def test_extcommunity_list(tgen):
+    check(tgen, "ext_community", EXT_COMMUNITY)
