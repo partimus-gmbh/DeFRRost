@@ -203,31 +203,41 @@ void zlog_file_fini(struct zlog_cfg_file *zcf)
 	pthread_mutex_destroy(&zcf->cfg_mtx);
 }
 
-static bool zlog_file_cycle(struct zlog_cfg_file *zcf)
+/*
+ * The fd a new target of zcf writes to. A target that keeps its file shares
+ * the open file of the active one: a change of the level or the format must
+ * not depend on whether the file can still be opened by its name, the daemon
+ * opened it before it dropped its privileges. Only a new file (reopen) or a
+ * target that has none is opened by name. Called with cfg_mtx held.
+ */
+static int zlog_file_fd(struct zlog_cfg_file *zcf, bool reopen)
+{
+	if (zcf->fd != -1)
+		return dup(zcf->fd);
+	if (zcf->active && !reopen)
+		return dup(atomic_load_explicit(&zcf->active->fd, memory_order_relaxed));
+	if (zcf->filename)
+		return open(zcf->filename, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOCTTY,
+			    LOGFILE_MASK);
+	errno = ENOENT;
+	return -1;
+}
+
+/*
+ * Make the active target what zcf says. If the file cannot be had, the
+ * active target stays as it is and errno says why: a failed change never
+ * takes a working log away.
+ */
+static bool zlog_file_cycle(struct zlog_cfg_file *zcf, bool reopen)
 {
 	struct zlog_target *zt, *old;
 	struct zlt_fd *zlt = NULL;
 	int fd;
-	bool rv = true;
 
-	do {
-		if (zcf->prio_min == ZLOG_DISABLED)
-			break;
-
-		if (zcf->fd != -1)
-			fd = dup(zcf->fd);
-		else if (zcf->filename)
-			fd = open(zcf->filename,
-				  O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC
-					| O_NOCTTY,
-				  LOGFILE_MASK);
-		else
-			fd = -1;
-
-		if (fd < 0) {
-			rv = false;
-			break;
-		}
+	if (zcf->prio_min != ZLOG_DISABLED) {
+		fd = zlog_file_fd(zcf, reopen);
+		if (fd < 0)
+			return false;
 
 		zt = zlog_target_clone(MTYPE_LOG_FD,
 				       zcf->active ? &zcf->active->zt : NULL,
@@ -242,7 +252,7 @@ static bool zlog_file_cycle(struct zlog_cfg_file *zcf)
 		zlt->zt.prio_min = zcf->prio_min;
 		zlt->zt.logfn = zcf->zlog_wrap ? zcf->zlog_wrap : zlog_fd;
 		zlt->zt.logfn_sigsafe = zlog_fd_sigsafe;
-	} while (0);
+	}
 
 	old = zlog_target_replace(zcf->active ? &zcf->active->zt : NULL,
 				  zlt ? &zlt->zt : NULL);
@@ -250,27 +260,43 @@ static bool zlog_file_cycle(struct zlog_cfg_file *zcf)
 
 	zlog_file_target_free(container_of_null(old, struct zlt_fd, zt));
 
-	return rv;
+	return true;
 }
 
-void zlog_file_set_other(struct zlog_cfg_file *zcf)
+bool zlog_file_set_other(struct zlog_cfg_file *zcf)
 {
 	frr_with_mutex (&zcf->cfg_mtx) {
-		zlog_file_cycle(zcf);
+		return zlog_file_cycle(zcf, false);
 	}
+	assert(0);
+	return false;
 }
 
 bool zlog_file_set_filename(struct zlog_cfg_file *zcf, const char *filename)
 {
 	frr_with_mutex (&zcf->cfg_mtx) {
-		/* filename may be zcf->filename itself, copy before freeing */
-		char *copy = XSTRDUP(MTYPE_LOG_FD_NAME, filename);
+		char *old_name = zcf->filename;
+		int old_fd = zcf->fd;
+		int err;
 
-		XFREE(MTYPE_LOG_FD_NAME, zcf->filename);
-		zcf->filename = copy;
+		/* the same file: the target keeps it open */
+		if (old_fd == -1 && old_name && strmatch(old_name, filename))
+			return zlog_file_cycle(zcf, false);
+
+		zcf->filename = XSTRDUP(MTYPE_LOG_FD_NAME, filename);
 		zcf->fd = -1;
+		if (zlog_file_cycle(zcf, true)) {
+			XFREE(MTYPE_LOG_FD_NAME, old_name);
+			return true;
+		}
 
-		return zlog_file_cycle(zcf);
+		/* the target that still writes keeps its name */
+		err = errno;
+		XFREE(MTYPE_LOG_FD_NAME, zcf->filename);
+		zcf->filename = old_name;
+		zcf->fd = old_fd;
+		errno = err;
+		return false;
 	}
 	assert(0);
 	return false;
@@ -285,7 +311,7 @@ bool zlog_file_set_fd(struct zlog_cfg_file *zcf, int fd)
 		XFREE(MTYPE_LOG_FD_NAME, zcf->filename);
 		zcf->fd = fd;
 
-		return zlog_file_cycle(zcf);
+		return zlog_file_cycle(zcf, true);
 	}
 	assert(0);
 	return false;

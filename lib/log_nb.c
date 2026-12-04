@@ -39,12 +39,25 @@ void log_stdout_apply_level(void)
 	}
 }
 
-static int set_log_file(struct zlog_cfg_file *target, struct vty *vty, const char *fname,
-			int loglevel)
+static void log_file_errmsg(char *errmsg, size_t errmsg_len, const char *fname, int err)
+{
+	if (errmsg && errmsg_len)
+		snprintf(errmsg, errmsg_len, "%% Can't open log file %s: %s", fname,
+			 safe_strerror(err));
+}
+
+/*
+ * Log to fname at loglevel. A file that cannot be opened changes nothing: the
+ * target keeps the file and the level it had, and errmsg says why. The caller
+ * reports it: a northbound callback through its errmsg (the commit's answer
+ * and the log line of northbound.c, written to the target that still works).
+ */
+static bool set_log_file(struct zlog_cfg_file *target, const char *fname, int loglevel,
+			 char *errmsg, size_t errmsg_len)
 {
 	char path[MAXPATHLEN + 1];
 	const char *fullpath;
-	bool ok;
+	int old_level;
 
 	/* Path detection. */
 	if (!IS_DIRECTORY_SEP(*fname)) {
@@ -54,31 +67,40 @@ static int set_log_file(struct zlog_cfg_file *target, struct vty *vty, const cha
 		cwd[MAXPATHLEN] = '\0';
 
 		if (getcwd(cwd, MAXPATHLEN) == NULL) {
-			flog_err_sys(EC_LIB_SYSTEM_CALL, "config_log_file: Unable to alloc mem!");
-			return CMD_WARNING_CONFIG_FAILED;
+			log_file_errmsg(errmsg, errmsg_len, fname, errno);
+			return false;
 		}
 
 		pr = snprintf(path, sizeof(path), "%s/%s", cwd, fname);
 		if (pr < 0 || (unsigned int)pr >= sizeof(path)) {
-			flog_err_sys(EC_LIB_SYSTEM_CALL,
-				     "%s: Path too long ('%s/%s'); system maximum is %u", __func__,
-				     cwd, fname, MAXPATHLEN);
-			return CMD_WARNING_CONFIG_FAILED;
+			log_file_errmsg(errmsg, errmsg_len, fname, ENAMETOOLONG);
+			return false;
 		}
 
 		fullpath = path;
 	} else
 		fullpath = fname;
 
+	old_level = target->prio_min;
 	target->prio_min = loglevel;
-	ok = zlog_file_set_filename(target, fullpath);
-
-	if (!ok) {
-		if (vty)
-			vty_out(vty, "can't open logfile %s\n", fname);
-		return CMD_WARNING_CONFIG_FAILED;
+	if (!zlog_file_set_filename(target, fullpath)) {
+		log_file_errmsg(errmsg, errmsg_len, fullpath, errno);
+		target->prio_min = old_level;
+		return false;
 	}
-	return CMD_SUCCESS;
+	return true;
+}
+
+/*
+ * Apply a change of the level or the format to a file target. The target keeps
+ * the file it has open, so this fails only for a target that had none.
+ */
+static bool apply_log_file(struct zlog_cfg_file *target, char *errmsg, size_t errmsg_len)
+{
+	if (zlog_file_set_other(target))
+		return true;
+	log_file_errmsg(errmsg, errmsg_len, target->filename ? target->filename : "", errno);
+	return false;
 }
 
 void command_setup_early_logging(const char *dest, const char *level)
@@ -118,9 +140,11 @@ void command_setup_early_logging(const char *dest, const char *level)
 		return;
 	}
 	if (strcmp(type, "file") == 0 && sep) {
+		char errmsg[MAXPATHLEN + 64];
+
 		sep++;
-		if (!set_log_file(&zt_file_cmdline, NULL, sep, nlevel))
-			fprintf(stderr, "Unable to set log file: %s\n", sep);
+		if (!set_log_file(&zt_file_cmdline, sep, nlevel, errmsg, sizeof(errmsg)))
+			fprintf(stderr, "Unable to set log file: %s\n", errmsg);
 		return;
 	}
 	if (strcmp(type, "monitor") == 0 && sep) {
@@ -256,10 +280,8 @@ static int logging_file_filename_modify(struct nb_cb_modify_args *args)
 
 	fname = yang_dnode_get_string(args->dnode, NULL);
 	level = _get_level_value(args->dnode, "../level");
-	if (set_log_file(&zt_file, NULL, fname, level) != CMD_SUCCESS) {
-		snprintf(args->errmsg, args->errmsg_len, "%% Can't open log file %s", fname);
+	if (!set_log_file(&zt_file, fname, level, args->errmsg, args->errmsg_len))
 		return NB_ERR_INCONSISTENCY;
-	}
 	return NB_OK;
 }
 
@@ -296,7 +318,7 @@ static int logging_file_level_modify(struct nb_cb_modify_args *args)
 	if (!fname)
 		return NB_OK;
 	level = _get_level_value(args->dnode, NULL);
-	if (set_log_file(&zt_file, NULL, fname, level) != CMD_SUCCESS)
+	if (!set_log_file(&zt_file, fname, level, args->errmsg, args->errmsg_len))
 		return NB_ERR_INCONSISTENCY;
 	return NB_OK;
 }
@@ -314,7 +336,7 @@ static int logging_filtered_file_filename_modify(struct nb_cb_modify_args *args)
 
 	fname = yang_dnode_get_string(args->dnode, NULL);
 	level = _get_level_value(args->dnode, "../level");
-	if (set_log_file(&zt_filterfile.parent, NULL, fname, level) != CMD_SUCCESS)
+	if (!set_log_file(&zt_filterfile.parent, fname, level, args->errmsg, args->errmsg_len))
 		return NB_ERR_INCONSISTENCY;
 	return NB_OK;
 }
@@ -348,7 +370,7 @@ static int logging_filtered_file_level_modify(struct nb_cb_modify_args *args)
 	if (!fname)
 		return NB_OK;
 	level = _get_level_value(args->dnode, NULL);
-	if (set_log_file(&zt_filterfile.parent, NULL, fname, level) != CMD_SUCCESS)
+	if (!set_log_file(&zt_filterfile.parent, fname, level, args->errmsg, args->errmsg_len))
 		return NB_ERR_INCONSISTENCY;
 	return NB_OK;
 }
@@ -399,7 +421,7 @@ static int logging_daemon_file_create(struct nb_cb_create_args *args)
 
 	fname = yang_dnode_get_string(args->dnode, "filename");
 	level = _get_level_value(args->dnode, "level");
-	if (set_log_file(&zt_file, NULL, fname, level) != CMD_SUCCESS)
+	if (!set_log_file(&zt_file, fname, level, args->errmsg, args->errmsg_len))
 		return NB_ERR_INCONSISTENCY;
 	return NB_OK;
 }
@@ -462,7 +484,7 @@ static int logging_daemon_file_level_modify(struct nb_cb_modify_args *args)
 
 	fname = yang_dnode_get_string(args->dnode, "../filename");
 	level = _get_level_value(args->dnode, NULL);
-	if (set_log_file(&zt_file, NULL, fname, level) != CMD_SUCCESS)
+	if (!set_log_file(&zt_file, fname, level, args->errmsg, args->errmsg_len))
 		return NB_ERR_INCONSISTENCY;
 	return NB_OK;
 }
@@ -493,22 +515,22 @@ static int logging_facility_modify(struct nb_cb_modify_args *args)
  */
 static int logging_record_priority_modify(struct nb_cb_modify_args *args)
 {
-	bool val;
+	bool val, ok = true;
 
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
 	val = yang_dnode_get_bool(args->dnode, NULL);
 	zt_file.record_priority = val;
-	zlog_file_set_other(&zt_file);
+	ok = apply_log_file(&zt_file, args->errmsg, args->errmsg_len) && ok;
 	if (!stdout_journald_in_use) {
 		zt_stdout_file.record_priority = val;
-		zlog_file_set_other(&zt_stdout_file);
+		ok = apply_log_file(&zt_stdout_file, args->errmsg, args->errmsg_len) && ok;
 	}
 	zt_filterfile.parent.record_priority = val;
-	zlog_file_set_other(&zt_filterfile.parent);
+	ok = apply_log_file(&zt_filterfile.parent, args->errmsg, args->errmsg_len) && ok;
 
-	return NB_OK;
+	return ok ? NB_OK : NB_ERR_INCONSISTENCY;
 }
 
 /*
@@ -516,22 +538,22 @@ static int logging_record_priority_modify(struct nb_cb_modify_args *args)
  */
 static int logging_record_severity_modify(struct nb_cb_modify_args *args)
 {
-	bool val;
+	bool val, ok = true;
 
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
 	val = yang_dnode_get_bool(args->dnode, NULL);
 	zt_file.record_severity = val;
-	zlog_file_set_other(&zt_file);
+	ok = apply_log_file(&zt_file, args->errmsg, args->errmsg_len) && ok;
 	if (!stdout_journald_in_use) {
 		zt_stdout_file.record_severity = val;
-		zlog_file_set_other(&zt_stdout_file);
+		ok = apply_log_file(&zt_stdout_file, args->errmsg, args->errmsg_len) && ok;
 	}
 	zt_filterfile.parent.record_severity = val;
-	zlog_file_set_other(&zt_filterfile.parent);
+	ok = apply_log_file(&zt_filterfile.parent, args->errmsg, args->errmsg_len) && ok;
 
-	return NB_OK;
+	return ok ? NB_OK : NB_ERR_INCONSISTENCY;
 }
 
 
@@ -541,22 +563,23 @@ static int logging_record_severity_modify(struct nb_cb_modify_args *args)
 static int logging_timestamp_precision_modify(struct nb_cb_modify_args *args)
 {
 	uint8_t val;
+	bool ok = true;
 
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
 	val = yang_dnode_get_uint8(args->dnode, NULL);
 	zt_file.ts_subsec = val;
-	zlog_file_set_other(&zt_file);
+	ok = apply_log_file(&zt_file, args->errmsg, args->errmsg_len) && ok;
 	zt_file_cmdline.ts_subsec = val;
-	zlog_file_set_other(&zt_file_cmdline);
+	ok = apply_log_file(&zt_file_cmdline, args->errmsg, args->errmsg_len) && ok;
 	if (!stdout_journald_in_use) {
 		zt_stdout_file.ts_subsec = val;
-		zlog_file_set_other(&zt_stdout_file);
+		ok = apply_log_file(&zt_stdout_file, args->errmsg, args->errmsg_len) && ok;
 	}
 	zt_filterfile.parent.ts_subsec = val;
-	zlog_file_set_other(&zt_filterfile.parent);
-	return NB_OK;
+	ok = apply_log_file(&zt_filterfile.parent, args->errmsg, args->errmsg_len) && ok;
+	return ok ? NB_OK : NB_ERR_INCONSISTENCY;
 }
 
 

@@ -460,6 +460,26 @@ done:
 /* APPLY_CFG phase */
 /* --------------- */
 
+/* Add what a daemon could not apply to the notes of the commit's answer. */
+static void txn_cfg_add_info(struct txn_req_commit *ccreq, const char *name, const char *errmsg)
+{
+	char buf[BUFSIZ];
+	size_t i;
+
+	if (!errmsg || !errmsg[0])
+		return;
+
+	for (i = 0; i < sizeof(buf) - 1 && name[i]; i++)
+		buf[i] = toupper((unsigned char)name[i]);
+	buf[i] = '\0';
+
+	if (darr_strlen(ccreq->info_msgs))
+		darr_in_strcat(ccreq->info_msgs, "\n");
+	darr_in_strcat(ccreq->info_msgs, buf);
+	darr_in_strcat(ccreq->info_msgs, ": ");
+	darr_in_strcat(ccreq->info_msgs, errmsg);
+}
+
 /*
  * Send CFG_APPLY_REQs to all the backend client.
  */
@@ -486,6 +506,8 @@ static void txn_cfg_send_cfg_apply(struct txn_req_commit *ccreq)
 
 		(void)nb_candidate_commit_apply(ccreq->mgmtd_nb_txn, errmsg, sizeof(errmsg));
 		ccreq->mgmtd_nb_txn = NULL;
+		/* what mgmtd could not apply, as a backend's apply reply says it */
+		txn_cfg_add_info(ccreq, "mgmtd", errmsg);
 	}
 
 	msg = mgmt_msg_native_alloc_msg(struct mgmt_msg_cfg_apply_req, 0,
@@ -854,22 +876,7 @@ void mgmt_txn_handle_cfg_apply_reply(uint64_t txn_id, struct mgmt_be_client_adap
 		return;
 	}
 
-	if (errmsg && errmsg[0]) {
-		char buf[BUFSIZ];
-		const char *src = adapter->name;
-		size_t i;
-
-		for (i = 0; i < sizeof(buf) - 1 && src[i]; i++)
-			buf[i] = toupper((unsigned char)src[i]);
-		buf[i] = '\0';
-
-		if (darr_strlen(ccreq->info_msgs))
-			darr_in_strcat(ccreq->info_msgs, "\n");
-		darr_in_strcat(ccreq->info_msgs, buf);
-		darr_in_strcat(ccreq->info_msgs, ": ");
-		darr_in_strcat(ccreq->info_msgs, errmsg);
-	}
-
+	txn_cfg_add_info(ccreq, adapter->name, errmsg);
 	txn_cfg_adapter_acked(ccreq, adapter);
 }
 
