@@ -22,6 +22,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_cfg.h"
 #include "bgpd/bgp_global_cfg.h"
+#include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_model.h"
 
 #define BGP_BASE   "/frr-bgp:bgp"
@@ -116,6 +117,63 @@ static enum asnotation_mode base_notation(const struct lyd_node *dnode)
 }
 
 /* The base instance as it was (old) and as it is (new), either can be NULL. */
+/*
+ * The on/off settings of an instance: the leaf (below the instance), the
+ * value the leaf has when it is not written, the flag of the instance that
+ * holds the state, whether the flag means the opposite of the leaf, and the
+ * setters. A row is applied when the tree and the instance disagree, so the
+ * instance is compared and not an earlier tree.
+ */
+struct bgp_model_onoff {
+	const char *path;
+	bool dflt;
+	uint64_t flag;
+	bool inverted;
+	enum bgp_cfg_result (*set)(struct bgp *bgp);
+	enum bgp_cfg_result (*unset)(struct bgp *bgp);
+};
+
+/* clang-format off */
+static const struct bgp_model_onoff bgp_model_onoffs[] = {
+	{ "best-path/compare-as-path-length", true, BGP_FLAG_ASPATH_IGNORE, true,
+	  bgp_instance_bestpath_aspath_ignore_set, bgp_instance_bestpath_aspath_ignore_unset },
+	{ "best-path/include-confederation-in-as-path-length", false, BGP_FLAG_ASPATH_CONFED, false,
+	  bgp_instance_bestpath_aspath_confed_set, bgp_instance_bestpath_aspath_confed_unset },
+	{ "best-path/compare-router-id", false, BGP_FLAG_COMPARE_ROUTER_ID, false,
+	  bgp_instance_bestpath_compare_router_id_set,
+	  bgp_instance_bestpath_compare_router_id_unset },
+	{ "best-path/use-imported-attributes", false, BGP_FLAG_BESTPATH_USE_IMPORTED_ATTRS, false,
+	  bgp_instance_bestpath_use_imported_attrs_set,
+	  bgp_instance_bestpath_use_imported_attrs_unset },
+	{ "best-path/compare-aigp", false, BGP_FLAG_COMPARE_AIGP, false,
+	  bgp_instance_bestpath_aigp_set, bgp_instance_bestpath_aigp_unset },
+	{ "best-path/med/always-compare", false, BGP_FLAG_ALWAYS_COMPARE_MED, false,
+	  bgp_instance_always_compare_med_set, bgp_instance_always_compare_med_unset },
+};
+/* clang-format on */
+
+static void bgp_model_onoffs_apply(struct bgp *bgp, const struct lyd_node *inst)
+{
+	const struct bgp_model_onoff *row;
+	enum bgp_cfg_result ret;
+	bool want, has;
+	size_t i;
+
+	for (i = 0; i < array_size(bgp_model_onoffs); i++) {
+		row = &bgp_model_onoffs[i];
+		want = yang_dnode_exists(inst, row->path) ? yang_dnode_get_bool(inst, row->path)
+							  : row->dflt;
+		if (row->inverted)
+			want = !want;
+		has = !!CHECK_FLAG(bgp->flags, row->flag);
+		if (want == has)
+			continue;
+		ret = want ? row->set(bgp) : row->unset(bgp);
+		if (ret != BGP_CFG_OK)
+			zlog_err("BGP model: %s was not applied", row->path);
+	}
+}
+
 static void bgp_model_base_apply(const struct lyd_node *old, const struct lyd_node *new)
 {
 	bool was = old && yang_dnode_exists(old, "autonomous-system");
@@ -136,7 +194,11 @@ static void bgp_model_base_apply(const struct lyd_node *old, const struct lyd_no
 		snprintf(as_pretty, sizeof(as_pretty), "%u", as);
 		ret = bgp_global_instance_set(as, as_pretty, NULL, BGP_INSTANCE_TYPE_DEFAULT,
 					      base_notation(new), &bgp, &out);
+	} else if (is) {
+		bgp = bgp_get_default();
 	}
+	if (is && bgp && ret == BGP_CFG_OK)
+		bgp_model_onoffs_apply(bgp, new);
 	/*
 	 * The validation of the candidate refuses what the setters refuse. A
 	 * refusal here is a defect of that validation: say so loudly, the

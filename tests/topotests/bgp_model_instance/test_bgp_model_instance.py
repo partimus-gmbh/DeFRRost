@@ -108,6 +108,52 @@ def test_the_model_ends_the_instance_and_makes_another(tgen):
     assert wait_local_as(r1, 65002) is None
 
 
+# The on/off settings of the instance: the leaf below /frr-bgp:bgp, the value
+# that differs from its default, and the classic line that bgpd shows for it
+# in "show bgp state-text" (the state bgpd runs with, as classic text).
+ONOFF = [
+    ("best-path/med/always-compare", True, "bgp always-compare-med"),
+    ("best-path/compare-router-id", True, "bgp bestpath compare-routerid"),
+    ("best-path/compare-aigp", True, "bgp bestpath aigp"),
+    (
+        "best-path/include-confederation-in-as-path-length",
+        True,
+        "bgp bestpath as-path confed",
+    ),
+    (
+        "best-path/use-imported-attributes",
+        True,
+        "bgp bestpath use-imported-attributes",
+    ),
+    ("best-path/compare-as-path-length", False, "bgp bestpath as-path ignore"),
+]
+
+
+def nested(path, value):
+    "The JSON of a leaf path below the instance."
+    out = value
+    for part in reversed(path.split("/")):
+        out = {part: out}
+    return out
+
+
+def state_lines(router):
+    out = router.vtysh_cmd("show bgp state-text")
+    return [line.strip() for line in out.splitlines()]
+
+
+@pytest.mark.parametrize("path,value,line", ONOFF)
+def test_an_on_off_setting_reaches_the_instance(tgen, path, value, line):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    assert line not in state_lines(r1), "%s is on before the commit" % line
+    edit_ok(r1, "merge", BGP, {MODULE: nested(path, value)})
+    assert line in state_lines(r1), state_lines(r1)
+    edit_ok(r1, "merge", BGP, {MODULE: nested(path, not value)})
+    assert line not in state_lines(r1), state_lines(r1)
+
+
 def test_the_classic_mode_is_as_before(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
