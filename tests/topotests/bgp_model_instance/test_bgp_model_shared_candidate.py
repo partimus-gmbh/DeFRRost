@@ -169,7 +169,11 @@ def test_a_batch_that_ends_after_a_commit_of_mgmtd(tgen):
     )
     for line, (output, code) in replies.items():
         assert code == 0, "%r: code %s: %s" % (line, code, output)
-    assert PRECISION % 6 in staged_running, "the staged command did not wait"
+    # the sequences are independent entries: the staged one is absent, the
+    # one committed before it is there
+    why = "the staged command did not wait: %s" % staged_running
+    assert command not in staged_running, why
+    assert PRECISION % 6 in staged_running, staged_running
     assert command in bgpd_running(r1), "the batch was lost: %s" % replies
     assert "router bgp 65001" in state_text(r1), "the commit of mgmtd was undone"
 
@@ -187,7 +191,9 @@ def test_a_session_that_closes_in_its_batch_after_a_commit_of_mgmtd(tgen):
     )
     for line, (output, code) in replies.items():
         assert code == 0, "%r: code %s: %s" % (line, code, output)
-    assert PRECISION % 3 in staged_running, "the staged command did not wait"
+    why = "the staged command did not wait: %s" % staged_running
+    assert command not in staged_running, why
+    assert PRECISION % 3 in staged_running, staged_running
     assert command in bgpd_running(r1), "the batch was lost: %s" % replies
     shown = state_text(r1)
     assert "router bgp 65010 view v1" in shown, "the commit of mgmtd was undone"
