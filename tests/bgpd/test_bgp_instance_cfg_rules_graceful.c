@@ -12,8 +12,11 @@
  * A rule here can add more than one text, so the cases compare every text
  * of an output in order. The adapters read the process and its list of
  * instances: the cases give them a process of their own, which is nothing
- * but a zeroed structure with a list of zeroed instances, and compare the
- * process, the list and every instance afterwards.
+ * but a zeroed structure with a list of zeroed instances, and compare
+ * afterwards: the pointer to the process, the process, the list, every
+ * instance and the bytes of the names the instances point at. A case is
+ * printed before its list is deleted, and a list that the check changed is
+ * not deleted.
  */
 
 #include <zebra.h>
@@ -116,18 +119,23 @@ static void mode_rule_cases(void)
 	}
 }
 
-/* A process of a case: the structure, its list and its instances. */
+/*
+ * A process of a case: the structure, its list, its instances and the
+ * names that the instances point at.
+ */
 static struct bgp_master process, process_before;
 /* static: the structures are large */
 static struct bgp instances[INSTANCES_MAX], instances_before[INSTANCES_MAX];
-static char names[INSTANCES_MAX][32];
+static char names[INSTANCES_MAX][32], names_before[INSTANCES_MAX][32];
+/* the list of the process as the case made it, and what it looked like */
+static struct list *list;
 static struct rules_list_shape list_before;
 static struct bgp_master *bm_before;
 
 /*
  * Give the adapters a process with flags and count zeroed instances, which
  * the case then fills. process_ready() takes what the adapter may not
- * change.
+ * change and points bm at the process.
  */
 static void process_begin(size_t count, uint32_t flags)
 {
@@ -136,6 +144,7 @@ static void process_begin(size_t count, uint32_t flags)
 	bm_before = bm;
 	memset(&process, 0, sizeof(process));
 	memset(instances, 0, sizeof(instances));
+	memset(names, 0, sizeof(names));
 	process.flags = flags;
 	process.bgp = list_new();
 	for (i = 0; i < count; i++)
@@ -146,23 +155,42 @@ static void process_ready(void)
 {
 	memcpy(&process_before, &process, sizeof(process));
 	memcpy(instances_before, instances, sizeof(instances));
-	rules_list_shape_of(process.bgp, &list_before);
+	memcpy(names_before, names, sizeof(names));
+	list = process.bgp;
+	rules_list_shape_of(list, &list_before);
 	bm = &process;
 }
 
-/* The adapter changed nothing of the process. The process ends. */
-static void process_end(void)
+/*
+ * The adapter changed nothing: the pointer to the process, which is
+ * compared with what process_ready() set it to BEFORE it is put back, the
+ * process, every instance, the bytes of the names the instances point at
+ * (the copy of an instance compares the pointer only) and the list. The
+ * list is read through the pointer taken before the check, and not at all
+ * when the process has another one. True: the list is the one the case
+ * made and nothing of it changed. Only then process_free() deletes it,
+ * behind the line of the case: nothing is deleted through a list that
+ * changed.
+ */
+static bool process_compared(void)
 {
+	rules_due("the pointer to the process being changed", bm != &process, false);
 	bm = bm_before;
 	rules_due("the process being changed",
 		  memcmp(&process, &process_before, sizeof(process)) != 0, false);
 	rules_due("an instance being changed",
 		  memcmp(instances, instances_before, sizeof(instances)) != 0, false);
-	/* the list is read only where the process still has the one it had */
-	if (process.bgp == process_before.bgp) {
-		rules_list_due("the list of the instances", process.bgp, &list_before);
-		list_delete(&process.bgp);
-	}
+	rules_due("the name of an instance being changed",
+		  memcmp(names, names_before, sizeof(names)) != 0, false);
+	rules_due("the process having another list", process.bgp != list, false);
+	return process.bgp == list &&
+	       rules_list_due("the list of the instances", list, &list_before);
+}
+
+static void process_free(bool list_kept)
+{
+	if (list_kept)
+		list_delete(&list);
 }
 
 /*
@@ -175,6 +203,7 @@ static void mode_check_case(const char *name, bool disabled, uint32_t flags,
 {
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	enum bgp_cfg_result ret;
+	bool list_kept;
 	size_t i;
 
 	rules_begin(name);
@@ -189,10 +218,11 @@ static void mode_check_case(const char *name, bool disabled, uint32_t flags,
 		ret = bgp_global_gr_disabled_set_check(&out);
 	else
 		ret = bgp_global_gr_restarter_set_check(&out);
-	process_end();
+	list_kept = process_compared();
 	rules_due("the result", ret, want);
 	texts_due(&out, texts);
 	rules_end();
+	process_free(list_kept);
 }
 
 static void mode_check_cases(void)
@@ -289,6 +319,7 @@ static void shutdown_instance_cases(void)
 	};
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	enum bgp_cfg_result ret;
+	bool list_kept;
 	char name[128];
 	size_t f;
 	int has;
@@ -311,10 +342,11 @@ static void shutdown_instance_cases(void)
 			SET_FLAG(instances[0].flags, BGP_FLAG_GRACEFUL_SHUTDOWN);
 			process_ready();
 			ret = forms[f].check(&out);
-			process_end();
+			list_kept = process_compared();
 			rules_due("the result", ret, has ? BGP_CFG_REFUSED : BGP_CFG_OK);
 			texts_due(&out, has ? forms[f].text : "");
 			rules_end();
+			process_free(list_kept);
 		}
 }
 
@@ -365,6 +397,7 @@ static void shutdown_process_cases(void)
 	struct bgp_graceful_shutdown_instance facts[INSTANCES_MAX];
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	enum bgp_cfg_result ret;
+	bool list_kept;
 	char name[128];
 	size_t c, i;
 
@@ -405,10 +438,11 @@ static void shutdown_process_cases(void)
 				SET_FLAG(instances[i].flags, BGP_FLAG_GRACEFUL_SHUTDOWN);
 		process_ready();
 		ret = bgp_global_graceful_shutdown_set_check(&out);
-		process_end();
+		list_kept = process_compared();
 		rules_due("the result", ret, rows[c].want);
 		texts_due(&out, rows[c].texts);
 		rules_end();
+		process_free(list_kept);
 	}
 }
 
