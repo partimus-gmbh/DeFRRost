@@ -36,6 +36,7 @@
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_rpki.h"
+#include "bgpd/bgp_model.h"
 #include "bgpd/bgp_debug.h"
 #include "northbound_cli.h"
 
@@ -2084,6 +2085,10 @@ static int bgp_rpki_hook_write_vrf(struct vty *vty, struct vrf *vrf)
 {
 	int ret;
 
+	/* the model holds the RPKI configuration in a model mode */
+	if (bgp_model_mode())
+		return 0;
+
 	ret = bgp_rpki_write_vrf(vty, vrf);
 	if (ret == ERROR)
 		return 0;
@@ -3380,9 +3385,14 @@ DEFPY_YANG (no_match_aspa,
 }
 #endif /* FOUND_ASPA */
 
-static void install_cli_commands(void)
+/*
+ * The RPKI configuration: the rpki nodes and everything in them. It is BGP
+ * configuration that the model holds (yang/frr-bgp-rpki.yang), so none of
+ * it in a model mode. Its writers go with it: config_write() is the writer
+ * of rpki_node, bgp_rpki_hook_write_vrf() returns at once in a model mode.
+ */
+static void install_config_commands(void)
 {
-	// TODO: make config write work
 	install_node(&rpki_node);
 	install_default(RPKI_NODE);
 	install_node(&rpki_vrf_node);
@@ -3390,12 +3400,7 @@ static void install_cli_commands(void)
 	install_element(CONFIG_NODE, &rpki_cmd);
 	install_element(CONFIG_NODE, &no_rpki_cmd);
 
-
-	install_element(ENABLE_NODE, &bgp_rpki_start_cmd);
-	install_element(ENABLE_NODE, &bgp_rpki_stop_cmd);
-
 	/* Install rpki reset command */
-	install_element(ENABLE_NODE, &rpki_reset_cmd);
 	install_element(RPKI_NODE, &rpki_reset_config_mode_cmd);
 
 	/* Install rpki polling period commands */
@@ -3437,6 +3442,18 @@ static void install_cli_commands(void)
 	install_element(RPKI_VRF_NODE, &rpki_cache_tcp_cmd);
 	install_element(RPKI_VRF_NODE, &rpki_cache_ssh_cmd);
 	install_element(RPKI_VRF_NODE, &no_rpki_cache_cmd);
+}
+
+static void install_cli_commands(void)
+{
+	if (!bgp_model_mode())
+		install_config_commands();
+
+	install_element(ENABLE_NODE, &bgp_rpki_start_cmd);
+	install_element(ENABLE_NODE, &bgp_rpki_stop_cmd);
+
+	/* Install rpki reset command */
+	install_element(ENABLE_NODE, &rpki_reset_cmd);
 
 	/* Install show commands */
 	install_element(VIEW_NODE, &show_rpki_prefix_table_cmd);
