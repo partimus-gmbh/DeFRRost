@@ -62,6 +62,12 @@ struct mgmt_be_client {
 
 	struct mgmt_be_txn_ctx *config_txn;
 
+	/*
+	 * This process started to apply a configuration of mgmtd. Set once,
+	 * never cleared: a fact of the process, not of the connection.
+	 */
+	bool holds_config;
+
 	struct mgmt_be_client_cbs cbs;
 	uintptr_t user_data;
 };
@@ -706,6 +712,8 @@ static bool mgmt_be_txn_proc_cfgapply(struct mgmt_be_txn_ctx *txn)
 	 * Now apply all the batches we have applied in one go.
 	 */
 	gettimeofday(&apply_nb_cfg_start, NULL);
+	/* before the apply: a partial apply also leaves configuration behind */
+	client_ctx->holds_config = true;
 	nb_candidate_commit_apply(txn->nb_txn, err_buf, sizeof(err_buf) - 1);
 	be_client_shared_candidate_sync(client_ctx);
 	gettimeofday(&apply_nb_cfg_end, NULL);
@@ -1210,9 +1218,12 @@ static int mgmt_be_send_subscribe(struct mgmt_be_client *client)
 		mgmt_msg_native_add_str(msg, cbs->rpc_xpaths[i]);
 	msg->nrpc = cbs->nrpc_xpaths;
 
-	debug_be_client("Sending SUBSCRIBE name: %s xpaths: config %d oper: %d notify: %d rpc: %d",
+	/* only a client that asked for it, and only while it holds nothing */
+	msg->fresh = cbs->config_first && !client->holds_config;
+
+	debug_be_client("Sending SUBSCRIBE name: %s xpaths: config %d oper: %d notify: %d rpc: %d fresh: %s",
 			client->name, cbs->nconfig_xpaths, cbs->noper_xpaths, cbs->nnotify_xpaths,
-			cbs->nrpc_xpaths);
+			cbs->nrpc_xpaths, msg->fresh ? "yes" : "no");
 
 	ret = be_client_send_native_msg(client, msg, mgmt_msg_native_get_msg_len(msg), false);
 	mgmt_msg_native_free_msg(msg);

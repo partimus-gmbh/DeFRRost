@@ -284,8 +284,19 @@ static int txn_cfg_make_and_send_cfg_req(struct txn_req_commit *ccreq,
 	uint batch_items = 0;
 	uint num_chgs = 0;
 	uint64_t clients, chg_clients;
+	/*
+	 * An ordinary commit, validate-only included, leaves out the backends
+	 * that wait for their full configuration (struct mgmt_msg_subscribe,
+	 * fresh). This commit holds the txn lock on running, so their initial
+	 * configuration reads running after it ended and carries its changes.
+	 */
+	uint64_t pending = init_client_mask ? 0 : mgmt_be_cfg_pending_clients();
 	char op;
 	int ret = -1;
+
+	if (pending)
+		_dbg("txn-id: %" PRIu64 " leaves out clients before their full config: %pMBM",
+		     txn_req->txn->txn_id, &pending);
 
 	RB_FOREACH_SAFE (cb, nb_config_cbs, changes, nxt) {
 		chg = (struct nb_config_change *)cb;
@@ -313,7 +324,8 @@ static int txn_cfg_make_and_send_cfg_req(struct txn_req_commit *ccreq,
 			clients = init_client_mask;
 		else
 			clients = mgmt_be_interested_clients(xpath, MGMT_BE_XPATH_SUBSCR_TYPE_CFG,
-							     "SEND-CFG");
+							     "SEND-CFG") &
+				  ~pending;
 		if (!clients)
 			_dbg("No backends interested in xpath: %s", xpath);
 
@@ -619,7 +631,10 @@ static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result res
 		 * A backend that applied the configuration has all of it, see
 		 * struct mgmt_msg_cfg_init_done. One that rejected it gets it
 		 * again on a new connection, one that did not answer the apply
-		 * in time is disconnected for that by the cleanup.
+		 * in time is disconnected for that by the cleanup. Running is
+		 * released above (or stays locked by another init) and
+		 * CFG_INIT_DONE ends cfg_pending here, in the same event: no
+		 * commit can fall between the two.
 		 */
 		if (success)
 			FOREACH_BE_ADAPTER_BITS (id, adapter, ccreq->clients & ~ccreq->clients_wait)

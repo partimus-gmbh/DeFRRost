@@ -511,7 +511,15 @@ static void be_adapter_handle_subscribe(struct mgmt_msg_subscribe *msg, size_t m
 	}
 	mgmt_be_adapters_by_id[adapter->id] = adapter;
 
-	_dbg("\"%s\" backend has client id: %u", adapter->name, id);
+	/*
+	 * Nothing but the full configuration until CFG_INIT_DONE. mgmtd's own
+	 * client gets no initial configuration and no CFG_INIT_DONE
+	 * (txn_cfg_be_client_connect()), so it is never pending.
+	 */
+	adapter->cfg_pending = msg->fresh && id != MGMTD_BE_CLIENT_ID_MGMTD;
+
+	_dbg("\"%s\" backend has client id: %u%s", adapter->name, id,
+	     adapter->cfg_pending ? ", full configuration first" : "");
 
 	/* schedule INIT sequence now that it is registered */
 	be_adapter_sched_init_event(adapter);
@@ -563,6 +571,13 @@ static void be_adapter_process_msg(uint8_t version, uint8_t *data, size_t msg_le
 	}
 	if (msg_len < sizeof(*msg)) {
 		_log_err("native message to adapter %s too short %zu", adapter->name, msg_len);
+		return;
+	}
+	/* the handlers read the fixed fields of their message */
+	if (msg_len < mgmt_msg_get_min_size(msg->code)) {
+		_log_err("%s from adapter %s too short %zu", mgmt_msg_code_name(msg->code),
+			 adapter->name, msg_len);
+		msg_conn_disconnect(adapter->conn, false);
 		return;
 	}
 
@@ -794,7 +809,21 @@ void mgmt_be_adapter_send_cfg_init_done(struct mgmt_be_client_adapter *adapter)
 	msg->code = MGMT_MSG_CODE_CFG_INIT_DONE;
 	if (mgmt_be_adapter_send(adapter, msg))
 		msg_conn_disconnect(adapter->conn, false);
+	else
+		/* queued behind the configuration: commits may follow it now */
+		adapter->cfg_pending = false;
 	mgmt_msg_native_free_msg(msg);
+}
+
+uint64_t mgmt_be_cfg_pending_clients(void)
+{
+	struct mgmt_be_client_adapter *adapter;
+	uint64_t clients = 0;
+
+	LIST_FOREACH (adapter, &be_adapters, link)
+		if (adapter->cfg_pending && adapter->id < MGMTD_BE_CLIENT_ID_MAX)
+			SET_IDBIT(clients, adapter->id);
+	return clients;
 }
 
 /*

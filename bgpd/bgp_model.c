@@ -1804,7 +1804,14 @@ static const char *const bgp_config_xpaths[] = {
 	"/frr-bgp-policy:bgp-policy",
 };
 
+/*
+ * Only a model-mode bgpd creates the client (bgp_model_init), so only it asks
+ * for the full configuration before any commit: a commit with the AS alone
+ * would make the instance before the snapshot sets what its creation reads
+ * (bm->ip_tos for the listener).
+ */
 static struct mgmt_be_client_cbs bgp_be_client_data = {
+	.config_first = true,
 	.config_xpaths = bgp_config_xpaths,
 	.nconfig_xpaths = array_size(bgp_config_xpaths),
 };

@@ -655,10 +655,20 @@ struct mgmt_msg_commit_reply {
  * @noper: Number of oper-state paths that follow config.
  * @nnotif: Number of notif paths that follow oper.
  * @nrpc: Number of rpc paths that follow notif.
+ * @fresh: The client asks for its full configuration first: it holds no
+ *	   configuration from mgmtd and asked for this order (see
+ *	   mgmt_be_client_cbs.config_first). Until mgmtd has sent it struct
+ *	   mgmt_msg_cfg_init_done, mgmtd leaves it out of every other commit
+ *	   (validate-only included). A commit that changes running cannot run
+ *	   while the initial configuration is read and applied, so the full
+ *	   configuration carries every commit the client did not get. 0 keeps
+ *	   the old order: the client may get a commit before its full
+ *	   configuration.
  * @strings: A sequence of strings that starts with the name of the client
  *	     followed by @nconfig xpath prefxies, then by @noper xpath
  *	     prefixes, finally by @nrpc xpath prefixes.
  *
+ * Changing this layout needs mgmtd and its backends of the same version.
  */
 struct mgmt_msg_subscribe {
 	struct mgmt_msg_header;
@@ -666,9 +676,14 @@ struct mgmt_msg_subscribe {
 	uint16_t noper;	  /* oper-state path count */
 	uint16_t nnotify; /* notif path count */
 	uint16_t nrpc;	  /* rpc path count */
+	uint8_t fresh;
+	uint8_t resv2[7];
 
 	alignas(8) char strings[];
 };
+
+_Static_assert(sizeof(struct mgmt_msg_subscribe) == offsetof(struct mgmt_msg_subscribe, strings),
+	       "Size mismatch");
 
 
 /**
@@ -747,6 +762,12 @@ struct mgmt_msg_cfg_apply_req {
  * rejects its initial configuration, or does not apply it in time, does not
  * get it: mgmtd disconnects it and sends the configuration again on the
  * next connection.
+ *
+ * For a backend that subscribed with mgmt_msg_subscribe.fresh set, this
+ * message also ends the time in which mgmtd sends it nothing but its initial
+ * configuration: the next config message it gets is a new commit. mgmtd
+ * releases running and sends this message in one step, so no commit falls
+ * between the two.
  */
 struct mgmt_msg_cfg_init_done {
 	struct mgmt_msg_header;
