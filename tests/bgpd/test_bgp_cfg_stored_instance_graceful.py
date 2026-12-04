@@ -18,7 +18,7 @@ FORMS = [
 ]
 
 # The two cases of a second message are those of the one setter that looks
-# at zebra twice.
+# at zebra twice. The cases of the other mode are those of the two removals.
 INSTANCE = [
     "the mode changes, nothing to tell zebra",
     "the mode changes, zebra takes the message",
@@ -28,6 +28,9 @@ INSTANCE = [
     "nothing to do, nothing to tell zebra",
     "nothing to do, zebra takes the message",
     "nothing to do, the message fails",
+    "the other mode stays, nothing to tell zebra",
+    "the other mode stays, zebra takes the message",
+    "the other mode stays, the message fails",
     "the mode in place is none, nothing to tell zebra",
     "the mode in place is none, zebra takes the message",
     "the mode in place is none, the message fails",
@@ -48,6 +51,8 @@ for form in FORMS:
         if "both messages" in case or "second message" in case:
             if form != FORMS[1]:
                 continue
+        if "the other mode" in case and form not in (FORMS[1], FORMS[3]):
+            continue
         TestBgpCfgStoredInstanceGraceful.okfail("%s of an instance: %s" % (form, case))
 
 for form in FORMS:

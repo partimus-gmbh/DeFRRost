@@ -151,6 +151,11 @@ static const struct form {
 	enum global_mode from;
 	enum global_mode to;
 	enum global_mode idle;
+	/*
+	 * A removal: the mode of the other command, which it leaves in
+	 * place. A set changes every mode but its own: GLOBAL_INVALID.
+	 */
+	enum global_mode other;
 	/* the setter of an instance looks at zebra again behind a change */
 	bool second_look;
 	/*
@@ -165,22 +170,26 @@ static const struct form {
 } forms[] = {
 	/* set over the other mode, which goes */
 	{ "restarting mode set", bgp_instance_gr_restarter_set, bgp_global_gr_restarter_set,
-	  GLOBAL_HELPER, GLOBAL_GR, GLOBAL_GR, false, BM_FLAG_GR_DISABLED, BM_FLAG_GR_RESTARTER,
-	  BM_FLAG_GR_RESTARTER, "" },
+	  GLOBAL_HELPER, GLOBAL_GR, GLOBAL_GR, GLOBAL_INVALID, false, BM_FLAG_GR_DISABLED,
+	  BM_FLAG_GR_RESTARTER, BM_FLAG_GR_RESTARTER, "" },
 	/* a removal finds its flag clear while the other mode is there */
 	{ "restarting mode removal", bgp_instance_gr_restarter_unset,
-	  bgp_global_gr_restarter_unset, GLOBAL_GR, GLOBAL_HELPER, GLOBAL_HELPER, true,
-	  BM_FLAG_GR_RESTARTER, 0, BM_FLAG_GR_DISABLED, "" },
+	  bgp_global_gr_restarter_unset, GLOBAL_GR, GLOBAL_HELPER, GLOBAL_HELPER, GLOBAL_DISABLE,
+	  true, BM_FLAG_GR_RESTARTER, 0, BM_FLAG_GR_DISABLED, "" },
 	{ "disabled mode set", bgp_instance_gr_disabled_set, bgp_global_gr_disabled_set,
-	  GLOBAL_HELPER, GLOBAL_DISABLE, GLOBAL_DISABLE, false, 0, BM_FLAG_GR_DISABLED,
-	  BM_FLAG_GR_DISABLED, "disable" },
+	  GLOBAL_HELPER, GLOBAL_DISABLE, GLOBAL_DISABLE, GLOBAL_INVALID, false, 0,
+	  BM_FLAG_GR_DISABLED, BM_FLAG_GR_DISABLED, "disable" },
 	{ "disabled mode removal", bgp_instance_gr_disabled_unset, bgp_global_gr_disabled_unset,
-	  GLOBAL_DISABLE, GLOBAL_HELPER, GLOBAL_HELPER, false, BM_FLAG_GR_DISABLED, 0,
+	  GLOBAL_DISABLE, GLOBAL_HELPER, GLOBAL_HELPER, GLOBAL_GR, false, BM_FLAG_GR_DISABLED, 0,
 	  BM_FLAG_GR_RESTARTER, "disable" },
 };
 
-/* From which mode a case of an instance starts. */
-enum start { CHANGE, IDLE, NO_MODE };
+/*
+ * From which mode a case of an instance starts: one the command changes,
+ * one in which it has nothing to do (the mode it sets, or helper for a
+ * removal), for a removal the mode of the other command, or none.
+ */
+enum start { CHANGE, IDLE, OTHER, NO_MODE };
 
 static const struct scenario {
 	const char *says;
@@ -207,6 +216,13 @@ static const struct scenario {
 	{ "nothing to do, zebra takes the message", IDLE, ZEBRA_GR_ENABLE, "W", BGP_CFG_OK, 1, "" },
 	{ "nothing to do, the message fails", IDLE, ZEBRA_GR_ENABLE, "F", BGP_CFG_STORED_REFUSED,
 	  1, INVALID },
+	/* a removal while the instance has the mode of the other command */
+	{ "the other mode stays, nothing to tell zebra", OTHER, ZEBRA_GR_DISABLE, "W", BGP_CFG_OK,
+	  0, "" },
+	{ "the other mode stays, zebra takes the message", OTHER, ZEBRA_GR_ENABLE, "W", BGP_CFG_OK,
+	  1, "" },
+	{ "the other mode stays, the message fails", OTHER, ZEBRA_GR_ENABLE, "F",
+	  BGP_CFG_STORED_REFUSED, 1, INVALID },
 	{ "the mode in place is none, nothing to tell zebra", NO_MODE, ZEBRA_GR_DISABLE, "W",
 	  BGP_CFG_REFUSED, 0, FAILED },
 	{ "the mode in place is none, zebra takes the message", NO_MODE, ZEBRA_GR_ENABLE, "W",
@@ -225,9 +241,10 @@ static const struct scenario {
 static void instance_case(const struct form *form, const struct scenario *scenario)
 {
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
-	enum global_mode before = scenario->start == CHANGE ? form->from
-				  : scenario->start == IDLE ? form->idle
-							    : GLOBAL_INVALID;
+	enum global_mode before = scenario->start == CHANGE  ? form->from
+				  : scenario->start == IDLE  ? form->idle
+				  : scenario->start == OTHER ? form->other
+							     : GLOBAL_INVALID;
 	enum global_mode after = scenario->start == CHANGE ? form->to : before;
 	/* from the fixture and the answers of the case, not from the instance */
 	enum zebra_gr_mode told = told_due(scenario->told, scenario->answers, scenario->messages);
@@ -393,6 +410,8 @@ void cfg_stored_cases_instance_graceful(void)
 	for (f = 0; f < array_size(forms); f++)
 		for (s = 0; s < array_size(scenarios); s++) {
 			if (scenarios[s].second_look && !forms[f].second_look)
+				continue;
+			if (scenarios[s].start == OTHER && forms[f].other == GLOBAL_INVALID)
 				continue;
 			instance_case(&forms[f], &scenarios[s]);
 		}
