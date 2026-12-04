@@ -99,6 +99,9 @@ static void vty_event_serv(enum vty_event event, struct vty_serv *);
 static void vty_event(enum vty_event, struct vty *);
 static int vtysh_flush(struct vty *vty);
 
+/* Master of the threads. */
+static struct event_loop *vty_master;
+
 /* Extern host structure from command.c */
 extern struct host host;
 
@@ -2241,15 +2244,188 @@ void vty_pass_fd(struct vty *vty, int fd)
 	vty->pass_fd = fd;
 }
 
+/*
+ * A configuration transaction can stay open across events, in a backend of
+ * mgmtd from mgmtd's CFG_REQ to its CFG_APPLY (nb_transaction_open()). A
+ * commit of the vty in that time is refused, and with it a whole batch of
+ * a file load: the batch was lost while mgmtd's commit succeeded. So a line
+ * of a vtysh session in the configuration node waits for the end of that
+ * transaction, at most VTY_NB_WAIT_SEC, for every loader (vtysh -b, -f,
+ * frr-reload.py) and every daemon. When the wait runs out the line runs,
+ * a commit it makes is refused as before, and the log says so. The wait
+ * holds the answer, and vtysh sends no next line before the answer (see
+ * vtysh_read()). mgmtd itself commits through its datastores, it does not
+ * wait.
+ */
+#define VTY_NB_WAIT_SEC 60
+
+enum vtysh_line {
+	VTYSH_LINE_NEXT, /* answered: go on with the input */
+	VTYSH_LINE_STOP, /* read no more of this input */
+	VTYSH_LINE_HELD, /* not answered yet: the answer resumes the reading */
+};
+
+static unsigned int vtysh_nb_waiting;
+static struct event *vtysh_nb_wait_resume_ev;
+
+static void vtysh_nb_wait_expired(struct event *event);
+
+/* True: the line in vty->buf waits for the end of the open transaction. */
+static bool vtysh_nb_wait(struct vty *vty)
+{
+	uint64_t txn = nb_transaction_open();
+
+	if (!vty->config || vty_mgmt_candidate_config || !txn || txn == vty->nb_wait_given_up)
+		return false;
+	if (!vty->nb_wait) {
+		vty->nb_wait = true;
+		vtysh_nb_waiting++;
+		event_add_timer(vty_master, vtysh_nb_wait_expired, vty, VTY_NB_WAIT_SEC,
+				&vty->t_nb_wait);
+		zlog_info("vty[%d]@%s: a configuration transaction is in flight, the command waits for its end: %s",
+			  vty->fd, vty->address, vty->buf);
+	}
+	return true;
+}
+
+static void vtysh_nb_wait_clear(struct vty *vty)
+{
+	if (!vty->nb_wait)
+		return;
+	vty->nb_wait = false;
+	vtysh_nb_waiting--;
+	event_cancel(&vty->t_nb_wait);
+}
+
+/* Run the line in vty->buf and answer vtysh. */
+static enum vtysh_line vtysh_line_execute(struct vty *vty)
+{
+	uint8_t header[4] = { 0, 0, 0, 0 };
+	int ret;
+
+	if (vtysh_nb_wait(vty))
+		return VTYSH_LINE_HELD;
+
+	ret = vty_execute(vty);
+	/* Note that vty_execute clears the command buffer and resets
+	   vty->length to 0. */
+
+	/* Return result. */
+#ifdef VTYSH_DEBUG
+	printf("result: %d\n", ret);
+	printf("vtysh node: %d\n", vty->node);
+#endif /* VTYSH_DEBUG */
+	if (vty->pass_fd >= 0) {
+		memset(vty->pass_fd_status, 0, 4);
+		vty->pass_fd_status[3] = ret;
+		vty->status = VTY_PASSFD;
+
+		if (!event_is_scheduled(vty->t_write))
+			vty_event(VTYSH_WRITE, vty);
+
+		/* this introduces a "sequence point"
+		 * command output is written normally,
+		 * read processing is suspended until
+		 * buffer is empty
+		 * then retcode + FD is written
+		 * then normal processing resumes
+		 *
+		 * => skip vty_event(VTYSH_READ, vty)!
+		 */
+		return VTYSH_LINE_HELD;
+	} else {
+		assertf(vty->status != VTY_PASSFD, "%p address=%s passfd=%d", vty, vty->address,
+			vty->pass_fd);
+
+		/* normalize other invalid values */
+		vty->pass_fd = -1;
+	}
+
+	/* hack for asynchronous "write integrated"
+	 * - other commands in "buf" will be ditched
+	 * - input during pending config-write is
+	 * "unsupported" */
+	if (ret == CMD_SUSPEND)
+		return VTYSH_LINE_STOP;
+
+	/* with new infra we need to stop response till
+	 * we get response through callback.
+	 */
+	if (vty->mgmt_req_pending_cmd) {
+		debug_fe_client("postpone CLI response pending mgmtd %s on vty session-id %" PRIu64,
+				vty->mgmt_req_pending_cmd, vty->mgmt_session_id);
+		return VTYSH_LINE_HELD;
+	}
+
+	/* warning: watchfrr hardcodes this result write
+	 */
+	header[3] = ret;
+	buffer_put(vty->obuf, header, 4);
+
+	if (!event_is_scheduled(vty->t_write) && (vtysh_flush(vty) < 0))
+		/* Try to flush results; exit if a write
+		 * error occurs. */
+		return VTYSH_LINE_STOP;
+
+	/* If we encountered an error, break now */
+	if (vty->status == VTY_CLOSE)
+		return VTYSH_LINE_STOP;
+
+	return VTYSH_LINE_NEXT;
+}
+
+/* The wait of vty ended: run its line, then read on. */
+static void vtysh_nb_wait_done(struct vty *vty)
+{
+	vtysh_nb_wait_clear(vty);
+	if (vtysh_line_execute(vty) == VTYSH_LINE_HELD)
+		return;
+	if (vty->status == VTY_CLOSE)
+		vty_close(vty);
+	else
+		vty_event(VTYSH_READ, vty);
+}
+
+static void vtysh_nb_wait_expired(struct event *event)
+{
+	struct vty *vty = EVENT_ARG(event);
+
+	vty->nb_wait_given_up = nb_transaction_open();
+	flog_err(EC_LIB_VTY,
+		 "vty[%d]@%s: the configuration transaction in flight did not end within %u seconds, the command runs now and a commit of it is refused: %s",
+		 vty->fd, vty->address, VTY_NB_WAIT_SEC, vty->buf);
+	vtysh_nb_wait_done(vty);
+}
+
+static void vtysh_nb_wait_resume(struct event *event)
+{
+	struct vty *vty;
+
+	frr_each_safe (vtys, vtysh_sessions, vty) {
+		/* a transaction that opened since then is waited for */
+		if (nb_transaction_open())
+			return;
+		if (vty->nb_wait)
+			vtysh_nb_wait_done(vty);
+	}
+}
+
+static int vtysh_nb_transaction_end(void)
+{
+	if (vtysh_nb_waiting)
+		event_add_event(vty_master, vtysh_nb_wait_resume, NULL, 0,
+				&vtysh_nb_wait_resume_ev);
+	return 0;
+}
+
 static void vtysh_read(struct event *event)
 {
-	int ret;
 	int sock;
 	int nbytes;
 	struct vty *vty;
 	unsigned char buf[VTY_READ_BUFSIZ];
 	unsigned char *p;
-	uint8_t header[4] = {0, 0, 0, 0};
+	enum vtysh_line line = VTYSH_LINE_NEXT;
 
 	sock = EVENT_FD(event);
 	vty = EVENT_ARG(event);
@@ -2260,8 +2436,9 @@ static void vtysh_read(struct event *event)
 	 *
 	 * There are multiple paths out of the "copying to vty->buf" loop, which
 	 * lose any content not yet copied from the stack `buf`, `passfd`,
-	 * `CMD_SUSPEND` and finally if a front-end for mgmtd (generally this
-	 * would be mgmtd itself). So these code paths are counting on vtysh not
+	 * `CMD_SUSPEND`, if a front-end for mgmtd (generally this would be
+	 * mgmtd itself) and a line that waits for the end of an open
+	 * configuration transaction. So these code paths are counting on vtysh not
 	 * sending us more than 1 command line before waiting on the reply to
 	 * that command.
 	 */
@@ -2298,79 +2475,16 @@ static void vtysh_read(struct event *event)
 		flog_err(EC_LIB_VTY, "Command too long (%d bytes): %.80s...", nbytes, buf);
 		vty_out(vty, "%% Command is too long.\n");
 	} else {
-		for (p = buf; p < buf + nbytes; p++) {
+		for (p = buf; p < buf + nbytes && line == VTYSH_LINE_NEXT; p++) {
 			vty->buf[vty->length++] = *p;
-			if (*p == '\0') {
-				/* Pass this line to parser. */
-				ret = vty_execute(vty);
-/* Note that vty_execute clears the command buffer and resets
-   vty->length to 0. */
-
-/* Return result. */
-#ifdef VTYSH_DEBUG
-				printf("result: %d\n", ret);
-				printf("vtysh node: %d\n", vty->node);
-#endif /* VTYSH_DEBUG */
-				if (vty->pass_fd >= 0) {
-					memset(vty->pass_fd_status, 0, 4);
-					vty->pass_fd_status[3] = ret;
-					vty->status = VTY_PASSFD;
-
-					if (!event_is_scheduled(vty->t_write))
-						vty_event(VTYSH_WRITE, vty);
-
-					/* this introduces a "sequence point"
-					 * command output is written normally,
-					 * read processing is suspended until
-					 * buffer is empty
-					 * then retcode + FD is written
-					 * then normal processing resumes
-					 *
-					 * => skip vty_event(VTYSH_READ, vty)!
-					 */
-					return;
-				} else {
-					assertf(vty->status != VTY_PASSFD,
-						"%p address=%s passfd=%d", vty,
-						vty->address, vty->pass_fd);
-
-					/* normalize other invalid values */
-					vty->pass_fd = -1;
-				}
-
-				/* hack for asynchronous "write integrated"
-				 * - other commands in "buf" will be ditched
-				 * - input during pending config-write is
-				 * "unsupported" */
-				if (ret == CMD_SUSPEND)
-					break;
-
-				/* with new infra we need to stop response till
-				 * we get response through callback.
-				 */
-				if (vty->mgmt_req_pending_cmd) {
-					debug_fe_client("postpone CLI response pending mgmtd %s on vty session-id %" PRIu64,
-							vty->mgmt_req_pending_cmd,
-							vty->mgmt_session_id);
-					return;
-				}
-
-				/* warning: watchfrr hardcodes this result write
-				 */
-				header[3] = ret;
-				buffer_put(vty->obuf, header, 4);
-
-				if (!event_is_scheduled(vty->t_write) && (vtysh_flush(vty) < 0))
-					/* Try to flush results; exit if a write
-					 * error occurs. */
-					break;
-
-				/* If we encountered an error, break now */
-				if (vty->status == VTY_CLOSE)
-					break;
-			}
+			/* Pass this line to parser. */
+			if (*p == '\0')
+				line = vtysh_line_execute(vty);
 		}
 	}
+
+	if (line == VTYSH_LINE_HELD)
+		return;
 
 	if (vty->status == VTY_CLOSE)
 		vty_close(vty);
@@ -2430,6 +2544,11 @@ void vty_close(struct vty *vty)
 	bool was_stdio = false;
 
 	vty->status = VTY_CLOSE;
+
+#ifdef VTYSH
+	/* a line that waits is not run */
+	vtysh_nb_wait_clear(vty);
+#endif /* VTYSH */
 
 	/*
 	 * If we reach here with pending config to commit we will be losing it
@@ -2905,9 +3024,6 @@ int vty_config_node_exit(struct vty *vty)
 
 	return 1;
 }
-
-/* Master of the threads. */
-static struct event_loop *vty_master;
 
 static void vty_event_serv(enum vty_event event, struct vty_serv *vty_serv)
 {
@@ -3503,6 +3619,10 @@ void vty_init(struct event_loop *master_thread, bool do_command_logging)
 		vty_log_commands_perm = true;
 	}
 
+#ifdef VTYSH
+	hook_register(nb_transaction_end, vtysh_nb_transaction_end);
+#endif /* VTYSH */
+
 	install_element(ENABLE_NODE, &terminal_monitor_cmd);
 	install_element(ENABLE_NODE, &terminal_no_monitor_cmd);
 	install_element(ENABLE_NODE, &no_terminal_monitor_cmd);
@@ -3546,6 +3666,11 @@ void vty_terminate(void)
 
 	vtys_fini(vtysh_sessions);
 	vtys_init(vtysh_sessions);
+
+#ifdef VTYSH
+	event_cancel(&vtysh_nb_wait_resume_ev);
+	hook_unregister(nb_transaction_end, vtysh_nb_transaction_end);
+#endif /* VTYSH */
 
 	vty_serv_stop();
 }
