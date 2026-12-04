@@ -194,7 +194,9 @@ def edit_refused(node, op, xpath, data, message, root, unchanged=None):
     """A commit mgmtd must refuse with message. The running and the
     candidate configuration below root are as before the edit (mgmtd puts
     the candidate back itself), and unchanged(), the caller's check of
-    what the configuration drives (its routes, say), passes."""
+    what the configuration drives (its routes, say), passes: it asserts by
+    itself and returns None, or it answers True. False, or any other
+    answer, fails the test."""
     before = {name: datastore(node, name, root) for name in ("running", "candidate")}
     out = _edit_status(node, op, xpath, data)[1]
     assert message in out, out
@@ -206,4 +208,23 @@ def edit_refused(node, op, xpath, data, message, root, unchanged=None):
             after,
         )
     if unchanged:
-        unchanged()
+        result = unchanged()
+        assert result is None or result is True, (
+            "the refused edit changed what the configuration drives: the check answered %r"
+            % (result,)
+        )
+
+
+def config_loads_ok(node):
+    """Every load of /etc/frr/frr.conf ("vtysh -f") that the start of
+    node's daemons ran since the last call exited 0, and there was one at
+    least. Call it after the routers started and after every restart.
+    The topotest library records the loads and fails none
+    (lib/topotest.py, Router.config_loads)."""
+    loads, node.net.config_loads = node.net.config_loads, []
+    assert loads, "%s: no configuration load ran" % node.name
+    failed = ["exit %s\n%s" % load for load in loads if load[0] != 0]
+    assert not failed, "%s: a configuration load failed:\n%s" % (
+        node.name,
+        "\n".join(failed),
+    )
