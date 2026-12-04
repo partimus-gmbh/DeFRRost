@@ -155,6 +155,8 @@ ONOFF = [
     ),
     ("graceful-restart/notification", False, "no bgp graceful-restart notification"),
     ("reject-as-sets", False, "no bgp reject-as-sets"),
+    ("best-path/med/deterministic", True, "bgp deterministic-med"),
+    ("graceful-shutdown", True, "bgp graceful-shutdown"),
     ("best-path/prefer-mpls-over-srv6", True, "bgp bestpath prefer-mpls-over-srv6"),
     ("best-path/med/compare-confederation-paths", True, "bgp bestpath med confed"),
     ("best-path/med/missing-as-worst", True, "bgp bestpath med missing-as-worst"),
@@ -226,8 +228,8 @@ def test_an_on_off_setting_reaches_the_instance(tgen, path, value, line):
     assert line not in state_lines(r1), state_lines(r1)
 
 
-# The number settings of the instance: the leaf, a value that is not its
-# default, and the classic line bgpd shows for that value.
+# The number and value settings of the instance: the leaf, a value that is
+# not its default, and the classic line bgpd shows for that value.
 NUMBERS = [
     (
         "conditional-advertisement-interval",
@@ -239,6 +241,16 @@ NUMBERS = [
     ("minimum-holdtime", 9, "bgp minimum-holdtime 9"),
     ("packets-per-read", 7, "read-quanta 7"),
     ("default-originate/evaluation-interval", 21, "bgp default-originate timer 21"),
+    ("advertisement-delay", 44, "advertisement-delay 44"),
+    (
+        "update-group-packet-queue-limit",
+        55,
+        "bgp default subgroup-pkt-queue-max 55",
+    ),
+    ("update-group-coalesce-time", 1500, "coalesce-time 1500"),
+    ("router-id", "10.9.9.9", "bgp router-id 10.9.9.9"),
+    ("route-reflection/cluster-id", "10.8.8.8", "bgp cluster-id 10.8.8.8"),
+    ("confederation/identifier", 65100, "bgp confederation identifier 65100"),
     ("graceful-restart/restart-time", 77, "bgp graceful-restart restart-time 77"),
     (
         "graceful-restart/stale-path-time",
@@ -351,6 +363,48 @@ def test_the_multipath_of_different_neighbor_as(tgen):
     edit_ok(r1, "delete", "%s/%s" % (BGP, relax))
     assert shown() == []
     edit_ok(r1, "delete", "%s/%s" % (BGP, as_set))
+    assert shown() == []
+
+
+def test_a_value_changes_to_another_value(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+
+    def shown(start):
+        return [text for text in state_lines(r1) if text.startswith(start)]
+
+    for path, start, values in (
+        ("router-id", "bgp router-id", ("10.9.9.1", "10.9.9.2")),
+        ("route-reflection/cluster-id", "bgp cluster-id", ("10.8.8.1", "0.0.0.0")),
+        ("confederation/identifier", "bgp confederation identifier", (65100, 65200)),
+        ("update-group-coalesce-time", "coalesce-time", (1500, 1000)),
+    ):
+        for value in values:
+            edit_ok(r1, "merge", BGP, {MODULE: nested(path, value)})
+            assert shown(start) == ["%s %s" % (start, value)], state_lines(r1)
+        edit_ok(r1, "delete", "%s/%s" % (BGP, path))
+        assert shown(start) == [], state_lines(r1)
+
+
+def test_the_members_of_the_confederation(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    members = BGP + "/confederation/member-as"
+    start = "bgp confederation peers"
+
+    def shown():
+        return [text for text in state_lines(r1) if text.startswith(start)]
+
+    assert shown() == []
+    edit_ok(r1, "merge", BGP, {MODULE: nested("confederation/member-as", [65101, 65102])})
+    assert shown() == [start + " 65101 65102"]
+    edit_ok(r1, "delete", members + "[.='65101']")
+    assert shown() == [start + " 65102"]
+    edit_ok(r1, "merge", BGP, {MODULE: nested("confederation/member-as", [65103])})
+    assert shown() == [start + " 65102 65103"]
+    edit_ok(r1, "delete", BGP + "/confederation")
     assert shown() == []
 
 

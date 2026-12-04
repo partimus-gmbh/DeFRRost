@@ -783,6 +783,8 @@ bool bgp_profile_bool(enum bgp_profile_bool which)
 		return DFLT_BGP_DYNAMIC_CAPABILITY;
 	case BGP_PROFILE_BOOL_SOFT_VERSION:
 		return DFLT_BGP_SOFT_VERSION_CAPABILITY_OLD;
+	case BGP_PROFILE_BOOL_DETERMINISTIC_MED:
+		return DFLT_BGP_DETERMINISTIC_MED;
 	case BGP_PROFILE_BOOL_NONE:
 		break;
 	}

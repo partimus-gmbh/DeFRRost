@@ -3253,10 +3253,10 @@ module frr-bgp {
     leaf update-group-coalesce-time {
       type uint32;
       units "milliseconds";
-      default "1000";
       description
         "Time an update group waits for new members before it sends its
-         first UPDATEs.";
+         first UPDATEs. Unset: the instance works the time out from the
+         number of its peers, from 1000 ms up.";
     }
 
     leaf update-group-packet-queue-limit {

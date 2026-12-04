@@ -176,6 +176,7 @@ enum bgp_profile_bool {
 	BGP_PROFILE_BOOL_ENFORCE_FIRST_AS,
 	BGP_PROFILE_BOOL_DYNAMIC_CAPABILITY,
 	BGP_PROFILE_BOOL_SOFT_VERSION,
+	BGP_PROFILE_BOOL_DETERMINISTIC_MED,
 };
 extern bool bgp_profile_bool(enum bgp_profile_bool which);
 extern void community_alias_vty(void);

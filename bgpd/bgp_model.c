@@ -69,42 +69,6 @@ static as_t base_as(const struct lyd_node *root)
 	return yang_dnode_get_uint32(root, BGP_BASE "/autonomous-system");
 }
 
-/*
- * What bgpd refuses of a candidate. Runs before any backend applies:
- * - The AS of the base instance does not change while the instance is
- *   there. Giving it another one means ending it with all it holds, and
- *   that is asked for by removing it, in a commit of its own.
- * - The base instance ends only where the classic command would end it
- *   (the check of `no router bgp`).
- */
-static int bgp_model_validate_candidate(const struct nb_config *candidate,
-					const struct nb_config_cbs *changes, char *errmsg,
-					size_t errmsg_len)
-{
-	as_t was = base_as(running_config->dnode);
-	as_t is = base_as(candidate->dnode);
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
-	enum bgp_cfg_result ret;
-
-	if (!model_mode)
-		return NB_OK;
-	if (was && is && was != is) {
-		snprintf(errmsg, errmsg_len,
-			 "The base instance runs with AS %u: remove it before giving it AS %u",
-			 was, is);
-		return NB_ERR_VALIDATION;
-	}
-	if (was && !is && bgp_get_default()) {
-		ret = bgp_global_instance_unset_check(bgp_get_default(), &out);
-		if (ret != BGP_CFG_OK) {
-			out_line(&out, errmsg, errmsg_len);
-			return NB_ERR_VALIDATION;
-		}
-		bgp_cfg_out_fini(&out);
-	}
-	return NB_OK;
-}
-
 static enum asnotation_mode base_notation(const struct lyd_node *dnode)
 {
 	const char *notation;
@@ -141,6 +105,8 @@ struct bgp_model_onoff {
 	enum bgp_cfg_result (*unset)(struct bgp *bgp);
 	enum bgp_cfg_result (*set_out)(struct bgp *bgp, struct bgp_cfg_out *out);
 	enum bgp_cfg_result (*unset_out)(struct bgp *bgp, struct bgp_cfg_out *out);
+	/* what refuses the step that makes the state false, for the validation */
+	enum bgp_cfg_result (*unset_check)(const struct bgp *bgp, struct bgp_cfg_out *out);
 };
 
 static bool has_fast_convergence(const struct bgp *bgp)
@@ -317,6 +283,11 @@ static const struct bgp_model_onoff bgp_model_onoffs[] = {
 	  .dflt = true, .flag = BGP_FLAG_IPV6_NO_AUTO_RA, .inverted = true,
 	  .set = bgp_instance_ipv6_auto_ra_unset,
 	  .unset = bgp_instance_ipv6_auto_ra_set },
+	{ .path = "best-path/med/deterministic",
+	  .profile = BGP_PROFILE_BOOL_DETERMINISTIC_MED, .flag = BGP_FLAG_DETERMINISTIC_MED,
+	  .set = bgp_instance_deterministic_med_set,
+	  .unset = bgp_instance_deterministic_med_unset,
+	  .unset_check = bgp_instance_deterministic_med_unset_check },
 	{ .path = "reject-as-sets",
 	  .dflt = true, .has = has_reject_as_sets,
 	  .set = bgp_instance_reject_as_sets_set,
@@ -329,12 +300,57 @@ static const struct bgp_model_onoff bgp_model_onoffs[] = {
 	  .dflt = false, .flag = BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY,
 	  .set_out = bgp_instance_rr_allow_outbound_policy_set,
 	  .unset_out = bgp_instance_rr_allow_outbound_policy_unset },
+	{ .path = "graceful-shutdown",
+	  .dflt = false, .flag = BGP_FLAG_GRACEFUL_SHUTDOWN,
+	  .set_out = bgp_instance_graceful_shutdown_set,
+	  .unset_out = bgp_instance_graceful_shutdown_unset },
 	{ .path = "ebgp-next-hop-connected-check",
 	  .dflt = true, .flag = BGP_FLAG_DISABLE_NH_CONNECTED_CHK, .inverted = true,
 	  .set_out = bgp_instance_disable_connected_route_check_set,
 	  .unset_out = bgp_instance_disable_connected_route_check_unset },
 };
 /* clang-format on */
+
+/* The state a tree asks of a row, and the state the instance has. */
+static bool onoff_want(const struct bgp_model_onoff *row, const struct lyd_node *inst)
+{
+	bool want;
+
+	if (yang_dnode_exists(inst, row->path))
+		want = yang_dnode_get_bool(inst, "%s", row->path);
+	else if (row->profile != BGP_PROFILE_BOOL_NONE)
+		want = bgp_profile_bool(row->profile);
+	else
+		want = row->dflt;
+	return row->inverted ? !want : want;
+}
+
+static bool onoff_has(const struct bgp_model_onoff *row, const struct bgp *bgp)
+{
+	return row->has ? row->has(bgp) : !!CHECK_FLAG(bgp->flags, row->flag);
+}
+
+/* What the on/off rows refuse of a tree for an instance that runs. */
+static int bgp_model_onoffs_validate(const struct bgp *bgp, const struct lyd_node *inst,
+				     char *errmsg, size_t errmsg_len)
+{
+	const struct bgp_model_onoff *row;
+	size_t i;
+
+	for (i = 0; i < array_size(bgp_model_onoffs); i++) {
+		struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+
+		row = &bgp_model_onoffs[i];
+		if (!row->unset_check || onoff_want(row, inst) || !onoff_has(row, bgp))
+			continue;
+		if (row->unset_check(bgp, &out) != BGP_CFG_OK) {
+			out_line(&out, errmsg, errmsg_len);
+			return NB_ERR_VALIDATION;
+		}
+		bgp_cfg_out_fini(&out);
+	}
+	return NB_OK;
+}
 
 static void bgp_model_onoffs_apply(struct bgp *bgp, const struct lyd_node *inst)
 {
@@ -346,15 +362,8 @@ static void bgp_model_onoffs_apply(struct bgp *bgp, const struct lyd_node *inst)
 
 	for (i = 0; i < array_size(bgp_model_onoffs); i++) {
 		row = &bgp_model_onoffs[i];
-		if (yang_dnode_exists(inst, row->path))
-			want = yang_dnode_get_bool(inst, "%s", row->path);
-		else if (row->profile != BGP_PROFILE_BOOL_NONE)
-			want = bgp_profile_bool(row->profile);
-		else
-			want = row->dflt;
-		if (row->inverted)
-			want = !want;
-		has = row->has ? row->has(bgp) : !!CHECK_FLAG(bgp->flags, row->flag);
+		want = onoff_want(row, inst);
+		has = onoff_has(row, bgp);
 		if (want == has)
 			continue;
 		text[0] = '\0';
@@ -456,8 +465,36 @@ static uint32_t get_llgr_stale_time(const struct bgp *bgp)
 	return bgp->llgr_stale_time;
 }
 
+static uint32_t get_advertisement_delay(const struct bgp *bgp)
+{
+	return bgp->v_advertisement_delay;
+}
+
+static enum bgp_cfg_result set_advertisement_delay(struct bgp *bgp, uint32_t value)
+{
+	return bgp_instance_advertisement_delay_set(bgp, value);
+}
+
+static uint32_t get_packet_queue_limit(const struct bgp *bgp)
+{
+	return bgp->default_subgroup_pkt_queue_max;
+}
+
+static enum bgp_cfg_result set_packet_queue_limit(struct bgp *bgp, uint32_t value)
+{
+	bgp_default_subgroup_pkt_queue_max_set(bgp, value);
+	return BGP_CFG_OK;
+}
+
 /* clang-format off */
 static const struct bgp_model_number bgp_model_numbers[] = {
+	{ .path = "advertisement-delay",
+	  .dflt = BGP_ADVERTISEMENT_DELAY_DEFAULT, .get = get_advertisement_delay,
+	  .set = set_advertisement_delay,
+	  .unset = bgp_instance_advertisement_delay_unset },
+	{ .path = "update-group-packet-queue-limit",
+	  .dflt = BGP_DEFAULT_SUBGROUP_PKT_QUEUE_MAX, .get = get_packet_queue_limit,
+	  .set = set_packet_queue_limit },
 	{ .path = "graceful-restart/restart-time",
 	  .dflt = BGP_DEFAULT_RESTART_TIME, .get = get_gr_restart_time,
 	  .set = bgp_instance_gr_restart_time_set,
@@ -691,6 +728,159 @@ static void bgp_model_multipath_relax_apply(struct bgp *bgp, const struct lyd_no
 		bgp_instance_bestpath_aspath_multipath_relax_unset(bgp);
 }
 
+/* What a setter answered for a setting, into the log. */
+static void applied(const char *path, enum bgp_cfg_result ret, struct bgp_cfg_out *out)
+{
+	char text[256];
+
+	out_line(out, text, sizeof(text));
+	if (ret != BGP_CFG_OK)
+		zlog_err("BGP model: %s was not applied (%s)", path, text);
+	else if (text[0])
+		zlog_info("BGP model: %s: %s", path, text);
+}
+
+/* The router-id of the instance: not written, zebra gives it one. */
+static void bgp_model_router_id_apply(struct bgp *bgp, const struct lyd_node *inst)
+{
+	struct in_addr want = { .s_addr = INADDR_ANY };
+
+	if (yang_dnode_exists(inst, "router-id"))
+		inet_pton(AF_INET, yang_dnode_get_string(inst, "router-id"), &want);
+	if (want.s_addr == bgp->router_id_static.s_addr)
+		return;
+	if (want.s_addr != INADDR_ANY)
+		bgp_router_id_static_set(bgp, want);
+	else
+		bgp_instance_router_id_unset(bgp);
+}
+
+/* The cluster-id of the instance: one of all zero is not the same as none. */
+static void bgp_model_cluster_id_apply(struct bgp *bgp, const struct lyd_node *inst)
+{
+	const char *path = "route-reflection/cluster-id";
+	bool has = CHECK_FLAG(bgp->config, BGP_CONFIG_CLUSTER_ID);
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct in_addr want;
+
+	if (yang_dnode_exists(inst, "route-reflection/cluster-id")) {
+		inet_pton(AF_INET, yang_dnode_get_string(inst, "route-reflection/cluster-id"),
+			  &want);
+		if (!has || want.s_addr != bgp->cluster_id.s_addr)
+			applied(path, bgp_instance_cluster_id_set(bgp, want, &out), &out);
+	} else if (has) {
+		applied(path, bgp_instance_cluster_id_unset(bgp, &out), &out);
+	}
+}
+
+/* An AS as the instance writes it. */
+static const char *as_text(const struct bgp *bgp, as_t as, char *buf, size_t len)
+{
+	if (bgp->asnotation == ASNOTATION_DOT || bgp->asnotation == ASNOTATION_DOTPLUS)
+		return asn_asn2string(&as, buf, len, bgp->asnotation);
+	snprintf(buf, len, "%u", as);
+	return buf;
+}
+
+static int confederation_member_add(const struct lyd_node *dnode, void *arg)
+{
+	struct bgp *bgp = arg;
+	as_t as = yang_dnode_get_uint32(dnode, NULL);
+	char text[ASN_STRING_MAX_SIZE];
+
+	if (!bgp_confederation_peers_check(bgp, as))
+		bgp_instance_confederation_peer_set(bgp, as, as_text(bgp, as, text, sizeof(text)));
+	return YANG_ITER_CONTINUE;
+}
+
+/* The confederation of the instance: its identifier and its member ASes. */
+static void bgp_model_confederation_apply(struct bgp *bgp, const struct lyd_node *inst)
+{
+	as_t has = CHECK_FLAG(bgp->config, BGP_CONFIG_CONFEDERATION) ? bgp->confed_id : 0;
+	char text[ASN_STRING_MAX_SIZE];
+	as_t want = 0;
+	int i;
+
+	if (yang_dnode_exists(inst, "confederation/identifier"))
+		want = yang_dnode_get_uint32(inst, "confederation/identifier");
+	if (want != has) {
+		if (want)
+			bgp_instance_confederation_id_set(bgp, want,
+							  as_text(bgp, want, text, sizeof(text)));
+		else
+			bgp_confederation_id_unset(bgp);
+	}
+	/* a removal moves the last member into the gap: from the end */
+	for (i = bgp->confed_peers_cnt - 1; i >= 0; i--) {
+		as_t as = bgp->confed_peers[i].as;
+
+		if (!yang_dnode_existsf(inst, "confederation/member-as[.='%u']", as))
+			bgp_instance_confederation_peer_unset(bgp, as);
+	}
+	yang_dnode_iterate(confederation_member_add, bgp, inst, "confederation/member-as");
+}
+
+/*
+ * The time an update group waits for members. Not written: the instance
+ * works it out by itself from the number of its peers.
+ */
+static void bgp_model_coalesce_time_apply(struct bgp *bgp, const struct lyd_node *inst)
+{
+	uint32_t want;
+
+	if (!yang_dnode_exists(inst, "update-group-coalesce-time")) {
+		if (!bgp->heuristic_coalesce)
+			bgp_instance_coalesce_time_unset(bgp);
+		return;
+	}
+	want = yang_dnode_get_uint32(inst, "update-group-coalesce-time");
+	if (bgp->heuristic_coalesce || bgp->coalesce_time != want)
+		bgp_instance_coalesce_time_set(bgp, want);
+}
+
+/*
+ * What bgpd refuses of a candidate. Runs before any backend applies:
+ * - The AS of the base instance does not change while the instance is
+ *   there. Giving it another one means ending it with all it holds, and
+ *   that is asked for by removing it, in a commit of its own.
+ * - The base instance ends only where the classic command would end it
+ *   (the check of `no router bgp`).
+ * - A setting of the instance that runs is refused where its setter would
+ *   refuse it (the checks of the configuration API).
+ */
+static int bgp_model_validate_candidate(const struct nb_config *candidate,
+					const struct nb_config_cbs *changes, char *errmsg,
+					size_t errmsg_len)
+{
+	as_t was = base_as(running_config->dnode);
+	as_t is = base_as(candidate->dnode);
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	enum bgp_cfg_result ret;
+	struct bgp *bgp;
+
+	if (!model_mode)
+		return NB_OK;
+	bgp = bgp_get_default();
+	if (was && is && was != is) {
+		snprintf(errmsg, errmsg_len,
+			 "The base instance runs with AS %u: remove it before giving it AS %u",
+			 was, is);
+		return NB_ERR_VALIDATION;
+	}
+	if (was && !is && bgp) {
+		ret = bgp_global_instance_unset_check(bgp, &out);
+		if (ret != BGP_CFG_OK) {
+			out_line(&out, errmsg, errmsg_len);
+			return NB_ERR_VALIDATION;
+		}
+		bgp_cfg_out_fini(&out);
+	}
+	if (was && is && bgp)
+		return bgp_model_onoffs_validate(bgp, yang_dnode_get(candidate->dnode, BGP_BASE),
+						 errmsg, errmsg_len);
+	return NB_OK;
+}
+
 static void bgp_model_base_apply(const struct lyd_node *old, const struct lyd_node *new)
 {
 	bool was = old && yang_dnode_exists(old, "autonomous-system");
@@ -720,6 +910,10 @@ static void bgp_model_base_apply(const struct lyd_node *old, const struct lyd_no
 		bgp_model_numbers_apply(bgp, new);
 		bgp_model_choices_apply(bgp, new);
 		bgp_model_multipath_relax_apply(bgp, new);
+		bgp_model_router_id_apply(bgp, new);
+		bgp_model_cluster_id_apply(bgp, new);
+		bgp_model_confederation_apply(bgp, new);
+		bgp_model_coalesce_time_apply(bgp, new);
 	}
 	/*
 	 * The validation of the candidate refuses what the setters refuse. A
