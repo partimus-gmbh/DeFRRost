@@ -3334,12 +3334,12 @@ DEFPY (neighbor_graceful_shutdown,
 		ret = bgp_neighbor_flag_unset_check(peer, PEER_FLAG_GRACEFUL_SHUTDOWN,
 						    neighbor_str, &out);
 		if (ret == BGP_CFG_OK)
-			ret = bgp_neighbor_graceful_shutdown_unset(peer, &out);
+			ret = bgp_neighbor_graceful_shutdown_unset(peer, neighbor_str, &out);
 	} else {
 		ret = bgp_neighbor_flag_set_check(peer, PEER_FLAG_GRACEFUL_SHUTDOWN, neighbor_str,
 						  &out);
 		if (ret == BGP_CFG_OK)
-			ret = bgp_neighbor_graceful_shutdown_set(peer, &out);
+			ret = bgp_neighbor_graceful_shutdown_set(peer, neighbor_str, &out);
 	}
 
 	return bgp_cfg_vty_result(vty, ret, &out);

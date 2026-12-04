@@ -1098,18 +1098,21 @@ extern enum bgp_cfg_result bgp_neighbor_gr_disabled_unset(struct peer *peer,
  * PEER_FLAG_GRACEFUL_SHUTDOWN). The setter calls bgp_neighbor_flag_set()
  * or bgp_neighbor_flag_unset() with that flag and returns its result.
  * Only when that is BGP_CFG_OK it then calls, for a neighbor,
- * bgp_clear_peer_soft_in() with the instance of peer and the name the
- * classic command looked the neighbor up by (the interface of a neighbor
- * on an interface, else its address as peer->host holds it), and for a
- * group bgp_clear_group_soft_in() with the name of the group
- * (bgp_clear.h says what they call and print, into out). Behind the clear
- * it calls, for the neighbor or for each member of the group in the order
- * of its list, update_group_adjust_peer() and bgp_announce_route() in
- * each address family that is activated and has its peer_af.
+ * bgp_clear_peer_soft_in() with the instance of peer and name, and for a
+ * group bgp_clear_group_soft_in() with the instance and name (bgp_clear.h
+ * says what they look up, call and print, into out). name is the neighbor
+ * or the group as the caller looked it up, the text of the classic
+ * command: the clear looks it up again by that text, as the classic
+ * command did. A neighbor on an interface that was found by the address
+ * of its other end is cleared by that address, not by the name of its
+ * interface. Behind the clear it calls, for the neighbor or for each
+ * member of the group in the order of its list, update_group_adjust_peer()
+ * and bgp_announce_route() in each address family that is activated and
+ * has its peer_af.
  */
-extern enum bgp_cfg_result bgp_neighbor_graceful_shutdown_set(struct peer *peer,
+extern enum bgp_cfg_result bgp_neighbor_graceful_shutdown_set(struct peer *peer, const char *name,
 							      struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_neighbor_graceful_shutdown_unset(struct peer *peer,
+extern enum bgp_cfg_result bgp_neighbor_graceful_shutdown_unset(struct peer *peer, const char *name,
 								struct bgp_cfg_out *out);
 
 /*

@@ -16,13 +16,14 @@
  * had printed so far, the mode of graceful restart and one watched flag of
  * one peer. The neighbors: the external neighbor 192.0.2.2, the internal
  * one 192.0.2.4, the neighbor on the interface r1-eth0, the group PG with
- * its members 192.0.2.3 and 192.0.2.130 (the dynamic one), and a group
- * EMPTY without members that one case makes and removes, all of the
- * default instance. A case sets the start it needs by hand (a mode of
- * graceful restart through bgp_peer_move_to_gr_mode() outside the
- * command, flags, the role, the sort, what zebra was told last, what the
- * stand-ins answer) and puts back what it compares and what the command
- * writes.
+ * its members 192.0.2.3 and 192.0.2.130 (the dynamic one), a group EMPTY
+ * without members that one case makes and removes, and a neighbor on an
+ * interface named 192.0.2.9 that one case makes and removes with its
+ * interface, all of the default instance. A case sets the start it needs
+ * by hand (a mode of graceful restart through bgp_peer_move_to_gr_mode()
+ * outside the command, flags, the role, the sort, what zebra was told
+ * last, what the stand-ins answer) and puts back what it compares and what
+ * the command writes.
  *
  * The inputs of the graceful restart cases: the instance's own mode is the
  * helper mode (checked before each case), and no other peer of the
@@ -42,6 +43,12 @@
  */
 
 #include <zebra.h>
+
+#include "hash.h"
+#include "if.h"
+#include "prefix.h"
+#include "sockunion.h"
+#include "vrf.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_cfg.h"
@@ -591,6 +598,77 @@ static void graceful_gs_interface_case(void)
 	graceful_kept_to(&kept);
 	graceful_instance_kept_to(bgp, &instance);
 	probe_end_case("graceful", "graceful-shutdown of the interface neighbor");
+}
+
+/*
+ * A neighbor on an interface whose name reads as an address (192.0.2.9),
+ * named by the command with the address of the other end of the
+ * interface's /31 (198.51.100.1). The clear looks the neighbor up again by
+ * the text of the command, as the classic command did: the same neighbor
+ * is cleared and nothing is printed. Read as an address, the name of the
+ * interface names no neighbor. The case makes the neighbor, then the
+ * interface with its address, and gives the neighbor the address of the
+ * other end the way bgpd does when zebra tells it the address
+ * (bgp_peer_conf_if_to_su_update()). Afterwards the neighbor loses the
+ * interface as when zebra tells bgpd that it is gone, the neighbor is
+ * removed by its command and the interface deleted.
+ */
+static void graceful_gs_interface_by_address_case(struct bgp *bgp)
+{
+	struct graceful_instance_kept instance = graceful_instance_kept_of(bgp);
+	struct interface *ifp;
+	union sockunion su;
+	struct prefix p;
+	struct peer *peer;
+
+	probe_call("neighbor 198.51.100.1 graceful-shutdown");
+	probe_due("before it", "the neighbor made",
+		  probe_setup(DEF, "neighbor 192.0.2.9 interface remote-as external") !=
+			  CMD_SUCCESS,
+		  false);
+	peer = peer_lookup_by_conf_if(bgp, "192.0.2.9");
+	probe_due("before it", "the neighbor missing", peer == NULL, false);
+	if (!peer) {
+		probe_end_case("graceful",
+			       "graceful-shutdown of an interface neighbor named by an address");
+		return;
+	}
+	ifp = if_get_by_name("192.0.2.9", VRF_DEFAULT, VRF_DEFAULT_NAME);
+	(void)str2prefix("198.51.100.0/31", &p);
+	connected_add_by_prefix(ifp, &p, NULL);
+	bgp_peer_conf_if_to_su_update(peer->connection);
+	(void)str2sockunion("198.51.100.1", &su);
+	probe_due("before it", "the neighbor not found by the address of the other end",
+		  peer_lookup(bgp, &su) != peer, false);
+	(void)str2sockunion("192.0.2.9", &su);
+	probe_due("before it", "a neighbor of the interface's name read as an address",
+		  peer_lookup(bgp, &su) != NULL, false);
+	graceful_ipv4_unicast_only_due(peer);
+	graceful_gr_inputs_due(bgp, NULL);
+	bgp->present_zebra_gr_state = ZEBRA_GR_DISABLE;
+	probe_due("after it", "the result",
+		  probe_command(DEF, "neighbor 198.51.100.1 graceful-shutdown"), CMD_SUCCESS);
+	graceful_answer_due("");
+	probe_due("after it", "the flag", CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_SHUTDOWN),
+		  PEER_FLAG_GRACEFUL_SHUTDOWN);
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 1);
+	graceful_clear_due("first", 0, peer, AFI_IP, SAFI_UNICAST, BGP_CLEAR_SOFT_IN);
+	peer->ifp = NULL;
+	probe_due("after it", "the neighbor removed",
+		  probe_setup(DEF, "no neighbor 192.0.2.9 interface") != CMD_SUCCESS, false);
+	if_delete(&ifp);
+	/*
+	 * Made without an address, the neighbor was alike in the hash of
+	 * sessions to r1-eth0, which has none either: the release when it got
+	 * its address can have taken r1-eth0's entry (as the removal of an
+	 * earlier case's neighbor on an interface can). r1-eth0 is put in as
+	 * peer_create() put it; an entry in place stays as it is.
+	 */
+	(void)hash_get(bgp->connectionhash, probe_neighbor(PROBE_INTERFACE)->connection,
+		       hash_alloc_intern);
+	graceful_instance_kept_to(bgp, &instance);
+	probe_end_case("graceful",
+		       "graceful-shutdown of an interface neighbor named by an address");
 }
 
 /*
@@ -1364,6 +1442,7 @@ void neighbor_cli_cases_graceful(struct bgp *bgp, struct bgp *red)
 	/* graceful shutdown */
 	graceful_gs_peer_case();
 	graceful_gs_interface_case();
+	graceful_gs_interface_by_address_case(bgp);
 	graceful_gs_group_case();
 	graceful_gs_empty_group_case(bgp);
 	/* the role */

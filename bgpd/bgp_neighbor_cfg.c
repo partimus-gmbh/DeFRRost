@@ -1852,42 +1852,46 @@ static void bgp_neighbor_announce_routes(struct peer *peer)
 /*
  * Upstream FRR: bgp_vty.c (bgp_peer_soft_reset()). The classic clear is of
  * the instance of the session's node, which is the instance of peer (the
- * lookup of the command found peer there), by the text the command gave,
- * which names the same neighbor or group as the name given here.
+ * lookup of the command found peer there), by the text the command gave:
+ * name is that text. Not one made from peer: an address finds a neighbor
+ * on an interface by the address of its other end, and the name of the
+ * interface, read again, can be another address.
  */
-static void bgp_neighbor_soft_reset(struct peer *peer, struct bgp_cfg_out *out)
+static void bgp_neighbor_soft_reset(struct peer *peer, const char *name, struct bgp_cfg_out *out)
 {
 	struct listnode *node, *nnode;
 	struct peer_group *group;
 
 	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		bgp_clear_group_soft_in(peer->bgp, peer->group->name, out);
+		bgp_clear_group_soft_in(peer->bgp, name, out);
 		group = peer->group;
 		for (ALL_LIST_ELEMENTS(group->peer, node, nnode, peer))
 			bgp_neighbor_announce_routes(peer);
 	} else {
-		bgp_clear_peer_soft_in(peer->bgp, peer->conf_if ? peer->conf_if : peer->host, out);
+		bgp_clear_peer_soft_in(peer->bgp, name, out);
 		bgp_neighbor_announce_routes(peer);
 	}
 }
 
 /* The body of upstream FRR's neighbor_graceful_shutdown (bgp_vty.c). */
-enum bgp_cfg_result bgp_neighbor_graceful_shutdown_set(struct peer *peer, struct bgp_cfg_out *out)
+enum bgp_cfg_result bgp_neighbor_graceful_shutdown_set(struct peer *peer, const char *name,
+						       struct bgp_cfg_out *out)
 {
 	enum bgp_cfg_result ret = bgp_neighbor_flag_set(peer, PEER_FLAG_GRACEFUL_SHUTDOWN, out);
 
 	if (ret == BGP_CFG_OK)
-		bgp_neighbor_soft_reset(peer, out);
+		bgp_neighbor_soft_reset(peer, name, out);
 
 	return ret;
 }
 
-enum bgp_cfg_result bgp_neighbor_graceful_shutdown_unset(struct peer *peer, struct bgp_cfg_out *out)
+enum bgp_cfg_result bgp_neighbor_graceful_shutdown_unset(struct peer *peer, const char *name,
+							 struct bgp_cfg_out *out)
 {
 	enum bgp_cfg_result ret = bgp_neighbor_flag_unset(peer, PEER_FLAG_GRACEFUL_SHUTDOWN, out);
 
 	if (ret == BGP_CFG_OK)
-		bgp_neighbor_soft_reset(peer, out);
+		bgp_neighbor_soft_reset(peer, name, out);
 
 	return ret;
 }
