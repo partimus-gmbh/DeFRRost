@@ -1243,8 +1243,9 @@ static int bgp_peer_clear(struct peer *peer, afi_t afi, safi_t safi,
 /*
  * `clear ip bgp' functions. A caller without a vty passes NULL for it and
  * may pass out, which then gets what is said about a peer that could not
- * be cleared. Only the sort clear_all is free of other texts and so fit
- * for a caller without a vty.
+ * be cleared, and for the sorts clear_peer and clear_group every other
+ * text too. Only the sorts clear_all, clear_peer and clear_group are so
+ * fit for a caller without a vty.
  */
 static int bgp_clear_with_output(struct vty *vty, struct bgp_cfg_out *out, struct bgp *bgp,
 				 afi_t afi, safi_t safi, enum clear_sort sort,
@@ -1321,18 +1322,24 @@ static int bgp_clear_with_output(struct vty *vty, struct bgp_cfg_out *out, struc
 			if (!peer) {
 				peer = peer_lookup_by_hostname(bgp, arg);
 				if (!peer) {
-					vty_out(vty,
-						"Malformed address or name: %s\n",
-						arg);
+					if (out)
+						bgp_cfg_out_add(out,
+								"Malformed address or name: %s\n",
+								arg);
+					else
+						vty_out(vty, "Malformed address or name: %s\n",
+							arg);
 					return CMD_WARNING;
 				}
 			}
 		} else {
 			peer = peer_lookup(bgp, &su);
 			if (!peer) {
-				vty_out(vty,
-					"%% BGP: Unknown neighbor - \"%s\"\n",
-					arg);
+				if (out)
+					bgp_cfg_out_add(out, "%% BGP: Unknown neighbor - \"%s\"\n",
+							arg);
+				else
+					vty_out(vty, "%% BGP: Unknown neighbor - \"%s\"\n", arg);
 				return CMD_WARNING;
 			}
 		}
@@ -1359,7 +1366,10 @@ static int bgp_clear_with_output(struct vty *vty, struct bgp_cfg_out *out, struc
 
 		group = peer_group_lookup(bgp, arg);
 		if (!group) {
-			vty_out(vty, "%% BGP: No such peer-group %s\n", arg);
+			if (out)
+				bgp_cfg_out_add(out, "%% BGP: No such peer-group %s\n", arg);
+			else
+				vty_out(vty, "%% BGP: No such peer-group %s\n", arg);
 			return CMD_WARNING;
 		}
 
@@ -1376,10 +1386,16 @@ static int bgp_clear_with_output(struct vty *vty, struct bgp_cfg_out *out, struc
 		if (use_batch)
 			bgp_clearing_batch_end_event_start(bgp);
 
-		if (!found)
-			vty_out(vty,
-				"%% BGP: No %s peer belonging to peer-group %s is configured\n",
-				get_afi_safi_str(afi, safi, false), arg);
+		if (!found) {
+			if (out)
+				bgp_cfg_out_add(out,
+						"%% BGP: No %s peer belonging to peer-group %s is configured\n",
+						get_afi_safi_str(afi, safi, false), arg);
+			else
+				vty_out(vty,
+					"%% BGP: No %s peer belonging to peer-group %s is configured\n",
+					get_afi_safi_str(afi, safi, false), arg);
+		}
 
 		return CMD_SUCCESS;
 	}
@@ -1553,6 +1569,18 @@ void bgp_clear_named_soft_in(const struct bgp *bgp, struct bgp_cfg_out *out)
 void bgp_clear_named_soft_out(const struct bgp *bgp, struct bgp_cfg_out *out)
 {
 	bgp_clear_named_soft(bgp, BGP_CLEAR_SOFT_OUT, out);
+}
+
+void bgp_clear_peer_soft_in(struct bgp *bgp, const char *name, struct bgp_cfg_out *out)
+{
+	bgp_clear_with_output(NULL, out, bgp, AFI_UNSPEC, SAFI_UNSPEC, clear_peer,
+			      BGP_CLEAR_SOFT_IN, name);
+}
+
+void bgp_clear_group_soft_in(struct bgp *bgp, const char *name, struct bgp_cfg_out *out)
+{
+	bgp_clear_with_output(NULL, out, bgp, AFI_UNSPEC, SAFI_UNSPEC, clear_group,
+			      BGP_CLEAR_SOFT_IN, name);
 }
 
 static int peer_flag_modify_vty(struct vty *vty, const char *ip_str,
@@ -3215,25 +3243,15 @@ DEFUN (bgp_neighbor_graceful_restart_set,
 	GR_NEIGHBOR_CMD
       )
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	int idx_peer = 1;
 	struct peer *peer;
-	int result = BGP_GR_FAILURE, ret = BGP_GR_SUCCESS;
-
-	VTY_BGP_GR_DEFINE_LOOP_VARIABLE;
 
 	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	result = bgp_neighbor_graceful_restart(peer, PEER_GR_CMD);
-	if (result == BGP_GR_SUCCESS) {
-		VTY_BGP_GR_ROUTER_DETECT(bgp, peer, peer->bgp->peer);
-		VTY_SEND_BGP_GR_CAPABILITY_TO_ZEBRA(peer->bgp, ret);
-		vty_out(vty,
-			"Graceful restart configuration changed, reset this peer to take effect\n");
-	}
-
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, bgp_neighbor_gr_restarter_set(peer, &out), &out);
 }
 
 DEFUN (no_bgp_neighbor_graceful_restart,
@@ -3245,25 +3263,15 @@ DEFUN (no_bgp_neighbor_graceful_restart,
 	NO_GR_NEIGHBOR_CMD
       )
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	int idx_peer = 2;
-	int result = BGP_GR_FAILURE, ret = BGP_GR_SUCCESS;
 	struct peer *peer;
-
-	VTY_BGP_GR_DEFINE_LOOP_VARIABLE;
 
 	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	result = bgp_neighbor_graceful_restart(peer, NO_PEER_GR_CMD);
-	if (ret == BGP_GR_SUCCESS) {
-		VTY_BGP_GR_ROUTER_DETECT(bgp, peer, peer->bgp->peer);
-		VTY_SEND_BGP_GR_CAPABILITY_TO_ZEBRA(peer->bgp, ret);
-		vty_out(vty,
-			"Graceful restart configuration changed, reset this peer to take effect\n");
-	}
-
-	return bgp_vty_return(vty, result);
+	return bgp_cfg_vty_result(vty, bgp_neighbor_gr_restarter_unset(peer, &out), &out);
 }
 
 DEFUN (bgp_neighbor_graceful_restart_helper_set,
@@ -3274,25 +3282,15 @@ DEFUN (bgp_neighbor_graceful_restart_helper_set,
 	GR_NEIGHBOR_HELPER_CMD
       )
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	int idx_peer = 1;
 	struct peer *peer;
-	int ret = BGP_GR_FAILURE;
-
-	VTY_BGP_GR_DEFINE_LOOP_VARIABLE;
 
 	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	ret = bgp_neighbor_graceful_restart(peer, PEER_HELPER_CMD);
-	if (ret == BGP_GR_SUCCESS) {
-		VTY_BGP_GR_ROUTER_DETECT(bgp, peer, peer->bgp->peer);
-		VTY_SEND_BGP_GR_CAPABILITY_TO_ZEBRA(peer->bgp, ret);
-		vty_out(vty,
-			"Graceful restart configuration changed, reset this peer to take effect\n");
-	}
-
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, bgp_neighbor_gr_helper_set(peer, &out), &out);
 }
 
 DEFUN (no_bgp_neighbor_graceful_restart_helper,
@@ -3304,25 +3302,15 @@ DEFUN (no_bgp_neighbor_graceful_restart_helper,
 	NO_GR_NEIGHBOR_HELPER_CMD
       )
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	int idx_peer = 2;
-	int ret = BGP_GR_FAILURE;
 	struct peer *peer;
-
-	VTY_BGP_GR_DEFINE_LOOP_VARIABLE;
 
 	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	ret = bgp_neighbor_graceful_restart(peer, NO_PEER_HELPER_CMD);
-	if (ret == BGP_GR_SUCCESS) {
-		VTY_BGP_GR_ROUTER_DETECT(bgp, peer, peer->bgp->peer);
-		VTY_SEND_BGP_GR_CAPABILITY_TO_ZEBRA(peer->bgp, ret);
-		vty_out(vty,
-			"Graceful restart configuration changed, reset this peer to take effect\n");
-	}
-
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, bgp_neighbor_gr_helper_unset(peer, &out), &out);
 }
 
 DEFUN (bgp_neighbor_graceful_restart_disable_set,
@@ -3333,26 +3321,15 @@ DEFUN (bgp_neighbor_graceful_restart_disable_set,
 	GR_NEIGHBOR_DISABLE_CMD
       )
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	int idx_peer = 1;
 	struct peer *peer;
-	int ret = BGP_GR_FAILURE;
-
-	VTY_BGP_GR_DEFINE_LOOP_VARIABLE;
 
 	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	ret = bgp_neighbor_graceful_restart(peer, PEER_DISABLE_CMD);
-	if (ret == BGP_GR_SUCCESS) {
-		if (event_is_scheduled(peer->bgp->t_startup) || bgp_in_graceful_restart())
-			bgp_peer_gr_flags_update(peer);
-
-		VTY_BGP_GR_ROUTER_DETECT(bgp, peer, peer->bgp->peer);
-		VTY_SEND_BGP_GR_CAPABILITY_TO_ZEBRA(peer->bgp, ret);
-	}
-
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, bgp_neighbor_gr_disabled_set(peer, &out), &out);
 }
 
 DEFUN (no_bgp_neighbor_graceful_restart_disable,
@@ -3364,65 +3341,15 @@ DEFUN (no_bgp_neighbor_graceful_restart_disable,
 	NO_GR_NEIGHBOR_DISABLE_CMD
       )
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	int idx_peer = 2;
-	int ret = BGP_GR_FAILURE;
 	struct peer *peer;
-
-	VTY_BGP_GR_DEFINE_LOOP_VARIABLE;
 
 	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	ret = bgp_neighbor_graceful_restart(peer, NO_PEER_DISABLE_CMD);
-	if (ret == BGP_GR_SUCCESS) {
-		VTY_BGP_GR_ROUTER_DETECT(bgp, peer, peer->bgp->peer);
-		VTY_SEND_BGP_GR_CAPABILITY_TO_ZEBRA(peer->bgp, ret);
-	}
-
-	return bgp_vty_return(vty, ret);
-}
-
-/*
- * Function to announce route to peer
- */
-static void bgp_peer_announce_routes(struct peer *peer)
-{
-	afi_t afi;
-	safi_t safi;
-	struct peer_af *paf = NULL;
-
-	FOREACH_AFI_SAFI (afi, safi) {
-		if (!peer->afc[afi][safi])
-			continue;
-		paf = peer_af_find(peer, afi, safi);
-		if (paf) {
-			update_group_adjust_peer(paf);
-			bgp_announce_route(peer, afi, safi, false);
-		}
-	}
-}
-
-/*
- * Function to perform a soft reset of BGP neighborship on a peer or peer group
- */
-static int bgp_peer_soft_reset(struct vty *vty, const char *peer_str, struct peer *peer, enum clear_sort sort)
-{
-	struct listnode *node, *nnode;
-	struct peer_group *group;
-
-	VTY_DECLVAR_CONTEXT(bgp, bgp);
-
-	bgp_clear(vty, bgp, AFI_UNSPEC, SAFI_UNSPEC, sort, BGP_CLEAR_SOFT_IN, peer_str);
-
-	if (sort == clear_group) {
-		group = peer->group;
-		for (ALL_LIST_ELEMENTS(group->peer, node, nnode, peer))
-			bgp_peer_announce_routes(peer);
-	} else {
-		bgp_peer_announce_routes(peer);
-	}
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_neighbor_gr_disabled_unset(peer, &out), &out);
 }
 
 DEFPY (neighbor_graceful_shutdown,
@@ -3433,25 +3360,27 @@ DEFPY (neighbor_graceful_shutdown,
        NEIGHBOR_ADDR_STR2
        "Graceful shutdown\n")
 {
-	int ret;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer = NULL;
 
 	peer = peer_and_group_lookup_vty(vty, neighbor_str);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	if (no)
-		ret = peer_flag_unset_vty(vty, neighbor_str, PEER_FLAG_GRACEFUL_SHUTDOWN);
-	else
-		ret = peer_flag_set_vty(vty, neighbor_str, PEER_FLAG_GRACEFUL_SHUTDOWN);
-
-	if (ret == 0) {
-		if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-			ret = bgp_peer_soft_reset(vty, neighbor_str, peer, clear_peer);
-		else
-			ret = bgp_peer_soft_reset(vty, neighbor_str, peer, clear_group);
+	if (no) {
+		ret = bgp_neighbor_flag_unset_check(peer, PEER_FLAG_GRACEFUL_SHUTDOWN,
+						    neighbor_str, &out);
+		if (ret == BGP_CFG_OK)
+			ret = bgp_neighbor_graceful_shutdown_unset(peer, &out);
+	} else {
+		ret = bgp_neighbor_flag_set_check(peer, PEER_FLAG_GRACEFUL_SHUTDOWN, neighbor_str,
+						  &out);
+		if (ret == BGP_CFG_OK)
+			ret = bgp_neighbor_graceful_shutdown_set(peer, &out);
 	}
-	return ret;
+
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFUN_HIDDEN (bgp_graceful_restart_disable_eor,
@@ -6989,37 +6918,6 @@ static bool get_role_by_name(const char *role_str, uint8_t *role)
 	return true;
 }
 
-/* Re-evaluate routes when the role changes */
-static void bgp_vty_role_update(struct peer *peer, int action)
-{
-	struct listnode *node;
-	struct peer *member;
-
-	bgp_neighbor_capability_send(peer, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_ROLE, action);
-
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		for (ALL_LIST_ELEMENTS_RO(peer->group->peer, node, member)) {
-			peer_clear_soft(member, AFI_IP, SAFI_UNICAST, BGP_CLEAR_SOFT_BOTH);
-			peer_clear_soft(member, AFI_IP6, SAFI_UNICAST, BGP_CLEAR_SOFT_BOTH);
-		}
-
-		return;
-	}
-
-	peer_clear_soft(peer, AFI_IP, SAFI_UNICAST, BGP_CLEAR_SOFT_BOTH);
-	peer_clear_soft(peer, AFI_IP6, SAFI_UNICAST, BGP_CLEAR_SOFT_BOTH);
-}
-
-static int peer_role_set_vty(struct vty *vty, struct peer *peer,
-			     const char *role_str, bool strict_mode)
-{
-	uint8_t role;
-
-	if (!get_role_by_name(role_str, &role))
-		return bgp_vty_return(vty, BGP_ERR_INVALID_ROLE_NAME);
-	return bgp_vty_return(vty, peer_role_set(peer, role, strict_mode));
-}
-
 DEFPY(neighbor_role,
       neighbor_role_cmd,
       "neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor local-role <provider|rs-server|rs-client|customer|peer>$role",
@@ -7028,20 +6926,23 @@ DEFPY(neighbor_role,
       "Set session role\n"
       ROLE_STR)
 {
-	int ret;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
+	uint8_t local_role;
 
 	peer = peer_and_group_lookup_vty(vty, neighbor);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	ret = peer_role_set_vty(vty, peer, role, false);
-	if (ret != CMD_SUCCESS)
-		return ret;
+	if (!get_role_by_name(role, &local_role))
+		return bgp_vty_return(vty, BGP_ERR_INVALID_ROLE_NAME);
 
-	bgp_vty_role_update(peer, CAPABILITY_ACTION_SET);
+	ret = bgp_neighbor_role_set_check(peer, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_neighbor_role_set(peer, local_role, false, &out);
 
-	return ret;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFPY(neighbor_role_strict,
@@ -7053,20 +6954,23 @@ DEFPY(neighbor_role_strict,
       ROLE_STR
       "Use additional restriction on peer\n")
 {
-	int ret;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
+	uint8_t local_role;
 
 	peer = peer_and_group_lookup_vty(vty, neighbor);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	ret = peer_role_set_vty(vty, peer, role, true);
-	if (ret != CMD_SUCCESS)
-		return ret;
+	if (!get_role_by_name(role, &local_role))
+		return bgp_vty_return(vty, BGP_ERR_INVALID_ROLE_NAME);
 
-	bgp_vty_role_update(peer, CAPABILITY_ACTION_SET);
+	ret = bgp_neighbor_role_set_check(peer, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_neighbor_role_set(peer, local_role, true, &out);
 
-	return ret;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFPY(no_neighbor_role,
@@ -7079,18 +6983,13 @@ DEFPY(no_neighbor_role,
       ROLE_STR
       "Use additional restriction on peer\n")
 {
-	int ret;
 	struct peer *peer;
 
 	peer = peer_and_group_lookup_vty(vty, neighbor);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	ret = bgp_vty_return(vty, peer_role_unset(peer));
-
-	bgp_vty_role_update(peer, CAPABILITY_ACTION_UNSET);
-
-	return ret;
+	return bgp_cfg_vty_result(vty, bgp_neighbor_role_unset(peer), NULL);
 }
 
 DEFPY (neighbor_oad,
