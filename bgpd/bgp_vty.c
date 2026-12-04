@@ -21344,6 +21344,9 @@ int bgp_config_write(struct vty *vty)
 /*
  * The state of BGP as the text of the classic commands. In model mode it is
  * no configuration (nothing reads it back), it shows what bgpd runs with.
+ * It prints what the running configuration prints, the passwords of peers
+ * included: installed in model mode only, and at enable privilege only. A
+ * classic bgpd has `show running-config` for it.
  */
 DEFUN_HIDDEN (show_bgp_state_text,
 	      show_bgp_state_text_cmd,
@@ -22299,6 +22302,10 @@ static int config_write_interface(struct vty *vty)
 {
 	int write = 0;
 	struct vrf *vrf = NULL;
+
+	/* the model holds the BGP settings of interfaces in a model mode */
+	if (bgp_model_mode())
+		return 0;
 
 	/* Display all VRF aware OSPF interface configuration */
 	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
@@ -24240,7 +24247,10 @@ void bgp_vty_init(void)
 
 	/* "show [ip] bgp vrfs" commands. */
 	install_element(VIEW_NODE, &show_bgp_vrfs_cmd);
-	install_element(VIEW_NODE, &show_bgp_state_text_cmd);
+
+	/* it prints the passwords of peers: model mode, enable privilege */
+	if (bgp_model_mode())
+		install_element(ENABLE_NODE, &show_bgp_state_text_cmd);
 
 	/* Some overall BGP information */
 	install_element(VIEW_NODE, &show_bgp_router_cmd);
