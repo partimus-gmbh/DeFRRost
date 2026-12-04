@@ -319,12 +319,13 @@ VNI_DEVICES = [
     ("ip link set br100 up", None),
     ("ip link set vxlan100 up", None),
 ]
-VNI_CONFIG = """\
-configure terminal
-router bgp 65001
- address-family l2vpn evpn
-  advertise-all-vni
-"""
+VNI_CONFIG = [
+    "enable",
+    "configure terminal",
+    "router bgp 65001",
+    "address-family l2vpn evpn",
+    "advertise-all-vni",
+]
 
 
 @pytest.fixture(scope="module")
@@ -383,19 +384,24 @@ def test_table(tgen, name):
 
 def vni_known(r1):
     """Whether bgpd on r1 has VNI 100. The reply is parsed here and has to be
-    a well-formed one of that command: an empty or broken reply is an error,
-    not "no VNI"."""
+    a well-formed one of that command: the count is a number, every entry
+    under a number is an object, and there are as many entries as the count
+    says. An empty or broken reply is an error, not "no VNI"."""
     reply = json.loads(r1.vtysh_cmd("show bgp l2vpn evpn vni json"))
-    assert isinstance(reply, dict) and "numVnis" in reply, reply
-    return "100" in reply
+    assert isinstance(reply, dict), reply
+    count = reply.get("numVnis")
+    assert isinstance(count, int) and not isinstance(count, bool), reply
+    entries = [key for key in reply if key.isdigit()]
+    assert all(isinstance(reply[key], dict) for key in entries), reply
+    assert len(entries) == count, reply
+    return "100" in entries
 
 
 def link_names(r1):
-    "The names of the links of r1, each as the kernel prints it."
-    names = set()
-    for line in r1.cmd_raises("ip -o link show").splitlines():
-        names.add(line.split(":")[1].strip().split("@")[0])
-    return names
+    "The names of the links of r1, each whole as the kernel has it."
+    links = json.loads(r1.cmd_raises("ip -j link show"))
+    assert isinstance(links, list) and links, links
+    return {link["ifname"] for link in links}
 
 
 def local_mac_routes(r1):
@@ -430,7 +436,13 @@ def test_local_mac_of_a_vni(tgen):
         # devices go: bgpd then has no VNI of its own accord
         cleanup.callback(to_baseline, r1, STARTED["tree"])
         to_baseline(r1, STARTED["tree"])
-        r1.vtysh_cmd(VNI_CONFIG)
+        replies = vty_recorder.Recorder(r1).run(VNI_CONFIG)
+        refused = [
+            "%r: %s" % (line, vty_recorder.code_name(reply.code))
+            for line, reply in zip(VNI_CONFIG, replies)
+            if reply.code != vty_recorder.CMD_SUCCESS
+        ]
+        assert not refused, "\n".join(refused)
         known = functools.partial(vni_known, r1)
         _, got = topotest.run_and_expect(known, True, count=60, wait=1)
         assert got, "bgpd did not get VNI 100"
@@ -441,6 +453,8 @@ def test_local_mac_of_a_vni(tgen):
             tgen.logdir,
             vty_recorder.recording(),
         )
+        # what the rows found first: a later failure does not hide it
+        assert not bad, "\n".join(bad)
         # the VNI is there after the last row as it was before the first (not
         # looked at between the rows), and no address of the table is left
         assert vni_known(r1)
@@ -448,4 +462,3 @@ def test_local_mac_of_a_vni(tgen):
     # every step before this went without an error
     assert link_names(r1) == links_before
     assert not vni_known(r1)
-    assert not bad, "\n".join(bad)
