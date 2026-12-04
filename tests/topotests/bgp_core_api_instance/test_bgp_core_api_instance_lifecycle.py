@@ -1,0 +1,364 @@
+# -*- coding: utf-8 eval: (blacken-mode 1) -*-
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+What the two commands answer and change that make and end an instance:
+`router bgp` and `no router bgp`, in every form, with every refusal and
+note. The tables are built and checked as test_bgp_core_api_instance.py
+says, on the helpers of instance_tables.py. Their recorded files are
+under vty_rows_lifecycle/, taken from the code before the commands were touched
+(pytest option --vty-record) and never written by a comparing run.
+
+Every table starts from the configuration r1 starts with and passes
+alone. These tables make and end instances, the two of r1/frr.conf
+included: the last rows of every table end what the table made and make
+the two instances of r1/frr.conf again, in their order. A test whose
+table failed puts the instances back all the same (to_baseline() in a
+cleanup), so the table behind it starts from the baseline.
+
+A row sees the answer, the result code and what the configuration
+prints. It does not see an instance that the configuration does not
+print (a hidden default instance, an instance that EVPN made), which
+instance a session is in afterwards, or any call. The unit programs
+tests/bgpd/test_bgp_instance_life.c and test_bgp_instance_cli_lifecycle.c have
+those.
+
+Not in a table: the answer for an AS number that does not parse behind
+the token matcher (the matcher uses the same parser, so no command line
+gets there), and the two refusals for an instance with an L3VNI except in
+the table with a VNI of its own, when that one is there.
+"""
+
+import contextlib
+import os
+import sys
+
+import pytest
+from lib import vty_recorder
+from lib.topogen import Topogen
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from instance_tables import (
+    DEF,
+    RED,
+    assert_baseline,
+    observe,
+    table_differences,
+    tables_with_another_start,
+    to_baseline,
+)
+
+pytestmark = [pytest.mark.bgpd]
+
+ROWS = os.path.join(CWD, "vty_rows_lifecycle")
+
+# The configuration tree of bgpd when r1 had started.
+STARTED = {}
+
+# Outside any instance: the configuration mode.
+CONFIG = []
+V1 = ["router bgp 65010 view V1"]
+RED_V4 = RED + ["address-family ipv4 unicast"]
+RED_V6 = RED + ["address-family ipv6 unicast"]
+BLUE = ["router bgp 65001 vrf BLUE"]
+BLUE_V4 = BLUE + ["address-family ipv4 unicast"]
+
+ROUTER = "router bgp"
+NO_ROUTER = "no router bgp"
+
+# The instances of r1/frr.conf made again, for a table that removed them.
+INSTANCES_AGAIN = [
+    (CONFIG, "router bgp 65001"),
+    (DEF, "bgp router-id 10.0.0.1"),
+    (DEF, "neighbor 192.0.2.2 remote-as 65002"),
+    (CONFIG, "router bgp 65001 vrf RED"),
+    (RED, "bgp router-id 10.0.0.1"),
+    (RED, "neighbor 192.0.2.6 remote-as 65002"),
+]
+
+
+def config(commands):
+    "The commands in the configuration mode."
+    return [(CONFIG, command) for command in commands]
+
+
+TABLES = {
+    # The entry of an instance that is there, each form twice, and every
+    # refusal of the entry: no number while there are two instances,
+    # another number for the name, another kind for the name. The two
+    # reserved numbers with their note, both ends of the range of a number
+    # and one step outside each, spellings of a number, a line that ends
+    # early, and the command given inside an instance. Nothing is made.
+    "router_bgp_entry": config(
+        [
+            ROUTER,
+            ROUTER + " 65001",
+            ROUTER + " 65001",
+            ROUTER + " 65001 vrf RED",
+            ROUTER + " 65001 vrf RED",
+            ROUTER + " 65001 vrf default",
+            ROUTER + " 65001 as-notation dot",
+            ROUTER + " 65001 as-notation dot+",
+            ROUTER + " 65001 as-notation plain",
+            ROUTER + " 65001 vrf RED as-notation dot",
+            ROUTER + " 0.65001",
+            ROUTER + " 65001abc",
+            ROUTER + " 65009",
+            ROUTER + " 65009 vrf RED",
+            ROUTER + " 65001 view RED",
+            ROUTER + " 65535",
+            ROUTER + " 4294967295",
+            ROUTER + " 1",
+            ROUTER + " 0",
+            ROUTER + " 4294967296",
+            ROUTER + " 0.0",
+            ROUTER + " 1.",
+            ROUTER + " 1.5abc",
+            ROUTER + " 65001 vrf",
+            ROUTER + " 65001 as-notation",
+            ROUTER + " 65001 as-notation wide",
+            ROUTER + " 65001 vr RED",
+            ROUTER + " 65001 vi RED",
+        ]
+    )
+    + [
+        (DEF, ROUTER + " 65001 vrf RED"),
+        (DEF, ROUTER + " 65009"),
+        (RED, ROUTER),
+        (RED, ROUTER + " 65001"),
+    ],
+    # Instances that are made: a view, twice, with another number and as
+    # another kind, the notation at the making and behind it, numbers in
+    # other spellings, the two reserved numbers, a VRF, a view with the
+    # name of the default VRF, and one made from inside another instance.
+    # The last rows end every instance the table made.
+    "router_bgp_made": config(
+        [
+            ROUTER + " 65010 view V1",
+            ROUTER + " 65010 view V1",
+            ROUTER + " 65011 view V1",
+            ROUTER + " 65010 vrf V1",
+            ROUTER + " 65010 view V1 as-notation dot",
+            ROUTER + " 65020 view V2 as-notation dot",
+            ROUTER + " 65020 view V2 as-notation plain",
+            ROUTER + " 65020 view V2",
+            ROUTER + " 1.5 view V3",
+            ROUTER + " 65541 view V3",
+            ROUTER + " 65536 view V4 as-notation dot+",
+            ROUTER + " 65535 view V5",
+            ROUTER + " 4294967295 view V6",
+            ROUTER + " 65030abc view V7",
+            ROUTER + " 65001 vrf BLUE",
+            ROUTER + " 65001 vrf BLUE",
+            ROUTER + " 65009 vrf BLUE",
+            ROUTER + " 65001 view BLUE",
+            ROUTER + " 65040 vrf default",
+            ROUTER + " 65001 view default",
+            ROUTER + " 65001 view default",
+        ]
+    )
+    + [
+        (V1, ROUTER + " 65050 view V8"),
+        (V1, ROUTER + " 65051 view V8"),
+    ]
+    + config(
+        [
+            NO_ROUTER + " 65010 view V1",
+            NO_ROUTER + " 65020 view V2",
+            NO_ROUTER + " 65541 view V3",
+            NO_ROUTER + " 65536 view V4",
+            NO_ROUTER + " 65535 view V5",
+            NO_ROUTER + " 4294967295 view V6",
+            NO_ROUTER + " 65030 view V7",
+            NO_ROUTER + " 65001 vrf BLUE",
+            NO_ROUTER + " 65050 view V8",
+            NO_ROUTER + " 65001 view default",
+        ]
+    ),
+    # The removal: every refusal that names no instance, the keyword of
+    # the kind (the removal looks only at the number and the name, and
+    # reads an abbreviated keyword as no name at all), the notation, which
+    # it takes and does not look at, and the removal from inside an
+    # instance. Then the process without any instance and with one: the
+    # forms without a number. The last rows make the instances again.
+    "no_router_bgp": config(
+        [
+            NO_ROUTER,
+            NO_ROUTER + " 65009",
+            NO_ROUTER + " 65001 vrf NONE",
+            NO_ROUTER + " 65009 vrf RED",
+            NO_ROUTER + " 65535",
+            NO_ROUTER + " 0",
+            NO_ROUTER + " 4294967296",
+            NO_ROUTER + " 65001 vrf",
+            ROUTER + " 65010 view V1",
+            NO_ROUTER + " 65010 view V1 as-notation dot",
+            NO_ROUTER + " 65010 view V1",
+            ROUTER + " 65010 view V1",
+            NO_ROUTER + " 65011 view V1",
+            NO_ROUTER + " 65010 vi V1",
+            NO_ROUTER + " 65010 vrf V1",
+            ROUTER + " 65001 view default",
+            NO_ROUTER + " 65001 view default",
+            ROUTER + " 65001 vrf BLUE",
+            NO_ROUTER + " 65001 view BLUE",
+            ROUTER + " 65010 view V1",
+        ]
+    )
+    + [
+        (V1, NO_ROUTER + " 65010 view V1"),
+        (DEF, NO_ROUTER + " 65009"),
+        (DEF, NO_ROUTER + " 65001 vrf RED"),
+    ]
+    + config(
+        [
+            NO_ROUTER + " 65001 vrf default",
+            ROUTER,
+            NO_ROUTER,
+            NO_ROUTER + " 65001",
+            ROUTER + " 65001",
+            ROUTER,
+            ROUTER + " 65009",
+            NO_ROUTER,
+            NO_ROUTER,
+            ROUTER + " 65001",
+            ROUTER + " 65001 vrf RED",
+            NO_ROUTER + " 65001 vr RED",
+            NO_ROUTER + " 65001 vrf RED as-notation plain",
+        ]
+    )
+    + INSTANCES_AGAIN,
+    # The default instance while an instance of a VRF depends on it: the
+    # VRF imports from the VPN table (IPv4, IPv6), exports to it, or is
+    # imported by another VRF. A VRF that imports from another VRF does
+    # not hold the default instance: it ends while the instance of the VRF
+    # stays, and the forms without a number then find no default instance.
+    # The last rows end what is left and make the instances again.
+    "no_router_bgp_dependent": [
+        (RED_V4, "import vpn"),
+        (CONFIG, NO_ROUTER + " 65001"),
+        (CONFIG, NO_ROUTER + " 65001 vrf default"),
+        (CONFIG, NO_ROUTER),
+        (RED_V4, "no import vpn"),
+        (RED_V6, "import vpn"),
+        (CONFIG, NO_ROUTER + " 65001"),
+        (RED_V6, "no import vpn"),
+        (RED_V4, "export vpn"),
+        (CONFIG, NO_ROUTER + " 65001"),
+        (RED_V4, "no export vpn"),
+        (CONFIG, ROUTER + " 65001 vrf BLUE"),
+        (BLUE_V4, "import vrf RED"),
+        (CONFIG, NO_ROUTER + " 65001"),
+        (BLUE_V4, "no import vrf RED"),
+        (RED_V4, "import vrf BLUE"),
+        (CONFIG, NO_ROUTER + " 65001 vrf BLUE"),
+        (CONFIG, NO_ROUTER + " 65001"),
+        (CONFIG, ROUTER),
+        (CONFIG, NO_ROUTER),
+        (CONFIG, NO_ROUTER + " 65001 vrf RED"),
+    ]
+    + INSTANCES_AGAIN,
+    # A default instance that the configuration does not print: a VRF
+    # that imports from another VRF while there is no default instance
+    # makes one without a number. The forms without a number count it.
+    # A number takes it over, and it is an instance like any other then.
+    # With its VRF gone it is the one instance, and `router bgp` enters
+    # it. The last rows end what is left and make the instances again.
+    "router_bgp_hidden": [
+        (CONFIG, NO_ROUTER + " 65001"),
+        (RED_V4, "import vrf BLUE"),
+        (CONFIG, ROUTER),
+        (CONFIG, NO_ROUTER),
+        (CONFIG, NO_ROUTER + " 65001"),
+        (CONFIG, ROUTER + " 65002 vrf RED"),
+        (CONFIG, ROUTER + " 65002"),
+        (CONFIG, ROUTER + " 65001"),
+        (CONFIG, ROUTER),
+        (RED_V4, "no import vrf BLUE"),
+        (CONFIG, NO_ROUTER + " 65002"),
+        (RED_V4, "import vrf BLUE"),
+        (CONFIG, NO_ROUTER + " 65001 vrf RED"),
+        (CONFIG, ROUTER),
+        (CONFIG, ROUTER + " 65001"),
+        (CONFIG, NO_ROUTER),
+    ]
+    + INSTANCES_AGAIN,
+}
+
+
+@pytest.fixture(scope="module")
+def tgen(request):
+    "Setup/Teardown the environment and provide tgen argument to tests"
+
+    tgen = Topogen({"s1": ("r1",)}, request.module.__name__)
+    tgen.start_topology()
+    for router in tgen.routers().values():
+        router.load_frr_config()
+    tgen.start_router()
+    STARTED["tree"] = observe(tgen.gears["r1"])
+    yield tgen
+    tgen.stop_topology()
+
+
+def test_tables_start_alike(tgen):
+    """Every recorded table of this module starts from the same
+    configuration: the one r1 starts with."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    if vty_recorder.recording():
+        pytest.skip("the tables are being recorded")
+    other = tables_with_another_start(ROWS, set(TABLES), STARTED["tree"])
+    assert not other, "tables with another start: %s" % other
+
+
+def instances_back(r1):
+    """The two instances of r1/frr.conf and no other, whatever a table
+    left: every instance that the configuration prints is ended, the ones
+    with a name first. `router bgp 65001` then makes a default instance or
+    takes over one that the configuration does not print, and the baseline
+    makes both instances anew. Raises when that fails."""
+    printed = [
+        line.split()
+        for path, line in observe(r1)
+        if not path and line.startswith("router bgp ")
+    ]
+    named = [words for words in printed if words[3:4] in (["view"], ["vrf"])]
+    plain = [words for words in printed if words not in named]
+    lines = ["enable", "configure terminal"]
+    lines += ["no " + " ".join(words[:5]) for words in named]
+    lines += ["no " + " ".join(words[:3]) for words in plain]
+    # the baseline ends both instances first, so both have to be there
+    lines += ["router bgp 65001", "exit", "router bgp 65001 vrf RED"]
+    vty_recorder.Recorder(r1).run(lines)
+    to_baseline(r1, STARTED["tree"])
+
+
+@pytest.mark.parametrize("name", sorted(TABLES))
+def test_table(tgen, name):
+    """The steps of the table answer and change what its recorded table
+    says, and the table leaves the configuration r1 started with. When it
+    does not, the instances are put back before the next table."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    with contextlib.ExitStack() as cleanup:
+        # only when the table or its last comparison failed
+        cleanup.callback(instances_back, r1)
+        bad = table_differences(
+            r1,
+            STARTED["tree"],
+            TABLES[name],
+            ROWS,
+            name,
+            tgen.logdir,
+        )
+        assert not bad, "\n".join(bad)
+        # the table itself made the instances of r1/frr.conf again
+        assert_baseline(r1, STARTED["tree"])
+        cleanup.pop_all()
