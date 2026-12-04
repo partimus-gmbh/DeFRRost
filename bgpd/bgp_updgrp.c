@@ -37,6 +37,7 @@
 #include "bgpd/bgp_addpath.h"
 #include "bgpd/bgp_advertise.h"
 #include "bgpd/bgp_packet.h"
+#include "bgpd/bgp_membership.h"
 #include "bgpd/bgp_updgrp.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_filter.h"
@@ -161,6 +162,9 @@ static void conf_copy(struct peer *dst, struct peer *src, afi_t afi,
 	memcpy(&(dst->nexthop), &(src->nexthop), sizeof(struct bgp_nexthop));
 
 	dst->group = src->group;
+	/* the update group keeps the name of a logical group readable */
+	if (src->membership)
+		dst->membership = bgp_membership_lock(src->membership);
 
 	if (src->default_rmap[afi][safi].name) {
 		dst->default_rmap[afi][safi].name =
@@ -244,6 +248,9 @@ static void conf_release(struct peer *src, afi_t afi, safi_t safi)
 	XFREE(MTYPE_BGP_PEER_HOST, src->host);
 
 	ecommunity_free(&src->soo[afi][safi]);
+
+	if (src->membership)
+		bgp_membership_unlock(&src->membership);
 }
 
 static void peer2_updgrp_copy(struct update_group *updgrp, struct peer_af *paf)
@@ -302,7 +309,7 @@ static void *updgrp_hash_alloc(void *p)
  *       5. (AF-dependent) Capability flags:
  *             ADDPATH, ENHE
  *       6. MRAI
- *       7. peer-group name
+ *       7. peer-group name, of a bgpd peer-group or a logical one
  *       8. Outbound route-map name (neighbor route-map <> out)
  *       9. Outbound distribute-list name (neighbor distribute-list <> out)
  *       10. Outbound prefix-list name (neighbor prefix-list <> out)
@@ -329,6 +336,7 @@ static unsigned int updgrp_hash_key_make(const void *p)
 	bool role_cfgd;
 	afi_t afi;
 	safi_t safi;
+	const char *group_name;
 
 	/*
 	 * IF YOU ADD AN ADDITION TO THE HASH KEY TO ENSURE
@@ -379,10 +387,9 @@ static unsigned int updgrp_hash_key_make(const void *p)
 				   CHECK_FLAG(peer->flags,
 					      PEER_FLAG_AS_LOOP_DETECTION),
 				   key);
-	if (peer->group)
-		key = jhash_1word(jhash(peer->group->name,
-					strlen(peer->group->name), SEED1),
-				  key);
+	group_name = peer_group_name(peer);
+	if (group_name)
+		key = jhash_1word(jhash(group_name, strlen(group_name), SEED1), key);
 
 	if (filter->map[RMAP_OUT].name)
 		key = jhash_1word(jhash(filter->map[RMAP_OUT].name,
@@ -504,12 +511,10 @@ static unsigned int updgrp_hash_key_make(const void *p)
 		zlog_debug("%pBP Update Group Hash: Link-Local Next Hop capability:%s%s", peer,
 			   CHECK_FLAG(peer->cap, PEER_CAP_LINK_LOCAL_RCV) ? " received" : "",
 			   CHECK_FLAG(peer->cap, PEER_CAP_LINK_LOCAL_ADV) ? " advertised" : "");
-		zlog_debug(
-			"%pBP Update Group Hash: max packet size: %u pmax_out: %u Peer Group: %s rmap out: %s",
-			peer, peer->max_packet_size, peer->pmax_out[afi][safi],
-			peer->group ? peer->group->name : "(NONE)",
-			ROUTE_MAP_OUT_NAME(filter) ? ROUTE_MAP_OUT_NAME(filter)
-						   : "(NONE)");
+		zlog_debug("%pBP Update Group Hash: max packet size: %u pmax_out: %u Peer Group: %s rmap out: %s",
+			   peer, peer->max_packet_size, peer->pmax_out[afi][safi],
+			   group_name ? group_name : "(NONE)",
+			   ROUTE_MAP_OUT_NAME(filter) ? ROUTE_MAP_OUT_NAME(filter) : "(NONE)");
 		zlog_debug(
 			"%pBP Update Group Hash: dlist out: %s plist out: %s aslist out: %s usmap out: %s advmap: %s %d",
 			peer,
@@ -630,6 +635,10 @@ static bool updgrp_hash_cmp(const void *p1, const void *p2)
 		return false;
 
 	if (pe1->group != pe2->group)
+		return false;
+
+	/* members of two logical groups never share one (match peer NAME) */
+	if (pe1->membership != pe2->membership)
 		return false;
 
 	/* Roles can affect filtering */

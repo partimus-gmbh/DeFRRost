@@ -78,6 +78,7 @@ DECLARE_HOOK(bgp_hook_config_write_vrf, (struct vty *vty, struct vrf *vrf),
 struct update_subgroup;
 struct bpacket;
 struct bgp_pbr_config;
+struct bgp_membership;
 
 /*
  * Allow the neighbor XXXX remote-as to take internal or external
@@ -640,6 +641,9 @@ struct bgp {
 
 	/* BGP peer group.  */
 	struct list *group;
+
+	/* The logical peer-groups of the model (struct bgp_membership), by name. */
+	struct list *memberships;
 
 	/* The maximum number of BGP dynamic neighbors that can be created */
 	int dynamic_neighbors_limit;
@@ -1666,12 +1670,12 @@ extern struct peer_connection *bgp_peer_connection_new(struct peer *peer, const 
 extern void bgp_peer_connection_free(struct peer_connection **connection);
 extern void bgp_peer_connection_buffers_free(struct peer_connection *connection);
 
+struct bgp_session_plan;
+
 /* BGP neighbor structure. */
 struct peer {
 	/* BGP structure.  */
 	struct bgp *bgp;
-struct bgp_session_plan;
-
 
 	/* reference count, primarily to allow bgp_process'ing of route_node's
 	 * to be done after a struct peer is deleted.
@@ -1682,6 +1686,13 @@ struct bgp_session_plan;
 
 	/* BGP peer group.  */
 	struct peer_group *group;
+
+	/*
+	 * The logical peer-group of a model neighbor, which is in no bgpd
+	 * peer-group (bgp_membership.h). NULL in classic and for a peer in
+	 * no group. Never set together with group.
+	 */
+	struct bgp_membership *membership;
 
 	/* BGP peer_af structures, per configured AF on this peer */
 	struct peer_af *peer_af_array[BGP_AF_MAX];
@@ -1712,6 +1723,9 @@ struct bgp_session_plan;
 	/* the doppelganger peer structure, due to dual TCP conn setup */
 	struct peer *doppelganger;
 
+	/* The session action recorded while held (bgp_session_hold.h), else NULL. */
+	struct bgp_session_plan *session_plan;
+
 	/* FSM events, stored for debug purposes.
 	 * Note: uchar used for reduced memory usage.
 	 */
@@ -1723,9 +1737,6 @@ struct bgp_session_plan;
 	uint16_t table_dump_index;
 
 	/* Peer information */
-	/* The session action recorded while held (bgp_session_hold.h), else NULL. */
-	struct bgp_session_plan *session_plan;
-
 
 	/*
 	 * We will have 2 `struct peer_connection` data structures

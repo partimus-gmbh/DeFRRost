@@ -47,6 +47,7 @@
 #include "bgpd/bgp_pbr.h"
 #include "bgpd/bgp_flowspec_util.h"
 #include "bgpd/bgp_encap_types.h"
+#include "bgpd/bgp_membership.h"
 #include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_script.h"
 #include "bgpd/bgp_encap_types.h"
@@ -247,20 +248,23 @@ route_match_peer(void *rule, const struct prefix *prefix, void *object)
 	struct peer_group *group;
 	struct peer *peer;
 	struct listnode *node, *nnode;
+	const char *group_name;
 
 	pc = rule;
 	su = &pc->su;
 	peer = ((struct bgp_path_info *)object)->peer;
 
 	if (pc->interface) {
-		if (!peer->conf_if && !peer->group)
+		/* the group of a bgpd peer-group or of a model neighbor */
+		group_name = peer_group_name(peer);
+
+		if (!peer->conf_if && !group_name)
 			return RMAP_NOMATCH;
 
 		if (peer->conf_if && strcmp(peer->conf_if, pc->interface) == 0)
 			return RMAP_MATCH;
 
-		if (peer->group &&
-		    strcmp(peer->group->name, pc->interface) == 0)
+		if (group_name && strcmp(group_name, pc->interface) == 0)
 			return RMAP_MATCH;
 
 		return RMAP_NOMATCH;
@@ -344,6 +348,7 @@ static enum route_map_cmd_result_t route_match_src_peer(void *rule, const struct
 	struct peer *peer;
 	struct listnode *node, *nnode;
 	struct bgp_path_info *bpi;
+	const char *group_name;
 
 	pc = rule;
 	su = &pc->su;
@@ -360,13 +365,16 @@ static enum route_map_cmd_result_t route_match_src_peer(void *rule, const struct
 		return RMAP_NOMATCH;
 
 	if (pc->interface) {
-		if (!peer->conf_if && !peer->group)
+		/* the group of a bgpd peer-group or of a model neighbor */
+		group_name = peer_group_name(peer);
+
+		if (!peer->conf_if && !group_name)
 			return RMAP_NOMATCH;
 
 		if (peer->conf_if && strcmp(peer->conf_if, pc->interface) == 0)
 			return RMAP_MATCH;
 
-		if (peer->group && strcmp(peer->group->name, pc->interface) == 0)
+		if (group_name && strcmp(group_name, pc->interface) == 0)
 			return RMAP_MATCH;
 
 		return RMAP_NOMATCH;

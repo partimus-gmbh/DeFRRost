@@ -61,6 +61,7 @@
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_clear.h"
+#include "bgpd/bgp_membership.h"
 #include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_updgrp.h"
@@ -1325,9 +1326,18 @@ static int bgp_clear_with_output(struct vty *vty, struct bgp_cfg_out *out, struc
 	/* Clear all neighbors belonging to a specific peer-group. */
 	if (sort == clear_group) {
 		struct peer_group *group;
+		struct bgp_membership *membership = NULL;
+		struct list *members = NULL;
 
+		/* a bgpd peer-group, else the logical group of model neighbors */
 		group = peer_group_lookup(bgp, arg);
-		if (!group) {
+		if (group)
+			members = group->peer;
+		else
+			membership = bgp_membership_lookup(bgp, arg);
+		if (membership)
+			members = membership->members;
+		if (!members) {
 			if (out)
 				bgp_cfg_out_add(out, "%% BGP: No such peer-group %s\n", arg);
 			else
@@ -1337,7 +1347,7 @@ static int bgp_clear_with_output(struct vty *vty, struct bgp_cfg_out *out, struc
 
 		if (use_batch)
 			bgp_clearing_batch_begin(bgp);
-		for (ALL_LIST_ELEMENTS(group->peer, node, nnode, peer)) {
+		for (ALL_LIST_ELEMENTS(members, node, nnode, peer)) {
 			ret = bgp_peer_clear(peer, afi, safi, &nnode, stype);
 
 			if (ret < 0)
@@ -12844,6 +12854,18 @@ static unsigned long bgp_show_summary_rib_count(struct bgp *bgp, afi_t afi, safi
 	return count;
 }
 
+/* The peer-groups of bgp: its bgpd peer-groups and its logical ones. */
+static unsigned long bgp_peer_group_count(const struct bgp *bgp)
+{
+	return listcount(bgp->group) + listcount(bgp->memberships);
+}
+
+static size_t bgp_peer_group_memory(const struct bgp *bgp)
+{
+	return listcount(bgp->group) * sizeof(struct peer_group) +
+	       listcount(bgp->memberships) * sizeof(struct bgp_membership);
+}
+
 static int bgp_show_summary(struct vty *vty, struct bgp *bgp, int afi, int safi,
 			    struct peer *fpeer, enum peer_asn_type as_type,
 			    as_t as, uint16_t show_flags)
@@ -13017,13 +13039,11 @@ static int bgp_show_summary(struct vty *vty, struct bgp *bgp, int afi, int safi,
 				json_object_int_add(json, "peerMemory",
 						    ents * sizeof(struct peer));
 
-				if ((ents = listcount(bgp->group))) {
+				if ((ents = bgp_peer_group_count(bgp))) {
 					json_object_int_add(
 						json, "peerGroupCount", ents);
-					json_object_int_add(
-						json, "peerGroupMemory",
-						ents * sizeof(struct
-							      peer_group));
+					json_object_int_add(json, "peerGroupMemory",
+							    bgp_peer_group_memory(bgp));
 				}
 
 				if (CHECK_FLAG(bgp->af_flags[afi][safi],
@@ -13071,17 +13091,12 @@ static int bgp_show_summary(struct vty *vty, struct bgp *bgp, int afi, int safi,
 									struct
 									peer)));
 
-					if ((ents = listcount(bgp->group)))
+					if ((ents = bgp_peer_group_count(bgp)))
 						vty_out(vty,
 							"Peer groups %ld, using %s of memory\n",
 							ents,
-							mtype_memstr(
-								memstrbuf,
-								sizeof(memstrbuf),
-								ents
-									* sizeof(
-										struct
-										peer_group)));
+							mtype_memstr(memstrbuf, sizeof(memstrbuf),
+								     bgp_peer_group_memory(bgp)));
 
 					if (CHECK_FLAG(bgp->af_flags[afi][safi],
 						       BGP_CONFIG_DAMPENING))
@@ -14233,9 +14248,8 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi,
 		json_af = json_object_new_object();
 		filter = &p->filter[afi][safi];
 
-		if (peer_group_active(p))
-			json_object_string_add(json_addr, "peerGroupMember",
-					       p->group->name);
+		if (peer_group_name(p))
+			json_object_string_add(json_addr, "peerGroupMember", peer_group_name(p));
 
 		paf = peer_af_find(p, afi, safi);
 		if (paf && PAF_SUBGRP(paf)) {
@@ -14583,9 +14597,8 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi,
 		vty_out(vty, " For address family: %s\n",
 			get_afi_safi_str(afi, safi, false));
 
-		if (peer_group_active(p))
-			vty_out(vty, "  %s peer-group member\n",
-				p->group->name);
+		if (peer_group_name(p))
+			vty_out(vty, "  %s peer-group member\n", peer_group_name(p));
 
 		paf = peer_af_find(p, afi, safi);
 		if (paf && PAF_SUBGRP(paf)) {
@@ -15473,13 +15486,13 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 					       "Unknown");
 	}
 
-	/* Peer-group */
-	if (p->group) {
+	/* Peer-group, of a bgpd peer-group or a logical one */
+	if (peer_group_name(p)) {
 		if (use_json) {
-			json_object_string_add(json_neigh, "peerGroup",
-					       p->group->name);
+			json_object_string_add(json_neigh, "peerGroup", peer_group_name(p));
 
-			if (dn_flag[0]) {
+			/* a dynamic neighbor is always in a bgpd peer-group */
+			if (dn_flag[0] && p->group) {
 				struct prefix prefix, *range = NULL;
 
 				if (sockunion2hostprefix(&p->connection->su,
@@ -15495,11 +15508,10 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 				}
 			}
 		} else {
-			vty_out(vty,
-				" Member of peer-group %s for session parameters\n",
-				p->group->name);
+			vty_out(vty, " Member of peer-group %s for session parameters\n",
+				peer_group_name(p));
 
-			if (dn_flag[0]) {
+			if (dn_flag[0] && p->group) {
 				struct prefix prefix, *range = NULL;
 
 				if (sockunion2hostprefix(&p->connection->su,
@@ -18081,26 +18093,77 @@ DEFPY(show_ip_bgp_instance_updgrps_adj_s,
 	return CMD_SUCCESS;
 }
 
+/* The members of a peer-group and their status, the count with them in JSON. */
+static void bgp_show_peer_group_members(struct vty *vty, struct list *members,
+					json_object *json_peer_group)
+{
+	struct listnode *node, *nnode;
+	struct peer *peer;
+	const char *peer_status;
+	int dynamic;
+	json_object *json_peer_group_members = NULL;
+	uint16_t member_count = 0;
+
+	/* Display group members and their status */
+	if (listcount(members)) {
+		if (json_peer_group)
+			json_peer_group_members = json_object_new_object();
+		else
+			vty_out(vty, "  Peer-group members:\n");
+		for (ALL_LIST_ELEMENTS(members, node, nnode, peer)) {
+			if (CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN) ||
+			    CHECK_FLAG(peer->bgp->flags, BGP_FLAG_SHUTDOWN))
+				peer_status = "Idle (Admin)";
+			else if (CHECK_FLAG(peer->sflags, PEER_STATUS_PREFIX_OVERFLOW))
+				peer_status = "Idle (PfxCt)";
+			else
+				peer_status = lookup_msg(bgp_status_msg, peer->connection->status,
+							 NULL);
+
+			dynamic = peer_dynamic_neighbor(peer);
+
+			if (json_peer_group) {
+				json_object *json_peer_group_member = json_object_new_object();
+
+				json_object_string_add(json_peer_group_member, "status",
+						       peer_status);
+
+				if (dynamic)
+					json_object_boolean_true_add(json_peer_group_member,
+								     "dynamic");
+
+				json_object_object_add(json_peer_group_members, peer->host,
+						       json_peer_group_member);
+			} else {
+				vty_out(vty, "    %s %s %s \n", peer->host,
+					dynamic ? "(dynamic)" : "", peer_status);
+			}
+			member_count++;
+		}
+	}
+
+	if (json_peer_group) {
+		json_object_int_add(json_peer_group, "memberCount", member_count);
+		if (member_count)
+			json_object_object_add(json_peer_group, "members", json_peer_group_members);
+	}
+}
+
 static int bgp_show_one_peer_group(struct vty *vty, struct peer_group *group,
 				   json_object *json)
 {
 	struct listnode *node, *nnode;
 	struct prefix *range;
 	struct peer *conf;
-	struct peer *peer;
 	afi_t afi;
 	safi_t safi;
-	const char *peer_status;
 	int lr_count;
-	int dynamic;
 	bool af_cfgd = false;
 	json_object *json_peer_group = NULL;
 	json_object *json_peer_group_afc = NULL;
-	json_object *json_peer_group_members = NULL;
 	json_object *json_peer_group_dynamic = NULL;
 	json_object *json_peer_group_dynamic_af = NULL;
 	json_object *json_peer_group_ranges = NULL;
-	uint16_t member_count = 0;
 
 	conf = group->conf;
 
@@ -18233,61 +18296,32 @@ static int bgp_show_one_peer_group(struct vty *vty, struct peer_group *group,
 		json_object_object_add(json_peer_group, "dynamicRanges",
 				       json_peer_group_dynamic);
 
-	/* Display group members and their status */
-	if (listcount(group->peer)) {
-		if (json)
-			json_peer_group_members = json_object_new_object();
-		else
-			vty_out(vty, "  Peer-group members:\n");
-		for (ALL_LIST_ELEMENTS(group->peer, node, nnode, peer)) {
-			if (CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN)
-			    || CHECK_FLAG(peer->bgp->flags, BGP_FLAG_SHUTDOWN))
-				peer_status = "Idle (Admin)";
-			else if (CHECK_FLAG(peer->sflags,
-					    PEER_STATUS_PREFIX_OVERFLOW))
-				peer_status = "Idle (PfxCt)";
-			else
-				peer_status =
-					lookup_msg(bgp_status_msg,
-						   peer->connection->status,
-						   NULL);
-
-			dynamic = peer_dynamic_neighbor(peer);
-
-			if (json) {
-				json_object *json_peer_group_member =
-					json_object_new_object();
-
-				json_object_string_add(json_peer_group_member,
-						       "status", peer_status);
-
-				if (dynamic)
-					json_object_boolean_true_add(
-						json_peer_group_member,
-						"dynamic");
-
-				json_object_object_add(json_peer_group_members,
-						       peer->host,
-						       json_peer_group_member);
-			} else {
-				vty_out(vty, "    %s %s %s \n", peer->host,
-					dynamic ? "(dynamic)" : "",
-					peer_status);
-			}
-			member_count++;
-		}
-	}
-
-	if (json) {
-		json_object_int_add(json_peer_group, "memberCount", member_count);
-		if (member_count)
-			json_object_object_add(json_peer_group, "members", json_peer_group_members);
-	}
+	bgp_show_peer_group_members(vty, group->peer, json_peer_group);
 
 	if (json)
 		json_object_object_add(json, group->name, json_peer_group);
 
 	return CMD_SUCCESS;
+}
+
+/*
+ * A logical peer-group of model neighbors: its name and its members. Its
+ * settings are in the configuration, not in bgpd.
+ */
+static void bgp_show_one_membership(struct vty *vty, const struct bgp_membership *membership,
+				    json_object *json)
+{
+	json_object *json_peer_group = NULL;
+
+	if (json)
+		json_peer_group = json_object_new_object();
+	else
+		vty_out(vty, "\nBGP peer-group %s\n", membership->name);
+
+	bgp_show_peer_group_members(vty, membership->members, json_peer_group);
+
+	if (json)
+		json_object_object_add(json, membership->name, json_peer_group);
 }
 
 static int bgp_show_peer_group_vty(struct vty *vty, const char *name,
@@ -18296,6 +18330,7 @@ static int bgp_show_peer_group_vty(struct vty *vty, const char *name,
 	struct bgp *bgp;
 	struct listnode *node, *nnode;
 	struct peer_group *group;
+	struct bgp_membership *membership;
 	bool found = false;
 	json_object *json = NULL;
 
@@ -18323,6 +18358,17 @@ static int bgp_show_peer_group_vty(struct vty *vty, const char *name,
 		} else {
 			bgp_show_one_peer_group(vty, group, json);
 		}
+	}
+
+	/* the logical peer-groups of model neighbors, after the bgpd ones */
+	for (ALL_LIST_ELEMENTS(bgp->memberships, node, nnode, membership)) {
+		if (found)
+			break;
+		if (group_name && !strmatch(membership->name, group_name))
+			continue;
+		bgp_show_one_membership(vty, membership, json);
+		if (group_name)
+			found = true;
 	}
 
 	if (group_name && !found && !uj)
@@ -21521,12 +21567,15 @@ static void bgp_ac_peergroup(vector comps, struct cmd_token *token)
 {
 	struct bgp *bgp;
 	struct peer_group *group;
+	struct bgp_membership *membership;
 	struct listnode *lnbgp, *lnpeer;
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, lnbgp, bgp)) {
 		for (ALL_LIST_ELEMENTS_RO(bgp->group, lnpeer, group))
 			vector_set(comps,
 				   XSTRDUP(MTYPE_COMPLETION, group->name));
+		for (ALL_LIST_ELEMENTS_RO(bgp->memberships, lnpeer, membership))
+			vector_set(comps, XSTRDUP(MTYPE_COMPLETION, membership->name));
 	}
 }
 

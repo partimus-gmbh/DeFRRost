@@ -74,13 +74,14 @@
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_mac.h"
+#include "bgpd/bgp_membership.h"
 #include "bgpd/bgp_trace.h"
 #include "bgpd/bgp_srv6.h"
 #include "bgpd/bgp_ls.h"
 #include "bgpd/bgp_ls_ted.h"
 #include "bgpd/bgp_model.h"
-
 #include "bgpd/bgp_session_hold.h"
+
 DEFINE_MTYPE_STATIC(BGPD, PEER_TX_SHUTDOWN_MSG, "Peer shutdown message (TX)");
 DEFINE_MTYPE_STATIC(BGPD, PEER_AF_RX_DISABLED, "Peer address family receive disable");
 DEFINE_QOBJ_TYPE(bgp_master);
@@ -174,10 +175,10 @@ static int bgp_check_main_socket(bool create, struct bgp *bgp)
 
 void bgp_session_reset(struct peer *peer)
 {
-	if (peer->doppelganger && (peer->doppelganger->connection->status != Deleted) &&
 	if (bgp_session_record(peer, BGP_SESSION_RESET, PEER_DOWN_NONE))
 		return;
 
+	if (peer->doppelganger && (peer->doppelganger->connection->status != Deleted) &&
 	    !peer_is_config_node(peer->doppelganger))
 		peer_delete(peer->doppelganger);
 
@@ -195,11 +196,11 @@ void bgp_session_reset_safe(struct peer *peer, struct listnode **nnode)
 	struct listnode *n;
 	struct peer *npeer;
 
-	n = (nnode) ? *nnode : NULL;
 	/* held: the doppelganger stays until the release, nnode stays valid */
 	if (bgp_session_record(peer, BGP_SESSION_RESET, PEER_DOWN_NONE))
 		return;
 
+	n = (nnode) ? *nnode : NULL;
 	npeer = (n) ? listgetdata(n) : NULL;
 
 	if (peer->doppelganger && (peer->doppelganger->connection->status != Deleted) &&
@@ -1513,12 +1514,15 @@ static void peer_free(struct peer *peer)
 	struct peer_connection *connection = peer->connection;
 
 	assert(connection->status == Deleted);
-
 	/* the release of a hold took its plan */
 	assert(!peer->session_plan);
+
 	peer_af_rx_disable_end_all(peer);
 
 	QOBJ_UNREG(peer);
+
+	/* peer_delete() made it leave its membership */
+	assert(!peer->membership);
 
 	/* this /ought/ to have been done already through bgp_stop earlier,
 	 * but just to be sure..
@@ -3413,6 +3417,7 @@ int peer_delete(struct peer *peer)
 		}
 		peer->group = NULL;
 	}
+	peer_membership_drop(peer);
 
 	/* Withdraw all information from routing table.  We can not use
 	 * BGP_EVENT_ADD (peer, BGP_Stop) at here.  Because the event is
@@ -3777,14 +3782,14 @@ int peer_group_remote_as(struct bgp *bgp, const char *group_name, as_t *as,
 bool peer_notify_config_change(struct peer_connection *connection)
 {
 	if (BGP_IS_VALID_STATE_FOR_NOTIF(connection->status)) {
+		/* held: the session is told at the release */
+		if (bgp_session_record(connection->peer, BGP_SESSION_RESET, PEER_DOWN_NONE))
+			return true;
 		bgp_notify_send(connection, BGP_NOTIFY_CEASE, BGP_NOTIFY_CEASE_CONFIG_CHANGE);
 		return true;
 	}
 
 	return false;
-		/* held: the session is told at the release */
-		if (bgp_session_record(connection->peer, BGP_SESSION_RESET, PEER_DOWN_NONE))
-			return true;
 }
 
 void peer_notify_unconfig(struct peer_connection *connection)
@@ -4271,6 +4276,8 @@ peer_init:
 	if (!bgp->group)
 		bgp->group = list_new();
 	bgp->group->cmp = (int (*)(void *, void *))peer_group_cmp;
+	if (!bgp->memberships)
+		bgp->memberships = list_new();
 
 	FOREACH_AFI_SAFI (afi, safi) {
 		if (!hidden) {
@@ -5089,6 +5096,9 @@ int bgp_delete(struct bgp *bgp)
 		bgp->peer_self = NULL;
 	}
 
+	/* every member is gone with its peer */
+	bgp_membership_delete_all(bgp);
+
 	update_bgp_group_free(bgp);
 
 	/* Cancel peer connection errors event */
@@ -5266,6 +5276,7 @@ void bgp_free(struct bgp *bgp)
 	QOBJ_UNREG(bgp);
 
 	list_delete(&bgp->group);
+	list_delete(&bgp->memberships);
 	list_delete(&bgp->peer);
 
 	hash_clean_and_free(&bgp->connectionhash, NULL);
@@ -5987,6 +5998,16 @@ static int peer_flag_action_set(const struct peer_flag_action *action_list,
 	return found;
 }
 
+/* The text of the admin shutdown of peer: its own, else its group's, else NULL. */
+static const char *peer_shutdown_text(const struct peer *peer)
+{
+	if (peer->tx_shutdown_message)
+		return peer->tx_shutdown_message;
+	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP) && peer->group)
+		return peer->group->conf->tx_shutdown_message;
+	return NULL;
+}
+
 static void peer_flag_modify_action(struct peer *peer, uint64_t flag)
 {
 	if (flag == PEER_FLAG_DYNAMIC_CAPABILITY || flag == PEER_FLAG_CAPABILITY_ENHE ||
@@ -5998,16 +6019,6 @@ static void peer_flag_modify_action(struct peer *peer, uint64_t flag)
 	else if (flag == PEER_FLAG_PASSIVE)
 		peer_set_last_reset(peer, PEER_DOWN_PASSIVE_CHANGE);
 	else if (flag == PEER_FLAG_DISABLE_CONNECTED_CHECK)
-/* The text of the admin shutdown of peer: its own, else its group's, else NULL. */
-static const char *peer_shutdown_text(const struct peer *peer)
-{
-	if (peer->tx_shutdown_message)
-		return peer->tx_shutdown_message;
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP) && peer->group)
-		return peer->group->conf->tx_shutdown_message;
-	return NULL;
-}
-
 		peer_set_last_reset(peer, PEER_DOWN_MULTIHOP_CHANGE);
 
 	if (flag == PEER_FLAG_SHUTDOWN) {
@@ -6025,6 +6036,10 @@ static const char *peer_shutdown_text(const struct peer *peer)
 						peer);
 			}
 
+			/* held: one Cease with this text at the release */
+			if (bgp_session_record_shutdown(peer, peer_shutdown_text(peer), true))
+				return;
+
 			if (BGP_IS_VALID_STATE_FOR_NOTIF(
 				    peer->connection->status)) {
 				char *msg = peer->tx_shutdown_message;
@@ -6036,10 +6051,6 @@ static const char *peer_shutdown_text(const struct peer *peer)
 						      ->tx_shutdown_message;
 				msglen = msg ? strlen(msg) : 0;
 				if (msglen > BGP_ADMIN_SHUTDOWN_MSG_LEN)
-			/* held: one Cease with this text at the release */
-			if (bgp_session_record_shutdown(peer, peer_shutdown_text(peer), true))
-				return;
-
 					msglen = BGP_ADMIN_SHUTDOWN_MSG_LEN;
 
 				if (msglen) {
@@ -6060,6 +6071,8 @@ static const char *peer_shutdown_text(const struct peer *peer)
 		} else {
 			/* the end of an administrative shutdown also ends an RTT trip */
 			UNSET_FLAG(peer->sflags, PEER_STATUS_RTT_SHUTDOWN);
+			if (bgp_session_record(peer, BGP_SESSION_START, PEER_DOWN_NONE))
+				return;
 			peer->v_start = BGP_INIT_START_TIMER;
 			BGP_EVENT_ADD(peer->connection, BGP_Stop);
 		}
@@ -6071,8 +6084,6 @@ static const char *peer_shutdown_text(const struct peer *peer)
 		bgp_session_reset(peer);
 }
 
-			if (bgp_session_record(peer, BGP_SESSION_START, PEER_DOWN_NONE))
-				return;
 /* Enable global administrative shutdown of all peers of BGP instance */
 void bgp_shutdown_enable(struct bgp *bgp, const char *msg, bool send_notify)
 {
@@ -6095,6 +6106,10 @@ void bgp_shutdown_enable(struct bgp *bgp, const char *msg, bool send_notify)
 		if (CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN))
 			continue;
 
+		/* held: one Cease with msg, or a silent stop, at the release */
+		if (bgp_session_record_shutdown(peer, msg, send_notify))
+			continue;
+
 		/*
 		 * Send a RFC 4486 notification message if necessary.
 		 *
@@ -6106,10 +6121,6 @@ void bgp_shutdown_enable(struct bgp *bgp, const char *msg, bool send_notify)
 		 * the BGP notification should not be sent out in order to
 		 * preserve BGP Graceful Restart state on the receiver.
 		 */
-		/* held: one Cease with msg, or a silent stop, at the release */
-		if (bgp_session_record_shutdown(peer, msg, send_notify))
-			continue;
-
 		if (send_notify && BGP_IS_VALID_STATE_FOR_NOTIF(peer->connection->status)) {
 			if (msg) {
 				size_t datalen = strlen(msg);
@@ -10275,19 +10286,25 @@ void bgp_terminate(void)
 }
 
 /*
- * First member of peer-group @name. A NULL @bgp means "vrf all": search every
+ * First member of peer-group @name, a bgpd peer-group or else a logical one
+ * (bgp_membership.h). A NULL @bgp means "vrf all": search every
  * instance, as the other peer lookups do, and skip groups that have no members
  * so that an empty group of the same name does not hide a populated one.
  */
 static struct peer *peer_group_lookup_member(struct bgp *bgp, const char *name)
 {
 	struct peer_group *group;
+	struct bgp_membership *membership;
 	struct listnode *node;
 	struct peer *peer;
 
 	if (bgp) {
 		group = peer_group_lookup(bgp, name);
-		return group ? listnode_head(group->peer) : NULL;
+		if (group)
+			return listnode_head(group->peer);
+		/* a model neighbor is found by the name of its logical group */
+		membership = bgp_membership_lookup(bgp, name);
+		return membership ? listnode_head(membership->members) : NULL;
 	}
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
