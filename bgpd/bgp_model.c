@@ -105,18 +105,49 @@ static as_t base_as(const struct lyd_node *root)
 	return yang_dnode_get_uint32(root, BGP_BASE "/autonomous-system");
 }
 
+/* The notation a tree gives the AS numbers of the instance: plain when not written. */
 static enum asnotation_mode base_notation(const struct lyd_node *dnode)
 {
 	const char *notation;
 
 	if (!yang_dnode_exists(dnode, "as-notation"))
-		return ASNOTATION_UNDEFINED;
+		return ASNOTATION_PLAIN;
 	notation = yang_dnode_get_string(dnode, "as-notation");
 	if (!strcmp(notation, "dot"))
 		return ASNOTATION_DOT;
-	if (!strcmp(notation, "dot+"))
+	if (!strcmp(notation, "dot-plus"))
 		return ASNOTATION_DOTPLUS;
 	return ASNOTATION_PLAIN;
+}
+
+/* An AS in a notation. */
+static const char *as_text_in(enum asnotation_mode notation, as_t as, char *buf, size_t len)
+{
+	if (notation == ASNOTATION_DOT || notation == ASNOTATION_DOTPLUS)
+		return asn_asn2string(&as, buf, len, notation);
+	snprintf(buf, len, "%u", as);
+	return buf;
+}
+
+/*
+ * The notation of an instance that runs: what it shows its AS numbers in.
+ * bgpd marks a notation other than plain as configured, as the classic
+ * command with the keyword does.
+ */
+static void bgp_model_notation_apply(struct bgp *bgp, const struct lyd_node *inst)
+{
+	enum asnotation_mode want = base_notation(inst);
+	char text[ASN_STRING_MAX_SIZE];
+
+	if (bgp->asnotation == want)
+		return;
+	bgp->asnotation = want;
+	if (want == ASNOTATION_PLAIN)
+		UNSET_FLAG(bgp->config, BGP_CONFIG_ASNOTATION);
+	else
+		SET_FLAG(bgp->config, BGP_CONFIG_ASNOTATION);
+	XFREE(MTYPE_BGP_NAME, bgp->as_pretty);
+	bgp->as_pretty = XSTRDUP(MTYPE_BGP_NAME, as_text_in(want, bgp->as, text, sizeof(text)));
 }
 
 /* The base instance as it was (old) and as it is (new), either can be NULL. */
@@ -821,10 +852,7 @@ static void bgp_model_cluster_id_apply(struct bgp *bgp, const struct lyd_node *i
 /* An AS as the instance writes it. */
 static const char *as_text(const struct bgp *bgp, as_t as, char *buf, size_t len)
 {
-	if (bgp->asnotation == ASNOTATION_DOT || bgp->asnotation == ASNOTATION_DOTPLUS)
-		return asn_asn2string(&as, buf, len, bgp->asnotation);
-	snprintf(buf, len, "%u", as);
-	return buf;
+	return as_text_in(bgp->asnotation, as, buf, len);
 }
 
 static int confederation_member_add(const struct lyd_node *dnode, void *arg)
@@ -848,10 +876,12 @@ static void bgp_model_confederation_apply(struct bgp *bgp, const struct lyd_node
 
 	if (yang_dnode_exists(inst, "confederation/identifier"))
 		want = yang_dnode_get_uint32(inst, "confederation/identifier");
-	if (want != has) {
+	/* the same identifier in another notation is a change of what is shown */
+	if (want)
+		as_text(bgp, want, text, sizeof(text));
+	if (want != has || (want && bgp->confed_id_pretty && strcmp(bgp->confed_id_pretty, text))) {
 		if (want)
-			bgp_instance_confederation_id_set(bgp, want,
-							  as_text(bgp, want, text, sizeof(text)));
+			bgp_instance_confederation_id_set(bgp, want, text);
 		else
 			bgp_confederation_id_unset(bgp);
 	}
@@ -1193,7 +1223,8 @@ static void bgp_model_base_apply(const struct lyd_node *old, const struct lyd_no
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	enum bgp_cfg_result ret = BGP_CFG_OK;
 	struct bgp *bgp = NULL;
-	char as_pretty[16];
+	char as_pretty[ASN_STRING_MAX_SIZE];
+	enum asnotation_mode notation;
 	char text[256];
 	as_t as;
 
@@ -1203,14 +1234,19 @@ static void bgp_model_base_apply(const struct lyd_node *old, const struct lyd_no
 			ret = bgp_global_instance_unset(bgp, &out);
 	} else if (is && !was) {
 		as = yang_dnode_get_uint32(new, "autonomous-system");
-		snprintf(as_pretty, sizeof(as_pretty), "%u", as);
+		notation = base_notation(new);
+		as_text_in(notation, as, as_pretty, sizeof(as_pretty));
+		/* plain is what an instance has without a word about it */
 		ret = bgp_global_instance_set(as, as_pretty, NULL, BGP_INSTANCE_TYPE_DEFAULT,
-					      base_notation(new), &bgp, &out);
+					      notation == ASNOTATION_PLAIN ? ASNOTATION_UNDEFINED
+									   : notation,
+					      &bgp, &out);
 	} else if (is) {
 		bgp = bgp_get_default();
 	}
 	bgp_model_process_apply(all);
 	if (is && bgp && ret == BGP_CFG_OK) {
+		bgp_model_notation_apply(bgp, new);
 		bgp_model_onoffs_apply(bgp, new, all);
 		bgp_model_numbers_apply(bgp, new, all);
 		bgp_model_choices_apply(bgp, new);
