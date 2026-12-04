@@ -604,6 +604,7 @@ int main(int argc, char **argv, char **env)
 	/* No need for forks if we're talking to 1 daemon */
 	if (daemon_name)
 		no_fork = true;
+	vtysh_config_scope(daemon_name);
 
 	if (ditch_suid) {
 		elevuid = realuid;
