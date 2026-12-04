@@ -675,6 +675,7 @@ tests_bgpd_test_bgp_af_cli_LDFLAGS = $(AM_LDFLAGS) \
 
 # the stand-ins of test_bgp_af_cli_flags.c
 test_bgp_af_cli_wraps_flags = \
+	-Wl,--wrap=bgp_clear_adj_in \
 	# end
 
 # the stand-ins of test_bgp_af_cli_filters.c
