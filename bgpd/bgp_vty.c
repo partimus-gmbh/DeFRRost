@@ -6871,16 +6871,14 @@ ALIAS_HIDDEN(
 static int peer_ebgp_multihop_set_vty(struct vty *vty, const char *ip_str,
 				      const char *ttl_str)
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
 	unsigned int ttl;
-	int ret;
 
 	peer = peer_and_group_lookup_vty(vty, ip_str);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
-
-	if (peer->conf_if)
-		return bgp_vty_return(vty, BGP_ERR_INVALID_FOR_DIRECT_PEER);
 
 	if (!ttl_str)
 		ttl = MAXTTL;
@@ -6888,32 +6886,30 @@ static int peer_ebgp_multihop_set_vty(struct vty *vty, const char *ip_str,
 		ttl = strtoul(ttl_str, NULL, 10);
 
 	/*
-	 * ebgp-multihop and ttl-security are mutually exclusive. Enforce it for
-	 * the whole peer/group/member set here, because peer_ebgp_multihop_set()
-	 * skips the GTSM check on its no-op paths (bare/MAXTTL form, or an
-	 * iBGP-sorted group with eBGP members) - which would otherwise let us
-	 * record cfg_ttl while a member still has ttl-security.
+	 * ebgp-multihop and ttl-security are mutually exclusive. The check
+	 * asks it for the whole peer/group/member set, because
+	 * peer_ebgp_multihop_set() skips the GTSM check on its no-op paths
+	 * (bare/MAXTTL form, or an iBGP-sorted group with eBGP members) - which
+	 * would otherwise let us record cfg_ttl while a member still has
+	 * ttl-security.
 	 */
-	if (peer_gtsm_configured(peer))
-		return bgp_vty_return(vty, BGP_ERR_NO_EBGP_MULTIHOP_WITH_TTLHACK);
+	ret = bgp_neighbor_ebgp_multihop_set_check(peer, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_neighbor_ebgp_multihop_set(peer, ttl, &out);
 
-	ret = peer_ebgp_multihop_set(peer, ttl, true);
-
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 static int peer_ebgp_multihop_unset_vty(struct vty *vty, const char *ip_str)
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	struct peer *peer;
-	int ret;
 
 	peer = peer_and_group_lookup_vty(vty, ip_str);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	ret = peer_ebgp_multihop_unset(peer, true);
-
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, bgp_neighbor_ebgp_multihop_unset(peer, &out), &out);
 }
 
 /* neighbor ebgp-multihop. */
@@ -7322,6 +7318,8 @@ ALIAS(no_neighbor_description, no_neighbor_description_comment_cmd,
 static int peer_update_source_vty(struct vty *vty, const char *peer_str,
 				  const char *source_str)
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
 	struct prefix p;
 	union sockunion su;
@@ -7330,24 +7328,26 @@ static int peer_update_source_vty(struct vty *vty, const char *peer_str,
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	if (peer->conf_if)
-		return CMD_WARNING;
+	if (!source_str) {
+		ret = bgp_neighbor_update_source_unset_check(peer, &out);
+		if (ret == BGP_CFG_OK)
+			ret = bgp_neighbor_update_source_unset(peer);
+		return bgp_cfg_vty_result(vty, ret, &out);
+	}
 
-	if (source_str) {
-		if (str2sockunion(source_str, &su) == 0)
-			peer_update_source_addr_set(peer, &su);
-		else {
-			if (str2prefix(source_str, &p)) {
-				vty_out(vty,
-					"%% Invalid update-source, remove prefix length \n");
-				return CMD_WARNING_CONFIG_FAILED;
-			} else
-				peer_update_source_if_set(peer, source_str);
-		}
+	ret = bgp_neighbor_update_source_set_check(peer, &out);
+	if (ret != BGP_CFG_OK)
+		return bgp_cfg_vty_result(vty, ret, &out);
+
+	if (str2sockunion(source_str, &su) == 0)
+		ret = bgp_neighbor_update_source_addr_set(peer, su);
+	else if (str2prefix(source_str, &p)) {
+		vty_out(vty, "%% Invalid update-source, remove prefix length \n");
+		ret = BGP_CFG_REFUSED;
 	} else
-		peer_update_source_unset(peer);
+		ret = bgp_neighbor_update_source_if_set(peer, source_str);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 #define BGP_UPDATE_SOURCE_HELP_STR                                             \
@@ -7478,24 +7478,19 @@ ALIAS_HIDDEN(
 static int peer_port_vty(struct vty *vty, const char *ip_str, int afi,
 			 const char *port_str)
 {
+	enum bgp_cfg_result ret;
 	struct peer *peer;
-	uint16_t port;
-	struct servent *sp;
 
 	peer = peer_and_group_lookup_vty(vty, ip_str);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	if (!port_str) {
-		sp = getservbyname("bgp", "tcp");
-		port = (sp == NULL) ? BGP_PORT_DEFAULT : ntohs(sp->s_port);
-	} else {
-		port = strtoul(port_str, NULL, 10);
-	}
+	if (!port_str)
+		ret = bgp_neighbor_port_unset(peer);
+	else
+		ret = bgp_neighbor_port_set(peer, strtoul(port_str, NULL, 10));
 
-	peer_port_set(peer, port);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 /* Set specified peer's BGP port.  */
@@ -7656,7 +7651,8 @@ DEFUN (no_neighbor_strict_capability,
 static int peer_timers_set_vty(struct vty *vty, const char *ip_str,
 			       const char *keep_str, const char *hold_str)
 {
-	int ret;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
 	uint32_t keepalive;
 	uint32_t holdtime;
@@ -7668,23 +7664,23 @@ static int peer_timers_set_vty(struct vty *vty, const char *ip_str,
 	keepalive = strtoul(keep_str, NULL, 10);
 	holdtime = strtoul(hold_str, NULL, 10);
 
-	ret = peer_timers_set(peer, keepalive, holdtime);
+	ret = bgp_neighbor_timers_set_rule(keepalive, holdtime, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_neighbor_timers_set(peer, keepalive, holdtime, &out);
 
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 static int peer_timers_unset_vty(struct vty *vty, const char *ip_str)
 {
-	int ret;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	struct peer *peer;
 
 	peer = peer_and_group_lookup_vty(vty, ip_str);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	ret = peer_timers_unset(peer);
-
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, bgp_neighbor_timers_unset(peer, &out), &out);
 }
 
 DEFUN (neighbor_timers,
@@ -7722,7 +7718,7 @@ DEFUN (no_neighbor_timers,
 static int peer_timers_connect_set_vty(struct vty *vty, const char *ip_str,
 				       const char *time_str)
 {
-	int ret;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	struct peer *peer;
 	uint32_t connect;
 
@@ -7732,23 +7728,19 @@ static int peer_timers_connect_set_vty(struct vty *vty, const char *ip_str,
 
 	connect = strtoul(time_str, NULL, 10);
 
-	ret = peer_timers_connect_set(peer, connect);
-
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, bgp_neighbor_timers_connect_set(peer, connect, &out), &out);
 }
 
 static int peer_timers_connect_unset_vty(struct vty *vty, const char *ip_str)
 {
-	int ret;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	struct peer *peer;
 
 	peer = peer_and_group_lookup_vty(vty, ip_str);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	ret = peer_timers_connect_unset(peer);
-
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, bgp_neighbor_timers_connect_unset(peer, &out), &out);
 }
 
 DEFUN (neighbor_timers_connect,
@@ -7795,15 +7787,8 @@ DEFPY (neighbor_timers_delayopen,
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	if (!interval) {
-		if (peer_timers_delayopen_unset(peer))
-			return CMD_WARNING_CONFIG_FAILED;
-	} else {
-		if (peer_timers_delayopen_set(peer, interval))
-			return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	return CMD_SUCCESS;
+	/* the token (1-240) never gives 0: the branch for 0 is gone */
+	return bgp_cfg_vty_result(vty, bgp_neighbor_timers_delayopen_set(peer, interval), NULL);
 }
 
 DEFPY (no_neighbor_timers_delayopen,
@@ -7822,16 +7807,14 @@ DEFPY (no_neighbor_timers_delayopen,
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	if (peer_timers_delayopen_unset(peer))
-		return CMD_WARNING_CONFIG_FAILED;
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_neighbor_timers_delayopen_unset(peer), NULL);
 }
 
 static int peer_advertise_interval_vty(struct vty *vty, const char *ip_str,
 				       const char *time_str, int set)
 {
-	int ret;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
 	uint32_t routeadv = 0;
 
@@ -7843,11 +7826,11 @@ static int peer_advertise_interval_vty(struct vty *vty, const char *ip_str,
 		routeadv = strtoul(time_str, NULL, 10);
 
 	if (set)
-		ret = peer_advertise_interval_set(peer, routeadv);
+		ret = bgp_neighbor_advertise_interval_set(peer, routeadv, &out);
 	else
-		ret = peer_advertise_interval_unset(peer);
+		ret = bgp_neighbor_advertise_interval_unset(peer, &out);
 
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFUN (neighbor_advertise_interval,
@@ -7930,20 +7913,28 @@ DEFUN (no_bgp_set_route_map_delay_timer,
 static int peer_interface_vty(struct vty *vty, const char *ip_str,
 			      const char *str)
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
 
 	peer = peer_lookup_vty(vty, ip_str);
-	if (!peer || peer->conf_if) {
+	if (!peer) {
+		/* kept: behind the text of the lookup */
 		vty_out(vty, "%% BGP invalid peer %s\n", ip_str);
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	if (str)
-		peer_interface_set(peer, str);
-	else
-		peer_interface_unset(peer);
+	if (str) {
+		ret = bgp_neighbor_interface_set_check(peer, ip_str, &out);
+		if (ret == BGP_CFG_OK)
+			ret = bgp_neighbor_interface_set(peer, str);
+	} else {
+		ret = bgp_neighbor_interface_unset_check(peer, ip_str, &out);
+		if (ret == BGP_CFG_OK)
+			ret = bgp_neighbor_interface_unset(peer);
+	}
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFUN (neighbor_interface,
@@ -9042,6 +9033,8 @@ DEFUN (neighbor_ttl_security,
 {
 	int idx_peer = 1;
 	int idx_number = 4;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
 	int gtsm_hops;
 
@@ -9051,18 +9044,11 @@ DEFUN (neighbor_ttl_security,
 
 	gtsm_hops = strtoul(argv[idx_number]->arg, NULL, 10);
 
-	/*
-	 * If 'neighbor swpX', then this is for directly connected peers,
-	 * we should not accept a ttl-security hops value greater than 1.
-	 */
-	if (peer->conf_if && (gtsm_hops > BGP_GTSM_HOPS_CONNECTED)) {
-		vty_out(vty,
-			"%s is directly connected peer, hops cannot exceed 1\n",
-			argv[idx_peer]->arg);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
+	ret = bgp_neighbor_ttl_security_set_check(peer, gtsm_hops, argv[idx_peer]->arg, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_neighbor_ttl_security_set(peer, gtsm_hops, &out);
 
-	return bgp_vty_return(vty, peer_ttl_security_hops_set(peer, gtsm_hops));
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFUN (no_neighbor_ttl_security,
@@ -9076,13 +9062,14 @@ DEFUN (no_neighbor_ttl_security,
        "Number of hops to BGP peer\n")
 {
 	int idx_peer = 2;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	struct peer *peer;
 
 	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	return bgp_vty_return(vty, peer_ttl_security_hops_unset(peer));
+	return bgp_cfg_vty_result(vty, bgp_neighbor_ttl_security_unset(peer, &out), &out);
 }
 
 /* "neighbor encapsulation-srv6|encapsulation-mpls" */
@@ -19689,6 +19676,7 @@ DEFUN (no_bgp_redistribute_ipv6,
 static int peer_tcp_mss_vty(struct vty *vty, const char *peer_str,
 			    const char *tcp_mss_str)
 {
+	enum bgp_cfg_result ret;
 	struct peer *peer;
 	uint32_t tcp_mss_val = 0;
 
@@ -19698,12 +19686,12 @@ static int peer_tcp_mss_vty(struct vty *vty, const char *peer_str,
 
 	if (tcp_mss_str) {
 		tcp_mss_val = strtoul(tcp_mss_str, NULL, 10);
-		peer_tcp_mss_set(peer, tcp_mss_val);
+		ret = bgp_neighbor_tcp_mss_set(peer, tcp_mss_val);
 	} else {
-		peer_tcp_mss_unset(peer);
+		ret = bgp_neighbor_tcp_mss_unset(peer);
 	}
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 DEFUN(neighbor_tcp_mss, neighbor_tcp_mss_cmd,
