@@ -9140,6 +9140,31 @@ DEFPY(
 	return peer_flag_unset_vty(vty, neighbor, PEER_FLAG_AS_LOOP_DETECTION);
 }
 
+/*
+ * The attribute numbers of a path-attribute command, from its first
+ * (1-255) token to its last, as numbers in their order (MTYPE_TMP, the
+ * caller frees it). NULL and *count 0 when the command named none. The
+ * token matcher let only numbers from 1 to 255 through.
+ */
+static uint8_t *bgp_neighbor_path_attribute_numbers(int argc, struct cmd_token **argv, int *count)
+{
+	int idx = 0;
+	int i;
+	uint8_t *attrs;
+
+	*count = 0;
+	argv_find(argv, argc, "(1-255)", &idx);
+	if (!idx)
+		return NULL;
+
+	*count = argc - idx;
+	attrs = XCALLOC(MTYPE_TMP, *count);
+	for (i = 0; i < *count; i++)
+		attrs[i] = strtoul(argv[idx + i]->arg, NULL, 10);
+
+	return attrs;
+}
+
 DEFPY(neighbor_path_attribute_discard,
       neighbor_path_attribute_discard_cmd,
       "neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor path-attribute discard (1-255)...",
@@ -9149,23 +9174,21 @@ DEFPY(neighbor_path_attribute_discard,
       "Drop specified attributes from incoming UPDATE messages\n"
       "Attribute number\n")
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
-	int idx = 0;
-	char *discard_attrs = NULL;
+	uint8_t *attrs;
+	int count;
 
 	peer = peer_and_group_lookup_vty(vty, neighbor);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	argv_find(argv, argc, "(1-255)", &idx);
-	if (idx)
-		discard_attrs = argv_concat(argv, argc, idx);
+	attrs = bgp_neighbor_path_attribute_numbers(argc, argv, &count);
+	ret = bgp_neighbor_path_attribute_discard_set(peer, attrs, count, &out);
+	XFREE(MTYPE_TMP, attrs);
 
-	bgp_path_attribute_discard_vty(vty, peer, discard_attrs, true);
-
-	XFREE(MTYPE_TMP, discard_attrs);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFPY(no_neighbor_path_attribute_discard,
@@ -9178,23 +9201,21 @@ DEFPY(no_neighbor_path_attribute_discard,
       "Drop specified attributes from incoming UPDATE messages\n"
       "Attribute number\n")
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
-	int idx = 0;
-	char *discard_attrs = NULL;
+	uint8_t *attrs;
+	int count;
 
 	peer = peer_and_group_lookup_vty(vty, neighbor);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	argv_find(argv, argc, "(1-255)", &idx);
-	if (idx)
-		discard_attrs = argv_concat(argv, argc, idx);
+	attrs = bgp_neighbor_path_attribute_numbers(argc, argv, &count);
+	ret = bgp_neighbor_path_attribute_discard_unset(peer, attrs, count, &out);
+	XFREE(MTYPE_TMP, attrs);
 
-	bgp_path_attribute_discard_vty(vty, peer, discard_attrs, false);
-
-	XFREE(MTYPE_TMP, discard_attrs);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFPY(neighbor_path_attribute_treat_as_withdraw,
@@ -9206,23 +9227,21 @@ DEFPY(neighbor_path_attribute_treat_as_withdraw,
       "Treat-as-withdraw any incoming BGP UPDATE messages that contain the specified attribute\n"
       "Attribute number\n")
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
-	int idx = 0;
-	char *withdraw_attrs = NULL;
+	uint8_t *attrs;
+	int count;
 
 	peer = peer_and_group_lookup_vty(vty, neighbor);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	argv_find(argv, argc, "(1-255)", &idx);
-	if (idx)
-		withdraw_attrs = argv_concat(argv, argc, idx);
+	attrs = bgp_neighbor_path_attribute_numbers(argc, argv, &count);
+	ret = bgp_neighbor_path_attribute_treat_as_withdraw_set(peer, attrs, count, &out);
+	XFREE(MTYPE_TMP, attrs);
 
-	bgp_path_attribute_withdraw_vty(vty, peer, withdraw_attrs, true);
-
-	XFREE(MTYPE_TMP, withdraw_attrs);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFPY(no_neighbor_path_attribute_treat_as_withdraw,
@@ -9235,23 +9254,21 @@ DEFPY(no_neighbor_path_attribute_treat_as_withdraw,
       "Treat-as-withdraw any incoming BGP UPDATE messages that contain the specified attribute\n"
       "Attribute number\n")
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
-	int idx = 0;
-	char *withdraw_attrs = NULL;
+	uint8_t *attrs;
+	int count;
 
 	peer = peer_and_group_lookup_vty(vty, neighbor);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	argv_find(argv, argc, "(1-255)", &idx);
-	if (idx)
-		withdraw_attrs = argv_concat(argv, argc, idx);
+	attrs = bgp_neighbor_path_attribute_numbers(argc, argv, &count);
+	ret = bgp_neighbor_path_attribute_treat_as_withdraw_unset(peer, attrs, count, &out);
+	XFREE(MTYPE_TMP, attrs);
 
-	bgp_path_attribute_withdraw_vty(vty, peer, withdraw_attrs, false);
-
-	XFREE(MTYPE_TMP, withdraw_attrs);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFPY(neighbor_encap_srv6,
@@ -19634,6 +19651,7 @@ DEFPY(neighbor_ls_local_link_id,
       "Configure local link ID for BGP-LS topology\n"
       "Link identifier value\n")
 {
+	/* its answer when the instance of the node is gone; the setter uses peer->bgp */
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	struct peer *peer;
 
@@ -19641,23 +19659,7 @@ DEFPY(neighbor_ls_local_link_id,
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	/* If link ID unchanged, nothing to do. */
-	if (CHECK_FLAG(peer->flags, PEER_FLAG_LS_LOCAL_LINK_ID) &&
-	    peer->ls_local_link_id == link_id)
-		return CMD_SUCCESS;
-
-	/* Withdraw the existing link NLRI before changing the key. */
-	if (bgp->ls_info && bgp->ls_info->enable_distribution)
-		bgp_ls_withdraw_bgp_link(bgp, peer);
-
-	peer->ls_local_link_id = link_id;
-	SET_FLAG(peer->flags, PEER_FLAG_LS_LOCAL_LINK_ID);
-
-	/* Re-originate with the new local link ID. */
-	if (bgp->ls_info && bgp->ls_info->enable_distribution)
-		bgp_ls_originate_bgp_link(bgp, peer);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_neighbor_ls_local_link_id_set(peer, link_id), NULL);
 }
 
 DEFPY(no_neighbor_ls_local_link_id,
@@ -19669,6 +19671,7 @@ DEFPY(no_neighbor_ls_local_link_id,
       "Configure local link ID for BGP-LS topology\n"
       "Link identifier value\n")
 {
+	/* its answer when the instance of the node is gone; the setter uses peer->bgp */
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	struct peer *peer;
 
@@ -19676,21 +19679,7 @@ DEFPY(no_neighbor_ls_local_link_id,
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	if (!CHECK_FLAG(peer->flags, PEER_FLAG_LS_LOCAL_LINK_ID))
-		return CMD_SUCCESS;
-
-	/* Withdraw the existing link NLRI before clearing the key. */
-	if (bgp->ls_info && bgp->ls_info->enable_distribution)
-		bgp_ls_withdraw_bgp_link(bgp, peer);
-
-	peer->ls_local_link_id = 0;
-	UNSET_FLAG(peer->flags, PEER_FLAG_LS_LOCAL_LINK_ID);
-
-	/* Re-originate using the fallback local link ID (ifindex). */
-	if (bgp->ls_info && bgp->ls_info->enable_distribution)
-		bgp_ls_originate_bgp_link(bgp, peer);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_neighbor_ls_local_link_id_unset(peer), NULL);
 }
 
 DEFPY(neighbor_ls_remote_link_id,
@@ -19701,6 +19690,7 @@ DEFPY(neighbor_ls_remote_link_id,
       "Configure remote link ID for BGP-LS topology\n"
       "Link identifier value\n")
 {
+	/* its answer when the instance of the node is gone; the setter uses peer->bgp */
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	struct peer *peer;
 
@@ -19708,23 +19698,7 @@ DEFPY(neighbor_ls_remote_link_id,
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	/* If link ID unchanged, nothing to do. */
-	if (CHECK_FLAG(peer->flags, PEER_FLAG_LS_REMOTE_LINK_ID) &&
-	    peer->ls_remote_link_id == link_id)
-		return CMD_SUCCESS;
-
-	/* Withdraw the existing link NLRI before changing the key. */
-	if (bgp->ls_info && bgp->ls_info->enable_distribution)
-		bgp_ls_withdraw_bgp_link(bgp, peer);
-
-	peer->ls_remote_link_id = link_id;
-	SET_FLAG(peer->flags, PEER_FLAG_LS_REMOTE_LINK_ID);
-
-	/* Re-originate with the new remote link ID. */
-	if (bgp->ls_info && bgp->ls_info->enable_distribution)
-		bgp_ls_originate_bgp_link(bgp, peer);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_neighbor_ls_remote_link_id_set(peer, link_id), NULL);
 }
 
 DEFPY(no_neighbor_ls_remote_link_id,
@@ -19736,6 +19710,7 @@ DEFPY(no_neighbor_ls_remote_link_id,
       "Configure remote link ID for BGP-LS topology\n"
       "Link identifier value\n")
 {
+	/* its answer when the instance of the node is gone; the setter uses peer->bgp */
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	struct peer *peer;
 
@@ -19743,21 +19718,7 @@ DEFPY(no_neighbor_ls_remote_link_id,
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	if (!CHECK_FLAG(peer->flags, PEER_FLAG_LS_REMOTE_LINK_ID))
-		return CMD_SUCCESS;
-
-	/* Withdraw the existing link NLRI before clearing the key. */
-	if (bgp->ls_info && bgp->ls_info->enable_distribution)
-		bgp_ls_withdraw_bgp_link(bgp, peer);
-
-	peer->ls_remote_link_id = 0;
-	UNSET_FLAG(peer->flags, PEER_FLAG_LS_REMOTE_LINK_ID);
-
-	/* Re-originate using the fallback remote link ID (0). */
-	if (bgp->ls_info && bgp->ls_info->enable_distribution)
-		bgp_ls_originate_bgp_link(bgp, peer);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_neighbor_ls_remote_link_id_unset(peer), NULL);
 }
 
 static void bgp_config_write_redistribute(struct vty *vty, struct bgp *bgp,

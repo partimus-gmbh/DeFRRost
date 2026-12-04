@@ -45,6 +45,30 @@ for case in [
     "local-role refused on the internal neighbor",
     "local-role of the group",
     "local-role of the group refused for an internal member",
+    # the path attributes
+    "path-attribute discard of the external neighbor",
+    "path-attribute discard of refused attributes only",
+    "path-attribute discard of the internal neighbor",
+    "no path-attribute discard of one attribute",
+    "no path-attribute discard without a number",
+    "no path-attribute discard of LOCAL_PREF on the internal neighbor",
+    "path-attribute discard of the group",
+    "path-attribute treat-as-withdraw of the external neighbor",
+    "no path-attribute treat-as-withdraw on the internal neighbor",
+    # the BGP-LS link ids
+    "the stand-ins of BGP-LS asked directly",
+    "local-link-id set while BGP-LS distributes, the withdrawal fails",
+    "local-link-id changed",
+    "local-link-id in place",
+    "local-link-id without distribution",
+    "no local-link-id naming another value",
+    "no local-link-id without the flag",
+    "local-link-id in VRF RED",
+    "remote-link-id set while BGP-LS distributes, the withdrawal fails",
+    "remote-link-id in place",
+    "no remote-link-id",
+    "no remote-link-id without the flag",
+    "remote-link-id of the group",
 ]:
     TestBgpNeighborCliGraceful.okfail("graceful, %s" % case)
 
@@ -56,5 +80,7 @@ for case in [
     "helper removed, the message fails",
     "disabled set, the message fails",
     "disabled removed, the message fails",
+    # the setters of the path attributes (they come with the move)
+    "treat-as-withdraw removed without attributes",
 ]:
     TestBgpNeighborCliGraceful.okfail("graceful, direct, %s" % case)

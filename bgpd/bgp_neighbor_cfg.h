@@ -942,5 +942,90 @@ extern enum bgp_cfg_result bgp_neighbor_role_set(struct peer *peer, uint8_t role
  */
 extern enum bgp_cfg_result bgp_neighbor_role_unset(struct peer *peer);
 
+/*
+ * The path attributes that a neighbor or a group (the group's conf, not
+ * its members) discards (peer->discard_attrs) or treats as withdraw
+ * (peer->withdraw_attrs) in the UPDATE messages it receives. attrs are
+ * count attribute type numbers (1 to 255) in the order the command named
+ * them, a number may stand twice.
+ *
+ * A rule decides for one attribute: BGP_CFG_REFUSED with its text for an
+ * attribute that cannot be ignored at all (ORIGIN, AS_PATH, NEXT_HOP,
+ * MULTI_EXIT_DISC, MP_REACH_NLRI, MP_UNREACH_NLRI, EXT_COMMUNITIES, OTC),
+ * tested first, then for LOCAL_PREF, ORIGINATOR_ID and CLUSTER_LIST when
+ * external is false (the neighbor's sort, the field peer->sort, is not
+ * BGP_PEER_EBGP), else BGP_CFG_OK. The texts name the attribute by
+ * bgp_path_attribute_type_name().
+ *
+ * A setter has no check: the lookup of the neighbor is the caller's, and
+ * no attribute refuses the command. The set first takes every attribute
+ * of its table off, the removal takes off only the ones it names, or all
+ * when count is 0 (the classic `no` form without numbers). Then, per
+ * attribute in order, the rule with the sort of peer: a refused attribute
+ * is passed over with its text (kept: it is printed also by a removal),
+ * else it is set or taken off. Behind the walk peer_clear_soft() inbound
+ * for peer in every address family (FOREACH_AFI_SAFI), whose answers are
+ * not looked at. BGP_CFG_OK, also where every attribute was refused
+ * (kept: a set of only refused attributes leaves the table empty).
+ */
+/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor path-attribute discard (1-255)... */
+/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor path-attribute discard [(1-255)] */
+extern enum bgp_cfg_result bgp_neighbor_path_attribute_discard_rule(uint8_t attr, bool external,
+								    struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_path_attribute_discard_set(struct peer *peer,
+								   const uint8_t *attrs, int count,
+								   struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_path_attribute_discard_unset(struct peer *peer,
+								     const uint8_t *attrs,
+								     int count,
+								     struct bgp_cfg_out *out);
+/*
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor path-attribute
+ * treat-as-withdraw (1-255)...
+ */
+/*
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor path-attribute
+ * treat-as-withdraw (1-255)...
+ */
+/*
+ * The classic removal always names attributes: its count 0 (all) is
+ * reached by no classic input.
+ */
+extern enum bgp_cfg_result
+bgp_neighbor_path_attribute_treat_as_withdraw_rule(uint8_t attr, bool external,
+						   struct bgp_cfg_out *out);
+extern enum bgp_cfg_result
+bgp_neighbor_path_attribute_treat_as_withdraw_set(struct peer *peer, const uint8_t *attrs,
+						  int count, struct bgp_cfg_out *out);
+extern enum bgp_cfg_result
+bgp_neighbor_path_attribute_treat_as_withdraw_unset(struct peer *peer, const uint8_t *attrs,
+						    int count, struct bgp_cfg_out *out);
+
+/*
+ * The BGP-LS link ids of a neighbor or of a group (the group's conf, not
+ * its members): the value (peer->ls_local_link_id, peer->ls_remote_link_id)
+ * and its flag in peer->flags (PEER_FLAG_LS_LOCAL_LINK_ID,
+ * PEER_FLAG_LS_REMOTE_LINK_ID), written directly (no flag override, nothing
+ * passed to the members). No check, no refusal, no text: BGP_CFG_OK.
+ *
+ * The set does nothing when the flag is set with this value, the removal
+ * nothing when the flag is not set. Else, when the instance of peer has
+ * BGP-LS (bgp->ls_info) with distribution enabled,
+ * bgp_ls_withdraw_bgp_link() for the instance and peer before the write
+ * and bgp_ls_originate_bgp_link() after it, whose answers are not looked
+ * at. The instance of peer is the one of the classic handler's node: its
+ * lookup found peer there.
+ */
+/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD>$peer_str local-link-id (1-4294967295)$link_id */
+/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD>$peer_str local-link-id [(1-4294967295)$link_id] */
+/* Kept: the removal does not look at the value it names. The value is set to 0. */
+extern enum bgp_cfg_result bgp_neighbor_ls_local_link_id_set(struct peer *peer, uint32_t link_id);
+extern enum bgp_cfg_result bgp_neighbor_ls_local_link_id_unset(struct peer *peer);
+/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD>$peer_str remote-link-id (1-4294967295)$link_id */
+/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD>$peer_str remote-link-id [(1-4294967295)$link_id] */
+/* Kept: as for the local link id. */
+extern enum bgp_cfg_result bgp_neighbor_ls_remote_link_id_set(struct peer *peer, uint32_t link_id);
+extern enum bgp_cfg_result bgp_neighbor_ls_remote_link_id_unset(struct peer *peer);
+
 
 #endif /* _FRR_BGP_NEIGHBOR_CFG_H */

@@ -21,5 +21,11 @@ for case in [
     "role check: a group of external members",
     "role check: a group whose first member is internal",
     "role check: a group whose last member is internal",
+    "discard rule: an attribute that is never ignored",
+    "discard rule: an attribute only for eBGP",
+    "discard rule: an attribute any neighbor ignores",
+    "treat-as-withdraw rule: an attribute that is never ignored",
+    "treat-as-withdraw rule: an attribute only for eBGP",
+    "treat-as-withdraw rule: an attribute any neighbor ignores",
 ]:
     TestBgpNeighborCfgRulesGraceful.okfail(case)
