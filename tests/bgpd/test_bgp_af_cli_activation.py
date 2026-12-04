@@ -27,5 +27,12 @@ for case in [
     "dampening: set, again, other values, removed",
     "dampening: suppress below reuse",
     "dampening: a group in the instance's node",
+    "maximum-prefix: an established neighbor",
+    "maximum-prefix: an idle neighbor over its limit",
+    "maximum-prefix: a group, members over their limit",
+    "addpath-tx-all-paths: an established neighbor",
+    "addpath-tx-best-selected: labeled-unicast, the removal",
+    "addpath-tx-bestpath-per-AS: a group, deterministic-med",
+    "addpath-tx-best-selected: a group, a second number",
 ]:
     TestBgpAfCliActivation.okfail("activation, %s" % case)

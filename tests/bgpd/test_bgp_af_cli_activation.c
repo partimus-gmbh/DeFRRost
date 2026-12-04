@@ -34,6 +34,23 @@
  *   when they change, the removal with any words, the refusal of a suppress
  *   value below reuse, a group in the instance's node (only the group's
  *   conf gets values).
+ * - maximum-prefix: bgp_maximum_prefix_overflow() for an Established
+ *   neighbor active in the family, with the maximum it holds AT the call;
+ *   nothing for one not active there and for a removal; for a neighbor over
+ *   its limit the cancelled restart timer (a timer the case arms) and the
+ *   event BGP_Start, on the set and on the removal; a group: the values of
+ *   its members, the event for the member over its limit, a member's
+ *   removal that takes the group's values again.
+ * - the addpath-tx commands: what bgp_addpath_set_peer_type() is handed
+ *   (the family as the node gives it, labeled-unicast included, the type
+ *   and the number), the notification behind it for an Established
+ *   neighbor, the refusals of the removals with their texts (no newline)
+ *   and no call, the number 0 that the removal of best-selected hands over
+ *   with the type kept, a member's removal handed over as none that keeps
+ *   the group's type, deterministic-med turned on by bestpath-per-AS, a
+ *   group's second number of best-selected that its members do not get.
+ *   What bgp_addpath_set_peer_type() does for the members of a group is a
+ *   call inside bgp_addpath.c: not seen, its result is compared.
  * Every case compares probe_calls_total() with the sum of the calls it
  * expects. The sessions of the fixture are Idle unless a case sets one.
  */
@@ -42,9 +59,12 @@
 
 #include "command.h"
 #include "frrevent.h"
+#include "printfrr.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_addpath_types.h"
 #include "bgpd/bgp_damp.h"
+#include "bgpd/bgp_fsm.h"
 
 #include "tests/bgpd/test_bgp_af_cli.h"
 #include "tests/bgpd/test_bgp_af_cli_activation.h"
@@ -92,6 +112,24 @@ void __wrap_bgp_timer_set(struct peer_connection *connection)
 	}
 	probe_note_call_args("bgp_timer_set", connection->peer->bgp, (uintptr_t)connection, 0, 0,
 			     0, 0);
+}
+
+bool __wrap_bgp_maximum_prefix_overflow(struct peer *peer, afi_t afi, safi_t safi, int always)
+{
+	if (!probe_running())
+		return __real_bgp_maximum_prefix_overflow(peer, afi, safi, always);
+	probe_note_call_args("bgp_maximum_prefix_overflow", peer->bgp, (uintptr_t)peer, afi, safi,
+			     always, peer->pmax[afi][safi]);
+	return false;
+}
+
+void __wrap_bgp_addpath_set_peer_type(struct peer *peer, afi_t afi, safi_t safi,
+				      enum bgp_addpath_strat addpath_type, uint16_t paths)
+{
+	if (probe_running())
+		probe_note_call_args("bgp_addpath_set_peer_type", peer->bgp, (uintptr_t)peer, afi,
+				     safi, addpath_type, paths);
+	__real_bgp_addpath_set_peer_type(peer, afi, safi, addpath_type, paths);
 }
 
 static void damp_record(const char *callee, struct peer *peer, afi_t afi, safi_t safi, time_t half,
@@ -750,6 +788,542 @@ static void activation_damp_group_case(void)
 	probe_end_case("activation", "dampening: a group in the instance's node");
 }
 
+/* Maximum-prefix and the addpath-tx commands. */
+
+/* What maximum-prefix writes of a peer in one family, put back. */
+struct activation_kept_max {
+	struct peer *peer;
+	uint64_t af_flags;
+	uint64_t af_flags_override;
+	uint32_t pmax;
+	uint8_t threshold;
+	uint16_t restart;
+	uint16_t sflags;
+};
+
+static struct activation_kept_max activation_keep_max(struct peer *peer, afi_t afi, safi_t safi)
+{
+	struct activation_kept_max kept = {
+		.peer = peer,
+		.af_flags = peer->af_flags[afi][safi],
+		.af_flags_override = peer->af_flags_override[afi][safi],
+		.pmax = peer->pmax[afi][safi],
+		.threshold = peer->pmax_threshold[afi][safi],
+		.restart = peer->pmax_restart[afi][safi],
+		.sflags = peer->sflags,
+	};
+
+	return kept;
+}
+
+static void activation_put_back_max(const struct activation_kept_max *kept, afi_t afi, safi_t safi)
+{
+	kept->peer->af_flags[afi][safi] = kept->af_flags;
+	kept->peer->af_flags_override[afi][safi] = kept->af_flags_override;
+	kept->peer->pmax[afi][safi] = kept->pmax;
+	kept->peer->pmax_threshold[afi][safi] = kept->threshold;
+	kept->peer->pmax_restart[afi][safi] = kept->restart;
+	kept->peer->sflags = kept->sflags;
+}
+
+/* The values of maximum-prefix that peer holds in family are these. */
+static void activation_max_due(const char *when, const char *who, struct peer *peer, afi_t afi,
+			       safi_t safi, uint32_t max, uint8_t threshold, uint16_t restart,
+			       uint64_t flags)
+{
+	const uint64_t all = PEER_FLAG_MAX_PREFIX | PEER_FLAG_MAX_PREFIX_WARNING |
+			     PEER_FLAG_MAX_PREFIX_FORCE;
+	char what[64];
+
+	snprintfrr(what, sizeof(what), "the maximum of %s", who);
+	probe_due(when, what, peer->pmax[afi][safi], max);
+	snprintfrr(what, sizeof(what), "the threshold of %s", who);
+	probe_due(when, what, peer->pmax_threshold[afi][safi], threshold);
+	snprintfrr(what, sizeof(what), "the restart of %s", who);
+	probe_due(when, what, peer->pmax_restart[afi][safi], restart);
+	snprintfrr(what, sizeof(what), "the flags of %s", who);
+	probe_due(when, what, peer->af_flags[afi][safi] & all, flags);
+}
+
+/*
+ * Record i of the log is the event BGP_Start for the session of peer, the
+ * one that peer_maximum_prefix_clear_overflow() (bgpd.c) adds, and it is
+ * event e of the command (af_probe_event_add()).
+ */
+static void activation_start_due(const char *when, int i, int e, struct peer *peer)
+{
+	const struct probe_logged *record = probe_logged(i);
+	const struct af_probe_event_add *event = af_probe_event_add(e);
+
+	probe_due(when, "the record missing", record == NULL, false);
+	if (record) {
+		probe_due(when, "another function",
+			  strcmp(record->callee, "_event_add_event") != 0, false);
+		if (!strcmp(record->callee, "_event_add_event"))
+			probe_due(when, "another instance", record->bgp != peer->bgp, false);
+	}
+	probe_due(when, "the event missing", event == NULL, false);
+	if (!event)
+		return;
+	probe_due(when, "another event function", event->func != bgp_event, false);
+	probe_due(when, "another session", event->arg != peer->connection, false);
+	probe_due(when, "another event", event->val, BGP_Start);
+}
+
+/* A timer that never runs: nothing runs the queue of the program. */
+static void activation_never(struct event *event)
+{
+}
+
+/*
+ * 192.0.2.2 Established in IPv4 multicast: the values are written, then
+ * bgp_maximum_prefix_overflow() is asked with always set and sees the new
+ * maximum. The removal of an Established neighbor that is not over its
+ * limit calls nothing. 192.0.2.5 Established in IPv4 unicast, where it is
+ * not active (the instance's node): the values are written, nothing is
+ * called.
+ */
+static void activation_max_established_case(struct bgp *bgp)
+{
+	struct peer *peer = af_probe_neighbor(AF_PROBE_EBGP);
+	struct peer *labeled = af_probe_neighbor(AF_PROBE_LABELED);
+	struct activation_kept_max kept = activation_keep_max(peer, AFI_IP, SAFI_MULTICAST);
+	struct activation_kept_max kept_labeled = activation_keep_max(labeled, AFI_IP,
+								      SAFI_UNICAST);
+	enum bgp_fsm_status status = peer->connection->status;
+	enum bgp_fsm_status status_labeled = labeled->connection->status;
+	const struct probe_logged *record;
+
+	probe_call("neighbor 192.0.2.2 maximum-prefix 10 50 restart 5 force");
+	probe_due("before it", "the flag", CHECK_FLAG(kept.af_flags, PEER_FLAG_MAX_PREFIX), 0);
+	probe_due("before it", "active", peer->afc[AFI_IP][SAFI_MULTICAST], 1);
+	peer->connection->status = Established;
+	probe_due("set", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4M,
+				   "neighbor 192.0.2.2 maximum-prefix 10 50 restart 5 force"),
+		  CMD_SUCCESS);
+	activation_answer_due("set", "");
+	activation_max_due("set", "192.0.2.2", peer, AFI_IP, SAFI_MULTICAST, 10, 50, 5,
+			   PEER_FLAG_MAX_PREFIX | PEER_FLAG_MAX_PREFIX_FORCE);
+	probe_due("set", "the number of calls of all stand-ins", probe_calls_total(), 1);
+	record = activation_logged_due("set", 0, "bgp_maximum_prefix_overflow", bgp,
+				       (uintptr_t)peer);
+	if (record) {
+		probe_due("set", "another afi", record->arg[1], AFI_IP);
+		probe_due("set", "another safi", record->arg[2], SAFI_MULTICAST);
+		probe_due("set", "another always", record->arg[3], 1);
+		probe_due("set", "another maximum at the call", record->arg[4], 10);
+	}
+
+	probe_due("removed", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4M,
+				   "no neighbor 192.0.2.2 maximum-prefix 99 warning-only"),
+		  CMD_SUCCESS);
+	activation_answer_due("removed", "");
+	activation_max_due("removed", "192.0.2.2", peer, AFI_IP, SAFI_MULTICAST, 0, 0, 0, 0);
+	probe_due("removed", "the number of calls of all stand-ins", probe_calls_total(), 0);
+	peer->connection->status = status;
+	activation_put_back_max(&kept, AFI_IP, SAFI_MULTICAST);
+
+	probe_due("not active", "active", labeled->afc[AFI_IP][SAFI_UNICAST], 0);
+	labeled->connection->status = Established;
+	probe_due("not active", "the result",
+		  probe_command(AF_PROBE_DEF, "neighbor 192.0.2.5 maximum-prefix 10"), CMD_SUCCESS);
+	activation_answer_due("not active", "");
+	activation_max_due("not active", "192.0.2.5", labeled, AFI_IP, SAFI_UNICAST, 10,
+			   MAXIMUM_PREFIX_THRESHOLD_DEFAULT, 0, PEER_FLAG_MAX_PREFIX);
+	probe_due("not active", "the number of calls of all stand-ins", probe_calls_total(), 0);
+	labeled->connection->status = status_labeled;
+	activation_put_back_max(&kept_labeled, AFI_IP, SAFI_UNICAST);
+	probe_end_case("activation", "maximum-prefix: an established neighbor");
+}
+
+/*
+ * 192.0.2.2 Idle and over its limit, with the restart timer waiting: the
+ * set and the removal each clear the mark, cancel the timer and add the
+ * event BGP_Start for the session, in that order.
+ */
+static void activation_max_overflow_case(void)
+{
+	struct peer *peer = af_probe_neighbor(AF_PROBE_EBGP);
+	struct activation_kept_max kept = activation_keep_max(peer, AFI_IP, SAFI_MULTICAST);
+	const char *const when[] = { "set", "removed" };
+	int i;
+
+	probe_call("neighbor 192.0.2.2 maximum-prefix 10");
+	probe_due("before it", "over the limit",
+		  CHECK_FLAG(kept.sflags, PEER_STATUS_PREFIX_OVERFLOW), 0);
+	probe_due("before it", "a restart timer", peer->connection->t_pmax_restart != NULL, false);
+	for (i = 0; i < 2; i++) {
+		SET_FLAG(peer->sflags, PEER_STATUS_PREFIX_OVERFLOW);
+		event_add_timer(bm->master, activation_never, peer->connection, 3600,
+				&peer->connection->t_pmax_restart);
+		probe_due(when[i], "the result",
+			  af_probe_command(AF_PROBE_DEF, AF_PROBE_4M,
+					   i == 0 ? "neighbor 192.0.2.2 maximum-prefix 10"
+						  : "no neighbor 192.0.2.2 maximum-prefix 10"),
+			  CMD_SUCCESS);
+		activation_answer_due(when[i], "");
+		activation_max_due(when[i], "192.0.2.2", peer, AFI_IP, SAFI_MULTICAST,
+				   i == 0 ? 10 : 0, i == 0 ? MAXIMUM_PREFIX_THRESHOLD_DEFAULT : 0,
+				   0, i == 0 ? PEER_FLAG_MAX_PREFIX : 0);
+		probe_due(when[i], "over the limit",
+			  CHECK_FLAG(peer->sflags, PEER_STATUS_PREFIX_OVERFLOW), 0);
+		probe_due(when[i], "the restart timer", peer->connection->t_pmax_restart != NULL,
+			  false);
+		probe_due(when[i], "the number of calls of all stand-ins", probe_calls_total(), 2);
+		activation_cancel_due(when[i], 0, &peer->connection->t_pmax_restart);
+		activation_start_due(when[i], 1, 0, peer);
+	}
+	event_cancel(&peer->connection->t_pmax_restart);
+	activation_put_back_max(&kept, AFI_IP, SAFI_MULTICAST);
+	probe_end_case("activation", "maximum-prefix: an idle neighbor over its limit");
+}
+
+/*
+ * PG in IPv4 multicast: its members get the values, and the one over its
+ * limit gets the event BGP_Start (no timer waits). The member's removal
+ * takes the group's values again and clears its mark; the group's removal
+ * clears the values of both members and the mark of the dynamic one.
+ */
+static void activation_max_group_case(void)
+{
+	struct peer_group *group = af_probe_group();
+	struct peer *member = af_probe_neighbor(AF_PROBE_MEMBER);
+	struct peer *dynamic = af_probe_neighbor(AF_PROBE_DYNAMIC);
+	struct activation_kept_max kept[] = {
+		activation_keep_max(group->conf, AFI_IP, SAFI_MULTICAST),
+		activation_keep_max(member, AFI_IP, SAFI_MULTICAST),
+		activation_keep_max(dynamic, AFI_IP, SAFI_MULTICAST)
+	};
+	const uint64_t flags = PEER_FLAG_MAX_PREFIX | PEER_FLAG_MAX_PREFIX_WARNING;
+	size_t k;
+
+	probe_call("neighbor PG maximum-prefix 10 warning-only");
+	SET_FLAG(member->sflags, PEER_STATUS_PREFIX_OVERFLOW);
+	probe_due("set", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4M,
+				   "neighbor PG maximum-prefix 10 warning-only"),
+		  CMD_SUCCESS);
+	activation_answer_due("set", "");
+	activation_max_due("set", "PG", group->conf, AFI_IP, SAFI_MULTICAST, 10,
+			   MAXIMUM_PREFIX_THRESHOLD_DEFAULT, 0, flags);
+	activation_max_due("set", "192.0.2.3", member, AFI_IP, SAFI_MULTICAST, 10,
+			   MAXIMUM_PREFIX_THRESHOLD_DEFAULT, 0, flags);
+	activation_max_due("set", "192.0.2.130", dynamic, AFI_IP, SAFI_MULTICAST, 10,
+			   MAXIMUM_PREFIX_THRESHOLD_DEFAULT, 0, flags);
+	probe_due("set", "192.0.2.3 over the limit",
+		  CHECK_FLAG(member->sflags, PEER_STATUS_PREFIX_OVERFLOW), 0);
+	probe_due("set", "the number of calls of all stand-ins", probe_calls_total(), 1);
+	activation_start_due("set", 0, 0, member);
+
+	SET_FLAG(member->sflags, PEER_STATUS_PREFIX_OVERFLOW);
+	probe_due("the member removed", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4M,
+				   "no neighbor 192.0.2.3 maximum-prefix"),
+		  CMD_SUCCESS);
+	activation_answer_due("the member removed", "");
+	activation_max_due("the member removed", "192.0.2.3", member, AFI_IP, SAFI_MULTICAST, 10,
+			   MAXIMUM_PREFIX_THRESHOLD_DEFAULT, 0, flags);
+	probe_due("the member removed", "192.0.2.3 over the limit",
+		  CHECK_FLAG(member->sflags, PEER_STATUS_PREFIX_OVERFLOW), 0);
+	probe_due("the member removed", "the number of calls of all stand-ins",
+		  probe_calls_total(), 1);
+	activation_start_due("the member removed", 0, 0, member);
+
+	SET_FLAG(dynamic->sflags, PEER_STATUS_PREFIX_OVERFLOW);
+	probe_due("removed", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4M, "no neighbor PG maximum-prefix"),
+		  CMD_SUCCESS);
+	activation_answer_due("removed", "");
+	activation_max_due("removed", "PG", group->conf, AFI_IP, SAFI_MULTICAST, 0, 0, 0, 0);
+	activation_max_due("removed", "192.0.2.3", member, AFI_IP, SAFI_MULTICAST, 0, 0, 0, 0);
+	activation_max_due("removed", "192.0.2.130", dynamic, AFI_IP, SAFI_MULTICAST, 0, 0, 0, 0);
+	probe_due("removed", "192.0.2.130 over the limit",
+		  CHECK_FLAG(dynamic->sflags, PEER_STATUS_PREFIX_OVERFLOW), 0);
+	probe_due("removed", "the number of calls of all stand-ins", probe_calls_total(), 1);
+	activation_start_due("removed", 0, 0, dynamic);
+	for (k = 0; k < array_size(kept); k++)
+		activation_put_back_max(&kept[k], AFI_IP, SAFI_MULTICAST);
+	probe_end_case("activation", "maximum-prefix: a group, members over their limit");
+}
+
+#define ACTIVATION_NOT_ALL    "% Peer not currently configured to transmit all paths."
+#define ACTIVATION_NOT_PER_AS "% Peer not currently configured to transmit all best path per as."
+
+/* Record i of the log is bgp_addpath_set_peer_type() with these arguments. */
+static void activation_addpath_due(const char *when, int i, struct peer *peer, afi_t afi,
+				   safi_t safi, enum bgp_addpath_strat type, uint16_t paths)
+{
+	const struct probe_logged *record;
+
+	record = activation_logged_due(when, i, "bgp_addpath_set_peer_type", peer->bgp,
+				       (uintptr_t)peer);
+	if (!record)
+		return;
+	probe_due(when, "another afi", record->arg[1], afi);
+	probe_due(when, "another safi", record->arg[2], safi);
+	probe_due(when, "another type", record->arg[3], type);
+	probe_due(when, "another number of paths", record->arg[4], paths);
+}
+
+/* peer holds type and paths in family. */
+static void activation_type_due(const char *when, const char *who, struct peer *peer, afi_t afi,
+				safi_t safi, enum bgp_addpath_strat type, uint8_t paths)
+{
+	char what[64];
+
+	snprintfrr(what, sizeof(what), "the type of %s", who);
+	probe_due(when, what, peer->addpath_type[afi][safi], type);
+	snprintfrr(what, sizeof(what), "the paths of %s", who);
+	probe_due(when, what, peer->addpath_best_selected[afi][safi], paths);
+}
+
+/*
+ * 192.0.2.2 Established in IPv4 multicast: all-paths set and removed, each
+ * with the call and the notification behind it that resets the session; the
+ * removal again is refused before any call, with its text without a newline.
+ */
+static void activation_all_paths_established_case(struct bgp *bgp)
+{
+	struct peer *peer = af_probe_neighbor(AF_PROBE_EBGP);
+	struct activation_kept kept = activation_keep(peer);
+	enum bgp_fsm_status status = peer->connection->status;
+	const char *const when[] = { "set", "removed" };
+	const struct probe_logged *record;
+	int i;
+
+	probe_call("neighbor 192.0.2.2 addpath-tx-all-paths");
+	activation_type_due("before it", "192.0.2.2", peer, AFI_IP, SAFI_MULTICAST,
+			    BGP_ADDPATH_NONE, 0);
+	peer->connection->status = Established;
+	for (i = 0; i < 2; i++) {
+		probe_due(when[i], "the result",
+			  af_probe_command(AF_PROBE_DEF, AF_PROBE_4M,
+					   i == 0 ? "neighbor 192.0.2.2 addpath-tx-all-paths"
+						  : "no neighbor 192.0.2.2 addpath-tx-all-paths"),
+			  CMD_SUCCESS);
+		activation_answer_due(when[i], "");
+		activation_type_due(when[i], "192.0.2.2", peer, AFI_IP, SAFI_MULTICAST,
+				    i == 0 ? BGP_ADDPATH_ALL : BGP_ADDPATH_NONE, 0);
+		probe_due(when[i], "the number of calls of all stand-ins", probe_calls_total(), 2);
+		activation_addpath_due(when[i], 0, peer, AFI_IP, SAFI_MULTICAST,
+				       i == 0 ? BGP_ADDPATH_ALL : BGP_ADDPATH_NONE, 0);
+		record = activation_logged_due(when[i], 1, "bgp_notify_send", bgp,
+					       (uintptr_t)peer->connection);
+		if (record) {
+			probe_due(when[i], "another code", record->arg[1], BGP_NOTIFY_CEASE);
+			probe_due(when[i], "another subcode", record->arg[2],
+				  BGP_NOTIFY_CEASE_CONFIG_CHANGE);
+		}
+	}
+
+	probe_due("removed again", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4M,
+				   "no neighbor 192.0.2.2 addpath-tx-all-paths"),
+		  CMD_WARNING_CONFIG_FAILED);
+	activation_answer_due("removed again", ACTIVATION_NOT_ALL);
+	probe_due("removed again", "the number of calls of all stand-ins", probe_calls_total(), 0);
+	activation_type_due("removed again", "192.0.2.2", peer, AFI_IP, SAFI_MULTICAST,
+			    BGP_ADDPATH_NONE, 0);
+	peer->connection->status = status;
+	activation_put_back(&kept);
+	probe_end_case("activation", "addpath-tx-all-paths: an established neighbor");
+}
+
+/*
+ * 192.0.2.5 in IPv4 labeled-unicast: best-selected is handed over with
+ * labeled-unicast and stored in unicast. Its removal keeps the type with
+ * the number 0, and the removal of all-paths behind it is refused (reading
+ * unicast). Put back through all-paths and its removal.
+ */
+static void activation_best_selected_labeled_case(void)
+{
+	static const char *const back[] = { "neighbor 192.0.2.5 addpath-tx-all-paths",
+					    "no neighbor 192.0.2.5 addpath-tx-all-paths" };
+	struct peer *peer = af_probe_neighbor(AF_PROBE_LABELED);
+	struct activation_kept kept = activation_keep(peer);
+
+	probe_call("neighbor 192.0.2.5 addpath-tx-best-selected 3");
+	activation_type_due("before it", "192.0.2.5", peer, AFI_IP, SAFI_UNICAST, BGP_ADDPATH_NONE,
+			    0);
+	probe_due("set", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4L,
+				   "neighbor 192.0.2.5 addpath-tx-best-selected 3"),
+		  CMD_SUCCESS);
+	activation_answer_due("set", "");
+	activation_type_due("set", "192.0.2.5 in unicast", peer, AFI_IP, SAFI_UNICAST,
+			    BGP_ADDPATH_BEST_SELECTED, 3);
+	activation_type_due("set", "192.0.2.5 in labeled-unicast", peer, AFI_IP,
+			    SAFI_LABELED_UNICAST, BGP_ADDPATH_NONE, 0);
+	probe_due("set", "the number of calls of all stand-ins", probe_calls_total(), 1);
+	activation_addpath_due("set", 0, peer, AFI_IP, SAFI_LABELED_UNICAST,
+			       BGP_ADDPATH_BEST_SELECTED, 3);
+
+	probe_due("removed", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4L,
+				   "no neighbor 192.0.2.5 addpath-tx-best-selected 5"),
+		  CMD_SUCCESS);
+	activation_answer_due("removed", "");
+	activation_type_due("removed", "192.0.2.5 in unicast", peer, AFI_IP, SAFI_UNICAST,
+			    BGP_ADDPATH_BEST_SELECTED, 0);
+	probe_due("removed", "the number of calls of all stand-ins", probe_calls_total(), 1);
+	activation_addpath_due("removed", 0, peer, AFI_IP, SAFI_LABELED_UNICAST,
+			       BGP_ADDPATH_BEST_SELECTED, 0);
+
+	probe_due("all-paths removed", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4L,
+				   "no neighbor 192.0.2.5 addpath-tx-all-paths"),
+		  CMD_WARNING_CONFIG_FAILED);
+	activation_answer_due("all-paths removed", ACTIVATION_NOT_ALL);
+	probe_due("all-paths removed", "the number of calls of all stand-ins", probe_calls_total(),
+		  0);
+	activation_type_due("all-paths removed", "192.0.2.5 in unicast", peer, AFI_IP,
+			    SAFI_UNICAST, BGP_ADDPATH_BEST_SELECTED, 0);
+
+	activation_steps(AF_PROBE_DEF, AF_PROBE_4L, back, array_size(back));
+	activation_type_due("behind it", "192.0.2.5 in unicast", peer, AFI_IP, SAFI_UNICAST,
+			    BGP_ADDPATH_NONE, 0);
+	activation_put_back(&kept);
+	probe_end_case("activation", "addpath-tx-best-selected: labeled-unicast, the removal");
+}
+
+/*
+ * PG in IPv4 multicast with deterministic-med off: bestpath-per-AS is
+ * handed over for the group only (its members follow inside bgp_addpath.c,
+ * not seen) and turns deterministic-med on. The member's removal is handed
+ * over with none and keeps the group's type. The group's removal takes it
+ * from both members, deterministic-med stays on, and the removal again is
+ * refused before any call.
+ */
+static void activation_per_as_group_case(struct bgp *bgp)
+{
+	struct peer_group *group = af_probe_group();
+	struct peer *member = af_probe_neighbor(AF_PROBE_MEMBER);
+	struct peer *dynamic = af_probe_neighbor(AF_PROBE_DYNAMIC);
+	struct activation_kept kept[] = { activation_keep(member), activation_keep(dynamic) };
+	bool dmed = CHECK_FLAG(bgp->flags, BGP_FLAG_DETERMINISTIC_MED);
+	size_t i;
+
+	probe_call("neighbor PG addpath-tx-bestpath-per-AS");
+	UNSET_FLAG(bgp->flags, BGP_FLAG_DETERMINISTIC_MED);
+	probe_due("set", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4M,
+				   "neighbor PG addpath-tx-bestpath-per-AS"),
+		  CMD_SUCCESS);
+	activation_answer_due("set", "");
+	activation_type_due("set", "PG", group->conf, AFI_IP, SAFI_MULTICAST,
+			    BGP_ADDPATH_BEST_PER_AS, 0);
+	activation_type_due("set", "192.0.2.3", member, AFI_IP, SAFI_MULTICAST,
+			    BGP_ADDPATH_BEST_PER_AS, 0);
+	activation_type_due("set", "192.0.2.130", dynamic, AFI_IP, SAFI_MULTICAST,
+			    BGP_ADDPATH_BEST_PER_AS, 0);
+	probe_due("set", "deterministic-med", !!CHECK_FLAG(bgp->flags, BGP_FLAG_DETERMINISTIC_MED),
+		  true);
+	probe_due("set", "the number of calls of all stand-ins", probe_calls_total(), 1);
+	activation_addpath_due("set", 0, group->conf, AFI_IP, SAFI_MULTICAST,
+			       BGP_ADDPATH_BEST_PER_AS, 0);
+
+	probe_due("the member removed", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4M,
+				   "no neighbor 192.0.2.3 addpath-tx-bestpath-per-AS"),
+		  CMD_SUCCESS);
+	activation_answer_due("the member removed", "");
+	activation_type_due("the member removed", "192.0.2.3", member, AFI_IP, SAFI_MULTICAST,
+			    BGP_ADDPATH_BEST_PER_AS, 0);
+	probe_due("the member removed", "the number of calls of all stand-ins",
+		  probe_calls_total(), 1);
+	activation_addpath_due("the member removed", 0, member, AFI_IP, SAFI_MULTICAST,
+			       BGP_ADDPATH_NONE, 0);
+
+	probe_due("removed", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4M,
+				   "no neighbor PG addpath-tx-bestpath-per-AS"),
+		  CMD_SUCCESS);
+	activation_answer_due("removed", "");
+	activation_type_due("removed", "PG", group->conf, AFI_IP, SAFI_MULTICAST, BGP_ADDPATH_NONE,
+			    0);
+	activation_type_due("removed", "192.0.2.3", member, AFI_IP, SAFI_MULTICAST,
+			    BGP_ADDPATH_NONE, 0);
+	activation_type_due("removed", "192.0.2.130", dynamic, AFI_IP, SAFI_MULTICAST,
+			    BGP_ADDPATH_NONE, 0);
+	probe_due("removed", "deterministic-med",
+		  !!CHECK_FLAG(bgp->flags, BGP_FLAG_DETERMINISTIC_MED), true);
+	probe_due("removed", "the number of calls of all stand-ins", probe_calls_total(), 1);
+	activation_addpath_due("removed", 0, group->conf, AFI_IP, SAFI_MULTICAST, BGP_ADDPATH_NONE,
+			       0);
+
+	probe_due("removed again", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4M,
+				   "no neighbor PG addpath-tx-bestpath-per-AS"),
+		  CMD_WARNING_CONFIG_FAILED);
+	activation_answer_due("removed again", ACTIVATION_NOT_PER_AS);
+	probe_due("removed again", "the number of calls of all stand-ins", probe_calls_total(), 0);
+
+	COND_FLAG(bgp->flags, BGP_FLAG_DETERMINISTIC_MED, dmed);
+	for (i = 0; i < array_size(kept); i++)
+		activation_put_back(&kept[i]);
+	probe_end_case("activation", "addpath-tx-bestpath-per-AS: a group, deterministic-med");
+}
+
+/*
+ * PG in IPv4 multicast: best-selected 2 reaches its members, best-selected
+ * 4 is written for the group only, the members keep 2 (kept). Put back
+ * through all-paths and its removal, which take the number to 0.
+ */
+static void activation_best_selected_group_case(void)
+{
+	static const char *const back[] = { "neighbor PG addpath-tx-all-paths",
+					    "no neighbor PG addpath-tx-all-paths" };
+	struct peer_group *group = af_probe_group();
+	struct peer *member = af_probe_neighbor(AF_PROBE_MEMBER);
+	struct peer *dynamic = af_probe_neighbor(AF_PROBE_DYNAMIC);
+	struct activation_kept kept[] = { activation_keep(member), activation_keep(dynamic) };
+	size_t i;
+
+	probe_call("neighbor PG addpath-tx-best-selected 4");
+	probe_due("first", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4M,
+				   "neighbor PG addpath-tx-best-selected 2"),
+		  CMD_SUCCESS);
+	activation_answer_due("first", "");
+	activation_type_due("first", "PG", group->conf, AFI_IP, SAFI_MULTICAST,
+			    BGP_ADDPATH_BEST_SELECTED, 2);
+	activation_type_due("first", "192.0.2.3", member, AFI_IP, SAFI_MULTICAST,
+			    BGP_ADDPATH_BEST_SELECTED, 2);
+	activation_type_due("first", "192.0.2.130", dynamic, AFI_IP, SAFI_MULTICAST,
+			    BGP_ADDPATH_BEST_SELECTED, 2);
+	probe_due("first", "the number of calls of all stand-ins", probe_calls_total(), 1);
+	activation_addpath_due("first", 0, group->conf, AFI_IP, SAFI_MULTICAST,
+			       BGP_ADDPATH_BEST_SELECTED, 2);
+
+	probe_due("after it", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4M,
+				   "neighbor PG addpath-tx-best-selected 4"),
+		  CMD_SUCCESS);
+	activation_answer_due("after it", "");
+	activation_type_due("after it", "PG", group->conf, AFI_IP, SAFI_MULTICAST,
+			    BGP_ADDPATH_BEST_SELECTED, 4);
+	activation_type_due("after it", "192.0.2.3", member, AFI_IP, SAFI_MULTICAST,
+			    BGP_ADDPATH_BEST_SELECTED, 2);
+	activation_type_due("after it", "192.0.2.130", dynamic, AFI_IP, SAFI_MULTICAST,
+			    BGP_ADDPATH_BEST_SELECTED, 2);
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 1);
+	activation_addpath_due("after it", 0, group->conf, AFI_IP, SAFI_MULTICAST,
+			       BGP_ADDPATH_BEST_SELECTED, 4);
+
+	activation_steps(AF_PROBE_DEF, AF_PROBE_4M, back, array_size(back));
+	activation_type_due("behind it", "PG", group->conf, AFI_IP, SAFI_MULTICAST,
+			    BGP_ADDPATH_NONE, 0);
+	activation_type_due("behind it", "192.0.2.3", member, AFI_IP, SAFI_MULTICAST,
+			    BGP_ADDPATH_NONE, 0);
+	activation_type_due("behind it", "192.0.2.130", dynamic, AFI_IP, SAFI_MULTICAST,
+			    BGP_ADDPATH_NONE, 0);
+	for (i = 0; i < array_size(kept); i++)
+		activation_put_back(&kept[i]);
+	probe_end_case("activation", "addpath-tx-best-selected: a group, a second number");
+}
+
 void af_cli_cases_activation(struct bgp *bgp, struct bgp *red)
 {
 	activation_conflict_neighbor_case();
@@ -767,4 +1341,11 @@ void af_cli_cases_activation(struct bgp *bgp, struct bgp *red)
 	activation_damp_case();
 	activation_damp_refused_case();
 	activation_damp_group_case();
+	activation_max_established_case(bgp);
+	activation_max_overflow_case();
+	activation_max_group_case();
+	activation_all_paths_established_case(bgp);
+	activation_best_selected_labeled_case();
+	activation_per_as_group_case(bgp);
+	activation_best_selected_group_case();
 }

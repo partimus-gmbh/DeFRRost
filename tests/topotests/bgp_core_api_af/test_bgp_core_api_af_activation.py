@@ -37,6 +37,36 @@ The refusals that the tables have, each with CMD_WARNING_CONFIG_FAILED:
 Kept as well, seen in the tables: the removal of dampening takes any words
 behind it, the removal of maximum-prefix-out any number.
 
+Then maximum-prefix and the addpath-tx commands. maximum-prefix in its
+six forms and its removal in every node it is installed in (not flowspec,
+not link-state), the hidden aliases in the instance's node. The addpath-tx
+commands in the unicast, multicast, labeled-unicast and vpn nodes and in
+l2vpn evpn, all-paths and bestpath-per-AS also in the instance's node
+(best-selected has no alias there). RED in its node, its unicast and
+multicast nodes and l2vpn evpn. The refusals due, each with
+CMD_WARNING_CONFIG_FAILED:
+- the unknown neighbor, as above;
+- the removal of addpath-tx-all-paths from a neighbor or group whose type
+  in the family is another one or none: "% Peer not currently configured
+  to transmit all paths." WITHOUT a newline (kept);
+- the removal of addpath-tx-bestpath-per-AS likewise: "% Peer not
+  currently configured to transmit all best path per as." without a
+  newline (kept).
+maximum-prefix answers success on every other row: bgpd.c's
+peer_maximum_prefix_set() and _unset() return 0 on every path, also for a
+member whose group holds the value. Kept and seen in the tables: the
+removal of maximum-prefix takes any arguments and looks at none; a member's
+removal takes the group's values again; the threshold 75 is not printed;
+an addpath type given in labeled-unicast is stored and printed in unicast
+of the afi, and removed from either node; the removal of best-selected
+leaves the type best-selected with the number 0, which prints nothing
+(and so takes a line of all-paths or bestpath-per-AS out of the
+configuration, whose own removal is refused then); a member's removal of
+an addpath type takes its group's type again; a group's removal leaves a
+member that has its own type; bestpath-per-AS turns deterministic-med on
+where it is off (each table that needs it turns it off first), its removal
+does not turn it off.
+
 Not here, and in the probe of the calls (tests/bgpd/test_bgp_af_cli_activation.c):
 the activation in flowspec (its first activation leaves the process
 holding the instance for the table manager, af_tables.py says why: the
@@ -334,9 +364,285 @@ MAXIMUM_PREFIX_OUT = (
     + out_short(at("ipv6_multicast", RED), "192.0.2.6")
 )
 
+
+# maximum-prefix and the addpath-tx commands.
+
+
+def max_full(context):
+    """maximum-prefix on 192.0.2.2: each of the six forms, a value again, a
+    threshold equal to the default (75, not printed), the largest value, the
+    removal with every argument (none is looked at), the removal of nothing;
+    PG with its member: the member's own value, the group's new value that
+    passes it by, the member's removal that takes the group's; r1-eth0; the
+    unknown 192.0.2.9 set and removed."""
+    return [
+        on(context, "192.0.2.2", "maximum-prefix 10"),
+        on(context, "192.0.2.2", "maximum-prefix 10"),
+        on(context, "192.0.2.2", "maximum-prefix 20 force"),
+        on(context, "192.0.2.2", "maximum-prefix 30 50"),
+        on(context, "192.0.2.2", "maximum-prefix 30 75"),
+        on(context, "192.0.2.2", "maximum-prefix 40 warning-only"),
+        on(context, "192.0.2.2", "maximum-prefix 40 60 warning-only force"),
+        on(context, "192.0.2.2", "maximum-prefix 50 restart 5"),
+        on(context, "192.0.2.2", "maximum-prefix 50 90 restart 65535 force"),
+        on(context, "192.0.2.2", "maximum-prefix 4294967295"),
+        off(context, "192.0.2.2", "maximum-prefix 1 2 restart 3 warning-only force"),
+        off(context, "192.0.2.2", "maximum-prefix"),
+        on(context, "PG", "maximum-prefix 100"),
+        on(context, "192.0.2.3", "maximum-prefix 200 warning-only"),
+        on(context, "PG", "maximum-prefix 300 restart 10"),
+        off(context, "192.0.2.3", "maximum-prefix"),
+        off(context, "PG", "maximum-prefix 300"),
+        on(context, "r1-eth0", "maximum-prefix 7"),
+        off(context, "r1-eth0", "maximum-prefix"),
+        on(context, "192.0.2.9", "maximum-prefix 10"),
+        off(context, "192.0.2.9", "maximum-prefix"),
+    ]
+
+
+def max_short(context, neighbor):
+    "Each of the six forms of maximum-prefix on neighbor, and the removal."
+    return [
+        on(context, neighbor, "maximum-prefix 10"),
+        on(context, neighbor, "maximum-prefix 11 50"),
+        on(context, neighbor, "maximum-prefix 12 warning-only"),
+        on(context, neighbor, "maximum-prefix 13 60 warning-only force"),
+        on(context, neighbor, "maximum-prefix 14 restart 5"),
+        on(context, neighbor, "maximum-prefix 15 70 restart 6 force"),
+        off(context, neighbor, "maximum-prefix 15"),
+    ]
+
+
+MAXIMUM_PREFIX = (
+    max_full(DEF)
+    # 192.0.2.5 is not active in IPv4 unicast
+    + [on(DEF, "192.0.2.5", "maximum-prefix 10")]
+    + max_full(at("ipv4_multicast"))
+)
+
+MAXIMUM_PREFIX_NODES = (
+    max_short(at("ipv4_unicast"), "192.0.2.2")
+    + max_short(at("ipv4_labeled_unicast"), "192.0.2.5")
+    + max_short(at("ipv4_vpn"), "192.0.2.4")
+    + max_short(at("ipv4_unreachability"), "PG")
+    + max_short(at("ipv6_unicast"), "192.0.2.2")
+    + max_short(at("ipv6_multicast"), "r1-eth0")
+    + max_short(at("ipv6_labeled_unicast"), "PGL")
+    + max_short(at("ipv6_vpn"), "192.0.2.2")
+    + max_short(at("ipv6_unreachability"), "192.0.2.4")
+    + max_short(at("l2vpn_evpn"), "192.0.2.2")
+    + max_short(RED, "192.0.2.6")
+    + [on(RED, "192.0.2.2", "maximum-prefix 10")]
+    + max_short(at("ipv4_unicast", RED), "192.0.2.6")
+    + max_short(at("ipv4_multicast", RED), "192.0.2.6")
+    + max_short(at("ipv6_unicast", RED), "192.0.2.6")
+    + max_short(at("ipv6_multicast", RED), "192.0.2.6")
+    + max_short(at("l2vpn_evpn", RED), "192.0.2.6")
+)
+
+
+def all_paths_full(context):
+    """addpath-tx-all-paths: the removal of nothing (refused), set, again,
+    the removal while 192.0.2.4 has bestpath-per-AS (refused, it stays), the
+    removal; PG with its member: the member's removal (it takes the group's
+    again), the member's own bestpath-per-AS, the group's removal (the
+    member keeps its own), the member's removal of that; r1-eth0; the
+    unknown 192.0.2.9."""
+    return [
+        off(context, "192.0.2.2", "addpath-tx-all-paths"),
+        on(context, "192.0.2.2", "addpath-tx-all-paths"),
+        on(context, "192.0.2.2", "addpath-tx-all-paths"),
+        on(context, "192.0.2.4", "addpath-tx-bestpath-per-AS"),
+        off(context, "192.0.2.4", "addpath-tx-all-paths"),
+        off(context, "192.0.2.2", "addpath-tx-all-paths"),
+        off(context, "192.0.2.4", "addpath-tx-bestpath-per-AS"),
+        on(context, "PG", "addpath-tx-all-paths"),
+        off(context, "192.0.2.3", "addpath-tx-all-paths"),
+        on(context, "192.0.2.3", "addpath-tx-bestpath-per-AS"),
+        off(context, "PG", "addpath-tx-all-paths"),
+        off(context, "192.0.2.3", "addpath-tx-bestpath-per-AS"),
+        on(context, "r1-eth0", "addpath-tx-all-paths"),
+        off(context, "r1-eth0", "addpath-tx-all-paths"),
+        on(context, "192.0.2.9", "addpath-tx-all-paths"),
+        off(context, "192.0.2.9", "addpath-tx-all-paths"),
+    ]
+
+
+def all_paths_short(context, neighbor):
+    "addpath-tx-all-paths on neighbor, removed, removed again (refused)."
+    return [
+        on(context, neighbor, "addpath-tx-all-paths"),
+        off(context, neighbor, "addpath-tx-all-paths"),
+        off(context, neighbor, "addpath-tx-all-paths"),
+    ]
+
+
+def labeled_addpath(afi, command):
+    """command on 192.0.2.5 in labeled-unicast of afi, which stores it in
+    unicast of afi: removed in unicast, then given in unicast and removed
+    in labeled-unicast."""
+    unicast = at("%s_unicast" % afi)
+    labeled = at("%s_labeled_unicast" % afi)
+    return [
+        on(labeled, "192.0.2.5", command),
+        off(unicast, "192.0.2.5", command),
+        on(unicast, "192.0.2.5", command),
+        off(labeled, "192.0.2.5", command),
+    ]
+
+
+ADDPATH_TX_ALL_PATHS = (
+    all_paths_full(DEF)
+    + all_paths_full(at("ipv4_multicast"))
+    + all_paths_short(at("ipv4_unicast"), "192.0.2.2")
+    + labeled_addpath("ipv4", "addpath-tx-all-paths")
+    + all_paths_short(at("ipv4_labeled_unicast"), "PGL")
+    + all_paths_short(at("ipv4_vpn"), "192.0.2.4")
+    + all_paths_short(at("ipv6_unicast"), "PG")
+    + all_paths_short(at("ipv6_multicast"), "r1-eth0")
+    + labeled_addpath("ipv6", "addpath-tx-all-paths")
+    + all_paths_short(at("ipv6_vpn"), "192.0.2.2")
+    + all_paths_short(at("l2vpn_evpn"), "192.0.2.2")
+    + all_paths_short(RED, "192.0.2.6")
+    + [on(RED, "192.0.2.2", "addpath-tx-all-paths")]
+    + all_paths_short(at("ipv4_unicast", RED), "192.0.2.6")
+    + all_paths_short(at("ipv4_multicast", RED), "192.0.2.6")
+    + all_paths_short(at("ipv6_unicast", RED), "192.0.2.6")
+    + all_paths_short(at("ipv6_multicast", RED), "192.0.2.6")
+    + all_paths_short(at("l2vpn_evpn", RED), "192.0.2.6")
+)
+
+
+def best_selected_full(context):
+    """addpath-tx-best-selected on 192.0.2.2: set, again, another number,
+    the removal with a number (the type stays, the number becomes 0 and
+    nothing is printed), the removal of all-paths then (refused), set and
+    removed without a number; all-paths followed by the removal of
+    best-selected, which takes all-paths out of the configuration, and the
+    removal of all-paths then (refused); PG with a number, its member's own
+    number, the group's next number; r1-eth0; the unknown 192.0.2.9."""
+    return [
+        on(context, "192.0.2.2", "addpath-tx-best-selected 2"),
+        on(context, "192.0.2.2", "addpath-tx-best-selected 2"),
+        on(context, "192.0.2.2", "addpath-tx-best-selected 6"),
+        off(context, "192.0.2.2", "addpath-tx-best-selected 3"),
+        off(context, "192.0.2.2", "addpath-tx-all-paths"),
+        on(context, "192.0.2.2", "addpath-tx-best-selected 1"),
+        off(context, "192.0.2.2", "addpath-tx-best-selected"),
+        on(context, "192.0.2.4", "addpath-tx-all-paths"),
+        off(context, "192.0.2.4", "addpath-tx-best-selected"),
+        off(context, "192.0.2.4", "addpath-tx-all-paths"),
+        on(context, "PG", "addpath-tx-best-selected 2"),
+        on(context, "192.0.2.3", "addpath-tx-best-selected 5"),
+        on(context, "PG", "addpath-tx-best-selected 4"),
+        off(context, "PG", "addpath-tx-best-selected"),
+        on(context, "r1-eth0", "addpath-tx-best-selected 3"),
+        off(context, "r1-eth0", "addpath-tx-best-selected 3"),
+        on(context, "192.0.2.9", "addpath-tx-best-selected 2"),
+        off(context, "192.0.2.9", "addpath-tx-best-selected"),
+    ]
+
+
+def best_selected_short(context, neighbor):
+    "addpath-tx-best-selected on neighbor, and its removal."
+    return [
+        on(context, neighbor, "addpath-tx-best-selected 2"),
+        off(context, neighbor, "addpath-tx-best-selected 2"),
+    ]
+
+
+ADDPATH_TX_BEST_SELECTED = (
+    best_selected_full(at("ipv4_unicast"))
+    + best_selected_full(at("ipv4_multicast"))
+    + labeled_addpath("ipv4", "addpath-tx-best-selected 2")
+    + best_selected_short(at("ipv4_labeled_unicast"), "PGL")
+    + best_selected_short(at("ipv4_vpn"), "192.0.2.4")
+    + best_selected_short(at("ipv6_unicast"), "PG")
+    + best_selected_short(at("ipv6_multicast"), "r1-eth0")
+    + labeled_addpath("ipv6", "addpath-tx-best-selected 2")
+    + best_selected_short(at("ipv6_vpn"), "192.0.2.2")
+    + best_selected_short(at("l2vpn_evpn"), "192.0.2.2")
+    + best_selected_short(at("ipv4_unicast", RED), "192.0.2.6")
+    + [on(at("ipv4_unicast", RED), "192.0.2.2", "addpath-tx-best-selected 2")]
+    + best_selected_short(at("ipv4_multicast", RED), "192.0.2.6")
+    + best_selected_short(at("ipv6_unicast", RED), "192.0.2.6")
+    + best_selected_short(at("ipv6_multicast", RED), "192.0.2.6")
+    + best_selected_short(at("l2vpn_evpn", RED), "192.0.2.6")
+)
+
+
+def per_as_full(context):
+    """addpath-tx-bestpath-per-AS: the removal of nothing (refused), set
+    (it turns deterministic-med on where it is off), again, the removal
+    while 192.0.2.4 has all-paths (refused, it stays), the removal
+    (deterministic-med stays on); PG with its member: the member's removal
+    (it takes the group's again), the group's removal; r1-eth0; the unknown
+    192.0.2.9."""
+    return [
+        off(context, "192.0.2.2", "addpath-tx-bestpath-per-AS"),
+        on(context, "192.0.2.2", "addpath-tx-bestpath-per-AS"),
+        on(context, "192.0.2.2", "addpath-tx-bestpath-per-AS"),
+        on(context, "192.0.2.4", "addpath-tx-all-paths"),
+        off(context, "192.0.2.4", "addpath-tx-bestpath-per-AS"),
+        off(context, "192.0.2.2", "addpath-tx-bestpath-per-AS"),
+        off(context, "192.0.2.4", "addpath-tx-all-paths"),
+        on(context, "PG", "addpath-tx-bestpath-per-AS"),
+        off(context, "192.0.2.3", "addpath-tx-bestpath-per-AS"),
+        off(context, "PG", "addpath-tx-bestpath-per-AS"),
+        on(context, "r1-eth0", "addpath-tx-bestpath-per-AS"),
+        off(context, "r1-eth0", "addpath-tx-bestpath-per-AS"),
+        on(context, "192.0.2.9", "addpath-tx-bestpath-per-AS"),
+        off(context, "192.0.2.9", "addpath-tx-bestpath-per-AS"),
+    ]
+
+
+def per_as_short(context, neighbor):
+    "addpath-tx-bestpath-per-AS on neighbor, removed, removed again (refused)."
+    return [
+        on(context, neighbor, "addpath-tx-bestpath-per-AS"),
+        off(context, neighbor, "addpath-tx-bestpath-per-AS"),
+        off(context, neighbor, "addpath-tx-bestpath-per-AS"),
+    ]
+
+
+def no_dmed(instance):
+    "deterministic-med off in instance, whatever the profile says."
+    return [(instance, "no bgp deterministic-med")]
+
+
+ADDPATH_TX_BESTPATH_PER_AS = (
+    no_dmed(DEF)
+    + per_as_full(DEF)
+    + no_dmed(DEF)
+    + per_as_full(at("ipv4_multicast"))
+    + no_dmed(DEF)
+    + per_as_short(at("ipv4_unicast"), "192.0.2.2")
+    + labeled_addpath("ipv4", "addpath-tx-bestpath-per-AS")
+    + per_as_short(at("ipv4_labeled_unicast"), "PGL")
+    + per_as_short(at("ipv4_vpn"), "192.0.2.4")
+    + per_as_short(at("ipv6_unicast"), "PG")
+    + per_as_short(at("ipv6_multicast"), "r1-eth0")
+    + labeled_addpath("ipv6", "addpath-tx-bestpath-per-AS")
+    + per_as_short(at("ipv6_vpn"), "192.0.2.2")
+    + per_as_short(at("l2vpn_evpn"), "192.0.2.2")
+    + no_dmed(RED)
+    + per_as_short(RED, "192.0.2.6")
+    + [on(RED, "192.0.2.2", "addpath-tx-bestpath-per-AS")]
+    + per_as_short(at("ipv4_unicast", RED), "192.0.2.6")
+    + per_as_short(at("ipv4_multicast", RED), "192.0.2.6")
+    + per_as_short(at("ipv6_unicast", RED), "192.0.2.6")
+    + per_as_short(at("ipv6_multicast", RED), "192.0.2.6")
+    + per_as_short(at("l2vpn_evpn", RED), "192.0.2.6")
+)
+
 TABLES = dict(ACTIVATE)
 TABLES["dampening"] = DAMPENING
 TABLES["maximum_prefix_out"] = MAXIMUM_PREFIX_OUT
+TABLES["maximum_prefix"] = MAXIMUM_PREFIX
+TABLES["maximum_prefix_nodes"] = MAXIMUM_PREFIX_NODES
+TABLES["addpath_tx_all_paths"] = ADDPATH_TX_ALL_PATHS
+TABLES["addpath_tx_best_selected"] = ADDPATH_TX_BEST_SELECTED
+TABLES["addpath_tx_bestpath_per_as"] = ADDPATH_TX_BESTPATH_PER_AS
 
 
 @pytest.fixture(scope="module")

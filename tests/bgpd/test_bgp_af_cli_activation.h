@@ -28,6 +28,15 @@
  *   index of the call in the log), then the function itself runs. A call inside
  *   bgp_damp.c (enable calls disable when the values differ) is not seen;
  *   what disable cancels is (event_cancel(), the frame's stand-in).
+ * - bgp_maximum_prefix_overflow(peer, afi, safi, always), bgp_route.c:
+ *   recorded with the instance of the peer, the peer, afi, safi, always and
+ *   the maximum the peer holds in the family at the call. The function
+ *   itself does not run, the stand-in answers false (its one caller,
+ *   peer_maximum_prefix_set() in bgpd.c, does not look at it).
+ * - bgp_addpath_set_peer_type(peer, afi, safi, addpath_type, paths),
+ *   bgp_addpath.c: recorded with the instance of the peer and the five
+ *   arguments, then the function itself runs. Its own calls for the
+ *   members of a group are inside bgp_addpath.c and not seen.
  * Outside of a command the function itself runs.
  */
 
@@ -35,6 +44,7 @@
 #define _FRR_TEST_BGP_AF_CLI_ACTIVATION_H
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_addpath_types.h"
 
 extern bool __wrap_bgp_ls_register(struct bgp *bgp);
 extern bool __real_bgp_ls_register(struct bgp *bgp);
@@ -48,5 +58,13 @@ extern void __real_bgp_peer_damp_enable(struct peer *peer, afi_t afi, safi_t saf
 					unsigned int reuse, unsigned int suppress, time_t max);
 extern void __wrap_bgp_peer_damp_disable(struct peer *peer, afi_t afi, safi_t safi);
 extern void __real_bgp_peer_damp_disable(struct peer *peer, afi_t afi, safi_t safi);
+extern bool __wrap_bgp_maximum_prefix_overflow(struct peer *peer, afi_t afi, safi_t safi,
+					       int always);
+extern bool __real_bgp_maximum_prefix_overflow(struct peer *peer, afi_t afi, safi_t safi,
+					       int always);
+extern void __wrap_bgp_addpath_set_peer_type(struct peer *peer, afi_t afi, safi_t safi,
+					     enum bgp_addpath_strat addpath_type, uint16_t paths);
+extern void __real_bgp_addpath_set_peer_type(struct peer *peer, afi_t afi, safi_t safi,
+					     enum bgp_addpath_strat addpath_type, uint16_t paths);
 
 #endif /* _FRR_TEST_BGP_AF_CLI_ACTIVATION_H */
