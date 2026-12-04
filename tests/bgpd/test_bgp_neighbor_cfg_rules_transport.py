@@ -30,6 +30,8 @@ for case in [
     "ttl-security rule: 2 hops on an interface",
     "ttl-security rule: 1 hop on an interface",
     "ttl-security rule: 254 hops not on an interface",
+    "local-as rule: the AS of the instance",
+    "local-as rule: another AS",
     "ebgp-multihop check: on an interface beside ttl-security",
     "ebgp-multihop check: beside ttl-security",
     "ebgp-multihop check: neither",
@@ -47,5 +49,7 @@ for case in [
     "ebgp-multihop check: a group with ttl-security",
     "ebgp-multihop check: a member with ttl-security",
     "ebgp-multihop check: a group without ttl-security",
+    "local-as check: the AS of the instance",
+    "local-as check: another AS",
 ]:
     TestBgpNeighborCfgRulesTransport.okfail(case)

@@ -697,8 +697,8 @@ static void transport_local_as_cases(void)
 	probe_due("after it", "the spelling of the local AS", peer->change_local_as_pretty != NULL,
 		  false);
 	probe_due("after it", "the flags of a local AS", peer->flags & transport_local_as_all, 0);
-	probe_due("after it", "the marks of a local AS", peer->flags_override & transport_local_as_all,
-		  0);
+	probe_due("after it", "the marks of a local AS",
+		  peer->flags_override & transport_local_as_all, 0);
 	probe_due("after it", "the reset cause", peer->last_reset, PEER_DOWN_LOCAL_AS_CHANGE);
 	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 2);
 	if (transport_event_due("at the first event", 0, 0, peer, BGP_Stop)) {
