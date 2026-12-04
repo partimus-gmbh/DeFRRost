@@ -124,8 +124,9 @@ static enum asnotation_mode base_notation(const struct lyd_node *dnode)
  * profile), where the instance holds the
  * state (a flag, or a reader for a field), whether that state means the
  * opposite of the leaf, and the setters of the state (set makes the state
- * true). A row is applied when the tree and the instance disagree, so the
- * instance is compared and not an earlier tree.
+ * true, the _out pair is for setters that also refresh sessions and say so).
+ * A row is applied when the tree and the instance disagree, so the instance
+ * is compared and not an earlier tree.
  */
 struct bgp_model_onoff {
 	const char *path;
@@ -136,6 +137,8 @@ struct bgp_model_onoff {
 	bool inverted;
 	enum bgp_cfg_result (*set)(struct bgp *bgp);
 	enum bgp_cfg_result (*unset)(struct bgp *bgp);
+	enum bgp_cfg_result (*set_out)(struct bgp *bgp, struct bgp_cfg_out *out);
+	enum bgp_cfg_result (*unset_out)(struct bgp *bgp, struct bgp_cfg_out *out);
 };
 
 static bool has_fast_convergence(const struct bgp *bgp)
@@ -230,6 +233,18 @@ static const struct bgp_model_onoff bgp_model_onoffs[] = {
 	  .profile = BGP_PROFILE_BOOL_HARD_ADMIN_RESET, .flag = BGP_FLAG_HARD_ADMIN_RESET,
 	  .set = bgp_instance_hard_admin_reset_set,
 	  .unset = bgp_instance_hard_admin_reset_unset },
+	{ .path = "route-reflection/client-to-client",
+	  .dflt = true, .flag = BGP_FLAG_NO_CLIENT_TO_CLIENT, .inverted = true,
+	  .set_out = bgp_instance_client_to_client_reflection_unset,
+	  .unset_out = bgp_instance_client_to_client_reflection_set },
+	{ .path = "route-reflection/apply-outbound-set-actions",
+	  .dflt = false, .flag = BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY,
+	  .set_out = bgp_instance_rr_allow_outbound_policy_set,
+	  .unset_out = bgp_instance_rr_allow_outbound_policy_unset },
+	{ .path = "ebgp-next-hop-connected-check",
+	  .dflt = true, .flag = BGP_FLAG_DISABLE_NH_CONNECTED_CHK, .inverted = true,
+	  .set_out = bgp_instance_disable_connected_route_check_set,
+	  .unset_out = bgp_instance_disable_connected_route_check_unset },
 };
 /* clang-format on */
 
@@ -238,6 +253,7 @@ static void bgp_model_onoffs_apply(struct bgp *bgp, const struct lyd_node *inst)
 	const struct bgp_model_onoff *row;
 	enum bgp_cfg_result ret;
 	bool want, has;
+	char text[256];
 	size_t i;
 
 	for (i = 0; i < array_size(bgp_model_onoffs); i++) {
@@ -253,9 +269,19 @@ static void bgp_model_onoffs_apply(struct bgp *bgp, const struct lyd_node *inst)
 		has = row->has ? row->has(bgp) : !!CHECK_FLAG(bgp->flags, row->flag);
 		if (want == has)
 			continue;
-		ret = want ? row->set(bgp) : row->unset(bgp);
+		text[0] = '\0';
+		if (row->set_out) {
+			struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+
+			ret = want ? row->set_out(bgp, &out) : row->unset_out(bgp, &out);
+			out_line(&out, text, sizeof(text));
+		} else {
+			ret = want ? row->set(bgp) : row->unset(bgp);
+		}
 		if (ret != BGP_CFG_OK)
-			zlog_err("BGP model: %s was not applied", row->path);
+			zlog_err("BGP model: %s was not applied (%s)", row->path, text);
+		else if (text[0])
+			zlog_info("BGP model: %s: %s", row->path, text);
 	}
 }
 
