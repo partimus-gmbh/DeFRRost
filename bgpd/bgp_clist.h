@@ -145,6 +145,35 @@ extern int lcommunity_list_set(struct community_list_handler *ch,
 			       const char *name, const char *str,
 			       const char *seq, int direct, int style);
 extern bool lcommunity_list_valid(const char *community, int style);
+
+/* One entry for community_list_replace(). */
+struct community_list_value {
+	/* the number, or COMMUNITY_SEQ_NUMBER_AUTO */
+	int64_t seq;
+	/* COMMUNITY_PERMIT or COMMUNITY_DENY */
+	int direct;
+	/*
+	 * Of a standard style: a struct community, ecommunity or lcommunity by
+	 * master, which the list takes over (set to NULL), also when refused.
+	 */
+	void *value;
+	/* Of an expanded style: the text of the expression. */
+	const char *regex;
+	/* out: 0, or what the text setters return where they refuse it */
+	int ret;
+};
+
+/*
+ * The entries of list name of master (COMMUNITY_LIST_MASTER and the others)
+ * become values, all of style, in one step: the route-maps that use the
+ * list are told once, when it is complete (none: the list goes). The values
+ * are built, not text, so a value keeps what its text cannot say (an
+ * extended community of the 4-byte-AS kind with a small AS), and the
+ * sequence is a number, not a text read by atol(). An entry is refused as
+ * the text setters refuse it, or left out where it repeats one in front.
+ */
+extern void community_list_replace(struct community_list_handler *ch, int master, const char *name,
+				   int style, struct community_list_value *values, size_t count);
 extern void lcommunity_list_unset(struct community_list_handler *ch,
 				  const char *name, const char *str,
 				  const char *seq, int direct, int style);

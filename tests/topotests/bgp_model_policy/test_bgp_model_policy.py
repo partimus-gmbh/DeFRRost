@@ -13,7 +13,10 @@ are no commands there. What bgpd holds is read from "show bgp state-text",
 the state as the text of the classic commands.
 """
 
+import json
+
 import pytest
+from lib.md_cli import md_ok
 from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused, vtysh_lines
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -45,6 +48,17 @@ def lines(router, start):
     "The lines of bgpd's state that start with start, in bgpd's order."
     out = router.vtysh_cmd("show bgp state-text")
     return [line.strip() for line in out.splitlines() if line.strip().startswith(start)]
+
+
+def state_is(router, start, want):
+    """A check for edit_refused(): bgpd's lines that start with start are
+    want, in bgpd's order. It asserts by itself."""
+
+    def check():
+        got = lines(router, start)
+        assert got == want, "bgpd shows %s where %s was due" % (got, want)
+
+    return check
 
 
 def entry(sequence, action, **values):
@@ -146,6 +160,7 @@ def test_as_path_list(tgen):
             "as-path-list APR: entry 9 repeats entry 5",
         ),
     ],
+    ids=["regex-does-not-compile", "character-not-allowed", "entry-repeats-another"],
 )
 def test_an_as_path_list_bgpd_does_not_take_is_refused(tgen, entries, message):
     if tgen.routers_have_failure():
@@ -158,7 +173,7 @@ def test_an_as_path_list_bgpd_does_not_take_is_refused(tgen, entries, message):
         {MODULE: {"as-path-list": [{"name": "APR", "entry": entries}]}},
         message,
         POLICY,
-        unchanged=lambda: lines(r1, "bgp as-path access-list") == [],
+        unchanged=state_is(r1, "bgp as-path access-list", []),
     )
 
 
@@ -265,7 +280,7 @@ def test_a_community_list(tgen, node, start, first, second, regex):
             },
             message,
             POLICY,
-            unchanged=lambda: lines(r1, start) == kept,
+            unchanged=state_is(r1, start, kept),
         )
     edit_refused(
         r1,
@@ -286,7 +301,7 @@ def test_a_community_list(tgen, node, start, first, second, regex):
         },
         "entry 6: it repeats an entry in front of it",
         POLICY,
-        unchanged=lambda: lines(r1, start) == kept,
+        unchanged=state_is(r1, start, kept),
     )
     edit_ok(r1, "delete", here)
     assert lines(r1, start) == []
@@ -303,6 +318,14 @@ def test_aliases(tgen):
 
     def shown():
         return sorted(lines(r1, start))
+
+    def pairs_are(want):
+        "A check for edit_refused(): bgpd holds exactly the pairs of want."
+
+        def check():
+            assert shown() == want, "bgpd shows %s where %s was due" % (shown(), want)
+
+        return check
 
     edit_ok(
         r1,
@@ -337,11 +360,12 @@ def test_aliases(tgen):
             }
         },
     )
-    assert shown() == [
+    swapped = [
         start + " 65001:100 PEER",
         start + " 65001:1:1 BIG",
         start + " 65001:200 CUST",
     ]
+    assert shown() == swapped
     # an alias names one community, of both kinds together
     edit_refused(
         r1,
@@ -350,20 +374,34 @@ def test_aliases(tgen):
         {MODULE: {"large-community-alias": [dict(large(65001, 2, 2), alias="PEER")]}},
         "The alias PEER names a community and a large community",
         POLICY,
-        unchanged=lambda: len(shown()) == 3,
+        unchanged=pairs_are(swapped),
     )
-    # one goes and its name is given to another in the same commit
-    edit_ok(
+    # one goes and its name is given to another, in one commit
+    out = md_ok(
         r1,
-        "delete",
-        POLICY + "/community-alias[global-admin='65001'][local-admin='100']",
+        [
+            "edit-config exclusive",
+            "edit delete %s/community-alias[global-admin='65001'][local-admin='100']"
+            % POLICY,
+            "edit merge %s %s"
+            % (
+                POLICY,
+                json.dumps(
+                    {
+                        MODULE: {
+                            "large-community-alias": [
+                                dict(large(65001, 1, 1), alias="PEER")
+                            ]
+                        }
+                    },
+                    separators=(",", ":"),
+                ),
+            ),
+            "commit",
+            "quit-config",
+        ],
     )
-    edit_ok(
-        r1,
-        "merge",
-        POLICY,
-        {MODULE: {"large-community-alias": [dict(large(65001, 1, 1), alias="PEER")]}},
-    )
+    assert "error" not in out.lower(), out
     assert shown() == [start + " 65001:1:1 PEER", start + " 65001:200 CUST"]
     edit_ok(r1, "delete", POLICY + "/community-alias")
     edit_ok(r1, "delete", POLICY + "/large-community-alias")

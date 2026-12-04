@@ -80,11 +80,30 @@ extern enum bgp_cfg_result bgp_as_path_regex_check(const char *regstr, struct bg
  * its sequence number. Else the entry is added, in the place of one with
  * the same sequence number, and the hook of an added list runs. Either way
  * the route-map entries that exclude by a list of this name and waited for
- * one become members of the list.
+ * one become members of the list, before the hook runs.
  */
 extern enum bgp_cfg_result bgp_as_path_list_entry_set(const char *name, int64_t seq,
 						      enum as_filter_type type, const char *regstr,
 						      struct bgp_cfg_out *out);
+
+/* One entry of an AS path list, for the replacement of a whole list. */
+struct bgp_as_path_entry {
+	int64_t seq;
+	enum as_filter_type type;
+	const char *regstr;
+};
+
+/*
+ * The list of name becomes entries (count of them, none: the list goes), in
+ * one step: the hook of an added or of a removed list runs once, when the
+ * list is complete. A list that is there keeps its route-map entries that
+ * exclude by it, a new one takes the ones that waited for it. Refused, with
+ * nothing changed, where an expression is refused as by
+ * bgp_as_path_regex_check(). A repeated entry is left out as by the set below.
+ */
+extern enum bgp_cfg_result bgp_as_path_list_replace(const char *name,
+						    const struct bgp_as_path_entry *entries,
+						    size_t count, struct bgp_cfg_out *out);
 
 /* CLI: no bgp as-path access-list AS_PATH_FILTER_NAME [seq (0-4294967295)] <deny|permit> LINE... */
 /*
