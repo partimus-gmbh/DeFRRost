@@ -149,6 +149,22 @@ ONOFF = [
         "no bgp hard-administrative-reset",
     ),
     ("graceful-restart/notification", False, "no bgp graceful-restart notification"),
+    # these also refresh the sessions of the instance
+    (
+        "route-reflection/client-to-client",
+        False,
+        "no bgp client-to-client reflection",
+    ),
+    (
+        "route-reflection/apply-outbound-set-actions",
+        True,
+        "bgp route-reflector allow-outbound-policy",
+    ),
+    (
+        "ebgp-next-hop-connected-check",
+        False,
+        "bgp disable-ebgp-connected-route-check",
+    ),
 ]
 
 
@@ -173,7 +189,13 @@ def test_an_on_off_setting_reaches_the_instance(tgen, path, value, line):
     assert line not in state_lines(r1), "%s is on before the commit" % line
     edit_ok(r1, "merge", BGP, {MODULE: nested(path, value)})
     assert line in state_lines(r1), state_lines(r1)
+    # written with the other value
     edit_ok(r1, "merge", BGP, {MODULE: nested(path, not value)})
+    assert line not in state_lines(r1), state_lines(r1)
+    # not written: the default
+    edit_ok(r1, "merge", BGP, {MODULE: nested(path, value)})
+    assert line in state_lines(r1), state_lines(r1)
+    edit_ok(r1, "delete", "%s/%s" % (BGP, path))
     assert line not in state_lines(r1), state_lines(r1)
 
 
