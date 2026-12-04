@@ -893,6 +893,25 @@ void bgp_confederation_peers_add(struct bgp *bgp, as_t as, const char *as_str)
 	}
 }
 
+/*
+ * The text a member AS of the confederation set is shown with, for another
+ * notation of the instance. The AS is the same, so no session is touched,
+ * as for the identifier in bgp_confederation_id_set().
+ */
+void bgp_confederation_peers_text_set(struct bgp *bgp, as_t as, const char *as_str)
+{
+	int i;
+
+	for (i = 0; i < bgp->confed_peers_cnt; i++) {
+		if (bgp->confed_peers[i].as != as)
+			continue;
+		if (bgp->confed_peers[i].as_pretty && strmatch(bgp->confed_peers[i].as_pretty, as_str))
+			continue;
+		XFREE(MTYPE_BGP_NAME, bgp->confed_peers[i].as_pretty);
+		bgp->confed_peers[i].as_pretty = XSTRDUP(MTYPE_BGP_NAME, as_str);
+	}
+}
+
 /* Delete an AS from the confederation set.  */
 void bgp_confederation_peers_remove(struct bgp *bgp, as_t as)
 {

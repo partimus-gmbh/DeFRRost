@@ -228,7 +228,10 @@ module frr-bgp {
         type uint16;
         units "seconds";
         description
-          "Interval between KEEPALIVE messages. 0: none sent.";
+          "Longest interval between KEEPALIVE messages. bgpd uses at
+           most a third of the hold time, the configured one and the one
+           agreed with the peer (RFC 4271 section 4.4): a larger value is
+           taken and held as that third. 0: none sent.";
       }
       leaf holdtime {
         type uint16 {
@@ -2413,7 +2416,8 @@ module frr-bgp {
             frr-def:value "3";
           }
           description
-            "See neighbor timers/keepalive. Profile default: traditional
+            "See neighbor timers/keepalive: an upper bound, bgpd uses at
+             most a third of the hold time. Profile default: traditional
              60, datacenter 3.";
         }
         leaf holdtime {
@@ -2592,7 +2596,10 @@ module frr-bgp {
     container update-delay {
       description
         "After startup, best path selection and updates wait until the
-         peers sent End-of-RIB or this time passed.";
+         peers sent End-of-RIB or this time passed. Each leaf of an
+         instance that is unset is the one under all-instances by itself;
+         a resulting establish-wait longer than maximum-delay is
+         refused.";
       leaf maximum-delay {
         type uint16 {
           range "0..3600";
@@ -2688,8 +2695,8 @@ module frr-bgp {
     leaf router-id {
       type yang:dotted-quad;
       description
-        "BGP identifier. Unset: chosen by zebra from the instance's
-         addresses.";
+        "BGP identifier. 0.0.0.0 is refused. Unset: chosen by zebra from
+         the instance's addresses.";
     }
 
     leaf admin-state {
@@ -2706,7 +2713,9 @@ module frr-bgp {
       }
       description
         "Text sent in the Cease NOTIFICATION to every peer when the
-         instance is shut down (RFC 9003). Unset: none.";
+         instance is shut down (RFC 9003). The length counts characters,
+         the message holds at most 255 bytes of UTF-8: a longer text is
+         refused. Unset: none.";
     }
 
     leaf shutdown-sends-notification {
@@ -3147,19 +3156,21 @@ module frr-bgp {
         "TCP keepalive on the sessions' sockets. Unset: off.";
       leaf idle {
         type uint16 {
-          range "1..65535";
+          range "1..32767";
         }
         units "seconds";
         description
-          "Idle time before the first probe.";
+          "Idle time before the first probe. Linux takes at most 32767
+           (TCP_KEEPIDLE).";
       }
       leaf interval {
         type uint16 {
-          range "1..65535";
+          range "1..32767";
         }
         units "seconds";
         description
-          "Time between probes.";
+          "Time between probes. Linux takes at most 32767
+           (TCP_KEEPINTVL).";
       }
       leaf probes {
         type uint8 {
@@ -3571,7 +3582,9 @@ module frr-bgp {
         default "true";
         description
           "Best paths are installed in zebra's RIB. false: BGP only
-           exchanges routes, for a route server or reflector.";
+           exchanges routes, for a route server or reflector. A bgpd
+           started with -n (--no_kernel) installs none whatever this
+           says, and refuses true written explicitly.";
       }
 
       leaf send-extra-data-to-zebra {
@@ -3588,7 +3601,11 @@ module frr-bgp {
         }
         default "48";
         description
-          "DSCP of the sessions' packets.";
+          "DSCP of the sessions' packets. A change counts for the sockets
+           bgpd opens after it, as the classic bgp session-dscp: open
+           sessions and listening sockets keep the value they were opened
+           with. The listening sockets of an instance made in the same
+           commit get the new value.";
       }
 
       leaf input-queue-limit {
