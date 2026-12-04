@@ -27,20 +27,40 @@
  * own (10.50.x.0/24, 10.51.0.0/16): a path that a removal marked stays in
  * the routing table of the program.
  *
- * The number of calls of the frame's stand-ins is 0 in every case (from
- * reading: for the default instance and RED in IPv4 unicast without a
+ * The number of calls of the frame's stand-ins is 0 in every case of network
+ * and aggregate-address (from reading: for the default instance and RED in IPv4 unicast without a
  * leak to vpn, an export to evpn or link-state, bgp_static_update(),
  * bgp_static_withdraw() and the aggregate functions reach none of them;
  * the registration of the next hop with the import check, which is on in
  * every profile of this version, adds no event for a next hop without a
  * link-local interface).
+ *
+ * Table-map, distance bgp and dampening, through the stand-ins
+ * of test_bgp_af_cli_networks.h, whose callees are in other files than both the
+ * classic code (bgp_route.c) and the moved one (bgp_af_cfg.c):
+ * bgp_zebra_announce_table() (bgp_zebra.c, called by the table-map
+ * commands and, through bgp_announce_routes_distance_update(), which
+ * stays in bgp_route.c, by the distance commands), bgp_damp_enable() and
+ * bgp_damp_disable() (bgp_damp.c). Observed per command: the result, the
+ * answer, every call of every stand-in in its order with its instance,
+ * afi and safi, and the state AT each call: for bgp_zebra_announce_table()
+ * the table-map and the three distances of the family the case watches
+ * (networks_watch), for the dampening calls the values they get; the timer that
+ * bgp_damp_disable() cancels (event_cancel(), the frame's). Inputs: the
+ * default instance in IPv4 unicast and in its own node, RED in IPv6
+ * unicast and multicast and in its own node; each value absent, set,
+ * given again and changed. The distances of an IP source prefix call
+ * nothing and have no case here: the recorded tables pin them. Each case
+ * puts back what it set, with commands of its own that are compared too.
  */
 
 #include <zebra.h>
 
+#include "command.h"
 #include "prefix.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_damp.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 
@@ -49,6 +69,86 @@
 
 #define NETWORKS_LABEL_MISMATCH "% label-index doesn't match static route\n"
 #define NETWORKS_REPLACED	"There is already same aggregate network.\n"
+#define NETWORKS_SUPPRESS	"Suppress value cannot be less than reuse value \n"
+
+/* The family whose table-map and distances a call of the announcement records. */
+static afi_t networks_watch_afi = AFI_IP;
+static safi_t networks_watch_safi = SAFI_UNICAST;
+
+/* The typed record of a call of bgp_zebra_announce_table(), by log index. */
+struct networks_announce_call {
+	/* the table-map name of the watched family at the call, "" for none */
+	bool has_table_map;
+	char table_map[16];
+	/* the three distances of the watched family at the call */
+	uint8_t distance_ebgp;
+	uint8_t distance_ibgp;
+	uint8_t distance_local;
+};
+static struct networks_announce_call announce_calls[PROBE_CALLS_KEPT];
+
+/* The typed record of a call of bgp_damp_enable() or _disable(), by log index. */
+struct networks_damp_call {
+	time_t half;
+	unsigned int reuse;
+	unsigned int suppress;
+	time_t max;
+};
+static struct networks_damp_call damp_calls[PROBE_CALLS_KEPT];
+
+void __wrap_bgp_zebra_announce_table(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	int at;
+	const char *name;
+
+	if (!probe_running()) {
+		__real_bgp_zebra_announce_table(bgp, afi, safi);
+		return;
+	}
+	at = probe_calls_total();
+	if (at >= 0 && at < PROBE_CALLS_KEPT) {
+		name = bgp->table_map[networks_watch_afi][networks_watch_safi].name;
+		announce_calls[at].has_table_map = name != NULL;
+		strlcpy(announce_calls[at].table_map, name ? name : "",
+			sizeof(announce_calls[at].table_map));
+		announce_calls[at].distance_ebgp =
+			bgp->distance_ebgp[networks_watch_afi][networks_watch_safi];
+		announce_calls[at].distance_ibgp =
+			bgp->distance_ibgp[networks_watch_afi][networks_watch_safi];
+		announce_calls[at].distance_local =
+			bgp->distance_local[networks_watch_afi][networks_watch_safi];
+	}
+	probe_note_call_args("bgp_zebra_announce_table", bgp, afi, safi, 0, 0, 0);
+}
+
+static void networks_damp_record(const char *callee, struct bgp *bgp, afi_t afi, safi_t safi,
+				 time_t half, unsigned int reuse, unsigned int suppress, time_t max)
+{
+	int at = probe_calls_total();
+
+	if (at >= 0 && at < PROBE_CALLS_KEPT) {
+		damp_calls[at].half = half;
+		damp_calls[at].reuse = reuse;
+		damp_calls[at].suppress = suppress;
+		damp_calls[at].max = max;
+	}
+	probe_note_call_args(callee, bgp, afi, safi, 0, 0, 0);
+}
+
+int __wrap_bgp_damp_enable(struct bgp *bgp, afi_t afi, safi_t safi, time_t half,
+			   unsigned int reuse, unsigned int suppress, time_t max)
+{
+	if (probe_running())
+		networks_damp_record("bgp_damp_enable", bgp, afi, safi, half, reuse, suppress, max);
+	return __real_bgp_damp_enable(bgp, afi, safi, half, reuse, suppress, max);
+}
+
+int __wrap_bgp_damp_disable(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	if (probe_running())
+		networks_damp_record("bgp_damp_disable", bgp, afi, safi, 0, 0, 0, 0);
+	return __real_bgp_damp_disable(bgp, afi, safi);
+}
 
 static struct prefix networks_prefix(const char *text)
 {
@@ -266,6 +366,455 @@ static void networks_aggregate_case(struct bgp *bgp)
 	probe_end_case("networks", "aggregate-address, replaced, removed");
 }
 
+/*
+ * The number of calls of all stand-ins is want. When it is not, the text
+ * of the failure names the functions that were called, in their order.
+ */
+static void networks_calls_due(const char *when, int want)
+{
+	char what[512] = "the number of calls of all stand-ins";
+	const struct probe_logged *record;
+	int calls = probe_calls_total();
+	int i;
+
+	if (calls != want) {
+		strlcat(what, " (called:", sizeof(what));
+		for (i = 0; i < calls && i < PROBE_CALLS_KEPT; i++) {
+			record = probe_logged(i);
+			strlcat(what, " ", sizeof(what));
+			strlcat(what, record ? record->callee : "?", sizeof(what));
+		}
+		strlcat(what, ")", sizeof(what));
+	}
+	probe_due(when, what, calls, want);
+}
+
+/* Record i of the log is of callee, for the instance bgp, with a0 and a1 first. */
+static const struct probe_logged *networks_logged_due(const char *when, int i, const char *callee,
+						      struct bgp *bgp, uintptr_t a0, uintptr_t a1)
+{
+	const struct probe_logged *record = probe_logged(i);
+
+	probe_due(when, "the record missing", record == NULL, false);
+	if (!record)
+		return NULL;
+	probe_due(when, "another function", strcmp(record->callee, callee) != 0, false);
+	if (strcmp(record->callee, callee) != 0)
+		return NULL;
+	probe_due(when, "another instance", record->bgp != bgp, false);
+	probe_due(when, "another first argument", record->arg[0] != a0, false);
+	probe_due(when, "another second argument", record->arg[1] != a1, false);
+	return record;
+}
+
+/*
+ * Record i is bgp_zebra_announce_table(bgp, afi, safi), and the watched
+ * family had the table-map table_map (NULL: none) and these distances at
+ * the call.
+ */
+static void networks_announce_due(const char *when, int i, struct bgp *bgp, afi_t afi, safi_t safi,
+				  const char *table_map, uint8_t ebgp, uint8_t ibgp, uint8_t local)
+{
+	const struct networks_announce_call *call;
+
+	if (!networks_logged_due(when, i, "bgp_zebra_announce_table", bgp, afi, safi))
+		return;
+	call = &announce_calls[i];
+	probe_due(when, "a table-map at the call", call->has_table_map, table_map != NULL);
+	if (table_map && call->has_table_map)
+		probe_due(when, "another table-map at the call",
+			  strcmp(call->table_map, table_map) != 0, false);
+	probe_due(when, "another ebgp distance at the call", call->distance_ebgp, ebgp);
+	probe_due(when, "another ibgp distance at the call", call->distance_ibgp, ibgp);
+	probe_due(when, "another local distance at the call", call->distance_local, local);
+}
+
+/* Record i is the dampening call due, with these values. */
+static void networks_damp_due(const char *when, int i, const char *callee, struct bgp *bgp,
+			      afi_t afi, safi_t safi, time_t half, unsigned int reuse,
+			      unsigned int suppress, time_t max)
+{
+	const struct networks_damp_call *call;
+
+	if (!networks_logged_due(when, i, callee, bgp, afi, safi))
+		return;
+	call = &damp_calls[i];
+	probe_due(when, "another half-life", call->half, half);
+	probe_due(when, "another reuse value", call->reuse, reuse);
+	probe_due(when, "another suppress value", call->suppress, suppress);
+	probe_due(when, "another maximum", call->max, max);
+}
+
+/* Record i is the cancellation of the timer at t. */
+static void networks_cancel_due(const char *when, int i, struct event **t)
+{
+	networks_logged_due(when, i, "event_cancel", NULL, (uintptr_t)t, 0);
+}
+
+static void networks_answer_is(const char *when, const char *want)
+{
+	probe_due(when, "the answer being another", strcmp(probe_answer(), want) != 0, false);
+}
+
+/* What the table-map of a family of bgp is after a command. */
+static void networks_table_map_due(const char *when, struct bgp *bgp, afi_t afi, safi_t safi,
+				   const char *name)
+{
+	const char *got = bgp->table_map[afi][safi].name;
+
+	probe_due(when, "a table-map in place", got != NULL, name != NULL);
+	if (got && name)
+		probe_due(when, "another table-map", strcmp(got, name) != 0, false);
+	probe_due(when, "a route-map behind it", bgp->table_map[afi][safi].map != NULL, false);
+}
+
+/*
+ * The table-map of IPv4 unicast of the default instance: set, replaced,
+ * removed by another name (kept: the name is not compared), removed when
+ * none is there (kept: announced all the same). Each command announces the
+ * table once, with the table-map in place at the call.
+ */
+static void networks_table_map_case(struct bgp *bgp)
+{
+	networks_watch_afi = AFI_IP;
+	networks_watch_safi = SAFI_UNICAST;
+
+	probe_call("table-map TM1");
+	probe_due("set", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, "table-map TM1"), CMD_SUCCESS);
+	networks_answer_is("set", "");
+	networks_table_map_due("set", bgp, AFI_IP, SAFI_UNICAST, "TM1");
+	networks_calls_due("set", 1);
+	networks_announce_due("set", 0, bgp, AFI_IP, SAFI_UNICAST, "TM1", 0, 0, 0);
+
+	probe_call("table-map TM2");
+	probe_due("replaced", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, "table-map TM2"), CMD_SUCCESS);
+	networks_answer_is("replaced", "");
+	networks_table_map_due("replaced", bgp, AFI_IP, SAFI_UNICAST, "TM2");
+	networks_calls_due("replaced", 1);
+	networks_announce_due("replaced", 0, bgp, AFI_IP, SAFI_UNICAST, "TM2", 0, 0, 0);
+
+	probe_call("no table-map OTHER");
+	probe_due("removed", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, "no table-map OTHER"), CMD_SUCCESS);
+	networks_answer_is("removed", "");
+	networks_table_map_due("removed", bgp, AFI_IP, SAFI_UNICAST, NULL);
+	networks_calls_due("removed", 1);
+	networks_announce_due("removed", 0, bgp, AFI_IP, SAFI_UNICAST, NULL, 0, 0, 0);
+
+	probe_due("removed again", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, "no table-map OTHER"), CMD_SUCCESS);
+	networks_answer_is("removed again", "");
+	networks_table_map_due("removed again", bgp, AFI_IP, SAFI_UNICAST, NULL);
+	networks_calls_due("removed again", 1);
+	networks_announce_due("removed again", 0, bgp, AFI_IP, SAFI_UNICAST, NULL, 0, 0, 0);
+	probe_end_case("networks", "table-map in IPv4 unicast");
+}
+
+/* The table-map in the node of the instance: IPv4 unicast. */
+static void networks_table_map_instance_case(struct bgp *bgp)
+{
+	networks_watch_afi = AFI_IP;
+	networks_watch_safi = SAFI_UNICAST;
+
+	probe_call("table-map TM1");
+	probe_due("set", "the result", probe_command(AF_PROBE_DEF, "table-map TM1"), CMD_SUCCESS);
+	networks_answer_is("set", "");
+	networks_table_map_due("set", bgp, AFI_IP, SAFI_UNICAST, "TM1");
+	networks_calls_due("set", 1);
+	networks_announce_due("set", 0, bgp, AFI_IP, SAFI_UNICAST, "TM1", 0, 0, 0);
+
+	probe_call("no table-map TM1");
+	probe_due("removed", "the result", probe_command(AF_PROBE_DEF, "no table-map TM1"),
+		  CMD_SUCCESS);
+	networks_answer_is("removed", "");
+	networks_table_map_due("removed", bgp, AFI_IP, SAFI_UNICAST, NULL);
+	networks_calls_due("removed", 1);
+	networks_announce_due("removed", 0, bgp, AFI_IP, SAFI_UNICAST, NULL, 0, 0, 0);
+	probe_end_case("networks", "table-map in the node of the instance");
+}
+
+/* The table-map of IPv6 unicast of RED: RED's, announced with RED. */
+static void networks_table_map_red_case(struct bgp *bgp, struct bgp *red)
+{
+	networks_watch_afi = AFI_IP6;
+	networks_watch_safi = SAFI_UNICAST;
+
+	probe_call("table-map TM1");
+	probe_due("set", "the result",
+		  af_probe_command(AF_PROBE_RED, AF_PROBE_6U, "table-map TM1"), CMD_SUCCESS);
+	networks_answer_is("set", "");
+	networks_table_map_due("set", red, AFI_IP6, SAFI_UNICAST, "TM1");
+	networks_table_map_due("set, the default instance", bgp, AFI_IP6, SAFI_UNICAST, NULL);
+	networks_calls_due("set", 1);
+	networks_announce_due("set", 0, red, AFI_IP6, SAFI_UNICAST, "TM1", 0, 0, 0);
+
+	probe_call("no table-map TM1");
+	probe_due("removed", "the result",
+		  af_probe_command(AF_PROBE_RED, AF_PROBE_6U, "no table-map TM1"), CMD_SUCCESS);
+	networks_answer_is("removed", "");
+	networks_table_map_due("removed", red, AFI_IP6, SAFI_UNICAST, NULL);
+	networks_calls_due("removed", 1);
+	networks_announce_due("removed", 0, red, AFI_IP6, SAFI_UNICAST, NULL, 0, 0, 0);
+	networks_watch_afi = AFI_IP;
+	networks_watch_safi = SAFI_UNICAST;
+	probe_end_case("networks", "table-map in IPv6 unicast of RED");
+}
+
+/*
+ * The families that bgp_announce_routes_distance_update() announces for a
+ * change in a family, in its order: every family of bgp_fibupd_safi() whose
+ * afi OR safi is the changed one's (kept: its test skips a family only when
+ * both differ, so other afis follow with the same safi).
+ */
+struct networks_family {
+	afi_t afi;
+	safi_t safi;
+};
+static const struct networks_family networks_walk_4u[] = {
+	{ AFI_IP, SAFI_UNICAST },     { AFI_IP, SAFI_MULTICAST }, { AFI_IP, SAFI_LABELED_UNICAST },
+	{ AFI_IP, SAFI_FLOWSPEC },    { AFI_IP6, SAFI_UNICAST },  { AFI_L2VPN, SAFI_UNICAST },
+	{ AFI_BGP_LS, SAFI_UNICAST },
+};
+static const struct networks_family networks_walk_6m[] = {
+	{ AFI_IP, SAFI_MULTICAST },	{ AFI_IP6, SAFI_UNICAST },
+	{ AFI_IP6, SAFI_MULTICAST },	{ AFI_IP6, SAFI_LABELED_UNICAST },
+	{ AFI_IP6, SAFI_FLOWSPEC },	{ AFI_L2VPN, SAFI_MULTICAST },
+	{ AFI_BGP_LS, SAFI_MULTICAST },
+};
+
+/* The walk of the last command: n calls, each with the distances given. */
+static void networks_walk_due(const char *when, struct bgp *bgp, const struct networks_family *walk,
+			      int n, uint8_t ebgp, uint8_t ibgp, uint8_t local)
+{
+	int calls = probe_calls_total();
+	int i;
+
+	networks_calls_due(when, n);
+	for (i = 0; i < n && i < calls; i++)
+		networks_announce_due(when, i, bgp, walk[i].afi, walk[i].safi, NULL, ebgp, ibgp,
+				      local);
+}
+
+static void networks_distances_due(const char *when, struct bgp *bgp, afi_t afi, safi_t safi,
+				   uint8_t ebgp, uint8_t ibgp, uint8_t local)
+{
+	probe_due(when, "the ebgp distance", bgp->distance_ebgp[afi][safi], ebgp);
+	probe_due(when, "the ibgp distance", bgp->distance_ibgp[afi][safi], ibgp);
+	probe_due(when, "the local distance", bgp->distance_local[afi][safi], local);
+}
+
+/*
+ * distance bgp in IPv4 unicast of the default instance: set (the walk,
+ * the new distances at each call), given again (nothing), changed in one
+ * value (the walk), removed with numbers that are not looked at (the walk
+ * with zeros), removed again (nothing).
+ */
+static void networks_distance_case(struct bgp *bgp)
+{
+	int n = array_size(networks_walk_4u);
+
+	networks_watch_afi = AFI_IP;
+	networks_watch_safi = SAFI_UNICAST;
+
+	probe_call("distance bgp 30 40 50");
+	probe_due("set", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, "distance bgp 30 40 50"),
+		  CMD_SUCCESS);
+	networks_answer_is("set", "");
+	networks_distances_due("set", bgp, AFI_IP, SAFI_UNICAST, 30, 40, 50);
+	networks_walk_due("set", bgp, networks_walk_4u, n, 30, 40, 50);
+
+	probe_due("given again", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, "distance bgp 30 40 50"),
+		  CMD_SUCCESS);
+	networks_answer_is("given again", "");
+	networks_distances_due("given again", bgp, AFI_IP, SAFI_UNICAST, 30, 40, 50);
+	networks_calls_due("given again", 0);
+
+	probe_call("distance bgp 30 40 51");
+	probe_due("changed", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, "distance bgp 30 40 51"),
+		  CMD_SUCCESS);
+	networks_answer_is("changed", "");
+	networks_distances_due("changed", bgp, AFI_IP, SAFI_UNICAST, 30, 40, 51);
+	networks_walk_due("changed", bgp, networks_walk_4u, n, 30, 40, 51);
+
+	probe_call("no distance bgp 1 2 3");
+	probe_due("removed", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, "no distance bgp 1 2 3"),
+		  CMD_SUCCESS);
+	networks_answer_is("removed", "");
+	networks_distances_due("removed", bgp, AFI_IP, SAFI_UNICAST, 0, 0, 0);
+	networks_walk_due("removed", bgp, networks_walk_4u, n, 0, 0, 0);
+
+	probe_call("no distance bgp");
+	probe_due("removed again", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, "no distance bgp"), CMD_SUCCESS);
+	networks_answer_is("removed again", "");
+	networks_calls_due("removed again", 0);
+	probe_end_case("networks", "distance bgp in IPv4 unicast");
+}
+
+/* distance bgp in IPv6 multicast of RED: RED's, its walk with RED. */
+static void networks_distance_red_case(struct bgp *bgp, struct bgp *red)
+{
+	int n = array_size(networks_walk_6m);
+
+	networks_watch_afi = AFI_IP6;
+	networks_watch_safi = SAFI_MULTICAST;
+
+	probe_call("distance bgp 30 40 50");
+	probe_due("set", "the result",
+		  af_probe_command(AF_PROBE_RED, AF_PROBE_6M, "distance bgp 30 40 50"),
+		  CMD_SUCCESS);
+	networks_answer_is("set", "");
+	networks_distances_due("set", red, AFI_IP6, SAFI_MULTICAST, 30, 40, 50);
+	networks_distances_due("set, the default instance", bgp, AFI_IP6, SAFI_MULTICAST, 0, 0, 0);
+	networks_walk_due("set", red, networks_walk_6m, n, 30, 40, 50);
+
+	probe_call("no distance bgp");
+	probe_due("removed", "the result",
+		  af_probe_command(AF_PROBE_RED, AF_PROBE_6M, "no distance bgp"), CMD_SUCCESS);
+	networks_answer_is("removed", "");
+	networks_distances_due("removed", red, AFI_IP6, SAFI_MULTICAST, 0, 0, 0);
+	networks_walk_due("removed", red, networks_walk_6m, n, 0, 0, 0);
+	networks_watch_afi = AFI_IP;
+	networks_watch_safi = SAFI_UNICAST;
+	probe_end_case("networks", "distance bgp in IPv6 multicast of RED");
+}
+
+/* What the dampening of a family of bgp is after a command. */
+static void networks_dampening_due(const char *when, struct bgp *bgp, afi_t afi, safi_t safi,
+				   bool on, time_t half, unsigned int reuse, unsigned int suppress,
+				   time_t max)
+{
+	const struct bgp_damp_config *bdc = &bgp->damp[afi][safi];
+
+	probe_due(when, "dampening on",
+		  CHECK_FLAG(bgp->af_flags[afi][safi], BGP_CONFIG_DAMPENING) != 0, on);
+	if (!on)
+		return;
+	probe_due(when, "the half-life", bdc->half_life, half);
+	probe_due(when, "the reuse value", bdc->reuse_limit, reuse);
+	probe_due(when, "the suppress value", bdc->suppress_value, suppress);
+	probe_due(when, "the maximum", bdc->max_suppress_time, max);
+}
+
+/*
+ * bgp dampening in IPv4 unicast of the default instance: the defaults, the
+ * same again (called, nothing cancelled), the half-life (the old values'
+ * timer cancelled inside bgp_damp_enable()), a suppress value below reuse
+ * (its text, success, nothing called or changed: kept), equal values, the
+ * removal with numbers (not looked at), the removal again (called, nothing
+ * cancelled).
+ */
+static void networks_dampening_case(struct bgp *bgp)
+{
+	struct event **timer = &bgp->damp[AFI_IP][SAFI_UNICAST].t_reuse;
+
+	probe_call("bgp dampening");
+	probe_due("defaults", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, "bgp dampening"), CMD_SUCCESS);
+	networks_answer_is("defaults", "");
+	networks_dampening_due("defaults", bgp, AFI_IP, SAFI_UNICAST, true, 900, 750, 2000, 3600);
+	networks_calls_due("defaults", 1);
+	networks_damp_due("defaults", 0, "bgp_damp_enable", bgp, AFI_IP, SAFI_UNICAST, 900, 750,
+			  2000, 3600);
+
+	probe_due("again", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, "bgp dampening"), CMD_SUCCESS);
+	networks_answer_is("again", "");
+	networks_dampening_due("again", bgp, AFI_IP, SAFI_UNICAST, true, 900, 750, 2000, 3600);
+	networks_calls_due("again", 1);
+	networks_damp_due("again", 0, "bgp_damp_enable", bgp, AFI_IP, SAFI_UNICAST, 900, 750, 2000,
+			  3600);
+
+	probe_call("bgp dampening 10");
+	probe_due("half-life", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, "bgp dampening 10"), CMD_SUCCESS);
+	networks_answer_is("half-life", "");
+	networks_dampening_due("half-life", bgp, AFI_IP, SAFI_UNICAST, true, 600, 750, 2000, 2400);
+	networks_calls_due("half-life", 3);
+	networks_damp_due("half-life", 0, "bgp_damp_enable", bgp, AFI_IP, SAFI_UNICAST, 600, 750,
+			  2000, 2400);
+	/* bgp_damp_disable() inside bgp_damp_enable(), then bgp_damp_info_clean() */
+	networks_cancel_due("half-life", 1, timer);
+	networks_cancel_due("half-life", 2, timer);
+
+	probe_call("bgp dampening 10 1000 500 20");
+	probe_due("suppress below reuse", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, "bgp dampening 10 1000 500 20"),
+		  CMD_SUCCESS);
+	networks_answer_is("suppress below reuse", NETWORKS_SUPPRESS);
+	networks_dampening_due("suppress below reuse", bgp, AFI_IP, SAFI_UNICAST, true, 600, 750,
+			       2000, 2400);
+	networks_calls_due("suppress below reuse", 0);
+
+	probe_call("bgp dampening 10 500 500 20");
+	probe_due("equal values", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, "bgp dampening 10 500 500 20"),
+		  CMD_SUCCESS);
+	networks_answer_is("equal values", "");
+	networks_dampening_due("equal values", bgp, AFI_IP, SAFI_UNICAST, true, 600, 500, 500,
+			       1200);
+	networks_calls_due("equal values", 3);
+	networks_damp_due("equal values", 0, "bgp_damp_enable", bgp, AFI_IP, SAFI_UNICAST, 600,
+			  500, 500, 1200);
+	/* bgp_damp_disable() inside bgp_damp_enable(), then bgp_damp_info_clean() */
+	networks_cancel_due("equal values", 1, timer);
+	networks_cancel_due("equal values", 2, timer);
+
+	probe_call("no bgp dampening 1 2 3 4");
+	probe_due("removed", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, "no bgp dampening 1 2 3 4"),
+		  CMD_SUCCESS);
+	networks_answer_is("removed", "");
+	networks_dampening_due("removed", bgp, AFI_IP, SAFI_UNICAST, false, 0, 0, 0, 0);
+	networks_calls_due("removed", 3);
+	networks_damp_due("removed", 0, "bgp_damp_disable", bgp, AFI_IP, SAFI_UNICAST, 0, 0, 0, 0);
+	/* bgp_damp_disable() (bgp_damp.c:540), then bgp_damp_info_clean() (:519) */
+	networks_cancel_due("removed", 1, timer);
+	networks_cancel_due("removed", 2, timer);
+
+	probe_call("no bgp dampening");
+	probe_due("removed again", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, "no bgp dampening"), CMD_SUCCESS);
+	networks_answer_is("removed again", "");
+	networks_dampening_due("removed again", bgp, AFI_IP, SAFI_UNICAST, false, 0, 0, 0, 0);
+	networks_calls_due("removed again", 1);
+	networks_damp_due("removed again", 0, "bgp_damp_disable", bgp, AFI_IP, SAFI_UNICAST, 0, 0,
+			  0, 0);
+	probe_end_case("networks", "bgp dampening in IPv4 unicast");
+}
+
+/* bgp dampening in the node of RED: RED's IPv4 unicast. */
+static void networks_dampening_red_case(struct bgp *bgp, struct bgp *red)
+{
+	probe_call("bgp dampening 5");
+	probe_due("set", "the result", probe_command(AF_PROBE_RED, "bgp dampening 5"), CMD_SUCCESS);
+	networks_answer_is("set", "");
+	networks_dampening_due("set", red, AFI_IP, SAFI_UNICAST, true, 300, 750, 2000, 1200);
+	networks_dampening_due("set, the default instance", bgp, AFI_IP, SAFI_UNICAST, false, 0, 0,
+			       0, 0);
+	networks_calls_due("set", 1);
+	networks_damp_due("set", 0, "bgp_damp_enable", red, AFI_IP, SAFI_UNICAST, 300, 750, 2000,
+			  1200);
+
+	probe_call("no bgp dampening");
+	probe_due("removed", "the result", probe_command(AF_PROBE_RED, "no bgp dampening"),
+		  CMD_SUCCESS);
+	networks_answer_is("removed", "");
+	networks_dampening_due("removed", red, AFI_IP, SAFI_UNICAST, false, 0, 0, 0, 0);
+	networks_calls_due("removed", 3);
+	networks_damp_due("removed", 0, "bgp_damp_disable", red, AFI_IP, SAFI_UNICAST, 0, 0, 0, 0);
+	/* bgp_damp_disable() (bgp_damp.c:540), then bgp_damp_info_clean() (:519) */
+	networks_cancel_due("removed", 1, &red->damp[AFI_IP][SAFI_UNICAST].t_reuse);
+	networks_cancel_due("removed", 2, &red->damp[AFI_IP][SAFI_UNICAST].t_reuse);
+	probe_end_case("networks", "bgp dampening in the node of RED");
+}
+
 void af_cli_cases_networks(struct bgp *bgp, struct bgp *red)
 {
 	networks_network_new_case(bgp);
@@ -274,4 +823,11 @@ void af_cli_cases_networks(struct bgp *bgp, struct bgp *red)
 	networks_network_removal_case(bgp);
 	networks_network_red_case(bgp, red);
 	networks_aggregate_case(bgp);
+	networks_table_map_case(bgp);
+	networks_table_map_instance_case(bgp);
+	networks_table_map_red_case(bgp, red);
+	networks_distance_case(bgp);
+	networks_distance_red_case(bgp, red);
+	networks_dampening_case(bgp);
+	networks_dampening_red_case(bgp, red);
 }

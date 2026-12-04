@@ -5,11 +5,11 @@
 #
 
 """
-What the network and aggregate-address commands of the address-family
-nodes answer and change (lane fr, part fr1), command by command: the exact
-bytes and the result code of every answer, taken from bgpd's vty socket,
-and the complete change of bgpd's running configuration
-(lib/vty_recorder.py).
+What the network, aggregate-address, table-map, distance and dampening
+commands of the address-family nodes answer and change, command by
+command: the exact bytes and the result code of every answer, taken from
+bgpd's vty socket, and the complete change of bgpd's running
+configuration (lib/vty_recorder.py).
 
 The tables are built like the ones of test_bgp_core_api_af.py, on
 af_tables.py: each is a list of steps (context, command), what is due is
@@ -30,11 +30,33 @@ default instance and, where VRF RED has the node, from RED:
   and of l2vpn evpn (both instances), which call the same helper
   (bgp_static_set()).
 
+The same way for table-map, distance and dampening:
+- table-map: the node of the instance, IPv4 unicast and multicast, IPv6
+  unicast (not IPv6 multicast and not labeled-unicast: the commands are
+  not installed there);
+- distance bgp and no distance bgp: the node of the instance, IPv4 and IPv6
+  unicast and multicast;
+- the distance of an IP source prefix: the IPv4 forms in the node of the
+  instance and IPv4 unicast and multicast, the IPv6 forms in IPv6 unicast
+  and multicast, and one table across the two instances;
+- bgp dampening and no bgp dampening: the node of the instance, IPv4 and
+  IPv6 unicast and multicast, and IPv4 and IPv6 labeled-unicast in the
+  default instance.
+
+The distances of an IP source prefix are one table per address family of
+the process, not of an instance (bgp_distance_table in bgpd/bgp_route.c):
+a row in RED changes what the default instance prints. Each table of them
+removes, in its own last rows, every entry it made. The deletion of any
+instance empties these tables too (bgp_delete() calls
+bgp_address_family_distance_delete(), bgpd/bgpd.c), so the way back to the
+baseline removes what a failed table leaves.
+
 A table sees no call out of a command (no route announced or withdrawn,
-no aggregate made): the probe of the calls
-(tests/bgpd/test_bgp_af_cli_networks.c) looks at the routing table for those.
-Whether a route-map named in a command exists does not change what the
-command answers: none of the route-maps named here exists.
+no aggregate made, no table handed to zebra, no dampening timer): the
+probe of the calls (tests/bgpd/test_bgp_af_cli_networks.c) looks at the routing
+table and at the stand-ins for those. Whether a route-map or an
+access-list named in a command exists does not change what the command
+answers: none of the route-maps and access-lists named here exists.
 """
 
 import os
@@ -275,6 +297,103 @@ NETWORK_EVPN = [
     "no " + EVPN_OTHER % ("2001:db8:40::/48", "1:1", "2001:db8::1"),
 ]
 
+# table-map. No refusal: every row answers CMD_SUCCESS without a text.
+# Kept and pinned: the route-map is taken without a warning when it is not
+# there, the removal does not compare the name it is given (OTHER removes
+# TM2) and succeeds when none is in place.
+TABLE_MAP = [
+    "table-map TM1",
+    "table-map TM1",
+    "table-map TM2",
+    "no table-map OTHER",
+    "no table-map TM2",
+    "table-map TM3",
+    "no table-map TM3",
+]
+
+# distance bgp. No refusal: every row answers CMD_SUCCESS without a text.
+# Kept and pinned: the three defaults (20 200 200) are stored and not
+# printed, the removal does not look at the numbers it is given.
+DISTANCE = [
+    "distance bgp 30 40 50",
+    "distance bgp 30 40 50",
+    "distance bgp 20 200 200",
+    "distance bgp 20 200 201",
+    "no distance bgp 1 2 3",
+    "no distance bgp",
+    "distance bgp 30 40 50",
+    "no distance bgp",
+]
+
+# The distance of an IP source prefix. Refusals that answer CMD_SUCCESS
+# (kept: the eight handlers do not pass on the code of their helper):
+# "Distance does not match configured" (no distance 70), "Can't find
+# specified prefix" (the second removal of the /8), both without "% ".
+# Kept and pinned: the prefix is masked (10.9.9.9/8 replaces the entry of
+# 10.0.0.0/8 and takes its access-list away), the removal finds its entry
+# by the typed prefix masked and the distance, and does not compare the
+# access-list. The last row, a mask beyond the length of the address, is
+# what the parser of the command line answers: whether the helper's
+# "Malformed prefix" can be reached was not established.
+DISTANCE_SOURCE_V4 = [
+    "distance 50 10.0.0.0/8",
+    "distance 50 10.0.0.0/8",
+    "distance 60 10.0.0.0/8 AL1",
+    "distance 60 10.9.9.9/8",
+    "no distance 70 10.0.0.0/8",
+    "no distance 60 10.1.1.1/8 AL2",
+    "no distance 60 10.0.0.0/8",
+    "distance 80 192.0.2.0/24 AL1",
+    "distance 90 192.0.2.0/25",
+    "no distance 80 192.0.2.0/24 AL1",
+    "no distance 90 192.0.2.0/25",
+    "distance 50 10.0.0.0/33",
+]
+
+# The same for IPv6, with the typed prefix in capitals.
+DISTANCE_SOURCE_V6 = [
+    "distance 50 2001:db8::/32",
+    "distance 50 2001:db8::/32",
+    "distance 60 2001:db8::/32 AL1",
+    "distance 60 2001:DB8:9::1/32",
+    "no distance 70 2001:db8::/32",
+    "no distance 60 2001:db8:1::1/32 AL2",
+    "no distance 60 2001:db8::/32",
+    "distance 80 2001:db8:1::/48 AL1",
+    "no distance 80 2001:db8:1::/48",
+    "distance 50 2001:db8::/129",
+]
+
+# One table of the process across the two instances and the node of the
+# instance: RED's IPv4 unicast replaces the entry that the default
+# instance's node made, so the default instance's removal with its own
+# distance is refused ("Distance does not match configured", CMD_SUCCESS),
+# and IPv4 multicast has a table of its own.
+DISTANCE_SOURCE_SHARED = [
+    (DEF, "distance 50 10.0.0.0/8"),
+    (RED + [FAMILIES["ipv4_unicast"]], "distance 60 10.0.0.0/8"),
+    (DEF + [FAMILIES["ipv4_unicast"]], "no distance 50 10.0.0.0/8"),
+    (RED + [FAMILIES["ipv4_multicast"]], "distance 70 10.0.0.0/8"),
+    (DEF + [FAMILIES["ipv4_unicast"]], "no distance 60 10.0.0.0/8"),
+    (DEF + [FAMILIES["ipv4_multicast"]], "no distance 70 10.0.0.0/8"),
+]
+
+# bgp dampening. Refusal that answers CMD_SUCCESS (kept): "Suppress value
+# cannot be less than reuse value " with a space before the newline and no
+# "% ", nothing changed. Kept and pinned: equal values are accepted, the
+# defaults spelled out print as "bgp dampening", the removal does not look
+# at the numbers it is given and succeeds when dampening is off.
+DAMPENING = [
+    "bgp dampening",
+    "bgp dampening",
+    "bgp dampening 10",
+    "bgp dampening 10 1000 500 20",
+    "bgp dampening 10 500 500 20",
+    "bgp dampening 15 750 2000 60",
+    "no bgp dampening 1 2 3 4",
+    "no bgp dampening",
+]
+
 TABLES = {}
 for _name, _instance in (("", DEF), ("red_", RED)):
     TABLES["network_%sbgp" % _name] = steps(_instance, NETWORK_V4)
@@ -303,6 +422,37 @@ for _name, _instance in (("", DEF), ("red_", RED)):
         node(_instance, "l2vpn_evpn"), NETWORK_EVPN
     )
 
+    for _family in (None, "ipv4_unicast", "ipv4_multicast", "ipv6_unicast"):
+        _node = _family or "bgp"
+        TABLES["table_map_%s%s" % (_name, _node)] = steps(
+            node(_instance, _family), TABLE_MAP
+        )
+    for _family in (None, "ipv4_unicast", "ipv4_multicast"):
+        _node = _family or "bgp"
+        TABLES["distance_source_%s%s" % (_name, _node)] = steps(
+            node(_instance, _family), DISTANCE_SOURCE_V4
+        )
+    for _family in ("ipv6_unicast", "ipv6_multicast"):
+        TABLES["distance_source_%s%s" % (_name, _family)] = steps(
+            node(_instance, _family), DISTANCE_SOURCE_V6
+        )
+    for _family in (
+        None,
+        "ipv4_unicast",
+        "ipv4_multicast",
+        "ipv6_unicast",
+        "ipv6_multicast",
+    ):
+        _node = _family or "bgp"
+        TABLES["distance_%s%s" % (_name, _node)] = steps(
+            node(_instance, _family), DISTANCE
+        )
+        TABLES["dampening_%s%s" % (_name, _node)] = steps(
+            node(_instance, _family), DAMPENING
+        )
+
+TABLES["distance_source_shared"] = DISTANCE_SOURCE_SHARED
+
 # The labeled-unicast nodes and vpn, which VRF RED does not have.
 TABLES["network_ipv4_labeled_unicast"] = steps(
     node(DEF, "ipv4_labeled_unicast"), NETWORK_V4
@@ -315,6 +465,12 @@ TABLES["network_ipv6_labeled_unicast"] = steps(
 )
 TABLES["aggregate_ipv6_labeled_unicast"] = steps(
     node(DEF, "ipv6_labeled_unicast"), AGGREGATE_V6
+)
+TABLES["dampening_ipv4_labeled_unicast"] = steps(
+    node(DEF, "ipv4_labeled_unicast"), DAMPENING
+)
+TABLES["dampening_ipv6_labeled_unicast"] = steps(
+    node(DEF, "ipv6_labeled_unicast"), DAMPENING
 )
 TABLES["network_ipv4_vpn"] = steps(node(DEF, "ipv4_vpn"), network_vpn(False))
 TABLES["network_ipv6_vpn"] = steps(node(DEF, "ipv6_vpn"), network_vpn(True))
