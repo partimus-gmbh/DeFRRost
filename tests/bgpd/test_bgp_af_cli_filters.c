@@ -36,6 +36,34 @@
  * setters hand the direction to the same functions of bgpd.c and the reader
  * sees that. The timer that bgp_conditional_adv_enable() adds is added by
  * event_add_timer() and is not seen.
+ *
+ * Weight, allowas-in and soo on an Established session in IPv4
+ * unicast of the default instance (their only calls out are for such a
+ * session), and default-originate on PG with an Idle member. What a case
+ * compares:
+ * - the result code and the answer;
+ * - the calls of every stand-in by their total, and each in its order:
+ *   for weight and allowas-in the route refreshes (bgp_route_refresh_send(),
+ *   the typed record: the connection of the neighbor, the family, and 0, 0,
+ *   0 and BGP_ROUTE_REFRESH_NORMAL), for soo the notifications of a change
+ *   of the configuration (bgp_notify_send(), its connection, CEASE and
+ *   CONFIG_CHANGE);
+ * - the flag of the command and the value it writes (weight, the number of
+ *   allowas-in, whether a SoO is held), and for default-originate the name
+ *   of the route-map of the group's conf and of each member.
+ * Inputs: 192.0.2.2 and the member 192.0.2.3 of PG, set to Established by
+ * the case, with the capability of a route refresh received
+ * (PEER_CAP_REFRESH_RCV) for weight and allowas-in, without one for soo;
+ * no soft-reconfiguration inbound, no ORF capability, no doppelganger. For
+ * weight and allowas-in a refresh is due twice: once from
+ * peer_change_action() for the flag (a reset inbound, inside
+ * peer_af_flag_modify()) and once from peer_on_policy_change() through
+ * bgp_soft_reconfig_in() (bgp_route.c, no stand-in, it runs and answers
+ * false without soft-reconfiguration) and peer_clear_soft() (inside
+ * bgpd.c, runs; it writes peer->rtt, which the case puts back). Not probed
+ * with a session: default-originate (bgp_default_originate_config() has no
+ * stand-in and would run), and a session that has not negotiated the
+ * family.
  */
 
 #include <zebra.h>
@@ -479,10 +507,287 @@ static void filters_advertise_cases(struct bgp *bgp)
 	probe_end_case("filters", "advertise-map removed on PG");
 }
 
+/* Weight, allowas-in and soo. */
+
+#define FILTERS_MALFORMED_SOO "% Malformed SoO extended community\n"
+
+/*
+ * A line given in IPv4 unicast of the default instance, in its node (soo
+ * has no alias in the node of the instance), while every session is Idle:
+ * for what a case needs before and behind its command. Its calls are
+ * counted and dropped with the next command.
+ */
+static void filters_setup_4u(const char *when, const char *line)
+{
+	probe_due(when, line, af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, line), CMD_SUCCESS);
+}
+
+/* What a case of weight, allowas-in or soo sets by hand on a peer and puts back. */
+struct filters_session {
+	struct peer *peer;
+	enum bgp_fsm_status status;
+	uint64_t cap;
+	int rtt;
+	uint8_t last_reset;
+};
+
+/* peer Established, with the capability of a route refresh when refresh. */
+static struct filters_session filters_session_up(struct peer *peer, bool refresh)
+{
+	struct filters_session kept = {
+		.peer = peer,
+		.status = peer->connection->status,
+		.cap = peer->cap,
+		.rtt = peer->rtt,
+		.last_reset = peer->last_reset,
+	};
+
+	probe_due("before it", "the state of the session", kept.status, Idle);
+	probe_due("before it", "the family missing",
+		  peer_af_find(peer, AFI_IP, SAFI_UNICAST) == NULL, false);
+	peer->connection->status = Established;
+	if (refresh)
+		SET_FLAG(peer->cap, PEER_CAP_REFRESH_RCV);
+	else
+		UNSET_FLAG(peer->cap, PEER_CAP_REFRESH_RCV);
+	return kept;
+}
+
+/* The session as it was, before any line behind the case is given. */
+static void filters_session_down(const struct filters_session *kept)
+{
+	probe_due("after it", "the reset cause", kept->peer->last_reset, kept->last_reset);
+	kept->peer->connection->status = kept->status;
+	kept->peer->cap = kept->cap;
+	kept->peer->rtt = kept->rtt;
+	kept->peer->last_reset = kept->last_reset;
+}
+
+/* The calls of the last command are n route refreshes to peer in IPv4 unicast. */
+static void filters_refreshes_due(struct peer *peer, int n)
+{
+	const struct af_probe_route_refresh *refresh;
+	int i;
+
+	probe_due("after it", "the number of route refreshes", af_probe_route_refreshes(), n);
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), n);
+	for (i = 0; i < n && i < PROBE_CALLS_KEPT; i++) {
+		refresh = af_probe_route_refresh(i);
+		probe_due("the refresh", "its record missing", refresh == NULL, false);
+		if (!refresh)
+			return;
+		probe_due("the refresh", "another connection",
+			  refresh->connection != peer->connection, false);
+		probe_due("the refresh", "another afi", refresh->afi, AFI_IP);
+		probe_due("the refresh", "another safi", refresh->safi, SAFI_UNICAST);
+		probe_due("the refresh", "another orf type", refresh->orf_type, 0);
+		probe_due("the refresh", "another time to refresh", refresh->when_to_refresh, 0);
+		probe_due("the refresh", "another remove", refresh->remove, 0);
+		probe_due("the refresh", "another subtype", refresh->subtype,
+			  BGP_ROUTE_REFRESH_NORMAL);
+	}
+}
+
+/* The calls of the last command are n notifications of a change to peer. */
+static void filters_notifies_due(struct peer *peer, int n)
+{
+	const struct probe_logged *record;
+	int i;
+
+	probe_due("after it", "the number of notifications", af_probe_notify_sends(), n);
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), n);
+	for (i = 0; i < n && i < PROBE_CALLS_KEPT; i++) {
+		record = probe_logged(i);
+		probe_due("the notification", "its record missing", record == NULL, false);
+		if (!record)
+			return;
+		probe_due("the notification", "another function",
+			  strcmp(record->callee, "bgp_notify_send") != 0, false);
+		if (strcmp(record->callee, "bgp_notify_send") != 0)
+			return;
+		probe_due("the notification", "another instance", record->bgp != peer->bgp, false);
+		probe_due("the notification", "another connection",
+			  record->arg[0] != (uintptr_t)peer->connection, false);
+		probe_due("the notification", "another code", record->arg[1], BGP_NOTIFY_CEASE);
+		probe_due("the notification", "another subcode", record->arg[2],
+			  BGP_NOTIFY_CEASE_CONFIG_CHANGE);
+	}
+}
+
+/*
+ * line on peer in IPv4 unicast, its session Established (with the
+ * capability of a route refresh when refresh): before is given first while
+ * Idle (NULL: nothing), behind is given behind the case while Idle again.
+ * Due: success, no answer, refreshes route refreshes and notifies
+ * notifications, the flag set or not (flag_set), the field read by value()
+ * equal to want.
+ */
+static void filters_session_case(const char *start, struct peer *peer, bool refresh,
+				 const char *before, const char *line, const char *behind,
+				 int refreshes, int notifies, uint64_t flag, bool flag_set,
+				 uint64_t (*value)(struct peer *), uint64_t want)
+{
+	struct filters_session kept;
+
+	probe_call(line);
+	if (before)
+		filters_setup_4u("before it", before);
+	kept = filters_session_up(peer, refresh);
+	probe_due("after it", "the result", af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, line),
+		  CMD_SUCCESS);
+	probe_due("after it", "the answer", strcmp(probe_answer(), "") != 0, false);
+	if (notifies)
+		filters_notifies_due(peer, notifies);
+	else
+		filters_refreshes_due(peer, refreshes);
+	probe_due("after it", "the flag", CHECK_FLAG(peer->af_flags[AFI_IP][SAFI_UNICAST], flag),
+		  flag_set ? flag : 0);
+	probe_due("after it", "the value", value(peer), want);
+	filters_session_down(&kept);
+	if (behind)
+		filters_setup_4u("behind it", behind);
+	probe_end_case("filters", start);
+}
+
+static uint64_t filters_weight_of(struct peer *peer)
+{
+	return peer->weight[AFI_IP][SAFI_UNICAST];
+}
+
+static uint64_t filters_allowas_in_of(struct peer *peer)
+{
+	return (uint64_t)peer->allowas_in[AFI_IP][SAFI_UNICAST];
+}
+
+static uint64_t filters_soo_held(struct peer *peer)
+{
+	return peer->soo[AFI_IP][SAFI_UNICAST] != NULL;
+}
+
+/*
+ * weight and allowas-in: a set and a removal each refresh twice (the flag,
+ * then the policy); the same weight again calls nothing (kept).
+ */
+static void filters_weight_allowas_in_cases(void)
+{
+	struct peer *ebgp = af_probe_neighbor(AF_PROBE_EBGP);
+
+	filters_session_case("weight on a session", ebgp, true, NULL, "neighbor 192.0.2.2 weight 5",
+			"no neighbor 192.0.2.2 weight", 2, 0, PEER_FLAG_WEIGHT, true, filters_weight_of,
+			5);
+	filters_session_case("weight again on a session", ebgp, true, "neighbor 192.0.2.2 weight 5",
+			"neighbor 192.0.2.2 weight 5", "no neighbor 192.0.2.2 weight", 0, 0,
+			PEER_FLAG_WEIGHT, true, filters_weight_of, 5);
+	filters_session_case("weight removed on a session", ebgp, true, "neighbor 192.0.2.2 weight 5",
+			"no neighbor 192.0.2.2 weight 7", NULL, 2, 0, PEER_FLAG_WEIGHT, false,
+			filters_weight_of, 0);
+	filters_session_case("weight removed without one on a session", ebgp, true, NULL,
+			     "no neighbor 192.0.2.2 weight", NULL, 0, 0, PEER_FLAG_WEIGHT, false,
+			     filters_weight_of, 0);
+	filters_session_case("allowas-in on a session", ebgp, true, NULL,
+			"neighbor 192.0.2.2 allowas-in", "no neighbor 192.0.2.2 allowas-in", 2, 0,
+			PEER_FLAG_ALLOWAS_IN, true, filters_allowas_in_of, 3);
+	filters_session_case("allowas-in removed on a session", ebgp, true,
+			"neighbor 192.0.2.2 allowas-in 4", "no neighbor 192.0.2.2 allowas-in 9",
+			NULL, 2, 0, PEER_FLAG_ALLOWAS_IN, false, filters_allowas_in_of, 0);
+}
+
+/*
+ * soo: a new value resets once, the same value again not at all, another
+ * value twice (kept), the removal once; a malformed value prints its text
+ * and changes nothing.
+ */
+static void filters_soo_cases(void)
+{
+	struct peer *ebgp = af_probe_neighbor(AF_PROBE_EBGP);
+	struct peer *member = af_probe_neighbor(AF_PROBE_MEMBER);
+	struct filters_session kept;
+
+	filters_session_case("soo on a session", ebgp, false, NULL,
+			     "neighbor 192.0.2.2 soo 65000:1", "no neighbor 192.0.2.2 soo", 0, 1,
+			     PEER_FLAG_SOO, true, filters_soo_held, true);
+	filters_session_case("soo again on a session", ebgp, false,
+			     "neighbor 192.0.2.2 soo 65000:1", "neighbor 192.0.2.2 soo 65000:1",
+			     "no neighbor 192.0.2.2 soo", 0, 0, PEER_FLAG_SOO, true,
+			     filters_soo_held, true);
+	filters_session_case("soo of another value on a session", ebgp, false,
+			     "neighbor 192.0.2.2 soo 65000:1", "neighbor 192.0.2.2 soo 65000:2",
+			     "no neighbor 192.0.2.2 soo", 0, 2, PEER_FLAG_SOO, true,
+			     filters_soo_held, true);
+	filters_session_case("soo removed on a session", ebgp, false,
+			     "neighbor 192.0.2.2 soo 65000:1", "no neighbor 192.0.2.2 soo 65000:9",
+			     NULL, 0, 1, PEER_FLAG_SOO, false, filters_soo_held, false);
+	filters_session_case("soo on PG with its member on a session", member, false, NULL,
+			     "neighbor PG soo 65000:1", "no neighbor PG soo", 0, 1, PEER_FLAG_SOO,
+			     true, filters_soo_held, true);
+
+	probe_call("neighbor 192.0.2.2 soo NOT-A-SOO");
+	kept = filters_session_up(ebgp, false);
+	probe_due("after it", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, "neighbor 192.0.2.2 soo NOT-A-SOO"),
+		  CMD_WARNING);
+	probe_due("after it", "the answer", strcmp(probe_answer(), FILTERS_MALFORMED_SOO) != 0,
+		  false);
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 0);
+	probe_due("after it", "the flag",
+		  CHECK_FLAG(ebgp->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_SOO), 0);
+	probe_due("after it", "the value", filters_soo_held(ebgp), false);
+	filters_session_down(&kept);
+	probe_end_case("filters", "soo malformed on a session");
+}
+
+/*
+ * Kept: default-originate without a route-map on PG removes the group's
+ * route-map but not the one its members took from it.
+ */
+static void filters_default_originate_case(void)
+{
+	struct peer *group[FILTERS_PEERS];
+	int n_group = filters_group_peers(group);
+	struct bgp *bgp = group[0]->bgp;
+	uint16_t timer = bgp->rmap_def_originate_eval_timer;
+	int i;
+
+	probe_call("neighbor PG default-originate");
+	/* kept: a route-map writes the instance's timer when it is 0 */
+	probe_due("before it", "the timer of the instance", timer, 0);
+	filters_setup("before it", "neighbor PG default-originate route-map R1");
+	probe_due("before it", "the timer of the instance", bgp->rmap_def_originate_eval_timer,
+		  RMAP_DEFAULT_ORIGINATE_EVAL_TIMER);
+	for (i = 0; i < n_group; i++)
+		filters_name_due("before it", "the route-map of a peer",
+				 group[i]->default_rmap[AFI_IP][SAFI_UNICAST].name, "R1");
+	probe_due("after it", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, "neighbor PG default-originate"),
+		  CMD_SUCCESS);
+	probe_due("after it", "the answer", strcmp(probe_answer(), "") != 0, false);
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 0);
+	filters_name_due("after it", "the route-map of the group",
+			 group[0]->default_rmap[AFI_IP][SAFI_UNICAST].name, NULL);
+	for (i = 0; i < n_group; i++) {
+		probe_due("after it", "the flag of a peer",
+			  CHECK_FLAG(group[i]->af_flags[AFI_IP][SAFI_UNICAST],
+				     PEER_FLAG_DEFAULT_ORIGINATE),
+			  PEER_FLAG_DEFAULT_ORIGINATE);
+		if (i > 0)
+			filters_name_due("after it", "the route-map of a member",
+					 group[i]->default_rmap[AFI_IP][SAFI_UNICAST].name, "R1");
+	}
+	filters_setup("behind it", "no neighbor PG default-originate");
+	for (i = 0; i < n_group; i++)
+		filters_name_due("behind it", "the route-map of a peer",
+				 group[i]->default_rmap[AFI_IP][SAFI_UNICAST].name, NULL);
+	bgp->rmap_def_originate_eval_timer = timer;
+	probe_end_case("filters", "default-originate on PG keeps its members' route-map");
+}
+
 void af_cli_cases_filters(struct bgp *bgp, struct bgp *red)
 {
 	filters_filter_cases();
 	filters_conflict_cases();
 	filters_route_map_again_case();
 	filters_advertise_cases(bgp);
+	filters_weight_allowas_in_cases();
+	filters_soo_cases();
+	filters_default_originate_case();
 }
