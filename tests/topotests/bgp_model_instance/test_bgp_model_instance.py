@@ -155,6 +155,27 @@ ONOFF = [
     ),
     ("graceful-restart/notification", False, "no bgp graceful-restart notification"),
     ("reject-as-sets", False, "no bgp reject-as-sets"),
+    ("best-path/prefer-mpls-over-srv6", True, "bgp bestpath prefer-mpls-over-srv6"),
+    ("best-path/med/compare-confederation-paths", True, "bgp bestpath med confed"),
+    ("best-path/med/missing-as-worst", True, "bgp bestpath med missing-as-worst"),
+    ("neighbor-defaults/enforce-first-as", False, "no bgp enforce-first-as"),
+    ("neighbor-defaults/capability/dynamic", True, "bgp default dynamic-capability"),
+    (
+        "neighbor-defaults/capability/software-version",
+        True,
+        "bgp default software-version-capability",
+    ),
+    (
+        "neighbor-defaults/capability/software-version-latest-encoding",
+        True,
+        "bgp default software-version-capability latest-encoding",
+    ),
+    (
+        "neighbor-defaults/capability/link-local-next-hop",
+        True,
+        "bgp default link-local-capability",
+    ),
+    ("router-advertisement-on-interface-neighbors", False, "no bgp ipv6-auto-ra"),
     # these also refresh the sessions of the instance
     (
         "route-reflection/client-to-client",
@@ -254,6 +275,83 @@ def test_a_number_setting_reaches_the_instance(tgen, path, value, line):
     # not written: the default, which bgpd does not show
     edit_ok(r1, "delete", "%s/%s" % (BGP, path))
     assert shown() == [], state_lines(r1)
+
+
+# The settings of the instance that take one of a few named values: the leaf,
+# and its values in the order they are committed, each with the classic line
+# bgpd shows for it.
+CHOICES = [
+    ("neighbor-defaults/admin-state", [("disable", "bgp default shutdown")]),
+    (
+        "default-originate/set-only-route-map",
+        [("unconditional", "bgp default-originate set-only-unconditional")],
+    ),
+    (
+        "labeled-unicast-explicit-null",
+        [
+            ("ipv4", "bgp labeled-unicast ipv4-explicit-null"),
+            ("both", "bgp labeled-unicast explicit-null"),
+            ("ipv6", "bgp labeled-unicast ipv6-explicit-null"),
+        ],
+    ),
+    (
+        "best-path/link-bandwidth",
+        [
+            ("ignore", "bgp bestpath bandwidth ignore"),
+            ("skip-missing", "bgp bestpath bandwidth skip-missing"),
+            (
+                "default-weight-for-missing",
+                "bgp bestpath bandwidth default-weight-for-missing",
+            ),
+        ],
+    ),
+]
+
+
+@pytest.mark.parametrize("path,steps", CHOICES)
+def test_a_named_value_reaches_the_instance(tgen, path, steps):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    lines = [line for _, line in steps]
+
+    def shown():
+        return [text for text in state_lines(r1) if text in lines]
+
+    assert shown() == [], state_lines(r1)
+    for value, line in steps:
+        edit_ok(r1, "merge", BGP, {MODULE: nested(path, value)})
+        assert shown() == [line], state_lines(r1)
+    # not written: the default, which bgpd does not show
+    edit_ok(r1, "delete", "%s/%s" % (BGP, path))
+    assert shown() == [], state_lines(r1)
+
+
+def test_the_multipath_of_different_neighbor_as(tgen):
+    "The AS_SET leaf says nothing without the leaf that allows the multipath."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    relax = "best-path/multipath/allow-different-neighbor-as"
+    as_set = "best-path/multipath/generate-as-set"
+    plain = "bgp bestpath as-path multipath-relax"
+
+    def shown():
+        return [text for text in state_lines(r1) if text.startswith(plain)]
+
+    assert shown() == []
+    edit_ok(r1, "merge", BGP, {MODULE: nested(as_set, True)})
+    assert shown() == []
+    edit_ok(r1, "merge", BGP, {MODULE: nested(relax, True)})
+    assert shown() == [plain + " as-set"]
+    edit_ok(r1, "delete", "%s/%s" % (BGP, as_set))
+    assert shown() == [plain]
+    edit_ok(r1, "merge", BGP, {MODULE: nested(as_set, True)})
+    assert shown() == [plain + " as-set"]
+    edit_ok(r1, "delete", "%s/%s" % (BGP, relax))
+    assert shown() == []
+    edit_ok(r1, "delete", "%s/%s" % (BGP, as_set))
+    assert shown() == []
 
 
 def test_the_classic_mode_is_as_before(tgen):

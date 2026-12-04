@@ -158,6 +158,46 @@ static bool has_reject_as_sets(const struct bgp *bgp)
 	return bgp->reject_as_sets;
 }
 
+static enum bgp_cfg_result set_software_version(struct bgp *bgp)
+{
+	return bgp_instance_software_version_capability_set(bgp, false);
+}
+
+static enum bgp_cfg_result unset_software_version(struct bgp *bgp)
+{
+	return bgp_instance_software_version_capability_unset(bgp, false);
+}
+
+static enum bgp_cfg_result set_software_version_latest(struct bgp *bgp)
+{
+	return bgp_instance_software_version_capability_set(bgp, true);
+}
+
+static enum bgp_cfg_result unset_software_version_latest(struct bgp *bgp)
+{
+	return bgp_instance_software_version_capability_unset(bgp, true);
+}
+
+static enum bgp_cfg_result set_med_confed(struct bgp *bgp)
+{
+	return bgp_instance_bestpath_med_set(bgp, true, false);
+}
+
+static enum bgp_cfg_result unset_med_confed(struct bgp *bgp)
+{
+	return bgp_instance_bestpath_med_unset(bgp, true, false);
+}
+
+static enum bgp_cfg_result set_med_missing_as_worst(struct bgp *bgp)
+{
+	return bgp_instance_bestpath_med_set(bgp, false, true);
+}
+
+static enum bgp_cfg_result unset_med_missing_as_worst(struct bgp *bgp)
+{
+	return bgp_instance_bestpath_med_unset(bgp, false, true);
+}
+
 /* clang-format off */
 static const struct bgp_model_onoff bgp_model_onoffs[] = {
 	{ .path = "best-path/compare-as-path-length",
@@ -244,6 +284,39 @@ static const struct bgp_model_onoff bgp_model_onoffs[] = {
 	  .profile = BGP_PROFILE_BOOL_HARD_ADMIN_RESET, .flag = BGP_FLAG_HARD_ADMIN_RESET,
 	  .set = bgp_instance_hard_admin_reset_set,
 	  .unset = bgp_instance_hard_admin_reset_unset },
+	{ .path = "best-path/prefer-mpls-over-srv6",
+	  .dflt = false, .flag = BGP_FLAG_BESTPATH_PREFER_MPLS_OVER_SRV6,
+	  .set = bgp_instance_bestpath_prefer_mpls_over_srv6_set,
+	  .unset = bgp_instance_bestpath_prefer_mpls_over_srv6_unset },
+	{ .path = "best-path/med/compare-confederation-paths",
+	  .dflt = false, .flag = BGP_FLAG_MED_CONFED,
+	  .set = set_med_confed, .unset = unset_med_confed },
+	{ .path = "best-path/med/missing-as-worst",
+	  .dflt = false, .flag = BGP_FLAG_MED_MISSING_AS_WORST,
+	  .set = set_med_missing_as_worst, .unset = unset_med_missing_as_worst },
+	{ .path = "neighbor-defaults/enforce-first-as",
+	  .profile = BGP_PROFILE_BOOL_ENFORCE_FIRST_AS, .flag = BGP_FLAG_ENFORCE_FIRST_AS,
+	  .set = bgp_instance_enforce_first_as_set,
+	  .unset = bgp_instance_enforce_first_as_unset },
+	{ .path = "neighbor-defaults/capability/dynamic",
+	  .profile = BGP_PROFILE_BOOL_DYNAMIC_CAPABILITY, .flag = BGP_FLAG_DYNAMIC_CAPABILITY,
+	  .set = bgp_instance_dynamic_capability_set,
+	  .unset = bgp_instance_dynamic_capability_unset },
+	{ .path = "neighbor-defaults/capability/software-version",
+	  .profile = BGP_PROFILE_BOOL_SOFT_VERSION,
+	  .flag = BGP_FLAG_SOFT_VERSION_CAPABILITY_OLD,
+	  .set = set_software_version, .unset = unset_software_version },
+	{ .path = "neighbor-defaults/capability/software-version-latest-encoding",
+	  .dflt = false, .flag = BGP_FLAG_SOFT_VERSION_CAPABILITY_NEW,
+	  .set = set_software_version_latest, .unset = unset_software_version_latest },
+	{ .path = "neighbor-defaults/capability/link-local-next-hop",
+	  .dflt = false, .flag = BGP_FLAG_LINK_LOCAL_CAPABILITY,
+	  .set = bgp_instance_link_local_capability_set,
+	  .unset = bgp_instance_link_local_capability_unset },
+	{ .path = "router-advertisement-on-interface-neighbors",
+	  .dflt = true, .flag = BGP_FLAG_IPV6_NO_AUTO_RA, .inverted = true,
+	  .set = bgp_instance_ipv6_auto_ra_unset,
+	  .unset = bgp_instance_ipv6_auto_ra_set },
 	{ .path = "reject-as-sets",
 	  .dflt = true, .has = has_reject_as_sets,
 	  .set = bgp_instance_reject_as_sets_set,
@@ -274,7 +347,7 @@ static void bgp_model_onoffs_apply(struct bgp *bgp, const struct lyd_node *inst)
 	for (i = 0; i < array_size(bgp_model_onoffs); i++) {
 		row = &bgp_model_onoffs[i];
 		if (yang_dnode_exists(inst, row->path))
-			want = yang_dnode_get_bool(inst, row->path);
+			want = yang_dnode_get_bool(inst, "%s", row->path);
 		else if (row->profile != BGP_PROFILE_BOOL_NONE)
 			want = bgp_profile_bool(row->profile);
 		else
@@ -444,7 +517,7 @@ static void bgp_model_numbers_apply(struct bgp *bgp, const struct lyd_node *inst
 	for (i = 0; i < array_size(bgp_model_numbers); i++) {
 		row = &bgp_model_numbers[i];
 		written = yang_dnode_exists(inst, row->path);
-		want = written ? strtoul(yang_dnode_get_string(inst, row->path), NULL, 10)
+		want = written ? strtoul(yang_dnode_get_string(inst, "%s", row->path), NULL, 10)
 			       : row->dflt;
 		if (want == row->get(bgp))
 			continue;
@@ -464,6 +537,158 @@ static void bgp_model_numbers_apply(struct bgp *bgp, const struct lyd_node *inst
 		else if (text[0])
 			zlog_info("BGP model: %s: %s", row->path, text);
 	}
+}
+
+/*
+ * The settings of an instance that take one of a few named values: the leaf,
+ * its values (their place in names is the number that get answers and that
+ * set is handed), the place of the value the leaf has when it is not written
+ * (-1: none of them, which set is handed too). A row is applied when the
+ * tree and the instance disagree.
+ */
+struct bgp_model_choice {
+	const char *path;
+	const char *names[4];
+	int dflt;
+	int (*get)(const struct bgp *bgp);
+	enum bgp_cfg_result (*set)(struct bgp *bgp, int want);
+};
+
+static int get_default_shutdown(const struct bgp *bgp)
+{
+	return bgp->autoshutdown ? 1 : 0;
+}
+
+static enum bgp_cfg_result set_default_shutdown(struct bgp *bgp, int want)
+{
+	return want ? bgp_instance_default_shutdown_set(bgp)
+		    : bgp_instance_default_shutdown_unset(bgp);
+}
+
+static int get_setonly_unconditional(const struct bgp *bgp)
+{
+	return CHECK_FLAG(bgp->flags, BGP_FLAG_DEFAULT_ORIGINATE_SETONLY_UNCONDITIONAL) ? 1 : 0;
+}
+
+static enum bgp_cfg_result set_setonly_unconditional(struct bgp *bgp, int want)
+{
+	return want ? bgp_instance_default_originate_setonly_unconditional_set(bgp)
+		    : bgp_instance_default_originate_setonly_unconditional_unset(bgp);
+}
+
+static int get_explicit_null(const struct bgp *bgp)
+{
+	bool ipv4 = CHECK_FLAG(bgp->flags, BGP_FLAG_LU_IPV4_EXPLICIT_NULL);
+	bool ipv6 = CHECK_FLAG(bgp->flags, BGP_FLAG_LU_IPV6_EXPLICIT_NULL);
+
+	if (ipv4 && ipv6)
+		return 2;
+	if (ipv6)
+		return 1;
+	return ipv4 ? 0 : -1;
+}
+
+static enum bgp_cfg_result set_explicit_null(struct bgp *bgp, int want)
+{
+	bool ipv4 = want == 0 || want == 2;
+	bool ipv6 = want == 1 || want == 2;
+	enum bgp_cfg_result ret;
+
+	ret = bgp_instance_lu_explicit_null_unset(bgp, !ipv4, !ipv6);
+	if (ret != BGP_CFG_OK)
+		return ret;
+	return bgp_instance_lu_explicit_null_set(bgp, ipv4, ipv6);
+}
+
+static int get_link_bandwidth(const struct bgp *bgp)
+{
+	switch (bgp->lb_handling) {
+	case BGP_LINK_BW_IGNORE_BW:
+		return 0;
+	case BGP_LINK_BW_SKIP_MISSING:
+		return 1;
+	case BGP_LINK_BW_DEFWT_4_MISSING:
+		return 2;
+	case BGP_LINK_BW_ECMP:
+		break;
+	}
+	return -1;
+}
+
+static enum bgp_cfg_result set_link_bandwidth(struct bgp *bgp, int want)
+{
+	switch (want) {
+	case 0:
+		return bgp_instance_bestpath_bandwidth_set(bgp, BGP_LINK_BW_IGNORE_BW);
+	case 1:
+		return bgp_instance_bestpath_bandwidth_set(bgp, BGP_LINK_BW_SKIP_MISSING);
+	case 2:
+		return bgp_instance_bestpath_bandwidth_set(bgp, BGP_LINK_BW_DEFWT_4_MISSING);
+	default:
+		return bgp_instance_bestpath_bandwidth_unset(bgp);
+	}
+}
+
+/* clang-format off */
+static const struct bgp_model_choice bgp_model_choices[] = {
+	{ .path = "neighbor-defaults/admin-state",
+	  .names = { "enable", "disable" }, .dflt = 0,
+	  .get = get_default_shutdown, .set = set_default_shutdown },
+	{ .path = "default-originate/set-only-route-map",
+	  .names = { "require-route", "unconditional" }, .dflt = 0,
+	  .get = get_setonly_unconditional, .set = set_setonly_unconditional },
+	{ .path = "labeled-unicast-explicit-null",
+	  .names = { "ipv4", "ipv6", "both" }, .dflt = -1,
+	  .get = get_explicit_null, .set = set_explicit_null },
+	{ .path = "best-path/link-bandwidth",
+	  .names = { "ignore", "skip-missing", "default-weight-for-missing" }, .dflt = -1,
+	  .get = get_link_bandwidth, .set = set_link_bandwidth },
+};
+/* clang-format on */
+
+static void bgp_model_choices_apply(struct bgp *bgp, const struct lyd_node *inst)
+{
+	const struct bgp_model_choice *row;
+	const char *name;
+	size_t i;
+	int want, at;
+
+	for (i = 0; i < array_size(bgp_model_choices); i++) {
+		row = &bgp_model_choices[i];
+		want = row->dflt;
+		if (yang_dnode_exists(inst, row->path)) {
+			name = yang_dnode_get_string(inst, "%s", row->path);
+			for (at = 0; at < (int)array_size(row->names) && row->names[at]; at++)
+				if (!strcmp(name, row->names[at]))
+					want = at;
+		}
+		if (want == row->get(bgp))
+			continue;
+		if (row->set(bgp, want) != BGP_CFG_OK)
+			zlog_err("BGP model: %s was not applied", row->path);
+	}
+}
+
+/*
+ * A multipath of paths from different neighbor ASes, and whether its
+ * AS_PATH gets an AS_SET of them: one setter writes both, and the second
+ * leaf says nothing without the first.
+ */
+static void bgp_model_multipath_relax_apply(struct bgp *bgp, const struct lyd_node *inst)
+{
+	bool relax = yang_dnode_exists(inst, "best-path/multipath/allow-different-neighbor-as") &&
+		     yang_dnode_get_bool(inst, "best-path/multipath/allow-different-neighbor-as");
+	bool as_set = relax && yang_dnode_exists(inst, "best-path/multipath/generate-as-set") &&
+		      yang_dnode_get_bool(inst, "best-path/multipath/generate-as-set");
+	bool has_relax = CHECK_FLAG(bgp->flags, BGP_FLAG_ASPATH_MULTIPATH_RELAX);
+	bool has_as_set = CHECK_FLAG(bgp->flags, BGP_FLAG_MULTIPATH_RELAX_AS_SET);
+
+	if (relax == has_relax && as_set == has_as_set)
+		return;
+	if (relax)
+		bgp_instance_bestpath_aspath_multipath_relax_set(bgp, as_set);
+	else
+		bgp_instance_bestpath_aspath_multipath_relax_unset(bgp);
 }
 
 static void bgp_model_base_apply(const struct lyd_node *old, const struct lyd_node *new)
@@ -491,8 +716,11 @@ static void bgp_model_base_apply(const struct lyd_node *old, const struct lyd_no
 	}
 	if (is && bgp && ret == BGP_CFG_OK)
 		bgp_model_onoffs_apply(bgp, new);
-	if (is && bgp && ret == BGP_CFG_OK)
+	if (is && bgp && ret == BGP_CFG_OK) {
 		bgp_model_numbers_apply(bgp, new);
+		bgp_model_choices_apply(bgp, new);
+		bgp_model_multipath_relax_apply(bgp, new);
+	}
 	/*
 	 * The validation of the candidate refuses what the setters refuse. A
 	 * refusal here is a defect of that validation: say so loudly, the

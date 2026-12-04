@@ -173,6 +173,9 @@ enum bgp_profile_bool {
 	BGP_PROFILE_BOOL_SUPPRESS_DUPLICATES,
 	BGP_PROFILE_BOOL_GRACEFUL_NOTIFICATION,
 	BGP_PROFILE_BOOL_HARD_ADMIN_RESET,
+	BGP_PROFILE_BOOL_ENFORCE_FIRST_AS,
+	BGP_PROFILE_BOOL_DYNAMIC_CAPABILITY,
+	BGP_PROFILE_BOOL_SOFT_VERSION,
 };
 extern bool bgp_profile_bool(enum bgp_profile_bool which);
 extern void community_alias_vty(void);
