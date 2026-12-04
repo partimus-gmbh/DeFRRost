@@ -1329,6 +1329,7 @@ const struct frr_yang_module_info frr_bgp_info = {
 
 static const char *const bgp_config_xpaths[] = {
 	BGP_BASE,
+	"/frr-bgp-policy:bgp-policy",
 };
 
 static struct mgmt_be_client_cbs bgp_be_client_data = {
@@ -1336,6 +1337,16 @@ static struct mgmt_be_client_cbs bgp_be_client_data = {
 	.nconfig_xpaths = array_size(bgp_config_xpaths),
 };
 /* clang-format on */
+
+void bgp_model_out_line(struct bgp_cfg_out *out, char *buf, size_t len)
+{
+	out_line(out, buf, len);
+}
+
+bool bgp_model_value_is(const struct lyd_node *inst, const char *path, const char *name)
+{
+	return value_is(inst, path, name);
+}
 
 void bgp_model_init(struct event_loop *master)
 {

@@ -38,6 +38,7 @@
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_community.h"
 #include "bgpd/bgp_community_alias.h"
+#include "bgpd/bgp_filter.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_lcommunity.h"
 #include "bgpd/bgp_damp.h"
@@ -21330,6 +21331,7 @@ static void bgp_config_write_family(struct vty *vty, struct bgp *bgp, afi_t afi,
 }
 
 static int bgp_state_text_write(struct vty *vty);
+static int community_lists_text(struct vty *vty);
 
 int bgp_config_write(struct vty *vty)
 {
@@ -21351,6 +21353,9 @@ DEFUN_HIDDEN (show_bgp_state_text,
 	      "The state of BGP as the text of the classic commands\n")
 {
 	bgp_state_text_write(vty);
+	bgp_as_path_lists_text(vty);
+	community_lists_text(vty);
+	bgp_community_alias_write(vty);
 	return CMD_SUCCESS;
 }
 
@@ -25355,7 +25360,7 @@ DEFUN (show_extcommunity_list_arg,
 }
 
 /* Display community-list and extcommunity-list configuration.  */
-static int community_list_config_write(struct vty *vty)
+static int community_lists_text(struct vty *vty)
 {
 	struct community_list *list;
 	struct community_entry *entry;
@@ -25442,7 +25447,21 @@ static int community_list_config_write(struct vty *vty)
 	return write;
 }
 
-static int community_list_config_write(struct vty *vty);
+/* the model holds the lists in a model mode, bgpd writes no text of them */
+static int community_list_config_write(struct vty *vty)
+{
+	if (bgp_model_mode())
+		return 0;
+	return community_lists_text(vty);
+}
+
+static int community_alias_config_write(struct vty *vty)
+{
+	if (bgp_model_mode())
+		return 0;
+	return bgp_community_alias_write(vty);
+}
+
 static struct cmd_node community_list_node = {
 	.name = "community list",
 	.node = COMMUNITY_LIST_NODE,
@@ -25496,7 +25515,7 @@ static struct cmd_node community_alias_node = {
 	.name = "community alias",
 	.node = COMMUNITY_ALIAS_NODE,
 	.prompt = "",
-	.config_write = bgp_community_alias_write,
+	.config_write = community_alias_config_write,
 };
 
 void community_alias_vty(void)

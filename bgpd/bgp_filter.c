@@ -17,6 +17,7 @@
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_regex.h"
 #include "bgpd/bgp_vty.h"
+#include "bgpd/bgp_model.h"
 
 /* List of AS list. */
 struct as_list_list {
@@ -412,6 +413,24 @@ bool config_bgp_aspath_validate(const char *regstr)
 	return false;
 }
 
+enum bgp_cfg_result bgp_as_path_regex_check(const char *regstr, struct bgp_cfg_out *out)
+{
+	struct frregex *regex;
+
+	regex = bgp_regcomp(regstr);
+	if (!regex) {
+		bgp_cfg_out_add(out, "can't compile regexp %s\n", regstr);
+		return BGP_CFG_REFUSED;
+	}
+	bgp_regex_free(regex);
+
+	if (!config_bgp_aspath_validate(regstr)) {
+		bgp_cfg_out_add(out, "Invalid character in as-path access-list %s\n", regstr);
+		return BGP_CFG_REFUSED;
+	}
+	return BGP_CFG_OK;
+}
+
 enum bgp_cfg_result bgp_as_path_list_entry_set(const char *name, int64_t seq,
 					       enum as_filter_type type, const char *regstr,
 					       struct bgp_cfg_out *out)
@@ -712,7 +731,7 @@ ALIAS (show_as_path_access_list_all,
        "List AS path access lists\n"
        JSON_STR)
 
-static int config_write_as_list(struct vty *vty)
+int bgp_as_path_lists_text(struct vty *vty)
 {
 	struct as_list *aslist;
 	struct as_filter *asfilter;
@@ -732,7 +751,14 @@ static int config_write_as_list(struct vty *vty)
 	return write;
 }
 
-static int config_write_as_list(struct vty *vty);
+/* the model holds the lists in a model mode, bgpd writes no text of them */
+static int config_write_as_list(struct vty *vty)
+{
+	if (bgp_model_mode())
+		return 0;
+	return bgp_as_path_lists_text(vty);
+}
+
 static struct cmd_node as_list_node = {
 	.name = "as list",
 	.node = AS_LIST_NODE,
@@ -759,9 +785,11 @@ void bgp_filter_init(void)
 {
 	install_node(&as_list_node);
 
-	install_element(CONFIG_NODE, &bgp_as_path_cmd);
-	install_element(CONFIG_NODE, &no_bgp_as_path_cmd);
-	install_element(CONFIG_NODE, &no_bgp_as_path_all_cmd);
+	if (!bgp_model_mode()) {
+		install_element(CONFIG_NODE, &bgp_as_path_cmd);
+		install_element(CONFIG_NODE, &no_bgp_as_path_cmd);
+		install_element(CONFIG_NODE, &no_bgp_as_path_all_cmd);
+	}
 
 	install_element(VIEW_NODE, &show_bgp_as_path_access_list_cmd);
 	install_element(VIEW_NODE, &show_ip_as_path_access_list_cmd);

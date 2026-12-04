@@ -91,6 +91,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_instance_cfg.c \
 	bgpd/bgp_global_cfg.c \
 	bgpd/bgp_model.c \
+	bgpd/bgp_model_policy.c \
 	# end
 
 noinst_HEADERS += \
