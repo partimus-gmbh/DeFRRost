@@ -105,12 +105,116 @@ be specified (:ref:`common-invocation-options`).
    restart or a bgpd-only graceful restart, and this will drive the BGP
    GR restarting router procedures.
 
+.. option:: --model
+
+   bgpd takes its BGP configuration from mgmtd and not from classic commands,
+   see :ref:`bgp-model-mode`.
+
 LABEL MANAGER
 -------------
 
 .. option:: -I, --int_num
 
    Set zclient id. This is required when using Zebra label manager in proxy mode.
+
+.. _bgp-model-mode:
+
+BGP in model mode
+-----------------
+
+With :option:`--model` bgpd is a backend of mgmtd for the modules
+``frr-bgp`` and ``frr-bgp-policy``. The MD-CLI configures them
+(:ref:`md-cli`), mgmtd holds and saves their configuration. Other classic
+commands of bgpd, such as route maps, prefix lists and the logging commands,
+stay with bgpd: vtysh loads them from the text part of the configuration
+file as for a classic bgpd.
+
+One bgpd for one connection to mgmtd
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A bgpd in model mode lives for one connection to mgmtd. When it starts while
+mgmtd does not run, it waits for mgmtd: a connect that finds no mgmtd is no
+loss. When the connection closes, for any cause (mgmtd ends or restarts,
+mgmtd refuses bgpd's initial configuration, an error of the protocol), bgpd
+ends with the teardown of a SIGTERM (its sessions and its routes in zebra go
+as on a stop). It exits with status 75 (``EX_TEMPFAIL``) and logs::
+
+   bgpd ends: the connection to mgmtd is lost, a new bgpd takes the configuration of mgmtd (exit status 75)
+
+A stop by SIGINT or SIGTERM exits with status 0. When all daemons stop at
+once, bgpd can see the loss of mgmtd before its own signal and exit with 75.
+
+A new bgpd gets its initial configuration from mgmtd: everything mgmtd's
+running datastore holds of the two modules. Until that is complete, mgmtd
+sends the new bgpd no other configuration: a commit in that time leaves bgpd
+out, and the initial configuration carries the changes of the commit. This
+holds for configuration only, the notification selectors are sent at the
+registration. A validate (without commit) in that time does not reach bgpd,
+it checks only what mgmtd checks.
+
+``show mgmt backend-adapter all`` lists bgpd from its registration on. A
+listed bgpd has not necessarily received its configuration: while another
+session holds the lock on mgmtd's running datastore (a file load,
+``configure terminal file-lock``), the initial configuration waits, and bgpd
+is listed. bgpd's own commands (``show bgp summary``, ``show running-config``)
+show the configuration it runs with.
+
+One mgmtd has one bgpd in model mode. Two of them register under the same
+name ``bgpd``, and the second registration removes the first: the first bgpd
+ends with status 75, and when a supervisor starts it again, it removes the
+other. mgmtd and its backends must come from one build: the messages between
+them and the library they share have no version of their own.
+
+A command of a vtysh session in configuration mode, a line of a file load
+included, waits while bgpd applies a commit of mgmtd (from mgmtd's request
+to its apply), at most 60 seconds. After that the command runs, and a commit
+it makes is refused with ``there's already another transaction in
+progress``. The same holds for every backend daemon of mgmtd.
+
+Restarts under watchfrr
+^^^^^^^^^^^^^^^^^^^^^^^
+
+watchfrr sees bgpd's end at the end of its vty connection (``bgpd state ->
+down``) and starts it again while zebra runs: the service script starts bgpd
+and loads the classic text of the configuration file into it with ``vtysh -b
+-d bgpd``. The interval between attempts starts at 60 seconds and doubles up
+to 600 seconds (``--min-restart-interval``, ``--max-restart-interval``, see
+:ref:`watchfrr`). The number of attempts has no limit, on purpose: a bgpd
+that refuses the configuration of mgmtd ends with 75 at each start, and the
+next start after a repair runs. Nothing reads the status 75: watchfrr waits
+for its restart job, and systemd watches watchfrr.
+
+When bgpd refuses its configuration
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A configuration that mgmtd accepts and bgpd refuses (a check that only bgpd
+makes, for example ``install-routes-in-rib`` true for a bgpd started with
+``-n``) ends every new bgpd. The
+records of the refusal:
+
+- mgmtd's log: ``CFG_REQ to 'bgpd' failed err:`` with bgpd's reason, and
+  ``Initial config of 'bgpd' failed, it gets it again on reconnect``.
+- bgpd's log: the reason, and the line of the end with status 75.
+- watchfrr's log: ``bgpd state -> down`` and the lines of each restart job.
+
+Until its logging commands arrive, a bgpd started by the service script logs
+nothing below critical: the commands come with the load of the text after
+the start, and its initial configuration can come first. To have bgpd's own
+lines from the start, give it ``--log syslog`` or ``--log file:PATH``
+(:ref:`common-invocation-options`), for example in ``bgpd_options`` of
+:file:`/etc/frr/daemons`.
+
+Repair in this order:
+
+1. Correct the configuration in mgmtd's running datastore with the MD-CLI. A
+   commit while bgpd is down is accepted.
+2. Start bgpd, or wait for the next attempt of watchfrr.
+3. Check that bgpd runs with the configuration: it is listed by ``show mgmt
+   backend-adapter all`` and its own commands show the configuration.
+4. Save with ``write memory``. watchfrr refuses the save while a daemon is
+   down (``Not all daemons are up, cannot write config.``), so a save before
+   step 3 fails. If mgmtd restarts before the save, the saved file brings the
+   refused configuration back.
 
 .. _bgp-basic-concepts:
 

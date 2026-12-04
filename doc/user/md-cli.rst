@@ -19,8 +19,11 @@ configuration modes, a context that moves through the tree, ``compare``,
 
 Every YANG module has one owner. A module that carries the ``model-driven``
 extension of :file:`frr-cli.yang` belongs to the MD-CLI, every other module
-to the legacy CLI. Today the model-driven modules are ``frr-services`` and
-``frr-cli`` (and ``frr-test-config``, a module for tests).
+to the legacy CLI. Today the model-driven modules are ``frr-services``,
+``frr-cli``, the BGP modules ``frr-bgp``, ``frr-bgp-policy``, ``frr-bgp-bmp``
+and ``frr-bgp-rpki`` (and ``frr-test-config``, a module for tests). A bgpd
+that takes ``frr-bgp`` and ``frr-bgp-policy`` from mgmtd runs in model mode,
+see :ref:`bgp-model-mode` for its life cycle and its repair.
 
 .. _md-cli-engines:
 
