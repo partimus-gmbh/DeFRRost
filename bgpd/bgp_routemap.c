@@ -6076,6 +6076,12 @@ DEFUN_YANG(match_alias, match_alias_cmd, "match alias ALIAS_NAME",
 		"./match-condition[condition='frr-bgp-route-map:match-alias']";
 	char xpath_value[XPATH_MAXLEN];
 
+	/* the rule of the northbound too (bgp_routemap_nb_config.c) */
+	if (community_alias_name_reads_as_community(alias)) {
+		vty_out(vty, "%% " COMMUNITY_ALIAS_READS_AS_COMMUNITY "\n", alias);
+		return CMD_WARNING_CONFIG_FAILED;
+	}
+
 	memset(&ca1, 0, sizeof(ca1));
 	strlcpy(ca1.alias, alias, sizeof(ca1.alias));
 	lookup_alias = bgp_ca_alias_lookup(&ca1);

@@ -7,10 +7,11 @@
 The name of a community alias of the model never reads as a community.
 
 r1 runs bgpd in model mode (bgpd --model). An alias of a community or of
-a large community whose name is digits and colons with a colon (1:12,
-65001:1:1) or a well-known community (no-export) is refused at the commit,
-with the text of the classic command. What bgpd holds is read from "show
-bgp state-text".
+a large community whose name is the text a community (1:12), a large
+community (65001:1:1) or a well-known community (no-export) spells itself
+with is refused at the commit, with the text of the classic command. A name
+no community spells is taken. What bgpd holds is read from "show bgp
+state-text".
 """
 
 import pytest
@@ -123,4 +124,19 @@ def test_a_name_that_does_not_read_as_a_community_is_taken(tgen):
     assert shown(r1) == [START + " 65000:1:1 12", START + " 65000:9 A1:12"]
     edit_ok(r1, "delete", POLICY + "/community-alias")
     edit_ok(r1, "delete", POLICY + "/large-community-alias")
+    assert shown(r1) == []
+
+
+@pytest.mark.parametrize("name", ["1:2:3:4", "65535:65281", "01:12", "65536:1"])
+def test_a_name_that_no_community_spells_is_taken(tgen, name):
+    """No community spells itself so: 1:2:3:4 has four numbers, 65535:65281
+    is no-export, 01:12 has a leading zero, 65536 is out of range."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    edit_ok(
+        r1, "merge", POLICY, {MODULE: {"community-alias": [alias_of(65000, 9, name)]}}
+    )
+    assert shown(r1) == [START + " 65000:9 " + name]
+    edit_ok(r1, "delete", POLICY + "/community-alias")
     assert shown(r1) == []

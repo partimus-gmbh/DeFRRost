@@ -3334,11 +3334,16 @@ things on the wire.
    This command creates an alias name for a community that will be used
    later in various CLI outputs in a human-readable format.
 
-   An ALIAS that reads as a community is refused: a well-known community
-   keyword (``no-export``, ``graceful-shutdown``, ...) or a name of digits
-   and colons with at least one colon (``1:12``, ``65001:1:1``).
-   ``match alias`` compares the alias with the text of a community that
-   has no alias, so such a name would match two things.
+   An ALIAS that reads as a community is refused: the text a community
+   without an alias is shown with, a well-known community keyword
+   (``no-export``, ``graceful-shutdown``, ...), ``AS:VAL`` of two numbers
+   up to 65535 (``1:12``) or three numbers up to 4294967295
+   (``65001:1:1``), written without a leading zero. ``match alias``
+   compares the alias with the text of a community that has no alias, so
+   such a name would match two things; ``match alias`` refuses such a name
+   as well. A name no community is shown with is taken: ``1:2:3:4``,
+   ``01:12``, ``65536:1``, or ``65535:65281``, which is shown as
+   ``no-export``.
 
    .. code-block:: frr
 

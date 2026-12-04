@@ -39,12 +39,15 @@ extern const char *community_wellknown_text(uint32_t comval, const char **json_n
 /*
  * Whether name reads as a community: as a text the community or large
  * community attribute spells one of its own values with, which is what
- * `match alias` compares an alias with where a value has no alias. That is
- * a well-known keyword of community_wellknown_text() or digits and colons
- * with at least one colon (any count of numbers, any range: a superset of
- * "%u:%u" and "%u:%u:%u"). No alias may have such a name, in the classic
- * command and in the model: `match alias NAME` would mean an alias and a
- * community's own spelling at once.
+ * `match alias` compares an alias with where a value has no alias
+ * (bgp_community2alias()). That is exactly a well-known keyword of
+ * community_wellknown_text(), "%u:%u" of two numbers up to 65535 that are
+ * no well-known community (that one prints as its keyword), or "%u:%u:%u"
+ * of three numbers up to 4294967295. "%u" means no sign, no leading zero,
+ * no blank: 01:12 or 1:2:3:4 is no such text. No alias may have such a
+ * name and no `match alias` may name one, in the classic commands and in
+ * the northbound: `match alias NAME` would mean an alias and a community's
+ * own spelling at once.
  */
 extern bool community_alias_name_reads_as_community(const char *name);
 
