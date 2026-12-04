@@ -430,6 +430,11 @@ static struct {
 	int makes;
 	/* the arguments of the last call of each, the lookup's are not the making's */
 	struct found_args lookup, make;
+	/*
+	 * the lookup was handed the storage of the spelling that the
+	 * instance it gives holds, where a copy was due
+	 */
+	bool lookup_got_own_spelling;
 } found;
 
 static void found_text(char *to, size_t size, const char *from)
@@ -466,6 +471,9 @@ int __wrap_bgp_lookup_by_as_name_type(struct bgp **bgp_val, as_t *as, const char
 	found.lookups++;
 	found_take(&found.lookup, *as, as_pretty, name, inst_type, asnotation);
 	found.lookup.force_config = force_config;
+	/* the real function can free the spelling of an instance it takes back */
+	if (found.lookup_gives && as_pretty == found.lookup_gives->as_pretty)
+		found.lookup_got_own_spelling = true;
 	if (found.lookup_gives) {
 		*bgp_val = found.lookup_gives;
 		if (found.lookup_answer == BGP_ERR_INSTANCE_MISMATCH)
@@ -554,23 +562,27 @@ static void set_refused_case(const char *name, as_t as, int lookup_answer, bool 
 
 /*
  * A caller without a vty may hand the setter the spelling that the
- * instance itself holds. An instance that carries the mark of one that
- * EVPN made frees its spelling before it stores the one it is given: the
- * setter works on a copy, so the instance has the same text afterwards, in
- * storage of its own. Without the copy the sanitizer of the test build
- * ends the program at the read of the freed text. The stand-in of the
- * lookup answers that the instance is there and changes nothing in it. A
- * view, so that neither the listening socket nor the VPN export is asked
- * for.
+ * instance itself holds. An instance that is taken back frees its
+ * spelling inside the lookup, and one that carries the mark of one that
+ * EVPN made frees it behind the lookup, each before it stores the one it
+ * is given. So the setter works on a copy from before the lookup: the
+ * lookup's stand-in says whether it was handed the instance's own storage,
+ * and the instance has the same text afterwards. With no copy at all the
+ * sanitizer of the test build ends the program at the read of the freed
+ * text, before the case is printed. The stand-in answers that the
+ * instance is there and changes nothing in it. A view, so that neither
+ * the listening socket nor the VPN export is asked for.
  */
 static void set_own_spelling_case(void)
 {
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	struct bgp *bgp = NULL;
 	struct bgp *given;
+	char view[] = "GREEN";
 
 	given = stored_begin("instance set, the spelling is the one the marked instance holds");
 	given->as = 65077;
+	given->name = view;
 	given->as_pretty = XSTRDUP(MTYPE_BGP_NAME, "0.65077");
 	given->inst_type = BGP_INSTANCE_TYPE_VIEW;
 	SET_FLAG(given->vrf_flags, BGP_VRF_AUTO);
@@ -587,15 +599,70 @@ static void set_own_spelling_case(void)
 	stored_due("the instance of the caller being another", bgp != given, false);
 	stored_due("the number of lookups", found.lookups, 1);
 	stored_due("the number of calls that make an instance", found.makes, 0);
+	stored_due("the lookup being handed the spelling the instance holds",
+		   found.lookup_got_own_spelling, false);
 	stored_due("the number of the lookup", found.lookup.as, 65077);
 	stored_due("the number as it was given of the lookup being another",
 		   strcmp(found.lookup.as_pretty, "0.65077") != 0, false);
+	stored_due("the name of the lookup being another",
+		   !found.lookup.has_name || strcmp(found.lookup.name, "GREEN") != 0, false);
+	stored_due("the kind of the lookup", found.lookup.inst_type, BGP_INSTANCE_TYPE_VIEW);
+	stored_due("the notation of the lookup", found.lookup.asnotation, ASNOTATION_UNDEFINED);
+	stored_due("the lookup of an instance that EVPN made", found.lookup.force_config, true);
 	stored_due("the spelling missing", given->as_pretty == NULL, false);
 	if (given->as_pretty)
 		stored_due("the spelling of the instance being another",
 			   strcmp(given->as_pretty, "0.65077") != 0, false);
 	stored_due("the mark of an instance that EVPN made",
 		   !!CHECK_FLAG(given->vrf_flags, BGP_VRF_AUTO), false);
+	XFREE(MTYPE_BGP_NAME, given->as_pretty);
+	stored_end();
+}
+
+/* The storage a caller keeps the spelling in, which it reuses when it is handed a text. */
+static char reused[16];
+
+static void reuse_tell(void *arg, const char *text, size_t len)
+{
+	strlcpy(reused, "65000", sizeof(reused));
+}
+
+/*
+ * The note of a reserved number is handed to the caller before the lookup.
+ * A caller that reuses the storage of the spelling then must not change
+ * what the setter looks up and stores: the copy is taken before the note.
+ */
+static void set_reused_spelling_case(void)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_TO(reuse_tell, NULL);
+	struct bgp *bgp = NULL;
+	struct bgp *given;
+	char view[] = "GREEN";
+
+	given = stored_begin("instance set, the caller reuses the spelling when it gets the note");
+	given->as = 65535;
+	given->name = view;
+	given->as_pretty = XSTRDUP(MTYPE_BGP_NAME, "1");
+	given->inst_type = BGP_INSTANCE_TYPE_VIEW;
+	SET_FLAG(given->vrf_flags, BGP_VRF_AUTO);
+	memset(&found, 0, sizeof(found));
+	found.lookup_answer = BGP_INSTANCE_EXISTS;
+	found.lookup_gives = given;
+	strlcpy(reused, "65535", sizeof(reused));
+
+	stored_due("the result",
+		   bgp_global_instance_set(65535, reused, "GREEN", BGP_INSTANCE_TYPE_VIEW,
+					   ASNOTATION_UNDEFINED, &bgp, &out),
+		   BGP_CFG_OK);
+	bgp_cfg_out_fini(&out);
+	stored_due("the storage of the caller not being reused", strcmp(reused, "65000") != 0,
+		   false);
+	stored_due("the number as it was given of the lookup being another",
+		   strcmp(found.lookup.as_pretty, "65535") != 0, false);
+	stored_due("the spelling missing", given->as_pretty == NULL, false);
+	if (given->as_pretty)
+		stored_due("the spelling of the instance being another",
+			   strcmp(given->as_pretty, "65535") != 0, false);
 	XFREE(MTYPE_BGP_NAME, given->as_pretty);
 	stored_end();
 }
@@ -633,6 +700,7 @@ static void set_cases(void)
 	set_refused_case("instance set, INJECTED: the making gives no instance", 65009,
 			 BGP_SUCCESS, false, BGP_SUCCESS, 1, not_found, 1);
 	set_own_spelling_case();
+	set_reused_spelling_case();
 }
 
 void cfg_stored_cases_instance_lifecycle(void)

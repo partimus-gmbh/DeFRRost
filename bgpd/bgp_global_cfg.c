@@ -913,16 +913,18 @@ enum bgp_cfg_result bgp_global_instance_set(as_t as, const char *as_pretty, cons
 	char *spelling;
 	int ret;
 
+	/*
+	 * A copy of the spelling, before anything else: an instance that is
+	 * taken back or taken over frees the one it has before it stores
+	 * this one, and a caller may have passed that very one. And the note
+	 * below is handed to the caller at once, who may reuse the storage
+	 * the spelling stands in.
+	 */
+	spelling = XSTRDUP(MTYPE_TMP, as_pretty);
+
 	if (as == BGP_PRIVATE_AS_MAX || as == BGP_AS4_MAX)
 		bgp_cfg_out_add(out, "Reserved AS used (%u|%u); AS is %u\n", BGP_PRIVATE_AS_MAX,
 				BGP_AS4_MAX, as);
-
-	/*
-	 * A copy of the spelling: an instance that is taken back or taken
-	 * over frees the one it has before it stores this one, and a caller
-	 * may have passed that very one.
-	 */
-	spelling = XSTRDUP(MTYPE_TMP, as_pretty);
 
 	ret = bgp_lookup_by_as_name_type(&bgp, &as, spelling, asnotation, name, inst_type, true);
 	if (bgp && ret == BGP_INSTANCE_EXISTS)
