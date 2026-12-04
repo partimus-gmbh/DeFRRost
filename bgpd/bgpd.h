@@ -47,6 +47,8 @@ struct bgp_bp_install_node {
 #include "bgp_nexthop.h"
 #include "bgp_io.h"
 #include "bgp_damp.h"
+/* BGP_ADMIN_SHUTDOWN_MSG_LEN, which mgmtd's rules of the model read too */
+#include "bgp_model.h"
 
 #include "lib/bfd.h"
 
@@ -2465,9 +2467,6 @@ struct bgp_nlri {
 
 /* Default BGP port number.  */
 #define BGP_PORT_DEFAULT                       179
-
-/* Extended BGP Administrative Shutdown Communication */
-#define BGP_ADMIN_SHUTDOWN_MSG_LEN 255
 
 /* BGP minimum message size.  */
 #define BGP_OPEN_BODY_MIN_SIZE                  10 /* Version(1) + AS(2) + Hold(2) + ID(4) + OptLen(1) */

@@ -200,15 +200,9 @@ static const struct frr_yang_module_info frr_test_config_info = {
 /*
  * The BGP model. Its backend is a bgpd in model mode (bgpd --model), mgmtd
  * holds the configuration and has no callback of it. The rules of
- * frr-bgp-policy that read only the candidate run here too
- * (frr_bgp_policy_cli_info, bgpd/bgp_model_rules.c).
+ * frr-bgp and frr-bgp-policy that read only the candidate run here too
+ * (frr_bgp_cli_info and frr_bgp_policy_cli_info, bgpd/bgp_model_rules.c).
  */
-static const struct frr_yang_module_info frr_bgp_cli_info = {
-	.name = "frr-bgp",
-	.ignore_cfg_cbs = true,
-	.nodes = { { .xpath = NULL } },
-};
-
 static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	&frr_backend_info,
 	&frr_cli_info,

@@ -70,30 +70,23 @@ static void out_line(struct bgp_cfg_out *out, char *buf, size_t len)
 	bgp_cfg_out_fini(out);
 }
 
-/* Whether a tree (NULL: none) writes a leaf. */
+/*
+ * The readers of a tree are in bgpd/bgp_model_rules.c: mgmtd's rules use
+ * them too.
+ */
 static bool written(const struct lyd_node *inst, const char *path)
 {
-	return inst && yang_dnode_exists(inst, path);
+	return bgp_model_written(inst, path);
 }
 
-/*
- * Whether a tree writes a leaf itself. A leaf with a YANG default is in the
- * tree without being written, as a node libyang marks as a default, and
- * written() finds that one too.
- */
 static bool written_itself(const struct lyd_node *inst, const char *path)
 {
-	const struct lyd_node *leaf = inst ? yang_dnode_get(inst, path) : NULL;
-
-	return leaf && !CHECK_FLAG(leaf->flags, LYD_DEFAULT);
+	return bgp_model_written_itself(inst, path);
 }
 
-/* A number leaf of a tree, dflt when the tree does not write it. */
 static uint32_t number(const struct lyd_node *inst, const char *path, uint32_t dflt)
 {
-	if (!written(inst, path))
-		return dflt;
-	return strtoul(yang_dnode_get_string(inst, "%s", path), NULL, 10);
+	return bgp_model_leaf_number(inst, path, dflt);
 }
 
 /* An on/off leaf of a tree, dflt when the tree does not write it. */
@@ -110,45 +103,21 @@ static bool value_is(const struct lyd_node *inst, const char *path, const char *
 	return bgp_model_value_is(inst, path, name);
 }
 
-/*
- * Where a setting that exists for one instance and for all instances is
- * read: the instance where it writes the leaf, else the settings of all
- * instances (all, NULL where the tree has none). bgpd keeps such a setting
- * in each instance and nowhere else, so an instance's own value wins by
- * being the one that is read.
- */
+/* bgp_model_shared(), in bgpd/bgp_model_rules.c. */
 static const struct lyd_node *shared(const struct lyd_node *inst, const struct lyd_node *all,
 				     const char *path)
 {
-	return written(inst, path) ? inst : all;
+	return bgp_model_shared(inst, all, path);
 }
 
 /*
- * The settings of an instance that a view does not have, because a view
- * installs no routes in the RIB: whether routes wait for their install
- * (the classic setter returns at once for a view,
- * bgp_suppress_fib_pending_set()), and how long zebra keeps the routes of
- * the instance after a restart (zebra keeps that per VRF, and the VRF of a
- * view is the one of the base instance). The validation refuses them
- * written in a view, and a view does not take them from all instances.
+ * Whether the instance has the setting of path: a view not the settings of
+ * the install in the RIB (bgp_model_view_has()). A view does not take them
+ * from all instances either.
  */
-static const char *const bgp_model_not_of_view[] = {
-	"advertise-after-fib-install",
-	"advertise-after-fib-install-delay",
-	"graceful-restart/rib-stale-time",
-};
-
-/* Whether the instance has the setting of path: a view not one of bgp_model_not_of_view. */
 static bool has_setting(const struct bgp *bgp, const char *path)
 {
-	size_t i;
-
-	if (bgp->inst_type != BGP_INSTANCE_TYPE_VIEW)
-		return true;
-	for (i = 0; i < array_size(bgp_model_not_of_view); i++)
-		if (!strcmp(path, bgp_model_not_of_view[i]))
-			return false;
-	return true;
+	return bgp->inst_type != BGP_INSTANCE_TYPE_VIEW || bgp_model_view_has(path);
 }
 
 /* The AS of the base instance in a tree, 0 when the tree gives it none. */
@@ -1000,28 +969,6 @@ static void update_delay_want(const struct lyd_node *inst, const struct lyd_node
 	*wait = *delay ? number(shared(inst, all, wait_path), wait_path, *delay) : 0;
 }
 
-/*
- * The pair that the validation checks, as the YANG checks it within one
- * node, but each leaf read where it comes from: a maximum-delay written in
- * the instance or for all instances, 0 included, bounds the wait written in
- * either (unset: the delay). Without a maximum-delay written anywhere there
- * is nothing to check (false), and no delay. update_delay_want() makes no
- * wait of a delay of 0: the check comes first, so that a written wait is
- * refused and not dropped.
- */
-static bool update_delay_bounded(const struct lyd_node *inst, const struct lyd_node *all,
-				 uint32_t *delay, uint32_t *wait)
-{
-	const char *delay_path = "update-delay/maximum-delay";
-	const char *wait_path = "update-delay/establish-wait";
-
-	if (!written_itself(inst, delay_path) && !written_itself(all, delay_path))
-		return false;
-	*delay = number(shared(inst, all, delay_path), delay_path, BGP_UPDATE_DELAY_DEFAULT);
-	*wait = number(shared(inst, all, wait_path), wait_path, *delay);
-	return true;
-}
-
 static void bgp_model_update_delay_apply(struct bgp *bgp, const struct lyd_node *inst,
 					 const struct lyd_node *all)
 {
@@ -1081,7 +1028,7 @@ static void bgp_model_tcp_keepalive_apply(struct bgp *bgp, const struct lyd_node
 
 /*
  * Routes are advertised only once zebra installed them, and how long after.
- * A view does not have the setting (bgp_model_not_of_view).
+ * A view does not have the setting (bgp_model_view_has()).
  */
 static void bgp_model_fib_install_apply(struct bgp *bgp, const struct lyd_node *inst,
 					const struct lyd_node *all)
@@ -1263,140 +1210,10 @@ static void bgp_model_process_apply(const struct lyd_node *all)
 	}
 }
 
-/*
- * The settings below /frr-bgp:bgp, outside the neighbors, peer-groups,
- * address families and dynamic neighbors, that the model has and bgpd does
- * not build yet. A tree that writes a leaf below one of them itself is
- * refused, so that no commit succeeds that changes nothing in bgpd. The
- * rows of an instance are the ones of bgp_model_not_built_instance, which
- * a view has too.
- */
-static const char *const bgp_model_not_built_instance[] = {
-	"srv6",
-};
-
-static const char *const bgp_model_not_built[] = {
-	"all-instances/snmp",
-	"all-instances/mrt-dump",
-	"all-instances/interface/mpls-forwarding",
-	"all-instances/interface/l3vpn-multi-domain-switching",
-};
-
-/* The first leaf at or below node that the tree writes itself and that is no list key. */
-static const struct lyd_node *first_written_below(const struct lyd_node *node)
-{
-	struct lyd_node *at;
-
-	LYD_TREE_DFS_BEGIN (node, at) {
-		if (CHECK_FLAG(at->schema->nodetype, LYS_LEAF | LYS_LEAFLIST) &&
-		    !CHECK_FLAG(at->flags, LYD_DEFAULT) && !lysc_is_key(at->schema))
-			return at;
-		LYD_TREE_DFS_END(node, at);
-	}
-	return NULL;
-}
-
-/* The first leaf that a tree writes itself below a row of rows, from node. */
-static const struct lyd_node *not_built_written(const struct lyd_node *node,
-						const char *const *rows, size_t count)
-{
-	const struct lyd_node *leaf = NULL;
-	struct ly_set *set;
-	LY_ERR err;
-	uint32_t at;
-	size_t i;
-
-	for (i = 0; !leaf && i < count; i++) {
-		set = NULL;
-		err = lyd_find_xpath(node, rows[i], &set);
-		/* a path libyang cannot evaluate is a defect of the table */
-		assertf(err == LY_SUCCESS, "no data path: %s", rows[i]);
-		for (at = 0; !leaf && at < set->count; at++)
-			leaf = first_written_below(set->dnodes[at]);
-		ly_set_free(set, NULL);
-	}
-	return leaf;
-}
-
-/* node: the base (/frr-bgp:bgp) or a view, which has the rows of an instance only. */
-static int bgp_model_not_built_validate(const struct lyd_node *node, bool base, char *errmsg,
-					size_t errmsg_len)
-{
-	const struct lyd_node *leaf;
-	char xpath[XPATH_MAXLEN];
-
-	leaf = not_built_written(node, bgp_model_not_built_instance,
-				 array_size(bgp_model_not_built_instance));
-	if (!leaf && base)
-		leaf = not_built_written(node, bgp_model_not_built,
-					 array_size(bgp_model_not_built));
-	if (!leaf)
-		return NB_OK;
-	yang_dnode_get_path(leaf, xpath, sizeof(xpath));
-	snprintf(errmsg, errmsg_len,
-		 "%s: this setting is not built yet in bgpd, remove it from the configuration",
-		 xpath);
-	return NB_ERR_VALIDATION;
-}
-
-/*
- * What bgpd refuses of the base instance in a tree, whether it runs, is
- * made by the commit or has no AS yet: the checks of the configuration API
- * that read no instance, and the pairs of leaves that the YANG cannot check
- * because the two may come from the instance and from all instances.
- */
-static int bgp_model_instance_validate(const struct lyd_node *inst, const struct lyd_node *all,
-				       char *errmsg, size_t errmsg_len)
-{
-	struct in_addr router_id = { .s_addr = INADDR_NONE };
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
-	const char *message = NULL;
-	uint32_t delay = 0, wait = 0;
-
-	if (written(inst, "router-id"))
-		inet_pton(AF_INET, yang_dnode_get_string(inst, "router-id"), &router_id);
-	if (router_id.s_addr == INADDR_ANY) {
-		snprintf(errmsg, errmsg_len,
-			 "router-id 0.0.0.0 is no BGP identifier: remove router-id to let zebra choose one");
-		return NB_ERR_VALIDATION;
-	}
-	/* the YANG counts characters, the message goes out in at most so many bytes */
-	if (written(inst, "shutdown-message"))
-		message = yang_dnode_get_string(inst, "shutdown-message");
-	if (bgp_instance_shutdown_message_set_check(message, &out) != BGP_CFG_OK) {
-		out_line(&out, errmsg, errmsg_len);
-		return NB_ERR_VALIDATION;
-	}
-	if (update_delay_bounded(inst, all, &delay, &wait) &&
-	    bgp_update_delay_wait_rule(delay, wait, &out) != BGP_CFG_OK) {
-		out_line(&out, errmsg, errmsg_len);
-		return NB_ERR_VALIDATION;
-	}
-	bgp_cfg_out_fini(&out);
-	return NB_OK;
-}
-
-/* Whether node is an entry of the views below base (/frr-bgp:bgp). */
-static bool is_view(const struct lyd_node *base, const struct lyd_node *node)
-{
-	return node->schema && node->schema->module == base->schema->module &&
-	       !strcmp(node->schema->name, "view");
-}
-
-/*
- * The views of a tree, one after the other: the first with at NULL, the one
- * behind at else. base: /frr-bgp:bgp of the tree, NULL where it has none.
- */
+/* bgp_model_next_view(), in bgpd/bgp_model_rules.c. */
 static const struct lyd_node *next_view(const struct lyd_node *base, const struct lyd_node *at)
 {
-	const struct lyd_node *node;
-
-	if (!base)
-		return NULL;
-	for (node = at ? at->next : lyd_child(base); node; node = node->next)
-		if (is_view(base, node))
-			return node;
-	return NULL;
+	return bgp_model_next_view(base, at);
 }
 
 /* The view of a tree by its name, NULL where it has none. */
@@ -1423,31 +1240,24 @@ static struct bgp *running_view(const char *name)
 	return NULL;
 }
 
-/* A refusal of the checks of an instance, for the view name. */
+/* bgp_model_view_refused(), in bgpd/bgp_model_rules.c. */
 static int view_refused(const char *name, char *errmsg, size_t errmsg_len)
 {
-	char text[512];
-
-	strlcpy(text, errmsg, sizeof(text));
-	snprintf(errmsg, errmsg_len, "view %s: %s", name, text);
-	return NB_ERR_VALIDATION;
+	return bgp_model_view_refused(name, errmsg, errmsg_len);
 }
 
 /*
  * What bgpd refuses of a view of the candidate, whether it runs or is made
- * by the commit. was_base: /frr-bgp:bgp of the running configuration, NULL
- * where it has none.
+ * by the commit, beyond the rules that read only the candidate
+ * (bgp_model_instance_rules(), which ran before). was_base: /frr-bgp:bgp
+ * of the running configuration, NULL where it has none.
  * - The AS of a view does not change while it runs, as for the base
  *   instance.
  * - A view that is made takes no name of a VRF that bgpd knows (the
  *   default VRF included, whatever bgpd was started to call it) and no
  *   name of a BGP instance that is no view (one that EVPN made for a VRF):
  *   the classic command refuses the second as a mismatch.
- * - A view does not write a setting it does not have
- *   (bgp_model_not_of_view).
- * - What the base instance is refused (bgp_model_not_built_instance,
- *   bgp_model_instance_validate(), and for a view that runs the checks of
- *   the configuration API).
+ * - For a view that runs, the checks of the configuration API.
  */
 static int bgp_model_view_validate(const struct lyd_node *view, const struct lyd_node *was_base,
 				   const struct lyd_node *all, char *errmsg, size_t errmsg_len)
@@ -1458,7 +1268,6 @@ static int bgp_model_view_validate(const struct lyd_node *view, const struct lyd
 	struct bgp *bgp = running_view(name);
 	struct bgp *other;
 	as_t was;
-	size_t i;
 
 	if (was_view) {
 		was = yang_dnode_get_uint32(was_view, "autonomous-system");
@@ -1483,17 +1292,6 @@ static int bgp_model_view_validate(const struct lyd_node *view, const struct lyd
 			return NB_ERR_VALIDATION;
 		}
 	}
-	for (i = 0; i < array_size(bgp_model_not_of_view); i++)
-		if (written_itself(view, bgp_model_not_of_view[i])) {
-			snprintf(errmsg, errmsg_len,
-				 "view %s: a view installs no routes in the RIB and has no %s, remove it",
-				 name, bgp_model_not_of_view[i]);
-			return NB_ERR_VALIDATION;
-		}
-	if (bgp_model_not_built_validate(view, false, errmsg, errmsg_len) != NB_OK)
-		return view_refused(name, errmsg, errmsg_len);
-	if (bgp_model_instance_validate(view, all, errmsg, errmsg_len) != NB_OK)
-		return view_refused(name, errmsg, errmsg_len);
 	if (was_view && bgp &&
 	    bgp_model_onoffs_validate(bgp, view, all, errmsg, errmsg_len) != NB_OK)
 		return view_refused(name, errmsg, errmsg_len);
@@ -1538,16 +1336,16 @@ static int bgp_model_views_validate(const struct lyd_node *base, const struct ly
 
 /*
  * What bgpd refuses of a candidate. Runs before any backend applies:
+ * - First the rules that read nothing but the candidate
+ *   (bgp_model_instance_rules(), bgpd/bgp_model_rules.c): mgmtd runs the
+ *   same at the commit, so they refuse with the same text there, also
+ *   while bgpd is away.
  * - The AS of the base instance does not change while the instance is
  *   there. Giving it another one means ending it with all it holds, and
  *   that is asked for by removing it, in a commit of its own.
  * - The base instance ends only where the classic command would end it
  *   (the check of `no router bgp`).
- * - A setting bgpd does not build yet is not written
- *   (bgp_model_not_built).
  * - A bgpd started without the RIB is not told to install routes in it.
- * - The base instance is refused what bgp_model_instance_validate()
- *   refuses, also in the commit that makes it and while it has no AS.
  * - A setting of the instance that runs is refused where its setter would
  *   refuse it (the checks of the configuration API).
  * - The views as bgp_model_views_validate() says, independent of the base
@@ -1567,6 +1365,9 @@ static int bgp_model_validate_candidate(const struct nb_config *candidate,
 
 	if (!model_mode)
 		return NB_OK;
+	nb_ret = bgp_model_instance_rules(candidate, changes, errmsg, errmsg_len);
+	if (nb_ret != NB_OK)
+		return nb_ret;
 	if (candidate->dnode)
 		base = yang_dnode_get(candidate->dnode, BGP_BASE);
 	if (running_config->dnode)
@@ -1588,27 +1389,12 @@ static int bgp_model_validate_candidate(const struct nb_config *candidate,
 		}
 		bgp_cfg_out_fini(&out);
 	}
-	if (base) {
-		nb_ret = bgp_model_not_built_validate(base, true, errmsg, errmsg_len);
-		if (nb_ret != NB_OK)
-			return nb_ret;
-	}
 	if (no_fib_start && written_itself(all, "install-routes-in-rib") &&
 	    yang_dnode_get_bool(all, "install-routes-in-rib")) {
 		snprintf(errmsg, errmsg_len,
 			 "bgpd was started with %s and installs no routes in the RIB: all-instances/install-routes-in-rib cannot be true",
 			 no_fib_start);
 		return NB_ERR_VALIDATION;
-	}
-	/*
-	 * Also without an AS: the leaves of the base instance are what the
-	 * instance runs with once a commit gives it one, and that commit is
-	 * not the place to refuse what an earlier one took.
-	 */
-	if (base) {
-		nb_ret = bgp_model_instance_validate(base, all, errmsg, errmsg_len);
-		if (nb_ret != NB_OK)
-			return nb_ret;
 	}
 	if (was && is && bgp) {
 		nb_ret = bgp_model_onoffs_validate(bgp, base, all, errmsg, errmsg_len);
