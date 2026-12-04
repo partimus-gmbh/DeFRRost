@@ -17,6 +17,15 @@
  *   and no instance of the program has one: every call of
  *   bgp_need_listening() from a command shows as one call here. A call
  *   inside bgpd.c (the making and the deletion of an instance) is not seen.
+ * - bgp_md5_set(connection), bgp_network.c: while a command under test
+ *   runs, recorded with the instance of the connection's peer and the
+ *   connection, then it answers what the case chose (lifecycle_md5_answer in
+ *   test_bgp_neighbor_cli_lifecycle.c, 0 at the start), or, when that is 0, the
+ *   function itself runs (no listening socket in the program: it answers
+ *   0). Seen from bgpd.c: peer_password_set() for a neighbor and for each
+ *   member of a group, and peer_group2peer_config_copy() for a neighbor
+ *   with an address that is bound to a group (every new member by its
+ *   address).
  */
 
 #ifndef _FRR_TEST_BGP_NEIGHBOR_CLI_LIFECYCLE_H
@@ -30,5 +39,7 @@ extern int __wrap_bgp_handle_socket(struct bgp *bgp, struct vrf *vrf, vrf_id_t o
 				    bool create);
 extern int __real_bgp_handle_socket(struct bgp *bgp, struct vrf *vrf, vrf_id_t old_vrf_id,
 				    bool create);
+extern int __wrap_bgp_md5_set(struct peer_connection *connection);
+extern int __real_bgp_md5_set(struct peer_connection *connection);
 
 #endif /* _FRR_TEST_BGP_NEIGHBOR_CLI_LIFECYCLE_H */

@@ -180,9 +180,6 @@ DEFINE_HOOK(bgp_snmp_traps_config_write, (struct vty * vty), (vty));
 DEFINE_HOOK(bgp_route_distinguisher_update, (struct bgp *bgp, afi_t afi, bool preconfig),
 	    (bgp, afi, preconfig));
 
-static struct peer_group *listen_range_exists(struct bgp *bgp,
-					      struct prefix *range, int exact);
-
 /* Show BGP peer's information. */
 enum show_type {
 	show_all,
@@ -4159,87 +4156,6 @@ DEFUN (no_bgp_listen_limit,
 }
 
 
-/*
- * Check if this listen range is already configured. Check for exact
- * match or overlap based on input.
- */
-static struct peer_group *listen_range_exists(struct bgp *bgp,
-					      struct prefix *range, int exact)
-{
-	struct listnode *node, *nnode;
-	struct listnode *node1, *nnode1;
-	struct peer_group *group;
-	struct prefix *lr;
-	afi_t afi;
-	int match;
-
-	afi = family2afi(range->family);
-	for (ALL_LIST_ELEMENTS(bgp->group, node, nnode, group)) {
-		for (ALL_LIST_ELEMENTS(group->listen_range[afi], node1, nnode1,
-				       lr)) {
-			if (exact)
-				match = prefix_same(range, lr);
-			else
-				match = (prefix_match(range, lr)
-					 || prefix_match(lr, range));
-			if (match)
-				return group;
-		}
-	}
-
-	return NULL;
-}
-
-/*
- * Check if there is no neighbors nor listening range on bgp
- */
-static void bgp_may_stop_listening(struct bgp *bgp, struct vty *vty)
-{
-	struct listnode *node, *nnode;
-	struct peer_group *group;
-	struct vrf *vrf;
-	afi_t afi;
-
-	if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
-		return;
-
-	for (ALL_LIST_ELEMENTS(bgp->group, node, nnode, group)) {
-		for (afi = AFI_IP; afi < AFI_MAX; afi++) {
-			if (!list_isempty(group->listen_range[afi]))
-				return;
-		}
-	}
-
-	if (!list_isempty(bgp->peer))
-		return;
-
-	vrf = bgp_vrf_lookup_by_instance_type(bgp);
-	bgp_handle_socket(bgp, vrf, VRF_UNKNOWN, false);
-	UNSET_FLAG(bgp->flags, BGP_FLAG_VRF_MAY_LISTEN);
-}
-
-static void bgp_listen_range_warn(struct vty *vty, const struct peer_group *group,
-				  const struct prefix *range)
-{
-	if (range->prefixlen || group->conf->password)
-		return;
-
-	vty_out(vty,
-		"%% Listen range %pFX of peer-group %s accepts connections from any address without a password\n",
-		range, group->name);
-}
-
-static void bgp_listen_range_warn_group(struct vty *vty, const struct peer_group *group)
-{
-	struct listnode *node;
-	struct prefix *range;
-	afi_t afi;
-
-	for (afi = AFI_IP; afi < AFI_MAX; afi++)
-		for (ALL_LIST_ELEMENTS_RO(group->listen_range[afi], node, range))
-			bgp_listen_range_warn(vty, group, range);
-}
-
 DEFUN (bgp_listen_range,
        bgp_listen_range_cmd,
        "bgp listen range <A.B.C.D/M|X:X::X:X/M> peer-group PGNAME",
@@ -4251,8 +4167,9 @@ DEFUN (bgp_listen_range,
        "Peer-group name\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result result;
 	struct prefix range;
-	struct peer_group *group, *existing_group;
 	afi_t afi;
 	int ret;
 	int idx = 0;
@@ -4280,40 +4197,11 @@ DEFUN (bgp_listen_range,
 
 	apply_mask(&range);
 
-	/* Check if same listen range is already configured. */
-	existing_group = listen_range_exists(bgp, &range, 1);
-	if (existing_group) {
-		if (strcmp(existing_group->name, peergroup) == 0)
-			return CMD_SUCCESS;
-		else {
-			vty_out(vty,
-				"%% Same listen range is attached to peer-group %s\n",
-				existing_group->name);
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-	}
+	result = bgp_listen_range_set_check(bgp, range, peergroup, &out);
+	if (result == BGP_CFG_OK)
+		result = bgp_listen_range_set(bgp, range, peergroup, &out);
 
-	/* Check if an overlapping listen range exists. */
-	if (listen_range_exists(bgp, &range, 0)) {
-		vty_out(vty,
-			"%% Listen range overlaps with existing listen range\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	group = peer_group_lookup(bgp, peergroup);
-	if (!group) {
-		vty_out(vty, "%% Configure the peer-group first\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	/* if need start listening */
-	bgp_need_listening(bgp);
-
-	ret = peer_group_listen_range_add(group, &range);
-	if (!ret && !bgp_config_inprocess())
-		bgp_listen_range_warn(vty, group, &range);
-
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, result, &out);
 }
 
 DEFUN (no_bgp_listen_range,
@@ -4328,8 +4216,9 @@ DEFUN (no_bgp_listen_range,
        "Peer-group name\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result result;
 	struct prefix range;
-	struct peer_group *group;
 	afi_t afi;
 	int ret;
 	int idx = 0;
@@ -4357,20 +4246,11 @@ DEFUN (no_bgp_listen_range,
 
 	apply_mask(&range);
 
-	group = peer_group_lookup(bgp, peergroup);
-	if (!group) {
-		vty_out(vty, "%% Peer-group does not exist\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
+	result = bgp_listen_range_unset_check(bgp, peergroup, &out);
+	if (result == BGP_CFG_OK)
+		result = bgp_listen_range_unset(bgp, range, peergroup, &out);
 
-	ret = peer_group_listen_range_del(group, &range);
-
-	/*
-	 * if need stop listening
-	 */
-	bgp_may_stop_listening(bgp, vty);
-
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, result, &out);
 }
 
 void bgp_config_write_listen(struct vty *vty, struct bgp *bgp)
@@ -4778,79 +4658,22 @@ DEFUN (no_neighbor,
        "Automatically detect remote ASN\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	int idx_peer = 2;
-	int ret;
+	enum bgp_cfg_result ret;
 	union sockunion su;
-	struct peer_group *group;
-	struct peer *peer;
-	struct peer *other;
-	afi_t afi;
-	int lr_count;
 
-	ret = str2sockunion(argv[idx_peer]->arg, &su);
-	if (ret < 0) {
-		/* look up for neighbor by interface name config. */
-		peer = peer_lookup_by_conf_if(bgp, argv[idx_peer]->arg);
-		if (peer) {
-			/* Request zebra to terminate IPv6 RAs on this
-			 * interface. */
-			if (peer->ifp)
-				bgp_zebra_terminate_radv(peer->bgp, peer);
-			other = peer->doppelganger;
-			peer_notify_unconfig(peer->connection);
-			peer_delete(peer);
-			if (other && other->connection->status != Deleted) {
-				peer_notify_unconfig(other->connection);
-				peer_delete(other);
-			}
-			return CMD_SUCCESS;
-		}
-
-		group = peer_group_lookup(bgp, argv[idx_peer]->arg);
-		if (group) {
-			for (afi = AFI_IP; afi < AFI_MAX; afi++) {
-				lr_count = listcount(group->listen_range[afi]);
-				if (lr_count) {
-					vty_out(vty,
-						"%%Peer-group %s is attached to %d listen-range(s), delete them first\n",
-						group->name, lr_count);
-					return CMD_WARNING_CONFIG_FAILED;
-				}
-			}
-			peer_group_notify_unconfig(group);
-			peer_group_delete(group);
-		} else {
-			vty_out(vty, "%% Create the peer-group first\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
+	if (str2sockunion(argv[idx_peer]->arg, &su) < 0) {
+		ret = bgp_neighbor_name_unset_check(bgp, argv[idx_peer]->arg, &out);
+		if (ret == BGP_CFG_OK)
+			ret = bgp_neighbor_name_unset(bgp, argv[idx_peer]->arg, &out);
 	} else {
-		peer = peer_lookup(bgp, &su);
-		if (peer) {
-			if (peer_dynamic_neighbor(peer)) {
-				vty_out(vty,
-					"%% Operation not allowed on a dynamic neighbor\n");
-				return CMD_WARNING_CONFIG_FAILED;
-			}
-
-			other = peer->doppelganger;
-
-			if (CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_ENHE))
-				bgp_zebra_terminate_radv(peer->bgp, peer);
-
-			peer_notify_unconfig(peer->connection);
-			peer_delete(peer);
-			if (other && other->connection->status != Deleted) {
-				peer_notify_unconfig(other->connection);
-				peer_delete(other);
-			}
-		}
+		ret = bgp_neighbor_address_unset_check(bgp, su, &out);
+		if (ret == BGP_CFG_OK)
+			ret = bgp_neighbor_address_unset(bgp, su, &out);
 	}
 
-	/*
-	 * if need stop listening
-	 */
-	bgp_may_stop_listening(bgp, vty);
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFUN (no_neighbor_interface_config,
@@ -4870,27 +4693,15 @@ DEFUN (no_neighbor_interface_config,
        "Automatically detect remote ASN\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	int idx_word = 2;
-	struct peer *peer, *other;
+	enum bgp_cfg_result ret;
 
-	/* look up for neighbor by interface name config. */
-	peer = peer_lookup_by_conf_if(bgp, argv[idx_word]->arg);
-	if (peer) {
-		/* Request zebra to terminate IPv6 RAs on this interface. */
-		if (peer->ifp)
-			bgp_zebra_terminate_radv(peer->bgp, peer);
-		other = peer->doppelganger;
-		peer_notify_unconfig(peer->connection);
-		peer_delete(peer);
-		if (other && other->connection->status != Deleted) {
-			peer_notify_unconfig(other->connection);
-			peer_delete(other);
-		}
-	} else {
-		vty_out(vty, "%% Create the bgp interface first\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	return CMD_SUCCESS;
+	ret = bgp_neighbor_interface_unset_check(bgp, argv[idx_word]->arg, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_neighbor_interface_unset(bgp, argv[idx_word]->arg, &out);
+
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFUN (no_neighbor_peer_group,
@@ -4902,33 +4713,15 @@ DEFUN (no_neighbor_peer_group,
        "Configure peer-group\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	int idx_word = 2;
-	struct peer_group *group;
-	afi_t afi;
-	int lr_count;
+	enum bgp_cfg_result ret;
 
-	group = peer_group_lookup(bgp, argv[idx_word]->arg);
-	if (group) {
-		for (afi = AFI_IP; afi < AFI_MAX; afi++) {
-			lr_count = listcount(group->listen_range[afi]);
-			if (lr_count) {
-				vty_out(vty,
-					"%%Peer-group %s is attached to %d listen-range(s), delete them first\n",
-					group->name, lr_count);
-				return CMD_WARNING_CONFIG_FAILED;
-			}
-		}
-		peer_group_notify_unconfig(group);
-		peer_group_delete(group);
-		/*
-		 * if need stop listening
-		 */
-		bgp_may_stop_listening(bgp, vty);
-	} else {
-		vty_out(vty, "%% Create the peer-group first\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	return CMD_SUCCESS;
+	ret = bgp_neighbor_group_unset_check(bgp, argv[idx_word]->arg, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_neighbor_group_unset(bgp, argv[idx_word]->arg, &out);
+
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFUN (no_neighbor_interface_peer_group_remote_as,
@@ -5126,15 +4919,19 @@ DEFUN (neighbor_password,
 {
 	int idx_peer = 1;
 	int idx_line = 3;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
-	int ret;
 
 	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	ret = peer_password_set(peer, argv[idx_line]->arg);
-	return bgp_vty_return(vty, ret);
+	ret = bgp_neighbor_password_set_check(argv[idx_line]->arg, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_neighbor_password_set(peer, argv[idx_line]->arg, &out);
+
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFUN (no_neighbor_password,
@@ -5147,19 +4944,14 @@ DEFUN (no_neighbor_password,
        "The password\n")
 {
 	int idx_peer = 2;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	struct peer *peer;
-	int ret;
 
 	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	ret = peer_password_unset(peer);
-	if (!ret && peer->group && CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP) &&
-	    !bgp_config_inprocess())
-		bgp_listen_range_warn_group(vty, peer->group);
-
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, bgp_neighbor_password_unset(peer, &out), &out);
 }
 
 DEFUN (neighbor_activate,
@@ -5258,39 +5050,21 @@ DEFUN (no_neighbor_set_peer_group,
        "Peer-group name\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	int idx_peer = 2;
 	int idx_word = 4;
-	int ret;
-	struct peer *peer, *other;
-	struct peer_group *group;
+	enum bgp_cfg_result ret;
+	struct peer *peer;
 
 	peer = peer_lookup_vty(vty, argv[idx_peer]->arg);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	group = peer_group_lookup(bgp, argv[idx_word]->arg);
-	if (!group) {
-		vty_out(vty, "%% Configure the peer-group first\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
+	ret = bgp_neighbor_member_unset_check(bgp, argv[idx_word]->arg, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_neighbor_member_unset(bgp, peer, &out);
 
-	if (CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_ENHE))
-		bgp_zebra_terminate_radv(peer->bgp, peer);
-
-	other = peer->doppelganger;
-	peer_notify_unconfig(peer->connection);
-	ret = peer_delete(peer);
-	if (other && other->connection->status != Deleted) {
-		peer_notify_unconfig(other->connection);
-		peer_delete(other);
-	}
-
-	/*
-	 * if need stop listening
-	 */
-	bgp_may_stop_listening(bgp, vty);
-
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 ALIAS_HIDDEN(no_neighbor_set_peer_group, no_neighbor_set_peer_group_hidden_cmd,

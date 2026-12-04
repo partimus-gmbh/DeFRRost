@@ -1255,6 +1255,467 @@ enum bgp_cfg_result bgp_neighbor_interface_member_set(struct bgp *bgp, const cha
 	return bgp_neighbor_bind(bgp, NULL, peer, group_name, out);
 }
 
+/*
+ * Upstream FRR: bgp_vty.c (the four removals of a neighbor): the neighbor,
+ * then its doppelganger when that one is not deleted yet. The answer of
+ * peer_delete() for the neighbor.
+ */
+static int bgp_neighbor_delete_with_doppelganger(struct peer *peer)
+{
+	struct peer *other = peer->doppelganger;
+	int ret;
+
+	peer_notify_unconfig(peer->connection);
+	ret = peer_delete(peer);
+	if (other && other->connection->status != Deleted) {
+		peer_notify_unconfig(other->connection);
+		peer_delete(other);
+	}
+
+	return ret;
+}
+
+/*
+ * Upstream FRR: bgp_vty.c (bgp_may_stop_listening(), without its vty, which
+ * it did not use): check if there is no neighbor nor listening range on
+ * bgp.
+ */
+static void bgp_may_stop_listening(struct bgp *bgp)
+{
+	struct listnode *node, *nnode;
+	struct peer_group *group;
+	struct vrf *vrf;
+	afi_t afi;
+
+	if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
+		return;
+
+	for (ALL_LIST_ELEMENTS(bgp->group, node, nnode, group)) {
+		for (afi = AFI_IP; afi < AFI_MAX; afi++) {
+			if (!list_isempty(group->listen_range[afi]))
+				return;
+		}
+	}
+
+	if (!list_isempty(bgp->peer))
+		return;
+
+	vrf = bgp_vrf_lookup_by_instance_type(bgp);
+	bgp_handle_socket(bgp, vrf, VRF_UNKNOWN, false);
+	UNSET_FLAG(bgp->flags, BGP_FLAG_VRF_MAY_LISTEN);
+}
+
+enum bgp_cfg_result bgp_neighbor_group_unset_rule(bool found, struct bgp_cfg_out *out)
+{
+	if (!found) {
+		bgp_cfg_out_add(out, "%% Create the peer-group first\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_group_listen_range_rule(const char *name, int ranges,
+							 struct bgp_cfg_out *out)
+{
+	if (ranges) {
+		bgp_cfg_out_add(out,
+				"%%Peer-group %s is attached to %d listen-range(s), delete them first\n",
+				name, ranges);
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+/* The checks of the two removals of a group by its name. */
+static enum bgp_cfg_result bgp_neighbor_group_removal_check(struct peer_group *group,
+							    struct bgp_cfg_out *out)
+{
+	enum bgp_cfg_result ret;
+	afi_t afi;
+
+	ret = bgp_neighbor_group_unset_rule(group != NULL, out);
+	if (ret != BGP_CFG_OK)
+		return ret;
+
+	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
+		ret = bgp_neighbor_group_listen_range_rule(group->name,
+							   listcount(group->listen_range[afi]),
+							   out);
+		if (ret != BGP_CFG_OK)
+			return ret;
+	}
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's no_neighbor and no_neighbor_peer_group (bgp_vty.c), a group. */
+static void bgp_neighbor_group_delete(struct bgp *bgp, struct peer_group *group)
+{
+	peer_group_notify_unconfig(group);
+	peer_group_delete(group);
+	/*
+	 * if need stop listening
+	 */
+	bgp_may_stop_listening(bgp);
+}
+
+/* The body of upstream FRR's no_neighbor and no_neighbor_interface_config (bgp_vty.c). */
+static void bgp_neighbor_interface_delete(struct peer *peer)
+{
+	/* Request zebra to terminate IPv6 RAs on this interface. */
+	if (peer->ifp)
+		bgp_zebra_terminate_radv(peer->bgp, peer);
+	bgp_neighbor_delete_with_doppelganger(peer);
+}
+
+enum bgp_cfg_result bgp_neighbor_address_unset_check(struct bgp *bgp, union sockunion su,
+						     struct bgp_cfg_out *out)
+{
+	struct peer *peer = peer_lookup(bgp, &su);
+
+	return bgp_neighbor_dynamic_rule(peer && peer_dynamic_neighbor(peer), out);
+}
+
+/* The body of upstream FRR's no_neighbor (bgp_vty.c), an address. */
+enum bgp_cfg_result bgp_neighbor_address_unset(struct bgp *bgp, union sockunion su,
+					       struct bgp_cfg_out *out)
+{
+	struct peer *peer;
+
+	peer = peer_lookup(bgp, &su);
+	if (peer) {
+		if (peer_dynamic_neighbor(peer))
+			return bgp_neighbor_dynamic_rule(true, out);
+
+		if (CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_ENHE))
+			bgp_zebra_terminate_radv(peer->bgp, peer);
+
+		bgp_neighbor_delete_with_doppelganger(peer);
+	}
+
+	/*
+	 * if need stop listening
+	 */
+	bgp_may_stop_listening(bgp);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_name_unset_check(struct bgp *bgp, const char *name,
+						  struct bgp_cfg_out *out)
+{
+	if (peer_lookup_by_conf_if(bgp, name))
+		return BGP_CFG_OK;
+
+	return bgp_neighbor_group_removal_check(peer_group_lookup(bgp, name), out);
+}
+
+/* The body of upstream FRR's no_neighbor (bgp_vty.c), a name. */
+enum bgp_cfg_result bgp_neighbor_name_unset(struct bgp *bgp, const char *name,
+					    struct bgp_cfg_out *out)
+{
+	struct peer_group *group;
+	struct peer *peer;
+
+	/* look up for neighbor by interface name config. */
+	peer = peer_lookup_by_conf_if(bgp, name);
+	if (peer) {
+		/* kept: no stop of the listening */
+		bgp_neighbor_interface_delete(peer);
+		return BGP_CFG_OK;
+	}
+
+	group = peer_group_lookup(bgp, name);
+	if (!group)
+		return bgp_neighbor_group_unset_rule(false, out);
+
+	bgp_neighbor_group_delete(bgp, group);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_interface_unset_rule(bool found, struct bgp_cfg_out *out)
+{
+	if (!found) {
+		bgp_cfg_out_add(out, "%% Create the bgp interface first\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_interface_unset_check(struct bgp *bgp, const char *conf_if,
+						       struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_interface_unset_rule(peer_lookup_by_conf_if(bgp, conf_if) != NULL, out);
+}
+
+/* The body of upstream FRR's no_neighbor_interface_config (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_interface_unset(struct bgp *bgp, const char *conf_if,
+						 struct bgp_cfg_out *out)
+{
+	struct peer *peer;
+
+	/* look up for neighbor by interface name config. */
+	peer = peer_lookup_by_conf_if(bgp, conf_if);
+	if (!peer)
+		return bgp_neighbor_interface_unset_rule(false, out);
+
+	/* kept: no stop of the listening */
+	bgp_neighbor_interface_delete(peer);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_group_unset_check(struct bgp *bgp, const char *name,
+						   struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_group_removal_check(peer_group_lookup(bgp, name), out);
+}
+
+/* The body of upstream FRR's no_neighbor_peer_group (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_group_unset(struct bgp *bgp, const char *name,
+					     struct bgp_cfg_out *out)
+{
+	struct peer_group *group = peer_group_lookup(bgp, name);
+
+	if (!group)
+		return bgp_neighbor_group_unset_rule(false, out);
+
+	bgp_neighbor_group_delete(bgp, group);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_member_unset_check(struct bgp *bgp, const char *group_name,
+						    struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_group_found_rule(peer_group_lookup(bgp, group_name) != NULL, out);
+}
+
+/* The body of upstream FRR's no_neighbor_set_peer_group (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_member_unset(struct bgp *bgp, struct peer *peer,
+					      struct bgp_cfg_out *out)
+{
+	int ret;
+
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_ENHE))
+		bgp_zebra_terminate_radv(peer->bgp, peer);
+
+	ret = bgp_neighbor_delete_with_doppelganger(peer);
+
+	/*
+	 * if need stop listening
+	 */
+	bgp_may_stop_listening(bgp);
+
+	return bgp_neighbor_refused(ret, out);
+}
+
+/*
+ * Upstream FRR: bgp_vty.c (listen_range_exists()): the group of the instance
+ * that has this listen range (exact) or one that overlaps it.
+ */
+static struct peer_group *bgp_listen_range_exists(struct bgp *bgp, struct prefix *range, int exact)
+{
+	struct listnode *node, *nnode;
+	struct listnode *node1, *nnode1;
+	struct peer_group *group;
+	struct prefix *lr;
+	afi_t afi;
+	int match;
+
+	afi = family2afi(range->family);
+	for (ALL_LIST_ELEMENTS(bgp->group, node, nnode, group)) {
+		for (ALL_LIST_ELEMENTS(group->listen_range[afi], node1, nnode1, lr)) {
+			if (exact)
+				match = prefix_same(range, lr);
+			else
+				match = (prefix_match(range, lr) || prefix_match(lr, range));
+			if (match)
+				return group;
+		}
+	}
+
+	return NULL;
+}
+
+/* The body of upstream FRR's bgp_listen_range_warn() (bgp_vty.c), the text into out. */
+static void bgp_listen_range_warn(const struct peer_group *group, const struct prefix *range,
+				  struct bgp_cfg_out *out)
+{
+	if (range->prefixlen || group->conf->password)
+		return;
+
+	bgp_cfg_out_add(out,
+			"%% Listen range %pFX of peer-group %s accepts connections from any address without a password\n",
+			range, group->name);
+}
+
+/* The body of upstream FRR's bgp_listen_range_warn_group() (bgp_vty.c), the texts into out. */
+static void bgp_listen_range_warn_group(const struct peer_group *group, struct bgp_cfg_out *out)
+{
+	struct listnode *node;
+	struct prefix *range;
+	afi_t afi;
+
+	for (afi = AFI_IP; afi < AFI_MAX; afi++)
+		for (ALL_LIST_ELEMENTS_RO(group->listen_range[afi], node, range))
+			bgp_listen_range_warn(group, range, out);
+}
+
+enum bgp_cfg_result bgp_listen_range_attached_rule(const char *other_group, struct bgp_cfg_out *out)
+{
+	if (other_group) {
+		bgp_cfg_out_add(out, "%% Same listen range is attached to peer-group %s\n",
+				other_group);
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_listen_range_overlap_rule(bool overlap, struct bgp_cfg_out *out)
+{
+	if (overlap) {
+		bgp_cfg_out_add(out, "%% Listen range overlaps with existing listen range\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_listen_range_set_check(struct bgp *bgp, struct prefix range,
+					       const char *group_name, struct bgp_cfg_out *out)
+{
+	struct peer_group *existing_group;
+	enum bgp_cfg_result ret;
+
+	/* Check if same listen range is already configured. */
+	existing_group = bgp_listen_range_exists(bgp, &range, 1);
+	if (existing_group) {
+		/* the early accept: nothing more is read */
+		if (strcmp(existing_group->name, group_name) == 0)
+			return BGP_CFG_OK;
+		return bgp_listen_range_attached_rule(existing_group->name, out);
+	}
+
+	/* Check if an overlapping listen range exists. */
+	ret = bgp_listen_range_overlap_rule(bgp_listen_range_exists(bgp, &range, 0) != NULL, out);
+	if (ret != BGP_CFG_OK)
+		return ret;
+
+	return bgp_neighbor_group_found_rule(peer_group_lookup(bgp, group_name) != NULL, out);
+}
+
+/* The body of upstream FRR's bgp_listen_range (bgp_vty.c). */
+enum bgp_cfg_result bgp_listen_range_set(struct bgp *bgp, struct prefix range,
+					 const char *group_name, struct bgp_cfg_out *out)
+{
+	struct peer_group *group, *existing_group;
+	int ret;
+
+	/* kept: the range in place in the group of the command calls nothing */
+	existing_group = bgp_listen_range_exists(bgp, &range, 1);
+	if (existing_group && strcmp(existing_group->name, group_name) == 0)
+		return BGP_CFG_OK;
+
+	group = peer_group_lookup(bgp, group_name);
+	if (!group)
+		return bgp_neighbor_group_found_rule(false, out);
+
+	/* if need start listening */
+	bgp_need_listening(bgp);
+
+	/* kept: a group without an AS is refused behind bgp_need_listening() */
+	ret = peer_group_listen_range_add(group, &range);
+	if (!ret && !bgp_config_inprocess())
+		bgp_listen_range_warn(group, &range, out);
+
+	return bgp_neighbor_refused(ret, out);
+}
+
+enum bgp_cfg_result bgp_listen_range_group_rule(bool found, struct bgp_cfg_out *out)
+{
+	if (!found) {
+		bgp_cfg_out_add(out, "%% Peer-group does not exist\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_listen_range_unset_check(struct bgp *bgp, const char *group_name,
+						 struct bgp_cfg_out *out)
+{
+	return bgp_listen_range_group_rule(peer_group_lookup(bgp, group_name) != NULL, out);
+}
+
+/* The body of upstream FRR's no_bgp_listen_range (bgp_vty.c). */
+enum bgp_cfg_result bgp_listen_range_unset(struct bgp *bgp, struct prefix range,
+					   const char *group_name, struct bgp_cfg_out *out)
+{
+	struct peer_group *group;
+	int ret;
+
+	group = peer_group_lookup(bgp, group_name);
+	if (!group)
+		return bgp_listen_range_group_rule(false, out);
+
+	ret = peer_group_listen_range_del(group, &range);
+
+	/*
+	 * if need stop listening
+	 */
+	bgp_may_stop_listening(bgp);
+
+	/*
+	 * kept: a range that is not there is refused behind the stop of the
+	 * listening. peer_group_listen_range_del() answers that before its
+	 * first write.
+	 */
+	return bgp_neighbor_refused(ret, out);
+}
+
+enum bgp_cfg_result bgp_neighbor_password_set_rule(size_t len, struct bgp_cfg_out *out)
+{
+	if (len < PEER_PASSWORD_MINLEN || len > PEER_PASSWORD_MAXLEN)
+		return bgp_neighbor_refused(BGP_ERR_INVALID_VALUE, out);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_password_set_check(const char *password, struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_password_set_rule(password ? strlen(password) : 0, out);
+}
+
+/* The body of upstream FRR's neighbor_password (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_password_set(struct peer *peer, const char *password,
+					      struct bgp_cfg_out *out)
+{
+	int ret = peer_password_set(peer, password);
+
+	/* the password is in place: bgp_md5_set() failed behind it */
+	if (ret == BGP_ERR_TCPSIG_FAILED) {
+		bgp_neighbor_refused(ret, out);
+		return BGP_CFG_STORED_REFUSED;
+	}
+
+	/* BGP_ERR_INVALID_VALUE comes before the first write */
+	return bgp_neighbor_refused(ret, out);
+}
+
+/* The body of upstream FRR's no_neighbor_password (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_password_unset(struct peer *peer, struct bgp_cfg_out *out)
+{
+	int ret;
+
+	ret = peer_password_unset(peer);
+	if (!ret && peer->group && CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP) &&
+	    !bgp_config_inprocess())
+		bgp_listen_range_warn_group(peer->group, out);
+
+	return bgp_neighbor_refused(ret, out);
+}
 
 /* Graceful restart, shutdown, role, attributes, BGP-LS. */
 
