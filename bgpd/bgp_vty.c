@@ -21296,7 +21296,32 @@ static void bgp_config_write_family(struct vty *vty, struct bgp *bgp, afi_t afi,
 	vty_endframe(vty, " exit-address-family\n");
 }
 
+static int bgp_state_text_write(struct vty *vty);
+
 int bgp_config_write(struct vty *vty)
+{
+	/* the model holds the configuration of BGP, bgpd writes no text of it */
+	if (bgp_model_mode())
+		return 0;
+	return bgp_state_text_write(vty);
+}
+
+/*
+ * The state of BGP as the text of the classic commands. In model mode it is
+ * no configuration (nothing reads it back), it shows what bgpd runs with.
+ */
+DEFUN_HIDDEN (show_bgp_state_text,
+	      show_bgp_state_text_cmd,
+	      "show bgp state-text",
+	      SHOW_STR
+	      BGP_STR
+	      "The state of BGP as the text of the classic commands\n")
+{
+	bgp_state_text_write(vty);
+	return CMD_SUCCESS;
+}
+
+static int bgp_state_text_write(struct vty *vty)
 {
 	struct bgp *bgp;
 	struct peer_group *group;
@@ -21306,10 +21331,6 @@ int bgp_config_write(struct vty *vty)
 	afi_t afi;
 	safi_t safi;
 	uint32_t tovpn_sid_index = 0;
-
-	/* the model holds the configuration of BGP, bgpd writes no text of it */
-	if (bgp_model_mode())
-		return 0;
 
 	hook_call(bgp_snmp_traps_config_write, vty);
 
@@ -24181,6 +24202,7 @@ void bgp_vty_init(void)
 
 	/* "show [ip] bgp vrfs" commands. */
 	install_element(VIEW_NODE, &show_bgp_vrfs_cmd);
+	install_element(VIEW_NODE, &show_bgp_state_text_cmd);
 
 	/* Some overall BGP information */
 	install_element(VIEW_NODE, &show_bgp_router_cmd);
