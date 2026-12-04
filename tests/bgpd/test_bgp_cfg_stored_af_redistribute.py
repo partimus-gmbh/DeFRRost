@@ -6,6 +6,15 @@ import frrtest
 
 
 # The cases that test_bgp_cfg_stored_af_redistribute.c adds to the program, in the order
-# the program prints them. None yet.
+# the program prints them.
 class TestBgpCfgStoredAfRedistribute(frrtest.TestMultiOut):
     program = "./test_bgp_cfg_stored"
+
+
+for case in [
+    "af redistribute, redistribute stored, then the registration found in place",
+    "af redistribute, redistribute unchanged, the registration found in place",
+    "af redistribute, redistribute keeping both, the registration found in place",
+    "af redistribute, redistribute stored and registered",
+]:
+    TestBgpCfgStoredAfRedistribute.okfail(case)

@@ -452,6 +452,7 @@ test_bgp_cfg_stored_wraps_af_networks = \
 
 # the stand-ins of test_bgp_cfg_stored_af_redistribute.c
 test_bgp_cfg_stored_wraps_af_redistribute = \
+	-Wl,--wrap=bgp_redistribute_set \
 	# end
 
 tests_bgpd_test_bgp_cfg_stored_SOURCES = \

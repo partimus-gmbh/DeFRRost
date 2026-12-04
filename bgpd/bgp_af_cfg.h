@@ -192,5 +192,115 @@ extern enum bgp_cfg_result bgp_af_aggregate_unset(struct bgp *bgp, afi_t afi, sa
 
 /* Redistribution, maximum-paths, prefer-global, upa. */
 
+/*
+ * The redistribution of the routes of another protocol into an address
+ * family of an instance (struct bgp_redist in bgp->redist[afi][type], one
+ * entry per instance of the protocol). The handlers of bgp_vty.c keep
+ * their parse: the route type from its token (proto_redistnum(), "%
+ * Invalid route type"), the protocol of the forms with an instance, the
+ * numbers, and the lookup of the route-map by its name
+ * (route_map_lookup_warn_noexist(), whose note goes to a shell session
+ * only). The IPv4 handlers hand AFI_IP in every node they are installed
+ * in (address-family ipv4 unicast, and the router node for the hidden
+ * aliases), the IPv6 ones AFI_IP6.
+ *
+ * CLI: "redistribute " FRR_IP_REDIST_STR_BGPD
+ * CLI: "redistribute " FRR_IP_REDIST_STR_BGPD " route-map RMAP_NAME"
+ * CLI: "redistribute " FRR_IP_REDIST_STR_BGPD " metric (0-4294967295)"
+ * CLI: "redistribute " FRR_IP_REDIST_STR_BGPD " route-map RMAP_NAME metric (0-4294967295)"
+ * CLI: "redistribute " FRR_IP_REDIST_STR_BGPD " metric (0-4294967295) route-map RMAP_NAME"
+ * CLI: redistribute <ospf|table|table-direct> (1-65535)
+ * CLI: redistribute <ospf|table|table-direct> (1-65535) route-map RMAP_NAME
+ * CLI: redistribute <ospf|table|table-direct> (1-65535) metric (0-4294967295)
+ * CLI: redistribute <ospf|table|table-direct> (1-65535) route-map RMAP_NAME metric (0-4294967295)
+ * CLI: redistribute <ospf|table|table-direct> (1-65535) metric (0-4294967295) route-map RMAP_NAME
+ * CLI: "redistribute " FRR_IP6_REDIST_STR_BGPD
+ * CLI: "redistribute " FRR_IP6_REDIST_STR_BGPD " route-map RMAP_NAME"
+ * CLI: "redistribute " FRR_IP6_REDIST_STR_BGPD " metric (0-4294967295)"
+ * CLI: "redistribute " FRR_IP6_REDIST_STR_BGPD " route-map RMAP_NAME metric (0-4294967295)"
+ * CLI: "redistribute " FRR_IP6_REDIST_STR_BGPD " metric (0-4294967295) route-map RMAP_NAME"
+ * CLI: redistribute table-direct (1-65535)$table_id [{metric$metric (0-4294967295)$metric_val|route-map WORD$rmap}]
+ * CLI: no redistribute <ospf|table|table-direct> (1-65535) [{metric (0-4294967295)|route-map RMAP_NAME}]
+ * CLI: "no redistribute " FRR_IP_REDIST_STR_BGPD " [{metric (0-4294967295)|route-map RMAP_NAME}]"
+ * CLI: no redistribute table-direct (1-65535)$table_id [{metric (0-4294967295)|route-map WORD}]
+ * CLI: "no redistribute " FRR_IP6_REDIST_STR_BGPD " [{metric (0-4294967295)|route-map RMAP_NAME}]"
+ */
+
+/*
+ * Rule: table-direct does not take the main or the local routing table
+ * (RT_TABLE_MAIN, RT_TABLE_LOCAL). Both forms of IPv4 with table-direct ask
+ * this rule alone, for set and removal: they read nothing of the instance
+ * and have no refusal for an instance of a VRF (kept).
+ */
+extern enum bgp_cfg_result bgp_af_redistribute_table_direct_rule(unsigned int table_id,
+								 struct bgp_cfg_out *out);
+/*
+ * Rule of the IPv6 forms of table-direct, for set and removal: only an
+ * instance whose VRF ID is VRF_DEFAULT (vrf_default), then the rule above.
+ * The VRF is refused first.
+ */
+extern enum bgp_cfg_result bgp_af_redistribute_ipv6_table_direct_rule(bool vrf_default,
+								      unsigned int table_id,
+								      struct bgp_cfg_out *out);
+/* The checks of the two IPv6 forms of table-direct: the rule above for bgp. */
+extern enum bgp_cfg_result bgp_af_redistribute_ipv6_table_direct_set_check(const struct bgp *bgp,
+									   unsigned int table_id,
+									   struct bgp_cfg_out *out);
+extern enum bgp_cfg_result
+bgp_af_redistribute_ipv6_table_direct_unset_check(const struct bgp *bgp, unsigned int table_id,
+						  struct bgp_cfg_out *out);
+
+/*
+ * What a redistribute command does with the route-map or the metric of the
+ * entry: the command names it (GIVE), or does not name it and removes what
+ * the entry has (REMOVE, every form but one), or does not name it and keeps
+ * what the entry has (KEEP, the IPv6 form of table-direct, kept).
+ */
+struct route_map;
+
+enum bgp_af_redistribute_option {
+	BGP_AF_REDISTRIBUTE_REMOVE = 0,
+	BGP_AF_REDISTRIBUTE_GIVE,
+	BGP_AF_REDISTRIBUTE_KEEP,
+};
+
+/*
+ * The setter of every set form: bgp_redist_add() for (afi, type,
+ * instance), then the route-map step and the metric step, in the order
+ * metric_first says (each handler passes the order of its classic body:
+ * the metric first for the forms that name only a route-map and for the
+ * forms that name the metric before the route-map), then
+ * bgp_redistribute_set() with whether either step changed the entry. The
+ * route-map step: GIVE calls bgp_redistribute_rmap_set() with rmap_name
+ * (the name as typed) and route_map (what the handler's lookup found, NULL
+ * for none), REMOVE calls bgp_redistribute_rmap_unset(). The metric step:
+ * GIVE calls bgp_redistribute_metric_set() with metric, REMOVE
+ * bgp_redistribute_metric_unset(). KEEP calls nothing. rmap_name and
+ * route_map are read only with GIVE, metric only with GIVE.
+ *
+ * BGP_CFG_OK: bgp_redistribute_set() answered CMD_SUCCESS.
+ * BGP_CFG_STORED_WARNED: bgp_redistribute_set() answered CMD_WARNING, which
+ * it does only when it was told that nothing changed and found the
+ * registration of the type (and instance) for the VRF of bgp in place in
+ * the process's zclient. The entry with the route-map and the metric of
+ * the command is in place then (written before, or as it was), and the
+ * registration is in place (kept: the classic CLI answered CMD_WARNING
+ * without a text). The registration of an instance of a protocol (ospf,
+ * table) is one per process and afi, not per VRF: an entry of another
+ * instance gets the warning, its own entry written.
+ */
+extern enum bgp_cfg_result
+bgp_af_redistribute_set(struct bgp *bgp, afi_t afi, int type, unsigned short instance,
+			enum bgp_af_redistribute_option rmap_option, const char *rmap_name,
+			struct route_map *route_map, enum bgp_af_redistribute_option metric_option,
+			uint32_t metric, bool metric_first);
+/*
+ * The setter of every removal: bgp_redistribute_unset() for (afi, type,
+ * instance), whatever route-map or metric the command named (kept: the
+ * classic handlers ignore them). Always BGP_CFG_OK.
+ */
+extern enum bgp_cfg_result bgp_af_redistribute_unset(struct bgp *bgp, afi_t afi, int type,
+						     unsigned short instance);
+
 
 #endif /* _FRR_BGP_AF_CFG_H */
