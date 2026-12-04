@@ -2261,6 +2261,153 @@ enum bgp_cfg_result bgp_neighbor_af_flag_unset(struct peer *peer, afi_t afi, saf
 
 /* Policies of a neighbor in an address family. */
 
+enum bgp_cfg_result bgp_neighbor_af_distribute_list_set_rule(bool prefix_list,
+							     struct bgp_cfg_out *out)
+{
+	if (prefix_list) {
+		bgp_cfg_out_add(out, "%% %s\n", bgp_cfg_error_text(BGP_ERR_PEER_FILTER_CONFLICT));
+		return BGP_CFG_REFUSED;
+	}
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_af_prefix_list_set_rule(bool distribute_list,
+							 struct bgp_cfg_out *out)
+{
+	if (distribute_list) {
+		bgp_cfg_out_add(out, "%% %s\n", bgp_cfg_error_text(BGP_ERR_PEER_FILTER_CONFLICT));
+		return BGP_CFG_REFUSED;
+	}
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_af_distribute_list_set_check(struct peer *peer, afi_t afi,
+							      safi_t safi, int direct,
+							      struct bgp_cfg_out *out)
+{
+	const struct bgp_filter *filter = &peer->filter[afi][safi];
+
+	/* peer_distribute_set() refuses such a direct first */
+	if (direct != FILTER_IN && direct != FILTER_OUT)
+		return BGP_CFG_OK;
+	return bgp_neighbor_af_distribute_list_set_rule(filter->plist[direct].name != NULL, out);
+}
+
+/* peer_distribute_set(): every refusal before its first write. */
+enum bgp_cfg_result bgp_neighbor_af_distribute_list_set(struct peer *peer, afi_t afi, safi_t safi,
+							int direct, const char *name,
+							struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_refused(peer_distribute_set(peer, afi, safi, direct, name), out);
+}
+
+/* peer_distribute_unset(): every refusal before its first write. */
+enum bgp_cfg_result bgp_neighbor_af_distribute_list_unset(struct peer *peer, afi_t afi, safi_t safi,
+							  int direct, struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_refused(peer_distribute_unset(peer, afi, safi, direct), out);
+}
+
+enum bgp_cfg_result bgp_neighbor_af_prefix_list_set_check(struct peer *peer, afi_t afi, safi_t safi,
+							  int direct, struct bgp_cfg_out *out)
+{
+	const struct bgp_filter *filter = &peer->filter[afi][safi];
+
+	/* peer_prefix_list_set() refuses such a direct first */
+	if (direct != FILTER_IN && direct != FILTER_OUT)
+		return BGP_CFG_OK;
+	return bgp_neighbor_af_prefix_list_set_rule(filter->dlist[direct].name != NULL, out);
+}
+
+/* peer_prefix_list_set(): every refusal before its first write. */
+enum bgp_cfg_result bgp_neighbor_af_prefix_list_set(struct peer *peer, afi_t afi, safi_t safi,
+						    int direct, const char *name,
+						    struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_refused(peer_prefix_list_set(peer, afi, safi, direct, name), out);
+}
+
+/* peer_prefix_list_unset(): every refusal before its first write. */
+enum bgp_cfg_result bgp_neighbor_af_prefix_list_unset(struct peer *peer, afi_t afi, safi_t safi,
+						      int direct, struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_refused(peer_prefix_list_unset(peer, afi, safi, direct), out);
+}
+
+/* peer_aslist_set(): every refusal before its first write. */
+enum bgp_cfg_result bgp_neighbor_af_filter_list_set(struct peer *peer, afi_t afi, safi_t safi,
+						    int direct, const char *name,
+						    struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_refused(peer_aslist_set(peer, afi, safi, direct, name), out);
+}
+
+/* peer_aslist_unset(): every refusal before its first write. */
+enum bgp_cfg_result bgp_neighbor_af_filter_list_unset(struct peer *peer, afi_t afi, safi_t safi,
+						      int direct, struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_refused(peer_aslist_unset(peer, afi, safi, direct), out);
+}
+
+/* peer_route_map_set(): every refusal before its first write. */
+enum bgp_cfg_result bgp_neighbor_af_route_map_set(struct peer *peer, afi_t afi, safi_t safi,
+						  int direct, const char *name,
+						  struct route_map *route_map,
+						  struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_refused(peer_route_map_set(peer, afi, safi, direct, name, route_map),
+				    out);
+}
+
+/* peer_route_map_unset(): every refusal before its first write. */
+enum bgp_cfg_result bgp_neighbor_af_route_map_unset(struct peer *peer, afi_t afi, safi_t safi,
+						    int direct, struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_refused(peer_route_map_unset(peer, afi, safi, direct), out);
+}
+
+/* peer_unsuppress_map_set(): answers 0 on every path. */
+enum bgp_cfg_result bgp_neighbor_af_unsuppress_map_set(struct peer *peer, afi_t afi, safi_t safi,
+						       const char *name,
+						       struct route_map *route_map,
+						       struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_refused(peer_unsuppress_map_set(peer, afi, safi, name, route_map), out);
+}
+
+/* peer_unsuppress_map_unset(): answers 0 on every path. */
+enum bgp_cfg_result bgp_neighbor_af_unsuppress_map_unset(struct peer *peer, afi_t afi, safi_t safi,
+							 struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_refused(peer_unsuppress_map_unset(peer, afi, safi), out);
+}
+
+/* peer_advertise_map_set(): answers 0 on every path. */
+enum bgp_cfg_result bgp_neighbor_af_advertise_map_set(struct peer *peer, afi_t afi, safi_t safi,
+						      const char *advertise_name,
+						      struct route_map *advertise_map,
+						      const char *condition_name,
+						      struct route_map *condition_map,
+						      bool condition, struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_refused(peer_advertise_map_set(peer, afi, safi, advertise_name,
+							   advertise_map, condition_name,
+							   condition_map, condition),
+				    out);
+}
+
+/*
+ * peer_advertise_map_unset(): answers 0 on every path, reads none of the
+ * names, maps and condition on its removal path (see the header).
+ */
+enum bgp_cfg_result bgp_neighbor_af_advertise_map_unset(struct peer *peer, afi_t afi, safi_t safi,
+							struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_refused(peer_advertise_map_unset(peer, afi, safi, NULL, NULL, NULL,
+							     NULL, CONDITION_EXIST),
+				    out);
+}
+
 
 /* Activation, limits and addpath of a neighbor. */
 
