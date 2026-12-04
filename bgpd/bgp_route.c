@@ -20023,10 +20023,9 @@ void bgp_config_write_distance(struct vty *vty, struct bgp *bgp, afi_t afi,
 	     dest = bgp_route_next(dest)) {
 		bdistance = bgp_dest_get_bgp_distance_info(dest);
 		if (bdistance != NULL)
-			vty_out(vty, "  distance %d %pBD %s\n",
-				bdistance->distance, dest,
-				bdistance->access_list ? bdistance->access_list
-						       : "");
+			vty_out(vty, "  distance %d %pFX %s\n", bdistance->distance,
+				bgp_dest_get_prefix(dest),
+				bdistance->access_list ? bdistance->access_list : "");
 	}
 }
 
