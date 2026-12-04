@@ -758,6 +758,31 @@ static const char *get_bgp_default_af_flag(afi_t afi, safi_t safi)
 	return "DEV ESCAPE";
 }
 
+bool bgp_profile_bool(enum bgp_profile_bool which)
+{
+	switch (which) {
+	case BGP_PROFILE_BOOL_IMPORT_CHECK:
+		return DFLT_BGP_IMPORT_CHECK;
+	case BGP_PROFILE_BOOL_SHOW_HOSTNAME:
+		return DFLT_BGP_SHOW_HOSTNAME;
+	case BGP_PROFILE_BOOL_SHOW_NEXTHOP_HOSTNAME:
+		return DFLT_BGP_SHOW_NEXTHOP_HOSTNAME;
+	case BGP_PROFILE_BOOL_LOG_NEIGHBOR_CHANGES:
+		return DFLT_BGP_LOG_NEIGHBOR_CHANGES;
+	case BGP_PROFILE_BOOL_EBGP_REQUIRES_POLICY:
+		return DFLT_BGP_EBGP_REQUIRES_POLICY;
+	case BGP_PROFILE_BOOL_SUPPRESS_DUPLICATES:
+		return DFLT_BGP_SUPPRESS_DUPLICATES;
+	case BGP_PROFILE_BOOL_GRACEFUL_NOTIFICATION:
+		return DFLT_BGP_GRACEFUL_NOTIFICATION;
+	case BGP_PROFILE_BOOL_HARD_ADMIN_RESET:
+		return DFLT_BGP_HARD_ADMIN_RESET;
+	case BGP_PROFILE_BOOL_NONE:
+		break;
+	}
+	return false;
+}
+
 int bgp_get_vty(struct bgp **bgp, as_t *as, const char *name,
 		enum bgp_instance_type inst_type, const char *as_pretty,
 		enum asnotation_mode asnotation)

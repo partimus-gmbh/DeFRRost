@@ -24,6 +24,7 @@
 #include "bgpd/bgp_global_cfg.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_model.h"
+#include "bgpd/bgp_vty.h"
 
 #define BGP_BASE "/frr-bgp:bgp"
 #define BGP_TENANT "/frr-services:services/l3vpn/frr-bgp:bgp"
@@ -119,7 +120,8 @@ static enum asnotation_mode base_notation(const struct lyd_node *dnode)
 /* The base instance as it was (old) and as it is (new), either can be NULL. */
 /*
  * The on/off settings of an instance: the leaf (below the instance), the
- * value the leaf has when it is not written, where the instance holds the
+ * value the leaf has when it is not written (a fixed one, or the one of the
+ * profile), where the instance holds the
  * state (a flag, or a reader for a field), whether that state means the
  * opposite of the leaf, and the setters of the state (set makes the state
  * true). A row is applied when the tree and the instance disagree, so the
@@ -128,6 +130,7 @@ static enum asnotation_mode base_notation(const struct lyd_node *dnode)
 struct bgp_model_onoff {
 	const char *path;
 	bool dflt;
+	enum bgp_profile_bool profile;
 	uint64_t flag;
 	bool (*has)(const struct bgp *bgp);
 	bool inverted;
@@ -147,34 +150,86 @@ static bool has_allow_martian(const struct bgp *bgp)
 
 /* clang-format off */
 static const struct bgp_model_onoff bgp_model_onoffs[] = {
-	{ "best-path/compare-as-path-length", true, BGP_FLAG_ASPATH_IGNORE, NULL, true,
-	  bgp_instance_bestpath_aspath_ignore_set, bgp_instance_bestpath_aspath_ignore_unset },
-	{ "best-path/include-confederation-in-as-path-length", false, BGP_FLAG_ASPATH_CONFED, NULL, false,
-	  bgp_instance_bestpath_aspath_confed_set, bgp_instance_bestpath_aspath_confed_unset },
-	{ "best-path/compare-router-id", false, BGP_FLAG_COMPARE_ROUTER_ID, NULL, false,
-	  bgp_instance_bestpath_compare_router_id_set,
-	  bgp_instance_bestpath_compare_router_id_unset },
-	{ "best-path/use-imported-attributes", false, BGP_FLAG_BESTPATH_USE_IMPORTED_ATTRS, NULL, false,
-	  bgp_instance_bestpath_use_imported_attrs_set,
-	  bgp_instance_bestpath_use_imported_attrs_unset },
-	{ "best-path/compare-aigp", false, BGP_FLAG_COMPARE_AIGP, NULL, false,
-	  bgp_instance_bestpath_aigp_set, bgp_instance_bestpath_aigp_unset },
-	{ "best-path/med/always-compare", false, BGP_FLAG_ALWAYS_COMPARE_MED, NULL, false,
-	  bgp_instance_always_compare_med_set, bgp_instance_always_compare_med_unset },
-	{ "best-path/multipath/allow-ebgp-and-ibgp", false, BGP_FLAG_PEERTYPE_MULTIPATH_RELAX, NULL,
-	  false, bgp_instance_bestpath_peer_type_multipath_relax_set,
-	  bgp_instance_bestpath_peer_type_multipath_relax_unset },
-	{ "fast-external-failover", true, BGP_FLAG_NO_FAST_EXT_FAILOVER, NULL, true,
-	  bgp_instance_fast_external_failover_unset, bgp_instance_fast_external_failover_set },
-	{ "graceful-restart/send-end-of-rib", true, BGP_FLAG_GR_DISABLE_EOR, NULL, true,
-	  bgp_instance_gr_disable_eor_set, bgp_instance_gr_disable_eor_unset },
-	{ "use-underlay-next-hop-weight", false, BGP_FLAG_USE_RECURSIVE_WEIGHT, NULL, false,
-	  bgp_instance_use_underlays_nexthop_weight_set,
-	  bgp_instance_use_underlays_nexthop_weight_unset },
-	{ "fast-convergence", false, 0, has_fast_convergence, false,
-	  bgp_instance_fast_convergence_set, bgp_instance_fast_convergence_unset },
-	{ "accept-martian-next-hop", false, 0, has_allow_martian, false,
-	  bgp_instance_allow_martian_nexthop_set, bgp_instance_allow_martian_nexthop_unset },
+	{ .path = "best-path/compare-as-path-length",
+	  .dflt = true, .flag = BGP_FLAG_ASPATH_IGNORE, .inverted = true,
+	  .set = bgp_instance_bestpath_aspath_ignore_set,
+	  .unset = bgp_instance_bestpath_aspath_ignore_unset },
+	{ .path = "best-path/include-confederation-in-as-path-length",
+	  .dflt = false, .flag = BGP_FLAG_ASPATH_CONFED,
+	  .set = bgp_instance_bestpath_aspath_confed_set,
+	  .unset = bgp_instance_bestpath_aspath_confed_unset },
+	{ .path = "best-path/compare-router-id",
+	  .dflt = false, .flag = BGP_FLAG_COMPARE_ROUTER_ID,
+	  .set = bgp_instance_bestpath_compare_router_id_set,
+	  .unset = bgp_instance_bestpath_compare_router_id_unset },
+	{ .path = "best-path/use-imported-attributes",
+	  .dflt = false, .flag = BGP_FLAG_BESTPATH_USE_IMPORTED_ATTRS,
+	  .set = bgp_instance_bestpath_use_imported_attrs_set,
+	  .unset = bgp_instance_bestpath_use_imported_attrs_unset },
+	{ .path = "best-path/compare-aigp",
+	  .dflt = false, .flag = BGP_FLAG_COMPARE_AIGP,
+	  .set = bgp_instance_bestpath_aigp_set,
+	  .unset = bgp_instance_bestpath_aigp_unset },
+	{ .path = "best-path/med/always-compare",
+	  .dflt = false, .flag = BGP_FLAG_ALWAYS_COMPARE_MED,
+	  .set = bgp_instance_always_compare_med_set,
+	  .unset = bgp_instance_always_compare_med_unset },
+	{ .path = "best-path/multipath/allow-ebgp-and-ibgp",
+	  .dflt = false, .flag = BGP_FLAG_PEERTYPE_MULTIPATH_RELAX,
+	  .set = bgp_instance_bestpath_peer_type_multipath_relax_set,
+	  .unset = bgp_instance_bestpath_peer_type_multipath_relax_unset },
+	{ .path = "fast-external-failover",
+	  .dflt = true, .flag = BGP_FLAG_NO_FAST_EXT_FAILOVER, .inverted = true,
+	  .set = bgp_instance_fast_external_failover_unset,
+	  .unset = bgp_instance_fast_external_failover_set },
+	{ .path = "graceful-restart/send-end-of-rib",
+	  .dflt = true, .flag = BGP_FLAG_GR_DISABLE_EOR, .inverted = true,
+	  .set = bgp_instance_gr_disable_eor_set,
+	  .unset = bgp_instance_gr_disable_eor_unset },
+	{ .path = "use-underlay-next-hop-weight",
+	  .dflt = false, .flag = BGP_FLAG_USE_RECURSIVE_WEIGHT,
+	  .set = bgp_instance_use_underlays_nexthop_weight_set,
+	  .unset = bgp_instance_use_underlays_nexthop_weight_unset },
+	{ .path = "fast-convergence",
+	  .dflt = false, .has = has_fast_convergence,
+	  .set = bgp_instance_fast_convergence_set,
+	  .unset = bgp_instance_fast_convergence_unset },
+	{ .path = "accept-martian-next-hop",
+	  .dflt = false, .has = has_allow_martian,
+	  .set = bgp_instance_allow_martian_nexthop_set,
+	  .unset = bgp_instance_allow_martian_nexthop_unset },
+	{ .path = "network-requires-rib-route",
+	  .profile = BGP_PROFILE_BOOL_IMPORT_CHECK, .flag = BGP_FLAG_IMPORT_CHECK,
+	  .set = bgp_instance_network_import_check_set,
+	  .unset = bgp_instance_network_import_check_unset },
+	{ .path = "display/peer-hostname",
+	  .profile = BGP_PROFILE_BOOL_SHOW_HOSTNAME, .flag = BGP_FLAG_SHOW_HOSTNAME,
+	  .set = bgp_instance_show_hostname_set,
+	  .unset = bgp_instance_show_hostname_unset },
+	{ .path = "display/next-hop-hostname",
+	  .profile = BGP_PROFILE_BOOL_SHOW_NEXTHOP_HOSTNAME, .flag = BGP_FLAG_SHOW_NEXTHOP_HOSTNAME,
+	  .set = bgp_instance_show_nexthop_hostname_set,
+	  .unset = bgp_instance_show_nexthop_hostname_unset },
+	{ .path = "log-neighbor-state-changes",
+	  .profile = BGP_PROFILE_BOOL_LOG_NEIGHBOR_CHANGES, .flag = BGP_FLAG_LOG_NEIGHBOR_CHANGES,
+	  .set = bgp_instance_log_neighbor_changes_set,
+	  .unset = bgp_instance_log_neighbor_changes_unset },
+	{ .path = "ebgp-requires-policy",
+	  .profile = BGP_PROFILE_BOOL_EBGP_REQUIRES_POLICY, .flag = BGP_FLAG_EBGP_REQUIRES_POLICY,
+	  .set = bgp_instance_ebgp_requires_policy_set,
+	  .unset = bgp_instance_ebgp_requires_policy_unset },
+	{ .path = "suppress-duplicate-updates",
+	  .profile = BGP_PROFILE_BOOL_SUPPRESS_DUPLICATES, .flag = BGP_FLAG_SUPPRESS_DUPLICATES,
+	  .set = bgp_instance_suppress_duplicates_set,
+	  .unset = bgp_instance_suppress_duplicates_unset },
+	{ .path = "graceful-restart/notification",
+	  .profile = BGP_PROFILE_BOOL_GRACEFUL_NOTIFICATION, .flag = BGP_FLAG_GRACEFUL_NOTIFICATION,
+	  .set = bgp_instance_gr_notification_set,
+	  .unset = bgp_instance_gr_notification_unset },
+	{ .path = "send-hard-reset-on-administrative-reset",
+	  .profile = BGP_PROFILE_BOOL_HARD_ADMIN_RESET, .flag = BGP_FLAG_HARD_ADMIN_RESET,
+	  .set = bgp_instance_hard_admin_reset_set,
+	  .unset = bgp_instance_hard_admin_reset_unset },
 };
 /* clang-format on */
 
@@ -187,8 +242,12 @@ static void bgp_model_onoffs_apply(struct bgp *bgp, const struct lyd_node *inst)
 
 	for (i = 0; i < array_size(bgp_model_onoffs); i++) {
 		row = &bgp_model_onoffs[i];
-		want = yang_dnode_exists(inst, row->path) ? yang_dnode_get_bool(inst, row->path)
-							  : row->dflt;
+		if (yang_dnode_exists(inst, row->path))
+			want = yang_dnode_get_bool(inst, row->path);
+		else if (row->profile != BGP_PROFILE_BOOL_NONE)
+			want = bgp_profile_bool(row->profile);
+		else
+			want = row->dflt;
 		if (row->inverted)
 			want = !want;
 		has = row->has ? row->has(bgp) : !!CHECK_FLAG(bgp->flags, row->flag);
