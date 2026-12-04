@@ -9,9 +9,12 @@
  * test_bgp_cfg_stored.h describes): the four setters of the mode of
  * graceful restart of an instance and the four of the process. Their
  * results on the paths that the classic CLI gives one result code: a mode
- * that is none (a refusal), and a message to zebra that failed behind the
- * mode (no refusal), each with the state in the structures, the texts and
- * the messages that were tried.
+ * that is none and stays none (a refusal, also when a message to zebra
+ * failed behind it, which changes the text and not the result), and a
+ * message to zebra that failed behind a mode that is in place (no
+ * refusal: the mode changed, or the command had nothing to do in it),
+ * each with the state in the structures, the texts and the messages that
+ * were tried.
  *
  * The message to zebra has a stand-in here that answers per call what the
  * case says. An instance is a zeroed structure with the table of the modes
@@ -227,8 +230,9 @@ static const struct scenario {
 	  BGP_CFG_REFUSED, 0, FAILED },
 	{ "the mode in place is none, zebra takes the message", NO_MODE, ZEBRA_GR_ENABLE, "W",
 	  BGP_CFG_REFUSED, 1, FAILED },
+	/* the text of the failed message, and a refusal: the mode is not in place */
 	{ "the mode in place is none, the message fails", NO_MODE, ZEBRA_GR_ENABLE, "F",
-	  BGP_CFG_STORED_REFUSED, 1, INVALID },
+	  BGP_CFG_REFUSED, 1, INVALID },
 };
 
 /*

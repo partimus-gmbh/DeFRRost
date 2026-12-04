@@ -218,18 +218,23 @@ extern enum bgp_cfg_result bgp_global_gr_disabled_set_check(struct bgp_cfg_out *
  * the process are written (a mode that is set clears the other one). Every
  * instance, in the order of the list of the process, takes the step
  * bgp_instance_gr_mode_command() (bgp_instance_cfg.h) with the command of
- * its form of one instance. An instance whose code is not BGP_GR_SUCCESS
- * adds a line with that code, also for BGP_GR_NO_OPERATION, and the walk
- * goes on. Then the note "Graceful restart configuration changed, reset
- * all peers to take effect" is added, whatever the instances answered.
- * The code of the LAST instance of the list decides the end:
+ * its form of one instance. The code of an instance is the one code the
+ * classic CLI has for its step (bgp_gr_mode_step_code(): a failed message
+ * to zebra first, else what became of its mode). An instance whose code
+ * is not BGP_GR_SUCCESS adds a line with that code, also for
+ * BGP_GR_NO_OPERATION, and the walk goes on. Then the note "Graceful
+ * restart configuration changed, reset all peers to take effect" is
+ * added, whatever the instances answered. The code of the LAST instance
+ * of the list decides the end:
  * - a code that has no text, and no instance at all: BGP_CFG_OK, whatever
  *   lines the walk added,
- * - a code that has one (BGP_ERR_INVALID_VALUE: the message to zebra
- *   about the last instance failed. BGP_ERR_GR_OPERATION_FAILED: its mode
- *   was none): that text and BGP_CFG_STORED_REFUSED. The flags of the
- *   process are written and every instance took the step. A second call
- *   finds the flag in place and does nothing.
+ * - a code that has one (BGP_ERR_INVALID_VALUE: a message to zebra about
+ *   the last instance was due and bgp_zebra_send_capabilities() answered
+ *   a failure. BGP_ERR_GR_OPERATION_FAILED: its mode is none and stays
+ *   none): that text and BGP_CFG_STORED_REFUSED. The state these setters
+ *   document is the one of the process: its flags are written, and every
+ *   instance took the step. It says nothing about the mode of an
+ *   instance. A second call finds the flag in place and does nothing.
  * What the forms of one instance call behind their step (a second look at
  * zebra, the capability messages) is not called here.
  */

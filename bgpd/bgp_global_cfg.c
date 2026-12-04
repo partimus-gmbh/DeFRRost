@@ -431,7 +431,8 @@ static enum bgp_cfg_result bgp_global_gr_mode_change(bool on, bool disable, stru
 
 	/* Initiate processing for all BGP instances. */
 	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
-		ret = bgp_instance_gr_mode_command(bgp, command);
+		/* the one code of the classic CLI for the step, a failed message first */
+		ret = bgp_gr_mode_step_code(bgp_instance_gr_mode_command(bgp, command));
 		if (ret != BGP_GR_SUCCESS)
 			bgp_cfg_out_add(out,
 					"%% Applying global graceful-restart %s config to vrf %s failed, error %d\n",

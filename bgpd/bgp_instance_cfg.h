@@ -163,48 +163,89 @@ extern enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp);
  *
  * bgp_instance_gr_mode_command() is the step that the four setters below
  * share with their forms outside an instance (bgp_global_cfg.h). It is no
- * setter of the API: it returns the code of bgpd's own functions (enum
- * bgp_create_error_code), because the walk outside an instance prints
- * that number for an instance. In this order:
+ * setter of the API. It has two answers and keeps them apart: what became
+ * of the mode, which decides the result of a setter, and whether a message
+ * to zebra failed. The classic CLI has one code for both
+ * (bgp_gr_mode_step_code()). In this order:
  * - where the startup timer of the instance is scheduled, the mark that
  *   the deferral of the path selection was evaluated is cleared, whatever
  *   follows,
- * - bgp_gr_update_all() with the command. Its answer is the code. With
- *   BGP_GR_SUCCESS the instance has another mode than before. With
- *   BGP_GR_NO_OPERATION (the command has nothing to do in the mode in
- *   place) and with BGP_ERR_GR_OPERATION_FAILED (the mode in place is
- *   none) the mode is the one that was in place,
+ * - bgp_gr_update_all() with the command. Its answer is mode_code, and the
+ *   table of the modes that an instance gets when it is made
+ *   (bgp_global_gr_init()) says what it stands for:
+ *   - BGP_GR_SUCCESS: the instance had another mode and has the mode of
+ *     the command now, helper after a removal.
+ *   - BGP_GR_NO_OPERATION: the mode is a valid one and stays. Either the
+ *     command sets the mode that is in place, or it is a removal and its
+ *     mode is not in place: helper stays helper, and the mode of the
+ *     OTHER command stays (`no bgp graceful-restart` leaves the mode that
+ *     disables, `no bgp graceful-restart-disable` leaves the restarting
+ *     mode).
+ *   - BGP_ERR_GR_OPERATION_FAILED: the mode in place is none
+ *     (GLOBAL_INVALID) and stays none, for every command.
  * - whatever that answer: when a peer of the instance has
  *   PEER_FLAG_GRACEFUL_RESTART and zebra was last told that BGP does not
  *   restart gracefully here, or when no peer has it and zebra was told
- *   that it does, bgp_zebra_send_capabilities() with the other. When that
- *   call answers a failure, the code is BGP_ERR_INVALID_VALUE, whatever it
- *   was.
+ *   that it does, bgp_zebra_send_capabilities() with the other.
+ *   zebra_failed: that call was due and answered a failure. The answer is
+ *   the one of the function on this side, which it can give before it
+ *   sent anything. Neither of its answers is an acknowledgement of zebra.
  */
-extern int bgp_instance_gr_mode_command(struct bgp *bgp, enum global_gr_command command);
+struct bgp_gr_mode_step {
+	/* what bgp_gr_update_all() answered */
+	int mode_code;
+	/* a message to zebra was due and answered a failure */
+	bool zebra_failed;
+};
+extern struct bgp_gr_mode_step bgp_instance_gr_mode_command(struct bgp *bgp,
+							    enum global_gr_command command);
+/*
+ * The one code that the classic CLI has for a step, and that the walk
+ * outside an instance prints for an instance: BGP_ERR_INVALID_VALUE when
+ * the message to zebra failed, whatever became of the mode, else mode_code.
+ */
+extern int bgp_gr_mode_step_code(struct bgp_gr_mode_step step);
 
 /*
- * The four setters take the step with their command. When its code is
- * BGP_GR_SUCCESS they add the note "Graceful restart configuration
- * changed, reset all peers to take effect", and two of them call more:
- * - the removal of the restarting mode looks at zebra a second time, in
- *   front of the note: the rule and the call of the step, and a failure
- *   makes the code BGP_ERR_INVALID_VALUE,
+ * The four setters take the step with their command. What they do behind
+ * it follows the classic code of the step. Only when that is
+ * BGP_GR_SUCCESS (the mode changed and no message failed) they add the
+ * note "Graceful restart configuration changed, reset all peers to take
+ * effect", and two of them call more:
+ * - the removal of the restarting mode, in front of the note, looks at
+ *   zebra a second time: the rule and the call of the step, and a failure
+ *   counts as a failed message of the step. With every other code of the
+ *   step there is no second look.
  * - the mode that disables, behind the note, calls bgp_capability_send()
  *   twice for every peer of the instance in the order of its list, a peer
  *   with a mode of its own included: the withdrawal of the graceful
  *   restart capability and of the long-lived one, in IPv4 unicast.
  *
- * Results, from the code at the end:
- * - BGP_GR_SUCCESS and BGP_GR_NO_OPERATION: BGP_CFG_OK. Only the first
- *   comes with the note.
- * - BGP_ERR_GR_OPERATION_FAILED: BGP_CFG_REFUSED with its text.
- * - BGP_ERR_INVALID_VALUE: BGP_CFG_STORED_REFUSED with its text. A message
- *   to zebra was tried and answered a failure. The mode is what the step
- *   left: another one than before, or the one that was in place. A second
- *   call tries the message again when it is still due.
- * The mark of the deferral is no configuration. It can be cleared with
- * every result.
+ * The state a setter documents:
+ * - a set: the instance has the mode of the command.
+ * - a removal: the instance has a valid mode that is not the mode of the
+ *   command. That is helper where the mode of the command or helper was
+ *   in place, and the mode of the other command where that was in place:
+ *   a removal takes its own setting away and leaves the other one.
+ *
+ * Results, by that state:
+ * - BGP_CFG_OK: the state is in place (BGP_GR_SUCCESS, with the note, and
+ *   BGP_GR_NO_OPERATION, without) and no message to zebra failed.
+ * - BGP_CFG_STORED_REFUSED with "% Invalid value": the state is in place
+ *   (BGP_GR_SUCCESS or BGP_GR_NO_OPERATION) and a message to zebra that
+ *   was due answered a failure, in the step or in the second look of the
+ *   removal, which comes with the note in front of the text. A second
+ *   call finds the mode in place and calls bgp_zebra_send_capabilities()
+ *   again when the message is still due.
+ * - BGP_CFG_REFUSED: the mode in place is none
+ *   (BGP_ERR_GR_OPERATION_FAILED). It stays none and the state is not in
+ *   place, whatever the message to zebra answered. The text is the one of
+ *   the classic code: "% The Graceful Restart Operation failed due to an
+ *   err.", or "% Invalid value" when a message to zebra was due and
+ *   answered a failure. A second call does the same.
+ * The mark of the deferral and what zebra was told last are no
+ * configuration. They can be written with every result, a refusal
+ * included.
  */
 extern enum bgp_cfg_result bgp_instance_gr_restarter_set(struct bgp *bgp, struct bgp_cfg_out *out);
 extern enum bgp_cfg_result bgp_instance_gr_restarter_unset(struct bgp *bgp,

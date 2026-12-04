@@ -358,8 +358,11 @@ enum bgp_cfg_result bgp_instance_reject_as_sets_unset(struct bgp *bgp)
 
 /*
  * Tell zebra whether BGP restarts gracefully in this instance, when what
- * zebra was told last is not what the peers of the instance say. false:
- * the message was sent and answered a failure.
+ * zebra was told last is not what the peers of the instance say. false: a
+ * message was due and bgp_zebra_send_capabilities() answered a failure.
+ * That is the answer of the function on this side, which it can give
+ * before it sent anything. Neither of its answers is an acknowledgement
+ * of zebra.
  */
 static bool bgp_instance_gr_tell_zebra(struct bgp *bgp)
 {
@@ -381,9 +384,10 @@ static bool bgp_instance_gr_tell_zebra(struct bgp *bgp)
 	return true;
 }
 
-int bgp_instance_gr_mode_command(struct bgp *bgp, enum global_gr_command command)
+struct bgp_gr_mode_step bgp_instance_gr_mode_command(struct bgp *bgp,
+						     enum global_gr_command command)
 {
-	int ret;
+	struct bgp_gr_mode_step step;
 
 	/*
 	 * Reset gr_select_defer_evaluated if startup timer is running
@@ -397,65 +401,75 @@ int bgp_instance_gr_mode_command(struct bgp *bgp, enum global_gr_command command
 	 * Update the instance and all its peers, if appropriate.
 	 * Then, inform zebra of BGP's GR capabilities, if needed.
 	 */
-	ret = bgp_gr_update_all(bgp, command);
-	if (!bgp_instance_gr_tell_zebra(bgp))
-		ret = BGP_ERR_INVALID_VALUE;
-	return ret;
+	step.mode_code = bgp_gr_update_all(bgp, command);
+	step.zebra_failed = !bgp_instance_gr_tell_zebra(bgp);
+	return step;
+}
+
+int bgp_gr_mode_step_code(struct bgp_gr_mode_step step)
+{
+	/* the failed message wins in the classic CLI, whatever became of the mode */
+	return step.zebra_failed ? BGP_ERR_INVALID_VALUE : step.mode_code;
 }
 
 /*
- * The end of a command of the mode in an instance: the text the classic
- * CLI has for the code, and the result (bgp_instance_cfg.h).
+ * The end of a command of the mode in an instance: the text that the
+ * classic CLI has for the code of the step, and the result, which the
+ * state of the mode decides (bgp_instance_cfg.h).
  */
-static enum bgp_cfg_result bgp_instance_gr_mode_result(int code, struct bgp_cfg_out *out)
+static enum bgp_cfg_result bgp_instance_gr_mode_result(struct bgp_gr_mode_step step,
+						       struct bgp_cfg_out *out)
 {
-	const char *str = bgp_cfg_error_text(code);
+	const char *str = bgp_cfg_error_text(bgp_gr_mode_step_code(step));
 
-	if (!str)
-		return BGP_CFG_OK;
-	bgp_cfg_out_add(out, "%% %s\n", str);
-	/* this code is a failed message to zebra, which comes behind the mode */
-	if (code == BGP_ERR_INVALID_VALUE)
+	if (str)
+		bgp_cfg_out_add(out, "%% %s\n", str);
+	/* the mode is none and stays none, whatever the message to zebra answered */
+	if (step.mode_code == BGP_ERR_GR_OPERATION_FAILED)
+		return BGP_CFG_REFUSED;
+	/* the mode that the setter documents is in place, a message to zebra failed */
+	if (step.zebra_failed)
 		return BGP_CFG_STORED_REFUSED;
-	return BGP_CFG_REFUSED;
+	return BGP_CFG_OK;
 }
 
 enum bgp_cfg_result bgp_instance_gr_restarter_set(struct bgp *bgp, struct bgp_cfg_out *out)
 {
-	int ret;
+	struct bgp_gr_mode_step step;
 
-	ret = bgp_instance_gr_mode_command(bgp, GLOBAL_GR_CMD);
-	if (ret == BGP_GR_SUCCESS) {
+	step = bgp_instance_gr_mode_command(bgp, GLOBAL_GR_CMD);
+	if (bgp_gr_mode_step_code(step) == BGP_GR_SUCCESS) {
 		bgp_cfg_out_add(out,
 				"Graceful restart configuration changed, reset all peers to take effect\n");
 	}
 
-	return bgp_instance_gr_mode_result(ret, out);
+	return bgp_instance_gr_mode_result(step, out);
 }
 
 enum bgp_cfg_result bgp_instance_gr_restarter_unset(struct bgp *bgp, struct bgp_cfg_out *out)
 {
-	int ret;
+	struct bgp_gr_mode_step step;
 
-	ret = bgp_instance_gr_mode_command(bgp, NO_GLOBAL_GR_CMD);
-	if (ret == BGP_GR_SUCCESS) {
+	step = bgp_instance_gr_mode_command(bgp, NO_GLOBAL_GR_CMD);
+	if (bgp_gr_mode_step_code(step) == BGP_GR_SUCCESS) {
+		/* a second look, only here: the mode changed and no message failed */
 		if (!bgp_instance_gr_tell_zebra(bgp))
-			ret = BGP_ERR_INVALID_VALUE;
+			step.zebra_failed = true;
 		bgp_cfg_out_add(out,
 				"Graceful restart configuration changed, reset all peers to take effect\n");
 	}
 
-	return bgp_instance_gr_mode_result(ret, out);
+	return bgp_instance_gr_mode_result(step, out);
 }
 
 enum bgp_cfg_result bgp_instance_gr_disabled_set(struct bgp *bgp, struct bgp_cfg_out *out)
 {
-	int ret;
+	struct bgp_gr_mode_step step;
 	struct listnode *node, *nnode;
 	struct peer *peer;
 
-	ret = bgp_instance_gr_mode_command(bgp, GLOBAL_DISABLE_CMD);
-	if (ret == BGP_GR_SUCCESS) {
+	step = bgp_instance_gr_mode_command(bgp, GLOBAL_DISABLE_CMD);
+	if (bgp_gr_mode_step_code(step) == BGP_GR_SUCCESS) {
 		bgp_cfg_out_add(out,
 				"Graceful restart configuration changed, reset all peers to take effect\n");
 
@@ -467,20 +481,20 @@ enum bgp_cfg_result bgp_instance_gr_disabled_set(struct bgp *bgp, struct bgp_cfg
 		}
 	}
 
-	return bgp_instance_gr_mode_result(ret, out);
+	return bgp_instance_gr_mode_result(step, out);
 }
 
 enum bgp_cfg_result bgp_instance_gr_disabled_unset(struct bgp *bgp, struct bgp_cfg_out *out)
 {
-	int ret;
+	struct bgp_gr_mode_step step;
 
-	ret = bgp_instance_gr_mode_command(bgp, NO_GLOBAL_DISABLE_CMD);
-	if (ret == BGP_GR_SUCCESS) {
+	step = bgp_instance_gr_mode_command(bgp, NO_GLOBAL_DISABLE_CMD);
+	if (bgp_gr_mode_step_code(step) == BGP_GR_SUCCESS) {
 		bgp_cfg_out_add(out,
 				"Graceful restart configuration changed, reset all peers to take effect\n");
 	}
 
-	return bgp_instance_gr_mode_result(ret, out);
+	return bgp_instance_gr_mode_result(step, out);
 }
 
 /* A time or a flag of graceful restart, nothing else. */
