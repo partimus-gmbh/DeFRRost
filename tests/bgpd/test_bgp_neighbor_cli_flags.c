@@ -38,9 +38,9 @@
 #include "tests/bgpd/test_bgp_neighbor_cli.h"
 #include "tests/bgpd/test_bgp_neighbor_cli_flags.h"
 
-#define DEF "router bgp 65001"
+#define DEF	  "router bgp 65001"
 #define FLAGS_AT_MAX 8
-#define CONFLICT "% Can't set override-capability and strict-capability-match at the same time\n"
+#define CONFLICT  "% Can't set override-capability and strict-capability-match at the same time\n"
 
 /* What a case puts back. */
 struct flags_kept {
@@ -229,8 +229,8 @@ static void flags_helper_refusals(void)
 			   "no neighbor r1-eth0 enforce-multihop",
 			   "r1-eth0 is directly connected peer, cannot accept disable-connected-check\n");
 	flags_refused_case("strict-capability-match beside override-capability", ebgp,
-			PEER_FLAG_OVERRIDE_CAPABILITY, "neighbor 192.0.2.2 strict-capability-match",
-			CONFLICT);
+			   PEER_FLAG_OVERRIDE_CAPABILITY,
+			   "neighbor 192.0.2.2 strict-capability-match", CONFLICT);
 	flags_refused_case("override-capability beside strict-capability-match", ebgp,
 			   PEER_FLAG_STRICT_CAP_MATCH, "neighbor 192.0.2.2 override-capability",
 			   CONFLICT);
@@ -295,7 +295,8 @@ static void flags_shutdown_message_case(void)
 	peer->connection->status = Established;
 	flags_watch(peer, NULL, PEER_FLAG_SHUTDOWN);
 	probe_due("after it", "the result",
-		  probe_command(DEF, "neighbor 192.0.2.2 shutdown message going down"), CMD_SUCCESS);
+		  probe_command(DEF, "neighbor 192.0.2.2 shutdown message going down"),
+		  CMD_SUCCESS);
 	flags_answer_due("");
 	probe_due("after it", "the message",
 		  !peer->tx_shutdown_message || strcmp(peer->tx_shutdown_message, message) != 0,
@@ -380,15 +381,16 @@ static void flags_capability_cases(void)
 			      "no neighbor PG capability fqdn", PEER_FLAG_CAPABILITY_FQDN, false,
 			      CAPABILITY_CODE_FQDN);
 	flags_capability_case("software-version latest-encoding set", ebgp, false,
-			   "neighbor 192.0.2.2 capability software-version latest-encoding",
-			   PEER_FLAG_CAPABILITY_SOFT_VERSION_NEW, true, CAPABILITY_CODE_SOFT_VERSION);
+			      "neighbor 192.0.2.2 capability software-version latest-encoding",
+			      PEER_FLAG_CAPABILITY_SOFT_VERSION_NEW, true,
+			      CAPABILITY_CODE_SOFT_VERSION);
 	flags_capability_case("software-version removed", ebgp, false,
 			      "no neighbor 192.0.2.2 capability software-version",
 			      PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD, false,
 			      CAPABILITY_CODE_SOFT_VERSION);
 	flags_capability_case("link-local set", ebgp, false,
-			   "neighbor 192.0.2.2 capability link-local", PEER_FLAG_CAPABILITY_LINK_LOCAL,
-			   true, CAPABILITY_CODE_LINK_LOCAL);
+			      "neighbor 192.0.2.2 capability link-local",
+			      PEER_FLAG_CAPABILITY_LINK_LOCAL, true, CAPABILITY_CODE_LINK_LOCAL);
 	flags_capability_case("link-local removed", ebgp, false,
 			      "no neighbor 192.0.2.2 capability link-local",
 			      PEER_FLAG_CAPABILITY_LINK_LOCAL, false, CAPABILITY_CODE_LINK_LOCAL);

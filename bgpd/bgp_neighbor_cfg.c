@@ -117,8 +117,7 @@ enum bgp_cfg_result bgp_neighbor_flag_unset_check(struct peer *peer, uint64_t fl
 }
 
 /* The body of upstream FRR's peer_flag_modify_vty() (bgp_vty.c). */
-enum bgp_cfg_result bgp_neighbor_flag_set(struct peer *peer, uint64_t flag,
-					  struct bgp_cfg_out *out)
+enum bgp_cfg_result bgp_neighbor_flag_set(struct peer *peer, uint64_t flag, struct bgp_cfg_out *out)
 {
 	return bgp_neighbor_refused(peer_flag_set(peer, flag), out);
 }

@@ -141,8 +141,8 @@ extern enum bgp_cfg_result bgp_neighbor_shutdown_set(struct peer *peer, const ch
  * (not given: the count in place stays), as the number of keepalives.
  * Then the flag.
  */
-extern enum bgp_cfg_result bgp_neighbor_shutdown_rtt_set(struct peer *peer, int rtt,
-							 uint8_t count, struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_shutdown_rtt_set(struct peer *peer, int rtt, uint8_t count,
+							 struct bgp_cfg_out *out);
 
 /* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> shutdown rtt [(1-65535) [count (1-255)]] */
 /* The round-trip time becomes 0 and the count 1, whatever was given. Then the flag. */

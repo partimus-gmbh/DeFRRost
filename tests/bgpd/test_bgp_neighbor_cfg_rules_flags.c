@@ -18,9 +18,9 @@
 
 #include "tests/bgpd/test_bgp_neighbor_cfg_rules.h"
 
-#define DIRECT "r1-eth0 is directly connected peer, cannot accept disable-connected-check\n"
-#define CONFLICT "% Can't set override-capability and strict-capability-match at the same time\n"
-#define ENHE_OFF "Peer r1-eth0 cannot have capability extended-nexthop turned off\n"
+#define DIRECT	  "r1-eth0 is directly connected peer, cannot accept disable-connected-check\n"
+#define CONFLICT  "% Can't set override-capability and strict-capability-match at the same time\n"
+#define ENHE_OFF  "Peer r1-eth0 cannot have capability extended-nexthop turned off\n"
 #define NO_SOURCE "% Missing update-source\n"
 
 static char interface_name[] = "r1-eth0";
@@ -56,7 +56,8 @@ static void flags_rules(void)
 			bgp_neighbor_capability_match_rule(false, true, &out), BGP_CFG_OK, &out,
 			NULL);
 	flags_rule_case("capability match rule: neither",
-		     bgp_neighbor_capability_match_rule(false, false, &out), BGP_CFG_OK, &out, NULL);
+			bgp_neighbor_capability_match_rule(false, false, &out), BGP_CFG_OK, &out,
+			NULL);
 	flags_rule_case("extended-nexthop removal rule: on an interface",
 			bgp_neighbor_capability_enhe_unset_rule(true, "r1-eth0", &out),
 			BGP_CFG_REFUSED, &out, ENHE_OFF);
@@ -149,8 +150,8 @@ static void flags_flag_checks(void)
 	rules_begin("flag unset check: disable-connected-check on an interface");
 	p = flags_peer(true, PEER_FLAG_DISABLE_CONNECTED_CHECK);
 	flags_check_end(bgp_neighbor_flag_unset_check(p, PEER_FLAG_DISABLE_CONNECTED_CHECK,
-						   "r1-eth0", &out),
-		     BGP_CFG_REFUSED, &out, DIRECT);
+						      "r1-eth0", &out),
+			BGP_CFG_REFUSED, &out, DIRECT);
 
 	rules_begin("flag unset check: disable-connected-check not on an interface");
 	p = flags_peer(false, PEER_FLAG_DISABLE_CONNECTED_CHECK);
@@ -174,7 +175,7 @@ static void flags_handler_checks(void)
 	rules_begin("extended-nexthop removal check: on an interface");
 	p = flags_peer(true, PEER_FLAG_CAPABILITY_ENHE);
 	flags_check_end(bgp_neighbor_capability_enhe_unset_check(p, "r1-eth0", &out),
-		     BGP_CFG_REFUSED, &out, ENHE_OFF);
+			BGP_CFG_REFUSED, &out, ENHE_OFF);
 
 	rules_begin("extended-nexthop removal check: not on an interface");
 	p = flags_peer(false, PEER_FLAG_CAPABILITY_ENHE);
