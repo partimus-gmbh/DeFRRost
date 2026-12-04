@@ -34,5 +34,17 @@ for case in [
     "ttl-security beside ebgp-multihop",
     "ttl-security set",
     "ttl-security removed",
+    "local-as of the instance's AS",
+    "local-as of the instance's AS on the group",
+    "local-as of the dynamic neighbor",
+    "local-as removed where none is set",
+    "local-as set",
+    "local-as no-prepend set",
+    "local-as replace-as set",
+    "local-as dual-as set",
+    "local-as changed while set resets nothing",
+    "local-as removed",
+    "local-as removed on a member with its own",
+    "local-as removed on a member that only inherits it",
 ]:
     TestBgpNeighborCliTransport.okfail("transport, %s" % case)
