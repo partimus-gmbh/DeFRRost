@@ -1431,21 +1431,30 @@ static bool route_map_event_is_dependency(route_map_event_t event)
 }
 
 /*
- * rule of index registers its dependency on name under event (an ADDED
- * event, anything else registers nothing). The rule keeps the registration
- * until route_map_rule_delete().
+ * rule of index registers its dependency on the name of len bytes at name
+ * under event (an ADDED event, anything else registers nothing). The rule
+ * keeps the registration until route_map_rule_delete(). The name is copied
+ * whole, whatever its length. A dependency the rule declares and that
+ * cannot be registered is logged: a rule that silently depends on nothing
+ * misses every change of its list.
  */
 static void route_map_rule_depend(struct route_map_index *index, struct route_map_rule *rule,
-				  route_map_event_t event, const char *name)
+				  route_map_event_t event, const char *name, size_t len)
 {
 	struct hash *dephash;
 
-	if (!name || !route_map_event_is_dependency(event))
+	if (!route_map_event_is_dependency(event))
 		return;
 	dephash = route_map_get_dep_hash(event);
-	if (!dephash)
+	if (!name || !len || !dephash) {
+		zlog_warn("route-map %s: dependency of a rule (event %d) not registered: %s",
+			  index->map->name, event,
+			  dephash ? "empty name" : "no table for the event");
 		return;
-	rule->dep_name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, name);
+	}
+	rule->dep_name = XMALLOC(MTYPE_ROUTE_MAP_NAME, len + 1);
+	memcpy(rule->dep_name, name, len);
+	rule->dep_name[len] = '\0';
 	rule->dep_event = event;
 	route_map_dep_update(dephash, rule->dep_name, index->map->name, event);
 }
@@ -1672,7 +1681,7 @@ enum rmap_compile_rets route_map_add_match(struct route_map_index *index,
 		route_map_notify_dependencies(index->map->name,
 					      RMAP_EVENT_CALL_ADDED);
 	}
-	route_map_rule_depend(index, rule, type, rule_key);
+	route_map_rule_depend(index, rule, type, rule_key, rule_key ? strlen(rule_key) : 0);
 
 	return RMAP_COMPILE_SUCCESS;
 }
@@ -1736,7 +1745,8 @@ enum rmap_compile_rets route_map_add_set(struct route_map_index *index,
 	struct route_map_rule *next;
 	const struct route_map_rule_cmd *cmd;
 	void *compile;
-	char dep_name[256];
+	const char *dep_name = NULL;
+	size_t dep_len = 0;
 	route_map_event_t dep_event;
 
 	cmd = route_map_lookup_set(set_name);
@@ -1773,9 +1783,10 @@ enum rmap_compile_rets route_map_add_set(struct route_map_index *index,
 	route_map_rule_add(&index->set_list, rule);
 
 	/* a set rule that names a list depends on it as a match does */
-	if (set_arg && cmd->func_get_dependency &&
-	    cmd->func_get_dependency(set_arg, dep_name, sizeof(dep_name), &dep_event))
-		route_map_rule_depend(index, rule, dep_event, dep_name);
+	if (set_arg && cmd->func_get_dependency)
+		dep_name = cmd->func_get_dependency(set_arg, &dep_len, &dep_event);
+	if (dep_name)
+		route_map_rule_depend(index, rule, dep_event, dep_name, dep_len);
 
 	/* Execute event hook. */
 	if (route_map_master.event_hook) {
