@@ -5,7 +5,8 @@
 #
 
 """
-What the session-level flag commands of a neighbor answer and change,
+What the session-level flag commands and the BFD commands of a neighbor
+answer and change,
 command by command: the exact bytes and the result code of every answer,
 taken from bgpd's vty socket, and the complete change of bgpd's running
 configuration (lib/vty_recorder.py).
@@ -204,6 +205,108 @@ IP_TRANSPARENT = neighbors("ip-transparent") + [
     on("r1-eth0", "ip-transparent"),
 ]
 
+# The BFD commands (bgpd/bgp_bfd.c). bgpd here is built with bfdd: the form
+# with timers is hidden and its removal takes none, the profile commands
+# exist. Their only refusal is the unknown neighbor of every table.
+
+# A member keeps the BFD of its group when its own is removed, and shows it
+# only when it was given to the member itself.
+BFD = neighbors("bfd") + [
+    off("192.0.2.2", "bfd 3 300 300"),
+    on("PG", "bfd"),
+    on("192.0.2.3", "bfd"),
+    off("PG", "bfd"),
+    off("192.0.2.3", "bfd"),
+]
+
+# Kept: the timers are stored, the configuration shows only "bfd". Values
+# out of range are refused by the parser.
+BFD_PARAM = [
+    on("192.0.2.2", "bfd 5 100 200"),
+    on("192.0.2.2", "bfd 5 100 200"),
+    on("192.0.2.2", "bfd 2 50 50"),
+    on("192.0.2.2", "bfd 255 60000 60000"),
+    on("192.0.2.2", "bfd 1 50 50"),
+    on("192.0.2.2", "bfd 256 50 50"),
+    on("192.0.2.2", "bfd 5 49 50"),
+    on("192.0.2.2", "bfd 5 50 60001"),
+    on("192.0.2.2", "bfd"),
+    off("192.0.2.2", "bfd"),
+    on("PG", "bfd 5 100 200"),
+    on("192.0.2.3", "bfd 7 100 100"),
+    off("PG", "bfd"),
+    on("192.0.2.9", "bfd 5 100 200"),
+    on("192.0.2.6", "bfd 5 100 200", RED),
+]
+
+# Kept: without BFD the flag is stored and not shown (the writer prints it
+# only inside the BFD configuration); it shows when BFD is given later, and
+# stays when BFD is removed.
+BFD_STRICT = neighbors("bfd strict") + [
+    on("192.0.2.2", "bfd strict"),
+    on("192.0.2.2", "bfd"),
+    off("192.0.2.2", "bfd"),
+    on("192.0.2.2", "bfd"),
+    off("192.0.2.2", "bfd strict"),
+    on("PG", "bfd"),
+    on("PG", "bfd strict"),
+    off("192.0.2.3", "bfd strict"),
+    on("192.0.2.3", "bfd strict"),
+    off("PG", "bfd strict"),
+]
+
+# Kept: every form gives the neighbor BFD of its own, the removal too, and
+# the removal takes no value or any value. 30, the default, shows as
+# "bfd strict". The form without "no" needs a value (parser).
+BFD_STRICT_HOLD_TIME = (
+    [off("192.0.2.4", "bfd strict hold-time")]
+    + neighbors("bfd strict hold-time 10", "bfd strict hold-time")
+    + [
+        on("192.0.2.2", "bfd strict hold-time 1"),
+        on("192.0.2.2", "bfd strict hold-time 4294967295"),
+        on("192.0.2.2", "bfd strict hold-time 0"),
+        on("192.0.2.2", "bfd strict hold-time 4294967296"),
+        on("192.0.2.2", "bfd strict hold-time"),
+        on("192.0.2.2", "bfd strict hold-time 30"),
+        off("192.0.2.2", "bfd strict hold-time 20"),
+        on("192.0.2.2", "bfd strict hold-time 20"),
+        off("192.0.2.2", "bfd strict"),
+        off("192.0.2.2", "bfd"),
+        on("PG", "bfd strict hold-time 15"),
+        on("192.0.2.3", "bfd strict hold-time 25"),
+        off("PG", "bfd strict hold-time"),
+    ]
+)
+
+# Kept: the removal gives a neighbor without BFD a BFD of its own.
+BFD_CHECK_CONTROL_PLANE_FAILURE = (
+    [off("192.0.2.4", "bfd check-control-plane-failure")]
+    + neighbors("bfd check-control-plane-failure")
+    + [
+        off("192.0.2.2", "bfd"),
+        on("PG", "bfd check-control-plane-failure"),
+        off("192.0.2.3", "bfd check-control-plane-failure"),
+    ]
+)
+
+# The removal on a neighbor without BFD does nothing, and takes any name.
+# Kept: the removal on a member whose BFD is its group's gives it a BFD of
+# its own; a name of 64 characters is cut to 63.
+BFD_PROFILE = (
+    [off("192.0.2.4", "bfd profile")]
+    + neighbors("bfd profile fast", "bfd profile")
+    + [
+        on("192.0.2.2", "bfd profile slow"),
+        off("192.0.2.2", "bfd profile other"),
+        on("192.0.2.2", "bfd profile " + "p" * 64),
+        off("192.0.2.2", "bfd"),
+        on("PG", "bfd"),
+        off("192.0.2.3", "bfd profile"),
+        on("PG", "bfd profile fast"),
+        off("PG", "bfd profile"),
+    ]
+)
+
 TABLES = {
     # The helper of the flag commands, no refusal of its own.
     "passive": neighbors("passive"),
@@ -231,6 +334,12 @@ TABLES = {
     # The answer is the code of bgpd.c, 0 on every path: no text, success.
     "rpki_strict": neighbors("rpki strict"),
     "ip_transparent": IP_TRANSPARENT,
+    "bfd": BFD,
+    "bfd_param": BFD_PARAM,
+    "bfd_strict": BFD_STRICT,
+    "bfd_strict_hold_time": BFD_STRICT_HOLD_TIME,
+    "bfd_check_control_plane_failure": BFD_CHECK_CONTROL_PLANE_FAILURE,
+    "bfd_profile": BFD_PROFILE,
 }
 
 
