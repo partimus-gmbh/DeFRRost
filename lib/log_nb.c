@@ -450,7 +450,8 @@ static int logging_daemon_file_destroy(struct nb_cb_destroy_args *args)
  */
 static int logging_daemon_file_filename_modify(struct nb_cb_modify_args *args)
 {
-	const char *daemon;
+	const char *daemon, *fname;
+	int level;
 
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
@@ -461,6 +462,16 @@ static int logging_daemon_file_filename_modify(struct nb_cb_modify_args *args)
 	if (!strmatch(daemon, frr_get_progname()))
 		return NB_OK;
 
+	/*
+	 * A new name of the entry: the target moves to it, as for the global
+	 * log file. Success that leaves the old file would be a lie. On the
+	 * creation of the entry the create callback opened the same file:
+	 * the target keeps it.
+	 */
+	fname = yang_dnode_get_string(args->dnode, NULL);
+	level = _get_level_value(args->dnode, "../level");
+	if (!set_log_file(&zt_file, fname, level, args->errmsg, args->errmsg_len))
+		return NB_ERR_INCONSISTENCY;
 	return NB_OK;
 }
 
