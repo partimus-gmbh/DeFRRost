@@ -100,10 +100,13 @@ def views_listed(router):
 
 
 def show_json(router, command):
+    """The JSON of a show. Output that is no JSON fails the test: read as
+    {}, it would pass a check that something is absent."""
+    out = router.vtysh_cmd(command)
     try:
-        return json.loads(router.vtysh_cmd(command))
-    except ValueError:
-        return {}
+        return json.loads(out)
+    except ValueError as error:
+        raise AssertionError("%s: no JSON (%s):\n%s" % (command, error, out))
 
 
 def local_as(router):

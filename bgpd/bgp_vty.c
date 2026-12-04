@@ -14195,10 +14195,9 @@ static void bgp_show_all_instances_summary_vty(struct vty *vty, afi_t afi,
 			else
 				is_first = 0;
 
-			vty_out(vty, "\"%s\":",
-				(bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
-					? VRF_DEFAULT_NAME
-					: bgp->name);
+			vty_out(vty, "%pSJ:",
+				(bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) ? VRF_DEFAULT_NAME
+									      : bgp->name);
 		}
 		if (neighbor) {
 			fpeer = peer_lookup_in_view(vty, bgp, neighbor,
@@ -17838,10 +17837,9 @@ static void bgp_show_all_instances_neighbors_vty(struct vty *vty, enum show_type
 			else
 				is_first = 0;
 
-			vty_out(vty, "\"%s\":",
-				(bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
-					? VRF_DEFAULT_NAME
-					: bgp->name);
+			vty_out(vty, "%pSJ:",
+				(bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) ? VRF_DEFAULT_NAME
+									      : bgp->name);
 		} else {
 			vty_out(vty, "\nInstance %s:\n",
 				(bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
