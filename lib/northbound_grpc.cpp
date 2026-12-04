@@ -776,6 +776,12 @@ HandleUnaryCommit(UnaryRpcState<frr::CommitRequest, frr::CommitResponse> *tag)
 	switch (phase) {
 	case frr::CommitRequest::PREPARE:
 	case frr::CommitRequest::ALL:
+		// A daemon whose configuration comes from mgmtd alone
+		// (nb_config_writers_restrict()): reads stay, commits do not.
+		if (const char *refused = nb_config_writer_refused(NB_CLIENT_GRPC)) {
+			tag->response.set_error_message(refused);
+			return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION, refused);
+		}
 		if (candidate->transaction)
 			return grpc::Status(
 				grpc::StatusCode::FAILED_PRECONDITION,
@@ -865,6 +871,8 @@ grpc::Status HandleUnaryLockConfig(
 {
 	grpc_debug("%s: entered", __func__);
 
+	if (const char *refused = nb_config_writer_refused(NB_CLIENT_GRPC))
+		return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION, refused);
 	if (nb_running_lock(NB_CLIENT_GRPC, NULL))
 		return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION,
 				    "running configuration is locked already");
