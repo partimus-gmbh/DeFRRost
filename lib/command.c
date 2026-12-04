@@ -722,9 +722,10 @@ void cmd_variable_complete(struct cmd_token *token, const char *arg,
 	if (!arg)
 		return;
 
+	/* the items that start with arg, in the order the handler gave them */
 	argsz = strlen(arg);
-	for (i = vector_active(tmpcomps); i; i--) {
-		char *item = vector_slot(tmpcomps, i - 1);
+	for (i = 0; i < vector_active(tmpcomps); i++) {
+		char *item = vector_slot(tmpcomps, i);
 		if (strlen(item) >= argsz && !strncmp(item, arg, argsz))
 			vector_set(comps, item);
 		else
