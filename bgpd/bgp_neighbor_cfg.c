@@ -16,6 +16,7 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_neighbor_cfg.h"
+#include "bgpd/bgp_open.h"
 #include "bgpd/bgp_packet.h"
 
 /* The part that all groups share. */
@@ -30,11 +31,8 @@
  * BGP_ERR_INVALID_FLAG or BGP_ERR_PEER_FLAG_CONFLICT before it writes
  * anything. The result of any other callee is chosen path by path in its
  * setter.
- *
- * macro_inline: no setter calls it yet. The first group whose setter
- * calls it makes it a plain static function.
  */
-macro_inline enum bgp_cfg_result bgp_neighbor_refused(int ret, struct bgp_cfg_out *out)
+static enum bgp_cfg_result bgp_neighbor_refused(int ret, struct bgp_cfg_out *out)
 {
 	const char *str = bgp_cfg_error_text(ret);
 
@@ -67,6 +65,283 @@ void bgp_neighbor_capability_send(struct peer *peer, afi_t afi, safi_t safi, int
 }
 
 /* Flags and BFD of a neighbor. */
+
+enum bgp_cfg_result bgp_neighbor_connected_check_rule(bool on_interface, const char *name,
+						      struct bgp_cfg_out *out)
+{
+	if (on_interface) {
+		bgp_cfg_out_add(out,
+				"%s is directly connected peer, cannot accept disable-connected-check\n",
+				name);
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_capability_match_rule(bool strict_cap_match,
+						       bool override_capability,
+						       struct bgp_cfg_out *out)
+{
+	if (strict_cap_match && override_capability)
+		return bgp_neighbor_refused(BGP_ERR_PEER_FLAG_CONFLICT, out);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_flag_set_check(struct peer *peer, uint64_t flag, const char *name,
+						struct bgp_cfg_out *out)
+{
+	uint64_t flags = peer->flags | flag;
+	enum bgp_cfg_result ret = BGP_CFG_OK;
+
+	if (flag == PEER_FLAG_DISABLE_CONNECTED_CHECK)
+		ret = bgp_neighbor_connected_check_rule(peer->conf_if != NULL, name, out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_neighbor_capability_match_rule(CHECK_FLAG(flags,
+								    PEER_FLAG_STRICT_CAP_MATCH),
+							 CHECK_FLAG(flags,
+								    PEER_FLAG_OVERRIDE_CAPABILITY),
+							 out);
+
+	return ret;
+}
+
+enum bgp_cfg_result bgp_neighbor_flag_unset_check(struct peer *peer, uint64_t flag,
+						  const char *name, struct bgp_cfg_out *out)
+{
+	if (flag == PEER_FLAG_DISABLE_CONNECTED_CHECK)
+		return bgp_neighbor_connected_check_rule(peer->conf_if != NULL, name, out);
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's peer_flag_modify_vty() (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_flag_set(struct peer *peer, uint64_t flag,
+					  struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_refused(peer_flag_set(peer, flag), out);
+}
+
+/* The body of upstream FRR's peer_flag_modify_vty() (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_flag_unset(struct peer *peer, uint64_t flag,
+					    struct bgp_cfg_out *out)
+{
+	if (flag == PEER_FLAG_SHUTDOWN)
+		peer_tx_shutdown_message_unset(peer);
+
+	return bgp_neighbor_refused(peer_flag_unset(peer, flag), out);
+}
+
+/* The body of upstream FRR's neighbor_shutdown_msg (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_shutdown_set(struct peer *peer, const char *message,
+					      struct bgp_cfg_out *out)
+{
+	if (message)
+		peer_tx_shutdown_message_set(peer, message);
+
+	return bgp_neighbor_flag_set(peer, PEER_FLAG_SHUTDOWN, out);
+}
+
+/* The body of upstream FRR's neighbor_shutdown_rtt (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_shutdown_rtt_set(struct peer *peer, int rtt, uint8_t count,
+						  struct bgp_cfg_out *out)
+{
+	peer->rtt_expected = rtt;
+
+	if (count)
+		peer->rtt_keepalive_conf = count;
+
+	return bgp_neighbor_flag_set(peer, PEER_FLAG_RTT_SHUTDOWN, out);
+}
+
+/* The body of upstream FRR's no_neighbor_shutdown_rtt (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_shutdown_rtt_unset(struct peer *peer, struct bgp_cfg_out *out)
+{
+	peer->rtt_expected = 0;
+	peer->rtt_keepalive_conf = 1;
+
+	return bgp_neighbor_flag_unset(peer, PEER_FLAG_RTT_SHUTDOWN, out);
+}
+
+/* The body of upstream FRR's neighbor_capability_fqdn (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_capability_fqdn_set(struct peer *peer, struct bgp_cfg_out *out)
+{
+	enum bgp_cfg_result ret = bgp_neighbor_flag_set(peer, PEER_FLAG_CAPABILITY_FQDN, out);
+
+	/* kept: sent also behind a refusal of the flag step */
+	bgp_capability_send(peer->connection, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_FQDN,
+			    CAPABILITY_ACTION_SET);
+
+	return ret;
+}
+
+enum bgp_cfg_result bgp_neighbor_capability_fqdn_unset(struct peer *peer, struct bgp_cfg_out *out)
+{
+	enum bgp_cfg_result ret = bgp_neighbor_flag_unset(peer, PEER_FLAG_CAPABILITY_FQDN, out);
+
+	/* kept: sent also behind a refusal of the flag step */
+	bgp_capability_send(peer->connection, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_FQDN,
+			    CAPABILITY_ACTION_UNSET);
+
+	return ret;
+}
+
+/* The body of upstream FRR's neighbor_capability_enhe (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_capability_enhe_set(struct peer *peer, struct bgp_cfg_out *out)
+{
+	enum bgp_cfg_result ret;
+
+	/* kept: on a neighbor on an interface the command does nothing */
+	if (peer->conf_if)
+		return BGP_CFG_OK;
+
+	ret = bgp_neighbor_flag_set(peer, PEER_FLAG_CAPABILITY_ENHE, out);
+
+	/* kept: sent also behind a refusal of the flag step */
+	bgp_neighbor_capability_send(peer, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_ENHE,
+				     CAPABILITY_ACTION_SET);
+
+	return ret;
+}
+
+enum bgp_cfg_result bgp_neighbor_capability_enhe_unset_rule(bool on_interface, const char *name,
+							    struct bgp_cfg_out *out)
+{
+	if (on_interface) {
+		bgp_cfg_out_add(out, "Peer %s cannot have capability extended-nexthop turned off\n",
+				name);
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_capability_enhe_unset_check(struct peer *peer, const char *name,
+							     struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_capability_enhe_unset_rule(peer->conf_if != NULL, name, out);
+}
+
+/* The body of upstream FRR's no_neighbor_capability_enhe (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_capability_enhe_unset(struct peer *peer, struct bgp_cfg_out *out)
+{
+	/*
+	 * Send dynamic UNSET while PEER_FLAG_CAPABILITY_ENHE is still set.
+	 * bgp_capability_send() only encodes ENHE TLVs when that flag is set;
+	 * bgp_neighbor_flag_unset() clears it on members first.
+	 */
+	bgp_neighbor_capability_send(peer, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_ENHE,
+				     CAPABILITY_ACTION_UNSET);
+
+	return bgp_neighbor_flag_unset(peer, PEER_FLAG_CAPABILITY_ENHE, out);
+}
+
+static uint64_t bgp_neighbor_software_version_flag(bool latest_encoding)
+{
+	return latest_encoding ? PEER_FLAG_CAPABILITY_SOFT_VERSION_NEW
+			       : PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD;
+}
+
+/* The body of upstream FRR's neighbor_capability_software_version (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_capability_software_version_set(struct peer *peer,
+								 bool latest_encoding,
+								 struct bgp_cfg_out *out)
+{
+	enum bgp_cfg_result ret;
+
+	ret = bgp_neighbor_flag_set(peer, bgp_neighbor_software_version_flag(latest_encoding), out);
+
+	/* kept: sent also behind a refusal of the flag step */
+	bgp_capability_send(peer->connection, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_SOFT_VERSION,
+			    CAPABILITY_ACTION_SET);
+
+	return ret;
+}
+
+enum bgp_cfg_result bgp_neighbor_capability_software_version_unset(struct peer *peer,
+								   bool latest_encoding,
+								   struct bgp_cfg_out *out)
+{
+	enum bgp_cfg_result ret;
+
+	ret = bgp_neighbor_flag_unset(peer, bgp_neighbor_software_version_flag(latest_encoding),
+				      out);
+
+	/* kept: sent also behind a refusal of the flag step */
+	bgp_capability_send(peer->connection, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_SOFT_VERSION,
+			    CAPABILITY_ACTION_UNSET);
+
+	return ret;
+}
+
+/* The body of upstream FRR's neighbor_capability_link_local (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_capability_link_local_set(struct peer *peer,
+							   struct bgp_cfg_out *out)
+{
+	enum bgp_cfg_result ret = bgp_neighbor_flag_set(peer, PEER_FLAG_CAPABILITY_LINK_LOCAL, out);
+
+	/* kept: sent also behind a refusal of the flag step */
+	bgp_capability_send(peer->connection, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_LINK_LOCAL,
+			    CAPABILITY_ACTION_SET);
+
+	return ret;
+}
+
+enum bgp_cfg_result bgp_neighbor_capability_link_local_unset(struct peer *peer,
+							     struct bgp_cfg_out *out)
+{
+	enum bgp_cfg_result ret = bgp_neighbor_flag_unset(peer, PEER_FLAG_CAPABILITY_LINK_LOCAL,
+							  out);
+
+	/* kept: sent also behind a refusal of the flag step */
+	bgp_capability_send(peer->connection, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_LINK_LOCAL,
+			    CAPABILITY_ACTION_UNSET);
+
+	return ret;
+}
+
+/* The body of upstream FRR's neighbor_rpki_strict (bgp_vty.c): no text for an error. */
+enum bgp_cfg_result bgp_neighbor_rpki_strict_set(struct peer *peer)
+{
+	return peer_flag_set(peer, PEER_FLAG_RPKI_STRICT) ? BGP_CFG_REFUSED : BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_rpki_strict_unset(struct peer *peer)
+{
+	return peer_flag_unset(peer, PEER_FLAG_RPKI_STRICT) ? BGP_CFG_REFUSED : BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_ip_transparent_set_rule(bool update_source,
+							 struct bgp_cfg_out *out)
+{
+	if (!update_source) {
+		bgp_cfg_out_add(out, "%% Missing update-source\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_ip_transparent_set_check(struct peer *peer,
+							  struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_ip_transparent_set_rule(peergroup_flag_check(peer,
+									 PEER_FLAG_UPDATE_SOURCE),
+						    out);
+}
+
+/* The body of upstream FRR's neighbor_ip_transparent (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_ip_transparent_set(struct peer *peer, struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_flag_set(peer, PEER_FLAG_IP_TRANSPARENT, out);
+}
+
+enum bgp_cfg_result bgp_neighbor_ip_transparent_unset(struct peer *peer, struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_flag_unset(peer, PEER_FLAG_IP_TRANSPARENT, out);
+}
+
 
 /* Transport, timers and identity of a neighbor. */
 
