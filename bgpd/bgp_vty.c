@@ -1558,33 +1558,25 @@ void bgp_clear_named_soft_out(const struct bgp *bgp, struct bgp_cfg_out *out)
 static int peer_flag_modify_vty(struct vty *vty, const char *ip_str,
 				uint64_t flag, int set)
 {
-	int ret;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
 
 	peer = peer_and_group_lookup_vty(vty, ip_str);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	/*
-	 * If 'neighbor <interface>', then this is for directly connected peers,
-	 * we should not accept disable-connected-check.
-	 */
-	if (peer->conf_if && (flag == PEER_FLAG_DISABLE_CONNECTED_CHECK)) {
-		vty_out(vty,
-			"%s is directly connected peer, cannot accept disable-connected-check\n",
-			ip_str);
-		return CMD_WARNING_CONFIG_FAILED;
+	if (set) {
+		ret = bgp_neighbor_flag_set_check(peer, flag, ip_str, &out);
+		if (ret == BGP_CFG_OK)
+			ret = bgp_neighbor_flag_set(peer, flag, &out);
+	} else {
+		ret = bgp_neighbor_flag_unset_check(peer, flag, ip_str, &out);
+		if (ret == BGP_CFG_OK)
+			ret = bgp_neighbor_flag_unset(peer, flag, &out);
 	}
 
-	if (!set && flag == PEER_FLAG_SHUTDOWN)
-		peer_tx_shutdown_message_unset(peer);
-
-	if (set)
-		ret = peer_flag_set(peer, flag);
-	else
-		ret = peer_flag_unset(peer, flag);
-
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 static int peer_flag_set_vty(struct vty *vty, const char *ip_str, uint64_t flag)
@@ -5595,20 +5587,21 @@ DEFUN (neighbor_shutdown_msg,
        "Shutdown message\n")
 {
 	int idx_peer = 1;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
+	struct peer *peer;
+	char *message = NULL;
 
-	if (argc >= 5) {
-		struct peer *peer =
-			peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-		char *message;
+	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
+	if (!peer)
+		return CMD_WARNING_CONFIG_FAILED;
 
-		if (!peer)
-			return CMD_WARNING_CONFIG_FAILED;
+	if (argc >= 5)
 		message = argv_concat(argv, argc, 4);
-		peer_tx_shutdown_message_set(peer, message);
-		XFREE(MTYPE_TMP, message);
-	}
+	ret = bgp_neighbor_shutdown_set(peer, message, &out);
+	XFREE(MTYPE_TMP, message);
 
-	return peer_flag_set_vty(vty, argv[idx_peer]->arg, PEER_FLAG_SHUTDOWN);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 ALIAS(neighbor_shutdown_msg, neighbor_shutdown_cmd,
@@ -5651,21 +5644,22 @@ DEFUN(neighbor_shutdown_rtt,
 	int idx_peer = 1;
 	int idx_rtt = 4;
 	int idx_count = 0;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	struct peer *peer;
+	int rtt;
+	uint8_t count = 0;
 
 	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
 
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	peer->rtt_expected = strtol(argv[idx_rtt]->arg, NULL, 10);
+	rtt = strtol(argv[idx_rtt]->arg, NULL, 10);
 
 	if (argv_find(argv, argc, "count", &idx_count))
-		peer->rtt_keepalive_conf =
-			strtol(argv[idx_count + 1]->arg, NULL, 10);
+		count = strtol(argv[idx_count + 1]->arg, NULL, 10);
 
-	return peer_flag_set_vty(vty, argv[idx_peer]->arg,
-				 PEER_FLAG_RTT_SHUTDOWN);
+	return bgp_cfg_vty_result(vty, bgp_neighbor_shutdown_rtt_set(peer, rtt, count, &out), &out);
 }
 
 DEFUN(no_neighbor_shutdown_rtt,
@@ -5681,6 +5675,7 @@ DEFUN(no_neighbor_shutdown_rtt,
       "The number of keepalives with higher RTT to shutdown\n")
 {
 	int idx_peer = 2;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	struct peer *peer;
 
 	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
@@ -5688,11 +5683,7 @@ DEFUN(no_neighbor_shutdown_rtt,
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	peer->rtt_expected = 0;
-	peer->rtt_keepalive_conf = 1;
-
-	return peer_flag_unset_vty(vty, argv[idx_peer]->arg,
-				   PEER_FLAG_RTT_SHUTDOWN);
+	return bgp_cfg_vty_result(vty, bgp_neighbor_shutdown_rtt_unset(peer, &out), &out);
 }
 
 /* neighbor capability dynamic. */
@@ -5759,24 +5750,20 @@ DEFPY (neighbor_capability_fqdn,
        "Advertise capability to the peer\n"
        "Advertise fqdn capability to the peer\n")
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
-	int ret;
 
 	peer = peer_and_group_lookup_vty(vty, neighbor);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
 	if (no)
-		ret = peer_flag_unset_vty(vty, neighbor,
-					  PEER_FLAG_CAPABILITY_FQDN);
+		ret = bgp_neighbor_capability_fqdn_unset(peer, &out);
 	else
-		ret = peer_flag_set_vty(vty, neighbor,
-					PEER_FLAG_CAPABILITY_FQDN);
+		ret = bgp_neighbor_capability_fqdn_set(peer, &out);
 
-	bgp_capability_send(peer->connection, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_FQDN,
-			    no ? CAPABILITY_ACTION_UNSET : CAPABILITY_ACTION_SET);
-
-	return ret;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 /* neighbor capability extended next hop encoding */
@@ -5789,22 +5776,14 @@ DEFUN (neighbor_capability_enhe,
        "Advertise extended next-hop capability to the peer\n")
 {
 	int idx_peer = 1;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	struct peer *peer;
-	int ret;
 
 	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (peer && peer->conf_if)
-		return CMD_SUCCESS;
-
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	ret = peer_flag_set_vty(vty, argv[idx_peer]->arg, PEER_FLAG_CAPABILITY_ENHE);
-
-	bgp_neighbor_capability_send(peer, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_ENHE,
-				     CAPABILITY_ACTION_SET);
-
-	return ret;
+	return bgp_cfg_vty_result(vty, bgp_neighbor_capability_enhe_set(peer, &out), &out);
 }
 
 DEFUN (no_neighbor_capability_enhe,
@@ -5817,31 +5796,19 @@ DEFUN (no_neighbor_capability_enhe,
        "Advertise extended next-hop capability to the peer\n")
 {
 	int idx_peer = 2;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
-	int ret;
 
 	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
-	if (peer && peer->conf_if) {
-		vty_out(vty,
-			"Peer %s cannot have capability extended-nexthop turned off\n",
-			argv[idx_peer]->arg);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	/*
-	 * Send dynamic UNSET while PEER_FLAG_CAPABILITY_ENHE is still set.
-	 * bgp_capability_send() only encodes ENHE TLVs when that flag is set;
-	 * peer_flag_unset_vty clears it on members first.
-	 */
-	bgp_neighbor_capability_send(peer, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_ENHE,
-				     CAPABILITY_ACTION_UNSET);
+	ret = bgp_neighbor_capability_enhe_unset_check(peer, argv[idx_peer]->arg, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_neighbor_capability_enhe_unset(peer, &out);
 
-	ret = peer_flag_unset_vty(vty, argv[idx_peer]->arg, PEER_FLAG_CAPABILITY_ENHE);
-
-	return ret;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 /* neighbor capability software-version */
@@ -5855,24 +5822,20 @@ DEFPY(neighbor_capability_software_version,
       "Advertise Software Version capability to the peer\n"
       "Use the latest-encoding defined in draft-abraitis-bgp-version-capability-15\n")
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
-	int ret;
-	uint64_t encoding = latest_encoding ? PEER_FLAG_CAPABILITY_SOFT_VERSION_NEW
-					    : PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD;
 
 	peer = peer_and_group_lookup_vty(vty, neighbor);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
 	if (no)
-		ret = peer_flag_unset_vty(vty, neighbor, encoding);
+		ret = bgp_neighbor_capability_software_version_unset(peer, !!latest_encoding, &out);
 	else
-		ret = peer_flag_set_vty(vty, neighbor, encoding);
+		ret = bgp_neighbor_capability_software_version_set(peer, !!latest_encoding, &out);
 
-	bgp_capability_send(peer->connection, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_SOFT_VERSION,
-			    no ? CAPABILITY_ACTION_UNSET : CAPABILITY_ACTION_SET);
-
-	return ret;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 /* neighbor capability link-local */
@@ -5885,22 +5848,20 @@ DEFPY(neighbor_capability_link_local,
       "Advertise capability to the peer\n"
       "Advertise Link-Local Next Hop capability to the peer\n")
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
-	int ret;
 
 	peer = peer_and_group_lookup_vty(vty, neighbor);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
 	if (no)
-		ret = peer_flag_unset_vty(vty, neighbor, PEER_FLAG_CAPABILITY_LINK_LOCAL);
+		ret = bgp_neighbor_capability_link_local_unset(peer, &out);
 	else
-		ret = peer_flag_set_vty(vty, neighbor, PEER_FLAG_CAPABILITY_LINK_LOCAL);
+		ret = bgp_neighbor_capability_link_local_set(peer, &out);
 
-	bgp_capability_send(peer->connection, AFI_IP, SAFI_UNICAST, CAPABILITY_CODE_LINK_LOCAL,
-			    no ? CAPABILITY_ACTION_UNSET : CAPABILITY_ACTION_SET);
-
-	return ret;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 /* RPKI strict mode */
@@ -5920,9 +5881,9 @@ DEFPY(neighbor_rpki_strict,
 		return CMD_WARNING_CONFIG_FAILED;
 
 	if (no)
-		return peer_flag_unset(peer, PEER_FLAG_RPKI_STRICT);
+		return bgp_cfg_vty_result(vty, bgp_neighbor_rpki_strict_unset(peer), NULL);
 
-	return peer_flag_set(peer, PEER_FLAG_RPKI_STRICT);
+	return bgp_cfg_vty_result(vty, bgp_neighbor_rpki_strict_set(peer), NULL);
 }
 
 static int peer_af_flag_modify_vty(struct vty *vty, const char *peer_str,
@@ -19781,24 +19742,29 @@ DEFPY(neighbor_ip_transparent,
       NEIGHBOR_ADDR_STR2
       "Enable IP_TRANSPARENT on the BGP TCP socket\n")
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
-	int ret;
 
 	peer = peer_and_group_lookup_vty(vty, neighbor);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	if (!no && !peergroup_flag_check(peer, PEER_FLAG_UPDATE_SOURCE)) {
-		vty_out(vty, "%% Missing update-source\n");
-		return CMD_WARNING_CONFIG_FAILED;
+	if (no) {
+		ret = bgp_neighbor_ip_transparent_unset(peer, &out);
+	} else {
+		ret = bgp_neighbor_ip_transparent_set_check(peer, &out);
+		if (ret != BGP_CFG_OK)
+			return bgp_cfg_vty_result(vty, ret, &out);
+		ret = bgp_neighbor_ip_transparent_set(peer, &out);
 	}
 
-	if (no)
-		ret = peer_flag_unset_vty(vty, neighbor, PEER_FLAG_IP_TRANSPARENT);
-	else
-		ret = peer_flag_set_vty(vty, neighbor, PEER_FLAG_IP_TRANSPARENT);
-
-	return bgp_vty_return(vty, ret);
+	/*
+	 * Kept: the classic handler handed the code of the command to
+	 * bgp_vty_return(), which knows no such code and answers success. A
+	 * refusal of the setter prints its text and answers success.
+	 */
+	return bgp_vty_return(vty, bgp_cfg_vty_result(vty, ret, &out));
 }
 
 DEFPY(bgp_retain_route_target, bgp_retain_route_target_cmd,
