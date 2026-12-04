@@ -11,9 +11,10 @@ frr_northbound*
 /bgpd/test_bgp_ls_attr
 /bgpd/test_bgp_pbr
 /bgpd/test_bgp_cfg_out
+/bgpd/test_bgp_membership
 /bgpd/test_bgp_peer_timers
-/bgpd/test_bgp_vty_return
 /bgpd/test_bgp_session_hold
+/bgpd/test_bgp_vty_return
 /bgpd/test_bgp_cfg_headers
 /bgpd/test_bgp_cfg_stored
 /bgpd/test_bgp_instance_cfg_rules

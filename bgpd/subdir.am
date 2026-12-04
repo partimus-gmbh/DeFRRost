@@ -60,6 +60,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_ls_ted.c \
 	bgpd/bgp_mac.c \
 	bgpd/bgp_memory.c \
+	bgpd/bgp_membership.c \
 	bgpd/bgp_mpath.c \
 	bgpd/bgp_mplsvpn.c \
 	bgpd/bgp_network.c \
@@ -92,8 +93,8 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_instance_cfg.c \
 	bgpd/bgp_global_cfg.c \
 	bgpd/bgp_neighbor_cfg.c \
-	bgpd/bgp_model.c \
 	bgpd/bgp_session_hold.c \
+	bgpd/bgp_model.c \
 	bgpd/bgp_model_policy.c \
 	bgpd/bgp_model_rules.c \
 	# end
@@ -140,6 +141,7 @@ noinst_HEADERS += \
 	bgpd/bgp_ls_ted.h \
 	bgpd/bgp_mac.h \
 	bgpd/bgp_memory.h \
+	bgpd/bgp_membership.h \
 	bgpd/bgp_mpath.h \
 	bgpd/bgp_mplsvpn.h \
 	bgpd/bgp_mplsvpn_snmp.h \
@@ -175,9 +177,9 @@ noinst_HEADERS += \
 	bgpd/bgp_instance_cfg.h \
 	bgpd/bgp_global_cfg.h \
 	bgpd/bgp_neighbor_cfg.h \
+	bgpd/bgp_session_hold.h \
 	bgpd/bgp_model.h \
 	\
-	bgpd/bgp_session_hold.h \
 	bgpd/bgp_nhc.h \
 	# end
 

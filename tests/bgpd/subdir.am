@@ -45,6 +45,35 @@ EXTRA_DIST += tests/bgpd/test_bgp_peer_timers.py
 
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_membership
+endif
+tests_bgpd_test_bgp_membership_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_membership_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_membership_LDADD = $(BGP_TEST_LDADD)
+# The generic frame's three stand-ins (test_bgp_cli_probe.c), then the
+# program's: the NOTIFICATION, the events of bgp_event(), the update group
+# call and the policy run
+tests_bgpd_test_bgp_membership_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=event_cancel \
+	-Wl,--wrap=peer_clear_soft \
+	-Wl,--wrap=bgp_zebra_send_capabilities \
+	-Wl,--wrap=bgp_notify_send \
+	-Wl,--wrap=bgp_notify_send_with_data \
+	-Wl,--wrap=_event_add_event \
+	-Wl,--wrap=update_group_adjust_peer \
+	-Wl,--wrap=peer_on_policy_change \
+	# end
+tests_bgpd_test_bgp_membership_SOURCES = \
+	tests/bgpd/test_bgp_cli_probe.c \
+	tests/bgpd/test_bgp_cli_probe.h \
+	tests/bgpd/test_bgp_cli_process.c \
+	tests/bgpd/test_bgp_cli_process.h \
+	tests/bgpd/test_bgp_membership.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_membership.py
+
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_vty_return
 endif
 tests_bgpd_test_bgp_vty_return_CFLAGS = $(TESTS_CFLAGS)

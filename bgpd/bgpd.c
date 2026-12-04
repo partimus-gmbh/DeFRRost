@@ -74,6 +74,7 @@
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_mac.h"
+#include "bgpd/bgp_membership.h"
 #include "bgpd/bgp_trace.h"
 #include "bgpd/bgp_srv6.h"
 #include "bgpd/bgp_ls.h"
@@ -1520,6 +1521,9 @@ static void peer_free(struct peer *peer)
 	peer_af_rx_disable_end_all(peer);
 
 	QOBJ_UNREG(peer);
+
+	/* peer_delete() made it leave its membership */
+	assert(!peer->membership);
 
 	/* this /ought/ to have been done already through bgp_stop earlier,
 	 * but just to be sure..
@@ -3414,6 +3418,7 @@ int peer_delete(struct peer *peer)
 		}
 		peer->group = NULL;
 	}
+	peer_membership_drop(peer);
 
 	/* Withdraw all information from routing table.  We can not use
 	 * BGP_EVENT_ADD (peer, BGP_Stop) at here.  Because the event is
@@ -4272,6 +4277,8 @@ peer_init:
 	if (!bgp->group)
 		bgp->group = list_new();
 	bgp->group->cmp = (int (*)(void *, void *))peer_group_cmp;
+	if (!bgp->memberships)
+		bgp->memberships = list_new();
 
 	FOREACH_AFI_SAFI (afi, safi) {
 		if (!hidden) {
@@ -5090,6 +5097,9 @@ int bgp_delete(struct bgp *bgp)
 		bgp->peer_self = NULL;
 	}
 
+	/* every member is gone with its peer */
+	bgp_membership_delete_all(bgp);
+
 	update_bgp_group_free(bgp);
 
 	/* Cancel peer connection errors event */
@@ -5267,6 +5277,7 @@ void bgp_free(struct bgp *bgp)
 	QOBJ_UNREG(bgp);
 
 	list_delete(&bgp->group);
+	list_delete(&bgp->memberships);
 	list_delete(&bgp->peer);
 
 	hash_clean_and_free(&bgp->connectionhash, NULL);
@@ -10276,19 +10287,25 @@ void bgp_terminate(void)
 }
 
 /*
- * First member of peer-group @name. A NULL @bgp means "vrf all": search every
+ * First member of peer-group @name, a bgpd peer-group or else a logical one
+ * (bgp_membership.h). A NULL @bgp means "vrf all": search every
  * instance, as the other peer lookups do, and skip groups that have no members
  * so that an empty group of the same name does not hide a populated one.
  */
 static struct peer *peer_group_lookup_member(struct bgp *bgp, const char *name)
 {
 	struct peer_group *group;
+	struct bgp_membership *membership;
 	struct listnode *node;
 	struct peer *peer;
 
 	if (bgp) {
 		group = peer_group_lookup(bgp, name);
-		return group ? listnode_head(group->peer) : NULL;
+		if (group)
+			return listnode_head(group->peer);
+		/* a model neighbor is found by the name of its logical group */
+		membership = bgp_membership_lookup(bgp, name);
+		return membership ? listnode_head(membership->members) : NULL;
 	}
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {

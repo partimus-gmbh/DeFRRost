@@ -56,6 +56,7 @@
 #include "bgpd/bgp_advertise.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_vty.h"
+#include "bgpd/bgp_membership.h"
 #include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_updgrp.h"
@@ -13506,8 +13507,8 @@ static void route_vty_out_advertised_to(struct vty *vty, struct peer *peer,
 					       peer->hostname);
 
 		/* Add peerGroup information when the peer belongs to a group */
-		if (peer->group)
-			json_object_string_add(json_peer, "peerGroup", peer->group->name);
+		if (peer_group_name(peer))
+			json_object_string_add(json_peer, "peerGroup", peer_group_name(peer));
 
 		if (peer->conf_if)
 			json_object_object_add(json_adv_to, peer->conf_if,

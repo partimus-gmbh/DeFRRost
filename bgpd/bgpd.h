@@ -78,6 +78,7 @@ DECLARE_HOOK(bgp_hook_config_write_vrf, (struct vty *vty, struct vrf *vrf),
 struct update_subgroup;
 struct bpacket;
 struct bgp_pbr_config;
+struct bgp_membership;
 
 /*
  * Allow the neighbor XXXX remote-as to take internal or external
@@ -640,6 +641,9 @@ struct bgp {
 
 	/* BGP peer group.  */
 	struct list *group;
+
+	/* The logical peer-groups of the model (struct bgp_membership), by name. */
+	struct list *memberships;
 
 	/* The maximum number of BGP dynamic neighbors that can be created */
 	int dynamic_neighbors_limit;
@@ -1682,6 +1686,13 @@ struct peer {
 
 	/* BGP peer group.  */
 	struct peer_group *group;
+
+	/*
+	 * The logical peer-group of a model neighbor, which is in no bgpd
+	 * peer-group (bgp_membership.h). NULL in classic and for a peer in
+	 * no group. Never set together with group.
+	 */
+	struct bgp_membership *membership;
 
 	/* BGP peer_af structures, per configured AF on this peer */
 	struct peer_af *peer_af_array[BGP_AF_MAX];
