@@ -38,6 +38,7 @@ for case in [
     "local-as of the instance's AS on the group",
     "local-as of the dynamic neighbor",
     "local-as removed where none is set",
+    "local-as of the instance's AS refreshes the cached sort",
     "local-as set",
     "local-as no-prepend set",
     "local-as replace-as set",

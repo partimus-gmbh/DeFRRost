@@ -771,12 +771,6 @@ enum bgp_cfg_result bgp_neighbor_local_as_set_rule(as_t as, as_t bgp_as, struct 
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_neighbor_local_as_set_check(struct peer *peer, as_t as,
-						    struct bgp_cfg_out *out)
-{
-	return bgp_neighbor_local_as_set_rule(as, peer->bgp->as, out);
-}
-
 /*
  * Upstream FRR: bgp_vty.c (neighbor_local_as, neighbor_local_as_no_prepend,
  * neighbor_local_as_no_prepend_replace_as).
@@ -799,6 +793,7 @@ enum bgp_cfg_result bgp_neighbor_local_as_unset(struct peer *peer)
 
 /* The body of upstream FRR's neighbor_description (bgp_vty.c). */
 enum bgp_cfg_result bgp_neighbor_description_set(struct peer *peer, const char *desc)
+	/* kept: refused behind the refresh of the cached sort */
 {
 	peer_description_set(peer, desc);
 	return BGP_CFG_OK;

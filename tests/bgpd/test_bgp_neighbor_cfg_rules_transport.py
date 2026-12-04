@@ -49,7 +49,5 @@ for case in [
     "ebgp-multihop check: a group with ttl-security",
     "ebgp-multihop check: a member with ttl-security",
     "ebgp-multihop check: a group without ttl-security",
-    "local-as check: the AS of the instance",
-    "local-as check: another AS",
 ]:
     TestBgpNeighborCfgRulesTransport.okfail(case)

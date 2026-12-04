@@ -571,18 +571,16 @@ extern enum bgp_cfg_result bgp_neighbor_ttl_security_unset(struct peer *peer,
  */
 extern enum bgp_cfg_result bgp_neighbor_local_as_set_rule(as_t as, as_t bgp_as,
 							  struct bgp_cfg_out *out);
-/* The rule with the AS of the instance of peer. */
-extern enum bgp_cfg_result bgp_neighbor_local_as_set_check(struct peer *peer, as_t as,
-							   struct bgp_cfg_out *out);
 /*
  * peer_local_as_set() with the local AS as, the three options as given
  * (each false when the command does not name it) and as_str, the spelling
- * the configuration prints. Its one refusal (the AS of the instance) comes
- * before its first write of the configuration and is the rule's: behind
- * the check no input reaches it. Before that refusal it computes whether
+ * the configuration prints. Its one refusal (the AS of the instance, the
+ * rule's) comes before its first write of the configuration: then
+ * BGP_CFG_REFUSED with its text. Before that refusal it computes whether
  * the peer is multihop (PEER_IS_MULTIHOP()), which can write the cached
- * sort of the peer and of the members of a group (peer_sort()). Kept:
- * the same AS in the same options and the same spelling does nothing, the
+ * sort of the peer and of the members of a group (peer_sort()), also on
+ * the refused path: the sort is computed from the configuration, which
+ * the refusal leaves as it was. Kept: the same AS in the same options and the same spelling does nothing, the
  * same AS in another spelling is set again; a member of a group whose
  * local AS it only inherits takes the new AS without the mark of its own
  * setting (PEER_FLAG_LOCAL_AS is not set again, so the configuration of
@@ -593,6 +591,10 @@ extern enum bgp_cfg_result bgp_neighbor_local_as_set_check(struct peer *peer, as
 extern enum bgp_cfg_result bgp_neighbor_local_as_set(struct peer *peer, as_t as, bool no_prepend,
 						     bool replace_as, bool dual_as,
 						     const char *as_str, struct bgp_cfg_out *out);
+ * No check of the classic CLI asks the rule: the classic command reaches
+ * the refusal of peer_local_as_set() below, behind its refresh of the
+ * cached sort, and a later command reads that sort (path-attribute).
+ *
 /*
  * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> local-as [ASNUM [no-prepend [replace-as] [dual-as]]]
  */

@@ -4773,10 +4773,8 @@ DEFUN (neighbor_local_as,
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	ret = bgp_neighbor_local_as_set_check(peer, as, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_neighbor_local_as_set(peer, as, false, false, false,
-						argv[idx_number]->arg, &out);
+	/* no check first: peer_local_as_set() refreshes the cached sort before it refuses */
+	ret = bgp_neighbor_local_as_set(peer, as, false, false, false, argv[idx_number]->arg, &out);
 
 	return bgp_cfg_vty_result(vty, ret, &out);
 }
@@ -4807,10 +4805,8 @@ DEFUN (neighbor_local_as_no_prepend,
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	ret = bgp_neighbor_local_as_set_check(peer, as, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_neighbor_local_as_set(peer, as, true, false, false,
-						argv[idx_number]->arg, &out);
+	/* no check first: peer_local_as_set() refreshes the cached sort before it refuses */
+	ret = bgp_neighbor_local_as_set(peer, as, true, false, false, argv[idx_number]->arg, &out);
 
 	return bgp_cfg_vty_result(vty, ret, &out);
 }
@@ -4843,10 +4839,9 @@ DEFPY (neighbor_local_as_no_prepend_replace_as,
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	ret = bgp_neighbor_local_as_set_check(peer, as, &out);
-	if (ret == BGP_CFG_OK)
-		ret = bgp_neighbor_local_as_set(peer, as, true, true, dual_as != NULL,
-						argv[idx_number]->arg, &out);
+	/* no check first: peer_local_as_set() refreshes the cached sort before it refuses */
+	ret = bgp_neighbor_local_as_set(peer, as, true, true, dual_as != NULL,
+					argv[idx_number]->arg, &out);
 
 	return bgp_cfg_vty_result(vty, ret, &out);
 }

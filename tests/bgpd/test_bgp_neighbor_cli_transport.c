@@ -603,9 +603,10 @@ static void transport_pretty_due(const char *when, struct peer *peer, const char
 }
 
 /*
- * local-as: the refusal of the AS of the instance (the check) on a neighbor
- * and on the group, the lookup's refusal of the dynamic neighbor, and the
- * removal where no local AS is set: no call, nothing written.
+ * local-as: the refusal of the AS of the instance (peer_local_as_set(), no
+ * check asks it first) on a neighbor and on the group, the lookup's
+ * refusal of the dynamic neighbor, and the removal where no local AS is
+ * set: no call, nothing written.
  */
 static void transport_local_as_refusals(void)
 {
@@ -621,6 +622,33 @@ static void transport_local_as_refusals(void)
 	transport_refused_case("local-as removed where none is set", probe_neighbor(PROBE_EBGP),
 			       "no neighbor 192.0.2.2 local-as 65010 no-prepend replace-as dual-as",
 			       CMD_SUCCESS, "");
+}
+
+/*
+ * local-as of the instance's AS behind a stale cached sort: before it
+ * refuses, peer_local_as_set() asks PEER_IS_MULTIHOP(), which computes the
+ * sort of a neighbor that is not internal anew (peer_sort()). The refused
+ * command leaves the sort that the configuration gives (192.0.2.2 of AS
+ * 65002 in the instance of AS 65001: external). The case puts back the
+ * sort it found.
+ */
+static void transport_local_as_sort_case(void)
+{
+	struct peer *peer = probe_neighbor(PROBE_EBGP);
+	struct transport_kept kept = transport_kept_of(peer);
+	enum bgp_peer_sort sort = peer->sort;
+
+	probe_call("neighbor 192.0.2.2 local-as 65001");
+	probe_due("before it", "the cached sort", sort, BGP_PEER_EBGP);
+	peer->sort = BGP_PEER_UNSPECIFIED;
+	probe_due("after it", "the result", probe_command(DEF, "neighbor 192.0.2.2 local-as 65001"),
+		  CMD_WARNING_CONFIG_FAILED);
+	transport_answer_due(SAME_AS);
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 0);
+	probe_due("after it", "the cached sort", peer->sort, BGP_PEER_EBGP);
+	peer->sort = sort;
+	transport_kept_to(&kept);
+	probe_end_case("transport", "local-as of the instance's AS refreshes the cached sort");
 }
 
 /*
@@ -769,6 +797,7 @@ void neighbor_cli_cases_transport(struct bgp *bgp, struct bgp *red)
 	/* the handlers that move */
 	transport_ttl_security_cases();
 	transport_local_as_refusals();
+	transport_local_as_sort_case();
 	transport_local_as_set_case("local-as set", "neighbor 192.0.2.2 local-as 65010", 1);
 	transport_local_as_set_case("local-as no-prepend set",
 				    "neighbor 192.0.2.2 local-as 65010 no-prepend", 2);
