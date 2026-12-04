@@ -14,7 +14,7 @@ the state as the text of the classic commands.
 """
 
 import pytest
-from lib.mgmt_edit import edit_ok, edit_refused, vtysh_lines
+from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused, vtysh_lines
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
@@ -51,6 +51,13 @@ def entry(sequence, action, **values):
     out = {"sequence": sequence, "action": action}
     out.update({name.replace("_", "-"): value for name, value in values.items()})
     return out
+
+
+def test_the_configuration_loads(tgen):
+    "vtysh -f /etc/frr/frr.conf exits 0 on the model-mode router."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    config_loads_ok(tgen.gears["r1"])
 
 
 def test_the_classic_list_commands_are_none_in_model_mode(tgen):
@@ -316,16 +323,21 @@ def test_aliases(tgen):
 
 def test_a_route_map_of_the_classic_cli_uses_a_list_of_the_model(tgen):
     """Route-maps and prefix-lists are still made by the classic commands, also
-    for a bgpd in model mode. A route-map clause names a list of the model."""
+    for a bgpd in model mode. A route-map clause names a list of the model.
+    The classic commands commit in bgpd from a candidate of their own: the
+    list mgmtd sent stays (lib/mgmt_be_client.c)."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
+    start = "bgp as-path access-list APRM"
+    held = [start + " seq 5 permit ^65001_"]
     edit_ok(
         r1,
         "merge",
         POLICY,
         {MODULE: {"as-path-list": [{"name": "APRM", "entry": [entry(5, "permit", regex="^65001_")]}]}},
     )
+    assert lines(r1, start) == held
     status, out = vtysh_lines(
         r1,
         [
@@ -344,11 +356,14 @@ def test_a_route_map_of_the_classic_cli_uses_a_list_of_the_model(tgen):
     assert "10.0.0.0/8 le 24" in r1.vtysh_cmd("show ip prefix-list PL1")
     running = r1.vtysh_cmd("show running-config")
     assert "route-map RM1 permit 10" in running and "match as-path APRM" in running, running
+    assert lines(r1, start) == held
     status, out = vtysh_lines(
         r1, ["configure terminal", "no route-map RM1", "no ip prefix-list PL1"]
     )
     assert status == 0, out
+    assert lines(r1, start) == held
     edit_ok(r1, "delete", POLICY + "/as-path-list[name='APRM']")
+    assert lines(r1, start) == []
 
 
 @retry(retry_timeout=30)
@@ -395,6 +410,7 @@ def test_saved_lists_are_there_after_a_restart(tgen):
     assert "[OK]" in r1.vtysh_cmd("write memory")
     r1.stop()
     r1.start()
+    config_loads_ok(r1)
     assert wait_backend(r1) is None
     assert wait_lines(r1, want) is None
     # bgpd writes no classic line of them: the model section holds the lists
