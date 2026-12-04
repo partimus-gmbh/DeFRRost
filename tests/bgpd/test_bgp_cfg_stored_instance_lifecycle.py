@@ -61,6 +61,7 @@ SET = [
     "INJECTED: the making answers a mismatch of the number",
     "INJECTED: the making answers a mismatch of the kind",
     "INJECTED: the making gives no instance",
+    "the spelling is the one the marked instance holds",
 ]
 
 for case in REMOVAL:
