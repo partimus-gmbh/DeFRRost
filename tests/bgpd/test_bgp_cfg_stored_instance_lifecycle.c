@@ -625,54 +625,6 @@ static void set_own_spelling_case(void)
 	stored_end();
 }
 
-/* The storage a caller keeps the spelling in, which it reuses when it is handed a text. */
-static char reused[16];
-
-static void reuse_tell(void *arg, const char *text, size_t len)
-{
-	strlcpy(reused, "65000", sizeof(reused));
-}
-
-/*
- * The note of a reserved number is handed to the caller before the lookup.
- * A caller that reuses the storage of the spelling then must not change
- * what the setter looks up and stores: the copy is taken before the note.
- */
-static void set_reused_spelling_case(void)
-{
-	struct bgp_cfg_out out = BGP_CFG_OUT_TO(reuse_tell, NULL);
-	struct bgp *bgp = NULL;
-	struct bgp *given;
-	char view[] = "GREEN";
-
-	given = stored_begin("instance set, the caller reuses the spelling when it gets the note");
-	given->as = 65535;
-	given->name = view;
-	given->as_pretty = XSTRDUP(MTYPE_BGP_NAME, "1");
-	given->inst_type = BGP_INSTANCE_TYPE_VIEW;
-	SET_FLAG(given->vrf_flags, BGP_VRF_AUTO);
-	memset(&found, 0, sizeof(found));
-	found.lookup_answer = BGP_INSTANCE_EXISTS;
-	found.lookup_gives = given;
-	strlcpy(reused, "65535", sizeof(reused));
-
-	stored_due("the result",
-		   bgp_global_instance_set(65535, reused, "GREEN", BGP_INSTANCE_TYPE_VIEW,
-					   ASNOTATION_UNDEFINED, &bgp, &out),
-		   BGP_CFG_OK);
-	bgp_cfg_out_fini(&out);
-	stored_due("the storage of the caller not being reused", strcmp(reused, "65000") != 0,
-		   false);
-	stored_due("the number as it was given of the lookup being another",
-		   strcmp(found.lookup.as_pretty, "65535") != 0, false);
-	stored_due("the spelling missing", given->as_pretty == NULL, false);
-	if (given->as_pretty)
-		stored_due("the spelling of the instance being another",
-			   strcmp(given->as_pretty, "65535") != 0, false);
-	XFREE(MTYPE_BGP_NAME, given->as_pretty);
-	stored_end();
-}
-
 static void set_cases(void)
 {
 	static const char *const number[] = { MISMATCH, RUNNING "65001\n" };
@@ -706,7 +658,6 @@ static void set_cases(void)
 	set_refused_case("instance set, INJECTED: the making gives no instance", 65009,
 			 BGP_SUCCESS, false, BGP_SUCCESS, 1, not_found, 1);
 	set_own_spelling_case();
-	set_reused_spelling_case();
 }
 
 void cfg_stored_cases_instance_lifecycle(void)

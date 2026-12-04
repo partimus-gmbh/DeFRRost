@@ -88,6 +88,11 @@ enum bgp_cfg_result {
  *   nothing is the caller's part of that promise.
  * - The text is the output's and is gone when tell() returns. tell() copies
  *   what it wants to keep.
+ * - What the caller handed the running check or setter by pointer (a name,
+ *   a spelling, an output) is lent for the call: the caller leaves it as
+ *   it is until the call returns, so tell() does not change it either. A
+ *   check or a setter reads such an argument when it needs it and takes no
+ *   copy to guard against its caller.
  * - bgp_cfg_out_fini() does not end the handing on: the output keeps its
  *   function and argument and can be used again.
  */
