@@ -3524,9 +3524,13 @@ module frr-bgp {
          hops through zebra and leaks no routes to other instances. It
          runs while it is in this list, with or without the base
          instance. Settings of all-instances reach a view as they reach
-         the base instance. Not taken in a view:
-         advertise-after-fib-install and advertise-after-fib-install-delay
-         (refused, the instance installs nothing to wait for).";
+         the base instance. Not taken in a view, also not from
+         all-instances: advertise-after-fib-install,
+         advertise-after-fib-install-delay and
+         graceful-restart/rib-stale-time (refused, the view installs
+         nothing to wait for or to keep). A view is never the instance of
+         a VRF: a VRF of its name that appears later leaves it in the
+         default VRF.";
       leaf name {
         type string {
           length "1..max";
