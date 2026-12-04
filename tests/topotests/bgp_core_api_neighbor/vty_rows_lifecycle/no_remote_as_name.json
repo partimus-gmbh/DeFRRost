@@ -1,0 +1,34 @@
+{
+ "daemon": "bgpd",
+ "start": [
+  [[], "frr defaults traditional"],
+  [[], "hostname r1"],
+  [[], "vrf RED"],
+  [[], "exit-vrf"],
+  [[], "router bgp 65001"],
+  [["router bgp 65001"], "bgp router-id 10.0.0.1"],
+  [["router bgp 65001"], "neighbor PG peer-group"],
+  [["router bgp 65001"], "neighbor PG remote-as 65003"],
+  [["router bgp 65001"], "neighbor 192.0.2.3 peer-group PG"],
+  [["router bgp 65001"], "neighbor r1-eth0 interface remote-as external"],
+  [["router bgp 65001"], "neighbor 192.0.2.2 remote-as 65002"],
+  [["router bgp 65001"], "neighbor 192.0.2.4 remote-as 65001"],
+  [["router bgp 65001"], "bgp listen range 192.0.2.128/25 peer-group PG"],
+  [[], "exit"],
+  [[], "router bgp 65001 vrf RED"],
+  [["router bgp 65001 vrf RED"], "bgp router-id 10.0.0.1"],
+  [["router bgp 65001 vrf RED"], "neighbor 192.0.2.6 remote-as 65002"],
+  [[], "exit"],
+  [[], "log commands"]
+ ],
+ "rows": [
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "no neighbor nosuch remote-as 1", "output": "% Create the peer-group or interface first\n", "code": 13, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "no neighbor PG remote-as 1", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 7, "removed": [[["router bgp 65001"], "neighbor PG remote-as 65003"]], "added": []}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "no neighbor PG remote-as 65003", "output": "", "code": 0, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "neighbor PG remote-as 65003", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 7, "removed": [], "added": [[["router bgp 65001"], "neighbor PG remote-as 65003"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "no neighbor r1-eth0 remote-as 65000", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 9, "removed": [[["router bgp 65001"], "neighbor r1-eth0 interface remote-as external"]], "added": [[["router bgp 65001"], "neighbor r1-eth0 interface"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "no neighbor r1-eth0 remote-as external", "output": "", "code": 0, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "neighbor r1-eth0 remote-as external", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 9, "removed": [[["router bgp 65001"], "neighbor r1-eth0 interface"]], "added": [[["router bgp 65001"], "neighbor r1-eth0 interface remote-as external"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001 vrf RED", "output": "", "code": 0}], "line": "no neighbor PG remote-as 1", "output": "% Create the peer-group or interface first\n", "code": 13, "setup_delta": [], "delta": [], "close_delta": []}
+ ]
+}
