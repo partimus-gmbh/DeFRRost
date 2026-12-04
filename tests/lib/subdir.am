@@ -343,6 +343,14 @@ tests_lib_test_prefix2str_SOURCES = tests/lib/test_prefix2str.c tests/helpers/c/
 EXTRA_DIST += tests/lib/test_prefix2str.py
 
 
+check_PROGRAMS += tests/lib/test_routemap_deps
+tests_lib_test_routemap_deps_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_routemap_deps_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_routemap_deps_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_routemap_deps_SOURCES = tests/lib/test_routemap_deps.c
+EXTRA_DIST += tests/lib/test_routemap_deps.py
+
+
 check_PROGRAMS += tests/lib/test_printfrr
 tests_lib_test_printfrr_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_printfrr_CPPFLAGS = $(TESTS_CPPFLAGS)

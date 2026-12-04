@@ -2734,12 +2734,40 @@ route_set_aspath_exclude(void *rule, const struct prefix *dummy, void *object)
 	return RMAP_OKAY;
 }
 
+/*
+ * The AS path list a set clause of the AS path names ("as-path-access-list
+ * NAME", for exclude and replace, replace has the AS after the name): the
+ * route-map depends on it as `match as-path` does, so a change of the list
+ * makes bgpd evaluate the route-map anew.
+ */
+static bool route_aspath_list_dependency(const char *arg, char *name, size_t namesz,
+					 route_map_event_t *event)
+{
+	static const char prefix[] = "as-path-access-list";
+	size_t len;
+
+	if (strncmp(arg, prefix, strlen(prefix)))
+		return false;
+	arg += strlen(prefix);
+	while (*arg == ' ')
+		arg++;
+	len = strcspn(arg, " ");
+	if (!len || len >= namesz)
+		return false;
+	memcpy(name, arg, len);
+	name[len] = '\0';
+	*event = RMAP_EVENT_ASLIST_ADDED;
+	return true;
+}
+
 /* Set ASn exclude rule structure. */
 static const struct route_map_rule_cmd route_set_aspath_exclude_cmd = {
 	"as-path exclude",
 	route_set_aspath_exclude,
 	route_aspath_exclude_compile,
 	route_aspath_exclude_free,
+	NULL,
+	route_aspath_list_dependency,
 };
 
 /* `set as-path replace AS-PATH` */
@@ -2871,6 +2899,8 @@ static const struct route_map_rule_cmd route_set_aspath_replace_cmd = {
 	route_set_aspath_replace,
 	route_aspath_replace_compile,
 	route_aspath_replace_free,
+	NULL,
+	route_aspath_list_dependency,
 };
 
 /* `set community COMMUNITY' */

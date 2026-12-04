@@ -78,6 +78,7 @@ frr_northbound*
 /lib/test_privs
 /lib/test_rcu
 /lib/test_resolver
+/lib/test_routemap_deps
 /lib/test_ringbuf
 /lib/test_segv
 /lib/test_seqlock

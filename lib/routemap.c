@@ -632,9 +632,11 @@ static struct hash *route_map_dep_hash[ROUTE_MAP_DEP_MAX];
 
 static unsigned int route_map_dep_hash_make_key(const void *p);
 static void route_map_clear_all_references(char *rmap_name);
-static void route_map_rule_delete(struct route_map_rule_list *,
+static void route_map_rule_delete(struct route_map_index *index, struct route_map_rule_list *,
 				  struct route_map_rule *);
 
+static int route_map_dep_update(struct hash *dephash, const char *dep_name, const char *rmap_name,
+				route_map_event_t type);
 uint32_t rmap_debug;
 
 /* New route map allocation. Please note route map's name must be
@@ -1211,12 +1213,12 @@ void route_map_index_delete(struct route_map_index *index, int notify)
 						 index, AFI_IP6,
 						 rule->rule_str);
 
-		route_map_rule_delete(&index->match_list, rule);
+		route_map_rule_delete(index, &index->match_list, rule);
 	}
 
 	/* Free route set. */
 	while ((rule = index->set_list.head) != NULL)
-		route_map_rule_delete(&index->set_list, rule);
+		route_map_rule_delete(index, &index->set_list, rule);
 
 	/* Remove index from route map list. */
 	if (index->next)
@@ -1229,7 +1231,13 @@ void route_map_index_delete(struct route_map_index *index, int notify)
 	else
 		index->map->head = index->next;
 
-	/* Free 'char *nextrm' if not NULL */
+	/*
+	 * Free 'char *nextrm' if not NULL, with the dependency of the map on
+	 * the map it calls (lib/routemap_northbound.c registers it).
+	 */
+	if (index->nextrm && route_map_dep_hash[ROUTE_MAP_DEP_RMAP])
+		route_map_dep_update(route_map_dep_hash[ROUTE_MAP_DEP_RMAP], index->nextrm,
+				     index->map->name, RMAP_EVENT_CALL_DELETED);
 	XFREE(MTYPE_ROUTE_MAP_NAME, index->nextrm);
 
 	route_map_pfx_tbl_update(RMAP_EVENT_INDEX_DELETED, index, 0, NULL);
@@ -1450,6 +1458,17 @@ static route_map_event_t get_route_map_delete_event(route_map_event_t type)
 	switch (type) {
 	case RMAP_EVENT_CALL_ADDED:
 		return RMAP_EVENT_CALL_DELETED;
+	route_map_event_t deleted;
+	struct hash *dephash;
+
+	if (rule->dep_name) {
+		deleted = get_route_map_delete_event(rule->dep_event);
+		dephash = route_map_get_dep_hash(deleted);
+		if (dephash)
+			route_map_dep_update(dephash, rule->dep_name, index->map->name, deleted);
+		XFREE(MTYPE_ROUTE_MAP_NAME, rule->dep_name);
+	}
+
 	case RMAP_EVENT_PLIST_ADDED:
 		return RMAP_EVENT_PLIST_DELETED;
 	case RMAP_EVENT_CLIST_ADDED:
@@ -1505,7 +1524,6 @@ enum rmap_compile_rets route_map_add_match(struct route_map_index *index,
 	struct route_map_rule *next;
 	const struct route_map_rule_cmd *cmd;
 	void *compile;
-	int8_t delete_rmap_event_type = 0;
 	const char *rule_key;
 
 	/* First lookup rule for add match statement. */
@@ -1555,19 +1573,8 @@ enum rmap_compile_rets route_map_add_match(struct route_map_index *index,
 					RMAP_EVENT_PLIST_DELETED, index,
 					AFI_IP6, rule->rule_str);
 
-			/* Remove the dependency of the route-map on the rule
-			 * that is being replaced.
-			 */
-			if (type >= RMAP_EVENT_CALL_ADDED) {
-				delete_rmap_event_type =
-					get_route_map_delete_event(type);
-				route_map_upd8_dependency(
-							delete_rmap_event_type,
-							rule->rule_str,
-							index->map->name);
-			}
-
-			route_map_rule_delete(&index->match_list, rule);
+			/* the dependency of the replaced rule goes with it */
+			route_map_rule_delete(index, &index->match_list, rule);
 		}
 	}
 
@@ -1601,8 +1608,7 @@ enum rmap_compile_rets route_map_add_match(struct route_map_index *index,
 		route_map_notify_dependencies(index->map->name,
 					      RMAP_EVENT_CALL_ADDED);
 	}
-	if (type != RMAP_EVENT_MATCH_ADDED)
-		route_map_upd8_dependency(type, rule_key, index->map->name);
+	route_map_rule_depend(index, rule, type, rule_key);
 
 	return RMAP_COMPILE_SUCCESS;
 }
@@ -1615,7 +1621,6 @@ enum rmap_compile_rets route_map_delete_match(struct route_map_index *index,
 {
 	struct route_map_rule *rule;
 	const struct route_map_rule_cmd *cmd;
-	const char *rule_key;
 
 	cmd = route_map_lookup_match(match_name);
 	if (cmd == NULL)
@@ -1631,17 +1636,12 @@ enum rmap_compile_rets route_map_delete_match(struct route_map_index *index,
 					index->map->name,
 					RMAP_EVENT_CALL_ADDED);
 			}
-			if (cmd->func_get_rmap_rule_key)
-				rule_key = (*cmd->func_get_rmap_rule_key)
-					   (rule->value);
-			else
-				rule_key = match_arg;
-
-			if (type != RMAP_EVENT_MATCH_DELETED && rule_key)
-				route_map_upd8_dependency(type, rule_key,
-						index->map->name);
-
-			route_map_rule_delete(&index->match_list, rule);
+			/*
+			 * The rule takes back the dependency it registered
+			 * under its own key: type is not needed for that, and
+			 * match_arg may be NULL ("no match community").
+			 */
+			route_map_rule_delete(index, &index->match_list, rule);
 
 			/* If IPv4 or IPv6 prefix-list match criteria
 			 * has been delete from the route-map index, update
@@ -1691,7 +1691,7 @@ enum rmap_compile_rets route_map_add_set(struct route_map_index *index,
 	for (rule = index->set_list.head; rule; rule = next) {
 		next = rule->next;
 		if (rule->cmd == cmd)
-			route_map_rule_delete(&index->set_list, rule);
+			route_map_rule_delete(index, &index->set_list, rule);
 	}
 
 	/* Add new route map match rule. */
@@ -1730,12 +1730,14 @@ enum rmap_compile_rets route_map_delete_set(struct route_map_index *index,
 	for (rule = index->set_list.head; rule; rule = rule->next)
 		if ((rule->cmd == cmd) && (rulecmp(rule->rule_str, set_arg) == 0
 					   || set_arg == NULL)) {
-			route_map_rule_delete(&index->set_list, rule);
+			route_map_rule_delete(index, &index->set_list, rule);
 			/* Execute event hook. */
 			if (route_map_master.event_hook) {
 				(*route_map_master.event_hook)(index->map->name);
 				route_map_notify_dependencies(
 					index->map->name,
+	char dep_name[256];
+	route_map_event_t dep_event;
 					RMAP_EVENT_CALL_ADDED);
 			}
 			return RMAP_COMPILE_SUCCESS;
@@ -1770,6 +1772,11 @@ route_map_apply_match(struct route_map_rule_list *match_list,
 			 * If all result in NOOP, end-result is NOOP.
 			 */
 			ret = (*match->cmd->func_apply)(match->value, prefix,
+	/* a set rule that names a list depends on it as a match does */
+	if (set_arg && cmd->func_get_dependency &&
+	    cmd->func_get_dependency(set_arg, dep_name, sizeof(dep_name), &dep_event))
+		route_map_rule_depend(index, rule, dep_event, dep_name);
+
 							object);
 
 			/*
