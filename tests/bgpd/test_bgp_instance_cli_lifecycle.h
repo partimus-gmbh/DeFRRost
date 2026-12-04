@@ -4,10 +4,13 @@
  */
 
 /*
- * The stand-ins of group g, which has none in the call probe itself
- * (test_bgp_instance_cli_lifecycle.c): they are the ones of its own program,
- * test_bgp_instance_life.c, and bgp_delete() also in the direct test of the
- * setters (test_bgp_cfg_stored_instance_lifecycle.c). The linker option --wrap=NAME sends
+ * The stand-ins of the lifecycle of an instance, which has none in the call probe itself
+ * (test_bgp_instance_cli_lifecycle.c). Its own program, test_bgp_instance_life.c,
+ * has four: bgp_lookup_by_as_name_type(), bgp_handle_socket(),
+ * bgp_vpn_leak_export() and bgp_delete(). The direct test of the setters
+ * (test_bgp_cfg_stored_instance_lifecycle.c) has three: bgp_lookup_by_as_name_type() and
+ * bgp_delete() once more, with other bodies, and bgp_get_vty(), which
+ * only that program wraps. The linker option --wrap=NAME sends
  * every call of NAME from another object file to __wrap_NAME and gives the
  * function itself the name __real_NAME. Each has its option in
  * tests/bgpd/subdir.am.

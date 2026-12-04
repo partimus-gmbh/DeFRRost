@@ -5,12 +5,17 @@
 
 /*
  * The two commands that make and end a BGP instance, `router bgp` and
- * `no router bgp`, observed through the classic CLI in a process that
- * owns every instance it has: each case starts without any instance, makes
- * the ones it needs by their commands and ends them. So a case can end
- * the default instance, have a process with none or with exactly one, and
- * end an instance for real while the stand-ins record. The shared probe
- * (test_bgp_instance_cli.c) cannot: its instances belong to every group.
+ * `no router bgp`, observed through the classic CLI in a PROGRAM that
+ * owns every instance it has. Each case function starts without any
+ * instance and makes the ones it needs by their commands. The named cases
+ * of one function share those instances, one after the other (the default
+ * instance that the first case of a function makes is the one its later
+ * cases enter). What is left at the end of a function is ended by a call
+ * of the function behind `no router bgp` itself, bgp_delete(), not by a
+ * command (wipe()). So a case can end the default instance, have a
+ * process with none or with exactly one, and end an instance for real
+ * while the stand-ins record. The shared probe (test_bgp_instance_cli.c)
+ * cannot: its instances belong to every group.
  *
  * Every line is parsed and run by cmd_execute_command() in a session of a
  * terminal that starts in the configuration node, as a vty session does
@@ -20,7 +25,8 @@
  *
  * Four functions the two commands call have a stand-in (linker option
  * --wrap, see tests/bgpd/subdir.am). Each records its call into ONE log,
- * in the order of the calls, and then runs the function itself:
+ * in the order of the calls, and then runs the function itself, except
+ * where a case selected an answer of the socket:
  * - bgp_lookup_by_as_name_type(): all seven arguments, the texts copied,
  * - bgp_handle_socket(): its arguments. A case can make it answer an
  *   error in place of the function,
@@ -60,10 +66,11 @@
  * cases behind it may be of an instance that ended. A pointer to an
  * instance that was due to end is not compared and not read afterwards.
  *
- * State that no command of this program can make is set by hand and
+ * State that the lines of these cases do not make is set by hand and
  * named "by hand" where it is: the mark of an instance that EVPN made
  * (BGP_VRF_AUTO), an L3VNI, the flags of the VPN and EVPN configuration
- * of a VRF, a flag of a deletion in progress, and a node in the VPN
+ * of a VRF (commands of an address family set those, the cases give none
+ * of them), a flag of a deletion in progress, and a node in the VPN
  * table of the default instance. The process listens on no socket
  * (BGP_OPT_NO_LISTEN), so bgp_handle_socket() itself does nothing here:
  * the attempt and the flag in front of it are seen, a socket is not. The
@@ -1037,6 +1044,7 @@ static void entry_refused_cases(void)
 	};
 	static const char *const inside[] = { "router bgp 65001", "router bgp 65009",
 					      "bgp router-id 10.9.9.9" };
+	struct vrf *vrf = vrf_lookup_by_id(VRF_DEFAULT);
 	struct bgp *bgp, *view, *blue;
 	struct shot want[3];
 	int results[3] = { -1, -1, -1 };
@@ -1086,7 +1094,7 @@ static void entry_refused_cases(void)
 	text_due("what the lines printed", answer, MISMATCH RUNNING "65001\n");
 	due("the number of calls of all stand-ins", ncalls, 3);
 	lookup_due(0, 65001, "65001", ASNOTATION_UNDEFINED, NULL, BGP_INSTANCE_TYPE_DEFAULT, "");
-	socket_due(1, bgp, vrf_lookup_by_id(VRF_DEFAULT));
+	socket_due(1, bgp, vrf);
 	lookup_due(2, 65009, "65009", ASNOTATION_UNDEFINED, NULL, BGP_INSTANCE_TYPE_DEFAULT, "");
 	due("the router ID of the default instance", bgp->router_id_static.s_addr, 0);
 	due("the router ID of the view", view->router_id_static.s_addr, 0);
@@ -1186,8 +1194,8 @@ static void entry_cases(void)
 	socket_due(1, bgp, vrf);
 	lookup_due(2, 65001, "65001", ASNOTATION_UNDEFINED, "BLUE", BGP_INSTANCE_TYPE_VRF, "");
 	call_due(3, CALL_EXPORT, blue, "");
-	due("the router ID of the instance of the VRF", blue->router_id_static.s_addr,
-	    htonl(0x0a090909));
+	due("the router ID of the instance of the VRF", ntohl(blue->router_id_static.s_addr),
+	    0x0a090909);
 	due("the router ID of the default instance", bgp->router_id_static.s_addr, 0);
 	due("the router ID of the view", view->router_id_static.s_addr, 0);
 	end();
@@ -1444,6 +1452,7 @@ static void removal_cases(void)
 					      "bgp router-id 10.9.9.9" };
 	static const char *const refused_inside[] = { "router bgp 65001", "no router bgp 65009",
 						      "bgp router-id 10.9.9.9" };
+	struct vrf *vrf = vrf_lookup_by_id(VRF_DEFAULT);
 	struct bgp *bgp, *blue, *view, *other;
 	int results[3] = { -1, -1, -1 };
 	uint64_t id;
@@ -1554,7 +1563,7 @@ static void removal_cases(void)
 	due("the number of calls of all stand-ins", ncalls, 2);
 	lookup_due(0, 65001, "65001", ASNOTATION_UNDEFINED, NULL, BGP_INSTANCE_TYPE_DEFAULT, "");
 	kept_or_stop("after it");
-	socket_due(1, bgp, vrf_lookup_by_id(VRF_DEFAULT));
+	socket_due(1, bgp, vrf);
 	due("the router ID of the default instance", bgp->router_id_static.s_addr, 0);
 	end();
 
@@ -1639,12 +1648,14 @@ static void dependent_cases(void)
 	end();
 
 	/*
-	 * What does not hold the default instance: a view with all of it,
-	 * a VRF that imports from another VRF, and a VRF that advertises in
+	 * What does not hold the default instance: a view with an L3VNI and
+	 * three facts of IPv4 that hold it in a VRF (import from the VPN
+	 * table, export to it, export to a VRF), a VRF that imports from
+	 * another VRF, and a VRF that advertises in
 	 * EVPN while the default instance is not the EVPN instance (by
 	 * hand: the process has none).
 	 */
-	begin("no router bgp 65001, a view with every fact and a VRF without one that holds");
+	begin("no router bgp 65001, a view with an L3VNI and VPN facts, a VRF without one that holds");
 	view->l3vni = 4711;
 	SET_FLAG(view->af_flags[AFI_IP][SAFI_UNICAST], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT |
 							       BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT |

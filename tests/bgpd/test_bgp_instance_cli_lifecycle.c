@@ -7,10 +7,11 @@
  * The two commands that make and end an instance, `router bgp` and
  * `no router bgp`, among the stand-ins of every group of the call probe
  * (test_bgp_instance_cli.c, whose frame test_bgp_instance_cli.h
- * describes): the forms that enter an instance of the frame and every
- * refusal that names one of them or none. No case here makes or ends an
- * instance, and this group adds no stand-in: the frame and every group
- * enter their instance with `router bgp` for each of their commands.
+ * describes): the forms that enter an instance of the frame and the
+ * refusals of the table below that name one of them or none. No case
+ * here makes or ends an instance, and this group adds no stand-in: the
+ * frame and every group enter their instance with `router bgp` for each
+ * of their commands.
  *
  * A case compares the result code, every byte the command printed, the
  * node of the session afterwards, the number of calls of ALL stand-ins of

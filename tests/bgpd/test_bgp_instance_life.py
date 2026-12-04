@@ -111,7 +111,7 @@ CASES = (
     + ["no router bgp 65001, the VRF %s" % fact for fact in FACTS]
     + [
         "no router bgp 65001, the VRF has an L3VNI",
-        "no router bgp 65001, a view with every fact and a VRF without one that holds",
+        "no router bgp 65001, a view with an L3VNI and VPN facts, a VRF without one that holds",
         "no router bgp 65001, a marked VRF, a VRF that holds, a marked VRF, a plain VRF",
         "no router bgp 65001 again, a VRF that holds, a marked VRF, a plain VRF",
         "no router bgp 65001, a VRF that holds no longer, a marked VRF, a plain VRF",
