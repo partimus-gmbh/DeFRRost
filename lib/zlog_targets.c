@@ -209,13 +209,18 @@ void zlog_file_fini(struct zlog_cfg_file *zcf)
  * not depend on whether the file can still be opened by its name, the daemon
  * opened it before it dropped its privileges. Only a new file (reopen) or a
  * target that has none is opened by name. Called with cfg_mtx held.
+ *
+ * Every fd made here is close-on-exec, as the open by name is: dup() would
+ * clear the flag, and a child the daemon executes would keep the log file
+ * open (a rotated file never closed) and could write to it.
  */
 static int zlog_file_fd(struct zlog_cfg_file *zcf, bool reopen)
 {
 	if (zcf->fd != -1)
-		return dup(zcf->fd);
+		return fcntl(zcf->fd, F_DUPFD_CLOEXEC, 0);
 	if (zcf->active && !reopen)
-		return dup(atomic_load_explicit(&zcf->active->fd, memory_order_relaxed));
+		return fcntl(atomic_load_explicit(&zcf->active->fd, memory_order_relaxed),
+			     F_DUPFD_CLOEXEC, 0);
 	if (zcf->filename)
 		return open(zcf->filename, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOCTTY,
 			    LOGFILE_MASK);
