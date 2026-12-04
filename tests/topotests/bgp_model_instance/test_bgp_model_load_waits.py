@@ -145,6 +145,18 @@ def wait_record(router, name, offset, words):
 
 
 @retry(retry_timeout=30, retry_sleep=0.5)
+def wait_waited_or_ran(router, offset):
+    """bgpd logged the wait of a command, or ran XFRR_end_configuration
+    (--command-log-always): one of the two comes first, whichever the code
+    does."""
+    if records(router, "bgpd", offset, (WAITS,)):
+        return None
+    if records(router, "bgpd", offset, ("XFRR_end_configuration",)):
+        return None
+    return "bgpd neither waits nor ran XFRR_end_configuration"
+
+
+@retry(retry_timeout=30, retry_sleep=0.5)
 def wait_held_or_ended(router, offset, popen):
     """The load popen waits in bgpd for the end of mgmtd's transaction, or
     it ended: one of the two comes first, whichever the code does."""
@@ -293,8 +305,7 @@ def test_a_batch_of_a_load_outlives_mgmtd_s_commit(tgen, hold):
             with held_commit(r1, proc, 150):
                 send("XFRR_end_configuration")
                 # the record of the wait, or of the command when it runs
-                words = ("XFRR_end_configuration",)
-                assert wait_record(r1, "bgpd", offset, words) is None
+                assert wait_waited_or_ran(r1, offset) is None
         else:
             edit_ok(r1, "merge", BGP, {BGP_MODULE: {"default-local-preference": 160}})
             send("XFRR_end_configuration")
@@ -305,8 +316,12 @@ def test_a_batch_of_a_load_outlives_mgmtd_s_commit(tgen, hold):
     why = "prefix list: bgpd does not run %r\n%s" % (prefix_list(name), running)
     assert prefix_list(name) in running, why
     if hold:
-        waited = records(r1, "bgpd", offset, (WAITS, "XFRR_end_configuration"))
+        # the prefix list ran before mgmtd's commit: the wait is the end's
+        waited = records(r1, "bgpd", offset, (WAITS,))
         assert waited, "the end of the batch did not meet mgmtd's transaction"
+        # the record of the wait names no command (a line can hold a password)
+        said = records(r1, "bgpd", offset, (WAITS, "XFRR_end_configuration"))
+        assert not said, "the record of the wait names the command: %s" % said
     assert local_as(r1) == 65001
 
 

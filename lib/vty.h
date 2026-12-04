@@ -154,14 +154,16 @@ struct vty {
 	/* a commit of pending commands failed and no command has said so yet */
 	bool pending_commit_failed;
 	/*
-	 * vtysh: the line in buf waits for the end of the open configuration
-	 * transaction (lib/vty.c, vtysh_nb_wait()), at most until t_nb_wait.
-	 * nb_wait_given_up: the transaction whose wait ran out, it is not
-	 * waited for again.
+	 * vtysh: the line in buf waits for the first configuration from mgmtd
+	 * or for the end of the open configuration transaction (lib/vty.c,
+	 * vtysh_nb_wait()), at most until t_nb_wait. nb_wait_given_up: the
+	 * transaction whose wait ran out, nb_wait_init_given_up: the wait for
+	 * the first configuration ran out; neither is waited for again.
 	 */
 	bool nb_wait;
 	struct event *t_nb_wait;
 	uint64_t nb_wait_given_up;
+	bool nb_wait_init_given_up;
 	char *pending_cmds_buf;
 	size_t pending_cmds_buflen;
 	size_t pending_cmds_bufpos;

@@ -160,6 +160,19 @@ extern void mgmt_be_client_lib_vty_init(void);
  */
 extern void mgmt_be_client_destroy(struct mgmt_be_client *client);
 
+/*
+ * The first configuration of this process is still on its way from mgmtd:
+ * the client of the process asked for it first (config_first) and has not
+ * got struct mgmt_msg_cfg_init_done yet. False for a process without a
+ * client, for a client that did not ask, and once it arrived (a fact of the
+ * process, never true again). *connected, when not NULL: a connection to
+ * mgmtd is open.
+ */
+extern bool mgmt_be_client_config_awaited(bool *connected);
+
+/* The first configuration arrived (mgmt_be_client_config_awaited()). */
+DECLARE_HOOK(mgmt_be_client_config_arrived, (), ());
+
 #ifdef __cplusplus
 }
 #endif

@@ -38,6 +38,7 @@
 #include "lib_errors.h"
 #include <libyang/version.h>
 #include "northbound_cli.h"
+#include "mgmt_be_client.h"
 #include "printfrr.h"
 #include "json.h"
 #include "sockopt.h"
@@ -2251,11 +2252,27 @@ void vty_pass_fd(struct vty *vty, int fd)
  * a file load: the batch was lost while mgmtd's commit succeeded. So a line
  * of a vtysh session in the configuration node waits for the end of that
  * transaction, at most VTY_NB_WAIT_SEC, for every loader (vtysh -b, -f,
- * frr-reload.py) and every daemon. When the wait runs out the line runs,
- * a commit it makes is refused as before, and the log says so. The wait
- * holds the answer, and vtysh sends no next line before the answer (see
- * vtysh_read()). mgmtd itself commits through its datastores, it does not
- * wait.
+ * frr-reload.py) and every daemon.
+ *
+ * A backend that asked mgmtd for its full configuration first
+ * (mgmt_be_client_cbs.config_first, a model-mode bgpd) has no transaction
+ * open while mgmtd still holds that configuration back, a lock on running
+ * for one. A line of the file then runs against a configuration that is
+ * not there yet (a match of an alias that arrives later is refused, and
+ * the rest of its route-map entry stays). So in such a backend the line
+ * also waits until the first configuration is applied
+ * (mgmt_be_client_config_awaited()), within the same bound. A backend that
+ * did not ask is not held. A load that locks mgmtd's datastores ("configure
+ * terminal file-lock") would hold up that configuration itself, so it waits
+ * for it before it takes the lock (VTYSH_AWAIT_CONFIGURATION).
+ *
+ * When the wait runs out the line runs, the log says so, and the session
+ * does not wait for the same cause again: a load into a daemon that never
+ * gets its configuration (no mgmtd) does not wait once per line. The log
+ * names the vty and the cause, never the line: a line can hold a password.
+ * The wait holds the answer, and vtysh sends no next line before the
+ * answer (see vtysh_read()). mgmtd itself commits through its datastores,
+ * it does not wait.
  */
 #define VTY_NB_WAIT_SEC 60
 
@@ -2270,20 +2287,58 @@ static struct event *vtysh_nb_wait_resume_ev;
 
 static void vtysh_nb_wait_expired(struct event *event);
 
-/* True: the line in vty->buf waits for the end of the open transaction. */
+/* What a line of vty waits for now, if anything. */
+enum vtysh_nb_cause {
+	VTYSH_NB_NONE,
+	VTYSH_NB_INIT, /* the first configuration from mgmtd */
+	VTYSH_NB_TXN,  /* the end of the open transaction */
+};
+
+/*
+ * The line a vtysh load sends before it locks mgmtd's datastores
+ * (vtysh/vtysh_config.c, vtysh_read_file(); the command is in
+ * lib/lib_vty.c). It waits for the first configuration outside the
+ * configuration node: under the lock of the load mgmtd cannot send it, and
+ * a line of the load would wait for it in vain until the bound.
+ */
+#define VTYSH_AWAIT_CONFIGURATION "XFRR_await_configuration"
+
+static enum vtysh_nb_cause vtysh_nb_wait_cause(struct vty *vty)
+{
+	bool marker = !strcmp(vty->buf, VTYSH_AWAIT_CONFIGURATION);
+	uint64_t txn;
+
+	if (vty_mgmt_candidate_config || (!vty->config && !marker))
+		return VTYSH_NB_NONE;
+	if (!vty->nb_wait_init_given_up && mgmt_be_client_config_awaited(NULL))
+		return VTYSH_NB_INIT;
+	if (!vty->config)
+		return VTYSH_NB_NONE;
+	txn = nb_transaction_open();
+	if (txn && txn != vty->nb_wait_given_up)
+		return VTYSH_NB_TXN;
+	return VTYSH_NB_NONE;
+}
+
+/* True: the line in vty->buf waits (vtysh_nb_wait_cause()). */
 static bool vtysh_nb_wait(struct vty *vty)
 {
-	uint64_t txn = nb_transaction_open();
+	enum vtysh_nb_cause cause = vtysh_nb_wait_cause(vty);
 
-	if (!vty->config || vty_mgmt_candidate_config || !txn || txn == vty->nb_wait_given_up)
+	if (cause == VTYSH_NB_NONE)
 		return false;
 	if (!vty->nb_wait) {
 		vty->nb_wait = true;
 		vtysh_nb_waiting++;
 		event_add_timer(vty_master, vtysh_nb_wait_expired, vty, VTY_NB_WAIT_SEC,
 				&vty->t_nb_wait);
-		zlog_info("vty[%d]@%s: a configuration transaction is in flight, the command waits for its end: %s",
-			  vty->fd, vty->address, vty->buf);
+		if (cause == VTYSH_NB_INIT)
+			zlog_info("vty[%d]@%s: the first configuration from mgmtd is not applied yet, the command waits for it",
+				  vty->fd, vty->address);
+		else
+			zlog_info("vty[%d]@%s: configuration transaction %" PRIu64
+				  " is in flight, the command waits for its end",
+				  vty->fd, vty->address, nb_transaction_open());
 	}
 	return true;
 }
@@ -2389,11 +2444,23 @@ static void vtysh_nb_wait_done(struct vty *vty)
 static void vtysh_nb_wait_expired(struct event *event)
 {
 	struct vty *vty = EVENT_ARG(event);
+	bool connected;
 
-	vty->nb_wait_given_up = nb_transaction_open();
-	flog_err(EC_LIB_VTY,
-		 "vty[%d]@%s: the configuration transaction in flight did not end within %u seconds, the command runs now and a commit of it is refused: %s",
-		 vty->fd, vty->address, VTY_NB_WAIT_SEC, vty->buf);
+	if (vtysh_nb_wait_cause(vty) == VTYSH_NB_INIT) {
+		vty->nb_wait_init_given_up = true;
+		mgmt_be_client_config_awaited(&connected);
+		flog_err(EC_LIB_VTY,
+			 "vty[%d]@%s: the first configuration from mgmtd was not applied within %u seconds (%s), the command runs now without it, and the commands of this session no longer wait for it",
+			 vty->fd, vty->address, VTY_NB_WAIT_SEC,
+			 connected ? "mgmtd has not sent it" : "no connection to mgmtd");
+	}
+	if (vtysh_nb_wait_cause(vty) == VTYSH_NB_TXN) {
+		vty->nb_wait_given_up = nb_transaction_open();
+		flog_err(EC_LIB_VTY,
+			 "vty[%d]@%s: configuration transaction %" PRIu64
+			 " did not end within %u seconds, the command runs now: a commit it makes fails while the transaction is open, a command without one takes effect, and the commands of this session no longer wait for this transaction",
+			 vty->fd, vty->address, vty->nb_wait_given_up, VTY_NB_WAIT_SEC);
+	}
 	vtysh_nb_wait_done(vty);
 }
 
@@ -2402,15 +2469,14 @@ static void vtysh_nb_wait_resume(struct event *event)
 	struct vty *vty;
 
 	frr_each_safe (vtys, vtysh_sessions, vty) {
-		/* a transaction that opened since then is waited for */
-		if (nb_transaction_open())
-			return;
-		if (vty->nb_wait)
+		/* a cause that came up since then is waited for */
+		if (vty->nb_wait && vtysh_nb_wait_cause(vty) == VTYSH_NB_NONE)
 			vtysh_nb_wait_done(vty);
 	}
 }
 
-static int vtysh_nb_transaction_end(void)
+/* the end of a transaction, or the first configuration arrived */
+static int vtysh_nb_wait_cause_end(void)
 {
 	if (vtysh_nb_waiting)
 		event_add_event(vty_master, vtysh_nb_wait_resume, NULL, 0,
@@ -3620,7 +3686,8 @@ void vty_init(struct event_loop *master_thread, bool do_command_logging)
 	}
 
 #ifdef VTYSH
-	hook_register(nb_transaction_end, vtysh_nb_transaction_end);
+	hook_register(nb_transaction_end, vtysh_nb_wait_cause_end);
+	hook_register(mgmt_be_client_config_arrived, vtysh_nb_wait_cause_end);
 #endif /* VTYSH */
 
 	install_element(ENABLE_NODE, &terminal_monitor_cmd);
@@ -3669,7 +3736,8 @@ void vty_terminate(void)
 
 #ifdef VTYSH
 	event_cancel(&vtysh_nb_wait_resume_ev);
-	hook_unregister(nb_transaction_end, vtysh_nb_transaction_end);
+	hook_unregister(nb_transaction_end, vtysh_nb_wait_cause_end);
+	hook_unregister(mgmt_be_client_config_arrived, vtysh_nb_wait_cause_end);
 #endif /* VTYSH */
 
 	vty_serv_stop();
