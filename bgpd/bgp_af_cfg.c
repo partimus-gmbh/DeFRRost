@@ -12,11 +12,17 @@
 
 #include <zebra.h>
 
+#ifdef GNU_LINUX
+#include <linux/rtnetlink.h> //RT_TABLE_XXX
+#endif
+
+#include "command.h"
 #include "log.h"
 #include "memory.h"
 #include "mpls.h"
 #include "prefix.h"
 #include "routemap.h"
+#include "vrf.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_af_cfg.h"
@@ -25,6 +31,7 @@
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
+#include "bgpd/bgp_zebra.h"
 
 /* Networks, aggregates, table-map, distance, dampening. */
 
@@ -482,4 +489,125 @@ enum bgp_cfg_result bgp_af_aggregate_set(struct bgp *bgp, afi_t afi, safi_t safi
 
 
 /* Redistribution, maximum-paths, prefer-global, upa. */
+
+enum bgp_cfg_result bgp_af_redistribute_table_direct_rule(unsigned int table_id,
+							  struct bgp_cfg_out *out)
+{
+	if (table_id == RT_TABLE_MAIN || table_id == RT_TABLE_LOCAL) {
+		bgp_cfg_out_add(out, "%% 'table-direct', can not use %u routing table\n", table_id);
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_af_redistribute_ipv6_table_direct_rule(bool vrf_default,
+							       unsigned int table_id,
+							       struct bgp_cfg_out *out)
+{
+	if (!vrf_default) {
+		bgp_cfg_out_add(out, "%% Only default BGP instance can use 'table-direct'\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return bgp_af_redistribute_table_direct_rule(table_id, out);
+}
+
+enum bgp_cfg_result bgp_af_redistribute_ipv6_table_direct_set_check(const struct bgp *bgp,
+								    unsigned int table_id,
+								    struct bgp_cfg_out *out)
+{
+	return bgp_af_redistribute_ipv6_table_direct_rule(bgp->vrf_id == VRF_DEFAULT, table_id,
+							  out);
+}
+
+enum bgp_cfg_result bgp_af_redistribute_ipv6_table_direct_unset_check(const struct bgp *bgp,
+								      unsigned int table_id,
+								      struct bgp_cfg_out *out)
+{
+	return bgp_af_redistribute_ipv6_table_direct_rule(bgp->vrf_id == VRF_DEFAULT, table_id,
+							  out);
+}
+
+/* The route-map step of bgp_af_redistribute_set(): whether it changed the entry. */
+static bool bgp_af_redistribute_rmap_step(struct bgp_redist *red,
+					  enum bgp_af_redistribute_option option,
+					  const char *rmap_name, struct route_map *route_map)
+{
+	switch (option) {
+	case BGP_AF_REDISTRIBUTE_GIVE:
+		return bgp_redistribute_rmap_set(red, rmap_name, route_map);
+	case BGP_AF_REDISTRIBUTE_REMOVE:
+		return bgp_redistribute_rmap_unset(red);
+	case BGP_AF_REDISTRIBUTE_KEEP:
+		break;
+	}
+
+	return false;
+}
+
+/* The metric step of bgp_af_redistribute_set(): whether it changed the entry. */
+static bool bgp_af_redistribute_metric_step(struct bgp *bgp, struct bgp_redist *red, afi_t afi,
+					    int type, enum bgp_af_redistribute_option option,
+					    uint32_t metric)
+{
+	switch (option) {
+	case BGP_AF_REDISTRIBUTE_GIVE:
+		return bgp_redistribute_metric_set(bgp, red, afi, type, metric);
+	case BGP_AF_REDISTRIBUTE_REMOVE:
+		return bgp_redistribute_metric_unset(bgp, red, afi, type);
+	case BGP_AF_REDISTRIBUTE_KEEP:
+		break;
+	}
+
+	return false;
+}
+
+/*
+ * Upstream FRR: bgp_vty.c (bgp_redistribute_ipv4, bgp_redistribute_ipv4_rmap,
+ * bgp_redistribute_ipv4_metric, bgp_redistribute_ipv4_rmap_metric,
+ * bgp_redistribute_ipv4_metric_rmap, the five bgp_redistribute_ipv4_ospf
+ * forms, their IPv6 counterparts and bgp_redistribute_ipv6_table).
+ */
+enum bgp_cfg_result bgp_af_redistribute_set(struct bgp *bgp, afi_t afi, int type,
+					    unsigned short instance,
+					    enum bgp_af_redistribute_option rmap_option,
+					    const char *rmap_name, struct route_map *route_map,
+					    enum bgp_af_redistribute_option metric_option,
+					    uint32_t metric, bool metric_first)
+{
+	struct bgp_redist *red;
+	bool changed = false;
+
+	red = bgp_redist_add(bgp, afi, type, instance);
+	if (metric_first)
+		changed |= bgp_af_redistribute_metric_step(bgp, red, afi, type, metric_option,
+							   metric);
+	changed |= bgp_af_redistribute_rmap_step(red, rmap_option, rmap_name, route_map);
+	if (!metric_first)
+		changed |= bgp_af_redistribute_metric_step(bgp, red, afi, type, metric_option,
+							   metric);
+
+	/*
+	 * kept: the warning for a registration in place comes behind the
+	 * writes of the entry, the route-map and the metric
+	 */
+	if (bgp_redistribute_set(bgp, afi, type, instance, changed) == CMD_WARNING)
+		return BGP_CFG_STORED_WARNED;
+
+	return BGP_CFG_OK;
+}
+
+/*
+ * Upstream FRR: bgp_vty.c (no_bgp_redistribute_ipv4_ospf,
+ * no_bgp_redistribute_ipv4, no_bgp_redistribute_ipv6_table,
+ * no_bgp_redistribute_ipv6).
+ */
+enum bgp_cfg_result bgp_af_redistribute_unset(struct bgp *bgp, afi_t afi, int type,
+					      unsigned short instance)
+{
+	bgp_redistribute_unset(bgp, afi, type, instance);
+
+	return BGP_CFG_OK;
+}
 

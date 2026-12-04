@@ -452,6 +452,7 @@ test_bgp_cfg_stored_wraps_af_networks = \
 
 # the stand-ins of test_bgp_cfg_stored_af_redistribute.c
 test_bgp_cfg_stored_wraps_af_redistribute = \
+	-Wl,--wrap=bgp_redistribute_set \
 	# end
 
 tests_bgpd_test_bgp_cfg_stored_SOURCES = \
@@ -707,7 +708,6 @@ test_bgp_af_cli_wraps_networks = \
 
 # the stand-ins of test_bgp_af_cli_redistribute.c
 test_bgp_af_cli_wraps_redistribute = \
-	# end
 	-Wl,--wrap=bgp_redist_add \
 	-Wl,--wrap=bgp_redistribute_rmap_set \
 	-Wl,--wrap=bgp_redistribute_rmap_unset \
@@ -716,6 +716,7 @@ test_bgp_af_cli_wraps_redistribute = \
 	-Wl,--wrap=bgp_redistribute_set \
 	-Wl,--wrap=bgp_redistribute_unset \
 	-Wl,--wrap=bgp_redistribute_withdraw \
+	# end
 
 tests_bgpd_test_bgp_af_cli_SOURCES = \
 	tests/bgpd/test_bgp_cli_probe.c \

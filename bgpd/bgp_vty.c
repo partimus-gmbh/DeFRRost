@@ -18279,8 +18279,6 @@ DEFUN (bgp_redistribute_ipv4,
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	int idx_protocol = 1;
 	uint8_t type;
-	struct bgp_redist *red;
-	bool changed;
 
 	type = proto_redistnum(AFI_IP, argv[idx_protocol]->text);
 	if (type == ZEBRA_ROUTE_ERROR) {
@@ -18288,10 +18286,11 @@ DEFUN (bgp_redistribute_ipv4,
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	red = bgp_redist_add(bgp, AFI_IP, type, 0);
-	changed = bgp_redistribute_rmap_unset(red);
-	changed |= bgp_redistribute_metric_unset(bgp, red, AFI_IP, type);
-	return bgp_redistribute_set(bgp, AFI_IP, type, 0, changed);
+	return bgp_cfg_vty_result(vty,
+				  bgp_af_redistribute_set(bgp, AFI_IP, type, 0,
+							  BGP_AF_REDISTRIBUTE_REMOVE, NULL, NULL,
+							  BGP_AF_REDISTRIBUTE_REMOVE, 0, false),
+				  NULL);
 }
 
 ALIAS_HIDDEN(
@@ -18311,8 +18310,6 @@ DEFUN (bgp_redistribute_ipv4_rmap,
 	int idx_protocol = 1;
 	int idx_word = 3;
 	uint8_t type;
-	struct bgp_redist *red;
-	bool changed;
 	struct route_map *route_map = route_map_lookup_warn_noexist(
 		vty, argv[idx_word]->arg);
 
@@ -18322,10 +18319,12 @@ DEFUN (bgp_redistribute_ipv4_rmap,
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	red = bgp_redist_add(bgp, AFI_IP, type, 0);
-	changed = bgp_redistribute_metric_unset(bgp, red, AFI_IP, type);
-	changed |= bgp_redistribute_rmap_set(red, argv[idx_word]->arg, route_map);
-	return bgp_redistribute_set(bgp, AFI_IP, type, 0, changed);
+	return bgp_cfg_vty_result(vty,
+				  bgp_af_redistribute_set(bgp, AFI_IP, type, 0,
+							  BGP_AF_REDISTRIBUTE_GIVE,
+							  argv[idx_word]->arg, route_map,
+							  BGP_AF_REDISTRIBUTE_REMOVE, 0, true),
+				  NULL);
 }
 
 ALIAS_HIDDEN(
@@ -18348,8 +18347,6 @@ DEFUN (bgp_redistribute_ipv4_metric,
 	int idx_number = 3;
 	uint8_t type;
 	uint32_t metric;
-	struct bgp_redist *red;
-	bool changed;
 
 	type = proto_redistnum(AFI_IP, argv[idx_protocol]->text);
 	if (type == ZEBRA_ROUTE_ERROR) {
@@ -18358,10 +18355,11 @@ DEFUN (bgp_redistribute_ipv4_metric,
 	}
 	metric = strtoul(argv[idx_number]->arg, NULL, 10);
 
-	red = bgp_redist_add(bgp, AFI_IP, type, 0);
-	changed = bgp_redistribute_rmap_unset(red);
-	changed |= bgp_redistribute_metric_set(bgp, red, AFI_IP, type, metric);
-	return bgp_redistribute_set(bgp, AFI_IP, type, 0, changed);
+	return bgp_cfg_vty_result(vty,
+				  bgp_af_redistribute_set(bgp, AFI_IP, type, 0,
+							  BGP_AF_REDISTRIBUTE_REMOVE, NULL, NULL,
+							  BGP_AF_REDISTRIBUTE_GIVE, metric, false),
+				  NULL);
 }
 
 ALIAS_HIDDEN(
@@ -18387,8 +18385,6 @@ DEFUN (bgp_redistribute_ipv4_rmap_metric,
 	int idx_number = 5;
 	uint8_t type;
 	uint32_t metric;
-	struct bgp_redist *red;
-	bool changed;
 	struct route_map *route_map =
 		route_map_lookup_warn_noexist(vty, argv[idx_word]->arg);
 
@@ -18399,11 +18395,12 @@ DEFUN (bgp_redistribute_ipv4_rmap_metric,
 	}
 	metric = strtoul(argv[idx_number]->arg, NULL, 10);
 
-	red = bgp_redist_add(bgp, AFI_IP, type, 0);
-	changed =
-		bgp_redistribute_rmap_set(red, argv[idx_word]->arg, route_map);
-	changed |= bgp_redistribute_metric_set(bgp, red, AFI_IP, type, metric);
-	return bgp_redistribute_set(bgp, AFI_IP, type, 0, changed);
+	return bgp_cfg_vty_result(vty,
+				  bgp_af_redistribute_set(bgp, AFI_IP, type, 0,
+							  BGP_AF_REDISTRIBUTE_GIVE,
+							  argv[idx_word]->arg, route_map,
+							  BGP_AF_REDISTRIBUTE_GIVE, metric, false),
+				  NULL);
 }
 
 ALIAS_HIDDEN(
@@ -18433,8 +18430,6 @@ DEFUN (bgp_redistribute_ipv4_metric_rmap,
 	int idx_word = 5;
 	uint8_t type;
 	uint32_t metric;
-	struct bgp_redist *red;
-	bool changed;
 	struct route_map *route_map =
 		route_map_lookup_warn_noexist(vty, argv[idx_word]->arg);
 
@@ -18445,11 +18440,12 @@ DEFUN (bgp_redistribute_ipv4_metric_rmap,
 	}
 	metric = strtoul(argv[idx_number]->arg, NULL, 10);
 
-	red = bgp_redist_add(bgp, AFI_IP, type, 0);
-	changed = bgp_redistribute_metric_set(bgp, red, AFI_IP, type, metric);
-	changed |=
-		bgp_redistribute_rmap_set(red, argv[idx_word]->arg, route_map);
-	return bgp_redistribute_set(bgp, AFI_IP, type, 0, changed);
+	return bgp_cfg_vty_result(vty,
+				  bgp_af_redistribute_set(bgp, AFI_IP, type, 0,
+							  BGP_AF_REDISTRIBUTE_GIVE,
+							  argv[idx_word]->arg, route_map,
+							  BGP_AF_REDISTRIBUTE_GIVE, metric, true),
+				  NULL);
 }
 
 ALIAS_HIDDEN(
@@ -18477,8 +18473,8 @@ DEFUN (bgp_redistribute_ipv4_ospf,
 	int idx_number = 2;
 	unsigned short instance;
 	unsigned short protocol;
-	struct bgp_redist *red;
-	bool changed;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 
 	instance = strtoul(argv[idx_number]->arg, NULL, 10);
 
@@ -18488,21 +18484,16 @@ DEFUN (bgp_redistribute_ipv4_ospf,
 		if (strncmp(argv[idx_ospf_table]->arg, "table-direct",
 			    strlen("table-direct")) == 0) {
 			protocol = ZEBRA_ROUTE_TABLE_DIRECT;
-			if (instance == RT_TABLE_MAIN ||
-			    instance == RT_TABLE_LOCAL) {
-				vty_out(vty,
-					"%% 'table-direct', can not use %u routing table\n",
-					instance);
-				return CMD_WARNING_CONFIG_FAILED;
-			}
+			ret = bgp_af_redistribute_table_direct_rule(instance, &out);
+			if (ret != BGP_CFG_OK)
+				return bgp_cfg_vty_result(vty, ret, &out);
 		} else
 			protocol = ZEBRA_ROUTE_TABLE;
 	}
 
-	red = bgp_redist_add(bgp, AFI_IP, protocol, instance);
-	changed = bgp_redistribute_rmap_unset(red);
-	changed |= bgp_redistribute_metric_unset(bgp, red, AFI_IP, protocol);
-	return bgp_redistribute_set(bgp, AFI_IP, protocol, instance, changed);
+	ret = bgp_af_redistribute_set(bgp, AFI_IP, protocol, instance, BGP_AF_REDISTRIBUTE_REMOVE,
+				      NULL, NULL, BGP_AF_REDISTRIBUTE_REMOVE, 0, false);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 ALIAS_HIDDEN(bgp_redistribute_ipv4_ospf, bgp_redistribute_ipv4_ospf_hidden_cmd,
@@ -18528,10 +18519,10 @@ DEFUN (bgp_redistribute_ipv4_ospf_rmap,
 	int idx_ospf_table = 1;
 	int idx_number = 2;
 	int idx_word = 4;
-	struct bgp_redist *red;
 	unsigned short instance;
 	int protocol;
-	bool changed;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct route_map *route_map =
 		route_map_lookup_warn_noexist(vty, argv[idx_word]->arg);
 
@@ -18543,21 +18534,17 @@ DEFUN (bgp_redistribute_ipv4_ospf_rmap,
 		if (strncmp(argv[idx_ospf_table]->arg, "table-direct",
 			    strlen("table-direct")) == 0) {
 			protocol = ZEBRA_ROUTE_TABLE_DIRECT;
-			if (instance == RT_TABLE_MAIN ||
-			    instance == RT_TABLE_LOCAL) {
-				vty_out(vty,
-					"%% 'table-direct', can not use %u routing table\n",
-					instance);
-				return CMD_WARNING_CONFIG_FAILED;
-			}
+			ret = bgp_af_redistribute_table_direct_rule(instance, &out);
+			if (ret != BGP_CFG_OK)
+				return bgp_cfg_vty_result(vty, ret, &out);
 		} else
 			protocol = ZEBRA_ROUTE_TABLE;
 	}
 
-	red = bgp_redist_add(bgp, AFI_IP, protocol, instance);
-	changed = bgp_redistribute_metric_unset(bgp, red, AFI_IP, protocol);
-	changed |= bgp_redistribute_rmap_set(red, argv[idx_word]->arg, route_map);
-	return bgp_redistribute_set(bgp, AFI_IP, protocol, instance, changed);
+	ret = bgp_af_redistribute_set(bgp, AFI_IP, protocol, instance, BGP_AF_REDISTRIBUTE_GIVE,
+				      argv[idx_word]->arg, route_map, BGP_AF_REDISTRIBUTE_REMOVE,
+				      0, true);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 ALIAS_HIDDEN(bgp_redistribute_ipv4_ospf_rmap,
@@ -18587,10 +18574,10 @@ DEFUN (bgp_redistribute_ipv4_ospf_metric,
 	int idx_number = 2;
 	int idx_number_2 = 4;
 	uint32_t metric;
-	struct bgp_redist *red;
 	unsigned short instance;
 	int protocol;
-	bool changed;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 
 	instance = strtoul(argv[idx_number]->arg, NULL, 10);
 
@@ -18600,23 +18587,18 @@ DEFUN (bgp_redistribute_ipv4_ospf_metric,
 		if (strncmp(argv[idx_ospf_table]->arg, "table-direct",
 			    strlen("table-direct")) == 0) {
 			protocol = ZEBRA_ROUTE_TABLE_DIRECT;
-			if (instance == RT_TABLE_MAIN ||
-			    instance == RT_TABLE_LOCAL) {
-				vty_out(vty,
-					"%% 'table-direct', can not use %u routing table\n",
-					instance);
-				return CMD_WARNING_CONFIG_FAILED;
-			}
+			ret = bgp_af_redistribute_table_direct_rule(instance, &out);
+			if (ret != BGP_CFG_OK)
+				return bgp_cfg_vty_result(vty, ret, &out);
 		} else
 			protocol = ZEBRA_ROUTE_TABLE;
 	}
 
 	metric = strtoul(argv[idx_number_2]->arg, NULL, 10);
 
-	red = bgp_redist_add(bgp, AFI_IP, protocol, instance);
-	changed = bgp_redistribute_rmap_unset(red);
-	changed |= bgp_redistribute_metric_set(bgp, red, AFI_IP, protocol, metric);
-	return bgp_redistribute_set(bgp, AFI_IP, protocol, instance, changed);
+	ret = bgp_af_redistribute_set(bgp, AFI_IP, protocol, instance, BGP_AF_REDISTRIBUTE_REMOVE,
+				      NULL, NULL, BGP_AF_REDISTRIBUTE_GIVE, metric, false);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 ALIAS_HIDDEN(bgp_redistribute_ipv4_ospf_metric,
@@ -18649,10 +18631,10 @@ DEFUN (bgp_redistribute_ipv4_ospf_rmap_metric,
 	int idx_word = 4;
 	int idx_number_2 = 6;
 	uint32_t metric;
-	struct bgp_redist *red;
 	unsigned short instance;
 	int protocol;
-	bool changed;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct route_map *route_map =
 		route_map_lookup_warn_noexist(vty, argv[idx_word]->arg);
 
@@ -18664,25 +18646,19 @@ DEFUN (bgp_redistribute_ipv4_ospf_rmap_metric,
 		if (strncmp(argv[idx_ospf_table]->arg, "table-direct",
 			    strlen("table-direct")) == 0) {
 			protocol = ZEBRA_ROUTE_TABLE_DIRECT;
-			if (instance == RT_TABLE_MAIN ||
-			    instance == RT_TABLE_LOCAL) {
-				vty_out(vty,
-					"%% 'table-direct', can not use %u routing table\n",
-					instance);
-				return CMD_WARNING_CONFIG_FAILED;
-			}
+			ret = bgp_af_redistribute_table_direct_rule(instance, &out);
+			if (ret != BGP_CFG_OK)
+				return bgp_cfg_vty_result(vty, ret, &out);
 		} else
 			protocol = ZEBRA_ROUTE_TABLE;
 	}
 
 	metric = strtoul(argv[idx_number_2]->arg, NULL, 10);
 
-	red = bgp_redist_add(bgp, AFI_IP, protocol, instance);
-	changed =
-		bgp_redistribute_rmap_set(red, argv[idx_word]->arg, route_map);
-	changed |= bgp_redistribute_metric_set(bgp, red, AFI_IP, protocol,
-						metric);
-	return bgp_redistribute_set(bgp, AFI_IP, protocol, instance, changed);
+	ret = bgp_af_redistribute_set(bgp, AFI_IP, protocol, instance, BGP_AF_REDISTRIBUTE_GIVE,
+				      argv[idx_word]->arg, route_map, BGP_AF_REDISTRIBUTE_GIVE,
+				      metric, false);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 ALIAS_HIDDEN(
@@ -18718,10 +18694,10 @@ DEFUN (bgp_redistribute_ipv4_ospf_metric_rmap,
 	int idx_number_2 = 4;
 	int idx_word = 6;
 	uint32_t metric;
-	struct bgp_redist *red;
 	unsigned short instance;
 	int protocol;
-	bool changed;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct route_map *route_map =
 		route_map_lookup_warn_noexist(vty, argv[idx_word]->arg);
 
@@ -18732,13 +18708,9 @@ DEFUN (bgp_redistribute_ipv4_ospf_metric_rmap,
 	else {
 		if (strncmp(argv[idx_ospf_table]->arg, "table-direct", strlen("table-direct")) == 0) {
 			protocol = ZEBRA_ROUTE_TABLE_DIRECT;
-			if (instance == RT_TABLE_MAIN ||
-			    instance == RT_TABLE_LOCAL) {
-				vty_out(vty,
-					"%% 'table-direct', can not use %u routing table\n",
-					instance);
-				return CMD_WARNING_CONFIG_FAILED;
-			}
+			ret = bgp_af_redistribute_table_direct_rule(instance, &out);
+			if (ret != BGP_CFG_OK)
+				return bgp_cfg_vty_result(vty, ret, &out);
 		} else
 			protocol = ZEBRA_ROUTE_TABLE;
 	}
@@ -18746,12 +18718,10 @@ DEFUN (bgp_redistribute_ipv4_ospf_metric_rmap,
 	instance = strtoul(argv[idx_number]->arg, NULL, 10);
 	metric = strtoul(argv[idx_number_2]->arg, NULL, 10);
 
-	red = bgp_redist_add(bgp, AFI_IP, protocol, instance);
-	changed = bgp_redistribute_metric_set(bgp, red, AFI_IP, protocol,
-						metric);
-	changed |=
-		bgp_redistribute_rmap_set(red, argv[idx_word]->arg, route_map);
-	return bgp_redistribute_set(bgp, AFI_IP, protocol, instance, changed);
+	ret = bgp_af_redistribute_set(bgp, AFI_IP, protocol, instance, BGP_AF_REDISTRIBUTE_GIVE,
+				      argv[idx_word]->arg, route_map, BGP_AF_REDISTRIBUTE_GIVE,
+				      metric, true);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 ALIAS_HIDDEN(
@@ -18787,6 +18757,8 @@ DEFUN (no_bgp_redistribute_ipv4_ospf,
 	int idx_number = 3;
 	unsigned short instance;
 	int protocol;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 
 	instance = strtoul(argv[idx_number]->arg, NULL, 10);
 
@@ -18796,19 +18768,15 @@ DEFUN (no_bgp_redistribute_ipv4_ospf,
 		if (strncmp(argv[idx_ospf_table]->arg, "table-direct",
 			    strlen("table-direct")) == 0) {
 			protocol = ZEBRA_ROUTE_TABLE_DIRECT;
-			if (instance == RT_TABLE_MAIN ||
-			    instance == RT_TABLE_LOCAL) {
-				vty_out(vty,
-					"%% 'table-direct', can not use %u routing table\n",
-					instance);
-				return CMD_WARNING_CONFIG_FAILED;
-			}
+			ret = bgp_af_redistribute_table_direct_rule(instance, &out);
+			if (ret != BGP_CFG_OK)
+				return bgp_cfg_vty_result(vty, ret, &out);
 		} else
 			protocol = ZEBRA_ROUTE_TABLE;
 	}
 
-	bgp_redistribute_unset(bgp, AFI_IP, protocol, instance);
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_af_redistribute_unset(bgp, AFI_IP, protocol, instance),
+				  &out);
 }
 
 ALIAS_HIDDEN(
@@ -18845,8 +18813,7 @@ DEFUN (no_bgp_redistribute_ipv4,
 		vty_out(vty, "%% Invalid route type\n");
 		return CMD_WARNING_CONFIG_FAILED;
 	}
-	bgp_redistribute_unset(bgp, AFI_IP, type, 0);
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_af_redistribute_unset(bgp, AFI_IP, type, 0), NULL);
 }
 
 ALIAS_HIDDEN(
@@ -18869,8 +18836,6 @@ DEFUN (bgp_redistribute_ipv6,
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	int idx_protocol = 1;
 	uint8_t type;
-	struct bgp_redist *red;
-	bool changed;
 
 	type = proto_redistnum(AFI_IP6, argv[idx_protocol]->text);
 	if (type == ZEBRA_ROUTE_ERROR) {
@@ -18878,10 +18843,11 @@ DEFUN (bgp_redistribute_ipv6,
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	red = bgp_redist_add(bgp, AFI_IP6, type, 0);
-	changed = bgp_redistribute_rmap_unset(red);
-	changed |= bgp_redistribute_metric_unset(bgp, red, AFI_IP6, type);
-	return bgp_redistribute_set(bgp, AFI_IP6, type, 0, changed);
+	return bgp_cfg_vty_result(vty,
+				  bgp_af_redistribute_set(bgp, AFI_IP6, type, 0,
+							  BGP_AF_REDISTRIBUTE_REMOVE, NULL, NULL,
+							  BGP_AF_REDISTRIBUTE_REMOVE, 0, false),
+				  NULL);
 }
 
 DEFUN (bgp_redistribute_ipv6_rmap,
@@ -18896,8 +18862,6 @@ DEFUN (bgp_redistribute_ipv6_rmap,
 	int idx_protocol = 1;
 	int idx_word = 3;
 	uint8_t type;
-	struct bgp_redist *red;
-	bool changed;
 	struct route_map *route_map =
 		route_map_lookup_warn_noexist(vty, argv[idx_word]->arg);
 
@@ -18907,10 +18871,12 @@ DEFUN (bgp_redistribute_ipv6_rmap,
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	red = bgp_redist_add(bgp, AFI_IP6, type, 0);
-	changed = bgp_redistribute_metric_unset(bgp, red, AFI_IP6, type);
-	changed |= bgp_redistribute_rmap_set(red, argv[idx_word]->arg, route_map);
-	return bgp_redistribute_set(bgp, AFI_IP6, type, 0, changed);
+	return bgp_cfg_vty_result(vty,
+				  bgp_af_redistribute_set(bgp, AFI_IP6, type, 0,
+							  BGP_AF_REDISTRIBUTE_GIVE,
+							  argv[idx_word]->arg, route_map,
+							  BGP_AF_REDISTRIBUTE_REMOVE, 0, true),
+				  NULL);
 }
 
 DEFUN (bgp_redistribute_ipv6_metric,
@@ -18926,8 +18892,6 @@ DEFUN (bgp_redistribute_ipv6_metric,
 	int idx_number = 3;
 	uint8_t type;
 	uint32_t metric;
-	struct bgp_redist *red;
-	bool changed;
 
 	type = proto_redistnum(AFI_IP6, argv[idx_protocol]->text);
 	if (type == ZEBRA_ROUTE_ERROR) {
@@ -18936,10 +18900,11 @@ DEFUN (bgp_redistribute_ipv6_metric,
 	}
 	metric = strtoul(argv[idx_number]->arg, NULL, 10);
 
-	red = bgp_redist_add(bgp, AFI_IP6, type, 0);
-	changed = bgp_redistribute_rmap_unset(red);
-	changed |= bgp_redistribute_metric_set(bgp, red, AFI_IP6, type, metric);
-	return bgp_redistribute_set(bgp, AFI_IP6, type, 0, changed);
+	return bgp_cfg_vty_result(vty,
+				  bgp_af_redistribute_set(bgp, AFI_IP6, type, 0,
+							  BGP_AF_REDISTRIBUTE_REMOVE, NULL, NULL,
+							  BGP_AF_REDISTRIBUTE_GIVE, metric, false),
+				  NULL);
 }
 
 DEFUN (bgp_redistribute_ipv6_rmap_metric,
@@ -18958,8 +18923,6 @@ DEFUN (bgp_redistribute_ipv6_rmap_metric,
 	int idx_number = 5;
 	uint8_t type;
 	uint32_t metric;
-	struct bgp_redist *red;
-	bool changed;
 	struct route_map *route_map =
 		route_map_lookup_warn_noexist(vty, argv[idx_word]->arg);
 
@@ -18970,12 +18933,12 @@ DEFUN (bgp_redistribute_ipv6_rmap_metric,
 	}
 	metric = strtoul(argv[idx_number]->arg, NULL, 10);
 
-	red = bgp_redist_add(bgp, AFI_IP6, type, 0);
-	changed =
-		bgp_redistribute_rmap_set(red, argv[idx_word]->arg, route_map);
-	changed |= bgp_redistribute_metric_set(bgp, red, AFI_IP6, type,
-						metric);
-	return bgp_redistribute_set(bgp, AFI_IP6, type, 0, changed);
+	return bgp_cfg_vty_result(vty,
+				  bgp_af_redistribute_set(bgp, AFI_IP6, type, 0,
+							  BGP_AF_REDISTRIBUTE_GIVE,
+							  argv[idx_word]->arg, route_map,
+							  BGP_AF_REDISTRIBUTE_GIVE, metric, false),
+				  NULL);
 }
 
 DEFPY(bgp_redistribute_ipv6_table, bgp_redistribute_ipv6_table_cmd,
@@ -18989,33 +18952,23 @@ DEFPY(bgp_redistribute_ipv6_table, bgp_redistribute_ipv6_table_cmd,
       "Pointer to route-map entries\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	bool changed = false;
 	struct route_map *route_map = NULL;
-	struct bgp_redist *red;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 
 	if (rmap)
 		route_map = route_map_lookup_warn_noexist(vty, rmap);
 
-	if (bgp->vrf_id != VRF_DEFAULT) {
-		vty_out(vty,
-			"%% Only default BGP instance can use 'table-direct'\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	if (table_id == RT_TABLE_MAIN || table_id == RT_TABLE_LOCAL) {
-		vty_out(vty, "%% 'table-direct', can not use %" PRIu64 " routing table\n",
-			table_id);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
+	ret = bgp_af_redistribute_ipv6_table_direct_set_check(bgp, table_id, &out);
+	if (ret != BGP_CFG_OK)
+		return bgp_cfg_vty_result(vty, ret, &out);
 
-	red = bgp_redist_add(bgp, AFI_IP6, ZEBRA_ROUTE_TABLE_DIRECT, table_id);
-	if (rmap)
-		changed = bgp_redistribute_rmap_set(red, rmap, route_map);
-	if (metric)
-		changed |= bgp_redistribute_metric_set(bgp, red, AFI_IP6,
-						       ZEBRA_ROUTE_TABLE_DIRECT,
-						       metric_val);
-	return bgp_redistribute_set(bgp, AFI_IP6, ZEBRA_ROUTE_TABLE_DIRECT,
-				    table_id, changed);
+	ret = bgp_af_redistribute_set(bgp, AFI_IP6, ZEBRA_ROUTE_TABLE_DIRECT, table_id,
+				      rmap ? BGP_AF_REDISTRIBUTE_GIVE : BGP_AF_REDISTRIBUTE_KEEP,
+				      rmap, route_map,
+				      metric ? BGP_AF_REDISTRIBUTE_GIVE : BGP_AF_REDISTRIBUTE_KEEP,
+				      metric_val, false);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFPY(no_bgp_redistribute_ipv6_table, no_bgp_redistribute_ipv6_table_cmd,
@@ -19030,20 +18983,15 @@ DEFPY(no_bgp_redistribute_ipv6_table, no_bgp_redistribute_ipv6_table_cmd,
       "Pointer to route-map entries\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 
-	if (bgp->vrf_id != VRF_DEFAULT) {
-		vty_out(vty,
-			"%% Only default BGP instance can use 'table-direct'\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-	if (table_id == RT_TABLE_MAIN || table_id == RT_TABLE_LOCAL) {
-		vty_out(vty, "%% 'table-direct', can not use %" PRIu64 " routing table\n",
-			table_id);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
+	ret = bgp_af_redistribute_ipv6_table_direct_unset_check(bgp, table_id, &out);
+	if (ret != BGP_CFG_OK)
+		return bgp_cfg_vty_result(vty, ret, &out);
 
-	bgp_redistribute_unset(bgp, AFI_IP6, ZEBRA_ROUTE_TABLE_DIRECT, table_id);
-	return CMD_SUCCESS;
+	ret = bgp_af_redistribute_unset(bgp, AFI_IP6, ZEBRA_ROUTE_TABLE_DIRECT, table_id);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFUN (bgp_redistribute_ipv6_metric_rmap,
@@ -19062,8 +19010,6 @@ DEFUN (bgp_redistribute_ipv6_metric_rmap,
 	int idx_word = 5;
 	uint8_t type;
 	uint32_t metric;
-	struct bgp_redist *red;
-	bool changed;
 	struct route_map *route_map =
 		route_map_lookup_warn_noexist(vty, argv[idx_word]->arg);
 
@@ -19074,11 +19020,12 @@ DEFUN (bgp_redistribute_ipv6_metric_rmap,
 	}
 	metric = strtoul(argv[idx_number]->arg, NULL, 10);
 
-	red = bgp_redist_add(bgp, AFI_IP6, type, 0);
-	changed = bgp_redistribute_metric_set(bgp, red, AFI_IP6, type, metric);
-	changed |=
-		bgp_redistribute_rmap_set(red, argv[idx_word]->arg, route_map);
-	return bgp_redistribute_set(bgp, AFI_IP6, type, 0, changed);
+	return bgp_cfg_vty_result(vty,
+				  bgp_af_redistribute_set(bgp, AFI_IP6, type, 0,
+							  BGP_AF_REDISTRIBUTE_GIVE,
+							  argv[idx_word]->arg, route_map,
+							  BGP_AF_REDISTRIBUTE_GIVE, metric, true),
+				  NULL);
 }
 
 DEFUN (no_bgp_redistribute_ipv6,
@@ -19102,8 +19049,7 @@ DEFUN (no_bgp_redistribute_ipv6,
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	bgp_redistribute_unset(bgp, AFI_IP6, type, 0);
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_af_redistribute_unset(bgp, AFI_IP6, type, 0), NULL);
 }
 
 /* Neighbor update tcp-mss. */
