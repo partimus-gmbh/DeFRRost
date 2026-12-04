@@ -1383,6 +1383,185 @@ extern enum bgp_cfg_result bgp_neighbor_af_flag_unset(struct peer *peer, afi_t a
 
 /* Policies of a neighbor in an address family. */
 
+/*
+ * The filters of a neighbor or of a peer-group in an address family:
+ * distribute-list, prefix-list, filter-list, route-map, unsuppress-map and
+ * advertise-map. Each setter calls one function of bgpd.c (or of
+ * bgp_conditional_adv.c) with the values given, and answers what the
+ * classic CLI answered for that function's code: the text of
+ * bgp_cfg_error_text() and BGP_CFG_REFUSED for a code that has one, else
+ * BGP_CFG_OK (bgp_vty_return() of the classic helpers). Every error of
+ * these callees comes before their first write (the callee named at each
+ * setter), so no setter here has a STORED result.
+ *
+ * direct is the direction as bgpd.c takes it: FILTER_IN or FILTER_OUT for
+ * the lists, RMAP_IN or RMAP_OUT for the route-map (both are 0 and 1). The
+ * callees refuse any other value with BGP_ERR_INVALID_VALUE ("% Invalid
+ * value") before they write. The classic helpers parse only "in" and "out",
+ * so no command of the classic CLI reaches that refusal (each helper starts
+ * from the IN value and sets OUT only for a text starting with "o").
+ *
+ * The callees store the name given and, in the same place, the object of
+ * that name that exists now (an access-list, a prefix-list or an AS path
+ * list of that name, looked up by the callee; a route-map that the CALLER
+ * hands over, NULL when there is none). A name that names nothing is
+ * stored as well. The removals take no name: they remove what is
+ * configured in that direction, whatever name the command was given.
+ *
+ * On a peer-group the callees store the value on the group and then on
+ * every member that has no value of its own (the member's override flag);
+ * a member's own value stays. The removal on a member gives it the value
+ * of its group again. Every set and removal calls peer_on_policy_change()
+ * (bgpd.c) for each neighbor whose value it wrote (not for the group's
+ * conf, except for the advertise-map, see there), outbound for a direction
+ * out, for the unsuppress-map and for the advertise-map, inbound else.
+ */
+
+/*
+ * Rules: a distribute-list and a prefix-list are not configured on one
+ * neighbor in one direction together (BGP_ERR_PEER_FILTER_CONFLICT,
+ * "% Prefix/distribute list can not co-exist"). The rule of each command
+ * takes whether the OTHER list is configured in that direction now.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_distribute_list_set_rule(bool prefix_list,
+								    struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_af_prefix_list_set_rule(bool distribute_list,
+								struct bgp_cfg_out *out);
+
+/*
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> distribute-list ACCESSLIST_NAME <in|out>
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> distribute-list ACCESSLIST_NAME <in|out>
+ *
+ * The check asks the rule with the prefix-list of peer in direct as peer
+ * holds it: for a member that is also the one copied from its group. It
+ * answers BGP_CFG_OK for a direct that is neither FILTER_IN nor FILTER_OUT
+ * (the setter refuses that first, as peer_distribute_set() does).
+ *
+ * The setters call peer_distribute_set() and peer_distribute_unset().
+ * peer_distribute_set() refuses a direct that is not FILTER_IN or
+ * FILTER_OUT, then a neighbor or group that holds a prefix-list in direct,
+ * both before its first write. Kept: on a group it writes the members
+ * without that test, so a member with a prefix-list of its own gets the
+ * group's distribute-list beside it. peer_distribute_unset() refuses only
+ * the direct.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_distribute_list_set_check(struct peer *peer, afi_t afi,
+								     safi_t safi, int direct,
+								     struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_af_distribute_list_set(struct peer *peer, afi_t afi,
+							       safi_t safi, int direct,
+							       const char *name,
+							       struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_af_distribute_list_unset(struct peer *peer, afi_t afi,
+								 safi_t safi, int direct,
+								 struct bgp_cfg_out *out);
+
+/*
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> prefix-list WORD <in|out>
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> prefix-list WORD <in|out>
+ *
+ * The same as the distribute-list with the two lists exchanged: the check
+ * asks the rule with the distribute-list of peer in direct, the setters
+ * call peer_prefix_list_set() and peer_prefix_list_unset(), which refuse
+ * as their distribute-list twins do, before their first write. Kept: a
+ * member with a distribute-list of its own gets its group's prefix-list
+ * beside it.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_prefix_list_set_check(struct peer *peer, afi_t afi,
+								 safi_t safi, int direct,
+								 struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_af_prefix_list_set(struct peer *peer, afi_t afi,
+							   safi_t safi, int direct,
+							   const char *name,
+							   struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_af_prefix_list_unset(struct peer *peer, afi_t afi,
+							     safi_t safi, int direct,
+							     struct bgp_cfg_out *out);
+
+/*
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> filter-list AS_PATH_FILTER_NAME <in|out>
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> filter-list AS_PATH_FILTER_NAME <in|out>
+ *
+ * The setters call peer_aslist_set() and peer_aslist_unset(), which refuse
+ * only the direct, before their first write.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_filter_list_set(struct peer *peer, afi_t afi,
+							   safi_t safi, int direct,
+							   const char *name,
+							   struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_af_filter_list_unset(struct peer *peer, afi_t afi,
+							     safi_t safi, int direct,
+							     struct bgp_cfg_out *out);
+
+/*
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> route-map RMAP_NAME <in|out>
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> route-map RMAP_NAME <in|out>
+ *
+ * route_map is the route-map named name as the caller looked it up, NULL
+ * when there is none: the classic helper looks it up with
+ * route_map_lookup_warn_noexist(), whose note for a shell session stays in
+ * the helper. The setters call peer_route_map_set() and
+ * peer_route_map_unset(), which refuse only the direct, before their first
+ * write. Kept: peer_route_map_set() does nothing at all, also not on the
+ * members of a group and not peer_on_policy_change(), when the neighbor or
+ * group holds a route-map of the same name in direct.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_route_map_set(struct peer *peer, afi_t afi, safi_t safi,
+							 int direct, const char *name,
+							 struct route_map *route_map,
+							 struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_af_route_map_unset(struct peer *peer, afi_t afi,
+							   safi_t safi, int direct,
+							   struct bgp_cfg_out *out);
+
+/*
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> unsuppress-map WORD
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> unsuppress-map WORD
+ *
+ * route_map as for the route-map. The setters call
+ * peer_unsuppress_map_set() and peer_unsuppress_map_unset(), which answer
+ * 0 on every path.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_unsuppress_map_set(struct peer *peer, afi_t afi,
+							      safi_t safi, const char *name,
+							      struct route_map *route_map,
+							      struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_af_unsuppress_map_unset(struct peer *peer, afi_t afi,
+								safi_t safi,
+								struct bgp_cfg_out *out);
+
+/*
+ * CLI: [no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor advertise-map RMAP_NAME$advertise_str <exist-map|non-exist-map>$exist RMAP_NAME$condition_str
+ *
+ * advertise_map and condition_map as route_map above, condition is
+ * CONDITION_EXIST or CONDITION_NON_EXIST. The setter calls
+ * peer_advertise_map_set() (bgp_conditional_adv.c), which answers 0 on
+ * every path. Unlike the other filters it also calls
+ * peer_on_policy_change() for the group's conf, and
+ * bgp_conditional_adv_enable() for each neighbor or conf that had no
+ * advertise-map.
+ *
+ * The removal takes no names and no condition: the classic helper hands
+ * the typed ones to peer_advertise_map_unset(), which reads none of them
+ * (it hands them to peer_advertise_map_filter_update() with set false,
+ * whose removal path reads only peer, afi and safi, and to no other
+ * callee). The setter passes NULL and CONDITION_EXIST. The callee answers
+ * 0 on every path and does nothing when the neighbor or group holds no
+ * advertise-map. Kept: whatever names the command was given, the
+ * advertise-map in place is removed; on a member it takes only the
+ * advertise-map's name and route-map of the group (PEER_STR_ATTR_INHERIT,
+ * PEER_ATTR_INHERIT), not its condition map nor its condition, and does
+ * not call bgp_conditional_adv_disable().
+ */
+extern enum bgp_cfg_result
+bgp_neighbor_af_advertise_map_set(struct peer *peer, afi_t afi, safi_t safi,
+				  const char *advertise_name, struct route_map *advertise_map,
+				  const char *condition_name, struct route_map *condition_map,
+				  bool condition, struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_af_advertise_map_unset(struct peer *peer, afi_t afi,
+							       safi_t safi,
+							       struct bgp_cfg_out *out);
+
 
 /* Activation, limits and addpath of a neighbor. */
 

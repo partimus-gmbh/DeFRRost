@@ -7499,10 +7499,14 @@ DEFUN (neighbor_distribute_list,
        "Filter incoming updates\n"
        "Filter outgoing updates\n")
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	int idx_peer = 1;
 	int idx_acl = 3;
-	int direct, ret;
+	int direct;
+	enum bgp_cfg_result ret;
 	struct peer *peer;
+	afi_t afi;
+	safi_t safi;
 
 	const char *pstr = argv[idx_peer]->arg;
 	const char *acl = argv[idx_acl]->arg;
@@ -7514,10 +7518,13 @@ DEFUN (neighbor_distribute_list,
 
 	/* Check filter direction. */
 	direct = strmatch(inout, "in") ? FILTER_IN : FILTER_OUT;
-	ret = peer_distribute_set(peer, bgp_node_afi(vty), bgp_node_safi(vty),
-				  direct, acl);
+	afi = bgp_node_afi(vty);
+	safi = bgp_node_safi(vty);
+	ret = bgp_neighbor_af_distribute_list_set_check(peer, afi, safi, direct, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_neighbor_af_distribute_list_set(peer, afi, safi, direct, acl, &out);
 
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 ALIAS_HIDDEN(
@@ -7540,8 +7547,10 @@ DEFUN (no_neighbor_distribute_list,
        "Filter incoming updates\n"
        "Filter outgoing updates\n")
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	int idx_peer = 2;
-	int direct, ret;
+	int direct;
+	enum bgp_cfg_result ret;
 	struct peer *peer;
 
 	const char *pstr = argv[idx_peer]->arg;
@@ -7553,10 +7562,10 @@ DEFUN (no_neighbor_distribute_list,
 
 	/* Check filter direction. */
 	direct = strmatch(inout, "in") ? FILTER_IN : FILTER_OUT;
-	ret = peer_distribute_unset(peer, bgp_node_afi(vty), bgp_node_safi(vty),
-				    direct);
+	ret = bgp_neighbor_af_distribute_list_unset(peer, bgp_node_afi(vty), bgp_node_safi(vty),
+						    direct, &out);
 
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 ALIAS_HIDDEN(
@@ -7574,7 +7583,8 @@ static int peer_prefix_list_set_vty(struct vty *vty, const char *ip_str,
 				    const char *name_str,
 				    const char *direct_str)
 {
-	int ret;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	int direct = FILTER_IN;
 	struct peer *peer;
 
@@ -7588,16 +7598,19 @@ static int peer_prefix_list_set_vty(struct vty *vty, const char *ip_str,
 	else if (strncmp(direct_str, "o", 1) == 0)
 		direct = FILTER_OUT;
 
-	ret = peer_prefix_list_set(peer, afi, safi, direct, name_str);
+	ret = bgp_neighbor_af_prefix_list_set_check(peer, afi, safi, direct, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_neighbor_af_prefix_list_set(peer, afi, safi, direct, name_str, &out);
 
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 static int peer_prefix_list_unset_vty(struct vty *vty, const char *ip_str,
 				      afi_t afi, safi_t safi,
 				      const char *direct_str)
 {
-	int ret;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
 	int direct = FILTER_IN;
 
@@ -7611,9 +7624,9 @@ static int peer_prefix_list_unset_vty(struct vty *vty, const char *ip_str,
 	else if (strncmp(direct_str, "o", 1) == 0)
 		direct = FILTER_OUT;
 
-	ret = peer_prefix_list_unset(peer, afi, safi, direct);
+	ret = bgp_neighbor_af_prefix_list_unset(peer, afi, safi, direct, &out);
 
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFUN (neighbor_prefix_list,
@@ -7672,7 +7685,8 @@ static int peer_aslist_set_vty(struct vty *vty, const char *ip_str, afi_t afi,
 			       safi_t safi, const char *name_str,
 			       const char *direct_str)
 {
-	int ret;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
 	int direct = FILTER_IN;
 
@@ -7686,15 +7700,16 @@ static int peer_aslist_set_vty(struct vty *vty, const char *ip_str, afi_t afi,
 	else if (strncmp(direct_str, "o", 1) == 0)
 		direct = FILTER_OUT;
 
-	ret = peer_aslist_set(peer, afi, safi, direct, name_str);
+	ret = bgp_neighbor_af_filter_list_set(peer, afi, safi, direct, name_str, &out);
 
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 static int peer_aslist_unset_vty(struct vty *vty, const char *ip_str, afi_t afi,
 				 safi_t safi, const char *direct_str)
 {
-	int ret;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
 	int direct = FILTER_IN;
 
@@ -7708,9 +7723,9 @@ static int peer_aslist_unset_vty(struct vty *vty, const char *ip_str, afi_t afi,
 	else if (strncmp(direct_str, "o", 1) == 0)
 		direct = FILTER_OUT;
 
-	ret = peer_aslist_unset(peer, afi, safi, direct);
+	ret = bgp_neighbor_af_filter_list_unset(peer, afi, safi, direct, &out);
 
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFUN (neighbor_filter_list,
@@ -7772,28 +7787,27 @@ static int peer_advertise_map_set_vty(struct vty *vty, const char *ip_str,
 				      const char *condition_str, bool condition,
 				      bool set)
 {
-	int ret = CMD_WARNING_CONFIG_FAILED;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
 	struct route_map *advertise_map;
 	struct route_map *condition_map;
 
 	peer = peer_and_group_lookup_vty(vty, ip_str);
 	if (!peer)
-		return ret;
+		return CMD_WARNING_CONFIG_FAILED;
 
 	condition_map = route_map_lookup_warn_noexist(vty, condition_str);
 	advertise_map = route_map_lookup_warn_noexist(vty, advertise_str);
 
 	if (set)
-		ret = peer_advertise_map_set(peer, afi, safi, advertise_str,
-					     advertise_map, condition_str,
-					     condition_map, condition);
+		ret = bgp_neighbor_af_advertise_map_set(peer, afi, safi, advertise_str,
+							advertise_map, condition_str,
+							condition_map, condition, &out);
 	else
-		ret = peer_advertise_map_unset(peer, afi, safi, advertise_str,
-					       advertise_map, condition_str,
-					       condition_map, condition);
+		ret = bgp_neighbor_af_advertise_map_unset(peer, afi, safi, &out);
 
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFPY (bgp_condadv_period,
@@ -7872,7 +7886,8 @@ static int peer_route_map_set_vty(struct vty *vty, const char *ip_str,
 				  afi_t afi, safi_t safi, const char *name_str,
 				  const char *direct_str)
 {
-	int ret;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
 	int direct = RMAP_IN;
 	struct route_map *route_map;
@@ -7888,16 +7903,17 @@ static int peer_route_map_set_vty(struct vty *vty, const char *ip_str,
 		direct = RMAP_OUT;
 
 	route_map = route_map_lookup_warn_noexist(vty, name_str);
-	ret = peer_route_map_set(peer, afi, safi, direct, name_str, route_map);
+	ret = bgp_neighbor_af_route_map_set(peer, afi, safi, direct, name_str, route_map, &out);
 
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 static int peer_route_map_unset_vty(struct vty *vty, const char *ip_str,
 				    afi_t afi, safi_t safi,
 				    const char *direct_str)
 {
-	int ret;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
 	int direct = RMAP_IN;
 
@@ -7911,9 +7927,9 @@ static int peer_route_map_unset_vty(struct vty *vty, const char *ip_str,
 	else if (strncmp(direct_str, "o", 1) == 0)
 		direct = RMAP_OUT;
 
-	ret = peer_route_map_unset(peer, afi, safi, direct);
+	ret = bgp_neighbor_af_route_map_unset(peer, afi, safi, direct, &out);
 
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFUN (neighbor_route_map,
@@ -7973,7 +7989,8 @@ static int peer_unsuppress_map_set_vty(struct vty *vty, const char *ip_str,
 				       afi_t afi, safi_t safi,
 				       const char *name_str)
 {
-	int ret;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
 	struct route_map *route_map;
 
@@ -7982,25 +7999,26 @@ static int peer_unsuppress_map_set_vty(struct vty *vty, const char *ip_str,
 		return CMD_WARNING_CONFIG_FAILED;
 
 	route_map = route_map_lookup_warn_noexist(vty, name_str);
-	ret = peer_unsuppress_map_set(peer, afi, safi, name_str, route_map);
+	ret = bgp_neighbor_af_unsuppress_map_set(peer, afi, safi, name_str, route_map, &out);
 
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 /* Unset route-map from the peer. */
 static int peer_unsuppress_map_unset_vty(struct vty *vty, const char *ip_str,
 					 afi_t afi, safi_t safi)
 {
-	int ret;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
 
 	peer = peer_and_group_lookup_vty(vty, ip_str);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	ret = peer_unsuppress_map_unset(peer, afi, safi);
+	ret = bgp_neighbor_af_unsuppress_map_unset(peer, afi, safi, &out);
 
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFUN (neighbor_unsuppress_map,
