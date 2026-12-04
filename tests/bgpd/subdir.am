@@ -507,6 +507,17 @@ tests_bgpd_test_bgp_neighbor_cli_LDFLAGS = $(AM_LDFLAGS) \
 
 # the stand-ins of test_bgp_neighbor_cli_flags.c
 test_bgp_neighbor_cli_wraps_flags = \
+	-Wl,--wrap=bfd_sess_new \
+	-Wl,--wrap=bfd_sess_free \
+	-Wl,--wrap=bfd_sess_install \
+	-Wl,--wrap=bfd_sess_set_ipv4_addrs \
+	-Wl,--wrap=bfd_sess_set_ipv6_addrs \
+	-Wl,--wrap=bfd_sess_set_interface \
+	-Wl,--wrap=bfd_sess_set_vrf \
+	-Wl,--wrap=bfd_sess_set_hop_count \
+	-Wl,--wrap=bfd_sess_set_timers \
+	-Wl,--wrap=bfd_sess_set_cbit \
+	-Wl,--wrap=bfd_sess_set_profile \
 	# end
 
 # the stand-ins of test_bgp_neighbor_cli_transport.c
