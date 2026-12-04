@@ -52,6 +52,9 @@ from lib import topotest
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
+# what log_test_start() sends to the daemons' logs before each test
+TEST_START_MARK = "=== TEST-START:"
+
 # pylint: disable=C0103
 # Global Topogen variable. This is being used to keep the Topogen available on
 # all test functions without declaring a test local variable.
@@ -599,14 +602,46 @@ class Topogen(object):
         return False
 
     def log_test_start(self, test_path):
-        "Log the start of a test"
-        for router in self.routers().values():
+        """Log the start of a test. Returns an error text that names the file
+        logs the marker did not reach, "" when it reached all of them.
+
+        Only routers of a topology that runs are looked at: the global
+        Topogen of an earlier module stays after its stop_topology(), and a
+        module without a topology of its own runs its tests with it. A
+        failure of the check itself is logged and fails no test."""
+        errors = []
+        if self.topology_stopped:
+            return ""
+        for name, router in self.routers().items():
             try:
-                router.net.cmd_nostatus(
-                    f"vtysh -c 'send log level info === TEST-START: {shlex.quote(test_path)}'"
+                net = router.net
+            except KeyError:
+                # not in the network (any more)
+                continue
+            try:
+                sizes = {}
+                if hasattr(net, "file_log_sizes"):
+                    sizes = net.file_log_sizes()
+                # notifications: the daemons write it before they answer
+                net.cmd_nostatus(
+                    "vtysh -c 'send log level notifications "
+                    f"{TEST_START_MARK} {shlex.quote(test_path)}'"
                 )
-            except Exception:
-                pass
+                if not sizes:
+                    continue
+                missing = net.file_logs_without(TEST_START_MARK, sizes)
+            except Exception as error:
+                logger.warning("%s: file log check not done: %s", name, error)
+                continue
+            if missing:
+                paths = ", ".join(net.file_logs[d] for d in missing)
+                errors.append("%s: %s" % (name, paths))
+        if not errors:
+            return ""
+        return (
+            "Running daemons do not log to their log files, the %s marker of "
+            "this test is not in: %s" % (TEST_START_MARK, "; ".join(errors))
+        )
 
     def log_test_result(self, test_path, result):
         "Log the result of a test"
@@ -1113,6 +1148,10 @@ class TopoRouter(TopoGear):
                     ),
                     daemon=daemon,
                 )
+                # where its instances log now is not known: no file check
+                for dfname in list(nrouter.file_logs):
+                    if dfname.startswith(daemon + "-"):
+                        del nrouter.file_logs[dfname]
 
         if result != "":
             self.tgen.set_error(result)

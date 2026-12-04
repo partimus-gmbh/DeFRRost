@@ -1836,6 +1836,13 @@ class Router(Node):
         # The daemons a test killed with killRouterDaemons() and has not
         # started again: checkRouterRunning() does not expect them.
         self.killed_by_test = set()
+        # {daemon: path} of the file log each FRR daemon was started with
+        # (--log file:), for the harness check that the daemons still log to
+        # them (file_logs_without()). A test that takes these files from the
+        # daemons on purpose (clear log cmdline-targets) sets
+        # check_file_logs to False.
+        self.file_logs = {}
+        self.check_file_logs = True
         self.daemons_options = {"zebra": ""}
         self.reportCores = True
         self.version = None
@@ -1980,6 +1987,7 @@ class Router(Node):
                 time.sleep(0.1)
 
         # Stop Running FRR Daemons
+        self.file_logs = {}
         running = self.listDaemons()
         if not running:
             return ""
@@ -2470,6 +2478,9 @@ class Router(Node):
                 if instance != None:
                     cmdopt += " --instance " + instance
                 cmdopt += "--log file:{}.log --log-level debug".format(dfname)
+                self.file_logs[dfname] = "{}/{}/{}.log".format(
+                    self.logdir, self.name, dfname
+                )
 
                 if daemon in logd_options:
                     logdopt = logd_options[daemon]
@@ -2968,6 +2979,54 @@ class Router(Node):
             errors = errors + "Daemons are not running", daemonsNotRunning
 
         return errors
+
+    def file_log_sizes(self):
+        """{daemon: size} of the file logs to check (self.file_logs), without
+        the daemons a test killed. Taken before a text is sent to the logs,
+        for file_logs_without()."""
+        if not self.check_file_logs:
+            return {}
+        sizes = {}
+        for dfname, path in self.file_logs.items():
+            program = re.sub(r"-[0-9]+$", "", dfname)
+            if dfname in self.killed_by_test or program in self.killed_by_test:
+                continue
+            try:
+                sizes[dfname] = os.path.getsize(path)
+            except OSError:
+                sizes[dfname] = 0
+        return sizes
+
+    def file_logs_without(self, text, sizes):
+        """The daemons of sizes (file_log_sizes()) that run and whose file
+        log has no text after its size, sorted. The text is sent at a level
+        below informational, which the daemons write before they answer
+        (lib/zlog.c): the files are read again for two seconds only for a
+        busy system. Reads only what came after the sizes, and asks which
+        daemons run only when a file lacks the text."""
+
+        def without():
+            missing = []
+            for dfname, size in sizes.items():
+                try:
+                    with open(self.file_logs[dfname], "rb") as fh:
+                        if os.fstat(fh.fileno()).st_size >= size:
+                            fh.seek(size)
+                        if text.encode() not in fh.read():
+                            missing.append(dfname)
+                except OSError:
+                    missing.append(dfname)
+            return missing
+
+        missing = without()
+        timeout = Timeout(2)
+        while missing and not timeout.is_expired():
+            time.sleep(0.1)
+            missing = without()
+        if missing:
+            running = {name for name, _ in self.listDaemons()}
+            missing = [dfname for dfname in missing if dfname in running]
+        return sorted(missing)
 
     def check_daemon(self, daemon, reportLeaks=True, traces="", instance=None):
         reportMade = False
