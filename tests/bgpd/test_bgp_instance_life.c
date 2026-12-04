@@ -242,16 +242,20 @@ static int ncalls;
 /* not 0: what the stand-in of bgp_handle_socket() answers in its place */
 static int socket_answer;
 
-/* A text into its record. One that does not fit is no case: the program ends. */
+/*
+ * A text into its record. One that does not fit may come from the code
+ * under test: it fails the case that is running (the record holds the cut
+ * text, which then compares as another). Outside a case the program ends.
+ */
 static void record_text(char *to, size_t size, const char *from)
 {
-	const char *in = case_name;
-
 	if (strlcpy(to, from ? from : "", size) < size)
 		return;
-	if (!in)
-		in = "(no case)";
-	printf("a text does not fit its record in %s: %s\n", in, from);
+	if (case_name) {
+		due("a text of a call that does not fit its record", true, false);
+		return;
+	}
+	printf("a text does not fit its record outside a case: %s\n", from);
 	exit(2);
 }
 
@@ -338,11 +342,149 @@ int __wrap_bgp_delete(struct bgp *bgp)
 	return __real_bgp_delete(bgp);
 }
 
+#define ROSTER_MAX 8
+
+/* The identity of an instance that is there: the number of its QOBJ node. */
+static uint64_t ident(const struct bgp *bgp)
+{
+	return bgp->qobj_node.nid;
+}
+
+/*
+ * The case is printed as it stands and the program ends with it, without
+ * any cleanup: what the cases behind it and the cleanup would read may be
+ * an instance that ended.
+ */
+static void stop(void)
+{
+	strlcat(case_bad, "  the cases behind this one did not run\n", sizeof(case_bad));
+	end();
+	_exit(1);
+}
+
+/*
+ * The instances that are due to be there behind the next command, in the
+ * order of the list, by their identities. They are taken now, while every
+ * one of them is there.
+ */
+static struct {
+	int n;
+	uint64_t id[ROSTER_MAX];
+} kept;
+
+/* The case named them for the next lines it gives: exactly these are due behind them. */
+static bool kept_named;
+
+static void keep_list(int n, struct bgp *const *stay)
+{
+	int i;
+
+	assert(n <= ROSTER_MAX);
+	kept.n = n;
+	for (i = 0; i < n; i++)
+		kept.id[i] = ident(stay[i]);
+	kept_named = true;
+}
+
+/*
+ * No case named them: every instance that is there now is due to be there
+ * behind the next lines. A command that makes one is fine, one that ends
+ * one is not.
+ */
+static void keep_all(void)
+{
+	struct listnode *node;
+	struct bgp *bgp;
+
+	kept.n = 0;
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		assert(kept.n < ROSTER_MAX);
+		kept.id[kept.n++] = ident(bgp);
+	}
+}
+
+/*
+ * Behind lines for which no case named the instances that stay: every
+ * instance from before is in the list, in its order, among whatever was
+ * made. Read from the members of the list only. Else the program ends with
+ * this case.
+ */
+static void survivors_or_stop(void)
+{
+	struct listnode *node = listhead(bm->bgp);
+	char what[96];
+	int i;
+
+	for (i = 0; i < kept.n; i++) {
+		while (node && ident(listgetdata(node)) != kept.id[i])
+			node = listnextnode(node);
+		if (node) {
+			node = listnextnode(node);
+			continue;
+		}
+		snprintfrr(what, sizeof(what),
+			   "behind the lines, instance %d from before them being gone", i);
+		due(what, true, false);
+		stop();
+	}
+}
+
+static void keep(int n, ...)
+{
+	struct bgp *stay[ROSTER_MAX];
+	va_list ap;
+	int i;
+
+	assert(n <= ROSTER_MAX);
+	va_start(ap, n);
+	for (i = 0; i < n; i++)
+		stay[i] = va_arg(ap, struct bgp *);
+	va_end(ap);
+	keep_list(n, stay);
+}
+
+/*
+ * Behind a command that can end an instance: the instances of the process
+ * are the kept ones. The identities are read from the members of the list,
+ * which are there, and from nothing else. Where they are others the
+ * program ends with this case (stop()), so what follows a call of this
+ * function may read the instances that were kept.
+ */
+static void kept_or_stop(const char *when)
+{
+	struct listnode *node = listhead(bm->bgp);
+	bool same = listcount(bm->bgp) == (unsigned int)kept.n;
+	char what[128];
+	int i;
+
+	snprintfrr(what, sizeof(what), "%s, the number of instances", when);
+	due(what, listcount(bm->bgp), kept.n);
+	for (i = 0; i < kept.n; i++) {
+		bool other = !node || ident(listgetdata(node)) != kept.id[i];
+
+		snprintfrr(what, sizeof(what), "%s, instance %d of the list being another", when,
+			   i);
+		due(what, other, false);
+		if (other)
+			same = false;
+		if (node)
+			node = listnextnode(node);
+	}
+	if (!same)
+		stop();
+}
+
 /*
  * The lines one after the other in ONE new session that starts in the
  * configuration node. record: the lines are under test, the stand-ins
  * record and the answer, the node and the instance of the session are
  * kept. The result of the last line.
+ *
+ * Behind the lines, before anything else is read: the instances are the
+ * ones the case named with keep(), or, where it named none, every instance
+ * from before the lines is still there. Else the program ends with the
+ * case. So no line of this program, a line of a setup included, can end an
+ * instance that the code behind it still reads.
  */
 static int run(const char *const *lines, int n, int *results, bool record)
 {
@@ -350,6 +492,11 @@ static int run(const char *const *lines, int n, int *results, bool record)
 	int ret = CMD_SUCCESS;
 	int i;
 
+	bool named = kept_named;
+
+	kept_named = false;
+	if (!named)
+		keep_all();
 	vty->type = VTY_TERM;
 	vty->node = CONFIG_NODE;
 	if (record) {
@@ -374,6 +521,10 @@ static int run(const char *const *lines, int n, int *results, bool record)
 		life_vty = NULL;
 	}
 	vty_close(vty);
+	if (named)
+		kept_or_stop("behind the lines");
+	else
+		survivors_or_stop();
 	return ret;
 }
 
@@ -402,6 +553,24 @@ static void setup_lines(const char *const *lines, int n)
 static void setup(const char *line)
 {
 	setup_lines(&line, 1);
+}
+
+/* A setup line that ends this one instance and no other. */
+static void setup_ends(const char *line, const struct bgp *ends)
+{
+	struct bgp *stay[ROSTER_MAX];
+	struct listnode *node;
+	struct bgp *bgp;
+	int n = 0;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		if (bgp == ends)
+			continue;
+		assert(n < ROSTER_MAX);
+		stay[n++] = bgp;
+	}
+	keep_list(n, stay);
+	setup(line);
 }
 
 static struct bgp *instance(const char *name)
@@ -471,7 +640,6 @@ static bool roster_is(const char *when, int n, struct bgp *const *want)
 	return same;
 }
 
-#define ROSTER_MAX 8
 static void roster_due(const char *when, int n, ...)
 {
 	struct bgp *want[ROSTER_MAX];
@@ -484,89 +652,6 @@ static void roster_due(const char *when, int n, ...)
 		want[i] = va_arg(ap, struct bgp *);
 	va_end(ap);
 	roster_is(when, n, want);
-}
-
-/* The identity of an instance that is there: the number of its QOBJ node. */
-static uint64_t ident(const struct bgp *bgp)
-{
-	return bgp->qobj_node.nid;
-}
-
-/*
- * The case is printed as it stands and the program ends with it, without
- * any cleanup: what the cases behind it and the cleanup would read may be
- * an instance that ended.
- */
-static void stop(void)
-{
-	strlcat(case_bad, "  the cases behind this one did not run\n", sizeof(case_bad));
-	end();
-	_exit(1);
-}
-
-/*
- * The instances that are due to be there behind the next command, in the
- * order of the list, by their identities. They are taken now, while every
- * one of them is there.
- */
-static struct {
-	int n;
-	uint64_t id[ROSTER_MAX];
-} kept;
-
-static void keep_list(int n, struct bgp *const *stay)
-{
-	int i;
-
-	assert(n <= ROSTER_MAX);
-	kept.n = n;
-	for (i = 0; i < n; i++)
-		kept.id[i] = ident(stay[i]);
-}
-
-static void keep(int n, ...)
-{
-	struct bgp *stay[ROSTER_MAX];
-	va_list ap;
-	int i;
-
-	assert(n <= ROSTER_MAX);
-	va_start(ap, n);
-	for (i = 0; i < n; i++)
-		stay[i] = va_arg(ap, struct bgp *);
-	va_end(ap);
-	keep_list(n, stay);
-}
-
-/*
- * Behind a command that can end an instance: the instances of the process
- * are the kept ones. The identities are read from the members of the list,
- * which are there, and from nothing else. Where they are others the
- * program ends with this case (stop()), so what follows a call of this
- * function may read the instances that were kept.
- */
-static void kept_or_stop(const char *when)
-{
-	struct listnode *node = listhead(bm->bgp);
-	bool same = listcount(bm->bgp) == (unsigned int)kept.n;
-	char what[128];
-	int i;
-
-	snprintfrr(what, sizeof(what), "%s, the number of instances", when);
-	due(what, listcount(bm->bgp), kept.n);
-	for (i = 0; i < kept.n; i++) {
-		bool other = !node || ident(listgetdata(node)) != kept.id[i];
-
-		snprintfrr(what, sizeof(what), "%s, instance %d of the list being another", when,
-			   i);
-		due(what, other, false);
-		if (other)
-			same = false;
-		if (node)
-			node = listnextnode(node);
-	}
-	if (!same)
-		stop();
 }
 
 /* What the two commands write in an instance. */
@@ -643,7 +728,8 @@ static void refused(int ret, const char *want_answer, int want_calls)
 
 /*
  * Call i of the log: it is there, it is of callee, and the command had
- * printed `printed` when it was made. NULL when it is not there.
+ * printed `printed` when it was made. NULL when it is not there or is of
+ * another function.
  */
 static const struct life_call *call_there(int i, enum callee callee, const char *printed)
 {
@@ -655,6 +741,9 @@ static const struct life_call *call_there(int i, enum callee callee, const char 
 		return NULL;
 	snprintfrr(what, sizeof(what), "the function of call %d", i);
 	due(what, calls[i].callee, callee);
+	/* a record of another function is not read as one of this function */
+	if (calls[i].callee != callee)
+		return NULL;
 	snprintfrr(what, sizeof(what), "what was printed at call %d", i);
 	text_due(what, calls[i].printed, printed);
 	return &calls[i];
@@ -984,7 +1073,7 @@ static void sole_cases(void)
 	end();
 
 	begin("no router bgp, the default instance alone with an L3VNI by hand");
-	setup("no router bgp 65010 view V1");
+	setup_ends("no router bgp 65010 view V1", view);
 	bgp->l3vni = 4711;
 	want = shot_of(bgp);
 	keep(1, bgp);
@@ -997,6 +1086,8 @@ static void sole_cases(void)
 
 	begin("no router bgp, the default instance alone");
 	id = ident(bgp);
+	/* no instance stays */
+	keep(0);
 	outcome(command("no router bgp"), CMD_SUCCESS, "", 1, CONFIG_NODE, NULL);
 	call = delete_due(0, id, "");
 	if (call)
@@ -1178,7 +1269,7 @@ static void entry_cases(void)
 	due("the view being the default instance", other == bgp, false);
 	shot_due("the default instance", bgp, &want[0]);
 	if (other)
-		setup("no router bgp 65001 view default");
+		setup_ends("no router bgp 65001 view default", other);
 	roster_due("after its removal", 3, bgp, view, blue);
 	end();
 
@@ -1327,6 +1418,8 @@ static void marked_cases(void)
 	bgp = instance(NULL);
 	green = instance("GREEN");
 	due("the number of peers", listcount(green->peer), 1);
+	if (list_isempty(green->peer))
+		stop();
 	neighbor = listgetdata(listhead(green->peer));
 	due("the local number of the peer", neighbor->local_as, 65001);
 	end();
@@ -1844,7 +1937,7 @@ static void hidden_cases(void)
 	end();
 
 	begin("no router bgp 65001, a node in the VPN table by hand");
-	setup("no router bgp 65001 vrf BLUE");
+	setup_ends("no router bgp 65001 vrf BLUE", blue);
 	vpn_node(bgp);
 	id = ident(bgp);
 	keep(1, bgp);
