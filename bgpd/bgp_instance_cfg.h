@@ -502,9 +502,9 @@ extern enum bgp_cfg_result bgp_instance_advertisement_delay_unset(struct bgp *bg
 
 /* CLI: [no] bgp enforce-first-as */
 /*
- * Where the flag changes, peer_on_policy_change() is called inbound for
- * every peer of the instance and every address family, which does nothing
- * for a peer without a session. Else nothing happens.
+ * The flag of the instance only: it is the default a new peer takes
+ * (peer_defaults_apply()), the UPDATE parser reads the peer's own flag. No
+ * peer and no session is touched.
  */
 extern enum bgp_cfg_result bgp_instance_enforce_first_as_set(struct bgp *bgp);
 extern enum bgp_cfg_result bgp_instance_enforce_first_as_unset(struct bgp *bgp);

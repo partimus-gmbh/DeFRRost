@@ -85,13 +85,14 @@
  *     false bgp_session_reset(). bgp_session_reset() deletes a doppelganger
  *     that is no configured neighbor (peer_delete()) and queues the
  *     BGP_Stop event.
- * - peer_create(): the peer and its address families, peer_flag_set() of
- *   shutdown when the instance shuts new neighbors down (above),
- *   bgp_timer_set() when the neighbor becomes active (event_cancel() of
- *   its timers, timers that are added are not seen),
- *   bgp_peer_gr_flags_update(), and bgp_zebra_send_capabilities() when
- *   what zebra was told about graceful restart differs from what the
- *   peers of the instance say.
+ * - peer_create(): the peer, bgp_peer_gr_flags_update(), and
+ *   bgp_zebra_send_capabilities() when what zebra was told about graceful
+ *   restart differs from what the peers of the instance say. Then
+ *   peer_defaults_apply(): the flags of the instance's defaults, the
+ *   shutdown of bgp default shutdown (no action), and the address
+ *   families by peer_activate(), whose first one calls bgp_timer_set()
+ *   when the neighbor becomes active (event_cancel() of its timers, timers
+ *   that are added are not seen).
  * - peer_delete(): event_cancel() many times (bgp_stop() stops every timer
  *   of the connection, bgp_timer_set() for the state Deleted), with a
  *   session bgp_ls_withdraw_bgp_link() when the instance distributes

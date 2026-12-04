@@ -523,6 +523,20 @@ static void bgp_accept(struct event *event)
 				return;
 			}
 
+			/*
+			 * Made shut down by bgp default shutdown
+			 * (peer_defaults_apply()); a shut down group made none
+			 * (peer_lookup_dynamic_neighbor()).
+			 */
+			if (CHECK_FLAG(dynamic_peer->flags, PEER_FLAG_SHUTDOWN)) {
+				if (bgp_debug_neighbor_events(dynamic_peer))
+					zlog_debug("[Event] Incoming BGP connection rejected from %s due to admin shutdown",
+						   dynamic_peer->host);
+				peer_delete(dynamic_peer);
+				close(bgp_sock);
+				return;
+			}
+
 			incoming = dynamic_peer->connection;
 
 			atomic_store_explicit(&incoming->last_sendq_ok, monotime(NULL),
@@ -681,6 +695,11 @@ static void bgp_accept(struct event *event)
 		peer_delete(peer->doppelganger);
 	}
 
+	/*
+	 * Without the defaults of the instance (peer_defaults_apply()): the
+	 * doppelganger takes the configured peer's values. A default shutdown
+	 * on it would queue a stop that deletes it in Active.
+	 */
 	doppelganger = peer_create(&su, peer->conf_if, bgp, peer->local_as, peer->as,
 				   peer->as_type, NULL, false, NULL, CONNECTION_INCOMING);
 
@@ -717,7 +736,7 @@ static void bgp_accept(struct event *event)
 	}
 	bgp_peer_connection_reg_with_nht(incoming);
 	bgp_fsm_change_status(incoming, Active);
-	event_cancel(&incoming->t_start); /* created in peer_create() */
+	event_cancel(&incoming->t_start); /* no start timer for an incoming connection */
 
 	/* Make dummy peer until read Open packet. */
 	if (peer_established(connection) && CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_MODE)) {

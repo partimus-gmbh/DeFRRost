@@ -78,6 +78,7 @@
 #include "bgpd/bgp_srv6.h"
 #include "bgpd/bgp_ls.h"
 #include "bgpd/bgp_ls_ted.h"
+#include "bgpd/bgp_model.h"
 
 DEFINE_MTYPE_STATIC(BGPD, PEER_TX_SHUTDOWN_MSG, "Peer shutdown message (TX)");
 DEFINE_MTYPE_STATIC(BGPD, PEER_AF_RX_DISABLED, "Peer address family receive disable");
@@ -1869,9 +1870,9 @@ struct peer *peer_new(struct bgp *bgp, union sockunion *su, enum connection_dire
 
 	/* Set default value. */
 	peer->v_start = BGP_INIT_START_TIMER;
-	peer->v_connect = bgp->default_connect_retry;
 	peer->cur_event = peer->last_event = peer->last_major_event = 0;
 	peer->bgp = bgp_lock(bgp);
+	peer->v_connect = peer_cfg_connect_retry(peer);
 	peer = peer_lock(peer); /* initial reference */
 	peer->password = NULL;
 	peer->max_packet_size = BGP_STANDARD_MESSAGE_MAX_PACKET_SIZE;
@@ -1903,25 +1904,7 @@ struct peer *peer_new(struct bgp *bgp, union sockunion *su, enum connection_dire
 
 	SET_FLAG(peer->sflags, PEER_STATUS_CAPABILITY_OPEN);
 
-	/* By default this is enabled, thus we need to mark it as
-	 * inverted in order to display correctly in the configuration.
-	 */
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_ENFORCE_FIRST_AS)) {
-		SET_FLAG(peer->flags_invert, PEER_FLAG_ENFORCE_FIRST_AS);
-		SET_FLAG(peer->flags, PEER_FLAG_ENFORCE_FIRST_AS);
-	}
-
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_SOFT_VERSION_CAPABILITY_OLD))
-		peer_flag_set(peer, PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD);
-
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_SOFT_VERSION_CAPABILITY_NEW))
-		peer_flag_set(peer, PEER_FLAG_CAPABILITY_SOFT_VERSION_NEW);
-
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_LINK_LOCAL_CAPABILITY))
-		peer_flag_set(peer, PEER_FLAG_CAPABILITY_LINK_LOCAL);
-
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DYNAMIC_CAPABILITY))
-		peer_flag_set(peer, PEER_FLAG_DYNAMIC_CAPABILITY);
+	/* The defaults of the instance: peer_defaults_apply(), not here. */
 
 	SET_FLAG(peer->flags_invert, PEER_FLAG_CAPABILITY_FQDN);
 	SET_FLAG(peer->flags, PEER_FLAG_CAPABILITY_FQDN);
@@ -2305,8 +2288,6 @@ struct peer *peer_create(union sockunion *su, const char *conf_if, struct bgp *b
 	enum bgp_peer_active active;
 	struct peer *peer;
 	char buf[SU_ADDRSTRLEN];
-	afi_t afi;
-	safi_t safi;
 
 	peer = peer_new(bgp, su, dir);
 	if (conf_if) {
@@ -2327,8 +2308,8 @@ struct peer *peer_create(union sockunion *su, const char *conf_if, struct bgp *b
 		peer->as_pretty = XSTRDUP(MTYPE_BGP_NAME, as_str);
 	peer->as_type = as_type;
 	peer->local_id = bgp->router_id;
-	peer->v_holdtime = bgp->default_holdtime;
-	peer->v_keepalive = bgp->default_keepalive;
+	peer->v_holdtime = peer_cfg_holdtime(peer);
+	peer->v_keepalive = peer_cfg_keepalive(peer);
 	peer->v_routeadv = (peer_sort(peer) == BGP_PEER_IBGP)
 				   ? BGP_DEFAULT_IBGP_ROUTEADV
 				   : BGP_DEFAULT_EBGP_ROUTEADV;
@@ -2369,32 +2350,102 @@ struct peer *peer_create(union sockunion *su, const char *conf_if, struct bgp *b
 	/* Default configured keepalives count for shutdown rtt command */
 	peer->rtt_keepalive_conf = 1;
 
-	/* If 'bgp default <afi>-<safi>' is configured, then activate the
-	 * neighbor for the corresponding address family. IPv4 Unicast is
-	 * the only address family enabled by default without expliict
-	 * configuration.
+	/*
+	 * No address family and no default of the instance: the classic
+	 * creators take them by peer_defaults_apply(), the peer of an incoming
+	 * connection from its configured peer (peer_xfer_config()).
 	 */
-	FOREACH_AFI_SAFI (afi, safi) {
-		if (bgp->default_af[afi][safi]) {
-			peer->afc[afi][safi] = 1;
-			peer_af_create(peer, afi, safi);
-		}
-	}
-
-	/* auto shutdown if configured */
-	if (bgp->autoshutdown)
-		peer_flag_set(peer, PEER_FLAG_SHUTDOWN);
-	/* Set up peer's events and timers. */
-	else if (active != BGP_PEER_ACTIVE && peer_active(peer->connection) == BGP_PEER_ACTIVE) {
-		if (peer->last_reset == PEER_DOWN_NOAFI_ACTIVATED)
-			peer->last_reset = PEER_DOWN_NONE;
-		bgp_timer_set(peer->connection);
-	}
 
 	bgp_peer_gr_flags_update(peer);
 	BGP_GR_ROUTER_DETECT_AND_SEND_CAPABILITY_TO_ZEBRA(bgp, bgp->peer);
 
 	return peer;
+}
+
+/*
+ * The values a new peer takes from its instance: enforce-first-as (bgp
+ * enforce-first-as), the capabilities of bgp default
+ * software-version-capability, link-local-capability and
+ * dynamic-capability, the shutdown of bgp default shutdown and the address
+ * families of bgp default <afi>-<safi>. The one place a peer samples them.
+ * Called by the classic creators right after peer_create() or peer_new()
+ * and before the copy of a group: a neighbor by its address
+ * (peer_remote_as()) or interface (bgp_neighbor_interface_set()), a new
+ * member (peer_group_bind()), a dynamic neighbor
+ * (peer_create_bind_dynamic_neighbor()) and a group's template
+ * (peer_group_get()). The peer of an incoming connection (bgp_accept())
+ * does not call it: it takes the configured peer's values
+ * (peer_xfer_config()).
+ *
+ * The flags are written without the override marks of peer_flag_set():
+ * they are the instance's default, not the peer's own setting, so the copy
+ * of a group replaces them. enforce-first-as keeps its inverted mark, by
+ * which the classic writer prints it. The shutdown is the peer's own: bgp
+ * default shutdown configures it on each new neighbor, which shows it as
+ * "neighbor X shutdown" and keeps it through a later group. No session
+ * action: the peer is new and Idle, its shutdown only keeps it from
+ * starting. The families go through peer_activate(), so the first peer of
+ * a family takes what the instance does for it (MPLS labels, flowspec,
+ * BGP-LS). A group's template takes them as configuration only.
+ *
+ * A model bgpd (bgp_model_mode(), chosen by --model at start and fixed for
+ * the life of the daemon) sets every value of a configured neighbor from
+ * the tree: there it does nothing for one.
+ */
+void peer_defaults_apply(struct peer *peer)
+{
+	struct bgp *bgp = peer->bgp;
+	uint8_t last_reset;
+	afi_t afi;
+	safi_t safi;
+
+	if (bgp_model_mode() && peer_is_config_node(peer))
+		return;
+
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_ENFORCE_FIRST_AS)) {
+		SET_FLAG(peer->flags_invert, PEER_FLAG_ENFORCE_FIRST_AS);
+		SET_FLAG(peer->flags, PEER_FLAG_ENFORCE_FIRST_AS);
+	}
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_SOFT_VERSION_CAPABILITY_OLD))
+		SET_FLAG(peer->flags, PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD);
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_SOFT_VERSION_CAPABILITY_NEW))
+		SET_FLAG(peer->flags, PEER_FLAG_CAPABILITY_SOFT_VERSION_NEW);
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_LINK_LOCAL_CAPABILITY))
+		SET_FLAG(peer->flags, PEER_FLAG_CAPABILITY_LINK_LOCAL);
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DYNAMIC_CAPABILITY))
+		SET_FLAG(peer->flags, PEER_FLAG_DYNAMIC_CAPABILITY);
+
+	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
+		FOREACH_AFI_SAFI (afi, safi) {
+			if (bgp->default_af[afi][safi])
+				peer->afc[afi][safi] = 1;
+		}
+		return;
+	}
+
+	/* before the families: a shut down peer gets no start timer */
+	if (bgp->autoshutdown) {
+		SET_FLAG(peer->flags, PEER_FLAG_SHUTDOWN);
+		SET_FLAG(peer->flags_override, PEER_FLAG_SHUTDOWN);
+	}
+
+	/*
+	 * peer_activate_af() records PEER_DOWN_AF_ACTIVATE from the second
+	 * family on. A new peer was never reset: it keeps the cause
+	 * peer_create() gave, none once it is active.
+	 */
+	last_reset = peer->last_reset;
+	FOREACH_AFI_SAFI (afi, safi) {
+		if (bgp->default_af[afi][safi])
+			peer_activate(peer, afi, safi);
+	}
+	peer->last_reset = last_reset;
+	if (last_reset == PEER_DOWN_NOAFI_ACTIVATED &&
+	    peer_active(peer->connection) == BGP_PEER_ACTIVE)
+		peer->last_reset = PEER_DOWN_NONE;
+
+	if (bgp->autoshutdown)
+		peer_set_last_reset(peer, PEER_DOWN_USER_SHUTDOWN);
 }
 
 /* Make accept BGP peer. This function is only called from the test code */
@@ -2558,8 +2609,9 @@ int peer_remote_as(struct bgp *bgp, union sockunion *su, const char *conf_if,
 		else
 			local_as = bgp->as;
 
-		peer_create(su, conf_if, bgp, local_as, *as, as_type, NULL, true, as_str,
-			    CONNECTION_OUTGOING);
+		peer = peer_create(su, conf_if, bgp, local_as, *as, as_type, NULL, true, as_str,
+				   CONNECTION_OUTGOING);
+		peer_defaults_apply(peer);
 	}
 
 	return 0;
@@ -2996,43 +3048,19 @@ void peer_orf_plist_name(const struct peer *peer, afi_t afi, safi_t safi, char *
 		snprintfrr(buf, size, "%s.%d.%d", peer->host, afi, safi);
 }
 
-/* Activate the peer or peer group for specified AFI and SAFI.  */
-int peer_activate(struct peer *peer, afi_t afi, safi_t safi)
+/*
+ * What an instance does for an address family while a peer is active in it:
+ * MPLS labels for labeled unicast and VPN, the connection to zebra's table
+ * manager for flowspec, the registration with zebra's link-state database
+ * for BGP-LS. Taken where a peer or group becomes active in the family
+ * (peer_activate(), and the families a member or a dynamic neighbor takes
+ * from its group), released where the last one stops being active
+ * (peer_deactivate(), peer_delete()). Each step does nothing when it is
+ * done already. Answers -1 when the BGP-LS registration fails, else 0.
+ */
+static int bgp_afi_safi_take(struct bgp *bgp, struct peer *peer, afi_t afi, safi_t safi)
 {
-	int ret = 0;
-	struct peer_group *group;
-	struct listnode *node, *nnode;
-	struct peer *tmp_peer;
-	struct bgp *bgp;
 	safi_t safi_check;
-
-	/* Nothing to do if we've already activated this peer */
-	if (peer->afc[afi][safi])
-		return ret;
-
-	bgp = peer->bgp;
-
-	/* This is a peer-group so activate all of the members of the
-	 * peer-group as well */
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-
-		/* Do not activate a peer for both SAFI_UNICAST and
-		 * SAFI_LABELED_UNICAST */
-		if ((safi == SAFI_UNICAST
-		     && peer->afc[afi][SAFI_LABELED_UNICAST])
-		    || (safi == SAFI_LABELED_UNICAST
-			&& peer->afc[afi][SAFI_UNICAST]))
-			return BGP_ERR_PEER_SAFI_CONFLICT;
-
-		peer->afc[afi][safi] = 1;
-		group = peer->group;
-
-		for (ALL_LIST_ELEMENTS(group->peer, node, nnode, tmp_peer)) {
-			SET_FLAG(ret, peer_activate_af(tmp_peer, afi, safi));
-		}
-	} else {
-		SET_FLAG(ret, peer_activate_af(peer, afi, safi));
-	}
 
 	/* If this is the first peer to be activated for this
 	 * afi/labeled-unicast or afi/mpls-vpn, recalc bestpaths to trigger
@@ -3041,10 +3069,8 @@ int peer_activate(struct peer *peer, afi_t afi, safi_t safi)
 		safi_check = SAFI_UNICAST;
 	else
 		safi_check = safi;
-	if (ret != BGP_ERR_PEER_SAFI_CONFLICT &&
-	    (safi == SAFI_LABELED_UNICAST || safi == SAFI_MPLS_VPN) &&
+	if ((safi == SAFI_LABELED_UNICAST || safi == SAFI_MPLS_VPN) &&
 	    !bgp->allocate_mpls_labels[afi][safi_check]) {
-
 		if (BGP_DEBUG(zebra, ZEBRA))
 			zlog_debug(
 				"peer(s) are now active for %s, allocate MPLS labels",
@@ -3074,6 +3100,104 @@ int peer_activate(struct peer *peer, afi_t afi, safi_t safi)
 			zlog_debug("BGP-LS: Registered with link-state database for instance %s (first peer with BGP-LS activated: %s)",
 				   bgp->name_pretty, peer->host);
 	}
+
+	return 0;
+}
+
+/*
+ * The release of bgp_afi_safi_take() when peer, which stopped being active
+ * in the family or left the instance's list of peers, was the last one.
+ */
+static void bgp_afi_safi_release(struct bgp *bgp, struct peer *peer, afi_t afi, safi_t safi)
+{
+	struct peer *tmp_peer;
+	struct listnode *node;
+	safi_t safi_check;
+
+	/* If this is the last peer to be deactivated for this
+	 * afi/labeled-unicast or afi/mpls-vpn, recalc bestpaths to trigger
+	 * label deallocation */
+	if (safi == SAFI_LABELED_UNICAST)
+		safi_check = SAFI_UNICAST;
+	else
+		safi_check = safi;
+	if ((safi == SAFI_LABELED_UNICAST || safi == SAFI_MPLS_VPN) &&
+	    bgp->allocate_mpls_labels[afi][safi_check] &&
+	    !bgp_afi_safi_peer_exists(bgp, afi, safi)) {
+		if (BGP_DEBUG(zebra, ZEBRA))
+			zlog_debug("peer(s) are no longer active for %s, deallocate MPLS labels",
+				   safi2str(safi));
+		bgp->allocate_mpls_labels[afi][safi_check] = 0;
+		bgp_recalculate_afi_safi_bestpaths(bgp, afi, safi_check);
+	}
+
+	/*
+	 * Unregister from zebra link-state database when the last peer is
+	 * deactivated for BGP-LS. This stops receiving IGP topology updates
+	 * from ISIS/OSPF since no BGP-LS peers remain active.
+	 */
+	if (afi == AFI_BGP_LS && safi == SAFI_BGP_LS && bgp_ls_is_registered(bgp)) {
+		bool last_peer = true;
+
+		for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, tmp_peer)) {
+			if (tmp_peer != peer && tmp_peer->afc[AFI_BGP_LS][SAFI_BGP_LS]) {
+				last_peer = false;
+				break;
+			}
+		}
+
+		if (last_peer) {
+			bgp_ls_withdraw_ted(bgp);
+
+			if (!bgp_ls_unregister(bgp)) {
+				zlog_err("BGP-LS: Failed to unregister from link-state database for instance %s",
+					 bgp->name_pretty);
+			} else {
+				if (BGP_DEBUG(linkstate, LINKSTATE) || BGP_DEBUG(zebra, ZEBRA))
+					zlog_debug("BGP-LS: Unregistered from link-state database for instance %s (last peer with BGP-LS deactivated: %s)",
+						   bgp->name_pretty, peer->host);
+			}
+		}
+	}
+}
+
+/* Activate the peer or peer group for specified AFI and SAFI.  */
+int peer_activate(struct peer *peer, afi_t afi, safi_t safi)
+{
+	int ret = 0;
+	struct peer_group *group;
+	struct listnode *node, *nnode;
+	struct peer *tmp_peer;
+	struct bgp *bgp;
+
+	/* Nothing to do if we've already activated this peer */
+	if (peer->afc[afi][safi])
+		return ret;
+
+	bgp = peer->bgp;
+
+	/* This is a peer-group so activate all of the members of the
+	 * peer-group as well */
+	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
+		/* Do not activate a peer for both SAFI_UNICAST and
+		 * SAFI_LABELED_UNICAST */
+		if ((safi == SAFI_UNICAST && peer->afc[afi][SAFI_LABELED_UNICAST]) ||
+		    (safi == SAFI_LABELED_UNICAST && peer->afc[afi][SAFI_UNICAST]))
+			return BGP_ERR_PEER_SAFI_CONFLICT;
+
+		peer->afc[afi][safi] = 1;
+		group = peer->group;
+
+		for (ALL_LIST_ELEMENTS(group->peer, node, nnode, tmp_peer)) {
+			SET_FLAG(ret, peer_activate_af(tmp_peer, afi, safi));
+		}
+	} else {
+		SET_FLAG(ret, peer_activate_af(peer, afi, safi));
+	}
+
+	/* the conflict is of unicast and labeled unicast: no family was taken */
+	if (ret != BGP_ERR_PEER_SAFI_CONFLICT && bgp_afi_safi_take(bgp, peer, afi, safi))
+		return -1;
 
 	return ret;
 }
@@ -3135,8 +3259,6 @@ int peer_deactivate(struct peer *peer, afi_t afi, safi_t safi)
 	struct peer_group *group;
 	struct peer *tmp_peer;
 	struct listnode *node, *nnode;
-	struct bgp *bgp;
-	safi_t safi_check;
 
 	/* Nothing to do if we've already de-activated this peer */
 	if (!peer->afc[afi][safi])
@@ -3156,55 +3278,7 @@ int peer_deactivate(struct peer *peer, afi_t afi, safi_t safi)
 		SET_FLAG(ret, non_peergroup_deactivate_af(peer, afi, safi));
 	}
 
-	bgp = peer->bgp;
-
-	/* If this is the last peer to be deactivated for this
-	 * afi/labeled-unicast or afi/mpls-vpn, recalc bestpaths to trigger
-	 * label deallocation */
-	if (safi == SAFI_LABELED_UNICAST)
-		safi_check = SAFI_UNICAST;
-	else
-		safi_check = safi;
-	if ((safi == SAFI_LABELED_UNICAST || safi == SAFI_MPLS_VPN) &&
-	    bgp->allocate_mpls_labels[afi][safi_check] &&
-	    !bgp_afi_safi_peer_exists(bgp, afi, safi)) {
-
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug(
-				"peer(s) are no longer active for %s, deallocate MPLS labels",
-				safi2str(safi));
-		bgp->allocate_mpls_labels[afi][safi_check] = 0;
-		bgp_recalculate_afi_safi_bestpaths(bgp, afi, safi_check);
-	}
-
-	/*
-	 * Unregister from zebra link-state database when the last peer is
-	 * deactivated for BGP-LS. This stops receiving IGP topology updates
-	 * from ISIS/OSPF since no BGP-LS peers remain active.
-	 */
-	if (afi == AFI_BGP_LS && safi == SAFI_BGP_LS && bgp_ls_is_registered(bgp)) {
-		bool last_peer = true;
-
-		for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, tmp_peer)) {
-			if (tmp_peer != peer && tmp_peer->afc[AFI_BGP_LS][SAFI_BGP_LS]) {
-				last_peer = false;
-				break;
-			}
-		}
-
-		if (last_peer) {
-			bgp_ls_withdraw_ted(bgp);
-
-			if (!bgp_ls_unregister(bgp)) {
-				zlog_err("BGP-LS: Failed to unregister from link-state database for instance %s",
-					 bgp->name_pretty);
-			} else {
-				if (BGP_DEBUG(linkstate, LINKSTATE) || BGP_DEBUG(zebra, ZEBRA))
-					zlog_debug("BGP-LS: Unregistered from link-state database for instance %s (last peer with BGP-LS deactivated: %s)",
-						   bgp->name_pretty, peer->host);
-			}
-		}
-	}
+	bgp_afi_safi_release(peer->bgp, peer, afi, safi);
 
 	return ret;
 }
@@ -3379,6 +3453,18 @@ int peer_delete(struct peer *peer)
 		list_delete_node(bgp->peer, pn);
 		hash_release(bgp->connectionhash, peer->connection);
 		peer_unlock(peer); /* bgp peer list reference */
+
+		/*
+		 * A configured peer that goes is no longer active in its
+		 * families: the last one releases what the instance does for
+		 * them, as peer_deactivate() does. Not while the instance or
+		 * bgpd ends.
+		 */
+		if (!accept_peer && !bm->terminating &&
+		    !CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+			FOREACH_AFI_SAFI (afi, safi)
+				if (peer->afc[afi][safi])
+					bgp_afi_safi_release(bgp, peer, afi, safi);
 	}
 
 	/* Local and remote addresses. */
@@ -3458,7 +3544,6 @@ struct peer_group *peer_group_get(struct bgp *bgp, const char *name)
 {
 	struct peer_group *group;
 	afi_t afi;
-	safi_t safi;
 
 	group = peer_group_lookup(bgp, name);
 	if (group)
@@ -3472,10 +3557,6 @@ struct peer_group *peer_group_get(struct bgp *bgp, const char *name)
 	for (afi = AFI_IP; afi < AFI_MAX; afi++)
 		group->listen_range[afi] = list_new();
 	group->conf = peer_new(bgp, NULL, UNKNOWN);
-	FOREACH_AFI_SAFI (afi, safi) {
-		if (bgp->default_af[afi][safi])
-			group->conf->afc[afi][safi] = 1;
-	}
 	XFREE(MTYPE_BGP_PEER_HOST, group->conf->host);
 	group->conf->host = XSTRDUP(MTYPE_BGP_PEER_HOST, name);
 	group->conf->group = group;
@@ -3485,6 +3566,7 @@ struct peer_group *peer_group_get(struct bgp *bgp, const char *name)
 	group->conf->gtsm_hops = BGP_GTSM_HOPS_DISABLED;
 	group->conf->v_routeadv = BGP_DEFAULT_EBGP_ROUTEADV;
 	SET_FLAG(group->conf->sflags, PEER_STATUS_GROUP);
+	peer_defaults_apply(group->conf);
 	listnode_add_sort(bgp->group, group);
 
 	return group;
@@ -3544,10 +3626,7 @@ static void peer_group2peer_config_copy(struct peer_group *group,
 
 	if (!CHECK_FLAG(peer->flags_override, PEER_FLAG_TIMER_CONNECT)) {
 		PEER_ATTR_INHERIT(peer, group, connect);
-		if (CHECK_FLAG(conf->flags, PEER_FLAG_TIMER_CONNECT))
-			peer->v_connect = conf->connect;
-		else
-			peer->v_connect = peer->bgp->default_connect_retry;
+		peer->v_connect = peer_cfg_connect_retry(peer);
 	}
 
 	if (!CHECK_FLAG(peer->flags_override, PEER_FLAG_TIMER_DELAYOPEN)) {
@@ -3888,6 +3967,7 @@ int peer_group_bind(struct bgp *bgp, union sockunion *su, struct peer *peer,
 	int first_member = 0;
 	afi_t afi;
 	safi_t safi;
+	bool taken;
 	enum bgp_peer_sort ptype, gtype;
 	int old_ttl = 0;
 	bool old_multihop = false;
@@ -3962,6 +4042,7 @@ int peer_group_bind(struct bgp *bgp, union sockunion *su, struct peer *peer,
 
 		FOREACH_AFI_SAFI (afi, safi) {
 			if (group->conf->afc[afi][safi]) {
+				taken = !peer->afc[afi][safi];
 				peer->afc[afi][safi] = 1;
 
 				if (peer_af_find(peer, afi, safi)
@@ -3969,6 +4050,8 @@ int peer_group_bind(struct bgp *bgp, union sockunion *su, struct peer *peer,
 					peer_group2peer_config_copy_af(
 						group, peer, afi, safi);
 				}
+				if (taken)
+					bgp_afi_safi_take(bgp, peer, afi, safi);
 			} else if (peer->afc[afi][safi])
 				peer_deactivate(peer, afi, safi);
 		}
@@ -4027,6 +4110,7 @@ int peer_group_bind(struct bgp *bgp, union sockunion *su, struct peer *peer,
 
 		peer = peer_create(su, NULL, bgp, bgp->as, group->conf->as, group->conf->as_type,
 				   group, true, NULL, CONNECTION_OUTGOING);
+		peer_defaults_apply(peer);
 
 		peer = peer_lock(peer); /* group->peer list reference */
 		listnode_add(group->peer, peer);
@@ -4037,6 +4121,7 @@ int peer_group_bind(struct bgp *bgp, union sockunion *su, struct peer *peer,
 		 * for this peer */
 		FOREACH_AFI_SAFI (afi, safi) {
 			if (group->conf->afc[afi][safi]) {
+				taken = !peer->afc[afi][safi];
 				peer->afc[afi][safi] = 1;
 
 				if (!peer_af_find(peer, afi, safi))
@@ -4044,6 +4129,8 @@ int peer_group_bind(struct bgp *bgp, union sockunion *su, struct peer *peer,
 
 				peer_group2peer_config_copy_af(group, peer, afi,
 							       safi);
+				if (taken)
+					bgp_afi_safi_take(bgp, peer, afi, safi);
 			} else if (peer->afc[afi][safi])
 				peer_deactivate(peer, afi, safi);
 		}
@@ -5349,12 +5436,14 @@ struct peer *peer_create_bind_dynamic_neighbor(struct bgp *bgp,
 	struct peer *peer;
 	afi_t afi;
 	safi_t safi;
+	bool taken;
 
 	/* Create peer first; we've already checked group config is valid. */
 	peer = peer_create(su, NULL, bgp, bgp->as, group->conf->as, group->conf->as_type, group,
 			   true, NULL, CONNECTION_INCOMING);
 	if (!peer)
 		return NULL;
+	peer_defaults_apply(peer);
 
 	/* Link to group */
 	peer = peer_lock(peer);
@@ -5373,12 +5462,15 @@ struct peer *peer_create_bind_dynamic_neighbor(struct bgp *bgp,
 				peer_deactivate(peer, afi, safi);
 			continue;
 		}
+		taken = !peer->afc[afi][safi];
 		peer->afc[afi][safi] = 1;
 
 		if (!peer_af_find(peer, afi, safi))
 			peer_af_create(peer, afi, safi);
 
 		peer_group2peer_config_copy_af(group, peer, afi, safi);
+		if (taken)
+			bgp_afi_safi_take(bgp, peer, afi, safi);
 	}
 
 	/* Mark as dynamic, but also as a "config node" for other things to
@@ -5938,6 +6030,8 @@ static void peer_flag_modify_action(struct peer *peer, uint64_t flag)
 			} else
 				bgp_session_reset(peer);
 		} else {
+			/* the end of an administrative shutdown also ends an RTT trip */
+			UNSET_FLAG(peer->sflags, PEER_STATUS_RTT_SHUTDOWN);
 			peer->v_start = BGP_INIT_START_TIMER;
 			BGP_EVENT_ADD(peer->connection, BGP_Stop);
 		}
@@ -7432,10 +7526,7 @@ int peer_timers_connect_unset(struct peer *peer)
 	}
 
 	/* Set timer with fallback to default value. */
-	if (peer->connect)
-		peer->v_connect = peer->connect;
-	else
-		peer->v_connect = peer->bgp->default_connect_retry;
+	peer->v_connect = peer_cfg_connect_retry(peer);
 
 	/* Skip peer-group mechanics for regular peers. */
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
@@ -7458,7 +7549,7 @@ int peer_timers_connect_unset(struct peer *peer)
 		/* Remove flag and configuration on peer-group member. */
 		UNSET_FLAG(member->flags, PEER_FLAG_TIMER_CONNECT);
 		member->connect = 0;
-		member->v_connect = peer->bgp->default_connect_retry;
+		member->v_connect = peer_cfg_connect_retry(member);
 
 		if (!peer_established(member->connection)) {
 			if (peer_active(member->connection) == BGP_PEER_ACTIVE)
@@ -9597,14 +9688,67 @@ static void peer_clear_capabilities(struct peer *peer, afi_t afi, safi_t safi)
  * Pass along additional parameter which can be updated if next node
  * is freed; only required when walking the peer list on BGP instance.
  */
+void peer_rtt_shutdown_trip(struct peer *peer, const char *reason)
+{
+	uint8_t msgbuf[BGP_ADMIN_SHUTDOWN_MSG_LEN + 1];
+	size_t msglen = strlen(reason);
+
+	SET_FLAG(peer->sflags, PEER_STATUS_RTT_SHUTDOWN);
+	peer_set_last_reset(peer, PEER_DOWN_RTT_SHUTDOWN);
+
+	if (!BGP_IS_VALID_STATE_FOR_NOTIF(peer->connection->status)) {
+		bgp_session_reset(peer);
+		return;
+	}
+
+	if (msglen > BGP_ADMIN_SHUTDOWN_MSG_LEN)
+		msglen = BGP_ADMIN_SHUTDOWN_MSG_LEN;
+	msgbuf[0] = msglen;
+	memcpy(msgbuf + 1, reason, msglen);
+	bgp_notify_send_with_data(peer->connection, BGP_NOTIFY_CEASE,
+				  BGP_NOTIFY_CEASE_ADMIN_SHUTDOWN, msgbuf, msglen + 1);
+}
+
+bool peer_rtt_shutdown_release(struct peer *peer)
+{
+	struct peer *member;
+	struct listnode *node, *nnode;
+	bool released = false;
+
+	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
+		for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member))
+			if (!CHECK_FLAG(member->flags_override, PEER_FLAG_RTT_SHUTDOWN) &&
+			    peer_rtt_shutdown_release(member))
+				released = true;
+		return released;
+	}
+
+	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_RTT_SHUTDOWN))
+		return false;
+
+	UNSET_FLAG(peer->sflags, PEER_STATUS_RTT_SHUTDOWN);
+	if (bgp_debug_neighbor_events(peer))
+		zlog_debug("%pBP RTT shutdown released", peer);
+
+	if (!BGP_PEER_START_SUPPRESSED(peer)) {
+		peer->v_start = BGP_INIT_START_TIMER;
+		BGP_EVENT_ADD(peer->connection, BGP_Start);
+	}
+	return true;
+}
+
 int peer_clear(struct peer *peer, struct listnode **nnode)
 {
+	bool rtt_released;
+
 	if (bgp_debug_neighbor_events(peer))
 		zlog_debug("%s: peer %pBP", __func__, peer);
 
 	if (!CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN)
 	    || !CHECK_FLAG(peer->bgp->flags, BGP_FLAG_SHUTDOWN)) {
-		if (peer_maximum_prefix_clear_overflow(peer))
+		/* the RTT latch first: an overflow still held starts the session itself */
+		rtt_released = peer_rtt_shutdown_release(peer);
+		if (peer_maximum_prefix_clear_overflow(peer) || rtt_released)
 			return 0;
 
 		peer->v_start = BGP_INIT_START_TIMER;

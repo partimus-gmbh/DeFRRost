@@ -929,38 +929,21 @@ enum bgp_cfg_result bgp_instance_advertisement_delay_unset(struct bgp *bgp)
 	return BGP_CFG_OK;
 }
 
-/* The inbound policy of every peer of the instance, applied anew. */
-static void bgp_instance_peers_policy_change_in(struct bgp *bgp)
-{
-	struct listnode *node;
-	struct peer *peer;
-	afi_t afi;
-	safi_t safi;
-
-	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
-		FOREACH_AFI_SAFI (afi, safi)
-			peer_on_policy_change(peer, afi, safi, 0);
-	}
-}
-
+/*
+ * The instance's flag is the default a new peer takes (peer_defaults_apply()):
+ * no UPDATE reads it, the parser reads the peer's own flag (bgp_attr.c), so
+ * a change touches no peer and no session.
+ */
 enum bgp_cfg_result bgp_instance_enforce_first_as_set(struct bgp *bgp)
 {
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_ENFORCE_FIRST_AS))
-		return BGP_CFG_OK;
 	SET_FLAG(bgp->flags, BGP_FLAG_ENFORCE_FIRST_AS);
-
-	bgp_instance_peers_policy_change_in(bgp);
 
 	return BGP_CFG_OK;
 }
 
 enum bgp_cfg_result bgp_instance_enforce_first_as_unset(struct bgp *bgp)
 {
-	if (!CHECK_FLAG(bgp->flags, BGP_FLAG_ENFORCE_FIRST_AS))
-		return BGP_CFG_OK;
 	UNSET_FLAG(bgp->flags, BGP_FLAG_ENFORCE_FIRST_AS);
-
-	bgp_instance_peers_policy_change_in(bgp);
 
 	return BGP_CFG_OK;
 }

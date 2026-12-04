@@ -1,0 +1,125 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+A peer takes the defaults of its instance in one place
+(peer_defaults_apply(), bgpd/bgpd.c), and the peer bgpd makes for an
+incoming connection takes none: it takes its configured peer's values.
+
+- Under `bgp default shutdown` a neighbor that is enabled again and
+  passive is reached from outside.
+- A dynamic neighbor of a group takes the group's capability dynamic over
+  the instance's default.
+"""
+
+import os
+import sys
+
+import pytest
+from lib.mgmt_edit import config
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from peer_defaults_lib import (
+    R1,
+    R2,
+    R3,
+    established,
+    loads_ok,
+    neighbor,
+    start,
+    wait_for,
+)
+
+pytestmark = [pytest.mark.bgpd]
+
+
+@pytest.fixture(scope="module")
+def tgen(request):
+    "Setup/Teardown the environment and provide tgen argument to tests"
+    tgen = start(request)
+    yield tgen
+    tgen.stop_topology()
+
+
+def test_the_configuration_loads(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    loads_ok(tgen)
+
+
+def test_a_passive_neighbor_is_reached_under_default_shutdown(tgen):
+    """r1 shuts new neighbors down by default, enables r3 again and only
+    waits for it (passive). r3 connects: the session comes up and stays."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    r3 = tgen.gears["r3"]
+    config(
+        r1,
+        "configure terminal\nrouter bgp 65001\n"
+        " no bgp ebgp-requires-policy\n"
+        " bgp default shutdown\n"
+        " neighbor %s remote-as 65003\n"
+        " no neighbor %s shutdown\n"
+        " neighbor %s passive\n" % (R3, R3, R3),
+    )
+    config(
+        r3,
+        "configure terminal\nrouter bgp 65003\n"
+        " no bgp ebgp-requires-policy\n"
+        " neighbor %s remote-as 65001\n"
+        " neighbor %s timers connect 1\n" % (R1, R1),
+    )
+    wait_for(established(r1, R3), "r1 never reached r3's session")
+    wait_for(established(r3, R1), "r3 never reached r1's session")
+
+    first = neighbor(r3, R1)
+    drops = first["connectionsDropped"]
+    up = first["bgpTimerUpMsec"]
+
+    def stays_up():
+        now = neighbor(r3, R1)
+        if now.get("bgpState") != "Established":
+            return "r3's session went: %s" % now.get("bgpState")
+        if now["connectionsDropped"] != drops:
+            return "r3's session dropped in between"
+        if now["bgpTimerUpMsec"] < up + 5000:
+            return "r3's uptime %s, not yet 5 s past %s" % (now["bgpTimerUpMsec"], up)
+        return None
+
+    wait_for(stays_up, "r3's session did not stay up")
+
+
+def test_a_dynamic_neighbor_takes_its_groups_capability(tgen):
+    """r1 advertises the dynamic capability by default, its group DYN
+    does not. r2, a dynamic neighbor of DYN, sees no dynamic capability
+    in r1's OPEN."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    r2 = tgen.gears["r2"]
+    config(
+        r1,
+        "configure terminal\nrouter bgp 65001\n"
+        " no bgp default shutdown\n"
+        " bgp default dynamic-capability\n"
+        " neighbor DYN peer-group\n"
+        " neighbor DYN remote-as 65002\n"
+        " no neighbor DYN capability dynamic\n"
+        " bgp listen range %s/32 peer-group DYN\n" % R2,
+    )
+    config(
+        r2,
+        "configure terminal\nrouter bgp 65002\n"
+        " no bgp ebgp-requires-policy\n"
+        " neighbor %s remote-as 65001\n"
+        " neighbor %s timers connect 1\n" % (R1, R1),
+    )
+    wait_for(established(r2, R1), "r2 never reached r1's session")
+    caps = neighbor(r2, R1).get("neighborCapabilities", {})
+    assert "dynamic" not in caps, "r2 saw the dynamic capability: %s" % caps

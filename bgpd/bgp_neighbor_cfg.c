@@ -176,16 +176,26 @@ enum bgp_cfg_result bgp_neighbor_shutdown_rtt_set(struct peer *peer, int rtt, ui
 	if (bgp_neighbor_flag_set(peer, PEER_FLAG_RTT_SHUTDOWN, out) != BGP_CFG_OK)
 		return BGP_CFG_STORED_REFUSED;
 
+	/* a changed setting ends a trip of the old one */
+	peer_rtt_shutdown_release(peer);
+
 	return BGP_CFG_OK;
 }
 
 /* The body of upstream FRR's no_neighbor_shutdown_rtt (bgp_vty.c). */
 enum bgp_cfg_result bgp_neighbor_shutdown_rtt_unset(struct peer *peer, struct bgp_cfg_out *out)
 {
+	enum bgp_cfg_result ret;
+
 	peer->rtt_expected = 0;
 	peer->rtt_keepalive_conf = 1;
 
-	return bgp_neighbor_flag_unset(peer, PEER_FLAG_RTT_SHUTDOWN, out);
+	ret = bgp_neighbor_flag_unset(peer, PEER_FLAG_RTT_SHUTDOWN, out);
+	/* without the setting no trip of it holds */
+	if (ret == BGP_CFG_OK)
+		peer_rtt_shutdown_release(peer);
+
+	return ret;
 }
 
 /* The body of upstream FRR's neighbor_capability_fqdn (bgp_vty.c). */
@@ -1052,6 +1062,7 @@ enum bgp_cfg_result bgp_neighbor_interface_set(struct bgp *bgp, const char *conf
 			bgp_cfg_out_add(out, "%% BGP failed to create peer\n");
 			return BGP_CFG_REFUSED;
 		}
+		peer_defaults_apply(peer);
 
 		if (v6only)
 			peer_flag_set(peer, PEER_FLAG_IFPEER_V6ONLY);

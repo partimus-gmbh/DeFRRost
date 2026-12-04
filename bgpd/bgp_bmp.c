@@ -2514,10 +2514,7 @@ static void bmp_bgp_peer_vrf(struct bmp_bgp_peer *bbpeer, struct bgp *bgp)
 	struct stream *s;
 	size_t open_len;
 
-	if (CHECK_FLAG(peer->flags, PEER_FLAG_TIMER))
-		send_holdtime = peer->holdtime;
-	else
-		send_holdtime = peer->bgp->default_holdtime;
+	send_holdtime = peer_cfg_holdtime(peer);
 
 	/* local-as Change */
 	if (peer->change_local_as)

@@ -25,9 +25,10 @@
  *
  * The expected calls of a command that makes a neighbor are read from
  * bgpd.c and bgp_fsm.c, they were not observed before they were written:
- * peer_create() of a neighbor with an address in the default instance
- * becomes active by its IPv4 unicast and calls bgp_timer_set() for the
- * state Idle, which cancels four timers (event_cancel()). A new member
+ * peer_create() and peer_defaults_apply() of a neighbor with an address in
+ * the default instance: it becomes active by its IPv4 unicast
+ * (peer_activate()) and calls bgp_timer_set() for the state Idle, which
+ * cancels four timers (event_cancel()). A new member
  * made by peer_group_bind() gets bgp_timer_set() a second time. A neighbor
  * on an interface that the program does not have has no address and is
  * not active: no timer. A session reset inside bgpd.c (a changed AS, a
