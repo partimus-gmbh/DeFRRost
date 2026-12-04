@@ -136,6 +136,19 @@ ONOFF = [
     ("use-underlay-next-hop-weight", True, "use-underlays-nexthop-weight"),
     ("fast-convergence", True, "bgp fast-convergence"),
     ("accept-martian-next-hop", True, "bgp allow-martian-nexthop"),
+    # the default of these depends on the profile: the routers run "traditional"
+    ("ebgp-requires-policy", False, "no bgp ebgp-requires-policy"),
+    ("log-neighbor-state-changes", True, "bgp log-neighbor-changes"),
+    ("display/peer-hostname", True, "bgp default show-hostname"),
+    ("display/next-hop-hostname", True, "bgp default show-nexthop-hostname"),
+    ("network-requires-rib-route", False, "no bgp network import-check"),
+    ("suppress-duplicate-updates", False, "no bgp suppress-duplicates"),
+    (
+        "send-hard-reset-on-administrative-reset",
+        False,
+        "no bgp hard-administrative-reset",
+    ),
+    ("graceful-restart/notification", False, "no bgp graceful-restart notification"),
 ]
 
 
