@@ -52,12 +52,22 @@ module frr-bgp {
      all-instances says so.
 
      Inheritance of neighbor settings: a neighbor and a peer-group carry
-     the same settings at the same relative paths. A setting a neighbor
-     does not set comes from its peer-group, then from the instance's
-     neighbor-defaults at the same relative path, then from the default
-     of that leaf, which depends on the profile (frr-defaults) where
-     the description says so. Leaves under neighbor, interface-neighbor
-     and peer-group never have a YANG default: unset and set to the
+     the same settings at the same relative paths. The layers of a
+     neighbor are, nearest first: the neighbor, its peer-group, and the
+     instance's neighbor-defaults where that has the leaf at the same
+     relative path. A leaf inherits by itself: it takes the value of
+     the nearest layer that sets it, else the default of that leaf,
+     which depends on the profile (frr-defaults) where the description
+     says so. The leaves of a unit inherit together: all of them come
+     from the nearest layer that sets a key of the unit, and a leaf of
+     the unit that this layer does not set has its default, not the
+     value of a farther layer. The units are local-as (key as-number),
+     the source of transport (either source-address or
+     source-interface), and ebgp-multihop with ttl-security-hops (either
+     of the two). A leaf-list inherits as a whole: its items come from
+     the nearest layer that has at least one, the lists of the layers
+     are not merged. Leaves under neighbor, interface-neighbor and
+     peer-group never have a YANG default: unset and set to the
      inherited value are different, and deleting a leaf returns it to
      the inherited value. Where no neighbor-defaults leaf exists, the
      description states the value of an unset leaf.
@@ -228,10 +238,13 @@ module frr-bgp {
         type uint16;
         units "seconds";
         description
-          "Longest interval between KEEPALIVE messages. bgpd uses at
-           most a third of the hold time, the configured one and the one
-           agreed with the peer (RFC 4271 section 4.4): a larger value is
-           taken and held as that third. 0: none sent.";
+          "Longest interval between KEEPALIVE messages. keepalive and
+           holdtime inherit each by itself; bgpd then uses at most a
+           third of the hold time, the configured one and the one agreed
+           with the peer (RFC 4271 section 4.4): a larger value is taken
+           and held as that third. 0: a third of the agreed hold time. No
+           periodic KEEPALIVE while the agreed hold time is 0 (RFC 4271
+           section 4.4).";
       }
       leaf holdtime {
         type uint16 {
@@ -239,7 +252,10 @@ module frr-bgp {
         }
         units "seconds";
         description
-          "Hold time proposed in the OPEN message. 0: no hold timer.";
+          "Hold time proposed in the OPEN message. The agreed hold time
+           is the smaller of the two proposals (RFC 4271 section 4.2). 0:
+           the agreed hold time is 0, whatever the peer proposes, so the
+           session has no hold timer and sends no periodic KEEPALIVE.";
       }
       leaf connect-retry {
         type uint16 {
@@ -301,7 +317,8 @@ module frr-bgp {
     leaf remote-as {
       type remote-as;
       description
-        "AS the peer must be in.";
+        "AS the peer must be in. A neighbor has it from itself or from
+         its peer-group.";
     }
 
     container local-as {
@@ -347,7 +364,9 @@ module frr-bgp {
       }
       description
         "Text sent in the Cease NOTIFICATION when the session is shut
-         down (RFC 9003). Unset: none.";
+         down (RFC 9003). The length counts characters, the message
+         holds at most 255 bytes of UTF-8: a neighbor whose inherited
+         text is longer is refused. Unset: none.";
     }
 
     container shutdown-on-high-rtt {
