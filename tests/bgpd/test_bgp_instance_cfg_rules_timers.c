@@ -165,7 +165,9 @@ static void check_case(const char *says, enum which_check which, const uint16_t 
 {
 	static const char *const prefix[] = { "update delay check", "update delay removal check",
 					      "global update delay check" };
-	static char names[3][8] = { "", "RED", "BLUE" };
+	static const char names_due[3][8] = { "", "RED", "BLUE" };
+	/* not const: an instance points at its name, and a check could write there */
+	static char names[3][8];
 	static const enum bgp_instance_type types[3] = { BGP_INSTANCE_TYPE_DEFAULT,
 							 BGP_INSTANCE_TYPE_VRF,
 							 BGP_INSTANCE_TYPE_VIEW };
@@ -174,6 +176,7 @@ static void check_case(const char *says, enum which_check which, const uint16_t 
 	static struct bgp_master master, master_before;
 	static struct bgp instances[3], instances_before[3];
 	struct bgp_master *kept = bm;
+	struct bgp_master *process_after;
 	struct rules_list_shape list_before;
 	struct list *list;
 	enum bgp_cfg_result got = BGP_CFG_OK;
@@ -185,6 +188,7 @@ static void check_case(const char *says, enum which_check which, const uint16_t 
 	rules_begin(name);
 	memset(&master, 0, sizeof(master));
 	memset(instances, 0, sizeof(instances));
+	memcpy(names, names_due, sizeof(names));
 	master.bgp = list_new();
 	master.v_update_delay = process[0];
 	master.v_establish_wait = process[1];
@@ -212,14 +216,20 @@ static void check_case(const char *says, enum which_check which, const uint16_t 
 		got = bgp_global_update_delay_set_check(update_delay, establish_wait, &out);
 		break;
 	}
+	/* where the check left the pointer to the process, before it is put back */
+	process_after = bm;
 	bm = kept;
 
 	rules_due("the result", got, want);
 	texts_due(&out, texts, n_texts);
+	rules_due("the pointer to the process being another", process_after != &master, false);
 	rules_due("the process being changed",
 		  memcmp(&master, &master_before, sizeof(master)) != 0, false);
 	rules_due("an instance being changed",
 		  memcmp(instances, instances_before, sizeof(instances)) != 0, false);
+	/* the copies of the instances hold the pointers to the names, not their bytes */
+	rules_due("a name of an instance being changed",
+		  memcmp(names, names_due, sizeof(names)) != 0, false);
 	/*
 	 * The list the check walks: the same object, nodes, links and
 	 * members, read through the pointer from before the check, and
