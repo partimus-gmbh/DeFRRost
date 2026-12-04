@@ -411,4 +411,21 @@ extern enum bgp_cfg_result bgp_global_update_delay_unset(void);
 extern enum bgp_cfg_result bgp_global_ipv6_auto_ra_set(void);
 extern enum bgp_cfg_result bgp_global_ipv6_auto_ra_unset(void);
 
+/*
+ * The creation and the removal of an instance: `router bgp` and
+ * `no router bgp`. Neither is of one instance. The first finds an instance
+ * in the list of the process or makes one, the second can end other
+ * instances on its way.
+ */
+
+/*
+ * The attempt at a listening socket for an instance that has no listener.
+ * While no listener of the process is of bgp: BGP_FLAG_VRF_MAY_LISTEN of
+ * bgp is set, and then bgp_handle_socket() is called for bgp with the VRF
+ * that bgp_vrf_lookup_by_instance_type() gives, VRF_UNKNOWN and "create".
+ * What that call answers is not looked at. Also called by commands of a
+ * peer in the classic CLI.
+ */
+extern void bgp_need_listening(struct bgp *bgp);
+
 #endif /* _FRR_BGP_GLOBAL_CFG_H */

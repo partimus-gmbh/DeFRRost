@@ -1549,24 +1549,6 @@ static int peer_flag_unset_vty(struct vty *vty, const char *ip_str,
 	return peer_flag_modify_vty(vty, ip_str, flag, 0);
 }
 
-static void bgp_need_listening(struct bgp *bgp, struct vty *vty)
-{
-	struct listnode *node;
-	struct bgp_listener *listener = NULL;
-
-	for (ALL_LIST_ELEMENTS_RO(bm->listen_sockets, node, listener)) {
-		if (listener->bgp == bgp)
-			break;
-	}
-	if (listener == NULL) {
-		struct vrf *vrf;
-
-		SET_FLAG(bgp->flags, BGP_FLAG_VRF_MAY_LISTEN);
-		vrf = bgp_vrf_lookup_by_instance_type(bgp);
-		bgp_handle_socket(bgp, vrf, VRF_UNKNOWN, true);
-	}
-}
-
 #include "bgpd/bgp_vty_clippy.c"
 
 DEFUN_HIDDEN (bgp_local_mac,
@@ -1744,7 +1726,7 @@ DEFUN_NOSH (router_bgp,
 		}
 
 		if (inst_type == BGP_INSTANCE_TYPE_DEFAULT)
-			bgp_need_listening(bgp, vty);
+			bgp_need_listening(bgp);
 
 		if (inst_type == BGP_INSTANCE_TYPE_VRF || IS_BGP_INSTANCE_HIDDEN(bgp)) {
 			bgp_vpn_leak_export(bgp);
@@ -4528,7 +4510,7 @@ DEFUN (bgp_listen_range,
 	}
 
 	/* if need start listening */
-	bgp_need_listening(bgp, vty);
+	bgp_need_listening(bgp);
 
 	ret = peer_group_listen_range_add(group, &range);
 	if (!ret && !bgp_config_inprocess())
@@ -4691,7 +4673,7 @@ static int peer_remote_as_vty(struct vty *vty, const char *peer_str,
 				return CMD_WARNING_CONFIG_FAILED;
 			}
 			/* if need start listening */
-			bgp_need_listening(bgp, vty);
+			bgp_need_listening(bgp);
 			return CMD_SUCCESS;
 		}
 	} else {
@@ -4702,7 +4684,7 @@ static int peer_remote_as_vty(struct vty *vty, const char *peer_str,
 		}
 
 		/* if need start listening */
-		bgp_need_listening(bgp, vty);
+		bgp_need_listening(bgp);
 		ret = peer_remote_as(bgp, &su, NULL, &as, as_type, as_str);
 	}
 
@@ -4967,7 +4949,7 @@ static int peer_conf_interface_get(struct vty *vty, const char *conf_if,
 	}
 
 	/* if need start listening */
-	bgp_need_listening(bgp, vty);
+	bgp_need_listening(bgp);
 
 	return bgp_vty_return(vty, ret);
 }
@@ -5577,7 +5559,7 @@ DEFUN (neighbor_set_peer_group,
 	ret = peer_group_bind(bgp, &su, peer, group, &as);
 
 	if (ret == 0 && group->conf->as_type != AS_UNSPECIFIED)
-		bgp_need_listening(bgp, vty);
+		bgp_need_listening(bgp);
 
 	return bgp_vty_return(vty, ret);
 }

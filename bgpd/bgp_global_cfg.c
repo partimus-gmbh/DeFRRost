@@ -33,6 +33,7 @@
 #include "bgpd/bgp_global_cfg.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_lcommunity.h"
+#include "bgpd/bgp_network.h"
 #include "bgpd/bgp_nht.h"
 
 /*
@@ -782,4 +783,26 @@ enum bgp_cfg_result bgp_global_ipv6_auto_ra_unset(void)
 		SET_FLAG(bgp->flags, BGP_FLAG_IPV6_NO_AUTO_RA);
 
 	return BGP_CFG_OK;
+}
+
+/*
+ * The creation and the removal of an instance.
+ */
+
+void bgp_need_listening(struct bgp *bgp)
+{
+	struct listnode *node;
+	struct bgp_listener *listener = NULL;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->listen_sockets, node, listener)) {
+		if (listener->bgp == bgp)
+			break;
+	}
+	if (listener == NULL) {
+		struct vrf *vrf;
+
+		SET_FLAG(bgp->flags, BGP_FLAG_VRF_MAY_LISTEN);
+		vrf = bgp_vrf_lookup_by_instance_type(bgp);
+		bgp_handle_socket(bgp, vrf, VRF_UNKNOWN, true);
+	}
 }
