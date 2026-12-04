@@ -199,6 +199,38 @@ def test_an_on_off_setting_reaches_the_instance(tgen, path, value, line):
     assert line not in state_lines(r1), state_lines(r1)
 
 
+# The number settings of the instance: the leaf, a value that is not its
+# default, and the classic line bgpd shows for that value.
+NUMBERS = [
+    (
+        "conditional-advertisement-interval",
+        77,
+        "bgp conditional-advertisement timer 77",
+    ),
+    ("packets-per-write", 33, "write-quanta 33"),
+    ("packets-per-read", 7, "read-quanta 7"),
+    ("default-originate/evaluation-interval", 21, "bgp default-originate timer 21"),
+]
+
+
+@pytest.mark.parametrize("path,value,line", NUMBERS)
+def test_a_number_setting_reaches_the_instance(tgen, path, value, line):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    start = line.rsplit(" ", 1)[0]
+
+    def shown():
+        return [text for text in state_lines(r1) if text.startswith(start)]
+
+    assert shown() == [], "%s is shown before the commit" % start
+    edit_ok(r1, "merge", BGP, {MODULE: nested(path, value)})
+    assert shown() == [line], state_lines(r1)
+    # not written: the default, which bgpd does not show
+    edit_ok(r1, "delete", "%s/%s" % (BGP, path))
+    assert shown() == [], state_lines(r1)
+
+
 def test_the_classic_mode_is_as_before(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)

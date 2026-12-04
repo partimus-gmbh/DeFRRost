@@ -23,6 +23,8 @@
 #include "bgpd/bgp_cfg.h"
 #include "bgpd/bgp_global_cfg.h"
 #include "bgpd/bgp_instance_cfg.h"
+#include "bgpd/bgp_conditional_adv.h"
+#include "bgpd/bgp_io.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_vty.h"
 
@@ -285,6 +287,89 @@ static void bgp_model_onoffs_apply(struct bgp *bgp, const struct lyd_node *inst)
 	}
 }
 
+/*
+ * The number settings of an instance: the leaf, the value it has when it is
+ * not written, the reader of the instance's state and the setter. A row is
+ * applied when the tree and the instance disagree. A leaf that is no longer
+ * written goes through unset where the classic "no" form does more than set
+ * the default, else through set with the default.
+ */
+struct bgp_model_number {
+	const char *path;
+	uint32_t dflt;
+	uint32_t (*get)(const struct bgp *bgp);
+	enum bgp_cfg_result (*set)(struct bgp *bgp, uint32_t value);
+	enum bgp_cfg_result (*unset)(struct bgp *bgp);
+};
+
+static uint32_t get_condadv_period(const struct bgp *bgp)
+{
+	return bgp->condition_check_period;
+}
+
+static uint32_t get_write_quanta(const struct bgp *bgp)
+{
+	return atomic_load_explicit(&bgp->wpkt_quanta, memory_order_relaxed);
+}
+
+static uint32_t get_read_quanta(const struct bgp *bgp)
+{
+	return atomic_load_explicit(&bgp->rpkt_quanta, memory_order_relaxed);
+}
+
+static uint32_t get_default_originate_timer(const struct bgp *bgp)
+{
+	return bgp->rmap_def_originate_eval_timer;
+}
+
+static enum bgp_cfg_result set_default_originate_timer(struct bgp *bgp, uint32_t value)
+{
+	return bgp_instance_default_originate_timer_set(bgp, value);
+}
+
+/* clang-format off */
+static const struct bgp_model_number bgp_model_numbers[] = {
+	{ .path = "conditional-advertisement-interval",
+	  .dflt = DEFAULT_CONDITIONAL_ROUTES_POLL_TIME, .get = get_condadv_period,
+	  .set = bgp_instance_condadv_timer_set,
+	  .unset = bgp_instance_condadv_timer_unset },
+	{ .path = "packets-per-write",
+	  .dflt = BGP_WRITE_PACKET_MAX, .get = get_write_quanta,
+	  .set = bgp_instance_write_quanta_set },
+	{ .path = "packets-per-read",
+	  .dflt = BGP_READ_PACKET_MAX, .get = get_read_quanta,
+	  .set = bgp_instance_read_quanta_set },
+	/* the classic "no" form sets 0 and not the default: not used */
+	{ .path = "default-originate/evaluation-interval",
+	  .dflt = RMAP_DEFAULT_ORIGINATE_EVAL_TIMER, .get = get_default_originate_timer,
+	  .set = set_default_originate_timer },
+};
+/* clang-format on */
+
+static void bgp_model_numbers_apply(struct bgp *bgp, const struct lyd_node *inst)
+{
+	const struct bgp_model_number *row;
+	enum bgp_cfg_result ret;
+	uint32_t want;
+	bool written;
+	size_t i;
+
+	for (i = 0; i < array_size(bgp_model_numbers); i++) {
+		row = &bgp_model_numbers[i];
+		written = yang_dnode_exists(inst, row->path);
+		want = written ? strtoul(yang_dnode_get_string(inst, row->path), NULL, 10)
+			       : row->dflt;
+		if (want == row->get(bgp))
+			continue;
+		if (!written && row->unset)
+			ret = row->unset(bgp);
+		else
+			ret = row->set(bgp, want);
+		if (ret != BGP_CFG_OK)
+			zlog_err("BGP model: %s was not applied", row->path);
+	}
+}
+
 static void bgp_model_base_apply(const struct lyd_node *old, const struct lyd_node *new)
 {
 	bool was = old && yang_dnode_exists(old, "autonomous-system");
@@ -310,6 +395,8 @@ static void bgp_model_base_apply(const struct lyd_node *old, const struct lyd_no
 	}
 	if (is && bgp && ret == BGP_CFG_OK)
 		bgp_model_onoffs_apply(bgp, new);
+	if (is && bgp && ret == BGP_CFG_OK)
+		bgp_model_numbers_apply(bgp, new);
 	/*
 	 * The validation of the candidate refuses what the setters refuse. A
 	 * refusal here is a defect of that validation: say so loudly, the
