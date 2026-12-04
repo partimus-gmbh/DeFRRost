@@ -223,6 +223,7 @@ static struct as_list *as_list_insert(const char *name)
 	aslist = as_list_new();
 	aslist->name = XSTRDUP(MTYPE_AS_STR, name);
 	assert(aslist->name);
+	as_list_list_init(&aslist->exclude_rule);
 
 	/* Set access_list to string list. */
 	list = &as_list_master.str;
@@ -288,10 +289,21 @@ static const char *filter_type_str(enum as_filter_type type)
 	}
 }
 
+/*
+ * The route-map entries that exclude by an AS path list are members of the
+ * list from the moment it is made until it goes, whatever its entries do in
+ * between. A list that goes hands them to the orphans, where the next list
+ * of the name finds them.
+ */
 static void as_list_delete(struct as_list *aslist)
 {
 	struct as_list_list *list;
 	struct as_filter *filter, *next;
+	struct aspath_exclude *ase;
+
+	while ((ase = as_list_list_pop(&aslist->exclude_rule)))
+		as_exclude_set_orphan(ase);
+	as_list_list_fini(&aslist->exclude_rule);
 
 	for (filter = aslist->head; filter; filter = next) {
 		next = filter->next;
@@ -447,6 +459,7 @@ DEFUN(as_path, bgp_as_path_cmd,
 	if (!config_bgp_aspath_validate(regstr)) {
 		vty_out(vty, "Invalid character in as-path access-list %s\n",
 			regstr);
+		bgp_regex_free(regex);
 		XFREE(MTYPE_TMP, regstr);
 		return CMD_WARNING_CONFIG_FAILED;
 	}
@@ -469,20 +482,11 @@ DEFUN(as_path, bgp_as_path_cmd,
 	else
 		as_list_filter_add(aslist, asfilter);
 
-	/* init the exclude rule list*/
-	as_list_list_init(&aslist->exclude_rule);
-
-	/* get aspath orphan exclude that are using this acl */
-	ase = as_exclude_lookup_orphan(alname);
-	if (ase) {
+	/* the route-map entries that waited for a list of this name */
+	while ((ase = as_exclude_lookup_orphan(alname))) {
 		as_list_list_add_head(&aslist->exclude_rule, ase);
 		/* set reverse pointer */
 		ase->exclude_aspath_acl = aslist;
-		/* set list of aspath excludes using that acl */
-		while ((ase = as_exclude_lookup_orphan(alname))) {
-			as_list_list_add_head(&aslist->exclude_rule, ase);
-			ase->exclude_aspath_acl = aslist;
-		}
 	}
 
 	return CMD_SUCCESS;
@@ -505,7 +509,6 @@ DEFUN(no_as_path, no_bgp_as_path_cmd,
 	enum as_filter_type type;
 	struct as_filter *asfilter;
 	struct as_list *aslist;
-	struct aspath_exclude *ase;
 	char *regstr;
 	struct frregex *regex;
 
@@ -537,6 +540,7 @@ DEFUN(no_as_path, no_bgp_as_path_cmd,
 	if (!config_bgp_aspath_validate(regstr)) {
 		vty_out(vty, "Invalid character in as-path access-list %s\n",
 			regstr);
+		XFREE(MTYPE_TMP, regstr);
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
@@ -560,12 +564,6 @@ DEFUN(no_as_path, no_bgp_as_path_cmd,
 
 	XFREE(MTYPE_TMP, regstr);
 
-	/* put aspath exclude list into orphan */
-	if (as_list_list_count(&aslist->exclude_rule))
-		while ((ase = as_list_list_pop(&aslist->exclude_rule)))
-			as_exclude_set_orphan(ase);
-
-	as_list_list_fini(&aslist->exclude_rule);
 	as_list_filter_delete(aslist, asfilter);
 
 	return CMD_SUCCESS;
@@ -582,7 +580,6 @@ DEFUN (no_as_path_all,
 {
 	int idx_word = 4;
 	struct as_list *aslist;
-	struct aspath_exclude *ase;
 
 	aslist = as_list_lookup(argv[idx_word]->arg);
 	if (aslist == NULL) {
@@ -591,12 +588,6 @@ DEFUN (no_as_path_all,
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	/* put aspath exclude list into orphan */
-	if (as_list_list_count(&aslist->exclude_rule))
-		while ((ase = as_list_list_pop(&aslist->exclude_rule)))
-			as_exclude_set_orphan(ase);
-
-	as_list_list_fini(&aslist->exclude_rule);
 	as_list_delete(aslist);
 
 	/* Run hook function. */
