@@ -3,8 +3,9 @@
  * bgpd as a backend of mgmtd for the match lists of BGP (frr-bgp-policy).
  *
  * Every list is one northbound object. A list that changed is made anew
- * from the tree: bgpd's list of the name goes and its entries are set in
- * the order of the tree, in one call, so no route is looked at in between.
+ * from the tree in one step of bgpd's, whose route-maps and peers are told
+ * once the list is complete. A community list takes values built from the
+ * tree, not text, so a value keeps its kind and its sequence number.
  * What the setters refuse, and an entry they would leave out because it
  * repeats another one, is refused by the validation of the candidate,
  * before anything is applied. The aliases are few and are compared as a
@@ -71,24 +72,26 @@ static void as_path_list_finish(struct nb_cb_apply_finish_args *args)
 {
 	const char *name = yang_dnode_get_string(args->dnode, "name");
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
-	enum bgp_cfg_result ret = BGP_CFG_OK;
+	struct bgp_as_path_entry *entries = NULL;
 	const struct lyd_node *entry;
+	enum bgp_cfg_result ret;
+	size_t count = 0;
 	char text[256];
 
-	if (as_list_lookup(name))
-		ret = bgp_as_path_list_unset(name, &out);
 	if (!args->deleted) {
 		LY_LIST_FOR (lyd_child(args->dnode), entry) {
-			if (!is_named(entry, "entry") || ret != BGP_CFG_OK)
+			if (!is_named(entry, "entry"))
 				continue;
-			ret = bgp_as_path_list_entry_set(name,
-							 yang_dnode_get_uint32(entry, "sequence"),
-							 permits(entry) ? AS_FILTER_PERMIT
-									: AS_FILTER_DENY,
-							 yang_dnode_get_string(entry, "regex"),
-							 &out);
+			entries = XREALLOC(MTYPE_TMP, entries, (count + 1) * sizeof(*entries));
+			entries[count].seq = yang_dnode_get_uint32(entry, "sequence");
+			entries[count].type = permits(entry) ? AS_FILTER_PERMIT : AS_FILTER_DENY;
+			entries[count].regstr = yang_dnode_get_string(entry, "regex");
+			count++;
 		}
 	}
+	/* in one step: route-maps and peers see the list complete, never half made */
+	ret = bgp_as_path_list_replace(name, entries, count, &out);
+	XFREE(MTYPE_TMP, entries);
 	bgp_model_out_line(&out, text, sizeof(text));
 	if (ret != BGP_CFG_OK)
 		zlog_err("BGP model: as-path-list %s was not applied (%s)", name, text);
@@ -132,7 +135,9 @@ static int as_path_lists_validate(const struct lyd_node *policy, char *errmsg, s
 
 /*
  * The three kinds of community lists. They differ in the values of a
- * standard entry: how the model writes them, and how bgpd reads their text.
+ * standard entry: how the model writes them, and how bgpd's value of them
+ * is built. The value built is the one the validation compares and the one
+ * the list takes, so both see the same value.
  */
 
 struct clist_kind {
@@ -142,16 +147,11 @@ struct clist_kind {
 	int master;
 	int standard;
 	int expanded;
-	int (*set)(struct community_list_handler *ch, const char *name, const char *str,
-		   const char *seq, int direct, int style);
-	void (*unset)(struct community_list_handler *ch, const char *name, const char *str,
-		      const char *seq, int direct, int style);
-	/* the values of a standard entry as the text bgpd reads */
-	char *(*values)(const struct lyd_node *entry);
-	/* that text read, NULL where it does not read. same: two of them are equal */
-	void *(*parse)(const char *str);
+	/* the value of a standard entry, NULL where bgpd does not read it */
+	void *(*build)(const struct lyd_node *entry);
+	/* two values are equal */
 	bool (*same)(const void *one, const void *other);
-	void (*free)(void *parsed);
+	void (*free)(void *built);
 };
 
 static char *standard_community_values(const struct lyd_node *entry)
@@ -173,9 +173,13 @@ static char *standard_community_values(const struct lyd_node *entry)
 	return text;
 }
 
-static void *standard_community_read(const char *str)
+static void *standard_community_build(const struct lyd_node *entry)
 {
-	return community_str2com(str);
+	char *text = standard_community_values(entry);
+	struct community *com = community_str2com(text ? text : "");
+
+	XFREE(MTYPE_TMP, text);
+	return com;
 }
 
 static bool standard_community_same(const void *one, const void *other)
@@ -203,9 +207,13 @@ static char *large_community_values(const struct lyd_node *entry)
 	return text;
 }
 
-static void *large_community_read(const char *str)
+static void *large_community_build(const struct lyd_node *entry)
 {
-	return lcommunity_str2com(str);
+	char *text = large_community_values(entry);
+	struct lcommunity *lcom = lcommunity_str2com(text ? text : "");
+
+	XFREE(MTYPE_TMP, text);
+	return lcom;
 }
 
 static void large_community_read_free(void *parsed)
@@ -215,34 +223,53 @@ static void large_community_read_free(void *parsed)
 	lcommunity_free(&lcom);
 }
 
-/* The values of one subtype (set: route-target or route-origin) with its keyword. */
+/*
+ * The values of one subtype (set: route-target or route-origin) are added
+ * to ecom, each of the encoding of its list: a text would lose it, bgpd
+ * reads an AS below 65536 as the 2-byte-AS kind.
+ */
 static void ext_community_set_values(const struct lyd_node *entry, const char *set,
-				     const char *keyword, char **text)
+				     uint8_t sub_type, struct ecommunity *ecom)
 {
 	const struct lyd_node *values = yang_dnode_get(entry, set);
 	const struct lyd_node *value;
+	struct ecommunity_val eval;
+	struct in_addr ip;
 
 	if (!values)
 		return;
-	LY_LIST_FOR (lyd_child(values), value)
-		if (is_named(value, "as2") || is_named(value, "ipv4") || is_named(value, "as4"))
-			text_add(text, "%s %s:%s", keyword,
-				 yang_dnode_get_string(value, "global-admin"),
-				 yang_dnode_get_string(value, "local-admin"));
+	LY_LIST_FOR (lyd_child(values), value) {
+		memset(&eval, 0, sizeof(eval));
+		if (is_named(value, "as2")) {
+			encode_route_target_as(yang_dnode_get_uint16(value, "global-admin"),
+					       yang_dnode_get_uint32(value, "local-admin"), &eval,
+					       true);
+		} else if (is_named(value, "ipv4")) {
+			yang_dnode_get_ipv4(&ip, value, "global-admin");
+			encode_route_target_ip(&ip, yang_dnode_get_uint16(value, "local-admin"),
+					       &eval, true);
+		} else if (is_named(value, "as4")) {
+			encode_route_target_as4(yang_dnode_get_uint32(value, "global-admin"),
+						yang_dnode_get_uint16(value, "local-admin"), &eval,
+						true);
+		} else {
+			continue;
+		}
+		/* the encoders write the route target subtype */
+		eval.val[1] = sub_type;
+		ecommunity_add_val(ecom, &eval, false, false);
+	}
 }
 
-static char *ext_community_values(const struct lyd_node *entry)
+static void *ext_community_build(const struct lyd_node *entry)
 {
-	char *text = NULL;
+	struct ecommunity *ecom = ecommunity_new();
 
-	ext_community_set_values(entry, "route-target", "rt", &text);
-	ext_community_set_values(entry, "route-origin", "soo", &text);
-	return text;
-}
-
-static void *ext_community_read(const char *str)
-{
-	return ecommunity_str2com(str, 0, 1);
+	ext_community_set_values(entry, "route-target", ECOMMUNITY_ROUTE_TARGET, ecom);
+	ext_community_set_values(entry, "route-origin", ECOMMUNITY_SITE_ORIGIN, ecom);
+	if (!ecom->size)
+		ecommunity_free(&ecom);
+	return ecom;
 }
 
 static void ext_community_read_free(void *parsed)
@@ -257,70 +284,70 @@ static const struct clist_kind community_kind = {
 	.node = "community-list",
 	.master = COMMUNITY_LIST_MASTER,
 	.standard = COMMUNITY_LIST_STANDARD, .expanded = COMMUNITY_LIST_EXPANDED,
-	.set = community_list_set, .unset = community_list_unset,
-	.values = standard_community_values,
-	.parse = standard_community_read, .same = standard_community_same, .free = standard_community_free,
+	.build = standard_community_build,
+	.same = standard_community_same, .free = standard_community_free,
 };
 
 static const struct clist_kind large_community_kind = {
 	.node = "large-community-list",
 	.master = LARGE_COMMUNITY_LIST_MASTER,
 	.standard = LARGE_COMMUNITY_LIST_STANDARD, .expanded = LARGE_COMMUNITY_LIST_EXPANDED,
-	.set = lcommunity_list_set, .unset = lcommunity_list_unset,
-	.values = large_community_values,
-	.parse = large_community_read, .same = lcommunity_cmp,
-	.free = large_community_read_free,
+	.build = large_community_build,
+	.same = lcommunity_cmp, .free = large_community_read_free,
 };
 
 static const struct clist_kind ext_community_kind = {
 	.node = "extended-community-list",
 	.master = EXTCOMMUNITY_LIST_MASTER,
 	.standard = EXTCOMMUNITY_LIST_STANDARD, .expanded = EXTCOMMUNITY_LIST_EXPANDED,
-	.set = extcommunity_list_set, .unset = extcommunity_list_unset,
-	.values = ext_community_values,
-	.parse = ext_community_read, .same = ecommunity_cmp,
-	.free = ext_community_read_free,
+	.build = ext_community_build,
+	.same = ecommunity_cmp, .free = ext_community_read_free,
 };
 /* clang-format on */
-
-/* The text of an entry as bgpd reads it: the caller frees it (MTYPE_TMP). */
-static char *clist_entry_text(const struct clist_kind *kind, const struct lyd_node *list,
-			      const struct lyd_node *entry)
-{
-	if (bgp_model_value_is(list, "type", "expanded"))
-		return XSTRDUP(MTYPE_TMP, yang_dnode_get_string(entry, "regex"));
-	return kind->values(entry);
-}
 
 static void clist_finish(const struct clist_kind *kind, struct nb_cb_apply_finish_args *args)
 {
 	const char *name = yang_dnode_get_string(args->dnode, "name");
+	struct community_list_value *values = NULL;
 	const struct lyd_node *entry;
 	const char *error;
-	char *text;
-	int style, ret;
+	size_t count = 0, i;
+	bool expanded;
 
-	if (community_list_lookup(bgp_clist, name, 0, kind->master))
-		kind->unset(bgp_clist, name, NULL, NULL, 0, kind->standard);
-	if (args->deleted)
-		return;
-	style = bgp_model_value_is(args->dnode, "type", "expanded") ? kind->expanded
-								     : kind->standard;
-	LY_LIST_FOR (lyd_child(args->dnode), entry) {
+	expanded = !args->deleted && bgp_model_value_is(args->dnode, "type", "expanded");
+	if (!args->deleted) {
+		LY_LIST_FOR (lyd_child(args->dnode), entry) {
+			if (!is_named(entry, "entry"))
+				continue;
+			values = XREALLOC(MTYPE_TMP, values, (count + 1) * sizeof(*values));
+			memset(&values[count], 0, sizeof(*values));
+			/* a number: the text read by atol() saturates where long is 32 bits */
+			values[count].seq = yang_dnode_get_uint32(entry, "sequence");
+			values[count].direct = permits(entry) ? COMMUNITY_PERMIT : COMMUNITY_DENY;
+			if (expanded)
+				values[count].regex = yang_dnode_get_string(entry, "regex");
+			else
+				values[count].value = kind->build(entry);
+			count++;
+		}
+	}
+	community_list_replace(bgp_clist, kind->master, name,
+			       expanded ? kind->expanded : kind->standard, values, count);
+
+	/* the entries are in the order of the tree */
+	i = 0;
+	LY_LIST_FOR (args->deleted ? NULL : lyd_child(args->dnode), entry) {
 		if (!is_named(entry, "entry"))
 			continue;
-		text = clist_entry_text(kind, args->dnode, entry);
-		ret = kind->set(bgp_clist, name, text ? text : "",
-				yang_dnode_get_string(entry, "sequence"),
-				permits(entry) ? COMMUNITY_PERMIT : COMMUNITY_DENY, style);
-		XFREE(MTYPE_TMP, text);
-		if (ret < 0) {
-			error = community_list_error_text(ret);
+		if (values[i].ret < 0) {
+			error = community_list_error_text(values[i].ret);
 			zlog_err("BGP model: %s %s entry %s was not applied (%s)", kind->node,
 				 name, yang_dnode_get_string(entry, "sequence"),
 				 error ? error : "no text");
 		}
+		i++;
 	}
+	XFREE(MTYPE_TMP, values);
 }
 
 static void community_list_finish(struct nb_cb_apply_finish_args *args)
@@ -343,8 +370,8 @@ static int clists_validate(const struct clist_kind *kind, const struct lyd_node 
 			   char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *list, *entry, *other;
-	char *text, *other_text;
-	void *parsed, *other_parsed;
+	const char *regex_str = NULL;
+	void *built, *other_built;
 	struct frregex *regex;
 	bool expanded, same, reads;
 	const char *bad = NULL;
@@ -356,16 +383,17 @@ static int clists_validate(const struct clist_kind *kind, const struct lyd_node 
 		LY_LIST_FOR (lyd_child(list), entry) {
 			if (!is_named(entry, "entry"))
 				continue;
-			text = clist_entry_text(kind, list, entry);
-			parsed = NULL;
+			built = NULL;
 			if (expanded) {
-				regex = bgp_regcomp(text ? text : "");
+				regex_str = yang_dnode_get_string(entry, "regex");
+				regex = bgp_regcomp(regex_str);
 				reads = regex != NULL;
 				if (regex)
 					bgp_regex_free(regex);
 			} else {
-				parsed = kind->parse(text ? text : "");
-				reads = parsed != NULL;
+				/* the value the list takes in clist_finish() */
+				built = kind->build(entry);
+				reads = built != NULL;
 			}
 			if (!reads)
 				bad = "its value is not one bgpd reads";
@@ -373,22 +401,19 @@ static int clists_validate(const struct clist_kind *kind, const struct lyd_node 
 			for (other = lyd_child(list); !bad && other != entry; other = other->next) {
 				if (!is_named(other, "entry") || permits(other) != permits(entry))
 					continue;
-				other_text = clist_entry_text(kind, list, other);
 				if (expanded) {
-					same = !strcmp(other_text, text);
+					same = !strcmp(yang_dnode_get_string(other, "regex"), regex_str);
 				} else {
-					other_parsed = kind->parse(other_text ? other_text : "");
-					same = other_parsed && kind->same(other_parsed, parsed);
-					if (other_parsed)
-						kind->free(other_parsed);
+					other_built = kind->build(other);
+					same = other_built && kind->same(other_built, built);
+					if (other_built)
+						kind->free(other_built);
 				}
-				XFREE(MTYPE_TMP, other_text);
 				if (same)
 					bad = "it repeats an entry in front of it";
 			}
-			if (parsed)
-				kind->free(parsed);
-			XFREE(MTYPE_TMP, text);
+			if (built)
+				kind->free(built);
 			if (bad) {
 				snprintf(errmsg, errmsg_len, "%s %s entry %s: %s", kind->node,
 					 yang_dnode_get_string(list, "name"),

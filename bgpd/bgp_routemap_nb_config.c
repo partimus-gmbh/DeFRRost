@@ -2874,6 +2874,93 @@ int lib_route_map_entry_set_action_rmap_set_action_last_as_destroy(
 }
 
 /*
+ * A set clause of the AS path that names an AS path list ("as-path-access-list
+ * NAME", for exclude and replace) depends on that list as `match as-path`
+ * does: registered under RMAP_EVENT_ASLIST_ADDED, a change of the list makes
+ * bgpd evaluate the route-map anew. event: ASLIST_ADDED registers,
+ * ASLIST_DELETED takes the registration back. value: the text of the clause,
+ * a text that names no list registers nothing.
+ */
+static void bgp_set_aspath_list_dependency(struct route_map_index *rmi, const char *value,
+					   route_map_event_t event)
+{
+	static const char prefix[] = "as-path-access-list";
+	char *name;
+	size_t len;
+
+	if (!value || strncmp(value, prefix, strlen(prefix)))
+		return;
+	value += strlen(prefix);
+	while (*value == ' ')
+		value++;
+	/* replace has the AS after the name */
+	len = strcspn(value, " ");
+	if (!len)
+		return;
+	name = XMALLOC(MTYPE_TMP, len + 1);
+	memcpy(name, value, len);
+	name[len] = '\0';
+	route_map_upd8_dependency(event, name, rmi->map->name);
+	XFREE(MTYPE_TMP, name);
+}
+
+/* The text of the set clause set of rmi, NULL where it has none. */
+static const char *bgp_set_rule_str(struct route_map_index *rmi, const char *set)
+{
+	struct route_map_rule *rule;
+
+	for (rule = rmi->set_list.head; rule; rule = rule->next)
+		if (strmatch(rule->cmd->str, set))
+			return rule->rule_str;
+	return NULL;
+}
+
+/*
+ * The destroy hook of a set clause of the AS path: its dependency on a list
+ * goes with it. The hook runs where the leaf goes and where the set-action
+ * goes (lib_route_map_entry_set_destroy()).
+ */
+static int bgp_set_aspath_delete(struct route_map_index *rmi, const char *command,
+				 const char *arg, char *errmsg, size_t errmsg_len)
+{
+	bgp_set_aspath_list_dependency(rmi, bgp_set_rule_str(rmi, command),
+				       RMAP_EVENT_ASLIST_DELETED);
+	return generic_set_delete(rmi, command, arg, errmsg, errmsg_len);
+}
+
+/* A set clause of the AS path (set) is set, with its dependency on a list. */
+static int bgp_set_aspath_modify(struct nb_cb_modify_args *args, const char *set)
+{
+	struct routemap_hook_context *rhc;
+	const char *type;
+	char *old;
+	int rv;
+
+	rhc = nb_running_get_entry(args->dnode, NULL, true);
+	type = yang_dnode_get_string(args->dnode, NULL);
+
+	/* Set destroy information. */
+	rhc->rhc_shook = bgp_set_aspath_delete;
+	rhc->rhc_rule = set;
+	rhc->rhc_event = RMAP_EVENT_SET_DELETED;
+
+	/* the clause it replaces goes with its text */
+	old = bgp_set_rule_str(rhc->rhc_rmi, set)
+		      ? XSTRDUP(MTYPE_TMP, bgp_set_rule_str(rhc->rhc_rmi, set))
+		      : NULL;
+	rv = generic_set_add(rhc->rhc_rmi, set, type, args->errmsg, args->errmsg_len);
+	if (rv != CMD_SUCCESS) {
+		XFREE(MTYPE_TMP, old);
+		rhc->rhc_shook = NULL;
+		return NB_ERR_INCONSISTENCY;
+	}
+	bgp_set_aspath_list_dependency(rhc->rhc_rmi, old, RMAP_EVENT_ASLIST_DELETED);
+	bgp_set_aspath_list_dependency(rhc->rhc_rmi, type, RMAP_EVENT_ASLIST_ADDED);
+	XFREE(MTYPE_TMP, old);
+	return NB_OK;
+}
+
+/*
  * XPath:
  * /frr-route-map:lib/route-map/entry/set-action/rmap-set-action/frr-bgp-route-map:exclude-as-path
  */
@@ -2881,32 +2968,13 @@ int
 lib_route_map_entry_set_action_rmap_set_action_exclude_as_path_modify(
 	struct nb_cb_modify_args *args)
 {
-	struct routemap_hook_context *rhc;
-	const char *type;
-	int rv;
-
 	switch (args->event) {
 	case NB_EV_VALIDATE:
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 		break;
 	case NB_EV_APPLY:
-		/* Add configuration. */
-		rhc = nb_running_get_entry(args->dnode, NULL, true);
-		type = yang_dnode_get_string(args->dnode, NULL);
-
-		/* Set destroy information. */
-		rhc->rhc_shook = generic_set_delete;
-		rhc->rhc_rule = "as-path exclude";
-		rhc->rhc_event = RMAP_EVENT_SET_DELETED;
-
-		rv = generic_set_add(rhc->rhc_rmi, "as-path exclude",
-				     type,
-				     args->errmsg, args->errmsg_len);
-		if (rv != CMD_SUCCESS) {
-			rhc->rhc_shook = NULL;
-			return NB_ERR_INCONSISTENCY;
-		}
+		return bgp_set_aspath_modify(args, "as-path exclude");
 	}
 
 	return NB_OK;
@@ -2935,31 +3003,13 @@ lib_route_map_entry_set_action_rmap_set_action_exclude_as_path_destroy(
 int lib_route_map_entry_set_action_rmap_set_action_replace_as_path_modify(
 	struct nb_cb_modify_args *args)
 {
-	struct routemap_hook_context *rhc;
-	const char *type;
-	int rv;
-
 	switch (args->event) {
 	case NB_EV_VALIDATE:
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 		break;
 	case NB_EV_APPLY:
-		/* Add configuration. */
-		rhc = nb_running_get_entry(args->dnode, NULL, true);
-		type = yang_dnode_get_string(args->dnode, NULL);
-
-		/* Set destroy information. */
-		rhc->rhc_shook = generic_set_delete;
-		rhc->rhc_rule = "as-path replace";
-		rhc->rhc_event = RMAP_EVENT_SET_DELETED;
-
-		rv = generic_set_add(rhc->rhc_rmi, "as-path replace", type,
-				     args->errmsg, args->errmsg_len);
-		if (rv != CMD_SUCCESS) {
-			rhc->rhc_shook = NULL;
-			return NB_ERR_INCONSISTENCY;
-		}
+		return bgp_set_aspath_modify(args, "as-path replace");
 	}
 
 	return NB_OK;

@@ -930,6 +930,43 @@ static bool community_list_dup_check(struct community_list *list,
 	return false;
 }
 
+/* The route-maps that use the list name of master are told it was added to or removed. */
+static void community_list_notify(const char *name, int master, bool added)
+{
+	switch (master) {
+	case COMMUNITY_LIST_MASTER:
+		route_map_notify_dependencies(name, added ? RMAP_EVENT_CLIST_ADDED
+							  : RMAP_EVENT_CLIST_DELETED);
+		break;
+	case LARGE_COMMUNITY_LIST_MASTER:
+		route_map_notify_dependencies(name, added ? RMAP_EVENT_LLIST_ADDED
+							  : RMAP_EVENT_LLIST_DELETED);
+		break;
+	case EXTCOMMUNITY_LIST_MASTER:
+		route_map_notify_dependencies(name, added ? RMAP_EVENT_ECLIST_ADDED
+							  : RMAP_EVENT_ECLIST_DELETED);
+		break;
+	}
+}
+
+/*
+ * A new entry goes into list of master, unless it repeats an entry the list
+ * has: then it is freed. notify: the route-maps that use the list are told
+ * of an added entry.
+ */
+static void community_list_entry_put(struct community_list_handler *ch, int master,
+				     const char *name, struct community_list *list,
+				     struct community_entry *entry, bool notify)
+{
+	if (community_list_dup_check(list, entry)) {
+		community_entry_free(entry);
+		return;
+	}
+	community_list_entry_add(list, entry, ch, master);
+	if (notify)
+		community_list_notify(name, master, true);
+}
+
 const char *community_list_error_text(int ret)
 {
 	switch (ret) {
@@ -992,13 +1029,7 @@ int community_list_set(struct community_list_handler *ch, const char *name,
 		(regex ? XSTRDUP(MTYPE_COMMUNITY_LIST_CONFIG, str) : NULL);
 
 	/* Do not put duplicated community entry.  */
-	if (community_list_dup_check(list, entry))
-		community_entry_free(entry);
-	else {
-		community_list_entry_add(list, entry, ch,
-					 COMMUNITY_LIST_MASTER);
-		route_map_notify_dependencies(name, RMAP_EVENT_CLIST_ADDED);
-	}
+	community_list_entry_put(ch, COMMUNITY_LIST_MASTER, name, list, entry, true);
 
 	return 0;
 }
@@ -1281,13 +1312,7 @@ int lcommunity_list_set(struct community_list_handler *ch, const char *name,
 		(regex ? XSTRDUP(MTYPE_COMMUNITY_LIST_CONFIG, str) : NULL);
 
 	/* Do not put duplicated community entry.  */
-	if (community_list_dup_check(list, entry))
-		community_entry_free(entry);
-	else {
-		community_list_entry_add(list, entry, ch,
-					 LARGE_COMMUNITY_LIST_MASTER);
-		route_map_notify_dependencies(name, RMAP_EVENT_LLIST_ADDED);
-	}
+	community_list_entry_put(ch, LARGE_COMMUNITY_LIST_MASTER, name, list, entry, true);
 
 	return 0;
 }
@@ -1405,13 +1430,7 @@ int extcommunity_list_set(struct community_list_handler *ch, const char *name,
 	entry->seq = seqnum;
 
 	/* Do not put duplicated community entry.  */
-	if (community_list_dup_check(list, entry))
-		community_entry_free(entry);
-	else {
-		community_list_entry_add(list, entry, ch,
-					 EXTCOMMUNITY_LIST_MASTER);
-		route_map_notify_dependencies(name, RMAP_EVENT_ECLIST_ADDED);
-	}
+	community_list_entry_put(ch, EXTCOMMUNITY_LIST_MASTER, name, list, entry, true);
 
 	return 0;
 }
@@ -1457,6 +1476,135 @@ void extcommunity_list_unset(struct community_list_handler *ch,
 
 	community_list_entry_delete(cm, list, entry);
 	route_map_notify_dependencies(name, RMAP_EVENT_ECLIST_DELETED);
+}
+
+/* The standard style of the lists of master. */
+static int community_list_standard_style(int master)
+{
+	switch (master) {
+	case EXTCOMMUNITY_LIST_MASTER:
+		return EXTCOMMUNITY_LIST_STANDARD;
+	case LARGE_COMMUNITY_LIST_MASTER:
+		return LARGE_COMMUNITY_LIST_STANDARD;
+	}
+	return COMMUNITY_LIST_STANDARD;
+}
+
+/* A built value of a standard entry of a list of master goes. */
+static void community_list_value_free(int master, void *value)
+{
+	struct community *com = value;
+	struct ecommunity *ecom = value;
+	struct lcommunity *lcom = value;
+
+	if (!value)
+		return;
+	switch (master) {
+	case COMMUNITY_LIST_MASTER:
+		community_free(&com);
+		break;
+	case EXTCOMMUNITY_LIST_MASTER:
+		ecommunity_free(&ecom);
+		break;
+	case LARGE_COMMUNITY_LIST_MASTER:
+		lcommunity_free(&lcom);
+		break;
+	}
+}
+
+/*
+ * An entry of a built value (standard style, the list takes it over) or of
+ * the text of an expression (expanded style) goes into list name of master,
+ * without telling the route-maps. Refused as the text setters refuse.
+ */
+static int community_list_value_set(struct community_list_handler *ch, int master,
+				    const char *name, int64_t seq, int direct, int style,
+				    void *value, const char *regex_str)
+{
+	int standard = community_list_standard_style(master);
+	struct community_entry *entry;
+	struct community_list *list;
+	struct ecommunity *ecom;
+	struct frregex *regex = NULL;
+
+	list = community_list_get(ch, name, master);
+	if (!community_list_empty_p(list) && style != list->head->style) {
+		community_list_value_free(master, value);
+		return list->head->style == standard ? COMMUNITY_LIST_ERR_STANDARD_CONFLICT
+						     : COMMUNITY_LIST_ERR_EXPANDED_CONFLICT;
+	}
+	if (style != standard) {
+		community_list_value_free(master, value);
+		value = NULL;
+		regex = regex_str ? bgp_regcomp(regex_str) : NULL;
+		if (!regex)
+			return COMMUNITY_LIST_ERR_MALFORMED_VAL;
+	} else if (!value) {
+		return COMMUNITY_LIST_ERR_MALFORMED_VAL;
+	}
+
+	entry = community_entry_new();
+	entry->direct = direct;
+	entry->style = style;
+	entry->seq = seq;
+	entry->reg = regex;
+	if (regex)
+		entry->config = XSTRDUP(MTYPE_COMMUNITY_LIST_CONFIG, regex_str);
+	switch (master) {
+	case COMMUNITY_LIST_MASTER:
+		entry->u.com = value;
+		break;
+	case LARGE_COMMUNITY_LIST_MASTER:
+		entry->u.lcom = value;
+		break;
+	case EXTCOMMUNITY_LIST_MASTER:
+		ecom = value;
+		entry->u.ecom = ecom;
+		if (ecom) {
+			/* as extcommunity_list_set() makes them from the text */
+			ecom->str = ecommunity_ecom2str(ecom, ECOMMUNITY_FORMAT_DISPLAY, 0);
+			entry->config = ecommunity_ecom2str(ecom, ECOMMUNITY_FORMAT_COMMUNITY_LIST,
+							    0);
+		}
+		break;
+	}
+	community_list_entry_put(ch, master, name, list, entry, false);
+	return 0;
+}
+
+void community_list_replace(struct community_list_handler *ch, int master, const char *name,
+			    int style, struct community_list_value *values, size_t count)
+{
+	struct community_list_master *cm = community_list_master_lookup(ch, master);
+	struct community_entry *entry, *next;
+	struct community_list *list;
+	size_t i;
+
+	/* the entries go, the list stays: the route-maps are told at the end */
+	list = community_list_lookup(ch, name, 0, master);
+	if (list) {
+		for (entry = list->head; entry; entry = next) {
+			next = entry->next;
+			community_entry_free(entry);
+		}
+		list->head = list->tail = NULL;
+	}
+	for (i = 0; i < count; i++) {
+		values[i].ret = community_list_value_set(ch, master, name, values[i].seq,
+							 values[i].direct, style, values[i].value,
+							 values[i].regex);
+		values[i].value = NULL;
+	}
+
+	list = community_list_lookup(ch, name, 0, master);
+	if (!list)
+		return;
+	if (community_list_empty_p(list)) {
+		community_list_delete(cm, list);
+		community_list_notify(name, master, false);
+	} else {
+		community_list_notify(name, master, true);
+	}
 }
 
 /* Initialize community-list.  Return community-list handler.  */

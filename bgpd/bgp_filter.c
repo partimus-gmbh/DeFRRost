@@ -138,6 +138,10 @@ static void as_filter_entry_replace(struct as_list *list,
 	as_filter_free(replace);
 }
 
+/*
+ * The filter goes into the list. The caller runs the hook of an added list
+ * once the list is complete, so the consumers do not see a list half made.
+ */
 static void as_list_filter_add(struct as_list *aslist,
 			       struct as_filter *asfilter)
 {
@@ -150,7 +154,7 @@ static void as_list_filter_add(struct as_list *aslist,
 		replace = bgp_aslist_seq_check(aslist, asfilter->seq);
 		if (replace) {
 			as_filter_entry_replace(aslist, replace, asfilter);
-			goto hook;
+			return;
 		}
 
 		/* Check insert point. */
@@ -178,9 +182,11 @@ static void as_list_filter_add(struct as_list *aslist,
 		asfilter->prev = aslist->tail;
 		aslist->tail = asfilter;
 	}
+}
 
-hook:
-	/* Run hook function. */
+/* Run the hook of an added list. */
+static void as_list_added(struct as_list *aslist)
+{
 	if (as_list_master.add_hook)
 		(*as_list_master.add_hook)(aslist->name);
 }
@@ -325,6 +331,18 @@ static void as_list_delete(struct as_list *aslist)
 	as_list_free(aslist);
 }
 
+/* The route-map entries that waited for a list of this name become its members. */
+static void as_list_adopt_orphans(struct as_list *aslist)
+{
+	struct aspath_exclude *ase;
+
+	while ((ase = as_exclude_lookup_orphan(aslist->name))) {
+		as_list_list_add_head(&aslist->exclude_rule, ase);
+		/* set reverse pointer */
+		ase->exclude_aspath_acl = aslist;
+	}
+}
+
 static bool as_list_empty(struct as_list *aslist)
 {
 	return aslist->head == NULL && aslist->tail == NULL;
@@ -437,7 +455,6 @@ enum bgp_cfg_result bgp_as_path_list_entry_set(const char *name, int64_t seq,
 {
 	struct as_filter *asfilter;
 	struct as_list *aslist;
-	struct aspath_exclude *ase;
 	struct frregex *regex;
 
 	regex = bgp_regcomp(regstr);
@@ -456,6 +473,7 @@ enum bgp_cfg_result bgp_as_path_list_entry_set(const char *name, int64_t seq,
 
 	/* Install new filter to the access_list. */
 	aslist = as_list_get(name);
+	as_list_adopt_orphans(aslist);
 
 	if (seq == ASPATH_SEQ_NUMBER_AUTO)
 		seq = bgp_alist_new_seq_get(aslist);
@@ -465,15 +483,60 @@ enum bgp_cfg_result bgp_as_path_list_entry_set(const char *name, int64_t seq,
 	/* Duplicate insertion check. */
 	if (as_list_dup_check(aslist, asfilter))
 		as_filter_free(asfilter);
-	else
+	else {
 		as_list_filter_add(aslist, asfilter);
-
-	/* the route-map entries that waited for a list of this name */
-	while ((ase = as_exclude_lookup_orphan(name))) {
-		as_list_list_add_head(&aslist->exclude_rule, ase);
-		/* set reverse pointer */
-		ase->exclude_aspath_acl = aslist;
+		/* after the members came: the consumers see the list complete */
+		as_list_added(aslist);
 	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_as_path_list_replace(const char *name,
+					     const struct bgp_as_path_entry *entries, size_t count,
+					     struct bgp_cfg_out *out)
+{
+	struct as_filter *asfilter, *next;
+	struct as_list *aslist;
+	int64_t seq;
+	size_t i;
+
+	for (i = 0; i < count; i++)
+		if (bgp_as_path_regex_check(entries[i].regstr, out) != BGP_CFG_OK)
+			return BGP_CFG_REFUSED;
+
+	aslist = as_list_lookup(name);
+	if (!count) {
+		if (aslist)
+			return bgp_as_path_list_unset(name, out);
+		return BGP_CFG_OK;
+	}
+
+	if (aslist) {
+		/* the entries go, the list and its members stay */
+		for (asfilter = aslist->head; asfilter; asfilter = next) {
+			next = asfilter->next;
+			as_filter_free(asfilter);
+		}
+		aslist->head = aslist->tail = NULL;
+	} else {
+		aslist = as_list_get(name);
+		as_list_adopt_orphans(aslist);
+	}
+
+	for (i = 0; i < count; i++) {
+		asfilter = as_filter_make(bgp_regcomp(entries[i].regstr), entries[i].regstr,
+					  entries[i].type);
+		seq = entries[i].seq;
+		if (seq == ASPATH_SEQ_NUMBER_AUTO)
+			seq = bgp_alist_new_seq_get(aslist);
+		asfilter->seq = seq;
+		if (as_list_dup_check(aslist, asfilter))
+			as_filter_free(asfilter);
+		else
+			as_list_filter_add(aslist, asfilter);
+	}
+	as_list_added(aslist);
 
 	return BGP_CFG_OK;
 }
