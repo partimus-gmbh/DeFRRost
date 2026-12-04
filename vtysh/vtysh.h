@@ -150,6 +150,12 @@ int vtysh_mark_file(const char *filename);
  * replacement.
  */
 int vtysh_apply_config(const char *config_file_path, bool dry_run, bool fork, bool replace_section);
+/* The daemon this vtysh loads configuration into, NULL for all of them. Only
+ * a vtysh whose scope holds mgmtd delivers the YANG section of a file it
+ * loads. The others skip the section and leave the rejection file alone:
+ * the section belongs to mgmtd, and only mgmtd's load reports on it.
+ */
+void vtysh_config_scope(const char *daemon);
 int vtysh_write_config_integrated(void);
 
 void vtysh_config_parse_line(void *arg, const char *line);

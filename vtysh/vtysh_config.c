@@ -812,10 +812,15 @@ static int vtysh_yang_section_check(FILE *confp)
 }
 
 /*
- * Whether this vtysh delivers the YANG section of a file it loads: a child
- * of a forked load delivers it when it handles mgmtd, the others leave it.
+ * Whether this vtysh delivers the YANG section of a file it loads: the vtysh
+ * that talks to mgmtd for the load (vtysh_config_scope()).
  */
 static bool yang_section_owner = true;
+
+void vtysh_config_scope(const char *daemon)
+{
+	yang_section_owner = !daemon || !strcmp(daemon, "mgmtd");
+}
 
 /* Read up configuration file from file_name. replace_section: the YANG
  * section replaces the model-driven configuration even when its divider
@@ -1012,7 +1017,7 @@ int vtysh_apply_config(const char *config_file_path, bool dry_run, bool do_fork,
 				exit(0);
 			}
 		}
-		yang_section_owner = !strcmp(my_client, "mgmtd");
+		vtysh_config_scope(my_client);
 
 		fprintf(stdout, "[%d|%s] sending configuration\n", getpid(),
 			my_client);

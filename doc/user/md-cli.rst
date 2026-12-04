@@ -326,6 +326,12 @@ Each loader treats the section as it treats the text:
    ``yang-config json replace`` replaces instead: frr-reload hands the
    section to vtysh so, and ``--test-reset`` prints it so.
 
+``vtysh -d DAEMON`` with ``-b`` or ``-f``
+   With a ``DAEMON`` other than ``mgmtd`` the section is not handled: the text
+   goes to ``DAEMON``, the section is skipped without a message and
+   ``FILE.yang-rejected`` is left as it is. The service scripts load the file
+   so into a daemon they start alone. ``vtysh -d mgmtd`` loads the section.
+
 A load commits the whole model-driven part of the candidate. While a global
 MD-CLI session has changes in the candidate that are not committed, the
 section is refused before either datastore changes: commit or discard them
