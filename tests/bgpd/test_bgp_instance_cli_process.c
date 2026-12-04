@@ -27,8 +27,9 @@
  * (test_bgp_instance_cli_identity.c's) and the shutdown of an instance (test_bgp_instance_cli_restart_notes.c's). Their calls are
  * read from the frame's log, the message of a shutdown at its call.
  *
- * Each case gives one command twice, except the cases of the community
- * alias, which give a sequence of different commands. After each call it
+ * Each case of a command gives it twice, except the cases of the
+ * community alias, which give a sequence of commands (the case of the
+ * list of the process gives none). After each call it
  * compares the result code, what the command printed, the fields of
  * `struct snap`, the number of calls of EVERY stand-in a command of this
  * file can meet (none where none is due, and the total of the program),
@@ -713,21 +714,33 @@ static char *community_text(void)
 	return text;
 }
 
-/* How many lines of text are line (given without its line feed). NULL: all lines. */
+/*
+ * How many lines of text are line (given without its line feed). NULL: all
+ * lines. A line ends with a line feed: what stands behind the last one is
+ * no line and is counted by tail_of().
+ */
 static int lines_of(const char *text, const char *line)
 {
 	const char *at = text;
+	const char *end;
 	int n = 0;
 
-	while (*at) {
-		const char *end = strchr(at, '\n');
-		size_t len = end ? (size_t)(end - at) : strlen(at);
+	for (end = strchr(at, '\n'); end; end = strchr(at, '\n')) {
+		size_t len = end - at;
 
 		if (!line || (len == strlen(line) && !memcmp(at, line, len)))
 			n++;
-		at += len + (end ? 1 : 0);
+		at = end + 1;
 	}
 	return n;
+}
+
+/* The bytes of text behind its last line feed: a line that does not end. */
+static size_t tail_of(const char *text)
+{
+	const char *last = strrchr(text, '\n');
+
+	return strlen(last ? last + 1 : text);
 }
 
 /*
@@ -777,6 +790,8 @@ static void tables_due(const char *when, const struct tables *want)
 	}
 	probe_due(when, "the lines of the configuration that are no entry that is due",
 		  lines_of(text, NULL) - printed, 0);
+	probe_due(when, "the bytes of the configuration behind its last line feed", tail_of(text),
+		  0);
 	XFREE(MTYPE_TMP, text);
 	probe_due(when, "the number of entries of the alias table", hashcount(bgp_ca_alias_hash),
 		  want->aliases);
@@ -932,14 +947,18 @@ static const struct alias_step alias_other_removed[] = {
  * found, the entry of the alias is deleted and made anew, and the
  * community table gets a second entry that prints as the first: the
  * configuration has the line of the pair twice and no other line. The
- * case empties the tables by ending and starting them: no command finds
- * the second entry.
+ * same command given again builds the same key again, finds the second
+ * entry with it and warns. A command that starts from a clean field finds
+ * the first entry only, so the case empties the tables by ending and
+ * starting them.
  */
 static const struct tables printed_twice = { 2, { PAIR_1A }, 1, { PAIR_1A }, { 1 } };
 
 static const struct alias_step alias_longer[] = {
 	{ "bgp community alias 65000:1 A", CMD_SUCCESS, "", &one_a },
 	{ "bgp community alias 65000:222 A", CMD_SUCCESS, "", &printed_twice },
+	{ "bgp community alias 65000:222 A", CMD_WARNING, HAS_ALIAS("65000:1", "A"),
+	  &printed_twice },
 };
 
 static void alias_case(const char *name, const struct alias_step *steps, int n, bool set)
