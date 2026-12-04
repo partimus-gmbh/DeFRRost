@@ -363,6 +363,51 @@ def test_aliases(tgen):
     assert shown() == []
 
 
+def test_a_route_map_of_the_classic_cli_uses_a_list_of_the_model(tgen):
+    """Route-maps and prefix-lists are still made by the classic commands, also
+    for a bgpd in model mode. A route-map clause names a list of the model."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    edit_ok(
+        r1,
+        "merge",
+        POLICY,
+        {
+            MODULE: {
+                "as-path-list": [
+                    {"name": "APRM", "entry": [entry(5, "permit", regex="^65001_")]}
+                ]
+            }
+        },
+    )
+    status, out = vtysh_lines(
+        r1,
+        [
+            "configure terminal",
+            "ip prefix-list PL1 seq 5 permit 10.0.0.0/8 le 24",
+            "route-map RM1 permit 10",
+            "match as-path APRM",
+            "match ip address prefix-list PL1",
+            "set local-preference 200",
+        ],
+    )
+    assert status == 0 and "Unknown command" not in out, out
+    shown = r1.vtysh_cmd("show route-map RM1")
+    for text in ("as-path APRM", "ip address prefix-list PL1", "local-preference 200"):
+        assert text in shown, shown
+    assert "10.0.0.0/8 le 24" in r1.vtysh_cmd("show ip prefix-list PL1")
+    running = r1.vtysh_cmd("show running-config")
+    assert (
+        "route-map RM1 permit 10" in running and "match as-path APRM" in running
+    ), running
+    status, out = vtysh_lines(
+        r1, ["configure terminal", "no route-map RM1", "no ip prefix-list PL1"]
+    )
+    assert status == 0, out
+    edit_ok(r1, "delete", POLICY + "/as-path-list[name='APRM']")
+
+
 @retry(retry_timeout=30)
 def wait_lines(router, want):
     got = lines(router, "bgp ")
