@@ -2597,9 +2597,10 @@ module frr-bgp {
       description
         "After startup, best path selection and updates wait until the
          peers sent End-of-RIB or this time passed. Each leaf of an
-         instance that is unset is the one under all-instances by itself;
-         a resulting establish-wait longer than maximum-delay is
-         refused.";
+         instance that is unset is the one under all-instances by itself.
+         Where a maximum-delay is written, in the instance or under
+         all-instances, 0 included, a resulting establish-wait longer
+         than it is refused.";
       leaf maximum-delay {
         type uint16 {
           range "0..3600";
