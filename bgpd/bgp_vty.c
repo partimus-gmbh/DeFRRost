@@ -1460,32 +1460,50 @@ void bgp_clear_soft_in(struct bgp *bgp, afi_t afi, safi_t safi)
 }
 
 /*
- * The soft clear of every peer of bgp in every address family, for a
- * caller without a vty: what the classic commands did through
- * bgp_clear_vty() for every address family, with two differences. The
- * instance is given, not looked up by its name, so the two texts of a
- * failed lookup do not exist here. And what the clear says
- * about a peer goes to out, as the bytes the vty got. bgp_clear.h says
- * which calls are made and when a text is added.
+ * One direction of the soft clear that a classic command ends with, for a
+ * caller without a vty: bgp_clear_vty() for every address family, as the
+ * commands called it with the name of their instance. The lookup of the
+ * commands is kept (bgp_clear.h says why and what it finds), and what it
+ * and the clear say goes to out, as the bytes the vty got. The commands
+ * looked the instance up once per address family. Nothing between two of
+ * these lookups makes, removes, renames or marks an instance, so one
+ * lookup gives the same lines.
  */
-void bgp_clear_all_soft_in(struct bgp *bgp, struct bgp_cfg_out *out)
+static void bgp_clear_named_soft(const struct bgp *bgp, enum bgp_clear_type stype,
+				 struct bgp_cfg_out *out)
 {
+	struct bgp *named;
 	afi_t afi;
 	safi_t safi;
 
+	/* BGP structure lookup. */
+	if (bgp->name)
+		named = bgp_lookup_by_name(bgp->name);
+	else
+		named = bgp_get_default();
+
+	if (named == NULL) {
+		FOREACH_AFI_SAFI (afi, safi) {
+			if (bgp->name)
+				bgp_cfg_out_add(out, "Can't find BGP instance %s\n", bgp->name);
+			else
+				bgp_cfg_out_add(out, "No BGP process is configured\n");
+		}
+		return;
+	}
+
 	FOREACH_AFI_SAFI (afi, safi)
-		bgp_clear_with_output(NULL, out, bgp, afi, safi, clear_all, BGP_CLEAR_SOFT_IN,
-				      NULL);
+		bgp_clear_with_output(NULL, out, named, afi, safi, clear_all, stype, NULL);
 }
 
-void bgp_clear_all_soft_out(struct bgp *bgp, struct bgp_cfg_out *out)
+void bgp_clear_named_soft_in(const struct bgp *bgp, struct bgp_cfg_out *out)
 {
-	afi_t afi;
-	safi_t safi;
+	bgp_clear_named_soft(bgp, BGP_CLEAR_SOFT_IN, out);
+}
 
-	FOREACH_AFI_SAFI (afi, safi)
-		bgp_clear_with_output(NULL, out, bgp, afi, safi, clear_all, BGP_CLEAR_SOFT_OUT,
-				      NULL);
+void bgp_clear_named_soft_out(const struct bgp *bgp, struct bgp_cfg_out *out)
+{
+	bgp_clear_named_soft(bgp, BGP_CLEAR_SOFT_OUT, out);
 }
 
 static int peer_flag_modify_vty(struct vty *vty, const char *ip_str,

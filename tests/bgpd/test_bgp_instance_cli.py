@@ -105,3 +105,24 @@ TestBgpInstanceCli.okfail("the frame for further groups, one best path run")
 TestBgpInstanceCli.okfail(
     "the frame for further groups, a clear and the message to zebra"
 )
+
+# The commands that end with a soft clear, in an instance that carries the
+# mark of one that EVPN made itself.
+NAMED_CLEAR = [
+    "bgp cluster-id 10.0.0.1",
+    "no bgp cluster-id",
+    "no bgp client-to-client reflection",
+    "bgp client-to-client reflection",
+    "bgp default local-preference 200",
+    "no bgp default local-preference",
+    "bgp disable-ebgp-connected-route-check",
+    "no bgp disable-ebgp-connected-route-check",
+    "bgp route-reflector allow-outbound-policy",
+    "no bgp route-reflector allow-outbound-policy",
+]
+
+for start in ["no other instance of its name", "another instance of its name"]:
+    for command in NAMED_CLEAR:
+        TestBgpInstanceCli.okfail(
+            "the instance of the clear, %s, %s" % (command, start)
+        )

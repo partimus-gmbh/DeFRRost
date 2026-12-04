@@ -279,20 +279,11 @@ extern enum bgp_cfg_result bgp_instance_graceful_shutdown_unset_check(struct bgp
  * share it. It is no setter of the API and has no result. In this order:
  * bgp_static_redo_import_check(bgp), bgp_redistribute_redo(bgp), then the
  * soft clear outbound and then the soft clear inbound
- * (bgp_clear_all_soft_out() and bgp_clear_all_soft_in(), bgp_clear.h).
+ * (bgp_clear_named_soft_out() and bgp_clear_named_soft_in()).
  *
- * The two clears are NOT handed bgp. As the classic CLI, each is handed
- * the instance that a lookup by the NAME of bgp gives: bgp_lookup_by_name()
- * for an instance with a name, bgp_get_default() for one without. For an
- * instance that a `router bgp` command gave, that is bgp. The lookup by
- * name passes over an instance that EVPN made (BGP_VRF_AUTO). For such an
- * instance it gives another instance of that name when there is one, and
- * then THAT one is cleared here, and none otherwise.
- *
- * Where the lookup gives none, nothing is cleared, and out gets per
- * direction one line per address family (FOREACH_AFI_SAFI): "Can't find
- * BGP instance NAME", or "No BGP process is configured" for an instance
- * without a name. out also gets what the clears say about a peer.
+ * The two clears are of the instance that a lookup by the NAME of bgp
+ * gives, as in the classic CLI. bgp_clear.h says which instance that is,
+ * what is called and what out gets, also where the lookup gives none.
  */
 extern void bgp_instance_graceful_shutdown_apply(struct bgp *bgp, struct bgp_cfg_out *out);
 
@@ -314,9 +305,10 @@ extern enum bgp_cfg_result bgp_instance_graceful_shutdown_unset(struct bgp *bgp,
  */
 
 /*
- * These setters end with a call of bgp_clear_all_soft_in() or
- * bgp_clear_all_soft_out() (bgp_clear.h says what those call). out gets
- * what the clear says about a peer.
+ * These setters end with a call of bgp_clear_named_soft_in() or
+ * bgp_clear_named_soft_out(). The clear is of the instance that a lookup
+ * by the NAME of bgp gives, as in the classic CLI: bgp_clear.h says which
+ * instance that is, what is called and what out gets.
  */
 
 /* CLI: bgp cluster-id <A.B.C.D|(1-4294967295)> */
@@ -325,7 +317,7 @@ extern enum bgp_cfg_result bgp_instance_graceful_shutdown_unset(struct bgp *bgp,
  * cluster-id of all zero that is set is not the same as none. Else
  * bgp_cluster_id_set() stores it and calls, for each internal peer,
  * peer_set_last_reset() and peer_notify_config_change(). Then
- * bgp_clear_all_soft_out() is called.
+ * bgp_clear_named_soft_out() is called.
  */
 extern enum bgp_cfg_result bgp_instance_cluster_id_set(struct bgp *bgp, struct in_addr cluster,
 						       struct bgp_cfg_out *out);
@@ -338,19 +330,19 @@ extern enum bgp_cfg_result bgp_instance_cluster_id_set(struct bgp *bgp, struct i
 extern enum bgp_cfg_result bgp_instance_cluster_id_unset(struct bgp *bgp, struct bgp_cfg_out *out);
 
 /* CLI: bgp client-to-client reflection */
-/* bgp_clear_all_soft_out() is called only when reflection was off. */
+/* bgp_clear_named_soft_out() is called only when reflection was off. */
 extern enum bgp_cfg_result bgp_instance_client_to_client_reflection_set(struct bgp *bgp,
 									struct bgp_cfg_out *out);
 
 /* CLI: no bgp client-to-client reflection */
-/* bgp_clear_all_soft_out() is called only when reflection was on. */
+/* bgp_clear_named_soft_out() is called only when reflection was on. */
 extern enum bgp_cfg_result bgp_instance_client_to_client_reflection_unset(struct bgp *bgp,
 									  struct bgp_cfg_out *out);
 
 /* CLI: bgp default local-preference (0-4294967295) */
 /*
  * Nothing is called when local_pref is the value in place. Else it is
- * stored and bgp_clear_all_soft_in() is called.
+ * stored and bgp_clear_named_soft_in() is called.
  */
 extern enum bgp_cfg_result bgp_instance_default_local_preference_set(struct bgp *bgp,
 								     uint32_t local_pref,
@@ -362,12 +354,12 @@ extern enum bgp_cfg_result bgp_instance_default_local_preference_unset(struct bg
 								       struct bgp_cfg_out *out);
 
 /* CLI: bgp disable-ebgp-connected-route-check */
-/* bgp_clear_all_soft_in() is called only when the check was on. */
+/* bgp_clear_named_soft_in() is called only when the check was on. */
 extern enum bgp_cfg_result bgp_instance_disable_connected_route_check_set(struct bgp *bgp,
 									  struct bgp_cfg_out *out);
 
 /* CLI: no bgp disable-ebgp-connected-route-check */
-/* bgp_clear_all_soft_in() is called only when the check was off. */
+/* bgp_clear_named_soft_in() is called only when the check was off. */
 extern enum bgp_cfg_result
 bgp_instance_disable_connected_route_check_unset(struct bgp *bgp, struct bgp_cfg_out *out);
 
@@ -667,15 +659,9 @@ extern enum bgp_cfg_result bgp_instance_read_quanta_unset(struct bgp *bgp);
 /*
  * Nothing is called when the flag is set. Else it is set,
  * update_group_announce_rrclients() is called and then
- * bgp_clear_all_soft_out() (bgp_clear.h says what that calls). out gets
- * what the clear says about a peer.
- *
- * The classic command hands the instance to the clear by its name. So
- * this setter does what the command does only for an instance that the
- * lookup by name returns for its own name (bgp_clear.h): not for an
- * instance that carries the mark of one that EVPN made itself, and of two
- * instances of one name only for the first. `router bgp` takes that mark
- * away before its session gets the instance.
+ * bgp_clear_named_soft_out(): the clear is of the instance that a lookup
+ * by the NAME of bgp gives, as in the classic CLI (bgp_clear.h says which
+ * instance that is, what is called and what out gets).
  */
 extern enum bgp_cfg_result bgp_instance_rr_allow_outbound_policy_set(struct bgp *bgp,
 								     struct bgp_cfg_out *out);
@@ -683,7 +669,7 @@ extern enum bgp_cfg_result bgp_instance_rr_allow_outbound_policy_set(struct bgp 
 /* CLI: no bgp route-reflector allow-outbound-policy */
 /*
  * Nothing is called when the flag is clear. Else it is cleared, with the
- * same two calls and for the same instances only.
+ * same two calls.
  */
 extern enum bgp_cfg_result bgp_instance_rr_allow_outbound_policy_unset(struct bgp *bgp,
 								       struct bgp_cfg_out *out);

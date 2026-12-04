@@ -68,6 +68,13 @@ extern const char *probe_answer(void);
  */
 extern int probe_session(const char *enter, const char *const *lines, int n, int *results);
 extern int probe_node(void);
+/*
+ * A step of the case between the command that enters the node and the
+ * first line of the NEXT probe_command() or probe_session(): for a state
+ * that entering the node takes away again. It is called once, the command
+ * after that one has none.
+ */
+extern void probe_after_enter(void (*step)(void *arg), void *arg);
 /* The same without recording: for what a case needs before its command. */
 extern int probe_setup(const char *enter, const char *line);
 /* A command under test runs: a stand-in of a case file records only then. */

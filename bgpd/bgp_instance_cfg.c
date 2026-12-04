@@ -639,48 +639,12 @@ enum bgp_cfg_result bgp_instance_graceful_shutdown_unset_check(struct bgp_cfg_ou
 							 out);
 }
 
-/*
- * One direction of the soft clear for the instance that the name of bgp
- * gives. The classic clear looks the instance up once per address family
- * and says so each time it finds none. Nothing between two of its lookups
- * makes or removes an instance, so one lookup per direction gives the same
- * lines.
- */
-static void bgp_instance_soft_clear_by_name(const struct bgp *bgp, bool inbound,
-					    struct bgp_cfg_out *out)
-{
-	struct bgp *named;
-	afi_t afi;
-	safi_t safi;
-
-	/* BGP structure lookup. */
-	if (bgp->name)
-		named = bgp_lookup_by_name(bgp->name);
-	else
-		named = bgp_get_default();
-
-	if (named == NULL) {
-		FOREACH_AFI_SAFI (afi, safi) {
-			if (bgp->name)
-				bgp_cfg_out_add(out, "Can't find BGP instance %s\n", bgp->name);
-			else
-				bgp_cfg_out_add(out, "No BGP process is configured\n");
-		}
-		return;
-	}
-
-	if (inbound)
-		bgp_clear_all_soft_in(named, out);
-	else
-		bgp_clear_all_soft_out(named, out);
-}
-
 void bgp_instance_graceful_shutdown_apply(struct bgp *bgp, struct bgp_cfg_out *out)
 {
 	bgp_static_redo_import_check(bgp);
 	bgp_redistribute_redo(bgp);
-	bgp_instance_soft_clear_by_name(bgp, false, out);
-	bgp_instance_soft_clear_by_name(bgp, true, out);
+	bgp_clear_named_soft_out(bgp, out);
+	bgp_clear_named_soft_in(bgp, out);
 }
 
 enum bgp_cfg_result bgp_instance_graceful_shutdown_set(struct bgp *bgp, struct bgp_cfg_out *out)
@@ -717,7 +681,7 @@ enum bgp_cfg_result bgp_instance_cluster_id_set(struct bgp *bgp, struct in_addr 
 		return BGP_CFG_OK;
 
 	bgp_cluster_id_set(bgp, &cluster);
-	bgp_clear_all_soft_out(bgp, out);
+	bgp_clear_named_soft_out(bgp, out);
 
 	return BGP_CFG_OK;
 }
@@ -728,7 +692,7 @@ enum bgp_cfg_result bgp_instance_cluster_id_unset(struct bgp *bgp, struct bgp_cf
 		return BGP_CFG_OK;
 
 	bgp_cluster_id_unset(bgp);
-	bgp_clear_all_soft_out(bgp, out);
+	bgp_clear_named_soft_out(bgp, out);
 
 	return BGP_CFG_OK;
 }
@@ -740,7 +704,7 @@ enum bgp_cfg_result bgp_instance_client_to_client_reflection_set(struct bgp *bgp
 		return BGP_CFG_OK;
 
 	UNSET_FLAG(bgp->flags, BGP_FLAG_NO_CLIENT_TO_CLIENT);
-	bgp_clear_all_soft_out(bgp, out);
+	bgp_clear_named_soft_out(bgp, out);
 
 	return BGP_CFG_OK;
 }
@@ -752,7 +716,7 @@ enum bgp_cfg_result bgp_instance_client_to_client_reflection_unset(struct bgp *b
 		return BGP_CFG_OK;
 
 	SET_FLAG(bgp->flags, BGP_FLAG_NO_CLIENT_TO_CLIENT);
-	bgp_clear_all_soft_out(bgp, out);
+	bgp_clear_named_soft_out(bgp, out);
 
 	return BGP_CFG_OK;
 }
@@ -764,7 +728,7 @@ enum bgp_cfg_result bgp_instance_default_local_preference_set(struct bgp *bgp, u
 		return BGP_CFG_OK;
 
 	bgp_default_local_preference_set(bgp, local_pref);
-	bgp_clear_all_soft_in(bgp, out);
+	bgp_clear_named_soft_in(bgp, out);
 
 	return BGP_CFG_OK;
 }
@@ -776,7 +740,7 @@ enum bgp_cfg_result bgp_instance_default_local_preference_unset(struct bgp *bgp,
 		return BGP_CFG_OK;
 
 	bgp_default_local_preference_unset(bgp);
-	bgp_clear_all_soft_in(bgp, out);
+	bgp_clear_named_soft_in(bgp, out);
 
 	return BGP_CFG_OK;
 }
@@ -788,7 +752,7 @@ enum bgp_cfg_result bgp_instance_disable_connected_route_check_set(struct bgp *b
 		return BGP_CFG_OK;
 
 	SET_FLAG(bgp->flags, BGP_FLAG_DISABLE_NH_CONNECTED_CHK);
-	bgp_clear_all_soft_in(bgp, out);
+	bgp_clear_named_soft_in(bgp, out);
 
 	return BGP_CFG_OK;
 }
@@ -800,7 +764,7 @@ enum bgp_cfg_result bgp_instance_disable_connected_route_check_unset(struct bgp 
 		return BGP_CFG_OK;
 
 	UNSET_FLAG(bgp->flags, BGP_FLAG_DISABLE_NH_CONNECTED_CHK);
-	bgp_clear_all_soft_in(bgp, out);
+	bgp_clear_named_soft_in(bgp, out);
 
 	return BGP_CFG_OK;
 }
@@ -1400,19 +1364,13 @@ enum bgp_cfg_result bgp_instance_read_quanta_unset(struct bgp *bgp)
 	return bgp_instance_read_quanta_set(bgp, BGP_READ_PACKET_MAX);
 }
 
-/*
- * The two setters of the outbound policy of a route reflector clear the
- * instance they are given. The classic commands cleared the instance that
- * the lookup by name returns for the name of theirs: see the header for
- * which instances that is the same.
- */
 enum bgp_cfg_result bgp_instance_rr_allow_outbound_policy_set(struct bgp *bgp,
 							      struct bgp_cfg_out *out)
 {
 	if (!CHECK_FLAG(bgp->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY)) {
 		SET_FLAG(bgp->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY);
 		update_group_announce_rrclients(bgp);
-		bgp_clear_all_soft_out(bgp, out);
+		bgp_clear_named_soft_out(bgp, out);
 	}
 
 	return BGP_CFG_OK;
@@ -1424,7 +1382,7 @@ enum bgp_cfg_result bgp_instance_rr_allow_outbound_policy_unset(struct bgp *bgp,
 	if (CHECK_FLAG(bgp->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY)) {
 		UNSET_FLAG(bgp->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY);
 		update_group_announce_rrclients(bgp);
-		bgp_clear_all_soft_out(bgp, out);
+		bgp_clear_named_soft_out(bgp, out);
 	}
 
 	return BGP_CFG_OK;

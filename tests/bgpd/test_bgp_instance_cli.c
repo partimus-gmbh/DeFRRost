@@ -442,6 +442,9 @@ static struct vty *probe_vty;
 static char *answer;
 /* The node of that session when its last command had run. */
 static int node_after;
+/* The step of a case behind the entry of the next session, with its argument. */
+static void (*after_enter)(void *arg);
+static void *after_enter_arg;
 
 static int execute(struct vty *vty, const char *line)
 {
@@ -468,6 +471,10 @@ static int probe_lines(const char *enter, const char *const *lines, int n, int *
 		assert(execute(vty, enter) == CMD_SUCCESS);
 	/* what entering the node printed is not the command's */
 	buffer_reset(vty->obuf);
+	if (after_enter) {
+		after_enter(after_enter_arg);
+		after_enter = NULL;
+	}
 
 	recalc.calls = 0;
 	zebra.calls = 0;
@@ -506,6 +513,12 @@ int probe_session(const char *enter, const char *const *lines, int n, int *resul
 int probe_node(void)
 {
 	return node_after;
+}
+
+void probe_after_enter(void (*step)(void *arg), void *arg)
+{
+	after_enter = step;
+	after_enter_arg = arg;
 }
 
 /*
@@ -1378,6 +1391,153 @@ static void bgp_shutdown(void)
 	master = NULL;
 }
 
+/*
+ * The commands that end with a soft clear hand the clear the NAME of
+ * their instance, and the clear looks the instance up again. The lookup
+ * passes over an instance that carries the mark of one that EVPN made
+ * itself. `router bgp` takes the mark away when a session enters, so the
+ * case puts it back behind the entry.
+ *
+ * Two views of the case's own, each with one external peer that is
+ * activated in IPv4 unicast alone: the session is in the view MARKED.
+ * - alone: the lookup finds no instance of that name. The command stores
+ *   its value in MARKED, clears no peer, says so once per address family
+ *   (36 lines) and succeeds.
+ * - a twin: MARKED has the name of the view VISIBLE for the command. The
+ *   command stores its value in MARKED and clears the peer of VISIBLE.
+ */
+struct named_clear_command {
+	const char *line;
+	enum bgp_clear_type stype;
+	/* a call of a stand-in in front of the clear (the announcement) */
+	int calls_before;
+	uint64_t value_after;
+};
+
+/* What the commands of the case store, as one number each. */
+static uint64_t named_clear_value(const struct bgp *bgp, size_t pair)
+{
+	switch (pair) {
+	case 0:
+		return CHECK_FLAG(bgp->config, BGP_CONFIG_CLUSTER_ID) ? bgp->cluster_id.s_addr : 0;
+	case 1:
+		return !!CHECK_FLAG(bgp->flags, BGP_FLAG_NO_CLIENT_TO_CLIENT);
+	case 2:
+		return bgp->default_local_pref;
+	case 3:
+		return !!CHECK_FLAG(bgp->flags, BGP_FLAG_DISABLE_NH_CONNECTED_CHK);
+	default:
+		return !!CHECK_FLAG(bgp->flags, BGP_FLAG_RR_ALLOW_OUTBOUND_POLICY);
+	}
+}
+
+struct named_clear_step {
+	struct bgp *marked;
+	char *name;
+};
+
+static void named_clear_mark(void *arg)
+{
+	struct named_clear_step *step = arg;
+
+	SET_FLAG(step->marked->vrf_flags, BGP_VRF_AUTO);
+	if (step->name)
+		step->marked->name = step->name;
+}
+
+static void frame_named_clear_case(void)
+{
+	/* in pairs: the command that sets and the one that removes */
+	static const struct named_clear_command lines[] = {
+		{ "bgp cluster-id 10.0.0.1", BGP_CLEAR_SOFT_OUT, 0, 0x0100000a },
+		{ "no bgp cluster-id", BGP_CLEAR_SOFT_OUT, 0, 0 },
+		{ "no bgp client-to-client reflection", BGP_CLEAR_SOFT_OUT, 0, 1 },
+		{ "bgp client-to-client reflection", BGP_CLEAR_SOFT_OUT, 0, 0 },
+		{ "bgp default local-preference 200", BGP_CLEAR_SOFT_IN, 0, 200 },
+		{ "no bgp default local-preference", BGP_CLEAR_SOFT_IN, 0, 100 },
+		{ "bgp disable-ebgp-connected-route-check", BGP_CLEAR_SOFT_IN, 0, 1 },
+		{ "no bgp disable-ebgp-connected-route-check", BGP_CLEAR_SOFT_IN, 0, 0 },
+		{ "bgp route-reflector allow-outbound-policy", BGP_CLEAR_SOFT_OUT, 1, 1 },
+		{ "no bgp route-reflector allow-outbound-policy", BGP_CLEAR_SOFT_OUT, 1, 0 },
+	};
+	static const char *const starts[] = { "no other instance of its name",
+					      "another instance of its name" };
+	static const char enter[] = "router bgp 65022 view MARKED";
+	/* 36 address families, one line each */
+	static const char not_found[] = "Can't find BGP instance MARKED\n";
+	char none[36 * sizeof(not_found)];
+	struct bgp *marked, *visible;
+	struct peer *marked_peer, *visible_peer;
+	char *kept_name;
+	char name[128];
+	size_t i, twin;
+	int n;
+
+	assert(probe_setup(NULL, "router bgp 65020 view VISIBLE") == CMD_SUCCESS);
+	assert(probe_setup("router bgp 65020 view VISIBLE",
+			   "neighbor 192.0.2.20 remote-as 65021") == CMD_SUCCESS);
+	assert(probe_setup(NULL, enter) == CMD_SUCCESS);
+	assert(probe_setup(enter, "neighbor 192.0.2.22 remote-as 65023") == CMD_SUCCESS);
+	visible = bgp_lookup_by_name("VISIBLE");
+	marked = bgp_lookup_by_name("MARKED");
+	assert(visible && marked && visible != marked);
+	assert(listcount(visible->peer) == 1 && listcount(marked->peer) == 1);
+	visible_peer = listgetdata(listhead(visible->peer));
+	marked_peer = listgetdata(listhead(marked->peer));
+	kept_name = marked->name;
+	none[0] = '\0';
+	for (n = 0; n < 36; n++)
+		strlcat(none, not_found, sizeof(none));
+
+	for (twin = 0; twin < 2; twin++)
+		for (i = 0; i < array_size(lines); i++) {
+			struct named_clear_step step = { .marked = marked,
+							 .name = twin ? visible->name : NULL };
+			uint64_t visible_before = named_clear_value(visible, i / 2);
+			int clears = twin ? 1 : 0;
+			int c;
+
+			probe_clear_answers(0);
+			probe_after_enter(named_clear_mark, &step);
+			probe_call("after it");
+			probe_due("after it", "the result", probe_command(enter, lines[i].line),
+				  CMD_SUCCESS);
+			/* the instance as `router bgp` leaves it, for the next entry */
+			UNSET_FLAG(marked->vrf_flags, BGP_VRF_AUTO);
+			marked->name = kept_name;
+
+			probe_due("after it", "the value of the instance of the session",
+				  named_clear_value(marked, i / 2), lines[i].value_after);
+			probe_due("after it", "the value of the other instance",
+				  named_clear_value(visible, i / 2), visible_before);
+			probe_due("after it", "the number of clears", probe_clears(), clears);
+			probe_due("after it", "the number of calls of all stand-ins",
+				  probe_calls_total(), clears + lines[i].calls_before);
+			for (c = 0; c < probe_clears(); c++) {
+				const struct probe_clear *call = probe_clear(c);
+
+				probe_due("at a clear", "a peer of the instance of the session",
+					  call->peer == marked_peer, false);
+				probe_due("at a clear",
+					  "another peer than the one of the other instance",
+					  call->peer != visible_peer, false);
+				probe_due("at a clear", "the address family",
+					  call->afi == AFI_IP && call->safi == SAFI_UNICAST, true);
+				probe_due("at a clear", "the kind of clear", call->stype,
+					  lines[i].stype);
+			}
+			probe_due("after it", "what the command printed being another",
+				  strcmp(probe_answer(), twin ? "" : none) != 0, false);
+			snprintfrr(name, sizeof(name), "the instance of the clear, %s",
+				   lines[i].line);
+			probe_end_case(name, starts[twin]);
+		}
+
+	assert(probe_setup(NULL, "no router bgp 65020 view VISIBLE") == CMD_SUCCESS);
+	assert(probe_setup(NULL, "no router bgp 65022 view MARKED") == CMD_SUCCESS);
+	assert(!bgp_lookup_by_name("VISIBLE") && !bgp_lookup_by_name("MARKED"));
+}
+
 /* The instances and the peers the cases work on, made by their commands. */
 static void configure(void)
 {
@@ -1496,6 +1656,7 @@ int main(void)
 	/* the cases of further groups of commands, each in a file of its own */
 	frame_case(bgp);
 	frame_clear_case(bgp);
+	frame_named_clear_case();
 	instance_cli_cases_identity(bgp, red);
 	instance_cli_cases_restart_notes(bgp, red);
 	instance_cli_cases_soft_clear(bgp, red);
