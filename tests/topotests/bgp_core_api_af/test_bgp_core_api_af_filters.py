@@ -42,6 +42,12 @@ advertise-map the condition map's first, in both forms.
 A table sees no call out of a command: no adjustment of an update group,
 no timer of the conditional advertisement. The probe of the calls
 (tests/bgpd/test_bgp_af_cli_filters.c) counts those.
+
+The tables default_originate, weight, soo and allowas_in,
+built the same way in the nodes each command is installed in (named above
+the tables), with the rows each table names after them. The route-map of
+default-originate gets the note of a route-map that does not exist, as
+above; allowas-in looks its route-map up without a note.
 """
 
 import os
@@ -141,9 +147,10 @@ def short(where, names, command, removal):
     return steps
 
 
-def everywhere(families, red_families, command, removal):
+def everywhere(families, red_families, command, removal, hidden=True):
     """full() in IPv4 unicast, short() in every other node of families, in
-    BGP_NODE and in the nodes red_families of RED, as the docstring says."""
+    BGP_NODE (only when the command has its hidden alias there, hidden) and
+    in the nodes red_families of RED, as the docstring says."""
     steps = full(V4U, command, removal)
     for family in families:
         if family == "ipv4_unicast":
@@ -154,7 +161,8 @@ def everywhere(families, red_families, command, removal):
             steps += short(node(family), ["192.0.2.2"], command, removal)
         else:
             steps += short(node(family), ["192.0.2.2", "PG"], command, removal)
-    steps += short(DEF, ["192.0.2.2", "PG"], command, removal)
+    if hidden:
+        steps += short(DEF, ["192.0.2.2", "PG"], command, removal)
     for family in red_families:
         steps += short(node(family, RED), ["192.0.2.6"], command, removal)
     steps.append(on(node("ipv4_unicast", RED), "192.0.2.2", command))
@@ -257,7 +265,138 @@ ADVERTISE_MAP = (
     ]
 )
 
+# default-originate, weight, soo and allowas-in. Their commands refuse nothing but the unknown neighbor, besides
+# what is named at a table. The nodes of each, besides BGP_NODE:
+# default-originate in unicast, multicast and labeled-unicast; weight there
+# and in vpn (LISTS); soo there and in l2vpn evpn, with no alias in BGP_NODE;
+# allowas-in there and in unreachability. RED has l2vpn evpn too.
+ORIGINATE_NODES = [
+    "ipv4_unicast",
+    "ipv4_multicast",
+    "ipv4_labeled_unicast",
+    "ipv6_unicast",
+    "ipv6_multicast",
+    "ipv6_labeled_unicast",
+]
+SOO_NODES = LISTS + ["l2vpn_evpn"]
+ALLOWAS_IN_NODES = LISTS + ["l2vpn_evpn", "ipv4_unreachability", "ipv6_unreachability"]
+IN_RED_EVPN = IN_RED + ["l2vpn_evpn"]
+
+# Kept: the route-map of the name in place again changes nothing; without
+# a route-map the one in place is removed; the removal takes any route-map
+# name and removes the setting in place; a member's own setting stays when
+# its group's changes, and its removal gives it the group's again. The
+# first route-map of an instance writes its default-originate timer to 5,
+# which the configuration does not print (the call probe pins that): the
+# last two steps put it back to 0 in both instances.
+DEFAULT_ORIGINATE = (
+    everywhere(ORIGINATE_NODES, IN_RED, "default-originate", "default-originate")
+    + everywhere(
+        ORIGINATE_NODES,
+        IN_RED,
+        "default-originate route-map R1",
+        "default-originate route-map R1",
+    )
+    + [
+        on(V4U, "192.0.2.2", "default-originate route-map R1"),
+        on(V4U, "192.0.2.2", "default-originate route-map R1"),
+        on(V4U, "192.0.2.2", "default-originate route-map R2"),
+        on(V4U, "192.0.2.2", "default-originate"),
+        on(V4U, "192.0.2.2", "default-originate route-map R1"),
+        off(V4U, "192.0.2.2", "default-originate route-map OTHER"),
+        off(V4U, "192.0.2.2", "default-originate"),
+        on(V4U, "PG", "default-originate route-map R1"),
+        on(V4U, "192.0.2.3", "default-originate route-map R3"),
+        on(V4U, "PG", "default-originate"),
+        off(V4U, "192.0.2.3", "default-originate"),
+        off(V4U, "PG", "default-originate route-map R1"),
+        on(DEF, "192.0.2.4", "default-originate route-map R4"),
+        off(DEF, "192.0.2.4", "default-originate"),
+        (DEF, "no bgp default-originate timer 5"),
+        (RED, "no bgp default-originate timer 5"),
+    ]
+)
+
+# Kept: the same weight again changes nothing; the removal takes any number
+# and does nothing without a weight; a member's removal gives it its group's.
+# Refused: 65536 by the grammar (no match).
+WEIGHT = everywhere(LISTS, IN_RED, "weight 5", "weight 5") + [
+    on(V4U, "192.0.2.2", "weight 5"),
+    on(V4U, "192.0.2.2", "weight 0"),
+    on(V4U, "192.0.2.2", "weight 65535"),
+    off(V4U, "192.0.2.2", "weight 9"),
+    off(V4U, "192.0.2.2", "weight"),
+    on(V4U, "192.0.2.2", "weight 65536"),
+    on(V4U, "PG", "weight 7"),
+    on(V4U, "192.0.2.3", "weight 9"),
+    on(V4U, "PG", "weight 8"),
+    off(V4U, "192.0.2.3", "weight"),
+    off(V4U, "PG", "weight"),
+    off(V4U, "192.0.2.3", "weight"),
+    on(DEF, "192.0.2.4", "weight 3"),
+    off(DEF, "192.0.2.4", "weight 3"),
+]
+
+# Refused: a value that is no extended community of the Site-of-Origin
+# prints "% Malformed SoO extended community" with CMD_WARNING, after the
+# lookup of the neighbor (an unknown one gets its own text first): rows
+# "NOT-A-SOO" on 192.0.2.2 and 192.0.2.9, and 4200000000:70000 (four
+# octets of AS leave two for the number), as read in bgp_ecommunity.c and
+# to be seen in the recording. The command has no alias in BGP_NODE (the
+# last row, no match). Kept: the same value again changes nothing; the
+# removal takes any value or none and removes the one in place; a member's
+# removal gives it its group's.
+SOO = everywhere(SOO_NODES, IN_RED_EVPN, "soo 65000:1", "soo 65000:1", hidden=False) + [
+    on(V4U, "192.0.2.2", "soo 65000:1"),
+    on(V4U, "192.0.2.2", "soo 65000:1"),
+    on(V4U, "192.0.2.2", "soo 65000:2"),
+    on(V4U, "192.0.2.2", "soo 10.0.0.1:3"),
+    on(V4U, "192.0.2.2", "soo 4200000000:4"),
+    on(V4U, "192.0.2.2", "soo NOT-A-SOO"),
+    on(V4U, "192.0.2.2", "soo 4200000000:70000"),
+    on(V4U, "192.0.2.9", "soo NOT-A-SOO"),
+    off(V4U, "192.0.2.2", "soo 65000:9"),
+    off(V4U, "192.0.2.2", "soo"),
+    on(V4U, "PG", "soo 65000:5"),
+    on(V4U, "192.0.2.3", "soo 65000:6"),
+    on(V4U, "PG", "soo 65000:7"),
+    off(V4U, "192.0.2.3", "soo"),
+    off(V4U, "PG", "soo"),
+    on(DEF, "192.0.2.2", "soo 65000:1"),
+]
+
+# Kept: the removal takes any route-map, number or origin and removes the
+# setting in place, and does nothing without one; a member's removal gives
+# it its group's. Refused: 0 and 11 by the grammar (no match), the one
+# refusal of peer_allowas_in_set() is not reached.
+ALLOWAS_IN = everywhere(ALLOWAS_IN_NODES, IN_RED_EVPN, "allowas-in", "allowas-in") + [
+    on(V4U, "192.0.2.2", "allowas-in"),
+    on(V4U, "192.0.2.2", "allowas-in 3"),
+    on(V4U, "192.0.2.2", "allowas-in 5"),
+    on(V4U, "192.0.2.2", "allowas-in origin"),
+    on(V4U, "192.0.2.2", "allowas-in route-map AR1"),
+    on(V4U, "192.0.2.2", "allowas-in route-map AR1 7"),
+    on(V4U, "192.0.2.2", "allowas-in route-map AR2 origin"),
+    on(V4U, "192.0.2.2", "allowas-in 10"),
+    on(V4U, "192.0.2.2", "allowas-in 0"),
+    on(V4U, "192.0.2.2", "allowas-in 11"),
+    off(V4U, "192.0.2.2", "allowas-in route-map X 2"),
+    off(V4U, "192.0.2.2", "allowas-in"),
+    off(V4U, "192.0.2.2", "allowas-in route-map"),
+    on(V4U, "PG", "allowas-in 4"),
+    on(V4U, "192.0.2.3", "allowas-in origin"),
+    on(V4U, "PG", "allowas-in route-map AR1"),
+    off(V4U, "192.0.2.3", "allowas-in"),
+    off(V4U, "PG", "allowas-in"),
+    on(DEF, "192.0.2.4", "allowas-in 2"),
+    off(DEF, "192.0.2.4", "allowas-in"),
+]
+
 TABLES = {
+    "default_originate": DEFAULT_ORIGINATE,
+    "weight": WEIGHT,
+    "soo": SOO,
+    "allowas_in": ALLOWAS_IN,
     "distribute_list": directed(LISTS, IN_RED, "distribute-list", "D1"),
     "distribute_list_conflict": CONFLICT,
     "prefix_list": directed(WITH_FLOWSPEC, IN_RED, "prefix-list", "P1"),

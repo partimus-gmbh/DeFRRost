@@ -45,6 +45,19 @@ CASES += [
     "advertise-map removed on 192.0.2.2 without one",
     "advertise-map on PG",
     "advertise-map removed on PG",
+    "weight on a session",
+    "weight again on a session",
+    "weight removed on a session",
+    "weight removed without one on a session",
+    "allowas-in on a session",
+    "allowas-in removed on a session",
+    "soo on a session",
+    "soo again on a session",
+    "soo of another value on a session",
+    "soo removed on a session",
+    "soo on PG with its member on a session",
+    "soo malformed on a session",
+    "default-originate on PG keeps its members' route-map",
 ]
 for case in CASES:
     TestBgpAfCliFilters.okfail("filters, %s" % case)
