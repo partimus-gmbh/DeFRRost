@@ -8,6 +8,9 @@
 
 #include "vxlan.h"
 
+/* the inline readers below look into struct bgp_path_info */
+#include "bgpd/bgp_route.h"
+
 /* The global zapi session handle */
 extern struct zclient *bgp_zclient;
 
