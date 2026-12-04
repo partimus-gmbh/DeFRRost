@@ -161,11 +161,20 @@ const char *log_lev2sev(const char *level_name)
 	return syslog_severity[level];
 }
 
+/* A file that cannot be opened again keeps the target on the file it has. */
+static void log_file_rotate(struct zlog_cfg_file *zcf)
+{
+	if (!zlog_file_rotate(zcf))
+		flog_err_sys(EC_LIB_SYSTEM_CALL,
+			     "Can't open log file %s again, logging on to the open file: %m",
+			     zcf->filename);
+}
+
 void zlog_rotate(void)
 {
-	zlog_file_rotate(&zt_file);
-	zlog_file_rotate(&zt_filterfile.parent);
-	zlog_file_rotate(&zt_file_cmdline);
+	log_file_rotate(&zt_file);
+	log_file_rotate(&zt_filterfile.parent);
+	log_file_rotate(&zt_file_cmdline);
 	hook_call(zlog_rotate);
 }
 

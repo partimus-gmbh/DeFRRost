@@ -1,0 +1,117 @@
+# -*- coding: utf-8 eval: (blacken-mode 1) -*-
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+A daemon keeps its file log when the file cannot be opened again.
+
+The daemons open their log files (--log file:DAEMON.log) as root at the
+start and run as frr after. Here frr is locked out of r1's directory, which
+holds the log files, after the start: a change of the log format must keep
+the files the daemons have open, and a new file that cannot be opened must
+leave the old one working and say why.
+"""
+import contextlib
+import os
+import re
+
+import pytest
+from lib.topogen import Topogen
+from munet.testing.util import retry
+
+pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
+
+# mgmtd applies the logging configuration itself and sends it to the others
+DAEMONS = ["mgmtd", "zebra", "staticd"]
+# a timestamp of the file log with 6 digits after the second (lib/zlog.c)
+PRECISION_6 = re.compile(r"^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d\.\d{6} ")
+
+
+@pytest.fixture(scope="module")
+def tgen(request):
+    "Setup/Teardown the environment and provide tgen argument to tests"
+
+    topodef = {"s1": ("r1",)}
+
+    tgen = Topogen(topodef, request.module.__name__)
+    tgen.start_topology()
+    tgen.routers()["r1"].load_frr_config()
+
+    tgen.start_router()
+    yield tgen
+    tgen.stop_topology()
+
+
+@contextlib.contextmanager
+def frr_locked_out(rundir):
+    "rundir, which frr cannot enter meanwhile: its mode is 0, root passes."
+    mode = os.stat(rundir).st_mode & 0o7777
+    os.chmod(rundir, 0)
+    try:
+        yield
+    finally:
+        os.chmod(rundir, mode)
+
+
+def sizes(rundir, names):
+    return {name: os.path.getsize(rundir / name) for name in names}
+
+
+@retry(retry_timeout=30, retry_sleep=0.1, expected=False)
+def logged(path, offset, text):
+    "The line of the file at path written after offset that has text."
+    with open(path, "rb") as fh:
+        fh.seek(offset)
+        new = fh.read().decode("utf-8", "replace")
+    for line in new.splitlines():
+        if text in line:
+            return line
+    assert False, "%s is not in %s after byte %d" % (text, path, offset)
+
+
+def send_log(r1, rundir, names, text):
+    "Send text to the daemons' logs, return the line of each file of names."
+    before = sizes(rundir, names)
+    r1.cmd_raises("vtysh -c 'send log %s'" % text)
+    return {name: logged(rundir / name, before[name], text) for name in names}
+
+
+def test_format_change_keeps_file(tgen):
+    """A change of the timestamp precision keeps the open log files: the
+    daemons log on to them, with the new precision."""
+    r1 = tgen.net.hosts["r1"]
+    logs = ["%s.log" % daemon for daemon in DAEMONS]
+
+    with frr_locked_out(r1.rundir):
+        out = r1.cmd_raises(
+            "vtysh -c 'configure terminal' -c 'log timestamp precision 6'"
+        )
+        assert "Can't open log file" not in out, out
+
+        lines = send_log(r1, r1.rundir, logs, "KEEP-FILE-PRECISION-%d" % os.getpid())
+        for name, line in lines.items():
+            assert PRECISION_6.match(line), (name, line)
+
+
+def test_failed_new_file_keeps_old(tgen):
+    """A log file that cannot be opened leaves the configured one working,
+    the answer of the command says why, and so does a line in the log that
+    still works."""
+    r1 = tgen.net.hosts["r1"]
+    logs = ["%s.log" % daemon for daemon in DAEMONS]
+    common = r1.rundir / "frr.log"
+    other = r1.rundir / "other.log"
+
+    r1.cmd_raises("vtysh -c 'configure terminal' -c 'log file %s'" % common)
+    send_log(r1, r1.rundir, ["frr.log"], "KEEP-FILE-OPENED-%d" % os.getpid())
+
+    with frr_locked_out(r1.rundir):
+        before = sizes(r1.rundir, logs)
+        out = r1.cmd_raises("vtysh -c 'configure terminal' -c 'log file %s'" % other)
+        assert "Can't open log file %s" % other in out, out
+        for name in logs:
+            logged(r1.rundir / name, before[name], "Can't open log file %s" % other)
+
+        send_log(r1, r1.rundir, ["frr.log"] + logs, "KEEP-FILE-OLD-%d" % os.getpid())
+    assert not other.exists()
