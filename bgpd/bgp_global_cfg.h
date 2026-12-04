@@ -542,10 +542,12 @@ extern enum bgp_cfg_result bgp_global_sole_instance_set(struct bgp *bgp);
  *      kind was asked for. The setter goes on with it.
  *    - BGP_SUCCESS without an instance: there is none of that name.
  *      bgp_get_vty() is called for the arguments and makes it.
- *    No path of the two functions answers BGP_ERR_AS_MISMATCH or leaves
- *    the setter without an instance today. Both have a text and
- *    BGP_CFG_REFUSED all the same, as in the classic command. Where the
- *    functions of today can answer a refusal they have written nothing.
+ *    No path of the two functions answers BGP_ERR_AS_MISMATCH today, and
+ *    none answers success and gives no instance behind bgp_get_vty().
+ *    Both have a text and BGP_CFG_REFUSED all the same, as in the classic
+ *    command. Where the functions of today can answer a refusal they have
+ *    written nothing of BGP's configuration (the lookup writes its two
+ *    output arguments, which are variables of the setter).
  * 3. Where the default kind was asked for: bgp_need_listening().
  * 4. Where the kind of a VRF was asked for, or the instance is hidden:
  *    bgp_vpn_leak_export() for it, and then its flags of a hidden instance
@@ -555,8 +557,9 @@ extern enum bgp_cfg_result bgp_global_sole_instance_set(struct bgp *bgp);
  *    when one is asked for and none is configured.
  * 6. The mark of an instance that EVPN made is cleared.
  * Steps 3 to 6 run for an instance that was there as for one that was
- * made. A notation that is asked for an instance that is there and has no
- * mark is not looked at.
+ * made. A notation that is asked for an instance that is there, is not
+ * hidden and has no mark is not looked at (bgp_create() takes it for a
+ * hidden instance that it makes anew in place).
  */
 extern enum bgp_cfg_result bgp_global_instance_set(as_t as, const char *as_pretty, const char *name,
 						   enum bgp_instance_type inst_type,
@@ -571,11 +574,14 @@ extern enum bgp_cfg_result bgp_global_instance_set(as_t as, const char *as_prett
  * in the order of its list, ONE walk that reads each instance when it gets
  * to it:
  * - an instance that is no VRF is passed over,
- * - an instance of a VRF with the mark of one that EVPN made is ended with
- *   bgp_delete() at once, whatever it holds, and the walk goes on,
+ * - an instance of a VRF that carries the mark of one that EVPN made when
+ *   the walk gets to it is ended with bgp_delete() at once, whatever it
+ *   holds, and the walk goes on,
  * - any other instance of a VRF is asked the rule of the dependent VRF.
- *   Where the rule refuses, the walk STOPS: out has the text of the rule,
- *   the instances behind that one are not visited, and bgp is not ended.
+ *   Where the rule accepts, that instance stays and the walk goes on.
+ *   Where it refuses, the walk STOPS: the text of the rule has gone to
+ *   out, the instances behind that one are not visited, and bgp is not
+ *   ended.
  * What an earlier bgp_delete() of the walk changed is what a later
  * instance is asked with (the EVPN instance of the process can be another
  * one by then).
@@ -585,9 +591,11 @@ extern enum bgp_cfg_result bgp_global_instance_set(as_t as, const char *as_prett
  * print, as an instance that EVPN made. So the refusal of the walk is:
  * - BGP_CFG_REFUSED where the walk ended no instance before it stopped,
  * - BGP_CFG_STORED_REFUSED where it did. In place then: every instance
- *   that EVPN made and that stood in the list in front of the one that
- *   refused is ended, and bgp, the instance that refused and every
- *   instance behind it are in the list as before. A second call finds
+ *   of a VRF with that mark that stood in the list in front of the one
+ *   that refused has been handed to bgp_delete(), and bgp, the instance
+ *   that refused and every instance behind it are in the list as before.
+ *   That is about the list of instances: what else a bgp_delete() of the
+ *   walk changed in the process is bgp_delete()'s. A second call finds
  *   those instances gone and answers BGP_CFG_REFUSED while the same
  *   instance still refuses.
  * BGP_CFG_OK: bgp_delete() was called for bgp. Whether that takes a
