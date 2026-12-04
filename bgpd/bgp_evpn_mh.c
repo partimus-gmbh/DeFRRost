@@ -4965,6 +4965,10 @@ static void bgp_evpn_nh_flush_cb(struct hash_bucket *bucket, void *ctxt)
 
 void bgp_evpn_nh_finish(struct bgp *bgp_vrf)
 {
+	/* bgp_evpn_vrf_delete() and bgp_evpn_cleanup() both end the table */
+	if (!bgp_vrf->evpn_nh_table)
+		return;
+
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
 		zlog_debug("evpn vrf %s nh finish", bgp_vrf->name_pretty);
 	hash_iterate(
