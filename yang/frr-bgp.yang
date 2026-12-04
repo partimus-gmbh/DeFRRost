@@ -3531,7 +3531,7 @@ module frr-bgp {
             default "360";
           }
           refine "select-defer-time" {
-            default "360";
+            default "120";
           }
           refine "rib-stale-time" {
             default "500";
