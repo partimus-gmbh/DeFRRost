@@ -13,6 +13,7 @@
 #define _QUAGGA_BGP_UPDGRP_H
 
 #include "bgp_advertise.h"
+#include "bgp_route.h"
 
 /*
  * The following three heuristic constants determine how long advertisement to
