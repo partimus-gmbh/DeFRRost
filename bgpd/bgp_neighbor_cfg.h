@@ -157,13 +157,18 @@ extern enum bgp_cfg_result bgp_neighbor_shutdown_set(struct peer *peer, const ch
  * (not given: the count in place stays), as the number of keepalives.
  * Then the flag. A refusal of the flag step: BGP_CFG_STORED_REFUSED with
  * its text, the new values in place and the flag as it was (kept: behind
- * the write, as in the classic CLI).
+ * the write, as in the classic CLI). Accepted, a trip of the RTT latch is
+ * released (peer_rtt_shutdown_release(), of a group for its members).
  */
 extern enum bgp_cfg_result bgp_neighbor_shutdown_rtt_set(struct peer *peer, int rtt, uint8_t count,
 							 struct bgp_cfg_out *out);
 
 /* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> shutdown rtt [(1-65535) [count (1-255)]] */
-/* The round-trip time becomes 0 and the count 1, whatever was given. Then the flag. */
+/*
+ * The round-trip time becomes 0 and the count 1, whatever was given. Then
+ * the flag. Accepted, a trip of the RTT latch is released
+ * (peer_rtt_shutdown_release()).
+ */
 extern enum bgp_cfg_result bgp_neighbor_shutdown_rtt_unset(struct peer *peer,
 							   struct bgp_cfg_out *out);
 
@@ -763,7 +768,8 @@ extern enum bgp_cfg_result bgp_neighbor_interface_set_check(struct bgp *bgp, con
  * The neighbor on the interface conf_if. When it is there and as_str is
  * given (NULL: not given), peer_remote_as() with as and as_type (kept: an
  * AS that the classic helper could not parse is given as AS_UNSPECIFIED).
- * When it is not there, peer_create() with as and as_type, the flag
+ * When it is not there, peer_create() with as and as_type and the
+ * instance's defaults (peer_defaults_apply()), the flag
  * PEER_FLAG_IFPEER_V6ONLY when v6only, and bgp_zebra_initiate_radv() when
  * the interface exists. Then, when the flag differs from v6only, the flag
  * is set or removed, the reset cause written, and

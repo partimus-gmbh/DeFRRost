@@ -1,0 +1,121 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+A family is activated through peer_activate() also when a new neighbor
+takes it from `bgp default ipv4-labeled-unicast`, and the last labeled
+unicast neighbor that is deleted releases the labels as one deactivated
+does (bgp_afi_safi_release(), bgpd/bgpd.c).
+
+r1 has no IPv4 unicast default and the labeled unicast default. Its first
+neighbor, r2, takes labeled unicast from that default: r1 allocates
+labels, r2 receives r1's route with a label (implicit null, 3, for a
+route of r1's own: bgp_lu_need_null_label()). Then the
+neighbor is deleted: r1 allocates no label for a route it makes
+afterwards.
+"""
+
+import json
+import os
+import sys
+
+import pytest
+from lib.mgmt_edit import config
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from peer_defaults_lib import R1, R2, established, loads_ok, start, wait_for
+
+pytestmark = [pytest.mark.bgpd]
+
+ROUTE = "10.0.1.0/24"
+LATER = "10.0.9.0/24"
+# MPLS_LABEL_IMPLICIT_NULL, lib/mpls.h
+IMPLICIT_NULL = 3
+
+
+@pytest.fixture(scope="module")
+def tgen(request):
+    "Setup/Teardown the environment and provide tgen argument to tests"
+    tgen = start(request)
+    yield tgen
+    tgen.stop_topology()
+
+
+def route(router, family, prefix):
+    "router's answer about prefix in family (show bgp <family> X json)."
+    return json.loads(router.vtysh_cmd("show bgp %s %s json" % (family, prefix)))
+
+
+def test_the_configuration_loads(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    loads_ok(tgen)
+
+
+def test_the_first_neighbor_gets_labels(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    config(
+        r2,
+        "configure terminal\nrouter bgp 65002\n"
+        " no bgp ebgp-requires-policy\n"
+        " no bgp network import-check\n"
+        " no bgp default ipv4-unicast\n"
+        " neighbor %s remote-as 65001\n"
+        " neighbor %s timers connect 1\n"
+        " address-family ipv4 labeled-unicast\n"
+        "  neighbor %s activate\n" % (R1, R1, R1),
+    )
+    config(
+        r1,
+        "configure terminal\nrouter bgp 65001\n"
+        " no bgp ebgp-requires-policy\n"
+        " no bgp network import-check\n"
+        " no bgp default ipv4-unicast\n"
+        " bgp default ipv4-labeled-unicast\n"
+        " address-family ipv4 unicast\n"
+        "  network %s\n"
+        " exit-address-family\n"
+        " neighbor %s remote-as 65002\n"
+        " neighbor %s timers connect 1\n" % (ROUTE, R2, R2),
+    )
+    wait_for(established(r2, R1), "r2 never reached r1")
+
+    def labeled():
+        paths = route(r2, "ipv4 labeled-unicast", ROUTE).get("paths", [])
+        labels = [path.get("remoteLabels") for path in paths]
+        if [IMPLICIT_NULL] in labels:
+            return None
+        return "r2's labels of %s: %s" % (ROUTE, labels)
+
+    wait_for(labeled, "r2 never got r1's route with a label")
+
+
+def test_the_last_neighbor_releases_them(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    config(
+        r1,
+        "configure terminal\nrouter bgp 65001\n"
+        " no neighbor %s\n"
+        " address-family ipv4 unicast\n"
+        "  network %s\n" % (R2, LATER),
+    )
+
+    def selected():
+        # the label is decided where the best path is (bgp_process_main_one())
+        for path in route(r1, "ipv4 unicast", LATER).get("paths", []):
+            if path.get("bestpath", {}).get("overall"):
+                return None
+        return "r1 has no best path for %s" % LATER
+
+    wait_for(selected, "r1 never selected %s" % LATER)
+    got = route(r1, "ipv4 unicast", LATER)
+    assert "localLabel" not in got, "r1 allocated a label: %s" % got

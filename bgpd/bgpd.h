@@ -11,6 +11,7 @@
 
 #include "hook.h"
 #include "frr_pthread.h"
+#include "frratomic.h"
 #include "lib/json.h"
 #include "vrf.h"
 #include "vty.h"
@@ -2087,6 +2088,13 @@ struct peer {
 #define PEER_STATUS_BFD_STRICT_HOLD_TIME_EXPIRED (1U << 6) /* BFD strict hold time expired */
 #define PEER_STATUS_COND_ADV_PENDING		 (1U << 7) /* conditional advertisement pending */
 #define PEER_STATUS_BFD_STRICT_HOLD		 (1U << 8) /* BFD strict mode holds the connection */
+/*
+ * The RTT trip (neighbor X shutdown rtt): a latch of the session, no
+ * configuration. Set where the trip sends its Cease (peer_rtt_shutdown_trip()),
+ * it suppresses the start (BGP_PEER_START_SUPPRESSED) until an act on the
+ * peer releases it (peer_rtt_shutdown_release()).
+ */
+#define PEER_STATUS_RTT_SHUTDOWN (1U << 9)
 
 	/* Peer status af flags (reset in bgp_stop) */
 	uint16_t af_sflags[AFI_MAX][SAFI_MAX];
@@ -2104,7 +2112,6 @@ struct peer {
 /* LLGR aware peer */
 #define PEER_STATUS_LLGR_WAIT (1U << 11)
 #define PEER_STATUS_REFRESH_PENDING (1U << 12) /* refresh request from peer */
-#define PEER_STATUS_RTT_SHUTDOWN (1U << 13) /* In shutdown state due to RTT */
 #define PEER_STATUS_GR_WAIT_EOR	    (1U << 14) /* wait for EOR */
 /* Paths-Limit tuple received in the current CAPABILITY message */
 #define PEER_STATUS_PATHS_LIMIT_MSG_RCV (1U << 15)
@@ -2443,6 +2450,7 @@ DECLARE_QOBJ_TYPE(peer);
 #define BGP_PEER_START_SUPPRESSED(P)                                                              \
 	(CHECK_FLAG((P)->flags, PEER_FLAG_SHUTDOWN) ||                                            \
 	 CHECK_FLAG((P)->sflags, PEER_STATUS_PREFIX_OVERFLOW) ||                                  \
+	 CHECK_FLAG((P)->sflags, PEER_STATUS_RTT_SHUTDOWN) ||                                     \
 	 CHECK_FLAG((P)->bgp->flags, BGP_FLAG_SHUTDOWN) || (P)->shut_during_cfg ||                \
 	 (bgp_in_graceful_restart() && !CHECK_FLAG(bm->flags, BM_FLAG_CONFIG_LOADED)))
 
@@ -2839,6 +2847,12 @@ extern struct peer *peer_create(union sockunion *su, const char *conf_if, struct
 				struct peer_group *group, bool config_node, const char *as_str,
 				enum connection_direction dir);
 extern struct peer *peer_create_accept(struct bgp *bgp, union sockunion *su);
+/*
+ * The defaults of the instance a new peer takes, in the classic creators
+ * only (bgpd.c says which and how). A no-op for a configured neighbor in
+ * model mode.
+ */
+extern void peer_defaults_apply(struct peer *peer);
 extern void peer_xfer_config(struct peer *dst, struct peer *src);
 extern char *peer_uptime(time_t uptime2, char *buf, size_t len, bool use_json,
 			 json_object *json);
@@ -3082,6 +3096,24 @@ extern int peer_maximum_prefix_out_unset(struct peer *peer, afi_t afi,
 extern int peer_clear(struct peer *peer, struct listnode **nnode);
 extern int peer_clear_soft(struct peer *peer, afi_t afi, safi_t safi, enum bgp_clear_type stype);
 
+/*
+ * The RTT trip (neighbor X shutdown rtt) of peer: the latch
+ * PEER_STATUS_RTT_SHUTDOWN is set, the session ends with a Cease
+ * (administrative shutdown) that carries reason, or is reset where no
+ * NOTIFICATION can be sent. The configuration of the peer (its shutdown
+ * flag and shutdown message) is not touched.
+ */
+extern void peer_rtt_shutdown_trip(struct peer *peer, const char *reason);
+/*
+ * The release of the latch, by an act of the operator on peer: clear bgp
+ * (peer_clear()), the end of an administrative shutdown, a change of
+ * neighbor X shutdown rtt (bgp_neighbor_shutdown_rtt_set() and _unset()),
+ * of a group for its members that do not override it. Where the latch
+ * was set and nothing else suppresses the start, the session starts.
+ * Answers whether the latch was set.
+ */
+extern bool peer_rtt_shutdown_release(struct peer *peer);
+
 extern int peer_ttl_security_hops_set(struct peer *peer, int gtsm_hops);
 extern int peer_ttl_security_hops_unset(struct peer *peer);
 
@@ -3261,6 +3293,41 @@ static inline int peer_group_active(struct peer *peer)
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP) && peer->group)
 		return 1;
 	return 0;
+}
+
+/*
+ * The configured timers of a peer: its own (neighbor X timers, also the
+ * copy of its group's) while PEER_FLAG_TIMER is set, else the instance's
+ * (timers bgp), read when they are used and never copied into the peer.
+ * The keepalive is held as set (peer_timers_set() and bgp_timers_set()
+ * keep it at a third of the hold time at most). The values a session
+ * runs with are v_holdtime and v_keepalive, agreed at the OPEN.
+ */
+static inline uint32_t peer_cfg_holdtime(const struct peer *peer)
+{
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_TIMER))
+		return atomic_load_explicit(&peer->holdtime, memory_order_relaxed);
+	return peer->bgp->default_holdtime;
+}
+
+static inline uint32_t peer_cfg_keepalive(const struct peer *peer)
+{
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_TIMER))
+		return atomic_load_explicit(&peer->keepalive, memory_order_relaxed);
+	return peer->bgp->default_keepalive;
+}
+
+/*
+ * The configured connect retry time of a peer: its own (neighbor X timers
+ * connect, also the copy of its group's) while PEER_FLAG_TIMER_CONNECT is
+ * set, else the instance's. The time in use, v_connect, starts from it
+ * and grows between failed attempts (bgp_fsm.c).
+ */
+static inline uint32_t peer_cfg_connect_retry(const struct peer *peer)
+{
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_TIMER_CONNECT))
+		return atomic_load_explicit(&peer->connect, memory_order_relaxed);
+	return peer->bgp->default_connect_retry;
 }
 
 /* If peer is negotiated at least one address family return 1. */

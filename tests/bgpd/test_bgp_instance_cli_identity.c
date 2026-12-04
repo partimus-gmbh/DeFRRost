@@ -778,27 +778,20 @@ static void no_adv_delay_case(const struct instance *in, bool set, const char *l
 }
 
 /*
- * `[no] bgp enforce-first-as`. Where the flag changes: the flag, then for
- * every peer of the instance in the order of its list and for every
- * address family of it one call of the inbound policy change, each of
- * which finds the flag stored. Where the flag is as the command wants it:
- * nothing, which is what the second call meets.
+ * `[no] bgp enforce-first-as`: the flag of the instance and no call, also
+ * where the flag changes. The flag is the default a new peer takes, no
+ * peer reads it (bgp_attr.c reads the peer's own), so no peer's inbound
+ * policy is applied anew (not one call per peer and address family).
  */
-static void enforce_first_as_case(const struct instance *in, bool set, const char *line, bool no,
-				  int peers)
+static void enforce_first_as_case(const struct instance *in, bool set, const char *line, bool no)
 {
 	struct bgp *bgp = in->bgp;
 	struct state start = start_state(bgp, set);
 	struct state kept = state_of(bgp);
 	struct state want = start;
 	struct state got;
-	struct peer *peer[2] = { probe_peer(0), probe_peer(1) };
-	const struct call *call;
-	bool changes = no == set;
 	char name[160];
-	afi_t afi;
-	safi_t safi;
-	int i, p, n, calls;
+	int i;
 
 	if (no)
 		want.flags &= ~BGP_FLAG_ENFORCE_FIRST_AS;
@@ -811,24 +804,7 @@ static void enforce_first_as_case(const struct instance *in, bool set, const cha
 		probe_due("after it", "the result", command(in, line), CMD_SUCCESS);
 		got = state_of(bgp);
 		state_due("after it", &got, &want);
-		calls = 0;
-		if (changes && i == 0)
-			for (p = 0; p < peers; p++)
-				FOREACH_AFI_SAFI (afi, safi)
-					calls++;
-		counts_due(calls, 0);
-		n = 0;
-		for (p = 0; p < peers && n < calls; p++)
-			FOREACH_AFI_SAFI (afi, safi) {
-				call = call_due(n++, "peer_on_policy_change", bgp, &want);
-				probe_due("at the call", "another peer", call->peer != peer[p],
-					  false);
-				probe_due("at the call", "the address family", call->afi, afi);
-				probe_due("at the call", "the sub-address family", call->safi,
-					  safi);
-				probe_due("at the call", "the direction being outbound",
-					  call->outbound, 0);
-			}
+		counts_due(0, 0);
 	}
 	state_to(bgp, &kept);
 	name_of(name, sizeof(name), line, in, NULL);
@@ -892,10 +868,8 @@ void instance_cli_cases_identity(struct bgp *bgp, struct bgp *red)
 				no_adv_delay_case(in, set, "no advertisement-delay", way);
 			no_adv_delay_case(in, set, "no advertisement-delay 99", 1);
 
-			enforce_first_as_case(in, set, "bgp enforce-first-as", false,
-					      n == 0 ? 2 : 0);
-			enforce_first_as_case(in, set, "no bgp enforce-first-as", true,
-					      n == 0 ? 2 : 0);
+			enforce_first_as_case(in, set, "bgp enforce-first-as", false);
+			enforce_first_as_case(in, set, "no bgp enforce-first-as", true);
 		}
 	}
 }

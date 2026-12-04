@@ -2087,10 +2087,7 @@ void bgp_fsm_change_status(struct peer_connection *connection,
 	if (status == Established) {
 		bgp->established_peers++;
 		/* Reset the retry timer if we already established */
-		if (peer->connect)
-			peer->v_connect = peer->connect;
-		else
-			peer->v_connect = bgp->default_connect_retry;
+		peer->v_connect = peer_cfg_connect_retry(peer);
 	} else if ((peer_established(connection)) && (status != Established))
 		bgp->established_peers--;
 
@@ -2399,13 +2396,8 @@ enum bgp_fsm_state_progress bgp_stop(struct peer_connection *connection)
 	}
 
 	/* Reset keepalive and holdtime */
-	if (CHECK_FLAG(peer->flags, PEER_FLAG_TIMER)) {
-		peer->v_keepalive = peer->keepalive;
-		peer->v_holdtime = peer->holdtime;
-	} else {
-		peer->v_keepalive = bgp->default_keepalive;
-		peer->v_holdtime = bgp->default_holdtime;
-	}
+	peer->v_keepalive = peer_cfg_keepalive(peer);
+	peer->v_holdtime = peer_cfg_holdtime(peer);
 
 	/* Reset DelayOpenTime */
 	if (CHECK_FLAG(peer->flags, PEER_FLAG_TIMER_DELAYOPEN))

@@ -15260,9 +15260,8 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 		enhe_enabled = !(CHECK_FLAG(p->flags_invert, PEER_FLAG_CAPABILITY_ENHE) &&
 				 !p->conf_if);
 
-	enforce_first_as = CHECK_FLAG(bgp->flags, BGP_FLAG_ENFORCE_FIRST_AS);
-	if (peergroup_flag_check(p, PEER_FLAG_ENFORCE_FIRST_AS))
-		enforce_first_as = !enforce_first_as;
+	/* what the UPDATE parser reads (bgp_attr.c), not the instance's default */
+	enforce_first_as = CHECK_FLAG(p->flags, PEER_FLAG_ENFORCE_FIRST_AS);
 
 	if (use_json) {
 		if (p->conf_if && BGP_CONNECTION_SU_UNSPEC(p->connection))
@@ -15562,16 +15561,10 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 				    (int64_t)uptime * 1000);
 
 		/* Configured timer values. */
-		json_object_int_add(json_neigh,
-				    "bgpTimerConfiguredHoldTimeMsecs",
-				    CHECK_FLAG(p->flags, PEER_FLAG_TIMER)
-					    ? p->holdtime * 1000
-					    : bgp->default_holdtime * 1000);
-		json_object_int_add(json_neigh,
-				    "bgpTimerConfiguredKeepAliveIntervalMsecs",
-				    CHECK_FLAG(p->flags, PEER_FLAG_TIMER)
-					    ? p->keepalive * 1000
-					    : bgp->default_keepalive * 1000);
+		json_object_int_add(json_neigh, "bgpTimerConfiguredHoldTimeMsecs",
+				    peer_cfg_holdtime(p) * 1000);
+		json_object_int_add(json_neigh, "bgpTimerConfiguredKeepAliveIntervalMsecs",
+				    peer_cfg_keepalive(p) * 1000);
 		json_object_int_add(json_neigh, "bgpTimerHoldTimeMsecs",
 				    p->v_holdtime * 1000);
 		json_object_int_add(json_neigh,
@@ -15640,14 +15633,8 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 		vty_out(vty,
 			"  Hold time is %d seconds, keepalive interval is %d seconds\n",
 			p->v_holdtime, p->v_keepalive);
-		vty_out(vty, "  Configured hold time is %d seconds",
-			CHECK_FLAG(p->flags, PEER_FLAG_TIMER)
-				? p->holdtime
-				: bgp->default_holdtime);
-		vty_out(vty, ", keepalive interval is %d seconds\n",
-			CHECK_FLAG(p->flags, PEER_FLAG_TIMER)
-				? p->keepalive
-				: bgp->default_keepalive);
+		vty_out(vty, "  Configured hold time is %d seconds", peer_cfg_holdtime(p));
+		vty_out(vty, ", keepalive interval is %d seconds\n", peer_cfg_keepalive(p));
 		if (CHECK_FLAG(p->flags, PEER_FLAG_TIMER_DELAYOPEN))
 			vty_out(vty,
 				"  Configured DelayOpenTime is %d seconds\n",
@@ -19797,6 +19784,22 @@ static void bgp_config_write_filter(struct vty *vty, struct peer *peer,
 			filter->aslist[FILTER_OUT].name);
 }
 
+/*
+ * Whether the writer prints "no neighbor X capability ..." for a capability
+ * whose default the instance turns on (bgp default dynamic-capability,
+ * software-version-capability, link-local-capability): for a peer in no
+ * group where its flag is off. Never for a member of a group: a member
+ * without a setting of its own has the group's (peer_defaults_apply() gives
+ * the default without a mark of its own), and "no" on a member means "as
+ * the group" (peer_flag_modify()).
+ */
+static bool peer_instance_default_off(struct peer *peer, uint64_t flag)
+{
+	if (peer_group_active(peer))
+		return false;
+	return !peergroup_flag_check(peer, flag);
+}
+
 /* BGP peer configuration display function. */
 static void bgp_config_write_peer_global(struct vty *vty, struct bgp *bgp,
 					 struct peer *peer)
@@ -20077,10 +20080,9 @@ static void bgp_config_write_peer_global(struct vty *vty, struct bgp *bgp,
 	 * config profile / version (because there is no "timers bgp connect"
 	 * command, we need to save this per-peer :/)
 	 */
-	else if (!peer_group_active(peer) && !peer->connect &&
-		 peer->bgp->default_connect_retry != SAVE_BGP_CONNECT_RETRY)
+	else if (!peer_group_active(peer) && peer_cfg_connect_retry(peer) != SAVE_BGP_CONNECT_RETRY)
 		vty_out(vty, " neighbor %s timers connect %u\n", addr,
-			peer->bgp->default_connect_retry);
+			peer_cfg_connect_retry(peer));
 
 	/* timers delayopen */
 	if (peergroup_flag_check(peer, PEER_FLAG_TIMER_DELAYOPEN))
@@ -20096,7 +20098,7 @@ static void bgp_config_write_peer_global(struct vty *vty, struct bgp *bgp,
 
 	/* capability software-version */
 	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DYNAMIC_CAPABILITY)) {
-		if (!peergroup_flag_check(peer, PEER_FLAG_DYNAMIC_CAPABILITY))
+		if (peer_instance_default_off(peer, PEER_FLAG_DYNAMIC_CAPABILITY))
 			vty_out(vty, " no neighbor %s capability dynamic\n",
 				addr);
 	} else {
@@ -20119,7 +20121,7 @@ static void bgp_config_write_peer_global(struct vty *vty, struct bgp *bgp,
 
 	/* capability software-version */
 	if (CHECK_FLAG(bgp->flags, BGP_FLAG_SOFT_VERSION_CAPABILITY_OLD)) {
-		if (!peergroup_flag_check(peer, PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD))
+		if (peer_instance_default_off(peer, PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD))
 			vty_out(vty,
 				" no neighbor %s capability software-version\n",
 				addr);
@@ -20132,7 +20134,7 @@ static void bgp_config_write_peer_global(struct vty *vty, struct bgp *bgp,
 
 	/* capability software-version latest-encoding */
 	if (CHECK_FLAG(bgp->flags, BGP_FLAG_SOFT_VERSION_CAPABILITY_NEW)) {
-		if (!peergroup_flag_check(peer, PEER_FLAG_CAPABILITY_SOFT_VERSION_NEW))
+		if (peer_instance_default_off(peer, PEER_FLAG_CAPABILITY_SOFT_VERSION_NEW))
 			vty_out(vty,
 				" no neighbor %s capability software-version latest-encoding\n",
 				addr);
@@ -20147,7 +20149,7 @@ static void bgp_config_write_peer_global(struct vty *vty, struct bgp *bgp,
 
 	/* capability link-local */
 	if (CHECK_FLAG(bgp->flags, BGP_FLAG_LINK_LOCAL_CAPABILITY)) {
-		if (!peergroup_flag_check(peer, PEER_FLAG_CAPABILITY_LINK_LOCAL))
+		if (peer_instance_default_off(peer, PEER_FLAG_CAPABILITY_LINK_LOCAL))
 			vty_out(vty, " no neighbor %s capability link-local\n", addr);
 	} else {
 		if (peergroup_flag_check(peer, PEER_FLAG_CAPABILITY_LINK_LOCAL))

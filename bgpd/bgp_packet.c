@@ -128,10 +128,7 @@ static void bgp_packet_add(struct peer_connection *connection, struct stream *s)
 	delta = monotime(NULL) -
 		atomic_load_explicit(&connection->last_sendq_ok, memory_order_relaxed);
 
-	if (CHECK_FLAG(peer->flags, PEER_FLAG_TIMER))
-		holdtime = atomic_load_explicit(&peer->holdtime, memory_order_relaxed);
-	else
-		holdtime = peer->bgp->default_holdtime;
+	holdtime = peer_cfg_holdtime(peer);
 
 	sendholdtime = holdtime * 2;
 
@@ -771,10 +768,7 @@ void bgp_open_send(struct peer_connection *connection)
 	as_t local_as;
 	struct peer *peer = connection->peer;
 
-	if (CHECK_FLAG(peer->flags, PEER_FLAG_TIMER))
-		send_holdtime = peer->holdtime;
-	else
-		send_holdtime = peer->bgp->default_holdtime;
+	send_holdtime = peer_cfg_holdtime(peer);
 
 	/* local-as Change */
 	if (peer->change_local_as)
@@ -1894,6 +1888,7 @@ static int bgp_open_receive(struct peer_connection *connection, bgp_size_t size)
 	uint16_t optlen;
 	uint16_t holdtime;
 	uint16_t send_holdtime;
+	uint32_t keepalive;
 	as_t remote_as;
 	as_t as4 = 0, as4_be;
 	struct in_addr remote_id;
@@ -2245,10 +2240,7 @@ static int bgp_open_receive(struct peer_connection *connection, bgp_size_t size)
 	   implementation MAY adjust the rate at which it sends KEEPALIVE
 	   messages as a function of the Hold Time interval. */
 
-	if (CHECK_FLAG(peer->flags, PEER_FLAG_TIMER))
-		send_holdtime = peer->holdtime;
-	else
-		send_holdtime = peer->bgp->default_holdtime;
+	send_holdtime = peer_cfg_holdtime(peer);
 
 	if (holdtime < send_holdtime)
 		peer->v_holdtime = holdtime;
@@ -2259,14 +2251,9 @@ static int bgp_open_receive(struct peer_connection *connection, bgp_size_t size)
 	 * Use configured keeplive when < effective keepalive.
 	 */
 	peer->v_keepalive = peer->v_holdtime / 3;
-	if (CHECK_FLAG(peer->flags, PEER_FLAG_TIMER)) {
-		if (peer->keepalive && peer->keepalive < peer->v_keepalive)
-			peer->v_keepalive = peer->keepalive;
-	} else {
-		if (peer->bgp->default_keepalive
-		    && peer->bgp->default_keepalive < peer->v_keepalive)
-			peer->v_keepalive = peer->bgp->default_keepalive;
-	}
+	keepalive = peer_cfg_keepalive(peer);
+	if (keepalive && keepalive < peer->v_keepalive)
+		peer->v_keepalive = keepalive;
 
 	/* If another side disabled sending Software Version capability,
 	 * we MUST drop the previous from showing in the outputs to avoid
@@ -2397,9 +2384,7 @@ static int bgp_keepalive_receive(struct peer_connection *connection, bgp_size_t 
 				peer->rtt, peer->rtt_expected,
 				peer->rtt_keepalive_rcv);
 			zlog_warn("%s %s", peer->host, rtt_shutdown_reason);
-			SET_FLAG(peer->sflags, PEER_STATUS_RTT_SHUTDOWN);
-			peer_tx_shutdown_message_set(peer, rtt_shutdown_reason);
-			peer_flag_set(peer, PEER_FLAG_SHUTDOWN);
+			peer_rtt_shutdown_trip(peer, rtt_shutdown_reason);
 		}
 	} else {
 		if (peer->rtt_keepalive_rcv)
