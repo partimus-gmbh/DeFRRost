@@ -1788,5 +1788,127 @@ extern enum bgp_cfg_result bgp_neighbor_af_damp_set(struct peer *peer, afi_t afi
  */
 extern enum bgp_cfg_result bgp_neighbor_af_damp_unset(struct peer *peer, afi_t afi, safi_t safi);
 
+/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> maximum-prefix (1-4294967295) [force] */
+/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> maximum-prefix (1-4294967295) (1-100) [force] */
+/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> maximum-prefix (1-4294967295) warning-only [force] */
+/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> maximum-prefix (1-4294967295) (1-100) warning-only [force] */
+/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> maximum-prefix (1-4294967295) restart (1-65535) [force] */
+/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> maximum-prefix (1-4294967295) (1-100) restart (1-65535) [force] */
+/*
+ * The six forms, each also a hidden alias of the instance's node (IPv4
+ * unicast there). The values the classic helper gives when they are absent
+ * stay with it: threshold MAXIMUM_PREFIX_THRESHOLD_DEFAULT, restart 0;
+ * warning is true for the warning-only forms, force for the word force.
+ *
+ * peer_maximum_prefix_set(peer, afi, safi, max, threshold, warning,
+ * restart, force), which answers 0 on every path: no refusal, BGP_CFG_OK
+ * (the classic CLI printed nothing for 0). The flag calls inside it
+ * (peer_af_flag_set(), peer_af_flag_unset()) have no refusal for the three
+ * flags of maximum-prefix and their codes are not looked at. Kept: the
+ * values are written also in a family that peer is not active in; a group
+ * passes members that hold a value of their own by.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_maximum_prefix_set(struct peer *peer, afi_t afi,
+							      safi_t safi, uint32_t max,
+							      uint8_t threshold, bool warning,
+							      uint16_t restart, bool force);
+/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> maximum-prefix [(1-4294967295) [(1-100)] [restart (1-65535)] [warning-only] [force]] */
+/*
+ * Also a hidden alias of the instance's node. peer_maximum_prefix_unset(peer,
+ * afi, safi), which answers 0 on every path: no refusal, BGP_CFG_OK. Kept:
+ * the arguments given behind maximum-prefix are not looked at; a member of
+ * a group takes the group's values again.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_maximum_prefix_unset(struct peer *peer, afi_t afi,
+								safi_t safi);
+
+/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> addpath-tx-all-paths */
+/*
+ * Also a hidden alias of the instance's node (IPv4 unicast).
+ * bgp_addpath_set_peer_type(peer, afi, safi, BGP_ADDPATH_ALL, 0)
+ * (bgp_addpath.c), no refusal: BGP_CFG_OK. afi and safi are handed over as
+ * the node gives them, labeled-unicast included: that function stores it
+ * in unicast of the afi (kept).
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_addpath_tx_all_paths_set(struct peer *peer, afi_t afi,
+								    safi_t safi);
+/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> addpath-tx-all-paths */
+/*
+ * Also a hidden alias of the instance's node.
+ *
+ * Rule: configured is false (the type in the family is another one or
+ * none): BGP_CFG_REFUSED with "% Peer not currently configured to transmit
+ * all paths." WITHOUT a newline (kept).
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_addpath_tx_all_paths_unset_rule(bool configured,
+									   struct bgp_cfg_out *out);
+/*
+ * The rule with whether peer (a neighbor, or the conf of a group) holds
+ * BGP_ADDPATH_ALL in afi and safi, labeled-unicast read as unicast of the
+ * afi (where bgp_addpath_set_peer_type() stores it).
+ */
+extern enum bgp_cfg_result
+bgp_neighbor_af_addpath_tx_all_paths_unset_check(const struct peer *peer, afi_t afi, safi_t safi,
+						 struct bgp_cfg_out *out);
+/*
+ * bgp_addpath_set_peer_type(peer, afi, safi, BGP_ADDPATH_NONE, 0), no
+ * refusal: BGP_CFG_OK. Kept: a member of a group is given the group's type
+ * by that function.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_addpath_tx_all_paths_unset(struct peer *peer, afi_t afi,
+								      safi_t safi);
+
+/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor addpath-tx-best-selected (1-6)$paths */
+/*
+ * No alias in the instance's node. bgp_addpath_set_peer_type(peer, afi,
+ * safi, BGP_ADDPATH_BEST_SELECTED, paths), no refusal: BGP_CFG_OK. Kept: a
+ * group that has best-selected already gets the new number, its members
+ * keep theirs.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_addpath_tx_best_selected_set(struct peer *peer,
+									afi_t afi, safi_t safi,
+									uint16_t paths);
+/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor addpath-tx-best-selected [(1-6)] */
+/*
+ * bgp_addpath_set_peer_type(peer, afi, safi, BGP_ADDPATH_BEST_SELECTED, 0),
+ * no refusal: BGP_CFG_OK. Kept: the type becomes or stays best-selected
+ * with the number 0, which the configuration does not print; the number
+ * given is not looked at.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_addpath_tx_best_selected_unset(struct peer *peer,
+									  afi_t afi, safi_t safi);
+
+/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> addpath-tx-bestpath-per-AS */
+/*
+ * Also a hidden alias of the instance's node.
+ * bgp_addpath_set_peer_type(peer, afi, safi, BGP_ADDPATH_BEST_PER_AS, 0),
+ * no refusal: BGP_CFG_OK. Kept: that function turns deterministic-med of
+ * the instance on where it is off.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_addpath_tx_bestpath_per_as_set(struct peer *peer,
+									  afi_t afi, safi_t safi);
+/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> addpath-tx-bestpath-per-AS */
+/*
+ * Also a hidden alias of the instance's node.
+ *
+ * Rule: configured is false: BGP_CFG_REFUSED with "% Peer not currently
+ * configured to transmit all best path per as." WITHOUT a newline (kept).
+ */
+extern enum bgp_cfg_result
+bgp_neighbor_af_addpath_tx_bestpath_per_as_unset_rule(bool configured, struct bgp_cfg_out *out);
+/*
+ * The rule with whether peer holds BGP_ADDPATH_BEST_PER_AS in afi and
+ * safi, labeled-unicast read as unicast of the afi.
+ */
+extern enum bgp_cfg_result
+bgp_neighbor_af_addpath_tx_bestpath_per_as_unset_check(const struct peer *peer, afi_t afi,
+						       safi_t safi, struct bgp_cfg_out *out);
+/*
+ * bgp_addpath_set_peer_type(peer, afi, safi, BGP_ADDPATH_NONE, 0), no
+ * refusal: BGP_CFG_OK. Kept: deterministic-med stays on; a member of a
+ * group is given the group's type.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_addpath_tx_bestpath_per_as_unset(struct peer *peer,
+									    afi_t afi, safi_t safi);
 
 #endif /* _FRR_BGP_NEIGHBOR_CFG_H */

@@ -25,5 +25,18 @@ for case in [
     "activate check: multicast beside both",
     "activate check: unicast active, labeled-unicast too",
     "activate check: unicast beside multicast",
+    "addpath-tx-all-paths removal rule: not configured",
+    "addpath-tx-all-paths removal rule: configured",
+    "addpath-tx-bestpath-per-AS removal rule: not configured",
+    "addpath-tx-bestpath-per-AS removal rule: configured",
+    "addpath-tx-all-paths removal check: configured",
+    "addpath-tx-all-paths removal check: another type",
+    "addpath-tx-all-paths removal check: labeled-unicast reads unicast",
+    "addpath-tx-all-paths removal check: labeled-unicast's own slot",
+    "addpath-tx-all-paths removal check: another afi",
+    "addpath-tx-bestpath-per-AS removal check: configured",
+    "addpath-tx-bestpath-per-AS removal check: another type",
+    "addpath-tx-bestpath-per-AS removal check: labeled-unicast reads unicast",
+    "addpath-tx-bestpath-per-AS removal check: none",
 ]:
     TestBgpNeighborCfgRulesAfActivation.okfail(case)

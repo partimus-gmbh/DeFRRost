@@ -17,6 +17,7 @@
 #include "sockunion.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_addpath.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_bfd.h"
 #include "bgpd/bgp_clear.h"
@@ -2765,3 +2766,110 @@ enum bgp_cfg_result bgp_neighbor_af_damp_unset(struct peer *peer, afi_t afi, saf
 	return BGP_CFG_OK;
 }
 
+enum bgp_cfg_result bgp_neighbor_af_maximum_prefix_set(struct peer *peer, afi_t afi, safi_t safi,
+						       uint32_t max, uint8_t threshold,
+						       bool warning, uint16_t restart, bool force)
+{
+	/* answers 0 on every path */
+	peer_maximum_prefix_set(peer, afi, safi, max, threshold, warning, restart, force);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_af_maximum_prefix_unset(struct peer *peer, afi_t afi, safi_t safi)
+{
+	/* answers 0 on every path */
+	peer_maximum_prefix_unset(peer, afi, safi);
+	return BGP_CFG_OK;
+}
+
+/* The addpath type peer holds in the family, where bgp_addpath.c keeps it. */
+static enum bgp_addpath_strat bgp_neighbor_af_addpath_type(const struct peer *peer, afi_t afi,
+							   safi_t safi)
+{
+	if (safi == SAFI_LABELED_UNICAST)
+		safi = SAFI_UNICAST;
+	return peer->addpath_type[afi][safi];
+}
+
+enum bgp_cfg_result bgp_neighbor_af_addpath_tx_all_paths_set(struct peer *peer, afi_t afi,
+							     safi_t safi)
+{
+	bgp_addpath_set_peer_type(peer, afi, safi, BGP_ADDPATH_ALL, 0);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_af_addpath_tx_all_paths_unset_rule(bool configured,
+								    struct bgp_cfg_out *out)
+{
+	if (!configured) {
+		bgp_cfg_out_add(out, "%% Peer not currently configured to transmit all paths.");
+		return BGP_CFG_REFUSED;
+	}
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_af_addpath_tx_all_paths_unset_check(const struct peer *peer,
+								     afi_t afi, safi_t safi,
+								     struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_af_addpath_tx_all_paths_unset_rule(bgp_neighbor_af_addpath_type(peer,
+											    afi,
+											    safi) ==
+								       BGP_ADDPATH_ALL,
+							       out);
+}
+
+enum bgp_cfg_result bgp_neighbor_af_addpath_tx_all_paths_unset(struct peer *peer, afi_t afi,
+							       safi_t safi)
+{
+	bgp_addpath_set_peer_type(peer, afi, safi, BGP_ADDPATH_NONE, 0);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_af_addpath_tx_best_selected_set(struct peer *peer, afi_t afi,
+								 safi_t safi, uint16_t paths)
+{
+	bgp_addpath_set_peer_type(peer, afi, safi, BGP_ADDPATH_BEST_SELECTED, paths);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_af_addpath_tx_best_selected_unset(struct peer *peer, afi_t afi,
+								   safi_t safi)
+{
+	/* the type best-selected with no number, not none (kept) */
+	bgp_addpath_set_peer_type(peer, afi, safi, BGP_ADDPATH_BEST_SELECTED, 0);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_af_addpath_tx_bestpath_per_as_set(struct peer *peer, afi_t afi,
+								   safi_t safi)
+{
+	bgp_addpath_set_peer_type(peer, afi, safi, BGP_ADDPATH_BEST_PER_AS, 0);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_af_addpath_tx_bestpath_per_as_unset_rule(bool configured,
+									  struct bgp_cfg_out *out)
+{
+	if (!configured) {
+		bgp_cfg_out_add(out,
+				"%% Peer not currently configured to transmit all best path per as.");
+		return BGP_CFG_REFUSED;
+	}
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_af_addpath_tx_bestpath_per_as_unset_check(const struct peer *peer,
+									   afi_t afi, safi_t safi,
+									   struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_af_addpath_tx_bestpath_per_as_unset_rule(
+		bgp_neighbor_af_addpath_type(peer, afi, safi) == BGP_ADDPATH_BEST_PER_AS, out);
+}
+
+enum bgp_cfg_result bgp_neighbor_af_addpath_tx_bestpath_per_as_unset(struct peer *peer, afi_t afi,
+								     safi_t safi)
+{
+	bgp_addpath_set_peer_type(peer, afi, safi, BGP_ADDPATH_NONE, 0);
+	return BGP_CFG_OK;
+}

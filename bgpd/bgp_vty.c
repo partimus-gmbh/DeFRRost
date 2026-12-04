@@ -7979,7 +7979,6 @@ static int peer_maximum_prefix_set_vty(struct vty *vty, const char *ip_str,
 				       const char *restart_str,
 				       const char *force_str)
 {
-	int ret;
 	struct peer *peer;
 	uint32_t max;
 	uint8_t threshold;
@@ -8000,25 +7999,23 @@ static int peer_maximum_prefix_set_vty(struct vty *vty, const char *ip_str,
 	else
 		restart = 0;
 
-	ret = peer_maximum_prefix_set(peer, afi, safi, max, threshold, warning,
-				      restart, force_str ? true : false);
-
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty,
+				  bgp_neighbor_af_maximum_prefix_set(peer, afi, safi, max,
+								     threshold, warning, restart,
+								     force_str ? true : false),
+				  NULL);
 }
 
 static int peer_maximum_prefix_unset_vty(struct vty *vty, const char *ip_str,
 					 afi_t afi, safi_t safi)
 {
-	int ret;
 	struct peer *peer;
 
 	peer = peer_and_group_lookup_vty(vty, ip_str);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	ret = peer_maximum_prefix_unset(peer, afi, safi);
-
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, bgp_neighbor_af_maximum_prefix_unset(peer, afi, safi), NULL);
 }
 
 /* Maximum number of prefix to be sent to the neighbor. */
@@ -8614,8 +8611,10 @@ DEFUN (neighbor_addpath_tx_all_paths,
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	bgp_addpath_set_peer_type(peer, bgp_node_afi(vty), bgp_node_safi(vty), BGP_ADDPATH_ALL, 0);
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty,
+				  bgp_neighbor_af_addpath_tx_all_paths_set(peer, bgp_node_afi(vty),
+									   bgp_node_safi(vty)),
+				  NULL);
 }
 
 ALIAS_HIDDEN(neighbor_addpath_tx_all_paths,
@@ -8633,24 +8632,21 @@ DEFUN (no_neighbor_addpath_tx_all_paths,
        "Use addpath to advertise all paths to a neighbor\n")
 {
 	int idx_peer = 2;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
+	afi_t afi = bgp_node_afi(vty);
 	safi_t safi = bgp_node_safi(vty);
 
 	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	if (safi == SAFI_LABELED_UNICAST)
-		safi = SAFI_UNICAST;
-	if (peer->addpath_type[bgp_node_afi(vty)][safi] != BGP_ADDPATH_ALL) {
-		vty_out(vty,
-			"%% Peer not currently configured to transmit all paths.");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
+	ret = bgp_neighbor_af_addpath_tx_all_paths_unset_check(peer, afi, safi, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_neighbor_af_addpath_tx_all_paths_unset(peer, afi, safi);
 
-	bgp_addpath_set_peer_type(peer, bgp_node_afi(vty), bgp_node_safi(vty), BGP_ADDPATH_NONE, 0);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 ALIAS_HIDDEN(no_neighbor_addpath_tx_all_paths,
@@ -8673,9 +8669,12 @@ DEFPY (neighbor_addpath_tx_best_selected_paths,
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	bgp_addpath_set_peer_type(peer, bgp_node_afi(vty), bgp_node_safi(vty),
-				  BGP_ADDPATH_BEST_SELECTED, paths);
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty,
+				  bgp_neighbor_af_addpath_tx_best_selected_set(peer,
+									       bgp_node_afi(vty),
+									       bgp_node_safi(vty),
+									       paths),
+				  NULL);
 }
 
 DEFPY (no_neighbor_addpath_tx_best_selected_paths,
@@ -8693,9 +8692,11 @@ DEFPY (no_neighbor_addpath_tx_best_selected_paths,
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	bgp_addpath_set_peer_type(peer, bgp_node_afi(vty), bgp_node_safi(vty),
-				  BGP_ADDPATH_BEST_SELECTED, 0);
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty,
+				  bgp_neighbor_af_addpath_tx_best_selected_unset(peer,
+										 bgp_node_afi(vty),
+										 bgp_node_safi(vty)),
+				  NULL);
 }
 
 DEFUN (neighbor_addpath_tx_bestpath_per_as,
@@ -8712,10 +8713,11 @@ DEFUN (neighbor_addpath_tx_bestpath_per_as,
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	bgp_addpath_set_peer_type(peer, bgp_node_afi(vty), bgp_node_safi(vty),
-				  BGP_ADDPATH_BEST_PER_AS, 0);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty,
+				  bgp_neighbor_af_addpath_tx_bestpath_per_as_set(peer,
+										 bgp_node_afi(vty),
+										 bgp_node_safi(vty)),
+				  NULL);
 }
 
 ALIAS_HIDDEN(neighbor_addpath_tx_bestpath_per_as,
@@ -8733,25 +8735,21 @@ DEFUN (no_neighbor_addpath_tx_bestpath_per_as,
        "Use addpath to advertise the bestpath per each neighboring AS\n")
 {
 	int idx_peer = 2;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
+	afi_t afi = bgp_node_afi(vty);
 	safi_t safi = bgp_node_safi(vty);
 
 	peer = peer_and_group_lookup_vty(vty, argv[idx_peer]->arg);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	if (safi == SAFI_LABELED_UNICAST)
-		safi = SAFI_UNICAST;
-	if (peer->addpath_type[bgp_node_afi(vty)][safi] != BGP_ADDPATH_BEST_PER_AS) {
-		vty_out(vty,
-			"%% Peer not currently configured to transmit all best path per as.");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
+	ret = bgp_neighbor_af_addpath_tx_bestpath_per_as_unset_check(peer, afi, safi, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_neighbor_af_addpath_tx_bestpath_per_as_unset(peer, afi, safi);
 
-	bgp_addpath_set_peer_type(peer, bgp_node_afi(vty), bgp_node_safi(vty),
-				  BGP_ADDPATH_NONE, 0);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 ALIAS_HIDDEN(no_neighbor_addpath_tx_bestpath_per_as,
