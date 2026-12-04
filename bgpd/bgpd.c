@@ -4902,13 +4902,21 @@ int bgp_delete(struct bgp *bgp)
 		bgp_damp_disable(bgp, afi, safi);
 	}
 
-	if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT &&
-	    (bgp_table_top(bgp->rib[AFI_IP][SAFI_MPLS_VPN]) ||
-	     bgp_table_top(bgp->rib[AFI_IP6][SAFI_MPLS_VPN]))) {
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug(
-				"Marking the deleting default bgp instance as hidden");
-		SET_FLAG(bgp->flags, BGP_FLAG_INSTANCE_HIDDEN);
+	if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) {
+		/*
+		 * bgp_table_top() locks the dest it returns: a lock kept here
+		 * keeps the RD node, and every later delete hides the instance.
+		 */
+		struct bgp_dest *vpn4 BGP_DEST_AUTOUNLOCK =
+			bgp_table_top(bgp->rib[AFI_IP][SAFI_MPLS_VPN]);
+		struct bgp_dest *vpn6 BGP_DEST_AUTOUNLOCK =
+			bgp_table_top(bgp->rib[AFI_IP6][SAFI_MPLS_VPN]);
+
+		if (vpn4 || vpn6) {
+			if (BGP_DEBUG(zebra, ZEBRA))
+				zlog_debug("Marking the deleting default bgp instance as hidden");
+			SET_FLAG(bgp->flags, BGP_FLAG_INSTANCE_HIDDEN);
+		}
 	}
 
 	if (BGP_DEBUG(zebra, ZEBRA)) {
