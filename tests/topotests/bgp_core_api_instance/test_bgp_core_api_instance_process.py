@@ -36,6 +36,7 @@ same text as without an instance). The probe has both
 and neither of the two alias tables beyond what the configuration prints.
 """
 
+import contextlib
 import functools
 import os
 import sys
@@ -305,12 +306,16 @@ VNI_STEPS = config(
     ]
 )
 # What r1 gets for that table: a VXLAN device of the VNI on a bridge.
+# Each step with the command that takes it back (None: the device it changes goes).
 VNI_DEVICES = [
-    "ip link add br100 type bridge",
-    "ip link add vxlan100 type vxlan id 100 dstport 4789 local 192.0.2.1 nolearning",
-    "ip link set vxlan100 master br100",
-    "ip link set br100 up",
-    "ip link set vxlan100 up",
+    ("ip link add br100 type bridge", "ip link del br100"),
+    (
+        "ip link add vxlan100 type vxlan id 100 dstport 4789 local 192.0.2.1 nolearning",
+        "ip link del vxlan100",
+    ),
+    ("ip link set vxlan100 master br100", None),
+    ("ip link set br100 up", None),
+    ("ip link set vxlan100 up", None),
 ]
 VNI_CONFIG = """\
 configure terminal
@@ -391,13 +396,22 @@ def local_mac_routes(r1):
 def test_local_mac_of_a_vni(tgen):
     """The table of the local MAC while r1 has VNI 100. r1 gets the VXLAN
     device for it and loses it afterwards, so the other tables see no VNI
-    whenever they run."""
+    whenever they run. Whatever fails, each device that was made is removed
+    and the configuration is put back: every step is taken back by a
+    callback of its own, registered before the next step, and a callback
+    that fails does not stop the others."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    for line in VNI_DEVICES:
-        r1.cmd_raises(line)
-    try:
+    bad = None
+    with contextlib.ExitStack() as cleanup:
+        # registered first, so it runs last: when the devices are gone
+        cleanup.callback(to_baseline, r1, STARTED["tree"])
+        for line, undo in VNI_DEVICES:
+            if undo:
+                # before the step: a step that fails may have made its device
+                cleanup.callback(r1.net.cmd_nostatus, undo)
+            r1.cmd_raises(line)
         to_baseline(r1, STARTED["tree"])
         r1.vtysh_cmd(VNI_CONFIG)
         known = functools.partial(vni_known, r1)
@@ -410,11 +424,11 @@ def test_local_mac_of_a_vni(tgen):
             tgen.logdir,
             vty_recorder.recording(),
         )
-        # the VNI was there for every row, and no address of the table is left
+        # the VNI is there after the last row as it was before the first (not
+        # looked at between the rows), and no address of the table is left
         assert vni_known(r1)
         assert local_mac_routes(r1) == 0
-    finally:
-        r1.cmd_raises("ip link del vxlan100")
-        r1.cmd_raises("ip link del br100")
-    to_baseline(r1, STARTED["tree"])
+    # the devices are gone: a table behind this one sees no VNI
+    assert "vxlan100" not in r1.net.cmd_nostatus("ip -o link show")
+    assert "br100" not in r1.net.cmd_nostatus("ip -o link show")
     assert not bad, "\n".join(bad)
