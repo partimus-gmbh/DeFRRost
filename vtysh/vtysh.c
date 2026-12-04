@@ -4315,6 +4315,23 @@ int vtysh_write_config_integrated(void)
 	return CMD_SUCCESS;
 }
 
+/*
+ * Before a load locks mgmtd's datastores: a daemon that waits for its first
+ * configuration from mgmtd answers once it has it (lib/vty.c, at most its
+ * bound), every other daemon at once. Under the lock mgmtd could not send it.
+ */
+DEFUN_HIDDEN(await_config, await_config_cmd, "XFRR_await_configuration",
+	     "Wait for the first configuration from mgmtd\n")
+{
+	unsigned int i;
+	char line[] = "XFRR_await_configuration";
+
+	for (i = 0; i < array_size(vtysh_client); i++)
+		vtysh_client_execute_marker(&vtysh_client[i], line);
+
+	return CMD_SUCCESS;
+}
+
 DEFUN_HIDDEN(start_config, start_config_cmd, "XFRR_start_configuration",
 	     "The Beginning of Configuration\n")
 {
@@ -6079,6 +6096,7 @@ void vtysh_init_vty(void)
 
 	install_element(CONFIG_NODE, &start_config_cmd);
 	install_element(CONFIG_NODE, &end_config_cmd);
+	install_element(ENABLE_NODE, &await_config_cmd);
 
 	install_element(CONFIG_NODE, &vtysh_terminal_paginate_cmd);
 	install_element(VIEW_NODE, &vtysh_terminal_paginate_cmd);

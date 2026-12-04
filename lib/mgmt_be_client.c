@@ -68,6 +68,12 @@ struct mgmt_be_client {
 	 */
 	bool holds_config;
 
+	/*
+	 * mgmtd sent struct mgmt_msg_cfg_init_done: the first configuration
+	 * is applied. Set once, never cleared, as holds_config.
+	 */
+	bool config_arrived;
+
 	struct mgmt_be_client_cbs cbs;
 	uintptr_t user_data;
 };
@@ -79,6 +85,15 @@ struct debug mgmt_dbg_be_client = {
 
 /* NOTE: only one client per proc for now. */
 static struct mgmt_be_client *__be_client;
+
+DEFINE_HOOK(mgmt_be_client_config_arrived, (), ());
+
+bool mgmt_be_client_config_awaited(bool *connected)
+{
+	if (connected)
+		*connected = __be_client && __be_client->client.conn.fd != -1;
+	return __be_client && __be_client->cbs.config_first && !__be_client->config_arrived;
+}
 
 static int be_client_send_native_msg(struct mgmt_be_client *client_ctx,
 				     void *msg, size_t len,
@@ -1141,6 +1156,10 @@ static void be_client_handle_native_msg(struct mgmt_be_client *client,
 		break;
 	case MGMT_MSG_CODE_CFG_INIT_DONE:
 		debug_be_client("initial config of client %s complete", client->name);
+		if (!client->config_arrived) {
+			client->config_arrived = true;
+			hook_call(mgmt_be_client_config_arrived);
+		}
 		if (client->cbs.config_init_done)
 			client->cbs.config_init_done(client, client->user_data);
 		break;

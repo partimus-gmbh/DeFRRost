@@ -839,6 +839,13 @@ static int vtysh_read_file(FILE *confp, bool dry_run, const char *path, bool rep
 
 	vtysh_execute_no_pager("enable");
 	/*
+	 * A daemon that waits for its first configuration from mgmtd gets it
+	 * before the lock below: under the lock mgmtd could not send it, and the
+	 * lines of the load for that daemon would wait for it (lib/vty.c).
+	 */
+	if (!dry_run)
+		vtysh_execute_no_pager("XFRR_await_configuration");
+	/*
 	 * When reading the config, we need to wait until the lock is acquired.
 	 * If we ignore the failure and continue without the lock, the config
 	 * will be fully ignored.
