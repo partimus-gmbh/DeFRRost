@@ -301,8 +301,11 @@ char *lcommunity_str(struct lcommunity *lcom, bool make_json)
 
 	if (!lcom->str)
 		set_lcommunity_string(lcom, false);
-	if (make_json && !lcom->json)
+	if (make_json &&
+	    (!lcom->json || lcom->json_alias_gen != bgp_community_alias_generation())) {
 		set_lcommunity_string(lcom, true);
+		lcom->json_alias_gen = bgp_community_alias_generation();
+	}
 
 	return lcom->str;
 }

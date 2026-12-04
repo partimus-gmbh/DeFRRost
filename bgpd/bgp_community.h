@@ -21,8 +21,13 @@ struct community {
 	/* Communities value.  */
 	uint32_t *val;
 
-	/* Communities as a json object */
+	/*
+	 * Communities as a json object, with aliases. Read it through
+	 * community_str(com, true): that makes it anew when an alias changed
+	 * since json_alias_gen.
+	 */
 	json_object *json;
+	uint32_t json_alias_gen;
 
 	/* String of community attribute.  This string is used by vty output
 	   and expanded community-list for regular expression match.  */

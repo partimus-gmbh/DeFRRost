@@ -1077,8 +1077,7 @@ static void bgp_unreach_path_detail_json(json_object *json_path,
 		struct community *comm = bgp_attr_get_community(pi->attr);
 
 		if (comm) {
-			if (!comm->json)
-				community_str(comm, true);
+			community_str(comm, true);
 			json_object_lock(comm->json);
 			json_object_object_add(json_path, "community",
 					       comm->json);
