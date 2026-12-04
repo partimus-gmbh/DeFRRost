@@ -557,6 +557,30 @@ def test_a_change_that_does_not_fit_the_start_is_refused():
         vty_recorder.rebuild(table)
 
 
+def test_a_change_at_the_end_appends_and_one_behind_it_is_refused():
+    table = vty_recorder.load_table(ROWS)
+    table["rows"] = table["rows"][:1]
+    end = len(vty_recorder.rebuild(table))
+    more = {"at": end, "removed": [], "added": [DRIFTED]}
+    table["rows"][0]["close_delta"] = [more]
+    assert vty_recorder.rebuild(table)[-1] == DRIFTED
+    for at in (end + 1, 1000000, -1):
+        more["at"] = at
+        with pytest.raises(ValueError, match="row 0, close_delta"):
+            vty_recorder.rebuild(table)
+
+
+def test_changes_that_are_not_in_order_are_refused():
+    tree = [[[], "a"], [[], "b"], [[], "c"]]
+    first = {"at": 0, "removed": [tree[0]], "added": []}
+    last = {"at": 2, "removed": [tree[2]], "added": []}
+    assert vty_recorder.apply_delta(tree, [first, last]) == [tree[1]]
+    with pytest.raises(ValueError, match="not behind"):
+        vty_recorder.apply_delta(tree, [last, first])
+    with pytest.raises(ValueError, match="not behind"):
+        vty_recorder.apply_delta(tree, [first, first])
+
+
 def test_every_table_of_the_tree_replays():
     "Each committed table gives a tree from its own start and changes."
     here = os.path.dirname(os.path.abspath(__file__))

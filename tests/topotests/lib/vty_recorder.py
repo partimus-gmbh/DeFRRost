@@ -269,18 +269,30 @@ def tree_delta(before, after):
 
 
 def apply_delta(tree, delta):
-    """The tree after the edit script delta (see tree_delta()). The entries
-    it removes must stand where it says, or the script is not one of this
-    tree."""
-    after = list(tree)
-    for edit in reversed(delta):
+    """The tree after the edit script delta (see tree_delta()). Each change
+    stands at a position of this tree (the end included, where it appends)
+    behind the change before it, and the entries it removes stand there, or
+    the script is not one of this tree."""
+    behind = 0
+    for edit in delta:
         at, removed = edit["at"], edit["removed"]
-        if after[at : at + len(removed)] != removed:
+        # a slice takes any number: a position outside would append or count
+        # from the end without a word
+        if type(at) is not int or not behind <= at <= len(tree):
+            raise ValueError(
+                "the change at %r is not behind the one before it (%d) inside "
+                "the %d entries of the tree" % (at, behind, len(tree))
+            )
+        if tree[at : at + len(removed)] != removed:
             raise ValueError(
                 "the change at %d removes %s, the tree has %s there"
-                % (at, json.dumps(removed), json.dumps(after[at : at + len(removed)]))
+                % (at, json.dumps(removed), json.dumps(tree[at : at + len(removed)]))
             )
-        after[at : at + len(removed)] = edit["added"]
+        behind = at + len(removed)
+    after = list(tree)
+    for edit in reversed(delta):
+        at = edit["at"]
+        after[at : at + len(edit["removed"])] = edit["added"]
     return after
 
 
