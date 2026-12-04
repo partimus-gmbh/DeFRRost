@@ -401,8 +401,10 @@ def vni_known(r1):
     every member that is an object is a VNI entry, stands under the decimal
     spelling of its VNI as bgpd writes it and has one of the two kinds, and
     there are as many entries of each kind as its count says. An empty,
-    broken or contradictory reply is an error, not "no VNI". Fields that
-    only describe a VNI are not looked at."""
+    broken or contradictory reply is an error. False says only that VNI 100
+    is not established as present by this reply (the caller that waits for
+    the VNI asks again): that there is NO VNI is no_vni()'s to say. Fields
+    that only describe a VNI are not looked at."""
     reply = bgpd_json(r1, "show bgp l2vpn evpn vni json")
     assert isinstance(reply, dict), reply
     counts = [reply.get(key) for key in ("numVnis", "numL2Vnis", "numL3Vnis")]
@@ -455,14 +457,19 @@ def all_zero(document, names):
 
 
 def no_vni(r1):
-    """bgpd on r1 has no VNI: its reply is exactly the document it writes
-    for that, the members it always has and the three counts at 0. "Nothing
-    there" is not concluded from a reply that has anything else in it."""
+    """bgpd on r1 has no VNI: its reply has the shape of the document it
+    writes for that. Exactly the members it always has, the three counts at
+    the integer 0, and a text in each member that describes (what the text
+    says is not looked at). "Nothing there" is not concluded from a reply
+    that has anything else in it."""
     reply = bgpd_json(r1, "show bgp l2vpn evpn vni json")
+    counts = ["numVnis", "numL2Vnis", "numL3Vnis"]
     return (
         isinstance(reply, dict)
         and set(reply) == NO_VNI_KEYS
-        and all_zero(reply, ["numVnis", "numL2Vnis", "numL3Vnis"])
+        and all_zero(reply, counts)
+        # the members that describe are texts, whatever they say: not objects
+        and all(type(reply[name]) is str for name in NO_VNI_KEYS - set(counts))
     )
 
 
@@ -488,7 +495,8 @@ def test_local_mac_of_a_vni(tgen):
     removal that fails is an error, and the configuration is put back from
     the first change on, whatever fails in between. When all of that went
     without an error, the links of r1 are the ones from before by name and
-    bgpd answers, in a well-formed reply, that it has no VNI 100. Where a
+    bgpd answers, in a well-formed reply, that it has no VNI at all (r1
+    has none of its own in this topology). Where a
     step failed, that step's error fails the test and the last check is
     not made: which of several errors is the one reported is not
     promised."""

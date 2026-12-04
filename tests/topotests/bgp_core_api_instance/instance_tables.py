@@ -52,11 +52,16 @@ def strict_json(text):
     """A reply of a daemon as a JSON document, read strictly: a name that
     stands twice in one object is an error (the standard reader keeps the
     last and drops what the first said), and so is a number that JSON does
-    not have (NaN, an infinity)."""
+    not have (NaN, an infinity). What is read is the text as the recorder
+    hands it over: the encoding of the reply's bytes is not judged, so two
+    spellings of one name outside ASCII are two names here."""
 
     def no_repeats(pairs):
         names = [name for name, _ in pairs]
-        assert len(names) == len(set(names)), "a name twice in one object: %r" % names
+        # raised, not asserted: this file is no test module, and python -O
+        # takes the assertions of such a file away
+        if len(names) != len(set(names)):
+            raise ValueError("a name twice in one object: %r" % names)
         return dict(pairs)
 
     def no_constant(name):

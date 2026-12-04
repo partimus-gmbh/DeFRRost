@@ -514,8 +514,8 @@ static void kept_or_stop(const char *when)
  *
  * Behind EVERY line, also inside a session of several, before anything
  * else is read: no instance that is due to stay is gone. Those are the ones
- * the case named with keep(), or, where it named none, every instance from
- * before the FIRST line. Behind the last line, before the session ends,
+ * on the list the case handed over with keep(), or, when it handed over
+ * none, every instance from before the FIRST line. Behind the last line, before the session ends,
  * the instances are exactly the named ones, where the case named them.
  * Else the program ends with the case.
  *
@@ -524,11 +524,13 @@ static void kept_or_stop(const char *when)
  * list from before), on which line an instance that was due to end went
  * (only that the ones due to stay are there behind each line), and the
  * peers and the records of an instance. Covered, for ONE call of this
- * function: the instances the case named, or, where it named none, every
- * instance from before the first line. An instance that was there and
- * that a case with named ones did not name is not covered (it may go on
- * an earlier line than the case means), nor is one that a command makes
- * and the case looks up behind it: it is read as it is found.
+ * function: the instances of the list the case handed over with keep()
+ * (which can be an empty list: no instance is due to stay), or, when the
+ * case handed over no list, every instance from before the first line. An
+ * instance that was there and is not on a list that was handed over is
+ * not covered (it may go on an earlier line than the case means), nor is
+ * one that a command makes and the case looks up behind it: it is read as
+ * it is found.
  */
 static int run(const char *const *lines, int n, int *results, bool record)
 {
