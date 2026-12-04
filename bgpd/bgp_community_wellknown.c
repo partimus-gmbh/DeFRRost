@@ -44,21 +44,59 @@ const char *community_wellknown_text(uint32_t comval, const char **json_name)
 	return NULL;
 }
 
+/*
+ * Whether the len characters at text are a number as "%u" prints it: digits,
+ * without a leading zero unless the number is 0, at most UINT32_MAX. Its
+ * value into *value.
+ */
+static bool printed_number(const char *text, size_t len, uint32_t *value)
+{
+	uint64_t sum = 0;
+
+	if (len == 0 || len > 10 || (len > 1 && text[0] == '0'))
+		return false;
+	for (size_t i = 0; i < len; i++) {
+		if (!isdigit((unsigned char)text[i]))
+			return false;
+		sum = sum * 10 + (uint64_t)(text[i] - '0');
+	}
+	if (sum > UINT32_MAX)
+		return false;
+	*value = sum;
+	return true;
+}
+
 bool community_alias_name_reads_as_community(const char *name)
 {
-	bool colon = false;
-	const char *p;
+	uint32_t number[3];
+	size_t count = 0;
+	const char *part = name;
+	const char *colon;
+	const char *json_name;
 
 	for (size_t i = 0; i < array_size(wellknown); i++)
 		if (!strcmp(name, wellknown[i].text))
 			return true;
 
-	/* the numbers of a community ("%u:%u") or a large community ("%u:%u:%u") */
-	for (p = name; *p; p++) {
-		if (*p == ':')
-			colon = true;
-		else if (!isdigit((unsigned char)*p))
+	/* the numbers separated by colons, at most three */
+	for (;;) {
+		colon = strchr(part, ':');
+		if (count == array_size(number) ||
+		    !printed_number(part, colon ? (size_t)(colon - part) : strlen(part),
+				    &number[count]))
 			return false;
+		count++;
+		if (!colon)
+			break;
+		part = colon + 1;
 	}
-	return colon;
+
+	/* a large community, "%u:%u:%u" (set_lcommunity_string()) */
+	if (count == 3)
+		return true;
+	/* a community, "%u:%u" of two 16 bit halves (community_text()) ... */
+	if (count != 2 || number[0] > UINT16_MAX || number[1] > UINT16_MAX)
+		return false;
+	/* ... unless it is well-known: that one spells itself by its keyword */
+	return !community_wellknown_text(number[0] << 16 | number[1], &json_name);
 }

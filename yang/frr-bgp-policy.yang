@@ -392,11 +392,13 @@ module frr-bgp-policy {
         mandatory true;
         description
           "The name. Unique among all aliases. It must not read as a
-           community, checked at commit: no well-known community keyword
-           (no-export, graceful-shutdown, ...) and no name of digits and
-           colons with at least one colon (65000:9, 1:2:3). Otherwise a
-           match on the alias would also match a community without an
-           alias that is spelled like it.";
+           community, checked at commit: it is not the text a community
+           without an alias is shown with, a well-known community keyword
+           (no-export, graceful-shutdown, ...), AS:VAL of two numbers up
+           to 65535 (65000:9) or of three numbers up to 4294967295
+           (1:2:3), without a leading zero. Otherwise a match on the alias
+           would also match a community without an alias that is spelled
+           like it.";
       }
     }
 

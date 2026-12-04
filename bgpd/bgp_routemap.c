@@ -6181,6 +6181,12 @@ DEFPY_YANG(
 
 DEFUN_YANG(
 	no_match_community, no_match_community_cmd,
+	/* the rule of the northbound too (bgp_routemap_nb_config.c) */
+	if (community_alias_name_reads_as_community(alias)) {
+		vty_out(vty, "%% " COMMUNITY_ALIAS_READS_AS_COMMUNITY "\n", alias);
+		return CMD_WARNING_CONFIG_FAILED;
+	}
+
 	"no match community [<(1-99)|(100-500)|COMMUNITY_LIST_NAME> [<exact-match$exact|any$any>]]",
 	NO_STR MATCH_STR "Match BGP community list\n"
 			 "Community-list number (standard)\n"

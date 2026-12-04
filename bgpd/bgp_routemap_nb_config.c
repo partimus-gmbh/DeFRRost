@@ -11,6 +11,7 @@
 #include "lib/northbound.h"
 #include "lib/routemap.h"
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_community_wellknown.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_routemap_nb.h"
 
@@ -233,6 +234,18 @@ int lib_route_map_entry_match_condition_rmap_match_condition_alias_modify(
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
+		/*
+		 * A name that reads as a community would match that
+		 * community where it has no alias: the rule of the alias
+		 * names (community_alias_name_reads_as_community()).
+		 */
+		alias = yang_dnode_get_string(args->dnode, NULL);
+		if (community_alias_name_reads_as_community(alias)) {
+			snprintfrr(args->errmsg, args->errmsg_len,
+				   COMMUNITY_ALIAS_READS_AS_COMMUNITY, alias);
+			return NB_ERR_VALIDATION;
+		}
+		break;
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 		break;
@@ -2949,6 +2962,11 @@ int lib_route_map_entry_set_action_rmap_set_action_replace_as_path_modify(
 {
 	switch (args->event) {
 	case NB_EV_VALIDATE:
+		/* the leaf is a string: what the compiler refuses, refused here */
+		if (!bgp_route_set_aspath_replace_check(yang_dnode_get_string(args->dnode, NULL),
+							args->errmsg, args->errmsg_len))
+			return NB_ERR_VALIDATION;
+		break;
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 		break;
