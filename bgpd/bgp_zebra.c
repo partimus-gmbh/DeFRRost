@@ -2581,6 +2581,19 @@ void bgp_zebra_update_srv6_encap_routes(struct bgp *bgp, afi_t afi, struct bgp *
 	}
 }
 
+/*
+ * Ask zebra for the router ID of the default VRF, which every instance of
+ * the default VRF takes (bm->router_id_zebra). bgpd asks as long as it is
+ * connected and not only with the base instance's registration: a view
+ * runs without the base instance and registers nothing of its own.
+ */
+static void bgp_zebra_default_router_id_register(void)
+{
+	if (!bgp_zclient || bgp_zclient->sock < 0)
+		return;
+	zclient_send_router_id_update(bgp_zclient, ZEBRA_ROUTER_ID_ADD, AFI_IP, VRF_DEFAULT);
+}
+
 /* Register this instance with Zebra. Invoked upon connect (for
  * default instance) and when other VRFs are learnt (or created and
  * already learnt).
@@ -2631,6 +2644,10 @@ void bgp_zebra_instance_deregister(struct bgp *bgp)
 
 	/* Deregister for router-id, interfaces, redistributed routes. */
 	zclient_send_dereg_requests(bgp_zclient, bgp->vrf_id);
+
+	/* the views and an instance made later still read the default VRF's */
+	if (bgp->vrf_id == VRF_DEFAULT)
+		bgp_zebra_default_router_id_register();
 }
 
 void bgp_zebra_initiate_radv(struct bgp *bgp, struct peer *peer)
@@ -3304,6 +3321,8 @@ static void bgp_zebra_connected(struct zclient *zclient)
 
 	/* Send the client registration */
 	bfd_client_sendmsg(zclient, ZEBRA_BFD_CLIENT_REGISTER, VRF_DEFAULT);
+
+	bgp_zebra_default_router_id_register();
 
 	/* A restarted zebra has lost any previously installed BGP routes, and a
 	 * stable BGP RIB will not re-select unchanged best paths on its own.

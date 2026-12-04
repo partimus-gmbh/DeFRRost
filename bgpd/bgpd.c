@@ -374,17 +374,19 @@ void bgp_router_id_zebra_bump(vrf_id_t vrf_id, const struct prefix *router_id)
 		addr = (struct in_addr *)&(router_id->u.prefix4);
 
 	if (vrf_id == VRF_DEFAULT) {
-		/* Router-id change for default VRF has to also update all
-		 * views.
+		/*
+		 * The router ID of the default VRF is the one of every
+		 * instance in it, the base instance and the views. bm keeps
+		 * it for an instance made later.
 		 */
+		if (addr)
+			bm->router_id_zebra = *addr;
+		addr = &bm->router_id_zebra;
 		for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
 			if (bgp->inst_type == BGP_INSTANCE_TYPE_VRF)
 				continue;
 
-			if (addr)
-				bgp->router_id_zebra = *addr;
-			else
-				addr = &bgp->router_id_zebra;
+			bgp->router_id_zebra = *addr;
 
 			if (!bgp->router_id_static.s_addr) {
 				/* Router ID is updated if there are no active
@@ -4367,8 +4369,6 @@ struct bgp *bgp_lookup_by_name(const char *name)
 	return bgp_lookup_by_name_filter(name, true);
 }
 
-/* Lookup BGP instance based on VRF id. */
-/* Note: Only to be used for incoming messages from Zebra. */
 /*
  * The BGP instance of the VRF of a name, for the VRF's events: NULL where
  * there is none. A view is never the instance of a VRF, whatever its name:
@@ -4382,6 +4382,8 @@ struct bgp *bgp_lookup_vrf_instance(const char *name, bool filter_auto)
 	return bgp && bgp->inst_type == BGP_INSTANCE_TYPE_VRF ? bgp : NULL;
 }
 
+/* Lookup BGP instance based on VRF id. */
+/* Note: Only to be used for incoming messages from Zebra. */
 struct bgp *bgp_lookup_by_vrf_id(vrf_id_t vrf_id)
 {
 	struct vrf *vrf;
@@ -4556,6 +4558,13 @@ int bgp_get(struct bgp **bgp_val, as_t *as, const char *name,
 	if (inst_type == BGP_INSTANCE_TYPE_VIEW)
 		bgp->vrf_id = VRF_DEFAULT;
 
+	/*
+	 * An instance of the default VRF has zebra's router ID at once: zebra
+	 * tells it once per change, and a view does not register for it. A
+	 * VRF instance gets it when it registers with its VRF.
+	 */
+	if (inst_type != BGP_INSTANCE_TYPE_VRF)
+		bgp->router_id_zebra = bm->router_id_zebra;
 	bgp_router_id_set(bgp, &bgp->router_id_zebra, true);
 	bgp_address_init(bgp);
 	bgp_tip_hash_init(bgp);
