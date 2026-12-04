@@ -708,10 +708,16 @@ enum bgp_cfg_result bgp_global_update_delay_set_check(uint16_t update_delay,
 	 */
 	if (bm->v_update_delay == BGP_UPDATE_DELAY_DEFAULT) {
 		for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
-			const char *vrf_name = bgp->name;
+			const char *vrf_name = NULL;
 
-			if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
-				vrf_name = VRF_DEFAULT_NAME;
+			/*
+			 * the name only of an instance that the rule has a
+			 * line for: the name of the default VRF is a call
+			 */
+			if (bgp->v_update_delay != BGP_UPDATE_DELAY_DEFAULT)
+				vrf_name = bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT
+						   ? VRF_DEFAULT_NAME
+						   : bgp->name;
 			if (bgp_global_update_delay_instance_rule(bm->v_update_delay,
 								  bgp->v_update_delay, vrf_name,
 								  out) != BGP_CFG_OK)

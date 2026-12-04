@@ -354,7 +354,9 @@ extern enum bgp_cfg_result bgp_global_graceful_shutdown_unset(struct bgp_cfg_out
  * while no instance has one of its own.
  * global_update_delay: the update delay of the process, 0 for none.
  * instance_update_delay: the one of the instance, 0 for none.
- * vrf_name: how the text names the instance.
+ * vrf_name: how the text names the instance. Looked at only for an
+ * instance that has an update delay while the process has none, so a
+ * caller may pass NULL in every other case.
  * BGP_CFG_WARNED with a line about the instance, else BGP_CFG_OK.
  */
 extern enum bgp_cfg_result bgp_global_update_delay_instance_rule(uint16_t global_update_delay,
