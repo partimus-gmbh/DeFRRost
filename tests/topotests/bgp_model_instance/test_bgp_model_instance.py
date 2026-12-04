@@ -149,6 +149,7 @@ ONOFF = [
         "no bgp hard-administrative-reset",
     ),
     ("graceful-restart/notification", False, "no bgp graceful-restart notification"),
+    ("reject-as-sets", False, "no bgp reject-as-sets"),
     # these also refresh the sessions of the instance
     (
         "route-reflection/client-to-client",
@@ -208,6 +209,8 @@ NUMBERS = [
         "bgp conditional-advertisement timer 77",
     ),
     ("packets-per-write", 33, "write-quanta 33"),
+    ("default-local-preference", 250, "bgp default local-preference 250"),
+    ("minimum-holdtime", 9, "bgp minimum-holdtime 9"),
     ("packets-per-read", 7, "read-quanta 7"),
     ("default-originate/evaluation-interval", 21, "bgp default-originate timer 21"),
 ]
