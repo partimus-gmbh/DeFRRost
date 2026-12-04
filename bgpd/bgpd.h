@@ -2763,6 +2763,7 @@ extern struct peer *peer_lookup_by_conf_if(struct bgp *bgp, const char *ifname);
 extern struct peer *peer_lookup_by_hostname(struct bgp *bgp, const char *hostname);
 extern void bgp_peer_conf_if_to_su_update(struct peer_connection *connection);
 extern int peer_group_listen_range_del(struct peer_group *group, struct prefix *range);
+extern struct bgp *bgp_lookup_vrf_instance(const char *name, bool filter_auto);
 extern struct peer_group *peer_group_lookup(struct bgp *bgp, const char *name);
 extern struct peer_group *peer_group_get(struct bgp *bgp, const char *name);
 extern struct peer *peer_create_bind_dynamic_neighbor(struct bgp *bgp,

@@ -4369,6 +4369,19 @@ struct bgp *bgp_lookup_by_name(const char *name)
 
 /* Lookup BGP instance based on VRF id. */
 /* Note: Only to be used for incoming messages from Zebra. */
+/*
+ * The BGP instance of the VRF of a name, for the VRF's events: NULL where
+ * there is none. A view is never the instance of a VRF, whatever its name:
+ * it lives in the default VRF, and a VRF of its name that appears later
+ * leaves it there.
+ */
+struct bgp *bgp_lookup_vrf_instance(const char *name, bool filter_auto)
+{
+	struct bgp *bgp = bgp_lookup_by_name_filter(name, filter_auto);
+
+	return bgp && bgp->inst_type == BGP_INSTANCE_TYPE_VRF ? bgp : NULL;
+}
+
 struct bgp *bgp_lookup_by_vrf_id(vrf_id_t vrf_id)
 {
 	struct vrf *vrf;
