@@ -133,6 +133,12 @@ enum bgp_cfg_result bgp_global_community_alias_set(const char *community, const 
 	struct community_alias *lookup_alias;
 	bool deleted = false;
 
+	/* the rule the model has too (aliases_validate(), bgpd/bgp_model_rules.c) */
+	if (community_alias_name_reads_as_community(alias)) {
+		bgp_cfg_out_add(out, COMMUNITY_ALIAS_READS_AS_COMMUNITY "\n", alias);
+		return BGP_CFG_WARNED;
+	}
+
 	strlcpy(ca.community, community, sizeof(ca.community));
 	strlcpy(ca.alias, alias, sizeof(ca.alias));
 

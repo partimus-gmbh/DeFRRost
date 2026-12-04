@@ -3334,6 +3334,12 @@ things on the wire.
    This command creates an alias name for a community that will be used
    later in various CLI outputs in a human-readable format.
 
+   An ALIAS that reads as a community is refused: a well-known community
+   keyword (``no-export``, ``graceful-shutdown``, ...) or a name of digits
+   and colons with at least one colon (``1:12``, ``65001:1:1``).
+   ``match alias`` compares the alias with the text of a community that
+   has no alias, so such a name would match two things.
+
    .. code-block:: frr
 
       ~# vtysh -c 'show run' | grep 'bgp community alias'
