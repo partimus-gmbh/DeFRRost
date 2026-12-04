@@ -241,14 +241,18 @@ int lib_route_map_entry_match_condition_rmap_match_condition_alias_modify(
 		rhc = nb_running_get_entry(args->dnode, NULL, true);
 		alias = yang_dnode_get_string(args->dnode, NULL);
 
-		/* Set destroy information. */
+		/*
+		 * Set destroy information. The rule depends on the alias as a
+		 * `match community` on its list: an alias given, taken or
+		 * moved makes bgpd evaluate the route-map anew
+		 * (bgpd/bgp_community_alias.c).
+		 */
 		rhc->rhc_mhook = bgp_route_match_delete;
 		rhc->rhc_rule = "alias";
-		rhc->rhc_event = RMAP_EVENT_MATCH_DELETED;
+		rhc->rhc_event = RMAP_EVENT_ALIAS_DELETED;
 
-		ret = bgp_route_match_add(rhc->rhc_rmi, "alias", alias,
-					  RMAP_EVENT_MATCH_ADDED, args->errmsg,
-					  args->errmsg_len);
+		ret = bgp_route_match_add(rhc->rhc_rmi, "alias", alias, RMAP_EVENT_ALIAS_ADDED,
+					  args->errmsg, args->errmsg_len);
 
 		if (ret != RMAP_COMPILE_SUCCESS) {
 			rhc->rhc_mhook = NULL;

@@ -9,6 +9,7 @@
 #include "memory.h"
 #include "lib/jhash.h"
 #include "frrstr.h"
+#include "routemap.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_community.h"
@@ -201,14 +202,13 @@ static void bgp_community_alias_show(const struct community_alias *ca, void *arg
 	vty_out(vty, "bgp community alias %s %s\n", ca->community, ca->alias);
 }
 
-int bgp_community_alias_write(struct vty *vty)
 /* The lines of the running configuration (and of show bgp state-text). */
+int bgp_community_alias_write(struct vty *vty)
 {
 	bgp_ca_walk_sorted(bgp_ca_community_hash, bgp_community_alias_show, vty);
 	return 1;
 }
 
-void bgp_ca_community_insert(struct community_alias *ca)
 /*
  * The community table is what `match alias` reads (bgp_community2alias()):
  * an alias that comes into it or leaves it changes the result of the
@@ -217,12 +217,14 @@ void bgp_ca_community_insert(struct community_alias *ca)
  * (bgpd/bgp_routemap_nb_config.c registers it). A rename is the old alias
  * leaving and the new one coming.
  */
+void bgp_ca_community_insert(struct community_alias *ca)
 {
-	bgp_ca_key_fill(ca);
 	struct community_alias *held;
 
+	bgp_ca_key_fill(ca);
 	held = hash_get(bgp_ca_community_hash, ca, bgp_community_alias_alloc);
 	bgp_ca_generation++;
+	route_map_notify_dependencies(held->alias, RMAP_EVENT_ALIAS_ADDED);
 }
 
 void bgp_ca_alias_insert(struct community_alias *ca)
@@ -239,6 +241,10 @@ void bgp_ca_community_delete(struct community_alias *ca)
 	bgp_ca_key_fill(ca);
 	data = hash_release(bgp_ca_community_hash, ca);
 	bgp_ca_generation++;
+	/* the alias the table held, which need not be the one of ca */
+	if (data)
+		route_map_notify_dependencies(data->alias, RMAP_EVENT_ALIAS_DELETED);
+	XFREE(MTYPE_COMMUNITY_ALIAS, data);
 }
 
 void bgp_ca_alias_delete(struct community_alias *ca)
@@ -324,13 +330,13 @@ static void bgp_community_alias_complete(const struct community_alias *ca, void 
 	vector_set(comps, XSTRDUP(MTYPE_COMPLETION, ca->alias));
 }
 
+/* The alias names, in the order of the lines of the configuration. */
 static void bgp_community_alias_cmd_completion(vector comps,
 					       struct cmd_token *token)
 {
 	bgp_ca_walk_sorted(bgp_ca_alias_hash, bgp_community_alias_complete, comps);
 }
 
-/* The alias names, in the order of the lines of the configuration. */
 static const struct cmd_variable_handler community_alias_handlers[] = {
 	{.varname = "alias_name",
 	 .completions = bgp_community_alias_cmd_completion},

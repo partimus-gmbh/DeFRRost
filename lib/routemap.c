@@ -608,6 +608,7 @@ enum route_map_dep_type {
 	ROUTE_MAP_DEP_PLIST,
 	ROUTE_MAP_DEP_ASPATH,
 	ROUTE_MAP_DEP_FILTER,
+	ROUTE_MAP_DEP_ALIAS,
 	ROUTE_MAP_DEP_MAX,
 };
 
@@ -1406,6 +1407,7 @@ static bool route_map_event_is_dependency(route_map_event_t event)
 	case RMAP_EVENT_LLIST_ADDED:
 	case RMAP_EVENT_ASLIST_ADDED:
 	case RMAP_EVENT_FILTER_ADDED:
+	case RMAP_EVENT_ALIAS_ADDED:
 		return true;
 	case RMAP_EVENT_SET_ADDED:
 	case RMAP_EVENT_SET_DELETED:
@@ -1422,6 +1424,7 @@ static bool route_map_event_is_dependency(route_map_event_t event)
 	case RMAP_EVENT_LLIST_DELETED:
 	case RMAP_EVENT_ASLIST_DELETED:
 	case RMAP_EVENT_FILTER_DELETED:
+	case RMAP_EVENT_ALIAS_DELETED:
 		break;
 	}
 	return false;
@@ -1539,6 +1542,8 @@ static route_map_event_t get_route_map_delete_event(route_map_event_t type)
 		return RMAP_EVENT_ASLIST_DELETED;
 	case RMAP_EVENT_FILTER_ADDED:
 		return RMAP_EVENT_FILTER_DELETED;
+	case RMAP_EVENT_ALIAS_ADDED:
+		return RMAP_EVENT_ALIAS_DELETED;
 	case RMAP_EVENT_SET_ADDED:
 	case RMAP_EVENT_SET_DELETED:
 	case RMAP_EVENT_SET_REPLACED:
@@ -1554,6 +1559,7 @@ static route_map_event_t get_route_map_delete_event(route_map_event_t type)
 	case RMAP_EVENT_LLIST_DELETED:
 	case RMAP_EVENT_ASLIST_DELETED:
 	case RMAP_EVENT_FILTER_DELETED:
+	case RMAP_EVENT_ALIAS_DELETED:
 		/* This function returns the appropriate 'deleted' event type
 		 * for every 'added' event type passed to this function.
 		 * This is done only for named entities used in the
@@ -3010,6 +3016,7 @@ static int route_map_dep_update(struct hash *dephash, const char *dep_name,
 	case RMAP_EVENT_LLIST_ADDED:
 	case RMAP_EVENT_CALL_ADDED:
 	case RMAP_EVENT_FILTER_ADDED:
+	case RMAP_EVENT_ALIAS_ADDED:
 		if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP)))
 			zlog_debug("Adding dependency for filter %s in route-map %s",
 				   dep_name, rmap_name);
@@ -3039,6 +3046,7 @@ static int route_map_dep_update(struct hash *dephash, const char *dep_name,
 	case RMAP_EVENT_LLIST_DELETED:
 	case RMAP_EVENT_CALL_DELETED:
 	case RMAP_EVENT_FILTER_DELETED:
+	case RMAP_EVENT_ALIAS_DELETED:
 		if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP)))
 			zlog_debug("Deleting dependency for filter %s in route-map %s",
 				   dep_name, rmap_name);
@@ -3138,6 +3146,10 @@ static struct hash *route_map_get_dep_hash(route_map_event_t event)
 	case RMAP_EVENT_FILTER_ADDED:
 	case RMAP_EVENT_FILTER_DELETED:
 		upd8_hash = route_map_dep_hash[ROUTE_MAP_DEP_FILTER];
+		break;
+	case RMAP_EVENT_ALIAS_ADDED:
+	case RMAP_EVENT_ALIAS_DELETED:
+		upd8_hash = route_map_dep_hash[ROUTE_MAP_DEP_ALIAS];
 		break;
 	/*
 	 * Should we actually be ignoring these?

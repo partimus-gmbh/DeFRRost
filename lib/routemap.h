@@ -95,6 +95,9 @@ typedef enum {
 	RMAP_EVENT_ASLIST_DELETED,
 	RMAP_EVENT_FILTER_ADDED,
 	RMAP_EVENT_FILTER_DELETED,
+	/* an alias of a community or large community (bgpd `match alias`) */
+	RMAP_EVENT_ALIAS_ADDED,
+	RMAP_EVENT_ALIAS_DELETED,
 } route_map_event_t;
 
 /* Depth limit in RMAP recursion using RMAP_CALL. */
