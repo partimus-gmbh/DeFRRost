@@ -729,8 +729,9 @@ static void frame_clear_case(struct bgp *bgp)
 		probe_due("in the log", "another function",
 			  strcmp(probe_logged(2)->callee, "bgp_zebra_send_capabilities") != 0,
 			  false);
-		probe_due("in the log", "graceful restart being disabled", probe_logged(2)->arg[0],
-			  true);
+		if (!strcmp(probe_logged(2)->callee, "bgp_zebra_send_capabilities"))
+			probe_due("in the log", "graceful restart being disabled",
+				  probe_logged(2)->arg[0], true);
 	}
 	probe_due("in the log", "a call beyond the calls", probe_logged(38) != NULL, false);
 	for (i = 0; i < 36; i++) {
@@ -865,9 +866,15 @@ static void frame_clear_case(struct bgp *bgp)
 		probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(),
 			  1);
 		probe_due("in the log", "the record missing", probe_logged(0) == NULL, false);
-		if (probe_logged(0))
-			probe_due("in the log", "another instance than VRF RED",
-				  probe_logged(0)->bgp != red, false);
+		if (probe_logged(0)) {
+			probe_due("in the log", "another function than the best path run",
+				  strcmp(probe_logged(0)->callee,
+					 "bgp_recalculate_all_bestpaths") != 0,
+				  false);
+			if (!strcmp(probe_logged(0)->callee, "bgp_recalculate_all_bestpaths"))
+				probe_due("in the log", "another instance than VRF RED",
+					  probe_logged(0)->bgp != red, false);
+		}
 		/* the texts of two lines, one behind the other */
 		probe_due("after it", "what the commands printed being another",
 			  strcmp(probe_answer(), "% Malformed bgp cluster identifier\n"
