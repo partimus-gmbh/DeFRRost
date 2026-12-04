@@ -1807,6 +1807,9 @@ class Router(Node):
             "bfd_dplane_listener": 0,
         }
         self.daemon_instances = {"ospfd": []}
+        # The daemons a test killed with killRouterDaemons() and has not
+        # started again: checkRouterRunning() does not expect them.
+        self.killed_by_test = set()
         self.daemons_options = {"zebra": ""}
         self.reportCores = True
         self.version = None
@@ -2315,6 +2318,9 @@ class Router(Node):
             for daemon in self.daemons:
                 if self.daemons[daemon] == 1:
                     daemons_list.append(daemon)
+        # What is started here is expected to run from now on, also when
+        # a test had killed it.
+        self.killed_by_test.difference_update(daemons_list)
 
         tail_log_files = []
         check_daemon_files = []
@@ -2900,7 +2906,11 @@ class Router(Node):
         (ospfd) or one instance (ospfd-1), wait until they exited if wait,
         and remove their pidfiles. Returns the core check's errors (with
         wait), and the names no daemon was killed for as not running. The
-        core check runs also when a daemon had exited before (a crash)."""
+        core check runs also when a daemon had exited before (a crash).
+        The names a daemon was killed for are not expected to run until
+        startRouterDaemons() starts them again: checkRouterRunning() and
+        with it tgen.routers_have_failure() skip them. A daemon that had
+        exited before it was killed stays expected, so its crash shows."""
 
         def asked(name, d):
             return name == d or name.startswith(d + "-")
@@ -2927,6 +2937,7 @@ class Router(Node):
         daemonsNotRunning = [
             d for d in daemons if not any(asked(name, d) for name, _ in killed)
         ]
+        self.killed_by_test.update(d for d in daemons if d not in daemonsNotRunning)
         if len(daemonsNotRunning) > 0:
             errors = errors + "Daemons are not running", daemonsNotRunning
 
@@ -3026,6 +3037,8 @@ class Router(Node):
             if daemon == "fpm_listener":
                 continue
             if daemon == "bfd_dplane_listener":
+                continue
+            if daemon in self.killed_by_test:
                 continue
             if (self.daemons[daemon] == 1) and not (daemon in daemonsRunning):
                 sys.stderr.write("%s: Daemon %s not running\n" % (self.name, daemon))
