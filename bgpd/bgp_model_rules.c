@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * The rules of the BGP models that read nothing but the candidate tree: of
- * the match lists (frr-bgp-policy) and of the instances (frr-bgp).
+ * the match lists (frr-bgp-policy) and of the instances and their
+ * neighbors (frr-bgp), with the resolver and the leaf table of the
+ * neighbors that bgpd reads them by.
  *
  * mgmtd and bgpd compile this file. mgmtd refuses at the commit what bgpd
  * would refuse, also while bgpd is away: otherwise mgmtd's running holds
@@ -33,21 +35,28 @@
 
 #define POLICY "/frr-bgp-policy:bgp-policy"
 
-bool bgp_model_value_is(const struct lyd_node *inst, const char *path, const char *name)
+/* Whether the leaf of schema has the named value name. */
+static bool schema_has_value(const struct lysc_node *schema, const char *name)
 {
-	const struct lyd_node *leaf = inst ? yang_dnode_get(inst, path) : NULL;
 	const struct lysc_type_enum *named;
 	unsigned int at;
-	bool known = false;
 
-	if (!leaf)
-		return false;
-	named = (const struct lysc_type_enum *)((const struct lysc_node_leaf *)leaf->schema)->type;
+	named = (const struct lysc_type_enum *)((const struct lysc_node_leaf *)schema)->type;
 	if (named->basetype == LY_TYPE_ENUM)
 		for (at = 0; at < LYA_COUNT(named->enums); at++)
 			if (!strcmp(named->enums[at].name, name))
-				known = true;
-	assertf(known, "the model has no value %s of %s", name, path);
+				return true;
+	return false;
+}
+
+bool bgp_model_value_is(const struct lyd_node *inst, const char *path, const char *name)
+{
+	const struct lyd_node *leaf = inst ? yang_dnode_get(inst, path) : NULL;
+
+	if (!leaf)
+		return false;
+	assertf(schema_has_value(leaf->schema, name), "the model has no value %s of %s", name,
+		path);
 	return !strcmp(yang_dnode_get_string(leaf, NULL), name);
 }
 
@@ -575,15 +584,31 @@ bool bgp_model_view_has(const char *path)
 }
 
 /*
- * The settings below /frr-bgp:bgp, outside the neighbors, peer-groups,
- * address families and dynamic neighbors, that the model has and bgpd does
- * not build yet. A tree that writes a leaf below one of them itself is
- * refused, so that no commit succeeds that changes nothing in bgpd. The
- * rows of an instance are the ones of not_built_instance, which a view has
- * too.
+ * The settings below /frr-bgp:bgp, outside the neighbors, peer-groups and
+ * address families, that the model has and bgpd does not build yet. A tree
+ * that writes a leaf below one of them itself is refused, so that no
+ * commit succeeds that changes nothing in bgpd. A setting bgpd builds has
+ * no row. The rows of an instance are the ones of
+ * not_built_instance, which a view and the BGP of a tenant have too.
+ *
+ * The neighbors and peer-groups of the base instance are checked leaf by
+ * leaf against the leaf table (bgp_model_neighbor_leaves). Of the lists
+ * below, every entry is refused, whatever it writes: the interface
+ * neighbors of every instance, and the neighbors and peer-groups of every
+ * instance other than the base instance (a view, the BGP of a tenant).
  */
 static const char *const not_built_instance[] = {
 	"srv6",
+	"dynamic-neighbors",
+};
+
+static const char *const not_built_entries_instance[] = {
+	"interface-neighbor",
+};
+
+static const char *const not_built_entries_other[] = {
+	"neighbor",
+	"peer-group",
 };
 
 static const char *const not_built[] = {
@@ -607,9 +632,13 @@ static const struct lyd_node *first_written_below(const struct lyd_node *node)
 	return NULL;
 }
 
-/* The first leaf that a tree writes itself below a row of rows, from node. */
+/*
+ * The first leaf that a tree writes itself below a row of rows, from node.
+ * entries: the rows are lists whose every entry counts, an entry that
+ * writes no leaf but its key as itself.
+ */
 static const struct lyd_node *not_built_written(const struct lyd_node *node,
-						const char *const *rows, size_t count)
+						const char *const *rows, size_t count, bool entries)
 {
 	const struct lyd_node *leaf = NULL;
 	struct ly_set *set;
@@ -622,30 +651,438 @@ static const struct lyd_node *not_built_written(const struct lyd_node *node,
 		err = lyd_find_xpath(node, rows[i], &set);
 		/* a path libyang cannot evaluate is a defect of the table */
 		assertf(err == LY_SUCCESS, "no data path: %s", rows[i]);
-		for (at = 0; !leaf && at < set->count; at++)
+		for (at = 0; !leaf && at < set->count; at++) {
 			leaf = first_written_below(set->dnodes[at]);
+			if (!leaf && entries)
+				leaf = set->dnodes[at];
+		}
 		ly_set_free(set, NULL);
 	}
 	return leaf;
 }
 
-/* node: the base (/frr-bgp:bgp) or a view, which has the rows of an instance only. */
-static int not_built_validate(const struct lyd_node *node, bool base, char *errmsg,
-			      size_t errmsg_len)
+/* The refusal of a setting bgpd does not build, by the path of node. */
+static int not_built_refused(const struct lyd_node *node, char *errmsg, size_t errmsg_len)
 {
-	const struct lyd_node *leaf;
 	char xpath[XPATH_MAXLEN];
 
-	leaf = not_built_written(node, not_built_instance, array_size(not_built_instance));
-	if (!leaf && base)
-		leaf = not_built_written(node, not_built, array_size(not_built));
-	if (!leaf)
-		return NB_OK;
-	yang_dnode_get_path(leaf, xpath, sizeof(xpath));
+	yang_dnode_get_path(node, xpath, sizeof(xpath));
 	snprintfrr(errmsg, errmsg_len,
 		   "%s: this setting is not built yet in bgpd, remove it from the configuration",
 		   xpath);
 	return NB_ERR_VALIDATION;
+}
+
+/*
+ * node: the base (/frr-bgp:bgp), or another instance (a view, the BGP of a
+ * tenant), which has the rows of an instance only and no neighbors.
+ */
+static int not_built_validate(const struct lyd_node *node, bool base, char *errmsg,
+			      size_t errmsg_len)
+{
+	const struct lyd_node *leaf;
+
+	leaf = not_built_written(node, not_built_instance, array_size(not_built_instance), false);
+	if (!leaf)
+		leaf = not_built_written(node, not_built_entries_instance,
+					 array_size(not_built_entries_instance), true);
+	if (!leaf && base)
+		leaf = not_built_written(node, not_built, array_size(not_built), false);
+	if (!leaf && !base)
+		leaf = not_built_written(node, not_built_entries_other,
+					 array_size(not_built_entries_other), true);
+	if (!leaf)
+		return NB_OK;
+	return not_built_refused(leaf, errmsg, errmsg_len);
+}
+
+/*
+ * The neighbors of the base instance.
+ */
+
+/* The units: the keys that choose the layer, then the other leaves, each to a NULL. */
+static const char *const local_as_keys[] = {
+	"local-as/as-number",
+	NULL,
+};
+
+static const char *const local_as_others[] = {
+	"local-as/prepend-on-receive",
+	"local-as/prepend-instance-as-on-send",
+	"local-as/dual-as",
+	NULL,
+};
+
+static const char *const source_keys[] = {
+	"transport/source-address",
+	"transport/source-interface",
+	NULL,
+};
+
+static const char *const ttl_keys[] = {
+	"ebgp-multihop",
+	"ttl-security-hops",
+	NULL,
+};
+
+static const char *const no_others[] = {
+	NULL,
+};
+
+static const struct {
+	const char *const *keys;
+	const char *const *others;
+} units[] = {
+	[BGP_MODEL_UNIT_LOCAL_AS] = { local_as_keys, local_as_others },
+	[BGP_MODEL_UNIT_SOURCE] = { source_keys, no_others },
+	[BGP_MODEL_UNIT_TTL] = { ttl_keys, no_others },
+};
+
+static const char *const owner_names[] = {
+	[BGP_MODEL_PLAIN] = "plain",	       [BGP_MODEL_IDENTITY] = "identity",
+	[BGP_MODEL_MEMBERSHIP] = "membership", [BGP_MODEL_ADMIN] = "admin",
+	[BGP_MODEL_TIMERS] = "timers",	       [BGP_MODEL_SOFT_VERSION] = "software-version",
+	[BGP_MODEL_FAMILIES] = "families",
+};
+
+const char *bgp_model_owner_name(enum bgp_model_owner owner)
+{
+	return owner_names[owner];
+}
+
+/* A leaf that resolves alone: its path, whether neighbor-defaults has it, its owner. */
+#define LEAF(p, d, o) { .path = (p), .defaults = (d), .owner = (o) }
+/* The admin-state of a family that neighbor-defaults has. */
+#define FAMILY(name) LEAF("address-family/" name "/admin-state", true, BGP_MODEL_FAMILIES)
+
+/*
+ * The leaves of a neighbor that bgpd builds, each with whether
+ * neighbor-defaults has it and its owner: a leaf an entry writes and the
+ * table lacks is refused.
+ */
+const struct bgp_model_neighbor_leaf bgp_model_neighbor_leaves[] = {
+	LEAF("remote-as", false, BGP_MODEL_IDENTITY),
+	{ .path = "peer-group", .member_only = true, .owner = BGP_MODEL_MEMBERSHIP },
+	LEAF("admin-state", true, BGP_MODEL_ADMIN),
+	LEAF("shutdown-message", false, BGP_MODEL_ADMIN),
+	LEAF("enforce-first-as", true, BGP_MODEL_PLAIN),
+	LEAF("timers/keepalive", true, BGP_MODEL_TIMERS),
+	LEAF("timers/holdtime", true, BGP_MODEL_TIMERS),
+	LEAF("timers/connect-retry", true, BGP_MODEL_PLAIN),
+	LEAF("capability/dynamic", true, BGP_MODEL_PLAIN),
+	LEAF("capability/software-version", true, BGP_MODEL_SOFT_VERSION),
+	LEAF("capability/software-version-latest-encoding", true, BGP_MODEL_SOFT_VERSION),
+	LEAF("capability/link-local-next-hop", true, BGP_MODEL_PLAIN),
+	LEAF("transport/passive-mode", false, BGP_MODEL_PLAIN),
+	FAMILY("ipv4-unicast"),
+	FAMILY("ipv4-multicast"),
+	FAMILY("ipv4-labeled-unicast"),
+	FAMILY("ipv6-unicast"),
+	FAMILY("ipv6-multicast"),
+	FAMILY("ipv6-labeled-unicast"),
+	FAMILY("ipv4-vpn"),
+	FAMILY("ipv6-vpn"),
+	FAMILY("ipv4-flowspec"),
+	FAMILY("ipv6-flowspec"),
+	FAMILY("l2vpn-evpn"),
+};
+
+const size_t bgp_model_neighbor_leaves_count = array_size(bgp_model_neighbor_leaves);
+
+const struct bgp_model_neighbor_leaf *bgp_model_neighbor_leaf(const char *path)
+{
+	size_t i;
+
+	for (i = 0; i < bgp_model_neighbor_leaves_count; i++)
+		if (!strcmp(bgp_model_neighbor_leaves[i].path, path))
+			return &bgp_model_neighbor_leaves[i];
+	return NULL;
+}
+
+/* Whether path is one of paths, which end at NULL. */
+static bool path_among(const char *const *paths, const char *path)
+{
+	size_t i;
+
+	for (i = 0; paths[i]; i++)
+		if (!strcmp(paths[i], path))
+			return true;
+	return false;
+}
+
+bool bgp_model_unit_has(enum bgp_model_unit unit, const char *path)
+{
+	if (unit == BGP_MODEL_ALONE)
+		return false;
+	return path_among(units[unit].keys, path) || path_among(units[unit].others, path);
+}
+
+void bgp_model_layers_of(const struct lyd_node *entry, struct bgp_model_layers *layers)
+{
+	const struct lyd_node *inst = lyd_parent(entry);
+	const struct lyd_node *other;
+	const char *group = NULL;
+
+	layers->own = entry;
+	layers->group = NULL;
+	layers->defaults = inst ? yang_dnode_get(inst, "neighbor-defaults") : NULL;
+	/* a peer-group has no peer-group leaf */
+	if (!is_named(entry, "peer-group") && bgp_model_written(entry, "peer-group"))
+		group = yang_dnode_get_string(entry, "peer-group");
+	if (!group)
+		return;
+	LY_LIST_FOR (lyd_child(inst), other)
+		if (is_named(other, "peer-group") &&
+		    !strcmp(yang_dnode_get_string(other, "name"), group))
+			layers->group = other;
+}
+
+/* Whether layer writes path, or for a unit a key of it. */
+static bool layer_writes(const struct lyd_node *layer, enum bgp_model_unit unit, const char *path)
+{
+	size_t i;
+
+	if (unit == BGP_MODEL_ALONE)
+		return bgp_model_written(layer, path);
+	for (i = 0; units[unit].keys[i]; i++)
+		if (bgp_model_written(layer, units[unit].keys[i]))
+			return true;
+	return false;
+}
+
+const struct lyd_node *bgp_model_resolve(const struct bgp_model_layers *layers, const char *path,
+					 enum bgp_model_unit unit, bool defaults)
+{
+	assertf(unit == BGP_MODEL_ALONE || bgp_model_unit_has(unit, path),
+		"%s is no leaf of its unit", path);
+	if (layer_writes(layers->own, unit, path))
+		return layers->own;
+	if (layer_writes(layers->group, unit, path))
+		return layers->group;
+	if (defaults && layer_writes(layers->defaults, unit, path))
+		return layers->defaults;
+	return NULL;
+}
+
+const struct lyd_node *bgp_model_inherited(const struct bgp_model_layers *layers, const char *path)
+{
+	const struct bgp_model_neighbor_leaf *row = bgp_model_neighbor_leaf(path);
+
+	assertf(row, "bgpd builds no neighbor leaf %s", path);
+	if (row->member_only)
+		return bgp_model_written(layers->own, path) ? layers->own : NULL;
+	return bgp_model_resolve(layers, path, row->unit, row->defaults);
+}
+
+bool bgp_model_inherited_bool(const struct bgp_model_layers *layers, const char *path, bool dflt)
+{
+	const struct lyd_node *from = bgp_model_inherited(layers, path);
+
+	/* a unit's layer need not write each of its leaves */
+	if (!bgp_model_written(from, path))
+		return dflt;
+	return yang_dnode_get_bool(from, "%s", path);
+}
+
+uint32_t bgp_model_inherited_number(const struct bgp_model_layers *layers, const char *path,
+				    uint32_t dflt)
+{
+	return bgp_model_leaf_number(bgp_model_inherited(layers, path), path, dflt);
+}
+
+const char *bgp_model_inherited_string(const struct bgp_model_layers *layers, const char *path,
+				       const char *dflt)
+{
+	const struct lyd_node *from = bgp_model_inherited(layers, path);
+
+	if (!bgp_model_written(from, path))
+		return dflt;
+	return yang_dnode_get_string(from, "%s", path);
+}
+
+bool bgp_model_inherited_is(const struct bgp_model_layers *layers, const char *path,
+			    const char *name, const char *dflt)
+{
+	const struct lyd_node *from = bgp_model_inherited(layers, path);
+	const struct lysc_node *schema;
+
+	if (bgp_model_written(from, path))
+		return bgp_model_value_is(from, path, name);
+	schema = lys_find_path(NULL, layers->own->schema, path, 0);
+	assertf(schema && schema_has_value(schema, name) && schema_has_value(schema, dflt),
+		"the model has no value %s or %s of %s", name, dflt, path);
+	return !strcmp(dflt, name);
+}
+
+const struct lyd_node *bgp_model_item_next(const struct lyd_node *layer, const char *path,
+					   const struct lyd_node *at)
+{
+	const struct lyd_node *first = NULL;
+	struct ly_set *set = NULL;
+
+	/* libyang keeps the items of one leaf-list next to each other */
+	if (at)
+		return at->next && at->next->schema == at->schema ? at->next : NULL;
+	if (!layer || lyd_find_xpath(layer, path, &set) != LY_SUCCESS)
+		return NULL;
+	if (set->count)
+		first = set->dnodes[0];
+	ly_set_free(set, NULL);
+	return first;
+}
+
+bool bgp_model_remote_as_refused(const char *remote_as, const char *group, char *text, size_t size)
+{
+	if (remote_as)
+		return false;
+	if (group)
+		snprintfrr(text, size,
+			   "remote-as: neither the neighbor nor its peer-group %s sets it", group);
+	else
+		strlcpy(text, "remote-as: a neighbor needs it, from itself or from its peer-group",
+			size);
+	return true;
+}
+
+bool bgp_model_unicast_labeled_refused(const char *afi, bool unicast, bool labeled, char *text,
+				       size_t size)
+{
+	if (!unicast || !labeled)
+		return false;
+	snprintfrr(text, size,
+		   "address-family/%s-unicast and address-family/%s-labeled-unicast are both enabled: a neighbor is in unicast or in labeled unicast of %s, not in both",
+		   afi, afi, !strcmp(afi, "ipv4") ? "IPv4" : "IPv6");
+	return true;
+}
+
+/* The data path of node below entry, without keys: "timers/holdtime". */
+static void relative_path(const struct lyd_node *entry, const struct lyd_node *node, char *path,
+			  size_t size)
+{
+	char below[XPATH_MAXLEN];
+	const struct lyd_node *at;
+
+	path[0] = '\0';
+	for (at = node; at && at != entry; at = lyd_parent(at)) {
+		strlcpy(below, path, sizeof(below));
+		snprintfrr(path, size, "%s%s%s", at->schema->name, below[0] ? "/" : "", below);
+	}
+}
+
+/*
+ * The first leaf that entry (a neighbor or peer-group of the base
+ * instance) writes itself and the leaf table lacks: bgpd would not apply
+ * it.
+ */
+static const struct lyd_node *neighbor_not_built(const struct lyd_node *entry)
+{
+	char path[XPATH_MAXLEN];
+	struct lyd_node *at;
+
+	LYD_TREE_DFS_BEGIN (entry, at) {
+		if (CHECK_FLAG(at->schema->nodetype, LYS_LEAF | LYS_LEAFLIST) &&
+		    !CHECK_FLAG(at->flags, LYD_DEFAULT) && !lysc_is_key(at->schema)) {
+			relative_path(entry, at, path, sizeof(path));
+			if (!bgp_model_neighbor_leaf(path))
+				return at;
+		}
+		LYD_TREE_DFS_END(entry, at);
+	}
+	return NULL;
+}
+
+/*
+ * The families a neighbor is in one at a time: unicast or labeled unicast
+ * of one AFI (bgpd refuses the second, peer_activate_af()). Unset
+ * everywhere: the YANG defaults of neighbor-defaults, where a tree has no
+ * implicit defaults.
+ */
+static const struct {
+	const char *afi;
+	const char *unicast_dflt;
+} one_of[] = {
+	{ "ipv4", "enable" },
+	{ "ipv6", "disable" },
+};
+
+/* The rules on the resolved values of a neighbor of the base instance. */
+static int neighbor_validate(const struct lyd_node *neighbor, char *errmsg, size_t errmsg_len)
+{
+	char text[512], path[64];
+	struct bgp_model_layers layers;
+	const char *remote_as, *group, *message;
+	bool refused, unicast, labeled;
+	size_t i;
+
+	bgp_model_layers_of(neighbor, &layers);
+	remote_as = bgp_model_inherited_string(&layers, "remote-as", NULL);
+	group = bgp_model_inherited_string(&layers, "peer-group", NULL);
+	refused = bgp_model_remote_as_refused(remote_as, group, text, sizeof(text));
+	/* the YANG counts characters, the message goes out in at most so many bytes */
+	message = bgp_model_inherited_string(&layers, "shutdown-message", "");
+	if (!refused)
+		refused = bgp_shutdown_message_refused(strlen(message), text, sizeof(text));
+	for (i = 0; !refused && i < array_size(one_of); i++) {
+		snprintfrr(path, sizeof(path), "address-family/%s-unicast/admin-state",
+			   one_of[i].afi);
+		unicast = bgp_model_inherited_is(&layers, path, "enable", one_of[i].unicast_dflt);
+		snprintfrr(path, sizeof(path), "address-family/%s-labeled-unicast/admin-state",
+			   one_of[i].afi);
+		labeled = bgp_model_inherited_is(&layers, path, "enable", "disable");
+		refused = bgp_model_unicast_labeled_refused(one_of[i].afi, unicast, labeled, text,
+							    sizeof(text));
+	}
+	if (!refused)
+		return NB_OK;
+	snprintfrr(errmsg, errmsg_len, "neighbor %s: %s",
+		   yang_dnode_get_string(neighbor, "address"), text);
+	return NB_ERR_VALIDATION;
+}
+
+/*
+ * The neighbors and peer-groups of the base instance: first a leaf bgpd
+ * does not build, in any of them, then the rules of each neighbor.
+ */
+static int neighbors_validate(const struct lyd_node *base, char *errmsg, size_t errmsg_len)
+{
+	const struct lyd_node *entry, *leaf;
+	int ret = NB_OK;
+
+	LY_LIST_FOR (lyd_child(base), entry) {
+		if (!is_named(entry, "neighbor") && !is_named(entry, "peer-group"))
+			continue;
+		leaf = neighbor_not_built(entry);
+		if (leaf)
+			return not_built_refused(leaf, errmsg, errmsg_len);
+	}
+	LY_LIST_FOR (lyd_child(base), entry)
+		if (ret == NB_OK && is_named(entry, "neighbor"))
+			ret = neighbor_validate(entry, errmsg, errmsg_len);
+	return ret;
+}
+
+#define BGP_TENANTS "/frr-services:services/l3vpn/frr-bgp:bgp"
+
+/*
+ * The BGP of the tenants, which bgpd does not take from mgmtd yet
+ * (bgp_model_tenant_finish()): what an instance other than the base
+ * instance does not build, its neighbors included.
+ */
+static int tenants_validate(const struct lyd_node *tree, char *errmsg, size_t errmsg_len)
+{
+	struct ly_set *set = NULL;
+	int ret = NB_OK;
+	uint32_t at;
+
+	/* a bgpd has no tenant in its tree, and its context may not implement frr-services */
+	if (!tree || lyd_find_xpath(tree, BGP_TENANTS, &set) != LY_SUCCESS) {
+		ly_set_free(set, NULL);
+		return NB_OK;
+	}
+	for (at = 0; ret == NB_OK && at < set->count; at++)
+		ret = not_built_validate(set->dnodes[at], false, errmsg, errmsg_len);
+	ly_set_free(set, NULL);
+	return ret;
 }
 
 /*
@@ -732,24 +1169,29 @@ static int view_validate(const struct lyd_node *view, const struct lyd_node *all
 /*
  * The base instance is checked also without an AS: its leaves are what the
  * instance runs with once a commit gives it one, and that commit is not
- * the place to refuse what an earlier one took. Then each view.
+ * the place to refuse what an earlier one took. Its neighbors likewise.
+ * Then each view, then the BGP of each tenant.
  */
 int bgp_model_instance_rules(const struct nb_config *candidate,
 			     const struct nb_config_cbs *changes, char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *base, *all, *view;
-	int ret;
+	int ret = NB_OK;
 
 	base = candidate->dnode ? yang_dnode_get(candidate->dnode, BGP_BASE) : NULL;
-	if (!base)
-		return NB_OK;
-	all = yang_dnode_get(base, "all-instances");
-	ret = not_built_validate(base, true, errmsg, errmsg_len);
+	if (base) {
+		all = yang_dnode_get(base, "all-instances");
+		ret = not_built_validate(base, true, errmsg, errmsg_len);
+		if (ret == NB_OK)
+			ret = neighbors_validate(base, errmsg, errmsg_len);
+		if (ret == NB_OK)
+			ret = instance_validate(base, all, errmsg, errmsg_len);
+		for (view = bgp_model_next_view(base, NULL); ret == NB_OK && view;
+		     view = bgp_model_next_view(base, view))
+			ret = view_validate(view, all, errmsg, errmsg_len);
+	}
 	if (ret == NB_OK)
-		ret = instance_validate(base, all, errmsg, errmsg_len);
-	for (view = bgp_model_next_view(base, NULL); ret == NB_OK && view;
-	     view = bgp_model_next_view(base, view))
-		ret = view_validate(view, all, errmsg, errmsg_len);
+		ret = tenants_validate(candidate->dnode, errmsg, errmsg_len);
 	return ret;
 }
 
