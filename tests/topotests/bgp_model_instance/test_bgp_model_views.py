@@ -357,7 +357,7 @@ RESERVED = [
 ]
 
 
-@pytest.mark.parametrize("name,message", RESERVED)
+@pytest.mark.parametrize("name,message", RESERVED, ids=[name for name, _ in RESERVED])
 def test_a_reserved_view_name_is_refused(tgen, name, message):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
