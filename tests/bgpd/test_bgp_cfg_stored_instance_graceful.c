@@ -268,6 +268,17 @@ static void instance_case(const struct form *form, const struct scenario *scenar
 	messages_due(bgp);
 	stored_due("what zebra was told last", bgp->present_zebra_gr_state, told);
 
+	/*
+	 * The setter indexes its table of transitions with the mode it
+	 * finds. A first call that left a mode outside that table ends the
+	 * case here, with what was not as due: no second call.
+	 */
+	if ((unsigned int)bgp->global_gr_present_state > GLOBAL_INVALID) {
+		stored_due("the mode after the first call being outside the table", true, false);
+		stored_end();
+		return;
+	}
+
 	zebra.answers = "W";
 	zebra.calls = 0;
 	stored_due("the result of the second call", form->instance(bgp, &out),
@@ -364,13 +375,24 @@ static void process_case(const struct form *form, const char *says, bool in_plac
 			   instances[i].global_gr_present_state, in_place ? before[i] : after[i]);
 	stored_due("the number of messages to zebra", zebra.calls, messages);
 
-	/* again: the flag is in place and nothing is done */
-	zebra.answers = "W";
-	zebra.calls = 0;
-	stored_due("the result of the second call", form->process(&out), BGP_CFG_OK);
-	texts_due(&out, "");
-	stored_due("the flags of the process after the second call", process.flags, after_flags);
-	stored_due("the number of messages to zebra of the second call", zebra.calls, 0);
+	/*
+	 * again: the flag is in place and nothing is done. No second call
+	 * when the first one left a mode outside the table of transitions
+	 * that a walk would index with it.
+	 */
+	for (i = 0; i < count; i++)
+		if ((unsigned int)instances[i].global_gr_present_state > GLOBAL_INVALID)
+			break;
+	stored_due("a mode after the first call being outside the table", i < count, false);
+	if (i == count) {
+		zebra.answers = "W";
+		zebra.calls = 0;
+		stored_due("the result of the second call", form->process(&out), BGP_CFG_OK);
+		texts_due(&out, "");
+		stored_due("the flags of the process after the second call", process.flags,
+			   after_flags);
+		stored_due("the number of messages to zebra of the second call", zebra.calls, 0);
+	}
 
 	bm = kept;
 	list_delete(&process.bgp);
