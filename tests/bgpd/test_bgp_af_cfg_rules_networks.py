@@ -38,5 +38,12 @@ for case in [
     "aggregate prefix rule: an IPv6 prefix of 32 bits",
     "aggregate removal rule: none",
     "aggregate removal rule: one",
+    "distance source removal rule: none",
+    "distance source removal rule: none, the distance not looked at",
+    "distance source removal rule: another distance",
+    "distance source removal rule: the distance",
+    "dampening rule: suppress below reuse",
+    "dampening rule: suppress equal to reuse",
+    "dampening rule: the defaults",
 ]:
     TestBgpAfCfgRulesNetworks.okfail(case)

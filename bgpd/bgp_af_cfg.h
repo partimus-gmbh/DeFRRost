@@ -189,6 +189,131 @@ bgp_af_aggregate_set(struct bgp *bgp, afi_t afi, safi_t safi, const struct prefi
 extern enum bgp_cfg_result bgp_af_aggregate_unset(struct bgp *bgp, afi_t afi, safi_t safi,
 						  const struct prefix *p, struct bgp_cfg_out *out);
 
+/*
+ * The table-map of an address family: bgp->table_map[afi][safi]. The
+ * classic helpers bgp_table_map_set() and bgp_table_map_unset() in
+ * bgp_route.c keep their names and their vty and call the setters below.
+ * The two handlers stay as they are.
+ * CLI: table-map WORD
+ * CLI: no table-map WORD
+ *
+ * bgp_af_table_map_set(): name (not NULL) replaces the name in place, the
+ * route-map is looked up by name with route_map_lookup_by_name(), which
+ * prints no warning for a route-map that is not there (kept), and the
+ * counters of the old and the new route-map are moved. No refusal.
+ * bgp_af_table_map_unset(): the name and the route-map are removed,
+ * whatever name the command gave (kept: the classic handler does not
+ * compare it), also when none was there. No refusal.
+ * Both then call bgp_zebra_announce_table(bgp, afi, safi) when
+ * bgp_fibupd_safi(safi), also when the value was in place already.
+ */
+extern enum bgp_cfg_result bgp_af_table_map_set(struct bgp *bgp, afi_t afi, safi_t safi,
+						const char *name);
+extern enum bgp_cfg_result bgp_af_table_map_unset(struct bgp *bgp, afi_t afi, safi_t safi);
+
+/*
+ * The distances of an address family: bgp->distance_ebgp, distance_ibgp and
+ * distance_local of [afi][safi]. The two handlers keep their parse (atoi()
+ * of the three numbers) and call the setters.
+ * CLI: distance bgp (1-255) (1-255) (1-255)
+ * CLI: no distance bgp [(1-255) (1-255) (1-255)]
+ *
+ * bgp_af_distance_set(): when any of the three differs from the value in
+ * place, all three are written and bgp_announce_routes_distance_update()
+ * (bgp_route.c) is called with afi and safi. Values in place: nothing.
+ * bgp_af_distance_unset(): the same with three zeros (kept: the numbers
+ * the command gives are not looked at). No refusal.
+ */
+extern enum bgp_cfg_result bgp_af_distance_set(struct bgp *bgp, afi_t afi, safi_t safi,
+					       uint8_t distance_ebgp, uint8_t distance_ibgp,
+					       uint8_t distance_local);
+extern enum bgp_cfg_result bgp_af_distance_unset(struct bgp *bgp, afi_t afi, safi_t safi);
+
+/*
+ * The distances of an IP source prefix: bgp_distance_table[afi][safi]
+ * (bgp_route.c), ONE table per address family for the whole process, not
+ * one per instance. So these setters take no instance: a command in VRF
+ * RED changes what the default instance prints and uses, and the deletion
+ * of any instance empties the tables of all (bgp_delete() calls
+ * bgp_address_family_distance_delete(), bgpd.c). The classic helpers
+ * bgp_distance_set() and bgp_distance_unset() in bgp_route.c keep their
+ * names, their vty and the parse of the prefix ("Malformed prefix" and
+ * CMD_WARNING_CONFIG_FAILED). The eight handlers stay as they are, and
+ * they answer CMD_SUCCESS whatever their helper returns (kept): a refusal
+ * prints its text and the command succeeds.
+ * CLI: distance (1-255) A.B.C.D/M
+ * CLI: no distance (1-255) A.B.C.D/M
+ * CLI: distance (1-255) A.B.C.D/M WORD
+ * CLI: no distance (1-255) A.B.C.D/M WORD
+ * CLI: distance (1-255) X:X::X:X/M
+ * CLI: no distance (1-255) X:X::X:X/M
+ * CLI: distance (1-255) X:X::X:X/M WORD
+ * CLI: no distance (1-255) X:X::X:X/M WORD
+ */
+
+/*
+ * Rule: the removal finds an entry of the prefix (configured) whose
+ * distance is the one the command gave. The texts have no "% " (kept).
+ */
+extern enum bgp_cfg_result bgp_af_distance_source_unset_rule(bool configured, int distance,
+							     int configured_distance,
+							     struct bgp_cfg_out *out);
+/*
+ * The check of the removal: the rule with the entry of p, looked up by the
+ * prefix as the command typed it (the lookup masks it: 10.9.9.9/8 finds
+ * the entry of 10.0.0.0/8), and the distance as the command gave it. It
+ * looks the node up and gives its lock back (bgp_node_lookup(),
+ * bgp_dest_unlock_node()).
+ */
+extern enum bgp_cfg_result bgp_af_distance_source_unset_check(afi_t afi, safi_t safi,
+							      const struct prefix *p, int distance,
+							      struct bgp_cfg_out *out);
+/*
+ * bgp_af_distance_source_set(): the entry of p (the node of bgp_node_get(),
+ * which masks the prefix) is made when there is none, then its distance is
+ * written and its access-list name replaced by access_list (NULL: none, the
+ * one in place is removed). No refusal, no call out.
+ *
+ * bgp_af_distance_source_unset(): the entry of p and distance as in the
+ * check; the rule's refusal is BGP_CFG_REFUSED with its text and nothing
+ * removed. Else the entry is freed and taken out of the table. The
+ * access-list name the command gave is not looked at (kept), so it takes
+ * none.
+ */
+extern enum bgp_cfg_result bgp_af_distance_source_set(afi_t afi, safi_t safi,
+						      const struct prefix *p, uint8_t distance,
+						      const char *access_list);
+extern enum bgp_cfg_result bgp_af_distance_source_unset(afi_t afi, safi_t safi,
+							const struct prefix *p, int distance,
+							struct bgp_cfg_out *out);
+
+/*
+ * Dampening of an address family: bgp->damp[afi][safi] and the flag
+ * BGP_CONFIG_DAMPENING. The values the handler gives when they are absent
+ * stay in the handler (half-life DEFAULT_HALF_LIFE minutes, reuse
+ * DEFAULT_REUSE, suppress DEFAULT_SUPPRESS, four times the half-life as
+ * the maximum), so do the minutes to seconds and its two assert() calls.
+ * CLI: bgp dampening [(1-45) [(1-20000) (1-50000) (1-255)]]
+ * CLI: no bgp dampening [(1-45) [(1-20000) (1-50000) (1-255)]]
+ *
+ * Rule: suppress less than reuse is refused, BGP_CFG_REFUSED with "Suppress
+ * value cannot be less than reuse value " (a space before the newline, no
+ * "% ", kept). Equal values are accepted. The classic handler answers
+ * CMD_SUCCESS to this refusal (kept), where the neighbor's dampening
+ * refuses the same with CMD_WARNING_CONFIG_FAILED.
+ */
+extern enum bgp_cfg_result bgp_af_dampening_set_rule(int reuse, int suppress,
+						     struct bgp_cfg_out *out);
+/*
+ * bgp_af_dampening_set(): bgp_damp_enable() (bgp_damp.c) with half and max
+ * in seconds. bgp_af_dampening_unset(): bgp_damp_disable(). No refusal:
+ * the classic handlers answered the result of these two as their code,
+ * and both return 0 on every path (bgp_damp.c, read).
+ */
+extern enum bgp_cfg_result bgp_af_dampening_set(struct bgp *bgp, afi_t afi, safi_t safi,
+						time_t half, unsigned int reuse,
+						unsigned int suppress, time_t max);
+extern enum bgp_cfg_result bgp_af_dampening_unset(struct bgp *bgp, afi_t afi, safi_t safi);
 
 /* Redistribution, maximum-paths, prefer-global, upa. */
 

@@ -9448,46 +9448,25 @@ void bgp_purge_static_redist_routes(struct bgp *bgp)
 		bgp_purge_af_static_redist_routes(bgp, afi, safi);
 }
 
+/*
+ * Its one caller, bgp_table_map, passes argv[1]->arg, never NULL: the
+ * branch for NULL, which removed the table-map as bgp_table_map_unset()
+ * does, is gone.
+ */
 static int bgp_table_map_set(struct vty *vty, afi_t afi, safi_t safi,
 			     const char *rmap_name)
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_rmap *rmap;
 
-	rmap = &bgp->table_map[afi][safi];
-	if (rmap_name) {
-		XFREE(MTYPE_ROUTE_MAP_NAME, rmap->name);
-		route_map_counter_decrement(rmap->map);
-		rmap->name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap_name);
-		rmap->map = route_map_lookup_by_name(rmap_name);
-		route_map_counter_increment(rmap->map);
-	} else {
-		XFREE(MTYPE_ROUTE_MAP_NAME, rmap->name);
-		route_map_counter_decrement(rmap->map);
-		rmap->map = NULL;
-	}
-
-	if (bgp_fibupd_safi(safi))
-		bgp_zebra_announce_table(bgp, afi, safi);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_af_table_map_set(bgp, afi, safi, rmap_name), NULL);
 }
 
 static int bgp_table_map_unset(struct vty *vty, afi_t afi, safi_t safi,
 			       const char *rmap_name)
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_rmap *rmap;
 
-	rmap = &bgp->table_map[afi][safi];
-	XFREE(MTYPE_ROUTE_MAP_NAME, rmap->name);
-	route_map_counter_decrement(rmap->map);
-	rmap->map = NULL;
-
-	if (bgp_fibupd_safi(safi))
-		bgp_zebra_announce_table(bgp, afi, safi);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_af_table_map_unset(bgp, afi, safi), NULL);
 }
 
 void bgp_config_write_table_map(struct vty *vty, struct bgp *bgp, afi_t afi,
@@ -19139,8 +19118,6 @@ static int bgp_distance_set(struct vty *vty, const char *distance_str,
 	safi_t safi;
 	struct prefix p;
 	uint8_t distance;
-	struct bgp_dest *dest;
-	struct bgp_distance *bdistance;
 
 	afi = bgp_node_afi(vty);
 	safi = bgp_node_safi(vty);
@@ -19153,26 +19130,10 @@ static int bgp_distance_set(struct vty *vty, const char *distance_str,
 
 	distance = atoi(distance_str);
 
-	/* Get BGP distance node. */
-	dest = bgp_node_get(bgp_distance_table[afi][safi], &p);
-	bdistance = bgp_dest_get_bgp_distance_info(dest);
-	if (bdistance)
-		bgp_dest_unlock_node(dest);
-	else {
-		bdistance = bgp_distance_new();
-		bgp_dest_set_bgp_distance_info(dest, bdistance);
-	}
-
-	/* Set distance value. */
-	bdistance->distance = distance;
-
-	/* Reset access-list configuration. */
-	XFREE(MTYPE_AS_LIST, bdistance->access_list);
-	if (access_list_str)
-		bdistance->access_list =
-			XSTRDUP(MTYPE_AS_LIST, access_list_str);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty,
+				  bgp_af_distance_source_set(afi, safi, &p, distance,
+							     access_list_str),
+				  NULL);
 }
 
 static int bgp_distance_unset(struct vty *vty, const char *distance_str,
@@ -19183,8 +19144,8 @@ static int bgp_distance_unset(struct vty *vty, const char *distance_str,
 	safi_t safi;
 	struct prefix p;
 	int distance;
-	struct bgp_dest *dest;
-	struct bgp_distance *bdistance;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result res;
 
 	afi = bgp_node_afi(vty);
 	safi = bgp_node_safi(vty);
@@ -19195,30 +19156,13 @@ static int bgp_distance_unset(struct vty *vty, const char *distance_str,
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	dest = bgp_node_lookup(bgp_distance_table[afi][safi], &p);
-	if (!dest) {
-		vty_out(vty, "Can't find specified prefix\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	bdistance = bgp_dest_get_bgp_distance_info(dest);
 	distance = atoi(distance_str);
 
-	if (bdistance->distance != distance) {
-		vty_out(vty, "Distance does not match configured\n");
-		bgp_dest_unlock_node(dest);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
+	res = bgp_af_distance_source_unset_check(afi, safi, &p, distance, &out);
+	if (res == BGP_CFG_OK)
+		res = bgp_af_distance_source_unset(afi, safi, &p, distance, &out);
 
-	XFREE(MTYPE_AS_LIST, bdistance->access_list);
-	bgp_distance_free(bdistance);
-
-	bgp_dest_set_bgp_path_info(dest, NULL);
-	dest = bgp_dest_unlock_node(dest);
-	assert(dest);
-	bgp_dest_unlock_node(dest);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, res, &out);
 }
 
 void bgp_address_family_distance_delete(void)
@@ -19365,15 +19309,10 @@ DEFUN (bgp_distance,
 	afi = bgp_node_afi(vty);
 	safi = bgp_node_safi(vty);
 
-	if (bgp->distance_ebgp[afi][safi] != distance_ebgp
-	    || bgp->distance_ibgp[afi][safi] != distance_ibgp
-	    || bgp->distance_local[afi][safi] != distance_local) {
-		bgp->distance_ebgp[afi][safi] = distance_ebgp;
-		bgp->distance_ibgp[afi][safi] = distance_ibgp;
-		bgp->distance_local[afi][safi] = distance_local;
-		bgp_announce_routes_distance_update(bgp, afi, safi);
-	}
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty,
+				  bgp_af_distance_set(bgp, afi, safi, distance_ebgp, distance_ibgp,
+						      distance_local),
+				  NULL);
 }
 
 DEFUN (no_bgp_distance,
@@ -19393,15 +19332,7 @@ DEFUN (no_bgp_distance,
 	afi = bgp_node_afi(vty);
 	safi = bgp_node_safi(vty);
 
-	if (bgp->distance_ebgp[afi][safi] != 0
-	    || bgp->distance_ibgp[afi][safi] != 0
-	    || bgp->distance_local[afi][safi] != 0) {
-		bgp->distance_ebgp[afi][safi] = 0;
-		bgp->distance_ibgp[afi][safi] = 0;
-		bgp->distance_local[afi][safi] = 0;
-		bgp_announce_routes_distance_update(bgp, afi, safi);
-	}
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_af_distance_unset(bgp, afi, safi), NULL);
 }
 
 
@@ -19534,6 +19465,8 @@ DEFUN (bgp_damp_set,
 	int reuse = DEFAULT_REUSE;
 	int suppress = DEFAULT_SUPPRESS;
 	int max = 4 * half;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 
 	if (argc == 6) {
 		half = atoi(argv[idx_half_life]->arg) * 60;
@@ -19551,14 +19484,16 @@ DEFUN (bgp_damp_set,
 	 */
 	assert(reuse);
 	assert(half);
-	if (suppress < reuse) {
-		vty_out(vty,
-			"Suppress value cannot be less than reuse value \n");
-		return 0;
+	ret = bgp_af_dampening_set_rule(reuse, suppress, &out);
+	if (ret != BGP_CFG_OK) {
+		/* kept: the classic command answers success to this refusal */
+		bgp_cfg_out_fini(&out);
+		return CMD_SUCCESS;
 	}
 
-	return bgp_damp_enable(bgp, bgp_node_afi(vty), bgp_node_safi(vty), half,
-			       reuse, suppress, max);
+	ret = bgp_af_dampening_set(bgp, bgp_node_afi(vty), bgp_node_safi(vty), half, reuse,
+				   suppress, max);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFUN (bgp_damp_unset,
@@ -19573,7 +19508,10 @@ DEFUN (bgp_damp_unset,
        "Maximum duration to suppress a stable route\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	return bgp_damp_disable(bgp, bgp_node_afi(vty), bgp_node_safi(vty));
+	return bgp_cfg_vty_result(vty,
+				  bgp_af_dampening_unset(bgp, bgp_node_afi(vty),
+							 bgp_node_safi(vty)),
+				  NULL);
 }
 
 /* Display specified route of BGP table. */

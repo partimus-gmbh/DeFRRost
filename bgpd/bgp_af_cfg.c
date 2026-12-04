@@ -27,6 +27,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_af_cfg.h"
 #include "bgpd/bgp_cfg.h"
+#include "bgpd/bgp_damp.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_route.h"
@@ -487,6 +488,190 @@ enum bgp_cfg_result bgp_af_aggregate_set(struct bgp *bgp, afi_t afi, safi_t safi
 	return BGP_CFG_OK;
 }
 
+/* The body of upstream FRR's bgp_table_map_set() (bgp_route.c). */
+enum bgp_cfg_result bgp_af_table_map_set(struct bgp *bgp, afi_t afi, safi_t safi, const char *name)
+{
+	struct bgp_rmap *rmap;
+
+	rmap = &bgp->table_map[afi][safi];
+	XFREE(MTYPE_ROUTE_MAP_NAME, rmap->name);
+	route_map_counter_decrement(rmap->map);
+	rmap->name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, name);
+	rmap->map = route_map_lookup_by_name(name);
+	route_map_counter_increment(rmap->map);
+
+	if (bgp_fibupd_safi(safi))
+		bgp_zebra_announce_table(bgp, afi, safi);
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's bgp_table_map_unset() (bgp_route.c). */
+enum bgp_cfg_result bgp_af_table_map_unset(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	struct bgp_rmap *rmap;
+
+	rmap = &bgp->table_map[afi][safi];
+	XFREE(MTYPE_ROUTE_MAP_NAME, rmap->name);
+	route_map_counter_decrement(rmap->map);
+	rmap->map = NULL;
+
+	if (bgp_fibupd_safi(safi))
+		bgp_zebra_announce_table(bgp, afi, safi);
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's bgp_distance (bgp_route.c). */
+enum bgp_cfg_result bgp_af_distance_set(struct bgp *bgp, afi_t afi, safi_t safi,
+					uint8_t distance_ebgp, uint8_t distance_ibgp,
+					uint8_t distance_local)
+{
+	if (bgp->distance_ebgp[afi][safi] != distance_ebgp ||
+	    bgp->distance_ibgp[afi][safi] != distance_ibgp ||
+	    bgp->distance_local[afi][safi] != distance_local) {
+		bgp->distance_ebgp[afi][safi] = distance_ebgp;
+		bgp->distance_ibgp[afi][safi] = distance_ibgp;
+		bgp->distance_local[afi][safi] = distance_local;
+		bgp_announce_routes_distance_update(bgp, afi, safi);
+	}
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's no_bgp_distance (bgp_route.c). */
+enum bgp_cfg_result bgp_af_distance_unset(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	if (bgp->distance_ebgp[afi][safi] != 0 || bgp->distance_ibgp[afi][safi] != 0 ||
+	    bgp->distance_local[afi][safi] != 0) {
+		bgp->distance_ebgp[afi][safi] = 0;
+		bgp->distance_ibgp[afi][safi] = 0;
+		bgp->distance_local[afi][safi] = 0;
+		bgp_announce_routes_distance_update(bgp, afi, safi);
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_af_distance_source_unset_rule(bool configured, int distance,
+						      int configured_distance,
+						      struct bgp_cfg_out *out)
+{
+	if (!configured) {
+		bgp_cfg_out_add(out, "Can't find specified prefix\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	if (configured_distance != distance) {
+		bgp_cfg_out_add(out, "Distance does not match configured\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_af_distance_source_unset_check(afi_t afi, safi_t safi,
+						       const struct prefix *p, int distance,
+						       struct bgp_cfg_out *out)
+{
+	struct bgp_dest *dest;
+	int configured_distance;
+
+	dest = bgp_node_lookup(bgp_distance_table[afi][safi], p);
+	if (!dest)
+		return bgp_af_distance_source_unset_rule(false, distance, 0, out);
+
+	configured_distance = bgp_dest_get_bgp_distance_info(dest)->distance;
+	bgp_dest_unlock_node(dest);
+
+	return bgp_af_distance_source_unset_rule(true, distance, configured_distance, out);
+}
+
+/* The body of upstream FRR's bgp_distance_set() (bgp_route.c), the part behind the parse. */
+enum bgp_cfg_result bgp_af_distance_source_set(afi_t afi, safi_t safi, const struct prefix *p,
+					       uint8_t distance, const char *access_list)
+{
+	struct bgp_dest *dest;
+	struct bgp_distance *bdistance;
+
+	/* Get BGP distance node. */
+	dest = bgp_node_get(bgp_distance_table[afi][safi], p);
+	bdistance = bgp_dest_get_bgp_distance_info(dest);
+	if (bdistance)
+		bgp_dest_unlock_node(dest);
+	else {
+		bdistance = bgp_distance_new();
+		bgp_dest_set_bgp_distance_info(dest, bdistance);
+	}
+
+	/* Set distance value. */
+	bdistance->distance = distance;
+
+	/* Reset access-list configuration. */
+	XFREE(MTYPE_AS_LIST, bdistance->access_list);
+	if (access_list)
+		bdistance->access_list = XSTRDUP(MTYPE_AS_LIST, access_list);
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's bgp_distance_unset() (bgp_route.c), the part behind the parse. */
+enum bgp_cfg_result bgp_af_distance_source_unset(afi_t afi, safi_t safi, const struct prefix *p,
+						 int distance, struct bgp_cfg_out *out)
+{
+	enum bgp_cfg_result ret;
+	struct bgp_dest *dest;
+	struct bgp_distance *bdistance;
+
+	dest = bgp_node_lookup(bgp_distance_table[afi][safi], p);
+	if (!dest)
+		return bgp_af_distance_source_unset_rule(false, distance, 0, out);
+
+	bdistance = bgp_dest_get_bgp_distance_info(dest);
+
+	ret = bgp_af_distance_source_unset_rule(true, distance, bdistance->distance, out);
+	if (ret != BGP_CFG_OK) {
+		bgp_dest_unlock_node(dest);
+		return ret;
+	}
+
+	XFREE(MTYPE_AS_LIST, bdistance->access_list);
+	bgp_distance_free(bdistance);
+
+	bgp_dest_set_bgp_path_info(dest, NULL);
+	dest = bgp_dest_unlock_node(dest);
+	assert(dest);
+	bgp_dest_unlock_node(dest);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_af_dampening_set_rule(int reuse, int suppress, struct bgp_cfg_out *out)
+{
+	if (suppress < reuse) {
+		bgp_cfg_out_add(out, "Suppress value cannot be less than reuse value \n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's bgp_damp_set (bgp_route.c). */
+enum bgp_cfg_result bgp_af_dampening_set(struct bgp *bgp, afi_t afi, safi_t safi, time_t half,
+					 unsigned int reuse, unsigned int suppress, time_t max)
+{
+	/* returns 0 on every path (bgp_damp.c) */
+	bgp_damp_enable(bgp, afi, safi, half, reuse, suppress, max);
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's bgp_damp_unset (bgp_route.c). */
+enum bgp_cfg_result bgp_af_dampening_unset(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	/* returns 0 on every path (bgp_damp.c) */
+	bgp_damp_disable(bgp, afi, safi);
+	return BGP_CFG_OK;
+}
 
 /* Redistribution, maximum-paths, prefer-global, upa. */
 
