@@ -27,7 +27,8 @@
  * (test_bgp_instance_cli_identity.c's) and the shutdown of an instance (test_bgp_instance_cli_restart_notes.c's). Their calls are
  * read from the frame's log, the message of a shutdown at its call.
  *
- * Each case gives one command twice. After each of the two calls it
+ * Each case gives one command twice, except the cases of the community
+ * alias, which give a sequence of different commands. After each call it
  * compares the result code, what the command printed, the fields of
  * `struct snap`, the number of calls of EVERY stand-in a command of this
  * file can meet (none where none is due, and the total of the program),
@@ -689,33 +690,59 @@ struct pair {
 /* The most pairs of a table that a step of a case names. */
 #define PAIRS_MAX 3
 
-/* The entries of the community table, which the configuration prints. */
-static int community_entries(void)
+/*
+ * What the configuration prints of the community table: a line per entry,
+ * in the order of the table. The carriage return that the session of a
+ * terminal puts in front of a line feed is taken out. The caller frees.
+ */
+static char *community_text(void)
 {
 	struct vty *vty = vty_new();
-	char *text, *at;
-	int n = 0;
+	char *text, *from, *to;
 
 	vty->type = VTY_TERM;
 	bgp_community_alias_write(vty);
 	text = buffer_getstr(vty->obuf);
-	for (at = text; *at; at++)
-		if (*at == '\n')
-			n++;
-	XFREE(MTYPE_TMP, text);
+	for (from = to = text; *from; from++) {
+		if (from[0] == '\r' && from[1] == '\n')
+			continue;
+		*to++ = *from;
+	}
+	*to = '\0';
 	vty_close(vty);
+	return text;
+}
+
+/* How many lines of text are line (given without its line feed). NULL: all lines. */
+static int lines_of(const char *text, const char *line)
+{
+	const char *at = text;
+	int n = 0;
+
+	while (*at) {
+		const char *end = strchr(at, '\n');
+		size_t len = end ? (size_t)(end - at) : strlen(at);
+
+		if (!line || (len == strlen(line) && !memcmp(at, line, len)))
+			n++;
+		at += len + (end ? 1 : 0);
+	}
 	return n;
 }
 
 /*
  * Both alias tables of the process as a case wants them: the number of
- * entries of each, and the pairs that a clean key finds in each.
+ * entries of each, and the pairs that a clean key finds in each. The
+ * configuration prints every entry of the community table as a line of
+ * its community and its alias: each pair of by_community once, and as
+ * many times more as printed_again says for it, and no other line.
  */
 struct tables {
 	int communities;
 	struct pair by_community[PAIRS_MAX];
 	int aliases;
 	struct pair by_alias[PAIRS_MAX];
+	int printed_again[PAIRS_MAX];
 };
 
 /*
@@ -723,16 +750,34 @@ struct tables {
  * of each, and for each pair that is due the entry under its community in
  * the one table and under its alias in the other, with what the entry
  * holds. A key is looked up as a command gives it: in a structure of all
- * zero.
+ * zero. An entry that such a key does not find is still printed by the
+ * configuration, so the lines of the configuration are compared too: how
+ * often each pair that is due is printed, and that no other line is.
  */
 static void tables_due(const char *when, const struct tables *want)
 {
 	const struct community_alias *found;
 	struct community_alias key;
+	char *text = community_text();
+	char line[128];
+	int printed = 0;
 	int i;
 
-	probe_due(when, "the number of entries of the community table", community_entries(),
+	probe_due(when, "the number of entries of the community table", lines_of(text, NULL),
 		  want->communities);
+	for (i = 0; i < PAIRS_MAX && want->by_community[i].community; i++) {
+		int times;
+
+		snprintfrr(line, sizeof(line), "bgp community alias %s %s",
+			   want->by_community[i].community, want->by_community[i].alias);
+		times = lines_of(text, line);
+		probe_due(when, "how often the configuration prints an entry that is due", times,
+			  1 + want->printed_again[i]);
+		printed += times;
+	}
+	probe_due(when, "the lines of the configuration that are no entry that is due",
+		  lines_of(text, NULL) - printed, 0);
+	XFREE(MTYPE_TMP, text);
 	probe_due(when, "the number of entries of the alias table", hashcount(bgp_ca_alias_hash),
 		  want->aliases);
 	for (i = 0; i < PAIRS_MAX && want->by_community[i].community; i++) {
@@ -885,11 +930,12 @@ static const struct alias_step alias_other_removed[] = {
  * of the longer one stays behind the end of the text, and the key of the
  * tables is all of the field. So the community with the alias is not
  * found, the entry of the alias is deleted and made anew, and the
- * community table gets a second entry that prints as the first. The case
- * empties the tables by ending and starting them: no command finds the
- * second entry.
+ * community table gets a second entry that prints as the first: the
+ * configuration has the line of the pair twice and no other line. The
+ * case empties the tables by ending and starting them: no command finds
+ * the second entry.
  */
-static const struct tables printed_twice = { 2, { PAIR_1A }, 1, { PAIR_1A } };
+static const struct tables printed_twice = { 2, { PAIR_1A }, 1, { PAIR_1A }, { 1 } };
 
 static const struct alias_step alias_longer[] = {
 	{ "bgp community alias 65000:1 A", CMD_SUCCESS, "", &one_a },
