@@ -6,9 +6,10 @@
 
 """
 What the flag commands of a neighbor in an address family answer and
-change (lane ff, part ff1: the commands of the helper
-peer_af_flag_modify_vty(), upa and accept-own), command by command: the
-exact bytes and the result code of every answer, taken from bgpd's vty
+change (the commands of the helper peer_af_flag_modify_vty(), upa and
+accept-own; then capability orf prefix-list, send-community by kind,
+attribute-unchanged, the encapsulation commands and
+addpath-rx-paths-limit), command by command: the exact bytes and the result code of every answer, taken from bgpd's vty
 socket, and the complete change of bgpd's running configuration
 (lib/vty_recorder.py).
 
@@ -282,7 +283,199 @@ SEND_COMMUNITY_RPKI = [
     on("192.0.2.2", "send-community all", HERE),
 ]
 
+# The commands that make several flag calls or have logic of
+# their own. A flag call of these commands is refused by no flag
+# (peer_af_flag_modify() refuses only route-reflector-client,
+# remove-private-AS and as-override by the sort, and an unknown flag), so
+# their only refusals are the lookup of the neighbor and the two of
+# encapsulation-srv6 in the unicast nodes. Rows on PG and its member show
+# the states that change what a member answers and prints.
+
+# The nodes of `capability orf prefix-list` (and its hidden alias in the
+# node of the instance).
+ORF_NODES = [
+    "ipv4_unicast",
+    "ipv4_multicast",
+    "ipv4_labeled_unicast",
+    "ipv6_unicast",
+    "ipv6_multicast",
+    "ipv6_labeled_unicast",
+]
+
+# Kept: the removal of one direction leaves the other; a removal on the
+# member while the group holds the direction takes the group's value back
+# (the flag stays set, its own mark is cleared), a set on the member marks
+# it as its own and it stays when the group's is removed. The capability
+# is sent behind the flag calls in every accepted row (r1 has no session:
+# the table does not see it, the probe does).
+ORF_FORMS = [
+    on("192.0.2.2", "capability orf prefix-list both", HERE),
+    off("192.0.2.2", "capability orf prefix-list send", HERE),
+    off("192.0.2.2", "capability orf prefix-list receive", HERE),
+    on("192.0.2.2", "capability orf prefix-list send", HERE),
+    on("192.0.2.2", "capability orf prefix-list receive", HERE),
+    off("192.0.2.2", "capability orf prefix-list both", HERE),
+    off("192.0.2.2", "capability orf prefix-list both", HERE),
+    on("PG", "capability orf prefix-list both", HERE),
+    off("192.0.2.3", "capability orf prefix-list send", HERE),
+    on("192.0.2.3", "capability orf prefix-list receive", HERE),
+    off("PG", "capability orf prefix-list both", HERE),
+    off("192.0.2.3", "capability orf prefix-list both", HERE),
+]
+
+# Kept: `both` and `all` are two and three flag calls; the removal of one
+# kind leaves the others; send-community is set by default for every kind
+# (the configuration prints the removals).
+SEND_COMMUNITY_FORMS = [
+    off("192.0.2.2", "send-community all", HERE),
+    on("192.0.2.2", "send-community both", HERE),
+    on("192.0.2.2", "send-community large", HERE),
+    off("192.0.2.2", "send-community both", HERE),
+    on("192.0.2.2", "send-community all", HERE),
+    off("192.0.2.2", "send-community standard", HERE),
+    off("192.0.2.2", "send-community large", HERE),
+    off("192.0.2.2", "send-community extended", HERE),
+    on("192.0.2.2", "send-community standard", HERE),
+    on("192.0.2.2", "send-community extended", HERE),
+    on("192.0.2.2", "send-community large", HERE),
+    off("PG", "send-community all", HERE),
+    on("192.0.2.3", "send-community both", HERE),
+    on("PG", "send-community all", HERE),
+    off("192.0.2.3", "send-community all", HERE),
+]
+
+# Kept: a form with keywords sets each named attribute and removes each
+# other one, but only where its flag is set (peer_af_flag_check() of the
+# neighbor's flags): no call for a flag that is not set. The form without a
+# keyword sets or removes all three. A removal with keywords removes only
+# those, a removal of a flag that is not set is accepted. On the member,
+# a removal of a flag the group holds takes the group's value back, so the
+# flag stays.
+ATTRIBUTE_UNCHANGED_FORMS = [
+    on("192.0.2.2", "attribute-unchanged", HERE),
+    on("192.0.2.2", "attribute-unchanged as-path", HERE),
+    on("192.0.2.2", "attribute-unchanged med next-hop", HERE),
+    off("192.0.2.2", "attribute-unchanged next-hop", HERE),
+    on("192.0.2.2", "attribute-unchanged as-path med", HERE),
+    off("192.0.2.2", "attribute-unchanged", HERE),
+    off("192.0.2.2", "attribute-unchanged med", HERE),
+    on("192.0.2.2", "attribute-unchanged next-hop", HERE),
+    on("192.0.2.2", "attribute-unchanged as-path next-hop med", HERE),
+    off("192.0.2.2", "attribute-unchanged as-path next-hop med", HERE),
+    on("PG", "attribute-unchanged", HERE),
+    on("192.0.2.3", "attribute-unchanged med", HERE),
+    off("PG", "attribute-unchanged", HERE),
+    off("192.0.2.3", "attribute-unchanged", HERE),
+    on("PG", "attribute-unchanged as-path", HERE),
+    off("192.0.2.3", "attribute-unchanged as-path", HERE),
+    off("PG", "attribute-unchanged", HERE),
+]
+
+# Kept: in l2vpn evpn a neighbor holds next-hop-unchanged from its creation
+# (peer_new()), the configuration does not print it there alone, and a
+# form with keywords that does not name next-hop removes it.
+EVPN_ATTRIBUTE_UNCHANGED = [
+    on("192.0.2.2", "attribute-unchanged as-path", node("l2vpn_evpn")),
+    off("192.0.2.2", "attribute-unchanged as-path", node("l2vpn_evpn")),
+    on("192.0.2.2", "attribute-unchanged next-hop", node("l2vpn_evpn")),
+    on("192.0.2.2", "attribute-unchanged", node("l2vpn_evpn")),
+    off("192.0.2.2", "attribute-unchanged", node("l2vpn_evpn")),
+    on("192.0.2.4", "attribute-unchanged med", node("l2vpn_evpn")),
+    off("192.0.2.4", "attribute-unchanged med", node("l2vpn_evpn")),
+]
+
+# encapsulation-srv6 and encapsulation-srv6-relax in the unicast nodes
+# (neighbor_encap_srv6, installed in IPv4 and IPv6 unicast only, IPv6 or a
+# word as the neighbor: 192.0.2.2 is a word there and found as an
+# address). Refused, CMD_WARNING_CONFIG_FAILED:
+# - the removal of the form that is not configured: "% Peer is not
+#   configured." (on the member while only the group holds it too);
+# - a set while the other form is configured: "% Peer is already
+#   configured, unset it first.".
+# Accepted without a call: a set of the form that is configured.
+# Kept: the member holds the group's form without its own mark, so a set
+# of the other form on the member is accepted and the member holds both
+# flags; the configuration prints encapsulation-srv6 then.
+# Refusals of ENCAPSULATION_SRV6_FORMS, by row (from 1): 2 and 6 "already
+# configured", 3 and 11 "not configured".
+ENCAP_UNICAST = ["ipv4_unicast", "ipv6_unicast"]
+ENCAPSULATION_SRV6_FORMS = [
+    on("192.0.2.2", "encapsulation-srv6", HERE),
+    on("192.0.2.2", "encapsulation-srv6-relax", HERE),
+    off("192.0.2.2", "encapsulation-srv6-relax", HERE),
+    off("192.0.2.2", "encapsulation-srv6", HERE),
+    on("192.0.2.2", "encapsulation-srv6-relax", HERE),
+    on("192.0.2.2", "encapsulation-srv6", HERE),
+    off("192.0.2.2", "encapsulation-srv6-relax", HERE),
+    on("PG", "encapsulation-srv6", HERE),
+    on("192.0.2.3", "encapsulation-srv6-relax", HERE),
+    off("PG", "encapsulation-srv6", HERE),
+    off("192.0.2.3", "encapsulation-srv6", HERE),
+    off("192.0.2.3", "encapsulation-srv6-relax", HERE),
+    on("PG", "encapsulation-srv6-relax", HERE),
+    on("192.0.2.3", "encapsulation-srv6-relax", HERE),
+    off("PG", "encapsulation-srv6-relax", HERE),
+    off("192.0.2.3", "encapsulation-srv6-relax", HERE),
+]
+
+# Kept: a set writes the limit whatever it was, a removal clears it with
+# any limit typed or none, also when none is set; the capability is sent
+# behind each (unseen here, r1 has no session). The group's limit is not
+# copied to its member, which takes the flag: what the member prints is
+# recorded. In the node of the instance the command works on IPv4 unicast.
+PATHS_LIMIT_FORMS = [
+    on("192.0.2.2", "addpath-rx-paths-limit 5", HERE),
+    on("192.0.2.2", "addpath-rx-paths-limit 7", HERE),
+    (HERE, "no neighbor 192.0.2.2 addpath-rx-paths-limit"),
+    (HERE, "no neighbor 192.0.2.2 addpath-rx-paths-limit"),
+    on("192.0.2.2", "addpath-rx-paths-limit 5", HERE),
+    off("192.0.2.2", "addpath-rx-paths-limit 9", HERE),
+    on("PG", "addpath-rx-paths-limit 5", HERE),
+    on("192.0.2.3", "addpath-rx-paths-limit 7", HERE),
+    (HERE, "no neighbor PG addpath-rx-paths-limit"),
+    (HERE, "no neighbor 192.0.2.3 addpath-rx-paths-limit"),
+    on("192.0.2.2", "addpath-rx-paths-limit 3", DEF),
+    on("192.0.2.2", "addpath-rx-paths-limit 4", node("ipv6_unicast")),
+    (DEF, "no neighbor 192.0.2.2 addpath-rx-paths-limit"),
+    (node("ipv6_unicast"), "no neighbor 192.0.2.2 addpath-rx-paths-limit"),
+]
+
 TABLES = {
+    "orf_prefix_send": table("capability orf prefix-list send", ORF_NODES, True),
+    "orf_prefix_receive": table("capability orf prefix-list receive", ORF_NODES, True),
+    "orf_prefix_both": table("capability orf prefix-list both", ORF_NODES, True),
+    "orf_prefix_forms": ORF_FORMS,
+    "send_community_standard": table("send-community standard", CORE, True),
+    "send_community_extended": table("send-community extended", CORE, True),
+    "send_community_large": table("send-community large", CORE, True),
+    "send_community_both": table("send-community both", CORE, True),
+    "send_community_all": table("send-community all", CORE, True),
+    "send_community_forms": SEND_COMMUNITY_FORMS,
+    "attribute_unchanged": table("attribute-unchanged", CORE + EVPN + FLOWSPEC, True),
+    "attribute_unchanged_as_path": table(
+        "attribute-unchanged as-path", CORE + EVPN + FLOWSPEC, True
+    ),
+    "attribute_unchanged_next_hop": table(
+        "attribute-unchanged next-hop", CORE + EVPN + FLOWSPEC, True
+    ),
+    "attribute_unchanged_med": table(
+        "attribute-unchanged med", CORE + EVPN + FLOWSPEC, True
+    ),
+    "attribute_unchanged_forms": ATTRIBUTE_UNCHANGED_FORMS,
+    "evpn_attribute_unchanged": EVPN_ATTRIBUTE_UNCHANGED,
+    # neighbor_encapsulation_srv6_or_mpls, in the vpn nodes only, one
+    # flag each, no refusal but the lookup.
+    "encapsulation_srv6_vpn": table("encapsulation-srv6", ["ipv4_vpn", "ipv6_vpn"]),
+    "encapsulation_mpls_vpn": table("encapsulation-mpls", ["ipv4_vpn", "ipv6_vpn"]),
+    # Refused besides the lookup: the second removal on 192.0.2.2 and the
+    # first removal on 192.0.2.3, behind the group's set ("% Peer is not
+    # configured."). The second set on 192.0.2.2 and the second set on
+    # 192.0.2.3 (its own mark) are accepted without a call.
+    "encapsulation_srv6": table("encapsulation-srv6", ENCAP_UNICAST),
+    "encapsulation_srv6_relax": table("encapsulation-srv6-relax", ENCAP_UNICAST),
+    "encapsulation_srv6_forms": ENCAPSULATION_SRV6_FORMS,
+    "addpath_paths_limit": table("addpath-rx-paths-limit 5", CORE + EVPN, True),
+    "addpath_paths_limit_forms": PATHS_LIMIT_FORMS,
     "next_hop_self": table("next-hop-self", CORE + EVPN, True),
     "next_hop_self_force": table("next-hop-self force", CORE + EVPN, True),
     # Kept: installed in the address-family nodes and in the node of the
