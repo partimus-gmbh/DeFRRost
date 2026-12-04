@@ -3331,6 +3331,10 @@ static void bgp_zebra_connected(struct zclient *zclient)
 		BGP_GR_ROUTER_DETECT_AND_SEND_CAPABILITY_TO_ZEBRA(bgp, bgp->peer);
 	}
 
+	/* A new connection starts without the route notifications */
+	bm->route_notify_requested = false;
+	bgp_zebra_route_notify_sync();
+
 	/* Retry the deferred suppress-fib-pending configuration */
 	bgp_zebra_suppress_fib_pending_config_retry();
 
@@ -3344,6 +3348,9 @@ static void bgp_zebra_disconnected(struct zclient *zclient)
 {
 	struct bgp *bgp;
 	struct listnode *node;
+
+	/* zebra forgets the route notifications of this connection */
+	bm->route_notify_requested = false;
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
 		/* zebra has lost the SIDs of BGP */

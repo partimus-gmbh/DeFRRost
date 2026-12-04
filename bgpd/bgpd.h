@@ -196,6 +196,13 @@ struct bgp_master {
 	/* Advertisement delay (ms) for suppress-fib-pending (global) */
 	uint16_t suppress_fib_adv_delay;
 
+	/*
+	 * Whether bgpd asked zebra, on the present connection, to tell it
+	 * the fate of its routes. bgp_zebra_route_notify_sync() keeps it equal
+	 * to what wait_for_fib and the instances want.
+	 */
+	bool route_notify_requested;
+
 	/* EVPN multihoming */
 	struct bgp_evpn_mh_info *mh_info;
 
@@ -2911,6 +2918,7 @@ extern int peer_group_listen_range_add(struct peer_group *group, struct prefix *
 extern void peer_group_notify_unconfig(struct peer_group *group);
 
 extern void bgp_zebra_suppress_fib_pending_config_retry(void);
+extern void bgp_zebra_route_notify_sync(void);
 
 extern int peer_activate(struct peer *peer, afi_t afi, safi_t safi);
 extern int peer_deactivate(struct peer *peer, afi_t afi, safi_t safi);

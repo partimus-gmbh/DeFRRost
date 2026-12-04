@@ -112,9 +112,6 @@ struct community_list_handler *bgp_clist;
 
 unsigned int multipath_num = MULTIPATH_NUM;
 
-/* Number of bgp instances configured for suppress fib config */
-unsigned int bgp_suppress_fib_count;
-
 static void bgp_if_finish(struct bgp *bgp);
 static void peer_drop_dynamic_neighbor(struct peer *peer);
 static void peer_ttl_update(struct peer *peer);
@@ -453,9 +450,49 @@ void bgp_router_id_static_set(struct bgp *bgp, struct in_addr id)
 			  true /* is config */);
 }
 
+/*
+ * Whether anything wants zebra to tell bgpd the fate of its routes: the
+ * global switch or an instance with its own. A view never has its own.
+ */
+static bool bgp_route_notify_wanted(void)
+{
+	struct bgp *bgp;
+	struct listnode *node;
+
+	if (bm->wait_for_fib)
+		return true;
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+		if (bgp->inst_type != BGP_INSTANCE_TYPE_VIEW &&
+		    CHECK_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_FIB_PENDING))
+			return true;
+	return false;
+}
+
+/*
+ * Make zebra's subscription follow what bgpd wants. The subscription is
+ * read from the switches each time, not counted: an instance that goes
+ * takes its part with it, and a new zebra connection, which starts
+ * without one, gets it again. Without a connection nothing is sent, the
+ * connection's start calls this again.
+ */
+void bgp_zebra_route_notify_sync(void)
+{
+	bool want = bgp_route_notify_wanted();
+
+	if (!bgp_zclient || bgp_zclient->sock < 0)
+		return;
+	if (want == bm->route_notify_requested)
+		return;
+
+	if (BGP_DEBUG(zebra, ZEBRA))
+		zlog_debug("Sending ZEBRA_ROUTE_NOTIFY_REQUEST %s", want ? "on" : "off");
+
+	zebra_route_notify_send(ZEBRA_ROUTE_NOTIFY_REQUEST, bgp_zclient, want);
+	bm->route_notify_requested = want;
+}
+
 void bm_wait_for_fib_set(bool set, uint16_t adv_delay)
 {
-	bool send_msg = false;
 	struct bgp *bgp;
 	struct peer *peer;
 	struct listnode *next, *node;
@@ -470,19 +507,7 @@ void bm_wait_for_fib_set(bool set, uint16_t adv_delay)
 	bm->wait_for_fib = set;
 	bm->suppress_fib_adv_delay = adv_delay;
 
-	if (set) {
-		if (bgp_suppress_fib_count == 0)
-			send_msg = true;
-		bgp_suppress_fib_count++;
-	} else {
-		bgp_suppress_fib_count--;
-		if (bgp_suppress_fib_count == 0)
-			send_msg = true;
-	}
-
-	if (send_msg && bgp_zclient)
-		zebra_route_notify_send(ZEBRA_ROUTE_NOTIFY_REQUEST,
-					bgp_zclient, set);
+	bgp_zebra_route_notify_sync();
 
 	/*
 	 * If this is configed at a time when peers are already set
@@ -512,7 +537,6 @@ void bm_wait_for_fib_set(bool set, uint16_t adv_delay)
 /* Set the suppress fib pending for the bgp configuration */
 void bgp_suppress_fib_pending_set(struct bgp *bgp, bool set, uint16_t adv_delay)
 {
-	bool send_msg = false;
 	bool is_retry = false;
 	struct peer *peer;
 	struct listnode *node;
@@ -536,14 +560,17 @@ void bgp_suppress_fib_pending_set(struct bgp *bgp, bool set, uint16_t adv_delay)
 	}
 
 	bgp->suppress_fib_adv_delay = adv_delay;
+	if (set)
+		SET_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
+	else
+		UNSET_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
 
 	if (!bgp_zclient || bgp_zclient->sock < 0) {
-		/* Socket not ready - mark operation as failed */
-		if (set)
-			SET_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
-		else
-			UNSET_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
-
+		/*
+		 * Socket not ready: the peers are reset once zebra is there,
+		 * by bgp_zebra_suppress_fib_pending_config_retry(), the
+		 * subscription follows then too.
+		 */
 		SET_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_FIB_PENDING_OP_DEFERRED);
 
 		if (BGP_DEBUG(zebra, ZEBRA))
@@ -554,32 +581,7 @@ void bgp_suppress_fib_pending_set(struct bgp *bgp, bool set, uint16_t adv_delay)
 		return;
 	}
 
-	if (set) {
-		SET_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
-		/* Send msg to zebra for the first instance of bgp enabled
-		 * with suppress fib
-		 */
-		if (bgp_suppress_fib_count == 0)
-			send_msg = true;
-		bgp_suppress_fib_count++;
-	} else {
-		UNSET_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
-		if (bgp_suppress_fib_count > 0)
-			bgp_suppress_fib_count--;
-
-		/* Send msg to zebra if there are no instances enabled
-		 * with suppress fib
-		 */
-		if (bgp_suppress_fib_count == 0)
-			send_msg = true;
-	}
-	/* Send route notify request to RIB */
-	if (send_msg) {
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug("Sending ZEBRA_ROUTE_NOTIFY_REQUEST");
-
-		zebra_route_notify_send(ZEBRA_ROUTE_NOTIFY_REQUEST, bgp_zclient, set);
-	}
+	bgp_zebra_route_notify_sync();
 
 	/*
 	 * If this is configed at a time when peers are already set
@@ -619,9 +621,8 @@ void bgp_zebra_suppress_fib_pending_config_retry(void)
 		bool desired_enable = CHECK_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
 
 		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug("%s: RETRY Executing deferred %s for bgp=%s bgp_suppress_fib_count=%d",
-				   __func__, desired_enable ? "enable" : "disable",
-				   bgp->name_pretty, bgp_suppress_fib_count);
+			zlog_debug("%s: RETRY Executing deferred %s for bgp=%s", __func__,
+				   desired_enable ? "enable" : "disable", bgp->name_pretty);
 
 		bgp_suppress_fib_pending_set(bgp, desired_enable,
 					     bgp->suppress_fib_adv_delay);
@@ -5039,6 +5040,15 @@ int bgp_delete(struct bgp *bgp)
 			bgp->vpn_policy[afi].rmap[dir] = NULL;
 		}
 	}
+
+	/*
+	 * The instance no longer wants route notifications, also one that
+	 * stays hidden or whose change waits for zebra: the subscription
+	 * ends with its last user.
+	 */
+	UNSET_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_FIB_PENDING);
+	UNSET_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_FIB_PENDING_OP_DEFERRED);
+	bgp_zebra_route_notify_sync();
 
 	/* Deregister from Zebra, if needed */
 	if (IS_BGP_INST_KNOWN_TO_ZEBRA(bgp) && !IS_BGP_INSTANCE_HIDDEN(bgp)) {
