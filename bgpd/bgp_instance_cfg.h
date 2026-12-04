@@ -242,7 +242,9 @@ extern int bgp_gr_mode_step_code(struct bgp_gr_mode_step step);
  *   place, whatever the message to zebra answered. The text is the one of
  *   the classic code: "% The Graceful Restart Operation failed due to an
  *   err.", or "% Invalid value" when a message to zebra was due and
- *   answered a failure. A second call does the same.
+ *   answered a failure. A second call refuses again. Whether it has a
+ *   message to send again is another matter: a message of the first call
+ *   that went out wrote down what zebra was told, and then none is due.
  * The mark of the deferral and what zebra was told last are no
  * configuration. They can be written with every result, a refusal
  * included.
