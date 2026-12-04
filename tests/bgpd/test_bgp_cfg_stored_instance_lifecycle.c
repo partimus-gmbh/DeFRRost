@@ -22,6 +22,12 @@
  * counts. Nothing of the instance is torn down. What the function itself
  * does to an instance is seen in test_bgp_instance_life.c.
  *
+ * The setter is for an instance whose check answered OK: every case asks
+ * bgp_global_instance_unset_check() for its instance first and compares
+ * that it does, without a text. The facts of an instance are ones that go
+ * together: no L3VNI in the instance of the call, and one of the two ways
+ * a VRF advertises an address family in EVPN at a time.
+ *
  * bgp_global_instance_set() refuses behind bgp_lookup_by_as_name_type()
  * and bgp_get_vty(). Both have a stand-in here that answers what the case
  * tells it to and writes nothing but the instance it is told to give.
@@ -141,6 +147,15 @@ struct member {
 
 #define ALL_FACTS ((1u << array_size(facts)) - 1)
 #define FACT(i)	  (1u << (i))
+/*
+ * Every fact that one instance can have at a time. The command that
+ * selects the advertisement of an address family with a gateway clears
+ * the one without, and the other way round (bgpd/bgp_evpn_vty.c, the
+ * handler of `advertise ipv4|ipv6 unicast`), so there are two such sets.
+ */
+#define FACT_L3VNI	 FACT(6)
+#define FACTS_NO_GATEWAY (ALL_FACTS & ~(FACT(8) | FACT(10)))
+#define FACTS_GATEWAY	 (ALL_FACTS & ~(FACT(7) | FACT(9)))
 
 /*
  * One call of the setter for instance `target` of a process with these
@@ -152,12 +167,20 @@ static void unset_call(const char *call, int target, enum bgp_cfg_result want, c
 		       const int *ends, int n_ends, unsigned int instances_before_call)
 {
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp_cfg_out check_out = BGP_CFG_OUT_INIT;
 	char what[128];
 	int i;
 
 	memset(&deleted, 0, sizeof(deleted));
 	deleted.out = &out;
 	memcpy(instances_before, instances, sizeof(instances));
+	/* what the setter asks of its caller */
+	snprintfrr(what, sizeof(what), "the check in front of %s", call);
+	stored_due(what, bgp_global_instance_unset_check(&instances[target], &check_out),
+		   BGP_CFG_OK);
+	snprintfrr(what, sizeof(what), "the check in front of %s having a text", call);
+	stored_due(what, check_out.first != NULL, false);
+	bgp_cfg_out_fini(&check_out);
 	snprintfrr(what, sizeof(what), "the result of %s", call);
 	stored_due(what, bgp_global_instance_unset(&instances[target], &out), want);
 	texts_due(&out, texts);
@@ -250,14 +273,22 @@ static void unset_case(const char *name, const struct member *members, int n, in
 static void unset_cases(void)
 {
 	static const struct member alone[] = { M_DEFAULT };
-	static const struct member others[] = { M_DEFAULT, M_VIEW(ALL_FACTS), M_VRF(0) };
+	static const struct member others[] = { M_DEFAULT, M_VIEW(FACTS_NO_GATEWAY), M_VRF(0) };
+	static const struct member others_gw[] = { M_DEFAULT, M_VIEW(FACTS_GATEWAY), M_VRF(0) };
 	static const struct member ordered[] = { M_DEFAULT, M_MARKED(0), M_VRF(FACT(0)),
 						 M_MARKED(0), M_VRF(0) };
-	static const struct member marked_all[] = { M_DEFAULT, M_MARKED(ALL_FACTS) };
+	static const struct member marked_all[] = { M_DEFAULT, M_MARKED(FACTS_NO_GATEWAY) };
+	static const struct member marked_all_gw[] = { M_DEFAULT, M_MARKED(FACTS_GATEWAY) };
 	/* the marked VRF, then a VRF that advertises IPv4 unicast in EVPN */
 	static const struct member handover[] = { M_DEFAULT, M_MARKED(0), M_VRF(FACT(7)) };
-	static const struct member of_vrf[] = { M_DEFAULT, M_MARKED(0), M_VRF(ALL_FACTS),
-						M_VIEW(0) };
+	/*
+	 * A marked VRF, a VRF with every fact but an L3VNI, a view, and a VRF
+	 * that holds the default instance: the walk of a default instance
+	 * ends member 1 and is refused by member 2.
+	 */
+	static const struct member of_vrf[] = { M_DEFAULT, M_MARKED(0),
+						M_VRF(FACTS_NO_GATEWAY & ~FACT_L3VNI), M_VIEW(0),
+						M_VRF(FACT(0)) };
 	static const int none[] = { 0 };
 	static const int first[] = { 0 };
 	static const int marked_first[] = { 1 };
@@ -269,7 +300,8 @@ static void unset_cases(void)
 	static const int left_02[] = { 0, 2 };
 	static const int left_2[] = { 2 };
 	static const int left_012[] = { 0, 1, 2 };
-	static const int left_013[] = { 0, 1, 3 };
+	static const int left_0124[] = { 0, 1, 2, 4 };
+	static const int left_0134[] = { 0, 1, 3, 4 };
 	static const int the_vrf[] = { 2 };
 	static const int the_view[] = { 3 };
 	struct member holder[2] = { M_DEFAULT, M_VRF(0) };
@@ -279,8 +311,10 @@ static void unset_cases(void)
 
 	unset_case("instance removal, a default instance alone", alone, 1, 0, 0, BGP_CFG_OK, "",
 		   first, 1, none, 0);
-	unset_case("instance removal, a view with every fact and a VRF without one", others, 3, 0,
-		   0, BGP_CFG_OK, "", first, 1, left_12, 2);
+	unset_case("instance removal, a view with every fact, none with a gateway, and a VRF without one",
+		   others, 3, 0, 0, BGP_CFG_OK, "", first, 1, left_12, 2);
+	unset_case("instance removal, a view with every fact, with a gateway, and a VRF without one",
+		   others_gw, 3, 0, 0, BGP_CFG_OK, "", first, 1, left_12, 2);
 
 	/* each fact alone refuses, with nothing ended: a plain refusal */
 	for (f = 0; f < array_size(facts); f++) {
@@ -316,8 +350,10 @@ static void unset_cases(void)
 	left_due("after the third call", left_24, 2);
 	process_end(kept);
 
-	unset_case("instance removal, a marked VRF with every fact", marked_all, 2, 0, 0,
-		   BGP_CFG_OK, "", marked_then_default, 2, none, 0);
+	unset_case("instance removal, a marked VRF with every fact, none with a gateway",
+		   marked_all, 2, 0, 0, BGP_CFG_OK, "", marked_then_default, 2, none, 0);
+	unset_case("instance removal, a marked VRF with every fact, with a gateway", marked_all_gw,
+		   2, 0, 0, BGP_CFG_OK, "", marked_then_default, 2, none, 0);
 
 	/*
 	 * A deletion of the walk changes what a later instance is asked
@@ -331,11 +367,19 @@ static void unset_cases(void)
 	unset_case("instance removal, no EVPN instance, a marked VRF, a VRF that advertises",
 		   handover, 3, -1, 0, BGP_CFG_OK, "", marked_then_default, 2, left_2, 1);
 
-	/* an instance that is no default instance ends without a walk */
-	unset_case("instance removal, the instance of a VRF with every fact", of_vrf, 4, 0, 2,
-		   BGP_CFG_OK, "", the_vrf, 1, left_013, 3);
-	unset_case("instance removal, a view", of_vrf, 4, 0, 3, BGP_CFG_OK, "", the_view, 1,
-		   left_012, 3);
+	/*
+	 * An instance that is no default instance ends without a walk: the
+	 * marked VRF stays and the VRF that holds is not asked. The same
+	 * members with the default instance as the one of the call: there
+	 * the walk ends the marked VRF and is refused.
+	 */
+	unset_case("instance removal, the instance of a VRF, a marked VRF and a VRF that holds stay",
+		   of_vrf, 5, 0, 2, BGP_CFG_OK, "", the_vrf, 1, left_0134, 4);
+	unset_case("instance removal, a view, a marked VRF and a VRF that holds stay", of_vrf, 5,
+		   0, 3, BGP_CFG_OK, "", the_view, 1, left_0124, 4);
+	unset_case("instance removal, the same instances and the default instance, the walk runs",
+		   of_vrf, 5, 0, 0, BGP_CFG_STORED_REFUSED, DEPENDENT, marked_first, 1, left_0234,
+		   4);
 }
 
 /* Stand-ins for the two functions that find and make an instance. */

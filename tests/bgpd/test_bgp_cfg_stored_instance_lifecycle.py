@@ -33,17 +33,20 @@ EVPN_FACTS = [
 REMOVAL = (
     [
         "a default instance alone",
-        "a view with every fact and a VRF without one",
+        "a view with every fact, none with a gateway, and a VRF without one",
+        "a view with every fact, with a gateway, and a VRF without one",
     ]
     + ["a VRF that %s" % fact for fact in FACTS + EVPN_FACTS]
     + ["a VRF that %s, the process has no EVPN instance" % fact for fact in EVPN_FACTS]
     + [
         "a marked VRF, a VRF that holds, a marked VRF, a VRF",
-        "a marked VRF with every fact",
+        "a marked VRF with every fact, none with a gateway",
+        "a marked VRF with every fact, with a gateway",
         "the marked VRF is the EVPN instance, a VRF that advertises",
         "no EVPN instance, a marked VRF, a VRF that advertises",
-        "the instance of a VRF with every fact",
-        "a view",
+        "the instance of a VRF, a marked VRF and a VRF that holds stay",
+        "a view, a marked VRF and a VRF that holds stay",
+        "the same instances and the default instance, the walk runs",
     ]
 )
 
