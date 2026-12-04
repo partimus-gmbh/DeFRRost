@@ -123,15 +123,15 @@ struct route_map_rule_cmd {
 	void *(*func_get_rmap_rule_key)(void *val);
 
 	/*
-	 * For a set command whose argument can name a list: the name of the
-	 * list arg names, written into name (namesz bytes), and the ADDED
-	 * event of the list's kind into event; false where arg names none.
-	 * The library registers the dependency with the rule (as a match
-	 * registers the event its caller passes) and takes it back when the
-	 * rule goes.
+	 * For a set command whose argument can name a list: where in arg the
+	 * name of the list starts (the return value, a pointer into arg) and
+	 * its length (into len), and the ADDED event of the list's kind (into
+	 * event); NULL where arg names none. The name is a span of arg, so no
+	 * length of a name can be too long for it. The library copies the
+	 * name, registers the dependency with the rule (as a match registers
+	 * the event its caller passes) and takes it back when the rule goes.
 	 */
-	bool (*func_get_dependency)(const char *arg, char *name, size_t namesz,
-				    route_map_event_t *event);
+	const char *(*func_get_dependency)(const char *arg, size_t *len, route_map_event_t *event);
 };
 
 /* Route map apply error. */

@@ -15,6 +15,7 @@
 
 #include "command.h"
 #include "memory.h"
+#include "printfrr.h"
 #include "qobj.h"
 #include "routemap.h"
 
@@ -51,12 +52,16 @@ static void *first_word(void *val)
 	return str;
 }
 
-static bool set_dependency(const char *arg, char *name, size_t namesz, route_map_event_t *event)
+/* "NAME [AS]" names the list NAME, as `set as-path replace` does after its keyword */
+static const char *set_dependency(const char *arg, size_t *len, route_map_event_t *event)
 {
-	strlcpy(name, arg, namesz);
+	*len = strcspn(arg, " ");
 	*event = RMAP_EVENT_ASLIST_ADDED;
-	return true;
+	return arg;
 }
+
+/* a list name of 1100 characters: longer than every buffer the path had (256, 1024) */
+#define LONG_NAME_LEN 1100
 
 static const struct route_map_rule_cmd match_list_cmd = {
 	"test-list",
@@ -82,6 +87,8 @@ int main(int argc, char **argv)
 {
 	struct route_map *map;
 	struct route_map_index *seq10, *seq20;
+	char long_name[LONG_NAME_LEN + 1];
+	char long_arg[LONG_NAME_LEN + 8];
 
 	qobj_init();
 	cmd_init(0);
@@ -134,6 +141,25 @@ int main(int argc, char **argv)
 	route_map_delete(map);
 	check("a deleted map takes back the lists of its rules",
 	      on(RMAP_EVENT_ASLIST_ADDED, "F", "R"), false);
+
+	/* a set rule that names a list longer than any buffer, then an AS */
+	memset(long_name, 'L', LONG_NAME_LEN);
+	long_name[LONG_NAME_LEN] = '\0';
+	snprintfrr(long_arg, sizeof(long_arg), "%s 65001", long_name);
+	map = route_map_get("R");
+	seq10 = route_map_index_get(map, RMAP_PERMIT, 10);
+	route_map_add_set(seq10, "test-set-list", long_arg);
+	check("a set rule that names a long list registers the whole name",
+	      on(RMAP_EVENT_ASLIST_ADDED, long_name, "R"), true);
+	route_map_delete_set(seq10, "test-set-list", long_arg);
+	check("a deleted set rule takes back the long name",
+	      on(RMAP_EVENT_ASLIST_ADDED, long_name, "R"), false);
+
+	/* a match on a list of the same long name */
+	route_map_add_match(seq10, "test-list", long_name, RMAP_EVENT_ASLIST_ADDED);
+	check("a match that names a long list registers the whole name",
+	      on(RMAP_EVENT_ASLIST_ADDED, long_name, "R"), true);
+	route_map_delete(map);
 
 	route_map_finish();
 	return failed ? 1 : 0;

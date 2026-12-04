@@ -2738,26 +2738,22 @@ route_set_aspath_exclude(void *rule, const struct prefix *dummy, void *object)
  * The AS path list a set clause of the AS path names ("as-path-access-list
  * NAME", for exclude and replace, replace has the AS after the name): the
  * route-map depends on it as `match as-path` does, so a change of the list
- * makes bgpd evaluate the route-map anew.
+ * makes bgpd evaluate the route-map anew. The name is returned as a span of
+ * arg: it has no length limit of its own.
  */
-static bool route_aspath_list_dependency(const char *arg, char *name, size_t namesz,
-					 route_map_event_t *event)
+static const char *route_aspath_list_dependency(const char *arg, size_t *len,
+						route_map_event_t *event)
 {
 	static const char prefix[] = "as-path-access-list";
-	size_t len;
 
 	if (strncmp(arg, prefix, strlen(prefix)))
-		return false;
+		return NULL;
 	arg += strlen(prefix);
 	while (*arg == ' ')
 		arg++;
-	len = strcspn(arg, " ");
-	if (!len || len >= namesz)
-		return false;
-	memcpy(name, arg, len);
-	name[len] = '\0';
+	*len = strcspn(arg, " ");
 	*event = RMAP_EVENT_ASLIST_ADDED;
-	return true;
+	return arg;
 }
 
 /* Set ASn exclude rule structure. */
@@ -6908,7 +6904,6 @@ DEFPY_YANG(
 		"./set-action[action='frr-bgp-route-map:as-path-replace']";
 	char xpath_value[XPATH_MAXLEN];
 	as_t as_configured_value;
-	char replace_value[ASN_STRING_MAX_SIZE * 2];
 	int ret;
 
 	if (configured_asn_str &&
@@ -6921,8 +6916,6 @@ DEFPY_YANG(
 	str = argv_concat(argv, argc, 3);
 
 	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(replace_value, sizeof(replace_value), "%s %s", aspath_filter_name, str);
 
 	snprintf(xpath_value, sizeof(xpath_value),
 		 "%s/rmap-set-action/frr-bgp-route-map:replace-as-path", xpath);
