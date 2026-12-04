@@ -27,6 +27,7 @@ import pytest
 from lib.md_cli import md_ok
 from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen
+from lib.topotest import write_daemon_file
 from munet.base import Timeout
 from munet.testing.util import readline, retry
 
@@ -261,8 +262,7 @@ def test_load_config_merge_keeps_explicit(tgen, be):
     _read_apply(be["p"])
 
     path = os.path.join(tgen.logdir, "r1", "load-config.json")
-    with open(path, "w") as f:
-        json.dump({MODULE: {"test-family": ["ipv4"]}}, f)
+    write_daemon_file(r1, path, json.dumps({MODULE: {"test-family": ["ipv4"]}}))
     _barrier(r1, be["p"])
     out = md_ok(
         r1, ["edit-config exclusive", f"load merge {path}", "commit", "quit-config"]

@@ -19,6 +19,7 @@ import os
 import platform
 import re
 import resource
+import shlex
 import signal
 import subprocess
 import sys
@@ -748,6 +749,31 @@ def get_file(content):
     fde.write(content)
     fde.close()
     return fname
+
+
+def write_daemon_file(node, path, content, mode=0o644):
+    """Write `content` (a str, bytes, or a list of lines) to `path` in
+    `node`, for a daemon to read.
+
+    The daemons run as frr after their start. The file is frr's with
+    `mode`, set by install(1) inside the node (path may be in a mount of the
+    node only, such as /etc/frr), so neither the umask of the run nor the
+    0600 of a temporary file decides whether a daemon can open it. Every
+    directory above path must let frr through: the rundir does
+    (conftest.py), the directory of a router does (startRouterDaemons)."""
+    if isinstance(content, (list, tuple)):
+        content = "\n".join(content)
+    if isinstance(content, str):
+        content = content.encode("utf-8")
+    fname = get_file("")
+    try:
+        with open(fname, "wb") as fh:
+            fh.write(content)
+        node.cmd_raises(
+            "install -o frr -g frr -m %o %s %s" % (mode, fname, shlex.quote(path))
+        )
+    finally:
+        os.unlink(fname)
 
 
 def normalize_text(text):

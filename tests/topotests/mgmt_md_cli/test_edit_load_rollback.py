@@ -35,6 +35,7 @@ from lib.md_cli import body, md, md_ok
 from lib.mgmt_edit import datastore
 from lib.topogen import Topogen
 from lib.topolog import logger
+from lib.topotest import write_daemon_file
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 
@@ -120,15 +121,6 @@ def set_entries(node, *entries):
     "Make the l3vpn entries of running these."
     commit_lines(node, ["edit replace %s %s" % (ROOT, dumps(tree(*entries)))])
     assert names(node) == list(entries)
-
-
-def write_file(node, content):
-    "A file mgmtd can read: it runs as frr."
-    fname = topotest.get_file(content)
-    try:
-        node.cmd_raises("cp %s %s && chmod 0644 %s" % (fname, FILE, FILE))
-    finally:
-        os.unlink(fname)
 
 
 def has_route(node, prefix):
@@ -290,15 +282,15 @@ def test_load_merge_replace(tgen):
     "load merge adds to the candidate, load replace replaces frr-services."
     r1 = tgen.gears["r1"]
     set_entries(r1, "A")
-    write_file(r1, dumps(tree("B")))
+    write_daemon_file(r1, FILE, dumps(tree("B")))
     commit_lines(r1, ["load merge " + FILE])
     assert names(r1) == ["A", "B"]
 
-    write_file(r1, dumps(tree("C")))
+    write_daemon_file(r1, FILE, dumps(tree("C")))
     commit_lines(r1, ["load replace " + FILE])
     assert names(r1) == ["C"]
 
-    write_file(r1, "")
+    write_daemon_file(r1, FILE, "")
     commit_lines(r1, ["load merge " + FILE])
     assert names(r1) == ["C"]
     commit_lines(r1, ["load replace " + FILE])
@@ -311,7 +303,7 @@ def test_load_info_json(tgen):
     set_entries(r1, "A", "B")
     out = body(md_ok(r1, ["info json /configure"]))
     logger.info("info json:\n%s", out)
-    write_file(r1, out)
+    write_daemon_file(r1, FILE, out)
     set_entries(r1)
     commit_lines(r1, ["load replace " + FILE])
     assert names(r1) == ["A", "B"]
@@ -321,9 +313,11 @@ def test_load_errors(tgen):
     "A file that cannot be loaded changes nothing and says why."
     r1 = tgen.gears["r1"]
     set_entries(r1, "A")
-    write_file(r1, "{")
+    write_daemon_file(r1, FILE, "{")
     refused(r1, ["load replace " + FILE], FILE + " does not parse")
-    write_file(r1, dumps({"frr-interface:lib": {"interface": [{"name": "d9"}]}}))
+    write_daemon_file(
+        r1, FILE, dumps({"frr-interface:lib": {"interface": [{"name": "d9"}]}})
+    )
     refused(
         r1,
         ["load merge " + FILE],
@@ -331,7 +325,7 @@ def test_load_errors(tgen):
     )
     refused(r1, ["load replace /tmp/no-such-file"], "Cannot read /tmp/no-such-file")
     refused(r1, ["load copy " + FILE], "load merge|replace FILE")
-    write_file(r1, dumps(tree("B")))
+    write_daemon_file(r1, FILE, dumps(tree("B")))
     refused(r1, ["load merge " + FILE], "Not in a configuration mode", mode=None)
     refused(
         r1, ["load merge " + FILE], "The read-only mode cannot change", mode="read-only"
