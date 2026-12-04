@@ -467,8 +467,11 @@ static void found_take(struct found_args *args, as_t as, const char *as_pretty, 
  * pointers (the name has another number). With that answer and no
  * instance, nothing (the same number, another kind). With the answer of
  * success and no instance, NULL through the pointer (no instance of the
- * name). What the function changes in an instance it takes over or takes
- * back is not copied: no case here gets that far.
+ * name). With the answer that the instance is there, the instance through
+ * the pointer and nothing else: what the function changes in an instance
+ * it takes over or takes back is not copied (the case of the instance's
+ * own spelling goes on behind such an answer, the changes of the real
+ * function are read in its source).
  */
 int __wrap_bgp_lookup_by_as_name_type(struct bgp **bgp_val, as_t *as, const char *as_pretty,
 				      enum asnotation_mode asnotation, const char *name,
