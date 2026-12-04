@@ -8716,20 +8716,14 @@ static void peer_aslist_update(const char *aslist_name)
 							NULL;
 				}
 
-				/* Trigger route re-eval for established group members */
-				if (!filter->aslist[FILTER_IN].name)
-					continue;
-
-				if (!strmatch(filter->aslist[FILTER_IN].name, aslist_name))
-					continue;
-				/* Notify group members */
-				struct peer *member;
-				struct listnode *pnode, *pnnode;
-
-				for (ALL_LIST_ELEMENTS(group->peer, pnode, pnnode, member)) {
-					if (peer_established(member->connection))
-						peer_on_policy_change(member, afi, safi, 0);
-				}
+				/*
+				 * No re-evaluation here: the members are in
+				 * bgp->peer and hold the name they use, the
+				 * group's or their own. The peer loop above
+				 * tells each member whose list changed, once;
+				 * a member that overrides with another list
+				 * has nothing to evaluate.
+				 */
 			}
 		}
 	}
