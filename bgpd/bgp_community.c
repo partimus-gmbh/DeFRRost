@@ -184,6 +184,66 @@ struct community *community_uniq_sort(struct community *com)
    0xFFFFFF04      "no-peer"
 
    For other values, "AS:VAL" format is used.  */
+
+/* The keyword of a well-known community and its JSON name, NULL for others. */
+static const char *community_well_known(uint32_t comval, const char **json_name)
+{
+	static const struct {
+		uint32_t val;
+		const char *text;
+		const char *json;
+	} names[] = {
+		{ COMMUNITY_GSHUT, "graceful-shutdown", "gracefulShutdown" },
+		{ COMMUNITY_ACCEPT_OWN, "accept-own", "acceptown" },
+		{ COMMUNITY_ROUTE_FILTER_TRANSLATED_v4, "route-filter-translated-v4",
+		  "routeFilterTranslatedV4" },
+		{ COMMUNITY_ROUTE_FILTER_v4, "route-filter-v4", "routeFilterV4" },
+		{ COMMUNITY_ROUTE_FILTER_TRANSLATED_v6, "route-filter-translated-v6",
+		  "routeFilterTranslatedV6" },
+		{ COMMUNITY_ROUTE_FILTER_v6, "route-filter-v6", "routeFilterV6" },
+		{ COMMUNITY_LLGR_STALE, "llgr-stale", "llgrStale" },
+		{ COMMUNITY_NO_LLGR, "no-llgr", "noLlgr" },
+		{ COMMUNITY_ACCEPT_OWN_NEXTHOP, "accept-own-nexthop", "acceptownnexthop" },
+		{ COMMUNITY_BLACKHOLE, "blackhole", "blackhole" },
+		{ COMMUNITY_NO_EXPORT, "no-export", "noExport" },
+		{ COMMUNITY_NO_ADVERTISE, "no-advertise", "noAdvertise" },
+		{ COMMUNITY_LOCAL_AS, "local-AS", "localAs" },
+		{ COMMUNITY_NO_PEER, "no-peer", "noPeer" },
+	};
+
+	for (size_t i = 0; i < array_size(names); i++)
+		if (names[i].val == comval) {
+			*json_name = names[i].json;
+			return names[i].text;
+		}
+	return NULL;
+}
+
+/*
+ * One community as str spells it (buf holds the AS:VAL of one that is not
+ * well-known); with make_json the alias of that text where it has one, and
+ * in *json_name what the JSON list shows.
+ */
+static const char *community_text(uint32_t comval, bool make_json, char *buf, size_t size,
+				  const char **json_name)
+{
+	const char *text = community_well_known(comval, json_name);
+	const char *alias;
+
+	if (!text) {
+		snprintf(buf, size, "%u:%u", (comval >> 16) & 0xFFFF, comval & 0xFFFF);
+		text = buf;
+		*json_name = text;
+	}
+	if (!make_json)
+		return text;
+	/* the key of an alias is this text (bgp_ca_key_fill()) */
+	alias = bgp_community2alias(text);
+	if (alias != text)
+		*json_name = alias;
+	return alias;
+}
+
 static void set_community_string(struct community *com, bool make_json)
 {
 	int i;
@@ -191,10 +251,10 @@ static void set_community_string(struct community *com, bool make_json)
 	int len;
 	int first;
 	uint32_t comval;
-	uint16_t as;
-	uint16_t val;
+	char buf[32];
+	const char *text;
+	const char *json_name;
 	json_object *json_community_list = NULL;
-	json_object *json_string = NULL;
 
 	if (!com)
 		return;
@@ -227,63 +287,9 @@ static void set_community_string(struct community *com, bool make_json)
 		memcpy(&comval, com_nthval(com, i), sizeof(uint32_t));
 		comval = ntohl(comval);
 
-		switch (comval) {
-		case COMMUNITY_GSHUT:
-			len += strlen(" graceful-shutdown");
-			break;
-		case COMMUNITY_ACCEPT_OWN:
-			len += strlen(" accept-own");
-			break;
-		case COMMUNITY_ROUTE_FILTER_TRANSLATED_v4:
-			len += strlen(" route-filter-translated-v4");
-			break;
-		case COMMUNITY_ROUTE_FILTER_v4:
-			len += strlen(" route-filter-v4");
-			break;
-		case COMMUNITY_ROUTE_FILTER_TRANSLATED_v6:
-			len += strlen(" route-filter-translated-v6");
-			break;
-		case COMMUNITY_ROUTE_FILTER_v6:
-			len += strlen(" route-filter-v6");
-			break;
-		case COMMUNITY_LLGR_STALE:
-			len += strlen(" llgr-stale");
-			break;
-		case COMMUNITY_NO_LLGR:
-			len += strlen(" no-llgr");
-			break;
-		case COMMUNITY_ACCEPT_OWN_NEXTHOP:
-			len += strlen(" accept-own-nexthop");
-			break;
-		case COMMUNITY_BLACKHOLE:
-			len += strlen(" blackhole");
-			break;
-		case COMMUNITY_NO_EXPORT:
-			len += strlen(" no-export");
-			break;
-		case COMMUNITY_NO_ADVERTISE:
-			len += strlen(" no-advertise");
-			break;
-		case COMMUNITY_LOCAL_AS:
-			len += strlen(" local-AS");
-			break;
-		case COMMUNITY_NO_PEER:
-			len += strlen(" no-peer");
-			break;
-		default: {
-			char buf[32];
-
-			as = CHECK_FLAG((comval >> 16), 0xFFFF);
-			val = CHECK_FLAG(comval, 0xFFFF);
-
-			snprintf(buf, sizeof(buf), "%u:%d", as, val);
-			const char *com2alias = make_json ? bgp_community2alias(buf) : buf;
-
-			/* Plus one for the space separator. */
-			len += strlen(com2alias) + 1;
-			break;
-		}
-		}
+		text = community_text(comval, make_json, buf, sizeof(buf), &json_name);
+		/* Plus one for the space separator. */
+		len += strlen(text) + 1;
 	}
 
 	/* Allocate memory.  */
@@ -300,146 +306,11 @@ static void set_community_string(struct community *com, bool make_json)
 		else
 			strlcat(str, " ", len);
 
-		switch (comval) {
-		case COMMUNITY_GSHUT:
-			strlcat(str, "graceful-shutdown", len);
-			if (make_json) {
-				json_string = json_object_new_string(
-					"gracefulShutdown");
-				json_object_array_add(json_community_list,
-						      json_string);
-			}
-			break;
-		case COMMUNITY_ACCEPT_OWN:
-			strlcat(str, "accept-own", len);
-			if (make_json) {
-				json_string = json_object_new_string(
-					"acceptown");
-				json_object_array_add(json_community_list,
-						      json_string);
-			}
-			break;
-		case COMMUNITY_ROUTE_FILTER_TRANSLATED_v4:
-			strlcat(str, "route-filter-translated-v4", len);
-			if (make_json) {
-				json_string = json_object_new_string(
-					"routeFilterTranslatedV4");
-				json_object_array_add(json_community_list,
-						      json_string);
-			}
-			break;
-		case COMMUNITY_ROUTE_FILTER_v4:
-			strlcat(str, "route-filter-v4", len);
-			if (make_json) {
-				json_string = json_object_new_string(
-					"routeFilterV4");
-				json_object_array_add(json_community_list,
-						      json_string);
-			}
-			break;
-		case COMMUNITY_ROUTE_FILTER_TRANSLATED_v6:
-			strlcat(str, "route-filter-translated-v6", len);
-			if (make_json) {
-				json_string = json_object_new_string(
-					"routeFilterTranslatedV6");
-				json_object_array_add(json_community_list,
-						      json_string);
-			}
-			break;
-		case COMMUNITY_ROUTE_FILTER_v6:
-			strlcat(str, "route-filter-v6", len);
-			if (make_json) {
-				json_string = json_object_new_string(
-					"routeFilterV6");
-				json_object_array_add(json_community_list,
-						      json_string);
-			}
-			break;
-		case COMMUNITY_LLGR_STALE:
-			strlcat(str, "llgr-stale", len);
-			if (make_json) {
-				json_string = json_object_new_string(
-					"llgrStale");
-				json_object_array_add(json_community_list,
-						      json_string);
-			}
-			break;
-		case COMMUNITY_NO_LLGR:
-			strlcat(str, "no-llgr", len);
-			if (make_json) {
-				json_string = json_object_new_string(
-					"noLlgr");
-				json_object_array_add(json_community_list,
-						      json_string);
-			}
-			break;
-		case COMMUNITY_ACCEPT_OWN_NEXTHOP:
-			strlcat(str, "accept-own-nexthop", len);
-			if (make_json) {
-				json_string = json_object_new_string(
-					"acceptownnexthop");
-				json_object_array_add(json_community_list,
-						      json_string);
-			}
-			break;
-		case COMMUNITY_BLACKHOLE:
-			strlcat(str, "blackhole", len);
-			if (make_json) {
-				json_string = json_object_new_string(
-					"blackhole");
-				json_object_array_add(json_community_list,
-						      json_string);
-			}
-			break;
-		case COMMUNITY_NO_EXPORT:
-			strlcat(str, "no-export", len);
-			if (make_json) {
-				json_string =
-					json_object_new_string("noExport");
-				json_object_array_add(json_community_list,
-						      json_string);
-			}
-			break;
-		case COMMUNITY_NO_ADVERTISE:
-			strlcat(str, "no-advertise", len);
-			if (make_json) {
-				json_string =
-					json_object_new_string("noAdvertise");
-				json_object_array_add(json_community_list,
-						      json_string);
-			}
-			break;
-		case COMMUNITY_LOCAL_AS:
-			strlcat(str, "local-AS", len);
-			if (make_json) {
-				json_string = json_object_new_string("localAs");
-				json_object_array_add(json_community_list,
-						      json_string);
-			}
-			break;
-		case COMMUNITY_NO_PEER:
-			strlcat(str, "no-peer", len);
-			if (make_json) {
-				json_string = json_object_new_string("noPeer");
-				json_object_array_add(json_community_list,
-						      json_string);
-			}
-			break;
-		default:
-			as = CHECK_FLAG((comval >> 16), 0xFFFF);
-			val = CHECK_FLAG(comval, 0xFFFF);
-			char buf[32];
-			snprintf(buf, sizeof(buf), "%u:%d", as, val);
-			const char *com2alias = make_json ? bgp_community2alias(buf) : buf;
-
-			strlcat(str, com2alias, len);
-			if (make_json) {
-				json_string = json_object_new_string(com2alias);
-				json_object_array_add(json_community_list,
-						      json_string);
-			}
-			break;
-		}
+		text = community_text(comval, make_json, buf, sizeof(buf), &json_name);
+		strlcat(str, text, len);
+		if (make_json)
+			json_object_array_add(json_community_list,
+					      json_object_new_string(json_name));
 	}
 
 	if (make_json) {
@@ -543,8 +414,10 @@ char *community_str(struct community *com, bool make_json)
 
 	if (!com->str)
 		set_community_string(com, false);
-	if (make_json && !com->json)
+	if (make_json && (!com->json || com->json_alias_gen != bgp_community_alias_generation())) {
 		set_community_string(com, true);
+		com->json_alias_gen = bgp_community_alias_generation();
+	}
 	return com->str;
 }
 

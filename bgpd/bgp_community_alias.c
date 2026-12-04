@@ -11,16 +11,53 @@
 #include "frrstr.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_community.h"
+#include "bgpd/bgp_lcommunity.h"
 #include "bgpd/bgp_community_alias.h"
 
 struct hash *bgp_ca_alias_hash;
 static struct hash *bgp_ca_community_hash;
+static uint32_t bgp_ca_generation;
 
+uint32_t bgp_community_alias_generation(void)
+{
+	return bgp_ca_generation;
+}
+
+/*
+ * The key of ca: its one community or large community as the str of a
+ * route's (large) community spells it. A text that is not one value is its
+ * own key.
+ */
+static void bgp_ca_key_fill(struct community_alias *ca)
+{
+	struct community *com;
+	struct lcommunity *lcom;
+
+	memset(ca->key, 0, sizeof(ca->key));
+	com = community_str2com(ca->community);
+	if (com) {
+		strlcpy(ca->key, com->size == 1 ? community_str(com, false) : ca->community,
+			sizeof(ca->key));
+		community_free(&com);
+		return;
+	}
+	lcom = lcommunity_str2com(ca->community);
+	strlcpy(ca->key, lcom && lcom->size == 1 ? lcommunity_str(lcom, false) : ca->community,
+		sizeof(ca->key));
+	lcommunity_free(&lcom);
+}
+
+/*
+ * The keys of both tables are texts: they hash up to their end. The bytes
+ * after it are whatever the buffer held before (a longer text the key
+ * replaced, an alias copied over another one) and are no part of the key.
+ */
 static unsigned int bgp_ca_community_hash_key(const void *p)
 {
 	const struct community_alias *ca = p;
 
-	return jhash(ca->community, sizeof(ca->community), 0);
+	return jhash(ca->key, strlen(ca->key), 0);
 }
 
 static bool bgp_ca_community_hash_cmp(const void *p1, const void *p2)
@@ -28,14 +65,14 @@ static bool bgp_ca_community_hash_cmp(const void *p1, const void *p2)
 	const struct community_alias *ca1 = p1;
 	const struct community_alias *ca2 = p2;
 
-	return (strcmp(ca1->community, ca2->community) == 0);
+	return (strcmp(ca1->key, ca2->key) == 0);
 }
 
 static unsigned int bgp_ca_alias_hash_key(const void *p)
 {
 	const struct community_alias *ca = p;
 
-	return jhash(ca->alias, sizeof(ca->alias), 0);
+	return jhash(ca->alias, strlen(ca->alias), 0);
 }
 
 static bool bgp_ca_alias_hash_cmp(const void *p1, const void *p2)
@@ -97,19 +134,26 @@ int bgp_community_alias_write(struct vty *vty)
 
 void bgp_ca_community_insert(struct community_alias *ca)
 {
+	bgp_ca_key_fill(ca);
 	(void)hash_get(bgp_ca_community_hash, ca, bgp_community_alias_alloc);
+	bgp_ca_generation++;
 }
 
 void bgp_ca_alias_insert(struct community_alias *ca)
 {
+	bgp_ca_key_fill(ca);
 	(void)hash_get(bgp_ca_alias_hash, ca, bgp_community_alias_alloc);
+	bgp_ca_generation++;
 }
 
 void bgp_ca_community_delete(struct community_alias *ca)
 {
-	struct community_alias *data = hash_release(bgp_ca_community_hash, ca);
+	struct community_alias *data;
 
+	bgp_ca_key_fill(ca);
+	data = hash_release(bgp_ca_community_hash, ca);
 	XFREE(MTYPE_COMMUNITY_ALIAS, data);
+	bgp_ca_generation++;
 }
 
 void bgp_ca_alias_delete(struct community_alias *ca)
@@ -117,10 +161,12 @@ void bgp_ca_alias_delete(struct community_alias *ca)
 	struct community_alias *data = hash_release(bgp_ca_alias_hash, ca);
 
 	XFREE(MTYPE_COMMUNITY_ALIAS, data);
+	bgp_ca_generation++;
 }
 
 struct community_alias *bgp_ca_community_lookup(struct community_alias *ca)
 {
+	bgp_ca_key_fill(ca);
 	return hash_lookup(bgp_ca_community_hash, ca);
 }
 
@@ -129,7 +175,7 @@ struct community_alias *bgp_ca_alias_lookup(struct community_alias *ca)
 	return hash_lookup(bgp_ca_alias_hash, ca);
 }
 
-const char *bgp_community2alias(char *community)
+const char *bgp_community2alias(const char *community)
 {
 	struct community_alias ca;
 	struct community_alias *find;

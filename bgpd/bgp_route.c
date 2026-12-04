@@ -13044,8 +13044,7 @@ void route_vty_out_tmp(struct vty *vty, struct bgp *bgp, struct bgp_dest *dest,
 
 			/* Print community */
 			if (bgp_attr_get_community(attr)) {
-				if (!bgp_attr_get_community(attr)->json)
-					community_str(bgp_attr_get_community(attr), true);
+				community_str(bgp_attr_get_community(attr), true);
 				json_object_lock(bgp_attr_get_community(attr)->json);
 				json_object_object_add(json_net, "community",
 						       bgp_attr_get_community(attr)->json);
@@ -13066,8 +13065,7 @@ void route_vty_out_tmp(struct vty *vty, struct bgp *bgp, struct bgp_dest *dest,
 
 			/* Print large community */
 			if (bgp_attr_get_lcommunity(attr)) {
-				if (!bgp_attr_get_lcommunity(attr)->json)
-					lcommunity_str(bgp_attr_get_lcommunity(attr), true);
+				lcommunity_str(bgp_attr_get_lcommunity(attr), true);
 				json_object_lock(bgp_attr_get_lcommunity(attr)->json);
 				json_object_object_add(json_net, "largeCommunity",
 						       bgp_attr_get_lcommunity(attr)->json);
@@ -14507,8 +14505,7 @@ skip_nexthop:
 	/* Line 4 display Community */
 	if (bgp_attr_exists(attr, BGP_ATTR_COMMUNITIES)) {
 		if (json_paths) {
-			if (!bgp_attr_get_community(attr)->json)
-				community_str(bgp_attr_get_community(attr), true);
+			community_str(bgp_attr_get_community(attr), true);
 			json_object_lock(bgp_attr_get_community(attr)->json);
 			json_object_object_add(
 				json_path, "community",
@@ -14561,8 +14558,7 @@ skip_nexthop:
 	/* Line 6 display Large community */
 	if (bgp_attr_exists(attr, BGP_ATTR_LARGE_COMMUNITIES)) {
 		if (json_paths) {
-			if (!bgp_attr_get_lcommunity(attr)->json)
-				lcommunity_str(bgp_attr_get_lcommunity(attr), true);
+			lcommunity_str(bgp_attr_get_lcommunity(attr), true);
 			json_object_lock(bgp_attr_get_lcommunity(attr)->json);
 			json_object_object_add(
 				json_path, "largeCommunity",
