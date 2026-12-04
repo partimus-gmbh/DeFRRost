@@ -540,7 +540,12 @@ def pytest_runtest_call(item: pytest.Item) -> None:
 
     tgen = get_topogen()
     if tgen is not None:
-        tgen.log_test_start(item.nodeid)
+        # a daemon that lost its file log fails here, not in a wait for a
+        # log line that never comes
+        dead_logs = tgen.log_test_start(item.nodeid)
+        if dead_logs:
+            logger.error(dead_logs)
+            pytest.fail(dead_logs, pytrace=False)
 
     # Let the default pytest_runtest_call execute the test function
     yield
@@ -667,6 +672,12 @@ def pytest_configure(config):
     if not rundir:
         rundir = "/tmp/topotests"
     config.option.rundir = rundir
+    # The daemons run as frr and open files below the rundir by name (a log
+    # file, a file to load): its mode is set here, not left to the umask of
+    # whatever started the run.
+    os.makedirs(rundir, exist_ok=True)
+    if os.stat(rundir).st_uid == os.geteuid():
+        os.chmod(rundir, 0o755)
 
     if not config.getoption("--junitxml"):
         config.option.xmlpath = os.path.join(rundir, "topotests.xml")
