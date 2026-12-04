@@ -28,6 +28,7 @@
 #include "bgpd/bgp_open.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_route.h"
+#include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_updgrp.h"
 #include "bgpd/bgp_zebra.h"
 
@@ -566,7 +567,10 @@ static void bgp_update_graceful_restart_capability(struct peer *peer)
 	 */
 	if (BGP_IS_VALID_STATE_FOR_NOTIF(peer->connection->status)) {
 		peer_set_last_reset(peer, PEER_DOWN_CAPABILITY_CHANGE);
-		bgp_notify_send(peer->connection, BGP_NOTIFY_CEASE, BGP_NOTIFY_CEASE_CONFIG_CHANGE);
+		/* held: the Cease is sent at the release */
+		if (!bgp_session_record(peer, BGP_SESSION_RESET, PEER_DOWN_NONE))
+			bgp_notify_send(peer->connection, BGP_NOTIFY_CEASE,
+					BGP_NOTIFY_CEASE_CONFIG_CHANGE);
 	}
 }
 

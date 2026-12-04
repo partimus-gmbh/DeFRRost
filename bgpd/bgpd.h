@@ -1666,6 +1666,8 @@ extern struct peer_connection *bgp_peer_connection_new(struct peer *peer, const 
 extern void bgp_peer_connection_free(struct peer_connection **connection);
 extern void bgp_peer_connection_buffers_free(struct peer_connection *connection);
 
+struct bgp_session_plan;
+
 /* BGP neighbor structure. */
 struct peer {
 	/* BGP structure.  */
@@ -1709,6 +1711,9 @@ struct peer {
 
 	/* the doppelganger peer structure, due to dual TCP conn setup */
 	struct peer *doppelganger;
+
+	/* The session action recorded while held (bgp_session_hold.h), else NULL. */
+	struct bgp_session_plan *session_plan;
 
 	/* FSM events, stored for debug purposes.
 	 * Note: uchar used for reduced memory usage.
