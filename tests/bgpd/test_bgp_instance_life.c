@@ -160,14 +160,6 @@ static void begin(const char *name)
 	case_bad[0] = '\0';
 }
 
-/* The case that runs, or the one that ended last: for a line outside the cases' output. */
-static const char *where(void)
-{
-	if (case_name)
-		return case_name;
-	return last_name;
-}
-
 /*
  * A line about something that is not as due goes to the case that runs.
  * Between two cases (a setup or a snapshot in front of the next begin())
@@ -592,6 +584,7 @@ static int command(const char *line)
 static void setup_lines(const char *const *lines, int n)
 {
 	int results[8];
+	char line[256];
 	int i;
 
 	assert(n <= (int)array_size(results));
@@ -599,8 +592,14 @@ static void setup_lines(const char *const *lines, int n)
 	for (i = 0; i < n; i++) {
 		if (results[i] == CMD_SUCCESS)
 			continue;
-		printf("%s: no success (%d) in the setup of %s\n", lines[i], results[i], where());
-		exit(2);
+		/*
+		 * a line of the case that runs, or of the case of what is
+		 * found between two cases: not of the case that ended last
+		 */
+		snprintfrr(line, sizeof(line), "  a line of the setup, %s: no success (%d)\n",
+			   lines[i], results[i]);
+		bad(line);
+		stop();
 	}
 }
 
@@ -632,8 +631,12 @@ static struct bgp *instance(const char *name)
 	struct bgp *bgp = name ? bgp_lookup_by_name_filter(name, false) : bgp_get_default();
 
 	if (!bgp) {
-		printf("%s is not there in the setup of %s\n", name ? name : "(default)", where());
-		exit(2);
+		char line[128];
+
+		snprintfrr(line, sizeof(line), "  %s of a setup is not there\n",
+			   name ? name : "the default one");
+		bad(line);
+		stop();
 	}
 	return bgp;
 }
@@ -660,8 +663,9 @@ static void wipe(void)
 		bm->terminating = false;
 	}
 	if (listcount(bm->bgp)) {
-		printf("%u instances left behind %s\n", listcount(bm->bgp), where());
-		exit(2);
+		due("the number of instances left behind the cases of a function",
+		    listcount(bm->bgp), 0);
+		stop();
 	}
 }
 
