@@ -1469,8 +1469,9 @@ static void frame_named_clear_case(void)
 			UNSET_FLAG(marked->vrf_flags, BGP_VRF_AUTO);
 			marked->name = kept_name;
 			visible->name = visible_name;
-			strlcpy(kept_name, kept_bytes, sizeof(kept_bytes));
-			strlcpy(visible_name, visible_bytes, sizeof(visible_bytes));
+			/* the bytes that were there, the end included, and no more */
+			memcpy(kept_name, kept_bytes, strlen(kept_bytes) + 1);
+			memcpy(visible_name, visible_bytes, strlen(visible_bytes) + 1);
 
 			probe_due("after it", "the value of the instance of the session",
 				  named_clear_value(marked, i / 2), lines[i].value_after);
