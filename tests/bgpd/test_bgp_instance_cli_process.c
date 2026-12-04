@@ -947,10 +947,10 @@ static const struct alias_step alias_other_removed[] = {
  * found, the entry of the alias is deleted and made anew, and the
  * community table gets a second entry that prints as the first: the
  * configuration has the line of the pair twice and no other line. The
- * same command given again builds the same key again, finds the second
- * entry with it and warns. A command that starts from a clean field finds
- * the first entry only, so the case empties the tables by ending and
- * starting them.
+ * same command given again warns: that it is the SECOND entry which its
+ * rebuilt key finds is from reading the setter, the warning names the
+ * alias and both entries print alike. The case empties the tables by
+ * ending and starting them.
  */
 static const struct tables printed_twice = { 2, { PAIR_1A }, 1, { PAIR_1A }, { 1 } };
 

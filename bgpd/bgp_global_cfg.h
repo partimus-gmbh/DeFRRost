@@ -77,8 +77,8 @@ extern enum bgp_cfg_result bgp_global_community_alias_check(const char *communit
  * zero. The set form can copy the community of an entry it found over a
  * longer one it was given: what the longer text leaves behind the end of
  * the shorter one stays in the field and in the entry stored from it. A
- * key with the same rest finds that entry, a key from a clean field does
- * not.
+ * key with the same rest finds that entry. A key from a clean field finds
+ * it only where the two hashes happen to be the same.
  *
  * The setter stores the pair in both. Before that it looks for what
  * stands in its way, in this order:
@@ -93,10 +93,11 @@ extern enum bgp_cfg_result bgp_global_community_alias_check(const char *communit
  *    entry: a text, and BGP_CFG_STORED_WARNED when step 1 deleted an
  *    entry, BGP_CFG_WARNED when it did not. The deletion of step 1 stays:
  *    a second call finds no entry with the alias and answers
- *    BGP_CFG_WARNED. Else the entry under the community the setter goes on
- *    with is deleted from the table of the communities, and the setter
- *    goes on with the alias of the entry it found in place of the one it
- *    was given.
+ *    BGP_CFG_WARNED. Else the setter asks for the deletion of the entry
+ *    under the community it goes on with, which is the key as step 1 may
+ *    have rewritten it and can find none (the entry it found stays then),
+ *    and it goes on with the alias of the entry it found in place of the
+ *    one it was given.
  *
  * Then it stores the community and the alias it went on with in both
  * tables. That is not always the pair it was given.
