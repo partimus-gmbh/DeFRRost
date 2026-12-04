@@ -91,6 +91,11 @@ extern struct event_loop *master;
 #define VTYSH_NH_GROUP    VTYSH_PBRD|VTYSH_SHARPD
 #define VTYSH_SR          VTYSH_ZEBRA|VTYSH_PATHD
 #define VTYSH_DPDK VTYSH_ZEBRA
+/*
+ * The daemons that set FRR_MGMTD_BACKEND (lib/libfrr.h): mgmtd owns their host
+ * and logging configuration. bgpd is not one in either mode, a bgpd --model
+ * keeps the host and logging commands of its own.
+ */
 #define VTYSH_MGMT_BACKEND                                                     \
 	VTYSH_RIPD | VTYSH_RIPNGD | VTYSH_STATICD | VTYSH_ZEBRA
 #define VTYSH_MGMT_FRONTEND VTYSH_MGMTD

@@ -16,7 +16,7 @@ import json
 
 import pytest
 from lib import vty_recorder
-from lib.mgmt_edit import config, edit_ok, edit_refused, vtysh_lines
+from lib.mgmt_edit import config, config_loads_ok, edit_ok, edit_refused, vtysh_lines
 from lib.topogen import Topogen
 from lib.vty_recorder import CMD_ERR_NO_MATCH, CMD_SUCCESS
 from munet.testing.util import retry
@@ -39,12 +39,32 @@ def tgen(request):
     tgen.stop_topology()
 
 
+# bgpd's answer to "show ip bgp json" without a base instance
+# (bgp_vty_find_and_parse_afi_safi_bgp(), bgpd/bgp_vty.c)
+NO_INSTANCE = {"warning": "Default BGP instance not found"}
+
+
 def local_as(router):
-    "The AS of the base instance of router, None when it has none."
-    try:
-        return json.loads(router.vtysh_cmd("show ip bgp json")).get("localAS")
-    except ValueError:
-        return None
+    """The AS of the base instance of router, None when bgpd says it has
+    none. Any other answer, one that is no JSON included, fails."""
+    out = router.vtysh_cmd("show ip bgp json")
+    reply = json.loads(out)
+    if "localAS" in reply:
+        return reply["localAS"]
+    assert reply == NO_INSTANCE, "bgpd answered: %s" % out
+    return None
+
+
+def timestamp_precision(router):
+    "The timestamp precision bgpd logs with (lib/log_vty.c, show logging)."
+    out = router.vtysh_cmd("show logging", daemon="bgpd")
+    found = [
+        line.split(":", 1)[1].strip()
+        for line in out.splitlines()
+        if line.startswith("Timestamp precision:")
+    ]
+    assert len(found) == 1, out
+    return int(found[0])
 
 
 @retry(retry_timeout=30)
@@ -64,6 +84,17 @@ def test_bgpd_is_a_backend_in_model_mode(tgen):
         pytest.skip(tgen.errors)
     assert wait_backend(tgen.gears["r1"]) is None
     assert "bgpd" not in tgen.gears["r2"].vtysh_cmd("show mgmt backend-adapter all")
+
+
+def test_the_configuration_loads(tgen):
+    """vtysh -f /etc/frr/frr.conf exits 0 on the model-mode router, and
+    the log setting of r1's frr.conf is in effect in its bgpd: a bgpd in
+    model mode keeps the host and logging commands of the classic CLI."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    config_loads_ok(r1)
+    assert timestamp_precision(r1) == 6
 
 
 def test_the_classic_command_is_none_in_model_mode(tgen):
@@ -723,10 +754,34 @@ def test_saved_settings_are_there_after_a_restart(tgen):
     assert "[OK]" in r1.vtysh_cmd("write memory")
     r1.stop()
     r1.start()
+    config_loads_ok(r1)
     assert wait_backend(r1) is None
     assert wait_local_as(r1, 65002) is None
     assert wait_lines(r1, lines) is None
     assert "router bgp" not in r1.vtysh_cmd("show running-config")
+    assert timestamp_precision(r1) == 6
+
+
+def test_a_log_command_leaves_the_instance_of_the_model(tgen):
+    """A log command reaches the model-mode bgpd through its own CLI, which
+    commits from a candidate of its own: the commit takes nothing of what
+    mgmtd sent away (lib/mgmt_be_client.c), the instance keeps its AS and
+    its settings, and the next commit of the model still applies."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    lines = ["router bgp 65002", "bgp router-id 10.9.9.9", "bgp session-dscp 40"]
+    assert wait_lines(r1, lines) is None
+    config(r1, "configure terminal\nlog timestamp precision 3\n")
+    assert timestamp_precision(r1) == 3
+    assert local_as(r1) == 65002
+    assert wait_lines(r1, lines) is None
+    edit_ok(r1, "merge", BGP, {MODULE: {"router-id": "10.9.9.8"}})
+    assert wait_lines(r1, ["router bgp 65002", "bgp router-id 10.9.9.8"]) is None
+    config(r1, "configure terminal\nlog timestamp precision 6\n")
+    assert timestamp_precision(r1) == 6
+    edit_ok(r1, "merge", BGP, {MODULE: {"router-id": "10.9.9.9"}})
+    assert wait_lines(r1, lines) is None
 
 
 def test_the_classic_mode_is_as_before(tgen):

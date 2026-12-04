@@ -529,8 +529,14 @@ CPP_NOTICE("Remove `--no_zebra` option as that it is deprecated")
 			v6_with_v4_nexthops = true;
 			break;
 		case OPTION_MODEL:
+			/*
+			 * A backend of mgmtd for the BGP model only. The host
+			 * and logging commands stay here, as in the classic
+			 * mode: vtysh sends them to bgpd in both modes, and
+			 * bgpd does not subscribe to frr-host or frr-logging.
+			 * So no FRR_MGMTD_BACKEND (lib/libfrr.h).
+			 */
 			bgp_model_mode_set();
-			bgpd_di.flags |= FRR_MGMTD_BACKEND;
 			bgpd_di.yang_modules = bgpd_model_yang_modules;
 			bgpd_di.n_yang_modules = array_size(bgpd_model_yang_modules);
 			break;
