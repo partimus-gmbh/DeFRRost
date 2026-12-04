@@ -32,6 +32,7 @@
 #include "bgpd/bgp_lcommunity.h"
 #include "bgpd/bgp_community.h"
 #include "bgpd/bgp_addpath.h"
+#include "bgpd/bgp_model.h"
 
 #define SHOW_DISPLAY_STANDARD 0
 #define SHOW_DISPLAY_TAGS 1
@@ -8269,8 +8270,16 @@ void bgp_ethernetvpn_init(void)
 	install_element(BGP_EVPN_NODE, &dup_addr_detection_auto_recovery_cmd);
 	install_element(BGP_EVPN_NODE, &no_dup_addr_detection_cmd);
 	install_element(BGP_EVPN_NODE, &bgp_evpn_flood_control_cmd);
-	install_element(CONFIG_NODE, &bgp_evpn_malformed_route_handling_cmd);
-	install_element(CONFIG_NODE, &no_bgp_evpn_malformed_route_handling_cmd);
+	/*
+	 * Classic BGP configuration of the process: none in a model mode. The
+	 * other nodes of this function are entered through `router bgp`, which
+	 * a model mode does not have. The writer is bgp_evpn_config_write_global(), part of
+	 * bgp_config_write().
+	 */
+	if (!bgp_model_mode()) {
+		install_element(CONFIG_NODE, &bgp_evpn_malformed_route_handling_cmd);
+		install_element(CONFIG_NODE, &no_bgp_evpn_malformed_route_handling_cmd);
+	}
 	install_element(BGP_EVPN_NODE, &bgp_evpn_advertise_pip_ip_mac_cmd);
 	install_element(BGP_EVPN_NODE, &bgp_evpn_use_es_l3nhg_cmd);
 	install_element(BGP_EVPN_NODE, &bgp_evpn_ead_evi_rx_disable_cmd);

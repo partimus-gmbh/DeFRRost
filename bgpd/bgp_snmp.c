@@ -29,6 +29,7 @@
 #include "bgpd/bgp_snmp_bgp4.h"
 #include "bgpd/bgp_snmp_bgp4v2.h"
 #include "bgpd/bgp_mplsvpn_snmp.h"
+#include "bgpd/bgp_model.h"
 #include "bgpd/bgp_snmp_clippy.c"
 
 
@@ -82,9 +83,16 @@ DEFPY(bgp_snmp_traps_bgp4_mibv2, bgp_snmp_traps_bgp4_mibv2_cmd,
 
 static void bgp_snmp_traps_init(void)
 {
-	install_element(CONFIG_NODE, &bgp_snmp_traps_rfc4273_cmd);
-	install_element(CONFIG_NODE, &bgp_snmp_traps_bgp4_mibv2_cmd);
-	install_element(CONFIG_NODE, &bgp_snmp_traps_rfc4382_cmd);
+	/*
+	 * Classic BGP configuration: none in a model mode (snmp/traps). The
+	 * writer is the hook bgp_snmp_traps_config_write, part of
+	 * bgp_config_write().
+	 */
+	if (!bgp_model_mode()) {
+		install_element(CONFIG_NODE, &bgp_snmp_traps_rfc4273_cmd);
+		install_element(CONFIG_NODE, &bgp_snmp_traps_bgp4_mibv2_cmd);
+		install_element(CONFIG_NODE, &bgp_snmp_traps_rfc4382_cmd);
+	}
 
 	SET_FLAG(bm->options, BGP_OPT_TRAPS_RFC4273);
 	/* BGP4MIBv2 traps are disabled by default */

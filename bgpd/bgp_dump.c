@@ -23,6 +23,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_dump.h"
 #include "bgpd/bgp_errors.h"
+#include "bgpd/bgp_model.h"
 #include "bgpd/bgp_packet.h"
 
 enum bgp_dump_type {
@@ -825,6 +826,10 @@ static struct cmd_node bgp_dump_node = {
 
 static int config_write_bgp_dump(struct vty *vty)
 {
+	/* the model holds the MRT dumps in a model mode (mrt-dump) */
+	if (bgp_model_mode())
+		return 0;
+
 	if (bgp_dump_all.filename) {
 		const char *type_str = "all";
 		if (bgp_dump_all.type == BGP_DUMP_ALL_ET)
@@ -875,8 +880,11 @@ void bgp_dump_init(void)
 
 	install_node(&bgp_dump_node);
 
-	install_element(CONFIG_NODE, &dump_bgp_all_cmd);
-	install_element(CONFIG_NODE, &no_dump_bgp_all_cmd);
+	/* classic BGP configuration: none in a model mode */
+	if (!bgp_model_mode()) {
+		install_element(CONFIG_NODE, &dump_bgp_all_cmd);
+		install_element(CONFIG_NODE, &no_dump_bgp_all_cmd);
+	}
 
 	hook_register(bgp_packet_dump, bgp_dump_packet);
 	hook_register(peer_status_changed, bgp_dump_state);

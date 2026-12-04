@@ -15,8 +15,10 @@ makes the instance and the running configuration shows it.
 import json
 
 import pytest
+from lib import vty_recorder
 from lib.mgmt_edit import config, edit_ok, edit_refused, vtysh_lines
 from lib.topogen import Topogen
+from lib.vty_recorder import CMD_ERR_NO_MATCH, CMD_SUCCESS
 from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -734,3 +736,87 @@ def test_the_classic_mode_is_as_before(tgen):
     config(r2, "configure terminal\nrouter bgp 65010\n")
     assert wait_local_as(r2, 65010) is None
     assert "router bgp 65010" in r2.vtysh_cmd("show running-config")
+
+
+def bgpd_replies(router, lines):
+    """bgpd's replies to lines, in one session of its vty socket. The
+    session starts at view privilege, `enable` raises it (vtysh_accept() in
+    lib/vty.c)."""
+    return vty_recorder.Recorder(router).run(lines)
+
+
+def codes(replies):
+    return [reply.code for reply in replies]
+
+
+def stripped(reply):
+    return [line.strip() for line in vty_recorder.text(reply.output).splitlines()]
+
+
+# A classic command that configures BGP from the configuration node, one of
+# each file outside bgpd/bgp_vty.c and bgpd/bgp_filter.c (bgp_model_policy
+# has the AS path lists), with the command that takes it back. bgpd/bgp_snmp.c
+# is not here: its commands exist only with the snmp module, which the
+# routers do not load.
+CLASSIC_COMMANDS = [
+    # bgpd/bgp_evpn_vty.c
+    (
+        "bgp evpn malformed-route-handling withdraw-update",
+        "no bgp evpn malformed-route-handling",
+    ),
+    # bgpd/bgp_dump.c
+    ("dump bgp all /tmp/bgp_model_instance.dump", "no dump bgp all"),
+]
+
+
+@pytest.mark.parametrize("command,undo", CLASSIC_COMMANDS)
+def test_a_classic_command_is_none_in_model_mode(tgen, command, undo):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    r2 = tgen.gears["r2"]
+    replies = bgpd_replies(r1, ["enable", "configure terminal", command])
+    assert codes(replies) == [CMD_SUCCESS, CMD_SUCCESS, CMD_ERR_NO_MATCH], replies
+    replies = bgpd_replies(r2, ["enable", "configure terminal", command, undo])
+    assert codes(replies) == [CMD_SUCCESS] * 4, replies
+
+
+def test_the_state_text_needs_model_mode_and_enable(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    r2 = tgen.gears["r2"]
+    assert wait_local_as(r1, 65002) is None
+    # r1 at view privilege: no such command, then with enable the state
+    replies = bgpd_replies(r1, ["show bgp state-text", "enable", "show bgp state-text"])
+    assert codes(replies) == [CMD_ERR_NO_MATCH, CMD_SUCCESS, CMD_SUCCESS], replies
+    assert "router bgp 65002" not in stripped(replies[0])
+    assert "router bgp 65002" in stripped(replies[2]), replies[2]
+    # a classic bgpd has none at either privilege
+    replies = bgpd_replies(r2, ["show bgp state-text", "enable", "show bgp state-text"])
+    assert codes(replies) == [CMD_ERR_NO_MATCH, CMD_SUCCESS, CMD_ERR_NO_MATCH], replies
+
+
+def test_no_password_at_view_privilege_in_classic_mode(tgen):
+    "The commands this work added print no password to a session without enable."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r2 = tgen.gears["r2"]
+    secret = "model-secret-7"
+    config(
+        r2,
+        "configure terminal\nrouter bgp 65010\n"
+        " neighbor SECRETS peer-group\n"
+        " neighbor SECRETS password %s\n" % secret,
+    )
+    # the password is configured: the running configuration shows it
+    replies = bgpd_replies(r2, ["enable", "show running-config"])
+    assert codes(replies) == [CMD_SUCCESS, CMD_SUCCESS], replies
+    assert "neighbor SECRETS password %s" % secret in stripped(replies[1]), replies[1]
+    for command in ("show bgp state-text",):
+        reply = bgpd_replies(r2, [command])[0]
+        assert reply.code == CMD_ERR_NO_MATCH, reply
+        assert secret not in vty_recorder.text(reply.output), reply
+    config(
+        r2, "configure terminal\nrouter bgp 65010\n no neighbor SECRETS peer-group\n"
+    )
