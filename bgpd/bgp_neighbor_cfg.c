@@ -2225,6 +2225,38 @@ enum bgp_cfg_result bgp_neighbor_ls_remote_link_id_unset(struct peer *peer)
 
 /* Flags of a neighbor in an address family. */
 
+enum bgp_cfg_result bgp_neighbor_af_flag_rule(uint64_t flag, bool internal, struct bgp_cfg_out *out)
+{
+	if (CHECK_FLAG(flag, PEER_FLAG_REFLECTOR_CLIENT) && !internal)
+		return bgp_neighbor_refused(BGP_ERR_NOT_INTERNAL_PEER, out);
+
+	if (CHECK_FLAG(flag, PEER_FLAG_REMOVE_PRIVATE_AS) && internal)
+		return bgp_neighbor_refused(BGP_ERR_REMOVE_PRIVATE_AS, out);
+
+	if (CHECK_FLAG(flag, PEER_FLAG_AS_OVERRIDE) && internal)
+		return bgp_neighbor_refused(BGP_ERR_AS_OVERRIDE, out);
+
+	return BGP_CFG_OK;
+}
+
+/*
+ * Upstream FRR: bgp_vty.c (peer_af_flag_modify_vty()). Kept: no check in
+ * front, the refusals come from peer_af_flag_modify() behind its write of
+ * the cached sort.
+ */
+enum bgp_cfg_result bgp_neighbor_af_flag_set(struct peer *peer, afi_t afi, safi_t safi,
+					     uint64_t flag, struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_refused(peer_af_flag_set(peer, afi, safi, flag), out);
+}
+
+/* The body of upstream FRR's peer_af_flag_modify_vty() (bgp_vty.c), as the set above. */
+enum bgp_cfg_result bgp_neighbor_af_flag_unset(struct peer *peer, afi_t afi, safi_t safi,
+					       uint64_t flag, struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_refused(peer_af_flag_unset(peer, afi, safi, flag), out);
+}
+
 
 /* Policies of a neighbor in an address family. */
 

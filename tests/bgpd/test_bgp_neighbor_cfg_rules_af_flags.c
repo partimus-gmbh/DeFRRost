@@ -6,9 +6,11 @@
 /*
  * The rules of the neighbor area (bgp_neighbor_cfg.h) for the flags
  * of a neighbor in an address family, in the program
- * test_bgp_neighbor_cfg_rules (the frame is test_bgp_cfg_rules.h). None yet:
- * the lane adds every rule with each of its results and its exact text here,
- * with the names of the cases in test_bgp_neighbor_cfg_rules_af_flags.py.
+ * test_bgp_neighbor_cfg_rules (the frame is test_bgp_cfg_rules.h). Every
+ * rule with each of its results and its exact text, and the order of its
+ * refusals for a value that holds two of their flags (no command gives
+ * one: each gives a single flag). Head ff has no check: the rule has no
+ * caller in the classic CLI (see the header).
  */
 
 #include <zebra.h>
@@ -17,6 +19,49 @@
 
 #include "tests/bgpd/test_bgp_neighbor_cfg_rules.h"
 
+#define NOT_INTERNAL "% Invalid command. Not an internal neighbor\n"
+#define NO_RPAS	     "% remove-private-AS cannot be configured for IBGP peers\n"
+#define NO_OVERRIDE  "% as-override cannot be configured for IBGP peers\n"
+
+static void flags_rule_case(const char *name, uint64_t flag, bool internal,
+			    enum bgp_cfg_result want, const char *text)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+
+	rules_begin(name);
+	rules_due("the result", bgp_neighbor_af_flag_rule(flag, internal, &out), want);
+	rules_text_due(&out, text);
+	rules_end();
+}
+
 void neighbor_cfg_rules_cases_af_flags(void)
 {
+	flags_rule_case("af flag rule: route-reflector-client, not internal",
+			PEER_FLAG_REFLECTOR_CLIENT, false, BGP_CFG_REFUSED, NOT_INTERNAL);
+	flags_rule_case("af flag rule: route-reflector-client, internal",
+			PEER_FLAG_REFLECTOR_CLIENT, true, BGP_CFG_OK, NULL);
+	flags_rule_case("af flag rule: remove-private-AS, internal", PEER_FLAG_REMOVE_PRIVATE_AS,
+			true, BGP_CFG_REFUSED, NO_RPAS);
+	flags_rule_case("af flag rule: remove-private-AS, not internal",
+			PEER_FLAG_REMOVE_PRIVATE_AS, false, BGP_CFG_OK, NULL);
+	flags_rule_case("af flag rule: remove-private-AS all, internal",
+			PEER_FLAG_REMOVE_PRIVATE_AS_ALL, true, BGP_CFG_OK, NULL);
+	flags_rule_case("af flag rule: remove-private-AS replace-AS, internal",
+			PEER_FLAG_REMOVE_PRIVATE_AS_REPLACE, true, BGP_CFG_OK, NULL);
+	flags_rule_case("af flag rule: remove-private-AS all replace-AS, internal",
+			PEER_FLAG_REMOVE_PRIVATE_AS_ALL_REPLACE, true, BGP_CFG_OK, NULL);
+	flags_rule_case("af flag rule: as-override, internal", PEER_FLAG_AS_OVERRIDE, true,
+			BGP_CFG_REFUSED, NO_OVERRIDE);
+	flags_rule_case("af flag rule: as-override, not internal", PEER_FLAG_AS_OVERRIDE, false,
+			BGP_CFG_OK, NULL);
+	flags_rule_case("af flag rule: next-hop-self, internal", PEER_FLAG_NEXTHOP_SELF, true,
+			BGP_CFG_OK, NULL);
+	flags_rule_case("af flag rule: next-hop-self, not internal", PEER_FLAG_NEXTHOP_SELF, false,
+			BGP_CFG_OK, NULL);
+	flags_rule_case("af flag rule: order, route-reflector-client before remove-private-AS",
+			PEER_FLAG_REFLECTOR_CLIENT | PEER_FLAG_REMOVE_PRIVATE_AS, false,
+			BGP_CFG_REFUSED, NOT_INTERNAL);
+	flags_rule_case("af flag rule: order, remove-private-AS before as-override",
+			PEER_FLAG_REMOVE_PRIVATE_AS | PEER_FLAG_AS_OVERRIDE, true, BGP_CFG_REFUSED,
+			NO_RPAS);
 }

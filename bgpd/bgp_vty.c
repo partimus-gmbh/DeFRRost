@@ -5103,16 +5103,20 @@ DEFPY(neighbor_upa, neighbor_upa_cmd,
       "Enable UPA (Unreachable Prefix Announcement) with this neighbor (send and honor D-bit)\n")
 {
 	struct peer *peer = peer_and_group_lookup_vty(vty, neighbor);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
 	if (no)
-		return bgp_vty_return(vty, peer_af_flag_unset(peer, bgp_node_afi(vty),
-							      bgp_node_safi(vty), PEER_FLAG_UPA));
+		ret = bgp_neighbor_af_flag_unset(peer, bgp_node_afi(vty), bgp_node_safi(vty),
+						 PEER_FLAG_UPA, &out);
+	else
+		ret = bgp_neighbor_af_flag_set(peer, bgp_node_afi(vty), bgp_node_safi(vty),
+					       PEER_FLAG_UPA, &out);
 
-	return bgp_vty_return(vty, peer_af_flag_set(peer, bgp_node_afi(vty), bgp_node_safi(vty),
-						    PEER_FLAG_UPA));
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 ALIAS_HIDDEN(neighbor_upa, neighbor_upa_hidden_cmd,
@@ -5435,7 +5439,8 @@ static int peer_af_flag_modify_vty(struct vty *vty, const char *peer_str,
 				   afi_t afi, safi_t safi, uint64_t flag,
 				   int set)
 {
-	int ret;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
 
 	peer = peer_and_group_lookup_vty(vty, peer_str);
@@ -5443,11 +5448,11 @@ static int peer_af_flag_modify_vty(struct vty *vty, const char *peer_str,
 		return CMD_WARNING_CONFIG_FAILED;
 
 	if (set)
-		ret = peer_af_flag_set(peer, afi, safi, flag);
+		ret = bgp_neighbor_af_flag_set(peer, afi, safi, flag, &out);
 	else
-		ret = peer_af_flag_unset(peer, afi, safi, flag);
+		ret = bgp_neighbor_af_flag_unset(peer, afi, safi, flag, &out);
 
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 static int peer_af_flag_set_vty(struct vty *vty, const char *peer_str,
@@ -8386,21 +8391,22 @@ DEFPY (neighbor_accept_own,
        NEIGHBOR_ADDR_STR2
        "Enable handling of self-originated VPN routes containing ACCEPT_OWN community\n")
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	struct peer *peer;
 	afi_t afi = bgp_node_afi(vty);
 	safi_t safi = bgp_node_safi(vty);
-	int ret;
+	enum bgp_cfg_result ret;
 
 	peer = peer_and_group_lookup_vty(vty, neighbor);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
 	if (no)
-		ret = peer_af_flag_unset(peer, afi, safi, PEER_FLAG_ACCEPT_OWN);
+		ret = bgp_neighbor_af_flag_unset(peer, afi, safi, PEER_FLAG_ACCEPT_OWN, &out);
 	else
-		ret = peer_af_flag_set(peer, afi, safi, PEER_FLAG_ACCEPT_OWN);
+		ret = bgp_neighbor_af_flag_set(peer, afi, safi, PEER_FLAG_ACCEPT_OWN, &out);
 
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 /* "neighbor soo" */

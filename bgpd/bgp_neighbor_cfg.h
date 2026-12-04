@@ -1289,6 +1289,97 @@ extern enum bgp_cfg_result bgp_neighbor_ls_remote_link_id_unset(struct peer *pee
 
 /* Flags of a neighbor in an address family. */
 
+/*
+ * The flags of a neighbor or of a peer-group in an address family
+ * (peer->af_flags[afi][safi]). The helper of the classic commands
+ * (peer_af_flag_modify_vty() with peer_af_flag_set_vty() and
+ * peer_af_flag_unset_vty() in bgp_vty.c) looks the neighbor up by the text
+ * the operator typed and calls the setters below. Its handlers stay as
+ * they are:
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> next-hop-self
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> next-hop-self
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> next-hop-self force
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> next-hop-self force
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> as-override
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> as-override
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> remove-private-AS
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> remove-private-AS all
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> remove-private-AS replace-AS
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> remove-private-AS all replace-AS
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> remove-private-AS
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> remove-private-AS all
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> remove-private-AS replace-AS
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> remove-private-AS all replace-AS
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> send-community
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> send-community
+ * CLI: [no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor send-community extended rpki
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> soft-reconfiguration inbound
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> soft-reconfiguration inbound
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> route-reflector-client
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> route-reflector-client
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> route-server-client
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> route-server-client
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> nexthop-local unchanged
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> nexthop-local unchanged
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> disable-addpath-rx
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> disable-addpath-rx
+ * The handlers of ORF, send-community by type, attribute-unchanged and
+ * paths-limit call the same helper. Two handlers call the setters
+ * directly, with the peer they looked up:
+ * CLI: [no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor upa
+ * CLI: [no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor accept-own
+ */
+/*
+ * Rule: the refusals of peer_af_flag_modify() by the sort of the neighbor,
+ * the same for a set and a removal, in its order: route-reflector-client
+ * (PEER_FLAG_REFLECTOR_CLIENT) of a neighbor that is not internal (the
+ * text of BGP_ERR_NOT_INTERNAL_PEER), remove-private-AS
+ * (PEER_FLAG_REMOVE_PRIVATE_AS only, not its forms with all or replace-AS,
+ * which are flags of their own) of an internal one
+ * (BGP_ERR_REMOVE_PRIVATE_AS), as-override of an internal one
+ * (BGP_ERR_AS_OVERRIDE). internal: the sort is BGP_PEER_IBGP (a group or a
+ * neighbor without an AS, BGP_PEER_INTERNAL, and a neighbor of the
+ * confederation, BGP_PEER_CONFED, are not internal here).
+ *
+ * No check of the classic CLI asks the rule: peer_af_flag_modify()
+ * computes the sort (peer_sort(), which writes peer->sort) before these
+ * refusals, for a set and a removal, and a later command reads that cached
+ * sort (path-attribute). A check in front of the setter that refused from
+ * the cached sort would skip that write and could refuse where the
+ * computed sort accepts.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_flag_rule(uint64_t flag, bool internal,
+						     struct bgp_cfg_out *out);
+/*
+ * peer_af_flag_set() or peer_af_flag_unset() of flag in afi and safi for
+ * peer (the conf for a group). Its refusals (an unknown flag, the rule's)
+ * come after peer_sort() wrote the cached sort of peer and before any
+ * write of a flag: BGP_CFG_REFUSED with the text the classic CLI prints
+ * for the code. The flag is not set or removed then; the cached sort is
+ * the one computed from the configuration, which the refusal leaves as it
+ * was. Every flag the commands above give is in the list of
+ * peer_af_flag_modify(), so no command reaches "Invalid flag".
+ *
+ * Kept from the classic CLI (bgpd.c): the removal of a flag that is not
+ * set, and a set of a flag that is, changes no flag of a neighbor but
+ * writes its mark of an own setting (af_flags_override) as a change
+ * would (a group's conf has no such shortcut: the walk over its members
+ * runs); in l2vpn evpn
+ * next-hop-self and its force form clear PEER_FLAG_NEXTHOP_UNCHANGED and
+ * their removal sets it; route-server-client sets
+ * PEER_FLAG_NEXTHOP_UNCHANGED with it and its removal clears it; the
+ * removal of the plain remove-private-AS leaves its other forms. For an
+ * Established session peer_af_flag_modify() calls peer_change_action()
+ * with the type of change of the flag, for the removal of
+ * soft-reconfiguration bgp_clear_adj_in() instead unless
+ * bgp_adj_in_needed(), and for a group the same for each member whose flag
+ * changes.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_flag_set(struct peer *peer, afi_t afi, safi_t safi,
+						    uint64_t flag, struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_af_flag_unset(struct peer *peer, afi_t afi, safi_t safi,
+						      uint64_t flag, struct bgp_cfg_out *out);
+
 
 /* Policies of a neighbor in an address family. */
 
