@@ -930,6 +930,19 @@ static bool community_list_dup_check(struct community_list *list,
 	return false;
 }
 
+const char *community_list_error_text(int ret)
+{
+	switch (ret) {
+	case COMMUNITY_LIST_ERR_MALFORMED_VAL:
+		return "% Malformed community-list value\n";
+	case COMMUNITY_LIST_ERR_STANDARD_CONFLICT:
+		return "% Community name conflict, previously defined as standard community\n";
+	case COMMUNITY_LIST_ERR_EXPANDED_CONFLICT:
+		return "% Community name conflict, previously defined as expanded community\n";
+	}
+	return NULL;
+}
+
 /* Set community-list.  */
 int community_list_set(struct community_list_handler *ch, const char *name,
 		       const char *str, const char *seq, int direct, int style)

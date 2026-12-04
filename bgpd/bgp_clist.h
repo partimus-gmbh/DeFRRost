@@ -123,6 +123,12 @@ extern struct community_list_handler *bgp_clist;
 extern struct community_list_handler *community_list_init(void);
 extern void community_list_terminate(struct community_list_handler *ch);
 
+/*
+ * The text the classic commands print for an error code of the setters of
+ * the three kinds of lists, with its newline. NULL for a code without one.
+ */
+extern const char *community_list_error_text(int ret);
+
 extern int community_list_set(struct community_list_handler *ch,
 			      const char *name, const char *str,
 			      const char *seq, int direct, int style);
