@@ -208,6 +208,8 @@ struct bgp_master {
 	 * of the default VRF (the base instance and each view) has it as its
 	 * router_id_zebra, also one made after zebra told it (bgp_get()).
 	 * bgpd asks for it as long as it is connected, whatever instances run.
+	 * It is the one of the present connection: a loss of zebra sets it
+	 * (and each instance's router_id_zebra) to 0 (bgp_zebra_disconnected()).
 	 */
 	struct in_addr router_id_zebra;
 
