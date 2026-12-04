@@ -66,9 +66,11 @@ def step(command, context=None):
 
 # remote-as of a name: a group, the neighbor on an interface, neither.
 # Refusals: "% Create the peer-group or interface first" for a name that is
-# neither (NLG before it is made, nosuch, PG in RED). An AS that the
-# token takes and asn_str2asn() does not: "% Invalid peer AS: <as>" if the
-# token lets 65536.1 through, else the parser's own answer.
+# neither (NLG before it is made, nosuch, PG in RED). 65536.1 gets the
+# parser's own answer: the ASNUM token takes exactly what asn_str2asn()
+# takes (lib/asn.c, the same parse; the partial forms the token sees are
+# no match on execution), so no input reaches "% Invalid peer AS: <as>".
+# The row pins the parser, not that text.
 REMOTE_AS_NAME = [
     step("neighbor NLG remote-as 65060"),
     step("neighbor NLG peer-group"),
@@ -112,8 +114,11 @@ NO_REMOTE_AS_NAME = [
 
 # The interface forms. Refusals: "% Name conflict with peer-group " (a
 # space before the end of the line) for PG. Kept: the form without v6only
-# removes v6only, an AS that asn_str2asn() does not take is given as
-# none, a WORD that looks like an address names an interface.
+# removes v6only, a WORD that looks like an address names an interface.
+# The handler would give an AS that asn_str2asn() does not take as none,
+# but no input reaches that: the ASNUM token takes exactly what
+# asn_str2asn() takes, so the row with 65536.1 pins the parser's answer
+# and nothing of the handler.
 INTERFACE = [
     step("neighbor nl-eth1 interface"),
     step("neighbor nl-eth1 interface"),
@@ -214,6 +219,13 @@ SET_PEER_GROUP = [
 # after them (peer_new() and peer_create()). Each knob is set, a neighbor
 # by its address, one on an interface and a member are made, the old ones
 # (192.0.2.2, r1-eth0, 192.0.2.3) keep what they had. No refusal is due.
+# What this table cannot show: the two raw states of enforce-first-as
+# (neither the flag nor its inversion for 192.0.2.53, both for a neighbor
+# made while the instance enforces) print alike, so a peer_new() that set
+# both bits always would pass it. The table
+# classic_only_new_neighbor_enforce_first_as of
+# test_bgp_core_api_neighbor_sequences.py tells them apart by the neighbor's own
+# setting.
 CLASSIC_ONLY_NEW_NEIGHBOR_DEFAULTS = [
     step("bgp default shutdown"),
     step("neighbor 192.0.2.50 remote-as 65050"),
