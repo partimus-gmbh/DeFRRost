@@ -153,6 +153,11 @@ static bool has_allow_martian(const struct bgp *bgp)
 	return bgp->allow_martian;
 }
 
+static bool has_reject_as_sets(const struct bgp *bgp)
+{
+	return bgp->reject_as_sets;
+}
+
 /* clang-format off */
 static const struct bgp_model_onoff bgp_model_onoffs[] = {
 	{ .path = "best-path/compare-as-path-length",
@@ -235,6 +240,10 @@ static const struct bgp_model_onoff bgp_model_onoffs[] = {
 	  .profile = BGP_PROFILE_BOOL_HARD_ADMIN_RESET, .flag = BGP_FLAG_HARD_ADMIN_RESET,
 	  .set = bgp_instance_hard_admin_reset_set,
 	  .unset = bgp_instance_hard_admin_reset_unset },
+	{ .path = "reject-as-sets",
+	  .dflt = true, .has = has_reject_as_sets,
+	  .set = bgp_instance_reject_as_sets_set,
+	  .unset = bgp_instance_reject_as_sets_unset },
 	{ .path = "route-reflection/client-to-client",
 	  .dflt = true, .flag = BGP_FLAG_NO_CLIENT_TO_CLIENT, .inverted = true,
 	  .set_out = bgp_instance_client_to_client_reflection_unset,
@@ -300,6 +309,9 @@ struct bgp_model_number {
 	uint32_t (*get)(const struct bgp *bgp);
 	enum bgp_cfg_result (*set)(struct bgp *bgp, uint32_t value);
 	enum bgp_cfg_result (*unset)(struct bgp *bgp);
+	/* setters that also refresh sessions and say so */
+	enum bgp_cfg_result (*set_out)(struct bgp *bgp, uint32_t value, struct bgp_cfg_out *out);
+	enum bgp_cfg_result (*unset_out)(struct bgp *bgp, struct bgp_cfg_out *out);
 };
 
 static uint32_t get_condadv_period(const struct bgp *bgp)
@@ -327,6 +339,21 @@ static enum bgp_cfg_result set_default_originate_timer(struct bgp *bgp, uint32_t
 	return bgp_instance_default_originate_timer_set(bgp, value);
 }
 
+static uint32_t get_default_local_pref(const struct bgp *bgp)
+{
+	return bgp->default_local_pref;
+}
+
+static uint32_t get_minimum_holdtime(const struct bgp *bgp)
+{
+	return bgp->default_min_holdtime;
+}
+
+static enum bgp_cfg_result set_minimum_holdtime(struct bgp *bgp, uint32_t value)
+{
+	return bgp_instance_minimum_holdtime_set(bgp, value);
+}
+
 /* clang-format off */
 static const struct bgp_model_number bgp_model_numbers[] = {
 	{ .path = "conditional-advertisement-interval",
@@ -339,6 +366,15 @@ static const struct bgp_model_number bgp_model_numbers[] = {
 	{ .path = "packets-per-read",
 	  .dflt = BGP_READ_PACKET_MAX, .get = get_read_quanta,
 	  .set = bgp_instance_read_quanta_set },
+	{ .path = "default-local-preference",
+	  .dflt = BGP_DEFAULT_LOCAL_PREF, .get = get_default_local_pref,
+	  .set_out = bgp_instance_default_local_preference_set,
+	  .unset_out = bgp_instance_default_local_preference_unset },
+	/* not written: any hold time is taken, which the instance holds as 0 */
+	{ .path = "minimum-holdtime",
+	  .dflt = 0, .get = get_minimum_holdtime,
+	  .set = set_minimum_holdtime,
+	  .unset = bgp_instance_minimum_holdtime_unset },
 	/* the classic "no" form sets 0 and not the default: not used */
 	{ .path = "default-originate/evaluation-interval",
 	  .dflt = RMAP_DEFAULT_ORIGINATE_EVAL_TIMER, .get = get_default_originate_timer,
@@ -352,6 +388,7 @@ static void bgp_model_numbers_apply(struct bgp *bgp, const struct lyd_node *inst
 	enum bgp_cfg_result ret;
 	uint32_t want;
 	bool written;
+	char text[256];
 	size_t i;
 
 	for (i = 0; i < array_size(bgp_model_numbers); i++) {
@@ -361,12 +398,21 @@ static void bgp_model_numbers_apply(struct bgp *bgp, const struct lyd_node *inst
 			       : row->dflt;
 		if (want == row->get(bgp))
 			continue;
-		if (!written && row->unset)
+		text[0] = '\0';
+		if (row->set_out) {
+			struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+
+			ret = written ? row->set_out(bgp, want, &out) : row->unset_out(bgp, &out);
+			out_line(&out, text, sizeof(text));
+		} else if (!written && row->unset) {
 			ret = row->unset(bgp);
-		else
+		} else {
 			ret = row->set(bgp, want);
+		}
 		if (ret != BGP_CFG_OK)
-			zlog_err("BGP model: %s was not applied", row->path);
+			zlog_err("BGP model: %s was not applied (%s)", row->path, text);
+		else if (text[0])
+			zlog_info("BGP model: %s: %s", row->path, text);
 	}
 }
 
