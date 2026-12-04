@@ -1011,11 +1011,13 @@ enum bgp_cfg_result bgp_instance_router_id_unset(struct bgp *bgp)
 
 /* The shutdown of an instance with a message. */
 
+/* The rule and its text: bgpd/bgp_model_rules.c, which mgmtd runs too. */
 enum bgp_cfg_result bgp_shutdown_message_rule(size_t len, struct bgp_cfg_out *out)
 {
-	if (len > BGP_ADMIN_SHUTDOWN_MSG_LEN) {
-		bgp_cfg_out_add(out, "%% Shutdown message size exceeded %d\n",
-				BGP_ADMIN_SHUTDOWN_MSG_LEN);
+	char text[128];
+
+	if (bgp_shutdown_message_refused(len, text, sizeof(text))) {
+		bgp_cfg_out_add(out, "%s\n", text);
 		return BGP_CFG_REFUSED;
 	}
 
@@ -1430,11 +1432,14 @@ enum bgp_cfg_result bgp_instance_timers_unset(struct bgp *bgp, uint32_t keepaliv
 	return BGP_CFG_OK;
 }
 
+/* The rule and its text: bgpd/bgp_model_rules.c, which mgmtd runs too. */
 enum bgp_cfg_result bgp_update_delay_wait_rule(uint16_t update_delay, uint16_t establish_wait,
 					       struct bgp_cfg_out *out)
 {
-	if (update_delay < establish_wait) {
-		bgp_cfg_out_add(out, "%%Failed: update-delay less than the establish-wait!\n");
+	char text[128];
+
+	if (bgp_update_delay_wait_refused(update_delay, establish_wait, text, sizeof(text))) {
+		bgp_cfg_out_add(out, "%s\n", text);
 		return BGP_CFG_REFUSED;
 	}
 
