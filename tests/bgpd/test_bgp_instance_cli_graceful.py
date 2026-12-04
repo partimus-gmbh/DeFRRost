@@ -18,31 +18,55 @@ def case(name, start):
 
 SHUTDOWN = ["no bgp graceful-shutdown", "bgp graceful-shutdown"]
 CLEARS = ["the clears succeed", "the clear of a peer cannot clear inbound"]
-ZEBRA = ["nothing to tell zebra", "a message to zebra after each address family"]
+ZEBRA = [
+    "nothing to tell zebra",
+    "a message to zebra after each address family",
+    "a message to zebra after each address family fails",
+    "the first message to zebra is written down",
+]
 HAS = ["the instance has it not", "the instance has it"]
 PROCESS_HAS = ["the process has it not", "the process has it"]
+# None: the case before zebra was told about an instance.
+LOOKUP_ZEBRA = [
+    None,
+    "a message to zebra about the view after each address family",
+    "a message to zebra about the view after each address family fails",
+    "zebra was told about the instance that EVPN made",
+]
+
+
+def lookup_walk(says, start, both_clears):
+    "The cases of one arrangement of the lookup, outside an instance."
+    for on in (1, 0):
+        for clear in CLEARS:
+            if clear == CLEARS[0] and not both_clears:
+                continue
+            for zebra in LOOKUP_ZEBRA:
+                if zebra:
+                    name = "%s outside, %s, %s, %s" % (SHUTDOWN[on], says, clear, zebra)
+                elif both_clears:
+                    name = "%s outside, %s, %s" % (SHUTDOWN[on], says, clear)
+                else:
+                    name = "%s outside, %s" % (SHUTDOWN[on], says)
+                case(name, start)
+
 
 # Graceful shutdown with an instance that EVPN made, a view behind it,
 # the name of another instance, and no default instance.
+lookup_walk("an instance that EVPN made", "the lookup by its name finds none", True)
 for on in (1, 0):
-    for clear in CLEARS:
-        case(
-            "%s outside, an instance that EVPN made, %s" % (SHUTDOWN[on], clear),
-            "the lookup by its name finds none",
-        )
-for on in (1, 0):
-    case("%s in a view" % SHUTDOWN[on], "the lookup by its name finds it")
-for on in (1, 0):
-    for clear in CLEARS:
-        case(
-            "%s outside, an instance that EVPN made, %s" % (SHUTDOWN[on], clear),
-            "the lookup by its name finds vrf RED",
-        )
-for on in (1, 0):
-    case(
-        "%s outside, no instance is the default one" % SHUTDOWN[on],
-        "the lookup without a name finds none",
-    )
+    for zebra in LOOKUP_ZEBRA[:3]:
+        if zebra:
+            case(
+                "%s in a view, %s" % (SHUTDOWN[on], zebra),
+                "the lookup by its name finds it",
+            )
+        else:
+            case("%s in a view" % SHUTDOWN[on], "the lookup by its name finds it")
+lookup_walk("an instance that EVPN made", "the lookup by its name finds vrf RED", True)
+lookup_walk(
+    "no instance is the default one", "the lookup without a name finds none", False
+)
 
 # Graceful shutdown with the two instances of the program.
 for instance in ["", ", vrf RED"]:

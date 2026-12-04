@@ -73,12 +73,23 @@
  * removes. Every command is given twice in a row. A case puts back what it
  * found, the activation of the address families included.
  *
+ * Graceful shutdown is given with nothing to tell zebra, and with zebra
+ * told that one instance restarts gracefully while no peer of it does:
+ * the LAST instance the command clears (the instance of the command, the
+ * instance of VRF RED for the walk outside an instance, the view for the
+ * walk over four instances), with each answer of the message. With an
+ * answer that leaves what zebra was told (success without writing it
+ * down, or failure) a message follows every text of the clears of that
+ * instance, so the last text of the command has a call behind it at which
+ * it is compared. With the answer that writes it down one message is due
+ * and the texts behind it have no call behind them.
+ *
  * Not seen here: a call of a function without a stand-in, what the
  * replaced functions do when they run (a session reset that takes place, a
  * capability that is sent), any field outside the structure, a walk over
- * no instance (the recorded table no_instance has it), and a text that is
- * the last thing a command does: that it is printed before the handler
- * returns is from reading the handler.
+ * no instance (the recorded table no_instance has it), and a text that
+ * has no call of a stand-in behind it: that it is printed when it is
+ * found and not when the handler returns is from reading the handler.
  */
 
 #include <zebra.h>
@@ -1248,13 +1259,22 @@ static void restart_time_case(int in, const struct restart_command *command,
  * Graceful shutdown or its removal, given twice. in: the instance it is
  * given in, -1 outside. process and flags: whether the process and each
  * instance have graceful shutdown before the command. clear: what the
- * clear of a peer answers. zebra: zebra was told that the default instance
- * restarts gracefully while no peer does, so every address family of its
- * clear ends with a message, which does not write down what zebra was
- * told.
+ * clear of a peer answers.
+ *
+ * told: the instance about which zebra was told that it restarts
+ * gracefully while no peer of it does, -1 none. Every address family of a
+ * clear of THAT instance, in both directions, then ends with a message to
+ * zebra, as long as what zebra was told stays. answers: what the messages
+ * answer. With S (success, nothing written down) and with F (failure) it
+ * stays, so a message follows every text of the clears of that instance,
+ * the last one included, and the command goes on and succeeds whatever
+ * the message answered. With W the first message writes it down and no
+ * further one is due. The cases with a message name the instance whose
+ * clear comes last in the command, so the last text of the command is
+ * compared at a call behind it.
  */
-static void shutdown_case(int in, bool on, bool process, const bool *flags, int clear, bool zebra,
-			  const char *name, const char *start)
+static void shutdown_case(int in, bool on, bool process, const bool *flags, int clear, int told,
+			  const char *answers, const char *name, const char *start)
 {
 	int call, i;
 
@@ -1264,15 +1284,14 @@ static void shutdown_case(int in, bool on, bool process, const bool *flags, int 
 	else
 		UNSET_FLAG(bm->flags, BM_FLAG_GRACEFUL_SHUTDOWN);
 	for (i = 0; i < n_inst; i++) {
-		arrange_instance(i, GLOBAL_HELPER,
-				 zebra && i == 0 ? ZEBRA_GR_ENABLE : ZEBRA_GR_DISABLE, false,
-				 INHERITS);
+		arrange_instance(i, GLOBAL_HELPER, i == told ? ZEBRA_GR_ENABLE : ZEBRA_GR_DISABLE,
+				 false, INHERITS);
 		if (flags[i])
 			SET_FLAG(inst[i].bgp->flags, BGP_FLAG_GRACEFUL_SHUTDOWN);
 		else
 			UNSET_FLAG(inst[i].bgp->flags, BGP_FLAG_GRACEFUL_SHUTDOWN);
 	}
-	z_answers = "S";
+	z_answers = answers;
 	clear_answer = clear;
 	for (call = 0; call < 2; call++) {
 		probe_call(calls[call]);
@@ -1477,24 +1496,38 @@ static const char *const clear_says[] = {
 };
 static const int clear_answers[] = { 0, BGP_ERR_SOFT_RECONFIG_UNCONFIGURED };
 
-static const char *const zebra_says[] = {
-	"nothing to tell zebra",
-	"a message to zebra after each address family",
+/*
+ * What zebra has to be told in a case of graceful shutdown: nothing, or
+ * about the last instance that the command clears, with each answer of
+ * the message.
+ */
+static const struct {
+	const char *answers;
+	const char *says;
+} shutdown_zebra[] = {
+	{ NULL, "nothing to tell zebra" },
+	{ "S", "a message to zebra after each address family" },
+	{ "F", "a message to zebra after each address family fails" },
+	{ "W", "the first message to zebra is written down" },
 };
 
 /*
  * Graceful shutdown or its removal where it is not refused, with each
- * answer of the clear and zebra told or not. in: the instance, -1 outside.
+ * answer of the clear, and zebra told or not about the last instance the
+ * command clears: the instance of the command, and outside the instance
+ * of VRF RED, which is the last of the walk. in: the instance, -1 outside.
  * has: the instance, or outside the process, has it before the command.
  */
 static void shutdown_accepted_cases(int in, int on, int has)
 {
 	bool flags[INSTANCES_MAX] = {};
+	int last = in < 0 ? n_inst - 1 : in;
 	char name[256];
-	int clear, zebra;
+	int clear;
+	size_t zebra;
 
 	for (clear = 0; clear < 2; clear++)
-		for (zebra = 0; zebra < 2; zebra++) {
+		for (zebra = 0; zebra < array_size(shutdown_zebra); zebra++) {
 			if (in < 0) {
 				snprintfrr(name, sizeof(name), "%s outside, %s, %s",
 					   shutdown_line[on],
@@ -1507,8 +1540,11 @@ static void shutdown_accepted_cases(int in, int on, int has)
 					   has ? "the instance has it" : "the instance has it not",
 					   clear_says[clear]);
 			}
-			shutdown_case(in, on, in < 0 && has, flags, clear_answers[clear], zebra,
-				      name, zebra_says[zebra]);
+			shutdown_case(in, on, in < 0 && has, flags, clear_answers[clear],
+				      shutdown_zebra[zebra].answers ? last : -1,
+				      shutdown_zebra[zebra].answers ? shutdown_zebra[zebra].answers
+								    : "S",
+				      name, shutdown_zebra[zebra].says);
 		}
 }
 
@@ -1534,7 +1570,7 @@ static void shutdown_cases(void)
 				flags[in] = has;
 				snprintfrr(name, sizeof(name), "%s%s, the process has it",
 					   shutdown_line[on], in ? ", vrf RED" : "");
-				shutdown_case(in, on, true, flags, 0, false, name,
+				shutdown_case(in, on, true, flags, 0, -1, "S", name,
 					      has ? "the instance has it"
 						  : "the instance has it not");
 			}
@@ -1555,7 +1591,7 @@ static void shutdown_cases(void)
 				   which == 3 ? " and " : "", flags[1] ? "vrf RED" : "");
 			snprintfrr(name, sizeof(name), "%s outside, the process has it not",
 				   shutdown_line[on]);
-			shutdown_case(-1, on, false, flags, 0, false, name, start);
+			shutdown_case(-1, on, false, flags, 0, -1, "S", name, start);
 		}
 }
 
@@ -1576,7 +1612,66 @@ static void shutdown_cases(void)
  * nameless: the default instance has another type, so no instance is the
  * default one and the lookup without a name gives none. No command is
  * known to get the process there.
+ *
+ * Each of them also with zebra told that an instance restarts gracefully
+ * while no peer of it does, so that a clear of that instance ends every
+ * address family with a message. The instance is the view, the last of
+ * the walk, whose clear puts a message behind the last text of the
+ * command. Or it is the marked instance, and then NO message is due: the
+ * message belongs to the instance that is cleared, which is the one the
+ * lookup found (none, or VRF RED) and not the one the walk handed on, and
+ * a lookup that finds none has no message of its own.
  */
+
+/* The instances of the lookup cases behind the two of the program. */
+#define MARKED 2
+#define VIEW   3
+
+static const struct {
+	int told;
+	const char *answers;
+	/* NULL: the case has the name it had before these were added */
+	const char *says;
+} lookup_zebra[] = {
+	{ -1, "S", NULL },
+	{ VIEW, "S", "a message to zebra about the view after each address family" },
+	{ VIEW, "F", "a message to zebra about the view after each address family fails" },
+	{ MARKED, "S", "zebra was told about the instance that EVPN made" },
+};
+
+/* The cases of one arrangement of the lookup, outside an instance. */
+static void shutdown_lookup_walk_cases(const char *says, const char *start, bool both_clears)
+{
+	bool flags[INSTANCES_MAX] = {};
+	char name[256];
+	int on, clear;
+	size_t zebra;
+
+	for (on = 1; on >= 0; on--)
+		for (clear = 0; clear < 2; clear++) {
+			if (clear == 0 && !both_clears)
+				continue;
+			for (zebra = 0; zebra < array_size(lookup_zebra); zebra++) {
+				if (lookup_zebra[zebra].says)
+					snprintfrr(name, sizeof(name), "%s outside, %s, %s, %s",
+						   shutdown_line[on], says, clear_says[clear],
+						   lookup_zebra[zebra].says);
+				else if (both_clears)
+					snprintfrr(name, sizeof(name), "%s outside, %s, %s",
+						   shutdown_line[on], says, clear_says[clear]);
+				else
+					snprintfrr(name, sizeof(name), "%s outside, %s",
+						   shutdown_line[on], says);
+				shutdown_case(-1, on, !on, flags,
+					      both_clears || lookup_zebra[zebra].says
+						      ? clear_answers[clear]
+						      : 0,
+					      lookup_zebra[zebra].told,
+					      lookup_zebra[zebra].answers, name, start);
+			}
+		}
+}
+
 static void shutdown_lookup_cases(void)
 {
 	static const char blue[] = "router bgp 65001 vrf BLUE";
@@ -1586,80 +1681,76 @@ static void shutdown_lookup_cases(void)
 	bool flags[INSTANCES_MAX] = {};
 	enum bgp_instance_type kept_type = inst[0].bgp->inst_type;
 	char *kept_name;
-	int on, clear;
+	int on;
+	size_t zebra;
 	char name[256];
 
 	assert(probe_setup(NULL, blue) == CMD_SUCCESS);
 	assert(probe_setup(blue, "neighbor 192.0.2.8 remote-as 65002") == CMD_SUCCESS);
 	assert(probe_setup(NULL, green) == CMD_SUCCESS);
 	assert(probe_setup(green, "neighbor 192.0.2.9 remote-as 65002") == CMD_SUCCESS);
-	inst[2] = (struct instance){ .bgp = bgp_lookup_by_name("BLUE"),
-				     .label = "the instance that EVPN made",
-				     .vrf_text = "BLUE",
-				     .pretty = "VRF BLUE",
-				     .shutdown_text = "BLUE",
-				     .named = -1,
-				     .not_found = not_blue };
-	inst[3] = (struct instance){ .bgp = bgp_lookup_by_name("GREEN"),
-				     .label = "the view",
-				     .enter = green,
-				     .vrf_text = "GREEN",
-				     .pretty = "VIEW GREEN",
-				     .shutdown_text = "GREEN",
-				     .named = 3 };
-	assert(inst[2].bgp && inst[3].bgp);
+	inst[MARKED] = (struct instance){ .bgp = bgp_lookup_by_name("BLUE"),
+					  .label = "the instance that EVPN made",
+					  .vrf_text = "BLUE",
+					  .pretty = "VRF BLUE",
+					  .shutdown_text = "BLUE",
+					  .named = -1,
+					  .not_found = not_blue };
+	inst[VIEW] = (struct instance){ .bgp = bgp_lookup_by_name("GREEN"),
+					.label = "the view",
+					.enter = green,
+					.vrf_text = "GREEN",
+					.pretty = "VIEW GREEN",
+					.shutdown_text = "GREEN",
+					.named = VIEW };
+	assert(inst[MARKED].bgp && inst[VIEW].bgp);
 	n_inst = 4;
-	peers_of(2);
-	peers_of(3);
-	assert(inst[2].n_peers == 1 && inst[3].n_peers == 1);
-	kept_name = inst[2].bgp->name;
-	SET_FLAG(inst[2].bgp->vrf_flags, BGP_VRF_AUTO);
+	peers_of(MARKED);
+	peers_of(VIEW);
+	assert(inst[MARKED].n_peers == 1 && inst[VIEW].n_peers == 1);
+	kept_name = inst[MARKED].bgp->name;
+	SET_FLAG(inst[MARKED].bgp->vrf_flags, BGP_VRF_AUTO);
 
-	for (on = 1; on >= 0; on--)
-		for (clear = 0; clear < 2; clear++) {
-			snprintfrr(name, sizeof(name), "%s outside, an instance that EVPN made, %s",
-				   shutdown_line[on], clear_says[clear]);
-			shutdown_case(-1, on, !on, flags, clear_answers[clear], false, name,
-				      "the lookup by its name finds none");
-		}
+	shutdown_lookup_walk_cases("an instance that EVPN made",
+				   "the lookup by its name finds none", true);
 
 	/* in the view, which the lookup finds by its name */
-	for (on = 1; on >= 0; on--) {
-		flags[3] = !on;
-		snprintfrr(name, sizeof(name), "%s in a view", shutdown_line[on]);
-		shutdown_case(3, on, false, flags, clear_answers[1], false, name,
-			      "the lookup by its name finds it");
-	}
-	flags[3] = false;
+	for (on = 1; on >= 0; on--)
+		for (zebra = 0; zebra < array_size(lookup_zebra); zebra++) {
+			/* a command in the view clears no other instance */
+			if (lookup_zebra[zebra].told == MARKED)
+				continue;
+			flags[VIEW] = !on;
+			if (lookup_zebra[zebra].says)
+				snprintfrr(name, sizeof(name), "%s in a view, %s",
+					   shutdown_line[on], lookup_zebra[zebra].says);
+			else
+				snprintfrr(name, sizeof(name), "%s in a view", shutdown_line[on]);
+			shutdown_case(VIEW, on, false, flags, clear_answers[1],
+				      lookup_zebra[zebra].told, lookup_zebra[zebra].answers, name,
+				      "the lookup by its name finds it");
+		}
+	flags[VIEW] = false;
 
 	/* the marked instance has the name of VRF RED */
-	inst[2].bgp->name = inst[1].bgp->name;
-	inst[2].named = 1;
-	for (on = 1; on >= 0; on--)
-		for (clear = 0; clear < 2; clear++) {
-			snprintfrr(name, sizeof(name), "%s outside, an instance that EVPN made, %s",
-				   shutdown_line[on], clear_says[clear]);
-			shutdown_case(-1, on, !on, flags, clear_answers[clear], false, name,
-				      "the lookup by its name finds vrf RED");
-		}
-	inst[2].bgp->name = kept_name;
-	inst[2].named = -1;
+	inst[MARKED].bgp->name = inst[1].bgp->name;
+	inst[MARKED].named = 1;
+	shutdown_lookup_walk_cases("an instance that EVPN made",
+				   "the lookup by its name finds vrf RED", true);
+	inst[MARKED].bgp->name = kept_name;
+	inst[MARKED].named = -1;
 
 	/* no instance is the default one */
 	inst[0].bgp->inst_type = BGP_INSTANCE_TYPE_VIEW;
 	inst[0].named = -1;
 	inst[0].not_found = no_process;
-	for (on = 1; on >= 0; on--) {
-		snprintfrr(name, sizeof(name), "%s outside, no instance is the default one",
-			   shutdown_line[on]);
-		shutdown_case(-1, on, !on, flags, 0, false, name,
-			      "the lookup without a name finds none");
-	}
+	shutdown_lookup_walk_cases("no instance is the default one",
+				   "the lookup without a name finds none", false);
 	inst[0].bgp->inst_type = kept_type;
 	inst[0].named = 0;
 	inst[0].not_found = NULL;
 
-	UNSET_FLAG(inst[2].bgp->vrf_flags, BGP_VRF_AUTO);
+	UNSET_FLAG(inst[MARKED].bgp->vrf_flags, BGP_VRF_AUTO);
 	n_inst = 2;
 	assert(probe_setup(NULL, "no router bgp 65003 view GREEN") == CMD_SUCCESS);
 	assert(probe_setup(NULL, "no router bgp 65001 vrf BLUE") == CMD_SUCCESS);
