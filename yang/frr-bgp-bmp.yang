@@ -224,9 +224,14 @@ module frr-bgp-bmp {
             type leafref {
               path "/frr-svc:services/frr-svc:l3vpn/frr-svc:name";
             }
+            type leafref {
+              path "/frr-bgp:bgp/frr-bgp:view/frr-bgp:name";
+            }
           }
           description
-            "Other instances whose peers and routes the stations also get.
+            "Other instances whose peers and routes the stations also get:
+             the base instance, an l3vpn or a view (a view is named
+             neither 'base' nor as an l3vpn, so no name is ambiguous).
              The instance that holds this group cannot be listed.";
         }
         list listener {
