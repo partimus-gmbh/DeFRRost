@@ -608,6 +608,7 @@ enum route_map_dep_type {
 	ROUTE_MAP_DEP_PLIST,
 	ROUTE_MAP_DEP_ASPATH,
 	ROUTE_MAP_DEP_FILTER,
+	ROUTE_MAP_DEP_ALIAS,
 	ROUTE_MAP_DEP_MAX,
 };
 
@@ -634,9 +635,9 @@ static unsigned int route_map_dep_hash_make_key(const void *p);
 static void route_map_clear_all_references(char *rmap_name);
 static void route_map_rule_delete(struct route_map_index *index, struct route_map_rule_list *,
 				  struct route_map_rule *);
-
 static int route_map_dep_update(struct hash *dephash, const char *dep_name, const char *rmap_name,
 				route_map_event_t type);
+
 uint32_t rmap_debug;
 
 /* New route map allocation. Please note route map's name must be
@@ -1393,10 +1394,81 @@ static void route_map_rule_add(struct route_map_rule_list *list,
 	list->tail = rule;
 }
 
-/* Delete rule from rule list. */
-static void route_map_rule_delete(struct route_map_rule_list *list,
+static route_map_event_t get_route_map_delete_event(route_map_event_t type);
+
+/* Whether event is the ADDED event of a kind of named entity a rule can depend on. */
+static bool route_map_event_is_dependency(route_map_event_t event)
+{
+	switch (event) {
+	case RMAP_EVENT_CALL_ADDED:
+	case RMAP_EVENT_PLIST_ADDED:
+	case RMAP_EVENT_CLIST_ADDED:
+	case RMAP_EVENT_ECLIST_ADDED:
+	case RMAP_EVENT_LLIST_ADDED:
+	case RMAP_EVENT_ASLIST_ADDED:
+	case RMAP_EVENT_FILTER_ADDED:
+	case RMAP_EVENT_ALIAS_ADDED:
+		return true;
+	case RMAP_EVENT_SET_ADDED:
+	case RMAP_EVENT_SET_DELETED:
+	case RMAP_EVENT_SET_REPLACED:
+	case RMAP_EVENT_MATCH_ADDED:
+	case RMAP_EVENT_MATCH_DELETED:
+	case RMAP_EVENT_MATCH_REPLACED:
+	case RMAP_EVENT_INDEX_ADDED:
+	case RMAP_EVENT_INDEX_DELETED:
+	case RMAP_EVENT_CALL_DELETED:
+	case RMAP_EVENT_PLIST_DELETED:
+	case RMAP_EVENT_CLIST_DELETED:
+	case RMAP_EVENT_ECLIST_DELETED:
+	case RMAP_EVENT_LLIST_DELETED:
+	case RMAP_EVENT_ASLIST_DELETED:
+	case RMAP_EVENT_FILTER_DELETED:
+	case RMAP_EVENT_ALIAS_DELETED:
+		break;
+	}
+	return false;
+}
+
+/*
+ * rule of index registers its dependency on name under event (an ADDED
+ * event, anything else registers nothing). The rule keeps the registration
+ * until route_map_rule_delete().
+ */
+static void route_map_rule_depend(struct route_map_index *index, struct route_map_rule *rule,
+				  route_map_event_t event, const char *name)
+{
+	struct hash *dephash;
+
+	if (!name || !route_map_event_is_dependency(event))
+		return;
+	dephash = route_map_get_dep_hash(event);
+	if (!dephash)
+		return;
+	rule->dep_name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, name);
+	rule->dep_event = event;
+	route_map_dep_update(dephash, rule->dep_name, index->map->name, event);
+}
+
+/*
+ * Delete rule from rule list of index, with the dependency the rule
+ * registered: every way a rule goes (its own delete, its replacement, the
+ * delete of its sequence or of its whole map) passes here.
+ */
+static void route_map_rule_delete(struct route_map_index *index, struct route_map_rule_list *list,
 				  struct route_map_rule *rule)
 {
+	route_map_event_t deleted;
+	struct hash *dephash;
+
+	if (rule->dep_name) {
+		deleted = get_route_map_delete_event(rule->dep_event);
+		dephash = route_map_get_dep_hash(deleted);
+		if (dephash)
+			route_map_dep_update(dephash, rule->dep_name, index->map->name, deleted);
+		XFREE(MTYPE_ROUTE_MAP_NAME, rule->dep_name);
+	}
+
 	if (rule->cmd->func_free)
 		(*rule->cmd->func_free)(rule->value);
 
@@ -1458,17 +1530,6 @@ static route_map_event_t get_route_map_delete_event(route_map_event_t type)
 	switch (type) {
 	case RMAP_EVENT_CALL_ADDED:
 		return RMAP_EVENT_CALL_DELETED;
-	route_map_event_t deleted;
-	struct hash *dephash;
-
-	if (rule->dep_name) {
-		deleted = get_route_map_delete_event(rule->dep_event);
-		dephash = route_map_get_dep_hash(deleted);
-		if (dephash)
-			route_map_dep_update(dephash, rule->dep_name, index->map->name, deleted);
-		XFREE(MTYPE_ROUTE_MAP_NAME, rule->dep_name);
-	}
-
 	case RMAP_EVENT_PLIST_ADDED:
 		return RMAP_EVENT_PLIST_DELETED;
 	case RMAP_EVENT_CLIST_ADDED:
@@ -1481,6 +1542,8 @@ static route_map_event_t get_route_map_delete_event(route_map_event_t type)
 		return RMAP_EVENT_ASLIST_DELETED;
 	case RMAP_EVENT_FILTER_ADDED:
 		return RMAP_EVENT_FILTER_DELETED;
+	case RMAP_EVENT_ALIAS_ADDED:
+		return RMAP_EVENT_ALIAS_DELETED;
 	case RMAP_EVENT_SET_ADDED:
 	case RMAP_EVENT_SET_DELETED:
 	case RMAP_EVENT_SET_REPLACED:
@@ -1496,6 +1559,7 @@ static route_map_event_t get_route_map_delete_event(route_map_event_t type)
 	case RMAP_EVENT_LLIST_DELETED:
 	case RMAP_EVENT_ASLIST_DELETED:
 	case RMAP_EVENT_FILTER_DELETED:
+	case RMAP_EVENT_ALIAS_DELETED:
 		/* This function returns the appropriate 'deleted' event type
 		 * for every 'added' event type passed to this function.
 		 * This is done only for named entities used in the
@@ -1672,6 +1736,8 @@ enum rmap_compile_rets route_map_add_set(struct route_map_index *index,
 	struct route_map_rule *next;
 	const struct route_map_rule_cmd *cmd;
 	void *compile;
+	char dep_name[256];
+	route_map_event_t dep_event;
 
 	cmd = route_map_lookup_set(set_name);
 	if (cmd == NULL)
@@ -1706,6 +1772,11 @@ enum rmap_compile_rets route_map_add_set(struct route_map_index *index,
 	/* Add new route match rule to linked list. */
 	route_map_rule_add(&index->set_list, rule);
 
+	/* a set rule that names a list depends on it as a match does */
+	if (set_arg && cmd->func_get_dependency &&
+	    cmd->func_get_dependency(set_arg, dep_name, sizeof(dep_name), &dep_event))
+		route_map_rule_depend(index, rule, dep_event, dep_name);
+
 	/* Execute event hook. */
 	if (route_map_master.event_hook) {
 		(*route_map_master.event_hook)(index->map->name);
@@ -1736,8 +1807,6 @@ enum rmap_compile_rets route_map_delete_set(struct route_map_index *index,
 				(*route_map_master.event_hook)(index->map->name);
 				route_map_notify_dependencies(
 					index->map->name,
-	char dep_name[256];
-	route_map_event_t dep_event;
 					RMAP_EVENT_CALL_ADDED);
 			}
 			return RMAP_COMPILE_SUCCESS;
@@ -1772,11 +1841,6 @@ route_map_apply_match(struct route_map_rule_list *match_list,
 			 * If all result in NOOP, end-result is NOOP.
 			 */
 			ret = (*match->cmd->func_apply)(match->value, prefix,
-	/* a set rule that names a list depends on it as a match does */
-	if (set_arg && cmd->func_get_dependency &&
-	    cmd->func_get_dependency(set_arg, dep_name, sizeof(dep_name), &dep_event))
-		route_map_rule_depend(index, rule, dep_event, dep_name);
-
 							object);
 
 			/*
@@ -2954,6 +3018,7 @@ static int route_map_dep_update(struct hash *dephash, const char *dep_name,
 	case RMAP_EVENT_LLIST_ADDED:
 	case RMAP_EVENT_CALL_ADDED:
 	case RMAP_EVENT_FILTER_ADDED:
+	case RMAP_EVENT_ALIAS_ADDED:
 		if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP)))
 			zlog_debug("Adding dependency for filter %s in route-map %s",
 				   dep_name, rmap_name);
@@ -2983,6 +3048,7 @@ static int route_map_dep_update(struct hash *dephash, const char *dep_name,
 	case RMAP_EVENT_LLIST_DELETED:
 	case RMAP_EVENT_CALL_DELETED:
 	case RMAP_EVENT_FILTER_DELETED:
+	case RMAP_EVENT_ALIAS_DELETED:
 		if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP)))
 			zlog_debug("Deleting dependency for filter %s in route-map %s",
 				   dep_name, rmap_name);
@@ -3082,6 +3148,10 @@ static struct hash *route_map_get_dep_hash(route_map_event_t event)
 	case RMAP_EVENT_FILTER_ADDED:
 	case RMAP_EVENT_FILTER_DELETED:
 		upd8_hash = route_map_dep_hash[ROUTE_MAP_DEP_FILTER];
+		break;
+	case RMAP_EVENT_ALIAS_ADDED:
+	case RMAP_EVENT_ALIAS_DELETED:
+		upd8_hash = route_map_dep_hash[ROUTE_MAP_DEP_ALIAS];
 		break;
 	/*
 	 * Should we actually be ignoring these?

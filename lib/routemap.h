@@ -95,6 +95,9 @@ typedef enum {
 	RMAP_EVENT_ASLIST_DELETED,
 	RMAP_EVENT_FILTER_ADDED,
 	RMAP_EVENT_FILTER_DELETED,
+	/* an alias of a community or large community (bgpd `match alias`) */
+	RMAP_EVENT_ALIAS_ADDED,
+	RMAP_EVENT_ALIAS_DELETED,
 } route_map_event_t;
 
 /* Depth limit in RMAP recursion using RMAP_CALL. */
@@ -118,9 +121,6 @@ struct route_map_rule_cmd {
 
 	/** To get the rule key after Compilation **/
 	void *(*func_get_rmap_rule_key)(void *val);
-};
-
-/* Route map apply error. */
 
 	/*
 	 * For a set command whose argument can name a list: the name of the
@@ -132,6 +132,9 @@ struct route_map_rule_cmd {
 	 */
 	bool (*func_get_dependency)(const char *arg, char *name, size_t namesz,
 				    route_map_event_t *event);
+};
+
+/* Route map apply error. */
 enum rmap_compile_rets {
 	RMAP_COMPILE_SUCCESS,
 
@@ -154,9 +157,6 @@ struct route_map_rule {
 	/* Pre-compiled match rule. */
 	void *value;
 
-	/* Linked list. */
-	struct route_map_rule *next;
-	struct route_map_rule *prev;
 	/*
 	 * The named entity (a list) this rule depends on, NULL for none, and
 	 * the ADDED event it is registered under. The rule owns that one
@@ -167,6 +167,9 @@ struct route_map_rule {
 	char *dep_name;
 	route_map_event_t dep_event;
 
+	/* Linked list. */
+	struct route_map_rule *next;
+	struct route_map_rule *prev;
 };
 
 /* Route map rule list. */
