@@ -355,14 +355,21 @@ def instance_count(r1):
 def baseline_errors(r1):
     """What bgpd on r1 has that is not the state r1 started with: the
     configuration it prints, and two instances in its list. Both are
-    looked at, each gives a line."""
+    looked at, each gives a line, and a look that fails by itself (a reply
+    that cannot be read) gives a line too and does not stop the other."""
     errors = []
-    change = vty_recorder.tree_delta(STARTED["tree"], observe(r1))
-    if change:
-        errors.append("not the configuration r1 started with: %s" % change)
-    count = instance_count(r1)
-    if count != 2:
-        errors.append("bgpd has %d instances where 2 were due" % count)
+    try:
+        change = vty_recorder.tree_delta(STARTED["tree"], observe(r1))
+        if change:
+            errors.append("not the configuration r1 started with: %s" % change)
+    except Exception as error:  # pylint: disable=broad-except
+        errors.append("the configuration could not be read: %r" % error)
+    try:
+        count = instance_count(r1)
+        if count != 2:
+            errors.append("bgpd has %d instances where 2 were due" % count)
+    except Exception as error:  # pylint: disable=broad-except
+        errors.append("the number of instances could not be read: %r" % error)
     return errors
 
 
@@ -381,11 +388,13 @@ def instances_back(r1):
 
     Every reply is kept and checked. A command that is refused does not
     stop the ones behind it, and the baseline is still tried and still
-    compared. Raises with every refusal and every difference when there
-    is one. An instance that the configuration does not print and that no
-    command here names (one that EVPN made) is not ended by this: it
-    shows in the count of instances, which is compared too, and fails the
-    test."""
+    compared: a step that fails by itself is a line of the error and the
+    steps behind it still run. Raises with every refusal and every
+    difference when there is one. An instance that the configuration does
+    not print and that no command here names is not ended by name (ending
+    the default instance ends the VRF instances that EVPN made with it):
+    one that is left shows in the count of instances, which is compared
+    too, and fails the test."""
     printed = [
         line.split()
         for path, line in observe(r1)
@@ -408,8 +417,8 @@ def instances_back(r1):
         errors.append("%d replies to %d lines" % (len(replies), len(lines)))
     try:
         to_baseline(r1, STARTED["tree"])
-    except AssertionError as error:
-        errors.append("the baseline: %s" % error)
+    except Exception as error:  # pylint: disable=broad-except
+        errors.append("the baseline: %r" % error)
     errors += baseline_errors(r1)
     assert not errors, "the instances were not put back:\n" + "\n".join(errors)
 
