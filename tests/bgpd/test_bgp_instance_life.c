@@ -1685,8 +1685,13 @@ static void dependent_cases(void)
 /*
  * The walk ends an instance with the mark of one that EVPN made (by hand)
  * when it meets it, whatever that instance holds, and stops at the first
- * instance that holds the default one: what stood behind it is not
- * visited.
+ * instance that holds the default one: what stood behind it is not ended
+ * and keeps what a shot holds. That the walk does not look at those
+ * instances at all is not seen here (a visit that only reads leaves no
+ * mark): that is from reading the walk. The refusal is not in what the
+ * command had printed at the deletion in front of it and is in the answer
+ * afterwards. When it is handed to the session behind that deletion is
+ * from reading too: nothing is sampled when bgp_delete() comes back.
  */
 static void walk_cases(void)
 {
@@ -1784,10 +1789,16 @@ static void vpn_node(struct bgp *bgp)
 }
 
 /*
- * The hidden default instance and its three ways in. It comes about in
- * two ways: a VRF that imports from another VRF while there is no default
- * instance makes one without a number, and the deletion of a default
- * instance whose VPN table holds a node (by hand) leaves it in the list.
+ * The hidden default instance and its ways in. It comes about in two
+ * ways, and not every way in runs on both. A VRF that imports from
+ * another VRF while there is no default instance makes one without a
+ * number: on that one the form without a number is refused (there are two
+ * instances) and a number takes it over. The deletion of a default
+ * instance whose VPN table holds a node (by hand) leaves it in the list:
+ * on that one the form without a number enters it, the same number takes
+ * it back, and behind a second such deletion another number takes it
+ * back. The removal of a default instance that is alone and still hidden
+ * is in no case.
  * The cases of this function are the last of the program, and what they
  * leave is ended as the end of the process does it.
  */
