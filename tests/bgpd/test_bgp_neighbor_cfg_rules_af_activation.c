@@ -10,12 +10,15 @@
  * with each of its results and its exact text, and the check of the
  * activation on a peer that is nothing but a zeroed structure with the
  * activations it reads set by hand: the result, the text, and every byte of
- * the peer as it was before the check.
+ * the peer as it was before the check. The rules of the removals
+ * of addpath-tx-all-paths and addpath-tx-bestpath-per-AS, and their checks
+ * on such a peer with one addpath type set by hand.
  */
 
 #include <zebra.h>
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_addpath_types.h"
 #include "bgpd/bgp_cfg.h"
 #include "bgpd/bgp_neighbor_cfg.h"
 
@@ -128,8 +131,111 @@ static void activation_checks(void)
 			      BGP_CFG_OK, &out, NULL);
 }
 
+#define ACTIVATION_NOT_ALL    "% Peer not currently configured to transmit all paths."
+#define ACTIVATION_NOT_PER_AS "% Peer not currently configured to transmit all best path per as."
+
+static void activation_addpath_rules(void)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+
+	activation_rule_case("addpath-tx-all-paths removal rule: not configured",
+			     bgp_neighbor_af_addpath_tx_all_paths_unset_rule(false, &out),
+			     BGP_CFG_REFUSED, &out, ACTIVATION_NOT_ALL);
+	activation_rule_case("addpath-tx-all-paths removal rule: configured",
+			     bgp_neighbor_af_addpath_tx_all_paths_unset_rule(true, &out),
+			     BGP_CFG_OK, &out, NULL);
+	activation_rule_case("addpath-tx-bestpath-per-AS removal rule: not configured",
+			     bgp_neighbor_af_addpath_tx_bestpath_per_as_unset_rule(false, &out),
+			     BGP_CFG_REFUSED, &out, ACTIVATION_NOT_PER_AS);
+	activation_rule_case("addpath-tx-bestpath-per-AS removal rule: configured",
+			     bgp_neighbor_af_addpath_tx_bestpath_per_as_unset_rule(true, &out),
+			     BGP_CFG_OK, &out, NULL);
+}
+
+/* The peer of an addpath check case, with type in one family. */
+static struct peer *activation_addpath_peer(afi_t afi, safi_t safi, enum bgp_addpath_strat type)
+{
+	afi_t a;
+	safi_t s;
+
+	memset(&peer, 0, sizeof(peer));
+	/* the zero of the type is "all paths": every other family holds none */
+	FOREACH_AFI_SAFI (a, s)
+		peer.addpath_type[a][s] = BGP_ADDPATH_NONE;
+	peer.addpath_type[afi][safi] = type;
+	memcpy(&peer_before, &peer, sizeof(peer));
+	return &peer;
+}
+
+/*
+ * The checks of the two removals: the type of the family, labeled-unicast
+ * read as unicast of the afi (and its own slot not read), another type or
+ * none refused, another afi not read.
+ */
+static void activation_addpath_checks(void)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct peer *p;
+
+	p = activation_addpath_peer(AFI_IP, SAFI_MULTICAST, BGP_ADDPATH_ALL);
+	activation_check_case("addpath-tx-all-paths removal check: configured",
+			      bgp_neighbor_af_addpath_tx_all_paths_unset_check(p, AFI_IP,
+									       SAFI_MULTICAST,
+									       &out),
+			      BGP_CFG_OK, &out, NULL);
+	p = activation_addpath_peer(AFI_IP, SAFI_MULTICAST, BGP_ADDPATH_BEST_PER_AS);
+	activation_check_case("addpath-tx-all-paths removal check: another type",
+			      bgp_neighbor_af_addpath_tx_all_paths_unset_check(p, AFI_IP,
+									       SAFI_MULTICAST,
+									       &out),
+			      BGP_CFG_REFUSED, &out, ACTIVATION_NOT_ALL);
+	p = activation_addpath_peer(AFI_IP6, SAFI_UNICAST, BGP_ADDPATH_ALL);
+	activation_check_case("addpath-tx-all-paths removal check: labeled-unicast reads unicast",
+			      bgp_neighbor_af_addpath_tx_all_paths_unset_check(p, AFI_IP6,
+									       SAFI_LABELED_UNICAST,
+									       &out),
+			      BGP_CFG_OK, &out, NULL);
+	p = activation_addpath_peer(AFI_IP6, SAFI_LABELED_UNICAST, BGP_ADDPATH_ALL);
+	activation_check_case("addpath-tx-all-paths removal check: labeled-unicast's own slot",
+			      bgp_neighbor_af_addpath_tx_all_paths_unset_check(p, AFI_IP6,
+									       SAFI_LABELED_UNICAST,
+									       &out),
+			      BGP_CFG_REFUSED, &out, ACTIVATION_NOT_ALL);
+	p = activation_addpath_peer(AFI_IP, SAFI_UNICAST, BGP_ADDPATH_ALL);
+	activation_check_case("addpath-tx-all-paths removal check: another afi",
+			      bgp_neighbor_af_addpath_tx_all_paths_unset_check(p, AFI_IP6,
+									       SAFI_UNICAST, &out),
+			      BGP_CFG_REFUSED, &out, ACTIVATION_NOT_ALL);
+	p = activation_addpath_peer(AFI_L2VPN, SAFI_EVPN, BGP_ADDPATH_BEST_PER_AS);
+	activation_check_case("addpath-tx-bestpath-per-AS removal check: configured",
+			      bgp_neighbor_af_addpath_tx_bestpath_per_as_unset_check(p, AFI_L2VPN,
+										     SAFI_EVPN,
+										     &out),
+			      BGP_CFG_OK, &out, NULL);
+	p = activation_addpath_peer(AFI_IP, SAFI_UNICAST, BGP_ADDPATH_BEST_SELECTED);
+	activation_check_case("addpath-tx-bestpath-per-AS removal check: another type",
+			      bgp_neighbor_af_addpath_tx_bestpath_per_as_unset_check(p, AFI_IP,
+										     SAFI_UNICAST,
+										     &out),
+			      BGP_CFG_REFUSED, &out, ACTIVATION_NOT_PER_AS);
+	p = activation_addpath_peer(AFI_IP, SAFI_UNICAST, BGP_ADDPATH_BEST_PER_AS);
+	activation_check_case("addpath-tx-bestpath-per-AS removal check: labeled-unicast reads unicast",
+			      bgp_neighbor_af_addpath_tx_bestpath_per_as_unset_check(p, AFI_IP,
+										     SAFI_LABELED_UNICAST,
+										     &out),
+			      BGP_CFG_OK, &out, NULL);
+	p = activation_addpath_peer(AFI_IP, SAFI_UNICAST, BGP_ADDPATH_NONE);
+	activation_check_case("addpath-tx-bestpath-per-AS removal check: none",
+			      bgp_neighbor_af_addpath_tx_bestpath_per_as_unset_check(p, AFI_IP,
+										     SAFI_UNICAST,
+										     &out),
+			      BGP_CFG_REFUSED, &out, ACTIVATION_NOT_PER_AS);
+}
+
 void neighbor_cfg_rules_cases_af_activation(void)
 {
 	activation_rules();
 	activation_checks();
+	activation_addpath_rules();
+	activation_addpath_checks();
 }
