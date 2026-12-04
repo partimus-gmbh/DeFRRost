@@ -6819,7 +6819,7 @@ static int peer_default_originate_set_vty(struct vty *vty, const char *peer_str,
 					  afi_t afi, safi_t safi,
 					  const char *rmap, int set)
 {
-	int ret;
+	enum bgp_cfg_result ret;
 	struct peer *peer;
 	struct route_map *route_map = NULL;
 
@@ -6830,12 +6830,11 @@ static int peer_default_originate_set_vty(struct vty *vty, const char *peer_str,
 	if (set) {
 		if (rmap)
 			route_map = route_map_lookup_warn_noexist(vty, rmap);
-		ret = peer_default_originate_set(peer, afi, safi,
-						 rmap, route_map);
+		ret = bgp_neighbor_af_default_originate_set(peer, afi, safi, rmap, route_map);
 	} else
-		ret = peer_default_originate_unset(peer, afi, safi);
+		ret = bgp_neighbor_af_default_originate_unset(peer, afi, safi);
 
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 /* neighbor default-originate. */
@@ -6959,7 +6958,7 @@ DEFUN (no_neighbor_port,
 static int peer_weight_set_vty(struct vty *vty, const char *ip_str, afi_t afi,
 			       safi_t safi, const char *weight_str)
 {
-	int ret;
+	enum bgp_cfg_result ret;
 	struct peer *peer;
 	unsigned long weight;
 
@@ -6969,22 +6968,22 @@ static int peer_weight_set_vty(struct vty *vty, const char *ip_str, afi_t afi,
 
 	weight = strtoul(weight_str, NULL, 10);
 
-	ret = peer_weight_set(peer, afi, safi, weight);
-	return bgp_vty_return(vty, ret);
+	ret = bgp_neighbor_af_weight_set(peer, afi, safi, weight);
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 static int peer_weight_unset_vty(struct vty *vty, const char *ip_str, afi_t afi,
 				 safi_t safi)
 {
-	int ret;
+	enum bgp_cfg_result ret;
 	struct peer *peer;
 
 	peer = peer_and_group_lookup_vty(vty, ip_str);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	ret = peer_weight_unset(peer, afi, safi);
-	return bgp_vty_return(vty, ret);
+	ret = bgp_neighbor_af_weight_unset(peer, afi, safi);
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 DEFUN (neighbor_weight,
@@ -8349,7 +8348,7 @@ DEFPY (neighbor_soo,
 	afi_t afi = bgp_node_afi(vty);
 	safi_t safi = bgp_node_safi(vty);
 	struct ecommunity *ecomm_soo;
-	int ret;
+	enum bgp_cfg_result ret;
 
 	peer = peer_and_group_lookup_vty(vty, neighbor);
 	if (!peer)
@@ -8362,10 +8361,10 @@ DEFPY (neighbor_soo,
 	}
 	ecommunity_str(ecomm_soo);
 
-	ret = peer_soo_set(peer, afi, safi, ecomm_soo);
+	ret = bgp_neighbor_af_soo_set(peer, afi, safi, ecomm_soo);
 	ecommunity_free(&ecomm_soo);
 
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 DEFPY (no_neighbor_soo,
@@ -8385,7 +8384,7 @@ DEFPY (no_neighbor_soo,
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	return bgp_vty_return(vty, peer_soo_unset(peer, afi, safi));
+	return bgp_cfg_vty_result(vty, bgp_neighbor_af_soo_unset(peer, afi, safi), NULL);
 }
 
 /* "neighbor allowas-in" */
@@ -8400,7 +8399,8 @@ DEFPY (neighbor_allowas_in,
        "Number of occurrences of AS number\n"
        "Only accept my AS in the as-path if the route was originated in my AS\n")
 {
-	int ret;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct peer *peer;
 	int allow_num_val;
 	bool origin = !!origin_kw;
@@ -8416,10 +8416,10 @@ DEFPY (neighbor_allowas_in,
 	else
 		allow_num_val = BGP_ALLOWAS_IN_DEFAULT;
 
-	ret = peer_allowas_in_set(peer, bgp_node_afi(vty), bgp_node_safi(vty), allow_num_val,
-				  origin, rmap_name);
+	ret = bgp_neighbor_af_allowas_in_set(peer, bgp_node_afi(vty), bgp_node_safi(vty),
+					     allow_num_val, origin, rmap_name, &out);
 
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 ALIAS_HIDDEN(
@@ -8444,17 +8444,16 @@ DEFPY (no_neighbor_allowas_in,
        "Number of occurrences of AS number\n"
        "Only accept my AS in the as-path if the route was originated in my AS\n")
 {
-	int ret;
+	enum bgp_cfg_result ret;
 	struct peer *peer;
 
 	peer = peer_and_group_lookup_vty(vty, neighbor);
 	if (!peer)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	ret = peer_allowas_in_unset(peer, bgp_node_afi(vty),
-				    bgp_node_safi(vty));
+	ret = bgp_neighbor_af_allowas_in_unset(peer, bgp_node_afi(vty), bgp_node_safi(vty));
 
-	return bgp_vty_return(vty, ret);
+	return bgp_cfg_vty_result(vty, ret, NULL);
 }
 
 ALIAS_HIDDEN(

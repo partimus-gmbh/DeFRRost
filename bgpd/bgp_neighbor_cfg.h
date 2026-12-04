@@ -1680,6 +1680,123 @@ extern enum bgp_cfg_result bgp_neighbor_af_advertise_map_unset(struct peer *peer
 							       safi_t safi,
 							       struct bgp_cfg_out *out);
 
+/*
+ * The setters of default-originate, weight, soo and allowas-in. None of them
+ * has a check: the one refusal of their callees (allowas-in, see there)
+ * comes before any write and is no input of the classic CLI. Where a
+ * callee calls peer_af_flag_set() or peer_af_flag_unset() of its own flags
+ * (not where it returns before, weight's and allowas-in's removal without
+ * the flag), that computes and caches the sort of the peer (peer_sort())
+ * and refuses nothing for these flags: each is in the list of
+ * peer_af_flag_modify() and none of the three flags it refuses by the sort.
+ */
+
+struct ecommunity;
+
+/*
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> default-originate
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> default-originate route-map RMAP_NAME
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> default-originate [route-map RMAP_NAME]
+ *
+ * The classic helper (peer_default_originate_set_vty() in bgp_vty.c) looks
+ * the neighbor up by the text typed, and the route-map with
+ * route_map_lookup_warn_noexist() (its note goes to a shell session only),
+ * and calls these setters. rmap is the name typed (NULL without
+ * route-map), route_map the route-map of that name as the caller looked it
+ * up, NULL when there is none.
+ *
+ * The set calls peer_default_originate_set(), which answers 0 on every
+ * path: no refusal. It sets the flag, stores rmap and route_map when rmap
+ * is not the name in place (the name in place again keeps the route-map
+ * stored with it), removes the name in place when rmap is NULL; on a group
+ * it sets the flag of each member that has no setting of its own and gives
+ * it rmap when rmap is not NULL. Kept: without rmap a member keeps the name
+ * it took from its group before. For each neighbor (not the group's conf)
+ * whose session is Established and has negotiated the family it calls
+ * update_group_adjust_peer(), bgp_default_originate_config() and
+ * bgp_announce_route().
+ *
+ * The removal calls peer_default_originate_unset(), which answers 0 on
+ * every path: no refusal. Kept: the classic CLI accepts a route-map name in
+ * the removal and looks at none; the setting in place is removed. A member
+ * takes its group's setting again.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_default_originate_set(struct peer *peer, afi_t afi,
+								 safi_t safi, const char *rmap,
+								 struct route_map *route_map);
+extern enum bgp_cfg_result bgp_neighbor_af_default_originate_unset(struct peer *peer, afi_t afi,
+								   safi_t safi);
+
+/*
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> weight (0-65535)
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> weight [(0-65535)]
+ *
+ * The classic helpers (peer_weight_set_vty(), peer_weight_unset_vty())
+ * look the neighbor up by the text typed and call these setters; the set's
+ * helper parses the number. The set calls peer_weight_set(), the removal
+ * peer_weight_unset(): both answer 0 on every path, no refusal. Each calls
+ * peer_on_policy_change() inbound for a neighbor whose weight it wrote.
+ * Kept: the same weight again only sets the flag (and the mark of an own
+ * setting), and the removal does nothing when the flag is not set; the
+ * number given to the removal is not looked at.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_weight_set(struct peer *peer, afi_t afi, safi_t safi,
+						      uint16_t weight);
+extern enum bgp_cfg_result bgp_neighbor_af_weight_unset(struct peer *peer, afi_t afi, safi_t safi);
+
+/*
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor soo ASN:NN_OR_IP-ADDRESS:NN$soo
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor soo [ASN:NN_OR_IP-ADDRESS:NN$soo]
+ *
+ * The parse of the extended community, its text "% Malformed SoO extended
+ * community" (CMD_WARNING) and the release of the parsed value stay in the
+ * handler. soo is that parsed value: the callee stores a copy of it.
+ *
+ * The set calls peer_soo_set(), which answers the code of
+ * peer_af_flag_set() of PEER_FLAG_SOO: 0 on every path (see above), no
+ * refusal. Kept: the same value again only sets the flag (and the mark of
+ * an own setting) and resets nothing; another value is stored on the
+ * neighbor or group and on each member without a setting of its own, then
+ * the flag is removed and set again, so an Established session is reset
+ * twice (twice peer_change_action() with a reset, inside
+ * peer_af_flag_modify()).
+ *
+ * The removal calls peer_soo_unset(), which answers the code of
+ * peer_af_flag_unset() of PEER_FLAG_SOO: 0 on every path, no refusal. A
+ * member takes a copy of its group's value. Kept: the value typed is not
+ * looked at, the one in place is removed.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_soo_set(struct peer *peer, afi_t afi, safi_t safi,
+						   struct ecommunity *soo);
+extern enum bgp_cfg_result bgp_neighbor_af_soo_unset(struct peer *peer, afi_t afi, safi_t safi);
+
+/*
+ * CLI: neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor allowas-in [route-map RMAP_NAME$rmap_name] [<(1-10)$allow_num|origin$origin_kw>]
+ * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor allowas-in [route-map [RMAP_NAME]] [<(1-10)|origin>]
+ *
+ * The handler gives allow_num as the classic one did: 0 with origin, the
+ * number typed, else BGP_ALLOWAS_IN_DEFAULT. rmap_name is the name typed,
+ * NULL without route-map; the callee looks the route-map up by it.
+ *
+ * The set calls peer_allowas_in_set(). Its one refusal: without origin a
+ * number outside 1 to 10, BGP_ERR_INVALID_VALUE, "% Invalid value",
+ * BGP_CFG_REFUSED, before anything is read or written of peer. The
+ * grammar gives no such number. Else it answers 0. Each write of the
+ * number, of origin or of a changed route-map calls
+ * peer_on_policy_change() inbound for that neighbor. Kept: on a group each
+ * member without a setting of its own is given rmap_name again also when
+ * it did not change.
+ *
+ * The removal calls peer_allowas_in_unset(), which answers 0 on every path:
+ * no refusal. It does nothing when the flag is not set. Kept: the
+ * route-map, the number and origin given to the removal are not looked at.
+ */
+extern enum bgp_cfg_result bgp_neighbor_af_allowas_in_set(struct peer *peer, afi_t afi,
+							  safi_t safi, int allow_num, bool origin,
+							  const char *rmap_name,
+							  struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_neighbor_af_allowas_in_unset(struct peer *peer, afi_t afi,
+							    safi_t safi);
 
 /* Activation, limits and addpath of a neighbor. */
 

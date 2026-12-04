@@ -2666,6 +2666,79 @@ enum bgp_cfg_result bgp_neighbor_af_advertise_map_unset(struct peer *peer, afi_t
 				    out);
 }
 
+/* The body of upstream FRR's peer_default_originate_set_vty() (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_af_default_originate_set(struct peer *peer, afi_t afi,
+							  safi_t safi, const char *rmap,
+							  struct route_map *route_map)
+{
+	/* answers 0 on every path */
+	peer_default_originate_set(peer, afi, safi, rmap, route_map);
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's peer_default_originate_set_vty() (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_af_default_originate_unset(struct peer *peer, afi_t afi,
+							    safi_t safi)
+{
+	/* answers 0 on every path */
+	peer_default_originate_unset(peer, afi, safi);
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's peer_weight_set_vty() (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_af_weight_set(struct peer *peer, afi_t afi, safi_t safi,
+					       uint16_t weight)
+{
+	/* answers 0 on every path */
+	peer_weight_set(peer, afi, safi, weight);
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's peer_weight_unset_vty() (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_af_weight_unset(struct peer *peer, afi_t afi, safi_t safi)
+{
+	/* answers 0 on every path */
+	peer_weight_unset(peer, afi, safi);
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's neighbor_soo (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_af_soo_set(struct peer *peer, afi_t afi, safi_t safi,
+					    struct ecommunity *soo)
+{
+	/* the code of peer_af_flag_set() of PEER_FLAG_SOO: 0 on every path */
+	peer_soo_set(peer, afi, safi, soo);
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's no_neighbor_soo (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_af_soo_unset(struct peer *peer, afi_t afi, safi_t safi)
+{
+	/* the code of peer_af_flag_unset() of PEER_FLAG_SOO: 0 on every path */
+	peer_soo_unset(peer, afi, safi);
+	return BGP_CFG_OK;
+}
+
+/*
+ * Upstream FRR: bgp_vty.c (neighbor_allowas_in). peer_allowas_in_set(): its
+ * one refusal comes before its first read of peer.
+ */
+enum bgp_cfg_result bgp_neighbor_af_allowas_in_set(struct peer *peer, afi_t afi, safi_t safi,
+						   int allow_num, bool origin,
+						   const char *rmap_name, struct bgp_cfg_out *out)
+{
+	return bgp_neighbor_refused(peer_allowas_in_set(peer, afi, safi, allow_num, origin,
+							rmap_name),
+				    out);
+}
+
+/* The body of upstream FRR's no_neighbor_allowas_in (bgp_vty.c). */
+enum bgp_cfg_result bgp_neighbor_af_allowas_in_unset(struct peer *peer, afi_t afi, safi_t safi)
+{
+	/* answers 0 on every path */
+	peer_allowas_in_unset(peer, afi, safi);
+	return BGP_CFG_OK;
+}
 
 /* Activation, limits and addpath of a neighbor. */
 
