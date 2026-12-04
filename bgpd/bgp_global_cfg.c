@@ -1017,7 +1017,10 @@ enum bgp_cfg_result bgp_global_instance_unset(struct bgp *bgp, struct bgp_cfg_ou
 	/* an instance that EVPN made was ended by the walk */
 	bool ended = false;
 
-	/* Cannot delete default instance if vrf instances exist */
+	/*
+	 * A default instance does not go while an instance of a VRF depends
+	 * on it. One that does not depend on it stays behind.
+	 */
 	if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) {
 		struct listnode *node, *nnode;
 		struct bgp *tmp_bgp;
