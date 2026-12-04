@@ -535,8 +535,15 @@ def test_deletions_while_bgpd_is_away_reach_the_new_bgpd(tgen, deletions, want):
         assert mgmtd_trees(r1) == pruned(FULL), "frr.conf did not bring it all"
         for xpath in deletions:
             edit_ok(r1, "delete", xpath)
+        # mgmtd's record of the end of bgpd's initial configuration
+        # (mgmtd/mgmt_be_adapter.c, mgmt_be_adapter_send_cfg_init_done())
+        r1.vtysh_cmd("debug mgmt backend", daemon="mgmtd")
+        offset = log_offset(r1, "mgmtd")
         start(r1, ["bgpd"], replay_config=False)
         assert wait_backend(r1, "bgpd") is None
+        init_done = ("initial config of adapter bgpd complete",)
+        assert wait_record(r1, "mgmtd", offset, init_done) is None
+        r1.vtysh_cmd("no debug mgmt backend", daemon="mgmtd")
         assert wait_bgpd_trees(r1, want) is None
         assert mgmtd_trees(r1) == pruned(want)
         if want:
@@ -545,6 +552,13 @@ def test_deletions_while_bgpd_is_away_reach_the_new_bgpd(tgen, deletions, want):
             assert local_as(r1) is None
             aliases = [x for x in state_lines(r1) if x.startswith("bgp community")]
             assert aliases == [], aliases
+            # An empty initial configuration shows as nothing: an ordinary
+            # commit after it reaches bgpd, and bgpd holds that alone.
+            edit_ok(r1, "merge", BGP, {BGP_MODULE: {"autonomous-system": 65001}})
+            only_as = {BGP_MODULE: {"autonomous-system": 65001}}
+            assert wait_bgpd_trees(r1, only_as) is None
+            assert mgmtd_trees(r1) == pruned(only_as)
+            assert wait_local_as(r1, 65001) is None
         seed(r1)
         all_run(r1)
     finally:
