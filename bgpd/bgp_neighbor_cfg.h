@@ -820,6 +820,214 @@ extern enum bgp_cfg_result bgp_neighbor_interface_member_set(struct bgp *bgp, co
 							     const char *group_name,
 							     struct bgp_cfg_out *out);
 
+/*
+ * Removing a neighbor, a group or a member, and listening. A removal
+ * deletes the neighbor and then its doppelganger (the session of the
+ * other direction) when that one is not deleted yet: peer_notify_unconfig()
+ * and peer_delete() for each. Where the classic command says so, a removal
+ * ends with the stop of the listening: in an instance of a VRF without a
+ * listen range in any of its groups and without a neighbor,
+ * bgp_handle_socket() is called to close the socket of the VRF and the
+ * flag BGP_FLAG_VRF_MAY_LISTEN is removed. In the default instance it does
+ * nothing.
+ *
+ * bgp_config_inprocess() is defined in bgp_vty.c (true while bgpd reads
+ * its configuration at the start). Declared here, as bgp_vty.h does,
+ * until the maintainer moves it: the warnings of a listen range are not
+ * given while it is true.
+ */
+extern bool bgp_config_inprocess(void);
+
+/* Rule: a peer-group of that name is there (removal). found: it is. */
+extern enum bgp_cfg_result bgp_neighbor_group_unset_rule(bool found, struct bgp_cfg_out *out);
+/*
+ * Rule: a peer-group with listen ranges is not removed. ranges: the number
+ * of its listen ranges of one address family. The classic check asks it
+ * per address family, IPv4 first, and refuses at the first family with a
+ * range, with the count of that family alone. Kept: the text has no space
+ * behind its "%".
+ */
+extern enum bgp_cfg_result bgp_neighbor_group_listen_range_rule(const char *name, int ranges,
+								struct bgp_cfg_out *out);
+
+/* CLI: no neighbor <WORD|<A.B.C.D|X:X::X:X> [remote-as <ASNUM|internal|external|auto>]> */
+/*
+ * The address form. Kept: the AS of the command is not looked at. The
+ * check: the dynamic rule for the neighbor of that address, OK when there
+ * is none.
+ */
+extern enum bgp_cfg_result bgp_neighbor_address_unset_check(struct bgp *bgp, union sockunion su,
+							    struct bgp_cfg_out *out);
+/*
+ * The neighbor of that address, when there is one: when it has extended
+ * next-hop (PEER_FLAG_CAPABILITY_ENHE), bgp_zebra_terminate_radv(), then
+ * the removal with its doppelganger. Then, also when there was no neighbor
+ * (kept), the stop of the listening. A dynamic neighbor gives the text of
+ * the dynamic rule and BGP_CFG_REFUSED, which the check asked before.
+ */
+extern enum bgp_cfg_result bgp_neighbor_address_unset(struct bgp *bgp, union sockunion su,
+						      struct bgp_cfg_out *out);
+/*
+ * The name form. The check: OK for the name of a neighbor on an
+ * interface. Else the group unset rule, then the listen range rule per
+ * address family.
+ */
+extern enum bgp_cfg_result bgp_neighbor_name_unset_check(struct bgp *bgp, const char *name,
+							 struct bgp_cfg_out *out);
+/*
+ * A neighbor on an interface of that name: bgp_zebra_terminate_radv() when
+ * it has its interface, then the removal with its doppelganger, nothing
+ * more (kept: no stop of the listening). Else the peer-group of that name:
+ * peer_group_notify_unconfig(), peer_group_delete() (the group and its
+ * members), then the stop of the listening. Else the text of the group
+ * unset rule and BGP_CFG_REFUSED, which the check asked before. The
+ * listen ranges of a group are the check's: this setter deletes a group
+ * with ranges.
+ */
+extern enum bgp_cfg_result bgp_neighbor_name_unset(struct bgp *bgp, const char *name,
+						   struct bgp_cfg_out *out);
+
+/* CLI: no neighbor WORD interface [v6only] [peer-group PGNAME] [remote-as <ASNUM|internal|external|auto>] */
+/* Rule: a neighbor on an interface of that name is there. found: it is. */
+extern enum bgp_cfg_result bgp_neighbor_interface_unset_rule(bool found, struct bgp_cfg_out *out);
+/* Kept: v6only, the group and the AS of the command are not looked at. */
+extern enum bgp_cfg_result bgp_neighbor_interface_unset_check(struct bgp *bgp, const char *conf_if,
+							      struct bgp_cfg_out *out);
+/*
+ * bgp_zebra_terminate_radv() when the neighbor has its interface, then the
+ * removal with its doppelganger. Kept: no stop of the listening. A name
+ * without a neighbor gives the text of the rule and BGP_CFG_REFUSED, which
+ * the check asked before.
+ */
+extern enum bgp_cfg_result bgp_neighbor_interface_unset(struct bgp *bgp, const char *conf_if,
+							struct bgp_cfg_out *out);
+
+/* CLI: no neighbor WORD peer-group */
+/* The group unset rule, then the listen range rule per address family. */
+extern enum bgp_cfg_result bgp_neighbor_group_unset_check(struct bgp *bgp, const char *name,
+							  struct bgp_cfg_out *out);
+/*
+ * peer_group_notify_unconfig(), peer_group_delete() (the group and its
+ * members), then the stop of the listening. A group that is not there
+ * gives the text of the group unset rule and BGP_CFG_REFUSED, which the
+ * check asked before. A group with listen ranges is deleted (the check
+ * refuses it).
+ */
+extern enum bgp_cfg_result bgp_neighbor_group_unset(struct bgp *bgp, const char *name,
+						    struct bgp_cfg_out *out);
+
+/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> peer-group PGNAME */
+/*
+ * The neighbor is looked up by the classic handler (peer_lookup_vty(),
+ * which prints its own texts and refuses a dynamic neighbor). The check:
+ * the group found rule for group_name. Kept: nothing checks that the
+ * neighbor is a member of that group, or of any.
+ */
+extern enum bgp_cfg_result bgp_neighbor_member_unset_check(struct bgp *bgp, const char *group_name,
+							   struct bgp_cfg_out *out);
+/*
+ * Kept: the neighbor is deleted, whatever group it is in, with the
+ * settings of its own. bgp_zebra_terminate_radv() when it has extended
+ * next-hop, the removal with its doppelganger, then the stop of the
+ * listening of bgp, the instance of peer. The answer of peer_delete() is
+ * mapped as the classic handler did (it answers 0).
+ */
+extern enum bgp_cfg_result bgp_neighbor_member_unset(struct bgp *bgp, struct peer *peer,
+						     struct bgp_cfg_out *out);
+
+/* CLI: bgp listen range <A.B.C.D/M|X:X::X:X/M> peer-group PGNAME */
+/*
+ * The parse of the range, its two "Malformed" texts and apply_mask() stay
+ * in the classic handler: range is the masked prefix.
+ *
+ * Rule: the same range is attached to another group. other_group: the
+ * name of that group (NULL: none, or the group named by the command).
+ */
+extern enum bgp_cfg_result bgp_listen_range_attached_rule(const char *other_group,
+							  struct bgp_cfg_out *out);
+/* Rule: the range overlaps a listen range of a group of the instance. */
+extern enum bgp_cfg_result bgp_listen_range_overlap_rule(bool overlap, struct bgp_cfg_out *out);
+/*
+ * In the order of the classic handler: the same range in a group of the
+ * instance gives OK when it is the group of the command (an early accept:
+ * nothing more is read), else the attached rule. Then the overlap rule
+ * (a range that contains the given one or is contained in it, in any
+ * group), then the group found rule.
+ */
+extern enum bgp_cfg_result bgp_listen_range_set_check(struct bgp *bgp, struct prefix range,
+						      const char *group_name,
+						      struct bgp_cfg_out *out);
+/*
+ * Kept: when the group has the range, nothing is called and the answer is
+ * OK. Else bgp_need_listening(), then peer_group_listen_range_add(). It
+ * refuses a group without an AS before its first write: BGP_CFG_REFUSED
+ * with the text of the classic CLI (kept: behind bgp_need_listening()).
+ * Added, and while bgp_config_inprocess() is false, a range of length 0
+ * of a group without a password gives a warning, with BGP_CFG_OK. A group
+ * that is not there gives the text of the group found rule, which the
+ * check asked before. The other refusals of the check are not asked again.
+ */
+extern enum bgp_cfg_result bgp_listen_range_set(struct bgp *bgp, struct prefix range,
+						const char *group_name, struct bgp_cfg_out *out);
+
+/* CLI: no bgp listen range <A.B.C.D/M|X:X::X:X/M> peer-group PGNAME */
+/* Rule: the peer-group of the command is there. found: it is. */
+extern enum bgp_cfg_result bgp_listen_range_group_rule(bool found, struct bgp_cfg_out *out);
+/* The group rule. */
+extern enum bgp_cfg_result bgp_listen_range_unset_check(struct bgp *bgp, const char *group_name,
+							struct bgp_cfg_out *out);
+/*
+ * peer_group_listen_range_del() (the dynamic neighbors of the range are
+ * deleted with it), then the stop of the listening, also when the range
+ * was not there (kept). A range that is not there: BGP_CFG_REFUSED with
+ * the text of the classic CLI, behind the stop of the listening; the
+ * ranges are as they were. A group that is not there gives the text of the
+ * group rule, which the check asked before.
+ */
+extern enum bgp_cfg_result bgp_listen_range_unset(struct bgp *bgp, struct prefix range,
+						  const char *group_name, struct bgp_cfg_out *out);
+
+/*
+ * CLI: bgp listen limit (1-65535)
+ * CLI: no bgp listen limit [(1-65535)]
+ * The handlers stay as they are: they call bgp_listen_limit_set() and
+ * bgp_listen_limit_unset() of bgpd.c, which take no vty and refuse
+ * nothing. Kept: the removal does not look at the number given.
+ */
+
+/* CLI: neighbor <A.B.C.D|X:X::X:X|WORD> password LINE */
+/*
+ * The neighbor or the group is looked up by the classic handler
+ * (peer_and_group_lookup_vty(), which prints its own texts and refuses a
+ * dynamic neighbor).
+ *
+ * Rule: the length of a password, from PEER_PASSWORD_MINLEN to
+ * PEER_PASSWORD_MAXLEN.
+ */
+extern enum bgp_cfg_result bgp_neighbor_password_set_rule(size_t len, struct bgp_cfg_out *out);
+/* The rule with the length of password. */
+extern enum bgp_cfg_result bgp_neighbor_password_set_check(const char *password,
+							   struct bgp_cfg_out *out);
+/*
+ * peer_password_set(). It refuses the length before its first write:
+ * BGP_CFG_REFUSED with the text of the classic CLI. Kept: the flag is set
+ * before the password is compared, also when it is the same. When
+ * bgp_md5_set() answers a failure, for the neighbor or for any member of
+ * a group (the walk goes on), the password is in place and the answer is
+ * BGP_CFG_STORED_REFUSED with the text of the classic CLI.
+ */
+extern enum bgp_cfg_result bgp_neighbor_password_set(struct peer *peer, const char *password,
+						     struct bgp_cfg_out *out);
+
+/* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> password [LINE] */
+/*
+ * Kept: the password of the command is not looked at. peer_password_unset()
+ * (it answers 0). Then, for a peer-group and while bgp_config_inprocess()
+ * is false, a warning per listen range of length 0 of the group (IPv4
+ * first, each family in the order of its list) when the group has no
+ * password now. The answer is BGP_CFG_OK.
+ */
+extern enum bgp_cfg_result bgp_neighbor_password_unset(struct peer *peer, struct bgp_cfg_out *out);
 
 /* Graceful restart, shutdown, role, attributes, BGP-LS. */
 

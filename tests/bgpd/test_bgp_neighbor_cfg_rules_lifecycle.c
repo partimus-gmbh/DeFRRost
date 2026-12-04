@@ -5,7 +5,8 @@
 
 /*
  * The rules of the neighbor area (bgp_neighbor_cfg.h) for making neighbors
- * and groups and binding a member, in the program
+ * and groups and binding a member, and (part 2) for removing them, for the
+ * listen ranges and for the password, in the program
  * test_bgp_neighbor_cfg_rules (the frame is test_bgp_cfg_rules.h). Every
  * rule with each of its results and its exact text, and the order of the
  * refusals of the bind rule. The checks read a live instance: their cases
@@ -111,8 +112,60 @@ static void lifecycle_bind_rules(void)
 			    bgp_neighbor_bind_rule(true, true, true, &out), BGP_CFG_OK, &out, NULL);
 }
 
+/* Part 2: removal, listening and the password. */
+static void nl2_rules(void)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+
+	lifecycle_rule_case("lifecycle, group unset rule: not there",
+			    bgp_neighbor_group_unset_rule(false, &out), BGP_CFG_REFUSED, &out,
+			    "% Create the peer-group first\n");
+	lifecycle_rule_case("lifecycle, group unset rule: there",
+			    bgp_neighbor_group_unset_rule(true, &out), BGP_CFG_OK, &out, NULL);
+	lifecycle_rule_case("lifecycle, group listen range rule: two ranges",
+			    bgp_neighbor_group_listen_range_rule("NL2G", 2, &out), BGP_CFG_REFUSED,
+			    &out,
+			    "%Peer-group NL2G is attached to 2 listen-range(s), delete them first\n");
+	lifecycle_rule_case("lifecycle, group listen range rule: none",
+			    bgp_neighbor_group_listen_range_rule("NL2G", 0, &out), BGP_CFG_OK,
+			    &out, NULL);
+	lifecycle_rule_case("lifecycle, interface unset rule: not there",
+			    bgp_neighbor_interface_unset_rule(false, &out), BGP_CFG_REFUSED, &out,
+			    "% Create the bgp interface first\n");
+	lifecycle_rule_case("lifecycle, interface unset rule: there",
+			    bgp_neighbor_interface_unset_rule(true, &out), BGP_CFG_OK, &out, NULL);
+	lifecycle_rule_case("lifecycle, listen range attached rule: another group",
+			    bgp_listen_range_attached_rule("NL2G", &out), BGP_CFG_REFUSED, &out,
+			    "% Same listen range is attached to peer-group NL2G\n");
+	lifecycle_rule_case("lifecycle, listen range attached rule: none",
+			    bgp_listen_range_attached_rule(NULL, &out), BGP_CFG_OK, &out, NULL);
+	lifecycle_rule_case("lifecycle, listen range overlap rule: overlaps",
+			    bgp_listen_range_overlap_rule(true, &out), BGP_CFG_REFUSED, &out,
+			    "% Listen range overlaps with existing listen range\n");
+	lifecycle_rule_case("lifecycle, listen range overlap rule: free",
+			    bgp_listen_range_overlap_rule(false, &out), BGP_CFG_OK, &out, NULL);
+	lifecycle_rule_case("lifecycle, listen range group rule: not there",
+			    bgp_listen_range_group_rule(false, &out), BGP_CFG_REFUSED, &out,
+			    "% Peer-group does not exist\n");
+	lifecycle_rule_case("lifecycle, listen range group rule: there",
+			    bgp_listen_range_group_rule(true, &out), BGP_CFG_OK, &out, NULL);
+	lifecycle_rule_case("lifecycle, password rule: none",
+			    bgp_neighbor_password_set_rule(0, &out), BGP_CFG_REFUSED, &out,
+			    "% Invalid value\n");
+	lifecycle_rule_case("lifecycle, password rule: the shortest",
+			    bgp_neighbor_password_set_rule(PEER_PASSWORD_MINLEN, &out), BGP_CFG_OK,
+			    &out, NULL);
+	lifecycle_rule_case("lifecycle, password rule: the longest",
+			    bgp_neighbor_password_set_rule(PEER_PASSWORD_MAXLEN, &out), BGP_CFG_OK,
+			    &out, NULL);
+	lifecycle_rule_case("lifecycle, password rule: too long",
+			    bgp_neighbor_password_set_rule(PEER_PASSWORD_MAXLEN + 1, &out),
+			    BGP_CFG_REFUSED, &out, "% Invalid value\n");
+}
+
 void neighbor_cfg_rules_cases_lifecycle(void)
 {
 	lifecycle_rules();
 	lifecycle_bind_rules();
+	nl2_rules();
 }
