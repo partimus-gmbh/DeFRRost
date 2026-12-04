@@ -12,6 +12,15 @@
  * evidence is the recorded tables. advertisement-interval calls
  * update_group_adjust_peer_afs(), which has no stand-in: not seen here.
  *
+ * Of the identity of a neighbor only local-as has cases: its refusal and
+ * its session resets. description and oad only write fields, solo writes a
+ * flag and calls update_group_adjust_peer_afs() (no stand-in) and, for a
+ * session that is established, bgp_announce_route_all(), which no neighbor
+ * of the fixture reaches: their evidence is the recorded tables. The fields
+ * of local-as that a case compares: the AS (change_local_as), whether it
+ * has a spelling and which (change_local_as_pretty), the four flags of a
+ * local AS and their marks of override, and the reset cause.
+ *
  * What a case compares: the result, the bytes the command printed, the
  * number of calls of all stand-ins, each call in its order with its
  * function and the arguments named at the case, and the fields of the peer
@@ -48,6 +57,8 @@
 #define TRANSPORT_AT_MAX 8
 #define TTLHACK	  "% ebgp-multihop and ttl-security cannot be configured together\n"
 #define DIRECT	  "% Operation not allowed on a directly connected neighbor\n"
+#define SAME_AS	  "% Cannot have local-as same as BGP AS number\n"
+#define DYNAMIC	  "% Operation not allowed on a dynamic neighbor\n"
 
 /* What a case puts back. */
 struct transport_kept {
@@ -66,6 +77,7 @@ struct transport_kept {
 	uint32_t connect;
 	uint32_t v_connect;
 	enum bgp_fsm_status status;
+	as_t change_local_as;
 };
 
 static struct transport_kept transport_kept_of(struct peer *peer)
@@ -86,11 +98,15 @@ static struct transport_kept transport_kept_of(struct peer *peer)
 		.connect = peer->connect,
 		.v_connect = peer->v_connect,
 		.status = peer->connection->status,
+		.change_local_as = peer->change_local_as,
 	};
 
 	/* no peer of the fixture has an update-source */
 	probe_due("before it", "an update-source",
 		  peer->update_source != NULL || peer->update_if != NULL, false);
+	/* nor the spelling of a local AS */
+	probe_due("before it", "the spelling of a local AS", peer->change_local_as_pretty != NULL,
+		  false);
 	return kept;
 }
 
@@ -112,9 +128,11 @@ static void transport_kept_to(const struct transport_kept *kept)
 	peer->connect = kept->connect;
 	peer->v_connect = kept->v_connect;
 	peer->connection->status = kept->status;
+	peer->change_local_as = kept->change_local_as;
 	sockunion_free(peer->update_source);
 	peer->update_source = NULL;
 	XFREE(MTYPE_PEER_UPDATE_SOURCE, peer->update_if);
+	XFREE(MTYPE_BGP_NAME, peer->change_local_as_pretty);
 }
 
 /* What the case takes at each call (index of the call in the command). */
@@ -127,6 +145,7 @@ struct transport_fields {
 	bool update_source;
 	uint32_t connect;
 	uint32_t v_connect;
+	as_t change_local_as;
 };
 
 static struct {
@@ -149,6 +168,7 @@ static void transport_at_call(const char *callee, struct bgp *bgp)
 	watched.at[i].update_source = peer->update_source != NULL;
 	watched.at[i].connect = peer->connect;
 	watched.at[i].v_connect = peer->v_connect;
+	watched.at[i].change_local_as = peer->change_local_as;
 }
 
 static void transport_watch(struct peer *peer)
@@ -204,6 +224,8 @@ static void transport_refused_end(const char *start, const struct transport_kept
 	int gtsm_hops = peer->gtsm_hops;
 	uint32_t holdtime = peer->holdtime;
 	uint32_t keepalive = peer->keepalive;
+	as_t change_local_as = peer->change_local_as;
+	char *pretty = peer->change_local_as_pretty;
 
 	probe_due("after it", "the result", probe_command(DEF, line), result);
 	transport_answer_due(text);
@@ -216,6 +238,9 @@ static void transport_refused_end(const char *start, const struct transport_kept
 	probe_due("after it", "the keepalive", peer->keepalive, keepalive);
 	probe_due("after it", "an update-source",
 		  peer->update_source != NULL || peer->update_if != NULL, false);
+	probe_due("after it", "the local AS", peer->change_local_as, change_local_as);
+	probe_due("after it", "the spelling of a local AS",
+		  (uintptr_t)peer->change_local_as_pretty, (uintptr_t)pretty);
 	transport_kept_to(kept);
 	probe_end_case("transport", start);
 }
@@ -547,6 +572,188 @@ static void transport_ttl_security_cases(void)
 	probe_end_case("transport", "ttl-security removed");
 }
 
+/* The flags of a local AS: all of them, and in the order that peer_local_as_set() writes them. */
+static const uint64_t transport_local_as_all = PEER_FLAG_LOCAL_AS | PEER_FLAG_LOCAL_AS_NO_PREPEND |
+					       PEER_FLAG_LOCAL_AS_REPLACE_AS | PEER_FLAG_DUAL_AS;
+static const uint64_t transport_local_as_flags[] = {
+	PEER_FLAG_LOCAL_AS,
+	PEER_FLAG_LOCAL_AS_NO_PREPEND,
+	PEER_FLAG_LOCAL_AS_REPLACE_AS,
+	PEER_FLAG_DUAL_AS,
+};
+
+/*
+ * Give peer the local AS as, spelt pretty, with the flag of a local AS and
+ * with its mark of override when own. The caller took the peer with
+ * transport_kept_of() first, which puts all of it back.
+ */
+static void transport_local_as_start(struct peer *peer, as_t as, const char *pretty, bool own)
+{
+	peer->change_local_as = as;
+	peer->change_local_as_pretty = XSTRDUP(MTYPE_BGP_NAME, pretty);
+	SET_FLAG(peer->flags, PEER_FLAG_LOCAL_AS);
+	COND_FLAG(peer->flags_override, PEER_FLAG_LOCAL_AS, own);
+}
+
+static void transport_pretty_due(const char *when, struct peer *peer, const char *want)
+{
+	probe_due(when, "the spelling of the local AS",
+		  !peer->change_local_as_pretty || strcmp(peer->change_local_as_pretty, want) != 0,
+		  false);
+}
+
+/*
+ * local-as: the refusal of the AS of the instance (the check) on a neighbor
+ * and on the group, the lookup's refusal of the dynamic neighbor, and the
+ * removal where no local AS is set: no call, nothing written.
+ */
+static void transport_local_as_refusals(void)
+{
+	transport_refused_case("local-as of the instance's AS", probe_neighbor(PROBE_EBGP),
+			       "neighbor 192.0.2.2 local-as 65001", CMD_WARNING_CONFIG_FAILED,
+			       SAME_AS);
+	transport_refused_case("local-as of the instance's AS on the group", probe_group()->conf,
+			       "neighbor PG local-as 65001 no-prepend", CMD_WARNING_CONFIG_FAILED,
+			       SAME_AS);
+	transport_refused_case("local-as of the dynamic neighbor", probe_neighbor(PROBE_DYNAMIC),
+			       "neighbor 192.0.2.130 local-as 65010", CMD_WARNING_CONFIG_FAILED,
+			       DYNAMIC);
+	transport_refused_case("local-as removed where none is set", probe_neighbor(PROBE_EBGP),
+			       "no neighbor 192.0.2.2 local-as 65010 no-prepend replace-as dual-as",
+			       CMD_SUCCESS, "");
+}
+
+/*
+ * local-as 65010 on 192.0.2.2, which has none, with the first n of
+ * transport_local_as_flags named by line: the AS and its spelling are written
+ * before the first session reset (its BGP_Stop event), and each flag is
+ * set with its mark before a reset of its own, in that order.
+ */
+static void transport_local_as_set_case(const char *start, const char *line, int n)
+{
+	struct peer *peer = probe_neighbor(PROBE_EBGP);
+	struct transport_kept kept = transport_kept_of(peer);
+	uint64_t due = 0;
+	int i;
+
+	for (i = 0; i < n; i++)
+		due |= transport_local_as_flags[i];
+	probe_call(line);
+	transport_watch(peer);
+	probe_due("after it", "the result", probe_command(DEF, line), CMD_SUCCESS);
+	transport_answer_due("");
+	probe_due("after it", "the local AS", peer->change_local_as, 65010);
+	transport_pretty_due("after it", peer, "65010");
+	probe_due("after it", "the flags of a local AS", peer->flags & transport_local_as_all, due);
+	probe_due("after it", "the marks of a local AS",
+		  peer->flags_override & transport_local_as_all, due);
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), n);
+	due = 0;
+	for (i = 0; i < n && i < probe_calls_total(); i++) {
+		due |= transport_local_as_flags[i];
+		if (!transport_event_due("at an event", i, i, peer, BGP_Stop))
+			continue;
+		probe_due("at an event", "the local AS", watched.at[i].change_local_as, 65010);
+		probe_due("at an event", "the flags of a local AS",
+			  watched.at[i].flags & transport_local_as_all, due);
+	}
+	transport_unwatch();
+	transport_kept_to(&kept);
+	probe_end_case("transport", start);
+}
+
+/*
+ * local-as of 192.0.2.2 changed and removed. Kept: a new AS while one is
+ * set resets no session. The removal clears the flag and resets (the
+ * flag's action) while the old AS is in place, then writes 0, the reset
+ * cause and the BGP_Stop event of the removal itself.
+ */
+static void transport_local_as_cases(void)
+{
+	struct peer *peer = probe_neighbor(PROBE_EBGP);
+	struct transport_kept kept = transport_kept_of(peer);
+
+	probe_call("neighbor 192.0.2.2 local-as 65010");
+	transport_local_as_start(peer, 65020, "65020", true);
+	probe_due("after it", "the result",
+		  probe_command(DEF, "neighbor 192.0.2.2 local-as 65010"), CMD_SUCCESS);
+	transport_answer_due("");
+	probe_due("after it", "the local AS", peer->change_local_as, 65010);
+	transport_pretty_due("after it", peer, "65010");
+	probe_due("after it", "the flags of a local AS", peer->flags & transport_local_as_all,
+		  PEER_FLAG_LOCAL_AS);
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 0);
+	transport_kept_to(&kept);
+	probe_end_case("transport", "local-as changed while set resets nothing");
+
+	kept = transport_kept_of(peer);
+	probe_call("no neighbor 192.0.2.2 local-as");
+	transport_local_as_start(peer, 65010, "65010", true);
+	transport_watch(peer);
+	probe_due("after it", "the result", probe_command(DEF, "no neighbor 192.0.2.2 local-as"),
+		  CMD_SUCCESS);
+	transport_answer_due("");
+	probe_due("after it", "the local AS", peer->change_local_as, 0);
+	probe_due("after it", "the spelling of the local AS", peer->change_local_as_pretty != NULL,
+		  false);
+	probe_due("after it", "the flags of a local AS", peer->flags & transport_local_as_all, 0);
+	probe_due("after it", "the marks of a local AS", peer->flags_override & transport_local_as_all,
+		  0);
+	probe_due("after it", "the reset cause", peer->last_reset, PEER_DOWN_LOCAL_AS_CHANGE);
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 2);
+	if (transport_event_due("at the first event", 0, 0, peer, BGP_Stop)) {
+		probe_due("at the first event", "the local AS", watched.at[0].change_local_as,
+			  65010);
+		probe_due("at the first event", "the flags of a local AS",
+			  watched.at[0].flags & transport_local_as_all, 0);
+	}
+	if (transport_event_due("at the second event", 1, 1, peer, BGP_Stop))
+		probe_due("at the second event", "the local AS", watched.at[1].change_local_as, 0);
+	transport_unwatch();
+	transport_kept_to(&kept);
+	probe_end_case("transport", "local-as removed");
+}
+
+/*
+ * no local-as on the member 192.0.2.3 of PG, whose group has 65020: with
+ * a local AS of its own (65010, with its mark) or with the group's only.
+ * The member takes the flags and the AS of the group and its session is
+ * reset (the BGP_Stop event) with the group's AS in place. Kept: the
+ * member keeps its own spelling, and the member that only inherits is
+ * reset all the same.
+ */
+static void transport_local_as_member_case(const char *start, bool own)
+{
+	struct peer *member = probe_neighbor(PROBE_MEMBER);
+	struct peer *conf = probe_group()->conf;
+	struct transport_kept kept_conf = transport_kept_of(conf);
+	struct transport_kept kept = transport_kept_of(member);
+	const char *spelling = own ? "65010" : "65020";
+
+	probe_call("no neighbor 192.0.2.3 local-as");
+	transport_local_as_start(conf, 65020, "65020", false);
+	transport_local_as_start(member, own ? 65010 : 65020, spelling, own);
+	transport_watch(member);
+	probe_due("after it", "the result", probe_command(DEF, "no neighbor 192.0.2.3 local-as"),
+		  CMD_SUCCESS);
+	transport_answer_due("");
+	probe_due("after it", "the local AS", member->change_local_as, 65020);
+	transport_pretty_due("after it", member, spelling);
+	probe_due("after it", "the flags of a local AS", member->flags & transport_local_as_all,
+		  PEER_FLAG_LOCAL_AS);
+	probe_due("after it", "the marks of a local AS",
+		  member->flags_override & transport_local_as_all, 0);
+	probe_due("after it", "the reset cause", member->last_reset, PEER_DOWN_LOCAL_AS_CHANGE);
+	probe_due("after it", "the local AS of the group", conf->change_local_as, 65020);
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 1);
+	if (transport_event_due("at the event", 0, 0, member, BGP_Stop))
+		probe_due("at the event", "the local AS", watched.at[0].change_local_as, 65020);
+	transport_unwatch();
+	transport_kept_to(&kept);
+	transport_kept_to(&kept_conf);
+	probe_end_case("transport", start);
+}
+
 void neighbor_cli_cases_transport(struct bgp *bgp, struct bgp *red)
 {
 	/* the helpers whose handlers stay */
@@ -561,4 +768,16 @@ void neighbor_cli_cases_transport(struct bgp *bgp, struct bgp *red)
 			       false);
 	/* the handlers that move */
 	transport_ttl_security_cases();
+	transport_local_as_refusals();
+	transport_local_as_set_case("local-as set", "neighbor 192.0.2.2 local-as 65010", 1);
+	transport_local_as_set_case("local-as no-prepend set",
+				    "neighbor 192.0.2.2 local-as 65010 no-prepend", 2);
+	transport_local_as_set_case("local-as replace-as set",
+				    "neighbor 192.0.2.2 local-as 65010 no-prepend replace-as", 3);
+	transport_local_as_set_case("local-as dual-as set",
+				    "neighbor 192.0.2.2 local-as 65010 no-prepend replace-as dual-as",
+				    4);
+	transport_local_as_cases();
+	transport_local_as_member_case("local-as removed on a member with its own", true);
+	transport_local_as_member_case("local-as removed on a member that only inherits it", false);
 }

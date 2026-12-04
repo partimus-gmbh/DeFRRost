@@ -5,10 +5,10 @@
 #
 
 """
-What the transport and timer commands of a neighbor answer and change,
-command by command: the exact bytes and the result code of every answer,
-taken from bgpd's vty socket, and the complete change of bgpd's running
-configuration (lib/vty_recorder.py).
+What the transport, timer and identity commands of a neighbor answer and
+change, command by command: the exact bytes and the result code of every
+answer, taken from bgpd's vty socket, and the complete change of bgpd's
+running configuration (lib/vty_recorder.py).
 
 The tables are built like the ones of test_bgp_core_api_neighbor_flags.py, on
 neighbor_tables.py: each is a list of steps (context, command), what is
@@ -266,6 +266,88 @@ TIMERS_DELAYOPEN = neighbors("timers delayopen 30", "timers delayopen") + [
     off("192.0.2.2", "timers delayopen 65536"),
 ]
 
+# Refused for the AS of the instance, also in VRF RED and on the group:
+# "% Cannot have local-as same as BGP AS number". AS 0, "0.0" and a number
+# above 4294967295 are refused by the parser. The text "% Invalid neighbor
+# local-as value: ..." of the handlers cannot be reached: the parser and
+# the handler read the AS with the same function (asn_str2asn_internal()).
+# By reading, to be confirmed by the recording: "65010x" is accepted as
+# AS 65010 and printed as "65010x" (a plain number may be followed by
+# anything); "1.10" (asdot) is printed as given, and "65546", the same AS
+# spelt plain, is set again with that spelling; the removal ignores the AS
+# and options it is given; on the member 192.0.2.3 whose group has a local
+# AS, the member's own "local-as 65010" is not printed (no mark of its own
+# is set); on the internal neighbor 192.0.2.4 a local AS is accepted.
+LOCAL_AS = neighbors("local-as 65010", "local-as") + [
+    on("192.0.2.2", "local-as 65001"),
+    on("192.0.2.6", "local-as 65001", RED),
+    on("PG", "local-as 65001"),
+    on("192.0.2.2", "local-as 65010 no-prepend"),
+    on("192.0.2.2", "local-as 65010 no-prepend replace-as"),
+    on("192.0.2.2", "local-as 65010 no-prepend replace-as dual-as"),
+    on("192.0.2.2", "local-as 65010 no-prepend replace-as dual-as"),
+    on("192.0.2.2", "local-as 65010"),
+    on("192.0.2.2", "local-as 65020 no-prepend replace-as"),
+    off("192.0.2.2", "local-as 65099 no-prepend replace-as dual-as"),
+    on("192.0.2.2", "local-as 1.10"),
+    on("192.0.2.2", "local-as 65546"),
+    on("192.0.2.2", "local-as 65010x"),
+    on("192.0.2.2", "local-as 4294967295"),
+    on("192.0.2.2", "local-as 4294967296"),
+    on("192.0.2.2", "local-as 0"),
+    on("192.0.2.2", "local-as 0.0"),
+    on("192.0.2.2", "local-as 65002"),
+    off("192.0.2.2", "local-as 65002"),
+    on("PG", "local-as 65020 no-prepend"),
+    on("192.0.2.3", "local-as 65010"),
+    off("192.0.2.3", "local-as"),
+    on("PG", "local-as 65030"),
+    off("PG", "local-as"),
+]
+
+# No refusal of its own. Kept: no limit of length (the help says "Up to 80
+# characters"), the words are joined by single spaces, the removal with a
+# text ignores the text, and a group's description is not printed for its
+# members.
+DESCRIPTION = neighbors("description a peer", "description") + [
+    on("192.0.2.2", "description first"),
+    on("192.0.2.2", "description second   with  spaces"),
+    on("192.0.2.2", "description " + "x" * 100),
+    off("192.0.2.2", "description another text"),
+    off("192.0.2.2", "description"),
+    on("PG", "description the group"),
+    on("192.0.2.3", "description the member"),
+    off("PG", "description"),
+]
+
+# No refusal of its own. By reading, to be confirmed by the recording:
+# "solo" on the member 192.0.2.3 is accepted and not printed (the flag is
+# written without its mark), and the group's solo is printed for the group
+# only.
+SOLO = neighbors("solo") + [
+    on("PG", "solo"),
+    off("192.0.2.3", "solo"),
+    on("192.0.2.3", "solo"),
+    off("PG", "solo"),
+]
+
+# No refusal of its own. Only a neighbor whose cached sort is external
+# takes it: on the internal neighbor 192.0.2.4 it is accepted and changes
+# nothing. What the group PG and the neighbor on r1-eth0 have cached was
+# not established by reading: the rows record it. A group's oad is not
+# given to its members. By reading (nothing else in bgpd writes the
+# sub-sort): a later remote-as that makes 192.0.2.2 internal keeps its oad
+# printed, and after the removal oad is accepted there and changes nothing.
+OAD = neighbors("oad") + [
+    on("PG", "oad"),
+    on("192.0.2.3", "oad"),
+    off("PG", "oad"),
+    on("192.0.2.2", "oad"),
+    on("192.0.2.2", "remote-as 65001"),
+    off("192.0.2.2", "oad"),
+    on("192.0.2.2", "oad"),
+]
+
 TABLES = {
     "ebgp_multihop": EBGP_MULTIHOP,
     "ttl_security": TTL_SECURITY,
@@ -277,6 +359,10 @@ TABLES = {
     "timers_connect": TIMERS_CONNECT,
     "advertisement_interval": ADVERTISEMENT_INTERVAL,
     "timers_delayopen": TIMERS_DELAYOPEN,
+    "local_as": LOCAL_AS,
+    "description": DESCRIPTION,
+    "solo": SOLO,
+    "oad": OAD,
 }
 
 
