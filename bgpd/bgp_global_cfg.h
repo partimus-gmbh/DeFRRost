@@ -430,10 +430,10 @@ extern void bgp_need_listening(struct bgp *bgp);
 
 /*
  * Defined in bgp_vty.c, where the defaults of the profile are that it
- * gives an instance it makes, and declared in bgp_vty.h too: bgp_get() for
- * the same arguments, and only for an instance that this call made
+ * gives an instance it makes, and declared here alone: bgp_get() for the
+ * same arguments, and only for an instance that this call made
  * (BGP_CREATED, which it answers as BGP_SUCCESS) the timers and the flags
- * of the profile.
+ * of the profile. Also called where EVPN makes an instance for a VRF.
  */
 extern int bgp_get_vty(struct bgp **bgp, as_t *as, const char *name,
 		       enum bgp_instance_type inst_type, const char *as_pretty,
