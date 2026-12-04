@@ -2962,6 +2962,11 @@ int lib_route_map_entry_set_action_rmap_set_action_replace_as_path_modify(
 {
 	switch (args->event) {
 	case NB_EV_VALIDATE:
+		/* the leaf is a string: what the compiler refuses, refused here */
+		if (!bgp_route_set_aspath_replace_check(yang_dnode_get_string(args->dnode, NULL),
+							args->errmsg, args->errmsg_len))
+			return NB_ERR_VALIDATION;
+		break;
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 		break;

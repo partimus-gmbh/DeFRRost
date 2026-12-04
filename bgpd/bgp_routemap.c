@@ -2766,104 +2766,204 @@ static const struct route_map_rule_cmd route_set_aspath_exclude_cmd = {
 	route_aspath_list_dependency,
 };
 
-/* `set as-path replace AS-PATH` */
+/*
+ * The next word of the text of a rule at *text, up to a blank or the end:
+ * its start, its length into *len. *text moves past it. NULL when no word
+ * is left.
+ */
+static const char *rule_word(const char **text, size_t *len)
+{
+	const char *word = *text + strspn(*text, " ");
+
+	if (*word == '\0')
+		return NULL;
+	*len = strcspn(word, " ");
+	*text = word + *len;
+	return word;
+}
+
+/*
+ * The AS number the word of len characters at word spells into *asn. A
+ * word too long for any AS number is none: it is not copied.
+ */
+static bool rule_word_asn(const char *word, size_t len, as_t *asn)
+{
+	char text[ASN_STRING_MAX_SIZE];
+
+	if (len >= sizeof(text))
+		return false;
+	memcpy(text, word, len);
+	text[len] = '\0';
+	return asn_str2asn(text, asn);
+}
+
+/*
+ * `set as-path replace <any|ASN> [ASN]`
+ * `set as-path replace as-path-access-list NAME [ASN]`
+ */
+struct aspath_replace {
+	/* replace what the as-path access-list matches, NULL: any or replace_asn */
+	char *acl_name;
+	/* replace every AS number */
+	bool any;
+	as_t replace_asn;
+	/* the AS number put in their place, else the peer's local AS */
+	bool configured;
+	as_t configured_asn;
+};
+
+static void aspath_replace_free(struct aspath_replace *ar)
+{
+	XFREE(MTYPE_ROUTE_MAP_COMPILED, ar->acl_name);
+	XFREE(MTYPE_ROUTE_MAP_COMPILED, ar);
+}
+
+static void aspath_replace_refuse(char *errmsg, size_t errmsg_len, const char *fmt, ...)
+	PRINTFRR(3, 4);
+static void aspath_replace_refuse(char *errmsg, size_t errmsg_len, const char *fmt, ...)
+{
+	va_list ap;
+
+	if (!errmsg)
+		return;
+	va_start(ap, fmt);
+	vsnprintfrr(errmsg, errmsg_len, fmt, ap);
+	va_end(ap);
+}
+
+/*
+ * The AS number of the word of len characters at word into *asn; false with
+ * the reason in errmsg for a word too long to be one or that is none
+ * (invalid: the start of that text, as the classic command words it).
+ */
+static bool aspath_replace_asn(const char *word, size_t len, as_t *asn, const char *invalid,
+			       char *errmsg, size_t errmsg_len)
+{
+	if (len >= ASN_STRING_MAX_SIZE) {
+		aspath_replace_refuse(errmsg, errmsg_len,
+				      "The AS number %.*s of set as-path replace is longer than %d characters",
+				      (int)len, word, ASN_STRING_MAX_SIZE - 1);
+		return false;
+	}
+	if (!rule_word_asn(word, len, asn)) {
+		aspath_replace_refuse(errmsg, errmsg_len, "%s %.*s", invalid, (int)len, word);
+		return false;
+	}
+	return true;
+}
+
+/*
+ * The rule of the text arg, as the classic commands and the northbound leaf
+ * replace-as-path spell it; NULL with the reason in errmsg (when given) for
+ * a text that is none. Every word is checked here, where the rule is
+ * compiled: applying it parses nothing.
+ */
+static struct aspath_replace *aspath_replace_parse(const char *arg, char *errmsg, size_t errmsg_len)
+{
+	static const char asp_acl[] = "as-path-access-list";
+	struct aspath_replace *ar;
+	const char *rest = arg;
+	const char *word;
+	size_t len;
+
+	ar = XCALLOC(MTYPE_ROUTE_MAP_COMPILED, sizeof(*ar));
+
+	word = rule_word(&rest, &len);
+	if (!word) {
+		aspath_replace_refuse(errmsg, errmsg_len,
+				      "set as-path replace needs any, an AS number or an as-path-access-list");
+		aspath_replace_free(ar);
+		return NULL;
+	}
+
+	if (len == strlen(asp_acl) && !strncmp(word, asp_acl, len)) {
+		word = rule_word(&rest, &len);
+		if (!word) {
+			aspath_replace_refuse(errmsg, errmsg_len,
+					      "set as-path replace needs the name of the as-path-access-list");
+			aspath_replace_free(ar);
+			return NULL;
+		}
+		ar->acl_name = XCALLOC(MTYPE_ROUTE_MAP_COMPILED, len + 1);
+		memcpy(ar->acl_name, word, len);
+	} else if (len == strlen("any") && !strncmp(word, "any", len)) {
+		ar->any = true;
+	} else if (!aspath_replace_asn(word, len, &ar->replace_asn, "Invalid AS value", errmsg,
+				       errmsg_len)) {
+		aspath_replace_free(ar);
+		return NULL;
+	}
+
+	word = rule_word(&rest, &len);
+	if (!word)
+		return ar;
+	if (!aspath_replace_asn(word, len, &ar->configured_asn, "Invalid AS configured value",
+				errmsg, errmsg_len)) {
+		aspath_replace_free(ar);
+		return NULL;
+	}
+	ar->configured = true;
+
+	word = rule_word(&rest, &len);
+	if (word) {
+		aspath_replace_refuse(errmsg, errmsg_len,
+				      "set as-path replace takes nothing after the AS number: %s",
+				      word);
+		aspath_replace_free(ar);
+		return NULL;
+	}
+	return ar;
+}
+
+bool bgp_route_set_aspath_replace_check(const char *arg, char *errmsg, size_t errmsg_len)
+{
+	struct aspath_replace *ar = aspath_replace_parse(arg, errmsg, errmsg_len);
+
+	if (!ar)
+		return false;
+	aspath_replace_free(ar);
+	return true;
+}
+
 static void *route_aspath_replace_compile(const char *arg)
 {
-	return XSTRDUP(MTYPE_ROUTE_MAP_COMPILED, arg);
+	return aspath_replace_parse(arg, NULL, 0);
 }
 
 static void route_aspath_replace_free(void *rule)
 {
-	XFREE(MTYPE_ROUTE_MAP_COMPILED, rule);
+	aspath_replace_free(rule);
 }
 
 static enum route_map_cmd_result_t
 route_set_aspath_replace(void *rule, const struct prefix *dummy, void *object)
 {
+	struct aspath_replace *ar = rule;
 	struct aspath *aspath_new;
-	const char *replace = rule;
 	struct bgp_path_info *path = object;
-	as_t replace_asn = 0;
-	as_t configured_asn = 0;
-	const char *buf;
-	char src_asn[ASN_STRING_MAX_SIZE];
-	char *acl_list_name = NULL;
-	size_t acl_list_name_len = 0;
-	static const char asp_acl[] = "as-path-access-list";
+	as_t configured_asn;
 	struct as_list *aspath_acl = NULL;
-	enum route_map_cmd_result_t ret = RMAP_NOOP;
 
 	if (path->peer->sort != BGP_PEER_EBGP) {
 		zlog_warn(
 			"`set as-path replace` is supported only for EBGP peers");
-		goto end_ko;
+		return RMAP_NOOP;
 	}
 
-	buf = strchr(replace, ' ');
-	if (!buf) {
-		configured_asn = path->peer->change_local_as
-					 ? path->peer->change_local_as
-					 : path->peer->local_as;
-	} else if (!strncmp(replace, asp_acl, strlen(asp_acl))) {
-		const char *acl_name_start;
-
-		/* its as-path-acl-list command get the access list name */
-		while (*buf == ' ')
-			buf++;
-		acl_name_start = buf;
-		buf = strchr(acl_name_start, ' ');
-		if (buf)
-			acl_list_name_len = buf - acl_name_start;
-		else
-			acl_list_name_len = strlen(acl_name_start);
-
-		acl_list_name = XMALLOC(MTYPE_TMP, acl_list_name_len + 1);
-		memcpy(acl_list_name, acl_name_start, acl_list_name_len);
-		acl_list_name[acl_list_name_len] = '\0';
-
-		aspath_acl = as_list_lookup(acl_list_name);
+	if (ar->acl_name) {
+		aspath_acl = as_list_lookup(ar->acl_name);
 		if (!aspath_acl) {
 			zlog_warn("`set as-path replace`, invalid as-path-access-list name: %s",
-				  acl_list_name);
-			goto end_ko;
-		}
-
-		if (!buf) {
-			configured_asn = path->peer->change_local_as
-						 ? path->peer->change_local_as
-						 : path->peer->local_as;
-		} else {
-			while (*buf == ' ')
-				buf++;
-			/* get the configured asn */
-			if (!asn_str2asn(buf, &configured_asn)) {
-				zlog_warn(
-					"`set as-path replace`, invalid configured AS %s",
-					buf);
-				goto end_ko;
-			}
-		}
-
-		replace = buf;
-
-	} else {
-		memcpy(src_asn, replace, (size_t)(buf - replace));
-		src_asn[(size_t)(buf - replace)] = '\0';
-		replace = src_asn;
-		buf++;
-		if (!asn_str2asn(buf, &configured_asn)) {
-			zlog_warn(
-				"`set as-path replace`, invalid configured AS %s",
-				buf);
-			goto end_ko;
+				  ar->acl_name);
+			return RMAP_NOOP;
 		}
 	}
 
-	if (replace && !strmatch(replace, "any") &&
-	    !asn_str2asn(replace, &replace_asn)) {
-		zlog_warn("`set as-path replace`, invalid AS %s", replace);
-		goto end_ko;
-	}
+	if (ar->configured)
+		configured_asn = ar->configured_asn;
+	else
+		configured_asn = path->peer->change_local_as ? path->peer->change_local_as
+							     : path->peer->local_as;
 
 	if (path->attr->aspath->refcnt)
 		aspath_new = aspath_dup(path->attr->aspath);
@@ -2874,20 +2974,16 @@ route_set_aspath_replace(void *rule, const struct prefix *dummy, void *object)
 		path->attr->aspath = aspath_replace_regex_asn(aspath_new,
 							      aspath_acl,
 							      configured_asn);
-	} else if (replace && strmatch(replace, "any")) {
+	} else if (ar->any) {
 		path->attr->aspath =
 			aspath_replace_all_asn(aspath_new, configured_asn);
 	} else {
-		path->attr->aspath = aspath_replace_specific_asn(
-			aspath_new, replace_asn, configured_asn);
+		path->attr->aspath = aspath_replace_specific_asn(aspath_new, ar->replace_asn,
+								 configured_asn);
 	}
 	aspath_free(aspath_new);
 
-	ret = RMAP_OKAY;
-
-end_ko:
-	XFREE(MTYPE_TMP, acl_list_name);
-	return ret;
+	return RMAP_OKAY;
 }
 
 static const struct route_map_rule_cmd route_set_aspath_replace_cmd = {
@@ -3681,9 +3777,11 @@ static void *route_set_ecommunity_lb_compile(const char *arg)
 	str = (char *)arg;
 	p = strchr(arg, ' ');
 	if (p) {
-		int len;
+		size_t len = p - arg;
 
-		len = p - arg;
+		/* a word that does not fit is no bandwidth: it is not copied */
+		if (len >= sizeof(bw_str))
+			return NULL;
 		memcpy(bw_str, arg, len);
 		non_trans = true;
 		str = bw_str;
@@ -3905,24 +4003,31 @@ route_set_aggregator_as(void *rule, const struct prefix *prefix, void *object)
 static void *route_set_aggregator_as_compile(const char *arg)
 {
 	struct aggregator *aggregator;
-	char as[ASN_STRING_MAX_SIZE];
+	const char *rest = arg;
+	const char *word;
+	size_t len;
 	char address[20];
 	int ret;
 
 	aggregator =
 		XCALLOC(MTYPE_ROUTE_MAP_COMPILED, sizeof(struct aggregator));
-	/* Bound the conversions to the buffer sizes (size - 1) to avoid
-	 * overflowing the stack buffers above.
+	/*
+	 * A word too long for its buffer is refused, not cut: a cut AS number
+	 * left its rest to be read as the address.
 	 */
-	if (sscanf(arg, "%11s %19s", as, address) != 2) {
+	word = rule_word(&rest, &len);
+	if (!word || !rule_word_asn(word, len, &aggregator->as)) {
 		XFREE(MTYPE_ROUTE_MAP_COMPILED, aggregator);
 		return NULL;
 	}
 
-	if (!asn_str2asn(as, &aggregator->as)) {
+	word = rule_word(&rest, &len);
+	if (!word || len >= sizeof(address)) {
 		XFREE(MTYPE_ROUTE_MAP_COMPILED, aggregator);
 		return NULL;
 	}
+	memcpy(address, word, len);
+	address[len] = '\0';
 
 	ret = inet_aton(address, &aggregator->address);
 	if (ret == 0) {
