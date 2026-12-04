@@ -85,6 +85,30 @@ static bool onoff(const struct lyd_node *inst, const char *path, bool dflt)
 }
 
 /*
+ * Whether a tree writes a leaf of named values with the value name. A name
+ * the model does not have is a defect of this file and no configuration can
+ * make it true: it stops bgpd where a silent "no" would read the leaf as
+ * another value.
+ */
+static bool value_is(const struct lyd_node *inst, const char *path, const char *name)
+{
+	const struct lyd_node *leaf = inst ? yang_dnode_get(inst, path) : NULL;
+	const struct lysc_type_enum *named;
+	unsigned int at;
+	bool known = false;
+
+	if (!leaf)
+		return false;
+	named = (const struct lysc_type_enum *)((const struct lysc_node_leaf *)leaf->schema)->type;
+	if (named->basetype == LY_TYPE_ENUM)
+		for (at = 0; at < LYA_COUNT(named->enums); at++)
+			if (!strcmp(named->enums[at].name, name))
+				known = true;
+	assertf(known, "the model has no value %s of %s", name, path);
+	return !strcmp(yang_dnode_get_string(leaf, NULL), name);
+}
+
+/*
  * Where a setting that exists for one instance and for all instances is
  * read: the instance where it writes the leaf, else the settings of all
  * instances (all, NULL where the tree has none). bgpd keeps such a setting
@@ -108,14 +132,9 @@ static as_t base_as(const struct lyd_node *root)
 /* The notation a tree gives the AS numbers of the instance: plain when not written. */
 static enum asnotation_mode base_notation(const struct lyd_node *dnode)
 {
-	const char *notation;
-
-	if (!yang_dnode_exists(dnode, "as-notation"))
-		return ASNOTATION_PLAIN;
-	notation = yang_dnode_get_string(dnode, "as-notation");
-	if (!strcmp(notation, "dot"))
+	if (value_is(dnode, "as-notation", "dot"))
 		return ASNOTATION_DOT;
-	if (!strcmp(notation, "dot-plus"))
+	if (value_is(dnode, "as-notation", "dot-plus"))
 		return ASNOTATION_DOTPLUS;
 	return ASNOTATION_PLAIN;
 }
@@ -762,19 +781,15 @@ static const struct bgp_model_choice bgp_model_choices[] = {
 static void bgp_model_choices_apply(struct bgp *bgp, const struct lyd_node *inst)
 {
 	const struct bgp_model_choice *row;
-	const char *name;
 	size_t i;
 	int want, at;
 
 	for (i = 0; i < array_size(bgp_model_choices); i++) {
 		row = &bgp_model_choices[i];
 		want = row->dflt;
-		if (yang_dnode_exists(inst, row->path)) {
-			name = yang_dnode_get_string(inst, "%s", row->path);
-			for (at = 0; at < (int)array_size(row->names) && row->names[at]; at++)
-				if (!strcmp(name, row->names[at]))
-					want = at;
-		}
+		for (at = 0; at < (int)array_size(row->names) && row->names[at]; at++)
+			if (value_is(inst, row->path, row->names[at]))
+				want = at;
 		if (want == row->get(bgp))
 			continue;
 		if (row->set(bgp, want) != BGP_CFG_OK)
@@ -1021,8 +1036,7 @@ static void bgp_model_fib_install_apply(struct bgp *bgp, const struct lyd_node *
  */
 static void bgp_model_shutdown_apply(struct bgp *bgp, const struct lyd_node *inst)
 {
-	bool want = yang_dnode_exists(inst, "admin-state") &&
-		    !strcmp(yang_dnode_get_string(inst, "admin-state"), "disable");
+	bool want = value_is(inst, "admin-state", "disable");
 	bool notify = onoff(inst, "shutdown-sends-notification", true);
 	bool has = CHECK_FLAG(bgp->flags, BGP_FLAG_SHUTDOWN);
 	const char *message = NULL;
@@ -1056,15 +1070,11 @@ static void bgp_model_gr_mode_apply(struct bgp *bgp, const struct lyd_node *inst
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	enum global_mode want = GLOBAL_HELPER;
 	enum bgp_cfg_result ret;
-	const char *mode;
 
-	if (written(from, "graceful-restart/mode")) {
-		mode = yang_dnode_get_string(from, "graceful-restart/mode");
-		if (!strcmp(mode, "restarter"))
-			want = GLOBAL_GR;
-		else if (!strcmp(mode, "disable"))
-			want = GLOBAL_DISABLE;
-	}
+	if (value_is(from, "graceful-restart/mode", "restarter"))
+		want = GLOBAL_GR;
+	else if (value_is(from, "graceful-restart/mode", "disable"))
+		want = GLOBAL_DISABLE;
 	if (want == has)
 		return;
 	if (want == GLOBAL_GR)
@@ -1111,7 +1121,7 @@ static bool default_af_want(const struct lyd_node *inst, size_t at)
 		 bgp_model_default_afs[at].name);
 	if (!written(inst, path))
 		return bgp_model_default_afs[at].dflt;
-	return !strcmp(yang_dnode_get_string(inst, "%s", path), "enable");
+	return value_is(inst, path, "enable");
 }
 
 static void bgp_model_default_afs_apply(struct bgp *bgp, const struct lyd_node *inst)
