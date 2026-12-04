@@ -185,40 +185,6 @@ struct community *community_uniq_sort(struct community *com)
 
    For other values, "AS:VAL" format is used.  */
 
-/* The keyword of a well-known community and its JSON name, NULL for others. */
-static const char *community_well_known(uint32_t comval, const char **json_name)
-{
-	static const struct {
-		uint32_t val;
-		const char *text;
-		const char *json;
-	} names[] = {
-		{ COMMUNITY_GSHUT, "graceful-shutdown", "gracefulShutdown" },
-		{ COMMUNITY_ACCEPT_OWN, "accept-own", "acceptown" },
-		{ COMMUNITY_ROUTE_FILTER_TRANSLATED_v4, "route-filter-translated-v4",
-		  "routeFilterTranslatedV4" },
-		{ COMMUNITY_ROUTE_FILTER_v4, "route-filter-v4", "routeFilterV4" },
-		{ COMMUNITY_ROUTE_FILTER_TRANSLATED_v6, "route-filter-translated-v6",
-		  "routeFilterTranslatedV6" },
-		{ COMMUNITY_ROUTE_FILTER_v6, "route-filter-v6", "routeFilterV6" },
-		{ COMMUNITY_LLGR_STALE, "llgr-stale", "llgrStale" },
-		{ COMMUNITY_NO_LLGR, "no-llgr", "noLlgr" },
-		{ COMMUNITY_ACCEPT_OWN_NEXTHOP, "accept-own-nexthop", "acceptownnexthop" },
-		{ COMMUNITY_BLACKHOLE, "blackhole", "blackhole" },
-		{ COMMUNITY_NO_EXPORT, "no-export", "noExport" },
-		{ COMMUNITY_NO_ADVERTISE, "no-advertise", "noAdvertise" },
-		{ COMMUNITY_LOCAL_AS, "local-AS", "localAs" },
-		{ COMMUNITY_NO_PEER, "no-peer", "noPeer" },
-	};
-
-	for (size_t i = 0; i < array_size(names); i++)
-		if (names[i].val == comval) {
-			*json_name = names[i].json;
-			return names[i].text;
-		}
-	return NULL;
-}
-
 /*
  * One community as str spells it (buf holds the AS:VAL of one that is not
  * well-known); with make_json the alias of that text where it has one, and
@@ -227,7 +193,7 @@ static const char *community_well_known(uint32_t comval, const char **json_name)
 static const char *community_text(uint32_t comval, bool make_json, char *buf, size_t size,
 				  const char **json_name)
 {
-	const char *text = community_well_known(comval, json_name);
+	const char *text = community_wellknown_text(comval, json_name);
 	const char *alias;
 
 	if (!text) {

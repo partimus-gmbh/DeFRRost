@@ -405,11 +405,26 @@ static int clists_validate(const struct clist_kind *kind, const struct lyd_node 
 	return NB_OK;
 }
 
-/* An alias names one community: of the two lists together. */
+/*
+ * An alias names one community: of the two lists together. Its name never
+ * reads as a community (community_alias_name_reads_as_community(), the
+ * rule of the classic command too).
+ */
 static int aliases_validate(const struct lyd_node *policy, char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *entry, *other;
 	const char *alias;
+
+	LY_LIST_FOR (lyd_child(policy), entry) {
+		if (!is_named(entry, "community-alias") &&
+		    !is_named(entry, "large-community-alias"))
+			continue;
+		alias = yang_dnode_get_string(entry, "alias");
+		if (community_alias_name_reads_as_community(alias)) {
+			snprintfrr(errmsg, errmsg_len, COMMUNITY_ALIAS_READS_AS_COMMUNITY, alias);
+			return NB_ERR_VALIDATION;
+		}
+	}
 
 	LY_LIST_FOR (lyd_child(policy), entry) {
 		if (!is_named(entry, "large-community-alias"))

@@ -391,7 +391,12 @@ module frr-bgp-policy {
         type list-name;
         mandatory true;
         description
-          "The name. Unique among all aliases.";
+          "The name. Unique among all aliases. It must not read as a
+           community, checked at commit: no well-known community keyword
+           (no-export, graceful-shutdown, ...) and no name of digits and
+           colons with at least one colon (65000:9, 1:2:3). Otherwise a
+           match on the alias would also match a community without an
+           alias that is spelled like it.";
       }
     }
 
@@ -420,7 +425,8 @@ module frr-bgp-policy {
         mandatory true;
         description
           "The name. Aliases of communities and large communities must
-           differ, checked at commit.";
+           differ, checked at commit. It must not read as a community,
+           as the alias of a community-alias.";
       }
     }
   }
