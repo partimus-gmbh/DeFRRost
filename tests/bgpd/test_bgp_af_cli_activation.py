@@ -6,6 +6,26 @@ import frrtest
 
 
 # The cases that test_bgp_af_cli_activation.c adds to the program, in the order the
-# program prints them. None yet.
+# program prints them.
 class TestBgpAfCliActivation(frrtest.TestMultiOut):
     program = "./test_bgp_af_cli"
+
+
+for case in [
+    "activate: a neighbor in unicast, in labeled-unicast",
+    "activate: a group in unicast, in labeled-unicast",
+    "activate: a group whose member is in the other family",
+    "activate: link-state, the registration fails",
+    "activate: link-state of a group, the registration succeeds",
+    "activate: flowspec",
+    "activate: a neighbor that becomes active",
+    "deactivate: an idle neighbor",
+    "maximum-prefix-out: an idle neighbor",
+    "maximum-prefix-out: an established neighbor",
+    "maximum-prefix-out: a group",
+    "maximum-prefix-out: a family the neighbor is not in",
+    "dampening: set, again, other values, removed",
+    "dampening: suppress below reuse",
+    "dampening: a group in the instance's node",
+]:
+    TestBgpAfCliActivation.okfail("activation, %s" % case)
