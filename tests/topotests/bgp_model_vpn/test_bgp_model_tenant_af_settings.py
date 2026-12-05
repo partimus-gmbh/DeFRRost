@@ -25,11 +25,13 @@ and BLUE; r2 the base instance's neighbor.
 - The tree reached by the live commits is the one of a restart of bgpd
   and of a cold start of r1 (same_tree()).
 
-Tenants have no neighbors, so the checks that need a CE are read here in
-bgpd's state text: the networks, aggregates and redistributed routes of RED at
-a CE of RED (and not at a CE of BLUE), maximum-paths with two CEs that
-announce one prefix, dampening of a route a CE flaps, distance-by-source of a
-CE's address, prefer-global-next-hop with a CE's IPv6 next hop.
+What a CE of RED sees (networks, backdoor, aggregates with and without
+summary-only, redistribution with its metric, dampening of a route a CE
+flaps, distance-by-source of a CE's address, the CEs' tables after a
+cold start) is asked at the CEs in test_bgp_model_tenant_af_ce.py. What
+stays here: bgpd's state text for every row (also the multicast
+families and the settings no CE can see: maximum-paths, UPA,
+prefer-global-next-hop), zebra's VRF tables and BLUE beside RED.
 """
 
 import os

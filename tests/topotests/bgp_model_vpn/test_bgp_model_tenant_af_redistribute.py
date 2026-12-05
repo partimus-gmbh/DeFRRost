@@ -27,9 +27,10 @@ table-direct 2000.
 - The tree reached by the live commits is the one of a restart of bgpd
   and of a cold start of r1 (same_tree()).
 
-Tenants have no neighbors: these checks read r1's BGP table of the VRF,
-not what a neighbor of the tenant would show (a CE in RED having the
-routes).
+A CE of RED gets the redistributed routes with their metric as MED:
+test_bgp_model_tenant_af_ce.py. The checks here read r1's BGP tables of
+the VRFs: which registration with zebra each tenant has (two tenants,
+one removed, a VRF that comes late) is r1's own state.
 """
 
 import os
