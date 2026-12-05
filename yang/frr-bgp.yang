@@ -2229,7 +2229,6 @@ module frr-bgp {
         description
           "IPv6 labeled unicast.";
         uses af-unicast-common;
-        uses af-ipv6-next-hop;
       }
     }
   }
@@ -2353,7 +2352,6 @@ module frr-bgp {
       description
         "VPN-IPv6 table.";
       uses vpn-af;
-      uses af-ipv6-next-hop;
     }
     container ipv4-flowspec {
       description
