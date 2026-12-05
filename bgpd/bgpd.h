@@ -3955,6 +3955,12 @@ extern bool bgp_peer_in_negotiated(const struct peer *peer, afi_t afi, safi_t sa
  */
 extern void bgp_peer_out_redo(struct peer *peer, afi_t afi, safi_t safi, bool force);
 /*
+ * OUT of every family the peer has an update group slot for (peer_af), not
+ * forced: what changed reaches every family (the advertisement interval,
+ * the extended next hop capability).
+ */
+extern void bgp_peer_out_redo_all(struct peer *peer);
+/*
  * PMAX_CHECK: the limit of the family checked against what the peer sent
  * (bgp_maximum_prefix_overflow(), every time), for an Established session
  * active in the family.

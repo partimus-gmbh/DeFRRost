@@ -82,6 +82,13 @@ static struct bgp_session_hold_token hold_token;
 /* The depth of the hold, and the neighbors with a plan in the order they were taken. */
 static unsigned int hold_depth;
 static struct list *held_peers;
+/*
+ * At the release, the neighbor whose capability messages go out and its
+ * plan (plan_carry()): the family acts that sending them asks for join the
+ * neighbor's own, which follow. NULL: none.
+ */
+static struct peer *carrying;
+static struct bgp_session_plan *carrying_plan;
 
 static const char *const action_names[] = {
 	[BGP_SESSION_NONE] = "none",
@@ -244,8 +251,13 @@ bool bgp_session_record_af(struct peer *peer, afi_t afi, safi_t safi, unsigned i
 {
 	struct bgp_session_plan *plan;
 
-	if (hold_depth == 0)
-		return false;
+	if (hold_depth == 0) {
+		/* the release sends the neighbor's capabilities: its acts follow */
+		if (!carrying || neighbor_of(peer) != carrying)
+			return false;
+		carrying_plan->af_acts[afi][safi] |= acts;
+		return true;
+	}
 
 	plan = plan_of(neighbor_of(peer));
 	plan->af_acts[afi][safi] |= acts;
@@ -427,23 +439,33 @@ static void cap_send(struct peer *peer, const struct plan_cap *cap)
  * The family acts of a neighbor whose session stays (action none or
  * start): each once, in the order of bgp_session_hold.h.
  */
-static void plan_carry(struct peer *peer, const struct bgp_session_plan *plan)
+static void plan_carry(struct peer *peer, struct bgp_session_plan *plan)
 {
 	struct plan_cap *cap;
 	struct listnode *node;
 	enum bgp_in_replay replay;
+	bool in, pmax;
 	afi_t afi;
 	safi_t safi;
 	uint8_t acts;
 
-	/* the families first: a tuple of another capability needs its family at the receiver */
+	/*
+	 * The families first: a tuple of another capability needs its family
+	 * at the receiver. A message whose sending asks for a family act (the
+	 * extended next hop: OUT in every family) adds it to the plan's, so
+	 * that each family still gets its act once, below.
+	 */
 	if (plan->caps && peer_established(peer->connection)) {
+		carrying = peer;
+		carrying_plan = plan;
 		for (ALL_LIST_ELEMENTS_RO(plan->caps, node, cap))
 			if (cap->code == CAPABILITY_CODE_MP)
 				cap_send(peer, cap);
 		for (ALL_LIST_ELEMENTS_RO(plan->caps, node, cap))
 			if (cap->code != CAPABILITY_CODE_MP)
 				cap_send(peer, cap);
+		carrying = NULL;
+		carrying_plan = NULL;
 	}
 
 	FOREACH_AFI_SAFI (afi, safi) {
@@ -451,14 +473,27 @@ static void plan_carry(struct peer *peer, const struct bgp_session_plan *plan)
 		if (CHECK_FLAG(acts, BGP_SESSION_AF_OUT | BGP_SESSION_AF_OUT_FORCE))
 			bgp_peer_out_redo(peer, afi, safi,
 					  CHECK_FLAG(acts, BGP_SESSION_AF_OUT_FORCE));
+		in = CHECK_FLAG(acts, BGP_SESSION_AF_IN | BGP_SESSION_AF_REFILL);
+		pmax = CHECK_FLAG(acts, BGP_SESSION_AF_PMAX_CHECK);
+		/*
+		 * The check waits from before the replay starts: the end of the
+		 * walk ends the wait, also a walk that ends before the replay
+		 * returns (the stored routes of VPN and EVPN).
+		 */
+		if (in && pmax)
+			bgp_maximum_prefix_defer(peer, afi, safi);
 		replay = BGP_IN_REPLAY_NONE;
-		if (CHECK_FLAG(acts, BGP_SESSION_AF_IN | BGP_SESSION_AF_REFILL))
+		if (in)
 			replay = bgp_peer_in_replay(peer, afi, safi,
 						    CHECK_FLAG(acts, BGP_SESSION_AF_REFILL));
-		if (!CHECK_FLAG(acts, BGP_SESSION_AF_PMAX_CHECK))
+		if (!pmax)
 			continue;
+		/* an end still to come: the walk of the stored routes, the EoRR */
 		if (replay == BGP_IN_REPLAY_STORED || replay == BGP_IN_REPLAY_ENHANCED)
-			bgp_maximum_prefix_defer(peer, afi, safi);
+			continue;
+		/* nothing ends the wait: it ends now, with the check (once) */
+		if (in)
+			bgp_maximum_prefix_defer_end(peer, afi, safi);
 		else
 			bgp_peer_pmax_check(peer, afi, safi);
 	}

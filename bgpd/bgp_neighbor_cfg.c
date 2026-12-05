@@ -2105,6 +2105,15 @@ enum bgp_cfg_result bgp_neighbor_path_attribute_treat_as_withdraw_rule(uint8_t a
  * and the texts). The classic helper flushed the table for a removal
  * without attributes and for a set; a set without attributes is reached
  * by no classic input and flushes here too.
+ *
+ * The routes the peer sent were parsed under the old tables: the peer is
+ * asked for them anew in every family the session has, by a ROUTE-REFRESH
+ * where it can, else by a reset (bgp_peer_in_replay(), REFILL). Stored
+ * routes are no substitute: the parser dropped from them what the old
+ * tables said. The setter holds the sessions itself (one classic command:
+ * one request per family); under the hold of a commit, which may change
+ * both tables, the request goes out once per family at its release, after
+ * both tables are final.
  */
 static void bgp_neighbor_path_attributes_modify(
 	struct peer *peer, bool *table, const uint8_t *attrs, int count, bool set,
@@ -2114,6 +2123,8 @@ static void bgp_neighbor_path_attributes_modify(
 	int i;
 	afi_t afi;
 	safi_t safi;
+
+	bgp_session_hold_scope();
 
 	if (set || count == 0)
 		for (i = 1; i <= BGP_ATTR_MAX; i++)
@@ -2126,12 +2137,8 @@ static void bgp_neighbor_path_attributes_modify(
 		table[attrs[i]] = set;
 	}
 
-	/*
-	 * Configuring path attributes to be ignored triggers an inbound
-	 * Route Refresh to ensure that the routing table is up to date.
-	 */
 	FOREACH_AFI_SAFI (afi, safi)
-		peer_clear_soft(peer, afi, safi, BGP_CLEAR_SOFT_IN);
+		bgp_peer_in_replay(peer, afi, safi, true);
 }
 
 enum bgp_cfg_result bgp_neighbor_path_attribute_discard_set(struct peer *peer, const uint8_t *attrs,

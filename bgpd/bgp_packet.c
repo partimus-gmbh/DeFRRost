@@ -1227,6 +1227,13 @@ void bgp_route_refresh_send(struct peer_connection *connection, afi_t afi, safi_
 	 */
 	if (subtype == BGP_ROUTE_REFRESH_NORMAL && peer_af_rx_disabled(peer, afi, safi))
 		return;
+	/*
+	 * Nor for a family the session did not negotiate: the peer ignores it
+	 * (RFC 2918, section 4), and a setting of such a family acts at its
+	 * activation.
+	 */
+	if (subtype == BGP_ROUTE_REFRESH_NORMAL && !peer->afc_nego[afi][safi])
+		return;
 
 	filter = &peer->filter[afi][safi];
 
@@ -1726,8 +1733,11 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 			}
 		}
 		COND_FLAG(peer->cap, PEER_CAP_ENHE_ADV, action == CAPABILITY_ACTION_SET);
-		update_group_adjust_peer_afs(peer);
-		bgp_announce_route_all(peer);
+		/*
+		 * The next hops change in every family: OUT, which the release
+		 * of a hold adds to the neighbor's own (bgp_session_hold.h).
+		 */
+		bgp_peer_out_redo_all(peer);
 		break;
 	case CAPABILITY_CODE_ROLE:
 		stream_putc(s, action);
