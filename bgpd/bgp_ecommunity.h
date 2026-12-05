@@ -449,6 +449,19 @@ extern unsigned int ecommunity_hash_make(const void *arg);
 extern struct ecommunity *ecommunity_str2com(const char *str, int sub_type, int keyword_included);
 extern struct ecommunity *ecommunity_str2com_ipv6(const char *str, int sub_type,
 						  int keyword_included);
+/*
+ * The route target an RD gives where none is
+ * configured (`import vrf`, the model's source): of the RD's own type, with
+ * its administrator and number, made from its bytes with the encoders of
+ * the configured route targets above. The text of the RD would lose
+ * values: an AS4 RD with an AS below 65536 parses back as the AS2 kind, and
+ * AS 0 in asdot+ does not parse at all.
+ * encode_route_target_of_rd() is false, and ecommunity_route_target_of_rd()
+ * NULL, for an RD of another type. Eight zero bytes read as AS2 0:0: the
+ * caller asks whether an RD is set.
+ */
+extern bool encode_route_target_of_rd(const struct prefix_rd *prd, struct ecommunity_val *eval);
+extern struct ecommunity *ecommunity_route_target_of_rd(const struct prefix_rd *prd);
 extern char *ecommunity_ecom2str(struct ecommunity *ecom, int format, int filter);
 extern char *ecommunity_ecom2str_one(struct ecommunity *ecom, int format, int number);
 extern bool ecommunity_has_route_target(struct ecommunity *ecom);

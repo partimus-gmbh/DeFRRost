@@ -5303,10 +5303,14 @@ int bgp_delete(struct bgp *bgp)
 	 */
 	if (bgp->inst_type == BGP_INSTANCE_TYPE_VRF)
 		for (afi = AFI_IP; afi < AFI_MAX; afi++) {
+			/* the accept-own paths of that RD are decided again */
+			struct prefix_rd gone;
+
 			if (!vpn_policy_rd(bgp, afi))
 				continue;
+			gone = *vpn_policy_rd(bgp, afi);
 			UNSET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_RD_SET);
-			vpn_leak_rd_changed(bgp, afi);
+			vpn_leak_rd_changed(afi, &gone, NULL);
 		}
 
 	/*

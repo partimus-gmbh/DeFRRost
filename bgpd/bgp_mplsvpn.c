@@ -3537,25 +3537,24 @@ static void vpn_rd_seen_check(struct bgp *bgp, afi_t afi, const struct vpn_rd_se
 	struct vpn_rd_seen now;
 
 	vpn_rd_seen_get(bgp, afi, &now);
-	if (now.set != before->set ||
-	    (now.set && memcmp(now.rd.val, before->rd.val, sizeof(now.rd.val))))
-		vpn_leak_rd_changed(bgp, afi);
+	/* the paths of the old and the new RD (equal ones: none) */
+	vpn_leak_rd_changed(afi, before->set ? &before->rd : NULL, now.set ? &now.rd : NULL);
 }
+
 /*
  * What bgp derives for its export to VPN in afi from its router-id and its
  * RD index (vrf_rd_id): the RD and the export route-targets that were not
  * configured. Without an index (none was left, bgp_rd_index_alloc()) the
  * RD is not derived and no route-target is made from it: bgp has no RD to
- * export with, so nothing of it is published (router-id:0 would be one RD
- * for every holder without an index). Whether
- * bgp has an RD to export with, configured or derived.
+ * export with, so nothing of it is published (router-id:0 would be the
+ * RD of every holder without an index). Whether bgp has an RD to export
+ * with, configured or derived.
  */
 static bool vpn_policy_derive_auto(struct bgp *bgp, afi_t afi)
 {
 	struct vpn_policy *policy = &bgp->vpn_policy[afi];
 	enum vpn_policy_direction edir = BGP_VPN_POLICY_DIR_TOVPN;
 	bool rd_cli = CHECK_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_RD_CLI_SET);
-	char buf[RD_ADDRSTRLEN];
 	bool derived;
 
 	derived = form_auto_rd(bgp->router_id, bgp->vrf_rd_id, &bgp->vrf_prd_auto);
@@ -3572,10 +3571,9 @@ static bool vpn_policy_derive_auto(struct bgp *bgp, afi_t afi)
 	if (!CHECK_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_RT_CLI_SET)) {
 		if (policy->rtlist[edir])
 			ecommunity_free(&policy->rtlist[edir]);
-		if (rd_cli || derived) {
-			prefix_rd2str(&policy->tovpn_rd, buf, sizeof(buf), bgp->asnotation);
-			policy->rtlist[edir] = ecommunity_str2com(buf, ECOMMUNITY_ROUTE_TARGET, 0);
-		}
+		/* from the RD's bytes: its text would lose the type or the value */
+		if (rd_cli || derived)
+			policy->rtlist[edir] = ecommunity_route_target_of_rd(&policy->tovpn_rd);
 	}
 
 	return rd_cli || derived;
@@ -3776,7 +3774,7 @@ static void vrf_import_rtlist_update_importers(struct bgp *bgp, afi_t afi)
 	}
 }
 
-/* see bgp_mplsvpn.h */
+/* See bgp_mplsvpn.h. */
 void vrf_import_source_changed(struct bgp *from_bgp, afi_t afi)
 {
 	struct bgp *bgp_vpn = bgp_get_default();
@@ -3801,26 +3799,55 @@ void vrf_import_source_changed(struct bgp *from_bgp, afi_t afi)
 	vpn_leak_hold_release();
 }
 
-void vpn_leak_rd_changed(struct bgp *bgp, afi_t afi)
+/*
+ * The accept-own paths of the VPN table of
+ * bgp_vpn in afi under the RD rd: their imports withdrawn at once, each
+ * (RD, prefix) noted for the import at the release of the hold the caller
+ * holds (vpn_leak_hold_note_vpn_route()). The other paths there are not
+ * touched: their source is the instance they were leaked from, or the
+ * default instance for one a peer sent, whatever RD an instance has.
+ */
+static void vpn_leak_rd_paths_redecide(struct bgp *bgp_vpn, afi_t afi, const struct prefix_rd *rd)
+{
+	struct prefix_rd prd = *rd;
+	struct bgp_dest *pdest, *bn;
+	struct bgp_path_info *bpi;
+	struct bgp_table *table;
+	bool noted;
+
+	pdest = bgp_node_lookup(bgp_vpn->rib[afi][SAFI_MPLS_VPN], (struct prefix *)&prd);
+	if (!pdest)
+		return;
+	table = bgp_dest_get_bgp_table_info(pdest);
+	for (bn = table ? bgp_table_top(table) : NULL; bn; bn = bgp_route_next(bn)) {
+		noted = false;
+		for (bpi = bgp_dest_get_bgp_path_info(bn); bpi; bpi = bpi->next) {
+			/* a removed path's imports went with its removal */
+			if (!CHECK_FLAG(bpi->flags, BGP_PATH_ACCEPT_OWN) ||
+			    CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED))
+				continue;
+			vpn_leak_to_vrf_withdraw(bpi);
+			if (!noted)
+				vpn_leak_hold_note_vpn_route(afi, &prd, bgp_dest_get_prefix(bn));
+			noted = true;
+		}
+	}
+	bgp_dest_unlock_node(pdest);
+}
+
+void vpn_leak_rd_changed(afi_t afi, const struct prefix_rd *old_rd, const struct prefix_rd *new_rd)
 {
 	struct bgp *bgp_vpn = bgp_get_default();
-	struct listnode *node;
-	struct bgp *to_bgp;
 
-	/* bgp_lookup_by_rd() finds instances of a VRF only */
-	if (!bgp_vpn || bgp->inst_type != BGP_INSTANCE_TYPE_VRF)
+	if (!bgp_vpn || (!old_rd && !new_rd))
+		return;
+	if (old_rd && new_rd && memcmp(old_rd->val, new_rd->val, sizeof(old_rd->val)) == 0)
 		return;
 	vpn_leak_hold_take();
-	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, to_bgp)) {
-		/* of bgp itself the caller decides (bgp_vpn_policy_apply() does) */
-		if (to_bgp == bgp ||
-		    !CHECK_FLAG(to_bgp->af_flags[afi][SAFI_UNICAST],
-				BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT) ||
-		    !vpn_leak_from_vpn_active(to_bgp, afi, NULL))
-			continue;
-		vpn_leak_prechange(BGP_VPN_POLICY_DIR_FROMVPN, afi, bgp_vpn, to_bgp);
-		vpn_leak_postchange(BGP_VPN_POLICY_DIR_FROMVPN, afi, bgp_vpn, to_bgp);
-	}
+	if (old_rd)
+		vpn_leak_rd_paths_redecide(bgp_vpn, afi, old_rd);
+	if (new_rd)
+		vpn_leak_rd_paths_redecide(bgp_vpn, afi, new_rd);
 	vpn_leak_hold_release();
 }
 

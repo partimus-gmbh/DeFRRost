@@ -196,9 +196,10 @@ extern void bgp_vpn_policy_get(const struct bgp *bgp, afi_t afi, struct bgp_vpn_
  * replaces the text the configuration prints; route-targets as sets in
  * order, a label by its mode and, when manual, its number, a route-map by
  * its name): an equal policy changes and calls nothing, and 0 is
- * returned. A changed RD changes the import direction too where it is on
- * before or after (the import decision excludes an accept-own
- * route carrying the importer's own RD). Else, inside a leak hold
+ * returned. A changed RD has the accept-own paths of the old and the new
+ * RD decided again in every importer, bgp included (vpn_leak_rd_changed():
+ * the import decision excludes an accept-own route carrying the
+ * importer's own RD), not the whole import of bgp or of another importer. Else, inside a leak hold
  * of its own (bgp_leak_hold.h, nested in the caller's when the caller holds):
  * vpn_leak_prechange() for each changed direction (FROMVPN, then TOVPN),
  * the changed fields written (an RD between the two calls of the hook

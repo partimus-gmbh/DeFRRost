@@ -21,20 +21,20 @@
  * export without RD, route target or label. So the route-maps of the
  * policy are none.
  *
- * The import between instances
- * (import-from-instance, classic `import vrf NAME`) goes through the
- * setters of `import vrf` (bgp_vrf_import_set(), bgp_vrf_import_unset()),
- * which own what the pair of importer and source shares: the import list
- * and the export list, the two VRF-to-VRF flags, and the importer's import
- * route targets, the union of its sources' export route targets. The tree
- * owns the rest of a family that takes part (the rules refuse the leaking
- * with the VPN table there): of a source its RD (none is generated
- * from the router-id and an index given in creation order), its export
- * route targets, else the one of its RD's text, as `import vrf` derives
- * it, and the label that keeps its routes out of the VPN peers' reach
- * (BGP_PREVENT_VRF_2_VRF_LEAK). A value the tree writes is never replaced
- * by a generated one: the import keeps a configured RD and route target
- * (BGP_VPN_POLICY_TOVPN_RD_CLI_SET, _RT_CLI_SET).
+ * The import between instances (import-from-instance, classic
+ * `import vrf NAME`) goes through the setters of `import vrf`
+ * (bgp_vrf_import_set(), bgp_vrf_import_unset()), which own what the pair of
+ * importer and source shares: the import list and the export list, the two
+ * VRF-to-VRF flags, and the importer's import route targets, the union of its
+ * sources' export route targets. The tree owns the rest of a family that takes
+ * part (the rules refuse the leaking with the VPN table there): of a source
+ * its RD (none is generated from the router-id and an index given in creation
+ * order), its export route targets, else the one of its RD, as `import vrf`
+ * derives it (of the RD's type, from its bytes), and the label that keeps its
+ * routes out of the VPN peers' reach (BGP_PREVENT_VRF_2_VRF_LEAK). A value the
+ * tree writes is never replaced by a generated one: the import keeps a
+ * configured RD and route target (BGP_VPN_POLICY_TOVPN_RD_CLI_SET,
+ * _RT_CLI_SET).
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -175,12 +175,12 @@ static void vpn_nexthop_of(const struct lyd_node *vpn, struct prefix *p)
  * and bgp_model_vpn_imports_apply() call them). source: another instance
  * of the final tree imports the family: the label is the one that keeps
  * the routes in this router, and the export route targets where the tree
- * writes none are the one of the RD's text (notation: bgp's).
+ * writes none are the one of the RD, of its type and from its bytes
+ * (ecommunity_route_target_of_rd()), whatever notation bgp shows.
  */
 static void vpn_want_of(const struct lyd_node *vpn, struct bgp_vpn_policy_want *want,
 			struct ecommunity *rts[BGP_VPN_POLICY_DIR_MAX], char *rd_pretty,
-			size_t rd_size, const struct bgp_vpn_policy_want *cur, bool source,
-			enum asnotation_mode notation)
+			size_t rd_size, const struct bgp_vpn_policy_want *cur, bool source)
 {
 	struct bgp_model_rd rd;
 	uint32_t label;
@@ -222,13 +222,10 @@ static void vpn_want_of(const struct lyd_node *vpn, struct bgp_vpn_policy_want *
 		return;
 	want->label_auto = false;
 	want->label = BGP_PREVENT_VRF_2_VRF_LEAK;
+	/* of the RD's typed parts, as `import vrf` derives it */
 	if (!rts[BGP_VPN_POLICY_DIR_TOVPN] && want->rd_pretty) {
-		prefix_rd2str(&want->rd, rd_pretty, rd_size, notation);
-		rts[BGP_VPN_POLICY_DIR_TOVPN] = ecommunity_str2com(rd_pretty,
-								   ECOMMUNITY_ROUTE_TARGET, 0);
+		rts[BGP_VPN_POLICY_DIR_TOVPN] = ecommunity_route_target_of_rd(&want->rd);
 		want->rt[BGP_VPN_POLICY_DIR_TOVPN] = rts[BGP_VPN_POLICY_DIR_TOVPN];
-		/* the spelling of the RD itself again: the text above was the route target's */
-		prefix_rd2str(&want->rd, rd_pretty, rd_size, ASNOTATION_PLAIN);
 	}
 }
 
@@ -298,7 +295,7 @@ void bgp_model_vpn_apply(struct bgp *bgp, const struct lyd_node *inst)
 		/* what the setters of `import vrf` own stays theirs */
 		bgp_vpn_policy_get(bgp, afi, &cur);
 		vpn_want_of(vpn, &want, rts, rd_pretty, sizeof(rd_pretty), &cur,
-			    vpn_source(inst, afi), bgp->asnotation);
+			    vpn_source(inst, afi));
 		bgp_vpn_policy_apply(bgp, afi, &want, false, &out);
 		for (dir = 0; dir < BGP_VPN_POLICY_DIR_MAX; dir++)
 			if (rts[dir])
