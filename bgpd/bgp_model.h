@@ -450,9 +450,25 @@ extern int bgp_model_af_validate(const struct lyd_node *inst, char *errmsg, size
 #define BGP_MODEL_DAMP_REFUSED	"suppress-threshold %u is below reuse-threshold %u"
 
 /*
- * bgpd/bgp_model_af.c, bgpd only: the scalars of the families of an
- * instance that runs (the base instance or a view, inst its node of the
- * tree), each compared with what bgpd holds.
+ * The rules on the entries of the lists of a family, after the
+ * path of the entry and ": ". A redistribution of a protocol the family
+ * has not (eigrp in IPv6) is refused with BGP_MODEL_NOT_OF_FAMILY.
+ */
+/* network, aggregate, distance-by-source and the rd lists */
+#define BGP_MODEL_PREFIX_NOT_OF_FAMILY "the prefix is not one of this address family"
+/* network and the rd lists of IPv6 (classic: "% Malformed prefix (link-local address)") */
+#define BGP_MODEL_PREFIX_LINK_LOCAL "a link-local prefix cannot be originated"
+/* aggregate (classic: "... will not result in any useful aggregation, disallowing") */
+#define BGP_MODEL_AGGREGATE_HOST "an aggregate of a host route aggregates nothing"
+/* redistribute-table-direct, the main and the local table of the kernel */
+#define BGP_MODEL_TABLE_DIRECT_REFUSED "table-direct cannot take routing table %u"
+/* network: bgpd and the classic command read label index 0 as none */
+#define BGP_MODEL_LABEL_INDEX_ZERO "label-index 0 is no label index in bgpd, give 1 or more"
+
+/*
+ * bgpd/bgp_model_af.c, bgpd only: the scalars and the lists of the
+ * families of an instance that runs (the base instance or a view, inst its
+ * node of the tree), each compared with what bgpd holds.
  */
 struct bgp;
 extern void bgp_model_af_apply(struct bgp *bgp, const struct lyd_node *inst);
