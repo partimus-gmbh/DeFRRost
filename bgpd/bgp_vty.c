@@ -1489,6 +1489,12 @@ void bgp_clear_soft_in(struct bgp *bgp, afi_t afi, safi_t safi)
 	bgp_clear(NULL, bgp, afi, safi, clear_all, BGP_CLEAR_SOFT_IN, NULL);
 }
 
+/* Declared in bgp_vpn_cfg.h until it moves to bgp_clear.h. */
+void bgp_clear_afi_soft_in(struct bgp *bgp, afi_t afi, safi_t safi, struct bgp_cfg_out *out)
+{
+	bgp_clear_with_output(NULL, out, bgp, afi, safi, clear_all, BGP_CLEAR_SOFT_IN, NULL);
+}
+
 /*
  * One direction of the soft clear that a classic command ends with, for a
  * caller without a vty: bgp_clear_vty() for every address family, as the
@@ -9156,6 +9162,12 @@ void bgp_route_distinguisher_update_call(struct bgp *bgp, afi_t afi, bool precon
 	hook_call(bgp_route_distinguisher_update, bgp, afi, preconfig);
 }
 
+/* The same for a third hook of this file, declared in bgp_vpn_cfg.h. */
+void bgp_snmp_init_stats_call(struct bgp *bgp)
+{
+	hook_call(bgp_snmp_init_stats, bgp);
+}
+
 void bgp_cfg_vty_tell(void *vty, const char *text, size_t len)
 {
 	vty_out(vty, "%s", text);
@@ -9223,30 +9235,6 @@ static afi_t bgp_vty_vpn_afi(struct vty *vty)
 			"%% context error: valid only in address-family <ipv4|ipv6> unicast block\n");
 		return AFI_MAX;
 	}
-}
-
-/*
- * v2vimport is true if we are handling a `import vrf ...` command
- */
-static afi_t vpn_policy_getafi(struct vty *vty, struct bgp *bgp, bool v2vimport)
-{
-	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
-	enum bgp_cfg_result ret;
-	afi_t afi;
-
-	afi = bgp_vty_vpn_afi(vty);
-	if (afi == AFI_MAX)
-		return AFI_MAX;
-
-	if (!v2vimport)
-		ret = bgp_vpn_leak_cfg_check(bgp, afi, &out);
-	else
-		ret = bgp_vrf_import_cfg_check(bgp, afi, &out);
-
-	bgp_cfg_vty_out(vty, &out);
-	if (ret != BGP_CFG_OK)
-		return AFI_MAX;
-	return afi;
 }
 
 DEFPY (af_rd_vpn_export,
@@ -9533,6 +9521,8 @@ DEFPY (af_rt_vpn_imexport,
        "Space separated route target list (A.B.C.D:MN|EF:OPQR|GHJK:MN)\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result result;
 	int ret;
 	struct ecommunity *ecom = NULL;
 	int dodir[BGP_VPN_POLICY_DIR_MAX] = {0};
@@ -9544,9 +9534,16 @@ DEFPY (af_rt_vpn_imexport,
 	if (argv_find(argv, argc, "no", &idx))
 		yes = false;
 
-	afi = vpn_policy_getafi(vty, bgp, false);
+	afi = bgp_vty_vpn_afi(vty);
 	if (afi == AFI_MAX)
 		return CMD_WARNING_CONFIG_FAILED;
+
+	if (yes)
+		result = bgp_vpn_rt_set_check(bgp, afi, &out);
+	else
+		result = bgp_vpn_rt_unset_check(bgp, afi, &out);
+	if (result != BGP_CFG_OK)
+		return bgp_cfg_vty_result(vty, result, &out);
 
 	ret = vpn_policy_getdirs(vty, direction_str, dodir);
 	if (ret != CMD_SUCCESS)
@@ -9563,38 +9560,21 @@ DEFPY (af_rt_vpn_imexport,
 		}
 	}
 
+	/* both: import, then export */
 	for (dir = 0; dir < BGP_VPN_POLICY_DIR_MAX; ++dir) {
 		if (!dodir[dir])
 			continue;
 
-		vpn_leak_prechange(dir, afi, bgp_get_default(), bgp);
-
-		if (yes) {
-			if (bgp->vpn_policy[afi].rtlist[dir])
-				ecommunity_free(
-						&bgp->vpn_policy[afi].rtlist[dir]);
-			bgp->vpn_policy[afi].rtlist[dir] =
-				ecommunity_dup(ecom);
-			if (dir == BGP_VPN_POLICY_DIR_TOVPN)
-				SET_FLAG(bgp->vpn_policy[afi].flags,
-					 BGP_VPN_POLICY_TOVPN_RT_CLI_SET);
-		} else {
-			if (bgp->vpn_policy[afi].rtlist[dir])
-				ecommunity_free(
-						&bgp->vpn_policy[afi].rtlist[dir]);
-			bgp->vpn_policy[afi].rtlist[dir] = NULL;
-			if (dir == BGP_VPN_POLICY_DIR_TOVPN)
-				UNSET_FLAG(bgp->vpn_policy[afi].flags,
-					   BGP_VPN_POLICY_TOVPN_RT_CLI_SET);
-		}
-
-		vpn_leak_postchange(dir, afi, bgp_get_default(), bgp);
+		if (yes)
+			result = bgp_vpn_rt_set(bgp, afi, dir, ecom);
+		else
+			result = bgp_vpn_rt_unset(bgp, afi, dir);
 	}
 
 	if (ecom)
 		ecommunity_free(&ecom);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, result, &out);
 }
 
 ALIAS (af_rt_vpn_imexport,
@@ -9620,6 +9600,8 @@ DEFPY (af_route_map_vpn_imexport,
        "name of route-map\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result result;
 	int ret;
 	int dodir[BGP_VPN_POLICY_DIR_MAX] = {0};
 	enum vpn_policy_direction dir;
@@ -9630,42 +9612,34 @@ DEFPY (af_route_map_vpn_imexport,
 	if (argv_find(argv, argc, "no", &idx))
 		yes = false;
 
-	afi = vpn_policy_getafi(vty, bgp, false);
+	afi = bgp_vty_vpn_afi(vty);
 	if (afi == AFI_MAX)
 		return CMD_WARNING_CONFIG_FAILED;
+
+	if (yes)
+		result = bgp_vpn_route_map_set_check(bgp, afi, &out);
+	else
+		result = bgp_vpn_route_map_unset_check(bgp, afi, &out);
+	if (result != BGP_CFG_OK)
+		return bgp_cfg_vty_result(vty, result, &out);
 
 	ret = vpn_policy_getdirs(vty, direction_str, dodir);
 	if (ret != CMD_SUCCESS)
 		return ret;
 
+	/* one direction: the grammar has no "both" here */
 	for (dir = 0; dir < BGP_VPN_POLICY_DIR_MAX; ++dir) {
 		if (!dodir[dir])
 			continue;
 
-		vpn_leak_prechange(dir, afi, bgp_get_default(), bgp);
-
-		if (yes) {
-			if (bgp->vpn_policy[afi].rmap_name[dir])
-				XFREE(MTYPE_ROUTE_MAP_NAME,
-				      bgp->vpn_policy[afi].rmap_name[dir]);
-			bgp->vpn_policy[afi].rmap_name[dir] = XSTRDUP(
-								      MTYPE_ROUTE_MAP_NAME, rmap_str);
-			bgp->vpn_policy[afi].rmap[dir] =
-				route_map_lookup_warn_noexist(vty, rmap_str);
-			if (!bgp->vpn_policy[afi].rmap[dir])
-				return CMD_SUCCESS;
-		} else {
-			if (bgp->vpn_policy[afi].rmap_name[dir])
-				XFREE(MTYPE_ROUTE_MAP_NAME,
-				      bgp->vpn_policy[afi].rmap_name[dir]);
-			bgp->vpn_policy[afi].rmap_name[dir] = NULL;
-			bgp->vpn_policy[afi].rmap[dir] = NULL;
-		}
-
-		vpn_leak_postchange(dir, afi, bgp_get_default(), bgp);
+		if (yes)
+			result = bgp_vpn_route_map_set(bgp, afi, dir, rmap_str,
+						       vty_is_shell_serv(vty), &out);
+		else
+			result = bgp_vpn_route_map_unset(bgp, afi, dir);
 	}
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, result, &out);
 }
 
 ALIAS (af_route_map_vpn_imexport,
@@ -9685,13 +9659,18 @@ DEFPY(af_import_vrf_route_map, af_import_vrf_route_map_cmd,
       "name of route-map\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	enum vpn_policy_direction dir = BGP_VPN_POLICY_DIR_FROMVPN;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result result;
 	afi_t afi;
 	struct bgp *bgp_default;
 
-	afi = vpn_policy_getafi(vty, bgp, true);
+	afi = bgp_vty_vpn_afi(vty);
 	if (afi == AFI_MAX)
 		return CMD_WARNING_CONFIG_FAILED;
+
+	result = bgp_vrf_import_route_map_set_check(bgp, afi, &out);
+	if (result != BGP_CFG_OK)
+		return bgp_cfg_vty_result(vty, result, &out);
 
 	bgp_default = bgp_get_default();
 	if (!bgp_default) {
@@ -9712,24 +9691,9 @@ DEFPY(af_import_vrf_route_map, af_import_vrf_route_map_cmd,
 		SET_FLAG(bgp_default->flags, BGP_FLAG_INSTANCE_HIDDEN);
 	}
 
-	vpn_leak_prechange(dir, afi, bgp_get_default(), bgp);
+	result = bgp_vrf_import_route_map_set(bgp, afi, rmap_str, vty_is_shell_serv(vty), &out);
 
-	if (bgp->vpn_policy[afi].rmap_name[dir])
-		XFREE(MTYPE_ROUTE_MAP_NAME,
-		      bgp->vpn_policy[afi].rmap_name[dir]);
-	bgp->vpn_policy[afi].rmap_name[dir] =
-		XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap_str);
-	bgp->vpn_policy[afi].rmap[dir] =
-		route_map_lookup_warn_noexist(vty, rmap_str);
-
-	SET_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
-		 BGP_CONFIG_VRF_TO_VRF_IMPORT);
-	if (!bgp->vpn_policy[afi].rmap[dir])
-		return CMD_SUCCESS;
-
-	vpn_leak_postchange(dir, afi, bgp_get_default(), bgp);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, result, &out);
 }
 
 DEFPY(af_no_import_vrf_route_map, af_no_import_vrf_route_map_cmd,
@@ -9741,28 +9705,19 @@ DEFPY(af_no_import_vrf_route_map, af_no_import_vrf_route_map_cmd,
       "name of route-map\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	enum vpn_policy_direction dir = BGP_VPN_POLICY_DIR_FROMVPN;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result result;
 	afi_t afi;
 
-	afi = vpn_policy_getafi(vty, bgp, true);
+	afi = bgp_vty_vpn_afi(vty);
 	if (afi == AFI_MAX)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	vpn_leak_prechange(dir, afi, bgp_get_default(), bgp);
+	result = bgp_vrf_import_route_map_unset_check(bgp, afi, &out);
+	if (result == BGP_CFG_OK)
+		result = bgp_vrf_import_route_map_unset(bgp, afi);
 
-	if (bgp->vpn_policy[afi].rmap_name[dir])
-		XFREE(MTYPE_ROUTE_MAP_NAME,
-		      bgp->vpn_policy[afi].rmap_name[dir]);
-	bgp->vpn_policy[afi].rmap_name[dir] = NULL;
-	bgp->vpn_policy[afi].rmap[dir] = NULL;
-
-	if (bgp->vpn_policy[afi].import_vrf->count == 0)
-		UNSET_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
-			   BGP_CONFIG_VRF_TO_VRF_IMPORT);
-
-	vpn_leak_postchange(dir, afi, bgp_get_default(), bgp);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, result, &out);
 }
 
 DEFPY(bgp_imexport_vrf, bgp_imexport_vrf_cmd,
@@ -9773,14 +9728,13 @@ DEFPY(bgp_imexport_vrf, bgp_imexport_vrf_cmd,
       "The name of the VRF\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct listnode *node;
-	struct bgp *vrf_bgp, *bgp_default;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result result;
+	struct bgp *bgp_default;
 	int32_t ret = 0;
 	as_t as = bgp->as;
 	bool remove = false;
 	int32_t idx = 0;
-	char *vname;
-	safi_t safi;
 	afi_t afi;
 
 	if (import_name == NULL) {
@@ -9796,19 +9750,16 @@ DEFPY(bgp_imexport_vrf, bgp_imexport_vrf_cmd,
 	if (argv_find(argv, argc, "no", &idx))
 		remove = true;
 
-	afi = vpn_policy_getafi(vty, bgp, true);
+	afi = bgp_vty_vpn_afi(vty);
 	if (afi == AFI_MAX)
 		return CMD_WARNING_CONFIG_FAILED;
 
-	safi = bgp_node_safi(vty);
-
-	if (((BGP_INSTANCE_TYPE_DEFAULT == bgp->inst_type)
-	     && (strcmp(import_name, VRF_DEFAULT_NAME) == 0))
-	    || (bgp->name && (strcmp(import_name, bgp->name) == 0))) {
-		vty_out(vty, "%% Cannot %s vrf %s into itself\n",
-			remove ? "unimport" : "import", import_name);
-		return CMD_WARNING;
-	}
+	if (remove)
+		result = bgp_vrf_import_unset_check(bgp, afi, import_name, &out);
+	else
+		result = bgp_vrf_import_set_check(bgp, afi, import_name, &out);
+	if (result != BGP_CFG_OK)
+		return bgp_cfg_vty_result(vty, result, &out);
 
 	bgp_default = bgp_get_default();
 	if (!bgp_default) {
@@ -9828,25 +9779,12 @@ DEFPY(bgp_imexport_vrf, bgp_imexport_vrf_cmd,
 		SET_FLAG(bgp_default->flags, BGP_FLAG_INSTANCE_HIDDEN);
 	}
 
-	if (strcmp(import_name, VRF_DEFAULT_NAME) == 0)
-		vrf_bgp = bgp_default;
+	if (remove)
+		result = bgp_vrf_import_unset(bgp, afi, import_name);
 	else
-		vrf_bgp = bgp_lookup_by_name_filter(import_name, false);
+		result = bgp_vrf_import_set(bgp, afi, import_name);
 
-	if (remove) {
-		vrf_unimport_from_vrf(bgp, vrf_bgp, import_name, afi, safi);
-	} else {
-		/* Already importing from "import_vrf"? */
-		for (ALL_LIST_ELEMENTS_RO(bgp->vpn_policy[afi].import_vrf, node,
-					  vname)) {
-			if (strcmp(vname, import_name) == 0)
-				return CMD_WARNING;
-		}
-
-		vrf_import_from_vrf(bgp, vrf_bgp, import_name, afi, safi);
-	}
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, result, &out);
 }
 
 /* This command is valid only in a bgp vrf instance or the default instance */
@@ -9859,29 +9797,27 @@ DEFPY (bgp_imexport_vpn,
        "to/from default instance VPN RIB\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	int previous_state;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result result;
 	afi_t afi;
 	safi_t safi;
 	int idx = 0;
 	bool yes = true;
-	int flag;
-	enum vpn_policy_direction dir;
-	struct bgp *bgp_default = bgp_get_default();
+	bool import;
 
 	if (argv_find(argv, argc, "no", &idx))
 		yes = false;
-	else {
-		afi = vpn_policy_getafi(vty, bgp, false);
+
+	if (yes) {
+		afi = bgp_vty_vpn_afi(vty);
 		if (afi == AFI_MAX)
 			return CMD_WARNING_CONFIG_FAILED;
+		result = bgp_vpn_imexport_set_check(bgp, afi, &out);
+	} else {
+		result = bgp_vpn_imexport_unset_check(bgp, &out);
 	}
-
-	if (BGP_INSTANCE_TYPE_VRF != bgp->inst_type &&
-		BGP_INSTANCE_TYPE_DEFAULT != bgp->inst_type) {
-
-		vty_out(vty, "%% import|export vpn valid only for bgp vrf or default instance\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
+	if (result != BGP_CFG_OK)
+		return bgp_cfg_vty_result(vty, result, &out);
 
 	afi = bgp_node_afi(vty);
 	safi = bgp_node_safi(vty);
@@ -9891,39 +9827,20 @@ DEFPY (bgp_imexport_vpn,
 	}
 
 	if (!strcmp(direction_str, "import")) {
-		flag = BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT;
-		dir = BGP_VPN_POLICY_DIR_FROMVPN;
+		import = true;
 	} else if (!strcmp(direction_str, "export")) {
-		flag = BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT;
-		dir = BGP_VPN_POLICY_DIR_TOVPN;
+		import = false;
 	} else {
 		vty_out(vty, "%% unknown direction %s\n", direction_str);
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	previous_state = CHECK_FLAG(bgp->af_flags[afi][safi], flag);
+	if (import)
+		result = yes ? bgp_vpn_import_set(bgp, afi) : bgp_vpn_import_unset(bgp, afi);
+	else
+		result = yes ? bgp_vpn_export_set(bgp, afi) : bgp_vpn_export_unset(bgp, afi);
 
-	if (yes) {
-		SET_FLAG(bgp->af_flags[afi][safi], flag);
-		if (!previous_state) {
-			/* trigger export current vrf */
-			vpn_leak_postchange(dir, afi, bgp_default, bgp);
-		}
-	} else {
-		if (previous_state) {
-			/* trigger un-export current vrf */
-			vpn_leak_prechange(dir, afi, bgp_default, bgp);
-		}
-		UNSET_FLAG(bgp->af_flags[afi][safi], flag);
-		if (previous_state && bgp_default &&
-		    !CHECK_FLAG(bgp_default->af_flags[afi][SAFI_MPLS_VPN],
-				BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL))
-			vpn_leak_no_retain(bgp, bgp_default, afi);
-	}
-
-	hook_call(bgp_snmp_init_stats, bgp);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, result, &out);
 }
 
 DEFPY (af_routetarget_import,
@@ -9939,6 +9856,8 @@ DEFPY (af_routetarget_import,
        "Space separated route target list (A.B.C.D:MN|EF:OPQR|GHJK:MN|IPV6:MN)\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result result;
 	int ret;
 	struct ecommunity *ecom = NULL;
 	afi_t afi;
@@ -9953,9 +9872,16 @@ DEFPY (af_routetarget_import,
 	    argv_find(argv, argc, "route-target6", &idx_unused))
 		rt6 = true;
 
-	afi = vpn_policy_getafi(vty, bgp, false);
+	afi = bgp_vty_vpn_afi(vty);
 	if (afi == AFI_MAX)
 		return CMD_WARNING_CONFIG_FAILED;
+
+	if (yes)
+		result = bgp_vpn_redirect_rt_set_check(bgp, afi, &out);
+	else
+		result = bgp_vpn_redirect_rt_unset_check(bgp, afi, &out);
+	if (result != BGP_CFG_OK)
+		return bgp_cfg_vty_result(vty, result, &out);
 
 	if (rt6 && afi != AFI_IP6)
 		return CMD_WARNING_CONFIG_FAILED;
@@ -9970,23 +9896,15 @@ DEFPY (af_routetarget_import,
 			return ret;
 	}
 
-	if (yes) {
-		if (bgp->vpn_policy[afi].import_redirect_rtlist)
-			ecommunity_free(&bgp->vpn_policy[afi]
-					.import_redirect_rtlist);
-		bgp->vpn_policy[afi].import_redirect_rtlist =
-			ecommunity_dup(ecom);
-	} else {
-		if (bgp->vpn_policy[afi].import_redirect_rtlist)
-			ecommunity_free(&bgp->vpn_policy[afi]
-					.import_redirect_rtlist);
-		bgp->vpn_policy[afi].import_redirect_rtlist = NULL;
-	}
+	if (yes)
+		result = bgp_vpn_redirect_rt_set(bgp, afi, ecom);
+	else
+		result = bgp_vpn_redirect_rt_unset(bgp, afi);
 
 	if (ecom)
 		ecommunity_free(&ecom);
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, result, &out);
 }
 
 DEFUN_NOSH(address_family_ipv4_safi, address_family_ipv4_safi_cmd,
@@ -19146,28 +19064,20 @@ DEFPY(bgp_retain_route_target, bgp_retain_route_target_cmd,
       "Retain BGP updates based on route-target values\n"
       "Retain all BGP updates\n")
 {
-	bool check;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 	struct bgp *bgp = VTY_GET_CONTEXT(bgp);
 
 	if (!bgp)
 		return CMD_WARNING;
 
-	check = CHECK_FLAG(bgp->af_flags[bgp_node_afi(vty)][bgp_node_safi(vty)],
-			   BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
-	if (check != !no) {
-		if (!no)
-			SET_FLAG(bgp->af_flags[bgp_node_afi(vty)]
-					      [bgp_node_safi(vty)],
-				 BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
-		else
-			UNSET_FLAG(bgp->af_flags[bgp_node_afi(vty)]
-						[bgp_node_safi(vty)],
-				   BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
-		/* trigger a flush to re-sync with ADJ-RIB-in */
-		bgp_clear(vty, bgp, bgp_node_afi(vty), bgp_node_safi(vty),
-			  clear_all, BGP_CLEAR_SOFT_IN, NULL);
-	}
-	return CMD_SUCCESS;
+	/* installed in the VPN nodes only: the family is the node's VPN one */
+	if (!no)
+		ret = bgp_vpn_retain_rt_all_set(bgp, bgp_node_afi(vty), &out);
+	else
+		ret = bgp_vpn_retain_rt_all_unset(bgp, bgp_node_afi(vty), &out);
+
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFPY(bgp_ls_distribute_bgp_fabric,
