@@ -939,7 +939,7 @@ extern void bgp_redistribute_withdraw(struct bgp *bgp, afi_t afi, int type,
 
 extern void bgp_static_add(struct bgp *bgp);
 extern void bgp_static_delete(struct bgp *bgp);
-extern void bgp_address_family_distance_delete(void);
+extern void bgp_address_family_distance_delete(struct bgp *bgp);
 extern void bgp_static_redo_import_check(struct bgp *bgp);
 extern void bgp_purge_static_redist_routes(struct bgp *bgp);
 extern void bgp_static_update(struct bgp *bgp, const struct prefix *p,
@@ -1014,9 +1014,8 @@ extern uint8_t bgp_distance_apply(const struct prefix *p,
 
 /*
  * What the commands of an address family share with bgp_af_cfg.c, moved
- * out of static in bgp_route.c unchanged. One table of distances per
- * address family for the whole process (not per instance): the
- * configuration of every instance prints it (bgp_config_write_distance()).
+ * out of static in bgp_route.c. The distances of an IP source prefix are
+ * held per instance and family, in bgp->distance_table[afi][safi].
  */
 struct bgp_distance {
 	/* Distance value for the IP source prefix. */
@@ -1026,7 +1025,6 @@ struct bgp_distance {
 	char *access_list;
 };
 
-extern struct bgp_table *bgp_distance_table[AFI_MAX][SAFI_MAX];
 extern struct bgp_distance *bgp_distance_new(void);
 extern void bgp_distance_free(struct bgp_distance *bdistance);
 extern struct bgp_static *bgp_static_new(void);

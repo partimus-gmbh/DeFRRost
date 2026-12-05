@@ -93,9 +93,10 @@ extern enum bgp_cfg_result bgp_af_network_set_rule(uint32_t label_index, uint32_
  * node of p (bgp_node_get()). A network in place: the rule of the label
  * index, BGP_CFG_REFUSED with its text when it refuses. Nothing was made
  * then: the network in place means that its table and the node of the RD
- * were there. Else backdoor and the route-map are written (no route-map:
- * the one in place is removed), the evpn values given replace those in
- * place. A new network is stored with all of them. Then the network is
+ * were there. Else backdoor, the label (vpn and evpn) and the route-map
+ * are written (no route-map: the one in place is removed), the evpn
+ * values given replace those in place. A new network is stored with all
+ * of them. Then the network is
  * valid. bgp_static_withdraw() (with no RD) when a valid network changes
  * its backdoor, and bgp_static_update() when it is no backdoor.
  *
@@ -171,15 +172,15 @@ extern enum bgp_cfg_result bgp_af_aggregate_unset_check(const struct bgp *bgp, a
  *   removed, kept: the classic CLI printed the text of the replacement
  *   and answered CMD_WARNING_CONFIG_FAILED), else BGP_CFG_REFUSED (no
  *   aggregate of p, as before). A second call finds no aggregate.
- * - Else bgp_upa_originate_all() when upa became enabled,
- *   bgp_upa_withdraw_all() when it became disabled (against the old
- *   aggregate, none: disabled).
+ * - Else bgp_upa_originate_all() when the new aggregate has upa (an old
+ *   one took its UPA back at its removal).
  *
  * bgp_af_aggregate_unset(): the rule with the aggregate of p in place,
  * BGP_CFG_REFUSED with its text when there is none. Else
- * bgp_aggregate_delete(), the count of the aggregate set to 0,
- * bgp_aggregate_install() with it, and the aggregate taken out of the
- * table and freed.
+ * bgp_upa_withdraw_all() when the aggregate has upa (a prefix the global
+ * UPA wants is handed to it), bgp_aggregate_delete(), the count of the
+ * aggregate set to 0, bgp_aggregate_install() with it, and the aggregate
+ * taken out of the table and freed.
  */
 extern enum bgp_cfg_result
 bgp_af_aggregate_set(struct bgp *bgp, afi_t afi, safi_t safi, const struct prefix *p,
@@ -230,17 +231,18 @@ extern enum bgp_cfg_result bgp_af_distance_set(struct bgp *bgp, afi_t afi, safi_
 extern enum bgp_cfg_result bgp_af_distance_unset(struct bgp *bgp, afi_t afi, safi_t safi);
 
 /*
- * The distances of an IP source prefix: bgp_distance_table[afi][safi]
- * (bgp_route.c), ONE table per address family for the whole process, not
- * one per instance. So these setters take no instance: a command in VRF
- * RED changes what the default instance prints and uses, and the deletion
- * of any instance empties the tables of all (bgp_delete() calls
- * bgp_address_family_distance_delete(), bgpd.c). The classic helpers
- * bgp_distance_set() and bgp_distance_unset() in bgp_route.c keep their
- * names, their vty and the parse of the prefix ("Malformed prefix" and
- * CMD_WARNING_CONFIG_FAILED). The eight handlers stay as they are, and
- * they answer CMD_SUCCESS whatever their helper returns (kept): a refusal
- * prints its text and the command succeeds.
+ * The distances of an IP source prefix: bgp->distance_table[afi][safi],
+ * one table per instance and family. A command in VRF RED changes RED
+ * only; the deletion of an instance empties its own tables
+ * (bgp_address_family_distance_delete(), called by bgp_delete()). The
+ * setters do not tell zebra: a caller tells it once per changed family
+ * with bgp_announce_routes_distance_update() (bgp_route.c). The classic
+ * helpers bgp_distance_set() and bgp_distance_unset() in bgp_route.c keep
+ * their names, their vty and the parse of the prefix ("Malformed prefix"
+ * and CMD_WARNING_CONFIG_FAILED), and call it after each change. The
+ * eight handlers stay as they are, and they answer CMD_SUCCESS whatever
+ * their helper returns (kept): a refusal prints its text and the command
+ * succeeds.
  * CLI: distance (1-255) A.B.C.D/M
  * CLI: no distance (1-255) A.B.C.D/M
  * CLI: distance (1-255) A.B.C.D/M WORD
@@ -265,8 +267,9 @@ extern enum bgp_cfg_result bgp_af_distance_source_unset_rule(bool configured, in
  * looks the node up and gives its lock back (bgp_node_lookup(),
  * bgp_dest_unlock_node()).
  */
-extern enum bgp_cfg_result bgp_af_distance_source_unset_check(afi_t afi, safi_t safi,
-							      const struct prefix *p, int distance,
+extern enum bgp_cfg_result bgp_af_distance_source_unset_check(struct bgp *bgp, afi_t afi,
+							      safi_t safi, const struct prefix *p,
+							      int distance,
 							      struct bgp_cfg_out *out);
 /*
  * bgp_af_distance_source_set(): the entry of p (the node of bgp_node_get(),
@@ -280,10 +283,10 @@ extern enum bgp_cfg_result bgp_af_distance_source_unset_check(afi_t afi, safi_t 
  * access-list name the command gave is not looked at (kept), so it takes
  * none.
  */
-extern enum bgp_cfg_result bgp_af_distance_source_set(afi_t afi, safi_t safi,
+extern enum bgp_cfg_result bgp_af_distance_source_set(struct bgp *bgp, afi_t afi, safi_t safi,
 						      const struct prefix *p, uint8_t distance,
 						      const char *access_list);
-extern enum bgp_cfg_result bgp_af_distance_source_unset(afi_t afi, safi_t safi,
+extern enum bgp_cfg_result bgp_af_distance_source_unset(struct bgp *bgp, afi_t afi, safi_t safi,
 							const struct prefix *p, int distance,
 							struct bgp_cfg_out *out);
 
