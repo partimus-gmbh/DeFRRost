@@ -177,6 +177,14 @@ enum bgp_model_unit {
 	 */
 	BGP_MODEL_UNIT_SOO,
 	BGP_MODEL_UNIT_DAMPENING,
+	/*
+	 * Below a family container too: prefix-limit/maximum keys the five
+	 * leaves of prefix-limit/ (one limit with its options, as the classic
+	 * command); addpath/send keys addpath/best-selected-count (receive and
+	 * receive-paths-limit resolve alone).
+	 */
+	BGP_MODEL_UNIT_PREFIX_LIMIT,
+	BGP_MODEL_UNIT_ADDPATH,
 };
 
 /*
@@ -230,6 +238,14 @@ enum bgp_model_owner {
 	BGP_MODEL_ALLOW_OWN_AS,
 	BGP_MODEL_SOO,
 	BGP_MODEL_DAMPENING,
+	/*
+	 * The session side of a family (bgpd/bgp_model_neighbor_af.c): the
+	 * prefix limit (the unit prefix-limit/), and the addpath send slot
+	 * (the unit addpath/send with best-selected-count), which labeled
+	 * unicast shares with unicast of its AFI.
+	 */
+	BGP_MODEL_PREFIX_LIMIT,
+	BGP_MODEL_ADDPATH,
 };
 
 /* The name of an owner, "plain" for BGP_MODEL_PLAIN. */
@@ -677,6 +693,35 @@ extern bool bgp_model_neighbor_not_of_family(const char *path);
  * entry lacks is no path of its tree, and asking a tree for it fails.
  */
 extern bool bgp_model_entry_has_family(const struct lyd_node *entry, const char *family);
+
+/*
+ * The session side of a neighbor's families, asked per family on the
+ * resolved values as the rules above.
+ */
+/*
+ * addpath/send resolves to best-per-neighbor-as (best_per_as) where the
+ * instance of the neighbor does not write best-path/med/deterministic true
+ * itself (dmed_written_true): bgpd needs it (bgp_addpath_set_peer_type()
+ * turns it on), and a value the profile gives would let the next profile
+ * change take it away under the neighbor.
+ */
+extern bool bgp_model_best_per_as_refused(const char *family, bool best_per_as,
+					  bool dmed_written_true, char *text, size_t size);
+/*
+ * prefix-limit/count-rejected-routes resolves true where
+ * keep-pre-policy-routes does not (keep): bgpd counts the rejected routes
+ * it keeps, none without them. has_keep: the family has
+ * keep-pre-policy-routes at all (unreachability has not).
+ */
+extern bool bgp_model_count_rejected_refused(const char *family, bool count_rejected, bool keep,
+					     bool has_keep, char *text, size_t size);
+/*
+ * One layer (an entry) writes an option of prefix-limit/ without its
+ * maximum: the unit resolves from the layer that writes the maximum, the
+ * option would be read nowhere.
+ */
+extern bool bgp_model_prefix_limit_options_refused(const char *family, bool maximum, bool options,
+						   char *text, size_t size);
 
 /*
  * The rules of frr-bgp that read nothing but the candidate: what bgpd

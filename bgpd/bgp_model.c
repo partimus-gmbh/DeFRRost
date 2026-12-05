@@ -202,8 +202,8 @@ struct bgp_model_onoff {
 	enum bgp_cfg_result (*unset)(struct bgp *bgp);
 	enum bgp_cfg_result (*set_out)(struct bgp *bgp, struct bgp_cfg_out *out);
 	enum bgp_cfg_result (*unset_out)(struct bgp *bgp, struct bgp_cfg_out *out);
-	/* what refuses the step that makes the state false, for the validation */
-	enum bgp_cfg_result (*unset_check)(const struct bgp *bgp, struct bgp_cfg_out *out);
+	/* the removal waits for the departures (bgp_model_late_unsets_apply()) */
+	bool late_unset;
 };
 
 static bool has_fast_convergence(const struct bgp *bgp)
@@ -419,11 +419,17 @@ static const struct bgp_model_onoff bgp_model_onoffs[] = {
 	  .dflt = true, .flag = BGP_FLAG_IPV6_NO_AUTO_RA, .inverted = true, .shared = true,
 	  .set = bgp_instance_ipv6_auto_ra_unset,
 	  .unset = bgp_instance_ipv6_auto_ra_set },
+	/*
+	 * no check of the running instance: the shared rules
+	 * ask deterministic true written for every best-per-neighbor-as of the
+	 * final tree (bgp_model_best_per_as_refused()); the removal waits for
+	 * the departures, the set comes before the users' install.
+	 */
 	{ .path = "best-path/med/deterministic",
 	  .profile = BGP_PROFILE_BOOL_DETERMINISTIC_MED, .flag = BGP_FLAG_DETERMINISTIC_MED,
 	  .set = bgp_instance_deterministic_med_set,
 	  .unset = bgp_instance_deterministic_med_unset,
-	  .unset_check = bgp_instance_deterministic_med_unset_check },
+	  .late_unset = true },
 	{ .path = "reject-as-sets",
 	  .dflt = true, .has = has_reject_as_sets,
 	  .set = bgp_instance_reject_as_sets_set,
@@ -470,28 +476,6 @@ static bool onoff_has(const struct bgp_model_onoff *row, const struct bgp *bgp)
 	return row->has ? row->has(bgp) : !!CHECK_FLAG(bgp->flags, row->flag);
 }
 
-/* What the on/off rows refuse of a tree for an instance that runs. */
-static int bgp_model_onoffs_validate(const struct bgp *bgp, const struct lyd_node *inst,
-				     const struct lyd_node *all, char *errmsg, size_t errmsg_len)
-{
-	const struct bgp_model_onoff *row;
-	size_t i;
-
-	for (i = 0; i < array_size(bgp_model_onoffs); i++) {
-		struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
-
-		row = &bgp_model_onoffs[i];
-		if (!row->unset_check || onoff_want(row, inst, all) || !onoff_has(row, bgp))
-			continue;
-		if (row->unset_check(bgp, &out) != BGP_CFG_OK) {
-			out_line(&out, errmsg, errmsg_len);
-			return NB_ERR_VALIDATION;
-		}
-		bgp_cfg_out_fini(&out);
-	}
-	return NB_OK;
-}
-
 static void bgp_model_onoffs_apply(struct bgp *bgp, const struct lyd_node *inst,
 				   const struct lyd_node *all)
 {
@@ -507,6 +491,9 @@ static void bgp_model_onoffs_apply(struct bgp *bgp, const struct lyd_node *inst,
 		has = onoff_has(row, bgp);
 		if (want == has)
 			continue;
+		/* after the departures (bgp_model_late_unsets_apply()) */
+		if (row->late_unset && !want)
+			continue;
 		text[0] = '\0';
 		if (row->set_out) {
 			struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
@@ -520,6 +507,28 @@ static void bgp_model_onoffs_apply(struct bgp *bgp, const struct lyd_node *inst,
 			zlog_err("BGP model: %s was not applied (%s)", row->path, text);
 		else if (text[0])
 			zlog_info("BGP model: %s: %s", row->path, text);
+	}
+}
+
+/*
+ * The removals of the rows with late_unset, after the departures of every
+ * instance (bgp_model_instances_neighbors_apply()): deterministic MED goes
+ * after its last user, a neighbor removed by the same commit included; the
+ * users that stay lost their send type in pass R.
+ * Its set stays with the rows, before the users come in pass I.
+ */
+static void bgp_model_late_unsets_apply(struct bgp *bgp, const struct lyd_node *inst,
+					const struct lyd_node *all)
+{
+	const struct bgp_model_onoff *row;
+	size_t i;
+
+	for (i = 0; i < array_size(bgp_model_onoffs); i++) {
+		row = &bgp_model_onoffs[i];
+		if (!row->late_unset || onoff_want(row, inst, all) || !onoff_has(row, bgp))
+			continue;
+		if (row->unset(bgp) != BGP_CFG_OK)
+			zlog_err("BGP model: %s was not applied", row->path);
 	}
 }
 
@@ -1308,15 +1317,13 @@ static int view_refused(const char *name, char *errmsg, size_t errmsg_len)
  *   default VRF included, whatever bgpd was started to call it) and no
  *   name of a BGP instance that is no view (one that EVPN made for a VRF):
  *   the classic command refuses the second as a mismatch.
- * - For a view that runs, the checks of the configuration API.
  */
 static int bgp_model_view_validate(const struct lyd_node *view, const struct lyd_node *was_base,
-				   const struct lyd_node *all, char *errmsg, size_t errmsg_len)
+				   char *errmsg, size_t errmsg_len)
 {
 	const char *name = yang_dnode_get_string(view, "name");
 	const struct lyd_node *was_view = tree_view(was_base, name);
 	as_t is = yang_dnode_get_uint32(view, "autonomous-system");
-	struct bgp *bgp = running_view(name);
 	struct bgp *other;
 	as_t was;
 
@@ -1342,9 +1349,6 @@ static int bgp_model_view_validate(const struct lyd_node *view, const struct lyd
 			return NB_ERR_VALIDATION;
 		}
 	}
-	if (was_view && bgp &&
-	    bgp_model_onoffs_validate(bgp, view, all, errmsg, errmsg_len) != NB_OK)
-		return view_refused(name, errmsg, errmsg_len);
 	return NB_OK;
 }
 
@@ -1355,7 +1359,7 @@ static int bgp_model_view_validate(const struct lyd_node *view, const struct lyd
  * candidate is checked by bgp_model_view_validate().
  */
 static int bgp_model_views_validate(const struct lyd_node *base, const struct lyd_node *was_base,
-				    const struct lyd_node *all, char *errmsg, size_t errmsg_len)
+				    char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *view;
 	struct bgp *bgp;
@@ -1377,7 +1381,7 @@ static int bgp_model_views_validate(const struct lyd_node *base, const struct ly
 		bgp_cfg_out_fini(&out);
 	}
 	for (view = next_view(base, NULL); view; view = next_view(base, view)) {
-		nb_ret = bgp_model_view_validate(view, was_base, all, errmsg, errmsg_len);
+		nb_ret = bgp_model_view_validate(view, was_base, errmsg, errmsg_len);
 		if (nb_ret != NB_OK)
 			return nb_ret;
 	}
@@ -1396,8 +1400,6 @@ static int bgp_model_views_validate(const struct lyd_node *base, const struct ly
  * - The base instance ends only where the classic command would end it
  *   (the check of `no router bgp`).
  * - A bgpd started without the RIB is not told to install routes in it.
- * - A setting of the instance that runs is refused where its setter would
- *   refuse it (the checks of the configuration API).
  * - The views as bgp_model_views_validate() says, independent of the base
  *   instance.
  */
@@ -1446,12 +1448,7 @@ static int bgp_model_validate_candidate(const struct nb_config *candidate,
 			 no_fib_start);
 		return NB_ERR_VALIDATION;
 	}
-	if (was && is && bgp) {
-		nb_ret = bgp_model_onoffs_validate(bgp, base, all, errmsg, errmsg_len);
-		if (nb_ret != NB_OK)
-			return nb_ret;
-	}
-	return bgp_model_views_validate(base, was_base, all, errmsg, errmsg_len);
+	return bgp_model_views_validate(base, was_base, errmsg, errmsg_len);
 }
 
 /* The settings of an instance that runs, the base instance or a view. */
@@ -1629,6 +1626,7 @@ static void bgp_model_instances_neighbors_apply(const struct lyd_node *new)
 	const struct lyd_node *view;
 	struct bgp *base = yang_dnode_exists(new, "autonomous-system") ? bgp_get_default() : NULL;
 	struct bgp *bgp;
+	const struct lyd_node *all = yang_dnode_get(new, "all-instances");
 
 	if (base)
 		bgp_model_neighbors_depart(base, new);
@@ -1636,6 +1634,13 @@ static void bgp_model_instances_neighbors_apply(const struct lyd_node *new)
 		bgp = running_view(yang_dnode_get_string(view, "name"));
 		if (bgp)
 			bgp_model_neighbors_depart(bgp, view);
+	}
+	if (base)
+		bgp_model_late_unsets_apply(base, new, all);
+	for (view = next_view(new, NULL); view; view = next_view(new, view)) {
+		bgp = running_view(yang_dnode_get_string(view, "name"));
+		if (bgp)
+			bgp_model_late_unsets_apply(bgp, view, all);
 	}
 	if (base)
 		bgp_model_neighbors_apply(base, new);
