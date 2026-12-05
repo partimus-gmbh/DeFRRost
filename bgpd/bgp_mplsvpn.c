@@ -3408,6 +3408,45 @@ static void vpn_rd_seen_check(struct bgp *bgp, afi_t afi, const struct vpn_rd_se
 	    (now.set && memcmp(now.rd.val, before->rd.val, sizeof(now.rd.val))))
 		vpn_leak_rd_changed(bgp, afi);
 }
+/*
+ * What bgp derives for its export to VPN in afi from its router-id and its
+ * RD index (vrf_rd_id): the RD and the export route-targets that were not
+ * configured. Without an index (none was left, bgp_rd_index_alloc()) the
+ * RD is not derived and no route-target is made from it: bgp has no RD to
+ * export with, so nothing of it is published (router-id:0 would be one RD
+ * for every holder without an index). Whether
+ * bgp has an RD to export with, configured or derived.
+ */
+static bool vpn_policy_derive_auto(struct bgp *bgp, afi_t afi)
+{
+	struct vpn_policy *policy = &bgp->vpn_policy[afi];
+	enum vpn_policy_direction edir = BGP_VPN_POLICY_DIR_TOVPN;
+	bool rd_cli = CHECK_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_RD_CLI_SET);
+	char buf[RD_ADDRSTRLEN];
+	bool derived;
+
+	derived = form_auto_rd(bgp->router_id, bgp->vrf_rd_id, &bgp->vrf_prd_auto);
+	if (!derived && !rd_cli)
+		zlog_warn("%s: no RD index left, no RD and no route-target derived for the export to VPN",
+			  bgp->name_pretty);
+	if (!rd_cli)
+		policy->tovpn_rd = bgp->vrf_prd_auto;
+
+	/* Re-derive the export RT only when it was not configured
+	 * explicitly.  A CLI-configured RT may intentionally differ
+	 * from the RD and must survive router-id changes.
+	 */
+	if (!CHECK_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_RT_CLI_SET)) {
+		if (policy->rtlist[edir])
+			ecommunity_free(&policy->rtlist[edir]);
+		if (rd_cli || derived) {
+			prefix_rd2str(&policy->tovpn_rd, buf, sizeof(buf), bgp->asnotation);
+			policy->rtlist[edir] = ecommunity_str2com(buf, ECOMMUNITY_ROUTE_TARGET, 0);
+		}
+	}
+
+	return rd_cli || derived;
+}
 
 /* This API is used during router-id change, reflect VPNs
  * auto RD and RT values and readvertise routes to VPN table.
@@ -3419,15 +3458,12 @@ void vpn_handle_router_id_update(struct bgp *bgp, bool withdraw,
 	int debug = (BGP_DEBUG(vpn, VPN_LEAK_TO_VRF)
 		     | BGP_DEBUG(vpn, VPN_LEAK_FROM_VRF));
 	const char *export_name;
-	char buf[RD_ADDRSTRLEN];
-	enum vpn_policy_direction edir;
 
 	if (bgp->inst_type != BGP_INSTANCE_TYPE_DEFAULT
 	    && bgp->inst_type != BGP_INSTANCE_TYPE_VRF)
 		return;
 
 	export_name = bgp->name ? bgp->name : VRF_DEFAULT_NAME;
-	edir = BGP_VPN_POLICY_DIR_TOVPN;
 
 	for (afi = 0; afi < AFI_MAX; ++afi) {
 		/*
@@ -3466,27 +3502,10 @@ void vpn_handle_router_id_update(struct bgp *bgp, bool withdraw,
 
 			vpn_rd_seen_get(bgp, afi, &rd_was);
 			/* New router-id derive auto RD and RT and export
-			 * to VPN
+			 * to VPN. None without an RD index.
 			 */
-			form_auto_rd(bgp->router_id, bgp->vrf_rd_id,
-				     &bgp->vrf_prd_auto);
-			if (!CHECK_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_RD_CLI_SET))
-				bgp->vpn_policy[afi].tovpn_rd = bgp->vrf_prd_auto;
-
-			/* Re-derive the export RT only when it was not configured
-			 * explicitly.  A CLI-configured RT may intentionally differ
-			 * from the RD and must survive router-id changes.
-			 */
-			if (!CHECK_FLAG(bgp->vpn_policy[afi].flags,
-					BGP_VPN_POLICY_TOVPN_RT_CLI_SET)) {
-				prefix_rd2str(&bgp->vpn_policy[afi].tovpn_rd, buf, sizeof(buf),
-					      bgp->asnotation);
-
-				if (bgp->vpn_policy[afi].rtlist[edir])
-					ecommunity_free(&bgp->vpn_policy[afi].rtlist[edir]);
-				bgp->vpn_policy[afi].rtlist[edir] =
-					ecommunity_str2com(buf, ECOMMUNITY_ROUTE_TARGET, 0);
-			}
+			if (!vpn_policy_derive_auto(bgp, afi))
+				UNSET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_RD_SET);
 
 			/* import_vrf rt_list, computed whole */
 			vrf_import_rtlist_update_importers(bgp, afi);
@@ -3668,7 +3687,6 @@ void vrf_import_from_vrf(struct bgp *to_bgp, struct bgp *from_bgp, const char *i
 	const char *export_name;
 	enum vpn_policy_direction idir, edir;
 	char *vname, *tmp_name;
-	char buf[RD_ADDRSTRLEN];
 	struct ecommunity *ecom;
 	bool first_export = false;
 	int debug;
@@ -3743,25 +3761,11 @@ void vrf_import_from_vrf(struct bgp *to_bgp, struct bgp *from_bgp, const char *i
 	/* the RD of the source before its first importer */
 	vpn_rd_seen_get(from_bgp, afi, &rd_was);
 	if (first_export) {
-		form_auto_rd(from_bgp->router_id, from_bgp->vrf_rd_id,
-			     &from_bgp->vrf_prd_auto);
-
-		if (!CHECK_FLAG(from_bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_RD_CLI_SET))
-			from_bgp->vpn_policy[afi].tovpn_rd = from_bgp->vrf_prd_auto;
-
-		SET_FLAG(from_bgp->vpn_policy[afi].flags,
-			 BGP_VPN_POLICY_TOVPN_RD_SET);
-
-		if (!CHECK_FLAG(from_bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_RT_CLI_SET)) {
-			prefix_rd2str(&from_bgp->vpn_policy[afi].tovpn_rd, buf, sizeof(buf),
-				      from_bgp->asnotation);
-
-			if (from_bgp->vpn_policy[afi].rtlist[edir])
-				ecommunity_free(&from_bgp->vpn_policy[afi].rtlist[edir]);
-
-			from_bgp->vpn_policy[afi].rtlist[edir] =
-				ecommunity_str2com(buf, ECOMMUNITY_ROUTE_TARGET, 0);
-		}
+		/* no RD and no RT without an RD index */
+		if (vpn_policy_derive_auto(from_bgp, afi))
+			SET_FLAG(from_bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_RD_SET);
+		else
+			UNSET_FLAG(from_bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_RD_SET);
 		SET_FLAG(from_bgp->af_flags[afi][safi],
 			 BGP_CONFIG_VRF_TO_VRF_EXPORT);
 		from_bgp->vpn_policy[afi].tovpn_label =

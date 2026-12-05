@@ -2597,33 +2597,39 @@ int bgp_redistribute_unreg(struct bgp *bgp, afi_t afi, int type,
 {
 	struct bgp_redist *red;
 
+	bool registered;
+
 	red = bgp_redist_lookup(bgp, afi, type, instance);
 	if (!red)
 		return CMD_SUCCESS;
 
 	/*
-	 * Return if zebra connection is disabled. The registration of this
-	 * instance's VRF only: another instance's of the same number stays
+	 * the registration of this instance's VRF only: another instance's
+	 * of the same number stays. The registration and the routes are two
+	 * things: the zclient forgets the registration when zebra goes
+	 * (zclient_stop()), bgpd keeps the routes zebra sent. The routes held
+	 * are withdrawn whether a registration is there or not, so that a
+	 * removal while zebra is away leaves none of them. CMD_WARNING for no
+	 * registration.
 	 */
-	if (!bgp_zclient_redist_registered(bgp, afi, type, instance))
-		return CMD_WARNING;
+	registered = bgp_zclient_redist_registered(bgp, afi, type, instance);
+	if (registered) {
+		bgp_zclient_redist_write(bgp, afi, type, instance, false);
 
-	bgp_zclient_redist_write(bgp, afi, type, instance, false);
-
-	if (bgp_install_info_to_zebra(bgp)) {
-		/* Send distribute delete message to zebra. */
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug("Tx redistribute del %s afi %d %s %d",
-				   bgp->name_pretty, afi,
-				   zebra_route_string(type), instance);
-		zebra_redistribute_send(ZEBRA_REDISTRIBUTE_DELETE, bgp_zclient, afi,
-					type, instance, bgp->vrf_id);
+		if (bgp_install_info_to_zebra(bgp)) {
+			/* Send distribute delete message to zebra. */
+			if (BGP_DEBUG(zebra, ZEBRA))
+				zlog_debug("Tx redistribute del %s afi %d %s %d", bgp->name_pretty,
+					   afi, zebra_route_string(type), instance);
+			zebra_redistribute_send(ZEBRA_REDISTRIBUTE_DELETE, bgp_zclient, afi, type,
+						instance, bgp->vrf_id);
+		}
 	}
 
 	/* Withdraw redistributed routes from current BGP's routing table. */
 	bgp_redistribute_withdraw(bgp, afi, type, instance);
 
-	return CMD_SUCCESS;
+	return registered ? CMD_SUCCESS : CMD_WARNING;
 }
 
 /* Unset redistribution.  */
@@ -3619,6 +3625,13 @@ static void bgp_zebra_disconnected(struct zclient *zclient)
 {
 	struct bgp *bgp;
 	struct listnode *node;
+
+	/*
+	 * seen in the log with debug bgp zebra, so that a
+	 * test knows the zclient forgot its registrations (zclient_stop())
+	 */
+	if (BGP_DEBUG(zebra, ZEBRA))
+		zlog_debug("zebra connection lost");
 
 	/* zebra forgets the route notifications of this connection */
 	bm->route_notify_requested = false;

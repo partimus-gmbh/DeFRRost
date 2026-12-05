@@ -42,6 +42,7 @@
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_filter.h"
 #include "bgpd/bgp_io.h"
+#include "bgpd/bgp_label.h"
 #include "bgpd/bgp_trace.h"
 
 /********************
@@ -1730,6 +1731,8 @@ static void update_subgroup_copy_adj_out(struct update_subgroup *source,
 					      aout->addpath_tx_id);
 		aout_copy->attr =
 			aout->attr ? bgp_attr_intern(aout->attr) : NULL;
+		/* the packed tuple whole, its labels too */
+		aout_copy->labels = bgp_labels_intern(aout->labels);
 	}
 
 	dest->scount = source->scount;

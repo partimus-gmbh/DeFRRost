@@ -33,6 +33,13 @@ struct bgp_advertise {
 
 	/* BGP info.  */
 	struct bgp_path_info *pathi;
+
+	/*
+	 * The labels the queued update goes with
+	 * (bgp_path_adv_labels() at the enqueue): with baa->attr the queued
+	 * tuple. adj->attr and adj->labels are the packed one.
+	 */
+	struct bgp_labels *labels;
 };
 
 DECLARE_DLIST(bgp_advertise_attr_fifo, struct bgp_advertise, item);
@@ -69,7 +76,11 @@ struct bgp_adj_out {
 	/* Advertised attribute.  */
 	struct attr *attr;
 
-	/* VPN label information */
+	/*
+	 * VPN label information. The labels of the last
+	 * UPDATE packed for the route, written with attr by the packer; the
+	 * queued labels are adv->labels.
+	 */
 	struct bgp_labels *labels;
 
 	/* Advertisement information.  */

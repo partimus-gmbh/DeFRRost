@@ -284,18 +284,22 @@ enum bgp_cfg_result bgp_interface_bgp_data_check(const struct interface *ifp,
  * changes the flag, an interface that is operative gets its next hop
  * update.
  */
-static void bgp_interface_flag_write(struct interface *ifp, uint32_t flag, bool set)
+/*
+ * The flags of mask of the BGP data of the interface
+ * as flags says, with what a change of them does: the one writer for the
+ * classic setters and for the flags of a name (bgp_interface_name_flags_set()).
+ */
+static void bgp_interface_flags_write(struct interface *ifp, uint32_t mask, uint32_t flags)
 {
 	struct bgp_interface *iifp = ifp->info;
-	bool check;
+	uint32_t changed;
 
-	check = CHECK_FLAG(iifp->flags, flag);
-	if (check == set)
+	if (!iifp)
 		return;
-	if (set)
-		SET_FLAG(iifp->flags, flag);
-	else
-		UNSET_FLAG(iifp->flags, flag);
+	changed = (iifp->flags ^ flags) & mask;
+	if (!changed)
+		return;
+	iifp->flags = (iifp->flags & ~mask) | (flags & mask);
 	/* trigger a nht update on eBGP sessions */
 	if (if_is_operative(ifp))
 		bgp_nht_ifp_up(ifp);
@@ -303,8 +307,13 @@ static void bgp_interface_flag_write(struct interface *ifp, uint32_t flag, bool 
 	 * The label bindings that the flag decides
 	 * follow it, also of paths that the walk above does not reach.
 	 */
-	if (flag == BGP_INTERFACE_MPLS_L3VPN_SWITCHING)
+	if (CHECK_FLAG(changed, BGP_INTERFACE_MPLS_L3VPN_SWITCHING))
 		bgp_mplsvpn_nh_label_bind_ifp_changed(ifp);
+}
+
+static void bgp_interface_flag_write(struct interface *ifp, uint32_t flag, bool set)
+{
+	bgp_interface_flags_write(ifp, flag, set ? flag : 0);
 }
 
 enum bgp_cfg_result bgp_interface_mpls_bgp_forwarding_set(struct interface *ifp)
@@ -377,11 +386,12 @@ uint32_t bgp_interface_name_flags(const char *name)
 void bgp_interface_name_flags_set(const char *name, uint32_t flags)
 {
 	struct bgp_if_name *kept = if_name_kept(name);
-	struct interface *ifp = if_lookup_by_name_all_vrf(name);
-	struct bgp_interface *iifp;
-	uint32_t changed;
+	char own[IFNAMSIZ];
+	struct interface *ifp;
+	struct vrf *vrf;
 
 	flags &= BGP_INTERFACE_NAME_FLAGS;
+	strlcpy(own, name, sizeof(own));
 	if (flags && !kept) {
 		kept = XCALLOC(MTYPE_BGP_IF_NAME, sizeof(*kept));
 		strlcpy(kept->name, name, sizeof(kept->name));
@@ -395,17 +405,18 @@ void bgp_interface_name_flags_set(const char *name, uint32_t flags)
 		XFREE(MTYPE_BGP_IF_NAME, kept);
 	}
 
-	iifp = ifp ? ifp->info : NULL;
-	if (!iifp || (iifp->flags & BGP_INTERFACE_NAME_FLAGS) == flags)
-		return;
-	changed = (iifp->flags & BGP_INTERFACE_NAME_FLAGS) ^ flags;
-	iifp->flags = (iifp->flags & ~BGP_INTERFACE_NAME_FLAGS) | flags;
-	/* trigger a nht update on eBGP sessions, as the classic setters do */
-	if (if_is_operative(ifp))
-		bgp_nht_ifp_up(ifp);
-	/* the label bindings that the flag decides, as bgp_interface_flag_write() */
-	if (CHECK_FLAG(changed, BGP_INTERFACE_MPLS_L3VPN_SWITCHING))
-		bgp_mplsvpn_nh_label_bind_ifp_changed(ifp);
+	/*
+	 * every interface of the name through the one
+	 * writer, as each gets the kept flags when it is made
+	 * (bgp_ifp_create()). The library keeps one interface per name
+	 * (if_get_by_name() moves it between VRFs), so today this is one.
+	 * own: name may have been the entry's, freed above.
+	 */
+	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
+		ifp = if_lookup_by_name_vrf(own, vrf);
+		if (ifp)
+			bgp_interface_flags_write(ifp, BGP_INTERFACE_NAME_FLAGS, flags);
+	}
 }
 
 void bgp_interface_names_each(void (*fn)(const char *name, const void *arg), const void *arg)
