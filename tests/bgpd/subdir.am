@@ -422,6 +422,7 @@ tests_bgpd_test_bgp_instance_life_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_handle_socket \
 	-Wl,--wrap=bgp_vpn_leak_export \
 	-Wl,--wrap=bgp_delete \
+	-Wl,--wrap=vpn_leak_postchange_all \
 	# end
 tests_bgpd_test_bgp_instance_life_SOURCES = \
 	tests/bgpd/test_bgp_cli_process.c \
@@ -430,6 +431,19 @@ tests_bgpd_test_bgp_instance_life_SOURCES = \
 	tests/bgpd/test_bgp_instance_life.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_instance_life.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_label_owner
+endif
+tests_bgpd_test_bgp_label_owner_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_label_owner_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_label_owner_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_label_owner_SOURCES = \
+	tests/bgpd/test_bgp_cli_process.c \
+	tests/bgpd/test_bgp_cli_process.h \
+	tests/bgpd/test_bgp_label_owner.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_label_owner.py
 
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_cfg_stored

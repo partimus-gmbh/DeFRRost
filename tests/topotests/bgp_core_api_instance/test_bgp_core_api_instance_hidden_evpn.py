@@ -10,10 +10,11 @@ and after `router bgp` revived it: the show commands that read its EVPN
 state and the configuration writer answer, bgpd stays alive, and bgpd
 reports no leak at its end.
 
-bgp_delete() (bgpd/bgpd.c) hides a default instance whose IPv4 or IPv6
-VPN RIB has a node instead of freeing it: the instance stays in bgpd's
-list. A network of ipv4 vpn with an RD gives it that node, as in the
-network tables of bgp_core_api_af. When the hidden instance was the EVPN
+bgp_delete() (bgpd/bgpd.c) hides a default instance while an instance
+of a VRF imports through its VPN tables, instead of freeing it: the
+instance stays in bgpd's list. `import vrf default` in VRF RED makes RED
+such an importer; classic `no router bgp` does not refuse it, as RED
+neither exports nor imports from the VPN. When the hidden instance was the EVPN
 instance, the delete freed its EVPN state; it now makes that state anew
 and empty. So, by decision, a default instance created again starts with
 the default EVPN settings: `flooding disable` and `rd 1:1` given before
@@ -48,15 +49,17 @@ FLOODING = [[ROUTER, L2VPN], "flooding disable"]
 RD = [[ROUTER, L2VPN], "rd 1:1"]
 EVPN_SETTINGS = [ROUTER, L2VPN, FLOODING[1], RD[1], "exit-address-family", "exit"]
 
-# A VPN RIB node for the default instance, so that its delete hides it.
-VPN_NODE = [
-    ROUTER,
-    "address-family ipv4 vpn",
-    "network 10.99.0.0/24 rd 1:1 label 10",
-    "exit-address-family",
-    "exit",
+# VRF RED imports from the default instance, so that its delete hides it.
+RED_IMPORTS = [
+    [
+        "router bgp 65001 vrf RED",
+        "address-family ipv4 unicast",
+        "import vrf default",
+        "exit-address-family",
+        "exit",
+    ]
 ]
-HIDE = [VPN_NODE, ["no " + ROUTER]]
+HIDE = [["no " + ROUTER]]
 REVIVE = [[ROUTER, "exit"]]
 # VRF RED gives up EVPN: bgpd makes the default instance the EVPN instance.
 RED_GIVES_UP_EVPN = [
@@ -162,7 +165,7 @@ def test_hidden_default_instance(tgen):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
 
-    given(r1, [EVPN_SETTINGS])
+    given(r1, [EVPN_SETTINGS] + RED_IMPORTS)
     tree = observe(r1)
     assert FLOODING in tree and RD in tree
 
