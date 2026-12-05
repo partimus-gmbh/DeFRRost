@@ -86,11 +86,13 @@ def check_vni_type(router, vni, kind):
 
 
 def check_no_l2(router, vni):
-    """zebra has no L2VNI vni: none at all, or the L3VNI."""
+    """zebra has vni as its L3VNI and not as an L2VNI (an
+    absent VNI is no evidence of the L3 phase; a model bgpd's zebra does
+    not realize a legacy l3vni-id at all, check_vni_type(None) says that)."""
     out = zebra_vni(router, vni)
-    if out == {} or out.get("type") == "L3":
+    if out.get("type") == "L3":
         return None
-    return "VNI %d: %s" % (vni, out)
+    return "VNI %d: %s, not the L3VNI" % (vni, out)
 
 
 def check_l2_vnis(router, vnis):
@@ -136,6 +138,34 @@ def evpn_counters(router):
                 "esEvi": evpn.get("esEvi", {}).get("add", 0),
             }
     return None
+
+
+def zebra_allocations(router, name):
+    """How many objects of the memory type name zebra holds (show memory
+    zebra json: the daemon, then its memory groups), 0 if none."""
+    out = json.loads(router.vtysh_cmd("show memory zebra json"))
+    for groups in out.values():
+        for memtypes in groups.values() if isinstance(groups, dict) else []:
+            for memtype in memtypes:
+                if memtype.get("name") == name:
+                    return memtype.get("currentAllocations", 0)
+    return 0
+
+
+def prefix_counts(router):
+    """The subnet prefixes zebra sent the asynchronous BGP client (show
+    zebra client json): (adds, deletes)."""
+    out = json.loads(router.vtysh_cmd("show zebra client json"))
+    for client in out.get("bgp", []):
+        if client.get("asynchronous"):
+            prefix = client.get("evpn", {}).get("prefix", {})
+            return prefix.get("add", 0), prefix.get("delete", 0)
+    return None
+
+
+def evpn_show(router):
+    "zebra's show evpn json."
+    return router.vtysh_cmd("show evpn json", isjson=True)
 
 
 def zebra_log(router):

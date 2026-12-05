@@ -613,6 +613,23 @@ static void row_and_order_cases(void)
 		    "{\"name\":\"b\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]},"
 		    "{\"name\":\"a\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]}]"),
 		"VNI 100 is used twice in domain dc: l3vpn t1 vpls a and l3vpn t1 vpls b");
+
+	/*
+	 * The trees above reach the comparator sorted by name (libyang keeps
+	 * a list ordered by system sorted), so a comparator by value alone
+	 * passes them too. Here it gets the users against their order.
+	 */
+	{
+		const char *const keys[] = { "v", "v", "v" };
+		const char *const whats[] = { "gw-c", "gw-b", "gw-a" };
+		char first[32] = "", second[32] = "";
+		bool ok = zsvc_duplicate_pair(keys, whats, 3, first, second, sizeof(first));
+
+		ok = ok && strmatch(first, "gw-a") && strmatch(second, "gw-b");
+		if (!ok)
+			printf("got '%s' and '%s' where gw-a and gw-b were due\n", first, second);
+		check("order: three users of one value against their order name the first two", ok);
+	}
 }
 
 /* An L3VNI of owner owner for the VRF vrf. */
@@ -644,6 +661,17 @@ static void legacy_l3vni_case(const char *name, const char *json, const char *vr
 	check(name, ok);
 	darr_free(legacy);
 	lyd_free_all(tree);
+}
+
+/* whether l3s holds a service L3VNI vni of the VRF vrf */
+static bool l3vni_in(const struct zsvc_l3vni *l3s, const char *vrf, vni_t vni)
+{
+	const struct zsvc_l3vni *l3;
+
+	darr_foreach_p (l3s, l3)
+		if (l3->vni == vni && l3->owner == ZSVC_L3_SERVICE && strmatch(l3->vrf, vrf))
+			return true;
+	return false;
 }
 
 /* The operations as text: "-RED/4001 +BLUE/4002 ~BLUE/4001". */
@@ -733,9 +761,12 @@ static void l3vni_cases(void)
 		    "{\"name\":\"BLUE\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4002}}]},"
 		    "{\"name\":\"GREEN\"}]"));
 	declared = tree ? zsvc_l3vni_declared(yang_dnode_get(tree, X_SVC)) : NULL;
-	ok = darr_len(declared) == 2 && strmatch(declared[0].vrf, "vrf-red") &&
-	     declared[0].vni == 4001 && declared[0].owner == ZSVC_L3_SERVICE &&
-	     strmatch(declared[1].vrf, "BLUE") && declared[1].vni == 4002;
+	/*
+	 * In the tree's order, which is libyang's: l3vpn is ordered-by system,
+	 * libyang keeps it sorted by name (BLUE, GREEN, RED), not as written.
+	 */
+	ok = darr_len(declared) == 2 && l3vni_in(declared, "vrf-red", 4001) &&
+	     l3vni_in(declared, "BLUE", 4002);
 	check("declared: the L3VNIs by effective VRF name, an l3vpn without one has none", ok);
 	darr_free(declared);
 	lyd_free_all(tree);

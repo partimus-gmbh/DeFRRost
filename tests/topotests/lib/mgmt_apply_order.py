@@ -72,46 +72,73 @@ def commit_args(edits):
     return args
 
 
+def applied(router, daemon, txn_id):
+    "A check for run_and_expect(): daemon applied the transaction txn_id (None), else why not."
+    state = apply_state(router, daemon)
+    if state.get("appliedTxnId") == txn_id:
+        return None
+    return "%s did not apply txn %s: %s" % (daemon, txn_id, state)
+
+
 @contextlib.contextmanager
 def deliver(router, order, edits):
     """One commit of edits ((op, xpath, data) as for commit_args()) that the
     daemons of order apply in that order.
 
     order[0] applies at once. Every later daemon keeps the apply: the block
-    starts when each of them holds it. Inside, the caller checks what each
+    starts when each of them holds it and order[0] applied the commit
+    (the helper establishes the order itself, a caller that
+    releases at once gets it too). Inside, the caller checks what each
     daemon runs with and calls the yielded release() to let the next held
     daemon of order apply; release() asserts first that the commit has not
-    been answered. After the block the daemons still held are released in
-    order, and the commit must then end and succeed. On a failure inside
-    the block every hold is ended, so the commit does not stay open."""
-    held_daemons = list(order[1:])
-    for daemon in held_daemons:
-        hook(router, daemon, HOLD)
-    commit = router.net.popen(
-        commit_args(edits),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-    )
+    been answered, and returns when that daemon applied. After the block
+    the daemons still held are released in order, and the commit must then
+    end and succeed. On a failure anywhere, from the first hold on, every
+    daemon not released yet is released, so the commit does not stay
+    open."""
+    # a daemon leaves pending only once its release went
+    pending = []
+    commit = None
     try:
-        for daemon in held_daemons:
+        for daemon in order[1:]:
+            pending.append(daemon)
+            hook(router, daemon, HOLD)
+        commit = router.net.popen(
+            commit_args(edits),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        for daemon in pending:
             wait(lambda d=daemon: held(router, d), "the apply did not reach " + daemon)
+        txn_id = apply_state(router, pending[0]).get("heldTxnId") if pending else None
+        if txn_id is not None:
+            wait(
+                lambda: applied(router, order[0], txn_id),
+                "%s did not apply the commit first" % order[0],
+            )
 
         def release():
-            assert held_daemons, "no daemon of %s is held" % (order,)
-            daemon = held_daemons.pop(0)
+            assert pending, "no daemon of %s is held" % (order,)
+            daemon = pending[0]
             why = "the commit was answered while %s kept its apply" % daemon
             assert commit.poll() is None, why
             hook(router, daemon, RELEASE)
+            pending.pop(0)
+            if txn_id is not None:
+                wait(
+                    lambda: applied(router, daemon, txn_id),
+                    "%s did not apply at its release" % daemon,
+                )
 
         yield release
-        while held_daemons:
+        while pending:
             release()
     except BaseException:
         # no hold outlives the failed test, and the commit does not run on
-        for daemon in held_daemons:
+        for daemon in pending:
             router.net.cmd_status("vtysh -d %s -c '%s'" % (daemon, RELEASE), warn=False)
-        if commit.poll() is None:
+        if commit is not None and commit.poll() is None:
             commit.kill()
         raise
     wait(
