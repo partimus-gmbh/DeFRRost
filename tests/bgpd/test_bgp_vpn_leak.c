@@ -562,6 +562,48 @@ static void one_replay_case(void)
 	SET_FLAG(def->af_flags[AFI_IP][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
 }
 
+/*
+ * The peers are asked again only where the interest in
+ * VPN routes grew over the hold: without retain-all a route the peers sent
+ * was dropped at its receipt only when no instance imported its
+ * route-target. An edit that leaves the interest as it was asks no peer,
+ * so a peer without route refresh and storage is not reset for it.
+ */
+
+static int replays_from(int first)
+{
+	return calls_of(first, "bgp_peer_in_replay", def);
+}
+
+static void interest_kept_case(void)
+{
+	UNSET_FLAG(def->af_flags[AFI_IP][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
+	configure(INST_RED, AF4, "rt vpn import 65001:9");
+	configure(INST_RED, AF4, "import vpn");
+
+	/* RED imports 65001:9 through every command below (its VRF is known) */
+	probe_call("rt vpn import 65001:7 in BLUE, which imports nothing");
+	answer_due(command(INST_BLUE, red, "rt vpn import 65001:7"), CMD_SUCCESS, "");
+	probe_due("after it", "the peers asked again", replays_from(0), 0);
+	probe_end_case("the interest kept", "a route-target staged where nothing imports");
+
+	probe_call("no rt vpn import in RED, which imports");
+	answer_due(command(INST_RED, red, "no rt vpn import"), CMD_SUCCESS, "");
+	probe_due("after it", "the peers asked again", replays_from(0), 0);
+	probe_end_case("the interest kept", "the import route-targets removed, interest shrinks");
+
+	probe_call("rt vpn import 65001:9 in RED again");
+	answer_due(command(INST_RED, red, "rt vpn import 65001:9"), CMD_SUCCESS, "");
+	/* both VPN peers, recorded with the sessions held */
+	probe_due("after it", "the peers asked again", replays_from(0), 2);
+	probe_end_case("the interest grows", "the import route-target back");
+
+	configure(INST_RED, AF4, "no import vpn");
+	configure(INST_RED, AF4, "no rt vpn import");
+	configure(INST_BLUE, AF4, "no rt vpn import");
+	SET_FLAG(def->af_flags[AFI_IP][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
+}
+
 /* ACCEPT_OWN: the stored path of a reflected route decides what a receipt removes. */
 
 static struct prefix_rd own_rd;
@@ -781,6 +823,7 @@ int main(void)
 	router_id_case();
 	hold_route_case();
 	one_replay_case();
+	interest_kept_case();
 	accept_own_case();
 	/* last: BLUE ends and is made again */
 	importer_end_case();
