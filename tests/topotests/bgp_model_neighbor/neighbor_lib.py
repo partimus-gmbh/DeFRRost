@@ -1,0 +1,210 @@
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+What the session tests of bgp_model_neighbor share: r1 runs mgmtd and bgpd
+in model mode (bgpd --model), r2 and r3 run a classic bgpd and peer with
+r1, all on one switch (192.0.2.1 to 192.0.2.3; the frr.conf files hold
+the addresses and, for r2 and r3, debug bgp neighbor-events). Each test
+module configures BGP itself, in its own topology.
+
+A promise of the model is observed where it shows: at the other router
+(its session, uptime, NOTIFICATIONs, the OPEN it received) or in what r1's
+bgpd runs with (the negotiated timers, the update groups), never in the
+configured JSON of r1 alone.
+"""
+
+import json
+
+from lib import topotest
+from lib.mgmt_edit import config, config_loads_ok, edit_ok
+from lib.topogen import Topogen
+
+R1 = "192.0.2.1"
+R2 = "192.0.2.2"
+R3 = "192.0.2.3"
+
+BGP = "/frr-bgp:bgp"
+MODULE = "frr-bgp:bgp"
+
+# r1's instance: eBGP without policy, and an administrative shutdown that
+# stays one at the other end (no Hard Reset, RFC 8538).
+INSTANCE = {
+    "autonomous-system": 65001,
+    "ebgp-requires-policy": False,
+    "send-hard-reset-on-administrative-reset": False,
+}
+
+
+def start(request, names=("r1", "r2", "r3")):
+    "r1 with bgpd --model and the others with a classic bgpd, on one switch."
+    tgen = Topogen({"s1": tuple(names)}, request.module.__name__)
+    tgen.start_topology()
+    for name in names:
+        if name == "r1":
+            tgen.gears[name].load_frr_config(extra_daemons=[("bgpd", "--model")])
+        else:
+            tgen.gears[name].load_frr_config(extra_daemons=["bgpd"])
+    tgen.start_router()
+    return tgen
+
+
+def loads_ok(tgen):
+    "Every router's frr.conf loaded with exit 0 (lib.mgmt_edit.config_loads_ok)."
+    for router in tgen.routers().values():
+        config_loads_ok(router)
+
+
+def wait_for(check, what, count=60, wait=1):
+    """Run check until it answers None, at most count times wait seconds
+    apart (topotest.run_and_expect()). Fail with what and its last answer."""
+    _, result = topotest.run_and_expect(check, None, count=count, wait=wait)
+    assert result is None, "%s: %s" % (what, result)
+
+
+def adapters(router):
+    return router.vtysh_cmd("show mgmt backend-adapter all")
+
+
+def backend(router, present=True):
+    "A check: bgpd is (present) or is not a backend of router's mgmtd."
+
+    def check():
+        out = adapters(router)
+        if ("bgpd" in out) == present:
+            return None
+        return "bgpd %s a backend of mgmtd: %s" % (
+            "is not" if present else "is still",
+            out,
+        )
+
+    return check
+
+
+def commit(r1, data):
+    "Merge data below /frr-bgp:bgp of r1 and commit it: it must succeed."
+    edit_ok(r1, "merge", BGP, {MODULE: data})
+
+
+def remove(r1, path):
+    "Remove the node at /frr-bgp:bgp + path of r1 (also an absent one) and commit."
+    edit_ok(r1, "remove", BGP + path)
+
+
+def classic(router, text):
+    "Configure a classic router from 'configure terminal' on: it must succeed."
+    config(router, "configure terminal\n" + text)
+
+
+def classic_peer(router, local_as, extra=""):
+    """router's classic instance with r1 as neighbor, which it tries every
+    second, plus the lines of extra."""
+    classic(
+        router,
+        "router bgp %s\n"
+        " no bgp ebgp-requires-policy\n"
+        " neighbor %s remote-as 65001\n"
+        " neighbor %s timers connect 1\n%s" % (local_as, R1, R1, extra),
+    )
+
+
+def neighbor(router, address):
+    "bgpd's answer about one neighbor (show bgp neighbors X json), {} if none."
+    reply = json.loads(router.vtysh_cmd("show bgp neighbors %s json" % address))
+    return reply.get(address, {})
+
+
+def notifications(router, address):
+    "How many NOTIFICATIONs router received from address."
+    return neighbor(router, address).get("messageStats", {}).get("notificationsRecv", 0)
+
+
+def established(router, address):
+    "A check: router's session to address is Established."
+
+    def check():
+        got = neighbor(router, address).get("bgpState")
+        if got == "Established":
+            return None
+        return "%s: the session to %s is %s" % (router.name, address, got)
+
+    return check
+
+
+def not_established(router, address):
+    "A check: router's session to address is down."
+
+    def check():
+        got = neighbor(router, address).get("bgpState")
+        if got != "Established":
+            return None
+        return "%s: the session to %s is still Established" % (router.name, address)
+
+    return check
+
+
+def session(router, address):
+    """What tells one session from the next at router: its NOTIFICATIONs
+    received, its count of established sessions and its uptime."""
+    got = neighbor(router, address)
+    return {
+        "notes": got.get("messageStats", {}).get("notificationsRecv", 0),
+        "connections": got.get("connectionsEstablished", 0),
+        "up": got.get("bgpTimerUpMsec", 0),
+    }
+
+
+def stays_up(router, address, before, by_ms=3000):
+    """A check: the session of before (session()) is still the one at
+    router, Established, with no NOTIFICATION more, and its uptime grew by
+    by_ms at least."""
+
+    def check():
+        got = neighbor(router, address)
+        now = session(router, address)
+        if got.get("bgpState") != "Established":
+            return "%s: the session to %s is %s" % (
+                router.name,
+                address,
+                got.get("bgpState"),
+            )
+        if (
+            now["notes"] != before["notes"]
+            or now["connections"] != before["connections"]
+        ):
+            return "%s: the session to %s was replaced: %s -> %s" % (
+                router.name,
+                address,
+                before,
+                now,
+            )
+        if now["up"] < before["up"] + by_ms:
+            return "%s: uptime to %s %s ms, waiting for %s" % (
+                router.name,
+                address,
+                now["up"],
+                before["up"] + by_ms,
+            )
+        return None
+
+    return check
+
+
+def restart_bgpd(router):
+    "Stop and start router's bgpd; a model one takes mgmtd's running at its start."
+    router.net.killRouterDaemons(["bgpd"])
+    wait_for(backend(router, present=False), "bgpd did not stop")
+    router.net.startRouterDaemons(["bgpd"])
+    config_loads_ok(router)
+    wait_for(backend(router), "bgpd did not come back")
+
+
+def log_length(router, daemon="bgpd"):
+    "The length of daemon's log of router, to read what comes after."
+    return len(router.run("cat %s/%s.log" % (router.gearlogdir, daemon)))
+
+
+def log_since(router, at, daemon="bgpd"):
+    "The lines of daemon's log of router from the length at on."
+    return router.run("cat %s/%s.log" % (router.gearlogdir, daemon))[at:].splitlines()
