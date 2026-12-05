@@ -309,15 +309,18 @@ static unsigned int nb_node_validate_cbs(const struct nb_node *nb_node)
 	bool state_optional = CHECK_FLAG(nb_node->flags, F_NB_NODE_HAS_GET_TREE);
 	bool config_optional;
 
-	if (CHECK_FLAG(nb_node->flags, F_NB_NODE_IGNORE_CFG_CBS))
-		return error;
-
-	/* An object without its reconciler would accept and drop config. */
+	/*
+	 * An object without its reconciler would accept and drop config, also
+	 * in a module with ignore_cfg_cbs, where only objects run.
+	 */
 	if (CHECK_FLAG(nb_node->cbs.flags, F_NB_CB_FINISH_OBJECT) && !nb_node->cbs.apply_finish) {
 		flog_err(EC_LIB_NB_CB_MISSING, "missing 'apply_finish' callback for object '%s'",
 			 nb_node->xpath);
 		error++;
 	}
+
+	if (CHECK_FLAG(nb_node->flags, F_NB_NODE_IGNORE_CFG_CBS))
+		return error;
 
 	config_optional = nb_node_in_object(nb_node);
 	error += nb_node_validate_cb(nb_node, NB_CB_CREATE, !!nb_node->cbs.create, config_optional);
@@ -1745,9 +1748,20 @@ static bool nb_changes_touch_module(const struct nb_config_cbs *changes,
 {
 	struct nb_config_cb *cb;
 
-	RB_FOREACH (cb, nb_config_cbs, (struct nb_config_cbs *)changes)
+	RB_FOREACH (cb, nb_config_cbs, (struct nb_config_cbs *)changes) {
+		const struct lyd_node *node;
+
 		if (cb->dnode->schema->module == module)
 			return true;
+		if (cb->operation != NB_CB_DESTROY)
+			continue;
+		/* a deletion is reported once, at the top of what goes */
+		LYD_TREE_DFS_BEGIN (cb->dnode, node) {
+			if (node->schema->module == module)
+				return true;
+			LYD_TREE_DFS_END(cb->dnode, node);
+		}
+	}
 	return false;
 }
 
@@ -2297,13 +2311,15 @@ static int nb_callback_pre_validate(struct nb_context *context,
 }
 
 static void nb_callback_apply_finish(struct nb_context *context, const struct nb_node *nb_node,
-				     const struct lyd_node *dnode, bool deleted, char *errmsg,
-				     size_t errmsg_len)
+				     const struct lyd_node *dnode, bool deleted,
+				     const struct lyd_node *tree, char *errmsg, size_t errmsg_len)
 {
 	struct nb_cb_apply_finish_args args = {};
 	char xpath[XPATH_MAXLEN];
 
-	if (CHECK_FLAG(nb_node->flags, F_NB_NODE_IGNORE_CFG_CBS))
+	/* an object of a module the daemon does not own runs (ignore_cfg_cbs) */
+	if (CHECK_FLAG(nb_node->flags, F_NB_NODE_IGNORE_CFG_CBS) &&
+	    !CHECK_FLAG(nb_node->cbs.flags, F_NB_CB_FINISH_OBJECT))
 		return;
 
 	nb_log_config_callback(NB_EV_APPLY, NB_CB_APPLY_FINISH, dnode);
@@ -2311,6 +2327,7 @@ static void nb_callback_apply_finish(struct nb_context *context, const struct nb
 	args.context = context;
 	args.dnode = dnode;
 	args.deleted = deleted;
+	args.tree = tree;
 	if (deleted) {
 		args.old_dnode = dnode;
 	} else if (CHECK_FLAG(nb_node->cbs.flags, F_NB_CB_FINISH_OBJECT)) {
@@ -2857,7 +2874,8 @@ static void nb_transaction_apply_finish(struct nb_transaction *transaction,
 	 */
 	RB_FOREACH (cb, nb_config_cbs, &cbs)
 		nb_callback_apply_finish(&transaction->context, cb->nb_node, cb->dnode,
-					 cb->operation == NB_CB_DESTROY, errmsg, errmsg_len);
+					 cb->operation == NB_CB_DESTROY, candidate_config->dnode,
+					 errmsg, errmsg_len);
 
 	/* Release memory. */
 	while (!RB_EMPTY(nb_config_cbs, &cbs)) {

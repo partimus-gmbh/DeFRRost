@@ -260,6 +260,15 @@ struct nb_cb_apply_finish_args {
 	 */
 	bool deleted;
 
+	/*
+	 * The configuration being committed, by its first top-level node
+	 * (NULL when it is empty): the new configuration also when 'deleted'
+	 * is set, so that the callback of a deleted object sees what stays.
+	 * The previous configuration is running_config->dnode, which is
+	 * replaced only after the 'apply_finish' callbacks.
+	 */
+	const struct lyd_node *tree;
+
 	/* Buffer to store human-readable error message in case of error. */
 	char *errmsg;
 
@@ -741,6 +750,13 @@ struct frr_yang_module_info {
 	 * Ignore configuration callbacks for this module. Set this to true to
 	 * load module with only CLI-related callbacks. This is useful for
 	 * modules loaded in mgmtd.
+	 *
+	 * An F_NB_CB_FINISH_OBJECT node that the list below gives is the
+	 * exception: its 'apply_finish' callback runs. So a daemon implements
+	 * objects of a module that another daemon owns (bgpd the l3vpn entries
+	 * of frr-services) without callbacks for the rest of the module. Other
+	 * callbacks of the module, those of the object's own nodes included,
+	 * are not called and not required.
 	 */
 	bool ignore_cfg_cbs;
 
@@ -773,7 +789,11 @@ struct frr_yang_module_info {
 	 * YANG cannot express or only at a high cost, such as uniqueness
 	 * across separate lists. Called once per commit, after YANG
 	 * validation, when the commit changes at least one node of this
-	 * module. Runs even with ignore_cfg_cbs set, so mgmtd checks the
+	 * module. A node of this module that goes with a deleted ancestor of
+	 * another module (an augment below a list entry that is removed) is
+	 * changed too. A change of a node of another module beside this
+	 * module's nodes is not (a leaf of the list entry that this module
+	 * augments). Runs even with ignore_cfg_cbs set, so mgmtd checks the
 	 * modules its backends implement before any backend sees the change.
 	 * Return NB_OK, or NB_ERR_VALIDATION with errmsg set.
 	 */
