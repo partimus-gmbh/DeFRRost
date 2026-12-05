@@ -604,7 +604,6 @@ static void flooding_case(void)
 	probe_end_case("flooding", "head-end-replication, in place");
 	between("flooding, the default instance");
 
-	/* a removal naming the other mode takes the disabled mode away too */
 	watch = watch_flood_red;
 	probe_call("flooding disable");
 	ret = evpn_command(INST_RED, "flooding disable");
@@ -613,13 +612,24 @@ static void flooding_case(void)
 	watched_due("the mode", disabled, array_size(disabled));
 	probe_end_case("flooding", "disable, RED");
 
+	/*
+	 * a removal naming another mode than the one in place changes nothing
+	 * and says so.
+	 */
 	probe_call("no flooding head-end-replication");
 	ret = evpn_command(INST_RED, "no flooding head-end-replication");
+	answer_due(ret, CMD_SUCCESS, NO_MATCH);
+	calls_due("after it", NULL, 0);
+	probe_due("after it", "the mode", red->vxlan_flood_ctrl, VXLAN_FLOOD_DISABLED);
+	probe_end_case("flooding", "no head-end-replication over disable, RED");
+
+	probe_call("no flooding disable");
+	ret = evpn_command(INST_RED, "no flooding disable");
 	watch = NULL;
 	answer_due(ret, CMD_SUCCESS, "");
 	calls_due("after it", due_red, array_size(due_red));
 	watched_due("the mode", her, array_size(her));
-	probe_end_case("flooding", "no head-end-replication over disable, RED");
+	probe_end_case("flooding", "no disable, RED");
 	between("flooding, RED");
 }
 
@@ -830,10 +840,11 @@ static void dad_case(void)
 		dad_pack(true, true, 7, 30, 60), dad_pack(true, true, 7, 30, 60));
 	dad_one("no dup-addr-detection max-moves 8 time 30", "no, max-moves not matching",
 		NO_MATCH, false, 0, dad_pack(true, true, 7, 30, 60));
-	/* kept: the maximum of moves is reset before the time does not match */
+	/*
+	 * every value is compared before any is reset.
+	 */
 	dad_one("no dup-addr-detection max-moves 7 time 31", "no, time not matching", NO_MATCH,
-		false, 0, dad_pack(true, true, 5, 30, 60));
-	def->evpn_info->dad_max_moves = 7;
+		false, 0, dad_pack(true, true, 7, 30, 60));
 	dad_one("no dup-addr-detection max-moves 7 time 30", "no, max-moves and time", "", true,
 		dad_pack(true, true, 5, 180, 60), dad_pack(true, true, 5, 180, 60));
 	dad_one("no dup-addr-detection freeze 61", "no, freeze not matching", NO_MATCH, false, 0,
@@ -854,7 +865,8 @@ static void dad_case(void)
 		dad_pack(false, false, 5, 180, 0));
 	dad_one("dup-addr-detection", "on", "", true, dad_pack(true, false, 5, 180, 0),
 		dad_pack(true, false, 5, 180, 0));
-	dad_one("dup-addr-detection", "on, in place", "", true, dad_pack(true, false, 5, 180, 0),
+	/* an equal set tells zebra nothing */
+	dad_one("dup-addr-detection", "on, in place", "", false, 0,
 		dad_pack(true, false, 5, 180, 0));
 	def->advertise_all_vni = 0;
 	between("dup-addr-detection");
@@ -897,13 +909,35 @@ static void macvrf_soo_case(void)
 		  !soo_at_call || !ecommunity_match(soo_at_call, want), false);
 	probe_end_case("mac-vrf soo", "65001:5");
 
-	/* kept: given in RED, it takes the value of the EVPN instance away */
+	/*
+	 * the removal is refused where the set is, so given in RED it leaves the
+	 * value of the EVPN instance.
+	 */
 	probe_call("no mac-vrf soo");
 	ret = evpn_command(INST_RED, "no mac-vrf soo");
+	answer_due(ret, CMD_WARNING_CONFIG_FAILED, UNDERLAY);
+	calls_due("after it", NULL, 0);
+	probe_end_case("mac-vrf soo", "no, refused in RED");
+
+	/*
+	 * A removal of another value changes nothing. The
+	 * stand-in did not store the value of the set: the program puts it in
+	 * place by hand and takes it back after the removal.
+	 */
+	def->evpn_info->soo = ecommunity_dup(want);
+	probe_call("no mac-vrf soo 65001:9");
+	ret = evpn_command(INST_DEF, "no mac-vrf soo 65001:9");
+	answer_due(ret, CMD_SUCCESS, NO_MATCH);
+	calls_due("after it", NULL, 0);
+	probe_end_case("mac-vrf soo", "no, another value");
+
+	probe_call("no mac-vrf soo 65001:5");
+	ret = evpn_command(INST_DEF, "no mac-vrf soo 65001:5");
 	answer_due(ret, CMD_SUCCESS, "");
 	calls_due("after it", due_unset, array_size(due_unset));
 	probe_due("at the call", "a value", soo_at_call != NULL, false);
-	probe_end_case("mac-vrf soo", "no, in RED");
+	ecommunity_free(&def->evpn_info->soo);
+	probe_end_case("mac-vrf soo", "no, the value in place");
 	between("mac-vrf soo");
 
 	/* no EVPN instance in the process: refused without a text */
@@ -1222,26 +1256,36 @@ static void pip_case(void)
 		CMD_WARNING_CONFIG_FAILED, PIP_VRF, PIP_NONE, 0, pip_pack(true, 0, 0, 0));
 	pip_one(INST_RED, "advertise-pip", "on, in place", CMD_SUCCESS, "", PIP_NONE, 0,
 		pip_pack(true, 0, 0, 0));
+	/*
+	 * the whole set is compared first and written before
+	 * the derivation; the advertised MAC follows from it after the
+	 * derivation: the static MAC, else zebra's, else the anycast MAC (here
+	 * 0x01, zebra gave none).
+	 */
 	pip_one(INST_RED, "advertise-pip ip 10.0.0.9", "an IP", CMD_SUCCESS, "", PIP_PUBLISHED,
-		pip_pack(true, 0, 0, IP9), pip_pack(true, 0, 0, IP9));
-	/* kept: the same IP ends the command, the MAC is not stored */
+		pip_pack(true, 0, 0, IP9), pip_pack(true, 0, 0x01, IP9));
+	/* the same IP with a MAC stores the MAC and announces it */
 	pip_one(INST_RED, "advertise-pip ip 10.0.0.9 mac 00:00:00:00:00:aa",
-		"the same IP with a MAC", CMD_SUCCESS, "", PIP_NONE, 0, pip_pack(true, 0, 0, IP9));
+		"the same IP with a MAC", CMD_SUCCESS, "", PIP_PUBLISHED,
+		pip_pack(true, 0xaa, 0x01, IP9), pip_pack(true, 0xaa, 0xaa, IP9));
 	pip_one(INST_RED, "advertise-pip ip 10.0.0.8 mac 00:00:00:00:00:aa", "an IP and a MAC",
-		CMD_SUCCESS, "", PIP_PUBLISHED, pip_pack(true, 0, 0, IP8),
+		CMD_SUCCESS, "", PIP_PUBLISHED, pip_pack(true, 0xaa, 0xaa, IP8),
 		pip_pack(true, 0xaa, 0xaa, IP8));
-	/* kept: the same MAC ends the command after the derivation */
+	/* another IP with the same MAC is announced */
 	pip_one(INST_RED, "advertise-pip ip 10.0.0.7 mac 00:00:00:00:00:aa",
-		"another IP with the same MAC", CMD_SUCCESS, "", PIP_DERIVED,
+		"another IP with the same MAC", CMD_SUCCESS, "", PIP_PUBLISHED,
 		pip_pack(true, 0xaa, 0xaa, IP7), pip_pack(true, 0xaa, 0xaa, IP7));
 	pip_one(INST_RED, "no advertise-pip ip 10.0.0.1 mac 00:00:00:00:00:bb",
 		"no, the IP before the MAC", CMD_WARNING_CONFIG_FAILED, PIP_IP, PIP_NONE, 0,
 		pip_pack(true, 0xaa, 0xaa, IP7));
 	pip_one(INST_RED, "no advertise-pip ip 10.0.0.7 mac 00:00:00:00:00:bb", "no, another MAC",
 		CMD_WARNING_CONFIG_FAILED, PIP_MAC, PIP_NONE, 0, pip_pack(true, 0xaa, 0xaa, IP7));
-	/* the advertised MAC was the static one: the anycast MAC, zebra gave none */
+	/*
+	 * the advertised MAC was the static one: the anycast MAC, zebra gave
+	 * none; written after the derivation
+	 */
 	pip_one(INST_RED, "no advertise-pip ip 10.0.0.7 mac 00:00:00:00:00:aa", "no IP and MAC",
-		CMD_SUCCESS, "", PIP_PUBLISHED, pip_pack(true, 0, 0x01, 0),
+		CMD_SUCCESS, "", PIP_PUBLISHED, pip_pack(true, 0, 0xaa, 0),
 		pip_pack(true, 0, 0x01, 0));
 	pip_one(INST_RED, "no advertise-pip", "off", CMD_SUCCESS, "", PIP_PUBLISHED,
 		pip_pack(false, 0, 0x01, 0), pip_pack(false, 0, 0x01, 0));

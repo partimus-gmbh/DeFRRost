@@ -28,15 +28,16 @@ started from, so the tables pass alone and in any order. The multihoming
 settings and the EAD-ES route-targets are the process's: they show in the
 l2vpn evpn node of every instance.
 
-Kept and seen in the tables: `no flooding head-end-replication` takes a
-disabled mode away; `no mac-vrf soo` in RED takes the value of the default
-instance away, and the removal takes any value; `no dup-addr-detection
-max-moves N time T` with a matching N and another T resets N and answers
-"% Value does not match with config" with CMD_SUCCESS; `advertise-pip ip A
-mac M` with the IP in place stores no MAC; `advertise-pip` is accepted in
-the default instance without EVPN on (nothing printed); `no ead-es-frag
-evi-limit` takes any number. A table sees no route: the calls out are the
-probe's (tests/bgpd/test_bgp_evpn_cli_instance.c).
+Seen in the tables: a
+removal that names another value than the one in place (`no flooding
+<mode>`, `no mac-vrf soo X`, `no ead-es-frag evi-limit N`) changes nothing
+and answers "% Value does not match with config" with CMD_SUCCESS;
+`no mac-vrf soo` in RED is refused as the set is; `no
+dup-addr-detection max-moves N time T` with a matching N and another T
+resets nothing; `advertise-pip ip A mac M` with the IP in place
+stores the MAC. Kept: `advertise-pip` is accepted in the default
+instance without EVPN on (nothing printed). A table sees no route: the
+calls out are the probe's (tests/bgpd/test_bgp_evpn_cli_instance.c).
 """
 
 import os
@@ -162,6 +163,7 @@ MULTIHOMING = [
     (DEF, "ead-es-frag evi-limit 10"),
     (RED, "ead-es-frag evi-limit 20"),
     (DEF, "no ead-es-frag evi-limit 99"),
+    (DEF, "no ead-es-frag evi-limit 20"),
 ]
 
 RESOLVE = [

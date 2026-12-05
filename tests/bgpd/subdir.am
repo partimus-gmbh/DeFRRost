@@ -1283,6 +1283,7 @@ tests_bgpd_test_bgp_evpn_policy_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_evpn_handle_global_macvrf_soo_change \
 	-Wl,--wrap=bgp_evpn_mh_use_l3nhg_change \
 	-Wl,--wrap=bgp_evpn_mh_evi_per_es_frag_change \
+	-Wl,--wrap=bgp_evpn_lookup_vni \
 	# end
 tests_bgpd_test_bgp_evpn_policy_SOURCES = \
 	tests/bgpd/test_bgp_cli_probe.c \

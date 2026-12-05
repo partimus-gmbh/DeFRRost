@@ -305,6 +305,22 @@ static void seq_export(struct bgp *bgp, struct bgpevpn *vpn, bool live)
 		seq_add("bgp_evpn_handle_export_rt_change", bgp, (uintptr_t)vpn, 0);
 }
 
+/*
+ * The calls of one change of both sides of a live vpn in bgp, one
+ * transition: release the imports, bind import and
+ * export, install, then update the local routes.
+ */
+static void seq_both(struct bgp *bgp, struct bgpevpn *vpn)
+{
+	seq_add("bgp_evpn_uninstall_routes", bgp, (uintptr_t)vpn, 0);
+	seq_add("bgp_evpn_unmap_vni_from_its_rts", bgp, (uintptr_t)vpn, 0);
+	seq_add("bgp_evpn_l2vni_regenerate_effective_import_rts", bgp, (uintptr_t)vpn, 0);
+	seq_add("bgp_evpn_map_vni_to_its_rts", bgp, (uintptr_t)vpn, 0);
+	seq_add("bgp_evpn_l2vni_regenerate_effective_export_rts", bgp, (uintptr_t)vpn, 0);
+	seq_add("bgp_evpn_install_routes", bgp, (uintptr_t)vpn, 0);
+	seq_add("bgp_evpn_handle_export_rt_change", bgp, (uintptr_t)vpn, 0);
+}
+
 /* The calls of an RD change of a live vpn in bgp; with the automatic RD between. */
 static void seq_rd(struct bgp *bgp, struct bgpevpn *vpn, bool automatic)
 {
@@ -438,6 +454,14 @@ static bool vni_as_kept(int i, bool report)
 	same = same && !differs;
 	if (report)
 		probe_due(name, "the RD being another or written as configured", differs, false);
+	/* the RD's own fields, as the program of the other EVPN commands compares them */
+	differs = vpn->prd.family != kept[i].prd.family ||
+		  vpn->prd.prefixlen != kept[i].prd.prefixlen;
+	same = same && !differs;
+	if (report) {
+		probe_due(name, "the RD family", vpn->prd.family, kept[i].prd.family);
+		probe_due(name, "the RD length", vpn->prd.prefixlen, kept[i].prd.prefixlen);
+	}
 	differs = vpn->tenant_vrf_id != kept[i].tenant_vrf_id;
 	same = same && !differs;
 	if (report)
@@ -502,7 +526,8 @@ static uint64_t watch_flood(void)
 /*
  * The configuration of watched_vpn: configured 0x1, RD configured 0x2, an
  * export route target 0x4, an import route target 0x8, an automatic mode
- * of import 0x10, of export 0x20, a flooding mode of its own 0x40.
+ * of import 0x10, of export 0x20, a flooding mode of its own 0x40, the
+ * subnet advertised 0x80.
  */
 static uint64_t watch_config(void)
 {
@@ -515,7 +540,8 @@ static uint64_t watch_config(void)
 	       (bgp_evpn_cfgd_rt_slu_count(&rt_config->cfgd_import) ? 0x8 : 0) |
 	       (rt_config->autort_cfgd_import != BGP_EVPN_AUTORT_NOT_CFGD ? 0x10 : 0) |
 	       (rt_config->autort_cfgd_export != BGP_EVPN_AUTORT_NOT_CFGD ? 0x20 : 0) |
-	       (vpn->vxlan_flood_ctrl != VXLAN_FLOOD_INHERIT_GLOBAL ? 0x40 : 0);
+	       (vpn->vxlan_flood_ctrl != VXLAN_FLOOD_INHERIT_GLOBAL ? 0x40 : 0) |
+	       (vpn->advertise_subnet ? 0x80 : 0);
 }
 
 /* The RD of watched_vpn is want_prd: 1. */
@@ -628,15 +654,27 @@ static void flooding_case(void)
 
 	vni_nothing(INST_DEF, VNI_DEF, "flooding disable", "disable, given again");
 
-	/* the removal does not look at the mode it names */
+	/*
+	 * a removal naming another mode than the VNI's changes nothing and
+	 * says so.
+	 */
+	vni_refused(INST_DEF, VNI_DEF, "no flooding head-end-replication", CMD_SUCCESS,
+		    "% Value does not match with config\n",
+		    "no head-end-replication while disable is set");
 	probe_call("no flooding head-end-replication");
-	ret = vni_command(INST_DEF, VNI_DEF, "no flooding head-end-replication");
+	probe_due("after it", "the flooding mode", vni100->vxlan_flood_ctrl, VXLAN_FLOOD_DISABLED);
+	probe_end_case("flooding", "no head-end-replication, the mode kept");
+
+	probe_call("no flooding disable");
+	ret = vni_command(INST_DEF, VNI_DEF, "no flooding disable");
 	answer_due(ret, CMD_SUCCESS, "");
 	calls_due("after it", due, array_size(due));
 	watched_due("the flooding mode", due_inherit, array_size(due_inherit));
-	probe_end_case("flooding", "no head-end-replication while disable is set");
+	probe_end_case("flooding", "no disable while disable is set");
 
-	vni_nothing(INST_DEF, VNI_DEF, "no flooding disable", "no disable, not set");
+	/* B-d: the VNI inherits now, a removal of a mode is another value */
+	vni_refused(INST_DEF, VNI_DEF, "no flooding disable", CMD_SUCCESS,
+		    "% Value does not match with config\n", "no disable, not set");
 
 	probe_call("flooding head-end-replication");
 	ret = vni_command(INST_DEF, VNI_DEF, "flooding head-end-replication");
@@ -646,7 +684,8 @@ static void flooding_case(void)
 	probe_end_case("flooding", "head-end-replication");
 
 	watch = NULL;
-	configure(INST_DEF, VNI_DEF, "no flooding disable");
+	/* the removal names the mode in place */
+	configure(INST_DEF, VNI_DEF, "no flooding head-end-replication");
 	between("flooding");
 }
 
@@ -729,10 +768,16 @@ static void no_vni_case(void)
 		"route-target import 65001:4",
 		"auto-route-target both add-always",
 		"flooding disable",
+		"advertise-subnet",
 	};
+	/*
+	 * one change to the empty VNI, the release of the
+	 * old (RD, imports) before any write, the install after all of them,
+	 * the subnet advertisement taken back from zebra too. The mark of a
+	 * configured VNI is a part of the change, written first.
+	 */
 	static const uint64_t due_config[] = {
-		0x5e, 0x5e, 0x5e, 0x5e, 0x4e, 0x4e, 0x4e, 0x4e, 0x4e,
-		0x4c, 0x48, 0x48, 0x48, 0x48, 0x40, 0x40, 0x40, 0x00,
+		0xff, 0xff, 0xff, 0xfe, 0xe4, 0xe4, 0xc0, 0x00, 0x00, 0x00, 0x00,
 	};
 	struct bgpevpn *vpn;
 	size_t i;
@@ -781,12 +826,17 @@ static void no_vni_case(void)
 	watch = NULL;
 	answer_due(ret, CMD_SUCCESS, "");
 	seq_start();
-	seq_export(def, vpn, true);
-	seq_import(def, vpn, true);
-	seq_rd(def, vpn, true);
-	seq_export(def, vpn, true);
-	seq_import(def, vpn, true);
+	seq_add("bgp_evpn_handle_rd_change", def, (uintptr_t)vpn, 1);
+	seq_add("bgp_evpn_uninstall_routes", def, (uintptr_t)vpn, 0);
+	seq_add("bgp_evpn_unmap_vni_from_its_rts", def, (uintptr_t)vpn, 0);
+	seq_add("bgp_evpn_derive_auto_rd", def, (uintptr_t)vpn, 0);
+	seq_add("bgp_evpn_l2vni_regenerate_effective_import_rts", def, (uintptr_t)vpn, 0);
+	seq_add("bgp_evpn_map_vni_to_its_rts", def, (uintptr_t)vpn, 0);
+	seq_add("bgp_evpn_l2vni_regenerate_effective_export_rts", def, (uintptr_t)vpn, 0);
+	seq_add("bgp_evpn_install_routes", def, (uintptr_t)vpn, 0);
+	seq_add("bgp_evpn_handle_rd_change", def, (uintptr_t)vpn, 0);
 	seq_add("bgp_evpn_flood_control_change", def, 0, 0);
+	seq_add("bgp_zebra_advertise_subnet", def, 0, 300);
 	calls_due("after it", seq, seq_n);
 	watched_due("the configuration (configured 1, RD 2, export 4, import 8, auto import 0x10, auto export 0x20, flooding 0x40)",
 		    due_config, array_size(due_config));
@@ -884,7 +934,8 @@ static void rd_case(void)
 /*
  * A route-target command on VNI 100 whose calls are those of seq. text_at:
  * the first call behind the text (the text is not there at the call
- * before), -1 where no call is behind it.
+ * before; 0: the text is there before any call), -1 where no call is
+ * behind it.
  */
 static void rt_one(const char *line, bool is_live, const char *rt, const uint64_t *due_rt,
 		   int result, const char *text, int text_at, const char *start)
@@ -901,10 +952,10 @@ static void rt_one(const char *line, bool is_live, const char *rt, const uint64_
 	answer_due(ret, result, text);
 	calls_due("after it", seq, seq_n);
 	watched_due("the route target (import 1, export 2)", due_rt, seq_n);
-	if (text_at > 0) {
+	if (text_at > 0)
 		answer_at_due(text_at - 1, "");
+	if (text_at >= 0)
 		answer_at_due(text_at, text);
-	}
 	live(vni100, false);
 	probe_end_case(line, start);
 }
@@ -914,11 +965,17 @@ static void route_target_case(void)
 	static const uint64_t due_import[] = { 0, 0, 1, 1, 1 };
 	static const uint64_t due_export[] = { 2, 2 };
 	static const uint64_t due_both_export[] = { 3, 3 };
-	static const uint64_t due_second[] = { 0, 0, 0, 0, 0, 0, 0, 1, 1, 1 };
-	static const uint64_t due_both[] = { 0, 0, 1, 1, 1, 3, 3 };
+	/*
+	 * a list is one want, one transition: the entries
+	 * that pass go in together, a refused entry gives its text before any
+	 * call; both directions of `both` are released, bound, then installed
+	 * as one (the import's install after the export's regeneration).
+	 */
+	static const uint64_t due_second[] = { 0, 0, 1, 1, 1 };
+	static const uint64_t due_both[] = { 0, 0, 1, 1, 3, 3, 3 };
 	static const uint64_t due_not_live[] = { 0, 1, 1 };
-	static const uint64_t due_no_both[] = { 3, 3, 2, 2, 2, 0, 0 };
-	static const uint64_t due_no_second[] = { 1, 1, 1, 1, 1, 1, 1, 0, 0, 0 };
+	static const uint64_t due_no_both[] = { 3, 3, 2, 2, 0, 0, 0 };
+	static const uint64_t due_no_second[] = { 1, 1, 0, 0, 0 };
 
 	seq_start();
 	seq_import(def, vni100, true);
@@ -939,16 +996,18 @@ static void route_target_case(void)
 	vni_refused(INST_DEF, VNI_DEF, "route-target both 65001:1", CMD_WARNING, RT_DUP("65001:1"),
 		    "both, both have it");
 
-	/* the second 65001:8 is refused between the first and 65001:9 */
+	/*
+	 * B-g: the second 65001:8 is refused, 65001:8 and 65001:9 go in with
+	 * one import transition
+	 */
 	seq_start();
-	seq_import(def, vni100, true);
 	seq_import(def, vni100, true);
 	rt_one("route-target import 65001:8 65001:8 65001:9", true, "65001:9", due_second,
-	       CMD_WARNING, RT_DUP("65001:8"), 5, "a list with one twice, live");
+	       CMD_WARNING, RT_DUP("65001:8"), 0, "a list with one twice, live");
 
+	/* B-g: release the import, bind import and export, install, update */
 	seq_start();
-	seq_import(def, vni100, true);
-	seq_export(def, vni100, true);
+	seq_both(def, vni100);
 	rt_one("route-target both 65001:10", true, "65001:10", due_both, CMD_SUCCESS, "", -1,
 	       "both, neither has it, live");
 
@@ -969,16 +1028,15 @@ static void route_target_case(void)
 		    RT_NONE("65001:99"), "import, not configured");
 
 	seq_start();
-	seq_import(def, vni100, true);
-	seq_export(def, vni100, true);
+	seq_both(def, vni100);
 	rt_one("no route-target both 65001:1", true, "65001:1", due_no_both, CMD_SUCCESS, "", -1,
 	       "no both, both have it, live");
 
+	/* B-g: 65001:99 refused, 65001:8 and 65001:9 out in one transition */
 	seq_start();
 	seq_import(def, vni100, true);
-	seq_import(def, vni100, true);
 	rt_one("no route-target import 65001:8 65001:99 65001:9", true, "65001:9", due_no_second,
-	       CMD_WARNING, RT_NONE("65001:99"), 5,
+	       CMD_WARNING, RT_NONE("65001:99"), 0,
 	       "no import, a list with one not configured, live");
 
 	vni_refused(INST_DEF, VNI_DEF, "no route-target export *:2", CMD_WARNING,

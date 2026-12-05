@@ -67,5 +67,18 @@ for case in [
     "advertise-pip ip 10.1.1.2 mac 00:00:00:00:00:02, another IP, the same MAC",
     "no advertise-pip, on",
     "an L3VNI delete of 4002, 4001 bound",
+    "rd 65001:99, in a session that stayed in the node, after no vni",
+    "route-target import 65001:7, in a session that stayed in the node, after no vni",
+    "auto-route-target import add-always, in a session that stayed in the node, after no vni",
+    "flooding disable, in a session that stayed in the node, after no vni",
+    "advertise-subnet, in a session that stayed in the node, after no vni",
+    "route-target 65001:20 *:5, export, VNI 100, the setter",
+    "route-target 65001:20 *:5, both, VNI 100, the setter",
+    "no route-target 65001:20 *:5, no, both, VNI 100, the setter",
+    "route-target 65001:20 *:5, export, RED, the setter",
+    "route-target 65001:20 *:5, both, RED, the setter",
+    "no route-target 65001:20 *:5, no, export, RED, the setter",
+    "no vni 300, configured, not live, one lookup",
+    "no vni 300, the lookups",
 ]:
     TestBgpEvpnPolicy.okfail(case)
