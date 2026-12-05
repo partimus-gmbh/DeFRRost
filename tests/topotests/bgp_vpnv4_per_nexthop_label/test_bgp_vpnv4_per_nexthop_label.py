@@ -241,7 +241,10 @@ def bgp_vpnv4_table_check(
                     assert (
                         path["remoteLabels"][0] == label_value_expected
                     ), "{0}, {1}, label value not expected (expected {2}, observed {3}".format(
-                        router.name, prefix, label_value_expected, path["remoteLabels"][0]
+                        router.name,
+                        prefix,
+                        label_value_expected,
+                        path["remoteLabels"][0],
                     )
 
 
