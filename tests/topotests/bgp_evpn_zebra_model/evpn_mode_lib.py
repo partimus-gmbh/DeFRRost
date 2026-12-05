@@ -1,0 +1,179 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+What the zebra EVPN modules of bgp_evpn_zebra_model share: zebra takes EVPN on
+and the VNIs from the mode the connected bgpd states, classic
+(advertise-all-vni, as upstream) or model (the domain and the bridge domains of
+frr-services).
+
+r1 is the router under test, r2 a classic VTEP with advertise-all-vni and
+every VNI, the remote view: r1's RT-3 of a VNI shows at r2 as the remote
+VTEP 10.0.0.1 of that VNI. Both have traditional VXLAN devices, one bridge
+br<vni> per VNI.
+"""
+
+import json
+import os
+
+from lib import topotest
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+ROOT = "/frr-services:services"
+MODULE = "frr-services:services"
+LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
+
+
+def add_vni(router, vni, vrf=None):
+    "A traditional VXLAN device for vni in a bridge br<vni> of its own."
+    router.cmd_raises("ip link add br%d type bridge" % vni)
+    if vrf:
+        router.cmd_raises("ip link set br%d master %s" % (vni, vrf))
+    router.cmd_raises(
+        "ip link add vxlan%d type vxlan id %d dstport 4789 local %s nolearning"
+        % (vni, vni, LO[router.name])
+    )
+    router.cmd_raises("ip link set vxlan%d master br%d addrgenmode none" % (vni, vni))
+    router.cmd_raises("ip link set br%d up" % vni)
+    router.cmd_raises("ip link set vxlan%d up" % vni)
+
+
+def del_vni(router, vni):
+    router.cmd_raises("ip link del vxlan%d" % vni)
+    router.cmd_raises("ip link del br%d" % vni)
+
+
+def expect(fn, *args, count=60, wait=1, **kwargs):
+    """Run fn(*args, **kwargs) until it answers None
+    (topotest.run_and_expect()). count and wait are expect's own."""
+    _, result = topotest.run_and_expect(
+        lambda: fn(*args, **kwargs), None, count=count, wait=wait
+    )
+    assert result is None, result
+
+
+#
+# what the routers show
+#
+
+
+def zebra_vni(router, vni):
+    "zebra's EVPN entry of vni, {} if it has none."
+    return router.vtysh_cmd("show evpn vni %d json" % vni, isjson=True)
+
+
+def zebra_vnis(router):
+    "The VNIs zebra has, L2 and L3, as numbers."
+    out = router.vtysh_cmd("show evpn vni json", isjson=True)
+    return sorted(int(vni) for vni in out)
+
+
+def remote_vteps(router, vni):
+    "The remote VTEPs zebra has for the L2VNI vni."
+    out = zebra_vni(router, vni)
+    return sorted(v["ip"] for v in out.get("remoteVteps", []))
+
+
+def check_vni_type(router, vni, kind):
+    "zebra has vni as kind (L2, L3), or not at all with kind None."
+    out = zebra_vni(router, vni)
+    if kind is None:
+        return None if out == {} else "VNI %d: %s" % (vni, out)
+    return topotest.json_cmp(out, {"vni": vni, "type": kind})
+
+
+def check_no_l2(router, vni):
+    """zebra has no L2VNI vni: none at all, or the L3VNI."""
+    out = zebra_vni(router, vni)
+    if out == {} or out.get("type") == "L3":
+        return None
+    return "VNI %d: %s" % (vni, out)
+
+
+def check_l2_vnis(router, vnis):
+    "zebra has exactly the L2VNIs vnis."
+    out = router.vtysh_cmd("show evpn vni json", isjson=True)
+    got = sorted(int(v) for v, entry in out.items() if entry.get("type") == "L2")
+    return None if got == sorted(vnis) else "L2VNIs %s, not %s" % (got, sorted(vnis))
+
+
+def check_r1_at_r2(tgen, vni, present):
+    "r2 has r1 as a remote VTEP of vni, or not."
+    vteps = remote_vteps(tgen.gears["r2"], vni)
+    if (LO["r1"] in vteps) == present:
+        return None
+    return "VNI %d at r2: remote VTEPs %s" % (vni, vteps)
+
+
+def check_evpn_off(router):
+    "zebra has EVPN off: show evpn json is empty."
+    out = router.vtysh_cmd("show evpn json", isjson=True)
+    return None if out == {} else "EVPN on: %s" % out
+
+
+def check_evpn_on(router, **fields):
+    """zebra has EVPN on, with fields of show evpn json: evpnMode (classic,
+    model), advertiseAllVni, declaredDomain, declaredVxlanEnabled."""
+    out = router.vtysh_cmd("show evpn json", isjson=True)
+    if out == {}:
+        return "EVPN off, %s expected" % fields
+    return topotest.json_cmp(out, fields)
+
+
+def evpn_counters(router):
+    """What zebra sent bgpd (show zebra client json, the asynchronous BGP
+    client): VNI, MAC/IP and ES-EVI adds."""
+    out = json.loads(router.vtysh_cmd("show zebra client json"))
+    for client in out.get("bgp", []):
+        if client.get("asynchronous"):
+            evpn = client.get("evpn", {})
+            return {
+                "vni": evpn.get("vni", {}).get("add", 0),
+                "macIp": evpn.get("macIp", {}).get("add", 0),
+                "esEvi": evpn.get("esEvi", {}).get("add", 0),
+            }
+    return None
+
+
+def zebra_log(router):
+    return router.run("cat %s/zebra.log" % router.gearlogdir)
+
+
+def log_count(router, text, at=0):
+    "How many lines of router's zebra.log from the length at on hold text."
+    return sum(1 for line in zebra_log(router)[at:].splitlines() if text in line)
+
+
+def log_length(router):
+    "The length of router's zebra.log, to read what comes after."
+    return len(zebra_log(router))
+
+
+#
+# what r1 is told
+#
+
+
+def bridge_domain(name, vni):
+    return {"name": name, "domain": [{"name": "dc", "evpn": {"vni": vni}}]}
+
+
+def services(vnis, l3vpn="RED", admin_state=None):
+    "The domain dc and the tenant l3vpn with a bridge domain per VNI."
+    domain = {"name": "dc", "transport": ["vxlan"]}
+    if admin_state:
+        domain["vxlan"] = {"admin-state": admin_state}
+    return {
+        MODULE: {
+            "domain": [domain],
+            "l3vpn": [
+                {
+                    "name": l3vpn,
+                    "vpls": [bridge_domain("bd%d" % vni, vni) for vni in vnis],
+                }
+            ],
+        }
+    }
