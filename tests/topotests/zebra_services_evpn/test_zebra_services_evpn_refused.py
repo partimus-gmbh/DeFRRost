@@ -163,7 +163,6 @@ NOT_BUILT_CASES = [
         tenant({"evpn": ASYMMETRIC}),
         ROOT + "/l3vpn[name='t1']/evpn/rt2-irb-model/send",
     ),
-    ("ipvrf-bare", tenant({"domain": [{"name": "dc"}]}), X_IPVRF),
     ("ipvrf-l3vni", ipvrf({"l3vni": 4001}), X_IPVRF + "/evpn/l3vni"),
     (
         "ipvrf-rd",
@@ -239,17 +238,10 @@ TENANT_NO_AS = (
     "l3vpn t1: the BGP of a tenant needs an AS: "
     "write autonomous-system in it or in the base instance"
 )
-# the cases whose row zebra applies too: still refused as not built
-# flooding and DAD are built (and not bgpd's only, so no
-# refusal for the missing base instance): their cases are gone; the rows
-# only bgpd applies stay above, refused without the base instance
-ZEBRA_ROWS = ["ipvrf-bare"]
 
 
 def refusal(case_id, xpath):
     "The text mgmtd refuses the case with."
-    if case_id in ZEBRA_ROWS:
-        return xpath + ": " + NOT_BUILT
     if case_id == "ipvrf-l3vni":
         return TENANT_NO_AS
     if case_id == "bd-subnet-route":
