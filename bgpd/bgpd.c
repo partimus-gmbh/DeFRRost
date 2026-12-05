@@ -3798,6 +3798,12 @@ int peer_delete(struct peer *peer)
 				if (peer->afc[afi][safi] &&
 				    !(afi == AFI_BGP_LS && safi == SAFI_BGP_LS))
 					bgp_afi_safi_release(bgp, peer, afi, safi);
+
+		/* the listeners' MSS no longer counts the peer */
+		if (!accept_peer && !bm->terminating &&
+		    !CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) &&
+		    CHECK_FLAG(peer->flags, PEER_FLAG_TCP_MSS))
+			bgp_tcp_mss_set(peer);
 	}
 
 	/* The last neighbor of link-state gone takes the registration back. */
@@ -5053,24 +5059,6 @@ int bgp_get(struct bgp **bgp_val, as_t *as, const char *name,
 	return BGP_CREATED;
 }
 
-static void bgp_zclient_set_redist(afi_t afi, int type, unsigned short instance,
-				   vrf_id_t vrf_id, bool set)
-{
-	if (instance) {
-		if (set)
-			redist_add_instance(&bgp_zclient->mi_redist[afi][type],
-					    instance);
-		else
-			redist_del_instance(&bgp_zclient->mi_redist[afi][type],
-					    instance);
-	} else {
-		if (set)
-			vrf_bitmap_set(&bgp_zclient->redist[afi][type], vrf_id);
-		else
-			vrf_bitmap_unset(&bgp_zclient->redist[afi][type], vrf_id);
-	}
-}
-
 static void bgp_set_redist_vrf_bitmaps(struct bgp *bgp, bool set)
 {
 	afi_t afi;
@@ -5086,9 +5074,12 @@ static void bgp_set_redist_vrf_bitmaps(struct bgp *bgp, bool set)
 			if (!red_list)
 				continue;
 
+			/*
+			 * under the key zebra keeps: table-direct with its own kind
+			 * of entry, a numbered instance per VRF
+			 */
 			for (ALL_LIST_ELEMENTS_RO(red_list, node, red))
-				bgp_zclient_set_redist(afi, i, red->instance,
-						       bgp->vrf_id, set);
+				bgp_zclient_redist_write(bgp, afi, i, red->instance, set);
 		}
 	}
 }
@@ -6506,9 +6497,11 @@ static void peer_flag_modify_action(struct peer *peer, uint64_t flag)
 	    flag == PEER_FLAG_OVERRIDE_CAPABILITY || flag == PEER_FLAG_STRICT_CAP_MATCH ||
 	    flag == PEER_FLAG_CAPABILITY_LINK_LOCAL)
 		peer_set_last_reset(peer, PEER_DOWN_CAPABILITY_CHANGE);
-	else if (flag == PEER_FLAG_PASSIVE)
+	else if (flag == PEER_FLAG_PASSIVE) {
 		peer_set_last_reset(peer, PEER_DOWN_PASSIVE_CHANGE);
-	else if (flag == PEER_FLAG_DISABLE_CONNECTED_CHECK)
+		/* the listeners' MSS counts passive peers */
+		bgp_tcp_mss_set(peer);
+	} else if (flag == PEER_FLAG_DISABLE_CONNECTED_CHECK)
 		peer_set_last_reset(peer, PEER_DOWN_MULTIHOP_CHANGE);
 
 	if (flag == PEER_FLAG_SHUTDOWN) {

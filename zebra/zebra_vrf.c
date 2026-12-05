@@ -32,6 +32,7 @@
 #include "zebra/zebra_routemap.h"
 #include "zebra/zebra_vrf_clippy.c"
 #include "zebra/table_manager.h"
+#include "zebra/redistribute.h"
 
 static void zebra_vrf_table_create(struct zebra_vrf *zvrf, afi_t afi,
 				   safi_t safi);
@@ -230,6 +231,9 @@ static int zebra_vrf_disable(struct vrf *vrf)
 	 * delete for the clients.
 	 */
 	zebra_vrf_delete_update(zvrf);
+
+	/* the clients' registrations of the VRF end with it */
+	zebra_redistribute_vrf_forget(zvrf_id(zvrf));
 
 	for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
 		route_table_finish(zvrf->rnh_table[afi]);

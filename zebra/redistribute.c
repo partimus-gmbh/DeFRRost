@@ -222,8 +222,9 @@ static bool zebra_redistribute_check(const struct route_node *rn,
 	 * If multi-instance then check for route
 	 * redistribution for given instance.
 	 */
+	/* a numbered instance is registered per VRF */
 	if (re->instance) {
-		if (redist_check_instance(&client->mi_redist[afi][re->type],
+		if (redist_check_instance(&client->mi_redist[afi][re->type], re->vrf_id,
 					  re->instance))
 			return true;
 		else
@@ -415,9 +416,10 @@ void zebra_redistribute_add(ZAPI_HANDLER_ARGS)
 				redist_add_table_direct(&client->mi_redist[afi][type], &table);
 				zebra_redistribute(client, type, instance, zvrf, afi);
 			}
-		} else if (!redist_check_instance(&client->mi_redist[afi][type], instance)) {
-			redist_add_instance(&client->mi_redist[afi][type],
-					    instance);
+		} else if (!redist_check_instance(&client->mi_redist[afi][type], zvrf_id(zvrf),
+						  instance)) {
+			/* per VRF, each VRF gets its own walk */
+			redist_add_instance(&client->mi_redist[afi][type], zvrf_id(zvrf), instance);
 			zebra_redistribute(client, type, instance, zvrf, afi);
 		}
 	} else {
@@ -481,12 +483,30 @@ void zebra_redistribute_delete(ZAPI_HANDLER_ARGS)
 		};
 		redist_del_table_direct(&client->mi_redist[afi][type], &table);
 	} else if (instance)
-		redist_del_instance(&client->mi_redist[afi][type], instance);
+		/* the registration of this VRF only */
+		redist_del_instance(&client->mi_redist[afi][type], zvrf_id(zvrf), instance);
 	else
 		vrf_bitmap_unset(&client->redist[afi][type], zvrf_id(zvrf));
 
 stream_failure:
 	return;
+}
+
+void zebra_redistribute_vrf_forget(vrf_id_t vrf_id)
+{
+	struct zserv *client;
+	afi_t afi;
+	int i;
+
+	frr_each (zserv_client_list, &zrouter.client_list, client) {
+		for (afi = AFI_IP; afi < AFI_MAX; afi++) {
+			for (i = 0; i < ZEBRA_ROUTE_MAX; i++) {
+				vrf_bitmap_unset(&client->redist[afi][i], vrf_id);
+				redist_del_vrf(&client->mi_redist[afi][i], vrf_id);
+			}
+			vrf_bitmap_unset(&client->redist_default[afi], vrf_id);
+		}
+	}
 }
 
 void zebra_redistribute_default_add(ZAPI_HANDLER_ARGS)

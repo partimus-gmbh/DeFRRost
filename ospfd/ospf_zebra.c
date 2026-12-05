@@ -814,16 +814,13 @@ int ospf_is_type_redistributed(struct ospf *ospf, int type,
 			       unsigned short instance)
 {
 	return (DEFAULT_ROUTE_TYPE(type)
-			? vrf_bitmap_check(
-				  &ospf_zclient->default_information[AFI_IP],
-				  ospf->vrf_id)
+			? vrf_bitmap_check(&ospf_zclient->default_information[AFI_IP], ospf->vrf_id)
 			: ((instance &&
-			    redist_check_instance(
-				    &ospf_zclient->mi_redist[AFI_IP][type],
-				    instance)) ||
+			    /* registered per VRF */
+			    redist_check_instance(&ospf_zclient->mi_redist[AFI_IP][type],
+						  ospf->vrf_id, instance)) ||
 			   (!instance &&
-			    vrf_bitmap_check(&ospf_zclient->redist[AFI_IP][type],
-					     ospf->vrf_id))));
+			    vrf_bitmap_check(&ospf_zclient->redist[AFI_IP][type], ospf->vrf_id))));
 }
 
 int ospf_redistribute_update(struct ospf *ospf, struct ospf_redist *red,

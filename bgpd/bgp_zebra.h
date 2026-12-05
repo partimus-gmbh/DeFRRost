@@ -82,6 +82,10 @@ extern void bgp_zebra_instance_register(struct bgp *bgp);
 extern void bgp_zebra_instance_deregister(struct bgp *bgp);
 
 extern void bgp_redistribute_redo(struct bgp *bgp);
+extern bool bgp_zclient_redist_registered(const struct bgp *bgp, afi_t afi, int type,
+					  unsigned short instance);
+extern void bgp_zclient_redist_write(const struct bgp *bgp, afi_t afi, int type,
+				     unsigned short instance, bool set);
 extern struct bgp_redist *bgp_redist_lookup(struct bgp *bgp, afi_t afi,
 					    uint8_t type,
 					    unsigned short instance);
