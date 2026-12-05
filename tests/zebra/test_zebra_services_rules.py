@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestZebraServicesRules(frrtest.TestMultiOut):
+    program = "./test_zebra_services_rules"
+
+
+# the rows of zebra/zebra_services_model.c that are not built, in table order
+NOT_BUILT = [
+    "evpn/rt2-irb-model/send",
+    "domain/evpn/rt2-irb-model/send",
+    "domain/evpn/flooding",
+    "domain/evpn/auto-route-target-format",
+    "domain/evpn/mac-vrf-site-of-origin",
+    "domain/evpn/resolve-gateway-ip",
+    "domain/evpn/duplicate-address-detection",
+    "domain/evpn/multihoming",
+    "l3vpn/evpn/rt2-irb-model/send",
+    "l3vpn/domain",
+    "l3vpn/domain/evpn/l3vni",
+    "l3vpn/domain/evpn/rd",
+    "l3vpn/domain/evpn/route-target",
+]
+for family in ("ipv4", "ipv6"):
+    for leaf in (
+        "advertise",
+        "export-route-map",
+        "gateway-ip",
+        "readvertise-evpn-routes",
+        "originate-default-route",
+    ):
+        NOT_BUILT.append("l3vpn/domain/evpn/ip-prefix-routes/%s/%s" % (family, leaf))
+NOT_BUILT += [
+    "l3vpn/domain/evpn/advertise-primary-ip",
+    "l3vpn/domain/evpn/rt2-irb-model/send",
+    "l3vpn/vpls/domain/evpn/rd",
+    "l3vpn/vpls/domain/evpn/route-target",
+    "l3vpn/vpls/domain/evpn/flooding",
+    "l3vpn/vpls/domain/evpn/advertise-subnet-prefix-route",
+]
+
+CASES = [
+    "table: every node of configuration below the EVPN parts is in exactly one row",
+    "table: every row names a node of the schema in the EVPN parts",
+    "yang: auto-discovery is gone from the domain",
+    "table: every row that is not built has its case",
+    "built: a tree that writes every built row",
+    "built: the tree writes every built row",
+    "built: the node's EVPN settings unset, with the default of rt2-irb-model",
+    "built: a domain alone",
+    "built: a bridge domain with only its VNI",
+]
+CASES += ["not built: %s" % row for row in NOT_BUILT]
+CASES += [
+    "not built: the default of the node's rt2-irb-model written itself",
+    "not built: a leaf beside built ones in a bridge domain",
+    "not built: the leaf is named, not the IP-VRF entry that holds it",
+    "one domain: two domains",
+    "one domain: two domains, each with a bridge domain of its own VNI",
+    "one VNI: VNI 100 as a bridge domain and as an L3VNI",
+    "one VNI: VNI 100 as a bridge domain of t2 and as the L3VNI of t1",
+    "one VNI: VNI 4001 as the L3VNI of two tenants",
+    "one VNI: VNI 100 as two bridge domains",
+    "one VNI: an L3VNI other than the VNIs of the bridge domains is not built yet",
+]
+
+for case in CASES:
+    TestZebraServicesRules.okfail(case)

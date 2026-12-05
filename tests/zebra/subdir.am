@@ -30,7 +30,23 @@ tests_zebra_test_lm_plugin_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_lm_plugin_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_lm_plugin_LDADD = $(ZEBRA_TEST_LDADD)
 tests_zebra_test_lm_plugin_SOURCES = tests/zebra/test_lm_plugin.c
+# the rules of frr-services as mgmtd and zebra check them
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_services_rules
+endif
+tests_zebra_test_zebra_services_rules_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_services_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_services_rules_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_zebra_test_zebra_services_rules_SOURCES = \
+	tests/zebra/test_zebra_services_rules.c \
+	zebra/zebra_services_model.c \
+	# end
+# the schema the rules read, as mgmtd and zebra embed it
+nodist_tests_zebra_test_zebra_services_rules_SOURCES = \
+	yang/frr-services.yang.c \
+	# end
 EXTRA_DIST += \
+	tests/zebra/test_zebra_services_rules.py \
 	tests/zebra/test_lm_plugin.py \
 	tests/zebra/test_netlink_dump.py \
 	tests/zebra/test_netlink_dplane.py \

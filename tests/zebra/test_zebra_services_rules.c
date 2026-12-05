@@ -1,0 +1,547 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The rules of frr-services as mgmtd and zebra check them
+ * (zebra/zebra_services_model.c), on trees of the real schema:
+ * - the table of the EVPN service leaves against the schema: every node of
+ *   configuration below the parts the table covers is in exactly one row,
+ *   every row names such a node, auto-discovery is gone;
+ * - a tree that writes every built row is accepted, an implicit default is
+ *   not a written leaf;
+ * - every row that is not built: a tree that writes it is refused by the
+ *   path of the leaf (or of the entry, for an entry that writes only its
+ *   keys);
+ * - one domain;
+ * - a VNI once per domain over bridge domains and L3VNIs, checked
+ *   before the refusal of what is not built.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "command.h"
+#include "debug.h"
+#include "frrevent.h"
+#include "lib_vty.h"
+#include "northbound.h"
+#include "printfrr.h"
+#include "vty.h"
+#include "yang.h"
+
+#include "zebra/zebra_services.h"
+
+static struct event_loop *master;
+
+static const struct frr_yang_module_info *const modules[] = {
+	&frr_services_cli_info,
+};
+
+static int failed;
+
+/* One case: its name and whether it held. */
+static void check(const char *name, bool ok)
+{
+	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok)
+		failed = 1;
+}
+
+/* A validated tree of json with implicit defaults, NULL where libyang refuses it. */
+static struct lyd_node *parsed(const char *json)
+{
+	struct lyd_node *dnode = NULL;
+
+	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_STRICT,
+			       LYD_VALIDATE_NO_STATE, &dnode)) {
+		lyd_free_all(dnode);
+		return NULL;
+	}
+	return dnode;
+}
+
+/* The rules on the tree of json: the result, the text in errmsg. */
+static int rules_on(const char *json, char *errmsg, size_t size)
+{
+	struct lyd_node *dnode = parsed(json);
+	struct nb_config *config;
+	int ret;
+
+	/* a tree libyang refuses fails its own case, not the cases behind it */
+	if (!dnode) {
+		snprintfrr(errmsg, size, "cannot parse %s: %s", json, ly_last_errmsg());
+		return NB_ERR;
+	}
+	config = nb_config_new(dnode);
+	errmsg[0] = '\0';
+	ret = zebra_services_validate_candidate(config, NULL, errmsg, size);
+	nb_config_free(config);
+	return ret;
+}
+
+/* The rules accept the tree of json. */
+static void accepted(const char *name, const char *json)
+{
+	char errmsg[1024];
+	bool ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_OK;
+
+	if (!ok)
+		printf("refused: %s\n", errmsg);
+	check(name, ok);
+}
+
+/* The rules refuse the tree of json with exactly want. */
+static void refused(const char *name, const char *json, const char *want)
+{
+	char errmsg[1024];
+	bool ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_ERR_VALIDATION &&
+		  !strcmp(errmsg, want);
+
+	if (!ok)
+		printf("got '%s' where '%s' was due\n", errmsg, want);
+	check(name, ok);
+}
+
+/* The rules refuse the tree of json with a text that holds each of parts. */
+static void refused_with(const char *name, const char *json, const char *const *parts)
+{
+	char errmsg[1024];
+	int ret = rules_on(json, errmsg, sizeof(errmsg));
+	bool ok = ret == NB_ERR_VALIDATION;
+
+	if (!ok)
+		printf("got %d '%s' where a refusal was due\n", ret, errmsg);
+	for (; ok && *parts; parts++)
+		if (!strstr(errmsg, *parts)) {
+			printf("got '%s' without '%s'\n", errmsg, *parts);
+			ok = false;
+		}
+	check(name, ok);
+}
+
+/* The rules refuse the tree of json as not built, by the path xpath. */
+static void not_built(const char *name, const char *json, const char *xpath)
+{
+	char want[1024];
+
+	snprintfrr(want, sizeof(want), "%s: " ZSVC_NOT_BUILT, xpath);
+	refused(name, json, want);
+}
+
+/*
+ * Trees.
+ */
+
+#define SVC(body) "{\"frr-services:services\":{" body "}}"
+#define DOMAIN_DC "{\"name\":\"dc\",\"transport\":[\"vxlan\"]}"
+#define DOM_ONLY  "\"domain\":[" DOMAIN_DC "]"
+#define DOM_EVPN(body)                                                                            \
+	"\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"],\"evpn\":{" body "}}]"
+/* the tenant t1 in the domain dc, its IP-VRF with body */
+#define IPVRF(body)                                                                               \
+	DOM_ONLY ",\"l3vpn\":[{\"name\":\"t1\",\"domain\":[{\"name\":\"dc\",\"evpn\":{" body      \
+		 "}}]}]"
+/* the bridge domain bd100 of t1 with VNI 100 in the domain dc, with body */
+#define BD(body)                                                                                  \
+	DOM_ONLY ",\"l3vpn\":[{\"name\":\"t1\",\"vpls\":[{\"name\":\"bd100\",\"domain\":[{"       \
+		 "\"name\":\"dc\",\"evpn\":{\"vni\":100," body "}}]}]}]"
+#define PREFIX_ROUTES(af, body) IPVRF("\"ip-prefix-routes\":{\"" af "\":{" body "}}")
+
+#define X_SVC	"/frr-services:services"
+#define X_DOM	X_SVC "/domain[name='dc']"
+#define X_IPVRF X_SVC "/l3vpn[name='t1']/domain[name='dc']"
+#define X_BD	X_SVC "/l3vpn[name='t1']/vpls[name='bd100']/domain[name='dc']"
+
+/* The settings of the extended communities at one level, each with a value. */
+#define COMMUNITIES                                                                               \
+	"\"default-gateway-community\":{\"receive\":\"as-static\"},"                              \
+	"\"arp-nd-community\":{\"send\":\"gateway-only\",\"default-router-flag\":\"router\","     \
+	"\"receive-immutable-flag\":\"ignore\",\"anycast-override-flag\":\"disable\"}"
+
+/* Every row that is built, written with a value. */
+#define BUILT_TREE                                                                                      \
+	SVC("\"evpn\":{" COMMUNITIES "},"                                                               \
+	    "\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"],"                                   \
+	    "\"vxlan\":{\"admin-state\":\"enable\"},\"evpn\":{" COMMUNITIES "}}],"                      \
+	    "\"l3vpn\":[{\"name\":\"t1\",\"vpls\":[{\"name\":\"bd100\",\"domain\":[{"                   \
+	    "\"name\":\"dc\",\"evpn\":{\"vni\":100,\"mac-ip\":{\"advertise\":\"disable\"}," COMMUNITIES \
+	    "}}]}]}]")
+
+/* Of each row that is not built: a tree that writes it, the path of the refusal. */
+static const struct {
+	const char *row;
+	const char *json;
+	const char *xpath;
+} not_built_cases[] = {
+	{ "evpn/rt2-irb-model/send",
+	  SVC("\"evpn\":{\"rt2-irb-model\":{\"send\":\"asymmetric-only\"}}"),
+	  X_SVC "/evpn/rt2-irb-model/send" },
+	{ "domain/evpn/rt2-irb-model/send",
+	  SVC(DOM_EVPN("\"rt2-irb-model\":{\"send\":\"asymmetric-only\"}")),
+	  X_DOM "/evpn/rt2-irb-model/send" },
+	{ "domain/evpn/flooding", SVC(DOM_EVPN("\"flooding\":\"disable\"")),
+	  X_DOM "/evpn/flooding" },
+	{ "domain/evpn/auto-route-target-format",
+	  SVC(DOM_EVPN("\"auto-route-target-format\":\"rfc8365\"")),
+	  X_DOM "/evpn/auto-route-target-format" },
+	{ "domain/evpn/mac-vrf-site-of-origin",
+	  SVC(DOM_EVPN(
+		  "\"mac-vrf-site-of-origin\":{\"as2\":{\"global-admin\":65000,\"local-admin\":1}}")),
+	  X_DOM "/evpn/mac-vrf-site-of-origin/as2/global-admin" },
+	{ "domain/evpn/resolve-gateway-ip", SVC(DOM_EVPN("\"resolve-gateway-ip\":\"enable\"")),
+	  X_DOM "/evpn/resolve-gateway-ip" },
+	{ "domain/evpn/duplicate-address-detection",
+	  SVC(DOM_EVPN("\"duplicate-address-detection\":{\"max-moves\":10}")),
+	  X_DOM "/evpn/duplicate-address-detection/max-moves" },
+	{ "domain/evpn/multihoming",
+	  SVC(DOM_EVPN("\"multihoming\":{\"ead-evi-send\":\"disable\"}")),
+	  X_DOM "/evpn/multihoming/ead-evi-send" },
+	{ "l3vpn/evpn/rt2-irb-model/send",
+	  SVC(DOM_ONLY ",\"l3vpn\":[{\"name\":\"t1\",\"evpn\":{\"rt2-irb-model\":{\"send\":"
+		       "\"asymmetric-only\"}}}]"),
+	  X_SVC "/l3vpn[name='t1']/evpn/rt2-irb-model/send" },
+	{ "l3vpn/domain",
+	  SVC(DOM_ONLY ",\"l3vpn\":[{\"name\":\"t1\",\"domain\":[{\"name\":\"dc\"}]}]"), X_IPVRF },
+	{ "l3vpn/domain/evpn/l3vni", SVC(IPVRF("\"l3vni\":4001")), X_IPVRF "/evpn/l3vni" },
+	{ "l3vpn/domain/evpn/rd",
+	  SVC(IPVRF("\"rd\":{\"ipv4\":{\"administrator\":\"192.0.2.1\",\"assigned-number\":7}}")),
+	  X_IPVRF "/evpn/rd/ipv4/administrator" },
+	{ "l3vpn/domain/evpn/route-target",
+	  SVC(IPVRF("\"route-target\":{\"import\":{\"auto-route-target\":\"never\"}}")),
+	  X_IPVRF "/evpn/route-target/import/auto-route-target" },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv4/advertise",
+	  SVC(PREFIX_ROUTES("ipv4", "\"advertise\":\"enable\"")),
+	  X_IPVRF "/evpn/ip-prefix-routes/ipv4/advertise" },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv4/export-route-map",
+	  SVC(PREFIX_ROUTES("ipv4", "\"export-route-map\":\"rm1\"")),
+	  X_IPVRF "/evpn/ip-prefix-routes/ipv4/export-route-map" },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv4/gateway-ip",
+	  SVC(PREFIX_ROUTES("ipv4", "\"gateway-ip\":\"enable\"")),
+	  X_IPVRF "/evpn/ip-prefix-routes/ipv4/gateway-ip" },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv4/readvertise-evpn-routes",
+	  SVC(PREFIX_ROUTES("ipv4", "\"readvertise-evpn-routes\":\"disable\"")),
+	  X_IPVRF "/evpn/ip-prefix-routes/ipv4/readvertise-evpn-routes" },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv4/originate-default-route",
+	  SVC(PREFIX_ROUTES("ipv4", "\"originate-default-route\":\"enable\"")),
+	  X_IPVRF "/evpn/ip-prefix-routes/ipv4/originate-default-route" },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv6/advertise",
+	  SVC(PREFIX_ROUTES("ipv6", "\"advertise\":\"enable\"")),
+	  X_IPVRF "/evpn/ip-prefix-routes/ipv6/advertise" },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv6/export-route-map",
+	  SVC(PREFIX_ROUTES("ipv6", "\"export-route-map\":\"rm1\"")),
+	  X_IPVRF "/evpn/ip-prefix-routes/ipv6/export-route-map" },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv6/gateway-ip",
+	  SVC(PREFIX_ROUTES("ipv6", "\"gateway-ip\":\"enable\"")),
+	  X_IPVRF "/evpn/ip-prefix-routes/ipv6/gateway-ip" },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv6/readvertise-evpn-routes",
+	  SVC(PREFIX_ROUTES("ipv6", "\"readvertise-evpn-routes\":\"disable\"")),
+	  X_IPVRF "/evpn/ip-prefix-routes/ipv6/readvertise-evpn-routes" },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv6/originate-default-route",
+	  SVC(PREFIX_ROUTES("ipv6", "\"originate-default-route\":\"enable\"")),
+	  X_IPVRF "/evpn/ip-prefix-routes/ipv6/originate-default-route" },
+	{ "l3vpn/domain/evpn/advertise-primary-ip",
+	  SVC(IPVRF("\"advertise-primary-ip\":{\"address\":\"192.0.2.1\"}")),
+	  X_IPVRF "/evpn/advertise-primary-ip/address" },
+	{ "l3vpn/domain/evpn/rt2-irb-model/send",
+	  SVC(IPVRF("\"rt2-irb-model\":{\"send\":\"asymmetric-only\"}")),
+	  X_IPVRF "/evpn/rt2-irb-model/send" },
+	{ "l3vpn/vpls/domain/evpn/rd",
+	  SVC(BD("\"rd\":{\"as2\":{\"administrator\":65000,\"assigned-number\":100}}")),
+	  X_BD "/evpn/rd/as2/administrator" },
+	{ "l3vpn/vpls/domain/evpn/route-target",
+	  SVC(BD("\"route-target\":{\"export\":{\"as2\":[{\"global-admin\":65000,\"local-admin\":100}]}}")),
+	  X_BD "/evpn/route-target/export/as2[global-admin='65000'][local-admin='100']" },
+	{ "l3vpn/vpls/domain/evpn/flooding", SVC(BD("\"flooding\":\"disable\"")),
+	  X_BD "/evpn/flooding" },
+	{ "l3vpn/vpls/domain/evpn/advertise-subnet-prefix-route",
+	  SVC(BD("\"advertise-subnet-prefix-route\":\"enable\"")),
+	  X_BD "/evpn/advertise-subnet-prefix-route" },
+};
+
+/*
+ * The table against the schema.
+ */
+
+static const struct lysc_node *schema_at(const char *path)
+{
+	uint32_t quiet = 0;
+	const struct lysc_node *found;
+
+	/* a path the schema lacks is an answer here, not an error to log */
+	ly_temp_log_options(&quiet);
+	found = lys_find_path(ly_native_ctx, NULL, path, 0);
+	ly_temp_log_options(NULL);
+	return found;
+}
+
+/* The schema node of path below /frr-services:services, NULL if none. */
+static const struct lysc_node *schema_below(const char *path)
+{
+	char full[XPATH_MAXLEN];
+
+	snprintfrr(full, sizeof(full), X_SVC "/%s", path);
+	return schema_at(full);
+}
+
+/* The data path of node below services, without choice and case: "domain/evpn/flooding". */
+static void schema_path(const struct lysc_node *services, const struct lysc_node *node, char *path,
+			size_t size)
+{
+	char below[XPATH_MAXLEN];
+
+	path[0] = '\0';
+	for (; node && node != services; node = node->parent) {
+		if (CHECK_FLAG(node->nodetype, LYS_CHOICE | LYS_CASE))
+			continue;
+		strlcpy(below, path, sizeof(below));
+		snprintfrr(path, size, "%s%s%s", node->name, below[0] ? "/" : "", below);
+	}
+}
+
+/* A node of configuration that has a row: a list, or a leaf or leaf-list that is no key. */
+static bool has_row(const struct lysc_node *node)
+{
+	if (!node || CHECK_FLAG(node->flags, LYS_CONFIG_R))
+		return false;
+	if (node->nodetype == LYS_LIST)
+		return true;
+	return CHECK_FLAG(node->nodetype, LYS_LEAF | LYS_LEAFLIST) && !lysc_is_key(node);
+}
+
+static unsigned int rows_of(const char *path)
+{
+	const struct zsvc_evpn_row *row;
+	unsigned int count = 0;
+
+	for (row = zsvc_evpn_rows; row->path; row++)
+		if (zsvc_evpn_row_has(row, path))
+			count++;
+	return count;
+}
+
+static void table_cases(void)
+{
+	const struct lysc_node *services = schema_at(X_SVC), *top, *node;
+	const struct zsvc_evpn_row *row;
+	const char *const *root;
+	bool each_once = true, rows_named = true, cases_had = true;
+	char path[XPATH_MAXLEN];
+	unsigned int count;
+	size_t nodes = 0, c;
+
+	assert(services);
+
+	/* every node of configuration below a part the table covers is in exactly one row */
+	for (root = zsvc_evpn_roots; *root; root++) {
+		top = schema_below(*root);
+		if (!top) {
+			printf("no schema node %s\n", *root);
+			each_once = false;
+			continue;
+		}
+		LYSC_TREE_DFS_BEGIN(top, node)
+		{
+			if (has_row(node)) {
+				nodes++;
+				schema_path(services, node, path, sizeof(path));
+				count = rows_of(path);
+				if (count != 1 || !zsvc_evpn_in_scope(path)) {
+					printf("%s: %u rows\n", path, count);
+					each_once = false;
+				}
+			}
+			LYSC_TREE_DFS_END(top, node);
+		}
+	}
+	printf("%zu nodes below the EVPN parts\n", nodes);
+	check("table: every node of configuration below the EVPN parts is in exactly one row",
+	      each_once && nodes > 0);
+
+	/* every row names such a node: a container for a row of what is below it */
+	for (row = zsvc_evpn_rows; row->path; row++) {
+		node = schema_below(row->path);
+		if (!zsvc_evpn_in_scope(row->path) || !node ||
+		    (row->below ? node->nodetype != LYS_CONTAINER : !has_row(node))) {
+			printf("row %s: no such node of the schema\n", row->path);
+			rows_named = false;
+		}
+	}
+	check("table: every row names a node of the schema in the EVPN parts", rows_named);
+
+	check("yang: auto-discovery is gone from the domain",
+	      schema_below("domain/evpn/flooding") && !schema_below("domain/evpn/auto-discovery"));
+
+	/* every row that is not built has its refusal below */
+	for (row = zsvc_evpn_rows; row->path; row++) {
+		if (!row->not_built)
+			continue;
+		for (c = 0; c < array_size(not_built_cases); c++)
+			if (!strcmp(not_built_cases[c].row, row->path))
+				break;
+		if (c == array_size(not_built_cases)) {
+			printf("row %s: no case\n", row->path);
+			cases_had = false;
+		}
+	}
+	check("table: every row that is not built has its case", cases_had);
+}
+
+/*
+ * The built rows.
+ */
+
+/* The data path of node below services, without keys. */
+static void data_path(const struct lyd_node *services, const struct lyd_node *node, char *path,
+		      size_t size)
+{
+	char below[XPATH_MAXLEN];
+
+	path[0] = '\0';
+	for (; node && node != services; node = lyd_parent(node)) {
+		strlcpy(below, path, sizeof(below));
+		snprintfrr(path, size, "%s%s%s", node->schema->name, below[0] ? "/" : "", below);
+	}
+}
+
+static void built_cases(void)
+{
+	struct lyd_node *tree = parsed(BUILT_TREE), *at;
+	const struct lyd_node *services;
+	const struct zsvc_evpn_row *row;
+	char path[XPATH_MAXLEN];
+	bool all = true, found;
+
+	accepted("built: a tree that writes every built row", BUILT_TREE);
+
+	/* the tree above writes each built row, so each is shown taken */
+	services = tree ? yang_dnode_get(tree, X_SVC) : NULL;
+	for (row = zsvc_evpn_rows; services && row->path; row++) {
+		if (row->not_built)
+			continue;
+		found = false;
+		LYD_TREE_DFS_BEGIN (services, at) {
+			if (!CHECK_FLAG(at->flags, LYD_DEFAULT) &&
+			    (at->schema->nodetype == LYS_LIST ||
+			     CHECK_FLAG(at->schema->nodetype, LYS_LEAF | LYS_LEAFLIST))) {
+				data_path(services, at, path, sizeof(path));
+				if (zsvc_evpn_row_has(row, path))
+					found = true;
+			}
+			LYD_TREE_DFS_END(services, at);
+		}
+		if (!found) {
+			printf("row %s: not in the tree\n", row->path);
+			all = false;
+		}
+	}
+	check("built: the tree writes every built row", services && all);
+	lyd_free_all(tree);
+
+	accepted("built: the node's EVPN settings unset, with the default of rt2-irb-model",
+		 SVC("\"evpn\":{}," DOM_ONLY));
+	accepted("built: a domain alone", SVC(DOM_ONLY));
+	accepted("built: a bridge domain with only its VNI", SVC(BD("\"mac-ip\":{}")));
+}
+
+/*
+ * The rows that are not built.
+ */
+
+static void not_built_rows(void)
+{
+	char name[256];
+	size_t c;
+
+	for (c = 0; c < array_size(not_built_cases); c++) {
+		snprintfrr(name, sizeof(name), "not built: %s", not_built_cases[c].row);
+		not_built(name, not_built_cases[c].json, not_built_cases[c].xpath);
+	}
+
+	not_built("not built: the default of the node's rt2-irb-model written itself",
+		  SVC("\"evpn\":{\"rt2-irb-model\":{\"send\":\"prefer-symmetric\"}}"),
+		  X_SVC "/evpn/rt2-irb-model/send");
+	not_built("not built: a leaf beside built ones in a bridge domain",
+		  SVC(BD("\"mac-ip\":{\"advertise\":\"enable\"},\"flooding\":\"disable\"")),
+		  X_BD "/evpn/flooding");
+	not_built("not built: the leaf is named, not the IP-VRF entry that holds it",
+		  SVC(IPVRF(
+			  "\"rd\":{\"as4\":{\"administrator\":4200000000,\"assigned-number\":1}}")),
+		  X_IPVRF "/evpn/rd/as4/administrator");
+}
+
+/*
+ * One domain; a VNI once per domain.
+ */
+
+static void rule_cases(void)
+{
+	static const char *const two_domains[] = { ZSVC_ONE_DOMAIN ": domain ", "east", "west",
+						   NULL };
+
+	refused_with("one domain: two domains",
+		     SVC("\"domain\":[{\"name\":\"east\",\"transport\":[\"vxlan\"]},"
+			 "{\"name\":\"west\",\"transport\":[\"vxlan\"]}]"),
+		     two_domains);
+	refused_with("one domain: two domains, each with a bridge domain of its own VNI",
+		     SVC("\"domain\":[{\"name\":\"east\",\"transport\":[\"vxlan\"]},"
+			 "{\"name\":\"west\",\"transport\":[\"vxlan\"]}],"
+			 "\"l3vpn\":[{\"name\":\"t1\",\"vpls\":["
+			 "{\"name\":\"a\",\"domain\":[{\"name\":\"east\",\"evpn\":{\"vni\":100}}]},"
+			 "{\"name\":\"b\",\"domain\":[{\"name\":\"west\",\"evpn\":{\"vni\":200}}]}]}]"),
+		     two_domains);
+
+	refused("one VNI: VNI 100 as a bridge domain and as an L3VNI",
+		SVC(DOM_ONLY ",\"l3vpn\":[{\"name\":\"t1\","
+			     "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":100}}],"
+			     "\"vpls\":[{\"name\":\"bd100\","
+			     "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]}]"),
+		"VNI 100 is used twice in domain dc: l3vpn t1 vpls bd100 and the L3VNI of l3vpn t1");
+	refused("one VNI: VNI 100 as a bridge domain of t2 and as the L3VNI of t1",
+		SVC(DOM_ONLY ",\"l3vpn\":[{\"name\":\"t1\","
+			     "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":100}}]},"
+			     "{\"name\":\"t2\",\"vpls\":[{\"name\":\"bd100\","
+			     "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]}]"),
+		"VNI 100 is used twice in domain dc: l3vpn t2 vpls bd100 and the L3VNI of l3vpn t1");
+	refused("one VNI: VNI 4001 as the L3VNI of two tenants",
+		SVC(DOM_ONLY
+		    ",\"l3vpn\":["
+		    "{\"name\":\"t1\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001}}]},"
+		    "{\"name\":\"t2\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001}}]}]"),
+		"VNI 4001 is used twice in domain dc: the L3VNI of l3vpn t1 and the L3VNI of l3vpn t2");
+	refused("one VNI: VNI 100 as two bridge domains",
+		SVC(DOM_ONLY
+		    ",\"l3vpn\":[{\"name\":\"t1\",\"vpls\":["
+		    "{\"name\":\"a\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]},"
+		    "{\"name\":\"b\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]}]"),
+		"VNI 100 is used twice in domain dc: l3vpn t1 vpls a and l3vpn t1 vpls b");
+	not_built("one VNI: an L3VNI other than the VNIs of the bridge domains is not built yet",
+		  SVC(DOM_ONLY ",\"l3vpn\":[{\"name\":\"t1\","
+			       "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001}}],"
+			       "\"vpls\":[{\"name\":\"bd100\","
+			       "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]}]"),
+		  X_IPVRF "/evpn/l3vni");
+}
+
+int main(int argc, char **argv)
+{
+	master = event_master_create(NULL);
+	cmd_init(1);
+	cmd_hostname_set("test");
+	vty_init(master, false);
+	lib_cmd_init();
+	debug_init();
+	nb_init(master, modules, array_size(modules), false);
+
+	table_cases();
+	built_cases();
+	not_built_rows();
+	rule_cases();
+
+	printf("end.\n");
+
+	cmd_terminate();
+	vty_terminate();
+	nb_terminate();
+	yang_terminate();
+	event_master_free(master);
+	return failed;
+}
