@@ -136,6 +136,22 @@ int zebra_vxlan_if_vni_deref(struct zebra_if *zif, vni_t vni)
 	return 0;
 }
 
+/*
+ * Whether ifp may act on zevpn: it is zevpn's device, or zevpn has none.
+ * A second device that carries a VNI bound to a device that is there does
+ * not take the binding, and its updates and its removal touch nothing. It
+ * is ambiguous: said here, and the services resolver shows the bridge
+ * domain's svi-state ambiguous.
+ */
+static bool zevpn_device_owns(const struct zebra_evpn *zevpn, const struct interface *ifp)
+{
+	if (!zevpn->vxlan_if || zevpn->vxlan_if == ifp)
+		return true;
+	zlog_warn("VNI %u of interface %s is bound to %s already: ambiguous, %s is ignored",
+		  zevpn->vni, ifp->name, zevpn->vxlan_if->name, ifp->name);
+	return false;
+}
+
 static int zebra_vxlan_if_del_vni(struct interface *ifp,
 				  struct zebra_vxlan_vni *vnip)
 {
@@ -223,15 +239,24 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 	struct zebra_l3vni *zl3vni;
 	struct interface *br_if;
 
-	/* Check if EVPN is enabled. */
-	if (!zebra_evpn_on())
-		return 0;
-
 	zif = ifp->info;
 	assert(zif);
 	vxl = &zif->l2info.vxl;
 	vni = vnip->vni;
 	chgflags = ctx->chgflags;
+
+	/* Check if EVPN is enabled. */
+	if (!zebra_evpn_on()) {
+		/*
+		 * A zevpn retained while EVPN is off (a client's disconnect)
+		 * keeps its device's address and group, silently: a later
+		 * replay announces what the device has.
+		 */
+		zevpn = zl3vni_lookup(vni) ? NULL : zebra_evpn_lookup(vni);
+		if (zevpn && zevpn_device_owns(zevpn, ifp))
+			zebra_evpn_device_addr_set(zevpn, &vxl->vtep_ip, vnip->mcast_grp);
+		return 0;
+	}
 
 	zl3vni = zl3vni_lookup(vni);
 	if (zl3vni) {
@@ -313,6 +338,9 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 				ifp->name, ifp->ifindex, vni);
 			return -1;
 		}
+		/* a second device of a bound VNI changes nothing */
+		if (!zevpn_device_owns(zevpn, ifp))
+			return 0;
 
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("Update L2-VNI %u intf %s(%u) VLAN %u local IP %pIA master %u chg 0x%x",
@@ -363,17 +391,8 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 			}
 		}
 
-		if (!ipaddr_is_same(&zevpn->local_vtep_ip, &vxl->vtep_ip) ||
-		    !IPV4_ADDR_SAME(&zevpn->mcast_grp, &vnip->mcast_grp)) {
-			zebra_vxlan_sg_deref(&zevpn->local_vtep_ip, zevpn->mcast_grp);
-			zebra_vxlan_sg_ref(&vxl->vtep_ip, vnip->mcast_grp);
-			zevpn->local_vtep_ip = vxl->vtep_ip;
-			zevpn->mcast_grp = vnip->mcast_grp;
-			/* on local vtep-ip check if ES orig-ip
-			 * needs to be updated
-			 */
-			zebra_evpn_es_set_base_evpn(zevpn);
-		}
+		/* the device's address and group */
+		zebra_evpn_device_addr_set(zevpn, &vxl->vtep_ip, vnip->mcast_grp);
 		zevpn_vxlan_if_set(zevpn, ifp, true /* set */);
 		zevpn->vid = (zevpn->vid != vnip->access_vlan)
 				     ? vnip->access_vlan
@@ -486,18 +505,12 @@ static int zebra_vxlan_if_add_vni(struct interface *ifp,
 			}
 			zevpn = zebra_evpn_add(vni);
 		}
+		/* a second device of a bound VNI does not take it */
+		if (!zevpn_device_owns(zevpn, ifp))
+			return 0;
 
-		if (!ipaddr_is_same(&zevpn->local_vtep_ip, &vxl->vtep_ip) ||
-		    !IPV4_ADDR_SAME(&zevpn->mcast_grp, &vnip->mcast_grp)) {
-			zebra_vxlan_sg_deref(&zevpn->local_vtep_ip, zevpn->mcast_grp);
-			zebra_vxlan_sg_ref(&vxl->vtep_ip, vnip->mcast_grp);
-			zevpn->local_vtep_ip = vxl->vtep_ip;
-			zevpn->mcast_grp = vnip->mcast_grp;
-			/* on local vtep-ip check if ES orig-ip
-			 * needs to be updated
-			 */
-			zebra_evpn_es_set_base_evpn(zevpn);
-		}
+		/* the device's address and group */
+		zebra_evpn_device_addr_set(zevpn, &vxl->vtep_ip, vnip->mcast_grp);
 		zevpn_vxlan_if_set(zevpn, ifp, true /* set */);
 		br_if = zif->brslave_info.br_if;
 		zevpn_bridge_if_set(zevpn, br_if, true /* set */);
@@ -966,6 +979,9 @@ int zebra_vxlan_if_vni_down(struct interface *ifp, struct zebra_vxlan_vni *vnip)
 			return -1;
 		}
 
+		/* a second device of a bound VNI changes nothing */
+		if (!zevpn_device_owns(zevpn, ifp))
+			return 0;
 		assert(zevpn->vxlan_if == ifp);
 
 		/* off its SVI: its L3VNI and its subnets, up binds it again */
@@ -1064,6 +1080,9 @@ int zebra_vxlan_if_vni_up(struct interface *ifp, struct zebra_vxlan_vni *vnip)
 			return -1;
 		}
 
+		/* a second device of a bound VNI changes nothing */
+		if (!zevpn_device_owns(zevpn, ifp))
+			return 0;
 		assert(zevpn->vxlan_if == ifp);
 		zebra_evpn_vl_vxl_ref(vnip->access_vlan, vnip->vni, zif);
 		zebra_evpn_svi_bind(zevpn,

@@ -255,6 +255,15 @@ extern void zebra_vxlan_sync_mac_dp_install(struct zebra_mac *mac,
 extern bool zebra_evpn_do_dup_addr_detect(struct zebra_vrf *zvrf);
 extern void zebra_vxlan_sg_ref(struct ipaddr *local_vtep_ip, struct in_addr mcast_grp);
 extern void zebra_vxlan_sg_deref(struct ipaddr *local_vtep_ip, struct in_addr mcast_grp);
+/*
+ * zevpn takes its device's local address and multicast group (the BUM
+ * (S,G) reference moves with them, the ES base re-reads the address).
+ * Every path that binds or refreshes an EVPN from its device uses it: the
+ * device update (also while EVPN is off, the zevpn retained) and the build
+ * or replay. True if anything changed.
+ */
+extern bool zebra_evpn_device_addr_set(struct zebra_evpn *zevpn, struct ipaddr *vtep_ip,
+				       struct in_addr mcast_grp);
 extern void zebra_vxlan_process_l3vni_oper_up(struct zebra_l3vni *zl3vni);
 extern void zebra_vxlan_process_l3vni_oper_down(struct zebra_l3vni *zl3vni);
 extern int zebra_evpn_vxlan_del(struct zebra_evpn *zevpn);

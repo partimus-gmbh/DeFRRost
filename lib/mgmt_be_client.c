@@ -781,6 +781,12 @@ static bool mgmt_be_txn_proc_cfgapply(struct mgmt_be_txn_ctx *txn)
 static bool apply_hold;
 static bool apply_held;
 static uint64_t apply_held_txn_id;
+/*
+ * The last transaction this client applied (0: none), shown by apply-state:
+ * a test establishes the order of the applies by it, not by the state the
+ * daemon runs with (tests/topotests/lib/mgmt_apply_order.py).
+ */
+static uint64_t apply_last_txn_id;
 
 static void be_client_handle_cfg_apply(struct mgmt_be_client *client, uint64_t txn_id)
 {
@@ -804,6 +810,8 @@ static void be_client_handle_cfg_apply(struct mgmt_be_client *client, uint64_t t
 
 	if (!txn || mgmt_be_txn_proc_cfgapply(txn))
 		msg_conn_disconnect(&client->client.conn, true);
+	else
+		apply_last_txn_id = txn_id;
 }
 
 /*
@@ -1610,6 +1618,8 @@ DEFUN_HIDDEN(mgmt_be_client_test_apply_state, mgmt_be_client_test_apply_state_cm
 	json_object_boolean_add(json, "held", apply_held);
 	if (apply_held)
 		json_object_int_add(json, "heldTxnId", (int64_t)apply_held_txn_id);
+	if (apply_last_txn_id)
+		json_object_int_add(json, "appliedTxnId", (int64_t)apply_last_txn_id);
 	return vty_json(vty, json);
 }
 

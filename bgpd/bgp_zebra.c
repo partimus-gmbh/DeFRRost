@@ -5038,6 +5038,21 @@ void bgp_zebra_init(struct event_loop *master, unsigned short instance)
 {
 	zclient_num_connects = 0;
 
+	/*
+	 * The model mode is for the unnumbered bgpd: zebra sends its EVPN
+	 * messages to BGP instance 0 and takes the EVPN mode from that
+	 * client only. A bgpd --model -I N would
+	 * state a mode zebra ignores and never get its replays.
+	 */
+	if (bgp_model_mode() && instance) {
+		fprintf(stderr,
+			"bgpd --model runs without -I: zebra's EVPN messages go to instance 0, not %u\n",
+			instance);
+		zlog_err("bgpd --model runs without -I: zebra's EVPN messages go to instance 0, not %u",
+			 instance);
+		exit(1);
+	}
+
 	/* the replay request as a test hook */
 	bgp_model_evpn_vty_init();
 	/* the close of the synchronous session as a test hook */

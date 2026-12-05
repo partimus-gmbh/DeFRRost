@@ -900,6 +900,23 @@ void zebra_evpn_vxl_evpn_set(struct zebra_if *zif, struct zebra_evpn *zevpn,
 		return;
 
 	acc_bd = zebra_evpn_acc_vl_find_index(vni->access_vlan, br_ifindex);
+	/*
+	 * Binding an L2VNI makes or restores the access bridge domain of its
+	 * VLAN with its VNI: an L3VNI that gave the VLAN back
+	 * (zebra_vxlan_if_vni_deref()) cleared the VNI or freed the entry, and
+	 * the SVI's neighbors find their EVPN by that VNI
+	 * (zebra_evpn_from_svi()). A VLAN another VNI holds stays its.
+	 */
+	if (set && vni->access_vlan) {
+		if (!acc_bd)
+			acc_bd = zebra_evpn_acc_bd_alloc_on_ref(vni->access_vlan,
+								zif->brslave_info.br_if);
+		if (acc_bd && !acc_bd->vni) {
+			acc_bd->vni = zevpn->vni;
+			acc_bd->vxlan_zif = zif;
+			acc_bd->vni_refcnt = 1;
+		}
+	}
 	if (!acc_bd)
 		return;
 
@@ -3642,6 +3659,10 @@ void zebra_evpn_mh_json(json_object *json)
 			    zmh_info->uplink_cfg_cnt);
 	json_object_int_add(json, "uplinkActiveCount",
 			    zmh_info->uplink_oper_up_cnt);
+	/* the base L2VNI and the ES originator it gives */
+	if (zmh_info->es_base_evpn)
+		json_object_int_add(json, "esBaseVni", zmh_info->es_base_evpn->vni);
+	json_object_string_addf(json, "esOriginatorIp", "%pIA", &zmh_info->es_originator_ip);
 
 	if (zmh_info->protodown_rc) {
 		json_array = json_object_new_array();

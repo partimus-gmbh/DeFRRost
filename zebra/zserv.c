@@ -1277,6 +1277,15 @@ static void zebra_show_client_detail(struct vty *vty, struct zserv *client, json
 		json_object_int_add(json_esevi, "delete", client->local_es_evi_del_cnt);
 		json_object_object_add(json_evpn, "esEvi", json_esevi);
 
+		/* the subnet prefixes of the L2VNIs (IP prefix routes) */
+		{
+			json_object *json_prefix = json_object_new_object();
+
+			json_object_int_add(json_prefix, "add", client->prefixadd_cnt);
+			json_object_int_add(json_prefix, "delete", client->prefixdel_cnt);
+			json_object_object_add(json_evpn, "prefix", json_prefix);
+		}
+
 		json_object_object_add(json_client, "evpn", json_evpn);
 
 		/* Error count */
