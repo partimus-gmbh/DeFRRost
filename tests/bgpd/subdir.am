@@ -481,6 +481,25 @@ tests_bgpd_test_bgp_vpn_label_SOURCES = \
 EXTRA_DIST += tests/bgpd/test_bgp_vpn_label.py
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_labelpool_retry
+endif
+tests_bgpd_test_bgp_labelpool_retry_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_labelpool_retry_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_labelpool_retry_LDADD = $(BGP_TEST_LDADD)
+# zebra's label manager with a block (test_bgp_labelpool_retry.h says what each answers)
+tests_bgpd_test_bgp_labelpool_retry_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_zebra_request_label_range \
+	-Wl,--wrap=bgp_zebra_release_label_range \
+	# end
+tests_bgpd_test_bgp_labelpool_retry_SOURCES = \
+	tests/bgpd/test_bgp_cli_process.c \
+	tests/bgpd/test_bgp_cli_process.h \
+	tests/bgpd/test_bgp_labelpool_retry.c \
+	tests/bgpd/test_bgp_labelpool_retry.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_labelpool_retry.py
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_cfg_stored
 endif
 tests_bgpd_test_bgp_cfg_stored_CFLAGS = $(TESTS_CFLAGS)
