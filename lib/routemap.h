@@ -542,6 +542,27 @@ extern void _route_map_install_match(struct route_map_rule_cmd_proxy *proxy);
  */
 extern void _route_map_install_set(struct route_map_rule_cmd_proxy *proxy);
 
+/*
+ * The rule command the process installed under name, of the set list when
+ * set is true, else of the match list; NULL where it installed none. For
+ * the inventory of the clauses (lib/routemap_clauses.c), which compares it
+ * with what each daemon registers.
+ */
+extern const struct route_map_rule_cmd *route_map_rule_cmd_find(bool set, const char *name);
+/* fn for every rule command the process installed in the set or the match list. */
+extern void route_map_rule_cmd_walk(bool set,
+				    void (*fn)(const struct route_map_rule_cmd *cmd, void *arg),
+				    void *arg);
+
+/*
+ * Whether the rule command name (of the set list when set is true) takes
+ * arg: its compile function, run and freed at once, gives a result as
+ * route_map_add_match() or route_map_add_set() needs it. True where the
+ * process installed no such rule or the rule compiles nothing. For the
+ * VALIDATE event, so that a value the rule refuses fails before APPLY.
+ */
+extern bool route_map_rule_compiles(bool set, const char *name, const char *arg);
+
 /* Lookup route map by name. */
 extern struct route_map *route_map_lookup_by_name(const char *name);
 

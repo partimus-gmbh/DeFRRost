@@ -1381,6 +1381,35 @@ static const struct route_map_rule_cmd *route_map_lookup_set(const char *name)
 	return NULL;
 }
 
+const struct route_map_rule_cmd *route_map_rule_cmd_find(bool set, const char *name)
+{
+	return set ? route_map_lookup_set(name) : route_map_lookup_match(name);
+}
+
+void route_map_rule_cmd_walk(bool set, void (*fn)(const struct route_map_rule_cmd *cmd, void *arg),
+			     void *arg)
+{
+	struct route_map_rule_cmd_proxy *proxy;
+
+	frr_each (rmap_cmd_name, set ? rmap_set_cmds : rmap_match_cmds, proxy)
+		fn(proxy->cmd, arg);
+}
+
+bool route_map_rule_compiles(bool set, const char *name, const char *arg)
+{
+	const struct route_map_rule_cmd *cmd = route_map_rule_cmd_find(set, name);
+	void *compiled;
+
+	if (!cmd || !cmd->func_compile)
+		return true;
+	compiled = cmd->func_compile(arg);
+	if (!compiled)
+		return false;
+	if (cmd->func_free)
+		cmd->func_free(compiled);
+	return true;
+}
+
 /* Add match and set rule to rule list. */
 static void route_map_rule_add(struct route_map_rule_list *list,
 			       struct route_map_rule *rule)

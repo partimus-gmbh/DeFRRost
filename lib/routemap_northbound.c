@@ -11,7 +11,9 @@
 #include "lib/command.h"
 #include "lib/log.h"
 #include "lib/northbound.h"
+#include "lib/printfrr.h"
 #include "lib/routemap.h"
+#include "lib/routemap_clauses.h"
 
 /*
  * Auxiliary functions to avoid code duplication:
@@ -462,6 +464,60 @@ lib_route_map_entry_goto_value_destroy(struct nb_cb_destroy_args *args)
 }
 
 /*
+ * The checks of a clause that need the process, in VALIDATE so that they
+ * refuse the commit instead of failing in APPLY: the process applies the clause and has not installed its
+ * rule (rpki and aspa without bgpd -M rpki, script without scripting, a
+ * hook registered without its rule); another clause of the entry
+ * installs the same rule, so that the engine would keep one of the two
+ * the tree holds (the rule table is lib/routemap_clauses.c).
+ */
+static int rmap_clause_validate(const struct lyd_node *dnode, bool set, char *errmsg,
+				size_t errmsg_len)
+{
+	const char *key = set ? "action" : "condition";
+	const struct routemap_clause *row, *other;
+	const struct lyd_node *sibling;
+
+	row = routemap_clause_by_value(yang_dnode_get_string(dnode, "%s", key));
+	if (!row)
+		return NB_OK;
+	if (!routemap_clause_runtime_ok(row, errmsg, errmsg_len))
+		return NB_ERR_VALIDATION;
+
+	LY_LIST_FOR (lyd_child(lyd_parent(dnode)), sibling) {
+		if (sibling == dnode || sibling->schema != dnode->schema)
+			continue;
+		other = routemap_clause_by_value(yang_dnode_get_string(sibling, "%s", key));
+		if (!routemap_clauses_share_rule(row, other))
+			continue;
+		snprintfrr(errmsg, errmsg_len,
+			   "%s:%s and %s:%s install the same %s rule \"%s\": an entry holds one of them",
+			   row->module, row->identity, other->module, other->identity,
+			   set ? "set" : "match", row->rule);
+		return NB_ERR_VALIDATION;
+	}
+	return NB_OK;
+}
+
+/*
+ * The value of a clause the library hands to generic_match_add() or
+ * generic_set_add(): the rule compiles it, as route_map_add_match() and
+ * route_map_add_set() will in APPLY. A daemon's own hook may change the
+ * value first; its value is not checked here.
+ */
+static int rmap_value_validate(struct nb_cb_modify_args *args, bool set, bool generic,
+			       const char *rule)
+{
+	const char *value = yang_dnode_get_string(args->dnode, NULL);
+
+	if (!generic || route_map_rule_compiles(set, rule, value))
+		return NB_OK;
+	snprintfrr(args->errmsg, args->errmsg_len, "%s %s: the value \"%s\" is not valid here",
+		   set ? "set" : "match", rule, value);
+	return NB_ERR_VALIDATION;
+}
+
+/*
  * XPath: /frr-route-map:lib/route-map/entry/match-condition
  */
 static int
@@ -472,6 +528,7 @@ lib_route_map_entry_match_condition_create(struct nb_cb_create_args *args)
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
+		return rmap_clause_validate(args->dnode, false, args->errmsg, args->errmsg_len);
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 		/* NOTHING */
@@ -512,6 +569,10 @@ static int lib_route_map_entry_match_condition_interface_modify(
 	const char *ifname;
 	int rv;
 
+	if (args->event == NB_EV_VALIDATE)
+		return rmap_value_validate(args, false,
+					   rmap_match_set_hook.match_interface == generic_match_add,
+					   "interface");
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
@@ -763,6 +824,10 @@ static int lib_route_map_entry_match_condition_metric_modify(
 	const char *type;
 	int rv;
 
+	if (args->event == NB_EV_VALIDATE)
+		return rmap_value_validate(args, false,
+					   rmap_match_set_hook.match_metric == generic_match_add,
+					   "metric");
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
@@ -806,6 +871,10 @@ lib_route_map_entry_match_condition_tag_modify(struct nb_cb_modify_args *args)
 	const char *tag;
 	int rv;
 
+	if (args->event == NB_EV_VALIDATE)
+		return rmap_value_validate(args, false,
+					   rmap_match_set_hook.match_tag == generic_match_add,
+					   "tag");
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
@@ -844,6 +913,8 @@ lib_route_map_entry_match_condition_tag_destroy(struct nb_cb_destroy_args *args)
  */
 static int lib_route_map_entry_set_action_create(struct nb_cb_create_args *args)
 {
+	if (args->event == NB_EV_VALIDATE)
+		return rmap_clause_validate(args->dnode, true, args->errmsg, args->errmsg_len);
 	return lib_route_map_entry_match_condition_create(args);
 }
 
@@ -1289,6 +1360,9 @@ lib_route_map_entry_set_action_tag_modify(struct nb_cb_modify_args *args)
 	 * necessary because this is the only implemented action. Other
 	 * actions might have different validations.
 	 */
+	if (args->event == NB_EV_VALIDATE)
+		return rmap_value_validate(args, true,
+					   rmap_match_set_hook.set_tag == generic_set_add, "tag");
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
@@ -1335,6 +1409,10 @@ lib_route_map_entry_set_action_policy_modify(struct nb_cb_modify_args *args)
 	 * necessary because this is the only implemented action. Other
 	 * actions might have different validations.
 	 */
+	if (args->event == NB_EV_VALIDATE)
+		return rmap_value_validate(args, true,
+					   rmap_match_set_hook.set_srte_color == generic_set_add,
+					   "sr-te color");
 	if (args->event != NB_EV_APPLY)
 		return NB_OK;
 
@@ -1347,11 +1425,12 @@ lib_route_map_entry_set_action_policy_modify(struct nb_cb_modify_args *args)
 	policy = yang_dnode_get_string(args->dnode, NULL);
 
 	/* Set destroy information. */
-	rhc->rhc_shook = rmap_match_set_hook.no_set_tag;
+	/* the srte hooks, not set_tag's */
+	rhc->rhc_shook = rmap_match_set_hook.no_set_srte_color;
 	rhc->rhc_rule = "sr-te color";
 
-	rv = rmap_match_set_hook.set_tag(rhc->rhc_rmi, "sr-te color", policy,
-			args->errmsg, args->errmsg_len);
+	rv = rmap_match_set_hook.set_srte_color(rhc->rhc_rmi, "sr-te color", policy, args->errmsg,
+						args->errmsg_len);
 	if (rv != CMD_SUCCESS) {
 		rhc->rhc_shook = NULL;
 		return NB_ERR_INCONSISTENCY;
