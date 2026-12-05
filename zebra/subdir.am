@@ -76,6 +76,7 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_evpn.c \
 	zebra/zebra_services.c \
 	zebra/zebra_services_model.c \
+	zebra/zebra_services_resolve.c \
 	zebra/zebra_evpn_adv.c \
 	zebra/zebra_evpn_rcv.c \
 	zebra/zebra_evpn_mac.c \
@@ -163,6 +164,7 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_errors.h \
 	zebra/zebra_evpn.h \
 	zebra/zebra_services.h \
+	zebra/zebra_services_resolve.h \
 	zebra/zebra_evpn_base.h \
 	zebra/zebra_evpn_adv.h \
 	zebra/zebra_evpn_rcv.h \
