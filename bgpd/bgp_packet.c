@@ -2143,16 +2143,8 @@ static int bgp_open_receive(struct peer_connection *connection, bgp_size_t size)
 					  notify_data_remote_as, 2);
 		return BGP_Stop;
 	} else if (CHECK_FLAG(peer->as_type, AS_AUTO)) {
-		if (remote_as == peer->bgp->as) {
-			peer->as = peer->local_as;
-			SET_FLAG(peer->as_type, AS_INTERNAL);
-			UNSET_FLAG(peer->as_type, AS_EXTERNAL);
-		} else {
-			peer->as = remote_as;
-			SET_FLAG(peer->as_type, AS_EXTERNAL);
-			UNSET_FLAG(peer->as_type, AS_INTERNAL);
-		}
-		(void)peer_sort(peer);
+		/* its AS and whether it is internal, together */
+		peer_remote_as_learn(peer, remote_as);
 	} else if (peer->as_type == AS_INTERNAL) {
 		as_t local_as = peer->change_local_as ? peer->change_local_as : peer->bgp->as;
 
@@ -2167,7 +2159,8 @@ static int bgp_open_receive(struct peer_connection *connection, bgp_size_t size)
 						  notify_data_remote_as, 2);
 			return BGP_Stop;
 		}
-		peer->as = peer->change_local_as ? peer->change_local_as : peer->local_as;
+		/* remote_as is the local-as, or the instance's AS (peer_local_as_derive()) */
+		peer_remote_as_learn(peer, remote_as);
 	} else if (peer->as_type == AS_EXTERNAL) {
 		if (remote_as == peer->bgp->as) {
 			if (bgp_debug_neighbor_events(peer))
@@ -2180,7 +2173,7 @@ static int bgp_open_receive(struct peer_connection *connection, bgp_size_t size)
 						  notify_data_remote_as, 2);
 			return BGP_Stop;
 		}
-		peer->as = remote_as;
+		peer_remote_as_learn(peer, remote_as);
 	} else if ((peer->as_type == AS_SPECIFIED) && (remote_as != peer->as)) {
 		if (bgp_debug_neighbor_events(peer))
 			zlog_debug("%s bad OPEN, remote AS is %u, expected %u",

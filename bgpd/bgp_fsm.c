@@ -247,11 +247,38 @@ static struct peer *peer_xfer_conn(struct peer *from_peer)
 				   peer, __func__, (long)remain.tv_sec);
 	}
 
-	peer->as = from_peer->as;
+	/*
+	 * The transfer writes into the configured peer only what the session
+	 * of from_peer taught: received or negotiated values, each written
+	 * and replaced whole. Configuration is never taken from from_peer: it
+	 * copied the configured peer at the accept (peer_xfer_config()), and
+	 * an edit of the configured peer since then must stay. So the
+	 * advertisement interval (v_routeadv, from routeadv or the sort), the
+	 * delay of the OPEN (v_delayopen, from delayopen), the send value of
+	 * a family's paths limit and every other configured field (flags,
+	 * af_flags, filters, timers as configured) stay as they are.
+	 *
+	 * Taught by the session:
+	 * - the neighbor's AS and, for auto, internal or external
+	 *   (peer_remote_as_learn());
+	 * - the negotiated hold time and keepalive (v_holdtime, v_keepalive,
+	 *   bgp_open_receive()), the received restart time (v_gr_restart),
+	 *   the capabilities (cap), the received role (remote_role), the
+	 *   identifier (remote_id), the agreed message size
+	 *   (max_packet_size), the received hostname, domain name and
+	 *   software version;
+	 * - per family: the status flags of the session (af_sflags), the
+	 *   capabilities (af_cap), the families advertised, received and
+	 *   negotiated (afc_adv, afc_recv, afc_nego), the received ORF prefix
+	 *   list (orf_plist), the received long-lived restart values (llgr)
+	 *   and the received value of the paths limit
+	 *   (addpath_paths_limit[][].receive).
+	 * The last events are swapped, the statistics moved
+	 * (peer_xfer_stats()).
+	 */
+	peer_remote_as_learn(peer, from_peer->as);
 	peer->v_holdtime = from_peer->v_holdtime;
 	peer->v_keepalive = from_peer->v_keepalive;
-	peer->v_routeadv = from_peer->v_routeadv;
-	peer->v_delayopen = from_peer->v_delayopen;
 	peer->v_gr_restart = from_peer->v_gr_restart;
 	peer->cap = from_peer->cap;
 	peer->remote_role = from_peer->remote_role;
@@ -304,8 +331,9 @@ static struct peer *peer_xfer_conn(struct peer *from_peer)
 		peer->afc_recv[afi][safi] = from_peer->afc_recv[afi][safi];
 		peer->orf_plist[afi][safi] = from_peer->orf_plist[afi][safi];
 		peer->llgr[afi][safi] = from_peer->llgr[afi][safi];
-		peer->addpath_paths_limit[afi][safi] =
-			from_peer->addpath_paths_limit[afi][safi];
+		/* the send value is configuration */
+		peer->addpath_paths_limit[afi][safi].receive =
+			from_peer->addpath_paths_limit[afi][safi].receive;
 	}
 
 	if (bgp_getsockname(keeper) < 0) {

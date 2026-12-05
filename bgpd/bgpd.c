@@ -741,6 +741,66 @@ void bgp_tcp_keepalive_unset(struct bgp *bgp)
 	bgp->tcp_keepalive_probes = 0;
 }
 
+/*
+ * The AS this node presents to a neighbor, in its OPEN and its AS_PATH
+ * (peer->local_as, under a local-as of the neighbor): from the instance,
+ * its confederation and the configured mode of the neighbor's remote-as,
+ * nothing else. The one place it is decided: every writer of
+ * peer->local_as calls peer_local_as_update(), so that a peer made with a
+ * configuration and a peer changed to it present the same AS, and a
+ * restart sends the OPEN the edit sent.
+ *
+ * Without a confederation: the instance's AS. In one: the identifier for
+ * a neighbor outside it, which is external or a number that is neither
+ * the instance's AS nor a member of the confederation; the instance's own
+ * AS for internal, for such a member, for the instance's AS and for auto.
+ * auto is decided before the OPEN that teaches the neighbor's AS: it
+ * reaches the own AS and the members, an AS outside the confederation
+ * needs its number or external. What an OPEN taught
+ * (peer_remote_as_learn()) never counts.
+ */
+as_t peer_local_as_derive(struct bgp *bgp, as_t as, enum peer_asn_type as_type)
+{
+	if (!CHECK_FLAG(bgp->config, BGP_CONFIG_CONFEDERATION))
+		return bgp->as;
+	if (CHECK_FLAG(as_type, AS_AUTO))
+		return bgp->as;
+	if (as_type == AS_EXTERNAL)
+		return bgp->confed_id;
+	if (as_type == AS_SPECIFIED && as != bgp->as && !bgp_confederation_peers_check(bgp, as))
+		return bgp->confed_id;
+	return bgp->as;
+}
+
+/* peer->local_as by peer_local_as_derive() from what peer is configured with. */
+void peer_local_as_update(struct peer *peer)
+{
+	peer->local_as = peer_local_as_derive(peer->bgp, peer->as, peer->as_type);
+}
+
+/*
+ * What an OPEN taught about the neighbor of a peer whose remote-as is not a
+ * number: its AS and, for auto, whether it is internal (the instance's AS)
+ * or external. Both are written here together and replaced together, by
+ * the OPEN (bgp_open_receive()) and by the take-over of a connection from
+ * the peer of an incoming connection (peer_xfer_conn()), so that a session
+ * to another AS keeps no class of an earlier one. The configured mode
+ * stays (AS_AUTO, AS_INTERNAL or AS_EXTERNAL), and peer->local_as, which
+ * reads only it. A number is configuration: the OPEN was checked against
+ * it and teaches nothing.
+ */
+void peer_remote_as_learn(struct peer *peer, as_t as)
+{
+	if (peer->as_type == AS_SPECIFIED || peer->as_type == AS_UNSPECIFIED)
+		return;
+	peer->as = as;
+	if (CHECK_FLAG(peer->as_type, AS_AUTO)) {
+		UNSET_FLAG(peer->as_type, AS_INTERNAL | AS_EXTERNAL);
+		SET_FLAG(peer->as_type, as == peer->bgp->as ? AS_INTERNAL : AS_EXTERNAL);
+	}
+	(void)peer_sort(peer);
+}
+
 /* BGP confederation configuration.  */
 void bgp_confederation_id_set(struct bgp *bgp, as_t as, const char *as_str)
 {
@@ -781,11 +841,11 @@ void bgp_confederation_id_set(struct bgp *bgp, as_t as, const char *as_str)
 	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
 		enum bgp_peer_sort ptype = peer_sort(peer);
 
+		peer_local_as_update(peer);
 		/* We're looking for peers who's AS is not local or part of our
 		   confederation.  */
 		if (already_confed) {
 			if (ptype == BGP_PEER_EBGP) {
-				peer->local_as = as;
 				if (peer_notify_config_change(peer->connection))
 					peer_set_last_reset(peer, PEER_DOWN_CONFED_ID_CHANGE);
 				else
@@ -796,9 +856,6 @@ void bgp_confederation_id_set(struct bgp *bgp, as_t as, const char *as_str)
 			   non-local
 			   session */
 			if (ptype != BGP_PEER_IBGP) {
-				/* Reset the local_as to be our EBGP one */
-				if (ptype == BGP_PEER_EBGP)
-					peer->local_as = as;
 				if (peer_notify_config_change(peer->connection))
 					peer_set_last_reset(peer, PEER_DOWN_CONFED_ID_CHANGE);
 				else
@@ -822,9 +879,9 @@ void bgp_confederation_id_unset(struct bgp *bgp)
 	bgp_config_unset(bgp, BGP_CONFIG_CONFEDERATION);
 
 	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
+		peer_local_as_update(peer);
 		/* We're looking for peers who's AS is not local */
 		if (peer_sort(peer) != BGP_PEER_IBGP) {
-			peer->local_as = bgp->as;
 			peer_set_last_reset(peer, PEER_DOWN_CONFED_ID_CHANGE);
 			if (!peer_notify_config_change(peer->connection))
 				bgp_session_reset_safe(peer, &nnode);
@@ -887,7 +944,7 @@ void bgp_confederation_peers_add(struct bgp *bgp, as_t as, const char *as_str)
 	if (bgp_config_check(bgp, BGP_CONFIG_CONFEDERATION)) {
 		for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
 			if (peer->as == as) {
-				peer->local_as = bgp->as;
+				peer_local_as_update(peer);
 				(void)peer_sort(peer);
 				if (peer_notify_config_change(peer->connection))
 					peer_set_last_reset(peer, PEER_DOWN_CONFED_PEER_CHANGE);
@@ -958,7 +1015,7 @@ void bgp_confederation_peers_remove(struct bgp *bgp, as_t as)
 	if (bgp_config_check(bgp, BGP_CONFIG_CONFEDERATION)) {
 		for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
 			if (peer->as == as) {
-				peer->local_as = bgp->confed_id;
+				peer_local_as_update(peer);
 				(void)peer_sort(peer);
 				if (peer_notify_config_change(peer->connection))
 					peer_set_last_reset(peer, PEER_DOWN_CONFED_PEER_CHANGE);
@@ -2295,9 +2352,9 @@ void bgp_recalculate_all_bestpaths(struct bgp *bgp)
  * track the bgp->peerhash( ie we don't want to remove the current
  * one from the config ).
  */
-struct peer *peer_create(union sockunion *su, const char *conf_if, struct bgp *bgp, as_t local_as,
-			 as_t remote_as, enum peer_asn_type as_type, struct peer_group *group,
-			 bool config_node, const char *as_str, enum connection_direction dir)
+struct peer *peer_create(union sockunion *su, const char *conf_if, struct bgp *bgp, as_t remote_as,
+			 enum peer_asn_type as_type, struct peer_group *group, bool config_node,
+			 const char *as_str, enum connection_direction dir)
 {
 	enum bgp_peer_active active;
 	struct peer *peer;
@@ -2315,12 +2372,12 @@ struct peer *peer_create(union sockunion *su, const char *conf_if, struct bgp *b
 		XFREE(MTYPE_BGP_PEER_HOST, peer->host);
 		peer->host = XSTRDUP(MTYPE_BGP_PEER_HOST, buf);
 	}
-	peer->local_as = local_as;
 	peer->as = remote_as;
 	/* internal and external values do not use as_pretty */
 	if (as_str && asn_str2asn(as_str, NULL))
 		peer->as_pretty = XSTRDUP(MTYPE_BGP_NAME, as_str);
 	peer->as_type = as_type;
+	peer_local_as_update(peer);
 	peer->local_id = bgp->router_id;
 	peer->v_holdtime = peer_cfg_holdtime(peer);
 	peer->v_keepalive = peer_cfg_keepalive(peer);
@@ -2511,13 +2568,7 @@ void peer_as_change(struct peer *peer, as_t as, enum peer_asn_type as_type,
 	} else if (peer->as_type == AS_UNSPECIFIED && peer->as_pretty)
 		XFREE(MTYPE_BGP_NAME, peer->as_pretty);
 	peer->as_type = as_type;
-
-	if (bgp_config_check(peer->bgp, BGP_CONFIG_CONFEDERATION)
-	    && !bgp_confederation_peers_check(peer->bgp, as)
-	    && peer->bgp->as != as)
-		peer->local_as = peer->bgp->confed_id;
-	else
-		peer->local_as = peer->bgp->as;
+	peer_local_as_update(peer);
 
 	newtype = peer_sort(peer);
 	/* Advertisement-interval reset */
@@ -2585,7 +2636,6 @@ int peer_remote_as(struct bgp *bgp, union sockunion *su, const char *conf_if,
 		   as_t *as, enum peer_asn_type as_type, const char *as_str)
 {
 	struct peer *peer;
-	as_t local_as;
 
 	if (conf_if)
 		peer = peer_lookup_by_conf_if(bgp, conf_if);
@@ -2614,16 +2664,8 @@ int peer_remote_as(struct bgp *bgp, union sockunion *su, const char *conf_if,
 		if (conf_if)
 			return BGP_ERR_NO_INTERFACE_CONFIG;
 
-		/* If the peer is not part of our confederation, and its not an
-		   iBGP peer then spoof the source AS */
-		if (bgp_config_check(bgp, BGP_CONFIG_CONFEDERATION) &&
-		    !bgp_confederation_peers_check(bgp, *as) && *as &&
-		    bgp->as != *as)
-			local_as = bgp->confed_id;
-		else
-			local_as = bgp->as;
-
-		peer = peer_create(su, conf_if, bgp, local_as, *as, as_type, NULL, true, as_str,
+		/* the AS it is sent: peer_local_as_derive() */
+		peer = peer_create(su, conf_if, bgp, *as, as_type, NULL, true, as_str,
 				   CONNECTION_OUTGOING);
 		peer_defaults_apply(peer);
 	}
@@ -3599,6 +3641,7 @@ static void peer_group2peer_config_copy(struct peer_group *group,
 	/* remote-as */
 	if (conf->as && !CHECK_FLAG(peer->flags_override, PEER_FLAG_REMOTE_AS))
 		peer->as = conf->as;
+	peer_local_as_update(peer);
 
 	/* local-as */
 	if (!CHECK_FLAG(peer->flags_override, PEER_FLAG_LOCAL_AS))
@@ -4127,8 +4170,8 @@ int peer_group_bind(struct bgp *bgp, union sockunion *su, struct peer *peer,
 			return BGP_ERR_PEER_GROUP_NO_REMOTE_AS;
 		}
 
-		peer = peer_create(su, NULL, bgp, bgp->as, group->conf->as, group->conf->as_type,
-				   group, true, NULL, CONNECTION_OUTGOING);
+		peer = peer_create(su, NULL, bgp, group->conf->as, group->conf->as_type, group,
+				   true, NULL, CONNECTION_OUTGOING);
 		peer_defaults_apply(peer);
 
 		peer = peer_lock(peer); /* group->peer list reference */
@@ -4631,7 +4674,7 @@ int bgp_lookup_by_as_name_type(struct bgp **bgp_val, as_t *as, const char *as_pr
 				/* Set all peer's local AS with this ASN */
 				for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode,
 						       peer))
-					peer->local_as = *as;
+					peer_local_as_update(peer);
 				*bgp_val = bgp;
 				return BGP_INSTANCE_EXISTS;
 			}
@@ -5464,8 +5507,8 @@ struct peer *peer_create_bind_dynamic_neighbor(struct bgp *bgp,
 	bool taken;
 
 	/* Create peer first; we've already checked group config is valid. */
-	peer = peer_create(su, NULL, bgp, bgp->as, group->conf->as, group->conf->as_type, group,
-			   true, NULL, CONNECTION_INCOMING);
+	peer = peer_create(su, NULL, bgp, group->conf->as, group->conf->as_type, group, true, NULL,
+			   CONNECTION_INCOMING);
 	if (!peer)
 		return NULL;
 	peer_defaults_apply(peer);

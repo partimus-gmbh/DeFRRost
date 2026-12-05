@@ -45,6 +45,14 @@ struct bgp_cfg_out;
 extern void bgp_model_out_line(struct bgp_cfg_out *out, char *buf, size_t len);
 
 /*
+ * The software-version flags (old and new encoding) from the two leaves,
+ * capability/software-version (on) and -latest-encoding (latest), each
+ * resolved alone: off neither, on with the latest encoding the new one,
+ * else the old one, never both. One rule for a neighbor and the instance.
+ */
+extern void bgp_model_soft_version_flags(bool on, bool latest, bool *old_flag, bool *new_flag);
+
+/*
  * bgpd/bgp_model_rules.c, compiled into mgmtd and bgpd.
  */
 
@@ -141,6 +149,13 @@ struct bgp_model_layers {
 /* The layers of entry, a neighbor, interface neighbor or peer-group entry
  * (a peer-group has no group layer). */
 extern void bgp_model_layers_of(const struct lyd_node *entry, struct bgp_model_layers *layers);
+
+/*
+ * The peer-group entry name of the instance inst, NULL where it has none.
+ * Found by its key, so that a walk over the neighbors does not walk the
+ * instance once per neighbor.
+ */
+extern const struct lyd_node *bgp_model_peer_group(const struct lyd_node *inst, const char *name);
 
 /* The leaves that resolve together, and the keys that choose their layer. */
 enum bgp_model_unit {
@@ -252,6 +267,21 @@ extern bool bgp_model_remote_as_refused(const char *remote_as, const char *group
 /* afi: "ipv4" or "ipv6"; whether unicast and labeled unicast resolve to enable. */
 extern bool bgp_model_unicast_labeled_refused(const char *afi, bool unicast, bool labeled,
 					      char *text, size_t size);
+/*
+ * The address of a neighbor as the tree writes it: an IPv4 address in its
+ * IPv6 spelling (::ffff:a.b.c.d) is refused. bgpd would run the peer as an
+ * IPv6 one, which no IPv4 connection finds, beside a second entry with the
+ * IPv4 spelling for the same neighbor.
+ */
+extern bool bgp_model_neighbor_address_refused(const char *address, char *text, size_t size);
+/*
+ * The name of a peer-group: refused where a route-map's `match peer` or
+ * `match src-peer` reads it as something else than a group name, an IPv4
+ * or IPv6 address or the word local (route_match_peer_compile(),
+ * bgpd/bgp_routemap.c). The walk of bgp_model_instance_rules() puts
+ * "peer-group NAME: " in front.
+ */
+extern bool bgp_model_group_name_refused(const char *name, char *text, size_t size);
 
 /*
  * The rules of frr-bgp that read nothing but the candidate: what bgpd

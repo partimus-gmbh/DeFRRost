@@ -26,6 +26,8 @@
 
 #include "frregex_real.h"
 #include "northbound.h"
+#include "printfrr.h"
+#include "sockunion.h"
 #include "yang.h"
 #include "yang_wrappers.h"
 
@@ -817,10 +819,40 @@ bool bgp_model_unit_has(enum bgp_model_unit unit, const char *path)
 	return path_among(units[unit].keys, path) || path_among(units[unit].others, path);
 }
 
+const struct lyd_node *bgp_model_peer_group(const struct lyd_node *inst, const char *name)
+{
+	const struct lysc_node *schema;
+	const struct lyd_node *entry;
+	struct lyd_node *match = NULL;
+	char keys[XPATH_MAXLEN];
+	char quote = strchr(name, '\'') ? '"' : '\'';
+
+	if (!inst)
+		return NULL;
+	/*
+	 * An XPath literal cannot hold both quotes: such a name is found by
+	 * walking the instance.
+	 */
+	if (strchr(name, '\'') && strchr(name, '"')) {
+		LY_LIST_FOR (lyd_child(inst), entry)
+			if (is_named(entry, "peer-group") &&
+			    !strcmp(yang_dnode_get_string(entry, "name"), name))
+				return entry;
+		return NULL;
+	}
+	schema = lys_find_path(NULL, inst->schema, "peer-group", 0);
+	if (!schema)
+		return NULL;
+	snprintfrr(keys, sizeof(keys), "[name=%c%s%c]", quote, name, quote);
+	/* by the hash of the instance's children */
+	if (lyd_find_sibling_val(lyd_child(inst), schema, keys, 0, &match) != LY_SUCCESS)
+		return NULL;
+	return match;
+}
+
 void bgp_model_layers_of(const struct lyd_node *entry, struct bgp_model_layers *layers)
 {
 	const struct lyd_node *inst = lyd_parent(entry);
-	const struct lyd_node *other;
 	const char *group = NULL;
 
 	layers->own = entry;
@@ -831,10 +863,7 @@ void bgp_model_layers_of(const struct lyd_node *entry, struct bgp_model_layers *
 		group = yang_dnode_get_string(entry, "peer-group");
 	if (!group)
 		return;
-	LY_LIST_FOR (lyd_child(inst), other)
-		if (is_named(other, "peer-group") &&
-		    !strcmp(yang_dnode_get_string(other, "name"), group))
-			layers->group = other;
+	layers->group = bgp_model_peer_group(inst, group);
 }
 
 /* Whether layer writes path, or for a unit a key of it. */
@@ -955,6 +984,40 @@ bool bgp_model_unicast_labeled_refused(const char *afi, bool unicast, bool label
 	return true;
 }
 
+bool bgp_model_neighbor_address_refused(const char *address, char *text, size_t size)
+{
+	struct in6_addr in6;
+	char ipv4[INET_ADDRSTRLEN];
+
+	if (inet_pton(AF_INET6, address, &in6) != 1 || !IN6_IS_ADDR_V4MAPPED(&in6))
+		return false;
+	inet_ntop(AF_INET, &in6.s6_addr[12], ipv4, sizeof(ipv4));
+	snprintfrr(text, size,
+		   "an IPv4 address in IPv6 spelling, which no IPv4 connection finds: write it as %s",
+		   ipv4);
+	return true;
+}
+
+bool bgp_model_group_name_refused(const char *name, char *text, size_t size)
+{
+	union sockunion su;
+
+	/* as route_match_peer_compile() reads the argument of match peer */
+	if (!strcmp(name, "local")) {
+		strlcpy(text,
+			"a route-map's match peer reads this name as the word local, not as a peer-group",
+			size);
+		return true;
+	}
+	if (str2sockunion(name, &su) == 0) {
+		strlcpy(text,
+			"a route-map's match peer reads this name as an address, not as a peer-group",
+			size);
+		return true;
+	}
+	return false;
+}
+
 /* The data path of node below entry, without keys: "timers/holdtime". */
 static void relative_path(const struct lyd_node *entry, const struct lyd_node *node, char *path,
 			  size_t size)
@@ -1017,7 +1080,10 @@ static int neighbor_validate(const struct lyd_node *neighbor, char *errmsg, size
 	bgp_model_layers_of(neighbor, &layers);
 	remote_as = bgp_model_inherited_string(&layers, "remote-as", NULL);
 	group = bgp_model_inherited_string(&layers, "peer-group", NULL);
-	refused = bgp_model_remote_as_refused(remote_as, group, text, sizeof(text));
+	refused = bgp_model_neighbor_address_refused(yang_dnode_get_string(neighbor, "address"),
+						     text, sizeof(text));
+	if (!refused)
+		refused = bgp_model_remote_as_refused(remote_as, group, text, sizeof(text));
 	/* the YANG counts characters, the message goes out in at most so many bytes */
 	message = bgp_model_inherited_string(&layers, "shutdown-message", "");
 	if (!refused)
@@ -1039,9 +1105,22 @@ static int neighbor_validate(const struct lyd_node *neighbor, char *errmsg, size
 	return NB_ERR_VALIDATION;
 }
 
+/* The rules of a peer-group of the base instance on its own entry. */
+static int group_validate(const struct lyd_node *group, char *errmsg, size_t errmsg_len)
+{
+	const char *name = yang_dnode_get_string(group, "name");
+	char text[256];
+
+	if (!bgp_model_group_name_refused(name, text, sizeof(text)))
+		return NB_OK;
+	snprintfrr(errmsg, errmsg_len, "peer-group %s: %s", name, text);
+	return NB_ERR_VALIDATION;
+}
+
 /*
  * The neighbors and peer-groups of the base instance: first a leaf bgpd
- * does not build, in any of them, then the rules of each neighbor.
+ * does not build, in any of them, then the rules of each peer-group, then
+ * those of each neighbor.
  */
 static int neighbors_validate(const struct lyd_node *base, char *errmsg, size_t errmsg_len)
 {
@@ -1055,6 +1134,9 @@ static int neighbors_validate(const struct lyd_node *base, char *errmsg, size_t 
 		if (leaf)
 			return not_built_refused(leaf, errmsg, errmsg_len);
 	}
+	LY_LIST_FOR (lyd_child(base), entry)
+		if (ret == NB_OK && is_named(entry, "peer-group"))
+			ret = group_validate(entry, errmsg, errmsg_len);
 	LY_LIST_FOR (lyd_child(base), entry)
 		if (ret == NB_OK && is_named(entry, "neighbor"))
 			ret = neighbor_validate(entry, errmsg, errmsg_len);

@@ -26,10 +26,11 @@
 
 #include <zebra.h>
 
+#include "hash.h"
+#include "jhash.h"
 #include "linklist.h"
 #include "log.h"
 #include "memory.h"
-#include "monotime.h"
 #include "sockunion.h"
 #include "yang.h"
 
@@ -381,13 +382,12 @@ static void neighbor_resolve(struct bgp *bgp, const struct lyd_node *entry,
 	keepalive = bgp_model_inherited_number(&layers, "timers/keepalive", DFLT_BGP_KEEPALIVE);
 	want->keepalive = MIN(keepalive, want->holdtime / 3);
 
-	/* enablement and encoding resolve alone, the flags follow from both (OLD wins in the OPEN) */
+	/* enablement and encoding resolve alone, the flags follow from both, as for the instance */
 	on = bgp_model_inherited_bool(&layers, "capability/software-version",
 				      bgp_profile_bool(BGP_PROFILE_BOOL_SOFT_VERSION));
 	latest = bgp_model_inherited_bool(&layers, "capability/software-version-latest-encoding",
 					  false);
-	want->soft_version_old = on && !latest;
-	want->soft_version_new = on && latest;
+	bgp_model_soft_version_flags(on, latest, &want->soft_version_old, &want->soft_version_new);
 
 	for (i = 0; i < array_size(family_rows); i++) {
 		snprintfrr(path, sizeof(path), "address-family/%s/admin-state",
@@ -670,18 +670,6 @@ static void neighbor_make(struct bgp *bgp, struct neighbor_want *want)
 		neighbor_plan_write(want);
 }
 
-/* Whether a peer-group of the tree has the name. */
-static bool tree_group(const struct lyd_node *inst, const char *name)
-{
-	const struct lyd_node *entry;
-
-	LY_LIST_FOR (lyd_child(inst), entry)
-		if (is_named(entry, "peer-group") &&
-		    !strcmp(yang_dnode_get_string(entry, "name"), name))
-			return true;
-	return false;
-}
-
 /* The memberships of the tree's peer-groups that bgp does not have yet. */
 static void memberships_make(struct bgp *bgp, const struct lyd_node *inst)
 {
@@ -704,19 +692,34 @@ static void memberships_end(struct bgp *bgp, const struct lyd_node *inst)
 	struct listnode *node, *nnode;
 
 	for (ALL_LIST_ELEMENTS(bgp->memberships, node, nnode, membership))
-		if (!tree_group(inst, membership->name))
+		if (!bgp_model_peer_group(inst, membership->name))
 			bgp_membership_delete(membership);
 }
 
-/* Whether a neighbor of wants resolved to peer. */
-static bool wanted(const struct neighbor_want *wants, size_t count, const struct peer *peer)
+/*
+ * The peers the neighbors of wants resolved to, as a set: the removal asks
+ * it once per peer of the instance, so that the walk stays linear in the
+ * peers and the neighbors.
+ */
+static unsigned int peer_key(const void *data)
 {
+	return jhash(&data, sizeof(data), 0);
+}
+
+static bool peer_same(const void *a, const void *b)
+{
+	return a == b;
+}
+
+static struct hash *wanted_peers(const struct neighbor_want *wants, size_t count)
+{
+	struct hash *peers = hash_create(peer_key, peer_same, "BGP model wanted peers");
 	size_t i;
 
 	for (i = 0; i < count; i++)
-		if (wants[i].peer == peer)
-			return true;
-	return false;
+		if (wants[i].peer)
+			(void)hash_get(peers, wants[i].peer, hash_alloc_intern);
+	return peers;
 }
 
 void bgp_model_neighbors_apply(struct bgp *bgp, const struct lyd_node *inst)
@@ -726,12 +729,11 @@ void bgp_model_neighbors_apply(struct bgp *bgp, const struct lyd_node *inst)
 	size_t count = 0, gone_count = 0, applied_count = 0, i;
 	const struct lyd_node *entry;
 	struct listnode *node;
-	struct timeval start;
+	struct hash *wanted;
 	struct peer *peer;
 
 	assert(bgp_session_held());
 	owners_check();
-	monotime(&start);
 
 	/* every neighbor resolved, no call */
 	LY_LIST_FOR (lyd_child(inst), entry)
@@ -753,10 +755,12 @@ void bgp_model_neighbors_apply(struct bgp *bgp, const struct lyd_node *inst)
 	if (listcount(bgp->peer))
 		gone = XCALLOC(MTYPE_BGP_MODEL_NEIGHBOR,
 			       listcount(bgp->peer) * sizeof(union sockunion));
+	wanted = wanted_peers(wants, count);
 	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
 		if (peer_is_config_node(peer) && !peer_dynamic_neighbor(peer) && !peer->conf_if &&
-		    !wanted(wants, count, peer))
+		    !hash_lookup(wanted, peer))
 			gone[gone_count++] = peer->connection->su;
+	hash_clean_and_free(&wanted, NULL);
 
 	/* the plans of the peers that stay, before any call */
 	for (i = 0; i < count; i++)
@@ -789,7 +793,6 @@ void bgp_model_neighbors_apply(struct bgp *bgp, const struct lyd_node *inst)
 	XFREE(MTYPE_BGP_MODEL_NEIGHBOR, gone);
 	XFREE(MTYPE_BGP_MODEL_NEIGHBOR, wants);
 
-	/* The cost of the walk, per finish */
-	zlog_debug("BGP model: %zu neighbors applied, %zu removed, in %lld us", applied_count,
-		   gone_count, (long long)monotime_since(&start, NULL));
+	/* what the walk did; its cost, the release included, is logged by the finish */
+	zlog_debug("BGP model: %zu neighbors applied, %zu removed", applied_count, gone_count);
 }

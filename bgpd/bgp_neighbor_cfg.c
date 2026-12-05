@@ -1055,7 +1055,7 @@ enum bgp_cfg_result bgp_neighbor_interface_set(struct bgp *bgp, const char *conf
 		if (as_str)
 			ret = peer_remote_as(bgp, NULL, conf_if, &as, as_type, as_str);
 	} else {
-		peer = peer_create(NULL, conf_if, bgp, bgp->as, as, as_type, NULL, true, as_str,
+		peer = peer_create(NULL, conf_if, bgp, as, as_type, NULL, true, as_str,
 				   CONNECTION_OUTGOING);
 
 		if (!peer) {
