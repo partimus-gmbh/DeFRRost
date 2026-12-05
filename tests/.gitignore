@@ -27,6 +27,7 @@ frr_northbound*
 /bgpd/test_bgp_neighbor_cli
 /bgpd/test_bgp_table
 /bgpd/test_bgp_vpn_cfg_rules
+/bgpd/test_bgp_vpn_cli
 /bgpd/test_capability
 /bgpd/test_community
 /bgpd/test_ecommunity
