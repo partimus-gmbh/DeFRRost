@@ -1717,8 +1717,9 @@ extern enum bgp_cfg_result bgp_neighbor_af_unsuppress_map_unset(struct peer *pee
  * peer_advertise_map_set() (bgp_conditional_adv.c), which answers 0 on
  * every path. Unlike the other filters it also calls
  * peer_on_policy_change() for the group's conf, and
- * bgp_conditional_adv_enable() for each neighbor or conf that had no
- * advertise-map.
+ * bgp_conditional_adv_recount() for each neighbor or conf that had no
+ * advertise-map: the count of the instance is the number of neighbor
+ * families that hold one (the conf of a group is not counted).
  *
  * The removal takes no names and no condition: the classic helper hands
  * the typed ones to peer_advertise_map_unset(), which reads none of them
@@ -1726,16 +1727,11 @@ extern enum bgp_cfg_result bgp_neighbor_af_unsuppress_map_unset(struct peer *pee
  * whose removal path reads only peer, afi and safi, and to no other
  * callee). The setter passes NULL and CONDITION_EXIST. The callee answers
  * 0 on every path and does nothing when the neighbor or group holds no
- * advertise-map. Kept: whatever names the command was given, the
- * advertise-map in place is removed; on a member it takes only the
- * advertise-map's name and route-map of the group (PEER_STR_ATTR_INHERIT,
- * PEER_ATTR_INHERIT), not its condition map nor its condition, and does
- * not call bgp_conditional_adv_disable(). That holds also when the group
- * has no advertise-map: the member then holds no advertise-map name but
- * keeps its condition map name, map and condition. The next advertise-map
- * the member gets (its own or the group's) frees that name:
- * peer_advertise_map_filter_update() frees both names whether an
- * advertise-map is in place or not.
+ * advertise-map. Whatever names the command was given, the advertise-map
+ * in place is removed. A member takes its group's whole condition (the
+ * advertise-map, the condition map and the condition) through
+ * peer_advertise_map_filter_update(), or holds none when the group has
+ * none; either way the count is derived again.
  */
 extern enum bgp_cfg_result
 bgp_neighbor_af_advertise_map_set(struct peer *peer, afi_t afi, safi_t safi,

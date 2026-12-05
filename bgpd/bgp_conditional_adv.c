@@ -312,25 +312,41 @@ static void bgp_conditional_adv_timer(struct event *t)
 	}
 }
 
-void bgp_conditional_adv_enable(struct peer *peer, afi_t afi, safi_t safi)
+/*
+ * The count of advertise-maps of bgp and its scanner, derived from what is
+ * configured: every neighbor family of the instance that holds an
+ * advertise-map counts once. The scanner runs while the count is not 0. The
+ * paths that change an advertise-map (set, unset, a member taking its
+ * group's, a neighbor that goes) call this after the change; none of them
+ * counts up or down, so none can skip a step. They call it when a neighbor
+ * family gains or loses its advertise-map, which keeps the walk off the
+ * paths that change nothing here. The conf of a peer-group is no
+ * neighbor (the scanner walks bgp->peer) and is not counted. An instance
+ * that is being deleted has no scanner.
+ */
+void bgp_conditional_adv_recount(struct bgp *bgp)
 {
-	struct bgp *bgp = peer->bgp;
+	struct listnode *node;
+	struct peer *peer;
+	afi_t afi;
+	safi_t safi;
+	uint32_t count = 0;
 
-	assert(bgp);
+	if (!CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+		for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
+			if (!peer_is_config_node(peer))
+				continue;
+			FOREACH_AFI_SAFI (afi, safi)
+				if (peer->filter[afi][safi].advmap.aname)
+					count++;
+		}
 
-	/* This flag is used to monitor conditional routes status in BGP table,
-	 * and advertise/withdraw routes only when there is a change in BGP
-	 * table w.r.t conditional routes
-	 */
-	peer->advmap_config_change[afi][safi] = true;
+	bgp->condition_filter_count = count;
+	bgp_cond_adv_debug("%s: condition_filter_count %u", __func__, count);
 
-	/* advertise-map is already configured on at least one of its
-	 * neighbors (AFI/SAFI). So just increment the counter.
-	 */
-	if (++bgp->condition_filter_count > 1) {
-		bgp_cond_adv_debug("%s: condition_filter_count %d", __func__,
-				   bgp->condition_filter_count);
-
+	if (!count) {
+		if (event_is_scheduled(bgp->t_condition_check))
+			event_cancel(&bgp->t_condition_check);
 		return;
 	}
 
@@ -338,27 +354,6 @@ void bgp_conditional_adv_enable(struct peer *peer, afi_t afi, safi_t safi)
 	if (!event_is_scheduled(bgp->t_condition_check))
 		event_add_timer(bm->master, bgp_conditional_adv_timer, bgp, 0,
 				&bgp->t_condition_check);
-}
-
-void bgp_conditional_adv_disable(struct peer *peer, afi_t afi, safi_t safi)
-{
-	struct bgp *bgp = peer->bgp;
-
-	assert(bgp);
-
-	/* advertise-map is not configured on any of its neighbors or
-	 * it is configured on more than one neighbor(AFI/SAFI).
-	 * So there's nothing to do except decrementing the counter.
-	 */
-	if (--bgp->condition_filter_count != 0) {
-		bgp_cond_adv_debug("%s: condition_filter_count %d", __func__,
-				   bgp->condition_filter_count);
-
-		return;
-	}
-
-	/* Last filter removed. So cancel conditional routes polling thread. */
-	event_cancel(&bgp->t_condition_check);
 }
 
 void bgp_conditional_adv_period_set(struct bgp *bgp, uint32_t period)
@@ -410,11 +405,9 @@ static void peer_advertise_map_filter_update(struct peer *peer, afi_t afi,
 	if (!set) {
 		memset(&filter->advmap, 0, sizeof(filter->advmap));
 
-		/* decrement condition_filter_count delete timer if
-		 * this is the last advertise-map to be removed.
-		 */
+		/* The last advertise-map removed cancels the scanner. */
 		if (filter_exists)
-			bgp_conditional_adv_disable(peer, afi, safi);
+			bgp_conditional_adv_recount(peer->bgp);
 
 		/* Process peer route updates. */
 		peer_on_policy_change(peer, afi, safi, 1);
@@ -431,10 +424,10 @@ static void peer_advertise_map_filter_update(struct peer *peer, afi_t afi,
 	route_map_counter_increment(filter->advmap.amap);
 	peer->advmap_config_change[afi][safi] = true;
 
-	/* Increment condition_filter_count and/or create timer. */
+	/* The first advertise-map starts the scanner. */
 	if (!filter_exists) {
 		filter->advmap.update_type = UPDATE_TYPE_ADVERTISE;
-		bgp_conditional_adv_enable(peer, afi, safi);
+		bgp_conditional_adv_recount(peer->bgp);
 	}
 
 	/* Process peer route updates. */
@@ -501,12 +494,22 @@ int peer_advertise_map_unset(struct peer *peer, afi_t afi, safi_t safi,
 	UNSET_FLAG(peer->filter_override[afi][safi][RMAP_OUT],
 		   PEER_FT_ADVERTISE_MAP);
 
-	/* Inherit configuration from peer-group if peer is member. */
+	/*
+	 * A member takes its group's whole condition: the advertise-map, the
+	 * condition map and the condition, or none when the group has none.
+	 */
 	if (peer_group_active(peer)) {
-		PEER_STR_ATTR_INHERIT(peer, peer->group,
-				      filter[afi][safi].advmap.aname,
-				      MTYPE_BGP_FILTER_NAME);
-		PEER_ATTR_INHERIT(peer, peer->group, filter[afi][safi].advmap.amap);
+		struct bgp_filter *gfilter = &peer->group->conf->filter[afi][safi];
+
+		if (gfilter->advmap.aname)
+			peer_advertise_map_filter_update(peer, afi, safi, gfilter->advmap.aname,
+							 gfilter->advmap.amap,
+							 gfilter->advmap.cname,
+							 gfilter->advmap.cmap,
+							 gfilter->advmap.condition, true);
+		else
+			peer_advertise_map_filter_update(peer, afi, safi, NULL, NULL, NULL, NULL,
+							 CONDITION_EXIST, false);
 	} else
 		peer_advertise_map_filter_update(
 			peer, afi, safi, advertise_name, advertise_map,
