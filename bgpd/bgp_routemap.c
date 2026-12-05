@@ -3225,6 +3225,43 @@ static const struct route_map_rule_cmd route_set_lcommunity_cmd = {
 	route_set_lcommunity_free,
 };
 
+/*
+ * The community list a set clause of a community kind names: the first word
+ * of its text, as the compile functions below read it ("NAME" for
+ * large-comm-list and extended-comm-list, "NAME delete|add|replace" for the
+ * three comm-list rules). The route-map depends on the list as `match
+ * community` does on its own, so a change of the list makes bgpd evaluate
+ * the route-map anew, wherever the map is applied. Without it a list edit
+ * changed nothing until some other event evaluated the map. The name is
+ * returned as a span of arg: it has no length limit of its own.
+ */
+static const char *route_comm_list_dependency(const char *arg, size_t *len)
+{
+	*len = strcspn(arg, " ");
+	return arg;
+}
+
+static const char *route_set_clist_dependency(const char *arg, size_t *len,
+					      route_map_event_t *event)
+{
+	*event = RMAP_EVENT_CLIST_ADDED;
+	return route_comm_list_dependency(arg, len);
+}
+
+static const char *route_set_lclist_dependency(const char *arg, size_t *len,
+					       route_map_event_t *event)
+{
+	*event = RMAP_EVENT_LLIST_ADDED;
+	return route_comm_list_dependency(arg, len);
+}
+
+static const char *route_set_eclist_dependency(const char *arg, size_t *len,
+					       route_map_event_t *event)
+{
+	*event = RMAP_EVENT_ECLIST_ADDED;
+	return route_comm_list_dependency(arg, len);
+}
+
 /* `set large-comm-list (<1-99>|<100-500>|WORD) delete' */
 
 /* For large community set mechanism. */
@@ -3305,6 +3342,8 @@ static const struct route_map_rule_cmd route_set_lcommunity_delete_cmd = {
 	route_set_lcommunity_delete,
 	route_set_lcommunity_delete_compile,
 	route_set_lcommunity_delete_free,
+	NULL,
+	route_set_lclist_dependency,
 };
 
 
@@ -3407,6 +3446,8 @@ static const struct route_map_rule_cmd route_set_community_delete_cmd = {
 	route_set_community_change,
 	route_set_community_change_compile,
 	route_set_community_change_free,
+	NULL,
+	route_set_clist_dependency,
 };
 
 static const struct route_map_rule_cmd route_set_community_add_cmd = {
@@ -3414,6 +3455,8 @@ static const struct route_map_rule_cmd route_set_community_add_cmd = {
 	route_set_community_change,
 	route_set_community_change_compile,
 	route_set_community_change_free,
+	NULL,
+	route_set_clist_dependency,
 };
 
 static const struct route_map_rule_cmd route_set_community_replace_cmd = {
@@ -3421,6 +3464,8 @@ static const struct route_map_rule_cmd route_set_community_replace_cmd = {
 	route_set_community_change,
 	route_set_community_change_compile,
 	route_set_community_change_free,
+	NULL,
+	route_set_clist_dependency,
 };
 
 /* `set extcomm-list (<1-99>|<100-500>|WORD) delete' */
@@ -3495,6 +3540,8 @@ static const struct route_map_rule_cmd route_set_ecommunity_delete_cmd = {
 	route_set_ecommunity_delete,
 	route_set_ecommunity_delete_compile,
 	route_set_ecommunity_delete_free,
+	NULL,
+	route_set_eclist_dependency,
 };
 
 /* `set extcommunity rt COMMUNITY' */
@@ -5083,6 +5130,71 @@ static void bgp_route_map_update_peer_group(const char *rmap_name,
 }
 
 /*
+ * The network of dest (a node of a static_routes table that holds a
+ * bgp_static) follows the route-map rmap_name: its pointer is bound to map
+ * (NULL when the map is gone, the network then is denied) and, with
+ * route_update, the network is evaluated anew.
+ */
+static void bgp_route_map_process_static(struct bgp *bgp, const char *rmap_name,
+					 struct route_map *map, struct bgp_dest *dest, afi_t afi,
+					 safi_t safi, bool route_update)
+{
+	struct bgp_static *bgp_static = bgp_dest_get_bgp_static_info(dest);
+	const struct prefix *p;
+
+	if (!bgp_static || !bgp_static->rmap.name || strcmp(rmap_name, bgp_static->rmap.name) != 0)
+		return;
+
+	if (!bgp_static->rmap.map)
+		route_map_counter_increment(map);
+
+	bgp_static->rmap.map = map;
+
+	if (!route_update || bgp_static->backdoor)
+		return;
+
+	p = bgp_dest_get_prefix(dest);
+	if (bgp_debug_zebra(p))
+		zlog_debug("Processing route_map %s(%s:%s) update on static route %pFX", rmap_name,
+			   afi2str(afi), safi2str(safi), p);
+	bgp_static_update(bgp, p, bgp_static, afi, safi);
+}
+
+/*
+ * Every network of bgp that names rmap_name follows it, in every family.
+ * The networks of a VPN, ENCAP or EVPN family sit one level down, in a
+ * table per RD below the node of the RD (bgp_static_add() walks them the
+ * same way); each holds its own RD for bgp_static_update(). A walk that
+ * read only the one-level tables of the families that update the FIB
+ * would leave a VPN or EVPN network with the map it had when it was
+ * configured (none, if the map came later: denied for good), never
+ * evaluated again on a change of its map or of a list the map names.
+ */
+static void bgp_route_map_process_statics(struct bgp *bgp, const char *rmap_name,
+					  struct route_map *map, afi_t afi, safi_t safi,
+					  bool route_update)
+{
+	struct bgp_dest *dest, *rm;
+	struct bgp_table *table;
+
+	for (dest = bgp_table_top(bgp->static_routes[afi][safi]); dest;
+	     dest = bgp_route_next(dest)) {
+		if (safi != SAFI_MPLS_VPN && safi != SAFI_ENCAP && safi != SAFI_EVPN) {
+			bgp_route_map_process_static(bgp, rmap_name, map, dest, afi, safi,
+						     route_update);
+			continue;
+		}
+
+		table = bgp_dest_get_bgp_table_info(dest);
+		if (!table)
+			continue;
+		for (rm = bgp_table_top(table); rm; rm = bgp_route_next(rm))
+			bgp_route_map_process_static(bgp, rmap_name, map, rm, afi, safi,
+						     route_update);
+	}
+}
+
+/*
  * Note that if an extreme number (tens of thousands) of route-maps are in use
  * and if bgp has an extreme number of peers, network statements, etc then this
  * function can consume a lot of cycles. This is due to this function being
@@ -5098,7 +5210,6 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 	safi_t safi;
 	struct peer *peer;
 	struct bgp_dest *bn;
-	struct bgp_static *bgp_static;
 	struct bgp_aggregate *aggregate;
 	struct listnode *node, *nnode;
 	struct route_map *map;
@@ -5127,6 +5238,10 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 	/* update peer-group config (template) */
 	bgp_route_map_update_peer_group(rmap_name, map, bgp);
 
+	/* For network route-map updates, in every family. */
+	FOREACH_AFI_SAFI (afi, safi)
+		bgp_route_map_process_statics(bgp, rmap_name, map, afi, safi, route_update);
+
 	FOREACH_AFI_SAFI (afi, safi) {
 		/* For table route-map updates. */
 		if (!bgp_fibupd_safi(safi))
@@ -5153,39 +5268,6 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 					safi2str(safi));
 			if (route_update)
 				bgp_zebra_announce_table(bgp, afi, safi);
-		}
-
-		/* For network route-map updates. */
-		for (bn = bgp_table_top(bgp->static_routes[afi][safi]); bn;
-		     bn = bgp_route_next(bn)) {
-			bgp_static = bgp_dest_get_bgp_static_info(bn);
-			if (!bgp_static)
-				continue;
-
-			if (!bgp_static->rmap.name
-			    || (strcmp(rmap_name, bgp_static->rmap.name) != 0))
-				continue;
-
-			if (!bgp_static->rmap.map)
-				route_map_counter_increment(map);
-
-			bgp_static->rmap.map = map;
-
-			if (route_update && !bgp_static->backdoor) {
-				const struct prefix *bn_p =
-					bgp_dest_get_prefix(bn);
-
-				if (bgp_debug_zebra(bn_p))
-					zlog_debug(
-						"Processing route_map %s(%s:%s) update on static route %s",
-						rmap_name, afi2str(afi),
-						safi2str(safi),
-						inet_ntop(bn_p->family,
-							  &bn_p->u.prefix, buf,
-							  sizeof(buf)));
-				bgp_static_update(bgp, bn_p, bgp_static, afi,
-						  safi);
-			}
 		}
 
 		/* For aggregate-address route-map updates. */
