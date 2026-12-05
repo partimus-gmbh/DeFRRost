@@ -33,6 +33,7 @@ import json
 import os
 
 from lib import topotest
+from lib.bgp_restart_peers import sessions_before, wait_sessions_back
 from lib.mgmt_edit import config, config_loads_ok, edit_ok
 from lib.topogen import Topogen
 
@@ -403,6 +404,9 @@ def cold_start(tgen, model):
     in place at the end."""
     r1 = tgen.gears["r1"]
     live = observation(tgen)
+    # r3's routes are read on sessions after each restart
+    peers = [(tgen.gears[name], "192.0.2.1") for name in ("r2", "r4", "r5")]
+    peers.append((tgen.gears["r3"], R1_TO_R3))
 
     def same(when):
         def check():
@@ -412,18 +416,22 @@ def cold_start(tgen, model):
         return check
 
     if model:
+        before = sessions_before(peers)
         r1.net.killRouterDaemons(["bgpd"])
         wait_for(backend(r1, present=False), "bgpd did not stop")
         r1.net.startRouterDaemons(["bgpd"])
         wait_for(backend(r1), "bgpd did not come back")
+        wait_sessions_back(peers, before)
         wait_for(same("after a restart of bgpd"), "restart of bgpd", count=90)
     try:
+        before = sessions_before(peers)
         assert "[OK]" in r1.vtysh_cmd("write memory")
         r1.stop()
         r1.start()
         config_loads_ok(r1)
         if model:
             wait_for(backend(r1), "bgpd did not come back")
+        wait_sessions_back(peers, before)
         wait_for(same("after a cold start"), "cold start", count=90)
     finally:
         with open(os.path.join(CWD, "r1", "frr.conf")) as conf:

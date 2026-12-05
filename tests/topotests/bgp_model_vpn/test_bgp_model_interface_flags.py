@@ -46,6 +46,7 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib.bgp_restart_peers import sessions_before, wait_sessions_back
 from lib.mgmt_edit import config, config_loads_ok, edit_ok, edit_refused
 from lib.topogen import Topogen
 from tenant_lib import (
@@ -65,6 +66,8 @@ TOPOLOGY = "ifflags"
 MODULE = "frr-bgp:bgp"
 INTERFACES = BGP + "/all-instances/interface"
 
+# r1 as r2's neighbor
+R1 = "192.0.2.1"
 R2 = "192.0.2.2"
 R3 = "192.0.3.3"
 RD = "65003:1"
@@ -269,17 +272,21 @@ def kernel_has(router, device):
     )
 
 
-def cold_start(router, check, what):
+def cold_start(router, check, what, *, peers):
     """write memory, then a restart of all of router's daemons, which load
     the saved file: check passes after it. ifflags/r1/frr.conf goes back in
     place at the end, so that a later start of a daemon does not load the
-    saved tree."""
+    saved tree. peers: the (peer router, address of
+    router) whose sessions must be new before check runs
+    (lib/bgp_restart_peers.py)."""
+    before = sessions_before(peers)
     try:
         assert "[OK]" in router.vtysh_cmd("write memory")
         router.stop()
         router.start()
         config_loads_ok(router)
         wait_for(backend(router), "bgpd did not come back")
+        wait_sessions_back(peers, before)
         wait_for(check, what, count=90)
     finally:
         with open(os.path.join(CWD, TOPOLOGY, "r1", "frr.conf")) as conf:
@@ -531,12 +538,13 @@ def test_a_cold_start_and_a_bgpd_restart_keep_the_flags(tgen):
             return "bgpd runs the interfaces with %s" % got
         return r2_label_is_r1s(r2, True)()
 
-    cold_start(r1, as_before, "the flags after a cold start")
+    # r2's label is read on a session after the restarts
+    cold_start(r1, as_before, "the flags after a cold start", peers=((r2, R1),))
     make_late(r1)
     wait_for(flags_are(r1, LATE, forwarding), "r1-late made after a cold start")
 
     # bgpd alone, r1-late there: the flags of both at the commit of its start
-    restart_bgpd(r1)
+    restart_bgpd(r1, peers=((r2, R1),))
     wait_for(flags_are(r1, LATE, forwarding), "r1-late after a restart of bgpd")
     wait_for(flags_are(r1, "r1-eth1", switching), "r1-eth1 after a restart of bgpd")
     wait_for(r2_label_is_r1s(r2, True), "r2 with r1's label after a restart of bgpd")

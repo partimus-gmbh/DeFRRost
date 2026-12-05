@@ -20,6 +20,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.bgp_restart_peers import sessions_before, wait_sessions_back
 from lib.mgmt_edit import config_loads_ok
 
 BGP = "/frr-bgp:bgp"
@@ -166,11 +167,15 @@ def write_file(router, path, content):
         os.unlink(fname)
 
 
-def cold_start(router, check, what):
+def cold_start(router, check, what, *, peers):
     """write memory, then a restart of all of router's daemons, which load
     the saved file: check passes after it. The topology's r1/frr.conf goes
     back in place at the end, so that a later start of a daemon does not
-    load the saved tree."""
+    load the saved tree. peers: the (peer router,
+    address of router) whose sessions must be new before check runs
+    (lib/bgp_restart_peers.py), so that a check at a peer reads what the
+    new bgpd sent."""
+    before = sessions_before(peers)
     try:
         assert "[OK]" in router.vtysh_cmd("write memory")
         router.stop()
@@ -180,21 +185,24 @@ def cold_start(router, check, what):
         router.start()
         config_loads_ok(router)
         wait_for(backend(router), "bgpd did not come back")
+        wait_sessions_back(peers, before)
         wait_for(check, what, count=90)
     finally:
         with open(os.path.join(CWD, "r1", "frr.conf")) as conf:
             write_file(router, "/etc/frr/frr.conf", conf.read())
 
 
-def restart_bgpd(router):
+def restart_bgpd(router, *, peers):
     """Stop and start router's bgpd: a model bgpd takes mgmtd's running at
     its start. The start loads /etc/frr/frr.conf again, which holds no
-    BGP (r1/frr.conf)."""
+    BGP (r1/frr.conf). peers: as for cold_start()."""
+    before = sessions_before(peers)
     router.net.killRouterDaemons(["bgpd"])
     wait_for(backend(router, present=False), "bgpd did not stop")
     router.net.startRouterDaemons(["bgpd"])
     config_loads_ok(router)
     wait_for(backend(router), "bgpd did not come back")
+    wait_sessions_back(peers, before)
 
 
 def neighbor(router, address):

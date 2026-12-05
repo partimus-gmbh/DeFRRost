@@ -371,7 +371,7 @@ def test_a_cold_start_with_a_view_and_its_neighbor(tgen):
     commit_view(r1, neighbor=[{"address": R2, "remote-as": 65002}])
     wait_for(talks_to(r2, R1, VIEW_AS), "r2 does not talk to the view", count=90)
     before2, before3 = session(r2, R1), session(r3, R1)
-    restart_bgpd(r1)
+    restart_bgpd(r1, peers=((r2, R1), (r3, R1)))
     wait_for(back_up(r2, R1, before2), "r2 did not come back", count=90)
     wait_for(back_up(r3, R1, before3), "r3 did not come back", count=90)
     wait_for(talks_to(r2, R1, VIEW_AS), "r2 does not talk to the view")
