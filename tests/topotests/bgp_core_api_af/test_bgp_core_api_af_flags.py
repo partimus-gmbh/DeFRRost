@@ -163,17 +163,35 @@ HERE = node("ipv4_unicast")
 
 # Refused for a neighbor that is not internal, in both forms: "% Invalid
 # command. Not an internal neighbor" with CMD_WARNING_CONFIG_FAILED, on
-# 192.0.2.2, PG and its member, r1-eth0, 192.0.2.5 and 192.0.2.6.
-# Accepted on 192.0.2.4, which the rows of every other node use.
-ROUTE_REFLECTOR_CLIENT = table(
-    "route-reflector-client", CORE + EVPN + FLOWSPEC, True, "192.0.2.4"
-)
+# 192.0.2.2, PG and its member, r1-eth0, 192.0.2.5 (the rows of the
+# labeled-unicast nodes that table() gives) and 192.0.2.6 (the rows of
+# RED). Accepted on the internal neighbor 192.0.2.4 in every node of the
+# default instance: in the core nodes and l2vpn evpn, where it is active,
+# and in the flowspec and labeled-unicast nodes, where it is not active and
+# the configuration prints nothing of it (the rows behind the four of
+# IPv4 unicast). Accepted on 192.0.2.7, an internal neighbor that the last
+# rows give RED, in every node of RED (active in IPv4 unicast only), which
+# has no internal neighbor of its own.
+RRC = "route-reflector-client"
+ROUTE_REFLECTOR_CLIENT = table(RRC, CORE + EVPN + FLOWSPEC, True, "192.0.2.4")
 ROUTE_REFLECTOR_CLIENT += [
-    on("192.0.2.4", "route-reflector-client", HERE),
-    on("192.0.2.4", "route-reflector-client", HERE),
-    off("192.0.2.4", "route-reflector-client", HERE),
-    off("192.0.2.4", "route-reflector-client", HERE),
+    on("192.0.2.4", RRC, HERE),
+    on("192.0.2.4", RRC, HERE),
+    off("192.0.2.4", RRC, HERE),
+    off("192.0.2.4", RRC, HERE),
 ]
+for _family in LABELED:
+    ROUTE_REFLECTOR_CLIENT += [
+        on("192.0.2.4", RRC, node(_family)),
+        off("192.0.2.4", RRC, node(_family)),
+    ]
+ROUTE_REFLECTOR_CLIENT.append((RED, "neighbor 192.0.2.7 remote-as 65001"))
+for _family in IN_RED:
+    ROUTE_REFLECTOR_CLIENT += [
+        on("192.0.2.7", RRC, node(_family, RED)),
+        off("192.0.2.7", RRC, node(_family, RED)),
+    ]
+ROUTE_REFLECTOR_CLIENT.append((RED, "no neighbor 192.0.2.7"))
 
 # Refused for an internal neighbor in both forms: "% remove-private-AS
 # cannot be configured for IBGP peers" on 192.0.2.4. Kept: only the plain

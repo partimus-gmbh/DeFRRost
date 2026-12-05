@@ -245,7 +245,11 @@ UNSUPPRESS_MAP = everywhere(LISTS, IN_RED, "unsuppress-map U1", "unsuppress-map 
 # Kept: the removal takes any names and condition and removes the
 # advertise-map in place, and does nothing without one. The removal on a
 # member takes the name of the group's advertise-map and keeps its own
-# condition map and condition.
+# condition map and condition (the 7th of the last 11 rows), also when the
+# group has none (the 10th), which leaves the member a condition name
+# without an advertise-map. The member's next advertise-map (the last row)
+# frees that name; it leaked before peer_advertise_map_filter_update()
+# freed both names without an advertise-map in place.
 ADVERTISE_EXIST = "advertise-map AM exist-map CM"
 ADVERTISE_MAP = (
     everywhere(LISTS, IN_RED, ADVERTISE_EXIST, ADVERTISE_EXIST)
