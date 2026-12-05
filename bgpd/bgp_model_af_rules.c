@@ -15,9 +15,15 @@
 
 #include <zebra.h>
 
+#ifdef GNU_LINUX
+#include <linux/rtnetlink.h> /* RT_TABLE_MAIN, RT_TABLE_LOCAL */
+#endif
+
 #include "northbound.h"
+#include "prefix.h"
 #include "printfrr.h"
 #include "yang.h"
+#include "yang_wrappers.h"
 
 #include "bgpd/bgp_model.h"
 
@@ -106,12 +112,45 @@ unsigned int bgp_model_af_kind(const struct lyd_node *inst)
 #define FAM_UPA (FAM_V4U | FAM_V6U)
 /* prefer-global-next-hop: IPv6 unicast and multicast */
 #define FAM_PREFER_GLOBAL (FAM_V6U | FAM_V6M)
+/* distance-by-source: unicast and multicast */
+#define FAM_DBS (FAM_V4U | FAM_V4M | FAM_V6U | FAM_V6M)
+/* redistribution: the base instance only (a view takes no zebra routes), not a tenant yet */
+#define IN_REDIST BGP_MODEL_AF_IN_BASE
 
 /*
  * What bgpd applies. A setting bgpd builds has its rows here, not in
  * bgp_model_af_not_built.
  */
 const struct bgp_model_af_row bgp_model_af_built[] = {
+	/* The lists, of the base instance and the views (bgpd/bgp_model_af.c) */
+	ROW_IN("network", FAM_UNI, IN_RUNS),
+	ROW_IN("network/label-index", FAM_UNI, IN_RUNS),
+	ROW_IN("network/backdoor", FAM_BACKDOOR, IN_RUNS),
+	ROW_IN("aggregate", FAM_AGGR, IN_RUNS),
+	ROW_IN("aggregate/as-set", FAM_AGGR, IN_RUNS),
+	ROW_IN("aggregate/summary-only", FAM_AGGR, IN_RUNS),
+	ROW_IN("aggregate/origin", FAM_AGGR, IN_RUNS),
+	ROW_IN("aggregate/matching-med-only", FAM_AGGR, IN_RUNS),
+	ROW_IN("aggregate/unreachable-prefix-announcement/enabled", FAM_AGGR, IN_RUNS),
+	ROW_IN("aggregate/unreachable-prefix-announcement/drop", FAM_AGGR, IN_RUNS),
+	ROW_IN("aggregate/unreachable-prefix-announcement/maximum-routes", FAM_AGGR, IN_RUNS),
+	ROW_IN("redistribute", FAM_REDIST, IN_REDIST),
+	ROW_IN("redistribute/metric", FAM_REDIST, IN_REDIST),
+	ROW_IN("redistribute-ospf-instance", FAM_REDIST_V4, IN_REDIST),
+	ROW_IN("redistribute-ospf-instance/metric", FAM_REDIST_V4, IN_REDIST),
+	ROW_IN("redistribute-table", FAM_REDIST_V4, IN_REDIST),
+	ROW_IN("redistribute-table/metric", FAM_REDIST_V4, IN_REDIST),
+	ROW_IN("redistribute-table-direct", FAM_REDIST, IN_REDIST),
+	ROW_IN("redistribute-table-direct/metric", FAM_REDIST, IN_REDIST),
+	ROW_IN("distance-by-source", FAM_DBS, IN_RUNS),
+	ROW_IN("distance-by-source/distance", FAM_DBS, IN_RUNS),
+	/* the VPN families are of the base instance alone */
+	ROW_IN("network/rd-as2", FAM_VPN, BGP_MODEL_AF_IN_BASE),
+	ROW_IN("network/rd-as2/label", FAM_VPN, BGP_MODEL_AF_IN_BASE),
+	ROW_IN("network/rd-ipv4", FAM_VPN, BGP_MODEL_AF_IN_BASE),
+	ROW_IN("network/rd-ipv4/label", FAM_VPN, BGP_MODEL_AF_IN_BASE),
+	ROW_IN("network/rd-as4", FAM_VPN, BGP_MODEL_AF_IN_BASE),
+	ROW_IN("network/rd-as4/label", FAM_VPN, BGP_MODEL_AF_IN_BASE),
 	/* The scalars, of the base instance and the views (bgpd/bgp_model_af.c) */
 	ROW_IN("maximum-paths/ebgp", FAM_MPATH, IN_RUNS),
 	ROW_IN("maximum-paths/ibgp", FAM_MPATH, IN_RUNS),
@@ -133,22 +172,22 @@ const struct bgp_model_af_row bgp_model_af_built[] = {
 
 /* What bgpd does not build yet. */
 const struct bgp_model_af_row bgp_model_af_not_built[] = {
-	/* af-networks */
-	ROW("network", FAM_UNI),
+	/* af-networks; the route-map names a policy object */
+	ROW_IN("network", FAM_UNI, IN_TENANT),
 	ROW("network/route-map", FAM_UNI),
-	ROW("network/label-index", FAM_UNI),
-	ROW("network/backdoor", FAM_BACKDOOR),
-	/* af-aggregates */
-	ROW("aggregate", FAM_AGGR),
-	ROW("aggregate/as-set", FAM_AGGR),
-	ROW("aggregate/summary-only", FAM_AGGR),
+	ROW_IN("network/label-index", FAM_UNI, IN_TENANT),
+	ROW_IN("network/backdoor", FAM_BACKDOOR, IN_TENANT),
+	/* af-aggregates; the two route-maps name policy objects, not built */
+	ROW_IN("aggregate", FAM_AGGR, IN_TENANT),
+	ROW_IN("aggregate/as-set", FAM_AGGR, IN_TENANT),
+	ROW_IN("aggregate/summary-only", FAM_AGGR, IN_TENANT),
 	ROW("aggregate/suppress-route-map", FAM_AGGR),
 	ROW("aggregate/route-map", FAM_AGGR),
-	ROW("aggregate/origin", FAM_AGGR),
-	ROW("aggregate/matching-med-only", FAM_AGGR),
-	ROW("aggregate/unreachable-prefix-announcement/enabled", FAM_AGGR),
-	ROW("aggregate/unreachable-prefix-announcement/drop", FAM_AGGR),
-	ROW("aggregate/unreachable-prefix-announcement/maximum-routes", FAM_AGGR),
+	ROW_IN("aggregate/origin", FAM_AGGR, IN_TENANT),
+	ROW_IN("aggregate/matching-med-only", FAM_AGGR, IN_TENANT),
+	ROW_IN("aggregate/unreachable-prefix-announcement/enabled", FAM_AGGR, IN_TENANT),
+	ROW_IN("aggregate/unreachable-prefix-announcement/drop", FAM_AGGR, IN_TENANT),
+	ROW_IN("aggregate/unreachable-prefix-announcement/maximum-routes", FAM_AGGR, IN_TENANT),
 	/* af-best-path */
 	ROW_IN("maximum-paths/ebgp", FAM_MPATH, IN_TENANT),
 	ROW_IN("maximum-paths/ibgp", FAM_MPATH, IN_TENANT),
@@ -163,23 +202,23 @@ const struct bgp_model_af_row bgp_model_af_not_built[] = {
 	ROW_IN("distance/external", FAM_DIST, IN_TENANT),
 	ROW_IN("distance/internal", FAM_DIST, IN_TENANT),
 	ROW_IN("distance/local", FAM_DIST, IN_TENANT),
-	/* af-redistribute, not in a view */
-	ROW_IN("redistribute", FAM_REDIST, IN_NOT_VIEW),
-	ROW_IN("redistribute/metric", FAM_REDIST, IN_NOT_VIEW),
+	/* af-redistribute, not in a view; the route-maps name policy objects, not built */
+	ROW_IN("redistribute", FAM_REDIST, IN_TENANT),
+	ROW_IN("redistribute/metric", FAM_REDIST, IN_TENANT),
 	ROW_IN("redistribute/route-map", FAM_REDIST, IN_NOT_VIEW),
-	ROW_IN("redistribute-ospf-instance", FAM_REDIST_V4, IN_NOT_VIEW),
-	ROW_IN("redistribute-ospf-instance/metric", FAM_REDIST_V4, IN_NOT_VIEW),
+	ROW_IN("redistribute-ospf-instance", FAM_REDIST_V4, IN_TENANT),
+	ROW_IN("redistribute-ospf-instance/metric", FAM_REDIST_V4, IN_TENANT),
 	ROW_IN("redistribute-ospf-instance/route-map", FAM_REDIST_V4, IN_NOT_VIEW),
-	ROW_IN("redistribute-table", FAM_REDIST_V4, IN_NOT_VIEW),
-	ROW_IN("redistribute-table/metric", FAM_REDIST_V4, IN_NOT_VIEW),
+	ROW_IN("redistribute-table", FAM_REDIST_V4, IN_TENANT),
+	ROW_IN("redistribute-table/metric", FAM_REDIST_V4, IN_TENANT),
 	ROW_IN("redistribute-table/route-map", FAM_REDIST_V4, IN_NOT_VIEW),
-	ROW_IN("redistribute-table-direct", FAM_REDIST, IN_NOT_VIEW),
-	ROW_IN("redistribute-table-direct/metric", FAM_REDIST, IN_NOT_VIEW),
+	ROW_IN("redistribute-table-direct", FAM_REDIST, IN_TENANT),
+	ROW_IN("redistribute-table-direct/metric", FAM_REDIST, IN_TENANT),
 	ROW_IN("redistribute-table-direct/route-map", FAM_REDIST, IN_NOT_VIEW),
-	/* af-distance-by-source */
-	ROW("distance-by-source", FAM_V4U | FAM_V4M | FAM_V6U | FAM_V6M),
-	ROW("distance-by-source/distance", FAM_V4U | FAM_V4M | FAM_V6U | FAM_V6M),
-	ROW("distance-by-source/access-list", FAM_V4U | FAM_V4M | FAM_V6U | FAM_V6M),
+	/* af-distance-by-source; the access-list names a policy object, not built */
+	ROW_IN("distance-by-source", FAM_DBS, IN_TENANT),
+	ROW_IN("distance-by-source/distance", FAM_DBS, IN_TENANT),
+	ROW("distance-by-source/access-list", FAM_DBS),
 	/* af-vpn-leaking */
 	ROW("vpn-leaking/export-to-vpn", FAM_V4U | FAM_V6U),
 	ROW("vpn-leaking/import-from-vpn", FAM_V4U | FAM_V6U),
@@ -215,15 +254,9 @@ const struct bgp_model_af_row bgp_model_af_not_built[] = {
 	ROW_IN("srv6-sid-export/sid", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_BASE),
 	ROW_IN("srv6-sid-export/behavior-dt46", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_BASE),
 	ROW_IN("srv6-sid-export/route-map", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_BASE),
-	/* vpn-af */
-	ROW("network/rd-as2", FAM_VPN),
-	ROW("network/rd-as2/label", FAM_VPN),
+	/* vpn-af; the route-maps name policy objects, not built */
 	ROW("network/rd-as2/route-map", FAM_VPN),
-	ROW("network/rd-ipv4", FAM_VPN),
-	ROW("network/rd-ipv4/label", FAM_VPN),
 	ROW("network/rd-ipv4/route-map", FAM_VPN),
-	ROW("network/rd-as4", FAM_VPN),
-	ROW("network/rd-as4/label", FAM_VPN),
 	ROW("network/rd-as4/route-map", FAM_VPN),
 	ROW("retain-all-vpn-routes", FAM_VPN),
 	/* flowspec-af */
@@ -380,6 +413,120 @@ static int af_values_validate(const struct lyd_node *family, enum bgp_model_af a
 	return NB_ERR_VALIDATION;
 }
 
+/* Whether af is a family of IPv6 prefixes. */
+static bool af_is_ipv6(enum bgp_model_af af)
+{
+	switch (af) {
+	case BGP_MODEL_AF_IPV6_UNICAST:
+	case BGP_MODEL_AF_IPV6_MULTICAST:
+	case BGP_MODEL_AF_IPV6_LABELED_UNICAST:
+	case BGP_MODEL_AF_IPV6_VPN:
+	case BGP_MODEL_AF_IPV6_FLOWSPEC:
+		return true;
+	case BGP_MODEL_AF_IPV4_UNICAST:
+	case BGP_MODEL_AF_IPV4_MULTICAST:
+	case BGP_MODEL_AF_IPV4_LABELED_UNICAST:
+	case BGP_MODEL_AF_IPV4_VPN:
+	case BGP_MODEL_AF_IPV4_FLOWSPEC:
+	case BGP_MODEL_AF_LINK_STATE:
+	case BGP_MODEL_AF_COUNT:
+		break;
+	}
+	return false;
+}
+
+/* The refusal of entry with text, after the path of the entry. */
+static int entry_refused(const struct lyd_node *entry, const char *text, char *errmsg,
+			 size_t errmsg_len)
+{
+	char xpath[XPATH_MAXLEN];
+
+	yang_dnode_get_path(entry, xpath, sizeof(xpath));
+	snprintfrr(errmsg, errmsg_len, "%s: %s", xpath, text);
+	return NB_ERR_VALIDATION;
+}
+
+/*
+ * The prefix of an entry of network, aggregate, distance-by-source or an
+ * rd list: of the family's AFI, and for what is originated (originated)
+ * no IPv6 link-local prefix, as the classic network command refuses
+ * (bgp_static_set()). libyang holds the prefix with its host bits zeroed.
+ */
+static int prefix_validate(const struct lyd_node *entry, enum bgp_model_af af, bool originated,
+			   char *errmsg, size_t errmsg_len)
+{
+	struct prefix p;
+
+	yang_dnode_get_prefix(&p, entry, "prefix");
+	if (p.family != (af_is_ipv6(af) ? AF_INET6 : AF_INET))
+		return entry_refused(entry, BGP_MODEL_PREFIX_NOT_OF_FAMILY, errmsg, errmsg_len);
+	if (originated && p.family == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(&p.u.prefix6))
+		return entry_refused(entry, BGP_MODEL_PREFIX_LINK_LOCAL, errmsg, errmsg_len);
+	return NB_OK;
+}
+
+/*
+ * The rules on the entries of the lists of a family, on the final tree
+ * alone; the walk refused before every entry of a list
+ * bgpd does not build there.
+ */
+static int af_lists_validate(const struct lyd_node *family, enum bgp_model_af af, char *errmsg,
+			     size_t errmsg_len)
+{
+	const struct lyd_node *entry, *rd_entry, *networks;
+	const char *name;
+	char text[128];
+	uint32_t table;
+	struct prefix p;
+	int ret = NB_OK;
+
+	LY_LIST_FOR (lyd_child(family), entry) {
+		name = entry->schema->name;
+		if (!strcmp(name, "network") && entry->schema->nodetype == LYS_LIST) {
+			ret = prefix_validate(entry, af, true, errmsg, errmsg_len);
+			if (ret == NB_OK && bgp_model_written(entry, "label-index") &&
+			    bgp_model_leaf_number(entry, "label-index", 1) == 0)
+				ret = entry_refused(entry, BGP_MODEL_LABEL_INDEX_ZERO, errmsg,
+						    errmsg_len);
+		} else if (!strcmp(name, "network")) {
+			/* the container of the rd lists of VPN */
+			networks = entry;
+			LY_LIST_FOR (lyd_child(networks), rd_entry) {
+				ret = prefix_validate(rd_entry, af, true, errmsg, errmsg_len);
+				if (ret != NB_OK)
+					return ret;
+			}
+		} else if (!strcmp(name, "aggregate")) {
+			ret = prefix_validate(entry, af, false, errmsg, errmsg_len);
+			if (ret == NB_OK) {
+				yang_dnode_get_prefix(&p, entry, "prefix");
+				/* bgp_af_aggregate_prefix_rule(), in bits */
+				if (is_host_route(&p))
+					ret = entry_refused(entry, BGP_MODEL_AGGREGATE_HOST,
+							    errmsg, errmsg_len);
+			}
+		} else if (!strcmp(name, "distance-by-source")) {
+			ret = prefix_validate(entry, af, false, errmsg, errmsg_len);
+		} else if (!strcmp(name, "redistribute")) {
+			/* EIGRP routes are IPv4 only (lib/route_types.txt) */
+			if (af_is_ipv6(af) && bgp_model_value_is(entry, "protocol", "eigrp"))
+				ret = entry_refused(entry, BGP_MODEL_NOT_OF_FAMILY, errmsg,
+						    errmsg_len);
+		} else if (!strcmp(name, "redistribute-table-direct")) {
+			/* bgp_af_redistribute_table_direct_rule() */
+			table = bgp_model_leaf_number(entry, "table-id", 0);
+			if (table == RT_TABLE_MAIN || table == RT_TABLE_LOCAL) {
+				snprintfrr(text, sizeof(text), BGP_MODEL_TABLE_DIRECT_REFUSED,
+					   table);
+				ret = entry_refused(entry, text, errmsg, errmsg_len);
+			}
+		}
+		if (ret != NB_OK)
+			return ret;
+	}
+	return NB_OK;
+}
+
 int bgp_model_af_validate(const struct lyd_node *inst, char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *families = yang_dnode_get(inst, "address-family");
@@ -405,6 +552,9 @@ int bgp_model_af_validate(const struct lyd_node *inst, char *errmsg, size_t errm
 	LY_LIST_FOR (lyd_child(families), family) {
 		ret = af_values_validate(family, af_of(family->schema->name), kind, errmsg,
 					 errmsg_len);
+		if (ret != NB_OK)
+			return ret;
+		ret = af_lists_validate(family, af_of(family->schema->name), errmsg, errmsg_len);
 		if (ret != NB_OK)
 			return ret;
 	}
