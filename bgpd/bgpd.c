@@ -3288,6 +3288,9 @@ static int bgp_afi_safi_take(struct bgp *bgp, struct peer *peer, afi_t afi, safi
 				safi2str(safi));
 		bgp->allocate_mpls_labels[afi][safi_check] = 1;
 		bgp_recalculate_afi_safi_bestpaths(bgp, afi, safi_check);
+		/* the routes originated in labeled unicast have a table of their own */
+		if (safi == SAFI_LABELED_UNICAST)
+			bgp_recalculate_afi_safi_bestpaths(bgp, afi, safi);
 	}
 
 	if (safi == SAFI_FLOWSPEC) {
@@ -3337,6 +3340,8 @@ static void bgp_afi_safi_release(struct bgp *bgp, struct peer *peer, afi_t afi, 
 				   safi2str(safi));
 		bgp->allocate_mpls_labels[afi][safi_check] = 0;
 		bgp_recalculate_afi_safi_bestpaths(bgp, afi, safi_check);
+		if (safi == SAFI_LABELED_UNICAST)
+			bgp_recalculate_afi_safi_bestpaths(bgp, afi, safi);
 	}
 
 	/* The last neighbor out of link-state takes the registration back. */
