@@ -22,9 +22,12 @@
  *   link-local network, no aggregate of a host route, no table-direct of
  *   the main or local table, no eigrp in IPv6, no label-index 0;
  * - labeled unicast not of the family in a view and a tenant,
- *   every node bgpd builds there in the base instance included; every
- *   node the BGP of a tenant sets outside its families refused by its
- *   path, an l3vpn without BGP taken.
+ *   every node bgpd builds there in the base instance included; an l3vpn
+ *   without BGP taken;
+ * - the instance leaves of a tenant taken, its neighbors and peer-groups
+ *   not built, its AS its own or the base instance's, its instance rules
+ *   with the values of all-instances, no l3vpn named "base", no tenant
+ *   on the default VRF by the name of the process.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -38,6 +41,8 @@
 #include "northbound.h"
 #include "printfrr.h"
 #include "vty.h"
+/* the name of the default VRF */
+#include "vrf.h"
 #include "yang.h"
 #include "yang_wrappers.h"
 
@@ -88,9 +93,16 @@ static struct lyd_node *tree_of(const char *json)
 /* The rules on the tree of json: the result, the text in errmsg. */
 static int rules_on(const char *json, char *errmsg, size_t size)
 {
-	struct nb_config *config = nb_config_new(tree_of(json));
+	struct lyd_node *dnode = parsed(json);
+	struct nb_config *config;
 	int ret;
 
+	/* a tree libyang refuses fails its own case, not the cases behind it */
+	if (!dnode) {
+		snprintfrr(errmsg, size, "cannot parse %s: %s", json, ly_last_errmsg());
+		return NB_ERR;
+	}
+	config = nb_config_new(dnode);
 	errmsg[0] = '\0';
 	ret = bgp_model_instance_rules(config, NULL, errmsg, size);
 	nb_config_free(config);
@@ -918,10 +930,9 @@ static void labeled_cases(void)
 }
 
 /*
- * The BGP of a tenant: every node it sets outside its families is
- * refused by its path, with or without an AS, a value equal to its
- * default written itself included; an l3vpn without BGP, or with the
- * node empty, is taken.
+ * The BGP of a tenant: an l3vpn without BGP, or with
+ * the node empty, is taken; its families are refused by their tables.
+ * Its instance leaves are built (tenant_instance_cases()).
  */
 static void tenant_cases(void)
 {
@@ -930,25 +941,78 @@ static void tenant_cases(void)
 	accepted("tenant: an l3vpn with an empty BGP", TENANT(""));
 	accepted("tenant: the base instance beside an l3vpn without BGP",
 		 "{\"frr-bgp:bgp\":{\"autonomous-system\":65001},\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\"}]}}");
-	refused("T0: a tenant with only autonomous-system", TENANT("\"autonomous-system\":65001"),
-		TENANT_BGP "autonomous-system: " BGP_MODEL_TENANT_NOT_BUILT);
-	refused("T0: a tenant with only router-id", TENANT("\"router-id\":\"192.0.2.1\""),
-		TENANT_BGP "router-id: " BGP_MODEL_TENANT_NOT_BUILT);
-	refused("T0: a tenant leaf written itself with its default value",
-		TENANT("\"neighbor-defaults\":{\"admin-state\":\"enable\"}"),
-		TENANT_BGP "neighbor-defaults/admin-state: " BGP_MODEL_TENANT_NOT_BUILT);
-	refused("T0: a tenant leaf below the base instance's AS",
-		"{\"frr-bgp:bgp\":{\"autonomous-system\":65001},\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\",\"frr-bgp:bgp\":{"
-		"\"router-id\":\"192.0.2.1\"}}]}}",
-		TENANT_BGP "router-id: " BGP_MODEL_TENANT_NOT_BUILT);
-	refused("T0: the second tenant, the first without BGP",
-		"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\"},{\"name\":\"t2\",\"frr-bgp:bgp\":{\"autonomous-system\":65002}}]}}",
-		"/frr-services:services/l3vpn[name='t2']/frr-bgp:bgp/autonomous-system: " BGP_MODEL_TENANT_NOT_BUILT);
 	/* the families keep the texts of their tables, refused before the other leaves */
 	refused("tenant: a tenant's family is refused by its table before its other leaves",
 		TENANT("\"autonomous-system\":65001," AF("\"ipv4-unicast\":{\"network\":[{" P4
 							 "}]}")),
 		TENANT_AF "ipv4-unicast/network[prefix='192.0.2.0/24']: " BGP_MODEL_NOT_BUILT);
+}
+
+/* The l3vpn t1 with its vrf leaf and body as its BGP. */
+#define TENANT_IN(vrf, body)                                                                      \
+	"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\",\"vrf\":\"" vrf "\","            \
+	"\"frr-bgp:bgp\":{" body "}}]}}"
+/* The base instance with base and the l3vpn t1 with body as its BGP. */
+#define WITH_BASE(base, body)                                                                     \
+	"{\"frr-bgp:bgp\":{" base "},\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\","     \
+	"\"frr-bgp:bgp\":{" body "}}]}}"
+#define TENANT_AS "\"autonomous-system\":65001"
+
+/*
+ * The instance leaves of a tenant are built. What stays refused
+ * of the BGP of a tenant, and the rules of its identity and of its AS.
+ */
+static void tenant_instance_cases(void)
+{
+	accepted("tenant instance: a tenant with only autonomous-system", TENANT(TENANT_AS));
+	accepted("tenant instance: a tenant leaf written itself with its default value",
+		 TENANT(TENANT_AS ",\"neighbor-defaults\":{\"admin-state\":\"enable\"}"));
+	accepted("tenant instance: a tenant without an AS takes the base instance's",
+		 WITH_BASE("\"autonomous-system\":65001", "\"router-id\":\"192.0.2.1\""));
+	refused("tenant instance: a tenant without an AS and no base instance",
+		TENANT("\"router-id\":\"192.0.2.1\""), "l3vpn t1: " BGP_MODEL_TENANT_NO_AS);
+	refused("tenant instance: a tenant without an AS beside a base instance without one",
+		WITH_BASE("\"router-id\":\"192.0.2.2\"", "\"router-id\":\"192.0.2.1\""),
+		"l3vpn t1: " BGP_MODEL_TENANT_NO_AS);
+	/* remote-as: the YANG takes no neighbor without it or a peer-group */
+	refused("tenant instance: a neighbor of a tenant is not built",
+		TENANT(TENANT_AS ",\"neighbor\":[{\"address\":\"192.0.2.9\",\"remote-as\":65009}]"),
+		TENANT_BGP "neighbor[address='192.0.2.9']/remote-as: " BGP_MODEL_NOT_BUILT);
+	refused("tenant instance: a peer-group of a tenant is not built",
+		TENANT(TENANT_AS ",\"peer-group\":[{\"name\":\"PG\"}]"),
+		TENANT_BGP "peer-group[name='PG']: " BGP_MODEL_NOT_BUILT);
+	refused("tenant instance: router-id 0.0.0.0 of a tenant",
+		TENANT(TENANT_AS ",\"router-id\":\"0.0.0.0\""),
+		"l3vpn t1: router-id 0.0.0.0 is no BGP identifier: remove router-id to let zebra choose one");
+	refused("tenant instance: a wait of a tenant above the delay it takes from all instances",
+		WITH_BASE("\"autonomous-system\":65001,\"all-instances\":{\"update-delay\":{\"maximum-delay\":10}}",
+			  "\"update-delay\":{\"establish-wait\":20}"),
+		"l3vpn t1: %Failed: update-delay less than the establish-wait!");
+	accepted("tenant instance: a wait of a tenant below the delay it takes from all instances",
+		 WITH_BASE("\"autonomous-system\":65001,\"all-instances\":{\"update-delay\":{\"maximum-delay\":30}}",
+			   "\"update-delay\":{\"establish-wait\":20}"));
+	refused("tenant instance: an l3vpn named base, without BGP",
+		"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"base\"}]}}",
+		"l3vpn base: " BGP_MODEL_TENANT_NAMED_BASE);
+	refused("tenant instance: an l3vpn named base, with BGP and a VRF of another name",
+		"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"base\",\"vrf\":\"b1\",\"frr-bgp:bgp\":{" TENANT_AS
+		"}}]}}",
+		"l3vpn base: " BGP_MODEL_TENANT_NAMED_BASE);
+	accepted("tenant instance: a VRF named base", TENANT_IN("base", TENANT_AS));
+
+	/* the default VRF by the name of this process (--vrfdefaultname) */
+	vrf_set_default_name("core");
+	refused("tenant instance: the VRF of a tenant is the default VRF by its vrf leaf",
+		TENANT_IN("core", TENANT_AS), "l3vpn t1: VRF core: " BGP_MODEL_TENANT_DEFAULT_VRF);
+	refused("tenant instance: the VRF of a tenant is the default VRF by its name",
+		"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"core\",\"frr-bgp:bgp\":{" TENANT_AS
+		"}}]}}",
+		"l3vpn core: VRF core: " BGP_MODEL_TENANT_DEFAULT_VRF);
+	accepted("tenant instance: an l3vpn without BGP on the default VRF is no tenant",
+		 "{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\",\"vrf\":\"core\"}]}}");
+	vrf_set_default_name("default");
+	accepted("tenant instance: a VRF named core where the default VRF is called default",
+		 TENANT_IN("core", TENANT_AS));
 }
 
 int main(int argc, char **argv)
@@ -969,6 +1033,7 @@ int main(int argc, char **argv)
 	list_rule_cases();
 	labeled_cases();
 	tenant_cases();
+	tenant_instance_cases();
 
 	printf("end.\n");
 

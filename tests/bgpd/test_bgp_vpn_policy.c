@@ -39,6 +39,9 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_ecommunity.h"
+/* the generation of an instance in the hold */
+#include "bgpd/bgp_leak_hold.h"
+#include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_vpn_cfg.h"
 
@@ -137,6 +140,36 @@ enum bgp_in_replay __wrap_bgp_peer_in_replay(struct peer *peer, afi_t afi, safi_
 		probe_note_call_args("bgp_peer_in_replay", peer->bgp, (uintptr_t)peer, afi, safi,
 				     refill, 0);
 	return BGP_IN_REPLAY_NONE;
+}
+
+/*
+ * The memory of the instance that reuse_from names is not given back when
+ * it is freed: the next instance made takes it, as it is (zeroed), so that
+ * a case has an instance made at the address of one that ended without
+ * relying on the allocator. Every other allocation runs as it is.
+ */
+static struct bgp *reuse_from;
+static void *reuse_kept;
+
+void *__wrap_qcalloc(struct memtype *mt, size_t size)
+{
+	void *ptr = reuse_kept;
+
+	if (mt != MTYPE_BGP || !ptr)
+		return __real_qcalloc(mt, size);
+	reuse_kept = NULL;
+	memset(ptr, 0, size);
+	return ptr;
+}
+
+void __wrap_qfree(struct memtype *mt, void *ptr)
+{
+	if (mt == MTYPE_BGP && ptr && ptr == reuse_from) {
+		reuse_from = NULL;
+		reuse_kept = ptr;
+		return;
+	}
+	__real_qfree(mt, ptr);
 }
 
 /* A call that is due: its function, its instance and the first arguments. */
@@ -614,6 +647,43 @@ static void prune_case(void)
 	configure_lines(INST_RED, red_off, array_size(red_off));
 }
 
+/*
+ * The hold names an instance by its generation, not by its address: GREEN
+ * has an install recorded, ends and a new GREEN is made at its address
+ * while the hold is open. The record is the old GREEN's: the release drops
+ * it and installs nothing for the new one.
+ */
+static void hold_generation_case(void)
+{
+	struct bgp *old = green, *made;
+	uint64_t generation = green->generation;
+	int first;
+
+	probe_call("GREEN ends and is made again at its address inside the hold");
+	vpn_leak_hold_take();
+	vpn_leak_hold_note(green, AFI_IP, BGP_VPN_POLICY_DIR_TOVPN, true, false);
+	reuse_from = green;
+	configure("no router bgp 65001 vrf GREEN", NULL, NULL);
+	probe_due("after its end", "GREEN's memory kept for the next instance", reuse_kept == old,
+		  true);
+	configure(INST_GREEN, NULL, NULL);
+	green = bgp_lookup_by_name("GREEN");
+	made = green;
+	reuse_from = NULL;
+	reuse_kept = NULL;
+	probe_due("after the make", "the new GREEN at the old address", made == old, true);
+	probe_due("after the make", "the new GREEN of another generation",
+		  made && made->generation != generation, true);
+
+	first = probe_calls_total();
+	probe_set_running(true);
+	vpn_leak_hold_release();
+	probe_set_running(false);
+	probe_due("after the release", "the hold", vpn_leak_held(), false);
+	calls_due_from("at the release", first, NULL, 0);
+	probe_end_case("the leak hold", "an instance made at the address of one that ended");
+}
+
 static struct peer *lookup(struct bgp *bgp, const char *address)
 {
 	union sockunion su;
@@ -653,6 +723,8 @@ int main(void)
 	hold_case();
 	accept_own_case();
 	prune_case();
+	/* last, it replaces GREEN */
+	hold_generation_case();
 
 	cli_process_shutdown();
 	return probe_failed();

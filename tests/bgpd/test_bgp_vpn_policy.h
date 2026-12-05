@@ -15,6 +15,8 @@
 #ifndef _FRR_TEST_BGP_VPN_POLICY_H
 #define _FRR_TEST_BGP_VPN_POLICY_H
 
+#include "memory.h"
+
 #include "bgpd/bgpd.h"
 
 extern void __wrap_vpn_leak_to_vrf_withdraw_all(struct bgp *to_bgp, afi_t afi);
@@ -33,5 +35,15 @@ extern bool __wrap_bgp_zebra_request_label_range(uint32_t base, uint32_t chunk_s
 						 bool label_auto);
 extern enum bgp_in_replay __wrap_bgp_peer_in_replay(struct peer *peer, afi_t afi, safi_t safi,
 						    bool refill);
+
+/*
+ * qcalloc() and qfree(): as they are, except that the memory of the
+ * instance a case names is kept at its free and given to the next
+ * instance made (test_bgp_vpn_policy.c, hold_generation_case()).
+ */
+extern void *__wrap_qcalloc(struct memtype *mt, size_t size);
+extern void *__real_qcalloc(struct memtype *mt, size_t size);
+extern void __wrap_qfree(struct memtype *mt, void *ptr);
+extern void __real_qfree(struct memtype *mt, void *ptr);
 
 #endif /* _FRR_TEST_BGP_VPN_POLICY_H */

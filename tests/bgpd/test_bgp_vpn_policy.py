@@ -35,5 +35,6 @@ for case in [
     "accept-own, RED's export route-targets set",
     "accept-own, the same again",
     "the prune, import route-targets changed, the VPN table not retaining",
+    "the leak hold, an instance made at the address of one that ended",
 ]:
     TestBgpVpnPolicy.okfail(case)

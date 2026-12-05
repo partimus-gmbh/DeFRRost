@@ -151,12 +151,26 @@ CASES += [
     "tenant: an l3vpn without BGP",
     "tenant: an l3vpn with an empty BGP",
     "tenant: the base instance beside an l3vpn without BGP",
-    "T0: a tenant with only autonomous-system",
-    "T0: a tenant with only router-id",
-    "T0: a tenant leaf written itself with its default value",
-    "T0: a tenant leaf below the base instance's AS",
-    "T0: the second tenant, the first without BGP",
     "tenant: a tenant's family is refused by its table before its other leaves",
+]
+CASES += [
+    "tenant instance: a tenant with only autonomous-system",
+    "tenant instance: a tenant leaf written itself with its default value",
+    "tenant instance: a tenant without an AS takes the base instance's",
+    "tenant instance: a tenant without an AS and no base instance",
+    "tenant instance: a tenant without an AS beside a base instance without one",
+    "tenant instance: a neighbor of a tenant is not built",
+    "tenant instance: a peer-group of a tenant is not built",
+    "tenant instance: router-id 0.0.0.0 of a tenant",
+    "tenant instance: a wait of a tenant above the delay it takes from all instances",
+    "tenant instance: a wait of a tenant below the delay it takes from all instances",
+    "tenant instance: an l3vpn named base, without BGP",
+    "tenant instance: an l3vpn named base, with BGP and a VRF of another name",
+    "tenant instance: a VRF named base",
+    "tenant instance: the VRF of a tenant is the default VRF by its vrf leaf",
+    "tenant instance: the VRF of a tenant is the default VRF by its name",
+    "tenant instance: an l3vpn without BGP on the default VRF is no tenant",
+    "tenant instance: a VRF named core where the default VRF is called default",
 ]
 
 for case in CASES:
