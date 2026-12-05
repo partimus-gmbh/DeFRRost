@@ -22,10 +22,9 @@ ENTRIES = [
 ]
 BASE_ENTRIES = ["rd-as2", "rd-ipv4", "rd-as4", "install-interface"]
 SCALARS = [
-    "ipv4-unicast/vpn-leaking/export-to-vpn",
-    "ipv6-unicast/vpn-leaking/import-from-vpn",
-    "ipv4-vpn/retain-all-vpn-routes",
-    "ipv6-vpn/retain-all-vpn-routes",
+    # the leaking and retain-all-vpn-routes are built
+    "ipv4-unicast/srv6-sid-export/behavior-dt46",
+    "ipv6-unicast/vpn-leaking/export-srv6-sid",
     "ipv4-flowspec/install-interface",
     "ipv6-flowspec/install-interface",
     "link-state/distribute-fabric-topology/enabled",
@@ -74,6 +73,24 @@ BUILT = [
     "network/rd-ipv4/label",
     "network/rd-as4",
     "network/rd-as4/label",
+    "vpn-leaking/export-to-vpn",
+    "vpn-leaking/import-from-vpn",
+    "vpn-leaking/export-route-distinguisher/as2/administrator",
+    "vpn-leaking/export-route-distinguisher/as2/assigned-number",
+    "vpn-leaking/export-route-distinguisher/ipv4/administrator",
+    "vpn-leaking/export-route-distinguisher/ipv4/assigned-number",
+    "vpn-leaking/export-route-distinguisher/as4/administrator",
+    "vpn-leaking/export-route-distinguisher/as4/assigned-number",
+    "vpn-leaking/export-route-target/as2",
+    "vpn-leaking/export-route-target/ipv4",
+    "vpn-leaking/export-route-target/as4",
+    "vpn-leaking/import-route-target/as2",
+    "vpn-leaking/import-route-target/ipv4",
+    "vpn-leaking/import-route-target/as4",
+    "vpn-leaking/export-next-hop",
+    "vpn-leaking/export-label",
+    "vpn-leaking/export-label-allocation",
+    "retain-all-vpn-routes",
 ]
 
 CASES = [
@@ -178,7 +195,7 @@ CASES += [
     "tenant family: an IPv6 link-local network in a tenant",
     "tenant family: table-direct of the main table in a tenant",
     "tenant family: eigrp in IPv6 of a tenant",
-    "tenant family: export-to-vpn of a tenant is not built",
+    "tenant family: export-srv6-sid of a tenant is not built",
     "tenant family: a family of a tenant without an AS, taken by its table, then the rule of its AS",
     "tenant family: a tenant without an AS of its own redistributes with the base instance's",
 ]

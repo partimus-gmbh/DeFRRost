@@ -28,8 +28,13 @@
  *   peer-groups too), its AS its own or the base instance's, its
  *   instance rules with the values of all-instances, no l3vpn named
  *   "base", no tenant on the default VRF by the name of the process;
- * - the families of a tenant taken with the rules of the base instance's,
- *   its vpn-leaking and the route-maps not built.
+ * - the families of a tenant taken with the rules of the base
+ *   instance's, the route-maps not built;
+ * - the vpn-leaking of the base instance and of a tenant taken
+ *   (but its route-maps, its SID, flowspec redirect and
+ *   import-from-instance), not of the family in a view, and
+ *   retain-all-vpn-routes taken; the rules of the leaking are
+ *   test_bgp_model_vpn_rules.c's.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -164,10 +169,13 @@ static void not_of_family(const char *name, const char *json, const char *node)
 #define TENANT(body)                                                                              \
 	"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\",\"frr-bgp:bgp\":{" body "}}]}}"
 /*
- * The BGP of the tenant t1 with an AS of its own and body: an instance
- * that runs (R1), so that what is taken is taken whole.
+ * The BGP of the tenant t1 with an AS of its own and body: an instance that
+ * runs, so that what is taken is taken whole, beside the base instance with
+ * its AS, which a tenant's leaking needs.
  */
-#define TENANT_RUNS(body) TENANT("\"autonomous-system\":65001," body)
+#define TENANT_RUNS(body)                                                                         \
+	"{\"frr-bgp:bgp\":{\"autonomous-system\":65001},\"frr-services:services\":{\"l3vpn\":["   \
+	"{\"name\":\"t1\",\"frr-bgp:bgp\":{\"autonomous-system\":65001," body "}}]}}"
 
 #define BASE_AF	  "/frr-bgp:bgp/address-family/"
 #define VIEW_AF	  "/frr-bgp:bgp/view[name='v1']/address-family/"
@@ -427,12 +435,11 @@ static const struct {
 	const char *data;
 	const char *node;
 } scalars[] = {
-	{ "\"ipv4-unicast\":{\"vpn-leaking\":{\"export-to-vpn\":true}}",
-	  "ipv4-unicast/vpn-leaking/export-to-vpn" },
-	{ "\"ipv6-unicast\":{\"vpn-leaking\":{\"import-from-vpn\":true}}",
-	  "ipv6-unicast/vpn-leaking/import-from-vpn" },
-	{ "\"ipv4-vpn\":{\"retain-all-vpn-routes\":false}", "ipv4-vpn/retain-all-vpn-routes" },
-	{ "\"ipv6-vpn\":{\"retain-all-vpn-routes\":false}", "ipv6-vpn/retain-all-vpn-routes" },
+	/* the leaking and retain-all-vpn-routes are built */
+	{ "\"ipv4-unicast\":{\"srv6-sid-export\":{\"behavior-dt46\":true}}",
+	  "ipv4-unicast/srv6-sid-export/behavior-dt46" },
+	{ "\"ipv6-unicast\":{\"vpn-leaking\":{\"export-srv6-sid\":\"auto\"}}",
+	  "ipv6-unicast/vpn-leaking/export-srv6-sid" },
 	{ "\"ipv4-flowspec\":{\"install-interface\":[\"eth1\"]}",
 	  "ipv4-flowspec/install-interface" },
 	{ "\"ipv6-flowspec\":{\"install-interface\":[\"eth1\"]}",
@@ -464,8 +471,12 @@ static void walk_cases(void)
 		snprintfrr(name, sizeof(name), "walk: a bare %s entry of a view", entries[i].name);
 		snprintfrr(json, sizeof(json), BGP(VIEW(AF("%s"))), entries[i].data);
 		snprintfrr(node, sizeof(node), "view v1: " VIEW_AF "%s", entries[i].node);
-		/* a view has no redistribution: not of the family */
-		if (!strncmp(entries[i].name, "redistribute", strlen("redistribute")))
+		/*
+		 * a view has no redistribution and no leaking: not of the
+		 * family
+		 */
+		if (!strncmp(entries[i].name, "redistribute", strlen("redistribute")) ||
+		    !strcmp(entries[i].name, "import-from-instance"))
 			not_of_family(name, json, node);
 		else if (entries[i].built)
 			accepted(name, json);
@@ -501,22 +512,25 @@ static void walk_cases(void)
 	}
 
 	refused("walk: the default value written itself",
-		BGP(AF("\"ipv4-unicast\":{\"vpn-leaking\":{\"export-to-vpn\":false}}")),
-		BASE_AF "ipv4-unicast/vpn-leaking/export-to-vpn: " BGP_MODEL_NOT_BUILT);
+		BGP(AF("\"ipv4-unicast\":{\"srv6-sid-export\":{\"behavior-dt46\":false}}")),
+		BASE_AF "ipv4-unicast/srv6-sid-export/behavior-dt46: " BGP_MODEL_NOT_BUILT);
 	accepted("walk: a network of the base instance with backdoor",
 		 BGP(AF("\"ipv4-unicast\":{\"network\":[{" P4 ",\"backdoor\":true}]}")));
 	refused("walk: a leaf of a view",
 		BGP(VIEW(AF("\"ipv6-unicast\":{\"vpn-leaking\":{\"export-to-vpn\":true}}"))),
-		"view v1: " VIEW_AF "ipv6-unicast/vpn-leaking/export-to-vpn: " BGP_MODEL_NOT_BUILT);
+		/* a view leaks nothing */
+		"view v1: " VIEW_AF
+		"ipv6-unicast/vpn-leaking/export-to-vpn: " BGP_MODEL_NOT_OF_FAMILY);
 	/* a tenant's families are built */
 	accepted("walk: a network of the BGP of a tenant",
 		 TENANT_RUNS(AF("\"ipv6-unicast\":{\"network\":[{" P6 "}]}")));
 	accepted("walk: a redistribution of the BGP of a tenant",
 		 TENANT_RUNS(AF(
 			 "\"ipv4-unicast\":{\"redistribute\":[{\"protocol\":\"connected\"}]}")));
+	/* the SID of the leaking is not built */
 	refused("walk: a leaf of vpn-leaking of the BGP of a tenant",
-		TENANT_RUNS(AF("\"ipv6-unicast\":{\"vpn-leaking\":{\"import-from-vpn\":true}}")),
-		TENANT_AF "ipv6-unicast/vpn-leaking/import-from-vpn: " BGP_MODEL_NOT_BUILT);
+		TENANT_RUNS(AF("\"ipv6-unicast\":{\"vpn-leaking\":{\"export-srv6-sid\":\"auto\"}}")),
+		TENANT_AF "ipv6-unicast/vpn-leaking/export-srv6-sid: " BGP_MODEL_NOT_BUILT);
 
 	refused("walk: maximum-paths in IPv4 multicast is not of the family",
 		BGP(AF("\"ipv4-multicast\":{\"maximum-paths\":{\"ebgp\":2}}")),
@@ -550,9 +564,9 @@ static void walk_cases(void)
 		BGP(AF("\"ipv6-unicast\":{\"redistribute-table\":[{\"table-id\":10}]}")),
 		BASE_AF "ipv6-unicast/redistribute-table[table-id='10']: " BGP_MODEL_NOT_OF_FAMILY);
 	refused("walk: the first family of the tree is the one refused",
-		BGP(AF("\"ipv4-unicast\":{\"vpn-leaking\":{\"export-to-vpn\":true}},"
+		BGP(AF("\"ipv4-unicast\":{\"srv6-sid-export\":{\"behavior-dt46\":true}},"
 		       "\"ipv4-multicast\":{\"maximum-paths\":{\"ebgp\":2}}")),
-		BASE_AF "ipv4-unicast/vpn-leaking/export-to-vpn: " BGP_MODEL_NOT_BUILT);
+		BASE_AF "ipv4-unicast/srv6-sid-export/behavior-dt46: " BGP_MODEL_NOT_BUILT);
 }
 
 /*
@@ -609,6 +623,20 @@ static void host_bit_cases(void)
 #define RD_ENTRY(name, admin, p)                                                                  \
 	"\"network\":{\"" name "\":[{\"administrator\":" admin ",\"assigned-number\":7," p        \
 	",\"label\":100}]}"
+
+#define VPN_RD(kind, admin)                                                                       \
+	"\"vpn-leaking\":{\"export-route-distinguisher\":{\"" kind "\":{\"administrator\":" admin \
+	",\"assigned-number\":1}}}"
+#define VPN_RT(dir, kind, admin)                                                                  \
+	"\"vpn-leaking\":{\"" dir "-route-target\":{\"" kind "\":[{\"global-admin\":" admin       \
+	",\"local-admin\":1}]}}"
+#define VPN_EXPORT                                                                                \
+	"\"vpn-leaking\":{\"export-to-vpn\":true,\"export-route-distinguisher\":{\"as2\":"        \
+	"{\"administrator\":65001,\"assigned-number\":1}},\"export-route-target\":{\"as2\":"      \
+	"[{\"global-admin\":65001,\"local-admin\":1}]},\"export-label\":100}"
+#define VPN_IMPORT                                                                                \
+	"\"vpn-leaking\":{\"import-from-vpn\":true,\"import-route-target\":{\"as2\":"             \
+	"[{\"global-admin\":65001,\"local-admin\":1}]}}"
 
 static const struct {
 	const char *path;
@@ -690,6 +718,28 @@ static const struct {
 	  NULL },
 	{ "network/rd-as4/label", RD_ENTRY("rd-as4", "65000", P4), RD_ENTRY("rd-as4", "65000", P6),
 	  NULL },
+	/* with what the rules ask beside each */
+	{ "vpn-leaking/export-to-vpn", VPN_EXPORT },
+	{ "vpn-leaking/import-from-vpn", VPN_IMPORT },
+	{ "vpn-leaking/export-route-distinguisher/as2/administrator", VPN_RD("as2", "65001") },
+	{ "vpn-leaking/export-route-distinguisher/as2/assigned-number", VPN_RD("as2", "65001") },
+	{ "vpn-leaking/export-route-distinguisher/ipv4/administrator",
+	  VPN_RD("ipv4", "\"192.0.2.1\"") },
+	{ "vpn-leaking/export-route-distinguisher/ipv4/assigned-number",
+	  VPN_RD("ipv4", "\"192.0.2.1\"") },
+	{ "vpn-leaking/export-route-distinguisher/as4/administrator", VPN_RD("as4", "65001") },
+	{ "vpn-leaking/export-route-distinguisher/as4/assigned-number", VPN_RD("as4", "65001") },
+	{ "vpn-leaking/export-route-target/as2", VPN_RT("export", "as2", "65001") },
+	{ "vpn-leaking/export-route-target/ipv4", VPN_RT("export", "ipv4", "\"192.0.2.1\"") },
+	{ "vpn-leaking/export-route-target/as4", VPN_RT("export", "as4", "65001") },
+	{ "vpn-leaking/import-route-target/as2", VPN_RT("import", "as2", "65001") },
+	{ "vpn-leaking/import-route-target/ipv4", VPN_RT("import", "ipv4", "\"192.0.2.1\"") },
+	{ "vpn-leaking/import-route-target/as4", VPN_RT("import", "as4", "65001") },
+	{ "vpn-leaking/export-next-hop", "\"vpn-leaking\":{\"export-next-hop\":\"192.0.2.1\"}" },
+	{ "vpn-leaking/export-label", "\"vpn-leaking\":{\"export-label\":100}" },
+	{ "vpn-leaking/export-label-allocation",
+	  "\"vpn-leaking\":{\"export-label-allocation\":\"per-next-hop\"}" },
+	{ "retain-all-vpn-routes", "\"retain-all-vpn-routes\":false" },
 };
 
 /* Whether table has the row of path in af of an instance of kind. */
@@ -962,8 +1012,8 @@ static void tenant_cases(void)
 	 * other leaves (vpn-leaking stays not built)
 	 */
 	refused("tenant: a tenant's family is refused by its table before its other leaves",
-		TENANT_RUNS(AF("\"ipv4-unicast\":{\"vpn-leaking\":{\"export-to-vpn\":true}}")),
-		TENANT_AF "ipv4-unicast/vpn-leaking/export-to-vpn: " BGP_MODEL_NOT_BUILT);
+		TENANT_RUNS(AF("\"ipv4-unicast\":{\"vpn-leaking\":{\"export-srv6-sid\":\"auto\"}}")),
+		TENANT_AF "ipv4-unicast/vpn-leaking/export-srv6-sid: " BGP_MODEL_NOT_BUILT);
 }
 
 /* The l3vpn t1 with its vrf leaf and body as its BGP. */
@@ -1059,9 +1109,9 @@ static void tenant_family_cases(void)
 	refused("tenant family: eigrp in IPv6 of a tenant",
 		TENANT(AF("\"ipv6-unicast\":{\"redistribute\":[{\"protocol\":\"eigrp\"}]}")),
 		TENANT_AF "ipv6-unicast/redistribute[protocol='eigrp']: " BGP_MODEL_NOT_OF_FAMILY);
-	refused("tenant family: export-to-vpn of a tenant is not built",
-		TENANT(AF("\"ipv6-unicast\":{\"vpn-leaking\":{\"export-to-vpn\":true}}")),
-		TENANT_AF "ipv6-unicast/vpn-leaking/export-to-vpn: " BGP_MODEL_NOT_BUILT);
+	refused("tenant family: export-srv6-sid of a tenant is not built",
+		TENANT(AF("\"ipv6-unicast\":{\"vpn-leaking\":{\"export-srv6-sid\":\"auto\"}}")),
+		TENANT_AF "ipv6-unicast/vpn-leaking/export-srv6-sid: " BGP_MODEL_NOT_BUILT);
 	refused("tenant family: a family of a tenant without an AS, taken by its table, then the rule of its AS",
 		TENANT(AF("\"ipv4-unicast\":{\"network\":[{" P4 "}]}")),
 		"l3vpn t1: " BGP_MODEL_TENANT_NO_AS);
