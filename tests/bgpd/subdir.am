@@ -1239,3 +1239,18 @@ tests_bgpd_test_bgp_evpn_cli_vni_SOURCES = \
 	tests/bgpd/test_bgp_evpn_cli_vni.h \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_cli_vni.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_evpn_rules
+endif
+tests_bgpd_test_bgp_model_evpn_rules_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_evpn_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_evpn_rules_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_model_evpn_rules_SOURCES = tests/bgpd/test_bgp_model_evpn_rules.c
+# the schema the rules read, as mgmtd and bgpd embed it
+nodist_tests_bgpd_test_bgp_model_evpn_rules_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_evpn_rules.py
