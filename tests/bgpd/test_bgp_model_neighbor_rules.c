@@ -36,6 +36,12 @@
 
 #define REMOTE_AS_NONE "remote-as: a neighbor needs it, from itself or from its peer-group"
 
+#define PASSWORD_82 "tcp-md5-password has 82 bytes: a TCP MD5 key holds at most 80 bytes of UTF-8"
+#define PROFILE_64                                                                                \
+	"bfd/profile has 64 bytes: bgpd holds a BFD profile name of at most 63 bytes of UTF-8"
+#define TRANSPARENT                                                                               \
+	"transport/ip-transparent needs transport/source-address or transport/source-interface"
+
 /* The text of the families rule for afi, named name in the text. */
 #define BOTH(afi, name)                                                                              \
 	"address-family/" afi "-unicast and address-family/" afi                                     \
@@ -327,6 +333,20 @@ static void value_rule_cases(void)
 	check("rule families: both of IPv6",
 	      bgp_model_unicast_labeled_refused("ipv6", true, true, text, sizeof(text)) &&
 		      !strcmp(text, BOTH("ipv6", "IPv6")));
+
+	check("rule password: 80 bytes", !bgp_model_password_refused(80, text, sizeof(text)));
+	check("rule password: 82 bytes",
+	      bgp_model_password_refused(82, text, sizeof(text)) && !strcmp(text, PASSWORD_82));
+	check("rule bfd profile: 63 bytes", !bgp_model_bfd_profile_refused(63, text, sizeof(text)));
+	check("rule bfd profile: 64 bytes",
+	      bgp_model_bfd_profile_refused(64, text, sizeof(text)) && !strcmp(text, PROFILE_64));
+	check("rule ip-transparent: with a source",
+	      !bgp_model_ip_transparent_refused(true, true, text, sizeof(text)));
+	check("rule ip-transparent: off without a source",
+	      !bgp_model_ip_transparent_refused(false, false, text, sizeof(text)));
+	check("rule ip-transparent: on without a source",
+	      bgp_model_ip_transparent_refused(true, false, text, sizeof(text)) &&
+		      !strcmp(text, TRANSPARENT));
 }
 
 /*
@@ -362,6 +382,24 @@ static void value_rule_cases(void)
 #define E32	 E8 E8 E8 E8
 #define TOO_LONG E32 E32 E32 E32
 
+/* 31, 40 and 41 characters of 2 bytes each */
+#define E31 E8 E8 E8 E2 E2 E2 "\xc3\xa9"
+#define E40 E32 E8
+#define E41 E32 E8 "\xc3\xa9"
+
+/* Every transport leaf but the TTL unit, at a group and at a member of it. */
+#define TRANSPORT_LEAVES                                                                          \
+	"\"tcp-md5-password\":\"secret\","                                                        \
+	"\"shutdown-on-high-rtt\":{\"threshold\":10,\"count\":2},"                                \
+	"\"bfd\":{\"enabled\":true,\"profile\":\"fast\",\"detect-multiplier\":4,"                 \
+	"\"receive-interval\":100,\"transmit-interval\":200,"                                     \
+	"\"check-control-plane-failure\":true,\"wait-for-bfd-up\":true,"                          \
+	"\"wait-for-bfd-up-time\":10},"                                                           \
+	"\"transport\":{\"remote-port\":1179,\"source-address\":\"192.0.2.1\","                   \
+	"\"bind-interface\":\"eth0\",\"tcp-mss\":500,\"ip-transparent\":true},"                   \
+	"\"connected-check\":false,"                                                              \
+	"\"timers\":{\"delay-open\":5,\"advertisement-interval\":3}"
+
 static void walk_cases(void)
 {
 	accepted("walk: every basic leaf at a group and a member",
@@ -374,9 +412,11 @@ static void walk_cases(void)
 		  BGP("\"neighbor\":[" NEIGHBOR_REMOTE
 		      ",\"address-family\":{\"ipv6-unicast\":{\"weight\":10}}}]"),
 		  "/frr-bgp:bgp/neighbor[address='192.0.2.2']/address-family/ipv6-unicast/weight");
+	/* tcp-md5-password is built, so the case takes a family leaf of a group */
 	not_built("walk: a peer-group leaf that is not built",
-		  BGP("\"peer-group\":[{\"name\":\"G\",\"tcp-md5-password\":\"secret\"}]"),
-		  "/frr-bgp:bgp/peer-group[name='G']/tcp-md5-password");
+		  BGP("\"peer-group\":[{\"name\":\"G\","
+		      "\"address-family\":{\"ipv4-unicast\":{\"weight\":10}}}]"),
+		  "/frr-bgp:bgp/peer-group[name='G']/address-family/ipv4-unicast/weight");
 	not_built("walk: a family leaf that is not built",
 		  BGP("\"neighbor\":[" NEIGHBOR_REMOTE
 		      ",\"address-family\":{\"ipv4-unicast\":{\"weight\":10}}}]"),
@@ -444,6 +484,43 @@ static void walk_cases(void)
 		    "\"ipv6-unicast\":{\"admin-state\":\"enable\"},"
 		    "\"ipv6-labeled-unicast\":{\"admin-state\":\"enable\"}}}]"),
 		"neighbor 192.0.2.2: " BOTH("ipv6", "IPv6"));
+
+	accepted("walk: every transport leaf at a group and a member",
+		 BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"," TRANSPORT_LEAVES
+		     ",\"ebgp-multihop\":3}],"
+		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"," TRANSPORT_LEAVES
+		     ",\"ttl-security-hops\":2}]"));
+	accepted("walk: a password of 80 bytes",
+		 BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"tcp-md5-password\":\"" E40 "\"}]"));
+	refused("walk: a password of 82 bytes from the peer-group",
+		BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"internal\","
+		    "\"tcp-md5-password\":\"" E41 "\"}],"
+		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
+		"neighbor 192.0.2.2: " PASSWORD_82);
+	refused("walk: a password of 82 bytes of the neighbor",
+		BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"tcp-md5-password\":\"" E41 "\"}]"),
+		"neighbor 192.0.2.2: " PASSWORD_82);
+	accepted("walk: a BFD profile of 63 bytes",
+		 BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"bfd\":{\"enabled\":true,"
+		     "\"profile\":\"" E31 "x\"}}]"));
+	refused("walk: a BFD profile of 64 bytes from the peer-group, BFD off",
+		BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"internal\","
+		    "\"bfd\":{\"profile\":\"" E32 "\"}}],"
+		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
+		"neighbor 192.0.2.2: " PROFILE_64);
+	refused("walk: ip-transparent without a source",
+		BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"transport\":{\"ip-transparent\":true}}]"),
+		"neighbor 192.0.2.2: " TRANSPARENT);
+	accepted("walk: ip-transparent of the group, the source of the member",
+		 BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"internal\","
+		     "\"transport\":{\"ip-transparent\":true}}],"
+		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","
+		     "\"transport\":{\"source-interface\":\"eth0\"}}]"));
+	refused("walk: ip-transparent of the member, no source at any layer",
+		BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"internal\"}],"
+		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","
+		    "\"transport\":{\"ip-transparent\":true}}]"),
+		"neighbor 192.0.2.2: " TRANSPARENT);
 }
 
 /*
