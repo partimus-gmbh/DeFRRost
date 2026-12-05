@@ -31,7 +31,7 @@ int main(int argc, char **argv)
 		test_bgp_cfg_headers_cfg,	   test_bgp_cfg_headers_clear,
 		test_bgp_cfg_headers_instance_cfg, test_bgp_cfg_headers_vpn_cfg,
 		test_bgp_cfg_headers_global_cfg,   test_bgp_cfg_headers_neighbor_cfg,
-		test_bgp_cfg_headers_af_cfg,
+		test_bgp_cfg_headers_af_cfg,	   test_bgp_cfg_headers_evpn_cfg,
 	};
 	size_t i;
 

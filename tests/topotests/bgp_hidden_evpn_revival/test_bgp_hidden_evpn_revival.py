@@ -28,6 +28,18 @@ reuse:
     bgp_lookup_by_as_name_type().
   - P2, same-AS revival (the common operator flow): finalized in the
     "router bgp" handler (bgp_vty.c).
+
+bgp_delete() does not hide the default instance because its MPLS-VPN
+tables hold a route. It hides it only while an instance of a VRF imports
+through those tables (bgp_vpn_tables_imported() in bgpd.c). Here vrf1 only
+exports and is deleted first, so nothing imports: the default instance goes
+entirely (no instance left, no "router bgp" in the running configuration) and
+"router bgp <AS>" makes a fresh one. The phases therefore expect the
+default to be gone, not hidden; that it is the EVPN instance again after
+"router bgp <AS>", with the AS changed (P1) and the same (P2), and that
+the VPN export populates its MPLS-VPN RIB again stay strict. The hidden
+revival path itself is kept by the fork (the re-designation in
+bgp_create()) but is no longer reached by this configuration.
 """
 
 import os
@@ -101,10 +113,14 @@ def _vpn_populated(router):
     return None
 
 
-def _hidden_tombstone(router):
+def _default_gone(router):
+    """The default instance went entirely, not hidden: the fork hides it
+    only while an instance of a VRF imports through its VPN tables,
+    and nothing imports here. Upstream kept it as a hidden tombstone
+    (bgpInstanceCount 1) because its MPLS-VPN RIB still held a route."""
     output = router.vtysh_cmd("show bgp router json", isjson=True)
-    if output.get("bgpInstanceCount") != 1:
-        return "expected bgpInstanceCount 1, got {}".format(
+    if output.get("bgpInstanceCount", 0) != 0:
+        return "expected bgpInstanceCount 0, got {}".format(
             output.get("bgpInstanceCount")
         )
     if "router bgp" in router.vtysh_cmd("show running-config"):
@@ -121,11 +137,11 @@ def _delete_instances(router, as_num):
 
 
 def _revive_and_check(router, delete_as, revive_as, label):
-    step("[{0}] delete AS {1}, tombstone default".format(label, delete_as))
+    step("[{0}] delete AS {1}, default goes (not hidden)".format(label, delete_as))
     _delete_instances(router, delete_as)
-    test_func = functools.partial(_hidden_tombstone, router)
+    test_func = functools.partial(_default_gone, router)
     _, res = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assert res is None, "[{0}] no hidden tombstone".format(label)
+    assert res is None, "[{0}] default instance not gone: {1}".format(label, res)
 
     step("[{0}] revive default (router bgp {1})".format(label, revive_as))
     router.vtysh_cmd(_revive_config(revive_as))

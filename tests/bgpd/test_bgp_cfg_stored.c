@@ -259,6 +259,7 @@ int main(int argc, char **argv)
 	cfg_stored_cases_af_activation();
 	cfg_stored_cases_af_networks();
 	cfg_stored_cases_af_redistribute();
+	cfg_stored_cases_evpn_ipvrf();
 
 	return failed;
 }

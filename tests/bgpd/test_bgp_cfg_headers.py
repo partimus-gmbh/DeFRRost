@@ -17,5 +17,6 @@ for header in [
     "global_cfg",
     "neighbor_cfg",
     "af_cfg",
+    "evpn_cfg",
 ]:
     TestBgpCfgHeaders.okfail("bgpd/bgp_%s.h alone" % header)

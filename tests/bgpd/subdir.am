@@ -100,6 +100,7 @@ tests_bgpd_test_bgp_cfg_headers_SOURCES = \
 	tests/bgpd/test_bgp_cfg_headers_global_cfg.c \
 	tests/bgpd/test_bgp_cfg_headers_neighbor_cfg.c \
 	tests/bgpd/test_bgp_cfg_headers_af_cfg.c \
+	tests/bgpd/test_bgp_cfg_headers_evpn_cfg.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_cfg_headers.py
 
@@ -131,6 +132,16 @@ tests_bgpd_test_bgp_vpn_cfg_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_vpn_cfg_rules_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_vpn_cfg_rules_SOURCES = tests/bgpd/test_bgp_vpn_cfg_rules.c
 EXTRA_DIST += tests/bgpd/test_bgp_vpn_cfg_rules.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_cfg_rules_ipvrf
+endif
+tests_bgpd_test_bgp_evpn_cfg_rules_ipvrf_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_cfg_rules_ipvrf_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_cfg_rules_ipvrf_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_cfg_rules_ipvrf_SOURCES = tests/bgpd/test_bgp_evpn_cfg_rules_ipvrf.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_cfg_rules_ipvrf.py
 
 
 if BGPD
@@ -537,6 +548,7 @@ tests_bgpd_test_bgp_cfg_stored_LDFLAGS = $(AM_LDFLAGS) \
 	$(test_bgp_cfg_stored_wraps_af_activation) \
 	$(test_bgp_cfg_stored_wraps_af_networks) \
 	$(test_bgp_cfg_stored_wraps_af_redistribute) \
+	$(test_bgp_cfg_stored_wraps_evpn_ipvrf) \
 	# end
 
 # the stand-ins of test_bgp_cfg_stored_instance_graceful.c
@@ -610,6 +622,14 @@ test_bgp_cfg_stored_wraps_af_redistribute = \
 	-Wl,--wrap=bgp_redistribute_set \
 	# end
 
+# the stand-ins of test_bgp_cfg_stored_evpn_ipvrf.c
+test_bgp_cfg_stored_wraps_evpn_ipvrf = \
+	-Wl,--wrap=bgp_evpn_configure_import_rts_for_vrf_batch \
+	-Wl,--wrap=bgp_evpn_configure_export_rts_for_vrf_batch \
+	-Wl,--wrap=bgp_evpn_unconfigure_import_rts_for_vrf_batch \
+	-Wl,--wrap=bgp_evpn_unconfigure_export_rts_for_vrf_batch \
+	# end
+
 tests_bgpd_test_bgp_cfg_stored_SOURCES = \
 	tests/bgpd/test_bgp_cfg_stored.c \
 	tests/bgpd/test_bgp_cfg_stored.h \
@@ -626,6 +646,7 @@ tests_bgpd_test_bgp_cfg_stored_SOURCES = \
 	tests/bgpd/test_bgp_cfg_stored_af_activation.c \
 	tests/bgpd/test_bgp_cfg_stored_af_networks.c \
 	tests/bgpd/test_bgp_cfg_stored_af_redistribute.c \
+	tests/bgpd/test_bgp_cfg_stored_evpn_ipvrf.c \
 	tests/bgpd/test_bgp_instance_cli_process.h \
 	tests/bgpd/test_bgp_instance_cli_lifecycle.h \
 	# end
@@ -644,6 +665,7 @@ EXTRA_DIST += \
 	tests/bgpd/test_bgp_cfg_stored_af_activation.py \
 	tests/bgpd/test_bgp_cfg_stored_af_networks.py \
 	tests/bgpd/test_bgp_cfg_stored_af_redistribute.py \
+	tests/bgpd/test_bgp_cfg_stored_evpn_ipvrf.py \
 	# end
 
 if BGPD
@@ -945,6 +967,99 @@ tests_bgpd_test_bgp_vpn_cli_SOURCES = \
 EXTRA_DIST += tests/bgpd/test_bgp_vpn_cli.py
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_cfg_rules_instance
+endif
+tests_bgpd_test_bgp_evpn_cfg_rules_instance_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_cfg_rules_instance_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_cfg_rules_instance_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_cfg_rules_instance_SOURCES = tests/bgpd/test_bgp_evpn_cfg_rules_instance.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_cfg_rules_instance.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_cli_instance
+endif
+tests_bgpd_test_bgp_evpn_cli_instance_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_cli_instance_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_cli_instance_LDADD = $(BGP_TEST_LDADD)
+# The stand-ins of the probe of the l2vpn evpn node: the
+# generic frame's three (test_bgp_cli_probe.c), then the program's
+# (test_bgp_evpn_cli_instance.h says what each records and whether it runs its
+# function).
+tests_bgpd_test_bgp_evpn_cli_instance_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=event_cancel \
+	-Wl,--wrap=peer_clear_soft \
+	-Wl,--wrap=bgp_zebra_send_capabilities \
+	-Wl,--wrap=bgp_evpn_flood_control_change \
+	-Wl,--wrap=bgp_evpn_handle_autort_change \
+	-Wl,--wrap=bgp_evpn_install_uninstall_default_route \
+	-Wl,--wrap=bgp_zebra_dup_addr_detection \
+	-Wl,--wrap=bgp_evpn_handle_global_macvrf_soo_change \
+	-Wl,--wrap=bgp_evpn_withdraw_type5_routes \
+	-Wl,--wrap=bgp_evpn_advertise_type5_routes \
+	-Wl,--wrap=bgp_evpn_withdraw_imported_type5_leaked_routes \
+	-Wl,--wrap=bgp_addpath_type_changed \
+	-Wl,--wrap=bgp_evpn_switch_ead_evi_rx \
+	-Wl,--wrap=bgp_evpn_switch_ead_evi_tx \
+	-Wl,--wrap=bgp_evpn_handle_resolve_overlay_index_set \
+	-Wl,--wrap=bgp_evpn_handle_resolve_overlay_index_unset \
+	-Wl,--wrap=bgp_evpn_derive_pip_ip \
+	-Wl,--wrap=update_advertise_vrf_routes \
+	-Wl,--wrap=update_routes_for_vni \
+	-Wl,--wrap=bgp_evpn_mh_config_ead_export_rt \
+	# end
+tests_bgpd_test_bgp_evpn_cli_instance_SOURCES = \
+	tests/bgpd/test_bgp_cli_probe.c \
+	tests/bgpd/test_bgp_cli_probe.h \
+	tests/bgpd/test_bgp_cli_process.c \
+	tests/bgpd/test_bgp_cli_process.h \
+	tests/bgpd/test_bgp_evpn_cli_instance.c \
+	tests/bgpd/test_bgp_evpn_cli_instance.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_cli_instance.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_cli_ipvrf
+endif
+tests_bgpd_test_bgp_evpn_cli_ipvrf_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_cli_ipvrf_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_cli_ipvrf_LDADD = $(BGP_TEST_LDADD)
+# The stand-ins of the EVPN probe: the generic frame's three
+# (test_bgp_cli_probe.c), then the program's (test_bgp_evpn_cli_ipvrf.h says
+# what each records and which of them run their function).
+tests_bgpd_test_bgp_evpn_cli_ipvrf_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=event_cancel \
+	-Wl,--wrap=peer_clear_soft \
+	-Wl,--wrap=bgp_zebra_send_capabilities \
+	-Wl,--wrap=bgp_set_evpn \
+	-Wl,--wrap=bgp_zebra_advertise_all_vni \
+	-Wl,--wrap=bgp_evpn_cleanup_on_disable \
+	-Wl,--wrap=bgp_evpn_handle_vrf_rd_change \
+	-Wl,--wrap=bgp_evpn_derive_auto_rd_for_vrf \
+	-Wl,--wrap=bgp_evpn_configure_import_rts_for_vrf_batch \
+	-Wl,--wrap=bgp_evpn_configure_export_rts_for_vrf_batch \
+	-Wl,--wrap=bgp_evpn_unconfigure_import_rts_for_vrf_batch \
+	-Wl,--wrap=bgp_evpn_unconfigure_export_rts_for_vrf_batch \
+	-Wl,--wrap=bgp_evpn_configure_import_auto_rt_for_vrf \
+	-Wl,--wrap=bgp_evpn_configure_export_auto_rt_for_vrf \
+	-Wl,--wrap=bgp_evpn_unconfigure_import_auto_rt_for_vrf \
+	-Wl,--wrap=bgp_evpn_unconfigure_export_auto_rt_for_vrf \
+	-Wl,--wrap=bgp_evpn_handle_autort_change \
+	-Wl,--wrap=bgp_evpn_local_es_add \
+	-Wl,--wrap=bgp_evpn_local_es_del \
+	-Wl,--wrap=bgp_evpn_local_es_evi_add \
+	-Wl,--wrap=bgp_evpn_local_es_evi_del \
+	# end
+tests_bgpd_test_bgp_evpn_cli_ipvrf_SOURCES = \
+	tests/bgpd/test_bgp_cli_probe.c \
+	tests/bgpd/test_bgp_cli_probe.h \
+	tests/bgpd/test_bgp_cli_process.c \
+	tests/bgpd/test_bgp_cli_process.h \
+	tests/bgpd/test_bgp_evpn_cli_ipvrf.c \
+	tests/bgpd/test_bgp_evpn_cli_ipvrf.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_cli_ipvrf.py
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_vpn_policy
 endif
 tests_bgpd_test_bgp_vpn_policy_CFLAGS = $(TESTS_CFLAGS)
@@ -1062,3 +1177,48 @@ tests_bgpd_test_bgp_rd_index_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_rd_index_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_rd_index_SOURCES = tests/bgpd/test_bgp_rd_index.c
 EXTRA_DIST += tests/bgpd/test_bgp_rd_index.py
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_cfg_rules_vni
+endif
+tests_bgpd_test_bgp_evpn_cfg_rules_vni_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_cfg_rules_vni_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_cfg_rules_vni_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_evpn_cfg_rules_vni_SOURCES = tests/bgpd/test_bgp_evpn_cfg_rules_vni.c
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_cfg_rules_vni.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_cli_vni
+endif
+tests_bgpd_test_bgp_evpn_cli_vni_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_cli_vni_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_cli_vni_LDADD = $(BGP_TEST_LDADD)
+# The stand-ins of the probe of the VNI node: the generic frame's three
+# (test_bgp_cli_probe.c), then the program's (test_bgp_evpn_cli_vni.h says
+# what each records and which of them run their function).
+tests_bgpd_test_bgp_evpn_cli_vni_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=event_cancel \
+	-Wl,--wrap=peer_clear_soft \
+	-Wl,--wrap=bgp_zebra_send_capabilities \
+	-Wl,--wrap=bgp_evpn_flood_control_change \
+	-Wl,--wrap=bgp_evpn_handle_rd_change \
+	-Wl,--wrap=bgp_evpn_install_routes \
+	-Wl,--wrap=bgp_evpn_uninstall_routes \
+	-Wl,--wrap=bgp_evpn_handle_export_rt_change \
+	-Wl,--wrap=bgp_zebra_advertise_subnet \
+	-Wl,--wrap=bgp_evpn_unmap_vni_from_its_rts \
+	-Wl,--wrap=bgp_evpn_map_vni_to_its_rts \
+	-Wl,--wrap=bgp_evpn_l2vni_regenerate_effective_import_rts \
+	-Wl,--wrap=bgp_evpn_l2vni_regenerate_effective_export_rts \
+	-Wl,--wrap=bgp_evpn_derive_auto_rd \
+	-Wl,--wrap=bgp_evpn_new \
+	-Wl,--wrap=bgp_evpn_free \
+	# end
+tests_bgpd_test_bgp_evpn_cli_vni_SOURCES = \
+	tests/bgpd/test_bgp_cli_probe.c \
+	tests/bgpd/test_bgp_cli_probe.h \
+	tests/bgpd/test_bgp_cli_process.c \
+	tests/bgpd/test_bgp_cli_process.h \
+	tests/bgpd/test_bgp_evpn_cli_vni.c \
+	tests/bgpd/test_bgp_evpn_cli_vni.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_cli_vni.py
