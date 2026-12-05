@@ -14,6 +14,7 @@ CASES = [
     "an empty pool with a request waiting asks for the next chunk",
     "a reconnection invalidates the old labels, then the smallest chunk fits",
     "the chunk of the connection serves the requests made while away",
+    "a chunk asked for a request cancelled before it was served goes back",
 ]
 
 for case in CASES:

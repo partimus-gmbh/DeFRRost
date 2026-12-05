@@ -24,6 +24,7 @@ for case in [
     "the interest kept, the import route-targets removed, interest shrinks",
     "the interest grows, the import route-target back",
     "accept-own, admitted",
+    "accept-own, the loss of eligibility at the release",
     "accept-own, the replay after the loss of eligibility",
     "accept-own, withdrawn by the peer",
     "accept-own, admitted, then a route that is not our own",

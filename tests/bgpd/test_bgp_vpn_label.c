@@ -163,7 +163,13 @@ static size_t waiting(void)
 	return bm->labelpool.requests.sh.count;
 }
 
-/* A chunk that zebra gave, by hand, counted as asked for. */
+/*
+ * A chunk that zebra gave, by hand, counted as asked for. Given just
+ * before the request it answers: a chunk with no label in
+ * use goes back to zebra whenever a label or a request leaves the pool
+ * while nothing waits (lp_chunks_give_back()), so one given before the
+ * commands of a case would be gone at their first cancellation.
+ */
 static void chunk_given(void)
 {
 	bm->labelpool.pending_count += 16;
@@ -291,8 +297,8 @@ static void auto_to_number_case(void)
 
 	begin("an automatic label set to its own number by hand");
 	counts_zero();
-	chunk_given();
 	af_line(INST_RED, AF4, "label vpn export auto");
+	chunk_given();
 	bgp_lp_get(LP_TYPE_VRF, policy, vpn_leak_label_callback);
 	run_callbacks();
 	label = policy->tovpn_label;
@@ -317,10 +323,10 @@ static void fallback_case(void)
 
 	begin("a per-next-hop policy gives its fallback per-VRF label back");
 	counts_zero();
-	chunk_given();
 	af_line(INST_RED, AF4, "label vpn export allocation-mode per-nexthop");
 	af_line(INST_RED, AF4, "label vpn export auto");
 	/* the request of a route that falls back to the per-VRF label */
+	chunk_given();
 	bgp_lp_get(LP_TYPE_VRF, policy, vpn_leak_label_callback);
 	run_callbacks();
 	due("the fallback label held", in_ledger(policy) && labels_in_use() == 1);
@@ -350,8 +356,8 @@ static void vrf_device_case(void)
 	struct vrf *vrf;
 
 	begin("a label granted while the VRF device came back with another ID");
-	chunk_given();
 	af_line(INST_RED, AF4, "label vpn export auto");
+	chunk_given();
 	bgp_lp_get(LP_TYPE_VRF, policy, vpn_leak_label_callback);
 	due("a label of the chunk in use, its callback queued", labels_in_use() == 1);
 

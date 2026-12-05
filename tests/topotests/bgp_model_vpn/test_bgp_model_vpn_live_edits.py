@@ -253,15 +253,12 @@ def test_replay_by_interest(tgen):
     interest, BLUE's import of 65001:200 does: one ROUTE-REFRESH to r2 over
     both commits. The count after the import is the barrier."""
     r1, _, _, _ = routers(tgen)
-    # the switch of retain-all clears r2 inbound itself: its refresh first
-    at_switch = refreshes_to_r2(r1)
+    # retain-all off asks r2 for nothing, the prune is local
     base_merge(r1, {"address-family": {"ipv4-vpn": {"retain-all-vpn-routes": False}}})
-
-    def switched():
-        got = refreshes_to_r2(r1)
-        return None if got > at_switch else "r1 sent r2 %d refreshes" % got
-
-    wait_for(switched, "no ROUTE-REFRESH for retain-all switched off")
+    wait_for(
+        lambda: None if not vpn_paths(r1, "65002:9", "10.2.9.0/24") else "not pruned",
+        "the prune of retain-all off",
+    )
     before = refreshes_to_r2(r1)
     commit_leak(r1, BLUE={"import-route-target": rts(777)})
     commit_leak(r1, BLUE={"import-from-vpn": True, "import-route-target": rts(200)})

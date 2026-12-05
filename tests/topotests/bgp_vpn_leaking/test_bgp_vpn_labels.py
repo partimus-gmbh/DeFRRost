@@ -181,6 +181,13 @@ def chunk_held(router, label, held):
     return None
 
 
+def no_bgp_chunk(router):
+    "bgp holds no chunk in router's label manager."
+    output = json.loads(router.vtysh_cmd("show debugging label-table json"))
+    held = [c for c in output.get("chunks", []) if c.get("protocol") == "bgp"]
+    return "bgp still holds {}".format(held) if held else None
+
+
 def dynamic_block(router, lower):
     output = json.loads(router.vtysh_cmd("show debugging label-table json"))
     got = output.get("dynamicBlock", {}).get("lowerBound")
@@ -399,6 +406,9 @@ def test_auto_label_waits_per_route():
         ["no label vpn export allocation-mode per-nexthop", "no label vpn export"],
     )
     start_state(r2)
+    # the mode switch asks for the per-VRF label again, the next line drops
+    # it before it is served: the chunk asked for it goes back with it
+    expect(functools.partial(no_bgp_chunk, r1), "no chunk of bgp left in zebra")
 
 
 def test_one_range_for_both_families():

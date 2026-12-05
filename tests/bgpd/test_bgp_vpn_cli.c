@@ -949,7 +949,6 @@ static uint64_t watch_retain(void)
 
 static void retain_case(void)
 {
-	static const uint64_t due_clear[] = { 0, 0 };
 	static const uint64_t due_set[] = { 1, 1 };
 	const struct due due[] = {
 		{ "peer_clear_soft", def, (uintptr_t)peer2, AFI_IP, SAFI_MPLS_VPN },
@@ -963,14 +962,15 @@ static void retain_case(void)
 	calls_due("after it", NULL, 0);
 	probe_end_case("bgp retain route-target all", "set already");
 
+	/*
+	 * no retain asks no peer: the prune removes
+	 * locally what receipt refuses now (bgp_vpn_cfg.h)
+	 */
 	probe_call("no bgp retain route-target all");
-	watch = watch_retain;
 	ret = vpn_command(INST_DEF, NULL, VPN4, "no bgp retain route-target all");
 	answer_due(ret, CMD_SUCCESS, "");
-	calls_due("after it", due, array_size(due));
-	watched_due("the retain flag", due_clear, array_size(due_clear));
-	probe_due("after it", "the type of clear 1",
-		  probe_logged(1) ? probe_logged(1)->arg[3] : BGP_CLEAR_HARD, BGP_CLEAR_SOFT_IN);
+	calls_due("after it", NULL, 0);
+	probe_due("after it", "the retain flag", watch_retain(), 0);
 	probe_end_case("bgp retain route-target all", "no retain");
 
 	probe_call("no bgp retain route-target all");
@@ -982,6 +982,7 @@ static void retain_case(void)
 	/* each text when its clear has answered, the walk goes on */
 	probe_call("bgp retain route-target all");
 	probe_clear_answers(BGP_ERR_SOFT_RECONFIG_UNCONFIGURED);
+	watch = watch_retain; /* set here, the clears are the switch on's */
 	ret = vpn_command(INST_DEF, NULL, VPN4, "bgp retain route-target all");
 	probe_clear_answers(0);
 	watch = NULL;
