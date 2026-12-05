@@ -2163,6 +2163,14 @@ struct peer {
 /* LLGR aware peer */
 #define PEER_STATUS_LLGR_WAIT (1U << 11)
 #define PEER_STATUS_REFRESH_PENDING (1U << 12) /* refresh request from peer */
+/*
+ * The check of the prefix limit waits for the end of an inbound replay
+ * (bgp_maximum_prefix_defer()): while the replay runs, the count holds
+ * routes the final policy may drop. Ended by the end of the walk of the
+ * stored routes, the EoRR of an enhanced route refresh or its stale timer
+ * (bgp_maximum_prefix_defer_end()), which check once.
+ */
+#define PEER_STATUS_PREFIX_DEFERRED (1U << 13)
 #define PEER_STATUS_GR_WAIT_EOR	    (1U << 14) /* wait for EOR */
 /* Paths-Limit tuple received in the current CAPABILITY message */
 #define PEER_STATUS_PATHS_LIMIT_MSG_RCV (1U << 15)
@@ -2300,6 +2308,15 @@ struct peer {
 	uint8_t pmax_threshold[AFI_MAX][SAFI_MAX];
 	uint16_t pmax_restart[AFI_MAX][SAFI_MAX];
 #define MAXIMUM_PREFIX_THRESHOLD_DEFAULT 75
+	/*
+	 * The family whose limit set PEER_STATUS_PREFIX_OVERFLOW, written with
+	 * it (bgp_maximum_prefix_overflow()). The overflow is the peer's, its
+	 * owner is this family: a change of another family's limit leaves it
+	 * (peer_maximum_prefix_set(), _unset()); a clear of the peer and its
+	 * shutdown end it whatever the family.
+	 */
+	afi_t pmax_overflow_afi;
+	safi_t pmax_overflow_safi;
 
 	/* Send prefix count. */
 	uint32_t pmax_out[AFI_MAX][SAFI_MAX];
@@ -3507,22 +3524,13 @@ static inline int peer_afi_active_nego(const struct peer *peer, afi_t afi)
 static inline int peer_group_af_configured(struct peer_group *group)
 {
 	struct peer *peer = group->conf;
+	afi_t afi;
+	safi_t safi;
 
-	if (peer->afc[AFI_IP][SAFI_UNICAST] || peer->afc[AFI_IP][SAFI_MULTICAST]
-	    || peer->afc[AFI_IP][SAFI_LABELED_UNICAST]
-	    || peer->afc[AFI_IP][SAFI_FLOWSPEC]
-	    || peer->afc[AFI_IP][SAFI_MPLS_VPN] || peer->afc[AFI_IP][SAFI_ENCAP]
-	    || peer->afc[AFI_IP][SAFI_UNREACH]
-	    || peer->afc[AFI_IP6][SAFI_UNICAST]
-	    || peer->afc[AFI_IP6][SAFI_MULTICAST]
-	    || peer->afc[AFI_IP6][SAFI_LABELED_UNICAST]
-	    || peer->afc[AFI_IP6][SAFI_MPLS_VPN]
-	    || peer->afc[AFI_IP6][SAFI_ENCAP]
-	    || peer->afc[AFI_IP6][SAFI_FLOWSPEC]
-	    || peer->afc[AFI_IP6][SAFI_UNREACH]
-	    || peer->afc[AFI_L2VPN][SAFI_EVPN]
-	    || peer->afc[AFI_BGP_LS][SAFI_BGP_LS])
-		return 1;
+	/* every family, as peer_active(): a list by hand missed one before */
+	FOREACH_AFI_SAFI (afi, safi)
+		if (peer->afc[afi][safi])
+			return 1;
 	return 0;
 }
 
@@ -3812,6 +3820,60 @@ extern void bgp_recalculate_afi_safi_bestpaths(struct bgp *bgp, afi_t afi,
 					       safi_t safi);
 extern void peer_on_policy_change(struct peer *peer, afi_t afi, safi_t safi,
 				  int outbound);
+
+/*
+ * The session primitives of a configuration change of one family (each
+ * recorded while the session hold is taken and carried out once per
+ * family at its release, bgp_session_hold.h; else at once).
+ *
+ * IN, bgp_peer_in_replay(): the routes received in the family go through
+ * the inbound policy again. From the routes the peer's storage keeps
+ * (soft-reconfiguration inbound), else by a ROUTE-REFRESH, else by a reset
+ * of the session: a peer that can replay nothing sends its routes again
+ * only in a new session. refill: the storage itself is filled anew
+ * (soft-reconfiguration just turned on), the peer is asked also where
+ * routes are stored. Nothing where the session is not Established or the
+ * family's receive is disabled.
+ */
+enum bgp_in_replay {
+	/* nothing to replay, or the session is not Established */
+	BGP_IN_REPLAY_NONE = 0,
+	/* recorded: the hold is taken */
+	BGP_IN_REPLAY_HELD,
+	/* from the storage: ends with the walk of the stored routes */
+	BGP_IN_REPLAY_STORED,
+	/* a ROUTE-REFRESH to a peer of enhanced route refresh: ends with its EoRR */
+	BGP_IN_REPLAY_ENHANCED,
+	/* a plain ROUTE-REFRESH: no end marker */
+	BGP_IN_REPLAY_REFRESH,
+	/* neither storage nor refresh: the session reset */
+	BGP_IN_REPLAY_RESET,
+};
+
+extern enum bgp_in_replay bgp_peer_in_replay(struct peer *peer, afi_t afi, safi_t safi,
+					     bool refill);
+/* Whether bgp_peer_in_replay() could replay without a reset. */
+extern bool bgp_peer_in_replayable(struct peer *peer, afi_t afi, safi_t safi, bool refill);
+/*
+ * OUT: the family's outbound again: the update group of the peer adjusted
+ * to what it holds, then, for an Established session, the table announced
+ * (force: also what the peer was sent already).
+ */
+extern void bgp_peer_out_redo(struct peer *peer, afi_t afi, safi_t safi, bool force);
+/*
+ * PMAX_CHECK: the limit of the family checked against what the peer sent
+ * (bgp_maximum_prefix_overflow(), every time), for an Established session
+ * active in the family.
+ */
+extern void bgp_peer_pmax_check(struct peer *peer, afi_t afi, safi_t safi);
+/*
+ * A setting that the OPEN carries changed for peer (a family's activation,
+ * addpath send type or receive, the paths limit): a connection whose OPEN
+ * is out (OpenSent, OpenConfirm) would come up with the old value, so it
+ * is reset; an incoming connection is told (it copied the old values at
+ * accept). An Established session is the caller's.
+ */
+extern void peer_open_carried_change(struct peer *peer);
 extern bool bgp_path_attribute_discard(struct peer *peer, char *buf,
 				       size_t size);
 extern bool bgp_path_attribute_treat_as_withdraw(struct peer *peer, char *buf,

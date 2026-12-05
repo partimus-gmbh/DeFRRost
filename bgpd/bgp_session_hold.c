@@ -18,10 +18,25 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_model.h"
+#include "bgpd/bgp_open.h"
 #include "bgpd/bgp_packet.h"
+#include "bgpd/bgp_route.h"
 #include "bgpd/bgp_session_hold.h"
 
 DEFINE_MTYPE_STATIC(BGPD, BGP_SESSION_PLAN, "BGP session plan");
+
+/* One capability message recorded while held, keyed by its code (and family for MP, ORF). */
+struct plan_cap {
+	int code;
+	afi_t afi;
+	safi_t safi;
+	/* the last action recorded */
+	int action;
+	/* an UNSET was recorded */
+	bool unset;
+	/* MP: the family was advertised before the first record */
+	bool adv_before;
+};
 
 /*
  * The decision for one configured neighbor, peer->session_plan of its
@@ -52,6 +67,10 @@ struct bgp_session_plan {
 	uint8_t down_last_reset;
 	uint32_t reset_established;
 	time_t down_resettime;
+	/* the family acts recorded (enum bgp_session_af_act) */
+	uint8_t af_acts[AFI_MAX][SAFI_MAX];
+	/* the capability messages recorded (struct plan_cap), NULL: none */
+	struct list *caps;
 };
 
 struct bgp_session_hold_token {
@@ -221,6 +240,55 @@ enum bgp_session_action bgp_session_recorded(struct peer *peer)
 	return neighbor->session_plan ? neighbor->session_plan->action : BGP_SESSION_NONE;
 }
 
+bool bgp_session_record_af(struct peer *peer, afi_t afi, safi_t safi, unsigned int acts)
+{
+	struct bgp_session_plan *plan;
+
+	if (hold_depth == 0)
+		return false;
+
+	plan = plan_of(neighbor_of(peer));
+	plan->af_acts[afi][safi] |= acts;
+	return true;
+}
+
+/* A capability whose message names one family; the others are the peer's. */
+static bool cap_of_family(int code)
+{
+	return code == CAPABILITY_CODE_MP || code == CAPABILITY_CODE_ORF;
+}
+
+bool bgp_session_record_capability(struct peer *peer, afi_t afi, safi_t safi, int code, int action)
+{
+	struct bgp_session_plan *plan;
+	struct plan_cap *cap = NULL;
+	struct listnode *node;
+
+	if (hold_depth == 0)
+		return false;
+
+	plan = plan_of(neighbor_of(peer));
+	if (!plan->caps)
+		plan->caps = list_new();
+	for (ALL_LIST_ELEMENTS_RO(plan->caps, node, cap))
+		if (cap->code == code &&
+		    (!cap_of_family(code) || (cap->afi == afi && cap->safi == safi)))
+			break;
+	if (!node) {
+		cap = XCALLOC(MTYPE_BGP_SESSION_PLAN, sizeof(struct plan_cap));
+		cap->code = code;
+		cap->afi = afi;
+		cap->safi = safi;
+		/* MP is sent at a change of the advertisement only: before, it was the other */
+		cap->adv_before = action == CAPABILITY_ACTION_UNSET;
+		listnode_add(plan->caps, cap);
+	}
+	cap->action = action;
+	if (action == CAPABILITY_ACTION_UNSET)
+		cap->unset = true;
+	return true;
+}
+
 /* The Cease "administrative shutdown" with text, cut as bgp_shutdown_enable() cuts it. */
 static void admin_shutdown_notify(struct peer_connection *connection, const char *text)
 {
@@ -309,12 +377,133 @@ static void plan_diagnostic_write(struct peer *peer, const struct bgp_session_pl
 }
 
 /*
+ * An inbound replay recorded that the peer can do neither from storage nor
+ * by a ROUTE-REFRESH: the neighbor is reset, before it acts.
+ */
+static void plan_in_raise(struct peer *peer, struct bgp_session_plan *plan)
+{
+	afi_t afi;
+	safi_t safi;
+	uint8_t acts;
+
+	if (plan->action >= BGP_SESSION_RESET || !peer_established(peer->connection))
+		return;
+	FOREACH_AFI_SAFI (afi, safi) {
+		acts = plan->af_acts[afi][safi];
+		if (!CHECK_FLAG(acts, BGP_SESSION_AF_IN | BGP_SESSION_AF_REFILL))
+			continue;
+		if (bgp_peer_in_replayable(peer, afi, safi,
+					   CHECK_FLAG(acts, BGP_SESSION_AF_REFILL)))
+			continue;
+		plan_take(plan, BGP_SESSION_RESET, PEER_DOWN_CEASE_CONFIG_CHANGE,
+			  BGP_NOTIFY_CEASE_CONFIG_CHANGE, NULL, false);
+		return;
+	}
+}
+
+/* One capability message from the values the configuration ends with. */
+static void cap_send(struct peer *peer, const struct plan_cap *cap)
+{
+	bool adv;
+
+	if (cap->code == CAPABILITY_CODE_MP) {
+		adv = peer->afc_adv[cap->afi][cap->safi];
+		if (adv && cap->adv_before && cap->unset)
+			bgp_capability_send(peer->connection, cap->afi, cap->safi, cap->code,
+					    CAPABILITY_ACTION_UNSET);
+		/* added and removed again: the receiver never had it */
+		if (adv != cap->adv_before || (adv && cap->unset))
+			bgp_capability_send(peer->connection, cap->afi, cap->safi, cap->code,
+					    adv ? CAPABILITY_ACTION_SET : CAPABILITY_ACTION_UNSET);
+		return;
+	}
+	if (cap->unset && cap->action == CAPABILITY_ACTION_SET)
+		bgp_capability_send(peer->connection, cap->afi, cap->safi, cap->code,
+				    CAPABILITY_ACTION_UNSET);
+	bgp_capability_send(peer->connection, cap->afi, cap->safi, cap->code, cap->action);
+}
+
+/*
+ * The family acts of a neighbor whose session stays (action none or
+ * start): each once, in the order of bgp_session_hold.h.
+ */
+static void plan_carry(struct peer *peer, const struct bgp_session_plan *plan)
+{
+	struct plan_cap *cap;
+	struct listnode *node;
+	enum bgp_in_replay replay;
+	afi_t afi;
+	safi_t safi;
+	uint8_t acts;
+
+	/* the families first: a tuple of another capability needs its family at the receiver */
+	if (plan->caps && peer_established(peer->connection)) {
+		for (ALL_LIST_ELEMENTS_RO(plan->caps, node, cap))
+			if (cap->code == CAPABILITY_CODE_MP)
+				cap_send(peer, cap);
+		for (ALL_LIST_ELEMENTS_RO(plan->caps, node, cap))
+			if (cap->code != CAPABILITY_CODE_MP)
+				cap_send(peer, cap);
+	}
+
+	FOREACH_AFI_SAFI (afi, safi) {
+		acts = plan->af_acts[afi][safi];
+		if (CHECK_FLAG(acts, BGP_SESSION_AF_OUT | BGP_SESSION_AF_OUT_FORCE))
+			bgp_peer_out_redo(peer, afi, safi,
+					  CHECK_FLAG(acts, BGP_SESSION_AF_OUT_FORCE));
+		replay = BGP_IN_REPLAY_NONE;
+		if (CHECK_FLAG(acts, BGP_SESSION_AF_IN | BGP_SESSION_AF_REFILL))
+			replay = bgp_peer_in_replay(peer, afi, safi,
+						    CHECK_FLAG(acts, BGP_SESSION_AF_REFILL));
+		if (!CHECK_FLAG(acts, BGP_SESSION_AF_PMAX_CHECK))
+			continue;
+		if (replay == BGP_IN_REPLAY_STORED || replay == BGP_IN_REPLAY_ENHANCED)
+			bgp_maximum_prefix_defer(peer, afi, safi);
+		else
+			bgp_peer_pmax_check(peer, afi, safi);
+	}
+}
+
+/*
+ * An overflow ended while held: the session starts as at the classic end
+ * of an overflow, behind the neighbor's action (a stop of a reset first),
+ * where nothing suppresses the start.
+ */
+static void plan_overflow_start(struct peer *peer, const struct bgp_session_plan *plan)
+{
+	afi_t afi;
+	safi_t safi;
+
+	FOREACH_AFI_SAFI (afi, safi)
+		if (CHECK_FLAG(plan->af_acts[afi][safi], BGP_SESSION_AF_PMAX_CLEAR)) {
+			if (!BGP_PEER_START_SUPPRESSED(peer))
+				BGP_EVENT_ADD(peer->connection, BGP_Start);
+			return;
+		}
+}
+
+static void plan_free(struct bgp_session_plan *plan)
+{
+	struct plan_cap *cap;
+
+	if (plan->caps) {
+		while ((cap = listnode_head(plan->caps))) {
+			listnode_delete(plan->caps, cap);
+			XFREE(MTYPE_BGP_SESSION_PLAN, cap);
+		}
+		list_delete(&plan->caps);
+	}
+	XFREE(MTYPE_BGP_SESSION_PLAN, plan->text);
+	XFREE(MTYPE_BGP_SESSION_PLAN, plan);
+}
+
+/*
  * The one action of the neighbor peer on each of its connections: the
  * configured peer's and the one of its incoming peer (the doppelganger),
  * the incoming one first, since the stop of the configured one does not
- * touch it here.
+ * touch it here. Answers the action taken.
  */
-static void plan_act(struct peer *peer, const struct bgp_session_plan *plan)
+static enum bgp_session_action plan_act(struct peer *peer, const struct bgp_session_plan *plan)
 {
 	enum bgp_session_action action = plan->action;
 	struct peer *other;
@@ -346,6 +535,7 @@ static void plan_act(struct peer *peer, const struct bgp_session_plan *plan)
 	}
 
 	plan_diagnostic_write(peer, plan, reason);
+	return action;
 }
 
 bool bgp_session_unconfig(struct peer *peer)
@@ -375,6 +565,7 @@ void bgp_session_release(void)
 	struct list *peers;
 	struct peer *peer;
 	struct bgp_session_plan *plan;
+	enum bgp_session_action action;
 
 	assert(hold_depth > 0);
 	if (--hold_depth > 0)
@@ -388,10 +579,15 @@ void bgp_session_release(void)
 		plan = peer->session_plan;
 		peer->session_plan = NULL;
 		/* a neighbor deleted while held: its removal told its connections */
-		if (peer->connection->status != Deleted && !plan->told)
-			plan_act(peer, plan);
-		XFREE(MTYPE_BGP_SESSION_PLAN, plan->text);
-		XFREE(MTYPE_BGP_SESSION_PLAN, plan);
+		if (peer->connection->status != Deleted && !plan->told) {
+			plan_in_raise(peer, plan);
+			action = plan_act(peer, plan);
+			/* reset or shut down: the next session negotiates the final tree */
+			if (action == BGP_SESSION_NONE || action == BGP_SESSION_START)
+				plan_carry(peer, plan);
+			plan_overflow_start(peer, plan);
+		}
+		plan_free(plan);
 		peer_unlock(peer);
 	}
 	list_delete(&peers);

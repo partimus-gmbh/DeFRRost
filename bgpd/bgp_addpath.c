@@ -11,6 +11,7 @@
 #include "bgp_addpath.h"
 #include "bgp_evpn.h"
 #include "bgp_route.h"
+#include "bgpd.h"
 
 static const struct bgp_addpath_strategy_names strat_names[BGP_ADDPATH_MAX] = {
 	{
@@ -401,15 +402,54 @@ void bgp_addpath_type_changed(struct bgp *bgp)
 }
 
 /*
+ * The number of best-selected paths of peer changed in the slot afi, safi
+ * (unicast for labeled unicast too), old_paths before, its type kept. The
+ * number is not in the OPEN: no reset. The members of a group that hold
+ * the group's type and its old number take the new one (a member with a
+ * number of its own keeps it). An Established peer moves to the update
+ * group of its new number and its table is announced again, which sends
+ * the paths it gains and withdraws the ones it loses (the adj-out goes
+ * with it, update_subgroup_split_peer()); for labeled unicast too, which
+ * reads the unicast slot. Held, the announcement waits for the release
+ * (bgp_peer_out_redo()). A peer that is not up gets its group when it is.
+ */
+static void bgp_addpath_count_changed(struct peer *peer, afi_t afi, safi_t safi, uint16_t old_paths)
+{
+	struct listnode *node, *nnode;
+	struct peer *member;
+
+	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
+		if (!peer_established(peer->connection))
+			return;
+		if (peer->afc[afi][safi])
+			bgp_peer_out_redo(peer, afi, safi, false);
+		if (safi == SAFI_UNICAST && peer->afc[afi][SAFI_LABELED_UNICAST])
+			bgp_peer_out_redo(peer, afi, SAFI_LABELED_UNICAST, false);
+		return;
+	}
+
+	/* NULL while the group is deleted (peer_group_delete()) */
+	if (!peer->group)
+		return;
+	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member))
+		if (member->addpath_type[afi][safi] == peer->addpath_type[afi][safi] &&
+		    member->addpath_best_selected[afi][safi] == old_paths)
+			bgp_addpath_set_peer_type(member, afi, safi, peer->addpath_type[afi][safi],
+						  peer->addpath_best_selected[afi][safi]);
+}
+
+/*
  * Change the addpath type assigned to a peer, or peer group. In addition to
  * adjusting the counts, peer sessions will be reset as needed to make the
- * change take effect.
+ * change take effect. A changed number of the same type acts too
+ * (bgp_addpath_count_changed()).
  */
 void bgp_addpath_set_peer_type(struct peer *peer, afi_t afi, safi_t safi,
 			       enum bgp_addpath_strat addpath_type, uint16_t paths)
 {
 	struct bgp *bgp = peer->bgp;
 	enum bgp_addpath_strat old_type;
+	uint16_t old_paths;
 	struct listnode *node, *nnode;
 	struct peer *tmp_peer;
 	struct peer_group *group;
@@ -417,16 +457,21 @@ void bgp_addpath_set_peer_type(struct peer *peer, afi_t afi, safi_t safi,
 	if (safi == SAFI_LABELED_UNICAST)
 		safi = SAFI_UNICAST;
 
+	if (addpath_type == BGP_ADDPATH_NONE && peer->group &&
+	    !CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
+		/* A "no" config on a group member inherits group, its number too */
+		addpath_type = peer->group->conf->addpath_type[afi][safi];
+		paths = peer->group->conf->addpath_best_selected[afi][safi];
+	}
+
+	old_paths = peer->addpath_best_selected[afi][safi];
 	peer->addpath_best_selected[afi][safi] = paths;
 
 	old_type = peer->addpath_type[afi][safi];
-	if (addpath_type == old_type)
+	if (addpath_type == old_type) {
+		if (paths != old_paths)
+			bgp_addpath_count_changed(peer, afi, safi, old_paths);
 		return;
-
-	if (addpath_type == BGP_ADDPATH_NONE && peer->group &&
-	    !CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		/* A "no" config on a group member inherits group */
-		addpath_type = peer->group->conf->addpath_type[afi][safi];
 	}
 
 	peer->addpath_type[afi][safi] = addpath_type;
@@ -471,6 +516,8 @@ void bgp_addpath_set_peer_type(struct peer *peer, afi_t afi, safi_t safi,
 		}
 	} else {
 		peer_change_action(peer, afi, safi, peer_change_reset);
+		/* the send type is in the OPEN */
+		peer_open_carried_change(peer);
 	}
 
 }

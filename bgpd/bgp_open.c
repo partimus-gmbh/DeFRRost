@@ -1635,24 +1635,14 @@ int bgp_open_option_parse(struct peer_connection *connection, uint16_t length, i
 	if (bgp_role_violation(connection))
 		return -1;
 
-	/* Check there are no common AFI/SAFIs and send Unsupported Capability
-	   error. */
+	/*
+	 * Check there are no common AFI/SAFIs and send Unsupported Capability
+	 * error. Every family counts (peer_active_nego()): a list by hand left
+	 * unreachability out, so a sole common unreachability family failed.
+	 */
 	if (*mp_capability
 	    && !CHECK_FLAG(peer->flags, PEER_FLAG_OVERRIDE_CAPABILITY)) {
-		if (!peer->afc_nego[AFI_IP][SAFI_UNICAST]
-		    && !peer->afc_nego[AFI_IP][SAFI_MULTICAST]
-		    && !peer->afc_nego[AFI_IP][SAFI_LABELED_UNICAST]
-		    && !peer->afc_nego[AFI_IP][SAFI_MPLS_VPN]
-		    && !peer->afc_nego[AFI_IP][SAFI_ENCAP]
-		    && !peer->afc_nego[AFI_IP][SAFI_FLOWSPEC]
-		    && !peer->afc_nego[AFI_IP6][SAFI_UNICAST]
-		    && !peer->afc_nego[AFI_IP6][SAFI_MULTICAST]
-		    && !peer->afc_nego[AFI_IP6][SAFI_LABELED_UNICAST]
-		    && !peer->afc_nego[AFI_IP6][SAFI_MPLS_VPN]
-		    && !peer->afc_nego[AFI_IP6][SAFI_ENCAP]
-		    && !peer->afc_nego[AFI_IP6][SAFI_FLOWSPEC]
-		    && !peer->afc_nego[AFI_L2VPN][SAFI_EVPN]
-		    && !peer->afc_nego[AFI_BGP_LS][SAFI_BGP_LS]) {
+		if (!peer_active_nego(peer)) {
 			flog_err(EC_BGP_PKT_OPEN,
 				 "%s [Error] Configured AFI/SAFIs do not overlap with received MP capabilities",
 				 peer->host);
@@ -1895,7 +1885,6 @@ uint16_t bgp_open_capability(struct stream *s, struct peer_connection *connectio
 	iana_safi_t pkt_safi = IANA_SAFI_UNICAST;
 	as_t local_as;
 	uint8_t afi_safi_count = 0;
-	bool adv_addpath_tx = false;
 
 	/* Non-Ext OP Len. */
 	cp = stream_get_endp(s);
@@ -2028,27 +2017,9 @@ uint16_t bgp_open_capability(struct stream *s, struct peer_connection *connectio
 	}
 
 	/* AddPath */
-	FOREACH_AFI_SAFI (afi, safi) {
-		if (peer->afc[afi][safi]) {
+	FOREACH_AFI_SAFI (afi, safi)
+		if (peer->afc[afi][safi])
 			afi_safi_count++;
-
-			/* Only advertise addpath TX if a feature that
-			 * will use it is
-			 * configured */
-			if (peer->addpath_type[afi][safi] != BGP_ADDPATH_NONE)
-				adv_addpath_tx = true;
-
-			/* If we have enabled labeled unicast, we MUST check
-			 * against unicast SAFI because addpath IDs are
-			 * allocated under unicast SAFI, the same as the RIB
-			 * is managed in unicast SAFI.
-			 */
-			if (safi == SAFI_LABELED_UNICAST)
-				if (peer->addpath_type[afi][SAFI_UNICAST] !=
-				    BGP_ADDPATH_NONE)
-					adv_addpath_tx = true;
-		}
-	}
 
 	SET_FLAG(peer->cap, PEER_CAP_ADDPATH_ADV);
 	stream_putc(s, BGP_OPEN_OPT_CAP);
@@ -2065,6 +2036,16 @@ uint16_t bgp_open_capability(struct stream *s, struct peer_connection *connectio
 			bool adv_addpath_rx =
 				!CHECK_FLAG(peer->af_flags[afi][safi],
 					    PEER_FLAG_DISABLE_ADDPATH_RX);
+			/*
+			 * TX only where a feature that uses it is configured,
+			 * per family: one flag for all families advertised TX
+			 * where the configuration leaves it off. Labeled
+			 * unicast reads the unicast slot: addpath IDs are
+			 * allocated under unicast SAFI, the same as the RIB is
+			 * managed in unicast SAFI.
+			 */
+			safi_t tx_safi = safi == SAFI_LABELED_UNICAST ? SAFI_UNICAST : safi;
+			bool adv_addpath_tx = peer->addpath_type[afi][tx_safi] != BGP_ADDPATH_NONE;
 			uint8_t flags = 0;
 
 			/* Convert AFI, SAFI to values for packet. */

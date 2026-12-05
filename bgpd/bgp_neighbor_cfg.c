@@ -2585,6 +2585,7 @@ enum bgp_cfg_result bgp_neighbor_af_paths_limit_set(struct peer *peer, afi_t afi
 						    uint16_t limit, struct bgp_cfg_out *out)
 {
 	enum bgp_cfg_result ret;
+	bool changed = peer->addpath_paths_limit[afi][safi].send != limit;
 
 	ret = bgp_neighbor_af_flag_set(peer, afi, safi, PEER_FLAG_ADDPATH_RX_PATHS_LIMIT, out);
 
@@ -2592,6 +2593,9 @@ enum bgp_cfg_result bgp_neighbor_af_paths_limit_set(struct peer *peer, afi_t afi
 
 	bgp_capability_send(peer->connection, afi, safi, CAPABILITY_CODE_PATHS_LIMIT,
 			    CAPABILITY_ACTION_SET);
+	/* the limit is in the OPEN, which may be out already */
+	if (changed)
+		peer_open_carried_change(peer);
 
 	return ret == BGP_CFG_OK ? BGP_CFG_OK : BGP_CFG_STORED_REFUSED;
 }
@@ -2601,6 +2605,7 @@ enum bgp_cfg_result bgp_neighbor_af_paths_limit_unset(struct peer *peer, afi_t a
 						      struct bgp_cfg_out *out)
 {
 	enum bgp_cfg_result ret;
+	bool changed = peer->addpath_paths_limit[afi][safi].send != 0;
 
 	ret = bgp_neighbor_af_flag_unset(peer, afi, safi, PEER_FLAG_ADDPATH_RX_PATHS_LIMIT, out);
 
@@ -2615,6 +2620,8 @@ enum bgp_cfg_result bgp_neighbor_af_paths_limit_unset(struct peer *peer, afi_t a
 			    CAPABILITY_ACTION_UNSET);
 	bgp_capability_send(peer->connection, afi, safi, CAPABILITY_CODE_PATHS_LIMIT,
 			    CAPABILITY_ACTION_SET);
+	if (changed)
+		peer_open_carried_change(peer);
 
 	return ret == BGP_CFG_OK ? BGP_CFG_OK : BGP_CFG_STORED_REFUSED;
 }
