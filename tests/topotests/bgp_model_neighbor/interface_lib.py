@@ -40,12 +40,18 @@ ADMIN_SHUTDOWN = "Cease/Administrative Shutdown"
 HELD = "Derived address held by another neighbor"
 
 
-def start_two_links(request):
-    "r1 with bgpd --model and r2 with a classic bgpd, two links, each on frr-two-links.conf."
+def start_two_links(request, others=(), r2_bgpd="bgpd"):
+    """r1 with bgpd --model and r2 with a classic bgpd, two links, each on
+    frr-two-links.conf. others: more daemons of both ("bfdd"); r2_bgpd: r2's
+    bgpd with its arguments, ("bgpd", "-p 1179") say."""
     tgen = Topogen({"s1": ("r1", "r2"), "s2": ("r1", "r2")}, request.module.__name__)
     tgen.start_topology()
-    tgen.gears["r1"].load_frr_config("frr-two-links.conf", extra_daemons=[("bgpd", "--model")])
-    tgen.gears["r2"].load_frr_config("frr-two-links.conf", extra_daemons=["bgpd"])
+    tgen.gears["r1"].load_frr_config(
+        "frr-two-links.conf", extra_daemons=[("bgpd", "--model")] + list(others)
+    )
+    tgen.gears["r2"].load_frr_config(
+        "frr-two-links.conf", extra_daemons=[r2_bgpd] + list(others)
+    )
     tgen.start_router()
     return tgen
 
@@ -155,6 +161,41 @@ def back_up(router, name, before):
         return None
 
     return check
+
+
+def tcp_ext(router, name):
+    """The counter name of the TcpExt line of router's kernel
+    (/proc/net/netstat): TCPMD5Unexpected, TCPMD5Failure, TCPMinTTLDrop."""
+    lines = router.cmd_raises("cat /proc/net/netstat").splitlines()
+    for names, values in zip(lines[::2], lines[1::2]):
+        if names.startswith("TcpExt:"):
+            row = dict(zip(names.split()[1:], values.split()[1:]))
+            return int(row[name])
+    raise AssertionError("%s: no TcpExt line in /proc/net/netstat" % router.name)
+
+
+def counter_grows(router, name, since, by=2):
+    "A check: router's TcpExt counter name grew by by at least since the value since."
+
+    def check():
+        now = tcp_ext(router, name)
+        if now >= since + by:
+            return None
+        return "%s: %s grew by %s since" % (router.name, name, now - since)
+
+    return check
+
+
+def setters_refused(router):
+    """The lines of router's bgpd log in which a setter of the model
+    refused (applied() and applied_code(), bgpd/bgp_model_neighbor.c:
+    "BGP model: neighbor X: Y was not applied ...")."""
+    log = router.run("cat %s/bgpd.log" % router.gearlogdir)
+    return [
+        line
+        for line in log.splitlines()
+        if "BGP model: neighbor " in line and " was not applied" in line
+    ]
 
 
 def waits_held(router, name, reason=True):
