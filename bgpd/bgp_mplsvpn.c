@@ -296,8 +296,16 @@ void vpn_leak_zebra_vrf_label_update(struct bgp *bgp, afi_t afi)
 			   bgp->vrf_id);
 	}
 
-	zclient_send_vrf_label(bgp_zclient, bgp->vrf_id, afi, label, ZEBRA_LSP_BGP);
-	bgp->vpn_policy[afi].tovpn_zebra_vrf_label_last_sent = label;
+	/*
+	 * recorded as sent only when it went out (or is buffered): a send
+	 * that failed (no socket to zebra yet) leaves the record as it was, so
+	 * the next reconcile sends again. A label recorded whatever the send
+	 * did would leave a peer with the exported label while zebra lacks its
+	 * VRF mapping.
+	 */
+	if (zclient_send_vrf_label(bgp_zclient, bgp->vrf_id, afi, label, ZEBRA_LSP_BGP) !=
+	    ZCLIENT_SEND_FAILURE)
+		bgp->vpn_policy[afi].tovpn_zebra_vrf_label_last_sent = label;
 }
 
 /*
@@ -323,8 +331,10 @@ void vpn_leak_zebra_vrf_label_withdraw(struct bgp *bgp, afi_t afi)
 			   bgp->name_pretty, bgp->vrf_id);
 	}
 
-	zclient_send_vrf_label(bgp_zclient, bgp->vrf_id, afi, label, ZEBRA_LSP_BGP);
-	bgp->vpn_policy[afi].tovpn_zebra_vrf_label_last_sent = label;
+	/* recorded only when it went out, as above */
+	if (zclient_send_vrf_label(bgp_zclient, bgp->vrf_id, afi, label, ZEBRA_LSP_BGP) !=
+	    ZCLIENT_SEND_FAILURE)
+		bgp->vpn_policy[afi].tovpn_zebra_vrf_label_last_sent = label;
 }
 
 /*
@@ -1729,6 +1739,44 @@ static int bgp_mplsvpn_get_label_per_nexthop_cb(mpls_label_t label,
 	return 0;
 }
 
+/*
+ * The resolution of the next hop of a cache entry: the one of bnc, saved, and
+ * what zebra was told replaced where it changed. Also for a resolution that
+ * changes its interface and keeps its gateway, the key of the entry.
+ */
+static void bgp_mplsvpn_nh_label_resolution_update(struct bgp_label_per_nexthop_cache *blnc,
+						   const struct bgp_nexthop_cache *bnc)
+{
+	if (!bnc->nexthop)
+		return;
+	if (!blnc->nh) {
+		blnc->nh = nexthop_dup(bnc->nexthop, NULL);
+		return;
+	}
+	if (nexthop_same(bnc->nexthop, blnc->nh))
+		return;
+	nexthop_free(blnc->nh);
+	blnc->nh = nexthop_dup(bnc->nexthop, NULL);
+	if (blnc->zebra_label != MPLS_INVALID_LABEL && blnc->zebra_label == blnc->label)
+		bgp_zebra_send_nexthop_label(ZEBRA_MPLS_LABELS_REPLACE, blnc->label,
+					     bnc->nexthop->ifindex, bnc->nexthop->vrf_id,
+					     ZEBRA_LSP_BGP, &blnc->nexthop, 0, NULL);
+}
+
+/*
+ * The resolution of the next hop of path changed and the path stays valid
+ * (bgp_nht.c): the cache entry of its per-next-hop label follows it. A
+ * path that stays valid does not export again, so nothing else told zebra.
+ */
+void bgp_mplsvpn_path_nh_label_resolution(struct bgp_path_info *path)
+{
+	struct bgp_label_per_nexthop_cache *blnc = path->mplsvpn.blnc.label_nexthop_cache;
+
+	if (!CHECK_FLAG(path->flags, BGP_PATH_MPLSVPN_LABEL_NH) || !blnc || !path->nexthop)
+		return;
+	bgp_mplsvpn_nh_label_resolution_update(blnc, path->nexthop);
+}
+
 /* Get a per label nexthop value:
  *  - Find and return a per label nexthop from the cache
  *  - else allocate a new per label nexthop cache entry and request a
@@ -1783,6 +1831,13 @@ _vpn_leak_from_vrf_get_per_nexthop_label(struct bgp_path_info *pi,
 		bgp_lp_get(LP_TYPE_NEXTHOP, blnc, bgp_mplsvpn_get_label_per_nexthop_cb);
 	}
 
+	/*
+	 * the resolution first, before the early return: a path that stays
+	 * on its cache entry may resolve through another interface now (the
+	 * same gateway), and zebra forwards the label there too.
+	 */
+	bgp_mplsvpn_nh_label_resolution_update(blnc, bnc);
+
 	if (pi->mplsvpn.blnc.label_nexthop_cache == blnc)
 		/* no change */
 		return blnc->label;
@@ -1797,21 +1852,6 @@ _vpn_leak_from_vrf_get_per_nexthop_label(struct bgp_path_info *pi,
 	pi->mplsvpn.blnc.label_nexthop_cache->path_count++;
 	SET_FLAG(pi->flags, BGP_PATH_MPLSVPN_LABEL_NH);
 	blnc->last_update = monotime(NULL);
-
-	/* then add or update the selected nexthop */
-	if (!blnc->nh)
-		blnc->nh = nexthop_dup(bnc->nexthop, NULL);
-	else if (!nexthop_same(bnc->nexthop, blnc->nh)) {
-		nexthop_free(blnc->nh);
-		blnc->nh = nexthop_dup(bnc->nexthop, NULL);
-		/* what zebra was told, replaced */
-		if (blnc->zebra_label != MPLS_INVALID_LABEL && blnc->zebra_label == blnc->label) {
-			bgp_zebra_send_nexthop_label(
-				ZEBRA_MPLS_LABELS_REPLACE, blnc->label,
-				bnc->nexthop->ifindex, bnc->nexthop->vrf_id,
-				ZEBRA_LSP_BGP, &blnc->nexthop, 0, NULL);
-		}
-	}
 
 	/*
 	 * the caller exports this source now: a label
@@ -2621,6 +2661,37 @@ static bool vrf_import_names_source(const struct bgp *to_bgp, afi_t afi,
 	return false;
 }
 
+/*
+ * The source side of the same rule: a VPN path of the default instance leaked
+ * from a local instance that exports to its named importers only (`import vrf`
+ * elsewhere, no `export vpn`) is offered to those importers only, the ones on
+ * its export_vrf list. A route-target match alone would let an ordinary
+ * importer (`import vpn`) take a route that the source never exported to the
+ * VPN, and advertise it to its customers. A path received from a peer, or
+ * leaked from a source that exports to the VPN, is offered by its
+ * route-targets.
+ */
+static bool vpn_leak_source_offers_to(const struct bgp *to_bgp, afi_t afi,
+				      const struct bgp_path_info *path_vpn)
+{
+	const struct bgp *src = NULL;
+	const char *to_name, *vname;
+	struct listnode *node;
+
+	if (path_vpn->extra && path_vpn->extra->vrfleak)
+		src = path_vpn->extra->vrfleak->bgp_orig;
+	if (!src ||
+	    CHECK_FLAG(src->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT) ||
+	    !CHECK_FLAG(src->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_EXPORT))
+		return true;
+	/* the name the importer wrote itself under (vrf_import_from_vrf()) */
+	to_name = to_bgp->name ? to_bgp->name : VRF_DEFAULT_NAME;
+	for (ALL_LIST_ELEMENTS_RO(src->vpn_policy[afi].export_vrf, node, vname))
+		if (strcmp(vname, to_name) == 0)
+			return true;
+	return false;
+}
+
 static void vpn_leak_to_vrf_update_onevrf(struct bgp *to_bgp,	/* to */
 					  struct bgp *from_bgp, /* from */
 					  struct bgp_path_info *path_vpn, struct prefix_rd *prd,
@@ -2701,6 +2772,13 @@ static void vpn_leak_to_vrf_update_onevrf(struct bgp *to_bgp,	/* to */
 	    !vrf_import_names_source(to_bgp, afi, path_vpn)) {
 		if (debug)
 			zlog_debug("from vpn (%s) to vrf (%s), skipping: the source instance is not imported",
+				   from_bgp->name_pretty, to_bgp->name_pretty);
+		return;
+	}
+	/* a named-only export reaches its named importers only */
+	if (!vpn_leak_source_offers_to(to_bgp, afi, path_vpn)) {
+		if (debug)
+			zlog_debug("from vpn (%s) to vrf (%s), skipping: the source exports to named importers only",
 				   from_bgp->name_pretty, to_bgp->name_pretty);
 		return;
 	}
@@ -2998,6 +3076,13 @@ bool vpn_leak_to_vrf_no_retain_filter_check(struct bgp *from_bgp,
 		/* an instance that ends has no interest */
 		if (CHECK_FLAG(to_bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
 			continue;
+		/*
+		 * nor has a named import (`import vrf`):
+		 * it takes the routes of the local instances it names
+		 * (vrf_import_names_source()), never a route of a peer
+		 */
+		if (CHECK_FLAG(to_bgp->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_IMPORT))
+			continue;
 		if (!vpn_leak_from_vpn_active(to_bgp, afi, &debugmsg)) {
 			if (debug)
 				zlog_debug(
@@ -3183,51 +3268,100 @@ void vpn_leak_to_vrf_withdraw_all(struct bgp *to_bgp, afi_t afi)
 	}
 }
 
-void vpn_leak_no_retain(struct bgp *to_bgp, struct bgp *vpn_from, afi_t afi)
+/*
+ * The one definition of what the default
+ * instance keeps of a VPN route without retain-all: what an importer
+ * wants of the route as stored (after the neighbor's inbound route-map).
+ * bgp is the instance that receives it, attr its stored attributes. Asked
+ * by receipt (bgp_update()) and by the prune (vpn_leak_no_retain()).
+ */
+bool vpn_leak_retain_unwanted(struct bgp *bgp, struct attr *attr, afi_t afi, safi_t safi)
 {
-	struct bgp_dest *pdest;
+	if ((afi != AFI_IP && afi != AFI_IP6) || safi != SAFI_MPLS_VPN ||
+	    bgp->inst_type != BGP_INSTANCE_TYPE_DEFAULT ||
+	    CHECK_FLAG(bgp->af_flags[afi][safi], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL))
+		return false;
+	return vpn_leak_to_vrf_no_retain_filter_check(bgp, attr, afi);
+}
+
+/*
+ * A path of the VPN table of bgp_vpn that a peer sent, whatever subtype
+ * its admission gave it (an accept-own route is stored as imported): not
+ * one of this router (a static, an aggregate, a leak of a local instance).
+ */
+static bool vpn_leak_path_received(struct bgp *bgp_vpn, const struct bgp_path_info *bpi)
+{
+	if (CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED) || !bpi->peer ||
+	    bpi->peer == bgp_vpn->peer_self || bpi->type != ZEBRA_ROUTE_BGP)
+		return false;
+	if (bpi->extra && bpi->extra->vrfleak && bpi->extra->vrfleak->bgp_orig)
+		return false;
+	return bpi->sub_type == BGP_ROUTE_NORMAL || bpi->sub_type == BGP_ROUTE_IMPORTED;
+}
+
+/* A received path admitted by accept-own whose condition no longer holds. */
+static bool vpn_leak_accept_own_lost(struct bgp_path_info *bpi, afi_t afi)
+{
+	return bpi->sub_type == BGP_ROUTE_IMPORTED &&
+	       !bgp_accept_own_eligible(bpi->peer, afi, SAFI_MPLS_VPN, bpi->attr);
+}
+
+/*
+ * Every received path of the VPN table of bgp_vpn in afi that receipt
+ * would refuse now: without retain-all (all) the ones no importer wants,
+ * and (all or not) the accept-own ones whose condition is gone. Each goes
+ * with its imports.
+ */
+static void vpn_leak_received_recheck(struct bgp *bgp_vpn, afi_t afi, bool all)
+{
+	struct bgp_dest *pdest, *bn;
+	struct bgp_path_info *bpi, *next;
+	struct bgp_table *table;
 	safi_t safi = SAFI_MPLS_VPN;
 
-	assert(vpn_from);
-
-	/*
-	 * Walk vpn table
-	 */
-	for (pdest = bgp_table_top(vpn_from->rib[afi][safi]); pdest;
-	     pdest = bgp_route_next(pdest)) {
-		struct bgp_table *table;
-		struct bgp_dest *bn;
-		struct bgp_path_info *bpi;
-
+	for (pdest = bgp_table_top(bgp_vpn->rib[afi][safi]); pdest; pdest = bgp_route_next(pdest)) {
 		/* This is the per-RD table of prefixes */
 		table = bgp_dest_get_bgp_table_info(pdest);
-
 		if (!table)
 			continue;
 
 		for (bn = bgp_table_top(table); bn; bn = bgp_route_next(bn)) {
-			struct bgp_path_info *next;
-
 			for (bpi = bgp_dest_get_bgp_path_info(bn);
-			     (bpi != NULL) && (next = bpi->next, 1);
-			     bpi = next) {
-				if (bpi->extra && bpi->extra->vrfleak &&
-				    bpi->extra->vrfleak->bgp_orig == to_bgp)
+			     (bpi != NULL) && (next = bpi->next, 1); bpi = next) {
+				if (!vpn_leak_path_received(bgp_vpn, bpi))
 					continue;
-
-				if (bpi->sub_type != BGP_ROUTE_NORMAL)
+				if (!vpn_leak_accept_own_lost(bpi, afi) &&
+				    !(all &&
+				      vpn_leak_retain_unwanted(bgp_vpn, bpi->attr, afi, safi)))
 					continue;
-
-				if (!vpn_leak_to_vrf_no_retain_filter_check(
-					    vpn_from, bpi->attr, afi))
-					/* do not filter */
-					continue;
-
+				vpn_leak_to_vrf_withdraw(bpi);
 				bgp_unlink_nexthop(bpi);
 				bgp_rib_remove(bn, bpi, bpi->peer, afi, safi);
 			}
 		}
 	}
+}
+
+/*
+ * The prune visits every received path: a prune of the paths stored as
+ * normal only would keep an accept-own route (stored as
+ * imported) when its last importer went, which receipt would refuse.
+ */
+void vpn_leak_no_retain(struct bgp *to_bgp, struct bgp *vpn_from, afi_t afi)
+{
+	assert(vpn_from);
+	vpn_leak_received_recheck(vpn_from, afi, true);
+}
+
+/*
+ * The accept-own routes received that the export route-targets of now no
+ * longer admit, removed from what is cached: the release of a leak hold
+ * runs it before it imports anything, so no route is imported under an
+ * admission the hold ended (a peer replays later, after the import walk).
+ */
+void vpn_leak_accept_own_recheck(struct bgp *bgp_vpn, afi_t afi)
+{
+	vpn_leak_received_recheck(bgp_vpn, afi, false);
 }
 
 void vpn_leak_to_vrf_update_all(struct bgp *to_bgp, struct bgp *vpn_from,
@@ -3566,6 +3700,22 @@ static bool vrf_import_rtlist_has(const struct ecommunity *rts, const uint8_t *v
 	return false;
 }
 
+/*
+ * The instance of a name on an import_vrf or export_vrf list, NULL for
+ * none: the default instance for its name, else the instance of that
+ * name, one made automatically for an `import vrf` included. The one
+ * lookup of import, unimport, the route-targets and the deletion of an
+ * instance: bgp_lookup_by_name() hides an automatic source, and a deletion
+ * that used it would unimport with no source and leave the source
+ * exporting to an importer that is gone.
+ */
+struct bgp *vrf_import_instance(const char *name)
+{
+	if (strcmp(name, VRF_DEFAULT_NAME) == 0)
+		return bgp_get_default();
+	return bgp_lookup_by_name_filter(name, false);
+}
+
 static void vrf_import_rtlist_update(struct bgp *to_bgp, afi_t afi)
 {
 	struct vpn_policy *policy = &to_bgp->vpn_policy[afi];
@@ -3581,10 +3731,7 @@ static void vrf_import_rtlist_update(struct bgp *to_bgp, afi_t afi)
 		return;
 
 	for (ALL_LIST_ELEMENTS_RO(policy->import_vrf, node, vname)) {
-		if (strcmp(vname, VRF_DEFAULT_NAME) == 0)
-			from_bgp = bgp_get_default();
-		else
-			from_bgp = bgp_lookup_by_name_filter(vname, false);
+		from_bgp = vrf_import_instance(vname);
 		if (!from_bgp || from_bgp == to_bgp)
 			continue;
 		ecom = from_bgp->vpn_policy[afi].rtlist[BGP_VPN_POLICY_DIR_TOVPN];
@@ -3624,10 +3771,7 @@ static void vrf_import_rtlist_update_importers(struct bgp *bgp, afi_t afi)
 	const char *vname;
 
 	for (ALL_LIST_ELEMENTS_RO(bgp->vpn_policy[afi].export_vrf, node, vname)) {
-		if (strcmp(vname, VRF_DEFAULT_NAME) == 0)
-			bgp_import = bgp_get_default();
-		else
-			bgp_import = bgp_lookup_by_name(vname);
+		bgp_import = vrf_import_instance(vname);
 		if (bgp_import)
 			vrf_import_rtlist_update(bgp_import, afi);
 	}
@@ -4774,10 +4918,8 @@ void bgp_vpn_leak_unimport(struct bgp *from_bgp)
 			src_name = XSTRDUP(MTYPE_TMP,
 					   (const char *)listgetdata(listhead(
 						   from_bgp->vpn_policy[afi].import_vrf)));
-			if (strcmp(src_name, VRF_DEFAULT_NAME) == 0)
-				to_bgp = bgp_default;
-			else
-				to_bgp = bgp_lookup_by_name(src_name);
+			/* an automatic source too, as import and unimport find it */
+			to_bgp = vrf_import_instance(src_name);
 			if (to_bgp == from_bgp)
 				to_bgp = NULL;
 			if (debug)

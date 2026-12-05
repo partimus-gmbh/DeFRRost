@@ -2144,7 +2144,9 @@ module frr-bgp {
       }
       leaf export-label {
         type union {
-          type mpls-label;
+          type mpls-label {
+            range "16..1048575";
+          }
           type enumeration {
             enum auto {
               description
@@ -2155,7 +2157,9 @@ module frr-bgp {
         description
           "MPLS label of exported routes. Unset: no label, and
            export-to-vpn needs one (classic exports with implicit null
-           without a label; the model does not). A number is used by one
+           without a label; the model does not). A number is 16 or more:
+           0 to 15 are reserved (RFC 3032 section 2.1), and implicit null
+           (3) stays classic's. A number is used by one
            instance at most (zebra binds a label to one VRF), the two
            families of one instance may share it.";
       }

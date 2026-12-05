@@ -6136,13 +6136,18 @@ static void bgp_attr_add_no_export_community(struct attr *attr)
 	bgp_attr_set_community(attr, new);
 }
 
-static bool bgp_accept_own(struct peer *peer, afi_t afi, safi_t safi,
-			   struct attr *attr, const struct prefix *prefix,
-			   int *sub_type)
+/*
+ * The condition of accept-own (RFC 7611) on a
+ * route peer sent whose originator is this router: the peer is configured
+ * for it, the route carries ACCEPT_OWN, and a VRF instance that does not
+ * end exports one of its route-targets. Receipt asks it of the route as
+ * sent; the prune (vpn_leak_no_retain()) and the release of a leak hold ask
+ * it of a stored route, so a route stays only while receipt would admit it.
+ */
+bool bgp_accept_own_eligible(struct peer *peer, afi_t afi, safi_t safi, struct attr *attr)
 {
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
-	bool accept_own_found = false;
 
 	if (safi != SAFI_MPLS_VPN)
 		return false;
@@ -6152,12 +6157,9 @@ static bool bgp_accept_own(struct peer *peer, afi_t afi, safi_t safi,
 		return false;
 
 	/* The route in question carries the ACCEPT_OWN community */
-	if (bgp_attr_exists(attr, BGP_ATTR_COMMUNITIES)) {
-		struct community *comm = bgp_attr_get_community(attr);
-
-		if (community_include(comm, COMMUNITY_ACCEPT_OWN))
-			accept_own_found = true;
-	}
+	if (!bgp_attr_exists(attr, BGP_ATTR_COMMUNITIES) ||
+	    !community_include(bgp_attr_get_community(attr), COMMUNITY_ACCEPT_OWN))
+		return false;
 
 	/* The route in question is targeted to one or more destination VRFs
 	 * on the router (as determined by inspecting the Route Target(s)).
@@ -6169,28 +6171,32 @@ static bool bgp_accept_own(struct peer *peer, afi_t afi, safi_t safi,
 		if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
 			continue;
 
-		if (accept_own_found &&
-		    ecommunity_include(
-			    bgp->vpn_policy[afi]
-				    .rtlist[BGP_VPN_POLICY_DIR_TOVPN],
-			    bgp_attr_get_ecommunity(attr))) {
-			if (bgp_debug_update(peer, prefix, NULL, 1))
-				zlog_debug(
-					"%pBP prefix %pFX has ORIGINATOR_ID, but it's accepted due to ACCEPT_OWN",
-					peer, prefix);
-
-			/* Treat this route as imported, because it's leaked
-			 * already from another VRF, and we got an updated
-			 * version from route-reflector with ACCEPT_OWN
-			 * community.
-			 */
-			*sub_type = BGP_ROUTE_IMPORTED;
-
+		if (ecommunity_include(bgp->vpn_policy[afi].rtlist[BGP_VPN_POLICY_DIR_TOVPN],
+				       bgp_attr_get_ecommunity(attr)))
 			return true;
-		}
 	}
 
 	return false;
+}
+
+static bool bgp_accept_own(struct peer *peer, afi_t afi, safi_t safi, struct attr *attr,
+			   const struct prefix *prefix, int *sub_type)
+{
+	if (!bgp_accept_own_eligible(peer, afi, safi, attr))
+		return false;
+
+	if (bgp_debug_update(peer, prefix, NULL, 1))
+		zlog_debug("%pBP prefix %pFX has ORIGINATOR_ID, but it's accepted due to ACCEPT_OWN",
+			   peer, prefix);
+
+	/* Treat this route as imported, because it's leaked
+	 * already from another VRF, and we got an updated
+	 * version from route-reflector with ACCEPT_OWN
+	 * community.
+	 */
+	*sub_type = BGP_ROUTE_IMPORTED;
+
+	return true;
 }
 
 /*
@@ -6648,16 +6654,6 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		goto filtered;
 	}
 
-	if ((afi == AFI_IP || afi == AFI_IP6) && safi == SAFI_MPLS_VPN &&
-	    bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT &&
-	    !CHECK_FLAG(bgp->af_flags[afi][safi],
-			BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL) &&
-	    vpn_leak_to_vrf_no_retain_filter_check(bgp, attr, afi)) {
-		reason =
-			"no import. Filtered by no bgp retain route-target all";
-		goto filtered;
-	}
-
 	/* If the route has Node Target Extended Communities, check
 	 * if it's allowed to be installed locally.
 	 */
@@ -6708,6 +6704,19 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 			       &rmap_bpi) == RMAP_DENY) {
 		peer->stat_pfx_filter++;
 		reason = "route-map;";
+		bgp_attr_flush(&new_attr);
+		goto filtered;
+	}
+
+	/*
+	 * Without retain-all, a VPN route is kept where an importer wants it as
+	 * it is stored: after the inbound route-map, as the prune asks
+	 * (vpn_leak_no_retain()). Asked of the route as sent, receipt would
+	 * keep a route whose route-targets a map rewrote, and the next prune
+	 * would remove it.
+	 */
+	if (vpn_leak_retain_unwanted(bgp, &new_attr, afi, safi)) {
+		reason = "no import. Filtered by no bgp retain route-target all";
 		bgp_attr_flush(&new_attr);
 		goto filtered;
 	}

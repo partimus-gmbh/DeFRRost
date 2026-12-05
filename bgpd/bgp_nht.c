@@ -1676,6 +1676,15 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 			}
 		}
 
+		/*
+		 * valid before and after, resolved anew:
+		 * the per-next-hop label forwards where the path resolves now
+		 * (another interface, the same gateway)
+		 */
+		if (old_path_valid && bnc_is_valid_nexthop &&
+		    CHECK_FLAG(bnc->change_flags, BGP_NEXTHOP_CHANGED))
+			bgp_mplsvpn_path_nh_label_resolution(path);
+
 		if (old_path_valid != bnc_is_valid_nexthop)
 			hook_call(bgp_nht_path_update, bgp_path, path, bnc_is_valid_nexthop);
 

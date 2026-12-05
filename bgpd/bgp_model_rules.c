@@ -2961,10 +2961,13 @@ static bool vpn_on(const struct lyd_node *vpn, const char *leaf)
 }
 
 /*
- * The rule on one vpn-leaking container: export-to-vpn true with an RD
- * (the maintainer's scope line: VPN export needs a configured RD; there is
- * no automatic RD for VPN export), a route target and a label, in that
- * order; import-from-vpn true with a route target.
+ * The values of one vpn-leaking container: export-to-vpn true with an RD
+ * (VPN export needs a configured RD; there is no automatic RD for VPN
+ * export), a route target and a label, in that order; import-from-vpn
+ * true with a route target.
+ * A label number is 16 or more: the schema refuses 0 to 15 on export-label
+ * (reserved, RFC 3032 section 2.1; implicit null stays classic's), so this
+ * check never meets one.
  */
 static int vpn_leaking_values_validate(const struct lyd_node *vpn, char *errmsg, size_t errmsg_len)
 {

@@ -1529,6 +1529,17 @@ const char *bgp_model_tenant_pending(const struct bgp *bgp)
 	return vrf && vrf->vrf_id == VRF_DEFAULT ? BGP_MODEL_TENANT_DEFAULT_VRF_LATE : NULL;
 }
 
+/*
+ * running_tenant() for an instance at hand: bgp is the tenant instance of
+ * its VRF. A loop over the instances asks this, not
+ * running_tenant(bgp->name), a walk of the list per instance (Theta(T^2)
+ * for T tenants) to find the instance it has.
+ */
+static bool tenant_running(const struct bgp *bgp)
+{
+	return bgp->inst_type == BGP_INSTANCE_TYPE_VRF && !CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO);
+}
+
 /* The name of an l3vpn entry, its service key. */
 static const char *tenant_name(const struct lyd_node *l3vpn)
 {
@@ -1614,7 +1625,8 @@ static int bgp_model_tenants_validate(const struct lyd_node *old, const struct l
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
 		struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 
-		if (bgp->inst_type != BGP_INSTANCE_TYPE_VRF || !running_tenant(bgp->name))
+		/* the instance at hand, not found again by its name */
+		if (!tenant_running(bgp))
 			continue;
 		if (!tenant_stays(old_idx, new_idx, bgp->name)) {
 			if (bgp_global_instance_unset_check(bgp, &out) != BGP_CFG_OK) {
@@ -1905,7 +1917,7 @@ static void leak_instances_each(const struct bgp_model_tenant_index *old_idx,
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
 		if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) {
 			inst = base && yang_dnode_exists(base, "autonomous-system") ? base : NULL;
-		} else if (bgp->inst_type == BGP_INSTANCE_TYPE_VRF && running_tenant(bgp->name)) {
+		} else if (tenant_running(bgp)) { /* no lookup of the instance at hand */
 			l3vpn = bgp_model_tenant_index_find(new_idx, bgp->name);
 			if (old_idx && !tenant_stays(old_idx, new_idx, bgp->name))
 				l3vpn = NULL;
@@ -1972,8 +1984,8 @@ static void bgp_model_tenants_end(const struct lyd_node *old, const struct lyd_n
 	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
 		struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 
-		if (bgp->inst_type != BGP_INSTANCE_TYPE_VRF || !running_tenant(bgp->name) ||
-		    tenant_stays(old_idx, new_idx, bgp->name))
+		/* the instance at hand, not found again by its name */
+		if (!tenant_running(bgp) || tenant_stays(old_idx, new_idx, bgp->name))
 			continue;
 		/* a refusal is a defect of the validation (bgp_model_tenants_validate()) */
 		if (bgp_global_instance_unset(bgp, &out) != BGP_CFG_OK) {

@@ -522,6 +522,16 @@ static void bgp_vpn_policy_write(struct bgp *bgp, afi_t afi, const struct bgp_vp
 	}
 
 	if (cur->label_per_nexthop != want->label_per_nexthop) {
+		/*
+		 * an automatic label is the per-VRF label
+		 * of one mode and the fallback of the other: it goes with the
+		 * mode, and the export asks for it again where a route it
+		 * publishes needs it (bgp_mplsvpn_get_vpn_label()), as a cold
+		 * start in the new mode does: a switch to per-next-hop keeps no
+		 * per-VRF label installed in zebra with no route on it.
+		 */
+		if (cur->label_auto && want->label_auto && bgp_vpn_label_same(cur, want))
+			bgp_vpn_label_release(bgp, afi);
 		if (want->label_per_nexthop)
 			SET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_LABEL_PER_NEXTHOP);
 		else
@@ -560,7 +570,7 @@ unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 				  struct bgp_cfg_out *out)
 {
 	struct bgp_vpn_policy_want cur;
-	unsigned int dirs = 0;
+	unsigned int dirs = 0, acts;
 	bool rt_import_changed, rd_changed;
 	/* read before the write frees the old list */
 	bool rt_export_changed;
@@ -595,23 +605,37 @@ unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 	if (rd_changed && (bgp_vpn_policy_on(&cur, BGP_VPN_POLICY_DIR_FROMVPN) ||
 			   bgp_vpn_policy_on(want, BGP_VPN_POLICY_DIR_FROMVPN)))
 		dirs |= 1 << BGP_VPN_POLICY_DIR_FROMVPN;
-	if (!dirs) {
+	/*
+	 * The transitions to act on: an import off before and after (a
+	 * route-target or a route-map staged where nothing imports) is written
+	 * and nothing else, it has nothing to withdraw, install or ask a peer
+	 * for (its prechange and postchange would reset a peer that can neither
+	 * replay nor refresh). The export keeps its transitions: a named-only
+	 * export (`import vrf` elsewhere) is on without `export vpn`.
+	 */
+	acts = dirs;
+	if (!bgp_vpn_policy_on(&cur, BGP_VPN_POLICY_DIR_FROMVPN) &&
+	    !bgp_vpn_policy_on(want, BGP_VPN_POLICY_DIR_FROMVPN))
+		UNSET_FLAG(acts, 1 << BGP_VPN_POLICY_DIR_FROMVPN);
+	if (!acts) {
 		/* another spelling of the same RD is no transition */
-		if (!bgp_vpn_str_same(cur.rd_pretty, want->rd_pretty))
+		if (dirs)
+			bgp_vpn_policy_write(bgp, afi, &cur, want, note_missing, out);
+		else if (!bgp_vpn_str_same(cur.rd_pretty, want->rd_pretty))
 			bgp_vpn_rd_spelling_write(&bgp->vpn_policy[afi], want->rd_pretty);
-		return 0;
+		return dirs;
 	}
 
 	vpn_leak_hold_take();
 
 	/* what is published under the policy before goes with it */
 	for (dir = 0; dir < BGP_VPN_POLICY_DIR_MAX; dir++)
-		if (CHECK_FLAG(dirs, 1 << dir))
+		if (CHECK_FLAG(acts, 1 << dir))
 			vpn_leak_prechange(dir, afi, bgp_get_default(), bgp);
 
 	bgp_vpn_policy_write(bgp, afi, &cur, want, note_missing, out);
 	/* TOVPN changed: a manual label not reserved yet is asked for again */
-	if (CHECK_FLAG(dirs, 1 << BGP_VPN_POLICY_DIR_TOVPN))
+	if (CHECK_FLAG(acts, 1 << BGP_VPN_POLICY_DIR_TOVPN))
 		bgp_vpn_label_reserve(bgp, afi);
 	/*
 	 * What other instances took from this
@@ -627,7 +651,7 @@ unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 
 	/* a direction switched off has nothing to install */
 	for (dir = 0; dir < BGP_VPN_POLICY_DIR_MAX; dir++)
-		if (CHECK_FLAG(dirs, 1 << dir) &&
+		if (CHECK_FLAG(acts, 1 << dir) &&
 		    !(bgp_vpn_policy_on(&cur, dir) && !bgp_vpn_policy_on(want, dir)))
 			vpn_leak_postchange(dir, afi, bgp_get_default(), bgp);
 
@@ -1289,12 +1313,10 @@ static bool bgp_vrf_import_source_vpn(const struct bgp *src, afi_t afi)
 		policy->tovpn_label != BGP_PREVENT_VRF_2_VRF_LEAK);
 }
 
-/* The instance of the VRF name, NULL for none. */
+/* The instance of the VRF name, NULL for none (the one lookup). */
 static struct bgp *bgp_vrf_import_source(const char *name)
 {
-	if (strcmp(name, VRF_DEFAULT_NAME) == 0)
-		return bgp_get_default();
-	return bgp_lookup_by_name_filter(name, false);
+	return vrf_import_instance(name);
 }
 
 enum bgp_cfg_result bgp_vrf_import_set_check(const struct bgp *bgp, afi_t afi, const char *name,
@@ -1455,9 +1477,17 @@ static void bgp_vpn_retain_rt_all_apply(struct bgp *bgp, afi_t afi, bool yes,
 	 * the caller), also those a peer without route refresh does not send
 	 * again
 	 */
-	if (!yes)
+	if (!yes) {
 		vpn_leak_interest_shrinks(afi);
-	/* trigger a flush to re-sync with ADJ-RIB-in */
+		/*
+		 * and no peer is asked: the prune removes
+		 * locally what receipt would refuse now, a replay brings back
+		 * nothing that is wanted (a peer that can neither replay nor
+		 * refresh would be reset for it)
+		 */
+		return;
+	}
+	/* trigger a flush to re-sync with ADJ-RIB-in: what was refused comes again */
 	bgp_clear_afi_soft_in(bgp, afi, SAFI_MPLS_VPN, out);
 }
 
