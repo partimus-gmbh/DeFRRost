@@ -463,6 +463,18 @@ static const char *bgp_peer_active2str(enum bgp_peer_active active)
 	return "ERROR";
 }
 
+/*
+ * The socket settings of the instance that owns peer, on the socket fd of a
+ * connection accepted for it: as bgp_connect() gives them to its own. In
+ * the default VRF that instance is known only with the peer (a view shares
+ * the listener of the base instance), so this runs once the peer is found,
+ * never with the instance of the listener.
+ */
+static void bgp_accepted_socket_owner(struct peer *peer, int fd)
+{
+	bgp_update_setsockopt_tcp_keepalive(peer->bgp, fd);
+}
+
 /* Accept bgp connection. */
 static void bgp_accept(struct event *event)
 {
@@ -546,9 +558,6 @@ static void bgp_accept(struct event *event)
 
 	bgp_socket_set_buffer_size(bgp_sock);
 
-	/* Set TCP keepalive when TCP keepalive is enabled */
-	bgp_update_setsockopt_tcp_keepalive(bgp, bgp_sock);
-
 	/*
 	 * Check remote IP address
 	 * A connection of the default VRF (bgp the base
@@ -592,6 +601,7 @@ static void bgp_accept(struct event *event)
 
 			/* Dynamic neighbor has been created, let it proceed */
 			incoming->fd = bgp_sock;
+			bgp_accepted_socket_owner(dynamic_peer, bgp_sock);
 
 			incoming->su_local = sockunion_getsockname(incoming->fd);
 			incoming->su_remote = sockunion_dup(&su);
@@ -771,6 +781,7 @@ static void bgp_accept(struct event *event)
 	peer->doppelganger = doppelganger;
 
 	incoming->fd = bgp_sock;
+	bgp_accepted_socket_owner(peer, bgp_sock);
 	incoming->su_local = sockunion_getsockname(incoming->fd);
 	incoming->su_remote = sockunion_dup(&su);
 	atomic_store_explicit(&incoming->last_sendq_ok, monotime(NULL), memory_order_relaxed);

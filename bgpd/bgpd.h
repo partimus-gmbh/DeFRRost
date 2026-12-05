@@ -638,6 +638,12 @@ struct bgp {
 	/* BGP peer. */
 	struct list *peer;
 	struct hash *connectionhash;
+	/*
+	 * The configured neighbors on an interface of bgp->peer by their
+	 * interface name (peer_lookup_by_conf_if()): added where peer_create()
+	 * makes one, removed where peer_delete() takes it off bgp->peer.
+	 */
+	struct hash *conf_if_hash;
 
 	/* BGP peer group.  */
 	struct list *group;
