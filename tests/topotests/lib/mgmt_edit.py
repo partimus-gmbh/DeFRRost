@@ -16,8 +16,8 @@ Edits of the model-driven modules go through the MD-CLI's edit command
 in an exclusive session of their own, committed at once.
 
 There is no helper that applies an edit and leaves the result to the
-caller: an edit either must succeed (edit_ok()) or must be refused
-(edit_refused()), and vtysh configuration either must succeed (config())
+caller: an edit either must succeed (edit_ok(), or edits_ok() for several
+edits in one commit) or must be refused (edit_refused()), and vtysh configuration either must succeed (config())
 or must have its last command rejected and nothing else
 (config_refused()). The exact bytes and the result code of a daemon's
 answer are for lib/vty_recorder.py. To take a node
@@ -165,12 +165,19 @@ def _edit_status(node, op, xpath, data=None):
     """An edit of the MD-CLI, committed in an exclusive session of its own:
     vtysh's exit status and output. Not for a test: nothing is checked
     here."""
-    line = "edit %s %s" % (op, xpath)
-    if data is not None:
-        line += " " + json.dumps(data, separators=(",", ":"))
-    return vtysh_lines(
-        node, ["/!md-cli", "edit-config exclusive", line, "commit", "quit-config"]
-    )
+    return vtysh_lines(node, _session([(op, xpath, data)]))
+
+
+def _session(edits):
+    """The vtysh lines of one exclusive MD-CLI session that applies edits,
+    a list of (op, xpath, data), and commits them in one commit."""
+    lines = ["/!md-cli", "edit-config exclusive"]
+    for op, xpath, data in edits:
+        line = "edit %s %s" % (op, xpath)
+        if data is not None:
+            line += " " + json.dumps(data, separators=(",", ":"))
+        lines.append(line)
+    return lines + ["commit", "quit-config"]
 
 
 def edit_ok(node, op, xpath, data=None):
@@ -187,14 +194,7 @@ def edits_ok(node, edits):
     one commit: it must succeed. Returns the output. For a change that
     takes more than one edit and must reach the daemons whole (two lines of
     one vtysh call of a classic test, say)."""
-    lines = ["/!md-cli", "edit-config exclusive"]
-    for op, xpath, data in edits:
-        line = "edit %s %s" % (op, xpath)
-        if data is not None:
-            line += " " + json.dumps(data, separators=(",", ":"))
-        lines.append(line)
-    lines += ["commit", "quit-config"]
-    status, out = vtysh_lines(node, lines)
+    status, out = vtysh_lines(node, _session(edits))
     vtysh_ok(node, "edits %s" % [edit[:2] for edit in edits], status, out)
     assert "error" not in out.lower(), out
     return out

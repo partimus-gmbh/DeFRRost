@@ -7,7 +7,7 @@
 The helpers of lib/mgmt_edit.py tell a test whether configuration took:
 they must fail when it did not. No topology, the node is a stand-in.
 
-- config() and edit_ok() fail on a command vtysh rejects and on a vtysh
+- config(), edit_ok() and edits_ok() fail on a command vtysh rejects and on a vtysh
   that exits with an error (it reached no daemon). Of the '% ...' lines
   only mgmtd's two notes pass, no other warning.
 - The helpers offer no edit whose result the caller may drop.
@@ -35,7 +35,14 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import mgmt_edit
-from lib.mgmt_edit import config, config_loads_ok, config_refused, edit_ok, edit_refused
+from lib.mgmt_edit import (
+    config,
+    config_loads_ok,
+    config_refused,
+    edit_ok,
+    edit_refused,
+    edits_ok,
+)
 
 ROOT = "/frr-services:services"
 REFUSAL = "% Failed to edit configuration.\nerror: refused for a reason"
@@ -251,11 +258,35 @@ def test_edit_ok_passes_with_the_notes():
     )
 
 
+EDITS = [("merge", ROOT, {"good": True}), ("remove", ROOT + "/other", None)]
+
+
+def test_edits_ok_fails_on_rejected_command():
+    with pytest.raises(AssertionError):
+        edits_ok(Node(0, "% Unknown command: edit"), EDITS)
+
+
+def test_edits_ok_fails_on_failed_vtysh():
+    with pytest.raises(AssertionError):
+        edits_ok(Node(1, "Exiting: failed to connect to any daemons.\n"), EDITS)
+
+
+def test_edits_ok_fails_on_a_refused_commit():
+    with pytest.raises(AssertionError):
+        edits_ok(Node(), EDITS + [("merge", ROOT, {"bad": True})])
+
+
+def test_edits_ok_passes_with_the_notes():
+    edits_ok(Node(0, "% Configuration applied with notes:\nNo changes found\n"), EDITS)
+    edits_ok(Node(), EDITS)
+
+
 def test_no_unchecked_edit():
     """The helpers have no edit that leaves the result to the caller: a
-    test that drops it goes on without the configuration."""
+    test that drops it goes on without the configuration. Every name listed
+    here has its tests above that it fails when the commit did not take."""
     public = sorted(name for name in vars(mgmt_edit) if name.startswith("edit"))
-    assert public == ["edit_ok", "edit_refused"], public
+    assert public == ["edit_ok", "edit_refused", "edits_ok"], public
 
 
 def test_edit_refused_passes():

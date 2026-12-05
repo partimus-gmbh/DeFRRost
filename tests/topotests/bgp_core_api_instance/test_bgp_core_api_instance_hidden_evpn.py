@@ -18,10 +18,14 @@ neither exports nor imports from the VPN. When the hidden instance was the EVPN
 instance, the delete freed its EVPN state; it now makes that state anew
 and empty. So, by decision, a default instance created again starts with
 the default EVPN settings: `flooding disable` and `rd 1:1` given before
-the delete are gone afterwards. `no advertise-all-vni` in VRF RED makes the hidden
-instance the EVPN instance again, which leads the EVPN show commands to
-it. The module ends with the default instance hidden once more, so bgpd's
-exit frees what a hiding delete made anew.
+the delete are gone afterwards. The hiding delete leaves bgpd without an
+EVPN instance. VRF RED takes EVPN (`advertise-all-vni`) and gives it up
+(`no advertise-all-vni`), which makes the hidden instance the EVPN
+instance again and leads the EVPN show commands to it. A `no
+advertise-all-vni` in RED without the flag would change nothing
+(bgp_evpn_advertise_all_vni_unset() in bgpd/bgp_evpn_cfg.c). The module ends
+with the default instance hidden once more, so bgpd's exit frees what a hiding
+delete made anew.
 
 No table: the replies of the show commands are not recorded, a reply
 that arrives is what the module asks for, besides the few values it names.
@@ -61,15 +65,24 @@ RED_IMPORTS = [
 ]
 HIDE = [["no " + ROUTER]]
 REVIVE = [[ROUTER, "exit"]]
-# VRF RED gives up EVPN: bgpd makes the default instance the EVPN instance.
+# VRF RED takes EVPN and gives it up: the unset of a set flag makes the
+# default instance the EVPN instance. Without the set, the unset changes
+# nothing (decision B-e): the hidden default would stay without the role.
 RED_GIVES_UP_EVPN = [
+    [
+        "router bgp 65001 vrf RED",
+        L2VPN,
+        "advertise-all-vni",
+        "exit-address-family",
+        "exit",
+    ],
     [
         "router bgp 65001 vrf RED",
         L2VPN,
         "no advertise-all-vni",
         "exit-address-family",
         "exit",
-    ]
+    ],
 ]
 
 # The readers of the EVPN state of an instance that a show command or the
