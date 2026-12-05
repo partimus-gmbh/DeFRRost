@@ -2445,8 +2445,19 @@ int bgp_redistribute_set(struct bgp *bgp, afi_t afi, int type,
 	/* If redistribute options are changed call
 	 * bgp_redistribute_unreg() to reset the option and withdraw
 	 * the routes
+	 * only where the change ends a registration: zebra sends the routes
+	 * again under the new route-map and metric then.
+	 * bgp_redistribute_unreg() withdraws also without a registration,
+	 * for a removal (zebra away). Without a registration
+	 * a change has nothing to end: an entry made by this command holds
+	 * no route, a VRF without an ID had its routes purged
+	 * (bgp_instance_down()), and with zebra away the held routes take the
+	 * new settings from the replay at the reconnection
+	 * (bgp_zclient_redist_write_all() in bgp_zebra_connected()). A
+	 * withdrawal there would walk the whole unicast table at each first
+	 * "redistribute X route-map|metric" for nothing.
 	 */
-	if (changed)
+	if (changed && bgp_zclient_redist_registered(bgp, afi, type, instance))
 		bgp_redistribute_unreg(bgp, afi, type, instance);
 
 	/*
