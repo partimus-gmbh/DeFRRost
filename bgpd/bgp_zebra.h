@@ -48,7 +48,7 @@ static inline bool bgp_zebra_announce_eligible(struct bgp_path_info *pi)
 
 extern void bgp_zebra_init(struct event_loop *master, unsigned short instance);
 extern void bgp_if_init(void);
-extern void bgp_zebra_init_tm_connect(struct bgp *bgp);
+extern void bgp_zebra_init_tm_connect(void);
 extern uint32_t bgp_zebra_tm_get_id(void);
 extern bool bgp_zebra_tm_chunk_obtained(void);
 extern void bgp_zebra_destroy(void);
@@ -98,6 +98,7 @@ extern bool bgp_redistribute_metric_unset(struct bgp *bgp, struct bgp_redist *re
 					  int type);
 extern void bgp_redistribute_unset(struct bgp *bgp, afi_t afi, int type,
 				   unsigned short instance);
+extern void bgp_redistribute_unset_all(struct bgp *bgp);
 extern int bgp_redistribute_unreg(struct bgp *bgp, afi_t afi, int type,
 				  unsigned short instance);
 

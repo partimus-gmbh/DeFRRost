@@ -1846,10 +1846,13 @@ extern enum bgp_cfg_result bgp_neighbor_af_activate_set_check(const struct peer 
  *   the code of the conflict, the others are active. With that code the
  *   first activation of labeled-unicast or vpn in the instance does not
  *   allocate labels (kept). Link-state: the activation is written, then
- *   bgp_ls_register() is called when the instance is not registered yet,
- *   and when it answers false the code is -1, "% Invalid value". A second
- *   call finds the activation in place and answers BGP_CFG_OK without a
- *   registration (kept).
+ *   in an instance without link-state data (bgp->ls_info: any but the
+ *   default one) the code is -1, "% Invalid value". In the default
+ *   instance bgp_ls_registration_update() registers with zebra's
+ *   link-state database when not registered yet; a registration that
+ *   fails is tried again at the next connection to zebra and leaves the
+ *   code. A second call finds the activation in place and answers
+ *   BGP_CFG_OK without a registration (kept).
  * Its one call that changes state is peer_activate().
  */
 extern enum bgp_cfg_result bgp_neighbor_af_activate_set(struct peer *peer, afi_t afi, safi_t safi,

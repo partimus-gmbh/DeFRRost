@@ -134,6 +134,14 @@ enum bgp_cfg_result bgp_af_network_set(struct bgp *bgp, afi_t afi, safi_t safi,
 
 		bgp_static->backdoor = backdoor;
 
+		/*
+		 * The label of vpn and evpn is replaced in place, as a new
+		 * network stores it: bgp_static_update() below sends the
+		 * path again with it.
+		 */
+		if (safi == SAFI_MPLS_VPN || safi == SAFI_EVPN)
+			bgp_static->label = label;
+
 		if (rmap) {
 			XFREE(MTYPE_ROUTE_MAP_NAME, bgp_static->rmap.name);
 			route_map_counter_decrement(bgp_static->rmap.map);
@@ -343,6 +351,13 @@ enum bgp_cfg_result bgp_af_aggregate_unset(struct bgp *bgp, afi_t afi, safi_t sa
 		return ret;
 	}
 
+	/*
+	 * The aggregate's UPA goes with it, while it is still on the node: a
+	 * prefix the global UPA wants is handed to it, the others withdrawn.
+	 */
+	if (aggregate->upa_enabled)
+		bgp_upa_withdraw_all(bgp, p, afi, safi);
+
 	bgp_aggregate_delete(bgp, p, afi, safi, aggregate);
 
 	/*
@@ -375,7 +390,6 @@ enum bgp_cfg_result bgp_af_aggregate_set(struct bgp *bgp, afi_t afi, safi_t safi
 {
 	struct bgp_dest *dest;
 	struct bgp_aggregate *aggregate;
-	bool old_upa_enabled = false;
 	bool replaced = false;
 
 	/* Old configuration check. */
@@ -383,8 +397,6 @@ enum bgp_cfg_result bgp_af_aggregate_set(struct bgp *bgp, afi_t afi, safi_t safi
 	aggregate = bgp_dest_get_bgp_aggregate_info(dest);
 
 	if (aggregate) {
-		old_upa_enabled = aggregate->upa_enabled;
-
 		/* Check for duplicate configs */
 		if (bgp_aggregate_cmp_params(aggregate, rmap, summary_only, as_set, origin,
 					     match_med, suppress_map, upa_enabled, upa_drop,
@@ -472,19 +484,16 @@ enum bgp_cfg_result bgp_af_aggregate_set(struct bgp *bgp, afi_t afi, safi_t safi
 		return replaced ? BGP_CFG_STORED_REFUSED : BGP_CFG_REFUSED;
 	}
 
-	/* Handle UPA origination/withdrawal based on configuration change */
-	if (upa_enabled && !old_upa_enabled) {
-		/* UPA was just enabled - originate for existing unreachable prefixes */
+	/*
+	 * UPA: an aggregate replaced took its UPA back at its removal
+	 * (bgp_af_aggregate_unset()). The new one, with UPA, wants the
+	 * unreachable prefixes it covers, with its own D-bit and maximum.
+	 */
+	if (upa_enabled) {
 		if (BGP_DEBUG(upa, UPA))
 			zlog_debug("%s: UPA enabled on aggregate %pFX, originating UPA routes",
 				   "bgp_aggregate_set", p);
 		bgp_upa_originate_all(bgp, p, afi, safi, aggregate);
-	} else if (!upa_enabled && old_upa_enabled) {
-		/* UPA was just disabled - withdraw all active UPA routes */
-		if (BGP_DEBUG(upa, UPA))
-			zlog_debug("%s: UPA disabled on aggregate %pFX, withdrawing UPA routes",
-				   "bgp_aggregate_set", p);
-		bgp_upa_withdraw_all(bgp, p, afi, safi);
 	}
 
 	return BGP_CFG_OK;
@@ -572,14 +581,14 @@ enum bgp_cfg_result bgp_af_distance_source_unset_rule(bool configured, int dista
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_af_distance_source_unset_check(afi_t afi, safi_t safi,
+enum bgp_cfg_result bgp_af_distance_source_unset_check(struct bgp *bgp, afi_t afi, safi_t safi,
 						       const struct prefix *p, int distance,
 						       struct bgp_cfg_out *out)
 {
 	struct bgp_dest *dest;
 	int configured_distance;
 
-	dest = bgp_node_lookup(bgp_distance_table[afi][safi], p);
+	dest = bgp_node_lookup(bgp->distance_table[afi][safi], p);
 	if (!dest)
 		return bgp_af_distance_source_unset_rule(false, distance, 0, out);
 
@@ -590,14 +599,15 @@ enum bgp_cfg_result bgp_af_distance_source_unset_check(afi_t afi, safi_t safi,
 }
 
 /* The body of upstream FRR's bgp_distance_set() (bgp_route.c), the part behind the parse. */
-enum bgp_cfg_result bgp_af_distance_source_set(afi_t afi, safi_t safi, const struct prefix *p,
-					       uint8_t distance, const char *access_list)
+enum bgp_cfg_result bgp_af_distance_source_set(struct bgp *bgp, afi_t afi, safi_t safi,
+					       const struct prefix *p, uint8_t distance,
+					       const char *access_list)
 {
 	struct bgp_dest *dest;
 	struct bgp_distance *bdistance;
 
 	/* Get BGP distance node. */
-	dest = bgp_node_get(bgp_distance_table[afi][safi], p);
+	dest = bgp_node_get(bgp->distance_table[afi][safi], p);
 	bdistance = bgp_dest_get_bgp_distance_info(dest);
 	if (bdistance)
 		bgp_dest_unlock_node(dest);
@@ -618,14 +628,15 @@ enum bgp_cfg_result bgp_af_distance_source_set(afi_t afi, safi_t safi, const str
 }
 
 /* The body of upstream FRR's bgp_distance_unset() (bgp_route.c), the part behind the parse. */
-enum bgp_cfg_result bgp_af_distance_source_unset(afi_t afi, safi_t safi, const struct prefix *p,
-						 int distance, struct bgp_cfg_out *out)
+enum bgp_cfg_result bgp_af_distance_source_unset(struct bgp *bgp, afi_t afi, safi_t safi,
+						 const struct prefix *p, int distance,
+						 struct bgp_cfg_out *out)
 {
 	enum bgp_cfg_result ret;
 	struct bgp_dest *dest;
 	struct bgp_distance *bdistance;
 
-	dest = bgp_node_lookup(bgp_distance_table[afi][safi], p);
+	dest = bgp_node_lookup(bgp->distance_table[afi][safi], p);
 	if (!dest)
 		return bgp_af_distance_source_unset_rule(false, distance, 0, out);
 
