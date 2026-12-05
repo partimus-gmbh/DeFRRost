@@ -43,6 +43,39 @@
  * the bitmap of VRFs neither takes nor finds that ID, so a type of instance
  * 0 is never registered for RED. The lists of instances and of tables do
  * take it.
+ *
+ * Maximum-paths, nexthop prefer-global and upa. A case gives the
+ * lines of its setup and then its command, each in a session of its own,
+ * in an address-family node or the router node of the default instance or
+ * of RED. It compares the result code and the bytes the command printed,
+ * the number of calls of all stand-ins of the program, and:
+ * - maximum-paths: the calls of the stand-in of the recalculation with its
+ *   instance and the values of the command's family AT the call (maxpaths
+ *   of eBGP and iBGP, equal-cluster-length), and afterwards these three
+ *   values of every family of both instances (the command's family as
+ *   due, every other as before the command). The process's multipath_num
+ *   is lowered for the cases of the limit only, behind the setup.
+ * - nexthop prefer-global: the soft clears (the frame's stand-in of
+ *   peer_clear_soft()), each with its peer, afi, safi, its kind, and the
+ *   value of the command's family AT the call; due is one clear per
+ *   neighbor of the instance's list of peers that is active in the family,
+ *   in the order of that list, read before the command (the walk of
+ *   bgp_clear() in bgp_vty.c; this reads the same list and so does not show
+ *   a walk that takes another list, only one that skips, repeats or
+ *   reorders). No message to zebra: before the command, the case checks
+ *   that zebra was told "disabled" and that no neighbor of the instance
+ *   restarts gracefully. One case lets every clear fail (the walk goes
+ *   on, the failure is logged, not printed). Afterwards the value of every
+ *   family of both instances.
+ * - upa: the calls of the two stand-ins in order, with the instance, the
+ *   family and upa_enabled, upa_drop and upa_max_routes of the family AT
+ *   the call, and afterwards these three values of every family of both
+ *   instances.
+ * A case puts back what it compared (and multipath_num) and the answer of
+ * the clears. The nodes are the ones each command is installed in: the
+ * router node (maximum-paths), IPv4 and IPv6 unicast and labeled-unicast
+ * (maximum-paths), IPv6 unicast, multicast and labeled-unicast (prefer-
+ * global), IPv4 and IPv6 unicast (upa); RED where it has the node.
  */
 
 #include <zebra.h>
@@ -1084,6 +1117,737 @@ static void redistribute_run(const struct redistribute_case *c)
 	probe_end_case("redistribute", c->name);
 }
 
+/* ---- maximum-paths, nexthop prefer-global, upa ---- */
+
+/* The family of the case, for what the stand-in of the recalculation reads. */
+static afi_t fd2_afi = AFI_IP;
+static safi_t fd2_safi = SAFI_UNICAST;
+
+void __wrap_bgp_recalculate_all_bestpaths(struct bgp *bgp)
+{
+	int i;
+
+	if (!probe_running()) {
+		__real_bgp_recalculate_all_bestpaths(bgp);
+		return;
+	}
+
+	i = redistribute_call("bgp_recalculate_all_bestpaths", bgp, 0, 0, 0, 0);
+	redistribute_write(i, "recalculate %s ebgp %u ibgp %u cluster %d",
+			   redistribute_instance_name(bgp),
+			   bgp->maxpaths[fd2_afi][fd2_safi].maxpaths_ebgp,
+			   bgp->maxpaths[fd2_afi][fd2_safi].maxpaths_ibgp,
+			   bgp->maxpaths[fd2_afi][fd2_safi].same_clusterlen);
+	__real_bgp_recalculate_all_bestpaths(bgp);
+}
+
+/* A call of a UPA stand-in: its line with what the family holds at the call. */
+static void fd2_upa_call(const char *callee, const char *what, struct bgp *bgp, afi_t afi,
+			 safi_t safi)
+{
+	int i;
+
+	i = redistribute_call(callee, bgp, afi, safi, 0, 0);
+	redistribute_write(i, "%s %s %s %s enabled %d drop %d max %u", what,
+			   redistribute_instance_name(bgp), afi2str(afi), safi2str(safi),
+			   bgp->upa_enabled[afi][safi], bgp->upa_drop[afi][safi],
+			   bgp->upa_max_routes[afi][safi]);
+}
+
+void __wrap_bgp_upa_originate_global(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	if (probe_running())
+		fd2_upa_call("bgp_upa_originate_global", "originate", bgp, afi, safi);
+	__real_bgp_upa_originate_global(bgp, afi, safi);
+}
+
+void __wrap_bgp_upa_withdraw_global(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	if (probe_running())
+		fd2_upa_call("bgp_upa_withdraw_global", "withdraw", bgp, afi, safi);
+	__real_bgp_upa_withdraw_global(bgp, afi, safi);
+}
+
+/* The instance of a line. */
+static struct bgp *fd2_instance(const struct redistribute_line *line)
+{
+	return strcmp(line->instance, AF_PROBE_RED) == 0 ? redistribute_red : redistribute_def;
+}
+
+/* The family of a line: the router node is IPv4 unicast. */
+static void fd2_family(const struct redistribute_line *line, afi_t *afi, safi_t *safi)
+{
+	const struct af_probe_family *family;
+
+	if (line->family == REDISTRIBUTE_ROUTER) {
+		*afi = AFI_IP;
+		*safi = SAFI_UNICAST;
+		return;
+	}
+	family = af_probe_family_of(line->family);
+	*afi = family->afi;
+	*safi = family->safi;
+}
+
+/* The setup of a case, each line due to succeed. */
+static void fd2_setup(const struct redistribute_line *setup, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < n && setup[i].instance; i++) {
+		probe_call(setup[i].line);
+		probe_due("in the setup", "its result", redistribute_give(&setup[i]),
+			  setup[i].code);
+	}
+}
+
+/* The command of a case: its result, its answer and the calls of the stand-ins of the redistribution. */
+static void fd2_command(const struct redistribute_line *command, int code, const char *answer,
+			const char *const *calls, size_t max_calls, int other_calls)
+{
+	char what[192];
+	int calls_due = 0;
+	size_t i;
+
+	probe_call(command->line);
+	probe_due("after it", "the result", redistribute_give(command), code);
+	if (strcmp(probe_answer(), answer) != 0) {
+		snprintfrr(what, sizeof(what), "what it printed \"%s\"", probe_answer());
+		probe_due("after it", what, 1, 0);
+	}
+
+	while (calls_due < (int)max_calls && calls[calls_due])
+		calls_due++;
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(),
+		  calls_due + other_calls);
+	probe_due("after it", "the number of calls of the stand-ins of the redistribution",
+		  redistribute_calls, calls_due);
+	for (i = 0; i < (size_t)calls_due && (int)i < redistribute_calls && i < REDISTRIBUTE_CALLS;
+	     i++) {
+		if (strcmp(redistribute_log[i], calls[i]) == 0)
+			continue;
+		snprintfrr(what, sizeof(what), "call %zu \"%s\"", i, redistribute_log[i]);
+		probe_due("after it", what, 1, 0);
+	}
+}
+
+/* maximum-paths: its due values are FD2_N for the program's multipath_num. */
+#define FD2_N 0
+
+struct fd2_maxpaths_case {
+	const char *name;
+	struct redistribute_line setup[2];
+	struct redistribute_line command;
+	/* multipath_num behind the setup, 0: as it is */
+	unsigned int limit;
+	/*
+	 * the node does not have the command: the CLI walks up to the router
+	 * node, whose hidden alias writes IPv4 unicast
+	 */
+	bool walks_up;
+	int code;
+	const char *answer;
+	/* the call of the recalculation, NULL: none */
+	const char *calls[2];
+	/* the command's family afterwards */
+	unsigned int ebgp;
+	unsigned int ibgp;
+	bool cluster;
+};
+
+/* The texts of the refusals. */
+#define FD2_LIMIT_2                                                                               \
+	"% Maxpaths Specified: 2 is > than multipath num specified on bgp command line 1"
+#define FD2_NOT_CONFIGURED "% Global UPA origination is not configured\n"
+
+#define REDISTRIBUTE_DEF4L(line) { AF_PROBE_DEF, AF_PROBE_4L, line }
+#define REDISTRIBUTE_DEF6L(line) { AF_PROBE_DEF, AF_PROBE_6L, line }
+#define REDISTRIBUTE_DEF6M(line) { AF_PROBE_DEF, AF_PROBE_6M, line }
+#define REDISTRIBUTE_RED6M(line) { AF_PROBE_RED, AF_PROBE_6M, line }
+
+static const struct fd2_maxpaths_case fd2_maxpaths_cases[] = {
+	{ .name = "maximum-paths 2",
+	  .command = REDISTRIBUTE_DEF4("maximum-paths 2"),
+	  .calls = { "recalculate default ebgp 2 ibgp %N cluster 0" },
+	  .ebgp = 2,
+	  .ibgp = FD2_N },
+	{ .name = "maximum-paths 2 given twice",
+	  .setup = { REDISTRIBUTE_DEF4("maximum-paths 2") },
+	  .command = REDISTRIBUTE_DEF4("maximum-paths 2"),
+	  .calls = { "recalculate default ebgp 2 ibgp %N cluster 0" },
+	  .ebgp = 2,
+	  .ibgp = FD2_N },
+	{ .name = "maximum-paths 2 in the router node",
+	  .command = REDISTRIBUTE_DEFR("maximum-paths 2"),
+	  .calls = { "recalculate default ebgp 2 ibgp %N cluster 0" },
+	  .ebgp = 2,
+	  .ibgp = FD2_N },
+	{ .name = "maximum-paths 2 in the router node of RED",
+	  .command = REDISTRIBUTE_REDR("maximum-paths 2"),
+	  .calls = { "recalculate RED ebgp 2 ibgp %N cluster 0" },
+	  .ebgp = 2,
+	  .ibgp = FD2_N },
+	{ .name = "maximum-paths 3 in IPv6 unicast of RED",
+	  .command = REDISTRIBUTE_RED6("maximum-paths 3"),
+	  .calls = { "recalculate RED ebgp 3 ibgp %N cluster 0" },
+	  .ebgp = 3,
+	  .ibgp = FD2_N },
+	{ .name = "maximum-paths 2 in IPv4 labeled-unicast",
+	  .command = REDISTRIBUTE_DEF4L("maximum-paths 2"),
+	  .calls = { "recalculate default ebgp 2 ibgp %N cluster 0" },
+	  .ebgp = 2,
+	  .ibgp = FD2_N },
+	{ .name = "maximum-paths ibgp 3 in IPv6 labeled-unicast",
+	  .command = REDISTRIBUTE_DEF6L("maximum-paths ibgp 3"),
+	  .calls = { "recalculate default ebgp %N ibgp 3 cluster 0" },
+	  .ebgp = FD2_N,
+	  .ibgp = 3 },
+	{ .name = "maximum-paths ibgp 3",
+	  .command = REDISTRIBUTE_DEF4("maximum-paths ibgp 3"),
+	  .calls = { "recalculate default ebgp %N ibgp 3 cluster 0" },
+	  .ebgp = FD2_N,
+	  .ibgp = 3 },
+	{ .name = "maximum-paths ibgp 3 equal-cluster-length",
+	  .command = REDISTRIBUTE_DEF4("maximum-paths ibgp 3 equal-cluster-length"),
+	  .calls = { "recalculate default ebgp %N ibgp 3 cluster 1" },
+	  .ebgp = FD2_N,
+	  .ibgp = 3,
+	  .cluster = true },
+	{ .name = "maximum-paths ibgp 3 with equal-cluster-length in place",
+	  .setup = { REDISTRIBUTE_DEF4("maximum-paths ibgp 3 equal-cluster-length") },
+	  .command = REDISTRIBUTE_DEF4("maximum-paths ibgp 3"),
+	  .calls = { "recalculate default ebgp %N ibgp 3 cluster 0" },
+	  .ebgp = FD2_N,
+	  .ibgp = 3 },
+	{ .name = "maximum-paths ibgp 4 equal-cluster-length in the router node of RED",
+	  .command = REDISTRIBUTE_REDR("maximum-paths ibgp 4 equal-cluster-length"),
+	  .calls = { "recalculate RED ebgp %N ibgp 4 cluster 1" },
+	  .ebgp = FD2_N,
+	  .ibgp = 4,
+	  .cluster = true },
+	{ .name = "no maximum-paths 5 with 2 in place",
+	  .setup = { REDISTRIBUTE_DEF4("maximum-paths 2") },
+	  .command = REDISTRIBUTE_DEF4("no maximum-paths 5"),
+	  .calls = { "recalculate default ebgp %N ibgp %N cluster 0" },
+	  .ebgp = FD2_N,
+	  .ibgp = FD2_N },
+	{ .name = "no maximum-paths with nothing in place",
+	  .command = REDISTRIBUTE_DEF6("no maximum-paths"),
+	  .calls = { "recalculate default ebgp %N ibgp %N cluster 0" },
+	  .ebgp = FD2_N,
+	  .ibgp = FD2_N },
+	{ .name = "no maximum-paths with ibgp 3 in place",
+	  .setup = { REDISTRIBUTE_DEF4("maximum-paths 2"),
+		     REDISTRIBUTE_DEF4("maximum-paths ibgp 3") },
+	  .command = REDISTRIBUTE_DEF4("no maximum-paths"),
+	  .calls = { "recalculate default ebgp %N ibgp 3 cluster 0" },
+	  .ebgp = FD2_N,
+	  .ibgp = 3 },
+	{ .name = "no maximum-paths ibgp with equal-cluster-length in place",
+	  .setup = { REDISTRIBUTE_DEF4("maximum-paths ibgp 3 equal-cluster-length") },
+	  .command = REDISTRIBUTE_DEF4("no maximum-paths ibgp"),
+	  .calls = { "recalculate default ebgp %N ibgp %N cluster 0" },
+	  .ebgp = FD2_N,
+	  .ibgp = FD2_N },
+	{ .name = "no maximum-paths ibgp 4 equal-cluster-length in the router node",
+	  .setup = { REDISTRIBUTE_DEF4("maximum-paths ibgp 3") },
+	  .command = REDISTRIBUTE_DEFR("no maximum-paths ibgp 4 equal-cluster-length"),
+	  .calls = { "recalculate default ebgp %N ibgp %N cluster 0" },
+	  .ebgp = FD2_N,
+	  .ibgp = FD2_N },
+	{ .name = "maximum-paths 2 in IPv4 multicast, given in the router node",
+	  .command = { AF_PROBE_DEF, AF_PROBE_4M, "maximum-paths 2" },
+	  .walks_up = true,
+	  .calls = { "recalculate default ebgp 2 ibgp %N cluster 0" },
+	  .ebgp = 2,
+	  .ibgp = FD2_N },
+	{ .name = "maximum-paths 2 in IPv4 unreachability, given in the router node",
+	  .command = { AF_PROBE_DEF, AF_PROBE_4X, "maximum-paths 2" },
+	  .walks_up = true,
+	  .calls = { "recalculate default ebgp 2 ibgp %N cluster 0" },
+	  .ebgp = 2,
+	  .ibgp = FD2_N },
+	{ .name = "maximum-paths ibgp 3 in IPv6 unreachability, given in the router node",
+	  .command = { AF_PROBE_DEF, AF_PROBE_6X, "maximum-paths ibgp 3" },
+	  .walks_up = true,
+	  .calls = { "recalculate default ebgp %N ibgp 3 cluster 0" },
+	  .ebgp = FD2_N,
+	  .ibgp = 3 },
+	{ .name = "no maximum-paths in IPv6 multicast of RED, given in the router node",
+	  .setup = { REDISTRIBUTE_REDR("maximum-paths 2") },
+	  .command = { AF_PROBE_RED, AF_PROBE_6M, "no maximum-paths" },
+	  .walks_up = true,
+	  .calls = { "recalculate RED ebgp %N ibgp %N cluster 0" },
+	  .ebgp = FD2_N,
+	  .ibgp = FD2_N },
+	{ .name = "maximum-paths 2 above a limit of 1",
+	  .command = REDISTRIBUTE_DEF4("maximum-paths 2"),
+	  .limit = 1,
+	  .code = CMD_WARNING_CONFIG_FAILED,
+	  .answer = FD2_LIMIT_2,
+	  .ebgp = FD2_N,
+	  .ibgp = FD2_N },
+	{ .name = "maximum-paths ibgp 2 equal-cluster-length above a limit of 1",
+	  .command = REDISTRIBUTE_RED4("maximum-paths ibgp 2 equal-cluster-length"),
+	  .limit = 1,
+	  .code = CMD_WARNING_CONFIG_FAILED,
+	  .answer = FD2_LIMIT_2,
+	  .ebgp = FD2_N,
+	  .ibgp = FD2_N },
+	{ .name = "maximum-paths 1 at a limit of 1",
+	  .command = REDISTRIBUTE_DEF4("maximum-paths 1"),
+	  .limit = 1,
+	  .calls = { "recalculate default ebgp 1 ibgp %N cluster 0" },
+	  .ebgp = 1,
+	  .ibgp = FD2_N },
+	{ .name = "no maximum-paths with 2 in place and a limit of 1",
+	  .setup = { REDISTRIBUTE_DEF4("maximum-paths 2") },
+	  .command = REDISTRIBUTE_DEF4("no maximum-paths"),
+	  .limit = 1,
+	  .calls = { "recalculate default ebgp 1 ibgp %N cluster 0" },
+	  .ebgp = 1,
+	  .ibgp = FD2_N },
+};
+
+/* A due value of a maximum-paths case: n for FD2_N. */
+static unsigned int fd2_value(unsigned int due, unsigned int n)
+{
+	return due == FD2_N ? n : due;
+}
+
+/* A due line with each %N replaced by n. */
+static void fd2_line(char *buf, size_t size, const char *due, unsigned int n)
+{
+	const char *at;
+	size_t len;
+
+	buf[0] = '\0';
+	while ((at = strstr(due, "%N")) != NULL) {
+		len = strlen(buf);
+		snprintfrr(buf + len, size - len, "%.*s%u", (int)(at - due), due, n);
+		due = at + 2;
+	}
+	strlcat(buf, due, size);
+}
+
+/* The maxpaths of every family of an instance against want. */
+static void fd2_maxpaths_due(const char *what, struct bgp *bgp,
+			     struct bgp_maxpaths_cfg want[AFI_MAX][SAFI_MAX])
+{
+	char line[128];
+	afi_t afi;
+	safi_t safi;
+
+	FOREACH_AFI_SAFI (afi, safi) {
+		const struct bgp_maxpaths_cfg *got = &bgp->maxpaths[afi][safi];
+		const struct bgp_maxpaths_cfg *due = &want[afi][safi];
+
+		if (got->maxpaths_ebgp == due->maxpaths_ebgp &&
+		    got->maxpaths_ibgp == due->maxpaths_ibgp &&
+		    got->same_clusterlen == due->same_clusterlen)
+			continue;
+		snprintfrr(line, sizeof(line), "%s %s %s: ebgp %u ibgp %u cluster %d", what,
+			   afi2str(afi), safi2str(safi), got->maxpaths_ebgp, got->maxpaths_ibgp,
+			   got->same_clusterlen);
+		probe_due("after it", line, 1, 0);
+	}
+}
+
+static void fd2_maxpaths_run(const struct fd2_maxpaths_case *c)
+{
+	static struct bgp_maxpaths_cfg kept_def[AFI_MAX][SAFI_MAX], kept_red[AFI_MAX][SAFI_MAX];
+	static struct bgp_maxpaths_cfg want_def[AFI_MAX][SAFI_MAX], want_red[AFI_MAX][SAFI_MAX];
+	unsigned int n = multipath_num;
+	struct bgp *bgp = fd2_instance(&c->command);
+	struct bgp_maxpaths_cfg *target;
+	const char *calls[2] = { NULL, NULL };
+	char call[128];
+	afi_t afi;
+	safi_t safi;
+
+	if (c->walks_up) {
+		afi = AFI_IP;
+		safi = SAFI_UNICAST;
+	} else
+		fd2_family(&c->command, &afi, &safi);
+	memcpy(kept_def, redistribute_def->maxpaths, sizeof(kept_def));
+	memcpy(kept_red, redistribute_red->maxpaths, sizeof(kept_red));
+
+	/* the family holds what the fixture made: the program's multipath_num */
+	probe_call("no command");
+	probe_due("before it", "ebgp", bgp->maxpaths[afi][safi].maxpaths_ebgp, n);
+	probe_due("before it", "ibgp", bgp->maxpaths[afi][safi].maxpaths_ibgp, n);
+	probe_due("before it", "cluster", bgp->maxpaths[afi][safi].same_clusterlen, false);
+
+	fd2_setup(c->setup, array_size(c->setup));
+	memcpy(want_def, redistribute_def->maxpaths, sizeof(want_def));
+	memcpy(want_red, redistribute_red->maxpaths, sizeof(want_red));
+	target = bgp == redistribute_def ? &want_def[afi][safi] : &want_red[afi][safi];
+	target->maxpaths_ebgp = fd2_value(c->ebgp, n);
+	target->maxpaths_ibgp = fd2_value(c->ibgp, n);
+	target->same_clusterlen = c->cluster;
+
+	if (c->limit)
+		multipath_num = c->limit;
+	if (c->calls[0]) {
+		fd2_line(call, sizeof(call), c->calls[0], n);
+		calls[0] = call;
+	}
+	fd2_afi = afi;
+	fd2_safi = safi;
+	fd2_command(&c->command, c->code, c->answer ? c->answer : "", calls, array_size(calls), 0);
+	fd2_afi = AFI_IP;
+	fd2_safi = SAFI_UNICAST;
+	multipath_num = n;
+
+	fd2_maxpaths_due("the default instance", redistribute_def, want_def);
+	fd2_maxpaths_due("RED", redistribute_red, want_red);
+
+	memcpy(redistribute_def->maxpaths, kept_def, sizeof(kept_def));
+	memcpy(redistribute_red->maxpaths, kept_red, sizeof(kept_red));
+	probe_end_case("redistribute", c->name);
+}
+
+/* nexthop prefer-global */
+struct fd2_prefer_case {
+	const char *name;
+	struct redistribute_line setup[1];
+	struct redistribute_line command;
+	/* the value of the command's family afterwards */
+	bool value;
+	/* whether the command clears the neighbors of the family */
+	bool clears;
+	/* what each clear answers */
+	int clear_answer;
+};
+
+static const struct fd2_prefer_case fd2_prefer_cases[] = {
+	{ .name = "nexthop prefer-global",
+	  .command = REDISTRIBUTE_DEF6("nexthop prefer-global"),
+	  .value = true,
+	  .clears = true },
+	{ .name = "nexthop prefer-global given twice",
+	  .setup = { REDISTRIBUTE_DEF6("nexthop prefer-global") },
+	  .command = REDISTRIBUTE_DEF6("nexthop prefer-global"),
+	  .value = true },
+	{ .name = "nexthop prefer-global, every clear failing",
+	  .command = REDISTRIBUTE_DEF6("nexthop prefer-global"),
+	  .value = true,
+	  .clears = true,
+	  .clear_answer = BGP_ERR_AF_UNCONFIGURED },
+	{ .name = "no nexthop prefer-global with it in place",
+	  .setup = { REDISTRIBUTE_DEF6("nexthop prefer-global") },
+	  .command = REDISTRIBUTE_DEF6("no nexthop prefer-global"),
+	  .clears = true },
+	{ .name = "no nexthop prefer-global with nothing in place",
+	  .command = REDISTRIBUTE_DEF6("no nexthop prefer-global") },
+	{ .name = "nexthop prefer-global in IPv6 multicast",
+	  .command = REDISTRIBUTE_DEF6M("nexthop prefer-global"),
+	  .value = true,
+	  .clears = true },
+	{ .name = "nexthop prefer-global in IPv6 labeled-unicast",
+	  .command = REDISTRIBUTE_DEF6L("nexthop prefer-global"),
+	  .value = true,
+	  .clears = true },
+	{ .name = "nexthop prefer-global in IPv6 unicast of RED",
+	  .command = REDISTRIBUTE_RED6("nexthop prefer-global"),
+	  .value = true,
+	  .clears = true },
+	{ .name = "no nexthop prefer-global in IPv6 multicast of RED with it in place",
+	  .setup = { REDISTRIBUTE_RED6M("nexthop prefer-global") },
+	  .command = REDISTRIBUTE_RED6M("no nexthop prefer-global"),
+	  .clears = true },
+};
+
+/* The value of the command's family at each clear, in the order of the clears. */
+#define FD2_PEERS 16
+static bool fd2_seen[FD2_PEERS];
+static int fd2_seen_n;
+
+static void fd2_at_clear(const char *callee, struct bgp *bgp)
+{
+	if (strcmp(callee, "peer_clear_soft") != 0 || !bgp)
+		return;
+	if (fd2_seen_n < FD2_PEERS)
+		fd2_seen[fd2_seen_n] = bgp->nexthop_prefer_global[fd2_afi][fd2_safi];
+	fd2_seen_n++;
+}
+
+/* The values of every family of an instance against want. */
+static void fd2_prefer_due(const char *what, struct bgp *bgp, bool want[AFI_MAX][SAFI_MAX])
+{
+	char line[128];
+	afi_t afi;
+	safi_t safi;
+
+	FOREACH_AFI_SAFI (afi, safi) {
+		if (bgp->nexthop_prefer_global[afi][safi] == want[afi][safi])
+			continue;
+		snprintfrr(line, sizeof(line), "%s %s %s: prefer-global %d", what, afi2str(afi),
+			   safi2str(safi), bgp->nexthop_prefer_global[afi][safi]);
+		probe_due("after it", line, 1, 0);
+	}
+}
+
+static void fd2_prefer_run(const struct fd2_prefer_case *c)
+{
+	static bool kept_def[AFI_MAX][SAFI_MAX], kept_red[AFI_MAX][SAFI_MAX];
+	static bool want_def[AFI_MAX][SAFI_MAX], want_red[AFI_MAX][SAFI_MAX];
+	struct bgp *bgp = fd2_instance(&c->command);
+	struct peer *due[FD2_PEERS];
+	const char *no_calls[1] = { NULL };
+	struct listnode *node;
+	struct peer *peer;
+	bool restarts = false;
+	int n_due = 0;
+	char what[128];
+	afi_t afi;
+	safi_t safi;
+	int i;
+
+	fd2_family(&c->command, &afi, &safi);
+	memcpy(kept_def, redistribute_def->nexthop_prefer_global, sizeof(kept_def));
+	memcpy(kept_red, redistribute_red->nexthop_prefer_global, sizeof(kept_red));
+
+	probe_call("no command");
+	probe_due("before it", "the value", bgp->nexthop_prefer_global[afi][safi], false);
+	fd2_setup(c->setup, array_size(c->setup));
+	memcpy(want_def, redistribute_def->nexthop_prefer_global, sizeof(want_def));
+	memcpy(want_red, redistribute_red->nexthop_prefer_global, sizeof(want_red));
+	if (bgp == redistribute_def)
+		want_def[afi][safi] = c->value;
+	else
+		want_red[afi][safi] = c->value;
+
+	/* the clears due: the neighbors of the instance's list active in the family */
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
+		if (CHECK_FLAG(peer->peer_gr_new_status_flag,
+			       PEER_GRACEFUL_RESTART_NEW_STATE_RESTART))
+			restarts = true;
+		if (!c->clears || !peer->afc[afi][safi])
+			continue;
+		if (n_due < FD2_PEERS)
+			due[n_due] = peer;
+		n_due++;
+	}
+	probe_due("before it", "a neighbor restarting gracefully", restarts, false);
+	probe_due("before it", "what zebra was told", bgp->present_zebra_gr_state,
+		  ZEBRA_GR_DISABLE);
+	probe_due("before it", "more neighbors than kept", n_due > FD2_PEERS, false);
+	probe_due("before it", "no neighbor to clear", c->clears && n_due == 0, false);
+	if (n_due > FD2_PEERS)
+		n_due = FD2_PEERS;
+
+	fd2_seen_n = 0;
+	fd2_afi = afi;
+	fd2_safi = safi;
+	probe_at_call = fd2_at_clear;
+	probe_clear_answers(c->clear_answer);
+	fd2_command(&c->command, CMD_SUCCESS, "", no_calls, array_size(no_calls), n_due);
+	probe_clear_answers(0);
+	probe_at_call = NULL;
+	fd2_afi = AFI_IP;
+	fd2_safi = SAFI_UNICAST;
+
+	probe_due("after it", "the clears", probe_clears(), n_due);
+	probe_due("after it", "the messages to zebra", probe_gr_messages(), 0);
+	for (i = 0; i < n_due && i < probe_clears() && i < fd2_seen_n; i++) {
+		const struct probe_clear *clear = probe_clear(i);
+
+		probe_due("after it", "a clear missing", clear == NULL, false);
+		if (!clear)
+			break;
+		snprintfrr(what, sizeof(what), "clear %d of another neighbor", i);
+		probe_due("after it", what, clear->peer != due[i], false);
+		snprintfrr(what, sizeof(what), "clear %d: afi", i);
+		probe_due("after it", what, clear->afi, afi);
+		snprintfrr(what, sizeof(what), "clear %d: safi", i);
+		probe_due("after it", what, clear->safi, safi);
+		snprintfrr(what, sizeof(what), "clear %d: its kind", i);
+		probe_due("after it", what, clear->stype, BGP_CLEAR_SOFT_IN);
+		snprintfrr(what, sizeof(what), "clear %d: the value at it", i);
+		probe_due("after it", what, fd2_seen[i], c->value);
+	}
+
+	fd2_prefer_due("the default instance", redistribute_def, want_def);
+	fd2_prefer_due("RED", redistribute_red, want_red);
+
+	memcpy(redistribute_def->nexthop_prefer_global, kept_def, sizeof(kept_def));
+	memcpy(redistribute_red->nexthop_prefer_global, kept_red, sizeof(kept_red));
+	probe_end_case("redistribute", c->name);
+}
+
+/* upa */
+struct fd2_upa_case {
+	const char *name;
+	struct redistribute_line setup[3];
+	struct redistribute_line command;
+	int code;
+	const char *answer;
+	/* the calls due, in their order, NULL behind the last */
+	const char *calls[3];
+	/* the command's family afterwards */
+	bool enabled;
+	bool drop;
+	uint32_t max;
+};
+
+static const struct fd2_upa_case fd2_upa_cases[] = {
+	{ .name = "upa originate-all",
+	  .command = REDISTRIBUTE_DEF4("upa originate-all"),
+	  .calls = { "originate default IPv4 unicast enabled 1 drop 0 max 0" },
+	  .enabled = true },
+	{ .name = "upa originate-all given twice",
+	  .setup = { REDISTRIBUTE_DEF4("upa originate-all") },
+	  .command = REDISTRIBUTE_DEF4("upa originate-all"),
+	  .calls = { "originate default IPv4 unicast enabled 1 drop 0 max 0" },
+	  .enabled = true },
+	{ .name = "upa originate-all in IPv6 unicast of RED",
+	  .command = REDISTRIBUTE_RED6("upa originate-all"),
+	  .calls = { "originate RED IPv6 unicast enabled 1 drop 0 max 0" },
+	  .enabled = true },
+	{ .name = "upa originate-all with drop and max-routes in place",
+	  .setup = { REDISTRIBUTE_DEF6("upa drop"), REDISTRIBUTE_DEF6("upa max-routes 5") },
+	  .command = REDISTRIBUTE_DEF6("upa originate-all"),
+	  .calls = { "originate default IPv6 unicast enabled 1 drop 1 max 5" },
+	  .enabled = true,
+	  .drop = true,
+	  .max = 5 },
+	{ .name = "no upa originate-all",
+	  .setup = { REDISTRIBUTE_DEF4("upa originate-all") },
+	  .command = REDISTRIBUTE_DEF4("no upa originate-all"),
+	  .calls = { "withdraw default IPv4 unicast enabled 1 drop 0 max 0" } },
+	{ .name = "no upa originate-all with nothing in place",
+	  .command = REDISTRIBUTE_DEF4("no upa originate-all"),
+	  .code = CMD_WARNING_CONFIG_FAILED,
+	  .answer = FD2_NOT_CONFIGURED },
+	{ .name = "no upa originate-all in RED, the default instance's in place",
+	  .setup = { REDISTRIBUTE_DEF4("upa originate-all") },
+	  .command = REDISTRIBUTE_RED4("no upa originate-all"),
+	  .code = CMD_WARNING_CONFIG_FAILED,
+	  .answer = FD2_NOT_CONFIGURED },
+	{ .name = "no upa originate-all in IPv6 unicast of RED",
+	  .setup = { REDISTRIBUTE_RED6("upa originate-all"), REDISTRIBUTE_RED6("upa drop") },
+	  .command = REDISTRIBUTE_RED6("no upa originate-all"),
+	  .calls = { "withdraw RED IPv6 unicast enabled 1 drop 1 max 0" },
+	  .drop = true },
+	{ .name = "upa drop with nothing in place",
+	  .command = REDISTRIBUTE_DEF4("upa drop"),
+	  .drop = true },
+	{ .name = "upa drop with originate-all in place",
+	  .setup = { REDISTRIBUTE_DEF4("upa originate-all") },
+	  .command = REDISTRIBUTE_DEF4("upa drop"),
+	  .calls = { "withdraw default IPv4 unicast enabled 1 drop 1 max 0",
+		     "originate default IPv4 unicast enabled 1 drop 1 max 0" },
+	  .enabled = true,
+	  .drop = true },
+	{ .name = "upa drop given twice with originate-all in place",
+	  .setup = { REDISTRIBUTE_RED4("upa originate-all"), REDISTRIBUTE_RED4("upa drop") },
+	  .command = REDISTRIBUTE_RED4("upa drop"),
+	  .calls = { "withdraw RED IPv4 unicast enabled 1 drop 1 max 0",
+		     "originate RED IPv4 unicast enabled 1 drop 1 max 0" },
+	  .enabled = true,
+	  .drop = true },
+	{ .name = "no upa drop with originate-all and drop in place",
+	  .setup = { REDISTRIBUTE_DEF6("upa originate-all"), REDISTRIBUTE_DEF6("upa drop") },
+	  .command = REDISTRIBUTE_DEF6("no upa drop"),
+	  .calls = { "withdraw default IPv6 unicast enabled 1 drop 0 max 0",
+		     "originate default IPv6 unicast enabled 1 drop 0 max 0" },
+	  .enabled = true },
+	{ .name = "no upa drop with originate-all in place",
+	  .setup = { REDISTRIBUTE_DEF4("upa originate-all") },
+	  .command = REDISTRIBUTE_DEF4("no upa drop"),
+	  .calls = { "withdraw default IPv4 unicast enabled 1 drop 0 max 0",
+		     "originate default IPv4 unicast enabled 1 drop 0 max 0" },
+	  .enabled = true },
+	{ .name = "no upa drop with nothing in place",
+	  .command = REDISTRIBUTE_DEF4("no upa drop") },
+	{ .name = "upa max-routes 5 with originate-all in place",
+	  .setup = { REDISTRIBUTE_DEF4("upa originate-all") },
+	  .command = REDISTRIBUTE_DEF4("upa max-routes 5"),
+	  .enabled = true,
+	  .max = 5 },
+	{ .name = "no upa max-routes 7 with originate-all and 5 in place",
+	  .setup = { REDISTRIBUTE_DEF4("upa originate-all"), REDISTRIBUTE_DEF4("upa max-routes 5") },
+	  .command = REDISTRIBUTE_DEF4("no upa max-routes 7"),
+	  .enabled = true },
+};
+
+/* What the UPA of an instance holds in every family. */
+struct fd2_upa {
+	bool enabled[AFI_MAX][SAFI_MAX];
+	bool drop[AFI_MAX][SAFI_MAX];
+	uint32_t max[AFI_MAX][SAFI_MAX];
+};
+
+static void fd2_upa_take(struct fd2_upa *upa, const struct bgp *bgp)
+{
+	memcpy(upa->enabled, bgp->upa_enabled, sizeof(upa->enabled));
+	memcpy(upa->drop, bgp->upa_drop, sizeof(upa->drop));
+	memcpy(upa->max, bgp->upa_max_routes, sizeof(upa->max));
+}
+
+static void fd2_upa_put(const struct fd2_upa *upa, struct bgp *bgp)
+{
+	memcpy(bgp->upa_enabled, upa->enabled, sizeof(upa->enabled));
+	memcpy(bgp->upa_drop, upa->drop, sizeof(upa->drop));
+	memcpy(bgp->upa_max_routes, upa->max, sizeof(upa->max));
+}
+
+static void fd2_upa_due(const char *what, struct bgp *bgp, const struct fd2_upa *want)
+{
+	char line[160];
+	afi_t afi;
+	safi_t safi;
+
+	FOREACH_AFI_SAFI (afi, safi) {
+		if (bgp->upa_enabled[afi][safi] == want->enabled[afi][safi] &&
+		    bgp->upa_drop[afi][safi] == want->drop[afi][safi] &&
+		    bgp->upa_max_routes[afi][safi] == want->max[afi][safi])
+			continue;
+		snprintfrr(line, sizeof(line), "%s %s %s: enabled %d drop %d max %u", what,
+			   afi2str(afi), safi2str(safi), bgp->upa_enabled[afi][safi],
+			   bgp->upa_drop[afi][safi], bgp->upa_max_routes[afi][safi]);
+		probe_due("after it", line, 1, 0);
+	}
+}
+
+static void fd2_upa_run(const struct fd2_upa_case *c)
+{
+	static struct fd2_upa kept_def, kept_red, want_def, want_red;
+	struct bgp *bgp = fd2_instance(&c->command);
+	struct fd2_upa *want;
+	afi_t afi;
+	safi_t safi;
+
+	fd2_family(&c->command, &afi, &safi);
+	fd2_upa_take(&kept_def, redistribute_def);
+	fd2_upa_take(&kept_red, redistribute_red);
+
+	probe_call("no command");
+	probe_due("before it", "enabled", bgp->upa_enabled[afi][safi], false);
+	probe_due("before it", "drop", bgp->upa_drop[afi][safi], false);
+	probe_due("before it", "max-routes", bgp->upa_max_routes[afi][safi], 0);
+
+	fd2_setup(c->setup, array_size(c->setup));
+	fd2_upa_take(&want_def, redistribute_def);
+	fd2_upa_take(&want_red, redistribute_red);
+	want = bgp == redistribute_def ? &want_def : &want_red;
+	want->enabled[afi][safi] = c->enabled;
+	want->drop[afi][safi] = c->drop;
+	want->max[afi][safi] = c->max;
+
+	fd2_command(&c->command, c->code, c->answer ? c->answer : "", c->calls,
+		    array_size(c->calls), 0);
+
+	fd2_upa_due("the default instance", redistribute_def, &want_def);
+	fd2_upa_due("RED", redistribute_red, &want_red);
+
+	fd2_upa_put(&kept_def, redistribute_def);
+	fd2_upa_put(&kept_red, redistribute_red);
+	probe_end_case("redistribute", c->name);
+}
+
 void af_cli_cases_redistribute(struct bgp *bgp, struct bgp *red)
 {
 	size_t i;
@@ -1099,4 +1863,11 @@ void af_cli_cases_redistribute(struct bgp *bgp, struct bgp *red)
 
 	for (i = 0; i < array_size(redistribute_cases); i++)
 		redistribute_run(&redistribute_cases[i]);
+
+	for (i = 0; i < array_size(fd2_maxpaths_cases); i++)
+		fd2_maxpaths_run(&fd2_maxpaths_cases[i]);
+	for (i = 0; i < array_size(fd2_prefer_cases); i++)
+		fd2_prefer_run(&fd2_prefer_cases[i]);
+	for (i = 0; i < array_size(fd2_upa_cases); i++)
+		fd2_upa_run(&fd2_upa_cases[i]);
 }

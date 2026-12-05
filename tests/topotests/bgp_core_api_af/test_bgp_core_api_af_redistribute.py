@@ -61,6 +61,36 @@ What the tables expect, to be checked against the recording:
 A table sees no call out of a command: no message to zebra and no
 withdrawal of routes. The probe of the calls (tests/bgpd/test_bgp_af_cli_redistribute.c)
 records those.
+
+Then maximum-paths, nexthop prefer-global and upa. The nodes they are
+installed in: maximum-paths in the router node (hidden aliases, IPv4
+unicast) and in IPv4 and IPv6 unicast and labeled-unicast; nexthop
+prefer-global in IPv6 unicast, multicast and labeled-unicast; upa in IPv4
+and IPv6 unicast. RED has the router node and the unicast and multicast
+nodes. What the tables expect, to be checked against the recording:
+- Every command answers success without a text, except:
+- `no upa originate-all` where it is not configured: "% Global UPA
+  origination is not configured", CMD_WARNING_CONFIG_FAILED.
+- A command given in a node that does not have it: bgpd's CLI tries the
+  parent nodes up to the router node. maximum-paths in IPv4 or IPv6
+  multicast or unreachability lands in the router node's hidden alias and
+  writes IPv4 unicast (kept: the refusal of unreachability in the handler
+  is never reached). nexthop prefer-global in IPv4 unicast and upa in IPv4
+  multicast find no command there: the CLI's answer for an unknown
+  command, nothing changed.
+- `maximum-paths ibgp N` without equal-cluster-length takes
+  equal-cluster-length away; `no maximum-paths N` and `no maximum-paths
+  ibgp N equal-cluster-length` ignore what they name; the eBGP and iBGP
+  values are apart (kept).
+- A value equal to bgpd's multipath number (MULTIPATH_NUM, no -e option)
+  is not printed: the tables use 2, 3 and 4 only.
+- `no nexthop prefer-global` stores false, which the configuration does
+  not print (the default of every profile is false).
+- `no upa max-routes N` ignores N (kept).
+The refusals of maximum-paths above bgpd's -e number and of
+unreachability, of nexthop prefer-global in another family and of `upa
+originate-all` in another family than unicast are not reached from these
+nodes: the rule test and the probe pin them.
 """
 
 import os
@@ -117,6 +147,20 @@ def cycles(nodes, command, removal):
         steps += cycle(context, command, removal)
     return steps
 
+
+# The nodes of maximum-paths, nexthop prefer-global and upa.
+V4M = DEF + ["address-family ipv4 multicast"]
+V6M = DEF + ["address-family ipv6 multicast"]
+V4L = DEF + ["address-family ipv4 labeled-unicast"]
+V6L = DEF + ["address-family ipv6 labeled-unicast"]
+V4X = DEF + ["address-family ipv4 unreachability"]
+V6X = DEF + ["address-family ipv6 unreachability"]
+RED4M = RED + ["address-family ipv4 multicast"]
+RED6M = RED + ["address-family ipv6 multicast"]
+# The nodes of maximum-paths, both instances.
+MAXPATHS_NODES = [V4, DEF, V6, V4L, V6L, RED4, RED, RED6]
+PREFER_GLOBAL_NODES = [V6, V6M, V6L, RED6, RED6M]
+UPA_NODES = [V4, V6, RED4, RED6]
 
 # The connected routes and their removal.
 CONNECTED = ("connected", "no redistribute connected")
@@ -342,6 +386,109 @@ INSTANCE_METRIC_ROUTE_MAP = (
     + refused(IPV4_NODES, "redistribute table-direct %s metric 10 route-map RM-NONE")
 )
 
+# maximum-paths (eBGP) and its removal, in each node and against each
+# other: the router node shares IPv4 unicast.
+MAXIMUM_PATHS = cycles(MAXPATHS_NODES, "maximum-paths 2", "no maximum-paths 5") + [
+    (V4, "maximum-paths 3"),
+    (DEF, "maximum-paths 4"),
+    (V6, "maximum-paths 3"),
+    (V4, "no maximum-paths"),
+    (V6, "maximum-paths 2"),
+    (V6, "no maximum-paths 2"),
+    (RED, "maximum-paths 3"),
+    (RED4, "no maximum-paths"),
+    (V4L, "maximum-paths 3"),
+    (V4L, "no maximum-paths"),
+]
+
+# maximum-paths ibgp with and without equal-cluster-length, and its removal.
+MAXIMUM_PATHS_IBGP = cycles(
+    MAXPATHS_NODES, "maximum-paths ibgp 3", "no maximum-paths ibgp 4"
+) + [
+    (V4, "maximum-paths ibgp 3 equal-cluster-length"),
+    (V4, "maximum-paths ibgp 3 equal-cluster-length"),
+    (V4, "maximum-paths ibgp 3"),
+    (V4, "maximum-paths ibgp 4 equal-cluster-length"),
+    (V4, "no maximum-paths ibgp 2 equal-cluster-length"),
+    (DEF, "maximum-paths ibgp 2 equal-cluster-length"),
+    (DEF, "maximum-paths ibgp 2 equal-cluster-length"),
+    (V4, "no maximum-paths ibgp"),
+    (V6, "maximum-paths ibgp 2 equal-cluster-length"),
+    (V6, "no maximum-paths ibgp 3"),
+    (V4L, "maximum-paths ibgp 2 equal-cluster-length"),
+    (V6L, "maximum-paths ibgp 3 equal-cluster-length"),
+    (V6L, "no maximum-paths ibgp"),
+    (V4L, "no maximum-paths ibgp 2 equal-cluster-length"),
+    (RED, "maximum-paths ibgp 4 equal-cluster-length"),
+    (RED4, "maximum-paths ibgp 4"),
+    (RED6, "maximum-paths ibgp 3 equal-cluster-length"),
+    (RED6, "no maximum-paths ibgp"),
+    (RED, "no maximum-paths ibgp"),
+    (V4, "maximum-paths 2"),
+    (V4, "maximum-paths ibgp 3"),
+    (V4, "no maximum-paths"),
+    (V4, "no maximum-paths ibgp"),
+]
+
+# maximum-paths given in a node that does not have it: the router node's
+# hidden aliases answer, for IPv4 unicast.
+MAXIMUM_PATHS_WALK_UP = [
+    (V4M, "maximum-paths 2"),
+    (V6M, "maximum-paths ibgp 3"),
+    (V4X, "maximum-paths 3"),
+    (V6X, "maximum-paths ibgp 4 equal-cluster-length"),
+    (V4X, "no maximum-paths"),
+    (V6X, "no maximum-paths ibgp"),
+    (RED4M, "maximum-paths 2"),
+    (RED6M, "no maximum-paths 2"),
+]
+
+# nexthop prefer-global and its removal.
+NEXTHOP_PREFER_GLOBAL = cycles(
+    PREFER_GLOBAL_NODES, "nexthop prefer-global", "no nexthop prefer-global"
+) + [
+    (V6, "no nexthop prefer-global"),
+    (V6, "nexthop prefer-global"),
+    (V6M, "nexthop prefer-global"),
+    (V6, "no nexthop prefer-global"),
+    (RED6, "nexthop prefer-global"),
+    (V6L, "nexthop prefer-global"),
+    (V4, "nexthop prefer-global"),
+    (V4, "no nexthop prefer-global"),
+]
+
+# upa originate-all and its removal, refused where it is not configured.
+UPA_ORIGINATE_ALL = cycles(UPA_NODES, "upa originate-all", "no upa originate-all") + [
+    (V4, "upa originate-all"),
+    (RED4, "no upa originate-all"),
+    (V6, "no upa originate-all"),
+    (V4, "no upa originate-all"),
+    (V4M, "upa originate-all"),
+    (RED4M, "no upa originate-all"),
+]
+
+# upa drop and upa max-routes and their removals, alone and with
+# originate-all in place.
+UPA_DROP_MAX_ROUTES = (
+    cycles(UPA_NODES, "upa drop", "no upa drop")
+    + cycles(UPA_NODES, "upa max-routes 5", "no upa max-routes 7")
+    + [
+        (V4, "upa max-routes 1"),
+        (V4, "upa max-routes 4294967295"),
+        (V4, "upa originate-all"),
+        (V4, "upa drop"),
+        (V4, "upa max-routes 6"),
+        (V4, "no upa drop"),
+        (V4, "no upa max-routes"),
+        (V4, "no upa originate-all"),
+        (V6, "upa drop"),
+        (V6, "upa originate-all"),
+        (V6, "no upa originate-all"),
+        (V4M, "upa drop"),
+        (V4M, "upa max-routes 5"),
+    ]
+)
+
 TABLES = {
     "redistribute": REDISTRIBUTE,
     "redistribute_route_map": route_map_steps(IPV4_NODES, *CONNECTED),
@@ -361,6 +508,12 @@ TABLES = {
     "ipv6_redistribute_metric_route_map": both_steps(IPV6_NODES, *CONNECTED, True),
     "ipv6_redistribute_table_direct": IPV6_TABLE_DIRECT,
     "redistribute_existing_route_map": EXISTING_ROUTE_MAP,
+    "maximum_paths": MAXIMUM_PATHS,
+    "maximum_paths_ibgp": MAXIMUM_PATHS_IBGP,
+    "maximum_paths_walk_up": MAXIMUM_PATHS_WALK_UP,
+    "nexthop_prefer_global": NEXTHOP_PREFER_GLOBAL,
+    "upa_originate_all": UPA_ORIGINATE_ALL,
+    "upa_drop_max_routes": UPA_DROP_MAX_ROUTES,
 }
 
 

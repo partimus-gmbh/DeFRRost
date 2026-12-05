@@ -1218,8 +1218,10 @@ static void activation_per_as_group_case(struct bgp *bgp)
 			    BGP_ADDPATH_BEST_PER_AS, 0);
 	probe_due("set", "deterministic-med", !!CHECK_FLAG(bgp->flags, BGP_FLAG_DETERMINISTIC_MED),
 		  true);
-	probe_due("set", "the number of calls of all stand-ins", probe_calls_total(), 1);
-	activation_addpath_due("set", 0, group->conf, AFI_IP, SAFI_MULTICAST, BGP_ADDPATH_BEST_PER_AS, 0);
+	/* the type call and the recalculation of deterministic-med (a stand-in of test_bgp_af_cli_redistribute.c) */
+	probe_due("set", "the number of calls of all stand-ins", probe_calls_total(), 2);
+	activation_addpath_due("set", 0, group->conf, AFI_IP, SAFI_MULTICAST,
+			       BGP_ADDPATH_BEST_PER_AS, 0);
 
 	probe_due("the member removed", "the result",
 		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4M,
