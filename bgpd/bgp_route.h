@@ -1067,6 +1067,8 @@ extern void bgp_aggregate_install(struct bgp *bgp, afi_t afi, safi_t safi, const
 				  struct bgp_aggregate *aggregate);
 extern void bgp_announce_routes_distance_update(struct bgp *bgp, afi_t update_afi,
 						safi_t update_safi);
+/* The access-list name changed: the distances that name it go to zebra again. */
+extern void bgp_distance_access_list_update(struct bgp *bgp, const char *name);
 extern bool bgp_aggregate_cmp_params(struct bgp_aggregate *aggregate, const char *rmap,
 				     uint8_t summary_only, uint8_t as_set, uint8_t origin,
 				     bool match_med, const char *suppress_map, bool upa_enabled,

@@ -1064,6 +1064,37 @@ static bool bgp_table_map_apply(struct route_map *map, const struct prefix *p,
 	return false;
 }
 
+/*
+ * The table-map's verdict on path, the best path of p, for a route whose
+ * nexthops zebra takes from a nexthop group (EVPN MH host routes with
+ * use-es-l3nhg): the group carries the nexthops, not the policy. Permitted,
+ * metric and tag take what the map sets, as for the first nexthop of an
+ * ordinary route in bgp_zebra_announce_parse_nexthop(). Without a table-map
+ * every path is permitted and metric and tag stay.
+ */
+static bool bgp_zebra_nhg_table_map_permits(struct bgp *bgp, afi_t afi, safi_t safi,
+					    const struct prefix *p, struct bgp_path_info *path,
+					    uint32_t *metric, route_tag_t *tag)
+{
+	struct bgp_path_info local_info;
+	struct attr local_attr;
+
+	if (!bgp->table_map[afi][safi].name)
+		return true;
+
+	local_info = *path;
+	bgp_attr_dup_into(&local_attr, path->attr);
+	local_info.attr = &local_attr;
+	if (!bgp_table_map_apply(bgp->table_map[afi][safi].map, p, &local_info))
+		return false;
+
+	if (metric)
+		*metric = bgp_med_value(&local_attr, bgp);
+	if (tag)
+		*tag = local_attr.tag;
+	return true;
+}
+
 static struct event *bgp_tm_thread_connect;
 static bool bgp_tm_status_connected;
 static bool bgp_tm_chunk_obtained;
@@ -1348,11 +1379,24 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 	if (info->extra && info->extra->vrfleak && info->extra->vrfleak->bgp_orig)
 		nh_othervrf = 1;
 
-	/* EVPN MAC-IP routes are installed with a L3 NHG id */
-	if (nhg_id && bgp_evpn_path_es_use_nhg(bgp, info, nhg_id)) {
+	/*
+	 * EVPN MAC-IP routes are installed with a L3 NHG id. The table-map
+	 * decides on the best path before the group is used: the loop below,
+	 * which applies it per path, is skipped for a group. A denied best path
+	 * takes the ordinary way, as with use-es-l3nhg off, so the knob changes
+	 * how the nexthops reach zebra, never which routes do or with which
+	 * metric and tag. Off the group *nhg_id is 0: bgp_evpn_path_es_use_nhg()
+	 * can return false with the group's id set, and an id without a group
+	 * would keep bgp_zebra_announce_actual() from withdrawing a route the
+	 * map denies on every path.
+	 */
+	if (nhg_id && bgp_evpn_path_es_use_nhg(bgp, info, nhg_id) &&
+	    bgp_zebra_nhg_table_map_permits(bgp, afi, safi, p, info, metric, tag)) {
 		mpinfo = NULL;
 		zapi_route_set_nhg_id(api, nhg_id);
 	} else {
+		if (nhg_id)
+			*nhg_id = 0;
 		mpinfo = info;
 	}
 

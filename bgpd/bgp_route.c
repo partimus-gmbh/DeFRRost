@@ -10560,6 +10560,69 @@ static bool aggr_unsuppress_path(struct bgp_aggregate *aggregate,
 	return false;
 }
 
+/*
+ * A contributing path of an aggregate became suppressed (aggr_suppress_path()
+ * returned true): it leaves every place it is published, the peers through
+ * bgp_process(), VPN leaking, EVPN type-5 and BGP-LS. aggr_contributor_restored()
+ * is its reverse. Every site that suppresses or restores a contributor with
+ * processing goes through these two, so no site publishes less than another
+ * (bgp_aggregate_toggle_suppressed() withdrew the type-5 and the BGP-LS route
+ * of a contributor it restored).
+ */
+static void aggr_contributor_suppressed(struct bgp *bgp, struct bgp_dest *dest,
+					struct bgp_path_info *pi, afi_t afi, safi_t safi)
+{
+	bgp_process(bgp, dest, pi, afi, safi);
+	if (SAFI_UNICAST == safi && (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
+				     bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT))
+		vpn_leak_from_vrf_withdraw(bgp_get_default(), bgp, pi);
+	if (advertise_type5_routes_multipath(bgp, afi, safi) &&
+	    is_route_injectable_into_evpn(bgp, afi, safi, pi))
+		bgp_evpn_unexport_type5_route(bgp, dest, pi, afi, safi);
+
+	bgp_ls_withdraw_bgp_prefix(bgp, afi, safi, dest, pi);
+}
+
+/* A suppressed contributing path is restored (aggr_unsuppress_path() returned true). */
+static void aggr_contributor_restored(struct bgp *bgp, struct bgp_dest *dest,
+				      struct bgp_path_info *pi, afi_t afi, safi_t safi)
+{
+	bgp_process(bgp, dest, pi, afi, safi);
+	if (SAFI_UNICAST == safi && (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
+				     bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT))
+		vpn_leak_from_vrf_update(bgp_get_default(), bgp, pi);
+	if (advertise_type5_routes_multipath(bgp, afi, safi) &&
+	    is_route_injectable_into_evpn(bgp, afi, safi, pi))
+		bgp_evpn_export_type5_route(bgp, dest, pi, afi, safi);
+
+	bgp_ls_originate_bgp_prefix(bgp, afi, safi, dest, pi);
+}
+
+/*
+ * The summary path pi of an aggregate leaves dest and every place
+ * bgp_aggregate_install() published it. Every way an aggregate stops having a
+ * summary (no contributor left, a MED mismatch, its route-map denying it) goes
+ * through here, so that none of them keeps the summary installed and
+ * advertised.
+ */
+static void bgp_aggregate_withdraw_summary(struct bgp *bgp, struct bgp_dest *dest,
+					   struct bgp_path_info *pi, afi_t afi, safi_t safi,
+					   bool debug)
+{
+	bgp_path_info_mark_for_delete(dest, pi);
+	bgp_process(bgp, dest, pi, afi, safi);
+	if (debug)
+		zlog_debug("  aggregate %pFX: uninstall", bgp_dest_get_prefix(dest));
+	if (SAFI_UNICAST == safi && (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
+				     bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT))
+		vpn_leak_from_vrf_withdraw(bgp_get_default(), bgp, pi);
+	if (advertise_type5_routes_multipath(bgp, afi, safi) &&
+	    is_route_injectable_into_evpn(bgp, afi, safi, pi))
+		bgp_evpn_unexport_type5_route(bgp, dest, pi, afi, safi);
+
+	bgp_ls_withdraw_bgp_prefix(bgp, afi, safi, dest, pi);
+}
+
 void bgp_aggregate_install(struct bgp *bgp, afi_t afi, safi_t safi, const struct prefix *p,
 			   uint8_t origin, struct aspath *aspath, struct community *community,
 			   struct ecommunity *ecommunity, struct lcommunity *lcommunity,
@@ -10605,6 +10668,13 @@ void bgp_aggregate_install(struct bgp *bgp, afi_t afi, safi_t safi, const struct
 		attr = bgp_attr_aggregate_intern(bgp, origin, aspath, community, ecommunity,
 						 lcommunity, aggregate, atomic_aggregate, p);
 		if (!attr) {
+			/*
+			 * The aggregate's route-map denies the summary: the
+			 * summary leaves, the contributors it suppressed come
+			 * back (bgp_aggregate_delete()).
+			 */
+			if (pi)
+				bgp_aggregate_withdraw_summary(bgp, dest, pi, afi, safi, debug);
 			bgp_dest_unlock_node(dest);
 			bgp_aggregate_delete(bgp, p, afi, safi, aggregate);
 			if (debug)
@@ -10651,22 +10721,8 @@ void bgp_aggregate_install(struct bgp *bgp, afi_t afi, safi_t safi, const struct
 	} else {
 	uninstall_aggregate_route:
 			/* Withdraw the aggregate route from routing table. */
-			if (pi) {
-				bgp_path_info_mark_for_delete(dest, pi);
-				bgp_process(bgp, dest, pi, afi, safi);
-				if (debug)
-					zlog_debug("  aggregate %pFX: uninstall", p);
-				if (SAFI_UNICAST == safi &&
-				    (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
-				     bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)) {
-					vpn_leak_from_vrf_withdraw(bgp_get_default(), bgp, pi);
-				}
-				if (advertise_type5_routes_multipath(bgp, afi, safi) &&
-				    is_route_injectable_into_evpn(bgp, afi, safi, pi))
-					bgp_evpn_unexport_type5_route(bgp, dest, pi, afi, safi);
-
-				bgp_ls_withdraw_bgp_prefix(bgp, afi, safi, dest, pi);
-			}
+			if (pi)
+				bgp_aggregate_withdraw_summary(bgp, dest, pi, afi, safi, debug);
 	}
 
 	bgp_dest_unlock_node(dest);
@@ -10772,36 +10828,14 @@ void bgp_aggregate_toggle_suppressed(struct bgp_aggregate *aggregate,
 			/* We are toggling suppression back. */
 			if (suppress) {
 				/* Suppress route if not suppressed already. */
-				if (aggr_suppress_path(aggregate, pi)) {
-					bgp_process(bgp, dest, pi, afi, safi);
-					if (SAFI_UNICAST == safi &&
-					    (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
-					     bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT))
-						vpn_leak_from_vrf_withdraw(bgp_get_default(), bgp,
-									   pi);
-					if (advertise_type5_routes_multipath(bgp, afi, safi) &&
-					    is_route_injectable_into_evpn(bgp, afi, safi, pi))
-						bgp_evpn_unexport_type5_route(bgp, dest, pi, afi,
-									      safi);
-
-					bgp_ls_withdraw_bgp_prefix(bgp, afi, safi, dest, pi);
-				}
+				if (aggr_suppress_path(aggregate, pi))
+					aggr_contributor_suppressed(bgp, dest, pi, afi, safi);
 				continue;
 			}
 
 			/* Install route if there is no more suppression. */
-			if (aggr_unsuppress_path(aggregate, pi)) {
-				bgp_process(bgp, dest, pi, afi, safi);
-				if (SAFI_UNICAST == safi &&
-				    (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
-				     bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT))
-					vpn_leak_from_vrf_update(bgp_get_default(), bgp, pi);
-				if (advertise_type5_routes_multipath(bgp, afi, safi) &&
-				    is_route_injectable_into_evpn(bgp, afi, safi, pi))
-					bgp_evpn_unexport_type5_route(bgp, dest, pi, afi, safi);
-
-				bgp_ls_withdraw_bgp_prefix(bgp, afi, safi, dest, pi);
-			}
+			if (aggr_unsuppress_path(aggregate, pi))
+				aggr_contributor_restored(bgp, dest, pi, afi, safi);
 		}
 	}
 	bgp_dest_unlock_node(top);
@@ -10926,20 +10960,8 @@ bool bgp_aggregate_route(struct bgp *bgp, const struct prefix *p, afi_t afi,
 			 */
 			if (aggregate->summary_only
 			    && AGGREGATE_MED_VALID(aggregate)) {
-				if (aggr_suppress_path(aggregate, pi)) {
-					bgp_process(bgp, dest, pi, afi, safi);
-					if (SAFI_UNICAST == safi &&
-					    (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
-					     bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT))
-						vpn_leak_from_vrf_withdraw(bgp_get_default(), bgp,
-									   pi);
-					if (advertise_type5_routes_multipath(bgp, afi, safi) &&
-					    is_route_injectable_into_evpn(bgp, afi, safi, pi))
-						bgp_evpn_unexport_type5_route(bgp, dest, pi, afi,
-									      safi);
-
-					bgp_ls_withdraw_bgp_prefix(bgp, afi, safi, dest, pi);
-				}
+				if (aggr_suppress_path(aggregate, pi))
+					aggr_contributor_suppressed(bgp, dest, pi, afi, safi);
 			}
 
 			/*
@@ -10954,20 +10976,8 @@ bool bgp_aggregate_route(struct bgp *bgp, const struct prefix *p, afi_t afi,
 			if (aggregate->suppress_map_name
 			    && AGGREGATE_MED_VALID(aggregate)
 			    && aggr_suppress_map_test(bgp, aggregate, pi)) {
-				if (aggr_suppress_path(aggregate, pi)) {
-					bgp_process(bgp, dest, pi, afi, safi);
-					if (SAFI_UNICAST == safi &&
-					    (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
-					     bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT))
-						vpn_leak_from_vrf_withdraw(bgp_get_default(), bgp,
-									   pi);
-					if (advertise_type5_routes_multipath(bgp, afi, safi) &&
-					    is_route_injectable_into_evpn(bgp, afi, safi, pi))
-						bgp_evpn_unexport_type5_route(bgp, dest, pi, afi,
-									      safi);
-
-					bgp_ls_withdraw_bgp_prefix(bgp, afi, safi, dest, pi);
-				}
+				if (aggr_suppress_path(aggregate, pi))
+					aggr_contributor_suppressed(bgp, dest, pi, afi, safi);
 			}
 
 			aggregate->count++;
@@ -11123,19 +11133,8 @@ void bgp_aggregate_delete(struct bgp *bgp, const struct prefix *p, afi_t afi,
 			 */
 			if (pi->extra && pi->extra->aggr_suppressors &&
 			    listcount(pi->extra->aggr_suppressors)) {
-				if (aggr_unsuppress_path(aggregate, pi)) {
-					bgp_process(bgp, dest, pi, afi, safi);
-					if (SAFI_UNICAST == safi &&
-					    (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
-					     bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT))
-						vpn_leak_from_vrf_update(bgp_get_default(), bgp, pi);
-					if (advertise_type5_routes_multipath(bgp, afi, safi) &&
-					    is_route_injectable_into_evpn(bgp, afi, safi, pi))
-						bgp_evpn_export_type5_route(bgp, dest, pi, afi,
-									    safi);
-
-					bgp_ls_originate_bgp_prefix(bgp, afi, safi, dest, pi);
-				}
+				if (aggr_unsuppress_path(aggregate, pi))
+					aggr_contributor_restored(bgp, dest, pi, afi, safi);
 			}
 
 			if (!aggregate)
@@ -11340,31 +11339,13 @@ static void bgp_remove_route_from_aggregate(struct bgp *bgp, const struct prefix
 	struct lcommunity *lcommunity = NULL;
 
 	if (aggregate->summary_only && AGGREGATE_MED_VALID(aggregate))
-		if (aggr_unsuppress_path(aggregate, pi)) {
-			bgp_process(bgp, pi->net, pi, afi, safi);
-			if (SAFI_UNICAST == safi && (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
-						     bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT))
-				vpn_leak_from_vrf_update(bgp_get_default(), bgp, pi);
-			if (advertise_type5_routes_multipath(bgp, afi, safi) &&
-			    is_route_injectable_into_evpn(bgp, afi, safi, pi))
-				bgp_evpn_export_type5_route(bgp, pi->net, pi, afi, safi);
-
-			bgp_ls_originate_bgp_prefix(bgp, afi, safi, pi->net, pi);
-		}
+		if (aggr_unsuppress_path(aggregate, pi))
+			aggr_contributor_restored(bgp, pi->net, pi, afi, safi);
 
 	if (aggregate->suppress_map_name && AGGREGATE_MED_VALID(aggregate)
 	    && aggr_suppress_map_test(bgp, aggregate, pi))
-		if (aggr_unsuppress_path(aggregate, pi)) {
-			bgp_process(bgp, pi->net, pi, afi, safi);
-			if (SAFI_UNICAST == safi && (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
-						     bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT))
-				vpn_leak_from_vrf_update(bgp_get_default(), bgp, pi);
-			if (advertise_type5_routes_multipath(bgp, afi, safi) &&
-			    is_route_injectable_into_evpn(bgp, afi, safi, pi))
-				bgp_evpn_export_type5_route(bgp, pi->net, pi, afi, safi);
-
-			bgp_ls_originate_bgp_prefix(bgp, afi, safi, pi->net, pi);
-		}
+		if (aggr_unsuppress_path(aggregate, pi))
+			aggr_contributor_restored(bgp, pi->net, pi, afi, safi);
 
 	/*
 	 * This must be called after `summary`, `suppress-map` check to avoid
@@ -19624,6 +19605,39 @@ void bgp_announce_routes_distance_update(struct bgp *bgp, afi_t afi, safi_t safi
 		zlog_debug("%s: Announcing routes due to distance change afi/safi (%d/%d)",
 			   __func__, afi, safi);
 	bgp_zebra_announce_table(bgp, afi, safi);
+}
+
+/*
+ * The access-list name changed (an entry added or removed, the list made or
+ * deleted): bgp_distance_apply() reads it by name for every route it gives
+ * zebra, so every family of bgp whose distances of an IP source prefix name
+ * it goes to zebra again, once, as after a change of the distance itself. A
+ * missing list gives the ordinary distance (bgp_distance_apply()), so a
+ * deleted list is a change too. The hook does not tell an IPv4 list from an
+ * IPv6 list of the same name (a deleted list is out of its master already),
+ * so a family naming the other kind's list is told once more without need.
+ */
+void bgp_distance_access_list_update(struct bgp *bgp, const char *name)
+{
+	afi_t afi;
+	safi_t safi;
+	struct bgp_dest *dest;
+	struct bgp_distance *bdistance;
+
+	FOREACH_AFI_SAFI (afi, safi) {
+		if (!bgp->distance_table[afi][safi])
+			continue;
+		for (dest = bgp_table_top(bgp->distance_table[afi][safi]); dest;
+		     dest = bgp_route_next(dest)) {
+			bdistance = bgp_dest_get_bgp_distance_info(dest);
+			if (!bdistance || !bdistance->access_list ||
+			    !strmatch(bdistance->access_list, name))
+				continue;
+			bgp_dest_unlock_node(dest);
+			bgp_announce_routes_distance_update(bgp, afi, safi);
+			break;
+		}
+	}
 }
 
 DEFUN (bgp_distance,
