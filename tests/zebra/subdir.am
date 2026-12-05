@@ -45,6 +45,23 @@ tests_zebra_test_zebra_services_rules_SOURCES = \
 nodist_tests_zebra_test_zebra_services_rules_SOURCES = \
 	yang/frr-services.yang.c \
 	# end
+# the resolver of the EVPN service settings over the levels of the tree
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_services_resolve
+endif
+tests_zebra_test_zebra_services_resolve_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_services_resolve_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_services_resolve_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_zebra_test_zebra_services_resolve_SOURCES = \
+	tests/zebra/test_zebra_services_resolve.c \
+	zebra/zebra_services_resolve.c \
+	# end
+nodist_tests_zebra_test_zebra_services_resolve_SOURCES = \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_services_resolve.py \
+	# end
 EXTRA_DIST += \
 	tests/zebra/test_zebra_services_rules.py \
 	tests/zebra/test_lm_plugin.py \
