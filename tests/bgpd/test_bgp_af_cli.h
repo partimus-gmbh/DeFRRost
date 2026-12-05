@@ -234,6 +234,14 @@ extern struct peer *af_probe_neighbor(enum af_probe_neighbor which);
 extern struct peer_group *af_probe_group(void);
 /* The peer-group PGL of the default instance, labeled-unicast only. */
 extern struct peer_group *af_probe_labeled_group(void);
+/*
+ * The session of peer Established, as an OPEN of the families active now
+ * gives it: each of them negotiated (afc_nego). An inbound replay acts in
+ * a negotiated family only (bgp_peer_in_negotiated()).
+ */
+extern void af_probe_session_up(struct peer *peer);
+/* The session in status again, nothing negotiated (as bgp_fsm.c at a session's end). */
+extern void af_probe_session_down(struct peer *peer, enum bgp_fsm_status status);
 
 /* The address-family nodes. */
 enum af_probe_family_id {

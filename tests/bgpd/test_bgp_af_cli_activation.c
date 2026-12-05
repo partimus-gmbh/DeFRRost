@@ -616,7 +616,7 @@ static void activation_out_neighbor_case(struct bgp *bgp, bool established)
 	probe_due("before it", "the family missing", paf == NULL, false);
 	probe_due("before it", "the flag", CHECK_FLAG(kept.af_flags, PEER_FLAG_MAX_PREFIX_OUT), 0);
 	if (established)
-		peer->connection->status = Established;
+		af_probe_session_up(peer);
 	for (i = 0; i < 2; i++) {
 		probe_due(when[i], "the result",
 			  af_probe_command(AF_PROBE_DEF, AF_PROBE_4M,
@@ -643,7 +643,7 @@ static void activation_out_neighbor_case(struct bgp *bgp, bool established)
 			probe_due(when[i], "another force", record->arg[3], false);
 		}
 	}
-	peer->connection->status = status;
+	af_probe_session_down(peer, status);
 	activation_put_back_out(&kept, AFI_IP, SAFI_MULTICAST);
 	probe_end_case("activation", established ? "maximum-prefix-out: an established neighbor"
 						 : "maximum-prefix-out: an idle neighbor");
@@ -948,7 +948,7 @@ static void activation_max_established_case(struct bgp *bgp)
 	probe_call("neighbor 192.0.2.2 maximum-prefix 10 50 restart 5 force");
 	probe_due("before it", "the flag", CHECK_FLAG(kept.af_flags, PEER_FLAG_MAX_PREFIX), 0);
 	probe_due("before it", "active", peer->afc[AFI_IP][SAFI_MULTICAST], 1);
-	peer->connection->status = Established;
+	af_probe_session_up(peer);
 	probe_due("set", "the result",
 		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4M,
 				   "neighbor 192.0.2.2 maximum-prefix 10 50 restart 5 force"),
@@ -973,18 +973,18 @@ static void activation_max_established_case(struct bgp *bgp)
 	activation_answer_due("removed", "");
 	activation_max_due("removed", "192.0.2.2", peer, AFI_IP, SAFI_MULTICAST, 0, 0, 0, 0);
 	probe_due("removed", "the number of calls of all stand-ins", probe_calls_total(), 0);
-	peer->connection->status = status;
+	af_probe_session_down(peer, status);
 	activation_put_back_max(&kept, AFI_IP, SAFI_MULTICAST);
 
 	probe_due("not active", "active", labeled->afc[AFI_IP][SAFI_UNICAST], 0);
-	labeled->connection->status = Established;
+	af_probe_session_up(labeled);
 	probe_due("not active", "the result",
 		  probe_command(AF_PROBE_DEF, "neighbor 192.0.2.5 maximum-prefix 10"), CMD_SUCCESS);
 	activation_answer_due("not active", "");
 	activation_max_due("not active", "192.0.2.5", labeled, AFI_IP, SAFI_UNICAST, 10,
 			   MAXIMUM_PREFIX_THRESHOLD_DEFAULT, 0, PEER_FLAG_MAX_PREFIX);
 	probe_due("not active", "the number of calls of all stand-ins", probe_calls_total(), 0);
-	labeled->connection->status = status_labeled;
+	af_probe_session_down(labeled, status_labeled);
 	activation_put_back_max(&kept_labeled, AFI_IP, SAFI_UNICAST);
 	probe_end_case("activation", "maximum-prefix: an established neighbor");
 }
@@ -1156,8 +1156,9 @@ static void activation_all_paths_established_case(struct bgp *bgp)
 	int i;
 
 	probe_call("neighbor 192.0.2.2 addpath-tx-all-paths");
-	activation_type_due("before it", "192.0.2.2", peer, AFI_IP, SAFI_MULTICAST, BGP_ADDPATH_NONE, 0);
-	peer->connection->status = Established;
+	activation_type_due("before it", "192.0.2.2", peer, AFI_IP, SAFI_MULTICAST,
+			    BGP_ADDPATH_NONE, 0);
+	af_probe_session_up(peer);
 	for (i = 0; i < 2; i++) {
 		probe_due(when[i], "the result",
 			  af_probe_command(AF_PROBE_DEF, AF_PROBE_4M,
@@ -1185,9 +1186,9 @@ static void activation_all_paths_established_case(struct bgp *bgp)
 		  CMD_WARNING_CONFIG_FAILED);
 	activation_answer_due("removed again", ACTIVATION_NOT_ALL);
 	probe_due("removed again", "the number of calls of all stand-ins", probe_calls_total(), 0);
-	activation_type_due("removed again", "192.0.2.2", peer, AFI_IP, SAFI_MULTICAST, BGP_ADDPATH_NONE,
-		    0);
-	peer->connection->status = status;
+	activation_type_due("removed again", "192.0.2.2", peer, AFI_IP, SAFI_MULTICAST,
+			    BGP_ADDPATH_NONE, 0);
+	af_probe_session_down(peer, status);
 	activation_put_back(&kept);
 	probe_end_case("activation", "addpath-tx-all-paths: an established neighbor");
 }
