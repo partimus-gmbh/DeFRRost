@@ -23,6 +23,7 @@
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_flowspec_private.h"
 #include "bgpd/bgp_pbr.h"
+#include "bgpd/bgp_rd.h"
 
 /* struct used to dump the rate contained in FS set traffic-rate EC */
 union traffic_rate {
@@ -1182,6 +1183,42 @@ struct ecommunity *ecommunity_str2com(const char *str, int sub_type, int keyword
 struct ecommunity *ecommunity_str2com_ipv6(const char *str, int sub_type, int keyword_included)
 {
 	return ecommunity_str2com_internal(str, sub_type, keyword_included, true);
+}
+
+/* See bgp_ecommunity.h. */
+bool encode_route_target_of_rd(const struct prefix_rd *prd, struct ecommunity_val *eval)
+{
+	struct rd_as rd_as;
+	struct rd_ip rd_ip;
+
+	memset(eval, 0, sizeof(*eval));
+	switch (decode_rd_type(prd->val)) {
+	case RD_TYPE_AS:
+		decode_rd_as(prd->val + 2, &rd_as);
+		encode_route_target_as(rd_as.as, rd_as.val, eval, true);
+		return true;
+	case RD_TYPE_IP:
+		decode_rd_ip(prd->val + 2, &rd_ip);
+		encode_route_target_ip(&rd_ip.ip, rd_ip.val, eval, true);
+		return true;
+	case RD_TYPE_AS4:
+		decode_rd_as4(prd->val + 2, &rd_as);
+		encode_route_target_as4(rd_as.as, rd_as.val, eval, true);
+		return true;
+	}
+	return false;
+}
+
+struct ecommunity *ecommunity_route_target_of_rd(const struct prefix_rd *prd)
+{
+	struct ecommunity_val eval;
+	struct ecommunity *ecom;
+
+	if (!encode_route_target_of_rd(prd, &eval))
+		return NULL;
+	ecom = ecommunity_new();
+	ecommunity_add_val(ecom, &eval, false, false);
+	return ecom;
 }
 
 static int ecommunity_rt_soo_str_internal(char *buf, size_t bufsz,
