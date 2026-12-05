@@ -67,6 +67,8 @@ static const struct {
 	{ -33, "The Graceful Restart Operation failed due to an err." },
 	{ -35, "Invalid role name" },
 	{ -36, "External roles can be set only on eBGP session" },
+	{ -37,
+	  "The address is a neighbor of another BGP instance of the default VRF: the base instance and its views share the listening socket, an address there is a neighbor of one of them" },
 };
 
 static int failed;
@@ -121,7 +123,7 @@ static void result(const char *what, int code, bool ok)
 int main(int argc, char **argv)
 {
 	struct vty *vty = vty_new();
-	char want[200];
+	char want[400];
 	char *got;
 	int code, cmd;
 	bool ok;
@@ -145,7 +147,7 @@ int main(int argc, char **argv)
 	/* the text alone, without a vty: what the CLI prints between "% " and the newline */
 	for (code = CODE_FIRST; code <= CODE_LAST; code++) {
 		const char *text = bgp_cfg_error_text(code);
-		char line[200];
+		char line[400];
 
 		due(code, want, sizeof(want));
 		snprintfrr(line, sizeof(line), text ? "%% %s\n" : "%s", text ? text : "");
