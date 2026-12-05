@@ -297,6 +297,12 @@ static void bgp_interface_flag_write(struct interface *ifp, uint32_t flag, bool 
 	/* trigger a nht update on eBGP sessions */
 	if (if_is_operative(ifp))
 		bgp_nht_ifp_up(ifp);
+	/*
+	 * The label bindings that the flag decides
+	 * follow it, also of paths that the walk above does not reach.
+	 */
+	if (flag == BGP_INTERFACE_MPLS_L3VPN_SWITCHING)
+		bgp_mplsvpn_nh_label_bind_ifp_changed(ifp);
 }
 
 enum bgp_cfg_result bgp_interface_mpls_bgp_forwarding_set(struct interface *ifp)

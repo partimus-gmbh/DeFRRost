@@ -586,6 +586,48 @@ bool bgp_path_info_nexthop_changed(struct bgp_path_info *pi, struct peer *to,
 	return true;
 }
 
+/*
+ * pi of an MPLS VPN table goes to `to` with the local label of its next hop
+ * label binding (l3vpn-multi-domain-switching), not with its received one.
+ */
+bool bgp_path_adv_nh_bound_label(struct bgp_path_info *pi, struct peer *to, afi_t afi, safi_t safi)
+{
+	return safi == SAFI_MPLS_VPN && pi &&
+	       CHECK_FLAG(pi->flags, BGP_PATH_MPLSVPN_NH_LABEL_BIND) &&
+	       pi->mplsvpn.bmnc.nh_label_bind_cache && to && pi->peer && pi->peer != to &&
+	       pi->sub_type != BGP_ROUTE_IMPORTED && pi->sub_type != BGP_ROUTE_STATIC &&
+	       bgp_mplsvpn_path_uses_valid_mpls_label(pi) &&
+	       bgp_path_info_nexthop_changed(pi, to, afi);
+}
+
+/*
+ * The labels pi of dest goes to `to` with: the one owner of that decision.
+ * The UPDATE carries them (bgp_updgrp_packet.c), the filter refuses a path
+ * whose local label is not there yet (subgroup_announce_check()), and the
+ * Adj-RIB-Out keeps and compares them (bgp_adj_out_set_subgroup()).
+ * Compared by the received labels, a change of the local label alone
+ * (switching on or off, a new label of the label manager) would be taken
+ * for a duplicate UPDATE and never sent.
+ */
+void bgp_path_adv_labels(struct bgp_dest *dest, struct bgp_path_info *pi, struct peer *to,
+			 afi_t afi, safi_t safi, mpls_label_t *labels, uint8_t *num_labels)
+{
+	uint8_t i;
+
+	if (safi == SAFI_LABELED_UNICAST) {
+		bgp_adv_label(dest, pi, to, afi, safi, labels, num_labels);
+		return;
+	}
+	if (bgp_path_adv_nh_bound_label(pi, to, afi, safi)) {
+		labels[0] = bgp_mplsvpn_nh_label_bind_get_label(pi);
+		*num_labels = 1;
+		return;
+	}
+	*num_labels = BGP_PATH_INFO_NUM_LABELS(pi);
+	for (i = 0; i < *num_labels; i++)
+		labels[i] = pi->extra->labels->label[i];
+}
+
 /* This function sets flag BGP_NODE_SELECT_DEFER based on condition */
 int bgp_dest_set_defer_flag(struct bgp_dest *dest, bool delete)
 {
@@ -2593,7 +2635,8 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 
 	/* If it's labeled safi, make sure the route has a valid label. */
 	if (safi == SAFI_LABELED_UNICAST) {
-		bgp_adv_label(dest, pi, peer, afi, safi, labels, &num_labels);
+		/* the labels of bgp_path_adv_labels() */
+		bgp_path_adv_labels(dest, pi, peer, afi, safi, labels, &num_labels);
 		if (!bgp_is_valid_label(&labels[0])) {
 			if (bgp_debug_update(NULL, p, subgrp->update_group, 0))
 				zlog_debug("u%" PRIu64 ":s%" PRIu64 " %pFX is filtered - no label",
@@ -2607,21 +2650,16 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 
 			return false;
 		}
-	} else if (safi == SAFI_MPLS_VPN &&
-		   CHECK_FLAG(pi->flags, BGP_PATH_MPLSVPN_NH_LABEL_BIND) &&
-		   pi->mplsvpn.bmnc.nh_label_bind_cache && peer &&
-		   pi->peer != peer && pi->sub_type != BGP_ROUTE_IMPORTED &&
-		   pi->sub_type != BGP_ROUTE_STATIC &&
-		   bgp_mplsvpn_path_uses_valid_mpls_label(pi) &&
-		   bgp_path_info_nexthop_changed(pi, peer, afi)) {
+	} else if (bgp_path_adv_nh_bound_label(pi, peer, afi, safi)) {
 		/* Redistributed mpls vpn route between distinct
 		 * peers from 'pi->peer' to 'to',
 		 * and an mpls label is used in this path,
 		 * and there is a nh label bind entry,
 		 * then get appropriate mpls local label
 		 * and check its validity
+		 * (the labels of bgp_path_adv_labels())
 		 */
-		labels[0] = bgp_mplsvpn_nh_label_bind_get_label(pi);
+		bgp_path_adv_labels(dest, pi, peer, afi, safi, labels, &num_labels);
 		if (!bgp_is_valid_label(&labels[0])) {
 			if (bgp_debug_update(NULL, p, subgrp->update_group, 0))
 				zlog_debug("u%" PRIu64 ":s%" PRIu64
@@ -4368,6 +4406,50 @@ bgp_mplsvpn_handle_label_allocation(struct bgp *bgp, struct bgp_dest *dest,
 		else if (old_select)
 			/* unlink old selection if any */
 			bgp_mplsvpn_path_nh_label_bind_unlink(old_select);
+	}
+}
+
+/*
+ * The flag l3vpn-multi-domain-switching of ifp changed: every MPLS VPN
+ * destination whose selected path resolves over ifp is processed again, so
+ * bgp_mplsvpn_handle_label_allocation() binds or unbinds its local label and
+ * the destination goes out with the label that follows. The walk of the next
+ * hop cache for the interface (bgp_nht_ifp_up()) reaches only a next hop of
+ * one path over ifp: a recursive or an ECMP next hop kept its binding.
+ */
+void bgp_mplsvpn_nh_label_bind_ifp_changed(struct interface *ifp)
+{
+	struct listnode *node;
+	struct bgp *bgp;
+	struct bgp_dest *pdest;
+	struct bgp_dest *dest;
+	struct bgp_table *table;
+	struct bgp_path_info *pi;
+	afi_t afi;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
+			if (!bgp->rib[afi][SAFI_MPLS_VPN])
+				continue;
+			for (pdest = bgp_table_top(bgp->rib[afi][SAFI_MPLS_VPN]); pdest;
+			     pdest = bgp_route_next(pdest)) {
+				table = bgp_dest_get_bgp_table_info(pdest);
+				if (!table)
+					continue;
+				for (dest = bgp_table_top(table); dest;
+				     dest = bgp_route_next(dest)) {
+					for (pi = bgp_dest_get_bgp_path_info(dest); pi;
+					     pi = pi->next) {
+						if (!CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
+							continue;
+						if (bgp_label_get_resolved_nh_iface(pi) == ifp)
+							bgp_process(bgp, dest, pi, afi,
+								    SAFI_MPLS_VPN);
+						break;
+					}
+				}
+			}
+		}
 	}
 }
 
