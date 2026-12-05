@@ -9,15 +9,13 @@
  * describes) for the neighbor area: the transport, the timers and the
  * identity of a neighbor.
  *
- * One setter stores and then refuses: the removal of ttl-security, whose
- * callee writes the hop count and then asks peer_ebgp_multihop_unset(). Its
- * case is a member of a group with ttl-security (the hop count it takes from
- * the group is not BGP_GTSM_HOPS_DISABLED) whose TTL is not MAXTTL. The
- * other cases take the raw result of setters on paths where bgpd.c refuses
- * before its first write: behind the checks of the classic CLI, or for an
- * input that the command line cannot give. Each peer is a zeroed structure
- * with the fields the callee reads set by hand. Compared: the result, the
- * text, every byte of the peer (and of the group and its conf).
+ * No setter of the area stores and then refuses: the removal of
+ * ttl-security, which did through peer_ebgp_multihop_unset(), derives the
+ * TTL again and has no refusal. The cases take the raw result of setters
+ * on paths where bgpd.c refuses before its first write: behind the checks
+ * of the classic CLI, or for an input that the command line cannot give.
+ * Each peer is a zeroed structure with the fields the callee reads set by
+ * hand. Compared: the result, the text, every byte of the peer.
  *
  * local-as refuses the AS of the instance before its first write of the
  * configuration, but after PEER_IS_MULTIHOP(), which computes the sort of
@@ -65,35 +63,6 @@ static void transport_end(enum bgp_cfg_result got, enum bgp_cfg_result want,
 	stored_end();
 }
 
-static void transport_ttl_security_removal(void)
-{
-	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
-	static struct peer conf, conf_before;
-	static struct peer_group group, group_before;
-	struct peer *p = transport_peer("nv, ttl-security removal refused behind the write");
-
-	memset(&conf, 0, sizeof(conf));
-	conf.gtsm_hops = 5;
-	memset(&group, 0, sizeof(group));
-	group.conf = &conf;
-	p->group = &group;
-	p->sort = BGP_PEER_EBGP;
-	p->gtsm_hops = 3;
-	p->ttl = 1;
-	memcpy(&conf_before, &conf, sizeof(conf));
-	memcpy(&group_before, &group, sizeof(group));
-	transport_due_as_now();
-	/* the hop count of the group, in place */
-	peer_due.gtsm_hops = 5;
-	transport_end(bgp_neighbor_ttl_security_unset(p, &out), BGP_CFG_STORED_REFUSED, &out,
-		      TTLHACK);
-	stored_begin("nv, ttl-security removal leaves the group");
-	stored_due("the group being changed", memcmp(&group, &group_before, sizeof(group)) != 0,
-		   false);
-	stored_due("the conf being changed", memcmp(&conf, &conf_before, sizeof(conf)) != 0, false);
-	stored_end();
-}
-
 /*
  * The setter of local-as given the AS of the instance (65001), behind the
  * check of the classic CLI, for an external peer (AS 65002, local AS
@@ -120,8 +89,6 @@ void cfg_stored_cases_neighbor_transport(void)
 {
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	struct peer *p;
-
-	transport_ttl_security_removal();
 
 	/* behind the check of the classic CLI: ttl-security on the peer */
 	p = transport_peer("neighbor transport, ebgp-multihop refused by bgpd.c");

@@ -495,9 +495,10 @@ static void transport_connect_case(const char *start, const char *line, bool set
 
 /*
  * ttl-security: the refusal of the interface neighbor (the check), one hop
- * there, the refusal beside ebgp-multihop (bgpd.c, before its write), and
- * on 192.0.2.2 set and removed: the hop count and the TTL written before
- * the session reset.
+ * there (as on an address: the hop count and the TTL written before the
+ * session reset), the refusal beside ebgp-multihop (bgpd.c, before its
+ * write), and on 192.0.2.2 set and removed: the hop count and the TTL
+ * written before the session reset.
  */
 static void transport_ttl_security_cases(void)
 {
@@ -513,11 +514,21 @@ static void transport_ttl_security_cases(void)
 	probe_call("neighbor r1-eth0 ttl-security hops 1");
 	ifp->gtsm_hops = BGP_GTSM_HOPS_DISABLED;
 	ifp->cfg_ttl = 0;
+	ifp->ttl = BGP_DEFAULT_TTL;
+	transport_watch(ifp);
 	probe_due("after it", "the result",
 		  probe_command(DEF, "neighbor r1-eth0 ttl-security hops 1"), CMD_SUCCESS);
 	transport_answer_due("");
 	probe_due("after it", "the hop count", ifp->gtsm_hops, 1);
-	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 0);
+	/* as on an address: the TTL written before the session reset */
+	probe_due("after it", "the TTL", ifp->ttl, MAXTTL);
+	probe_due("after it", "the configured TTL", ifp->cfg_ttl, 0);
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 1);
+	if (transport_event_due("at the event", 0, 0, ifp, BGP_Stop)) {
+		probe_due("at the event", "the hop count", watched.at[0].gtsm_hops, 1);
+		probe_due("at the event", "the TTL", watched.at[0].ttl, MAXTTL);
+	}
+	transport_unwatch();
 	transport_kept_to(&kept);
 	probe_end_case("transport", "ttl-security of 1 hop on the interface neighbor");
 

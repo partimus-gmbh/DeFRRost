@@ -12,8 +12,6 @@ class TestBgpCfgStoredNeighborTransport(frrtest.TestMultiOut):
 
 
 for case in [
-    "nv, ttl-security removal refused behind the write",
-    "nv, ttl-security removal leaves the group",
     "neighbor transport, ebgp-multihop refused by bgpd.c",
     "neighbor transport, timers refused by bgpd.c",
     "neighbor transport, ttl-security refused by bgpd.c",
