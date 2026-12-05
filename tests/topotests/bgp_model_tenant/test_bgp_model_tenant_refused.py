@@ -10,7 +10,8 @@ of a view is accepted and ignored.
 - The BGP of a tenant (/frr-services:services/l3vpn/frr-bgp:bgp): bgpd builds
   its instance leaves (bgp_model_vpn/). What it does not build yet is refused
   by the path of the node (bgpd/bgp_model_rules.c, which mgmtd compiles): a
-  neighbor, a family. An l3vpn named "base" is refused.
+  neighbor and the vpn-leaking of a family; it builds the rest of the
+  families. An l3vpn named "base" is refused.
 - An l3vpn without BGP is taken: bgpd runs no instance for it.
 - Labeled unicast is a family of the base instance alone: a
   network of a view there, a view's neighbor and its neighbor-defaults
@@ -102,12 +103,17 @@ CASES = [
         "tenant-neighbor",
     ),
     (
+        # a tenant's families are built, its leaking is not
         SERVICES,
-        tenant({"address-family": {"ipv4-unicast": {"network": [{"prefix": PREFIX}]}}}),
-        TENANT
-        + "address-family/ipv4-unicast/network[prefix='%s']: " % PREFIX
-        + NOT_BUILT,
-        "tenant-network",
+        tenant(
+            {
+                "address-family": {
+                    "ipv4-unicast": {"vpn-leaking": {"export-to-vpn": True}}
+                }
+            }
+        ),
+        TENANT + "address-family/ipv4-unicast/vpn-leaking/export-to-vpn: " + NOT_BUILT,
+        "tenant-vpn-leaking",
     ),
     (
         SERVICES,

@@ -1,0 +1,341 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+The redistribution of a tenant: a model bgpd redistributes
+in the BGP of a tenant through the code of the base instance, and each
+tenant is registered with zebra for its own VRF.
+
+Topology tenant_af/ (tenant_af_lib.py). The kernel routes 10.9.1.0/24 and
+2001:db8:91::/64 are in RED's table 10, 10.9.2.0/24 in BLUE's table 20;
+10.254.254.1/32 is in the kernel table 2000 (staticd), the route of
+table-direct 2000.
+
+- redistribute kernel in RED and BLUE: each has the kernel routes of its
+  own VRF, not the other's, the base instance none, r2 none; the metric
+  on, changed, unset; IPv6 in RED.
+- table-direct 2000, a numbered redistribution, in RED and BLUE: both
+  have 10.254.254.1/32. RED's entry removed: RED loses the route, BLUE's
+  registration stays (a route that comes to table 2000 afterwards reaches
+  BLUE). RED's BGP removed as a whole: the same.
+- GREEN, a tenant whose VRF device does not exist yet, redistributes
+  kernel and table-direct 2000: no routes while unlinked; the VRF comes:
+  GREEN registers and has both; the device goes and comes back with
+  another ID: GREEN registers again. BLUE keeps its routes throughout.
+- The tree reached by the live commits is the one of a restart of bgpd
+  and of a cold start of r1 (same_tree()).
+
+Tenants have no neighbors: these checks read r1's BGP table of the VRF,
+not what a neighbor of the tenant would show (a CE in RED having the
+routes).
+"""
+
+import os
+import sys
+
+import pytest
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(os.path.join(CWD, "../"))
+sys.path.append(os.path.join(CWD, "../bgp_model_af"))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from lib.mgmt_edit import config, edit_ok
+from scalars_lib import same_tree
+from tenant_af_lib import (
+    DIRECT,
+    DIRECT_TABLE,
+    TOPOLOGY,
+    V4,
+    bgp_has,
+    bgp_routes,
+    commit_tenant,
+    lines_are,
+    remove_tenant,
+    start,
+    tenant_bgp,
+    up,
+)
+from tenant_lib import (
+    SERVICES,
+    UNLINKED,
+    delete_vrf,
+    instance_is,
+    l3vpn,
+    linked,
+    make_vrf,
+    tenant_path,
+    wait_for,
+)
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd, pytest.mark.staticd]
+
+RED_KERNEL = "10.9.1.0/24"
+RED_KERNEL6 = "2001:db8:91::/64"
+BLUE_KERNEL = "10.9.2.0/24"
+GREEN_KERNEL = "10.9.3.0/24"
+GREEN_TABLE = 30
+GREEN_ADDRESS = "10.0.3.1"
+# a route that comes to table 2000 after a registration went
+DIRECT_LATER = "10.254.254.2/32"
+
+TENANT_PREFIXES = [RED_KERNEL, BLUE_KERNEL, GREEN_KERNEL, DIRECT, DIRECT_LATER]
+
+
+@pytest.fixture(scope="module")
+def tgen(request):
+    "Setup/Teardown the environment and provide tgen argument to tests"
+    tgen = start(request)
+    yield tgen
+    tgen.stop_topology()
+
+
+def kernel_route(router, prefix, table, add=True):
+    "A blackhole route of prefix in the kernel table table of router, added or deleted."
+    router.cmd_raises(
+        "ip %sroute %s blackhole %s table %d"
+        % ("-6 " if ":" in prefix else "", "replace" if add else "del", prefix, table)
+    )
+
+
+def kernel(metric=None):
+    "The entry kernel of the list redistribute, with metric where given."
+    entry = {"protocol": "kernel"}
+    if metric is not None:
+        entry["metric"] = metric
+    return entry
+
+
+def table_direct():
+    return {"redistribute-table-direct": [{"table-id": DIRECT_TABLE}]}
+
+
+def static_later(router, add=True):
+    "The static route DIRECT_LATER in table 2000 of r1, added or removed."
+    config(
+        router,
+        "configure terminal\n%sip route %s lo table %d\n"
+        % ("" if add else "no ", DIRECT_LATER, DIRECT_TABLE),
+    )
+
+
+def nothing_reaches_r2(r2):
+    "A check: r2, the base instance's neighbor, has no route of a tenant."
+    return bgp_has(r2, None, {prefix: None for prefix in TENANT_PREFIXES})
+
+
+def test_the_instances_run(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    up(tgen)
+    kernel_route(r1, RED_KERNEL, 10)
+    kernel_route(r1, RED_KERNEL6, 10)
+    kernel_route(r1, BLUE_KERNEL, 20)
+
+
+def test_kernel_in_two_tenants(tgen):
+    """Each tenant redistributes the kernel routes of its own VRF; the
+    metric written, changed and unset."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    commit_tenant(r1, "RED", {"ipv4-unicast": {"redistribute": [kernel(50)]}})
+    commit_tenant(r1, "BLUE", {"ipv4-unicast": {"redistribute": [kernel()]}})
+    wait_for(
+        bgp_has(r1, "red", {RED_KERNEL: [50], BLUE_KERNEL: None}), "RED's kernel route"
+    )
+    wait_for(
+        bgp_has(r1, "blue", {BLUE_KERNEL: [0], RED_KERNEL: None}),
+        "BLUE's kernel route",
+    )
+    wait_for(
+        bgp_has(r1, None, {RED_KERNEL: None, BLUE_KERNEL: None}),
+        "a tenant's route in the base instance",
+    )
+    wait_for(
+        lines_are(r1, "vrf red", V4, "redistribute", ["redistribute kernel metric 50"]),
+        "RED in bgpd",
+    )
+    wait_for(
+        lines_are(r1, "vrf blue", V4, "redistribute", ["redistribute kernel"]),
+        "BLUE in bgpd",
+    )
+    commit_tenant(r1, "RED", {"ipv4-unicast": {"redistribute": [kernel(60)]}})
+    wait_for(bgp_has(r1, "red", {RED_KERNEL: [60]}), "metric 60 in RED")
+    remove_tenant(r1, "RED", "ipv4-unicast/redistribute[protocol='kernel']/metric")
+    wait_for(bgp_has(r1, "red", {RED_KERNEL: [0]}), "metric unset in RED")
+    wait_for(bgp_has(r1, "blue", {BLUE_KERNEL: [0]}), "BLUE kept its route")
+    wait_for(nothing_reaches_r2(r2), "a tenant's route at r2")
+
+
+def test_kernel_of_ipv6_in_a_tenant(tgen):
+    """IPv6 in RED, with a metric: the kernel gives an IPv6 route the
+    metric 1024 where it is added without one."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    commit_tenant(r1, "RED", {"ipv6-unicast": {"redistribute": [kernel(7)]}})
+    wait_for(bgp_has(r1, "red", {RED_KERNEL6: [7]}, "ipv6"), "RED's IPv6 route")
+    wait_for(bgp_has(r1, "blue", {RED_KERNEL6: None}, "ipv6"), "RED's route in BLUE")
+    remove_tenant(r1, "RED", "ipv6-unicast/redistribute[protocol='kernel']")
+    wait_for(bgp_has(r1, "red", {RED_KERNEL6: None}, "ipv6"), "removed from RED")
+    wait_for(bgp_has(r1, "red", {RED_KERNEL: [0]}), "RED's IPv4 kept")
+
+
+def test_table_direct_in_two_tenants(tgen):
+    """A numbered redistribution in two tenants: one registration each.
+    RED's entry goes: BLUE still gets a route that comes later."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    commit_tenant(r1, "RED", {"ipv4-unicast": table_direct()})
+    commit_tenant(r1, "BLUE", {"ipv4-unicast": table_direct()})
+    wait_for(bgp_has(r1, "red", {DIRECT: [0]}), "RED's table-direct route")
+    wait_for(bgp_has(r1, "blue", {DIRECT: [0]}), "BLUE's table-direct route")
+    wait_for(bgp_has(r1, None, {DIRECT: None}), "the base instance redistributes")
+
+    remove_tenant(r1, "RED", "ipv4-unicast/redistribute-table-direct[table-id='2000']")
+    wait_for(bgp_has(r1, "red", {DIRECT: None}), "RED kept the route")
+    wait_for(bgp_has(r1, "blue", {DIRECT: [0]}), "BLUE lost the route with RED's")
+    static_later(r1)
+    wait_for(
+        bgp_has(r1, "blue", {DIRECT_LATER: [0]}),
+        "BLUE lost its registration with RED's removal",
+    )
+    wait_for(bgp_has(r1, "red", {DIRECT_LATER: None}), "RED is still registered")
+    static_later(r1, add=False)
+    wait_for(bgp_has(r1, "blue", {DIRECT_LATER: None}), "the later route stays")
+    wait_for(nothing_reaches_r2(r2), "a tenant's route at r2")
+
+
+def test_a_tenant_removed_leaves_the_other(tgen):
+    """RED's BGP removed as a whole, while both redistribute table-direct
+    2000: BLUE's registration stays. RED made again redistributes again."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    commit_tenant(r1, "RED", {"ipv4-unicast": table_direct()})
+    wait_for(bgp_has(r1, "red", {DIRECT: [0]}), "RED's table-direct route")
+    edit_ok(r1, "delete", tenant_path("RED"))
+    wait_for(instance_is(r1, "red", None), "RED's instance did not end")
+    wait_for(bgp_has(r1, "blue", {DIRECT: [0]}), "BLUE lost the route with RED")
+    static_later(r1)
+    wait_for(
+        bgp_has(r1, "blue", {DIRECT_LATER: [0]}),
+        "BLUE lost its registration with RED's end",
+    )
+    static_later(r1, add=False)
+    wait_for(bgp_has(r1, "blue", {DIRECT_LATER: None}), "the later route stays")
+
+    bgp = tenant_bgp("RED")
+    bgp["address-family"] = {
+        "ipv4-unicast": dict(table_direct(), redistribute=[kernel(50)])
+    }
+    edit_ok(r1, "merge", SERVICES, l3vpn("RED", "red", bgp))
+    wait_for(
+        instance_is(r1, "red", linked(r1, "red", **{"as": 65010})), "RED is not back"
+    )
+    wait_for(
+        bgp_has(r1, "red", {DIRECT: [0], RED_KERNEL: [50]}), "RED redistributes again"
+    )
+
+
+def test_a_tenant_registers_when_its_vrf_appears(tgen):
+    """GREEN redistributes before its VRF device exists: nothing while it
+    waits; it registers when the VRF comes, and again under the new ID of
+    a device made again."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    want = {GREEN_KERNEL: [0], DIRECT: [0]}
+    bgp = {
+        "autonomous-system": 65030,
+        "address-family": {
+            "ipv4-unicast": dict(table_direct(), redistribute=[kernel()])
+        },
+    }
+    edit_ok(r1, "merge", SERVICES, l3vpn("GREEN", "green", bgp))
+    wait_for(instance_is(r1, "green", {"vrfId": UNLINKED}), "GREEN does not wait")
+    wait_for(
+        bgp_has(r1, "green", {GREEN_KERNEL: None, DIRECT: None}),
+        "GREEN has routes without its VRF",
+    )
+
+    make_vrf(r1, "green", GREEN_TABLE, GREEN_ADDRESS)
+    kernel_route(r1, GREEN_KERNEL, GREEN_TABLE)
+    wait_for(instance_is(r1, "green", linked(r1, "green")), "GREEN did not link")
+    wait_for(bgp_has(r1, "green", want), "GREEN did not register with its VRF")
+    wait_for(bgp_has(r1, "red", {GREEN_KERNEL: None}), "GREEN's route in RED")
+
+    before = linked(r1, "green")["vrfId"]
+    kernel_route(r1, GREEN_KERNEL, GREEN_TABLE, add=False)
+    delete_vrf(r1, "green")
+    wait_for(instance_is(r1, "green", {"vrfId": UNLINKED}), "GREEN did not unlink")
+    wait_for(
+        bgp_has(r1, "green", {GREEN_KERNEL: None, DIRECT: None}),
+        "GREEN kept routes without its VRF",
+    )
+    make_vrf(r1, "green", GREEN_TABLE, GREEN_ADDRESS)
+    kernel_route(r1, GREEN_KERNEL, GREEN_TABLE)
+    after = linked(r1, "green")
+    assert after["vrfId"] != before, "the device of green has its old ID %s" % before
+    wait_for(instance_is(r1, "green", after), "GREEN did not link again")
+    wait_for(bgp_has(r1, "green", want), "GREEN did not register under the new ID")
+    wait_for(bgp_has(r1, "blue", {DIRECT: [0]}), "BLUE lost its route")
+
+    edit_ok(r1, "delete", "%s/l3vpn[name='GREEN']" % SERVICES)
+    wait_for(instance_is(r1, "green", None), "GREEN's instance did not end")
+    wait_for(bgp_has(r1, "blue", {DIRECT: [0]}), "BLUE lost its route with GREEN")
+    kernel_route(r1, GREEN_KERNEL, GREEN_TABLE, add=False)
+    delete_vrf(r1, "green")
+
+
+def test_the_same_tree_after_a_cold_start(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    commit_tenant(r1, "RED", {"ipv6-unicast": {"redistribute": [kernel(7)]}})
+    wait_for(bgp_has(r1, "red", {RED_KERNEL6: [7]}, "ipv6"), "RED's IPv6 route")
+    wait_for(bgp_has(r1, "blue", {BLUE_KERNEL: [0], DIRECT: [0]}), "BLUE's routes")
+
+    def observe():
+        return {
+            "red": bgp_routes(r1, "red"),
+            "red6": bgp_routes(r1, "red", "ipv6"),
+            "blue": bgp_routes(r1, "blue"),
+            "base": {
+                prefix: meds
+                for prefix, meds in bgp_routes(r1, None).items()
+                if prefix in TENANT_PREFIXES
+            },
+            "r2": {
+                prefix: meds
+                for prefix, meds in bgp_routes(r2, None).items()
+                if prefix in TENANT_PREFIXES
+            },
+        }
+
+    want = {
+        "red": {RED_KERNEL: [50], DIRECT: [0]},
+        "red6": {RED_KERNEL6: [7]},
+        "blue": {BLUE_KERNEL: [0], DIRECT: [0]},
+        "base": {},
+        "r2": {},
+    }
+
+    def as_written():
+        got = observe()
+        return None if got == want else "%s where %s was due" % (got, want)
+
+    # the routes each tenant must have, and the ones nobody else may have
+    wait_for(as_written, "the redistribution of the tenants")
+    same_tree(tgen, observe, "the redistribution of the tenants", topology=TOPOLOGY)
+
+
+if __name__ == "__main__":
+    args = ["-s"] + sys.argv[1:]
+    sys.exit(pytest.main(args))
