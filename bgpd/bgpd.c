@@ -1234,6 +1234,28 @@ static bool connection_hash_same(const void *p1, const void *p2)
 		peer_is_config_node(peer1) == peer_is_config_node(peer2));
 }
 
+static unsigned int conf_if_hash_key_make(const void *p)
+{
+	const struct peer *peer = p;
+
+	return string_hash_make(peer->conf_if);
+}
+
+static bool conf_if_hash_same(const void *p1, const void *p2)
+{
+	const struct peer *peer1 = p1;
+	const struct peer *peer2 = p2;
+
+	return strcmp(peer1->conf_if, peer2->conf_if) == 0;
+}
+
+/* Whether peer belongs into its instance's conf_if_hash. */
+static bool peer_in_conf_if_hash(const struct peer *peer)
+{
+	return peer->conf_if && peer_is_config_node(peer) &&
+	       !CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP);
+}
+
 /*
  * enforce-first-as is inverted on a peer made under the instance's default
  * on (peer_defaults_apply()). A member without a setting of its own takes
@@ -2198,7 +2220,10 @@ static void peer_address_claim(struct peer *peer)
 /*
  * The address neighbor peer goes: the neighbors on an interface that wait
  * for an address it held derive again, at a start (as
- * bgp_start_interface_nbrs() starts them for a new address).
+ * bgp_start_interface_nbrs() starts them for a new address). Every path
+ * that ends a configured address neighbor calls it, also the end of its
+ * instance (bgp_delete()): the waiting neighbors of an instance that ends
+ * go with it and are not started, those of its siblings are.
  */
 static void peer_address_free(struct peer *peer)
 {
@@ -2211,6 +2236,8 @@ static void peer_address_free(struct peer *peer)
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, bnode, bgp)) {
 		if (bgp != peer->bgp &&
 		    (!bgp_in_default_vrf(bgp) || !bgp_in_default_vrf(peer->bgp)))
+			continue;
+		if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
 			continue;
 		for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, other))
 			if (other->conf_if && peer_is_config_node(other) &&
@@ -2359,6 +2386,26 @@ static bool bgp_peer_conf_if_to_su_update_v6(struct peer_connection *connection,
 }
 
 /*
+ * The key of the neighbor on an interface of connection goes from the
+ * address old to the address connection derived now; either may be none.
+ * bgp_md5_unset() and bgp_md5_set() work at connection->su, leave a key
+ * that another neighbor holds alone and say in md5_installed whether a
+ * listen socket took the key at the new address.
+ */
+static void peer_md5_move(struct peer_connection *connection, const union sockunion *old)
+{
+	union sockunion now = connection->su;
+
+	if (old->sa.sa_family != AF_UNSPEC) {
+		connection->su = *old;
+		bgp_md5_unset(connection);
+		connection->su = now;
+	}
+	if (now.sa.sa_family != AF_UNSPEC)
+		bgp_md5_set(connection);
+}
+
+/*
  * Set or reset the peer address socketunion structure based on the
  * learnt/derived peer address. If the address has changed, update the
  * password on the listen socket, if needed.
@@ -2366,7 +2413,6 @@ static bool bgp_peer_conf_if_to_su_update_v6(struct peer_connection *connection,
 void bgp_peer_conf_if_to_su_update(struct peer_connection *connection)
 {
 	struct interface *ifp;
-	int prev_family;
 	int peer_addr_updated = 0;
 	struct listnode *node;
 	union sockunion old_su;
@@ -2382,7 +2428,6 @@ void bgp_peer_conf_if_to_su_update(struct peer_connection *connection)
 
 	old_su = connection->su;
 
-	prev_family = connection->su.sa.sa_family;
 	if ((ifp = if_lookup_by_name(peer->conf_if, peer->bgp->vrf_id))) {
 		peer->ifp = ifp;
 		/* If BGP unnumbered is not "v6only", we first see if we can
@@ -2407,38 +2452,32 @@ void bgp_peer_conf_if_to_su_update(struct peer_connection *connection)
 	}
 	/*
 	 * An address another configured peer holds is not taken: no session.
-	 * The password below goes from the address this peer had, never from
-	 * the held one, whose key is its holder's (an address neighbor's claim
-	 * removed this peer's key there already).
+	 * Its key is its holder's (an address neighbor's claim removed this
+	 * peer's key there already, bgp_md5_unset() leaves it alone).
 	 */
 	if (peer_addr_updated && peer_address_held(connection)) {
-		if (sockunion_same(&old_su, &connection->su))
-			prev_family = AF_UNSPEC;
 		connection->su = old_su;
 		peer_addr_updated = 0;
 		SET_FLAG(peer->sflags, PEER_STATUS_ADDR_HELD);
 	} else {
 		UNSET_FLAG(peer->sflags, PEER_STATUS_ADDR_HELD);
 	}
-	/* If we could derive the peer address, we may need to install the
-	 * password
-	 * configured for the peer, if any, on the listen socket. Otherwise,
-	 * mark
-	 * that peer's address is not available and uninstall the password, if
-	 * needed.
-	 */
-	if (peer_addr_updated) {
-		if (CHECK_FLAG(peer->flags, PEER_FLAG_PASSWORD)
-		    && prev_family == AF_UNSPEC)
-			bgp_md5_set(connection);
-	} else {
-		if (CHECK_FLAG(peer->flags, PEER_FLAG_PASSWORD)
-		    && prev_family != AF_UNSPEC)
-			bgp_md5_unset(connection);
+	/* No address derived: the peer's address is not available. */
+	if (!peer_addr_updated) {
 		connection->su.sa.sa_family = AF_UNSPEC;
 		memset(&connection->su.sin6.sin6_addr, 0,
 		       sizeof(struct in6_addr));
 	}
+	/*
+	 * The key follows the address: any change of the derived address (to
+	 * none, from none, from one to another, also of the other family)
+	 * takes the key from the old address to the new one. The key is the
+	 * configured peer's: the stop of its doppelganger, which derives as
+	 * well, does not touch it.
+	 */
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_PASSWORD) && peer_is_config_node(peer) &&
+	    !sockunion_same(&old_su, &connection->su))
+		peer_md5_move(connection, &old_su);
 
 	/*
 	 * If they are the same, nothing to do here, move along
@@ -2600,6 +2639,8 @@ struct peer *peer_create(union sockunion *su, const char *conf_if, struct bgp *b
 
 	if (config_node)
 		SET_FLAG(peer->flags, PEER_FLAG_CONFIG_NODE);
+	if (peer_in_conf_if_hash(peer))
+		(void)hash_get(bgp->conf_if_hash, peer, hash_alloc_intern);
 
 	/* an address neighbor takes its address from a neighbor on an interface */
 	if (config_node && !conf_if && su)
@@ -3723,10 +3764,14 @@ int peer_delete(struct peer *peer)
 		 * it's in there or not.
 		 */
 		list_delete_node(bgp->peer, pn);
+		if (peer_in_conf_if_hash(peer) && hash_lookup(bgp->conf_if_hash, peer) == peer)
+			hash_release(bgp->conf_if_hash, peer);
 		bgp_connection_hash_del(peer->connection);
-		/* the neighbors on an interface that waited for its address */
-		if (!accept_peer && !peer->conf_if && !bm->terminating &&
-		    !CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+		/*
+		 * the neighbors on an interface that waited for its address,
+		 * also of the siblings of an instance that ends
+		 */
+		if (!accept_peer && !peer->conf_if && !bm->terminating)
 			peer_address_free(peer);
 		peer_unlock(peer); /* bgp peer list reference */
 
@@ -4546,6 +4591,9 @@ peer_init:
 						  "BGP Peer Hash");
 		bgp->connectionhash->max_size = BGP_PEER_MAX_HASH_SIZE;
 	}
+	if (!bgp->conf_if_hash)
+		bgp->conf_if_hash = hash_create(conf_if_hash_key_make, conf_if_hash_same,
+						"BGP interface neighbors");
 
 	if (!bgp->group)
 		bgp->group = list_new();
@@ -5612,6 +5660,7 @@ void bgp_free(struct bgp *bgp)
 	list_delete(&bgp->peer);
 
 	hash_clean_and_free(&bgp->connectionhash, NULL);
+	hash_clean_and_free(&bgp->conf_if_hash, NULL);
 
 	FOREACH_AFI_SAFI (afi, safi) {
 		/* Special handling for 2-level routing tables. */
@@ -5703,27 +5752,33 @@ void bgp_free(struct bgp *bgp)
 	XFREE(MTYPE_BGP, bgp);
 }
 
+/* The configured neighbor on the interface conf_if of bgp, by its hash. */
+static struct peer *peer_lookup_by_conf_if_in(struct bgp *bgp, const char *conf_if)
+{
+	struct peer key = { .conf_if = (char *)conf_if };
+
+	if (!bgp->conf_if_hash)
+		return NULL;
+	return hash_lookup(bgp->conf_if_hash, &key);
+}
+
 struct peer *peer_lookup_by_conf_if(struct bgp *bgp, const char *conf_if)
 {
 	struct peer *peer;
-	struct listnode *node, *nnode;
 
 	if (!conf_if)
 		return NULL;
 
-	if (bgp != NULL) {
-		for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer))
-			if (peer->conf_if && !strcmp(peer->conf_if, conf_if) &&
-			    peer_is_config_node(peer))
-				return peer;
-	} else if (bm->bgp != NULL) {
+	if (bgp != NULL)
+		return peer_lookup_by_conf_if_in(bgp, conf_if);
+	if (bm->bgp != NULL) {
 		struct listnode *bgpnode, *nbgpnode;
 
-		for (ALL_LIST_ELEMENTS(bm->bgp, bgpnode, nbgpnode, bgp))
-			for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer))
-				if (peer->conf_if && !strcmp(peer->conf_if, conf_if) &&
-				    peer_is_config_node(peer))
-					return peer;
+		for (ALL_LIST_ELEMENTS(bm->bgp, bgpnode, nbgpnode, bgp)) {
+			peer = peer_lookup_by_conf_if_in(bgp, conf_if);
+			if (peer)
+				return peer;
+		}
 	}
 	return NULL;
 }
