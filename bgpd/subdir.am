@@ -95,6 +95,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_neighbor_cfg.c \
 	bgpd/bgp_session_hold.c \
 	bgpd/bgp_model.c \
+	bgpd/bgp_model_af_rules.c \
 	bgpd/bgp_model_neighbor.c \
 	bgpd/bgp_model_policy.c \
 	bgpd/bgp_model_rules.c \
