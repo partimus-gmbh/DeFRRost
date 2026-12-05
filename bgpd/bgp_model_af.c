@@ -3,9 +3,11 @@
  * The scalar settings of the address families of an instance of the BGP
  * model (frr-bgp): maximum-paths, dampening, distance, the global
  * unreachable prefix announcement (UPA) and prefer-global-next-hop, of the
- * base instance and of the views; and the lists: network with the rd lists
- * of VPN, aggregate, the four redistribute lists (base instance only) and
- * distance-by-source.
+ * base instance and of the views; and the lists: network with the rd
+ * lists of VPN, aggregate, the four redistribute lists (not of a view) and
+ * distance-by-source. The same in the BGP of a tenant (no VPN family, no
+ * labeled unicast there), the instance a parameter: what a tenant's families hold
+ * is its instance's, its redistribution is registered for its own VRF.
  *
  * A leaf is applied in the families and kinds of instance where the table
  * bgp_model_af_built (bgpd/bgp_model_af_rules.c) has its row; elsewhere
@@ -758,7 +760,8 @@ static void aggregates_install(struct af_at *at)
 }
 
 /*
- * Redistribution, of IPv4 and IPv6 unicast of the base instance: the
+ * Redistribution, of IPv4 and IPv6 unicast of the base instance and of
+ * the BGP of a tenant: the
  * route type of a protocol of the list redistribute by the AFI
  * (ZEBRA_ROUTE_MAX: none, eigrp in IPv6, which the shared rules refuse).
  */

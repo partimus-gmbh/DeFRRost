@@ -85,10 +85,12 @@ unsigned int bgp_model_af_kind(const struct lyd_node *inst)
 #define ROWS_END	{ .path = NULL }
 
 #define IN_NOT_VIEW (BGP_MODEL_AF_IN_BASE | BGP_MODEL_AF_IN_TENANT)
-/* the instances whose families bgpd applies: the base instance and the views, not a tenant */
-#define IN_RUNS (BGP_MODEL_AF_IN_BASE | BGP_MODEL_AF_IN_VIEW)
-/* the BGP of a tenant: what is built for IN_RUNS is not built there yet */
-#define IN_TENANT BGP_MODEL_AF_IN_TENANT
+/*
+ * the instances whose families bgpd applies: every
+ * kind, the BGP of a tenant with the code of the base instance and the
+ * views, the instance a parameter (bgp_model_af_apply())
+ */
+#define IN_RUNS BGP_MODEL_AF_IN_ALL
 
 /*
  * The families of each setting: where classic installs the command and
@@ -121,15 +123,18 @@ unsigned int bgp_model_af_kind(const struct lyd_node *inst)
 #define FAM_PREFER_GLOBAL (FAM_V6U | FAM_V6M)
 /* distance-by-source: unicast and multicast */
 #define FAM_DBS (FAM_V4U | FAM_V4M | FAM_V6U | FAM_V6M)
-/* redistribution: the base instance only (a view takes no zebra routes), not a tenant yet */
-#define IN_REDIST BGP_MODEL_AF_IN_BASE
+/*
+ * redistribution: the base instance and the BGP of a tenant, each
+ * registered with zebra for its own VRF; a view takes no zebra routes
+ */
+#define IN_REDIST IN_NOT_VIEW
 
 /*
  * What bgpd applies. A setting bgpd builds has its rows here, not in
  * bgp_model_af_not_built.
  */
 const struct bgp_model_af_row bgp_model_af_built[] = {
-	/* The lists, of the base instance and the views (bgpd/bgp_model_af.c) */
+	/* the lists, of every kind of instance (bgpd/bgp_model_af.c) */
 	ROW_IN("network", FAM_UNI, IN_RUNS),
 	ROW_IN("network/label-index", FAM_UNI, IN_RUNS),
 	ROW_IN("network/backdoor", FAM_BACKDOOR, IN_RUNS),
@@ -158,7 +163,7 @@ const struct bgp_model_af_row bgp_model_af_built[] = {
 	ROW_IN("network/rd-ipv4/label", FAM_VPN, BGP_MODEL_AF_IN_BASE),
 	ROW_IN("network/rd-as4", FAM_VPN, BGP_MODEL_AF_IN_BASE),
 	ROW_IN("network/rd-as4/label", FAM_VPN, BGP_MODEL_AF_IN_BASE),
-	/* The scalars, of the base instance and the views (bgpd/bgp_model_af.c) */
+	/* the scalars, of every kind of instance */
 	ROW_IN("maximum-paths/ebgp", FAM_MPATH, IN_RUNS),
 	ROW_IN("maximum-paths/ibgp", FAM_MPATH, IN_RUNS),
 	ROW_IN("maximum-paths/ibgp-equal-cluster-length", FAM_MPATH, IN_RUNS),
@@ -179,54 +184,22 @@ const struct bgp_model_af_row bgp_model_af_built[] = {
 
 /* What bgpd does not build yet. */
 const struct bgp_model_af_row bgp_model_af_not_built[] = {
-	/* af-networks; the route-map names a policy object */
-	ROW_IN("network", FAM_UNI, IN_TENANT),
+	/* not built in any kind of instance */
+	/* af-networks; the route-map names a policy object, not built */
 	ROW("network/route-map", FAM_UNI),
-	ROW_IN("network/label-index", FAM_UNI, IN_TENANT),
-	ROW_IN("network/backdoor", FAM_BACKDOOR, IN_TENANT),
 	/* af-aggregates; the two route-maps name policy objects, not built */
-	ROW_IN("aggregate", FAM_AGGR, IN_TENANT),
-	ROW_IN("aggregate/as-set", FAM_AGGR, IN_TENANT),
-	ROW_IN("aggregate/summary-only", FAM_AGGR, IN_TENANT),
 	ROW("aggregate/suppress-route-map", FAM_AGGR),
 	ROW("aggregate/route-map", FAM_AGGR),
-	ROW_IN("aggregate/origin", FAM_AGGR, IN_TENANT),
-	ROW_IN("aggregate/matching-med-only", FAM_AGGR, IN_TENANT),
-	ROW_IN("aggregate/unreachable-prefix-announcement/enabled", FAM_AGGR, IN_TENANT),
-	ROW_IN("aggregate/unreachable-prefix-announcement/drop", FAM_AGGR, IN_TENANT),
-	ROW_IN("aggregate/unreachable-prefix-announcement/maximum-routes", FAM_AGGR, IN_TENANT),
 	/* af-best-path */
-	ROW_IN("maximum-paths/ebgp", FAM_MPATH, IN_TENANT),
-	ROW_IN("maximum-paths/ibgp", FAM_MPATH, IN_TENANT),
-	ROW_IN("maximum-paths/ibgp-equal-cluster-length", FAM_MPATH, IN_TENANT),
 	ROW("rib-route-map", FAM_UNI | FAM_VPN),
-	ROW_IN("dampening/enabled", FAM_DAMP, IN_TENANT),
-	ROW_IN("dampening/half-life", FAM_DAMP, IN_TENANT),
-	ROW_IN("dampening/reuse-threshold", FAM_DAMP, IN_TENANT),
-	ROW_IN("dampening/suppress-threshold", FAM_DAMP, IN_TENANT),
-	ROW_IN("dampening/max-suppress-time", FAM_DAMP, IN_TENANT),
-	/* af-distance */
-	ROW_IN("distance/external", FAM_DIST, IN_TENANT),
-	ROW_IN("distance/internal", FAM_DIST, IN_TENANT),
-	ROW_IN("distance/local", FAM_DIST, IN_TENANT),
 	/* af-redistribute, not in a view; the route-maps name policy objects, not built */
-	ROW_IN("redistribute", FAM_REDIST, IN_TENANT),
-	ROW_IN("redistribute/metric", FAM_REDIST, IN_TENANT),
 	ROW_IN("redistribute/route-map", FAM_REDIST, IN_NOT_VIEW),
-	ROW_IN("redistribute-ospf-instance", FAM_REDIST_V4, IN_TENANT),
-	ROW_IN("redistribute-ospf-instance/metric", FAM_REDIST_V4, IN_TENANT),
 	ROW_IN("redistribute-ospf-instance/route-map", FAM_REDIST_V4, IN_NOT_VIEW),
-	ROW_IN("redistribute-table", FAM_REDIST_V4, IN_TENANT),
-	ROW_IN("redistribute-table/metric", FAM_REDIST_V4, IN_TENANT),
 	ROW_IN("redistribute-table/route-map", FAM_REDIST_V4, IN_NOT_VIEW),
-	ROW_IN("redistribute-table-direct", FAM_REDIST, IN_TENANT),
-	ROW_IN("redistribute-table-direct/metric", FAM_REDIST, IN_TENANT),
 	ROW_IN("redistribute-table-direct/route-map", FAM_REDIST, IN_NOT_VIEW),
 	/* af-distance-by-source; the access-list names a policy object, not built */
-	ROW_IN("distance-by-source", FAM_DBS, IN_TENANT),
-	ROW_IN("distance-by-source/distance", FAM_DBS, IN_TENANT),
 	ROW("distance-by-source/access-list", FAM_DBS),
-	/* af-vpn-leaking */
+	/* af-vpn-leaking: in every kind */
 	ROW("vpn-leaking/export-to-vpn", FAM_V4U | FAM_V6U),
 	ROW("vpn-leaking/import-from-vpn", FAM_V4U | FAM_V6U),
 	ROW("vpn-leaking/export-route-distinguisher/as2/administrator", FAM_V4U | FAM_V6U),
@@ -251,12 +224,6 @@ const struct bgp_model_af_row bgp_model_af_not_built[] = {
 	ROW("vpn-leaking/flowspec-redirect-import-route-target/ipv4", FAM_V4U | FAM_V6U),
 	ROW("vpn-leaking/flowspec-redirect-import-route-target/as4", FAM_V4U | FAM_V6U),
 	ROW("vpn-leaking/import-from-instance", FAM_V4U | FAM_V6U),
-	/* af-unreachable-prefix-announcement */
-	ROW_IN("unreachable-prefix-announcement/originate-for-all-prefixes", FAM_UPA, IN_TENANT),
-	ROW_IN("unreachable-prefix-announcement/maximum-routes", FAM_UPA, IN_TENANT),
-	ROW_IN("unreachable-prefix-announcement/drop", FAM_UPA, IN_TENANT),
-	/* af-ipv6-next-hop */
-	ROW_IN("prefer-global-next-hop", FAM_PREFER_GLOBAL, IN_TENANT),
 	/* af-srv6-sid-export, of the base instance */
 	ROW_IN("srv6-sid-export/sid", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_BASE),
 	ROW_IN("srv6-sid-export/behavior-dt46", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_BASE),
