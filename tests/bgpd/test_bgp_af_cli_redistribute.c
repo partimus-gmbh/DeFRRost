@@ -57,9 +57,12 @@
  *   is lowered for the cases of the limit only, behind the setup.
  * - nexthop prefer-global: the soft clears (the frame's stand-in of
  *   peer_clear_soft()), each with its peer, afi, safi, its kind, and the
- *   value of the command's family AT the call; due is one clear per
- *   neighbor of the instance's list of peers that is active in the family,
- *   in the order of that list, read before the command (the walk of
+ *   value of the command's family AT the call; due is, for each wire
+ *   family that reads the command's slot (bgp_cfg_safi(), labeled unicast
+ *   reads unicast's, its own slot has no reader) in the order of the
+ *   SAFIs, one clear per neighbor of the instance's list of peers that is
+ *   active in that family, in the order of that list, read before the
+ *   command (the walk of
  *   bgp_clear() in bgp_vty.c; this reads the same list and so does not show
  *   a walk that takes another list, only one that skips, repeats or
  *   reorders). No message to zebra: before the command, the case checks
@@ -1547,10 +1550,10 @@ static const struct fd2_prefer_case fd2_prefer_cases[] = {
 	  .command = REDISTRIBUTE_DEF6M("nexthop prefer-global"),
 	  .value = true,
 	  .clears = true },
+	/* nothing reads the slot of labeled unicast: no family takes its routes again */
 	{ .name = "nexthop prefer-global in IPv6 labeled-unicast",
 	  .command = REDISTRIBUTE_DEF6L("nexthop prefer-global"),
-	  .value = true,
-	  .clears = true },
+	  .value = true },
 	{ .name = "nexthop prefer-global in IPv6 unicast of RED",
 	  .command = REDISTRIBUTE_RED6("nexthop prefer-global"),
 	  .value = true,
@@ -1597,6 +1600,7 @@ static void fd2_prefer_run(const struct fd2_prefer_case *c)
 	static bool want_def[AFI_MAX][SAFI_MAX], want_red[AFI_MAX][SAFI_MAX];
 	struct bgp *bgp = fd2_instance(&c->command);
 	struct peer *due[FD2_PEERS];
+	safi_t due_safi[FD2_PEERS];
 	const char *no_calls[1] = { NULL };
 	struct listnode *node;
 	struct peer *peer;
@@ -1604,7 +1608,7 @@ static void fd2_prefer_run(const struct fd2_prefer_case *c)
 	int n_due = 0;
 	char what[128];
 	afi_t afi;
-	safi_t safi;
+	safi_t safi, rx_safi;
 	int i;
 
 	fd2_family(&c->command, &afi, &safi);
@@ -1621,16 +1625,26 @@ static void fd2_prefer_run(const struct fd2_prefer_case *c)
 	else
 		want_red[afi][safi] = c->value;
 
-	/* the clears due: the neighbors of the instance's list active in the family */
-	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
 		if (CHECK_FLAG(peer->peer_gr_new_status_flag,
 			       PEER_GRACEFUL_RESTART_NEW_STATE_RESTART))
 			restarts = true;
-		if (!c->clears || !peer->afc[afi][safi])
+	/*
+	 * the clears due: per wire family that reads the command's slot, the
+	 * neighbors of the instance's list active in it
+	 */
+	FOREACH_SAFI (rx_safi) {
+		if (!c->clears || bgp_cfg_safi(BGP_CFG_RX_PATH, rx_safi) != safi)
 			continue;
-		if (n_due < FD2_PEERS)
-			due[n_due] = peer;
-		n_due++;
+		for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
+			if (!peer->afc[afi][rx_safi])
+				continue;
+			if (n_due < FD2_PEERS) {
+				due[n_due] = peer;
+				due_safi[n_due] = rx_safi;
+			}
+			n_due++;
+		}
 	}
 	probe_due("before it", "a neighbor restarting gracefully", restarts, false);
 	probe_due("before it", "what zebra was told", bgp->present_zebra_gr_state,
@@ -1664,7 +1678,7 @@ static void fd2_prefer_run(const struct fd2_prefer_case *c)
 		snprintfrr(what, sizeof(what), "clear %d: afi", i);
 		probe_due("after it", what, clear->afi, afi);
 		snprintfrr(what, sizeof(what), "clear %d: safi", i);
-		probe_due("after it", what, clear->safi, safi);
+		probe_due("after it", what, clear->safi, due_safi[i]);
 		snprintfrr(what, sizeof(what), "clear %d: its kind", i);
 		probe_due("after it", what, clear->stype, BGP_CLEAR_SOFT_IN);
 		snprintfrr(what, sizeof(what), "clear %d: the value at it", i);

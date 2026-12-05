@@ -492,6 +492,21 @@ static void walk_cases(void)
 	refused("walk: dampening in IPv4 labeled unicast is not of the family",
 		BGP(AF("\"ipv4-labeled-unicast\":{\"dampening\":{\"enabled\":true}}")),
 		BASE_AF "ipv4-labeled-unicast/dampening/enabled: " BGP_MODEL_NOT_OF_FAMILY);
+	/*
+	 * labeled unicast selects and installs its received routes in the
+	 * unicast RIB, with unicast's maximum-paths and backdoor (bgp_rib_safi())
+	 */
+	not_of_family("walk: maximum-paths in IPv4 labeled unicast is not of the family",
+		      BGP(AF("\"ipv4-labeled-unicast\":{\"maximum-paths\":{\"ebgp\":1}}")),
+		      BASE_AF "ipv4-labeled-unicast/maximum-paths/ebgp");
+	not_of_family("walk: maximum-paths ibgp in IPv6 labeled unicast is not of the family",
+		      BGP(AF("\"ipv6-labeled-unicast\":{\"maximum-paths\":{\"ibgp\":1}}")),
+		      BASE_AF "ipv6-labeled-unicast/maximum-paths/ibgp");
+	not_of_family("walk: a backdoor network in IPv4 labeled unicast is not of the family",
+		      BGP(AF("\"ipv4-labeled-unicast\":{\"network\":[{" P4 ",\"backdoor\":true}]}")),
+		      BASE_AF "ipv4-labeled-unicast/network[prefix='192.0.2.0/24']/backdoor");
+	accepted("walk: a network of IPv4 labeled unicast without backdoor",
+		 BGP(AF("\"ipv4-labeled-unicast\":{\"network\":[{" P4 "}]}")));
 	refused("walk: distance in IPv6 VPN is not of the family",
 		BGP(AF("\"ipv6-vpn\":{\"distance\":{\"local\":100}}")),
 		BASE_AF "ipv6-vpn/distance/local: " BGP_MODEL_NOT_OF_FAMILY);
