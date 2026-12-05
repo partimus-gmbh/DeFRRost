@@ -400,9 +400,13 @@ static const struct redistribute_case redistribute_cases[] = {
 	/*
 	 * RED's VRF has no ID: the bitmap of VRFs neither takes nor finds
 	 * VRF_UNKNOWN (vrf_bitmap_set(), vrf_bitmap_check()), so a type of
-	 * instance 0 is never registered for RED and the removal withdraws
-	 * nothing (kept). The command given twice answers the warning as
-	 * in the default instance, by the configuration.
+	 * instance 0 is never registered for RED. The command
+	 * given twice answers the warning as in the default instance, by the
+	 * configuration. A removal withdraws what the instance
+	 * holds of the type whether a registration is there or not (a removal
+	 * while zebra is away must not leave the routes zebra sent), so RED's
+	 * removal runs the walk too; a change of an entry without a
+	 * registration does not (bgp_redistribute_set(): nothing to end).
 	 */
 	{ .name = "redistribute connected in RED",
 	  .command = REDISTRIBUTE_RED4("redistribute connected"),
@@ -424,7 +428,8 @@ static const struct redistribute_case redistribute_cases[] = {
 	  .command = REDISTRIBUTE_RED4("no redistribute connected"),
 	  .code = CMD_SUCCESS,
 	  .answer = "",
-	  .calls = { "unset RED IPv4 connected 0" },
+	  /* the removal withdraws without a registration */
+	  .calls = { "unset RED IPv4 connected 0", "withdraw RED IPv4 connected 0" },
 	  .key = REDISTRIBUTE_R4(REDISTRIBUTE_CONNECTED, 0),
 	  .state = REDISTRIBUTE_NONE },
 	{ .name = "redistribute connected in RED, given in the default instance first",
@@ -488,6 +493,22 @@ static const struct redistribute_case redistribute_cases[] = {
 	  .state = REDISTRIBUTE_RM },
 	{ .name = "redistribute connected route-map RM in the router node of RED",
 	  .command = REDISTRIBUTE_REDR("redistribute connected route-map RM"),
+	  .code = CMD_SUCCESS,
+	  .answer = "",
+	  .calls = { "add RED IPv4 connected 0", "metric_unset RED added IPv4 connected -> 0",
+		     "rmap_set added RM none -> 1", "set RED IPv4 connected 0 changed 1 -> 0" },
+	  .key = REDISTRIBUTE_R4(REDISTRIBUTE_CONNECTED, 0),
+	  .state = "entry rmap=RM map=- metric=-, not registered" },
+	/*
+	 * A change of an entry without a registration (as with
+	 * zebra away) withdraws nothing: there is no registration to end, and
+	 * the routes held take the new route-map from zebra's replay at the
+	 * reconnection (bgp_redistribute_set()). The default instance's
+	 * change above, registered, withdraws.
+	 */
+	{ .name = "redistribute connected route-map RM in RED with another route-map in place",
+	  .setup = { REDISTRIBUTE_RED4("redistribute connected route-map OTHER") },
+	  .command = REDISTRIBUTE_RED4("redistribute connected route-map RM"),
 	  .code = CMD_SUCCESS,
 	  .answer = "",
 	  .calls = { "add RED IPv4 connected 0", "metric_unset RED added IPv4 connected -> 0",
@@ -653,14 +674,18 @@ static const struct redistribute_case redistribute_cases[] = {
 	  .state = REDISTRIBUTE_PLAIN_UNREG,
 	  .other = REDISTRIBUTE_D4(REDISTRIBUTE_OSPF, 1),
 	  .other_state = REDISTRIBUTE_PLAIN },
-	/* RED's removal withdraws nothing: it had no registration */
+	/*
+	 * RED's removal takes no registration back (it had none) and the
+	 * default instance's stays; it withdraws RED's routes of
+	 * the type all the same, in RED only
+	 */
 	{ .name = "no redistribute ospf 1 in RED, given in both instances",
 	  .setup = { REDISTRIBUTE_DEF4("redistribute ospf 1"),
 		     REDISTRIBUTE_RED4("redistribute ospf 1") },
 	  .command = REDISTRIBUTE_RED4("no redistribute ospf 1"),
 	  .code = CMD_SUCCESS,
 	  .answer = "",
-	  .calls = { "unset RED IPv4 ospf 1" },
+	  .calls = { "unset RED IPv4 ospf 1", "withdraw RED IPv4 ospf 1" },
 	  .key = REDISTRIBUTE_R4(REDISTRIBUTE_OSPF, 1),
 	  .state = REDISTRIBUTE_NONE,
 	  .other = REDISTRIBUTE_D4(REDISTRIBUTE_OSPF, 1),
@@ -809,13 +834,15 @@ static const struct redistribute_case redistribute_cases[] = {
 	  .answer = REDISTRIBUTE_TABLE_254,
 	  .key = REDISTRIBUTE_D4(REDISTRIBUTE_TABLE_DIRECT, 254),
 	  .state = REDISTRIBUTE_NONE },
-	/* RED had no registration, its removal withdraws nothing */
+	/*
+	 * RED had no registration: its removal withdraws all the same
+	 */
 	{ .name = "no redistribute table-direct 100 in RED",
 	  .setup = { REDISTRIBUTE_RED4("redistribute table-direct 100") },
 	  .command = REDISTRIBUTE_RED4("no redistribute table-direct 100"),
 	  .code = CMD_SUCCESS,
 	  .answer = "",
-	  .calls = { "unset RED IPv4 table-direct 100" },
+	  .calls = { "unset RED IPv4 table-direct 100", "withdraw RED IPv4 table-direct 100" },
 	  .key = REDISTRIBUTE_R4(REDISTRIBUTE_TABLE_DIRECT, 100),
 	  .state = REDISTRIBUTE_NONE },
 	/* redistribute FRR_IP6_REDIST_STR_BGPD */

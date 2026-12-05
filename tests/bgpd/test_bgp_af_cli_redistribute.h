@@ -10,9 +10,10 @@
  * test_bgp_af_cli_wraps_redistribute of tests/bgpd/subdir.am.
  *
  * The functions of bgp_zebra.c that the redistribute commands call, and
- * bgp_redistribute_withdraw() of bgp_route.c, which bgp_zebra.c calls when
- * it takes a registration back. Each stand-in records the call while a
- * command under test runs (probe_note_call_args() and a line of its own in
+ * bgp_redistribute_withdraw() of bgp_route.c, which bgp_zebra.c calls at
+ * each removal of an entry (registered or not) and at a change
+ * of an entry that takes its registration back. Each stand-in records the
+ * call while a command under test runs (probe_note_call_args() and a line of its own in
  * the log of test_bgp_af_cli_redistribute.c) and then lets the function itself run,
  * whose answer it records too. Outside a command the function runs
  * without a record. The calls of the classic handlers come from bgp_vty.c,
