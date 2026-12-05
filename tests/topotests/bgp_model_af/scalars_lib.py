@@ -53,14 +53,17 @@ PEERS = {
 }
 
 
-def start(request, names):
-    "r1 with bgpd --model, the classic routers of names, each with scalars/NAME/frr.conf."
+def start(request, names, topology="scalars", r1_daemons=()):
+    """r1 with bgpd --model (and the daemons r1_daemons), the classic
+    routers of names, each with TOPOLOGY/NAME/frr.conf."""
     tgen = Topogen({"s1": tuple(names)}, request.module.__name__)
     tgen.start_topology()
     for name in names:
-        conf = os.path.join(CWD, "scalars", name, "frr.conf")
+        conf = os.path.join(CWD, topology, name, "frr.conf")
         if name == "r1":
-            tgen.gears[name].load_frr_config(conf, extra_daemons=[("bgpd", "--model")])
+            tgen.gears[name].load_frr_config(
+                conf, extra_daemons=[("bgpd", "--model")] + list(r1_daemons)
+            )
         else:
             tgen.gears[name].load_frr_config(conf, extra_daemons=["bgpd"])
     tgen.start_router()
@@ -253,7 +256,7 @@ def restart_bgpd(router, options=None):
     wait_for(backend(router), "bgpd did not come back")
 
 
-def same_tree(tgen, observe, what):
+def same_tree(tgen, observe, what, topology="scalars"):
     """The tree that the live edits reached gives what observe() gives now
     (the caller waited for it), also when r1 comes to it from a cold start:
     after a restart of bgpd alone, which takes mgmtd's running, and after
@@ -264,7 +267,8 @@ def same_tree(tgen, observe, what):
     Every later start of a daemon of r1 loads /etc/frr/frr.conf again
     ("vtysh -f", lib/topotest.py) and merges its YANG section into mgmtd's
     running: the topology's file goes back in place at the end, so that
-    a later restart_bgpd() does not bring back the tree saved here."""
+    a later restart_bgpd() does not bring back the tree saved here
+    (topology: the directory of the topology's files)."""
     r1 = tgen.gears["r1"]
     live = observe()
 
@@ -287,7 +291,7 @@ def same_tree(tgen, observe, what):
         wait_for(backend(r1), "bgpd did not come back")
         wait_for(same("after a cold start"), what, count=90)
     finally:
-        with open(os.path.join(CWD, "scalars", "r1", "frr.conf")) as conf:
+        with open(os.path.join(CWD, topology, "r1", "frr.conf")) as conf:
             write_file(r1, "/etc/frr/frr.conf", conf.read())
 
 

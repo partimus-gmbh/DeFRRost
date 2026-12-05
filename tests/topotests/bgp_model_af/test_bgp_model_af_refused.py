@@ -10,15 +10,17 @@ running and with bgpd stopped, mgmtd refuses from the same code
 writes, and every leaf a tree writes itself, by the path of the node, as not
 built or as not of its family.
 
-Refused here: a bare entry of each list (network, aggregate, the four
-redistribute lists, distance-by-source, the three rd lists of VPN,
-vpn-leaking/import-from-instance) and an install-interface item, at the
-base instance and in a view, and one leaf of each family that has one
-bgpd does not build. Each refused
-commit leaves running and candidate as they were, and with bgpd running
-what bgpd holds ("show bgp state-text") and r2's session. A commit with
-every family empty is taken, with bgpd running and stopped; bgpd started
-again takes mgmtd's running in full.
+Refused here: a bare entry of vpn-leaking/import-from-instance at the base
+instance and in a view, a bare entry of each of the four redistribute lists
+in a view (not of its family), an install-interface item, and one leaf of
+each family that has one bgpd does not build. bgpd builds the other lists
+(network, aggregate, redistribute of the base instance, distance-by-source,
+the rd lists of VPN): their entries are taken, see
+test_bgp_model_af_lists_refused.py for their rules. Each refused commit
+leaves running and candidate as they were, and with bgpd running what bgpd
+holds ("show bgp state-text") and r2's session. A commit with every family
+empty is taken, with bgpd running and stopped; bgpd started again takes
+mgmtd's running in full.
 """
 
 import os
@@ -57,7 +59,6 @@ from lib.mgmt_edit import config_loads_ok, edit_refused
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-P4 = "192.0.2.0/24"
 P6 = "2001:db8::/64"
 
 # r2's session to r1 before the refusals (session())
@@ -84,13 +85,21 @@ def view(data):
     return {"view": [entry]}
 
 
-# One bare entry of each list of every instance: the family, the data and
-# the node the refusal names. A list entry with one key is named with its
-# key; of more keys the order is libyang's, so the name is checked up to
-# the first predicate.
+# One bare entry of each list of every instance that bgpd does not build:
+# the family, the data and the node the refusal names. A list entry with
+# one key is named with its key; of more keys the order is libyang's, so
+# the name is checked up to the first predicate.
 ENTRIES = [
-    ("ipv4-unicast", {"network": [{"prefix": P4}]}, "network[prefix='%s']" % P4),
-    ("ipv4-unicast", {"aggregate": [{"prefix": P4}]}, "aggregate[prefix='%s']" % P4),
+    (
+        "ipv6-unicast",
+        {"vpn-leaking": {"import-from-instance": [{"instance": "base"}]}},
+        "vpn-leaking/import-from-instance[instance='base']",
+    ),
+]
+
+# The redistribute lists, which bgpd builds in the base instance: a view
+# takes no zebra routes, its entries are not of the family.
+VIEW_ENTRIES = [
     (
         "ipv4-unicast",
         {"redistribute": [{"protocol": "static"}]},
@@ -111,30 +120,10 @@ ENTRIES = [
         {"redistribute-table-direct": [{"table-id": 10}]},
         "redistribute-table-direct[table-id='10']",
     ),
-    (
-        "ipv4-multicast",
-        {"distance-by-source": [{"prefix": P4, "distance": 100}]},
-        "distance-by-source[prefix='%s']" % P4,
-    ),
-    (
-        "ipv6-unicast",
-        {"vpn-leaking": {"import-from-instance": [{"instance": "base"}]}},
-        "vpn-leaking/import-from-instance[instance='base']",
-    ),
 ]
 
-# The lists of the base instance only.
-RD = {"administrator": 65000, "assigned-number": 7, "prefix": P4, "label": 100}
-RD_IPV4 = {
-    "administrator": "192.0.2.1",
-    "assigned-number": 7,
-    "prefix": P6,
-    "label": 100,
-}
+# The lists of the base instance only that bgpd does not build.
 BASE_ENTRIES = [
-    ("ipv4-vpn", {"network": {"rd-as2": [RD]}}, "network/rd-as2["),
-    ("ipv6-vpn", {"network": {"rd-ipv4": [RD_IPV4]}}, "network/rd-ipv4["),
-    ("ipv4-vpn", {"network": {"rd-as4": [RD]}}, "network/rd-as4["),
     ("ipv4-flowspec", {"install-interface": ["r1-eth0"]}, "install-interface["),
 ]
 
@@ -202,12 +191,19 @@ def cases():
         out.append(
             (af(family, data), refusal(BASE, family, node, NOT_BUILT), "base-" + name)
         )
-        # a view takes no zebra routes: it has no redistribution
-        text = NOT_OF_FAMILY if name.startswith("redistribute") else NOT_BUILT
         out.append(
             (
                 view(af(family, data)),
-                refusal(IN_VIEW, family, node, text),
+                refusal(IN_VIEW, family, node, NOT_BUILT),
+                "view-" + name,
+            )
+        )
+    for family, data, node in VIEW_ENTRIES:
+        name = node.split("[")[0].replace("/", "-")
+        out.append(
+            (
+                view(af(family, data)),
+                refusal(IN_VIEW, family, node, NOT_OF_FAMILY),
                 "view-" + name,
             )
         )
