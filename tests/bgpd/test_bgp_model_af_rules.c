@@ -1,0 +1,543 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The address families of the instances of the BGP model as mgmtd and bgpd
+ * check them (bgpd/bgp_model_af_rules.c, called by bgpd/bgp_model_rules.c),
+ * on trees of the real schema (frr-bgp):
+ * - the tables against the schema: every node below a family of an
+ *   instance of each kind (the base instance, a view, the BGP of a tenant)
+ *   is in exactly one of the tables built, not built and not of the
+ *   family, and every row names such a node, so that a node the schema
+ *   gets cannot be taken and ignored;
+ * - the walk on trees: an empty family is accepted, an entry of a list is
+ *   refused by its existence, a leaf the tree writes itself by its path, as
+ *   not built or as not of its family, in the base instance, a view and the
+ *   BGP of a tenant;
+ * - what libyang makes of a prefix key with host bits.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "command.h"
+#include "debug.h"
+#include "frrevent.h"
+#include "lib_vty.h"
+#include "northbound.h"
+#include "printfrr.h"
+#include "vty.h"
+#include "yang.h"
+#include "yang_wrappers.h"
+
+#include "bgpd/bgp_model.h"
+
+static struct event_loop *master;
+
+static const struct frr_yang_module_info *const modules[] = {
+	&frr_bgp_cli_info,
+	&frr_bgp_policy_cli_info,
+};
+
+static int failed;
+
+/* One case: its name and whether it held. */
+static void check(const char *name, bool ok)
+{
+	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok)
+		failed = 1;
+}
+
+/* A validated tree of json with implicit defaults, NULL where libyang refuses it. */
+static struct lyd_node *parsed(const char *json)
+{
+	struct lyd_node *dnode = NULL;
+
+	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_STRICT,
+			       LYD_VALIDATE_NO_STATE, &dnode)) {
+		lyd_free_all(dnode);
+		return NULL;
+	}
+	return dnode;
+}
+
+/* A validated tree of json, as mgmtd holds a candidate (implicit defaults included). */
+static struct lyd_node *tree_of(const char *json)
+{
+	struct lyd_node *dnode = parsed(json);
+
+	if (!dnode) {
+		printf("cannot parse %s: %s\n", json, ly_last_errmsg());
+		exit(1);
+	}
+	return dnode;
+}
+
+/* The rules on the tree of json: the result, the text in errmsg. */
+static int rules_on(const char *json, char *errmsg, size_t size)
+{
+	struct nb_config *config = nb_config_new(tree_of(json));
+	int ret;
+
+	errmsg[0] = '\0';
+	ret = bgp_model_instance_rules(config, NULL, errmsg, size);
+	nb_config_free(config);
+	return ret;
+}
+
+/* The rules accept the tree of json. */
+static void accepted(const char *name, const char *json)
+{
+	char errmsg[1024];
+	bool ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_OK;
+
+	if (!ok)
+		printf("refused: %s\n", errmsg);
+	check(name, ok);
+}
+
+/* The rules refuse the tree of json with exactly want. */
+static void refused(const char *name, const char *json, const char *want)
+{
+	char errmsg[1024];
+	bool ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_ERR_VALIDATION &&
+		  !strcmp(errmsg, want);
+
+	if (!ok)
+		printf("got '%s' where '%s' was due\n", errmsg, want);
+	check(name, ok);
+}
+
+/* The rules refuse the tree of json with text, by a path that holds node. */
+static void refused_as(const char *name, const char *json, const char *node, const char *text)
+{
+	char errmsg[1024];
+	bool ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_ERR_VALIDATION &&
+		  strstr(errmsg, node) && strstr(errmsg, text);
+
+	if (!ok)
+		printf("got '%s' where '%s: %s' was due\n", errmsg, node, text);
+	check(name, ok);
+}
+
+static void not_built(const char *name, const char *json, const char *node)
+{
+	refused_as(name, json, node, BGP_MODEL_NOT_BUILT);
+}
+
+static void not_of_family(const char *name, const char *json, const char *node)
+{
+	refused_as(name, json, node, BGP_MODEL_NOT_OF_FAMILY);
+}
+
+#define BGP(body) "{\"frr-bgp:bgp\":{\"autonomous-system\":65001," body "}}"
+#define AF(body)  "\"address-family\":{" body "}"
+/* The view v1 with body. */
+#define VIEW(body) "\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010," body "}]"
+/* The BGP of the tenant t1 with body. */
+#define TENANT(body)                                                                              \
+	"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\",\"frr-bgp:bgp\":{" body "}}]}}"
+
+#define BASE_AF	  "/frr-bgp:bgp/address-family/"
+#define VIEW_AF	  "/frr-bgp:bgp/view[name='v1']/address-family/"
+#define TENANT_AF "/frr-services:services/l3vpn[name='t1']/frr-bgp:bgp/address-family/"
+
+/*
+ * The tables against the schema.
+ */
+
+static const struct lysc_node *schema_at(const struct lysc_node *from, const char *path)
+{
+	uint32_t quiet = 0;
+	const struct lysc_node *found;
+
+	/* a path the schema lacks is an answer here, not an error to log */
+	ly_temp_log_options(&quiet);
+	found = lys_find_path(from ? NULL : ly_native_ctx, from, path, 0);
+	ly_temp_log_options(NULL);
+	return found;
+}
+
+/* The data path of node below family, without choice and case: "aggregate/origin". */
+static void schema_path(const struct lysc_node *family, const struct lysc_node *node, char *path,
+			size_t size)
+{
+	char below[XPATH_MAXLEN];
+
+	path[0] = '\0';
+	for (; node && node != family; node = node->parent) {
+		if (CHECK_FLAG(node->nodetype, LYS_CHOICE | LYS_CASE))
+			continue;
+		strlcpy(below, path, sizeof(below));
+		snprintfrr(path, size, "%s%s%s", node->name, below[0] ? "/" : "", below);
+	}
+}
+
+/* A node that has a row: a list, or a leaf or leaf-list that is no key. */
+static bool has_row(const struct lysc_node *node)
+{
+	if (!node)
+		return false;
+	if (node->nodetype == LYS_LIST)
+		return true;
+	return CHECK_FLAG(node->nodetype, LYS_LEAF | LYS_LEAFLIST) && !lysc_is_key(node);
+}
+
+/* The kinds of instance and where their families are. */
+static const struct {
+	const char *name;
+	const char *families;
+	unsigned int kind;
+} kinds[] = {
+	{ "base", "/frr-bgp:bgp/address-family", BGP_MODEL_AF_IN_BASE },
+	{ "view", "/frr-bgp:bgp/view/address-family", BGP_MODEL_AF_IN_VIEW },
+	{ "tenant", "/frr-services:services/l3vpn/frr-bgp:bgp/address-family",
+	  BGP_MODEL_AF_IN_TENANT },
+};
+
+static const struct bgp_model_af_row *const tables[] = {
+	bgp_model_af_built,
+	bgp_model_af_not_built,
+	bgp_model_af_not_of_family,
+};
+
+/* The family af of the instances of kinds[k], NULL where they have none. */
+static const struct lysc_node *family_of(size_t k, enum bgp_model_af af)
+{
+	const struct lysc_node *families = schema_at(NULL, kinds[k].families);
+
+	assert(families);
+	return schema_at(families, bgp_model_af_name(af));
+}
+
+/* How many rows of all tables are the one of path in af of the instances of kinds[k]. */
+static unsigned int rows_of(const char *path, enum bgp_model_af af, size_t k)
+{
+	const struct bgp_model_af_row *row;
+	unsigned int count = 0;
+	size_t t;
+
+	for (t = 0; t < array_size(tables); t++)
+		for (row = tables[t]; row->path; row++)
+			if (bgp_model_af_row_has(row, path, af, kinds[k].kind))
+				count++;
+	return count;
+}
+
+static void table_cases(void)
+{
+	const struct lysc_node *families, *child, *family, *node;
+	const struct bgp_model_af_row *row;
+	bool known = true, each_once = true, rows_named = true;
+	enum bgp_model_af af;
+	char path[XPATH_MAXLEN];
+	unsigned int count;
+	size_t k, t, nodes = 0;
+
+	/* the families of the schema are the ones of the enum: the base all, the others six */
+	for (k = 0; k < array_size(kinds); k++) {
+		families = schema_at(NULL, kinds[k].families);
+		assert(families);
+		count = 0;
+		for (child = lysc_node_child(families); child; child = child->next) {
+			for (af = 0; af < BGP_MODEL_AF_COUNT; af++)
+				if (!strcmp(bgp_model_af_name(af), child->name))
+					break;
+			if (af == BGP_MODEL_AF_COUNT || child->nodetype != LYS_CONTAINER) {
+				printf("%s: no family of the enum: %s\n", kinds[k].name,
+				       child->name);
+				known = false;
+			}
+			count++;
+		}
+		if (count != (unsigned int)(kinds[k].kind == BGP_MODEL_AF_IN_BASE
+						    ? BGP_MODEL_AF_COUNT
+						    : BGP_MODEL_AF_IPV4_VPN)) {
+			printf("%s: %u families\n", kinds[k].name, count);
+			known = false;
+		}
+	}
+	check("table: the families of each kind of instance are the ones of the enum", known);
+
+	/* every node below a family is in exactly one table */
+	for (k = 0; k < array_size(kinds); k++)
+		for (af = 0; af < BGP_MODEL_AF_COUNT; af++) {
+			family = family_of(k, af);
+			if (!family)
+				continue;
+			LYSC_TREE_DFS_BEGIN(family, node)
+			{
+				if (node != family && has_row(node)) {
+					nodes++;
+					schema_path(family, node, path, sizeof(path));
+					count = rows_of(path, af, k);
+					if (count != 1) {
+						printf("%s %s %s: %u rows\n", kinds[k].name,
+						       bgp_model_af_name(af), path, count);
+						each_once = false;
+					}
+				}
+				LYSC_TREE_DFS_END(family, node);
+			}
+		}
+	printf("%zu nodes below the families\n", nodes);
+	check("table: every node below a family of each kind of instance is in exactly one table",
+	      each_once && nodes > 0);
+
+	/* every row names such a node, in each family and kind it is for */
+	for (t = 0; t < array_size(tables); t++)
+		for (row = tables[t]; row->path; row++)
+			for (k = 0; k < array_size(kinds); k++) {
+				if (!CHECK_FLAG(row->instances, kinds[k].kind))
+					continue;
+				for (af = 0; af < BGP_MODEL_AF_COUNT; af++) {
+					/* a kind without the family has no node of it */
+					family = family_of(k, af);
+					if (!CHECK_FLAG(row->families, 1u << af) || !family)
+						continue;
+					if (!has_row(schema_at(family, row->path))) {
+						printf("row %s: no node in %s of %s\n", row->path,
+						       bgp_model_af_name(af), kinds[k].name);
+						rows_named = false;
+					}
+				}
+			}
+	check("table: every row names a list or a leaf in each family and kind it is for",
+	      rows_named);
+
+	check("yang: prefer-global-next-hop in IPv6 unicast and multicast only",
+	      schema_at(NULL, BASE_AF "ipv6-unicast/prefer-global-next-hop") &&
+		      schema_at(NULL, BASE_AF "ipv6-multicast/prefer-global-next-hop") &&
+		      !schema_at(NULL, BASE_AF "ipv6-labeled-unicast/prefer-global-next-hop") &&
+		      !schema_at(NULL, BASE_AF "ipv6-vpn/prefer-global-next-hop") &&
+		      !schema_at(NULL, "/frr-bgp:bgp/view/address-family/ipv6-labeled-unicast"
+				       "/prefer-global-next-hop"));
+}
+
+/*
+ * The walk on trees.
+ */
+
+/* Every family of the base instance, empty. */
+#define EMPTY_BASE                                                                                \
+	AF("\"ipv4-unicast\":{},\"ipv4-multicast\":{},\"ipv4-labeled-unicast\":{},"               \
+	   "\"ipv6-unicast\":{},\"ipv6-multicast\":{},\"ipv6-labeled-unicast\":{},"               \
+	   "\"ipv4-vpn\":{},\"ipv6-vpn\":{},\"ipv4-flowspec\":{},\"ipv6-flowspec\":{},"           \
+	   "\"link-state\":{}")
+
+/* Every family of a view or a tenant, empty. */
+#define EMPTY_OTHER                                                                               \
+	AF("\"ipv4-unicast\":{},\"ipv4-multicast\":{},\"ipv4-labeled-unicast\":{},"               \
+	   "\"ipv6-unicast\":{},\"ipv6-multicast\":{},\"ipv6-labeled-unicast\":{}")
+
+#define P4 "\"prefix\":\"192.0.2.0/24\""
+#define P6 "\"prefix\":\"2001:db8::/64\""
+
+/* One bare entry of each list, below ipv4-unicast unless named, with the leaf it must have. */
+static const struct {
+	const char *name;
+	const char *data;
+	const char *node;
+} entries[] = {
+	{ "network", "\"ipv4-unicast\":{\"network\":[{" P4 "}]}",
+	  "ipv4-unicast/network[prefix='192.0.2.0/24']" },
+	{ "aggregate", "\"ipv4-unicast\":{\"aggregate\":[{" P4 "}]}",
+	  "ipv4-unicast/aggregate[prefix='192.0.2.0/24']" },
+	{ "redistribute", "\"ipv4-unicast\":{\"redistribute\":[{\"protocol\":\"static\"}]}",
+	  "ipv4-unicast/redistribute[protocol='static']" },
+	{ "redistribute-ospf-instance",
+	  "\"ipv4-unicast\":{\"redistribute-ospf-instance\":[{\"instance\":2}]}",
+	  "ipv4-unicast/redistribute-ospf-instance[instance='2']" },
+	{ "redistribute-table", "\"ipv4-unicast\":{\"redistribute-table\":[{\"table-id\":10}]}",
+	  "ipv4-unicast/redistribute-table[table-id='10']" },
+	{ "redistribute-table-direct",
+	  "\"ipv6-unicast\":{\"redistribute-table-direct\":[{\"table-id\":10}]}",
+	  "ipv6-unicast/redistribute-table-direct[table-id='10']" },
+	{ "distance-by-source",
+	  "\"ipv4-multicast\":{\"distance-by-source\":[{" P4 ",\"distance\":100}]}",
+	  "ipv4-multicast/distance-by-source[prefix='192.0.2.0/24']" },
+	{ "import-from-instance",
+	  "\"ipv6-unicast\":{\"vpn-leaking\":{\"import-from-instance\":[{\"instance\":\"base\"}]}}",
+	  "ipv6-unicast/vpn-leaking/import-from-instance[instance='base']" },
+};
+
+/* The lists of the base instance only. */
+static const struct {
+	const char *name;
+	const char *data;
+	const char *node;
+} base_entries[] = {
+	{ "rd-as2",
+	  "\"ipv4-vpn\":{\"network\":{\"rd-as2\":[{\"administrator\":65000,"
+	  "\"assigned-number\":7," P4 ",\"label\":100}]}}",
+	  "ipv4-vpn/network/rd-as2[" },
+	{ "rd-ipv4",
+	  "\"ipv6-vpn\":{\"network\":{\"rd-ipv4\":[{\"administrator\":\"192.0.2.1\","
+	  "\"assigned-number\":7," P6 ",\"label\":100}]}}",
+	  "ipv6-vpn/network/rd-ipv4[" },
+	{ "rd-as4",
+	  "\"ipv4-vpn\":{\"network\":{\"rd-as4\":[{\"administrator\":65000,"
+	  "\"assigned-number\":7," P4 ",\"label\":100}]}}",
+	  "ipv4-vpn/network/rd-as4[" },
+	{ "install-interface", "\"ipv4-flowspec\":{\"install-interface\":[\"eth0\"]}",
+	  "ipv4-flowspec/install-interface" },
+};
+
+/* One leaf of each family, written itself. */
+static const struct {
+	const char *data;
+	const char *node;
+} scalars[] = {
+	{ "\"ipv4-unicast\":{\"maximum-paths\":{\"ebgp\":2}}", "ipv4-unicast/maximum-paths/ebgp" },
+	{ "\"ipv4-multicast\":{\"distance\":{\"external\":30}}",
+	  "ipv4-multicast/distance/external" },
+	{ "\"ipv4-labeled-unicast\":{\"maximum-paths\":{\"ibgp\":2}}",
+	  "ipv4-labeled-unicast/maximum-paths/ibgp" },
+	{ "\"ipv6-unicast\":{\"prefer-global-next-hop\":true}",
+	  "ipv6-unicast/prefer-global-next-hop" },
+	{ "\"ipv6-multicast\":{\"dampening\":{\"enabled\":true}}",
+	  "ipv6-multicast/dampening/enabled" },
+	{ "\"ipv6-labeled-unicast\":{\"maximum-paths\":{\"ebgp\":4}}",
+	  "ipv6-labeled-unicast/maximum-paths/ebgp" },
+	{ "\"ipv4-vpn\":{\"retain-all-vpn-routes\":false}", "ipv4-vpn/retain-all-vpn-routes" },
+	{ "\"ipv6-vpn\":{\"retain-all-vpn-routes\":false}", "ipv6-vpn/retain-all-vpn-routes" },
+	{ "\"ipv4-flowspec\":{\"install-interface\":[\"eth1\"]}",
+	  "ipv4-flowspec/install-interface" },
+	{ "\"ipv6-flowspec\":{\"install-interface\":[\"eth1\"]}",
+	  "ipv6-flowspec/install-interface" },
+	{ "\"link-state\":{\"distribute-fabric-topology\":{\"enabled\":true}}",
+	  "link-state/distribute-fabric-topology/enabled" },
+};
+
+static void walk_cases(void)
+{
+	char json[1024], node[512], name[128];
+	size_t i;
+
+	accepted("walk: every family of the base instance empty, with its defaults",
+		 BGP(EMPTY_BASE));
+	accepted("walk: every family of a view empty", BGP(VIEW(EMPTY_OTHER)));
+	accepted("walk: every family of the BGP of a tenant empty", TENANT(EMPTY_OTHER));
+
+	for (i = 0; i < array_size(entries); i++) {
+		snprintfrr(name, sizeof(name), "walk: a bare %s entry of the base instance",
+			   entries[i].name);
+		snprintfrr(json, sizeof(json), BGP(AF("%s")), entries[i].data);
+		snprintfrr(node, sizeof(node), BASE_AF "%s", entries[i].node);
+		not_built(name, json, node);
+
+		snprintfrr(name, sizeof(name), "walk: a bare %s entry of a view", entries[i].name);
+		snprintfrr(json, sizeof(json), BGP(VIEW(AF("%s"))), entries[i].data);
+		snprintfrr(node, sizeof(node), "view v1: " VIEW_AF "%s", entries[i].node);
+		/* a view has no redistribution: not of the family */
+		if (!strncmp(entries[i].name, "redistribute", strlen("redistribute")))
+			not_of_family(name, json, node);
+		else
+			not_built(name, json, node);
+	}
+	for (i = 0; i < array_size(base_entries); i++) {
+		snprintfrr(name, sizeof(name), "walk: a bare %s entry of the base instance",
+			   base_entries[i].name);
+		snprintfrr(json, sizeof(json), BGP(AF("%s")), base_entries[i].data);
+		snprintfrr(node, sizeof(node), BASE_AF "%s", base_entries[i].node);
+		not_built(name, json, node);
+	}
+	for (i = 0; i < array_size(scalars); i++) {
+		snprintfrr(name, sizeof(name), "walk: a leaf of %s", scalars[i].node);
+		snprintfrr(json, sizeof(json), BGP(AF("%s")), scalars[i].data);
+		/* an item of a leaf-list is named with its value behind the path */
+		snprintfrr(node, sizeof(node), BASE_AF "%s", scalars[i].node);
+		not_built(name, json, node);
+	}
+
+	refused("walk: the default value written itself",
+		BGP(AF("\"ipv4-unicast\":{\"distance\":{\"external\":20}}")),
+		BASE_AF "ipv4-unicast/distance/external: " BGP_MODEL_NOT_BUILT);
+	refused("walk: a network of the base instance, by its entry",
+		BGP(AF("\"ipv4-unicast\":{\"network\":[{" P4 ",\"backdoor\":true}]}")),
+		BASE_AF "ipv4-unicast/network[prefix='192.0.2.0/24']: " BGP_MODEL_NOT_BUILT);
+	refused("walk: a leaf of a view",
+		BGP(VIEW(AF("\"ipv6-unicast\":{\"maximum-paths\":{\"ebgp\":2}}"))),
+		"view v1: " VIEW_AF "ipv6-unicast/maximum-paths/ebgp: " BGP_MODEL_NOT_BUILT);
+	refused("walk: a network of the BGP of a tenant",
+		TENANT(AF("\"ipv6-unicast\":{\"network\":[{" P6 "}]}")),
+		TENANT_AF "ipv6-unicast/network[prefix='2001:db8::/64']: " BGP_MODEL_NOT_BUILT);
+	refused("walk: a redistribution of the BGP of a tenant",
+		TENANT(AF("\"ipv4-unicast\":{\"redistribute\":[{\"protocol\":\"connected\"}]}")),
+		TENANT_AF "ipv4-unicast/redistribute[protocol='connected']: " BGP_MODEL_NOT_BUILT);
+
+	refused("walk: maximum-paths in IPv4 multicast is not of the family",
+		BGP(AF("\"ipv4-multicast\":{\"maximum-paths\":{\"ebgp\":2}}")),
+		BASE_AF "ipv4-multicast/maximum-paths/ebgp: " BGP_MODEL_NOT_OF_FAMILY);
+	refused("walk: dampening in IPv4 labeled unicast is not of the family",
+		BGP(AF("\"ipv4-labeled-unicast\":{\"dampening\":{\"enabled\":true}}")),
+		BASE_AF "ipv4-labeled-unicast/dampening/enabled: " BGP_MODEL_NOT_OF_FAMILY);
+	refused("walk: distance in IPv6 VPN is not of the family",
+		BGP(AF("\"ipv6-vpn\":{\"distance\":{\"local\":100}}")),
+		BASE_AF "ipv6-vpn/distance/local: " BGP_MODEL_NOT_OF_FAMILY);
+	refused("walk: an aggregate in IPv6 multicast is not of the family",
+		BGP(AF("\"ipv6-multicast\":{\"aggregate\":[{" P6 "}]}")),
+		BASE_AF
+		"ipv6-multicast/aggregate[prefix='2001:db8::/64']: " BGP_MODEL_NOT_OF_FAMILY);
+	refused("walk: redistribute-table in IPv6 is not of the family",
+		BGP(AF("\"ipv6-unicast\":{\"redistribute-table\":[{\"table-id\":10}]}")),
+		BASE_AF "ipv6-unicast/redistribute-table[table-id='10']: " BGP_MODEL_NOT_OF_FAMILY);
+	refused("walk: the first family of the tree is the one refused",
+		BGP(AF("\"ipv4-unicast\":{\"maximum-paths\":{\"ebgp\":2}},"
+		       "\"ipv4-multicast\":{\"maximum-paths\":{\"ebgp\":2}}")),
+		BASE_AF "ipv4-unicast/maximum-paths/ebgp: " BGP_MODEL_NOT_BUILT);
+}
+
+/*
+ * A prefix key with host bits: libyang stores ietf-inet-types ip-prefix
+ * with the host bits zeroed (its ipv4-prefix and ipv6-prefix plugins), so
+ * no rule can see the spelling with host bits, and two spellings of one
+ * prefix are one key.
+ */
+static void host_bit_cases(void)
+{
+	struct lyd_node *tree;
+	struct lyd_node *two;
+
+	tree = tree_of(BGP(AF("\"ipv4-unicast\":{\"network\":[{\"prefix\":\"192.0.2.99/24\"}]},"
+			      "\"ipv6-unicast\":{\"network\":[{\"prefix\":\"2001:db8::1/64\"}]}")));
+	check("libyang: a prefix key is stored with its host bits zeroed",
+	      !strcmp(yang_dnode_get_string(tree, BASE_AF "ipv4-unicast/network/prefix"),
+		      "192.0.2.0/24") &&
+		      !strcmp(yang_dnode_get_string(tree, BASE_AF "ipv6-unicast/network/prefix"),
+			      "2001:db8::/64"));
+	yang_dnode_free(tree);
+
+	two = parsed(BGP(AF("\"ipv4-unicast\":{\"network\":[{\"prefix\":\"192.0.2.0/24\"},"
+			    "{\"prefix\":\"192.0.2.99/24\"}]}")));
+	check("libyang: two spellings of one prefix are one key, the tree is refused", !two);
+	lyd_free_all(two);
+
+	not_built("walk: a network with host bits is refused by the zeroed prefix",
+		  BGP(AF("\"ipv4-unicast\":{\"network\":[{\"prefix\":\"192.0.2.99/24\"}]}")),
+		  BASE_AF "ipv4-unicast/network[prefix='192.0.2.0/24']");
+}
+
+int main(int argc, char **argv)
+{
+	master = event_master_create(NULL);
+	cmd_init(1);
+	cmd_hostname_set("test");
+	vty_init(master, false);
+	lib_cmd_init();
+	debug_init();
+	nb_init(master, modules, array_size(modules), false);
+
+	table_cases();
+	walk_cases();
+	host_bit_cases();
+
+	printf("end.\n");
+
+	cmd_terminate();
+	vty_terminate();
+	nb_terminate();
+	yang_terminate();
+	event_master_free(master);
+	return failed;
+}
