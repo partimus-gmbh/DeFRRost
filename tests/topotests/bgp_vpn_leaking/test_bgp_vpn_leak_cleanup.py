@@ -17,11 +17,11 @@ its own configuration: zebra gives it.
 The tests run in this order and each builds on the state the one before
 left:
 
-- 6, no retain: with `no bgp retain route-target all`, removing BLUE's last
-  `import vrf` prunes r2's route from r1's VPN table and from r3; the import
-  back brings it back. The VRF BLUE going down prunes it as well, the VRF
-  coming back brings it back.
-- 5: BLUE, the only importer of GREEN, ends: GREEN exports to no VRF any
+- No retain: with `no bgp retain route-target all`, BLUE's named import
+  is no interest in r2's route (it takes GREEN's routes only): r2's route
+  goes from r1's VPN table and from r3, and stays away when the import or
+  the VRF goes and comes back. retain-all brings it back.
+- BLUE, the only importer of GREEN, ends: GREEN exports to no VRF any
   more, and `export vpn` on GREEN is taken and reaches r3.
 - BLUE (made again) imports ORANGE, whose RD and route-targets are
   generated from its router-id. zebra changes ORANGE's router-id (the
@@ -208,26 +208,33 @@ def test_start():
 
 def test_no_retain_last_import_vrf():
     """
-    Without retain-all the only local interest in 65001:301 is BLUE's
-    import of GREEN. Removing it prunes r2's route from r1's VPN table
-    and from r3, as a cold start without the import has it. The import
-    back asks r2 again: the route returns.
+    Without
+    retain-all the only importer of 65001:301 is BLUE's import of GREEN,
+    a named import, which takes GREEN's routes and never a route of a peer
+    (vpn_leak_to_vrf_update_onevrf()). It is no interest in r2's route:
+    r2's route goes from r1's VPN table and from r3 with retain-all, as a
+    cold start without retain-all has it, and stays away when the import
+    goes and comes back. GREEN's route stays in BLUE throughout.
     """
     r1, _, r3 = routers()
     retain(r1, False)
-    remote_everywhere(r1, r3, "no retain, BLUE imports GREEN")
+    remote_nowhere(r1, r3, "no retain, BLUE imports GREEN only")
+    expect(functools.partial(vrf_has, r1, "BLUE", GREEN_NET), "GREEN's route in BLUE")
 
     instance(r1, "BLUE", "no import vrf GREEN")
     remote_nowhere(r1, r3, "the last import vrf removed")
 
     instance(r1, "BLUE", "import vrf GREEN")
-    remote_everywhere(r1, r3, "the import back")
+    expect(functools.partial(vrf_has, r1, "BLUE", GREEN_NET), "GREEN's route back")
+    remote_nowhere(r1, r3, "the import back")
 
 
 def test_no_retain_vrf_down():
     """
-    The VRF-down prune: BLUE's VRF goes, its interest with it: r2's route
-    is pruned from r1 and r3. The VRF comes back: the route returns.
+    The VRF-down prune (as above, BLUE's named import is no
+    interest in r2's route): BLUE's VRF goes and comes
+    back, r2's route stays away from r1 and r3, GREEN's route comes back
+    into BLUE. retain-all again: r2's route returns.
     """
     r1, _, r3 = routers()
     r1.run("ip link del BLUE")
@@ -235,9 +242,10 @@ def test_no_retain_vrf_down():
 
     r1.run("ip link add BLUE type vrf table 20")
     r1.run("ip link set BLUE up")
-    remote_everywhere(r1, r3, "the VRF BLUE back")
     expect(functools.partial(vrf_has, r1, "BLUE", GREEN_NET), "GREEN's route in BLUE")
+    remote_nowhere(r1, r3, "the VRF BLUE back")
     retain(r1, True)
+    remote_everywhere(r1, r3, "retain-all again")
 
 
 def test_importer_ends():

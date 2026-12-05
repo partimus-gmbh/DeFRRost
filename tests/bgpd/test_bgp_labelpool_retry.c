@@ -99,8 +99,12 @@ bool __wrap_bgp_zebra_request_label_range(uint32_t base, uint32_t chunk_size, bo
 	return true;
 }
 
+/* the ranges given back */
+static int chunk_releases;
+
 void __wrap_bgp_zebra_release_label_range(uint32_t start, uint32_t end)
 {
+	chunk_releases++;
 }
 
 /* The requesters and what their callback was told. */
@@ -279,6 +283,31 @@ static void connection_chunk_case(void)
 	end();
 }
 
+/*
+ * A request that needs a chunk gets it at once, and is
+ * served by the next run. Cancelled before that run (a commit that asks
+ * for a label, the next that drops it), its chunk goes back to zebra, not
+ * only when a release empties a chunk.
+ */
+static void cancelled_before_served_case(void)
+{
+	begin("a chunk asked for a request cancelled before it was served goes back");
+	chunk_requests = 0;
+	chunk_releases = 0;
+	block_left = CHUNK_MIN;
+	due("no chunk in the pool before", listcount(bm->labelpool.chunks) == 0);
+	ask(1);
+	due("one chunk asked for and given",
+	    chunk_requests == 1 && listcount(bm->labelpool.chunks) == 1);
+	due("the request waits for the run", waiting() == 1 && served(1) == 0);
+	cancel(1);
+	due("the chunk given back", chunk_releases == 1 && listcount(bm->labelpool.chunks) == 0);
+	serve();
+	due("nothing served, no chunk asked for again",
+	    served(1) == 0 && chunk_requests == 1 && listcount(bm->labelpool.chunks) == 0);
+	end();
+}
+
 int main(void)
 {
 	cli_process_startup();
@@ -286,6 +315,7 @@ int main(void)
 	next_chunk_case();
 	reconnect_case();
 	connection_chunk_case();
+	cancelled_before_served_case();
 
 	cli_process_shutdown();
 	return failed;

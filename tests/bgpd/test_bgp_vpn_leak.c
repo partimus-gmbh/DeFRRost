@@ -698,18 +698,38 @@ static void accept_own_case(void)
 		  called_with(first, "vpn_leak_to_vrf_update", (uintptr_t)pi), true);
 	probe_end_case("accept-own", "admitted");
 
-	/* RED stops exporting the route-target: the replay of the Adj-RIB-In */
-	configure(INST_RED, AF4, "rt vpn export 65001:4");
+	/*
+	 * RED stops exporting the route-target. The
+	 * release of the command removes the stored path at once, with its
+	 * imports, before it imports anything (bgp_leak_hold.h, 0.): the
+	 * replay of the Adj-RIB-In afterwards finds nothing to admit.
+	 */
 	old = pi;
+	probe_call("rt vpn export 65001:4: no instance exports the route-target");
+	probe_set_running(true);
+	configure(INST_RED, AF4, "rt vpn export 65001:4");
+	probe_set_running(false);
+	/*
+	 * The path is gone at the release itself: the replay of the peers
+	 * (step 3) is a stand-in that does not run, so only the re-evaluation
+	 * of step 0 (vpn_leak_accept_own_recheck()) can have removed it. Its
+	 * withdrawal of the imports is not seen here: it calls
+	 * vpn_leak_to_vrf_withdraw() inside bgp_mplsvpn.c, and --wrap replaces
+	 * only a call from another object (as test_bgp_af_cli.h says). The
+	 * imports going with a received path are seen where receipt removes
+	 * it (bgp_route.c): "withdrawn by the peer" and "admitted, then a
+	 * route that is not our own" below.
+	 */
+	pi = stored(&count);
+	probe_due("after it", "the paths of peer2", count, 0);
+	probe_end_case("accept-own", "the loss of eligibility at the release");
+
 	probe_call("the same route again, no instance exports its route-target");
 	probe_set_running(true);
-	first = probe_calls_total();
 	receive(true);
 	probe_set_running(false);
 	pi = stored(&count);
 	probe_due("after it", "the paths of peer2", count, 0);
-	probe_due("after it", "the imports of the stored path withdrawn",
-		  called_with(first, "vpn_leak_to_vrf_withdraw", (uintptr_t)old), true);
 	probe_end_case("accept-own", "the replay after the loss of eligibility");
 
 	configure(INST_RED, AF4, "rt vpn export 65001:1");

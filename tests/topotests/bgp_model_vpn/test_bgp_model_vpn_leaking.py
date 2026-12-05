@@ -66,7 +66,7 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from lib.bgp_restart_peers import sessions_before, wait_sessions_back
 from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
-from lib.topogen import Topogen
+from lib.topogen import Topogen, get_topogen
 from tenant_lib import (
     BASE,
     BGP,
@@ -255,16 +255,35 @@ def tgen(request):
 
 
 def vtysh_json(router, cmd):
+    """The JSON of cmd at router; None where the reply is none
+    ("% bgpd unavailable" is no empty table, a check that reads None fails)."""
     try:
         return json.loads(router.vtysh_cmd(cmd) or "{}")
     except ValueError:
-        return {}
+        return None
 
 
 def vpn_paths(router, rd_text, prefix, afi="ipv4"):
-    "The paths of prefix under the RD rd_text in router's VPN table ([] for none)."
+    """The paths of prefix under the RD rd_text in router's VPN table ([] for
+    none, None where the daemon did not answer)."""
     out = vtysh_json(router, "show bgp %s vpn rd %s %s json" % (afi, rd_text, prefix))
+    if out is None:
+        return None
     return out.get(rd_text, {}).get("paths", [])
+
+
+def pool_chunks(r1):
+    "The label chunks of r1's label pool, (first, last) each ([] where bgpd did not answer)."
+    out = vtysh_json(r1, "show bgp labelpool chunks json")
+    if not isinstance(out, list):
+        return []
+    return [(chunk["first"], chunk["last"]) for chunk in out]
+
+
+def in_pool(label):
+    "label lies in a chunk of r1's label pool: a label the pool gave, by its range."
+    r1 = get_topogen().gears["r1"]
+    return any(first <= label <= last for first, last in pool_chunks(r1))
 
 
 def at_r2(r2, rd_text, prefix, rt=None, labels=None, present=True):
@@ -274,6 +293,9 @@ def at_r2(r2, rd_text, prefix, rt=None, labels=None, present=True):
 
     def check():
         paths = vpn_paths(r2, rd_text, prefix)
+        # a daemon that does not answer shows nothing, also no absence
+        if paths is None:
+            return "r2 did not answer for %s %s" % (rd_text, prefix)
         if not present:
             return None if not paths else "r2 has %s %s: %s" % (rd_text, prefix, paths)
         if len(paths) != 1:
@@ -284,7 +306,8 @@ def at_r2(r2, rd_text, prefix, rt=None, labels=None, present=True):
             return "r2: %s %s carries %r" % (rd_text, prefix, got_rt)
         got = path.get("remoteLabels")
         if labels == "pool":
-            if not got or len(got) != 1 or got[0] < 16 or got[0] in (101, 201):
+            # by the pool's chunks, not by the manual values of the tests
+            if not got or len(got) != 1 or not in_pool(got[0]):
                 return "r2: %s %s has the labels %s, not one of the pool" % (
                     rd_text,
                     prefix,
@@ -527,7 +550,7 @@ def test_rd_changed_once(tgen):
 
 def r1_next_hop(r1):
     paths = vpn_paths(r1, RED_RD, NET3)
-    if len(paths) != 1:
+    if not paths or len(paths) != 1:
         return None
     return paths[0].get("nexthops", [{}])[0].get("ip")
 
@@ -554,13 +577,66 @@ def test_export_next_hop(tgen):
     wait_for(at_r2(r2, RED_RD, NET3, rt=101, labels=[101]), "RED at r2")
 
 
+def zebra_labels(r1, vrf=None, gateway=None):
+    """The in-labels of zebra's BGP forwarding entries at r1 whose next hop
+    is the VRF device vrf (a per-VRF label), or the gateway (a per-next-hop
+    label); None where zebra did not answer."""
+    out = vtysh_json(r1, "show mpls table json")
+    if out is None:
+        return None
+    found = []
+    for entry in out.values():
+        for nexthop in entry.get("nexthops", []):
+            if nexthop.get("type", "").lower() != "bgp":
+                continue
+            if (
+                vrf is not None
+                and nexthop.get("interface") == vrf
+                and not nexthop.get("nexthop")
+            ):
+                found.append(entry.get("inLabel"))
+            if gateway is not None and nexthop.get("nexthop") == gateway:
+                found.append(entry.get("inLabel"))
+    return found
+
+
+def forwarding(r1, r2, per_vrf):
+    """A check: RED's route at r2 has one label of the pool, and zebra
+    forwards it, by the VRF label of red (per_vrf) or by the per-next-hop
+    label of r3's address, and has no other label of red's: a switch of
+    the allocation mode that kept the old per-VRF label shows two."""
+
+    def check():
+        paths = vpn_paths(r2, RED_RD, NET3)
+        if not paths or len(paths) != 1:
+            return "r2 has %s of RED's route" % paths
+        got = paths[0].get("remoteLabels") or []
+        if len(got) != 1 or not in_pool(got[0]):
+            return "r2: RED's route has the labels %s" % got
+        vrf_labels = zebra_labels(r1, vrf="red")
+        nh_labels = zebra_labels(r1, gateway=R3)
+        if vrf_labels is None or nh_labels is None:
+            return "zebra did not answer"
+        want_vrf, want_nh = ([got[0]], []) if per_vrf else ([], [got[0]])
+        if vrf_labels != want_vrf:
+            return "zebra has the VRF labels %s of red, not %s" % (vrf_labels, want_vrf)
+        if nh_labels != want_nh:
+            return "zebra has the next-hop labels %s, not %s" % (nh_labels, want_nh)
+        return None
+
+    return check
+
+
 def test_label_auto_and_per_next_hop(tgen):
     """export-label auto: a label of the pool at r2; with per-next-hop as
-    well; back to the manual label and per-vrf (unset)."""
+    well; back to the manual label and per-vrf (unset).
+    Zebra's forwarding entries counted, the switch of the mode
+    alone (auto in both) leaves no per-VRF label in zebra."""
     r1, r2, _, _ = routers(tgen)
     commit_leak(r1, RED=export(label="auto", **imports(100)))
     wait_for(at_r2(r2, RED_RD, NET3, rt=101, labels="pool"), "label auto at r2")
     wait_for(state_has(r1, "red", "label vpn export auto"), "label auto in bgpd")
+    wait_for(forwarding(r1, r2, True), "the per-VRF label in zebra")
     commit_leak(
         r1,
         RED=export(
@@ -572,6 +648,7 @@ def test_label_auto_and_per_next_hop(tgen):
         "per-next-hop in bgpd",
     )
     wait_for(at_r2(r2, RED_RD, NET3, rt=101, labels="pool"), "per-next-hop at r2")
+    wait_for(forwarding(r1, r2, False), "per-next-hop alone in zebra")
     commit_leak(r1, RED=export(**imports(100)))
     wait_for(at_r2(r2, RED_RD, NET3, rt=101, labels=[101]), "label 101 again")
     wait_for(
@@ -584,21 +661,40 @@ def r1_holds(r1, route, present=True):
     "A check: r1's VPN table holds r2's route (RD, prefix), or does not."
 
     def check():
-        if bool(vpn_paths(r1, *route)) == present:
+        paths = vpn_paths(r1, *route)
+        # no answer is no absence
+        if paths is None:
+            return "r1 did not answer"
+        if bool(paths) == present:
             return None
         return "r1's VPN table %s %s %s" % ("lacks" if present else "holds", *route)
 
     return check
 
 
+def refreshes_to_r2(r1):
+    "The ROUTE-REFRESH messages r1 sent r2."
+    out = vtysh_json(r1, "show bgp neighbors %s json" % R2) or {}
+    return out.get(R2, {}).get("messageStats", {}).get("routeRefreshSent", 0)
+
+
 def test_retain_unset_false_true(tgen):
     """retain-all-vpn-routes unset: r1 holds r2's route nobody imports;
     false: pruned, RED's import stays; unset: back (a refresh); true
-    written: kept."""
-    r1, _, r3, _ = routers(tgen)
+    written: kept.
+    False asks r2 for nothing (no ROUTE-REFRESH up to a
+    barrier), so the route went by the prune alone; r1 keeps no routes of
+    r2 inbound, so nothing else could take it away. The topology has no
+    VPN peer downstream of r1 (r2 drops its own routes on the AS path):
+    the downstream observer is in bgp_vpn_leaking/test_bgp_vpn_leaking.py."""
+    r1, r2, r3, _ = routers(tgen)
     wait_for(r1_holds(r1, R2_NONE), "retain unset")
+    # no peer is asked, the prune alone removes the route
+    refreshes = refreshes_to_r2(r1)
     retain(r1, False)
     wait_for(r1_holds(r1, R2_NONE, False), "retain false pruned nothing")
+    barrier(r1, r2)
+    assert refreshes_to_r2(r1) == refreshes, "retain false asked r2 again"
     wait_for(state_has(r1, BASE, "no bgp retain route-target all"), "retain in bgpd")
     wait_for(r1_holds(r1, R2_RED), "retain false took RED's import")
     wait_for(red_has_r2s(r1, r3), "RED's import without retain")
@@ -629,7 +725,7 @@ def test_imports_in_one_commit_without_retain(tgen):
 
 def label_wait(r1):
     out = vtysh_json(r1, "show bgp vrf red ipv4 unicast route-leak json")
-    return out.get("labelExport", {}).get("exportWaitingFor")
+    return (out or {}).get("labelExport", {}).get("exportWaitingFor")
 
 
 def test_zebra_away_label_auto(tgen):
@@ -651,7 +747,7 @@ def test_zebra_away_label_auto(tgen):
         return None if got in ("label", "labelRegistration") else "waits for %s" % got
 
     wait_for(waits, "RED's export does not wait for its label")
-    assert not vpn_paths(r1, RED_RD, NET3), "NET3 in r1's VPN table without a label"
+    assert vpn_paths(r1, RED_RD, NET3) == [], "NET3 in r1's VPN table without a label"
     assert (
         at_r2(r2, RED_RD, NET3, present=False)() is None
     ), "NET3 at r2 without a label"
@@ -750,12 +846,23 @@ def test_refused_while_bgpd_is_away(tgen, root, data, message):
 
 
 def leaking_as_before(r1, r2, r3, r4):
-    "A check: the leaking of the tree as the tests left it, at r2, RED, BLUE and the CEs."
+    """A check: the leaking of the tree as the tests left it, at r2, RED, BLUE
+    and the CEs, and none of r2's routes where the tree imports
+    none: the base, zebra's default VRF, the other tenant and its CE."""
     checks = (
         at_r2(r2, RED_RD, NET3, rt=101, labels=[101]),
         at_r2(r2, BLUE_RD, NET4, rt=BARRIER[0], labels=[102]),
         red_has_r2s(r1, r3),
         has_route(r4, R2_BLUE[1]),
+        # what must not be there as well
+        has_route(r1, R2_RED[1], False),
+        has_route(r1, R2_BLUE[1], False),
+        in_rib(r1, R2_RED[1], "default", False),
+        has_route(r1, R2_BLUE[1], False, vrf="red"),
+        has_route(r1, R2_NONE[1], False, vrf="red"),
+        has_route(r1, R2_RED[1], False, vrf="blue"),
+        has_route(r3, R2_BLUE[1], False),
+        has_route(r4, R2_RED[1], False),
     )
 
     def check():
