@@ -13,66 +13,18 @@
 #include "lib/printfrr.h"
 
 #include "lib/filter.h"
+#include "lib/filter_rules.h"
 #include "lib/plist.h"
 #include "lib/plist_int.h"
 #include "lib/routemap.h"
 
+/* the tree-only rules live in lib/filter_rules.c */
 static enum nb_error prefix_list_length_validate(struct nb_cb_modify_args *args)
 {
-	int type = yang_dnode_get_enum(args->dnode, "../../type");
-	const char *xpath_le = NULL, *xpath_ge = NULL;
-	struct prefix p;
-	uint8_t le, ge;
+	const struct lyd_node *entry = yang_dnode_get_parent(args->dnode, "entry");
 
-	if (type == YPLT_IPV4) {
-		yang_dnode_get_prefix(&p, args->dnode, "../ipv4-prefix");
-		xpath_le = "../ipv4-prefix-length-lesser-or-equal";
-		xpath_ge = "../ipv4-prefix-length-greater-or-equal";
-	} else {
-		yang_dnode_get_prefix(&p, args->dnode, "../ipv6-prefix");
-		xpath_le = "../ipv6-prefix-length-lesser-or-equal";
-		xpath_ge = "../ipv6-prefix-length-greater-or-equal";
-	}
-
-	/*
-	 * Check rule:
-	 * prefix length <= le.
-	 */
-	if (yang_dnode_exists(args->dnode, xpath_le)) {
-		le = yang_dnode_get_uint8(args->dnode, "%s", xpath_le);
-		if (p.prefixlen > le)
-			goto log_and_fail;
-	}
-
-	/*
-	 * Check rule:
-	 * prefix length <= ge.
-	 */
-	if (yang_dnode_exists(args->dnode, xpath_ge)) {
-		ge = yang_dnode_get_uint8(args->dnode, "%s", xpath_ge);
-		if (p.prefixlen > ge)
-			goto log_and_fail;
-	}
-
-	/*
-	 * Check rule:
-	 * ge <= le.
-	 */
-	if (yang_dnode_exists(args->dnode, xpath_le)
-	    && yang_dnode_exists(args->dnode, xpath_ge)) {
-		le = yang_dnode_get_uint8(args->dnode, "%s", xpath_le);
-		ge = yang_dnode_get_uint8(args->dnode, "%s", xpath_ge);
-		if (ge > le)
-			goto log_and_fail;
-	}
-
-	return NB_OK;
-
-log_and_fail:
-	snprintfrr(
-		args->errmsg, args->errmsg_len,
-		"Invalid prefix range for %pFX: Make sure that mask length <= ge <= le",
-		&p);
+	if (filter_rules_plist_lengths_ok(entry, args->errmsg, args->errmsg_len))
+		return NB_OK;
 	return NB_ERR_VALIDATION;
 }
 
@@ -206,225 +158,15 @@ static void cisco_unset_addr_mask(struct in_addr *addr, struct in_addr *mask)
 	mask->s_addr = CISCO_BIN_HOST_WILDCARD_MASK;
 }
 
-static int _acl_is_dup(const struct lyd_node *dnode, void *arg)
-{
-	struct acl_dup_args *ada = arg;
-	int idx;
-
-	/* This entry is the caller, so skip it. */
-	if (ada->ada_entry_dnode
-	    && ada->ada_entry_dnode == dnode)
-		return YANG_ITER_CONTINUE;
-
-	if (strcmp(yang_dnode_get_string(dnode, "action"), ada->ada_action))
-		return YANG_ITER_CONTINUE;
-
-	/* Check if all values match. */
-	for (idx = 0; idx < ADA_MAX_VALUES; idx++) {
-		/* No more values. */
-		if (ada->ada_xpath[idx] == NULL)
-			break;
-
-		/* Not same type, just skip it. */
-		if (!yang_dnode_exists(dnode, ada->ada_xpath[idx]))
-			return YANG_ITER_CONTINUE;
-
-		/* Check if different value. */
-		if (strcmp(yang_dnode_get_string(dnode, "%s",
-						 ada->ada_xpath[idx]),
-			   ada->ada_value[idx]))
-			return YANG_ITER_CONTINUE;
-	}
-
-	ada->ada_found = true;
-	ada->ada_seq = yang_dnode_get_uint32(dnode, "sequence");
-
-	return YANG_ITER_STOP;
-}
-
-bool acl_is_dup(const struct lyd_node *dnode, struct acl_dup_args *ada)
-{
-	ada->ada_found = false;
-
-	yang_dnode_iterate(
-		_acl_is_dup, ada, dnode,
-		"/frr-filter:lib/access-list[type='%s'][name='%s']/entry",
-		ada->ada_type, ada->ada_name);
-
-	return ada->ada_found;
-}
-
 static bool acl_cisco_is_dup(const struct lyd_node *dnode)
 {
-	const struct lyd_node *entry_dnode =
-		yang_dnode_get_parent(dnode, "entry");
-	struct acl_dup_args ada = {};
-	int idx = 0, arg_idx = 0;
-	static const char *cisco_entries[] = {
-		"./host",
-		"./network/address",
-		"./network/mask",
-		"./source-any",
-		"./destination-host",
-		"./destination-network/address",
-		"./destination-network/mask",
-		"./destination-any",
-		NULL
-	};
-
-	/* Initialize. */
-	ada.ada_type = "ipv4";
-	ada.ada_name = yang_dnode_get_string(entry_dnode, "../name");
-	ada.ada_action = yang_dnode_get_string(entry_dnode, "action");
-	ada.ada_entry_dnode = entry_dnode;
-
-	/* Load all values/XPaths. */
-	while (cisco_entries[idx] != NULL) {
-		if (!yang_dnode_exists(entry_dnode, cisco_entries[idx])) {
-			idx++;
-			continue;
-		}
-
-		ada.ada_xpath[arg_idx] = cisco_entries[idx];
-		ada.ada_value[arg_idx] = yang_dnode_get_string(
-			entry_dnode, "%s", cisco_entries[idx]);
-		arg_idx++;
-		idx++;
-	}
-
-	return acl_is_dup(entry_dnode, &ada);
+	return filter_rules_acl_cisco_dup(yang_dnode_get_parent(dnode, "entry"), NULL);
 }
 
-static bool acl_zebra_is_dup(const struct lyd_node *dnode,
-			     enum yang_access_list_type type)
+static bool acl_zebra_is_dup(const struct lyd_node *dnode, enum yang_access_list_type type)
 {
-	const struct lyd_node *entry_dnode =
-		yang_dnode_get_parent(dnode, "entry");
-	struct acl_dup_args ada = {};
-	int idx = 0, arg_idx = 0;
-	static const char *zebra_entries[] = {
-		"./ipv4-prefix",
-		"./ipv4-exact-match",
-		"./ipv6-prefix",
-		"./ipv6-exact-match",
-		"./mac",
-		"./any",
-		NULL
-	};
-
-	/* Initialize. */
-	switch (type) {
-	case YALT_IPV4:
-		ada.ada_type = "ipv4";
-		break;
-	case YALT_IPV6:
-		ada.ada_type = "ipv6";
-		break;
-	case YALT_MAC:
-		ada.ada_type = "mac";
-		break;
-	}
-	ada.ada_name = yang_dnode_get_string(entry_dnode, "../name");
-	ada.ada_action = yang_dnode_get_string(entry_dnode, "action");
-	ada.ada_entry_dnode = entry_dnode;
-
-	/* Load all values/XPaths. */
-	while (zebra_entries[idx] != NULL) {
-		if (!yang_dnode_exists(entry_dnode, zebra_entries[idx])) {
-			idx++;
-			continue;
-		}
-
-		ada.ada_xpath[arg_idx] = zebra_entries[idx];
-		ada.ada_value[arg_idx] = yang_dnode_get_string(
-			entry_dnode, "%s", zebra_entries[idx]);
-		arg_idx++;
-		idx++;
-	}
-
-	return acl_is_dup(entry_dnode, &ada);
-}
-
-static void plist_dnode_to_prefix(const struct lyd_node *dnode, bool *any,
-				  struct prefix *p, int *ge, int *le)
-{
-	*any = false;
-	*ge = 0;
-	*le = 0;
-
-	if (yang_dnode_exists(dnode, "any")) {
-		*any = true;
-		return;
-	}
-
-	switch (yang_dnode_get_enum(dnode, "../type")) {
-	case YPLT_IPV4:
-		yang_dnode_get_prefix(p, dnode, "ipv4-prefix");
-		if (yang_dnode_exists(dnode,
-				      "./ipv4-prefix-length-greater-or-equal"))
-			*ge = yang_dnode_get_uint8(
-				dnode, "./ipv4-prefix-length-greater-or-equal");
-		if (yang_dnode_exists(dnode,
-				      "./ipv4-prefix-length-lesser-or-equal"))
-			*le = yang_dnode_get_uint8(
-				dnode, "./ipv4-prefix-length-lesser-or-equal");
-		break;
-	case YPLT_IPV6:
-		yang_dnode_get_prefix(p, dnode, "ipv6-prefix");
-		if (yang_dnode_exists(dnode,
-				      "./ipv6-prefix-length-greater-or-equal"))
-			*ge = yang_dnode_get_uint8(
-				dnode, "./ipv6-prefix-length-greater-or-equal");
-		if (yang_dnode_exists(dnode,
-				      "./ipv6-prefix-length-lesser-or-equal"))
-			*le = yang_dnode_get_uint8(
-				dnode, "./ipv6-prefix-length-lesser-or-equal");
-		break;
-	}
-}
-
-static int _plist_is_dup(const struct lyd_node *dnode, void *arg)
-{
-	struct plist_dup_args *pda = arg;
-	struct prefix p = {};
-	int ge, le;
-	bool any;
-
-	/* This entry is the caller, so skip it. */
-	if (pda->pda_entry_dnode
-	    && pda->pda_entry_dnode == dnode)
-		return YANG_ITER_CONTINUE;
-
-	if (strcmp(yang_dnode_get_string(dnode, "action"), pda->pda_action))
-		return YANG_ITER_CONTINUE;
-
-	plist_dnode_to_prefix(dnode, &any, &p, &ge, &le);
-
-	if (pda->any) {
-		if (!any)
-			return YANG_ITER_CONTINUE;
-	} else {
-		if (!prefix_same(&pda->prefix, &p) || pda->ge != ge
-		    || pda->le != le)
-			return YANG_ITER_CONTINUE;
-	}
-
-	pda->pda_found = true;
-	pda->pda_seq = yang_dnode_get_uint32(dnode, "sequence");
-
-	return YANG_ITER_STOP;
-}
-
-bool plist_is_dup(const struct lyd_node *dnode, struct plist_dup_args *pda)
-{
-	pda->pda_found = false;
-
-	yang_dnode_iterate(
-		_plist_is_dup, pda, dnode,
-		"/frr-filter:lib/prefix-list[type='%s'][name='%s']/entry",
-		pda->pda_type, pda->pda_name);
-
-	return pda->pda_found;
+	/* the type is the entry's list's, filter_rules_acl_zebra_dup() reads it there */
+	return filter_rules_acl_zebra_dup(yang_dnode_get_parent(dnode, "entry"), NULL);
 }
 
 /*

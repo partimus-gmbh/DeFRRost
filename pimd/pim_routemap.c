@@ -705,8 +705,13 @@ void pim_route_map_init(void)
 	route_map_delete_hook(pim_route_map_delete);
 	route_map_event_hook(pim_route_map_event);
 
-	route_map_match_interface_hook(generic_match_add);
-	route_map_no_match_interface_hook(generic_match_delete);
+	/*
+	 * No hook for `match interface` of frr-route-map: pimd installs no
+	 * rule "interface", so every such clause would fail in APPLY. The
+	 * interface a join or report arrives on is its own clause,
+	 * multicast-interface. Without the hook the common clause is one
+	 * pimd does not apply, as in the other daemons that lack it.
+	 */
 
 	route_map_install_match(&route_match_source_cmd);
 	route_map_install_match(&route_match_source_v6_cmd);
