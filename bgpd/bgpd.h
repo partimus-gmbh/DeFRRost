@@ -2786,7 +2786,10 @@ enum bgp_create_error_code {
 
 	/*BGP Open Policy ERRORS */
 	BGP_ERR_INVALID_ROLE_NAME = -35,
-	BGP_ERR_INVALID_INTERNAL_ROLE = -36
+	BGP_ERR_INVALID_INTERNAL_ROLE = -36,
+
+	/* an address of the default VRF is one instance's */
+	BGP_ERR_PEER_ADDRESS_OTHER_INSTANCE = -37
 };
 
 /*
@@ -2883,6 +2886,29 @@ extern bool peer_address_held(struct peer_connection *connection);
  */
 extern void bgp_connection_hash_add(struct peer_connection *connection);
 extern void bgp_connection_hash_del(struct peer_connection *connection);
+/*
+ * The instances of the default VRF, the base instance and the views, share
+ * its addresses: one listening socket, one TCP MD5 key per address on it.
+ * So an address there belongs to one neighbor of one of them, as within
+ * one instance (peer_address_held()): a second address neighbor of it in
+ * another instance is refused (BGP_ERR_PEER_ADDRESS_OTHER_INSTANCE), a
+ * neighbor on an interface yields it to an address neighbor of any of
+ * them, and a connection of the default VRF is taken by whichever of them
+ * holds its address. An instance of a VRF has its addresses to itself.
+ */
+/* Whether bgp is an instance of the default VRF: the base instance or a view. */
+extern bool bgp_in_default_vrf(const struct bgp *bgp);
+/*
+ * peer_lookup() over the instances that share the addresses of bgp: bgp
+ * first, then, for an instance of the default VRF, the others of it. bgp
+ * NULL: the default VRF without a base instance (an incoming connection).
+ */
+extern struct peer *peer_lookup_shared(struct bgp *bgp, union sockunion *su);
+/*
+ * peer_lookup_dynamic_neighbor() over the same instances: the first one
+ * with a listen range that takes su makes the dynamic neighbor.
+ */
+extern struct peer *peer_lookup_dynamic_shared(struct bgp *bgp, union sockunion *su);
 extern int peer_group_listen_range_del(struct peer_group *group, struct prefix *range);
 extern struct peer_group *peer_group_lookup(struct bgp *bgp, const char *name);
 extern struct peer_group *peer_group_get(struct bgp *bgp, const char *name);

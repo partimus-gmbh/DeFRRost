@@ -2163,7 +2163,8 @@ struct peer *peer_lookup_address(struct bgp *bgp, union sockunion *su)
 
 bool peer_address_held(struct peer_connection *connection)
 {
-	struct peer *holder = peer_lookup(connection->peer->bgp, &connection->su);
+	/* in every instance that shares the address */
+	struct peer *holder = peer_lookup_shared(connection->peer->bgp, &connection->su);
 
 	return holder && holder != connection->peer;
 }
@@ -2179,7 +2180,8 @@ bool peer_address_held(struct peer_connection *connection)
  */
 static void peer_address_claim(struct peer *peer)
 {
-	struct peer *holder = peer_lookup(peer->bgp, &peer->connection->su);
+	/* also from an instance that shares the address */
+	struct peer *holder = peer_lookup_shared(peer->bgp, &peer->connection->su);
 
 	if (!holder || !holder->conf_if)
 		return;
@@ -2202,14 +2204,88 @@ static void peer_address_free(struct peer *peer)
 {
 	struct listnode *node;
 	struct peer *other;
+	struct listnode *bnode;
+	struct bgp *bgp;
 
-	for (ALL_LIST_ELEMENTS_RO(peer->bgp->peer, node, other))
-		if (other->conf_if && peer_is_config_node(other) &&
-		    CHECK_FLAG(other->sflags, PEER_STATUS_ADDR_HELD) &&
-		    !peer_established(other->connection))
-			BGP_EVENT_ADD(other->connection, BGP_Start);
+	/* the waiting neighbors of every instance that shares the address */
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, bnode, bgp)) {
+		if (bgp != peer->bgp &&
+		    (!bgp_in_default_vrf(bgp) || !bgp_in_default_vrf(peer->bgp)))
+			continue;
+		for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, other))
+			if (other->conf_if && peer_is_config_node(other) &&
+			    CHECK_FLAG(other->sflags, PEER_STATUS_ADDR_HELD) &&
+			    !peer_established(other->connection))
+				BGP_EVENT_ADD(other->connection, BGP_Start);
+		/* the instances */
+	}
 }
 
+bool bgp_in_default_vrf(const struct bgp *bgp)
+{
+	return bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT ||
+	       bgp->inst_type == BGP_INSTANCE_TYPE_VIEW;
+}
+
+struct peer *peer_lookup_shared(struct bgp *bgp, union sockunion *su)
+{
+	struct listnode *node;
+	struct bgp *other;
+	struct peer *peer = bgp ? peer_lookup(bgp, su) : NULL;
+
+	if (peer || (bgp && !bgp_in_default_vrf(bgp)))
+		return peer;
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, other)) {
+		if (other == bgp || !bgp_in_default_vrf(other))
+			continue;
+		peer = peer_lookup(other, su);
+		if (peer)
+			return peer;
+	}
+	return NULL;
+}
+
+struct peer *peer_lookup_dynamic_shared(struct bgp *bgp, union sockunion *su)
+{
+	struct listnode *node;
+	struct bgp *other;
+	struct peer *peer = bgp ? peer_lookup_dynamic_neighbor(bgp, su) : NULL;
+
+	if (peer || (bgp && !bgp_in_default_vrf(bgp)))
+		return peer;
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, other)) {
+		if (other == bgp || !bgp_in_default_vrf(other))
+			continue;
+		peer = peer_lookup_dynamic_neighbor(other, su);
+		if (peer)
+			return peer;
+	}
+	return NULL;
+}
+
+/*
+ * The configured address neighbor at su of another instance that shares
+ * the addresses of bgp (a dynamic one comes and goes with its connection
+ * and is not counted), NULL where there is none. The creators of an
+ * address neighbor refuse su then.
+ */
+static struct peer *peer_address_other_instance(struct bgp *bgp, union sockunion *su)
+{
+	struct listnode *node;
+	struct bgp *other;
+	struct peer *peer;
+
+	if (!bgp_in_default_vrf(bgp))
+		return NULL;
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, other)) {
+		if (other == bgp || !bgp_in_default_vrf(other))
+			continue;
+		peer = peer_lookup_address(other, su);
+		if (peer && !peer_dynamic_neighbor(peer))
+			return peer;
+	}
+	return NULL;
+}
 
 static int bgp_peer_conf_if_to_su_update_v4(struct peer_connection *connection,
 					    struct interface *ifp)
@@ -2803,6 +2879,10 @@ int peer_remote_as(struct bgp *bgp, union sockunion *su, const char *conf_if,
 	} else {
 		if (conf_if)
 			return BGP_ERR_NO_INTERFACE_CONFIG;
+
+		/* an address of the default VRF is one instance's */
+		if (peer_address_other_instance(bgp, su))
+			return BGP_ERR_PEER_ADDRESS_OTHER_INSTANCE;
 
 		/* the AS it is sent: peer_local_as_derive() */
 		peer = peer_create(su, conf_if, bgp, *as, as_type, NULL, true, as_str,
@@ -4321,6 +4401,10 @@ int peer_group_bind(struct bgp *bgp, union sockunion *su, struct peer *peer,
 			return BGP_ERR_PEER_GROUP_NO_REMOTE_AS;
 		}
 
+		/* an address of the default VRF is one instance's */
+		if (peer_address_other_instance(bgp, su))
+			return BGP_ERR_PEER_ADDRESS_OTHER_INSTANCE;
+
 		peer = peer_create(su, NULL, bgp, group->conf->as, group->conf->as_type, group,
 				   true, NULL, CONNECTION_OUTGOING);
 		peer_defaults_apply(peer);
@@ -5285,7 +5369,12 @@ int bgp_delete(struct bgp *bgp)
 					   peer);
 			peer_delete(peer);
 		} else {
-			peer_notify_unconfig(peer->connection);
+			/*
+			 * Told once: the shutdown above went on each connection
+			 * where a NOTIFICATION may go, and the connection keeps
+			 * its state until its stop runs, so a second Cease (peer
+			 * de-configured) would go out behind it.
+			 */
 			peer_delete(peer);
 		}
 	}

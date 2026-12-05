@@ -533,11 +533,16 @@ static void bgp_accept(struct event *event)
 	/* Set TCP keepalive when TCP keepalive is enabled */
 	bgp_update_setsockopt_tcp_keepalive(bgp, bgp_sock);
 
-	/* Check remote IP address */
-	peer = peer_lookup(bgp, &su);
+	/*
+	 * Check remote IP address
+	 * A connection of the default VRF (bgp the base
+	 * instance, NULL without one) is taken by the instance of the default
+	 * VRF that holds its address, a view too, and by no instance of a VRF.
+	 */
+	peer = peer_lookup_shared(bgp, &su);
 
 	if (!peer) {
-		struct peer *dynamic_peer = peer_lookup_dynamic_neighbor(bgp, &su);
+		struct peer *dynamic_peer = peer_lookup_dynamic_shared(bgp, &su);
 
 		if (dynamic_peer) {
 			if (peergroup_flag_check(dynamic_peer, PEER_FLAG_RPKI_STRICT) &&
@@ -625,11 +630,12 @@ static void bgp_accept(struct event *event)
 	}
 
 	if (!peer) {
+		/* in the default VRF without a base instance bgp is NULL */
 		if (bgp_debug_neighbor_events(NULL)) {
-			zlog_debug(
-				"[Event] %s connection rejected(%s:%u:%s) - not configured and not valid for dynamic",
-				inet_sutop(&su, buf), bgp->name_pretty, bgp->as,
-				VRF_LOGNAME(vrf_lookup_by_id(bgp->vrf_id)));
+			zlog_debug("[Event] %s connection rejected(%s:%u:%s) - not configured and not valid for dynamic",
+				   inet_sutop(&su, buf),
+				   bgp ? bgp->name_pretty : "no base instance", bgp ? bgp->as : 0,
+				   VRF_LOGNAME(vrf_lookup_by_id(bgp ? bgp->vrf_id : VRF_DEFAULT)));
 		}
 		close(bgp_sock);
 		return;
