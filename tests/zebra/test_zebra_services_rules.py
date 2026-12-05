@@ -83,6 +83,10 @@ CASES += [
 ]
 
 CASES += [
+    "order: three users of one value against their order name the first two",
+]
+
+CASES += [
     "legacy l3vni-id: a bridge domain's VNI that is a legacy l3vni-id",
     "legacy l3vni-id: an l3vpn's L3VNI that is a legacy l3vni-id of another VRF",
     "legacy l3vni-id: an l3vpn's L3VNI in a VRF with a legacy l3vni-id, by its effective VRF name",

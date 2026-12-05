@@ -142,6 +142,17 @@ def check_r1_at_r2_all(tgen, present):
     return None
 
 
+def flood_entry(router, vni, vtep):
+    """The kernel floods vni's BUM traffic to vtep: the all-zero MAC with
+    dst vtep in the bridge FDB of vxlan<vni> (zebra's remote VTEP, seen
+    where it forwards)."""
+    out = router.cmd("bridge fdb show dev vxlan%d" % vni)
+    return any(
+        line.startswith("00:00:00:00:00:00") and ("dst %s " % vtep) in line + " "
+        for line in out.splitlines()
+    )
+
+
 def restart_bgpd(r1, model):
     """Kill r1's bgpd (no goodbye: graceful restart applies as configured)
     and start it in model or classic mode. A model bgpd takes mgmtd's
@@ -244,6 +255,10 @@ def test_classic_restart_with_gr_record(tgen):
     expect(check_evpn_on, r1, evpnMode="classic", advertiseAllVni=True)
     for vni in ALL:
         assert remote_vteps(r1, vni) == ["10.0.0.2"], (vni, remote_vteps(r1, vni))
+        # and in the kernel, not only in zebra's table
+        assert flood_entry(r1, vni, "10.0.0.2"), r1.cmd(
+            "bridge fdb show dev vxlan%d" % vni
+        )
     config(r1, classic_bgp(True))
     expect(
         lambda: (

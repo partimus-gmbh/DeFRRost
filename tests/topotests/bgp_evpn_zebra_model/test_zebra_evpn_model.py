@@ -44,7 +44,6 @@ from evpn_mode_lib import (
     check_evpn_off,
     check_evpn_on,
     check_l2_vnis,
-    check_no_l2,
     check_r1_at_r2,
     check_vni_type,
     del_vni,
@@ -282,16 +281,25 @@ def test_replay_undeclared_vni_done_alone(tgen):
 
 
 def test_vni_moved_from_bridge_domain_to_l3vni(tgen):
-    """bd300 goes, then VRF RED takes VNI 300 as its legacy L3VNI: two
+    """bd300 goes, then VRF RED takes VNI 300 as its legacy l3vni-id: two
     commits (frr-vrf is not model-driven). Undeclared, the L2
-    object of 300 is retired; as the L3VNI it gets no L2 zevpn. Back: the
-    L3VNI goes while nothing declares 300 (no L2 zevpn by the
-    transition), bd300 declares it again (L2 once more)."""
+    object of 300 is retired. A model bgpd's zebra does not realize the
+    legacy l3vni-id: no VNI 300 at
+    all, RED's said ignored (check_no_l2 accepts the absent
+    VNI as the L3 phase; the L3 to L2 way back is
+    test_zebra_evpn_svd's). Back: the l3vni-id goes, bd300 declares
+    300 again (L2 once more)."""
     r1 = tgen.gears["r1"]
     edit_ok(r1, "remove", L3VPN + "/vpls[name='bd300']")
     expect(check_vni_type, r1, 300, None)
     config(r1, VRF_RED + "vni 300\nexit-vrf\n")
-    expect(check_no_l2, r1, 300)
+    expect(
+        check_evpn_on,
+        r1,
+        evpnMode="model",
+        legacyL3vniIgnored=[{"vrf": "RED", "vni": 300}],
+    )
+    assert check_vni_type(r1, 300, None) is None, check_vni_type(r1, 300, None)
     expect(check_vni_type, r1, 100, "L2")
     config(r1, VRF_RED + "no vni 300\nexit-vrf\n")
     expect(check_vni_type, r1, 300, None)

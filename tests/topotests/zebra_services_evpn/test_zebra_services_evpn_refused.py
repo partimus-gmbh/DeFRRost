@@ -350,6 +350,79 @@ def send_in_use(router):
     return None
 
 
+# The settings in use of bd100 that zebra reports, per built community leaf.
+IN_USE = {
+    "default-gateway-community": (("oper-receive", "receive-origin"),),
+    "arp-nd-community": (
+        ("oper-send", "send-origin"),
+        ("oper-default-router-flag", "default-router-flag-origin"),
+        ("oper-receive-immutable-flag", "receive-immutable-flag-origin"),
+        ("oper-anycast-override-flag", "anycast-override-flag-origin"),
+    ),
+}
+
+
+def in_use(router):
+    """Every community setting zebra has in use for bd100, with its origin:
+    {(container, oper leaf): (value, origin)}, {} if bd100 is absent."""
+    out = router.vtysh_cmd("show mgmt get-data %s json" % VPLS)
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return {}
+    for l3vpn in data.get(MODULE, {}).get("l3vpn", []):
+        for vpls in l3vpn.get("vpls", []):
+            for dom in vpls.get("domain", []):
+                if dom.get("name") != "dc":
+                    continue
+                got = {}
+                for container, leaves in IN_USE.items():
+                    values = dom.get("evpn", {}).get(container, {})
+                    for oper, origin in leaves:
+                        got[(container, oper)] = (values.get(oper), values.get(origin))
+                return got
+    return {}
+
+
+def built_in_use(origin, send_origin=None):
+    """What zebra has in use for bd100 when every community value of BUILT
+    comes from origin (send's from send_origin, if given)."""
+    values = {
+        ("default-gateway-community", "oper-receive"): "as-static",
+        ("arp-nd-community", "oper-send"): "gateway-only",
+        ("arp-nd-community", "oper-default-router-flag"): "router",
+        ("arp-nd-community", "oper-receive-immutable-flag"): "ignore",
+        ("arp-nd-community", "oper-anycast-override-flag"): "disable",
+    }
+    want = {key: (value, origin) for key, value in values.items()}
+    if send_origin:
+        want[("arp-nd-community", "oper-send")] = ("gateway-only", send_origin)
+    return want
+
+
+def zebra_uses(router, want):
+    "A check: zebra has every community setting of bd100 in use as want."
+
+    def check():
+        got = in_use(router)
+        wrong = {key: got.get(key) for key in want if got.get(key) != want[key]}
+        return None if not wrong else "in use %s, expected %s" % (wrong, want)
+
+    return check
+
+
+def vxlan_enabled(router):
+    "A check: zebra applies the domain's vxlan admin-state enable."
+
+    def check():
+        out = router.vtysh_cmd("show evpn json", isjson=True)
+        if out.get("declaredVxlanEnabled") is True:
+            return None
+        return "show evpn: %s" % out
+
+    return check
+
+
 def zebra_sends(router, want):
     "A check: zebra's send in use of bd100 is want (value, origin)."
 
@@ -379,6 +452,21 @@ def test_the_built_leaves_are_taken(tgen):
         zebra_sends(r1, ("gateway-only", "bridge-domain")),
         "zebra did not take the bridge domain",
     )
+    # every built leaf read where zebra applies it
+    wait_for(
+        zebra_uses(r1, built_in_use("bridge-domain")), "the bridge domain's values"
+    )
+    wait_for(vxlan_enabled(r1), "the domain's vxlan admin-state")
+    # each level in turn: the bridge domain's go, the domain's apply
+    for container in IN_USE:
+        edit_ok(r1, "remove", X_BD + "/evpn/" + container)
+    wait_for(zebra_uses(r1, built_in_use("domain")), "the domain's values")
+    # the domain's go, the node's apply
+    for container in IN_USE:
+        edit_ok(r1, "remove", X_DOM + "/evpn/" + container)
+    wait_for(zebra_uses(r1, built_in_use("global")), "the node's values")
+    edit_ok(r1, "merge", ROOT, BUILT)
+    wait_for(zebra_uses(r1, built_in_use("bridge-domain")), "BUILT again")
 
 
 @pytest.mark.parametrize("data,message", REFUSED, ids=IDS)
@@ -429,6 +517,12 @@ def test_the_daemons_take_mgmtds_running(tgen):
         zebra_sends(r1, ("gateway-only", "domain")),
         "zebra did not take mgmtd's running",
     )
+    # and every other built leaf, from the bridge domain
+    wait_for(
+        zebra_uses(r1, built_in_use("bridge-domain", send_origin="domain")),
+        "zebra did not take every setting of mgmtd's running",
+    )
+    wait_for(vxlan_enabled(r1), "the domain's vxlan admin-state after the restart")
 
 
 if __name__ == "__main__":

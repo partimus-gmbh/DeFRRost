@@ -110,10 +110,17 @@ def seed(router, preference, vrf):
     assert runs(router, preference, vrf) is None
 
 
+def hold_state(router, daemon):
+    """The hold and the kept apply of daemon's hook (apply-state
+    also names the last transaction applied, appliedTxnId)."""
+    state = apply_state(router, daemon)
+    return {key: state[key] for key in ("hold", "held", "heldTxnId") if key in state}
+
+
 def no_hold(router):
     "Neither daemon holds or keeps an apply."
     for daemon in ("bgpd", "zebra"):
-        state = apply_state(router, daemon)
+        state = hold_state(router, daemon)
         assert state == {"hold": False, "held": False}, "%s: %s" % (daemon, state)
 
 
@@ -160,7 +167,7 @@ def test_a_hold_released_before_any_commit_holds_nothing(tgen):
     r1 = tgen.gears["r1"]
     seed(r1, 130, "before")
     hook(r1, "zebra", HOLD)
-    assert apply_state(r1, "zebra") == {"hold": True, "held": False}
+    assert hold_state(r1, "zebra") == {"hold": True, "held": False}
     hook(r1, "zebra", RELEASE)
     no_hold(r1)
     edit_ok(r1, *bgp_edit(140))
