@@ -109,6 +109,8 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_model_rules.c \
 	bgpd/bgp_model_vpn.c \
 	# end
+# zebra's table of the EVPN service leaves, read by the shared rules
+bgpd_libbgp_a_SOURCES += zebra/zebra_services_model.c
 
 noinst_HEADERS += \
 	bgpd/bgp_addpath.h \

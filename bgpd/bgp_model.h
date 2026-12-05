@@ -602,10 +602,23 @@ extern enum bgp_model_af bgp_model_af_by_name(const char *name);
 #define BGP_MODEL_SERVICES "/frr-services:services"
 
 extern const char *bgp_model_tenant_vrf(const struct lyd_node *l3vpn);
+/*
+ * A tenant has BGP also where
+ * one of its domain entries declares an l3vni (the IP-VRF lives in the
+ * tenant's instance), then the node is returned with its defaults only.
+ */
 extern const struct lyd_node *bgp_model_tenant_bgp(const struct lyd_node *l3vpn);
 /* The l3vpn entries of a tree (root: any node of it), the first with at NULL. */
 extern const struct lyd_node *bgp_model_tenant_next(const struct lyd_node *root,
 						    const struct lyd_node *at);
+/*
+ * The l3vpn entries with BGP (bgp_model_tenant_bgp()) of a tree, in its
+ * order, the first with at NULL: the walk of every pass over the tenants'
+ * instances. A walk that checks every service (the reserved name base)
+ * uses bgp_model_tenant_next().
+ */
+extern const struct lyd_node *bgp_model_tenant_next_bgp(const struct lyd_node *root,
+							const struct lyd_node *at);
 /* The l3vpn with BGP whose VRF is vrf in the tree of root, NULL where none. */
 extern const struct lyd_node *bgp_model_tenant_of_vrf(const struct lyd_node *root, const char *vrf);
 /*
@@ -632,6 +645,24 @@ extern int bgp_model_tenant_refused(const struct lyd_node *l3vpn, char *errmsg, 
 	"this is the default VRF, which runs the base instance: the BGP of a tenant needs a VRF of its own"
 #define BGP_MODEL_TENANT_NO_AS                                                                    \
 	"the BGP of a tenant needs an AS: write autonomous-system in it or in the base instance"
+/*
+ * A tenant whose VRF has the name that zebra
+ * gives the default VRF later than the commit that made its instance
+ * (zebra started after it, or another default VRF name). The instance
+ * stays unlinked (bgp_vrf_enable() never links an instance to the default
+ * VRF) and pending: bgp_model_tenant_pending() gives this reason, shown by
+ * show bgp vrfs (json: "pendingReason") and logged at the VRF's enable. It
+ * recovers by itself when either name changes: the l3vpn takes another
+ * VRF (a commit ends the instance and makes one there), or the default VRF
+ * gets another name and a VRF of the tenant's name appears (its enable
+ * links it). A commit while the clash holds is refused
+ * (BGP_MODEL_TENANT_DEFAULT_VRF).
+ */
+#define BGP_MODEL_TENANT_DEFAULT_VRF_LATE                                                         \
+	"zebra gives the default VRF this name, which runs the base instance: the tenant's instance waits unlinked until the l3vpn takes another VRF or the default VRF another name"
+/* The reason the instance bgp is pending, NULL where it is not (or bgpd runs classic). */
+struct bgp;
+extern const char *bgp_model_tenant_pending(const struct bgp *bgp);
 
 /*
  * The nodes of frr-services whose change runs the rules of frr-bgp
@@ -712,6 +743,42 @@ extern bool bgp_model_vpn_has_rt(const struct lyd_node *vpn, const char *set);
 /* behind "export-label N is in A and in B: " */
 #define BGP_MODEL_VPN_SHARED_LABEL                                                                \
 	"a manual label leads to one VRF in zebra, so two instances cannot export with it"
+
+/*
+ * The rules on the EVPN settings of frr-services (bgp_model_evpn_rules(),
+ * in bgp_model_instance_rules()). The refusals follow the path of the node
+ * and ": ", or the value and the two users.
+ * A leaf only bgpd applies (a row of zebra's table of EVPN service
+ * leaves with the owner bgpd alone), written itself, with no base instance
+ * with an AS. A row zebra owns too (the domain, the VNI of a bridge
+ * domain) and a default need nothing of bgpd.
+ */
+#define BGP_MODEL_EVPN_NO_BASE                                                                    \
+	"bgpd applies this EVPN setting in the EVPN of the base instance: write the base instance's autonomous-system"
+/* a setting of an IP-VRF (l3vpn/domain/evpn) without the l3vni of the entry */
+#define BGP_MODEL_EVPN_NO_L3VNI                                                                   \
+	"an IP-VRF exists only with an L3VNI: write l3vni in the same domain entry"
+/* l3vpn/evpn/rt2-irb-model without an l3vni in any domain entry of the l3vpn */
+#define BGP_MODEL_EVPN_RT2_NO_L3VNI                                                               \
+	"the IRB model of a tenant needs its IP-VRF: write l3vni in a domain entry of the l3vpn"
+/* a bridge domain's subnet routes without the tenant's L3VNI in its domain */
+#define BGP_MODEL_EVPN_SUBNET_NO_L3VNI                                                            \
+	"subnet routes are IP prefix routes of the tenant's IP-VRF: write l3vni in the l3vpn's entry of this domain"
+/* gateway-ip or readvertise-evpn-routes written while advertise is not enable */
+#define BGP_MODEL_EVPN_NO_ADVERTISE                                                               \
+	"this setting shapes the advertised IP prefix routes: write advertise enable in the family"
+/* behind "rd RD is in A and in B: " */
+#define BGP_MODEL_EVPN_SHARED_RD                                                                  \
+	"an RD names the routes of one EVPN instance (RFC 7432 section 7.9), so two cannot use it"
+/* behind "automatic RD index N is in A and in B: " */
+#define BGP_MODEL_EVPN_SHARED_INDEX                                                               \
+	"two automatic RDs with one index are one RD: write rd auto-index or an RD in one of them"
+/* behind the path of the entry */
+#define BGP_MODEL_EVPN_NO_INDEX                                                                   \
+	"the automatic RD takes the VNI as its index, which is at most 65535: write rd auto-index or an RD"
+/* behind "rd RD of A is the automatic RD of B: " */
+#define BGP_MODEL_EVPN_AUTO_RD_TAKEN                                                              \
+	"the base instance's router-id and the index make this RD: write another RD or index"
 
 /*
  * bgpd/bgp_model_vpn.c, bgpd only: the leak policy of both unicast

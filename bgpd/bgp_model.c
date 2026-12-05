@@ -1518,6 +1518,17 @@ static struct bgp *running_tenant(const char *vrf)
 	return bgp && !CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO) ? bgp : NULL;
 }
 
+const char *bgp_model_tenant_pending(const struct bgp *bgp)
+{
+	struct vrf *vrf;
+
+	if (!model_mode || bgp->inst_type != BGP_INSTANCE_TYPE_VRF || !bgp->name ||
+	    CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO) || bgp->vrf_id != VRF_UNKNOWN)
+		return NULL;
+	vrf = vrf_lookup_by_name(bgp->name);
+	return vrf && vrf->vrf_id == VRF_DEFAULT ? BGP_MODEL_TENANT_DEFAULT_VRF_LATE : NULL;
+}
+
 /* The name of an l3vpn entry, its service key. */
 static const char *tenant_name(const struct lyd_node *l3vpn)
 {
@@ -1635,10 +1646,9 @@ static int bgp_model_tenants_validate(const struct lyd_node *old, const struct l
 	bgp_model_tenant_index_free(&new_idx);
 	if (ret != NB_OK)
 		return ret;
-	for (l3vpn = bgp_model_tenant_next(new, NULL); l3vpn;
-	     l3vpn = bgp_model_tenant_next(new, l3vpn)) {
-		if (!bgp_model_tenant_bgp(l3vpn))
-			continue;
+	/* the tenants with BGP */
+	for (l3vpn = bgp_model_tenant_next_bgp(new, NULL); l3vpn;
+	     l3vpn = bgp_model_tenant_next_bgp(new, l3vpn)) {
 		vrf = vrf_lookup_by_name(bgp_model_tenant_vrf(l3vpn));
 		if (vrf && vrf->vrf_id == VRF_DEFAULT) {
 			snprintfrr(errmsg, errmsg_len, "VRF %s: %s", vrf->name,
@@ -1977,13 +1987,12 @@ static void bgp_model_tenants_apply(const struct lyd_node *new)
 	char text[256];
 	as_t as;
 
-	for (l3vpn = bgp_model_tenant_next(new, NULL); l3vpn;
-	     l3vpn = bgp_model_tenant_next(new, l3vpn)) {
+	/* the tenants with BGP */
+	for (l3vpn = bgp_model_tenant_next_bgp(new, NULL); l3vpn;
+	     l3vpn = bgp_model_tenant_next_bgp(new, l3vpn)) {
 		struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 
 		node = bgp_model_tenant_bgp(l3vpn);
-		if (!node)
-			continue;
 		vrf = bgp_model_tenant_vrf(l3vpn);
 		bgp = running_tenant(vrf);
 		ret = BGP_CFG_OK;
@@ -2037,10 +2046,11 @@ static void bgp_model_instances_neighbors_apply(const struct lyd_node *new,
 		if (bgp)
 			bgp_model_neighbors_depart(bgp, view);
 	}
-	for (l3vpn = bgp_model_tenant_next(root, NULL); l3vpn;
-	     l3vpn = bgp_model_tenant_next(root, l3vpn)) {
+	/* the tenants with BGP */
+	for (l3vpn = bgp_model_tenant_next_bgp(root, NULL); l3vpn;
+	     l3vpn = bgp_model_tenant_next_bgp(root, l3vpn)) {
 		tenant = bgp_model_tenant_bgp(l3vpn);
-		bgp = tenant ? running_tenant(bgp_model_tenant_vrf(l3vpn)) : NULL;
+		bgp = running_tenant(bgp_model_tenant_vrf(l3vpn));
 		if (bgp)
 			bgp_model_neighbors_depart(bgp, tenant);
 	}
@@ -2051,10 +2061,11 @@ static void bgp_model_instances_neighbors_apply(const struct lyd_node *new,
 		if (bgp)
 			bgp_model_late_unsets_apply(bgp, view, all);
 	}
-	for (l3vpn = bgp_model_tenant_next(root, NULL); l3vpn;
-	     l3vpn = bgp_model_tenant_next(root, l3vpn)) {
+	/* the tenants with BGP */
+	for (l3vpn = bgp_model_tenant_next_bgp(root, NULL); l3vpn;
+	     l3vpn = bgp_model_tenant_next_bgp(root, l3vpn)) {
 		tenant = bgp_model_tenant_bgp(l3vpn);
-		bgp = tenant ? running_tenant(bgp_model_tenant_vrf(l3vpn)) : NULL;
+		bgp = running_tenant(bgp_model_tenant_vrf(l3vpn));
 		if (bgp)
 			bgp_model_late_unsets_apply(bgp, tenant, all);
 	}
@@ -2065,10 +2076,11 @@ static void bgp_model_instances_neighbors_apply(const struct lyd_node *new,
 		if (bgp)
 			bgp_model_neighbors_apply(bgp, view);
 	}
-	for (l3vpn = bgp_model_tenant_next(root, NULL); l3vpn;
-	     l3vpn = bgp_model_tenant_next(root, l3vpn)) {
+	/* the tenants with BGP */
+	for (l3vpn = bgp_model_tenant_next_bgp(root, NULL); l3vpn;
+	     l3vpn = bgp_model_tenant_next_bgp(root, l3vpn)) {
 		tenant = bgp_model_tenant_bgp(l3vpn);
-		bgp = tenant ? running_tenant(bgp_model_tenant_vrf(l3vpn)) : NULL;
+		bgp = running_tenant(bgp_model_tenant_vrf(l3vpn));
 		if (bgp)
 			bgp_model_neighbors_apply(bgp, tenant);
 	}
@@ -2264,6 +2276,17 @@ static const char *const bgp_config_xpaths[] = {
 	"/frr-bgp-policy:bgp-policy",
 	L3VPN "/vrf",
 	L3VPN "/frr-bgp:bgp",
+	/*
+	 * The EVPN nodes the rules read
+	 * (bgp_model_validate_on): bgpd validates the same tree as mgmtd, the
+	 * leafrefs of the domain names find their domains, and a tenant with
+	 * an l3vni has BGP in bgpd as in mgmtd.
+	 */
+	BGP_MODEL_SERVICES "/evpn",
+	BGP_MODEL_SERVICES "/domain",
+	L3VPN "/evpn",
+	L3VPN "/domain",
+	L3VPN "/vpls/domain",
 };
 
 /*
