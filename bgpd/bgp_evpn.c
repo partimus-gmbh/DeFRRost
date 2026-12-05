@@ -6518,7 +6518,8 @@ static void bgp_evpn_l2vni_form_auto_rt_eval(struct bgp *bgp, struct bgpevpn *vp
 {
 	vni_t vni = vpn->vni;
 
-	if (bgp->autort_rfc8365_export)
+	/* the VNI's own format */
+	if (vpn->autort_rfc8365_export)
 		SET_FLAG(vni, EVPN_AUTORT_VXLAN);
 	encode_route_target_as((bgp->as & 0xFFFF), vni, eval, true);
 }
@@ -6555,7 +6556,8 @@ void bgp_evpn_l2vni_regenerate_effective_import_rts(struct bgp *bgp, struct bgpe
 	if (bgp_evpn_l2vni_should_generate_import_auto_rt(vpn)) {
 		vni_t vni = vpn->vni;
 
-		if (bgp->autort_rfc8365_import)
+		/* the VNI's own format */
+		if (vpn->autort_rfc8365_import)
 			SET_FLAG(vni, EVPN_AUTORT_VXLAN);
 
 		bgp_evpn_l2vni_add_effective_wildcard_import_rt(vpn, htonl(vni));
@@ -8302,6 +8304,9 @@ struct bgpevpn *bgp_evpn_new(struct bgp *bgp, vni_t vni, struct ipaddr *originat
 	bgp_evpn_effective_fq_rt_slu_init(&vpn->effective_fq_import_rts);
 	bgp_evpn_effective_fq_rt_slu_init(&vpn->effective_fq_export_rts);
 	bgp_rd_index_alloc(&vpn->rd_id, BGP_RD_INDEX_VNI, vpn);
+	/* a new VNI takes the format of its instance */
+	vpn->autort_rfc8365_import = bgp->autort_rfc8365_import;
+	vpn->autort_rfc8365_export = bgp->autort_rfc8365_export;
 	derive_rd_rt_for_vni(bgp, vpn);
 
 	/* Initialize EVPN route tables. */
@@ -9108,6 +9113,19 @@ int bgp_evpn_local_l3vni_del(vni_t l3vni, vrf_id_t vrf_id)
 		flog_err(EC_BGP_NO_DFLT,
 			 "Cannot process L3VNI %u ADD - EVPN BGP instance is shutting down", l3vni);
 		return -1;
+	}
+
+	/*
+	 * A delete acts only on the L3VNI the instance
+	 * is bound to. A delete of an L3VNI the VRF had before (4001 after
+	 * 4002 was added) would take down the newer binding; it is late and
+	 * is dropped.
+	 */
+	if (bgp_vrf->l3vni != l3vni) {
+		if (bgp_debug_zebra(NULL))
+			zlog_debug("%s: L3VNI %u Del ignored, the VRF is bound to L3VNI %u",
+				   bgp_vrf->name_pretty, l3vni, bgp_vrf->l3vni);
+		return 0;
 	}
 
 	/* Remove remote routes from BGT VRF even if BGP_VRF_AUTO is configured,

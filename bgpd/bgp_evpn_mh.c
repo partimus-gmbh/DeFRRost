@@ -5657,3 +5657,98 @@ void bgp_evpn_mh_zebra_replay_vrf(struct bgp *bgp_vrf)
 	if (bgp_vrf->evpn_nh_table)
 		hash_iterate(bgp_vrf->evpn_nh_table, bgp_evpn_nh_zebra_replay, NULL);
 }
+
+/*
+ * A multihoming setting of the process tells the
+ * state that reads it. The two functions below write host_routes_use_l3nhg
+ * and evi_per_es_frag while EVPN runs; bgp_evpn_mh_config_reset() writes
+ * their defaults without them when the EVPN instance ends (its routes go
+ * with it).
+ */
+
+/* Install the MAC-IP host routes of es_vrf's ES in its VRF again: the
+ * install decides whether a route uses the ES's L3 NHG (ATTR_ES_L3_NHG_USE).
+ */
+static void bgp_evpn_es_vrf_paths_reinstall(struct bgp_evpn_es_vrf *es_vrf)
+{
+	struct listnode *node;
+	struct bgp_path_es_info *es_info;
+
+	for (ALL_LIST_ELEMENTS_RO(es_vrf->es->macip_global_path_list, node, es_info)) {
+		if (!bgp_evpn_is_macip_path(es_info->pi))
+			continue;
+		bgp_evpn_route_entry_install_if_vrf_match(es_vrf->bgp_vrf, es_info->pi, 1);
+	}
+}
+
+/*
+ * es-host-routes-use-nexthop-group (use-es-l3nhg) becomes use. On: the
+ * active NHGs of every ES-VRF go to zebra, then the host routes move onto
+ * them. Off: the host routes move off the NHGs first, then the NHGs are
+ * deleted in zebra, so no route points at a deleted NHG. Equal: nothing.
+ */
+void bgp_evpn_mh_use_l3nhg_change(bool use)
+{
+	struct bgp_evpn_es *es;
+	struct bgp_evpn_es_vrf *es_vrf;
+	struct listnode *node;
+	bool zebra_up = bgp_zclient && bgp_zclient->sock >= 0;
+
+	if (bgp_mh_info->host_routes_use_l3nhg == use)
+		return;
+
+	bgp_mh_info->host_routes_use_l3nhg = use;
+	RB_FOREACH (es, bgp_es_rb_head, &bgp_mh_info->es_rb_tree) {
+		for (ALL_LIST_ELEMENTS_RO(es->es_vrf_list, node, es_vrf)) {
+			if (use) {
+				if (CHECK_FLAG(es_vrf->flags, BGP_EVPNES_VRF_NHG_ACTIVE))
+					bgp_evpn_l3nhg_zebra_add(es_vrf);
+				bgp_evpn_es_vrf_paths_reinstall(es_vrf);
+				continue;
+			}
+			bgp_evpn_es_vrf_paths_reinstall(es_vrf);
+			/* bgp_evpn_l3nhg_zebra_del() asks the setting, which is off now */
+			if (zebra_up && CHECK_FLAG(es_vrf->flags, BGP_EVPNES_VRF_NHG_ACTIVE)) {
+				bgp_evpn_l3nhg_zebra_del_v4_or_v6(es_vrf, true /*v4_nhg*/);
+				bgp_evpn_l3nhg_zebra_del_v4_or_v6(es_vrf, false /*v4_nhg*/);
+			}
+		}
+	}
+}
+
+/*
+ * ead-es-frag evi-limit becomes limit. Every local ES is fragmented again:
+ * the EAD-ES routes of the fragments that are not the base one are
+ * withdrawn, the EVIs are unlinked (which frees the empty fragments) and
+ * linked again under the new limit, and the EAD-ES routes of an active ES
+ * are originated again. The base fragment keeps its RD. Equal: nothing.
+ */
+void bgp_evpn_mh_evi_per_es_frag_change(uint32_t limit)
+{
+	struct bgp *bgp = bgp_get_evpn();
+	struct bgp_evpn_es *es;
+	struct bgp_evpn_es_frag *es_frag;
+	struct listnode *node, *frag_node, *frag_next;
+	struct prefix_evpn p;
+
+	if (bgp_mh_info->evi_per_es_frag == limit)
+		return;
+
+	bgp_mh_info->evi_per_es_frag = limit;
+	if (!bgp)
+		return;
+
+	for (ALL_LIST_ELEMENTS_RO(bgp_mh_info->local_es_list, node, es)) {
+		build_evpn_type1_prefix(&p, BGP_EVPN_AD_ES_ETH_TAG, &es->esi, es->originator_ip);
+		for (ALL_LIST_ELEMENTS(es->es_frag_list, frag_node, frag_next, es_frag)) {
+			if (es_frag == es->es_base_frag)
+				continue;
+			p.prefix.ead_addr.frag_id = es_frag->rd_id;
+			bgp_evpn_mh_route_delete(bgp, es, NULL, es_frag, &p);
+		}
+		bgp_evpn_es_frag_evi_update_all(es, false);
+		bgp_evpn_es_frag_evi_update_all(es, true);
+		if (bgp_evpn_local_es_is_active(es))
+			bgp_evpn_ead_es_route_update(bgp, es);
+	}
+}

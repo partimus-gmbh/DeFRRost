@@ -137,6 +137,17 @@ struct bgpevpn {
 
 	enum vxlan_flood_control vxlan_flood_ctrl;
 
+	/*
+	 * The RFC 8365 form of the automatic route targets of this VNI, per
+	 * direction: the auto export RT and the
+	 * wildcard auto import RT are derived from these, not from the
+	 * instance. A classic bgpd copies the instance's fields
+	 * (autort_rfc8365_import, _export) here at creation and at each
+	 * change of them; the model writes them per bridge domain.
+	 */
+	bool autort_rfc8365_import;
+	bool autort_rfc8365_export;
+
 	QOBJ_FIELDS;
 };
 
