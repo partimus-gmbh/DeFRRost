@@ -162,9 +162,48 @@ static void redistribute_end(struct bgp *bgp)
 	bgp_table_finish(&bgp->rib[AFI_IP][SAFI_UNICAST]);
 }
 
+/*
+ * The setters of maximum-paths refuse behind their call of
+ * bgp_mpath.c, which answers an error before its write for a peer_type
+ * other than eBGP and iBGP (the classic handlers pass neither). The raw
+ * result is a plain refusal: the values of the family as they were, read
+ * raw, and the text. The recalculation is not reached (the zeroed instance
+ * has no tables, a recalculation would end the program).
+ */
+static void fd2_maxpaths_refused(const char *name, bool set, enum bgp_peer_sort peer_type,
+				 const char *text)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct bgp *bgp = stored_begin(name);
+	struct bgp_maxpaths_cfg *maxpaths = &bgp->maxpaths[AFI_IP][SAFI_UNICAST];
+	enum bgp_cfg_result ret;
+
+	maxpaths->maxpaths_ebgp = 7;
+	maxpaths->maxpaths_ibgp = 8;
+	maxpaths->same_clusterlen = false;
+	if (set)
+		ret = bgp_af_maximum_paths_set(bgp, AFI_IP, SAFI_UNICAST, peer_type, 3, true, &out);
+	else
+		ret = bgp_af_maximum_paths_unset(bgp, AFI_IP, SAFI_UNICAST, peer_type, &out);
+	stored_due("the result", ret, BGP_CFG_REFUSED);
+	stored_text_due(&out, text);
+	stored_due("ebgp", maxpaths->maxpaths_ebgp, 7);
+	stored_due("ibgp", maxpaths->maxpaths_ibgp, 8);
+	stored_due("cluster", maxpaths->same_clusterlen, false);
+	bgp_cfg_out_fini(&out);
+	stored_end();
+}
+
 void cfg_stored_cases_af_redistribute(void)
 {
 	struct bgp *bgp;
+
+	fd2_maxpaths_refused("af redistribute, maximum-paths set refused behind bgp_maximum_paths_set()",
+			     true, BGP_PEER_INTERNAL,
+			     "% Failed to set maximum-paths ibgp 3 for afi 1, safi 1\n");
+	fd2_maxpaths_refused("af redistribute, maximum-paths unset refused behind bgp_maximum_paths_unset()",
+			     false, BGP_PEER_CONFED,
+			     "% Failed to unset maximum-paths ibgp 0 for afi 1, safi 1\n");
 
 	/* a new entry: both steps change it, the registration is found in place */
 	bgp = redistribute_begin(

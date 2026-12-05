@@ -427,5 +427,158 @@ bgp_af_redistribute_set(struct bgp *bgp, afi_t afi, int type, unsigned short ins
 extern enum bgp_cfg_result bgp_af_redistribute_unset(struct bgp *bgp, afi_t afi, int type,
 						     unsigned short instance);
 
+/*
+ * maximum-paths of an address family (bgp->maxpaths[afi][safi], written by
+ * bgp_maximum_paths_set() and bgp_maximum_paths_unset() of bgp_mpath.c).
+ * The classic helper bgp_maxpaths_config_vty() of bgp_vty.c keeps its name,
+ * its vty, the lookup of the instance, the mapping of the node (the router
+ * node of the hidden aliases is IPv4 unicast) and the parse of the number,
+ * and asks the check, then the setter. The five handlers stay as they are.
+ * The commands are installed in the router node (hidden aliases) and in
+ * IPv4 and IPv6 unicast and labeled-unicast, in no node of unreachability.
+ *
+ * CLI: "maximum-paths " CMD_RANGE_STR(1, MULTIPATH_NUM)
+ * CLI: "maximum-paths ibgp " CMD_RANGE_STR(1, MULTIPATH_NUM)
+ * CLI: "maximum-paths ibgp " CMD_RANGE_STR(1, MULTIPATH_NUM) " equal-cluster-length"
+ * CLI: "no maximum-paths [" CMD_RANGE_STR(1, MULTIPATH_NUM) "]"
+ * CLI: "no maximum-paths ibgp [" CMD_RANGE_STR(1, MULTIPATH_NUM) " [equal-cluster-length]]"
+ */
+
+/*
+ * Rules: the unreachability families are refused first ("% maximum-paths is
+ * fixed at 1 for unreachability", kept: no node of unreachability has the
+ * commands, so the classic CLI never gives it), then, for a set, a number
+ * above multipath_limit (the -e option of bgpd, multipath_num) is refused
+ * with a text without a newline (kept).
+ */
+extern enum bgp_cfg_result bgp_af_maximum_paths_set_rule(bool unreachability, uint16_t maxpaths,
+							 unsigned int multipath_limit,
+							 struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_af_maximum_paths_unset_rule(bool unreachability,
+							   struct bgp_cfg_out *out);
+/* The checks: the rules for safi and the process's multipath_num. */
+extern enum bgp_cfg_result bgp_af_maximum_paths_set_check(safi_t safi, uint16_t maxpaths,
+							  struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_af_maximum_paths_unset_check(safi_t safi, struct bgp_cfg_out *out);
+
+/*
+ * The setters, for peer_type BGP_PEER_EBGP or BGP_PEER_IBGP: the set calls
+ * bgp_maximum_paths_set() with maxpaths and same_clusterlen (which it
+ * writes for iBGP only: a set of iBGP without equal-cluster-length clears
+ * it, kept), the removal bgp_maximum_paths_unset() (multipath_num again,
+ * and for iBGP same_clusterlen cleared). Then bgp_recalculate_all_bestpaths()
+ * for bgp, every time, also when nothing changed (kept). BGP_CFG_OK.
+ * BGP_CFG_REFUSED with "% Failed to set maximum-paths ..." (or "unset")
+ * when the bgp_mpath.c function answered an error, which it does before its
+ * write (no instance, afi or safi out of range, another peer_type): nothing
+ * written, no recalculation. The classic handlers pass neither.
+ */
+extern enum bgp_cfg_result bgp_af_maximum_paths_set(struct bgp *bgp, afi_t afi, safi_t safi,
+						    enum bgp_peer_sort peer_type, uint16_t maxpaths,
+						    bool same_clusterlen, struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_af_maximum_paths_unset(struct bgp *bgp, afi_t afi, safi_t safi,
+						      enum bgp_peer_sort peer_type,
+						      struct bgp_cfg_out *out);
+
+/*
+ * nexthop prefer-global of an address family
+ * (bgp->nexthop_prefer_global[afi][safi]): installed in IPv6 unicast,
+ * multicast and labeled-unicast.
+ *
+ * CLI: [no] nexthop prefer-global
+ */
+
+/*
+ * The families that have the setting: IPv6 unicast, multicast and
+ * labeled-unicast. In this header because the writer of the configuration
+ * in bgp_vty.c uses it too.
+ */
+static inline bool bgp_nexthop_prefer_global_supported(afi_t afi, safi_t safi)
+{
+	return (afi == AFI_IP6 && BGP_IPV6_SAFI_SUPPORTS_NEXTHOP_PREFER_GLOBAL(safi));
+}
+
+/*
+ * Rule: refused without a text where the family does not have the
+ * setting (supported false). Kept: every node the command is installed in
+ * has it, so the classic CLI never gives this refusal.
+ */
+extern enum bgp_cfg_result bgp_af_nexthop_prefer_global_rule(bool supported,
+							     struct bgp_cfg_out *out);
+/*
+ * The checks of both forms: the rule for an instance (bgp not NULL, kept
+ * from the classic handler, whose context lookup has returned before for
+ * none) whose family has the setting.
+ */
+extern enum bgp_cfg_result bgp_af_nexthop_prefer_global_set_check(const struct bgp *bgp, afi_t afi,
+								  safi_t safi,
+								  struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_af_nexthop_prefer_global_unset_check(const struct bgp *bgp,
+								    afi_t afi, safi_t safi,
+								    struct bgp_cfg_out *out);
+/*
+ * The setters write true (set) or false (unset, also where the profile's
+ * default is true: the classic `no` form stores false), and only when the
+ * value is another, then call bgp_clear_soft_in() (bgp_clear.h) for bgp,
+ * afi and safi. Always BGP_CFG_OK.
+ */
+extern enum bgp_cfg_result bgp_af_nexthop_prefer_global_set(struct bgp *bgp, afi_t afi,
+							    safi_t safi);
+extern enum bgp_cfg_result bgp_af_nexthop_prefer_global_unset(struct bgp *bgp, afi_t afi,
+							      safi_t safi);
+
+/*
+ * The UPA of an address family (bgp->upa_enabled, upa_drop and
+ * upa_max_routes [afi][safi]): installed in IPv4 and IPv6 unicast.
+ *
+ * CLI: upa originate-all
+ * CLI: no upa originate-all
+ */
+
+/*
+ * Rule of the set: a family that is not unicast is refused ("% Global UPA
+ * origination is only supported for unicast SAFI"). Kept: both nodes the
+ * command is installed in are unicast, so the classic CLI never gives it.
+ */
+extern enum bgp_cfg_result bgp_af_upa_originate_all_set_rule(bool unicast, struct bgp_cfg_out *out);
+/* Rule of the removal: refused where it is not configured. */
+extern enum bgp_cfg_result bgp_af_upa_originate_all_unset_rule(bool configured,
+							       struct bgp_cfg_out *out);
+/* The checks: the rules for safi, and for what bgp has in afi and safi. */
+extern enum bgp_cfg_result bgp_af_upa_originate_all_set_check(safi_t safi, struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_af_upa_originate_all_unset_check(const struct bgp *bgp, afi_t afi,
+								safi_t safi,
+								struct bgp_cfg_out *out);
+/*
+ * The set writes upa_enabled, then calls bgp_upa_originate_global(), also
+ * when it was enabled already (kept). The removal calls
+ * bgp_upa_withdraw_global() while upa_enabled is still set, then clears
+ * it. Both BGP_CFG_OK.
+ */
+extern enum bgp_cfg_result bgp_af_upa_originate_all_set(struct bgp *bgp, afi_t afi, safi_t safi);
+extern enum bgp_cfg_result bgp_af_upa_originate_all_unset(struct bgp *bgp, afi_t afi, safi_t safi);
+
+/*
+ * CLI: upa max-routes (1-4294967295)$max
+ * CLI: no upa max-routes [(1-4294967295)]
+ *
+ * The set writes max, the removal 0 (unlimited), whatever number the
+ * removal names (kept). Neither takes back or originates (kept: the cap
+ * reaches the routes at the next origination). Always BGP_CFG_OK.
+ */
+extern enum bgp_cfg_result bgp_af_upa_max_routes_set(struct bgp *bgp, afi_t afi, safi_t safi,
+						     uint32_t max);
+extern enum bgp_cfg_result bgp_af_upa_max_routes_unset(struct bgp *bgp, afi_t afi, safi_t safi);
+
+/*
+ * CLI: upa drop
+ * CLI: no upa drop
+ *
+ * The set writes upa_drop true, the removal false, then, where upa_enabled
+ * is set, bgp_upa_withdraw_global() and bgp_upa_originate_global(), also
+ * when the value was in place (kept). Always BGP_CFG_OK.
+ */
+extern enum bgp_cfg_result bgp_af_upa_drop_set(struct bgp *bgp, afi_t afi, safi_t safi);
+extern enum bgp_cfg_result bgp_af_upa_drop_unset(struct bgp *bgp, afi_t afi, safi_t safi);
 
 #endif /* _FRR_BGP_AF_CFG_H */

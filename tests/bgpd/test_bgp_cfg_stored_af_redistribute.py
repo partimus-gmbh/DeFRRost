@@ -12,6 +12,8 @@ class TestBgpCfgStoredAfRedistribute(frrtest.TestMultiOut):
 
 
 for case in [
+    "af redistribute, maximum-paths set refused behind bgp_maximum_paths_set()",
+    "af redistribute, maximum-paths unset refused behind bgp_maximum_paths_unset()",
     "af redistribute, redistribute stored, then the registration found in place",
     "af redistribute, redistribute unchanged, the registration found in place",
     "af redistribute, redistribute keeping both, the registration found in place",

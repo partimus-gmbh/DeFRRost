@@ -843,15 +843,6 @@ int bgp_get_vty(struct bgp **bgp, as_t *as, const char *name,
 }
 
 /*
- * Check if the given AFI/SAFI combination supports nexthop prefer-global.
- * Currently limited to IPv6 UNICAST, MULTICAST, and LABELED_UNICAST.
- */
-static inline bool bgp_nexthop_prefer_global_supported(afi_t afi, safi_t safi)
-{
-	return (afi == AFI_IP6 && BGP_IPV6_SAFI_SUPPORTS_NEXTHOP_PREFER_GLOBAL(safi));
-}
-
-/*
  * Initialize nexthop prefer-global setting for all applicable IPv6 SAFIs.
  * This applies to UNICAST, MULTICAST, and LABELED_UNICAST only.
  */
@@ -2073,56 +2064,32 @@ DEFUN (no_bgp_confederation_peers,
  * @peer_type: BGP_PEER_EBGP or BGP_PEER_IBGP
  * @set: 1 for setting values, 0 for removing the max-paths config.
  */
-static int bgp_maxpaths_config_vty(struct vty *vty, int peer_type,
-				   const char *mpaths, uint16_t options,
-				   int set)
+static int bgp_maxpaths_config_vty(struct vty *vty, enum bgp_peer_sort peer_type,
+				   const char *mpaths, uint16_t options, int set)
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	uint16_t maxpaths = 0;
-	int ret;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
+	uint16_t maxpaths;
 	afi_t afi;
 	safi_t safi;
 
 	afi = bgp_node_afi(vty);
 	safi = bgp_node_safi(vty);
 
-	/*
-	 * Multipath is not meaningful for the informational SAFI_UNREACH
-	 * RIB. bgp_create() pins maxpaths to 1 for SAFI_UNREACH and the
-	 * "maximum-paths 1" line is suppressed in running-config; reject
-	 * any operator attempt to change it so the invariant is enforced.
-	 */
-	if (safi == SAFI_UNREACH) {
-		vty_out(vty,
-			"%% maximum-paths is fixed at 1 for unreachability\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
 	if (set) {
 		maxpaths = strtol(mpaths, NULL, 10);
-		if (maxpaths > multipath_num) {
-			vty_out(vty,
-				"%% Maxpaths Specified: %d is > than multipath num specified on bgp command line %d",
-				maxpaths, multipath_num);
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-		ret = bgp_maximum_paths_set(bgp, afi, safi, peer_type, maxpaths,
-					    options);
-	} else
-		ret = bgp_maximum_paths_unset(bgp, afi, safi, peer_type);
-
-	if (ret < 0) {
-		vty_out(vty,
-			"%% Failed to %sset maximum-paths %s %u for afi %u, safi %u\n",
-			(set == 1) ? "" : "un",
-			(peer_type == BGP_PEER_EBGP) ? "ebgp" : "ibgp",
-			maxpaths, afi, safi);
-		return CMD_WARNING_CONFIG_FAILED;
+		ret = bgp_af_maximum_paths_set_check(safi, maxpaths, &out);
+		if (ret == BGP_CFG_OK)
+			ret = bgp_af_maximum_paths_set(bgp, afi, safi, peer_type, maxpaths,
+						       options, &out);
+	} else {
+		ret = bgp_af_maximum_paths_unset_check(safi, &out);
+		if (ret == BGP_CFG_OK)
+			ret = bgp_af_maximum_paths_unset(bgp, afi, safi, peer_type, &out);
 	}
 
-	bgp_recalculate_all_bestpaths(bgp);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFUN (bgp_maxmed_admin,
@@ -2597,17 +2564,20 @@ DEFPY (bgp_af_nexthop_prefer_global,
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	afi_t afi = bgp_node_afi(vty);
 	safi_t safi = bgp_node_safi(vty);
-	bool enable = !no;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 
-	if (!bgp || !bgp_nexthop_prefer_global_supported(afi, safi))
-		return CMD_WARNING_CONFIG_FAILED;
-
-	if (bgp->nexthop_prefer_global[afi][safi] != enable) {
-		bgp->nexthop_prefer_global[afi][safi] = enable;
-		bgp_clear_soft_in(bgp, afi, safi);
+	if (no) {
+		ret = bgp_af_nexthop_prefer_global_unset_check(bgp, afi, safi, &out);
+		if (ret == BGP_CFG_OK)
+			ret = bgp_af_nexthop_prefer_global_unset(bgp, afi, safi);
+	} else {
+		ret = bgp_af_nexthop_prefer_global_set_check(bgp, afi, safi, &out);
+		if (ret == BGP_CFG_OK)
+			ret = bgp_af_nexthop_prefer_global_set(bgp, afi, safi);
 	}
 
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 /* BGP timers.  */
@@ -21659,20 +21629,14 @@ DEFPY(upa_originate_all,
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	afi_t afi = bgp_node_afi(vty);
 	safi_t safi = bgp_node_safi(vty);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 
-	/* Only support unicast SAFI for now */
-	if (safi != SAFI_UNICAST) {
-		vty_out(vty, "%% Global UPA origination is only supported for unicast SAFI\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
+	ret = bgp_af_upa_originate_all_set_check(safi, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_af_upa_originate_all_set(bgp, afi, safi);
 
-	/* Enable global UPA */
-	bgp->upa_enabled[afi][safi] = true;
-
-	/* Originate UPA routes for all currently unreachable prefixes */
-	bgp_upa_originate_global(bgp, afi, safi);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFPY(no_upa_originate_all,
@@ -21685,19 +21649,14 @@ DEFPY(no_upa_originate_all,
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	afi_t afi = bgp_node_afi(vty);
 	safi_t safi = bgp_node_safi(vty);
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 
-	if (!bgp->upa_enabled[afi][safi]) {
-		vty_out(vty, "%% Global UPA origination is not configured\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
+	ret = bgp_af_upa_originate_all_unset_check(bgp, afi, safi, &out);
+	if (ret == BGP_CFG_OK)
+		ret = bgp_af_upa_originate_all_unset(bgp, afi, safi);
 
-	/* Withdraw all global UPA routes */
-	bgp_upa_withdraw_global(bgp, afi, safi);
-
-	/* Disable global UPA */
-	bgp->upa_enabled[afi][safi] = false;
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFPY(upa_max_routes_global,
@@ -21711,9 +21670,7 @@ DEFPY(upa_max_routes_global,
 	afi_t afi = bgp_node_afi(vty);
 	safi_t safi = bgp_node_safi(vty);
 
-	bgp->upa_max_routes[afi][safi] = max;
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_af_upa_max_routes_set(bgp, afi, safi, max), NULL);
 }
 
 DEFPY(no_upa_max_routes_global,
@@ -21728,10 +21685,7 @@ DEFPY(no_upa_max_routes_global,
 	afi_t afi = bgp_node_afi(vty);
 	safi_t safi = bgp_node_safi(vty);
 
-	/* Reset to unlimited (0) */
-	bgp->upa_max_routes[afi][safi] = 0;
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_af_upa_max_routes_unset(bgp, afi, safi), NULL);
 }
 
 DEFPY(upa_drop_global,
@@ -21744,15 +21698,7 @@ DEFPY(upa_drop_global,
 	afi_t afi = bgp_node_afi(vty);
 	safi_t safi = bgp_node_safi(vty);
 
-	bgp->upa_drop[afi][safi] = true;
-
-	/* If global UPA is already enabled, re-originate with new D-bit setting */
-	if (bgp->upa_enabled[afi][safi]) {
-		bgp_upa_withdraw_global(bgp, afi, safi);
-		bgp_upa_originate_global(bgp, afi, safi);
-	}
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_af_upa_drop_set(bgp, afi, safi), NULL);
 }
 
 DEFPY(no_upa_drop_global,
@@ -21766,15 +21712,7 @@ DEFPY(no_upa_drop_global,
 	afi_t afi = bgp_node_afi(vty);
 	safi_t safi = bgp_node_safi(vty);
 
-	bgp->upa_drop[afi][safi] = false;
-
-	/* If global UPA is already enabled, re-originate with new D-bit setting */
-	if (bgp->upa_enabled[afi][safi]) {
-		bgp_upa_withdraw_global(bgp, afi, safi);
-		bgp_upa_originate_global(bgp, afi, safi);
-	}
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_af_upa_drop_unset(bgp, afi, safi), NULL);
 }
 
 void bgp_vty_init(void)
