@@ -816,40 +816,16 @@ void subgroup_clear_table(struct update_subgroup *subgrp)
 		bgp_adj_out_remove_subgroup(aout->dest, aout, subgrp);
 }
 
-/*
- * subgroup_announce_table
- */
-void subgroup_announce_table(struct update_subgroup *subgrp,
-			     struct bgp_table *table)
+/* The selected paths of table to subgrp; safi_rib: the SAFI of table. */
+static void subgroup_announce_dests(struct update_subgroup *subgrp, struct bgp_table *table,
+				    safi_t safi_rib)
 {
+	struct peer *peer = SUBGRP_PEER(subgrp);
+	afi_t afi = SUBGRP_AFI(subgrp);
+	safi_t safi = SUBGRP_SAFI(subgrp);
+	bool addpath_capable = bgp_addpath_encode_tx(peer, afi, safi);
 	struct bgp_dest *dest;
 	struct bgp_path_info *ri;
-	struct peer *peer;
-	afi_t afi;
-	safi_t safi;
-	safi_t safi_rib;
-	bool addpath_capable;
-
-	peer = SUBGRP_PEER(subgrp);
-	afi = SUBGRP_AFI(subgrp);
-	safi = SUBGRP_SAFI(subgrp);
-	addpath_capable = bgp_addpath_encode_tx(peer, afi, safi);
-
-	if (safi == SAFI_LABELED_UNICAST)
-		safi_rib = SAFI_UNICAST;
-	else
-		safi_rib = safi;
-
-	if (!table)
-		table = peer->bgp->rib[afi][safi_rib];
-
-	if (safi != SAFI_MPLS_VPN && safi != SAFI_ENCAP && safi != SAFI_EVPN
-	    && CHECK_FLAG(peer->af_flags[afi][safi],
-			  PEER_FLAG_DEFAULT_ORIGINATE))
-		subgroup_default_originate(subgrp);
-
-	subgrp->pscount = 0;
-	SET_FLAG(subgrp->sflags, SUBGRP_STATUS_TABLE_REPARSING);
 
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
 		if (addpath_capable) {
@@ -882,6 +858,51 @@ void subgroup_announce_table(struct update_subgroup *subgrp,
 						&ri->tx_addpath));
 		}
 	}
+}
+
+/*
+ * subgroup_announce_table
+ */
+void subgroup_announce_table(struct update_subgroup *subgrp, struct bgp_table *table)
+{
+	struct peer *peer;
+	afi_t afi;
+	safi_t safi;
+	safi_t safi_rib;
+	bool whole;
+
+	peer = SUBGRP_PEER(subgrp);
+	afi = SUBGRP_AFI(subgrp);
+	safi = SUBGRP_SAFI(subgrp);
+
+	if (safi == SAFI_LABELED_UNICAST)
+		safi_rib = SAFI_UNICAST;
+	else
+		safi_rib = safi;
+
+	whole = !table;
+	if (!table)
+		table = peer->bgp->rib[afi][safi_rib];
+
+	if (safi != SAFI_MPLS_VPN && safi != SAFI_ENCAP && safi != SAFI_EVPN &&
+	    CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_DEFAULT_ORIGINATE))
+		subgroup_default_originate(subgrp);
+
+	subgrp->pscount = 0;
+	SET_FLAG(subgrp->sflags, SUBGRP_STATUS_TABLE_REPARSING);
+
+	subgroup_announce_dests(subgrp, table, safi_rib);
+	/*
+	 * Labeled unicast: the routes learned live in the unicast table, the
+	 * ones originated in labeled unicast (network, aggregate) in the
+	 * table of labeled unicast. Both go to the peer, as bgp_process
+	 * announces each of them; without the second walk a labeled-unicast
+	 * network made before the session came up, or before a refresh, was
+	 * never sent.
+	 */
+	if (whole && safi == SAFI_LABELED_UNICAST && peer->bgp->rib[afi][SAFI_LABELED_UNICAST])
+		subgroup_announce_dests(subgrp, peer->bgp->rib[afi][SAFI_LABELED_UNICAST],
+					SAFI_LABELED_UNICAST);
 	UNSET_FLAG(subgrp->sflags, SUBGRP_STATUS_TABLE_REPARSING);
 
 	/*
