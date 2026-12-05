@@ -29,6 +29,7 @@
 #include "bgpd/bgp_open.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_route.h"
+#include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_updgrp.h"
 #include "bgpd/bgp_zebra.h"
 
@@ -1296,17 +1297,22 @@ enum bgp_cfg_result bgp_neighbor_interface_member_set(struct bgp *bgp, const cha
 /*
  * Upstream FRR: bgp_vty.c (the four removals of a neighbor): the neighbor,
  * then its doppelganger when that one is not deleted yet. The answer of
- * peer_delete() for the neighbor.
+ * peer_delete() for the neighbor. While held the neighbor's one decision
+ * tells both connections (bgp_session_unconfig()), else each is told
+ * "peer de-configured" here.
  */
 static int bgp_neighbor_delete_with_doppelganger(struct peer *peer)
 {
 	struct peer *other = peer->doppelganger;
+	bool told = bgp_session_unconfig(peer);
 	int ret;
 
-	peer_notify_unconfig(peer->connection);
+	if (!told)
+		peer_notify_unconfig(peer->connection);
 	ret = peer_delete(peer);
 	if (other && other->connection->status != Deleted) {
-		peer_notify_unconfig(other->connection);
+		if (!told)
+			peer_notify_unconfig(other->connection);
 		peer_delete(other);
 	}
 
