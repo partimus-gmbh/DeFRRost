@@ -210,6 +210,13 @@ class CommandEntry:
             # loadable modules - use directory name to determine daemon
             return {"VTYSH_" + path.parts[-2].upper()}
 
+        # The test hook of lib/mgmt_be_client.c is in every backend, also in
+        # a bgpd --model, which does not take the file's other commands.
+        if defun_file == "lib/mgmt_be_client.c" and self.name.startswith(
+            "mgmt_be_client_test_"
+        ):
+            return {"VTYSH_MGMT_BACKEND|VTYSH_BGPD"}
+
         if defun_file in daemon_flags:
             return {daemon_flags[defun_file]}
 

@@ -19,6 +19,10 @@
 #include "stream.h"
 #include "sockopt.h"
 #include "northbound_cli.h"
+/* the test hook's commands */
+#include "command.h"
+#include "json.h"
+#include "vty.h"
 
 #include "lib/mgmt_be_client_clippy.c"
 
@@ -759,11 +763,38 @@ static bool mgmt_be_txn_proc_cfgapply(struct mgmt_be_txn_ctx *txn)
 	return disconnect;
 }
 
+/*
+ * A test hook: a test makes one backend apply a
+ * commit after the others. mgmtd sends CFG_APPLY_REQ to every backend of a
+ * commit at once (mgmtd/mgmt_txn_cfg.c, txn_cfg_send_cfg_apply()), so which
+ * backend applies first is up to the scheduler. While apply_hold is set, a
+ * CFG_APPLY_REQ that arrives is kept and processed at the release, which
+ * also ends the hold. mgmtd answers the commit when every backend replied
+ * to the apply, so the answer comes after the held apply too.
+ *
+ * Off at start; only the hidden commands of ENABLE_NODE below set it, no
+ * configuration reaches it. mgmtd's timer of the commit, armed at its
+ * CFG_REQ (MGMTD_TXN_CFG_COMMIT_MAX_DELAY_SEC, 600 s), runs on while the
+ * apply is held: when it fires, mgmtd ends the commit as applied and drops
+ * this client. A test releases well inside it.
+ */
+static bool apply_hold;
+static bool apply_held;
+static uint64_t apply_held_txn_id;
+
 static void be_client_handle_cfg_apply(struct mgmt_be_client *client, uint64_t txn_id)
 {
 	struct mgmt_be_txn_ctx *txn = NULL;
 
 	debug_be_client("Got CFG_APPLY_REQ for client %s txn-id %" PRIu64, client->name, txn_id);
+
+	if (apply_hold && !apply_held) {
+		apply_held = true;
+		apply_held_txn_id = txn_id;
+		zlog_info("client %s: CFG_APPLY_REQ txn-id %" PRIu64 " held for a test",
+			  client->name, txn_id);
+		return;
+	}
 
 	if (client->config_txn && client->config_txn->txn_id == txn_id)
 		txn = client->config_txn;
@@ -1281,6 +1312,9 @@ static int _notify_conenct_disconnect(struct msg_client *msg_client,
 		nb_notif_set_filters(NULL, true);
 		/* Cleanup any in-progress TXN on disconnect */
 		mgmt_be_cleanup_all_txns(client);
+		/* a held apply and the hold go with the connection */
+		apply_hold = false;
+		apply_held = false;
 	}
 
 	/*
@@ -1522,6 +1556,75 @@ const struct frr_yang_module_info frr_backend_info = {
 };
 /* clang-format on */
 
+/*
+ * The commands of the test hook (apply_hold above). In ENABLE_NODE of every
+ * backend, installed when the process becomes one (mgmt_be_client_create()),
+ * so also in a bgpd --model, which does not call
+ * mgmt_be_client_lib_vty_init(). vtysh sends them to the backends and to
+ * bgpd (python/xref2vtysh.py, the names mgmt_be_client_test_*): a test
+ * names the daemon (vtysh -d).
+ */
+DEFUN_HIDDEN(mgmt_be_client_test_hold_apply, mgmt_be_client_test_hold_apply_cmd,
+	     "mgmt backend test hold-apply",
+	     MGMTD_STR "Backend client\n"
+		       "Test hooks\n"
+		       "Keep the next configuration apply of mgmtd until release-apply\n")
+{
+	apply_hold = true;
+	return CMD_SUCCESS;
+}
+
+DEFUN_HIDDEN(mgmt_be_client_test_release_apply, mgmt_be_client_test_release_apply_cmd,
+	     "mgmt backend test release-apply",
+	     MGMTD_STR "Backend client\n"
+		       "Test hooks\n"
+		       "End the hold and process the configuration apply it kept\n")
+{
+	uint64_t txn_id = apply_held_txn_id;
+	bool held = apply_held;
+
+	apply_hold = false;
+	apply_held = false;
+	if (!held || !__be_client)
+		return CMD_SUCCESS;
+	zlog_info("client %s: held CFG_APPLY_REQ txn-id %" PRIu64 " released", __be_client->name,
+		  txn_id);
+	/* the transaction went meanwhile: nothing to apply (mgmtd ended it) */
+	if (!__be_client->config_txn || __be_client->config_txn->txn_id != txn_id) {
+		vty_out(vty, "%% the held transaction %" PRIu64 " is gone\n", txn_id);
+		return CMD_WARNING;
+	}
+	be_client_handle_cfg_apply(__be_client, txn_id);
+	return CMD_SUCCESS;
+}
+
+DEFUN_HIDDEN(mgmt_be_client_test_apply_state, mgmt_be_client_test_apply_state_cmd,
+	     "mgmt backend test apply-state",
+	     MGMTD_STR "Backend client\n"
+		       "Test hooks\n"
+		       "Whether the hold is on and an apply is kept, as JSON\n")
+{
+	struct json_object *json = json_object_new_object();
+
+	json_object_boolean_add(json, "hold", apply_hold);
+	json_object_boolean_add(json, "held", apply_held);
+	if (apply_held)
+		json_object_int_add(json, "heldTxnId", (int64_t)apply_held_txn_id);
+	return vty_json(vty, json);
+}
+
+static void mgmt_be_client_test_vty_init(void)
+{
+	static bool installed;
+
+	if (installed)
+		return;
+	installed = true;
+	install_element(ENABLE_NODE, &mgmt_be_client_test_hold_apply_cmd);
+	install_element(ENABLE_NODE, &mgmt_be_client_test_release_apply_cmd);
+	install_element(ENABLE_NODE, &mgmt_be_client_test_apply_state_cmd);
+}
+
 struct mgmt_be_client *mgmt_be_client_create(const char *client_name,
 					     struct mgmt_be_client_cbs *cbs,
 					     uintptr_t user_data,
@@ -1532,6 +1635,9 @@ struct mgmt_be_client *mgmt_be_client_create(const char *client_name,
 
 	if (__be_client)
 		return NULL;
+
+	/* the test hook's commands */
+	mgmt_be_client_test_vty_init();
 
 	client = XCALLOC(MTYPE_MGMTD_BE_CLIENT, sizeof(*client));
 	__be_client = client;
