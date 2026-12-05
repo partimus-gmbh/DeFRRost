@@ -87,7 +87,7 @@ def vpn_table_is(r1, want):
 
 def export_under(r1, rd):
     """RED exports its prefix under rd, from whatever the state is. The RD
-    is removed first: giving the configured RD again would not export."""
+    is removed first, so the export starts from no RD."""
     if [RED4, "network " + PREFIX] not in config_tree(r1):
         classic(r1, [RED], "no bgp network import-check")
         classic(r1, RED4, "network " + PREFIX)
@@ -154,9 +154,10 @@ def test_rd_change_moves_the_exported_prefix(tgen):
     assert got == want, "the prefix did not move to the new RD: %s" % got
 
 
-def test_classic_only_repeated_rd_withdraws_the_export(tgen):
-    """The configured RD given again: the classic command takes the exported
-    prefix out of the VPN table and leaves the RD configured."""
+def test_repeated_rd_keeps_the_export(tgen):
+    """The configured RD given again changes nothing: the exported prefix
+    stays in the VPN table under the RD, the RD stays configured once
+    (the classic command keeps the export)."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
@@ -164,8 +165,9 @@ def test_classic_only_repeated_rd_withdraws_the_export(tgen):
 
     before = config_tree(r1)
     classic(r1, RED4, "rd vpn export 65001:30")
-    got = vpn_table_is(r1, {})
-    assert got == {}, "the repeated RD left the prefix exported: %s" % got
+    want = {"65001:30": [PREFIX]}
+    got = vpn_table_is(r1, want)
+    assert got == want, "the repeated RD did not keep the prefix exported: %s" % got
 
     assert before.count([RED4, "rd vpn export 65001:30"]) == 1, before
     config_is(r1, before)

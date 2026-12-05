@@ -40,12 +40,17 @@
  * instance is as it was after the fixture was made, and prints a case of
  * its own only when it is not.
  *
- * A removal is given with a value (`no rt vpn import 65001:9`): the short
+ * A removal is given with a value (`no rt vpn import 65001:9`). The short
  * forms `no rt vpn DIR`, `no route-map vpn DIR` and `no rd vpn export`
- * fail before the handler's body with "Internal CLI error [...]" (the check
- * DEFPY makes of an argument its grammar requires), on the code before the
- * move as after it (rows of rt.json, rt_more.json, rmap.json, rmap_more.json and
- * rd.json).
+ * run the same body as the forms with a value (test_bgp_vpn_policy has
+ * their cases).
+ *
+ * The setters run one leak transition each
+ * (bgp_vpn_policy_apply()), and `rt vpn both` and `import vrf` hold the
+ * leaks over the whole command: the installs (vpn_leak_postchange()) come
+ * at the release, to the VPN table before from it. The release is in an
+ * object file of its own (bgpd/bgp_leak_hold.c), so its calls cross object
+ * files and the stand-ins record them in their order.
  *
  * The inputs are these and no others: the instances and states above,
  * IPv4 unicast (IPv6 unicast for one import vrf case), the retain flag of
@@ -475,14 +480,14 @@ static uint64_t watch_red_export_rts(void)
 
 static void rt_vpn_both_case(void)
 {
-	static const uint64_t due_lists[] = { 0, 1, 1, 3, 3, 3 };
+	static const uint64_t due_lists[] = { 0, 1, 3, 3, 3, 3 };
 	const struct due due[] = {
 		{ "vpn_leak_to_vrf_withdraw_all", red, AFI_IP, 0, 0 },
-		{ "vpn_leak_to_vrf_update_all", red, (uintptr_t)def, AFI_IP, 0 },
 		{ "vpn_leak_from_vrf_withdraw_all", red, (uintptr_t)def, AFI_IP, 0 },
 		{ "delete_vrf_tovpn_sid", red, (uintptr_t)def, AFI_IP, 0 },
 		{ "ensure_vrf_tovpn_sid", red, (uintptr_t)def, AFI_IP, 0 },
 		{ "vpn_leak_from_vrf_update_all", red, (uintptr_t)def, AFI_IP, 0 },
+		{ "vpn_leak_to_vrf_update_all", red, (uintptr_t)def, AFI_IP, 0 },
 	};
 	int ret;
 
@@ -493,7 +498,10 @@ static void rt_vpn_both_case(void)
 	ret = vpn_command(INST_RED, red, AF4, "rt vpn both 65001:1 65001:2");
 	watch = NULL;
 	answer_due(ret, CMD_SUCCESS, "");
-	/* import first: withdrawn with the old list, leaked with the new */
+	/*
+	 * each direction withdrawn with its old list, import first; both
+	 * installed at the release with the new lists, export first
+	 */
 	calls_due("after it", due, array_size(due));
 	watched_due("the lists being the new ones (import 1, export 2)", due_lists,
 		    array_size(due_lists));
@@ -579,6 +587,9 @@ static void route_map_vpn_case(void)
 	};
 	const struct due due_export[] = {
 		{ "vpn_leak_from_vrf_withdraw_all", red, (uintptr_t)def, AFI_IP, 0 },
+		{ "delete_vrf_tovpn_sid", red, (uintptr_t)def, AFI_IP, 0 },
+		{ "ensure_vrf_tovpn_sid", red, (uintptr_t)def, AFI_IP, 0 },
+		{ "vpn_leak_from_vrf_update_all", red, (uintptr_t)def, AFI_IP, 0 },
 	};
 	const char *name;
 	int ret;
@@ -602,7 +613,7 @@ static void route_map_vpn_case(void)
 		  red->vpn_policy[AFI_IP].rmap_name[BGP_VPN_POLICY_DIR_FROMVPN] != NULL, false);
 	probe_end_case("route-map vpn", "no import, while RED leaks");
 
-	/* kept: no post-change without the route-map */
+	/* the transition completes without the route-map too */
 	probe_call("route-map vpn export NOPE");
 	ret = vpn_command(INST_RED, red, AF4, "route-map vpn export NOPE");
 	answer_due(ret, CMD_SUCCESS, "");
@@ -672,22 +683,23 @@ static void import_vrf_route_map_case(void)
 	XFREE(MTYPE_TMP, entry);
 	probe_end_case("import vrf route-map", "no route-map, while BLUE imports a VRF");
 
-	/* none on the list: the flag goes */
+	/* none on the list: the flag goes, the import ends: nothing to install */
 	configure(INST_BLUE, AF4, "import vrf route-map RM1");
 	probe_call("no import vrf route-map RM9");
 	ret = vpn_command(INST_BLUE, NULL, AF4, "no import vrf route-map RM9");
 	watch = NULL;
 	answer_due(ret, CMD_SUCCESS, "");
-	calls_due("after it", due, array_size(due));
-	watched_due("the import (flag 1, route-map 2)", due_gone, array_size(due_gone));
+	calls_due("after it", NULL, 0);
+	probe_due("after it", "the import (flag 1, route-map 2)", watch_blue_vrf_import(),
+		  due_gone[0]);
 	probe_end_case("import vrf route-map", "no route-map, while BLUE imports no VRF");
 	between("import vrf route-map");
 
-	/* kept: no post-change without the route-map, the flag is set */
+	/* the transition completes without the route-map, the flag is set */
 	probe_call("import vrf route-map NOPE");
 	ret = vpn_command(INST_BLUE, NULL, AF4, "import vrf route-map NOPE");
 	answer_due(ret, CMD_SUCCESS, "");
-	calls_due("after it", NULL, 0);
+	calls_due("after it", due, array_size(due));
 	probe_due("after it", "the import (flag 1, route-map 2)", watch_blue_vrf_import(), 1);
 	configure(INST_BLUE, AF4, "no import vrf route-map");
 	probe_end_case("import vrf route-map", "a route-map that does not exist");
