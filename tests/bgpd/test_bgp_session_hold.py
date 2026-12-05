@@ -30,5 +30,14 @@ for case in [
     "nested holds act at the outer release",
     "each hold acts at its own release",
     "a scoped hold is released on return",
+    "the incoming connection in OpenSent carries the shutdown's Cease",
+    "one decision, the same Cease on each connection once",
+    "a removal tells each connection once",
+    "a silent shutdown of the instance governs a removed neighbor",
+    "a neighbor down before and after gets nothing and keeps its diagnostic",
+    "the release's reason stays, never established",
+    "the release's reason stays, established before",
+    "a family removed in OpenConfirm resets the session",
+    "a family change stops an incoming connection that will send the old ones",
 ]:
     TestBgpSessionHold.okfail("session hold, %s" % case)
