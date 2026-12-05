@@ -711,7 +711,8 @@ module frr-bgp {
         }
         description
           "Graceful restart mode. Unset everywhere: the instance's
-           graceful-restart/mode.";
+           graceful-restart/mode. A change resets the session, but for
+           one between unset and the mode the instance gives.";
       }
     }
 
@@ -719,14 +720,16 @@ module frr-bgp {
       type boolean;
       description
         "The session is not established until an RPKI cache is
-         connected. Unset: false.";
+         connected. A change does not end an established session: it
+         holds from the next connection on. Unset: false.";
     }
 
     leaf suppress-routes-with-peer-as {
       type boolean;
       description
         "A route whose AS_PATH contains the peer's AS is not sent to the
-         peer, which would refuse it. Unset: false.";
+         peer, which would refuse it. A change resets the session.
+         Unset: false.";
     }
 
     leaf-list discard-attributes {
@@ -735,8 +738,16 @@ module frr-bgp {
       }
       description
         "Path attribute type codes removed from received routes. The
-         attributes BGP needs (ORIGIN, AS_PATH, NEXT_HOP, MP_REACH,
-         MP_UNREACH, AS4_PATH, OTC) cannot be listed.";
+         attributes BGP needs (ORIGIN 1, AS_PATH 2, NEXT_HOP 3,
+         MULTI_EXIT_DISC 4, MP_REACH_NLRI 14, MP_UNREACH_NLRI 15,
+         EXT_COMMUNITIES 16, OTC 35) cannot be listed, LOCAL_PREF 5,
+         ORIGINATOR_ID 9 and CLUSTER_LIST 10 only for an external
+         session (not internal, not to a confederation member, not
+         remote-as auto). A code cannot be in this list and in
+         treat-as-withdraw-attributes. The list of the nearest layer
+         with an item replaces the farther ones whole; an empty list
+         cannot be written, so a neighbor without items takes its
+         peer-group's. A change asks the peer for its routes again.";
     }
 
     leaf-list treat-as-withdraw-attributes {
@@ -745,7 +756,8 @@ module frr-bgp {
       }
       description
         "A received route that carries one of these path attribute
-         types is treated as withdrawn (RFC 7606 section 2).";
+         types is treated as withdrawn (RFC 7606 section 2). The codes
+         and the inheritance are those of discard-attributes.";
     }
 
     leaf send-next-hop-characteristics {
@@ -776,8 +788,8 @@ module frr-bgp {
       type boolean;
       description
         "Link bandwidth is sent in the 64-bit IPv6-address-specific
-         extended community, for bandwidths above 25 Gbit/s. Unset:
-         false.";
+         extended community, for bandwidths above 25 Gbit/s. A change
+         resets the session. Unset: false.";
     }
 
     leaf link-state-local-link-id {
