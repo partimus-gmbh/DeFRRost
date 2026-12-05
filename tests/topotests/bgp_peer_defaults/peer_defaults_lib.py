@@ -3,10 +3,11 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-What the tests of bgp_peer_defaults share: three classic routers r1, r2
-and r3 on one switch (192.0.2.1 to 192.0.2.3, r1/frr.conf and the others
-hold the addresses only), each test file configures BGP itself, and the
-readers of bgpd's answers.
+What the tests of bgp_peer_defaults share: classic routers r1, r2 and r3
+on one switch (192.0.2.1 to 192.0.2.3, r1/frr.conf and the others hold the
+addresses only), each test file configures BGP itself, and the readers of
+bgpd's answers. A test file that needs more routers names them: rN holds
+192.0.2.N, r4 to r13 also debug bgp neighbor-events.
 """
 
 import json
@@ -19,20 +20,27 @@ R1 = "192.0.2.1"
 R2 = "192.0.2.2"
 R3 = "192.0.2.3"
 
+ROUTERS = ("r1", "r2", "r3")
 
-def start(request):
-    "Three classic routers on one switch, each with bgpd."
-    tgen = Topogen({"s1": ("r1", "r2", "r3")}, request.module.__name__)
+
+def address(name):
+    "The address of router name (rN: 192.0.2.N)."
+    return "192.0.2.%d" % int(name[1:])
+
+
+def start(request, names=ROUTERS):
+    "The classic routers names on one switch, each with bgpd."
+    tgen = Topogen({"s1": tuple(names)}, request.module.__name__)
     tgen.start_topology()
-    for name in ("r1", "r2", "r3"):
+    for name in names:
         tgen.gears[name].load_frr_config(extra_daemons=["bgpd"])
     tgen.start_router()
     return tgen
 
 
-def loads_ok(tgen):
+def loads_ok(tgen, names=ROUTERS):
     "Every router's frr.conf loaded with exit 0 (lib.mgmt_edit.config_loads_ok)."
-    for name in ("r1", "r2", "r3"):
+    for name in names:
         config_loads_ok(tgen.gears[name])
 
 
