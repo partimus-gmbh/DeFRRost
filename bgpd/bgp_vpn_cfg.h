@@ -156,6 +156,78 @@ extern enum bgp_cfg_result bgp_srv6_unicast_sid_export_set_rule(
 	const struct bgp_srv6_unicast_sid_state *other, struct bgp_cfg_out *out);
 
 /*
+ * The leak transition of one address family (unicast) of an instance, for
+ * both modes: a classic setter reads the policy (bgp_vpn_policy_get()),
+ * changes one field and applies it; the model applies the policy its tree
+ * describes.
+ *
+ * The policy as a value. The pointers are borrowed: from the instance
+ * after bgp_vpn_policy_get() (valid until the next write of the policy),
+ * else the caller's. The apply copies what it keeps.
+ *
+ * TOVPN (to the VPN table): export_vpn (`export vpn`), rd_pretty and rd
+ * (NULL: no configured RD; a VRF-to-VRF source's automatic RD has none
+ * and is left as it is), rt[TOVPN], label_auto or label (MPLS_LABEL_NONE:
+ * none), label_per_nexthop, nexthop_set and nexthop, rmap_name[TOVPN].
+ * FROMVPN: import_vpn (`import vpn`), vrf_import (the import from VRFs,
+ * BGP_CONFIG_VRF_TO_VRF_IMPORT), rt[FROMVPN], rmap_name[FROMVPN]. The
+ * lists of VRF-to-VRF leaking (import_vrf, export_vrf) are not part of
+ * it: vrf_import_from_vrf() and vrf_unimport_from_vrf() keep them.
+ */
+struct bgp_vpn_policy_want {
+	bool export_vpn;
+	const char *rd_pretty;
+	struct prefix_rd rd;
+	const struct ecommunity *rt[BGP_VPN_POLICY_DIR_MAX];
+	bool label_auto;
+	mpls_label_t label;
+	bool label_per_nexthop;
+	bool nexthop_set;
+	struct prefix nexthop;
+	const char *rmap_name[BGP_VPN_POLICY_DIR_MAX];
+	bool import_vpn;
+	bool vrf_import;
+};
+
+extern void bgp_vpn_policy_get(const struct bgp *bgp, afi_t afi, struct bgp_vpn_policy_want *want);
+/*
+ * The transition to want. Equality is decided first, field by field (an
+ * RD by its text, route-targets as sets in order, a label by its mode and,
+ * when manual, its number, a route-map by its name): an equal policy
+ * changes and calls nothing, and 0 is returned. Else, inside a leak hold
+ * of its own (bgp_leak_hold.h, nested in the caller's when the caller holds):
+ * vpn_leak_prechange() for each changed direction (FROMVPN, then TOVPN),
+ * the changed fields written (an RD between the two calls of the hook
+ * bgp_route_distinguisher_update; the label that goes released, the manual
+ * or the automatic one; a route-map looked up, and when there is none and
+ * note_missing, "The route-map 'NAME' does not exist." to out), a manual
+ * label registered with the label manager (bgp_vpn_label_register()), then
+ * vpn_leak_postchange() for each changed direction that is not switched
+ * off by this transition, and the prune of the release noted where the
+ * import ended or its route-targets changed. The routes are published at
+ * the release, of this hold or of the caller's. Returns the changed
+ * directions, bit (1 << dir).
+ */
+extern unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
+					 const struct bgp_vpn_policy_want *want, bool note_missing,
+					 struct bgp_cfg_out *out);
+/*
+ * A manual export label (not auto, at least MPLS_LABEL_UNRESERVED_MIN, not
+ * the mark of a VRF-to-VRF source) that is not registered is asked for at
+ * zebra's label manager, and marked registered when it is given.
+ */
+extern void bgp_vpn_label_register(struct bgp *bgp, afi_t afi);
+
+/*
+ * The source of `import vrf NAME` neither leaks to nor from the VPN table
+ * in the family nor has an export label or a label mode staged:
+ * source_vpn is true when it does. The import would write the source's
+ * label and its VRF-to-VRF mark over those.
+ */
+extern enum bgp_cfg_result bgp_vrf_import_source_rule(bool source_vpn, const char *name,
+						      struct bgp_cfg_out *out);
+
+/*
  * Classic adapters and setters.
  *
  * The leak rules over one address family of the running state. Every
@@ -173,8 +245,8 @@ extern enum bgp_cfg_result bgp_vpn_rd_export_set(struct bgp *bgp, afi_t afi, con
 						 const struct prefix_rd *prd);
 extern enum bgp_cfg_result bgp_vpn_rd_export_unset_check(const struct bgp *bgp, afi_t afi,
 							 struct bgp_cfg_out *out);
-/* rd_given: the command named an RD (which one is not looked at). */
-extern enum bgp_cfg_result bgp_vpn_rd_export_unset(struct bgp *bgp, afi_t afi, bool rd_given);
+/* An RD the command names is not looked at. */
+extern enum bgp_cfg_result bgp_vpn_rd_export_unset(struct bgp *bgp, afi_t afi);
 
 /* CLI: [no$no] label vpn export allocation-mode <per-vrf$label_per_vrf|per-nexthop$label_per_nh> */
 extern enum bgp_cfg_result bgp_vpn_label_export_mode_set_check(const struct bgp *bgp, afi_t afi,
@@ -251,22 +323,25 @@ extern enum bgp_cfg_result bgp_vpn_nexthop_export_unset_check(const struct bgp *
 extern enum bgp_cfg_result bgp_vpn_nexthop_export_unset(struct bgp *bgp, afi_t afi);
 
 /*
- * The eight commands. Every setter below that calls vpn_leak_prechange()
- * or vpn_leak_postchange() hands them the instance that
- * bgp_get_default() gives at that call as the VPN instance. Both do
- * nothing without one.
+ * The eight commands of the VPN leaking. Every setter of a
+ * leak field (RD, label, label mode, next hop, route-targets, route-maps,
+ * import and export vpn, and the route-map of the import from VRFs) reads
+ * the policy, changes its one field and hands it to
+ * bgp_vpn_policy_apply(): a value the field has already changes and calls
+ * nothing, and the routes are published at the release of the leak hold.
+ * The texts below say what each writes; the calls are the apply's.
  */
 
 /*
  * CLI: [no] <rt|route-target> vpn <import|export|both>$direction_str RTLIST...
+ * CLI: no <rt|route-target> vpn <import|export|both>$direction_str
  *
  * One direction, dir: the handler of `both` calls the setter for import
- * and then for export, as the classic loop did. The set calls
- * vpn_leak_prechange() for dir, replaces the route-target list of dir by a
- * copy of ecom (ecommunity_dup(), ecom stays the caller's), sets for
- * export the mark that the list is configured
- * (BGP_VPN_POLICY_TOVPN_RT_CLI_SET), and calls vpn_leak_postchange() for
- * dir. The removal does the same with no list and clears the mark.
+ * and then for export, inside one leak hold. The set replaces the
+ * route-target list of dir by a copy of ecom (ecom stays the caller's)
+ * and sets for export the mark that the list is configured
+ * (BGP_VPN_POLICY_TOVPN_RT_CLI_SET). The removal removes the list and
+ * clears the mark.
  */
 extern enum bgp_cfg_result bgp_vpn_rt_set_check(const struct bgp *bgp, afi_t afi,
 						struct bgp_cfg_out *out);
@@ -279,18 +354,18 @@ extern enum bgp_cfg_result bgp_vpn_rt_unset(struct bgp *bgp, afi_t afi,
 
 /*
  * CLI: [no] route-map vpn <import|export>$direction_str RMAP$rmap_str
+ * CLI: no route-map vpn <import|export>$direction_str
  *
- * The set calls vpn_leak_prechange() for dir, stores a copy of name and
- * the route-map of that name (route_map_lookup_by_name()). Without such a
- * route-map, out gets "The route-map 'NAME' does not exist." when
- * note_missing is true, and the setter returns BGP_CFG_OK there, WITHOUT
- * vpn_leak_postchange(): kept from the classic handler, the routes of dir
- * stay withdrawn until a later change. note_missing: the classic handler
+ * The set stores a copy of name and the route-map of that name
+ * (route_map_lookup_by_name()). Without such a route-map, out gets "The
+ * route-map 'NAME' does not exist." when note_missing is true, and the
+ * transition completes all the same: a named route-map that
+ * does not exist leaks nothing in dir (vpn_leak_to_vpn_active(),
+ * vpn_leak_from_vpn_active()), and its definition later leaks again
+ * (vpn_policy_routemap_event()). note_missing: the classic handler
  * prints the note to a shell session only
- * (route_map_lookup_warn_noexist()). It is the setter's because the note
- * comes between the two calls. With the route-map, vpn_leak_postchange()
- * for dir. The removal: vpn_leak_prechange(), no name and no route-map,
- * vpn_leak_postchange().
+ * (route_map_lookup_warn_noexist()). The removal: no name and no
+ * route-map.
  */
 extern enum bgp_cfg_result bgp_vpn_route_map_set_check(const struct bgp *bgp, afi_t afi,
 						       struct bgp_cfg_out *out);
@@ -310,16 +385,11 @@ extern enum bgp_cfg_result bgp_vpn_route_map_unset(struct bgp *bgp, afi_t afi,
  * classic handler of the set makes a hidden default instance when there
  * is none, between the check and the setter: that stays in the handler.
  *
- * The set calls vpn_leak_prechange() for import, stores a copy of name and
- * the route-map of that name, sets BGP_CONFIG_VRF_TO_VRF_IMPORT, and
- * without such a route-map returns BGP_CFG_OK there, WITHOUT
- * vpn_leak_postchange() (kept), after the note of note_missing as in
- * bgp_vpn_route_map_set(). Else vpn_leak_postchange() for import.
- *
- * The removal (the name the command gave is not looked at) calls
- * vpn_leak_prechange() for import, removes the name and the route-map,
- * clears BGP_CONFIG_VRF_TO_VRF_IMPORT when the instance imports no VRF,
- * and calls vpn_leak_postchange() for import.
+ * The set stores a copy of name and the route-map of that name (the note
+ * of note_missing as in bgp_vpn_route_map_set()) and sets
+ * BGP_CONFIG_VRF_TO_VRF_IMPORT. The removal (the name the command gave is
+ * not looked at) removes the name and the route-map and clears
+ * BGP_CONFIG_VRF_TO_VRF_IMPORT when the instance imports no VRF.
  */
 extern enum bgp_cfg_result bgp_vrf_import_route_map_set_check(const struct bgp *bgp, afi_t afi,
 							      struct bgp_cfg_out *out);
@@ -333,7 +403,10 @@ extern enum bgp_cfg_result bgp_vrf_import_route_map_unset(struct bgp *bgp, afi_t
 /*
  * CLI: [no] import vrf VIEWVRFNAME$import_name
  *
- * name: the VRF to import from, "default" for the default instance. The
+ * The check of the set refuses, after the rules of the classic handler,
+ * a source that leaks to or from the VPN table or has a label staged
+ * (bgp_vrf_import_source_rule()). name: the VRF to import from, "default"
+ * for the default instance. The
  * handler keeps its two parse refusals in front of the check and makes a
  * hidden default instance when there is none, between the check and the
  * setter. The setters look the instance of name up at their call
@@ -360,14 +433,10 @@ extern enum bgp_cfg_result bgp_vrf_import_unset(struct bgp *bgp, afi_t afi, cons
  * classic removal asks no leak rule). The address family is unicast.
  *
  * The set of import (export) sets BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT
- * (BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT) and, when it was clear, calls
- * vpn_leak_postchange() for import (export). The removal, when the flag
- * was set, calls vpn_leak_prechange() for that direction, clears the flag,
- * and, when it was set, there is a default instance and that instance
- * does not retain all routes of the VPN family of afi
- * (BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL), calls vpn_leak_no_retain(). Each of
- * the four then calls the hook bgp_snmp_init_stats for bgp, also when
- * nothing changed.
+ * (BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT), the removal clears it; the prune of
+ * the VPN table (vpn_leak_no_retain()) after an import ended is the
+ * release's. Each of the four then calls the hook bgp_snmp_init_stats for
+ * bgp, also when nothing changed.
  */
 extern enum bgp_cfg_result bgp_vpn_imexport_set_check(const struct bgp *bgp, afi_t afi,
 						      struct bgp_cfg_out *out);

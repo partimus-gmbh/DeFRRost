@@ -23,9 +23,14 @@ struct bgp;
  * The inbound soft clear of every peer of bgp itself (no lookup of the
  * instance) in one address family, for a caller without an output: the
  * clear of the classic CLI (bgp_clear() in bgp_vty.c) with clear_all and
- * no vty, so what it would print goes to the log. Moved here from
- * bgp_vty.h unchanged. Callers: the handler of `nexthop prefer-global`
- * (bgp_vty.c) and vpn_leak_postchange() (bgp_mplsvpn.h).
+ * no vty, so what it would print goes to the log. Callers: the setter of `nexthop prefer-global`
+ * (bgp_af_cfg.c) and vpn_leak_postchange() (bgp_mplsvpn.h).
+ *
+ * While the session hold is taken
+ * (bgp_session_hold.h) the clear records instead, per peer activated in
+ * the family, one inbound replay (bgp_peer_in_replay()): however many
+ * callers ask during one apply, each peer and family is replayed once at
+ * the release.
  */
 extern void bgp_clear_soft_in(struct bgp *bgp, afi_t afi, safi_t safi);
 

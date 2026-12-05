@@ -77,6 +77,18 @@ enum bgp_cfg_result bgp_vrf_import_self_rule(bool self, bool remove, const char 
 	return BGP_CFG_OK;
 }
 
+enum bgp_cfg_result bgp_vrf_import_source_rule(bool source_vpn, const char *name,
+					       struct bgp_cfg_out *out)
+{
+	if (source_vpn) {
+		bgp_cfg_out_add(out,
+				"%% error: Please unconfigure vpn commands of vrf %s before importing it\n",
+				name);
+		return BGP_CFG_REFUSED;
+	}
+	return BGP_CFG_OK;
+}
+
 enum bgp_cfg_result bgp_vpn_label_export_mode_unset_rule(bool old_per_nexthop, bool per_nexthop,
 							 struct bgp_cfg_out *out)
 {
@@ -332,6 +344,269 @@ static struct bgp_srv6_unicast_sid_state bgp_srv6_unicast_sid_state(const struct
 }
 
 /*
+ * The leak transition, see bgp_vpn_cfg.h.
+ */
+
+void bgp_vpn_policy_get(const struct bgp *bgp, afi_t afi, struct bgp_vpn_policy_want *want)
+{
+	const struct vpn_policy *policy = &bgp->vpn_policy[afi];
+	int dir;
+
+	memset(want, 0, sizeof(*want));
+	want->export_vpn = !!CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
+					BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT);
+	want->import_vpn = !!CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
+					BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT);
+	want->vrf_import = !!CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
+					BGP_CONFIG_VRF_TO_VRF_IMPORT);
+	want->rd_pretty = policy->tovpn_rd_pretty;
+	if (want->rd_pretty)
+		want->rd = policy->tovpn_rd;
+	want->label_auto = !!CHECK_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_LABEL_AUTO);
+	want->label = want->label_auto ? MPLS_LABEL_NONE : policy->tovpn_label;
+	want->label_per_nexthop = !!CHECK_FLAG(policy->flags,
+					       BGP_VPN_POLICY_TOVPN_LABEL_PER_NEXTHOP);
+	want->nexthop_set = !!CHECK_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_NEXTHOP_SET);
+	if (want->nexthop_set)
+		want->nexthop = policy->tovpn_nexthop;
+	for (dir = 0; dir < BGP_VPN_POLICY_DIR_MAX; dir++) {
+		want->rt[dir] = policy->rtlist[dir];
+		want->rmap_name[dir] = policy->rmap_name[dir];
+	}
+}
+
+static bool bgp_vpn_str_same(const char *a, const char *b)
+{
+	if (!a || !b)
+		return a == b;
+	return strcmp(a, b) == 0;
+}
+
+static bool bgp_vpn_rt_same(const struct ecommunity *a, const struct ecommunity *b)
+{
+	if (!a || !b)
+		return a == b;
+	return ecommunity_cmp(a, b);
+}
+
+static bool bgp_vpn_label_same(const struct bgp_vpn_policy_want *a,
+			       const struct bgp_vpn_policy_want *b)
+{
+	if (a->label_auto || b->label_auto)
+		return a->label_auto == b->label_auto;
+	return a->label == b->label;
+}
+
+static bool bgp_vpn_nexthop_same(const struct bgp_vpn_policy_want *a,
+				 const struct bgp_vpn_policy_want *b)
+{
+	if (!a->nexthop_set || !b->nexthop_set)
+		return a->nexthop_set == b->nexthop_set;
+	return prefix_same(&a->nexthop, &b->nexthop);
+}
+
+/* The leak of a direction is switched on: the flag of the direction. */
+static bool bgp_vpn_policy_on(const struct bgp_vpn_policy_want *want, enum vpn_policy_direction dir)
+{
+	if (dir == BGP_VPN_POLICY_DIR_TOVPN)
+		return want->export_vpn;
+	return want->import_vpn || want->vrf_import;
+}
+
+void bgp_vpn_label_register(struct bgp *bgp, afi_t afi)
+{
+	struct vpn_policy *policy = &bgp->vpn_policy[afi];
+
+	if (CHECK_FLAG(policy->flags,
+		       BGP_VPN_POLICY_TOVPN_LABEL_AUTO | BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG))
+		return;
+	if (policy->tovpn_label == MPLS_LABEL_NONE ||
+	    policy->tovpn_label == BGP_PREVENT_VRF_2_VRF_LEAK ||
+	    policy->tovpn_label < MPLS_LABEL_UNRESERVED_MIN)
+		return;
+	if (bgp_zebra_request_label_range(policy->tovpn_label, 1, false))
+		SET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG);
+}
+
+/* The label of the address family goes back: the manual or the automatic one. */
+static void bgp_vpn_policy_label_release(struct bgp *bgp, afi_t afi)
+{
+	struct vpn_policy *policy = &bgp->vpn_policy[afi];
+
+	if (CHECK_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG)) {
+		bgp_zebra_release_label_range(policy->tovpn_label, policy->tovpn_label);
+		UNSET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG);
+	} else if (CHECK_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_LABEL_AUTO))
+		/* release any previous auto label */
+		bgp_vpn_release_label(bgp, afi, false);
+}
+
+/* The fields of want that differ from cur, written. */
+static void bgp_vpn_policy_write(struct bgp *bgp, afi_t afi, const struct bgp_vpn_policy_want *cur,
+				 const struct bgp_vpn_policy_want *want, bool note_missing,
+				 struct bgp_cfg_out *out)
+{
+	struct vpn_policy *policy = &bgp->vpn_policy[afi];
+	struct ecommunity *ecom;
+	char *name;
+	int dir;
+
+	if (cur->export_vpn != want->export_vpn) {
+		if (want->export_vpn)
+			SET_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
+				 BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT);
+		else
+			UNSET_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
+				   BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT);
+	}
+	if (cur->import_vpn != want->import_vpn) {
+		if (want->import_vpn)
+			SET_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
+				 BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT);
+		else
+			UNSET_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
+				   BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT);
+	}
+	if (cur->vrf_import != want->vrf_import) {
+		if (want->vrf_import)
+			SET_FLAG(bgp->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_IMPORT);
+		else
+			UNSET_FLAG(bgp->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_IMPORT);
+	}
+
+	if (!bgp_vpn_str_same(cur->rd_pretty, want->rd_pretty)) {
+		/* a copy first: want may point into the policy */
+		name = want->rd_pretty ? XSTRDUP(MTYPE_BGP_NAME, want->rd_pretty) : NULL;
+		bgp_route_distinguisher_update_call(bgp, afi, true);
+		XFREE(MTYPE_BGP_NAME, policy->tovpn_rd_pretty);
+		policy->tovpn_rd_pretty = name;
+		if (name) {
+			policy->tovpn_rd = want->rd;
+			SET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_RD_SET);
+			SET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_RD_CLI_SET);
+		} else {
+			UNSET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_RD_SET);
+			UNSET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_RD_CLI_SET);
+		}
+		bgp_route_distinguisher_update_call(bgp, afi, false);
+	}
+
+	for (dir = 0; dir < BGP_VPN_POLICY_DIR_MAX; dir++) {
+		if (bgp_vpn_rt_same(cur->rt[dir], want->rt[dir]))
+			continue;
+		ecom = want->rt[dir] ? ecommunity_dup((struct ecommunity *)want->rt[dir]) : NULL;
+		if (policy->rtlist[dir])
+			ecommunity_free(&policy->rtlist[dir]);
+		policy->rtlist[dir] = ecom;
+		if (dir != BGP_VPN_POLICY_DIR_TOVPN)
+			continue;
+		if (ecom)
+			SET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_RT_CLI_SET);
+		else
+			UNSET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_RT_CLI_SET);
+	}
+
+	if (!bgp_vpn_label_same(cur, want)) {
+		bgp_vpn_policy_label_release(bgp, afi);
+		if (want->label_auto) {
+			SET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_LABEL_AUTO);
+			/* fetch a label */
+			policy->tovpn_label = MPLS_LABEL_NONE;
+		} else {
+			UNSET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_LABEL_AUTO);
+			policy->tovpn_label = want->label;
+		}
+	}
+
+	if (cur->label_per_nexthop != want->label_per_nexthop) {
+		if (want->label_per_nexthop)
+			SET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_LABEL_PER_NEXTHOP);
+		else
+			UNSET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_LABEL_PER_NEXTHOP);
+	}
+
+	if (!bgp_vpn_nexthop_same(cur, want)) {
+		if (want->nexthop_set) {
+			policy->tovpn_nexthop = want->nexthop;
+			SET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_NEXTHOP_SET);
+		} else
+			UNSET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_NEXTHOP_SET);
+	}
+
+	for (dir = 0; dir < BGP_VPN_POLICY_DIR_MAX; dir++) {
+		if (bgp_vpn_str_same(cur->rmap_name[dir], want->rmap_name[dir]))
+			continue;
+		name = want->rmap_name[dir] ? XSTRDUP(MTYPE_ROUTE_MAP_NAME, want->rmap_name[dir])
+					    : NULL;
+		XFREE(MTYPE_ROUTE_MAP_NAME, policy->rmap_name[dir]);
+		policy->rmap_name[dir] = name;
+		policy->rmap[dir] = NULL;
+		if (!name)
+			continue;
+		policy->rmap[dir] = route_map_lookup_by_name(name);
+		if (!policy->rmap[dir] && note_missing)
+			bgp_cfg_out_add(out, "The route-map '%s' does not exist.\n", name);
+	}
+}
+
+unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
+				  const struct bgp_vpn_policy_want *want, bool note_missing,
+				  struct bgp_cfg_out *out)
+{
+	struct bgp_vpn_policy_want cur;
+	unsigned int dirs = 0;
+	bool rt_import_changed;
+	int dir;
+
+	bgp_vpn_policy_get(bgp, afi, &cur);
+
+	/* equality before anything is withdrawn */
+	if (cur.export_vpn != want->export_vpn ||
+	    !bgp_vpn_str_same(cur.rd_pretty, want->rd_pretty) ||
+	    !bgp_vpn_rt_same(cur.rt[BGP_VPN_POLICY_DIR_TOVPN], want->rt[BGP_VPN_POLICY_DIR_TOVPN]) ||
+	    !bgp_vpn_label_same(&cur, want) || cur.label_per_nexthop != want->label_per_nexthop ||
+	    !bgp_vpn_nexthop_same(&cur, want) ||
+	    !bgp_vpn_str_same(cur.rmap_name[BGP_VPN_POLICY_DIR_TOVPN],
+			      want->rmap_name[BGP_VPN_POLICY_DIR_TOVPN]))
+		dirs |= 1 << BGP_VPN_POLICY_DIR_TOVPN;
+	rt_import_changed = !bgp_vpn_rt_same(cur.rt[BGP_VPN_POLICY_DIR_FROMVPN],
+					     want->rt[BGP_VPN_POLICY_DIR_FROMVPN]);
+	if (cur.import_vpn != want->import_vpn || cur.vrf_import != want->vrf_import ||
+	    rt_import_changed ||
+	    !bgp_vpn_str_same(cur.rmap_name[BGP_VPN_POLICY_DIR_FROMVPN],
+			      want->rmap_name[BGP_VPN_POLICY_DIR_FROMVPN]))
+		dirs |= 1 << BGP_VPN_POLICY_DIR_FROMVPN;
+	if (!dirs)
+		return 0;
+
+	vpn_leak_hold_take();
+
+	/* what is published under the policy before goes with it */
+	for (dir = 0; dir < BGP_VPN_POLICY_DIR_MAX; dir++)
+		if (CHECK_FLAG(dirs, 1 << dir))
+			vpn_leak_prechange(dir, afi, bgp_get_default(), bgp);
+
+	bgp_vpn_policy_write(bgp, afi, &cur, want, note_missing, out);
+	/* TOVPN changed: a manual label not registered yet is asked for again */
+	if (CHECK_FLAG(dirs, 1 << BGP_VPN_POLICY_DIR_TOVPN))
+		bgp_vpn_label_register(bgp, afi);
+
+	/* a direction switched off has nothing to install */
+	for (dir = 0; dir < BGP_VPN_POLICY_DIR_MAX; dir++)
+		if (CHECK_FLAG(dirs, 1 << dir) &&
+		    !(bgp_vpn_policy_on(&cur, dir) && !bgp_vpn_policy_on(want, dir)))
+			vpn_leak_postchange(dir, afi, bgp_get_default(), bgp);
+
+	/* the interest in VPN routes may have shrunk: the prune of the release */
+	if (bgp_vpn_policy_on(&cur, BGP_VPN_POLICY_DIR_FROMVPN) &&
+	    (!bgp_vpn_policy_on(want, BGP_VPN_POLICY_DIR_FROMVPN) || rt_import_changed))
+		vpn_leak_hold_note(bgp, afi, BGP_VPN_POLICY_DIR_FROMVPN, false, true);
+
+	vpn_leak_hold_release();
+	return dirs;
+}
+
+/*
  * Classic adapters and setters. An adapter is the check of a classic
  * command: it reads the facts from the running state and asks the rules
  * in the order the handler refused in.
@@ -366,27 +641,13 @@ enum bgp_cfg_result bgp_vpn_rd_export_set_check(const struct bgp *bgp, afi_t afi
 enum bgp_cfg_result bgp_vpn_rd_export_set(struct bgp *bgp, afi_t afi, const char *rd_str,
 					  const struct prefix_rd *prd)
 {
-	/*
-	 * pre-change: un-export vpn routes (vpn->vrf routes unaffected)
-	 */
-	vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, afi, bgp_get_default(), bgp);
+	struct bgp_vpn_policy_want want;
 
-	/* The same RD again: the routes stay un-exported, as before. */
-	if (bgp->vpn_policy[afi].tovpn_rd_pretty &&
-	    strmatch(rd_str, bgp->vpn_policy[afi].tovpn_rd_pretty))
-		return BGP_CFG_OK;
-
-	bgp_route_distinguisher_update_call(bgp, afi, true);
-	if (bgp->vpn_policy[afi].tovpn_rd_pretty)
-		XFREE(MTYPE_BGP_NAME, bgp->vpn_policy[afi].tovpn_rd_pretty);
-	bgp->vpn_policy[afi].tovpn_rd_pretty = XSTRDUP(MTYPE_BGP_NAME, rd_str);
-	bgp->vpn_policy[afi].tovpn_rd = *prd;
-	SET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_RD_SET);
-	SET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_RD_CLI_SET);
-	bgp_route_distinguisher_update_call(bgp, afi, false);
-
-	/* post-change: re-export vpn routes */
-	vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, afi, bgp_get_default(), bgp);
+	/* the same RD again changes nothing, nothing is withdrawn */
+	bgp_vpn_policy_get(bgp, afi, &want);
+	want.rd_pretty = rd_str;
+	want.rd = *prd;
+	bgp_vpn_policy_apply(bgp, afi, &want, false, NULL);
 
 	return BGP_CFG_OK;
 }
@@ -397,25 +658,13 @@ enum bgp_cfg_result bgp_vpn_rd_export_unset_check(const struct bgp *bgp, afi_t a
 	return bgp_vpn_leak_cfg_check(bgp, afi, out);
 }
 
-enum bgp_cfg_result bgp_vpn_rd_export_unset(struct bgp *bgp, afi_t afi, bool rd_given)
+enum bgp_cfg_result bgp_vpn_rd_export_unset(struct bgp *bgp, afi_t afi)
 {
-	/*
-	 * pre-change: un-export vpn routes (vpn->vrf routes unaffected)
-	 */
-	vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, afi, bgp_get_default(), bgp);
+	struct bgp_vpn_policy_want want;
 
-	if (!bgp->vpn_policy[afi].tovpn_rd_pretty && !rd_given)
-		return BGP_CFG_OK;
-
-	bgp_route_distinguisher_update_call(bgp, afi, true);
-	XFREE(MTYPE_BGP_NAME, bgp->vpn_policy[afi].tovpn_rd_pretty);
-	bgp->vpn_policy[afi].tovpn_rd_pretty = NULL;
-	UNSET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_RD_SET);
-	UNSET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_RD_CLI_SET);
-	bgp_route_distinguisher_update_call(bgp, afi, false);
-
-	/* post-change: re-export vpn routes */
-	vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, afi, bgp_get_default(), bgp);
+	bgp_vpn_policy_get(bgp, afi, &want);
+	want.rd_pretty = NULL;
+	bgp_vpn_policy_apply(bgp, afi, &want, false, NULL);
 
 	return BGP_CFG_OK;
 }
@@ -428,27 +677,12 @@ enum bgp_cfg_result bgp_vpn_label_export_mode_set_check(const struct bgp *bgp, a
 
 static void bgp_vpn_label_export_mode_apply(struct bgp *bgp, afi_t afi, bool per_nexthop)
 {
-	bool old_per_nexthop = !!CHECK_FLAG(bgp->vpn_policy[afi].flags,
-					    BGP_VPN_POLICY_TOVPN_LABEL_PER_NEXTHOP);
+	struct bgp_vpn_policy_want want;
 
-	/* no change */
-	if (old_per_nexthop == per_nexthop)
-		return;
-
-	/*
-	 * pre-change: un-export vpn routes (vpn->vrf routes unaffected)
-	 */
-	vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, afi, bgp_get_default(), bgp);
-
-	if (per_nexthop)
-		SET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_LABEL_PER_NEXTHOP);
-	else
-		UNSET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_LABEL_PER_NEXTHOP);
-
-	/* post-change: re-export vpn routes */
-	vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, afi, bgp_get_default(), bgp);
-
-	bgp_snmp_update_last_changed_call(bgp);
+	bgp_vpn_policy_get(bgp, afi, &want);
+	want.label_per_nexthop = per_nexthop;
+	if (bgp_vpn_policy_apply(bgp, afi, &want, false, NULL))
+		bgp_snmp_update_last_changed_call(bgp);
 }
 
 enum bgp_cfg_result bgp_vpn_label_export_mode_set(struct bgp *bgp, afi_t afi, bool per_nexthop)
@@ -482,52 +716,17 @@ enum bgp_cfg_result bgp_vpn_label_export_set_check(const struct bgp *bgp, afi_t 
 	return bgp_vpn_leak_cfg_check(bgp, afi, out);
 }
 
-/* Give back the label of the address family, the manual or the automatic one. */
-static void bgp_vpn_label_export_release(struct bgp *bgp, afi_t afi)
-{
-	/*
-	 * pre-change: un-export vpn routes (vpn->vrf routes unaffected)
-	 */
-	vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, afi, bgp_get_default(), bgp);
-
-	if (CHECK_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG)) {
-		bgp_zebra_release_label_range(bgp->vpn_policy[afi].tovpn_label,
-					      bgp->vpn_policy[afi].tovpn_label);
-		UNSET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG);
-
-	} else if (CHECK_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_LABEL_AUTO))
-		/* release any previous auto label */
-		bgp_vpn_release_label(bgp, afi, false);
-}
-
 enum bgp_cfg_result bgp_vpn_label_export_set(struct bgp *bgp, afi_t afi, bool label_auto,
 					     mpls_label_t label)
 {
-	if (label_auto && CHECK_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_LABEL_AUTO))
-		/* no change */
-		return BGP_CFG_OK;
-	if (!label_auto && label == bgp->vpn_policy[afi].tovpn_label)
-		/* no change */
-		return BGP_CFG_OK;
+	struct bgp_vpn_policy_want want;
 
-	bgp_vpn_label_export_release(bgp, afi);
-
-	if (label_auto) {
-		SET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_LABEL_AUTO);
-		/* fetch a label */
-		bgp->vpn_policy[afi].tovpn_label = MPLS_LABEL_NONE;
-	} else {
-		bgp->vpn_policy[afi].tovpn_label = label;
-		UNSET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_LABEL_AUTO);
-		if (bgp->vpn_policy[afi].tovpn_label >= MPLS_LABEL_UNRESERVED_MIN &&
-		    bgp_zebra_request_label_range(bgp->vpn_policy[afi].tovpn_label, 1, false))
-			SET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG);
-	}
-
-	/* post-change: re-export vpn routes */
-	vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, afi, bgp_get_default(), bgp);
-
-	bgp_snmp_update_last_changed_call(bgp);
+	/* the mode is compared as well as the number */
+	bgp_vpn_policy_get(bgp, afi, &want);
+	want.label_auto = label_auto;
+	want.label = label_auto ? MPLS_LABEL_NONE : label;
+	if (bgp_vpn_policy_apply(bgp, afi, &want, false, NULL))
+		bgp_snmp_update_last_changed_call(bgp);
 	return BGP_CFG_OK;
 }
 
@@ -548,15 +747,13 @@ enum bgp_cfg_result bgp_vpn_label_export_unset_check(const struct bgp *bgp, afi_
 
 enum bgp_cfg_result bgp_vpn_label_export_unset(struct bgp *bgp, afi_t afi)
 {
-	bgp_vpn_label_export_release(bgp, afi);
+	struct bgp_vpn_policy_want want;
 
-	UNSET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_LABEL_AUTO);
-	bgp->vpn_policy[afi].tovpn_label = MPLS_LABEL_NONE;
-
-	/* post-change: re-export vpn routes */
-	vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, afi, bgp_get_default(), bgp);
-
-	bgp_snmp_update_last_changed_call(bgp);
+	bgp_vpn_policy_get(bgp, afi, &want);
+	want.label_auto = false;
+	want.label = MPLS_LABEL_NONE;
+	if (bgp_vpn_policy_apply(bgp, afi, &want, false, NULL))
+		bgp_snmp_update_last_changed_call(bgp);
 	return BGP_CFG_OK;
 }
 
@@ -877,16 +1074,12 @@ enum bgp_cfg_result bgp_vpn_nexthop_export_set_check(const struct bgp *bgp, afi_
 enum bgp_cfg_result bgp_vpn_nexthop_export_set(struct bgp *bgp, afi_t afi,
 					       const struct prefix *nexthop)
 {
-	/*
-	 * pre-change: un-export vpn routes (vpn->vrf routes unaffected)
-	 */
-	vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, afi, bgp_get_default(), bgp);
+	struct bgp_vpn_policy_want want;
 
-	bgp->vpn_policy[afi].tovpn_nexthop = *nexthop;
-	SET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_NEXTHOP_SET);
-
-	/* post-change: re-export vpn routes */
-	vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, afi, bgp_get_default(), bgp);
+	bgp_vpn_policy_get(bgp, afi, &want);
+	want.nexthop_set = true;
+	want.nexthop = *nexthop;
+	bgp_vpn_policy_apply(bgp, afi, &want, false, NULL);
 
 	return BGP_CFG_OK;
 }
@@ -899,15 +1092,11 @@ enum bgp_cfg_result bgp_vpn_nexthop_export_unset_check(const struct bgp *bgp, af
 
 enum bgp_cfg_result bgp_vpn_nexthop_export_unset(struct bgp *bgp, afi_t afi)
 {
-	/*
-	 * pre-change: un-export vpn routes (vpn->vrf routes unaffected)
-	 */
-	vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, afi, bgp_get_default(), bgp);
+	struct bgp_vpn_policy_want want;
 
-	UNSET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_NEXTHOP_SET);
-
-	/* post-change: re-export vpn routes */
-	vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, afi, bgp_get_default(), bgp);
+	bgp_vpn_policy_get(bgp, afi, &want);
+	want.nexthop_set = false;
+	bgp_vpn_policy_apply(bgp, afi, &want, false, NULL);
 
 	return BGP_CFG_OK;
 }
@@ -926,15 +1115,11 @@ enum bgp_cfg_result bgp_vpn_rt_set_check(const struct bgp *bgp, afi_t afi, struc
 enum bgp_cfg_result bgp_vpn_rt_set(struct bgp *bgp, afi_t afi, enum vpn_policy_direction dir,
 				   struct ecommunity *ecom)
 {
-	vpn_leak_prechange(dir, afi, bgp_get_default(), bgp);
+	struct bgp_vpn_policy_want want;
 
-	if (bgp->vpn_policy[afi].rtlist[dir])
-		ecommunity_free(&bgp->vpn_policy[afi].rtlist[dir]);
-	bgp->vpn_policy[afi].rtlist[dir] = ecommunity_dup(ecom);
-	if (dir == BGP_VPN_POLICY_DIR_TOVPN)
-		SET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_RT_CLI_SET);
-
-	vpn_leak_postchange(dir, afi, bgp_get_default(), bgp);
+	bgp_vpn_policy_get(bgp, afi, &want);
+	want.rt[dir] = ecom;
+	bgp_vpn_policy_apply(bgp, afi, &want, false, NULL);
 
 	return BGP_CFG_OK;
 }
@@ -947,31 +1132,13 @@ enum bgp_cfg_result bgp_vpn_rt_unset_check(const struct bgp *bgp, afi_t afi,
 
 enum bgp_cfg_result bgp_vpn_rt_unset(struct bgp *bgp, afi_t afi, enum vpn_policy_direction dir)
 {
-	vpn_leak_prechange(dir, afi, bgp_get_default(), bgp);
+	struct bgp_vpn_policy_want want;
 
-	if (bgp->vpn_policy[afi].rtlist[dir])
-		ecommunity_free(&bgp->vpn_policy[afi].rtlist[dir]);
-	bgp->vpn_policy[afi].rtlist[dir] = NULL;
-	if (dir == BGP_VPN_POLICY_DIR_TOVPN)
-		UNSET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_RT_CLI_SET);
-
-	vpn_leak_postchange(dir, afi, bgp_get_default(), bgp);
+	bgp_vpn_policy_get(bgp, afi, &want);
+	want.rt[dir] = NULL;
+	bgp_vpn_policy_apply(bgp, afi, &want, false, NULL);
 
 	return BGP_CFG_OK;
-}
-
-/*
- * The route-map of name, and the note of the classic CLI when there is
- * none: route_map_lookup_warn_noexist() without a vty.
- */
-static struct route_map *bgp_vpn_route_map_lookup(const char *name, bool note_missing,
-						  struct bgp_cfg_out *out)
-{
-	struct route_map *route_map = route_map_lookup_by_name(name);
-
-	if (!route_map && note_missing)
-		bgp_cfg_out_add(out, "The route-map '%s' does not exist.\n", name);
-	return route_map;
 }
 
 enum bgp_cfg_result bgp_vpn_route_map_set_check(const struct bgp *bgp, afi_t afi,
@@ -984,17 +1151,12 @@ enum bgp_cfg_result bgp_vpn_route_map_set(struct bgp *bgp, afi_t afi,
 					  enum vpn_policy_direction dir, const char *name,
 					  bool note_missing, struct bgp_cfg_out *out)
 {
-	vpn_leak_prechange(dir, afi, bgp_get_default(), bgp);
+	struct bgp_vpn_policy_want want;
 
-	if (bgp->vpn_policy[afi].rmap_name[dir])
-		XFREE(MTYPE_ROUTE_MAP_NAME, bgp->vpn_policy[afi].rmap_name[dir]);
-	bgp->vpn_policy[afi].rmap_name[dir] = XSTRDUP(MTYPE_ROUTE_MAP_NAME, name);
-	bgp->vpn_policy[afi].rmap[dir] = bgp_vpn_route_map_lookup(name, note_missing, out);
-	/* Kept: no post-change, the routes of dir stay withdrawn. */
-	if (!bgp->vpn_policy[afi].rmap[dir])
-		return BGP_CFG_OK;
-
-	vpn_leak_postchange(dir, afi, bgp_get_default(), bgp);
+	/* without the route-map the transition completes all the same */
+	bgp_vpn_policy_get(bgp, afi, &want);
+	want.rmap_name[dir] = name;
+	bgp_vpn_policy_apply(bgp, afi, &want, note_missing, out);
 
 	return BGP_CFG_OK;
 }
@@ -1008,14 +1170,11 @@ enum bgp_cfg_result bgp_vpn_route_map_unset_check(const struct bgp *bgp, afi_t a
 enum bgp_cfg_result bgp_vpn_route_map_unset(struct bgp *bgp, afi_t afi,
 					    enum vpn_policy_direction dir)
 {
-	vpn_leak_prechange(dir, afi, bgp_get_default(), bgp);
+	struct bgp_vpn_policy_want want;
 
-	if (bgp->vpn_policy[afi].rmap_name[dir])
-		XFREE(MTYPE_ROUTE_MAP_NAME, bgp->vpn_policy[afi].rmap_name[dir]);
-	bgp->vpn_policy[afi].rmap_name[dir] = NULL;
-	bgp->vpn_policy[afi].rmap[dir] = NULL;
-
-	vpn_leak_postchange(dir, afi, bgp_get_default(), bgp);
+	bgp_vpn_policy_get(bgp, afi, &want);
+	want.rmap_name[dir] = NULL;
+	bgp_vpn_policy_apply(bgp, afi, &want, false, NULL);
 
 	return BGP_CFG_OK;
 }
@@ -1029,21 +1188,12 @@ enum bgp_cfg_result bgp_vrf_import_route_map_set_check(const struct bgp *bgp, af
 enum bgp_cfg_result bgp_vrf_import_route_map_set(struct bgp *bgp, afi_t afi, const char *name,
 						 bool note_missing, struct bgp_cfg_out *out)
 {
-	enum vpn_policy_direction dir = BGP_VPN_POLICY_DIR_FROMVPN;
+	struct bgp_vpn_policy_want want;
 
-	vpn_leak_prechange(dir, afi, bgp_get_default(), bgp);
-
-	if (bgp->vpn_policy[afi].rmap_name[dir])
-		XFREE(MTYPE_ROUTE_MAP_NAME, bgp->vpn_policy[afi].rmap_name[dir]);
-	bgp->vpn_policy[afi].rmap_name[dir] = XSTRDUP(MTYPE_ROUTE_MAP_NAME, name);
-	bgp->vpn_policy[afi].rmap[dir] = bgp_vpn_route_map_lookup(name, note_missing, out);
-
-	SET_FLAG(bgp->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_IMPORT);
-	/* Kept: no post-change, the imported routes stay withdrawn. */
-	if (!bgp->vpn_policy[afi].rmap[dir])
-		return BGP_CFG_OK;
-
-	vpn_leak_postchange(dir, afi, bgp_get_default(), bgp);
+	bgp_vpn_policy_get(bgp, afi, &want);
+	want.rmap_name[BGP_VPN_POLICY_DIR_FROMVPN] = name;
+	want.vrf_import = true;
+	bgp_vpn_policy_apply(bgp, afi, &want, note_missing, out);
 
 	return BGP_CFG_OK;
 }
@@ -1056,19 +1206,12 @@ enum bgp_cfg_result bgp_vrf_import_route_map_unset_check(const struct bgp *bgp, 
 
 enum bgp_cfg_result bgp_vrf_import_route_map_unset(struct bgp *bgp, afi_t afi)
 {
-	enum vpn_policy_direction dir = BGP_VPN_POLICY_DIR_FROMVPN;
+	struct bgp_vpn_policy_want want;
 
-	vpn_leak_prechange(dir, afi, bgp_get_default(), bgp);
-
-	if (bgp->vpn_policy[afi].rmap_name[dir])
-		XFREE(MTYPE_ROUTE_MAP_NAME, bgp->vpn_policy[afi].rmap_name[dir]);
-	bgp->vpn_policy[afi].rmap_name[dir] = NULL;
-	bgp->vpn_policy[afi].rmap[dir] = NULL;
-
-	if (bgp->vpn_policy[afi].import_vrf->count == 0)
-		UNSET_FLAG(bgp->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_IMPORT);
-
-	vpn_leak_postchange(dir, afi, bgp_get_default(), bgp);
+	bgp_vpn_policy_get(bgp, afi, &want);
+	want.rmap_name[BGP_VPN_POLICY_DIR_FROMVPN] = NULL;
+	want.vrf_import = bgp->vpn_policy[afi].import_vrf->count != 0;
+	bgp_vpn_policy_apply(bgp, afi, &want, false, NULL);
 
 	return BGP_CFG_OK;
 }
@@ -1092,16 +1235,24 @@ static enum bgp_cfg_result bgp_vrf_import_check(const struct bgp *bgp, afi_t afi
 	return bgp_vrf_import_self_rule(bgp_vrf_import_names_self(bgp, name), remove, name, out);
 }
 
-enum bgp_cfg_result bgp_vrf_import_set_check(const struct bgp *bgp, afi_t afi, const char *name,
-					     struct bgp_cfg_out *out)
+/*
+ * The source leaks to or from the VPN table, or
+ * has an export label or a label mode staged: the import would write its
+ * label to the mark of a VRF-to-VRF source and its VRF-to-VRF export flag,
+ * which stops its export to the VPN table (bgp_route.c, the check of the
+ * prevent label) and loses its label. An RD and an export route-target the
+ * source has configured are kept by the import (RD_CLI_SET, RT_CLI_SET).
+ */
+static bool bgp_vrf_import_source_vpn(const struct bgp *src, afi_t afi)
 {
-	return bgp_vrf_import_check(bgp, afi, name, false, out);
-}
+	const struct vpn_policy *policy = &src->vpn_policy[afi];
 
-enum bgp_cfg_result bgp_vrf_import_unset_check(const struct bgp *bgp, afi_t afi, const char *name,
-					       struct bgp_cfg_out *out)
-{
-	return bgp_vrf_import_check(bgp, afi, name, true, out);
+	return CHECK_FLAG(src->af_flags[afi][SAFI_UNICAST],
+			  BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT | BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT) ||
+	       CHECK_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_LABEL_AUTO |
+						 BGP_VPN_POLICY_TOVPN_LABEL_PER_NEXTHOP) ||
+	       (policy->tovpn_label != MPLS_LABEL_NONE &&
+		policy->tovpn_label != BGP_PREVENT_VRF_2_VRF_LEAK);
 }
 
 /* The instance of the VRF name, NULL for none. */
@@ -1110,6 +1261,26 @@ static struct bgp *bgp_vrf_import_source(const char *name)
 	if (strcmp(name, VRF_DEFAULT_NAME) == 0)
 		return bgp_get_default();
 	return bgp_lookup_by_name_filter(name, false);
+}
+
+enum bgp_cfg_result bgp_vrf_import_set_check(const struct bgp *bgp, afi_t afi, const char *name,
+					     struct bgp_cfg_out *out)
+{
+	enum bgp_cfg_result ret = bgp_vrf_import_check(bgp, afi, name, false, out);
+	const struct bgp *src;
+
+	if (ret != BGP_CFG_OK)
+		return ret;
+
+	/* a source without an instance yet has nothing staged */
+	src = bgp_vrf_import_source(name);
+	return bgp_vrf_import_source_rule(src && bgp_vrf_import_source_vpn(src, afi), name, out);
+}
+
+enum bgp_cfg_result bgp_vrf_import_unset_check(const struct bgp *bgp, afi_t afi, const char *name,
+					       struct bgp_cfg_out *out)
+{
+	return bgp_vrf_import_check(bgp, afi, name, true, out);
 }
 
 enum bgp_cfg_result bgp_vrf_import_set(struct bgp *bgp, afi_t afi, const char *name)
@@ -1159,58 +1330,43 @@ enum bgp_cfg_result bgp_vpn_imexport_unset_check(const struct bgp *bgp, struct b
 }
 
 /* One flag of import or export vpn and its direction, set or cleared. */
-static void bgp_vpn_imexport_apply(struct bgp *bgp, afi_t afi, int flag,
-				   enum vpn_policy_direction dir, bool yes)
+static void bgp_vpn_imexport_apply(struct bgp *bgp, afi_t afi, enum vpn_policy_direction dir,
+				   bool yes)
 {
-	struct bgp *bgp_default = bgp_get_default();
-	int previous_state = CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST], flag);
+	struct bgp_vpn_policy_want want;
 
-	if (yes) {
-		SET_FLAG(bgp->af_flags[afi][SAFI_UNICAST], flag);
-		if (!previous_state) {
-			/* trigger export current vrf */
-			vpn_leak_postchange(dir, afi, bgp_default, bgp);
-		}
-	} else {
-		if (previous_state) {
-			/* trigger un-export current vrf */
-			vpn_leak_prechange(dir, afi, bgp_default, bgp);
-		}
-		UNSET_FLAG(bgp->af_flags[afi][SAFI_UNICAST], flag);
-		if (previous_state && bgp_default &&
-		    !CHECK_FLAG(bgp_default->af_flags[afi][SAFI_MPLS_VPN],
-				BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL))
-			vpn_leak_no_retain(bgp, bgp_default, afi);
-	}
+	/* the prune of an import that ends is the release's */
+	bgp_vpn_policy_get(bgp, afi, &want);
+	if (dir == BGP_VPN_POLICY_DIR_TOVPN)
+		want.export_vpn = yes;
+	else
+		want.import_vpn = yes;
+	bgp_vpn_policy_apply(bgp, afi, &want, false, NULL);
 
 	bgp_snmp_init_stats_call(bgp);
 }
 
 enum bgp_cfg_result bgp_vpn_import_set(struct bgp *bgp, afi_t afi)
 {
-	bgp_vpn_imexport_apply(bgp, afi, BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT,
-			       BGP_VPN_POLICY_DIR_FROMVPN, true);
+	bgp_vpn_imexport_apply(bgp, afi, BGP_VPN_POLICY_DIR_FROMVPN, true);
 	return BGP_CFG_OK;
 }
 
 enum bgp_cfg_result bgp_vpn_import_unset(struct bgp *bgp, afi_t afi)
 {
-	bgp_vpn_imexport_apply(bgp, afi, BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT,
-			       BGP_VPN_POLICY_DIR_FROMVPN, false);
+	bgp_vpn_imexport_apply(bgp, afi, BGP_VPN_POLICY_DIR_FROMVPN, false);
 	return BGP_CFG_OK;
 }
 
 enum bgp_cfg_result bgp_vpn_export_set(struct bgp *bgp, afi_t afi)
 {
-	bgp_vpn_imexport_apply(bgp, afi, BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT,
-			       BGP_VPN_POLICY_DIR_TOVPN, true);
+	bgp_vpn_imexport_apply(bgp, afi, BGP_VPN_POLICY_DIR_TOVPN, true);
 	return BGP_CFG_OK;
 }
 
 enum bgp_cfg_result bgp_vpn_export_unset(struct bgp *bgp, afi_t afi)
 {
-	bgp_vpn_imexport_apply(bgp, afi, BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT,
-			       BGP_VPN_POLICY_DIR_TOVPN, false);
+	bgp_vpn_imexport_apply(bgp, afi, BGP_VPN_POLICY_DIR_TOVPN, false);
 	return BGP_CFG_OK;
 }
 
