@@ -316,9 +316,89 @@ extern bool bgp_model_attribute_both_refused(uint8_t code, bool discard, bool wi
 					     size_t size);
 
 /*
+ * The refusals of a setting bgpd does not take, after the path of its node
+ * and ": ". Not built: bgpd does not apply the setting. Not of the
+ * family: bgpd has no such setting in that address family, or in that kind
+ * of instance (a view).
+ */
+#define BGP_MODEL_NOT_BUILT                                                                       \
+	"this setting is not built yet in bgpd, remove it from the configuration"
+#define BGP_MODEL_NOT_OF_FAMILY                                                                   \
+	"bgpd has no such setting in this address family of this instance, remove it from the configuration"
+
+/*
+ * The address families of an instance (address-family below the base
+ * instance, a view or the BGP of a tenant), bgpd/bgp_model_af_rules.c.
+ */
+enum bgp_model_af {
+	BGP_MODEL_AF_IPV4_UNICAST = 0,
+	BGP_MODEL_AF_IPV4_MULTICAST,
+	BGP_MODEL_AF_IPV4_LABELED_UNICAST,
+	BGP_MODEL_AF_IPV6_UNICAST,
+	BGP_MODEL_AF_IPV6_MULTICAST,
+	BGP_MODEL_AF_IPV6_LABELED_UNICAST,
+	/* only the base instance has the families from here on */
+	BGP_MODEL_AF_IPV4_VPN,
+	BGP_MODEL_AF_IPV6_VPN,
+	BGP_MODEL_AF_IPV4_FLOWSPEC,
+	BGP_MODEL_AF_IPV6_FLOWSPEC,
+	BGP_MODEL_AF_LINK_STATE,
+	BGP_MODEL_AF_COUNT,
+};
+
+/* The name of the container of af below address-family: "ipv4-unicast". */
+extern const char *bgp_model_af_name(enum bgp_model_af af);
+
+/* The kinds of instance, as bits of a row. */
+#define BGP_MODEL_AF_IN_BASE   0x01
+#define BGP_MODEL_AF_IN_VIEW   0x02
+#define BGP_MODEL_AF_IN_TENANT 0x04
+#define BGP_MODEL_AF_IN_ALL    0x07
+
+/* The kind of inst: the base instance (/frr-bgp:bgp), a view or the BGP of a tenant. */
+extern unsigned int bgp_model_af_kind(const struct lyd_node *inst);
+
+/*
+ * A row of the tables of the families: a node below a family container, a
+ * leaf, a leaf-list or a list (the keys of a list are its row), in the
+ * families and kinds of instance of the row. A node of a family in an
+ * instance is in exactly one table (tests/bgpd/test_bgp_model_af_rules.c):
+ * - bgp_model_af_built: bgpd applies it;
+ * - bgp_model_af_not_built: bgpd does not build it yet, refused;
+ * - bgp_model_af_not_of_family: bgpd has no such setting there, refused.
+ * Refused is every entry of a list, and a leaf the tree writes itself. A
+ * step that builds a setting moves its rows from not built to built. Each
+ * table ends with a row whose path is NULL.
+ */
+struct bgp_model_af_row {
+	/* the data path below the family container, without keys: "aggregate/origin" */
+	const char *path;
+	/* bits 1 << enum bgp_model_af */
+	uint32_t families;
+	/* BGP_MODEL_AF_IN_* */
+	unsigned int instances;
+};
+
+extern const struct bgp_model_af_row bgp_model_af_built[];
+extern const struct bgp_model_af_row bgp_model_af_not_built[];
+extern const struct bgp_model_af_row bgp_model_af_not_of_family[];
+
+/* Whether row is the one of path in the family af of an instance of kind. */
+extern bool bgp_model_af_row_has(const struct bgp_model_af_row *row, const char *path,
+				 enum bgp_model_af af, unsigned int kind);
+
+/*
+ * The families of inst (an instance of any kind): the first node of them
+ * that bgpd does not take is refused by its path, as not built or as not
+ * of its family. A node no table has is refused as not built.
+ */
+extern int bgp_model_af_validate(const struct lyd_node *inst, char *errmsg, size_t errmsg_len);
+
+/*
  * The rules of frr-bgp that read nothing but the candidate: what bgpd
  * would refuse of the base instance and of the views, whether they run or
- * not, and the neighbors that bgpd does not build in any instance. mgmtd
+ * not, the neighbors and the address families that bgpd does not build in
+ * any instance. mgmtd
  * runs them at the commit, also while bgpd is away, and bgpd runs them
  * first on what it receives. The rules that read bgpd's start options or
  * what bgpd runs stay in bgpd (bgpd/bgp_model.c).

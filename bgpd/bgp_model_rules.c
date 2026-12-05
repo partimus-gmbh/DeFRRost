@@ -594,7 +594,9 @@ bool bgp_model_view_has(const char *path)
  * not_built_instance, which a view and the BGP of a tenant have too.
  *
  * The neighbors and peer-groups of the base instance are checked leaf by
- * leaf against the leaf table (bgp_model_neighbor_leaves). Of the lists
+ * leaf against the leaf table (bgp_model_neighbor_leaves), the address
+ * families of every instance against the tables of
+ * bgpd/bgp_model_af_rules.c. Of the lists
  * below, every entry is refused, whatever it writes: the interface
  * neighbors of every instance, and the neighbors and peer-groups of every
  * instance other than the base instance (a view, the BGP of a tenant).
@@ -669,15 +671,14 @@ static int not_built_refused(const struct lyd_node *node, char *errmsg, size_t e
 	char xpath[XPATH_MAXLEN];
 
 	yang_dnode_get_path(node, xpath, sizeof(xpath));
-	snprintfrr(errmsg, errmsg_len,
-		   "%s: this setting is not built yet in bgpd, remove it from the configuration",
-		   xpath);
+	snprintfrr(errmsg, errmsg_len, "%s: %s", xpath, BGP_MODEL_NOT_BUILT);
 	return NB_ERR_VALIDATION;
 }
 
 /*
  * node: the base (/frr-bgp:bgp), or another instance (a view, the BGP of a
- * tenant), which has the rows of an instance only and no neighbors.
+ * tenant), which has the rows of an instance only and no neighbors. Then
+ * the address families of the instance (bgp_model_af_validate()).
  */
 static int not_built_validate(const struct lyd_node *node, bool base, char *errmsg,
 			      size_t errmsg_len)
@@ -693,9 +694,9 @@ static int not_built_validate(const struct lyd_node *node, bool base, char *errm
 	if (!leaf && !base)
 		leaf = not_built_written(node, not_built_entries_other,
 					 array_size(not_built_entries_other), true);
-	if (!leaf)
-		return NB_OK;
-	return not_built_refused(leaf, errmsg, errmsg_len);
+	if (leaf)
+		return not_built_refused(leaf, errmsg, errmsg_len);
+	return bgp_model_af_validate(node, errmsg, errmsg_len);
 }
 
 /*
