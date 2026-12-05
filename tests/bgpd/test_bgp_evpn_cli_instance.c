@@ -1241,6 +1241,7 @@ static void pip_one(const char *instance, const char *line, const char *start, i
 static void pip_case(void)
 {
 	struct bgp_evpn_info *info = red->evpn_info;
+	const struct prefix_rd rd_before = red->vrf_prd;
 
 	probe_due("the fixture", "the advertisement on, no IP and MAC", watch_pip(),
 		  pip_pack(true, 0, 0, 0));
@@ -1256,6 +1257,15 @@ static void pip_case(void)
 		CMD_WARNING_CONFIG_FAILED, PIP_VRF, PIP_NONE, 0, pip_pack(true, 0, 0, 0));
 	pip_one(INST_RED, "advertise-pip", "on, in place", CMD_SUCCESS, "", PIP_NONE, 0,
 		pip_pack(true, 0, 0, 0));
+	/*
+	 * RED's auto RD was never derived here (no L3VNI, no router-id
+	 * change): the command leaves the RD automatic and derives nothing
+	 * (bgp_evpn_vrf_policy_apply()), so RED's routes are not advertised
+	 * again.
+	 */
+	probe_due("after it", "the RD of RED being another",
+		  memcmp(&red->vrf_prd, &rd_before, sizeof(rd_before)) != 0, false);
+	probe_end_case("advertise-pip", "the RD of RED after on, in place");
 	/*
 	 * the whole set is compared first and written before
 	 * the derivation; the advertised MAC follows from it after the

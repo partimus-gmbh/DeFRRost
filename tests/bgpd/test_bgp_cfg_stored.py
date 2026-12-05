@@ -21,3 +21,5 @@ TestBgpCfgStored.okfail("per-vrf sid removal, auto, a per-af sid")
 TestBgpCfgStored.okfail("per-vrf sid removal, an explicit sid, a per-af sid")
 TestBgpCfgStored.okfail("per-vrf sid removal, an index, a unicast sid")
 TestBgpCfgStored.okfail("per-vrf sid removal, auto, a per-af and a unicast sid")
+# printed after the cases of every part
+TestBgpCfgStored.okfail("the process after the cases")

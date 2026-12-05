@@ -219,8 +219,20 @@ void stored_end(void)
 	end();
 }
 
+/*
+ * The process every bgpd has (bgp_master_init()), with no instance in it:
+ * the instances of the cases are not in it. A setter of bgp_evpn_cfg.c
+ * takes the hold of its transaction (bgp_commit_hold.h), whose take and
+ * release walk the instances of the process. The cases that need
+ * instances in the process make one of their own and put this one back.
+ */
+static struct bgp_master base_process;
+
 int main(int argc, char **argv)
 {
+	base_process.bgp = list_new();
+	bm = &base_process;
+
 	rib_stale_time_case("timer removal, zebra takes it", 120, BGP_GR_SUCCESS, BGP_CFG_OK);
 	rib_stale_time_case("timer removal, zebra fails", 120, BGP_GR_FAILURE,
 			    BGP_CFG_STORED_WARNED);
@@ -260,6 +272,14 @@ int main(int argc, char **argv)
 	cfg_stored_cases_af_networks();
 	cfg_stored_cases_af_redistribute();
 	cfg_stored_cases_evpn_ipvrf();
+
+	/* the hold of the last setter is released: the process is as it was made */
+	stored_begin("the process after the cases");
+	stored_due("the instances in the process", listcount(base_process.bgp), 0);
+	stored_due("the process pointer being another", bm != &base_process, false);
+	stored_end();
+	bm = NULL;
+	list_delete(&base_process.bgp);
 
 	return failed;
 }
