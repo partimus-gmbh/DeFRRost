@@ -857,17 +857,23 @@ static void export_vpn_case(void)
 
 static void import_vpn_case(void)
 {
-	static const uint64_t due_set[] = { 1, 1, 1, 1 };
+	/* two calls, the flag set at both */
+	static const uint64_t due_set[] = { 1, 1 };
 	static const uint64_t due_unset[] = { 1, 0, 0 };
+	/*
+	 * The soft clear of the VPN peers is one inbound
+	 * replay per peer and family, recorded in the session hold the leak
+	 * release takes (bgp_peer_in_replay(), which does nothing for the
+	 * peers here: none is established), no peer_clear_soft() of its own.
+	 * The prune is the VPN table's, with the interest of every instance.
+	 */
 	const struct due due[] = {
-		{ "peer_clear_soft", def, (uintptr_t)peer2, AFI_IP, SAFI_MPLS_VPN },
-		{ "peer_clear_soft", def, (uintptr_t)peer3, AFI_IP, SAFI_MPLS_VPN },
 		{ "vpn_leak_to_vrf_update_all", red, (uintptr_t)def, AFI_IP, 0 },
 		{ "bgp_snmp_init_stats", red, 0, 0, 0 },
 	};
 	const struct due due_no[] = {
 		{ "vpn_leak_to_vrf_withdraw_all", red, AFI_IP, 0, 0 },
-		{ "vpn_leak_no_retain", red, (uintptr_t)def, AFI_IP, 0 },
+		{ "vpn_leak_no_retain", def, (uintptr_t)def, AFI_IP, 0 },
 		{ "bgp_snmp_init_stats", red, 0, 0, 0 },
 	};
 	int ret;
@@ -880,8 +886,6 @@ static void import_vpn_case(void)
 	ret = vpn_command(INST_RED, red, AF4, "import vpn");
 	answer_due(ret, CMD_SUCCESS, "");
 	calls_due("after it", due, array_size(due));
-	probe_due("after it", "the type of clear 0",
-		  probe_logged(0) ? probe_logged(0)->arg[3] : BGP_CLEAR_HARD, BGP_CLEAR_SOFT_IN);
 	watched_due("the import flag", due_set, array_size(due_set));
 	probe_end_case("import vpn", "while the default instance does not retain");
 

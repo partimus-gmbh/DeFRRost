@@ -967,6 +967,44 @@ tests_bgpd_test_bgp_vpn_policy_SOURCES = \
 EXTRA_DIST += tests/bgpd/test_bgp_vpn_policy.py
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_vpn_leak
+endif
+tests_bgpd_test_bgp_vpn_leak_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_vpn_leak_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_vpn_leak_LDADD = $(BGP_TEST_LDADD)
+# The generic frame's three stand-ins (test_bgp_cli_probe.c), then the
+# program's (test_bgp_vpn_leak.h says what each records).
+tests_bgpd_test_bgp_vpn_leak_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=event_cancel \
+	-Wl,--wrap=peer_clear_soft \
+	-Wl,--wrap=bgp_zebra_send_capabilities \
+	-Wl,--wrap=vpn_leak_to_vrf_withdraw_all \
+	-Wl,--wrap=vpn_leak_to_vrf_update_all \
+	-Wl,--wrap=vpn_leak_from_vrf_withdraw_all \
+	-Wl,--wrap=vpn_leak_from_vrf_update_all \
+	-Wl,--wrap=vpn_leak_no_retain \
+	-Wl,--wrap=vpn_leak_zebra_vrf_label_update \
+	-Wl,--wrap=vpn_leak_zebra_vrf_sid_update \
+	-Wl,--wrap=vpn_leak_zebra_vrf_sid_withdraw \
+	-Wl,--wrap=ensure_vrf_tovpn_sid \
+	-Wl,--wrap=delete_vrf_tovpn_sid \
+	-Wl,--wrap=bgp_zebra_request_label_range \
+	-Wl,--wrap=bgp_peer_in_replay \
+	-Wl,--wrap=vpn_leak_from_vrf_update \
+	-Wl,--wrap=vpn_leak_to_vrf_update \
+	-Wl,--wrap=vpn_leak_to_vrf_withdraw \
+	# end
+tests_bgpd_test_bgp_vpn_leak_SOURCES = \
+	tests/bgpd/test_bgp_cli_probe.c \
+	tests/bgpd/test_bgp_cli_probe.h \
+	tests/bgpd/test_bgp_cli_process.c \
+	tests/bgpd/test_bgp_cli_process.h \
+	tests/bgpd/test_bgp_vpn_leak.c \
+	tests/bgpd/test_bgp_vpn_leak.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_vpn_leak.py
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_session_hold
 endif
 tests_bgpd_test_bgp_session_hold_CFLAGS = $(TESTS_CFLAGS)

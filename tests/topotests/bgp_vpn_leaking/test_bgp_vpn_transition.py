@@ -9,7 +9,8 @@ The leak transition of classic bgpd.
 r1 is a classic PE: RED exports 10.10.1.0/24 with RD 65001:1, route-target
 65001:101 and an automatic label; GREEN (route-targets 65001:301 65001:302,
 10.30.1.0/24) and ORANGE (65001:302 65001:303, 10.40.1.0/24) export
-nothing to the VPN and are sources for BLUE's import from VRFs. r2 is the
+nothing to the VPN and are sources for BLUE's import from VRFs; GOLD imports
+GREEN as well (the control that keeps GREEN a source). r2 is the
 VPN peer, where the exports are seen. Each test states what r2 and r1's
 tables must hold and what they must not hold.
 
@@ -57,6 +58,7 @@ def setup_module(mod):
         ("GREEN", 30, "green0", "10.30.1.1/24"),
         ("ORANGE", 40, "orange0", "10.40.1.1/24"),
         ("BLUE", 20, None, None),
+        ("GOLD", 50, None, None),
     ]:
         r1.run("ip link add {} type vrf table {}".format(vrf, table))
         r1.run("ip link set {} up".format(vrf))
@@ -231,8 +233,19 @@ def test_unimport_of_one_of_two_sources():
     BLUE imports GREEN and ORANGE, which share 65001:302; `no import
     vrf GREEN`: BLUE has ORANGE's route and none of GREEN's. Neither is at
     r2 (VRF-to-VRF routes do not leave r1).
+
+    GOLD imports GREEN too, so GREEN
+    stays a source and its route stays in r1's VPN table with 65001:302,
+    which BLUE still imports for ORANGE. A named import takes the routes of
+    the instances it names: GREEN's route does not come back into BLUE.
+    Without GOLD, GREEN's VPN copy went with its last importer and the test
+    passed on the defect.
     """
     r1, r2 = setup_routers()
+    expect(
+        functools.partial(vrf_has, r1, "GOLD", GREEN_NET),
+        "GREEN's route imported into GOLD",
+    )
     blue(r1, "import vrf GREEN", "import vrf ORANGE")
     for prefix in [GREEN_NET, ORANGE_NET]:
         expect(
@@ -249,6 +262,9 @@ def test_unimport_of_one_of_two_sources():
     barrier(r1, r2, "10.10.6.0/24")
     for prefix in [GREEN_NET, ORANGE_NET]:
         assert vpn_prefix_nowhere(r2, prefix) is None
+    # the control: GREEN is still a source, and BLUE did not take it back
+    assert vrf_has(r1, "GOLD", GREEN_NET) is None, "GREEN's route left GOLD"
+    assert vrf_lacks(r1, "BLUE", GREEN_NET) is None, "GREEN's route back in BLUE"
 
     blue(r1, "no import vrf ORANGE")
     expect(

@@ -43,6 +43,7 @@
 #include "bgpd/bgp_leak_hold.h"
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_mplsvpn.h"
+#include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_vpn_cfg.h"
 
 #include "tests/bgpd/test_bgp_cli_probe.h"
@@ -136,9 +137,10 @@ bool __wrap_bgp_zebra_request_label_range(uint32_t base, uint32_t chunk_size, bo
 
 enum bgp_in_replay __wrap_bgp_peer_in_replay(struct peer *peer, afi_t afi, safi_t safi, bool refill)
 {
+	/* a4, the sessions are held (one replay per peer and family) */
 	if (probe_running())
 		probe_note_call_args("bgp_peer_in_replay", peer->bgp, (uintptr_t)peer, afi, safi,
-				     refill, 0);
+				     refill, bgp_session_held());
 	return BGP_IN_REPLAY_NONE;
 }
 
@@ -623,7 +625,8 @@ static void prune_case(void)
 	const struct due due[] = {
 		{ "vpn_leak_to_vrf_withdraw_all", red, AFI_IP, 0, 0 },
 		{ "vpn_leak_to_vrf_update_all", red, (uintptr_t)def, AFI_IP, 0 },
-		{ "vpn_leak_no_retain", red, (uintptr_t)def, AFI_IP, 0 },
+		/* the prune is the VPN table's, with every instance's interest */
+		{ "vpn_leak_no_retain", def, (uintptr_t)def, AFI_IP, 0 },
 	};
 	int ret, i, first = 0;
 
