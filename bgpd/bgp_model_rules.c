@@ -25,6 +25,8 @@
 #include <zebra.h>
 
 #include "frregex_real.h"
+/* the addresses of the default VRF */
+#include "memory.h"
 #include "northbound.h"
 #include "printfrr.h"
 #include "sockunion.h"
@@ -593,14 +595,14 @@ bool bgp_model_view_has(const char *path)
  * no row. The rows of an instance are the ones of
  * not_built_instance, which a view and the BGP of a tenant have too.
  *
- * The neighbors, interface neighbors and peer-groups of the base instance
- * are checked leaf by leaf against the leaf table
- * (bgp_model_neighbor_leaves), the address families of every instance
- * against the tables of bgpd/bgp_model_af_rules.c. Of the lists below,
- * every entry is refused, whatever it writes: the interface neighbors, the
- * neighbors and peer-groups of every instance other than the base instance
- * (a view, whose interface neighbors are refused before with their own
- * text, view_validate(), and the BGP of a tenant).
+ * The neighbors, interface neighbors and peer-groups of the base instance,
+ * and the neighbors and peer-groups of a view, are checked leaf by leaf
+ * against the leaf table (bgp_model_neighbor_leaves), the address families
+ * of every instance against the tables of bgpd/bgp_model_af_rules.c. Of
+ * the lists below, every entry is refused, whatever it writes: the
+ * interface neighbors of every instance other than the base instance (a
+ * view's are refused before with their own text, view_validate()), the
+ * neighbors and peer-groups of the BGP of a tenant.
  */
 static const char *const not_built_instance[] = {
 	"srv6",
@@ -678,11 +680,15 @@ static int not_built_refused(const struct lyd_node *node, char *errmsg, size_t e
 
 /*
  * node: the base (/frr-bgp:bgp), or another instance (a view, the BGP of a
- * tenant), which has the rows of an instance only and no neighbors. Then
- * the address families of the instance (bgp_model_af_validate()).
+ * tenant), which has the rows of an instance only. neighbors: its neighbors
+ * and peer-groups are checked leaf by leaf (neighbors_validate(), the base
+ * instance and a view), else every entry of them is refused (the BGP of a
+ * tenant). Then the address families of the instance
+ * (bgp_model_af_validate()).
  */
-static int not_built_validate(const struct lyd_node *node, bool base, char *errmsg,
-			      size_t errmsg_len)
+static int not_built_validate(const struct lyd_node *node, bool base,
+			      /* the views' neighbors are built */
+			      bool neighbors, char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *leaf;
 
@@ -693,7 +699,7 @@ static int not_built_validate(const struct lyd_node *node, bool base, char *errm
 					 array_size(not_built_entries_instance), true);
 	if (!leaf && base)
 		leaf = not_built_written(node, not_built, array_size(not_built), false);
-	if (!leaf && !base)
+	if (!leaf && !neighbors)
 		leaf = not_built_written(node, not_built_entries_other,
 					 array_size(not_built_entries_other), true);
 	if (leaf)
@@ -1732,7 +1738,7 @@ static int tenants_validate(const struct lyd_node *tree, char *errmsg, size_t er
 		return NB_OK;
 	}
 	for (at = 0; ret == NB_OK && at < set->count; at++)
-		ret = not_built_validate(set->dnodes[at], false, errmsg, errmsg_len);
+		ret = not_built_validate(set->dnodes[at], false, false, errmsg, errmsg_len);
 	ly_set_free(set, NULL);
 	return ret;
 }
@@ -1821,12 +1827,118 @@ static int view_validate(const struct lyd_node *view, const struct lyd_node *all
 				   name, not_of_view[i]);
 			return NB_ERR_VALIDATION;
 		}
-	if (not_built_validate(view, false, errmsg, errmsg_len) != NB_OK)
+	if (not_built_validate(view, false, true, errmsg, errmsg_len) != NB_OK)
+		return bgp_model_view_refused(name, errmsg, errmsg_len);
+	/* the rules of its neighbors, as for the base instance */
+	if (neighbors_validate(view, errmsg, errmsg_len) != NB_OK)
 		return bgp_model_view_refused(name, errmsg, errmsg_len);
 	if (instance_validate(view, all, errmsg, errmsg_len) != NB_OK)
 		return bgp_model_view_refused(name, errmsg, errmsg_len);
 	return NB_OK;
 }
+
+/* An address neighbor of an instance of the default VRF, for the rule across them. */
+struct shared_address {
+	union sockunion su;
+	/* 0 for the base instance, then each view in the order of the tree */
+	size_t order;
+	/* the name of the view, NULL for the base instance */
+	const char *view;
+	/* the address as the tree spells it */
+	const char *address;
+};
+
+static int shared_address_cmp(const void *a, const void *b)
+{
+	const struct shared_address *x = a, *y = b;
+	int cmp = sockunion_cmp(&x->su, &y->su);
+
+	if (cmp)
+		return cmp;
+	return (x->order > y->order) - (x->order < y->order);
+}
+
+/*
+ * The address neighbors of inst (the base instance or a view) into at from
+ * count on; with at NULL only counted. The new count.
+ */
+static size_t shared_addresses_of(const struct lyd_node *inst, size_t order, const char *view,
+				  struct shared_address *at, size_t count)
+{
+	const struct lyd_node *entry;
+	union sockunion su;
+	const char *address;
+
+	LY_LIST_FOR (lyd_child(inst), entry) {
+		if (!is_named(entry, "neighbor"))
+			continue;
+		address = yang_dnode_get_string(entry, "address");
+		/* the YANG types it as an address: a key that is none is no neighbor here */
+		if (str2sockunion(address, &su) < 0)
+			continue;
+		if (at)
+			at[count] = (struct shared_address){
+				.su = su, .order = order, .view = view, .address = address
+			};
+		count++;
+	}
+	return count;
+}
+
+/* "the base instance" or "view NAME", for a refusal. */
+static void shared_label(const struct shared_address *entry, char *buf, size_t size)
+{
+	if (entry->view)
+		snprintfrr(buf, size, "view %s", entry->view);
+	else
+		strlcpy(buf, "the base instance", size);
+}
+
+/*
+ * The base instance and the views share the
+ * addresses of the default VRF (one listening socket, one TCP MD5 key per
+ * address on it, one instance that takes a connection), so an address is
+ * a neighbor of one of them. Two that have it are refused, naming both in
+ * the order of the tree, with the address as the first of them spells it;
+ * of several such addresses, the lowest. Sorted, so that a tree of many
+ * neighbors is checked in n log n.
+ */
+static int shared_addresses_validate(const struct lyd_node *base, char *errmsg, size_t errmsg_len)
+{
+	struct shared_address *all;
+	const struct lyd_node *view;
+	char first[128], second[128];
+	size_t count, order, i;
+	int ret = NB_OK;
+
+	count = shared_addresses_of(base, 0, NULL, NULL, 0);
+	for (view = bgp_model_next_view(base, NULL); view; view = bgp_model_next_view(base, view))
+		count = shared_addresses_of(view, 0, NULL, NULL, count);
+	if (count < 2)
+		return NB_OK;
+
+	all = XCALLOC(MTYPE_TMP, count * sizeof(*all));
+	count = shared_addresses_of(base, 0, NULL, all, 0);
+	order = 1;
+	for (view = bgp_model_next_view(base, NULL); view; view = bgp_model_next_view(base, view))
+		count = shared_addresses_of(view, order++, yang_dnode_get_string(view, "name"),
+					    all, count);
+	qsort(all, count, sizeof(*all), shared_address_cmp);
+	/* an instance has an address once (the key of its list): equal neighbors are of two */
+	for (i = 1; i < count; i++) {
+		if (sockunion_cmp(&all[i - 1].su, &all[i].su))
+			continue;
+		shared_label(&all[i - 1], first, sizeof(first));
+		shared_label(&all[i], second, sizeof(second));
+		snprintfrr(errmsg, errmsg_len, "neighbor %s is in %s and in %s: %s",
+			   all[i - 1].address, first, second, BGP_MODEL_SHARED_ADDRESS);
+		ret = NB_ERR_VALIDATION;
+		break;
+	}
+	XFREE(MTYPE_TMP, all);
+	return ret;
+}
+
 
 /*
  * The base instance is checked also without an AS: its leaves are what the
@@ -1843,7 +1955,7 @@ int bgp_model_instance_rules(const struct nb_config *candidate,
 	base = candidate->dnode ? yang_dnode_get(candidate->dnode, BGP_BASE) : NULL;
 	if (base) {
 		all = yang_dnode_get(base, "all-instances");
-		ret = not_built_validate(base, true, errmsg, errmsg_len);
+		ret = not_built_validate(base, true, true, errmsg, errmsg_len);
 		if (ret == NB_OK)
 			ret = neighbors_validate(base, errmsg, errmsg_len);
 		if (ret == NB_OK)
@@ -1851,6 +1963,9 @@ int bgp_model_instance_rules(const struct nb_config *candidate,
 		for (view = bgp_model_next_view(base, NULL); ret == NB_OK && view;
 		     view = bgp_model_next_view(base, view))
 			ret = view_validate(view, all, errmsg, errmsg_len);
+		/* after the rules of each instance */
+		if (ret == NB_OK)
+			ret = shared_addresses_validate(base, errmsg, errmsg_len);
 	}
 	if (ret == NB_OK)
 		ret = tenants_validate(candidate->dnode, errmsg, errmsg_len);

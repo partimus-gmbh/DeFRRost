@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * The neighbors of the base instance in the model, see bgp_model_neighbor.h.
+ * The neighbors of the base instance and of the views in the model, see
+ * bgp_model_neighbor.h (the instance is a parameter).
  *
  * A model neighbor, by its address or on an interface (the kind is part of
  * its key, nothing else differs), is a peer in no bgpd peer-group: every value it runs
@@ -930,9 +931,15 @@ static void yields_mark(struct bgp *bgp, struct neighbor_want *wants, size_t cou
 	for (i = 0; i < count; i++) {
 		if (wants[i].skip || wants[i].conf_if || wants[i].peer)
 			continue;
-		holder = peer_lookup(bgp, &wants[i].su);
+		/* also of another instance of the default VRF (peer_address_claim()) */
+		holder = peer_lookup_shared(bgp, &wants[i].su);
 		if (!holder || !holder->conf_if)
 			continue;
+		/* its plan was written by its own instance's apply: raise it */
+		if (holder->bgp != bgp) {
+			bgp_session_plan(holder, BGP_SESSION_RESET, PEER_DOWN_NBR_ADDR_HELD, NULL);
+			continue;
+		}
 		for (j = 0; j < count; j++)
 			if (wants[j].peer == holder)
 				wants[j].yields = true;
@@ -958,7 +965,28 @@ static void v6only_apply(struct bgp *bgp, const struct neighbor_want *want)
 
 
 /*
- * Resolve the neighbor entry of the base instance (a neighbor or an
+ * Whether the family of family_rows[row] is one of entry's: a neighbor of
+ * a view has the families of every instance, the VPN, flowspec and EVPN
+ * ones are of the base instance only (the YANG augments them there). Read
+ * from the schema, which a path of a family it lacks cannot be asked by.
+ */
+static bool family_of_entry(const struct lyd_node *entry, size_t row)
+{
+	const struct lysc_node *families, *family;
+
+	LY_LIST_FOR (lysc_node_child(entry->schema), families)
+		if (!strcmp(families->name, "address-family"))
+			break;
+	if (!families)
+		return false;
+	LY_LIST_FOR (lysc_node_child(families), family)
+		if (!strcmp(family->name, family_rows[row].name))
+			return true;
+	return false;
+}
+
+/*
+ * Resolve the neighbor entry of an instance (a neighbor or an
  * interface neighbor) into want, with the peer bgpd runs for it (NULL:
  * none yet). A neighbor the shared rules should have refused is logged and
  * skipped: its peer is neither changed nor removed.
@@ -1006,6 +1034,11 @@ static void neighbor_resolve(struct bgp *bgp, const struct lyd_node *entry,
 	bgp_model_soft_version_flags(on, latest, &want->soft_version_old, &want->soft_version_new);
 
 	for (i = 0; i < array_size(family_rows); i++) {
+		/* a family of the base instance only is not one of a view's neighbor */
+		if (!family_of_entry(entry, i)) {
+			want->families[i] = false;
+			continue;
+		}
 		snprintfrr(path, sizeof(path), "address-family/%s/admin-state",
 			   family_rows[i].name);
 		want->families[i] = bgp_model_inherited_is(&layers, path, "enable",
@@ -2214,4 +2247,46 @@ void bgp_model_neighbors_apply(struct bgp *bgp, const struct lyd_node *inst)
 
 	/* what the walk did; its cost, the release included, is logged by the finish */
 	zlog_debug("BGP model: %zu neighbors applied, %zu removed", applied_count, gone_count);
+}
+
+void bgp_model_neighbors_depart(struct bgp *bgp, const struct lyd_node *inst)
+{
+	struct neighbor_gone *gone = NULL;
+	size_t gone_count = 0, i;
+	const struct lyd_node *entry;
+	struct neighbor_want key;
+	struct listnode *node;
+	struct hash *wanted;
+	struct peer *peer;
+
+	assert(bgp_session_held());
+
+	/* the peers the tree's entries name by their key, no call */
+	wanted = hash_create(peer_key, peer_same, "BGP model kept peers");
+	LY_LIST_FOR (lyd_child(inst), entry) {
+		if (!is_named(entry, "neighbor") && !bgp_model_is_interface_neighbor(entry))
+			continue;
+		memset(&key, 0, sizeof(key));
+		/* a key that is refused keeps its peer, as in the apply */
+		(void)neighbor_key(bgp, entry, &key);
+		if (key.peer)
+			(void)hash_get(wanted, key.peer, hash_alloc_intern);
+	}
+
+	/* the identities first, as in the apply: a removal deletes a doppelganger too */
+	if (listcount(bgp->peer))
+		gone = XCALLOC(MTYPE_BGP_MODEL_NEIGHBOR, listcount(bgp->peer) * sizeof(*gone));
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
+		if (peer_is_config_node(peer) && !peer_dynamic_neighbor(peer) &&
+		    !hash_lookup(wanted, peer))
+			neighbor_gone_take(&gone[gone_count++], peer);
+	hash_clean_and_free(&wanted, NULL);
+
+	for (i = 0; i < gone_count; i++) {
+		neighbor_remove(bgp, &gone[i]);
+		XFREE(MTYPE_BGP_MODEL_NEIGHBOR, gone[i].conf_if);
+	}
+	XFREE(MTYPE_BGP_MODEL_NEIGHBOR, gone);
+	if (gone_count)
+		zlog_debug("BGP model: %zu neighbors removed before any is made", gone_count);
 }

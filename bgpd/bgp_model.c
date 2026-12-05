@@ -16,6 +16,8 @@
 #include <zebra.h>
 
 #include "lib/version.h"
+/* the instances of bm->bgp */
+#include "linklist.h"
 #include "log.h"
 #include "mgmt_be_client.h"
 #include "monotime.h"
@@ -1496,6 +1498,7 @@ static void bgp_model_view_apply(const struct lyd_node *view, const struct lyd_n
 									  : notation,
 					      &bgp, &out);
 	}
+	/* its neighbors after all rows: instances_neighbors_apply() */
 	if (bgp && ret == BGP_CFG_OK)
 		bgp_model_settings_apply(bgp, view, all);
 	/* a refusal is a defect of the validation, as for the base instance */
@@ -1571,11 +1574,12 @@ static void bgp_model_base_apply(const struct lyd_node *old, const struct lyd_no
 	} else if (is) {
 		bgp = bgp_get_default();
 	}
-	if (is && bgp && ret == BGP_CFG_OK) {
+	/*
+	 * The neighbors after the instance rows, after all rows:
+	 * bgp_model_instances_neighbors_apply().
+	 */
+	if (is && bgp && ret == BGP_CFG_OK)
 		bgp_model_settings_apply(bgp, new, all);
-		/* the neighbors after the instance rows */
-		bgp_model_neighbors_apply(bgp, new);
-	}
 	/*
 	 * The validation of the candidate refuses what the setters refuse. A
 	 * refusal here is a defect of that validation: say so loudly, the
@@ -1599,6 +1603,40 @@ static void applied_in(const struct timeval *start, const char *what)
 }
 
 /*
+ * The neighbors of the instances of the default VRF that run after the
+ * rows (new: /frr-bgp:bgp): base_apply() and views_apply() have ended,
+ * made and set every instance, the views the tree no longer has ended with
+ * their neighbors. Then every instance loses the neighbors its entry lacks
+ * before any of them makes one, so that an address that moves between them
+ * in one commit is free where it is made (the rules refuse it in two of
+ * them, bgpd refuses its make where another holds it). The removals come
+ * after the rows of every instance: a removal is told what the commit decided for
+ * its instance (a silent shutdown tells nothing, bgp_session_unconfig()),
+ * and it is told at once, so it must not run before that decision.
+ */
+static void bgp_model_instances_neighbors_apply(const struct lyd_node *new)
+{
+	const struct lyd_node *view;
+	struct bgp *base = yang_dnode_exists(new, "autonomous-system") ? bgp_get_default() : NULL;
+	struct bgp *bgp;
+
+	if (base)
+		bgp_model_neighbors_depart(base, new);
+	for (view = next_view(new, NULL); view; view = next_view(new, view)) {
+		bgp = running_view(yang_dnode_get_string(view, "name"));
+		if (bgp)
+			bgp_model_neighbors_depart(bgp, view);
+	}
+	if (base)
+		bgp_model_neighbors_apply(base, new);
+	for (view = next_view(new, NULL); view; view = next_view(new, view)) {
+		bgp = running_view(yang_dnode_get_string(view, "name"));
+		if (bgp)
+			bgp_model_neighbors_apply(bgp, view);
+	}
+}
+
+/*
  * The base instance, then the views: the settings of the process are in
  * place before a view is made (base_apply), so that it listens with them.
  * The sessions are held over the whole finish, instance rows included:
@@ -1614,6 +1652,8 @@ static void bgp_model_base_finish_held(struct nb_cb_apply_finish_args *args)
 	} else {
 		bgp_model_base_apply(args->old_dnode, args->dnode);
 		bgp_model_views_apply(args->dnode);
+		/* the neighbors of every instance after all rows */
+		bgp_model_instances_neighbors_apply(args->dnode);
 	}
 }
 
@@ -1734,6 +1774,8 @@ static void bgp_model_defaults_change_held(void)
 		return;
 	bgp_model_base_apply(base, base);
 	bgp_model_views_apply(base);
+	/* the neighbors of every instance, as in the finish */
+	bgp_model_instances_neighbors_apply(base);
 }
 
 static int bgp_model_defaults_change(void)
