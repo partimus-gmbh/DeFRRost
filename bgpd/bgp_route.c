@@ -5660,15 +5660,15 @@ static void bgp_maximum_prefix_restart_timer(struct event *event)
 		zlog_debug("%s: %s peer_clear failed", __func__, peer->host);
 }
 
-static uint32_t bgp_filtered_routes_count(struct peer *peer, afi_t afi,
-					  safi_t safi)
+/* one table of routes, the one of an RD for the families of RDs */
+static uint32_t bgp_filtered_routes_count_table(struct peer *peer, afi_t afi, safi_t safi,
+						struct bgp_table *table)
 {
 	uint32_t count = 0;
 	bool filtered = false;
 	struct bgp_dest *dest;
 	struct bgp_adj_in *ain;
 	struct attr attr = {};
-	struct bgp_table *table = peer->bgp->rib[afi][bgp_rib_safi(safi)];
 
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
 		for (ain = dest->adj_in; ain; ain = ain->next) {
@@ -5698,6 +5698,30 @@ static uint32_t bgp_filtered_routes_count(struct peer *peer, afi_t afi,
 		}
 	}
 
+	return count;
+}
+
+/*
+ * The routes of peer in afi, safi that its inbound policy rejects, from
+ * what is stored before it (adj-in). The families of RDs keep them one
+ * level below the table of the family, in the table of each RD (as the
+ * replay walks them, bgp_soft_reconfig_in()).
+ */
+static uint32_t bgp_filtered_routes_count(struct peer *peer, afi_t afi, safi_t safi)
+{
+	struct bgp_table *table = peer->bgp->rib[afi][bgp_rib_safi(safi)];
+	struct bgp_table *rd_table;
+	struct bgp_dest *dest;
+	uint32_t count = 0;
+
+	if (safi != SAFI_MPLS_VPN && safi != SAFI_ENCAP && safi != SAFI_EVPN)
+		return bgp_filtered_routes_count_table(peer, afi, safi, table);
+
+	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
+		rd_table = bgp_dest_get_bgp_table_info(dest);
+		if (rd_table)
+			count += bgp_filtered_routes_count_table(peer, afi, safi, rd_table);
+	}
 	return count;
 }
 
@@ -8479,15 +8503,12 @@ void bgp_clear_route_all(struct peer *peer)
 			bgp_clear_route(peer, afi, safi);
 }
 
-void bgp_clear_adj_in(struct peer *peer, afi_t afi, safi_t safi)
+/* one table of routes, the one of an RD for the families of RDs */
+static void bgp_clear_adj_in_table(struct peer *peer, struct bgp_table *table)
 {
-	struct bgp_table *table;
 	struct bgp_dest *dest;
 	struct bgp_adj_in *ain;
 	struct bgp_adj_in *ain_next;
-
-	/* the Adj-RIB-In of the family is in its RIB (bgp_rib_safi()) */
-	table = peer->bgp->rib[afi][bgp_rib_safi(safi)];
 
 	/* It is possible that we have multiple paths for a prefix from a peer
 	 * if that peer is using AddPath.
@@ -8505,6 +8526,29 @@ void bgp_clear_adj_in(struct peer *peer, afi_t afi, safi_t safi)
 
 			assert(dest);
 		}
+	}
+}
+
+/*
+ * The Adj-RIB-In of peer in afi, safi goes. It is in the family's RIB
+ * (bgp_rib_safi()); the families of RDs keep it one level below, in the
+ * table of each RD.
+ */
+void bgp_clear_adj_in(struct peer *peer, afi_t afi, safi_t safi)
+{
+	struct bgp_table *table = peer->bgp->rib[afi][bgp_rib_safi(safi)];
+	struct bgp_table *rd_table;
+	struct bgp_dest *dest;
+
+	if (safi != SAFI_MPLS_VPN && safi != SAFI_ENCAP && safi != SAFI_EVPN) {
+		bgp_clear_adj_in_table(peer, table);
+		return;
+	}
+
+	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
+		rd_table = bgp_dest_get_bgp_table_info(dest);
+		if (rd_table)
+			bgp_clear_adj_in_table(peer, rd_table);
 	}
 }
 

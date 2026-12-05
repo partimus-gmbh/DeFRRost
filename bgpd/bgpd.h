@@ -1895,6 +1895,14 @@ struct peer {
 #define PEER_CAP_LLGR_AF_RCV                (1U << 16)
 #define PEER_CAP_PATHS_LIMIT_AF_ADV         (1U << 17)
 #define PEER_CAP_PATHS_LIMIT_AF_RCV         (1U << 18)
+/*
+ * What the peer's OPEN of this session announced for the family, also
+ * where we lacked it then: the family itself (MP), its ADD-PATH send and
+ * receive. Read by peer_af_activation_dynamic().
+ */
+#define PEER_CAP_AF_OPEN_RCV		(1U << 19)
+#define PEER_CAP_ADDPATH_AF_TX_OPEN_RCV (1U << 20)
+#define PEER_CAP_ADDPATH_AF_RX_OPEN_RCV (1U << 21)
 
 	/* Global configuration flags. */
 	/*
@@ -3993,6 +4001,24 @@ extern void bgp_peer_pmax_check(struct peer *peer, afi_t afi, safi_t safi);
  * accept). An Established session is the caller's.
  */
 extern void peer_open_carried_change(struct peer *peer);
+/*
+ * Whether afi, safi, activated on peer's Established session of the
+ * dynamic capability, comes up by a capability message with the state a
+ * new OPEN exchange would give it. ADD-PATH, and the paths limit that
+ * acts only with it, has no dynamic form a receiver takes
+ * (bgp_capability_msg_parse() ignores it): the family comes up so only
+ * where ADD-PATH would be negotiated in neither direction and the session
+ * holds none for it from its OPEN (a family deactivated and activated
+ * again). The direction toward the peer: a send type of ours and the
+ * peer's receive; from the peer: our receive and the peer's send, as the
+ * peer's OPEN of this session announced them (PEER_CAP_AF_OPEN_RCV); a
+ * family that OPEN did not list but the peer took since by a capability
+ * message: unknown, taken as both announced. A family the peer has not
+ * taken negotiates nothing now: true (the peer decides at its own
+ * activation). The peer's own configuration changes after its OPEN are
+ * the peer's.
+ */
+extern bool peer_af_activation_dynamic(const struct peer *peer, afi_t afi, safi_t safi);
 extern bool bgp_path_attribute_discard(struct peer *peer, char *buf,
 				       size_t size);
 extern bool bgp_path_attribute_treat_as_withdraw(struct peer *peer, char *buf,

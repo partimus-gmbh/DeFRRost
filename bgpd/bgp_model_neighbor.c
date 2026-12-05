@@ -1049,7 +1049,8 @@ static void plan_raise(struct neighbor_plan *plan, enum bgp_session_action actio
  * - the configured peer's connection Established: a deactivation resets
  *   it (peer_notify_config_change()), unless the dynamic capability is
  *   negotiated and a negotiated family stays; an activation resets it
- *   unless the dynamic capability is negotiated;
+ *   unless the dynamic capability is negotiated and the
+ *   family comes up by it as by a new OPEN (peer_af_activation_dynamic());
  * - in OpenSent or OpenConfirm its OPEN announced the old families: any
  *   change resets it (Cease configuration change), so that the next
  *   KEEPALIVE cannot bring it up with them;
@@ -1065,7 +1066,7 @@ static void plan_raise(struct neighbor_plan *plan, enum bgp_session_action actio
 static void families_plan(const struct peer *peer, const struct neighbor_want *want,
 			  struct neighbor_plan *plan)
 {
-	bool deactivate = false, activate = false, kept_nego = false;
+	bool deactivate = false, activate = false, kept_nego = false, open_only = false;
 	enum bgp_fsm_status status = peer->connection->status;
 	bool established = peer_established(peer->connection);
 	bool dynamic = established && peer_cap_dynamic_nego(peer);
@@ -1080,14 +1081,18 @@ static void families_plan(const struct peer *peer, const struct neighbor_want *w
 		safi = bgp_model_fam(i)->safi;
 		if (peer->afc[afi][safi] && !want->families[i])
 			deactivate = true;
-		else if (!peer->afc[afi][safi] && want->families[i])
+		else if (!peer->afc[afi][safi] && want->families[i]) {
 			activate = true;
-		else if (peer->afc[afi][safi] && peer->afc_nego[afi][safi])
+			/* ADD-PATH comes only by an OPEN (bgpd.h) */
+			if (dynamic && !peer_af_activation_dynamic(peer, afi, safi))
+				open_only = true;
+		} else if (peer->afc[afi][safi] && peer->afc_nego[afi][safi])
 			kept_nego = true;
 	}
 	if (deactivate && ((established && !(dynamic && kept_nego)) || opened || incoming))
 		plan_raise(plan, BGP_SESSION_RESET, PEER_DOWN_NEIGHBOR_DELETE, NULL);
-	if (activate && ((BGP_IS_VALID_STATE_FOR_NOTIF(status) && !dynamic) || incoming))
+	if (activate &&
+	    ((BGP_IS_VALID_STATE_FOR_NOTIF(status) && (!dynamic || open_only)) || incoming))
 		plan_raise(plan, BGP_SESSION_RESET, PEER_DOWN_AF_ACTIVATE, NULL);
 }
 

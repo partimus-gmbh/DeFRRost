@@ -3290,6 +3290,26 @@ static void peer_af_incoming_tell(struct peer *peer)
 		bgp_session_reset(other);
 }
 
+bool peer_af_activation_dynamic(const struct peer *peer, afi_t afi, safi_t safi)
+{
+	uint32_t cap = peer->af_cap[afi][safi];
+	/* the send type of the family's slot, as the OPEN reads it */
+	safi_t tx_safi = bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi);
+	bool our_tx = peer->addpath_type[afi][tx_safi] != BGP_ADDPATH_NONE;
+	bool our_rx = !CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_DISABLE_ADDPATH_RX);
+	bool known = CHECK_FLAG(cap, PEER_CAP_AF_OPEN_RCV);
+	bool peer_rx = !known || CHECK_FLAG(cap, PEER_CAP_ADDPATH_AF_RX_OPEN_RCV);
+	bool peer_tx = !known || CHECK_FLAG(cap, PEER_CAP_ADDPATH_AF_TX_OPEN_RCV);
+	bool held_send = CHECK_FLAG(cap, PEER_CAP_ADDPATH_AF_TX_ADV) &&
+			 CHECK_FLAG(cap, PEER_CAP_ADDPATH_AF_RX_RCV);
+	bool held_recv = CHECK_FLAG(cap, PEER_CAP_ADDPATH_AF_RX_ADV) &&
+			 CHECK_FLAG(cap, PEER_CAP_ADDPATH_AF_TX_RCV);
+
+	if (!peer->afc_recv[afi][safi])
+		return true;
+	return !(our_tx && peer_rx) && !(our_rx && peer_tx) && !held_send && !held_recv;
+}
+
 static int peer_activate_af(struct peer *peer, afi_t afi, safi_t safi)
 {
 	enum bgp_peer_active active;
@@ -3322,7 +3342,9 @@ static int peer_activate_af(struct peer *peer, afi_t afi, safi_t safi)
 	if (active != BGP_PEER_ACTIVE && peer_active(peer->connection) == BGP_PEER_ACTIVE) {
 		bgp_timer_set(peer->connection);
 	} else {
-		if (peer_established(peer->connection) && peer_cap_dynamic_nego(peer)) {
+		/* only with the state a new OPEN would give it (bgpd.h) */
+		if (peer_established(peer->connection) && peer_cap_dynamic_nego(peer) &&
+		    peer_af_activation_dynamic(peer, afi, safi)) {
 			peer->afc_adv[afi][safi] = 1;
 			bgp_capability_send(peer->connection, afi, safi, CAPABILITY_CODE_MP,
 					    CAPABILITY_ACTION_SET);
@@ -3516,6 +3538,8 @@ int peer_activate(struct peer *peer, afi_t afi, safi_t safi)
 	return ret;
 }
 
+static bool peer_maximum_prefix_clear_overflow(struct peer *peer);
+
 static bool non_peergroup_deactivate_af(struct peer *peer, afi_t afi,
 					safi_t safi)
 {
@@ -3565,6 +3589,16 @@ static bool non_peergroup_deactivate_af(struct peer *peer, afi_t afi,
 		peer_notify_config_change(peer->connection);
 	}
 	peer_af_incoming_tell(peer);
+
+	/*
+	 * The overflow is owned by the family whose limit tripped (bgpd.h): a
+	 * limit that no longer applies ends it, as its removal does
+	 * (peer_maximum_prefix_change_overflow()); a start with the
+	 * configuration that remains has no such limit.
+	 */
+	if (CHECK_FLAG(peer->sflags, PEER_STATUS_PREFIX_OVERFLOW) &&
+	    peer->pmax_overflow_afi == afi && peer->pmax_overflow_safi == safi)
+		peer_maximum_prefix_clear_overflow(peer);
 
 	if (afi == AFI_BGP_LS && safi == SAFI_BGP_LS) {
 		UNSET_FLAG(peer->af_flags[AFI_BGP_LS][SAFI_BGP_LS], PEER_FLAG_BGP_LS_IPV4);
