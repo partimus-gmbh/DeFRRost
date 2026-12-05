@@ -1248,8 +1248,9 @@ static int bgp_listener(int sock, struct sockaddr *sa, socklen_t salen,
 	 * socket from the global list.
 	 */
 	if (bgp->vrf_id == VRF_DEFAULT) {
-		frr_with_privs (&bgpd_privs)
+		frr_with_privs (&bgpd_privs) {
 			bgp_listener_peer_keys(listener);
+		}
 		event_add_read(bm->master, bgp_accept, listener, sock, &listener->event);
 		listnode_add(bm->listen_sockets, listener);
 		return 0;
@@ -1288,8 +1289,9 @@ static int bgp_listener(int sock, struct sockaddr *sa, socklen_t salen,
 		return -1;
 	}
 
-	frr_with_privs (&bgpd_privs)
+	frr_with_privs (&bgpd_privs) {
 		bgp_listener_peer_keys(listener);
+	}
 
 	event_add_read(bm->master, bgp_accept, listener, sock, &listener->event);
 	listnode_add(bm->listen_sockets, listener);

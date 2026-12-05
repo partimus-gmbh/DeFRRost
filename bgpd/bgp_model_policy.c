@@ -215,28 +215,29 @@ static void *ext_community_build(const struct lyd_node *entry)
 	return ecom;
 }
 
-/* clang-format off */
 static const struct clist_kind community_kind = {
 	.node = "community-list",
 	.master = COMMUNITY_LIST_MASTER,
-	.standard = COMMUNITY_LIST_STANDARD, .expanded = COMMUNITY_LIST_EXPANDED,
+	.standard = COMMUNITY_LIST_STANDARD,
+	.expanded = COMMUNITY_LIST_EXPANDED,
 	.build = standard_community_build,
 };
 
 static const struct clist_kind large_community_kind = {
 	.node = "large-community-list",
 	.master = LARGE_COMMUNITY_LIST_MASTER,
-	.standard = LARGE_COMMUNITY_LIST_STANDARD, .expanded = LARGE_COMMUNITY_LIST_EXPANDED,
+	.standard = LARGE_COMMUNITY_LIST_STANDARD,
+	.expanded = LARGE_COMMUNITY_LIST_EXPANDED,
 	.build = large_community_build,
 };
 
 static const struct clist_kind ext_community_kind = {
 	.node = "extended-community-list",
 	.master = EXTCOMMUNITY_LIST_MASTER,
-	.standard = EXTCOMMUNITY_LIST_STANDARD, .expanded = EXTCOMMUNITY_LIST_EXPANDED,
+	.standard = EXTCOMMUNITY_LIST_STANDARD,
+	.expanded = EXTCOMMUNITY_LIST_EXPANDED,
 	.build = ext_community_build,
 };
-/* clang-format on */
 
 static void clist_finish(const struct clist_kind *kind, struct nb_cb_apply_finish_args *args)
 {
@@ -425,44 +426,41 @@ static int bgp_model_policy_validate_candidate(const struct nb_config *candidate
 	return bgp_model_policy_rules(candidate, changes, errmsg, errmsg_len);
 }
 
-/* clang-format off */
-const struct frr_yang_module_info frr_bgp_policy_info = {
-	.name = "frr-bgp-policy",
-	.validate_candidate = bgp_model_policy_validate_candidate,
-	.nodes = {
-		{
-			.xpath = POLICY "/as-path-list",
-			.cbs.apply_finish = as_path_list_finish,
-			.cbs.flags = F_NB_CB_FINISH_OBJECT,
-		},
-		{
-			.xpath = POLICY "/community-list",
-			.cbs.apply_finish = community_list_finish,
-			.cbs.flags = F_NB_CB_FINISH_OBJECT,
-		},
-		{
-			.xpath = POLICY "/large-community-list",
-			.cbs.apply_finish = large_community_list_finish,
-			.cbs.flags = F_NB_CB_FINISH_OBJECT,
-		},
-		{
-			.xpath = POLICY "/extended-community-list",
-			.cbs.apply_finish = ext_community_list_finish,
-			.cbs.flags = F_NB_CB_FINISH_OBJECT,
-		},
-		{
-			.xpath = POLICY "/community-alias",
-			.cbs.apply_finish = alias_finish,
-			.cbs.flags = F_NB_CB_FINISH_OBJECT,
-		},
-		{
-			.xpath = POLICY "/large-community-alias",
-			.cbs.apply_finish = alias_finish,
-			.cbs.flags = F_NB_CB_FINISH_OBJECT,
-		},
-		{
-			.xpath = NULL,
-		},
-	}
-};
-/* clang-format on */
+const struct frr_yang_module_info
+	frr_bgp_policy_info = { .name = "frr-bgp-policy",
+				.validate_candidate = bgp_model_policy_validate_candidate,
+				.nodes = {
+					{
+						.xpath = POLICY "/as-path-list",
+						.cbs.apply_finish = as_path_list_finish,
+						.cbs.flags = F_NB_CB_FINISH_OBJECT,
+					},
+					{
+						.xpath = POLICY "/community-list",
+						.cbs.apply_finish = community_list_finish,
+						.cbs.flags = F_NB_CB_FINISH_OBJECT,
+					},
+					{
+						.xpath = POLICY "/large-community-list",
+						.cbs.apply_finish = large_community_list_finish,
+						.cbs.flags = F_NB_CB_FINISH_OBJECT,
+					},
+					{
+						.xpath = POLICY "/extended-community-list",
+						.cbs.apply_finish = ext_community_list_finish,
+						.cbs.flags = F_NB_CB_FINISH_OBJECT,
+					},
+					{
+						.xpath = POLICY "/community-alias",
+						.cbs.apply_finish = alias_finish,
+						.cbs.flags = F_NB_CB_FINISH_OBJECT,
+					},
+					{
+						.xpath = POLICY "/large-community-alias",
+						.cbs.apply_finish = alias_finish,
+						.cbs.flags = F_NB_CB_FINISH_OBJECT,
+					},
+					{
+						.xpath = NULL,
+					},
+				} };
