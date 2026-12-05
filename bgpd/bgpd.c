@@ -3245,6 +3245,8 @@ static void peer_group2peer_config_copy_af(struct peer_group *group,
 
 	/* Conditional Advertisements */
 	if (!CHECK_FLAG(pfilter_ovrd[RMAP_OUT], PEER_FT_ADVERTISE_MAP)) {
+		bool had_advmap = !!peer->filter[afi][safi].advmap.aname;
+
 		PEER_STR_ATTR_INHERIT(peer, group,
 				      filter[afi][safi].advmap.aname,
 				      MTYPE_BGP_FILTER_NAME);
@@ -3255,6 +3257,8 @@ static void peer_group2peer_config_copy_af(struct peer_group *group,
 		PEER_ATTR_INHERIT(peer, group, filter[afi][safi].advmap.cmap);
 		PEER_ATTR_INHERIT(peer, group,
 				  filter[afi][safi].advmap.condition);
+		if (had_advmap != !!peer->filter[afi][safi].advmap.aname)
+			bgp_conditional_adv_recount(peer->bgp);
 	}
 
 	if (peer->addpath_type[afi][safi] == BGP_ADDPATH_NONE) {
@@ -3773,6 +3777,12 @@ int peer_delete(struct peer *peer)
 		 */
 		if (!accept_peer && !peer->conf_if && !bm->terminating)
 			peer_address_free(peer);
+		/* its advertise-maps no longer count */
+		FOREACH_AFI_SAFI (afi, safi)
+			if (peer->filter[afi][safi].advmap.aname) {
+				bgp_conditional_adv_recount(bgp);
+				break;
+			}
 		peer_unlock(peer); /* bgp peer list reference */
 
 		/*

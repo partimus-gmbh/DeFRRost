@@ -30,10 +30,7 @@ extern "C" {
 /* Polling time for monitoring condition-map routes in route table */
 #define DEFAULT_CONDITIONAL_ROUTES_POLL_TIME 60
 
-extern void bgp_conditional_adv_enable(struct peer *peer, afi_t afi,
-				       safi_t safi);
-extern void bgp_conditional_adv_disable(struct peer *peer, afi_t afi,
-					safi_t safi);
+extern void bgp_conditional_adv_recount(struct bgp *bgp);
 extern void bgp_conditional_adv_period_set(struct bgp *bgp, uint32_t period);
 extern int peer_advertise_map_set(struct peer *peer, afi_t afi, safi_t safi,
 				  const char *advertise_name,
