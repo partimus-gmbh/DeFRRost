@@ -104,6 +104,7 @@ static void vni_want_init(struct bgp_evpn_vni_want *want)
 void bgp_evpn_vni_want_get(struct bgpevpn *vpn, struct bgp_evpn_vni_want *want)
 {
 	vni_want_init(want);
+	want->configured = !!is_vni_configured(vpn);
 	want->rd_cfgd = is_rd_configured(vpn);
 	want->prd = vpn->prd;
 	want->rd_pretty = vpn->prd_pretty;
@@ -150,8 +151,10 @@ void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct bgpevpn *vpn, struct bgp_
 	struct bgp_evpn_rt_config *rt_config = vpn->rt_config;
 	struct prefix_rd new_prd;
 	bool live = is_vni_live(vpn);
-	bool rd_mark, rd_value, import, export, flood, subnet;
+	bool rd_mark, rd_value, import, export, flood, subnet, configured;
 
+	/* the configured mark is part of the want */
+	configured = want->configured != !!is_vni_configured(vpn);
 	vni_want_rd(bgp, vpn, want, &new_prd);
 	rd_value = memcmp(vpn->prd.val, new_prd.val, sizeof(new_prd.val)) != 0;
 	rd_mark = want->rd_cfgd != !!is_rd_configured(vpn) ||
@@ -166,7 +169,7 @@ void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct bgpevpn *vpn, struct bgp_
 	flood = want->flood != vpn->vxlan_flood_ctrl;
 	subnet = want->advertise_subnet != !!vpn->advertise_subnet;
 
-	if (!rd_value && !rd_mark && !import && !export && !flood && !subnet)
+	if (!configured && !rd_value && !rd_mark && !import && !export && !flood && !subnet)
 		return;
 
 	/* Release old: the local routes under the old RD, the imports under
@@ -182,6 +185,12 @@ void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct bgpevpn *vpn, struct bgp_
 	}
 
 	/* Bind new. */
+	if (configured) {
+		if (want->configured)
+			SET_FLAG(vpn->flags, VNI_FLAG_CFGD);
+		else
+			UNSET_FLAG(vpn->flags, VNI_FLAG_CFGD);
+	}
 	if (rd_value || rd_mark) {
 		if (want->rd_cfgd) {
 			char *pretty = XSTRDUP(MTYPE_BGP_NAME,
@@ -1391,8 +1400,8 @@ static struct bgpevpn *evpn_create_update_vni(struct bgp *bgp, vni_t vni)
 /*
  * Delete VNI. If VNI does not exist in the system (i.e., just
  * configuration), all that is needed is to free it. Otherwise the VNI
- * becomes the empty want in one change, the subnet advertisement
- * included, and is marked unconfigured; the VNI will continue to exist,
+ * becomes the empty want in one change, the subnet advertisement and the
+ * mark of a configured VNI included; the VNI will continue to exist,
  * purely as a "learnt" entity.
  */
 static void evpn_delete_vni(struct bgp *bgp, struct bgpevpn *vpn)
@@ -1404,10 +1413,22 @@ static void evpn_delete_vni(struct bgp *bgp, struct bgpevpn *vpn)
 		return;
 	}
 
-	UNSET_FLAG(vpn->flags, VNI_FLAG_CFGD);
 	bgp_evpn_vni_want_empty(bgp, &want);
 	bgp_evpn_vni_policy_apply(bgp, vpn, &want);
 	bgp_evpn_vni_want_fini(&want);
+}
+
+/*
+ * The want of a command of the VNI node: what vpn holds, configured. The
+ * node's commands act on the VNI the session entered, which another
+ * session may have removed from the configuration since (`no vni` of a
+ * live VNI): the change marks it configured again, as entering the node
+ * does.
+ */
+static void vni_node_want_get(struct bgpevpn *vpn, struct bgp_evpn_vni_want *want)
+{
+	bgp_evpn_vni_want_get(vpn, want);
+	want->configured = true;
 }
 
 /*
@@ -1437,6 +1458,17 @@ enum bgp_cfg_result bgp_evpn_vni_rd_unset_rule(bool configured, bool matches,
 	}
 	if (!matches) {
 		bgp_cfg_out_add(out, "%% RD specified does not match configuration for this VNI\n");
+		return BGP_CFG_WARNED;
+	}
+	return BGP_CFG_OK;
+}
+
+/* the text of evpn_parse_rtlist() in bgp_evpn_vty.c */
+enum bgp_cfg_result bgp_evpn_rt_wildcard_rule(enum bgp_evpn_rt_direction direction, bool wildcard,
+					      const char *rt_str, struct bgp_cfg_out *out)
+{
+	if (wildcard && direction != RT_TYPE_IMPORT) {
+		bgp_cfg_out_add(out, "%% Wildcard '*' only applicable for import: %s\n", rt_str);
 		return BGP_CFG_WARNED;
 	}
 	return BGP_CFG_OK;
@@ -1550,7 +1582,7 @@ enum bgp_cfg_result bgp_evpn_vni_flooding_set(struct bgp *bgp, struct bgpevpn *v
 {
 	struct bgp_evpn_vni_want want;
 
-	bgp_evpn_vni_want_get(vpn, &want);
+	vni_node_want_get(vpn, &want);
 	want.flood = flood_ctrl;
 	bgp_evpn_vni_policy_apply(bgp, vpn, &want);
 	bgp_evpn_vni_want_fini(&want);
@@ -1582,19 +1614,21 @@ enum bgp_cfg_result bgp_evpn_vni_set(struct bgp *bgp, vni_t vni, struct bgpevpn 
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_evpn_vni_unset_check(struct bgp *bgp, vni_t vni, struct bgp_cfg_out *out)
+/* the check hands the VNI it found to the setter */
+enum bgp_cfg_result bgp_evpn_vni_unset_check(struct bgp *bgp, vni_t vni, struct bgpevpn **vpnp,
+					     struct bgp_cfg_out *out)
 {
 	struct bgpevpn *vpn;
+	enum bgp_cfg_result ret;
 
 	vpn = bgp_evpn_lookup_vni(bgp, vni);
-	return bgp_evpn_vni_unset_rule(vpn != NULL, vpn && is_vni_configured(vpn), out);
+	ret = bgp_evpn_vni_unset_rule(vpn != NULL, vpn && is_vni_configured(vpn), out);
+	*vpnp = ret == BGP_CFG_OK ? vpn : NULL;
+	return ret;
 }
 
-enum bgp_cfg_result bgp_evpn_vni_unset(struct bgp *bgp, vni_t vni)
+enum bgp_cfg_result bgp_evpn_vni_unset(struct bgp *bgp, struct bgpevpn *vpn)
 {
-	struct bgpevpn *vpn;
-
-	vpn = bgp_evpn_lookup_vni(bgp, vni);
 	evpn_delete_vni(bgp, vpn);
 	return BGP_CFG_OK;
 }
@@ -1605,7 +1639,7 @@ static void vni_rd_apply(struct bgp *bgp, struct bgpevpn *vpn, const struct pref
 {
 	struct bgp_evpn_vni_want want;
 
-	bgp_evpn_vni_want_get(vpn, &want);
+	vni_node_want_get(vpn, &want);
 	want.rd_cfgd = prd != NULL;
 	if (prd) {
 		want.prd = *prd;
@@ -1640,20 +1674,23 @@ enum bgp_cfg_result bgp_evpn_vni_rd_unset(struct bgp *bgp, struct bgpevpn *vpn)
 }
 
 /*
- * Whether cfgd_rt is in the import and the export list of the want. Only
- * the lists direction looks at are read, in the order of the classic
- * walk: import, then export.
+ * The entries equal to cfgd_rt in the import and the export list of the
+ * want, NULL where a list has none. Only the lists direction looks at are
+ * read, in the order of the classic walk: import, then export. Each list
+ * is searched once per route target: the check and the change use what
+ * this found.
  */
 static void vni_want_rt_have(struct bgp_evpn_vni_want *want, const struct bgp_evpn_cfgd_rt *cfgd_rt,
-			     enum bgp_evpn_rt_direction direction, bool *have_import,
-			     bool *have_export)
+			     enum bgp_evpn_rt_direction direction,
+			     struct bgp_evpn_cfgd_rt **in_import,
+			     struct bgp_evpn_cfgd_rt **in_export)
 {
-	*have_import = false;
-	*have_export = false;
+	*in_import = NULL;
+	*in_export = NULL;
 	if (direction == RT_TYPE_IMPORT || direction == RT_TYPE_BOTH)
-		*have_import = !!bgp_evpn_cfgd_rt_slu_find(&want->rt.cfgd_import, cfgd_rt);
+		*in_import = bgp_evpn_cfgd_rt_slu_find(&want->rt.cfgd_import, cfgd_rt);
 	if (direction == RT_TYPE_EXPORT || direction == RT_TYPE_BOTH)
-		*have_export = !!bgp_evpn_cfgd_rt_slu_find(&want->rt.cfgd_export, cfgd_rt);
+		*in_export = bgp_evpn_cfgd_rt_slu_find(&want->rt.cfgd_export, cfgd_rt);
 }
 
 /* cfgd_rt (taken) into the want's lists of direction that lack it. */
@@ -1685,16 +1722,39 @@ static void vni_want_rt_add(struct bgp_evpn_vni_want *want, struct bgp_evpn_cfgd
 	}
 }
 
-/* The entry equal to cfgd_rt out of head, if it has one. */
+/* existing, an entry of head (vni_want_rt_have()), out of it; NULL: nothing. */
 static void vni_want_rt_del(struct bgp_evpn_cfgd_rt_slu_head *head,
-			    const struct bgp_evpn_cfgd_rt *cfgd_rt)
+			    struct bgp_evpn_cfgd_rt *existing)
 {
-	struct bgp_evpn_cfgd_rt *existing = bgp_evpn_cfgd_rt_slu_find(head, cfgd_rt);
-
 	if (existing) {
 		bgp_evpn_cfgd_rt_slu_del(head, existing);
 		bgp_evpn_cfgd_rt_free(existing);
 	}
+}
+
+/*
+ * Every entry of a route target list fits its direction: else the whole
+ * list is refused with the text of the first that does not, every entry
+ * freed. names: the spelling of each, for the text.
+ */
+static enum bgp_cfg_result rt_list_direction_check(enum bgp_evpn_rt_direction direction,
+						   struct bgp_evpn_cfgd_rt **cfgd_rts,
+						   const char *const *names, int n,
+						   struct bgp_cfg_out *out)
+{
+	enum bgp_cfg_result ret = BGP_CFG_OK;
+
+	for (int i = 0; i < n && ret == BGP_CFG_OK; i++)
+		ret = bgp_evpn_rt_wildcard_rule(direction,
+						cfgd_rts[i]->type == BGP_EVPN_CFGD_RT_TYPE_WILDCARD,
+						names[i], out);
+	if (ret == BGP_CFG_OK)
+		return ret;
+	for (int i = 0; i < n; i++) {
+		bgp_evpn_cfgd_rt_free(cfgd_rts[i]);
+		cfgd_rts[i] = NULL;
+	}
+	return ret;
 }
 
 /*
@@ -1708,16 +1768,24 @@ static enum bgp_cfg_result vni_rt_list(struct bgp *bgp, struct bgpevpn *vpn,
 				       int n, bool add, struct bgp_cfg_out *out)
 {
 	struct bgp_evpn_vni_want want;
+	struct bgp_evpn_cfgd_rt *in_import, *in_export;
 	bool have_import, have_export;
+	enum bgp_cfg_result ret;
 	int refused = 0;
 
-	bgp_evpn_vni_want_get(vpn, &want);
+	/* the whole input against its direction before anything changes */
+	ret = rt_list_direction_check(direction, cfgd_rts, names, n, out);
+	if (ret != BGP_CFG_OK)
+		return ret;
+
+	vni_node_want_get(vpn, &want);
 	for (int i = 0; i < n; i++) {
 		struct bgp_evpn_cfgd_rt *cfgd_rt = cfgd_rts[i];
-		enum bgp_cfg_result ret;
 
 		cfgd_rts[i] = NULL;
-		vni_want_rt_have(&want, cfgd_rt, direction, &have_import, &have_export);
+		vni_want_rt_have(&want, cfgd_rt, direction, &in_import, &in_export);
+		have_import = in_import != NULL;
+		have_export = in_export != NULL;
 		if (add)
 			ret = bgp_evpn_vni_rt_set_rule(direction, have_import, have_export,
 						       names[i], out);
@@ -1734,10 +1802,8 @@ static enum bgp_cfg_result vni_rt_list(struct bgp *bgp, struct bgpevpn *vpn,
 			vni_want_rt_add(&want, cfgd_rt, direction, have_import, have_export);
 			continue;
 		}
-		if (have_import)
-			vni_want_rt_del(&want.rt.cfgd_import, cfgd_rt);
-		if (have_export)
-			vni_want_rt_del(&want.rt.cfgd_export, cfgd_rt);
+		vni_want_rt_del(&want.rt.cfgd_import, in_import);
+		vni_want_rt_del(&want.rt.cfgd_export, in_export);
 		bgp_evpn_cfgd_rt_free(cfgd_rt);
 	}
 	bgp_evpn_vni_policy_apply(bgp, vpn, &want);
@@ -1782,7 +1848,7 @@ enum bgp_cfg_result bgp_evpn_vni_rt_all_unset(struct bgp *bgp, struct bgpevpn *v
 {
 	struct bgp_evpn_vni_want want;
 
-	bgp_evpn_vni_want_get(vpn, &want);
+	vni_node_want_get(vpn, &want);
 	if (direction == RT_TYPE_IMPORT)
 		cfgd_rt_list_flush(&want.rt.cfgd_import);
 	else
@@ -1798,7 +1864,7 @@ static void vni_autort_apply(struct bgp *bgp, struct bgpevpn *vpn, bool import,
 {
 	struct bgp_evpn_vni_want want;
 
-	bgp_evpn_vni_want_get(vpn, &want);
+	vni_node_want_get(vpn, &want);
 	if (import)
 		want.rt.autort_cfgd_import = autort;
 	else
@@ -1875,7 +1941,7 @@ static void vni_subnet_apply(struct bgp *bgp, struct bgpevpn *vpn, bool advertis
 {
 	struct bgp_evpn_vni_want want;
 
-	bgp_evpn_vni_want_get(vpn, &want);
+	vni_node_want_get(vpn, &want);
 	want.advertise_subnet = advertise;
 	bgp_evpn_vni_policy_apply(bgp, vpn, &want);
 	bgp_evpn_vni_want_fini(&want);
@@ -2161,6 +2227,10 @@ static enum bgp_cfg_result evpn_x3_vrf_rtlist(struct bgp *bgp, enum bgp_evpn_rt_
 {
 	struct bgp_evpn_cfgd_rt_slu_head import_rts, export_rts;
 	int refused = 0;
+
+	/* the whole input against its direction first */
+	if (rt_list_direction_check(dir, cfgd_rts, names, n, out) != BGP_CFG_OK)
+		return BGP_CFG_WARNED;
 
 	bgp_evpn_cfgd_rt_slu_init(&import_rts);
 	bgp_evpn_cfgd_rt_slu_init(&export_rts);

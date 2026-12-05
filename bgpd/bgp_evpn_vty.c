@@ -5581,6 +5581,7 @@ DEFUN (no_bgp_evpn_vni,
 	struct bgp *bgp = VTY_GET_CONTEXT(bgp);
 	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	enum bgp_cfg_result ret;
+	struct bgpevpn *vpn; /* the VNI the check found */
 
 	if (!bgp)
 		return CMD_WARNING;
@@ -5588,9 +5589,9 @@ DEFUN (no_bgp_evpn_vni,
 	vni = strtoul(argv[2]->arg, NULL, 10);
 
 	/* Check if we should disallow. */
-	ret = bgp_evpn_vni_unset_check(bgp, vni, &out);
+	ret = bgp_evpn_vni_unset_check(bgp, vni, &vpn, &out);
 	if (ret == BGP_CFG_OK)
-		ret = bgp_evpn_vni_unset(bgp, vni);
+		ret = bgp_evpn_vni_unset(bgp, vpn);
 	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
@@ -6745,14 +6746,22 @@ void bgp_config_write_evpn_info(struct vty *vty, struct bgp *bgp, afi_t afi, saf
 		vty_out(vty, "  default-originate ipv6\n");
 
 	if (bgp->inst_type == BGP_INSTANCE_TYPE_VRF) {
+		/*
+		 * the line says what was
+		 * configured, the static IP and MAC, not the MAC in effect
+		 * (pip_rmac, which may be zebra's); a static MAC with the IP
+		 * 0.0.0.0 is written too
+		 */
 		if (bgp->evpn_info->advertise_pip &&
-		    bgp->evpn_info->pip_ip_static.ipaddr_v4.s_addr != INADDR_ANY) {
-			vty_out(vty, "  advertise-pip ip %pIA", &bgp->evpn_info->pip_ip_static);
+		    (bgp->evpn_info->pip_ip_static.ipaddr_v4.s_addr != INADDR_ANY ||
+		     !is_zero_mac(&bgp->evpn_info->pip_rmac_static))) {
+			vty_out(vty, "  advertise-pip ip %pI4",
+				&bgp->evpn_info->pip_ip_static.ipaddr_v4);
 			if (!is_zero_mac(&(bgp->evpn_info->pip_rmac_static))) {
 				char buf[ETHER_ADDR_STRLEN];
 
 				vty_out(vty, " mac %s",
-					prefix_mac2str(&bgp->evpn_info->pip_rmac, buf,
+					prefix_mac2str(&bgp->evpn_info->pip_rmac_static, buf,
 						       sizeof(buf)));
 			}
 			vty_out(vty, "\n");

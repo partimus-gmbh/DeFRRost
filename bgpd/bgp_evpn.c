@@ -5685,9 +5685,13 @@ static void advertise_withdraw_type3(struct hash_bucket *bucket, void *data)
 		if (update_evpn_route(bgp, vpn, &p, 0, 0, 0, NULL))
 			flog_err(EC_BGP_EVPN_ROUTE_CREATE,
 				 "Type3 route creation failure for VNI %u", vpn->vni);
-	} else if (flood_control == VXLAN_FLOOD_DISABLED) {
-		/* Delete RT-3 for a VNI and schedule for processing and withdrawal.
-		 * This is invoked upon flooding mode changing to drop BUM packets.
+	} else {
+		/* Delete RT-3 for a VNI and schedule for processing and withdrawal:
+		 * the RT-3 is there exactly while the mode is head-end
+		 * replication, so every other mode takes a published one away,
+		 * PIM-SM as much as disabled (a mode resolved to PIM-SM from
+		 * head-end replication leaves no RT-3).
+		 * Without one published this finds nothing.
 		 */
 		build_evpn_type3_prefix(&p, &vpn->originator_ip);
 		delete_evpn_route(bgp, vpn, &p);
