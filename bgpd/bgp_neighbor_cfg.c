@@ -607,13 +607,13 @@ enum bgp_cfg_result bgp_neighbor_ebgp_multihop_set_check(struct peer *peer, stru
 enum bgp_cfg_result bgp_neighbor_ebgp_multihop_set(struct peer *peer, int ttl,
 						   struct bgp_cfg_out *out)
 {
-	return bgp_neighbor_refused(peer_ebgp_multihop_set(peer, ttl, true), out);
+	return bgp_neighbor_refused(peer_ebgp_multihop_set(peer, ttl), out);
 }
 
 /* The body of upstream FRR's peer_ebgp_multihop_unset_vty() (bgp_vty.c). */
 enum bgp_cfg_result bgp_neighbor_ebgp_multihop_unset(struct peer *peer, struct bgp_cfg_out *out)
 {
-	return bgp_neighbor_refused(peer_ebgp_multihop_unset(peer, true), out);
+	return bgp_neighbor_refused(peer_ebgp_multihop_unset(peer), out);
 }
 
 enum bgp_cfg_result bgp_neighbor_update_source_rule(bool on_interface, struct bgp_cfg_out *out)
@@ -814,11 +814,7 @@ enum bgp_cfg_result bgp_neighbor_ttl_security_set(struct peer *peer, int gtsm_ho
 /* The body of upstream FRR's no_neighbor_ttl_security (bgp_vty.c). */
 enum bgp_cfg_result bgp_neighbor_ttl_security_unset(struct peer *peer, struct bgp_cfg_out *out)
 {
-	/* kept: the refusal comes behind the write of the hop count */
-	if (bgp_neighbor_refused(peer_ttl_security_hops_unset(peer), out) != BGP_CFG_OK)
-		return BGP_CFG_STORED_REFUSED;
-
-	return BGP_CFG_OK;
+	return bgp_neighbor_refused(peer_ttl_security_hops_unset(peer), out);
 }
 
 enum bgp_cfg_result bgp_neighbor_local_as_set_rule(as_t as, as_t bgp_as, struct bgp_cfg_out *out)
