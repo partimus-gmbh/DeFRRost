@@ -68,5 +68,19 @@ CASES += [
     "one VNI: an L3VNI other than the VNIs of the bridge domains is not built yet",
 ]
 
+CASES += [
+    "row: domain/evpn/duplicate-address-detection/detect is not built",
+    "row: domain/evpn/resolve-gateway-ip is not built",
+    "row: l3vpn/vpls/domain/evpn/advertise-subnet-prefix-route is not built",
+    "row: l3vpn/vpls/domain/evpn/rd/auto-index is not built",
+    "row: l3vpn/domain/evpn/rd/auto-index is not built",
+    "auto-index: of a bridge domain's RD, refused until M1",
+    "auto-index: of an IP-VRF's RD, not built",
+    "order: three anycast sets with one MAC name the first two",
+    "order: three anycast sets with one address name the first two",
+    "order: three tenants on one VRF name the first two",
+    "order: three bridge domains with one VNI name the first two",
+]
+
 for case in CASES:
     TestZebraServicesRules.okfail(case)

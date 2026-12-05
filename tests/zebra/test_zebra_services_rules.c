@@ -12,7 +12,11 @@
  *   keys);
  * - one domain;
  * - a VNI once per domain over bridge domains and L3VNIs, checked
- *   before the refusal of what is not built.
+ *   before the refusal of what is not built;
+ * - whether the renamed rows are built; the
+ *   auto-index of an RD refused by its path until the RD's row is built;
+ *   a refusal of three users of one value names the first two by name,
+ *   whatever the order of the tree.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -66,9 +70,15 @@ static int rules_on(const char *json, char *errmsg, size_t size)
 	struct nb_config *config;
 	int ret;
 
-	/* a tree libyang refuses fails its own case, not the cases behind it */
+	/*
+	 * A tree libyang refuses fails its own case, not the cases behind it.
+	 * libyang's text comes first: the tree may not fit into errmsg.
+	 */
 	if (!dnode) {
-		snprintfrr(errmsg, size, "cannot parse %s: %s", json, ly_last_errmsg());
+		const char *why = ly_errmsg(ly_native_ctx);
+
+		snprintfrr(errmsg, size, "cannot parse, libyang: %s, tree: %s",
+			   why && *why ? why : ly_last_errmsg(), json);
 		return NB_ERR;
 	}
 	config = nb_config_new(dnode);
@@ -521,6 +531,85 @@ static void rule_cases(void)
 		  X_IPVRF "/evpn/l3vni");
 }
 
+/* The state of the row of path: "built", "not built", or "none" without a row. */
+static const char *row_state(const char *path)
+{
+	const struct zsvc_evpn_row *row = zsvc_evpn_row_of(path);
+
+	return !row ? "none" : row->not_built ? "not built" : "built";
+}
+
+static void row_state_is(const char *path, const char *want)
+{
+	char name[256];
+
+	snprintfrr(name, sizeof(name), "row: %s is %s", path, want);
+	if (strcmp(row_state(path), want))
+		printf("%s is %s\n", path, row_state(path));
+	check(name, !strcmp(row_state(path), want));
+}
+
+/* An IRB of bd100 on the SVI with the anycast sets body. */
+#define IRB(sets)                                                                                 \
+	SVC(DOM_ONLY ",\"l3vpn\":[{\"name\":\"t1\",\"vpls\":[{\"name\":\"bd100\",\"irb\":{"       \
+		     "\"dataplane\":{\"linux\":{\"unique-on-interface\":\"svi\"}},"               \
+		     "\"unique\":{\"ipv4\":{\"address\":[\"10.0.0.2/24\"]}},"                     \
+		     "\"anycast\":[" sets "]}}]}]")
+/* anycast/ipv4 holds addresses without prefix length (inet:ipv4-address-no-zone) */
+#define SET(name, mac, addr) "{\"name\":\"" name "\",\"mac\":\"" mac "\",\"ipv4\":[\"" addr "\"]}"
+
+/* three anycast sets, against the order of their names */
+static const char *const one_mac[] = {
+	SET("gw-c", "02:00:00:00:00:01", "10.0.0.13"),
+	SET("gw-b", "02:00:00:00:00:01", "10.0.0.12"),
+	SET("gw-a", "02:00:00:00:00:01", "10.0.0.11"),
+};
+static const char *const one_address[] = {
+	SET("gw-c", "02:00:00:00:00:03", "10.0.0.9"),
+	SET("gw-b", "02:00:00:00:00:02", "10.0.0.9"),
+	SET("gw-a", "02:00:00:00:00:01", "10.0.0.9"),
+};
+
+/* The rules refuse the IRB with the three anycast sets with exactly want. */
+static void irb_refused(const char *name, const char *const sets[3], const char *want)
+{
+	char json[2048];
+
+	snprintfrr(json, sizeof(json), IRB("%s,%s,%s"), sets[0], sets[1], sets[2]);
+	refused(name, json, want);
+}
+
+static void row_and_order_cases(void)
+{
+	row_state_is("domain/evpn/duplicate-address-detection/detect", "not built");
+	row_state_is("domain/evpn/resolve-gateway-ip", "not built");
+	row_state_is("l3vpn/vpls/domain/evpn/advertise-subnet-prefix-route", "not built");
+	row_state_is("l3vpn/vpls/domain/evpn/rd/auto-index", "not built");
+	row_state_is("l3vpn/domain/evpn/rd/auto-index", "not built");
+
+	not_built("auto-index: of a bridge domain's RD, refused until M1",
+		  SVC(BD("\"rd\":{\"auto-index\":7}")), X_BD "/evpn/rd/auto-index");
+	not_built("auto-index: of an IP-VRF's RD, not built",
+		  SVC(IPVRF("\"rd\":{\"auto-index\":7}")), X_IPVRF "/evpn/rd/auto-index");
+
+	/* three users of one value, written against the order of their names */
+	irb_refused("order: three anycast sets with one MAC name the first two", one_mac,
+		    "Anycast sets gw-a and gw-b of l3vpn t1 vpls bd100 both use MAC 02:00:00:00:00:01");
+	irb_refused("order: three anycast sets with one address name the first two", one_address,
+		    "Address 10.0.0.9 is in anycast set gw-a and anycast set gw-b of l3vpn t1 vpls bd100");
+	refused("order: three tenants on one VRF name the first two",
+		SVC("\"l3vpn\":[{\"name\":\"t3\",\"vrf\":\"red\"},{\"name\":\"t2\",\"vrf\":\"red\"},"
+		    "{\"name\":\"t1\",\"vrf\":\"red\"}]"),
+		"VRF red is used by l3vpn t1 and l3vpn t2");
+	refused("order: three bridge domains with one VNI name the first two",
+		SVC(DOM_ONLY
+		    ",\"l3vpn\":[{\"name\":\"t1\",\"vpls\":["
+		    "{\"name\":\"c\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]},"
+		    "{\"name\":\"b\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]},"
+		    "{\"name\":\"a\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]}]"),
+		"VNI 100 is used twice in domain dc: l3vpn t1 vpls a and l3vpn t1 vpls b");
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -535,6 +624,7 @@ int main(int argc, char **argv)
 	built_cases();
 	not_built_rows();
 	rule_cases();
+	row_and_order_cases();
 
 	printf("end.\n");
 
