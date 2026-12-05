@@ -329,6 +329,37 @@ void zebra_evpn_subnets_sync(struct zebra_evpn *zevpn)
 	zevpn->subnets_vrf_id = zevpn->vrf_id;
 }
 
+void zebra_evpn_subnets_resend(struct zebra_evpn *zevpn)
+{
+	struct prefix *p;
+
+	darr_foreach_p (zevpn->subnets, p)
+		ip_prefix_send_to_client(zevpn->subnets_vrf_id, p, ZEBRA_IP_PREFIX_ROUTE_ADD);
+}
+
+void zebra_evpn_replay_to_client(struct zebra_evpn *zevpn)
+{
+	struct interface *ifp = zevpn->vxlan_if;
+	struct zebra_if *zif = ifp ? ifp->info : NULL;
+	bool ready = zebra_evpn_send_to_client_ok(zevpn);
+
+	/* as zevpn_build_vni_hash_table() announces it */
+	if (!zif || !if_is_operative(ifp) || !zif->brslave_info.br_if)
+		return;
+	zebra_evpn_send_add_to_client(zevpn);
+	/*
+	 * The ES-EVIs: a first add evaluates and sends them
+	 * (zebra_evpn_update_all_es()); after it, a READY ES-EVI is sent
+	 * again, which no evaluation does (the flag does not change).
+	 */
+	if (ready)
+		zebra_evpn_es_evi_resend_ready(zevpn);
+	zebra_evpn_send_mac_list_to_client(zevpn);
+	zebra_evpn_send_neigh_to_client(zevpn);
+	zebra_evpn_adv_schedule(zevpn, true /* replay */);
+	zebra_evpn_subnets_resend(zevpn);
+}
+
 bool zebra_evpn_svi_bind(struct zebra_evpn *zevpn, struct interface *svi)
 {
 	vrf_id_t vrf_id = svi ? svi->vrf->vrf_id : VRF_DEFAULT;

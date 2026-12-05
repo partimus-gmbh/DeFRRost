@@ -62,6 +62,8 @@
 #include "bgpd/bgp_srv6.h"
 #include "bgpd/bgp_ls.h"
 #include "bgpd/bgp_ls_ted.h"
+#include "bgpd/bgp_model.h"
+#include "bgpd/bgp_model_evpn.h"
 
 /* All information about zebra. */
 struct zclient *bgp_zclient = NULL;
@@ -3475,6 +3477,63 @@ static void bgp_encode_pbr_iptable_match(struct stream *s,
 	stream_putw(s, pbm->flow_label);
 }
 
+/*
+ * Tell zebra where it takes EVPN from (ZEBRA_EVPN_MODE): the classic messages,
+ * or the services a model bgpd shares with zebra through mgmtd.
+ */
+static void bgp_zebra_evpn_mode_send(void)
+{
+	uint8_t mode = bgp_model_mode() ? ZAPI_EVPN_MODE_MODEL : ZAPI_EVPN_MODE_CLASSIC;
+	struct stream *s;
+
+	if (!bgp_zclient || bgp_zclient->sock < 0)
+		return;
+	if (BGP_DEBUG(zebra, ZEBRA))
+		zlog_debug("Tx EVPN_MODE %s", mode == ZAPI_EVPN_MODE_MODEL ? "model" : "classic");
+	s = bgp_zclient->obuf;
+	stream_reset(s);
+	zclient_create_header(s, ZEBRA_EVPN_MODE, VRF_DEFAULT);
+	stream_putc(s, mode);
+	stream_putw_at(s, 0, stream_get_endp(s));
+	zclient_send_message(bgp_zclient);
+}
+
+void bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name)
+{
+	char name[VRF_NAMSIZ] = {};
+	struct stream *s;
+
+	if (!bgp_zclient || bgp_zclient->sock < 0)
+		return;
+	if (BGP_DEBUG(zebra, ZEBRA))
+		zlog_debug("Tx EVPN_REPLAY scope %u VNI %u VRF %s", scope, vni,
+			   vrf_name ? vrf_name : "-");
+	s = bgp_zclient->obuf;
+	stream_reset(s);
+	zclient_create_header(s, ZEBRA_EVPN_REPLAY, VRF_DEFAULT);
+	stream_putc(s, scope);
+	stream_putl(s, vni);
+	if (scope == ZAPI_EVPN_REPLAY_IPVRF) {
+		strlcpy(name, vrf_name ? vrf_name : "", sizeof(name));
+		stream_put(s, name, VRF_NAMSIZ);
+	}
+	stream_putw_at(s, 0, stream_get_endp(s));
+	zclient_send_message(bgp_zclient);
+}
+
+/*
+ * A model bgpd drops what zebra sends of an EVPN object it does not
+ * hold: an L2VNI no bridge domain declares. A classic bgpd takes all.
+ */
+static bool bgp_zebra_evpn_vni_dropped(vni_t vni, const char *what)
+{
+	if (!bgp_model_mode() || bgp_model_evpn_vni_declared(vni))
+		return false;
+	if (BGP_DEBUG(zebra, ZEBRA))
+		zlog_debug("Rx %s of VNI %u dropped, no bridge domain declares it", what, vni);
+	return true;
+}
+
 /* BGP has established connection with Zebra. */
 static void bgp_zebra_connected(struct zclient *zclient)
 {
@@ -3484,6 +3543,9 @@ static void bgp_zebra_connected(struct zclient *zclient)
 	safi_t safi;
 
 	zclient_num_connects++; /* increment even if not responding */
+
+	/* the EVPN mode first, before any registration */
+	bgp_zebra_evpn_mode_send();
 
 	/* Send the client registration */
 	bfd_client_sendmsg(zclient, ZEBRA_BFD_CLIENT_REGISTER, VRF_DEFAULT);
@@ -3523,6 +3585,15 @@ static void bgp_zebra_connected(struct zclient *zclient)
 
 		BGP_GR_ROUTER_DETECT_AND_SEND_CAPABILITY_TO_ZEBRA(bgp, bgp->peer);
 	}
+
+	/*
+	 * A model bgpd asks for zebra's EVPN state at every connect, after the
+	 * marks of bgp_evpn_zebra_connected(): zebra applies the mode without
+	 * a replay of its own, so this is the only one. An object it does not
+	 * hold yet is dropped as it comes.
+	 */
+	if (bgp_model_mode())
+		bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_ALL, 0, NULL);
 
 	/*
 	 * Link-state: a registration that failed while zebra was away, or one
@@ -3609,11 +3680,20 @@ static int bgp_zebra_process_evpn_replay_done(ZAPI_CALLBACK_ARGS)
 {
 	struct bgp *bgp = bgp_lookup_by_vrf_id(vrf_id);
 	uint8_t complete;
+	/* the scope and the VNI of the replay */
+	uint8_t scope;
+	vni_t vni;
 
-	if (!stream_getc2(zclient->ibuf, &complete))
+	if (!stream_getc2(zclient->ibuf, &complete) || !stream_getc2(zclient->ibuf, &scope) ||
+	    !stream_getl2(zclient->ibuf, &vni))
 		return -1;
 	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("Rx EVPN_REPLAY_DONE vrf %u%s", vrf_id, complete ? "" : " (incomplete)");
+		zlog_debug("Rx EVPN_REPLAY_DONE vrf %u scope %u VNI %u%s", vrf_id, scope, vni,
+			   complete ? "" : " (incomplete)");
+	if (scope != ZAPI_EVPN_REPLAY_ALL) {
+		bgp_model_evpn_replay_done(scope, vni);
+		return 0;
+	}
 	if (bgp && bgp == bgp_get_evpn())
 		bgp_evpn_zebra_replay_done(bgp, complete);
 	return 0;
@@ -3643,6 +3723,10 @@ static int bgp_zebra_process_evpn_irb_hold(ZAPI_CALLBACK_ARGS)
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("Rx IRB HOLD VNI %u MAC %pEA flags 0x%x addresses %u", vni, &mac, flags,
 			   count);
+	if (bgp_zebra_evpn_vni_dropped(vni, "IRB HOLD")) {
+		darr_free(ips);
+		return 0;
+	}
 	vpn = bgp ? bgp_evpn_lookup_vni(bgp, vni) : NULL;
 	if (!vpn) {
 		darr_free(ips);
@@ -3766,6 +3850,9 @@ static int bgp_zebra_process_local_es_evi(ZAPI_CALLBACK_ARGS)
 			   (cmd == ZEBRA_VNI_ADD) ? "add" : "del",
 			   esi_to_str(&esi, buf, sizeof(buf)), vni);
 
+	if (bgp_zebra_evpn_vni_dropped(vni, "ES-EVI"))
+		return 0;
+
 	if (cmd == ZEBRA_LOCAL_ES_EVI_ADD) {
 		frrtrace(2, frr_bgp, evpn_mh_local_es_evi_add_zrecv, &esi, vni);
 
@@ -3786,7 +3873,7 @@ static int bgp_zebra_process_local_l3vni(ZAPI_CALLBACK_ARGS)
 	struct ethaddr svi_rmac, vrr_rmac = {.octet = {0} };
 	struct ipaddr originator_ip;
 	struct stream *s;
-	ifindex_t svi_ifindex;
+	ifindex_t svi_ifindex = 0;
 	bool is_anycast_mac = false;
 
 	memset(&svi_rmac, 0, sizeof(svi_rmac));
@@ -3803,7 +3890,21 @@ static int bgp_zebra_process_local_l3vni(ZAPI_CALLBACK_ARGS)
 		svi_ifindex = stream_getl(s);
 		stream_get(&vrr_rmac, s, sizeof(struct ethaddr));
 		is_anycast_mac = stream_getl(s);
+	}
 
+	/*
+	 * A model bgpd makes no instance on zebra's word (no BGP_VRF_AUTO):
+	 * an L3VNI of a VRF without a declared IP-VRF is dropped.
+	 */
+	if (bgp_model_mode() && !bgp_model_evpn_ipvrf_declared(vrf_id)) {
+		if (BGP_DEBUG(zebra, ZEBRA))
+			zlog_debug("Rx L3VNI %s VRF %s VNI %u dropped, no IP-VRF declared",
+				   cmd == ZEBRA_L3VNI_ADD ? "ADD" : "DEL", vrf_id_to_name(vrf_id),
+				   l3vni);
+		return 0;
+	}
+
+	if (cmd == ZEBRA_L3VNI_ADD) {
 		if (BGP_DEBUG(zebra, ZEBRA))
 			zlog_debug("Rx L3VNI ADD VRF %s VNI %u Originator-IP %pIA RMAC svi-mac %pEA vrr-mac %pEA filter %s svi-if %u",
 				   vrf_id_to_name(vrf_id), l3vni,
@@ -3852,6 +3953,9 @@ static int bgp_zebra_process_local_vni(ZAPI_CALLBACK_ARGS)
 		mcast_grp.s_addr = stream_get_ipv4(s);
 		stream_get(&svi_ifindex, s, sizeof(ifindex_t));
 	}
+
+	if (bgp_zebra_evpn_vni_dropped(vni, cmd == ZEBRA_VNI_ADD ? "VNI ADD" : "VNI DEL"))
+		return 0;
 
 	bgp = bgp_lookup_by_vrf_id(vrf_id);
 	if (!bgp)
@@ -3933,6 +4037,9 @@ static int bgp_zebra_process_local_macip(ZAPI_CALLBACK_ARGS)
 		state = stream_getl(s);
 		memset(&esi, 0, sizeof(esi_t));
 	}
+
+	if (bgp_zebra_evpn_vni_dropped(vni, "MACIP"))
+		return 0;
 
 	bgp = bgp_lookup_by_vrf_id(vrf_id);
 	if (!bgp)
@@ -4899,6 +5006,9 @@ static void bgp_zebra_capabilities(struct zclient_capabilities *cap)
 void bgp_zebra_init(struct event_loop *master, unsigned short instance)
 {
 	zclient_num_connects = 0;
+
+	/* the replay request as a test hook */
+	bgp_model_evpn_vty_init();
 
 	hook_register_prio(if_real, 0, bgp_ifp_create);
 	hook_register_prio(if_up, 0, bgp_ifp_up);

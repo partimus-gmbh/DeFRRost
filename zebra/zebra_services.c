@@ -29,6 +29,7 @@
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_vrf.h"
+#include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_errors.h"
 #include "zebra/zebra_evpn_adv.h"
@@ -827,8 +828,9 @@ static void zsvc_vpls_resolve(struct zsvc_vpls *vpls)
 
 	memset(b, 0, sizeof(*b));
 
-	if (darr_len(vpls->domains) != 1) {
-		b->state = darr_len(vpls->domains) ? ZSVC_SVI_AMBIGUOUS : ZSVC_SVI_NO_VXLAN;
+	/* one domain, so a bridge domain is in one or none */
+	if (!darr_len(vpls->domains)) {
+		b->state = ZSVC_SVI_NO_VXLAN;
 		return;
 	}
 	id = vpls->domains[0].vni;
@@ -2251,9 +2253,73 @@ static void zsvc_settings_changed(void)
 	zsvc_nd_none_check();
 }
 
+
+static int zsvc_declared_vni_cb(const struct lyd_node *dnode, void *arg)
+{
+	vni_t **vnis = arg;
+
+	*darr_append(*vnis) = yang_dnode_get_uint32(dnode, NULL);
+	return YANG_ITER_CONTINUE;
+}
+
+static int zsvc_vni_cmp_qsort(const void *a, const void *b)
+{
+	const vni_t *x = a, *y = b;
+
+	return numcmp(*x, *y);
+}
+
+/*
+ * The declared EVPN state, from the whole tree of the commit: the domain
+ * (EVPN on in model mode; R1 allows one), its vxlan/admin-state (enable
+ * admits the VNIs, disable none), the vni of every bridge domain.
+ * zebra_evpn_services_declare() stores it in every mode and applies it in
+ * model mode only. Once per transaction, by the first services finish,
+ * before that finish does anything: the finishes of the domain, the l3vpn
+ * and the vpls run in the lib's order, and a VNI can move between a bridge
+ * domain and the l3vpn's L3VNI in one commit (the declared L3VNIs and
+ * their realization by VRF name). frr-zebra's vrf vni is configured by the
+ * legacy CLI (frr-vrf is not model-driven), so it never shares a commit
+ * with frr-services: a VNI it gives back while undeclared gets no L2VNI
+ * (the transition in zebra_vxlan.c), a later declaration admits it here.
+ */
+static void zsvc_evpn_reconcile(const struct nb_cb_apply_finish_args *args)
+{
+	static uint64_t done;
+	uint64_t transaction = nb_transaction_open();
+	const struct lyd_node *dom = NULL;
+	vni_t *vnis = NULL;
+	bool enabled = true;
+	uint i, n = 0;
+
+	if (transaction && transaction == done)
+		return;
+	done = transaction;
+
+	if (args->tree) {
+		dom = yang_dnode_get(args->tree, "/frr-services:services/domain");
+		yang_dnode_iterate(zsvc_declared_vni_cb, &vnis, args->tree,
+				   "/frr-services:services/l3vpn/vpls/domain/evpn/vni");
+	}
+	/* as zsvc_domain_finish() reads it */
+	if (dom && yang_dnode_exists(dom, "vxlan"))
+		enabled = yang_dnode_get_enum(dom, "vxlan/admin-state") == 0;
+	if (darr_len(vnis) > 1)
+		qsort(vnis, darr_len(vnis), sizeof(*vnis), zsvc_vni_cmp_qsort);
+	/* a VNI of two bridge domains (refused by R2) once */
+	for (i = 0; i < darr_len(vnis); i++)
+		if (!n || vnis[n - 1] != vnis[i])
+			vnis[n++] = vnis[i];
+	darr_setlen(vnis, n);
+	zebra_evpn_services_declare(dom != NULL, enabled, vnis);
+	darr_free(vnis);
+}
+
+
 /* /services/evpn, the node level */
 static void zsvc_node_evpn_finish(struct nb_cb_apply_finish_args *args)
 {
+	zsvc_evpn_reconcile(args);
 	zsvc_settings_load(&zsvc_node_settings, args->deleted ? NULL : args->dnode);
 	zebra_evpn_adv_schedule_all(true);
 	zsvc_settings_changed();
@@ -2264,6 +2330,7 @@ static void zsvc_domain_finish(struct nb_cb_apply_finish_args *args)
 	const char *name = yang_dnode_get_string(args->dnode, "name");
 	struct zsvc_domain *dom = zsvc_domain_find(name);
 
+	zsvc_evpn_reconcile(args);
 	if (args->deleted) {
 		if (dom) {
 			zsvc_domains_del(&zsvc_domains, dom);
@@ -2294,6 +2361,7 @@ static void zsvc_l3vpn_finish(struct nb_cb_apply_finish_args *args)
 	const char *name = yang_dnode_get_string(args->dnode, "name");
 	struct zsvc_l3vpn *l3vpn = zsvc_l3vpn_find(name);
 
+	zsvc_evpn_reconcile(args);
 	if (args->deleted) {
 		if (l3vpn)
 			zsvc_l3vpn_free(l3vpn);
@@ -2413,6 +2481,7 @@ static void zsvc_vpls_finish(struct nb_cb_apply_finish_args *args)
 	struct zsvc_vpls_domain *dom;
 	struct zsvc_vpls *vpls;
 
+	zsvc_evpn_reconcile(args);
 	/*
 	 * The l3vpn reconciles after its bridge domains when both are new
 	 * (same priority, pointer order), so create it here if needed. Its own

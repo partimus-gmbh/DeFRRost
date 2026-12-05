@@ -129,6 +129,15 @@ bool zebra_evpn_svi_bind(struct zebra_evpn *zevpn, struct interface *svi);
  * all of them from the VRF they were sent in once the VNI's VRF changed.
  */
 void zebra_evpn_subnets_sync(struct zebra_evpn *zevpn);
+/* Send BGP every subnet prefix it has of the VNI again (a replay). */
+void zebra_evpn_subnets_resend(struct zebra_evpn *zevpn);
+/*
+ * Replay one L2VNI to BGP from zebra's tables (ZEBRA_EVPN_REPLAY of scope
+ * l2vni) if zebra announces it (its VXLAN device is
+ * up and in a bridge): the VNI, its READY ES-EVIs, its local MACs and
+ * neighbors, its IRB routes and holds (scheduled), its subnet prefixes.
+ */
+void zebra_evpn_replay_to_client(struct zebra_evpn *zevpn);
 struct zebra_evpn *zebra_evpn_map_vlan(struct interface *ifp,
 				       struct interface *br_if, vlanid_t vid);
 struct zebra_evpn *zebra_evpn_from_svi(struct interface *ifp,

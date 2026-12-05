@@ -27,12 +27,43 @@ typedef struct json_object json_object;
 struct zebra_dplane_ctx;
 struct zebra_vxlan_if_update_ctx;
 
-/* Is EVPN enabled? */
-#define EVPN_ENABLED(zvrf)  (zvrf)->advertise_all_vni
-static inline int is_evpn_enabled(void)
+/*
+ * EVPN on follows the mode the connected bgpd stated (ZEBRA_EVPN_MODE):
+ * classic, or unset, the classic flag (advertise-all-vni of the EVPN VRF,
+ * ZEBRA_ADVERTISE_ALL_VNI); model, a domain that frr-services declares.
+ * Every reader goes through zebra_evpn_on(), or zebra_evpn_on_vrf() where
+ * a message names its VRF: on, and that VRF is the EVPN VRF.
+ */
+extern bool zebra_evpn_on(void);
+extern bool zebra_evpn_on_vrf(const struct zebra_vrf *zvrf);
+
+/*
+ * zebra_evpn_on() under the name its other callers use; a mechanical
+ * rename of those callers can remove it.
+ */
+static inline bool is_evpn_enabled(void)
 {
-	return EVPN_ENABLED(zebra_vrf_get_evpn());
+	return zebra_evpn_on();
 }
+
+/*
+ * A VNI is admitted (zebra makes its zevpn and announces it) while EVPN is
+ * on: in classic mode every VNI, in model mode the VNI of a bridge domain
+ * of frr-services while the domain's vxlan/admin-state is enable.
+ * While EVPN is off zebra keeps the local zevpns classic has then (made by
+ * an L3VNI to L2VNI transition, kept over a client's disconnect); EVPN
+ * going on in model mode retires those not admitted.
+ */
+extern bool zebra_evpn_vni_admitted(vni_t vni);
+
+/*
+ * What frr-services declares, from the whole tree of a commit
+ * (zebra_services.c, once per transaction): a domain, whether its vxlan
+ * admin-state is enable, and the L2VNIs of the bridge domains, a sorted
+ * darr without duplicates the caller keeps. Stored in every mode; in model
+ * mode the difference applies: EVPN on or off, VNIs admitted or retired.
+ */
+extern void zebra_evpn_services_declare(bool domain, bool enabled, vni_t *vnis);
 
 #ifndef INET6_GUA_ADDRSTRLEN
 /* Use this for GUA IPv6 address len
@@ -77,6 +108,10 @@ extern void zebra_vxlan_remote_vtep_del(vrf_id_t vrf_id, vni_t vni, struct ipadd
 extern void zebra_vxlan_flood_control(ZAPI_HANDLER_ARGS);
 extern void zebra_vxlan_advertise_subnet(ZAPI_HANDLER_ARGS);
 extern void zebra_vxlan_advertise_all_vni(ZAPI_HANDLER_ARGS);
+/* ZEBRA_EVPN_REPLAY: a client asks for the EVPN state of a scope. */
+extern void zebra_vxlan_evpn_replay(ZAPI_HANDLER_ARGS);
+/* ZEBRA_EVPN_MODE: the EVPN mode of the connected bgpd. */
+extern void zebra_vxlan_evpn_mode(ZAPI_HANDLER_ARGS);
 extern void zebra_vxlan_evpn_replay_read_done(const struct zebra_dplane_ctx *ctx);
 extern void zebra_vxlan_evpn_replay_sync(ZAPI_HANDLER_ARGS);
 /* Send the echo BGP waits for once nothing is pending any more. */

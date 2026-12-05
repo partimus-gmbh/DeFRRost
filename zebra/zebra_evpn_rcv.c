@@ -977,7 +977,7 @@ void zebra_evpn_rcv_zapi_peers(ZAPI_HANDLER_ARGS)
 	uint8_t complete;
 	vni_t vni;
 
-	if (!EVPN_ENABLED(zvrf))
+	if (!zebra_evpn_on_vrf(zvrf))
 		return;
 
 	if (!stream_getl2(msg, &vni) || !stream_get2(&mac.octet, msg, ETH_ALEN) ||
