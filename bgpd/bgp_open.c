@@ -68,6 +68,9 @@ const size_t cap_minsizes[] = {
 	[CAPABILITY_CODE_LINK_LOCAL] = CAPABILITY_CODE_LINK_LOCAL_LEN,
 };
 
+/* The number of entries of cap_minsizes[], for readers outside this file. */
+const size_t cap_minsizes_count = array_size(cap_minsizes);
+
 /* value the capability must be a multiple of.
  * 0-data capabilities won't be checked against this.
  * Other capabilities whose data doesn't fall on convenient boundaries for this
@@ -1665,6 +1668,41 @@ int bgp_open_option_parse(struct peer_connection *connection, uint16_t length, i
 	return 0;
 }
 
+/*
+ * A capability whose value is a list of per-family tuples with at least one
+ * entry (ADD-PATH, RFC 7911 section 4: "one or more"; Paths-Limit): begin
+ * writes the option and capability headers, the caller writes the tuples,
+ * end sets both lengths, or takes the headers back out of the stream when no
+ * tuple was written. Returns whether the capability went out.
+ */
+static size_t bgp_open_cap_list_begin(struct stream *s, uint8_t code, bool ext_opt_params)
+{
+	size_t start = stream_get_endp(s);
+
+	stream_putc(s, BGP_OPEN_OPT_CAP);
+	ext_opt_params ? stream_putw(s, 0) : stream_putc(s, 0); /* Option Length */
+	stream_putc(s, code);
+	stream_putc(s, 0); /* Capability Length */
+	return start;
+}
+
+static bool bgp_open_cap_list_end(struct stream *s, size_t start, bool ext_opt_params)
+{
+	size_t optlen_at = start + 1;
+	size_t caplen_at = optlen_at + (ext_opt_params ? 2 : 1) + 1;
+	size_t caplen = stream_get_endp(s) - caplen_at - 1;
+
+	if (!caplen) {
+		stream_set_endp(s, start);
+		return false;
+	}
+
+	ext_opt_params ? stream_putw_at(s, optlen_at, caplen + 2)
+		       : stream_putc_at(s, optlen_at, caplen + 2);
+	stream_putc_at(s, caplen_at, caplen);
+	return true;
+}
+
 static void bgp_open_capability_orf(struct stream *s, struct peer_connection *connection,
 				    afi_t afi, safi_t safi, uint8_t code, bool ext_opt_params)
 {
@@ -1894,7 +1932,7 @@ uint16_t bgp_open_capability(struct stream *s, struct peer_connection *connectio
 	safi_t safi;
 	iana_safi_t pkt_safi = IANA_SAFI_UNICAST;
 	as_t local_as;
-	uint8_t afi_safi_count = 0;
+	size_t list;
 
 	/* Non-Ext OP Len. */
 	cp = stream_get_endp(s);
@@ -2020,27 +2058,15 @@ uint16_t bgp_open_capability(struct stream *s, struct peer_connection *connectio
 	if (CHECK_FLAG(peer->flags, PEER_FLAG_ROLE)) {
 		SET_FLAG(peer->cap, PEER_CAP_ROLE_ADV);
 		stream_putc(s, BGP_OPEN_OPT_CAP);
-		stream_putc(s, CAPABILITY_CODE_ROLE_LEN + 2);
+		ext_opt_params ? stream_putw(s, CAPABILITY_CODE_ROLE_LEN + 2)
+			       : stream_putc(s, CAPABILITY_CODE_ROLE_LEN + 2);
 		stream_putc(s, CAPABILITY_CODE_ROLE);
 		stream_putc(s, CAPABILITY_CODE_ROLE_LEN);
 		stream_putc(s, peer->local_role);
 	}
 
-	/* AddPath */
-	FOREACH_AFI_SAFI (afi, safi)
-		if (peer->afc[afi][safi])
-			afi_safi_count++;
-
-	SET_FLAG(peer->cap, PEER_CAP_ADDPATH_ADV);
-	stream_putc(s, BGP_OPEN_OPT_CAP);
-	ext_opt_params
-		? stream_putw(s, (CAPABILITY_CODE_ADDPATH_LEN * afi_safi_count)
-					 + 2)
-		: stream_putc(s, (CAPABILITY_CODE_ADDPATH_LEN * afi_safi_count)
-					 + 2);
-	stream_putc(s, CAPABILITY_CODE_ADDPATH);
-	stream_putc(s, CAPABILITY_CODE_ADDPATH_LEN * afi_safi_count);
-
+	/* AddPath: one tuple per active family, none without one (RFC 7911) */
+	list = bgp_open_cap_list_begin(s, CAPABILITY_CODE_ADDPATH, ext_opt_params);
 	FOREACH_AFI_SAFI (afi, safi) {
 		if (peer->afc[afi][safi]) {
 			bool adv_addpath_rx =
@@ -2089,19 +2115,10 @@ uint16_t bgp_open_capability(struct stream *s, struct peer_connection *connectio
 			stream_putc(s, flags);
 		}
 	}
+	COND_FLAG(peer->cap, PEER_CAP_ADDPATH_ADV, bgp_open_cap_list_end(s, list, ext_opt_params));
 
-	/* Paths-Limit capability */
-	SET_FLAG(peer->cap, PEER_CAP_PATHS_LIMIT_ADV);
-	stream_putc(s, BGP_OPEN_OPT_CAP);
-	ext_opt_params ? stream_putw(s, (CAPABILITY_CODE_PATHS_LIMIT_LEN *
-					 afi_safi_count) +
-						2)
-		       : stream_putc(s, (CAPABILITY_CODE_PATHS_LIMIT_LEN *
-					 afi_safi_count) +
-						2);
-	stream_putc(s, CAPABILITY_CODE_PATHS_LIMIT);
-	stream_putc(s, CAPABILITY_CODE_PATHS_LIMIT_LEN * afi_safi_count);
-
+	/* Paths-Limit capability: as AddPath, a tuple per active family */
+	list = bgp_open_cap_list_begin(s, CAPABILITY_CODE_PATHS_LIMIT, ext_opt_params);
 	FOREACH_AFI_SAFI (afi, safi) {
 		if (!peer->afc[afi][safi])
 			continue;
@@ -2114,6 +2131,8 @@ uint16_t bgp_open_capability(struct stream *s, struct peer_connection *connectio
 
 		SET_FLAG(peer->af_cap[afi][safi], PEER_CAP_PATHS_LIMIT_AF_ADV);
 	}
+	COND_FLAG(peer->cap, PEER_CAP_PATHS_LIMIT_ADV,
+		  bgp_open_cap_list_end(s, list, ext_opt_params));
 
 	/* ORF capability. */
 	FOREACH_AFI_SAFI (afi, safi) {
