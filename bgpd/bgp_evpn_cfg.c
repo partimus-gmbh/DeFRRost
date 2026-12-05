@@ -306,14 +306,16 @@ void bgp_evpn_vrf_policy_apply(struct bgp *bgp_vrf, const struct bgp_evpn_vrf_wa
 
 	vrf_want_rd(bgp_vrf, want, &new_prd);
 	/*
-	 * the value of the RD is the want's only where
-	 * a configured RD is before or after. Automatic before and after, the
-	 * value belongs to its derivation (an L3VNI, a router-id change:
-	 * bgp_evpn_derive_auto_rd_for_vrf()): a VRF whose auto RD was not
-	 * derived yet holds none, and a command that leaves the RD automatic
-	 * must not derive it, withdraw and advertise again.
+	 * The value of the RD is the want's where a configured RD is before
+	 * or after, and where the VRF holds an L3VNI: its auto RD was derived
+	 * at the L3VNI's add, so an index or a router-id that gives another
+	 * auto RD moves its routes. Automatic before and after on a VRF
+	 * without an L3VNI, the value belongs to the derivation at the add
+	 * (bgp_evpn_derive_auto_rd_for_vrf()): such a VRF holds none yet, and
+	 * a command that leaves the RD automatic must not derive it, withdraw
+	 * and advertise again.
 	 */
-	rd_value = (cfgd || want->rd_cfgd) &&
+	rd_value = (cfgd || want->rd_cfgd || bgp_vrf->l3vni) &&
 		   memcmp(bgp_vrf->vrf_prd.val, new_prd.val, sizeof(new_prd.val)) != 0;
 	rd_mark = want->rd_cfgd != cfgd ||
 		  (want->rd_cfgd && (!bgp_vrf->vrf_prd_pretty || !want->rd_pretty ||

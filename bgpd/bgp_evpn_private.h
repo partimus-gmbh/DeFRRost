@@ -1146,6 +1146,18 @@ extern int bgp_evpn_install_routes(struct bgp *bgp, struct bgpevpn *vpn);
 extern int bgp_evpn_uninstall_routes(struct bgp *bgp, struct bgpevpn *vpn);
 extern void bgp_evpn_map_vrf_to_its_rts(struct bgp *bgp_vrf);
 extern void bgp_evpn_unmap_vrf_from_its_rts(struct bgp *bgp_vrf);
+/*
+ * The route targets of the IP-VRF bgp_vrf become want (the manual lists and
+ * the auto modes) with the RFC 8365 form of its auto route targets per
+ * direction, each direction in one transition: an import change uninstalls
+ * what the old set imported and unmaps the VRF once, then maps the final
+ * set and installs once; an export change updates the VRF's routes once
+ * under the final set. A direction equal to what the VRF holds does
+ * nothing. The entries of a changed list move into the VRF and want gets
+ * the old ones: the caller frees what want holds after the call.
+ */
+extern void bgp_evpn_vrf_rt_policy_apply(struct bgp *bgp_vrf, struct bgp_evpn_rt_config *want,
+					 bool rfc8365_import, bool rfc8365_export);
 extern void bgp_evpn_map_vni_to_its_rts(struct bgp *bgp, struct bgpevpn *vpn);
 extern void bgp_evpn_unmap_vni_from_its_rts(struct bgp *bgp,
 					    struct bgpevpn *vpn);

@@ -138,6 +138,9 @@ static struct zsvc_dad zevpn_declared_dad = {
 	.detection_time = ZSVC_DAD_DETECTION_TIME,
 };
 static char zevpn_mode_owned[XPATH_MAXLEN];
+/* The tree's DAD path and why it is not applied (zebra_evpn_dad_not_applied()). */
+#define ZEVPN_DAD_PATH	 "/frr-services:services/domain/evpn/duplicate-address-detection"
+#define ZEVPN_DAD_REASON "a local Ethernet segment exists, EVPN multihoming detects no duplicates"
 /*
  * frr-zebra's vrf l3vni-id records (owner ZSVC_L3_LEGACY), kept apart from
  * the realization; what is realized, of either owner
@@ -4348,6 +4351,15 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 			}
 			json_object_object_add(json, "legacyL3vniIgnored", json_legacy);
 		}
+		if (zebra_evpn_dad_not_applied()) {
+			json_object *json_na = json_object_new_array();
+			json_object *json_one = json_object_new_object();
+
+			json_object_string_add(json_one, "path", ZEVPN_DAD_PATH);
+			json_object_string_add(json_one, "reason", ZEVPN_DAD_REASON);
+			json_object_array_add(json_na, json_one);
+			json_object_object_add(json, "servicesEvpnNotApplied", json_na);
+		}
 		if (zebra_evpn_do_dup_addr_detect(zvrf))
 			json_object_boolean_true_add(json,
 						"isDuplicateAddrDetection");
@@ -4367,6 +4379,8 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 		vty_out(vty, "Duplicate address detection: %s\n",
 			zebra_evpn_do_dup_addr_detect(zvrf) ? "Enable"
 							    : "Disable");
+		if (zebra_evpn_dad_not_applied())
+			vty_out(vty, "  Not applied: %s, %s\n", ZEVPN_DAD_PATH, ZEVPN_DAD_REASON);
 		vty_out(vty, "  Detection max-moves %u, time %d\n",
 			zvrf->dad_max_moves, zvrf->dad_time);
 		if (zvrf->dad_freeze) {
@@ -6552,6 +6566,25 @@ static void zevpn_model_settings_apply(void)
 			      dad->freeze_permanent ? 0 : dad->freeze_time);
 }
 
+/* zebra_evpn_dad_not_applied() at its last check: the log says each change to true once */
+static bool zevpn_dad_not_applied_said;
+
+bool zebra_evpn_dad_not_applied(void)
+{
+	return zevpn_mode == ZAPI_EVPN_MODE_MODEL && zevpn_declared_domain &&
+	       zevpn_declared_dad.detect && !zebra_evpn_mh_do_dup_addr_detect();
+}
+
+void zebra_evpn_dad_applied_check(void)
+{
+	bool not_applied = zebra_evpn_dad_not_applied();
+
+	if (not_applied && !zevpn_dad_not_applied_said)
+		zlog_notice("frr-services: %s detect enable is not applied: %s", ZEVPN_DAD_PATH,
+			    ZEVPN_DAD_REASON);
+	zevpn_dad_not_applied_said = not_applied;
+}
+
 /* What a classic bgpd's mode ignores of the tree, said once per commit or mode change. */
 static void zevpn_mode_owned_log(void)
 {
@@ -6600,6 +6633,7 @@ static void zebra_evpn_mode_set(enum zapi_evpn_mode mode)
 	zevpn_mode = mode;
 	zebra_evpn_model_change(was_on, false);
 	zevpn_mode_owned_log();
+	zebra_evpn_dad_applied_check();
 }
 
 /*
@@ -6671,6 +6705,7 @@ void zebra_evpn_services_declare(struct zebra_evpn_decl *decl)
 			   decl->domain ? "declared" : "none",
 			   decl->enabled ? "" : " (vxlan disabled)", darr_len(zevpn_declared_bds),
 			   darr_len(zevpn_declared_l3vnis), zevpn_mode2str(zevpn_mode));
+	zebra_evpn_dad_applied_check();
 	/* applied in model mode only, kept for a later mode change */
 	if (zevpn_mode != ZAPI_EVPN_MODE_MODEL) {
 		darr_reset(zevpn_reowned);

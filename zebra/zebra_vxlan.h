@@ -93,6 +93,18 @@ struct zebra_evpn_decl {
 extern void zebra_evpn_services_declare(struct zebra_evpn_decl *decl);
 
 /*
+ * The tree's duplicate address detection is not applied (model mode, a
+ * declared domain whose resolved DAD detects): EVPN multihoming turns DAD
+ * off while a local Ethernet segment exists (zebra_evpn_mh.c). Shown in
+ * `show evpn [json]` (servicesEvpnNotApplied) with the reason. The check
+ * runs where either side changes: a commit, a mode change, the first local
+ * segment and the last one gone; the log says it once per change to not
+ * applied.
+ */
+extern bool zebra_evpn_dad_not_applied(void);
+extern void zebra_evpn_dad_applied_check(void);
+
+/*
  * An L3VNI is admitted (zebra sends it to the client, replays it and
  * realizes it on an oper-up) while EVPN is on and it is realized for the
  * mode's owner: in model mode a service L3VNI, otherwise a legacy one.
