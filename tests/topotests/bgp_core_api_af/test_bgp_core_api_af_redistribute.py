@@ -21,24 +21,21 @@ and, as hidden aliases, in the router node; the IPv6 ones in
 address-family ipv6 unicast. Each table gives its commands in each of
 these nodes of the default instance and of VRF RED.
 
-The redistribution that bgpd registers in its zclient is state of the
-process, not of an instance: one bitmap of VRFs per afi and type, one list
-of instances per afi and protocol (ospf, table), one list of table and
-VRF per afi for table-direct. The baseline does not put it back (the
-deletion of an instance takes back its entries of instance 0 and of the
-tables, not those of an instance of ospf). Every table removes every
-entry it made with its last rows, so that the registrations are as before
-the table. A registration that a table leaves shows in the answer of a
-later table (CMD_WARNING where a new entry was due to answer success).
+The redistribution that bgpd registers in its zclient is kept per VRF: one
+bitmap of VRFs per afi and type, one list of VRF and number per afi and
+protocol (ospf, table), one list of VRF and table per afi for table-direct.
+Every table removes every entry it made with its last rows, so that the
+registrations are as before the table. A registration that a table leaves shows
+in the answer of a later table (CMD_WARNING where a new entry was due to answer
+success).
 
 What the tables expect, to be checked against the recording:
 - A set form whose entry, route-map and metric are as the command names
   them, with the registration in place, answers CMD_WARNING without a
   text: every row "given again" below. Any change of the entry answers
   success. In RED, whose VRF has no ID here (r1 has no device of VRF RED),
-  a type without an instance (connected, kernel, static) is never
-  registered: given again it answers success (kept). Its instances of
-  ospf and table and its tables of table-direct are registered.
+  nothing is registered (a registration is made for a VRF ID): given
+  again, every type answers success.
 - A route-map that does not exist gives the note "The route-map 'NAME'
   does not exist." (the recorder's session is a shell session), printed
   before anything else, the command goes on (rows with RM-NONE, RM-OTHER).
@@ -52,11 +49,11 @@ What the tables expect, to be checked against the recording:
 - The IPv6 form of table-direct keeps the route-map and the metric it does
   not name (kept); every other set form removes them.
 - A removal ignores the metric and the route-map it names (kept).
-- The registration of an instance of ospf or table is one per process
-  and afi: RED's entry after the default instance's answers CMD_WARNING
-  and is stored, and RED's removal takes the default instance's
-  registration away, so that the default instance's next set answers
-  success (table redistribute_instance_shared).
+- The registration of an instance of ospf or table is one per VRF and
+  afi: RED's entry after the default instance's answers
+  success, and RED's removal leaves the default instance's registration,
+  so that the default instance's next set answers CMD_WARNING (table
+  redistribute_instance_shared).
 
 A table sees no call out of a command: no message to zebra and no
 withdrawal of routes. The probe of the calls (tests/bgpd/test_bgp_af_cli_redistribute.c)
@@ -279,8 +276,8 @@ REDISTRIBUTE_INSTANCE = (
     ]
 )
 
-# The registration of an instance of a protocol is one per process and afi,
-# the one of table-direct per table and VRF.
+# The registration of an instance of a protocol is one per VRF and afi,
+# as the one of table-direct per table and VRF.
 REDISTRIBUTE_INSTANCE_SHARED = [
     (V4, "redistribute ospf 3"),
     (RED4, "redistribute ospf 3"),

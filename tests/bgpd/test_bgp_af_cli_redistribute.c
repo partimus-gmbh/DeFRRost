@@ -336,8 +336,6 @@ struct redistribute_case {
 #define REDISTRIBUTE_RED4(line) { AF_PROBE_RED, AF_PROBE_4U, line }
 #define REDISTRIBUTE_RED6(line) { AF_PROBE_RED, AF_PROBE_6U, line }
 #define REDISTRIBUTE_REDR(line) { AF_PROBE_RED, REDISTRIBUTE_ROUTER, line }
-/* a line of the setup that answers CMD_WARNING */
-#define REDISTRIBUTE_RED4_WARNED(line) { AF_PROBE_RED, AF_PROBE_4U, line, CMD_WARNING }
 
 #define REDISTRIBUTE_D4(type, instance) { false, AFI_IP, type, instance }
 #define REDISTRIBUTE_D6(type, instance) { false, AFI_IP6, type, instance }
@@ -623,44 +621,57 @@ static const struct redistribute_case redistribute_cases[] = {
 	  .answer = REDISTRIBUTE_TABLE_255,
 	  .key = REDISTRIBUTE_D4(REDISTRIBUTE_TABLE_DIRECT, 255),
 	  .state = REDISTRIBUTE_NONE },
+	/*
+	 * A registration is kept per VRF, for every kind: RED's VRF has no ID
+	 * here, so none of RED's entries is registered (as for the types
+	 * without an instance above), and the default instance's registration
+	 * of the same number is neither found nor taken away by RED's.
+	 */
 	{ .name = "redistribute table-direct 100 in RED",
 	  .command = REDISTRIBUTE_RED4("redistribute table-direct 100"),
 	  .code = CMD_SUCCESS,
 	  .answer = "",
 	  .calls = { REDISTRIBUTE_PLAIN_CALLS("RED", "IPv4", "table-direct", "100", "0") },
 	  .key = REDISTRIBUTE_R4(REDISTRIBUTE_TABLE_DIRECT, 100),
-	  .state = REDISTRIBUTE_PLAIN },
-	/*
-	 * The registration of an instance of a protocol is one per process
-	 * and afi: the entry of RED is written, then the warning.
-	 */
+	  .state = REDISTRIBUTE_PLAIN_UNREG },
+	{ .name = "redistribute table-direct 100 in RED given twice",
+	  .setup = { REDISTRIBUTE_RED4("redistribute table-direct 100") },
+	  .command = REDISTRIBUTE_RED4("redistribute table-direct 100"),
+	  .code = CMD_SUCCESS,
+	  .answer = "",
+	  .calls = { REDISTRIBUTE_PLAIN_CALLS("RED", "IPv4", "table-direct", "100", "0") },
+	  .key = REDISTRIBUTE_R4(REDISTRIBUTE_TABLE_DIRECT, 100),
+	  .state = REDISTRIBUTE_PLAIN_UNREG },
 	{ .name = "redistribute ospf 1 in RED, given in the default instance first",
 	  .setup = { REDISTRIBUTE_DEF4("redistribute ospf 1") },
 	  .command = REDISTRIBUTE_RED4("redistribute ospf 1"),
-	  .code = CMD_WARNING,
+	  .code = CMD_SUCCESS,
 	  .answer = "",
-	  .calls = { REDISTRIBUTE_PLAIN_CALLS("RED", "IPv4", "ospf", "1", "1") },
+	  .calls = { REDISTRIBUTE_PLAIN_CALLS("RED", "IPv4", "ospf", "1", "0") },
 	  .key = REDISTRIBUTE_R4(REDISTRIBUTE_OSPF, 1),
-	  .state = REDISTRIBUTE_PLAIN,
+	  .state = REDISTRIBUTE_PLAIN_UNREG,
 	  .other = REDISTRIBUTE_D4(REDISTRIBUTE_OSPF, 1),
 	  .other_state = REDISTRIBUTE_PLAIN },
+	/* RED's removal withdraws nothing: it had no registration */
 	{ .name = "no redistribute ospf 1 in RED, given in both instances",
-	  .setup = { REDISTRIBUTE_DEF4("redistribute ospf 1"), REDISTRIBUTE_RED4_WARNED("redistribute ospf 1") },
+	  .setup = { REDISTRIBUTE_DEF4("redistribute ospf 1"),
+		     REDISTRIBUTE_RED4("redistribute ospf 1") },
 	  .command = REDISTRIBUTE_RED4("no redistribute ospf 1"),
 	  .code = CMD_SUCCESS,
 	  .answer = "",
-	  .calls = { "unset RED IPv4 ospf 1", "withdraw RED IPv4 ospf 1" },
+	  .calls = { "unset RED IPv4 ospf 1" },
 	  .key = REDISTRIBUTE_R4(REDISTRIBUTE_OSPF, 1),
 	  .state = REDISTRIBUTE_NONE,
 	  .other = REDISTRIBUTE_D4(REDISTRIBUTE_OSPF, 1),
-	  .other_state = REDISTRIBUTE_PLAIN_UNREG },
+	  .other_state = REDISTRIBUTE_PLAIN },
 	{ .name = "redistribute ospf 1 after its removal in RED",
-	  .setup = { REDISTRIBUTE_DEF4("redistribute ospf 1"), REDISTRIBUTE_RED4_WARNED("redistribute ospf 1"),
+	  .setup = { REDISTRIBUTE_DEF4("redistribute ospf 1"),
+		     REDISTRIBUTE_RED4("redistribute ospf 1"),
 		     REDISTRIBUTE_RED4("no redistribute ospf 1") },
 	  .command = REDISTRIBUTE_DEF4("redistribute ospf 1"),
-	  .code = CMD_SUCCESS,
+	  .code = CMD_WARNING,
 	  .answer = "",
-	  .calls = { REDISTRIBUTE_PLAIN_CALLS("default", "IPv4", "ospf", "1", "0") },
+	  .calls = { REDISTRIBUTE_PLAIN_CALLS("default", "IPv4", "ospf", "1", "1") },
 	  .key = REDISTRIBUTE_D4(REDISTRIBUTE_OSPF, 1),
 	  .state = REDISTRIBUTE_PLAIN },
 	{ .name = "redistribute ospf 1 route-map RM in RED, given in the default instance first",
@@ -669,10 +680,9 @@ static const struct redistribute_case redistribute_cases[] = {
 	  .code = CMD_SUCCESS,
 	  .answer = "",
 	  .calls = { "add RED IPv4 ospf 1", "metric_unset RED added IPv4 ospf -> 0",
-		     "rmap_set added RM none -> 1", "set RED IPv4 ospf 1 changed 1 -> 0",
-		     "withdraw RED IPv4 ospf 1" },
+		     "rmap_set added RM none -> 1", "set RED IPv4 ospf 1 changed 1 -> 0" },
 	  .key = REDISTRIBUTE_R4(REDISTRIBUTE_OSPF, 1),
-	  .state = REDISTRIBUTE_RM,
+	  .state = "entry rmap=RM map=- metric=-, not registered",
 	  .other = REDISTRIBUTE_D4(REDISTRIBUTE_OSPF, 1),
 	  .other_state = REDISTRIBUTE_PLAIN },
 	/* ... route-map RMAP_NAME, metric, and both */
@@ -798,12 +808,13 @@ static const struct redistribute_case redistribute_cases[] = {
 	  .answer = REDISTRIBUTE_TABLE_254,
 	  .key = REDISTRIBUTE_D4(REDISTRIBUTE_TABLE_DIRECT, 254),
 	  .state = REDISTRIBUTE_NONE },
+	/* RED had no registration, its removal withdraws nothing */
 	{ .name = "no redistribute table-direct 100 in RED",
 	  .setup = { REDISTRIBUTE_RED4("redistribute table-direct 100") },
 	  .command = REDISTRIBUTE_RED4("no redistribute table-direct 100"),
 	  .code = CMD_SUCCESS,
 	  .answer = "",
-	  .calls = { "unset RED IPv4 table-direct 100", "withdraw RED IPv4 table-direct 100" },
+	  .calls = { "unset RED IPv4 table-direct 100" },
 	  .key = REDISTRIBUTE_R4(REDISTRIBUTE_TABLE_DIRECT, 100),
 	  .state = REDISTRIBUTE_NONE },
 	/* redistribute FRR_IP6_REDIST_STR_BGPD */
@@ -986,7 +997,8 @@ static bool redistribute_registered(struct bgp *bgp, const struct redistribute_k
 		return vrf_bitmap_check(&bgp_zclient->redist[key->afi][key->type], bgp->vrf_id);
 	if (key->type == ZEBRA_ROUTE_TABLE_DIRECT)
 		return redist_lookup_table_direct(proto, &table) != NULL;
-	return redist_check_instance(proto, key->instance) != NULL;
+	/* a numbered instance is registered per VRF */
+	return redist_check_instance(proto, bgp->vrf_id, key->instance) != NULL;
 }
 
 /* The state of the entry of key, in the words of the cases. */
