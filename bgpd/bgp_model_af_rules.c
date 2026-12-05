@@ -86,7 +86,7 @@ unsigned int bgp_model_af_kind(const struct lyd_node *inst)
 #define ROWS_END	  { .path = NULL }
 
 #define IN_NOT_VIEW (BGP_MODEL_AF_IN_BASE | BGP_MODEL_AF_IN_TENANT)
-/* the instances bgpd runs: the BGP of a tenant is not built yet (bgp_model_tenant_finish()) */
+/* the instances bgpd runs: bgpd applies nothing of the BGP of a tenant yet (bgpd/bgp_model.c) */
 #define IN_RUNS (BGP_MODEL_AF_IN_BASE | BGP_MODEL_AF_IN_VIEW)
 /* the BGP of a tenant: what is built for IN_RUNS is not built there yet */
 #define IN_TENANT BGP_MODEL_AF_IN_TENANT
@@ -323,11 +323,39 @@ const struct bgp_model_af_row bgp_model_af_not_of_family[] = {
 };
 /* clang-format on */
 
+bool bgp_model_af_of_kind(enum bgp_model_af af, unsigned int kind)
+{
+	switch (af) {
+	case BGP_MODEL_AF_IPV4_LABELED_UNICAST:
+	case BGP_MODEL_AF_IPV6_LABELED_UNICAST:
+		return kind == BGP_MODEL_AF_IN_BASE;
+	case BGP_MODEL_AF_IPV4_UNICAST:
+	case BGP_MODEL_AF_IPV4_MULTICAST:
+	case BGP_MODEL_AF_IPV6_UNICAST:
+	case BGP_MODEL_AF_IPV6_MULTICAST:
+	case BGP_MODEL_AF_IPV4_VPN:
+	case BGP_MODEL_AF_IPV6_VPN:
+	case BGP_MODEL_AF_IPV4_FLOWSPEC:
+	case BGP_MODEL_AF_IPV6_FLOWSPEC:
+	case BGP_MODEL_AF_LINK_STATE:
+	case BGP_MODEL_AF_COUNT:
+		break;
+	}
+	return true;
+}
+
+enum bgp_model_af bgp_model_af_by_name(const char *name)
+{
+	return af_of(name);
+}
+
 bool bgp_model_af_row_has(const struct bgp_model_af_row *row, const char *path,
 			  enum bgp_model_af af, unsigned int kind)
 {
 	return af < BGP_MODEL_AF_COUNT && CHECK_FLAG(row->families, 1u << af) &&
-	       CHECK_FLAG(row->instances, kind) && !strcmp(row->path, path);
+	       CHECK_FLAG(row->instances, kind) && !strcmp(row->path, path) &&
+	       /* no row of a family the kind has not */
+	       bgp_model_af_of_kind(af, kind);
 }
 
 /* The row of path in af of an instance of kind in table, NULL where table has none. */
@@ -358,8 +386,9 @@ static void af_path(const struct lyd_node *family, const struct lyd_node *node, 
  * The first node below family (the container of af) that bgpd does not
  * take: an entry of a list, whatever it writes, or a leaf the tree writes
  * itself, without a row in the built table. *of_family: its row is in the
- * table of what bgpd has not there; else bgpd does not build it yet, also
- * where no table has its row.
+ * table of what bgpd has not there, or the kind of instance has not the
+ * family (bgp_model_af_of_kind()); else bgpd does not build it
+ * yet, also where no table has its row.
  */
 static const struct lyd_node *af_not_taken(const struct lyd_node *family, enum bgp_model_af af,
 					   unsigned int kind, bool *of_family)
@@ -376,7 +405,8 @@ static const struct lyd_node *af_not_taken(const struct lyd_node *family, enum b
 			af_path(family, at, path, sizeof(path));
 			if (!af_row(bgp_model_af_built, path, af, kind)) {
 				*of_family = af_row(bgp_model_af_not_of_family, path, af, kind) !=
-					     NULL;
+						     NULL ||
+					     !bgp_model_af_of_kind(af, kind);
 				return at;
 			}
 		}

@@ -678,6 +678,60 @@ static int not_built_refused(const struct lyd_node *node, char *errmsg, size_t e
 	return NB_ERR_VALIDATION;
 }
 
+/* The first entry of a list, or leaf the tree writes itself and that is no key, at or below node. */
+static const struct lyd_node *first_set_below(const struct lyd_node *node)
+{
+	struct lyd_node *at;
+
+	LYD_TREE_DFS_BEGIN (node, at) {
+		if (at->schema->nodetype == LYS_LIST)
+			return at;
+		if (CHECK_FLAG(at->schema->nodetype, LYS_LEAF | LYS_LEAFLIST) &&
+		    !CHECK_FLAG(at->flags, LYD_DEFAULT) && !lysc_is_key(at->schema))
+			return at;
+		LYD_TREE_DFS_END(node, at);
+	}
+	return NULL;
+}
+
+/*
+ * The families of the neighbors of inst that its kind has not (labeled
+ * unicast in a view or tenant, bgp_model_af_of_kind()): the first node that a neighbor,
+ * interface neighbor, peer-group or the neighbor-defaults of inst sets in
+ * such a family is refused as not of the family. The families of the
+ * instance itself are its tables' (bgp_model_af_validate()). The base
+ * instance has every family: nothing to refuse.
+ */
+static int neighbor_families_of_kind(const struct lyd_node *inst, char *errmsg, size_t errmsg_len)
+{
+	unsigned int kind = bgp_model_af_kind(inst);
+	const struct lyd_node *entry, *families, *family, *node;
+	char xpath[XPATH_MAXLEN];
+
+	if (kind == BGP_MODEL_AF_IN_BASE)
+		return NB_OK;
+	LY_LIST_FOR (lyd_child(inst), entry) {
+		if (!is_named(entry, "neighbor") && !is_named(entry, "peer-group") &&
+		    !is_named(entry, "neighbor-defaults") &&
+		    !bgp_model_is_interface_neighbor(entry))
+			continue;
+		families = yang_dnode_get(entry, "address-family");
+		if (!families)
+			continue;
+		LY_LIST_FOR (lyd_child(families), family) {
+			if (bgp_model_af_of_kind(bgp_model_af_by_name(family->schema->name), kind))
+				continue;
+			node = first_set_below(family);
+			if (!node)
+				continue;
+			yang_dnode_get_path(node, xpath, sizeof(xpath));
+			snprintfrr(errmsg, errmsg_len, "%s: %s", xpath, BGP_MODEL_NOT_OF_FAMILY);
+			return NB_ERR_VALIDATION;
+		}
+	}
+	return NB_OK;
+}
+
 /*
  * node: the base (/frr-bgp:bgp), or another instance (a view, the BGP of a
  * tenant), which has the rows of an instance only. neighbors: its neighbors
@@ -692,6 +746,9 @@ static int not_built_validate(const struct lyd_node *node, bool base,
 {
 	const struct lyd_node *leaf;
 
+	/* a neighbor's family the instance has not, before every not built */
+	if (neighbor_families_of_kind(node, errmsg, errmsg_len) != NB_OK)
+		return NB_ERR_VALIDATION;
 	leaf = not_built_written(node, not_built_instance, array_size(not_built_instance), false);
 	/* the base instance's interface neighbors: leaf by leaf */
 	if (!leaf && !base)
@@ -2119,23 +2176,60 @@ static int neighbors_validate(const struct lyd_node *base, char *errmsg, size_t 
 #define BGP_TENANTS "/frr-services:services/l3vpn/frr-bgp:bgp"
 
 /*
- * The BGP of the tenants, which bgpd does not take from mgmtd yet
- * (bgp_model_tenant_finish()): what an instance other than the base
- * instance does not build, its neighbors included.
+ * The first node that the BGP of a tenant sets outside its families: a
+ * leaf it writes itself or an entry of a list, at any depth (else mgmtd
+ * would take them and bgpd ignore them). The families have their tables
+ * (bgp_model_af_rules.c), the lists of neighbors and the not-built rows
+ * are refused before by not_built_validate().
+ */
+static const struct lyd_node *tenant_set(const struct lyd_node *tenant)
+{
+	const struct lyd_node *child, *node;
+
+	LY_LIST_FOR (lyd_child(tenant), child) {
+		if (is_named(child, "address-family"))
+			continue;
+		node = first_set_below(child);
+		if (node)
+			return node;
+	}
+	return NULL;
+}
+
+/*
+ * The BGP of the tenants, of which bgpd applies nothing yet
+ * (bgpd/bgp_model.c): what an instance other than the base instance does
+ * not build, its neighbors included, then every other node it sets
+ * (tenant_set()). An l3vpn without BGP has the node with its defaults
+ * only: nothing is refused.
  */
 static int tenants_validate(const struct lyd_node *tree, char *errmsg, size_t errmsg_len)
 {
 	struct ly_set *set = NULL;
+	const struct lyd_node *node;
+	char xpath[XPATH_MAXLEN];
 	int ret = NB_OK;
 	uint32_t at;
 
-	/* a bgpd has no tenant in its tree, and its context may not implement frr-services */
+	/*
+	 * An empty candidate has no tree. frr-bgp augments the l3vpn list of
+	 * frr-services, so every context with frr-bgp has the path: mgmtd,
+	 * bgpd (which takes the l3vpn entries) and the unit programs. A
+	 * lookup libyang refuses finds no tenant.
+	 */
 	if (!tree || lyd_find_xpath(tree, BGP_TENANTS, &set) != LY_SUCCESS) {
 		ly_set_free(set, NULL);
 		return NB_OK;
 	}
-	for (at = 0; ret == NB_OK && at < set->count; at++)
+	for (at = 0; ret == NB_OK && at < set->count; at++) {
 		ret = not_built_validate(set->dnodes[at], false, false, errmsg, errmsg_len);
+		node = ret == NB_OK ? tenant_set(set->dnodes[at]) : NULL;
+		if (node) {
+			yang_dnode_get_path(node, xpath, sizeof(xpath));
+			snprintfrr(errmsg, errmsg_len, "%s: %s", xpath, BGP_MODEL_TENANT_NOT_BUILT);
+			ret = NB_ERR_VALIDATION;
+		}
+	}
 	ly_set_free(set, NULL);
 	return ret;
 }
