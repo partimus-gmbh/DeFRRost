@@ -659,6 +659,72 @@ extern uint32_t bgp_model_instance_as(const struct lyd_node *inst);
 	"an interface is in one VRF at a time, so it is the interface neighbor of one instance at most"
 
 /*
+ * The VPN leaking of an instance (vpn-leaking below ipv4-unicast and
+ * ipv6-unicast of the base instance and of the BGP of a tenant). A view
+ * has none (the tables: not of its family).
+ *
+ * The export-route-distinguisher of vpn (a vpn-leaking container, NULL:
+ * none) as its three typed parts: false where it writes none. type is the
+ * RD type of RFC 4364 section 4.2 of the case the tree writes (as2: 0,
+ * ipv4: 1, as4: 2), admin the AS or the IPv4 address in network byte
+ * order. as2 65000:7 and as4 65000:7 are two RDs.
+ */
+struct bgp_model_rd {
+	uint16_t type;
+	uint32_t admin;
+	uint32_t number;
+};
+
+#define BGP_MODEL_RD_AS2  0
+#define BGP_MODEL_RD_IPV4 1
+#define BGP_MODEL_RD_AS4  2
+
+extern bool bgp_model_vpn_rd(const struct lyd_node *vpn, struct bgp_model_rd *rd);
+/*
+ * export-label of vpn: false where it writes none, else *label_auto (the
+ * value auto) or *label (a number).
+ */
+extern bool bgp_model_vpn_label(const struct lyd_node *vpn, bool *label_auto, uint32_t *label);
+/* vpn has at least one route target in its set (export-route-target or import-route-target). */
+extern bool bgp_model_vpn_has_rt(const struct lyd_node *vpn, const char *set);
+
+/*
+ * The refusals of the leaking, behind the path of the vpn-leaking container
+ * and ": ", or behind the value and the two instances.
+ * Classic exports nothing without an RD or a route target, and with
+ * implicit null without a label, and imports nothing without a route
+ * target: each a silent state, refused here.
+ */
+#define BGP_MODEL_VPN_EXPORT_NO_RD                                                                \
+	"VPN export needs a configured RD: write export-route-distinguisher"
+#define BGP_MODEL_VPN_EXPORT_NO_RT                                                                \
+	"VPN export needs a route target to export with: write export-route-target"
+#define BGP_MODEL_VPN_EXPORT_NO_LABEL                                                             \
+	"VPN export needs a label, a number or auto: write export-label"
+#define BGP_MODEL_VPN_IMPORT_NO_RT                                                                \
+	"VPN import needs a route target to import: write import-route-target"
+/* of the BGP of a tenant */
+#define BGP_MODEL_VPN_NO_BASE                                                                     \
+	"VPN leaking goes through the VPN table of the base instance: write its autonomous-system"
+/* behind "export-route-distinguisher RD is in A and in B: " */
+#define BGP_MODEL_VPN_SHARED_RD                                                                   \
+	"an RD names the routes of one instance (RFC 4364 section 4.2), so two instances cannot export with it"
+/* behind "export-label N is in A and in B: " */
+#define BGP_MODEL_VPN_SHARED_LABEL                                                                \
+	"a manual label leads to one VRF in zebra, so two instances cannot export with it"
+
+/*
+ * bgpd/bgp_model_vpn.c, bgpd only: the leak policy of both unicast
+ * families of bgp (the base instance or the BGP of a tenant) as inst, its
+ * node of the tree, writes it (NULL: none, the instance ends or leaks
+ * nothing), through the transition the classic commands use
+ * (bgp_vpn_policy_apply()); of the base instance also retain-all-vpn-routes
+ * of its VPN families. Called inside the leak hold of the apply.
+ */
+struct bgp;
+extern void bgp_model_vpn_apply(struct bgp *bgp, const struct lyd_node *inst);
+
+/*
  * The families of inst (an instance of any kind): the first node of them
  * that bgpd does not take is refused by its path, as not built or as not
  * of its family. A node no table has is refused as not built. Then the

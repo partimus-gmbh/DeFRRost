@@ -2867,12 +2867,280 @@ static int interface_neighbors_validate(const struct lyd_node *tree, const struc
 	return ret;
 }
 
+bool bgp_model_vpn_rd(const struct lyd_node *vpn, struct bgp_model_rd *rd)
+{
+	const struct lyd_node *node = vpn ? yang_dnode_get(vpn, "export-route-distinguisher")
+					  : NULL;
+	const struct lyd_node *kind;
+	struct in_addr ip;
+
+	if (!node)
+		return false;
+	/* the cases of the choice are the children of the container */
+	LY_LIST_FOR (lyd_child(node), kind) {
+		rd->number = bgp_model_leaf_number(kind, "assigned-number", 0);
+		if (is_named(kind, "as2") || is_named(kind, "as4")) {
+			rd->type = is_named(kind, "as2") ? BGP_MODEL_RD_AS2 : BGP_MODEL_RD_AS4;
+			rd->admin = bgp_model_leaf_number(kind, "administrator", 0);
+			return true;
+		}
+		if (is_named(kind, "ipv4")) {
+			yang_dnode_get_ipv4(&ip, kind, "administrator");
+			rd->type = BGP_MODEL_RD_IPV4;
+			rd->admin = ip.s_addr;
+			return true;
+		}
+	}
+	return false;
+}
+
+bool bgp_model_vpn_label(const struct lyd_node *vpn, bool *label_auto, uint32_t *label)
+{
+	const char *value;
+
+	if (!bgp_model_written(vpn, "export-label"))
+		return false;
+	value = yang_dnode_get_string(vpn, "export-label");
+	/*
+	 * a union of a number and the value auto: bgp_model_value_is() reads
+	 * a leaf of named values only, and no number is spelled auto
+	 */
+	*label_auto = !strcmp(value, "auto");
+	*label = *label_auto ? 0 : strtoul(value, NULL, 10);
+	return true;
+}
+
+bool bgp_model_vpn_has_rt(const struct lyd_node *vpn, const char *set)
+{
+	const struct lyd_node *node = vpn ? yang_dnode_get(vpn, set) : NULL;
+
+	return node && lyd_child(node);
+}
+
+/* The two families that have vpn-leaking. */
+static const char *const vpn_families[] = {
+	"ipv4-unicast",
+	"ipv6-unicast",
+};
+
+/* The vpn-leaking container of family of inst, NULL where the tree has none. */
+static const struct lyd_node *vpn_leaking_of(const struct lyd_node *inst, const char *family)
+{
+	char path[64];
+
+	snprintfrr(path, sizeof(path), "address-family/%s/vpn-leaking", family);
+	return yang_dnode_get(inst, path);
+}
+
+static bool vpn_on(const struct lyd_node *vpn, const char *leaf)
+{
+	return bgp_model_written(vpn, leaf) && yang_dnode_get_bool(vpn, "%s", leaf);
+}
+
+/*
+ * The rule on one vpn-leaking container: export-to-vpn true with an RD
+ * (the maintainer's scope line: VPN export needs a configured RD; there is
+ * no automatic RD for VPN export), a route target and a label, in that
+ * order; import-from-vpn true with a route target.
+ */
+static int vpn_leaking_values_validate(const struct lyd_node *vpn, char *errmsg, size_t errmsg_len)
+{
+	char xpath[XPATH_MAXLEN];
+	struct bgp_model_rd rd;
+	const char *text = NULL;
+	bool label_auto;
+	uint32_t label;
+
+	if (vpn_on(vpn, "export-to-vpn")) {
+		if (!bgp_model_vpn_rd(vpn, &rd))
+			text = BGP_MODEL_VPN_EXPORT_NO_RD;
+		else if (!bgp_model_vpn_has_rt(vpn, "export-route-target"))
+			text = BGP_MODEL_VPN_EXPORT_NO_RT;
+		else if (!bgp_model_vpn_label(vpn, &label_auto, &label))
+			text = BGP_MODEL_VPN_EXPORT_NO_LABEL;
+	}
+	if (!text && vpn_on(vpn, "import-from-vpn") &&
+	    !bgp_model_vpn_has_rt(vpn, "import-route-target"))
+		text = BGP_MODEL_VPN_IMPORT_NO_RT;
+	if (!text)
+		return NB_OK;
+	yang_dnode_get_path(vpn, xpath, sizeof(xpath));
+	snprintfrr(errmsg, errmsg_len, "%s: %s", xpath, text);
+	return NB_ERR_VALIDATION;
+}
+
+/* An RD or a manual label one family of an instance exports with, compared across instances. */
+struct vpn_user {
+	const struct lyd_node *inst;
+	/* the place of the instance: 0 for the base instance, then the tenants in the order of the tree */
+	size_t order;
+	struct bgp_model_rd rd;
+	uint32_t label;
+};
+
+static int vpn_rd_cmp(const void *a, const void *b)
+{
+	const struct vpn_user *x = a, *y = b;
+
+	if (x->rd.type != y->rd.type)
+		return x->rd.type < y->rd.type ? -1 : 1;
+	if (x->rd.admin != y->rd.admin)
+		return x->rd.admin < y->rd.admin ? -1 : 1;
+	if (x->rd.number != y->rd.number)
+		return x->rd.number < y->rd.number ? -1 : 1;
+	return (x->order > y->order) - (x->order < y->order);
+}
+
+static int vpn_label_cmp(const void *a, const void *b)
+{
+	const struct vpn_user *x = a, *y = b;
+
+	if (x->label != y->label)
+		return x->label < y->label ? -1 : 1;
+	return (x->order > y->order) - (x->order < y->order);
+}
+
+/* An RD as the tree writes it: its case and its two parts ("as2 65000:7"). */
+static void vpn_rd_text(const struct bgp_model_rd *rd, char *buf, size_t size)
+{
+	struct in_addr ip = { .s_addr = rd->admin };
+
+	if (rd->type == BGP_MODEL_RD_IPV4)
+		snprintfrr(buf, size, "ipv4 %pI4:%u", &ip, rd->number);
+	else
+		snprintfrr(buf, size, "%s %u:%u", rd->type == BGP_MODEL_RD_AS2 ? "as2" : "as4",
+			   rd->admin, rd->number);
+}
+
+/*
+ * The first value of users (sorted by cmp, count of them) that two
+ * instances share: the index of the second user, 0 where none. The two
+ * families of one instance may share a value.
+ */
+static size_t vpn_shared(struct vpn_user *users, size_t count,
+			 int (*cmp)(const void *a, const void *b))
+{
+	size_t i;
+
+	qsort(users, count, sizeof(*users), cmp);
+	for (i = 1; i < count; i++) {
+		struct vpn_user one = users[i - 1], other = users[i];
+
+		/* equal but for the place */
+		one.order = other.order = 0;
+		if (!cmp(&one, &other) && users[i - 1].inst != users[i].inst)
+			return i;
+	}
+	return 0;
+}
+
+/*
+ * The VPN leaking of the base instance (base, NULL where the tree has
+ * none) and the BGP of each tenant of tree, in the order of the tree, each
+ * family in turn:
+ * - A tenant writes a node below vpn-leaking only where the base
+ *   instance has its AS: every leak goes through the base instance's VPN
+ *   table, so the base cannot go while a tenant leaks.
+ * - The values of each container: vpn_leaking_values_validate().
+ * Then across them:
+ * - An export-route-distinguisher is used by one instance at most (its
+ *   two families may share it), compared by its typed parts. Not compared:
+ *   the RDs of the base instance's static VPN routes (test routes) and of
+ *   EVPN.
+ * - A manual export-label is used by one instance at most (zebra
+ *   binds one label to one VRF); its two families may share it.
+ * Of several values shared, the lowest is named, with the first two
+ * instances in the order of the tree.
+ */
+static int vpn_leaking_validate(const struct lyd_node *tree, const struct lyd_node *base,
+				char *errmsg, size_t errmsg_len)
+{
+	bool base_as = base && yang_dnode_exists(base, "autonomous-system");
+	char xpath[XPATH_MAXLEN], first[128], second[128], value[64];
+	const struct lyd_node *l3vpn, *bgp, *vpn;
+	struct vpn_user *rds, *labels;
+	const struct lyd_node **insts;
+	size_t count = base ? 1 : 0, nrd = 0, nlabel = 0, i, f;
+	bool label_auto;
+	uint32_t label;
+	int ret = NB_OK;
+
+	for (l3vpn = bgp_model_tenant_next(tree, NULL); l3vpn;
+	     l3vpn = bgp_model_tenant_next(tree, l3vpn))
+		count += bgp_model_tenant_bgp(l3vpn) != NULL;
+	if (!count)
+		return NB_OK;
+
+	insts = XCALLOC(MTYPE_TMP, count * sizeof(*insts));
+	rds = XCALLOC(MTYPE_TMP, count * array_size(vpn_families) * sizeof(*rds));
+	labels = XCALLOC(MTYPE_TMP, count * array_size(vpn_families) * sizeof(*labels));
+	count = 0;
+	if (base)
+		insts[count++] = base;
+	for (l3vpn = bgp_model_tenant_next(tree, NULL); l3vpn;
+	     l3vpn = bgp_model_tenant_next(tree, l3vpn)) {
+		bgp = bgp_model_tenant_bgp(l3vpn);
+		if (bgp)
+			insts[count++] = bgp;
+	}
+	for (i = 0; ret == NB_OK && i < count; i++)
+		for (f = 0; ret == NB_OK && f < array_size(vpn_families); f++) {
+			vpn = vpn_leaking_of(insts[i], vpn_families[f]);
+			if (!vpn || !first_set_below(vpn))
+				continue;
+			if (insts[i] != base && !base_as) {
+				yang_dnode_get_path(vpn, xpath, sizeof(xpath));
+				snprintfrr(errmsg, errmsg_len, "%s: %s", xpath,
+					   BGP_MODEL_VPN_NO_BASE);
+				ret = NB_ERR_VALIDATION;
+				break;
+			}
+			ret = vpn_leaking_values_validate(vpn, errmsg, errmsg_len);
+			if (bgp_model_vpn_rd(vpn, &rds[nrd].rd)) {
+				rds[nrd].inst = insts[i];
+				rds[nrd++].order = i;
+			}
+			if (bgp_model_vpn_label(vpn, &label_auto, &label) && !label_auto) {
+				labels[nlabel].inst = insts[i];
+				labels[nlabel].label = label;
+				labels[nlabel++].order = i;
+			}
+		}
+	if (ret == NB_OK) {
+		i = vpn_shared(rds, nrd, vpn_rd_cmp);
+		if (i) {
+			vpn_rd_text(&rds[i].rd, value, sizeof(value));
+			interface_owner_label(rds[i - 1].inst, first, sizeof(first));
+			interface_owner_label(rds[i].inst, second, sizeof(second));
+			snprintfrr(errmsg, errmsg_len,
+				   "export-route-distinguisher %s is in %s and in %s: %s", value,
+				   first, second, BGP_MODEL_VPN_SHARED_RD);
+			ret = NB_ERR_VALIDATION;
+		}
+	}
+	if (ret == NB_OK) {
+		i = vpn_shared(labels, nlabel, vpn_label_cmp);
+		if (i) {
+			interface_owner_label(labels[i - 1].inst, first, sizeof(first));
+			interface_owner_label(labels[i].inst, second, sizeof(second));
+			snprintfrr(errmsg, errmsg_len, "export-label %u is in %s and in %s: %s",
+				   labels[i].label, first, second, BGP_MODEL_VPN_SHARED_LABEL);
+			ret = NB_ERR_VALIDATION;
+		}
+	}
+	XFREE(MTYPE_TMP, labels);
+	XFREE(MTYPE_TMP, rds);
+	XFREE(MTYPE_TMP, insts);
+	return ret;
+}
+
 /*
  * The base instance is checked also without an AS: its leaves are what the
  * instance runs with once a commit gives it one, and that commit is not
  * the place to refuse what an earlier one took. Its neighbors likewise.
  * Then each view, then the BGP of each tenant, then the interface
- * neighbors across the instances.
+ * neighbors across the instances, then the VPN leaking of the base
+ * instance and the tenants.
  */
 int bgp_model_instance_rules(const struct nb_config *candidate,
 			     const struct nb_config_cbs *changes, char *errmsg, size_t errmsg_len)
@@ -2902,6 +3170,9 @@ int bgp_model_instance_rules(const struct nb_config *candidate,
 	/* an interface neighbor of one instance, after the rules of each instance */
 	if (ret == NB_OK)
 		ret = interface_neighbors_validate(candidate->dnode, base, errmsg, errmsg_len);
+	/* the leaking of every instance, after the tables refused what is not built */
+	if (ret == NB_OK)
+		ret = vpn_leaking_validate(candidate->dnode, base, errmsg, errmsg_len);
 	return ret;
 }
 

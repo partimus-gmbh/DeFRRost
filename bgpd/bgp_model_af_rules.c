@@ -337,6 +337,8 @@ unsigned int bgp_model_af_kind(const struct lyd_node *inst)
  * registered with zebra for its own VRF; a view takes no zebra routes
  */
 #define IN_REDIST IN_NOT_VIEW
+/* vpn-leaking: IPv4 and IPv6 unicast (af-vpn-leaking) */
+#define FAM_VPN_LEAK (FAM_V4U | FAM_V6U)
 
 /*
  * What bgpd applies. A setting bgpd builds has its rows here, not in
@@ -388,6 +390,41 @@ const struct bgp_model_af_row bgp_model_af_built[] = {
 	ROW_IN("unreachable-prefix-announcement/maximum-routes", FAM_UPA, IN_RUNS),
 	ROW_IN("unreachable-prefix-announcement/drop", FAM_UPA, IN_RUNS),
 	ROW_IN("prefer-global-next-hop", FAM_PREFER_GLOBAL, IN_RUNS),
+	/*
+	 * the VPN leaking of the base instance and the BGP of a tenant
+	 * (bgpd/bgp_model_vpn.c), with its rules (vpn_leaking_validate() in
+	 * bgpd/bgp_model_rules.c)
+	 */
+	ROW_IN("vpn-leaking/export-to-vpn", FAM_VPN_LEAK, IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/import-from-vpn", FAM_VPN_LEAK, IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/export-route-distinguisher/as2/administrator", FAM_VPN_LEAK,
+	       IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/export-route-distinguisher/as2/assigned-number", FAM_VPN_LEAK,
+	       IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/export-route-distinguisher/ipv4/administrator", FAM_VPN_LEAK,
+	       IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/export-route-distinguisher/ipv4/assigned-number", FAM_VPN_LEAK,
+	       IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/export-route-distinguisher/as4/administrator", FAM_VPN_LEAK,
+	       IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/export-route-distinguisher/as4/assigned-number", FAM_VPN_LEAK,
+	       IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/export-route-target/as2", FAM_VPN_LEAK, IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/export-route-target/ipv4", FAM_VPN_LEAK, IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/export-route-target/as4", FAM_VPN_LEAK, IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/import-route-target/as2", FAM_VPN_LEAK, IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/import-route-target/ipv4", FAM_VPN_LEAK, IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/import-route-target/as4", FAM_VPN_LEAK, IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/export-next-hop", FAM_VPN_LEAK, IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/export-label", FAM_VPN_LEAK, IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/export-label-allocation", FAM_VPN_LEAK, IN_NOT_VIEW),
+	/*
+	 * of the VPN families, which the base instance alone has in the
+	 * schema: the row names that kind, as the rows of network/rd-* do
+	 * (the families are not base_only, so a row of every kind would claim
+	 * a leaf that no view and no tenant can write)
+	 */
+	ROW_IN("retain-all-vpn-routes", FAM_VPN, BGP_MODEL_AF_IN_BASE),
 	ROWS_END,
 };
 
@@ -408,31 +445,18 @@ const struct bgp_model_af_row bgp_model_af_not_built[] = {
 	ROW_IN("redistribute-table-direct/route-map", FAM_REDIST, IN_NOT_VIEW),
 	/* af-distance-by-source; the access-list names a policy object, not built */
 	ROW("distance-by-source/access-list", FAM_DBS),
-	/* af-vpn-leaking: in every kind */
-	ROW("vpn-leaking/export-to-vpn", FAM_V4U | FAM_V6U),
-	ROW("vpn-leaking/import-from-vpn", FAM_V4U | FAM_V6U),
-	ROW("vpn-leaking/export-route-distinguisher/as2/administrator", FAM_V4U | FAM_V6U),
-	ROW("vpn-leaking/export-route-distinguisher/as2/assigned-number", FAM_V4U | FAM_V6U),
-	ROW("vpn-leaking/export-route-distinguisher/ipv4/administrator", FAM_V4U | FAM_V6U),
-	ROW("vpn-leaking/export-route-distinguisher/ipv4/assigned-number", FAM_V4U | FAM_V6U),
-	ROW("vpn-leaking/export-route-distinguisher/as4/administrator", FAM_V4U | FAM_V6U),
-	ROW("vpn-leaking/export-route-distinguisher/as4/assigned-number", FAM_V4U | FAM_V6U),
-	ROW("vpn-leaking/export-route-target/as2", FAM_V4U | FAM_V6U),
-	ROW("vpn-leaking/export-route-target/ipv4", FAM_V4U | FAM_V6U),
-	ROW("vpn-leaking/export-route-target/as4", FAM_V4U | FAM_V6U),
-	ROW("vpn-leaking/import-route-target/as2", FAM_V4U | FAM_V6U),
-	ROW("vpn-leaking/import-route-target/ipv4", FAM_V4U | FAM_V6U),
-	ROW("vpn-leaking/import-route-target/as4", FAM_V4U | FAM_V6U),
-	ROW("vpn-leaking/export-route-map", FAM_V4U | FAM_V6U),
-	ROW("vpn-leaking/import-route-map", FAM_V4U | FAM_V6U),
-	ROW("vpn-leaking/export-next-hop", FAM_V4U | FAM_V6U),
-	ROW("vpn-leaking/export-label", FAM_V4U | FAM_V6U),
-	ROW("vpn-leaking/export-label-allocation", FAM_V4U | FAM_V6U),
-	ROW("vpn-leaking/export-srv6-sid", FAM_V4U | FAM_V6U),
-	ROW("vpn-leaking/flowspec-redirect-import-route-target/as2", FAM_V4U | FAM_V6U),
-	ROW("vpn-leaking/flowspec-redirect-import-route-target/ipv4", FAM_V4U | FAM_V6U),
-	ROW("vpn-leaking/flowspec-redirect-import-route-target/as4", FAM_V4U | FAM_V6U),
-	ROW("vpn-leaking/import-from-instance", FAM_V4U | FAM_V6U),
+	/*
+	 * af-vpn-leaking, not of a view (bgp_model_af_not_of_family): the
+	 * route-maps name policy objects, not built; the SRv6 SID, flowspec
+	 * redirect and import-from-instance are not built either
+	 */
+	ROW_IN("vpn-leaking/export-route-map", FAM_VPN_LEAK, IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/import-route-map", FAM_VPN_LEAK, IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/export-srv6-sid", FAM_VPN_LEAK, IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/flowspec-redirect-import-route-target/as2", FAM_VPN_LEAK, IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/flowspec-redirect-import-route-target/ipv4", FAM_VPN_LEAK, IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/flowspec-redirect-import-route-target/as4", FAM_VPN_LEAK, IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/import-from-instance", FAM_VPN_LEAK, IN_NOT_VIEW),
 	/* af-srv6-sid-export, of the base instance */
 	ROW_IN("srv6-sid-export/sid", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_BASE),
 	ROW_IN("srv6-sid-export/behavior-dt46", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_BASE),
@@ -441,7 +465,6 @@ const struct bgp_model_af_row bgp_model_af_not_built[] = {
 	ROW("network/rd-as2/route-map", FAM_VPN),
 	ROW("network/rd-ipv4/route-map", FAM_VPN),
 	ROW("network/rd-as4/route-map", FAM_VPN),
-	ROW("retain-all-vpn-routes", FAM_VPN),
 	/* flowspec-af */
 	ROW("install-interface", FAM_FS),
 	/* link-state */
@@ -506,6 +529,43 @@ const struct bgp_model_af_row bgp_model_af_not_of_family[] = {
 	ROW_IN("redistribute-table-direct", FAM_REDIST, BGP_MODEL_AF_IN_VIEW),
 	ROW_IN("redistribute-table-direct/metric", FAM_REDIST, BGP_MODEL_AF_IN_VIEW),
 	ROW_IN("redistribute-table-direct/route-map", FAM_REDIST, BGP_MODEL_AF_IN_VIEW),
+	/*
+	 * a view leaks nothing (classic refuses
+	 * `import|export vpn` there, and a view installs no routes)
+	 */
+	ROW_IN("vpn-leaking/export-to-vpn", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/import-from-vpn", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/export-route-distinguisher/as2/administrator", FAM_VPN_LEAK,
+	       BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/export-route-distinguisher/as2/assigned-number", FAM_VPN_LEAK,
+	       BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/export-route-distinguisher/ipv4/administrator", FAM_VPN_LEAK,
+	       BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/export-route-distinguisher/ipv4/assigned-number", FAM_VPN_LEAK,
+	       BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/export-route-distinguisher/as4/administrator", FAM_VPN_LEAK,
+	       BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/export-route-distinguisher/as4/assigned-number", FAM_VPN_LEAK,
+	       BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/export-route-target/as2", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/export-route-target/ipv4", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/export-route-target/as4", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/import-route-target/as2", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/import-route-target/ipv4", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/import-route-target/as4", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/export-route-map", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/import-route-map", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/export-next-hop", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/export-label", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/export-label-allocation", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/export-srv6-sid", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/flowspec-redirect-import-route-target/as2", FAM_VPN_LEAK,
+	       BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/flowspec-redirect-import-route-target/ipv4", FAM_VPN_LEAK,
+	       BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/flowspec-redirect-import-route-target/as4", FAM_VPN_LEAK,
+	       BGP_MODEL_AF_IN_VIEW),
+	ROW_IN("vpn-leaking/import-from-instance", FAM_VPN_LEAK, BGP_MODEL_AF_IN_VIEW),
 	ROWS_END,
 };
 

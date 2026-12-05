@@ -1852,34 +1852,46 @@ static void applied_in(const struct timeval *start, const char *what)
 
 /*
  * The leak policy of every instance of a VRF, written before any instance
- * ends (bgp_leak_hold.h): the end of an instance, the base instance's
- * above all (bgp_global_instance_unset() refuses while an instance of a
- * VRF has a leak flag, bgp_delete() hides the base while one imports),
- * never meets an old dependency, so a final tree the rules took is never
- * refused here, and the model never makes a hidden base instance. The
- * model builds no leaking yet: the policy of every tenant is the empty
- * one, which changes nothing where it is in place.
+ * ends (bgp_leak_hold.h): the end of an instance, the base
+ * instance's above all (bgp_global_instance_unset() refuses while an
+ * instance of a VRF has a leak flag, bgp_delete() hides the base while one
+ * imports), never meets an old dependency, so a final tree the rules took
+ * is never refused here, and the model never makes a hidden base
+ * instance.
+ *
+ * The policy is the one of the tree
+ * (bgp_model_vpn_apply(), bgpd/bgp_model_vpn.c). Pass R (old_idx: the
+ * index of the running tree): every instance that runs gets its final
+ * policy where it stays (the base instance where new has its AS, a tenant
+ * whose service keeps BGP on its VRF), the empty one where it ends. Pass
+ * I (old_idx NULL), after the makes: every instance that runs is the new
+ * tree's, the made ones get theirs, the others find theirs in place. All
+ * inside the leak hold of the apply: what changed is withdrawn at once
+ * and published once, at the release, under the final policies.
  */
-static void bgp_model_leak_policies_apply(void)
+static void bgp_model_leak_policies_apply(const struct bgp_model_tenant_index *old_idx,
+					  const struct lyd_node *new)
 {
-	struct bgp_vpn_policy_want want = { .label = MPLS_LABEL_NONE };
+	const struct lyd_node *base = new ? yang_dnode_get(new, BGP_BASE) : NULL;
+	struct bgp_model_tenant_index *new_idx = bgp_model_tenant_index_new(new);
+	const struct lyd_node *inst, *l3vpn;
 	struct listnode *node;
 	struct bgp *bgp;
-	char text[256];
-	afi_t afi;
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
-		if (bgp->inst_type != BGP_INSTANCE_TYPE_VRF || !running_tenant(bgp->name))
+		if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) {
+			inst = base && yang_dnode_exists(base, "autonomous-system") ? base : NULL;
+		} else if (bgp->inst_type == BGP_INSTANCE_TYPE_VRF && running_tenant(bgp->name)) {
+			l3vpn = bgp_model_tenant_index_find(new_idx, bgp->name);
+			if (old_idx && !tenant_stays(old_idx, new_idx, bgp->name))
+				l3vpn = NULL;
+			inst = l3vpn ? bgp_model_tenant_bgp(l3vpn) : NULL;
+		} else {
 			continue;
-		for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
-			struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
-
-			bgp_vpn_policy_apply(bgp, afi, &want, false, &out);
-			out_line(&out, text, sizeof(text));
-			if (text[0])
-				zlog_info("BGP model: the leaking of VRF %s: %s", bgp->name, text);
 		}
+		bgp_model_vpn_apply(bgp, inst);
 	}
+	bgp_model_tenant_index_free(&new_idx);
 }
 
 /*
@@ -1916,15 +1928,15 @@ static void bgp_model_tenants_end(const struct lyd_node *old, const struct lyd_n
 }
 
 /*
- * Pass I of the tenants, after the base instance and the views: each
- * tenant of the tree with BGP is made where bgpd runs no instance of its
- * VRF, with its AS (R1) and its notation, then its settings by the code
- * of the base instance and the views (bgp_model_settings_apply(), the
- * instance as a parameter), with the settings of all instances of the
- * tree. The instance links to its VRF where bgpd knows it, else when
- * zebra announces it (bgp_vrf_enable()); a VRF that goes and comes back
- * changes nothing of the tree, so nothing here. A tenant gets no listener
- * before it has a neighbor, and leaks nothing.
+ * Pass I of the tenants, after the base instance and the views: each tenant of
+ * the tree with BGP is made where bgpd runs no instance of its VRF, with its AS
+ * (its own, else the base instance's) and its notation, then its settings by
+ * the code of the base instance and the views (bgp_model_settings_apply(), the
+ * instance as a parameter), with the settings of all instances of the tree. The
+ * instance links to its VRF where bgpd knows it, else when zebra announces it
+ * (bgp_vrf_enable()); a VRF that goes and comes back changes nothing of the
+ * tree, so nothing here. A tenant gets no listener before it has a neighbor;
+ * its leaking follows the makes (bgp_model_leak_policies_apply()).
  */
 static void bgp_model_tenants_apply(const struct lyd_node *new)
 {
@@ -2091,7 +2103,8 @@ static void bgp_model_interfaces_apply(const struct lyd_node *all)
 /*
  * The tree, old (the running one, NULL: empty) against new (the one
  * committed, NULL: empty), for every instance in one pass:
- * - pass R: the leak policy of every instance of a VRF, then the tenants'
+ * - pass R: the leak policy of every instance (the
+ *   tree's where it stays, none where it ends), then the tenants'
  *   instances that end, then the base instance where it ends (in
  *   base_apply());
  * - pass I: the settings of the process, the base instance made and its
@@ -2109,14 +2122,22 @@ static void bgp_model_tree_apply_held(const struct lyd_node *old, const struct l
 	const struct lyd_node *was = old ? yang_dnode_get(old, BGP_BASE) : NULL;
 	const struct lyd_node *is = new ? yang_dnode_get(new, BGP_BASE) : NULL;
 
+	/* the running tree indexed once for pass R */
+	struct bgp_model_tenant_index *old_idx;
+
 	bgp_session_hold_scope();
 	vpn_leak_hold_take();
-	bgp_model_leak_policies_apply();
+	/* the final policy of what stays, none of what ends */
+	old_idx = bgp_model_tenant_index_new(old);
+	bgp_model_leak_policies_apply(old_idx, new);
+	bgp_model_tenant_index_free(&old_idx);
 	bgp_model_tenants_end(old, new);
 
 	bgp_model_base_apply(was, is);
 	bgp_model_views_apply(is);
 	bgp_model_tenants_apply(new);
+	/* the policies of the instances made, the rest in place */
+	bgp_model_leak_policies_apply(NULL, new);
 	/* before the neighbors, whose next hops read the flags */
 	bgp_model_interfaces_apply(is ? yang_dnode_get(is, "all-instances") : NULL);
 	/* the neighbors of every instance after all rows */
