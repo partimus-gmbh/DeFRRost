@@ -6,8 +6,9 @@
 /*
  * The stand-ins of the lifecycle of an instance, which has none in the call probe itself
  * (test_bgp_instance_cli_lifecycle.c). Its own program, test_bgp_instance_life.c,
- * has four: bgp_lookup_by_as_name_type(), bgp_handle_socket(),
- * bgp_vpn_leak_export() and bgp_delete(). The direct test of the setters
+ * has five: bgp_lookup_by_as_name_type(), bgp_handle_socket(),
+ * bgp_vpn_leak_export(), bgp_delete() and
+ * vpn_leak_postchange_all(). The direct test of the setters
  * (test_bgp_cfg_stored_instance_lifecycle.c) has three: bgp_lookup_by_as_name_type() and
  * bgp_delete() once more, with other bodies, and bgp_get_vty(), which
  * only that program wraps. The linker option --wrap=NAME sends
@@ -37,6 +38,8 @@ extern void __wrap_bgp_vpn_leak_export(struct bgp *from_bgp);
 extern void __real_bgp_vpn_leak_export(struct bgp *from_bgp);
 extern int __wrap_bgp_delete(struct bgp *bgp);
 extern int __real_bgp_delete(struct bgp *bgp);
+extern void __wrap_vpn_leak_postchange_all(void);
+extern void __real_vpn_leak_postchange_all(void);
 /* in the direct test of the setters only */
 extern int __wrap_bgp_get_vty(struct bgp **bgp, as_t *as, const char *name,
 			      enum bgp_instance_type inst_type, const char *as_pretty,

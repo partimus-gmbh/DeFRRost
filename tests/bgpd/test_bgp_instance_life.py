@@ -118,10 +118,11 @@ CASES = (
         "the setup of a default instance without a number",
         "router bgp, a hidden default instance and the instance of a VRF",
         "router bgp 65001, a hidden default instance without a number",
-        "no router bgp 65001, a node in the VPN table by hand",
+        "no router bgp 65001, the instance of a VRF imports from another VRF",
         "router bgp, the hidden default instance alone",
         "router bgp 65001, the hidden default instance has that number",
         "no router bgp, the default instance alone, a node in the VPN table by hand",
+        "the setup of a default instance hidden a second time",
         "router bgp 65002, the hidden default instance has another number",
     ]
 )
