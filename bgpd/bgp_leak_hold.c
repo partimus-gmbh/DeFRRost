@@ -14,6 +14,7 @@
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_leak_hold.h"
 #include "bgpd/bgp_mplsvpn.h"
+#include "bgpd/bgp_vpn_label.h"
 
 /* What the release does for one (instance, family). */
 struct vpn_leak_hold_rec {
@@ -144,6 +145,16 @@ void vpn_leak_hold_release(void)
 		for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
 			vpn_leak_to_vrf_update_all(bgp, bgp_vpn, afi);
 	}
+
+	/*
+	 * the VRF label in zebra follows the
+	 * final policy of every family the hold saw, also one whose export
+	 * was switched off (no install ran for it): what zebra should hold is
+	 * computed and sent where it differs
+	 */
+	for (ALL_LIST_ELEMENTS_RO(recs, node, rec))
+		if (vpn_leak_hold_rec_alive(rec))
+			bgp_vpn_label_zebra_reconcile(rec->bgp, rec->afi);
 
 	for (afi = AFI_IP; afi < AFI_MAX && bgp_vpn; afi++) {
 		/* 2. the prune, with the final interest of every instance */

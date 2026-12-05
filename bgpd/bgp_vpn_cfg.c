@@ -18,6 +18,7 @@
 #include "vrf.h"
 
 #include "bgpd/bgp_vpn_cfg.h"
+#include "bgpd/bgp_vpn_label.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_label.h"
@@ -413,34 +414,6 @@ static bool bgp_vpn_policy_on(const struct bgp_vpn_policy_want *want, enum vpn_p
 	return want->import_vpn || want->vrf_import;
 }
 
-void bgp_vpn_label_register(struct bgp *bgp, afi_t afi)
-{
-	struct vpn_policy *policy = &bgp->vpn_policy[afi];
-
-	if (CHECK_FLAG(policy->flags,
-		       BGP_VPN_POLICY_TOVPN_LABEL_AUTO | BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG))
-		return;
-	if (policy->tovpn_label == MPLS_LABEL_NONE ||
-	    policy->tovpn_label == BGP_PREVENT_VRF_2_VRF_LEAK ||
-	    policy->tovpn_label < MPLS_LABEL_UNRESERVED_MIN)
-		return;
-	if (bgp_zebra_request_label_range(policy->tovpn_label, 1, false))
-		SET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG);
-}
-
-/* The label of the address family goes back: the manual or the automatic one. */
-static void bgp_vpn_policy_label_release(struct bgp *bgp, afi_t afi)
-{
-	struct vpn_policy *policy = &bgp->vpn_policy[afi];
-
-	if (CHECK_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG)) {
-		bgp_zebra_release_label_range(policy->tovpn_label, policy->tovpn_label);
-		UNSET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG);
-	} else if (CHECK_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_LABEL_AUTO))
-		/* release any previous auto label */
-		bgp_vpn_release_label(bgp, afi, false);
-}
-
 /* The fields of want that differ from cur, written. */
 static void bgp_vpn_policy_write(struct bgp *bgp, afi_t afi, const struct bgp_vpn_policy_want *cur,
 				 const struct bgp_vpn_policy_want *want, bool note_missing,
@@ -507,7 +480,12 @@ static void bgp_vpn_policy_write(struct bgp *bgp, afi_t afi, const struct bgp_vp
 	}
 
 	if (!bgp_vpn_label_same(cur, want)) {
-		bgp_vpn_policy_label_release(bgp, afi);
+		/*
+		 * the old label goes whole: out of zebra,
+		 * back to the pool (the per-next-hop fallback too), its
+		 * reservation one user less
+		 */
+		bgp_vpn_label_release(bgp, afi);
 		if (want->label_auto) {
 			SET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_LABEL_AUTO);
 			/* fetch a label */
@@ -587,9 +565,9 @@ unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 			vpn_leak_prechange(dir, afi, bgp_get_default(), bgp);
 
 	bgp_vpn_policy_write(bgp, afi, &cur, want, note_missing, out);
-	/* TOVPN changed: a manual label not registered yet is asked for again */
+	/* TOVPN changed: a manual label not reserved yet is asked for again */
 	if (CHECK_FLAG(dirs, 1 << BGP_VPN_POLICY_DIR_TOVPN))
-		bgp_vpn_label_register(bgp, afi);
+		bgp_vpn_label_reserve(bgp, afi);
 
 	/* a direction switched off has nothing to install */
 	for (dir = 0; dir < BGP_VPN_POLICY_DIR_MAX; dir++)

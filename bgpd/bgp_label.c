@@ -401,7 +401,6 @@ void bgp_reg_dereg_for_label(struct bgp_dest *dest, struct bgp_path_info *pi,
 			 */
 			if (!have_label_to_reg) {
 				SET_FLAG(dest->flags, BGP_NODE_LABEL_REQUESTED);
-				struct bgp_table *table;
 
 				if (BGP_DEBUG(labelpool, LABELPOOL))
 					zlog_debug(
@@ -411,11 +410,11 @@ void bgp_reg_dereg_for_label(struct bgp_dest *dest, struct bgp_path_info *pi,
 				 * fec registration when it gets a label from
 				 * the pool. This means we'll never register
 				 * FECs withoutvalid labels.
+				 * The dest is the requester, its
+				 * table's instance cancels it at its end
+				 * (bgp_lp_release_instance_lu()).
 				 */
-				table = bgp_dest_table(dest);
-
-				bgp_lp_get(LP_TYPE_BGP_LU, dest, table->bgp->vrf_id,
-					   bgp_reg_for_label_callback);
+				bgp_lp_get(LP_TYPE_BGP_LU, dest, bgp_reg_for_label_callback);
 				return;
 			}
 		}

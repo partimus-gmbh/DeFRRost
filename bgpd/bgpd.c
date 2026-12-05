@@ -69,6 +69,7 @@
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_flowspec.h"
 #include "bgpd/bgp_labelpool.h"
+#include "bgpd/bgp_vpn_label.h"
 #include "bgpd/bgp_pbr.h"
 #include "bgpd/bgp_addpath.h"
 #include "bgpd/bgp_evpn_private.h"
@@ -5297,25 +5298,17 @@ int bgp_delete(struct bgp *bgp)
 		bgp_srv6_unicast_delete(bgp, afi);
 	}
 
-	/* release auto vpn labels */
-	bgp_vpn_release_label(bgp, AFI_IP, true);
-	bgp_vpn_release_label(bgp, AFI_IP6, true);
-
 	/*
-	 * A request in flight stays in the pool behind the release above
-	 * (it returns while the label is MPLS_LABEL_NONE): it goes with
-	 * the instance.
+	 * The VPN labels go with their owner, in every state (a request in
+	 * flight too): out of zebra, back to the pool, a manual range to the
+	 * instance that waits for it or back to zebra after its last user. The
+	 * routes waiting for a label are forgotten. The automatic mode is
+	 * reset.
 	 */
-	for (afi = AFI_IP; afi < AFI_MAX; afi++)
-		bgp_vpn_lp_cancel(&bgp->vpn_policy[afi]);
-
-	/* release manual vpn labels */
-	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
-		if (!CHECK_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG))
-			continue;
-		bgp_zebra_release_label_range(bgp->vpn_policy[afi].tovpn_label,
-					      bgp->vpn_policy[afi].tovpn_label);
-		UNSET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG);
+	for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
+		bgp_vpn_label_release(bgp, afi);
+		bgp_vpn_label_wait_flush(bgp, afi);
+		UNSET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_LABEL_AUTO);
 	}
 
 	hook_call(bgp_inst_delete, bgp);

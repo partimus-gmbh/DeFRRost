@@ -201,7 +201,7 @@ extern void bgp_vpn_policy_get(const struct bgp *bgp, afi_t afi, struct bgp_vpn_
  * bgp_route_distinguisher_update; the label that goes released, the manual
  * or the automatic one; a route-map looked up, and when there is none and
  * note_missing, "The route-map 'NAME' does not exist." to out), a manual
- * label registered with the label manager (bgp_vpn_label_register()), then
+ * label reserved (bgp_vpn_label_reserve(), bgp_vpn_label.h), then
  * vpn_leak_postchange() for each changed direction that is not switched
  * off by this transition, and the prune of the release noted where the
  * import ended or its route-targets changed. The routes are published at
@@ -211,13 +211,6 @@ extern void bgp_vpn_policy_get(const struct bgp *bgp, afi_t afi, struct bgp_vpn_
 extern unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 					 const struct bgp_vpn_policy_want *want, bool note_missing,
 					 struct bgp_cfg_out *out);
-/*
- * A manual export label (not auto, at least MPLS_LABEL_UNRESERVED_MIN, not
- * the mark of a VRF-to-VRF source) that is not registered is asked for at
- * zebra's label manager, and marked registered when it is given.
- */
-extern void bgp_vpn_label_register(struct bgp *bgp, afi_t afi);
-
 /*
  * The source of `import vrf NAME` neither leaks to nor from the VPN table
  * in the family nor has an export label or a label mode staged:

@@ -39,13 +39,19 @@ extern void bgp_lp_init(struct event_loop *master, struct labelpool *pool);
 extern void bgp_lp_release_pending_lu_locks(void);
 extern void bgp_lp_release_instance_lu(struct bgp *bgp);
 extern void bgp_lp_finish(void);
-extern void bgp_lp_get(int type, void *labelid, vrf_id_t vrf_id,
+/*
+ * The requester is labelid: the callback reaches it
+ * whatever VRF it is in by then, and it cancels its request before its
+ * memory goes (bgp_vpn_lp_cancel() and the others below). No VRF ID: the
+ * lookup of one guarded the callback, lost the grant of an instance whose
+ * VRF device came back with another ID and never told the requester.
+ */
+extern void bgp_lp_get(int type, void *labelid,
 		       int (*cbfunc)(mpls_label_t label, void *labelid, bool allocated));
 
 struct bgp_dest;
 void bgp_lu_lp_release(struct bgp_dest *dest, mpls_label_t label);
 struct vpn_policy;
-void bgp_vpn_lp_release(struct vpn_policy *policy, mpls_label_t label);
 struct bgp_mplsvpn_nh_label_bind_cache;
 void bgp_vpn_nh_lp_release(struct bgp_mplsvpn_nh_label_bind_cache *bmnc,
 			   mpls_label_t label);

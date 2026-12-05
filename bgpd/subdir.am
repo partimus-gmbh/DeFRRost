@@ -95,6 +95,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_neighbor_cfg.c \
 	bgpd/bgp_session_hold.c \
 	bgpd/bgp_leak_hold.c \
+	bgpd/bgp_vpn_label.c \
 	bgpd/bgp_af_cfg.c \
 	bgpd/bgp_model.c \
 	bgpd/bgp_model_af.c \
@@ -185,6 +186,7 @@ noinst_HEADERS += \
 	bgpd/bgp_neighbor_cfg.h \
 	bgpd/bgp_session_hold.h \
 	bgpd/bgp_leak_hold.h \
+	bgpd/bgp_vpn_label.h \
 	bgpd/bgp_af_cfg.h \
 	bgpd/bgp_model.h \
 	bgpd/bgp_model_neighbor.h \
