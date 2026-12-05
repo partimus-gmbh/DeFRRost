@@ -1348,6 +1348,9 @@ def checkAddressSanitizerError(output, router, component, logdir=""):
                     and (callingProc != "stopRouter")
                     and (callingProc != "stop")
                     and (callingProc != "stop_topology")
+                    and (callingProc != "_daemons_down")
+                    and (callingProc != "daemonsNotRunning")
+                    and (callingProc != "daemons_not_running")
                     and (callingProc != "checkRouterRunning")
                     and (callingProc != "check_router_running")
                     and (callingProc != "routers_have_failure")
@@ -1834,7 +1837,9 @@ class Router(Node):
         }
         self.daemon_instances = {"ospfd": []}
         # The daemons a test killed with killRouterDaemons() and has not
-        # started again: checkRouterRunning() does not expect them.
+        # started again, by the names they were killed for (bgpd, ospfd,
+        # ospfd-1). daemonsNotRunning() lists them, checkRouterRunning()
+        # does not report them as crashed (daemonKilledByTest()).
         self.killed_by_test = set()
         # {daemon: path} of the file log each FRR daemon was started with
         # (--log file:), for the harness check that the daemons still log to
@@ -2357,9 +2362,7 @@ class Router(Node):
             for daemon in self.daemons:
                 if self.daemons[daemon] == 1:
                     daemons_list.append(daemon)
-        # What is started here is expected to run from now on, also when
-        # a test had killed it.
-        self.killed_by_test.difference_update(daemons_list)
+        self.expectDaemons(daemons_list)
 
         tail_log_files = []
         check_daemon_files = []
@@ -2950,13 +2953,20 @@ class Router(Node):
         and remove their pidfiles. Returns the core check's errors (with
         wait), and the names no daemon was killed for as not running. The
         core check runs also when a daemon had exited before (a crash).
-        The names a daemon was killed for are not expected to run until
-        startRouterDaemons() starts them again: checkRouterRunning() and
-        with it tgen.routers_have_failure() skip them. A daemon that had
-        exited before it was killed stays expected, so its crash shows."""
+        The names a daemon was killed for are recorded (killed_by_test)
+        until startRouterDaemons() starts them again: checkRouterRunning()
+        and with it tgen.routers_have_failure() do not report them as
+        crashed, daemonsNotRunning() still lists them, so that
+        check_router_status() starts them. A daemon that had exited before
+        it was killed is not recorded, so its crash shows."""
 
         def asked(name, d):
             return name == d or name.startswith(d + "-")
+
+        # one name for a list (kill_router_daemons(tgen, "r1", "bgpd")),
+        # not its letters
+        if isinstance(daemons, str):
+            daemons = [daemons]
 
         killed = []
         for name, proc in self.listDaemons():
@@ -3108,30 +3118,73 @@ class Router(Node):
             self.reportCores = False
         return traces
 
-    def checkRouterRunning(self):
-        "Check if router daemons are running and collect crashinfo they don't run"
-
-        global fatal_error
-
+    def _daemons_down(self):
+        """(error, down): down lists the daemons this router runs
+        (self.daemons) that "show logging" does not list, in the order of
+        self.daemons, the ones a test killed included. The helpers that are
+        not FRR daemons are left out. error is set, and down empty, when
+        vtysh failed with an AddressSanitizer error."""
         daemonsRunning = self.cmd(
             'vtysh -c "show logging" | grep "Logging configuration for"'
         )
         # Look for AddressSanitizer Errors in vtysh output and append to /tmp/AddressSanitzer.txt if found
         if checkAddressSanitizerError(daemonsRunning, self.name, "vtysh"):
-            return "%s: vtysh killed by AddressSanitizer" % (self.name)
+            return "%s: vtysh killed by AddressSanitizer" % (self.name), []
+        notListed = ("snmpd", "snmptrapd", "fpm_listener", "bfd_dplane_listener")
+        down = [
+            daemon
+            for daemon, enabled in self.daemons.items()
+            if enabled == 1 and daemon not in notListed and daemon not in daemonsRunning
+        ]
+        return "", down
 
-        for daemon in self.daemons:
-            if daemon == "snmpd":
-                continue
-            if daemon == "snmptrapd":
-                continue
-            if daemon == "fpm_listener":
-                continue
-            if daemon == "bfd_dplane_listener":
-                continue
-            if daemon in self.killed_by_test:
-                continue
-            if (self.daemons[daemon] == 1) and not (daemon in daemonsRunning):
+    def expectDaemons(self, daemons):
+        """The daemons (program names) startRouterDaemons() starts are
+        expected to run from now on, also when a test had killed them:
+        their killed marks go, those of all their instances included."""
+        self.killed_by_test = {
+            name
+            for name in self.killed_by_test
+            if name not in daemons and re.sub(r"-[0-9]+$", "", name) not in daemons
+        }
+
+    def daemonKilledByTest(self, daemon):
+        """Whether a test killed daemon (a program name) with
+        killRouterDaemons() and did not start it again: the program, or
+        each of its instances."""
+        if daemon in self.killed_by_test:
+            return True
+        instances = self.daemon_instances.get(daemon, [])
+        return len(instances) > 0 and all(
+            "{}-{}".format(daemon, inst) in self.killed_by_test for inst in instances
+        )
+
+    def daemonsNotRunning(self):
+        """The daemons this router should run and that do not run, the ones
+        a test killed included: what startRouterDaemons() has to start to
+        put the router back in shape (check_router_status()). Raises when
+        vtysh failed with an AddressSanitizer error. checkRouterRunning()
+        answers the other question from the same list: which of them are
+        down unexpectedly."""
+        error, down = self._daemons_down()
+        if error:
+            raise RuntimeError(error)
+        return down
+
+    def checkRouterRunning(self):
+        """Check that the daemons this router should run run, and collect
+        crash information for the first one that does not. A daemon a test
+        killed (daemonKilledByTest()) is not reported: it is down on
+        purpose. Returns "" or the error."""
+
+        global fatal_error
+
+        error, down = self._daemons_down()
+        if error:
+            return error
+
+        for daemon in down:
+            if not self.daemonKilledByTest(daemon):
                 sys.stderr.write("%s: Daemon %s not running\n" % (self.name, daemon))
                 if daemon == "staticd":
                     sys.stderr.write(
