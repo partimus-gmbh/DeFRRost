@@ -22,6 +22,7 @@
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_ecommunity.h"
+#include "bgpd/bgp_rd_index.h"
 
 #define OUT_SYMBOL_INFO "\u25ba"
 #define OUT_SYMBOL_OK "\u2714"
@@ -1438,7 +1439,7 @@ static void bgp_shutdown(void)
 	vrf_terminate();
 	bgp_zebra_destroy();
 
-	bf_free(bm->rd_idspace);
+	bgp_rd_index_finish();
 	list_delete(&bm->bgp);
 	list_delete(&bm->addresses);
 	memset(bm, 0, sizeof(*bm));
