@@ -898,20 +898,14 @@ enum bgp_cfg_result bgp_global_ipv6_auto_ra_unset(void)
 
 void bgp_need_listening(struct bgp *bgp)
 {
-	struct listnode *node;
-	struct bgp_listener *listener = NULL;
+	struct vrf *vrf;
 
-	for (ALL_LIST_ELEMENTS_RO(bm->listen_sockets, node, listener)) {
-		if (listener->bgp == bgp)
-			break;
-	}
-	if (listener == NULL) {
-		struct vrf *vrf;
-
-		SET_FLAG(bgp->flags, BGP_FLAG_VRF_MAY_LISTEN);
-		vrf = bgp_vrf_lookup_by_instance_type(bgp);
-		bgp_handle_socket(bgp, vrf, VRF_UNKNOWN, true);
-	}
+	/* the need is per -l address, not one listener */
+	if (bgp_vrf_listens_everywhere(bgp))
+		return;
+	SET_FLAG(bgp->flags, BGP_FLAG_VRF_MAY_LISTEN);
+	vrf = bgp_vrf_lookup_by_instance_type(bgp);
+	bgp_handle_socket(bgp, vrf, VRF_UNKNOWN, true);
 }
 
 enum bgp_cfg_result bgp_sole_instance_rule(bool has_default, unsigned int instances,

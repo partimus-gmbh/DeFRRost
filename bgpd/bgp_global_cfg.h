@@ -462,8 +462,10 @@ extern enum bgp_cfg_result bgp_global_ipv6_auto_ra_unset(void);
  */
 
 /*
- * The attempt at a listening socket for an instance that has no listener.
- * While no listener of the process is of bgp: BGP_FLAG_VRF_MAY_LISTEN of
+ * The attempt at the listening sockets of an instance that lacks one.
+ * While bgp lacks a listener of its own on one of the -l addresses, or has
+ * none at all where bgpd was given none (bgp_vrf_listens_everywhere(),
+ * always for the default VRF's): BGP_FLAG_VRF_MAY_LISTEN of
  * bgp is set, and then bgp_handle_socket() is called for bgp with the VRF
  * that bgp_vrf_lookup_by_instance_type() gives, VRF_UNKNOWN and "create".
  * What that call answers is not looked at. Also called by commands of a

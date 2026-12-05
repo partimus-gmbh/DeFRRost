@@ -1369,19 +1369,35 @@ static int view_refused(const char *name, char *errmsg, size_t errmsg_len)
 }
 
 /*
+ * Whether the instance bgp of a VRF runs once the tree new (the whole
+ * candidate) is applied: the tree decides, not that it runs now. One that
+ * EVPN made stays. A tenant's instance stays where a tenant of new has BGP
+ * on its VRF (the same service, or another one whose instance the same
+ * commit makes there), else the commit ends it, and it ends before any
+ * view is made (bgp_model_tree_apply_held()).
+ */
+static bool vrf_instance_stays(const struct bgp *bgp, const struct lyd_node *new)
+{
+	return CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO) || bgp_model_tenant_of_vrf(new, bgp->name);
+}
+
+/*
  * What bgpd refuses of a view of the candidate, whether it runs or is made
  * by the commit, beyond the rules that read only the candidate
  * (bgp_model_instance_rules(), which ran before). was_base: /frr-bgp:bgp
- * of the running configuration, NULL where it has none.
+ * of the running configuration, NULL where it has none, new: the whole
+ * candidate.
  * - The AS of a view does not change while it runs, as for the base
  *   instance.
  * - A view that is made takes no name of a VRF that bgpd knows (the
  *   default VRF included, whatever bgpd was started to call it) and no
- *   name of a BGP instance that is no view (one that EVPN made for a VRF):
- *   the classic command refuses the second as a mismatch.
+ *   name of a BGP instance that is no view and runs after the commit (one
+ *   that EVPN made for a VRF, vrf_instance_stays()): the classic command
+ *   refuses the second as a mismatch. The instance of a tenant that the
+ *   same commit ends does not take the name.
  */
 static int bgp_model_view_validate(const struct lyd_node *view, const struct lyd_node *was_base,
-				   char *errmsg, size_t errmsg_len)
+				   const struct lyd_node *new, char *errmsg, size_t errmsg_len)
 {
 	const char *name = yang_dnode_get_string(view, "name");
 	const struct lyd_node *was_view = tree_view(was_base, name);
@@ -1405,7 +1421,8 @@ static int bgp_model_view_validate(const struct lyd_node *view, const struct lyd
 			return NB_ERR_VALIDATION;
 		}
 		other = bgp_lookup_by_name_filter(name, false);
-		if (other && other->inst_type != BGP_INSTANCE_TYPE_VIEW) {
+		if (other && other->inst_type != BGP_INSTANCE_TYPE_VIEW &&
+		    vrf_instance_stays(other, new)) {
 			snprintf(errmsg, errmsg_len,
 				 "The view %s takes the name of the BGP instance of a VRF", name);
 			return NB_ERR_VALIDATION;
@@ -1418,10 +1435,12 @@ static int bgp_model_view_validate(const struct lyd_node *view, const struct lyd
  * What bgpd refuses of the views of a candidate: a view that ends ends only
  * where the classic `no router bgp AS view NAME` would end it (its check,
  * for the instance that bgp_lookup() gives as there), and each view of the
- * candidate is checked by bgp_model_view_validate().
+ * candidate is checked by bgp_model_view_validate(). new: the whole
+ * candidate, base its /frr-bgp:bgp.
  */
-static int bgp_model_views_validate(const struct lyd_node *base, const struct lyd_node *was_base,
-				    char *errmsg, size_t errmsg_len)
+static int bgp_model_views_validate(const struct lyd_node *new, const struct lyd_node *base,
+				    const struct lyd_node *was_base, char *errmsg,
+				    size_t errmsg_len)
 {
 	const struct lyd_node *view;
 	struct bgp *bgp;
@@ -1443,7 +1462,7 @@ static int bgp_model_views_validate(const struct lyd_node *base, const struct ly
 		bgp_cfg_out_fini(&out);
 	}
 	for (view = next_view(base, NULL); view; view = next_view(base, view)) {
-		nb_ret = bgp_model_view_validate(view, was_base, errmsg, errmsg_len);
+		nb_ret = bgp_model_view_validate(view, was_base, new, errmsg, errmsg_len);
 		if (nb_ret != NB_OK)
 			return nb_ret;
 	}
@@ -1651,7 +1670,7 @@ static int bgp_model_validate_candidate(const struct nb_config *candidate,
 			 no_fib_start);
 		return NB_ERR_VALIDATION;
 	}
-	nb_ret = bgp_model_views_validate(base, was_base, errmsg, errmsg_len);
+	nb_ret = bgp_model_views_validate(candidate->dnode, base, was_base, errmsg, errmsg_len);
 	if (nb_ret != NB_OK)
 		return nb_ret;
 	return bgp_model_tenants_validate(running_config->dnode, candidate->dnode, was && !is,

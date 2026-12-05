@@ -46,6 +46,7 @@
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_mplsvpn.h"
+#include "bgpd/bgp_network.h"
 #include "bgpd/bgp_labelpool.h"
 #include "bgpd/bgp_vpn_label.h"
 #include "bgpd/bgp_pbr.h"
@@ -362,6 +363,9 @@ static int bgp_interface_address_add(ZAPI_CALLBACK_ARGS)
 
 	if (!bgp)
 		return 0;
+
+	/* a -l address of the VRF that its listener lacked can be bound now */
+	bgp_vrf_listen_address_add(bgp, ifc->address);
 
 	if (if_is_operative(ifc->ifp)) {
 		bgp_connected_add(bgp, ifc);
