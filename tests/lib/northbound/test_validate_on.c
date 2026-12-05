@@ -10,7 +10,10 @@
  *   validated by every module with a node in it, the implicit containers
  *   of an augment included);
  * - another node of that module beside it: only that module validates;
- * - a node of the naming module: only that module validates.
+ * - a node of the naming module: only that module validates;
+ * - a node below a named container, a leaf
+ *   three levels down or a list entry made or deleted there: validated as
+ *   the container itself; a node of a sibling container is not.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -48,6 +51,26 @@ static const char svc_module[] =
 	"      }\n"
 	"      leaf other {\n"
 	"        type uint8;\n"
+	"      }\n"
+	"      container pol {\n"
+	"        container l1 {\n"
+	"          container l2 {\n"
+	"            leaf l3 {\n"
+	"              type uint8;\n"
+	"            }\n"
+	"          }\n"
+	"          list item {\n"
+	"            key \"id\";\n"
+	"            leaf id {\n"
+	"              type uint8;\n"
+	"            }\n"
+	"          }\n"
+	"        }\n"
+	"      }\n"
+	"      container sib {\n"
+	"        leaf s {\n"
+	"          type uint8;\n"
+	"        }\n"
 	"      }\n"
 	"    }\n"
 	"  }\n"
@@ -99,6 +122,8 @@ static int validate_aug(const struct nb_config *candidate, const struct nb_confi
 
 static const char *const aug_validate_on[] = {
 	"/frr-test-svc:top/entry/vrf",
+	/* a container, named with all below it */
+	"/frr-test-svc:top/entry/pol",
 	NULL,
 };
 
@@ -164,6 +189,22 @@ int main(int argc, char **argv)
 
 	printf("== a leaf of the naming module\n");
 	commit(NB_OP_MODIFY, ENTRY "/frr-test-svc-aug:ext/x", "2");
+
+	printf("== a leaf three levels below a named container\n");
+	commit(NB_OP_MODIFY, ENTRY "/pol/l1/l2/l3", "3");
+
+	printf("== that leaf changed alone\n");
+	commit(NB_OP_MODIFY, ENTRY "/pol/l1/l2/l3", "4");
+
+	printf("== a list entry below the named container made, then deleted\n");
+	commit(NB_OP_CREATE_EXCL, ENTRY "/pol/l1/item[id='1']", NULL);
+	commit(NB_OP_DESTROY, ENTRY "/pol/l1/item[id='1']", NULL);
+
+	printf("== a leaf of a sibling container of the named one\n");
+	commit(NB_OP_MODIFY, ENTRY "/sib/s", "5");
+
+	printf("== the leaf below the named container removed\n");
+	commit(NB_OP_DESTROY, ENTRY "/pol/l1/l2/l3", NULL);
 
 	printf("== the named leaf removed\n");
 	commit(NB_OP_DESTROY, ENTRY "/vrf", NULL);
