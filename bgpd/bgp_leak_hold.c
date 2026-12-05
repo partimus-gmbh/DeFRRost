@@ -13,6 +13,7 @@
 #include "prefix.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_clear.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_leak_hold.h"
 #include "bgpd/bgp_mplsvpn.h"
@@ -63,6 +64,107 @@ static struct list *vpn_leak_hold_vpn_routes[AFI_MAX];
 static bool vpn_leak_prune_due[AFI_MAX];
 static struct event *vpn_leak_prune_ev;
 
+/*
+ * Per family, the interest in VPN routes when the
+ * outermost hold was taken: the import route-targets of every instance
+ * that imported then (copies, struct ecommunity; NULL: none), and whether
+ * the default instance retained every VPN route then.
+ */
+static struct list *vpn_leak_hold_interest[AFI_MAX];
+static bool vpn_leak_hold_interest_all[AFI_MAX];
+
+/*
+ * The instances whose import from the VPN table counts for what the
+ * default instance keeps: as vpn_leak_to_vrf_no_retain_filter_check()
+ * asks, an instance that ends has none.
+ */
+static bool vpn_leak_interested(struct bgp *bgp, afi_t afi)
+{
+	return !CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) &&
+	       vpn_leak_from_vpn_active(bgp, afi, NULL);
+}
+
+static void vpn_leak_interest_free(afi_t afi)
+{
+	struct ecommunity *ecom;
+	struct listnode *node;
+
+	if (!vpn_leak_hold_interest[afi])
+		return;
+	for (ALL_LIST_ELEMENTS_RO(vpn_leak_hold_interest[afi], node, ecom))
+		ecommunity_free(&ecom);
+	list_delete(&vpn_leak_hold_interest[afi]);
+}
+
+static void vpn_leak_interest_take(void)
+{
+	struct bgp *bgp_vpn = bgp_get_default();
+	struct listnode *node;
+	struct bgp *bgp;
+	afi_t afi;
+
+	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
+		vpn_leak_hold_interest_all[afi] = bgp_vpn &&
+						  CHECK_FLAG(bgp_vpn->af_flags[afi][SAFI_MPLS_VPN],
+							     BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
+		vpn_leak_interest_free(afi);
+		vpn_leak_hold_interest[afi] = list_new();
+		for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+			if (vpn_leak_interested(bgp, afi))
+				listnode_add(vpn_leak_hold_interest[afi],
+					     ecommunity_dup(
+						     bgp->vpn_policy[afi]
+							     .rtlist[BGP_VPN_POLICY_DIR_FROMVPN]));
+	}
+}
+
+/* One route-target value of unit size unit was in the interest of afi at the take. */
+static bool vpn_leak_interest_had(afi_t afi, uint8_t *val, uint8_t unit)
+{
+	struct ecommunity *ecom;
+	struct listnode *node;
+
+	if (!vpn_leak_hold_interest[afi])
+		return false;
+	for (ALL_LIST_ELEMENTS_RO(vpn_leak_hold_interest[afi], node, ecom))
+		if (ecom->unit_size == unit && ecommunity_include_one(ecom, val))
+			return true;
+	return false;
+}
+
+/*
+ * The interest of afi grew over the whole hold: the default instance does
+ * not retain every VPN route, did not at the take either, and an instance
+ * imports now a route-target that no instance imported at the take. Only
+ * then can a route the peers sent have been dropped at its receipt
+ * (vpn_leak_to_vrf_no_retain_filter_check()) that is wanted now: the
+ * inbound replay of the VPN family is due. An edit that changes no
+ * interest (a route-target staged where nothing imports, one moved from
+ * one importer to another, a removal, a route-map, an RD) replays nothing,
+ * and resets no peer that could only be reset (bgp_peer_in_replay()).
+ */
+static bool vpn_leak_interest_grew(struct bgp *bgp_vpn, afi_t afi)
+{
+	struct ecommunity *ecom;
+	struct listnode *node;
+	struct bgp *bgp;
+	uint32_t i;
+
+	if (CHECK_FLAG(bgp_vpn->af_flags[afi][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL) ||
+	    vpn_leak_hold_interest_all[afi])
+		return false;
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		if (!vpn_leak_interested(bgp, afi))
+			continue;
+		ecom = bgp->vpn_policy[afi].rtlist[BGP_VPN_POLICY_DIR_FROMVPN];
+		for (i = 0; i < ecom->size; i++)
+			if (!vpn_leak_interest_had(afi, ecom->val + i * ecom->unit_size,
+						   ecom->unit_size))
+				return true;
+	}
+	return false;
+}
+
 bool vpn_leak_held(void)
 {
 	return vpn_leak_hold_depth > 0;
@@ -72,6 +174,9 @@ void vpn_leak_hold_take(void)
 {
 	if (vpn_leak_hold_depth++ == 0 && !vpn_leak_hold_recs)
 		vpn_leak_hold_recs = list_new();
+	/* the interest before anything of the hold is written */
+	if (vpn_leak_hold_depth == 1)
+		vpn_leak_interest_take();
 }
 
 static struct vpn_leak_hold_rec *vpn_leak_hold_rec_get(struct bgp *bgp, afi_t afi)
@@ -291,6 +396,17 @@ static void vpn_leak_hold_install(struct list *recs, enum vpn_policy_direction d
 				vpn_leak_hold_install_routes(rec, bgp_vpn);
 			if (!CHECK_FLAG(rec->install, 1 << dir))
 				continue;
+			/*
+			 * an import is installed from what the
+			 * VPN table holds; the replay of the peers is the
+			 * family's, decided by the interest over the whole hold
+			 * (vpn_leak_interest_grew()), not one per import
+			 */
+			if (dir == BGP_VPN_POLICY_DIR_FROMVPN) {
+				if (bgp_vpn)
+					vpn_leak_to_vrf_update_all(rec->bgp, bgp_vpn, rec->afi);
+				continue;
+			}
 			vpn_leak_postchange(dir, rec->afi, bgp_vpn, rec->bgp);
 		}
 }
@@ -326,6 +442,12 @@ void vpn_leak_hold_release(void)
 	/* 1. installs: to the VPN table, then from it */
 	vpn_leak_hold_install(recs, BGP_VPN_POLICY_DIR_TOVPN, bgp_vpn);
 	vpn_leak_hold_install(recs, BGP_VPN_POLICY_DIR_FROMVPN, bgp_vpn);
+	/* the peers asked again where the interest grew, once per family */
+	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
+		if (bgp_vpn && vpn_leak_interest_grew(bgp_vpn, afi))
+			bgp_clear_soft_in(bgp_vpn, afi, SAFI_MPLS_VPN);
+		vpn_leak_interest_free(afi);
+	}
 	/* the held imports of single VPN paths, not the table */
 	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
 		if (vpn_routes[afi] && bgp_vpn)

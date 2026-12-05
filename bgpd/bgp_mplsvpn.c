@@ -1270,6 +1270,27 @@ static bool leak_update_nexthop_valid(struct bgp *to_bgp, struct bgp_dest *bn,
 }
 
 /*
+ * The flags of a leaked path that the leak decides from
+ * its inputs: the next hop self of a path the policy gives no next hop of
+ * its own (no `nexthop vpn export`), accept-own as the source has it. A
+ * path the leak finds again (also one withdrawn a moment before and not
+ * yet reaped, which a transition of the policy restores) gets them as a
+ * new path does: set and cleared.
+ */
+#define LEAK_DERIVED_FLAGS (BGP_PATH_ANNC_NH_SELF | BGP_PATH_ACCEPT_OWN)
+
+static uint32_t leak_derived_flags(const struct bgp_path_info *source_bpi, int nexthop_self_flag)
+{
+	uint32_t flags = 0;
+
+	if (nexthop_self_flag)
+		SET_FLAG(flags, BGP_PATH_ANNC_NH_SELF);
+	if (CHECK_FLAG(source_bpi->flags, BGP_PATH_ACCEPT_OWN))
+		SET_FLAG(flags, BGP_PATH_ACCEPT_OWN);
+	return flags;
+}
+
+/*
  * returns pointer to new bgp_path_info upon success
  */
 static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn,
@@ -1288,6 +1309,7 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 	struct bgp_labels bgp_labels = {};
 	struct bgp *bgp_nexthop;
 	bool labelssame;
+	uint32_t derived = leak_derived_flags(source_bpi, nexthop_self_flag);
 	uint8_t i;
 	struct bgp_debug_vrf dv = {
 		.name = "Unknown",
@@ -1379,7 +1401,9 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 			return NULL;
 		}
 
+		/* the derived flags count as a change */
 		if (labelssame && !CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED) &&
+		    (bpi->flags & LEAK_DERIVED_FLAGS) == derived &&
 		    attrhash_cmp(bpi->attr, static_attr) &&
 		    bgp_path_info_extra_same(bpi, rmap_bpi ? rmap_bpi : source_bpi) &&
 		    leak_update_nexthop_valid(to_bgp, bn, static_attr, afi, safi, source_bpi, bpi,
@@ -1432,11 +1456,15 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 			bpi->extra->labels = bgp_labels_intern(&bgp_labels);
 		}
 
-		if (nexthop_self_flag)
-			bgp_path_info_set_flag(bn, bpi, BGP_PATH_ANNC_NH_SELF);
-
-		if (CHECK_FLAG(source_bpi->flags, BGP_PATH_ACCEPT_OWN))
-			bgp_path_info_set_flag(bn, bpi, BGP_PATH_ACCEPT_OWN);
+		/*
+		 * set and cleared: a flag that is only set would keep the next
+		 * hop self of a path once leaked without an export next hop,
+		 * and a peer would get this router's address where the policy
+		 * names another (a cold start sends the policy's)
+		 */
+		bgp_path_info_unset_flag(bn, bpi, LEAK_DERIVED_FLAGS & ~derived);
+		if (derived)
+			bgp_path_info_set_flag(bn, bpi, derived);
 
 		/* Carry srte_color from the leaked source path (or the
 		 * rmap-modified copy when a vpn-policy route-map ran).
@@ -3105,15 +3133,19 @@ void vpn_leak_to_vrf_withdraw_all(struct bgp *to_bgp, afi_t afi)
 	if (debug)
 		zlog_debug("%s: entry", __func__);
 	/*
-	 * Walk vrf table, delete bpi with bgp_orig in a different vrf
+	 * Walk vrf table, delete every bpi imported from a VPN path. Not by
+	 * the source instance: a path received from a VPN peer has none, and
+	 * its import names the default instance as its source
+	 * (vpn_leak_to_vrf_update_onevrf()), so a test "source another than
+	 * to_bgp" would keep every such import of the default instance after
+	 * `no import vpn`. No path of to_bgp's own comes back as an import (the
+	 * loop check of vpn_leak_to_vrf_update()).
 	 */
 	for (bn = bgp_table_top(to_bgp->rib[afi][safi]); bn;
 	     bn = bgp_route_next(bn)) {
 		for (bpi = bgp_dest_get_bgp_path_info(bn);
 		     (bpi != NULL) && (next = bpi->next, 1); bpi = next) {
-			if (bpi->extra && bpi->extra->vrfleak &&
-			    bpi->extra->vrfleak->bgp_orig != to_bgp &&
-			    bpi->extra->vrfleak->parent &&
+			if (bpi->extra && bpi->extra->vrfleak && bpi->extra->vrfleak->parent &&
 			    is_pi_family_vpn(bpi->extra->vrfleak->parent)) {
 				/* delete route */
 				bgp_aggregate_decrement(to_bgp,

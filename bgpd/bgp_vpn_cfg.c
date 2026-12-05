@@ -532,8 +532,11 @@ static void bgp_vpn_policy_write(struct bgp *bgp, afi_t afi, const struct bgp_vp
 		if (want->nexthop_set) {
 			policy->tovpn_nexthop = want->nexthop;
 			SET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_NEXTHOP_SET);
-		} else
+		} else {
+			/* no next hop keeps no address of the old one */
+			memset(&policy->tovpn_nexthop, 0, sizeof(policy->tovpn_nexthop));
 			UNSET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_NEXTHOP_SET);
+		}
 	}
 
 	for (dir = 0; dir < BGP_VPN_POLICY_DIR_MAX; dir++) {
