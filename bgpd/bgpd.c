@@ -5297,6 +5297,20 @@ int bgp_delete(struct bgp *bgp)
 	bgp_vpn_leak_unimport(bgp);
 
 	/*
+	 * The RD of an instance of a VRF goes with
+	 * it: an import from the VPN table elsewhere that took it as the
+	 * source of an accept-own route by that RD decides again
+	 * (vpn_leak_rd_changed()), as a start without the instance would.
+	 */
+	if (bgp->inst_type == BGP_INSTANCE_TYPE_VRF)
+		for (afi = AFI_IP; afi < AFI_MAX; afi++) {
+			if (!vpn_policy_rd(bgp, afi))
+				continue;
+			UNSET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_RD_SET);
+			vpn_leak_rd_changed(bgp, afi);
+		}
+
+	/*
 	 * Release SRv6 SIDs, like it's done in `vpn_leak_postchange()`
 	 * and bgp_sid_vpn_export_cmd/af_sid_vpn_export_cmd/af_sid_export
 	 * commands.

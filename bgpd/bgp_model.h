@@ -792,6 +792,70 @@ struct bgp;
 extern void bgp_model_vpn_apply(struct bgp *bgp, const struct lyd_node *inst);
 
 /*
+ * The import between instances (vpn-leaking/import-from-instance below
+ * ipv4-unicast and ipv6-unicast, classic `import vrf NAME`).
+ *
+ * An entry names an instance by its service key: base for the base
+ * instance, else the name of an l3vpn. bgp_model_vpn_import_vrf(): the VRF
+ * bgpd runs the named instance in, in the tree of entry (the default VRF's
+ * name for base, the l3vpn's effective VRF), NULL where the l3vpn has no
+ * BGP. A reference follows the service, never a VRF it had.
+ *
+ * bgp_model_instance_key(): the key that names inst (the base instance's
+ * node or the BGP of a tenant) in an entry: "base" or its l3vpn's name.
+ *
+ * bgp_model_vpn_imported(): an instance of the tree of root (the base
+ * instance or the BGP of a tenant) names key in an entry of family
+ * ("ipv4-unicast", "ipv6-unicast"): the instance of key is a source of
+ * that family.
+ */
+extern const char *bgp_model_vpn_import_vrf(const struct lyd_node *entry);
+extern const char *bgp_model_instance_key(const struct lyd_node *inst);
+extern bool bgp_model_vpn_imported(const struct lyd_node *root, const char *family,
+				   const char *key);
+
+/*
+ * The refusals of the import between instances, behind the path of the
+ * node and ": ".
+ * An entry names another instance that has BGP.
+ * A family that imports from instances, or that another instance
+ * imports, leaks nothing with the VPN table (classic refuses the two kinds
+ * in one family, bgp_vpn_leak_rule() and bgp_vrf_import_rule(), and the
+ * import of a source that leaks with the VPN table): the importer
+ * writes no leaf of the VPN leaking there; the source writes no switch, no
+ * import route target, no label, allocation or next hop.
+ * The RD of a source is the tree's (it would be generated from
+ * the router-id and an index given in the order the instances were made),
+ * its export route targets are the tree's, else the one of its RD's text.
+ */
+#define BGP_MODEL_VPN_IMPORT_SELF "an instance does not import from itself"
+#define BGP_MODEL_VPN_IMPORT_NO_BGP                                                               \
+	"the l3vpn it names has no BGP: an instance imports from the base instance or from an l3vpn with BGP"
+#define BGP_MODEL_VPN_IMPORTER_LEAKS                                                              \
+	"the family imports from instances (import-from-instance), which excludes leaking with the VPN table in it"
+#define BGP_MODEL_VPN_SOURCE_LEAKS                                                                \
+	"another instance imports this family (import-from-instance), which excludes leaking with the VPN table in it: only its RD and export route targets are written"
+#define BGP_MODEL_VPN_SOURCE_NO_RD                                                                \
+	"another instance imports this family (import-from-instance), which needs the RD of its routes: write export-route-distinguisher"
+
+/*
+ * bgpd/bgp_model_vpn.c, bgpd only. The import lists of bgp (the base
+ * instance or the BGP of a tenant) against inst, its node of the final
+ * tree (NULL: the instance ends), through the setters of `import vrf`
+ * (bgp_vpn_cfg.h), inside the leak hold of the apply:
+ * - bgp_model_vpn_unimports_apply(), pass R, before any policy is written:
+ *   every name bgp imports that inst does not name any more goes
+ *   (bgp_vrf_import_unset()), so the generated parts of a source that
+ *   stops being one are gone before its own policy is written;
+ * - bgp_model_vpn_imports_apply(), pass I, after the policies of every
+ *   instance: every name inst names that bgp does not import, or whose
+ *   source does not list bgp as its importer (a source made again in the
+ *   commit), is imported (bgp_vrf_import_set()).
+ */
+extern void bgp_model_vpn_unimports_apply(struct bgp *bgp, const struct lyd_node *inst);
+extern void bgp_model_vpn_imports_apply(struct bgp *bgp, const struct lyd_node *inst);
+
+/*
  * The families of inst (an instance of any kind): the first node of them
  * that bgpd does not take is refused by its path, as not built or as not
  * of its family. A node no table has is refused as not built. Then the

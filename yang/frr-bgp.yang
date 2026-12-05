@@ -2195,7 +2195,17 @@ module frr-bgp {
         key "instance";
         description
           "Routes of another instance's table of the same family are
-           imported directly, without the VPN table.";
+           imported directly, without the VPN table, and stay in this
+           router. The instance named is base or an l3vpn with BGP, not
+           this one. A family that imports from instances, and a family
+           another instance imports, leak nothing with the VPN table:
+           export-to-vpn, import-from-vpn, import-route-target,
+           export-label, export-label-allocation and export-next-hop are
+           refused there. A family another instance imports needs its
+           export-route-distinguisher (none is generated from the
+           router ID); its export-route-target, where unset, is the
+           RD's value. A family that only imports writes no RD and no
+           export-route-target.";
         leaf instance {
           type union {
             type enumeration {

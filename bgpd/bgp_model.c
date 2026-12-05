@@ -1887,6 +1887,37 @@ static void applied_in(const struct timeval *start, const char *what)
 }
 
 /*
+ * act for every instance that runs and leaks (the base instance, the BGP
+ * of a tenant) with its node of new as bgp_model_leak_policies_apply()
+ * says (NULL: the instance ends or has no node).
+ */
+static void leak_instances_each(const struct bgp_model_tenant_index *old_idx,
+				const struct lyd_node *new,
+				void (*act)(struct bgp *bgp, const struct lyd_node *inst))
+{
+	const struct lyd_node *base = new ? yang_dnode_get(new, BGP_BASE) : NULL;
+	struct bgp_model_tenant_index *new_idx = bgp_model_tenant_index_new(new);
+	const struct lyd_node *inst, *l3vpn;
+	struct listnode *node;
+	struct bgp *bgp;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) {
+			inst = base && yang_dnode_exists(base, "autonomous-system") ? base : NULL;
+		} else if (bgp->inst_type == BGP_INSTANCE_TYPE_VRF && running_tenant(bgp->name)) {
+			l3vpn = bgp_model_tenant_index_find(new_idx, bgp->name);
+			if (old_idx && !tenant_stays(old_idx, new_idx, bgp->name))
+				l3vpn = NULL;
+			inst = l3vpn ? bgp_model_tenant_bgp(l3vpn) : NULL;
+		} else {
+			continue;
+		}
+		act(bgp, inst);
+	}
+	bgp_model_tenant_index_free(&new_idx);
+}
+
+/*
  * The leak policy of every instance of a VRF, written before any instance
  * ends (bgp_leak_hold.h): the end of an instance, the base
  * instance's above all (bgp_global_instance_unset() refuses while an
@@ -1908,26 +1939,18 @@ static void applied_in(const struct timeval *start, const char *what)
 static void bgp_model_leak_policies_apply(const struct bgp_model_tenant_index *old_idx,
 					  const struct lyd_node *new)
 {
-	const struct lyd_node *base = new ? yang_dnode_get(new, BGP_BASE) : NULL;
-	struct bgp_model_tenant_index *new_idx = bgp_model_tenant_index_new(new);
-	const struct lyd_node *inst, *l3vpn;
-	struct listnode *node;
-	struct bgp *bgp;
-
-	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
-		if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) {
-			inst = base && yang_dnode_exists(base, "autonomous-system") ? base : NULL;
-		} else if (bgp->inst_type == BGP_INSTANCE_TYPE_VRF && running_tenant(bgp->name)) {
-			l3vpn = bgp_model_tenant_index_find(new_idx, bgp->name);
-			if (old_idx && !tenant_stays(old_idx, new_idx, bgp->name))
-				l3vpn = NULL;
-			inst = l3vpn ? bgp_model_tenant_bgp(l3vpn) : NULL;
-		} else {
-			continue;
-		}
-		bgp_model_vpn_apply(bgp, inst);
-	}
-	bgp_model_tenant_index_free(&new_idx);
+	/*
+	 * Pass R: the imports between instances
+	 * that the tree ends go first, of every instance, so that no policy
+	 * below meets a source in the state of an import that ends. Pass I:
+	 * the policies first, then the imports, so that an import finds its
+	 * source with its RD and route targets (bgpd/bgp_model_vpn.c).
+	 */
+	if (old_idx)
+		leak_instances_each(old_idx, new, bgp_model_vpn_unimports_apply);
+	leak_instances_each(old_idx, new, bgp_model_vpn_apply);
+	if (!old_idx)
+		leak_instances_each(old_idx, new, bgp_model_vpn_imports_apply);
 }
 
 /*

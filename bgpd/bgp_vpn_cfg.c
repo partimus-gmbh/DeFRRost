@@ -562,12 +562,16 @@ unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 	struct bgp_vpn_policy_want cur;
 	unsigned int dirs = 0;
 	bool rt_import_changed, rd_changed;
+	/* read before the write frees the old list */
+	bool rt_export_changed;
 	int dir;
 
 	bgp_vpn_policy_get(bgp, afi, &cur);
 
 	/* equality before anything is withdrawn (the RD by its bytes) */
 	rd_changed = !bgp_vpn_rd_same(&cur, want);
+	rt_export_changed = !bgp_vpn_rt_same(cur.rt[BGP_VPN_POLICY_DIR_TOVPN],
+					     want->rt[BGP_VPN_POLICY_DIR_TOVPN]);
 	if (cur.export_vpn != want->export_vpn || rd_changed ||
 	    !bgp_vpn_rt_same(cur.rt[BGP_VPN_POLICY_DIR_TOVPN], want->rt[BGP_VPN_POLICY_DIR_TOVPN]) ||
 	    !bgp_vpn_label_same(&cur, want) || cur.label_per_nexthop != want->label_per_nexthop ||
@@ -609,6 +613,17 @@ unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 	/* TOVPN changed: a manual label not reserved yet is asked for again */
 	if (CHECK_FLAG(dirs, 1 << BGP_VPN_POLICY_DIR_TOVPN))
 		bgp_vpn_label_reserve(bgp, afi);
+	/*
+	 * What other instances took from this
+	 * one follows it, not a copy: the import route targets of the
+	 * instances that import it by name (the union of their sources'
+	 * export route targets), and the source an import from the VPN table
+	 * found for an accept-own route by the RD it carries.
+	 */
+	if (rt_export_changed)
+		vrf_import_source_changed(bgp, afi);
+	if (rd_changed)
+		vpn_leak_rd_changed(bgp, afi);
 
 	/* a direction switched off has nothing to install */
 	for (dir = 0; dir < BGP_VPN_POLICY_DIR_MAX; dir++)

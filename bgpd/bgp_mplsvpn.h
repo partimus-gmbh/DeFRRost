@@ -98,6 +98,23 @@ extern void vrf_import_from_vrf(struct bgp *to_bgp, struct bgp *from_bgp, const 
 				afi_t afi, safi_t safi);
 void vrf_unimport_from_vrf(struct bgp *to_bgp, struct bgp *from_bgp, const char *import_name,
 			   afi_t afi, safi_t safi);
+/*
+ * Both modes. What an importer took from
+ * another instance follows that instance, it is no copy kept:
+ * - vrf_import_source_changed(): the export route targets of from_bgp, a
+ *   source of `import vrf` in afi, changed: every instance that imports it
+ *   has its import route targets computed whole again and its imports
+ *   decided again.
+ * - vpn_leak_rd_changed(): the RD of bgp in afi (vpn_policy_rd()) was set,
+ *   changed or removed: every instance that imports from the VPN table in
+ *   afi decides its imports again, because the import of an accept-own
+ *   route takes as its source the instance of the RD the route carries
+ *   (bgp_lookup_by_rd()) and keeps it in the imported path.
+ * Each inside a leak hold of its own (nested in the caller's): withdrawn
+ * at once, imported again at the release.
+ */
+extern void vrf_import_source_changed(struct bgp *from_bgp, afi_t afi);
+extern void vpn_leak_rd_changed(struct bgp *bgp, afi_t afi);
 bool srv6_sid_compose(struct in6_addr *sid_value, struct srv6_locator *locator, uint32_t sid_func);
 
 /*

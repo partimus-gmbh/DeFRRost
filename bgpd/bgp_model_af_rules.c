@@ -419,6 +419,11 @@ const struct bgp_model_af_row bgp_model_af_built[] = {
 	ROW_IN("vpn-leaking/export-label", FAM_VPN_LEAK, IN_NOT_VIEW),
 	ROW_IN("vpn-leaking/export-label-allocation", FAM_VPN_LEAK, IN_NOT_VIEW),
 	/*
+	 * the import between instances (bgpd/bgp_model_vpn.c), with its rules
+	 * (vpn_import_validate() in bgpd/bgp_model_rules.c)
+	 */
+	ROW_IN("vpn-leaking/import-from-instance", FAM_VPN_LEAK, IN_NOT_VIEW),
+	/*
 	 * of the VPN families, which the base instance alone has in the
 	 * schema: the row names that kind, as the rows of network/rd-* do
 	 * (the families are not base_only, so a row of every kind would claim
@@ -447,8 +452,8 @@ const struct bgp_model_af_row bgp_model_af_not_built[] = {
 	ROW("distance-by-source/access-list", FAM_DBS),
 	/*
 	 * af-vpn-leaking, not of a view (bgp_model_af_not_of_family): the
-	 * route-maps name policy objects, not built; the SRv6 SID, flowspec
-	 * redirect and import-from-instance are not built either
+	 * route-maps name policy objects, not built; the SRv6 SID and flowspec
+	 * redirect are not built either
 	 */
 	ROW_IN("vpn-leaking/export-route-map", FAM_VPN_LEAK, IN_NOT_VIEW),
 	ROW_IN("vpn-leaking/import-route-map", FAM_VPN_LEAK, IN_NOT_VIEW),
@@ -456,7 +461,6 @@ const struct bgp_model_af_row bgp_model_af_not_built[] = {
 	ROW_IN("vpn-leaking/flowspec-redirect-import-route-target/as2", FAM_VPN_LEAK, IN_NOT_VIEW),
 	ROW_IN("vpn-leaking/flowspec-redirect-import-route-target/ipv4", FAM_VPN_LEAK, IN_NOT_VIEW),
 	ROW_IN("vpn-leaking/flowspec-redirect-import-route-target/as4", FAM_VPN_LEAK, IN_NOT_VIEW),
-	ROW_IN("vpn-leaking/import-from-instance", FAM_VPN_LEAK, IN_NOT_VIEW),
 	/* af-srv6-sid-export, of the base instance */
 	ROW_IN("srv6-sid-export/sid", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_BASE),
 	ROW_IN("srv6-sid-export/behavior-dt46", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_BASE),
