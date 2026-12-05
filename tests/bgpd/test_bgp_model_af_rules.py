@@ -18,7 +18,6 @@ ENTRIES = [
     "redistribute-table",
     "redistribute-table-direct",
     "distance-by-source",
-    "import-from-instance",
 ]
 BASE_ENTRIES = ["rd-as2", "rd-ipv4", "rd-as4", "install-interface"]
 SCALARS = [
@@ -91,6 +90,7 @@ BUILT = [
     "vpn-leaking/export-label",
     "vpn-leaking/export-label-allocation",
     "retain-all-vpn-routes",
+    "vpn-leaking/import-from-instance",
 ]
 
 CASES = [

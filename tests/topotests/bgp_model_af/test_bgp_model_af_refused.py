@@ -10,18 +10,19 @@ running and with bgpd stopped, mgmtd refuses from the same code
 writes, and every leaf a tree writes itself, by the path of the node, as not
 built or as not of its family.
 
-Refused here: a bare entry of vpn-leaking/import-from-instance at the base
-instance and in a view (not of a view's family), a bare entry of each of
-the four redistribute lists in a view (not of its family), an
-install-interface item, and one leaf of each family that has one bgpd does
-not build (the SID and route-maps of the leaking, and
-retain-all-vpn-routes). The other lists (network, aggregate, redistribute
-of the base instance, distance-by-source, the rd lists of VPN): their
-entries are taken, see test_bgp_model_af_lists_refused.py for their rules.
-Each refused commit leaves running and candidate as they were, and with
-bgpd running what bgpd holds ("show bgp state-text") and r2's session. A
-commit with every family empty is taken, with bgpd running and stopped;
-bgpd started again takes mgmtd's running in full.
+Refused here: a bare entry of vpn-leaking/import-from-instance in a view
+(not of a view's family; built in the
+base instance and the tenants, bgp_model_vpn/), a bare entry of each of
+the four redistribute lists in a view (not of its family), an install-interface item, and one leaf of each family that has
+one bgpd does not build (the SID and route-maps of the leaking, and
+retain-all-vpn-routes). The
+other lists (network, aggregate, redistribute of the base instance,
+distance-by-source, the rd lists of VPN): their entries are taken, see
+test_bgp_model_af_lists_refused.py for their rules. Each refused
+commit leaves running and candidate as they were, and with bgpd running
+what bgpd holds ("show bgp state-text") and r2's session. A commit with
+every family empty is taken, with bgpd running and stopped; bgpd started
+again takes mgmtd's running in full.
 """
 
 import os
@@ -90,17 +91,18 @@ def view(data):
 # the family, the data and the node the refusal names. A list entry with
 # one key is named with its key; of more keys the order is libyang's, so
 # the name is checked up to the first predicate.
-ENTRIES = [
+# none left: import-from-instance is built (VIEW_ENTRIES)
+ENTRIES = []
+
+# The redistribute lists, which bgpd builds in the base instance:
+# a view takes no zebra routes, its entries are not of the family.
+# import-from-instance: a view leaks nothing.
+VIEW_ENTRIES = [
     (
         "ipv6-unicast",
         {"vpn-leaking": {"import-from-instance": [{"instance": "base"}]}},
         "vpn-leaking/import-from-instance[instance='base']",
     ),
-]
-
-# The redistribute lists, which bgpd builds in the base instance: a view
-# takes no zebra routes, its entries are not of the family.
-VIEW_ENTRIES = [
     (
         "ipv4-unicast",
         {"redistribute": [{"protocol": "static"}]},

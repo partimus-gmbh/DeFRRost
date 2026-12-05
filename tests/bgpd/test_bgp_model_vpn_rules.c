@@ -13,7 +13,14 @@
  * - an RD is used by one instance at most, its two families may share
  *   it, the cases are compared as typed;
  * - a manual label is used by one instance at most, its two families
- *   may share it, auto is no label of its own.
+ *   may share it, auto is no label of its own;
+ * - the import between instances (import-from-instance): the
+ *   helpers (the VRF an entry names, by the service; the key of an
+ *   instance; whether an instance is imported); another instance, with
+ *   BGP; no leaking with the VPN table in a family that imports or is
+ *   imported, a pure importer writes no RD or export route target either;
+ *   a source writes its RD; an RD used once, over a source's RD; the AS
+ *   rule of the leaking and the rule that a view has none, for an entry.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -26,6 +33,7 @@
 #include "lib_vty.h"
 #include "northbound.h"
 #include "printfrr.h"
+#include "vrf.h"
 #include "vty.h"
 #include "yang.h"
 #include "yang_wrappers.h"
@@ -281,6 +289,135 @@ static void unique_rd_label_cases(void)
 		       TENANTS(T("t1", V4(EXPORT_ALL("2", "200"))))));
 }
 
+#define IMP(key)   "\"import-from-instance\":[{\"instance\":\"" key "\"}]"
+#define BASE_V4_AT "/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking/"
+#define T1_V4_AT                                                                                  \
+	"/frr-services:services/l3vpn[name='t1']/frr-bgp:bgp/address-family/ipv4-unicast/"        \
+	"vpn-leaking/"
+
+static void import_helper_cases(void)
+{
+	struct lyd_node *tree;
+	const struct lyd_node *entry, *t1;
+	bool ok;
+
+	tree = parsed(TREE2(BASE(V4(IMP("t1"))),
+			    TENANTS("{\"name\":\"t1\",\"vrf\":\"red\",\"frr-bgp:bgp\":{"
+				    "\"autonomous-system\":65001" V4(IMP("base")) "}}")));
+	entry = tree ? yang_dnode_get(tree, BASE_V4_AT "import-from-instance[instance='t1']")
+		     : NULL;
+	ok = entry && bgp_model_vpn_import_vrf(entry) &&
+	     !strcmp(bgp_model_vpn_import_vrf(entry), "red");
+	check("import helper: an entry names the VRF of the service it names", ok);
+
+	t1 = tree ? yang_dnode_get(tree, "/frr-services:services/l3vpn[name='t1']/frr-bgp:bgp")
+		  : NULL;
+	entry = t1 ? yang_dnode_get(t1, "address-family/ipv4-unicast/vpn-leaking/"
+					"import-from-instance[instance='base']")
+		   : NULL;
+	ok = entry && bgp_model_vpn_import_vrf(entry) &&
+	     !strcmp(bgp_model_vpn_import_vrf(entry), vrf_get_default_name());
+	check("import helper: base names the default VRF", ok);
+
+	ok = t1 && !strcmp(bgp_model_instance_key(t1), "t1") &&
+	     !strcmp(bgp_model_instance_key(yang_dnode_get(tree, "/frr-bgp:bgp")), "base");
+	check("import helper: the key of an instance is its service's name or base", ok);
+
+	ok = tree && bgp_model_vpn_imported(tree, "ipv4-unicast", "t1") &&
+	     bgp_model_vpn_imported(tree, "ipv4-unicast", "base") &&
+	     !bgp_model_vpn_imported(tree, "ipv6-unicast", "t1");
+	check("import helper: an instance is imported in the family that names it", ok);
+	lyd_free_all(tree);
+
+	tree = parsed(TREE2(BASE(""), TENANTS(T("t1", V4(IMP("t2"))) ",{\"name\":\"t2\"}")));
+	entry = tree ? yang_dnode_get(tree, "/frr-services:services/l3vpn[name='t1']/frr-bgp:bgp/"
+					    "address-family/ipv4-unicast/vpn-leaking/"
+					    "import-from-instance[instance='t2']")
+		     : NULL;
+	check("import helper: an l3vpn without BGP names no VRF",
+	      entry && !bgp_model_vpn_import_vrf(entry));
+	lyd_free_all(tree);
+}
+
+/* The rules of the leaking for the import between instances */
+static void import_rule_cases(void)
+{
+	refused("instance import: the base instance imports from itself",
+		TREE(BASE(V4(IMP("base")))),
+		BASE_V4_AT "import-from-instance[instance='base']: " BGP_MODEL_VPN_IMPORT_SELF);
+	refused("instance import: a tenant imports from itself",
+		TREE2(BASE(""), TENANTS(T("t1", V4(IMP("t1"))))),
+		T1_V4_AT "import-from-instance[instance='t1']: " BGP_MODEL_VPN_IMPORT_SELF);
+	refused("instance import: an l3vpn without BGP",
+		TREE2(BASE(""), TENANTS(T("t1", V4(IMP("t2"))) ",{\"name\":\"t2\"}")),
+		T1_V4_AT "import-from-instance[instance='t2']: " BGP_MODEL_VPN_IMPORT_NO_BGP);
+	accepted("instance import: a tenant imports the base instance",
+		 TREE2(BASE(V4(RD("as2", "65001", "1"))), TENANTS(T("t1", V4(IMP("base"))))));
+	accepted("instance import: the base instance imports a tenant",
+		 TREE2(BASE(V4(IMP("t1"))), TENANTS(T("t1", V4(RD("as2", "65001", "1"))))));
+	accepted("instance import: two instances import each other",
+		 TREE2(BASE(V4(IMP("t1") "," RD("as2", "65001", "1"))),
+		       TENANTS(T("t1",
+				 V4(IMP("base") "," RD("as2", "65001", "2") "," RT("export"))))));
+	refused("importer: the importer exports to the VPN table",
+		TREE2(BASE(V4(RD("as2", "65001", "1"))),
+		      TENANTS(T("t1", V4(IMP("base") "," EXPORT_ALL("2", "100"))))),
+		T1_V4_AT "export-to-vpn: " BGP_MODEL_VPN_IMPORTER_LEAKS);
+	refused("importer: the importer imports from the VPN table",
+		TREE2(BASE(V4(RD("as2", "65001", "1"))),
+		      TENANTS(T("t1", V4(IMP("base") "," IMPORT "," RT("import"))))),
+		T1_V4_AT "import-from-vpn: " BGP_MODEL_VPN_IMPORTER_LEAKS);
+	refused("importer: an importer that is no source writes an RD",
+		TREE2(BASE(V4(RD("as2", "65001", "1"))),
+		      TENANTS(T("t1", V4(IMP("base") "," RD("as2", "65001", "2"))))),
+		T1_V4_AT "export-route-distinguisher: " BGP_MODEL_VPN_IMPORTER_LEAKS);
+	refused("importer: an importer that is no source writes an export route target",
+		TREE2(BASE(V4(RD("as2", "65001", "1"))),
+		      TENANTS(T("t1", V4(IMP("base") "," RT("export"))))),
+		T1_V4_AT "export-route-target: " BGP_MODEL_VPN_IMPORTER_LEAKS);
+	refused("importer: the source has a label",
+		TREE2(BASE(V4(RD("as2", "65001", "1") "," LABEL("100"))),
+		      TENANTS(T("t1", V4(IMP("base"))))),
+		BASE_V4_AT "export-label: " BGP_MODEL_VPN_SOURCE_LEAKS);
+	refused("importer: the source writes its label allocation",
+		TREE2(BASE(V4(RD("as2", "65001", "1") ",\"export-label-allocation\":\"per-vrf\"")),
+		      TENANTS(T("t1", V4(IMP("base"))))),
+		BASE_V4_AT "export-label-allocation: " BGP_MODEL_VPN_SOURCE_LEAKS);
+	refused("importer: the source has an export next hop",
+		TREE2(BASE(V4(RD("as2", "65001", "1") ",\"export-next-hop\":\"192.0.2.1\"")),
+		      TENANTS(T("t1", V4(IMP("base"))))),
+		BASE_V4_AT "export-next-hop: " BGP_MODEL_VPN_SOURCE_LEAKS);
+	refused("importer: the source imports from the VPN table",
+		TREE2(BASE(V4(RD("as2", "65001", "1") "," IMPORT "," RT("import"))),
+		      TENANTS(T("t1", V4(IMP("base"))))),
+		BASE_V4_AT "import-from-vpn: " BGP_MODEL_VPN_SOURCE_LEAKS);
+	refused("source RD: a source without an RD",
+		TREE2(BASE(""), TENANTS(T("t1", V4(IMP("base"))))),
+		"/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking: " BGP_MODEL_VPN_SOURCE_NO_RD);
+	accepted("source RD: a source with its RD and export route target",
+		 TREE2(BASE(V4(RD("ipv4", "\"192.0.2.1\"", "1") "," RT("export"))),
+		       TENANTS(T("t1", V4(IMP("base"))))));
+	accepted("importer: the families are apart",
+		 TREE2(BASE(V46(IMP("t1"), "")),
+		       TENANTS(T("t1", V46(RD("as2", "65001", "2"), EXPORT_ALL("3", "100"))))));
+	accepted("importer: the switches written false in an importer",
+		 TREE2(BASE(V4(RD("as2", "65001", "1"))),
+		       TENANTS(T("t1", V4(IMP("base") ",\"export-to-vpn\":false,"
+						      "\"import-from-vpn\":false")))));
+	refused("RD: a source's RD is an exporter's",
+		TREE2(BASE(V4(IMP("t1"))),
+		      TENANTS(T("t1", V4(RD("as2", "65001",
+					    "1"))) "," T("t2", V4(EXPORT_ALL("1", "100"))))),
+		"export-route-distinguisher as2 65001:1 is in l3vpn t1 and in l3vpn t2: " BGP_MODEL_VPN_SHARED_RD);
+	refused("base AS: a tenant imports without a base instance",
+		TREE(TENANTS(T("t1", V4(IMP("t2"))) "," T("t2", V4(RD("as2", "65001", "1"))))),
+		T1_V4 BGP_MODEL_VPN_NO_BASE);
+	refused("view: import-from-instance in a view",
+		TREE(BASE(",\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010" V4(
+			IMP("base")) "}]")),
+		"view v1: /frr-bgp:bgp/view[name='v1']/address-family/ipv4-unicast/vpn-leaking/import-from-instance[instance='base']: " BGP_MODEL_NOT_OF_FAMILY);
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -295,6 +432,8 @@ int main(int argc, char **argv)
 	export_import_cases();
 	base_as_view_cases();
 	unique_rd_label_cases();
+	import_helper_cases();
+	import_rule_cases();
 
 	printf("end.\n");
 
