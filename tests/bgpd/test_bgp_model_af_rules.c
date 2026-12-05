@@ -31,10 +31,12 @@
  * - the families of a tenant taken with the rules of the base
  *   instance's, the route-maps not built;
  * - the vpn-leaking of the base instance and of a tenant taken
- *   (but its route-maps, its SID, flowspec redirect and
- *   import-from-instance), not of the family in a view, and
- *   retain-all-vpn-routes taken; the rules of the leaking are
- *   test_bgp_model_vpn_rules.c's.
+ *   (but its route-maps, its SID and flowspec redirect), not of the family
+ *   in a view, and retain-all-vpn-routes taken; the rules of the
+ *   leaking are test_bgp_model_vpn_rules.c's;
+ * - import-from-instance taken in the base instance and a
+ *   tenant, each naming the other as a source with its RD; its rules
+ *   and its refusal in a view are test_bgp_model_vpn_rules.c's.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -402,9 +404,10 @@ static const struct {
 	{ "distance-by-source",
 	  "\"ipv4-multicast\":{\"distance-by-source\":[{" P4 ",\"distance\":100}]}",
 	  "ipv4-multicast/distance-by-source[prefix='192.0.2.0/24']", true },
-	{ "import-from-instance",
-	  "\"ipv6-unicast\":{\"vpn-leaking\":{\"import-from-instance\":[{\"instance\":\"base\"}]}}",
-	  "ipv6-unicast/vpn-leaking/import-from-instance[instance='base']", false },
+	/*
+	 * import-from-instance is built: a bare entry names an instance that
+	 * must be a source, see import_from_instance_taken()
+	 */
 };
 
 /* The lists of the base instance only; the rd lists bgpd builds. */
@@ -471,12 +474,8 @@ static void walk_cases(void)
 		snprintfrr(name, sizeof(name), "walk: a bare %s entry of a view", entries[i].name);
 		snprintfrr(json, sizeof(json), BGP(VIEW(AF("%s"))), entries[i].data);
 		snprintfrr(node, sizeof(node), "view v1: " VIEW_AF "%s", entries[i].node);
-		/*
-		 * a view has no redistribution and no leaking: not of the
-		 * family
-		 */
-		if (!strncmp(entries[i].name, "redistribute", strlen("redistribute")) ||
-		    !strcmp(entries[i].name, "import-from-instance"))
+		/* a view has no redistribution: not of the family */
+		if (!strncmp(entries[i].name, "redistribute", strlen("redistribute")))
 			not_of_family(name, json, node);
 		else if (entries[i].built)
 			accepted(name, json);
@@ -740,7 +739,41 @@ static const struct {
 	{ "vpn-leaking/export-label-allocation",
 	  "\"vpn-leaking\":{\"export-label-allocation\":\"per-next-hop\"}" },
 	{ "retain-all-vpn-routes", "\"retain-all-vpn-routes\":false" },
+	/* no data, import_from_instance_taken() */
+	{ "vpn-leaking/import-from-instance", NULL },
 };
+
+#define IMPORT_OF(key) "\"vpn-leaking\":{\"import-from-instance\":[{\"instance\":\"" key "\"}]}"
+#define SOURCE_RD                                                                                 \
+	"\"vpn-leaking\":{\"export-route-distinguisher\":{\"as2\":{\"administrator\":65001,"      \
+	"\"assigned-number\":1}}}"
+/* The base instance with a family (name, body), the tenant t1 with one (name, body). */
+#define BASE_AND_T1                                                                               \
+	"{\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"address-family\":{\"%s\":{%s}}},"        \
+	"\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\",\"frr-bgp:bgp\":{"                \
+	"\"autonomous-system\":65001,\"address-family\":{\"%s\":{%s}}}}]}}"
+
+/*
+ * import-from-instance taken in fam (ipv4-unicast or ipv6-unicast): the
+ * base instance imports t1, then t1 imports the base instance, the source
+ * with its RD each time.
+ */
+static bool import_from_instance_taken(const char *fam)
+{
+	char json[1024], errmsg[1024];
+	bool ok;
+
+	snprintfrr(json, sizeof(json), BASE_AND_T1, fam, IMPORT_OF("t1"), fam, SOURCE_RD);
+	ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_OK;
+	if (!ok)
+		printf("the base instance imports t1 in %s: %s\n", fam, errmsg);
+	snprintfrr(json, sizeof(json), BASE_AND_T1, fam, SOURCE_RD, fam, IMPORT_OF("base"));
+	if (rules_on(json, errmsg, sizeof(errmsg)) != NB_OK) {
+		printf("t1 imports the base instance in %s: %s\n", fam, errmsg);
+		ok = false;
+	}
+	return ok;
+}
 
 /* Whether table has the row of path in af of an instance of kind. */
 static bool has_row_in(const struct bgp_model_af_row *table, const char *path,
@@ -786,6 +819,16 @@ static void built_cases(void)
 	check("built: every row of the built table has its case", all_listed);
 
 	for (i = 0; i < array_size(built_leaves); i++) {
+		/* a case of its own, in both families of its row */
+		if (!built_leaves[i].data) {
+			snprintfrr(name, sizeof(name),
+				   "built: %s taken in each kind of instance of its row",
+				   built_leaves[i].path);
+			ok = import_from_instance_taken("ipv4-unicast");
+			ok = import_from_instance_taken("ipv6-unicast") && ok;
+			check(name, ok);
+			continue;
+		}
 		ok = true;
 		places = 0;
 		for (af = 0; af < BGP_MODEL_AF_COUNT; af++) {

@@ -4,9 +4,8 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-A saved configuration with an entry bgpd does not build, loaded at the
-start of r1. The entry is one of vpn-leaking/import-from-instance (bgpd
-builds the networks).
+A saved configuration with a node bgpd does not build, loaded at the start
+of r1. The node is vpn-leaking/export-srv6-sid (not built).
 
 The YANG section of frr.conf (behind "yang-config json") is loaded after
 the text part in one commit of its own (mgmtd/mgmt_yang_section.c): a
@@ -59,16 +58,9 @@ NOT_LOADED = "The YANG section of %s was not loaded, it is saved in %s" % (
 )
 
 ENTRY = {
-    "address-family": {
-        "ipv4-unicast": {
-            "vpn-leaking": {"import-from-instance": [{"instance": "base"}]}
-        }
-    }
+    "address-family": {"ipv4-unicast": {"vpn-leaking": {"export-srv6-sid": "auto"}}}
 }
-ENTRY_PATH = (
-    "/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking/"
-    "import-from-instance[instance='base']"
-)
+ENTRY_PATH = "/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking/export-srv6-sid"
 
 
 @pytest.fixture(scope="module")
@@ -128,7 +120,7 @@ def test_a_saved_entry_keeps_the_section_out(tgen):
     assert " ip address 192.0.2.1/24" in r1.vtysh_cmd("show running-config")
     assert "router bgp" not in state_text(r1), state_text(r1)
     assert neighbor(r2, R1).get("bgpState") != "Established"
-    assert "import-from-instance" in r1.run("cat %s" % REJECTED)
+    assert "export-srv6-sid" in r1.run("cat %s" % REJECTED)
 
 
 def test_the_same_tree_without_the_entry_loads(tgen):

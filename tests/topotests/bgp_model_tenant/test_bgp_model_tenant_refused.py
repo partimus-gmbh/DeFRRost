@@ -8,12 +8,13 @@ Nothing of a tenant's BGP and no labeled unicast
 of a view is accepted and ignored.
 
 - The BGP of a tenant (/frr-services:services/l3vpn/frr-bgp:bgp): bgpd builds
-  its instance leaves (bgp_model_vpn/). What it does not build yet is refused
-  by the path of the node (bgpd/bgp_model_rules.c, which mgmtd compiles): of
-  the vpn-leaking of a family its SID, route-maps and import-from-instance.
-  It builds the neighbors and the rest of the families; labeled unicast of a
-  tenant's neighbor or neighbor-defaults is refused as not of the family. An
-  l3vpn named "base" is refused.
+  its instance leaves (bgp_model_vpn/). What it does
+  not build yet is refused by the path of the node (bgpd/bgp_model_rules.c,
+  which mgmtd compiles): of the vpn-leaking of a family its
+  SID and route-maps. It builds the neighbors and the rest of the
+  families;
+  labeled unicast of a tenant's neighbor or neighbor-defaults is refused
+  as not of the family. An l3vpn named "base" is refused.
 - An l3vpn without BGP is taken: bgpd runs no instance for it.
 - Labeled unicast is a family of the base instance alone: a
   network of a view there, a view's neighbor and its neighbor-defaults
