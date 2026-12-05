@@ -352,6 +352,7 @@ def test_router_id_from_zebra():
 
     expect(functools.partial(router_id_is, old), "bgpd takes zebra's router-id")
     expect(generated_from(r1, old), "the RD and route-targets of {}".format(old))
+    old_rd = leak_state(r1)["rd"]
 
     r1.vtysh_cmd(
         "configure terminal\nvrf ORANGE\n ip router-id {}".format(ORANGE_NEW_ID)
@@ -368,6 +369,91 @@ def test_router_id_from_zebra():
         "the RD and route-targets of {}".format(ORANGE_NEW_ID),
     )
     expect(functools.partial(vrf_has, r1, "BLUE", ORANGE_NET), "ORANGE's route in BLUE")
+
+    # The whole RD, the downstream peer, and a
+    # cold start of the same configuration: the router-id part
+    # alone and the live state alone showed neither.
+    live = leak_state(r1)
+    assert live["rd"] == "{}:{}".format(ORANGE_NEW_ID, index_of(old_rd)), (
+        "ORANGE's RD {} after the change, not the new router-id with the "
+        "index of {}".format(live["rd"], old_rd)
+    )
+    _, r2, r3 = routers()
+    for rd in (old_rd, live["rd"]):
+        expect(
+            functools.partial(vpn_lacks, r3, rd, ORANGE_NET),
+            "ORANGE's named export under {} reached r3".format(rd),
+        )
+
+    before = [(r2, connections(r2)), (r3, connections(r3))]
+    assert "[OK]" in r1.vtysh_cmd("write memory")
+    r1.net.killRouterDaemons(["bgpd"])
+    error = r1.net.startRouterDaemons(["bgpd"])
+    assert error == "", "r1: starting bgpd: {}".format(error)
+    for peer, count in before:
+        expect(
+            functools.partial(new_session, peer, count),
+            "{}'s session to r1 after the restart of bgpd".format(peer.name),
+            count=90,
+        )
+    expect(
+        functools.partial(router_id_is, ORANGE_NEW_ID),
+        "bgpd takes zebra's router-id of ORANGE at its start",
+    )
+    expect(
+        generated_from(r1, ORANGE_NEW_ID),
+        "the RD and route-targets of {} at a start".format(ORANGE_NEW_ID),
+    )
+    cold = leak_state(r1)
+    # the index is given at the start in the order the instances are made:
+    # the RD's index part may differ, the route-targets follow the RD
+    assert index_free(cold) == index_free(live), "cold start {}, live {}".format(
+        cold, live
+    )
+    expect(
+        functools.partial(vrf_has, r1, "BLUE", ORANGE_NET),
+        "ORANGE's route in BLUE at a start",
+    )
+    expect(
+        functools.partial(vpn_lacks, r3, cold["rd"], ORANGE_NET),
+        "ORANGE's named export reached r3 at a start",
+    )
+
+
+def leak_state(r1):
+    "ORANGE's RD and export route-targets and BLUE's import route-targets."
+    orange = route_leak(r1, "ORANGE")
+    return {
+        "rd": orange.get("routeDistinguisher", ""),
+        "export": orange.get("exportRts", ""),
+        "import": route_leak(r1, "BLUE").get("importRts"),
+    }
+
+
+def index_of(rd):
+    "The index part of a generated RD router-id:index."
+    return rd.rsplit(":", 1)[-1]
+
+
+def index_free(state):
+    "state with the RD's index in each value replaced, to compare two starts."
+    index = ":" + index_of(state["rd"])
+    return {key: str(value).replace(index, ":N") for key, value in state.items()}
+
+
+def connections(router):
+    "How many sessions router has established with r1 so far."
+    output = json.loads(router.vtysh_cmd("show bgp neighbors json"))
+    return sum(peer.get("connectionsEstablished", 0) for peer in output.values())
+
+
+def new_session(router, before):
+    "A check: router has a session to r1 newer than the count before."
+    output = json.loads(router.vtysh_cmd("show bgp neighbors json"))
+    up = [peer.get("bgpState") == "Established" for peer in output.values()]
+    if connections(router) > before and up and all(up):
+        return None
+    return "{}: no new session to r1".format(router.name)
 
 
 if __name__ == "__main__":

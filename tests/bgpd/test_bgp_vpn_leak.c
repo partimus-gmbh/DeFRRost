@@ -39,6 +39,7 @@
 #include "bgpd/bgp_leak_hold.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_rd.h"
+#include "bgpd/bgp_rd_index.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_table.h"
@@ -747,6 +748,192 @@ static void accept_own_case(void)
 }
 
 /*
+ * The subtype of a received route changes, and the
+ * next receipt or withdrawal comes before the best-path run reaps the path
+ * stored before (nothing runs the work queue in this program). Each
+ * sequence on a prefix of its own, so no removed path of another is in its
+ * way.
+ */
+static void subtype_change_case(void)
+{
+	struct bgp_path_info *pi, *imported;
+	int count, first;
+
+	configure(INST_RED, AF4, "rt vpn export 65001:1");
+
+	assert(str2prefix("10.10.2.0/24", &own_p));
+	receive(false);
+	receive(true);
+	imported = stored(&count);
+	assert(count == 1 && imported->sub_type == BGP_ROUTE_IMPORTED);
+	probe_call("the withdrawal, the path stored as received not reaped yet");
+	probe_set_running(true);
+	first = probe_calls_total();
+	withdraw();
+	probe_set_running(false);
+	stored(&count);
+	probe_due("after it", "the live paths of peer2", count, 0);
+	probe_due("after it", "the imports of the accepted path withdrawn",
+		  called_with(first, "vpn_leak_to_vrf_withdraw", (uintptr_t)imported), true);
+	probe_end_case("a changed subtype", "received, accepted, withdrawn before the reap");
+
+	assert(str2prefix("10.10.3.0/24", &own_p));
+	receive(false);
+	receive(true);
+	imported = stored(&count);
+	assert(count == 1 && imported->sub_type == BGP_ROUTE_IMPORTED);
+	probe_call("the accepted route again, the path stored as received not reaped yet");
+	receive(true);
+	pi = stored(&count);
+	probe_due("after it", "the live paths of peer2", count, 1);
+	probe_due("after it", "the accepted path kept", pi == imported, true);
+	probe_end_case("a changed subtype", "received, accepted, accepted again before the reap");
+	withdraw();
+
+	assert(str2prefix("10.10.4.0/24", &own_p));
+	receive(false);
+	receive(true);
+	imported = stored(&count);
+	assert(count == 1 && imported->sub_type == BGP_ROUTE_IMPORTED);
+	probe_call("the route not our own again, the path stored as received not reaped yet");
+	probe_set_running(true);
+	first = probe_calls_total();
+	receive(false);
+	probe_set_running(false);
+	pi = stored(&count);
+	probe_due("after it", "the live paths of peer2", count, 1);
+	probe_due("after it", "the path stored as received",
+		  pi && pi->sub_type == BGP_ROUTE_NORMAL, true);
+	probe_due("after it", "the imports of the accepted path withdrawn",
+		  called_with(first, "vpn_leak_to_vrf_withdraw", (uintptr_t)imported), true);
+	probe_end_case("a changed subtype", "received, accepted, received again before the reap");
+	withdraw();
+
+	configure(INST_RED, AF4, "no rt vpn export");
+}
+
+/* peer2 sends own_p as an ordinary route, with the route-target 65001:1 or without any. */
+static void receive_plain(bool with_rt)
+{
+	struct attr attr;
+	mpls_label_t label;
+
+	bgp_attr_default_set(&attr, def, BGP_ORIGIN_IGP);
+	attr.mp_nexthop_global_in.s_addr = htonl(0xc000020a);
+	attr.mp_nexthop_len = BGP_ATTR_NHLEN_VPNV4;
+	if (with_rt)
+		bgp_attr_set_ecommunity(&attr,
+					ecommunity_intern(
+						ecommunity_str2com("65001:1",
+								   ECOMMUNITY_ROUTE_TARGET, 0)));
+	memset(&attr.attr_intern_reuse, 0, sizeof(attr.attr_intern_reuse));
+	attr.attr_intern_reuse.parsed_attr = &attr;
+	encode_label(100, &label);
+	bgp_set_valid_label(&label);
+	bgp_update(peer2, &own_p, 0, &attr, AFI_IP, SAFI_MPLS_VPN, ZEBRA_ROUTE_BGP,
+		   BGP_ROUTE_NORMAL, &own_rd, &label, 1, 0, NULL, NULL);
+	bgp_attr_unintern_sub(&attr);
+}
+
+/*
+ * An UPDATE that drops the last extended community of
+ * the route takes back the imports its route-targets made, as one that
+ * changes them does.
+ */
+static void last_extcommunity_case(void)
+{
+	struct bgp_path_info *pi, *old;
+	int count, first;
+
+	assert(str2prefix("10.10.5.0/24", &own_p));
+	receive_plain(true);
+	old = stored(&count);
+	assert(count == 1 && old->sub_type == BGP_ROUTE_NORMAL);
+
+	probe_call("the same route without extended communities");
+	probe_set_running(true);
+	first = probe_calls_total();
+	receive_plain(false);
+	probe_set_running(false);
+	pi = stored(&count);
+	probe_due("after it", "the paths of peer2", count, 1);
+	probe_due("after it", "the path kept, retain-all", pi == old, true);
+	probe_due("after it", "the imports of the route-targets it had withdrawn",
+		  called_with(first, "vpn_leak_to_vrf_withdraw", (uintptr_t)old), true);
+	probe_end_case("an UPDATE", "without its last extended community");
+
+	probe_call("the route-target again");
+	probe_set_running(true);
+	first = probe_calls_total();
+	receive_plain(true);
+	probe_set_running(false);
+	probe_due("after it", "a withdrawal of imports",
+		  calls_of(first, "vpn_leak_to_vrf_withdraw", NULL), 0);
+	probe_due("after it", "the import walk",
+		  calls_of(first, "vpn_leak_to_vrf_update", NULL) > 0, true);
+	probe_end_case("an UPDATE", "with an extended community again");
+	withdraw();
+}
+
+/*
+ * An instance made when no RD index is left
+ * (vrf_rd_id 0) derives no RD and no route-target for its export to VPN,
+ * where before it derived router-id:0, the RD every such instance shares.
+ */
+static char rd_holders[BGP_RD_INDEX_MAX + 1];
+
+/* The count of the import route-targets of bgp. */
+static uint32_t rt_count(const struct bgp *bgp)
+{
+	const struct ecommunity *rts = bgp->vpn_policy[AFI_IP].rtlist[BGP_VPN_POLICY_DIR_FROMVPN];
+
+	return rts ? rts->size : 0;
+}
+
+static uint16_t rd_held[BGP_RD_INDEX_MAX + 1];
+
+static void rd_index_zero_case(void)
+{
+	struct bgp *purple;
+	const struct vpn_policy *policy;
+	unsigned int n = 0, i;
+	uint32_t blue_rts;
+
+	while (n < array_size(rd_held) &&
+	       bgp_rd_index_alloc(&rd_held[n], BGP_RD_INDEX_TREE, &rd_holders[n]))
+		n++;
+	configure("router bgp 65001 vrf PURPLE", NULL, NULL);
+	purple = bgp_lookup_by_name("PURPLE");
+	assert(purple && purple->vrf_rd_id == 0);
+	policy = &purple->vpn_policy[AFI_IP];
+
+	blue_rts = rt_count(blue);
+	probe_call("BLUE imports from PURPLE, which has no RD index");
+	configure(INST_BLUE, AF4, "import vrf PURPLE");
+	probe_due("after it", "PURPLE has an RD to export with",
+		  CHECK_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_RD_SET) != 0, false);
+	probe_due("after it", "PURPLE's RD without a byte", rd_zero(&policy->tovpn_rd), true);
+	probe_due("after it", "PURPLE's export route-targets",
+		  policy->rtlist[BGP_VPN_POLICY_DIR_TOVPN] != NULL, false);
+	probe_due("after it", "BLUE's count of import route-targets", rt_count(blue), blue_rts);
+	probe_end_case("the RD index", "none left, a VRF-to-VRF export");
+
+	probe_call("a router-id change of PURPLE");
+	vpn_handle_router_id_update(purple, false, true);
+	probe_due("after it", "PURPLE has an RD to export with",
+		  CHECK_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_RD_SET) != 0, false);
+	probe_due("after it", "PURPLE's RD without a byte", rd_zero(&policy->tovpn_rd), true);
+	probe_due("after it", "PURPLE's export route-targets",
+		  policy->rtlist[BGP_VPN_POLICY_DIR_TOVPN] != NULL, false);
+	probe_end_case("the RD index", "none left, a router-id change");
+
+	configure(INST_BLUE, AF4, "no import vrf PURPLE");
+	configure("no router bgp 65001 vrf PURPLE", NULL, NULL);
+	for (i = 0; i < n; i++)
+		bgp_rd_index_release(rd_held[i], &rd_holders[i]);
+}
+
+/*
  * A hidden default instance is deleted a second time at the end of the
  * process (bgp_exit()): the unimport of that delete reads its lists, which
  * live as long as the instance.
@@ -825,6 +1012,9 @@ int main(void)
 	one_replay_case();
 	interest_kept_case();
 	accept_own_case();
+	subtype_change_case();
+	last_extcommunity_case();
+	rd_index_zero_case();
 	/* last: BLUE ends and is made again */
 	importer_end_case();
 	/* after all that need the default instance's neighbors: it is hidden and made again */

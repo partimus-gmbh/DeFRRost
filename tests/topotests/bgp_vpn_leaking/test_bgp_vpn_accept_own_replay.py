@@ -205,13 +205,28 @@ def received(r1):
     return None if RED_NET in output else "r2 has not sent {} again".format(RED_NET)
 
 
+def connections(r1):
+    "How many sessions to r2 r1 has established so far."
+    output = json.loads(r1.vtysh_cmd("show bgp neighbors {} json".format(R2)))
+    return output.get(R2, {}).get("connectionsEstablished", 0)
+
+
 def fresh_session(r1):
     """
     The cold start of the configuration: a new session to r2, its routes
-    received anew (the decision on them is then the one under test).
+    received anew (the decision on them is then the one under test). The
+    session is new when r1's count of established sessions to r2 went
+    up, an Established state alone may be the old session's.
     """
+    before = connections(r1)
     r1.vtysh_cmd("clear bgp {}".format(R2))
-    expect(functools.partial(established, r1), "r1's session to r2 again")
+
+    def new_session():
+        if connections(r1) <= before:
+            return "r1 has no new session to r2, {} established".format(before)
+        return established(r1)
+
+    expect(new_session, "r1's session to r2 again")
     expect(functools.partial(received, r1), "r2's route received again")
 
 
