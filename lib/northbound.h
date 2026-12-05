@@ -801,6 +801,16 @@ struct frr_yang_module_info {
 				  const struct nb_config_cbs *changes, char *errmsg,
 				  size_t errmsg_len);
 
+	/*
+	 * The schema paths of nodes of other modules (NULL-terminated, NULL:
+	 * none) whose change also runs validate_candidate: the nodes this
+	 * module's rules read beside its own, such as the vrf leaf of the
+	 * l3vpn entry that frr-bgp augments, which names the VRF of the
+	 * tenant's BGP. A change of such a node, or one that goes with a
+	 * deleted ancestor, counts as a change of this module.
+	 */
+	const char *const *validate_on;
+
 	/* Northbound callbacks. */
 	struct {
 		/* Data path of this YANG node. */
