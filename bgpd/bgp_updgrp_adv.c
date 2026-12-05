@@ -558,6 +558,9 @@ bool bgp_adj_out_set_subgroup(struct bgp_dest *dest,
 	bool refresh_pending = false;
 	/* the labels the path goes with */
 	struct bgp_labels adv_labels = {};
+	/* the update against the packed and the queued tuple */
+	struct bgp_labels *labels_cmp;
+	bool as_packed, as_queued;
 	struct bgp_debug_vrf dv = {
 		.name = "Unknown",
 		.id = VRF_UNKNOWN,
@@ -606,13 +609,34 @@ bool bgp_adj_out_set_subgroup(struct bgp_dest *dest,
 	 */
 	attr_new = bgp_attr_intern(attr);
 
+	/*
+	 * The labels the path goes to the
+	 * subgroup with (bgp_path_adv_labels()), not the received ones: a
+	 * local label that changes alone is no duplicate.
+	 */
+	bgp_path_adv_labels(dest, path, peer, afi, safi, adv_labels.label, &adv_labels.num_labels);
+
+	/*
+	 * An update is the tuple of its
+	 * attributes and its labels. It repeats what was packed last when both
+	 * are those of the packed tuple (adj->attr, adj->labels), and what is
+	 * queued when both are those of the queued tuple (baa->attr,
+	 * adv->labels). Comparing the attributes with the packed ones and the
+	 * labels with the queued ones would go wrong: packed (A, L1), queued
+	 * (B, L2), then (A, L2) would be taken for a duplicate, the queue
+	 * cancelled, and the peer would keep L1.
+	 */
+	labels_cmp = adv_labels.num_labels ? &adv_labels : NULL;
+	as_packed = attr_new == adj->attr && bgp_labels_cmp(labels_cmp, adj->labels);
+	as_queued = adj->adv && adj->adv->baa && attr_new == adj->adv->baa->attr &&
+		    bgp_labels_cmp(labels_cmp, adj->adv->labels);
+
 	/* The refresh walk clears FORCE_UPDATES before its replies are packed.
 	 * Until EoRR, the last packed attributes may still predate BoRR. Replace
 	 * a queued withdraw or different update even when returning to those
 	 * attributes. Refresh state belongs to live peers, not the group config.
 	 */
-	if (adj->adv && attr_new == adj->attr &&
-	    (!adj->adv->baa || attr_new != adj->adv->baa->attr)) {
+	if (adj->adv && as_packed && !as_queued) {
 		SUBGRP_FOREACH_PEER (subgrp, paf) {
 			if (CHECK_FLAG(PAF_PEER(paf)->af_sflags[afi][safi], PEER_STATUS_BORR_SEND)) {
 				refresh_pending = true;
@@ -621,18 +645,9 @@ bool bgp_adj_out_set_subgroup(struct bgp_dest *dest,
 		}
 	}
 
-	/*
-	 * The labels the path goes to the
-	 * subgroup with (bgp_path_adv_labels()), not the received ones: a
-	 * local label that changes alone is no duplicate.
-	 */
-	bgp_path_adv_labels(dest, path, peer, afi, safi, adv_labels.label, &adv_labels.num_labels);
-
 	if (CHECK_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_DUPLICATES) &&
 	    !CHECK_FLAG(subgrp->sflags, SUBGRP_STATUS_FORCE_UPDATES) && !refresh_pending &&
-	    ((attr_new == adj->attr) ||
-	     (adj->adv && adj->adv->baa && (attr_new == adj->adv->baa->attr))) &&
-	    bgp_labels_cmp(adv_labels.num_labels ? &adv_labels : NULL, adj->labels)) {
+	    (as_packed || as_queued)) {
 		if (debug) {
 			char attr_str[BUFSIZ] = {0};
 
@@ -649,8 +664,7 @@ bool bgp_adj_out_set_subgroup(struct bgp_dest *dest,
 		 * reply must still be sent even when normal processing sees a
 		 * duplicate before that reply leaves the queue.
 		 */
-		if (adj->adv && attr_new == adj->attr &&
-		    (!adj->adv->baa || attr_new != adj->adv->baa->attr)) {
+		if (adj->adv && as_packed && !as_queued) {
 			if (debug) {
 				zlog_debug("%s delete queued UPDATE (%s:%u:%u)%pBD, afi=%s, safi=%s",
 					   peer->host, dv.name, dv.id, dv.table_id, dest,
@@ -692,9 +706,8 @@ bool bgp_adj_out_set_subgroup(struct bgp_dest *dest,
 
 	adv->baa = bgp_advertise_attr_intern(subgrp->hash, attr_new);
 	adv->adj = adj;
-	/* the labels sent, see above */
-	bgp_labels_unintern(&adj->labels);
-	adj->labels = bgp_labels_intern(&adv_labels);
+	/* the queued labels, see above */
+	adv->labels = bgp_labels_intern(&adv_labels);
 
 	/* Add new advertisement to advertisement attribute list. */
 	bgp_advertise_add(adv->baa, adv);

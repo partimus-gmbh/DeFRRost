@@ -4463,6 +4463,17 @@ bgp_mplsvpn_handle_label_allocation(struct bgp *bgp, struct bgp_dest *dest,
 	struct interface *ifp;
 	struct bgp_interface *bgp_ifp;
 
+	/*
+	 * only the selected path holds a binding: a path that a better one
+	 * replaced and that stays in the table gives its local label and
+	 * zebra's swap back now. Kept, it would hold them until the path went,
+	 * and the walk of a switching flag
+	 * edit (bgp_mplsvpn_nh_label_bind_ifp_changed()) reaches selected
+	 * paths only.
+	 */
+	if (old_select && old_select != new_select)
+		bgp_mplsvpn_path_nh_label_bind_unlink(old_select);
+
 	if (bgp->allocate_mpls_labels[afi][SAFI_MPLS_VPN] && new_select) {
 		ifp = bgp_label_get_resolved_nh_iface(new_select);
 		if (ifp)
@@ -4479,13 +4490,9 @@ bgp_mplsvpn_handle_label_allocation(struct bgp *bgp, struct bgp_dest *dest,
 				bgp, dest, new_select);
 		else
 			bgp_mplsvpn_path_nh_label_bind_unlink(new_select);
-	} else {
-		if (new_select)
-			/* no mpls vpn allocation */
-			bgp_mplsvpn_path_nh_label_bind_unlink(new_select);
-		else if (old_select)
-			/* unlink old selection if any */
-			bgp_mplsvpn_path_nh_label_bind_unlink(old_select);
+	} else if (new_select) {
+		/* no mpls vpn allocation */
+		bgp_mplsvpn_path_nh_label_bind_unlink(new_select);
 	}
 }
 
@@ -6196,8 +6203,9 @@ static bool bgp_accept_own(struct peer *peer, afi_t afi, safi_t safi,
  * route is looked up under both subtypes the admission can give it: what
  * was stored decides what a cleanup removes, never the decision of now.
  */
-static struct bgp_path_info *bgp_received_path_find(struct bgp_dest *dest, struct peer *peer,
-						    int type, int sub_type, uint32_t addpath_id)
+/* The path stored under exactly this subtype, removed or not. */
+static struct bgp_path_info *bgp_received_path_get(struct bgp_dest *dest, struct peer *peer,
+						   int type, int sub_type, uint32_t addpath_id)
 {
 	struct bgp_table *table = bgp_dest_table(dest);
 	struct bgp_path_info lookup = { .net = dest,
@@ -6205,14 +6213,33 @@ static struct bgp_path_info *bgp_received_path_find(struct bgp_dest *dest, struc
 					.type = type,
 					.sub_type = sub_type,
 					.addpath_rx_id = addpath_id };
-	struct bgp_path_info *pi;
 
-	pi = bgp_pi_hash_find(&table->pi_hash, &lookup);
-	if (pi || type != ZEBRA_ROUTE_BGP || sub_type != BGP_ROUTE_NORMAL ||
-	    table->safi != SAFI_MPLS_VPN)
-		return pi;
-	lookup.sub_type = BGP_ROUTE_IMPORTED;
 	return bgp_pi_hash_find(&table->pi_hash, &lookup);
+}
+
+/*
+ * A change of the subtype leaves two paths of the route stored until the
+ * best-path run reaps the removed one: the path the route was stored as before
+ * (BGP_PATH_REMOVED) and the path it is stored as now. The route is the live
+ * one, whichever subtype it has: a withdrawal or receipt that came before the
+ * reap acts on it, never on the removed one again (else NORMAL, then IMPORTED,
+ * then the withdrawal would leave the imported path and its imports). Neither
+ * live: the one stored under sub_type first, which a receipt restores.
+ */
+static struct bgp_path_info *bgp_received_path_find(struct bgp_dest *dest, struct peer *peer,
+						    int type, int sub_type, uint32_t addpath_id)
+{
+	struct bgp_table *table = bgp_dest_table(dest);
+	struct bgp_path_info *pi, *other;
+
+	pi = bgp_received_path_get(dest, peer, type, sub_type, addpath_id);
+	if (type != ZEBRA_ROUTE_BGP || sub_type != BGP_ROUTE_NORMAL || table->safi != SAFI_MPLS_VPN)
+		return pi;
+	other = bgp_received_path_get(dest, peer, type, BGP_ROUTE_IMPORTED, addpath_id);
+	if (!pi || (other && CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) &&
+		    !CHECK_FLAG(other->flags, BGP_PATH_REMOVED)))
+		return other;
+	return pi;
 }
 
 /* update path flags: accept own, and valid flag.
@@ -6569,7 +6596,12 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 				vpn_leak_to_vrf_withdraw(pi);
 			bgp_rib_remove(dest, pi, peer, afi, safi);
 		}
-		pi = NULL;
+		/*
+		 * the path still stored under the
+		 * subtype of now (removed, not reaped yet) is restored below,
+		 * never stored a second time beside itself
+		 */
+		pi = bgp_received_path_get(dest, peer, type, sub_type, addpath_id);
 	}
 
 	/* Route reflector cluster ID check.  */
@@ -6957,28 +6989,37 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		 */
 		if (((safi == SAFI_EVPN) || (safi == SAFI_MPLS_VPN))
 		    && !same_attr) {
-			if (bgp_attr_exists(pi->attr, BGP_ATTR_EXT_COMMUNITIES) &&
-			    bgp_attr_exists(attr_new, BGP_ATTR_EXT_COMMUNITIES)) {
+			/*
+			 * the imports were decided by the extended communities
+			 * the path had: an UPDATE that drops the last of them
+			 * changes them as much as one that changes them. The new
+			 * import walk only adds, it never takes back a VRF the
+			 * old route-targets reached.
+			 */
+			struct ecommunity *old_ecom = bgp_attr_exists(pi->attr,
+								      BGP_ATTR_EXT_COMMUNITIES)
+							      ? bgp_attr_get_ecommunity(pi->attr)
+							      : NULL;
+			struct ecommunity *new_ecom = bgp_attr_exists(attr_new,
+								      BGP_ATTR_EXT_COMMUNITIES)
+							      ? bgp_attr_get_ecommunity(attr_new)
+							      : NULL;
+
+			if (old_ecom) {
 				int cmp;
 				struct prefix_evpn *evp = (struct prefix_evpn *)p;
 
-				cmp = ecommunity_cmp(
-					bgp_attr_get_ecommunity(pi->attr),
-					bgp_attr_get_ecommunity(attr_new));
+				cmp = new_ecom && ecommunity_cmp(old_ecom, new_ecom);
 				if (!cmp) {
 					if (unlikely(bgp_debug_update(peer, p, NULL, 1)))
-						zlog_debug(
-							"Change in EXT-COMM, existing %s new %s",
-							ecommunity_str(
-								bgp_attr_get_ecommunity(
-									pi->attr)),
-							ecommunity_str(
-								bgp_attr_get_ecommunity(
-									attr_new)));
+						zlog_debug("Change in EXT-COMM, existing %s new %s",
+							   ecommunity_str(old_ecom),
+							   new_ecom ? ecommunity_str(new_ecom)
+								    : "none");
 
 					frrtrace(2, frr_bgp, upd_extcomm_change,
-						 ecommunity_str(bgp_attr_get_ecommunity(pi->attr)),
-						 ecommunity_str(bgp_attr_get_ecommunity(attr_new)));
+						 ecommunity_str(old_ecom),
+						 new_ecom ? ecommunity_str(new_ecom) : "none");
 
 					if (safi == SAFI_EVPN)
 						bgp_evpn_unimport_route(

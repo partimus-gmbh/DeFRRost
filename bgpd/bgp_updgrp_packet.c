@@ -686,6 +686,8 @@ struct bpacket *subgroup_update_packet(struct update_subgroup *subgrp)
 	mpls_label_t *label_pnt = NULL;
 	mpls_label_t labels[BGP_MAX_LABELS] = { MPLS_INVALID_LABEL };
 	uint8_t num_labels = 0;
+	/* the labels of the packed tuple */
+	struct bgp_labels packed_labels = {};
 	struct bgp_ls_nlri *ls_nlri = NULL;
 	bool packet_is_upa = false;
 
@@ -943,6 +945,16 @@ struct bpacket *subgroup_update_packet(struct update_subgroup *subgrp)
 			subgrp->scount++;
 
 		adj->attr = bgp_attr_intern(adv->baa->attr);
+		/*
+		 * and the labels packed with them, by the
+		 * function the enqueue compares with: the packed tuple of
+		 * bgp_adj_out_set_subgroup()
+		 */
+		packed_labels.num_labels = 0;
+		bgp_path_adv_labels(dest, path, peer, afi, safi, packed_labels.label,
+				    &packed_labels.num_labels);
+		bgp_labels_unintern(&adj->labels);
+		adj->labels = bgp_labels_intern(&packed_labels);
 		adv = bgp_advertise_clean_subgroup(subgrp, adj);
 	}
 
