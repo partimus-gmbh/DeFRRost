@@ -84,7 +84,11 @@ module frr-services {
        flooding, duplicate address detection, multihoming and gateway
        IP resolution of a domain. Until a daemon applies one of them,
        the services validation refuses it by its path. One domain, and
-       a VNI once per domain over bridge domains and L3VNIs.";
+       a VNI once per domain over bridge domains and L3VNIs. The auto
+       case of a route distinguisher (auto-index); the unset values of
+       the primary IP and MAC, readvertise-evpn-routes, the MAC-VRF site
+       of origin, head-end replication and the rfc8365 route target
+       format as the implementation derives them.";
   }
   revision 2026-12-04 {
     description
@@ -680,7 +684,10 @@ module frr-services {
       enum head-end-replication {
         description
           "BUM traffic is copied to every remote VTEP of the bridge
-           domain (ingress replication, RFC 8365 section 8.3).";
+           domain (ingress replication, RFC 8365 section 8.3). A bridge
+           domain whose VXLAN device has a multicast group floods
+           through the group instead (PIM-SM) and sends no Inclusive
+           Multicast route.";
       }
       enum disable {
         description
@@ -722,10 +729,10 @@ module frr-services {
       }
       enum rfc8365 {
         description
-          "RFC 8365 section 5.1.2.1: the global administrator is the AS,
-           the local administrator carries the VNI with type 1 (VXLAN)
-           in its high bits, so routers of different vendors derive the
-           same value.";
+          "RFC 8365 section 5.1.2.1: the global administrator is the
+           low 16 bits of the AS, as in as-vni, the local administrator
+           carries the VNI with type 1 (VXLAN) in its high bits, so
+           routers of different vendors derive the same value.";
       }
     }
     description
@@ -738,12 +745,34 @@ module frr-services {
     container rd {
       frr-cli:compact-form "route-distinguisher";
       description
-        "RD of the routes this instance originates. Unset: automatic, the
-         router ID and an index. Two instances of this node must not use
-         the same RD (RFC 7432 section 7.9, RFC 4364 section 4.2).";
+        "RD of the routes this instance originates. Unset: automatic,
+         '<router ID of the base instance>:<VNI>', the L3VNI for a
+         tenant; a VNI above 65535 does not fit the assigned number of
+         a type 1 RD and is refused: set auto-index or an RD. Two
+         instances of this node must not use the same RD (RFC 7432
+         section 7.9, RFC 4364 section 4.2). The compact form covers
+         the as2, ipv4 and as4 cases; auto-index is a leaf of its
+         own.";
       uses frr-vpn-types:route-distinguisher {
         refine "type" {
           mandatory false;
+        }
+        augment "type" {
+          description
+            "An automatic RD with an index chosen here.";
+          case auto {
+            description
+              "'<router ID of the base instance>:<auto-index>' (type 1,
+               RFC 7432 section 7.9).";
+            leaf auto-index {
+              type uint16 {
+                range "1..65535";
+              }
+              description
+                "The assigned number of the automatic RD. Two instances
+                 of this node must not use the same index.";
+            }
+          }
         }
       }
     }
@@ -831,9 +860,11 @@ module frr-services {
     leaf readvertise-evpn-routes {
       type enable-disable;
       description
-        "Routes of the tenant that were imported from EVPN are advertised
-         again as this node's prefix routes. disable: only routes from
-         other sources are. Unset: enable.";
+        "Routes that the tenant imported directly from EVPN are never
+         advertised again. This leaf governs routes leaked into the
+         tenant from another VRF that imported them from EVPN: enable
+         advertises them as this node's prefix routes, disable does
+         not. Unset: enable.";
     }
     leaf originate-default-route {
       type enable-disable;
@@ -927,10 +958,11 @@ module frr-services {
         container mac-vrf-site-of-origin {
           frr-cli:compact-form "route-origin";
           description
-            "Route origin added to every MAC/IP route of the domain's
-             bridge domains. A received route that carries it is not
-             imported: the VTEPs of one anycast group do not learn each
-             other's hosts. Unset: none.";
+            "Route origin added to the MAC/IP routes (RT-2) and the
+             Inclusive Multicast routes (RT-3) of the domain's bridge
+             domains. A received RT-2 or RT-3 route that carries it is
+             not imported: the VTEPs of one anycast group do not learn
+             each other's hosts. Unset: none.";
           uses frr-vpn-types:route-origin {
             refine "type" {
               mandatory false;
@@ -1121,7 +1153,9 @@ module frr-services {
                carry this VTEP's own address and router MAC as next hop
                and Router's MAC, not the anycast VTEP address of a
                multihomed pair, so peers reach the prefixes of this node
-               only through it.";
+               only through it. It acts only while the tenant's Router's
+               MAC is an anycast (VRR) MAC: otherwise the own address
+               and MAC are advertised anyway.";
             leaf advertise {
               type enable-disable;
               description
@@ -1130,8 +1164,9 @@ module frr-services {
             leaf address {
               type inet:ipv4-address-no-zone;
               description
-                "Own address. Unset: the address of the VXLAN device's
-                 local endpoint.";
+                "Own address. Unset: for an IPv4 VXLAN local endpoint the
+                 router ID of the base instance, for an IPv6 one a global
+                 IPv6 address of a loopback device of the default VRF.";
             }
             leaf mac {
               type yang:mac-address;
@@ -1139,8 +1174,8 @@ module frr-services {
                 error-message "mac needs address.";
               }
               description
-                "Own router MAC. Unset: the MAC of the tenant's VRF
-                 device.";
+                "Own router MAC. Unset: the MAC of the SVI of the
+                 tenant's L3VNI.";
             }
           }
           uses rt2-irb-model;

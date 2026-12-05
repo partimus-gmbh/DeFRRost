@@ -83,6 +83,9 @@ extern const struct zsvc_evpn_row *zsvc_evpn_row_of(const char *path);
 /* The refusal of a second domain, followed by ": " and both names. */
 #define ZSVC_ONE_DOMAIN "Only one domain is supported"
 
+/* The nodes of other modules whose change runs the rules (validate_on). */
+extern const char *const zsvc_validate_on[];
+
 /* mgmtd's module info: no config callbacks, only the candidate check. */
 extern const struct frr_yang_module_info frr_services_cli_info;
 

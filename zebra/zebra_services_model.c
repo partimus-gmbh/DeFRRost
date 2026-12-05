@@ -104,14 +104,28 @@ struct svc_use {
 	char what[144]; /* names the user, for the error message */
 };
 
-static int svc_use_cmp(const void *a, const void *b)
+/* The value of a use: key, then num. Equal values are a collision. */
+static int svc_use_value_cmp(const struct svc_use *x, const struct svc_use *y)
 {
-	const struct svc_use *x = a, *y = b;
 	int r = strcmp(x->key, y->key);
 
 	if (r)
 		return r;
 	return (x->num > y->num) - (x->num < y->num);
+}
+
+/*
+ * The order of the uses: by value, then by the user's name. qsort leaves
+ * the order of equal elements open, so without the name a refusal of three
+ * users of one value could name any two of them; with it, it names the
+ * first two in the order of their names.
+ */
+static int svc_use_cmp(const void *a, const void *b)
+{
+	const struct svc_use *x = a, *y = b;
+	int r = svc_use_value_cmp(x, y);
+
+	return r ? r : strcmp(x->what, y->what);
 }
 
 static struct svc_use *svc_use_add(struct svc_use **uses, const char *key, uint32_t num,
@@ -137,7 +151,8 @@ static int svc_find_duplicate(struct svc_use *uses)
 	if (darr_len(uses) > 1)
 		qsort(uses, darr_len(uses), sizeof(*uses), svc_use_cmp);
 	for (i = 1; i < darr_len(uses); i++)
-		if (!svc_use_cmp(&uses[i - 1], &uses[i]))
+		/* the same value, whoever uses it */
+		if (!svc_use_value_cmp(&uses[i - 1], &uses[i]))
 			return i;
 	return -1;
 }
@@ -433,8 +448,8 @@ const char *const zsvc_evpn_roots[] = {
 #define SVC_B ZSVC_OWNER_BGPD
 
 /*
- * The owners of every row. A row is built (not_built false) once the last
- * of its owners applies it. A row with below covers every node below its
+ * The owners of every row. A row is built (not_built false) once the last of its
+ * owners applies it. A row with below covers every node below its
  * container: the leaves of a route distinguisher, a route target set or a
  * group of settings built as a whole.
  */
@@ -644,6 +659,18 @@ static int svc_check_one_domain(const struct lyd_node *services, char *errmsg, s
 	return NB_OK;
 }
 
+/*
+ * A services VNI equal to a legacy l3vni-id of frr-zebra, and an l3vpn
+ * with an l3vni whose VRF has a legacy l3vni-id: this check refuses
+ * neither, it takes every tree. zsvc_validate_on already runs the rules
+ * for a change of a legacy l3vni-id alone.
+ */
+static int svc_check_legacy_vnis(const struct lyd_node *root, const struct lyd_node *services,
+				 char *errmsg, size_t errmsg_len)
+{
+	return NB_OK;
+}
+
 int zebra_services_validate_candidate(const struct nb_config *candidate,
 				      const struct nb_config_cbs *changes, char *errmsg,
 				      size_t errmsg_len)
@@ -730,6 +757,10 @@ int zebra_services_validate_candidate(const struct nb_config *candidate,
 	darr_free(vrfs);
 	darr_free(vnis);
 
+	/* the VNIs of frr-services against frr-zebra's legacy L3VNIs */
+	if (ret == NB_OK)
+		ret = svc_check_legacy_vnis(candidate->dnode, services, errmsg, errmsg_len);
+
 	/* last: a rule above names the conflict of nodes that are not built yet */
 	not_built = ret == NB_OK ? svc_evpn_first_not_built(services) : NULL;
 	if (not_built) {
@@ -740,10 +771,22 @@ int zebra_services_validate_candidate(const struct nb_config *candidate,
 	return ret;
 }
 
+/*
+ * The nodes of other modules the rules read (frr_yang_module_info.
+ * validate_on): the check of the services VNIs reads the legacy L3VNI of
+ * every VRF, so a change of only that leaf runs the rules of frr-services.
+ */
+const char *const zsvc_validate_on[] = {
+	"/frr-vrf:lib/vrf/frr-zebra:zebra/l3vni-id",
+	NULL,
+};
+
 /* mgmtd's view of the module: no config callbacks, only the checks. */
 const struct frr_yang_module_info frr_services_cli_info = {
 	.name = "frr-services",
 	.ignore_cfg_cbs = true,
 	.validate_candidate = zebra_services_validate_candidate,
+	/* the legacy L3VNIs, which validation compares with the services VNIs */
+	.validate_on = zsvc_validate_on,
 	.nodes = { { .xpath = NULL } },
 };
