@@ -3959,14 +3959,15 @@ static int bgp_zebra_process_local_l3vni(ZAPI_CALLBACK_ARGS)
 
 	/*
 	 * A model bgpd makes no instance on zebra's word (no BGP_VRF_AUTO):
-	 * an L3VNI of a VRF without a declared IP-VRF is dropped.
+	 * the IP-VRF object of the VRF takes the L3VNI, checks it and
+	 * publishes it, or drops it (bgp_model_evpn.h).
 	 */
-	if (bgp_model_mode() && !bgp_model_evpn_ipvrf_declared(vrf_id)) {
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug("Rx L3VNI %s VRF %s VNI %u dropped, no IP-VRF declared",
-				   cmd == ZEBRA_L3VNI_ADD ? "ADD" : "DEL", vrf_id_to_name(vrf_id),
-				   l3vni);
-		return 0;
+	if (bgp_model_mode()) {
+		if (cmd == ZEBRA_L3VNI_ADD)
+			return bgp_model_evpn_l3vni_add(l3vni, vrf_id, &svi_rmac, &vrr_rmac,
+							&originator_ip, svi_ifindex,
+							is_anycast_mac);
+		return bgp_model_evpn_l3vni_del(l3vni, vrf_id);
 	}
 
 	if (cmd == ZEBRA_L3VNI_ADD) {

@@ -38,6 +38,7 @@
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_zebra.h"
+#include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_commit_hold.h"
 
@@ -274,7 +275,7 @@ static void vrf_want_rd(const struct bgp *bgp_vrf, const struct bgp_evpn_vrf_wan
 	/* as bgp_evpn_derive_auto_rd_for_vrf() */
 	if (bgp_evpn)
 		router_id = bgp_evpn->router_id;
-	form_auto_rd(router_id, bgp_vrf->vrf_rd_id, prd);
+	form_auto_rd(router_id, bgp_model_evpn_vrf_rd_index(bgp_vrf), prd);
 }
 
 /*
