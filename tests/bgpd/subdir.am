@@ -830,7 +830,8 @@ tests_bgpd_test_bgp_session_hold_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_session_hold_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_session_hold_LDADD = $(BGP_TEST_LDADD)
 # The generic frame's three stand-ins (test_bgp_cli_probe.c), then the
-# program's: the NOTIFICATION and the events of bgp_event()
+# program's: the NOTIFICATION, the events of bgp_event() and the family
+# acts (capability, route refresh, update group, announcement)
 tests_bgpd_test_bgp_session_hold_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=event_cancel \
 	-Wl,--wrap=peer_clear_soft \
@@ -838,6 +839,10 @@ tests_bgpd_test_bgp_session_hold_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_notify_send \
 	-Wl,--wrap=bgp_notify_send_with_data \
 	-Wl,--wrap=_event_add_event \
+	-Wl,--wrap=bgp_capability_send \
+	-Wl,--wrap=bgp_route_refresh_send \
+	-Wl,--wrap=update_group_adjust_peer \
+	-Wl,--wrap=bgp_announce_route \
 	# end
 tests_bgpd_test_bgp_session_hold_SOURCES = \
 	tests/bgpd/test_bgp_cli_probe.c \

@@ -55,12 +55,12 @@
  * the case, with the capability of a route refresh received
  * (PEER_CAP_REFRESH_RCV) for weight and allowas-in, without one for soo;
  * no soft-reconfiguration inbound, no ORF capability, no doppelganger. For
- * weight and allowas-in a refresh is due twice: once from
- * peer_change_action() for the flag (a reset inbound, inside
- * peer_af_flag_modify()) and once from peer_on_policy_change() through
- * bgp_soft_reconfig_in() (bgp_route.c, no stand-in, it runs and answers
- * false without soft-reconfiguration) and peer_clear_soft() (inside
- * bgpd.c, runs; it writes peer->rtt, which the case puts back). Not probed
+ * weight and allowas-in a refresh is due once, from peer_on_policy_change()
+ * (bgp_peer_in_replay()) through bgp_soft_reconfig_in() (bgp_route.c, no
+ * stand-in, it runs and answers false without soft-reconfiguration) and
+ * peer_clear_soft() (inside bgpd.c, runs; it writes peer->rtt, which the
+ * case puts back). Their flags act on nothing (the flag's reset
+ * inbound inside peer_af_flag_modify() sends no second one). Not probed
  * with a session: default-originate (bgp_default_originate_config() has no
  * stand-in and would run), and a session that has not negotiated the
  * family.
@@ -709,31 +709,32 @@ static uint64_t filters_soo_held(struct peer *peer)
 }
 
 /*
- * weight and allowas-in: a set and a removal each refresh twice (the flag,
- * then the policy); the same weight again calls nothing (kept).
+ * weight and allowas-in: a set and a removal each refresh once (the
+ * policy); the same weight again calls nothing (kept).
  */
 static void filters_weight_allowas_in_cases(void)
 {
 	struct peer *ebgp = af_probe_neighbor(AF_PROBE_EBGP);
 
-	filters_session_case("weight on a session", ebgp, true, NULL, "neighbor 192.0.2.2 weight 5",
-			"no neighbor 192.0.2.2 weight", 2, 0, PEER_FLAG_WEIGHT, true, filters_weight_of,
-			5);
+	filters_session_case("weight on a session", ebgp, true, NULL,
+			     "neighbor 192.0.2.2 weight 5", "no neighbor 192.0.2.2 weight", 1, 0,
+			     PEER_FLAG_WEIGHT, true, filters_weight_of, 5);
 	filters_session_case("weight again on a session", ebgp, true, "neighbor 192.0.2.2 weight 5",
-			"neighbor 192.0.2.2 weight 5", "no neighbor 192.0.2.2 weight", 0, 0,
-			PEER_FLAG_WEIGHT, true, filters_weight_of, 5);
-	filters_session_case("weight removed on a session", ebgp, true, "neighbor 192.0.2.2 weight 5",
-			"no neighbor 192.0.2.2 weight 7", NULL, 2, 0, PEER_FLAG_WEIGHT, false,
-			filters_weight_of, 0);
+			     "neighbor 192.0.2.2 weight 5", "no neighbor 192.0.2.2 weight", 0, 0,
+			     PEER_FLAG_WEIGHT, true, filters_weight_of, 5);
+	filters_session_case("weight removed on a session", ebgp, true,
+			     "neighbor 192.0.2.2 weight 5", "no neighbor 192.0.2.2 weight 7", NULL,
+			     1, 0, PEER_FLAG_WEIGHT, false, filters_weight_of, 0);
 	filters_session_case("weight removed without one on a session", ebgp, true, NULL,
 			     "no neighbor 192.0.2.2 weight", NULL, 0, 0, PEER_FLAG_WEIGHT, false,
 			     filters_weight_of, 0);
 	filters_session_case("allowas-in on a session", ebgp, true, NULL,
-			"neighbor 192.0.2.2 allowas-in", "no neighbor 192.0.2.2 allowas-in", 2, 0,
-			PEER_FLAG_ALLOWAS_IN, true, filters_allowas_in_of, 3);
+			     "neighbor 192.0.2.2 allowas-in", "no neighbor 192.0.2.2 allowas-in",
+			     1, 0, PEER_FLAG_ALLOWAS_IN, true, filters_allowas_in_of, 3);
 	filters_session_case("allowas-in removed on a session", ebgp, true,
-			"neighbor 192.0.2.2 allowas-in 4", "no neighbor 192.0.2.2 allowas-in 9",
-			NULL, 2, 0, PEER_FLAG_ALLOWAS_IN, false, filters_allowas_in_of, 0);
+			     "neighbor 192.0.2.2 allowas-in 4",
+			     "no neighbor 192.0.2.2 allowas-in 9", NULL, 1, 0,
+			     PEER_FLAG_ALLOWAS_IN, false, filters_allowas_in_of, 0);
 }
 
 /*

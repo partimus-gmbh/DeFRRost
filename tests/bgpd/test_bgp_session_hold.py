@@ -39,5 +39,18 @@ for case in [
     "the release's reason stays, established before",
     "a family removed in OpenConfirm resets the session",
     "a family change stops an incoming connection that will send the old ones",
+    "one inbound replay per family at the release",
+    "an inbound change without refresh resets",
+    "an inbound change held without refresh is one reset",
+    "a paths limit removed and set again is one UNSET and one SET",
+    "a paths limit set twice is one SET",
+    "an activation and its paths limit are sent from the final families",
+    "the limit check waits for the end of the replay from storage",
+    "a limit check without a replay runs at the release",
+    "a cleared overflow starts the session at the release",
+    "only the overflowing family's limit ends the overflow",
+    "a paths limit committed resets the incoming connection in OpenSent",
+    "a paths limit committed in OpenConfirm resets both connections",
+    "unreachability alone is a family of the session",
 ]:
     TestBgpSessionHold.okfail("session hold, %s" % case)
