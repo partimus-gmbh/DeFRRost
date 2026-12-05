@@ -2136,6 +2136,86 @@ void peer_xfer_config(struct peer *peer_dst, struct peer *peer_src)
 	peer_dst->gtsm_hops = peer_src->gtsm_hops;
 }
 
+void bgp_connection_hash_add(struct peer_connection *connection)
+{
+	if (BGP_CONNECTION_SU_UNSPEC(connection))
+		return;
+	/* an equal entry of another peer stays, this one is not added */
+	(void)hash_get(connection->peer->bgp->connectionhash, connection, hash_alloc_intern);
+}
+
+void bgp_connection_hash_del(struct peer_connection *connection)
+{
+	struct hash *hash = connection->peer->bgp->connectionhash;
+
+	/* hash_release() takes any equal entry: only this connection's own */
+	if (hash_lookup(hash, connection) == connection)
+		hash_release(hash, connection);
+}
+
+struct peer *peer_lookup_address(struct bgp *bgp, union sockunion *su)
+{
+	struct peer *peer = peer_lookup(bgp, su);
+
+	return peer && !peer->conf_if ? peer : NULL;
+}
+
+/*
+ * The address connection now has (a neighbor on an interface: the one it
+ * derived) is another configured peer's of the instance: an address
+ * neighbor that has it, or a neighbor on another interface that derived it
+ * first.
+ */
+static bool peer_address_held(struct peer_connection *connection)
+{
+	struct peer *holder = peer_lookup(connection->peer->bgp, &connection->su);
+
+	return holder && holder != connection->peer;
+}
+
+/*
+ * An address neighbor that is made takes its address from a neighbor on an
+ * interface that derived it: that one leaves the connection hash, ends its
+ * session (Cease "other configuration change" where its state allows a
+ * NOTIFICATION, else a stop; held, at the release) and, at its stop,
+ * derives again and finds the address held. Its doppelganger stays in the
+ * hash until that stop deletes it: it is no configured peer and no lookup
+ * by peer_lookup() finds it.
+ */
+static void peer_address_claim(struct peer *peer)
+{
+	struct peer *holder = peer_lookup(peer->bgp, &peer->connection->su);
+
+	if (!holder || !holder->conf_if)
+		return;
+	bgp_connection_hash_del(holder->connection);
+	/* the key at the address becomes the address neighbor's to set */
+	if (CHECK_FLAG(holder->flags, PEER_FLAG_PASSWORD))
+		bgp_md5_unset(holder->connection);
+	SET_FLAG(holder->sflags, PEER_STATUS_ADDR_HELD);
+	peer_set_last_reset(holder, PEER_DOWN_NBR_ADDR_HELD);
+	if (!peer_notify_config_change(holder->connection))
+		bgp_session_reset(holder);
+}
+
+/*
+ * The address neighbor peer goes: the neighbors on an interface that wait
+ * for an address it held derive again, at a start (as
+ * bgp_start_interface_nbrs() starts them for a new address).
+ */
+static void peer_address_free(struct peer *peer)
+{
+	struct listnode *node;
+	struct peer *other;
+
+	for (ALL_LIST_ELEMENTS_RO(peer->bgp->peer, node, other))
+		if (other->conf_if && peer_is_config_node(other) &&
+		    CHECK_FLAG(other->sflags, PEER_STATUS_ADDR_HELD) &&
+		    !peer_established(other->connection))
+			BGP_EVENT_ADD(other->connection, BGP_Start);
+}
+
+
 static int bgp_peer_conf_if_to_su_update_v4(struct peer_connection *connection,
 					    struct interface *ifp)
 {
@@ -2254,6 +2334,21 @@ void bgp_peer_conf_if_to_su_update(struct peer_connection *connection)
 				bgp_peer_conf_if_to_su_update_v6(connection,
 								 ifp);
 	}
+	/*
+	 * An address another configured peer holds is not taken: no session.
+	 * The password below goes from the address this peer had, never from
+	 * the held one, whose key is its holder's (an address neighbor's claim
+	 * removed this peer's key there already).
+	 */
+	if (peer_addr_updated && peer_address_held(connection)) {
+		if (sockunion_same(&old_su, &connection->su))
+			prev_family = AF_UNSPEC;
+		connection->su = old_su;
+		peer_addr_updated = 0;
+		SET_FLAG(peer->sflags, PEER_STATUS_ADDR_HELD);
+	} else {
+		UNSET_FLAG(peer->sflags, PEER_STATUS_ADDR_HELD);
+	}
 	/* If we could derive the peer address, we may need to install the
 	 * password
 	 * configured for the peer, if any, on the listen socket. Otherwise,
@@ -2326,13 +2421,16 @@ void bgp_peer_conf_if_to_su_update(struct peer_connection *connection)
 			 * and while accessing the peer it crashes.
 			 */
 			bgp_unlink_nexthop_by_peer(peer);
-			hash_release(peer->bgp->connectionhash, connection);
+			bgp_connection_hash_del(connection);
 			listnode_delete(peer->bgp->peer, peer);
 
 			connection->su = new_su;
-			(void)hash_get(peer->bgp->connectionhash, connection, hash_alloc_intern);
+			bgp_connection_hash_add(connection);
 			listnode_add_sort(peer->bgp->peer, peer);
 		}
+	} else if (listnode_lookup(peer->bgp->peer, peer)) {
+		/* the same address, given back by the address neighbor that held it */
+		bgp_connection_hash_add(connection);
 	}
 }
 
@@ -2432,7 +2530,10 @@ struct peer *peer_create(union sockunion *su, const char *conf_if, struct bgp *b
 	if (config_node)
 		SET_FLAG(peer->flags, PEER_FLAG_CONFIG_NODE);
 
-	(void)hash_get(bgp->connectionhash, peer->connection, hash_alloc_intern);
+	/* an address neighbor takes its address from a neighbor on an interface */
+	if (config_node && !conf_if && su)
+		peer_address_claim(peer);
+	bgp_connection_hash_add(peer->connection);
 
 	/* Adjust update-group coalesce timer heuristics for # peers. */
 	if (bgp->heuristic_coalesce) {
@@ -2445,7 +2546,10 @@ struct peer *peer_create(union sockunion *su, const char *conf_if, struct bgp *b
 	active = peer_active(peer->connection);
 	if (active != BGP_PEER_ACTIVE) {
 		if (peer->connection->su.sa.sa_family == AF_UNSPEC)
-			peer->last_reset = PEER_DOWN_NBR_ADDR;
+			/* the address may be another's */
+			peer->last_reset = CHECK_FLAG(peer->sflags, PEER_STATUS_ADDR_HELD)
+						   ? PEER_DOWN_NBR_ADDR_HELD
+						   : PEER_DOWN_NBR_ADDR;
 		else
 			peer->last_reset = PEER_DOWN_NOAFI_ACTIVATED;
 	}
@@ -2680,7 +2784,8 @@ int peer_remote_as(struct bgp *bgp, union sockunion *su, const char *conf_if,
 	if (conf_if)
 		peer = peer_lookup_by_conf_if(bgp, conf_if);
 	else
-		peer = peer_lookup(bgp, su);
+		/* never the neighbor on an interface that derived the address */
+		peer = peer_lookup_address(bgp, su);
 
 	if (peer) {
 		/* Not allowed for a dynamic peer. */
@@ -3542,7 +3647,11 @@ int peer_delete(struct peer *peer)
 		 * it's in there or not.
 		 */
 		list_delete_node(bgp->peer, pn);
-		hash_release(bgp->connectionhash, peer->connection);
+		bgp_connection_hash_del(peer->connection);
+		/* the neighbors on an interface that waited for its address */
+		if (!accept_peer && !peer->conf_if && !bm->terminating &&
+		    !CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+			peer_address_free(peer);
 		peer_unlock(peer); /* bgp peer list reference */
 
 		/*
@@ -4076,9 +4185,9 @@ int peer_group_bind(struct bgp *bgp, union sockunion *su, struct peer *peer,
 	int old_ttl = 0;
 	bool old_multihop = false;
 
-	/* Lookup the peer.  */
+	/* Lookup the peer: an address neighbor.  */
 	if (!peer)
-		peer = peer_lookup(bgp, su);
+		peer = peer_lookup_address(bgp, su);
 
 	/* The peer exist, bind it to the peer-group */
 	if (peer) {

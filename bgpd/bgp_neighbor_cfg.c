@@ -1252,7 +1252,7 @@ enum bgp_cfg_result bgp_neighbor_member_set_check(struct bgp *bgp, union sockuni
 	if (ret != BGP_CFG_OK)
 		return ret;
 
-	peer = peer_lookup(bgp, &su);
+	peer = peer_lookup_address(bgp, &su);
 	ret = bgp_neighbor_dynamic_rule(peer && peer_dynamic_neighbor(peer), out);
 	if (ret != BGP_CFG_OK)
 		return ret;
@@ -1313,7 +1313,7 @@ static enum bgp_cfg_result bgp_neighbor_bind(struct bgp *bgp, union sockunion *s
 enum bgp_cfg_result bgp_neighbor_member_set(struct bgp *bgp, union sockunion su,
 					    const char *group_name, struct bgp_cfg_out *out)
 {
-	return bgp_neighbor_bind(bgp, &su, peer_lookup(bgp, &su), group_name, out);
+	return bgp_neighbor_bind(bgp, &su, peer_lookup_address(bgp, &su), group_name, out);
 }
 
 enum bgp_cfg_result bgp_neighbor_interface_member_set(struct bgp *bgp, const char *conf_if,
@@ -1452,7 +1452,7 @@ static void bgp_neighbor_interface_delete(struct peer *peer)
 enum bgp_cfg_result bgp_neighbor_address_unset_check(struct bgp *bgp, union sockunion su,
 						     struct bgp_cfg_out *out)
 {
-	struct peer *peer = peer_lookup(bgp, &su);
+	struct peer *peer = peer_lookup_address(bgp, &su);
 
 	return bgp_neighbor_dynamic_rule(peer && peer_dynamic_neighbor(peer), out);
 }
@@ -1463,7 +1463,8 @@ enum bgp_cfg_result bgp_neighbor_address_unset(struct bgp *bgp, union sockunion 
 {
 	struct peer *peer;
 
-	peer = peer_lookup(bgp, &su);
+	/* never the neighbor on an interface that derived the address */
+	peer = peer_lookup_address(bgp, &su);
 	if (peer) {
 		if (peer_dynamic_neighbor(peer))
 			return bgp_neighbor_dynamic_rule(true, out);

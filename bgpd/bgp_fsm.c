@@ -734,6 +734,7 @@ const char *const peer_down_str[] = {
 	"Cease: out of resources",
 	"Cease: hard reset",
 	"Cease: subcode unknown",
+	"Derived address held by another neighbor",
 };
 
 static void bgp_graceful_restart_timer_off(struct peer_connection *connection)
@@ -2729,7 +2730,9 @@ static enum bgp_fsm_state_progress bgp_start(struct peer_connection *connection)
 			zlog_debug("%s [FSM] Unable to get neighbor's IP address, waiting... for %s",
 				   peer->host,
 				   bgp_peer_get_connection_direction_string(connection));
-		peer_set_last_reset(peer, PEER_DOWN_NBR_ADDR);
+		peer_set_last_reset(peer, CHECK_FLAG(peer->sflags, PEER_STATUS_ADDR_HELD)
+						  ? PEER_DOWN_NBR_ADDR_HELD
+						  : PEER_DOWN_NBR_ADDR);
 		return BGP_FSM_FAILURE;
 	}
 
@@ -3071,9 +3074,10 @@ bgp_establish(struct peer_connection *connection)
 	struct vrf *vrf = NULL;
 
 	other = peer->doppelganger;
-	hash_release(bgp->connectionhash, connection);
+	/* each only its own entry */
+	bgp_connection_hash_del(connection);
 	if (other && other->connection)
-		hash_release(bgp->connectionhash, other->connection);
+		bgp_connection_hash_del(other->connection);
 
 	peer = peer_xfer_conn(peer);
 	if (!peer) {
@@ -3085,9 +3089,9 @@ bgp_establish(struct peer_connection *connection)
 		 * connections are rejected, as that the peer is not found
 		 * when a lookup is done
 		 */
-		(void)hash_get(bgp->connectionhash, connection, hash_alloc_intern);
+		bgp_connection_hash_add(connection);
 		if (other && other->connection)
-			(void)hash_get(bgp->connectionhash, other->connection, hash_alloc_intern);
+			bgp_connection_hash_add(other->connection);
 		return BGP_FSM_FAILURE;
 	}
 
@@ -3216,7 +3220,7 @@ bgp_establish(struct peer_connection *connection)
 	 * the doppelgangers su and this peer's su are the same
 	 * so the hash_release is the same for either.
 	 */
-	(void)hash_get(bgp->connectionhash, connection, hash_alloc_intern);
+	bgp_connection_hash_add(connection);
 
 	/* Start BFD peer if not already running. */
 	if (peer->bfd_config)
