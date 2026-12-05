@@ -1742,15 +1742,29 @@ int nb_candidate_validate_yang(struct nb_config *candidate, bool no_state,
 	return NB_OK;
 }
 
-/* Whether node is of module, or one of the nodes of paths (frr_yang_module_info.validate_on). */
+/*
+ * Whether node is of module, or one of the nodes of paths
+ * (frr_yang_module_info.validate_on) or below one of them: a path names a
+ * node with everything in it, so an edit of only a leaf three levels below a
+ * listed container runs the module's rules as an edit of the container does.
+ * The module test stays on the node itself: a node of another module that
+ * sits below one of this module's nodes is not a change of this module.
+ */
 static bool nb_node_validated_by(const struct lyd_node *node, const struct lys_module *module,
 				 const char *const *paths)
 {
 	if (node->schema->module == module)
 		return true;
-	for (; paths && *paths; paths++)
-		if (node->schema == lys_find_path(ly_native_ctx, NULL, *paths, 0))
-			return true;
+	for (; paths && *paths; paths++) {
+		const struct lysc_node *snode = lys_find_path(ly_native_ctx, NULL, *paths, 0);
+		const struct lyd_node *up;
+
+		if (!snode)
+			continue;
+		for (up = node; up; up = lyd_parent(up))
+			if (up->schema == snode)
+				return true;
+	}
 	return false;
 }
 
