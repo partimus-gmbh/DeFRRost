@@ -427,7 +427,11 @@ def start_router_daemons(tgen, router, daemons):
 
 def check_router_status(tgen):
     """
-    Check if all daemons are running for all routers in topology
+    Put all routers in topology back in shape for the next test: start
+    every daemon a router should run and that does not run, the ones a
+    test killed on purpose included (startDaemons() clears their killed
+    mark). This asks daemons_not_running(), not check_router_running():
+    the latter leaves out what a test killed, as it reports crashes.
     * `tgen`  : topogen object
     """
 
@@ -435,24 +439,10 @@ def check_router_status(tgen):
 
     try:
         router_list = tgen.routers()
-        for _, rnode in router_list.items():
-            result = rnode.check_router_running()
-            if result != "":
-                daemons = []
-                if "mgmtd" in result:
-                    daemons.append("mgmtd")
-                if "bgpd" in result:
-                    daemons.append("bgpd")
-                if "zebra" in result:
-                    daemons.append("zebra")
-                if "pimd" in result:
-                    daemons.append("pimd")
-                if "pim6d" in result:
-                    daemons.append("pim6d")
-                if "ospfd" in result:
-                    daemons.append("ospfd")
-                if "ospf6d" in result:
-                    daemons.append("ospf6d")
+        for rname, rnode in router_list.items():
+            daemons = rnode.daemons_not_running()
+            if daemons:
+                logger.info("%s: starting daemons not running: %s", rname, daemons)
                 rnode.startDaemons(daemons)
 
     except Exception as e:

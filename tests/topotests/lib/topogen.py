@@ -1043,6 +1043,11 @@ class TopoRouter(TopoGear):
         self.logger.info("checking if daemons are running")
         return self.net.checkRouterRunning()
 
+    def daemons_not_running(self):
+        """The daemons this router should run and that do not run, the ones
+        a test killed included (topotest.Router.daemonsNotRunning())."""
+        return self.net.daemonsNotRunning()
+
     def start(self):
         """
         Start router:
