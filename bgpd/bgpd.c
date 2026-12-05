@@ -4325,15 +4325,6 @@ peer_init:
 	bgp_clearing_info_init(&bgp->clearing_list);
 
 	/*
-	 * bgp_delete() runs bgp_evpn_cleanup() for the EVPN instance also when
-	 * it only hides it. The revived instance needs what that freed (the
-	 * VNI hashes, the route-target lists, evpn_info): the configuration
-	 * writer and the EVPN commands read them without a check.
-	 */
-	if (hidden && !bgp->vnihash)
-		bgp_evpn_init(bgp);
-
-	/*
 	 * The non-hidden path above records the first default instance as the
 	 * EVPN instance (bm->bgp_evpn). That block is skipped on the hidden
 	 * revival path ("goto peer_init"), and bgp_delete() cleared
@@ -5072,6 +5063,20 @@ int bgp_delete(struct bgp *bgp)
 		 * tables are empty) and then frees the bgpevpn structs.
 		 */
 		bgp_evpn_cleanup(bgp);
+
+		/*
+		 * An instance that only hides stays readable: it stays on
+		 * bm->bgp, bgp_get_default() and bgp_lookup_by_vrf_id() return
+		 * it, and "no advertise-all-vni" in a VRF makes it the EVPN
+		 * instance again. Its EVPN state is made anew and empty here,
+		 * so no reader meets what the cleanup freed and the revival
+		 * has nothing to make. bgp_evpn_init() sends nothing to zebra
+		 * for a hidden instance. It was deleted: an instance created
+		 * again starts with the default EVPN settings (flooding mode
+		 * and duplicate address detection included).
+		 */
+		if (IS_BGP_INSTANCE_HIDDEN(bgp) && !bm->terminating)
+			bgp_evpn_init(bgp);
 
 		/* Shutdown releases ESs from bgp_evpn_mh_finish() instead */
 		if (!bm->terminating)
