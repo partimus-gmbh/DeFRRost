@@ -10,8 +10,9 @@ r1; r1 keeps no routes of r2 (no keep-pre-policy-routes). r2 sends r1
 203.0.113.0/24 and is passive toward r1.
 
 - weight and allow-own-as of IPv4 unicast and weight of IPv6 unicast
-  changed in one commit: r2 receives one ROUTE-REFRESH per family (two),
-  no more, and its session stays; r1 holds r2's route with the new weight.
+  changed in one commit: r2 receives one ROUTE-REFRESH of each family (its
+  log, debug bgp neighbor-events), no more, and its session stays; r1
+  holds r2's route with the new weight.
   The setters replay per call; the hold of the commit sends one per family.
 - site-of-origin set, changed and removed: each commit one Cease at r2
   (peer_soo_set() removes and sets its flag: two resets of one commit),
@@ -36,10 +37,11 @@ from neighbor_af_lib import (
     established,
     lines_are,
     loads_ok,
+    log_length,
+    log_since,
     path_from,
     put,
     session,
-    stat,
     stays_up,
     start,
     tree_of,
@@ -113,24 +115,34 @@ def test_the_route_comes(tgen):
     wait_for(weight_is(r1, 100), "the first weight")
 
 
+def requests(lines, family):
+    """The ROUTE-REFRESH requests for family ("IPv4/unicast") that r2's log
+    lines say it received (debug bgp neighbor-events)."""
+    text = "rcvd route-refresh (REQUEST) for %s" % family
+    return len([line for line in lines if line.endswith(text)])
+
+
 def test_one_refresh_per_family(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     before = session(r2, R1)
-    refreshes = stat(r2, R1, "routeRefreshRecv")
+    at = log_length(r2)
     put(r1, tree({"weight": 200, "allow-own-as": 3}, {"weight": 200}))
     wait_for(weight_is(r1, 200), "the new weight")
 
-    def two_more():
-        got = stat(r2, R1, "routeRefreshRecv")
-        if got == refreshes + 2:
+    def one_each():
+        lines = log_since(r2, at)
+        got = (requests(lines, "IPv4/unicast"), requests(lines, "IPv6/unicast"))
+        if got == (1, 1):
             return None
-        return "r2 received %d ROUTE-REFRESHes, not %d" % (got, refreshes + 2)
+        return (
+            "r2 received %d ROUTE-REFRESHes of IPv4 and %d of IPv6, not one each" % got
+        )
 
-    wait_for(two_more, "not one ROUTE-REFRESH per family")
+    wait_for(one_each, "not one ROUTE-REFRESH per family")
     wait_for(stays_up(r2, R1, before), "the session changed")
-    assert two_more() is None, two_more()
+    assert one_each() is None, one_each()
 
 
 def test_site_of_origin_one_cease(tgen):

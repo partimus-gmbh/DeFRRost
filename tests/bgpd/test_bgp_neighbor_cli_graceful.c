@@ -930,17 +930,41 @@ static struct peer *graceful_target(int which)
 	return which == GRACEFUL_GROUP ? probe_group()->conf : probe_neighbor(which);
 }
 
+#define GRACEFUL_REPLAY "bgp_peer_in_replay"
+
+enum bgp_in_replay __wrap_bgp_peer_in_replay(struct peer *peer, afi_t afi, safi_t safi, bool refill)
+{
+	if (!probe_running())
+		return __real_bgp_peer_in_replay(peer, afi, safi, refill);
+	probe_note_call_args(GRACEFUL_REPLAY, peer->bgp, (uintptr_t)peer, afi, safi, refill, 0);
+	return BGP_IN_REPLAY_NONE;
+}
+
+/* Record i is the request for fresh routes of peer in one address family. */
+static void graceful_replay_due(const char *when, int i, struct peer *peer, afi_t afi, safi_t safi)
+{
+	const struct probe_logged *record = probe_logged(i);
+
+	if (!graceful_logged_due(when, i, GRACEFUL_REPLAY, (uintptr_t)peer))
+		return;
+	probe_due(when, "another instance", record->bgp != peer->bgp, false);
+	probe_due(when, "another address family", record->arg[1], afi);
+	probe_due(when, "another sub-address family", record->arg[2], safi);
+	probe_due(when, "not a refill", record->arg[3], true);
+}
+
 /*
  * A path-attribute command on one neighbor: the attributes its table
  * holds before (none else), the ones it holds after (none else, each set
  * of attributes below 64), the
- * texts, and one attribute whose entry is read at the first clear. The
+ * texts, and one attribute whose entry is read at the first request. The
  * command's table (discard or treat-as-withdraw) is the one of withdraw.
- * Due in every form: success, the other table unchanged, and the inbound
- * soft clear of the neighbor in every address family in the order of
- * FOREACH_AFI_SAFI, all of them although every clear fails. The case
- * counts the address families with that production macro: it does not
- * show a change of the macro itself. A group's members keep both tables.
+ * Due in every form: success, the other table unchanged, and the request
+ * for fresh routes of the neighbor (bgp_peer_in_replay(), refill) in every
+ * address family in the order of FOREACH_AFI_SAFI, after the table is
+ * final. The case counts the address families with that production macro:
+ * it does not show a change of the macro itself. A group's members keep
+ * both tables.
  */
 static const struct graceful_pa_form {
 	const char *start;
@@ -1041,7 +1065,6 @@ static void graceful_pa_case(const struct graceful_pa_form *f)
 	for (attr = 0; attr <= BGP_ATTR_MAX; attr++)
 		table[attr] = graceful_pa_listed(f->before, attr);
 	graceful_pa_keep(&other, peer);
-	probe_clear_answers(BGP_ERR_AF_UNCONFIGURED);
 	graceful_watch(peer, 0);
 	at.entry = &table[f->watched];
 	probe_due("after it", "the result", probe_command(DEF, f->line), CMD_SUCCESS);
@@ -1063,11 +1086,10 @@ static void graceful_pa_case(const struct graceful_pa_form *f)
 	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), k);
 	k = 0;
 	FOREACH_AFI_SAFI (afi, safi)
-		graceful_clear_due("a clear", k++, peer, afi, safi, BGP_CLEAR_SOFT_IN);
-	/* every text comes before the first clear, the table is written then */
-	graceful_printed_at_due("at the first clear", 0, f->text);
-	probe_due("at the first clear", "the watched entry", at.entry_at[0], f->watched_at);
-	probe_clear_answers(0);
+		graceful_replay_due("a request", k++, peer, afi, safi);
+	/* every text comes before the first request, the table is written then */
+	graceful_printed_at_due("at the first request", 0, f->text);
+	probe_due("at the first request", "the watched entry", at.entry_at[0], f->watched_at);
 	graceful_unwatch();
 	graceful_pa_put_back(&kept);
 	for (i = 0; i < 2; i++)
@@ -1390,8 +1412,9 @@ static void graceful_gr_direct_cases(void)
 /*
  * The removal of treat-as-withdraw without attributes, which no classic
  * input reaches (the classic removal always names one): every attribute
- * taken off, no text, the discard table unchanged, and the inbound clears
- * of the neighbor in every address family, counted with FOREACH_AFI_SAFI.
+ * taken off, no text, the discard table unchanged, and the requests for
+ * fresh routes of the neighbor (refill) in every address family in the
+ * order of FOREACH_AFI_SAFI, after the table is final.
  */
 static void graceful_pa_direct_case(void)
 {
@@ -1400,7 +1423,7 @@ static void graceful_pa_direct_case(void)
 	struct graceful_pa_kept kept, other;
 	afi_t afi;
 	safi_t safi;
-	int attr, before, clears = 0;
+	int attr, before, k, requests = 0;
 
 	probe_call("treat-as-withdraw removed without attributes");
 	graceful_pa_keep(&kept, peer);
@@ -1419,8 +1442,11 @@ static void graceful_pa_direct_case(void)
 	memcpy(other.withdraw, peer->withdraw_attrs, sizeof(other.withdraw));
 	graceful_pa_same_due("the discard table", &other);
 	FOREACH_AFI_SAFI (afi, safi)
-		clears++;
-	probe_due("after it", "the number of calls", probe_calls_total() - before, clears);
+		requests++;
+	probe_due("after it", "the number of calls", probe_calls_total() - before, requests);
+	k = before;
+	FOREACH_AFI_SAFI (afi, safi)
+		graceful_replay_due("a request", k++, peer, afi, safi);
 	graceful_pa_put_back(&kept);
 	probe_end_case("graceful, direct", "treat-as-withdraw removed without attributes");
 }

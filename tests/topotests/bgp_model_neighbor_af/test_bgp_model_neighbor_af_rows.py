@@ -12,8 +12,11 @@ in the block of the family, and r2's session.
 
 None of them but accept-own resets the session: they act on what r1 sends,
 replay inbound by a ROUTE-REFRESH (r2 has it) or act on nothing. accept-own
-resets each time what r2 resolves to changes (peer_change_reset), also in
-a family that r2 does not exchange: bgpd acts on the Established session.
+resets each time what r2 resolves to changes (peer_change_reset), where
+the session negotiated IPv4 VPN: the routes r2 sent are checked again only
+in a new session. Where it did not (neither side has the family, or r1
+has it and r2 not) no route of the family can have come and the session
+stays (the setting acts at the activation).
 
 Where a setting acts on routes, a module of its own observes the routes
 (test_bgp_model_neighbor_af_next_hop.py, _inbound.py, _labeled.py,
@@ -34,6 +37,7 @@ from neighbor_af_lib import (
     R2,
     after_change,
     backend,
+    classic,
     classic_peer,
     entry_of,
     established,
@@ -255,14 +259,39 @@ def test_dampening_values(tgen):
         after_change(r2, R1, before, False)
 
 
-def test_accept_own_resets(tgen):
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    data = tree()
+def came_back(r2, before):
+    """A check: r2's session to r1 is Established again, a later one than
+    before (session()): r2 changed its own side and reset it."""
+
+    def check():
+        if session(r2, R1)["connections"] <= before["connections"]:
+            return "r2: still the session of %s" % before
+        return established(r2, R1)()
+
+    return check
+
+
+def r2_vpn(r2, on):
+    """r2 activates (on) or deactivates IPv4 VPN toward r1: classic resets
+    its session for it (no dynamic capability). Waits for the new one."""
+    before = session(r2, R1)
+    classic(
+        r2,
+        "router bgp 65002\n"
+        " address-family ipv4 vpn\n"
+        "  %sneighbor %s activate\n"
+        " exit-address-family\n" % ("" if on else "no ", R1),
+    )
+    wait_for(came_back(r2, before), "r2's session after IPv4 VPN %s" % on)
+
+
+def accept_own_walk(r1, r2, data, walk, negotiated):
+    """Commit each (layer, value, resolved) of walk: r1 runs with what r2
+    resolves to, and r2's session is reset once where that changes and
+    the session negotiated IPv4 VPN, else it stays."""
     line = N + "accept-own"
     on = False
-    for layer, value, resolved in steps(True, False):
+    for layer, value, resolved in walk:
         before = session(r2, R1)
         set_leaf(entry_of(data, layer), "address-family/ipv4-vpn/accept-own", value)
         put(r1, data)
@@ -271,5 +300,28 @@ def test_accept_own_resets(tgen):
             lines_are(r1, VPN4, [line] if now else [], line),
             "accept-own %s at %s" % (value, layer),
         )
-        after_change(r2, R1, before, now != on)
+        after_change(r2, R1, before, negotiated and now != on)
         on = now
+
+
+def test_accept_own_resets(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    data = tree()
+    # neither side has IPv4 VPN
+    accept_own_walk(r1, r2, data, steps(True, False), False)
+    # both have it: r1's activation resets the session once
+    r2_vpn(r2, True)
+    before = session(r2, R1)
+    set_leaf(
+        entry_of(data, "neighbor"), "address-family/ipv4-vpn/admin-state", "enable"
+    )
+    put(r1, data)
+    after_change(r2, R1, before, True)
+    accept_own_walk(r1, r2, data, steps(True, False), True)
+    # r1 has it, r2 not
+    r2_vpn(r2, False)
+    accept_own_walk(
+        r1, r2, data, [("neighbor", True, True), ("neighbor", None, None)], False
+    )

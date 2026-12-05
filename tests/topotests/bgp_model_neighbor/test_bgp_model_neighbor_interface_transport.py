@@ -24,12 +24,14 @@ where a step keeps r1 out.
   1; netem delays what r2 sends by 30 ms: r1 shuts the session down (last
   reset 35, PEER_DOWN_RTT_SHUTDOWN) and r2 is told the reason; without
   the delay a change of the count brings it back.
+  Both ends then go back to the default timers.
 - ttl-security-hops 1: r2 runs ttl-security hops 1 (takes only TTL 255);
   its setter resets the session as on an address neighbor. Without it at
   r1, r1 sends with hop limit 1 and r2's kernel drops r1's segments
   (TcpExtTCPMinTTLDrop of r2 grows); G's 1 brings the session up; the
-  neighbor's own 1 under G's and G's removed under the neighbor's keep it;
-  the neighbor's removed keeps r1 out again.
+  neighbor's own 1 under G's and G's removed under the neighbor's keep it
+  (each commit from a settled session: both ends Established, r2's up for
+  2 seconds); the neighbor's removed keeps r1 out again.
 - r1's bgpd logs no setter of the model that refused.
 """
 
@@ -102,8 +104,26 @@ def group(**leaves):
     return {"peer-group": [entry]}
 
 
+def settled(r1, r2, by_ms=2000):
+    """A check: both ends are Established and r2's session has been up for
+    by_ms at least, so that what replaces it later is not the end of an
+    earlier step (a connection still being opened or given up)."""
+
+    def check():
+        for router, name in ((r1, R1_IF), (r2, R2_IF)):
+            state = neighbor(router, name).get("bgpState")
+            if state != "Established":
+                return "%s: the session to %s is %s" % (router.name, name, state)
+        up = session(r2, R2_IF)["up"]
+        return None if up >= by_ms else "r2's session is up for %s ms only" % up
+
+    return check
+
+
 def untouched(r1, r2, data=None, path=None):
-    "Commit data (or remove path) at r1: r2's session stays."
+    """From a settled session (settled()), commit data (or remove path) at
+    r1: r2's session stays."""
+    wait_for(settled(r1, r2), "the session did not settle before the commit")
     before = session(r2, R2_IF)
     if data is not None:
         commit(r1, data)
@@ -254,6 +274,27 @@ def test_a_change_of_the_count_releases_it(tgen):
     remove(r1, GROUP + "/shutdown-on-high-rtt")
     remove(r1, IFACE + "/shutdown-on-high-rtt")
     wait_for(established(r2, R2_IF), "r2's session is down")
+
+
+def test_the_timers_back_to_their_defaults(tgen):
+    """The timers of 1 and 3 seconds were for the trip: a hold time of 3
+    seconds expires where the runner is loaded (bgpd's events late by
+    seconds) and replaces a session that a later case requires to stay.
+    Both ends back to the defaults, in force from the next session on."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    classic(r2, "router bgp 65002\n no neighbor %s timers\n" % R2_IF)
+    # G keeps its connect-retry of 1: r1 keeps connecting where r2 drops it
+    remove(r1, GROUP + "/timers/holdtime")
+    remove(r1, GROUP + "/timers/keepalive")
+    before = session(r2, R2_IF)
+    r1.vtysh_cmd("clear bgp %s" % R1_IF)
+    wait_for(
+        back_up(r2, R2_IF, before), "r2 is not up with the default timers", count=90
+    )
+    got = neighbor(r2, R2_IF)
+    assert got.get("bgpTimerHoldTimeMsecs") == 180000, got
 
 
 # ttl-security-hops 1
