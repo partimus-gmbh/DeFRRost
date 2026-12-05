@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestBgpRoutemapClauses(frrtest.TestMultiOut):
+    program = "./test_bgp_routemap_clauses"
+
+
+CASES = [
+    "bgpd: every row of bgpd has its rule and hook, no other row has its hook",
+    "bgpd: every rule bgpd installs is the rule of a row of bgpd",
+    "bgpd: every set clause that names an object declares its dependency in its rule",
+    "bgpd: a declared dependency is the object the value names, of the row's kind",
+    "bgpd: every match that names an object registers it under the event of its kind",
+    "bgpd: the operands of every such match are found in the tree",
+    "bgpd: match rpki without its rule is refused in VALIDATE, taken once the rule "
+    "is installed",
+    "bgpd: match script is refused in VALIDATE exactly where scripting is not built",
+    "bgpd: two clauses that install one rule are refused in one entry, each alone is taken",
+]
+
+for case in CASES:
+    TestBgpRoutemapClauses.okfail(case)
