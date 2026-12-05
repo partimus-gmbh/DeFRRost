@@ -126,15 +126,18 @@ extern enum bgp_cfg_result bgp_evpn_advertise_pip_ip_unset_rule(bool ip_differs,
 /*
  * CLI: [no$no] flooding <disable$disable|head-end-replication$her>
  *
- * The BUM handling of the instance (bgp->vxlan_flood_ctrl). When it
- * changes, the setter writes it and calls bgp_evpn_flood_control_change().
- * When it is in place, nothing. The removal sets head-end replication,
- * whichever mode the command named. No check: the classic command refuses
- * nothing.
+ * The BUM handling of the instance (bgp->vxlan_flood_ctrl), through the
+ * domain primitive: when it changes, it is written and
+ * bgp_evpn_flood_control_change() is called; when it is in place,
+ * nothing. The removal sets head-end replication when the mode it names
+ * (named) is the one in place; another named mode changes nothing and
+ * gives BGP_EVPN_VALUE_MISMATCH with BGP_CFG_OK (as
+ * `no dup-addr-detection`).
  */
 extern enum bgp_cfg_result bgp_evpn_flooding_set(struct bgp *bgp,
 						 enum vxlan_flood_control flood_ctrl);
-extern enum bgp_cfg_result bgp_evpn_flooding_unset(struct bgp *bgp);
+extern enum bgp_cfg_result bgp_evpn_flooding_unset(struct bgp *bgp, enum vxlan_flood_control named,
+						   struct bgp_cfg_out *out);
 
 /*
  * CLI: autort rfc8365-compatible
@@ -165,18 +168,19 @@ extern enum bgp_cfg_result bgp_evpn_default_originate_set(struct bgp *bgp_vrf, a
 extern enum bgp_cfg_result bgp_evpn_default_originate_unset(struct bgp *bgp_vrf, afi_t afi);
 
 /*
- * CLI: dup-addr-detection [max-moves (2-1000)$max_moves_val time (2-1800)$time_val] CLI:
- * dup-addr-detection freeze <permanent |(30-3600)$freeze_time_val> CLI: no dup-addr-detection
- * [max-moves (2-1000)$max_moves_val time (2-1800)$time_val | freeze <permanent$permanent_val |
- * (30-3600)$freeze_time_val>]
+ * CLI: dup-addr-detection [max-moves (2-1000)$max_moves_val time (2-1800)$time_val]
+ * CLI: dup-addr-detection freeze <permanent |(30-3600)$freeze_time_val>
+ * CLI: no dup-addr-detection [max-moves (2-1000)$max_moves_val time (2-1800)$time_val | freeze <permanent$permanent_val | (30-3600)$freeze_time_val>]
  *
  * Duplicate address detection of the instance (bgp->evpn_info). The check
  * of each form asks bgp_evpn_dad_rule() whether the instance has EVPN on.
  *
+ * Every form goes through the domain primitive: zebra is
+ * told (bgp_zebra_dup_addr_detection()) only when the set changed.
+ *
  * bgp_evpn_dad_set(): turns detection on and writes the maximum of moves
  * and the time that are not 0 (0: not given). bgp_evpn_dad_freeze_set():
- * turns detection and the freeze on with freeze_time (0: permanent). Both
- * then call bgp_zebra_dup_addr_detection(), also when nothing changed.
+ * turns detection and the freeze on with freeze_time (0: permanent).
  *
  * bgp_evpn_dad_unset(), the form without values: when detection is on, it
  * turns detection and the freeze off, writes the defaults and calls
@@ -186,11 +190,9 @@ extern enum bgp_cfg_result bgp_evpn_default_originate_unset(struct bgp *bgp_vrf,
  * with values: each value named (not 0, freeze_time 0 names the permanent
  * freeze) must be the configured one, else out gets "% Value does not
  * match with config" and the setter returns BGP_CFG_OK (the classic code
- * is CMD_SUCCESS) without the call. The values are compared one after the
- * other and each that matches is reset to its default at once: a maximum
- * of moves that matches is reset also when the time behind it does not
- * match, and then nothing is called (kept). When all match, the setter
- * calls bgp_zebra_dup_addr_detection().
+ * is CMD_SUCCESS) and changes nothing. All values are compared before any
+ * is reset. When all match, they are reset in one
+ * change.
  */
 extern enum bgp_cfg_result bgp_evpn_dad_set_check(const struct bgp *bgp, struct bgp_cfg_out *out);
 extern enum bgp_cfg_result bgp_evpn_dad_set(struct bgp *bgp, uint32_t max_moves, uint32_t dad_time);
@@ -214,14 +216,20 @@ extern enum bgp_cfg_result bgp_evpn_dad_freeze_unset(struct bgp *bgp, uint32_t f
  * Both setters are handed the EVPN instance and call
  * bgp_evpn_handle_global_macvrf_soo_change() for it: the set with soo,
  * which the setter TAKES (that function stores it or frees it), the
- * removal with NULL. The classic removal, given in the node of any
- * instance, removes the Site-of-Origin of the EVPN instance (kept).
+ * removal with NULL. The check of the removal is the one of the set (the
+ * instance of the command is the EVPN instance), and a removal that names
+ * a value (named, NULL for none) other than the one in place changes
+ * nothing and gives BGP_EVPN_VALUE_MISMATCH with BGP_CFG_OK. The caller
+ * keeps named.
  */
 extern enum bgp_cfg_result bgp_evpn_macvrf_soo_set_check(const struct bgp *bgp,
 							 struct bgp_cfg_out *out);
 extern enum bgp_cfg_result bgp_evpn_macvrf_soo_set(struct bgp *bgp_evpn, struct ecommunity *soo);
-extern enum bgp_cfg_result bgp_evpn_macvrf_soo_unset_check(struct bgp_cfg_out *out);
-extern enum bgp_cfg_result bgp_evpn_macvrf_soo_unset(struct bgp *bgp_evpn);
+extern enum bgp_cfg_result bgp_evpn_macvrf_soo_unset_check(const struct bgp *bgp,
+							   struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_evpn_macvrf_soo_unset(struct bgp *bgp_evpn,
+						     const struct ecommunity *named,
+						     struct bgp_cfg_out *out);
 
 /*
  * CLI: advertise <ipv4|ipv6> <unicast|multicast|vpn> [gateway-ip] [route-map RMAP_NAME$rmap_name] [skip-evpn-imported$skip_evpn_imported]
@@ -272,17 +280,22 @@ extern enum bgp_cfg_result bgp_evpn_advertise_type5_unset(struct bgp *bgp_vrf, a
  * Multihoming settings of the process (bgp_mh_info), from the node of any
  * instance. No check, the classic commands refuse nothing.
  *
- * use-es-l3nhg: host_routes_use_l3nhg on (set) or off (removal), nothing
- * else is called.
+ * Each goes through the domain primitive.
+ *
+ * use-es-l3nhg: host_routes_use_l3nhg on (set) or off (removal); the ES
+ * NHGs go to zebra or leave it and the ES host routes are installed again
+ * (bgp_evpn_mh_use_l3nhg_change()).
  *
  * disable-ead-evi-rx (-tx): the set turns the receipt (the sending) of
  * EAD-EVI routes off, the removal on. When it changes, the setter writes it
  * and calls bgp_evpn_switch_ead_evi_rx() (_tx()). When it is in place,
  * nothing.
  *
- * ead-es-frag evi-limit: the EVIs per EAD-ES fragment, limit (1 to 1000);
- * the removal writes BGP_EVPN_MAX_EVI_PER_ES_FRAG, whatever limit the
- * command named. Nothing else is called (kept).
+ * ead-es-frag evi-limit: the EVIs per EAD-ES fragment, limit (1 to 1000),
+ * the local ESes fragmented again (bgp_evpn_mh_evi_per_es_frag_change()).
+ * The removal writes BGP_EVPN_MAX_EVI_PER_ES_FRAG when the limit it names
+ * is the one in place, else changes nothing and gives
+ * BGP_EVPN_VALUE_MISMATCH with BGP_CFG_OK.
  */
 extern enum bgp_cfg_result bgp_evpn_use_es_l3nhg_set(void);
 extern enum bgp_cfg_result bgp_evpn_use_es_l3nhg_unset(void);
@@ -291,7 +304,8 @@ extern enum bgp_cfg_result bgp_evpn_disable_ead_evi_rx_unset(void);
 extern enum bgp_cfg_result bgp_evpn_disable_ead_evi_tx_set(void);
 extern enum bgp_cfg_result bgp_evpn_disable_ead_evi_tx_unset(void);
 extern enum bgp_cfg_result bgp_evpn_ead_es_frag_evi_limit_set(uint32_t limit);
-extern enum bgp_cfg_result bgp_evpn_ead_es_frag_evi_limit_unset(void);
+extern enum bgp_cfg_result bgp_evpn_ead_es_frag_evi_limit_unset(uint32_t named,
+								struct bgp_cfg_out *out);
 
 /*
  * CLI: [no$no] enable-resolve-overlay-index
@@ -322,12 +336,11 @@ extern enum bgp_cfg_result bgp_evpn_resolve_overlay_index_unset(struct bgp *bgp)
  * advertisement is on, nothing; else as bgp_evpn_advertise_pip_ip_set()
  * with neither.
  *
- * bgp_evpn_advertise_pip_ip_set(): turns the advertisement on. An ip that
- * is the static one ends the setter there (kept); else the static IP
- * becomes ip (or none), bgp_evpn_derive_pip_ip(). A mac that is the
- * static one ends the setter there (kept); else it becomes the static and
- * the advertised MAC, or without mac the MAC zebra gave, when it gave
- * one, becomes the advertised one.
+ * bgp_evpn_advertise_pip_ip_set(): turns the advertisement on, the static IP
+ * becomes ip (or none), a mac given becomes the static MAC (none given: the
+ * static MAC stays). The whole set is compared first: equal, nothing; else it
+ * is written, bgp_evpn_derive_pip_ip(), and the advertised MAC is the static
+ * one, else the one zebra gave, else the anycast MAC.
  *
  * bgp_evpn_advertise_pip_unset(), the form without values: when the
  * advertisement is off, nothing; else it is turned off, the anycast MAC of
@@ -465,8 +478,14 @@ extern enum bgp_cfg_result bgp_evpn_vni_enabled_check(const struct bgp *bgp,
  */
 extern enum bgp_cfg_result bgp_evpn_vni_flooding_set(struct bgp *bgp, struct bgpevpn *vpn,
 						     enum vxlan_flood_control flood_ctrl);
-/* Back to the mode of the instance (VXLAN_FLOOD_INHERIT_GLOBAL), as _set. */
-extern enum bgp_cfg_result bgp_evpn_vni_flooding_unset(struct bgp *bgp, struct bgpevpn *vpn);
+/*
+ * Back to the mode of the instance (VXLAN_FLOOD_INHERIT_GLOBAL), as _set,
+ * when named is the VNI's mode; else nothing and BGP_EVPN_VALUE_MISMATCH
+ * with BGP_CFG_OK.
+ */
+extern enum bgp_cfg_result bgp_evpn_vni_flooding_unset(struct bgp *bgp, struct bgpevpn *vpn,
+						       enum vxlan_flood_control named,
+						       struct bgp_cfg_out *out);
 
 /* CLI: "vni " CMD_VNI_RANGE */
 /*
@@ -485,19 +504,19 @@ extern enum bgp_cfg_result bgp_evpn_vni_unset_check(struct bgp *bgp, vni_t vni,
 						    struct bgp_cfg_out *out);
 /*
  * A VNI that is not live is freed (bgp_evpn_free()). A live one is marked
- * not configured and keeps living as a VNI zebra announced: its automatic
- * route target modes, RD, export route targets and import route targets
- * are removed in that order with the setters' own steps, then its
- * flooding mode goes back to the instance's.
+ * not configured and keeps living as a VNI zebra announced: it becomes the
+ * empty want (bgp_evpn_vni_want_empty()) in one change, the subnet
+ * advertisement and its message to zebra included.
  */
 extern enum bgp_cfg_result bgp_evpn_vni_unset(struct bgp *bgp, vni_t vni);
 
 /* CLI: rd ASN:NN_OR_IP-ADDRESS:NN (in the VNI node) */
 /*
- * The same RD again does nothing. Else, for a live VNI,
- * bgp_evpn_handle_rd_change(withdraw) under the old RD, the RD and rd_str
- * written, the mark of a configured RD set, and
- * bgp_evpn_handle_rd_change(advertise) under the new one.
+ * Through the VNI primitive: the same configured RD again
+ * does nothing; an RD equal to the auto RD in place is stored as
+ * configured without a route action; another value is, for a live
+ * VNI, bgp_evpn_handle_rd_change(withdraw) under the old RD, the RD,
+ * rd_str and the mark written, bgp_evpn_handle_rd_change(advertise).
  */
 extern enum bgp_cfg_result bgp_evpn_vni_rd_set(struct bgp *bgp, struct bgpevpn *vpn,
 					       const char *rd_str, struct prefix_rd *prd);
@@ -508,68 +527,31 @@ extern enum bgp_cfg_result bgp_evpn_vni_rd_set(struct bgp *bgp, struct bgpevpn *
 extern enum bgp_cfg_result bgp_evpn_vni_rd_unset_check(struct bgpevpn *vpn, struct prefix_rd *prd,
 						       struct bgp_cfg_out *out);
 /*
- * For a live VNI bgp_evpn_handle_rd_change(withdraw), the automatic RD
- * (bgp_evpn_derive_auto_rd()), and bgp_evpn_handle_rd_change(advertise).
+ * Back to the automatic RD (bgp_evpn_derive_auto_rd()) through the VNI
+ * primitive: a live VNI's routes are withdrawn and advertised again only
+ * when the value changes.
  */
 extern enum bgp_cfg_result bgp_evpn_vni_rd_unset(struct bgp *bgp, struct bgpevpn *vpn);
 
-/* CLI: route-target <both$both|import$import|export$export> RTLIST... (in the VNI node) */
 /*
- * One route target of the list at a time, in the order of the list: the
- * check reads the VNI as the setters of the route targets before it left
- * it. rt_str: the route target as the command gave it, for the text.
+ * The route target lists of the VNI node: bgp_evpn_vni_rt_list_set() and
+ * _unset(), below.
  */
-extern enum bgp_cfg_result bgp_evpn_vni_rt_set_check(struct bgpevpn *vpn,
-						     const struct bgp_evpn_cfgd_rt *cfgd_rt,
-						     enum bgp_evpn_rt_direction direction,
-						     const char *rt_str, struct bgp_cfg_out *out);
-/*
- * cfgd_rt into the import list, the export list, or (RT_TYPE_BOTH) into
- * the lists that do not have it yet, a copy of it into the export list
- * where both get it. The setter TAKES cfgd_rt: it goes into a list of the
- * VNI (kept: the classic code hands the parsed route target over). Per
- * list: import as evpn_configure_import_rt_for_l2vni() (for a live VNI
- * the routes uninstalled first and installed last, the VNI unmapped from
- * its route targets and mapped again around the new effective list),
- * export as evpn_configure_export_rt_for_l2vni() (the effective list
- * rebuilt, bgp_evpn_handle_export_rt_change() for a live VNI). Import
- * before export.
- */
-extern enum bgp_cfg_result bgp_evpn_vni_rt_set(struct bgp *bgp, struct bgpevpn *vpn,
-					       struct bgp_evpn_cfgd_rt *cfgd_rt,
-					       enum bgp_evpn_rt_direction direction);
-
-/* CLI: no route-target <both$both|import$import|export$export> RTLIST... (in the VNI node) */
-extern enum bgp_cfg_result bgp_evpn_vni_rt_unset_check(struct bgpevpn *vpn,
-						       const struct bgp_evpn_cfgd_rt *cfgd_rt,
-						       enum bgp_evpn_rt_direction direction,
-						       const char *rt_str, struct bgp_cfg_out *out);
-/*
- * cfgd_rt out of the import list, the export list, or (RT_TYPE_BOTH) out
- * of each list that has it, import before export, with the steps of the
- * set. The caller keeps cfgd_rt.
- */
-extern enum bgp_cfg_result bgp_evpn_vni_rt_unset(struct bgp *bgp, struct bgpevpn *vpn,
-						 const struct bgp_evpn_cfgd_rt *cfgd_rt,
-						 enum bgp_evpn_rt_direction direction);
 
 /* CLI: no route-target <import$import|export$export> (in the VNI node) */
 /* direction: RT_TYPE_IMPORT or RT_TYPE_EXPORT. */
 extern enum bgp_cfg_result bgp_evpn_vni_rt_all_unset_check(struct bgpevpn *vpn,
 							   enum bgp_evpn_rt_direction direction,
 							   struct bgp_cfg_out *out);
-/* Every route target of the direction out of its list, with the steps of the set. */
+/* Every route target of the direction out of its list, one change of the VNI. */
 extern enum bgp_cfg_result bgp_evpn_vni_rt_all_unset(struct bgp *bgp, struct bgpevpn *vpn,
 						     enum bgp_evpn_rt_direction direction);
 
 /* CLI: auto-route-target <both|import|export>$type <add-always|add-never|add-if-no-manual>$mode (in the VNI node) */
 /*
- * The automatic route target mode of one direction. The same mode again
- * does nothing. Else, import: for a live VNI the routes uninstalled, the
- * VNI unmapped from its route targets, the mode written, the effective
- * list rebuilt, the VNI mapped, the routes installed. Export: the mode
- * written, the effective list rebuilt, bgp_evpn_handle_export_rt_change()
- * for a live VNI. `both` is the caller's import then export.
+ * The automatic route target mode of one direction, one change of the VNI
+ * through its primitive. The same mode again does nothing. `both` is the
+ * caller's import then export.
  */
 extern enum bgp_cfg_result bgp_evpn_vni_autort_import_set(struct bgp *bgp, struct bgpevpn *vpn,
 							  enum bgp_evpn_autort_cfgd autort);
@@ -602,7 +584,7 @@ extern enum bgp_cfg_result bgp_evpn_vni_advertise_subnet_set_check(const struct 
 								   struct bgp_cfg_out *out);
 /*
  * Set already: nothing. Else the flag set and
- * bgp_zebra_advertise_subnet(bgp, 1, vni) called.
+ * bgp_zebra_advertise_subnet(bgp, 1, vni) called (the VNI primitive).
  */
 extern enum bgp_cfg_result bgp_evpn_vni_advertise_subnet_set(struct bgp *bgp, struct bgpevpn *vpn);
 
@@ -681,11 +663,12 @@ bgp_evpn_vrf_auto_rt_all_unset_rule(enum bgp_evpn_autort_cfgd old_import,
  * The check reads the EVPN instance (bgp_get_evpn()) and refuses when it
  * is another instance than bgp and has EVPN on. The removal has no check.
  * The set writes advertise_all_vni, makes bgp the EVPN instance
- * (bgp_set_evpn()) and calls bgp_zebra_advertise_all_vni(bgp, 1), also
- * when it was on already. The removal clears advertise_all_vni, makes the
- * default instance the EVPN instance (bgp_set_evpn(bgp_get_default()),
- * whichever instance it was), calls bgp_zebra_advertise_all_vni(bgp, 0)
- * and bgp_evpn_cleanup_on_disable(bgp), also when it was off.
+ * (bgp_set_evpn()) and calls bgp_zebra_advertise_all_vni(bgp, 1); when it
+ * is on already, nothing. The removal clears
+ * advertise_all_vni, makes the default instance the EVPN instance
+ * (bgp_set_evpn(bgp_get_default())), calls bgp_zebra_advertise_all_vni(bgp,
+ * 0) and bgp_evpn_cleanup_on_disable(bgp); when it is off in bgp, nothing
+ * (the EVPN instance stays what it is).
  */
 extern enum bgp_cfg_result bgp_evpn_advertise_all_vni_set_check(const struct bgp *bgp,
 								struct bgp_cfg_out *out);
@@ -697,15 +680,16 @@ extern enum bgp_cfg_result bgp_evpn_advertise_all_vni_unset(struct bgp *bgp);
  * CLI: no rd ASN:NN_OR_IP-ADDRESS:NN
  * CLI: no rd
  *
- * The RD of the IP-VRF of bgp_vrf. The set does nothing when the RD the
- * VRF holds has the value of prd, configured or derived. Else it calls
- * bgp_evpn_handle_vrf_rd_change(bgp_vrf, 1), stores prd, a copy of rd_str
- * and the mark BGP_VRF_RD_CFGD, and calls
+ * The RD of the IP-VRF of bgp_vrf, through the VRF primitive. The set
+ * does nothing when the VRF holds prd as configured; an
+ * RD equal to the auto RD in place is stored as configured without a
+ * route action; another value: bgp_evpn_handle_vrf_rd_change(bgp_vrf,
+ * 1), prd, a copy of rd_str and the mark BGP_VRF_RD_CFGD stored,
  * bgp_evpn_handle_vrf_rd_change(bgp_vrf, 0). The check of the removal
  * (prd NULL for `no rd`) asks bgp_evpn_vrf_rd_unset_rule(). The removal
- * calls bgp_evpn_handle_vrf_rd_change(bgp_vrf, 1), clears the mark, calls
- * bgp_evpn_derive_auto_rd_for_vrf(bgp_vrf), frees the text and calls
- * bgp_evpn_handle_vrf_rd_change(bgp_vrf, 0).
+ * clears the mark and derives the auto RD
+ * (bgp_evpn_derive_auto_rd_for_vrf()), with the two calls around it when
+ * the value changes.
  */
 extern enum bgp_cfg_result bgp_evpn_vrf_rd_set(struct bgp *bgp_vrf, const struct prefix_rd *prd,
 					       const char *rd_str);
@@ -829,5 +813,122 @@ extern enum bgp_cfg_result bgp_evpn_es_vni_test_set(struct bgp *bgp, esi_t esi, 
 						    struct bgp_cfg_out *out);
 extern enum bgp_cfg_result bgp_evpn_es_vni_test_unset(struct bgp *bgp, esi_t esi, vni_t vni,
 						      struct bgp_cfg_out *out);
+
+/*
+ * The primitives of the EVPN objects, for both
+ * modes. A want is the whole coupled set of one object: the caller builds
+ * it (classic: the current settings with the one change of the command;
+ * the model: the tree), the primitive compares it with what the object
+ * holds and acts for what changed only:
+ * - nothing changed: nothing is called;
+ * - the RD value changed: the local routes are withdrawn under the old RD
+ *   before the write and advertised under the new one after it; a change of
+ *   the configured mark alone (rd X equal to the auto RD) is written
+ *   without a route action;
+ * - the import side changed (manual import RTs, the auto mode or the
+ *   format of import): the imports are uninstalled under the old RTs and
+ *   installed under the new ones, no local route is withdrawn;
+ * - the export side changed alone: the local routes are updated once;
+ * - flooding: the RT-3 decision only; the subnet: one message to zebra.
+ *
+ * The release of a primitive's publication is where the hold applies: the
+ * "release old" calls come before every write, the "install new" calls
+ * after all of them, each group in one place.
+ */
+
+/* One L2VNI (MAC-VRF). */
+struct bgp_evpn_vni_want {
+	/* false: the auto RD of the VNI */
+	bool rd_cfgd;
+	struct prefix_rd prd;
+	/* the text of a configured RD, borrowed from the caller */
+	const char *rd_pretty;
+	/* the auto modes and the manual route targets, owned by the want */
+	struct bgp_evpn_rt_config rt;
+	/* the RFC 8365 form of the auto route targets per direction */
+	bool rfc8365_import;
+	bool rfc8365_export;
+	enum vxlan_flood_control flood;
+	/* the subnet advertisement (classic; zebra's in model mode) */
+	bool advertise_subnet;
+};
+
+/* The want of what vpn holds now: its lists are copies. */
+extern void bgp_evpn_vni_want_get(struct bgpevpn *vpn, struct bgp_evpn_vni_want *want);
+/* The empty want of a VNI of bgp: nothing configured, the instance's format. */
+extern void bgp_evpn_vni_want_empty(const struct bgp *bgp, struct bgp_evpn_vni_want *want);
+/* Frees the route targets the want holds. */
+extern void bgp_evpn_vni_want_fini(struct bgp_evpn_vni_want *want);
+/*
+ * vpn of bgp becomes want. The route target entries of a changed list move
+ * into the VNI; the caller calls bgp_evpn_vni_want_fini() after it in any
+ * case.
+ */
+extern void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct bgpevpn *vpn,
+				      struct bgp_evpn_vni_want *want);
+
+/*
+ * One IP-VRF: its RD and its primary IP and MAC. The route targets, the
+ * type-5 settings and the default route have setters of their own.
+ */
+struct bgp_evpn_vrf_want {
+	bool rd_cfgd;
+	struct prefix_rd prd;
+	const char *rd_pretty;
+	/* advertise-pip, its static IP and MAC (0.0.0.0, all zero: none) */
+	bool advertise_pip;
+	struct in_addr pip_ip;
+	struct ethaddr pip_mac;
+};
+
+extern void bgp_evpn_vrf_want_get(const struct bgp *bgp_vrf, struct bgp_evpn_vrf_want *want);
+extern void bgp_evpn_vrf_policy_apply(struct bgp *bgp_vrf, const struct bgp_evpn_vrf_want *want);
+
+/*
+ * The domain: the settings of the EVPN instance and the multihoming
+ * settings of the process. bgp NULL: no instance, the process
+ * settings only.
+ */
+struct bgp_evpn_domain_want {
+	enum vxlan_flood_control flood;
+	bool dad;
+	uint32_t dad_max_moves;
+	uint32_t dad_time;
+	bool dad_freeze;
+	uint32_t dad_freeze_time;
+	bool use_l3nhg;
+	bool ead_evi_rx;
+	bool ead_evi_tx;
+	uint32_t evi_per_es_frag;
+};
+
+extern void bgp_evpn_domain_want_get(const struct bgp *bgp, struct bgp_evpn_domain_want *want);
+extern void bgp_evpn_domain_apply(struct bgp *bgp, const struct bgp_evpn_domain_want *want);
+
+/*
+ * CLI: route-target <both$both|import$import|export$export> RTLIST... (in the VNI node)
+ * CLI: no route-target <both$both|import$import|export$export> RTLIST... (in the VNI node)
+ *
+ * The list as ONE change of the VNI: each route target is checked
+ * against the lists as the entries before it left them, a refused one
+ * gives its text (bgp_evpn_vni_rt_set_rule(),
+ * bgp_evpn_vni_rt_unset_rule()) and is freed, the others go into one want.
+ * The setter takes every entry of cfgd_rts (each is NULL afterwards).
+ * Result: BGP_CFG_OK when none was refused, else BGP_CFG_WARNED (the
+ * classic code, CMD_WARNING, also when others were applied).
+ */
+extern enum bgp_cfg_result bgp_evpn_vni_rt_list_set(struct bgp *bgp, struct bgpevpn *vpn,
+						    enum bgp_evpn_rt_direction direction,
+						    struct bgp_evpn_cfgd_rt **cfgd_rts,
+						    const char *const *names, int n,
+						    struct bgp_cfg_out *out);
+extern enum bgp_cfg_result bgp_evpn_vni_rt_list_unset(struct bgp *bgp, struct bgpevpn *vpn,
+						      enum bgp_evpn_rt_direction direction,
+						      struct bgp_evpn_cfgd_rt **cfgd_rts,
+						      const char *const *names, int n,
+						      struct bgp_cfg_out *out);
+
+/* The text of a removal whose value is not the configured one. */
+#define BGP_EVPN_VALUE_MISMATCH "%% Value does not match with config\n"
 
 #endif /* _FRR_BGP_EVPN_CFG_H */

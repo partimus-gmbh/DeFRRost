@@ -480,4 +480,12 @@ extern void bgp_evpn_switch_ead_evi_rx(void);
 extern void bgp_evpn_switch_ead_evi_tx(void);
 extern void bgp_evpn_mh_config_reset(void);
 
+/*
+ * The writers of two multihoming settings of the process that re-evaluate
+ * their readers: the L3 NHG use of the ES host routes, and the EVIs
+ * per EAD-ES fragment. Equal to the setting: nothing.
+ */
+extern void bgp_evpn_mh_use_l3nhg_change(bool use);
+extern void bgp_evpn_mh_evi_per_es_frag_change(uint32_t limit);
+
 #endif /* _FRR_BGP_EVPN_MH_H */

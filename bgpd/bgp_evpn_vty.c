@@ -3219,19 +3219,22 @@ DEFPY(bgp_evpn_flood_control,
 {
 	struct bgp *bgp = VTY_GET_CONTEXT(bgp);
 	enum vxlan_flood_control flood_ctrl;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 
 	if (!bgp)
 		return CMD_WARNING;
 
-	if (disable && !no)
+	if (disable)
 		flood_ctrl = VXLAN_FLOOD_DISABLED;
-	else if (her || no)
+	else if (her)
 		flood_ctrl = VXLAN_FLOOD_HEAD_END_REPL;
 	else
 		return CMD_WARNING;
 
+	/* the removal names the mode it removes */
 	if (no)
-		return bgp_cfg_vty_result(vty, bgp_evpn_flooding_unset(bgp), NULL);
+		return bgp_cfg_vty_result(vty, bgp_evpn_flooding_unset(bgp, flood_ctrl, &out),
+					  &out);
 	return bgp_cfg_vty_result(vty, bgp_evpn_flooding_set(bgp, flood_ctrl), NULL);
 }
 
@@ -3540,9 +3543,24 @@ DEFPY(no_macvrf_soo_global, no_macvrf_soo_global_cmd,
 	if (!bgp)
 		return CMD_WARNING;
 
-	result = bgp_evpn_macvrf_soo_unset_check(&out);
-	if (result == BGP_CFG_OK)
-		result = bgp_evpn_macvrf_soo_unset(bgp_get_evpn());
+	struct ecommunity *named = NULL;
+
+	/* the check of the set; the value named */
+	result = bgp_evpn_macvrf_soo_unset_check(bgp, &out);
+	if (result != BGP_CFG_OK)
+		return bgp_cfg_vty_result(vty, result, &out);
+
+	if (soo) {
+		named = ecommunity_str2com(soo, ECOMMUNITY_SITE_ORIGIN, 0);
+		if (!named) {
+			vty_out(vty, "%% Malformed SoO extended community\n");
+			return CMD_WARNING_CONFIG_FAILED;
+		}
+	}
+	/* the check found bgp to be the EVPN instance */
+	result = bgp_evpn_macvrf_soo_unset(bgp, named, &out);
+	if (named)
+		ecommunity_free(&named);
 	return bgp_cfg_vty_result(vty, result, &out);
 }
 
@@ -5503,6 +5521,7 @@ DEFPY(bgp_evpn_flood_control_vni,
 	struct bgp *bgp = VTY_GET_CONTEXT(bgp);
 	enum vxlan_flood_control flood_ctrl = VXLAN_FLOOD_INHERIT_GLOBAL;
 	enum bgp_cfg_result ret;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 
 	if (vty->node == BGP_EVPN_VNI_NODE)
 		evpn = VTY_GET_CONTEXT_SUB(bgpevpn);
@@ -5513,17 +5532,18 @@ DEFPY(bgp_evpn_flood_control_vni,
 	if (!evpn)
 		return CMD_WARNING;
 
-	if (no) {
-		ret = bgp_evpn_vni_flooding_unset(bgp, evpn);
-	} else {
-		if (disable)
-			flood_ctrl = VXLAN_FLOOD_DISABLED;
-		else if (her)
-			flood_ctrl = VXLAN_FLOOD_HEAD_END_REPL;
-		ret = bgp_evpn_vni_flooding_set(bgp, evpn, flood_ctrl);
-	}
+	if (disable)
+		flood_ctrl = VXLAN_FLOOD_DISABLED;
+	else if (her)
+		flood_ctrl = VXLAN_FLOOD_HEAD_END_REPL;
 
-	return bgp_cfg_vty_result(vty, ret, NULL);
+	/* the removal names the mode it removes */
+	if (no)
+		ret = bgp_evpn_vni_flooding_unset(bgp, evpn, flood_ctrl, &out);
+	else
+		ret = bgp_evpn_vni_flooding_set(bgp, evpn, flood_ctrl);
+
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFUN_NOSH (bgp_evpn_vni,
@@ -6237,8 +6257,12 @@ DEFPY(bgp_evpn_ead_ess_frag_evi_limit, bgp_evpn_ead_es_frag_evi_limit_cmd,
       "EVIs per-fragment\n"
       "limit\n")
 {
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+
+	/* the removal names the limit it removes */
 	if (no)
-		return bgp_cfg_vty_result(vty, bgp_evpn_ead_es_frag_evi_limit_unset(), NULL);
+		return bgp_cfg_vty_result(vty, bgp_evpn_ead_es_frag_evi_limit_unset(limit, &out),
+					  &out);
 	return bgp_cfg_vty_result(vty, bgp_evpn_ead_es_frag_evi_limit_set(limit), NULL);
 }
 
@@ -6360,24 +6384,15 @@ DEFPY (bgp_evpn_vni_rt,
 		return CMD_WARNING;
 	}
 
-	/* One route target at a time: each is checked against the lists as
-	 * the ones before it left them.
+	/* the list is one change of the VNI; each route
+	 * target is checked against the lists as the ones before it left them.
 	 */
-	for (int i = 0; i < n_rts; i++) {
-		struct bgp_evpn_cfgd_rt *cfgd_rt = cfgd_rts[i];
-		enum bgp_cfg_result rt_ret;
+	const char **rt_names = XCALLOC(MTYPE_TMP, n_rts * sizeof(*rt_names));
 
-		cfgd_rts[i] = NULL;
-
-		rt_ret = bgp_evpn_vni_rt_set_check(vpn, cfgd_rt, rt_direction, rt_argv[i]->arg,
-						   &out);
-		if (rt_ret == BGP_CFG_OK)
-			rt_ret = bgp_evpn_vni_rt_set(bgp, vpn, cfgd_rt, rt_direction);
-		else
-			bgp_evpn_cfgd_rt_free(cfgd_rt);
-		if (rt_ret != BGP_CFG_OK)
-			ret = rt_ret;
-	}
+	for (int i = 0; i < n_rts; i++)
+		rt_names[i] = rt_argv[i]->arg;
+	ret = bgp_evpn_vni_rt_list_set(bgp, vpn, rt_direction, cfgd_rts, rt_names, n_rts, &out);
+	XFREE(MTYPE_TMP, rt_names);
 	XFREE(MTYPE_TMP, cfgd_rts);
 
 	return bgp_cfg_vty_result(vty, ret, &out);
@@ -6443,21 +6458,13 @@ DEFPY (no_bgp_evpn_vni_rt,
 		return CMD_WARNING;
 	}
 
-	for (int i = 0; i < n_rts; i++) {
-		struct bgp_evpn_cfgd_rt *cfgd_rt = cfgd_rts[i];
-		enum bgp_cfg_result rt_ret;
+	/* the list is one change of the VNI */
+	const char **rt_names = XCALLOC(MTYPE_TMP, n_rts * sizeof(*rt_names));
 
-		cfgd_rts[i] = NULL;
-
-		rt_ret = bgp_evpn_vni_rt_unset_check(vpn, cfgd_rt, rt_direction, rt_argv[i]->arg,
-						     &out);
-		if (rt_ret == BGP_CFG_OK)
-			rt_ret = bgp_evpn_vni_rt_unset(bgp, vpn, cfgd_rt, rt_direction);
-		if (rt_ret != BGP_CFG_OK)
-			ret = rt_ret;
-
-		bgp_evpn_cfgd_rt_free(cfgd_rt);
-	}
+	for (int i = 0; i < n_rts; i++)
+		rt_names[i] = rt_argv[i]->arg;
+	ret = bgp_evpn_vni_rt_list_unset(bgp, vpn, rt_direction, cfgd_rts, rt_names, n_rts, &out);
+	XFREE(MTYPE_TMP, rt_names);
 	XFREE(MTYPE_TMP, cfgd_rts);
 
 	return bgp_cfg_vty_result(vty, ret, &out);
@@ -6784,8 +6791,35 @@ void bgp_config_write_evpn_info(struct vty *vty, struct bgp *bgp, afi_t afi, saf
 		vty_out(vty, "  auto-route-target export rfc8365-compatible\n");
 }
 
+/*
+ * A test hook: a delete of an L3VNI from zebra that comes late, as
+ * zebra's message would (bgp_evpn_local_l3vni_del()). It acts only when
+ * the VRF's instance is bound to that L3VNI.
+ */
+DEFPY_HIDDEN (test_bgp_evpn_l3vni_delete,
+	      test_bgp_evpn_l3vni_delete_cmd,
+	      "test bgp evpn l3vni-delete (1-16777215)$l3vni vrf NAME$vrf_name",
+	      "Test\n"
+	      BGP_STR
+	      "EVPN\n"
+	      "Process an L3VNI delete as zebra sends it\n"
+	      "L3VNI\n"
+	      "VRF\n"
+	      "VRF name\n")
+{
+	struct vrf *vrf = vrf_lookup_by_name(vrf_name);
+
+	if (!vrf) {
+		vty_out(vty, "%% No VRF %s\n", vrf_name);
+		return CMD_WARNING;
+	}
+	bgp_evpn_local_l3vni_del(l3vni, vrf->vrf_id);
+	return CMD_SUCCESS;
+}
+
 void bgp_ethernetvpn_init(void)
 {
+	install_element(ENABLE_NODE, &test_bgp_evpn_l3vni_delete_cmd);
 	install_element(VIEW_NODE, &show_ip_bgp_l2vpn_evpn_cmd);
 	install_element(VIEW_NODE, &show_ip_bgp_l2vpn_evpn_rd_cmd);
 	install_element(VIEW_NODE, &show_ip_bgp_l2vpn_evpn_all_tags_cmd);
