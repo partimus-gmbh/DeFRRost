@@ -90,9 +90,10 @@ static struct bgp *redistribute_begin(const char *name)
 
 /* The setter with the stand-in answering answer: its raw result. */
 static enum bgp_cfg_result redistribute_redist_set(struct bgp *bgp, int answer,
-				  enum bgp_af_redistribute_option rmap_option,
-				  const char *rmap_name,
-				  enum bgp_af_redistribute_option metric_option, uint32_t metric)
+						   enum bgp_af_redistribute_option rmap_option,
+						   const char *rmap_name,
+						   enum bgp_af_redistribute_option metric_option,
+						   uint32_t metric)
 {
 	enum bgp_cfg_result ret;
 
@@ -244,7 +245,10 @@ void cfg_stored_cases_af_redistribute(void)
 
 	/* registered: success */
 	bgp = redistribute_begin("af redistribute, redistribute stored and registered");
-	stored_due("the result", redistribute_redist_set(bgp, CMD_SUCCESS, REDISTRIBUTE_GIVE, "RM", REDISTRIBUTE_GIVE, 10), BGP_CFG_OK);
+	stored_due("the result",
+		   redistribute_redist_set(bgp, CMD_SUCCESS, REDISTRIBUTE_GIVE, "RM",
+					   REDISTRIBUTE_GIVE, 10),
+		   BGP_CFG_OK);
 	redistribute_call_due(bgp, true);
 	redistribute_entry_due(bgp, "RM", 10);
 	redistribute_end(bgp);

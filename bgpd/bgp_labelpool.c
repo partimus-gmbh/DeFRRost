@@ -1411,8 +1411,8 @@ static void show_bgp_nexthop_label_afi(struct vty *vty, afi_t afi,
 				vty_out(vty, " %s flags 0x%x\n",
 					bgp_path->name_pretty, path->flags);
 			} else
-				vty_out(vty, "    %d/%d %pFX %s flags 0x%x\n",
-					afi, safi, bgp_dest_get_prefix(dest), bgp_path->name_pretty,
+				vty_out(vty, "    %d/%d %pFX %s flags 0x%x\n", afi, safi,
+					bgp_dest_get_prefix(dest), bgp_path->name_pretty,
 					path->flags);
 		}
 	}
