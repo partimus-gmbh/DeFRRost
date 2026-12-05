@@ -27,9 +27,11 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_af_cfg.h"
 #include "bgpd/bgp_cfg.h"
+#include "bgpd/bgp_clear.h"
 #include "bgpd/bgp_damp.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_memory.h"
+#include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_zebra.h"
@@ -796,3 +798,251 @@ enum bgp_cfg_result bgp_af_redistribute_unset(struct bgp *bgp, afi_t afi, int ty
 	return BGP_CFG_OK;
 }
 
+enum bgp_cfg_result bgp_af_maximum_paths_unset_rule(bool unreachability, struct bgp_cfg_out *out)
+{
+	/*
+	 * Multipath is not meaningful for the informational SAFI_UNREACH
+	 * RIB. bgp_create() pins maxpaths to 1 for SAFI_UNREACH and the
+	 * "maximum-paths 1" line is suppressed in running-config; reject
+	 * any operator attempt to change it so the invariant is enforced.
+	 */
+	if (unreachability) {
+		bgp_cfg_out_add(out, "%% maximum-paths is fixed at 1 for unreachability\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_af_maximum_paths_set_rule(bool unreachability, uint16_t maxpaths,
+						  unsigned int multipath_limit,
+						  struct bgp_cfg_out *out)
+{
+	enum bgp_cfg_result ret;
+
+	ret = bgp_af_maximum_paths_unset_rule(unreachability, out);
+	if (ret != BGP_CFG_OK)
+		return ret;
+
+	/* kept: the text has no newline */
+	if (maxpaths > multipath_limit) {
+		bgp_cfg_out_add(out,
+				"%% Maxpaths Specified: %d is > than multipath num specified on bgp command line %d",
+				maxpaths, multipath_limit);
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_af_maximum_paths_set_check(safi_t safi, uint16_t maxpaths,
+						   struct bgp_cfg_out *out)
+{
+	return bgp_af_maximum_paths_set_rule(safi == SAFI_UNREACH, maxpaths, multipath_num, out);
+}
+
+enum bgp_cfg_result bgp_af_maximum_paths_unset_check(safi_t safi, struct bgp_cfg_out *out)
+{
+	return bgp_af_maximum_paths_unset_rule(safi == SAFI_UNREACH, out);
+}
+
+/*
+ * What both setters of maximum-paths do behind the call of bgp_mpath.c,
+ * whose answer is ret: its refusal, or the recalculation.
+ */
+static enum bgp_cfg_result bgp_af_maximum_paths_done(struct bgp *bgp, afi_t afi, safi_t safi,
+						     enum bgp_peer_sort peer_type,
+						     uint16_t maxpaths, int set, int ret,
+						     struct bgp_cfg_out *out)
+{
+	if (ret < 0) {
+		bgp_cfg_out_add(out, "%% Failed to %sset maximum-paths %s %u for afi %u, safi %u\n",
+				(set == 1) ? "" : "un",
+				(peer_type == BGP_PEER_EBGP) ? "ebgp" : "ibgp", maxpaths, afi,
+				safi);
+		return BGP_CFG_REFUSED;
+	}
+
+	bgp_recalculate_all_bestpaths(bgp);
+
+	return BGP_CFG_OK;
+}
+
+/*
+ * Upstream FRR: bgp_vty.c (bgp_maxpaths_config_vty(), the part behind its
+ * checks, for bgp_maxpaths, bgp_maxpaths_ibgp, bgp_maxpaths_ibgp_cluster
+ * and their hidden aliases).
+ */
+enum bgp_cfg_result bgp_af_maximum_paths_set(struct bgp *bgp, afi_t afi, safi_t safi,
+					     enum bgp_peer_sort peer_type, uint16_t maxpaths,
+					     bool same_clusterlen, struct bgp_cfg_out *out)
+{
+	int ret;
+
+	ret = bgp_maximum_paths_set(bgp, afi, safi, peer_type, maxpaths, same_clusterlen);
+
+	return bgp_af_maximum_paths_done(bgp, afi, safi, peer_type, maxpaths, 1, ret, out);
+}
+
+/*
+ * Upstream FRR: bgp_vty.c (bgp_maxpaths_config_vty(), the part behind its
+ * check, for no_bgp_maxpaths, no_bgp_maxpaths_ibgp and their hidden
+ * aliases). The text of a refusal names the number 0, as the classic one.
+ */
+enum bgp_cfg_result bgp_af_maximum_paths_unset(struct bgp *bgp, afi_t afi, safi_t safi,
+					       enum bgp_peer_sort peer_type,
+					       struct bgp_cfg_out *out)
+{
+	int ret;
+
+	ret = bgp_maximum_paths_unset(bgp, afi, safi, peer_type);
+
+	return bgp_af_maximum_paths_done(bgp, afi, safi, peer_type, 0, 0, ret, out);
+}
+
+enum bgp_cfg_result bgp_af_nexthop_prefer_global_rule(bool supported, struct bgp_cfg_out *out)
+{
+	if (!supported)
+		return BGP_CFG_REFUSED;
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_af_nexthop_prefer_global_set_check(const struct bgp *bgp, afi_t afi,
+							   safi_t safi, struct bgp_cfg_out *out)
+{
+	bool supported = bgp && bgp_nexthop_prefer_global_supported(afi, safi);
+
+	return bgp_af_nexthop_prefer_global_rule(supported, out);
+}
+
+enum bgp_cfg_result bgp_af_nexthop_prefer_global_unset_check(const struct bgp *bgp, afi_t afi,
+							     safi_t safi, struct bgp_cfg_out *out)
+{
+	bool supported = bgp && bgp_nexthop_prefer_global_supported(afi, safi);
+
+	return bgp_af_nexthop_prefer_global_rule(supported, out);
+}
+
+/* The body of upstream FRR's bgp_af_nexthop_prefer_global (bgp_vty.c), both forms. */
+static void bgp_af_nexthop_prefer_global_write(struct bgp *bgp, afi_t afi, safi_t safi, bool enable)
+{
+	if (bgp->nexthop_prefer_global[afi][safi] != enable) {
+		bgp->nexthop_prefer_global[afi][safi] = enable;
+		bgp_clear_soft_in(bgp, afi, safi);
+	}
+}
+
+enum bgp_cfg_result bgp_af_nexthop_prefer_global_set(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	bgp_af_nexthop_prefer_global_write(bgp, afi, safi, true);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_af_nexthop_prefer_global_unset(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	bgp_af_nexthop_prefer_global_write(bgp, afi, safi, false);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_af_upa_originate_all_set_rule(bool unicast, struct bgp_cfg_out *out)
+{
+	/* Only support unicast SAFI for now */
+	if (!unicast) {
+		bgp_cfg_out_add(out,
+				"%% Global UPA origination is only supported for unicast SAFI\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_af_upa_originate_all_unset_rule(bool configured, struct bgp_cfg_out *out)
+{
+	if (!configured) {
+		bgp_cfg_out_add(out, "%% Global UPA origination is not configured\n");
+		return BGP_CFG_REFUSED;
+	}
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_af_upa_originate_all_set_check(safi_t safi, struct bgp_cfg_out *out)
+{
+	return bgp_af_upa_originate_all_set_rule(safi == SAFI_UNICAST, out);
+}
+
+enum bgp_cfg_result bgp_af_upa_originate_all_unset_check(const struct bgp *bgp, afi_t afi,
+							 safi_t safi, struct bgp_cfg_out *out)
+{
+	return bgp_af_upa_originate_all_unset_rule(bgp->upa_enabled[afi][safi], out);
+}
+
+/* The body of upstream FRR's upa_originate_all (bgp_vty.c). */
+enum bgp_cfg_result bgp_af_upa_originate_all_set(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	/* Enable global UPA */
+	bgp->upa_enabled[afi][safi] = true;
+
+	/* Originate UPA routes for all currently unreachable prefixes */
+	bgp_upa_originate_global(bgp, afi, safi);
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's no_upa_originate_all (bgp_vty.c). */
+enum bgp_cfg_result bgp_af_upa_originate_all_unset(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	/* Withdraw all global UPA routes */
+	bgp_upa_withdraw_global(bgp, afi, safi);
+
+	/* Disable global UPA */
+	bgp->upa_enabled[afi][safi] = false;
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's upa_max_routes_global (bgp_vty.c). */
+enum bgp_cfg_result bgp_af_upa_max_routes_set(struct bgp *bgp, afi_t afi, safi_t safi, uint32_t max)
+{
+	bgp->upa_max_routes[afi][safi] = max;
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's no_upa_max_routes_global (bgp_vty.c). */
+enum bgp_cfg_result bgp_af_upa_max_routes_unset(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	/* Reset to unlimited (0) */
+	bgp->upa_max_routes[afi][safi] = 0;
+
+	return BGP_CFG_OK;
+}
+
+/* The body of upstream FRR's upa_drop_global and no_upa_drop_global (bgp_vty.c). */
+static void bgp_af_upa_drop_write(struct bgp *bgp, afi_t afi, safi_t safi, bool drop)
+{
+	bgp->upa_drop[afi][safi] = drop;
+
+	/* If global UPA is already enabled, re-originate with new D-bit setting */
+	if (bgp->upa_enabled[afi][safi]) {
+		bgp_upa_withdraw_global(bgp, afi, safi);
+		bgp_upa_originate_global(bgp, afi, safi);
+	}
+}
+
+enum bgp_cfg_result bgp_af_upa_drop_set(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	bgp_af_upa_drop_write(bgp, afi, safi, true);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_af_upa_drop_unset(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	bgp_af_upa_drop_write(bgp, afi, safi, false);
+
+	return BGP_CFG_OK;
+}
