@@ -56,6 +56,7 @@ frr_northbound*
 /lib/northbound/test_config_diff
 /lib/northbound/test_cli_apply
 /lib/northbound/test_config_writers
+/lib/northbound/test_finish_object
 /lib/northbound/test_edit_undo
 /lib/northbound/test_oper_exists
 /lib/cxxcompat
