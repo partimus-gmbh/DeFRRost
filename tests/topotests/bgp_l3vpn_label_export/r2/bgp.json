@@ -1,0 +1,80 @@
+{
+  "frr-bgp:bgp": {
+    "autonomous-system": 65002,
+    "router-id": "192.0.2.2",
+    "ebgp-requires-policy": false,
+    "neighbor-defaults": {
+      "address-family": {
+        "ipv4-unicast": {
+          "admin-state": "disable"
+        }
+      }
+    },
+    "neighbor": [
+      {
+        "address": "192.168.1.1",
+        "remote-as": 65001,
+        "timers": {
+          "keepalive": 1,
+          "holdtime": 3,
+          "connect-retry": 1
+        },
+        "ebgp-multihop": 2,
+        "address-family": {
+          "ipv4-vpn": {
+            "admin-state": "enable"
+          }
+        },
+        "transport": {
+          "source-address": "192.0.2.2"
+        }
+      }
+    ]
+  },
+  "frr-services:services": {
+    "l3vpn": [
+      {
+        "name": "vrf1",
+        "frr-bgp:bgp": {
+          "autonomous-system": 65002,
+          "address-family": {
+            "ipv4-unicast": {
+              "redistribute": [
+                {
+                  "protocol": "connected"
+                }
+              ],
+              "vpn-leaking": {
+                "export-label": 2222,
+                "export-route-distinguisher": {
+                  "as2": {
+                    "administrator": 102,
+                    "assigned-number": 1
+                  }
+                },
+                "export-route-target": {
+                  "as2": [
+                    {
+                      "global-admin": 52,
+                      "local-admin": 100
+                    }
+                  ]
+                },
+                "import-route-target": {
+                  "as2": [
+                    {
+                      "global-admin": 52,
+                      "local-admin": 100
+                    }
+                  ]
+                },
+                "import-from-vpn": true,
+                "export-to-vpn": true
+              }
+            }
+          }
+        }
+      }
+    ]
+  }
+}

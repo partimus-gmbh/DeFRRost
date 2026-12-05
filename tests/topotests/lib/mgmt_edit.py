@@ -181,6 +181,25 @@ def edit_ok(node, op, xpath, data=None):
     return out
 
 
+def edits_ok(node, edits):
+    """Apply edits, a list of (op, xpath, data) with data None for delete
+    and remove, in one exclusive session of the MD-CLI and commit them in
+    one commit: it must succeed. Returns the output. For a change that
+    takes more than one edit and must reach the daemons whole (two lines of
+    one vtysh call of a classic test, say)."""
+    lines = ["/!md-cli", "edit-config exclusive"]
+    for op, xpath, data in edits:
+        line = "edit %s %s" % (op, xpath)
+        if data is not None:
+            line += " " + json.dumps(data, separators=(",", ":"))
+        lines.append(line)
+    lines += ["commit", "quit-config"]
+    status, out = vtysh_lines(node, lines)
+    vtysh_ok(node, "edits %s" % [edit[:2] for edit in edits], status, out)
+    assert "error" not in out.lower(), out
+    return out
+
+
 def datastore(node, name, xpath):
     "The configuration below xpath in mgmtd's datastore name (running, candidate)."
     out = node.vtysh_cmd(

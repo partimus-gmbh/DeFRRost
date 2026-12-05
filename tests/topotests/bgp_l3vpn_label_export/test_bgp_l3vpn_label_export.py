@@ -31,8 +31,67 @@ from lib.common_config import (
     step,
     shutdown_bringup_interface_in_kernel,
 )
+from lib.mgmt_edit import config_loads_ok, edit_ok, edits_ok
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.ldpd, pytest.mark.staticd]
+pytestmark = [
+    pytest.mark.bgpd,
+    pytest.mark.ldpd,
+    pytest.mark.staticd,
+    pytest.mark.mgmtd,
+]
+
+# r1 and r2 run bgpd --model: BGP is the tree of rN/bgp.json, and a change
+# of a test is a commit of the tree
+SERVICES = "/frr-services:services"
+VRF1_VPN = (
+    SERVICES + "/l3vpn[name='vrf1']/frr-bgp:bgp/address-family/ipv4-unicast/vpn-leaking"
+)
+
+
+def vrf1_vpn_commit(router, vpn):
+    "A merge of vpn into the vpn-leaking of IPv4 unicast of router's l3vpn vrf1."
+    edit_ok(
+        router,
+        "merge",
+        SERVICES,
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "vrf1",
+                        "frr-bgp:bgp": {
+                            "address-family": {"ipv4-unicast": {"vpn-leaking": vpn}}
+                        },
+                    }
+                ]
+            }
+        },
+    )
+
+
+def label_commit(router, label):
+    "classic: label vpn export LABEL (a number or auto) in vrf1."
+    vrf1_vpn_commit(router, {"export-label": label})
+
+
+def label_unset_commit(router):
+    """classic: no label vpn export auto in vrf1, while export vpn stays
+    on: classic then exports with the implicit null label (3). The model
+    refuses an export without a label (implicit-null export is classic only), so
+    export-to-vpn goes with the label in one commit."""
+    edits_ok(
+        router,
+        [
+            ("delete", VRF1_VPN + "/export-label", None),
+            ("delete", VRF1_VPN + "/export-to-vpn", None),
+        ],
+    )
+
+
+def label_auto_again_commit(router):
+    """classic: label vpn export auto after label_unset_commit(); the model
+    writes export-to-vpn again with the label."""
+    vrf1_vpn_commit(router, {"export-label": "auto", "export-to-vpn": True})
 
 
 def build_topo(tgen):
@@ -69,18 +128,14 @@ def setup_module(mod):
         )
         tgen.gears["r{}".format(rtr)].run("sysctl -w net.mpls.conf.vrf1.input=1")
 
+    # one frr.conf: the text of zebra, staticd and ldpd. BGP is rN/bgp.json,
+    # committed by the first test: not a YANG section of frr.conf, because
+    # the start of a single daemon (ldpd below) loads frr.conf again, which
+    # would merge the start tree over the labels the tests committed
     for _, (rname, router) in enumerate(router_list.items(), 1):
-        router.load_config(
-            TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
-        )
-        router.load_config(
-            TopoRouter.RD_STATIC, os.path.join(CWD, "{}/staticd.conf".format(rname))
-        )
-        router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
-        )
-        router.load_config(
-            TopoRouter.RD_LDP, os.path.join(CWD, "{}/ldpd.conf".format(rname))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            daemons=["zebra", "staticd", "ldpd", ("bgpd", "--model")],
         )
 
     tgen.start_router()
@@ -89,6 +144,24 @@ def setup_module(mod):
 def teardown_module(mod):
     tgen = get_topogen()
     tgen.stop_topology()
+
+
+def test_the_configuration_loads():
+    """frr.conf loaded without a refusal, then each router's BGP tree
+    (rN/bgp.json) in one commit."""
+    tgen = get_topogen()
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for rname, router in tgen.routers().items():
+        config_loads_ok(router)
+        with open(os.path.join(CWD, rname, "bgp.json")) as conf:
+            tree = json.load(conf)
+        edits_ok(
+            router,
+            [("merge", "/" + module, {module: data}) for module, data in tree.items()],
+        )
 
 
 def check_bgp_vpn_prefix(label, rname="r1", rd=None):
@@ -261,12 +334,7 @@ def test_vpn_label_export_16():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    tgen.gears["r2"].vtysh_cmd(
-        "conf\n"
-        "router bgp 65002 vrf vrf1\n"
-        "address-family ipv4 unicast\n"
-        "label vpn export 16"
-    )
+    label_commit(tgen.gears["r2"], 16)
 
     step("Check that label vpn export 16 fails")
     test_func = functools.partial(check_bgp_vpn_prefix, None)
@@ -302,12 +370,7 @@ def test_vpn_label_export_2222():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    tgen.gears["r2"].vtysh_cmd(
-        "conf\n"
-        "router bgp 65002 vrf vrf1\n"
-        "address-family ipv4 unicast\n"
-        "label vpn export 2222"
-    )
+    label_commit(tgen.gears["r2"], 2222)
 
     step("Check that label vpn export 2222 is OK")
     test_func = functools.partial(check_bgp_vpn_prefix, 2222)
@@ -343,12 +406,7 @@ def test_vpn_label_export_auto():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    tgen.gears["r2"].vtysh_cmd(
-        "conf\n"
-        "router bgp 65002 vrf vrf1\n"
-        "address-family ipv4 unicast\n"
-        "label vpn export auto"
-    )
+    label_commit(tgen.gears["r2"], "auto")
 
     step("Check that label vpn export auto is OK")
     test_func = functools.partial(check_bgp_vpn_prefix, "auto")
@@ -395,15 +453,15 @@ def test_vpn_label_export_no_auto():
 
     assert auto_label is not None, "Failed to fetch prefix label on R1"
 
-    tgen.gears["r2"].vtysh_cmd(
-        "conf\n"
-        "router bgp 65002 vrf vrf1\n"
-        "address-family ipv4 unicast\n"
-        "no label vpn export auto"
-    )
+    label_unset_commit(tgen.gears["r2"])
 
     step("Check that no label vpn export auto is OK")
-    test_func = functools.partial(check_bgp_vpn_prefix, 3, rname="r2", rd="102:1")
+    # The model differs from classic on purpose: classic keeps exporting
+    # with the implicit null label (3), the model requires a label for an
+    # export (implicit-null
+    # export is classic only), so the export went with the label
+    # (label_unset_commit()) and r2 has no route of its own under 102:1.
+    test_func = functools.partial(check_bgp_vpn_prefix, None, rname="r2", rd="102:1")
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
     assert result is None, "Unexpected BGP prefix on R2"
 
@@ -440,12 +498,7 @@ def test_vpn_label_export_auto_back():
         tgen.gears["r2"].vtysh_cmd("show bgp vrf vrf1 ipv4 unicast 192.0.3.2/32 json")
     )
 
-    tgen.gears["r2"].vtysh_cmd(
-        "conf\n"
-        "router bgp 65002 vrf vrf1\n"
-        "address-family ipv4 unicast\n"
-        "label vpn export auto"
-    )
+    label_auto_again_commit(tgen.gears["r2"])
 
     step("Check that label vpn export auto is OK")
     test_func = functools.partial(check_bgp_vpn_prefix, "auto")
@@ -494,12 +547,7 @@ def test_vpn_label_export_manual_from_auto():
 
     auto_label = auto_label + 1
 
-    tgen.gears["r2"].vtysh_cmd(
-        "conf\n"
-        "router bgp 65002 vrf vrf1\n"
-        "address-family ipv4 unicast\n"
-        "label vpn export {}".format(auto_label)
-    )
+    label_commit(tgen.gears["r2"], auto_label)
 
     step("Check that label vpn export {} is OK".format(auto_label))
     test_func = functools.partial(
@@ -537,12 +585,7 @@ def test_vpn_label_configure_dynamic_range():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     tgen.gears["r2"].vtysh_cmd("conf\n" "mpls label dynamic-block 500 1000\n")
-    tgen.gears["r2"].vtysh_cmd(
-        "conf\n"
-        "router bgp 65002 vrf vrf1\n"
-        "address-family ipv4 unicast\n"
-        "label vpn export auto"
-    )
+    label_commit(tgen.gears["r2"], "auto")
     step("Check that label vpn export auto starting at 500 is OK")
     test_func = functools.partial(check_bgp_vpn_prefix, 500, rname="r2", rd="102:1")
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
@@ -609,23 +652,13 @@ def test_vpn_label_unconfigure_dynamic_range():
         pytest.skip(tgen.errors)
     tgen.gears["r2"].vtysh_cmd("conf\n" "no mpls label dynamic-block 500 1000\n")
     step("Check that unconfiguring label vpn export auto will remove BGP label chunk")
-    tgen.gears["r2"].vtysh_cmd(
-        "conf\n"
-        "router bgp 65002 vrf vrf1\n"
-        "address-family ipv4 unicast\n"
-        "no label vpn export auto"
-    )
+    label_unset_commit(tgen.gears["r2"])
 
     test_func = functools.partial(check_label_table_state, bgp_present=False)
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
     assert result is None, "Unexpected BGP label chunk"
 
-    tgen.gears["r2"].vtysh_cmd(
-        "conf\n"
-        "router bgp 65002 vrf vrf1\n"
-        "address-family ipv4 unicast\n"
-        "label vpn export auto"
-    )
+    label_auto_again_commit(tgen.gears["r2"])
     step("Check that label vpn export auto starting at 16 is OK")
     test_func = functools.partial(check_bgp_vpn_prefix, 16, rname="r2", rd="102:1")
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
