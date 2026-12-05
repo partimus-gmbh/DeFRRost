@@ -921,6 +921,19 @@ void bfd_session_unconfigure(struct bfd_session *bs);
 void bfd_session_save_client_config(struct bfd_session *bs, const struct bfd_peer_cfg *bpc);
 
 /**
+ * Apply the peer settings of a client's new registration to the running
+ * session it alone holds (no `peer` node, no other client): detection
+ * multiplier, intervals, minimum TTL and the control plane independent
+ * bit. The profile is the caller's (bfd_profile_apply_client()), which
+ * also applies the settings to the session. Timers change by a poll
+ * sequence, the session does not go down.
+ *
+ * \param bs the BFD session.
+ * \param bpc the peer configuration of the client.
+ */
+void bfd_session_update_client_config(struct bfd_session *bs, const struct bfd_peer_cfg *bpc);
+
+/**
  * Apply new profile values to sessions using it.
  *
  * \param[in] bp the BFD profile that got updated.
