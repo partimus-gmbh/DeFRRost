@@ -7,7 +7,8 @@
  *   instance of each kind (the base instance, a view, the BGP of a tenant)
  *   is in exactly one of the tables built, not built and not of the
  *   family, and every row names such a node, so that a node the schema
- *   gets cannot be taken and ignored;
+ *   gets cannot be taken and ignored; a family the kind has not (labeled
+ *   unicast of a view or a tenant) is in no table;
  * - the walk on trees: an empty family is accepted, an entry of a list
  *   bgpd does not build is refused by its existence, a leaf the tree writes
  *   itself by its path, as not built or as not of its family, in the base
@@ -19,7 +20,11 @@
  * - the dampening rule: suppress-threshold not below reuse-threshold;
  * - the rules on the entries of the lists: the prefix of the family, no
  *   link-local network, no aggregate of a host route, no table-direct of
- *   the main or local table, no eigrp in IPv6, no label-index 0.
+ *   the main or local table, no eigrp in IPv6, no label-index 0;
+ * - labeled unicast not of the family in a view and a tenant,
+ *   every node bgpd builds there in the base instance included; every
+ *   node the BGP of a tenant sets outside its families refused by its
+ *   path, an l3vpn without BGP taken.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -278,7 +283,9 @@ static void table_cases(void)
 					nodes++;
 					schema_path(family, node, path, sizeof(path));
 					count = rows_of(path, af, k);
-					if (count != 1) {
+					/* none in a family the kind has not */
+					if (count !=
+					    (bgp_model_af_of_kind(af, kinds[k].kind) ? 1u : 0u)) {
 						printf("%s %s %s: %u rows\n", kinds[k].name,
 						       bgp_model_af_name(af), path, count);
 						each_once = false;
@@ -818,6 +825,127 @@ static void list_rule_cases(void)
 		 BGP(AF("\"ipv4-labeled-unicast\":{\"network\":[{" P4 ",\"label-index\":1}]}")));
 }
 
+#define TENANT_BGP "/frr-services:services/l3vpn[name='t1']/frr-bgp:bgp/"
+
+/* Whether af is one of the labeled unicast families. */
+static bool is_labeled(enum bgp_model_af af)
+{
+	return af == BGP_MODEL_AF_IPV4_LABELED_UNICAST || af == BGP_MODEL_AF_IPV6_LABELED_UNICAST;
+}
+
+/*
+ * Labeled unicast is of the base instance alone:
+ * every node bgpd builds there in the base instance is refused in a view
+ * and in a tenant as not of the family, by the node the refusal names.
+ */
+static void labeled_cases(void)
+{
+	char json[1024], node[512], below[256], errmsg[1024];
+	bool ok = true, of_kind = true;
+	enum bgp_model_af af;
+	size_t i, places = 0;
+
+	for (af = 0; af < BGP_MODEL_AF_COUNT; af++)
+		if (bgp_model_af_of_kind(af, BGP_MODEL_AF_IN_VIEW) == is_labeled(af) ||
+		    bgp_model_af_of_kind(af, BGP_MODEL_AF_IN_TENANT) == is_labeled(af) ||
+		    !bgp_model_af_of_kind(af, BGP_MODEL_AF_IN_BASE)) {
+			printf("%s: of the wrong kinds\n", bgp_model_af_name(af));
+			of_kind = false;
+		}
+	check("labeled unicast: labeled unicast alone is not of a view and a tenant, every family of the base",
+	      of_kind && bgp_model_af_of_kind(BGP_MODEL_AF_COUNT, BGP_MODEL_AF_IN_VIEW));
+
+	for (i = 0; i < array_size(built_leaves); i++) {
+		if (built_leaves[i].list)
+			snprintfrr(below, sizeof(below), "%s[", built_leaves[i].list);
+		else
+			first_node(built_leaves[i].path, below, sizeof(below));
+		for (af = 0; af < BGP_MODEL_AF_COUNT; af++) {
+			const char *fam = bgp_model_af_name(af);
+			const char *data = built_leaves[i].data;
+
+			if (!is_labeled(af) || !has_row_in(bgp_model_af_built, built_leaves[i].path,
+							   af, BGP_MODEL_AF_IN_BASE))
+				continue;
+			if (!strncmp(fam, "ipv6", 4) && built_leaves[i].data6)
+				data = built_leaves[i].data6;
+			places++;
+			snprintfrr(json, sizeof(json), BGP(VIEW(AF("\"%s\":{%s}"))), fam, data);
+			snprintfrr(node, sizeof(node), "view v1: " VIEW_AF "%s/%s", fam, below);
+			if (rules_on(json, errmsg, sizeof(errmsg)) != NB_ERR_VALIDATION ||
+			    !strstr(errmsg, node) || !strstr(errmsg, BGP_MODEL_NOT_OF_FAMILY)) {
+				printf("%s in %s of a view: %s\n", built_leaves[i].path, fam,
+				       errmsg);
+				ok = false;
+			}
+			snprintfrr(json, sizeof(json), TENANT(AF("\"%s\":{%s}")), fam, data);
+			snprintfrr(node, sizeof(node), TENANT_AF "%s/%s", fam, below);
+			if (rules_on(json, errmsg, sizeof(errmsg)) != NB_ERR_VALIDATION ||
+			    !strstr(errmsg, node) || !strstr(errmsg, BGP_MODEL_NOT_OF_FAMILY)) {
+				printf("%s in %s of a tenant: %s\n", built_leaves[i].path, fam,
+				       errmsg);
+				ok = false;
+			}
+		}
+	}
+	check("labeled unicast: every node built in labeled unicast of the base is not of the family in a view and a tenant",
+	      ok && places > 0);
+
+	refused("labeled unicast: a network of IPv4 labeled unicast in a view",
+		BGP(VIEW(AF("\"ipv4-labeled-unicast\":{\"network\":[{" P4 "}]}"))),
+		"view v1: " VIEW_AF
+		"ipv4-labeled-unicast/network[prefix='192.0.2.0/24']: " BGP_MODEL_NOT_OF_FAMILY);
+	refused("labeled unicast: maximum-paths of IPv6 labeled unicast in a view",
+		BGP(VIEW(AF("\"ipv6-labeled-unicast\":{\"maximum-paths\":{\"ebgp\":2}}"))),
+		"view v1: " VIEW_AF
+		"ipv6-labeled-unicast/maximum-paths/ebgp: " BGP_MODEL_NOT_OF_FAMILY);
+	refused("labeled unicast: an aggregate of IPv6 labeled unicast in a tenant",
+		TENANT(AF("\"ipv6-labeled-unicast\":{\"aggregate\":[{" P6 "}]}")),
+		TENANT_AF
+		"ipv6-labeled-unicast/aggregate[prefix='2001:db8::/64']: " BGP_MODEL_NOT_OF_FAMILY);
+	accepted("labeled unicast: a network of IPv4 labeled unicast in the base instance",
+		 BGP(AF("\"ipv4-labeled-unicast\":{\"network\":[{" P4 "}]}")));
+	accepted("labeled unicast: a network of IPv4 multicast in a view",
+		 BGP(VIEW(AF("\"ipv4-multicast\":{\"network\":[{" P4 "}]}"))));
+}
+
+/*
+ * The BGP of a tenant: every node it sets outside its families is
+ * refused by its path, with or without an AS, a value equal to its
+ * default written itself included; an l3vpn without BGP, or with the
+ * node empty, is taken.
+ */
+static void tenant_cases(void)
+{
+	accepted("tenant: an l3vpn without BGP",
+		 "{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\"}]}}");
+	accepted("tenant: an l3vpn with an empty BGP", TENANT(""));
+	accepted("tenant: the base instance beside an l3vpn without BGP",
+		 "{\"frr-bgp:bgp\":{\"autonomous-system\":65001},"
+		 "\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\"}]}}");
+	refused("T0: a tenant with only autonomous-system", TENANT("\"autonomous-system\":65001"),
+		TENANT_BGP "autonomous-system: " BGP_MODEL_TENANT_NOT_BUILT);
+	refused("T0: a tenant with only router-id", TENANT("\"router-id\":\"192.0.2.1\""),
+		TENANT_BGP "router-id: " BGP_MODEL_TENANT_NOT_BUILT);
+	refused("T0: a tenant leaf written itself with its default value",
+		TENANT("\"neighbor-defaults\":{\"admin-state\":\"enable\"}"),
+		TENANT_BGP "neighbor-defaults/admin-state: " BGP_MODEL_TENANT_NOT_BUILT);
+	refused("T0: a tenant leaf below the base instance's AS",
+		"{\"frr-bgp:bgp\":{\"autonomous-system\":65001},"
+		"\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\",\"frr-bgp:bgp\":{"
+		"\"router-id\":\"192.0.2.1\"}}]}}",
+		TENANT_BGP "router-id: " BGP_MODEL_TENANT_NOT_BUILT);
+	refused("T0: the second tenant, the first without BGP",
+		"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\"},"
+		"{\"name\":\"t2\",\"frr-bgp:bgp\":{\"autonomous-system\":65002}}]}}",
+		"/frr-services:services/l3vpn[name='t2']/frr-bgp:bgp/autonomous-system: " BGP_MODEL_TENANT_NOT_BUILT);
+	/* the families keep the texts of their tables, refused before the other leaves */
+	refused("tenant: a tenant's family is refused by its table before its other leaves",
+		TENANT("\"autonomous-system\":65001," AF("\"ipv4-unicast\":{\"network\":[{" P4
+							 "}]}")),
+		TENANT_AF "ipv4-unicast/network[prefix='192.0.2.0/24']: " BGP_MODEL_NOT_BUILT);
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -834,6 +962,8 @@ int main(int argc, char **argv)
 	built_cases();
 	damp_rule_cases();
 	list_rule_cases();
+	labeled_cases();
+	tenant_cases();
 
 	printf("end.\n");
 
