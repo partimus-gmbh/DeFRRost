@@ -6225,8 +6225,17 @@ void peer_change_action(struct peer *peer, afi_t afi, safi_t safi,
 		bgp_peer_out_redo(peer, afi, safi, true);
 }
 
+bool bgp_peer_in_negotiated(const struct peer *peer, afi_t afi, safi_t safi)
+{
+	return peer->afc_nego[afi][safi] ||
+	       (safi == SAFI_UNICAST && peer->afc_nego[afi][SAFI_LABELED_UNICAST]);
+}
+
 bool bgp_peer_in_replayable(struct peer *peer, afi_t afi, safi_t safi, bool refill)
 {
+	/* as bgp_peer_in_replay(), a family not negotiated has nothing */
+	if (!bgp_peer_in_negotiated(peer, afi, safi))
+		return true;
 	/* as bgp_peer_in_replay(): a disabled family replays nothing, storage replays */
 	if (!refill && (peer_af_rx_disabled(peer, afi, safi) ||
 			CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_SOFT_RECONFIG)))
@@ -6237,6 +6246,16 @@ bool bgp_peer_in_replayable(struct peer *peer, afi_t afi, safi_t safi, bool refi
 enum bgp_in_replay bgp_peer_in_replay(struct peer *peer, afi_t afi, safi_t safi, bool refill)
 {
 	if (!peer_established(peer->connection))
+		return BGP_IN_REPLAY_NONE;
+
+	/*
+	 * A family the session did not negotiate has no route of the peer to
+	 * replay or to ask for again (the peer ignores a ROUTE-REFRESH of it):
+	 * nothing to do, and no reset of a peer without refresh for it, which
+	 * never exchanged that family. Unicast counts as negotiated where labeled
+	 * unicast is (bgp_peer_in_negotiated()).
+	 */
+	if (!bgp_peer_in_negotiated(peer, afi, safi))
 		return BGP_IN_REPLAY_NONE;
 
 	if (bgp_session_record_af(peer, afi, safi,
