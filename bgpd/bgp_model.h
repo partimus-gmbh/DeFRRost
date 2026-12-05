@@ -494,15 +494,42 @@ extern bool bgp_model_af_of_kind(enum bgp_model_af af, unsigned int kind);
 extern enum bgp_model_af bgp_model_af_by_name(const char *name);
 
 /*
- * The BGP of a tenant (/frr-services:services/l3vpn/frr-bgp:bgp): bgpd
- * builds none of it yet. A leaf it writes itself, or an entry of one of
- * its lists, is refused by the shared rules after the path of the node and
- * ": ". Its families keep the texts of their tables (BGP_MODEL_NOT_BUILT,
- * BGP_MODEL_NOT_OF_FAMILY), its neighbors, peer-groups and interface
- * neighbors are refused before as not built. The tenant steps narrow it.
+ * The tenants (/frr-services:services/l3vpn[name]): the service key is the
+ * name of the entry, the VRF its vrf leaf, else its name
+ * (bgp_model_tenant_vrf(), as zebra reads it), and bgpd runs the BGP of
+ * the tenant as the instance of that VRF. A tenant has BGP where its
+ * frr-bgp:bgp node writes a leaf itself or has a list entry
+ * (bgp_model_tenant_bgp(), the node or NULL): an l3vpn entry alone has the
+ * node with its defaults only and makes no instance.
  */
-#define BGP_MODEL_TENANT_NOT_BUILT                                                                \
-	"the BGP of a tenant is not built yet in bgpd, remove it from the configuration"
+#define BGP_MODEL_SERVICES "/frr-services:services"
+
+extern const char *bgp_model_tenant_vrf(const struct lyd_node *l3vpn);
+extern const struct lyd_node *bgp_model_tenant_bgp(const struct lyd_node *l3vpn);
+/* The l3vpn entries of a tree (root: any node of it), the first with at NULL. */
+extern const struct lyd_node *bgp_model_tenant_next(const struct lyd_node *root,
+						    const struct lyd_node *at);
+/* The l3vpn with BGP whose VRF is vrf in the tree of root, NULL where none. */
+extern const struct lyd_node *bgp_model_tenant_of_vrf(const struct lyd_node *root, const char *vrf);
+/* A refusal in errmsg as one of the l3vpn: "l3vpn NAME: " in front. */
+extern int bgp_model_tenant_refused(const struct lyd_node *l3vpn, char *errmsg, size_t errmsg_len);
+
+/*
+ * The refusals of the shared rules of a tenant, after "l3vpn NAME: ". The
+ * default VRF's after "VRF NAME: " too.
+ */
+#define BGP_MODEL_TENANT_NAMED_BASE                                                               \
+	"the name base stands for the base instance where frr-bgp names an instance, no l3vpn can take it"
+#define BGP_MODEL_TENANT_DEFAULT_VRF                                                              \
+	"this is the default VRF, which runs the base instance: the BGP of a tenant needs a VRF of its own"
+#define BGP_MODEL_TENANT_NO_AS                                                                    \
+	"the BGP of a tenant needs an AS: write autonomous-system in it or in the base instance"
+
+/*
+ * The nodes of frr-services whose change runs the rules of frr-bgp
+ * (frr_yang_module_info.validate_on): an l3vpn entry and its vrf leaf.
+ */
+extern const char *const bgp_model_validate_on[];
 
 /*
  * The families of inst (an instance of any kind): the first node of them

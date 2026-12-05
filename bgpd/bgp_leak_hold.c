@@ -18,7 +18,14 @@
 
 /* What the release does for one (instance, family). */
 struct vpn_leak_hold_rec {
+	/*
+	 * The instance: its address, and its generation, which tells it from
+	 * a later instance at the same address (one ended inside the hold and
+	 * another was made). The address is read only after it was found in
+	 * bm->bgp with that generation (vpn_leak_hold_rec_alive()).
+	 */
 	struct bgp *bgp;
+	uint64_t generation;
 	afi_t afi;
 	/* the directions to install, bit (1 << dir) */
 	uint8_t install;
@@ -51,11 +58,12 @@ static struct vpn_leak_hold_rec *vpn_leak_hold_rec_get(struct bgp *bgp, afi_t af
 	struct listnode *node;
 
 	for (ALL_LIST_ELEMENTS_RO(vpn_leak_hold_recs, node, rec))
-		if (rec->bgp == bgp && rec->afi == afi)
+		if (rec->bgp == bgp && rec->generation == bgp->generation && rec->afi == afi)
 			return rec;
 
 	rec = XCALLOC(MTYPE_TMP, sizeof(*rec));
 	rec->bgp = bgp;
+	rec->generation = bgp->generation;
 	rec->afi = afi;
 	ecom = bgp->vpn_policy[afi].rtlist[BGP_VPN_POLICY_DIR_TOVPN];
 	rec->export_rt = ecom ? ecommunity_dup(ecom) : NULL;
@@ -83,10 +91,15 @@ void vpn_leak_hold_note_walk(afi_t afi)
 		vpn_leak_hold_walk[afi] = true;
 }
 
-/* An instance of the record still runs (one that ended is not in bm->bgp). */
+/*
+ * The instance of the record still runs: it is in bm->bgp (one that ended
+ * is not) with the generation of the record (a later instance at its
+ * address has another), and its deletion has not begun.
+ */
 static bool vpn_leak_hold_rec_alive(const struct vpn_leak_hold_rec *rec)
 {
 	return listnode_lookup(bm->bgp, rec->bgp) != NULL &&
+	       rec->bgp->generation == rec->generation &&
 	       !CHECK_FLAG(rec->bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS);
 }
 

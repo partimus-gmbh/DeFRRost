@@ -85,7 +85,7 @@ unsigned int bgp_model_af_kind(const struct lyd_node *inst)
 #define ROWS_END	{ .path = NULL }
 
 #define IN_NOT_VIEW (BGP_MODEL_AF_IN_BASE | BGP_MODEL_AF_IN_TENANT)
-/* the instances bgpd runs: bgpd applies nothing of the BGP of a tenant yet (bgpd/bgp_model.c) */
+/* the instances whose families bgpd applies: the base instance and the views, not a tenant */
 #define IN_RUNS (BGP_MODEL_AF_IN_BASE | BGP_MODEL_AF_IN_VIEW)
 /* the BGP of a tenant: what is built for IN_RUNS is not built there yet */
 #define IN_TENANT BGP_MODEL_AF_IN_TENANT

@@ -111,6 +111,9 @@ static struct bgp_master bgp_master;
 /* BGP process wide configuration pointer to export.  */
 struct bgp_master *bm;
 
+/* the generation of the last instance made (struct bgp) */
+static uint64_t bgp_generation_last;
+
 /* BGP community-list.  */
 struct community_list_handler *bgp_clist;
 
@@ -4531,10 +4534,12 @@ static struct bgp *bgp_create(as_t *as, const char *name,
 	afi_t afi;
 	safi_t safi;
 
-	if (hidden)
+	if (hidden) {
 		bgp = bgp_old;
-	else
+	} else {
 		bgp = XCALLOC(MTYPE_BGP, sizeof(struct bgp));
+		bgp->generation = ++bgp_generation_last;
+	}
 
 	bgp->as = *as;
 

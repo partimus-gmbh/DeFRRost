@@ -325,6 +325,14 @@ static int bgp_vrf_enable(struct vrf *vrf)
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("VRF enable add %s id %u", vrf->name, vrf->vrf_id);
 
+	/*
+	 * The default VRF is the default instance's: an
+	 * instance of a VRF of its name (--vrfdefaultname, or a name zebra
+	 * gave it) does not link to it, as bgp_vrf_disable() does not unlink.
+	 */
+	if (vrf->vrf_id == VRF_DEFAULT)
+		return 0;
+
 	bgp = bgp_lookup_vrf_instance(vrf->name, true);
 	if (bgp && bgp->vrf_id != vrf->vrf_id) {
 		old_vrf_id = bgp->vrf_id;
