@@ -372,6 +372,63 @@ static struct bgp_path_info_extra *bgp_path_info_extra_new(void)
 	return new;
 }
 
+/*
+ * The reference of a leaked path to its parent (extra->vrfleak->parent)
+ * holds what a reader and the release of the parent reach: the parent
+ * path, its destination, the destination's RD node (two-level tables), the
+ * destination's table and the instance that owns the table. The end of an
+ * instance finishes its two-level tables (bgp_cleanup_routes()) and frees
+ * its other tables at bgp_free(); a leaked path in another instance can
+ * outlive both (a withdrawal waiting in the meta queue or for zebra), and
+ * a finished table frees every node in it whatever its lock count. Held
+ * this way the table, its nodes and the instance stay until the last
+ * leaked path lets go, in either order of deletion of the two instances.
+ */
+void bgp_path_info_leak_parent_set(struct bgp_path_info *pi, struct bgp_path_info *parent)
+{
+	struct bgp_dest *dest = parent->net;
+	struct bgp_table *table = bgp_dest_table(dest);
+
+	pi->extra->vrfleak->parent = bgp_path_info_lock(parent);
+	bgp_dest_lock_node(dest);
+	if (dest->pdest)
+		bgp_dest_lock_node(dest->pdest);
+	bgp_table_lock(table);
+	if (table->bgp)
+		bgp_lock(table->bgp);
+}
+
+/*
+ * What bgp_path_info_leak_parent_set() took on parent->net, given back by
+ * one leaked path, the path reference itself excepted (the caller's). Since
+ * several leaked paths may share a parent and parent->net holds a lock for
+ * each of them, parent->net is cleared with the last.
+ */
+static void bgp_path_info_leak_parent_release(struct bgp_path_info *parent)
+{
+	struct bgp_dest *dest = parent->net;
+	struct bgp_dest *pdest = dest->pdest;
+	struct bgp_table *table = bgp_dest_table(dest);
+	struct bgp *owner = table->bgp;
+	unsigned int refcount;
+
+	/*
+	 * WARNING: if the lock of parent->net drops to 0, parent may be freed
+	 * as well (parent->net held the last reference to parent): hold it.
+	 */
+	parent = bgp_path_info_lock(parent);
+	refcount = bgp_dest_get_lock_count(dest) - 1;
+	bgp_dest_unlock_node(dest);
+	if (!refcount)
+		parent->net = NULL;
+	bgp_path_info_unlock(parent);
+	bgp_table_unlock(table);
+	if (pdest)
+		bgp_dest_unlock_node(pdest);
+	if (owner)
+		bgp_unlock(owner);
+}
+
 void bgp_path_info_extra_free(struct bgp_path_info_extra **extra)
 {
 	struct bgp_path_info_extra *e;
@@ -388,24 +445,8 @@ void bgp_path_info_extra_free(struct bgp_path_info_extra **extra)
 		struct bgp_path_info *bpi =
 			(struct bgp_path_info *)e->vrfleak->parent;
 
-		if (bpi->net) {
-			/* FIXME: since multiple e may have the same e->parent
-			 * and e->parent->net is holding a refcount for each
-			 * of them, we need to do some fudging here.
-			 *
-			 * WARNING: if bpi->net->lock drops to 0, bpi may be
-			 * freed as well (because bpi->net was holding the
-			 * last reference to bpi) => write after free!
-			 */
-			unsigned refcount;
-
-			bpi = bgp_path_info_lock(bpi);
-			refcount = bgp_dest_get_lock_count(bpi->net) - 1;
-			bgp_dest_unlock_node((struct bgp_dest *)bpi->net);
-			if (!refcount)
-				bpi->net = NULL;
-			bgp_path_info_unlock(bpi);
-		}
+		if (bpi->net)
+			bgp_path_info_leak_parent_release(bpi);
 		bgp_path_info_unlock(e->vrfleak->parent);
 		e->vrfleak->parent = NULL;
 	}
