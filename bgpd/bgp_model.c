@@ -35,6 +35,8 @@
 #include "bgpd/bgp_global_cfg.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_conditional_adv.h"
+/* the malformed route handling of the process */
+#include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_io.h"
 #include "bgpd/bgp_leak_hold.h"
@@ -1299,6 +1301,28 @@ static void bgp_model_default_afs_apply(struct bgp *bgp, const struct lyd_node *
 }
 
 /*
+ * What a malformed EVPN route does, one value of the
+ * process (all-instances/evpn-malformed-route-handling, default
+ * withdraw-single-nlri as the classic `no bgp evpn malformed-route-handling`
+ * leaves it). The setter stores the value only: it is read for each UPDATE
+ * (bgp_evpn_private.h), so writing the same value again changes nothing.
+ */
+static void bgp_model_malformed_handling_apply(const struct lyd_node *all)
+{
+	const char *leaf = "evpn-malformed-route-handling";
+	enum bgp_evpn_malformed_route_handling want = EVPN_MALFORMED_WITHDRAW_SINGLE_NLRI;
+
+	if (value_is(all, leaf, "withdraw-update"))
+		want = EVPN_MALFORMED_WITHDRAW_UPDATE;
+	else if (value_is(all, leaf, "disable-safi"))
+		want = EVPN_MALFORMED_DISABLE_SAFI;
+	else if (value_is(all, leaf, "reset-session"))
+		want = EVPN_MALFORMED_RESET_SESSION;
+	if (want != bgp_evpn_malformed_route_handling_get())
+		bgp_evpn_malformed_route_handling_set(want);
+}
+
+/*
  * The settings of the process that no instance has a value of: all is the
  * node of the settings of all instances, NULL where the tree has none, and
  * then each has its default. A start option that keeps routes out of the
@@ -1322,6 +1346,8 @@ static void bgp_model_process_apply(const struct lyd_node *all)
 	bm->ip_tos = tos;
 	bm->inq_limit = number(all, "input-queue-limit", BM_DEFAULT_Q_LIMIT);
 	bm->outq_limit = number(all, "output-queue-limit", BM_DEFAULT_Q_LIMIT);
+	/* what a malformed EVPN route does */
+	bgp_model_malformed_handling_apply(all);
 	if (delay != bm->rmap_update_timer) {
 		bm->rmap_update_timer = delay;
 		/* no delay any more: a waiting timer counts as over, as in the classic command */
