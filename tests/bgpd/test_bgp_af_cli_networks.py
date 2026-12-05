@@ -23,6 +23,8 @@ for case in [
     "networks, table-map in IPv6 unicast of RED",
     "networks, distance bgp in IPv4 unicast",
     "networks, distance bgp in IPv6 multicast of RED",
+    "networks, distance of a source prefix in IPv4 unicast",
+    "networks, distance of a source prefix in IPv6 multicast of RED",
     "networks, bgp dampening in IPv4 unicast",
     "networks, bgp dampening in the node of RED",
 ]:

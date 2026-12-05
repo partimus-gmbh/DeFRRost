@@ -29,14 +29,11 @@ Differences to the probe's fixture:
 - link-state is here and not in the probe: its activation registers with
   zebra's link-state database, which needs zebra (r1 runs it).
 - flowspec is in the probe and not here: its first activation in the
-  process makes bgpd remember that instance for the table manager
-  (bgp_zebra_init_tm_connect(), bgp_tm_bgp in bgp_zebra.c) and nothing
-  forgets it when the instance is deleted. The timer behind it (one second
-  after the activation, then every 10 or 60 seconds) hands the remembered
-  instance to bgp_zebra_announce_table() when zebra gives bgpd its table
-  chunk, and every table here deletes the default instance (to_baseline()):
-  a deletion before that hands it a freed instance. The flowspec nodes are
-  entered (the entry tables) with nobody active there.
+  process starts the timer of the table manager
+  (bgp_zebra_init_tm_connect(), bgp_zebra.c), which runs for the rest of
+  the process (one second after the activation, then every 10 or 60
+  seconds). The flowspec nodes are entered (the entry tables) with nobody
+  active there.
 - the probe has a dynamic neighbor of the listen range: here none can be
   made without a connection.
 
@@ -47,12 +44,10 @@ earlier command stored in an instance or a neighbor is left, printed in the
 configuration or not.
 
 What is NOT put back by the baseline, because it belongs to the process and
-not to an instance: the table of distances of an IP source (one per address
-family, printed under every instance: a row of RED changes what the default
-instance prints), the redistribution of each route type that bgpd asked
-zebra for, the timer and the remembered instance of the flowspec table
-manager. A table that changes one of these puts it back itself, and is run
-alone, first, and in reversed order once.
+not to an instance: the redistribution of each route type that bgpd asked
+zebra for, and the timer of the flowspec table manager. A table that
+changes one of these puts it back itself, and is run alone, first, and in
+reversed order once.
 
 A module of the suite holds the tables of one area of commands and their
 recorded files in a directory of its own (test_bgp_core_api_af_<area>.py,

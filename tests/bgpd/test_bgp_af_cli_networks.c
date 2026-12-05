@@ -49,9 +49,10 @@
  * bgp_damp_disable() cancels (event_cancel(), the frame's). Inputs: the
  * default instance in IPv4 unicast and in its own node, RED in IPv6
  * unicast and multicast and in its own node; each value absent, set,
- * given again and changed. The distances of an IP source prefix call
- * nothing and have no case here: the recorded tables pin them. Each case
- * puts back what it set, with commands of its own that are compared too.
+ * given again and changed. The distances of an IP source prefix: the
+ * entry in the instance's own table (the other instance has none) and one
+ * announcement of the changed family per change. Each case puts back what
+ * it set, with commands of its own that are compared too.
  */
 
 #include <zebra.h>
@@ -563,38 +564,16 @@ static void networks_table_map_red_case(struct bgp *bgp, struct bgp *red)
 }
 
 /*
- * The families that bgp_announce_routes_distance_update() announces for a
- * change in a family, in its order: every family of bgp_fibupd_safi() whose
- * afi OR safi is the changed one's (kept: its test skips a family only when
- * both differ, so other afis follow with the same safi).
+ * The walk of the last command: bgp_announce_routes_distance_update()
+ * announces the one family that changed (afi AND safi), once, with the
+ * distances given at the call.
  */
-struct networks_family {
-	afi_t afi;
-	safi_t safi;
-};
-static const struct networks_family networks_walk_4u[] = {
-	{ AFI_IP, SAFI_UNICAST },     { AFI_IP, SAFI_MULTICAST }, { AFI_IP, SAFI_LABELED_UNICAST },
-	{ AFI_IP, SAFI_FLOWSPEC },    { AFI_IP6, SAFI_UNICAST },  { AFI_L2VPN, SAFI_UNICAST },
-	{ AFI_BGP_LS, SAFI_UNICAST },
-};
-static const struct networks_family networks_walk_6m[] = {
-	{ AFI_IP, SAFI_MULTICAST },	{ AFI_IP6, SAFI_UNICAST },
-	{ AFI_IP6, SAFI_MULTICAST },	{ AFI_IP6, SAFI_LABELED_UNICAST },
-	{ AFI_IP6, SAFI_FLOWSPEC },	{ AFI_L2VPN, SAFI_MULTICAST },
-	{ AFI_BGP_LS, SAFI_MULTICAST },
-};
-
-/* The walk of the last command: n calls, each with the distances given. */
-static void networks_walk_due(const char *when, struct bgp *bgp, const struct networks_family *walk,
-			      int n, uint8_t ebgp, uint8_t ibgp, uint8_t local)
+static void networks_walk_due(const char *when, struct bgp *bgp, afi_t afi, safi_t safi,
+			      uint8_t ebgp, uint8_t ibgp, uint8_t local)
 {
-	int calls = probe_calls_total();
-	int i;
-
-	networks_calls_due(when, n);
-	for (i = 0; i < n && i < calls; i++)
-		networks_announce_due(when, i, bgp, walk[i].afi, walk[i].safi, NULL, ebgp, ibgp,
-				      local);
+	networks_calls_due(when, 1);
+	if (probe_calls_total() > 0)
+		networks_announce_due(when, 0, bgp, afi, safi, NULL, ebgp, ibgp, local);
 }
 
 static void networks_distances_due(const char *when, struct bgp *bgp, afi_t afi, safi_t safi,
@@ -613,8 +592,6 @@ static void networks_distances_due(const char *when, struct bgp *bgp, afi_t afi,
  */
 static void networks_distance_case(struct bgp *bgp)
 {
-	int n = array_size(networks_walk_4u);
-
 	networks_watch_afi = AFI_IP;
 	networks_watch_safi = SAFI_UNICAST;
 
@@ -624,7 +601,7 @@ static void networks_distance_case(struct bgp *bgp)
 		  CMD_SUCCESS);
 	networks_answer_is("set", "");
 	networks_distances_due("set", bgp, AFI_IP, SAFI_UNICAST, 30, 40, 50);
-	networks_walk_due("set", bgp, networks_walk_4u, n, 30, 40, 50);
+	networks_walk_due("set", bgp, AFI_IP, SAFI_UNICAST, 30, 40, 50);
 
 	probe_due("given again", "the result",
 		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, "distance bgp 30 40 50"),
@@ -639,7 +616,7 @@ static void networks_distance_case(struct bgp *bgp)
 		  CMD_SUCCESS);
 	networks_answer_is("changed", "");
 	networks_distances_due("changed", bgp, AFI_IP, SAFI_UNICAST, 30, 40, 51);
-	networks_walk_due("changed", bgp, networks_walk_4u, n, 30, 40, 51);
+	networks_walk_due("changed", bgp, AFI_IP, SAFI_UNICAST, 30, 40, 51);
 
 	probe_call("no distance bgp 1 2 3");
 	probe_due("removed", "the result",
@@ -647,7 +624,7 @@ static void networks_distance_case(struct bgp *bgp)
 		  CMD_SUCCESS);
 	networks_answer_is("removed", "");
 	networks_distances_due("removed", bgp, AFI_IP, SAFI_UNICAST, 0, 0, 0);
-	networks_walk_due("removed", bgp, networks_walk_4u, n, 0, 0, 0);
+	networks_walk_due("removed", bgp, AFI_IP, SAFI_UNICAST, 0, 0, 0);
 
 	probe_call("no distance bgp");
 	probe_due("removed again", "the result",
@@ -660,8 +637,6 @@ static void networks_distance_case(struct bgp *bgp)
 /* distance bgp in IPv6 multicast of RED: RED's, its walk with RED. */
 static void networks_distance_red_case(struct bgp *bgp, struct bgp *red)
 {
-	int n = array_size(networks_walk_6m);
-
 	networks_watch_afi = AFI_IP6;
 	networks_watch_safi = SAFI_MULTICAST;
 
@@ -672,17 +647,107 @@ static void networks_distance_red_case(struct bgp *bgp, struct bgp *red)
 	networks_answer_is("set", "");
 	networks_distances_due("set", red, AFI_IP6, SAFI_MULTICAST, 30, 40, 50);
 	networks_distances_due("set, the default instance", bgp, AFI_IP6, SAFI_MULTICAST, 0, 0, 0);
-	networks_walk_due("set", red, networks_walk_6m, n, 30, 40, 50);
+	networks_walk_due("set", red, AFI_IP6, SAFI_MULTICAST, 30, 40, 50);
 
 	probe_call("no distance bgp");
 	probe_due("removed", "the result",
 		  af_probe_command(AF_PROBE_RED, AF_PROBE_6M, "no distance bgp"), CMD_SUCCESS);
 	networks_answer_is("removed", "");
 	networks_distances_due("removed", red, AFI_IP6, SAFI_MULTICAST, 0, 0, 0);
-	networks_walk_due("removed", red, networks_walk_6m, n, 0, 0, 0);
+	networks_walk_due("removed", red, AFI_IP6, SAFI_MULTICAST, 0, 0, 0);
 	networks_watch_afi = AFI_IP;
 	networks_watch_safi = SAFI_UNICAST;
 	probe_end_case("networks", "distance bgp in IPv6 multicast of RED");
+}
+
+/*
+ * The distance of the IP source prefix text in afi and safi of bgp: want 0
+ * means no entry.
+ */
+static void networks_distance_source_due(const char *when, struct bgp *bgp, afi_t afi, safi_t safi,
+					 const char *text, uint8_t want)
+{
+	struct prefix p;
+	struct bgp_dest *dest;
+	struct bgp_distance *bdistance = NULL;
+
+	probe_due(when, "a prefix that does not parse", str2prefix(text, &p) == 0, false);
+	dest = bgp_node_lookup(bgp->distance_table[afi][safi], &p);
+	if (dest) {
+		bdistance = bgp_dest_get_bgp_distance_info(dest);
+		bgp_dest_unlock_node(dest);
+	}
+	probe_due(when, "an entry of the source prefix", bdistance != NULL, want != 0);
+	if (bdistance && want)
+		probe_due(when, "the distance of the source prefix", bdistance->distance, want);
+}
+
+/*
+ * The distance of an IP source prefix in IPv4 unicast of the default
+ * instance: the entry is the default instance's only (RED has none), each
+ * change tells zebra IPv4 unicast once, a refused removal tells nothing.
+ */
+static void networks_distance_source_case(struct bgp *bgp, struct bgp *red)
+{
+	networks_watch_afi = AFI_IP;
+	networks_watch_safi = SAFI_UNICAST;
+
+	probe_call("distance 50 10.0.0.0/8");
+	probe_due("set", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, "distance 50 10.0.0.0/8"),
+		  CMD_SUCCESS);
+	networks_answer_is("set", "");
+	networks_distance_source_due("set", bgp, AFI_IP, SAFI_UNICAST, "10.0.0.0/8", 50);
+	networks_distance_source_due("set, RED", red, AFI_IP, SAFI_UNICAST, "10.0.0.0/8", 0);
+	networks_walk_due("set", bgp, AFI_IP, SAFI_UNICAST, 0, 0, 0);
+
+	probe_call("no distance 70 10.0.0.0/8");
+	probe_due("refused", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, "no distance 70 10.0.0.0/8"),
+		  CMD_SUCCESS);
+	networks_answer_is("refused", "Distance does not match configured\n");
+	networks_distance_source_due("refused", bgp, AFI_IP, SAFI_UNICAST, "10.0.0.0/8", 50);
+	networks_calls_due("refused", 0);
+
+	probe_call("no distance 50 10.0.0.0/8");
+	probe_due("removed", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, "no distance 50 10.0.0.0/8"),
+		  CMD_SUCCESS);
+	networks_answer_is("removed", "");
+	networks_distance_source_due("removed", bgp, AFI_IP, SAFI_UNICAST, "10.0.0.0/8", 0);
+	networks_walk_due("removed", bgp, AFI_IP, SAFI_UNICAST, 0, 0, 0);
+	probe_end_case("networks", "distance of a source prefix in IPv4 unicast");
+}
+
+/*
+ * The same in IPv6 multicast of RED: RED's entry, the default instance has
+ * none, RED's IPv6 multicast told once per change.
+ */
+static void networks_distance_source_red_case(struct bgp *bgp, struct bgp *red)
+{
+	networks_watch_afi = AFI_IP6;
+	networks_watch_safi = SAFI_MULTICAST;
+
+	probe_call("distance 60 2001:db8::/32");
+	probe_due("set", "the result",
+		  af_probe_command(AF_PROBE_RED, AF_PROBE_6M, "distance 60 2001:db8::/32"),
+		  CMD_SUCCESS);
+	networks_answer_is("set", "");
+	networks_distance_source_due("set", red, AFI_IP6, SAFI_MULTICAST, "2001:db8::/32", 60);
+	networks_distance_source_due("set, the default instance", bgp, AFI_IP6, SAFI_MULTICAST,
+				     "2001:db8::/32", 0);
+	networks_walk_due("set", red, AFI_IP6, SAFI_MULTICAST, 0, 0, 0);
+
+	probe_call("no distance 60 2001:db8::/32");
+	probe_due("removed", "the result",
+		  af_probe_command(AF_PROBE_RED, AF_PROBE_6M, "no distance 60 2001:db8::/32"),
+		  CMD_SUCCESS);
+	networks_answer_is("removed", "");
+	networks_distance_source_due("removed", red, AFI_IP6, SAFI_MULTICAST, "2001:db8::/32", 0);
+	networks_walk_due("removed", red, AFI_IP6, SAFI_MULTICAST, 0, 0, 0);
+	networks_watch_afi = AFI_IP;
+	networks_watch_safi = SAFI_UNICAST;
+	probe_end_case("networks", "distance of a source prefix in IPv6 multicast of RED");
 }
 
 /* What the dampening of a family of bgp is after a command. */
@@ -828,6 +893,8 @@ void af_cli_cases_networks(struct bgp *bgp, struct bgp *red)
 	networks_table_map_red_case(bgp, red);
 	networks_distance_case(bgp);
 	networks_distance_red_case(bgp, red);
+	networks_distance_source_case(bgp, red);
+	networks_distance_source_red_case(bgp, red);
 	networks_dampening_case(bgp);
 	networks_dampening_red_case(bgp, red);
 }

@@ -19,8 +19,8 @@
  *   in IPv4 unicast: the group's activation is written, the member's code
  *   is the conflict;
  * - a group without members in link-state: the activation is written, then
- *   bgp_ls_register() answers false by itself (the instance has no
- *   link-state data, bgp->ls_info) and the code is -1;
+ *   peer_activate() finds no link-state data in the instance (bgp->ls_info)
+ *   and the code is -1;
  * - a neighbor active in IPv4 labeled-unicast, activated in IPv4 unicast,
  *   and a group active there: the conflict before any write;
  * - a group without members in IPv4 multicast: no code;
@@ -117,7 +117,7 @@ void cfg_stored_cases_af_activation(void)
 	conf_after.afc[AFI_IP][SAFI_UNICAST] = 1;
 	activation_group_end(got, BGP_CFG_STORED_REFUSED, &out, ACTIVATION_CONFLICT);
 
-	/* written, then the registration with the link-state database fails */
+	/* written, then the instance has no link-state data */
 	p = activation_group("af activation, activate, link-state not registered", false);
 	got = bgp_neighbor_af_activate_set(p, AFI_BGP_LS, SAFI_BGP_LS, &out);
 	stored_due("the group active", conf.afc[AFI_BGP_LS][SAFI_BGP_LS], 1);

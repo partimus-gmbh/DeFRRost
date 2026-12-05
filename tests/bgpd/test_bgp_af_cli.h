@@ -48,10 +48,12 @@
  * - Link-state in no instance: the program has no connection to zebra, so
  *   the activation's registration with the link-state database fails
  *   (bgp_ls_register() -> ls_register() -> zclient_send_message() on a
- *   socket of -1), and peer_activate() returns -1 AFTER peer->afc was
- *   written: the command prints "% Invalid value" and answers
- *   CMD_WARNING_CONFIG_FAILED with the neighbor active. A lane that probes
- *   the activation in link-state wraps bgp_ls_register() in its own list.
+ *   socket of -1). The activation stands and the command succeeds: the
+ *   registration is tried again at the next connection to zebra
+ *   (bgp_ls_registration_update()). A case file that probes the activation in
+ *   link-state wraps ls_register() and zclient_opaque_request_notify() in
+ *   its own list: bgp_ls_register() is called inside bgp_ls.c and a
+ *   stand-in of it would not see the call.
  * - Flowspec works here: its activation queues the timer of the table
  *   manager (bgp_zebra_init_tm_connect(), a timer of event_add_timer(),
  *   not seen by _event_add_event()) and nothing runs it. That timer and the
@@ -145,9 +147,11 @@
  *   same for a doppelganger. Behind the members: the first activation of
  *   labeled-unicast or vpn in the instance allocates labels and calls
  *   bgp_recalculate_afi_safi_bestpaths() (bgpd.c, not seen); flowspec
- *   calls bgp_zebra_init_tm_connect() (bgp_zebra.c); link-state, when not
- *   registered yet, bgp_ls_register() (bgp_ls.c) and returns -1 when that
- *   fails, after the activation.
+ *   calls bgp_zebra_init_tm_connect() (bgp_zebra.c); link-state calls
+ *   bgp_ls_registration_update() (bgp_ls.c), which, when not registered
+ *   yet, calls bgp_ls_register() in the same file; its failure leaves the
+ *   activation and its success code (in an instance without link-state,
+ *   not the default one, peer_activate() returns -1 after the activation).
  * - peer_deactivate(): nothing when not active. For a group its afc is
  *   cleared and each member deactivated; for a neighbor afc is cleared
  *   BEFORE peer_af_delete() can fail. peer_af_delete():
