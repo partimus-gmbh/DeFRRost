@@ -8858,7 +8858,11 @@ int peer_distribute_unset(struct peer *peer, afi_t afi, safi_t safi, int direct)
 	return 0;
 }
 
-/* Update distribute list. */
+/*
+ * bgpd's access-list hook: the distribute lists of peers and groups rebind
+ * the list by name, and the distances of an IP source prefix that name it
+ * go to zebra again (bgp_distance_access_list_update()).
+ */
 static void peer_distribute_update(struct access_list *access)
 {
 	afi_t afi;
@@ -8872,10 +8876,12 @@ static void peer_distribute_update(struct access_list *access)
 	struct bgp_filter *filter;
 
 	for (ALL_LIST_ELEMENTS(bm->bgp, mnode, mnnode, bgp)) {
-		if (access->name)
+		if (access->name) {
 			update_group_policy_update(bgp,
 						   BGP_POLICY_DISTRIBUTE_LIST,
 						   access->name, true, 0);
+			bgp_distance_access_list_update(bgp, access->name);
+		}
 		for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
 			FOREACH_AFI_SAFI (afi, safi) {
 				filter = &peer->filter[afi][safi];
