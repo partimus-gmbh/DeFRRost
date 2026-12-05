@@ -160,7 +160,7 @@ static void waiting_case(void)
 		return;
 	}
 	gone = &red->vpn_policy[AFI_IP];
-	bgp_lp_get(LP_TYPE_VRF, gone, red->vrf_id, record_cb);
+	bgp_lp_get(LP_TYPE_VRF, gone, record_cb);
 	due("the request waiting", waiting() == 1);
 	due("the request in the ledger", in_ledger(gone));
 
@@ -191,7 +191,7 @@ static void queued_case(void)
 		return;
 	}
 	gone = &red->vpn_policy[AFI_IP];
-	bgp_lp_get(LP_TYPE_VRF, gone, red->vrf_id, record_cb);
+	bgp_lp_get(LP_TYPE_VRF, gone, record_cb);
 	due("a label of the chunk in use", labels_in_use() == 1);
 	due("the request in the ledger", in_ledger(gone));
 
@@ -233,7 +233,7 @@ static void bind_case(void)
 	bmnc->bgp_vpn = bgp;
 	bmnc->allocation_in_progress = true;
 	gone = bmnc;
-	bgp_lp_get(LP_TYPE_BGP_L3VPN_BIND, bmnc, bgp->vrf_id, record_cb);
+	bgp_lp_get(LP_TYPE_BGP_L3VPN_BIND, bmnc, record_cb);
 	due("a label of the chunk in use", labels_in_use() == 1);
 
 	bgp_mplsvpn_nh_label_bind_free(bmnc);
