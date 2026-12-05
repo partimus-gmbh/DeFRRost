@@ -9,10 +9,11 @@ of a view is accepted and ignored.
 
 - The BGP of a tenant (/frr-services:services/l3vpn/frr-bgp:bgp): bgpd builds
   its instance leaves (bgp_model_vpn/). What it does not build yet is refused
-  by the path of the node (bgpd/bgp_model_rules.c, which mgmtd compiles): the
-  vpn-leaking of a family. It builds the neighbors and the rest of the
-  families; labeled unicast of a tenant's neighbor or neighbor-defaults is
-  refused as not of the family. An l3vpn named "base" is refused.
+  by the path of the node (bgpd/bgp_model_rules.c, which mgmtd compiles): of
+  the vpn-leaking of a family its SID, route-maps and import-from-instance.
+  It builds the neighbors and the rest of the families; labeled unicast of a
+  tenant's neighbor or neighbor-defaults is refused as not of the family. An
+  l3vpn named "base" is refused.
 - An l3vpn without BGP is taken: bgpd runs no instance for it.
 - Labeled unicast is a family of the base instance alone: a
   network of a view there, a view's neighbor and its neighbor-defaults
@@ -129,16 +130,18 @@ CASES = [
         "tenant-neighbor-defaults-labeled",
     ),
     (
-        # a tenant's families are built, its leaking is not
+        # a tenant's leaking is built, its SID is not
         SERVICES,
         tenant(
             {
                 "address-family": {
-                    "ipv4-unicast": {"vpn-leaking": {"export-to-vpn": True}}
+                    "ipv4-unicast": {"vpn-leaking": {"export-srv6-sid": "auto"}}
                 }
             }
         ),
-        TENANT + "address-family/ipv4-unicast/vpn-leaking/export-to-vpn: " + NOT_BUILT,
+        TENANT
+        + "address-family/ipv4-unicast/vpn-leaking/export-srv6-sid: "
+        + NOT_BUILT,
         "tenant-vpn-leaking",
     ),
     (

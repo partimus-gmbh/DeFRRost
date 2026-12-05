@@ -11,16 +11,17 @@ writes, and every leaf a tree writes itself, by the path of the node, as not
 built or as not of its family.
 
 Refused here: a bare entry of vpn-leaking/import-from-instance at the base
-instance and in a view, a bare entry of each of the four redistribute lists
-in a view (not of its family), an install-interface item, and one leaf of
-each family that has one bgpd does not build. bgpd builds the other lists
-(network, aggregate, redistribute of the base instance, distance-by-source,
-the rd lists of VPN): their entries are taken, see
-test_bgp_model_af_lists_refused.py for their rules. Each refused commit
-leaves running and candidate as they were, and with bgpd running what bgpd
-holds ("show bgp state-text") and r2's session. A commit with every family
-empty is taken, with bgpd running and stopped; bgpd started again takes
-mgmtd's running in full.
+instance and in a view (not of a view's family), a bare entry of each of
+the four redistribute lists in a view (not of its family), an
+install-interface item, and one leaf of each family that has one bgpd does
+not build (the SID and route-maps of the leaking, and
+retain-all-vpn-routes). The other lists (network, aggregate, redistribute
+of the base instance, distance-by-source, the rd lists of VPN): their
+entries are taken, see test_bgp_model_af_lists_refused.py for their rules.
+Each refused commit leaves running and candidate as they were, and with
+bgpd running what bgpd holds ("show bgp state-text") and r2's session. A
+commit with every family empty is taken, with bgpd running and stopped;
+bgpd started again takes mgmtd's running in full.
 """
 
 import os
@@ -130,18 +131,17 @@ BASE_ENTRIES = [
 # One leaf of each family that has one bgpd does not build (the scalars of the
 # multicast and labeled unicast families are built), written itself.
 SCALARS = [
+    # the leaking is built but not its SID
     (
         "ipv4-unicast",
-        {"vpn-leaking": {"export-to-vpn": True}},
-        "vpn-leaking/export-to-vpn",
+        {"srv6-sid-export": {"behavior-dt46": True}},
+        "srv6-sid-export/behavior-dt46",
     ),
     (
         "ipv6-unicast",
-        {"vpn-leaking": {"import-from-vpn": True}},
-        "vpn-leaking/import-from-vpn",
+        {"vpn-leaking": {"export-srv6-sid": "auto"}},
+        "vpn-leaking/export-srv6-sid",
     ),
-    ("ipv4-vpn", {"retain-all-vpn-routes": False}, "retain-all-vpn-routes"),
-    ("ipv6-vpn", {"retain-all-vpn-routes": False}, "retain-all-vpn-routes"),
     ("ipv6-flowspec", {"install-interface": ["r1-eth0"]}, "install-interface["),
     (
         "link-state",
@@ -151,8 +151,8 @@ SCALARS = [
     # a value equal to the default, written itself
     (
         "ipv4-unicast",
-        {"vpn-leaking": {"import-from-vpn": False}},
-        "vpn-leaking/import-from-vpn",
+        {"srv6-sid-export": {"behavior-dt46": False}},
+        "srv6-sid-export/behavior-dt46",
     ),
 ]
 
@@ -191,10 +191,11 @@ def cases():
         out.append(
             (af(family, data), refusal(BASE, family, node, NOT_BUILT), "base-" + name)
         )
+        # a view leaks nothing
         out.append(
             (
                 view(af(family, data)),
-                refusal(IN_VIEW, family, node, NOT_BUILT),
+                refusal(IN_VIEW, family, node, NOT_OF_FAMILY),
                 "view-" + name,
             )
         )
