@@ -11,11 +11,13 @@
  *
  * The setter of the redistribute commands (bgp_af_redistribute_set())
  * writes the entry, its route-map and its metric, and then asks
- * bgp_redistribute_set() (bgp_zebra.c), which answers CMD_WARNING when it
- * was told that nothing changed and finds the registration of the type in
- * place. The classic CLI maps that to the code of a refusal. The cases
- * here take the raw result. bgp_redistribute_set() is a stand-in in this
- * program (the list test_bgp_cfg_stored_wraps_fd): it records its
+ * bgp_redistribute_set() (bgp_zebra.c) to register it. The
+ * setter answers the warning when the entry was there before and nothing
+ * of it changed, whatever bgp_redistribute_set() answers (which is
+ * CMD_WARNING when it finds the registration in place). The classic CLI
+ * maps that to the code of a refusal. The cases here take the raw result.
+ * bgp_redistribute_set() is a stand-in in this program (the list
+ * test_bgp_cfg_stored_wraps_af_redistribute): it records its
  * arguments and answers what the case chose, the function itself does not
  * run (it reads the process's zclient, which this program has not made).
  * Outside the cases of this file the function itself runs.
@@ -205,13 +207,16 @@ void cfg_stored_cases_af_redistribute(void)
 			     false, BGP_PEER_CONFED,
 			     "% Failed to unset maximum-paths ibgp 0 for afi 1, safi 1\n");
 
-	/* a new entry: both steps change it, the registration is found in place */
+	/*
+	 * a new entry: both steps change it, the registration is found in
+	 * place (a new entry is not given again, success)
+	 */
 	bgp = redistribute_begin(
 		"af redistribute, redistribute stored, then the registration found in place");
 	stored_due("the result",
 		   redistribute_redist_set(bgp, CMD_WARNING, REDISTRIBUTE_GIVE, "RM",
 					   REDISTRIBUTE_GIVE, 10),
-		   BGP_CFG_STORED_WARNED);
+		   BGP_CFG_OK);
 	redistribute_call_due(bgp, true);
 	redistribute_entry_due(bgp, "RM", 10);
 	redistribute_end(bgp);
@@ -253,6 +258,23 @@ void cfg_stored_cases_af_redistribute(void)
 					   REDISTRIBUTE_GIVE, 10),
 		   BGP_CFG_OK);
 	redistribute_call_due(bgp, true);
+	redistribute_entry_due(bgp, "RM", 10);
+	redistribute_end(bgp);
+
+	/*
+	 * given again without a registration (an instance without a VRF ID,
+	 * or before zebra connected): the same warning as with one
+	 */
+	bgp = redistribute_begin("af redistribute, redistribute unchanged, no registration");
+	stored_due("the result of the first call",
+		   redistribute_redist_set(bgp, CMD_SUCCESS, REDISTRIBUTE_GIVE, "RM",
+					   REDISTRIBUTE_GIVE, 10),
+		   BGP_CFG_OK);
+	stored_due("the result",
+		   redistribute_redist_set(bgp, CMD_SUCCESS, REDISTRIBUTE_GIVE, "RM",
+					   REDISTRIBUTE_GIVE, 10),
+		   BGP_CFG_STORED_WARNED);
+	redistribute_call_due(bgp, false);
 	redistribute_entry_due(bgp, "RM", 10);
 	redistribute_end(bgp);
 }

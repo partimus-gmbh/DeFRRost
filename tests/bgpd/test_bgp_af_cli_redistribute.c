@@ -400,8 +400,9 @@ static const struct redistribute_case redistribute_cases[] = {
 	/*
 	 * RED's VRF has no ID: the bitmap of VRFs neither takes nor finds
 	 * VRF_UNKNOWN (vrf_bitmap_set(), vrf_bitmap_check()), so a type of
-	 * instance 0 is never registered for RED, the command given twice
-	 * answers success and the removal withdraws nothing (kept).
+	 * instance 0 is never registered for RED and the removal withdraws
+	 * nothing (kept). The command given twice answers the warning as
+	 * in the default instance, by the configuration.
 	 */
 	{ .name = "redistribute connected in RED",
 	  .command = REDISTRIBUTE_RED4("redistribute connected"),
@@ -413,7 +414,7 @@ static const struct redistribute_case redistribute_cases[] = {
 	{ .name = "redistribute connected in RED given twice",
 	  .setup = { REDISTRIBUTE_RED4("redistribute connected") },
 	  .command = REDISTRIBUTE_RED4("redistribute connected"),
-	  .code = CMD_SUCCESS,
+	  .code = CMD_WARNING,
 	  .answer = "",
 	  .calls = { REDISTRIBUTE_PLAIN_CALLS("RED", "IPv4", "connected", "0", "0") },
 	  .key = REDISTRIBUTE_R4(REDISTRIBUTE_CONNECTED, 0),
@@ -637,7 +638,7 @@ static const struct redistribute_case redistribute_cases[] = {
 	{ .name = "redistribute table-direct 100 in RED given twice",
 	  .setup = { REDISTRIBUTE_RED4("redistribute table-direct 100") },
 	  .command = REDISTRIBUTE_RED4("redistribute table-direct 100"),
-	  .code = CMD_SUCCESS,
+	  .code = CMD_WARNING, /* by the configuration */
 	  .answer = "",
 	  .calls = { REDISTRIBUTE_PLAIN_CALLS("RED", "IPv4", "table-direct", "100", "0") },
 	  .key = REDISTRIBUTE_R4(REDISTRIBUTE_TABLE_DIRECT, 100),

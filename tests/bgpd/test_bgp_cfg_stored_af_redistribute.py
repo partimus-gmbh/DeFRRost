@@ -18,5 +18,6 @@ for case in [
     "af redistribute, redistribute unchanged, the registration found in place",
     "af redistribute, redistribute keeping both, the registration found in place",
     "af redistribute, redistribute stored and registered",
+    "af redistribute, redistribute unchanged, no registration",
 ]:
     TestBgpCfgStoredAfRedistribute.okfail(case)

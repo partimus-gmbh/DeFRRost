@@ -219,7 +219,9 @@ def test_bgp_convergence():
 def test_bgp_l3vpn_hidden_step1():
     """
     Remove pe1 router bgp blocks
-    The Default BGP instance becomes hidden
+    The Default BGP instance ends: no VRF instance imports from it any
+    more, so it is not kept hidden (hidden by its
+    importers, not by its routes); pe1 has no VPN table
     """
 
     tgen = get_topogen()
@@ -253,7 +255,9 @@ def test_bgp_l3vpn_hidden_step2():
 def test_bgp_l3vpn_hidden_step3():
     """
     Remove pe1 router bgp blocks
-    The Default BGP instance becomes hidden
+    The Default BGP instance ends: no VRF instance imports from it any
+    more, so it is not kept hidden (hidden by its
+    importers, not by its routes); pe1 has no VPN table
     """
 
     tgen = get_topogen()

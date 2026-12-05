@@ -31,11 +31,12 @@ success).
 
 What the tables expect, to be checked against the recording:
 - A set form whose entry, route-map and metric are as the command names
-  them, with the registration in place, answers CMD_WARNING without a
-  text: every row "given again" below. Any change of the entry answers
-  success. In RED, whose VRF has no ID here (r1 has no device of VRF RED),
-  nothing is registered (a registration is made for a VRF ID): given
-  again, every type answers success.
+  them answers CMD_WARNING without a text: every row "given again" below.
+  Any change of the entry answers success. In RED, whose VRF has no ID
+  here (r1 has no device of VRF RED), nothing is registered (a
+  registration is made for a VRF ID); given again, every type answers
+  CMD_WARNING as well (the answer is decided by the
+  configuration, not by the registration).
 - A route-map that does not exist gives the note "The route-map 'NAME'
   does not exist." (the recorder's session is a shell session), printed
   before anything else, the command goes on (rows with RM-NONE, RM-OTHER).
