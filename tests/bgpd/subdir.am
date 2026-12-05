@@ -938,5 +938,6 @@ tests_bgpd_test_bgp_session_hold_SOURCES = \
 	tests/bgpd/test_bgp_cli_process.c \
 	tests/bgpd/test_bgp_cli_process.h \
 	tests/bgpd/test_bgp_session_hold.c \
+	tests/bgpd/test_bgp_session_hold.h \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_session_hold.py

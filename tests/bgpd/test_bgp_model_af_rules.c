@@ -751,27 +751,19 @@ static void built_cases(void)
 static void damp_rule_cases(void)
 {
 	refused("rule: dampening suppress-threshold below reuse-threshold",
-		BGP(AF("\"ipv4-unicast\":{\"dampening\":{\"enabled\":true,\"half-life\":5,"
-		       "\"reuse-threshold\":800,\"suppress-threshold\":700,"
-		       "\"max-suppress-time\":20}}")),
+		BGP(AF("\"ipv4-unicast\":{\"dampening\":{\"enabled\":true,\"half-life\":5,\"reuse-threshold\":800,\"suppress-threshold\":700,\"max-suppress-time\":20}}")),
 		BASE_AF
 		"ipv4-unicast/dampening: suppress-threshold 700 is below reuse-threshold 800");
 	refused("rule: dampening suppress below reuse also while not enabled",
-		BGP(AF("\"ipv6-multicast\":{\"dampening\":{\"half-life\":5,"
-		       "\"reuse-threshold\":800,\"suppress-threshold\":700,"
-		       "\"max-suppress-time\":20}}")),
+		BGP(AF("\"ipv6-multicast\":{\"dampening\":{\"half-life\":5,\"reuse-threshold\":800,\"suppress-threshold\":700,\"max-suppress-time\":20}}")),
 		BASE_AF
 		"ipv6-multicast/dampening: suppress-threshold 700 is below reuse-threshold 800");
 	refused("rule: dampening suppress below reuse in a view",
-		BGP(VIEW(AF("\"ipv4-multicast\":{\"dampening\":{\"enabled\":true,\"half-life\":5,"
-			    "\"reuse-threshold\":800,\"suppress-threshold\":700,"
-			    "\"max-suppress-time\":20}}"))),
+		BGP(VIEW(AF("\"ipv4-multicast\":{\"dampening\":{\"enabled\":true,\"half-life\":5,\"reuse-threshold\":800,\"suppress-threshold\":700,\"max-suppress-time\":20}}"))),
 		"view v1: " VIEW_AF
 		"ipv4-multicast/dampening: suppress-threshold 700 is below reuse-threshold 800");
 	accepted("rule: dampening suppress-threshold equal to reuse-threshold",
-		 BGP(AF("\"ipv4-unicast\":{\"dampening\":{\"enabled\":true,\"half-life\":5,"
-			"\"reuse-threshold\":800,\"suppress-threshold\":800,"
-			"\"max-suppress-time\":20}}")));
+		 BGP(AF("\"ipv4-unicast\":{\"dampening\":{\"enabled\":true,\"half-life\":5,\"reuse-threshold\":800,\"suppress-threshold\":800,\"max-suppress-time\":20}}")));
 	accepted("rule: dampening with the thresholds unset",
 		 BGP(AF("\"ipv6-unicast\":{\"dampening\":{\"enabled\":true,\"half-life\":30}}")));
 }
@@ -819,12 +811,10 @@ static void list_rule_cases(void)
 		 BGP(VIEW(AF("\"ipv6-unicast\":{\"aggregate\":[{\"prefix\":\"2001::/16\"}]}"))));
 	refused("rule: table-direct of the main table",
 		BGP(AF("\"ipv4-unicast\":{\"redistribute-table-direct\":[{\"table-id\":254}]}")),
-		BASE_AF "ipv4-unicast/redistribute-table-direct[table-id='254']: "
-			"table-direct cannot take routing table 254");
+		BASE_AF "ipv4-unicast/redistribute-table-direct[table-id='254']: table-direct cannot take routing table 254");
 	refused("rule: table-direct of the local table in IPv6",
 		BGP(AF("\"ipv6-unicast\":{\"redistribute-table-direct\":[{\"table-id\":255}]}")),
-		BASE_AF "ipv6-unicast/redistribute-table-direct[table-id='255']: "
-			"table-direct cannot take routing table 255");
+		BASE_AF "ipv6-unicast/redistribute-table-direct[table-id='255']: table-direct cannot take routing table 255");
 	accepted("rule: table-direct of table 253",
 		 BGP(AF("\"ipv4-unicast\":{\"redistribute-table-direct\":[{\"table-id\":253}]}")));
 	refused("rule: eigrp in IPv6 is not of the family",
@@ -936,8 +926,7 @@ static void tenant_cases(void)
 		 "{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\"}]}}");
 	accepted("tenant: an l3vpn with an empty BGP", TENANT(""));
 	accepted("tenant: the base instance beside an l3vpn without BGP",
-		 "{\"frr-bgp:bgp\":{\"autonomous-system\":65001},"
-		 "\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\"}]}}");
+		 "{\"frr-bgp:bgp\":{\"autonomous-system\":65001},\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\"}]}}");
 	refused("T0: a tenant with only autonomous-system", TENANT("\"autonomous-system\":65001"),
 		TENANT_BGP "autonomous-system: " BGP_MODEL_TENANT_NOT_BUILT);
 	refused("T0: a tenant with only router-id", TENANT("\"router-id\":\"192.0.2.1\""),
@@ -946,13 +935,11 @@ static void tenant_cases(void)
 		TENANT("\"neighbor-defaults\":{\"admin-state\":\"enable\"}"),
 		TENANT_BGP "neighbor-defaults/admin-state: " BGP_MODEL_TENANT_NOT_BUILT);
 	refused("T0: a tenant leaf below the base instance's AS",
-		"{\"frr-bgp:bgp\":{\"autonomous-system\":65001},"
-		"\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\",\"frr-bgp:bgp\":{"
+		"{\"frr-bgp:bgp\":{\"autonomous-system\":65001},\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\",\"frr-bgp:bgp\":{"
 		"\"router-id\":\"192.0.2.1\"}}]}}",
 		TENANT_BGP "router-id: " BGP_MODEL_TENANT_NOT_BUILT);
 	refused("T0: the second tenant, the first without BGP",
-		"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\"},"
-		"{\"name\":\"t2\",\"frr-bgp:bgp\":{\"autonomous-system\":65002}}]}}",
+		"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\"},{\"name\":\"t2\",\"frr-bgp:bgp\":{\"autonomous-system\":65002}}]}}",
 		"/frr-services:services/l3vpn[name='t2']/frr-bgp:bgp/autonomous-system: " BGP_MODEL_TENANT_NOT_BUILT);
 	/* the families keep the texts of their tables, refused before the other leaves */
 	refused("tenant: a tenant's family is refused by its table before its other leaves",

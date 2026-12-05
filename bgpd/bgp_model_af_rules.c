@@ -65,7 +65,6 @@ unsigned int bgp_model_af_kind(const struct lyd_node *inst)
 	return lyd_parent(inst) ? BGP_MODEL_AF_IN_TENANT : BGP_MODEL_AF_IN_BASE;
 }
 
-/* clang-format off */
 #define FAM(name) (1u << BGP_MODEL_AF_##name)
 #define FAM_V4U	  FAM(IPV4_UNICAST)
 #define FAM_V4M	  FAM(IPV4_MULTICAST)
@@ -74,16 +73,16 @@ unsigned int bgp_model_af_kind(const struct lyd_node *inst)
 #define FAM_V6M	  FAM(IPV6_MULTICAST)
 #define FAM_V6LU  FAM(IPV6_LABELED_UNICAST)
 /* the families of an instance of any kind: af-unicast-common */
-#define FAM_UNI	  (FAM_V4U | FAM_V4M | FAM_V4LU | FAM_V6U | FAM_V6M | FAM_V6LU)
-#define FAM_VPN	  (FAM(IPV4_VPN) | FAM(IPV6_VPN))
-#define FAM_FS	  (FAM(IPV4_FLOWSPEC) | FAM(IPV6_FLOWSPEC))
-#define FAM_LS	  FAM(LINK_STATE)
+#define FAM_UNI (FAM_V4U | FAM_V4M | FAM_V4LU | FAM_V6U | FAM_V6M | FAM_V6LU)
+#define FAM_VPN (FAM(IPV4_VPN) | FAM(IPV6_VPN))
+#define FAM_FS	(FAM(IPV4_FLOWSPEC) | FAM(IPV6_FLOWSPEC))
+#define FAM_LS	FAM(LINK_STATE)
 
 /* a row in every kind of instance that has the families */
-#define ROW(p, f)	  { .path = (p), .families = (f), .instances = BGP_MODEL_AF_IN_ALL }
+#define ROW(p, f) { .path = (p), .families = (f), .instances = BGP_MODEL_AF_IN_ALL }
 /* a row in some kinds of instance only */
 #define ROW_IN(p, f, i) { .path = (p), .families = (f), .instances = (i) }
-#define ROWS_END	  { .path = NULL }
+#define ROWS_END	{ .path = NULL }
 
 #define IN_NOT_VIEW (BGP_MODEL_AF_IN_BASE | BGP_MODEL_AF_IN_TENANT)
 /* the instances bgpd runs: bgpd applies nothing of the BGP of a tenant yet (bgpd/bgp_model.c) */
@@ -102,11 +101,11 @@ unsigned int bgp_model_af_kind(const struct lyd_node *inst)
  */
 #define FAM_MPATH (FAM_V4U | FAM_V6U)
 /* dampening: not in labeled unicast (its routes are dampened as unicast) and VPN */
-#define FAM_DAMP  (FAM_V4U | FAM_V4M | FAM_V6U | FAM_V6M)
+#define FAM_DAMP (FAM_V4U | FAM_V4M | FAM_V6U | FAM_V6M)
 /* distance: not in labeled unicast and VPN */
-#define FAM_DIST  (FAM_V4U | FAM_V4M | FAM_V6U | FAM_V6M)
+#define FAM_DIST (FAM_V4U | FAM_V4M | FAM_V6U | FAM_V6M)
 /* aggregate: not in IPv6 multicast */
-#define FAM_AGGR  (FAM_UNI & ~FAM_V6M)
+#define FAM_AGGR (FAM_UNI & ~FAM_V6M)
 /*
  * backdoor: IPv4 only, and not in labeled unicast: zebra installs the
  * routes received in it from the unicast RIB, with the backdoor of a
@@ -333,7 +332,6 @@ const struct bgp_model_af_row bgp_model_af_not_of_family[] = {
 	ROW_IN("redistribute-table-direct/route-map", FAM_REDIST, BGP_MODEL_AF_IN_VIEW),
 	ROWS_END,
 };
-/* clang-format on */
 
 bool bgp_model_af_of_kind(enum bgp_model_af af, unsigned int kind)
 {

@@ -342,13 +342,11 @@ struct clist_kind {
 	bool (*typed)(const struct lyd_node *entry, struct typed_values *values);
 };
 
-/* clang-format off */
 static const struct clist_kind clist_kinds[] = {
 	{ .node = "community-list", .typed = community_typed },
 	{ .node = "large-community-list", .typed = large_community_typed },
 	{ .node = "extended-community-list", .typed = ext_community_typed },
 };
-/* clang-format on */
 
 /*
  * The values of a standard entry, sorted: false where bgpd does not read
@@ -473,14 +471,12 @@ int bgp_model_policy_rules(const struct nb_config *candidate, const struct nb_co
 	return ret;
 }
 
-/* clang-format off */
 const struct frr_yang_module_info frr_bgp_policy_cli_info = {
 	.name = "frr-bgp-policy",
 	.ignore_cfg_cbs = true,
 	.validate_candidate = bgp_model_policy_rules,
 	.nodes = { { .xpath = NULL } },
 };
-/* clang-format on */
 
 /*
  * The instances (frr-bgp).
