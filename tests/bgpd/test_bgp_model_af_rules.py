@@ -22,17 +22,31 @@ ENTRIES = [
 ]
 BASE_ENTRIES = ["rd-as2", "rd-ipv4", "rd-as4", "install-interface"]
 SCALARS = [
-    "ipv4-unicast/maximum-paths/ebgp",
-    "ipv4-multicast/distance/external",
-    "ipv4-labeled-unicast/maximum-paths/ibgp",
-    "ipv6-unicast/prefer-global-next-hop",
-    "ipv6-multicast/dampening/enabled",
-    "ipv6-labeled-unicast/maximum-paths/ebgp",
+    "ipv4-unicast/vpn-leaking/export-to-vpn",
+    "ipv6-unicast/vpn-leaking/import-from-vpn",
     "ipv4-vpn/retain-all-vpn-routes",
     "ipv6-vpn/retain-all-vpn-routes",
     "ipv4-flowspec/install-interface",
     "ipv6-flowspec/install-interface",
     "link-state/distribute-fabric-topology/enabled",
+]
+# the leaves bgpd builds
+BUILT = [
+    "maximum-paths/ebgp",
+    "maximum-paths/ibgp",
+    "maximum-paths/ibgp-equal-cluster-length",
+    "dampening/enabled",
+    "dampening/half-life",
+    "dampening/reuse-threshold",
+    "dampening/suppress-threshold",
+    "dampening/max-suppress-time",
+    "distance/external",
+    "distance/internal",
+    "distance/local",
+    "unreachable-prefix-announcement/originate-for-all-prefixes",
+    "unreachable-prefix-announcement/maximum-routes",
+    "unreachable-prefix-announcement/drop",
+    "prefer-global-next-hop",
 ]
 
 CASES = [
@@ -66,6 +80,18 @@ CASES += [
     "libyang: a prefix key is stored with its host bits zeroed",
     "libyang: two spellings of one prefix are one key, the tree is refused",
     "walk: a network with host bits is refused by the zeroed prefix",
+    "built: every row of the built table has its case",
+]
+for leaf in BUILT:
+    CASES.append(
+        "built: %s taken in the base instance and a view, not built in a tenant" % leaf
+    )
+CASES += [
+    "rule: dampening suppress-threshold below reuse-threshold",
+    "rule: dampening suppress below reuse also while not enabled",
+    "rule: dampening suppress below reuse in a view",
+    "rule: dampening suppress-threshold equal to reuse-threshold",
+    "rule: dampening with the thresholds unset",
 ]
 
 for case in CASES:
