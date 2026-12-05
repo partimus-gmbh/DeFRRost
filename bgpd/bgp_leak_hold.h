@@ -29,6 +29,9 @@
  * 1. every recorded install, to the VPN table first (the default instance
  *    first), then from it: vpn_leak_postchange() once per (instance,
  *    family, direction);
+ * 1b. the VRF label in zebra of every recorded (instance,
+ *    family), reconciled with its final policy
+ *    (bgp_vpn_label_zebra_reconcile());
  * 2. per family, when the default instance does not retain every VPN
  *    route and an instance's interest in VPN routes may have shrunk (its
  *    import ended or its import route-targets changed): one

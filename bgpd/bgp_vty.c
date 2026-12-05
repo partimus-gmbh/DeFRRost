@@ -54,6 +54,7 @@
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_vpn_cfg.h"
+#include "bgpd/bgp_vpn_label.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_global_cfg.h"
@@ -17529,6 +17530,10 @@ static int bgp_show_route_leak_vty(struct vty *vty, const char *name,
 				json_object_string_add(json, "exportRts",
 						       "none");
 		}
+
+		/* the export label and what the export waits for */
+		if (safi == SAFI_UNICAST && (afi == AFI_IP || afi == AFI_IP6))
+			bgp_vpn_label_show_json(bgp, afi, json);
 
 		if (use_json) {
 			vty_json(vty, json);

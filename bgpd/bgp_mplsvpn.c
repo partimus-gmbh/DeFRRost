@@ -35,6 +35,7 @@
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_aspath.h"
+#include "bgpd/bgp_vpn_label.h"
 
 DEFINE_MTYPE_STATIC(BGPD, MPLSVPN_NH_LABEL_BIND_CACHE,
 		    "BGP MPLSVPN nexthop label bind cache");
@@ -271,7 +272,6 @@ done:
  */
 void vpn_leak_zebra_vrf_label_update(struct bgp *bgp, afi_t afi)
 {
-	struct interface *ifp;
 	mpls_label_t label = MPLS_LABEL_NONE;
 	int debug = BGP_DEBUG(vpn, VPN_LEAK_LABEL);
 
@@ -284,11 +284,11 @@ void vpn_leak_zebra_vrf_label_update(struct bgp *bgp, afi_t afi)
 		return;
 	}
 
-	if (vpn_leak_to_vpn_active(bgp, afi, NULL, false)) {
-		ifp = if_get_vrf_loopback(bgp->vrf_id);
-		if (ifp && if_is_up(ifp))
-			label = bgp->vpn_policy[afi].tovpn_label;
-	}
+	/*
+	 * The one computation of what zebra should map to
+	 * the VRF: also what the reconcile compares (bgp_vpn_label.c).
+	 */
+	label = bgp_vpn_label_zebra_wanted(bgp, afi);
 
 	if (debug) {
 		zlog_debug("%s: vrf %s: afi %s: setting label %d for vrf id %d",
@@ -296,8 +296,6 @@ void vpn_leak_zebra_vrf_label_update(struct bgp *bgp, afi_t afi)
 			   bgp->vrf_id);
 	}
 
-	if (label == BGP_PREVENT_VRF_2_VRF_LEAK)
-		label = MPLS_LABEL_NONE;
 	zclient_send_vrf_label(bgp_zclient, bgp->vrf_id, afi, label, ZEBRA_LSP_BGP);
 	bgp->vpn_policy[afi].tovpn_zebra_vrf_label_last_sent = label;
 }
@@ -1665,8 +1663,7 @@ _vpn_leak_from_vrf_get_per_nexthop_label(struct bgp_path_info *pi,
 		/* request a label to zebra for this nexthop
 		 * the response from zebra will trigger the callback
 		 */
-		bgp_lp_get(LP_TYPE_NEXTHOP, blnc, from_bgp->vrf_id,
-			   bgp_mplsvpn_get_label_per_nexthop_cb);
+		bgp_lp_get(LP_TYPE_NEXTHOP, blnc, bgp_mplsvpn_get_label_per_nexthop_cb);
 	}
 
 	if (pi->mplsvpn.blnc.label_nexthop_cache == blnc)
@@ -1705,8 +1702,7 @@ static mpls_label_t bgp_mplsvpn_get_vpn_label(struct vpn_policy *bgp_policy)
 {
 	if (bgp_policy->tovpn_label == MPLS_LABEL_NONE &&
 	    CHECK_FLAG(bgp_policy->flags, BGP_VPN_POLICY_TOVPN_LABEL_AUTO)) {
-		bgp_lp_get(LP_TYPE_VRF, bgp_policy, bgp_policy->bgp->vrf_id,
-			   vpn_leak_label_callback);
+		bgp_lp_get(LP_TYPE_VRF, bgp_policy, vpn_leak_label_callback);
 		return MPLS_INVALID_LABEL;
 	}
 	return bgp_policy->tovpn_label;
@@ -1716,11 +1712,14 @@ static mpls_label_t bgp_mplsvpn_get_vpn_label(struct vpn_policy *bgp_policy)
  * - return an invalid label when the nexthop is invalid
  * - return the per VRF label when the per nexthop label is not supported
  * Otherwise, find or request a per label nexthop.
+ * An invalid label answered for an invalid next hop
+ * sets *why to BGP_VPN_LABEL_WAIT_NEXTHOP (else it is left alone: a label
+ * is asked for).
  */
-static mpls_label_t
-vpn_leak_from_vrf_get_per_nexthop_label(afi_t afi, struct bgp_path_info *pi,
-					struct bgp *from_bgp,
-					struct bgp *to_bgp)
+static mpls_label_t vpn_leak_from_vrf_get_per_nexthop_label(afi_t afi, struct bgp_path_info *pi,
+							    struct bgp *from_bgp,
+							    struct bgp *to_bgp,
+							    enum bgp_vpn_label_wait *why)
 {
 	struct bgp_path_info *bpi_ultimate = bgp_get_imported_bpi_ultimate(pi);
 	struct bgp *bgp_nexthop = NULL;
@@ -1800,6 +1799,7 @@ vpn_leak_from_vrf_get_per_nexthop_label(afi_t afi, struct bgp_path_info *pi,
 		 * - the second with the per-nexthop label
 		 */
 		bgp_mplsvpn_path_nh_label_unlink(pi);
+		*why = BGP_VPN_LABEL_WAIT_NEXTHOP;
 		return MPLS_INVALID_LABEL;
 	}
 
@@ -1958,6 +1958,7 @@ void vpn_leak_from_vrf_update(struct bgp *to_bgp,	     /* to */
 	struct bgp_path_info_extra rmap_extra = {};
 	struct bgp_path_info rmap_bpi = { .extra = &rmap_extra };
 	route_map_result_t ret = RMAP_DENYMATCH;
+	enum bgp_vpn_label_wait label_wait = BGP_VPN_LABEL_WAIT_LABEL;
 
 	/* held, the release installs the family whole */
 	if (vpn_leak_held()) {
@@ -1986,6 +1987,9 @@ void vpn_leak_from_vrf_update(struct bgp *to_bgp,	     /* to */
 			zlog_debug("%s: can't get afi of prefix", __func__);
 		return;
 	}
+
+	/* a wait of the route is decided again below */
+	bgp_vpn_label_wait_set(from_bgp, afi, p, BGP_VPN_LABEL_WAIT_NONE);
 
 	/* Is this route exportable into the VPN table? */
 	if (!is_route_injectable_into_vpn(path_vrf))
@@ -2161,8 +2165,8 @@ void vpn_leak_from_vrf_update(struct bgp *to_bgp,	     /* to */
 	if (CHECK_FLAG(from_bgp->vpn_policy[afi].flags,
 		       BGP_VPN_POLICY_TOVPN_LABEL_PER_NEXTHOP))
 		/* per nexthop label mode */
-		label_val = vpn_leak_from_vrf_get_per_nexthop_label(
-			afi, path_vrf, from_bgp, to_bgp);
+		label_val = vpn_leak_from_vrf_get_per_nexthop_label(afi, path_vrf, from_bgp,
+								    to_bgp, &label_wait);
 	else
 		label_val =
 			bgp_mplsvpn_get_vpn_label(&from_bgp->vpn_policy[afi]);
@@ -2176,6 +2180,8 @@ void vpn_leak_from_vrf_update(struct bgp *to_bgp,	     /* to */
 			zlog_debug(
 				"%s: %s skipping: waiting for a valid per-label nexthop.",
 				__func__, from_bgp->name_pretty);
+		/* the route's own wait, for the route-leak show */
+		bgp_vpn_label_wait_set(from_bgp, afi, p, label_wait);
 		bgp_attr_flush(&static_attr);
 		return;
 	}
@@ -2246,6 +2252,9 @@ void vpn_leak_from_vrf_withdraw(struct bgp *to_bgp,		/* to */
 		return;
 	}
 
+	/* a route withdrawn waits for nothing */
+	bgp_vpn_label_wait_set(from_bgp, afi, p, BGP_VPN_LABEL_WAIT_NONE);
+
 	/* Is this route exportable into the VPN table? */
 	if (!is_route_injectable_into_vpn(path_vrf))
 		return;
@@ -2301,6 +2310,9 @@ void vpn_leak_from_vrf_withdraw_all(struct bgp *to_bgp, struct bgp *from_bgp,
 	int debug = BGP_DEBUG(vpn, VPN_LEAK_FROM_VRF);
 	struct bgp_dest *pdest;
 	safi_t safi = SAFI_MPLS_VPN;
+
+	/* the exports withdrawn, no route of them waits */
+	bgp_vpn_label_wait_flush(from_bgp, afi);
 
 	/*
 	 * Walk vpn table, delete bpi with bgp_orig == from_bgp
@@ -4470,34 +4482,6 @@ void bgp_vpn_leak_export(struct bgp *from_bgp)
 	}
 }
 
-/* It releases the label from labelpool which
- * was previously assigned and unsets the flag based on reset arg
- * This also used in vty to release the label and to change the allocation mode as well
- */
-void bgp_vpn_release_label(struct bgp *bgp, afi_t afi, bool reset)
-{
-	if (!CHECK_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_LABEL_AUTO))
-		return;
-	/*
-	 * label has previously been automatically
-	 * assigned by labelpool: release it
-	 *
-	 * NB if tovpn_label == MPLS_LABEL_NONE it
-	 * means the automatic assignment is in flight
-	 * and therefore the labelpool callback must
-	 * detect that the auto label is not needed.
-	 */
-	if (bgp->vpn_policy[afi].tovpn_label == MPLS_LABEL_NONE)
-		return;
-	if (CHECK_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_LABEL_PER_NEXTHOP))
-		return;
-
-	bgp_vpn_lp_release(&bgp->vpn_policy[afi], bgp->vpn_policy[afi].tovpn_label);
-
-	if (reset)
-		UNSET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_LABEL_AUTO);
-}
-
 /* The nexthops values are compared to
  * find in the tree the appropriate cache entry
  */
@@ -4779,7 +4763,7 @@ void bgp_mplsvpn_nh_label_bind_register_local_label(struct bgp *bgp,
 						     label);
 		bmnc->bgp_vpn = bgp;
 		bmnc->allocation_in_progress = true;
-		bgp_lp_get(LP_TYPE_BGP_L3VPN_BIND, bmnc, bgp->vrf_id,
+		bgp_lp_get(LP_TYPE_BGP_L3VPN_BIND, bmnc,
 			   bgp_mplsvpn_nh_label_bind_get_local_label_cb);
 	}
 

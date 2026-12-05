@@ -16,6 +16,7 @@
 #include "bgpd/bgp_clear.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_leak_hold.h"
+#include "bgpd/bgp_vpn_label.h"
 
 #define MPLS_LABEL_IS_SPECIAL(label) ((label) <= MPLS_LABEL_EXTENSION)
 #define MPLS_LABEL_IS_NULL(label)                                              \
@@ -175,8 +176,7 @@ static inline int vpn_leak_to_vpn_active(struct bgp *bgp_vrf, afi_t afi,
 	/*
 	 * Is there a "manual" export label that
 	 * is not registered with zebra's label manager? The predicate only
-	 * reads: the registration is the writer's (bgp_vpn_policy_apply() in
-	 * bgp_vpn_cfg.c) and the label manager connection's.
+	 * reads: the registration is the label's owner's (bgp_vpn_label.c).
 	 */
 	if (!CHECK_FLAG(bgp_vrf->vpn_policy[afi].flags,
 			BGP_VPN_POLICY_TOVPN_LABEL_AUTO) &&
@@ -291,12 +291,12 @@ static inline void vpn_leak_postchange(enum vpn_policy_direction direction,
 		vpn_leak_to_vrf_update_all(bgp_vrf, bgp_vpn, afi);
 	}
 	if (direction == BGP_VPN_POLICY_DIR_TOVPN) {
-
-		if (bgp_vrf->vpn_policy[afi].tovpn_label !=
-			bgp_vrf->vpn_policy[afi]
-			       .tovpn_zebra_vrf_label_last_sent) {
-			vpn_leak_zebra_vrf_label_update(bgp_vrf, afi);
-		}
+		/*
+		 * What zebra holds against what it should
+		 * hold, eligibility included: a label kept while the export
+		 * stops is taken out of zebra.
+		 */
+		bgp_vpn_label_zebra_reconcile(bgp_vrf, afi);
 
 		if (bgp_vrf->vpn_policy[afi].tovpn_sid_index == 0 &&
 		    !CHECK_FLAG(bgp_vrf->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_SID_AUTO) &&
@@ -438,7 +438,6 @@ extern void vpn_handle_router_id_update(struct bgp *bgp, bool withdraw,
 					bool is_config);
 extern void bgp_vpn_leak_unimport(struct bgp *from_bgp);
 extern void bgp_vpn_leak_export(struct bgp *from_bgp);
-extern void bgp_vpn_release_label(struct bgp *bgp, afi_t afi, bool reset);
 
 extern bool bgp_mplsvpn_path_uses_valid_mpls_label(struct bgp_path_info *pi);
 extern int
