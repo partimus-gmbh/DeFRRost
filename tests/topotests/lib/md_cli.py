@@ -94,12 +94,17 @@ for step in steps:
     results.append(buf[start:].decode(errors="replace") + ("<EOF>" if eof else ""))
 if not eof:
     os.kill(pid, 9)
+# the vtysh is gone, and with it its sessions at the daemons, only once it
+# has exited: a kill or the end of the pty does not wait for that
+os.waitpid(pid, 0)
 sys.stdout.write(json.dumps(results))
 """
 
 
 def terminal(node, steps):
-    "Run steps in a vtysh on a pty: the output of each step."
+    """Run steps in a vtysh on a pty: the output of each step. The vtysh
+    has exited when this returns, so its connections are closed before
+    any later one opens."""
     fname = topotest.get_file(TERMINAL)
     sname = topotest.get_file(json.dumps(steps))
     try:
