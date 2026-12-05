@@ -2908,7 +2908,7 @@ int bgp_model_instance_rules(const struct nb_config *candidate,
 /* the l3vpn entries and their vrf leaves name the tenants */
 const char *const bgp_model_validate_on[] = {
 	BGP_MODEL_SERVICES "/l3vpn",
-	BGP_MODEL_SERVICES "/l3vpn/vrf",
+	/* the vrf leaf is below the entry (an entry matches its descendants) */
 	NULL,
 };
 
