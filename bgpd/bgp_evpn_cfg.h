@@ -423,6 +423,17 @@ extern enum bgp_cfg_result bgp_evpn_vni_rd_unset_rule(bool configured, bool matc
 						      struct bgp_cfg_out *out);
 
 /*
+ * A wildcard route target (`*:NN`) belongs to the import direction only:
+ * refused in any other direction, with the text of the command's parser.
+ * rt_str: the route target as given, for the text. BGP_CFG_WARNED. The
+ * route target list setters of a VNI and of an IP-VRF ask it for every
+ * entry before they change anything.
+ */
+extern enum bgp_cfg_result bgp_evpn_rt_wildcard_rule(enum bgp_evpn_rt_direction direction,
+						     bool wildcard, const char *rt_str,
+						     struct bgp_cfg_out *out);
+
+/*
  * One route target of a list, added in direction: refused when it is
  * configured already, in both directions for RT_TYPE_BOTH (have_import,
  * have_export: it is in the import or export list of the VNI). rt_str:
@@ -465,6 +476,12 @@ extern enum bgp_cfg_result bgp_evpn_vni_advertise_subnet_set_rule(bool tenant_in
 /*
  * Classic adapters and setters.
  *
+ * Every setter of the VNI node below marks the VNI configured, as entering
+ * the node does: a session that stayed in the node of a live VNI another
+ * session removed (`no vni`) brings the VNI back into the configuration
+ * with its next change. A refusal marks
+ * nothing.
+ *
  * EVPN on in bgp, the first check of every command of the VNI node that
  * asks for it.
  */
@@ -500,15 +517,20 @@ extern enum bgp_cfg_result bgp_evpn_vni_set(struct bgp *bgp, vni_t vni, struct b
 					    struct bgp_cfg_out *out);
 
 /* CLI: "no vni " CMD_VNI_RANGE */
-extern enum bgp_cfg_result bgp_evpn_vni_unset_check(struct bgp *bgp, vni_t vni,
-						    struct bgp_cfg_out *out);
 /*
- * A VNI that is not live is freed (bgp_evpn_free()). A live one is marked
- * not configured and keeps living as a VNI zebra announced: it becomes the
- * empty want (bgp_evpn_vni_want_empty()) in one change, the subnet
- * advertisement and its message to zebra included.
+ * *vpnp gets the VNI the check found (NULL when it refused), for the
+ * setter: the VNI is looked up once.
  */
-extern enum bgp_cfg_result bgp_evpn_vni_unset(struct bgp *bgp, vni_t vni);
+extern enum bgp_cfg_result bgp_evpn_vni_unset_check(struct bgp *bgp, vni_t vni,
+						    struct bgpevpn **vpnp, struct bgp_cfg_out *out);
+/*
+ * vpn, the VNI the check found: one that is not live is freed
+ * (bgp_evpn_free()). A live one keeps living as a VNI zebra announced: it
+ * becomes the empty want (bgp_evpn_vni_want_empty(), not configured) in one
+ * change, the subnet advertisement and its message to
+ * zebra included.
+ */
+extern enum bgp_cfg_result bgp_evpn_vni_unset(struct bgp *bgp, struct bgpevpn *vpn);
 
 /* CLI: rd ASN:NN_OR_IP-ADDRESS:NN (in the VNI node) */
 /*
@@ -727,6 +749,11 @@ extern enum bgp_cfg_result bgp_evpn_vrf_rd_unset(struct bgp *bgp_vrf);
  * route-target was refused: the lists handed on were empty. Else
  * BGP_CFG_STORED_WARNED: the route-targets that were not refused were
  * handed on.
+ *
+ * Before the walk: a wildcard route-target in
+ * another direction than import (bgp_evpn_rt_wildcard_rule()) refuses the
+ * whole list with its text, every entry freed, nothing called:
+ * BGP_CFG_WARNED.
  */
 extern enum bgp_cfg_result bgp_evpn_vrf_rt_set(struct bgp *bgp, enum bgp_evpn_rt_direction dir,
 					       struct bgp_evpn_cfgd_rt **cfgd_rts,
@@ -838,6 +865,11 @@ extern enum bgp_cfg_result bgp_evpn_es_vni_test_unset(struct bgp *bgp, esi_t esi
 
 /* One L2VNI (MAC-VRF). */
 struct bgp_evpn_vni_want {
+	/*
+	 * The VNI is configured (VNI_FLAG_CFGD; classic: it is in the running
+	 * configuration). A change of it alone acts on no route.
+	 */
+	bool configured;
 	/* false: the auto RD of the VNI */
 	bool rd_cfgd;
 	struct prefix_rd prd;
@@ -855,7 +887,7 @@ struct bgp_evpn_vni_want {
 
 /* The want of what vpn holds now: its lists are copies. */
 extern void bgp_evpn_vni_want_get(struct bgpevpn *vpn, struct bgp_evpn_vni_want *want);
-/* The empty want of a VNI of bgp: nothing configured, the instance's format. */
+/* The empty want of a VNI of bgp: not configured, the instance's format. */
 extern void bgp_evpn_vni_want_empty(const struct bgp *bgp, struct bgp_evpn_vni_want *want);
 /* Frees the route targets the want holds. */
 extern void bgp_evpn_vni_want_fini(struct bgp_evpn_vni_want *want);
@@ -916,6 +948,11 @@ extern void bgp_evpn_domain_apply(struct bgp *bgp, const struct bgp_evpn_domain_
  * The setter takes every entry of cfgd_rts (each is NULL afterwards).
  * Result: BGP_CFG_OK when none was refused, else BGP_CFG_WARNED (the
  * classic code, CMD_WARNING, also when others were applied).
+ *
+ * Before any entry: a wildcard route target in
+ * another direction than import (bgp_evpn_rt_wildcard_rule()) refuses the
+ * whole list with its text, every entry freed, the VNI unchanged:
+ * BGP_CFG_WARNED.
  */
 extern enum bgp_cfg_result bgp_evpn_vni_rt_list_set(struct bgp *bgp, struct bgpevpn *vpn,
 						    enum bgp_evpn_rt_direction direction,
