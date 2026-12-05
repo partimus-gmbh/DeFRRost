@@ -126,7 +126,7 @@ def test_the_same_families_after_a_restart_of_bgpd(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    restart_bgpd(r1)
+    restart_bgpd(r1, peers=((r2, R1),))
     wait_for(
         families_from_r1(r2, {"ipv4Multicast"}),
         "r2 has other families after r1's restart",

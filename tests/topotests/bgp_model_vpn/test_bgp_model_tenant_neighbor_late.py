@@ -165,10 +165,10 @@ def test_bgpd_starts_without_the_vrf(tgen):
     VRF; red made: the listener carries the password and the MSS."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
+    r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
     delete_red(r1)
     lost_with_the_vrf(r3, R1, "r3 kept its session without red")
-    restart_bgpd(r1)
+    restart_bgpd(r1, peers=((r2, R1),))
     wait_for(instance_is(r1, "red", {"vrfId": UNLINKED}), "RED waits for red")
     wait_for(listens(r1, "red", False), "RED listens without red")
     make_red(r1, ("r1-eth1",))

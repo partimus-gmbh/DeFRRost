@@ -332,6 +332,15 @@ def tenants(router):
 
 
 def same_tenants(router, want):
+    """A check: bgpd runs the tenants of want (tenants()).
+    want must say something of each tenant: a tenant without its state text
+    or router-id in want would equal an after-state that lost them."""
+    for name, got in want.items():
+        assert got["text"] and got["routerId"], "nothing to compare of %s: %s" % (
+            name,
+            got,
+        )
+
     def check():
         got = tenants(router)
         return None if got == want else "%s where %s was due" % (got, want)
@@ -345,12 +354,14 @@ def test_the_same_tenants_after_a_restart_and_a_cold_start(tgen):
     start of r1."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    r1 = tgen.gears["r1"]
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     live = tenants(r1)
     assert sorted(live) == ["blue", "red2"], live
-    restart_bgpd(r1)
+    restart_bgpd(r1, peers=((r2, R1),))
     wait_for(same_tenants(r1, live), "the tenants after a restart of bgpd")
-    cold_start(r1, same_tenants(r1, live), "the tenants after a cold start")
+    cold_start(
+        r1, same_tenants(r1, live), "the tenants after a cold start", peers=((r2, R1),)
+    )
 
 
 def test_the_base_instance_ends_beside_a_tenant_of_its_own_as(tgen):

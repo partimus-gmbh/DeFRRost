@@ -156,7 +156,7 @@ def test_after_a_restart_of_bgpd_only_r3_connects_again(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
-    restart_bgpd(r1)
+    restart_bgpd(r1, peers=((r3, R1),))
     wait_for(established(r3, R1), "r3 never reached r1 after its restart")
     wait_for(accepted(r1), "r1 has no accepted session to r3 after its restart")
     only_r3_connected(r3)

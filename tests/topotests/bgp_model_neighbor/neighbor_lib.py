@@ -18,6 +18,7 @@ configured JSON of r1 alone.
 import json
 
 from lib import topotest
+from lib.bgp_restart_peers import sessions_before, wait_sessions_back
 from lib.mgmt_edit import config, config_loads_ok, edit_ok
 from lib.topogen import Topogen
 
@@ -191,13 +192,18 @@ def stays_up(router, address, before, by_ms=3000):
     return check
 
 
-def restart_bgpd(router):
-    "Stop and start router's bgpd; a model one takes mgmtd's running at its start."
+def restart_bgpd(router, *, peers):
+    """Stop and start router's bgpd; a model one takes mgmtd's running at its
+    start. peers: the (peer router, address of router)
+    whose sessions must be new before this returns (lib/bgp_restart_peers.py),
+    so that a check at a peer reads what the new bgpd sent."""
+    before = sessions_before(peers)
     router.net.killRouterDaemons(["bgpd"])
     wait_for(backend(router, present=False), "bgpd did not stop")
     router.net.startRouterDaemons(["bgpd"])
     config_loads_ok(router)
     wait_for(backend(router), "bgpd did not come back")
+    wait_sessions_back(peers, before)
 
 
 def log_length(router, daemon="bgpd"):

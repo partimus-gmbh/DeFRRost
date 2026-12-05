@@ -385,9 +385,12 @@ def test_the_tenant_and_its_neighbors_after_a_restart_and_a_cold_start(tgen):
     r1, r2, r3, r4 = (tgen.gears[name] for name in ("r1", "r2", "r3", "r4"))
     commit_red(r1, neighbor=[ce3()], **{"interface-neighbor": [ce4()]})
     wait_for(ces_up(r1, r3, r4), "RED's neighbors made again", count=90)
-    restart_bgpd(r1)
+    peers = ((r2, R1), (r3, R1), (r4, R4_IF))
+    restart_bgpd(r1, peers=peers)
     wait_for(ces_up(r1, r3, r4), "RED's neighbors after a restart of bgpd", count=90)
-    cold_start(r1, ces_up(r1, r3, r4), "RED's neighbors after a cold start")
+    cold_start(
+        r1, ces_up(r1, r3, r4), "RED's neighbors after a cold start", peers=peers
+    )
     wait_for(established(r2, R1), "r2 did not come back after the cold start")
 
 

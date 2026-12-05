@@ -135,6 +135,6 @@ def test_external_and_internal_after_a_restart(tgen):
         pytest.skip(tgen.errors)
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
     before2, before3 = session(r2, R1), session(r3, R1)
-    restart_bgpd(r1)
+    restart_bgpd(r1, peers=((r2, R1), (r3, R1)))
     wait_for(came_back(r2, before2), "r2 did not take r1's OPEN after the restart")
     wait_for(came_back(r3, before3), "r3 did not take r1's OPEN after the restart")
