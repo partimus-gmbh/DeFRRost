@@ -3912,9 +3912,14 @@ module frr-bgp {
       "BGP of a tenant.";
     container bgp {
       description
-        "BGP instance of the tenant, in its VRF. It runs while it has
-         configuration or the tenant has an EVPN or IP-VPN service in a
-         domain.";
+        "BGP instance of the tenant, in its VRF (vrf, else the l3vpn
+         name). It runs while it writes a leaf or has a list entry; an
+         l3vpn without either has no BGP. The instance belongs to the
+         l3vpn: a change of the VRF ends it and makes a new one in the
+         other VRF, and an l3vpn that takes the VRF of another gets a new
+         instance there. An l3vpn named 'base' is refused (that name
+         stands for the base instance where an instance is referenced),
+         and so is a tenant on the default VRF under any name.";
       uses bgp-instance {
         refine "autonomous-system" {
           description

@@ -629,6 +629,16 @@ struct bgp {
 	enum bgp_instance_type inst_type;
 	vrf_id_t vrf_id;
 
+	/*
+	 * Which instance this is among all that the process made, from 1 on
+	 * (bgp_create()): no two instances share it, whereas the address of
+	 * one that ended can be the address of a later one. A hidden instance
+	 * that comes back keeps it: it never ended. Whoever keeps a pointer to
+	 * an instance across a point where instances end and are made (the
+	 * leak hold) keeps this beside it.
+	 */
+	uint64_t generation;
+
 	/* Reference count to allow peer_delete to finish after bgp_delete */
 	int lock;
 
@@ -3728,6 +3738,15 @@ static inline struct vrf *bgp_vrf_lookup_by_instance_type(struct bgp *bgp)
 	else if (bgp->inst_type == BGP_INSTANCE_TYPE_VRF)
 		vrf = vrf_lookup_by_name(bgp->name);
 	else
+		vrf = NULL;
+
+	/*
+	 * The instance of a VRF is never the one of the
+	 * default VRF, whatever the default VRF is called (--vrfdefaultname,
+	 * zebra's name): linking it would take vrf->info from the default
+	 * instance.
+	 */
+	if (vrf && bgp->inst_type == BGP_INSTANCE_TYPE_VRF && vrf->vrf_id == VRF_DEFAULT)
 		vrf = NULL;
 
 	return vrf;

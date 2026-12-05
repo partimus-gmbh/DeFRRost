@@ -49,7 +49,10 @@
  * of a surviving instance cleared) BEFORE it ends an instance, so the end
  * of an instance never meets an old dependency. An instance that ends
  * while held needs nothing: the release skips records of instances that
- * are gone.
+ * are gone. A record names its instance by address and generation (struct
+ * bgp), so an instance made later at the address of one that ended is not
+ * taken for it: it neither inherits the records nor is installed on their
+ * behalf.
  *
  * A hold is scoped: whoever takes it releases it in the same function, on
  * every path out of it. A record needs a hold open: without one,
