@@ -1,0 +1,418 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The rules of the EVPN settings of frr-services that bgpd applies
+ * (bgpd/bgp_model_rules.c), as mgmtd and bgpd check them, on trees of the
+ * real schema:
+ * - a tenant has BGP where its frr-bgp:bgp writes a leaf or one of
+ *   its domain entries declares an l3vni; the iterator of the tenants with
+ *   BGP and the walk of every service;
+ * - a leaf only bgpd applies, written itself, needs the base instance
+ *   with an AS; rows zebra owns too and defaults do not;
+ * - the settings of an IP-VRF need the l3vni of the entry,
+ *   l3vpn/evpn/rt2-irb-model an l3vni in some entry, a bridge domain's
+ *   subnet routes the l3vni of its tenant in its domain;
+ * - gateway-ip and readvertise-evpn-routes written need advertise
+ *   enable;
+ * - an automatic RD needs an index, configured RDs and automatic
+ *   indexes are unique, with the base instance's router-id an automatic
+ *   RD is no configured one; only where the base instance has its AS;
+ * - a tenant with BGP (an l3vni included) needs an AS.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "command.h"
+#include "debug.h"
+#include "frrevent.h"
+#include "lib_vty.h"
+#include "northbound.h"
+#include "printfrr.h"
+#include "vty.h"
+#include "yang.h"
+#include "yang_wrappers.h"
+
+#include "bgpd/bgp_model.h"
+
+static struct event_loop *master;
+
+static const struct frr_yang_module_info *const modules[] = {
+	&frr_bgp_cli_info,
+	&frr_bgp_policy_cli_info,
+};
+
+static int failed;
+
+static void check(const char *name, bool ok)
+{
+	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok)
+		failed = 1;
+}
+
+/* A validated tree of json with implicit defaults, NULL where libyang refuses it. */
+static struct lyd_node *parsed(const char *json)
+{
+	struct lyd_node *dnode = NULL;
+
+	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_STRICT,
+			       LYD_VALIDATE_NO_STATE, &dnode)) {
+		lyd_free_all(dnode);
+		return NULL;
+	}
+	return dnode;
+}
+
+static int rules_on(const char *json, char *errmsg, size_t size)
+{
+	struct lyd_node *dnode = parsed(json);
+	struct nb_config *config;
+	int ret;
+
+	if (!dnode) {
+		snprintfrr(errmsg, size, "cannot parse %s: %s", json, ly_last_errmsg());
+		return NB_ERR;
+	}
+	config = nb_config_new(dnode);
+	errmsg[0] = '\0';
+	ret = bgp_model_instance_rules(config, NULL, errmsg, size);
+	nb_config_free(config);
+	return ret;
+}
+
+static void accepted(const char *name, const char *json)
+{
+	char errmsg[1024];
+	bool ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_OK;
+
+	if (!ok)
+		printf("refused: %s\n", errmsg);
+	check(name, ok);
+}
+
+static void refused(const char *name, const char *json, const char *want)
+{
+	char errmsg[1024];
+	bool ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_ERR_VALIDATION &&
+		  !strcmp(errmsg, want);
+
+	if (!ok)
+		printf("got '%s' where '%s' was due\n", errmsg, want);
+	check(name, ok);
+}
+
+/* The base instance with its AS and body. */
+#define BASE(body)    "\"frr-bgp:bgp\":{\"autonomous-system\":65001" body "}"
+#define BASE_RID(rid) BASE(",\"router-id\":\"" rid "\"")
+/* frr-services with the domain dc (VXLAN) and body after it (",\"l3vpn\":[...]"). */
+#define SVC(body)                                                                                  \
+	"\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"]}]" body \
+	"}"
+/* the same with the domain's evpn body */
+#define SVC_DOM(evpn)                                                                             \
+	"\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"],"      \
+	"\"evpn\":{" evpn "}}]}"
+#define TREE(a)	    "{" a "}"
+#define TREE2(a, b) "{" a "," b "}"
+/* the l3vpn t1 with body */
+#define T1(body) ",\"l3vpn\":[{\"name\":\"t1\"" body "}]"
+/* the IP-VRF of t1 in dc with its evpn body */
+#define IPVRF(evpn) ",\"domain\":[{\"name\":\"dc\",\"evpn\":{" evpn "}}]"
+/* the bridge domain name of t1 in dc with its VNI and evpn body */
+#define BD(name, vni, evpn)                                                                       \
+	"{\"name\":\"" name "\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":" vni evpn "}}]}"
+#define VPLS(list) ",\"vpls\":[" list "]"
+
+#define RD_AS2(admin, number)                                                                     \
+	",\"rd\":{\"as2\":{\"administrator\":" admin ",\"assigned-number\":" number "}}"
+#define RD_AS4(admin, number)                                                                     \
+	",\"rd\":{\"as4\":{\"administrator\":" admin ",\"assigned-number\":" number "}}"
+#define RD_IPV4(admin, number)                                                                    \
+	",\"rd\":{\"ipv4\":{\"administrator\":\"" admin "\",\"assigned-number\":" number "}}"
+#define RD_INDEX(index) ",\"rd\":{\"auto-index\":" index "}"
+
+#define X_SVC	"/frr-services:services"
+#define X_DOM	X_SVC "/domain[name='dc']"
+#define X_T1	X_SVC "/l3vpn[name='t1']"
+#define X_IPVRF X_T1 "/domain[name='dc']"
+#define X_BD100 X_T1 "/vpls[name='bd100']/domain[name='dc']"
+
+/* The predicate, the iterator of the tenants with BGP, the walk of every service */
+static void tenant_bgp_cases(void)
+{
+	struct lyd_node *tree = parsed(
+		TREE2(BASE(""), SVC(",\"l3vpn\":[{\"name\":\"a\",\"domain\":[{\"name\":\"dc\"}]},"
+				    "{\"name\":\"b\",\"domain\":[{\"name\":\"dc\",\"evpn\":{"
+				    "\"l3vni\":4001}}]},"
+				    "{\"name\":\"c\",\"frr-bgp:bgp\":{\"autonomous-system\":65002}},"
+				    "{\"name\":\"d\"}]")));
+	const struct lyd_node *at, *a = NULL, *b = NULL, *c = NULL;
+	char names[64] = "";
+
+	for (at = bgp_model_tenant_next(tree, NULL); at; at = bgp_model_tenant_next(tree, at)) {
+		if (!strcmp(yang_dnode_get_string(at, "name"), "a"))
+			a = at;
+		else if (!strcmp(yang_dnode_get_string(at, "name"), "b"))
+			b = at;
+		else if (!strcmp(yang_dnode_get_string(at, "name"), "c"))
+			c = at;
+	}
+	check("tenant BGP: an IP-VRF entry without an l3vni gives no BGP",
+	      a && !bgp_model_tenant_bgp(a));
+	check("tenant BGP: an l3vni gives BGP, the node with its defaults",
+	      b && bgp_model_tenant_bgp(b) &&
+		      !yang_dnode_exists(bgp_model_tenant_bgp(b), "autonomous-system"));
+	check("tenant BGP: a leaf of frr-bgp:bgp gives BGP", c && bgp_model_tenant_bgp(c));
+	for (at = bgp_model_tenant_next_bgp(tree, NULL); at;
+	     at = bgp_model_tenant_next_bgp(tree, at))
+		strlcat(names, yang_dnode_get_string(at, "name"), sizeof(names));
+	check("tenant BGP: the iterator yields the tenants with BGP in the order of the tree",
+	      !strcmp(names, "bc"));
+	check("tenant BGP: the tenant of a VRF finds an l3vni-only tenant",
+	      bgp_model_tenant_of_vrf(tree, "b") == b && !bgp_model_tenant_of_vrf(tree, "a"));
+	lyd_free_all(tree);
+
+	accepted("tenant BGP: an l3vni-only tenant beside the base instance",
+		 TREE2(BASE(""), SVC(T1(IPVRF("\"l3vni\":4001")))));
+	refused("tenant AS: an l3vni-only tenant without an AS",
+		TREE(SVC(T1(IPVRF("\"l3vni\":4001")))), "l3vpn t1: " BGP_MODEL_TENANT_NO_AS);
+	refused("tenant AS: an l3vni-only tenant beside a base instance without an AS",
+		TREE2("\"frr-bgp:bgp\":{\"router-id\":\"192.0.2.9\"}",
+		      SVC(T1(IPVRF("\"l3vni\":4001")))),
+		"l3vpn t1: " BGP_MODEL_TENANT_NO_AS);
+	refused("tenant BGP: the name base is refused for a tenant without BGP (the walk of every service)",
+		TREE2(BASE(""),
+		      SVC(",\"l3vpn\":[{\"name\":\"base\",\"vrf\":\"v1\",\"domain\":[{\"name\":\"dc\"}]}]")),
+		"l3vpn base: " BGP_MODEL_TENANT_NAMED_BASE);
+	refused("tenant BGP: the name base is refused for an l3vni-only tenant",
+		TREE2(BASE(""), SVC(",\"l3vpn\":[{\"name\":\"base\",\"vrf\":\"v1\"" IPVRF(
+					"\"l3vni\":4001") "}]")),
+		"l3vpn base: " BGP_MODEL_TENANT_NAMED_BASE);
+}
+
+/* A leaf only bgpd applies needs the base instance with an AS */
+static void base_instance_cases(void)
+{
+	refused("base instance: a domain setting only bgpd applies, no base instance",
+		TREE(SVC_DOM("\"auto-route-target-format\":\"rfc8365\"")),
+		X_DOM "/evpn/auto-route-target-format: " BGP_MODEL_EVPN_NO_BASE);
+	refused("base instance: the same beside a base instance without an AS",
+		TREE2("\"frr-bgp:bgp\":{\"router-id\":\"192.0.2.9\"}",
+		      SVC_DOM("\"auto-route-target-format\":\"rfc8365\"")),
+		X_DOM "/evpn/auto-route-target-format: " BGP_MODEL_EVPN_NO_BASE);
+	accepted("base instance: the same with the base instance's AS",
+		 TREE2(BASE(""), SVC_DOM("\"auto-route-target-format\":\"rfc8365\"")));
+	refused("base instance: the node's rt2-irb-model send written with its default value",
+		TREE(SVC(",\"evpn\":{\"rt2-irb-model\":{\"send\":\"prefer-symmetric\"}}")),
+		X_SVC "/evpn/rt2-irb-model/send: " BGP_MODEL_EVPN_NO_BASE);
+	accepted("base instance: the default of the node's rt2-irb-model send needs nothing",
+		 TREE(SVC("")));
+	accepted("base instance: a domain and a bridge domain's VNI, owned by zebra too",
+		 TREE(SVC(T1(VPLS(BD("bd100", "100", ""))))));
+	accepted("base instance: flooding of the domain and of a bridge domain, owned by zebra too",
+		 TREE(SVC_DOM("\"flooding\":\"disable\"")));
+	accepted("base instance: a bridge domain's flooding",
+		 TREE(SVC(T1(VPLS(BD("bd100", "100", ",\"flooding\":\"disable\""))))));
+	refused("base instance: a bridge domain's route target entry, named by its keys",
+		TREE(SVC(T1(VPLS(BD("bd100", "100",
+				    ",\"route-target\":{\"export\":{\"as2\":[{\"global-admin\":"
+				    "65000,\"local-admin\":100}]}}"))))),
+		X_BD100
+		"/evpn/route-target/export/as2[global-admin='65000'][local-admin='100']: " BGP_MODEL_EVPN_NO_BASE);
+	refused("base instance: a bridge domain's rd auto-index",
+		TREE(SVC(T1(VPLS(BD("bd100", "100", RD_INDEX("7")))))),
+		X_BD100 "/evpn/rd/auto-index: " BGP_MODEL_EVPN_NO_BASE);
+	refused("base instance: a multihoming knob",
+		TREE(SVC_DOM("\"multihoming\":{\"ead-evi-send\":\"disable\"}")),
+		X_DOM "/evpn/multihoming/ead-evi-send: " BGP_MODEL_EVPN_NO_BASE);
+	refused("base instance: refused before the rule of the l3vni",
+		TREE(SVC(T1(IPVRF("\"rt2-irb-model\":{\"send\":\"asymmetric-only\"}")))),
+		X_IPVRF "/evpn/rt2-irb-model/send: " BGP_MODEL_EVPN_NO_BASE);
+}
+
+/* The settings of an IP-VRF need the l3vni of the entry */
+static void l3vni_cases(void)
+{
+	refused("l3vni: an IP-VRF's rd without the l3vni",
+		TREE2(BASE(""), SVC(T1(IPVRF("\"rd\":{\"ipv4\":{\"administrator\":\"192.0.2.1\","
+					     "\"assigned-number\":7}}")))),
+		X_IPVRF "/evpn/rd/ipv4/administrator: " BGP_MODEL_EVPN_NO_L3VNI);
+	accepted("l3vni: the same with the l3vni",
+		 TREE2(BASE(""), SVC(T1(IPVRF("\"l3vni\":4001" RD_IPV4("192.0.2.1", "7"))))));
+	refused("l3vni: an IP-VRF's route target setting without the l3vni",
+		TREE2(BASE(""),
+		      SVC(T1(IPVRF(
+			      "\"route-target\":{\"import\":{\"auto-route-target\":\"never\"}}")))),
+		X_IPVRF "/evpn/route-target/import/auto-route-target: " BGP_MODEL_EVPN_NO_L3VNI);
+	refused("l3vni: advertise of IP prefix routes without the l3vni",
+		TREE2(BASE(""),
+		      SVC(T1(IPVRF("\"ip-prefix-routes\":{\"ipv6\":{\"advertise\":\"enable\"}}")))),
+		X_IPVRF "/evpn/ip-prefix-routes/ipv6/advertise: " BGP_MODEL_EVPN_NO_L3VNI);
+	refused("l3vni: advertise-primary-ip without the l3vni",
+		TREE2(BASE(""),
+		      SVC(T1(IPVRF("\"advertise-primary-ip\":{\"address\":\"192.0.2.1\"}")))),
+		X_IPVRF "/evpn/advertise-primary-ip/address: " BGP_MODEL_EVPN_NO_L3VNI);
+	accepted("l3vni: a bare IP-VRF entry",
+		 TREE2(BASE(""), SVC(T1(",\"domain\":[{\"name\":\"dc\"}]"))));
+	refused("l3vni: the tenant's rt2-irb-model without an l3vni",
+		TREE2(BASE(""),
+		      SVC(T1(",\"evpn\":{\"rt2-irb-model\":{\"send\":\"asymmetric-only\"}}"))),
+		X_T1 "/evpn/rt2-irb-model/send: " BGP_MODEL_EVPN_RT2_NO_L3VNI);
+	accepted("l3vni: the tenant's rt2-irb-model with an l3vni",
+		 TREE2(BASE(""),
+		       SVC(T1(",\"evpn\":{\"rt2-irb-model\":{\"send\":\"asymmetric-only\"}}" IPVRF(
+			       "\"l3vni\":4001")))));
+	refused("l3vni: subnet routes of a bridge domain without an IP-VRF",
+		TREE2(BASE(""), SVC(T1(VPLS(BD("bd100", "100",
+					       ",\"advertise-subnet-prefix-route\":\"enable\""))))),
+		X_BD100 "/evpn/advertise-subnet-prefix-route: " BGP_MODEL_EVPN_SUBNET_NO_L3VNI);
+	refused("l3vni: subnet routes of a bridge domain, the IP-VRF without the l3vni",
+		TREE2(BASE(""), SVC(T1(",\"domain\":[{\"name\":\"dc\"}]" VPLS(
+					BD("bd100", "100",
+					   ",\"advertise-subnet-prefix-route\":\"enable\""))))),
+		X_BD100 "/evpn/advertise-subnet-prefix-route: " BGP_MODEL_EVPN_SUBNET_NO_L3VNI);
+	refused("l3vni: subnet routes without the base instance (no other rule before)",
+		TREE(SVC(T1(VPLS(
+			BD("bd100", "100", ",\"advertise-subnet-prefix-route\":\"enable\""))))),
+		X_BD100 "/evpn/advertise-subnet-prefix-route: " BGP_MODEL_EVPN_SUBNET_NO_L3VNI);
+	accepted("l3vni: subnet routes of a bridge domain with the tenant's l3vni",
+		 TREE2(BASE(""), SVC(T1(IPVRF("\"l3vni\":4001") VPLS(
+					 BD("bd100", "100",
+					    ",\"advertise-subnet-prefix-route\":\"enable\""))))));
+	accepted("l3vni: subnet routes disable without an IP-VRF",
+		 TREE2(BASE(""),
+		       SVC(T1(VPLS(BD("bd100", "100",
+				      ",\"advertise-subnet-prefix-route\":\"disable\""))))));
+}
+
+/* gateway-ip and readvertise-evpn-routes need advertise enable */
+static void advertise_cases(void)
+{
+	refused("advertise: gateway-ip enable without advertise",
+		TREE2(BASE(""), SVC(T1(IPVRF("\"l3vni\":4001,\"ip-prefix-routes\":{\"ipv4\":{"
+					     "\"gateway-ip\":\"enable\"}}")))),
+		X_IPVRF "/evpn/ip-prefix-routes/ipv4/gateway-ip: " BGP_MODEL_EVPN_NO_ADVERTISE);
+	refused("advertise: gateway-ip disable written without advertise",
+		TREE2(BASE(""), SVC(T1(IPVRF("\"l3vni\":4001,\"ip-prefix-routes\":{\"ipv4\":{"
+					     "\"gateway-ip\":\"disable\"}}")))),
+		X_IPVRF "/evpn/ip-prefix-routes/ipv4/gateway-ip: " BGP_MODEL_EVPN_NO_ADVERTISE);
+	refused("advertise: readvertise-evpn-routes with advertise disable",
+		TREE2(BASE(""), SVC(T1(IPVRF("\"l3vni\":4001,\"ip-prefix-routes\":{\"ipv6\":{"
+					     "\"advertise\":\"disable\","
+					     "\"readvertise-evpn-routes\":\"disable\"}}")))),
+		X_IPVRF
+		"/evpn/ip-prefix-routes/ipv6/readvertise-evpn-routes: " BGP_MODEL_EVPN_NO_ADVERTISE);
+	accepted("advertise: gateway-ip and readvertise with advertise enable",
+		 TREE2(BASE(""), SVC(T1(IPVRF("\"l3vni\":4001,\"ip-prefix-routes\":{\"ipv4\":{"
+					      "\"advertise\":\"enable\",\"gateway-ip\":\"enable\","
+					      "\"readvertise-evpn-routes\":\"disable\"}}")))));
+	accepted("advertise: originate-default-route without advertise",
+		 TREE2(BASE(""), SVC(T1(IPVRF("\"l3vni\":4001,\"ip-prefix-routes\":{\"ipv4\":{"
+					      "\"originate-default-route\":\"enable\"}}")))));
+	refused("advertise: the family without advertise is named, the other has it",
+		TREE2(BASE(""),
+		      SVC(T1(IPVRF("\"l3vni\":4001,\"ip-prefix-routes\":{\"ipv4\":{\"advertise\":"
+				   "\"enable\",\"gateway-ip\":\"enable\"},\"ipv6\":{\"gateway-ip\":"
+				   "\"enable\"}}")))),
+		X_IPVRF "/evpn/ip-prefix-routes/ipv6/gateway-ip: " BGP_MODEL_EVPN_NO_ADVERTISE);
+}
+
+/* An automatic RD needs an index; RDs and indexes are unique */
+static void rd_cases(void)
+{
+	refused("RD: an automatic RD of a VNI above 65535 without an index",
+		TREE2(BASE(""), SVC(T1(VPLS(BD("bd100", "100000", ""))))),
+		X_T1 "/vpls[name='bd100']/domain[name='dc']/evpn/vni: " BGP_MODEL_EVPN_NO_INDEX);
+	refused("RD: the same of an L3VNI", TREE2(BASE(""), SVC(T1(IPVRF("\"l3vni\":104001")))),
+		X_IPVRF "/evpn/l3vni: " BGP_MODEL_EVPN_NO_INDEX);
+	accepted("RD: a VNI above 65535 with rd auto-index",
+		 TREE2(BASE(""), SVC(T1(VPLS(BD("bd100", "100000", RD_INDEX("7")))))));
+	accepted("RD: a VNI above 65535 with an RD",
+		 TREE2(BASE(""), SVC(T1(VPLS(BD("bd100", "100000", RD_AS2("65000", "1")))))));
+	accepted("RD: a VNI above 65535 without the base instance's AS (no EVPN of bgpd)",
+		 TREE(SVC(T1(VPLS(BD("bd100", "100000", ""))))));
+	refused("RD: two bridge domains with one RD",
+		TREE2(BASE(""),
+		      SVC(T1(VPLS(BD("bd100", "100",
+				     RD_AS2("65000", "100")) "," BD("bd200", "200",
+								    RD_AS2("65000", "100")))))),
+		"rd as2 65000:100 is in l3vpn t1 vpls bd100 and in l3vpn t1 vpls bd200: " BGP_MODEL_EVPN_SHARED_RD);
+	refused("RD: an IP-VRF and a bridge domain with one RD",
+		TREE2(BASE(""), SVC(T1(IPVRF("\"l3vni\":4001" RD_IPV4("192.0.2.1", "7")) VPLS(
+					BD("bd100", "100", RD_IPV4("192.0.2.1", "7")))))),
+		"rd ipv4 192.0.2.1:7 is in the IP-VRF of l3vpn t1 and in l3vpn t1 vpls bd100: " BGP_MODEL_EVPN_SHARED_RD);
+	accepted("RD: as2 65000:7 and as4 65000:7 are two RDs",
+		 TREE2(BASE(""),
+		       SVC(T1(VPLS(BD("bd100", "100",
+				      RD_AS2("65000", "7")) "," BD("bd200", "200",
+								   RD_AS4("65000", "7")))))));
+	refused("RD: an auto-index equal to another bridge domain's VNI",
+		TREE2(BASE(""), SVC(T1(VPLS(BD("bd100", "100",
+					       RD_INDEX("200")) "," BD("bd200", "200", ""))))),
+		"automatic RD index 200 is in l3vpn t1 vpls bd100 and in l3vpn t1 vpls bd200: " BGP_MODEL_EVPN_SHARED_INDEX);
+	refused("RD: two equal auto-indexes",
+		TREE2(BASE(""),
+		      SVC(T1(VPLS(BD("bd100", "100", RD_INDEX("9")) "," BD("bd200", "200",
+									   RD_INDEX("9")))))),
+		"automatic RD index 9 is in l3vpn t1 vpls bd100 and in l3vpn t1 vpls bd200: " BGP_MODEL_EVPN_SHARED_INDEX);
+	refused("RD: an L3VNI equal to a bridge domain's auto-index",
+		TREE2(BASE(""),
+		      SVC(T1(IPVRF("\"l3vni\":4001") VPLS(BD("bd100", "100", RD_INDEX("4001")))))),
+		"automatic RD index 4001 is in the IP-VRF of l3vpn t1 and in l3vpn t1 vpls bd100: " BGP_MODEL_EVPN_SHARED_INDEX);
+	accepted("RD: two bridge domains with their indexes swapped",
+		 TREE2(BASE(""),
+		       SVC(T1(VPLS(BD("bd100", "100", RD_INDEX("200")) "," BD("bd200", "200",
+									      RD_INDEX("100")))))));
+	accepted("RD: an RD as2 equal in number to an index is another RD",
+		 TREE2(BASE(""),
+		       SVC(T1(VPLS(BD("bd100", "100",
+				      RD_AS2("65000", "200")) "," BD("bd200", "200", ""))))));
+	refused("RD: with the base instance's router-id, a configured RD equal to an automatic one",
+		TREE2(BASE_RID("192.0.2.1"),
+		      SVC(T1(VPLS(BD("bd100", "100",
+				     RD_IPV4("192.0.2.1", "200")) "," BD("bd200", "200", ""))))),
+		"rd ipv4 192.0.2.1:200 of l3vpn t1 vpls bd100 is the automatic RD of l3vpn t1 vpls bd200: " BGP_MODEL_EVPN_AUTO_RD_TAKEN);
+	accepted("RD: the same without a router-id written (bgpd's at runtime)",
+		 TREE2(BASE(""),
+		       SVC(T1(VPLS(BD("bd100", "100",
+				      RD_IPV4("192.0.2.1", "200")) "," BD("bd200", "200", ""))))));
+	accepted("RD: the same with another router-id",
+		 TREE2(BASE_RID("192.0.2.9"),
+		       SVC(T1(VPLS(BD("bd100", "100",
+				      RD_IPV4("192.0.2.1", "200")) "," BD("bd200", "200", ""))))));
+	refused("RD: with the router-id, an RD equal to an auto-index",
+		TREE2(BASE_RID("192.0.2.1"),
+		      SVC(T1(IPVRF("\"l3vni\":4001" RD_IPV4("192.0.2.1", "300"))
+				     VPLS(BD("bd100", "100", RD_INDEX("300")))))),
+		"rd ipv4 192.0.2.1:300 of the IP-VRF of l3vpn t1 is the automatic RD of l3vpn t1 vpls bd100: " BGP_MODEL_EVPN_AUTO_RD_TAKEN);
+	accepted("RD: an IP-VRF entry without an l3vni has no RD to compare",
+		 TREE2(BASE(""),
+		       SVC(T1(",\"domain\":[{\"name\":\"dc\"}]" VPLS(BD("bd100", "100", ""))))));
+}
+
+int main(int argc, char **argv)
+{
+	master = event_master_create(NULL);
+	cmd_init(1);
+	cmd_hostname_set("test");
+	vty_init(master, false);
+	lib_cmd_init();
+	debug_init();
+	nb_init(master, modules, array_size(modules), false);
+
+	tenant_bgp_cases();
+	base_instance_cases();
+	l3vni_cases();
+	advertise_cases();
+	rd_cases();
+
+	printf("end.\n");
+
+	cmd_terminate();
+	vty_terminate();
+	nb_terminate();
+	yang_terminate();
+	event_master_free(master);
+	return failed;
+}

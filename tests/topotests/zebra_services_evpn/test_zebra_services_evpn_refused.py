@@ -234,8 +234,39 @@ NOT_BUILT_CASES += [
     ),
 ]
 
+# frr-bgp's rules run before frr-services' in mgmtd (bgpd/bgp_model.h): this
+# module writes no base instance, so a leaf that only bgpd applies is refused
+# for that; a bridge domain's subnet routes need the tenant's L3VNI; an l3vni
+# gives the tenant BGP, which has no AS. The path is the same.
+NO_BASE = (
+    "bgpd applies this EVPN setting in the EVPN of the base instance: "
+    "write the base instance's autonomous-system"
+)
+SUBNET_NO_L3VNI = (
+    "subnet routes are IP prefix routes of the tenant's IP-VRF: "
+    "write l3vni in the l3vpn's entry of this domain"
+)
+TENANT_NO_AS = (
+    "l3vpn t1: the BGP of a tenant needs an AS: "
+    "write autonomous-system in it or in the base instance"
+)
+# the cases whose row zebra applies too: still refused as not built
+ZEBRA_ROWS = ["domain-flooding", "domain-dad", "ipvrf-bare", "bd-flooding"]
+
+
+def refusal(case_id, xpath):
+    "The text mgmtd refuses the case with."
+    if case_id in ZEBRA_ROWS:
+        return xpath + ": " + NOT_BUILT
+    if case_id == "ipvrf-l3vni":
+        return TENANT_NO_AS
+    if case_id == "bd-subnet-route":
+        return xpath + ": " + SUBNET_NO_L3VNI
+    return xpath + ": " + NO_BASE
+
+
 # id, merge, text of the refusal
-CASES = [(i, data, xpath + ": " + NOT_BUILT) for i, data, xpath in NOT_BUILT_CASES]
+CASES = [(i, data, refusal(i, xpath)) for i, data, xpath in NOT_BUILT_CASES]
 CASES += [
     (
         "r1-second-domain",
@@ -245,8 +276,10 @@ CASES += [
     (
         "r2-l3vni-of-a-bridge-domain",
         ipvrf({"l3vni": 100}),
-        "VNI 100 is used twice in domain dc: "
-        "l3vpn t1 vpls bd100 and the L3VNI of l3vpn t1",
+        # the l3vni gives t1 BGP without an AS, which
+        # frr-bgp refuses first; zebra's rule for an L3VNI is in
+        # tests/zebra/test_zebra_services_rules.c
+        TENANT_NO_AS,
     ),
     (
         "r2-two-bridge-domains",
