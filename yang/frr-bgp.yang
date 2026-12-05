@@ -2085,22 +2085,28 @@ module frr-bgp {
         default "false";
         description
           "Routes of this table are exported to the base instance's VPN
-           table with export-route-distinguisher and export-route-target.";
+           table with export-route-distinguisher, export-route-target and
+           export-label: true needs all three (a commit without one is
+           refused), and the base instance's AS.";
       }
       leaf import-from-vpn {
         type boolean;
         default "false";
         description
           "VPN routes carrying an import-route-target are imported into
-           this table.";
+           this table: true needs one import-route-target at least, and
+           the base instance's AS.";
       }
       container export-route-distinguisher {
         frr-cli:compact-form "route-distinguisher";
         description
-          "RD of the exported routes. Unset: automatic, the router ID and
-           an index. Two instances must not export with the same RD
-           (RFC 4364 section 4.2): a commit with the same RD on two
-           tenants is refused.";
+          "RD of the exported routes. Unset: none, and export-to-vpn
+           needs one (there is no automatic RD for the VPN export). Two
+           instances must not export with the same RD (RFC 4364 section
+           4.2): a commit with the same RD in two instances (the base
+           instance and the tenants; the two families of one instance may
+           share it) is refused. The cases are distinct RDs: as2 65000:7
+           and as4 65000:7 differ.";
         uses frr-vpn-types:route-distinguisher {
           refine "type" {
             mandatory false;
@@ -2147,7 +2153,11 @@ module frr-bgp {
           }
         }
         description
-          "MPLS label of exported routes. Unset: no label.";
+          "MPLS label of exported routes. Unset: no label, and
+           export-to-vpn needs one (classic exports with implicit null
+           without a label; the model does not). A number is used by one
+           instance at most (zebra binds a label to one VRF), the two
+           families of one instance may share it.";
       }
       leaf export-label-allocation {
         type enumeration {
@@ -2162,7 +2172,10 @@ module frr-bgp {
         }
         default "per-vrf";
         description
-          "How export-label auto allocates labels.";
+          "How the labels of the exported routes are chosen.
+           per-next-hop: each next hop of the exported routes gets a label
+           from zebra's label manager, and a route that cannot have one of
+           its own gets export-label.";
       }
       leaf export-srv6-sid {
         type srv6-sid-allocation;

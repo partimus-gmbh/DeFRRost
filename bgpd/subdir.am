@@ -105,6 +105,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_model_neighbor_af.c \
 	bgpd/bgp_model_policy.c \
 	bgpd/bgp_model_rules.c \
+	bgpd/bgp_model_vpn.c \
 	# end
 
 noinst_HEADERS += \

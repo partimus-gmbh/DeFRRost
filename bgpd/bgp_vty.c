@@ -1506,6 +1506,15 @@ void bgp_clear_soft_in(struct bgp *bgp, afi_t afi, safi_t safi)
 /* Declared in bgp_vpn_cfg.h until it moves to bgp_clear.h. */
 void bgp_clear_afi_soft_in(struct bgp *bgp, afi_t afi, safi_t safi, struct bgp_cfg_out *out)
 {
+	/*
+	 * held (the model's apply): one inbound replay
+	 * per peer and family at the release, as bgp_clear_soft_in(); a
+	 * classic command holds no sessions and says what it said
+	 */
+	if (bgp_session_held()) {
+		bgp_clear_soft_in(bgp, afi, safi);
+		return;
+	}
 	bgp_clear_with_output(NULL, out, bgp, afi, safi, clear_all, BGP_CLEAR_SOFT_IN, NULL);
 }
 

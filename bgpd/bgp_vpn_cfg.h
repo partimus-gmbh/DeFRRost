@@ -467,7 +467,11 @@ extern enum bgp_cfg_result bgp_vpn_redirect_rt_unset(struct bgp *bgp, afi_t afi)
  * classic command refuses nothing. When BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL
  * changes, the setter writes it and calls bgp_clear_afi_soft_in() for bgp
  * in that family, which hands its texts to out. When it is in place,
- * nothing.
+ * nothing. Switched off, it also notes that the
+ * interest in VPN routes shrank (vpn_leak_interest_shrinks()): the prune
+ * of the VPN table follows, at the release of a leak hold. Under a session
+ * hold (the model's apply) the clear is one inbound replay per peer and
+ * family at its release, and says nothing.
  */
 extern enum bgp_cfg_result bgp_vpn_retain_rt_all_set(struct bgp *bgp, afi_t afi,
 						     struct bgp_cfg_out *out);

@@ -1430,6 +1430,15 @@ static void bgp_vpn_retain_rt_all_apply(struct bgp *bgp, afi_t afi, bool yes,
 		SET_FLAG(bgp->af_flags[afi][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
 	else
 		UNSET_FLAG(bgp->af_flags[afi][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
+	/*
+	 * retain off: the routes no instance imports go
+	 * from the VPN table with the final interest of every instance (the
+	 * prune, at the release of a leak hold or right after
+	 * the caller), also those a peer without route refresh does not send
+	 * again
+	 */
+	if (!yes)
+		vpn_leak_interest_shrinks(afi);
 	/* trigger a flush to re-sync with ADJ-RIB-in */
 	bgp_clear_afi_soft_in(bgp, afi, SAFI_MPLS_VPN, out);
 }
