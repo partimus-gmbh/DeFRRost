@@ -20,6 +20,12 @@ frr_northbound*
 /bgpd/test_bgp_vty_return
 /bgpd/test_bgp_cfg_headers
 /bgpd/test_bgp_cfg_stored
+/bgpd/test_bgp_evpn_cfg_rules_instance
+/bgpd/test_bgp_evpn_cli_instance
+/bgpd/test_bgp_evpn_cfg_rules_vni
+/bgpd/test_bgp_evpn_cli_vni
+/bgpd/test_bgp_evpn_cfg_rules_ipvrf
+/bgpd/test_bgp_evpn_cli_ipvrf
 /bgpd/test_bgp_instance_cfg_rules
 /bgpd/test_bgp_instance_cli
 /bgpd/test_bgp_model_af_rules

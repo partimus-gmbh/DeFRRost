@@ -1,0 +1,31 @@
+{
+ "daemon": "bgpd",
+ "start": [
+  [[], "frr defaults traditional"],
+  [[], "hostname r1"],
+  [[], "vrf RED"],
+  [[], "exit-vrf"],
+  [[], "router bgp 65001"],
+  [["router bgp 65001"], "bgp router-id 10.0.0.1"],
+  [["router bgp 65001"], "no bgp ebgp-requires-policy"],
+  [["router bgp 65001"], "address-family l2vpn evpn"],
+  [["router bgp 65001", "address-family l2vpn evpn"], "advertise-all-vni"],
+  [["router bgp 65001"], "exit-address-family"],
+  [[], "exit"],
+  [[], "router bgp 65001 vrf RED"],
+  [["router bgp 65001 vrf RED"], "bgp router-id 10.0.0.1"],
+  [[], "exit"],
+  [[], "log commands"]
+ ],
+ "rows": [
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family l2vpn evpn", "output": "", "code": 0}, {"line": "vni 100", "output": "", "code": 0}], "line": "rd 65001:3", "output": "", "code": 0, "setup_delta": [{"at": 9, "removed": [], "added": [[["router bgp 65001", "address-family l2vpn evpn"], "vni 100"], [["router bgp 65001", "address-family l2vpn evpn"], "exit-vni"]]}], "delta": [{"at": 10, "removed": [], "added": [[["router bgp 65001", "address-family l2vpn evpn", "vni 100"], "rd 65001:3"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family l2vpn evpn", "output": "", "code": 0}, {"line": "vni 100", "output": "", "code": 0}], "line": "route-target export 65001:3", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 11, "removed": [], "added": [[["router bgp 65001", "address-family l2vpn evpn", "vni 100"], "route-target export 65001:3"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family l2vpn evpn", "output": "", "code": 0}, {"line": "vni 100", "output": "", "code": 0}], "line": "route-target import 65001:4", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 11, "removed": [], "added": [[["router bgp 65001", "address-family l2vpn evpn", "vni 100"], "route-target import 65001:4"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family l2vpn evpn", "output": "", "code": 0}, {"line": "vni 100", "output": "", "code": 0}], "line": "auto-route-target both add-always", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 12, "removed": [], "added": [[["router bgp 65001", "address-family l2vpn evpn", "vni 100"], "auto-route-target import add-always"]]}, {"at": 13, "removed": [], "added": [[["router bgp 65001", "address-family l2vpn evpn", "vni 100"], "auto-route-target export add-always"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family l2vpn evpn", "output": "", "code": 0}, {"line": "vni 100", "output": "", "code": 0}], "line": "flooding disable", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 11, "removed": [], "added": [[["router bgp 65001", "address-family l2vpn evpn", "vni 100"], "flooding disable"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family l2vpn evpn", "output": "", "code": 0}, {"line": "vni 100", "output": "", "code": 0}], "line": "advertise-subnet", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 16, "removed": [], "added": [[["router bgp 65001", "address-family l2vpn evpn", "vni 100"], "advertise-subnet"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family l2vpn evpn", "output": "", "code": 0}], "line": "no vni 100", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 9, "removed": [[["router bgp 65001", "address-family l2vpn evpn"], "vni 100"], [["router bgp 65001", "address-family l2vpn evpn", "vni 100"], "rd 65001:3"], [["router bgp 65001", "address-family l2vpn evpn", "vni 100"], "flooding disable"], [["router bgp 65001", "address-family l2vpn evpn", "vni 100"], "route-target import 65001:4"], [["router bgp 65001", "address-family l2vpn evpn", "vni 100"], "auto-route-target import add-always"], [["router bgp 65001", "address-family l2vpn evpn", "vni 100"], "route-target export 65001:3"], [["router bgp 65001", "address-family l2vpn evpn", "vni 100"], "auto-route-target export add-always"], [["router bgp 65001", "address-family l2vpn evpn", "vni 100"], "advertise-subnet"], [["router bgp 65001", "address-family l2vpn evpn"], "exit-vni"]], "added": []}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family l2vpn evpn", "output": "", "code": 0}, {"line": "vni 100", "output": "", "code": 0}], "line": "no advertise-subnet", "output": "", "code": 0, "setup_delta": [{"at": 9, "removed": [], "added": [[["router bgp 65001", "address-family l2vpn evpn"], "vni 100"], [["router bgp 65001", "address-family l2vpn evpn"], "exit-vni"]]}], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family l2vpn evpn", "output": "", "code": 0}], "line": "no vni 100", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 9, "removed": [[["router bgp 65001", "address-family l2vpn evpn"], "vni 100"], [["router bgp 65001", "address-family l2vpn evpn"], "exit-vni"]], "added": []}], "close_delta": []}
+ ]
+}

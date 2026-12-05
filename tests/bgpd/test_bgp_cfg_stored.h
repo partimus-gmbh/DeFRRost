@@ -50,5 +50,20 @@ extern void cfg_stored_cases_af_filters(void);
 extern void cfg_stored_cases_af_activation(void);
 extern void cfg_stored_cases_af_networks(void);
 extern void cfg_stored_cases_af_redistribute(void);
+extern void cfg_stored_cases_evpn_ipvrf(void);
+/* the stand-ins of test_bgp_cfg_stored_evpn_ipvrf.c */
+struct bgp_evpn_cfgd_rt_slu_head;
+extern void
+__wrap_bgp_evpn_configure_import_rts_for_vrf_batch(struct bgp *bgp_vrf,
+						   struct bgp_evpn_cfgd_rt_slu_head *cfgd_rts);
+extern void
+__wrap_bgp_evpn_configure_export_rts_for_vrf_batch(struct bgp *bgp_vrf,
+						   struct bgp_evpn_cfgd_rt_slu_head *cfgd_rts);
+extern void
+__wrap_bgp_evpn_unconfigure_import_rts_for_vrf_batch(struct bgp *bgp_vrf,
+						     struct bgp_evpn_cfgd_rt_slu_head *cfgd_rts);
+extern void
+__wrap_bgp_evpn_unconfigure_export_rts_for_vrf_batch(struct bgp *bgp_vrf,
+						     struct bgp_evpn_cfgd_rt_slu_head *cfgd_rts);
 
 #endif /* _FRR_TEST_BGP_CFG_STORED_H */

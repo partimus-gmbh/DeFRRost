@@ -1,0 +1,33 @@
+{
+ "daemon": "bgpd",
+ "start": [
+  [[], "frr defaults traditional"],
+  [[], "hostname r1"],
+  [[], "route-map RM1 permit 10"],
+  [[], "exit"],
+  [[], "vrf RED"],
+  [[], "exit-vrf"],
+  [[], "router bgp 65001"],
+  [["router bgp 65001"], "bgp router-id 10.0.0.1"],
+  [["router bgp 65001"], "no bgp ebgp-requires-policy"],
+  [[], "exit"],
+  [[], "router bgp 65001 vrf RED"],
+  [["router bgp 65001 vrf RED"], "bgp router-id 10.0.0.1"],
+  [[], "exit"],
+  [[], "log commands"]
+ ],
+ "rows": [
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family l2vpn evpn", "output": "", "code": 0}], "line": "ead-es-route-target export 65001:10", "output": "This command is only supported under EVPN VRF\n", "code": 1, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family l2vpn evpn", "output": "", "code": 0}], "line": "advertise-all-vni", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 9, "removed": [], "added": [[["router bgp 65001"], "address-family l2vpn evpn"], [["router bgp 65001", "address-family l2vpn evpn"], "advertise-all-vni"], [["router bgp 65001"], "exit-address-family"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001 vrf RED", "output": "", "code": 0}, {"line": "address-family l2vpn evpn", "output": "", "code": 0}], "line": "ead-es-route-target export 65001:10", "output": "This command is only supported under EVPN VRF\n", "code": 1, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family l2vpn evpn", "output": "", "code": 0}], "line": "ead-es-route-target export foo", "output": "% Malformed Route Target list\n", "code": 1, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family l2vpn evpn", "output": "", "code": 0}], "line": "ead-es-route-target export 65001:10", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 11, "removed": [], "added": [[["router bgp 65001", "address-family l2vpn evpn"], "ead-es-route-target export 65001:10"]]}, {"at": 15, "removed": [], "added": [[["router bgp 65001 vrf RED"], "address-family l2vpn evpn"], [["router bgp 65001 vrf RED", "address-family l2vpn evpn"], "ead-es-route-target export 65001:10"], [["router bgp 65001 vrf RED"], "exit-address-family"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family l2vpn evpn", "output": "", "code": 0}], "line": "ead-es-route-target export 65001:10", "output": "", "code": 0, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family l2vpn evpn", "output": "", "code": 0}], "line": "ead-es-route-target export 10.0.0.1:11", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 11, "removed": [], "added": [[["router bgp 65001", "address-family l2vpn evpn"], "ead-es-route-target export 10.0.0.1:11"]]}, {"at": 17, "removed": [], "added": [[["router bgp 65001 vrf RED", "address-family l2vpn evpn"], "ead-es-route-target export 10.0.0.1:11"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family l2vpn evpn", "output": "", "code": 0}], "line": "no ead-es-route-target export 65001:12", "output": "% RT specified does not match EAD-ES RT configuration\n", "code": 1, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001 vrf RED", "output": "", "code": 0}, {"line": "address-family l2vpn evpn", "output": "", "code": 0}], "line": "no ead-es-route-target export 65001:10", "output": "This command is only supported under EVPN VRF\n", "code": 1, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family l2vpn evpn", "output": "", "code": 0}], "line": "no ead-es-route-target export 65001:10", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 12, "removed": [[["router bgp 65001", "address-family l2vpn evpn"], "ead-es-route-target export 65001:10"]], "added": []}, {"at": 19, "removed": [[["router bgp 65001 vrf RED", "address-family l2vpn evpn"], "ead-es-route-target export 65001:10"]], "added": []}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family l2vpn evpn", "output": "", "code": 0}], "line": "no ead-es-route-target export 10.0.0.1:11", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 11, "removed": [[["router bgp 65001", "address-family l2vpn evpn"], "ead-es-route-target export 10.0.0.1:11"]], "added": []}, {"at": 16, "removed": [[["router bgp 65001 vrf RED"], "address-family l2vpn evpn"], [["router bgp 65001 vrf RED", "address-family l2vpn evpn"], "ead-es-route-target export 10.0.0.1:11"], [["router bgp 65001 vrf RED"], "exit-address-family"]], "added": []}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}, {"line": "address-family l2vpn evpn", "output": "", "code": 0}], "line": "no advertise-all-vni", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 9, "removed": [[["router bgp 65001"], "address-family l2vpn evpn"], [["router bgp 65001", "address-family l2vpn evpn"], "advertise-all-vni"], [["router bgp 65001"], "exit-address-family"]], "added": []}], "close_delta": []}
+ ]
+}
