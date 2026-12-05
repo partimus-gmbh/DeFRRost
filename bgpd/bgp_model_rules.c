@@ -3155,6 +3155,187 @@ static int vpn_leaking_validate(const struct lyd_node *tree, const struct lyd_no
 	return ret;
 }
 
+const char *bgp_model_instance_key(const struct lyd_node *inst)
+{
+	if (bgp_model_af_kind(inst) == BGP_MODEL_AF_IN_TENANT)
+		return yang_dnode_get_string(lyd_parent(inst), "name");
+	return "base";
+}
+
+/* The l3vpn named key in the tree of node, NULL where none. */
+static const struct lyd_node *vpn_l3vpn_named(const struct lyd_node *node, const char *key)
+{
+	const struct lyd_node *l3vpn;
+
+	for (l3vpn = bgp_model_tenant_next(node, NULL); l3vpn;
+	     l3vpn = bgp_model_tenant_next(node, l3vpn))
+		if (!strcmp(yang_dnode_get_string(l3vpn, "name"), key))
+			return l3vpn;
+	return NULL;
+}
+
+const char *bgp_model_vpn_import_vrf(const struct lyd_node *entry)
+{
+	const char *key = yang_dnode_get_string(entry, "instance");
+	const struct lyd_node *l3vpn;
+
+	/* no l3vpn is named base (tenants_validate()): the value means the base instance */
+	if (!strcmp(key, "base"))
+		return vrf_get_default_name();
+	l3vpn = vpn_l3vpn_named(entry, key);
+	return l3vpn && bgp_model_tenant_bgp(l3vpn) ? bgp_model_tenant_vrf(l3vpn) : NULL;
+}
+
+/* inst names key in an entry of family. */
+static bool vpn_names(const struct lyd_node *inst, const char *family, const char *key)
+{
+	const struct lyd_node *vpn = vpn_leaking_of(inst, family);
+	const struct lyd_node *entry;
+
+	if (!vpn)
+		return false;
+	LY_LIST_FOR (lyd_child(vpn), entry)
+		if (is_named(entry, "import-from-instance") &&
+		    !strcmp(yang_dnode_get_string(entry, "instance"), key))
+			return true;
+	return false;
+}
+
+bool bgp_model_vpn_imported(const struct lyd_node *root, const char *family, const char *key)
+{
+	const struct lyd_node *base = root ? yang_dnode_get(root, BGP_BASE) : NULL;
+	const struct lyd_node *l3vpn, *bgp;
+
+	/* an instance that names itself is refused, it is no importer of itself */
+	if (base && strcmp(key, "base") && vpn_names(base, family, key))
+		return true;
+	for (l3vpn = bgp_model_tenant_next(root, NULL); l3vpn;
+	     l3vpn = bgp_model_tenant_next(root, l3vpn)) {
+		bgp = bgp_model_tenant_bgp(l3vpn);
+		if (bgp && strcmp(key, yang_dnode_get_string(l3vpn, "name")) &&
+		    vpn_names(bgp, family, key))
+			return true;
+	}
+	return false;
+}
+
+/*
+ * The first node of vpn that leaks with the VPN table: a switch
+ * written true, the import route targets, the label, its allocation
+ * written itself, the next hop; with export also the RD and the export
+ * route targets. NULL where none.
+ */
+static const struct lyd_node *vpn_leaking_node(const struct lyd_node *vpn, bool with_export)
+{
+	static const char *const switches[] = { "export-to-vpn", "import-from-vpn" };
+	static const char *const leaves[] = { "export-label", "export-next-hop" };
+	struct bgp_model_rd rd;
+	size_t i;
+
+	for (i = 0; i < array_size(switches); i++)
+		if (vpn_on(vpn, switches[i]))
+			return yang_dnode_get(vpn, switches[i]);
+	if (bgp_model_vpn_has_rt(vpn, "import-route-target"))
+		return yang_dnode_get(vpn, "import-route-target");
+	for (i = 0; i < array_size(leaves); i++)
+		if (bgp_model_written(vpn, leaves[i]))
+			return yang_dnode_get(vpn, leaves[i]);
+	if (bgp_model_written_itself(vpn, "export-label-allocation"))
+		return yang_dnode_get(vpn, "export-label-allocation");
+	if (!with_export)
+		return NULL;
+	if (bgp_model_vpn_rd(vpn, &rd))
+		return yang_dnode_get(vpn, "export-route-distinguisher");
+	if (bgp_model_vpn_has_rt(vpn, "export-route-target"))
+		return yang_dnode_get(vpn, "export-route-target");
+	return NULL;
+}
+
+/*
+ * The import rules on one family of inst (vpn: its vpn-leaking container, NULL
+ * where the tree has none), in this order: each entry names another
+ * instance with BGP; then, where the family imports or another instance
+ * imports it, no node of the leaking with the VPN table (of an importer
+ * that is no source the RD and export route targets too, which would leak
+ * nothing); then a source has its RD.
+ */
+static int vpn_import_family_validate(const struct lyd_node *tree, const struct lyd_node *inst,
+				      const char *family, char *errmsg, size_t errmsg_len)
+{
+	const struct lyd_node *vpn = vpn_leaking_of(inst, family);
+	const char *key = bgp_model_instance_key(inst);
+	const struct lyd_node *entry, *node = NULL;
+	char xpath[XPATH_MAXLEN];
+	const char *text = NULL;
+	bool imports = false, source;
+	struct bgp_model_rd rd;
+
+	if (vpn)
+		LY_LIST_FOR (lyd_child(vpn), entry) {
+			if (!is_named(entry, "import-from-instance"))
+				continue;
+			imports = true;
+			if (!strcmp(yang_dnode_get_string(entry, "instance"), key))
+				text = BGP_MODEL_VPN_IMPORT_SELF;
+			else if (!bgp_model_vpn_import_vrf(entry))
+				text = BGP_MODEL_VPN_IMPORT_NO_BGP;
+			if (text) {
+				node = entry;
+				break;
+			}
+		}
+	source = bgp_model_vpn_imported(tree, family, key);
+	if (!text && (imports || source) && vpn) {
+		node = vpn_leaking_node(vpn, !source);
+		if (node)
+			text = imports ? BGP_MODEL_VPN_IMPORTER_LEAKS : BGP_MODEL_VPN_SOURCE_LEAKS;
+	}
+	if (!text && source && !(vpn && bgp_model_vpn_rd(vpn, &rd))) {
+		node = vpn;
+		text = BGP_MODEL_VPN_SOURCE_NO_RD;
+	}
+	if (!text)
+		return NB_OK;
+	if (node) {
+		yang_dnode_get_path(node, xpath, sizeof(xpath));
+	} else {
+		/* a tree without the container (a validated one has it with its defaults) */
+		yang_dnode_get_path(inst, xpath, sizeof(xpath));
+		strlcat(xpath, "/address-family/", sizeof(xpath));
+		strlcat(xpath, family, sizeof(xpath));
+		strlcat(xpath, "/vpn-leaking", sizeof(xpath));
+	}
+	snprintfrr(errmsg, errmsg_len, "%s: %s", xpath, text);
+	return NB_ERR_VALIDATION;
+}
+
+/*
+ * The import rules on the base instance (base, NULL where the tree has
+ * none) and the BGP of each tenant of tree, in the order of the tree, each
+ * family in turn (vpn_import_family_validate()). A view has no
+ * import-from-instance (not of its family). That a tenant's entry needs
+ * the base instance's AS is vpn_leaking_validate()'s, and so is the
+ * uniqueness of the RDs, those of the sources included.
+ */
+static int vpn_import_validate(const struct lyd_node *tree, const struct lyd_node *base,
+			       char *errmsg, size_t errmsg_len)
+{
+	const struct lyd_node *l3vpn, *bgp;
+	int ret = NB_OK;
+	size_t f;
+
+	for (f = 0; base && ret == NB_OK && f < array_size(vpn_families); f++)
+		ret = vpn_import_family_validate(tree, base, vpn_families[f], errmsg, errmsg_len);
+	for (l3vpn = bgp_model_tenant_next(tree, NULL); ret == NB_OK && l3vpn;
+	     l3vpn = bgp_model_tenant_next(tree, l3vpn)) {
+		bgp = bgp_model_tenant_bgp(l3vpn);
+		for (f = 0; bgp && ret == NB_OK && f < array_size(vpn_families); f++)
+			ret = vpn_import_family_validate(tree, bgp, vpn_families[f], errmsg,
+							 errmsg_len);
+	}
+	return ret;
+}
+
 /*
  * The EVPN settings of frr-services. Which daemon applies a setting is the table
  * of zebra/zebra_services_model.c (zsvc_evpn_rows), which mgmtd, zebra
@@ -3657,6 +3838,9 @@ int bgp_model_instance_rules(const struct nb_config *candidate,
 	/* the leaking of every instance, after the tables refused what is not built */
 	if (ret == NB_OK)
 		ret = vpn_leaking_validate(candidate->dnode, base, errmsg, errmsg_len);
+	/* the imports between instances, after the base instance's AS and the RDs */
+	if (ret == NB_OK)
+		ret = vpn_import_validate(candidate->dnode, base, errmsg, errmsg_len);
 	/* the EVPN settings of frr-services, after the instances */
 	if (ret == NB_OK)
 		ret = bgp_model_evpn_rules(candidate->dnode, base, errmsg, errmsg_len);
