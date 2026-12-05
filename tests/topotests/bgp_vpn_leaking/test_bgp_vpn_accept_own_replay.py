@@ -1,0 +1,321 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+A route reflected back with ACCEPT_OWN, decided by what was
+stored.
+
+r1 is a classic PE, r2 its route reflector. RED exports 10.10.1.0/24 with
+RD 65001:1 and route-target 65001:101; r2 sends it back to r1 with
+ACCEPT_OWN and the route-targets 65001:101 and 65001:201. r1 admits it
+(RED exports 65001:101) and imports it into BLUE (RD 65001:2, imports
+65001:201); RED's own export carries 65001:101 only, so BLUE has the route
+through the reflected path alone. r1 keeps r2's routes (soft
+reconfiguration inbound) and retains every VPN route.
+
+Each state is observed where it shows: r1's VPN table (the path of r2),
+BLUE's table, and zebra's BLUE table. A fresh session to r2 is the cold
+start of the same configuration.
+
+- RED exports 65001:102 instead of 65001:101: no VRF exports the
+  route-target r2's path carries, the replay rejects it: the path and its
+  import into BLUE go, as after a fresh session. RED back to 65001:101: the
+  path and the import return. The same without retain-all.
+- BLUE takes RED's RD 65001:1: the reflected route carries BLUE's own
+  RD and is never imported there. `no rd vpn export` in BLUE: the route
+  is imported again, also after a fresh session.
+- Last, as it changes the session configuration: without stored routes
+  and without retain-all, one `rt vpn both` on BLUE changes the import
+  (the soft clear of the VPN peers) and the export route-targets of a VRF
+  (the accept-own replay): r2 receives one ROUTE-REFRESH.
+"""
+
+import functools
+import json
+import os
+
+import pytest
+from lib import topotest
+from lib.topogen import Topogen, get_topogen
+
+pytestmark = [pytest.mark.bgpd]
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+
+RED_RD = "65001:1"
+RED_NET = "10.10.1.0/24"
+R1 = "10.0.12.1"
+R2 = "10.0.12.2"
+
+
+def build_topo(tgen):
+    "r1-eth0 towards r2 (s1)"
+    tgen.add_router("r1")
+    tgen.add_router("r2")
+    tgen.add_switch("s1").add_link(tgen.gears["r1"])
+    tgen.gears["s1"].add_link(tgen.gears["r2"])
+
+
+def setup_module(mod):
+    if not topotest.platform_has_vrf():
+        pytest.skip("platform does not support VRF")
+
+    tgen = Topogen(build_topo, mod.__name__)
+    tgen.start_topology()
+
+    r1 = tgen.gears["r1"]
+    for cmd in [
+        "ip link add RED type vrf table 10",
+        "ip link set RED up",
+        "ip link add red0 type dummy",
+        "ip link set red0 master RED",
+        "ip link set red0 up",
+        "ip address add 10.10.1.1/24 dev red0",
+        "ip link add BLUE type vrf table 20",
+        "ip link set BLUE up",
+    ]:
+        r1.run(cmd)
+
+    for rname in ["r1", "r2"]:
+        tgen.gears[rname].load_frr_config(
+            os.path.join(CWD, "{}/accept_own_replay_frr.conf".format(rname))
+        )
+    tgen.start_router()
+
+
+def teardown_module(mod):
+    get_topogen().stop_topology()
+
+
+def expect(func, what, count=60):
+    "Wait for func to answer None, else fail with what."
+    _, result = topotest.run_and_expect(func, None, count=count, wait=1)
+    assert result is None, "{}: {}".format(what, result)
+
+
+def routers():
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    return tgen.gears["r1"], tgen.gears["r2"]
+
+
+def reflected_paths(r1):
+    "The paths of RED's route under RED's RD in r1's VPN table that r2 sent."
+    output = json.loads(
+        r1.vtysh_cmd("show bgp ipv4 vpn rd {} {} json".format(RED_RD, RED_NET))
+    )
+    return [
+        path
+        for path in output.get(RED_RD, {}).get("paths", [])
+        if path.get("peer", {}).get("peerId") == R2
+    ]
+
+
+def blue_has_bgp(r1):
+    output = json.loads(r1.vtysh_cmd("show bgp vrf BLUE ipv4 unicast json"))
+    return RED_NET in output.get("routes", {})
+
+
+def blue_has_zebra(r1):
+    output = json.loads(r1.vtysh_cmd("show ip route vrf BLUE {} json".format(RED_NET)))
+    return RED_NET in output
+
+
+def admitted(r1):
+    "A check: r2's path in r1's VPN table and its import in BLUE."
+
+    def check():
+        if len(reflected_paths(r1)) != 1:
+            return "r1 holds {} paths of r2".format(len(reflected_paths(r1)))
+        if not blue_has_bgp(r1):
+            return "BLUE lacks {}".format(RED_NET)
+        return None
+
+    return check
+
+
+def rejected(r1):
+    "A check: no path of r2 in r1's VPN table, nothing of it in BLUE or zebra."
+
+    def check():
+        if reflected_paths(r1):
+            return "r1 still holds r2's path"
+        if blue_has_bgp(r1):
+            return "BLUE still has {}".format(RED_NET)
+        if blue_has_zebra(r1):
+            return "zebra's BLUE still has {}".format(RED_NET)
+        return None
+
+    return check
+
+
+def not_in_blue(r1):
+    "A check: r2's path admitted, nothing of it in BLUE or zebra."
+
+    def check():
+        if len(reflected_paths(r1)) != 1:
+            return "r1 holds {} paths of r2".format(len(reflected_paths(r1)))
+        if blue_has_bgp(r1):
+            return "BLUE has {}".format(RED_NET)
+        if blue_has_zebra(r1):
+            return "zebra's BLUE has {}".format(RED_NET)
+        return None
+
+    return check
+
+
+def vrf(r1, name, *lines):
+    "lines in IPv4 unicast of the instance of VRF name at r1."
+    return r1.vtysh_cmd(
+        "\n".join(
+            [
+                "configure terminal",
+                "router bgp 65001 vrf {}".format(name),
+                "address-family ipv4 unicast",
+            ]
+            + list(lines)
+        )
+    )
+
+
+def vpn(r1, *lines):
+    "lines in IPv4 VPN of r1's default instance."
+    return r1.vtysh_cmd(
+        "\n".join(
+            ["configure terminal", "router bgp 65001", "address-family ipv4 vpn"]
+            + list(lines)
+        )
+    )
+
+
+def established(r1):
+    output = json.loads(r1.vtysh_cmd("show bgp neighbors {} json".format(R2)))
+    state = output.get(R2, {}).get("bgpState")
+    return None if state == "Established" else "r1's session to r2 {}".format(state)
+
+
+def received(r1):
+    "r2's route is in r1's Adj-RIB-In of r2 (stored routes are kept)."
+    output = r1.vtysh_cmd(
+        "show bgp ipv4 vpn neighbors {} received-routes json".format(R2)
+    )
+    return None if RED_NET in output else "r2 has not sent {} again".format(RED_NET)
+
+
+def fresh_session(r1):
+    """
+    The cold start of the configuration: a new session to r2, its routes
+    received anew (the decision on them is then the one under test).
+    """
+    r1.vtysh_cmd("clear bgp {}".format(R2))
+    expect(functools.partial(established, r1), "r1's session to r2 again")
+    expect(functools.partial(received, r1), "r2's route received again")
+
+
+def test_start():
+    "r2's path admitted, BLUE has RED's route through it."
+    r1, _ = routers()
+    expect(admitted(r1), "the reflected route at the start")
+
+
+def eligibility_round(r1, what):
+    "RED exports 65001:102, then 65001:101 again."
+    vrf(r1, "RED", "rt vpn export 65001:102")
+    expect(rejected(r1), "{}: no VRF exports 65001:101".format(what))
+    fresh_session(r1)
+    expect(rejected(r1), "{}: a fresh session, no VRF exports 65001:101".format(what))
+
+    vrf(r1, "RED", "rt vpn export 65001:101")
+    expect(admitted(r1), "{}: RED exports 65001:101 again".format(what))
+
+
+def test_loss_of_eligibility():
+    """
+    The replay of the stored route finds the path accept-own
+    stored, and the admission that rejects it now removes it with its
+    import, as a fresh session does.
+    """
+    r1, _ = routers()
+    eligibility_round(r1, "retain-all")
+
+
+def test_loss_of_eligibility_no_retain():
+    "The same without retain-all (BLUE's import keeps the interest)."
+    r1, _ = routers()
+    vpn(r1, "no bgp retain route-target all")
+    expect(admitted(r1), "no retain-all")
+    eligibility_round(r1, "no retain-all")
+    vpn(r1, "bgp retain route-target all")
+
+
+def test_rd_of_the_importer():
+    """
+    BLUE takes the RD the reflected route carries: the route is
+    excluded from BLUE at once, as at a fresh session. Its RD removed, BLUE
+    imports the route again, also after a fresh session (the exclusion
+    reads the RD BLUE has, not bytes left behind).
+    """
+    r1, _ = routers()
+    vrf(r1, "BLUE", "rd vpn export {}".format(RED_RD))
+    expect(not_in_blue(r1), "BLUE with the RD the route carries")
+    fresh_session(r1)
+    expect(not_in_blue(r1), "a fresh session, BLUE with the route's RD")
+
+    vrf(r1, "BLUE", "no rd vpn export")
+    expect(admitted(r1), "BLUE without an RD")
+    fresh_session(r1)
+    expect(admitted(r1), "a fresh session, BLUE without an RD")
+
+    vrf(r1, "BLUE", "rd vpn export 65001:2")
+    expect(admitted(r1), "BLUE with its RD again")
+
+
+def refreshes(r2):
+    "The ROUTE-REFRESH messages r2 received from r1."
+    output = json.loads(r2.vtysh_cmd("show bgp neighbors {} json".format(R1)))
+    return output.get(R1, {}).get("messageStats", {}).get("routeRefreshRecv", 0)
+
+
+def r2_has(r2, prefix):
+    output = json.loads(
+        r2.vtysh_cmd("show bgp ipv4 vpn rd {} {} json".format(RED_RD, prefix))
+    )
+    return (
+        None if output.get(RED_RD, {}).get("paths") else "{} not at r2".format(prefix)
+    )
+
+
+def test_one_refresh():
+    """
+    Without stored routes and without retain-all, `rt vpn both`
+    on BLUE (an importing VRF) changes its import, whose install asks the
+    VPN peers again, and the export route-targets of a VRF, which accept-own
+    reads: one ROUTE-REFRESH reaches r2, not two. A new network of RED that
+    reaches r2 afterwards shows that what the command sent has arrived.
+    """
+    r1, r2 = routers()
+    vpn(r1, "no neighbor {} soft-reconfiguration inbound".format(R2))
+    vpn(r1, "no bgp retain route-target all")
+    expect(admitted(r1), "no stored routes, no retain-all")
+    vrf(r1, "RED", "network 10.10.8.0/24")
+    expect(functools.partial(r2_has, r2, "10.10.8.0/24"), "the first barrier at r2")
+
+    before = refreshes(r2)
+    vrf(r1, "BLUE", "rt vpn both 65001:202")
+
+    def one_more():
+        return None if refreshes(r2) > before else "no ROUTE-REFRESH at r2"
+
+    expect(one_more, "the ROUTE-REFRESH of rt vpn both")
+    vrf(r1, "RED", "network 10.10.9.0/24")
+    expect(functools.partial(r2_has, r2, "10.10.9.0/24"), "the second barrier at r2")
+    got = refreshes(r2) - before
+    assert got == 1, "r2 received {} ROUTE-REFRESHes for one rt vpn both".format(got)
+
+
+if __name__ == "__main__":
+    args = ["-s"] + os.sys.argv[1:]
+    os.sys.exit(pytest.main(args))

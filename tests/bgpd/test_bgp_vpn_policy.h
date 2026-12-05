@@ -8,8 +8,9 @@
  * tests/bgpd/subdir.am). The leak functions record as in
  * test_bgp_vpn_cli.h and never run. bgp_zebra_request_label_range()
  * counts its calls and answers false. bgp_peer_in_replay() records: bgp
- * of the peer, a0 the peer, a1 afi, a2 safi, a3 refill; it answers
- * BGP_IN_REPLAY_NONE and does nothing.
+ * of the peer, a0 the peer, a1 afi, a2 safi, a3 refill, a4 whether the
+ * sessions are held; it answers BGP_IN_REPLAY_NONE and does
+ * nothing.
  */
 
 #ifndef _FRR_TEST_BGP_VPN_POLICY_H

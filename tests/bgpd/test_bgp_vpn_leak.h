@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * The stand-ins of test_bgp_vpn_leak.c (--wrap=NAME, the list
+ * is in tests/bgpd/subdir.am). While a case records (probe_running()):
+ * - the leak functions of the whole table (vpn_leak_*_all(),
+ *   vpn_leak_no_retain()), the zebra messages of the VRF label and SID and
+ *   the SID functions record as in test_bgp_vpn_policy.h and never run;
+ * - vpn_leak_from_vrf_update() records (bgp the source instance, a0 the
+ *   path) and does not run, unless a leak hold is open: then it runs, so
+ *   the hold records what it records;
+ * - vpn_leak_to_vrf_update() records (bgp the instance of the VPN table, a0
+ *   the path) and vpn_leak_to_vrf_withdraw() records (a0 the path); neither
+ *   runs;
+ * - bgp_peer_in_replay() records (bgp of the peer, a0 the peer, a1 afi, a2
+ *   safi, a3 refill, a4 the sessions held) and answers
+ *   BGP_IN_REPLAY_NONE.
+ * Outside a case each of the last three runs as it is.
+ * bgp_zebra_request_label_range() answers false (no label manager).
+ */
+
+#ifndef _FRR_TEST_BGP_VPN_LEAK_H
+#define _FRR_TEST_BGP_VPN_LEAK_H
+
+#include "bgpd/bgpd.h"
+
+extern void __wrap_vpn_leak_to_vrf_withdraw_all(struct bgp *to_bgp, afi_t afi);
+extern void __wrap_vpn_leak_to_vrf_update_all(struct bgp *to_bgp, struct bgp *from_bgp, afi_t afi);
+extern void __wrap_vpn_leak_from_vrf_withdraw_all(struct bgp *to_bgp, struct bgp *from_bgp,
+						  afi_t afi);
+extern void __wrap_vpn_leak_from_vrf_update_all(struct bgp *to_bgp, struct bgp *from_bgp,
+						afi_t afi);
+extern void __wrap_vpn_leak_no_retain(struct bgp *to_bgp, struct bgp *vpn_from, afi_t afi);
+extern void __wrap_vpn_leak_zebra_vrf_label_update(struct bgp *bgp, afi_t afi);
+extern void __wrap_vpn_leak_zebra_vrf_sid_update(struct bgp *bgp, afi_t afi);
+extern void __wrap_vpn_leak_zebra_vrf_sid_withdraw(struct bgp *bgp, afi_t afi);
+extern void __wrap_ensure_vrf_tovpn_sid(struct bgp *vpn, struct bgp *vrf, afi_t afi);
+extern void __wrap_delete_vrf_tovpn_sid(struct bgp *vpn, struct bgp *vrf, afi_t afi);
+extern bool __wrap_bgp_zebra_request_label_range(uint32_t base, uint32_t chunk_size,
+						 bool label_auto);
+extern enum bgp_in_replay __wrap_bgp_peer_in_replay(struct peer *peer, afi_t afi, safi_t safi,
+						    bool refill);
+extern enum bgp_in_replay __real_bgp_peer_in_replay(struct peer *peer, afi_t afi, safi_t safi,
+						    bool refill);
+extern void __wrap_vpn_leak_from_vrf_update(struct bgp *to_bgp, struct bgp *from_bgp,
+					    struct bgp_path_info *path_vrf);
+extern void __real_vpn_leak_from_vrf_update(struct bgp *to_bgp, struct bgp *from_bgp,
+					    struct bgp_path_info *path_vrf);
+extern void __wrap_vpn_leak_to_vrf_update(struct bgp *from_bgp, struct bgp_path_info *path_vpn,
+					  struct prefix_rd *prd, struct peer *peer);
+extern void __real_vpn_leak_to_vrf_update(struct bgp *from_bgp, struct bgp_path_info *path_vpn,
+					  struct prefix_rd *prd, struct peer *peer);
+extern void __wrap_vpn_leak_to_vrf_withdraw(struct bgp_path_info *path_vpn);
+extern void __real_vpn_leak_to_vrf_withdraw(struct bgp_path_info *path_vpn);
+
+#endif /* _FRR_TEST_BGP_VPN_LEAK_H */
