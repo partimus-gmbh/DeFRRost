@@ -24,12 +24,18 @@ can add and remove at once.
 import copy
 import json
 import os
+import sys
 
 from lib import topotest
 from lib.mgmt_edit import config, config_loads_ok, edit_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
+
+# one check behind every cold-start comparison
+sys.path.append(os.path.join(CWD, "../bgp_model_af"))
+# pylint: disable=C0413
+from scalars_lib import peer_sessions, settled
 
 R1 = "192.0.2.1"
 R2 = "192.0.2.2"
@@ -354,28 +360,46 @@ def same_tree(tgen, observe, what):
     write memory and a restart of the whole router, which loads the saved
     file. observe() reads r2 or r1's BGP table or bgpd's state, never r1's
     configured JSON. The topology's frr.conf of r1 goes back in place at the
-    end, so that a later start does not load the tree saved here."""
+    end, so that a later start does not load the tree saved here.
+
+    Each side is read settled (scalars_lib.settled()) on the sessions the
+    classic routers have when it is called, each Established (none fails):
+    the live one, then after each restart one that equals it, on sessions
+    newer than those of the read before. A single read that equals the
+    live one is not enough: it could be a read right after a restart that
+    still comes from the session before it, or from a state that changed
+    again."""
     r1 = tgen.gears["r1"]
-    live = observe()
-
-    def same(when):
-        def check():
-            got = observe()
-            if got == live:
-                return None
-            return "%s %s: %s, live %s" % (what, when, got, live)
-
-        return check
+    expected = set(peer_sessions(tgen))
+    assert expected, "%s: the classic routers have no session" % what
+    check, live = settled(tgen, observe, expected)
+    wait_for(check, what, count=60)
 
     restart_bgpd(r1)
-    wait_for(same("after a restart of bgpd"), what, count=90)
+    check, restarted = settled(
+        tgen,
+        observe,
+        expected,
+        live["got"],
+        live["sessions"],
+        "%s after a restart of bgpd" % what,
+    )
+    wait_for(check, what, count=90)
     try:
         assert "[OK]" in r1.vtysh_cmd("write memory")
         r1.stop()
         r1.start()
         config_loads_ok(r1)
         wait_for(backend(r1), "bgpd did not come back")
-        wait_for(same("after a cold start"), what, count=90)
+        check, _ = settled(
+            tgen,
+            observe,
+            expected,
+            live["got"],
+            restarted["sessions"],
+            "%s after a cold start" % what,
+        )
+        wait_for(check, what, count=90)
     finally:
         with open(os.path.join(CWD, "r1", "frr.conf")) as conf:
             write_file(r1, "/etc/frr/frr.conf", conf.read())
