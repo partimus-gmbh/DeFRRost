@@ -141,6 +141,8 @@ static int zebra_vrf_enable(struct vrf *vrf)
 
 	/* Kick off any VxLAN-EVPN processing. */
 	zebra_vxlan_vrf_enable(zvrf);
+	/* an L3VNI frr-services declares for the VRF's name */
+	zebra_evpn_vrf_state_changed(zvrf);
 
 	return 0;
 }
@@ -221,6 +223,9 @@ static int zebra_vrf_disable(struct vrf *vrf)
 	if (IS_ZEBRA_DEBUG_EVENT)
 		zlog_debug("VRF %s id %u is now inactive", zvrf_name(zvrf),
 			   zvrf_id(zvrf));
+
+	/* frr-services' L3VNI of the VRF is taken back first */
+	zebra_evpn_vrf_state_changed(zvrf);
 
 	/* Stop any VxLAN-EVPN processing. */
 	zebra_vxlan_vrf_disable(zvrf);

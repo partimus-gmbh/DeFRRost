@@ -4185,7 +4185,6 @@ int lib_vrf_zebra_mpls_fec_nexthop_resolution_destroy(
 int lib_vrf_zebra_l3vni_id_modify(struct nb_cb_modify_args *args)
 {
 	struct vrf *vrf;
-	struct zebra_vrf *zvrf;
 	vni_t vni = 0;
 	bool pfx_only = false;
 	uint32_t count;
@@ -4211,11 +4210,11 @@ int lib_vrf_zebra_l3vni_id_modify(struct nb_cb_modify_args *args)
 		vrf = nb_running_get_entry(args->dnode, NULL, true);
 		pfx_only = yang_dnode_get_bool(args->dnode, "../prefix-only");
 
-		zvrf = vrf->info;
-		if (zvrf->l3vni && zvrf->l3vni != vni && zl3vni_lookup(zvrf->l3vni))
-			zebra_vxlan_process_vrf_vni_cmd(zvrf, zvrf->l3vni, 0, 0);
-
-		zebra_vxlan_process_vrf_vni_cmd(zvrf, vni, pfx_only ? 1 : 0, 1);
+		/*
+		 * The legacy record; its realization follows the EVPN mode
+		 * (realized unless a model bgpd is connected).
+		 */
+		zebra_evpn_legacy_l3vni_set(vrf->name, vni, pfx_only);
 		break;
 	}
 
@@ -4236,7 +4235,10 @@ int lib_vrf_zebra_l3vni_id_destroy(struct nb_cb_destroy_args *args)
 		vrf = nb_running_get_entry(args->dnode, NULL, true);
 		vni = yang_dnode_get_uint32(args->dnode, NULL);
 
-		zebra_vxlan_process_vrf_vni_cmd(vrf->info, vni, 0, 0);
+		/* the record goes, its realization with it */
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("vrf %s l3vni-id %u removed", vrf->name, vni);
+		zebra_evpn_legacy_l3vni_set(vrf->name, 0, false);
 		break;
 	}
 
@@ -4257,7 +4259,9 @@ int lib_vrf_zebra_prefix_only_modify(struct nb_cb_modify_args *args)
 		break;
 	case NB_EV_APPLY:
 		vrf = nb_running_get_entry(args->dnode, NULL, true);
-		zebra_vxlan_vrf_vni_filter_set(vrf->info, yang_dnode_get_bool(args->dnode, NULL));
+		/* of the legacy record */
+		zebra_evpn_legacy_l3vni_prefix_only(vrf->name,
+						    yang_dnode_get_bool(args->dnode, NULL));
 		break;
 	}
 

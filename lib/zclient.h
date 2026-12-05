@@ -246,6 +246,8 @@ typedef enum {
 	 * scope all and ip-vrf), and for scope ip-vrf the VRF name in
 	 * VRF_NAMSIZ bytes. zebra answers once it has read its configuration:
 	 * the state, then ZEBRA_EVPN_REPLAY_DONE with the scope and vni.
+	 * After the body an optional uint32 request id, echoed in the DONE
+	 * (0 if absent).
 	 */
 	ZEBRA_EVPN_REPLAY,
 	/*
@@ -265,7 +267,9 @@ enum zapi_evpn_mode {
 
 /*
  * ZEBRA_EVPN_REPLAY and ZEBRA_EVPN_REPLAY_DONE (body: uint8 complete,
- * uint8 scope, uint32 vni).
+ * uint8 scope, uint32 vni, then uint8 ready, 0 when EVPN is off and zebra
+ * keeps the request until it goes on, and uint32 the request id, 0 for a
+ * replay nobody asked for).
  */
 enum zapi_evpn_replay_scope {
 	ZAPI_EVPN_REPLAY_ALL = 0,
