@@ -152,8 +152,10 @@ def test_mss_removed():
         got = reply.get("198.51.100.1", {})
         if got.get("bgpState") != "Established":
             return "r3 is not up again: {}".format(got.get("bgpState"))
-        if got.get("bgpTcpMssSynced") == 300:
-            return "r3 still sees MSS 300"
+        # the kernel's own MSS of the link, above 300: a missing field fails
+        synced = got.get("bgpTcpMssSynced")
+        if not isinstance(synced, int) or synced <= 300:
+            return "r3 sees MSS {}, not the link's own".format(synced)
         return None
 
     wait_for(check, "the listener kept the removed MSS")
