@@ -383,6 +383,38 @@ tests_lib_test_routemap_deps_SOURCES = tests/lib/test_routemap_deps.c
 EXTRA_DIST += tests/lib/test_routemap_deps.py
 
 
+check_PROGRAMS += tests/lib/test_routemap_clauses
+tests_lib_test_routemap_clauses_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_routemap_clauses_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_routemap_clauses_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_routemap_clauses_SOURCES = tests/lib/test_routemap_clauses.c
+# the modules that augment frr-route-map with clauses, as their daemons embed them
+nodist_tests_lib_test_routemap_clauses_SOURCES = \
+	yang/frr-bgp-types.yang.c \
+	yang/frr-bgp-filter.yang.c \
+	yang/frr-bgp-route-map.yang.c \
+	yang/frr-ospf-route-map.yang.c \
+	yang/frr-ospf6-route-map.yang.c \
+	yang/frr-pim-route-map.yang.c \
+	yang/frr-zebra-route-map.yang.c \
+	# end
+EXTRA_DIST += tests/lib/test_routemap_clauses.py
+
+check_PROGRAMS += tests/lib/test_routemap_runtime
+tests_lib_test_routemap_runtime_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_routemap_runtime_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_routemap_runtime_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_routemap_runtime_SOURCES = tests/lib/test_routemap_runtime.c
+EXTRA_DIST += tests/lib/test_routemap_runtime.py
+
+check_PROGRAMS += tests/lib/test_filter_rules
+tests_lib_test_filter_rules_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_filter_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_filter_rules_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_filter_rules_SOURCES = tests/lib/test_filter_rules.c
+EXTRA_DIST += tests/lib/test_filter_rules.py
+
+
 check_PROGRAMS += tests/lib/test_printfrr
 tests_lib_test_printfrr_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_printfrr_CPPFLAGS = $(TESTS_CPPFLAGS)

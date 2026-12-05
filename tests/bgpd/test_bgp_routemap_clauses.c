@@ -1,0 +1,373 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The rows of bgpd in the inventory of the route-map clauses
+ * (lib/routemap_clauses.c) against what
+ * bgpd's route-map init registers in its own process:
+ * - every row of bgpd has its rule installed and, for a clause of
+ *   frr-route-map, its hook registered; no hook of another row is;
+ * - every rule bgpd installs is the rule of a row of bgpd;
+ * - every set clause whose value names an object declares the dependency
+ *   in its rule (func_get_dependency), so that a change of the object
+ *   makes bgpd evaluate the map anew. The rules of
+ *   `set comm-list ... add|delete|replace`, `set large-comm-list ... delete`
+ *   and `set extended-comm-list ... delete` declare none, which this check
+ *   reports;
+ * - a declared dependency is the object the value names, of the row's
+ *   kind: the map depends on it after the set rule is added;
+ * - every match clause of bgpd whose value names an object
+ *   registers the dependency under the event of the object's kind, when
+ *   the northbound callbacks of frr-route-map and frr-bgp-route-map apply
+ *   it (the value written to the first operand of the row);
+ * - the checks that would fail first in APPLY refuse in VALIDATE:
+ *   match rpki without its rule (bgpd without -M rpki), and taken once a
+ *   rule "rpki" is installed; match script exactly where scripting is not
+ *   built; two clauses that install one rule in one entry.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "command.h"
+#include "debug.h"
+#include "filter.h"
+#include "lib_vty.h"
+#include "northbound.h"
+#include "printfrr.h"
+#include "privs.h"
+#include "qobj.h"
+#include "routemap.h"
+#include "routemap_clauses.h"
+#include "vty.h"
+#include "yang.h"
+
+#include "bgpd/bgpd.h"
+#include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_network.h"
+#include "bgpd/bgp_routemap_nb.h"
+
+/* need these to link in libbgp */
+struct zebra_privs_t bgpd_privs = {};
+struct event_loop *master;
+
+static int failed;
+
+/* One case: its name and whether it held. */
+static void check(const char *name, bool ok)
+{
+	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok)
+		failed = 1;
+}
+
+static void print_finding(const struct routemap_clause *row, const char *finding, void *arg)
+{
+	printf("   %s%s%s: %s\n", row ? row->module : "", row ? ":" : "", row ? row->identity : "",
+	       finding);
+}
+
+/*
+ * A value of each set clause of bgpd that names an object, in the form
+ * the northbound callback hands to the rule (bgp_routemap_nb_config.c),
+ * the object named "L".
+ */
+static const struct {
+	const char *identity;
+	const char *arg;
+} samples[] = {
+	{ "as-path-exclude", "as-path-access-list L" },
+	{ "as-path-replace", "as-path-access-list L 65001" },
+	{ "comm-list-add", "L add" },
+	{ "comm-list-delete", "L delete" },
+	{ "comm-list-replace", "L replace" },
+	{ "large-comm-list-delete", "L" },
+	{ "extended-comm-list-delete", "L" },
+};
+
+static const char *sample_of(const struct routemap_clause *row)
+{
+	size_t s;
+
+	if (strcmp(row->module, "frr-bgp-route-map"))
+		return NULL;
+	for (s = 0; s < array_size(samples); s++)
+		if (!strcmp(samples[s].identity, row->identity))
+			return samples[s].arg;
+	return NULL;
+}
+
+static void dependency_cases(struct route_map_index *rmi)
+{
+	const struct route_map_rule_cmd *cmd;
+	const struct routemap_clause *row;
+	bool covered = true, as_declared = true;
+	route_map_event_t event;
+	const char *arg;
+	size_t i;
+
+	check("bgpd: every set clause that names an object declares its dependency in its rule",
+	      routemap_clauses_check_dependencies(ROUTEMAP_DAEMON_BGPD, print_finding, NULL) == 0);
+
+	for (i = 0; i < routemap_clauses_count; i++) {
+		row = &routemap_clauses[i];
+		if (row->kind != ROUTEMAP_CLAUSE_SET || row->list == ROUTEMAP_LIST_NONE ||
+		    !CHECK_FLAG(row->daemons, ROUTEMAP_DAEMON_BGPD))
+			continue;
+		arg = sample_of(row);
+		if (!arg) {
+			printf("   %s: no value in this test\n", row->identity);
+			covered = false;
+			continue;
+		}
+		cmd = route_map_rule_cmd_find(true, row->rule);
+		/* a rule without the declaration is the case above */
+		if (!cmd || !cmd->func_get_dependency)
+			continue;
+		event = routemap_list_event(row->list);
+		if (route_map_add_set(rmi, row->rule, arg) != RMAP_COMPILE_SUCCESS ||
+		    !route_map_depends_on(event, "L", "RM")) {
+			printf("   %s \"%s\": the map does not depend on L under event %d\n",
+			       row->rule, arg, event);
+			as_declared = false;
+		}
+		route_map_delete_set(rmi, row->rule, arg);
+		if (route_map_depends_on(event, "L", "RM")) {
+			printf("   %s \"%s\": the dependency stays with the rule gone\n",
+			       row->rule, arg);
+			as_declared = false;
+		}
+	}
+	check("bgpd: a declared dependency is the object the value names, of the row's kind",
+	      covered && as_declared);
+}
+
+/* The first operand of the first required group of a row, as has() is asked for it. */
+static bool first_operand(const char *path, void *arg)
+{
+	char *first = arg;
+
+	if (!first[0])
+		strlcpy(first, path, 128);
+	return true;
+}
+
+/* The xpath of the entry seq of the map NB. */
+static void entry_xpath(char *xpath, size_t len, unsigned int seq)
+{
+	snprintfrr(xpath, len, "/frr-route-map:lib/route-map[name='NB']/entry[sequence='%u']", seq);
+}
+
+/*
+ * Write a clause of row with value into entry seq of candidate: its
+ * action, its condition or action key and its first operand.
+ */
+static bool edit_clause(struct nb_config *candidate, unsigned int seq,
+			const struct routemap_clause *row, const char *value)
+{
+	char entry[256], xpath[XPATH_MAXLEN], operand[128] = "";
+	bool set = row->kind == ROUTEMAP_CLAUSE_SET;
+	bool augment = strcmp(row->module, "frr-route-map") != 0;
+
+	entry_xpath(entry, sizeof(entry), seq);
+	routemap_clause_operands_present(row, first_operand, operand, NULL, 0);
+	snprintfrr(xpath, sizeof(xpath), "%s/action", entry);
+	if (nb_candidate_edit_config_change(candidate, NB_OP_MODIFY, xpath, "permit", false) !=
+	    NB_CHANGE_OK)
+		return false;
+	snprintfrr(xpath, sizeof(xpath), "%s/%s[%s='%s:%s']/%s/%s%s%s", entry,
+		   set ? "set-action" : "match-condition", set ? "action" : "condition",
+		   row->module, row->identity, set ? "rmap-set-action" : "rmap-match-condition",
+		   augment ? row->module : "", augment ? ":" : "", operand);
+	return nb_candidate_edit_config_change(candidate, NB_OP_MODIFY, xpath, value, false) ==
+	       NB_CHANGE_OK;
+}
+
+/*
+ * Every match of bgpd that names an object, applied through the
+ * northbound callbacks, makes the map depend on the object under the
+ * event of its kind (the column list and routemap_list_event()).
+ */
+static void match_event_cases(void)
+{
+	struct nb_config *candidate = nb_config_dup(running_config);
+	struct nb_context context = { .client = NB_CLIENT_NONE };
+	const struct routemap_clause *row;
+	char errmsg[BUFSIZ] = "", name[32], entry[256];
+	const struct lyd_node *clause;
+	bool edited = true, depends = true, operands = true;
+	unsigned int seq, rows = 0;
+	size_t i;
+
+	for (i = 0; i < routemap_clauses_count; i++) {
+		row = &routemap_clauses[i];
+		if (row->kind != ROUTEMAP_CLAUSE_MATCH || row->list == ROUTEMAP_LIST_NONE ||
+		    !CHECK_FLAG(row->daemons, ROUTEMAP_DAEMON_BGPD))
+			continue;
+		seq = 10 * (i + 1);
+		snprintfrr(name, sizeof(name), "L%u", seq);
+		if (!edit_clause(candidate, seq, row, name)) {
+			printf("   %s:%s: the edit fails\n", row->module, row->identity);
+			edited = false;
+		}
+		rows++;
+	}
+	if (edited && nb_candidate_commit(context, candidate, errmsg, sizeof(errmsg)) != NB_OK) {
+		printf("   the commit fails: %s\n", errmsg);
+		edited = false;
+	}
+	for (i = 0; edited && i < routemap_clauses_count; i++) {
+		row = &routemap_clauses[i];
+		if (row->kind != ROUTEMAP_CLAUSE_MATCH || row->list == ROUTEMAP_LIST_NONE ||
+		    !CHECK_FLAG(row->daemons, ROUTEMAP_DAEMON_BGPD))
+			continue;
+		seq = 10 * (i + 1);
+		snprintfrr(name, sizeof(name), "L%u", seq);
+		if (!route_map_depends_on(routemap_list_event(row->list), name, "NB")) {
+			printf("   %s:%s: the map does not depend on %s under event %d\n",
+			       row->module, row->identity, name, routemap_list_event(row->list));
+			depends = false;
+		}
+		/* the operands as the tree holds them */
+		entry_xpath(entry, sizeof(entry), seq);
+		clause = yang_dnode_getf(running_config->dnode,
+					 "%s/match-condition[condition='%s:%s']", entry,
+					 row->module, row->identity);
+		if (!clause || !routemap_clause_operands_present(row, routemap_clause_dnode_has,
+								 (void *)clause, NULL, 0)) {
+			printf("   %s:%s: the tree lacks its operands\n", row->module,
+			       row->identity);
+			operands = false;
+		}
+	}
+	nb_config_free(candidate);
+	check("bgpd: every match that names an object registers it under the event of its kind",
+	      edited && depends && rows > 0);
+	check("bgpd: the operands of every such match are found in the tree", edited && operands);
+}
+
+/* Whether a candidate with the clauses rows (value each) in one entry validates. */
+static int validate_entry(const struct routemap_clause *const *rows, const char *const *values,
+			  size_t n, char *errmsg, size_t errmsg_len)
+{
+	struct nb_config *candidate = nb_config_dup(running_config);
+	struct nb_context context = { .client = NB_CLIENT_NONE };
+	bool edited = true;
+	int ret = NB_ERR;
+	size_t i;
+
+	for (i = 0; edited && i < n; i++)
+		edited = rows[i] && edit_clause(candidate, 5, rows[i], values[i]);
+	if (edited)
+		ret = nb_candidate_validate(&context, candidate, errmsg, errmsg_len);
+	else
+		snprintfrr(errmsg, errmsg_len, "the edit fails");
+	nb_config_free(candidate);
+	return ret;
+}
+
+static enum route_map_cmd_result_t stub_match(void *rule, const struct prefix *prefix, void *object)
+{
+	return RMAP_NOMATCH;
+}
+
+static void *stub_compile(const char *arg)
+{
+	return XSTRDUP(MTYPE_TMP, arg);
+}
+
+static void stub_free(void *rule)
+{
+	XFREE(MTYPE_TMP, rule);
+}
+
+/* A rule "rpki" as bgp_rpki.c installs it, for the case with the module. */
+static const struct route_map_rule_cmd stub_rpki_cmd = {
+	"rpki",
+	stub_match,
+	stub_compile,
+	stub_free,
+};
+
+/* The runtime checks of bgpd's clauses in VALIDATE. */
+static void runtime_cases(void)
+{
+	const struct routemap_clause *rpki = routemap_clause_find("frr-bgp-route-map", "rpki");
+	const struct routemap_clause *script = routemap_clause_find("frr-bgp-route-map",
+								    "match-script");
+	const struct routemap_clause *pair[2] = {
+		routemap_clause_find("frr-route-map", "ipv4-next-hop"),
+		routemap_clause_find("frr-bgp-route-map", "set-ipv4-nexthop"),
+	};
+	const char *pair_values[2] = { "10.0.0.1", "peer-address" };
+	const char *valid[1] = { "valid" };
+	const char *script_name[1] = { "S" };
+	char errmsg[BUFSIZ] = "";
+	bool refused, taken, script_ok, alone;
+	int ret;
+
+	ret = validate_entry(&rpki, valid, 1, errmsg, sizeof(errmsg));
+	printf("   match rpki: %d %s\n", ret, errmsg);
+	refused = ret == NB_ERR_VALIDATION && strstr(errmsg, "\"rpki\"");
+	route_map_install_match(&stub_rpki_cmd);
+	errmsg[0] = '\0';
+	taken = validate_entry(&rpki, valid, 1, errmsg, sizeof(errmsg)) == NB_OK;
+	check("bgpd: match rpki without its rule is refused in VALIDATE, taken once the rule is installed",
+	      refused && taken);
+
+	errmsg[0] = '\0';
+	ret = validate_entry(&script, script_name, 1, errmsg, sizeof(errmsg));
+	printf("   match script: %d %s\n", ret, errmsg);
+	script_ok = route_map_rule_cmd_find(false, "script") ? ret == NB_OK
+							     : ret == NB_ERR_VALIDATION;
+	check("bgpd: match script is refused in VALIDATE exactly where scripting is not built",
+	      script_ok);
+
+	errmsg[0] = '\0';
+	alone = validate_entry(pair, pair_values, 1, errmsg, sizeof(errmsg)) == NB_OK &&
+		validate_entry(pair + 1, pair_values + 1, 1, errmsg, sizeof(errmsg)) == NB_OK;
+	errmsg[0] = '\0';
+	ret = validate_entry(pair, pair_values, 2, errmsg, sizeof(errmsg));
+	printf("   both next-hop sets: %d %s\n", ret, errmsg);
+	check("bgpd: two clauses that install one rule are refused in one entry, each alone is taken",
+	      alone && ret == NB_ERR_VALIDATION && strstr(errmsg, "\"ip next-hop\""));
+}
+
+/* the modules of bgpd that hold route-maps, with their callbacks */
+static const struct frr_yang_module_info *const modules[] = {
+	&frr_filter_info,
+	&frr_route_map_info,
+	&frr_bgp_route_map_info,
+};
+
+int main(void)
+{
+	struct route_map_index *rmi;
+	struct route_map *map;
+
+	qobj_init();
+	cmd_init(1);
+	cmd_hostname_set("test");
+	master = event_master_create("test bgp routemap clauses");
+	/* the order of frr_init: nb_init installs its debugs into debug_init's list */
+	vty_init(master, false);
+	lib_cmd_init();
+	debug_init();
+	nb_init(master, modules, array_size(modules), false);
+	bgp_master_init(master, BGP_SOCKET_SNDBUF_SIZE, list_new());
+	bgp_attr_init();
+	bgp_route_map_init();
+
+	check("bgpd: every row of bgpd has its rule and hook, no other row has its hook",
+	      routemap_clauses_check_rows(ROUTEMAP_DAEMON_BGPD, print_finding, NULL) == 0);
+	check("bgpd: every rule bgpd installs is the rule of a row of bgpd",
+	      routemap_clauses_check_rules(ROUTEMAP_DAEMON_BGPD, print_finding, NULL) == 0);
+
+	map = route_map_get("RM");
+	rmi = route_map_index_get(map, RMAP_PERMIT, 10);
+	dependency_cases(rmi);
+	match_event_cases();
+	runtime_cases();
+
+	printf("end.\n");
+	return failed;
+}
