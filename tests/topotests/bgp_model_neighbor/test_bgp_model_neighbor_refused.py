@@ -9,8 +9,9 @@ with bgpd stopped, from the same code (bgpd/bgp_model_rules.c).
 
 r1 runs mgmtd and bgpd in model mode (bgpd --model). Refused are a leaf
 below a neighbor, interface neighbor or peer-group that bgpd does not
-build yet, every range of dynamic neighbors and every neighbor or
-peer-group of a view, each by the path of the leaf; and the rules on the
+build yet and every range of dynamic neighbors, each by the path of the
+leaf (the neighbors and peer-groups of a view are built,
+test_bgp_model_neighbor_view_refused.py has their refusals); and the rules on the
 resolved values of a neighbor: remote-as from the neighbor or its
 peer-group, a shutdown message of at most 255 bytes, unicast and labeled
 unicast of one AFI not both. Before this, mgmtd took all of these and bgpd
@@ -174,11 +175,22 @@ REFUSED = [
         {"dynamic-neighbors": {"range": [RANGE]}},
         "/peer-group: " + NOT_BUILT,
     ),
+    # the neighbors and peer-groups of a view are built: the case takes a leaf
+    # of a view's neighbor that bgpd does not build
     (
-        {"view": view(neighbor=[{"address": "192.0.2.3", "remote-as": 65003}])},
-        "/remote-as: " + NOT_BUILT,
+        {
+            "view": view(
+                neighbor=[
+                    {
+                        "address": "192.0.2.3",
+                        "remote-as": 65003,
+                        "address-family": {"ipv4-unicast": {"weight": 10}},
+                    }
+                ]
+            )
+        },
+        "/weight: " + NOT_BUILT,
     ),
-    ({"view": view(**{"peer-group": [{"name": "G"}]})}, NOT_BUILT),
     (
         {
             "peer-group": [{"name": "H"}],
@@ -210,8 +222,7 @@ IDS = [
     "family-leaf-not-built",
     "interface-neighbor-leaf-not-built",
     "dynamic-neighbors",
-    "view-neighbor",
-    "view-peer-group",
+    "view-neighbor-leaf-not-built",
     "remote-as-unresolved",
     "shutdown-message-of-the-group",
     "shutdown-message-of-the-neighbor",
