@@ -200,11 +200,8 @@ ONOFF = [
         True,
         "bgp default software-version-capability",
     ),
-    (
-        "neighbor-defaults/capability/software-version-latest-encoding",
-        True,
-        "bgp default software-version-capability latest-encoding",
-    ),
+    # latest-encoding sets a flag only with software-version on: the pair
+    # is tested in test_bgp_model_instance_soft_version.py
     (
         "neighbor-defaults/capability/link-local-next-hop",
         True,
@@ -439,7 +436,9 @@ def test_the_members_of_the_confederation(tgen):
         return [text for text in state_lines(r1) if text.startswith(start)]
 
     assert shown() == []
-    edit_ok(r1, "merge", BGP, {MODULE: nested("confederation/member-as", [65101, 65102])})
+    edit_ok(
+        r1, "merge", BGP, {MODULE: nested("confederation/member-as", [65101, 65102])}
+    )
     assert shown() == [start + " 65101 65102"]
     edit_ok(r1, "delete", members + "[.='65101']")
     assert shown() == [start + " 65102"]
@@ -452,11 +451,20 @@ def test_the_members_of_the_confederation(tgen):
 # Settings of the instance that several leaves make together: the JSON below
 # the instance, and the classic line bgpd shows for it.
 TOGETHER = [
-    ({"neighbor-defaults": {"timers": {"keepalive": 10, "holdtime": 30}}}, "timers bgp 10 30"),
+    (
+        {"neighbor-defaults": {"timers": {"keepalive": 10, "holdtime": 30}}},
+        "timers bgp 10 30",
+    ),
     # bgpd holds a keepalive of at most a third of the holdtime
-    ({"neighbor-defaults": {"timers": {"keepalive": 60, "holdtime": 90}}}, "timers bgp 30 90"),
+    (
+        {"neighbor-defaults": {"timers": {"keepalive": 60, "holdtime": 90}}},
+        "timers bgp 30 90",
+    ),
     ({"update-delay": {"maximum-delay": 50}}, "update-delay 50"),
-    ({"update-delay": {"maximum-delay": 50, "establish-wait": 20}}, "update-delay 50 20"),
+    (
+        {"update-delay": {"maximum-delay": 50, "establish-wait": 20}},
+        "update-delay 50 20",
+    ),
     ({"max-med": {"administrative": True}}, "bgp max-med administrative"),
     (
         {"max-med": {"administrative": True, "administrative-med": 4000}},
@@ -467,10 +475,16 @@ TOGETHER = [
         {"max-med": {"on-startup-period": 600, "on-startup-med": 5000}},
         "bgp max-med on-startup 600 5000",
     ),
-    ({"tcp-keepalive": {"idle": 30, "interval": 5, "probes": 3}}, "bgp tcp-keepalive 30 5 3"),
+    (
+        {"tcp-keepalive": {"idle": 30, "interval": 5, "probes": 3}},
+        "bgp tcp-keepalive 30 5 3",
+    ),
     ({"advertise-after-fib-install": True}, "bgp suppress-fib-pending"),
     (
-        {"advertise-after-fib-install": True, "advertise-after-fib-install-delay": 2000},
+        {
+            "advertise-after-fib-install": True,
+            "advertise-after-fib-install-delay": 2000,
+        },
         "bgp suppress-fib-pending 2000",
     ),
     ({"admin-state": "disable"}, "bgp shutdown"),
@@ -638,7 +652,11 @@ SHARED = [
         (False, "no bgp ipv6-auto-ra"),
         (True, None),
     ),
-    ("advertisement-delay", (95, "advertisement-delay 95"), (44, "advertisement-delay 44")),
+    (
+        "advertisement-delay",
+        (95, "advertisement-delay 95"),
+        (44, "advertisement-delay 44"),
+    ),
     (
         "advertise-after-fib-install",
         (True, "bgp suppress-fib-pending"),
@@ -851,4 +869,6 @@ def test_no_password_at_view_privilege_in_classic_mode(tgen):
         reply = bgpd_replies(r2, [command])[0]
         assert reply.code == CMD_ERR_NO_MATCH, reply
         assert secret not in vty_recorder.text(reply.output), reply
-    config(r2, "configure terminal\nrouter bgp 65010\n no neighbor SECRETS peer-group\n")
+    config(
+        r2, "configure terminal\nrouter bgp 65010\n no neighbor SECRETS peer-group\n"
+    )
