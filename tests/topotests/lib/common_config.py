@@ -1672,9 +1672,7 @@ def create_interface_in_kernel_linux(
         rnode.run(cmd)
 
 
-def create_address_on_interface_linux(
-    tgen, dut, name, ip_addr, vrf=None, netmask=None
-):
+def create_address_on_interface_linux(tgen, dut, name, ip_addr, vrf=None, netmask=None):
     """Add an IP address to an existing Linux interface."""
 
     rnode = tgen.gears[dut]
@@ -1689,9 +1687,7 @@ def create_address_on_interface_linux(
         rnode.run(cmd)
 
 
-def delete_address_on_interface_linux(
-    tgen, dut, name, ip_addr, vrf=None, netmask=None
-):
+def delete_address_on_interface_linux(tgen, dut, name, ip_addr, vrf=None, netmask=None):
     """Remove an IP address from an existing Linux interface."""
 
     rnode = tgen.gears[dut]
