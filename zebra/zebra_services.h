@@ -46,6 +46,43 @@ extern int zebra_services_validate_candidate(const struct nb_config *candidate,
 					     const struct nb_config_cbs *changes, char *errmsg,
 					     size_t errmsg_len);
 
+/*
+ * The EVPN service leaves: of every node of configuration below the parts
+ * zsvc_evpn_roots names (relative to /frr-services:services), the daemons
+ * that apply it and whether it is built. The candidate validation refuses an entry of a list or a leaf the
+ * tree writes itself whose row is not built, or that has no row, by its
+ * path with ZSVC_NOT_BUILT: no EVPN setting is taken and ignored.
+ *
+ * zsvc_evpn_row_has(): whether row is the one of path, the data path below
+ * /frr-services:services without keys ("domain/evpn/flooding").
+ * zsvc_evpn_in_scope(): whether path is in a part the table covers.
+ * zsvc_evpn_row_of(): the row of path, NULL if none.
+ */
+#define ZSVC_OWNER_ZEBRA 0x1
+#define ZSVC_OWNER_BGPD	 0x2
+
+struct zsvc_evpn_row {
+	/* the data path below /frr-services:services, without keys */
+	const char *path;
+	/* ZSVC_OWNER_*: who applies it */
+	unsigned int owners;
+	/* not built yet: refused where a tree writes it */
+	bool not_built;
+	/* the row covers every node below its container, not the node itself */
+	bool below;
+};
+
+extern const char *const zsvc_evpn_roots[];
+extern const struct zsvc_evpn_row zsvc_evpn_rows[];
+extern bool zsvc_evpn_row_has(const struct zsvc_evpn_row *row, const char *path);
+extern bool zsvc_evpn_in_scope(const char *path);
+extern const struct zsvc_evpn_row *zsvc_evpn_row_of(const char *path);
+
+/* The refusal of a node that is not built, behind its path and ": ". */
+#define ZSVC_NOT_BUILT "this setting is not built yet, remove it from the configuration"
+/* The refusal of a second domain, followed by ": " and both names. */
+#define ZSVC_ONE_DOMAIN "Only one domain is supported"
+
 /* mgmtd's module info: no config callbacks, only the candidate check. */
 extern const struct frr_yang_module_info frr_services_cli_info;
 

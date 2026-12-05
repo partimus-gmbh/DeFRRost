@@ -420,17 +420,244 @@ static int svc_check_irb(const char *vpls_name, const struct lyd_node *vpls, cha
 	return ret;
 }
 
+/* ------------------------------------------------------------------ */
+/* the EVPN service leaves                                            */
+/* ------------------------------------------------------------------ */
+
+/* The parts of the tree the table covers, below /frr-services:services. */
+const char *const zsvc_evpn_roots[] = {
+	"evpn", "domain", "l3vpn/evpn", "l3vpn/domain", "l3vpn/vpls/domain", NULL,
+};
+
+#define SVC_Z ZSVC_OWNER_ZEBRA
+#define SVC_B ZSVC_OWNER_BGPD
+
+/*
+ * The owners of every row. A row is built (not_built false) once the last
+ * of its owners applies it. A row with below covers every node below its
+ * container: the leaves of a route distinguisher, a route target set or a
+ * group of settings built as a whole.
+ */
+const struct zsvc_evpn_row zsvc_evpn_rows[] = {
+	/* the node */
+	{ "evpn/default-gateway-community/receive", SVC_Z },
+	{ "evpn/arp-nd-community/send", SVC_Z },
+	{ "evpn/arp-nd-community/default-router-flag", SVC_Z },
+	{ "evpn/arp-nd-community/receive-immutable-flag", SVC_Z },
+	{ "evpn/arp-nd-community/anycast-override-flag", SVC_Z },
+	{ "evpn/rt2-irb-model/send", SVC_B, .not_built = true },
+
+	/* a domain */
+	{ "domain", SVC_Z | SVC_B },
+	{ "domain/transport", SVC_Z },
+	{ "domain/vxlan/admin-state", SVC_Z },
+	{ "domain/evpn/default-gateway-community/receive", SVC_Z },
+	{ "domain/evpn/arp-nd-community/send", SVC_Z },
+	{ "domain/evpn/arp-nd-community/default-router-flag", SVC_Z },
+	{ "domain/evpn/arp-nd-community/receive-immutable-flag", SVC_Z },
+	{ "domain/evpn/arp-nd-community/anycast-override-flag", SVC_Z },
+	{ "domain/evpn/rt2-irb-model/send", SVC_B, .not_built = true },
+	{ "domain/evpn/flooding", SVC_Z | SVC_B, .not_built = true },
+	{ "domain/evpn/auto-route-target-format", SVC_B, .not_built = true },
+	{ "domain/evpn/mac-vrf-site-of-origin", SVC_B, .not_built = true, .below = true },
+	{ "domain/evpn/resolve-gateway-ip", SVC_B, .not_built = true },
+	{ "domain/evpn/duplicate-address-detection", SVC_Z, .not_built = true, .below = true },
+	{ "domain/evpn/multihoming", SVC_B, .not_built = true, .below = true },
+
+	/* a tenant, and its IP-VRF in a domain */
+	{ "l3vpn/evpn/rt2-irb-model/send", SVC_B, .not_built = true },
+	{ "l3vpn/domain", SVC_Z | SVC_B, .not_built = true },
+	{ "l3vpn/domain/evpn/l3vni", SVC_Z | SVC_B, .not_built = true },
+	{ "l3vpn/domain/evpn/rd", SVC_B, .not_built = true, .below = true },
+	{ "l3vpn/domain/evpn/route-target", SVC_B, .not_built = true, .below = true },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv4/advertise", SVC_B, .not_built = true },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv4/export-route-map", SVC_B, .not_built = true },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv4/gateway-ip", SVC_B, .not_built = true },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv4/readvertise-evpn-routes", SVC_B,
+	  .not_built = true },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv4/originate-default-route", SVC_B,
+	  .not_built = true },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv6/advertise", SVC_B, .not_built = true },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv6/export-route-map", SVC_B, .not_built = true },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv6/gateway-ip", SVC_B, .not_built = true },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv6/readvertise-evpn-routes", SVC_B,
+	  .not_built = true },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv6/originate-default-route", SVC_B,
+	  .not_built = true },
+	{ "l3vpn/domain/evpn/advertise-primary-ip", SVC_B, .not_built = true, .below = true },
+	{ "l3vpn/domain/evpn/rt2-irb-model/send", SVC_B, .not_built = true },
+
+	/* a bridge domain in a domain */
+	{ "l3vpn/vpls/domain", SVC_Z },
+	{ "l3vpn/vpls/domain/evpn/vni", SVC_Z | SVC_B },
+	{ "l3vpn/vpls/domain/evpn/mac-ip/advertise", SVC_Z },
+	{ "l3vpn/vpls/domain/evpn/default-gateway-community/receive", SVC_Z },
+	{ "l3vpn/vpls/domain/evpn/arp-nd-community/send", SVC_Z },
+	{ "l3vpn/vpls/domain/evpn/arp-nd-community/default-router-flag", SVC_Z },
+	{ "l3vpn/vpls/domain/evpn/arp-nd-community/receive-immutable-flag", SVC_Z },
+	{ "l3vpn/vpls/domain/evpn/arp-nd-community/anycast-override-flag", SVC_Z },
+	{ "l3vpn/vpls/domain/evpn/rd", SVC_B, .not_built = true, .below = true },
+	{ "l3vpn/vpls/domain/evpn/route-target", SVC_B, .not_built = true, .below = true },
+	{ "l3vpn/vpls/domain/evpn/flooding", SVC_Z | SVC_B, .not_built = true },
+	{ "l3vpn/vpls/domain/evpn/advertise-subnet-prefix-route", SVC_Z, .not_built = true },
+
+	{ NULL },
+};
+
+#undef SVC_Z
+#undef SVC_B
+
+bool zsvc_evpn_row_has(const struct zsvc_evpn_row *row, const char *path)
+{
+	size_t len = strlen(row->path);
+
+	if (!row->below)
+		return strmatch(row->path, path);
+	return !strncmp(row->path, path, len) && path[len] == '/';
+}
+
+bool zsvc_evpn_in_scope(const char *path)
+{
+	const char *const *root;
+	size_t len;
+
+	for (root = zsvc_evpn_roots; *root; root++) {
+		len = strlen(*root);
+		if (!strncmp(*root, path, len) && (path[len] == '\0' || path[len] == '/'))
+			return true;
+	}
+	return false;
+}
+
+const struct zsvc_evpn_row *zsvc_evpn_row_of(const char *path)
+{
+	const struct zsvc_evpn_row *row;
+
+	for (row = zsvc_evpn_rows; row->path; row++)
+		if (zsvc_evpn_row_has(row, path))
+			return row;
+	return NULL;
+}
+
+/* The data path of node below services, without keys: "domain/evpn/flooding". */
+static void svc_evpn_path(const struct lyd_node *services, const struct lyd_node *node, char *path,
+			  size_t size)
+{
+	char below[XPATH_MAXLEN];
+	const struct lyd_node *at;
+
+	path[0] = '\0';
+	for (at = node; at && at != services; at = lyd_parent(at)) {
+		strlcpy(below, path, sizeof(below));
+		snprintfrr(path, size, "%s%s%s", at->schema->name, below[0] ? "/" : "", below);
+	}
+}
+
+/*
+ * A node from top on (top included) that the tree writes and no daemon
+ * applies: a leaf the tree writes itself (not a default libyang added) or
+ * an entry of a list, whose row is not built or that has no row. The first
+ * such leaf, so that the refusal names the setting and not the entry that
+ * holds it; else the first such entry (an entry that writes nothing but its
+ * keys); NULL if there is none.
+ */
+static const struct lyd_node *svc_evpn_not_built(const struct lyd_node *services,
+						 const struct lyd_node *top)
+{
+	const struct zsvc_evpn_row *row;
+	const struct lyd_node *first_entry = NULL;
+	char path[XPATH_MAXLEN];
+	struct lyd_node *at;
+	bool entry, written;
+
+	LYD_TREE_DFS_BEGIN (top, at) {
+		entry = at->schema->nodetype == LYS_LIST;
+		written = CHECK_FLAG(at->schema->nodetype, LYS_LEAF | LYS_LEAFLIST) &&
+			  !CHECK_FLAG(at->flags, LYD_DEFAULT) && !lysc_is_key(at->schema);
+		if ((entry || written) && !CHECK_FLAG(at->schema->flags, LYS_CONFIG_R) &&
+		    (written || !first_entry)) {
+			svc_evpn_path(services, at, path, sizeof(path));
+			row = zsvc_evpn_row_of(path);
+			if (!row || row->not_built) {
+				if (written)
+					return at;
+				first_entry = at;
+			}
+		}
+		LYD_TREE_DFS_END(top, at);
+	}
+	return first_entry;
+}
+
+/* The first node of the parts of zsvc_evpn_roots that no daemon applies. */
+static const struct lyd_node *svc_evpn_first_not_built(const struct lyd_node *services)
+{
+	const struct lyd_node *child, *sub, *bd, *found = NULL;
+
+	LY_LIST_FOR (lyd_child(services), child) {
+		if (strmatch(child->schema->name, "evpn") ||
+		    strmatch(child->schema->name, "domain"))
+			found = svc_evpn_not_built(services, child);
+		if (found)
+			return found;
+		if (strcmp(child->schema->name, "l3vpn"))
+			continue;
+		LY_LIST_FOR (lyd_child(child), sub) {
+			if (strmatch(sub->schema->name, "evpn") ||
+			    strmatch(sub->schema->name, "domain"))
+				found = svc_evpn_not_built(services, sub);
+			if (found)
+				return found;
+			if (strcmp(sub->schema->name, "vpls"))
+				continue;
+			LY_LIST_FOR (lyd_child(sub), bd) {
+				if (strmatch(bd->schema->name, "domain"))
+					found = svc_evpn_not_built(services, bd);
+				if (found)
+					return found;
+			}
+		}
+	}
+	return NULL;
+}
+
+/*
+ * One domain: there are no per domain EVPN instances, bgpd has one EVPN
+ * instance and zebra one VTEP for all.
+ */
+static int svc_check_one_domain(const struct lyd_node *services, char *errmsg, size_t errmsg_len)
+{
+	const struct lyd_node *child, *first = NULL;
+
+	LY_LIST_FOR (lyd_child(services), child) {
+		if (strcmp(child->schema->name, "domain"))
+			continue;
+		if (!first) {
+			first = child;
+			continue;
+		}
+		snprintfrr(errmsg, errmsg_len, ZSVC_ONE_DOMAIN ": domain %s and domain %s",
+			   yang_dnode_get_string(first, "name"),
+			   yang_dnode_get_string(child, "name"));
+		return NB_ERR_VALIDATION;
+	}
+	return NB_OK;
+}
+
 int zebra_services_validate_candidate(const struct nb_config *candidate,
 				      const struct nb_config_cbs *changes, char *errmsg,
 				      size_t errmsg_len)
 {
-	const struct lyd_node *services, *l3vpn, *vpls, *dom;
+	const struct lyd_node *services, *l3vpn, *vpls, *dom, *not_built;
 	struct svc_use *vrfs = NULL, *vnis = NULL;
+	char xpath[XPATH_MAXLEN];
 	int dup, ret = NB_OK;
 
 	services = yang_dnode_get(candidate->dnode, "/frr-services:services");
 	if (!services)
 		return NB_OK;
+
+	ret = svc_check_one_domain(services, errmsg, errmsg_len);
 
 	LY_LIST_FOR (lyd_child(services), l3vpn) {
 		if (ret != NB_OK)
@@ -440,6 +667,19 @@ int zebra_services_validate_candidate(const struct nb_config *candidate,
 
 		svc_use_add(&vrfs, zsvc_l3vpn_vrf(l3vpn, NULL), 0,
 			    yang_dnode_get_string(l3vpn, "name"));
+
+		/* one VNI: the L3VNI of the tenant in a domain takes the VNI there too */
+		LY_LIST_FOR (lyd_child(l3vpn), dom) {
+			char name[144];
+
+			if (strcmp(dom->schema->name, "domain") ||
+			    !yang_dnode_exists(dom, "evpn/l3vni"))
+				continue;
+			snprintfrr(name, sizeof(name), "the L3VNI of l3vpn %s",
+				   yang_dnode_get_string(l3vpn, "name"));
+			svc_use_add(&vnis, yang_dnode_get_string(dom, "name"),
+				    yang_dnode_get_uint32(dom, "evpn/l3vni"), name);
+		}
 
 		LY_LIST_FOR (lyd_child(l3vpn), vpls) {
 			char name[144];
@@ -472,16 +712,31 @@ int zebra_services_validate_candidate(const struct nb_config *candidate,
 		ret = NB_ERR_VALIDATION;
 	}
 
-	/* A VNI names one bridge domain per domain. */
+	/*
+	 * A VNI names one bridge domain or one tenant's L3VNI per domain.
+	 * The two users in the order of their names: qsort leaves the order of
+	 * equal keys open.
+	 */
 	dup = ret == NB_OK ? svc_find_duplicate(vnis) : -1;
 	if (dup >= 0) {
+		const char *a = vnis[dup - 1].what, *b = vnis[dup].what;
+		bool swap = strcmp(a, b) > 0;
+
 		snprintfrr(errmsg, errmsg_len, "VNI %u is used twice in domain %s: %s and %s",
-			   vnis[dup].num, vnis[dup].key, vnis[dup - 1].what, vnis[dup].what);
+			   vnis[dup].num, vnis[dup].key, swap ? b : a, swap ? a : b);
 		ret = NB_ERR_VALIDATION;
 	}
 
 	darr_free(vrfs);
 	darr_free(vnis);
+
+	/* last: a rule above names the conflict of nodes that are not built yet */
+	not_built = ret == NB_OK ? svc_evpn_first_not_built(services) : NULL;
+	if (not_built) {
+		yang_dnode_get_path(not_built, xpath, sizeof(xpath));
+		snprintfrr(errmsg, errmsg_len, "%s: " ZSVC_NOT_BUILT, xpath);
+		ret = NB_ERR_VALIDATION;
+	}
 	return ret;
 }
 

@@ -31,20 +31,25 @@ module frr-services {
     "Per-node service model: domains and tenants (l3vpn) with their
      bridge domains (vpls), IRB interfaces and first-hop gateways.
 
-     This revision holds the part that is implemented: bridge domains
-     in VXLAN domains and their IRB with unique and anycast addresses. Route
-     distinguishers, route targets, the L3VNI, endpoints, access ports
-     and Ethernet segments follow in later revisions as compatible
-     additions.
+     Implemented: one VXLAN domain, bridge domains in it with their VNI
+     and MAC/IP advertisement, the extended community settings, and
+     their IRB with unique and anycast addresses. The other EVPN
+     settings (route distinguishers, route targets, the L3VNI and the
+     rest of the 2026-12-05 revision) are in the schema, and the
+     services validation refuses each one by its path until a daemon
+     applies it: no setting is taken and ignored. Endpoints, access
+     ports and Ethernet segments follow in later revisions as
+     compatible additions.
 
      Rules: admin-state is an operational shutdown that keeps the
      configuration, so it never appears in a 'when'. Uniqueness of
      derived values runs in the candidate validation, which shares the
      derivation with the implementation, not in 'unique' or 'must',
-     which can only compare configured values: the VNI per domain, the
-     effective VRF name across tenants and the effective MACs per
-     IRB. Address types keep host bits and carry no zone, so they
-     read back exactly as configured.
+     which can only compare configured values: one domain, a VNI per
+     domain over bridge domains and L3VNIs, the effective VRF name
+     across tenants and the effective MACs per IRB. Address types keep
+     host bits and carry no zone, so they read back exactly as
+     configured.
 
      Copyright (c) 2026 Robin Christ for partimus GmbH
 
@@ -76,8 +81,10 @@ module frr-services {
       "The EVPN service parts that were BGP configuration: route
        distinguishers and route targets of tenants and bridge domains,
        the L3VNI, IP prefix routes, the primary IP, rt2-irb-model,
-       auto-discovery, flooding, duplicate address detection,
-       multihoming and gateway IP resolution of a domain.";
+       flooding, duplicate address detection, multihoming and gateway
+       IP resolution of a domain. Until a daemon applies one of them,
+       the services validation refuses it by its path. One domain, and
+       a VNI once per domain over bridge domains and L3VNIs.";
   }
   revision 2026-12-04 {
     description
@@ -733,9 +740,7 @@ module frr-services {
       description
         "RD of the routes this instance originates. Unset: automatic, the
          router ID and an index. Two instances of this node must not use
-         the same RD (RFC 7432 section 7.9, RFC 4364 section 4.2): a
-         commit that gives two tenants or two bridge domains the same RD
-         is refused.";
+         the same RD (RFC 7432 section 7.9, RFC 4364 section 4.2).";
       uses frr-vpn-types:route-distinguisher {
         refine "type" {
           mandatory false;
@@ -907,14 +912,6 @@ module frr-services {
            may override them.";
         uses evpn-community-settings;
         uses rt2-irb-model;
-        leaf auto-discovery {
-          type enable-disable;
-          description
-            "VNIs of the domain's VXLAN devices that no bridge domain
-             declares are advertised as EVPN instances too, with
-             automatic RD and route targets. disable: only declared
-             bridge domains are. Unset: disable.";
-        }
         leaf flooding {
           type flooding;
           description
