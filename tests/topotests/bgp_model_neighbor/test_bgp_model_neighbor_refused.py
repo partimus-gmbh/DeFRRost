@@ -8,8 +8,8 @@ The neighbor shapes of the model that mgmtd refuses, with bgpd running and
 with bgpd stopped, from the same code (bgpd/bgp_model_rules.c).
 
 r1 runs mgmtd and bgpd in model mode (bgpd --model). Refused are a leaf
-below a neighbor or peer-group that bgpd does not build yet, every
-interface neighbor, every range of dynamic neighbors and every neighbor or
+below a neighbor, interface neighbor or peer-group that bgpd does not
+build yet, every range of dynamic neighbors and every neighbor or
 peer-group of a view, each by the path of the leaf; and the rules on the
 resolved values of a neighbor: remote-as from the neighbor or its
 peer-group, a shutdown message of at most 255 bytes, unicast and labeled
@@ -159,8 +159,12 @@ REFUSED = [
         "/weight: " + NOT_BUILT,
     ),
     (
-        {"interface-neighbor": [{"interface": "r1-eth0", "remote-as": "external"}]},
-        "/remote-as: " + NOT_BUILT,
+        {
+            "interface-neighbor": [
+                {"interface": "r1-eth0", "remote-as": "external", "description": "r2"}
+            ]
+        },
+        "/description: " + NOT_BUILT,
     ),
     (
         {"dynamic-neighbors": {"range": [RANGE]}},
@@ -200,7 +204,7 @@ IDS = [
     "neighbor-leaf-not-built",
     "peer-group-leaf-not-built",
     "family-leaf-not-built",
-    "interface-neighbor",
+    "interface-neighbor-leaf-not-built",
     "dynamic-neighbors",
     "view-neighbor",
     "view-peer-group",
