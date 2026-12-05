@@ -5583,8 +5583,10 @@ int bgp_delete(struct bgp *bgp)
 		/*
 		 * An instance that only hides stays readable: it stays on
 		 * bm->bgp, bgp_get_default() and bgp_lookup_by_vrf_id() return
-		 * it, and "no advertise-all-vni" in a VRF makes it the EVPN
-		 * instance again. Its EVPN state is made anew and empty here,
+		 * it, and "no advertise-all-vni" in a VRF that had the flag
+		 * makes it the EVPN instance again (in a VRF without the flag
+		 * the command changes nothing). Its EVPN state
+		 * is made anew and empty here,
 		 * so no reader meets what the cleanup freed and the revival
 		 * has nothing to make. bgp_evpn_init() sends nothing to zebra
 		 * for a hidden instance. It was deleted: an instance created
