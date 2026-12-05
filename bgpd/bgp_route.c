@@ -4303,11 +4303,42 @@ need_null_label:
 	return true;
 }
 
+/* Whether label is one of the null labels a local route is advertised with. */
+static bool bgp_lu_label_is_null(mpls_label_t label)
+{
+	return label == MPLS_LABEL_IMPLICIT_NULL || label == MPLS_LABEL_IPV4_EXPLICIT_NULL ||
+	       label == MPLS_LABEL_IPV6_EXPLICIT_NULL;
+}
+
+/*
+ * Whether the label dest holds is not the one the configuration gives its
+ * selected path new_select now: a null label of the other kind (the
+ * explicit-null setting changed), or a null label for a path that needs
+ * a label of its own. The label is decided where the selection changes;
+ * this is the change of what it is decided from while the selection
+ * stays (bgp_lu_labels_update()).
+ */
+static bool bgp_lu_label_stale(struct bgp *bgp, const struct bgp_dest *dest,
+			       const struct bgp_path_info *new_select, afi_t afi)
+{
+	mpls_label_t want = MPLS_LABEL_IMPLICIT_NULL, held = MPLS_INVALID_LABEL;
+	uint32_t ttl = 0, exp = 0, bos = 0;
+
+	if (!bgp_is_valid_label(&dest->local_label))
+		return false;
+	mpls_lse_decode(dest->local_label, &held, &ttl, &exp, &bos);
+	if (bgp_lu_need_null_label(bgp, new_select, afi, &want))
+		return held != want;
+	return bgp_lu_label_is_null(held);
+}
+
 /* Right now, since we only deal with per-prefix labels, it is not
  * necessary to do this upon changes to best path. Exceptions:
  * - label index has changed -> recalculate resulting label
  * - path_info sub_type changed -> switch to/from null label value
  * - no valid label (due to removed static label binding) -> get new one
+ * - the label held is not the one the configuration
+ *   gives the path now (bgp_lu_label_stale())
  */
 static void bgp_lu_handle_label_allocation(struct bgp *bgp,
 					   struct bgp_dest *dest,
@@ -4319,10 +4350,10 @@ static void bgp_lu_handle_label_allocation(struct bgp *bgp,
 
 	if (bgp->allocate_mpls_labels[afi][SAFI_UNICAST]) {
 		if (new_select) {
-			if (!old_select ||
-			    bgp_label_index_differs(new_select, old_select) ||
+			if (!old_select || bgp_label_index_differs(new_select, old_select) ||
 			    new_select->sub_type != old_select->sub_type ||
-			    !bgp_is_valid_label(&dest->local_label)) {
+			    !bgp_is_valid_label(&dest->local_label) ||
+			    bgp_lu_label_stale(bgp, dest, new_select, afi)) {
 				/* control label imposition for local
 				 * routes, aggregate and redistributed
 				 * routes
@@ -4330,6 +4361,8 @@ static void bgp_lu_handle_label_allocation(struct bgp *bgp,
 				mpls_label_null = MPLS_LABEL_IMPLICIT_NULL;
 				if (bgp_lu_need_null_label(bgp, new_select, afi,
 							   &mpls_label_null)) {
+					mpls_label_t was = dest->local_label;
+
 					if (CHECK_FLAG(
 						    dest->flags,
 						    BGP_NODE_REGISTERED_FOR_LABEL) ||
@@ -4340,9 +4373,23 @@ static void bgp_lu_handle_label_allocation(struct bgp *bgp,
 					dest->local_label = mpls_lse_encode(
 						mpls_label_null, 0, 0, 1);
 					bgp_set_valid_label(&dest->local_label);
-				} else
+					/*
+					 * a label that changes
+					 * while the selection stays is sent again
+					 */
+					if (was != dest->local_label)
+						SET_FLAG(dest->flags, BGP_NODE_LABEL_CHANGED);
+				} else {
+					/*
+					 * a null label held is
+					 * none to register (an explicit null is a
+					 * valid label to bgp_reg_dereg_for_label())
+					 */
+					if (bgp_lu_label_stale(bgp, dest, new_select, afi))
+						bgp_unset_valid_label(&dest->local_label);
 					bgp_register_for_label(dest,
 							       new_select);
+				}
 			}
 		} else if (CHECK_FLAG(dest->flags,
 				      BGP_NODE_REGISTERED_FOR_LABEL) ||
@@ -4352,6 +4399,39 @@ static void bgp_lu_handle_label_allocation(struct bgp *bgp,
 	} else if (CHECK_FLAG(dest->flags, BGP_NODE_REGISTERED_FOR_LABEL) ||
 		   CHECK_FLAG(dest->flags, BGP_NODE_LABEL_REQUESTED)) {
 		bgp_unregister_for_label(dest);
+	}
+}
+
+/*
+ * What the labels of afi are decided from changed (the explicit-null
+ * setting): each destination of the RIBs whose selections labeled unicast
+ * receivers get (the unicast RIB, the RIB of labeled unicast) whose
+ * selected path holds another label than the one it gets now goes
+ * through the selection again, which gives it that label and sends it
+ * (bgp_lu_handle_label_allocation()). The same as a cold start with the
+ * setting. Nothing while no peer of afi is in labeled unicast: no label
+ * is held then.
+ */
+void bgp_lu_labels_update(struct bgp *bgp, afi_t afi)
+{
+	safi_t safis[] = { SAFI_UNICAST, SAFI_LABELED_UNICAST };
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	size_t i;
+
+	if (!bgp->allocate_mpls_labels[afi][SAFI_UNICAST])
+		return;
+	for (i = 0; i < array_size(safis); i++) {
+		if (!bgp->rib[afi][safis[i]])
+			continue;
+		for (dest = bgp_table_top(bgp->rib[afi][safis[i]]); dest;
+		     dest = bgp_route_next(dest)) {
+			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+				if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
+					break;
+			if (pi && bgp_lu_label_stale(bgp, dest, pi, afi))
+				bgp_process(bgp, dest, pi, afi, safis[i]);
+		}
 	}
 }
 
