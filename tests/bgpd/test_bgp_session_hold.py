@@ -55,5 +55,11 @@ for case in [
     "a paths limit committed resets the incoming connection in OpenSent",
     "a paths limit committed in OpenConfirm resets both connections",
     "unreachability alone is a family of the session",
+    "an attribute list change held is one ROUTE-REFRESH per family",
+    "each attribute list command is one ROUTE-REFRESH per family",
+    "an attribute list change toward a peer without refresh is one reset",
+    "a reset for a family not negotiated does not happen",
+    "a limit check after a replay that ended at once waits for nothing",
+    "the extended next hop's outbound change is the family's one",
 ]:
     TestBgpSessionHold.okfail("session hold, %s" % case)

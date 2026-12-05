@@ -664,6 +664,7 @@ test_bgp_neighbor_cli_wraps_lifecycle = \
 test_bgp_neighbor_cli_wraps_graceful = \
 	-Wl,--wrap=bgp_ls_withdraw_bgp_link \
 	-Wl,--wrap=bgp_ls_originate_bgp_link \
+	-Wl,--wrap=bgp_peer_in_replay \
 	# end
 
 tests_bgpd_test_bgp_neighbor_cli_SOURCES = \
@@ -893,6 +894,8 @@ tests_bgpd_test_bgp_session_hold_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_route_refresh_send \
 	-Wl,--wrap=update_group_adjust_peer \
 	-Wl,--wrap=bgp_announce_route \
+	-Wl,--wrap=bgp_announce_route_all \
+	-Wl,--wrap=bgp_writes_on \
 	# end
 tests_bgpd_test_bgp_session_hold_SOURCES = \
 	tests/bgpd/test_bgp_cli_probe.c \
