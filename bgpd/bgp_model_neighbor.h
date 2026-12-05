@@ -4,6 +4,13 @@
  * (frr-bgp): the apply of the neighbors and peer-groups a tree holds to the
  * peers bgpd runs.
  *
+ * The BGP of a tenant (an instance of its VRF, the
+ * tree entry /frr-services:services/l3vpn/frr-bgp:bgp) takes the same
+ * functions where they say a view: its neighbors, interface neighbors and
+ * peer-groups, resolved inside the tenant. Its addresses are its VRF's (no
+ * address is shared with another instance), its listener follows its
+ * neighbors (bgp_listen_follow(), bgpd/bgp_neighbor_cfg.c).
+ *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
