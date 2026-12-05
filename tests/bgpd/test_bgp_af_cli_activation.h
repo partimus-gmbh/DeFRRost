@@ -11,11 +11,20 @@
  *
  * While a command under test runs, each records its call in the frame's log
  * (probe_note_call_args()) with the instance named below and counts it:
- * - bgp_ls_register(bgp), bgp_ls.c: recorded with bgp, and answers what the
- *   case chose (ls_register_answer of
- *   test_bgp_af_cli_activation.c). The function itself does not run.
- * - bgp_zebra_init_tm_connect(bgp), bgp_zebra.c: recorded with bgp, then the
- *   function itself runs (it finds the timer of the table manager queued by
+ * - ls_register(zclient, server), lib/link_state.c: recorded with no
+ *   instance (the zclient is the process's), the zclient and server, and
+ *   answers 0 or -1 as the case chose (ls_register_answer of
+ *   test_bgp_af_cli_activation.c). The function itself does not run. Its caller
+ *   is bgp_ls_register(), which bgp_ls_registration_update() calls inside
+ *   bgp_ls.c: a call inside one object is not wrapped, so the stand-in is
+ *   one level down, at the call to zebra.
+ * - zclient_opaque_request_notify(zclient, msgtype), lib/zclient.c: the
+ *   call of bgp_ls_register() behind a registration that ls_register()
+ *   took. Recorded with no instance, the zclient and msgtype, answers
+ *   ZCLIENT_SEND_SUCCESS. The function itself does not run.
+ * - bgp_zebra_init_tm_connect(), bgp_zebra.c: recorded with no instance (it
+ *   takes none: the table manager is the process's), then the function
+ *   itself runs (it finds the timer of the table manager queued by
  *   the fixture and does nothing).
  * - bgp_timer_set(connection), bgp_fsm.c: recorded with the instance of the
  *   connection's peer and the connection. The function itself does not run
@@ -43,13 +52,19 @@
 #ifndef _FRR_TEST_BGP_AF_CLI_ACTIVATION_H
 #define _FRR_TEST_BGP_AF_CLI_ACTIVATION_H
 
+#include "zclient.h"
+
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_addpath_types.h"
 
-extern bool __wrap_bgp_ls_register(struct bgp *bgp);
-extern bool __real_bgp_ls_register(struct bgp *bgp);
-extern void __wrap_bgp_zebra_init_tm_connect(struct bgp *bgp);
-extern void __real_bgp_zebra_init_tm_connect(struct bgp *bgp);
+extern int __wrap_ls_register(struct zclient *zclient, bool server);
+extern int __real_ls_register(struct zclient *zclient, bool server);
+extern enum zclient_send_status __wrap_zclient_opaque_request_notify(struct zclient *zclient,
+								     uint32_t msgtype);
+extern enum zclient_send_status __real_zclient_opaque_request_notify(struct zclient *zclient,
+								     uint32_t msgtype);
+extern void __wrap_bgp_zebra_init_tm_connect(void);
+extern void __real_bgp_zebra_init_tm_connect(void);
 extern void __wrap_bgp_timer_set(struct peer_connection *connection);
 extern void __real_bgp_timer_set(struct peer_connection *connection);
 extern void __wrap_bgp_peer_damp_enable(struct peer *peer, afi_t afi, safi_t safi, time_t half,

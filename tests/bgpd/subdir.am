@@ -693,7 +693,8 @@ test_bgp_af_cli_wraps_filters = \
 
 # the stand-ins of test_bgp_af_cli_activation.c
 test_bgp_af_cli_wraps_activation = \
-	-Wl,--wrap=bgp_ls_register \
+	-Wl,--wrap=ls_register \
+	-Wl,--wrap=zclient_opaque_request_notify \
 	-Wl,--wrap=bgp_zebra_init_tm_connect \
 	-Wl,--wrap=bgp_timer_set \
 	-Wl,--wrap=bgp_peer_damp_enable \

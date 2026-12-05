@@ -43,13 +43,9 @@ The same way for table-map, distance and dampening:
   IPv6 unicast and multicast, and IPv4 and IPv6 labeled-unicast in the
   default instance.
 
-The distances of an IP source prefix are one table per address family of
-the process, not of an instance (bgp_distance_table in bgpd/bgp_route.c):
-a row in RED changes what the default instance prints. Each table of them
-removes, in its own last rows, every entry it made. The deletion of any
-instance empties these tables too (bgp_delete() calls
-bgp_address_family_distance_delete(), bgpd/bgpd.c), so the way back to the
-baseline removes what a failed table leaves.
+The distances of an IP source prefix are a table per address family of
+each instance (bgp->distance_table): a row in RED changes RED only. Each
+table of them removes, in its own last rows, every entry it made.
 
 A table sees no call out of a command (no route announced or withdrawn,
 no aggregate made, no table handed to zebra, no dampening timer): the
@@ -244,10 +240,10 @@ AGGREGATE_V6 = [
 
 # The network commands of vpn. Refusals, with CMD_WARNING_CONFIG_FAILED:
 # "% Can't find static route RD specified 9:9", "% Can't find static route
-# specified" (the RD 1:1 is there, the prefix is not). Kept and pinned: a
-# network in place keeps its label when it is given again with another
-# one, a removal does not compare the label, a network given again
-# without a route-map loses the one it had.
+# specified" (the RD 1:1 is there, the prefix is not). Pinned: a network
+# in place takes the label it is given again with (tag is the same
+# number), a removal does not compare the label (kept), a network given
+# again without a route-map loses the one it had (kept).
 def network_vpn(v6):
     if v6:
         prefix, other = "2001:db8:30::/48", "2001:db8:39::/48"
@@ -364,11 +360,11 @@ DISTANCE_SOURCE_V6 = [
     "distance 50 2001:db8::/129",
 ]
 
-# One table of the process across the two instances and the node of the
-# instance: RED's IPv4 unicast replaces the entry that the default
-# instance's node made, so the default instance's removal with its own
-# distance is refused ("Distance does not match configured", CMD_SUCCESS),
-# and IPv4 multicast has a table of its own.
+# A table per instance and family: RED's IPv4 unicast entry leaves the one
+# that the default instance's node made, so the default instance's removal
+# with its own distance succeeds, and its removals of RED's distances find
+# no entry ("Can't find specified prefix", CMD_SUCCESS). RED removes its
+# own entries last.
 DISTANCE_SOURCE_SHARED = [
     (DEF, "distance 50 10.0.0.0/8"),
     (RED + [FAMILIES["ipv4_unicast"]], "distance 60 10.0.0.0/8"),
@@ -376,6 +372,8 @@ DISTANCE_SOURCE_SHARED = [
     (RED + [FAMILIES["ipv4_multicast"]], "distance 70 10.0.0.0/8"),
     (DEF + [FAMILIES["ipv4_unicast"]], "no distance 60 10.0.0.0/8"),
     (DEF + [FAMILIES["ipv4_multicast"]], "no distance 70 10.0.0.0/8"),
+    (RED + [FAMILIES["ipv4_unicast"]], "no distance 60 10.0.0.0/8"),
+    (RED + [FAMILIES["ipv4_multicast"]], "no distance 70 10.0.0.0/8"),
 ]
 
 # bgp dampening. Refusal that answers CMD_SUCCESS (kept): "Suppress value

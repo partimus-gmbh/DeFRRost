@@ -19,9 +19,12 @@
  *   nothing written and no call (a neighbor, a group); the conflict of a
  *   member found after the group's activation was written (the group and
  *   the other member active, the member in conflict not, the labels of the
- *   instance not allocated); link-state with the registration answering
- *   false (refused after the activation, and a second command that finds it
- *   in place and calls nothing) and true; the call of the table manager of
+ *   instance not allocated); link-state with zebra's link-state database
+ *   refusing the registration (the activation stands and succeeds, the
+ *   instance is not registered, the registration is left to the next
+ *   connection to zebra; a second command finds it in place and calls
+ *   nothing) and taking it (registered; the removal of the last activation
+ *   takes it back); the call of the table manager of
  *   flowspec; bgp_timer_set() for a neighbor that becomes active by it.
  * - the removal of an activation: the two timers that peer_af_delete()
  *   cancels (event_cancel()), and nothing on a second removal.
@@ -59,21 +62,31 @@
 
 #include "command.h"
 #include "frrevent.h"
+/* as bgpd/bgp_ls.c: link_state.h and bgpd.h both have an enumerator UNKNOWN */
+#define UNKNOWN LS_UNKNOWN
+#include "link_state.h"
+#undef UNKNOWN
 #include "printfrr.h"
+#include "zclient.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_addpath_types.h"
 #include "bgpd/bgp_damp.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_ls.h"
+#include "bgpd/bgp_zebra.h"
 
 #include "tests/bgpd/test_bgp_af_cli.h"
 #include "tests/bgpd/test_bgp_af_cli_activation.h"
 
-#define ACTIVATION_CONFLICT "% Cannot activate peer for both 'ipv4 unicast' and 'ipv4 labeled-unicast'\n"
-#define ACTIVATION_INVALID  "% Invalid value\n"
+#define ACTIVATION_CONFLICT                                                                       \
+	"% Cannot activate peer for both 'ipv4 unicast' and 'ipv4 labeled-unicast'\n"
 #define ACTIVATION_SUPPRESS "Suppress value cannot be less than reuse value\n"
 
-/* What bgp_ls_register() answers while a command runs. */
+/*
+ * Whether zebra's link-state database takes the registration while a
+ * command runs: ls_register() answers 0 (true) or -1 (false).
+ */
 static bool ls_register_answer;
 
 /* The typed record of a call of the two dampening stand-ins, by log index. */
@@ -88,19 +101,29 @@ struct activation_damp_call {
 };
 static struct activation_damp_call damp_calls[PROBE_CALLS_KEPT];
 
-bool __wrap_bgp_ls_register(struct bgp *bgp)
+int __wrap_ls_register(struct zclient *zclient, bool server)
 {
 	if (!probe_running())
-		return __real_bgp_ls_register(bgp);
-	probe_note_call_args("bgp_ls_register", bgp, 0, 0, 0, 0, 0);
-	return ls_register_answer;
+		return __real_ls_register(zclient, server);
+	probe_note_call_args("ls_register", NULL, (uintptr_t)zclient, server, 0, 0, 0);
+	return ls_register_answer ? 0 : -1;
 }
 
-void __wrap_bgp_zebra_init_tm_connect(struct bgp *bgp)
+enum zclient_send_status __wrap_zclient_opaque_request_notify(struct zclient *zclient,
+							      uint32_t msgtype)
+{
+	if (!probe_running())
+		return __real_zclient_opaque_request_notify(zclient, msgtype);
+	probe_note_call_args("zclient_opaque_request_notify", NULL, (uintptr_t)zclient, msgtype, 0,
+			     0, 0);
+	return ZCLIENT_SEND_SUCCESS;
+}
+
+void __wrap_bgp_zebra_init_tm_connect(void)
 {
 	if (probe_running())
-		probe_note_call_args("bgp_zebra_init_tm_connect", bgp, 0, 0, 0, 0, 0);
-	__real_bgp_zebra_init_tm_connect(bgp);
+		probe_note_call_args("bgp_zebra_init_tm_connect", NULL, 0, 0, 0, 0, 0);
+	__real_bgp_zebra_init_tm_connect();
 }
 
 void __wrap_bgp_timer_set(struct peer_connection *connection)
@@ -356,10 +379,23 @@ static void activation_conflict_member_case(struct bgp *bgp)
 	probe_end_case("activation", "activate: a group whose member is in the other family");
 }
 
+/* Record i of the log is ls_register() of the process's zclient as a client. */
+static void activation_ls_register_due(const char *when, int i)
+{
+	const struct probe_logged *record = activation_logged_due(when, i, "ls_register", NULL,
+								  (uintptr_t)bgp_zclient);
+
+	if (record)
+		probe_due(when, "another second argument", record->arg[1], false);
+}
+
 /*
- * Link-state on 192.0.2.2 with the registration answering false: the
- * activation is written, then the command answers "% Invalid value". Given
- * again it finds the activation in place and calls nothing.
+ * Link-state on 192.0.2.2 with zebra's link-state database refusing the
+ * registration (ls_register() answers -1; bgp_ls_register() runs, in
+ * bgp_ls_registration_update()): the activation is written, the command
+ * succeeds and the instance is not registered (the registration is tried
+ * again at the next connection to zebra). Given again it finds the
+ * activation in place and calls nothing.
  */
 static void activation_link_state_fails_case(struct bgp *bgp)
 {
@@ -369,14 +405,16 @@ static void activation_link_state_fails_case(struct bgp *bgp)
 
 	probe_call("neighbor 192.0.2.2 activate");
 	probe_due("before it", "active", peer->afc[AFI_BGP_LS][SAFI_BGP_LS], 0);
+	probe_due("before it", "registered", bgp_ls_is_registered(bgp), false);
 	ls_register_answer = false;
 	probe_due("after it", "the result",
 		  af_probe_command(AF_PROBE_DEF, AF_PROBE_LS, "neighbor 192.0.2.2 activate"),
-		  CMD_WARNING_CONFIG_FAILED);
-	activation_answer_due("after it", ACTIVATION_INVALID);
+		  CMD_SUCCESS);
+	activation_answer_due("after it", "");
 	probe_due("after it", "active", peer->afc[AFI_BGP_LS][SAFI_BGP_LS], 1);
+	probe_due("after it", "registered", bgp_ls_is_registered(bgp), false);
 	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 1);
-	activation_logged_due("call 0", 0, "bgp_ls_register", bgp, 0);
+	activation_ls_register_due("call 0", 0);
 
 	probe_due("given again", "the result",
 		  af_probe_command(AF_PROBE_DEF, AF_PROBE_LS, "neighbor 192.0.2.2 activate"),
@@ -390,9 +428,17 @@ static void activation_link_state_fails_case(struct bgp *bgp)
 	probe_end_case("activation", "activate: link-state, the registration fails");
 }
 
-/* Link-state on PG with the registration answering true: the members too. */
+/*
+ * Link-state on PG with zebra's link-state database taking the
+ * registration (ls_register() answers 0, the request of the producers'
+ * notifications succeeds): the members are active too and the instance is
+ * registered. The removal behind it, the last activation out, takes the
+ * registration back (the real calls to zebra fail on the socket of -1).
+ */
 static void activation_link_state_group_case(struct bgp *bgp)
 {
+	const struct probe_logged *record;
+
 	static const char *const back[] = { "no neighbor PG activate" };
 	struct peer_group *group = af_probe_group();
 	struct peer *member = af_probe_neighbor(AF_PROBE_MEMBER);
@@ -408,19 +454,25 @@ static void activation_link_state_group_case(struct bgp *bgp)
 	probe_due("after it", "PG active", group->conf->afc[AFI_BGP_LS][SAFI_BGP_LS], 1);
 	probe_due("after it", "192.0.2.3 active", member->afc[AFI_BGP_LS][SAFI_BGP_LS], 1);
 	probe_due("after it", "192.0.2.130 active", dynamic->afc[AFI_BGP_LS][SAFI_BGP_LS], 1);
-	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 1);
-	activation_logged_due("call 0", 0, "bgp_ls_register", bgp, 0);
+	probe_due("after it", "registered", bgp_ls_is_registered(bgp), true);
+	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 2);
+	activation_ls_register_due("call 0", 0);
+	record = activation_logged_due("call 1", 1, "zclient_opaque_request_notify", NULL,
+				       (uintptr_t)bgp_zclient);
+	if (record)
+		probe_due("call 1", "another message type", record->arg[1], LINK_STATE_SYNC);
 	ls_register_answer = false;
 
 	activation_steps(AF_PROBE_DEF, AF_PROBE_LS, back, array_size(back));
 	probe_due("behind it", "192.0.2.3 active", member->afc[AFI_BGP_LS][SAFI_BGP_LS], 0);
+	probe_due("behind it", "registered", bgp_ls_is_registered(bgp), false);
 	for (i = 0; i < array_size(kept); i++)
 		activation_put_back(&kept[i]);
 	probe_end_case("activation", "activate: link-state of a group, the registration succeeds");
 }
 
 /* Flowspec: the table manager is asked behind the activation, once. */
-static void activation_flowspec_case(struct bgp *bgp)
+static void activation_flowspec_case(void)
 {
 	static const char *const out[] = { "no neighbor 192.0.2.4 activate" };
 	struct peer *peer = af_probe_neighbor(AF_PROBE_IBGP);
@@ -435,7 +487,7 @@ static void activation_flowspec_case(struct bgp *bgp)
 	activation_answer_due("after it", "");
 	probe_due("after it", "active", peer->afc[AFI_IP][SAFI_FLOWSPEC], 1);
 	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 1);
-	activation_logged_due("call 0", 0, "bgp_zebra_init_tm_connect", bgp, 0);
+	activation_logged_due("call 0", 0, "bgp_zebra_init_tm_connect", NULL, 0);
 
 	probe_due("given again", "the result",
 		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4F, "neighbor 192.0.2.4 activate"),
@@ -1330,7 +1382,7 @@ void af_cli_cases_activation(struct bgp *bgp, struct bgp *red)
 	activation_conflict_member_case(bgp);
 	activation_link_state_fails_case(bgp);
 	activation_link_state_group_case(bgp);
-	activation_flowspec_case(bgp);
+	activation_flowspec_case();
 	activation_becomes_active_case(bgp);
 	activation_deactivate_case();
 	activation_out_neighbor_case(bgp, false);
