@@ -6158,6 +6158,9 @@ static bool bgp_accept_own(struct peer *peer, afi_t afi, safi_t safi,
 	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
 		if (bgp->inst_type != BGP_INSTANCE_TYPE_VRF)
 			continue;
+		/* an instance that ends exports nothing */
+		if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+			continue;
 
 		if (accept_own_found &&
 		    ecommunity_include(
@@ -6181,6 +6184,35 @@ static bool bgp_accept_own(struct peer *peer, afi_t afi, safi_t safi,
 	}
 
 	return false;
+}
+
+/*
+ * The path a peer's route is stored as. Its identity is the peer, the type
+ * and the path id: the subtype is what the admission made of the route,
+ * not part of what the peer sent. bgp_accept_own() stores a route of the
+ * VPN family as BGP_ROUTE_IMPORTED, and every later receipt, replay (the
+ * Adj-RIB-In or a ROUTE-REFRESH) and withdrawal of it arrives as
+ * BGP_ROUTE_NORMAL, whatever the earlier admission decided. So a received
+ * route is looked up under both subtypes the admission can give it: what
+ * was stored decides what a cleanup removes, never the decision of now.
+ */
+static struct bgp_path_info *bgp_received_path_find(struct bgp_dest *dest, struct peer *peer,
+						    int type, int sub_type, uint32_t addpath_id)
+{
+	struct bgp_table *table = bgp_dest_table(dest);
+	struct bgp_path_info lookup = { .net = dest,
+					.peer = peer,
+					.type = type,
+					.sub_type = sub_type,
+					.addpath_rx_id = addpath_id };
+	struct bgp_path_info *pi;
+
+	pi = bgp_pi_hash_find(&table->pi_hash, &lookup);
+	if (pi || type != ZEBRA_ROUTE_BGP || sub_type != BGP_ROUTE_NORMAL ||
+	    table->safi != SAFI_MPLS_VPN)
+		return pi;
+	lookup.sub_type = BGP_ROUTE_IMPORTED;
+	return bgp_pi_hash_find(&table->pi_hash, &lookup);
 }
 
 /* update path flags: accept own, and valid flag.
@@ -6294,7 +6326,6 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 {
 	int ret;
 	struct bgp_dest *dest;
-	struct bgp_table *rib_table;
 	struct bgp *bgp;
 	struct attr new_attr = {};
 	struct attr *attr_new;
@@ -6333,7 +6364,6 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 
 	bgp = peer->bgp;
 	dest = bgp_afi_node_get(bgp->rib[afi][safi], afi, safi, p, prd);
-	rib_table = bgp_dest_table(dest);
 
 	if (num_labels &&
 	    ((afi == AFI_L2VPN && safi == SAFI_EVPN) || bgp_is_valid_label(&label[0]))) {
@@ -6360,13 +6390,6 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		}
 		bgp_adj_in_set(dest, peer, attr, addpath_id, &bgp_labels);
 	}
-
-	/* Check previously received route using pi_hash */
-	struct bgp_path_info pi_lookup = { .net = dest,
-					   .peer = peer,
-					   .type = type,
-					   .sub_type = sub_type,
-					   .addpath_rx_id = addpath_id };
 
 	/*
 	 * Determine effective allowas-in for this prefix.
@@ -6447,7 +6470,11 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 		}
 	}
 
-	pi = bgp_pi_hash_find(&rib_table->pi_hash, &pi_lookup);
+	/*
+	 * The previously received route: stored under
+	 * the subtype its admission gave it (bgp_received_path_find()).
+	 */
+	pi = bgp_received_path_find(dest, peer, type, sub_type, addpath_id);
 
 	/* AS path local-as loop check. */
 	if (peer->change_local_as) {
@@ -6528,6 +6555,21 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 			reason = "originator is us;";
 			goto filtered;
 		}
+	}
+
+	/*
+	 * The stored path was admitted under the other
+	 * subtype (ACCEPT_OWN applied then and not now, or the reverse): it is
+	 * another path. It goes with its imports, and the route is stored anew
+	 * under the subtype decided now.
+	 */
+	if (pi && pi->sub_type != sub_type) {
+		if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED)) {
+			if (safi == SAFI_MPLS_VPN && bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
+				vpn_leak_to_vrf_withdraw(pi);
+			bgp_rib_remove(dest, pi, peer, afi, safi);
+		}
+		pi = NULL;
 	}
 
 	/* Route reflector cluster ID check.  */
@@ -7348,13 +7390,13 @@ void bgp_withdraw(struct peer *peer, const struct prefix *p,
 			return;
 		}
 
-	/* Lookup withdrawn route. */
+	/*
+	 * Lookup withdrawn route, under the subtype its
+	 * admission gave it: a route ACCEPT_OWN stored as imported is
+	 * withdrawn as the peer sent it (bgp_received_path_find()).
+	 */
 	assert(dest);
-	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-		if (pi->peer == peer && pi->type == type
-		    && pi->sub_type == sub_type
-		    && pi->addpath_rx_id == addpath_id)
-			break;
+	pi = bgp_received_path_find(dest, peer, type, sub_type, addpath_id);
 
 	/* Logging. */
 	if (unlikely(bgp_debug_update(peer, p, NULL, 1))) {

@@ -100,6 +100,27 @@ void vrf_unimport_from_vrf(struct bgp *to_bgp, struct bgp *from_bgp, const char 
 			   afi_t afi, safi_t safi);
 bool srv6_sid_compose(struct in6_addr *sid_value, struct srv6_locator *locator, uint32_t sid_func);
 
+/*
+ * The RD bgp exports with in afi, configured
+ * or derived (BGP_VPN_POLICY_TOVPN_RD_SET): NULL where it has none. The
+ * bytes of tovpn_rd mean nothing without the flag. Every decision that
+ * asks "the RD of this VRF" reads it here.
+ */
+static inline const struct prefix_rd *vpn_policy_rd(const struct bgp *bgp, afi_t afi)
+{
+	if (!CHECK_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_RD_SET))
+		return NULL;
+	return &bgp->vpn_policy[afi].tovpn_rd;
+}
+
+/* bgp exports with the RD rd in afi: the eight bytes are equal. */
+static inline bool vpn_policy_rd_is(const struct bgp *bgp, afi_t afi, const struct prefix_rd *rd)
+{
+	const struct prefix_rd *own = vpn_policy_rd(bgp, afi);
+
+	return own && rd && memcmp(own->val, rd->val, sizeof(own->val)) == 0;
+}
+
 static inline bool is_bgp_vrf_mplsvpn(struct bgp *bgp)
 {
 	afi_t afi;
@@ -262,6 +283,11 @@ static inline void vpn_leak_prechange(enum vpn_policy_direction direction,
 		vpn_leak_from_vpn_active(bgp_vrf, afi, NULL)) {
 
 		vpn_leak_to_vrf_withdraw_all(bgp_vrf, afi);
+		/*
+		 * an import that was active goes: the
+		 * interest in VPN routes may shrink, the prune follows the change
+		 */
+		vpn_leak_interest_shrinks(afi);
 	}
 	/*
 	 * also by what was published, not only by

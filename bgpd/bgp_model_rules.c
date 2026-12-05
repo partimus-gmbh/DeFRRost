@@ -2603,6 +2603,80 @@ const struct lyd_node *bgp_model_tenant_of_vrf(const struct lyd_node *root, cons
 	return NULL;
 }
 
+struct bgp_model_tenant_slot {
+	const char *vrf;
+	const struct lyd_node *l3vpn;
+	/* the place of the entry in the tree: of two with one VRF the first counts */
+	size_t order;
+};
+
+struct bgp_model_tenant_index {
+	size_t count;
+	struct bgp_model_tenant_slot *slots;
+};
+
+static int bgp_model_tenant_slot_cmp(const void *a, const void *b)
+{
+	const struct bgp_model_tenant_slot *x = a, *y = b;
+	int c = strcmp(x->vrf, y->vrf);
+
+	if (c)
+		return c;
+	return x->order < y->order ? -1 : x->order > y->order;
+}
+
+struct bgp_model_tenant_index *bgp_model_tenant_index_new(const struct lyd_node *root)
+{
+	struct bgp_model_tenant_index *idx = XCALLOC(MTYPE_TMP, sizeof(*idx));
+	const struct lyd_node *l3vpn;
+	size_t n = 0;
+
+	for (l3vpn = bgp_model_tenant_next(root, NULL); l3vpn;
+	     l3vpn = bgp_model_tenant_next(root, l3vpn))
+		if (bgp_model_tenant_bgp(l3vpn))
+			n++;
+	if (!n)
+		return idx;
+	idx->slots = XCALLOC(MTYPE_TMP, n * sizeof(*idx->slots));
+	for (l3vpn = bgp_model_tenant_next(root, NULL); l3vpn;
+	     l3vpn = bgp_model_tenant_next(root, l3vpn)) {
+		if (!bgp_model_tenant_bgp(l3vpn))
+			continue;
+		idx->slots[idx->count].vrf = bgp_model_tenant_vrf(l3vpn);
+		idx->slots[idx->count].l3vpn = l3vpn;
+		idx->slots[idx->count].order = idx->count;
+		idx->count++;
+	}
+	qsort(idx->slots, idx->count, sizeof(*idx->slots), bgp_model_tenant_slot_cmp);
+	return idx;
+}
+
+const struct lyd_node *bgp_model_tenant_index_find(const struct bgp_model_tenant_index *idx,
+						   const char *vrf)
+{
+	size_t lo = 0, hi = idx->count, mid;
+
+	/* the first slot whose VRF is not below vrf */
+	while (lo < hi) {
+		mid = lo + (hi - lo) / 2;
+		if (strcmp(idx->slots[mid].vrf, vrf) < 0)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	if (lo < idx->count && !strcmp(idx->slots[lo].vrf, vrf))
+		return idx->slots[lo].l3vpn;
+	return NULL;
+}
+
+void bgp_model_tenant_index_free(struct bgp_model_tenant_index **idx)
+{
+	if (!*idx)
+		return;
+	XFREE(MTYPE_TMP, (*idx)->slots);
+	XFREE(MTYPE_TMP, *idx);
+}
+
 int bgp_model_tenant_refused(const struct lyd_node *l3vpn, char *errmsg, size_t errmsg_len)
 {
 	char text[512];

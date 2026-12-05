@@ -192,9 +192,13 @@ struct bgp_vpn_policy_want {
 extern void bgp_vpn_policy_get(const struct bgp *bgp, afi_t afi, struct bgp_vpn_policy_want *want);
 /*
  * The transition to want. Equality is decided first, field by field (an
- * RD by its text, route-targets as sets in order, a label by its mode and,
- * when manual, its number, a route-map by its name): an equal policy
- * changes and calls nothing, and 0 is returned. Else, inside a leak hold
+ * RD by its eight bytes: another spelling of the same RD only
+ * replaces the text the configuration prints; route-targets as sets in
+ * order, a label by its mode and, when manual, its number, a route-map by
+ * its name): an equal policy changes and calls nothing, and 0 is
+ * returned. A changed RD changes the import direction too where it is on
+ * before or after (the import decision excludes an accept-own
+ * route carrying the importer's own RD). Else, inside a leak hold
  * of its own (bgp_leak_hold.h, nested in the caller's when the caller holds):
  * vpn_leak_prechange() for each changed direction (FROMVPN, then TOVPN),
  * the changed fields written (an RD between the two calls of the hook
@@ -203,8 +207,9 @@ extern void bgp_vpn_policy_get(const struct bgp *bgp, afi_t afi, struct bgp_vpn_
  * note_missing, "The route-map 'NAME' does not exist." to out), a manual
  * label reserved (bgp_vpn_label_reserve(), bgp_vpn_label.h), then
  * vpn_leak_postchange() for each changed direction that is not switched
- * off by this transition, and the prune of the release noted where the
- * import ended or its route-targets changed. The routes are published at
+ * off by this transition. The prune of the release is noted by the
+ * withdrawal of an active import (vpn_leak_prechange()). An RD removed
+ * leaves no bytes behind. The routes are published at
  * the release, of this hold or of the caller's. Returns the changed
  * directions, bit (1 << dir).
  */

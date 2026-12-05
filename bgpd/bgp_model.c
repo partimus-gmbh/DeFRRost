@@ -1500,12 +1500,16 @@ static const char *tenant_name(const struct lyd_node *l3vpn)
 
 /*
  * Whether the instance of the VRF vrf stays from old to new: the same
- * service has BGP on it in both trees.
+ * service has BGP on it in both trees. The trees are
+ * read through their indexes (bgp_model_tenant_index_new()), built once
+ * for a pass over every running instance: a lookup per instance, not a
+ * walk of every service.
  */
-static bool tenant_stays(const struct lyd_node *old, const struct lyd_node *new, const char *vrf)
+static bool tenant_stays(const struct bgp_model_tenant_index *old,
+			 const struct bgp_model_tenant_index *new, const char *vrf)
 {
-	const struct lyd_node *was = bgp_model_tenant_of_vrf(old, vrf);
-	const struct lyd_node *is = bgp_model_tenant_of_vrf(new, vrf);
+	const struct lyd_node *was = bgp_model_tenant_index_find(old, vrf);
+	const struct lyd_node *is = bgp_model_tenant_index_find(new, vrf);
 
 	return was && is && !strcmp(tenant_name(was), tenant_name(is));
 }
@@ -1565,35 +1569,46 @@ static int bgp_model_tenants_validate(const struct lyd_node *old, const struct l
 	struct vrf *vrf;
 	struct bgp *bgp;
 	as_t is;
+	/* each tree indexed once for the pass */
+	struct bgp_model_tenant_index *old_idx = bgp_model_tenant_index_new(old);
+	struct bgp_model_tenant_index *new_idx = bgp_model_tenant_index_new(new);
+	int ret = NB_OK;
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
 		struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 
 		if (bgp->inst_type != BGP_INSTANCE_TYPE_VRF || !running_tenant(bgp->name))
 			continue;
-		if (!tenant_stays(old, new, bgp->name)) {
+		if (!tenant_stays(old_idx, new_idx, bgp->name)) {
 			if (bgp_global_instance_unset_check(bgp, &out) != BGP_CFG_OK) {
 				out_line(&out, errmsg, errmsg_len);
-				return tenant_instance_refused(bgp, old, new, errmsg, errmsg_len);
+				ret = tenant_instance_refused(bgp, old, new, errmsg, errmsg_len);
+				break;
 			}
 			bgp_cfg_out_fini(&out);
 			continue;
 		}
-		l3vpn = bgp_model_tenant_of_vrf(new, bgp->name);
+		l3vpn = bgp_model_tenant_index_find(new_idx, bgp->name);
 		is = tenant_as(new, bgp_model_tenant_bgp(l3vpn));
 		if (is != bgp->as) {
 			snprintfrr(errmsg, errmsg_len,
 				   "its BGP runs with AS %u: remove it before giving it AS %u",
 				   bgp->as, is);
-			return bgp_model_tenant_refused(l3vpn, errmsg, errmsg_len);
+			ret = bgp_model_tenant_refused(l3vpn, errmsg, errmsg_len);
+			break;
 		}
 		if (base_ends && bgp_instance_dependent_vrf_rule(false, false, bgp->l3vni != 0,
 								 &out) != BGP_CFG_OK) {
 			out_line(&out, errmsg, errmsg_len);
-			return bgp_model_tenant_refused(l3vpn, errmsg, errmsg_len);
+			ret = bgp_model_tenant_refused(l3vpn, errmsg, errmsg_len);
+			break;
 		}
 		bgp_cfg_out_fini(&out);
 	}
+	bgp_model_tenant_index_free(&old_idx);
+	bgp_model_tenant_index_free(&new_idx);
+	if (ret != NB_OK)
+		return ret;
 	for (l3vpn = bgp_model_tenant_next(new, NULL); l3vpn;
 	     l3vpn = bgp_model_tenant_next(new, l3vpn)) {
 		if (!bgp_model_tenant_bgp(l3vpn))
@@ -1879,12 +1894,15 @@ static void bgp_model_tenants_end(const struct lyd_node *old, const struct lyd_n
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
 	char text[256];
+	/* each tree indexed once for the pass */
+	struct bgp_model_tenant_index *old_idx = bgp_model_tenant_index_new(old);
+	struct bgp_model_tenant_index *new_idx = bgp_model_tenant_index_new(new);
 
 	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
 		struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 
 		if (bgp->inst_type != BGP_INSTANCE_TYPE_VRF || !running_tenant(bgp->name) ||
-		    tenant_stays(old, new, bgp->name))
+		    tenant_stays(old_idx, new_idx, bgp->name))
 			continue;
 		/* a refusal is a defect of the validation (bgp_model_tenants_validate()) */
 		if (bgp_global_instance_unset(bgp, &out) != BGP_CFG_OK) {
@@ -1894,6 +1912,8 @@ static void bgp_model_tenants_end(const struct lyd_node *old, const struct lyd_n
 		}
 		bgp_cfg_out_fini(&out);
 	}
+	bgp_model_tenant_index_free(&old_idx);
+	bgp_model_tenant_index_free(&new_idx);
 }
 
 /*
