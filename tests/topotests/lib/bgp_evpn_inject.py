@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+A BGP speaker of the family L2VPN EVPN only, which sends hand-made EVPN
+UPDATEs that bgpd's own speaker never builds: a route that is malformed in
+the sense of bgp_nlri_parse_evpn() (bgpd/bgp_evpn.c) beside a well-formed
+one in the same UPDATE.
+
+Run as a script in the namespace of a host next to the router:
+
+    python3 bgp_evpn_inject.py LOCAL_IP PEER_IP AS
+
+It opens the session (iBGP, AS for both ends), sends
+
+1. one UPDATE with the well-formed route FIRST (RT-3, RD LOCAL_IP:1) and a
+   malformed RT-2 (MAC Address Length 47, RD LOCAL_IP:2),
+2. one UPDATE with the well-formed route SENTINEL alone (RT-3, RD
+   LOCAL_IP:9): when the router holds it, it has processed the first
+   UPDATE,
+
+and keeps the session up with KEEPALIVEs until it is terminated or the
+router closes it. Its progress goes to stderr.
+"""
+
+import socket
+import struct
+import sys
+import threading
+import time
+
+MARKER = b"\xff" * 16
+HEADER_LEN = 19
+OPEN, UPDATE, NOTIFICATION, KEEPALIVE = 1, 2, 3, 4
+AFI_L2VPN, SAFI_EVPN = 25, 70
+HOLD = 30
+
+
+def log(fmt, *args):
+    sys.stderr.write("%s evpn-inject: %s\n" % (time.strftime("%H:%M:%S"), fmt % args))
+    sys.stderr.flush()
+
+
+def message(kind, body):
+    return MARKER + struct.pack("!HB", HEADER_LEN + len(body), kind) + body
+
+
+def capability(code, value):
+    return struct.pack("!BB", code, len(value)) + value
+
+
+def open_message(local_ip, local_as):
+    caps = capability(1, struct.pack("!HBB", AFI_L2VPN, 0, SAFI_EVPN))
+    caps += capability(65, struct.pack("!I", local_as))
+    opt = struct.pack("!BB", 2, len(caps)) + caps
+    body = struct.pack("!BHH", 4, local_as if local_as < 65536 else 23456, HOLD)
+    body += socket.inet_aton(local_ip) + struct.pack("!B", len(opt)) + opt
+    return message(OPEN, body)
+
+
+def rd_type1(ip, number):
+    "A type 1 RD, IP:number."
+    return struct.pack("!H", 1) + socket.inet_aton(ip) + struct.pack("!H", number)
+
+
+def route(rtype, value):
+    return struct.pack("!BB", rtype, len(value)) + value
+
+
+def imet(ip, number):
+    "RT-3 of 17 octets: RD, Ethernet Tag 0, IP Address Length 32, the address."
+    return route(
+        3, rd_type1(ip, number) + struct.pack("!IB", 0, 32) + socket.inet_aton(ip)
+    )
+
+
+def mac_ip_bad_mac_length(ip, number):
+    """RT-2 of 33 octets (a length the type has) whose MAC Address Length is
+    47: malformed (bgp_nlri_parse_evpn(), type 2)."""
+    value = rd_type1(ip, number) + b"\x00" * 10 + struct.pack("!I", 0)
+    value += struct.pack("!B", 47) + bytes.fromhex("00005e005399")
+    value += struct.pack("!B", 0) + b"\x00\x00\x01"
+    return route(2, value)
+
+
+def attribute(flags, code, value):
+    if len(value) > 255:
+        return struct.pack("!BBH", flags | 0x10, code, len(value)) + value
+    return struct.pack("!BBB", flags, code, len(value)) + value
+
+
+def update_message(next_hop, routes):
+    attrs = attribute(0x40, 1, b"\x00")  # ORIGIN IGP
+    attrs += attribute(0x40, 2, b"")  # AS_PATH empty (iBGP)
+    attrs += attribute(0x40, 5, struct.pack("!I", 100))  # LOCAL_PREF
+    reach = struct.pack("!HBB", AFI_L2VPN, SAFI_EVPN, 4) + socket.inet_aton(next_hop)
+    reach += b"\x00" + b"".join(routes)
+    attrs += attribute(0x80, 14, reach)
+    return message(UPDATE, struct.pack("!H", 0) + struct.pack("!H", len(attrs)) + attrs)
+
+
+def recv_exactly(sock, count):
+    data = b""
+    while len(data) < count:
+        chunk = sock.recv(count - len(data))
+        if not chunk:
+            raise EOFError("the router closed the connection")
+        data += chunk
+    return data
+
+
+def recv_message(sock):
+    header = recv_exactly(sock, HEADER_LEN)
+    length, kind = struct.unpack("!HB", header[16:HEADER_LEN])
+    return kind, recv_exactly(sock, length - HEADER_LEN)
+
+
+def establish(local_ip, peer_ip, local_as):
+    sock = socket.create_connection(
+        (peer_ip, 179), timeout=60, source_address=(local_ip, 0)
+    )
+    sock.sendall(open_message(local_ip, local_as))
+    while True:
+        kind, body = recv_message(sock)
+        if kind == OPEN:
+            sock.sendall(message(KEEPALIVE, b""))
+        elif kind == KEEPALIVE:
+            log("session established")
+            return sock
+        elif kind == NOTIFICATION:
+            raise RuntimeError("NOTIFICATION %s in the handshake" % body[:2].hex())
+
+
+def establish_with_retry(local_ip, peer_ip, local_as, deadline):
+    "bgpd refuses connections until its neighbor exists: try again until deadline."
+    while True:
+        try:
+            return establish(local_ip, peer_ip, local_as)
+        except (OSError, EOFError, RuntimeError) as err:
+            if time.time() >= deadline:
+                raise
+            log("handshake failed (%s), again", err)
+            time.sleep(1)
+
+
+def keepalives(sock, lock):
+    while True:
+        time.sleep(HOLD / 3.0)
+        try:
+            with lock:
+                sock.sendall(message(KEEPALIVE, b""))
+        except OSError as err:
+            log("keepalive failed: %s", err)
+            return
+
+
+def main():
+    local_ip, peer_ip, local_as = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    sock = establish_with_retry(local_ip, peer_ip, local_as, time.time() + 120)
+    lock = threading.Lock()
+    with lock:
+        sock.sendall(
+            update_message(
+                local_ip,
+                [imet(local_ip, 1), mac_ip_bad_mac_length(local_ip, 2)],
+            )
+        )
+        log("sent FIRST and the malformed RT-2")
+        sock.sendall(update_message(local_ip, [imet(local_ip, 9)]))
+        log("sent SENTINEL")
+    threading.Thread(target=keepalives, args=(sock, lock), daemon=True).start()
+    while True:
+        try:
+            kind, body = recv_message(sock)
+        except (OSError, EOFError) as err:
+            log("session ends: %s", err)
+            return
+        if kind == NOTIFICATION:
+            log("received NOTIFICATION %s", body[:2].hex())
+            return
+
+
+if __name__ == "__main__":
+    main()
