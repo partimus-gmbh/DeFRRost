@@ -3864,8 +3864,9 @@ extern void peer_on_policy_change(struct peer *peer, afi_t afi, safi_t safi,
  * of the session: a peer that can replay nothing sends its routes again
  * only in a new session. refill: the storage itself is filled anew
  * (soft-reconfiguration just turned on), the peer is asked also where
- * routes are stored. Nothing where the session is not Established or the
- * family's receive is disabled.
+ * routes are stored. Nothing where the session is not Established, did
+ * not negotiate the family (bgp_peer_in_negotiated()) or the family's
+ * receive is disabled.
  */
 enum bgp_in_replay {
 	/* nothing to replay, or the session is not Established */
@@ -3886,6 +3887,14 @@ extern enum bgp_in_replay bgp_peer_in_replay(struct peer *peer, afi_t afi, safi_
 					     bool refill);
 /* Whether bgp_peer_in_replay() could replay without a reset. */
 extern bool bgp_peer_in_replayable(struct peer *peer, afi_t afi, safi_t safi, bool refill);
+/*
+ * Whether a route the inbound settings of afi and safi decide can come
+ * from the peer: the session negotiated the family, or, for unicast,
+ * labeled unicast, whose routes bgp_update() takes under the settings of
+ * unicast (allowas-in, site-of-origin, route-reflector-client). Without,
+ * bgp_peer_in_replay() does nothing and resets nothing.
+ */
+extern bool bgp_peer_in_negotiated(const struct peer *peer, afi_t afi, safi_t safi);
 /*
  * OUT: the family's outbound again: the update group of the peer adjusted
  * to what it holds, then, for an Established session, the table announced
