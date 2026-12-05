@@ -5107,31 +5107,6 @@ int bgp_get(struct bgp **bgp_val, as_t *as, const char *name,
 	return BGP_CREATED;
 }
 
-static void bgp_set_redist_vrf_bitmaps(struct bgp *bgp, bool set)
-{
-	afi_t afi;
-	int i;
-	struct list *red_list;
-	struct listnode *node;
-	struct bgp_redist *red;
-
-	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
-		for (i = 0; i < ZEBRA_ROUTE_MAX; i++) {
-
-			red_list = bgp->redist[afi][i];
-			if (!red_list)
-				continue;
-
-			/*
-			 * under the key zebra keeps: table-direct with its own kind
-			 * of entry, a numbered instance per VRF
-			 */
-			for (ALL_LIST_ELEMENTS_RO(red_list, node, red))
-				bgp_zclient_redist_write(bgp, afi, i, red->instance, set);
-		}
-	}
-}
-
 /*
  * Make BGP instance "up". Applies only to VRFs (non-default) and
  * implies the VRF has been learnt from Zebra.
@@ -5144,7 +5119,7 @@ void bgp_instance_up(struct bgp *bgp)
 	/* notify BMP of instance state changed */
 	hook_call(bgp_instance_state, bgp);
 
-	bgp_set_redist_vrf_bitmaps(bgp, true);
+	bgp_zclient_redist_write_all(bgp, true);
 
 	/* Register with zebra. */
 	bgp_zebra_instance_register(bgp);
@@ -5195,7 +5170,7 @@ void bgp_instance_down(struct bgp *bgp)
 
 	bgp_zebra_instance_deregister(bgp);
 
-	bgp_set_redist_vrf_bitmaps(bgp, false);
+	bgp_zclient_redist_write_all(bgp, false);
 }
 
 /* Remove this instance's pending zebra announce dests from one global queue. */
@@ -5426,9 +5401,13 @@ int bgp_delete(struct bgp *bgp)
 	if (!IS_BGP_INSTANCE_HIDDEN(bgp) || bm->terminating)
 		bgp_evpn_vrf_delete(bgp);
 
-	/* unmap bgp vrf label */
-	vpn_leak_zebra_vrf_label_withdraw(bgp, AFI_IP);
-	vpn_leak_zebra_vrf_label_withdraw(bgp, AFI_IP6);
+	/*
+	 * unmap the VRF label this instance
+	 * installed, through its owner: a view shares VRF_DEFAULT with the
+	 * default instance and installed nothing, so it takes nothing of it
+	 */
+	bgp_vpn_label_zebra_withdraw(bgp, AFI_IP);
+	bgp_vpn_label_zebra_withdraw(bgp, AFI_IP6);
 
 	/* Stop timers. */
 	event_cancel(&bgp->t_rmap_def_originate_eval);

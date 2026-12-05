@@ -154,9 +154,14 @@ static void zebra_redistribute(struct zserv *client, int type,
 			if (!zebra_check_addr(&rn->p))
 				continue;
 
+			/*
+			 * The snapshot of a registration goes to the VRF that
+			 * registers only: the VRFs registered before have the
+			 * routes of the table
+			 */
 			if (is_table_direct)
-				redistribute_table_direct(client, ZEBRA_REDISTRIBUTE_ROUTE_ADD, rn,
-							  newre);
+				zsend_redistribute_route(ZEBRA_REDISTRIBUTE_ROUTE_ADD, client, rn,
+							 newre, &vrf_id);
 			else
 				zsend_redistribute_route(ZEBRA_REDISTRIBUTE_ROUTE_ADD, client, rn,
 							 newre, NULL);

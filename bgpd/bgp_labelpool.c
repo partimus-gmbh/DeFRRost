@@ -620,12 +620,69 @@ static void lp_chunk_retry(struct event *e)
 				&bm->t_bgp_sync_label_manager);
 }
 
+/*
+ * The free labels of the chunks the pool holds: the requests that wait are
+ * served from them by the next run of bgp_sync_label_manager() (a chunk
+ * given at the connection is in the pool before its requests are served).
+ */
+static uint32_t lp_free_count(void)
+{
+	struct listnode *node;
+	struct lp_chunk *chunk;
+	uint32_t free_count = 0;
+
+	for (ALL_LIST_ELEMENTS_RO(lp->chunks, node, chunk))
+		free_count += chunk->nfree;
+	return free_count;
+}
+
+/*
+ * One chunk of size asked for. The label manager answers at once: a chunk
+ * it gives is in the pool when this returns (bgp_lp_event_chunk(), which
+ * counts it off pending_count), so nothing of it stays pending, whatever
+ * size the label manager gave.
+ */
+static bool lp_chunk_request(uint32_t size)
+{
+	uint32_t pending = lp->pending_count;
+	bool given;
+
+	lp->pending_count += size;
+	given = bgp_zebra_request_label_range(MPLS_LABEL_BASE_ANY, size, true);
+	lp->pending_count = pending;
+	return given;
+}
+
+bool bgp_lp_chunk_retry_armed(void)
+{
+	return lp_chunk_retry_ev != NULL;
+}
+
 static bool lp_chunk_ask(void)
 {
-	if (lp_fifo_count(&lp->requests) <= lp->pending_count)
+	uint32_t size = lp->next_chunksize;
+	bool given;
+
+	/*
+	 * what waits beyond the labels the pool has
+	 * free and the chunks asked for: a retry that fires while the chunk
+	 * of the connection is not served yet asks for no second one
+	 */
+	if (lp_fifo_count(&lp->requests) <= lp_free_count() + lp->pending_count)
 		return true;
 
-	if (!bgp_zebra_request_label_range(MPLS_LABEL_BASE_ANY, lp->next_chunksize, true)) {
+	/*
+	 * the size grows with every chunk given; a
+	 * block that cannot hold the grown size can hold the smallest: asked
+	 * for at once, and the next chunks start small again
+	 */
+	given = lp_chunk_request(size);
+	if (!given && size > LP_CHUNK_SIZE_MIN) {
+		size = LP_CHUNK_SIZE_MIN;
+		given = lp_chunk_request(size);
+	}
+	if (!given) {
+		lp->next_chunksize = LP_CHUNK_SIZE_MIN;
 		/* an armed retry stays as it is: only a new one backs off */
 		if (!lp_chunk_retry_ev) {
 			event_add_timer(bm->master, lp_chunk_retry, NULL, lp_chunk_retry_s,
@@ -634,9 +691,11 @@ static bool lp_chunk_ask(void)
 		}
 		return false;
 	}
+	/* given, a retry armed before has nothing to ask */
+	event_cancel(&lp_chunk_retry_ev);
 	lp_chunk_retry_s = 1;
 
-	lp->pending_count += lp->next_chunksize;
+	lp->next_chunksize = size;
 	if ((lp->next_chunksize << 1) <= LP_CHUNK_SIZE_MAX)
 		lp->next_chunksize <<= 1;
 	return true;
@@ -848,15 +907,20 @@ static void bgp_sync_label_manager(struct event *e)
 		if (lcb->label == MPLS_LABEL_NONE) {
 			/*
 			 * Out of labels in local pool, await next chunk
+			 * which is asked for now: the
+			 * request keeps its place, and the pool asks for the
+			 * chunk the waiting requests need (a refusal arms the
+			 * retry, which runs this again once a chunk is given)
 			 */
 			if (debug) {
 				zlog_debug("%s: out of labels, await more",
 					   __func__);
 			}
 
-			lp_fifo_add_tail(&lp->requests, lf);
-			event_add_timer(bm->master, bgp_sync_label_manager,
-					NULL, 1, &bm->t_bgp_sync_label_manager);
+			lp_fifo_add_head(&lp->requests, lf);
+			if (lp_chunk_ask())
+				event_add_timer(bm->master, bgp_sync_label_manager, NULL, 1,
+						&bm->t_bgp_sync_label_manager);
 			break;
 		}
 
@@ -930,40 +994,23 @@ void bgp_lp_event_zebra_down(void)
 void bgp_lp_event_zebra_up(void)
 {
 	unsigned int labels_needed;
-	unsigned int chunks_needed;
 	void *labelid;
 	struct lp_lcb *lcb;
 
 	lp->reconnect_count++;
-	/*
-	 * Get label chunk allocation request dispatched to zebra
-	 */
-	labels_needed = lp_fifo_count(&lp->requests) +
-		skiplist_count(lp->inuse);
-
-	if (labels_needed > lp->next_chunksize) {
-		while ((lp->next_chunksize < labels_needed) &&
-		       (lp->next_chunksize << 1 <= LP_CHUNK_SIZE_MAX))
-
-			lp->next_chunksize <<= 1;
-	}
-
-	/* round up */
-	chunks_needed = (labels_needed + lp->next_chunksize - 1) / lp->next_chunksize;
-	labels_needed = chunks_needed * lp->next_chunksize;
 
 	/*
-	 * Invalidate current list of chunks
+	 * Invalidate current list of chunks: the zebra that gave them is gone
+	 * with what was asked of it
 	 */
 	list_delete_all_node(lp->chunks);
-
-	if (labels_needed && !bgp_zebra_request_label_range(MPLS_LABEL_BASE_ANY,
-							    labels_needed, true))
-		return;
-	lp->pending_count += labels_needed;
+	lp->pending_count = 0;
 
 	/*
 	 * Invalidate any existing labels and requeue them as requests
+	 * first, whatever the new zebra gives: a label
+	 * of the old allocation is not used on, the new zebra never reserved
+	 * it. The chunk for the requests is asked for below.
 	 */
 	while (!skiplist_first(lp->inuse, NULL, &labelid)) {
 
@@ -1005,8 +1052,18 @@ void bgp_lp_event_zebra_up(void)
 		skiplist_delete_first(lp->inuse);
 	}
 
-	event_add_timer(bm->master, bgp_sync_label_manager, NULL, 1,
-			&bm->t_bgp_sync_label_manager);
+	/*
+	 * one chunk for every request that waits where
+	 * it fits; a refused one arms the retry (lp_chunk_ask()), and the
+	 * requests wait without a label of the old zebra
+	 */
+	labels_needed = lp_fifo_count(&lp->requests);
+	while (lp->next_chunksize < labels_needed && (lp->next_chunksize << 1) <= LP_CHUNK_SIZE_MAX)
+		lp->next_chunksize <<= 1;
+
+	if (lp_chunk_ask())
+		event_add_timer(bm->master, bgp_sync_label_manager, NULL, 1,
+				&bm->t_bgp_sync_label_manager);
 }
 
 DEFUN(show_bgp_labelpool_summary, show_bgp_labelpool_summary_cmd,
@@ -1995,6 +2052,7 @@ bgp_label_per_nexthop_new(struct bgp_label_per_nexthop_cache_head *tree,
 		       sizeof(struct bgp_label_per_nexthop_cache));
 	blnc->tree = tree;
 	blnc->label = MPLS_INVALID_LABEL;
+	blnc->zebra_label = MPLS_INVALID_LABEL;
 	prefix_copy(&blnc->nexthop, nexthop);
 	LIST_INIT(&(blnc->paths));
 	bgp_label_per_nexthop_cache_add(tree, blnc);
@@ -2017,13 +2075,13 @@ bgp_label_per_nexthop_find(struct bgp_label_per_nexthop_cache_head *tree,
 
 void bgp_label_per_nexthop_free(struct bgp_label_per_nexthop_cache *blnc)
 {
-	if (blnc->label != MPLS_INVALID_LABEL) {
-		bgp_zebra_send_nexthop_label(ZEBRA_MPLS_LABELS_DELETE,
-					     blnc->label, blnc->nh->ifindex,
-					     blnc->nh->vrf_id, ZEBRA_LSP_BGP,
+	/* zebra loses what it was told, not what was granted */
+	if (blnc->zebra_label != MPLS_INVALID_LABEL && blnc->nh)
+		bgp_zebra_send_nexthop_label(ZEBRA_MPLS_LABELS_DELETE, blnc->zebra_label,
+					     blnc->nh->ifindex, blnc->nh->vrf_id, ZEBRA_LSP_BGP,
 					     &blnc->nexthop, 0, NULL);
+	if (blnc->label != MPLS_INVALID_LABEL)
 		bgp_nh_lp_release(blnc, blnc->label);
-	}
 	bgp_nh_lp_cancel(blnc);
 	bgp_label_per_nexthop_cache_del(blnc->tree, blnc);
 	if (blnc->nh)

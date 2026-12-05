@@ -65,6 +65,12 @@ void bgp_vpn_nh_lp_release(struct bgp_mplsvpn_nh_label_bind_cache *bmnc,
 extern void bgp_vpn_lp_cancel(struct vpn_policy *policy);
 extern void bgp_vpn_nh_lp_cancel(struct bgp_mplsvpn_nh_label_bind_cache *bmnc);
 
+/*
+ * A chunk the label manager refused (or could not be
+ * asked for) is asked for again by a timer while requests wait.
+ */
+extern bool bgp_lp_chunk_retry_armed(void);
+
 extern void bgp_lp_event_chunk(uint32_t first, uint32_t last);
 extern void bgp_lp_event_zebra_down(void);
 extern void bgp_lp_event_zebra_up(void);
@@ -87,6 +93,14 @@ struct bgp_label_per_nexthop_cache {
 
 	/* calculated label */
 	mpls_label_t label;
+
+	/*
+	 * The label zebra was told for the next hop
+	 * (ZEBRA_MPLS_LABELS_ADD), MPLS_INVALID_LABEL while none: what the
+	 * removal and a change of the next hop take back or replace. A label
+	 * is installed only for a source whose export is on.
+	 */
+	mpls_label_t zebra_label;
 
 	/* number of path_vrfs */
 	unsigned int path_count;
