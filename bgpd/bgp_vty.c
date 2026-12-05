@@ -20514,6 +20514,8 @@ static void bgp_config_write_family(struct vty *vty, struct bgp *bgp, afi_t afi,
 
 static int bgp_state_text_write(struct vty *vty);
 static int community_lists_text(struct vty *vty);
+/* the BGP flags of the interfaces */
+static int config_write_interface_one(struct vty *vty, struct vrf *vrf);
 
 int bgp_config_write(struct vty *vty)
 {
@@ -20537,10 +20539,19 @@ DEFUN_HIDDEN (show_bgp_state_text,
 	      BGP_STR
 	      "The state of BGP as the text of the classic commands\n")
 {
+	struct vrf *vrf;
+
 	bgp_state_text_write(vty);
 	bgp_as_path_lists_text(vty);
 	community_lists_text(vty);
 	bgp_community_alias_write(vty);
+	/*
+	 * The BGP flags of every interface that has
+	 * one, as bgpd runs with them (the BGP data of the interface): an
+	 * interface that does not exist shows none, whatever its name keeps.
+	 */
+	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name)
+		config_write_interface_one(vty, vrf);
 	return CMD_SUCCESS;
 }
 

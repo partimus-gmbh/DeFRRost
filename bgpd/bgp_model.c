@@ -1996,6 +1996,59 @@ static void bgp_model_instances_neighbors_apply(const struct lyd_node *new,
 	}
 }
 
+/* The entry of the interface name in all (all-instances), NULL where it has none. */
+static const struct lyd_node *interface_entry(const struct lyd_node *all, const char *name)
+{
+	const struct lyd_node *entry;
+
+	if (!all)
+		return NULL;
+	LY_LIST_FOR (lyd_child(all), entry)
+		if (!strcmp(entry->schema->name, "interface") &&
+		    !strcmp(yang_dnode_get_string(entry, "name"), name))
+			return entry;
+	return NULL;
+}
+
+/* The flags an interface entry of all-instances writes (both leaves default to false). */
+static uint32_t interface_flags_want(const struct lyd_node *entry)
+{
+	uint32_t flags = 0;
+
+	if (onoff(entry, "mpls-forwarding", false))
+		SET_FLAG(flags, BGP_INTERFACE_MPLS_BGP_FORWARDING);
+	if (onoff(entry, "l3vpn-multi-domain-switching", false))
+		SET_FLAG(flags, BGP_INTERFACE_MPLS_L3VPN_SWITCHING);
+	return flags;
+}
+
+/* A name bgpd keeps flags for that all (the arg) has no entry of keeps none any more. */
+static void interface_name_gone(const char *name, const void *arg)
+{
+	if (!interface_entry(arg, name))
+		bgp_interface_name_flags_set(name, 0);
+}
+
+/*
+ * The BGP flags of the interfaces as all (all-instances, NULL where the
+ * tree has none) writes them, kept by interface name
+ * (bgp_interface_name_flags_set()): compared with what bgpd keeps and
+ * what an interface of the name holds, so an equal entry changes
+ * nothing. An interface that appears later gets them from its name.
+ */
+static void bgp_model_interfaces_apply(const struct lyd_node *all)
+{
+	const struct lyd_node *entry;
+
+	bgp_interface_names_each(interface_name_gone, all);
+	if (!all)
+		return;
+	LY_LIST_FOR (lyd_child(all), entry)
+		if (!strcmp(entry->schema->name, "interface"))
+			bgp_interface_name_flags_set(yang_dnode_get_string(entry, "name"),
+						     interface_flags_want(entry));
+}
+
 /*
  * The tree, old (the running one, NULL: empty) against new (the one
  * committed, NULL: empty), for every instance in one pass:
@@ -2025,6 +2078,8 @@ static void bgp_model_tree_apply_held(const struct lyd_node *old, const struct l
 	bgp_model_base_apply(was, is);
 	bgp_model_views_apply(is);
 	bgp_model_tenants_apply(new);
+	/* before the neighbors, whose next hops read the flags */
+	bgp_model_interfaces_apply(is ? yang_dnode_get(is, "all-instances") : NULL);
 	/* the neighbors of every instance after all rows */
 	bgp_model_instances_neighbors_apply(is, new);
 	vpn_leak_hold_release();
@@ -2214,6 +2269,8 @@ void bgp_model_terminate(void)
 		hook_unregister(frr_defaults_change, bgp_model_defaults_change);
 	/* a stop that came first: the end of a lost connection is moot */
 	event_cancel(&bgp_model_end_ev);
+	/* the flags kept by interface name */
+	bgp_interface_names_fini();
 	if (!bgp_be_client)
 		return;
 	mgmt_be_client_destroy(bgp_be_client);

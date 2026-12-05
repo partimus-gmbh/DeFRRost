@@ -174,6 +174,48 @@ extern enum bgp_cfg_result bgp_interface_l3vpn_multi_domain_switching_set(struct
 extern enum bgp_cfg_result bgp_interface_l3vpn_multi_domain_switching_unset(struct interface *ifp);
 
 /*
+ * The BGP flags of interfaces by name (BGP_INTERFACE_*), as the model
+ * writes them (all-instances/interface). They are configuration, so they
+ * do not live as long as a device: bgpd keeps them for the name while no
+ * interface of the name exists, the hook that gives an interface its BGP
+ * data gives it the flags of its name when it appears (bgp_if_new_hook(),
+ * bgp_interface_name_flags()), and its deletion loses nothing.
+ *
+ * A name is one interface in every VRF: lib holds one interface per name
+ * (if_get_by_name() finds it in any VRF and moves it to the VRF zebra
+ * names), and the model's list and lib's interface list are keyed by the
+ * name alone. So the flags follow an interface that moves to another VRF.
+ *
+ * A classic bgpd does not use this store: its flags live in the BGP data
+ * of the interface that the `interface` command configured, and lib keeps
+ * a configured interface, with its data, when the device goes
+ * (if_destroy_via_zapi()), and gives it back to the device of the name
+ * that appears (if_get_by_name()).
+ */
+
+/* The flags bgpd keeps for name, 0 where it keeps none. */
+extern uint32_t bgp_interface_name_flags(const char *name);
+/*
+ * name keeps flags (0: nothing is kept for it). Then, where an interface
+ * of the name exists and has its BGP data: where its flags are flags,
+ * nothing, else they are flags, and only for an interface that
+ * if_is_operative() calls operative, one bgp_nht_ifp_up() for it.
+ *
+ * name: 1 to IFNAMSIZ - 1 characters (the rules of the model refuse
+ * other names). It may be the name the walk of bgp_interface_names_each()
+ * hands over.
+ */
+extern void bgp_interface_name_flags_set(const char *name, uint32_t flags);
+/*
+ * fn for every name that keeps flags, in the order of the names. fn may
+ * set the flags of the name it gets, 0 included.
+ */
+extern void bgp_interface_names_each(void (*fn)(const char *name, const void *arg),
+				     const void *arg);
+/* Nothing kept any more (the end of bgpd). The interfaces keep their flags. */
+extern void bgp_interface_names_fini(void);
+
+/*
  * Graceful restart and graceful shutdown as given outside an instance:
  * they write the state of the process and then walk every instance. The
  * forms of one instance are in bgp_instance_cfg.h.
