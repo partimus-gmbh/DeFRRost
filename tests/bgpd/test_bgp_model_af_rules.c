@@ -8,14 +8,18 @@
  *   is in exactly one of the tables built, not built and not of the
  *   family, and every row names such a node, so that a node the schema
  *   gets cannot be taken and ignored;
- * - the walk on trees: an empty family is accepted, an entry of a list is
- *   refused by its existence, a leaf the tree writes itself by its path, as
- *   not built or as not of its family, in the base instance, a view and the
- *   BGP of a tenant;
+ * - the walk on trees: an empty family is accepted, an entry of a list
+ *   bgpd does not build is refused by its existence, a leaf the tree writes
+ *   itself by its path, as not built or as not of its family, in the base
+ *   instance, a view and the BGP of a tenant;
  * - what libyang makes of a prefix key with host bits;
- * - the leaves bgpd builds: each taken in every family of its row, in
- *   the base instance and a view, and not built in a tenant;
- * - the dampening rule: suppress-threshold not below reuse-threshold.
+ * - the leaves and lists bgpd builds: each taken in every family of
+ *   its row, in the base instance and a view, and not built in a
+ *   tenant;
+ * - the dampening rule: suppress-threshold not below reuse-threshold;
+ * - the rules on the entries of the lists: the prefix of the family, no
+ *   link-local network, no aggregate of a host route, no table-direct of
+ *   the main or local table, no eigrp in IPv6, no label-index 0.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -336,54 +340,60 @@ static void table_cases(void)
 #define P4 "\"prefix\":\"192.0.2.0/24\""
 #define P6 "\"prefix\":\"2001:db8::/64\""
 
-/* One bare entry of each list, below ipv4-unicast unless named, with the leaf it must have. */
+/*
+ * One bare entry of each list, below ipv4-unicast unless named, with the
+ * leaf it must have, and whether bgpd builds the list: then the
+ * entry is taken, a redistribution in a view is not of its family.
+ */
 static const struct {
 	const char *name;
 	const char *data;
 	const char *node;
+	bool built;
 } entries[] = {
 	{ "network", "\"ipv4-unicast\":{\"network\":[{" P4 "}]}",
-	  "ipv4-unicast/network[prefix='192.0.2.0/24']" },
+	  "ipv4-unicast/network[prefix='192.0.2.0/24']", true },
 	{ "aggregate", "\"ipv4-unicast\":{\"aggregate\":[{" P4 "}]}",
-	  "ipv4-unicast/aggregate[prefix='192.0.2.0/24']" },
+	  "ipv4-unicast/aggregate[prefix='192.0.2.0/24']", true },
 	{ "redistribute", "\"ipv4-unicast\":{\"redistribute\":[{\"protocol\":\"static\"}]}",
-	  "ipv4-unicast/redistribute[protocol='static']" },
+	  "ipv4-unicast/redistribute[protocol='static']", true },
 	{ "redistribute-ospf-instance",
 	  "\"ipv4-unicast\":{\"redistribute-ospf-instance\":[{\"instance\":2}]}",
-	  "ipv4-unicast/redistribute-ospf-instance[instance='2']" },
+	  "ipv4-unicast/redistribute-ospf-instance[instance='2']", true },
 	{ "redistribute-table", "\"ipv4-unicast\":{\"redistribute-table\":[{\"table-id\":10}]}",
-	  "ipv4-unicast/redistribute-table[table-id='10']" },
+	  "ipv4-unicast/redistribute-table[table-id='10']", true },
 	{ "redistribute-table-direct",
 	  "\"ipv6-unicast\":{\"redistribute-table-direct\":[{\"table-id\":10}]}",
-	  "ipv6-unicast/redistribute-table-direct[table-id='10']" },
+	  "ipv6-unicast/redistribute-table-direct[table-id='10']", true },
 	{ "distance-by-source",
 	  "\"ipv4-multicast\":{\"distance-by-source\":[{" P4 ",\"distance\":100}]}",
-	  "ipv4-multicast/distance-by-source[prefix='192.0.2.0/24']" },
+	  "ipv4-multicast/distance-by-source[prefix='192.0.2.0/24']", true },
 	{ "import-from-instance",
 	  "\"ipv6-unicast\":{\"vpn-leaking\":{\"import-from-instance\":[{\"instance\":\"base\"}]}}",
-	  "ipv6-unicast/vpn-leaking/import-from-instance[instance='base']" },
+	  "ipv6-unicast/vpn-leaking/import-from-instance[instance='base']", false },
 };
 
-/* The lists of the base instance only. */
+/* The lists of the base instance only; the rd lists bgpd builds. */
 static const struct {
 	const char *name;
 	const char *data;
 	const char *node;
+	bool built;
 } base_entries[] = {
 	{ "rd-as2",
 	  "\"ipv4-vpn\":{\"network\":{\"rd-as2\":[{\"administrator\":65000,"
 	  "\"assigned-number\":7," P4 ",\"label\":100}]}}",
-	  "ipv4-vpn/network/rd-as2[" },
+	  "ipv4-vpn/network/rd-as2[", true },
 	{ "rd-ipv4",
 	  "\"ipv6-vpn\":{\"network\":{\"rd-ipv4\":[{\"administrator\":\"192.0.2.1\","
 	  "\"assigned-number\":7," P6 ",\"label\":100}]}}",
-	  "ipv6-vpn/network/rd-ipv4[" },
+	  "ipv6-vpn/network/rd-ipv4[", true },
 	{ "rd-as4",
 	  "\"ipv4-vpn\":{\"network\":{\"rd-as4\":[{\"administrator\":65000,"
 	  "\"assigned-number\":7," P4 ",\"label\":100}]}}",
-	  "ipv4-vpn/network/rd-as4[" },
+	  "ipv4-vpn/network/rd-as4[", true },
 	{ "install-interface", "\"ipv4-flowspec\":{\"install-interface\":[\"eth0\"]}",
-	  "ipv4-flowspec/install-interface" },
+	  "ipv4-flowspec/install-interface", false },
 };
 
 /* One leaf of each family that bgpd does not build, written itself. */
@@ -420,7 +430,10 @@ static void walk_cases(void)
 			   entries[i].name);
 		snprintfrr(json, sizeof(json), BGP(AF("%s")), entries[i].data);
 		snprintfrr(node, sizeof(node), BASE_AF "%s", entries[i].node);
-		not_built(name, json, node);
+		if (entries[i].built)
+			accepted(name, json);
+		else
+			not_built(name, json, node);
 
 		snprintfrr(name, sizeof(name), "walk: a bare %s entry of a view", entries[i].name);
 		snprintfrr(json, sizeof(json), BGP(VIEW(AF("%s"))), entries[i].data);
@@ -428,6 +441,8 @@ static void walk_cases(void)
 		/* a view has no redistribution: not of the family */
 		if (!strncmp(entries[i].name, "redistribute", strlen("redistribute")))
 			not_of_family(name, json, node);
+		else if (entries[i].built)
+			accepted(name, json);
 		else
 			not_built(name, json, node);
 	}
@@ -436,7 +451,10 @@ static void walk_cases(void)
 			   base_entries[i].name);
 		snprintfrr(json, sizeof(json), BGP(AF("%s")), base_entries[i].data);
 		snprintfrr(node, sizeof(node), BASE_AF "%s", base_entries[i].node);
-		not_built(name, json, node);
+		if (base_entries[i].built)
+			accepted(name, json);
+		else
+			not_built(name, json, node);
 	}
 	for (i = 0; i < array_size(scalars); i++) {
 		snprintfrr(name, sizeof(name), "walk: a leaf of %s", scalars[i].node);
@@ -449,9 +467,8 @@ static void walk_cases(void)
 	refused("walk: the default value written itself",
 		BGP(AF("\"ipv4-unicast\":{\"vpn-leaking\":{\"export-to-vpn\":false}}")),
 		BASE_AF "ipv4-unicast/vpn-leaking/export-to-vpn: " BGP_MODEL_NOT_BUILT);
-	refused("walk: a network of the base instance, by its entry",
-		BGP(AF("\"ipv4-unicast\":{\"network\":[{" P4 ",\"backdoor\":true}]}")),
-		BASE_AF "ipv4-unicast/network[prefix='192.0.2.0/24']: " BGP_MODEL_NOT_BUILT);
+	accepted("walk: a network of the base instance with backdoor",
+		 BGP(AF("\"ipv4-unicast\":{\"network\":[{" P4 ",\"backdoor\":true}]}")));
 	refused("walk: a leaf of a view",
 		BGP(VIEW(AF("\"ipv6-unicast\":{\"vpn-leaking\":{\"export-to-vpn\":true}}"))),
 		"view v1: " VIEW_AF "ipv6-unicast/vpn-leaking/export-to-vpn: " BGP_MODEL_NOT_BUILT);
@@ -509,23 +526,37 @@ static void host_bit_cases(void)
 	check("libyang: two spellings of one prefix are one key, the tree is refused", !two);
 	lyd_free_all(two);
 
+	/* a tenant, whose networks are not built yet */
 	not_built("walk: a network with host bits is refused by the zeroed prefix",
-		  BGP(AF("\"ipv4-unicast\":{\"network\":[{\"prefix\":\"192.0.2.99/24\"}]}")),
-		  BASE_AF "ipv4-unicast/network[prefix='192.0.2.0/24']");
+		  TENANT(AF("\"ipv4-unicast\":{\"network\":[{\"prefix\":\"192.0.2.99/24\"}]}")),
+		  TENANT_AF "ipv4-unicast/network[prefix='192.0.2.0/24']");
 }
 
 /*
- * The leaves bgpd builds: each with data that writes it, taken in every
- * family of its row of the base instance and of a view, and refused as
- * not built in the BGP of a tenant.
+ * The leaves and lists bgpd builds: each with data that
+ * writes it, taken in every family of its row of the base instance and of
+ * a view, and refused as not built in the BGP of a tenant. data6: the data
+ * in the IPv6 families, where it holds a prefix (NULL: data). list: the
+ * list whose entry the data writes, which a refusal names (NULL: none).
  */
 #define DAMP_ALL                                                                                  \
 	"\"dampening\":{\"half-life\":5,\"reuse-threshold\":500,\"suppress-threshold\":1500,"     \
 	"\"max-suppress-time\":20}"
 
+/* An entry of the list name with the prefix of P4 or P6 and the leaves body. */
+#define ENTRY4(name, body) "\"" name "\":[{" P4 body "}]"
+#define ENTRY6(name, body) "\"" name "\":[{" P6 body "}]"
+#define AGGR_UPA(leaf)	   ",\"unreachable-prefix-announcement\":{\"enabled\":true" leaf "}"
+#define REDIST(name, key)  "\"" name "\":[{" key ",\"metric\":5}]"
+#define RD_ENTRY(name, admin, p)                                                                  \
+	"\"network\":{\"" name "\":[{\"administrator\":" admin ",\"assigned-number\":7," p        \
+	",\"label\":100}]}"
+
 static const struct {
 	const char *path;
 	const char *data;
+	const char *data6;
+	const char *list;
 } built_leaves[] = {
 	{ "maximum-paths/ebgp", "\"maximum-paths\":{\"ebgp\":2}" },
 	{ "maximum-paths/ibgp", "\"maximum-paths\":{\"ibgp\":2}" },
@@ -547,6 +578,60 @@ static const struct {
 	{ "unreachable-prefix-announcement/drop",
 	  "\"unreachable-prefix-announcement\":{\"drop\":true}" },
 	{ "prefer-global-next-hop", "\"prefer-global-next-hop\":true" },
+	{ "network", ENTRY4("network", ""), ENTRY6("network", ""), "network" },
+	{ "network/label-index", ENTRY4("network", ",\"label-index\":5"),
+	  ENTRY6("network", ",\"label-index\":5"), "network" },
+	{ "network/backdoor", ENTRY4("network", ",\"backdoor\":true"), NULL, "network" },
+	{ "aggregate", ENTRY4("aggregate", ""), ENTRY6("aggregate", ""), "aggregate" },
+	{ "aggregate/as-set", ENTRY4("aggregate", ",\"as-set\":true"),
+	  ENTRY6("aggregate", ",\"as-set\":true"), "aggregate" },
+	{ "aggregate/summary-only", ENTRY4("aggregate", ",\"summary-only\":true"),
+	  ENTRY6("aggregate", ",\"summary-only\":true"), "aggregate" },
+	{ "aggregate/origin", ENTRY4("aggregate", ",\"origin\":\"igp\""),
+	  ENTRY6("aggregate", ",\"origin\":\"igp\""), "aggregate" },
+	{ "aggregate/matching-med-only", ENTRY4("aggregate", ",\"matching-med-only\":true"),
+	  ENTRY6("aggregate", ",\"matching-med-only\":true"), "aggregate" },
+	{ "aggregate/unreachable-prefix-announcement/enabled", ENTRY4("aggregate", AGGR_UPA("")),
+	  ENTRY6("aggregate", AGGR_UPA("")), "aggregate" },
+	{ "aggregate/unreachable-prefix-announcement/drop",
+	  ENTRY4("aggregate", AGGR_UPA(",\"drop\":true")),
+	  ENTRY6("aggregate", AGGR_UPA(",\"drop\":true")), "aggregate" },
+	{ "aggregate/unreachable-prefix-announcement/maximum-routes",
+	  ENTRY4("aggregate", AGGR_UPA(",\"maximum-routes\":3")),
+	  ENTRY6("aggregate", AGGR_UPA(",\"maximum-routes\":3")), "aggregate" },
+	{ "redistribute", "\"redistribute\":[{\"protocol\":\"static\"}]", NULL, "redistribute" },
+	{ "redistribute/metric", REDIST("redistribute", "\"protocol\":\"static\""), NULL,
+	  "redistribute" },
+	{ "redistribute-ospf-instance", "\"redistribute-ospf-instance\":[{\"instance\":2}]", NULL,
+	  "redistribute-ospf-instance" },
+	{ "redistribute-ospf-instance/metric",
+	  REDIST("redistribute-ospf-instance", "\"instance\":2"), NULL,
+	  "redistribute-ospf-instance" },
+	{ "redistribute-table", "\"redistribute-table\":[{\"table-id\":10}]", NULL,
+	  "redistribute-table" },
+	{ "redistribute-table/metric", REDIST("redistribute-table", "\"table-id\":10"), NULL,
+	  "redistribute-table" },
+	{ "redistribute-table-direct", "\"redistribute-table-direct\":[{\"table-id\":10}]", NULL,
+	  "redistribute-table-direct" },
+	{ "redistribute-table-direct/metric",
+	  REDIST("redistribute-table-direct", "\"table-id\":10"), NULL,
+	  "redistribute-table-direct" },
+	{ "distance-by-source", ENTRY4("distance-by-source", ",\"distance\":100"),
+	  ENTRY6("distance-by-source", ",\"distance\":100"), "distance-by-source" },
+	{ "distance-by-source/distance", ENTRY4("distance-by-source", ",\"distance\":100"),
+	  ENTRY6("distance-by-source", ",\"distance\":100"), "distance-by-source" },
+	{ "network/rd-as2", RD_ENTRY("rd-as2", "65000", P4), RD_ENTRY("rd-as2", "65000", P6),
+	  NULL },
+	{ "network/rd-as2/label", RD_ENTRY("rd-as2", "65000", P4), RD_ENTRY("rd-as2", "65000", P6),
+	  NULL },
+	{ "network/rd-ipv4", RD_ENTRY("rd-ipv4", "\"192.0.2.1\"", P4),
+	  RD_ENTRY("rd-ipv4", "\"192.0.2.1\"", P6), NULL },
+	{ "network/rd-ipv4/label", RD_ENTRY("rd-ipv4", "\"192.0.2.1\"", P4),
+	  RD_ENTRY("rd-ipv4", "\"192.0.2.1\"", P6), NULL },
+	{ "network/rd-as4", RD_ENTRY("rd-as4", "65000", P4), RD_ENTRY("rd-as4", "65000", P6),
+	  NULL },
+	{ "network/rd-as4/label", RD_ENTRY("rd-as4", "65000", P4), RD_ENTRY("rd-as4", "65000", P6),
+	  NULL },
 };
 
 /* Whether table has the row of path in af of an instance of kind. */
@@ -595,28 +680,34 @@ static void built_cases(void)
 	for (i = 0; i < array_size(built_leaves); i++) {
 		ok = true;
 		places = 0;
-		first_node(built_leaves[i].path, below, sizeof(below));
+		if (built_leaves[i].list)
+			snprintfrr(below, sizeof(below), "%s[", built_leaves[i].list);
+		else
+			first_node(built_leaves[i].path, below, sizeof(below));
 		for (af = 0; af < BGP_MODEL_AF_COUNT; af++) {
 			const char *fam = bgp_model_af_name(af);
+			const char *data = built_leaves[i].data;
+
+			if (!strncmp(fam, "ipv6", 4) && built_leaves[i].data6)
+				data = built_leaves[i].data6;
 
 			if (has_row_in(bgp_model_af_built, built_leaves[i].path, af,
 				       BGP_MODEL_AF_IN_BASE)) {
-				snprintfrr(json, sizeof(json), BGP(AF("\"%s\":{%s}")), fam,
-					   built_leaves[i].data);
+				snprintfrr(json, sizeof(json), BGP(AF("\"%s\":{%s}")), fam, data);
 				ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_OK && ok;
 				places++;
 			}
 			if (has_row_in(bgp_model_af_built, built_leaves[i].path, af,
 				       BGP_MODEL_AF_IN_VIEW)) {
 				snprintfrr(json, sizeof(json), BGP(VIEW(AF("\"%s\":{%s}"))), fam,
-					   built_leaves[i].data);
+					   data);
 				ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_OK && ok;
 				places++;
 			}
 			if (has_row_in(bgp_model_af_not_built, built_leaves[i].path, af,
 				       BGP_MODEL_AF_IN_TENANT)) {
 				snprintfrr(json, sizeof(json), TENANT(AF("\"%s\":{%s}")), fam,
-					   built_leaves[i].data);
+					   data);
 				snprintfrr(node, sizeof(node), TENANT_AF "%s/%s", fam, below);
 				ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_ERR_VALIDATION &&
 				     strstr(errmsg, node) && strstr(errmsg, BGP_MODEL_NOT_BUILT) &&
@@ -663,6 +754,70 @@ static void damp_rule_cases(void)
 		 BGP(AF("\"ipv6-unicast\":{\"dampening\":{\"enabled\":true,\"half-life\":30}}")));
 }
 
+/* The rules on the entries of the lists, with bgpd away as in mgmtd. */
+static void list_rule_cases(void)
+{
+	refused("rule: an IPv6 network in IPv4 unicast",
+		BGP(AF("\"ipv4-unicast\":{\"network\":[{" P6 "}]}")),
+		BASE_AF
+		"ipv4-unicast/network[prefix='2001:db8::/64']: " BGP_MODEL_PREFIX_NOT_OF_FAMILY);
+	refused("rule: an IPv4 aggregate in IPv6 labeled unicast",
+		BGP(AF("\"ipv6-labeled-unicast\":{\"aggregate\":[{" P4 "}]}")),
+		BASE_AF
+		"ipv6-labeled-unicast/aggregate[prefix='192.0.2.0/24']: " BGP_MODEL_PREFIX_NOT_OF_FAMILY);
+	refused("rule: an IPv6 distance-by-source in IPv4 multicast",
+		BGP(AF("\"ipv4-multicast\":{\"distance-by-source\":[{" P6 ",\"distance\":9}]}")),
+		BASE_AF
+		"ipv4-multicast/distance-by-source[prefix='2001:db8::/64']: " BGP_MODEL_PREFIX_NOT_OF_FAMILY);
+	refused_as("rule: an IPv6 prefix in an rd list of IPv4 VPN",
+		   BGP(AF("\"ipv4-vpn\":{" RD_ENTRY("rd-as2", "65000", P6) "}")),
+		   BASE_AF "ipv4-vpn/network/rd-as2[", BGP_MODEL_PREFIX_NOT_OF_FAMILY);
+	refused("rule: an IPv6 link-local network",
+		BGP(AF("\"ipv6-unicast\":{\"network\":[{\"prefix\":\"fe80::/64\"}]}")),
+		BASE_AF "ipv6-unicast/network[prefix='fe80::/64']: " BGP_MODEL_PREFIX_LINK_LOCAL);
+	refused_as("rule: an IPv6 link-local network of IPv6 VPN",
+		   BGP(AF("\"ipv6-vpn\":{" RD_ENTRY("rd-as2", "65000",
+						    "\"prefix\":\"fe80::/64\"") "}")),
+		   BASE_AF "ipv6-vpn/network/rd-as2[", BGP_MODEL_PREFIX_LINK_LOCAL);
+	accepted("rule: an aggregate of a link-local prefix, as classic",
+		 BGP(AF("\"ipv6-unicast\":{\"aggregate\":[{\"prefix\":\"fe80::/64\"}]}")));
+	refused("rule: an aggregate of an IPv4 host route",
+		BGP(AF("\"ipv4-unicast\":{\"aggregate\":[{\"prefix\":\"192.0.2.1/32\"}]}")),
+		BASE_AF "ipv4-unicast/aggregate[prefix='192.0.2.1/32']: " BGP_MODEL_AGGREGATE_HOST);
+	refused("rule: an aggregate of an IPv6 host route in a view",
+		BGP(VIEW(AF("\"ipv6-unicast\":{\"aggregate\":[{\"prefix\":\"2001:db8::1/128\"}]}"))),
+		"view v1: " VIEW_AF
+		"ipv6-unicast/aggregate[prefix='2001:db8::1/128']: " BGP_MODEL_AGGREGATE_HOST);
+	accepted("rule: an aggregate one bit shorter than a host route",
+		 BGP(AF("\"ipv4-unicast\":{\"aggregate\":[{\"prefix\":\"192.0.2.0/31\"}]}")));
+	/* the length of the address in bytes is no host route (prefix_blen() is bytes) */
+	accepted("rule: an IPv4 aggregate of length 4",
+		 BGP(AF("\"ipv4-unicast\":{\"aggregate\":[{\"prefix\":\"16.0.0.0/4\"}]}")));
+	accepted("rule: an IPv6 aggregate of length 16 in a view",
+		 BGP(VIEW(AF("\"ipv6-unicast\":{\"aggregate\":[{\"prefix\":\"2001::/16\"}]}"))));
+	refused("rule: table-direct of the main table",
+		BGP(AF("\"ipv4-unicast\":{\"redistribute-table-direct\":[{\"table-id\":254}]}")),
+		BASE_AF "ipv4-unicast/redistribute-table-direct[table-id='254']: "
+			"table-direct cannot take routing table 254");
+	refused("rule: table-direct of the local table in IPv6",
+		BGP(AF("\"ipv6-unicast\":{\"redistribute-table-direct\":[{\"table-id\":255}]}")),
+		BASE_AF "ipv6-unicast/redistribute-table-direct[table-id='255']: "
+			"table-direct cannot take routing table 255");
+	accepted("rule: table-direct of table 253",
+		 BGP(AF("\"ipv4-unicast\":{\"redistribute-table-direct\":[{\"table-id\":253}]}")));
+	refused("rule: eigrp in IPv6 is not of the family",
+		BGP(AF("\"ipv6-unicast\":{\"redistribute\":[{\"protocol\":\"eigrp\"}]}")),
+		BASE_AF "ipv6-unicast/redistribute[protocol='eigrp']: " BGP_MODEL_NOT_OF_FAMILY);
+	accepted("rule: eigrp in IPv4",
+		 BGP(AF("\"ipv4-unicast\":{\"redistribute\":[{\"protocol\":\"eigrp\"}]}")));
+	refused("rule: label-index 0",
+		BGP(AF("\"ipv4-labeled-unicast\":{\"network\":[{" P4 ",\"label-index\":0}]}")),
+		BASE_AF
+		"ipv4-labeled-unicast/network[prefix='192.0.2.0/24']: " BGP_MODEL_LABEL_INDEX_ZERO);
+	accepted("rule: label-index 1",
+		 BGP(AF("\"ipv4-labeled-unicast\":{\"network\":[{" P4 ",\"label-index\":1}]}")));
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -678,6 +833,7 @@ int main(int argc, char **argv)
 	host_bit_cases();
 	built_cases();
 	damp_rule_cases();
+	list_rule_cases();
 
 	printf("end.\n");
 
