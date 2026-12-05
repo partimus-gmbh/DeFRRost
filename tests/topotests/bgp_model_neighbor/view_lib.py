@@ -208,3 +208,28 @@ def not_in_rib(router, prefix):
         return "%s: zebra has %s: %s" % (router.name, prefix, out[prefix])
 
     return check
+
+
+def session_socket(router, address):
+    """router's established BGP socket (local port 179, an accepted one)
+    toward address, as ss -o shows it, None while there is not exactly one."""
+    out = router.cmd("ss -tnoH state established '( sport = :179 )' dst %s" % address)
+    lines = [line for line in out.splitlines() if line.strip()]
+    return lines[0] if len(lines) == 1 else None
+
+
+def keepalive_runs(router, address, runs):
+    """A check: router's accepted socket toward address runs the TCP
+    keepalive timer (runs) or no timer at all (not runs)."""
+
+    def check():
+        line = session_socket(router, address)
+        if line is None:
+            return "%s: no single accepted socket toward %s" % (router.name, address)
+        if runs and "timer:(keepalive," in line:
+            return None
+        if not runs and "timer:(" not in line:
+            return None
+        return "%s: the socket toward %s: %s" % (router.name, address, line)
+
+    return check
