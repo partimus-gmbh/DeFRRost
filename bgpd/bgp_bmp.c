@@ -1128,11 +1128,8 @@ static bool bmp_prepolicy_covers(struct bgp *bgp, afi_t afi, safi_t safi, struct
  */
 static int bmp_adj_in_needed(struct peer *peer, afi_t afi, safi_t safi)
 {
-	/* labeled-unicast routes live in the unicast table */
-	if (safi == SAFI_LABELED_UNICAST)
-		safi = SAFI_UNICAST;
-
-	return bmp_prepolicy_covers(peer->bgp, afi, safi, NULL);
+	/* the routes of the family are in its RIB */
+	return bmp_prepolicy_covers(peer->bgp, afi, bgp_rib_safi(safi), NULL);
 }
 
 /* enable path: peers newly covered by pre-policy monitoring have their

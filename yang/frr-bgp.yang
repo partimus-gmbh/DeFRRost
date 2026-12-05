@@ -1630,7 +1630,9 @@ module frr-bgp {
       "Route selection and RIB settings of one family.";
     container maximum-paths {
       description
-        "Equal-cost multipath.";
+        "Equal-cost multipath. Not in labeled unicast: its received
+         routes are selected in the unicast RIB, with the maximum-paths
+         of unicast.";
       leaf ebgp {
         type uint16 {
           range "1..max";
@@ -1815,7 +1817,9 @@ module frr-bgp {
         description
           "The prefix is installed with the local distance and not
            advertised, so an IGP route is preferred over an eBGP one.
-           IPv4 only.";
+           IPv4 unicast and multicast. Not in labeled unicast: its
+           received routes are installed from the unicast RIB, with the
+           backdoor of a network of IPv4 unicast.";
       }
     }
   }

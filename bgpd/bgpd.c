@@ -3542,8 +3542,9 @@ static bool non_peergroup_deactivate_af(struct peer *peer, afi_t afi,
 			if (peer_active_nego(peer)) {
 				bgp_capability_send(peer->connection, afi, safi,
 						    CAPABILITY_CODE_MP, CAPABILITY_ACTION_UNSET);
+				/* what the family taught goes, from its RIB (bgp_rib_safi()) */
 				bgp_clear_route(peer, afi, safi);
-				peer->pcount[afi][safi] = 0;
+				peer->pcount[afi][bgp_rib_safi(safi)] = 0;
 			} else {
 				peer_set_last_reset(peer, PEER_DOWN_NEIGHBOR_DELETE);
 				peer_notify_config_change(peer->connection);

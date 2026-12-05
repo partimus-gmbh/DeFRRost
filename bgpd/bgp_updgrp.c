@@ -124,6 +124,8 @@ static void conf_copy(struct peer *dst, struct peer *src, afi_t afi,
 {
 	struct bgp_filter *srcfilter;
 	struct bgp_filter *dstfilter;
+	/* the slot of the addpath type (bgp_cfg_safi()) */
+	safi_t tx_safi = bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi);
 
 	srcfilter = &src->filter[afi][safi];
 	dstfilter = &dst->filter[afi][safi];
@@ -144,9 +146,8 @@ static void conf_copy(struct peer *dst, struct peer *src, afi_t afi,
 	dst->af_cap[afi][safi] = src->af_cap[afi][safi];
 	dst->afc_nego[afi][safi] = src->afc_nego[afi][safi];
 	dst->orf_plist[afi][safi] = src->orf_plist[afi][safi];
-	dst->addpath_type[afi][safi] = src->addpath_type[afi][safi];
-	dst->addpath_best_selected[afi][safi] =
-		src->addpath_best_selected[afi][safi];
+	dst->addpath_type[afi][tx_safi] = src->addpath_type[afi][tx_safi];
+	dst->addpath_best_selected[afi][tx_safi] = src->addpath_best_selected[afi][tx_safi];
 	dst->addpath_paths_limit[afi][safi] =
 		src->addpath_paths_limit[afi][safi];
 	dst->local_as = src->local_as;
@@ -364,8 +365,10 @@ static unsigned int updgrp_hash_key_make(const void *p)
 	key = jhash_1word(peer->sub_sort, key); /* OAD */
 	key = jhash_1word((peer->flags & PEER_UPDGRP_FLAGS), key);
 	key = jhash_1word((flags & PEER_UPDGRP_AF_FLAGS), key);
-	key = jhash_1word((uint32_t)peer->addpath_type[afi][safi], key);
-	key = jhash_1word(peer->addpath_best_selected[afi][safi], key);
+	key = jhash_1word((uint32_t)peer->addpath_type[afi][bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi)],
+			  key);
+	key = jhash_1word(peer->addpath_best_selected[afi][bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi)],
+			  key);
 	key = jhash_1word(peer->addpath_paths_limit[afi][safi].receive, key);
 	key = jhash_1word(peer->addpath_paths_limit[afi][safi].send, key);
 	key = jhash_1word((peer->cap & PEER_UPDGRP_CAP_FLAGS), key);
@@ -497,14 +500,12 @@ static unsigned int updgrp_hash_key_make(const void *p)
 			   (intmax_t)CHECK_FLAG(peer->flags, PEER_UPDGRP_FLAGS),
 			   (intmax_t)CHECK_FLAG(flags, PEER_UPDGRP_AF_FLAGS));
 		zlog_debug("%pBP Update Group Hash: addpath: %u UpdGrpCapFlag: %ju UpdGrpCapAFFlag: %u route_adv: %u change local as: %u, as_path_loop_detection: %d",
-			   peer, (uint32_t)peer->addpath_type[afi][safi],
-			   (intmax_t)CHECK_FLAG(peer->cap,
-						PEER_UPDGRP_CAP_FLAGS),
-			   CHECK_FLAG(peer->af_cap[afi][safi],
-				      PEER_UPDGRP_AF_CAP_FLAGS),
+			   peer,
+			   (uint32_t)peer->addpath_type[afi][bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi)],
+			   (intmax_t)CHECK_FLAG(peer->cap, PEER_UPDGRP_CAP_FLAGS),
+			   CHECK_FLAG(peer->af_cap[afi][safi], PEER_UPDGRP_AF_CAP_FLAGS),
 			   peer->v_routeadv, peer->change_local_as,
-			   !!CHECK_FLAG(peer->flags,
-					PEER_FLAG_AS_LOOP_DETECTION));
+			   !!CHECK_FLAG(peer->flags, PEER_FLAG_AS_LOOP_DETECTION));
 		zlog_debug("%pBP Update Group Hash: addpath paths-limit: (send %u, receive %u)",
 			   peer, peer->addpath_paths_limit[afi][safi].send,
 			   peer->addpath_paths_limit[afi][safi].receive);
@@ -608,11 +609,13 @@ static bool updgrp_hash_cmp(const void *p1, const void *p2)
 	if ((flags1 & PEER_UPDGRP_AF_FLAGS) != (flags2 & PEER_UPDGRP_AF_FLAGS))
 		return false;
 
-	if (pe1->addpath_type[afi][safi] != pe2->addpath_type[afi][safi])
+	if (pe1->addpath_type[afi][bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi)] !=
+	    pe2->addpath_type[afi][bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi)])
 		return false;
 
 	/* the rest of the hash's addpath key: a collision must not join two numbers */
-	if (pe1->addpath_best_selected[afi][safi] != pe2->addpath_best_selected[afi][safi])
+	if (pe1->addpath_best_selected[afi][bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi)] !=
+	    pe2->addpath_best_selected[afi][bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi)])
 		return false;
 
 	if (pe1->addpath_paths_limit[afi][safi].send != pe2->addpath_paths_limit[afi][safi].send ||
@@ -2486,10 +2489,9 @@ bool bgp_addpath_encode_tx(struct peer *peer, afi_t afi, safi_t safi)
 bool bgp_addpath_capable(struct bgp_path_info *bpi, struct peer *peer,
 			 afi_t afi, safi_t safi)
 {
-	return (bgp_addpath_tx_path(peer->addpath_type[afi][safi], bpi) ||
-		(safi == SAFI_LABELED_UNICAST &&
-		 bgp_addpath_tx_path(peer->addpath_type[afi][SAFI_UNICAST],
-				     bpi)));
+	/* the type is read from its slot (bgp_cfg_safi()) */
+	return bgp_addpath_tx_path(peer->addpath_type[afi][bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi)],
+				   bpi);
 }
 
 bool bgp_check_selected(struct bgp_path_info *bpi, struct peer *peer,

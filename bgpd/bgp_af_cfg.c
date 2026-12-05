@@ -982,18 +982,28 @@ static void bgp_af_nexthop_prefer_global_write(struct bgp *bgp, afi_t afi, safi_
 {
 	struct listnode *node;
 	struct peer *peer;
+	safi_t rx_safi;
 
 	if (bgp->nexthop_prefer_global[afi][safi] == enable)
 		return;
 	bgp->nexthop_prefer_global[afi][safi] = enable;
-	if (!bgp_session_held()) {
-		bgp_clear_soft_in(bgp, afi, safi);
-		return;
+	/*
+	 * Every wire family that reads the setting from this slot
+	 * (bgp_cfg_safi()) takes its routes again: labeled unicast too, for
+	 * the slot of unicast.
+	 */
+	FOREACH_SAFI (rx_safi) {
+		if (bgp_cfg_safi(BGP_CFG_RX_PATH, rx_safi) != safi)
+			continue;
+		if (!bgp_session_held()) {
+			bgp_clear_soft_in(bgp, afi, rx_safi);
+			continue;
+		}
+		/* held: one inbound replay per peer and family at the release (bgp_session_hold.h) */
+		for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
+			if (peer->afc[afi][rx_safi])
+				bgp_peer_in_replay(peer, afi, rx_safi, false);
 	}
-	/* held: one inbound replay per peer and family at the release (bgp_session_hold.h) */
-	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
-		if (peer->afc[afi][safi])
-			bgp_peer_in_replay(peer, afi, safi, false);
 }
 
 enum bgp_cfg_result bgp_af_nexthop_prefer_global_set(struct bgp *bgp, afi_t afi, safi_t safi)

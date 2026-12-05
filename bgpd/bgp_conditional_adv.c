@@ -206,13 +206,8 @@ static void bgp_conditional_adv_timer(struct event *t)
 			if (!peer->afc_nego[afi][safi])
 				continue;
 
-			/* labeled-unicast routes are installed in the unicast
-			 * table so in order to display the correct PfxRcd value
-			 * we must look at SAFI_UNICAST
-			 */
-			pfx_rcd_safi = (safi == SAFI_LABELED_UNICAST)
-					       ? SAFI_UNICAST
-					       : safi;
+			/* the routes of the family are in its RIB */
+			pfx_rcd_safi = bgp_rib_safi(safi);
 
 			table = bgp->rib[afi][pfx_rcd_safi];
 			if (!table)

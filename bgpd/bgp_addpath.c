@@ -139,8 +139,8 @@ void bgp_addpath_free_info_data(struct bgp_addpath_info_data *d,
 uint32_t bgp_addpath_id_for_peer(struct peer *peer, afi_t afi, safi_t safi,
 				struct bgp_addpath_info_data *d)
 {
-	if (safi == SAFI_LABELED_UNICAST)
-		safi = SAFI_UNICAST;
+	/* the slot of the addpath type (bgp_cfg_safi()) */
+	safi = bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi);
 
 	if (peer->addpath_type[afi][safi] < BGP_ADDPATH_MAX)
 		return d->addpath_tx_id[peer->addpath_type[afi][safi]];
@@ -218,8 +218,8 @@ static void bgp_addpath_flush_type_rn(struct bgp *bgp, afi_t afi, safi_t safi,
 {
 	struct bgp_path_info *pi;
 
-	if (safi == SAFI_LABELED_UNICAST)
-		safi = SAFI_UNICAST;
+	/* the IDs of the paths of the RIB (bgp_rib_safi()) */
+	safi = bgp_rib_safi(safi);
 
 	idalloc_drain_pool(
 		bgp->tx_addpath.id_allocators[afi][safi][addpath_type],
@@ -249,8 +249,8 @@ static void bgp_addpath_flush_type(struct bgp *bgp, afi_t afi, safi_t safi,
 {
 	struct bgp_dest *dest, *ndest;
 
-	if (safi == SAFI_LABELED_UNICAST)
-		safi = SAFI_UNICAST;
+	/* the IDs of the paths of the RIB (bgp_rib_safi()) */
+	safi = bgp_rib_safi(safi);
 
 	for (dest = bgp_table_top(bgp->rib[afi][safi]); dest;
 	     dest = bgp_route_next(dest)) {
@@ -302,8 +302,8 @@ static void bgp_addpath_populate_type(struct bgp *bgp, afi_t afi, safi_t safi,
 	char buf[200];
 	struct id_alloc *allocator;
 
-	if (safi == SAFI_LABELED_UNICAST)
-		safi = SAFI_UNICAST;
+	/* the IDs of the paths of the RIB (bgp_rib_safi()) */
+	safi = bgp_rib_safi(safi);
 
 	snprintf(buf, sizeof(buf), "Addpath ID Allocator %s:%d/%d",
 		 bgp_addpath_names(addpath_type)->config_name, (int)afi,
@@ -454,8 +454,8 @@ void bgp_addpath_set_peer_type(struct peer *peer, afi_t afi, safi_t safi,
 	struct peer *tmp_peer;
 	struct peer_group *group;
 
-	if (safi == SAFI_LABELED_UNICAST)
-		safi = SAFI_UNICAST;
+	/* the slot of the addpath type (bgp_cfg_safi()) */
+	safi = bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi);
 
 	if (addpath_type == BGP_ADDPATH_NONE && peer->group &&
 	    !CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
@@ -535,8 +535,8 @@ void bgp_addpath_update_ids(struct bgp *bgp, struct bgp_dest *bn, afi_t afi,
 	struct bgp_path_info *pi;
 	struct id_alloc_pool **pool_ptr;
 
-	if (safi == SAFI_LABELED_UNICAST)
-		safi = SAFI_UNICAST;
+	/* the IDs of the paths of the RIB (bgp_rib_safi()) */
+	safi = bgp_rib_safi(safi);
 
 	for (i = 0; i < BGP_ADDPATH_MAX; i++) {
 		struct id_alloc *alloc =
