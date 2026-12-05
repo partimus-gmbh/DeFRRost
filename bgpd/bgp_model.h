@@ -36,6 +36,8 @@ extern void bgp_model_init(struct event_loop *master, void (*end)(void));
 extern void bgp_model_terminate(void);
 
 extern const struct frr_yang_module_info frr_bgp_info;
+/* The l3vpn entries of frr-services, the tenants, as bgpd's objects (bgp_model.c). */
+extern const struct frr_yang_module_info frr_services_bgpd_info;
 /* The match lists and aliases of BGP (frr-bgp-policy), bgpd/bgp_model_policy.c. */
 extern const struct frr_yang_module_info frr_bgp_policy_info;
 

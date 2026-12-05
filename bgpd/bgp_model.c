@@ -8,7 +8,9 @@
  * where the two differ. The views (/frr-bgp:bgp/view) belong to the same
  * object: its finish compares each with the view bgpd runs. What bgpd
  * refuses is refused by the validation of the candidate, before anything
- * is applied.
+ * is applied. Each tenant (/frr-services:services/l3vpn) is an object too,
+ * and a commit is applied once, whole, by the first finish
+ * of its transaction (bgp_model_commit_apply()).
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -36,8 +38,9 @@
 #include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_vty.h"
 
-#define BGP_BASE   "/frr-bgp:bgp"
-#define BGP_TENANT "/frr-services:services/l3vpn/frr-bgp:bgp"
+#define BGP_BASE "/frr-bgp:bgp"
+/* the tenants' object is their l3vpn entry */
+#define L3VPN "/frr-services:services/l3vpn"
 
 static bool model_mode;
 static struct mgmt_be_client *bgp_be_client;
@@ -1644,46 +1647,96 @@ static void bgp_model_instances_neighbors_apply(const struct lyd_node *new)
 }
 
 /*
- * The base instance, then the views: the settings of the process are in
- * place before a view is made (base_apply), so that it listens with them.
- * The sessions are held over the whole finish, instance rows included:
- * each peer gets one session action at its end (bgp_session_hold.h).
+ * The BGP of a tenant (l3vpn/frr-bgp:bgp) is not built yet: a tenant that
+ * writes a leaf of it, or has an entry of one of its lists, is logged as
+ * a defect of the validation, nothing of it is applied. An l3vpn entry
+ * alone has the node with its defaults only (LYD_DEFAULT): no BGP.
  */
-static void bgp_model_base_finish_held(struct nb_cb_apply_finish_args *args)
+static void bgp_model_tenants_not_built(const struct lyd_node *new)
 {
-	bgp_session_hold_scope();
+	const struct lyd_node *l3vpn, *bgp;
+	struct ly_set *set = NULL;
+	char xpath[XPATH_MAXLEN];
 
-	if (args->deleted) {
-		bgp_model_base_apply(args->dnode, NULL);
-		bgp_model_views_apply(NULL);
-	} else {
-		bgp_model_base_apply(args->old_dnode, args->dnode);
-		bgp_model_views_apply(args->dnode);
-		/* the neighbors of every instance after all rows */
-		bgp_model_instances_neighbors_apply(args->dnode);
+	if (!new || lyd_find_xpath(new, L3VPN, &set) != LY_SUCCESS) {
+		ly_set_free(set, NULL);
+		return;
 	}
+	for (uint32_t at = 0; at < set->count; at++) {
+		l3vpn = set->dnodes[at];
+		bgp = yang_dnode_get(l3vpn, "frr-bgp:bgp");
+		if (!bgp || CHECK_FLAG(bgp->flags, LYD_DEFAULT))
+			continue;
+		yang_dnode_get_path(bgp, xpath, sizeof(xpath));
+		zlog_err("%s: the BGP of a tenant is not built yet, nothing was applied", xpath);
+	}
+	ly_set_free(set, NULL);
 }
 
-static void bgp_model_base_finish(struct nb_cb_apply_finish_args *args)
+/*
+ * The tree, old (the running one, NULL: empty) against new (the one
+ * committed, NULL: empty), for every instance in one pass: the base
+ * instance, then the views (the settings of the process are in place
+ * before a view is made, base_apply(), so that it listens with them), the
+ * neighbors of every instance after all rows, then the tenants. The
+ * sessions are held over the whole apply, instance rows included: each
+ * peer gets one session action at its end (bgp_session_hold.h).
+ */
+static void bgp_model_tree_apply_held(const struct lyd_node *old, const struct lyd_node *new)
 {
+	const struct lyd_node *was = old ? yang_dnode_get(old, BGP_BASE) : NULL;
+	const struct lyd_node *is = new ? yang_dnode_get(new, BGP_BASE) : NULL;
+
+	bgp_session_hold_scope();
+
+	bgp_model_base_apply(was, is);
+	bgp_model_views_apply(is);
+	/* the neighbors of every instance after all rows */
+	if (is)
+		bgp_model_instances_neighbors_apply(is);
+	bgp_model_tenants_not_built(new);
+}
+
+/*
+ * One apply per transaction: every object of a
+ * commit (the base instance, each l3vpn entry) has a finish, the lib
+ * calls them in an order of its own (deleted objects first, then by the
+ * address of their nodes), and the order the instances need (the base
+ * before what the tenants leak, the tenants' leaks gone before the base
+ * ends) is not that one. So the first finish of a transaction applies the
+ * whole tree and the others find it applied. by is the object whose
+ * finish runs, for the debug log.
+ */
+static void bgp_model_commit_apply(const struct lyd_node *old, const struct lyd_node *new,
+				   const struct lyd_node *by)
+{
+	static uint64_t done;
+	uint64_t transaction = nb_transaction_open();
+	char xpath[XPATH_MAXLEN];
 	struct timeval start;
 
+	yang_dnode_get_path(by, xpath, sizeof(xpath));
+	if (transaction && transaction == done) {
+		zlog_debug("BGP model: transaction %llu is applied already, the finish of %s adds nothing",
+			   (unsigned long long)transaction, xpath);
+		return;
+	}
+	done = transaction;
+	zlog_debug("BGP model: transaction %llu is applied once, by the finish of %s",
+		   (unsigned long long)transaction, xpath);
 	monotime(&start);
-	bgp_model_base_finish_held(args);
+	bgp_model_tree_apply_held(old, new);
 	applied_in(&start, "the commit");
 }
 
 /*
- * The BGP of a tenant (/frr-services:services/l3vpn/frr-bgp:bgp) is not built
- * yet: bgpd does not ask mgmtd for it, so no commit of it arrives here. The
- * node is an object so that its settings need no callbacks of their own.
+ * The finish of every object of bgpd: the base instance (/frr-bgp:bgp)
+ * and the l3vpn entries (frr_services_bgpd_info). The running tree is
+ * replaced only after the finishes: it is the old tree.
  */
-static void bgp_model_tenant_finish(struct nb_cb_apply_finish_args *args)
+static void bgp_model_object_finish(struct nb_cb_apply_finish_args *args)
 {
-	char xpath[XPATH_MAXLEN];
-
-	yang_dnode_get_path(args->dnode, xpath, sizeof(xpath));
-	zlog_err("%s: the BGP of a tenant is not built yet, nothing was applied", xpath);
+	bgp_model_commit_apply(running_config->dnode, args->tree, args->dnode);
 }
 
 /* clang-format off */
@@ -1693,12 +1746,7 @@ const struct frr_yang_module_info frr_bgp_info = {
 	.nodes = {
 		{
 			.xpath = BGP_BASE,
-			.cbs.apply_finish = bgp_model_base_finish,
-			.cbs.flags = F_NB_CB_FINISH_OBJECT,
-		},
-		{
-			.xpath = BGP_TENANT,
-			.cbs.apply_finish = bgp_model_tenant_finish,
+			.cbs.apply_finish = bgp_model_object_finish,
 			.cbs.flags = F_NB_CB_FINISH_OBJECT,
 		},
 		{
@@ -1707,9 +1755,39 @@ const struct frr_yang_module_info frr_bgp_info = {
 	}
 };
 
+/*
+ * frr-services is zebra's module: bgpd implements only the l3vpn entries,
+ * as objects. An entry is the tenant: its vrf leaf
+ * names the tenant's VRF, its frr-bgp:bgp node (frr-bgp augments it, and
+ * those nodes are below the object) holds the tenant's BGP. The rest of
+ * the module has no callbacks in bgpd (ignore_cfg_cbs) and bgpd does not
+ * subscribe to it.
+ */
+const struct frr_yang_module_info frr_services_bgpd_info = {
+	.name = "frr-services",
+	.ignore_cfg_cbs = true,
+	.nodes = {
+		{
+			.xpath = L3VPN,
+			.cbs.apply_finish = bgp_model_object_finish,
+			.cbs.flags = F_NB_CB_FINISH_OBJECT,
+		},
+		{
+			.xpath = NULL,
+		},
+	}
+};
+
+/*
+ * Of an l3vpn entry bgpd takes the vrf leaf and the BGP: mgmtd sends the
+ * entry itself with them (its path is a prefix of both), not the other
+ * nodes of the entry, which are zebra's.
+ */
 static const char *const bgp_config_xpaths[] = {
 	BGP_BASE,
 	"/frr-bgp-policy:bgp-policy",
+	L3VPN "/vrf",
+	L3VPN "/frr-bgp:bgp",
 };
 
 /*
@@ -1769,28 +1847,13 @@ void bgp_model_out_line(struct bgp_cfg_out *out, char *buf, size_t len)
  * stays. A transaction of mgmtd that is prepared and not applied yet
  * applies its tree with the new defaults when it is applied.
  */
-static void bgp_model_defaults_change_held(void)
-{
-	const struct lyd_node *base = NULL;
-
-	/* one session action per peer, as in the finish */
-	bgp_session_hold_scope();
-	if (running_config->dnode)
-		base = yang_dnode_get(running_config->dnode, BGP_BASE);
-	if (!base)
-		return;
-	bgp_model_base_apply(base, base);
-	bgp_model_views_apply(base);
-	/* the neighbors of every instance, as in the finish */
-	bgp_model_instances_neighbors_apply(base);
-}
-
 static int bgp_model_defaults_change(void)
 {
 	struct timeval start;
 
 	monotime(&start);
-	bgp_model_defaults_change_held();
+	/* the apply of a commit, the running tree as old and new */
+	bgp_model_tree_apply_held(running_config->dnode, running_config->dnode);
 	applied_in(&start, "the running tree under the new defaults");
 	return 0;
 }
