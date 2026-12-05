@@ -1,0 +1,420 @@
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+What the modules of bgp_model_neighbor_af share (the settings of a
+neighbor in its families, policy side).
+
+r1 runs mgmtd and bgpd in model mode (bgpd --model, AS 65001), r2 and r3
+run a classic bgpd. r1 and r2 share the switch s1 (192.0.2.1 and .2), r1
+and r3 the switch s2 (198.51.100.1 and .3), so that a next hop of r3 is
+not on r2's subnet and r1 sends r2 its own address unless it keeps the
+next hop. r2 and r3 log their neighbor events (debug bgp neighbor-events
+in their frr.conf). Each module configures BGP itself.
+
+A promise is observed where it shows: at r2 (the routes and next hops r1
+sends, its session, NOTIFICATIONs and ROUTE-REFRESHes), in r1's BGP table
+(the routes r1 takes), or, where neither shows it, in what r1's bgpd runs
+with (show bgp state-text), never in the configured JSON of r1 alone.
+r1's tree is put whole (edit replace) with each commit, so that one commit
+can add and remove at once.
+"""
+
+import copy
+import json
+import os
+
+from lib import topotest
+from lib.mgmt_edit import config, config_loads_ok, edit_ok
+from lib.topogen import Topogen
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+
+R1 = "192.0.2.1"
+R2 = "192.0.2.2"
+R1_S2 = "198.51.100.1"
+R3 = "198.51.100.3"
+
+BGP = "/frr-bgp:bgp"
+MODULE = "frr-bgp:bgp"
+
+# r1's instance: no policy needed for eBGP, an administrative shutdown that
+# stays one at the other end, every neighbor tried every second.
+INSTANCE = {
+    "autonomous-system": 65001,
+    "ebgp-requires-policy": False,
+    "send-hard-reset-on-administrative-reset": False,
+    "neighbor-defaults": {"timers": {"connect-retry": 1}},
+}
+
+
+def start(request, names=("r1", "r2")):
+    """r1 with bgpd --model, the others with a classic bgpd: r2 on s1 with
+    r1, r3 on s2 with r1."""
+    links = {"s1": ("r1", "r2")}
+    if "r3" in names:
+        links["s2"] = ("r1", "r3")
+    tgen = Topogen(links, request.module.__name__)
+    tgen.start_topology()
+    for name in names:
+        if name == "r1":
+            tgen.gears[name].load_frr_config(extra_daemons=[("bgpd", "--model")])
+        else:
+            tgen.gears[name].load_frr_config(extra_daemons=["bgpd"])
+    tgen.start_router()
+    return tgen
+
+
+def loads_ok(tgen):
+    "Every router's frr.conf loaded with exit 0 (lib.mgmt_edit.config_loads_ok)."
+    for router in tgen.routers().values():
+        config_loads_ok(router)
+
+
+def wait_for(check, what, count=60, wait=1):
+    """Run check until it answers None, at most count times wait seconds
+    apart (topotest.run_and_expect()). Fail with what and its last answer."""
+    _, result = topotest.run_and_expect(check, None, count=count, wait=wait)
+    assert result is None, "%s: %s" % (what, result)
+
+
+def backend(router, present=True):
+    "A check: bgpd is (present) or is not a backend of router's mgmtd."
+
+    def check():
+        out = router.vtysh_cmd("show mgmt backend-adapter all")
+        if ("bgpd" in out) == present:
+            return None
+        return "bgpd %s a backend of mgmtd: %s" % (
+            "is not" if present else "is still",
+            out,
+        )
+
+    return check
+
+
+def put(r1, tree):
+    "Replace r1's /frr-bgp:bgp by tree in one commit: it must succeed."
+    edit_ok(r1, "replace", BGP, {MODULE: tree})
+
+
+def tree_of(neighbors, groups=None):
+    "r1's instance with the neighbor and peer-group entries given (copied)."
+    tree = copy.deepcopy(INSTANCE)
+    if groups:
+        tree["peer-group"] = copy.deepcopy(groups)
+    tree["neighbor"] = copy.deepcopy(neighbors)
+    return tree
+
+
+def classic(router, text):
+    "Configure a classic router from 'configure terminal' on: it must succeed."
+    config(router, "configure terminal\n" + text)
+
+
+def classic_peer(router, local_as, r1_address, extra=""):
+    """router's classic instance with r1 (at r1_address) as neighbor, tried
+    every second, plus the lines of extra."""
+    classic(
+        router,
+        "router bgp %s\n"
+        " no bgp ebgp-requires-policy\n"
+        " no bgp network import-check\n"
+        " neighbor %s remote-as 65001\n"
+        " neighbor %s timers connect 1\n%s" % (local_as, r1_address, r1_address, extra),
+    )
+
+
+def neighbor(router, address):
+    "bgpd's answer about one neighbor (show bgp neighbors X json), {} if none."
+    reply = json.loads(router.vtysh_cmd("show bgp neighbors %s json" % address))
+    return reply.get(address, {})
+
+
+def stat(router, address, key):
+    "One counter of the messages router exchanged with address (messageStats)."
+    return neighbor(router, address).get("messageStats", {}).get(key, 0)
+
+
+def established(router, address):
+    "A check: router's session to address is Established."
+
+    def check():
+        got = neighbor(router, address).get("bgpState")
+        if got == "Established":
+            return None
+        return "%s: the session to %s is %s" % (router.name, address, got)
+
+    return check
+
+
+def session(router, address):
+    """What tells one session from the next at router: its NOTIFICATIONs
+    received, its count of established sessions and its uptime."""
+    got = neighbor(router, address)
+    return {
+        "notes": got.get("messageStats", {}).get("notificationsRecv", 0),
+        "connections": got.get("connectionsEstablished", 0),
+        "up": got.get("bgpTimerUpMsec", 0),
+    }
+
+
+def stays_up(router, address, before, by_ms=2000):
+    """A check: the session of before (session()) is still the one at
+    router, Established, with no NOTIFICATION more, and its uptime grew by
+    by_ms at least."""
+
+    def check():
+        now = session(router, address)
+        state = neighbor(router, address).get("bgpState")
+        if state != "Established":
+            return "%s: the session to %s is %s" % (router.name, address, state)
+        if (
+            now["notes"] != before["notes"]
+            or now["connections"] != before["connections"]
+        ):
+            return "%s: the session to %s was replaced: %s -> %s" % (
+                router.name,
+                address,
+                before,
+                now,
+            )
+        if now["up"] < before["up"] + by_ms:
+            return "%s: uptime to %s %s ms, waiting for %s" % (
+                router.name,
+                address,
+                now["up"],
+                before["up"] + by_ms,
+            )
+        return None
+
+    return check
+
+
+def reset_once(router, address, count):
+    """A check: router's session to address is Established again after
+    exactly count NOTIFICATIONs received in all."""
+
+    def check():
+        notes = session(router, address)["notes"]
+        if notes != count:
+            return "%s received %s NOTIFICATIONs from %s, not %s" % (
+                router.name,
+                notes,
+                address,
+                count,
+            )
+        state = neighbor(router, address).get("bgpState")
+        if state != "Established":
+            return "%s: the session to %s is %s" % (router.name, address, state)
+        return None
+
+    return check
+
+
+def after_change(router, address, before, reset):
+    """Wait for what a commit does to router's session to address: one
+    reset (one NOTIFICATION more, then Established, and no second one
+    after), or none (the same session, its uptime grows). before:
+    session() before the commit."""
+    if reset:
+        wait_for(
+            reset_once(router, address, before["notes"] + 1),
+            "%s: no single reset" % router.name,
+        )
+        before = session(router, address)
+    wait_for(
+        stays_up(router, address, before),
+        "%s: the session changed" % router.name,
+    )
+
+
+def state_text(router):
+    "What bgpd runs with, as the classic writer prints it (show bgp state-text)."
+    return router.vtysh_cmd("show bgp state-text")
+
+
+def family_lines(router, family_header, instance_header="router bgp 65001"):
+    """The lines of one address-family block of an instance in what bgpd
+    runs with, stripped; [] where bgpd prints no such block.
+    family_header: "address-family ipv4 unicast"."""
+    lines = state_text(router).splitlines()
+    if instance_header not in lines:
+        return []
+    block = []
+    inside = False
+    for line in lines[lines.index(instance_header) + 1 :]:
+        if line == "exit":
+            break
+        if line.strip() == family_header:
+            inside = True
+        elif line.strip() == "exit-address-family":
+            inside = False
+        elif inside:
+            block.append(line.strip())
+    return block
+
+
+def lines_are(router, family_header, want, prefix):
+    """A check: of the lines of a family block (family_lines()) that start
+    with prefix, bgpd prints exactly want (a list)."""
+
+    def check():
+        got = [
+            line
+            for line in family_lines(router, family_header)
+            if line.startswith(prefix)
+        ]
+        if got == want:
+            return None
+        return "%s (%s): %s, not %s" % (family_header, prefix, got, want)
+
+    return check
+
+
+def paths(router, prefix, safi="unicast"):
+    "The paths of prefix in router's BGP table (show bgp ipv4 SAFI PREFIX json)."
+    out = router.vtysh_cmd("show bgp ipv4 %s %s json" % (safi, prefix))
+    return json.loads(out).get("paths", [])
+
+
+def path_from(router, prefix, address):
+    "router's path of prefix from the peer at address, None without one."
+    for path in paths(router, prefix):
+        if path.get("peer", {}).get("peerId") == address:
+            return path
+    return None
+
+
+def next_hop_is(router, prefix, address, want):
+    """A check: router has prefix from address with the next hop want, or
+    no path from address where want is None."""
+
+    def check():
+        path = path_from(router, prefix, address)
+        if path is None:
+            return (
+                None
+                if want is None
+                else "%s has no %s from %s"
+                % (
+                    router.name,
+                    prefix,
+                    address,
+                )
+            )
+        got = path.get("nexthops", [{}])[0].get("ip")
+        if got == want:
+            return None
+        return "%s: %s from %s has the next hop %s, not %s" % (
+            router.name,
+            prefix,
+            address,
+            got,
+            want,
+        )
+
+    return check
+
+
+def log_length(router, daemon="bgpd"):
+    "The length of daemon's log of router, to read what comes after."
+    return len(router.run("cat %s/%s.log" % (router.gearlogdir, daemon)))
+
+
+def log_since(router, at, daemon="bgpd"):
+    "The lines of daemon's log of router from the length at on."
+    return router.run("cat %s/%s.log" % (router.gearlogdir, daemon))[at:].splitlines()
+
+
+def write_file(router, path, content):
+    "Write a file in router that the daemons can read: mgmtd runs as frr."
+    fname = topotest.get_file(content)
+    try:
+        router.cmd_raises("cp %s %s" % (fname, path))
+        router.cmd_raises("chown frr:frr %s && chmod 0644 %s" % (path, path))
+    finally:
+        os.unlink(fname)
+
+
+def restart_bgpd(router):
+    "Stop and start router's bgpd; a model one takes mgmtd's running at its start."
+    router.net.killRouterDaemons(["bgpd"])
+    wait_for(backend(router, present=False), "bgpd did not stop")
+    router.net.startRouterDaemons(["bgpd"])
+    config_loads_ok(router)
+    wait_for(backend(router), "bgpd did not come back")
+
+
+def same_tree(tgen, observe, what):
+    """The tree the live edits reached gives what observe() gives now (the
+    caller waited for it), also when r1 comes to it from a cold start:
+    after a restart of bgpd alone, which takes mgmtd's running, and after
+    write memory and a restart of the whole router, which loads the saved
+    file. observe() reads r2 or r1's BGP table or bgpd's state, never r1's
+    configured JSON. The topology's frr.conf of r1 goes back in place at the
+    end, so that a later start does not load the tree saved here."""
+    r1 = tgen.gears["r1"]
+    live = observe()
+
+    def same(when):
+        def check():
+            got = observe()
+            if got == live:
+                return None
+            return "%s %s: %s, live %s" % (what, when, got, live)
+
+        return check
+
+    restart_bgpd(r1)
+    wait_for(same("after a restart of bgpd"), what, count=90)
+    try:
+        assert "[OK]" in r1.vtysh_cmd("write memory")
+        r1.stop()
+        r1.start()
+        config_loads_ok(r1)
+        wait_for(backend(r1), "bgpd did not come back")
+        wait_for(same("after a cold start"), what, count=90)
+    finally:
+        with open(os.path.join(CWD, "r1", "frr.conf")) as conf:
+            write_file(r1, "/etc/frr/frr.conf", conf.read())
+
+
+def set_leaf(entry, path, value):
+    """Write value at the leaf path ("address-family/ipv4-unicast/weight")
+    of entry (a dict of r1's tree), or remove the leaf where value is None."""
+    parts = path.split("/")
+    node = entry
+    for part in parts[:-1]:
+        node = node.setdefault(part, {})
+    if value is None:
+        node.pop(parts[-1], None)
+    else:
+        node[parts[-1]] = value
+
+
+def entry_of(tree, layer):
+    "The entry of layer in tree: the peer-group G ('group') or the neighbor r2."
+    if layer == "group":
+        return tree["peer-group"][0]
+    return tree["neighbor"][0]
+
+
+def steps(on, off):
+    """The steps of a leaf with the values on and off: (layer, value
+    written, None: removed; the value r2 resolves to, None: unset at both
+    layers). Each layer has on, off and unset, r2 has each value under G's
+    other one, and r2's removal gives G's value back."""
+    return [
+        ("group", on, on),
+        ("neighbor", off, off),
+        ("neighbor", None, on),
+        ("group", off, off),
+        ("neighbor", on, on),
+        ("neighbor", None, off),
+        ("group", None, None),
+        ("neighbor", on, on),
+        ("neighbor", off, off),
+        ("neighbor", None, None),
+    ]

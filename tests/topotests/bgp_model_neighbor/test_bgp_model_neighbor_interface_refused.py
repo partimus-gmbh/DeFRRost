@@ -163,13 +163,18 @@ REFUSED = [
         },
         "interface-neighbor r1-eth8: " + REMOTE_AS % "H",
     ),
+    # outbound-route-filter is refused (weight is built)
     (
         {
             "interface-neighbor": interface_neighbor(
-                **{"address-family": {"ipv4-unicast": {"weight": 10}}}
+                **{
+                    "address-family": {
+                        "ipv4-unicast": {"outbound-route-filter": "receive"}
+                    }
+                }
             )
         },
-        "/weight: " + NOT_BUILT,
+        "/outbound-route-filter: " + NOT_BUILT,
     ),
     (
         {
