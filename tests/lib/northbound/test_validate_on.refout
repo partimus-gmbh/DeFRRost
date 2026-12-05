@@ -12,6 +12,28 @@
 == a leaf of the naming module
    validate frr-test-svc-aug
    commit: ok
+== a leaf three levels below a named container
+   validate frr-test-svc
+   validate frr-test-svc-aug
+   commit: ok
+== that leaf changed alone
+   validate frr-test-svc
+   validate frr-test-svc-aug
+   commit: ok
+== a list entry below the named container made, then deleted
+   validate frr-test-svc
+   validate frr-test-svc-aug
+   commit: ok
+   validate frr-test-svc
+   validate frr-test-svc-aug
+   commit: ok
+== a leaf of a sibling container of the named one
+   validate frr-test-svc
+   commit: ok
+== the leaf below the named container removed
+   validate frr-test-svc
+   validate frr-test-svc-aug
+   commit: ok
 == the named leaf removed
    validate frr-test-svc
    validate frr-test-svc-aug
