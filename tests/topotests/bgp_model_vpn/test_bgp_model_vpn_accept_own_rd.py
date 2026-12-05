@@ -4,16 +4,14 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-An
-import must not keep a source that was looked up by the old RD after an RD
-changes. The import of an accept-own route from the VPN table takes as its
-source the instance whose RD the route carries (bgp_lookup_by_rd()) and
-keeps it in the imported path (its next hop is reset to this router and
-resolved in that instance's VRF). An RD that another
-instance took or gave up must not leave the imported path with the source of
-the old lookup, where a start with the final tree finds the other one: every
-change of an instance's RD has every import from the VPN table decided
-again (vpn_leak_rd_changed(), both modes).
+An import follows the RD that decides its source. The import of an
+accept-own route from the VPN table takes as its source the instance whose
+RD the route carries (bgp_lookup_by_rd()) and keeps it in the imported path
+(its next hop is reset to this router and resolved in that instance's
+VRF). An RD that another instance takes or gives up has the accept-own
+paths of the old and the new RD decided again in every importer
+(vpn_leak_rd_changed(), both modes), those paths only, so the imported path
+has the source a start with the final tree finds.
 
 Topology accept_own/ (as test_bgp_model_vpn_accept_own.py): r1 runs bgpd
 --model, base instance AS 65001; r2 (classic) is its route reflector in
@@ -25,10 +23,13 @@ route, which the rule of one RD per instance does not compare), so r2
 sends it back accept-own under RD 65001:9: BLUE imports it, with no
 instance of that RD the source is the base instance.
 
-- RED's RD 65001:1 to 65001:9: BLUE's path of 10.99.0.0/24 has RED as its
-  source (bgpd's next hop VRF, zebra's next hop VRF), as a cold start with
-  that tree; back to 65001:1: the base instance again.
-- A cold start with RED at 65001:9: RED as the source.
+- RED's RD 65001:1 to 65001:9, and RED exports 10.99.0.0/24 itself (the
+  same RD and prefix as the static route):
+  BLUE's path of 10.99.0.0/24 has RED as its source (bgpd's next hop VRF on
+  a valid path, the next hop VRF of zebra's installed route), as a cold
+  start with that tree; back to 65001:1 without the prefix: the base
+  instance again.
+- A cold start with RED at 65001:9 exporting the prefix: RED as the source.
 """
 
 import json
@@ -56,6 +57,8 @@ R2 = "10.0.12.2"
 # the base instance's static VPN route, sent back accept-own by r2
 STATIC_RD = "65001:9"
 STATIC_NET = "10.99.0.0/24"
+# an address of red0 in the static route's prefix, while RED collides with it
+RED_IN_STATIC = "10.99.0.1/24"
 
 INSTANCE = {
     "autonomous-system": 65001,
@@ -173,20 +176,25 @@ def routers(tgen):
 
 
 def vtysh_json(router, cmd):
+    "router's JSON answer to cmd, None where the answer is none (a daemon's error)."
     try:
         return json.loads(router.vtysh_cmd(cmd) or "{}")
     except ValueError:
-        return {}
+        return None
 
 
 def source_is(r1, vrf):
     """A check: BLUE has 10.99.0.0/24 with the source vrf (the name of an
-    instance's VRF, "default" for the base instance): the next hop VRF of
-    bgpd's path (route_vty_out(): "nhVrfName") and of zebra's next hops
-    (lib/nexthop.c: "vrf")."""
+    instance's VRF, "default" for the base instance): every path of bgpd
+    has it as its next hop VRF (route_vty_out(): "nhVrfName") and one is
+    valid; zebra's route is installed and its active next hops are in vrf
+    (lib/nexthop.c: "vrf", "active"). An invalid path or a route zebra did
+    not install with the right VRF names does not pass."""
 
     def check():
         out = vtysh_json(r1, "show bgp vrf blue ipv4 unicast json")
+        if out is None:
+            return "no JSON answer of bgpd about BLUE"
         paths = out.get("routes", {}).get(STATIC_NET, [])
         if not paths:
             return "BLUE lacks %s" % STATIC_NET
@@ -197,14 +205,24 @@ def source_is(r1, vrf):
                 got,
                 vrf,
             )
+        if not any(path.get("valid") for path in paths):
+            return "BLUE has no valid path of %s" % STATIC_NET
         out = vtysh_json(r1, "show ip route vrf blue %s json" % STATIC_NET)
+        if out is None:
+            return "no JSON answer of zebra about blue"
+        installed = [
+            route for route in out.get(STATIC_NET, []) if route.get("installed")
+        ]
+        if not installed:
+            return "zebra has not installed %s in blue" % STATIC_NET
         nexthops = [
             nexthop.get("vrf")
-            for route in out.get(STATIC_NET, [])
+            for route in installed
             for nexthop in route.get("nexthops", [])
+            if nexthop.get("active")
         ]
         if sorted(set(nexthops)) != [vrf]:
-            return "zebra's blue has %s via the VRFs %s, not %s" % (
+            return "zebra's blue has %s via the active VRFs %s, not %s" % (
                 STATIC_NET,
                 nexthops,
                 vrf,
@@ -231,25 +249,72 @@ def test_start(tgen):
     wait_for(source_is(r1, "default"), "the static route at the start", count=90)
 
 
+def red_has_the_prefix(r1, present):
+    """RED's red0 has an address in 10.99.0.0/24 (present) or none: RED
+    exports the static route's prefix, under its own RD (the collision of
+    the same RD and prefix as the static route)."""
+    verb = "add" if present else "del"
+    r1.cmd_raises("ip address %s %s dev red0" % (verb, RED_IN_STATIC))
+
+
+def collides(r1):
+    """A check: RED has the static route's prefix in its table, and r1's
+    VPN table holds three paths of it under the static RD: the static route,
+    RED's export and the route r2 sent back."""
+
+    def check():
+        out = vtysh_json(r1, "show bgp vrf red ipv4 unicast json")
+        if out is None:
+            return "no JSON answer of bgpd about RED"
+        if STATIC_NET not in out.get("routes", {}):
+            return "RED lacks %s" % STATIC_NET
+        out = vtysh_json(
+            r1, "show bgp ipv4 vpn rd %s %s json" % (STATIC_RD, STATIC_NET)
+        )
+        if out is None:
+            return "no JSON answer of bgpd about its VPN table"
+        paths = out.get(STATIC_RD, {}).get("paths", [])
+        if len(paths) < 3:
+            return "r1's VPN table has %d paths of %s under %s, not 3" % (
+                len(paths),
+                STATIC_NET,
+                STATIC_RD,
+            )
+        return None
+
+    return check
+
+
 def test_an_instance_takes_the_rd(tgen):
-    """RED takes the RD the route carries: RED is its source, as at a start
-    with that tree. The fault kept the base instance."""
+    """RED exports the static route's prefix and takes the RD the route
+    carries: the static route and RED's export share RD and prefix in r1's
+    VPN table, r2 sends the one back accept-own. RED is its source, as at a
+    start with that tree. The fault kept the base instance."""
     r1, _ = routers(tgen)
+    # the RD first: under 65001:1 RED's export of the prefix would be a second path
     edit_ok(r1, "replace", SERVICES, services(red_rd=9))
+    red_has_the_prefix(r1, True)
+    wait_for(collides(r1), "RED's export of the static route's RD and prefix")
     wait_for(source_is(r1, "red"), "RED took the route's RD")
 
 
 def test_an_instance_gives_up_the_rd(tgen):
-    "RED back to 65001:1: the base instance is the source again."
+    """RED back to 65001:1 without the prefix (with it RED would export it
+    under 65001:1 as well, a second path in BLUE): the base instance is the
+    source again."""
     r1, _ = routers(tgen)
+    red_has_the_prefix(r1, False)
     edit_ok(r1, "replace", SERVICES, services())
     wait_for(source_is(r1, "default"), "RED gave up the route's RD")
 
 
 def test_cold_start(tgen):
-    "write memory with RED at 65001:9, a restart of r1's daemons: RED is the source."
+    """write memory with RED at 65001:9 exporting the static route's
+    prefix, a restart of r1's daemons: RED is the source."""
     r1, r2 = routers(tgen)
     edit_ok(r1, "replace", SERVICES, services(red_rd=9))
+    red_has_the_prefix(r1, True)
+    wait_for(collides(r1), "RED's export of the static route's RD and prefix again")
     wait_for(source_is(r1, "red"), "RED took the route's RD again")
     peers = ((r2, R1),)
     before = sessions_before(peers)
@@ -261,6 +326,7 @@ def test_cold_start(tgen):
         config_loads_ok(r1)
         wait_for(backend(r1), "bgpd did not come back")
         wait_sessions_back(peers, before)
+        wait_for(collides(r1), "the collision after a cold start", count=90)
         wait_for(source_is(r1, "red"), "the source after a cold start", count=90)
     finally:
         with open(os.path.join(CWD, TOPOLOGY, "r1", "frr.conf")) as conf:

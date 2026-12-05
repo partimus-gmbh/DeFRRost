@@ -22,10 +22,12 @@ RIBs, the CEs, r1's VPN table (RD, route target), r2's VPN table (the
 leaked routes stay in r1: none of them at r2), r2's log of the VPN NLRIs it
 received, bgpd's state text (`import vrf NAME`).
 
-- RED imports BLUE (BLUE writes its RD): r3 has NET4, r2 none;
-  BLUE has nothing of RED. BLUE's export route target written, then unset
-  (the RD's value): RED keeps NET4 throughout (the importer follows its
-  source, not a copy of its route targets); BLUE's RD changed: the same.
+- RED imports BLUE (BLUE writes its RD): r3 has NET4, r2 none; BLUE has
+  nothing of RED. BLUE's export route target written, then unset (the
+  RD's value): RED has NET4 after each commit (the importer follows its
+  source, not a copy of its route targets; the final state is read, a
+  withdrawal and reinstall between two reads is not seen); BLUE's RD
+  changed: the same.
   The import removed: NET4 gone from RED, zebra's red and r3.
 - The base instance imports RED and RED imports the base instance: NET3 in
   the base table and zebra's default VRF, the base network in RED and at
@@ -37,9 +39,9 @@ received, bgpd's state text (`import vrf NAME`).
   removed in one commit.
 - zebra away, the import committed, zebra back: zebra's red and r3 have
   NET4 without another commit.
-- Refusals with bgpd running and stopped: itself, an l3vpn without
-  BGP, the importer exports to the VPN table while the source has a
-  label, a source without an RD, a view.
+- Refusals with bgpd running and stopped: an import of itself, of an
+  l3vpn without BGP; an importer that exports to the VPN table, a source
+  with a label; a source without an RD; an import in a view.
 - bgpd started again and a cold start: as the live edits left it.
 """
 
@@ -320,24 +322,31 @@ def routers(tgen):
 
 
 def vtysh_json(router, cmd):
+    "router's JSON answer to cmd, None where the answer is none (a daemon's error)."
     try:
         return json.loads(router.vtysh_cmd(cmd) or "{}")
     except ValueError:
-        return {}
+        return None
 
 
 def vpn_paths(router, rd_text, prefix):
-    "The paths of prefix under the RD rd_text in router's IPv4 VPN table ([] for none)."
+    """The paths of prefix under the RD rd_text in router's IPv4 VPN table
+    ([] for none), None where bgpd gave no JSON answer (it is not running)."""
     out = vtysh_json(router, "show bgp ipv4 vpn rd %s %s json" % (rd_text, prefix))
+    if out is None:
+        return None
     return out.get(rd_text, {}).get("paths", [])
 
 
 def vpn_has(router, rd_text, prefix, rt=None, present=True):
     """A check: router's VPN table has prefix under rd_text (with the route
-    target 65001:rt on each path where given), or has none."""
+    target 65001:rt on each path where given), or has none. An answer that
+    is no JSON (bgpd not running) fails both: it shows no absence."""
 
     def check():
         paths = vpn_paths(router, rd_text, prefix)
+        if paths is None:
+            return "%s: no JSON answer about %s %s" % (router.name, rd_text, prefix)
         if not present:
             return (
                 None if not paths else "%s has %s %s" % (router.name, rd_text, prefix)
@@ -471,10 +480,10 @@ def test_red_imports_blue(tgen):
     assert has_route(r1, NET3, False, vrf="blue")() is None, "BLUE imported RED"
 
 
-def test_source_route_target_written_unset(tgen):
+def test_red_has_blue_after_source_route_target_edits(tgen):
     """BLUE's export route target written (65001:222), then unset (the RD's
-    value): r1's VPN table carries each, and RED keeps NET4 throughout: its
-    import route targets follow its source."""
+    value): r1's VPN table carries each, and RED has NET4 after each commit
+    (the final state: its import route targets follow its source)."""
     r1, _, r3, _ = routers(tgen)
     commit(r1, BLUE=source(2, **{"export-route-target": rts(222)}))
     wait_for(vpn_has(r1, BLUE_RD, NET4, rt=222), "the written route target")
@@ -484,9 +493,10 @@ def test_source_route_target_written_unset(tgen):
     wait_for(red_has_blue(r1, r3), "RED with BLUE's route target unset")
 
 
-def test_source_rd_changed(tgen):
+def test_red_has_blue_after_source_rd_edits(tgen):
     """BLUE's RD 65001:2 to 65001:5: NET4 under 65001:5 with its value as
-    route target, none under 65001:2, RED keeps it; back to 65001:2."""
+    route target, none under 65001:2, RED has it after the commit (the
+    final state); back to 65001:2."""
     r1, _, r3, _ = routers(tgen)
     commit(r1, BLUE=source(5))
     wait_for(vpn_has(r1, "65001:5", NET4, rt=5), "BLUE's new RD")
