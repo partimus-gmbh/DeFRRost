@@ -12,8 +12,10 @@
 
 #include <zebra.h>
 
+#include "linklist.h"
 #include "memory.h"
 #include "routemap.h"
+#include "vrf.h"
 
 #include "bgpd/bgp_vpn_cfg.h"
 #include "bgpd/bgp_debug.h"
@@ -50,6 +52,27 @@ enum bgp_cfg_result bgp_vrf_import_rule(bool vrf_to_vpn_export, bool vpn_to_vrf_
 		bgp_cfg_out_add(out,
 				"%% error: Please unconfigure vpn to vrf commands before using import vrf commands\n");
 		return BGP_CFG_REFUSED;
+	}
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_vpn_imexport_instance_rule(bool vrf_or_default, struct bgp_cfg_out *out)
+{
+	if (!vrf_or_default) {
+		bgp_cfg_out_add(out,
+				"%% import|export vpn valid only for bgp vrf or default instance\n");
+		return BGP_CFG_REFUSED;
+	}
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_vrf_import_self_rule(bool self, bool remove, const char *name,
+					     struct bgp_cfg_out *out)
+{
+	if (self) {
+		bgp_cfg_out_add(out, "%% Cannot %s vrf %s into itself\n",
+				remove ? "unimport" : "import", name);
+		return BGP_CFG_WARNED;
 	}
 	return BGP_CFG_OK;
 }
@@ -886,5 +909,367 @@ enum bgp_cfg_result bgp_vpn_nexthop_export_unset(struct bgp *bgp, afi_t afi)
 	/* post-change: re-export vpn routes */
 	vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, afi, bgp_get_default(), bgp);
 
+	return BGP_CFG_OK;
+}
+
+/*
+ * The eight handlers of the VPN area that were left: route-targets,
+ * route-maps, the import from VRFs, import and export vpn, the redirect
+ * route-targets and the retain flag of the VPN families.
+ */
+
+enum bgp_cfg_result bgp_vpn_rt_set_check(const struct bgp *bgp, afi_t afi, struct bgp_cfg_out *out)
+{
+	return bgp_vpn_leak_cfg_check(bgp, afi, out);
+}
+
+enum bgp_cfg_result bgp_vpn_rt_set(struct bgp *bgp, afi_t afi, enum vpn_policy_direction dir,
+				   struct ecommunity *ecom)
+{
+	vpn_leak_prechange(dir, afi, bgp_get_default(), bgp);
+
+	if (bgp->vpn_policy[afi].rtlist[dir])
+		ecommunity_free(&bgp->vpn_policy[afi].rtlist[dir]);
+	bgp->vpn_policy[afi].rtlist[dir] = ecommunity_dup(ecom);
+	if (dir == BGP_VPN_POLICY_DIR_TOVPN)
+		SET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_RT_CLI_SET);
+
+	vpn_leak_postchange(dir, afi, bgp_get_default(), bgp);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_vpn_rt_unset_check(const struct bgp *bgp, afi_t afi,
+					   struct bgp_cfg_out *out)
+{
+	return bgp_vpn_leak_cfg_check(bgp, afi, out);
+}
+
+enum bgp_cfg_result bgp_vpn_rt_unset(struct bgp *bgp, afi_t afi, enum vpn_policy_direction dir)
+{
+	vpn_leak_prechange(dir, afi, bgp_get_default(), bgp);
+
+	if (bgp->vpn_policy[afi].rtlist[dir])
+		ecommunity_free(&bgp->vpn_policy[afi].rtlist[dir]);
+	bgp->vpn_policy[afi].rtlist[dir] = NULL;
+	if (dir == BGP_VPN_POLICY_DIR_TOVPN)
+		UNSET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_RT_CLI_SET);
+
+	vpn_leak_postchange(dir, afi, bgp_get_default(), bgp);
+
+	return BGP_CFG_OK;
+}
+
+/*
+ * The route-map of name, and the note of the classic CLI when there is
+ * none: route_map_lookup_warn_noexist() without a vty.
+ */
+static struct route_map *bgp_vpn_route_map_lookup(const char *name, bool note_missing,
+						  struct bgp_cfg_out *out)
+{
+	struct route_map *route_map = route_map_lookup_by_name(name);
+
+	if (!route_map && note_missing)
+		bgp_cfg_out_add(out, "The route-map '%s' does not exist.\n", name);
+	return route_map;
+}
+
+enum bgp_cfg_result bgp_vpn_route_map_set_check(const struct bgp *bgp, afi_t afi,
+						struct bgp_cfg_out *out)
+{
+	return bgp_vpn_leak_cfg_check(bgp, afi, out);
+}
+
+enum bgp_cfg_result bgp_vpn_route_map_set(struct bgp *bgp, afi_t afi,
+					  enum vpn_policy_direction dir, const char *name,
+					  bool note_missing, struct bgp_cfg_out *out)
+{
+	vpn_leak_prechange(dir, afi, bgp_get_default(), bgp);
+
+	if (bgp->vpn_policy[afi].rmap_name[dir])
+		XFREE(MTYPE_ROUTE_MAP_NAME, bgp->vpn_policy[afi].rmap_name[dir]);
+	bgp->vpn_policy[afi].rmap_name[dir] = XSTRDUP(MTYPE_ROUTE_MAP_NAME, name);
+	bgp->vpn_policy[afi].rmap[dir] = bgp_vpn_route_map_lookup(name, note_missing, out);
+	/* Kept: no post-change, the routes of dir stay withdrawn. */
+	if (!bgp->vpn_policy[afi].rmap[dir])
+		return BGP_CFG_OK;
+
+	vpn_leak_postchange(dir, afi, bgp_get_default(), bgp);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_vpn_route_map_unset_check(const struct bgp *bgp, afi_t afi,
+						  struct bgp_cfg_out *out)
+{
+	return bgp_vpn_leak_cfg_check(bgp, afi, out);
+}
+
+enum bgp_cfg_result bgp_vpn_route_map_unset(struct bgp *bgp, afi_t afi,
+					    enum vpn_policy_direction dir)
+{
+	vpn_leak_prechange(dir, afi, bgp_get_default(), bgp);
+
+	if (bgp->vpn_policy[afi].rmap_name[dir])
+		XFREE(MTYPE_ROUTE_MAP_NAME, bgp->vpn_policy[afi].rmap_name[dir]);
+	bgp->vpn_policy[afi].rmap_name[dir] = NULL;
+	bgp->vpn_policy[afi].rmap[dir] = NULL;
+
+	vpn_leak_postchange(dir, afi, bgp_get_default(), bgp);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_vrf_import_route_map_set_check(const struct bgp *bgp, afi_t afi,
+						       struct bgp_cfg_out *out)
+{
+	return bgp_vrf_import_cfg_check(bgp, afi, out);
+}
+
+enum bgp_cfg_result bgp_vrf_import_route_map_set(struct bgp *bgp, afi_t afi, const char *name,
+						 bool note_missing, struct bgp_cfg_out *out)
+{
+	enum vpn_policy_direction dir = BGP_VPN_POLICY_DIR_FROMVPN;
+
+	vpn_leak_prechange(dir, afi, bgp_get_default(), bgp);
+
+	if (bgp->vpn_policy[afi].rmap_name[dir])
+		XFREE(MTYPE_ROUTE_MAP_NAME, bgp->vpn_policy[afi].rmap_name[dir]);
+	bgp->vpn_policy[afi].rmap_name[dir] = XSTRDUP(MTYPE_ROUTE_MAP_NAME, name);
+	bgp->vpn_policy[afi].rmap[dir] = bgp_vpn_route_map_lookup(name, note_missing, out);
+
+	SET_FLAG(bgp->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_IMPORT);
+	/* Kept: no post-change, the imported routes stay withdrawn. */
+	if (!bgp->vpn_policy[afi].rmap[dir])
+		return BGP_CFG_OK;
+
+	vpn_leak_postchange(dir, afi, bgp_get_default(), bgp);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_vrf_import_route_map_unset_check(const struct bgp *bgp, afi_t afi,
+							 struct bgp_cfg_out *out)
+{
+	return bgp_vrf_import_cfg_check(bgp, afi, out);
+}
+
+enum bgp_cfg_result bgp_vrf_import_route_map_unset(struct bgp *bgp, afi_t afi)
+{
+	enum vpn_policy_direction dir = BGP_VPN_POLICY_DIR_FROMVPN;
+
+	vpn_leak_prechange(dir, afi, bgp_get_default(), bgp);
+
+	if (bgp->vpn_policy[afi].rmap_name[dir])
+		XFREE(MTYPE_ROUTE_MAP_NAME, bgp->vpn_policy[afi].rmap_name[dir]);
+	bgp->vpn_policy[afi].rmap_name[dir] = NULL;
+	bgp->vpn_policy[afi].rmap[dir] = NULL;
+
+	if (bgp->vpn_policy[afi].import_vrf->count == 0)
+		UNSET_FLAG(bgp->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_IMPORT);
+
+	vpn_leak_postchange(dir, afi, bgp_get_default(), bgp);
+
+	return BGP_CFG_OK;
+}
+
+/* The name of an import names the instance itself. */
+static bool bgp_vrf_import_names_self(const struct bgp *bgp, const char *name)
+{
+	return (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT &&
+		strcmp(name, VRF_DEFAULT_NAME) == 0) ||
+	       (bgp->name && strcmp(name, bgp->name) == 0);
+}
+
+static enum bgp_cfg_result bgp_vrf_import_check(const struct bgp *bgp, afi_t afi, const char *name,
+						bool remove, struct bgp_cfg_out *out)
+{
+	enum bgp_cfg_result ret = bgp_vrf_import_cfg_check(bgp, afi, out);
+
+	if (ret != BGP_CFG_OK)
+		return ret;
+
+	return bgp_vrf_import_self_rule(bgp_vrf_import_names_self(bgp, name), remove, name, out);
+}
+
+enum bgp_cfg_result bgp_vrf_import_set_check(const struct bgp *bgp, afi_t afi, const char *name,
+					     struct bgp_cfg_out *out)
+{
+	return bgp_vrf_import_check(bgp, afi, name, false, out);
+}
+
+enum bgp_cfg_result bgp_vrf_import_unset_check(const struct bgp *bgp, afi_t afi, const char *name,
+					       struct bgp_cfg_out *out)
+{
+	return bgp_vrf_import_check(bgp, afi, name, true, out);
+}
+
+/* The instance of the VRF name, NULL for none. */
+static struct bgp *bgp_vrf_import_source(const char *name)
+{
+	if (strcmp(name, VRF_DEFAULT_NAME) == 0)
+		return bgp_get_default();
+	return bgp_lookup_by_name_filter(name, false);
+}
+
+enum bgp_cfg_result bgp_vrf_import_set(struct bgp *bgp, afi_t afi, const char *name)
+{
+	struct bgp *vrf_bgp = bgp_vrf_import_source(name);
+	struct listnode *node;
+	char *vname;
+
+	/* Already importing from "import_vrf"? */
+	for (ALL_LIST_ELEMENTS_RO(bgp->vpn_policy[afi].import_vrf, node, vname)) {
+		if (strcmp(vname, name) == 0)
+			return BGP_CFG_WARNED;
+	}
+
+	vrf_import_from_vrf(bgp, vrf_bgp, name, afi, SAFI_UNICAST);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_vrf_import_unset(struct bgp *bgp, afi_t afi, const char *name)
+{
+	struct bgp *vrf_bgp = bgp_vrf_import_source(name);
+
+	vrf_unimport_from_vrf(bgp, vrf_bgp, name, afi, SAFI_UNICAST);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_vpn_imexport_set_check(const struct bgp *bgp, afi_t afi,
+					       struct bgp_cfg_out *out)
+{
+	enum bgp_cfg_result ret = bgp_vpn_leak_cfg_check(bgp, afi, out);
+
+	if (ret != BGP_CFG_OK)
+		return ret;
+
+	return bgp_vpn_imexport_instance_rule(bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
+						      bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT,
+					      out);
+}
+
+enum bgp_cfg_result bgp_vpn_imexport_unset_check(const struct bgp *bgp, struct bgp_cfg_out *out)
+{
+	return bgp_vpn_imexport_instance_rule(bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
+						      bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT,
+					      out);
+}
+
+/* One flag of import or export vpn and its direction, set or cleared. */
+static void bgp_vpn_imexport_apply(struct bgp *bgp, afi_t afi, int flag,
+				   enum vpn_policy_direction dir, bool yes)
+{
+	struct bgp *bgp_default = bgp_get_default();
+	int previous_state = CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST], flag);
+
+	if (yes) {
+		SET_FLAG(bgp->af_flags[afi][SAFI_UNICAST], flag);
+		if (!previous_state) {
+			/* trigger export current vrf */
+			vpn_leak_postchange(dir, afi, bgp_default, bgp);
+		}
+	} else {
+		if (previous_state) {
+			/* trigger un-export current vrf */
+			vpn_leak_prechange(dir, afi, bgp_default, bgp);
+		}
+		UNSET_FLAG(bgp->af_flags[afi][SAFI_UNICAST], flag);
+		if (previous_state && bgp_default &&
+		    !CHECK_FLAG(bgp_default->af_flags[afi][SAFI_MPLS_VPN],
+				BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL))
+			vpn_leak_no_retain(bgp, bgp_default, afi);
+	}
+
+	bgp_snmp_init_stats_call(bgp);
+}
+
+enum bgp_cfg_result bgp_vpn_import_set(struct bgp *bgp, afi_t afi)
+{
+	bgp_vpn_imexport_apply(bgp, afi, BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT,
+			       BGP_VPN_POLICY_DIR_FROMVPN, true);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_vpn_import_unset(struct bgp *bgp, afi_t afi)
+{
+	bgp_vpn_imexport_apply(bgp, afi, BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT,
+			       BGP_VPN_POLICY_DIR_FROMVPN, false);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_vpn_export_set(struct bgp *bgp, afi_t afi)
+{
+	bgp_vpn_imexport_apply(bgp, afi, BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT,
+			       BGP_VPN_POLICY_DIR_TOVPN, true);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_vpn_export_unset(struct bgp *bgp, afi_t afi)
+{
+	bgp_vpn_imexport_apply(bgp, afi, BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT,
+			       BGP_VPN_POLICY_DIR_TOVPN, false);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_vpn_redirect_rt_set_check(const struct bgp *bgp, afi_t afi,
+						  struct bgp_cfg_out *out)
+{
+	return bgp_vpn_leak_cfg_check(bgp, afi, out);
+}
+
+enum bgp_cfg_result bgp_vpn_redirect_rt_set(struct bgp *bgp, afi_t afi, struct ecommunity *ecom)
+{
+	if (bgp->vpn_policy[afi].import_redirect_rtlist)
+		ecommunity_free(&bgp->vpn_policy[afi].import_redirect_rtlist);
+	bgp->vpn_policy[afi].import_redirect_rtlist = ecommunity_dup(ecom);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_vpn_redirect_rt_unset_check(const struct bgp *bgp, afi_t afi,
+						    struct bgp_cfg_out *out)
+{
+	return bgp_vpn_leak_cfg_check(bgp, afi, out);
+}
+
+enum bgp_cfg_result bgp_vpn_redirect_rt_unset(struct bgp *bgp, afi_t afi)
+{
+	if (bgp->vpn_policy[afi].import_redirect_rtlist)
+		ecommunity_free(&bgp->vpn_policy[afi].import_redirect_rtlist);
+	bgp->vpn_policy[afi].import_redirect_rtlist = NULL;
+
+	return BGP_CFG_OK;
+}
+
+/* The retain flag of the VPN family of afi, and the clear when it changes. */
+static void bgp_vpn_retain_rt_all_apply(struct bgp *bgp, afi_t afi, bool yes,
+					struct bgp_cfg_out *out)
+{
+	bool check = CHECK_FLAG(bgp->af_flags[afi][SAFI_MPLS_VPN],
+				BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
+
+	if (check == yes)
+		return;
+
+	if (yes)
+		SET_FLAG(bgp->af_flags[afi][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
+	else
+		UNSET_FLAG(bgp->af_flags[afi][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
+	/* trigger a flush to re-sync with ADJ-RIB-in */
+	bgp_clear_afi_soft_in(bgp, afi, SAFI_MPLS_VPN, out);
+}
+
+enum bgp_cfg_result bgp_vpn_retain_rt_all_set(struct bgp *bgp, afi_t afi, struct bgp_cfg_out *out)
+{
+	bgp_vpn_retain_rt_all_apply(bgp, afi, true, out);
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_vpn_retain_rt_all_unset(struct bgp *bgp, afi_t afi, struct bgp_cfg_out *out)
+{
+	bgp_vpn_retain_rt_all_apply(bgp, afi, false, out);
 	return BGP_CFG_OK;
 }
