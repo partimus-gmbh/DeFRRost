@@ -289,12 +289,8 @@ NOT_BUILT = [
     {"all-instances": {"snmp": {"traps": {"rfc4273": True}}}},
     {"all-instances": {"mrt-dump": {"routing-table": {"path": "/tmp/r1-table"}}}},
     {"all-instances": {"mrt-dump": {"updates": {"extended-timestamp": True}}}},
-    {"all-instances": {"interface": [{"name": "r1-eth0", "mpls-forwarding": True}]}},
-    {
-        "all-instances": {
-            "interface": [{"name": "r1-eth0", "l3vpn-multi-domain-switching": False}]
-        }
-    },
+    # all-instances/interface is built
+    # (bgp_model_vpn/test_bgp_model_interface_flags.py)
 ]
 
 
