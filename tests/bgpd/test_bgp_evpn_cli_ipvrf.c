@@ -520,12 +520,12 @@ static void advertise_all_vni_case(void)
 	probe_due("after it", "the EVPN instance", (uintptr_t)bgp_get_evpn(), (uintptr_t)def);
 	probe_end_case("advertise-all-vni", "in the default instance");
 
-	/* nothing decides that it is on already */
+	/* on already, nothing is sent again */
 	probe_call("advertise-all-vni");
 	ret = evpn_command(INST_DEF, EVPN, "advertise-all-vni");
 	answer_due(ret, CMD_SUCCESS, "");
-	calls_due(set_def, array_size(set_def));
-	watched_due("advertise-all-vni", due_on, array_size(due_on));
+	calls_due(NULL, 0);
+	probe_due("after it", "the EVPN instance", (uintptr_t)bgp_get_evpn(), (uintptr_t)def);
 	probe_end_case("advertise-all-vni", "given again");
 
 	probe_call("no advertise-all-vni");
@@ -558,14 +558,16 @@ static void advertise_all_vni_case(void)
 	probe_end_case("advertise-all-vni",
 		       "refused in the default instance while RED has EVPN on");
 
-	/* the removal in another instance makes the default one the EVPN instance */
+	/*
+	 * the removal in an instance without the flag changes nothing: it does
+	 * not make the default instance the EVPN instance while RED keeps its
+	 * flag.
+	 */
 	probe_call("no advertise-all-vni");
-	watch = watch_def_advertise;
 	ret = evpn_command(INST_DEF, EVPN, "no advertise-all-vni");
 	answer_due(ret, CMD_SUCCESS, "");
-	calls_due(unset_def, array_size(unset_def));
-	watched_due("advertise-all-vni", due_off, array_size(due_off));
-	probe_due("after it", "the EVPN instance", (uintptr_t)bgp_get_evpn(), (uintptr_t)def);
+	calls_due(NULL, 0);
+	probe_due("after it", "the EVPN instance", (uintptr_t)bgp_get_evpn(), (uintptr_t)red);
 	probe_due("after it", "advertise-all-vni of RED", red->advertise_all_vni, 1);
 	probe_end_case("no advertise-all-vni", "in the default instance while RED has EVPN on");
 

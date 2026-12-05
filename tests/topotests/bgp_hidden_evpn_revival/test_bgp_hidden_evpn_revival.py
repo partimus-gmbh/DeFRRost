@@ -39,7 +39,8 @@ default to be gone, not hidden; that it is the EVPN instance again after
 "router bgp <AS>", with the AS changed (P1) and the same (P2), and that
 the VPN export populates its MPLS-VPN RIB again stay strict. The hidden
 revival path itself is kept by the fork (the re-designation in
-bgp_create()) but is no longer reached by this configuration.
+bgp_create()) and is reached by test_bgp_hidden_evpn_revival_import.py,
+where a VRF that imports from the default stays.
 """
 
 import os
@@ -119,7 +120,8 @@ def _default_gone(router):
     and nothing imports here. Upstream kept it as a hidden tombstone
     (bgpInstanceCount 1) because its MPLS-VPN RIB still held a route."""
     output = router.vtysh_cmd("show bgp router json", isjson=True)
-    if output.get("bgpInstanceCount", 0) != 0:
+    # a missing count is a failure, not a zero
+    if output.get("bgpInstanceCount") != 0:
         return "expected bgpInstanceCount 0, got {}".format(
             output.get("bgpInstanceCount")
         )
@@ -172,7 +174,9 @@ router bgp {0} vrf vrf1
   export vpn
  exit-address-family
 exit
-""".format(as_num)
+""".format(
+        as_num
+    )
 
 
 def test_bgp_hidden_evpn_revival():

@@ -546,6 +546,163 @@ static void l3vni_delete_case(void)
 	probe_end_case("an L3VNI delete of 4002", "4001 bound");
 }
 
+/*
+ * Sessions and wildcards: a session that stayed in the node of a live VNI another session removed,
+ * a wildcard route target handed to the route target setters for export,
+ * and the VNI of `no vni` looked up once.
+ */
+
+/* The text of bgp_evpn_rt_wildcard_rule() and of the command's parser. */
+#define WILDCARD_TEXT "% Wildcard '*' only applicable for import: *:5\n"
+
+static int lookups;
+
+struct bgpevpn *__wrap_bgp_evpn_lookup_vni(struct bgp *bgp, vni_t vni)
+{
+	if (probe_running())
+		lookups++;
+	return __real_bgp_evpn_lookup_vni(bgp, vni);
+}
+
+/*
+ * Session A stays in the node of VNI 100, live; session B gives `no vni
+ * 100` (the VNI stays, learnt); A gives line. The change of A marks the
+ * VNI configured again, as entering the node does. Each
+ * command of the node that reaches the VNI's change, one after the other.
+ */
+static void saved_session_cases(void)
+{
+	static const char *const lines[] = {
+		"rd 65001:99",
+		"route-target import 65001:7",
+		"auto-route-target import add-always",
+		"flooding disable",
+		"advertise-subnet",
+	};
+	static const char *const a_lines[] = { INST_DEF, EVPN, VNI_DEF };
+	static const char *const b_lines[] = { INST_DEF, EVPN, "no vni 100" };
+	struct vty *vty_a = vty_new();
+	size_t i, j;
+	int ret;
+
+	live(vni100, true);
+	vty_a->type = VTY_TERM;
+	vty_a->node = CONFIG_NODE;
+	for (j = 0; j < array_size(a_lines); j++)
+		assert(probe_execute(vty_a, a_lines[j]) == CMD_SUCCESS);
+
+	for (i = 0; i < array_size(lines); i++) {
+		probe_call(lines[i]);
+		ret = setup_lines(b_lines, array_size(b_lines));
+		probe_due("no vni 100 in session B", "the result", ret, CMD_SUCCESS);
+		probe_due("no vni 100 in session B", "the VNI kept",
+			  bgp_evpn_lookup_vni(def, 100) != vni100, false);
+		probe_due("no vni 100 in session B", "configured",
+			  !!CHECK_FLAG(vni100->flags, VNI_FLAG_CFGD), false);
+
+		ret = probe_execute(vty_a, lines[i]);
+		probe_due("after it", "the result", ret, CMD_SUCCESS);
+		probe_due("after it", "configured", !!CHECK_FLAG(vni100->flags, VNI_FLAG_CFGD),
+			  true);
+		probe_end_case(lines[i], "in a session that stayed in the node, after no vni");
+	}
+
+	vty_close(vty_a);
+	/* back to the fixture: the empty VNI, configured, not live */
+	assert(setup_lines(b_lines, array_size(b_lines)) == CMD_SUCCESS);
+	live(vni100, false);
+	configure(INST_DEF, NULL, VNI_DEF);
+}
+
+/* A route target of str, a wildcard when wildcard (str then is 0:NN). */
+static struct bgp_evpn_cfgd_rt *rt_of(const char *str, bool wildcard)
+{
+	struct ecommunity *ecom = ecommunity_str2com(str, ECOMMUNITY_ROUTE_TARGET, 0);
+	struct bgp_evpn_cfgd_rt *cfgd_rt;
+
+	assert(ecom);
+	cfgd_rt = bgp_evpn_cfgd_rt_from_ecom(ecom, wildcard);
+	ecommunity_free(&ecom);
+	assert(cfgd_rt);
+	return cfgd_rt;
+}
+
+/* The route targets of a configuration: the import count, the export count * 256. */
+static uint64_t rt_counts(const struct bgp_evpn_rt_config *rt_config)
+{
+	return bgp_evpn_cfgd_rt_slu_count(&rt_config->cfgd_import) |
+	       (bgp_evpn_cfgd_rt_slu_count(&rt_config->cfgd_export) << 8);
+}
+
+/*
+ * One direct call of a route target list setter with 65001:20 and the
+ * wildcard *:5, for vni100 (vrf NULL) or for the IP-VRF vrf: the whole
+ * list is refused with the text of the wildcard, nothing changes, every
+ * entry is taken.
+ */
+static void wildcard_case(struct bgp *vrf, enum bgp_evpn_rt_direction direction, bool add,
+			  const char *start)
+{
+	static const char *const names[] = { "65001:20", "*:5" };
+	struct bgp_evpn_cfgd_rt *cfgd_rts[2];
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	const struct bgp_evpn_rt_config *rt_config = vrf ? vrf->vrf_route_target_config
+							 : vni100->rt_config;
+	uint64_t before = rt_counts(rt_config);
+	enum bgp_cfg_result got;
+	const char *text;
+
+	probe_call(add ? "route-target 65001:20 *:5" : "no route-target 65001:20 *:5");
+	cfgd_rts[0] = rt_of("65001:20", false);
+	cfgd_rts[1] = rt_of("0:5", true);
+	counts_reset();
+	probe_set_running(true);
+	if (vrf && add)
+		got = bgp_evpn_vrf_rt_set(vrf, direction, cfgd_rts, names, 2, &out);
+	else if (vrf)
+		got = bgp_evpn_vrf_rt_unset(vrf, direction, cfgd_rts, names, 2, &out);
+	else if (add)
+		got = bgp_evpn_vni_rt_list_set(def, vni100, direction, cfgd_rts, names, 2, &out);
+	else
+		got = bgp_evpn_vni_rt_list_unset(def, vni100, direction, cfgd_rts, names, 2, &out);
+	probe_set_running(false);
+
+	text = out.first ? out.first->text : "";
+	probe_due("after it", "the result", got, BGP_CFG_WARNED);
+	probe_due("after it", "the text being another", strcmp(text, WILDCARD_TEXT) != 0, false);
+	probe_due("after it", "a second text", out.first && out.first->next, false);
+	probe_due("after it", "the route targets (import, export * 256)", rt_counts(rt_config),
+		  before);
+	probe_due("after it", "an entry not taken", cfgd_rts[0] || cfgd_rts[1], false);
+	direct_counts_due(NONE);
+	bgp_cfg_out_fini(&out);
+	probe_end_case(add ? "route-target 65001:20 *:5" : "no route-target 65001:20 *:5", start);
+}
+
+static void wildcard_cases(void)
+{
+	live(vni100, true);
+	wildcard_case(NULL, RT_TYPE_EXPORT, true, "export, VNI 100, the setter");
+	wildcard_case(NULL, RT_TYPE_BOTH, true, "both, VNI 100, the setter");
+	wildcard_case(NULL, RT_TYPE_BOTH, false, "no, both, VNI 100, the setter");
+	live(vni100, false);
+	wildcard_case(red, RT_TYPE_EXPORT, true, "export, RED, the setter");
+	wildcard_case(red, RT_TYPE_BOTH, true, "both, RED, the setter");
+	wildcard_case(red, RT_TYPE_EXPORT, false, "no, export, RED, the setter");
+}
+
+/* `no vni` looks the VNI up once: the check hands it to the setter. */
+static void no_vni_lookup_case(void)
+{
+	configure(INST_DEF, NULL, "vni 300");
+	lookups = 0;
+	one_case(INST_DEF, NULL, "no vni 300", "configured, not live, one lookup", CMD_SUCCESS, "",
+		 NONE);
+	probe_due("after it", "the lookups of the VNI", lookups, 1);
+	probe_due("after it", "the VNI there", bgp_evpn_lookup_vni(def, 300) != NULL, false);
+	probe_end_case("no vni 300", "the lookups");
+}
+
 int main(void)
 {
 	static const char *const def_lines[] = {
@@ -580,6 +737,9 @@ int main(void)
 	advertise_all_vni_cases();
 	vrf_cases();
 	l3vni_delete_case();
+	saved_session_cases();
+	wildcard_cases();
+	no_vni_lookup_case();
 
 	probe_on_command = NULL;
 	cli_process_shutdown();

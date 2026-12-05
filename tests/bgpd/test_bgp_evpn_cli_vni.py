@@ -13,7 +13,9 @@ class TestBgpEvpnCliVni(frrtest.TestMultiOut):
 for case in [
     "flooding, disable",
     "flooding disable, disable, given again",
-    "flooding, no head-end-replication while disable is set",
+    "no flooding head-end-replication, no head-end-replication while disable is set",
+    "flooding, no head-end-replication, the mode kept",
+    "flooding, no disable while disable is set",
     "no flooding disable, no disable, not set",
     "flooding, head-end-replication",
     "vni, a new one, then a line in its node",

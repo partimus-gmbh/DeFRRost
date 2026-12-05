@@ -60,4 +60,12 @@ extern void __real_bgp_evpn_mh_use_l3nhg_change(bool use);
 extern void __wrap_bgp_evpn_mh_evi_per_es_frag_change(uint32_t limit);
 extern void __real_bgp_evpn_mh_evi_per_es_frag_change(uint32_t limit);
 
+/*
+ * Counted apart, not told to the frame (the totals of the cases above stay
+ * as they are), the real function runs behind the count:
+ *   bgp_evpn_lookup_vni.
+ */
+extern struct bgpevpn *__wrap_bgp_evpn_lookup_vni(struct bgp *bgp, vni_t vni);
+extern struct bgpevpn *__real_bgp_evpn_lookup_vni(struct bgp *bgp, vni_t vni);
+
 #endif /* _FRR_TEST_BGP_EVPN_POLICY_H */
