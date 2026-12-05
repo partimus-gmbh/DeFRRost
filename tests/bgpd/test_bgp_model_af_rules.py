@@ -88,6 +88,7 @@ CASES = [
 for entry in ENTRIES:
     CASES.append("walk: a bare %s entry of the base instance" % entry)
     CASES.append("walk: a bare %s entry of a view" % entry)
+    CASES.append("walk: a bare %s entry of a tenant" % entry)
 for entry in BASE_ENTRIES:
     CASES.append("walk: a bare %s entry of the base instance" % entry)
 for scalar in SCALARS:
@@ -98,6 +99,7 @@ CASES += [
     "walk: a leaf of a view",
     "walk: a network of the BGP of a tenant",
     "walk: a redistribution of the BGP of a tenant",
+    "walk: a leaf of vpn-leaking of the BGP of a tenant",
     "walk: maximum-paths in IPv4 multicast is not of the family",
     "walk: dampening in IPv4 labeled unicast is not of the family",
     "walk: distance in IPv6 VPN is not of the family",
@@ -110,9 +112,7 @@ CASES += [
     "built: every row of the built table has its case",
 ]
 for leaf in BUILT:
-    CASES.append(
-        "built: %s taken in the base instance and a view, not built in a tenant" % leaf
-    )
+    CASES.append("built: %s taken in each kind of instance of its row" % leaf)
 CASES += [
     "rule: dampening suppress-threshold below reuse-threshold",
     "rule: dampening suppress below reuse also while not enabled",
@@ -171,6 +171,16 @@ CASES += [
     "tenant instance: the VRF of a tenant is the default VRF by its name",
     "tenant instance: an l3vpn without BGP on the default VRF is no tenant",
     "tenant instance: a VRF named core where the default VRF is called default",
+]
+CASES += [
+    "tenant family: dampening suppress below reuse in a tenant",
+    "tenant family: an aggregate of an IPv4 host route in a tenant",
+    "tenant family: an IPv6 link-local network in a tenant",
+    "tenant family: table-direct of the main table in a tenant",
+    "tenant family: eigrp in IPv6 of a tenant",
+    "tenant family: export-to-vpn of a tenant is not built",
+    "tenant family: a family of a tenant without an AS, taken by its table, then the rule of its AS",
+    "tenant family: a tenant without an AS of its own redistributes with the base instance's",
 ]
 
 for case in CASES:
