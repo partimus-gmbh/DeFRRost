@@ -2689,11 +2689,11 @@ bgp_connect_fail(struct peer_connection *connection)
 	}
 
 	/*
-	 * If we are doing nht for a peer that ls v6 LL based
-	 * massage the event system to make things happy
+	 * No report of the link-local next hop here (bgp_nht_interface_events()):
+	 * after a failed attempt the peer waits for its connect timer, and the
+	 * report would restart it at once (bgp_fsm_nht_update()). The peer that
+	 * waits for its next hop has it from bgp_start().
 	 */
-	bgp_nht_interface_events(peer);
-
 	return bgp_stop(connection);
 }
 
@@ -2793,6 +2793,15 @@ static enum bgp_fsm_state_progress bgp_start(struct peer_connection *connection)
 					   bgp_peer_get_connection_direction_string(connection));
 			peer_set_last_reset(peer, PEER_DOWN_WAITING_NHT);
 			BGP_EVENT_ADD(connection, TCP_connection_open_failed);
+			/*
+			 * A next hop on a link-local address is known from the
+			 * interface, not from zebra: report it once the event
+			 * above has moved the peer to Active, where a valid
+			 * next hop starts it (bgp_fsm_nht_update()). Only
+			 * here: a report after a failed attempt restarted the
+			 * peer without a timer between the attempts.
+			 */
+			bgp_nht_interface_events(peer);
 			return BGP_FSM_SUCCESS;
 		}
 	}
@@ -3294,8 +3303,13 @@ void bgp_fsm_nht_update(struct peer_connection *connection, struct peer *peer,
 		}
 		break;
 	case Active:
-		/* Do not disturb a connection held by BFD strict mode. */
-		if (has_valid_nexthops && !CHECK_FLAG(peer->sflags, PEER_STATUS_BFD_STRICT_HOLD)) {
+		/*
+		 * Do not disturb a connection held by BFD strict mode. A passive
+		 * peer makes no attempt: Active is where it waits, without a
+		 * connect timer (bgp_timer_set()).
+		 */
+		if (has_valid_nexthops && !CHECK_FLAG(peer->sflags, PEER_STATUS_BFD_STRICT_HOLD) &&
+		    !CHECK_FLAG(peer->flags, PEER_FLAG_PASSIVE)) {
 			event_cancel(&connection->t_connect);
 			BGP_EVENT_ADD(connection, ConnectRetry_timer_expired);
 		}
