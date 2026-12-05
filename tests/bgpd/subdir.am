@@ -719,6 +719,9 @@ test_bgp_af_cli_wraps_redistribute = \
 	-Wl,--wrap=bgp_redistribute_set \
 	-Wl,--wrap=bgp_redistribute_unset \
 	-Wl,--wrap=bgp_redistribute_withdraw \
+	-Wl,--wrap=bgp_recalculate_all_bestpaths \
+	-Wl,--wrap=bgp_upa_originate_global \
+	-Wl,--wrap=bgp_upa_withdraw_global \
 	# end
 
 tests_bgpd_test_bgp_af_cli_SOURCES = \
