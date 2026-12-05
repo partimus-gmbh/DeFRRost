@@ -27,7 +27,6 @@
 
 #include "tests/bgpd/test_bgp_af_cfg_rules.h"
 
-#define NETWORKS_NO_RD		"% Can't find static route RD specified 9:09\n"
 #define NETWORKS_NO_NETWORK	"% Can't find static route specified\n"
 #define NETWORKS_LABEL_MISMATCH "% label-index doesn't match static route\n"
 #define NETWORKS_RMAP_MISMATCH	"% route-map name doesn't match static route\n"
@@ -55,12 +54,6 @@ static void networks_network_rules(void)
 {
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 
-	networks_rule_case("network rd removal rule: no rd",
-			   bgp_af_network_rd_unset_rule(false, "9:09", &out), BGP_CFG_REFUSED,
-			   &out, NETWORKS_NO_RD);
-	networks_rule_case("network rd removal rule: the rd",
-			   bgp_af_network_rd_unset_rule(true, "9:09", &out), BGP_CFG_OK, &out,
-			   NULL);
 	networks_rule_case("network removal rule: none", bgp_af_network_unset_rule(false, &out),
 			   BGP_CFG_REFUSED, &out, NETWORKS_NO_NETWORK);
 	networks_rule_case("network removal rule: one", bgp_af_network_unset_rule(true, &out),

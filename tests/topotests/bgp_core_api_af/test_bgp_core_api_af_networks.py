@@ -239,8 +239,8 @@ AGGREGATE_V6 = [
 
 
 # The network commands of vpn. Refusals, with CMD_WARNING_CONFIG_FAILED:
-# "% Can't find static route RD specified 9:9", "% Can't find static route
-# specified" (the RD 1:1 is there, the prefix is not). Pinned: a network
+# "% Can't find static route specified", the same where the RD has no
+# network (9:9 never had one, 1:1 and 2:2 lost their last). Pinned: a network
 # in place takes the label it is given again with (tag is the same
 # number), a removal does not compare the label (kept), a network given
 # again without a route-map loses the one it had (kept).
@@ -269,7 +269,7 @@ def network_vpn(v6):
 # The network commands of l2vpn evpn. Refusals, with
 # CMD_WARNING_CONFIG_FAILED: "% Malformed ESI", "% Malformed Router MAC",
 # "% GatewayIp family differs with IP prefix", "% Can't find static route
-# RD specified 9:9", "% Can't find static route specified". A network in
+# specified" (also for the RD 9:9 that has no network). A network in
 # place given again takes the ESI, router MAC and gateway given.
 ESI = "00:11:22:33:44:55:66:77:88:99"
 ESI2 = "00:11:22:33:44:55:66:77:88:aa"

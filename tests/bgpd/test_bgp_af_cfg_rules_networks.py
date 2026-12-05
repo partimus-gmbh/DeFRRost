@@ -12,8 +12,6 @@ class TestBgpAfCfgRulesNetworks(frrtest.TestMultiOut):
 
 
 for case in [
-    "network rd removal rule: no rd",
-    "network rd removal rule: the rd",
     "network removal rule: none",
     "network removal rule: one",
     "network match rule: no index, no map",

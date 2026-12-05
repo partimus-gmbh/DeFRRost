@@ -1,0 +1,171 @@
+# -*- coding: utf-8 eval: (blacken-mode 1) -*-
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+The self UPA path of a prefix is made from the default attributes, whose
+empty AS path the builder holds a reference of until the attributes are
+interned. That reference goes back on every return, also when the path in
+place is already the one its owner wants. The owner is the longest
+aggregate with UPA that wants the prefix, found by a lookup in the table
+of aggregates.
+
+r3 (AS 65003) announces 10.60.1.0/24 to r1 (AS 65001, router ID
+10.255.0.1), which sends UPA to r2 (AS 65002). r3 withdraws the prefix,
+so r1 originates a UPA for it when a source wants it. r1's count of
+references of the empty AS path is read from "show bgp paths".
+
+- The global UPA in place, "upa originate-all" given five times more:
+  each finds the path in place; the count of references stays.
+- The aggregates 10.60.0.0/16 with UPA and drop and 10.60.0.0/20 with UPA
+  without drop: the /20 owns the path (no D-bit). The /20's UPA removed:
+  the /16 owns it (D-bit).
+"""
+
+import os
+import re
+import sys
+
+import pytest
+from lib.topogen import Topogen
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(CWD)
+
+# pylint: disable=C0413
+from af_settings_lib import vtysh_json, wait_for
+
+pytestmark = [pytest.mark.bgpd]
+
+PREFIX = "10.60.1.0/24"
+DROP = "upa:10.255.0.1:drop"
+NO_DROP = "upa:10.255.0.1:no-drop"
+
+
+@pytest.fixture(scope="module")
+def tgen(request):
+    "r1 with r2 on s1 and r3 on s2, each with its configuration of upa_refs/."
+    tgen = Topogen({"s1": ("r1", "r2"), "s2": ("r1", "r3")}, request.module.__name__)
+    tgen.start_topology()
+    for name, router in tgen.routers().items():
+        router.load_frr_config(os.path.join(CWD, "upa_refs", name, "frr.conf"))
+    tgen.start_router()
+    yield tgen
+    tgen.stop_topology()
+
+
+def r1_af(tgen, line):
+    "line in IPv4 unicast of r1."
+    tgen.gears["r1"].vtysh_cmd(
+        "configure terminal\nrouter bgp 65001\naddress-family ipv4 unicast\n%s\n" % line
+    )
+
+
+def r3_network(tgen, announce):
+    "r3 announces 10.60.1.0/24 (announce) or withdraws it."
+    tgen.gears["r3"].vtysh_cmd(
+        "configure terminal\nrouter bgp 65003\naddress-family ipv4 unicast\n"
+        "%snetwork %s\n" % ("" if announce else "no ", PREFIX)
+    )
+
+
+def r2_sees(tgen, want):
+    """A check: r2's route of the prefix carries the UPA want (DROP,
+    NO_DROP), or r2 has no UPA of it (want None)."""
+
+    def check():
+        route = vtysh_json(tgen.gears["r2"], "show bgp ipv4 unicast %s json" % PREFIX)
+        upa = None
+        for path in route.get("paths", []):
+            words = path.get("extendedCommunity", {}).get("string", "").split()
+            upa = next((w for w in words if w.startswith("upa:")), upa)
+        if upa != want:
+            return "r2 has the UPA %s, not %s" % (upa, want)
+        return None
+
+    return check
+
+
+def r2_has_the_route(tgen):
+    "A check: r2 has r3's route of the prefix (not a UPA)."
+
+    def check():
+        route = vtysh_json(tgen.gears["r2"], "show bgp ipv4 unicast %s json" % PREFIX)
+        for path in route.get("paths", []):
+            if "65003" in path.get("aspath", {}).get("string", ""):
+                return None
+        return "r2 has no route of r3 for %s" % PREFIX
+
+    return check
+
+
+def empty_path_refs(router):
+    """The count of references of the empty AS path in router's bgpd (a
+    line "[ADDRESS:KEY] (COUNT) " of show bgp paths without a path after
+    it), None where there is none."""
+    for line in router.vtysh_cmd("show bgp paths").splitlines():
+        found = re.match(r"^\[[^\]]+\] \((\d+)\)\s*$", line)
+        if found:
+            return int(found.group(1))
+    return None
+
+
+def refs_are(router, want):
+    "A check: the empty AS path of router has want references."
+
+    def check():
+        got = empty_path_refs(router)
+        return None if got == want else "%s references, not %s" % (got, want)
+
+    return check
+
+
+def test_converged(tgen):
+    "r2 has r3's route through r1."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    wait_for(r2_has_the_route(tgen), "r3's route at r2")
+
+
+def test_the_path_in_place_gives_its_reference_back(tgen):
+    """The global UPA in place, given five times more: the count of
+    references of the empty AS path stays."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    r1_af(tgen, "upa originate-all")
+    r3_network(tgen, False)
+    wait_for(r2_sees(tgen, NO_DROP), "the global UPA")
+
+    before = empty_path_refs(r1)
+    assert before is not None, "no empty AS path at r1"
+    for _ in range(5):
+        r1_af(tgen, "upa originate-all")
+    wait_for(r2_sees(tgen, NO_DROP), "the global UPA after it was given again")
+    wait_for(refs_are(r1, before), "the references of the empty AS path")
+
+    r1_af(tgen, "no upa originate-all")
+    r3_network(tgen, True)
+    wait_for(r2_has_the_route(tgen), "r3's route at r2")
+
+
+def test_the_longest_aggregate_owns_the_path(tgen):
+    """/16 with UPA and drop, /20 with UPA: the /20 owns the path. The
+    /20's UPA removed: the /16 owns it. Both removed: no UPA."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1_af(tgen, "aggregate-address 10.60.0.0/16 upa drop")
+    r1_af(tgen, "aggregate-address 10.60.0.0/20 upa")
+    r3_network(tgen, False)
+    wait_for(r2_sees(tgen, NO_DROP), "the /20's UPA")
+
+    r1_af(tgen, "aggregate-address 10.60.0.0/20")
+    wait_for(r2_sees(tgen, DROP), "the /16's UPA after the /20's")
+
+    r1_af(tgen, "aggregate-address 10.60.0.0/16")
+    wait_for(r2_sees(tgen, None), "no UPA after both")
+    r1_af(tgen, "no aggregate-address 10.60.0.0/20")
+    r3_network(tgen, True)
+    wait_for(r2_has_the_route(tgen), "r3's route at r2")

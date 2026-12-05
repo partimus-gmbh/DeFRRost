@@ -17,9 +17,11 @@ cannot, and removed, from the tree alone.
 - label-index (labeled unicast, at r3): 10, then 20 (the setter refuses a
   change in place: the network is made again), unset: no index; the
   network removed: r3 has no route.
-- VPN: rd-as2 65000:7 with label 100, then 200, in place; an rd-as4
-  65000:7 of the same prefix is a second route at r3 (the two RD types,
-  which no RD text tells apart); one removed, the other stays.
+- VPN: rd-as2 65000:7 with label 100, then 200, in place (r3 gets one
+  UPDATE for it); an rd-as4 65000:7 of the same prefix with label 300 is a
+  second route at r3 (the two RD types, which no RD text tells apart, are
+  told apart by their order in r3's table); rd-as2 removed, rd-as4 stays
+  with label 300.
 - The tree reached live is the one of a cold start (same_tree()). There
   the labeled-unicast network is made before r3's session comes up: r3
   gets it from the walk of the whole table at the session's start, which
@@ -27,6 +29,7 @@ cannot, and removed, from the tree alone.
 """
 
 import os
+import re
 import sys
 
 import pytest
@@ -129,16 +132,23 @@ def summary_peers(reply):
 
 def vpn_state(r3):
     """What r3 has of r1's VPN routes: the prefixes received from r1, the
-    RD lines of its VPN table and the labels of the route of rd 65000:7
-    (type 0, the type the RD text gives)."""
+    RD lines of its VPN table and, per route in the order of r3's table,
+    the labels of its paths. The RD text 65000:7 is the same for the type 0
+    (rd-as2) and the type 2 (rd-as4) RD, and no RD text selects type 2:
+    the labels come from the detail of the whole table, whose RDs are in
+    the order of their bytes, type 0 before type 2."""
     peers = summary_peers(vtysh_json(r3, "show bgp ipv4 vpn summary json"))
     received = peers.get("192.0.2.1", {}).get("pfxRcd")
     table = r3.vtysh_cmd("show bgp ipv4 vpn")
     rds = [line.strip() for line in table.splitlines() if "Route Distinguisher" in line]
-    route = vtysh_json(r3, "show bgp ipv4 vpn rd 65000:7 %s json" % VPN_PREFIX)
-    labels = [
-        path.get("remoteLabels") for path in route.get("65000:7", {}).get("paths", [])
-    ]
+    labels = []
+    for line in r3.vtysh_cmd("show bgp ipv4 vpn detail-routes").splitlines():
+        if "BGP routing table entry for" in line:
+            labels.append([])
+        elif labels:
+            labels[-1] += [
+                int(label) for label in re.findall(r"Remote labels: (\d+)", line)
+            ]
     return {"received": received, "rds": rds, "labels": labels}
 
 
@@ -151,6 +161,12 @@ def vpn_is(r3, received, rds, labels):
         return None if got == want else "r3's VPN: %s, not %s" % (got, want)
 
     return check
+
+
+def r3_updates(r3):
+    "How many UPDATEs r3 got from r1."
+    neighbor = vtysh_json(r3, "show bgp neighbors 192.0.2.1 json")
+    return neighbor.get("192.0.2.1", {}).get("messageStats", {}).get("updatesRecv")
 
 
 def test_the_sessions_come_up(tgen):
@@ -232,8 +248,13 @@ def test_vpn_label_and_both_rd_types(tgen):
     rd_line = "Route Distinguisher: 65000:7"
     commit(r1, family("ipv4-vpn", {"network": {"rd-as2": [rd_entry(100)]}}))
     wait_for(vpn_is(r3, 1, [rd_line], [[100]]), "rd-as2 with label 100")
+
+    # in place: one UPDATE replaces the path, no withdrawal before it
+    before = r3_updates(r3)
+    assert before is not None, "no message counts at r3"
     commit(r1, family("ipv4-vpn", {"network": {"rd-as2": [rd_entry(200)]}}))
     wait_for(vpn_is(r3, 1, [rd_line], [[200]]), "the label changed in place")
+    assert r3_updates(r3) == before + 1, "not one UPDATE for the change in place"
     wait_for(
         lines_are(r1, VPN, ["network %s rd 65000:7 label 200" % VPN_PREFIX], "network"),
         "label 200 in bgpd",
@@ -241,15 +262,15 @@ def test_vpn_label_and_both_rd_types(tgen):
 
     commit(r1, family("ipv4-vpn", {"network": {"rd-as4": [rd_entry(300)]}}))
     wait_for(
-        vpn_is(r3, 2, [rd_line, rd_line], [[200]]),
-        "rd-as4 65000:7 is a second route",
+        vpn_is(r3, 2, [rd_line, rd_line], [[200], [300]]),
+        "rd-as4 65000:7 is a second route, with label 300",
     )
     remove(
         r1,
         "ipv4-vpn/network/rd-as2[administrator='65000'][assigned-number='7']"
         "[prefix='%s']" % VPN_PREFIX,
     )
-    wait_for(vpn_is(r3, 1, [rd_line], []), "rd-as2 removed, rd-as4 stays")
+    wait_for(vpn_is(r3, 1, [rd_line], [[300]]), "rd-as2 removed, rd-as4 stays with 300")
 
 
 def test_the_same_tree_after_a_cold_start(tgen):
