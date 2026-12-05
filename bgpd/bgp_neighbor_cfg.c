@@ -164,10 +164,41 @@ enum bgp_cfg_result bgp_neighbor_shutdown_set(struct peer *peer, const char *mes
 	return ret;
 }
 
+/*
+ * The setting of shutdown rtt as peer holds it: the flag, the threshold and
+ * the count. A trip of the latch ends when it changes, not when the same
+ * setting is given again (peer_rtt_shutdown_release()).
+ */
+struct bgp_rtt_setting {
+	bool on;
+	int rtt;
+	uint8_t count;
+};
+
+static struct bgp_rtt_setting bgp_rtt_setting_of(const struct peer *peer)
+{
+	struct bgp_rtt_setting setting = {
+		.on = CHECK_FLAG(peer->flags, PEER_FLAG_RTT_SHUTDOWN),
+		.rtt = peer->rtt_expected,
+		.count = peer->rtt_keepalive_conf,
+	};
+
+	return setting;
+}
+
+static bool bgp_rtt_setting_changed(const struct bgp_rtt_setting *before, const struct peer *peer)
+{
+	struct bgp_rtt_setting now = bgp_rtt_setting_of(peer);
+
+	return now.on != before->on || now.rtt != before->rtt || now.count != before->count;
+}
+
 /* The body of upstream FRR's neighbor_shutdown_rtt (bgp_vty.c). */
 enum bgp_cfg_result bgp_neighbor_shutdown_rtt_set(struct peer *peer, int rtt, uint8_t count,
 						  struct bgp_cfg_out *out)
 {
+	struct bgp_rtt_setting before = bgp_rtt_setting_of(peer);
+
 	peer->rtt_expected = rtt;
 
 	if (count)
@@ -177,8 +208,9 @@ enum bgp_cfg_result bgp_neighbor_shutdown_rtt_set(struct peer *peer, int rtt, ui
 	if (bgp_neighbor_flag_set(peer, PEER_FLAG_RTT_SHUTDOWN, out) != BGP_CFG_OK)
 		return BGP_CFG_STORED_REFUSED;
 
-	/* a changed setting ends a trip of the old one */
-	peer_rtt_shutdown_release(peer);
+	/* a changed setting ends a trip of the old one, the same one does not */
+	if (bgp_rtt_setting_changed(&before, peer))
+		peer_rtt_shutdown_release(peer);
 
 	return BGP_CFG_OK;
 }
@@ -186,14 +218,15 @@ enum bgp_cfg_result bgp_neighbor_shutdown_rtt_set(struct peer *peer, int rtt, ui
 /* The body of upstream FRR's no_neighbor_shutdown_rtt (bgp_vty.c). */
 enum bgp_cfg_result bgp_neighbor_shutdown_rtt_unset(struct peer *peer, struct bgp_cfg_out *out)
 {
+	struct bgp_rtt_setting before = bgp_rtt_setting_of(peer);
 	enum bgp_cfg_result ret;
 
 	peer->rtt_expected = 0;
 	peer->rtt_keepalive_conf = 1;
 
 	ret = bgp_neighbor_flag_unset(peer, PEER_FLAG_RTT_SHUTDOWN, out);
-	/* without the setting no trip of it holds */
-	if (ret == BGP_CFG_OK)
+	/* without the setting no trip of it holds: released where it changed */
+	if (ret == BGP_CFG_OK && bgp_rtt_setting_changed(&before, peer))
 		peer_rtt_shutdown_release(peer);
 
 	return ret;

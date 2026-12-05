@@ -157,8 +157,10 @@ extern enum bgp_cfg_result bgp_neighbor_shutdown_set(struct peer *peer, const ch
  * (not given: the count in place stays), as the number of keepalives.
  * Then the flag. A refusal of the flag step: BGP_CFG_STORED_REFUSED with
  * its text, the new values in place and the flag as it was (kept: behind
- * the write, as in the classic CLI). Accepted, a trip of the RTT latch is
- * released (peer_rtt_shutdown_release(), of a group for its members).
+ * the write, as in the classic CLI). Accepted with a change of the flag,
+ * the time or the count, a trip of the RTT latch is released
+ * (peer_rtt_shutdown_release(), of a group for its members). The same
+ * setting given again leaves a trip as it is.
  */
 extern enum bgp_cfg_result bgp_neighbor_shutdown_rtt_set(struct peer *peer, int rtt, uint8_t count,
 							 struct bgp_cfg_out *out);
@@ -166,8 +168,8 @@ extern enum bgp_cfg_result bgp_neighbor_shutdown_rtt_set(struct peer *peer, int 
 /* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> shutdown rtt [(1-65535) [count (1-255)]] */
 /*
  * The round-trip time becomes 0 and the count 1, whatever was given. Then
- * the flag. Accepted, a trip of the RTT latch is released
- * (peer_rtt_shutdown_release()).
+ * the flag. Accepted with a change of the three, a trip of the RTT latch is
+ * released (peer_rtt_shutdown_release()).
  */
 extern enum bgp_cfg_result bgp_neighbor_shutdown_rtt_unset(struct peer *peer,
 							   struct bgp_cfg_out *out);

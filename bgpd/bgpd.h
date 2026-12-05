@@ -3005,6 +3005,78 @@ extern void peer_af_flag_inherit(struct peer *peer, afi_t afi, safi_t safi,
  */
 extern bool peergroup_flag_check(struct peer *peer, uint64_t flag);
 extern bool peergroup_af_flag_check(struct peer *peer, afi_t afi, safi_t safi, uint64_t flag);
+
+/*
+ * The flags whose default the instance gives (peer_defaults_apply()):
+ * PEER_FLAG_DYNAMIC_CAPABILITY (bgp default dynamic-capability),
+ * PEER_FLAG_CAPABILITY_LINK_LOCAL (bgp default link-local-capability),
+ * PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD and _NEW (bgp default
+ * software-version-capability [latest-encoding]) and
+ * PEER_FLAG_ENFORCE_FIRST_AS (bgp enforce-first-as).
+ *
+ * Held: peer->flags. A neighbor in no group and a group hold their own
+ * setting, else the instance's default at the time they were made (a later
+ * change of the default touches no peer). A member, static or dynamic,
+ * holds its own setting (flags_override), else what its group holds. The
+ * session reads what is held: the OPEN writer (bgp_open.c) and
+ * bgp_capability_send() for the capabilities, the UPDATE parser
+ * (bgp_attr.c) for enforce-first-as. peergroup_flag_check() answers
+ * whether a peer has a line of its own, not what it holds: no reader of
+ * the session asks it for these flags.
+ *
+ * Printed (peer_default_flag_line()): a neighbor in no group and a group
+ * the value they hold where it differs from the instance's default as it
+ * is now, which a read-back makes them with. A member its own setting as
+ * its value. A dynamic member nothing (it is not written). The running
+ * configuration read back gives every peer the value it held.
+ *
+ * Capabilities. I the instance's default, G the group (unset: as made
+ * under I), M the member's own setting. Sent = held:
+ *
+ *   I    G      M      held  printed for G        printed for M
+ *   off  unset  unset  off   -                    -
+ *   off  unset  on     on    -                    neighbor M cmd
+ *   off  on     unset  on    neighbor G cmd       -
+ *   off  on     on     on    neighbor G cmd       neighbor M cmd
+ *   off  off    unset  off   -                    -
+ *   off  off    on     on    -                    neighbor M cmd
+ *   on   unset  unset  on    -                    -
+ *   on   unset  on     on    -                    neighbor M cmd
+ *   on   on     unset  on    -                    -
+ *   on   on     on     on    -                    neighbor M cmd
+ *   on   off    unset  off   no neighbor G cmd    -
+ *   on   off    on     on    no neighbor G cmd    neighbor M cmd
+ *
+ * M off cannot be made: "no neighbor M cmd" on a member is "as its group"
+ * (peer_flag_modify(), tests/bgpd/test_peer_attr.c), the row of M unset.
+ * A dynamic member has the rows of M unset. A neighbor in no group holds
+ * its setting X, else I, and is printed X where X differs from I.
+ *
+ * enforce-first-as: the same, except for a member made under the default
+ * on, which holds the flag inverted (flags_invert, also its group): there
+ * "no neighbor M enforce-first-as" is its own off and the positive line is
+ * "as its group", so M on cannot be made and M off can:
+ *
+ *   on   unset  off    off   -                    no neighbor M enforce-first-as
+ *   on   on     off    off   -                    no neighbor M enforce-first-as
+ *   on   off    off    off   no neighbor G ...    no neighbor M enforce-first-as
+ *
+ * A member takes its group's inversion when it joins without a setting of
+ * its own (peer_group2peer_config_copy()), so it holds what its group
+ * holds also when the default changed between the two. Out of reach of the
+ * two forms of the command: a member's own setting made under the other
+ * default (bgp enforce-first-as changed after it was made). The writer
+ * prints it as its value, the read-back under the default now reads the
+ * line as "as its group".
+ */
+enum peer_default_line {
+	PEER_DEFAULT_LINE_NONE,
+	PEER_DEFAULT_LINE_SET, /* neighbor X <command> */
+	PEER_DEFAULT_LINE_NO,  /* no neighbor X <command> */
+};
+
+extern enum peer_default_line peer_default_flag_line(struct peer *peer, uint64_t flag,
+						     bool instance_default);
 extern void peer_change_action(struct peer *peer, afi_t afi, safi_t safi,
 			       enum peer_change_type type);
 
@@ -3113,6 +3185,12 @@ extern int peer_maximum_prefix_out_set(struct peer *peer, afi_t afi,
 extern int peer_maximum_prefix_out_unset(struct peer *peer, afi_t afi,
 					 safi_t safi);
 
+/*
+ * clear bgp of peer: the RTT latch and a prefix overflow end, each starting
+ * the session only where nothing else suppresses its start. Without either,
+ * the session of a peer that is not shut down (itself or its instance) is
+ * reset: a Cease where a NOTIFICATION can be sent, else a stop.
+ */
 extern int peer_clear(struct peer *peer, struct listnode **nnode);
 extern int peer_clear_soft(struct peer *peer, afi_t afi, safi_t safi, enum bgp_clear_type stype);
 

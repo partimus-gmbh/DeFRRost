@@ -1387,7 +1387,8 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 		if (len > BGP_MAX_SOFT_VERSION)
 			len = BGP_MAX_SOFT_VERSION;
 
-		if (peergroup_flag_check(peer, PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD))
+		/* what the peer holds (bgpd.h, peer_default_flag_line()) */
+		if (CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD))
 			stream_putc(s, len);
 		stream_put(s, soft_version, len);
 

@@ -19831,19 +19831,22 @@ static void bgp_config_write_filter(struct vty *vty, struct peer *peer,
 }
 
 /*
- * Whether the writer prints "no neighbor X capability ..." for a capability
- * whose default the instance turns on (bgp default dynamic-capability,
- * software-version-capability, link-local-capability): for a peer in no
- * group where its flag is off. Never for a member of a group: a member
- * without a setting of its own has the group's (peer_defaults_apply() gives
- * the default without a mark of its own), and "no" on a member means "as
- * the group" (peer_flag_modify()).
+ * The line of a flag whose default the instance gives, cmd after the
+ * address: the rule and its table at peer_default_flag_line() (bgpd.h).
  */
-static bool peer_instance_default_off(struct peer *peer, uint64_t flag)
+static void bgp_config_write_default_flag(struct vty *vty, struct peer *peer, const char *addr,
+					  uint64_t flag, bool instance_default, const char *cmd)
 {
-	if (peer_group_active(peer))
-		return false;
-	return !peergroup_flag_check(peer, flag);
+	switch (peer_default_flag_line(peer, flag, instance_default)) {
+	case PEER_DEFAULT_LINE_NONE:
+		break;
+	case PEER_DEFAULT_LINE_SET:
+		vty_out(vty, " neighbor %s %s\n", addr, cmd);
+		break;
+	case PEER_DEFAULT_LINE_NO:
+		vty_out(vty, " no neighbor %s %s\n", addr, cmd);
+		break;
+	}
 }
 
 /* BGP peer configuration display function. */
@@ -20076,17 +20079,9 @@ static void bgp_config_write_peer_global(struct vty *vty, struct bgp *bgp,
 			addr);
 
 	/* enforce-first-as */
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_ENFORCE_FIRST_AS)) {
-		/* The `no` form is printed because by default this enforcing
-		 * is enabled, thus we need to print it inverted.
-		 * See peer_new().
-		 */
-		if (peergroup_flag_check(peer, PEER_FLAG_ENFORCE_FIRST_AS))
-			vty_out(vty, " no neighbor %s enforce-first-as\n", addr);
-	} else {
-		if (peergroup_flag_check(peer, PEER_FLAG_ENFORCE_FIRST_AS))
-			vty_out(vty, " neighbor %s enforce-first-as\n", addr);
-	}
+	bgp_config_write_default_flag(vty, peer, addr, PEER_FLAG_ENFORCE_FIRST_AS,
+				      CHECK_FLAG(bgp->flags, BGP_FLAG_ENFORCE_FIRST_AS),
+				      "enforce-first-as");
 
 	/* update-source */
 	if (peergroup_flag_check(peer, PEER_FLAG_UPDATE_SOURCE)) {
@@ -20142,15 +20137,10 @@ static void bgp_config_write_peer_global(struct vty *vty, struct bgp *bgp,
 		vty_out(vty, " neighbor %s timers delayopen %u\n", addr,
 			peer->bgp->default_delayopen);
 
-	/* capability software-version */
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DYNAMIC_CAPABILITY)) {
-		if (peer_instance_default_off(peer, PEER_FLAG_DYNAMIC_CAPABILITY))
-			vty_out(vty, " no neighbor %s capability dynamic\n",
-				addr);
-	} else {
-		if (peergroup_flag_check(peer, PEER_FLAG_DYNAMIC_CAPABILITY))
-			vty_out(vty, " neighbor %s capability dynamic\n", addr);
-	}
+	/* capability dynamic */
+	bgp_config_write_default_flag(vty, peer, addr, PEER_FLAG_DYNAMIC_CAPABILITY,
+				      CHECK_FLAG(bgp->flags, BGP_FLAG_DYNAMIC_CAPABILITY),
+				      "capability dynamic");
 
 	/* capability extended-nexthop */
 	if (peergroup_flag_check(peer, PEER_FLAG_CAPABILITY_ENHE)) {
@@ -20166,41 +20156,22 @@ static void bgp_config_write_peer_global(struct vty *vty, struct bgp *bgp,
 	}
 
 	/* capability software-version */
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_SOFT_VERSION_CAPABILITY_OLD)) {
-		if (peer_instance_default_off(peer, PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD))
-			vty_out(vty,
-				" no neighbor %s capability software-version\n",
-				addr);
-	} else {
-		if (peergroup_flag_check(peer, PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD))
-			vty_out(vty,
-				" neighbor %s capability software-version\n",
-				addr);
-	}
+	bgp_config_write_default_flag(vty, peer, addr, PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD,
+				      CHECK_FLAG(bgp->flags, BGP_FLAG_SOFT_VERSION_CAPABILITY_OLD),
+				      "capability software-version");
 
 	/* capability software-version latest-encoding */
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_SOFT_VERSION_CAPABILITY_NEW)) {
-		if (peer_instance_default_off(peer, PEER_FLAG_CAPABILITY_SOFT_VERSION_NEW))
-			vty_out(vty,
-				" no neighbor %s capability software-version latest-encoding\n",
-				addr);
-	} else {
-		if (peergroup_flag_check(peer, PEER_FLAG_CAPABILITY_SOFT_VERSION_NEW))
-			vty_out(vty, " neighbor %s capability software-version latest-encoding\n",
-				addr);
-	}
+	bgp_config_write_default_flag(vty, peer, addr, PEER_FLAG_CAPABILITY_SOFT_VERSION_NEW,
+				      CHECK_FLAG(bgp->flags, BGP_FLAG_SOFT_VERSION_CAPABILITY_NEW),
+				      "capability software-version latest-encoding");
 
 	if (peergroup_flag_check(peer, PEER_FLAG_RPKI_STRICT))
 		vty_out(vty, " neighbor %s rpki strict\n", addr);
 
 	/* capability link-local */
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_LINK_LOCAL_CAPABILITY)) {
-		if (peer_instance_default_off(peer, PEER_FLAG_CAPABILITY_LINK_LOCAL))
-			vty_out(vty, " no neighbor %s capability link-local\n", addr);
-	} else {
-		if (peergroup_flag_check(peer, PEER_FLAG_CAPABILITY_LINK_LOCAL))
-			vty_out(vty, " neighbor %s capability link-local\n", addr);
-	}
+	bgp_config_write_default_flag(vty, peer, addr, PEER_FLAG_CAPABILITY_LINK_LOCAL,
+				      CHECK_FLAG(bgp->flags, BGP_FLAG_LINK_LOCAL_CAPABILITY),
+				      "capability link-local");
 
 	/* dont-capability-negotiation */
 	if (peergroup_flag_check(peer, PEER_FLAG_DONT_CAPABILITY))
