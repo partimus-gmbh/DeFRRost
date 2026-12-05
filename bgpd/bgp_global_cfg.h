@@ -557,8 +557,10 @@ extern enum bgp_cfg_result bgp_global_sole_instance_set(struct bgp *bgp);
  *    variables of the setter).
  * 3. Where the default kind was asked for: bgp_need_listening().
  * 4. Where the kind of a VRF was asked for, or the instance is hidden:
- *    bgp_vpn_leak_export() for it, and then its flags of a hidden instance
- *    and of a deletion in progress are cleared.
+ *    its flags of a hidden instance and of a deletion in progress are
+ *    cleared. No leak runs here: the caller runs the leaks
+ *    that wait for the instance (bgp_global_instance_leak() for the
+ *    classic command).
  * 5. Where the instance carries the mark of one that EVPN made: the number
  *    as it was given replaces the one it had, and the notation is taken
  *    when one is asked for and none is configured.
@@ -572,6 +574,29 @@ extern enum bgp_cfg_result bgp_global_instance_set(as_t as, const char *as_prett
 						   enum bgp_instance_type inst_type,
 						   enum asnotation_mode asnotation,
 						   struct bgp **bgp, struct bgp_cfg_out *out);
+
+/*
+ * Whether the instance of this name (NULL: the default instance) appears
+ * with the next bgp_global_instance_set(): there is none, or the one
+ * there is hidden. Asked before that call, which clears the flag.
+ */
+extern bool bgp_global_instance_appears(const char *name);
+
+/*
+ * The leaks that wait for bgp, behind a bgp_global_instance_set() that
+ * answered BGP_CFG_OK (`router bgp`). inst_type: the kind that call was
+ * given, appeared: what bgp_global_instance_appears() answered before it.
+ * - The kind of a VRF asked for: bgp_vpn_leak_export() for bgp, at every
+ *   entry, whatever kind bgp has.
+ * - The default instance, only where it appeared: bgp_vpn_leak_export()
+ *   for it (the instances that import from it), then
+ *   vpn_leak_postchange_all() (the exports of every VRF to its VPN tables
+ *   and the imports from them).
+ * - Else nothing.
+ * The model does not call it: it orders the leaks of a commit itself.
+ */
+extern void bgp_global_instance_leak(struct bgp *bgp, enum bgp_instance_type inst_type,
+				     bool appeared);
 
 /*
  * `no router bgp` in both forms: ends the instance with bgp_delete().

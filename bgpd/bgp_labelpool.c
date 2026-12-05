@@ -698,7 +698,20 @@ static void bgp_nh_lp_release(struct bgp_label_per_nexthop_cache *blnc,
 	bgp_lp_release(label, blnc, LP_TYPE_NEXTHOP, true, false);
 }
 
-static void bgp_nh_lp_cancel(struct bgp_label_per_nexthop_cache *blnc)
+/*
+ * The end of a requester: nothing of the pool refers to labelid any more.
+ * Its request waiting for a chunk is dropped, a callback queued for it is
+ * neutralized (lp_cbq_docallback() skips a NULL labelid), and the label it
+ * holds or is promised goes back to the pool with its ledger entry. Every
+ * requester whose labelid is memory of its own calls this before that
+ * memory goes, in whatever state its request is: in flight, assigned with
+ * the callback still queued, or invalidated by a reconnection of zebra
+ * (bgp_lp_event_zebra_up()). A callback guarded only by a lookup of the
+ * VRF ID could otherwise reach a new instance of the same VRF with the
+ * labelid of the old one. Not for LP_TYPE_BGP_LU: its labelid is a dest
+ * that holds a lock, see bgp_lp_release_instance_lu().
+ */
+static void bgp_lp_cancel(int type, void *labelid)
 {
 	struct lp_fifo *lf;
 	struct work_queue_item *item;
@@ -710,7 +723,7 @@ static void bgp_nh_lp_cancel(struct bgp_label_per_nexthop_cache *blnc)
 		return;
 
 	frr_each_safe (lp_fifo, &lp->requests, lf) {
-		if (lf->lcb.type == LP_TYPE_NEXTHOP && lf->lcb.labelid == blnc) {
+		if (lf->lcb.type == type && lf->lcb.labelid == labelid) {
 			lp_fifo_del(&lp->requests, lf);
 			XFREE(MTYPE_BGP_LABEL_FIFO, lf);
 		}
@@ -719,22 +732,37 @@ static void bgp_nh_lp_cancel(struct bgp_label_per_nexthop_cache *blnc)
 	if (lp->callback_q) {
 		STAILQ_FOREACH (item, &lp->callback_q->items, wq) {
 			q = item->data;
-			if (q && q->type == LP_TYPE_NEXTHOP && q->labelid == blnc)
+			if (q && q->type == type && q->labelid == labelid)
 				q->labelid = NULL;
 		}
 	}
 
-	if (skiplist_search(lp->ledger, blnc, (void **)&lcb) || lcb->type != LP_TYPE_NEXTHOP)
+	if (skiplist_search(lp->ledger, labelid, (void **)&lcb) || lcb->type != type)
 		return;
 
 	if (debug)
-		zlog_debug("%s: cancelling request labelid=%p label=%u", __func__, blnc,
+		zlog_debug("%s: cancelling request labelid=%p label=%u", __func__, labelid,
 			   lcb->label);
 
 	if (lcb->label != MPLS_LABEL_NONE)
-		bgp_lp_release(lcb->label, blnc, LP_TYPE_NEXTHOP, true, debug);
+		bgp_lp_release(lcb->label, labelid, type, true, debug);
 
-	skiplist_delete(lp->ledger, blnc, NULL);
+	skiplist_delete(lp->ledger, labelid, NULL);
+}
+
+static void bgp_nh_lp_cancel(struct bgp_label_per_nexthop_cache *blnc)
+{
+	bgp_lp_cancel(LP_TYPE_NEXTHOP, blnc);
+}
+
+void bgp_vpn_lp_cancel(struct vpn_policy *policy)
+{
+	bgp_lp_cancel(LP_TYPE_VRF, policy);
+}
+
+void bgp_vpn_nh_lp_cancel(struct bgp_mplsvpn_nh_label_bind_cache *bmnc)
+{
+	bgp_lp_cancel(LP_TYPE_BGP_L3VPN_BIND, bmnc);
 }
 
 /*
