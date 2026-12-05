@@ -22,6 +22,7 @@ frr_northbound*
 /bgpd/test_bgp_instance_cfg_rules
 /bgpd/test_bgp_instance_cli
 /bgpd/test_bgp_model_af_rules
+/bgpd/test_bgp_model_families
 /bgpd/test_bgp_model_neighbor_rules
 /bgpd/test_bgp_neighbor_cfg_rules
 /bgpd/test_bgp_neighbor_cli

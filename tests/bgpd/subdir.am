@@ -166,6 +166,22 @@ EXTRA_DIST += tests/bgpd/test_bgp_model_af_rules.py
 
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_families
+endif
+tests_bgpd_test_bgp_model_families_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_families_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_families_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_model_families_SOURCES = tests/bgpd/test_bgp_model_families.c
+# the schema the table is checked against, as mgmtd and bgpd embed it
+nodist_tests_bgpd_test_bgp_model_families_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_families.py
+
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_capability
 endif
 tests_bgpd_test_capability_CFLAGS = $(TESTS_CFLAGS)
