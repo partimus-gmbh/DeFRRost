@@ -867,8 +867,8 @@ static void bgp_show_nexthop_paths(struct vty *vty, struct bgp *bgp,
 			json_object_string_add(json_path, "afi", afi2str(afi));
 			json_object_string_add(json_path, "safi",
 					       safi2str(safi));
-			json_object_string_addf(json_path, "prefix", "%pBD",
-						dest);
+			json_object_string_addf(json_path, "prefix", "%pFX",
+						bgp_dest_get_prefix(dest));
 			if (dest->pdest)
 				json_object_string_addf(
 					json_path, "rd",
