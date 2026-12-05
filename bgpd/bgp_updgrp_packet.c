@@ -838,31 +838,16 @@ struct bpacket *subgroup_update_packet(struct update_subgroup *subgrp)
 				prd = (struct prefix_rd *)bgp_dest_get_prefix(
 					dest->pdest);
 
-			if (safi == SAFI_LABELED_UNICAST) {
-				bgp_adv_label(dest, path, peer, afi, safi, labels, &num_labels);
+			/*
+			 * labeled unicast and an MPLS VPN
+			 * path with a next hop label binding: the labels of
+			 * bgp_path_adv_labels(), as the Adj-RIB-Out compared them.
+			 */
+			if (safi == SAFI_LABELED_UNICAST ||
+			    (path && bgp_path_adv_nh_bound_label(path, peer, afi, safi))) {
+				bgp_path_adv_labels(dest, path, peer, afi, safi, labels,
+						    &num_labels);
 				label_pnt = &labels[0];
-			} else if (safi == SAFI_MPLS_VPN && path &&
-				   CHECK_FLAG(path->flags,
-					      BGP_PATH_MPLSVPN_NH_LABEL_BIND) &&
-				   path->mplsvpn.bmnc.nh_label_bind_cache &&
-				   path->peer && path->peer != peer &&
-				   path->sub_type != BGP_ROUTE_IMPORTED &&
-				   path->sub_type != BGP_ROUTE_STATIC &&
-				   bgp_mplsvpn_path_uses_valid_mpls_label(
-					   path) &&
-				   bgp_path_info_nexthop_changed(path, peer,
-								 afi)) {
-				/* Redistributed mpls vpn route between distinct
-				 * peers from 'pi->peer' to 'to',
-				 * and an mpls label is used in this path,
-				 * and there is a nh label bind entry,
-				 * then get appropriate mpls local label. When
-				 * called here, 'get_label()' returns a valid
-				 * label.
-				 */
-				labels[0] = bgp_mplsvpn_nh_label_bind_get_label(path);
-				label_pnt = &labels[0];
-				num_labels = 1;
 			} else if (afi == AFI_BGP_LS && safi == SAFI_BGP_LS) {
 				ls_nlri = dest->ls_nlri;
 				if (!ls_nlri) {

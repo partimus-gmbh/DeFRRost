@@ -26,6 +26,8 @@
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_route.h"
+/* struct bgp_labels */
+#include "bgpd/bgp_label.h"
 #include "bgpd/bgp_advertise.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_aspath.h"
@@ -554,6 +556,8 @@ bool bgp_adj_out_set_subgroup(struct bgp_dest *dest,
 	struct attr *attr_new;
 	bool debug;
 	bool refresh_pending = false;
+	/* the labels the path goes with */
+	struct bgp_labels adv_labels = {};
 	struct bgp_debug_vrf dv = {
 		.name = "Unknown",
 		.id = VRF_UNKNOWN,
@@ -617,11 +621,18 @@ bool bgp_adj_out_set_subgroup(struct bgp_dest *dest,
 		}
 	}
 
+	/*
+	 * The labels the path goes to the
+	 * subgroup with (bgp_path_adv_labels()), not the received ones: a
+	 * local label that changes alone is no duplicate.
+	 */
+	bgp_path_adv_labels(dest, path, peer, afi, safi, adv_labels.label, &adv_labels.num_labels);
+
 	if (CHECK_FLAG(bgp->flags, BGP_FLAG_SUPPRESS_DUPLICATES) &&
 	    !CHECK_FLAG(subgrp->sflags, SUBGRP_STATUS_FORCE_UPDATES) && !refresh_pending &&
 	    ((attr_new == adj->attr) ||
 	     (adj->adv && adj->adv->baa && (attr_new == adj->adv->baa->attr))) &&
-	    bgp_labels_cmp(path->extra ? path->extra->labels : NULL, adj->labels)) {
+	    bgp_labels_cmp(adv_labels.num_labels ? &adv_labels : NULL, adj->labels)) {
 		if (debug) {
 			char attr_str[BUFSIZ] = {0};
 
@@ -681,10 +692,9 @@ bool bgp_adj_out_set_subgroup(struct bgp_dest *dest,
 
 	adv->baa = bgp_advertise_attr_intern(subgrp->hash, attr_new);
 	adv->adj = adj;
-	if (path->extra)
-		adj->labels = bgp_labels_intern(path->extra->labels);
-	else
-		adj->labels = NULL;
+	/* the labels sent, see above */
+	bgp_labels_unintern(&adj->labels);
+	adj->labels = bgp_labels_intern(&adv_labels);
 
 	/* Add new advertisement to advertisement attribute list. */
 	bgp_advertise_add(adv->baa, adv);

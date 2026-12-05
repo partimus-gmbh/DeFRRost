@@ -4738,7 +4738,17 @@ void bgp_mplsvpn_path_nh_label_bind_unlink(struct bgp_path_info *pi)
 	LIST_REMOVE(pi, mplsvpn.bmnc.nh_label_bind_thread);
 	pi->mplsvpn.bmnc.nh_label_bind_cache->path_count--;
 	pi->mplsvpn.bmnc.nh_label_bind_cache = NULL;
-	SET_FLAG(pi->flags, BGP_PATH_MPLSVPN_NH_LABEL_BIND);
+	/*
+	 * The path is advertised with its received label again from now on
+	 * (bgp_updgrp_packet.c needs the binding for the local one): unbound,
+	 * and its destination is sent again even where its best path stays, as
+	 * the label callback does for a new local label. Otherwise a peer
+	 * would keep the local label whose swap the free below takes out of
+	 * zebra.
+	 */
+	UNSET_FLAG(pi->flags, BGP_PATH_MPLSVPN_NH_LABEL_BIND);
+	if (pi->net)
+		SET_FLAG(pi->net->flags, BGP_NODE_LABEL_CHANGED);
 
 	if (LIST_EMPTY(&(bmnc->paths)))
 		bgp_mplsvpn_nh_label_bind_free(bmnc);
@@ -4778,6 +4788,13 @@ void bgp_mplsvpn_nh_label_bind_register_local_label(struct bgp *bgp,
 	pi->mplsvpn.bmnc.nh_label_bind_cache = bmnc;
 	pi->mplsvpn.bmnc.nh_label_bind_cache->path_count++;
 	SET_FLAG(pi->flags, BGP_PATH_MPLSVPN_NH_LABEL_BIND);
+	/*
+	 * The label the path is advertised with
+	 * changes: an entry that has its local label already gives no
+	 * callback, so the destination is sent again from here.
+	 */
+	if (pi->net)
+		SET_FLAG(pi->net->flags, BGP_NODE_LABEL_CHANGED);
 	bmnc->last_update = monotime(NULL);
 
 	/* Add or update the selected nexthop */
