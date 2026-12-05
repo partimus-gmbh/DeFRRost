@@ -437,7 +437,10 @@ enum bgp_model_af {
 	BGP_MODEL_AF_COUNT,
 };
 
-/* The name of the container of af below address-family: "ipv4-unicast". */
+/*
+ * The name of the container of af below address-family: "ipv4-unicast",
+ * NULL for BGP_MODEL_AF_COUNT (the table of the families, below).
+ */
 extern const char *bgp_model_af_name(enum bgp_model_af af);
 
 /* The kinds of instance, as bits of a row. */
@@ -448,6 +451,93 @@ extern const char *bgp_model_af_name(enum bgp_model_af af);
 
 /* The kind of inst: the base instance (/frr-bgp:bgp), a view or the BGP of a tenant. */
 extern unsigned int bgp_model_af_kind(const struct lyd_node *inst);
+
+/*
+ * The address families of the model: ONE table (bgpd/bgp_model_af_rules.c,
+ * which mgmtd compiles too) with a row per family container that any list
+ * of the schema has below address-family. Every consumer, in the shared
+ * rules and in bgpd, reads it through the accessors below and keeps no
+ * list of its own: a family added to the schema needs one row here (and
+ * the rows of its leaves in the leaf tables). The order of the rows is the
+ * order in which bgpd applies a neighbor's families.
+ */
+enum bgp_model_fam {
+	BGP_MODEL_FAM_IPV4_UNICAST = 0,
+	BGP_MODEL_FAM_IPV4_MULTICAST,
+	BGP_MODEL_FAM_IPV4_LABELED_UNICAST,
+	BGP_MODEL_FAM_IPV6_UNICAST,
+	BGP_MODEL_FAM_IPV6_MULTICAST,
+	BGP_MODEL_FAM_IPV6_LABELED_UNICAST,
+	BGP_MODEL_FAM_IPV4_VPN,
+	BGP_MODEL_FAM_IPV6_VPN,
+	BGP_MODEL_FAM_IPV4_FLOWSPEC,
+	BGP_MODEL_FAM_IPV6_FLOWSPEC,
+	BGP_MODEL_FAM_L2VPN_EVPN,
+	BGP_MODEL_FAM_IPV4_UNREACHABILITY,
+	BGP_MODEL_FAM_IPV6_UNREACHABILITY,
+	BGP_MODEL_FAM_LINK_STATE,
+	/* no family of the model: the answer of every lookup that finds none */
+	BGP_MODEL_FAM_COUNT,
+};
+
+/* The lists whose address-family has the container of a family, as bits. */
+#define BGP_MODEL_FAM_IN_INSTANCE 0x01 /* the instance itself */
+#define BGP_MODEL_FAM_IN_NEIGHBOR 0x02 /* neighbor, interface-neighbor and peer-group */
+#define BGP_MODEL_FAM_IN_DEFAULTS 0x04 /* neighbor-defaults */
+
+/* The sets of leaves of a family of a neighbor (the nodes of the classic CLI), as bits. */
+#define BGP_MODEL_FAM_LEAVES_UNICAST  0x01 /* unicast, multicast, labeled unicast */
+#define BGP_MODEL_FAM_LEAVES_VPN      0x02
+#define BGP_MODEL_FAM_LEAVES_EVPN     0x04
+#define BGP_MODEL_FAM_LEAVES_FLOWSPEC 0x08
+#define BGP_MODEL_FAM_LEAVES_V6U      0x10 /* IPv6 unicast alone */
+#define BGP_MODEL_FAM_LEAVES_UNREACH  0x20
+#define BGP_MODEL_FAM_LEAVES_LS	      0x40
+
+struct bgp_model_fam_row {
+	/* the container below address-family: "ipv4-unicast"; NULL: no family */
+	const char *name;
+	/* the wire family */
+	afi_t afi;
+	safi_t safi;
+	/* the RIB its received routes are selected in (bgp_rib_safi() of bgpd) */
+	safi_t rib_safi;
+	/* the family as one of an instance, BGP_MODEL_AF_COUNT where no instance has it */
+	enum bgp_model_af af;
+	/* BGP_MODEL_FAM_IN_*: the lists that have its container */
+	unsigned int lists;
+	/* BGP_MODEL_AF_IN_*: the kinds of instance whose schema has it in those lists */
+	unsigned int kinds;
+	/*
+	 * bgpd takes it in the base instance only, where the schema has it in
+	 * every kind: labeled unicast (classic enters its node in the default
+	 * instance only, address_family_ipv4_safi() in bgpd/bgp_vty.c)
+	 */
+	bool base_only;
+	/* neighbor-defaults/address-family/<name>/admin-state enables it where unset */
+	bool defaults_enable;
+	/* BGP_MODEL_FAM_LEAVES_*: the leaves it has below a neighbor */
+	unsigned int leaves;
+};
+
+/*
+ * The row of fam. Total: for BGP_MODEL_FAM_COUNT and any value beyond, the
+ * row of no family (name NULL, AFI_UNSPEC, SAFI_UNSPEC, af
+ * BGP_MODEL_AF_COUNT, in no list, of no kind).
+ */
+extern const struct bgp_model_fam_row *bgp_model_fam(enum bgp_model_fam fam);
+/* The family of the container name, BGP_MODEL_FAM_COUNT for none (also for NULL). */
+extern enum bgp_model_fam bgp_model_fam_by_name(const char *name);
+/* The family of the wire pair afi and safi, BGP_MODEL_FAM_COUNT for every other pair. */
+extern enum bgp_model_fam bgp_model_fam_by_pair(afi_t afi, safi_t safi);
+/* The family af of an instance, BGP_MODEL_FAM_COUNT for BGP_MODEL_AF_COUNT and beyond. */
+extern enum bgp_model_fam bgp_model_fam_of_af(enum bgp_model_af af);
+/*
+ * The other family whose received routes are selected in the RIB of fam
+ * (labeled unicast for the unicast of its AFI), BGP_MODEL_FAM_COUNT where
+ * none is.
+ */
+extern enum bgp_model_fam bgp_model_fam_labeled(enum bgp_model_fam fam);
 
 /*
  * A row of the tables of the families: a node below a family container, a
@@ -485,10 +575,17 @@ extern bool bgp_model_af_row_has(const struct bgp_model_af_row *row, const char 
  * instance. Of a family its kind has not, no table has a row
  * (bgp_model_af_row_has() is false there), and every node that the
  * instance, or a neighbor, peer-group or neighbor-defaults of it, writes in
- * that family is refused as not of the family. BGP_MODEL_AF_COUNT (a
- * family without a row, l2vpn-evpn of a neighbor): true, the YANG decides.
+ * that family is refused as not of the family. BGP_MODEL_AF_COUNT (no
+ * family of an instance, l2vpn-evpn of a neighbor): true, the YANG decides.
+ * bgp_model_fam_of_kind() of its family.
  */
 extern bool bgp_model_af_of_kind(enum bgp_model_af af, unsigned int kind);
+/*
+ * The same for a family of the table (base_only of its row): false only
+ * for labeled unicast in a view or a tenant; true for BGP_MODEL_FAM_COUNT,
+ * the YANG decides.
+ */
+extern bool bgp_model_fam_of_kind(enum bgp_model_fam fam, unsigned int kind);
 
 /* The family of the container name below address-family, BGP_MODEL_AF_COUNT for none. */
 extern enum bgp_model_af bgp_model_af_by_name(const char *name);

@@ -27,34 +27,243 @@
 
 #include "bgpd/bgp_model.h"
 
-static const char *const af_names[] = {
-	[BGP_MODEL_AF_IPV4_UNICAST] = "ipv4-unicast",
-	[BGP_MODEL_AF_IPV4_MULTICAST] = "ipv4-multicast",
-	[BGP_MODEL_AF_IPV4_LABELED_UNICAST] = "ipv4-labeled-unicast",
-	[BGP_MODEL_AF_IPV6_UNICAST] = "ipv6-unicast",
-	[BGP_MODEL_AF_IPV6_MULTICAST] = "ipv6-multicast",
-	[BGP_MODEL_AF_IPV6_LABELED_UNICAST] = "ipv6-labeled-unicast",
-	[BGP_MODEL_AF_IPV4_VPN] = "ipv4-vpn",
-	[BGP_MODEL_AF_IPV6_VPN] = "ipv6-vpn",
-	[BGP_MODEL_AF_IPV4_FLOWSPEC] = "ipv4-flowspec",
-	[BGP_MODEL_AF_IPV6_FLOWSPEC] = "ipv6-flowspec",
-	[BGP_MODEL_AF_LINK_STATE] = "link-state",
+/* every list has the families of af-unicast-common, in every kind of instance */
+#define IN_ALL_LISTS                                                                              \
+	(BGP_MODEL_FAM_IN_INSTANCE | BGP_MODEL_FAM_IN_NEIGHBOR | BGP_MODEL_FAM_IN_DEFAULTS)
+
+/*
+ * The address families of the model (bgp_model.h): the containers of the
+ * schema, the kinds of instance whose schema augments them in (the base
+ * instance only for all but the six of af-unicast-common), the lists that
+ * have them, and what bgpd does with them.
+ */
+static const struct bgp_model_fam_row fams[BGP_MODEL_FAM_COUNT + 1] = {
+	[BGP_MODEL_FAM_IPV4_UNICAST] = {
+		.name = "ipv4-unicast",
+		.afi = AFI_IP,
+		.safi = SAFI_UNICAST,
+		.rib_safi = SAFI_UNICAST,
+		.af = BGP_MODEL_AF_IPV4_UNICAST,
+		.lists = IN_ALL_LISTS,
+		.kinds = BGP_MODEL_AF_IN_ALL,
+		.defaults_enable = true,
+		.leaves = BGP_MODEL_FAM_LEAVES_UNICAST,
+	},
+	[BGP_MODEL_FAM_IPV4_MULTICAST] = {
+		.name = "ipv4-multicast",
+		.afi = AFI_IP,
+		.safi = SAFI_MULTICAST,
+		.rib_safi = SAFI_MULTICAST,
+		.af = BGP_MODEL_AF_IPV4_MULTICAST,
+		.lists = IN_ALL_LISTS,
+		.kinds = BGP_MODEL_AF_IN_ALL,
+		.leaves = BGP_MODEL_FAM_LEAVES_UNICAST,
+	},
+	[BGP_MODEL_FAM_IPV4_LABELED_UNICAST] = {
+		.name = "ipv4-labeled-unicast",
+		.afi = AFI_IP,
+		.safi = SAFI_LABELED_UNICAST,
+		.rib_safi = SAFI_UNICAST,
+		.af = BGP_MODEL_AF_IPV4_LABELED_UNICAST,
+		.lists = IN_ALL_LISTS,
+		.kinds = BGP_MODEL_AF_IN_ALL,
+		.base_only = true,
+		.leaves = BGP_MODEL_FAM_LEAVES_UNICAST,
+	},
+	[BGP_MODEL_FAM_IPV6_UNICAST] = {
+		.name = "ipv6-unicast",
+		.afi = AFI_IP6,
+		.safi = SAFI_UNICAST,
+		.rib_safi = SAFI_UNICAST,
+		.af = BGP_MODEL_AF_IPV6_UNICAST,
+		.lists = IN_ALL_LISTS,
+		.kinds = BGP_MODEL_AF_IN_ALL,
+		.leaves = BGP_MODEL_FAM_LEAVES_UNICAST | BGP_MODEL_FAM_LEAVES_V6U,
+	},
+	[BGP_MODEL_FAM_IPV6_MULTICAST] = {
+		.name = "ipv6-multicast",
+		.afi = AFI_IP6,
+		.safi = SAFI_MULTICAST,
+		.rib_safi = SAFI_MULTICAST,
+		.af = BGP_MODEL_AF_IPV6_MULTICAST,
+		.lists = IN_ALL_LISTS,
+		.kinds = BGP_MODEL_AF_IN_ALL,
+		.leaves = BGP_MODEL_FAM_LEAVES_UNICAST,
+	},
+	[BGP_MODEL_FAM_IPV6_LABELED_UNICAST] = {
+		.name = "ipv6-labeled-unicast",
+		.afi = AFI_IP6,
+		.safi = SAFI_LABELED_UNICAST,
+		.rib_safi = SAFI_UNICAST,
+		.af = BGP_MODEL_AF_IPV6_LABELED_UNICAST,
+		.lists = IN_ALL_LISTS,
+		.kinds = BGP_MODEL_AF_IN_ALL,
+		.base_only = true,
+		.leaves = BGP_MODEL_FAM_LEAVES_UNICAST,
+	},
+	[BGP_MODEL_FAM_IPV4_VPN] = {
+		.name = "ipv4-vpn",
+		.afi = AFI_IP,
+		.safi = SAFI_MPLS_VPN,
+		.rib_safi = SAFI_MPLS_VPN,
+		.af = BGP_MODEL_AF_IPV4_VPN,
+		.lists = IN_ALL_LISTS,
+		.kinds = BGP_MODEL_AF_IN_BASE,
+		.leaves = BGP_MODEL_FAM_LEAVES_VPN,
+	},
+	[BGP_MODEL_FAM_IPV6_VPN] = {
+		.name = "ipv6-vpn",
+		.afi = AFI_IP6,
+		.safi = SAFI_MPLS_VPN,
+		.rib_safi = SAFI_MPLS_VPN,
+		.af = BGP_MODEL_AF_IPV6_VPN,
+		.lists = IN_ALL_LISTS,
+		.kinds = BGP_MODEL_AF_IN_BASE,
+		.leaves = BGP_MODEL_FAM_LEAVES_VPN,
+	},
+	[BGP_MODEL_FAM_IPV4_FLOWSPEC] = {
+		.name = "ipv4-flowspec",
+		.afi = AFI_IP,
+		.safi = SAFI_FLOWSPEC,
+		.rib_safi = SAFI_FLOWSPEC,
+		.af = BGP_MODEL_AF_IPV4_FLOWSPEC,
+		.lists = IN_ALL_LISTS,
+		.kinds = BGP_MODEL_AF_IN_BASE,
+		.leaves = BGP_MODEL_FAM_LEAVES_FLOWSPEC,
+	},
+	[BGP_MODEL_FAM_IPV6_FLOWSPEC] = {
+		.name = "ipv6-flowspec",
+		.afi = AFI_IP6,
+		.safi = SAFI_FLOWSPEC,
+		.rib_safi = SAFI_FLOWSPEC,
+		.af = BGP_MODEL_AF_IPV6_FLOWSPEC,
+		.lists = IN_ALL_LISTS,
+		.kinds = BGP_MODEL_AF_IN_BASE,
+		.leaves = BGP_MODEL_FAM_LEAVES_FLOWSPEC,
+	},
+	/* of the neighbors and neighbor-defaults only */
+	[BGP_MODEL_FAM_L2VPN_EVPN] = {
+		.name = "l2vpn-evpn",
+		.afi = AFI_L2VPN,
+		.safi = SAFI_EVPN,
+		.rib_safi = SAFI_EVPN,
+		.af = BGP_MODEL_AF_COUNT,
+		.lists = BGP_MODEL_FAM_IN_NEIGHBOR | BGP_MODEL_FAM_IN_DEFAULTS,
+		.kinds = BGP_MODEL_AF_IN_BASE,
+		.leaves = BGP_MODEL_FAM_LEAVES_EVPN,
+	},
+	/* of the neighbors only */
+	[BGP_MODEL_FAM_IPV4_UNREACHABILITY] = {
+		.name = "ipv4-unreachability",
+		.afi = AFI_IP,
+		.safi = SAFI_UNREACH,
+		.rib_safi = SAFI_UNREACH,
+		.af = BGP_MODEL_AF_COUNT,
+		.lists = BGP_MODEL_FAM_IN_NEIGHBOR,
+		.kinds = BGP_MODEL_AF_IN_BASE,
+		.leaves = BGP_MODEL_FAM_LEAVES_UNREACH,
+	},
+	[BGP_MODEL_FAM_IPV6_UNREACHABILITY] = {
+		.name = "ipv6-unreachability",
+		.afi = AFI_IP6,
+		.safi = SAFI_UNREACH,
+		.rib_safi = SAFI_UNREACH,
+		.af = BGP_MODEL_AF_COUNT,
+		.lists = BGP_MODEL_FAM_IN_NEIGHBOR,
+		.kinds = BGP_MODEL_AF_IN_BASE,
+		.leaves = BGP_MODEL_FAM_LEAVES_UNREACH,
+	},
+	/* of the instance and the neighbors, not of neighbor-defaults */
+	[BGP_MODEL_FAM_LINK_STATE] = {
+		.name = "link-state",
+		.afi = AFI_BGP_LS,
+		.safi = SAFI_BGP_LS,
+		.rib_safi = SAFI_BGP_LS,
+		.af = BGP_MODEL_AF_LINK_STATE,
+		.lists = BGP_MODEL_FAM_IN_INSTANCE | BGP_MODEL_FAM_IN_NEIGHBOR,
+		.kinds = BGP_MODEL_AF_IN_BASE,
+		.leaves = BGP_MODEL_FAM_LEAVES_LS,
+	},
+	/* no family: the answer of every lookup that finds none */
+	[BGP_MODEL_FAM_COUNT] = {
+		.name = NULL,
+		.afi = AFI_UNSPEC,
+		.safi = SAFI_UNSPEC,
+		.rib_safi = SAFI_UNSPEC,
+		.af = BGP_MODEL_AF_COUNT,
+	},
 };
+
+const struct bgp_model_fam_row *bgp_model_fam(enum bgp_model_fam fam)
+{
+	if ((unsigned int)fam >= BGP_MODEL_FAM_COUNT)
+		return &fams[BGP_MODEL_FAM_COUNT];
+	return &fams[fam];
+}
+
+enum bgp_model_fam bgp_model_fam_by_name(const char *name)
+{
+	enum bgp_model_fam fam;
+
+	if (!name)
+		return BGP_MODEL_FAM_COUNT;
+	for (fam = 0; fam < BGP_MODEL_FAM_COUNT; fam++)
+		if (!strcmp(fams[fam].name, name))
+			break;
+	return fam;
+}
+
+enum bgp_model_fam bgp_model_fam_by_pair(afi_t afi, safi_t safi)
+{
+	enum bgp_model_fam fam;
+
+	for (fam = 0; fam < BGP_MODEL_FAM_COUNT; fam++)
+		if (fams[fam].afi == afi && fams[fam].safi == safi)
+			break;
+	return fam;
+}
+
+enum bgp_model_fam bgp_model_fam_of_af(enum bgp_model_af af)
+{
+	enum bgp_model_fam fam;
+
+	if ((unsigned int)af >= BGP_MODEL_AF_COUNT)
+		return BGP_MODEL_FAM_COUNT;
+	for (fam = 0; fam < BGP_MODEL_FAM_COUNT; fam++)
+		if (fams[fam].af == af)
+			break;
+	return fam;
+}
+
+enum bgp_model_fam bgp_model_fam_labeled(enum bgp_model_fam fam)
+{
+	const struct bgp_model_fam_row *row = bgp_model_fam(fam);
+	enum bgp_model_fam other;
+
+	/* only a family that is its own RIB receives another's routes */
+	if (!row->name || row->rib_safi != row->safi)
+		return BGP_MODEL_FAM_COUNT;
+	for (other = 0; other < BGP_MODEL_FAM_COUNT; other++)
+		if (other != fam && fams[other].afi == row->afi &&
+		    fams[other].rib_safi == row->safi)
+			break;
+	return other;
+}
+
+bool bgp_model_fam_of_kind(enum bgp_model_fam fam, unsigned int kind)
+{
+	return !bgp_model_fam(fam)->base_only || kind == BGP_MODEL_AF_IN_BASE;
+}
 
 const char *bgp_model_af_name(enum bgp_model_af af)
 {
-	return af_names[af];
+	return bgp_model_fam(bgp_model_fam_of_af(af))->name;
 }
 
 /* The family of a container below address-family, BGP_MODEL_AF_COUNT for none. */
 static enum bgp_model_af af_of(const char *name)
 {
-	enum bgp_model_af af;
-
-	for (af = 0; af < BGP_MODEL_AF_COUNT; af++)
-		if (!strcmp(af_names[af], name))
-			break;
-	return af;
+	return bgp_model_fam(bgp_model_fam_by_name(name))->af;
 }
 
 unsigned int bgp_model_af_kind(const struct lyd_node *inst)
@@ -302,23 +511,8 @@ const struct bgp_model_af_row bgp_model_af_not_of_family[] = {
 
 bool bgp_model_af_of_kind(enum bgp_model_af af, unsigned int kind)
 {
-	switch (af) {
-	case BGP_MODEL_AF_IPV4_LABELED_UNICAST:
-	case BGP_MODEL_AF_IPV6_LABELED_UNICAST:
-		return kind == BGP_MODEL_AF_IN_BASE;
-	case BGP_MODEL_AF_IPV4_UNICAST:
-	case BGP_MODEL_AF_IPV4_MULTICAST:
-	case BGP_MODEL_AF_IPV6_UNICAST:
-	case BGP_MODEL_AF_IPV6_MULTICAST:
-	case BGP_MODEL_AF_IPV4_VPN:
-	case BGP_MODEL_AF_IPV6_VPN:
-	case BGP_MODEL_AF_IPV4_FLOWSPEC:
-	case BGP_MODEL_AF_IPV6_FLOWSPEC:
-	case BGP_MODEL_AF_LINK_STATE:
-	case BGP_MODEL_AF_COUNT:
-		break;
-	}
-	return true;
+	/* base_only of the family's row */
+	return bgp_model_fam_of_kind(bgp_model_fam_of_af(af), kind);
 }
 
 enum bgp_model_af bgp_model_af_by_name(const char *name)
@@ -420,26 +614,10 @@ static int af_values_validate(const struct lyd_node *family, enum bgp_model_af a
 	return NB_ERR_VALIDATION;
 }
 
-/* Whether af is a family of IPv6 prefixes. */
+/* Whether af is a family of IPv6 prefixes (the AFI of its row). */
 static bool af_is_ipv6(enum bgp_model_af af)
 {
-	switch (af) {
-	case BGP_MODEL_AF_IPV6_UNICAST:
-	case BGP_MODEL_AF_IPV6_MULTICAST:
-	case BGP_MODEL_AF_IPV6_LABELED_UNICAST:
-	case BGP_MODEL_AF_IPV6_VPN:
-	case BGP_MODEL_AF_IPV6_FLOWSPEC:
-		return true;
-	case BGP_MODEL_AF_IPV4_UNICAST:
-	case BGP_MODEL_AF_IPV4_MULTICAST:
-	case BGP_MODEL_AF_IPV4_LABELED_UNICAST:
-	case BGP_MODEL_AF_IPV4_VPN:
-	case BGP_MODEL_AF_IPV4_FLOWSPEC:
-	case BGP_MODEL_AF_LINK_STATE:
-	case BGP_MODEL_AF_COUNT:
-		break;
-	}
-	return false;
+	return bgp_model_fam(bgp_model_fam_of_af(af))->afi == AFI_IP6;
 }
 
 /* The refusal of entry with text, after the path of the entry. */

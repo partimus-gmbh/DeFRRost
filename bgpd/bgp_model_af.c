@@ -56,21 +56,20 @@
 _Static_assert(BGP_MODEL_DAMP_REUSE == DEFAULT_REUSE, "unset reuse-threshold");
 _Static_assert(BGP_MODEL_DAMP_SUPPRESS == DEFAULT_SUPPRESS, "unset suppress-threshold");
 
-/* The families of an instance that have scalars or lists bgpd builds. */
-static const struct {
-	enum bgp_model_af af;
-	afi_t afi;
-	safi_t safi;
-} families[] = {
-	{ BGP_MODEL_AF_IPV4_UNICAST, AFI_IP, SAFI_UNICAST },
-	{ BGP_MODEL_AF_IPV4_MULTICAST, AFI_IP, SAFI_MULTICAST },
-	{ BGP_MODEL_AF_IPV4_LABELED_UNICAST, AFI_IP, SAFI_LABELED_UNICAST },
-	{ BGP_MODEL_AF_IPV6_UNICAST, AFI_IP6, SAFI_UNICAST },
-	{ BGP_MODEL_AF_IPV6_MULTICAST, AFI_IP6, SAFI_MULTICAST },
-	{ BGP_MODEL_AF_IPV6_LABELED_UNICAST, AFI_IP6, SAFI_LABELED_UNICAST },
-	{ BGP_MODEL_AF_IPV4_VPN, AFI_IP, SAFI_MPLS_VPN },
-	{ BGP_MODEL_AF_IPV6_VPN, AFI_IP6, SAFI_MPLS_VPN },
-};
+/*
+ * Whether af is a family of an instance that has scalars or lists bgpd
+ * builds: a row of bgp_model_af_built has it, in any kind of instance
+ * (the family table of bgp_model.h, no list of its own).
+ */
+static bool af_builds(enum bgp_model_af af)
+{
+	const struct bgp_model_af_row *row;
+
+	for (row = bgp_model_af_built; row->path; row++)
+		if (CHECK_FLAG(row->families, 1u << af))
+			return true;
+	return false;
+}
 
 /* One family of one instance as the owners see it. */
 struct af_at {
@@ -1022,20 +1021,25 @@ static void lists_install(struct af_at *at)
 void bgp_model_af_apply(struct bgp *bgp, const struct lyd_node *inst)
 {
 	const struct lyd_node *afs = yang_dnode_get(inst, "address-family");
-	struct af_at ats[array_size(families)] = {};
+	struct af_at ats[BGP_MODEL_AF_COUNT] = {};
 	unsigned int kind = bgp_model_af_kind(inst);
 	char xpath[XPATH_MAXLEN];
 	bool recalculate = false;
+	const struct bgp_model_fam_row *row;
+	enum bgp_model_af af;
 	struct af_at *at;
-	size_t i;
+	size_t i, count = 0;
 
-	for (i = 0; i < array_size(families); i++) {
-		at = &ats[i];
+	for (af = 0; af < BGP_MODEL_AF_COUNT; af++) {
+		if (!af_builds(af))
+			continue;
+		row = bgp_model_fam(bgp_model_fam_of_af(af));
+		at = &ats[count++];
 		at->bgp = bgp;
 		at->kind = kind;
-		at->af = families[i].af;
-		at->afi = families[i].afi;
-		at->safi = families[i].safi;
+		at->af = af;
+		at->afi = row->afi;
+		at->safi = row->safi;
 		at->node = afs ? yang_dnode_get(afs, bgp_model_af_name(at->af)) : NULL;
 		at->was = NULL;
 		if (at->node && running_config->dnode) {
@@ -1044,9 +1048,9 @@ void bgp_model_af_apply(struct bgp *bgp, const struct lyd_node *inst)
 		}
 	}
 	/* pass R: in every family before anything is made */
-	for (i = 0; i < array_size(ats); i++)
+	for (i = 0; i < count; i++)
 		lists_remove(&ats[i]);
-	for (i = 0; i < array_size(ats); i++) {
+	for (i = 0; i < count; i++) {
 		at = &ats[i];
 		if (maximum_paths_apply(at))
 			recalculate = true;
@@ -1056,9 +1060,9 @@ void bgp_model_af_apply(struct bgp *bgp, const struct lyd_node *inst)
 		upa_apply(at);
 	}
 	/* pass I */
-	for (i = 0; i < array_size(ats); i++)
+	for (i = 0; i < count; i++)
 		lists_install(&ats[i]);
-	for (i = 0; i < array_size(ats); i++)
+	for (i = 0; i < count; i++)
 		if (ats[i].distance_changed)
 			bgp_announce_routes_distance_update(bgp, ats[i].afi, ats[i].safi);
 	if (recalculate)

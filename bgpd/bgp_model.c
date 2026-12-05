@@ -1243,69 +1243,55 @@ static void bgp_model_gr_mode_apply(struct bgp *bgp, const struct lyd_node *inst
 
 /*
  * The address families a neighbor of the instance is in without a word of
- * its own. The model refuses unicast together with labeled unicast of one
- * address family (a must), so a commit that moves from one to the other
- * needs the removals first. A family of the base instance only (base_only)
- * is no leaf of a view, and a view is left as bgpd makes it there.
+ * its own: the families of neighbor-defaults in the table of the families
+ * (bgp_model.h). The model refuses unicast together with labeled unicast
+ * of one address family (a must), so a commit that moves from one to the
+ * other needs the removals first. A family the schema has in the base
+ * instance only is no leaf of a view, and a view is left as bgpd makes it
+ * there.
  */
-static const struct {
-	const char *name;
-	afi_t afi;
-	safi_t safi;
-	bool dflt;
-	bool base_only;
-} bgp_model_default_afs[] = {
-	{ "ipv4-unicast", AFI_IP, SAFI_UNICAST, true, false },
-	{ "ipv4-multicast", AFI_IP, SAFI_MULTICAST, false, false },
-	{ "ipv4-labeled-unicast", AFI_IP, SAFI_LABELED_UNICAST, false, false },
-	{ "ipv4-vpn", AFI_IP, SAFI_MPLS_VPN, false, true },
-	{ "ipv4-flowspec", AFI_IP, SAFI_FLOWSPEC, false, true },
-	{ "ipv6-unicast", AFI_IP6, SAFI_UNICAST, false, false },
-	{ "ipv6-multicast", AFI_IP6, SAFI_MULTICAST, false, false },
-	{ "ipv6-labeled-unicast", AFI_IP6, SAFI_LABELED_UNICAST, false, false },
-	{ "ipv6-vpn", AFI_IP6, SAFI_MPLS_VPN, false, true },
-	{ "ipv6-flowspec", AFI_IP6, SAFI_FLOWSPEC, false, true },
-	{ "l2vpn-evpn", AFI_L2VPN, SAFI_EVPN, false, true },
-};
-
-/*
- * Whether an instance has a row of the families: a base_only one is the
- * base instance's alone (a kind test, a view and a tenant have none).
- */
-static bool default_af_of(const struct bgp *bgp, size_t at)
+static bool default_af_of(const struct bgp *bgp, enum bgp_model_fam fam)
 {
-	return !bgp_model_default_afs[at].base_only || bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT;
+	const struct bgp_model_fam_row *row = bgp_model_fam(fam);
+	unsigned int kind = BGP_MODEL_AF_IN_BASE;
+
+	if (bgp->inst_type == BGP_INSTANCE_TYPE_VIEW)
+		kind = BGP_MODEL_AF_IN_VIEW;
+	else if (bgp->inst_type == BGP_INSTANCE_TYPE_VRF)
+		kind = BGP_MODEL_AF_IN_TENANT;
+
+	return CHECK_FLAG(row->lists, BGP_MODEL_FAM_IN_DEFAULTS) && CHECK_FLAG(row->kinds, kind);
 }
 
-static bool default_af_want(const struct lyd_node *inst, size_t at)
+static bool default_af_want(const struct lyd_node *inst, enum bgp_model_fam fam)
 {
 	char path[128];
 
-	snprintf(path, sizeof(path), "neighbor-defaults/address-family/%s/admin-state",
-		 bgp_model_default_afs[at].name);
+	snprintfrr(path, sizeof(path), "neighbor-defaults/address-family/%s/admin-state",
+		   bgp_model_fam(fam)->name);
 	if (!written(inst, path))
-		return bgp_model_default_afs[at].dflt;
+		return bgp_model_fam(fam)->defaults_enable;
 	return value_is(inst, path, "enable");
 }
 
 static void bgp_model_default_afs_apply(struct bgp *bgp, const struct lyd_node *inst)
 {
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	enum bgp_model_fam fam;
 	afi_t afi;
 	safi_t safi;
-	size_t i;
 
-	for (i = 0; i < array_size(bgp_model_default_afs); i++) {
-		afi = bgp_model_default_afs[i].afi;
-		safi = bgp_model_default_afs[i].safi;
-		if (default_af_of(bgp, i) && !default_af_want(inst, i) &&
+	for (fam = 0; fam < BGP_MODEL_FAM_COUNT; fam++) {
+		afi = bgp_model_fam(fam)->afi;
+		safi = bgp_model_fam(fam)->safi;
+		if (default_af_of(bgp, fam) && !default_af_want(inst, fam) &&
 		    bgp->default_af[afi][safi])
 			bgp_instance_default_afi_safi_unset(bgp, afi, safi);
 	}
-	for (i = 0; i < array_size(bgp_model_default_afs); i++) {
-		afi = bgp_model_default_afs[i].afi;
-		safi = bgp_model_default_afs[i].safi;
-		if (default_af_of(bgp, i) && default_af_want(inst, i) &&
+	for (fam = 0; fam < BGP_MODEL_FAM_COUNT; fam++) {
+		afi = bgp_model_fam(fam)->afi;
+		safi = bgp_model_fam(fam)->safi;
+		if (default_af_of(bgp, fam) && default_af_want(inst, fam) &&
 		    !bgp->default_af[afi][safi])
 			bgp_instance_default_afi_safi_set(bgp, afi, safi, &out);
 	}

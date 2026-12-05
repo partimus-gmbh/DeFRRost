@@ -717,7 +717,9 @@ static int neighbor_families_of_kind(const struct lyd_node *inst, char *errmsg, 
 		if (!families)
 			continue;
 		LY_LIST_FOR (lyd_child(families), family) {
-			if (bgp_model_af_of_kind(bgp_model_af_by_name(family->schema->name), kind))
+			/* the family table's answer */
+			if (bgp_model_fam_of_kind(bgp_model_fam_by_name(family->schema->name),
+						  kind))
 				continue;
 			node = first_set_below(family);
 			if (!node)
@@ -1929,26 +1931,6 @@ static bool attributes_refused(const struct lyd_node *neighbor,
 	return false;
 }
 
-
-
-/* Every family of a neighbor: those of neighbor-defaults, then the others. */
-static const char *const neighbor_defaults_families[] = {
-	"ipv4-unicast",
-	"ipv4-multicast",
-	"ipv4-labeled-unicast",
-	"ipv6-unicast",
-	"ipv6-multicast",
-	"ipv6-labeled-unicast",
-	"ipv4-vpn",
-	"ipv6-vpn",
-	"ipv4-flowspec",
-	"ipv6-flowspec",
-	"l2vpn-evpn",
-	"ipv4-unreachability",
-	"ipv6-unreachability",
-	"link-state",
-};
-
 bool bgp_model_entry_has_family(const struct lyd_node *entry, const char *family)
 {
 	const struct lysc_node *families, *node;
@@ -1969,19 +1951,26 @@ bool bgp_model_neighbor_not_of_family(const char *path)
 	size_t family = family_prefix_len(path);
 	char other[XPATH_MAXLEN];
 	bool of_neighbor_family = false;
+	const char *name;
 	size_t i;
 
 	if (!family)
 		return false;
-	/* a family of the list (every one a neighbor has) */
-	for (i = 0; i < array_size(neighbor_defaults_families); i++)
-		if (strlen(neighbor_defaults_families[i]) == family - strlen(AF_PREFIX) - 1 &&
-		    !strncmp(path + strlen(AF_PREFIX), neighbor_defaults_families[i], strlen(neighbor_defaults_families[i])))
+	/* a family of a neighbor in the table of the families */
+	for (i = 0; i < BGP_MODEL_FAM_COUNT; i++) {
+		name = bgp_model_fam(i)->name;
+		if (CHECK_FLAG(bgp_model_fam(i)->lists, BGP_MODEL_FAM_IN_NEIGHBOR) &&
+		    strlen(name) == family - strlen(AF_PREFIX) - 1 &&
+		    !strncmp(path + strlen(AF_PREFIX), name, strlen(name)))
 			of_neighbor_family = true;
+	}
 	if (!of_neighbor_family || bgp_model_neighbor_leaf(path))
 		return false;
-	for (i = 0; i < array_size(neighbor_defaults_families); i++) {
-		snprintfrr(other, sizeof(other), AF_PREFIX "%s/%s", neighbor_defaults_families[i], path + family);
+	for (i = 0; i < BGP_MODEL_FAM_COUNT; i++) {
+		if (!CHECK_FLAG(bgp_model_fam(i)->lists, BGP_MODEL_FAM_IN_NEIGHBOR))
+			continue;
+		snprintfrr(other, sizeof(other), AF_PREFIX "%s/%s", bgp_model_fam(i)->name,
+			   path + family);
 		if (bgp_model_neighbor_leaf(other))
 			return true;
 	}
@@ -2103,8 +2092,8 @@ static bool family_rules_refused(const struct lyd_node *neighbor,
 		return false;
 	session = neighbor_session(lyd_parent(neighbor), remote_as,
 				   bgp_model_inherited_number(layers, "local-as/as-number", 0));
-	for (i = 0; i < array_size(neighbor_defaults_families); i++) {
-		family = neighbor_defaults_families[i];
+	for (i = 0; i < BGP_MODEL_FAM_COUNT; i++) {
+		family = bgp_model_fam(i)->name;
 		/* a neighbor of a view has six of them */
 		if (!bgp_model_entry_has_family(neighbor, family))
 			continue;
@@ -2219,8 +2208,8 @@ static bool family_session_rules_refused(const struct lyd_node *neighbor,
 	const char *family;
 	size_t i;
 
-	for (i = 0; i < array_size(neighbor_defaults_families); i++) {
-		family = neighbor_defaults_families[i];
+	for (i = 0; i < BGP_MODEL_FAM_COUNT; i++) {
+		family = bgp_model_fam(i)->name;
 		if (!bgp_model_entry_has_family(neighbor, family))
 			continue;
 		if (family_has_leaf(family, "addpath/send")) {
@@ -2264,8 +2253,8 @@ static int prefix_limit_layers_validate(const struct lyd_node *inst, char *errms
 		if (!is_named(entry, "neighbor") && !is_named(entry, "peer-group") &&
 		    !bgp_model_is_interface_neighbor(entry))
 			continue;
-		for (i = 0; i < array_size(neighbor_defaults_families); i++) {
-			family = neighbor_defaults_families[i];
+		for (i = 0; i < BGP_MODEL_FAM_COUNT; i++) {
+			family = bgp_model_fam(i)->name;
 			if (!bgp_model_entry_has_family(entry, family) ||
 			    !family_has_leaf(family, "prefix-limit/maximum"))
 				continue;
