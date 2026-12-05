@@ -638,9 +638,8 @@ static struct peer *incoming_make(struct peer *configured, enum bgp_fsm_status s
 {
 	struct peer *other;
 
-	other = peer_create(&configured->connection->su, NULL, bgp, configured->local_as,
-			    configured->as, configured->as_type, NULL, false, NULL,
-			    CONNECTION_INCOMING);
+	other = peer_create(&configured->connection->su, NULL, bgp, configured->as,
+			    configured->as_type, NULL, false, NULL, CONNECTION_INCOMING);
 	peer_xfer_config(other, configured);
 	other->doppelganger = configured;
 	configured->doppelganger = other;
