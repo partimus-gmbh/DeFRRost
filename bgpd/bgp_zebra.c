@@ -62,6 +62,7 @@
 struct zclient *bgp_zclient = NULL;
 struct zclient *bgp_zclient_sync;
 static bool bgp_zebra_label_manager_connect(void);
+static void bgp_zebra_label_manager_lost(void);
 
 /* hook to indicate vrf status change for SNMP */
 DEFINE_HOOK(bgp_vrf_status_changed, (struct bgp *bgp, struct interface *ifp),
@@ -3475,6 +3476,9 @@ static void bgp_zebra_disconnected(struct zclient *zclient)
 		srv6_locator_free(bgp->srv6_locator);
 		bgp->srv6_locator = NULL;
 	}
+
+	/* the label manager went with zebra */
+	bgp_zebra_label_manager_lost();
 }
 
 void bgp_zebra_process_remote_routes_for_l2vni(struct event *e)
@@ -4707,6 +4711,69 @@ static void bgp_start_label_manager(struct event *start)
 				&bm->t_bgp_start_label_manager);
 }
 
+/*
+ * The ranges of the manual export labels that are not registered with the
+ * label manager are asked for: the condition of vpn_leak_to_vpn_active()
+ * (bgp_mplsvpn.h), which asks too, from any export check. Where zebra
+ * gives the range, the label is marked registered (MANUAL_REG). Where it
+ * refuses (another client holds the label), it stays unmarked and the next
+ * export check asks again.
+ */
+static void bgp_zebra_manual_labels_register(void)
+{
+	struct listnode *node;
+	struct vpn_policy *policy;
+	struct bgp *bgp;
+	afi_t afi;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
+			policy = &bgp->vpn_policy[afi];
+			if (CHECK_FLAG(policy->flags,
+				       BGP_VPN_POLICY_TOVPN_LABEL_AUTO |
+					       BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG))
+				continue;
+			if (policy->tovpn_label == BGP_PREVENT_VRF_2_VRF_LEAK ||
+			    policy->tovpn_label == MPLS_LABEL_NONE ||
+			    policy->tovpn_label < MPLS_LABEL_UNRESERVED_MIN)
+				continue;
+			if (bgp_zebra_request_label_range(policy->tovpn_label, 1, false))
+				SET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG);
+		}
+	}
+}
+
+/*
+ * zebra went, and its label manager with it: every range it gave is gone.
+ * The registrations of the manual export labels are forgotten (as the SIDs
+ * are, vpn_leak_zebra_vrf_sids_forget()), and the synchronous connection,
+ * whose socket would otherwise stay open on a zebra that is no more, is
+ * closed: the label manager is connected again when zebra is back
+ * (bgp_start_label_manager()), which registers the manual labels again,
+ * hands the pool its new chunks (bgp_lp_event_zebra_up()) and runs the
+ * exports. Until then the labels of the pool stay in use
+ * (bgp_lp_event_zebra_down()) and an export with a manual label waits.
+ */
+static void bgp_zebra_label_manager_lost(void)
+{
+	struct listnode *node;
+	struct bgp *bgp;
+	afi_t afi;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+		for (afi = AFI_IP; afi < AFI_MAX; afi++)
+			UNSET_FLAG(bgp->vpn_policy[afi].flags,
+				   BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG);
+
+	if (!bgp_zclient_sync || !bgp_zebra_label_manager_ready())
+		return;
+
+	zclient_stop(bgp_zclient_sync);
+	bgp_lp_event_zebra_down();
+	event_add_timer(bm->master, bgp_start_label_manager, NULL, 1,
+			&bm->t_bgp_start_label_manager);
+}
+
 static bool bgp_zebra_label_manager_connect(void)
 {
 	/* Connect to label manager. */
@@ -4736,6 +4803,12 @@ static bool bgp_zebra_label_manager_connect(void)
 		}
 		return false;
 	}
+
+	/*
+	 * The manual export labels first, before the pool asks for a
+	 * chunk that could hold one of them
+	 */
+	bgp_zebra_manual_labels_register();
 
 	/* tell label pool that zebra is connected */
 	bgp_lp_event_zebra_up();

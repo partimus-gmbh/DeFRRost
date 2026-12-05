@@ -953,8 +953,12 @@ enum bgp_cfg_result bgp_global_instance_set(as_t as, const char *as_pretty, cons
 	if (inst_type == BGP_INSTANCE_TYPE_DEFAULT)
 		bgp_need_listening(bgp);
 
+	/*
+	 * The leaks waiting for this instance are
+	 * the caller's: bgp_global_instance_leak() for the classic command,
+	 * the model orders its own.
+	 */
 	if (inst_type == BGP_INSTANCE_TYPE_VRF || IS_BGP_INSTANCE_HIDDEN(bgp)) {
-		bgp_vpn_leak_export(bgp);
 		UNSET_FLAG(bgp->flags, BGP_FLAG_INSTANCE_HIDDEN);
 		UNSET_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS);
 	}
@@ -979,6 +983,40 @@ enum bgp_cfg_result bgp_global_instance_set(as_t as, const char *as_pretty, cons
 
 	*bgp_val = bgp;
 	return BGP_CFG_OK;
+}
+
+bool bgp_global_instance_appears(const char *name)
+{
+	struct bgp *bgp = name ? bgp_lookup_by_name_filter(name, false) : bgp_get_default();
+
+	return !bgp || IS_BGP_INSTANCE_HIDDEN(bgp);
+}
+
+void bgp_global_instance_leak(struct bgp *bgp, enum bgp_instance_type inst_type, bool appeared)
+{
+	/*
+	 * the instances that import from it, at every entry where the kind
+	 * of a VRF was asked for: the kind asked for, not the
+	 * kind of the instance (an instance that EVPN made is taken over by
+	 * another kind)
+	 */
+	if (inst_type == BGP_INSTANCE_TYPE_VRF) {
+		bgp_vpn_leak_export(bgp);
+		return;
+	}
+	if (bgp->inst_type != BGP_INSTANCE_TYPE_DEFAULT || !appeared)
+		return;
+
+	/*
+	 * the leaks that waited for the default instance, once, where it
+	 * appears: the instances that import from it, then the exports of
+	 * every VRF to its VPN tables and the imports from them. Run only
+	 * behind the interfaces that zebra sends again for the registration of
+	 * the instance (bgp_ifp_create()), they would not run without zebra
+	 * and not in the order of the make.
+	 */
+	bgp_vpn_leak_export(bgp);
+	vpn_leak_postchange_all();
 }
 
 /*

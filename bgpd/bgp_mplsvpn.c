@@ -4528,17 +4528,18 @@ static void bgp_mplsvpn_nh_label_bind_send_nexthop_label(
 void bgp_mplsvpn_nh_label_bind_free(
 	struct bgp_mplsvpn_nh_label_bind_cache *bmnc)
 {
-	if (bmnc->allocation_in_progress) {
-		bmnc->allocation_in_progress = false;
-		bgp_mplsvpn_nh_label_bind_cache_del(
-			&bmnc->bgp_vpn->mplsvpn_nh_label_bind, bmnc);
-		return;
-	}
 	if (bmnc->new_label != MPLS_INVALID_LABEL) {
 		bgp_mplsvpn_nh_label_bind_send_nexthop_label(
 			bmnc, ZEBRA_MPLS_LABELS_DELETE);
 		bgp_vpn_nh_lp_release(bmnc, bmnc->new_label);
 	}
+	/*
+	 * The entry goes now, with its request in whatever state
+	 * (bgp_vpn_nh_lp_cancel()). Left to the callback while in flight, it
+	 * would be removed from the tree a second time and reached through a
+	 * lookup of the VRF ID, also after its instance had ended.
+	 */
+	bgp_vpn_nh_lp_cancel(bmnc);
 	bgp_mplsvpn_nh_label_bind_cache_del(
 		&bmnc->bgp_vpn->mplsvpn_nh_label_bind, bmnc);
 
@@ -4643,10 +4644,13 @@ static int bgp_mplsvpn_nh_label_bind_get_local_label_cb(mpls_label_t label,
 		 */
 		bmnc->new_label = MPLS_INVALID_LABEL;
 
-	if (!bmnc->allocation_in_progress) {
-		bgp_mplsvpn_nh_label_bind_free(bmnc);
-		return 0;
-	}
+	/*
+	 * An entry that is freed cancels its request
+	 * (bgp_mplsvpn_nh_label_bind_free()), so a callback is of a live
+	 * entry: the first label, or the label of a reconnection of zebra
+	 * (bgp_lp_event_zebra_up()) for an entry in use, which is not freed
+	 * here under its paths.
+	 */
 	bmnc->allocation_in_progress = false;
 
 	if (bmnc->new_label != MPLS_INVALID_LABEL)

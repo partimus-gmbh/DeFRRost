@@ -1681,6 +1681,8 @@ DEFUN_NOSH (router_bgp,
 	const char *name = NULL;
 	enum bgp_instance_type inst_type;
 	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	/* the instance appears with this command */
+	bool appears;
 
 	// "router bgp" without an ASN
 	if (argc == 2) {
@@ -1730,8 +1732,11 @@ DEFUN_NOSH (router_bgp,
 				asnotation = ASNOTATION_PLAIN;
 		}
 
+		appears = bgp_global_instance_appears(name);
 		ret = bgp_global_instance_set(as, argv[idx_asn]->arg, name, inst_type, asnotation,
 					      &bgp, &out);
+		if (ret == BGP_CFG_OK)
+			bgp_global_instance_leak(bgp, inst_type, appears);
 	}
 
 	if (ret == BGP_CFG_OK)

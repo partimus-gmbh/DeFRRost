@@ -5125,6 +5125,37 @@ static void bgp_delete_zebra_announce_queue(struct zebra_announce_head *head, st
 	}
 }
 
+/*
+ * Whether an instance of a VRF imports through the VPN tables of the
+ * default instance: from the VPN (`import vpn`) or from an instance
+ * (`import vrf`, which leaks through those tables, from the default
+ * instance too: bgp_vpn_leak_unimport() keeps that configuration). Its
+ * imported routes point to routes of those tables, so the default
+ * instance stays, hidden, while one does. Configuration, not content:
+ * the routes of its own VPN peers and VPN networks go with the instance
+ * (counted, they would hide it whenever it has a VPN peer). Classic refuses the end of a
+ * default instance with a VRF that imports from the VPN or exports
+ * (bgp_global_instance_unset()), so what hides it there is an instance
+ * that imports from another one, or the end of the process.
+ */
+static bool bgp_vpn_tables_imported(const struct bgp *bgp_default)
+{
+	struct listnode *node;
+	struct bgp *bgp;
+	afi_t afi;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		if (bgp == bgp_default || bgp->inst_type != BGP_INSTANCE_TYPE_VRF)
+			continue;
+		for (afi = AFI_IP; afi <= AFI_IP6; afi++)
+			if (CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
+				       BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT |
+					       BGP_CONFIG_VRF_TO_VRF_IMPORT))
+				return true;
+	}
+	return false;
+}
+
 /* Delete BGP instance. */
 int bgp_delete(struct bgp *bgp)
 {
@@ -5212,6 +5243,14 @@ int bgp_delete(struct bgp *bgp)
 	bgp_vpn_release_label(bgp, AFI_IP, true);
 	bgp_vpn_release_label(bgp, AFI_IP6, true);
 
+	/*
+	 * A request in flight stays in the pool behind the release above
+	 * (it returns while the label is MPLS_LABEL_NONE): it goes with
+	 * the instance.
+	 */
+	for (afi = AFI_IP; afi < AFI_MAX; afi++)
+		bgp_vpn_lp_cancel(&bgp->vpn_policy[afi]);
+
 	/* release manual vpn labels */
 	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
 		if (!CHECK_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG))
@@ -5275,21 +5314,11 @@ int bgp_delete(struct bgp *bgp)
 		bgp_damp_disable(bgp, afi, safi);
 	}
 
-	if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) {
-		/*
-		 * bgp_table_top() locks the dest it returns: a lock kept here
-		 * keeps the RD node, and every later delete hides the instance.
-		 */
-		struct bgp_dest *vpn4 BGP_DEST_AUTOUNLOCK =
-			bgp_table_top(bgp->rib[AFI_IP][SAFI_MPLS_VPN]);
-		struct bgp_dest *vpn6 BGP_DEST_AUTOUNLOCK =
-			bgp_table_top(bgp->rib[AFI_IP6][SAFI_MPLS_VPN]);
-
-		if (vpn4 || vpn6) {
-			if (BGP_DEBUG(zebra, ZEBRA))
-				zlog_debug("Marking the deleting default bgp instance as hidden");
-			SET_FLAG(bgp->flags, BGP_FLAG_INSTANCE_HIDDEN);
-		}
+	/* hidden by its importers, not by its routes */
+	if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT && bgp_vpn_tables_imported(bgp)) {
+		if (BGP_DEBUG(zebra, ZEBRA))
+			zlog_debug("Marking the deleting default bgp instance as hidden");
+		SET_FLAG(bgp->flags, BGP_FLAG_INSTANCE_HIDDEN);
 	}
 
 	if (BGP_DEBUG(zebra, ZEBRA)) {

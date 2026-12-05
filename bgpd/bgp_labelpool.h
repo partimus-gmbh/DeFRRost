@@ -49,6 +49,15 @@ void bgp_vpn_lp_release(struct vpn_policy *policy, mpls_label_t label);
 struct bgp_mplsvpn_nh_label_bind_cache;
 void bgp_vpn_nh_lp_release(struct bgp_mplsvpn_nh_label_bind_cache *bmnc,
 			   mpls_label_t label);
+/*
+ * The end of a requester: its request, its
+ * queued callback and its label leave the pool, in whatever state the
+ * request is. The owner calls it before the memory of labelid goes: an
+ * instance for each of its vpn_policy (bgp_delete()), a bind cache entry
+ * when it is freed.
+ */
+extern void bgp_vpn_lp_cancel(struct vpn_policy *policy);
+extern void bgp_vpn_nh_lp_cancel(struct bgp_mplsvpn_nh_label_bind_cache *bmnc);
 
 extern void bgp_lp_event_chunk(uint32_t first, uint32_t last);
 extern void bgp_lp_event_zebra_down(void);
