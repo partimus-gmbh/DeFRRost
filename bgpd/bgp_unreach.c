@@ -923,6 +923,13 @@ int bgp_unreach_info_add(struct bgp *bgp, afi_t afi, struct bgp_unreach_nlri *nl
 		/* Intern the attributes */
 		attr_interned = bgp_attr_intern(&attr_new);
 
+		/*
+		 * The interned attribute holds its own reference of the AS path:
+		 * the one bgp_attr_default_set() took goes back.
+		 */
+		if (!attr)
+			aspath_unintern(&attr_new.aspath);
+
 		new = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, bgp->peer_self, attr_interned,
 				dest);
 

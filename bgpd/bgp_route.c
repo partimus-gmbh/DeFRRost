@@ -9288,8 +9288,8 @@ int bgp_static_set(struct vty *vty, bool negate, const char *ip_str,
 	}
 
 	if (negate)
-		res = bgp_af_network_unset(bgp, afi, safi, &p, has_rd ? &prd : NULL, rd_str,
-					   label_index, rmap, &out);
+		res = bgp_af_network_unset(bgp, afi, safi, &p, has_rd ? &prd : NULL, label_index,
+					   rmap, &out);
 	else
 		res = bgp_af_network_set(bgp, afi, safi, &p, has_rd ? &prd : NULL, rd_str, label,
 					 rmap, backdoor, label_index,
@@ -9770,29 +9770,25 @@ static bool bgp_upa_owner(struct bgp *bgp, const struct prefix *p, afi_t afi, sa
 			  bool *drop)
 {
 	struct bgp_table *table = bgp->aggregate[afi][safi];
-	struct bgp_dest *aggr_dest;
-	const struct prefix *aggr_p;
+	struct bgp_dest *match, *aggr_dest;
 	struct bgp_aggregate *aggregate;
 	struct bgp_aggregate *owner = NULL;
-	uint8_t owner_len = 0;
 	struct bgp_upa_prefix_entry lookup;
 
-	/* the whole walk: bgp_route_next() gives each lock back */
-	for (aggr_dest = table ? bgp_table_top(table) : NULL; aggr_dest;
-	     aggr_dest = bgp_route_next(aggr_dest)) {
-		aggr_p = bgp_dest_get_prefix(aggr_dest);
+	/*
+	 * The aggregates that cover p are p's node of the aggregate table, or
+	 * the longest one that covers it, and its parents: the first that
+	 * wants p is the longest.
+	 */
+	match = table ? bgp_node_match(table, p) : NULL;
+	for (aggr_dest = match; aggr_dest && !owner;
+	     aggr_dest = bgp_dest_parent_nolock(aggr_dest)) {
 		aggregate = bgp_dest_get_bgp_aggregate_info(aggr_dest);
-
-		if (!aggregate || !aggregate->upa_enabled || !prefix_match(aggr_p, p))
-			continue;
-		if (owner && aggr_p->prefixlen <= owner_len)
-			continue;
-		if (!bgp_upa_is_tracked(aggregate, p))
-			continue;
-
-		owner = aggregate;
-		owner_len = aggr_p->prefixlen;
+		if (aggregate && aggregate->upa_enabled && bgp_upa_is_tracked(aggregate, p))
+			owner = aggregate;
 	}
+	if (match)
+		bgp_dest_unlock_node(match);
 
 	if (owner) {
 		*drop = owner->upa_drop;
@@ -9844,8 +9840,14 @@ static void bgp_upa_self_path_sync(struct bgp *bgp, struct bgp_dest *dest, afi_t
 		attr.bh_type = BLACKHOLE_UNSPEC;
 	}
 
+	/*
+	 * The interned attribute holds its own references: the one of the
+	 * empty AS path that bgp_attr_default_set() took goes back here,
+	 * before any return.
+	 */
 	new_attr = bgp_attr_intern(&attr);
 	bgp_attr_flush(&attr);
+	aspath_unintern(&attr.aspath);
 
 	/* the path in place is the owner's already, or is replaced */
 	if (pi) {
@@ -10121,7 +10123,7 @@ static void bgp_upa_check_prefix_aggregates(struct bgp *bgp, struct bgp_dest *de
 {
 	const struct prefix *p = bgp_dest_get_prefix(dest);
 	struct bgp_table *table;
-	struct bgp_dest *aggr_dest;
+	struct bgp_dest *match, *aggr_dest;
 	struct bgp_aggregate *aggregate;
 	const struct prefix *aggr_prefix;
 
@@ -10129,14 +10131,13 @@ static void bgp_upa_check_prefix_aggregates(struct bgp *bgp, struct bgp_dest *de
 	if (!table || !bgp_table_top_nolock(table))
 		return;
 
-	for (aggr_dest = bgp_table_top(table); aggr_dest; aggr_dest = bgp_route_next(aggr_dest)) {
+	/* the aggregates that cover p: the longest one and its parents */
+	match = bgp_node_match(table, p);
+	for (aggr_dest = match; aggr_dest; aggr_dest = bgp_dest_parent_nolock(aggr_dest)) {
 		aggr_prefix = bgp_dest_get_prefix(aggr_dest);
 		aggregate = bgp_dest_get_bgp_aggregate_info(aggr_dest);
 
 		if (!aggregate || !aggregate->upa_enabled)
-			continue;
-
-		if (!prefix_match(aggr_prefix, p))
 			continue;
 
 		bool is_tracked = bgp_upa_is_tracked(aggregate, p);
@@ -10183,6 +10184,8 @@ static void bgp_upa_check_prefix_aggregates(struct bgp *bgp, struct bgp_dest *de
 			bgp_upa_aggregate_unwant(bgp, dest, aggregate, afi, safi);
 		}
 	}
+	if (match)
+		bgp_dest_unlock_node(match);
 }
 
 /*

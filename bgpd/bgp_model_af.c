@@ -74,8 +74,8 @@ static const struct {
 struct af_at {
 	struct bgp *bgp;
 	/*
-	 * a distance of a source changed: zebra gets the routes of the family
-	 * once, at the end of the apply
+	 * the distance or a distance of a source changed: zebra gets the
+	 * routes of the family once, at the end of the apply
 	 */
 	bool distance_changed;
 	/* the family container of the tree, NULL where the tree has none */
@@ -204,30 +204,24 @@ static void dampening_apply(const struct af_at *at)
 /*
  * Distance: the defaults of all three (20, 200, 200) are held as unset
  * (0, 0, 0), as after the classic `no distance bgp`; bgpd reads 0 as the
- * default (bgp_distance_apply()).
+ * default (bgp_distance_apply()). Written without the walk: zebra gets
+ * the routes of the family once, with distance-by-source, at the end of
+ * the apply.
  */
-static void distance_apply(const struct af_at *at)
+static void distance_apply(struct af_at *at)
 {
 	uint8_t ebgp, ibgp, local;
-	bool dflt;
 
 	if (!built(at, "distance/external"))
 		return;
 	ebgp = number(at, "distance/external", ZEBRA_EBGP_DISTANCE_DEFAULT);
 	ibgp = number(at, "distance/internal", ZEBRA_IBGP_DISTANCE_DEFAULT);
 	local = number(at, "distance/local", ZEBRA_IBGP_DISTANCE_DEFAULT);
-	dflt = ebgp == ZEBRA_EBGP_DISTANCE_DEFAULT && ibgp == ZEBRA_IBGP_DISTANCE_DEFAULT &&
-	       local == ZEBRA_IBGP_DISTANCE_DEFAULT;
-	if (dflt)
+	if (ebgp == ZEBRA_EBGP_DISTANCE_DEFAULT && ibgp == ZEBRA_IBGP_DISTANCE_DEFAULT &&
+	    local == ZEBRA_IBGP_DISTANCE_DEFAULT)
 		ebgp = ibgp = local = 0;
-	if (at->bgp->distance_ebgp[at->afi][at->safi] == ebgp &&
-	    at->bgp->distance_ibgp[at->afi][at->safi] == ibgp &&
-	    at->bgp->distance_local[at->afi][at->safi] == local)
-		return;
-	if (dflt)
-		bgp_af_distance_unset(at->bgp, at->afi, at->safi);
-	else
-		bgp_af_distance_set(at->bgp, at->afi, at->safi, ebgp, ibgp, local);
+	if (bgp_af_distance_write(at->bgp, at->afi, at->safi, ebgp, ibgp, local))
+		at->distance_changed = true;
 }
 
 /* prefer-global-next-hop: false where unset (the YANG default, and bgpd's in every profile). */
@@ -410,7 +404,7 @@ static void networks_remove(struct af_at *at)
 		gone = &gones.at[i];
 		snprintfrr(what, sizeof(what), "network %pFX", &gone->p);
 		applied(at, what,
-			bgp_af_network_unset(at->bgp, at->afi, at->safi, &gone->p, NULL, NULL,
+			bgp_af_network_unset(at->bgp, at->afi, at->safi, &gone->p, NULL,
 					     BGP_INVALID_LABEL_INDEX, NULL, &out),
 			&out);
 	}
@@ -585,7 +579,7 @@ static void vpn_networks_remove(struct af_at *at)
 		prefix_rd2str(&gone->prd, rd, sizeof(rd), at->bgp->asnotation);
 		snprintfrr(what, sizeof(what), "network %pFX rd %s", &gone->p, rd);
 		applied(at, what,
-			bgp_af_network_unset(at->bgp, at->afi, at->safi, &gone->p, &gone->prd, rd,
+			bgp_af_network_unset(at->bgp, at->afi, at->safi, &gone->p, &gone->prd,
 					     BGP_INVALID_LABEL_INDEX, NULL, &out),
 			&out);
 	}

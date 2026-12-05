@@ -40,17 +40,6 @@
 
 /* Networks, aggregates, table-map, distance, dampening. */
 
-enum bgp_cfg_result bgp_af_network_rd_unset_rule(bool rd_configured, const char *rd_text,
-						 struct bgp_cfg_out *out)
-{
-	if (!rd_configured) {
-		bgp_cfg_out_add(out, "%% Can't find static route RD specified %s\n", rd_text);
-		return BGP_CFG_REFUSED;
-	}
-
-	return BGP_CFG_OK;
-}
-
 enum bgp_cfg_result bgp_af_network_unset_rule(bool configured, struct bgp_cfg_out *out)
 {
 	if (!configured) {
@@ -90,6 +79,37 @@ enum bgp_cfg_result bgp_af_network_set_rule(uint32_t label_index, uint32_t old_l
 	return BGP_CFG_OK;
 }
 
+/*
+ * The table of the networks of one RD of vpn and evpn. The RD's node in
+ * static_routes holds one lock for it while the RD has a network, as
+ * bgp_afi_node_get() does in the RIB: got for a network that is set, made
+ * when the RD has none; every other lock taken here is given back.
+ */
+static struct bgp_table *network_rd_table_get(struct bgp *bgp, afi_t afi, safi_t safi,
+					      const struct prefix_rd *prd)
+{
+	struct bgp_dest *pdest;
+
+	pdest = bgp_node_get(bgp->static_routes[afi][safi], (const struct prefix *)prd);
+	if (!bgp_dest_has_bgp_path_info_data(pdest))
+		bgp_dest_set_bgp_table_info(pdest, bgp_table_init(bgp, afi, safi));
+	else
+		bgp_dest_unlock_node(pdest);
+	return bgp_dest_get_bgp_table_info(pdest);
+}
+
+/* The RD's table goes with its last network, and the RD's node with it. */
+static void network_rd_table_release(struct bgp_dest *pdest)
+{
+	struct bgp_table *table = bgp_dest_get_bgp_table_info(pdest);
+
+	if (bgp_table_count(table))
+		return;
+	bgp_table_finish(&table);
+	bgp_dest_set_bgp_table_info(pdest, NULL);
+	bgp_dest_unlock_node(pdest);
+}
+
 /* The body of upstream FRR's bgp_static_set() (bgp_route.c), the part behind the parse. */
 enum bgp_cfg_result bgp_af_network_set(struct bgp *bgp, afi_t afi, safi_t safi,
 				       const struct prefix *p, const struct prefix_rd *prd,
@@ -100,24 +120,15 @@ enum bgp_cfg_result bgp_af_network_set(struct bgp *bgp, afi_t afi, safi_t safi,
 {
 	enum bgp_cfg_result ret;
 	struct bgp_static *bgp_static;
-	struct bgp_dest *pdest;
 	struct bgp_dest *dest;
 	struct bgp_table *table;
 	uint8_t need_update = 0;
 	bool backdoor_changed = false;
 
-	if (safi == SAFI_MPLS_VPN || safi == SAFI_EVPN) {
-		/* kept: the lock of the lookup is never given back */
-		pdest = bgp_node_lookup(bgp->static_routes[afi][safi], (const struct prefix *)prd);
-		if (!pdest)
-			pdest = bgp_node_get(bgp->static_routes[afi][safi],
-					     (const struct prefix *)prd);
-		if (!bgp_dest_has_bgp_path_info_data(pdest))
-			bgp_dest_set_bgp_table_info(pdest, bgp_table_init(bgp, afi, safi));
-		table = bgp_dest_get_bgp_table_info(pdest);
-	} else {
+	if (safi == SAFI_MPLS_VPN || safi == SAFI_EVPN)
+		table = network_rd_table_get(bgp, afi, safi, prd);
+	else
 		table = bgp->static_routes[afi][safi];
-	}
 
 	dest = bgp_node_get(table, p);
 
@@ -236,29 +247,34 @@ enum bgp_cfg_result bgp_af_network_set(struct bgp *bgp, afi_t afi, safi_t safi,
 /* The body of upstream FRR's bgp_static_set() (bgp_route.c), the part behind the parse. */
 enum bgp_cfg_result bgp_af_network_unset(struct bgp *bgp, afi_t afi, safi_t safi,
 					 const struct prefix *p, struct prefix_rd *prd,
-					 const char *rd_str, uint32_t label_index,
-					 const char *rmap, struct bgp_cfg_out *out)
+					 uint32_t label_index, const char *rmap,
+					 struct bgp_cfg_out *out)
 {
 	enum bgp_cfg_result ret;
 	struct bgp_static *bgp_static;
-	struct bgp_dest *pdest;
-	struct bgp_dest *dest;
-	struct bgp_table *table;
+	struct bgp_dest *pdest = NULL;
+	struct bgp_dest *dest = NULL;
+	struct bgp_table *table = NULL;
 	bool backdoor;
 
+	/*
+	 * An RD without a network has no node: a network under an RD that
+	 * has none is refused as any network that is not there.
+	 */
 	if (safi == SAFI_MPLS_VPN || safi == SAFI_EVPN) {
-		/* kept: the lock of the lookup is never given back */
 		pdest = bgp_node_lookup(bgp->static_routes[afi][safi], (const struct prefix *)prd);
-		ret = bgp_af_network_rd_unset_rule(pdest != NULL, rd_str, out);
-		if (ret != BGP_CFG_OK)
-			return ret;
-		table = bgp_dest_get_bgp_table_info(pdest);
+		if (pdest) {
+			table = bgp_dest_get_bgp_table_info(pdest);
+			/* the lookup's lock; the RD's own stays while it has a network */
+			bgp_dest_unlock_node(pdest);
+		}
 	} else {
 		table = bgp->static_routes[afi][safi];
 	}
 
 	/* Set BGP static route configuration. */
-	dest = bgp_node_lookup(table, p);
+	if (table)
+		dest = bgp_node_lookup(table, p);
 
 	ret = bgp_af_network_unset_rule(dest != NULL, out);
 	if (ret != BGP_CFG_OK)
@@ -290,6 +306,8 @@ enum bgp_cfg_result bgp_af_network_unset(struct bgp *bgp, afi_t afi, safi_t safi
 	dest = bgp_dest_unlock_node(dest);
 	assert(dest);
 	bgp_dest_unlock_node(dest);
+	if (pdest)
+		network_rd_table_release(pdest);
 
 	/* the routes of p from peers lose the local distance of the backdoor */
 	if (backdoor)
@@ -553,19 +571,28 @@ enum bgp_cfg_result bgp_af_table_map_unset(struct bgp *bgp, afi_t afi, safi_t sa
 	return BGP_CFG_OK;
 }
 
+/* The three distances of afi/safi written, without the walk: true where one changed. */
+bool bgp_af_distance_write(struct bgp *bgp, afi_t afi, safi_t safi, uint8_t distance_ebgp,
+			   uint8_t distance_ibgp, uint8_t distance_local)
+{
+	if (bgp->distance_ebgp[afi][safi] == distance_ebgp &&
+	    bgp->distance_ibgp[afi][safi] == distance_ibgp &&
+	    bgp->distance_local[afi][safi] == distance_local)
+		return false;
+
+	bgp->distance_ebgp[afi][safi] = distance_ebgp;
+	bgp->distance_ibgp[afi][safi] = distance_ibgp;
+	bgp->distance_local[afi][safi] = distance_local;
+	return true;
+}
+
 /* The body of upstream FRR's bgp_distance (bgp_route.c). */
 enum bgp_cfg_result bgp_af_distance_set(struct bgp *bgp, afi_t afi, safi_t safi,
 					uint8_t distance_ebgp, uint8_t distance_ibgp,
 					uint8_t distance_local)
 {
-	if (bgp->distance_ebgp[afi][safi] != distance_ebgp ||
-	    bgp->distance_ibgp[afi][safi] != distance_ibgp ||
-	    bgp->distance_local[afi][safi] != distance_local) {
-		bgp->distance_ebgp[afi][safi] = distance_ebgp;
-		bgp->distance_ibgp[afi][safi] = distance_ibgp;
-		bgp->distance_local[afi][safi] = distance_local;
+	if (bgp_af_distance_write(bgp, afi, safi, distance_ebgp, distance_ibgp, distance_local))
 		bgp_announce_routes_distance_update(bgp, afi, safi);
-	}
 
 	return BGP_CFG_OK;
 }
@@ -573,13 +600,8 @@ enum bgp_cfg_result bgp_af_distance_set(struct bgp *bgp, afi_t afi, safi_t safi,
 /* The body of upstream FRR's no_bgp_distance (bgp_route.c). */
 enum bgp_cfg_result bgp_af_distance_unset(struct bgp *bgp, afi_t afi, safi_t safi)
 {
-	if (bgp->distance_ebgp[afi][safi] != 0 || bgp->distance_ibgp[afi][safi] != 0 ||
-	    bgp->distance_local[afi][safi] != 0) {
-		bgp->distance_ebgp[afi][safi] = 0;
-		bgp->distance_ibgp[afi][safi] = 0;
-		bgp->distance_local[afi][safi] = 0;
+	if (bgp_af_distance_write(bgp, afi, safi, 0, 0, 0))
 		bgp_announce_routes_distance_update(bgp, afi, safi);
-	}
 
 	return BGP_CFG_OK;
 }

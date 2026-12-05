@@ -49,20 +49,18 @@
  * (the two strings stand in the source over several lines)
  *
  * The networks have no check in front of the setters: the setters ask the
- * rules at the places of the classic code. With an RD the classic code
- * takes a lock on the node of the RD by its lookup before every refusal
- * and never gives it back (kept), and the set refuses behind
- * bgp_node_get() of the prefix.
+ * rules at the places of the classic code. With an RD the node of the RD
+ * and its table are there while the RD has a network, and the set refuses
+ * behind bgp_node_get() of the prefix.
  */
 
 /*
- * Rule: the removal of a network with an RD finds the RD in the table.
- * rd_configured: the static routes have a node of the RD. rd_text is the
- * RD as the caller names it: the text prints it, nothing looks it up.
+ * Rule: the removal of a network finds the prefix in the table. With an
+ * RD the same rule and text where the RD has no network: the classic code
+ * refused "% Can't find static route RD specified" for an RD that never
+ * had one, and kept the node of an RD that had one, so its answer
+ * depended on what was configured before.
  */
-extern enum bgp_cfg_result bgp_af_network_rd_unset_rule(bool rd_configured, const char *rd_text,
-							struct bgp_cfg_out *out);
-/* Rule: the removal of a network finds the prefix in the table. */
 extern enum bgp_cfg_result bgp_af_network_unset_rule(bool configured, struct bgp_cfg_out *out);
 /*
  * Rule: what the removal gives matches the network in place. label_index
@@ -82,14 +80,14 @@ extern enum bgp_cfg_result bgp_af_network_set_rule(uint32_t label_index, uint32_
 /*
  * The setters of a network of the prefix p (masked by the caller) in afi
  * and safi. prd is the RD, for SAFI_MPLS_VPN and SAFI_EVPN only (NULL for
- * the others), rd_str its text as given: a new network stores it as the
- * RD's text (prd_pretty), the removal prints it in its refusal.
+ * the others), rd_str (the set only) its text as given: a new network
+ * stores it as the RD's text (prd_pretty).
  *
  * bgp_af_network_set(): label is the label of vpn and evpn
  * (MPLS_INVALID_LABEL: none). label_index BGP_INVALID_LABEL_INDEX: none.
  * esi, routermac and gw_ip are used in SAFI_EVPN only (NULL: not given).
  * With an RD: the node of the RD and its table are made when they are
- * not there (the lookup's lock is kept, as in the classic code). Then the
+ * not there (the node holds one lock while the RD has a network). Then the
  * node of p (bgp_node_get()). A network in place: the rule of the label
  * index, BGP_CFG_REFUSED with its text when it refuses. Nothing was made
  * then: the network in place means that its table and the node of the RD
@@ -105,7 +103,8 @@ extern enum bgp_cfg_result bgp_af_network_set_rule(uint32_t label_index, uint32_
  * classic code, each refusal BGP_CFG_REFUSED with its text and nothing
  * removed. Then bgp_static_withdraw() (with the RD for vpn and evpn) when
  * the network is no backdoor, and the network is freed and taken out of
- * the table. prd is not const because bgp_static_withdraw() takes none.
+ * the table; with an RD, the RD's table and node go with its last
+ * network. prd is not const because bgp_static_withdraw() takes none.
  */
 extern enum bgp_cfg_result bgp_af_network_set(struct bgp *bgp, afi_t afi, safi_t safi,
 					      const struct prefix *p, const struct prefix_rd *prd,
@@ -115,8 +114,8 @@ extern enum bgp_cfg_result bgp_af_network_set(struct bgp *bgp, afi_t afi, safi_t
 					      const struct prefix *gw_ip, struct bgp_cfg_out *out);
 extern enum bgp_cfg_result bgp_af_network_unset(struct bgp *bgp, afi_t afi, safi_t safi,
 						const struct prefix *p, struct prefix_rd *prd,
-						const char *rd_str, uint32_t label_index,
-						const char *rmap, struct bgp_cfg_out *out);
+						uint32_t label_index, const char *rmap,
+						struct bgp_cfg_out *out);
 
 /*
  * Aggregates: bgp->aggregate[afi][safi]. The classic helpers
@@ -224,11 +223,18 @@ extern enum bgp_cfg_result bgp_af_table_map_unset(struct bgp *bgp, afi_t afi, sa
  * (bgp_route.c) is called with afi and safi. Values in place: nothing.
  * bgp_af_distance_unset(): the same with three zeros (kept: the numbers
  * the command gives are not looked at). No refusal.
+ *
+ * bgp_af_distance_write(): the write of both, without the walk: true where
+ * a value changed. A caller that changes more of the family's distances
+ * at once (the model: the three and distance-by-source in one commit)
+ * calls bgp_announce_routes_distance_update() once after all of them.
  */
 extern enum bgp_cfg_result bgp_af_distance_set(struct bgp *bgp, afi_t afi, safi_t safi,
 					       uint8_t distance_ebgp, uint8_t distance_ibgp,
 					       uint8_t distance_local);
 extern enum bgp_cfg_result bgp_af_distance_unset(struct bgp *bgp, afi_t afi, safi_t safi);
+extern bool bgp_af_distance_write(struct bgp *bgp, afi_t afi, safi_t safi, uint8_t distance_ebgp,
+				  uint8_t distance_ibgp, uint8_t distance_local);
 
 /*
  * The distances of an IP source prefix: bgp->distance_table[afi][safi],
