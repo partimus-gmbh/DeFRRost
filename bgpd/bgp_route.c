@@ -4530,13 +4530,8 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 		if (CHECK_FLAG(old_select->flags, BGP_PATH_ATTR_CHANGED) ||
 		    CHECK_FLAG(dest->flags, BGP_NODE_LABEL_CHANGED) ||
 		    bgp_zebra_has_route_changed(old_select)) {
-			group_announce_route(bgp, afi, safi, dest, new_select);
-			/* unicast routes must also be annonuced to
-			 * labeled-unicast update-groups */
-			if (safi == SAFI_UNICAST)
-				group_announce_route(bgp, afi,
-						     SAFI_LABELED_UNICAST, dest,
-						     new_select);
+			/* to every receiver family of the RIB, labeled unicast too */
+			group_announce_dest(bgp, afi, safi, dest, new_select);
 
 			UNSET_FLAG(old_select->flags, BGP_PATH_ATTR_CHANGED);
 			UNSET_FLAG(dest->flags, BGP_NODE_LABEL_CHANGED);
@@ -4629,13 +4624,8 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 		}
 	}
 
-	group_announce_route(bgp, afi, safi, dest, new_select);
-
-	/* unicast routes must also be annonuced to labeled-unicast update-groups
-	 */
-	if (safi == SAFI_UNICAST)
-		group_announce_route(bgp, afi, SAFI_LABELED_UNICAST, dest,
-				     new_select);
+	/* to every receiver family of the RIB, labeled unicast too */
+	group_announce_dest(bgp, afi, safi, dest, new_select);
 
 
 	bgp_process_evpn_route_injection(bgp, afi, safi, dest, new_select,
@@ -5596,9 +5586,7 @@ static uint32_t bgp_filtered_routes_count(struct peer *peer, afi_t afi,
 	struct bgp_dest *dest;
 	struct bgp_adj_in *ain;
 	struct attr attr = {};
-	/* labeled-unicast routes are installed in the unicast table */
-	safi_t pfx_rcd_safi = (safi == SAFI_LABELED_UNICAST) ? SAFI_UNICAST : safi;
-	struct bgp_table *table = peer->bgp->rib[afi][pfx_rcd_safi];
+	struct bgp_table *table = peer->bgp->rib[afi][bgp_rib_safi(safi)];
 
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
 		for (ain = dest->adj_in; ain; ain = ain->next) {
@@ -5636,8 +5624,8 @@ bool bgp_maximum_prefix_overflow(struct peer *peer, afi_t afi, safi_t safi,
 {
 	iana_afi_t pkt_afi;
 	iana_safi_t pkt_safi;
-	/* labeled-unicast routes are installed in the unicast table */
-	safi_t pfx_rcd_safi = (safi == SAFI_LABELED_UNICAST) ? SAFI_UNICAST : safi;
+	/* the prefix count of the wire family is the one of its RIB */
+	safi_t pfx_rcd_safi = bgp_rib_safi(safi);
 	uint32_t pcount = (CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX_FORCE))
 				  ? bgp_filtered_routes_count(peer, afi, safi) +
 					    peer->pcount[afi][pfx_rcd_safi]
@@ -6149,9 +6137,13 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 
 	bgp_update_rx_note_prefix(peer, p);
 
-	/* Special case for BGP-LU - map LU safi to ordinary unicast safi */
-	if (orig_safi == SAFI_LABELED_UNICAST)
-		safi = SAFI_UNICAST;
+	/*
+	 * The RIB of the wire family (bgp_rib_safi()): from here on safi is
+	 * the RIB's, and a setting read with it is one of the slot of the
+	 * RIB (bgp_cfg_safi(BGP_CFG_RX_PATH)); what the neighbor has set for
+	 * the wire family is read with orig_safi.
+	 */
+	safi = bgp_rib_safi(orig_safi);
 
 	bgp = peer->bgp;
 	dest = bgp_afi_node_get(bgp->rib[afi][safi], afi, safi, p, prd);
@@ -7136,8 +7128,7 @@ void bgp_withdraw(struct peer *peer, const struct prefix *p,
 	 * what the neighbor has set (here: whether its Adj-RIB-In is
 	 * kept) is asked of the family it was received in, orig_safi.
 	 */
-	if (orig_safi == SAFI_LABELED_UNICAST)
-		safi = SAFI_UNICAST;
+	safi = bgp_rib_safi(orig_safi);
 
 	bgp = peer->bgp;
 
@@ -7443,9 +7434,11 @@ static void bgp_soft_reconfig_table_task(struct event *event)
 				if (ain->peer != peer)
 					continue;
 
-				bgp_soft_reconfig_table_update(
-					peer, dest, ain, table->afi,
-					table->safi, prd);
+				/* the routes of the RIB came in the peer's wire family */
+				bgp_soft_reconfig_table_update(peer, dest, ain, table->afi,
+							       bgp_peer_rx_safi(peer, table->afi,
+										table->safi),
+							       prd);
 				iter++;
 			}
 		}
@@ -7465,9 +7458,11 @@ static void bgp_soft_reconfig_table_task(struct event *event)
 	deferred check of the prefix limit runs
 	*/
 	for (ALL_LIST_ELEMENTS(table->soft_reconfig_peers, node, nnode, peer)) {
+		safi_t rx_safi = bgp_peer_rx_safi(peer, table->afi, table->safi);
+
 		listnode_delete(table->soft_reconfig_peers, peer);
-		bgp_announce_route(peer, table->afi, table->safi, false);
-		bgp_maximum_prefix_defer_end(peer, table->afi, table->safi);
+		bgp_announce_route(peer, table->afi, rx_safi, false);
+		bgp_maximum_prefix_defer_end(peer, table->afi, rx_safi);
 	}
 
 	list_delete(&table->soft_reconfig_peers);
@@ -7542,7 +7537,8 @@ bool bgp_soft_reconfig_in(struct peer *peer, afi_t afi, safi_t safi)
 
 	if ((safi != SAFI_MPLS_VPN) && (safi != SAFI_ENCAP)
 	    && (safi != SAFI_EVPN)) {
-		table = peer->bgp->rib[afi][safi];
+		/* the routes of the family are in its RIB (bgp_rib_safi()) */
+		table = peer->bgp->rib[afi][bgp_rib_safi(safi)];
 		if (!table)
 			return true;
 
@@ -7626,9 +7622,12 @@ static wq_item_status bgp_clear_route_node(struct work_queue *wq, void *data)
 	struct bgp *bgp;
 	afi_t afi = bgp_dest_table(dest)->afi;
 	safi_t safi = bgp_dest_table(dest)->safi;
+	/* the peer's state of the family its paths of this RIB came in */
+	safi_t rx_safi;
 
 	assert(dest && peer);
 	bgp = peer->bgp;
+	rx_safi = bgp_peer_rx_safi(peer, afi, safi);
 
 	/* It is possible that we have multiple paths for a prefix from a peer
 	 * if that peer is using AddPath.
@@ -7647,8 +7646,8 @@ static wq_item_status bgp_clear_route_node(struct work_queue *wq, void *data)
 		 * timer expires.
 		 */
 		if (cnq->disposition == BGP_CLEAR_REMOVE_OR_STALE &&
-		    ((CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT) && peer->nsf[afi][safi]) ||
-		     CHECK_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_ENHANCED_REFRESH)) &&
+		    ((CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT) && peer->nsf[afi][rx_safi]) ||
+		     CHECK_FLAG(peer->af_sflags[afi][rx_safi], PEER_STATUS_ENHANCED_REFRESH)) &&
 		    !CHECK_FLAG(pi->flags, BGP_PATH_UNUSEABLE)) {
 			bgp_path_info_set_flag(dest, pi, BGP_PATH_STALE);
 		} else {
@@ -7880,7 +7879,9 @@ static void bgp_clear_route_disposed(struct peer *peer, afi_t afi, safi_t safi,
 		peer_lock(peer);
 
 	if (safi != SAFI_MPLS_VPN && safi != SAFI_ENCAP && safi != SAFI_EVPN)
-		bgp_clear_route_table(peer, afi, safi, NULL, disposition);
+		/* the routes of the family are in its RIB (bgp_rib_safi()) */
+		bgp_clear_route_table(peer, afi, safi, peer->bgp->rib[afi][bgp_rib_safi(safi)],
+				      disposition);
 	else
 		for (dest = bgp_table_top(peer->bgp->rib[afi][safi]); dest;
 		     dest = bgp_route_next(dest)) {
@@ -7913,12 +7914,14 @@ static void clearing_clear_one_pi(struct bgp_table *table, struct bgp_dest *dest
 				  struct bgp_path_info *pi)
 {
 	afi_t afi;
-	safi_t safi;
+	safi_t safi, rx_safi;
 	struct bgp *bgp;
 
 	bgp = table->bgp;
 	afi = table->afi;
 	safi = table->safi;
+	/* the peer's state of the family its paths of this RIB came in */
+	rx_safi = bgp_peer_rx_safi(pi->peer, afi, safi);
 
 	/* graceful restart STALE flag set.
 	 * Note: we intentionally do NOT check for BGP_PATH_STALE here.
@@ -7927,8 +7930,8 @@ static void clearing_clear_one_pi(struct bgp_table *table, struct bgp_dest *dest
 	 * than deleting it - deletion of stale routes is handled by
 	 * bgp_clear_stale_route() when the appropriate timer expires.
 	 */
-	if (((CHECK_FLAG(pi->peer->sflags, PEER_STATUS_NSF_WAIT) && pi->peer->nsf[afi][safi]) ||
-	     CHECK_FLAG(pi->peer->af_sflags[afi][safi], PEER_STATUS_ENHANCED_REFRESH)) &&
+	if (((CHECK_FLAG(pi->peer->sflags, PEER_STATUS_NSF_WAIT) && pi->peer->nsf[afi][rx_safi]) ||
+	     CHECK_FLAG(pi->peer->af_sflags[afi][rx_safi], PEER_STATUS_ENHANCED_REFRESH)) &&
 	    !CHECK_FLAG(pi->flags, BGP_PATH_UNUSEABLE)) {
 		bgp_path_info_set_flag(dest, pi, BGP_PATH_STALE);
 	} else {
@@ -8388,8 +8391,10 @@ void bgp_clear_route_all(struct peer *peer)
 	if (bgp_clearing_batch_add_peer(peer->bgp, peer))
 		return;
 
+	/* each RIB once: labeled unicast's routes are cleared with unicast's (bgp_rib_safi()) */
 	FOREACH_AFI_SAFI (afi, safi)
-		bgp_clear_route(peer, afi, safi);
+		if (bgp_rib_safi(safi) == safi)
+			bgp_clear_route(peer, afi, safi);
 }
 
 void bgp_clear_adj_in(struct peer *peer, afi_t afi, safi_t safi)
@@ -8399,7 +8404,8 @@ void bgp_clear_adj_in(struct peer *peer, afi_t afi, safi_t safi)
 	struct bgp_adj_in *ain;
 	struct bgp_adj_in *ain_next;
 
-	table = peer->bgp->rib[afi][safi];
+	/* the Adj-RIB-In of the family is in its RIB (bgp_rib_safi()) */
+	table = peer->bgp->rib[afi][bgp_rib_safi(safi)];
 
 	/* It is possible that we have multiple paths for a prefix from a peer
 	 * if that peer is using AddPath.
@@ -8482,7 +8488,14 @@ void bgp_clear_stale_route(struct peer *peer, afi_t afi, safi_t safi)
 				}
 		}
 	} else {
-		for (dest = bgp_table_top(peer->bgp->rib[afi][safi]); dest;
+		/*
+		 * The routes of the family are in its RIB (bgp_rib_safi()):
+		 * the walk and what acts on the RIB take rib_safi, the peer's
+		 * state of the family takes safi.
+		 */
+		safi_t rib_safi = bgp_rib_safi(safi);
+
+		for (dest = bgp_table_top(peer->bgp->rib[afi][rib_safi]); dest;
 		     dest = bgp_route_next(dest))
 			for (pi = bgp_dest_get_bgp_path_info(dest);
 			     (pi != NULL) && (next = pi->next, 1); pi = next) {
@@ -8497,22 +8510,20 @@ void bgp_clear_stale_route(struct peer *peer, afi_t afi, safi_t safi)
 					continue;
 				if (!CHECK_FLAG(pi->flags, BGP_PATH_STALE))
 					continue;
-				if (safi == SAFI_UNICAST &&
-				    (peer->bgp->inst_type ==
-					     BGP_INSTANCE_TYPE_VRF ||
-				     peer->bgp->inst_type ==
-					     BGP_INSTANCE_TYPE_DEFAULT))
+				if (rib_safi == SAFI_UNICAST &&
+				    (peer->bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
+				     peer->bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT))
 					vpn_leak_from_vrf_withdraw(
 						bgp_get_default(), peer->bgp,
 						pi);
-				if (advertise_type5_routes_multipath(peer->bgp, afi, safi) &&
-				    is_route_injectable_into_evpn(peer->bgp, afi, safi, pi))
+				if (advertise_type5_routes_multipath(peer->bgp, afi, rib_safi) &&
+				    is_route_injectable_into_evpn(peer->bgp, afi, rib_safi, pi))
 					bgp_evpn_unexport_type5_route(peer->bgp, dest, pi, afi,
-								      safi);
+								      rib_safi);
 
-				bgp_ls_withdraw_bgp_prefix(peer->bgp, afi, safi, dest, pi);
+				bgp_ls_withdraw_bgp_prefix(peer->bgp, afi, rib_safi, dest, pi);
 
-				bgp_rib_remove(dest, pi, peer, afi, safi);
+				bgp_rib_remove(dest, pi, peer, afi, rib_safi);
 			}
 	}
 }
@@ -8563,7 +8574,8 @@ void bgp_set_stale_route(struct peer *peer, afi_t afi, safi_t safi)
 			}
 		}
 	} else {
-		for (dest = bgp_table_top(peer->bgp->rib[afi][safi]); dest;
+		/* the routes of the family are in its RIB (bgp_rib_safi()) */
+		for (dest = bgp_table_top(peer->bgp->rib[afi][bgp_rib_safi(safi)]); dest;
 		     dest = bgp_route_next(dest)) {
 			for (pi = bgp_dest_get_bgp_path_info(dest); pi;
 			     pi = pi->next) {

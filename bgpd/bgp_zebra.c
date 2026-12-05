@@ -51,6 +51,7 @@
 #include "bgpd/bgp_evpn_irb.h"
 #include "bgpd/bgp_mac.h"
 #include "bgpd/bgp_trace.h"
+#include "bgpd/bgp_updgrp.h"
 #include "bgpd/bgp_community.h"
 #include "bgpd/bgp_lcommunity.h"
 #include "bgpd/bgp_community_alias.h"
@@ -3185,7 +3186,7 @@ static int bgp_zebra_route_notify_owner(int command, struct zclient *zclient,
 		 * double-count the route in aggregate->count.
 		 */
 		if (new_select)
-			group_announce_route(bgp, afi, safi, dest, new_select);
+			group_announce_dest(bgp, afi, safi, dest, new_select);
 		else {
 			flog_err(EC_BGP_INVALID_ROUTE,
 				 "selected route %pBD not found", dest);
@@ -3216,7 +3217,7 @@ static int bgp_zebra_route_notify_owner(int command, struct zclient *zclient,
 				new_select = pi;
 		}
 		if (new_select)
-			group_announce_route(bgp, afi, safi, dest, new_select);
+			group_announce_dest(bgp, afi, safi, dest, new_select);
 		/* Error will be logged by zebra module */
 		break;
 	case ZAPI_ROUTE_BETTER_ADMIN_WON:
@@ -3232,7 +3233,7 @@ static int bgp_zebra_route_notify_owner(int command, struct zclient *zclient,
 				new_select = pi;
 		}
 		if (new_select)
-			group_announce_route(bgp, afi, safi, dest, new_select);
+			group_announce_dest(bgp, afi, safi, dest, new_select);
 		/* Note: do NOT call bgp_aggregate_decrement() here.  The BGP
 		 * path is still present in the RIB with BGP_PATH_VALID set;
 		 * only the FIB lost to a better admin-distance route.

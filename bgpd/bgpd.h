@@ -3541,6 +3541,59 @@ static inline uint32_t peer_cfg_connect_retry(const struct peer *peer)
 	return peer->bgp->default_connect_retry;
 }
 
+/*
+ * Labeled unicast (RFC 8277) is a wire family of its own whose received
+ * routes bgpd selects in the unicast RIB. Every consumer of a family asks
+ * this one mapping, in both modes, instead of deciding alone:
+ *
+ * - bgp_rib_safi(): the RIB of what a wire family receives, with its
+ *   Adj-RIB-In, its prefix count and its addpath IDs, and so what a
+ *   soft-in, a clear or a stale walk of the family's routes goes through.
+ * - bgp_peer_rx_safi(): the wire family a neighbor's paths in a RIB came
+ *   in, for the neighbor's settings and state of that family.
+ * - bgp_cfg_safi(): the slot a setting of a wire family is held in.
+ * - bgp_lu_out_owner() (bgp_updgrp_adv.c): the RIB whose selection a
+ *   labeled-unicast receiver gets for a prefix, so that a prefix has one
+ *   outbound record per receiver.
+ */
+static inline safi_t bgp_rib_safi(safi_t safi)
+{
+	return safi == SAFI_LABELED_UNICAST ? SAFI_UNICAST : safi;
+}
+
+/*
+ * A neighbor has unicast or labeled unicast of an AFI, never both
+ * (peer_activate()): its paths in the unicast RIB came in the one it has.
+ */
+static inline safi_t bgp_peer_rx_safi(const struct peer *peer, afi_t afi, safi_t rib_safi)
+{
+	if (rib_safi == SAFI_UNICAST && peer->afc[afi][SAFI_LABELED_UNICAST])
+		return SAFI_LABELED_UNICAST;
+	return rib_safi;
+}
+
+/*
+ * The slots of the settings of a family. Labeled unicast reads the slot
+ * of unicast for the settings that act in the RIB or that one OPEN and
+ * one addpath ID space carry; it has its own slot for the rest (filters,
+ * weight, keep-pre-policy-routes, prefix limit, the outbound flags).
+ */
+enum bgp_cfg_slot {
+	/* the wire family's own slot */
+	BGP_CFG_OWN,
+	/* addpath_type and addpath_best_selected: the OPEN, the update group, the IDs */
+	BGP_CFG_ADDPATH_TX,
+	/* allowas-in, site-of-origin, dampening, the instance's prefer-global next hop */
+	BGP_CFG_RX_PATH,
+	/* the instance's maximum-paths, the backdoor of a network, the distances */
+	BGP_CFG_BEST_PATH,
+};
+
+static inline safi_t bgp_cfg_safi(enum bgp_cfg_slot slot, safi_t safi)
+{
+	return slot == BGP_CFG_OWN ? safi : bgp_rib_safi(safi);
+}
+
 /* If peer is negotiated at least one address family return 1. */
 static inline int peer_afi_active_nego(const struct peer *peer, afi_t afi)
 {

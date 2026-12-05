@@ -2039,12 +2039,11 @@ uint16_t bgp_open_capability(struct stream *s, struct peer_connection *connectio
 			/*
 			 * TX only where a feature that uses it is configured,
 			 * per family: one flag for all families advertised TX
-			 * where the configuration leaves it off. Labeled
-			 * unicast reads the unicast slot: addpath IDs are
-			 * allocated under unicast SAFI, the same as the RIB is
-			 * managed in unicast SAFI.
+			 * where the configuration leaves it off. The type is
+			 * read from its slot (bgp_cfg_safi()), the one the
+			 * setter writes and the update group reads.
 			 */
-			safi_t tx_safi = safi == SAFI_LABELED_UNICAST ? SAFI_UNICAST : safi;
+			safi_t tx_safi = bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi);
 			bool adv_addpath_tx = peer->addpath_type[afi][tx_safi] != BGP_ADDPATH_NONE;
 			uint8_t flags = 0;
 

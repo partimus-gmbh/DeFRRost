@@ -102,6 +102,8 @@ subgrp_announce_addpath_best_selected(struct bgp_dest *dest,
 	struct bgp_path_info *best = NULL;
 	uint16_t paths_count = 0;
 	uint16_t paths_limit = peer->addpath_paths_limit[afi][safi].receive;
+	/* the slot of the addpath type and count, the one the setter writes */
+	safi_t tx_safi = bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi);
 
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
 		if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED)) {
@@ -115,12 +117,12 @@ subgrp_announce_addpath_best_selected(struct bgp_dest *dest,
 									       &best->tx_addpath)))
 		paths_count++;
 
-	if (peer->addpath_type[afi][safi] == BGP_ADDPATH_BEST_SELECTED) {
+	if (peer->addpath_type[afi][tx_safi] == BGP_ADDPATH_BEST_SELECTED) {
 		enum bgp_path_selection_reason reason;
 		char pfx_buf[PREFIX2STR_BUFFER] = {};
 		int paths_eq = 0;
 		struct list *list = list_new();
-		uint16_t selected_limit = peer->addpath_best_selected[afi][safi];
+		uint16_t selected_limit = peer->addpath_best_selected[afi][tx_safi];
 		uint16_t selected_count = 0;
 		uint16_t remaining = paths_limit ? paths_limit - paths_count : selected_limit;
 
@@ -816,7 +818,11 @@ void subgroup_clear_table(struct update_subgroup *subgrp)
 		bgp_adj_out_remove_subgroup(aout->dest, aout, subgrp);
 }
 
-/* The selected paths of table to subgrp; safi_rib: the SAFI of table. */
+/*
+ * The selected paths of table to subgrp; safi_rib: the SAFI of table. A
+ * labeled-unicast receiver gets of each prefix the paths of the RIB that
+ * has its record (bgp_lu_out_owner()) only.
+ */
 static void subgroup_announce_dests(struct update_subgroup *subgrp, struct bgp_table *table,
 				    safi_t safi_rib)
 {
@@ -828,6 +834,10 @@ static void subgroup_announce_dests(struct update_subgroup *subgrp, struct bgp_t
 	struct bgp_path_info *ri;
 
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
+		if (safi == SAFI_LABELED_UNICAST &&
+		    bgp_lu_out_owner(peer->bgp, afi, bgp_dest_get_prefix(dest)) != safi_rib)
+			continue;
+
 		if (addpath_capable) {
 			subgrp_announce_addpath_best_selected(dest, subgrp);
 			continue;
@@ -850,12 +860,12 @@ static void subgroup_announce_dests(struct update_subgroup *subgrp, struct bgp_t
 			    is_default_prefix(bgp_dest_get_prefix(dest)))
 				break;
 
+			/* the record is of the receiver's family, as group_announce_route()'s */
 			if (CHECK_FLAG(ri->flags, BGP_PATH_SELECTED))
 				subgroup_process_announce_selected(
-					subgrp, ri, dest, afi, safi_rib,
-					bgp_addpath_id_for_peer(
-						peer, afi, safi_rib,
-						&ri->tx_addpath));
+					subgrp, ri, dest, afi, safi,
+					bgp_addpath_id_for_peer(peer, afi, safi_rib,
+								&ri->tx_addpath));
 		}
 	}
 }
@@ -875,10 +885,8 @@ void subgroup_announce_table(struct update_subgroup *subgrp, struct bgp_table *t
 	afi = SUBGRP_AFI(subgrp);
 	safi = SUBGRP_SAFI(subgrp);
 
-	if (safi == SAFI_LABELED_UNICAST)
-		safi_rib = SAFI_UNICAST;
-	else
-		safi_rib = safi;
+	/* the RIB of the family (bgp_rib_safi()) */
+	safi_rib = bgp_rib_safi(safi);
 
 	whole = !table;
 	if (!table)
@@ -895,10 +903,11 @@ void subgroup_announce_table(struct update_subgroup *subgrp, struct bgp_table *t
 	/*
 	 * Labeled unicast: the routes learned live in the unicast table, the
 	 * ones originated in labeled unicast (network, aggregate) in the
-	 * table of labeled unicast. Both go to the peer, as bgp_process
-	 * announces each of them; without the second walk a labeled-unicast
-	 * network made before the session came up, or before a refresh, was
-	 * never sent.
+	 * table of labeled unicast. Of a prefix in both, the peer gets the
+	 * one of the RIB that has its record (bgp_lu_out_owner()), as
+	 * group_announce_dest() sends it; without the second walk a
+	 * labeled-unicast network made before the session came up, or
+	 * before a refresh, is never sent.
 	 */
 	if (whole && safi == SAFI_LABELED_UNICAST && peer->bgp->rib[afi][SAFI_LABELED_UNICAST])
 		subgroup_announce_dests(subgrp, peer->bgp->rib[afi][SAFI_LABELED_UNICAST],
@@ -1042,10 +1051,8 @@ static void subgroup_default_originate_adj_out_cleanup(struct update_subgroup *s
 	afi = SUBGRP_AFI(subgrp);
 	bgp = SUBGRP_PEER(subgrp)->bgp;
 
-	if (SUBGRP_SAFI(subgrp) == SAFI_LABELED_UNICAST)
-		safi_rib = SAFI_UNICAST;
-	else
-		safi_rib = SUBGRP_SAFI(subgrp);
+	/* the RIB of the family (bgp_rib_safi()) */
+	safi_rib = bgp_rib_safi(SUBGRP_SAFI(subgrp));
 
 	/*
 	 * Flush all pending packets (withdraws and updates) to ensure proper
@@ -1151,10 +1158,8 @@ void subgroup_default_originate_unconfig(struct update_subgroup *subgrp)
 	peer = SUBGRP_PEER(subgrp);
 	bgp = peer->bgp;
 
-	if (safi == SAFI_LABELED_UNICAST)
-		safi_rib = SAFI_UNICAST;
-	else
-		safi_rib = safi;
+	/* the RIB of the family (bgp_rib_safi()) */
+	safi_rib = bgp_rib_safi(safi);
 
 	/* Build the default prefix for debug and table lookup. */
 	memset(&p, 0, sizeof(p));
@@ -1261,10 +1266,8 @@ void subgroup_default_originate(struct update_subgroup *subgrp)
 	subgroup_withdraw_packet(subgrp);
 	subgroup_update_packet(subgrp);
 
-	if (safi == SAFI_LABELED_UNICAST)
-		safi_rib = SAFI_UNICAST;
-	else
-		safi_rib = safi;
+	/* the RIB of the family (bgp_rib_safi()) */
+	safi_rib = bgp_rib_safi(safi);
 
 	bgp = peer->bgp;
 	from = bgp->peer_self;
@@ -1550,6 +1553,102 @@ void group_announce_route(struct bgp *bgp, afi_t afi, safi_t safi,
 		return;
 
 	update_group_af_walk(bgp, afi, safi, group_announce_route_walkcb, &ctx);
+}
+
+/*
+ * Labeled unicast: the RIB whose selection of prefix p a labeled-unicast
+ * receiver gets, so that p has one outbound record per receiver (bgpd.h).
+ * The routes received in labeled unicast are in the unicast RIB, a network
+ * or aggregate of labeled unicast is in the RIB of labeled unicast. While
+ * the latter has a selected path of p, the receiver gets that one, else
+ * the unicast RIB's.
+ */
+safi_t bgp_lu_out_owner(struct bgp *bgp, afi_t afi, const struct prefix *p)
+{
+	struct bgp_table *table = bgp->rib[afi][SAFI_LABELED_UNICAST];
+	struct bgp_dest *dest;
+	struct bgp_path_info *pi;
+	safi_t owner = SAFI_UNICAST;
+
+	if (!table)
+		return owner;
+	dest = bgp_node_lookup(table, p);
+	if (!dest)
+		return owner;
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED)) {
+			owner = SAFI_LABELED_UNICAST;
+			break;
+		}
+	bgp_dest_unlock_node(dest);
+	return owner;
+}
+
+/* The records of dest that labeled-unicast receivers have, withdrawn. */
+static void lu_out_withdraw(struct bgp_dest *dest, afi_t afi)
+{
+	struct bgp_adj_out *adj, *adj_next;
+
+	RB_FOREACH_SAFE (adj, bgp_adj_out_rb, &dest->adj_out, adj_next)
+		if (SUBGRP_SAFI(adj->subgroup) == SAFI_LABELED_UNICAST)
+			subgroup_process_announce_selected(adj->subgroup, NULL, dest, afi,
+							   SAFI_LABELED_UNICAST,
+							   adj->addpath_tx_id);
+}
+
+/* The selected path of dest, NULL for none. */
+static struct bgp_path_info *dest_selected(struct bgp_dest *dest)
+{
+	struct bgp_path_info *pi;
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED))
+			return pi;
+	return NULL;
+}
+
+/*
+ * The selection pi of dest, a destination of the RIB of rib_safi, to every
+ * receiver family that reads that RIB: its own and, for the unicast RIB
+ * and the RIB of labeled unicast, the labeled-unicast receivers where the
+ * RIB has the prefix's record (bgp_lu_out_owner()). The RIB of labeled
+ * unicast takes the record over while it has a selection, and gives it
+ * back when it has none: the other RIB's record is withdrawn first, then
+ * the owner's selection is announced, so a receiver has the prefix from
+ * one of them, never from both and never from neither while one has it.
+ */
+void group_announce_dest(struct bgp *bgp, afi_t afi, safi_t rib_safi, struct bgp_dest *dest,
+			 struct bgp_path_info *pi)
+{
+	const struct prefix *p = bgp_dest_get_prefix(dest);
+	struct bgp_table *unicast = bgp->rib[afi][SAFI_UNICAST];
+	struct bgp_dest *other;
+
+	if (rib_safi != SAFI_LABELED_UNICAST)
+		group_announce_route(bgp, afi, rib_safi, dest, pi);
+	if (rib_safi == SAFI_UNICAST) {
+		if (bgp_lu_out_owner(bgp, afi, p) == SAFI_UNICAST)
+			group_announce_route(bgp, afi, SAFI_LABELED_UNICAST, dest, pi);
+		return;
+	}
+	if (rib_safi != SAFI_LABELED_UNICAST)
+		return;
+
+	other = unicast ? bgp_node_lookup(unicast, p) : NULL;
+	if (pi) {
+		/* the record is taken over: the unicast RIB's goes */
+		if (other)
+			lu_out_withdraw(other, afi);
+		group_announce_route(bgp, afi, SAFI_LABELED_UNICAST, dest, pi);
+	} else {
+		/* the record is given back: the unicast RIB's selection goes out */
+		group_announce_route(bgp, afi, SAFI_LABELED_UNICAST, dest, NULL);
+		if (other && dest_selected(other))
+			group_announce_route(bgp, afi, SAFI_LABELED_UNICAST, other,
+					     dest_selected(other));
+	}
+	if (other)
+		bgp_dest_unlock_node(other);
 }
 
 void update_group_show_adj_queue(struct bgp *bgp, afi_t afi, safi_t safi,

@@ -95,16 +95,24 @@ unsigned int bgp_model_af_kind(const struct lyd_node *inst)
  * The families of each setting: where classic installs the command and
  * bgpd reads what it sets.
  */
-/* maximum-paths: not in multicast and VPN */
-#define FAM_MPATH (FAM_V4U | FAM_V4LU | FAM_V6U | FAM_V6LU)
+/*
+ * maximum-paths: not in multicast and VPN, and not in labeled unicast: its
+ * received routes are selected in the unicast RIB (bgp_rib_safi()), with
+ * the maximum of unicast
+ */
+#define FAM_MPATH (FAM_V4U | FAM_V6U)
 /* dampening: not in labeled unicast (its routes are dampened as unicast) and VPN */
 #define FAM_DAMP  (FAM_V4U | FAM_V4M | FAM_V6U | FAM_V6M)
 /* distance: not in labeled unicast and VPN */
 #define FAM_DIST  (FAM_V4U | FAM_V4M | FAM_V6U | FAM_V6M)
 /* aggregate: not in IPv6 multicast */
 #define FAM_AGGR  (FAM_UNI & ~FAM_V6M)
-/* backdoor: IPv4 only */
-#define FAM_BACKDOOR (FAM_V4U | FAM_V4M | FAM_V4LU)
+/*
+ * backdoor: IPv4 only, and not in labeled unicast: zebra installs the
+ * routes received in it from the unicast RIB, with the backdoor of a
+ * network of unicast
+ */
+#define FAM_BACKDOOR (FAM_V4U | FAM_V4M)
 /* the redistribute lists of IPv4 only */
 #define FAM_REDIST_V4 FAM_V4U
 #define FAM_REDIST    (FAM_V4U | FAM_V6U)
@@ -269,8 +277,8 @@ const struct bgp_model_af_row bgp_model_af_not_built[] = {
 
 /* What bgpd has not in a family, or not in a kind of instance. */
 const struct bgp_model_af_row bgp_model_af_not_of_family[] = {
-	/* IPv4 only */
-	ROW("network/backdoor", FAM_V6U | FAM_V6M | FAM_V6LU),
+	/* IPv4 only; labeled unicast reads the one of unicast (FAM_BACKDOOR) */
+	ROW("network/backdoor", FAM_V6U | FAM_V6M | FAM_V4LU | FAM_V6LU),
 	/* classic has no aggregate in IPv6 multicast */
 	ROW("aggregate", FAM_V6M),
 	ROW("aggregate/as-set", FAM_V6M),
@@ -282,10 +290,14 @@ const struct bgp_model_af_row bgp_model_af_not_of_family[] = {
 	ROW("aggregate/unreachable-prefix-announcement/enabled", FAM_V6M),
 	ROW("aggregate/unreachable-prefix-announcement/drop", FAM_V6M),
 	ROW("aggregate/unreachable-prefix-announcement/maximum-routes", FAM_V6M),
-	/* classic has no maximum-paths in multicast and VPN */
-	ROW("maximum-paths/ebgp", FAM_V4M | FAM_V6M | FAM_VPN),
-	ROW("maximum-paths/ibgp", FAM_V4M | FAM_V6M | FAM_VPN),
-	ROW("maximum-paths/ibgp-equal-cluster-length", FAM_V4M | FAM_V6M | FAM_VPN),
+	/*
+	 * classic has no maximum-paths in multicast and VPN; labeled unicast
+	 * reads the one of unicast (FAM_MPATH)
+	 */
+	ROW("maximum-paths/ebgp", FAM_V4M | FAM_V6M | FAM_V4LU | FAM_V6LU | FAM_VPN),
+	ROW("maximum-paths/ibgp", FAM_V4M | FAM_V6M | FAM_V4LU | FAM_V6LU | FAM_VPN),
+	ROW("maximum-paths/ibgp-equal-cluster-length",
+	    FAM_V4M | FAM_V6M | FAM_V4LU | FAM_V6LU | FAM_VPN),
 	/* bgpd reads no dampening of labeled unicast and of VPN */
 	ROW("dampening/enabled", FAM_V4LU | FAM_V6LU | FAM_VPN),
 	ROW("dampening/half-life", FAM_V4LU | FAM_V6LU | FAM_VPN),

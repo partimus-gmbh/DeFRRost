@@ -446,6 +446,9 @@ extern void subgroup_default_originate_unconfig(struct update_subgroup *subgrp);
 extern void group_announce_route(struct bgp *bgp, afi_t afi, safi_t safi,
 				 struct bgp_dest *dest,
 				 struct bgp_path_info *pi);
+extern void group_announce_dest(struct bgp *bgp, afi_t afi, safi_t rib_safi, struct bgp_dest *dest,
+				struct bgp_path_info *pi);
+extern safi_t bgp_lu_out_owner(struct bgp *bgp, afi_t afi, const struct prefix *p);
 extern void subgroup_clear_table(struct update_subgroup *subgrp);
 extern void update_group_announce(struct bgp *bgp);
 extern void update_group_announce_rrclients(struct bgp *bgp);

@@ -2964,9 +2964,7 @@ enum bgp_cfg_result bgp_neighbor_af_maximum_prefix_unset(struct peer *peer, afi_
 static enum bgp_addpath_strat bgp_neighbor_af_addpath_type(const struct peer *peer, afi_t afi,
 							   safi_t safi)
 {
-	if (safi == SAFI_LABELED_UNICAST)
-		safi = SAFI_UNICAST;
-	return peer->addpath_type[afi][safi];
+	return peer->addpath_type[afi][bgp_cfg_safi(BGP_CFG_ADDPATH_TX, safi)];
 }
 
 enum bgp_cfg_result bgp_neighbor_af_addpath_tx_all_paths_set(struct peer *peer, afi_t afi,

@@ -12689,15 +12689,8 @@ static int bgp_show_summary(struct vty *vty, struct bgp *bgp, int afi, int safi,
 	bool show_wide = CHECK_FLAG(show_flags, BGP_SHOW_OPT_WIDE);
 	bool show_terse = CHECK_FLAG(show_flags, BGP_SHOW_OPT_TERSE);
 
-	/* labeled-unicast routes are installed in the unicast table so in order
-	 * to
-	 * display the correct PfxRcd value we must look at SAFI_UNICAST
-	 */
-
-	if (safi == SAFI_LABELED_UNICAST)
-		pfx_rcd_safi = SAFI_UNICAST;
-	else
-		pfx_rcd_safi = safi;
+	/* the routes of the family and their count are of its RIB */
+	pfx_rcd_safi = bgp_rib_safi(safi);
 
 	if (use_json) {
 		json = json_object_new_object();
@@ -14035,10 +14028,8 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi,
 	json_object *json_addr = NULL;
 	json_object *json_advmap = NULL;
 
-	if (safi == SAFI_LABELED_UNICAST)
-		pfx_rcd_safi = SAFI_UNICAST;
-	else
-		pfx_rcd_safi = safi;
+	/* the routes of the family and their count are of its RIB */
+	pfx_rcd_safi = bgp_rib_safi(safi);
 
 	if (use_json) {
 		json_addr = json_object_new_object();
