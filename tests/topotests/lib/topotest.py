@@ -2371,14 +2371,11 @@ class Router(Node):
             m = re.match(r"(.* |^)-n (\d+)( ?.*|$)", daemon_opts)
             dfname = daemon if not m else "{}-{}".format(daemon, m.group(2))
             if instance != None:
-                inst = "-" + instance
-                dfname = daemon + inst
-            else:
-                inst = ""
+                dfname = "{}-{}".format(daemon, instance)
             runbase = "/var/run/{}/{}".format(self.routertype, dfname)
             # If this is a new system bring-up remove the pid/vty files, otherwise
             # do not since apparently presence of the pidfile impacts BGP GR
-            self.cmd_status("rm -f {0}{1}.pid {0}{1}.vty".format(runbase, inst))
+            self.cmd_status("rm -f {0}.pid {0}.vty".format(runbase))
 
             def do_gdb_or_rr(gdb):
                 routers = gdb_routers if gdb else rr_routers
@@ -2479,10 +2476,14 @@ class Router(Node):
                 if lttng_fork_pre:
                     cmdenv = "LD_PRELOAD={} {}".format(lttng_fork_pre, cmdenv)
 
-                cmdopt = "{} --command-log-always ".format(daemon_opts)
+                # Options as a list joined with blanks: an option glued to the
+                # one before it ("--instance 5--log") is read as part of its
+                # value, and the daemon starts without its file log.
+                opts = [daemon_opts, "--command-log-always"]
                 if instance != None:
-                    cmdopt += " --instance " + instance
-                cmdopt += "--log file:{}.log --log-level debug".format(dfname)
+                    opts += ["--instance", instance]
+                opts += ["--log", "file:{}.log".format(dfname), "--log-level", "debug"]
+                cmdopt = " ".join(o for o in opts if o)
                 self.file_logs[dfname] = "{}/{}/{}.log".format(
                     self.logdir, self.name, dfname
                 )

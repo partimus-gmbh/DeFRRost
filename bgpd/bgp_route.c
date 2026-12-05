@@ -70,6 +70,7 @@
 #include "bgpd/bgp_bfd.h"
 #include "bgpd/bgp_ls_nlri.h"
 #include "bgpd/bgp_ls.h"
+#include "bgpd/bgp_af_cfg.h"
 
 #include "bgpd/bgp_encap_types.h"
 #include "bgpd/bgp_encap_tlv.h"
@@ -8867,12 +8868,12 @@ static void bgp_nexthop_reachability_check(afi_t afi, safi_t safi,
 	}
 }
 
-static struct bgp_static *bgp_static_new(void)
+struct bgp_static *bgp_static_new(void)
 {
 	return XCALLOC(MTYPE_BGP_STATIC, sizeof(struct bgp_static));
 }
 
-static void bgp_static_free(struct bgp_static *bgp_static)
+void bgp_static_free(struct bgp_static *bgp_static)
 {
 	XFREE(MTYPE_ROUTE_MAP_NAME, bgp_static->rmap.name);
 	route_map_counter_decrement(bgp_static->rmap.map);
@@ -8899,12 +8900,16 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 	struct bgp *bgp_nexthop = bgp;
 	struct bgp_labels labels = {};
 	uint8_t nh_length = IPV6_MAX_BYTELEN;
+	bool labels_same;
 
 	assert(bgp_static);
 
 	if ((safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP || safi == SAFI_EVPN) &&
 	    bgp_static->label != MPLS_INVALID_LABEL)
 		num_labels = 1;
+	labels.num_labels = num_labels;
+	if (num_labels)
+		labels.label[0] = bgp_static->label;
 
 	dest = bgp_afi_node_get(bgp->rib[afi][safi], afi, safi, p,
 				&bgp_static->prd);
@@ -9012,10 +9017,19 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 		    && pi->sub_type == BGP_ROUTE_STATIC)
 			break;
 
+	/*
+	 * The label of a vpn, encap or evpn network is part of what the path
+	 * says: a network whose label changed sends its path again with the
+	 * new one, in place (no withdrawal).
+	 */
+	labels_same = !(safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP || safi == SAFI_EVPN) || !pi ||
+		      bgp_path_info_labels_same(pi, labels.label, labels.num_labels);
+
 	if (pi) {
 		if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) &&
 		    !CHECK_FLAG(bgp->flags, BGP_FLAG_FORCE_STATIC_PROCESS) &&
-		    attrhash_cmp(pi->attr, attr_new) && bgp_path_info_extra_same(pi, &rmap_path)) {
+		    attrhash_cmp(pi->attr, attr_new) && bgp_path_info_extra_same(pi, &rmap_path) &&
+		    labels_same) {
 			bgp_attr_unintern(&attr_new);
 			aspath_unintern(&attr.aspath);
 			return;
@@ -9031,6 +9045,12 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 			bgp_attr_unintern(&pi->attr);
 			pi->attr = attr_new;
 			pi->uptime = monotime(NULL);
+			if (!labels_same) {
+				bgp_path_info_extra_get(pi);
+				bgp_labels_unintern(&pi->extra->labels);
+				pi->extra->labels = labels.num_labels ? bgp_labels_intern(&labels)
+								      : NULL;
+			}
 			bgp_path_info_extra_propagate(pi, &rmap_path);
 			if (pi->extra && pi->extra->vrfleak && pi->extra->vrfleak->bgp_orig)
 				bgp_nexthop = pi->extra->vrfleak->bgp_orig;
@@ -9072,11 +9092,8 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 	if (safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP || safi == SAFI_EVPN) {
 		SET_FLAG(new->flags, BGP_PATH_VALID);
 		bgp_path_info_extra_get(new);
-		if (num_labels) {
-			labels.num_labels = num_labels;
-			labels.label[0] = bgp_static->label;
+		if (num_labels)
 			new->extra->labels = bgp_labels_intern(&labels);
-		}
 	}
 
 	bgp_path_info_extra_propagate(new, &rmap_path);
@@ -9171,14 +9188,15 @@ int bgp_static_set(struct vty *vty, bool negate, const char *ip_str,
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	int ret;
 	struct prefix p;
-	struct bgp_static *bgp_static;
 	struct prefix_rd prd = {};
-	struct bgp_dest *pdest;
-	struct bgp_dest *dest;
-	struct bgp_table *table;
-	uint8_t need_update = 0;
 	mpls_label_t label = MPLS_INVALID_LABEL;
 	struct prefix gw_ip;
+	esi_t esi_val = {};
+	struct ethaddr mac = {};
+	bool is_evpn = safi == SAFI_EVPN;
+	bool has_rd = safi == SAFI_MPLS_VPN || safi == SAFI_EVPN;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result res;
 
 	/* Convert IP prefix string to struct prefix. */
 	ret = str2prefix(ip_str, &p);
@@ -9216,11 +9234,11 @@ int bgp_static_set(struct vty *vty, bool negate, const char *ip_str,
 	}
 
 	if (safi == SAFI_EVPN) {
-		if (esi && str2esi(esi, NULL) == 0) {
+		if (esi && str2esi(esi, &esi_val) == 0) {
 			vty_out(vty, "%% Malformed ESI\n");
 			return CMD_WARNING_CONFIG_FAILED;
 		}
-		if (routermac && prefix_str2mac(routermac, NULL) == 0) {
+		if (routermac && prefix_str2mac(routermac, &mac) == 0) {
 			vty_out(vty, "%% Malformed Router MAC\n");
 			return CMD_WARNING_CONFIG_FAILED;
 		}
@@ -9243,180 +9261,17 @@ int bgp_static_set(struct vty *vty, bool negate, const char *ip_str,
 		}
 	}
 
-	if (safi == SAFI_MPLS_VPN || safi == SAFI_EVPN) {
-		pdest = bgp_node_lookup(bgp->static_routes[afi][safi], (struct prefix *)&prd);
-		if (!negate) {
-			if (!pdest)
-				pdest = bgp_node_get(bgp->static_routes[afi][safi],
-						     (struct prefix *)&prd);
-			if (!bgp_dest_has_bgp_path_info_data(pdest))
-				bgp_dest_set_bgp_table_info(pdest, bgp_table_init(bgp, afi, safi));
-		} else if (!pdest) {
-			vty_out(vty, "%% Can't find static route RD specified %s\n", rd_str);
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-		table = bgp_dest_get_bgp_table_info(pdest);
-	} else {
-		table = bgp->static_routes[afi][safi];
-	}
+	if (negate)
+		res = bgp_af_network_unset(bgp, afi, safi, &p, has_rd ? &prd : NULL, rd_str,
+					   label_index, rmap, &out);
+	else
+		res = bgp_af_network_set(bgp, afi, safi, &p, has_rd ? &prd : NULL, rd_str, label,
+					 rmap, backdoor, label_index,
+					 is_evpn && esi ? &esi_val : NULL,
+					 is_evpn && routermac ? &mac : NULL,
+					 is_evpn && gwip ? &gw_ip : NULL, &out);
 
-	if (negate) {
-		/* Set BGP static route configuration. */
-		dest = bgp_node_lookup(table, &p);
-
-		if (!dest) {
-			vty_out(vty, "%% Can't find static route specified\n");
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-
-		bgp_static = bgp_dest_get_bgp_static_info(dest);
-		if (bgp_static) {
-			if ((label_index != BGP_INVALID_LABEL_INDEX) &&
-			    (label_index != bgp_static->label_index)) {
-				vty_out(vty,
-					"%% label-index doesn't match static route\n");
-				bgp_dest_unlock_node(dest);
-				return CMD_WARNING_CONFIG_FAILED;
-			}
-
-			if ((rmap && bgp_static->rmap.name) &&
-			    strcmp(rmap, bgp_static->rmap.name)) {
-				vty_out(vty,
-					"%% route-map name doesn't match static route\n");
-				bgp_dest_unlock_node(dest);
-				return CMD_WARNING_CONFIG_FAILED;
-			}
-
-			/* Update BGP RIB. */
-			if (!bgp_static->backdoor) {
-				if (safi == SAFI_MPLS_VPN || safi == SAFI_EVPN)
-					bgp_static_withdraw(bgp, &p, afi, safi, &prd);
-				else
-					bgp_static_withdraw(bgp, &p, afi, safi, NULL);
-			}
-
-			/* Clear configuration. */
-			bgp_static_free(bgp_static);
-		}
-
-		bgp_dest_set_bgp_static_info(dest, NULL);
-		dest = bgp_dest_unlock_node(dest);
-		assert(dest);
-		bgp_dest_unlock_node(dest);
-	} else {
-		dest = bgp_node_get(table, &p);
-
-		bgp_static = bgp_dest_get_bgp_static_info(dest);
-		if (bgp_static) {
-			/* Configuration change. */
-			/* Label index cannot be changed. */
-			if (bgp_static->label_index != label_index) {
-				vty_out(vty, "%% cannot change label-index\n");
-				bgp_dest_unlock_node(dest);
-				return CMD_WARNING_CONFIG_FAILED;
-			}
-
-			/* Check previous routes are installed into BGP.  */
-			if (bgp_static->valid
-			    && bgp_static->backdoor != backdoor)
-				need_update = 1;
-
-			bgp_static->backdoor = backdoor;
-
-			if (rmap) {
-				XFREE(MTYPE_ROUTE_MAP_NAME,
-				      bgp_static->rmap.name);
-				route_map_counter_decrement(
-					bgp_static->rmap.map);
-				bgp_static->rmap.name =
-					XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap);
-				bgp_static->rmap.map =
-					route_map_lookup_by_name(rmap);
-				route_map_counter_increment(
-					bgp_static->rmap.map);
-			} else {
-				XFREE(MTYPE_ROUTE_MAP_NAME,
-				      bgp_static->rmap.name);
-				route_map_counter_decrement(
-					bgp_static->rmap.map);
-				bgp_static->rmap.map = NULL;
-				bgp_static->valid = 0;
-			}
-
-			if (safi == SAFI_EVPN) {
-				if (esi) {
-					XFREE(MTYPE_ATTR, bgp_static->eth_s_id);
-					bgp_static->eth_s_id = XCALLOC(MTYPE_ATTR, sizeof(esi_t));
-					str2esi(esi, bgp_static->eth_s_id);
-				}
-				if (routermac) {
-					XFREE(MTYPE_ATTR, bgp_static->router_mac);
-					bgp_static->router_mac = XCALLOC(MTYPE_ATTR, ETH_ALEN + 1);
-					(void)prefix_str2mac(routermac, bgp_static->router_mac);
-				}
-				if (gwip)
-					prefix_copy(&bgp_static->gatewayIp, &gw_ip);
-			}
-			bgp_dest_unlock_node(dest);
-		} else {
-			/* New configuration. */
-			bgp_static = bgp_static_new();
-			bgp_static->backdoor = backdoor;
-			bgp_static->valid = 0;
-			bgp_static->igpmetric = 0;
-			bgp_static->igpnexthop.s_addr = INADDR_ANY;
-			bgp_static->label_index = label_index;
-			bgp_static->label = label;
-			bgp_static->prd = prd;
-
-			if (rd_str)
-				bgp_static->prd_pretty = XSTRDUP(MTYPE_BGP_NAME,
-								 rd_str);
-
-			if (rmap) {
-				XFREE(MTYPE_ROUTE_MAP_NAME,
-				      bgp_static->rmap.name);
-				route_map_counter_decrement(
-					bgp_static->rmap.map);
-				bgp_static->rmap.name =
-					XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap);
-				bgp_static->rmap.map =
-					route_map_lookup_by_name(rmap);
-				route_map_counter_increment(
-					bgp_static->rmap.map);
-			}
-
-			if (safi == SAFI_EVPN) {
-				if (esi) {
-					bgp_static->eth_s_id =
-						XCALLOC(MTYPE_ATTR,
-							sizeof(esi_t));
-					str2esi(esi, bgp_static->eth_s_id);
-				}
-				if (routermac) {
-					bgp_static->router_mac =
-						XCALLOC(MTYPE_ATTR,
-							ETH_ALEN + 1);
-					(void)prefix_str2mac(routermac,
-							     bgp_static->router_mac);
-				}
-				if (gwip)
-					prefix_copy(&bgp_static->gatewayIp,
-						    &gw_ip);
-			}
-
-			bgp_dest_set_bgp_static_info(dest, bgp_static);
-		}
-
-		bgp_static->valid = 1;
-		if (need_update)
-			bgp_static_withdraw(bgp, &p, afi, safi, NULL);
-
-		if (!bgp_static->backdoor)
-			bgp_static_update(bgp, &p, bgp_static, afi, safi);
-	}
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, res, &out);
 }
 
 void bgp_static_add(struct bgp *bgp)
@@ -9610,46 +9465,25 @@ void bgp_purge_static_redist_routes(struct bgp *bgp)
 		bgp_purge_af_static_redist_routes(bgp, afi, safi);
 }
 
+/*
+ * Its one caller, bgp_table_map, passes argv[1]->arg, never NULL: the
+ * branch for NULL, which removed the table-map as bgp_table_map_unset()
+ * does, is gone.
+ */
 static int bgp_table_map_set(struct vty *vty, afi_t afi, safi_t safi,
 			     const char *rmap_name)
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_rmap *rmap;
 
-	rmap = &bgp->table_map[afi][safi];
-	if (rmap_name) {
-		XFREE(MTYPE_ROUTE_MAP_NAME, rmap->name);
-		route_map_counter_decrement(rmap->map);
-		rmap->name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap_name);
-		rmap->map = route_map_lookup_by_name(rmap_name);
-		route_map_counter_increment(rmap->map);
-	} else {
-		XFREE(MTYPE_ROUTE_MAP_NAME, rmap->name);
-		route_map_counter_decrement(rmap->map);
-		rmap->map = NULL;
-	}
-
-	if (bgp_fibupd_safi(safi))
-		bgp_zebra_announce_table(bgp, afi, safi);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_af_table_map_set(bgp, afi, safi, rmap_name), NULL);
 }
 
 static int bgp_table_map_unset(struct vty *vty, afi_t afi, safi_t safi,
 			       const char *rmap_name)
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	struct bgp_rmap *rmap;
 
-	rmap = &bgp->table_map[afi][safi];
-	XFREE(MTYPE_ROUTE_MAP_NAME, rmap->name);
-	route_map_counter_decrement(rmap->map);
-	rmap->map = NULL;
-
-	if (bgp_fibupd_safi(safi))
-		bgp_zebra_announce_table(bgp, afi, safi);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_af_table_map_unset(bgp, afi, safi), NULL);
 }
 
 void bgp_config_write_table_map(struct vty *vty, struct bgp *bgp, afi_t afi,
@@ -9738,7 +9572,7 @@ DEFPY(ipv6_bgp_network,
 			      NULL, NULL, NULL, NULL);
 }
 
-static struct bgp_aggregate *bgp_aggregate_new(void)
+struct bgp_aggregate *bgp_aggregate_new(void)
 {
 	return XCALLOC(MTYPE_BGP_AGGREGATE, sizeof(struct bgp_aggregate));
 }
@@ -9895,27 +9729,91 @@ static bool bgp_upa_is_tracked(struct bgp_aggregate *aggregate, const struct pre
 	return bgp_upa_prefix_hash_find(&aggregate->upa_routes, &lookup) != NULL;
 }
 
-static bool bgp_upa_originate_single(struct bgp *bgp, struct bgp_dest *dest,
-				     const struct prefix *aggr_p, struct bgp_aggregate *aggregate,
-				     afi_t afi, safi_t safi)
+/*
+ * The self UPA path of a prefix has one owner. The sources only say which
+ * prefixes they want announced: an aggregate with UPA in its upa_routes,
+ * the global UPA in bgp->upa_routes. The owner is the longest aggregate
+ * with UPA that wants the prefix, else the global UPA when it wants it: an
+ * aggregate's UPA wins over the global one for its contributors.
+ * bgp_upa_self_path_sync() makes the one self UPA path of a prefix what
+ * its owner wants (none, or one with the owner's D-bit), so a source that
+ * stops wanting a prefix the other still wants hands the path over to it,
+ * and a path is withdrawn only when no source wants it.
+ */
+static bool bgp_upa_owner(struct bgp *bgp, const struct prefix *p, afi_t afi, safi_t safi,
+			  bool *drop)
 {
+	struct bgp_table *table = bgp->aggregate[afi][safi];
+	struct bgp_dest *aggr_dest;
+	const struct prefix *aggr_p;
+	struct bgp_aggregate *aggregate;
+	struct bgp_aggregate *owner = NULL;
+	uint8_t owner_len = 0;
+	struct bgp_upa_prefix_entry lookup;
+
+	/* the whole walk: bgp_route_next() gives each lock back */
+	for (aggr_dest = table ? bgp_table_top(table) : NULL; aggr_dest;
+	     aggr_dest = bgp_route_next(aggr_dest)) {
+		aggr_p = bgp_dest_get_prefix(aggr_dest);
+		aggregate = bgp_dest_get_bgp_aggregate_info(aggr_dest);
+
+		if (!aggregate || !aggregate->upa_enabled || !prefix_match(aggr_p, p))
+			continue;
+		if (owner && aggr_p->prefixlen <= owner_len)
+			continue;
+		if (!bgp_upa_is_tracked(aggregate, p))
+			continue;
+
+		owner = aggregate;
+		owner_len = aggr_p->prefixlen;
+	}
+
+	if (owner) {
+		*drop = owner->upa_drop;
+		return true;
+	}
+
+	if (bgp->upa_routes[afi][safi].hh.count > 0) {
+		prefix_copy(&lookup.prefix, p);
+		if (bgp_upa_prefix_hash_find(&bgp->upa_routes[afi][safi], &lookup)) {
+			*drop = bgp->upa_drop[afi][safi];
+			return true;
+		}
+	}
+
+	return false;
+}
+
+static void bgp_upa_self_path_sync(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, safi_t safi)
+{
+	const struct prefix *dest_p = bgp_dest_get_prefix(dest);
+	struct bgp_path_info *pi, *new;
 	struct attr attr = { 0 };
 	struct attr *new_attr;
-	struct bgp_path_info *pi, *new;
-	const struct prefix *dest_p = bgp_dest_get_prefix(dest);
 	struct ecommunity *ecomm_upa;
+	bool drop = false;
 
-	if (prefix_same(dest_p, aggr_p)) {
-		if (BGP_DEBUG(upa, UPA))
-			zlog_debug("UPA %pFX: SKIP - this IS the aggregate prefix", dest_p);
-		return false;
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (pi->peer == bgp->peer_self && pi->type == ZEBRA_ROUTE_BGP &&
+		    bgp_upa_has_extcomm(pi) && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+			break;
+
+	if (!bgp_upa_owner(bgp, dest_p, afi, safi, &drop)) {
+		if (pi) {
+			bgp_path_info_mark_for_delete(dest, pi);
+			bgp_process(bgp, dest, pi, afi, safi);
+
+			if (BGP_DEBUG(upa, UPA))
+				zlog_debug("UPA %pFX: withdrawn", dest_p);
+		}
+		return;
 	}
 
 	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_INCOMPLETE);
-	ecomm_upa = bgp_upa_create_extcomm(bgp, aggregate->upa_drop);
+	ecomm_upa = bgp_upa_create_extcomm(bgp, drop);
 	bgp_attr_set_ecommunity(&attr, ecomm_upa);
 
-	if (aggregate->upa_drop) {
+	if (drop) {
 		attr.nh_type = NEXTHOP_TYPE_BLACKHOLE;
 		attr.bh_type = BLACKHOLE_UNSPEC;
 	}
@@ -9923,52 +9821,56 @@ static bool bgp_upa_originate_single(struct bgp *bgp, struct bgp_dest *dest,
 	new_attr = bgp_attr_intern(&attr);
 	bgp_attr_flush(&attr);
 
-	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-		if (pi->peer == bgp->peer_self && pi->type == ZEBRA_ROUTE_BGP &&
-		    bgp_upa_has_extcomm(pi)) {
-			if (attrhash_cmp(pi->attr, new_attr)) {
-				bgp_attr_unintern(&new_attr);
-				return false;
-			}
-			bgp_path_info_mark_for_delete(dest, pi);
-			bgp_process(bgp, dest, pi, afi, safi);
-			break;
+	/* the path in place is the owner's already, or is replaced */
+	if (pi) {
+		if (attrhash_cmp(pi->attr, new_attr)) {
+			bgp_attr_unintern(&new_attr);
+			return;
 		}
+		bgp_path_info_mark_for_delete(dest, pi);
+		bgp_process(bgp, dest, pi, afi, safi);
 	}
 
 	new = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, bgp->peer_self, new_attr, dest);
 	SET_FLAG(new->flags, BGP_PATH_VALID);
 	SET_FLAG(new->flags, BGP_PATH_UPA);
-	if (aggregate->upa_drop)
+	if (drop)
 		SET_FLAG(new->flags, BGP_PATH_UPA_DROP);
 
 	bgp_path_info_add(dest, new);
 	bgp_process(bgp, dest, new, afi, safi);
 
 	if (BGP_DEBUG(upa, UPA))
-		zlog_debug("UPA %pFX: originated for aggregate %pFX (drop=%d)", dest_p, aggr_p,
-			   aggregate->upa_drop);
+		zlog_debug("UPA %pFX: originated (drop=%d)", dest_p, drop);
+}
 
+/*
+ * The aggregate of aggr_p wants the prefix of dest announced: false for the
+ * aggregate's own prefix, which it never wants.
+ */
+static bool bgp_upa_aggregate_want(struct bgp *bgp, struct bgp_dest *dest,
+				   const struct prefix *aggr_p, struct bgp_aggregate *aggregate,
+				   afi_t afi, safi_t safi)
+{
+	const struct prefix *dest_p = bgp_dest_get_prefix(dest);
+
+	if (prefix_same(dest_p, aggr_p)) {
+		if (BGP_DEBUG(upa, UPA))
+			zlog_debug("UPA %pFX: SKIP - this IS the aggregate prefix", dest_p);
+		return false;
+	}
+
+	bgp_upa_track_route(aggregate, dest_p);
+	bgp_upa_self_path_sync(bgp, dest, afi, safi);
 	return true;
 }
 
-static bool bgp_upa_withdraw_single(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, safi_t safi)
+/* The aggregate no longer wants the prefix of dest announced. */
+static void bgp_upa_aggregate_unwant(struct bgp *bgp, struct bgp_dest *dest,
+				     struct bgp_aggregate *aggregate, afi_t afi, safi_t safi)
 {
-	struct bgp_path_info *pi;
-	const struct prefix *dest_p = bgp_dest_get_prefix(dest);
-
-	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-		if (pi->peer == bgp->peer_self && pi->type == ZEBRA_ROUTE_BGP &&
-		    bgp_upa_has_extcomm(pi)) {
-			bgp_path_info_mark_for_delete(dest, pi);
-			bgp_process(bgp, dest, pi, afi, safi);
-
-			if (BGP_DEBUG(upa, UPA))
-				zlog_debug("UPA %pFX: withdrawn", dest_p);
-			return true;
-		}
-	}
-	return false;
+	bgp_upa_untrack_route(aggregate, bgp_dest_get_prefix(dest));
+	bgp_upa_self_path_sync(bgp, dest, afi, safi);
 }
 
 void bgp_upa_originate_all(struct bgp *bgp, const struct prefix *aggr_p, afi_t afi, safi_t safi,
@@ -9999,14 +9901,18 @@ void bgp_upa_originate_all(struct bgp *bgp, const struct prefix *aggr_p, afi_t a
 		if (!bgp_upa_is_prefix_unreachable(dest))
 			continue;
 
+		/* wanted already: the path follows the values in place */
+		if (bgp_upa_is_tracked(aggregate, dest_p)) {
+			bgp_upa_self_path_sync(bgp, dest, afi, safi);
+			continue;
+		}
+
 		if (aggregate->upa_max_routes > 0 &&
 		    bgp_upa_count_tracked(aggregate) >= aggregate->upa_max_routes)
 			continue;
 
-		if (bgp_upa_originate_single(bgp, dest, aggr_p, aggregate, afi, safi)) {
-			bgp_upa_track_route(aggregate, dest_p);
+		if (bgp_upa_aggregate_want(bgp, dest, aggr_p, aggregate, afi, safi))
 			originated++;
-		}
 	}
 
 	bgp_dest_unlock_node(top);
@@ -10037,21 +9943,19 @@ void bgp_upa_withdraw_all(struct bgp *bgp, const struct prefix *aggr_p, afi_t af
 	if (!aggregate || aggregate->upa_routes.hh.count == 0)
 		return;
 
-	frr_each_safe (bgp_upa_prefix_hash, &aggregate->upa_routes, entry) {
+	/* each prefix goes to the global UPA if it wants it, else is withdrawn */
+	while ((entry = bgp_upa_prefix_hash_pop(&aggregate->upa_routes))) {
 		dest = bgp_node_lookup(table, &entry->prefix);
+		XFREE(MTYPE_BGP_AGGREGATE, entry);
 
 		if (dest) {
-			if (bgp_upa_withdraw_single(bgp, dest, afi, safi))
-				withdrawn++;
+			bgp_upa_self_path_sync(bgp, dest, afi, safi);
+			withdrawn++;
 			bgp_dest_unlock_node(dest);
 		}
 	}
 
-	if (aggregate->upa_routes.hh.count > 0) {
-		while ((entry = bgp_upa_prefix_hash_pop(&aggregate->upa_routes)))
-			XFREE(MTYPE_BGP_AGGREGATE, entry);
-		bgp_upa_prefix_hash_fini(&aggregate->upa_routes);
-	}
+	bgp_upa_prefix_hash_fini(&aggregate->upa_routes);
 
 	if (BGP_DEBUG(upa, UPA))
 		zlog_debug("UPA: Withdrawn %u routes for aggregate %pFX", withdrawn, aggr_p);
@@ -10074,48 +9978,6 @@ static void bgp_upa_track_route_hash(struct bgp_upa_prefix_hash_head *hash, cons
 
 	if (bgp_upa_prefix_hash_add(hash, entry))
 		XFREE(MTYPE_BGP_AGGREGATE, entry);
-}
-
-static bool bgp_upa_originate_single_global(struct bgp *bgp, struct bgp_dest *dest, afi_t afi,
-					    safi_t safi, bool d_bit)
-{
-	struct bgp_path_info *pi;
-	struct attr attr = { 0 };
-	struct attr *new_attr;
-	struct ecommunity *upa_ecom;
-
-	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-		if (pi->peer == bgp->peer_self && bgp_upa_has_extcomm(pi))
-			return false;
-	}
-
-	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_INCOMPLETE);
-	upa_ecom = bgp_upa_create_extcomm(bgp, d_bit);
-	if (upa_ecom)
-		bgp_attr_set_ecommunity(&attr, upa_ecom);
-
-	if (d_bit) {
-		attr.nh_type = NEXTHOP_TYPE_BLACKHOLE;
-		attr.bh_type = BLACKHOLE_UNSPEC;
-	}
-
-	new_attr = bgp_attr_intern(&attr);
-	bgp_attr_flush(&attr);
-
-	pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, bgp->peer_self, new_attr, dest);
-	SET_FLAG(pi->flags, BGP_PATH_VALID);
-	SET_FLAG(pi->flags, BGP_PATH_UPA);
-	if (d_bit)
-		SET_FLAG(pi->flags, BGP_PATH_UPA_DROP);
-
-	bgp_path_info_add(dest, pi);
-	bgp_process(bgp, dest, pi, afi, safi);
-
-	if (BGP_DEBUG(upa, UPA))
-		zlog_debug("UPA: Global originated UPA for %pFX (d_bit=%d)",
-			   bgp_dest_get_prefix(dest), d_bit);
-
-	return true;
 }
 
 void bgp_upa_check_prefix_global(struct bgp *bgp, const struct prefix *p, afi_t afi, safi_t safi)
@@ -10149,15 +10011,12 @@ void bgp_upa_check_prefix_global(struct bgp *bgp, const struct prefix *p, afi_t 
 		if (max_routes > 0 && current_count >= max_routes)
 			return;
 
-		if (bgp_upa_originate_single_global(bgp, dest, afi, safi,
-						    bgp->upa_drop[afi][safi])) {
-			bgp_upa_track_route_hash(&bgp->upa_routes[afi][safi], p);
-		}
+		bgp_upa_track_route_hash(&bgp->upa_routes[afi][safi], p);
+		bgp_upa_self_path_sync(bgp, dest, afi, safi);
 	} else if (!is_unreachable && upa_exists) {
-		if (bgp_upa_withdraw_single(bgp, dest, afi, safi)) {
-			bgp_upa_prefix_hash_del(&bgp->upa_routes[afi][safi], tracked_prefix);
-			XFREE(MTYPE_BGP_AGGREGATE, tracked_prefix);
-		}
+		bgp_upa_prefix_hash_del(&bgp->upa_routes[afi][safi], tracked_prefix);
+		XFREE(MTYPE_BGP_AGGREGATE, tracked_prefix);
+		bgp_upa_self_path_sync(bgp, dest, afi, safi);
 	}
 }
 
@@ -10167,7 +10026,7 @@ void bgp_upa_originate_global(struct bgp *bgp, afi_t afi, safi_t safi)
 	struct bgp_dest *dest;
 	uint32_t originated = 0;
 	uint32_t max_routes = bgp->upa_max_routes[afi][safi];
-	bool d_bit = bgp->upa_drop[afi][safi];
+	struct bgp_upa_prefix_entry lookup;
 
 	if (!bgp_upa_router_id_valid(bgp))
 		return;
@@ -10181,14 +10040,21 @@ void bgp_upa_originate_global(struct bgp *bgp, afi_t afi, safi_t safi)
 		if (!bgp_upa_is_prefix_unreachable(dest))
 			continue;
 
+		/* wanted already: the path follows the values in place */
+		prefix_copy(&lookup.prefix, p);
+		if (bgp->upa_routes[afi][safi].hh.count > 0 &&
+		    bgp_upa_prefix_hash_find(&bgp->upa_routes[afi][safi], &lookup)) {
+			bgp_upa_self_path_sync(bgp, dest, afi, safi);
+			continue;
+		}
+
 		if (max_routes > 0 &&
 		    bgp_upa_count_tracked_hash(&bgp->upa_routes[afi][safi]) >= max_routes)
 			continue;
 
-		if (bgp_upa_originate_single_global(bgp, dest, afi, safi, d_bit)) {
-			bgp_upa_track_route_hash(&bgp->upa_routes[afi][safi], p);
-			originated++;
-		}
+		bgp_upa_track_route_hash(&bgp->upa_routes[afi][safi], p);
+		bgp_upa_self_path_sync(bgp, dest, afi, safi);
+		originated++;
 	}
 
 	if (BGP_DEBUG(upa, UPA))
@@ -10200,26 +10066,25 @@ void bgp_upa_withdraw_global(struct bgp *bgp, afi_t afi, safi_t safi)
 	struct bgp_table *table = bgp->rib[afi][safi];
 	struct bgp_upa_prefix_hash_head *upa_hash = &bgp->upa_routes[afi][safi];
 	struct bgp_upa_prefix_entry *entry;
+	struct bgp_dest *dest;
 	uint32_t withdrawn = 0;
 
 	if (!table || upa_hash->hh.count == 0)
 		return;
 
-	frr_each_safe (bgp_upa_prefix_hash, upa_hash, entry) {
-		struct bgp_dest *dest = bgp_node_lookup(table, &entry->prefix);
+	/* each prefix goes to an aggregate that wants it, else is withdrawn */
+	while ((entry = bgp_upa_prefix_hash_pop(upa_hash))) {
+		dest = bgp_node_lookup(table, &entry->prefix);
+		XFREE(MTYPE_BGP_AGGREGATE, entry);
 
 		if (dest) {
-			if (bgp_upa_withdraw_single(bgp, dest, afi, safi))
-				withdrawn++;
+			bgp_upa_self_path_sync(bgp, dest, afi, safi);
+			withdrawn++;
 			bgp_dest_unlock_node(dest);
 		}
 	}
 
-	if (upa_hash->hh.count > 0) {
-		while ((entry = bgp_upa_prefix_hash_pop(upa_hash)))
-			XFREE(MTYPE_BGP_AGGREGATE, entry);
-		bgp_upa_prefix_hash_fini(upa_hash);
-	}
+	bgp_upa_prefix_hash_fini(upa_hash);
 
 	if (BGP_DEBUG(upa, UPA))
 		zlog_debug("UPA: Global withdrawal complete: %u withdrawn", withdrawn);
@@ -10287,14 +10152,9 @@ static void bgp_upa_check_prefix_aggregates(struct bgp *bgp, struct bgp_dest *de
 			    bgp_upa_count_tracked(aggregate) >= aggregate->upa_max_routes)
 				continue;
 
-			/* Track BEFORE originating to reserve the slot and prevent races */
-			bgp_upa_track_route(aggregate, p);
-
-			if (!bgp_upa_originate_single(bgp, dest, aggr_prefix, aggregate, afi, safi))
-				bgp_upa_untrack_route(aggregate, p);
+			bgp_upa_aggregate_want(bgp, dest, aggr_prefix, aggregate, afi, safi);
 		} else if (!is_unreachable && is_tracked) {
-			if (bgp_upa_withdraw_single(bgp, dest, afi, safi))
-				bgp_upa_untrack_route(aggregate, p);
+			bgp_upa_aggregate_unwant(bgp, dest, aggregate, afi, safi);
 		}
 	}
 }
@@ -10411,11 +10271,10 @@ static bool aggr_unsuppress_path(struct bgp_aggregate *aggregate,
 	return false;
 }
 
-static void bgp_aggregate_install(
-	struct bgp *bgp, afi_t afi, safi_t safi, const struct prefix *p,
-	uint8_t origin, struct aspath *aspath, struct community *community,
-	struct ecommunity *ecommunity, struct lcommunity *lcommunity,
-	uint8_t atomic_aggregate, struct bgp_aggregate *aggregate)
+void bgp_aggregate_install(struct bgp *bgp, afi_t afi, safi_t safi, const struct prefix *p,
+			   uint8_t origin, struct aspath *aspath, struct community *community,
+			   struct ecommunity *ecommunity, struct lcommunity *lcommunity,
+			   uint8_t atomic_aggregate, struct bgp_aggregate *aggregate)
 {
 	struct bgp_dest *dest;
 	struct bgp_table *table;
@@ -11175,8 +11034,7 @@ static void bgp_add_route_to_aggregate(struct bgp *bgp,
 				zlog_debug("%s: Prefix %pFX became reachable, withdrawing UPA",
 					   __func__, pi_prefix);
 
-			if (bgp_upa_withdraw_single(bgp, pinew->net, afi, safi))
-				bgp_upa_untrack_route(aggregate, pi_prefix);
+			bgp_upa_aggregate_unwant(bgp, pinew->net, aggregate, afi, safi);
 		}
 	}
 }
@@ -11343,8 +11201,7 @@ static void bgp_remove_route_from_aggregate(struct bgp *bgp, const struct prefix
 				zlog_debug("%s: Prefix %pFX became unreachable, originating UPA",
 					   __func__, pi_prefix);
 
-			if (bgp_upa_originate_single(bgp, pi->net, aggr_p, aggregate, afi, safi))
-				bgp_upa_track_route(aggregate, pi_prefix);
+			bgp_upa_aggregate_want(bgp, pi->net, aggr_p, aggregate, afi, safi);
 		}
 	}
 }
@@ -11418,8 +11275,6 @@ void bgp_aggregate_decrement(struct bgp *bgp, const struct prefix *p,
 
 /* Aggregate route attribute. */
 #define AGGREGATE_SUMMARY_ONLY 1
-#define AGGREGATE_AS_SET       1
-#define AGGREGATE_AS_UNSET     0
 
 static const char *bgp_origin2str(uint8_t origin)
 {
@@ -11474,8 +11329,8 @@ static int bgp_aggregate_unset(struct vty *vty, const char *prefix_str,
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	int ret;
 	struct prefix p;
-	struct bgp_dest *dest;
-	struct bgp_aggregate *aggregate;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result res;
 
 	/* Convert string to prefix structure. */
 	ret = str2prefix(prefix_str, &p);
@@ -11485,48 +11340,17 @@ static int bgp_aggregate_unset(struct vty *vty, const char *prefix_str,
 	}
 	apply_mask(&p);
 
-	/* Old configuration check. */
-	dest = bgp_node_lookup(bgp->aggregate[afi][safi], &p);
-	if (!dest) {
-		vty_out(vty,
-			"%% There is no aggregate-address configuration.\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
+	res = bgp_af_aggregate_unset_check(bgp, afi, safi, &p, &out);
+	if (res == BGP_CFG_OK)
+		res = bgp_af_aggregate_unset(bgp, afi, safi, &p, &out);
 
-	aggregate = bgp_dest_get_bgp_aggregate_info(dest);
-	if (!aggregate) {
-		vty_out(vty, "%% There is no aggregate-address configuration.\n");
-		bgp_dest_unlock_node(dest);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	bgp_aggregate_delete(bgp, &p, afi, safi, aggregate);
-
-	/*
-	 * Ensure count is 0 to force bgp_aggregate_install() to uninstall.
-	 * bgp_aggregate_delete() should have already decremented the count,
-	 * but we set it explicitly to be certain.
-	 */
-	aggregate->count = 0;
-
-	bgp_aggregate_install(bgp, afi, safi, &p, 0, NULL, NULL,
-			      NULL, NULL,  0, aggregate);
-
-	/* Unlock aggregate address configuration. */
-	bgp_dest_set_bgp_aggregate_info(dest, NULL);
-
-	bgp_free_aggregate_info(aggregate);
-	dest = bgp_dest_unlock_node(dest);
-	assert(dest);
-	bgp_dest_unlock_node(dest);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, res, &out);
 }
 
-static bool bgp_aggregate_cmp_params(struct bgp_aggregate *aggregate, const char *rmap,
-				     uint8_t summary_only, uint8_t as_set, uint8_t origin,
-				     bool match_med, const char *suppress_map, bool upa_enabled,
-				     bool upa_drop, uint32_t upa_max_routes)
+bool bgp_aggregate_cmp_params(struct bgp_aggregate *aggregate, const char *rmap,
+			      uint8_t summary_only, uint8_t as_set, uint8_t origin, bool match_med,
+			      const char *suppress_map, bool upa_enabled, bool upa_drop,
+			      uint32_t upa_max_routes)
 {
 	if ((aggregate->origin != origin) || (aggregate->as_set != as_set) ||
 	    (aggregate->match_med != match_med) || (aggregate->summary_only != summary_only) ||
@@ -11555,15 +11379,12 @@ static int bgp_aggregate_set(struct vty *vty, const char *prefix_str, afi_t afi,
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	int ret;
 	struct prefix p;
-	struct bgp_dest *dest;
-	struct bgp_aggregate *aggregate;
-	bool old_upa_enabled = false;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result res;
 
-	if (suppress_map && summary_only) {
-		vty_out(vty,
-			"'summary-only' and 'suppress-map' can't be used at the same time\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
+	res = bgp_af_aggregate_summary_only_rule(summary_only, suppress_map != NULL, &out);
+	if (res != BGP_CFG_OK)
+		return bgp_cfg_vty_result(vty, res, &out);
 
 	/* Convert string to prefix structure. */
 	ret = str2prefix(prefix_str, &p);
@@ -11573,126 +11394,13 @@ static int bgp_aggregate_set(struct vty *vty, const char *prefix_str, afi_t afi,
 	}
 	apply_mask(&p);
 
-	if ((afi == AFI_IP && p.prefixlen == IPV4_MAX_BITLEN) ||
-	    (afi == AFI_IP6 && p.prefixlen == IPV6_MAX_BITLEN)) {
-		vty_out(vty, "Specified prefix: %s will not result in any useful aggregation, disallowing\n",
-			prefix_str);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
+	res = bgp_af_aggregate_prefix_rule(afi, p.prefixlen, prefix_str, &out);
+	if (res == BGP_CFG_OK)
+		res = bgp_af_aggregate_set(bgp, afi, safi, &p, rmap, summary_only, as_set, origin,
+					   match_med, suppress_map, upa_enabled, upa_drop,
+					   upa_max_routes, &out);
 
-	/* Old configuration check. */
-	dest = bgp_node_get(bgp->aggregate[afi][safi], &p);
-	aggregate = bgp_dest_get_bgp_aggregate_info(dest);
-
-	if (aggregate) {
-		old_upa_enabled = aggregate->upa_enabled;
-
-		/* Check for duplicate configs */
-		if (bgp_aggregate_cmp_params(aggregate, rmap, summary_only, as_set, origin,
-					     match_med, suppress_map, upa_enabled, upa_drop,
-					     upa_max_routes)) {
-			bgp_dest_unlock_node(dest);
-			return CMD_SUCCESS;
-		}
-
-		vty_out(vty, "There is already same aggregate network.\n");
-		/* try to remove the old entry */
-		ret = bgp_aggregate_unset(vty, prefix_str, afi, safi);
-		if (ret) {
-			vty_out(vty, "Error deleting aggregate.\n");
-			bgp_dest_unlock_node(dest);
-			return CMD_WARNING_CONFIG_FAILED;
-		}
-	}
-
-	/* Make aggregate address structure. */
-	aggregate = bgp_aggregate_new();
-	aggregate->summary_only = summary_only;
-	aggregate->match_med = match_med;
-
-	/* Network operators MUST NOT locally generate any new
-	 * announcements containing AS_SET or AS_CONFED_SET. If they have
-	 * announced routes with AS_SET or AS_CONFED_SET in them, then they
-	 * SHOULD withdraw those routes and re-announce routes for the
-	 * aggregate or component prefixes (i.e., the more-specific routes
-	 * subsumed by the previously aggregated route) without AS_SET
-	 * or AS_CONFED_SET in the updates.
-	 */
-	if (bgp->reject_as_sets) {
-		if (as_set == AGGREGATE_AS_SET) {
-			zlog_warn(
-				"%s: Ignoring as-set because `bgp reject-as-sets` is enabled.",
-				__func__);
-			vty_out(vty,
-				"Ignoring as-set because `bgp reject-as-sets` is enabled.\n");
-		}
-	}
-
-	aggregate->as_set = as_set;
-
-	/* Override ORIGIN attribute if defined.
-	 * E.g.: Cisco and Juniper set ORIGIN for aggregated address
-	 * to IGP which is not what rfc4271 says.
-	 * This enables the same behavior, optionally.
-	 */
-	aggregate->origin = origin;
-
-	if (rmap) {
-		XFREE(MTYPE_ROUTE_MAP_NAME, aggregate->rmap.name);
-		route_map_counter_decrement(aggregate->rmap.map);
-		aggregate->rmap.name =
-			XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap);
-		aggregate->rmap.map = route_map_lookup_by_name(rmap);
-		route_map_counter_increment(aggregate->rmap.map);
-	}
-
-	if (suppress_map) {
-		XFREE(MTYPE_ROUTE_MAP_NAME, aggregate->suppress_map_name);
-		route_map_counter_decrement(aggregate->suppress_map);
-
-		aggregate->suppress_map_name =
-			XSTRDUP(MTYPE_ROUTE_MAP_NAME, suppress_map);
-		aggregate->suppress_map =
-			route_map_lookup_by_name(aggregate->suppress_map_name);
-		route_map_counter_increment(aggregate->suppress_map);
-	}
-
-	/* UPA (Unreachable Prefix Announcement) configuration */
-	aggregate->upa_enabled = upa_enabled;
-	aggregate->upa_drop = upa_drop;
-	aggregate->upa_max_routes = upa_max_routes;
-
-	if (BGP_DEBUG(upa, UPA))
-		zlog_debug("%s: aggregate %pFX upa_enabled=%d upa_drop=%d upa_max_routes=%u",
-			   __func__, &p, upa_enabled, upa_drop, upa_max_routes);
-
-	bgp_dest_set_bgp_aggregate_info(dest, aggregate);
-
-	/* Aggregate address insert into BGP routing table. */
-	if (!bgp_aggregate_route(bgp, &p, afi, safi, aggregate)) {
-		/* Keep table state consistent and avoid stale aggregate pointer. */
-		bgp_dest_set_bgp_aggregate_info(dest, NULL);
-		bgp_aggregate_free(aggregate);
-		bgp_dest_unlock_node(dest);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	/* Handle UPA origination/withdrawal based on configuration change */
-	if (upa_enabled && !old_upa_enabled) {
-		/* UPA was just enabled - originate for existing unreachable prefixes */
-		if (BGP_DEBUG(upa, UPA))
-			zlog_debug("%s: UPA enabled on aggregate %pFX, originating UPA routes",
-				   __func__, &p);
-		bgp_upa_originate_all(bgp, &p, afi, safi, aggregate);
-	} else if (!upa_enabled && old_upa_enabled) {
-		/* UPA was just disabled - withdraw all active UPA routes */
-		if (BGP_DEBUG(upa, UPA))
-			zlog_debug("%s: UPA disabled on aggregate %pFX, withdrawing UPA routes",
-				   __func__, &p);
-		bgp_upa_withdraw_all(bgp, &p, afi, safi);
-	}
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, res, &out);
 }
 
 DEFPY(aggregate_addressv4, aggregate_addressv4_cmd,
@@ -11845,6 +11553,8 @@ DEFPY(aggregate_addressv6, aggregate_addressv6_cmd,
       "Cap simultaneous UPA routes for this aggregate\n"
       "Maximum number of UPA routes\n")
 {
+	/* the family of the node: IPv6 unicast or labeled-unicast */
+	safi_t safi = bgp_node_safi(vty);
 	uint8_t origin = BGP_ORIGIN_UNSPECIFIED;
 	int as_set = AGGREGATE_AS_UNSET;
 	bool upa_enabled = false;
@@ -11876,12 +11586,11 @@ DEFPY(aggregate_addressv6, aggregate_addressv6_cmd,
 
 	/* Handle configuration removal, otherwise installation. */
 	if (no)
-		return bgp_aggregate_unset(vty, prefix_str, AFI_IP6,
-					   SAFI_UNICAST);
+		return bgp_aggregate_unset(vty, prefix_str, AFI_IP6, safi);
 
-	return bgp_aggregate_set(vty, prefix_str, AFI_IP6, SAFI_UNICAST, rmap_name,
-				 summary_only != NULL, as_set, origin, match_med != NULL,
-				 suppress_map, upa_enabled, upa_drop_flag, upa_max);
+	return bgp_aggregate_set(vty, prefix_str, AFI_IP6, safi, rmap_name, summary_only != NULL,
+				 as_set, origin, match_med != NULL, suppress_map, upa_enabled,
+				 upa_drop_flag, upa_max);
 }
 
 /* Redistribute route treatment. */
@@ -19392,16 +19101,6 @@ DEFPY (show_ip_bgp_neighbor_routes,
 	return bgp_show_neighbor_route(vty, peer, afi, safi, sh_type, uj, brief);
 }
 
-struct bgp_table *bgp_distance_table[AFI_MAX][SAFI_MAX];
-
-struct bgp_distance {
-	/* Distance value for the IP source prefix. */
-	uint8_t distance;
-
-	/* Name of the access-list to be matched. */
-	char *access_list;
-};
-
 DEFUN (show_bgp_afi_vpn_rd_route,
        show_bgp_afi_vpn_rd_route_cmd,
        "show bgp "BGP_AFI_CMD_STR" vpn rd <ASN:NN_OR_IP-ADDRESS:NN|all> <A.B.C.D/M|X:X::X:X/M> [json]",
@@ -19441,26 +19140,31 @@ DEFUN (show_bgp_afi_vpn_rd_route,
 			      BGP_PATH_SHOW_ALL, RPKI_NOT_BEING_USED, use_json(argc, argv), 0);
 }
 
-static struct bgp_distance *bgp_distance_new(void)
+struct bgp_distance *bgp_distance_new(void)
 {
 	return XCALLOC(MTYPE_BGP_DISTANCE, sizeof(struct bgp_distance));
 }
 
-static void bgp_distance_free(struct bgp_distance *bdistance)
+void bgp_distance_free(struct bgp_distance *bdistance)
 {
 	XFREE(MTYPE_BGP_DISTANCE, bdistance);
 }
 
+/*
+ * The setters of the distances of an IP source prefix do not tell zebra:
+ * a caller that changes several entries of a family tells it once. The
+ * classic command changes one entry, so it tells zebra after each change.
+ */
 static int bgp_distance_set(struct vty *vty, const char *distance_str,
 			    const char *ip_str, const char *access_list_str)
 {
+	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	int ret;
 	afi_t afi;
 	safi_t safi;
 	struct prefix p;
 	uint8_t distance;
-	struct bgp_dest *dest;
-	struct bgp_distance *bdistance;
+	enum bgp_cfg_result res;
 
 	afi = bgp_node_afi(vty);
 	safi = bgp_node_safi(vty);
@@ -19473,38 +19177,24 @@ static int bgp_distance_set(struct vty *vty, const char *distance_str,
 
 	distance = atoi(distance_str);
 
-	/* Get BGP distance node. */
-	dest = bgp_node_get(bgp_distance_table[afi][safi], &p);
-	bdistance = bgp_dest_get_bgp_distance_info(dest);
-	if (bdistance)
-		bgp_dest_unlock_node(dest);
-	else {
-		bdistance = bgp_distance_new();
-		bgp_dest_set_bgp_distance_info(dest, bdistance);
-	}
+	res = bgp_af_distance_source_set(bgp, afi, safi, &p, distance, access_list_str);
+	if (res == BGP_CFG_OK)
+		bgp_announce_routes_distance_update(bgp, afi, safi);
 
-	/* Set distance value. */
-	bdistance->distance = distance;
-
-	/* Reset access-list configuration. */
-	XFREE(MTYPE_AS_LIST, bdistance->access_list);
-	if (access_list_str)
-		bdistance->access_list =
-			XSTRDUP(MTYPE_AS_LIST, access_list_str);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, res, NULL);
 }
 
 static int bgp_distance_unset(struct vty *vty, const char *distance_str,
 			      const char *ip_str, const char *access_list_str)
 {
+	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	int ret;
 	afi_t afi;
 	safi_t safi;
 	struct prefix p;
 	int distance;
-	struct bgp_dest *dest;
-	struct bgp_distance *bdistance;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result res;
 
 	afi = bgp_node_afi(vty);
 	safi = bgp_node_safi(vty);
@@ -19515,33 +19205,23 @@ static int bgp_distance_unset(struct vty *vty, const char *distance_str,
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 
-	dest = bgp_node_lookup(bgp_distance_table[afi][safi], &p);
-	if (!dest) {
-		vty_out(vty, "Can't find specified prefix\n");
-		return CMD_WARNING_CONFIG_FAILED;
-	}
-
-	bdistance = bgp_dest_get_bgp_distance_info(dest);
 	distance = atoi(distance_str);
 
-	if (bdistance->distance != distance) {
-		vty_out(vty, "Distance does not match configured\n");
-		bgp_dest_unlock_node(dest);
-		return CMD_WARNING_CONFIG_FAILED;
-	}
+	res = bgp_af_distance_source_unset_check(bgp, afi, safi, &p, distance, &out);
+	if (res == BGP_CFG_OK)
+		res = bgp_af_distance_source_unset(bgp, afi, safi, &p, distance, &out);
+	if (res == BGP_CFG_OK)
+		bgp_announce_routes_distance_update(bgp, afi, safi);
 
-	XFREE(MTYPE_AS_LIST, bdistance->access_list);
-	bgp_distance_free(bdistance);
-
-	bgp_dest_set_bgp_path_info(dest, NULL);
-	dest = bgp_dest_unlock_node(dest);
-	assert(dest);
-	bgp_dest_unlock_node(dest);
-
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, res, &out);
 }
 
-void bgp_address_family_distance_delete(void)
+/*
+ * Empties the distance tables of bgp. bgp_delete() calls it for the
+ * instance it deletes, also for one that stays hidden: a revived
+ * instance starts with none.
+ */
+void bgp_address_family_distance_delete(struct bgp *bgp)
 {
 	afi_t afi = AFI_UNSPEC;
 	safi_t safi = SAFI_UNSPEC;
@@ -19549,7 +19229,9 @@ void bgp_address_family_distance_delete(void)
 	struct bgp_distance *bdistance = NULL;
 
 	FOREACH_AFI_SAFI (afi, safi) {
-		for (dest = bgp_table_top(bgp_distance_table[afi][safi]); dest;
+		if (!bgp->distance_table[afi][safi])
+			continue;
+		for (dest = bgp_table_top(bgp->distance_table[afi][safi]); dest;
 		     dest = bgp_route_next(dest)) {
 			if (!bgp_dest_has_bgp_path_info_data(dest))
 				continue;
@@ -19596,7 +19278,7 @@ uint8_t bgp_distance_apply(const struct prefix *p, struct bgp_path_info *pinfo,
 	    !sockunion2hostprefix(&peer->connection->su, &q))
 		return 0;
 
-	dest = bgp_node_match(bgp_distance_table[afi][safi], &q);
+	dest = bgp_node_match(bgp->distance_table[afi][safi], &q);
 	if (dest) {
 		bdistance = bgp_dest_get_bgp_distance_info(dest);
 		bgp_dest_unlock_node(dest);
@@ -19639,30 +19321,20 @@ uint8_t bgp_distance_apply(const struct prefix *p, struct bgp_path_info *pinfo,
 	}
 }
 
-/* If we enter `distance bgp (1-255) (1-255) (1-255)`,
- * we should tell ZEBRA update the routes for a specific
- * AFI/SAFI to reflect changes in RIB.
+/*
+ * A distance of afi and safi changed (distance bgp, or of an IP source
+ * prefix): zebra gets the routes of that one family again, and of no
+ * other family.
  */
-static void bgp_announce_routes_distance_update(struct bgp *bgp,
-						afi_t update_afi,
-						safi_t update_safi)
+void bgp_announce_routes_distance_update(struct bgp *bgp, afi_t afi, safi_t safi)
 {
-	afi_t afi;
-	safi_t safi;
+	if (!bgp_fibupd_safi(safi))
+		return;
 
-	FOREACH_AFI_SAFI (afi, safi) {
-		if (!bgp_fibupd_safi(safi))
-			continue;
-
-		if (afi != update_afi && safi != update_safi)
-			continue;
-
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug(
-				"%s: Announcing routes due to distance change afi/safi (%d/%d)",
-				__func__, afi, safi);
-		bgp_zebra_announce_table(bgp, afi, safi);
-	}
+	if (BGP_DEBUG(zebra, ZEBRA))
+		zlog_debug("%s: Announcing routes due to distance change afi/safi (%d/%d)",
+			   __func__, afi, safi);
+	bgp_zebra_announce_table(bgp, afi, safi);
 }
 
 DEFUN (bgp_distance,
@@ -19687,15 +19359,10 @@ DEFUN (bgp_distance,
 	afi = bgp_node_afi(vty);
 	safi = bgp_node_safi(vty);
 
-	if (bgp->distance_ebgp[afi][safi] != distance_ebgp
-	    || bgp->distance_ibgp[afi][safi] != distance_ibgp
-	    || bgp->distance_local[afi][safi] != distance_local) {
-		bgp->distance_ebgp[afi][safi] = distance_ebgp;
-		bgp->distance_ibgp[afi][safi] = distance_ibgp;
-		bgp->distance_local[afi][safi] = distance_local;
-		bgp_announce_routes_distance_update(bgp, afi, safi);
-	}
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty,
+				  bgp_af_distance_set(bgp, afi, safi, distance_ebgp, distance_ibgp,
+						      distance_local),
+				  NULL);
 }
 
 DEFUN (no_bgp_distance,
@@ -19715,15 +19382,7 @@ DEFUN (no_bgp_distance,
 	afi = bgp_node_afi(vty);
 	safi = bgp_node_safi(vty);
 
-	if (bgp->distance_ebgp[afi][safi] != 0
-	    || bgp->distance_ibgp[afi][safi] != 0
-	    || bgp->distance_local[afi][safi] != 0) {
-		bgp->distance_ebgp[afi][safi] = 0;
-		bgp->distance_ibgp[afi][safi] = 0;
-		bgp->distance_local[afi][safi] = 0;
-		bgp_announce_routes_distance_update(bgp, afi, safi);
-	}
-	return CMD_SUCCESS;
+	return bgp_cfg_vty_result(vty, bgp_af_distance_unset(bgp, afi, safi), NULL);
 }
 
 
@@ -19856,6 +19515,8 @@ DEFUN (bgp_damp_set,
 	int reuse = DEFAULT_REUSE;
 	int suppress = DEFAULT_SUPPRESS;
 	int max = 4 * half;
+	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
+	enum bgp_cfg_result ret;
 
 	if (argc == 6) {
 		half = atoi(argv[idx_half_life]->arg) * 60;
@@ -19873,14 +19534,16 @@ DEFUN (bgp_damp_set,
 	 */
 	assert(reuse);
 	assert(half);
-	if (suppress < reuse) {
-		vty_out(vty,
-			"Suppress value cannot be less than reuse value \n");
-		return 0;
+	ret = bgp_af_dampening_set_rule(reuse, suppress, &out);
+	if (ret != BGP_CFG_OK) {
+		/* kept: the classic command answers success to this refusal */
+		bgp_cfg_out_fini(&out);
+		return CMD_SUCCESS;
 	}
 
-	return bgp_damp_enable(bgp, bgp_node_afi(vty), bgp_node_safi(vty), half,
-			       reuse, suppress, max);
+	ret = bgp_af_dampening_set(bgp, bgp_node_afi(vty), bgp_node_safi(vty), half, reuse,
+				   suppress, max);
+	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
 DEFUN (bgp_damp_unset,
@@ -19895,7 +19558,10 @@ DEFUN (bgp_damp_unset,
        "Maximum duration to suppress a stable route\n")
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
-	return bgp_damp_disable(bgp, bgp_node_afi(vty), bgp_node_safi(vty));
+	return bgp_cfg_vty_result(vty,
+				  bgp_af_dampening_unset(bgp, bgp_node_afi(vty),
+							 bgp_node_safi(vty)),
+				  NULL);
 }
 
 /* Display specified route of BGP table. */
@@ -20341,14 +20007,13 @@ void bgp_config_write_distance(struct vty *vty, struct bgp *bgp, afi_t afi,
 			bgp->distance_local[afi][safi]);
 	}
 
-	for (dest = bgp_table_top(bgp_distance_table[afi][safi]); dest;
+	for (dest = bgp_table_top(bgp->distance_table[afi][safi]); dest;
 	     dest = bgp_route_next(dest)) {
 		bdistance = bgp_dest_get_bgp_distance_info(dest);
 		if (bdistance != NULL)
-			vty_out(vty, "  distance %d %pBD %s\n",
-				bdistance->distance, dest,
-				bdistance->access_list ? bdistance->access_list
-						       : "");
+			vty_out(vty, "  distance %d %pFX %s\n", bdistance->distance,
+				bgp_dest_get_prefix(dest),
+				bdistance->access_list ? bdistance->access_list : "");
 	}
 }
 
@@ -20628,13 +20293,6 @@ DEFUN(show_bgp_aggregate, show_bgp_aggregate_cmd,
 /* Allocate routing table structure and install commands. */
 void bgp_route_init(void)
 {
-	afi_t afi;
-	safi_t safi;
-
-	/* Init BGP distance table. */
-	FOREACH_AFI_SAFI (afi, safi)
-		bgp_distance_table[afi][safi] = bgp_table_init(NULL, afi, safi);
-
 	/* IPv4 BGP commands. */
 	install_element(BGP_NODE, &bgp_table_map_cmd);
 	install_element(BGP_NODE, &bgp_network_cmd);
@@ -20781,13 +20439,7 @@ void bgp_route_init(void)
 	install_element(VIEW_NODE, &show_bgp_aggregate_cmd);
 }
 
+/* Nothing of the process left to free: the distance tables are the instances'. */
 void bgp_route_finish(void)
 {
-	afi_t afi;
-	safi_t safi;
-
-	FOREACH_AFI_SAFI (afi, safi) {
-		bgp_table_unlock(bgp_distance_table[afi][safi]);
-		bgp_distance_table[afi][safi] = NULL;
-	}
 }

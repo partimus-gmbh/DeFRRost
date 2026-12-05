@@ -394,11 +394,15 @@ static void peer_advertise_map_filter_update(struct peer *peer, afi_t afi,
 	filter = &peer->filter[afi][safi];
 
 	/* advertise-map is already configured. */
-	if (filter->advmap.aname) {
+	if (filter->advmap.aname)
 		filter_exists = true;
-		XFREE(MTYPE_BGP_FILTER_NAME, filter->advmap.aname);
-		XFREE(MTYPE_BGP_FILTER_NAME, filter->advmap.cname);
-	}
+
+	/*
+	 * Both names also without an advertise-map: the removal on a member
+	 * whose group has none leaves the member's condition name alone.
+	 */
+	XFREE(MTYPE_BGP_FILTER_NAME, filter->advmap.aname);
+	XFREE(MTYPE_BGP_FILTER_NAME, filter->advmap.cname);
 
 	route_map_counter_decrement(filter->advmap.amap);
 
@@ -502,8 +506,7 @@ int peer_advertise_map_unset(struct peer *peer, afi_t afi, safi_t safi,
 		PEER_STR_ATTR_INHERIT(peer, peer->group,
 				      filter[afi][safi].advmap.aname,
 				      MTYPE_BGP_FILTER_NAME);
-		PEER_ATTR_INHERIT(peer, peer->group,
-				  filter[afi][safi].advmap.amap);
+		PEER_ATTR_INHERIT(peer, peer->group, filter[afi][safi].advmap.amap);
 	} else
 		peer_advertise_map_filter_update(
 			peer, afi, safi, advertise_name, advertise_map,

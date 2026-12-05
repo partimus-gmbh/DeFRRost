@@ -867,8 +867,8 @@ static void bgp_show_nexthop_paths(struct vty *vty, struct bgp *bgp,
 			json_object_string_add(json_path, "afi", afi2str(afi));
 			json_object_string_add(json_path, "safi",
 					       safi2str(safi));
-			json_object_string_addf(json_path, "prefix", "%pBD",
-						dest);
+			json_object_string_addf(json_path, "prefix", "%pFX",
+						bgp_dest_get_prefix(dest));
 			if (dest->pdest)
 				json_object_string_addf(
 					json_path, "rd",
@@ -883,15 +883,15 @@ static void bgp_show_nexthop_paths(struct vty *vty, struct bgp *bgp,
 			continue;
 		}
 		if (dest->pdest) {
-			vty_out(vty, "    %d/%d %pBD RD ", afi, safi, dest);
+			vty_out(vty, "    %d/%d %pFX RD ", afi, safi, bgp_dest_get_prefix(dest));
 			vty_out(vty, BGP_RD_AS_FORMAT(bgp->asnotation),
 				(struct prefix_rd *)bgp_dest_get_prefix(
 					dest->pdest));
 			vty_out(vty, " %s flags 0x%x\n", bgp_path->name_pretty,
 				path->flags);
 		} else
-			vty_out(vty, "    %d/%d %pBD %s flags 0x%x\n",
-				afi, safi, dest, bgp_path->name_pretty, path->flags);
+			vty_out(vty, "    %d/%d %pFX %s flags 0x%x\n", afi, safi,
+				bgp_dest_get_prefix(dest), bgp_path->name_pretty, path->flags);
 	}
 	if (json)
 		json_object_object_add(json, "paths", paths);

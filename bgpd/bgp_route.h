@@ -939,7 +939,7 @@ extern void bgp_redistribute_withdraw(struct bgp *bgp, afi_t afi, int type,
 
 extern void bgp_static_add(struct bgp *bgp);
 extern void bgp_static_delete(struct bgp *bgp);
-extern void bgp_address_family_distance_delete(void);
+extern void bgp_address_family_distance_delete(struct bgp *bgp);
 extern void bgp_static_redo_import_check(struct bgp *bgp);
 extern void bgp_purge_static_redist_routes(struct bgp *bgp);
 extern void bgp_static_update(struct bgp *bgp, const struct prefix *p,
@@ -1011,6 +1011,39 @@ extern void bgp_aggregate_decrement(struct bgp *bgp, const struct prefix *p,
 extern uint8_t bgp_distance_apply(const struct prefix *p,
 				  struct bgp_path_info *path, afi_t afi,
 				  safi_t safi, struct bgp *bgp);
+
+/*
+ * What the commands of an address family share with bgp_af_cfg.c, moved
+ * out of static in bgp_route.c. The distances of an IP source prefix are
+ * held per instance and family, in bgp->distance_table[afi][safi].
+ */
+struct bgp_distance {
+	/* Distance value for the IP source prefix. */
+	uint8_t distance;
+
+	/* Name of the access-list to be matched. */
+	char *access_list;
+};
+
+extern struct bgp_distance *bgp_distance_new(void);
+extern void bgp_distance_free(struct bgp_distance *bdistance);
+extern struct bgp_static *bgp_static_new(void);
+extern void bgp_static_free(struct bgp_static *bgp_static);
+extern struct bgp_aggregate *bgp_aggregate_new(void);
+extern void bgp_aggregate_install(struct bgp *bgp, afi_t afi, safi_t safi, const struct prefix *p,
+				  uint8_t origin, struct aspath *aspath,
+				  struct community *community, struct ecommunity *ecommunity,
+				  struct lcommunity *lcommunity, uint8_t atomic_aggregate,
+				  struct bgp_aggregate *aggregate);
+extern void bgp_announce_routes_distance_update(struct bgp *bgp, afi_t update_afi,
+						safi_t update_safi);
+extern bool bgp_aggregate_cmp_params(struct bgp_aggregate *aggregate, const char *rmap,
+				     uint8_t summary_only, uint8_t as_set, uint8_t origin,
+				     bool match_med, const char *suppress_map, bool upa_enabled,
+				     bool upa_drop, uint32_t upa_max_routes);
+/* The as_set of an aggregate (declared here for bgp_af_cfg.c). */
+#define AGGREGATE_AS_SET   1
+#define AGGREGATE_AS_UNSET 0
 
 extern afi_t bgp_node_afi(struct vty *vty);
 extern safi_t bgp_node_safi(struct vty *vty);

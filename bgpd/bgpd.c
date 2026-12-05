@@ -3193,24 +3193,23 @@ static int bgp_afi_safi_take(struct bgp *bgp, struct peer *peer, afi_t afi, safi
 
 	if (safi == SAFI_FLOWSPEC) {
 		/* connect to table manager */
-		bgp_zebra_init_tm_connect(bgp);
+		bgp_zebra_init_tm_connect();
 	}
 
 	/*
-	 * Register with zebra link-state database when the first peer is
-	 * activated for BGP-LS. This allows BGP to receive IGP topology
-	 * updates from ISIS/OSPF for distribution to BGP-LS peers.
+	 * Link-state: the registration with zebra's link-state database, which
+	 * gives BGP the IGP topology, is wanted now. One that fails is tried
+	 * again at the next connection to zebra (bgp_ls_registration_update()),
+	 * so the activation stands. Only the default instance has link-state:
+	 * another one answers as before, with the activation written.
 	 */
-	if (afi == AFI_BGP_LS && safi == SAFI_BGP_LS && !bgp_ls_is_registered(bgp)) {
-		if (!bgp_ls_register(bgp)) {
+	if (afi == AFI_BGP_LS && safi == SAFI_BGP_LS) {
+		if (!bgp->ls_info) {
 			zlog_err("BGP-LS: Failed to register with link-state database for instance %s",
 				 bgp->name_pretty);
 			return -1;
 		}
-
-		if (BGP_DEBUG(linkstate, LINKSTATE) || BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug("BGP-LS: Registered with link-state database for instance %s (first peer with BGP-LS activated: %s)",
-				   bgp->name_pretty, peer->host);
+		bgp_ls_registration_update(bgp);
 	}
 
 	return 0;
@@ -3222,8 +3221,6 @@ static int bgp_afi_safi_take(struct bgp *bgp, struct peer *peer, afi_t afi, safi
  */
 static void bgp_afi_safi_release(struct bgp *bgp, struct peer *peer, afi_t afi, safi_t safi)
 {
-	struct peer *tmp_peer;
-	struct listnode *node;
 	safi_t safi_check;
 
 	/* If this is the last peer to be deactivated for this
@@ -3243,34 +3240,9 @@ static void bgp_afi_safi_release(struct bgp *bgp, struct peer *peer, afi_t afi, 
 		bgp_recalculate_afi_safi_bestpaths(bgp, afi, safi_check);
 	}
 
-	/*
-	 * Unregister from zebra link-state database when the last peer is
-	 * deactivated for BGP-LS. This stops receiving IGP topology updates
-	 * from ISIS/OSPF since no BGP-LS peers remain active.
-	 */
-	if (afi == AFI_BGP_LS && safi == SAFI_BGP_LS && bgp_ls_is_registered(bgp)) {
-		bool last_peer = true;
-
-		for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, tmp_peer)) {
-			if (tmp_peer != peer && tmp_peer->afc[AFI_BGP_LS][SAFI_BGP_LS]) {
-				last_peer = false;
-				break;
-			}
-		}
-
-		if (last_peer) {
-			bgp_ls_withdraw_ted(bgp);
-
-			if (!bgp_ls_unregister(bgp)) {
-				zlog_err("BGP-LS: Failed to unregister from link-state database for instance %s",
-					 bgp->name_pretty);
-			} else {
-				if (BGP_DEBUG(linkstate, LINKSTATE) || BGP_DEBUG(zebra, ZEBRA))
-					zlog_debug("BGP-LS: Unregistered from link-state database for instance %s (last peer with BGP-LS deactivated: %s)",
-						   bgp->name_pretty, peer->host);
-			}
-		}
-	}
+	/* The last neighbor out of link-state takes the registration back. */
+	if (afi == AFI_BGP_LS && safi == SAFI_BGP_LS)
+		bgp_ls_registration_update(bgp);
 }
 
 /* Activate the peer or peer group for specified AFI and SAFI.  */
@@ -3577,14 +3549,19 @@ int peer_delete(struct peer *peer)
 		 * A configured peer that goes is no longer active in its
 		 * families: the last one releases what the instance does for
 		 * them, as peer_deactivate() does. Not while the instance or
-		 * bgpd ends.
+		 * bgpd ends. Link-state is released below, also then.
 		 */
 		if (!accept_peer && !bm->terminating &&
 		    !CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
 			FOREACH_AFI_SAFI (afi, safi)
-				if (peer->afc[afi][safi])
+				if (peer->afc[afi][safi] &&
+				    !(afi == AFI_BGP_LS && safi == SAFI_BGP_LS))
 					bgp_afi_safi_release(bgp, peer, afi, safi);
 	}
+
+	/* The last neighbor of link-state gone takes the registration back. */
+	if (peer->afc[AFI_BGP_LS][SAFI_BGP_LS])
+		bgp_ls_registration_update(bgp);
 
 	/* Local and remote addresses. */
 	if (peer->connection->su_local) {
@@ -4393,6 +4370,7 @@ peer_init:
 			bgp->aggregate[afi][safi] = bgp_table_init(bgp, afi,
 								   safi);
 			bgp->rib[afi][safi] = bgp_table_init(bgp, afi, safi);
+			bgp->distance_table[afi][safi] = bgp_table_init(bgp, afi, safi);
 		}
 
 		/* Enable maximum-paths */
@@ -4967,7 +4945,6 @@ int bgp_delete(struct bgp *bgp)
 	struct vrf *vrf;
 	afi_t afi;
 	safi_t safi;
-	int i;
 	uint32_t vni_count;
 	struct bgpevpn *vpn = NULL;
 	struct graceful_restart_info *gr_info;
@@ -5109,13 +5086,21 @@ int bgp_delete(struct bgp *bgp)
 		bgp_damp_disable(bgp, afi, safi);
 	}
 
-	if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT &&
-	    (bgp_table_top(bgp->rib[AFI_IP][SAFI_MPLS_VPN]) ||
-	     bgp_table_top(bgp->rib[AFI_IP6][SAFI_MPLS_VPN]))) {
-		if (BGP_DEBUG(zebra, ZEBRA))
-			zlog_debug(
-				"Marking the deleting default bgp instance as hidden");
-		SET_FLAG(bgp->flags, BGP_FLAG_INSTANCE_HIDDEN);
+	if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) {
+		/*
+		 * bgp_table_top() locks the dest it returns: a lock kept here
+		 * keeps the RD node, and every later delete hides the instance.
+		 */
+		struct bgp_dest *vpn4 BGP_DEST_AUTOUNLOCK =
+			bgp_table_top(bgp->rib[AFI_IP][SAFI_MPLS_VPN]);
+		struct bgp_dest *vpn6 BGP_DEST_AUTOUNLOCK =
+			bgp_table_top(bgp->rib[AFI_IP6][SAFI_MPLS_VPN]);
+
+		if (vpn4 || vpn6) {
+			if (BGP_DEBUG(zebra, ZEBRA))
+				zlog_debug("Marking the deleting default bgp instance as hidden");
+			SET_FLAG(bgp->flags, BGP_FLAG_INSTANCE_HIDDEN);
+		}
 	}
 
 	if (BGP_DEBUG(zebra, ZEBRA)) {
@@ -5147,11 +5132,8 @@ int bgp_delete(struct bgp *bgp)
 	/* Delete static routes (networks). */
 	bgp_static_delete(bgp);
 
-	/* Unset redistribution. */
-	for (afi = AFI_IP; afi < AFI_MAX; afi++)
-		for (i = 0; i < ZEBRA_ROUTE_MAX; i++)
-			if (i != ZEBRA_ROUTE_BGP)
-				bgp_redistribute_unset(bgp, afi, i, 0);
+	/* Unset redistribution, every entry of every type. */
+	bgp_redistribute_unset_all(bgp);
 
 	/* Clear list of peers with connection errors - each
 	 * peer will need to check again, in case the io pthread is racing
@@ -5234,6 +5216,13 @@ int bgp_delete(struct bgp *bgp)
 		}
 	}
 
+	/*
+	 * The distances of IP source prefixes are this instance's: freed
+	 * here, before the final unlock, also when it stays hidden (it comes
+	 * back with none). Other instances keep theirs.
+	 */
+	bgp_address_family_distance_delete(bgp);
+
 	if (bm->bgp_evpn == bgp) {
 		/*
 		 * Reap all paths from per-VNI route tables BEFORE the global
@@ -5273,6 +5262,20 @@ int bgp_delete(struct bgp *bgp)
 		 * tables are empty) and then frees the bgpevpn structs.
 		 */
 		bgp_evpn_cleanup(bgp);
+
+		/*
+		 * An instance that only hides stays readable: it stays on
+		 * bm->bgp, bgp_get_default() and bgp_lookup_by_vrf_id() return
+		 * it, and "no advertise-all-vni" in a VRF makes it the EVPN
+		 * instance again. Its EVPN state is made anew and empty here,
+		 * so no reader meets what the cleanup freed and the revival
+		 * has nothing to make. bgp_evpn_init() sends nothing to zebra
+		 * for a hidden instance. It was deleted: an instance created
+		 * again starts with the default EVPN settings (flooding mode
+		 * and duplicate address detection included).
+		 */
+		if (IS_BGP_INSTANCE_HIDDEN(bgp) && !bm->terminating)
+			bgp_evpn_init(bgp);
 
 		/* Shutdown releases ESs from bgp_evpn_mh_finish() instead */
 		if (!bm->terminating)
@@ -5368,8 +5371,6 @@ int bgp_delete(struct bgp *bgp)
 	 */
 	bgp_mh_info->evi_per_es_frag = BGP_EVPN_MAX_EVI_PER_ES_FRAG;
 
-	bgp_address_family_distance_delete();
-
 	return 0;
 }
 
@@ -5416,6 +5417,8 @@ void bgp_free(struct bgp *bgp)
 
 		if (bgp->rib[afi][safi])
 			bgp_table_finish(&bgp->rib[afi][safi]);
+		if (bgp->distance_table[afi][safi])
+			bgp_table_finish(&bgp->distance_table[afi][safi]);
 		rmap = &bgp->table_map[afi][safi];
 		XFREE(MTYPE_ROUTE_MAP_NAME, rmap->name);
 		/* Free advertise command route-map */

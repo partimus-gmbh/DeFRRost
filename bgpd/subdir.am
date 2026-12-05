@@ -94,6 +94,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_global_cfg.c \
 	bgpd/bgp_neighbor_cfg.c \
 	bgpd/bgp_session_hold.c \
+	bgpd/bgp_af_cfg.c \
 	bgpd/bgp_model.c \
 	bgpd/bgp_model_af_rules.c \
 	bgpd/bgp_model_neighbor.c \
@@ -180,6 +181,7 @@ noinst_HEADERS += \
 	bgpd/bgp_global_cfg.h \
 	bgpd/bgp_neighbor_cfg.h \
 	bgpd/bgp_session_hold.h \
+	bgpd/bgp_af_cfg.h \
 	bgpd/bgp_model.h \
 	bgpd/bgp_model_neighbor.h \
 	\
