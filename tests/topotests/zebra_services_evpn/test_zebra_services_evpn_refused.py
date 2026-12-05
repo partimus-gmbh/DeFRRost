@@ -1,0 +1,403 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+No EVPN setting of frr-services is taken and ignored.
+
+- Every EVPN service leaf that no daemon applies (the rows of
+  zebra/zebra_services_model.c that are not built) is refused by the path
+  of the leaf, the IP-VRF entry of a tenant in a domain also bare.
+- One domain only; a VNI once per domain, over the bridge domains and
+  the L3VNIs.
+- The built leaves are taken, with zebra applying them (the setting in use
+  of the bridge domain, read from zebra).
+
+mgmtd refuses from the same code with zebra and bgpd (--model) running and
+with both stopped. Each refused commit leaves running and candidate as they
+were. A commit of built leaves while both are stopped is taken, and zebra
+started again applies mgmtd's running.
+"""
+
+import json
+import os
+import sys
+
+import pytest
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(os.path.join(CWD, "../"))
+
+# pylint: disable=C0413
+from lib import topotest
+from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
+from lib.topogen import Topogen
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+
+ROOT = "/frr-services:services"
+MODULE = "frr-services:services"
+
+# The texts of zebra/zebra_services.h and zebra/zebra_services_model.c.
+NOT_BUILT = "this setting is not built yet, remove it from the configuration"
+ONE_DOMAIN = "Only one domain is supported: domain "
+
+X_DOM = ROOT + "/domain[name='dc']"
+X_IPVRF = ROOT + "/l3vpn[name='t1']/domain[name='dc']"
+X_BD = ROOT + "/l3vpn[name='t1']/vpls[name='bd100']/domain[name='dc']"
+VPLS = ROOT + '/l3vpn[name="t1"]/vpls[name="bd100"]'
+
+COMMUNITIES = {
+    "default-gateway-community": {"receive": "as-static"},
+    "arp-nd-community": {
+        "send": "gateway-only",
+        "default-router-flag": "router",
+        "receive-immutable-flag": "ignore",
+        "anycast-override-flag": "disable",
+    },
+}
+
+# Every built leaf, written with a value: the node, the domain dc and the
+# bridge domain bd100 of the tenant t1 with VNI 100 in it.
+BUILT = {
+    MODULE: {
+        "evpn": COMMUNITIES,
+        "domain": [
+            {
+                "name": "dc",
+                "transport": ["vxlan"],
+                "vxlan": {"admin-state": "enable"},
+                "evpn": COMMUNITIES,
+            }
+        ],
+        "l3vpn": [
+            {
+                "name": "t1",
+                "vpls": [
+                    {
+                        "name": "bd100",
+                        "domain": [
+                            {
+                                "name": "dc",
+                                "evpn": dict(
+                                    {"vni": 100, "mac-ip": {"advertise": "disable"}},
+                                    **COMMUNITIES
+                                ),
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+}
+
+
+def node_evpn(data):
+    return {MODULE: {"evpn": data}}
+
+
+def domain_evpn(data):
+    return {MODULE: {"domain": [{"name": "dc", "evpn": data}]}}
+
+
+def tenant(data):
+    return {MODULE: {"l3vpn": [dict({"name": "t1"}, **data)]}}
+
+
+def ipvrf(evpn):
+    return tenant({"domain": [{"name": "dc", "evpn": evpn}]})
+
+
+def bridge_domain(evpn):
+    return tenant(
+        {"vpls": [{"name": "bd100", "domain": [{"name": "dc", "evpn": evpn}]}]}
+    )
+
+
+def prefix_routes(family, data):
+    return ipvrf({"ip-prefix-routes": {family: data}})
+
+
+ASYMMETRIC = {"rt2-irb-model": {"send": "asymmetric-only"}}
+
+# Of each row that is not built: an id, the merge that writes it, the path
+# the refusal names.
+NOT_BUILT_CASES = [
+    ("node-rt2", node_evpn(ASYMMETRIC), ROOT + "/evpn/rt2-irb-model/send"),
+    (
+        "node-rt2-default",
+        node_evpn({"rt2-irb-model": {"send": "prefer-symmetric"}}),
+        ROOT + "/evpn/rt2-irb-model/send",
+    ),
+    ("domain-rt2", domain_evpn(ASYMMETRIC), X_DOM + "/evpn/rt2-irb-model/send"),
+    (
+        "domain-flooding",
+        domain_evpn({"flooding": "disable"}),
+        X_DOM + "/evpn/flooding",
+    ),
+    (
+        "domain-auto-rt-format",
+        domain_evpn({"auto-route-target-format": "rfc8365"}),
+        X_DOM + "/evpn/auto-route-target-format",
+    ),
+    (
+        "domain-mac-vrf-soo",
+        domain_evpn(
+            {
+                "mac-vrf-site-of-origin": {
+                    "as2": {"global-admin": 65000, "local-admin": 1}
+                }
+            }
+        ),
+        X_DOM + "/evpn/mac-vrf-site-of-origin/as2/global-admin",
+    ),
+    (
+        "domain-resolve-gateway-ip",
+        domain_evpn({"resolve-gateway-ip": "enable"}),
+        X_DOM + "/evpn/resolve-gateway-ip",
+    ),
+    (
+        "domain-dad",
+        domain_evpn({"duplicate-address-detection": {"max-moves": 10}}),
+        X_DOM + "/evpn/duplicate-address-detection/max-moves",
+    ),
+    (
+        "domain-multihoming",
+        domain_evpn({"multihoming": {"ead-evi-send": "disable"}}),
+        X_DOM + "/evpn/multihoming/ead-evi-send",
+    ),
+    (
+        "tenant-rt2",
+        tenant({"evpn": ASYMMETRIC}),
+        ROOT + "/l3vpn[name='t1']/evpn/rt2-irb-model/send",
+    ),
+    ("ipvrf-bare", tenant({"domain": [{"name": "dc"}]}), X_IPVRF),
+    ("ipvrf-l3vni", ipvrf({"l3vni": 4001}), X_IPVRF + "/evpn/l3vni"),
+    (
+        "ipvrf-rd",
+        ipvrf({"rd": {"ipv4": {"administrator": "192.0.2.1", "assigned-number": 7}}}),
+        X_IPVRF + "/evpn/rd/ipv4/administrator",
+    ),
+    (
+        "ipvrf-route-target",
+        ipvrf({"route-target": {"import": {"auto-route-target": "never"}}}),
+        X_IPVRF + "/evpn/route-target/import/auto-route-target",
+    ),
+]
+for _family in ("ipv4", "ipv6"):
+    for _leaf, _value in (
+        ("advertise", "enable"),
+        ("export-route-map", "rm1"),
+        ("gateway-ip", "enable"),
+        ("readvertise-evpn-routes", "disable"),
+        ("originate-default-route", "enable"),
+    ):
+        NOT_BUILT_CASES.append(
+            (
+                "ipvrf-%s-%s" % (_family, _leaf),
+                prefix_routes(_family, {_leaf: _value}),
+                X_IPVRF + "/evpn/ip-prefix-routes/%s/%s" % (_family, _leaf),
+            )
+        )
+NOT_BUILT_CASES += [
+    (
+        "ipvrf-primary-ip",
+        ipvrf({"advertise-primary-ip": {"address": "192.0.2.1"}}),
+        X_IPVRF + "/evpn/advertise-primary-ip/address",
+    ),
+    ("ipvrf-rt2", ipvrf(ASYMMETRIC), X_IPVRF + "/evpn/rt2-irb-model/send"),
+    (
+        "bd-rd",
+        bridge_domain(
+            {"rd": {"as2": {"administrator": 65000, "assigned-number": 100}}}
+        ),
+        X_BD + "/evpn/rd/as2/administrator",
+    ),
+    (
+        "bd-route-target",
+        bridge_domain(
+            {
+                "route-target": {
+                    "export": {"as2": [{"global-admin": 65000, "local-admin": 100}]}
+                }
+            }
+        ),
+        X_BD + "/evpn/route-target/export/as2[global-admin='65000'][local-admin='100']",
+    ),
+    ("bd-flooding", bridge_domain({"flooding": "disable"}), X_BD + "/evpn/flooding"),
+    (
+        "bd-subnet-route",
+        bridge_domain({"advertise-subnet-prefix-route": "enable"}),
+        X_BD + "/evpn/advertise-subnet-prefix-route",
+    ),
+]
+
+# id, merge, text of the refusal
+CASES = [(i, data, xpath + ": " + NOT_BUILT) for i, data, xpath in NOT_BUILT_CASES]
+CASES += [
+    (
+        "r1-second-domain",
+        {MODULE: {"domain": [{"name": "dc2", "transport": ["vxlan"]}]}},
+        ONE_DOMAIN,
+    ),
+    (
+        "r2-l3vni-of-a-bridge-domain",
+        ipvrf({"l3vni": 100}),
+        "VNI 100 is used twice in domain dc: "
+        "l3vpn t1 vpls bd100 and the L3VNI of l3vpn t1",
+    ),
+    (
+        "r2-two-bridge-domains",
+        tenant(
+            {
+                "vpls": [
+                    {"name": "bd2", "domain": [{"name": "dc", "evpn": {"vni": 100}}]}
+                ]
+            }
+        ),
+        "VNI 100 is used twice in domain dc: l3vpn t1 vpls bd100 and l3vpn t1 vpls bd2",
+    ),
+]
+IDS = [case[0] for case in CASES]
+REFUSED = [case[1:] for case in CASES]
+
+DAEMONS = ["zebra", "bgpd"]
+
+
+@pytest.fixture(scope="module")
+def tgen(request):
+    "r1 with zebra and bgpd --model, mgmtd in front."
+    tgen = Topogen({"s1": ("r1",)}, request.module.__name__)
+    tgen.start_topology()
+    tgen.gears["r1"].load_frr_config(extra_daemons=[("bgpd", "--model")])
+    tgen.start_router()
+    yield tgen
+    tgen.stop_topology()
+
+
+def wait_for(check, what, count=60, wait=1):
+    """Run check until it answers None, at most count times wait seconds
+    apart (topotest.run_and_expect()). Fail with what and its last answer."""
+    _, result = topotest.run_and_expect(check, None, count=count, wait=wait)
+    assert result is None, "%s: %s" % (what, result)
+
+
+def backends(router, present=True):
+    "A check: zebra and bgpd are (present) or are not backends of mgmtd."
+
+    def check():
+        out = router.vtysh_cmd("show mgmt backend-adapter all")
+        wrong = [d for d in DAEMONS if (d in out) != present]
+        if not wrong:
+            return None
+        return "%s %s a backend of mgmtd: %s" % (
+            wrong,
+            "is not" if present else "is still",
+            out,
+        )
+
+    return check
+
+
+def send_in_use(router):
+    "zebra's arp-nd-community send in use of bd100 and its origin, None if absent."
+    out = router.vtysh_cmd("show mgmt get-data %s json" % VPLS)
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return None
+    for l3vpn in data.get(MODULE, {}).get("l3vpn", []):
+        for vpls in l3vpn.get("vpls", []):
+            for dom in vpls.get("domain", []):
+                if dom.get("name") == "dc":
+                    nd = dom.get("evpn", {}).get("arp-nd-community", {})
+                    return nd.get("oper-send"), nd.get("send-origin")
+    return None
+
+
+def zebra_sends(router, want):
+    "A check: zebra's send in use of bd100 is want (value, origin)."
+
+    def check():
+        got = send_in_use(router)
+        return None if got == want else "send in use %s, expected %s" % (got, want)
+
+    return check
+
+
+def test_the_configuration_loads(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    config_loads_ok(r1)
+    wait_for(backends(r1), "zebra or bgpd is no backend of mgmtd")
+
+
+def test_the_built_leaves_are_taken(tgen):
+    """A tree with every built leaf is taken, zebra applies the bridge
+    domain's own value."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    edit_ok(r1, "merge", ROOT, BUILT)
+    wait_for(
+        zebra_sends(r1, ("gateway-only", "bridge-domain")),
+        "zebra did not take the bridge domain",
+    )
+
+
+@pytest.mark.parametrize("data,message", REFUSED, ids=IDS)
+def test_refused_with_the_daemons(tgen, data, message):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    edit_refused(r1, "merge", ROOT, data, message, ROOT)
+
+
+def test_the_daemons_stop(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    r1.net.killRouterDaemons(DAEMONS)
+    wait_for(backends(r1, present=False), "zebra or bgpd did not stop")
+
+
+@pytest.mark.parametrize("data,message", REFUSED, ids=IDS)
+def test_refused_while_the_daemons_are_away(tgen, data, message):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    out = r1.vtysh_cmd("show mgmt backend-adapter all")
+    assert "zebra" not in out and "bgpd" not in out, out
+    edit_refused(r1, "merge", ROOT, data, message, ROOT)
+
+
+def test_built_leaves_are_taken_while_the_daemons_are_away(tgen):
+    """A built leaf is taken with nobody to apply it: the bridge domain's
+    send goes, the domain's value is the one in use from now on."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    edit_ok(r1, "remove", X_BD + "/evpn/arp-nd-community/send")
+
+
+def test_the_daemons_take_mgmtds_running(tgen):
+    """zebra and bgpd started again take what mgmtd holds: zebra uses the
+    domain's send for bd100."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    error = r1.net.startRouterDaemons(DAEMONS, replay_config=False)
+    assert error == "", "starting %s: %s" % (DAEMONS, error)
+    wait_for(backends(r1), "zebra or bgpd did not come back")
+    wait_for(
+        zebra_sends(r1, ("gateway-only", "domain")),
+        "zebra did not take mgmtd's running",
+    )
+
+
+if __name__ == "__main__":
+    args = ["-s"] + sys.argv[1:]
+    sys.exit(pytest.main(args))
