@@ -440,14 +440,13 @@ static void walk_cases(void)
 		      "\"dynamic-neighbors\":{\"range\":[{\"prefix\":\"192.0.2.0/24\","
 		      "\"peer-group\":\"G\"}]}"),
 		  "/frr-bgp:bgp/dynamic-neighbors/range[prefix='192.0.2.0/24']/peer-group");
-	not_built("walk: a neighbor of a view",
-		  BGP("\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010,"
-		      "\"neighbor\":[" NEIGHBOR_REMOTE "}]}]"),
-		  "view v1: /frr-bgp:bgp/view[name='v1']/neighbor[address='192.0.2.2']/remote-as");
-	not_built("walk: a peer-group of a view with its name only",
-		  BGP("\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010,"
-		      "\"peer-group\":[{\"name\":\"G\"}]}]"),
-		  "view v1: /frr-bgp:bgp/view[name='v1']/peer-group[name='G']");
+	/* the neighbors and peer-groups of a view are built (view_cases()) */
+	accepted("walk: a neighbor of a view",
+		 BGP("\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010,"
+		     "\"neighbor\":[" NEIGHBOR_REMOTE "}]}]"));
+	accepted("walk: a peer-group of a view with its name only",
+		 BGP("\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010,"
+		     "\"peer-group\":[{\"name\":\"G\"}]}]"));
 	not_built("walk: a neighbor of the BGP of a tenant",
 		  "{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\",\"frr-bgp:bgp\":{"
 		  "\"neighbor\":[" NEIGHBOR_REMOTE "}]}}]}}",
@@ -1479,6 +1478,66 @@ static void interface_merged_walk_cases(void)
 		INTERFACE_PREFIX "local-role needs an external session, this one is internal");
 }
 
+/* The view v1 (AS 65010) with body, as an element of the base instance. */
+#define VIEW1(body) "\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010," body "}]"
+/* The views v1 and v2 with body1 and body2. */
+#define VIEWS(body1, body2)                                                                       \
+	"\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010," body1 "},"                      \
+	"{\"name\":\"v2\",\"autonomous-system\":65020," body2 "}]"
+#define SHARED(address, first, second)                                                            \
+	"neighbor " address " is in " first " and in " second ": " BGP_MODEL_SHARED_ADDRESS
+
+/*
+ * The neighbors of a view: built leaf by leaf, resolved inside the view
+ * (its peer-groups, its neighbor-defaults), and the rule of the addresses
+ * of the default VRF across the base instance and the views.
+ */
+static void view_cases(void)
+{
+	accepted("view: a group and a member of a view, with an override",
+		 BGP(VIEW1("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\","
+			   "\"admin-state\":\"disable\"}],"
+			   "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","
+			   "\"admin-state\":\"enable\",\"transport\":{\"passive-mode\":true}}]")));
+	not_built("view: a neighbor leaf of a view that is not built",
+		  BGP(VIEW1("\"neighbor\":[" NEIGHBOR_REMOTE
+			    ",\"address-family\":{\"ipv4-unicast\":{\"weight\":10}}}]")),
+		  "view v1: /frr-bgp:bgp/view[name='v1']/neighbor[address='192.0.2.2']"
+		  "/address-family/ipv4-unicast/weight");
+	refused("view: a member resolves the peer-group of its view, not the base instance's",
+		BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"}]," VIEW1(
+			"\"peer-group\":[{\"name\":\"G\"}],"
+			"\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]")),
+		"view v1: neighbor 192.0.2.2: " REMOTE_AS_G);
+	accepted("view: the base instance's group of the name without remote-as does not count",
+		 BGP("\"peer-group\":[{\"name\":\"G\"}]," VIEW1(
+			 "\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"}],"
+			 "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]")));
+	refused("view: a neighbor resolves the neighbor-defaults of its view",
+		BGP("\"neighbor-defaults\":{\"address-family\":{"
+		    "\"ipv4-unicast\":{\"admin-state\":\"disable\"}}}," VIEW1(
+			    "\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{"
+			    "\"ipv4-labeled-unicast\":{\"admin-state\":\"enable\"}}}]")),
+		"view v1: neighbor 192.0.2.2: " BOTH("ipv4", "IPv4"));
+	refused("view: one address in the base instance and a view",
+		BGP("\"neighbor\":[" NEIGHBOR_REMOTE
+		    "}]," VIEW1("\"neighbor\":[" NEIGHBOR_REMOTE "}]")),
+		SHARED("192.0.2.2", "the base instance", "view v1"));
+	refused("view: one address in two views",
+		BGP(VIEWS("\"neighbor\":[{\"address\":\"192.0.2.3\",\"remote-as\":65003}]",
+			  "\"neighbor\":[{\"address\":\"192.0.2.3\",\"remote-as\":65003}]")),
+		SHARED("192.0.2.3", "view v1", "view v2"));
+	refused("view: one IPv6 address spelled two ways",
+		BGP("\"neighbor\":[{\"address\":\"2001:db8::2\",\"remote-as\":65002}]," VIEW1(
+			"\"neighbor\":[{\"address\":\"2001:db8:0:0::2\","
+			"\"remote-as\":65002}]")),
+		SHARED("2001:db8::2", "the base instance", "view v1"));
+	accepted("view: other addresses in the base instance and two views",
+		 BGP("\"neighbor\":[" NEIGHBOR_REMOTE
+		     "}]," VIEWS("\"neighbor\":[{\"address\":\"192.0.2.3\",\"remote-as\":65003}]",
+				 "\"neighbor\":[{\"address\":\"192.0.2.4\",\"remote-as\":65004}]")));
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -1500,6 +1559,7 @@ int main(int argc, char **argv)
 	interface_rule_cases();
 	interface_walk_cases();
 	interface_merged_walk_cases();
+	view_cases();
 	table_cases();
 	schema_cases("schema: every leaf below neighbor is built or refused by its path",
 		     "/frr-bgp:bgp/neighbor", NEIGHBOR("192.0.2.2"));
@@ -1507,6 +1567,12 @@ int main(int argc, char **argv)
 		     "/frr-bgp:bgp/peer-group", "/frr-bgp:bgp/peer-group[name='G']");
 	schema_cases("schema: every leaf below interface-neighbor is built or refused by its path",
 		     "/frr-bgp:bgp/interface-neighbor", INTERFACE("eth0"));
+	schema_cases("schema: every leaf below a view's neighbor is built or refused by its path",
+		     "/frr-bgp:bgp/view/neighbor",
+		     "/frr-bgp:bgp/view[name='v1']/neighbor[address='192.0.2.2']");
+	schema_cases("schema: every leaf below a view's peer-group is built or refused by its path",
+		     "/frr-bgp:bgp/view/peer-group",
+		     "/frr-bgp:bgp/view[name='v1']/peer-group[name='G']");
 
 	printf("end.\n");
 

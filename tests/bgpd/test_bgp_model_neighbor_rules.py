@@ -208,6 +208,15 @@ CASES = [
     "interface walk: a local-as option of an interface neighbor under the group's as-number",
     "interface walk: local-as of the group of an interface neighbor is the instance's AS",
     "interface walk: a role on an internal interface neighbor",
+    "view: a group and a member of a view, with an override",
+    "view: a neighbor leaf of a view that is not built",
+    "view: a member resolves the peer-group of its view, not the base instance's",
+    "view: the base instance's group of the name without remote-as does not count",
+    "view: a neighbor resolves the neighbor-defaults of its view",
+    "view: one address in the base instance and a view",
+    "view: one address in two views",
+    "view: one IPv6 address spelled two ways",
+    "view: other addresses in the base instance and two views",
     "table: every row is one leaf of neighbor, with its owner's name",
     "table: every row is a leaf of peer-group, but a member's peer-group",
     "table: neighbor-defaults has a row's leaf exactly where the row says",
@@ -217,6 +226,8 @@ CASES = [
     "schema: every leaf below neighbor is built or refused by its path",
     "schema: every leaf below peer-group is built or refused by its path",
     "schema: every leaf below interface-neighbor is built or refused by its path",
+    "schema: every leaf below a view's neighbor is built or refused by its path",
+    "schema: every leaf below a view's peer-group is built or refused by its path",
 ]
 
 for case in CASES:
