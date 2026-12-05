@@ -192,6 +192,12 @@ enum bgp_model_owner {
 	BGP_MODEL_GRACEFUL_RESTART,
 	/* discard-attributes, treat-as-withdraw-attributes */
 	BGP_MODEL_ATTRIBUTES,
+	/* local-as/ (the unit) */
+	BGP_MODEL_LOCAL_AS,
+	/* capability/ignore-received-capabilities, capability/strict-match */
+	BGP_MODEL_CAPABILITY_MATCH,
+	/* local-role, local-role-strict-mode */
+	BGP_MODEL_ROLE,
 };
 
 /* The name of an owner, "plain" for BGP_MODEL_PLAIN. */
@@ -288,26 +294,13 @@ extern bool bgp_model_neighbor_address_refused(const char *address, char *text, 
 extern bool bgp_model_group_name_refused(const char *name, char *text, size_t size);
 
 /*
- * Why the session of a neighbor is not external, NULL where it is: the
- * sort bgpd gives the peer (peer_calc_sort(), bgpd.c), from the AS of the
- * instance (0: none), the identifier of its confederation (0: none),
- * whether the remote AS is a member of the confederation, the resolved
- * remote-as (a number, "internal", "external" or "auto") and the resolved
- * local-as/as-number (0: none). A peer that bgpd sorts as internal, as a
- * member of the confederation or not at all is not external; remote-as
- * auto is decided by the peer's OPEN, after the commit, and counts as not
- * external.
- */
-extern const char *bgp_model_not_external(uint32_t instance_as, uint32_t confederation,
-					  bool confederation_member, const char *remote_as,
-					  uint32_t local_as);
-/*
  * The codes of discard-attributes and treat-as-withdraw-attributes (list:
  * the name of the leaf-list) that the setters of bgpd pass over
  * (bgp_neighbor_path_attribute_discard_rule() and
  * bgp_neighbor_path_attribute_treat_as_withdraw_rule()): an attribute BGP
  * needs, in any session, then LOCAL_PREF, ORIGINATOR_ID and CLUSTER_LIST
- * where not_external is not NULL (bgp_model_not_external()).
+ * where not_external is not NULL: why the session is not external, as
+ * bgp_model_session_not_external() gives it.
  */
 extern bool bgp_model_attribute_refused(const char *list, uint8_t code, const char *not_external,
 					char *text, size_t size);
@@ -393,6 +386,82 @@ extern bool bgp_model_af_row_has(const struct bgp_model_af_row *row, const char 
  * of its family. A node no table has is refused as not built.
  */
 extern int bgp_model_af_validate(const struct lyd_node *inst, char *errmsg, size_t errmsg_len);
+
+/*
+ * The shared rules of the capability and identity leaves.
+ *
+ * local-as at one layer (a neighbor or a peer-group entry): an option
+ * (prepend-on-receive, prepend-instance-as-on-send, dual-as) only beside
+ * as-number, so that an option never qualifies an AS of another layer.
+ * as_number, options: what the layer writes itself.
+ */
+extern bool bgp_model_local_as_options_refused(bool as_number, bool options, char *text,
+					       size_t size);
+/* The resolved local-as/as-number is not the instance's AS (instance_as 0: none). */
+extern bool bgp_model_local_as_refused(uint32_t local_as, uint32_t instance_as, char *text,
+				       size_t size);
+/* ignore-received-capabilities and strict-match, each resolved alone, are not both true. */
+extern bool bgp_model_capability_match_refused(bool ignore, bool strict, char *text, size_t size);
+/* local-role-strict-mode resolves true only where local-role resolves to a role. */
+extern bool bgp_model_role_strict_refused(bool role, bool strict, char *text, size_t size);
+
+/* The resolved remote-as of a neighbor. */
+enum bgp_model_remote {
+	BGP_MODEL_REMOTE_NUMBER = 0,
+	BGP_MODEL_REMOTE_INTERNAL,
+	BGP_MODEL_REMOTE_EXTERNAL,
+	BGP_MODEL_REMOTE_AUTO,
+};
+
+/*
+ * The type of a neighbor's session as the configuration decides it, as
+ * bgpd's peer_calc_sort() computes it for a peer in no group.
+ */
+enum bgp_model_session {
+	/* the instance has no AS: bgpd runs no neighbor of it */
+	BGP_MODEL_SESSION_NO_AS = 0,
+	BGP_MODEL_SESSION_INTERNAL,
+	BGP_MODEL_SESSION_EXTERNAL,
+	/* to a member AS of the confederation */
+	BGP_MODEL_SESSION_CONFED_MEMBER,
+	/* remote-as auto: the peer's OPEN decides */
+	BGP_MODEL_SESSION_AUTO,
+	/* remote-as external in a confederation with members: a member can open it */
+	BGP_MODEL_SESSION_EXTERNAL_OR_MEMBER,
+};
+
+/* What the session type is decided from: the candidate's values, 0 for an AS not written. */
+struct bgp_model_session_in {
+	uint32_t instance_as;
+	/* confederation/identifier */
+	uint32_t confed_id;
+	/* confederation/member-as has an item, and one that is remote_as */
+	bool has_members;
+	bool remote_is_member;
+	enum bgp_model_remote remote;
+	/* the number of remote-as, for BGP_MODEL_REMOTE_NUMBER */
+	uint32_t remote_as;
+	/* the resolved local-as/as-number */
+	uint32_t local_as;
+};
+
+/*
+ * The one decision of the session type in the shared rules: every rule
+ * that holds for an external session only (local-role,
+ * one-administrative-domain, the external-only attribute codes) asks it.
+ */
+extern enum bgp_model_session bgp_model_session_of(const struct bgp_model_session_in *in);
+
+/*
+ * Why session is not external, as the end of a refusal text; NULL where
+ * it is external, and where the instance has no AS yet (no neighbor of it
+ * runs, the commit that gives it one is checked).
+ */
+extern const char *bgp_model_session_not_external(enum bgp_model_session session);
+
+/* leaf (local-role, one-administrative-domain) is set where the session is not external. */
+extern bool bgp_model_external_only_refused(const char *leaf, enum bgp_model_session session,
+					    char *text, size_t size);
 
 /*
  * The rules of frr-bgp that read nothing but the candidate: what bgpd

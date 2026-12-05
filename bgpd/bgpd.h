@@ -1713,6 +1713,12 @@ struct peer {
 	as_t change_local_as;
 	/* for vty as format */
 	char *change_local_as_pretty;
+	/*
+	 * The configured local AS, 0: none. change_local_as is the one in
+	 * use: under dual-as a NOTIFICATION "Bad Peer AS" switches it between
+	 * this one and the instance's AS, which is no change of configuration.
+	 */
+	as_t change_local_as_cfg;
 
 	/* Remote router ID. */
 	struct in_addr remote_id;
@@ -2111,6 +2117,13 @@ struct peer {
  * peer releases it (peer_rtt_shutdown_release()).
  */
 #define PEER_STATUS_RTT_SHUTDOWN (1U << 9)
+/*
+ * The status flags that the received OPEN sets: they belong to the
+ * connection that received it, so peer_xfer_conn() carries them from an
+ * incoming (doppelganger) peer to the configured one, as it carries cap.
+ * A new flag read from the OPEN goes here.
+ */
+#define PEER_STATUS_FROM_OPEN PEER_STATUS_EXT_OPT_PARAMS_LENGTH
 
 	/* Peer status af flags (reset in bgp_stop) */
 	uint16_t af_sflags[AFI_MAX][SAFI_MAX];

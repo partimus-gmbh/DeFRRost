@@ -109,6 +109,95 @@ static const struct flag_row {
 	  .unset = bgp_neighbor_capability_link_local_unset },
 };
 
+/*
+ * The plain on/off rows of the capability and identity leaves. value: the
+ * leaf's value where no layer writes it (the YANG descriptions;
+ * extended-next-hop is false for an address neighbor; interface neighbors
+ * are not built). invert: the leaf true is the flag unset (negotiation is
+ * PEER_FLAG_DONT_CAPABILITY). set and unset NULL: bgp_neighbor_flag_set()
+ * and _unset(). action and reason: what the setter records on a change,
+ * read from peer_flag_modify() and peer_flag_modify_action():
+ * PEER_FLAG_CAPABILITY_ENHE, PEER_FLAG_EXTENDED_OPT_PARAMS and
+ * PEER_FLAG_AIGP are peer_change_reset (a Cease "configuration change" or a
+ * reset); ENHE gets the reason capability change, and none where the
+ * dynamic capability is advertised and received (dynamic_keeps). FQDN and
+ * DONT_CAPABILITY are peer_change_none: they reach the session at its next
+ * OPEN, as in the classic CLI; the hostname setters also send the dynamic
+ * capability.
+ */
+static const struct capability_flag_row {
+	const char *path;
+	uint64_t flag;
+	bool value;
+	bool invert;
+	enum bgp_cfg_result (*set)(struct peer *peer, struct bgp_cfg_out *out);
+	enum bgp_cfg_result (*unset)(struct peer *peer, struct bgp_cfg_out *out);
+	enum bgp_session_action action;
+	uint8_t reason;
+	bool dynamic_keeps;
+} capability_flag_rows[] = {
+	{ .path = "capability/extended-next-hop",
+	  .flag = PEER_FLAG_CAPABILITY_ENHE,
+	  .set = bgp_neighbor_capability_enhe_set,
+	  .unset = bgp_neighbor_capability_enhe_unset,
+	  .action = BGP_SESSION_RESET,
+	  .reason = PEER_DOWN_CAPABILITY_CHANGE,
+	  .dynamic_keeps = true },
+	{ .path = "capability/hostname",
+	  .flag = PEER_FLAG_CAPABILITY_FQDN,
+	  .value = true,
+	  .set = bgp_neighbor_capability_fqdn_set,
+	  .unset = bgp_neighbor_capability_fqdn_unset },
+	{ .path = "capability/negotiation",
+	  .flag = PEER_FLAG_DONT_CAPABILITY,
+	  .value = true,
+	  .invert = true },
+	{ .path = "open-extended-optional-parameters",
+	  .flag = PEER_FLAG_EXTENDED_OPT_PARAMS,
+	  .action = BGP_SESSION_RESET },
+	{ .path = "aigp", .flag = PEER_FLAG_AIGP, .action = BGP_SESSION_RESET },
+};
+
+#define DESCRIPTION "description"
+#define OAD	    "one-administrative-domain"
+
+/* The other capability and identity leaves, with their owners (order: neighbor_owners_apply()). */
+static const struct {
+	const char *path;
+	enum bgp_model_owner owner;
+} capability_owned[] = {
+	{ "local-as/as-number", BGP_MODEL_LOCAL_AS },
+	{ "local-as/prepend-on-receive", BGP_MODEL_LOCAL_AS },
+	{ "local-as/prepend-instance-as-on-send", BGP_MODEL_LOCAL_AS },
+	{ "local-as/dual-as", BGP_MODEL_LOCAL_AS },
+	{ "capability/ignore-received-capabilities", BGP_MODEL_CAPABILITY_MATCH },
+	{ "capability/strict-match", BGP_MODEL_CAPABILITY_MATCH },
+	{ "local-role", BGP_MODEL_ROLE },
+	{ "local-role-strict-mode", BGP_MODEL_ROLE },
+	{ DESCRIPTION, BGP_MODEL_PLAIN },
+	{ OAD, BGP_MODEL_PLAIN },
+};
+
+#define CAPABILITY_LEAVES_COUNT (array_size(capability_flag_rows) + array_size(capability_owned))
+
+/* The owner of path among the capability and identity leaves, false where none. */
+static bool capability_owner_here(const char *path, enum bgp_model_owner *owner)
+{
+	size_t i;
+
+	for (i = 0; i < array_size(capability_owned); i++)
+		if (!strcmp(capability_owned[i].path, path)) {
+			*owner = capability_owned[i].owner;
+			return true;
+		}
+	for (i = 0; i < array_size(capability_flag_rows); i++)
+		if (!strcmp(capability_flag_rows[i].path, path)) {
+			*owner = BGP_MODEL_PLAIN;
+			return true;
+		}
+	return false;
+}
+
 #define CONNECT_RETRY "timers/connect-retry"
 
 /*
@@ -215,6 +304,23 @@ struct neighbor_want {
 	enum peer_mode gr_mode;
 	/* attributes: the codes of each list, as the tables of struct peer */
 	bool attributes[array_size(attribute_paths)][BGP_ATTR_MAX + 1];
+	/* local-as: local_as 0 for none, then the three options as the flags hold them */
+	as_t local_as;
+	char local_as_str[ASN_STRING_MAX_SIZE];
+	bool local_no_prepend;
+	bool local_replace_as;
+	bool local_dual_as;
+	/* capability match */
+	bool override_capability;
+	bool strict_cap_match;
+	/* role: role false for none */
+	bool role;
+	uint8_t local_role;
+	bool role_strict;
+	/* plain rows: the flags as bgpd holds them (after invert), the text NULL for none */
+	bool capability_flags[array_size(capability_flag_rows)];
+	const char *description;
+	bool oad;
 };
 
 /* The plan of one peer: the highest action, its reason and text from the first owner. */
@@ -280,6 +386,8 @@ static bool owner_here(const char *path, enum bgp_model_owner *owner)
 			return true;
 		}
 	}
+	if (capability_owner_here(path, owner))
+		return true;
 	return false;
 }
 
@@ -309,6 +417,7 @@ static void owners_check(void)
 	/* the leaves this file applies, every table of rows added */
 	applies = array_size(owned) + array_size(flag_rows) + array_size(family_rows);
 	applies += array_size(switch_rows) + array_size(link_id_rows);
+	applies += CAPABILITY_LEAVES_COUNT;
 	assertf(bgp_model_neighbor_leaves_count == applies,
 		"bgp_model_neighbor.c applies a leaf the table lacks");
 	checked = true;
@@ -527,6 +636,98 @@ static void session_resolve(const struct bgp_model_layers *layers, struct neighb
 	}
 }
 
+/* The values of local-role, as peer_role_set() takes them. */
+static const struct {
+	const char *name;
+	uint8_t role;
+} role_rows[] = {
+	{ "provider", ROLE_PROVIDER },	 { "rs-server", ROLE_RS_SERVER },
+	{ "rs-client", ROLE_RS_CLIENT }, { "customer", ROLE_CUSTOMER },
+	{ "peer", ROLE_PEER },
+};
+
+/*
+ * The capability and identity leaves into want. local-as resolves as one unit (the
+ * layer of as-number gives all four, an option it does not write has its
+ * default); every other leaf resolves alone.
+ */
+static void capability_resolve(const struct bgp_model_layers *layers, struct neighbor_want *want)
+{
+	const char *local_as;
+	size_t i;
+
+	local_as = bgp_model_inherited_string(layers, "local-as/as-number", NULL);
+	if (local_as) {
+		want->local_as = strtoul(local_as, NULL, 10);
+		strlcpy(want->local_as_str, local_as, sizeof(want->local_as_str));
+		want->local_no_prepend =
+			!bgp_model_inherited_bool(layers, "local-as/prepend-on-receive", true);
+		want->local_replace_as =
+			!bgp_model_inherited_bool(layers, "local-as/prepend-instance-as-on-send",
+						  true);
+		want->local_dual_as = bgp_model_inherited_bool(layers, "local-as/dual-as", false);
+	}
+
+	want->override_capability =
+		bgp_model_inherited_bool(layers, "capability/ignore-received-capabilities", false);
+	want->strict_cap_match = bgp_model_inherited_bool(layers, "capability/strict-match", false);
+
+	/* the name through the model's values, one row each */
+	if (bgp_model_inherited_string(layers, "local-role", NULL))
+		for (i = 0; i < array_size(role_rows); i++)
+			if (bgp_model_inherited_is(layers, "local-role", role_rows[i].name,
+						   role_rows[0].name)) {
+				want->role = true;
+				want->local_role = role_rows[i].role;
+			}
+	want->role_strict = want->role &&
+			    bgp_model_inherited_bool(layers, "local-role-strict-mode", false);
+
+	for (i = 0; i < array_size(capability_flag_rows); i++)
+		want->capability_flags[i] =
+			bgp_model_inherited_bool(layers, capability_flag_rows[i].path,
+						 capability_flag_rows[i].value) !=
+			capability_flag_rows[i].invert;
+	want->description = bgp_model_inherited_string(layers, DESCRIPTION, NULL);
+	want->oad = bgp_model_inherited_bool(layers, OAD, false);
+}
+
+/* local-as: the configured local AS (not the one dual-as switched to) and the three options. */
+static bool local_as_differs(const struct peer *peer, const struct neighbor_want *want)
+{
+	bool has = CHECK_FLAG(peer->flags, PEER_FLAG_LOCAL_AS);
+
+	if (!want->local_as)
+		return has;
+	return !has || peer->change_local_as_cfg != want->local_as ||
+	       !!CHECK_FLAG(peer->flags, PEER_FLAG_LOCAL_AS_NO_PREPEND) != want->local_no_prepend ||
+	       !!CHECK_FLAG(peer->flags, PEER_FLAG_LOCAL_AS_REPLACE_AS) != want->local_replace_as ||
+	       !!CHECK_FLAG(peer->flags, PEER_FLAG_DUAL_AS) != want->local_dual_as;
+}
+
+/* role: the role flag with its value, and the strict mode. */
+static bool role_differs(const struct peer *peer, const struct neighbor_want *want)
+{
+	bool has = CHECK_FLAG(peer->flags, PEER_FLAG_ROLE);
+	bool strict = CHECK_FLAG(peer->flags, PEER_FLAG_ROLE_STRICT_MODE);
+
+	if (!want->role)
+		return has || strict;
+	return !has || peer->local_role != want->local_role || strict != want->role_strict;
+}
+
+static bool capability_flag_differs(const struct peer *peer, const struct neighbor_want *want,
+				    size_t row)
+{
+	return !!CHECK_FLAG(peer->flags, capability_flag_rows[row].flag) !=
+	       want->capability_flags[row];
+}
+
+/* The sub-sort is configuration only: bgp_neighbor_oad_set() and _unset() write it. */
+static bool oad_differs(const struct peer *peer, const struct neighbor_want *want)
+{
+	return (peer->sub_sort == BGP_PEER_EBGP_OAD) != want->oad;
+}
 
 /*
  * Resolve the neighbor entry of the base instance into want, with the
@@ -604,6 +805,7 @@ static void neighbor_resolve(struct bgp *bgp, const struct lyd_node *entry,
 	want->connect_retry = bgp_model_inherited_number(&layers, CONNECT_RETRY,
 							 DFLT_BGP_CONNECT_RETRY);
 	session_resolve(&layers, want);
+	capability_resolve(&layers, want);
 }
 
 static void plan_raise(struct neighbor_plan *plan, enum bgp_session_action action, uint8_t reason,
@@ -666,6 +868,180 @@ static void families_plan(const struct peer *peer, const struct neighbor_want *w
 }
 
 /*
+ * What the owners and plain rows of the capability and identity leaves
+ * record, before their calls. local-as: peer_local_as_set() and _unset()
+ * reset the session through the flags' actions, and a new AS with the same
+ * options records nothing in bgpd (peer_ttl_apply() resets only for a TTL
+ * change) although the OPEN carries the AS: the plan resets for every
+ * transition. capability match: none (the flags are peer_change_none, read
+ * at the next OPEN). role: peer_role_set() resets a session that turns
+ * strict without having received a role. The plain rows: as capability_flag_rows[]
+ * says; description and the sub-sort none. One function per place in the
+ * order of the owners, so that an equal action keeps the reason of the
+ * owner that comes first there (neighbor_plan_write()).
+ */
+static void local_as_plan(const struct peer *peer, const struct neighbor_want *want,
+			  struct neighbor_plan *plan)
+{
+	if (local_as_differs(peer, want))
+		plan_raise(plan, BGP_SESSION_RESET, PEER_DOWN_LOCAL_AS_CHANGE, NULL);
+}
+
+static void capability_plain_plan(const struct peer *peer, const struct neighbor_want *want,
+				  struct neighbor_plan *plan)
+{
+	bool dynamic = CHECK_FLAG(peer->cap, PEER_CAP_DYNAMIC_RCV) &&
+		       CHECK_FLAG(peer->cap, PEER_CAP_DYNAMIC_ADV);
+	const struct capability_flag_row *row;
+	size_t i;
+
+	for (i = 0; i < array_size(capability_flag_rows); i++) {
+		row = &capability_flag_rows[i];
+		if (row->action == BGP_SESSION_NONE || !capability_flag_differs(peer, want, i) ||
+		    (row->dynamic_keeps && dynamic))
+			continue;
+		plan_raise(plan, row->action, row->reason, NULL);
+	}
+}
+
+static void role_plan(const struct peer *peer, const struct neighbor_want *want,
+		      struct neighbor_plan *plan)
+{
+	if (want->role && want->role_strict &&
+	    !CHECK_FLAG(peer->flags, PEER_FLAG_ROLE_STRICT_MODE) &&
+	    !CHECK_FLAG(peer->cap, PEER_CAP_ROLE_RCV))
+		plan_raise(plan, BGP_SESSION_RESET, PEER_DOWN_NONE, NULL);
+}
+
+/* local-as: one call for a local AS or its options, the unset for none. */
+static void local_as_apply(const struct neighbor_want *want)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct peer *peer = want->peer;
+
+	if (!local_as_differs(peer, want))
+		return;
+	if (!want->local_as) {
+		applied(want->address, "local-as", bgp_neighbor_local_as_unset(peer), &out);
+		return;
+	}
+	applied(want->address, "local-as",
+		bgp_neighbor_local_as_set(peer, want->local_as, want->local_no_prepend,
+					  want->local_replace_as, want->local_dual_as,
+					  want->local_as_str, &out),
+		&out);
+}
+
+/* capability match: the flag that goes, then the one that comes; never both set at once. */
+static void capability_match_apply(const struct neighbor_want *want)
+{
+	static const char *const path = "capability";
+	struct peer *peer = want->peer;
+	bool has_override = CHECK_FLAG(peer->flags, PEER_FLAG_OVERRIDE_CAPABILITY);
+	bool has_strict = CHECK_FLAG(peer->flags, PEER_FLAG_STRICT_CAP_MATCH);
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+
+	if (has_override && !want->override_capability)
+		applied(want->address, path,
+			bgp_neighbor_flag_unset(peer, PEER_FLAG_OVERRIDE_CAPABILITY, &out), &out);
+	if (has_strict && !want->strict_cap_match)
+		applied(want->address, path,
+			bgp_neighbor_flag_unset(peer, PEER_FLAG_STRICT_CAP_MATCH, &out), &out);
+	if (!has_override && want->override_capability)
+		applied(want->address, path,
+			bgp_neighbor_flag_set(peer, PEER_FLAG_OVERRIDE_CAPABILITY, &out), &out);
+	if (!has_strict && want->strict_cap_match)
+		applied(want->address, path,
+			bgp_neighbor_flag_set(peer, PEER_FLAG_STRICT_CAP_MATCH, &out), &out);
+}
+
+/*
+ * The sub-sort: bgp_neighbor_oad_set() reads the cached sort, which the
+ * owners before wrote through peer_sort(); it is refreshed here from the
+ * configuration all the same. The sub-sort is a key of the update groups
+ * and decides which attributes pass in both directions: per active family
+ * the peer moves to its update group and its routes go out again, and its
+ * inbound policy runs again. The session stays.
+ */
+static void oad_apply(const struct neighbor_want *want)
+{
+	struct peer *peer = want->peer;
+	afi_t afi;
+	safi_t safi;
+
+	if (!oad_differs(peer, want))
+		return;
+	peer_sort(peer);
+	if (want->oad)
+		bgp_neighbor_oad_set(peer);
+	else
+		bgp_neighbor_oad_unset(peer);
+	if (oad_differs(peer, want)) {
+		zlog_err("BGP model: neighbor %s: %s was not applied (the session is not external)",
+			 want->address, OAD);
+		return;
+	}
+	FOREACH_AFI_SAFI (afi, safi) {
+		if (!peer->afc[afi][safi] || !peer_af_find(peer, afi, safi))
+			continue;
+		peer_on_policy_change(peer, afi, safi, 1);
+		peer_on_policy_change(peer, afi, safi, 0);
+	}
+}
+
+/* The plain rows of the capability and identity leaves: on/off, the description, the sub-sort. */
+static void capability_plain_apply(const struct neighbor_want *want)
+{
+	struct peer *peer = want->peer;
+	const struct capability_flag_row *row;
+	enum bgp_cfg_result ret;
+	size_t i;
+
+	for (i = 0; i < array_size(capability_flag_rows); i++) {
+		struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+
+		row = &capability_flag_rows[i];
+		if (!capability_flag_differs(peer, want, i))
+			continue;
+		if (want->capability_flags[i])
+			ret = row->set ? row->set(peer, &out)
+				       : bgp_neighbor_flag_set(peer, row->flag, &out);
+		else
+			ret = row->unset ? row->unset(peer, &out)
+					 : bgp_neighbor_flag_unset(peer, row->flag, &out);
+		applied(want->address, row->path, ret, &out);
+	}
+	if (!text_equal(peer->desc, want->description)) {
+		if (want->description)
+			bgp_neighbor_description_set(peer, want->description);
+		else
+			bgp_neighbor_description_unset(peer);
+	}
+	oad_apply(want);
+}
+
+/*
+ * role, after remote-as and local-as: the sort they leave is read by
+ * peer_role_set(), refreshed here from the configuration. One call with
+ * the role and the strict mode, or the unset.
+ */
+static void role_apply(const struct neighbor_want *want)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct peer *peer = want->peer;
+
+	if (!role_differs(peer, want))
+		return;
+	if (!want->role) {
+		applied(want->address, "local-role", bgp_neighbor_role_unset(peer), &out);
+		return;
+	}
+	peer_sort(peer);
+	applied(want->address, "local-role",
+		bgp_neighbor_role_set(peer, want->local_role, want->role_strict, &out), &out);
+}
+
+/*
  * The plan of a peer from what it holds and what the tree wants, in the
  * order of the owners, before the first call of any. A peer whose
  * owners call nothing gets the plan none, so that a setter that records
@@ -687,7 +1063,8 @@ static void neighbor_plan_write(const struct neighbor_want *want)
 	/* remote-as: peer_as_change() tells the session or resets it */
 	if (identity_differs(peer, want))
 		plan_raise(&plan, BGP_SESSION_RESET, PEER_DOWN_REMOTE_AS_CHANGE, NULL);
-	/* peer-group and timers, software-version: no session action */
+	local_as_plan(peer, want, &plan);
+	/* peer-group, timers and software-version: no session action */
 	families_plan(peer, want, &plan);
 	for (i = 0; i < array_size(flag_rows); i++)
 		if (flag_rows[i].action != BGP_SESSION_NONE && flag_differs(peer, want, i))
@@ -695,6 +1072,8 @@ static void neighbor_plan_write(const struct neighbor_want *want)
 	/* peer_timers_connect_set() restarts a session that is not up */
 	if (connect_retry_differs(peer, want) && !peer_established(peer->connection))
 		plan_raise(&plan, BGP_SESSION_START, PEER_DOWN_NONE, NULL);
+	/* the plain rows of the capability and identity leaves (capability match records none) */
+	capability_plain_plan(peer, want, &plan);
 	/*
 	 * the plain rows of the other session leaves that reset (the link ids act on no session),
 	 * then graceful restart; attributes none
@@ -704,6 +1083,8 @@ static void neighbor_plan_write(const struct neighbor_want *want)
 			plan_raise(&plan, switch_rows[i].action, PEER_DOWN_NONE, NULL);
 	if (gr_resets(peer, want->gr_mode))
 		plan_raise(&plan, BGP_SESSION_RESET, PEER_DOWN_CAPABILITY_CHANGE, NULL);
+	/* role, after graceful restart */
+	role_plan(peer, want, &plan);
 	/* admin-state */
 	if (want->disabled && !admin_disabled(peer))
 		plan_raise(&plan, BGP_SESSION_SHUTDOWN, PEER_DOWN_USER_SHUTDOWN, want->message);
@@ -1016,22 +1397,28 @@ static void attributes_apply(const struct neighbor_want *want)
 	}
 }
 
-
 /*
- * The owners of one peer in their order: remote-as, peer-group, families, timers,
- * software-version, plain rows, admin-state.
+ * The owners of one peer in their order: remote-as, local-as, peer-group,
+ * families, timers, software-version, capability match, plain rows, (TTL to
+ * password, RTT shutdown: not built yet), graceful restart, role, attributes,
+ * admin-state.
  */
 static void neighbor_owners_apply(struct bgp *bgp, const struct neighbor_want *want)
 {
 	identity_apply(bgp, want);
+	local_as_apply(want);
 	membership_apply(bgp, want);
 	families_apply(want);
 	timers_apply(want);
 	soft_version_apply(want);
+	capability_match_apply(want);
 	plain_apply(want);
+	capability_plain_apply(want);
 	session_plain_apply(want);
 	/* graceful restart, after TTL to RTT shutdown */
 	gr_apply(want);
+	/* role, after graceful restart */
+	role_apply(want);
 	/* attributes, after role */
 	attributes_apply(want);
 	admin_apply(want);

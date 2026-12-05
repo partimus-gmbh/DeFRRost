@@ -742,11 +742,18 @@ static const struct {
 };
 
 static const char *const owner_names[] = {
-	[BGP_MODEL_PLAIN] = "plain",	       [BGP_MODEL_IDENTITY] = "identity",
-	[BGP_MODEL_MEMBERSHIP] = "membership", [BGP_MODEL_ADMIN] = "admin",
-	[BGP_MODEL_TIMERS] = "timers",	       [BGP_MODEL_SOFT_VERSION] = "software-version",
-	[BGP_MODEL_FAMILIES] = "families",     [BGP_MODEL_GRACEFUL_RESTART] = "graceful-restart",
+	[BGP_MODEL_PLAIN] = "plain",
+	[BGP_MODEL_IDENTITY] = "identity",
+	[BGP_MODEL_MEMBERSHIP] = "membership",
+	[BGP_MODEL_ADMIN] = "admin",
+	[BGP_MODEL_TIMERS] = "timers",
+	[BGP_MODEL_SOFT_VERSION] = "software-version",
+	[BGP_MODEL_FAMILIES] = "families",
+	[BGP_MODEL_GRACEFUL_RESTART] = "graceful-restart",
 	[BGP_MODEL_ATTRIBUTES] = "attributes",
+	[BGP_MODEL_LOCAL_AS] = "local-as",
+	[BGP_MODEL_CAPABILITY_MATCH] = "capability-match",
+	[BGP_MODEL_ROLE] = "role",
 };
 
 const char *bgp_model_owner_name(enum bgp_model_owner owner)
@@ -758,6 +765,9 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 #define LEAF(p, d, o) { .path = (p), .defaults = (d), .owner = (o) }
 /* The admin-state of a family that neighbor-defaults has. */
 #define FAMILY(name) LEAF("address-family/" name "/admin-state", true, BGP_MODEL_FAMILIES)
+/* A leaf of the unit local-as, which the owner of local-as applies. */
+#define LOCAL_AS(name)                                                                            \
+	{ .path = "local-as/" name, .unit = BGP_MODEL_UNIT_LOCAL_AS, .owner = BGP_MODEL_LOCAL_AS }
 
 /*
  * The leaves of a neighbor that bgpd builds, each with whether
@@ -802,6 +812,22 @@ const struct bgp_model_neighbor_leaf bgp_model_neighbor_leaves[] = {
 	LEAF("link-state-local-link-id", false, BGP_MODEL_PLAIN),
 	LEAF("link-state-remote-link-id", false, BGP_MODEL_PLAIN),
 	LEAF("advertise-routes-back", false, BGP_MODEL_PLAIN),
+	/* capabilities and identity; neighbor-defaults has none of them */
+	LEAF("description", false, BGP_MODEL_PLAIN),
+	LOCAL_AS("as-number"),
+	LOCAL_AS("prepend-on-receive"),
+	LOCAL_AS("prepend-instance-as-on-send"),
+	LOCAL_AS("dual-as"),
+	LEAF("capability/extended-next-hop", false, BGP_MODEL_PLAIN),
+	LEAF("capability/hostname", false, BGP_MODEL_PLAIN),
+	LEAF("capability/negotiation", false, BGP_MODEL_PLAIN),
+	LEAF("capability/ignore-received-capabilities", false, BGP_MODEL_CAPABILITY_MATCH),
+	LEAF("capability/strict-match", false, BGP_MODEL_CAPABILITY_MATCH),
+	LEAF("open-extended-optional-parameters", false, BGP_MODEL_PLAIN),
+	LEAF("local-role", false, BGP_MODEL_ROLE),
+	LEAF("local-role-strict-mode", false, BGP_MODEL_ROLE),
+	LEAF("one-administrative-domain", false, BGP_MODEL_PLAIN),
+	LEAF("aigp", false, BGP_MODEL_PLAIN),
 };
 
 const size_t bgp_model_neighbor_leaves_count = array_size(bgp_model_neighbor_leaves);
@@ -1033,41 +1059,6 @@ bool bgp_model_group_name_refused(const char *name, char *text, size_t size)
 	return false;
 }
 
-
-const char *bgp_model_not_external(uint32_t instance_as, uint32_t confederation,
-				   bool confederation_member, const char *remote_as,
-				   uint32_t local_as)
-{
-	uint32_t remote;
-
-	if (!strcmp(remote_as, "external"))
-		return NULL;
-	if (!strcmp(remote_as, "internal"))
-		return "the session is internal";
-	if (!strcmp(remote_as, "auto"))
-		return "remote-as auto leaves the kind of session to the peer's OPEN";
-	remote = strtoul(remote_as, NULL, 10);
-	/* the AS the peer sees: local-as, else as peer_remote_as() chooses it */
-	if (!local_as)
-		local_as = confederation && !confederation_member && remote != instance_as
-				   ? confederation
-				   : instance_as;
-	if (!local_as)
-		return "the instance has no AS";
-	if (!confederation)
-		return local_as == remote ? "the session is internal" : NULL;
-	if (local_as == remote) {
-		if (instance_as == confederation)
-			return local_as == instance_as ? "the session is internal" : NULL;
-		if (remote == confederation)
-			return "the session is internal";
-		return local_as == confederation ? NULL : "the session is internal";
-	}
-	if (confederation_member)
-		return "the session is to a member of the confederation";
-	return NULL;
-}
-
 /*
  * The attributes no neighbor may list, then the ones only an external one
  * may list (bgp_neighbor_path_attribute_fixed() and
@@ -1122,6 +1113,122 @@ bool bgp_model_attribute_both_refused(uint8_t code, bool discard, bool withdraw,
 }
 
 
+bool bgp_model_local_as_options_refused(bool as_number, bool options, char *text, size_t size)
+{
+	if (as_number || !options)
+		return false;
+	strlcpy(text,
+		"local-as: prepend-on-receive, prepend-instance-as-on-send and dual-as are set only beside as-number",
+		size);
+	return true;
+}
+
+bool bgp_model_local_as_refused(uint32_t local_as, uint32_t instance_as, char *text, size_t size)
+{
+	if (!local_as || local_as != instance_as)
+		return false;
+	snprintfrr(text, size, "local-as/as-number %u is the instance's autonomous-system",
+		   local_as);
+	return true;
+}
+
+bool bgp_model_capability_match_refused(bool ignore, bool strict, char *text, size_t size)
+{
+	if (!ignore || !strict)
+		return false;
+	strlcpy(text,
+		"capability/ignore-received-capabilities and capability/strict-match are both true: they exclude each other",
+		size);
+	return true;
+}
+
+bool bgp_model_role_strict_refused(bool role, bool strict, char *text, size_t size)
+{
+	if (role || !strict)
+		return false;
+	strlcpy(text, "local-role-strict-mode is true without a local-role", size);
+	return true;
+}
+
+/*
+ * peer_calc_sort() for a peer in no group, on the configured values: the
+ * local AS is the local-as, else the one peer_local_as_derive() gives the
+ * peer (the confederation identifier toward an AS outside the
+ * confederation, else the instance's AS). Two departures,
+ * both toward the configuration: internal and external are taken as
+ * written also in a confederation, where peer_calc_sort() compares the
+ * number 0 that bgpd holds for them until the peer's OPEN; and external
+ * in a confederation with members is not decided, a member can open it.
+ */
+enum bgp_model_session bgp_model_session_of(const struct bgp_model_session_in *in)
+{
+	uint32_t local;
+
+	if (!in->instance_as)
+		return BGP_MODEL_SESSION_NO_AS;
+	switch (in->remote) {
+	case BGP_MODEL_REMOTE_AUTO:
+		return BGP_MODEL_SESSION_AUTO;
+	case BGP_MODEL_REMOTE_INTERNAL:
+		return BGP_MODEL_SESSION_INTERNAL;
+	case BGP_MODEL_REMOTE_EXTERNAL:
+		return in->confed_id && in->has_members ? BGP_MODEL_SESSION_EXTERNAL_OR_MEMBER
+							: BGP_MODEL_SESSION_EXTERNAL;
+	case BGP_MODEL_REMOTE_NUMBER:
+		break;
+	}
+
+	local = in->local_as;
+	if (!local)
+		local = in->confed_id && !in->remote_is_member && in->remote_as != in->instance_as
+				? in->confed_id
+				: in->instance_as;
+	if (!in->confed_id)
+		return local == in->remote_as ? BGP_MODEL_SESSION_INTERNAL
+					      : BGP_MODEL_SESSION_EXTERNAL;
+	if (local == in->remote_as) {
+		if (in->instance_as == in->confed_id)
+			return local == in->instance_as ? BGP_MODEL_SESSION_INTERNAL
+							: BGP_MODEL_SESSION_EXTERNAL;
+		if (in->remote_as == in->confed_id)
+			return BGP_MODEL_SESSION_INTERNAL;
+		return local == in->confed_id ? BGP_MODEL_SESSION_EXTERNAL
+					      : BGP_MODEL_SESSION_INTERNAL;
+	}
+	if (in->remote_is_member)
+		return BGP_MODEL_SESSION_CONFED_MEMBER;
+	return BGP_MODEL_SESSION_EXTERNAL;
+}
+
+const char *bgp_model_session_not_external(enum bgp_model_session session)
+{
+	switch (session) {
+	case BGP_MODEL_SESSION_NO_AS:
+	case BGP_MODEL_SESSION_EXTERNAL:
+		return NULL;
+	case BGP_MODEL_SESSION_INTERNAL:
+		return "this one is internal";
+	case BGP_MODEL_SESSION_CONFED_MEMBER:
+		return "this one is to a member AS of the confederation";
+	case BGP_MODEL_SESSION_AUTO:
+		return "remote-as auto leaves the type to the peer's OPEN";
+	case BGP_MODEL_SESSION_EXTERNAL_OR_MEMBER:
+		return "remote-as external can be a member AS of the confederation";
+	}
+	return NULL;
+}
+
+bool bgp_model_external_only_refused(const char *leaf, enum bgp_model_session session, char *text,
+				     size_t size)
+{
+	const char *why = bgp_model_session_not_external(session);
+
+	if (!why)
+		return false;
+	snprintfrr(text, size, "%s needs an external session, %s", leaf, why);
+	return true;
+}
+
 /* The data path of node below entry, without keys: "timers/holdtime". */
 static void relative_path(const struct lyd_node *entry, const struct lyd_node *node, char *path,
 			  size_t size)
@@ -1172,6 +1279,112 @@ static const struct {
 	{ "ipv6", "disable" },
 };
 
+/* The kind of a resolved remote-as text, and its number for a number. */
+static enum bgp_model_remote remote_kind(const char *remote, uint32_t *number)
+{
+	*number = 0;
+	if (!strcmp(remote, "internal"))
+		return BGP_MODEL_REMOTE_INTERNAL;
+	if (!strcmp(remote, "external"))
+		return BGP_MODEL_REMOTE_EXTERNAL;
+	if (!strcmp(remote, "auto"))
+		return BGP_MODEL_REMOTE_AUTO;
+	*number = strtoul(remote, NULL, 10);
+	return BGP_MODEL_REMOTE_NUMBER;
+}
+
+/* The session type of a neighbor of inst with the resolved remote-as remote and local_as. */
+static enum bgp_model_session neighbor_session(const struct lyd_node *inst, const char *remote,
+					       uint32_t local_as)
+{
+	const char *members = "confederation/member-as";
+	struct bgp_model_session_in in = { .local_as = local_as };
+	const struct lyd_node *item;
+
+	in.instance_as = bgp_model_leaf_number(inst, "autonomous-system", 0);
+	in.confed_id = bgp_model_leaf_number(inst, "confederation/identifier", 0);
+	in.remote = remote_kind(remote, &in.remote_as);
+	for (item = bgp_model_item_next(inst, members, NULL); item;
+	     item = bgp_model_item_next(inst, members, item)) {
+		in.has_members = true;
+		if (in.remote == BGP_MODEL_REMOTE_NUMBER &&
+		    yang_dnode_get_uint32(item, NULL) == in.remote_as)
+			in.remote_is_member = true;
+	}
+	return bgp_model_session_of(&in);
+}
+
+/*
+ * The rules on the resolved values of a neighbor: local-as not
+ * the instance's AS, the capability match, the strict mode of the role,
+ * and local-role and one-administrative-domain on an external session
+ * only, decided from the configuration.
+ */
+static bool neighbor_identity_refused(const struct lyd_node *neighbor,
+				      const struct bgp_model_layers *layers, char *text,
+				      size_t size)
+{
+	const struct lyd_node *inst = lyd_parent(neighbor);
+	enum bgp_model_session session;
+	const char *remote, *role;
+	uint32_t local_as;
+	bool oad;
+
+	local_as = bgp_model_inherited_number(layers, "local-as/as-number", 0);
+	if (bgp_model_local_as_refused(local_as,
+				       bgp_model_leaf_number(inst, "autonomous-system", 0), text,
+				       size))
+		return true;
+	if (bgp_model_capability_match_refused(
+		    bgp_model_inherited_bool(layers, "capability/ignore-received-capabilities",
+					     false),
+		    bgp_model_inherited_bool(layers, "capability/strict-match", false), text, size))
+		return true;
+	role = bgp_model_inherited_string(layers, "local-role", NULL);
+	if (bgp_model_role_strict_refused(role != NULL,
+					  bgp_model_inherited_bool(layers,
+								   "local-role-strict-mode", false),
+					  text, size))
+		return true;
+	oad = bgp_model_inherited_bool(layers, "one-administrative-domain", false);
+	remote = bgp_model_inherited_string(layers, "remote-as", NULL);
+	/* without remote-as the neighbor is refused already */
+	if ((!role && !oad) || !remote)
+		return false;
+	session = neighbor_session(inst, remote, local_as);
+	if (role && bgp_model_external_only_refused("local-role", session, text, size))
+		return true;
+	return oad &&
+	       bgp_model_external_only_refused("one-administrative-domain", session, text, size);
+}
+
+/* The local-as options of each neighbor and peer-group entry, layer by layer. */
+static int local_as_layers_validate(const struct lyd_node *base, char *errmsg, size_t errmsg_len)
+{
+	const struct lyd_node *entry;
+	char text[256];
+	bool options;
+
+	LY_LIST_FOR (lyd_child(base), entry) {
+		if (!is_named(entry, "neighbor") && !is_named(entry, "peer-group"))
+			continue;
+		options = bgp_model_written(entry, "local-as/prepend-on-receive") ||
+			  bgp_model_written(entry, "local-as/prepend-instance-as-on-send") ||
+			  bgp_model_written(entry, "local-as/dual-as");
+		if (!bgp_model_local_as_options_refused(bgp_model_written(entry,
+									  "local-as/as-number"),
+							options, text, sizeof(text)))
+			continue;
+		if (is_named(entry, "neighbor"))
+			snprintfrr(errmsg, errmsg_len, "neighbor %s: %s",
+				   yang_dnode_get_string(entry, "address"), text);
+		else
+			snprintfrr(errmsg, errmsg_len, "peer-group %s: %s",
+				   yang_dnode_get_string(entry, "name"), text);
+		return NB_ERR_VALIDATION;
+	}
+	return NB_OK;
+}
 
 /* The two lists of path attribute codes, as the setters of bgpd hold them. */
 static const char *const attribute_lists[] = {
@@ -1188,25 +1401,17 @@ static bool attributes_refused(const struct lyd_node *neighbor,
 			       const struct bgp_model_layers *layers, const char *remote_as,
 			       char *text, size_t size)
 {
-	const struct lyd_node *inst = lyd_parent(neighbor);
-	const struct lyd_node *item, *local;
+	const struct lyd_node *item;
 	bool in[array_size(attribute_lists)][256];
 	const char *not_external;
-	uint32_t remote = strtoul(remote_as, NULL, 10);
 	size_t list;
 	unsigned int code;
 	uint8_t value;
 
-	local = bgp_model_resolve(layers, "local-as/as-number", BGP_MODEL_UNIT_LOCAL_AS, false);
-	not_external =
-		bgp_model_not_external(bgp_model_leaf_number(inst, "autonomous-system", 0),
-				       bgp_model_leaf_number(inst, "confederation/identifier", 0),
-				       remote &&
-					       yang_dnode_existsf(inst,
-								  "confederation/member-as[.='%u']",
-								  remote),
-				       remote_as,
-				       bgp_model_leaf_number(local, "local-as/as-number", 0));
+	/* the session type (bgp_model_session_of()) */
+	not_external = bgp_model_session_not_external(
+		neighbor_session(lyd_parent(neighbor), remote_as,
+				 bgp_model_inherited_number(layers, "local-as/as-number", 0)));
 
 	memset(in, 0, sizeof(in));
 	for (list = 0; list < array_size(attribute_lists); list++) {
@@ -1258,6 +1463,9 @@ static int neighbor_validate(const struct lyd_node *neighbor, char *errmsg, size
 		refused = bgp_model_unicast_labeled_refused(one_of[i].afi, unicast, labeled, text,
 							    sizeof(text));
 	}
+	/* before the attributes: their sort reads local-as, which must not be the instance's AS */
+	if (!refused)
+		refused = neighbor_identity_refused(neighbor, &layers, text, sizeof(text));
 	if (!refused)
 		refused = attributes_refused(neighbor, &layers, remote_as, text, sizeof(text));
 	if (!refused)
@@ -1296,6 +1504,7 @@ static int neighbors_validate(const struct lyd_node *base, char *errmsg, size_t 
 		if (leaf)
 			return not_built_refused(leaf, errmsg, errmsg_len);
 	}
+	ret = local_as_layers_validate(base, errmsg, errmsg_len);
 	LY_LIST_FOR (lyd_child(base), entry)
 		if (ret == NB_OK && is_named(entry, "peer-group"))
 			ret = group_validate(entry, errmsg, errmsg_len);

@@ -323,13 +323,18 @@ module frr-bgp {
 
     container local-as {
       description
-        "Present another AS to this peer than the instance's.";
+        "Present another AS to this peer than the instance's. The four
+         leaves inherit as one unit: all come from the nearest layer
+         that sets as-number. An option set at a layer that does not
+         set as-number there is refused, so an option never changes an
+         AS of another layer. A change of any of them resets the
+         session.";
       leaf as-number {
         type as-number;
         frr-cli:compact-form "as-number";
         description
-          "AS used toward the peer. Unset: the instance's AS, the other
-           leaves have no effect.";
+          "AS used toward the peer. Not the instance's AS (refused).
+           Unset: the instance's AS, the other leaves have no effect.";
       }
       leaf prepend-on-receive {
         type boolean;
@@ -346,8 +351,9 @@ module frr-bgp {
       leaf dual-as {
         type boolean;
         description
-          "The peer may open the session with the local AS or with the
-           instance's AS. Unset: false.";
+          "The peer may expect the local AS or the instance's AS: after
+           a NOTIFICATION 'Bad Peer AS' the next OPEN carries the other
+           one. Unset: false.";
       }
     }
 
@@ -592,20 +598,25 @@ module frr-bgp {
           type boolean;
           description
             "Extended next hop encoding (RFC 8950): IPv4 routes with an
-             IPv6 next hop. Unset: true for an interface neighbor, else
+             IPv6 next hop, announced on a session over IPv6. A change
+             resets the session unless both announced the dynamic
+             capability. Unset: true for an interface neighbor, else
              false.";
         }
         leaf hostname {
           type boolean;
           description
             "Hostname capability: the OPEN carries this router's
-             hostname and domain name. Unset: true.";
+             hostname and domain name. A change reaches the peer with
+             the dynamic capability where both announced it, else at
+             the next OPEN. Unset: true.";
         }
         leaf negotiation {
           type boolean;
           description
             "The OPEN carries capabilities. false: none, for peers that
-             refuse capabilities. Unset: true.";
+             refuse capabilities. A change takes effect at the next
+             OPEN. Unset: true.";
         }
         leaf ignore-received-capabilities {
           type boolean;
@@ -615,13 +626,17 @@ module frr-bgp {
           }
           description
             "The peer's capabilities are ignored and the configured
-             address families are used. Unset: false.";
+             address families are used. Not true together with
+             strict-match, also where the two come from different
+             layers (refused). A change takes effect at the next OPEN.
+             Unset: false.";
         }
         leaf strict-match {
           type boolean;
           description
-            "The session is refused when the peer's capabilities differ
-             from this router's. Unset: false.";
+            "The session is refused when the peer's address families
+             differ from this router's. A change takes effect at the
+             next OPEN. Unset: false.";
         }
       }
     }
@@ -630,7 +645,8 @@ module frr-bgp {
       type boolean;
       description
         "The OPEN uses the extended optional parameters length (RFC
-         9072) even when the parameters fit the short one. Unset: false.";
+         9072) even when the parameters fit the short one. A change
+         resets the session. Unset: false.";
     }
 
     leaf local-role {
@@ -658,15 +674,21 @@ module frr-bgp {
       }
       description
         "BGP role of this router on the session (RFC 9234). The OTC
-         attribute keeps routes from leaking. Unset: no role, no Role
-         capability.";
+         attribute keeps routes from leaking. For an external session
+         only, as the configuration decides it from the instance's AS,
+         the confederation, remote-as and local-as: refused where it is
+         internal or to a member AS of the confederation, with remote-as
+         auto, and with remote-as external in a confederation with
+         members. Unset: no role, no Role capability.";
     }
 
     leaf local-role-strict-mode {
       type boolean;
       description
         "The session is refused unless the peer announces a role that
-         fits local-role. Unset: false.";
+         fits local-role. true needs a local-role (refused without).
+         Turned on while the peer announced no role, it resets the
+         session. Unset: false.";
     }
 
     leaf one-administrative-domain {
@@ -674,14 +696,18 @@ module frr-bgp {
       description
         "The eBGP session is treated as inside one administrative domain
          (EBGP-OAD, draft-ietf-idr-one-administrative-domain): some
-         attributes pass as within an AS. Unset: false.";
+         attributes pass as within an AS. true is refused where the
+         session is not external, as for local-role. A change sends the
+         routes again and asks the peer for its routes, the session
+         stays. Unset: false.";
     }
 
     leaf aigp {
       type boolean;
       description
         "The AIGP attribute (RFC 7311) is sent to and accepted from this
-         peer. Unset: false (always for iBGP).";
+         peer. A change resets the session. Unset: false (always for
+         iBGP).";
     }
 
     leaf graceful-shutdown {
@@ -742,8 +768,8 @@ module frr-bgp {
          MULTI_EXIT_DISC 4, MP_REACH_NLRI 14, MP_UNREACH_NLRI 15,
          EXT_COMMUNITIES 16, OTC 35) cannot be listed, LOCAL_PREF 5,
          ORIGINATOR_ID 9 and CLUSTER_LIST 10 only for an external
-         session (not internal, not to a confederation member, not
-         remote-as auto). A code cannot be in this list and in
+         session, decided as for local-role. A code cannot be in this
+         list and in
          treat-as-withdraw-attributes. The list of the nearest layer
          with an item replaces the farther ones whole; an empty list
          cannot be written, so a neighbor without items takes its
