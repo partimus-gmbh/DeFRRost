@@ -13,12 +13,12 @@ interface neighbor, every range of dynamic neighbors and every neighbor or
 peer-group of a view, each by the path of the leaf; and the rules on the
 resolved values of a neighbor: remote-as from the neighbor or its
 peer-group, a shutdown message of at most 255 bytes, unicast and labeled
-unicast of one AFI not both, so that mgmtd does not take them while bgpd
-ignores them. Each refused commit leaves running and candidate as they
+unicast of one AFI not both. Before this, mgmtd took all of these and bgpd
+ignored them. Each refused commit leaves running and candidate as they
 were, and with bgpd running, what bgpd holds ("show bgp state-text").
 
-bgpd does not apply a neighbor that is accepted: no session is tested
-here.
+No session is tested here: the other modules of this suite test what
+bgpd makes of an accepted neighbor.
 """
 
 import pytest
