@@ -24,10 +24,10 @@
  * - labeled unicast not of the family in a view and a tenant,
  *   every node bgpd builds there in the base instance included; an l3vpn
  *   without BGP taken;
- * - the instance leaves of a tenant taken, its neighbors and peer-groups
- *   not built, its AS its own or the base instance's, its instance rules
- *   with the values of all-instances, no l3vpn named "base", no tenant
- *   on the default VRF by the name of the process;
+ * - the instance leaves of a tenant taken (and its neighbors and
+ *   peer-groups too), its AS its own or the base instance's, its
+ *   instance rules with the values of all-instances, no l3vpn named
+ *   "base", no tenant on the default VRF by the name of the process;
  * - the families of a tenant taken with the rules of the base instance's,
  *   its vpn-leaking and the route-maps not built.
  *
@@ -995,13 +995,12 @@ static void tenant_instance_cases(void)
 	refused("tenant instance: a tenant without an AS beside a base instance without one",
 		WITH_BASE("\"router-id\":\"192.0.2.2\"", "\"router-id\":\"192.0.2.1\""),
 		"l3vpn t1: " BGP_MODEL_TENANT_NO_AS);
-	/* remote-as: the YANG takes no neighbor without it or a peer-group */
-	refused("tenant instance: a neighbor of a tenant is not built",
-		TENANT(TENANT_AS ",\"neighbor\":[{\"address\":\"192.0.2.9\",\"remote-as\":65009}]"),
-		TENANT_BGP "neighbor[address='192.0.2.9']/remote-as: " BGP_MODEL_NOT_BUILT);
-	refused("tenant instance: a peer-group of a tenant is not built",
-		TENANT(TENANT_AS ",\"peer-group\":[{\"name\":\"PG\"}]"),
-		TENANT_BGP "peer-group[name='PG']: " BGP_MODEL_NOT_BUILT);
+	/* a tenant's neighbors and peer-groups are built */
+	accepted("tenant neighbor: a neighbor of a tenant is built",
+		 TENANT(TENANT_AS
+			",\"neighbor\":[{\"address\":\"192.0.2.9\",\"remote-as\":65009}]"));
+	accepted("tenant neighbor: a peer-group of a tenant is built",
+		 TENANT(TENANT_AS ",\"peer-group\":[{\"name\":\"PG\"}]"));
 	refused("tenant instance: router-id 0.0.0.0 of a tenant",
 		TENANT(TENANT_AS ",\"router-id\":\"0.0.0.0\""),
 		"l3vpn t1: router-id 0.0.0.0 is no BGP identifier: remove router-id to let zebra choose one");

@@ -174,6 +174,9 @@ def cold_start(router, check, what):
     try:
         assert "[OK]" in router.vtysh_cmd("write memory")
         router.stop()
+        # the start would flush every address, also those a test gave a
+        # VRF's interface by hand: they are the topology, not configuration
+        router.net.skip_remove_ips = True
         router.start()
         config_loads_ok(router)
         wait_for(backend(router), "bgpd did not come back")
