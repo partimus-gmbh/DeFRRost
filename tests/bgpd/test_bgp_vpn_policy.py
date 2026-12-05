@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestBgpVpnPolicy(frrtest.TestMultiOut):
+    program = "./test_bgp_vpn_policy"
+
+
+# The cases, in the order the program prints them.
+for case in [
+    "the same value again, the RD, while RED leaks",
+    "the same value again, the next hop, while RED leaks",
+    "the same value again, the import route-targets, while RED leaks",
+    "the same value again, the export route-targets, while RED leaks",
+    "the same value again, the route-map, while RED leaks",
+    "the same value again, the label mode, while RED leaks",
+    "the same value again, no label, while RED has none",
+    "a removal without a value, no rd vpn export",
+    "a removal without a value, no rt vpn import",
+    "a removal without a value, no route-target vpn both",
+    "a removal without a value, no route-map vpn import",
+    "a removal without a value, no route-map vpn export",
+    "the manual label, set, the label manager refusing",
+    "the manual label, the predicate asks zebra nothing",
+    "import vrf, refused while RED exports to the VPN",
+    "import vrf, refused while RED has a label staged",
+    "import vrf, refused while RED has the label mode staged",
+    "import vrf, two sources sharing a route-target",
+    "import vrf, no RED, GREEN stays",
+    "import vrf, no GREEN, the last source",
+    "the leak hold, an importer and an exporter, one release",
+    "accept-own, RED's export route-targets set",
+    "accept-own, the same again",
+    "the prune, import route-targets changed, the VPN table not retaining",
+]:
+    TestBgpVpnPolicy.okfail(case)
