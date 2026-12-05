@@ -1306,6 +1306,96 @@ static void parse_test(struct peer *peer, struct test_segment *t, int type)
 static struct bgp *bgp;
 static as_t asn = 100;
 
+/*
+ * The sending side: build the capabilities of an OPEN for a neighbor with
+ * the given family (AFI_UNSPEC: none, as a neighbor whose families are not
+ * activated yet) and graceful restart, in both option-length modes. Every
+ * capability must pass the receiver's own minimum length (cap_minsizes):
+ * ADD-PATH and Paths-Limit carry one or more tuples (RFC 7911 section 4) and
+ * so go out only with a family; GR and LLGR may carry none (RFC 4724
+ * section 3, RFC 9494 section 3.1) and go out in either case.
+ */
+static void open_send_test(const char *name, const char *desc, afi_t afi, safi_t safi,
+			   bool ext_opt_params)
+{
+	struct peer *p = peer_create_accept(bgp, NULL);
+	struct stream *s = stream_new(BGP_MAX_PACKET_SIZE);
+	bool with_family = afi != AFI_UNSPEC;
+	bool addpath = false, paths_limit = false, gr = false, llgr = false;
+	int oldfailed = failed;
+	size_t pos, end;
+
+	p->host = (char *)"bar";
+	SET_FLAG(p->sflags, PEER_STATUS_CAPABILITY_OPEN);
+	SET_FLAG(p->flags, PEER_FLAG_GRACEFUL_RESTART);
+	/* a fixed-size capability, its option length in both modes */
+	SET_FLAG(p->flags, PEER_FLAG_ROLE);
+	p->local_role = ROLE_PROVIDER;
+	if (with_family)
+		p->afc[afi][safi] = 1;
+
+	printf("%s: %s\n", name, desc);
+
+	bgp_open_capability(s, p->connection, ext_opt_params);
+
+	/* Non-Ext OP Len, or its marker, Type and the 2-octet length */
+	pos = ext_opt_params ? 4 : 1;
+	end = stream_get_endp(s);
+	while (pos < end) {
+		size_t hdr = ext_opt_params ? 3 : 2;
+		size_t opt_len = ext_opt_params ? stream_getw_from(s, pos + 1)
+						: stream_getc_from(s, pos + 1);
+		uint8_t code = stream_getc_from(s, pos + hdr);
+		uint8_t cap_len = stream_getc_from(s, pos + hdr + 1);
+
+		printf("capability %u (%s), length %u\n", code,
+		       lookup_msg(capcode_str, code, "unknown"), cap_len);
+
+		if (stream_getc_from(s, pos) != BGP_OPEN_OPT_CAP || opt_len != cap_len + 2u ||
+		    pos + hdr + opt_len > end) {
+			printf("option length %zu does not hold the capability\n", opt_len);
+			failed++;
+			break;
+		}
+		if (code < cap_minsizes_count && cap_len < cap_minsizes[code]) {
+			printf("length %u below the receiver's minimum %zu\n", cap_len,
+			       cap_minsizes[code]);
+			failed++;
+		}
+
+		addpath |= code == CAPABILITY_CODE_ADDPATH;
+		paths_limit |= code == CAPABILITY_CODE_PATHS_LIMIT;
+		gr |= code == CAPABILITY_CODE_RESTART;
+		llgr |= code == CAPABILITY_CODE_LLGR;
+		pos += hdr + opt_len;
+	}
+
+	printf("ADD-PATH %s, Paths-Limit %s (expected %s), GR %s, LLGR %s (expected yes)\n",
+	       addpath ? "yes" : "no", paths_limit ? "yes" : "no", with_family ? "yes" : "no",
+	       gr ? "yes" : "no", llgr ? "yes" : "no");
+	if (addpath != with_family || paths_limit != with_family || !gr || !llgr)
+		failed++;
+	/* the flags say what went out */
+	if (!!CHECK_FLAG(p->cap, PEER_CAP_ADDPATH_ADV) != addpath ||
+	    !!CHECK_FLAG(p->cap, PEER_CAP_PATHS_LIMIT_ADV) != paths_limit) {
+		printf("advertised flags differ from the OPEN\n");
+		failed++;
+	}
+
+	stream_free(s);
+
+	if (tty)
+		printf("%s", (failed > oldfailed) ? VT100_RED "failed!" VT100_RESET
+						  : VT100_GREEN "OK" VT100_RESET);
+	else
+		printf("%s", (failed > oldfailed) ? "failed!" : "OK");
+
+	if (failed)
+		printf(" (%u)", failed);
+
+	printf("\n\n");
+}
+
 int main(void)
 {
 	struct peer *peer;
@@ -1395,6 +1485,17 @@ int main(void)
 	paths_limit_dup_test(peer, &paths_limit_dup_msgs[10], DYNCAP, false, 0, 0);
 
 	dyncap_safi_test(peer, &dyncap_safi_msg);
+
+	open_send_test("OPEN-nofamily", "OPEN of a neighbor with no family", AFI_UNSPEC,
+		       SAFI_UNSPEC, false);
+	open_send_test("OPEN-nofamily-ext",
+		       "OPEN of a neighbor with no family, extended optional parameters",
+		       AFI_UNSPEC, SAFI_UNSPEC, true);
+	open_send_test("OPEN-evpn", "OPEN of a neighbor with L2VPN/EVPN", AFI_L2VPN, SAFI_EVPN,
+		       false);
+	open_send_test("OPEN-evpn-ext",
+		       "OPEN of a neighbor with L2VPN/EVPN, extended optional parameters",
+		       AFI_L2VPN, SAFI_EVPN, true);
 
 	printf("failures: %d\n", failed);
 	return failed;

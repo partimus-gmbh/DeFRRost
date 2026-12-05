@@ -101,3 +101,11 @@ TestCapability.okfail(
 TestCapability.okfail(
     "DynCap-SAFI: Dynamic Capability Message, GR, LLGR and Paths-Limit with IANA SAFIs"
 )
+TestCapability.okfail("OPEN-nofamily: OPEN of a neighbor with no family")
+TestCapability.okfail(
+    "OPEN-nofamily-ext: OPEN of a neighbor with no family, extended optional parameters"
+)
+TestCapability.okfail("OPEN-evpn: OPEN of a neighbor with L2VPN/EVPN")
+TestCapability.okfail(
+    "OPEN-evpn-ext: OPEN of a neighbor with L2VPN/EVPN, extended optional parameters"
+)
