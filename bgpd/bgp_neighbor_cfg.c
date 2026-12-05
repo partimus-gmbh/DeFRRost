@@ -2271,3 +2271,55 @@ enum bgp_cfg_result bgp_neighbor_ls_remote_link_id_unset(struct peer *peer)
 
 	return BGP_CFG_OK;
 }
+
+enum bgp_cfg_result bgp_neighbor_bfd_apply(struct peer *peer, const struct bgp_neighbor_bfd *wanted)
+{
+	assert(!peer->group && !CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP));
+
+	bgp_peer_configure_bfd(peer, true);
+
+	peer->bfd_config->detection_multiplier = wanted->detect_multiplier;
+	peer->bfd_config->min_rx = wanted->min_rx;
+	peer->bfd_config->min_tx = wanted->min_tx;
+	peer->bfd_config->cbit = wanted->cbit;
+	peer->bfd_config->hold_time = wanted->hold_time;
+	strlcpy(peer->bfd_config->profile, wanted->profile, sizeof(peer->bfd_config->profile));
+	/* before the apply: the source of a strict session is chosen by it (bgp_peer_bfd_sync()) */
+	if (wanted->strict)
+		peer_flag_set(peer, PEER_FLAG_BFD_STRICT);
+	else
+		peer_flag_unset(peer, PEER_FLAG_BFD_STRICT);
+
+	bgp_peer_config_apply(peer, NULL);
+
+	/* a connection held for strict mode waits for nothing any more */
+	if (!wanted->strict && CHECK_FLAG(peer->sflags, PEER_STATUS_BFD_STRICT_HOLD))
+		bgp_bfd_strict_hold_release(peer);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_bfd_remove(struct peer *peer)
+{
+	assert(!peer->group && !CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP));
+
+	/* the removal cancels the hold timer: a held connection would wait for ever */
+	bgp_peer_remove_bfd_config(peer);
+	peer_flag_unset(peer, PEER_FLAG_BFD_STRICT);
+	if (CHECK_FLAG(peer->sflags, PEER_STATUS_BFD_STRICT_HOLD))
+		bgp_bfd_strict_hold_release(peer);
+
+	return BGP_CFG_OK;
+}
+
+enum bgp_cfg_result bgp_neighbor_password_install(struct peer *peer, struct bgp_cfg_out *out)
+{
+	assert(!peer->group && !CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP));
+
+	if (BGP_CONNECTION_SU_UNSPEC(peer->connection))
+		return BGP_CFG_OK;
+	if (bgp_md5_set(peer->connection) < 0)
+		return bgp_neighbor_refused(BGP_ERR_TCPSIG_FAILED, out);
+
+	return BGP_CFG_OK;
+}

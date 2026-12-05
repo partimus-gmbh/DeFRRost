@@ -26,6 +26,7 @@
 
 #include <zebra.h>
 
+#include "bfd.h"
 #include "hash.h"
 #include "jhash.h"
 #include "linklist.h"
@@ -297,6 +298,33 @@ struct neighbor_want {
 	/* plain rows */
 	bool flags[array_size(flag_rows)];
 	uint32_t connect_retry;
+	/* TTL: the hop counts of the unit, 0 for none; at most one is set */
+	int multihop;
+	int gtsm;
+	/* source: an address, an interface, or neither */
+	bool source_addr_set;
+	union sockunion source_addr;
+	const char *source_if;
+	/* BFD: whether BFD resolves enabled, and then its whole configuration */
+	bool bfd;
+	struct bgp_neighbor_bfd bfd_config;
+	/* password: NULL for none */
+	const char *password;
+	/* RTT shutdown: threshold 0 for off */
+	int rtt;
+	uint8_t rtt_count;
+	/* the plain rows of the transport leaves; a value counts only where its leaf resolves */
+	bool port_set;
+	uint16_t port;
+	const char *bind_if;
+	bool tcp_mss_set;
+	uint32_t tcp_mss;
+	bool ip_transparent;
+	bool connected_check;
+	bool delay_open_set;
+	uint32_t delay_open;
+	bool routeadv_set;
+	uint32_t routeadv;
 	/* the flags of switch_rows[] and the ids of link_id_rows[] (0: unset) */
 	bool switches[array_size(switch_rows)];
 	uint32_t link_ids[array_size(link_id_rows)];
@@ -347,6 +375,28 @@ static const struct {
 	{ "capability/software-version", BGP_MODEL_SOFT_VERSION },
 	{ "capability/software-version-latest-encoding", BGP_MODEL_SOFT_VERSION },
 	{ CONNECT_RETRY, BGP_MODEL_PLAIN },
+	{ "ebgp-multihop", BGP_MODEL_TTL },
+	{ "ttl-security-hops", BGP_MODEL_TTL },
+	{ "transport/source-address", BGP_MODEL_SOURCE },
+	{ "transport/source-interface", BGP_MODEL_SOURCE },
+	{ "bfd/enabled", BGP_MODEL_BFD },
+	{ "bfd/profile", BGP_MODEL_BFD },
+	{ "bfd/detect-multiplier", BGP_MODEL_BFD },
+	{ "bfd/receive-interval", BGP_MODEL_BFD },
+	{ "bfd/transmit-interval", BGP_MODEL_BFD },
+	{ "bfd/check-control-plane-failure", BGP_MODEL_BFD },
+	{ "bfd/wait-for-bfd-up", BGP_MODEL_BFD },
+	{ "bfd/wait-for-bfd-up-time", BGP_MODEL_BFD },
+	{ "tcp-md5-password", BGP_MODEL_PASSWORD },
+	{ "shutdown-on-high-rtt/threshold", BGP_MODEL_RTT },
+	{ "shutdown-on-high-rtt/count", BGP_MODEL_RTT },
+	{ "transport/remote-port", BGP_MODEL_PLAIN },
+	{ "transport/bind-interface", BGP_MODEL_PLAIN },
+	{ "transport/tcp-mss", BGP_MODEL_PLAIN },
+	{ "transport/ip-transparent", BGP_MODEL_PLAIN },
+	{ "connected-check", BGP_MODEL_PLAIN },
+	{ "timers/delay-open", BGP_MODEL_PLAIN },
+	{ "timers/advertisement-interval", BGP_MODEL_PLAIN },
 	{ GR_MODE, BGP_MODEL_GRACEFUL_RESTART },
 	{ "discard-attributes", BGP_MODEL_ATTRIBUTES },
 	{ "treat-as-withdraw-attributes", BGP_MODEL_ATTRIBUTES },
@@ -531,11 +581,88 @@ static bool admin_disabled(const struct peer *peer)
 	return CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN);
 }
 
+/* The byte rules of the shared rules count what bgpd holds. */
+_Static_assert(BGP_MODEL_PASSWORD_MAX == PEER_PASSWORD_MAXLEN,
+	       "the rules count the bytes of a password as bgpd does");
+_Static_assert(BGP_MODEL_BFD_PROFILE_MAX == BFD_PROFILE_NAME_LEN - 1,
+	       "the rules count the bytes of a BFD profile as bgpd holds them");
+
+/* shutdown-on-high-rtt/count where no layer writes it (the YANG's "Unset: 5") */
+#define RTT_COUNT_DFLT 5
 
 /*
- * The plain rows of the other session leaves: the flag against its resolved state, the id against
- * its value.
+ * BFD: the BFD configuration of a neighbor whose bfd/enabled resolves
+ * true. Each option resolves alone; unset, it takes bgpd's default
+ * (BFD_DEF_*, bgp_peer_bfd_reset()). The hold time counts only with
+ * wait-for-bfd-up.
  */
+static void bfd_resolve(const struct bgp_model_layers *layers, struct bgp_neighbor_bfd *bfd)
+{
+	bfd->detect_multiplier = bgp_model_inherited_number(layers, "bfd/detect-multiplier",
+							    BFD_DEF_DETECT_MULT);
+	bfd->min_rx = bgp_model_inherited_number(layers, "bfd/receive-interval", BFD_DEF_MIN_RX);
+	bfd->min_tx = bgp_model_inherited_number(layers, "bfd/transmit-interval", BFD_DEF_MIN_TX);
+	bfd->cbit = bgp_model_inherited_bool(layers, "bfd/check-control-plane-failure", false);
+	bfd->strict = bgp_model_inherited_bool(layers, "bfd/wait-for-bfd-up", false);
+	bfd->hold_time = bfd->strict
+				 ? bgp_model_inherited_number(layers, "bfd/wait-for-bfd-up-time",
+							      BFD_DEF_STRICT_HOLD_TIME)
+				 : BFD_DEF_STRICT_HOLD_TIME;
+	/* the rules refuse a longer name: nothing is cut here */
+	strlcpy(bfd->profile, bgp_model_inherited_string(layers, "bfd/profile", ""),
+		sizeof(bfd->profile));
+}
+
+/*
+ * The transport leaves into want: false where the tree holds what the
+ * schema should not let through (an address that does not parse).
+ */
+static bool transport_resolve(const struct bgp_model_layers *layers, struct neighbor_want *want)
+{
+	const char *addr;
+
+	/* TTL: both from the layer that writes either key, the other at none */
+	want->multihop = bgp_model_inherited_number(layers, "ebgp-multihop", 0);
+	want->gtsm = bgp_model_inherited_number(layers, "ttl-security-hops", 0);
+
+	/* source: likewise */
+	addr = bgp_model_inherited_string(layers, "transport/source-address", NULL);
+	if (addr && str2sockunion(addr, &want->source_addr) < 0) {
+		zlog_err("BGP model: neighbor %s: source-address %s does not parse, not applied",
+			 want->address, addr);
+		return false;
+	}
+	want->source_addr_set = addr != NULL;
+	want->source_if = bgp_model_inherited_string(layers, "transport/source-interface", NULL);
+
+	/* BFD: absent unless enabled resolves true */
+	want->bfd = bgp_model_inherited_bool(layers, "bfd/enabled", false);
+	if (want->bfd)
+		bfd_resolve(layers, &want->bfd_config);
+
+	want->password = bgp_model_inherited_string(layers, "tcp-md5-password", NULL);
+
+	/* RTT shutdown: each alone; the count counts only with a threshold */
+	want->rtt = bgp_model_inherited_number(layers, "shutdown-on-high-rtt/threshold", 0);
+	want->rtt_count = bgp_model_inherited_number(layers, "shutdown-on-high-rtt/count",
+						     RTT_COUNT_DFLT);
+
+	/* the plain rows */
+	want->port_set = bgp_model_inherited(layers, "transport/remote-port") != NULL;
+	want->port = bgp_model_inherited_number(layers, "transport/remote-port", BGP_PORT_DEFAULT);
+	want->bind_if = bgp_model_inherited_string(layers, "transport/bind-interface", NULL);
+	want->tcp_mss_set = bgp_model_inherited(layers, "transport/tcp-mss") != NULL;
+	want->tcp_mss = bgp_model_inherited_number(layers, "transport/tcp-mss", 0);
+	want->ip_transparent = bgp_model_inherited_bool(layers, "transport/ip-transparent", false);
+	want->connected_check = bgp_model_inherited_bool(layers, "connected-check", true);
+	want->delay_open_set = bgp_model_inherited(layers, "timers/delay-open") != NULL;
+	want->delay_open = bgp_model_inherited_number(layers, "timers/delay-open", 0);
+	want->routeadv_set = bgp_model_inherited(layers, "timers/advertisement-interval") != NULL;
+	want->routeadv = bgp_model_inherited_number(layers, "timers/advertisement-interval", 0);
+	return true;
+}
+
+/* The plain rows of the other session leaves: a flag against its state, an id against its value. */
 static bool switch_differs(const struct peer *peer, const struct neighbor_want *want, size_t row)
 {
 	return !!CHECK_FLAG(peer->flags, switch_rows[row].flag) != want->switches[row];
@@ -804,6 +931,8 @@ static void neighbor_resolve(struct bgp *bgp, const struct lyd_node *entry,
 	}
 	want->connect_retry = bgp_model_inherited_number(&layers, CONNECT_RETRY,
 							 DFLT_BGP_CONNECT_RETRY);
+	if (!transport_resolve(&layers, want))
+		want->skip = true;
 	session_resolve(&layers, want);
 	capability_resolve(&layers, want);
 }
@@ -1041,6 +1170,349 @@ static void role_apply(const struct neighbor_want *want)
 		bgp_neighbor_role_set(peer, want->local_role, want->role_strict, &out), &out);
 }
 
+static bool has_flag(const struct peer *peer, uint64_t flag)
+{
+	return CHECK_FLAG(peer->flags, flag);
+}
+
+/* TTL: the configured hop count of ebgp-multihop, 0 for none (never peer->ttl: bgpd derives it). */
+static int multihop_of(const struct peer *peer)
+{
+	return has_flag(peer, PEER_FLAG_EBGP_MULTIHOP) ? peer->cfg_ttl : 0;
+}
+
+static bool ttl_differs(const struct peer *peer, const struct neighbor_want *want)
+{
+	return multihop_of(peer) != want->multihop || peer->gtsm_hops != want->gtsm;
+}
+
+/* The TTL that peer_ttl_update() derives from the two hop counts. */
+static int ttl_derived(const struct peer *peer, int multihop, int gtsm)
+{
+	if (peer->sort == BGP_PEER_IBGP || gtsm != BGP_GTSM_HOPS_DISABLED)
+		return MAXTTL;
+	return multihop ? multihop : BGP_DEFAULT_TTL;
+}
+
+/* One step of ttl_apply(): whether it changes the TTL, which resets the session. */
+static bool ttl_step(int *ttl, int next)
+{
+	bool changed = *ttl != next;
+
+	*ttl = next;
+	return changed;
+}
+
+/*
+ * The plan of TTL: the steps of ttl_apply() one by one, with the TTL each setter
+ * leaves. A step that changes it resets the session (peer_ttl_apply() of
+ * peer_cfg_ttl_set(), peer_ebgp_multihop_set() and _unset() without
+ * record_cfg), so a move from one arm to the other that passes a TTL of 1
+ * resets it also where it ends at the TTL it began with. An internal peer
+ * keeps MAXTTL and gets no reset from any step (ttl-security only sets
+ * the socket's minimum there), and neither does a change of ttl-security
+ * that keeps it on.
+ */
+static void ttl_plan(const struct peer *peer, const struct neighbor_want *want,
+		     struct neighbor_plan *plan)
+{
+	int multihop = multihop_of(peer), gtsm = peer->gtsm_hops;
+	int ttl = ttl_derived(peer, multihop, gtsm);
+	bool reset = false;
+
+	if (!ttl_differs(peer, want) || peer->sort == BGP_PEER_IBGP)
+		return;
+	/* peer_ttl_security_hops_unset() derives it again for an external peer only */
+	if (gtsm && !want->gtsm) {
+		gtsm = BGP_GTSM_HOPS_DISABLED;
+		if (peer->sort == BGP_PEER_EBGP)
+			reset |= ttl_step(&ttl, ttl_derived(peer, multihop, gtsm));
+	}
+	if (multihop && !want->multihop) {
+		multihop = 0;
+		reset |= ttl_step(&ttl, ttl_derived(peer, multihop, gtsm));
+	}
+	if (want->multihop && multihop != want->multihop) {
+		multihop = want->multihop;
+		reset |= ttl_step(&ttl, ttl_derived(peer, multihop, gtsm));
+	}
+	/* the first ttl-security: peer_ebgp_multihop_set(peer, MAXTTL, false) */
+	if (want->gtsm && !gtsm)
+		reset |= ttl_step(&ttl, MAXTTL);
+	if (reset)
+		plan_raise(plan, BGP_SESSION_RESET, PEER_DOWN_MULTIHOP_CHANGE, NULL);
+}
+
+/* source: the source peer holds (update_source or update_if, with the flag). */
+static bool source_differs(const struct peer *peer, const struct neighbor_want *want)
+{
+	if (want->source_addr_set)
+		return !peer->update_source ||
+		       sockunion_cmp(peer->update_source, &want->source_addr) != 0;
+	if (want->source_if)
+		return !peer->update_if || strcmp(peer->update_if, want->source_if) != 0;
+	return has_flag(peer, PEER_FLAG_UPDATE_SOURCE);
+}
+
+/* BFD: bfd_config absent is BFD off; strict mode is the flag. */
+static bool bfd_differs(const struct peer *peer, const struct neighbor_want *want)
+{
+	const struct bgp_neighbor_bfd *bfd = &want->bfd_config;
+	bool strict = has_flag(peer, PEER_FLAG_BFD_STRICT);
+
+	if (!want->bfd)
+		return peer->bfd_config || strict;
+	if (!peer->bfd_config)
+		return true;
+	return peer->bfd_config->detection_multiplier != bfd->detect_multiplier ||
+	       peer->bfd_config->min_rx != bfd->min_rx ||
+	       peer->bfd_config->min_tx != bfd->min_tx || peer->bfd_config->cbit != bfd->cbit ||
+	       strict != bfd->strict || peer->bfd_config->hold_time != bfd->hold_time ||
+	       strcmp(peer->bfd_config->profile, bfd->profile) != 0;
+}
+
+/* password: the stored key; whether it is installed is the other half (md5_installed). */
+static bool password_differs(const struct peer *peer, const struct neighbor_want *want)
+{
+	return !text_equal(peer->password, want->password);
+}
+
+/*
+ * RTT shutdown: the configured threshold and count with their flag, never the
+ * latch of a trip (PEER_STATUS_RTT_SHUTDOWN) nor what a session counted.
+ */
+static bool rtt_differs(const struct peer *peer, const struct neighbor_want *want)
+{
+	bool on = has_flag(peer, PEER_FLAG_RTT_SHUTDOWN);
+
+	if (on != (want->rtt != 0))
+		return true;
+	return on &&
+	       (peer->rtt_expected != want->rtt || peer->rtt_keepalive_conf != want->rtt_count);
+}
+
+/* The plain rows of the transport leaves: a flag, and the value it holds where it is set. */
+static bool port_differs(const struct peer *peer, const struct neighbor_want *want)
+{
+	return has_flag(peer, PEER_FLAG_PORT) != want->port_set ||
+	       (want->port_set && peer->port != want->port);
+}
+
+static bool tcp_mss_differs(const struct peer *peer, const struct neighbor_want *want)
+{
+	return has_flag(peer, PEER_FLAG_TCP_MSS) != want->tcp_mss_set ||
+	       (want->tcp_mss_set && peer->tcp_mss != want->tcp_mss);
+}
+
+static bool delay_open_differs(const struct peer *peer, const struct neighbor_want *want)
+{
+	return has_flag(peer, PEER_FLAG_TIMER_DELAYOPEN) != want->delay_open_set ||
+	       (want->delay_open_set && peer->delayopen != want->delay_open);
+}
+
+/* The configured interval and its flag, not v_routeadv (the one in use). */
+static bool routeadv_differs(const struct peer *peer, const struct neighbor_want *want)
+{
+	return has_flag(peer, PEER_FLAG_ROUTEADV) != want->routeadv_set ||
+	       (want->routeadv_set && peer->routeadv != want->routeadv);
+}
+
+/*
+ * The plan of the transport leaves, in the order of the owners: the plain
+ * rows whose flag resets (peer_flag_action_list: the port flag,
+ * ip-transparent, connected-check; a new port under a set flag is no
+ * change of the flag and takes effect at the next connection, as in
+ * classic), TTL, source (each source setter tells or resets the session),
+ * password (a stored change does, an install of the same key does not).
+ * BFD and RTT shutdown act on no session:
+ * BFD is handed to bfdd, and a change of the RTT setting releases a trip,
+ * whose start is no action of the hold (peer_rtt_shutdown_release()).
+ * tcp-mss, bind-interface, delay-open and advertisement-interval count
+ * from the next connection or UPDATE on.
+ */
+static void transport_plan(const struct peer *peer, const struct neighbor_want *want,
+			   struct neighbor_plan *plan)
+{
+	if (has_flag(peer, PEER_FLAG_PORT) != want->port_set)
+		plan_raise(plan, BGP_SESSION_RESET, PEER_DOWN_NONE, NULL);
+	if (has_flag(peer, PEER_FLAG_IP_TRANSPARENT) != want->ip_transparent)
+		plan_raise(plan, BGP_SESSION_RESET, PEER_DOWN_NONE, NULL);
+	if (has_flag(peer, PEER_FLAG_DISABLE_CONNECTED_CHECK) == want->connected_check)
+		plan_raise(plan, BGP_SESSION_RESET, PEER_DOWN_MULTIHOP_CHANGE, NULL);
+	ttl_plan(peer, want, plan);
+	if (source_differs(peer, want))
+		plan_raise(plan, BGP_SESSION_RESET, PEER_DOWN_UPDATE_SOURCE_CHANGE, NULL);
+	if (password_differs(peer, want))
+		plan_raise(plan, BGP_SESSION_RESET, PEER_DOWN_PASSWORD_CHANGE, NULL);
+}
+
+/*
+ * The plain rows of the transport leaves, each by its setter pair. The removal of the
+ * port is peer_port_unset(): the classic removal sets the flag again
+ * (bgp_neighbor_port_unset()).
+ */
+static void transport_plain_apply(const struct neighbor_want *want)
+{
+	struct peer *peer = want->peer;
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+
+	if (port_differs(peer, want)) {
+		if (want->port_set)
+			applied(want->address, "transport/remote-port",
+				bgp_neighbor_port_set(peer, want->port), &out);
+		else
+			peer_port_unset(peer);
+	}
+	if (!text_equal(peer->ifname, want->bind_if)) {
+		applied(want->address, "transport/bind-interface",
+			want->bind_if ? bgp_neighbor_ifname_set(peer, want->bind_if)
+				      : bgp_neighbor_ifname_unset(peer),
+			&out);
+	}
+	if (tcp_mss_differs(peer, want)) {
+		applied(want->address, "transport/tcp-mss",
+			want->tcp_mss_set ? bgp_neighbor_tcp_mss_set(peer, want->tcp_mss)
+					  : bgp_neighbor_tcp_mss_unset(peer),
+			&out);
+	}
+	if (has_flag(peer, PEER_FLAG_IP_TRANSPARENT) != want->ip_transparent) {
+		applied(want->address, "transport/ip-transparent",
+			want->ip_transparent ? bgp_neighbor_ip_transparent_set(peer, &out)
+					     : bgp_neighbor_ip_transparent_unset(peer, &out),
+			&out);
+	}
+	/* connected-check true is the flag that disables it unset */
+	if (has_flag(peer, PEER_FLAG_DISABLE_CONNECTED_CHECK) == want->connected_check) {
+		applied(want->address, "connected-check",
+			want->connected_check
+				? bgp_neighbor_flag_unset(peer, PEER_FLAG_DISABLE_CONNECTED_CHECK,
+							  &out)
+				: bgp_neighbor_flag_set(peer, PEER_FLAG_DISABLE_CONNECTED_CHECK,
+							&out),
+			&out);
+	}
+	if (delay_open_differs(peer, want)) {
+		applied(want->address, "timers/delay-open",
+			want->delay_open_set
+				? bgp_neighbor_timers_delayopen_set(peer, want->delay_open)
+				: bgp_neighbor_timers_delayopen_unset(peer),
+			&out);
+	}
+	if (routeadv_differs(peer, want)) {
+		applied(want->address, "timers/advertisement-interval",
+			want->routeadv_set
+				? bgp_neighbor_advertise_interval_set(peer, want->routeadv, &out)
+				: bgp_neighbor_advertise_interval_unset(peer, &out),
+			&out);
+	}
+}
+
+/*
+ * TTL, after remote-as and local-as: the old arm goes first, then the new
+ * one comes (each setter refuses beside the other). The ttl-security setters read
+ * the cached sort, refreshed here from the configuration as for role.
+ */
+static void ttl_apply(const struct neighbor_want *want)
+{
+	struct peer *peer = want->peer;
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+
+	if (!ttl_differs(peer, want))
+		return;
+	peer_sort(peer);
+	if (peer->gtsm_hops && !want->gtsm)
+		applied(want->address, "ttl-security-hops",
+			bgp_neighbor_ttl_security_unset(peer, &out), &out);
+	if (multihop_of(peer) && !want->multihop) {
+		applied(want->address, "ebgp-multihop",
+			bgp_neighbor_ebgp_multihop_unset(peer, &out), &out);
+	}
+	if (want->multihop && multihop_of(peer) != want->multihop) {
+		applied(want->address, "ebgp-multihop",
+			bgp_neighbor_ebgp_multihop_set(peer, want->multihop, &out), &out);
+	}
+	if (want->gtsm && peer->gtsm_hops != want->gtsm) {
+		applied(want->address, "ttl-security-hops",
+			bgp_neighbor_ttl_security_set(peer, want->gtsm, &out), &out);
+	}
+}
+
+/* source: one call; the setter of a kind drops the other kind. */
+static void source_apply(const struct neighbor_want *want)
+{
+	struct peer *peer = want->peer;
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	enum bgp_cfg_result ret;
+
+	if (!source_differs(peer, want))
+		return;
+	if (want->source_addr_set)
+		ret = bgp_neighbor_update_source_addr_set(peer, want->source_addr);
+	else if (want->source_if)
+		ret = bgp_neighbor_update_source_if_set(peer, want->source_if);
+	else
+		ret = bgp_neighbor_update_source_unset(peer);
+	applied(want->address, "transport/source", ret, &out);
+}
+
+/*
+ * BFD: the whole configuration in one call, or its removal with strict
+ * mode. No option setter is called while enabled does not resolve true:
+ * each of them would make the BFD configuration.
+ */
+static void bfd_apply(const struct neighbor_want *want)
+{
+	struct peer *peer = want->peer;
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+
+	if (!bfd_differs(peer, want))
+		return;
+	if (want->bfd) {
+		applied(want->address, "bfd", bgp_neighbor_bfd_apply(peer, &want->bfd_config),
+			&out);
+		return;
+	}
+	applied(want->address, "bfd", bgp_neighbor_bfd_remove(peer), &out);
+}
+
+/*
+ * password: a changed key by its setter, the same key not installed (a failed
+ * bgp_md5_set()) by an install of its own, which the next apply tries
+ * again where it fails.
+ */
+static void password_apply(const struct neighbor_want *want)
+{
+	struct peer *peer = want->peer;
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	const char *path = "tcp-md5-password";
+
+	if (!want->password) {
+		if (peer->password)
+			applied(want->address, path, bgp_neighbor_password_unset(peer, &out), &out);
+		return;
+	}
+	if (password_differs(peer, want))
+		applied(want->address, path, bgp_neighbor_password_set(peer, want->password, &out),
+			&out);
+	else if (!peer->md5_installed)
+		applied(want->address, path, bgp_neighbor_password_install(peer, &out), &out);
+}
+
+/* RTT shutdown: a setter only where a leaf changed, since each releases a trip. */
+static void rtt_apply(const struct neighbor_want *want)
+{
+	struct peer *peer = want->peer;
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+
+	if (!rtt_differs(peer, want))
+		return;
+	applied(want->address, "shutdown-on-high-rtt",
+		want->rtt ? bgp_neighbor_shutdown_rtt_set(peer, want->rtt, want->rtt_count, &out)
+			  : bgp_neighbor_shutdown_rtt_unset(peer, &out),
+		&out);
+}
+
+
 /*
  * The plan of a peer from what it holds and what the tree wants, in the
  * order of the owners, before the first call of any. A peer whose
@@ -1075,12 +1547,18 @@ static void neighbor_plan_write(const struct neighbor_want *want)
 	/* the plain rows of the capability and identity leaves (capability match records none) */
 	capability_plain_plan(peer, want, &plan);
 	/*
-	 * the plain rows of the other session leaves that reset (the link ids act on no session),
-	 * then graceful restart; attributes none
+	 * the plain rows of the other session leaves that reset (the link ids act on no session);
+	 * attributes none
 	 */
 	for (i = 0; i < array_size(switch_rows); i++)
 		if (switch_rows[i].action != BGP_SESSION_NONE && switch_differs(peer, want, i))
 			plan_raise(&plan, switch_rows[i].action, PEER_DOWN_NONE, NULL);
+	/*
+	 * the plain rows of the transport leaves, then TTL, source, password (BFD and RTT shutdown
+	 * none)
+	 */
+	transport_plan(peer, want, &plan);
+	/* graceful restart, after TTL to RTT shutdown */
 	if (gr_resets(peer, want->gr_mode))
 		plan_raise(&plan, BGP_SESSION_RESET, PEER_DOWN_CAPABILITY_CHANGE, NULL);
 	/* role, after graceful restart */
@@ -1399,8 +1877,8 @@ static void attributes_apply(const struct neighbor_want *want)
 
 /*
  * The owners of one peer in their order: remote-as, local-as, peer-group,
- * families, timers, software-version, capability match, plain rows, (TTL to
- * password, RTT shutdown: not built yet), graceful restart, role, attributes,
+ * families, timers, software-version, capability match, plain rows, TTL,
+ * source, BFD, password, RTT shutdown, graceful restart, role, attributes,
  * admin-state.
  */
 static void neighbor_owners_apply(struct bgp *bgp, const struct neighbor_want *want)
@@ -1415,6 +1893,13 @@ static void neighbor_owners_apply(struct bgp *bgp, const struct neighbor_want *w
 	plain_apply(want);
 	capability_plain_apply(want);
 	session_plain_apply(want);
+	/* the plain rows of the transport leaves, TTL, source, BFD, password, RTT shutdown */
+	transport_plain_apply(want);
+	ttl_apply(want);
+	source_apply(want);
+	bfd_apply(want);
+	password_apply(want);
+	rtt_apply(want);
 	/* graceful restart, after TTL to RTT shutdown */
 	gr_apply(want);
 	/* role, after graceful restart */

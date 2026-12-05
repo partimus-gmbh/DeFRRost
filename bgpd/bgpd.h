@@ -2086,6 +2086,13 @@ struct peer {
 
 	/* MD5 password */
 	char *password;
+	/*
+	 * The key of password is on the listen sockets: set by bgp_md5_set()
+	 * where it succeeded with a password, cleared where it failed and by
+	 * bgp_md5_unset(). The model's owner of the password reads it to try
+	 * a failed install again (bgp_neighbor_password_install()).
+	 */
+	bool md5_installed;
 
 	/* default-originate route-map.  */
 	struct {

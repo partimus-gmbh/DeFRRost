@@ -188,6 +188,16 @@ enum bgp_model_owner {
 	BGP_MODEL_SOFT_VERSION,
 	/* address-family/F/admin-state */
 	BGP_MODEL_FAMILIES,
+	/* the unit ebgp-multihop with ttl-security-hops */
+	BGP_MODEL_TTL,
+	/* the unit transport/source-address or transport/source-interface */
+	BGP_MODEL_SOURCE,
+	/* bfd/ (all eight leaves) */
+	BGP_MODEL_BFD,
+	/* tcp-md5-password */
+	BGP_MODEL_PASSWORD,
+	/* shutdown-on-high-rtt/threshold and count */
+	BGP_MODEL_RTT,
 	/* graceful-restart/mode */
 	BGP_MODEL_GRACEFUL_RESTART,
 	/* discard-attributes, treat-as-withdraw-attributes */
@@ -462,6 +472,25 @@ extern const char *bgp_model_session_not_external(enum bgp_model_session session
 /* leaf (local-role, one-administrative-domain) is set where the session is not external. */
 extern bool bgp_model_external_only_refused(const char *leaf, enum bgp_model_session session,
 					    char *text, size_t size);
+/*
+ * The most bytes of a TCP MD5 key (PEER_PASSWORD_MAXLEN, the kernel's
+ * TCP_MD5SIG_MAXKEYLEN) and of a BFD profile name (BFD_PROFILE_NAME_LEN
+ * holds the NUL too). The YANG counts characters: these count bytes.
+ * bgpd/bgp_model_neighbor.c asserts both against bgpd's constants.
+ */
+#define BGP_MODEL_PASSWORD_MAX	  80
+#define BGP_MODEL_BFD_PROFILE_MAX 63
+/* len: the bytes of the resolved tcp-md5-password. */
+extern bool bgp_model_password_refused(size_t len, char *text, size_t size);
+/* len: the bytes of the resolved bfd/profile, whether bfd/enabled resolves true or not. */
+extern bool bgp_model_bfd_profile_refused(size_t len, char *text, size_t size);
+/*
+ * ip_transparent: transport/ip-transparent resolves true; source: the unit
+ * of transport/source-address and transport/source-interface resolves to a
+ * layer (bgpd sets IP_TRANSPARENT only on a socket bound to a source).
+ */
+extern bool bgp_model_ip_transparent_refused(bool ip_transparent, bool source, char *text,
+					     size_t size);
 
 /*
  * The rules of frr-bgp that read nothing but the candidate: what bgpd

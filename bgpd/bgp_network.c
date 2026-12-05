@@ -203,8 +203,13 @@ int bgp_md5_unset_prefix(struct bgp *bgp, struct prefix *p)
 
 int bgp_md5_set(struct peer_connection *connection)
 {
+	struct peer *peer = connection->peer;
+	int ret;
+
 	/* Set the password from listen socket. */
-	return bgp_md5_set_password(connection, connection->peer->password);
+	ret = bgp_md5_set_password(connection, peer->password);
+	peer->md5_installed = ret >= 0 && peer->password;
+	return ret;
 }
 
 static void bgp_update_setsockopt_tcp_keepalive(struct bgp *bgp, int fd)
@@ -227,6 +232,7 @@ static void bgp_update_setsockopt_tcp_keepalive(struct bgp *bgp, int fd)
 
 int bgp_md5_unset(struct peer_connection *connection)
 {
+	connection->peer->md5_installed = false;
 	/* Unset the password from listen socket. */
 	return bgp_md5_set_password(connection, NULL);
 }
