@@ -636,13 +636,23 @@ static void prune_case(void)
 	probe_call("rt vpn import 65001:8");
 	ret = command(INST_RED, red, "rt vpn import 65001:8");
 	answer_due(ret, CMD_SUCCESS, "");
-	/* the soft clears of the VPN peers come with the install: their own frame */
+	/*
+	 * The interest grew (a route-target nobody imported): the peers of the
+	 * VPN family are asked again once, between the install and the prune.
+	 */
 	probe_due("after it", "the withdrawal first",
 		  probe_logged(0) && strcmp(probe_logged(0)->callee, due[0].callee) == 0, true);
 	for (i = 1; i < probe_calls_total(); i++)
 		if (probe_logged(i) && strcmp(probe_logged(i)->callee, due[1].callee) == 0)
 			first = i;
-	calls_due_from("after the install", first, &due[1], 2);
+	probe_due("after it", "the install missing", first > 0, true);
+	for (i = first + 1; i < probe_calls_total() - 1; i++)
+		probe_due("between the install and the prune", "another function than the replay",
+			  probe_logged(i) &&
+				  strcmp(probe_logged(i)->callee, "bgp_peer_in_replay") == 0,
+			  true);
+	probe_due("after it", "the replay missing", probe_calls_total() - 1 > first + 1, true);
+	calls_due_from("the prune last", probe_calls_total() - 1, &due[2], 1);
 	probe_end_case("the prune", "import route-targets changed, the VPN table not retaining");
 
 	SET_FLAG(def->af_flags[AFI_IP][SAFI_MPLS_VPN], BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
