@@ -3,7 +3,7 @@
  * The address families of the instances of the BGP model (frr-bgp): of
  * each node below the address-family of an instance, whether bgpd builds
  * it, does not build it yet, or has no such setting in that family or
- * kind of instance.
+ * kind of instance, and the rules on the values bgpd takes there.
  *
  * mgmtd and bgpd compile this file: bgp_model_instance_rules()
  * (bgpd/bgp_model_rules.c) checks the families of every instance with it,
@@ -80,6 +80,10 @@ unsigned int bgp_model_af_kind(const struct lyd_node *inst)
 #define ROWS_END	  { .path = NULL }
 
 #define IN_NOT_VIEW (BGP_MODEL_AF_IN_BASE | BGP_MODEL_AF_IN_TENANT)
+/* the instances bgpd runs: the BGP of a tenant is not built yet (bgp_model_tenant_finish()) */
+#define IN_RUNS (BGP_MODEL_AF_IN_BASE | BGP_MODEL_AF_IN_VIEW)
+/* the BGP of a tenant: what is built for IN_RUNS is not built there yet */
+#define IN_TENANT BGP_MODEL_AF_IN_TENANT
 
 /*
  * The families of each setting: where classic installs the command and
@@ -98,12 +102,32 @@ unsigned int bgp_model_af_kind(const struct lyd_node *inst)
 /* the redistribute lists of IPv4 only */
 #define FAM_REDIST_V4 FAM_V4U
 #define FAM_REDIST    (FAM_V4U | FAM_V6U)
+/* the global UPA: IPv4 and IPv6 unicast */
+#define FAM_UPA (FAM_V4U | FAM_V6U)
+/* prefer-global-next-hop: IPv6 unicast and multicast */
+#define FAM_PREFER_GLOBAL (FAM_V6U | FAM_V6M)
 
 /*
  * What bgpd applies. A setting bgpd builds has its rows here, not in
  * bgp_model_af_not_built.
  */
 const struct bgp_model_af_row bgp_model_af_built[] = {
+	/* The scalars, of the base instance and the views (bgpd/bgp_model_af.c) */
+	ROW_IN("maximum-paths/ebgp", FAM_MPATH, IN_RUNS),
+	ROW_IN("maximum-paths/ibgp", FAM_MPATH, IN_RUNS),
+	ROW_IN("maximum-paths/ibgp-equal-cluster-length", FAM_MPATH, IN_RUNS),
+	ROW_IN("dampening/enabled", FAM_DAMP, IN_RUNS),
+	ROW_IN("dampening/half-life", FAM_DAMP, IN_RUNS),
+	ROW_IN("dampening/reuse-threshold", FAM_DAMP, IN_RUNS),
+	ROW_IN("dampening/suppress-threshold", FAM_DAMP, IN_RUNS),
+	ROW_IN("dampening/max-suppress-time", FAM_DAMP, IN_RUNS),
+	ROW_IN("distance/external", FAM_DIST, IN_RUNS),
+	ROW_IN("distance/internal", FAM_DIST, IN_RUNS),
+	ROW_IN("distance/local", FAM_DIST, IN_RUNS),
+	ROW_IN("unreachable-prefix-announcement/originate-for-all-prefixes", FAM_UPA, IN_RUNS),
+	ROW_IN("unreachable-prefix-announcement/maximum-routes", FAM_UPA, IN_RUNS),
+	ROW_IN("unreachable-prefix-announcement/drop", FAM_UPA, IN_RUNS),
+	ROW_IN("prefer-global-next-hop", FAM_PREFER_GLOBAL, IN_RUNS),
 	ROWS_END,
 };
 
@@ -126,19 +150,19 @@ const struct bgp_model_af_row bgp_model_af_not_built[] = {
 	ROW("aggregate/unreachable-prefix-announcement/drop", FAM_AGGR),
 	ROW("aggregate/unreachable-prefix-announcement/maximum-routes", FAM_AGGR),
 	/* af-best-path */
-	ROW("maximum-paths/ebgp", FAM_MPATH),
-	ROW("maximum-paths/ibgp", FAM_MPATH),
-	ROW("maximum-paths/ibgp-equal-cluster-length", FAM_MPATH),
+	ROW_IN("maximum-paths/ebgp", FAM_MPATH, IN_TENANT),
+	ROW_IN("maximum-paths/ibgp", FAM_MPATH, IN_TENANT),
+	ROW_IN("maximum-paths/ibgp-equal-cluster-length", FAM_MPATH, IN_TENANT),
 	ROW("rib-route-map", FAM_UNI | FAM_VPN),
-	ROW("dampening/enabled", FAM_DAMP),
-	ROW("dampening/half-life", FAM_DAMP),
-	ROW("dampening/reuse-threshold", FAM_DAMP),
-	ROW("dampening/suppress-threshold", FAM_DAMP),
-	ROW("dampening/max-suppress-time", FAM_DAMP),
+	ROW_IN("dampening/enabled", FAM_DAMP, IN_TENANT),
+	ROW_IN("dampening/half-life", FAM_DAMP, IN_TENANT),
+	ROW_IN("dampening/reuse-threshold", FAM_DAMP, IN_TENANT),
+	ROW_IN("dampening/suppress-threshold", FAM_DAMP, IN_TENANT),
+	ROW_IN("dampening/max-suppress-time", FAM_DAMP, IN_TENANT),
 	/* af-distance */
-	ROW("distance/external", FAM_DIST),
-	ROW("distance/internal", FAM_DIST),
-	ROW("distance/local", FAM_DIST),
+	ROW_IN("distance/external", FAM_DIST, IN_TENANT),
+	ROW_IN("distance/internal", FAM_DIST, IN_TENANT),
+	ROW_IN("distance/local", FAM_DIST, IN_TENANT),
 	/* af-redistribute, not in a view */
 	ROW_IN("redistribute", FAM_REDIST, IN_NOT_VIEW),
 	ROW_IN("redistribute/metric", FAM_REDIST, IN_NOT_VIEW),
@@ -182,11 +206,11 @@ const struct bgp_model_af_row bgp_model_af_not_built[] = {
 	ROW("vpn-leaking/flowspec-redirect-import-route-target/as4", FAM_V4U | FAM_V6U),
 	ROW("vpn-leaking/import-from-instance", FAM_V4U | FAM_V6U),
 	/* af-unreachable-prefix-announcement */
-	ROW("unreachable-prefix-announcement/originate-for-all-prefixes", FAM_V4U | FAM_V6U),
-	ROW("unreachable-prefix-announcement/maximum-routes", FAM_V4U | FAM_V6U),
-	ROW("unreachable-prefix-announcement/drop", FAM_V4U | FAM_V6U),
+	ROW_IN("unreachable-prefix-announcement/originate-for-all-prefixes", FAM_UPA, IN_TENANT),
+	ROW_IN("unreachable-prefix-announcement/maximum-routes", FAM_UPA, IN_TENANT),
+	ROW_IN("unreachable-prefix-announcement/drop", FAM_UPA, IN_TENANT),
 	/* af-ipv6-next-hop */
-	ROW("prefer-global-next-hop", FAM_V6U | FAM_V6M),
+	ROW_IN("prefer-global-next-hop", FAM_PREFER_GLOBAL, IN_TENANT),
 	/* af-srv6-sid-export, of the base instance */
 	ROW_IN("srv6-sid-export/sid", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_BASE),
 	ROW_IN("srv6-sid-export/behavior-dt46", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_BASE),
@@ -328,6 +352,34 @@ static const struct lyd_node *af_not_taken(const struct lyd_node *family, enum b
 	return NULL;
 }
 
+/*
+ * The rules on the values of a family whose nodes bgpd takes, on the final
+ * tree alone: dampening with a
+ * suppress-threshold below its reuse-threshold, each resolved (unset: 2000
+ * and 750), whether enabled is true or not: bgpd would refuse the pair
+ * (bgp_af_dampening_set_rule()) when the family is dampened.
+ */
+static int af_values_validate(const struct lyd_node *family, enum bgp_model_af af,
+			      unsigned int kind, char *errmsg, size_t errmsg_len)
+{
+	const struct lyd_node *damp;
+	char xpath[XPATH_MAXLEN];
+	uint32_t reuse, suppress;
+
+	if (!af_row(bgp_model_af_built, "dampening/enabled", af, kind))
+		return NB_OK;
+	damp = yang_dnode_get(family, "dampening");
+	if (!damp)
+		return NB_OK;
+	reuse = bgp_model_leaf_number(damp, "reuse-threshold", BGP_MODEL_DAMP_REUSE);
+	suppress = bgp_model_leaf_number(damp, "suppress-threshold", BGP_MODEL_DAMP_SUPPRESS);
+	if (suppress >= reuse)
+		return NB_OK;
+	yang_dnode_get_path(damp, xpath, sizeof(xpath));
+	snprintfrr(errmsg, errmsg_len, "%s: " BGP_MODEL_DAMP_REFUSED, xpath, suppress, reuse);
+	return NB_ERR_VALIDATION;
+}
+
 int bgp_model_af_validate(const struct lyd_node *inst, char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *families = yang_dnode_get(inst, "address-family");
@@ -335,6 +387,7 @@ int bgp_model_af_validate(const struct lyd_node *inst, char *errmsg, size_t errm
 	unsigned int kind = bgp_model_af_kind(inst);
 	char xpath[XPATH_MAXLEN];
 	bool of_family = false;
+	int ret;
 
 	if (!families)
 		return NB_OK;
@@ -343,10 +396,17 @@ int bgp_model_af_validate(const struct lyd_node *inst, char *errmsg, size_t errm
 		if (node)
 			break;
 	}
-	if (!node)
-		return NB_OK;
-	yang_dnode_get_path(node, xpath, sizeof(xpath));
-	snprintfrr(errmsg, errmsg_len, "%s: %s", xpath,
-		   of_family ? BGP_MODEL_NOT_OF_FAMILY : BGP_MODEL_NOT_BUILT);
-	return NB_ERR_VALIDATION;
+	if (node) {
+		yang_dnode_get_path(node, xpath, sizeof(xpath));
+		snprintfrr(errmsg, errmsg_len, "%s: %s", xpath,
+			   of_family ? BGP_MODEL_NOT_OF_FAMILY : BGP_MODEL_NOT_BUILT);
+		return NB_ERR_VALIDATION;
+	}
+	LY_LIST_FOR (lyd_child(families), family) {
+		ret = af_values_validate(family, af_of(family->schema->name), kind, errmsg,
+					 errmsg_len);
+		if (ret != NB_OK)
+			return ret;
+	}
+	return NB_OK;
 }

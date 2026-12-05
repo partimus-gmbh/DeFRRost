@@ -1103,7 +1103,8 @@ module frr-bgp {
           range "1..20000";
         }
         description
-          "A route is suppressed above this penalty. Unset: 2000.";
+          "A route is suppressed above this penalty. Unset: 2000. Not
+           below reuse-threshold.";
       }
       leaf max-suppress-time {
         type uint8 {
@@ -1623,7 +1624,8 @@ module frr-bgp {
           range "1..max";
         }
         description
-          "Paths from eBGP peers installed together. Unset: the build's
+          "Paths from eBGP peers installed together. Unset: the maximum
+           bgpd was started with (-e); a larger value is used as that
            maximum.";
       }
       leaf ibgp {
@@ -1631,7 +1633,8 @@ module frr-bgp {
           range "1..max";
         }
         description
-          "Paths from iBGP peers installed together. Unset: the build's
+          "Paths from iBGP peers installed together. Unset: the maximum
+           bgpd was started with (-e); a larger value is used as that
            maximum.";
       }
       leaf ibgp-equal-cluster-length {
@@ -1685,7 +1688,8 @@ module frr-bgp {
           range "1..50000";
         }
         description
-          "A route is suppressed above this penalty. Unset: 2000.";
+          "A route is suppressed above this penalty. Unset: 2000. Not
+           below reuse-threshold.";
       }
       leaf max-suppress-time {
         type uint8 {

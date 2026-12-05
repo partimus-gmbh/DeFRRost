@@ -433,9 +433,29 @@ extern bool bgp_model_af_row_has(const struct bgp_model_af_row *row, const char 
 /*
  * The families of inst (an instance of any kind): the first node of them
  * that bgpd does not take is refused by its path, as not built or as not
- * of its family. A node no table has is refused as not built.
+ * of its family. A node no table has is refused as not built. Then the
+ * rules on the values of the families (BGP_MODEL_DAMP_REFUSED).
  */
 extern int bgp_model_af_validate(const struct lyd_node *inst, char *errmsg, size_t errmsg_len);
+
+/*
+ * dampening of a family: the thresholds where the tree does not write them
+ * (bgpd's DEFAULT_REUSE and DEFAULT_SUPPRESS, bgpd/bgp_model_af.c asserts
+ * both). The shared rules refuse a suppress-threshold below the
+ * reuse-threshold on the resolved values, after the path of the dampening
+ * container and ": ".
+ */
+#define BGP_MODEL_DAMP_REUSE	750
+#define BGP_MODEL_DAMP_SUPPRESS 2000
+#define BGP_MODEL_DAMP_REFUSED	"suppress-threshold %u is below reuse-threshold %u"
+
+/*
+ * bgpd/bgp_model_af.c, bgpd only: the scalars of the families of an
+ * instance that runs (the base instance or a view, inst its node of the
+ * tree), each compared with what bgpd holds.
+ */
+struct bgp;
+extern void bgp_model_af_apply(struct bgp *bgp, const struct lyd_node *inst);
 
 /*
  * The shared rules of the capability and identity leaves.
