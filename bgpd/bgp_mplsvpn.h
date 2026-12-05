@@ -15,6 +15,7 @@
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_clear.h"
 #include "bgpd/bgp_label.h"
+#include "bgpd/bgp_leak_hold.h"
 
 #define MPLS_LABEL_IS_SPECIAL(label) ((label) <= MPLS_LABEL_EXTENSION)
 #define MPLS_LABEL_IS_NULL(label)                                              \
@@ -171,7 +172,12 @@ static inline int vpn_leak_to_vpn_active(struct bgp *bgp_vrf, afi_t afi,
 		return 0;
 	}
 
-	/* Is there a "manual" export label that isn't allocated yet? */
+	/*
+	 * Is there a "manual" export label that
+	 * is not registered with zebra's label manager? The predicate only
+	 * reads: the registration is the writer's (bgp_vpn_policy_apply() in
+	 * bgp_vpn_cfg.c) and the label manager connection's.
+	 */
 	if (!CHECK_FLAG(bgp_vrf->vpn_policy[afi].flags,
 			BGP_VPN_POLICY_TOVPN_LABEL_AUTO) &&
 	    bgp_vrf->vpn_policy[afi].tovpn_label != BGP_PREVENT_VRF_2_VRF_LEAK &&
@@ -179,15 +185,9 @@ static inline int vpn_leak_to_vpn_active(struct bgp *bgp_vrf, afi_t afi,
 	    (bgp_vrf->vpn_policy[afi].tovpn_label >= MPLS_LABEL_UNRESERVED_MIN &&
 	     !CHECK_FLAG(bgp_vrf->vpn_policy[afi].flags,
 			 BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG))) {
-		if (!bgp_zebra_request_label_range(bgp_vrf->vpn_policy[afi]
-							   .tovpn_label,
-						   1, false)) {
-			if (pmsg)
-				*pmsg = "manual label could not be allocated";
-			return 0;
-		}
-		SET_FLAG(bgp_vrf->vpn_policy[afi].flags,
-			 BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG);
+		if (pmsg)
+			*pmsg = "manual label not registered";
+		return 0;
 	}
 
 	/* Is there an export SID that isn't allocated yet? */
@@ -250,6 +250,10 @@ static inline void vpn_leak_prechange(enum vpn_policy_direction direction,
 				      afi_t afi, struct bgp *bgp_vpn,
 				      struct bgp *bgp_vrf)
 {
+	/* withdrawn at once, recorded for the release */
+	if (vpn_leak_held())
+		vpn_leak_hold_note(bgp_vrf, afi, direction, false, false);
+
 	/* Detect when default bgp instance is not (yet) defined by config */
 	if (!bgp_vpn)
 		return;
@@ -269,6 +273,12 @@ static inline void vpn_leak_postchange(enum vpn_policy_direction direction,
 				       afi_t afi, struct bgp *bgp_vpn,
 				       struct bgp *bgp_vrf)
 {
+	/* held, installed at the release */
+	if (vpn_leak_held()) {
+		vpn_leak_hold_note(bgp_vrf, afi, direction, true, false);
+		return;
+	}
+
 	/* Detect when default bgp instance is not (yet) defined by config */
 	if (!bgp_vpn)
 		return;

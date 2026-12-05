@@ -1959,6 +1959,12 @@ void vpn_leak_from_vrf_update(struct bgp *to_bgp,	     /* to */
 	struct bgp_path_info rmap_bpi = { .extra = &rmap_extra };
 	route_map_result_t ret = RMAP_DENYMATCH;
 
+	/* held, the release installs the family whole */
+	if (vpn_leak_held()) {
+		vpn_leak_hold_note(from_bgp, afi, BGP_VPN_POLICY_DIR_TOVPN, true, false);
+		return;
+	}
+
 	if (debug)
 		zlog_debug("%s: from vrf %s", __func__, from_bgp->name_pretty);
 
@@ -2816,6 +2822,12 @@ void vpn_leak_to_vrf_update(struct bgp *from_bgp, struct bgp_path_info *path_vpn
 	if (debug)
 		zlog_debug("%s: start (path_vpn=%p, prefix=%pFX)", __func__, path_vpn, p);
 
+	/* held, the release walks the VPN table for every importer */
+	if (vpn_leak_held()) {
+		vpn_leak_hold_note_walk(family2afi(p->family));
+		return;
+	}
+
 	/* Loop over VRFs */
 	for (ALL_LIST_ELEMENTS(bm->bgp, mnode, mnnode, bgp)) {
 		if (!path_vpn->extra || !path_vpn->extra->vrfleak ||
@@ -3001,12 +3013,25 @@ void vpn_leak_to_vrf_update_all(struct bgp *to_bgp, struct bgp *vpn_from,
 		struct bgp_dest *bn;
 		struct bgp_path_info *bpi;
 		struct peer *orig_peer;
+		struct prefix_rd prd;
 
 		/* This is the per-RD table of prefixes */
 		table = bgp_dest_get_bgp_table_info(pdest);
 
 		if (!table)
 			continue;
+
+		/*
+		 * The RD of the per-RD table, as
+		 * the receipt hands it (bgp_update()): the import decision of a
+		 * walk is the one of the receipt, the check of the source RD of
+		 * an ACCEPT_OWN route and its source VRF (bgp_lookup_by_rd())
+		 * included.
+		 */
+		memset(&prd, 0, sizeof(prd));
+		prd.family = AF_UNSPEC;
+		prd.prefixlen = 64;
+		memcpy(&prd.val, bgp_dest_get_prefix(pdest)->u.val, sizeof(prd.val));
 
 		for (bn = bgp_table_top(table); bn; bn = bgp_route_next(bn)) {
 
@@ -3022,7 +3047,7 @@ void vpn_leak_to_vrf_update_all(struct bgp *to_bgp, struct bgp *vpn_from,
 						orig_peer = bpi->extra->vrfleak->peer_orig;
 				}
 
-				vpn_leak_to_vrf_update_onevrf(to_bgp, vpn_from, bpi, NULL,
+				vpn_leak_to_vrf_update_onevrf(to_bgp, vpn_from, bpi, &prd,
 							      orig_peer);
 			}
 		}
@@ -3101,6 +3126,8 @@ static void vpn_policy_routemap_update(struct bgp *bgp, const char *rmap_name)
 	}
 }
 
+static void vrf_import_rtlist_update_importers(struct bgp *bgp, afi_t afi);
+
 /* This API is used during router-id change, reflect VPNs
  * auto RD and RT values and readvertise routes to VPN table.
  */
@@ -3110,13 +3137,9 @@ void vpn_handle_router_id_update(struct bgp *bgp, bool withdraw,
 	afi_t afi;
 	int debug = (BGP_DEBUG(vpn, VPN_LEAK_TO_VRF)
 		     | BGP_DEBUG(vpn, VPN_LEAK_FROM_VRF));
-	char *vname;
 	const char *export_name;
 	char buf[RD_ADDRSTRLEN];
-	struct bgp *bgp_import;
-	struct listnode *node;
-	struct ecommunity *ecom;
-	enum vpn_policy_direction idir, edir;
+	enum vpn_policy_direction edir;
 
 	/*
 	 * Router-id change that is not explicitly configured
@@ -3135,7 +3158,6 @@ void vpn_handle_router_id_update(struct bgp *bgp, bool withdraw,
 		return;
 
 	export_name = bgp->name ? bgp->name : VRF_DEFAULT_NAME;
-	idir = BGP_VPN_POLICY_DIR_FROMVPN;
 	edir = BGP_VPN_POLICY_DIR_TOVPN;
 
 	for (afi = 0; afi < AFI_MAX; ++afi) {
@@ -3149,22 +3171,11 @@ void vpn_handle_router_id_update(struct bgp *bgp, bool withdraw,
 				zlog_debug("%s: %s after to_vpn vpn_leak_prechange",
 					   __func__, export_name);
 
-			/* Remove import RT from VRFs */
-			ecom = bgp->vpn_policy[afi].rtlist[edir];
-			for (ALL_LIST_ELEMENTS_RO(bgp->vpn_policy[afi].
-						  export_vrf, node, vname)) {
-				if (strcmp(vname, VRF_DEFAULT_NAME) == 0)
-					bgp_import = bgp_get_default();
-				else
-					bgp_import = bgp_lookup_by_name(vname);
-				if (!bgp_import)
-					continue;
-
-				ecommunity_del_val(
-					bgp_import->vpn_policy[afi]
-						.rtlist[idir],
-					(struct ecommunity_val *)ecom->val);
-			}
+			/*
+			 * The import route-targets
+			 * of the importers are computed whole when the export
+			 * route-targets of bgp have their new value, below.
+			 */
 		} else {
 			/* New router-id derive auto RD and RT and export
 			 * to VPN
@@ -3189,25 +3200,8 @@ void vpn_handle_router_id_update(struct bgp *bgp, bool withdraw,
 					ecommunity_str2com(buf, ECOMMUNITY_ROUTE_TARGET, 0);
 			}
 
-			/* Update import_vrf rt_list */
-			ecom = bgp->vpn_policy[afi].rtlist[edir];
-			for (ALL_LIST_ELEMENTS_RO(bgp->vpn_policy[afi].
-						  export_vrf, node, vname)) {
-				if (strcmp(vname, VRF_DEFAULT_NAME) == 0)
-					bgp_import = bgp_get_default();
-				else
-					bgp_import = bgp_lookup_by_name(vname);
-				if (!bgp_import || !ecom)
-					continue;
-				if (bgp_import->vpn_policy[afi].rtlist[idir])
-					bgp_import->vpn_policy[afi].rtlist[idir]
-						= ecommunity_merge(
-						bgp_import->vpn_policy[afi]
-						.rtlist[idir], ecom);
-				else
-					bgp_import->vpn_policy[afi].rtlist[idir]
-						= ecommunity_dup(ecom);
-			}
+			/* import_vrf rt_list, computed whole */
+			vrf_import_rtlist_update_importers(bgp, afi);
 
 			/* Update routes to VPN */
 			vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN,
@@ -3234,6 +3228,89 @@ void vpn_policy_routemap_event(const char *rmap_name)
 
 	for (ALL_LIST_ELEMENTS(bm->bgp, mnode, mnnode, bgp))
 		vpn_policy_routemap_update(bgp, rmap_name);
+}
+
+/*
+ * The import route-targets of an instance that imports from VRFs: the
+ * union of the export route-targets of the instances on its import list
+ * that exist, each value once, computed whole. They are derived and have
+ * no other source: the classic exclusion refuses `rt vpn import` while
+ * the instance imports from a VRF, and the configuration writer prints no
+ * import route-target of such an instance, so a value the instance held
+ * before its first `import vrf` does not survive a restart and is not
+ * kept here either. An instance whose list is empty keeps its list
+ * untouched (the callers clear it).
+ *
+ * The values keep the order of the import list and of each source's list,
+ * as the classic merge appended them. Every route-target of every source
+ * counts: ecommunity_add_val() with unique keeps one value per type and
+ * sub-type, which drops all route-targets but the first, so it is not
+ * used here.
+ */
+static bool vrf_import_rtlist_has(const struct ecommunity *rts, const uint8_t *val)
+{
+	uint32_t i;
+
+	for (i = 0; i < rts->size; i++)
+		if (memcmp(rts->val + i * ECOMMUNITY_SIZE, val, ECOMMUNITY_SIZE) == 0)
+			return true;
+	return false;
+}
+
+static void vrf_import_rtlist_update(struct bgp *to_bgp, afi_t afi)
+{
+	struct vpn_policy *policy = &to_bgp->vpn_policy[afi];
+	struct ecommunity *rts = NULL;
+	struct ecommunity *ecom;
+	struct listnode *node;
+	struct bgp *from_bgp;
+	const char *vname;
+	const uint8_t *val;
+	uint32_t i;
+
+	if (!listcount(policy->import_vrf))
+		return;
+
+	for (ALL_LIST_ELEMENTS_RO(policy->import_vrf, node, vname)) {
+		if (strcmp(vname, VRF_DEFAULT_NAME) == 0)
+			from_bgp = bgp_get_default();
+		else
+			from_bgp = bgp_lookup_by_name_filter(vname, false);
+		if (!from_bgp || from_bgp == to_bgp)
+			continue;
+		ecom = from_bgp->vpn_policy[afi].rtlist[BGP_VPN_POLICY_DIR_TOVPN];
+		if (!ecom || ecom->unit_size != ECOMMUNITY_SIZE)
+			continue;
+		if (!rts)
+			rts = ecommunity_new();
+		for (i = 0; i < ecom->size; i++) {
+			val = ecom->val + i * ECOMMUNITY_SIZE;
+			if (!vrf_import_rtlist_has(rts, val))
+				ecommunity_append_val_unchecked(rts,
+								(const struct ecommunity_val *)val);
+		}
+	}
+
+	if (policy->rtlist[BGP_VPN_POLICY_DIR_FROMVPN])
+		ecommunity_free(&policy->rtlist[BGP_VPN_POLICY_DIR_FROMVPN]);
+	policy->rtlist[BGP_VPN_POLICY_DIR_FROMVPN] = rts;
+}
+
+/* The same for every instance that imports from bgp in afi. */
+static void vrf_import_rtlist_update_importers(struct bgp *bgp, afi_t afi)
+{
+	struct listnode *node;
+	struct bgp *bgp_import;
+	const char *vname;
+
+	for (ALL_LIST_ELEMENTS_RO(bgp->vpn_policy[afi].export_vrf, node, vname)) {
+		if (strcmp(vname, VRF_DEFAULT_NAME) == 0)
+			bgp_import = bgp_get_default();
+		else
+			bgp_import = bgp_lookup_by_name(vname);
+		if (bgp_import)
+			vrf_import_rtlist_update(bgp_import, afi);
+	}
 }
 
 void vrf_import_from_vrf(struct bgp *to_bgp, struct bgp *from_bgp, const char *import_name,
@@ -3346,12 +3423,8 @@ void vrf_import_from_vrf(struct bgp *to_bgp, struct bgp *from_bgp, const char *i
 		return;
 	}
 
-	if (to_bgp->vpn_policy[afi].rtlist[idir])
-		to_bgp->vpn_policy[afi].rtlist[idir] =
-			ecommunity_merge(to_bgp->vpn_policy[afi]
-					 .rtlist[idir], ecom);
-	else
-		to_bgp->vpn_policy[afi].rtlist[idir] = ecommunity_dup(ecom);
+	/* computed whole from the sources */
+	vrf_import_rtlist_update(to_bgp, afi);
 
 	if (debug) {
 		const char *from_name;
@@ -3393,7 +3466,6 @@ void vrf_unimport_from_vrf(struct bgp *to_bgp, struct bgp *from_bgp, const char 
 	const char *export_name;
 	enum vpn_policy_direction idir, edir;
 	char *vname;
-	struct ecommunity *ecom = NULL;
 	struct listnode *node;
 	int debug;
 
@@ -3441,12 +3513,12 @@ void vrf_unimport_from_vrf(struct bgp *to_bgp, struct bgp *from_bgp, const char 
 		if (to_bgp->vpn_policy[afi].rtlist[idir])
 			ecommunity_free(&to_bgp->vpn_policy[afi].rtlist[idir]);
 	} else {
-		if (from_bgp) {
-			ecom = from_bgp->vpn_policy[afi].rtlist[edir];
-			if (ecom)
-				ecommunity_del_val(to_bgp->vpn_policy[afi].rtlist[idir],
-						   (struct ecommunity_val *)ecom->val);
-		}
+		/*
+		 * computed whole from the sources
+		 * left: every route-target of the source that went, not only
+		 * its first, and none that another source still has.
+		 */
+		vrf_import_rtlist_update(to_bgp, afi);
 		/* Re-import what the remaining "import vrf" statements select.
 		 * Needed whether or not "import_name"'s instance still exists,
 		 * because vpn_leak_prechange() above withdrew all of them.
@@ -4353,17 +4425,12 @@ void bgp_vpn_leak_export(struct bgp *from_bgp)
 	const char *export_name;
 	char *vname;
 	struct listnode *node, *next;
-	struct ecommunity *ecom;
-	enum vpn_policy_direction idir, edir;
 	safi_t safi = SAFI_UNICAST;
 	struct bgp *to_bgp;
 	int debug;
 
 	debug = (BGP_DEBUG(vpn, VPN_LEAK_TO_VRF) |
 		     BGP_DEBUG(vpn, VPN_LEAK_FROM_VRF));
-
-	idir = BGP_VPN_POLICY_DIR_FROMVPN;
-	edir = BGP_VPN_POLICY_DIR_TOVPN;
 
 	export_name = from_bgp->name ? from_bgp->name : VRF_DEFAULT_NAME;
 
@@ -4392,15 +4459,10 @@ void bgp_vpn_leak_export(struct bgp *from_bgp)
 					   __func__,
 					   export_name, to_bgp->name_pretty);
 
-				ecom = from_bgp->vpn_policy[afi].rtlist[edir];
-				/* remove import rt, it will be readded
-				 * as part of import from vrf.
+				/*
+				 * The import
+				 * route-targets are computed whole by the import.
 				 */
-				if (ecom)
-					ecommunity_del_val(
-						to_vpolicy->rtlist[idir],
-						(struct ecommunity_val *)
-							ecom->val);
 				vrf_import_from_vrf(to_bgp, from_bgp, export_name, afi, safi);
 				break;
 

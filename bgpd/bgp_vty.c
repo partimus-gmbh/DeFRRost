@@ -52,6 +52,7 @@
 #include "bgpd/bgp_regex.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_mplsvpn.h"
+#include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_vpn_cfg.h"
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_model.h"
@@ -1486,6 +1487,16 @@ static int bgp_clear_vty(struct vty *vty, const char *name, afi_t afi,
 
 void bgp_clear_soft_in(struct bgp *bgp, afi_t afi, safi_t safi)
 {
+	struct listnode *node;
+	struct peer *peer;
+
+	if (bgp_session_held()) {
+		/* one inbound replay per peer and family at the release (bgp_session_hold.h) */
+		for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
+			if (peer->afc[afi][safi])
+				bgp_peer_in_replay(peer, afi, safi, false);
+		return;
+	}
 	bgp_clear(NULL, bgp, afi, safi, clear_all, BGP_CLEAR_SOFT_IN, NULL);
 }
 
@@ -9242,25 +9253,18 @@ static afi_t bgp_vty_vpn_afi(struct vty *vty)
 	}
 }
 
-DEFPY (af_rd_vpn_export,
-       af_rd_vpn_export_cmd,
-       "[no] rd vpn export ASN:NN_OR_IP-ADDRESS:NN$rd_str",
-       NO_STR
-       "Specify route distinguisher\n"
-       "Between current address-family and vpn\n"
-       "For routes leaked from current address-family to vpn\n"
-       "Route Distinguisher (<as-number>:<number> | <ip-address>:<number>)\n")
+/*
+ * The body of `[no] rd vpn export RD` and of `no rd vpn export`: the form
+ * without a value is not an ALIAS of the DEFPY, whose check of the RD its
+ * grammar requires would refuse it ("Internal CLI error").
+ */
+static int af_rd_vpn_export_run(struct vty *vty, bool yes, const char *rd_str)
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	struct prefix_rd prd;
 	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	enum bgp_cfg_result ret;
 	afi_t afi;
-	int idx = 0;
-	bool yes = true;
-
-	if (argv_find(argv, argc, "no", &idx))
-		yes = false;
 
 	if (yes && !str2prefix_rd(rd_str, &prd)) {
 		vty_out(vty, "%% Malformed rd\n");
@@ -9278,19 +9282,36 @@ DEFPY (af_rd_vpn_export,
 	} else {
 		ret = bgp_vpn_rd_export_unset_check(bgp, afi, &out);
 		if (ret == BGP_CFG_OK)
-			ret = bgp_vpn_rd_export_unset(bgp, afi, rd_str != NULL);
+			ret = bgp_vpn_rd_export_unset(bgp, afi);
 	}
 
 	return bgp_cfg_vty_result(vty, ret, &out);
 }
 
-ALIAS (af_rd_vpn_export,
+DEFPY (af_rd_vpn_export,
+       af_rd_vpn_export_cmd,
+       "[no] rd vpn export ASN:NN_OR_IP-ADDRESS:NN$rd_str",
+       NO_STR
+       "Specify route distinguisher\n"
+       "Between current address-family and vpn\n"
+       "For routes leaked from current address-family to vpn\n"
+       "Route Distinguisher (<as-number>:<number> | <ip-address>:<number>)\n")
+{
+	int idx = 0;
+
+	return af_rd_vpn_export_run(vty, !argv_find(argv, argc, "no", &idx), rd_str);
+}
+
+DEFPY (af_no_rd_vpn_export,
        af_no_rd_vpn_export_cmd,
        "no rd vpn export",
        NO_STR
        "Specify route distinguisher\n"
        "Between current address-family and vpn\n"
        "For routes leaked from current address-family to vpn\n")
+{
+	return af_rd_vpn_export_run(vty, false, NULL);
+}
 
 DEFPY(af_label_vpn_export_allocation_mode,
       af_label_vpn_export_allocation_mode_cmd,
@@ -9513,17 +9534,13 @@ static int vpn_policy_getdirs(struct vty *vty, const char *dstr, int *dodir)
 	return CMD_SUCCESS;
 }
 
-DEFPY (af_rt_vpn_imexport,
-       af_rt_vpn_imexport_cmd,
-       "[no] <rt|route-target> vpn <import|export|both>$direction_str RTLIST...",
-       NO_STR
-       "Specify route target list\n"
-       "Specify route target list\n"
-       "Between current address-family and vpn\n"
-       "For routes leaked from vpn to current address-family: match any\n"
-       "For routes leaked from current address-family to vpn: set\n"
-       "both import: match any and export: set\n"
-       "Space separated route target list (A.B.C.D:MN|EF:OPQR|GHJK:MN)\n")
+/*
+ * The body of `[no] rt vpn DIR RTLIST...` and of `no rt vpn DIR` (as an
+ * ALIAS, the form without a list would be refused as "Internal CLI error
+ * [rtlist]").
+ */
+static int af_rt_vpn_imexport_run(struct vty *vty, int argc, struct cmd_token *argv[],
+				  const char *direction_str)
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
@@ -9565,7 +9582,8 @@ DEFPY (af_rt_vpn_imexport,
 		}
 	}
 
-	/* both: import, then export */
+	/* both: import, then export, one transition */
+	vpn_leak_hold_take();
 	for (dir = 0; dir < BGP_VPN_POLICY_DIR_MAX; ++dir) {
 		if (!dodir[dir])
 			continue;
@@ -9575,6 +9593,7 @@ DEFPY (af_rt_vpn_imexport,
 		else
 			result = bgp_vpn_rt_unset(bgp, afi, dir);
 	}
+	vpn_leak_hold_release();
 
 	if (ecom)
 		ecommunity_free(&ecom);
@@ -9582,7 +9601,22 @@ DEFPY (af_rt_vpn_imexport,
 	return bgp_cfg_vty_result(vty, result, &out);
 }
 
-ALIAS (af_rt_vpn_imexport,
+DEFPY (af_rt_vpn_imexport,
+       af_rt_vpn_imexport_cmd,
+       "[no] <rt|route-target> vpn <import|export|both>$direction_str RTLIST...",
+       NO_STR
+       "Specify route target list\n"
+       "Specify route target list\n"
+       "Between current address-family and vpn\n"
+       "For routes leaked from vpn to current address-family: match any\n"
+       "For routes leaked from current address-family to vpn: set\n"
+       "both import: match any and export: set\n"
+       "Space separated route target list (A.B.C.D:MN|EF:OPQR|GHJK:MN)\n")
+{
+	return af_rt_vpn_imexport_run(vty, argc, argv, direction_str);
+}
+
+DEFPY (af_no_rt_vpn_imexport,
        af_no_rt_vpn_imexport_cmd,
        "no <rt|route-target> vpn <import|export|both>$direction_str",
        NO_STR
@@ -9592,17 +9626,17 @@ ALIAS (af_rt_vpn_imexport,
        "For routes leaked from vpn to current address-family\n"
        "For routes leaked from current address-family to vpn\n"
        "both import and export\n")
+{
+	return af_rt_vpn_imexport_run(vty, argc, argv, direction_str);
+}
 
-DEFPY (af_route_map_vpn_imexport,
-       af_route_map_vpn_imexport_cmd,
-/* future: "route-map <vpn|evpn|vrf NAME> <import|export> RMAP" */
-       "[no] route-map vpn <import|export>$direction_str RMAP$rmap_str",
-       NO_STR
-       "Specify route map\n"
-       "Between current address-family and vpn\n"
-       "For routes leaked from vpn to current address-family\n"
-       "For routes leaked from current address-family to vpn\n"
-       "name of route-map\n")
+/*
+ * The body of `[no] route-map vpn DIR RMAP` and of `no route-map vpn DIR`
+ * (as an ALIAS, the form without a name would be refused as "Internal CLI
+ * error [rmap_str]").
+ */
+static int af_route_map_vpn_imexport_run(struct vty *vty, int argc, struct cmd_token *argv[],
+					 const char *direction_str, const char *rmap_str)
 {
 	VTY_DECLVAR_CONTEXT(bgp, bgp);
 	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
@@ -9647,7 +9681,21 @@ DEFPY (af_route_map_vpn_imexport,
 	return bgp_cfg_vty_result(vty, result, &out);
 }
 
-ALIAS (af_route_map_vpn_imexport,
+DEFPY (af_route_map_vpn_imexport,
+       af_route_map_vpn_imexport_cmd,
+/* future: "route-map <vpn|evpn|vrf NAME> <import|export> RMAP" */
+       "[no] route-map vpn <import|export>$direction_str RMAP$rmap_str",
+       NO_STR
+       "Specify route map\n"
+       "Between current address-family and vpn\n"
+       "For routes leaked from vpn to current address-family\n"
+       "For routes leaked from current address-family to vpn\n"
+       "name of route-map\n")
+{
+	return af_route_map_vpn_imexport_run(vty, argc, argv, direction_str, rmap_str);
+}
+
+DEFPY (af_no_route_map_vpn_imexport,
        af_no_route_map_vpn_imexport_cmd,
        "no route-map vpn <import|export>$direction_str",
        NO_STR
@@ -9655,6 +9703,9 @@ ALIAS (af_route_map_vpn_imexport,
        "Between current address-family and vpn\n"
        "For routes leaked from vpn to current address-family\n"
        "For routes leaked from current address-family to vpn\n")
+{
+	return af_route_map_vpn_imexport_run(vty, argc, argv, direction_str, NULL);
+}
 
 DEFPY(af_import_vrf_route_map, af_import_vrf_route_map_cmd,
       "import vrf route-map RMAP$rmap_str",
@@ -9784,10 +9835,13 @@ DEFPY(bgp_imexport_vrf, bgp_imexport_vrf_cmd,
 		SET_FLAG(bgp_default->flags, BGP_FLAG_INSTANCE_HIDDEN);
 	}
 
+	/* one transition */
+	vpn_leak_hold_take();
 	if (remove)
 		result = bgp_vrf_import_unset(bgp, afi, import_name);
 	else
 		result = bgp_vrf_import_set(bgp, afi, import_name);
+	vpn_leak_hold_release();
 
 	return bgp_cfg_vty_result(vty, result, &out);
 }
