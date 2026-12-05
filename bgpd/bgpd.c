@@ -3207,8 +3207,8 @@ static int peer_activate_af(struct peer *peer, afi_t afi, safi_t safi)
 
 			if (peer->afc_recv[afi][safi]) {
 				peer->afc_nego[afi][safi] = 1;
-				update_group_adjust_peer(peer_af_find(peer, afi, safi));
-				bgp_announce_route(peer, afi, safi, false);
+				/* held: after the capabilities, at the release */
+				bgp_peer_out_redo(peer, afi, safi, false);
 			}
 		} else {
 			peer_set_last_reset(peer, PEER_DOWN_AF_ACTIVATE);
@@ -5900,6 +5900,8 @@ bool bgp_path_attribute_treat_as_withdraw(struct peer *peer, char *buf,
 enum bgp_peer_active peer_active(struct peer_connection *connection)
 {
 	struct peer *peer = connection->peer;
+	afi_t afi;
+	safi_t safi;
 
 	if (BGP_CONNECTION_SU_UNSPEC(connection))
 		return BGP_PEER_CONNECTION_UNSPECIFIED;
@@ -5914,19 +5916,10 @@ enum bgp_peer_active peer_active(struct peer_connection *connection)
 		}
 	}
 
-	if (peer->afc[AFI_IP][SAFI_UNICAST] || peer->afc[AFI_IP][SAFI_MULTICAST]
-	    || peer->afc[AFI_IP][SAFI_LABELED_UNICAST]
-	    || peer->afc[AFI_IP][SAFI_MPLS_VPN] || peer->afc[AFI_IP][SAFI_ENCAP]
-	    || peer->afc[AFI_IP][SAFI_FLOWSPEC]
-	    || peer->afc[AFI_IP6][SAFI_UNICAST]
-	    || peer->afc[AFI_IP6][SAFI_MULTICAST]
-	    || peer->afc[AFI_IP6][SAFI_LABELED_UNICAST]
-	    || peer->afc[AFI_IP6][SAFI_MPLS_VPN]
-	    || peer->afc[AFI_IP6][SAFI_ENCAP]
-	    || peer->afc[AFI_IP6][SAFI_FLOWSPEC]
-	    || peer->afc[AFI_L2VPN][SAFI_EVPN]
-	    || peer->afc[AFI_BGP_LS][SAFI_BGP_LS])
-		return BGP_PEER_ACTIVE;
+	/* every family: a list by hand left unreachability out */
+	FOREACH_AFI_SAFI (afi, safi)
+		if (peer->afc[afi][safi])
+			return BGP_PEER_ACTIVE;
 
 	return BGP_PEER_AF_UNCONFIGURED;
 }
@@ -5934,21 +5927,13 @@ enum bgp_peer_active peer_active(struct peer_connection *connection)
 /* If peer is negotiated at least one address family return 1. */
 bool peer_active_nego(struct peer *peer)
 {
-	if (peer->afc_nego[AFI_IP][SAFI_UNICAST]
-	    || peer->afc_nego[AFI_IP][SAFI_MULTICAST]
-	    || peer->afc_nego[AFI_IP][SAFI_LABELED_UNICAST]
-	    || peer->afc_nego[AFI_IP][SAFI_MPLS_VPN]
-	    || peer->afc_nego[AFI_IP][SAFI_ENCAP]
-	    || peer->afc_nego[AFI_IP][SAFI_FLOWSPEC]
-	    || peer->afc_nego[AFI_IP6][SAFI_UNICAST]
-	    || peer->afc_nego[AFI_IP6][SAFI_MULTICAST]
-	    || peer->afc_nego[AFI_IP6][SAFI_LABELED_UNICAST]
-	    || peer->afc_nego[AFI_IP6][SAFI_MPLS_VPN]
-	    || peer->afc_nego[AFI_IP6][SAFI_ENCAP]
-	    || peer->afc_nego[AFI_IP6][SAFI_FLOWSPEC]
-	    || peer->afc_nego[AFI_L2VPN][SAFI_EVPN]
-	    || peer->afc_nego[AFI_BGP_LS][SAFI_BGP_LS])
-		return true;
+	afi_t afi;
+	safi_t safi;
+
+	/* every family, as peer_active() */
+	FOREACH_AFI_SAFI (afi, safi)
+		if (peer->afc_nego[afi][safi])
+			return true;
 	return false;
 }
 
@@ -6020,49 +6005,122 @@ static void peer_vpn_change_bestpath(struct peer *peer, afi_t afi)
 	}
 }
 
+/*
+ * The reset of an Established session for a change of the configuration:
+ * its incoming connection goes with it (held: the neighbor's decision acts
+ * on the incoming one too, bgp_session_hold.h).
+ */
+static void peer_change_reset_session(struct peer *peer)
+{
+	if (!bgp_session_held() && (peer->doppelganger) &&
+	    (peer->doppelganger->connection->status != Deleted) &&
+	    (!CHECK_FLAG(peer->doppelganger->flags, PEER_FLAG_CONFIG_NODE)))
+		peer_delete(peer->doppelganger);
+
+	peer_notify_config_change(peer->connection);
+}
+
 void peer_change_action(struct peer *peer, afi_t afi, safi_t safi,
 			       enum peer_change_type type)
 {
-	struct peer_af *paf;
-
 	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
 		return;
 
 	if (!peer_established(peer->connection))
 		return;
 
-	if (type == peer_change_reset) {
-		/* If we're resetting session, we've to delete both peer struct
-		 * (held: the neighbor's decision acts on the incoming one too,
-		 * bgp_session_hold.h)
-		 */
-		if (!bgp_session_held() && (peer->doppelganger) &&
-		    (peer->doppelganger->connection->status != Deleted) &&
-		    (!CHECK_FLAG(peer->doppelganger->flags, PEER_FLAG_CONFIG_NODE)))
-			peer_delete(peer->doppelganger);
-
-		peer_notify_config_change(peer->connection);
-	} else if (type == peer_change_reset_in) {
-		if (CHECK_FLAG(peer->cap, PEER_CAP_REFRESH_RCV))
-			bgp_route_refresh_send(peer->connection, afi, safi, 0, 0, 0,
-					       BGP_ROUTE_REFRESH_NORMAL);
-		else {
-			if (!bgp_session_held() && (peer->doppelganger) &&
-			    (peer->doppelganger->connection->status != Deleted) &&
-			    (!CHECK_FLAG(peer->doppelganger->flags, PEER_FLAG_CONFIG_NODE)))
-				peer_delete(peer->doppelganger);
-
-			peer_notify_config_change(peer->connection);
-		}
-	}
+	if (type == peer_change_reset)
+		peer_change_reset_session(peer);
+	else if (type == peer_change_reset_in)
+		/* the flags of this action change what is stored or asked for */
+		bgp_peer_in_replay(peer, afi, safi, true);
 	if (type == peer_change_best_path && safi == SAFI_MPLS_VPN)
 		/* re-run best path on incoming BGP updated from peer */
 		peer_vpn_change_bestpath(peer, afi);
-	if (type == peer_change_reset_out || type == peer_change_best_path) {
-		paf = peer_af_find(peer, afi, safi);
-		update_group_adjust_peer(paf);
-		bgp_announce_route(peer, afi, safi, true);
+	if (type == peer_change_reset_out || type == peer_change_best_path)
+		bgp_peer_out_redo(peer, afi, safi, true);
+}
+
+bool bgp_peer_in_replayable(struct peer *peer, afi_t afi, safi_t safi, bool refill)
+{
+	/* as bgp_peer_in_replay(): a disabled family replays nothing, storage replays */
+	if (!refill && (peer_af_rx_disabled(peer, afi, safi) ||
+			CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_SOFT_RECONFIG)))
+		return true;
+	return CHECK_FLAG(peer->cap, PEER_CAP_REFRESH_RCV);
+}
+
+enum bgp_in_replay bgp_peer_in_replay(struct peer *peer, afi_t afi, safi_t safi, bool refill)
+{
+	if (!peer_established(peer->connection))
+		return BGP_IN_REPLAY_NONE;
+
+	if (bgp_session_record_af(peer, afi, safi,
+				  refill ? BGP_SESSION_AF_REFILL : BGP_SESSION_AF_IN))
+		return BGP_IN_REPLAY_HELD;
+
+	if (!refill) {
+		/* nothing of a disabled family is held or taken */
+		if (peer_af_rx_disabled(peer, afi, safi))
+			return BGP_IN_REPLAY_NONE;
+		if (bgp_soft_reconfig_in(peer, afi, safi))
+			return BGP_IN_REPLAY_STORED;
 	}
+
+	if (!CHECK_FLAG(peer->cap, PEER_CAP_REFRESH_RCV)) {
+		/* without route refresh the old routes go only with a new session */
+		peer_change_reset_session(peer);
+		return BGP_IN_REPLAY_RESET;
+	}
+
+	if (refill)
+		bgp_route_refresh_send(peer->connection, afi, safi, 0, 0, 0,
+				       BGP_ROUTE_REFRESH_NORMAL);
+	else
+		/*
+		 * Use the ORF-aware soft-clear so that if this peer
+		 * previously sent an ORF (PEER_STATUS_ORF_PREFIX_SEND)
+		 * and the inbound prefix-list has just been removed, a
+		 * REMOVE_ALL ORF is sent to the remote peer instead of
+		 * a plain route-refresh.
+		 */
+		peer_clear_soft(peer, afi, safi, BGP_CLEAR_SOFT_IN_ORF_PREFIX);
+
+	if (CHECK_FLAG(peer->cap, PEER_CAP_ENHANCED_RR_ADV) &&
+	    CHECK_FLAG(peer->cap, PEER_CAP_ENHANCED_RR_RCV))
+		return BGP_IN_REPLAY_ENHANCED;
+	return BGP_IN_REPLAY_REFRESH;
+}
+
+void bgp_peer_out_redo(struct peer *peer, afi_t afi, safi_t safi, bool force)
+{
+	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP) && peer_established(peer->connection) &&
+	    bgp_session_record_af(peer, afi, safi,
+				  force ? BGP_SESSION_AF_OUT_FORCE : BGP_SESSION_AF_OUT))
+		return;
+
+	update_group_adjust_peer(peer_af_find(peer, afi, safi));
+	if (peer_established(peer->connection))
+		bgp_announce_route(peer, afi, safi, force);
+}
+
+void bgp_peer_pmax_check(struct peer *peer, afi_t afi, safi_t safi)
+{
+	if (!peer_established(peer->connection) || !peer->afc[afi][safi])
+		return;
+	if (bgp_session_record_af(peer, afi, safi, BGP_SESSION_AF_PMAX_CHECK))
+		return;
+	bgp_maximum_prefix_overflow(peer, afi, safi, 1);
+}
+
+void peer_open_carried_change(struct peer *peer)
+{
+	/* a group has no session; a peer freed has none left (peer_free() unsets its types) */
+	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP) || peer->connection->status == Deleted)
+		return;
+	if (peer->connection->status == OpenSent || peer->connection->status == OpenConfirm)
+		peer_notify_config_change(peer->connection);
+	peer_af_incoming_tell(peer);
 }
 
 struct peer_flag_action {
@@ -6133,8 +6191,13 @@ static const struct peer_flag_action peer_af_flag_action_list[] = {
 	{ PEER_FLAG_MED_UNCHANGED, 1, peer_change_reset_out },
 	{ PEER_FLAG_DEFAULT_ORIGINATE, 0, peer_change_none },
 	{ PEER_FLAG_REMOVE_PRIVATE_AS, 1, peer_change_reset_out },
-	{ PEER_FLAG_ALLOWAS_IN, 0, peer_change_reset_in },
-	{ PEER_FLAG_ALLOWAS_IN_ORIGIN, 0, peer_change_reset_in },
+	/*
+	 * allowas-in and weight: their setters replay once where the value
+	 * changes (peer_on_policy_change()); an action of the flag besides
+	 * replayed twice, the first time with the old value
+	 */
+	{ PEER_FLAG_ALLOWAS_IN, 0, peer_change_none },
+	{ PEER_FLAG_ALLOWAS_IN_ORIGIN, 0, peer_change_none },
 	{ PEER_FLAG_ORF_PREFIX_SM, 1, peer_change_reset },
 	{ PEER_FLAG_ORF_PREFIX_RM, 1, peer_change_reset },
 	{ PEER_FLAG_MAX_PREFIX, 0, peer_change_none },
@@ -6147,7 +6210,7 @@ static const struct peer_flag_action peer_af_flag_action_list[] = {
 	{ PEER_FLAG_REMOVE_PRIVATE_AS_REPLACE, 1, peer_change_reset_out },
 	{ PEER_FLAG_AS_OVERRIDE, 1, peer_change_reset_out },
 	{ PEER_FLAG_REMOVE_PRIVATE_AS_ALL_REPLACE, 1, peer_change_reset_out },
-	{ PEER_FLAG_WEIGHT, 0, peer_change_reset_in },
+	{ PEER_FLAG_WEIGHT, 0, peer_change_none },
 	{ PEER_FLAG_DISABLE_ADDPATH_RX, 0, peer_change_reset },
 	{ PEER_FLAG_SOO, 0, peer_change_reset },
 	{ PEER_FLAG_ACCEPT_OWN, 0, peer_change_reset },
@@ -6660,6 +6723,9 @@ static int peer_af_flag_modify(struct peer *peer, afi_t afi, safi_t safi,
 			peer_change_action(peer, afi, safi, action.type);
 		}
 	}
+	/* addpath receive is in the OPEN, which may be out already */
+	if (flag == PEER_FLAG_DISABLE_ADDPATH_RX)
+		peer_open_carried_change(peer);
 
 	/* Check if handling a regular peer. */
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
@@ -6735,6 +6801,8 @@ static int peer_af_flag_modify(struct peer *peer, afi_t afi, safi_t safi,
 							   action.type);
 				}
 			}
+			if (flag == PEER_FLAG_DISABLE_ADDPATH_RX)
+				peer_open_carried_change(member);
 		}
 	}
 
@@ -7226,7 +7294,7 @@ int peer_default_originate_set(struct peer *peer, afi_t afi, safi_t safi,
 		    peer->afc_nego[afi][safi]) {
 			update_group_adjust_peer(peer_af_find(peer, afi, safi));
 			bgp_default_originate_config(peer, afi, safi);
-			bgp_announce_route(peer, afi, safi, false);
+			bgp_peer_out_redo(peer, afi, safi, false);
 		}
 
 		/* Skip peer-group mechanics for regular peers. */
@@ -7275,7 +7343,7 @@ int peer_default_originate_set(struct peer *peer, afi_t afi, safi_t safi,
 		    member->afc_nego[afi][safi]) {
 			update_group_adjust_peer(peer_af_find(member, afi, safi));
 			bgp_default_originate_config(member, afi, safi);
-			bgp_announce_route(member, afi, safi, false);
+			bgp_peer_out_redo(member, afi, safi, false);
 		}
 	}
 
@@ -7329,7 +7397,7 @@ int peer_default_originate_unset(struct peer *peer, afi_t afi, safi_t safi)
 			else
 				/* Fully removed, withdraw and advertise table */
 				bgp_default_originate_unconfig(peer, afi, safi);
-			bgp_announce_route(peer, afi, safi, false);
+			bgp_peer_out_redo(peer, afi, safi, false);
 		}
 
 		/* Skip peer-group mechanics for regular peers. */
@@ -7371,7 +7439,7 @@ int peer_default_originate_unset(struct peer *peer, afi_t afi, safi_t safi)
 		    member->afc_nego[afi][safi]) {
 			update_group_adjust_peer(peer_af_find(member, afi, safi));
 			bgp_default_originate_unconfig(member, afi, safi);
-			bgp_announce_route(member, afi, safi, false);
+			bgp_peer_out_redo(member, afi, safi, false);
 		}
 	}
 
@@ -7463,32 +7531,16 @@ void peer_tcp_mss_unset(struct peer *peer)
 /*
  * Helper function that is called after the name of the policy
  * being used by a peer has changed (AF specific). Automatically
- * initiates inbound or outbound processing as needed.
+ * initiates inbound or outbound processing as needed: the primitives
+ * OUT and IN (bgp_peer_out_redo(), bgp_peer_in_replay()).
  */
 void peer_on_policy_change(struct peer *peer, afi_t afi, safi_t safi,
 			   int outbound)
 {
-	if (outbound) {
-		update_group_adjust_peer(peer_af_find(peer, afi, safi));
-		if (peer_established(peer->connection))
-			bgp_announce_route(peer, afi, safi, false);
-	} else {
-		if (!peer_established(peer->connection))
-			return;
-
-		if (bgp_soft_reconfig_in(peer, afi, safi))
-			return;
-
-		if (CHECK_FLAG(peer->cap, PEER_CAP_REFRESH_RCV))
-			/*
-			 * Use the ORF-aware soft-clear so that if this peer
-			 * previously sent an ORF (PEER_STATUS_ORF_PREFIX_SEND)
-			 * and the inbound prefix-list has just been removed, a
-			 * REMOVE_ALL ORF is sent to the remote peer instead of
-			 * a plain route-refresh.
-			 */
-			peer_clear_soft(peer, afi, safi, BGP_CLEAR_SOFT_IN_ORF_PREFIX);
-	}
+	if (outbound)
+		bgp_peer_out_redo(peer, afi, safi, false);
+	else
+		bgp_peer_in_replay(peer, afi, safi, false);
 }
 
 
@@ -9398,6 +9450,11 @@ int peer_unsuppress_map_unset(struct peer *peer, afi_t afi, safi_t safi)
 	return 0;
 }
 
+/*
+ * The end of the overflow of peer, whichever family set it: the latch and
+ * its restart timer go, the session starts where nothing else suppresses
+ * its start (held: at the release, bgp_session_hold.h).
+ */
 static bool peer_maximum_prefix_clear_overflow(struct peer *peer)
 {
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_PREFIX_OVERFLOW))
@@ -9411,10 +9468,27 @@ static bool peer_maximum_prefix_clear_overflow(struct peer *peer)
 				"%pBP Maximum-prefix restart timer cancelled",
 				peer);
 	}
+	if (bgp_session_record_af(peer, peer->pmax_overflow_afi, peer->pmax_overflow_safi,
+				  BGP_SESSION_AF_PMAX_CLEAR))
+		return true;
 	/* as the release of the RTT latch: a start only where nothing else suppresses it */
 	if (!BGP_PEER_START_SUPPRESSED(peer))
 		BGP_EVENT_ADD(peer->connection, BGP_Start);
 	return true;
+}
+
+/*
+ * The limit of afi, safi changed while the session is not up: the overflow
+ * ends if that family's limit set it (its owner, bgpd.h). The change of
+ * another family's limit leaves it: the session would come up only to
+ * trip the same limit again.
+ */
+static void peer_maximum_prefix_change_overflow(struct peer *peer, afi_t afi, safi_t safi)
+{
+	if (CHECK_FLAG(peer->sflags, PEER_STATUS_PREFIX_OVERFLOW) &&
+	    (peer->pmax_overflow_afi != afi || peer->pmax_overflow_safi != safi))
+		return;
+	peer_maximum_prefix_clear_overflow(peer);
 }
 
 int peer_maximum_prefix_set(struct peer *peer, afi_t afi, safi_t safi,
@@ -9447,9 +9521,9 @@ int peer_maximum_prefix_set(struct peer *peer, afi_t afi, safi_t safi,
 		/* Re-check if peer violates maximum-prefix. */
 		if ((peer_established(peer->connection)) &&
 		    (peer->afc[afi][safi]))
-			bgp_maximum_prefix_overflow(peer, afi, safi, 1);
+			bgp_peer_pmax_check(peer, afi, safi);
 		else if (!peer_established(peer->connection))
-			peer_maximum_prefix_clear_overflow(peer);
+			peer_maximum_prefix_change_overflow(peer, afi, safi);
 
 		/* Skip peer-group mechanics for regular peers. */
 		return 0;
@@ -9487,9 +9561,9 @@ int peer_maximum_prefix_set(struct peer *peer, afi_t afi, safi_t safi,
 		/* Re-check if peer violates maximum-prefix. */
 		if ((peer_established(member->connection)) &&
 		    (member->afc[afi][safi]))
-			bgp_maximum_prefix_overflow(member, afi, safi, 1);
+			bgp_peer_pmax_check(member, afi, safi);
 		else if (!peer_established(member->connection))
-			peer_maximum_prefix_clear_overflow(member);
+			peer_maximum_prefix_change_overflow(member, afi, safi);
 	}
 
 	return 0;
@@ -9509,7 +9583,7 @@ int peer_maximum_prefix_unset(struct peer *peer, afi_t afi, safi_t safi)
 		PEER_ATTR_INHERIT(peer, peer->group, pmax_restart[afi][safi]);
 
 		/* Trigger peer FSM to form neighborship using updated config */
-		peer_maximum_prefix_clear_overflow(peer);
+		peer_maximum_prefix_change_overflow(peer, afi, safi);
 
 		return 0;
 	}
@@ -9548,10 +9622,10 @@ int peer_maximum_prefix_unset(struct peer *peer, afi_t afi, safi_t safi)
 			member->pmax_threshold[afi][safi] = 0;
 			member->pmax_restart[afi][safi] = 0;
 
-			peer_maximum_prefix_clear_overflow(member);
+			peer_maximum_prefix_change_overflow(member, afi, safi);
 		}
 	} else {
-		peer_maximum_prefix_clear_overflow(peer);
+		peer_maximum_prefix_change_overflow(peer, afi, safi);
 	}
 
 	return 0;
@@ -9560,10 +9634,7 @@ int peer_maximum_prefix_unset(struct peer *peer, afi_t afi, safi_t safi)
 void peer_maximum_prefix_out_refresh_routes(struct peer *peer, afi_t afi,
 					    safi_t safi)
 {
-	update_group_adjust_peer(peer_af_find(peer, afi, safi));
-
-	if (peer_established(peer->connection))
-		bgp_announce_route(peer, afi, safi, false);
+	bgp_peer_out_redo(peer, afi, safi, false);
 }
 
 int peer_maximum_prefix_out_set(struct peer *peer, afi_t afi, safi_t safi,

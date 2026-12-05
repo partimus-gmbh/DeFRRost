@@ -5647,6 +5647,10 @@ bool bgp_maximum_prefix_overflow(struct peer *peer, afi_t afi, safi_t safi,
 	if (!CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX))
 		return false;
 
+	/* an inbound replay runs: the check waits for its end (bgp_maximum_prefix_defer()) */
+	if (!always && CHECK_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_PREFIX_DEFERRED))
+		return false;
+
 	if (pcount > peer->pmax[afi][safi]) {
 		if (CHECK_FLAG(peer->af_sflags[afi][safi],
 			       PEER_STATUS_PREFIX_LIMIT)
@@ -5678,6 +5682,9 @@ bool bgp_maximum_prefix_overflow(struct peer *peer, afi_t afi, safi_t safi,
 			ndata[6] = (peer->pmax[afi][safi]);
 
 			SET_FLAG(peer->sflags, PEER_STATUS_PREFIX_OVERFLOW);
+			/* the owner of the overflow (bgpd.h) */
+			peer->pmax_overflow_afi = afi;
+			peer->pmax_overflow_safi = safi;
 			bgp_notify_send_with_data(connection, BGP_NOTIFY_CEASE,
 						  BGP_NOTIFY_CEASE_MAX_PREFIX,
 						  ndata, 7);
@@ -5724,6 +5731,20 @@ bool bgp_maximum_prefix_overflow(struct peer *peer, afi_t afi, safi_t safi,
 		UNSET_FLAG(peer->af_sflags[afi][safi],
 			   PEER_STATUS_PREFIX_THRESHOLD);
 	return false;
+}
+
+void bgp_maximum_prefix_defer(struct peer *peer, afi_t afi, safi_t safi)
+{
+	SET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_PREFIX_DEFERRED);
+}
+
+void bgp_maximum_prefix_defer_end(struct peer *peer, afi_t afi, safi_t safi)
+{
+	if (!CHECK_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_PREFIX_DEFERRED))
+		return;
+	UNSET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_PREFIX_DEFERRED);
+	if (peer_established(peer->connection) && peer->afc[afi][safi])
+		bgp_maximum_prefix_overflow(peer, afi, safi, 1);
 }
 
 /*
@@ -7440,11 +7461,13 @@ static void bgp_soft_reconfig_table_task(struct event *event)
 		return;
 	}
 	/* we're done, clean up the background iteration context info and
-	schedule route announcement
+	schedule route announcement; the replay of each peer ended: its
+	deferred check of the prefix limit runs
 	*/
 	for (ALL_LIST_ELEMENTS(table->soft_reconfig_peers, node, nnode, peer)) {
 		listnode_delete(table->soft_reconfig_peers, peer);
 		bgp_announce_route(peer, table->afi, table->safi, false);
+		bgp_maximum_prefix_defer_end(peer, table->afi, table->safi);
 	}
 
 	list_delete(&table->soft_reconfig_peers);
@@ -7581,6 +7604,9 @@ bool bgp_soft_reconfig_in(struct peer *peer, afi_t afi, safi_t safi)
 
 			bgp_soft_reconfig_table(peer, afi, safi, table, &prd);
 		}
+	/* the walk of the RD tables ran here: the replay ended (else at the end of the task) */
+	if (safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP || safi == SAFI_EVPN)
+		bgp_maximum_prefix_defer_end(peer, afi, safi);
 
 	return true;
 }

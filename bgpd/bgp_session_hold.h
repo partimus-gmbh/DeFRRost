@@ -52,6 +52,40 @@
  * by the same decision, since its deletion follows: a later release does
  * nothing for it.
  *
+ * The family acts. While held, the primitives of bgpd that act on a
+ * session's routes or capabilities for a configuration change record per
+ * neighbor and family what they would do (bgp_session_record_af(),
+ * bgp_session_record_capability()) instead of doing it:
+ * - IN, bgp_peer_in_replay(): the inbound replay (REFILL: one that must ask
+ *   the peer, the storage being filled anew);
+ * - OUT, bgp_peer_out_redo(): the update group adjusted and the table
+ *   announced (OUT_FORCE: forced);
+ * - CAP, bgp_capability_send(): a dynamic capability message;
+ * - PMAX_CHECK, bgp_peer_pmax_check(): the check of the prefix limit;
+ * - PMAX_CLEAR, the end of an overflow: its start of the session.
+ * At the release, before the neighbor's action, an IN that the peer can
+ * neither replay from storage nor ask for by a ROUTE-REFRESH raises the
+ * action to a reset ("configuration change"). A neighbor that is reset or
+ * shut down at the release gets none of its acts: its next session
+ * negotiates and sends what the configuration ends with. Else, after its
+ * action, it gets each act once, in this order:
+ * 1. the capability messages, the families' (MP) first, else in the
+ *    order of their first record, each once and built from the values the
+ *    configuration ends with: a family's MP SET or UNSET where its
+ *    advertisement at the end differs from the one before the first
+ *    record (an UNSET and a SET where it was removed and added again);
+ *    for the other codes the last action, with an UNSET before a SET
+ *    where an UNSET was recorded (the paths limit that went: the receiver
+ *    clears all limits at the UNSET);
+ * 2. per family, OUT once (forced where any record was);
+ * 3. IN once (REFILL where any record was);
+ * 4. PMAX_CHECK: after an IN that ends visibly (the walk of the stored
+ *    routes, the EoRR of an enhanced route refresh) the check waits for
+ *    that end (bgp_maximum_prefix_defer()), else it runs at once.
+ * PMAX_CLEAR, whatever the action: one BGP_Start behind it where nothing
+ * suppresses the start (as the classic end of an overflow; a reset's stop
+ * comes first, a shutdown suppresses it).
+ *
  * Without a hold every path acts as it always did: classic code never
  * holds. The hold is global to bgpd (one finish callback covers every
  * instance); the outermost hold takes every configured peer bgpd runs.
@@ -112,6 +146,29 @@ extern enum bgp_session_action bgp_session_recorded(struct peer *peer);
  * false, the caller tells as it always did.
  */
 extern bool bgp_session_unconfig(struct peer *peer);
+
+/* The family acts recorded while held (see above), as bits. */
+enum bgp_session_af_act {
+	BGP_SESSION_AF_IN = 1 << 0,
+	BGP_SESSION_AF_REFILL = 1 << 1,
+	BGP_SESSION_AF_OUT = 1 << 2,
+	BGP_SESSION_AF_OUT_FORCE = 1 << 3,
+	BGP_SESSION_AF_PMAX_CHECK = 1 << 4,
+	BGP_SESSION_AF_PMAX_CLEAR = 1 << 5,
+};
+
+/*
+ * For the primitives of bgpd. While held: record acts for the family of
+ * peer's neighbor and answer true, the caller does not act. Not held:
+ * false, the caller acts.
+ */
+extern bool bgp_session_record_af(struct peer *peer, afi_t afi, safi_t safi, unsigned int acts);
+/*
+ * For bgp_capability_send(), behind its checks of the session (Established,
+ * dynamic capability both ways): as bgp_session_record_af().
+ */
+extern bool bgp_session_record_capability(struct peer *peer, afi_t afi, safi_t safi, int code,
+					  int action);
 
 /* The hold for the rest of the enclosing scope. */
 struct bgp_session_hold_token;

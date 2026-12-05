@@ -611,6 +611,15 @@ static bool updgrp_hash_cmp(const void *p1, const void *p2)
 	if (pe1->addpath_type[afi][safi] != pe2->addpath_type[afi][safi])
 		return false;
 
+	/* the rest of the hash's addpath key: a collision must not join two numbers */
+	if (pe1->addpath_best_selected[afi][safi] != pe2->addpath_best_selected[afi][safi])
+		return false;
+
+	if (pe1->addpath_paths_limit[afi][safi].send != pe2->addpath_paths_limit[afi][safi].send ||
+	    pe1->addpath_paths_limit[afi][safi].receive !=
+		    pe2->addpath_paths_limit[afi][safi].receive)
+		return false;
+
 	if ((pe1->cap & PEER_UPDGRP_CAP_FLAGS)
 	    != (pe2->cap & PEER_UPDGRP_CAP_FLAGS))
 		return false;

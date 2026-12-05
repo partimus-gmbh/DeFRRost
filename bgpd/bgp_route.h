@@ -925,6 +925,15 @@ extern bool bgp_path_info_labels_same(const struct bgp_path_info *bpi,
 extern int bgp_nlri_parse_ip(struct peer *peer, struct attr *attr, struct bgp_nlri *packet);
 
 extern bool bgp_maximum_prefix_overflow(struct peer *peer, afi_t afi, safi_t safi, int always);
+/*
+ * The check of the family's prefix limit waits for the end of an inbound
+ * replay (PEER_STATUS_PREFIX_DEFERRED): the per-UPDATE check holds off,
+ * the end (of the walk of the stored routes, or the EoRR or the stale
+ * timer of an enhanced route refresh) checks once. A session that goes
+ * down ends it without a check (bgp_stop() clears af_sflags).
+ */
+extern void bgp_maximum_prefix_defer(struct peer *peer, afi_t afi, safi_t safi);
+extern void bgp_maximum_prefix_defer_end(struct peer *peer, afi_t afi, safi_t safi);
 
 extern void bgp_redistribute_add(struct bgp *bgp, struct prefix *p, const union g_addr *nexthop,
 				 ifindex_t ifindex, enum nexthop_types_t nhtype, uint8_t distance,

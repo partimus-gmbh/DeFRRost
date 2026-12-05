@@ -52,6 +52,7 @@
 #include "bgpd/bgp_unreach.h"
 #include "bgpd/bgp_trace.h"
 #include "bgpd/bgp_ls.h"
+#include "bgpd/bgp_session_hold.h"
 
 DEFINE_HOOK(bgp_packet_dump,
 	    (struct peer_connection *connection, uint8_t type, bgp_size_t size, struct stream *s),
@@ -1349,6 +1350,13 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 	    !CHECK_FLAG(peer->cap, PEER_CAP_DYNAMIC_ADV))
 		return;
 
+	/*
+	 * Held: the message is recorded, the release sends one per capability
+	 * from the values the configuration ends with (bgp_session_hold.h).
+	 */
+	if (bgp_session_record_capability(peer, afi, safi, capability_code, action))
+		return;
+
 	/* Convert AFI, SAFI to values for packet. */
 	bgp_map_afi_safi_int2iana(afi, safi, &pkt_afi, &pkt_safi);
 
@@ -2400,6 +2408,8 @@ static void bgp_refresh_stalepath_timer_expire(struct event *event)
 
 	UNSET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_ENHANCED_REFRESH);
 	bgp_clear_stale_route(peer, afi, safi);
+	/* the refresh ended without its EoRR: a deferred limit check runs */
+	bgp_maximum_prefix_defer_end(peer, afi, safi);
 
 	if (bgp_debug_neighbor_events(peer))
 		zlog_debug(
@@ -3162,6 +3172,8 @@ static void bgp_route_refresh_marker_receive(struct peer_connection *connection,
 				   peer, afi2str(afi), safi2str(safi));
 
 		bgp_clear_stale_route(peer, afi, safi);
+		/* the replay by refresh ended (RFC 7313): a deferred limit check runs */
+		bgp_maximum_prefix_defer_end(peer, afi, safi);
 	}
 }
 

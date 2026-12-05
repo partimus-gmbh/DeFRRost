@@ -17,6 +17,7 @@
 #endif
 
 #include "command.h"
+#include "linklist.h"
 #include "log.h"
 #include "memory.h"
 #include "mpls.h"
@@ -33,6 +34,7 @@
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_route.h"
+#include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_zebra.h"
 
@@ -938,10 +940,20 @@ enum bgp_cfg_result bgp_af_nexthop_prefer_global_unset_check(const struct bgp *b
 /* The body of upstream FRR's bgp_af_nexthop_prefer_global (bgp_vty.c), both forms. */
 static void bgp_af_nexthop_prefer_global_write(struct bgp *bgp, afi_t afi, safi_t safi, bool enable)
 {
-	if (bgp->nexthop_prefer_global[afi][safi] != enable) {
-		bgp->nexthop_prefer_global[afi][safi] = enable;
+	struct listnode *node;
+	struct peer *peer;
+
+	if (bgp->nexthop_prefer_global[afi][safi] == enable)
+		return;
+	bgp->nexthop_prefer_global[afi][safi] = enable;
+	if (!bgp_session_held()) {
 		bgp_clear_soft_in(bgp, afi, safi);
+		return;
 	}
+	/* held: one inbound replay per peer and family at the release (bgp_session_hold.h) */
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
+		if (peer->afc[afi][safi])
+			bgp_peer_in_replay(peer, afi, safi, false);
 }
 
 enum bgp_cfg_result bgp_af_nexthop_prefer_global_set(struct bgp *bgp, afi_t afi, safi_t safi)
