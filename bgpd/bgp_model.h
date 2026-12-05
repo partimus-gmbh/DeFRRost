@@ -357,6 +357,16 @@ extern bool bgp_model_interface_neighbor_refused(const struct lyd_node *inst, co
  */
 #define BGP_MODEL_VIEW_INTERFACE_NEIGHBOR                                                         \
 	"a view has no interface neighbors: it shares the interfaces of the default VRF with the base instance, use a neighbor by its address"
+/*
+ * One address neighbor in two instances of the default VRF (the base
+ * instance and a view, or two views) is refused,
+ * after "neighbor ADDRESS is in FIRST and in SECOND: ": they share one
+ * listening socket, one TCP MD5 key per address on it, and a connection
+ * from the address is taken by one of them. bgpd refuses the same
+ * (BGP_ERR_PEER_ADDRESS_OTHER_INSTANCE, also in classic).
+ */
+#define BGP_MODEL_SHARED_ADDRESS                                                                  \
+	"the base instance and the views share the addresses of the default VRF, an address is a neighbor of one of them"
 
 /*
  * The refusals of a setting bgpd does not take, after the path of its node

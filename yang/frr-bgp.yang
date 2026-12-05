@@ -3611,7 +3611,11 @@ module frr-bgp {
          graceful-restart/rib-stale-time (refused, the view installs
          nothing to wait for or to keep). A view is never the instance of
          a VRF: a VRF of its name that appears later leaves it in the
-         default VRF.";
+         default VRF. The views and the base instance share the
+         addresses of the default VRF: an address is a neighbor of one
+         of them (refused in a second one), and a view has no interface
+         neighbors (refused). Peer-groups and neighbor-defaults of a view
+         are the view's own.";
       leaf name {
         type string {
           length "1..max";
