@@ -200,11 +200,8 @@ ONOFF = [
         True,
         "bgp default software-version-capability",
     ),
-    (
-        "neighbor-defaults/capability/software-version-latest-encoding",
-        True,
-        "bgp default software-version-capability latest-encoding",
-    ),
+    # latest-encoding sets a flag only with software-version on: the pair
+    # is tested in test_bgp_model_instance_soft_version.py
     (
         "neighbor-defaults/capability/link-local-next-hop",
         True,

@@ -10,6 +10,12 @@ connects (r1's local port is 179) and the session comes up. An unrelated commit
 leaves it: r3's uptime grows and r3 receives no NOTIFICATION. After a restart
 of r1's bgpd it comes up again, again only from r3.
 
+That only r3 connects is read at r3: its bgpd logs each connection it
+accepts or turns away (debug bgp neighbor-events, bgp_accept() and
+bgp_connect_success() in bgpd), and its log has none from r1 in the whole
+run. r1's local port 179 alone shows only that the session that won is one
+r1 accepted: a connection r1 opened and lost would not show there.
+
 """
 
 import os
@@ -30,6 +36,7 @@ from neighbor_lib import (
     commit,
     established,
     loads_ok,
+    log_since,
     neighbor,
     restart_bgpd,
     session,
@@ -66,6 +73,38 @@ def accepted(r1):
     return check
 
 
+# What r3's bgpd logs of a connection from r1 that it accepts or turns
+# away (bgpd/bgp_network.c, bgp_accept(); bgpd/bgp_fsm.c,
+# bgp_connect_success()), each with r1's address in it.
+FROM_R1 = [
+    "connection from %s" % R1,
+    "%s connection rejected" % R1,
+    "connection rejected from %s" % R1,
+    "incoming conn for %s" % R1,
+    "incoming conn from %s" % R1,
+    "%s - incoming conn rejected" % R1,
+    "%s passive open" % R1,
+    "a peering %s that" % R1,
+]
+
+# What r3's bgpd logs of a connection it opened to r1 (bgp_connect_success()).
+TO_R1 = "%s open active" % R1
+
+
+def connections_from_r1(r3):
+    "The lines of r3's bgpd log of a connection from r1, over the whole run."
+    return [line for line in log_since(r3, 0) if any(seen in line for seen in FROM_R1)]
+
+
+def only_r3_connected(r3):
+    """r3 opened a connection to r1 and never saw one from r1. Asserts by
+    itself."""
+    lines = log_since(r3, 0)
+    assert any(TO_R1 in line for line in lines), "r3 logged no connection to r1"
+    seen = connections_from_r1(r3)
+    assert seen == [], "r1 opened connections to r3: %s" % seen
+
+
 def test_the_configuration_loads(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -91,6 +130,7 @@ def test_a_passive_neighbor_is_reached_under_disabled_defaults(tgen):
     commit(r1, tree)
     wait_for(established(r3, R1), "r3 never reached r1")
     wait_for(accepted(r1), "r1 has no accepted session to r3")
+    only_r3_connected(r3)
 
 
 def test_an_unrelated_commit_leaves_the_session(tgen):
@@ -109,6 +149,7 @@ def test_an_unrelated_commit_leaves_the_session(tgen):
     )
     wait_for(stays_up(r3, R1, before), "the unrelated commit touched r3's session")
     wait_for(accepted(r1), "r1's session to r3 changed")
+    only_r3_connected(r3)
 
 
 def test_after_a_restart_of_bgpd_only_r3_connects_again(tgen):
@@ -118,3 +159,4 @@ def test_after_a_restart_of_bgpd_only_r3_connects_again(tgen):
     restart_bgpd(r1)
     wait_for(established(r3, R1), "r3 never reached r1 after its restart")
     wait_for(accepted(r1), "r1 has no accepted session to r3 after its restart")
+    only_r3_connected(r3)

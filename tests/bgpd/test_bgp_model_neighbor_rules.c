@@ -446,6 +446,74 @@ static void walk_cases(void)
 }
 
 /*
+ * The spelling of a neighbor's address and the name of a peer-group, and a
+ * peer-group found by its key whatever quotes its name holds.
+ */
+
+#define MAPPED                                                                                    \
+	"an IPv4 address in IPv6 spelling, which no IPv4 connection finds: write it as 192.0.2.2"
+
+#define AS_ADDRESS "a route-map's match peer reads this name as an address, not as a peer-group"
+
+#define AS_LOCAL "a route-map's match peer reads this name as the word local, not as a peer-group"
+
+/* The rule on name refuses it with want, or (want NULL) takes it. */
+static void name_case(const char *name, const char *want)
+{
+	char text[256] = "";
+	char label[128];
+	bool refuses = bgp_model_group_name_refused(name, text, sizeof(text));
+
+	snprintfrr(label, sizeof(label), "rule peer-group name: %s", name);
+	check(label, want ? refuses && !strcmp(text, want) : !refuses);
+}
+
+static void address_name_cases(void)
+{
+	char text[256] = "";
+
+	check("rule address: an IPv4 address in IPv6 spelling",
+	      bgp_model_neighbor_address_refused("::ffff:192.0.2.2", text, sizeof(text)) &&
+		      !strcmp(text, MAPPED));
+	check("rule address: IPv4",
+	      !bgp_model_neighbor_address_refused("192.0.2.2", text, sizeof(text)));
+	check("rule address: IPv6",
+	      !bgp_model_neighbor_address_refused("2001:db8::2", text, sizeof(text)));
+	/* RFC 4291 2.5.5.1, deprecated: an IPv6 address of its own, no spelling of 192.0.2.2 */
+	check("rule address: IPv4-compatible IPv6",
+	      !bgp_model_neighbor_address_refused("::192.0.2.2", text, sizeof(text)));
+
+	name_case("192.0.2.99", AS_ADDRESS);
+	name_case("2001:db8::99", AS_ADDRESS);
+	name_case("::ffff:192.0.2.99", AS_ADDRESS);
+	name_case("local", AS_LOCAL);
+	name_case("G", NULL);
+	name_case("local2", NULL);
+	name_case("192.0.2.0/24", NULL);
+
+	refused("walk: a neighbor at an IPv4 address in IPv6 spelling",
+		BGP("\"neighbor\":[{\"address\":\"::ffff:192.0.2.2\",\"remote-as\":65002}]"),
+		"neighbor ::ffff:192.0.2.2: " MAPPED);
+	refused("walk: a peer-group named as an address",
+		BGP("\"peer-group\":[{\"name\":\"192.0.2.99\",\"remote-as\":\"external\"}]"),
+		"peer-group 192.0.2.99: " AS_ADDRESS);
+	refused("walk: a peer-group named local", BGP("\"peer-group\":[{\"name\":\"local\"}]"),
+		"peer-group local: " AS_LOCAL);
+	/* remote-as only from the group: a group not found is refused for it */
+	accepted("walk: a member of a group whose name holds a single quote",
+		 BGP("\"peer-group\":[{\"name\":\"G\"},{\"name\":\"it's\","
+		     "\"remote-as\":\"external\"}],"
+		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"it's\"}]"));
+	accepted("walk: a member of a group whose name holds both quotes",
+		 BGP("\"peer-group\":[{\"name\":\"a'b\\\"c\",\"remote-as\":\"external\"}],"
+		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"a'b\\\"c\"}]"));
+	refused("walk: a member of a group without remote-as among groups with it",
+		BGP("\"peer-group\":[{\"name\":\"G\"},{\"name\":\"H\",\"remote-as\":\"external\"}],"
+		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
+		"neighbor 192.0.2.2: " REMOTE_AS_G);
+}
+
+/*
  * The leaf table against the schema.
  */
 
@@ -674,6 +742,7 @@ int main(int argc, char **argv)
 	resolver_cases();
 	value_rule_cases();
 	walk_cases();
+	address_name_cases();
 	table_cases();
 	schema_cases("schema: every leaf below neighbor is built or refused by its path",
 		     "/frr-bgp:bgp/neighbor", NEIGHBOR("192.0.2.2"));
