@@ -740,14 +740,58 @@ static const char *const no_others[] = {
 	NULL,
 };
 
+/* The units below a family container: their paths are relative to it. */
+static const char *const soo_keys[] = {
+	"site-of-origin/as2/global-admin",
+	"site-of-origin/as2/local-admin",
+	"site-of-origin/ipv4/global-admin",
+	"site-of-origin/ipv4/local-admin",
+	"site-of-origin/as4/global-admin",
+	"site-of-origin/as4/local-admin",
+	NULL,
+};
+
+/* the YANG lets reuse, suppress and max only beside half-life at one layer */
+static const char *const damp_keys[] = {
+	"dampening/half-life",
+	NULL,
+};
+
+static const char *const damp_others[] = {
+	"dampening/reuse-threshold",
+	"dampening/suppress-threshold",
+	"dampening/max-suppress-time",
+	NULL,
+};
+
 static const struct {
 	const char *const *keys;
 	const char *const *others;
+	/* the paths are below address-family/F/ of the leaf's own family F */
+	bool in_family;
 } units[] = {
 	[BGP_MODEL_UNIT_LOCAL_AS] = { local_as_keys, local_as_others },
 	[BGP_MODEL_UNIT_SOURCE] = { source_keys, no_others },
 	[BGP_MODEL_UNIT_TTL] = { ttl_keys, no_others },
+	[BGP_MODEL_UNIT_SOO] = { soo_keys, no_others, true },
+	[BGP_MODEL_UNIT_DAMPENING] = { damp_keys, damp_others, true },
 };
+
+#define AF_PREFIX "address-family/"
+
+/*
+ * The length of the family part of path, "address-family/F/", 0 where path
+ * is no leaf below a family container.
+ */
+static size_t family_prefix_len(const char *path)
+{
+	const char *slash;
+
+	if (strncmp(path, AF_PREFIX, strlen(AF_PREFIX)))
+		return 0;
+	slash = strchr(path + strlen(AF_PREFIX), '/');
+	return slash ? (size_t)(slash - path) + 1 : 0;
+}
 
 static const char *const owner_names[] = {
 	[BGP_MODEL_PLAIN] = "plain",
@@ -767,6 +811,11 @@ static const char *const owner_names[] = {
 	[BGP_MODEL_LOCAL_AS] = "local-as",
 	[BGP_MODEL_CAPABILITY_MATCH] = "capability-match",
 	[BGP_MODEL_ROLE] = "role",
+	[BGP_MODEL_NEXT_HOP] = "next-hop",
+	[BGP_MODEL_PRIVATE_AS] = "remove-private-as",
+	[BGP_MODEL_ALLOW_OWN_AS] = "allow-own-as",
+	[BGP_MODEL_SOO] = "site-of-origin",
+	[BGP_MODEL_DAMPENING] = "dampening",
 };
 
 const char *bgp_model_owner_name(enum bgp_model_owner owner)
@@ -783,6 +832,61 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 	{ .path = "local-as/" name, .unit = BGP_MODEL_UNIT_LOCAL_AS, .owner = BGP_MODEL_LOCAL_AS }
 /* A leaf of a unit that neighbor-defaults does not have: its path, its unit, its owner. */
 #define LEAF_OF_UNIT(p, u, o) { .path = (p), .unit = (u), .owner = (o) }
+/*
+ * The leaves of a neighbor in its family f (none has a neighbor-defaults
+ * leaf), one list per set of families: each leaf is in the families whose
+ * node of the classic CLI installs its command (bgp_vty_init()), the
+ * route-maps, lists and filters aside, and the session side
+ * (prefix-limit, addpath).
+ */
+#define AF_LEAF(f, p, o)    { .path = AF_PREFIX f "/" p, .owner = (o) }
+#define AF_UNIT(f, p, u, o) { .path = AF_PREFIX f "/" p, .unit = (u), .owner = (o) }
+#define AF_SOO(f, p)	    AF_UNIT(f, "site-of-origin/" p, BGP_MODEL_UNIT_SOO, BGP_MODEL_SOO)
+/* every family of a neighbor */
+#define AF_EVERY(f)                                                                               \
+	AF_LEAF(f, "route-reflector-client", BGP_MODEL_PLAIN),                                    \
+		AF_LEAF(f, "route-server-client", BGP_MODEL_NEXT_HOP),                            \
+		AF_LEAF(f, "keep-pre-policy-routes", BGP_MODEL_PLAIN),                            \
+		AF_LEAF(f, "send-unchanged/as-path", BGP_MODEL_PLAIN),                            \
+		AF_LEAF(f, "send-unchanged/next-hop", BGP_MODEL_NEXT_HOP),                        \
+		AF_LEAF(f, "send-unchanged/med", BGP_MODEL_PLAIN)
+/* every one but flowspec */
+#define AF_ROUTES(f)                                                                              \
+	AF_LEAF(f, "next-hop-self/enabled", BGP_MODEL_NEXT_HOP),                                  \
+		AF_LEAF(f, "next-hop-self/force", BGP_MODEL_NEXT_HOP),                            \
+		AF_LEAF(f, "allow-own-as", BGP_MODEL_ALLOW_OWN_AS),                               \
+		AF_SOO(f, "as2/global-admin"), AF_SOO(f, "as2/local-admin"),                      \
+		AF_SOO(f, "ipv4/global-admin"), AF_SOO(f, "ipv4/local-admin"),                    \
+		AF_SOO(f, "as4/global-admin"), AF_SOO(f, "as4/local-admin")
+/* unicast, multicast, labeled unicast and VPN */
+#define AF_TABLES(f)                                                                              \
+	AF_LEAF(f, "remove-private-as", BGP_MODEL_PRIVATE_AS),                                    \
+		AF_LEAF(f, "as-override", BGP_MODEL_PLAIN),                                       \
+		AF_LEAF(f, "send-community/standard", BGP_MODEL_PLAIN),                           \
+		AF_LEAF(f, "send-community/extended", BGP_MODEL_PLAIN),                           \
+		AF_LEAF(f, "send-community/large", BGP_MODEL_PLAIN),                              \
+		AF_LEAF(f, "send-community/extended-rpki", BGP_MODEL_PLAIN),                      \
+		AF_LEAF(f, "weight", BGP_MODEL_PLAIN),                                            \
+		AF_LEAF(f, "advertised-prefix-limit", BGP_MODEL_PLAIN)
+/* unicast, multicast and labeled unicast */
+#define AF_UNICAST(f)                                                                             \
+	AF_LEAF(f, "default-originate/enabled", BGP_MODEL_PLAIN),                                 \
+		AF_LEAF(f, "upa", BGP_MODEL_PLAIN),                                               \
+		AF_LEAF(f, "dampening/enabled", BGP_MODEL_DAMPENING),                             \
+		AF_UNIT(f, "dampening/half-life", BGP_MODEL_UNIT_DAMPENING, BGP_MODEL_DAMPENING), \
+		AF_UNIT(f, "dampening/reuse-threshold", BGP_MODEL_UNIT_DAMPENING,                 \
+			BGP_MODEL_DAMPENING),                                                     \
+		AF_UNIT(f, "dampening/suppress-threshold", BGP_MODEL_UNIT_DAMPENING,              \
+			BGP_MODEL_DAMPENING),                                                     \
+		AF_UNIT(f, "dampening/max-suppress-time", BGP_MODEL_UNIT_DAMPENING,               \
+			BGP_MODEL_DAMPENING)
+/* VPN */
+#define AF_VPN(f)                                                                                 \
+	AF_LEAF(f, "accept-own", BGP_MODEL_PLAIN),                                                \
+		AF_LEAF(f, "encapsulation-srv6", BGP_MODEL_PLAIN),                                \
+		AF_LEAF(f, "encapsulation-mpls", BGP_MODEL_PLAIN)
+#define AF_UNICAST_FAMILY(f) AF_EVERY(f), AF_ROUTES(f), AF_TABLES(f), AF_UNICAST(f)
+#define AF_VPN_FAMILY(f)     AF_EVERY(f), AF_ROUTES(f), AF_TABLES(f), AF_VPN(f)
 
 /*
  * The leaves of a neighbor that bgpd builds, each with whether
@@ -871,18 +975,68 @@ const struct bgp_model_neighbor_leaf bgp_model_neighbor_leaves[] = {
 	  .member_only = true,
 	  .interface_only = true,
 	  .owner = BGP_MODEL_PLAIN },
+	/* the settings in a family: neighbor-defaults has none of them */
+	AF_UNICAST_FAMILY("ipv4-unicast"),
+	AF_UNICAST_FAMILY("ipv4-multicast"),
+	AF_UNICAST_FAMILY("ipv4-labeled-unicast"),
+	AF_UNICAST_FAMILY("ipv6-unicast"),
+	/* installed in the node of IPv6 unicast only */
+	AF_LEAF("ipv6-unicast", "link-local-next-hop-unchanged", BGP_MODEL_PLAIN),
+	AF_UNICAST_FAMILY("ipv6-multicast"),
+	AF_UNICAST_FAMILY("ipv6-labeled-unicast"),
+	AF_VPN_FAMILY("ipv4-vpn"),
+	AF_VPN_FAMILY("ipv6-vpn"),
+	AF_EVERY("ipv4-flowspec"),
+	AF_EVERY("ipv6-flowspec"),
+	AF_EVERY("l2vpn-evpn"),
+	AF_ROUTES("l2vpn-evpn"),
 };
 
 const size_t bgp_model_neighbor_leaves_count = array_size(bgp_model_neighbor_leaves);
 
-const struct bgp_model_neighbor_leaf *bgp_model_neighbor_leaf(const char *path)
+/*
+ * The rows by their path, for a binary search: with the families the
+ * table has some hundred rows, and each resolved leaf of each
+ * neighbor asks for its row. Made at the first lookup; mgmtd and bgpd ask
+ * from their main thread only.
+ */
+static const struct bgp_model_neighbor_leaf **leaves_by_path;
+
+static int row_order(const void *one, const void *other)
 {
+	const struct bgp_model_neighbor_leaf *const *a = one;
+	const struct bgp_model_neighbor_leaf *const *b = other;
+
+	return strcmp((*a)->path, (*b)->path);
+}
+
+static int path_order(const void *key, const void *row)
+{
+	const struct bgp_model_neighbor_leaf *const *leaf = row;
+
+	return strcmp(key, (*leaf)->path);
+}
+
+static void leaves_index(void)
+{
+	static const struct bgp_model_neighbor_leaf *by_path[array_size(bgp_model_neighbor_leaves)];
 	size_t i;
 
 	for (i = 0; i < bgp_model_neighbor_leaves_count; i++)
-		if (!strcmp(bgp_model_neighbor_leaves[i].path, path))
-			return &bgp_model_neighbor_leaves[i];
-	return NULL;
+		by_path[i] = &bgp_model_neighbor_leaves[i];
+	qsort(by_path, bgp_model_neighbor_leaves_count, sizeof(by_path[0]), row_order);
+	leaves_by_path = by_path;
+}
+
+const struct bgp_model_neighbor_leaf *bgp_model_neighbor_leaf(const char *path)
+{
+	const struct bgp_model_neighbor_leaf **found;
+
+	if (!leaves_by_path)
+		leaves_index();
+	found = bsearch(path, leaves_by_path, bgp_model_neighbor_leaves_count,
+			sizeof(leaves_by_path[0]), path_order);
+	return found ? *found : NULL;
 }
 
 /* Whether path is one of paths, which end at NULL. */
@@ -900,6 +1054,11 @@ bool bgp_model_unit_has(enum bgp_model_unit unit, const char *path)
 {
 	if (unit == BGP_MODEL_ALONE)
 		return false;
+	if (units[unit].in_family) {
+		if (!family_prefix_len(path))
+			return false;
+		path += family_prefix_len(path);
+	}
 	return path_among(units[unit].keys, path) || path_among(units[unit].others, path);
 }
 
@@ -955,11 +1114,17 @@ static bool layer_writes(const struct lyd_node *layer, enum bgp_model_unit unit,
 {
 	size_t i;
 
+	char key[XPATH_MAXLEN];
+	size_t family = units[unit].in_family ? family_prefix_len(path) : 0;
+
 	if (unit == BGP_MODEL_ALONE)
 		return bgp_model_written(layer, path);
-	for (i = 0; units[unit].keys[i]; i++)
-		if (bgp_model_written(layer, units[unit].keys[i]))
+	for (i = 0; units[unit].keys[i]; i++) {
+		/* a key below the family of path */
+		snprintfrr(key, sizeof(key), "%.*s%s", (int)family, path, units[unit].keys[i]);
+		if (bgp_model_written(layer, key))
 			return true;
+	}
 	return false;
 }
 
@@ -1461,6 +1626,25 @@ static const struct lyd_node *neighbor_not_built(const struct lyd_node *entry)
 	return NULL;
 }
 
+/* Whether leaf, which entry writes and bgpd does not build, is a setting another family has. */
+static bool neighbor_leaf_not_of_family(const struct lyd_node *entry, const struct lyd_node *leaf)
+{
+	char path[XPATH_MAXLEN];
+
+	relative_path(entry, leaf, path, sizeof(path));
+	return bgp_model_neighbor_not_of_family(path);
+}
+
+/* The refusal of a setting bgpd has in other families only, by the path of node. */
+static int not_of_family_refused(const struct lyd_node *node, char *errmsg, size_t errmsg_len)
+{
+	char xpath[XPATH_MAXLEN];
+
+	yang_dnode_get_path(node, xpath, sizeof(xpath));
+	snprintfrr(errmsg, errmsg_len, "%s: %s", xpath, BGP_MODEL_NOT_OF_FAMILY);
+	return NB_ERR_VALIDATION;
+}
+
 /*
  * The families a neighbor is in one at a time: unicast or labeled unicast
  * of one AFI (bgpd refuses the second, peer_activate_af()). Unset
@@ -1626,6 +1810,215 @@ static bool attributes_refused(const struct lyd_node *neighbor,
 }
 
 
+/* The families: the ones of neighbor-defaults. */
+static const char *const neighbor_defaults_families[] = {
+	"ipv4-unicast",	 "ipv4-multicast", "ipv4-labeled-unicast",
+	"ipv6-unicast",	 "ipv6-multicast", "ipv6-labeled-unicast",
+	"ipv4-vpn",	 "ipv6-vpn",	   "ipv4-flowspec",
+	"ipv6-flowspec", "l2vpn-evpn",
+};
+
+bool bgp_model_entry_has_family(const struct lyd_node *entry, const char *family)
+{
+	const struct lysc_node *families, *node;
+
+	LY_LIST_FOR (lysc_node_child(entry->schema), families)
+		if (!strcmp(families->name, "address-family"))
+			break;
+	if (!families)
+		return false;
+	LY_LIST_FOR (lysc_node_child(families), node)
+		if (!strcmp(node->name, family))
+			return true;
+	return false;
+}
+
+bool bgp_model_neighbor_not_of_family(const char *path)
+{
+	size_t family = family_prefix_len(path);
+	char other[XPATH_MAXLEN];
+	bool of_neighbor_family = false;
+	size_t i;
+
+	if (!family)
+		return false;
+	/* only a family of neighbor-defaults: unreachability and link-state are not built */
+	for (i = 0; i < array_size(neighbor_defaults_families); i++)
+		if (strlen(neighbor_defaults_families[i]) == family - strlen(AF_PREFIX) - 1 &&
+		    !strncmp(path + strlen(AF_PREFIX), neighbor_defaults_families[i],
+			     strlen(neighbor_defaults_families[i])))
+			of_neighbor_family = true;
+	if (!of_neighbor_family || bgp_model_neighbor_leaf(path))
+		return false;
+	for (i = 0; i < array_size(neighbor_defaults_families); i++) {
+		snprintfrr(other, sizeof(other), AF_PREFIX "%s/%s", neighbor_defaults_families[i],
+			   path + family);
+		if (bgp_model_neighbor_leaf(other))
+			return true;
+	}
+	return false;
+}
+
+const char *bgp_model_session_not_internal(enum bgp_model_session session)
+{
+	switch (session) {
+	case BGP_MODEL_SESSION_NO_AS:
+	case BGP_MODEL_SESSION_INTERNAL:
+		return NULL;
+	case BGP_MODEL_SESSION_EXTERNAL:
+	case BGP_MODEL_SESSION_EXTERNAL_OR_MEMBER:
+		return "this one is external";
+	case BGP_MODEL_SESSION_CONFED_MEMBER:
+		return "this one is to a member AS of the confederation";
+	case BGP_MODEL_SESSION_AUTO:
+		return "remote-as auto leaves the type to the peer's OPEN";
+	}
+	return NULL;
+}
+
+bool bgp_model_internal_only_refused(const char *leaf, enum bgp_model_session session, char *text,
+				     size_t size)
+{
+	const char *why = bgp_model_session_not_internal(session);
+
+	if (!why)
+		return false;
+	snprintfrr(text, size, "%s needs an internal session, %s", leaf, why);
+	return true;
+}
+
+bool bgp_model_next_hop_refused(const char *family, bool unchanged, bool self, bool force,
+				char *text, size_t size)
+{
+	if (!unchanged || (!self && !force))
+		return false;
+	snprintfrr(text, size,
+		   AF_PREFIX
+		   "%s/send-unchanged/next-hop is true beside next-hop-self/%s true: the next hop is sent as received or as this router's address, not both",
+		   family, self ? "enabled" : "force");
+	return true;
+}
+
+bool bgp_model_next_hop_unchanged(bool written, bool value, bool rs_client, bool evpn, bool self,
+				  bool force)
+{
+	if (written)
+		return value;
+	return (rs_client || evpn) && !self && !force;
+}
+
+bool bgp_model_neighbor_damp_refused(const char *family, unsigned int reuse, unsigned int suppress,
+				     char *text, size_t size)
+{
+	if (suppress >= reuse)
+		return false;
+	snprintfrr(text, size, AF_PREFIX "%s/dampening: " BGP_MODEL_DAMP_REFUSED, family, suppress,
+		   reuse);
+	return true;
+}
+
+/* Whether path of family resolves true, false where no layer writes it. */
+static bool family_leaf_true(const struct bgp_model_layers *layers, const char *family,
+			     const char *path)
+{
+	char full[XPATH_MAXLEN];
+
+	snprintfrr(full, sizeof(full), AF_PREFIX "%s/%s", family, path);
+	return bgp_model_neighbor_leaf(full) && bgp_model_inherited_bool(layers, full, false);
+}
+
+/* Whether path of family resolves to a value, whatever it is. */
+static bool family_leaf_written(const struct bgp_model_layers *layers, const char *family,
+				const char *path)
+{
+	char full[XPATH_MAXLEN];
+
+	snprintfrr(full, sizeof(full), AF_PREFIX "%s/%s", family, path);
+	return bgp_model_neighbor_leaf(full) && bgp_model_inherited(layers, full) != NULL;
+}
+
+/* The number of path of family, dflt where no layer writes it. */
+static uint32_t family_leaf_number(const struct bgp_model_layers *layers, const char *family,
+				   const char *path, uint32_t dflt)
+{
+	char full[XPATH_MAXLEN];
+
+	snprintfrr(full, sizeof(full), AF_PREFIX "%s/%s", family, path);
+	if (!bgp_model_neighbor_leaf(full))
+		return dflt;
+	return bgp_model_inherited_number(layers, full, dflt);
+}
+
+/*
+ * The rules on the resolved values of a neighbor, family by family, on
+ * the final tree, with the session type of the neighbor: the
+ * flags bgpd refuses by the sort, set and removal alike
+ * (route-reflector-client internal only; as-override and
+ * remove-private-as, which bgpd applies toward an external session only,
+ * external only), next-hop-unchanged against next-hop-self, and
+ * dampening's suppress-threshold not below its reuse-threshold. A family
+ * that is disabled counts: bgpd holds its settings all the same.
+ */
+static bool family_rules_refused(const struct lyd_node *neighbor,
+				 const struct bgp_model_layers *layers, const char *remote_as,
+				 char *text, size_t size)
+{
+	enum bgp_model_session session;
+	char leaf[XPATH_MAXLEN];
+	const char *family;
+	unsigned int reuse;
+	size_t i;
+
+	/* without remote-as the neighbor is refused already */
+	if (!remote_as)
+		return false;
+	session = neighbor_session(lyd_parent(neighbor), remote_as,
+				   bgp_model_inherited_number(layers, "local-as/as-number", 0));
+	for (i = 0; i < array_size(neighbor_defaults_families); i++) {
+		family = neighbor_defaults_families[i];
+		/* a neighbor of a view has six of them */
+		if (!bgp_model_entry_has_family(neighbor, family))
+			continue;
+		/* a family no layer writes holds the defaults, which every rule takes */
+		snprintfrr(leaf, sizeof(leaf), AF_PREFIX "%s", family);
+		if (!bgp_model_written(layers->own, leaf) &&
+		    !bgp_model_written(layers->group, leaf))
+			continue;
+		snprintfrr(leaf, sizeof(leaf), AF_PREFIX "%s/route-reflector-client", family);
+		if (family_leaf_true(layers, family, "route-reflector-client") &&
+		    bgp_model_internal_only_refused(leaf, session, text, size))
+			return true;
+		snprintfrr(leaf, sizeof(leaf), AF_PREFIX "%s/as-override", family);
+		if (family_leaf_true(layers, family, "as-override") &&
+		    bgp_model_external_only_refused(leaf, session, text, size))
+			return true;
+		snprintfrr(leaf, sizeof(leaf), AF_PREFIX "%s/remove-private-as", family);
+		if (family_leaf_written(layers, family, "remove-private-as") &&
+		    bgp_model_external_only_refused(leaf, session, text, size))
+			return true;
+		if (bgp_model_next_hop_refused(family,
+					       family_leaf_true(layers, family,
+								"send-unchanged/next-hop"),
+					       family_leaf_true(layers, family,
+								"next-hop-self/enabled"),
+					       family_leaf_true(layers, family,
+								"next-hop-self/force"),
+					       text, size))
+			return true;
+		/* the parameters count whether dampening is enabled or not: bgpd's rule */
+		reuse = family_leaf_number(layers, family, "dampening/reuse-threshold",
+					   BGP_MODEL_DAMP_REUSE);
+		if (bgp_model_neighbor_damp_refused(family, reuse,
+						    family_leaf_number(layers, family,
+								       "dampening/suppress-threshold",
+								       BGP_MODEL_DAMP_SUPPRESS),
+						    text, size))
+			return true;
+	}
+	return false;
+}
+
+
 /*
  * The shared rules on the resolved values of a neighbor of the base
  * instance, of either kind: the kind is its key.
@@ -1667,6 +2060,8 @@ static int neighbor_validate(const struct lyd_node *neighbor, char *errmsg, size
 		refused = neighbor_identity_refused(neighbor, &layers, text, sizeof(text));
 	if (!refused)
 		refused = attributes_refused(neighbor, &layers, remote_as, text, sizeof(text));
+	if (!refused)
+		refused = family_rules_refused(neighbor, &layers, remote_as, text, sizeof(text));
 	if (!refused && interface)
 		refused = bgp_model_interface_neighbor_refused(lyd_parent(neighbor), key, &layers,
 							       text, sizeof(text));
@@ -1704,6 +2099,8 @@ static int neighbors_validate(const struct lyd_node *base, char *errmsg, size_t 
 		    !bgp_model_is_interface_neighbor(entry))
 			continue;
 		leaf = neighbor_not_built(entry);
+		if (leaf && neighbor_leaf_not_of_family(entry, leaf))
+			return not_of_family_refused(leaf, errmsg, errmsg_len);
 		if (leaf)
 			return not_built_refused(leaf, errmsg, errmsg_len);
 	}

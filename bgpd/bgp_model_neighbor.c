@@ -358,6 +358,8 @@ struct neighbor_want {
 	bool capability_flags[array_size(capability_flag_rows)];
 	const char *description;
 	bool oad;
+	/* the layers, which the owner of the families resolves (bgp_model_neighbor_af.c) */
+	struct bgp_model_layers layers;
 };
 
 /* The plan of one peer: the highest action, its reason and text from the first owner. */
@@ -448,6 +450,8 @@ static bool owner_here(const char *path, enum bgp_model_owner *owner)
 	}
 	if (capability_owner_here(path, owner))
 		return true;
+	if (bgp_model_neighbor_af_owner(path, owner))
+		return true;
 	return false;
 }
 
@@ -478,6 +482,7 @@ static void owners_check(void)
 	applies = array_size(owned) + array_size(flag_rows) + array_size(family_rows);
 	applies += array_size(switch_rows) + array_size(link_id_rows);
 	applies += CAPABILITY_LEAVES_COUNT;
+	applies += bgp_model_neighbor_af_count();
 	assertf(bgp_model_neighbor_leaves_count == applies,
 		"bgp_model_neighbor.c applies a leaf the table lacks");
 	checked = true;
@@ -964,25 +969,10 @@ static void v6only_apply(struct bgp *bgp, const struct neighbor_want *want)
 }
 
 
-/*
- * Whether the family of family_rows[row] is one of entry's: a neighbor of
- * a view has the families of every instance, the VPN, flowspec and EVPN
- * ones are of the base instance only (the YANG augments them there). Read
- * from the schema, which a path of a family it lacks cannot be asked by.
- */
+/* Whether the family of family_rows[row] is one of entry's (bgp_model_entry_has_family()). */
 static bool family_of_entry(const struct lyd_node *entry, size_t row)
 {
-	const struct lysc_node *families, *family;
-
-	LY_LIST_FOR (lysc_node_child(entry->schema), families)
-		if (!strcmp(families->name, "address-family"))
-			break;
-	if (!families)
-		return false;
-	LY_LIST_FOR (lysc_node_child(families), family)
-		if (!strcmp(family->name, family_rows[row].name))
-			return true;
-	return false;
+	return bgp_model_entry_has_family(entry, family_rows[row].name);
 }
 
 /*
@@ -1008,6 +998,7 @@ static void neighbor_resolve(struct bgp *bgp, const struct lyd_node *entry,
 		return;
 	}
 	bgp_model_layers_of(entry, &layers);
+	want->layers = layers;
 
 	remote = bgp_model_inherited_string(&layers, "remote-as", NULL);
 	if (!remote || !identity_want(remote, want)) {
@@ -2015,10 +2006,10 @@ static void attributes_apply(const struct neighbor_want *want)
 }
 
 /*
- * The owners of one peer of either kind in their order: remote-as, local-as,
- * peer-group, families, timers, software-version, capability match, plain rows,
- * TTL, source, BFD, password, RTT shutdown, graceful restart, role, attributes,
- * admin-state.
+ * The owners of one peer of either kind in their order: remote-as,
+ * local-as, peer-group, families, timers, software-version, capability
+ * match, plain rows, TTL, source, BFD, password, RTT shutdown, graceful
+ * restart, role, attributes, the families' settings, admin-state.
  */
 static void neighbor_owners_apply(struct bgp *bgp, const struct neighbor_want *want)
 {
@@ -2046,6 +2037,8 @@ static void neighbor_owners_apply(struct bgp *bgp, const struct neighbor_want *w
 	role_apply(want);
 	/* attributes, after role */
 	attributes_apply(want);
+	/* the families' settings: the sort is final after remote-as, local-as, the instance rows */
+	bgp_model_neighbor_af_apply(want->peer, &want->layers, want->address);
 	admin_apply(want);
 }
 
@@ -2168,6 +2161,23 @@ static void neighbor_remove(struct bgp *bgp, const struct neighbor_gone *gone)
 	applied(address, "its removal", bgp_neighbor_address_unset(bgp, gone->su, &out), &out);
 }
 
+
+void bgp_model_neighbors_release(struct bgp *bgp, const struct lyd_node *inst)
+{
+	const struct lyd_node *entry;
+	struct neighbor_want want;
+
+	assert(bgp_session_held());
+	LY_LIST_FOR (lyd_child(inst), entry) {
+		if (!is_named(entry, "neighbor") && !bgp_model_is_interface_neighbor(entry))
+			continue;
+		/* no call: the key, the peer bgpd runs for it and the layers */
+		neighbor_resolve(bgp, entry, &want);
+		if (want.skip || !want.peer)
+			continue;
+		bgp_model_neighbor_af_release(want.peer, &want.layers, want.address);
+	}
+}
 
 void bgp_model_neighbors_apply(struct bgp *bgp, const struct lyd_node *inst)
 {

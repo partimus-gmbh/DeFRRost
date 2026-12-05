@@ -1046,7 +1046,7 @@ module frr-bgp {
     container send-unchanged {
       description
         "Attributes of routes sent to the peer that this router leaves
-         as received. Unset leaves: false.";
+         as received. Unset leaves: false, but next-hop (see there).";
       leaf as-path {
         type boolean;
         description
@@ -1055,7 +1055,10 @@ module frr-bgp {
       leaf next-hop {
         type boolean;
         description
-          "The next hop is sent as received.";
+          "The next hop is sent as received. Not true beside
+           next-hop-self. Unset: true for a route-server-client and in
+           l2vpn-evpn, each without next-hop-self enabled or force;
+           false otherwise.";
       }
       leaf med {
         type boolean;
@@ -1080,7 +1083,9 @@ module frr-bgp {
       leaf enabled {
         type boolean;
         description
-          "Routes from this peer are dampened. Unset: false.";
+          "Routes from this peer are dampened with these parameters.
+           false: no dampening of its own, the instance's applies where
+           it is enabled. Unset: false.";
       }
       leaf half-life {
         type uint8 {

@@ -99,6 +99,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_model_af.c \
 	bgpd/bgp_model_af_rules.c \
 	bgpd/bgp_model_neighbor.c \
+	bgpd/bgp_model_neighbor_af.c \
 	bgpd/bgp_model_policy.c \
 	bgpd/bgp_model_rules.c \
 	# end
