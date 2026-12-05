@@ -861,6 +861,12 @@ extern enum bgp_cfg_result bgp_evpn_es_vni_test_unset(struct bgp *bgp, esi_t esi
  * The release of a primitive's publication is where the hold applies: the
  * "release old" calls come before every write, the "install new" calls
  * after all of them, each group in one place.
+ *
+ * Inside the outer hold of a transaction
+ * (bgp_commit_hold.h) the "release old" calls act at once and the
+ * "install new" calls are recorded (bgp_evpn_hold.h): they act once, at the
+ * release, with the final state of every object. Every setter below takes
+ * that hold for its own scope.
  */
 
 /* One L2VNI (MAC-VRF). */

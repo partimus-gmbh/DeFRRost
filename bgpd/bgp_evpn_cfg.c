@@ -8,6 +8,13 @@
  * order of the refusals and the bodies of the setters are the ones of the
  * classic CLI handlers: same order of side effects, the same result when
  * the value is already set.
+ *
+ * Every setter (not a rule, not a check) runs inside
+ * the outer hold of a transaction (bgp_commit_hold_scope(),
+ * bgp_commit_hold.h): one classic command is one transaction, its EVPN
+ * publications go out once at the end of the setter, under what the
+ * setter left. Inside a held transaction (the model's apply) the setter
+ * records into it.
  */
 
 #include <zebra.h>
@@ -32,6 +39,7 @@
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_rd.h"
+#include "bgpd/bgp_commit_hold.h"
 
 /*
  * The primitives of the EVPN policy, see bgp_evpn_cfg.h. They live here, beside the
@@ -296,7 +304,16 @@ void bgp_evpn_vrf_policy_apply(struct bgp *bgp_vrf, const struct bgp_evpn_vrf_wa
 	bool cfgd = CHECK_FLAG(bgp_vrf->vrf_flags, BGP_VRF_RD_CFGD);
 
 	vrf_want_rd(bgp_vrf, want, &new_prd);
-	rd_value = memcmp(bgp_vrf->vrf_prd.val, new_prd.val, sizeof(new_prd.val)) != 0;
+	/*
+	 * the value of the RD is the want's only where
+	 * a configured RD is before or after. Automatic before and after, the
+	 * value belongs to its derivation (an L3VNI, a router-id change:
+	 * bgp_evpn_derive_auto_rd_for_vrf()): a VRF whose auto RD was not
+	 * derived yet holds none, and a command that leaves the RD automatic
+	 * must not derive it, withdraw and advertise again.
+	 */
+	rd_value = (cfgd || want->rd_cfgd) &&
+		   memcmp(bgp_vrf->vrf_prd.val, new_prd.val, sizeof(new_prd.val)) != 0;
 	rd_mark = want->rd_cfgd != cfgd ||
 		  (want->rd_cfgd && (!bgp_vrf->vrf_prd_pretty || !want->rd_pretty ||
 				     strcmp(bgp_vrf->vrf_prd_pretty, want->rd_pretty) != 0));
@@ -552,6 +569,7 @@ enum bgp_cfg_result bgp_evpn_advertise_pip_ip_unset_rule(bool ip_differs, bool m
 
 enum bgp_cfg_result bgp_evpn_flooding_set(struct bgp *bgp, enum vxlan_flood_control flood_ctrl)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	struct bgp_evpn_domain_want want;
 
 	bgp_evpn_domain_want_get(bgp, &want);
@@ -563,7 +581,8 @@ enum bgp_cfg_result bgp_evpn_flooding_set(struct bgp *bgp, enum vxlan_flood_cont
 enum bgp_cfg_result bgp_evpn_flooding_unset(struct bgp *bgp, enum vxlan_flood_control named,
 					    struct bgp_cfg_out *out)
 {
-	/* B-d: a removal of another mode than the one in place changes nothing */
+	bgp_commit_hold_scope(); /* one command, one transaction */
+	/* a removal of another mode than the one in place changes nothing */
 	if (bgp->vxlan_flood_ctrl != named) {
 		bgp_cfg_out_add(out, BGP_EVPN_VALUE_MISMATCH);
 		return BGP_CFG_OK;
@@ -585,6 +604,7 @@ static void autort_rfc8365_copy_vni(struct hash_bucket *bucket, void *arg)
 
 enum bgp_cfg_result bgp_evpn_autort_rfc8365_set(struct bgp *bgp, bool import, bool export)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	bool changed = false;
 
 	if (import && !bgp->autort_rfc8365_import) {
@@ -606,6 +626,7 @@ enum bgp_cfg_result bgp_evpn_autort_rfc8365_set(struct bgp *bgp, bool import, bo
 
 enum bgp_cfg_result bgp_evpn_autort_rfc8365_unset(struct bgp *bgp, bool import, bool export)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	bool changed = false;
 
 	if (import && bgp->autort_rfc8365_import) {
@@ -666,12 +687,14 @@ static void default_originate_apply(struct bgp *bgp_vrf, afi_t afi, bool add)
 
 enum bgp_cfg_result bgp_evpn_default_originate_set(struct bgp *bgp_vrf, afi_t afi)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	default_originate_apply(bgp_vrf, afi, true);
 	return BGP_CFG_OK;
 }
 
 enum bgp_cfg_result bgp_evpn_default_originate_unset(struct bgp *bgp_vrf, afi_t afi)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	default_originate_apply(bgp_vrf, afi, false);
 	return BGP_CFG_OK;
 }
@@ -685,6 +708,7 @@ enum bgp_cfg_result bgp_evpn_dad_set_check(const struct bgp *bgp, struct bgp_cfg
 
 enum bgp_cfg_result bgp_evpn_dad_set(struct bgp *bgp, uint32_t max_moves, uint32_t dad_time)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	struct bgp_evpn_domain_want want;
 
 	bgp_evpn_domain_want_get(bgp, &want);
@@ -699,6 +723,7 @@ enum bgp_cfg_result bgp_evpn_dad_set(struct bgp *bgp, uint32_t max_moves, uint32
 
 enum bgp_cfg_result bgp_evpn_dad_freeze_set(struct bgp *bgp, uint32_t freeze_time)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	struct bgp_evpn_domain_want want;
 
 	bgp_evpn_domain_want_get(bgp, &want);
@@ -716,6 +741,7 @@ enum bgp_cfg_result bgp_evpn_dad_unset_check(const struct bgp *bgp, struct bgp_c
 
 enum bgp_cfg_result bgp_evpn_dad_unset(struct bgp *bgp)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	struct bgp_evpn_domain_want want;
 
 	if (!bgp->evpn_info->dup_addr_detect)
@@ -739,6 +765,7 @@ enum bgp_cfg_result bgp_evpn_dad_unset(struct bgp *bgp)
 enum bgp_cfg_result bgp_evpn_dad_limits_unset(struct bgp *bgp, uint32_t max_moves,
 					      uint32_t dad_time, struct bgp_cfg_out *out)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	struct bgp_evpn_domain_want want;
 
 	if ((max_moves && bgp->evpn_info->dad_max_moves != max_moves) ||
@@ -760,6 +787,7 @@ enum bgp_cfg_result bgp_evpn_dad_limits_unset(struct bgp *bgp, uint32_t max_move
 enum bgp_cfg_result bgp_evpn_dad_freeze_unset(struct bgp *bgp, uint32_t freeze_time,
 					      struct bgp_cfg_out *out)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	struct bgp_evpn_domain_want want;
 
 	if (bgp->evpn_info->dad_freeze_time != freeze_time) {
@@ -786,6 +814,7 @@ enum bgp_cfg_result bgp_evpn_macvrf_soo_set_check(const struct bgp *bgp, struct 
 
 enum bgp_cfg_result bgp_evpn_macvrf_soo_set(struct bgp *bgp_evpn, struct ecommunity *soo)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	bgp_evpn_handle_global_macvrf_soo_change(bgp_evpn, soo);
 
 	return BGP_CFG_OK;
@@ -800,7 +829,8 @@ enum bgp_cfg_result bgp_evpn_macvrf_soo_unset_check(const struct bgp *bgp, struc
 enum bgp_cfg_result bgp_evpn_macvrf_soo_unset(struct bgp *bgp_evpn, const struct ecommunity *named,
 					      struct bgp_cfg_out *out)
 {
-	/* B-d: a removal of another value than the one in place changes nothing */
+	bgp_commit_hold_scope(); /* one command, one transaction */
+	/* a removal of another value than the one in place changes nothing */
 	if (named && !ecommunity_match(bgp_evpn->evpn_info->soo, named)) {
 		bgp_cfg_out_add(out, BGP_EVPN_VALUE_MISMATCH);
 		return BGP_CFG_OK;
@@ -854,6 +884,7 @@ enum bgp_cfg_result bgp_evpn_advertise_type5_set(struct bgp *bgp_vrf, afi_t afi,
 						 bool gateway_ip, const char *rmap_name,
 						 bool skip_evpn_imported)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	int rmap_changed = 0;
 	enum overlay_index_type oly = gateway_ip ? OVERLAY_INDEX_GATEWAY_IP
 						 : OVERLAY_INDEX_TYPE_NONE;
@@ -990,6 +1021,7 @@ enum bgp_cfg_result bgp_evpn_advertise_type5_unset(struct bgp *bgp_vrf, afi_t af
 						   bool gateway_ip, const char *rmap_name,
 						   bool skip_evpn_imported)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	uint16_t flag_oi_none, flag_oi_gw_ip;
 	uint16_t suppress_flag;
 	bool has_flag_oi_none, has_flag_oi_gw_ip;
@@ -1085,6 +1117,7 @@ enum bgp_cfg_result bgp_evpn_advertise_type5_unset(struct bgp *bgp_vrf, afi_t af
 
 enum bgp_cfg_result bgp_evpn_use_es_l3nhg_set(void)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	struct bgp_evpn_domain_want want;
 
 	bgp_evpn_domain_want_get(NULL, &want);
@@ -1095,6 +1128,7 @@ enum bgp_cfg_result bgp_evpn_use_es_l3nhg_set(void)
 
 enum bgp_cfg_result bgp_evpn_use_es_l3nhg_unset(void)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	struct bgp_evpn_domain_want want;
 
 	bgp_evpn_domain_want_get(NULL, &want);
@@ -1115,12 +1149,14 @@ static void ead_evi_rx_apply(bool enable)
 
 enum bgp_cfg_result bgp_evpn_disable_ead_evi_rx_set(void)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	ead_evi_rx_apply(false);
 	return BGP_CFG_OK;
 }
 
 enum bgp_cfg_result bgp_evpn_disable_ead_evi_rx_unset(void)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	ead_evi_rx_apply(true);
 	return BGP_CFG_OK;
 }
@@ -1137,18 +1173,21 @@ static void ead_evi_tx_apply(bool enable)
 
 enum bgp_cfg_result bgp_evpn_disable_ead_evi_tx_set(void)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	ead_evi_tx_apply(false);
 	return BGP_CFG_OK;
 }
 
 enum bgp_cfg_result bgp_evpn_disable_ead_evi_tx_unset(void)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	ead_evi_tx_apply(true);
 	return BGP_CFG_OK;
 }
 
 enum bgp_cfg_result bgp_evpn_ead_es_frag_evi_limit_set(uint32_t limit)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	struct bgp_evpn_domain_want want;
 
 	bgp_evpn_domain_want_get(NULL, &want);
@@ -1159,7 +1198,8 @@ enum bgp_cfg_result bgp_evpn_ead_es_frag_evi_limit_set(uint32_t limit)
 
 enum bgp_cfg_result bgp_evpn_ead_es_frag_evi_limit_unset(uint32_t named, struct bgp_cfg_out *out)
 {
-	/* B-d: a removal of another limit than the one in place changes nothing */
+	bgp_commit_hold_scope(); /* one command, one transaction */
+	/* a removal of another limit than the one in place changes nothing */
 	if (bgp_mh_info->evi_per_es_frag != named) {
 		bgp_cfg_out_add(out, BGP_EVPN_VALUE_MISMATCH);
 		return BGP_CFG_OK;
@@ -1177,6 +1217,7 @@ enum bgp_cfg_result bgp_evpn_resolve_overlay_index_set_check(const struct bgp *b
 
 enum bgp_cfg_result bgp_evpn_resolve_overlay_index_set(struct bgp *bgp)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	if (bgp->resolve_overlay_index)
 		return BGP_CFG_OK;
 
@@ -1197,6 +1238,7 @@ enum bgp_cfg_result bgp_evpn_resolve_overlay_index_unset_check(const struct bgp 
 
 enum bgp_cfg_result bgp_evpn_resolve_overlay_index_unset(struct bgp *bgp)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	if (!bgp->resolve_overlay_index)
 		return BGP_CFG_OK;
 
@@ -1227,6 +1269,7 @@ enum bgp_cfg_result bgp_evpn_advertise_pip_set_check(const struct bgp *bgp_vrf,
 
 enum bgp_cfg_result bgp_evpn_advertise_pip_set(struct bgp *bgp_vrf)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	struct bgp_evpn_vrf_want want;
 
 	/* pip is already enabled: the static IP and MAC stay */
@@ -1239,6 +1282,7 @@ enum bgp_cfg_result bgp_evpn_advertise_pip_set(struct bgp *bgp_vrf)
 enum bgp_cfg_result bgp_evpn_advertise_pip_ip_set(struct bgp *bgp_vrf, struct in_addr ip,
 						  struct ethaddr mac)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	struct bgp_evpn_vrf_want want;
 
 	bgp_evpn_vrf_want_get(bgp_vrf, &want);
@@ -1259,6 +1303,7 @@ enum bgp_cfg_result bgp_evpn_advertise_pip_unset_check(const struct bgp *bgp_vrf
 
 enum bgp_cfg_result bgp_evpn_advertise_pip_unset(struct bgp *bgp_vrf)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	struct bgp_evpn_vrf_want want;
 
 	if (!bgp_vrf->evpn_info->advertise_pip)
@@ -1293,6 +1338,7 @@ enum bgp_cfg_result bgp_evpn_advertise_pip_ip_unset_check(const struct bgp *bgp_
 
 enum bgp_cfg_result bgp_evpn_advertise_pip_ip_unset(struct bgp *bgp_vrf)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	struct bgp_evpn_vrf_want want;
 
 	/* the advertisement stays, the static IP and MAC go */
@@ -1329,6 +1375,7 @@ enum bgp_cfg_result bgp_evpn_ead_es_rt_set_check(const struct bgp *bgp, struct b
 
 enum bgp_cfg_result bgp_evpn_ead_es_rt_set(struct bgp *bgp, struct ecommunity *rt)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	/* Do nothing if we already have this export route-target */
 	if (!bgp_evpn_rt_matches_existing(bgp_mh_info->ead_es_export_rtl, rt))
 		bgp_evpn_mh_config_ead_export_rt(bgp, rt, false);
@@ -1346,6 +1393,7 @@ enum bgp_cfg_result bgp_evpn_ead_es_rt_unset_check(const struct bgp *bgp, struct
 enum bgp_cfg_result bgp_evpn_ead_es_rt_unset(struct bgp *bgp, struct ecommunity *rt,
 					     struct bgp_cfg_out *out)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	if (!bgp_evpn_rt_matches_existing(bgp_mh_info->ead_es_export_rtl, rt)) {
 		bgp_cfg_out_add(out, "%% RT specified does not match EAD-ES RT configuration\n");
 		return BGP_CFG_WARNED;
@@ -1580,6 +1628,7 @@ enum bgp_cfg_result bgp_evpn_vni_enabled_check(const struct bgp *bgp, struct bgp
 enum bgp_cfg_result bgp_evpn_vni_flooding_set(struct bgp *bgp, struct bgpevpn *vpn,
 					      enum vxlan_flood_control flood_ctrl)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	struct bgp_evpn_vni_want want;
 
 	vni_node_want_get(vpn, &want);
@@ -1593,7 +1642,8 @@ enum bgp_cfg_result bgp_evpn_vni_flooding_unset(struct bgp *bgp, struct bgpevpn 
 						enum vxlan_flood_control named,
 						struct bgp_cfg_out *out)
 {
-	/* B-d: a removal of another mode than the VNI's changes nothing */
+	bgp_commit_hold_scope(); /* one command, one transaction */
+	/* a removal of another mode than the VNI's changes nothing */
 	if (vpn->vxlan_flood_ctrl != named) {
 		bgp_cfg_out_add(out, BGP_EVPN_VALUE_MISMATCH);
 		return BGP_CFG_OK;
@@ -1604,6 +1654,7 @@ enum bgp_cfg_result bgp_evpn_vni_flooding_unset(struct bgp *bgp, struct bgpevpn 
 enum bgp_cfg_result bgp_evpn_vni_set(struct bgp *bgp, vni_t vni, struct bgpevpn **vpnp,
 				     struct bgp_cfg_out *out)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	/* Create VNI, or mark as configured. */
 	*vpnp = evpn_create_update_vni(bgp, vni);
 	if (!*vpnp) {
@@ -1629,6 +1680,7 @@ enum bgp_cfg_result bgp_evpn_vni_unset_check(struct bgp *bgp, vni_t vni, struct 
 
 enum bgp_cfg_result bgp_evpn_vni_unset(struct bgp *bgp, struct bgpevpn *vpn)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	evpn_delete_vni(bgp, vpn);
 	return BGP_CFG_OK;
 }
@@ -1652,7 +1704,8 @@ static void vni_rd_apply(struct bgp *bgp, struct bgpevpn *vpn, const struct pref
 enum bgp_cfg_result bgp_evpn_vni_rd_set(struct bgp *bgp, struct bgpevpn *vpn, const char *rd_str,
 					struct prefix_rd *prd)
 {
-	/* B-a: an RD equal to the auto RD in place is stored as configured */
+	bgp_commit_hold_scope(); /* one command, one transaction */
+	/* an RD equal to the auto RD in place is stored as configured */
 	vni_rd_apply(bgp, vpn, prd, rd_str);
 	return BGP_CFG_OK;
 }
@@ -1669,6 +1722,7 @@ enum bgp_cfg_result bgp_evpn_vni_rd_unset_check(struct bgpevpn *vpn, struct pref
 
 enum bgp_cfg_result bgp_evpn_vni_rd_unset(struct bgp *bgp, struct bgpevpn *vpn)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	vni_rd_apply(bgp, vpn, NULL, NULL);
 	return BGP_CFG_OK;
 }
@@ -1818,6 +1872,7 @@ enum bgp_cfg_result bgp_evpn_vni_rt_list_set(struct bgp *bgp, struct bgpevpn *vp
 					     const char *const *names, int n,
 					     struct bgp_cfg_out *out)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	return vni_rt_list(bgp, vpn, direction, cfgd_rts, names, n, true, out);
 }
 
@@ -1827,6 +1882,7 @@ enum bgp_cfg_result bgp_evpn_vni_rt_list_unset(struct bgp *bgp, struct bgpevpn *
 					       const char *const *names, int n,
 					       struct bgp_cfg_out *out)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	return vni_rt_list(bgp, vpn, direction, cfgd_rts, names, n, false, out);
 }
 
@@ -1846,6 +1902,7 @@ enum bgp_cfg_result bgp_evpn_vni_rt_all_unset_check(struct bgpevpn *vpn,
 enum bgp_cfg_result bgp_evpn_vni_rt_all_unset(struct bgp *bgp, struct bgpevpn *vpn,
 					      enum bgp_evpn_rt_direction direction)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	struct bgp_evpn_vni_want want;
 
 	vni_node_want_get(vpn, &want);
@@ -1876,6 +1933,7 @@ static void vni_autort_apply(struct bgp *bgp, struct bgpevpn *vpn, bool import,
 enum bgp_cfg_result bgp_evpn_vni_autort_import_set(struct bgp *bgp, struct bgpevpn *vpn,
 						   enum bgp_evpn_autort_cfgd autort)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	vni_autort_apply(bgp, vpn, true, autort);
 	return BGP_CFG_OK;
 }
@@ -1883,6 +1941,7 @@ enum bgp_cfg_result bgp_evpn_vni_autort_import_set(struct bgp *bgp, struct bgpev
 enum bgp_cfg_result bgp_evpn_vni_autort_export_set(struct bgp *bgp, struct bgpevpn *vpn,
 						   enum bgp_evpn_autort_cfgd autort)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	vni_autort_apply(bgp, vpn, false, autort);
 	return BGP_CFG_OK;
 }
@@ -1915,6 +1974,7 @@ enum bgp_cfg_result bgp_evpn_vni_autort_unset_check(struct bgpevpn *vpn, bool do
 enum bgp_cfg_result bgp_evpn_vni_autort_import_unset(struct bgp *bgp, struct bgpevpn *vpn,
 						     enum bgp_evpn_autort_cfgd mode)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	if (bgp_evpn_vni_autort_clears(vpn->rt_config->autort_cfgd_import, mode))
 		vni_autort_apply(bgp, vpn, true, BGP_EVPN_AUTORT_NOT_CFGD);
 	return BGP_CFG_OK;
@@ -1923,6 +1983,7 @@ enum bgp_cfg_result bgp_evpn_vni_autort_import_unset(struct bgp *bgp, struct bgp
 enum bgp_cfg_result bgp_evpn_vni_autort_export_unset(struct bgp *bgp, struct bgpevpn *vpn,
 						     enum bgp_evpn_autort_cfgd mode)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	if (bgp_evpn_vni_autort_clears(vpn->rt_config->autort_cfgd_export, mode))
 		vni_autort_apply(bgp, vpn, false, BGP_EVPN_AUTORT_NOT_CFGD);
 	return BGP_CFG_OK;
@@ -1949,12 +2010,14 @@ static void vni_subnet_apply(struct bgp *bgp, struct bgpevpn *vpn, bool advertis
 
 enum bgp_cfg_result bgp_evpn_vni_advertise_subnet_set(struct bgp *bgp, struct bgpevpn *vpn)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	vni_subnet_apply(bgp, vpn, true);
 	return BGP_CFG_OK;
 }
 
 enum bgp_cfg_result bgp_evpn_vni_advertise_subnet_unset(struct bgp *bgp, struct bgpevpn *vpn)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	vni_subnet_apply(bgp, vpn, false);
 	return BGP_CFG_OK;
 }
@@ -2045,7 +2108,8 @@ enum bgp_cfg_result bgp_evpn_advertise_all_vni_set_check(const struct bgp *bgp,
 /* EVPN (VNI advertisement) enabled. Register with zebra. */
 enum bgp_cfg_result bgp_evpn_advertise_all_vni_set(struct bgp *bgp)
 {
-	/* B-f: on already, nothing is sent again */
+	bgp_commit_hold_scope(); /* one command, one transaction */
+	/* on already, nothing is sent again */
 	if (bgp->advertise_all_vni)
 		return BGP_CFG_OK;
 	bgp->advertise_all_vni = 1;
@@ -2060,7 +2124,8 @@ enum bgp_cfg_result bgp_evpn_advertise_all_vni_set(struct bgp *bgp)
  */
 enum bgp_cfg_result bgp_evpn_advertise_all_vni_unset(struct bgp *bgp)
 {
-	/* B-e: off in bgp, the EVPN instance stays what it is */
+	bgp_commit_hold_scope(); /* one command, one transaction */
+	/* off in bgp, the EVPN instance stays what it is */
 	if (!bgp->advertise_all_vni)
 		return BGP_CFG_OK;
 	bgp->advertise_all_vni = 0;
@@ -2089,7 +2154,8 @@ static void vrf_rd_apply(struct bgp *bgp_vrf, const struct prefix_rd *prd, const
 enum bgp_cfg_result bgp_evpn_vrf_rd_set(struct bgp *bgp_vrf, const struct prefix_rd *prd,
 					const char *rd_str)
 {
-	/* B-a: an RD equal to the auto RD in place is stored as configured */
+	bgp_commit_hold_scope(); /* one command, one transaction */
+	/* an RD equal to the auto RD in place is stored as configured */
 	vrf_rd_apply(bgp_vrf, prd, rd_str);
 	return BGP_CFG_OK;
 }
@@ -2104,6 +2170,7 @@ enum bgp_cfg_result bgp_evpn_vrf_rd_unset_check(const struct bgp *bgp_vrf,
 
 enum bgp_cfg_result bgp_evpn_vrf_rd_unset(struct bgp *bgp_vrf)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	vrf_rd_apply(bgp_vrf, NULL, NULL);
 	return BGP_CFG_OK;
 }
@@ -2286,6 +2353,7 @@ enum bgp_cfg_result bgp_evpn_vrf_rt_set(struct bgp *bgp, enum bgp_evpn_rt_direct
 					struct bgp_evpn_cfgd_rt **cfgd_rts,
 					const char *const *names, int n, struct bgp_cfg_out *out)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	return evpn_x3_vrf_rtlist(bgp, dir, cfgd_rts, names, n, true, out);
 }
 
@@ -2293,6 +2361,7 @@ enum bgp_cfg_result bgp_evpn_vrf_rt_unset(struct bgp *bgp, enum bgp_evpn_rt_dire
 					  struct bgp_evpn_cfgd_rt **cfgd_rts,
 					  const char *const *names, int n, struct bgp_cfg_out *out)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	return evpn_x3_vrf_rtlist(bgp, dir, cfgd_rts, names, n, false, out);
 }
 
@@ -2301,6 +2370,7 @@ enum bgp_cfg_result bgp_evpn_vrf_rt_unset(struct bgp *bgp, enum bgp_evpn_rt_dire
 enum bgp_cfg_result bgp_evpn_vrf_auto_rt_set(struct bgp *bgp, bool import, bool export,
 					     enum bgp_evpn_autort_cfgd autort)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	if (import)
 		bgp_evpn_configure_import_auto_rt_for_vrf(bgp, autort);
 	if (export)
@@ -2330,6 +2400,7 @@ enum bgp_cfg_result bgp_evpn_vrf_auto_rt_unset_check(const struct bgp *bgp, bool
 enum bgp_cfg_result bgp_evpn_vrf_auto_rt_unset(struct bgp *bgp, bool import, bool export,
 					       enum bgp_evpn_autort_cfgd autort)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	struct bgp_evpn_rt_config *rt_config = bgp->vrf_route_target_config;
 	/* The configured state must match the add-mode exactly. */
 	bool clear_import = import && rt_config->autort_cfgd_import == autort;
@@ -2355,6 +2426,7 @@ enum bgp_cfg_result bgp_evpn_vrf_auto_rt_all_unset_check(const struct bgp *bgp, 
 
 enum bgp_cfg_result bgp_evpn_vrf_auto_rt_all_unset(struct bgp *bgp, bool import, bool export)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	struct bgp_evpn_rt_config *rt_config = bgp->vrf_route_target_config;
 	bool clear_add_import, clear_add_export;
 	bool clear_rfc_import, clear_rfc_export;
@@ -2378,6 +2450,7 @@ enum bgp_cfg_result bgp_evpn_vrf_auto_rt_all_unset(struct bgp *bgp, bool import,
 enum bgp_cfg_result bgp_evpn_es_test_set(struct bgp *bgp, esi_t esi, bool oper_up,
 					 struct bgp_cfg_out *out)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	struct ipaddr vtep_ip = {};
 
 	ipaddr_set_v4(&vtep_ip, bgp->router_id);
@@ -2391,6 +2464,7 @@ enum bgp_cfg_result bgp_evpn_es_test_set(struct bgp *bgp, esi_t esi, bool oper_u
 
 enum bgp_cfg_result bgp_evpn_es_test_unset(struct bgp *bgp, esi_t esi, struct bgp_cfg_out *out)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	if (bgp_evpn_local_es_del(bgp, &esi) == -1) {
 		bgp_cfg_out_add(out, "%% Failed to delete ES\n");
 		return BGP_CFG_WARNED;
@@ -2401,6 +2475,7 @@ enum bgp_cfg_result bgp_evpn_es_test_unset(struct bgp *bgp, esi_t esi, struct bg
 enum bgp_cfg_result bgp_evpn_es_vni_test_set(struct bgp *bgp, esi_t esi, vni_t vni,
 					     struct bgp_cfg_out *out)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	if (bgp_evpn_local_es_evi_add(bgp, &esi, vni) == -1) {
 		bgp_cfg_out_add(out, "%% Failed to ref ES VNI\n");
 		return BGP_CFG_WARNED;
@@ -2411,6 +2486,7 @@ enum bgp_cfg_result bgp_evpn_es_vni_test_set(struct bgp *bgp, esi_t esi, vni_t v
 enum bgp_cfg_result bgp_evpn_es_vni_test_unset(struct bgp *bgp, esi_t esi, vni_t vni,
 					       struct bgp_cfg_out *out)
 {
+	bgp_commit_hold_scope(); /* one command, one transaction */
 	if (bgp_evpn_local_es_evi_del(bgp, &esi, vni) == -1) {
 		bgp_cfg_out_add(out, "%% Failed to deref ES VNI\n");
 		return BGP_CFG_WARNED;
