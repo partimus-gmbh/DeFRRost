@@ -1567,8 +1567,7 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 	if (bgp_labels.num_labels)
 		new->extra->labels = bgp_labels_intern(&bgp_labels);
 
-	new->extra->vrfleak->parent = bgp_path_info_lock(source_bpi);
-	bgp_dest_lock_node((struct bgp_dest *)source_bpi->net);
+	bgp_path_info_leak_parent_set(new, source_bpi);
 
 	new->extra->vrfleak->bgp_orig = bgp_lock(bgp_orig);
 

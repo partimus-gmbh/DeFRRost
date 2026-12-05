@@ -3602,8 +3602,8 @@ bgp_create_evpn_bgp_path_info(struct bgp_path_info *parent_pi,
 		pi->extra->vrfleak =
 			XCALLOC(MTYPE_BGP_ROUTE_EXTRA_VRFLEAK,
 				sizeof(struct bgp_path_info_extra_vrfleak));
-	pi->extra->vrfleak->parent = bgp_path_info_lock(parent_pi);
-	bgp_dest_lock_node((struct bgp_dest *)parent_pi->net);
+	/* the reference holds the parent's table and instance */
+	bgp_path_info_leak_parent_set(pi, parent_pi);
 	if (parent_pi->extra)
 		pi->extra->igpmetric = parent_pi->extra->igpmetric;
 
