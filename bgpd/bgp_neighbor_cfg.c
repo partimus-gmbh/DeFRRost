@@ -35,6 +35,8 @@
 #include "bgpd/bgp_updgrp.h"
 #include "bgpd/bgp_zebra.h"
 
+static enum bgp_cfg_result bgp_listen_follow(struct bgp *bgp, enum bgp_cfg_result result);
+
 /* The part that all groups share. */
 
 /*
@@ -983,7 +985,7 @@ enum bgp_cfg_result bgp_neighbor_remote_as_set(struct bgp *bgp, union sockunion 
 	/* kept: a dynamic neighbor is refused behind bgp_need_listening() */
 	if (bgp_neighbor_refused(peer_remote_as(bgp, &su, NULL, &as, as_type, as_str), out) !=
 	    BGP_CFG_OK)
-		return BGP_CFG_STORED_REFUSED;
+		return bgp_listen_follow(bgp, BGP_CFG_STORED_REFUSED);
 
 	return BGP_CFG_OK;
 }
@@ -1021,7 +1023,8 @@ enum bgp_cfg_result bgp_neighbor_remote_as_name_set(struct bgp *bgp, const char 
 			return bgp_neighbor_interface_or_group_rule(false, out);
 		/* if need start listening */
 		bgp_need_listening(bgp);
-		return BGP_CFG_OK;
+		/* a group alone is no neighbor */
+		return bgp_listen_follow(bgp, BGP_CFG_OK);
 	}
 
 	return bgp_neighbor_refused(ret, out);
@@ -1136,7 +1139,8 @@ enum bgp_cfg_result bgp_neighbor_interface_set(struct bgp *bgp, const char *conf
 		if (!group) {
 			/* kept: refused behind the neighbor and its flags */
 			bgp_neighbor_group_found_rule(false, out);
-			return BGP_CFG_STORED_REFUSED;
+			/* the neighbor is there */
+			return bgp_listen_follow(bgp, BGP_CFG_STORED_REFUSED);
 		}
 
 		ret = peer_group_bind(bgp, NULL, peer, group, &as);
@@ -1303,7 +1307,7 @@ static enum bgp_cfg_result bgp_neighbor_bind(struct bgp *bgp, union sockunion *s
 	if (ret == 0 && group->conf->as_type != AS_UNSPECIFIED)
 		bgp_need_listening(bgp);
 
-	return bgp_neighbor_refused(ret, out);
+	return bgp_listen_follow(bgp, bgp_neighbor_refused(ret, out));
 }
 
 enum bgp_cfg_result bgp_neighbor_member_set(struct bgp *bgp, union sockunion su,
@@ -1378,6 +1382,42 @@ static void bgp_may_stop_listening(struct bgp *bgp)
 	vrf = bgp_vrf_lookup_by_instance_type(bgp);
 	bgp_handle_socket(bgp, vrf, VRF_UNKNOWN, false);
 	UNSET_FLAG(bgp->flags, BGP_FLAG_VRF_MAY_LISTEN);
+}
+
+/*
+ * The listener of a VRF instance follows what the configuration of the
+ * instance wants: a neighbor (with an address, on an interface, a member
+ * of a group) or a listen range opens it, the last one going closes it
+ * (bgp_may_stop_listening() asks the same). An instance with only its AS
+ * and router-id has none. Called at the end of a setter that makes or
+ * removes a neighbor or a range, also where the setter refuses behind
+ * bgp_need_listening() or behind a neighbor it made, so that neither a
+ * refusal nor the kind of the neighbor leaves another state than the
+ * configuration. The default instance listens while it is there and the
+ * views share its socket: neither changes here, their calls of
+ * bgp_need_listening() are as before. Answers result.
+ */
+static enum bgp_cfg_result bgp_listen_follow(struct bgp *bgp, enum bgp_cfg_result result)
+{
+	struct listnode *node;
+	struct peer_group *group;
+	bool wanted = !list_isempty(bgp->peer);
+	afi_t afi;
+
+	if (bgp->inst_type != BGP_INSTANCE_TYPE_VRF)
+		return result;
+
+	for (ALL_LIST_ELEMENTS_RO(bgp->group, node, group))
+		for (afi = AFI_IP; afi < AFI_MAX; afi++)
+			if (!list_isempty(group->listen_range[afi]))
+				wanted = true;
+
+	if (wanted)
+		bgp_need_listening(bgp);
+	else
+		bgp_may_stop_listening(bgp);
+
+	return result;
 }
 
 enum bgp_cfg_result bgp_neighbor_group_unset_rule(bool found, struct bgp_cfg_out *out)
@@ -1497,9 +1537,9 @@ enum bgp_cfg_result bgp_neighbor_name_unset(struct bgp *bgp, const char *name,
 	/* look up for neighbor by interface name config. */
 	peer = peer_lookup_by_conf_if(bgp, name);
 	if (peer) {
-		/* kept: no stop of the listening */
 		bgp_neighbor_interface_delete(peer);
-		return BGP_CFG_OK;
+		/* the last neighbor closes the listener */
+		return bgp_listen_follow(bgp, BGP_CFG_OK);
 	}
 
 	group = peer_group_lookup(bgp, name);
@@ -1537,9 +1577,9 @@ enum bgp_cfg_result bgp_neighbor_interface_unset(struct bgp *bgp, const char *co
 	if (!peer)
 		return bgp_neighbor_interface_unset_rule(false, out);
 
-	/* kept: no stop of the listening */
 	bgp_neighbor_interface_delete(peer);
-	return BGP_CFG_OK;
+	/* the last neighbor closes the listener */
+	return bgp_listen_follow(bgp, BGP_CFG_OK);
 }
 
 enum bgp_cfg_result bgp_neighbor_group_unset_check(struct bgp *bgp, const char *name,
@@ -1707,7 +1747,8 @@ enum bgp_cfg_result bgp_listen_range_set(struct bgp *bgp, struct prefix range,
 		bgp_listen_range_warn(group, &range, out);
 
 	if (bgp_neighbor_refused(ret, out) != BGP_CFG_OK)
-		return BGP_CFG_STORED_REFUSED;
+		/* no range was added */
+		return bgp_listen_follow(bgp, BGP_CFG_STORED_REFUSED);
 
 	return BGP_CFG_OK;
 }

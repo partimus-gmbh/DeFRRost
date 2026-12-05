@@ -295,6 +295,17 @@ struct redist_table_direct {
 	int table_id;
 };
 
+/*
+ * A registration of a numbered instance of a protocol: the VRF it was made
+ * for and the number. The list of a type holds entries of one kind only:
+ * struct redist_table_direct for ZEBRA_ROUTE_TABLE_DIRECT, this one for
+ * every other type.
+ */
+struct redist_instance {
+	vrf_id_t vrf_id;
+	unsigned short instance;
+};
+
 struct zclient_capabilities {
 	uint32_t ecmp;
 	bool mpls_enabled;
@@ -984,9 +995,18 @@ extern void zclient_free(struct zclient *zclient);
 
 extern int zclient_socket_connect(struct zclient *zclient);
 
-extern unsigned short *redist_check_instance(struct redist_proto *red, unsigned short instance);
-extern void redist_add_instance(struct redist_proto *red, unsigned short instance);
-extern void redist_del_instance(struct redist_proto *red, unsigned short instance);
+/*
+ * The registrations of numbered instances (an OSPF instance, a kernel table
+ * of `redistribute table`) are kept per VRF, as zebra keeps them: one VRF's
+ * registration is neither found, nor replaced, nor taken away by another
+ * VRF's of the same number. add keeps one entry per key.
+ */
+extern struct redist_instance *redist_check_instance(struct redist_proto *red, vrf_id_t vrf_id,
+						     unsigned short instance);
+extern void redist_add_instance(struct redist_proto *red, vrf_id_t vrf_id, unsigned short instance);
+extern void redist_del_instance(struct redist_proto *red, vrf_id_t vrf_id, unsigned short instance);
+/* Takes away every numbered instance and table-direct entry of one VRF. */
+extern void redist_del_vrf(struct redist_proto *red, vrf_id_t vrf_id);
 extern void redist_del_all_instances(struct redist_proto *red);
 
 extern struct redist_table_direct *

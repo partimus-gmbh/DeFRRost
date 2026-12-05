@@ -112,25 +112,25 @@ static void redist_free_instance(void *data)
 	XFREE(MTYPE_REDIST_INST, data);
 }
 
-unsigned short *redist_check_instance(struct redist_proto *red,
-				      unsigned short instance)
+struct redist_instance *redist_check_instance(struct redist_proto *red, vrf_id_t vrf_id,
+					      unsigned short instance)
 {
 	struct listnode *node;
-	unsigned short *id;
+	struct redist_instance *id;
 
 	if (!red->instances)
 		return NULL;
 
 	for (ALL_LIST_ELEMENTS_RO(red->instances, node, id))
-		if (*id == instance)
+		if (id->vrf_id == vrf_id && id->instance == instance)
 			return id;
 
 	return NULL;
 }
 
-void redist_add_instance(struct redist_proto *red, unsigned short instance)
+void redist_add_instance(struct redist_proto *red, vrf_id_t vrf_id, unsigned short instance)
 {
-	unsigned short *in;
+	struct redist_instance *in;
 
 	red->enabled = 1;
 
@@ -139,21 +139,49 @@ void redist_add_instance(struct redist_proto *red, unsigned short instance)
 		red->instances->del = redist_free_instance;
 	}
 
-	in = XMALLOC(MTYPE_REDIST_INST, sizeof(unsigned short));
-	*in = instance;
+	if (redist_check_instance(red, vrf_id, instance))
+		return;
+
+	in = XCALLOC(MTYPE_REDIST_INST, sizeof(*in));
+	in->vrf_id = vrf_id;
+	in->instance = instance;
 	listnode_add(red->instances, in);
 }
 
-void redist_del_instance(struct redist_proto *red, unsigned short instance)
+void redist_del_instance(struct redist_proto *red, vrf_id_t vrf_id, unsigned short instance)
 {
-	unsigned short *id;
+	struct redist_instance *id;
 
-	id = redist_check_instance(red, instance);
+	id = redist_check_instance(red, vrf_id, instance);
 	if (!id)
 		return;
 
 	listnode_delete(red->instances, id);
 	red->instances->del(id);
+	if (!red->instances->count) {
+		red->enabled = 0;
+		list_delete(&red->instances);
+	}
+}
+
+/*
+ * Both kinds of entry start with their VRF (struct redist_instance and
+ * struct redist_table_direct): a pointer to an entry is a pointer to it.
+ */
+void redist_del_vrf(struct redist_proto *red, vrf_id_t vrf_id)
+{
+	struct listnode *node, *nnode;
+	void *entry;
+
+	if (!red->instances)
+		return;
+
+	for (ALL_LIST_ELEMENTS(red->instances, node, nnode, entry)) {
+		if (*(const vrf_id_t *)entry != vrf_id)
+			continue;
+		listnode_delete(red->instances, entry);
+		red->instances->del(entry);
+	}
 	if (!red->instances->count) {
 		red->enabled = 0;
 		list_delete(&red->instances);
@@ -283,9 +311,9 @@ void zclient_stop(struct zclient *zclient)
 			vrf_bitmap_free(&zclient->redist[afi][i]);
 			zclient->redist[afi][i] = VRF_BITMAP_NULL;
 		}
-		redist_del_instance(
-			&zclient->mi_redist[afi][zclient->redist_default],
-			zclient->instance);
+		/* the marker of the client's own protocol */
+		redist_del_instance(&zclient->mi_redist[afi][zclient->redist_default], VRF_DEFAULT,
+				    zclient->instance);
 
 		vrf_bitmap_free(&zclient->default_information[afi]);
 		zclient->default_information[afi] = VRF_BITMAP_NULL;
@@ -299,9 +327,9 @@ void zclient_reset(struct zclient *zclient)
 	zclient_stop(zclient);
 
 	for (afi = AFI_IP; afi < AFI_MAX; afi++)
-		redist_del_instance(
-			&zclient->mi_redist[afi][zclient->redist_default],
-			zclient->instance);
+		/* the marker of the client's own protocol */
+		redist_del_instance(&zclient->mi_redist[afi][zclient->redist_default], VRF_DEFAULT,
+				    zclient->instance);
 
 	zclient_init(zclient, zclient->redist_default, zclient->instance,
 		     zclient->privs);
@@ -620,15 +648,46 @@ enum zclient_send_status zclient_send_localsid(struct zclient *zclient, uint8_t 
 	return zclient_route_send(ZEBRA_ROUTE_ADD, zclient, &api);
 }
 
-static void zclient_send_table_direct(struct zclient *zclient, afi_t afi, int type)
+/*
+ * The registrations of numbered instances and of table-direct that were
+ * made for vrf_id, sent again with command: each VRF's at the registration
+ * (or the deregistration) of that VRF, as its registrations of types
+ * without an instance. The marker of the client's own protocol is not sent.
+ */
+static void zclient_send_instances(struct zclient *zclient, vrf_id_t vrf_id, int command)
 {
 	struct redist_table_direct *table;
-	struct redist_proto *red = &zclient->mi_redist[afi][ZEBRA_ROUTE_TABLE_DIRECT];
+	struct redist_instance *id;
+	struct redist_proto *red;
 	struct listnode *node;
+	afi_t afi;
+	int i;
 
-	for (ALL_LIST_ELEMENTS_RO(red->instances, node, table))
-		zebra_redistribute_send(type, zclient, afi, ZEBRA_ROUTE_TABLE_DIRECT,
-					table->table_id, table->vrf_id);
+	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
+		for (i = 0; i < ZEBRA_ROUTE_MAX; i++) {
+			red = &zclient->mi_redist[afi][i];
+			if (!red->enabled)
+				continue;
+
+			if (i == ZEBRA_ROUTE_TABLE_DIRECT) {
+				for (ALL_LIST_ELEMENTS_RO(red->instances, node, table))
+					if (table->vrf_id == vrf_id)
+						zebra_redistribute_send(command, zclient, afi, i,
+									table->table_id, vrf_id);
+				continue;
+			}
+
+			for (ALL_LIST_ELEMENTS_RO(red->instances, node, id)) {
+				if (id->vrf_id != vrf_id)
+					continue;
+				if (i == zclient->redist_default &&
+				    id->instance == zclient->instance)
+					continue;
+				zebra_redistribute_send(command, zclient, afi, i, id->instance,
+							vrf_id);
+			}
+		}
+	}
 }
 
 /* Send register requests to zebra daemon for the information in a VRF. */
@@ -657,35 +716,8 @@ void zclient_send_reg_requests(struct zclient *zclient, vrf_id_t vrf_id)
 		vrf_bitmap_set(&zclient->redist[afi][zclient->redist_default],
 			       vrf_id);
 
-	/* Flush all redistribute request. */
-	if (vrf_id == VRF_DEFAULT) {
-		for (afi = AFI_IP; afi < AFI_MAX; afi++) {
-			for (i = 0; i < ZEBRA_ROUTE_MAX; i++) {
-				if (!zclient->mi_redist[afi][i].enabled)
-					continue;
-
-				if (i == ZEBRA_ROUTE_TABLE_DIRECT) {
-					zclient_send_table_direct(zclient, afi,
-								  ZEBRA_REDISTRIBUTE_ADD);
-					continue;
-				}
-
-				struct listnode *node;
-				unsigned short *id;
-
-				for (ALL_LIST_ELEMENTS_RO(
-					     zclient->mi_redist[afi][i]
-						     .instances,
-					     node, id))
-					if (!(i == zclient->redist_default
-					      && *id == zclient->instance))
-						zebra_redistribute_send(
-							ZEBRA_REDISTRIBUTE_ADD,
-							zclient, afi, i, *id,
-							VRF_DEFAULT);
-			}
-		}
-	}
+	/* the numbered instances of this VRF */
+	zclient_send_instances(zclient, vrf_id, ZEBRA_REDISTRIBUTE_ADD);
 
 	/* Resend all redistribute request. */
 	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
@@ -730,35 +762,8 @@ void zclient_send_dereg_requests(struct zclient *zclient, vrf_id_t vrf_id)
 		vrf_bitmap_unset(&zclient->redist[afi][zclient->redist_default],
 				 vrf_id);
 
-	/* Flush all redistribute request. */
-	if (vrf_id == VRF_DEFAULT) {
-		for (afi = AFI_IP; afi < AFI_MAX; afi++) {
-			for (i = 0; i < ZEBRA_ROUTE_MAX; i++) {
-				if (!zclient->mi_redist[afi][i].enabled)
-					continue;
-
-				if (i == ZEBRA_ROUTE_TABLE_DIRECT) {
-					zclient_send_table_direct(zclient, afi,
-								  ZEBRA_REDISTRIBUTE_DELETE);
-					continue;
-				}
-
-				struct listnode *node;
-				unsigned short *id;
-
-				for (ALL_LIST_ELEMENTS_RO(
-					     zclient->mi_redist[afi][i]
-						     .instances,
-					     node, id))
-					if (!(i == zclient->redist_default
-					      && *id == zclient->instance))
-						zebra_redistribute_send(
-							ZEBRA_REDISTRIBUTE_DELETE,
-							zclient, afi, i, *id,
-							VRF_DEFAULT);
-			}
-		}
-	}
+	/* the numbered instances of this VRF */
+	zclient_send_instances(zclient, vrf_id, ZEBRA_REDISTRIBUTE_DELETE);
 
 	/* Flush all redistribute request. */
 	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
@@ -906,7 +911,8 @@ void zclient_init(struct zclient *zclient, int redist_default,
 	zclient->instance = instance;
 	/* Pending: make afi(s) an arg. */
 	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
-		redist_add_instance(&zclient->mi_redist[afi][redist_default],
+		/* the marker of the client's own protocol */
+		redist_add_instance(&zclient->mi_redist[afi][redist_default], VRF_DEFAULT,
 				    instance);
 
 		/* Set default-information redistribute to zero. */
@@ -5048,19 +5054,17 @@ void zclient_redistribute(int command, struct zclient *zclient, afi_t afi,
 		return;
 	}
 
+	/* a numbered instance is registered per VRF */
 	if (instance) {
 		if (command == ZEBRA_REDISTRIBUTE_ADD) {
-			if (redist_check_instance(
-				    &zclient->mi_redist[afi][type], instance))
+			if (redist_check_instance(&zclient->mi_redist[afi][type], vrf_id, instance))
 				return;
-			redist_add_instance(&zclient->mi_redist[afi][type],
-					    instance);
+			redist_add_instance(&zclient->mi_redist[afi][type], vrf_id, instance);
 		} else {
-			if (!redist_check_instance(
-				    &zclient->mi_redist[afi][type], instance))
+			if (!redist_check_instance(&zclient->mi_redist[afi][type], vrf_id,
+						   instance))
 				return;
-			redist_del_instance(&zclient->mi_redist[afi][type],
-					    instance);
+			redist_del_instance(&zclient->mi_redist[afi][type], vrf_id, instance);
 		}
 
 	} else {

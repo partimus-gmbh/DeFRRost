@@ -2297,6 +2297,69 @@ static void bgp_redist_del(struct bgp *bgp, afi_t afi, uint8_t type,
 	}
 }
 
+/*
+ * The registration of one redistribution of bgp in the zclient, under the
+ * key zebra keeps it with: the VRF of bgp, and for a numbered kind its
+ * number (an OSPF instance, a table, the table of table-direct, which
+ * `instance` carries: only tables 1 to 65535 can be named). Two instances
+ * with the same numbered redistribution have one registration each.
+ *
+ * A VRF that zebra has given no ID yet (VRF_UNKNOWN) has none, for every
+ * kind, as the bitmap of VRFs takes no VRF_UNKNOWN for the types without
+ * an instance: the instance registers its entries when its VRF comes
+ * (bgp_instance_up()) and takes them back when it goes
+ * (bgp_instance_down()), so a registration never outlives the VRF ID it
+ * was made for.
+ */
+bool bgp_zclient_redist_registered(const struct bgp *bgp, afi_t afi, int type,
+				   unsigned short instance)
+{
+	struct redist_table_direct table = {
+		.table_id = instance,
+		.vrf_id = bgp->vrf_id,
+	};
+
+	if (bgp->vrf_id == VRF_UNKNOWN)
+		return false;
+	if (!instance)
+		return vrf_bitmap_check(&bgp_zclient->redist[afi][type], bgp->vrf_id);
+	if (type == ZEBRA_ROUTE_TABLE_DIRECT)
+		return redist_lookup_table_direct(&bgp_zclient->mi_redist[afi][type], &table) !=
+		       NULL;
+	return redist_check_instance(&bgp_zclient->mi_redist[afi][type], bgp->vrf_id, instance) !=
+	       NULL;
+}
+
+void bgp_zclient_redist_write(const struct bgp *bgp, afi_t afi, int type, unsigned short instance,
+			      bool set)
+{
+	struct redist_table_direct table = {
+		.table_id = instance,
+		.vrf_id = bgp->vrf_id,
+	};
+	struct redist_proto *red = &bgp_zclient->mi_redist[afi][type];
+
+	if (bgp->vrf_id == VRF_UNKNOWN)
+		return;
+
+	if (!instance) {
+		if (set)
+			vrf_bitmap_set(&bgp_zclient->redist[afi][type], bgp->vrf_id);
+		else
+			vrf_bitmap_unset(&bgp_zclient->redist[afi][type], bgp->vrf_id);
+	} else if (type == ZEBRA_ROUTE_TABLE_DIRECT) {
+		if (set)
+			redist_add_table_direct(red, &table);
+		else
+			redist_del_table_direct(red, &table);
+	} else {
+		if (set)
+			redist_add_instance(red, bgp->vrf_id, instance);
+		else
+			redist_del_instance(red, bgp->vrf_id, instance);
+	}
+}
+
 /* Other routes redistribution into BGP. */
 int bgp_redistribute_set(struct bgp *bgp, afi_t afi, int type,
 			 unsigned short instance, bool changed)
@@ -2308,42 +2371,14 @@ int bgp_redistribute_set(struct bgp *bgp, afi_t afi, int type,
 	if (changed)
 		bgp_redistribute_unreg(bgp, afi, type, instance);
 
-	/* Return if already redistribute flag is set. */
-	if (instance) {
-		if (type == ZEBRA_ROUTE_TABLE_DIRECT) {
-			/*
-			 * When redistribution type is `table-direct` the
-			 * instance means `table identification`.
-			 *
-			 * `table_id` support 32bit integers, however since
-			 * `instance` is being overloaded to `table_id` it
-			 * will only be possible to use the first 65535
-			 * entries.
-			 *
-			 * Also the ZAPI must also support `int`
-			 * (see `zebra_redistribute_add`).
-			 */
-			struct redist_table_direct table = {
-				.table_id = instance,
-				.vrf_id = bgp->vrf_id,
-			};
-			if (redist_lookup_table_direct(&bgp_zclient->mi_redist[afi][type],
-						       &table) != NULL)
-				return CMD_WARNING;
+	/*
+	 * Return if already redistribute flag is set.
+	 * The registration of this instance's VRF only.
+	 */
+	if (bgp_zclient_redist_registered(bgp, afi, type, instance))
+		return CMD_WARNING;
 
-			redist_add_table_direct(&bgp_zclient->mi_redist[afi][type], &table);
-		} else {
-			if (redist_check_instance(&bgp_zclient->mi_redist[afi][type], instance))
-				return CMD_WARNING;
-
-			redist_add_instance(&bgp_zclient->mi_redist[afi][type], instance);
-		}
-	} else {
-		if (vrf_bitmap_check(&bgp_zclient->redist[afi][type], bgp->vrf_id))
-			return CMD_WARNING;
-
-		vrf_bitmap_set(&bgp_zclient->redist[afi][type], bgp->vrf_id);
-	}
+	bgp_zclient_redist_write(bgp, afi, type, instance, true);
 
 	/*
 	 * Don't try to register if we're not connected to Zebra or Zebra
@@ -2488,29 +2523,14 @@ int bgp_redistribute_unreg(struct bgp *bgp, afi_t afi, int type,
 	if (!red)
 		return CMD_SUCCESS;
 
-	/* Return if zebra connection is disabled. */
-	if (instance) {
-		if (type == ZEBRA_ROUTE_TABLE_DIRECT) {
-			struct redist_table_direct table = {
-				.table_id = instance,
-				.vrf_id = bgp->vrf_id,
-			};
-			if (redist_lookup_table_direct(&bgp_zclient->mi_redist[afi][type], &table) ==
-			    NULL)
-				return CMD_WARNING;
+	/*
+	 * Return if zebra connection is disabled. The registration of this
+	 * instance's VRF only: another instance's of the same number stays
+	 */
+	if (!bgp_zclient_redist_registered(bgp, afi, type, instance))
+		return CMD_WARNING;
 
-			redist_del_table_direct(&bgp_zclient->mi_redist[afi][type], &table);
-		} else {
-			if (!redist_check_instance(&bgp_zclient->mi_redist[afi][type], instance))
-				return CMD_WARNING;
-
-			redist_del_instance(&bgp_zclient->mi_redist[afi][type], instance);
-		}
-	} else {
-		if (!vrf_bitmap_check(&bgp_zclient->redist[afi][type], bgp->vrf_id))
-			return CMD_WARNING;
-		vrf_bitmap_unset(&bgp_zclient->redist[afi][type], bgp->vrf_id);
-	}
+	bgp_zclient_redist_write(bgp, afi, type, instance, false);
 
 	if (bgp_install_info_to_zebra(bgp)) {
 		/* Send distribute delete message to zebra. */

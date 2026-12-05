@@ -23,6 +23,11 @@ extern void zebra_redistribute_add(ZAPI_HANDLER_ARGS);
 extern void zebra_redistribute_delete(ZAPI_HANDLER_ARGS);
 extern void zebra_redistribute_default_add(ZAPI_HANDLER_ARGS);
 extern void zebra_redistribute_default_delete(ZAPI_HANDLER_ARGS);
+/*
+ * Every client's registrations of redistribution made for vrf_id end with
+ * the VRF: a client registers again when the VRF is back, under its new ID.
+ */
+extern void zebra_redistribute_vrf_forget(vrf_id_t vrf_id);
 /* ----------------- */
 
 extern void redistribute_update(const struct route_node *rn,
