@@ -29,6 +29,12 @@
  *
  * At the release of the outermost hold, with the policies the writers
  * left (the final ones), for the instances that still exist:
+ * 0. per family, where the export route-targets that
+ *    accept-own reads changed over the whole hold (compared with the take:
+ *    a VRF instance has others now, one made in the hold has some, one
+ *    that had some ended): the cached accept-own routes received that they
+ *    no longer admit are removed with their imports
+ *    (vpn_leak_accept_own_recheck()), before anything is imported;
  * 1. every recorded install, to the VPN table first (the default instance
  *    first), then from it: vpn_leak_postchange() once per (instance,
  *    family) of an export, vpn_leak_to_vrf_update_all() once per
@@ -50,8 +56,7 @@
  *    (vpn_leak_interest_shrinks(), also for an instance that ended inside
  *    the hold): one vpn_leak_no_retain() of the VPN table, after the
  *    installs, so the prune sees the final interest of every instance;
- * 3. per family, where the export route-targets of a VRF instance
- *    changed, or a VRF instance that had some ended: the inbound replay
+ * 3. per family, where the export route-targets changed (as 0.): the inbound replay
  *    (bgp_peer_in_replay()) of the VPN family of every peer of the default
  *    instance with accept-own, because bgp_accept_own() reads those
  *    route-targets at receipt.

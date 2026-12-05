@@ -107,6 +107,13 @@ bool bgp_vpn_label_retry_armed(void)
 	return bgp_vpn_label_retry_ev != NULL;
 }
 
+/*
+ * The holder of the manual labels taken from a chunk
+ * of the label pool (bgp_lp_label_take()): one for every policy, as the
+ * range of a label is one for all its users.
+ */
+static char bgp_vpn_label_pool_holder;
+
 static enum bgp_vpn_label_try bgp_vpn_label_try(struct vpn_policy *policy)
 {
 	struct vpn_policy *holder;
@@ -121,6 +128,22 @@ static enum bgp_vpn_label_try bgp_vpn_label_try(struct vpn_policy *policy)
 		/* the other family of the instance: one range, one more user */
 		SET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG);
 		return BGP_VPN_LABEL_RESERVED;
+	}
+
+	/*
+	 * a label inside a chunk bgpd holds is taken
+	 * from that chunk (zebra refuses a range inside it); refused while the
+	 * pool granted it, asked for again by the retry. Live as at a cold
+	 * start, where the reservation came before the chunk.
+	 */
+	switch (bgp_lp_label_take(policy->tovpn_label, &bgp_vpn_label_pool_holder)) {
+	case BGP_LP_TAKE_TAKEN:
+		SET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_LABEL_MANUAL_REG);
+		return BGP_VPN_LABEL_RESERVED;
+	case BGP_LP_TAKE_IN_USE:
+		return BGP_VPN_LABEL_REFUSED;
+	case BGP_LP_TAKE_NOT_OWNED:
+		break;
 	}
 
 	if (!bgp_zebra_request_label_range(policy->tovpn_label, 1, false))
@@ -177,7 +200,8 @@ static void bgp_vpn_label_hand_over(mpls_label_t label, const struct bgp *giver)
 		}
 	}
 
-	if (!taker)
+	/* a slot of the pool goes back to the pool, a range to zebra */
+	if (!taker && !bgp_lp_label_give(label, &bgp_vpn_label_pool_holder))
 		bgp_zebra_release_label_range(label, label);
 }
 

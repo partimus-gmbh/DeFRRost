@@ -211,7 +211,9 @@ extern void bgp_vpn_policy_get(const struct bgp *bgp, afi_t afi, struct bgp_vpn_
  * withdrawal of an active import (vpn_leak_prechange()). An RD removed
  * leaves no bytes behind. The routes are published at
  * the release, of this hold or of the caller's. Returns the changed
- * directions, bit (1 << dir).
+ * directions, bit (1 << dir). An import off before and after
+ * is written and nothing else: no hold, no withdrawal, no install, no
+ * peer asked.
  */
 extern unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 					 const struct bgp_vpn_policy_want *want, bool note_missing,
@@ -471,7 +473,9 @@ extern enum bgp_cfg_result bgp_vpn_redirect_rt_unset(struct bgp *bgp, afi_t afi)
  * interest in VPN routes shrank (vpn_leak_interest_shrinks()): the prune
  * of the VPN table follows, at the release of a leak hold. Under a session
  * hold (the model's apply) the clear is one inbound replay per peer and
- * family at its release, and says nothing.
+ * family at its release, and says nothing. The clear
+ * is the switch on's only: switched off, the prune removes locally what
+ * receipt refuses now, and no peer is asked (nor reset, nor told).
  */
 extern enum bgp_cfg_result bgp_vpn_retain_rt_all_set(struct bgp *bgp, afi_t afi,
 						     struct bgp_cfg_out *out);

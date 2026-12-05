@@ -31,6 +31,12 @@ struct labelpool {
 	uint32_t		pending_count;	/* requested from zebra */
 	uint32_t reconnect_count;		/* zebra reconnections */
 	uint32_t next_chunksize;		/* request this many labels */
+	/*
+	 * zebra went and is not back: the labels granted
+	 * stay, no new one is granted (requests wait), a label zebra installs
+	 * nothing for is never published
+	 */
+	bool zebra_away;
 };
 
 struct bgp;
@@ -48,6 +54,21 @@ extern void bgp_lp_finish(void);
  */
 extern void bgp_lp_get(int type, void *labelid,
 		       int (*cbfunc)(mpls_label_t label, void *labelid, bool allocated));
+
+/*
+ * A label of a chunk the pool holds, taken outside the
+ * pool's requests by holder (a manual export label): TAKEN (the slot is
+ * marked used), IN_USE (the pool granted it), NOT_OWNED (no chunk of the
+ * pool holds it, or zebra is away). bgp_lp_label_give() gives back what
+ * holder took (false: holder holds no slot of label).
+ */
+enum bgp_lp_take {
+	BGP_LP_TAKE_NOT_OWNED,
+	BGP_LP_TAKE_TAKEN,
+	BGP_LP_TAKE_IN_USE,
+};
+extern enum bgp_lp_take bgp_lp_label_take(mpls_label_t label, void *holder);
+extern bool bgp_lp_label_give(mpls_label_t label, void *holder);
 
 struct bgp_dest;
 void bgp_lu_lp_release(struct bgp_dest *dest, mpls_label_t label);
