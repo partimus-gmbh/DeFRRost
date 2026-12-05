@@ -2859,7 +2859,7 @@ extern bool peer_afc_received(struct peer *peer);
 extern bool peer_afc_advertised(struct peer *peer);
 extern void bgp_recalculate_all_bestpaths(struct bgp *bgp);
 extern struct peer *peer_create(union sockunion *su, const char *conf_if, struct bgp *bgp,
-				as_t local_as, as_t remote_as, enum peer_asn_type as_type,
+				as_t remote_as, enum peer_asn_type as_type,
 				struct peer_group *group, bool config_node, const char *as_str,
 				enum connection_direction dir);
 extern struct peer *peer_create_accept(struct bgp *bgp, union sockunion *su);
@@ -2926,6 +2926,10 @@ extern void bgp_confederation_id_set(struct bgp *bgp, as_t as,
 extern void bgp_confederation_id_unset(struct bgp *bgp);
 extern bool bgp_confederation_peers_check(struct bgp *bgp, as_t as);
 extern as_t bgp_local_as_for_peer(struct peer *peer);
+/* The AS a neighbor is presented, and what an OPEN teaches of it (bgpd.c). */
+extern as_t peer_local_as_derive(struct bgp *bgp, as_t as, enum peer_asn_type as_type);
+extern void peer_local_as_update(struct peer *peer);
+extern void peer_remote_as_learn(struct peer *peer, as_t as);
 
 extern void bgp_confederation_peers_add(struct bgp *bgp, as_t as,
 					const char *as_str);

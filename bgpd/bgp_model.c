@@ -18,6 +18,7 @@
 #include "lib/version.h"
 #include "log.h"
 #include "mgmt_be_client.h"
+#include "monotime.h"
 #include "northbound.h"
 #include "yang.h"
 
@@ -187,6 +188,8 @@ struct bgp_model_onoff {
 	enum bgp_profile_bool profile;
 	uint64_t flag;
 	bool (*has)(const struct bgp *bgp);
+	/* the state the tree asks for, where it follows from more than the leaf */
+	bool (*want)(const struct lyd_node *inst);
 	bool inverted;
 	/* also a setting of all instances, read there where the instance has none */
 	bool shared;
@@ -211,6 +214,44 @@ static bool has_allow_martian(const struct bgp *bgp)
 static bool has_reject_as_sets(const struct bgp *bgp)
 {
 	return bgp->reject_as_sets;
+}
+
+void bgp_model_soft_version_flags(bool on, bool latest, bool *old_flag, bool *new_flag)
+{
+	*old_flag = on && !latest;
+	*new_flag = on && latest;
+}
+
+/*
+ * The instance's two flags from neighbor-defaults, by the rule of the
+ * neighbors (bgp_model_soft_version_flags()): the leaf of each row alone
+ * would set the new encoding where the capability is off, and both where
+ * it is on with the latest encoding.
+ */
+static void soft_version_want(const struct lyd_node *inst, bool *old_flag, bool *new_flag)
+{
+	bool on = onoff(inst, "neighbor-defaults/capability/software-version",
+			bgp_profile_bool(BGP_PROFILE_BOOL_SOFT_VERSION));
+	bool latest = onoff(inst, "neighbor-defaults/capability/software-version-latest-encoding",
+			    false);
+
+	bgp_model_soft_version_flags(on, latest, old_flag, new_flag);
+}
+
+static bool want_software_version(const struct lyd_node *inst)
+{
+	bool old_flag, new_flag;
+
+	soft_version_want(inst, &old_flag, &new_flag);
+	return old_flag;
+}
+
+static bool want_software_version_latest(const struct lyd_node *inst)
+{
+	bool old_flag, new_flag;
+
+	soft_version_want(inst, &old_flag, &new_flag);
+	return new_flag;
 }
 
 static enum bgp_cfg_result set_software_version(struct bgp *bgp)
@@ -358,11 +399,12 @@ static const struct bgp_model_onoff bgp_model_onoffs[] = {
 	  .set = bgp_instance_dynamic_capability_set,
 	  .unset = bgp_instance_dynamic_capability_unset },
 	{ .path = "neighbor-defaults/capability/software-version",
-	  .profile = BGP_PROFILE_BOOL_SOFT_VERSION,
+	  .want = want_software_version,
 	  .flag = BGP_FLAG_SOFT_VERSION_CAPABILITY_OLD,
 	  .set = set_software_version, .unset = unset_software_version },
 	{ .path = "neighbor-defaults/capability/software-version-latest-encoding",
-	  .dflt = false, .flag = BGP_FLAG_SOFT_VERSION_CAPABILITY_NEW,
+	  .want = want_software_version_latest,
+	  .flag = BGP_FLAG_SOFT_VERSION_CAPABILITY_NEW,
 	  .set = set_software_version_latest, .unset = unset_software_version_latest },
 	{ .path = "neighbor-defaults/capability/link-local-next-hop",
 	  .dflt = false, .flag = BGP_FLAG_LINK_LOCAL_CAPABILITY,
@@ -407,6 +449,8 @@ static bool onoff_want(const struct bgp_model_onoff *row, const struct lyd_node 
 	const struct lyd_node *from = row->shared ? shared(inst, all, row->path) : inst;
 	bool want;
 
+	if (row->want)
+		return row->want(inst);
 	if (written(from, row->path))
 		want = yang_dnode_get_bool(from, "%s", row->path);
 	else if (row->profile != BGP_PROFILE_BOOL_NONE)
@@ -1541,12 +1585,23 @@ static void bgp_model_base_apply(const struct lyd_node *old, const struct lyd_no
 }
 
 /*
+ * The cost of one apply of the tree from start on, the session actions of
+ * the release at its end included: into the debug
+ * log, where a test reads it. The validation before it is not counted.
+ */
+static void applied_in(const struct timeval *start, const char *what)
+{
+	zlog_debug("BGP model: %s applied in %lld us, the session release included", what,
+		   (long long)monotime_since(start, NULL));
+}
+
+/*
  * The base instance, then the views: the settings of the process are in
  * place before a view is made (base_apply), so that it listens with them.
  * The sessions are held over the whole finish, instance rows included:
  * each peer gets one session action at its end (bgp_session_hold.h).
  */
-static void bgp_model_base_finish(struct nb_cb_apply_finish_args *args)
+static void bgp_model_base_finish_held(struct nb_cb_apply_finish_args *args)
 {
 	bgp_session_hold_scope();
 
@@ -1557,6 +1612,15 @@ static void bgp_model_base_finish(struct nb_cb_apply_finish_args *args)
 		bgp_model_base_apply(args->old_dnode, args->dnode);
 		bgp_model_views_apply(args->dnode);
 	}
+}
+
+static void bgp_model_base_finish(struct nb_cb_apply_finish_args *args)
+{
+	struct timeval start;
+
+	monotime(&start);
+	bgp_model_base_finish_held(args);
+	applied_in(&start, "the commit");
 }
 
 /*
@@ -1655,7 +1719,7 @@ void bgp_model_out_line(struct bgp_cfg_out *out, char *buf, size_t len)
  * stays. A transaction of mgmtd that is prepared and not applied yet
  * applies its tree with the new defaults when it is applied.
  */
-static int bgp_model_defaults_change(void)
+static void bgp_model_defaults_change_held(void)
 {
 	const struct lyd_node *base = NULL;
 
@@ -1664,9 +1728,18 @@ static int bgp_model_defaults_change(void)
 	if (running_config->dnode)
 		base = yang_dnode_get(running_config->dnode, BGP_BASE);
 	if (!base)
-		return 0;
+		return;
 	bgp_model_base_apply(base, base);
 	bgp_model_views_apply(base);
+}
+
+static int bgp_model_defaults_change(void)
+{
+	struct timeval start;
+
+	monotime(&start);
+	bgp_model_defaults_change_held();
+	applied_in(&start, "the running tree under the new defaults");
 	return 0;
 }
 
