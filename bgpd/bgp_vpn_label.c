@@ -186,9 +186,11 @@ void bgp_vpn_label_release(struct bgp *bgp, afi_t afi)
 	struct vpn_policy *policy = &bgp->vpn_policy[afi];
 	mpls_label_t label = policy->tovpn_label;
 
-	/* installed: out of zebra before anyone else may get the value */
-	if (label != MPLS_LABEL_NONE && policy->tovpn_zebra_vrf_label_last_sent == label)
-		vpn_leak_zebra_vrf_label_withdraw(bgp, afi);
+	/*
+	 * installed: out of zebra before anyone else may get the value
+	 * (whatever this policy installed, also a value it holds no more)
+	 */
+	bgp_vpn_label_zebra_withdraw(bgp, afi);
 
 	/*
 	 * allocated: the pool's label, the per-next-hop fallback too, in any
@@ -286,6 +288,14 @@ void bgp_vpn_label_zebra_reconcile(struct bgp *bgp, afi_t afi)
 	if (bgp_vpn_label_zebra_wanted(bgp, afi) !=
 	    bgp->vpn_policy[afi].tovpn_zebra_vrf_label_last_sent)
 		vpn_leak_zebra_vrf_label_update(bgp, afi);
+}
+
+/* what this instance installed, nothing else */
+void bgp_vpn_label_zebra_withdraw(struct bgp *bgp, afi_t afi)
+{
+	if (bgp->vpn_policy[afi].tovpn_zebra_vrf_label_last_sent == MPLS_LABEL_NONE)
+		return;
+	vpn_leak_zebra_vrf_label_withdraw(bgp, afi);
 }
 
 /*

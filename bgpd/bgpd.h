@@ -354,6 +354,15 @@ struct vpn_policy {
 #define BGP_VPN_POLICY_TOVPN_SID_FUNC_WIDE    (1 << 8)
 /* Is this RT value set by the cli? */
 #define BGP_VPN_POLICY_TOVPN_RT_CLI_SET (1 << 9)
+/*
+ * Something of the exports may be published: a route
+ * passed the eligibility of the export once since the last withdrawal of
+ * all exports (a VPN child, a source linked to a per-next-hop label or a
+ * route waiting for one). Set by vpn_leak_from_vrf_update(), cleared by
+ * vpn_leak_from_vrf_withdraw_all(); the withdrawals ask it, not the
+ * eligibility of now.
+ */
+#define BGP_VPN_POLICY_TOVPN_LEAKED (1 << 10)
 
 	/*
 	 * If we are importing another vrf into us keep a list of

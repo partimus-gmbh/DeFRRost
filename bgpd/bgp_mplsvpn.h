@@ -263,10 +263,16 @@ static inline void vpn_leak_prechange(enum vpn_policy_direction direction,
 
 		vpn_leak_to_vrf_withdraw_all(bgp_vrf, afi);
 	}
-	if ((direction == BGP_VPN_POLICY_DIR_TOVPN) &&
-	    vpn_leak_to_vpn_active(bgp_vrf, afi, NULL, true)) {
+	/*
+	 * also by what was published, not only by
+	 * whether it could be published now: a manual label that lost its
+	 * reservation, a VRF that lost its ID left the exports made before in
+	 * place
+	 */
+	if (direction == BGP_VPN_POLICY_DIR_TOVPN &&
+	    (CHECK_FLAG(bgp_vrf->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_LEAKED) ||
+	     vpn_leak_to_vpn_active(bgp_vrf, afi, NULL, true)))
 		vpn_leak_from_vrf_withdraw_all(bgp_vpn, bgp_vrf, afi);
-	}
 }
 
 static inline void vpn_leak_postchange(enum vpn_policy_direction direction,

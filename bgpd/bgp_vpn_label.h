@@ -92,6 +92,16 @@ extern void bgp_vpn_label_zebra_lost(void);
 extern mpls_label_t bgp_vpn_label_zebra_wanted(struct bgp *bgp, afi_t afi);
 /* zebra is told the wanted label where it differs from the installed one. */
 extern void bgp_vpn_label_zebra_reconcile(struct bgp *bgp, afi_t afi);
+/*
+ * zebra takes back the label this instance installed
+ * for the family (tovpn_zebra_vrf_label_last_sent), nothing where it
+ * installed none. zebra keys a VRF label by VRF and family only: a view
+ * shares VRF_DEFAULT with the default instance and installs nothing
+ * (bgp_vpn_label_zebra_wanted()), so its end takes nothing of the default
+ * instance's. Every message about a VRF label goes through this owner:
+ * the reconcile above, or this withdrawal where the VRF goes.
+ */
+extern void bgp_vpn_label_zebra_withdraw(struct bgp *bgp, afi_t afi);
 
 /*
  * Why a route of an exporting family is not in the VPN table for want of

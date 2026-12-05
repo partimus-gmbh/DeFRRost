@@ -86,6 +86,14 @@ extern bool bgp_zclient_redist_registered(const struct bgp *bgp, afi_t afi, int 
 					  unsigned short instance);
 extern void bgp_zclient_redist_write(const struct bgp *bgp, afi_t afi, int type,
 				     unsigned short instance, bool set);
+/*
+ * Every redistribution of bgp's configuration
+ * (bgp->redist) registered in the zclient under bgp's VRF (set), or taken
+ * out (!set). The one routine that rebuilds the registrations: at every
+ * connection to zebra (the zclient forgot them at the disconnection), for
+ * the default instance as for a VRF, and when a VRF comes and goes.
+ */
+extern void bgp_zclient_redist_write_all(const struct bgp *bgp, bool set);
 extern struct bgp_redist *bgp_redist_lookup(struct bgp *bgp, afi_t afi,
 					    uint8_t type,
 					    unsigned short instance);

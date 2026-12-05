@@ -818,6 +818,8 @@ enum bgp_cfg_result bgp_af_redistribute_set(struct bgp *bgp, afi_t afi, int type
 {
 	struct bgp_redist *red;
 	bool changed = false;
+	/* given again is a fact of the configuration */
+	bool given_again = bgp_redist_lookup(bgp, afi, type, instance) != NULL;
 
 	red = bgp_redist_add(bgp, afi, type, instance);
 	if (metric_first)
@@ -829,10 +831,15 @@ enum bgp_cfg_result bgp_af_redistribute_set(struct bgp *bgp, afi_t afi, int type
 							   metric);
 
 	/*
-	 * kept: the warning for a registration in place comes behind the
-	 * writes of the entry, the route-map and the metric
+	 * kept: the warning for an entry given again comes behind the writes of
+	 * the entry, the route-map and the metric, decided by the configuration
+	 * (the entry was there and nothing of it changed), not by the
+	 * registration in the zclient: one answer for an instance with a VRF ID
+	 * and one without (which has no registration), the same before and
+	 * after zebra restarted
 	 */
-	if (bgp_redistribute_set(bgp, afi, type, instance, changed) == CMD_WARNING)
+	bgp_redistribute_set(bgp, afi, type, instance, changed);
+	if (given_again && !changed)
 		return BGP_CFG_STORED_WARNED;
 
 	return BGP_CFG_OK;

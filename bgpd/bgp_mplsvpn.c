@@ -1563,6 +1563,42 @@ void bgp_mplsvpn_path_nh_label_unlink(struct bgp_path_info *pi)
 		bgp_label_per_nexthop_free(blnc);
 }
 
+/*
+ * The source pi exports in the per-next-hop mode now: the present policy of
+ * its instance and family, read before any message to zebra.
+ */
+static bool bgp_mplsvpn_nh_label_source_exports(struct bgp_path_info *pi)
+{
+	struct bgp_table *table;
+	afi_t afi;
+
+	if (!pi->net)
+		return false;
+	table = bgp_dest_table(pi->net);
+	if (!table || !table->bgp)
+		return false;
+	afi = family2afi(bgp_dest_get_prefix(pi->net)->family);
+	if (afi != AFI_IP && afi != AFI_IP6)
+		return false;
+	return CHECK_FLAG(table->bgp->vpn_policy[afi].flags,
+			  BGP_VPN_POLICY_TOVPN_LABEL_PER_NEXTHOP) &&
+	       vpn_leak_to_vpn_active(table->bgp, afi, NULL, false);
+}
+
+/* zebra maps the label of blnc to its next hop, a label it had before replaced. */
+static void bgp_mplsvpn_nh_label_install(struct bgp_label_per_nexthop_cache *blnc)
+{
+	if (!blnc->nh || blnc->label == MPLS_INVALID_LABEL || blnc->zebra_label == blnc->label)
+		return;
+	if (blnc->zebra_label != MPLS_INVALID_LABEL)
+		bgp_zebra_send_nexthop_label(ZEBRA_MPLS_LABELS_DELETE, blnc->zebra_label,
+					     blnc->nh->ifindex, blnc->nh->vrf_id, ZEBRA_LSP_BGP,
+					     &blnc->nexthop, 0, NULL);
+	bgp_zebra_send_nexthop_label(ZEBRA_MPLS_LABELS_ADD, blnc->label, blnc->nh->ifindex,
+				     blnc->nh->vrf_id, ZEBRA_LSP_BGP, &blnc->nexthop, 0, NULL);
+	blnc->zebra_label = blnc->label;
+}
+
 /* Called upon reception of a ZAPI Message from zebra, about
  * a new available label.
  */
@@ -1572,8 +1608,10 @@ static int bgp_mplsvpn_get_label_per_nexthop_cb(mpls_label_t label,
 	struct bgp_label_per_nexthop_cache *blnc = context;
 	mpls_label_t old_label;
 	int debug = BGP_DEBUG(vpn, VPN_LEAK_LABEL);
-	struct bgp_path_info *pi;
+	struct bgp_path_info *pi, *pi_next;
 	struct bgp_table *table;
+	struct bgp *to_bgp;
+	bool exported = false;
 
 	old_label = blnc->label;
 
@@ -1583,30 +1621,56 @@ static int bgp_mplsvpn_get_label_per_nexthop_cb(mpls_label_t label,
 	if (allocated)
 		/* update the entry with the new label */
 		blnc->label = label;
-	else
+	else {
 		/*
 		 * previously-allocated label is now invalid
 		 * eg: zebra deallocated the labels and notifies it
+		 * (a reconnection: the zebra that held
+		 * the mapping is gone with it)
 		 */
 		blnc->label = MPLS_INVALID_LABEL;
+		blnc->zebra_label = MPLS_INVALID_LABEL;
+	}
 
 	if (old_label == blnc->label)
 		return 0; /* no change */
 
-	/* update paths */
-	if (blnc->label != MPLS_INVALID_LABEL)
-		bgp_zebra_send_nexthop_label(ZEBRA_MPLS_LABELS_ADD, blnc->label,
-					     blnc->nh->ifindex,
-					     blnc->nh->vrf_id, ZEBRA_LSP_BGP,
-					     &blnc->nexthop, 0, NULL);
+	/*
+	 * The present export policy of every source
+	 * decides, before any message to zebra. A source whose export went
+	 * while the label was asked for lets it go (the entry with its last
+	 * one, the label back to the pool: nothing to install). An invalid
+	 * label withdraws the VPN paths sent with the old one; they come back
+	 * with the next grant.
+	 */
+	LIST_FOREACH_SAFE (pi, &blnc->paths, mplsvpn.blnc.label_nh_thread, pi_next) {
+		if (bgp_mplsvpn_nh_label_source_exports(pi)) {
+			exported = true;
+			continue;
+		}
+		if (pi == LIST_FIRST(&blnc->paths) && !pi_next) {
+			/* the last source: the entry goes with it */
+			bgp_mplsvpn_path_nh_label_unlink(pi);
+			return 0;
+		}
+		bgp_mplsvpn_path_nh_label_unlink(pi);
+	}
+	if (!exported)
+		return 0;
 
-	LIST_FOREACH (pi, &(blnc->paths), mplsvpn.blnc.label_nh_thread) {
-		if (!pi->net)
-			continue;
+	to_bgp = blnc->to_bgp;
+	if (blnc->label != MPLS_INVALID_LABEL)
+		bgp_mplsvpn_nh_label_install(blnc);
+	else
+		LIST_FOREACH (pi, &blnc->paths, mplsvpn.blnc.label_nh_thread) {
+			table = bgp_dest_table(pi->net);
+			vpn_leak_from_vrf_withdraw(to_bgp, table->bgp, pi);
+		}
+
+	/* update paths: one may move to another entry, the next is read first */
+	LIST_FOREACH_SAFE (pi, &blnc->paths, mplsvpn.blnc.label_nh_thread, pi_next) {
 		table = bgp_dest_table(pi->net);
-		if (!table)
-			continue;
-		vpn_leak_from_vrf_update(blnc->to_bgp, table->bgp, pi);
+		vpn_leak_from_vrf_update(to_bgp, table->bgp, pi);
 	}
 
 	return 0;
@@ -1687,13 +1751,21 @@ _vpn_leak_from_vrf_get_per_nexthop_label(struct bgp_path_info *pi,
 	else if (!nexthop_same(bnc->nexthop, blnc->nh)) {
 		nexthop_free(blnc->nh);
 		blnc->nh = nexthop_dup(bnc->nexthop, NULL);
-		if (blnc->label != MPLS_INVALID_LABEL) {
+		/* what zebra was told, replaced */
+		if (blnc->zebra_label != MPLS_INVALID_LABEL && blnc->zebra_label == blnc->label) {
 			bgp_zebra_send_nexthop_label(
 				ZEBRA_MPLS_LABELS_REPLACE, blnc->label,
 				bnc->nexthop->ifindex, bnc->nexthop->vrf_id,
 				ZEBRA_LSP_BGP, &blnc->nexthop, 0, NULL);
 		}
 	}
+
+	/*
+	 * the caller exports this source now: a label
+	 * that zebra was not told (its grant found no exporting source) is
+	 * installed before the source is published with it
+	 */
+	bgp_mplsvpn_nh_label_install(blnc);
 
 	return blnc->label;
 }
@@ -2002,6 +2074,9 @@ void vpn_leak_from_vrf_update(struct bgp *to_bgp,	     /* to */
 		return;
 	}
 
+	/* from here on something may be published */
+	SET_FLAG(from_bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_LEAKED);
+
 	/* Aggregate-address suppress check. */
 	if (bgp_path_suppressed(path_vrf)) {
 		if (debug)
@@ -2232,7 +2307,6 @@ void vpn_leak_from_vrf_withdraw(struct bgp *to_bgp,		/* to */
 	safi_t safi = SAFI_MPLS_VPN;
 	struct bgp_path_info *bpi, *bpi_next;
 	struct bgp_dest *bn;
-	const char *debugmsg;
 
 	if (debug) {
 		struct bgp_debug_vrf dv = bgp_dest_debug_vrf(path_vrf->net);
@@ -2259,9 +2333,15 @@ void vpn_leak_from_vrf_withdraw(struct bgp *to_bgp,		/* to */
 	if (!is_route_injectable_into_vpn(path_vrf))
 		return;
 
-	if (!vpn_leak_to_vpn_active(from_bgp, afi, &debugmsg, true)) {
+	/*
+	 * by what was published, not by whether the
+	 * route could be published now (a route that goes while the manual
+	 * label waits for zebra leaves no VPN path behind)
+	 */
+	if (!CHECK_FLAG(from_bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_LEAKED)) {
 		if (debug)
-			zlog_debug("%s: skipping: %s", __func__, debugmsg);
+			zlog_debug("%s: skipping: nothing of %s exported", __func__,
+				   from_bgp->name_pretty);
 		return;
 	}
 
@@ -2302,6 +2382,32 @@ void vpn_leak_from_vrf_withdraw(struct bgp *to_bgp,		/* to */
 		bgp_process(to_bgp, bn, bpi, afi, safi);
 	}
 	bgp_dest_unlock_node(bn);
+}
+
+/*
+ * The sources of the family afi of from_bgp that hold a
+ * per-next-hop label let it go, also those that have no VPN path yet (their
+ * label was still asked for): a label granted later finds no source of a
+ * withdrawn export and installs nothing in zebra. A cache entry goes with
+ * its last source (bgp_mplsvpn_path_nh_label_unlink()).
+ */
+static void vpn_leak_from_vrf_nh_label_unlink_all(struct bgp *from_bgp, afi_t afi)
+{
+	struct bgp_label_per_nexthop_cache *blnc;
+	struct bgp_path_info *pi, *pi_next;
+	afi_t nh_afi;
+
+	for (nh_afi = AFI_IP; nh_afi <= AFI_IP6; nh_afi++)
+		frr_each_safe (bgp_label_per_nexthop_cache,
+			       &from_bgp->mpls_labels_per_nexthop[nh_afi], blnc)
+			/* the next path is read before the entry may go with this one */
+			LIST_FOREACH_SAFE (pi, &blnc->paths, mplsvpn.blnc.label_nh_thread,
+					   pi_next) {
+				if (!pi->net ||
+				    family2afi(bgp_dest_get_prefix(pi->net)->family) != afi)
+					continue;
+				bgp_mplsvpn_path_nh_label_unlink(pi);
+			}
 }
 
 void vpn_leak_from_vrf_withdraw_all(struct bgp *to_bgp, struct bgp *from_bgp,
@@ -2368,6 +2474,10 @@ void vpn_leak_from_vrf_withdraw_all(struct bgp *to_bgp, struct bgp *from_bgp,
 			}
 		}
 	}
+
+	/* the waiting sources too, then nothing is published */
+	vpn_leak_from_vrf_nh_label_unlink_all(from_bgp, afi);
+	UNSET_FLAG(from_bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_LEAKED);
 }
 
 void vpn_leak_from_vrf_update_all(struct bgp *to_bgp, struct bgp *from_bgp,

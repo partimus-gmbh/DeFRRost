@@ -257,8 +257,9 @@ static int bgp_ifp_up(struct interface *ifp)
 	bgp_nht_ifp_up(ifp);
 
 	if (bgp_get_default() && if_is_vrf(ifp)) {
-		vpn_leak_zebra_vrf_label_update(bgp, AFI_IP);
-		vpn_leak_zebra_vrf_label_update(bgp, AFI_IP6);
+		/* through the label's owner */
+		bgp_vpn_label_zebra_reconcile(bgp, AFI_IP);
+		bgp_vpn_label_zebra_reconcile(bgp, AFI_IP6);
 		vpn_leak_zebra_vrf_sid_update(bgp, AFI_IP);
 		vpn_leak_zebra_vrf_sid_update(bgp, AFI_IP6);
 		vpn_leak_postchange_all();
@@ -320,8 +321,9 @@ static int bgp_ifp_down(struct interface *ifp)
 	bgp_nht_ifp_down(ifp);
 
 	if (bgp_get_default() && if_is_vrf(ifp)) {
-		vpn_leak_zebra_vrf_label_withdraw(bgp, AFI_IP);
-		vpn_leak_zebra_vrf_label_withdraw(bgp, AFI_IP6);
+		/* what the instance installed, through its owner */
+		bgp_vpn_label_zebra_withdraw(bgp, AFI_IP);
+		bgp_vpn_label_zebra_withdraw(bgp, AFI_IP6);
 		vpn_leak_zebra_vrf_sid_withdraw(bgp, AFI_IP);
 		vpn_leak_zebra_vrf_sid_withdraw(bgp, AFI_IP6);
 		vpn_leak_postchange_all();
@@ -2366,6 +2368,30 @@ void bgp_zclient_redist_write(const struct bgp *bgp, afi_t afi, int type, unsign
 	}
 }
 
+void bgp_zclient_redist_write_all(const struct bgp *bgp, bool set)
+{
+	afi_t afi;
+	int i;
+	struct list *red_list;
+	struct listnode *node;
+	struct bgp_redist *red;
+
+	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
+		for (i = 0; i < ZEBRA_ROUTE_MAX; i++) {
+			red_list = bgp->redist[afi][i];
+			if (!red_list)
+				continue;
+
+			/*
+			 * under the key zebra keeps: table-direct with its own
+			 * kind of entry, a numbered instance per VRF
+			 */
+			for (ALL_LIST_ELEMENTS_RO(red_list, node, red))
+				bgp_zclient_redist_write(bgp, afi, i, red->instance, set);
+		}
+	}
+}
+
 /* Other routes redistribution into BGP. */
 int bgp_redistribute_set(struct bgp *bgp, afi_t afi, int type,
 			 unsigned short instance, bool changed)
@@ -3431,6 +3457,14 @@ static void bgp_zebra_connected(struct zclient *zclient)
 		if (!IS_BGP_INST_KNOWN_TO_ZEBRA(bgp))
 			continue;
 
+		/*
+		 * the zclient forgot the registrations
+		 * of redistribution at the disconnection (zclient_stop()):
+		 * written again from the configuration before the registration
+		 * replays them, for the default instance as for a VRF
+		 */
+		bgp_zclient_redist_write_all(bgp, true);
+
 		bgp_zebra_instance_register(bgp);
 
 		/* EVPN state, replayed as zebra learns what it depends on */
@@ -3938,8 +3972,9 @@ static int bgp_ifp_create(struct interface *ifp)
 	hook_call(bgp_vrf_status_changed, bgp, ifp);
 
 	if (bgp_get_default() && if_is_loopback(ifp)) {
-		vpn_leak_zebra_vrf_label_update(bgp, AFI_IP);
-		vpn_leak_zebra_vrf_label_update(bgp, AFI_IP6);
+		/* through the label's owner */
+		bgp_vpn_label_zebra_reconcile(bgp, AFI_IP);
+		bgp_vpn_label_zebra_reconcile(bgp, AFI_IP6);
 		vpn_leak_zebra_vrf_sid_update(bgp, AFI_IP);
 		vpn_leak_zebra_vrf_sid_update(bgp, AFI_IP6);
 		/* Be careful when changing: this call is also responsible for

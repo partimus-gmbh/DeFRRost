@@ -52,6 +52,7 @@
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_routemap_nb.h"
 #include "bgpd/bgp_community_alias.h"
+#include "bgpd/bgp_vpn_label.h"
 
 DEFINE_HOOK(bgp_hook_config_write_vrf, (struct vty *vty, struct vrf *vrf),
 	    (vty, vrf));
@@ -344,8 +345,9 @@ static int bgp_vrf_enable(struct vrf *vrf)
 		bgp_handle_socket(bgp, vrf, old_vrf_id, true);
 		bgp_instance_up(bgp);
 		hook_call(bgp_hook_vrf_update, vrf, true);
-		vpn_leak_zebra_vrf_label_update(bgp, AFI_IP);
-		vpn_leak_zebra_vrf_label_update(bgp, AFI_IP6);
+		/* through the label's owner */
+		bgp_vpn_label_zebra_reconcile(bgp, AFI_IP);
+		bgp_vpn_label_zebra_reconcile(bgp, AFI_IP6);
 		vpn_leak_zebra_vrf_sid_update(bgp, AFI_IP);
 		vpn_leak_zebra_vrf_sid_update(bgp, AFI_IP6);
 		vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP,
@@ -373,9 +375,9 @@ static int bgp_vrf_disable(struct vrf *vrf)
 
 	bgp = bgp_lookup_vrf_instance(vrf->name, false);
 	if (bgp) {
-
-		vpn_leak_zebra_vrf_label_withdraw(bgp, AFI_IP);
-		vpn_leak_zebra_vrf_label_withdraw(bgp, AFI_IP6);
+		/* what the instance installed, through its owner */
+		bgp_vpn_label_zebra_withdraw(bgp, AFI_IP);
+		bgp_vpn_label_zebra_withdraw(bgp, AFI_IP6);
 		vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP,
 				   bgp_get_default(), bgp);
 		vpn_leak_prechange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP,
