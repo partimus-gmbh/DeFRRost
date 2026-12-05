@@ -1068,14 +1068,21 @@ struct kept_session {
 	struct kept_peer kept;
 	uint64_t cap;
 	uint32_t rtt;
+	uint8_t afc_nego[AFI_MAX][SAFI_MAX];
 };
 
+/*
+ * The session negotiated the families active at its start: an inbound
+ * replay acts only in a negotiated family.
+ */
 static struct kept_session session_up(struct peer *peer, uint64_t cap)
 {
 	struct kept_session kept = { .kept = kept_of(peer), .cap = peer->cap, .rtt = peer->rtt };
 
 	peer->connection->status = Established;
 	SET_FLAG(peer->cap, cap);
+	memcpy(kept.afc_nego, peer->afc_nego, sizeof(kept.afc_nego));
+	memcpy(peer->afc_nego, peer->afc, sizeof(peer->afc_nego));
 	return kept;
 }
 
@@ -1084,6 +1091,7 @@ static void session_down(struct peer *peer, const struct kept_session *kept)
 	peer->connection->status = Idle;
 	peer->cap = kept->cap;
 	peer->rtt = kept->rtt;
+	memcpy(peer->afc_nego, kept->afc_nego, sizeof(peer->afc_nego));
 }
 
 /* peer_a active in IPv6 unicast too, outside a case (its start timer is not the case's). */
@@ -1164,6 +1172,64 @@ static void af_in_reset_case(bool held)
 	kept_to(peer_a, &kept.kept);
 	case_end(held ? "an inbound change held without refresh is one reset"
 		      : "an inbound change without refresh resets");
+}
+
+/*
+ * A new weight in IPv6 unicast, active but not negotiated by the session,
+ * toward a peer of neither route refresh nor storage: nothing, without a
+ * hold and held; no route of IPv6 unicast can come from the peer, and it
+ * ignores a ROUTE-REFRESH of it.
+ */
+static void af_in_not_negotiated_case(bool held)
+{
+	struct kept_session kept;
+
+	ipv6_on();
+	case_start(held ? "a weight held in a family not negotiated, toward a peer without refresh"
+			: "a weight in a family not negotiated, toward a peer without refresh");
+	kept = session_up(peer_a, 0);
+	peer_a->afc_nego[AFI_IP6][SAFI_UNICAST] = 0;
+	if (held)
+		bgp_session_hold();
+	peer_weight_set(peer_a, AFI_IP6, SAFI_UNICAST, 100);
+	if (held) {
+		nothing_due("while held");
+		bgp_session_release();
+	}
+	nothing_due("after it");
+	probe_due("after it", "the number of acts", seen.acts, 0);
+	probe_set_running(false);
+	session_down(peer_a, &kept);
+	peer_weight_unset(peer_a, AFI_IP6, SAFI_UNICAST);
+	ipv6_off();
+	kept_to(peer_a, &kept.kept);
+	case_end(held ? "an inbound change held in a family not negotiated resets nothing"
+		      : "an inbound change in a family not negotiated resets nothing");
+}
+
+/*
+ * allowas-in in IPv4 unicast toward a peer without refresh whose session
+ * negotiated IPv4 labeled unicast but not IPv4 unicast: one Cease, as for
+ * a negotiated family. bgp_update() takes the labeled routes under the
+ * allowas-in of unicast (bgp_peer_in_negotiated()).
+ */
+static void af_in_labeled_case(void)
+{
+	struct kept_session kept;
+
+	case_start("allowas-in of unicast toward a session of labeled unicast only");
+	kept = session_up(peer_a, 0);
+	peer_a->afc_nego[AFI_IP][SAFI_UNICAST] = 0;
+	peer_a->afc_nego[AFI_IP][SAFI_LABELED_UNICAST] = 1;
+	assert(peer_allowas_in_set(peer_a, AFI_IP, SAFI_UNICAST, 3, false, NULL) == 0);
+	probe_due("after it", "the number of NOTIFICATIONs", seen.sends, 1);
+	send_due("after it", 0, peer_a, BGP_NOTIFY_CEASE_CONFIG_CHANGE, "");
+	probe_due("after it", "the number of acts", seen.acts, 0);
+	probe_set_running(false);
+	session_down(peer_a, &kept);
+	peer_allowas_in_unset(peer_a, AFI_IP, SAFI_UNICAST);
+	kept_to(peer_a, &kept.kept);
+	case_end("an inbound change of unicast reaches a session of labeled unicast");
 }
 
 /*
@@ -1516,6 +1582,9 @@ int main(void)
 	af_in_case();
 	af_in_reset_case(false);
 	af_in_reset_case(true);
+	af_in_not_negotiated_case(false);
+	af_in_not_negotiated_case(true);
+	af_in_labeled_case();
 	af_paths_limit_case(true);
 	af_paths_limit_case(false);
 	af_activate_limit_case();

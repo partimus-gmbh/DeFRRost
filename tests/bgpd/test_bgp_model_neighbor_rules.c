@@ -431,10 +431,10 @@ static void walk_cases(void)
 		      "{\"outbound-route-filter\":\"receive\"}}}]"),
 		  "/frr-bgp:bgp/neighbor[address='192.0.2.2']/address-family/ipv4-unicast"
 		  "/outbound-route-filter");
-	not_built("walk: a family admin-state neighbor-defaults has not",
-		  BGP("\"neighbor\":[" NEIGHBOR_REMOTE
-		      ",\"address-family\":{\"link-state\":{\"admin-state\":\"enable\"}}}]"),
-		  "/address-family/link-state/admin-state");
+	/* built (FAMILY_ALONE), the schema has none at neighbor-defaults */
+	accepted("walk: a family admin-state neighbor-defaults has not is built",
+		 BGP("\"neighbor\":[" NEIGHBOR_REMOTE
+		     ",\"address-family\":{\"link-state\":{\"admin-state\":\"enable\"}}}]"));
 	/* the only leaf-lists below neighbor are built */
 	accepted("walk: a leaf-list of the session leaves is built",
 		 BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"discard-attributes\":[5]}]"));
@@ -1864,15 +1864,13 @@ static void family_walk_cases(void)
 		      BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{\"l2vpn-evpn\":"
 			  "{\"as-override\":true}}}]"),
 		      "/address-family/l2vpn-evpn/as-override");
-	not_built("family walk: allow-own-as of unreachability is not built",
-		  BGP("\"neighbor\":[" NEIGHBOR_REMOTE
-		      ",\"address-family\":{\"ipv4-unreachability\":"
-		      "{\"allow-own-as\":2}}}]"),
-		  "/address-family/ipv4-unreachability/allow-own-as");
-	not_built("family walk: the session side stays refused: prefix-limit",
-		  BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{\"ipv4-unicast\":"
-		      "{\"prefix-limit\":{\"maximum\":10}}}}]"),
-		  "/address-family/ipv4-unicast/prefix-limit/maximum");
+	/* built since, accepted (were refused as not built before it) */
+	accepted("family session walk: allow-own-as of unreachability is built",
+		 BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{\"ipv4-unreachability\":"
+		     "{\"allow-own-as\":2}}}]"));
+	accepted("family session walk: the session side is built: prefix-limit",
+		 BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{\"ipv4-unicast\":"
+		     "{\"prefix-limit\":{\"maximum\":10}}}}]"));
 }
 
 /* Whether the table has a row below the family container name. */
@@ -1942,8 +1940,9 @@ static void families_cases(void)
 				pairs_ok = false;
 			}
 		}
-	check("families: every pair of bgpd has an answer, eleven are applied",
-	      pairs_ok && count == 11);
+	/* and the two of unreachability and link-state */
+	check("families: every pair of bgpd has an answer, fourteen are applied",
+	      pairs_ok && count == 14);
 
 	for (i = 0; i < array_size(lists); i++) {
 		container = schema_at(NULL, lists[i]);
@@ -2031,6 +2030,215 @@ static void labeled_unicast_cases(void)
 		     "\"ipv4-unicast\":{\"admin-state\":\"disable\"},"
 		     "\"ipv4-labeled-unicast\":{\"admin-state\":\"enable\"}}}]"));
 }
+/*
+ * The session side of a neighbor's families: the units
+ * prefix-limit/ and addpath/send, the rules on values and on trees
+ * (deterministic MED written for best-per-neighbor-as, count-rejected-routes
+ * with keep-pre-policy-routes, no prefix-limit option without its maximum
+ * at a layer).
+ */
+
+#define DMED_TRUE  "\"best-path\":{\"med\":{\"deterministic\":true}},"
+#define DMED_FALSE "\"best-path\":{\"med\":{\"deterministic\":false}},"
+#define FAMILY_SESSION_PMAX                                                                       \
+	"\"prefix-limit\":{\"maximum\":100,\"warning-threshold\":80,\"warning-only\":true,"       \
+	"\"restart-interval\":5,\"count-rejected-routes\":true}"
+/* the addpath leaves with send send */
+#define FAMILY_SESSION_ADDPATH(send)                                                              \
+	"\"addpath\":{" send ",\"receive\":false,\"receive-paths-limit\":4}"
+#define FAMILY_SESSION_SELECTED "\"send\":\"best-selected\",\"best-selected-count\":2"
+#define FAMILY_SESSION_LEAVES(send)                                                               \
+	"{\"keep-pre-policy-routes\":true," FAMILY_SESSION_PMAX "," FAMILY_SESSION_ADDPATH(send)
+/* every leaf in every family of the base instance that has it */
+/* clang-format off */
+#define FAMILY_SESSION_FAMILIES(send)                                                                         \
+	"\"address-family\":{"                                                                    \
+	"\"ipv4-unicast\":" FAMILY_SESSION_LEAVES(send) "},"                                                 \
+	"\"ipv4-multicast\":" FAMILY_SESSION_LEAVES(send) "},"                                               \
+	"\"ipv4-labeled-unicast\":" FAMILY_SESSION_LEAVES(send) "},"                                         \
+	"\"ipv6-unicast\":" FAMILY_SESSION_LEAVES(send) "},"                                                 \
+	"\"ipv6-multicast\":" FAMILY_SESSION_LEAVES(send) "},"                                               \
+	"\"ipv6-labeled-unicast\":" FAMILY_SESSION_LEAVES(send) "},"                                         \
+	"\"ipv4-vpn\":" FAMILY_SESSION_LEAVES(send) "},"                                                     \
+	"\"ipv6-vpn\":" FAMILY_SESSION_LEAVES(send) "},"                                                     \
+	"\"l2vpn-evpn\":" FAMILY_SESSION_LEAVES(send) "},"                                                   \
+	"\"ipv4-unreachability\":{\"admin-state\":\"enable\",\"prefix-limit\":{\"maximum\":10,"   \
+	"\"warning-only\":false},\"advertised-prefix-limit\":20,\"allow-own-as\":\"origin\"},"   \
+	"\"ipv6-unreachability\":{\"admin-state\":\"disable\",\"allow-own-as\":3},"              \
+	"\"link-state\":{\"admin-state\":\"enable\"}}"
+/* G and its member 192.0.2.2, both with FAMILY_SESSION_FAMILIES(send), in an instance with head */
+#define FAMILY_SESSION_EVERYWHERE(head, send)                                                                 \
+	BGP(head "\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002,"                           \
+	    FAMILY_SESSION_FAMILIES(send) "}],"                                                               \
+	    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","                      \
+	    FAMILY_SESSION_FAMILIES(send) "}]")
+/* clang-format on */
+
+/* The member 192.0.2.2 of G (remote-as 65002) in an instance with head, the leaves group and own. */
+#define FAMILY_SESSION_MEMBER(head, group, own)                                                   \
+	BGP(head "\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002,\"address-family\":{" group \
+		 "}}],"                                                                           \
+		 "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","                 \
+		 "\"address-family\":{" own "}}]")
+
+#define FAMILY_SESSION_PER_AS(family)                                                             \
+	"address-family/" family "/addpath/send best-per-neighbor-as needs "                      \
+	"best-path/med/deterministic written true in the instance: bgpd sends the best path "     \
+	"per AS only with deterministic MED"
+#define FAMILY_SESSION_COUNT_KEEP(family)                                                         \
+	"address-family/" family "/prefix-limit/count-rejected-routes needs "                     \
+	"keep-pre-policy-routes true: bgpd counts the rejected routes it keeps"
+#define FAMILY_SESSION_COUNT_NONE(family)                                                         \
+	"address-family/" family "/prefix-limit/count-rejected-routes is true: this family "      \
+	"keeps no rejected routes to count"
+#define FAMILY_SESSION_OPTIONS(family)                                                            \
+	"address-family/" family "/prefix-limit: warning-threshold, warning-only, "               \
+	"restart-interval and count-rejected-routes are set only beside maximum"
+
+/* G writes a limit with options and best-selected, the member a maximum alone and all paths. */
+static const char family_session_layered[] = FAMILY_SESSION_MEMBER(
+	"",
+	"\"ipv4-unicast\":{\"prefix-limit\":{\"maximum\":100,\"restart-interval\":5,"
+	"\"warning-only\":true},\"addpath\":{" FAMILY_SESSION_SELECTED
+	",\"receive-paths-limit\":4}},"
+	"\"ipv6-unicast\":{\"prefix-limit\":{\"maximum\":100,\"restart-interval\":5},"
+	"\"addpath\":{" FAMILY_SESSION_SELECTED "}}",
+	"\"ipv4-unicast\":{\"prefix-limit\":{\"maximum\":10},\"addpath\":{\"send\":\"all\"}}");
+
+static void family_session_resolver_cases(void)
+{
+	struct lyd_node *tree = tree_of(family_session_layered);
+	const char *v4 = "address-family/ipv4-unicast/";
+	const char *v6 = "address-family/ipv6-unicast/";
+	struct bgp_model_layers n2;
+	char path[128];
+
+	layers_of_entry(tree, NEIGHBOR("192.0.2.2"), &n2);
+#define AT(family, leaf) (snprintfrr(path, sizeof(path), "%s%s", family, leaf), path)
+	check("family session unit prefix-limit: the member's maximum leaves the group's options",
+	      bgp_model_inherited(&n2, AT(v4, "prefix-limit/restart-interval")) == n2.own &&
+		      bgp_model_inherited_number(&n2, AT(v4, "prefix-limit/restart-interval"),
+						 0) == 0 &&
+		      !bgp_model_inherited_bool(&n2, AT(v4, "prefix-limit/warning-only"), false) &&
+		      bgp_model_inherited_number(&n2, AT(v4, "prefix-limit/maximum"), 0) == 10);
+	check("family session unit prefix-limit: the group's limit with its options where the member writes none",
+	      bgp_model_inherited(&n2, AT(v6, "prefix-limit/warning-threshold")) == n2.group &&
+		      bgp_model_inherited_number(&n2, AT(v6, "prefix-limit/restart-interval"),
+						 0) == 5);
+	check("family session unit addpath: the member's send leaves the group's count",
+	      bgp_model_inherited(&n2, AT(v4, "addpath/best-selected-count")) == n2.own &&
+		      bgp_model_inherited_number(&n2, AT(v4, "addpath/best-selected-count"), 0) ==
+			      0);
+	check("family session addpath: receive-paths-limit resolves alone, from the group",
+	      bgp_model_inherited(&n2, AT(v4, "addpath/receive-paths-limit")) == n2.group &&
+		      bgp_model_inherited_number(&n2, AT(v4, "addpath/receive-paths-limit"), 0) ==
+			      4);
+	check("family session unit: the leaves of both units below every family",
+	      bgp_model_unit_has(BGP_MODEL_UNIT_PREFIX_LIMIT,
+				 "address-family/ipv4-unreachability/prefix-limit/count-rejected-routes") &&
+		      bgp_model_unit_has(BGP_MODEL_UNIT_ADDPATH,
+					 "address-family/l2vpn-evpn/addpath/best-selected-count") &&
+		      !bgp_model_unit_has(BGP_MODEL_UNIT_ADDPATH,
+					  "address-family/ipv4-unicast/addpath/receive") &&
+		      !bgp_model_unit_has(BGP_MODEL_UNIT_PREFIX_LIMIT, "prefix-limit/maximum"));
+#undef AT
+	yang_dnode_free(tree);
+}
+
+static void family_session_value_cases(void)
+{
+	char text[512] = "";
+
+	check("family session rule best-per-neighbor-as: with deterministic MED written true, or another send",
+	      !bgp_model_best_per_as_refused("ipv4-unicast", true, true, text, sizeof(text)) &&
+		      !bgp_model_best_per_as_refused("ipv4-unicast", false, false, text,
+						     sizeof(text)));
+	check("family session rule best-per-neighbor-as: without deterministic MED written true",
+	      bgp_model_best_per_as_refused("ipv6-vpn", true, false, text, sizeof(text)) &&
+		      !strcmp(text, FAMILY_SESSION_PER_AS("ipv6-vpn")));
+	check("family session rule count-rejected-routes: with keep-pre-policy-routes, or false",
+	      !bgp_model_count_rejected_refused("ipv4-unicast", true, true, true, text,
+						sizeof(text)) &&
+		      !bgp_model_count_rejected_refused("ipv4-unicast", false, false, true, text,
+							sizeof(text)));
+	check("family session rule count-rejected-routes: without keep-pre-policy-routes",
+	      bgp_model_count_rejected_refused("l2vpn-evpn", true, false, true, text,
+					       sizeof(text)) &&
+		      !strcmp(text, FAMILY_SESSION_COUNT_KEEP("l2vpn-evpn")));
+	check("family session rule count-rejected-routes: in a family that keeps nothing",
+	      bgp_model_count_rejected_refused("ipv4-unreachability", true, false, false, text,
+					       sizeof(text)) &&
+		      !strcmp(text, FAMILY_SESSION_COUNT_NONE("ipv4-unreachability")));
+	check("family session rule prefix-limit options: beside maximum, or none",
+	      !bgp_model_prefix_limit_options_refused("ipv4-unicast", true, true, text,
+						      sizeof(text)) &&
+		      !bgp_model_prefix_limit_options_refused("ipv4-unicast", false, false, text,
+							      sizeof(text)));
+	check("family session rule prefix-limit options: without maximum",
+	      bgp_model_prefix_limit_options_refused("ipv6-multicast", false, true, text,
+						     sizeof(text)) &&
+		      !strcmp(text, FAMILY_SESSION_OPTIONS("ipv6-multicast")));
+}
+
+static void family_session_walk_cases(void)
+{
+	accepted("family session walk: every family session leaf in every family at a group and a member",
+		 FAMILY_SESSION_EVERYWHERE(DMED_TRUE, FAMILY_SESSION_SELECTED));
+	accepted("family session walk: best-per-neighbor-as everywhere with deterministic MED written true",
+		 FAMILY_SESSION_EVERYWHERE(DMED_TRUE, "\"send\":\"best-per-neighbor-as\""));
+	refused("family session walk: best-per-neighbor-as without deterministic MED written",
+		FAMILY_SESSION_MEMBER("", "",
+				      "\"ipv4-unicast\":{\"addpath\":{\"send\":\"best-per-neighbor-as\"}}"),
+		"neighbor 192.0.2.2: " FAMILY_SESSION_PER_AS("ipv4-unicast"));
+	refused("family session walk: best-per-neighbor-as of the group with deterministic MED written false",
+		FAMILY_SESSION_MEMBER(DMED_FALSE,
+				      "\"l2vpn-evpn\":{\"addpath\":{\"send\":\"best-per-neighbor-as\"}}",
+				      ""),
+		"neighbor 192.0.2.2: " FAMILY_SESSION_PER_AS("l2vpn-evpn"));
+	refused("family session walk: best-per-neighbor-as in a family that is disabled",
+		FAMILY_SESSION_MEMBER("",
+				      "\"ipv6-multicast\":{\"admin-state\":\"disable\","
+				      "\"addpath\":{\"send\":\"best-per-neighbor-as\"}}",
+				      ""),
+		"neighbor 192.0.2.2: " FAMILY_SESSION_PER_AS("ipv6-multicast"));
+	accepted("family session walk: the member's send all under the group's best-per-neighbor-as",
+		 FAMILY_SESSION_MEMBER("",
+				       "\"ipv4-unicast\":{\"addpath\":{\"send\":\"best-per-neighbor-as\"}}",
+				       "\"ipv4-unicast\":{\"addpath\":{\"send\":\"all\"}}"));
+	refused("family session walk: best-per-neighbor-as of a view's neighbor without the view's deterministic MED",
+		BGP(DMED_TRUE VIEW1("\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"
+				    "\"address-family\":{\"ipv4-unicast\":{\"addpath\":"
+				    "{\"send\":\"best-per-neighbor-as\"}}}}]")),
+		"view v1: neighbor 192.0.2.2: " FAMILY_SESSION_PER_AS("ipv4-unicast"));
+	refused("family session walk: count-rejected-routes without keep-pre-policy-routes",
+		FAMILY_SESSION_MEMBER("", "\"ipv4-vpn\":{\"prefix-limit\":{\"maximum\":10}}",
+				      "\"ipv4-vpn\":{\"prefix-limit\":{\"maximum\":20,"
+				      "\"count-rejected-routes\":true}}"),
+		"neighbor 192.0.2.2: " FAMILY_SESSION_COUNT_KEEP("ipv4-vpn"));
+	accepted("family session walk: count-rejected-routes with the group's keep-pre-policy-routes",
+		 FAMILY_SESSION_MEMBER("", "\"ipv4-unicast\":{\"keep-pre-policy-routes\":true}",
+				       "\"ipv4-unicast\":{\"prefix-limit\":{\"maximum\":20,"
+				       "\"count-rejected-routes\":true}}"));
+	refused("family session walk: count-rejected-routes in unreachability",
+		FAMILY_SESSION_MEMBER("", "",
+				      "\"ipv6-unreachability\":{\"prefix-limit\":{\"maximum\":20,"
+				      "\"count-rejected-routes\":true}}"),
+		"neighbor 192.0.2.2: " FAMILY_SESSION_COUNT_NONE("ipv6-unreachability"));
+	refused("family session walk: a prefix-limit option of the member without its maximum",
+		FAMILY_SESSION_MEMBER("", "\"ipv4-unicast\":{\"prefix-limit\":{\"maximum\":10}}",
+				      "\"ipv4-unicast\":{\"prefix-limit\":{\"restart-interval\":5}}"),
+		"neighbor 192.0.2.2: " FAMILY_SESSION_OPTIONS("ipv4-unicast"));
+	refused("family session walk: a prefix-limit option of the group without its maximum",
+		FAMILY_SESSION_MEMBER("",
+				      "\"ipv4-unreachability\":{\"prefix-limit\":{\"warning-only\":true}}",
+				      ""),
+		"peer-group G: " FAMILY_SESSION_OPTIONS("ipv4-unreachability"));
+	accepted("family session walk: the member's maximum alone under the group's limit with options",
+		 FAMILY_SESSION_MEMBER("",
+				       "\"ipv4-unicast\":{\"prefix-limit\":{\"maximum\":10,"
+				       "\"restart-interval\":5,\"warning-threshold\":50}}",
+				       "\"ipv4-unicast\":{\"prefix-limit\":{\"maximum\":20}}"));
+}
 
 int main(int argc, char **argv)
 {
@@ -2060,6 +2268,9 @@ int main(int argc, char **argv)
 	families_cases();
 	family_view_cases();
 	labeled_unicast_cases();
+	family_session_resolver_cases();
+	family_session_value_cases();
+	family_session_walk_cases();
 	table_cases();
 	schema_cases("schema: every leaf below neighbor is built or refused by its path",
 		     "/frr-bgp:bgp/neighbor", NEIGHBOR("192.0.2.2"));

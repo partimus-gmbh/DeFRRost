@@ -59,6 +59,18 @@ struct peer_group *af_probe_labeled_group(void)
 	return labeled_group;
 }
 
+void af_probe_session_up(struct peer *peer)
+{
+	peer->connection->status = Established;
+	memcpy(peer->afc_nego, peer->afc, sizeof(peer->afc_nego));
+}
+
+void af_probe_session_down(struct peer *peer, enum bgp_fsm_status status)
+{
+	peer->connection->status = status;
+	memset(peer->afc_nego, 0, sizeof(peer->afc_nego));
+}
+
 static const struct af_probe_family families[AF_PROBE_FAMILIES] = {
 	[AF_PROBE_4U] = { AFI_IP, SAFI_UNICAST, "address-family ipv4 unicast" },
 	[AF_PROBE_4M] = { AFI_IP, SAFI_MULTICAST, "address-family ipv4 multicast" },
@@ -452,7 +464,7 @@ static void kept_to(struct peer *peer, afi_t afi, safi_t safi, const struct kept
 	peer->af_flags_override[afi][safi] = kept->af_flags_override;
 	peer->last_reset = kept->last_reset;
 	peer->reset_established = kept->reset_established;
-	peer->connection->status = kept->status;
+	af_probe_session_down(peer, kept->status);
 }
 
 /*
@@ -471,7 +483,7 @@ static void frame_reset_out_case(struct bgp *bgp)
 	probe_call("neighbor 192.0.2.2 next-hop-self");
 	probe_due("before it", "the flag", CHECK_FLAG(kept.af_flags, PEER_FLAG_NEXTHOP_SELF), 0);
 	probe_due("before it", "the family missing", paf == NULL, false);
-	peer->connection->status = Established;
+	af_probe_session_up(peer);
 	probe_due("after it", "the result",
 		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4M, "neighbor 192.0.2.2 next-hop-self"),
 		  CMD_SUCCESS);
@@ -509,7 +521,7 @@ static void frame_reset_case(struct bgp *bgp)
 	probe_due("before it", "the flag", CHECK_FLAG(kept.af_flags, PEER_FLAG_REFLECTOR_CLIENT),
 		  0);
 	probe_due("before it", "the sessions it had", peer->established, 0);
-	peer->connection->status = Established;
+	af_probe_session_up(peer);
 	probe_due("after it", "the result",
 		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U,
 				   "neighbor 192.0.2.4 route-reflector-client"),

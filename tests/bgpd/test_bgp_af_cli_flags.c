@@ -105,7 +105,7 @@ static void flags_kept_to(const struct flags_kept *kept)
 	peer->af_flags_override[kept->afi][kept->safi] = kept->af_flags_override;
 	peer->last_reset = kept->last_reset;
 	peer->reset_established = kept->reset_established;
-	peer->connection->status = kept->status;
+	af_probe_session_down(peer, kept->status);
 	peer->cap = kept->cap;
 	peer->sort = kept->sort;
 	peer->addpath_paths_limit[kept->afi][kept->safi] = kept->limit;
@@ -180,7 +180,7 @@ static void flags_refused_case(const char *start, struct peer *peer, enum af_pro
 	probe_call(line);
 	probe_due("before it", "the stale sort being the computed one", stale == computed, false);
 	peer->sort = stale;
-	peer->connection->status = Established;
+	af_probe_session_up(peer);
 	probe_due("after it", "the result", af_probe_command(AF_PROBE_DEF, family, line),
 		  CMD_WARNING_CONFIG_FAILED);
 	flags_answer_due(text);
@@ -276,7 +276,7 @@ static void flags_upa_case(const char *start, const char *instance, struct peer 
 		UNSET_FLAG(peer->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_UPA);
 	else
 		SET_FLAG(peer->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_UPA);
-	peer->connection->status = Established;
+	af_probe_session_up(peer);
 	probe_due("after it", "the result", af_probe_command(instance, AF_PROBE_4U, line),
 		  CMD_SUCCESS);
 	flags_answer_due("");
@@ -303,7 +303,7 @@ static void flags_accept_own_case(void)
 
 	probe_call("neighbor 192.0.2.4 accept-own");
 	probe_due("before it", "the flag", CHECK_FLAG(kept.af_flags, PEER_FLAG_ACCEPT_OWN), 0);
-	peer->connection->status = Established;
+	af_probe_session_up(peer);
 	probe_due("after it", "the result",
 		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4V, "neighbor 192.0.2.4 accept-own"),
 		  CMD_SUCCESS);
@@ -333,7 +333,7 @@ static void flags_soft_reconfiguration_cases(void)
 
 	probe_call("no neighbor 192.0.2.2 soft-reconfiguration inbound");
 	SET_FLAG(peer->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_SOFT_RECONFIG);
-	peer->connection->status = Established;
+	af_probe_session_up(peer);
 	probe_due("after it", "the result",
 		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U,
 				   "no neighbor 192.0.2.2 soft-reconfiguration inbound"),
@@ -352,7 +352,7 @@ static void flags_soft_reconfiguration_cases(void)
 
 	probe_call("neighbor 192.0.2.2 soft-reconfiguration inbound");
 	probe_due("before it", "the flag", CHECK_FLAG(kept.af_flags, PEER_FLAG_SOFT_RECONFIG), 0);
-	peer->connection->status = Established;
+	af_probe_session_up(peer);
 	SET_FLAG(peer->cap, PEER_CAP_REFRESH_RCV);
 	probe_due("after it", "the result",
 		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U,
@@ -396,7 +396,7 @@ static void flags_route_server_client_case(const char *line, bool set)
 	probe_due("before it", "the flags", CHECK_FLAG(kept.af_flags, both), 0);
 	if (!set)
 		SET_FLAG(peer->af_flags[AFI_IP][SAFI_UNICAST], both);
-	peer->connection->status = Established;
+	af_probe_session_up(peer);
 	probe_due("after it", "the result", af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, line),
 		  CMD_SUCCESS);
 	flags_answer_due("");
@@ -431,7 +431,7 @@ static void flags_group_case(void)
 	probe_due("before it", "the flag of the dynamic member",
 		  CHECK_FLAG(kept_dynamic.af_flags, flag), 0);
 	probe_due("before it", "the state of the dynamic member", kept_dynamic.status, Idle);
-	member->connection->status = Established;
+	af_probe_session_up(member);
 	probe_due("after it", "the result",
 		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4M, "neighbor PG next-hop-self"),
 		  CMD_SUCCESS);
@@ -573,7 +573,7 @@ static void flags_orf_case(const char *start, const char *line, uint64_t before,
 		  false);
 	UNSET_FLAG(peer->af_flags[AFI_IP][SAFI_UNICAST], FLAGS_ORF);
 	SET_FLAG(peer->af_flags[AFI_IP][SAFI_UNICAST], before);
-	peer->connection->status = Established;
+	af_probe_session_up(peer);
 	if (dynamic)
 		SET_FLAG(peer->cap, PEER_CAP_DYNAMIC_RCV | PEER_CAP_DYNAMIC_ADV);
 	flags_watch(peer, AFI_IP, SAFI_UNICAST);
@@ -688,7 +688,7 @@ static void flags_paths_limit_cases(void)
 	probe_call("neighbor 192.0.2.2 addpath-rx-paths-limit 5, then 7");
 	probe_due("before it", "the flag", CHECK_FLAG(kept.af_flags, flag), 0);
 	probe_due("before it", "the limit", kept.limit.send, 0);
-	peer->connection->status = Established;
+	af_probe_session_up(peer);
 	for (i = 0; i < 2; i++) {
 		snprintfrr(line, sizeof(line), "neighbor 192.0.2.2 addpath-rx-paths-limit %u",
 			   (unsigned int)limits[i]);
@@ -715,7 +715,7 @@ static void flags_paths_limit_cases(void)
 	probe_call("no neighbor 192.0.2.2 addpath-rx-paths-limit 9");
 	SET_FLAG(peer->af_flags[AFI_IP][SAFI_UNICAST], flag);
 	peer->addpath_paths_limit[AFI_IP][SAFI_UNICAST].send = 5;
-	peer->connection->status = Established;
+	af_probe_session_up(peer);
 	flags_watch(peer, AFI_IP, SAFI_UNICAST);
 	probe_due("after it", "the result",
 		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U,
@@ -795,7 +795,7 @@ static void flags_attr_case(const char *start, const char *line, uint64_t before
 	UNSET_FLAG(peer->af_flags[AFI_IP][SAFI_UNICAST], FLAGS_ATTR);
 	SET_FLAG(peer->af_flags[AFI_IP][SAFI_UNICAST], before);
 	SET_FLAG(peer->af_flags_override[AFI_IP][SAFI_UNICAST], keep);
-	peer->connection->status = Established;
+	af_probe_session_up(peer);
 	flags_watch(peer, AFI_IP, SAFI_UNICAST);
 	probe_due("after it", "the result", af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, line),
 		  CMD_SUCCESS);
@@ -859,7 +859,7 @@ static void flags_encap_case(const char *start, enum af_probe_neighbor which, co
 	SET_FLAG(peer->af_flags[AFI_IP][SAFI_UNICAST], before);
 	UNSET_FLAG(peer->af_flags_override[AFI_IP][SAFI_UNICAST], FLAGS_ENCAP);
 	SET_FLAG(peer->af_flags_override[AFI_IP][SAFI_UNICAST], override);
-	peer->connection->status = Established;
+	af_probe_session_up(peer);
 	probe_due("after it", "the result", af_probe_command(AF_PROBE_DEF, AF_PROBE_4U, line),
 		  result);
 	flags_answer_due(text);

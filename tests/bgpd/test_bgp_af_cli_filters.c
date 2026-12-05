@@ -617,7 +617,7 @@ static struct filters_session filters_session_up(struct peer *peer, bool refresh
 	probe_due("before it", "the state of the session", kept.status, Idle);
 	probe_due("before it", "the family missing",
 		  peer_af_find(peer, AFI_IP, SAFI_UNICAST) == NULL, false);
-	peer->connection->status = Established;
+	af_probe_session_up(peer);
 	if (refresh)
 		SET_FLAG(peer->cap, PEER_CAP_REFRESH_RCV);
 	else
@@ -629,7 +629,7 @@ static struct filters_session filters_session_up(struct peer *peer, bool refresh
 static void filters_session_down(const struct filters_session *kept)
 {
 	probe_due("after it", "the reset cause", kept->peer->last_reset, kept->last_reset);
-	kept->peer->connection->status = kept->status;
+	af_probe_session_down(kept->peer, kept->status);
 	kept->peer->cap = kept->cap;
 	kept->peer->rtt = kept->rtt;
 	kept->peer->last_reset = kept->last_reset;
