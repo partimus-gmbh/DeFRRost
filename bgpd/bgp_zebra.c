@@ -34,6 +34,8 @@
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgp_fsm.h"
+/* bgp_interface_name_flags() */
+#include "bgpd/bgp_global_cfg.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_mpath.h"
@@ -4702,6 +4704,8 @@ static int bgp_if_new_hook(struct interface *ifp)
 	if (ifp->info)
 		return 0;
 	iifp = XCALLOC(MTYPE_BGP_IF_INFO, sizeof(struct bgp_interface));
+	/* the flags the model keeps for the name */
+	iifp->flags = bgp_interface_name_flags(ifp->name);
 	ifp->info = iifp;
 
 	return 0;

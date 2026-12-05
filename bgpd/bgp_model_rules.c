@@ -616,11 +616,10 @@ static const char *const not_built_entries_other[] = {
 	"peer-group",
 };
 
+/* all-instances/interface is built (interfaces_validate()) */
 static const char *const not_built[] = {
 	"all-instances/snmp",
 	"all-instances/mrt-dump",
-	"all-instances/interface/mpls-forwarding",
-	"all-instances/interface/l3vpn-multi-domain-switching",
 };
 
 /* The first leaf at or below node that the tree writes itself and that is no list key. */
@@ -2677,6 +2676,35 @@ static int tenants_validate(const struct lyd_node *tree, const struct lyd_node *
 }
 
 /*
+ * The interfaces of all-instances (all, NULL where the tree has none):
+ * bgpd keeps their flags by name (bgp_interface_name_flags_set()), and an
+ * interface has a name of 1 to IFNAMSIZ - 1 characters (lib finds none by
+ * a longer one, if_lookup_by_name_all_vrf()). A name that cannot name an
+ * interface would be a commit that changes nothing, so it is refused.
+ */
+static int interfaces_validate(const struct lyd_node *all, char *errmsg, size_t errmsg_len)
+{
+	const struct lyd_node *entry;
+	char xpath[XPATH_MAXLEN];
+	size_t len;
+
+	if (!all)
+		return NB_OK;
+	LY_LIST_FOR (lyd_child(all), entry) {
+		if (!is_named(entry, "interface"))
+			continue;
+		len = strlen(yang_dnode_get_string(entry, "name"));
+		if (len >= 1 && len < IFNAMSIZ)
+			continue;
+		yang_dnode_get_path(entry, xpath, sizeof(xpath));
+		snprintfrr(errmsg, errmsg_len, "%s: an interface name has 1 to %d characters",
+			   xpath, IFNAMSIZ - 1);
+		return NB_ERR_VALIDATION;
+	}
+	return NB_OK;
+}
+
+/*
  * The base instance is checked also without an AS: its leaves are what the
  * instance runs with once a commit gives it one, and that commit is not
  * the place to refuse what an earlier one took. Its neighbors likewise.
@@ -2692,6 +2720,8 @@ int bgp_model_instance_rules(const struct nb_config *candidate,
 	if (base) {
 		all = yang_dnode_get(base, "all-instances");
 		ret = not_built_validate(base, true, true, errmsg, errmsg_len);
+		if (ret == NB_OK)
+			ret = interfaces_validate(all, errmsg, errmsg_len);
 		if (ret == NB_OK)
 			ret = neighbors_validate(base, errmsg, errmsg_len);
 		if (ret == NB_OK)

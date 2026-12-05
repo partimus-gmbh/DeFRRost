@@ -18,6 +18,8 @@
 #include "linklist.h"
 #include "memory.h"
 #include "prefix.h"
+/* the flags kept by interface name */
+#include "typesafe.h"
 #include "vrf.h"
 #include "zclient.h"
 
@@ -331,6 +333,96 @@ enum bgp_cfg_result bgp_interface_l3vpn_multi_domain_switching_unset(struct inte
 	bgp_interface_flag_write(ifp, BGP_INTERFACE_MPLS_L3VPN_SWITCHING, false);
 
 	return BGP_CFG_OK;
+}
+
+/* The flags of the BGP data of an interface that a name keeps. */
+#define BGP_INTERFACE_NAME_FLAGS                                                                  \
+	(BGP_INTERFACE_MPLS_BGP_FORWARDING | BGP_INTERFACE_MPLS_L3VPN_SWITCHING)
+
+DEFINE_MTYPE_STATIC(BGPD, BGP_IF_NAME, "BGP flags of an interface name");
+
+PREDECL_RBTREE_UNIQ(bgp_if_names);
+
+/* The flags kept for one name: an entry exists only for flags other than 0. */
+struct bgp_if_name {
+	struct bgp_if_names_item item;
+	char name[IFNAMSIZ];
+	uint32_t flags;
+};
+
+static int bgp_if_name_cmp(const struct bgp_if_name *one, const struct bgp_if_name *other)
+{
+	return strcmp(one->name, other->name);
+}
+
+DECLARE_RBTREE_UNIQ(bgp_if_names, struct bgp_if_name, item, bgp_if_name_cmp);
+
+static struct bgp_if_names_head if_names_kept = INIT_RBTREE_UNIQ(if_names_kept);
+
+static struct bgp_if_name *if_name_kept(const char *name)
+{
+	struct bgp_if_name key = {};
+
+	strlcpy(key.name, name, sizeof(key.name));
+	return bgp_if_names_find(&if_names_kept, &key);
+}
+
+uint32_t bgp_interface_name_flags(const char *name)
+{
+	struct bgp_if_name *kept = if_name_kept(name);
+
+	return kept ? kept->flags : 0;
+}
+
+void bgp_interface_name_flags_set(const char *name, uint32_t flags)
+{
+	struct bgp_if_name *kept = if_name_kept(name);
+	struct interface *ifp = if_lookup_by_name_all_vrf(name);
+	struct bgp_interface *iifp;
+	uint32_t changed;
+
+	flags &= BGP_INTERFACE_NAME_FLAGS;
+	if (flags && !kept) {
+		kept = XCALLOC(MTYPE_BGP_IF_NAME, sizeof(*kept));
+		strlcpy(kept->name, name, sizeof(kept->name));
+		bgp_if_names_add(&if_names_kept, kept);
+	}
+	if (kept)
+		kept->flags = flags;
+	/* name may be the entry's own: it is not read after the entry goes */
+	if (kept && !flags) {
+		bgp_if_names_del(&if_names_kept, kept);
+		XFREE(MTYPE_BGP_IF_NAME, kept);
+	}
+
+	iifp = ifp ? ifp->info : NULL;
+	if (!iifp || (iifp->flags & BGP_INTERFACE_NAME_FLAGS) == flags)
+		return;
+	changed = (iifp->flags & BGP_INTERFACE_NAME_FLAGS) ^ flags;
+	iifp->flags = (iifp->flags & ~BGP_INTERFACE_NAME_FLAGS) | flags;
+	/* trigger a nht update on eBGP sessions, as the classic setters do */
+	if (if_is_operative(ifp))
+		bgp_nht_ifp_up(ifp);
+	/* the label bindings that the flag decides, as bgp_interface_flag_write() */
+	if (CHECK_FLAG(changed, BGP_INTERFACE_MPLS_L3VPN_SWITCHING))
+		bgp_mplsvpn_nh_label_bind_ifp_changed(ifp);
+}
+
+void bgp_interface_names_each(void (*fn)(const char *name, const void *arg), const void *arg)
+{
+	struct bgp_if_name *kept;
+
+	frr_each_safe (bgp_if_names, &if_names_kept, kept)
+		fn(kept->name, arg);
+}
+
+void bgp_interface_names_fini(void)
+{
+	struct bgp_if_name *kept;
+
+	while ((kept = bgp_if_names_pop(&if_names_kept)))
+		XFREE(MTYPE_BGP_IF_NAME, kept);
+	bgp_if_names_fini(&if_names_kept);
 }
 
 /*
