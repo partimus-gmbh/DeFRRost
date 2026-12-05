@@ -608,6 +608,17 @@ extern const struct lyd_node *bgp_model_tenant_next(const struct lyd_node *root,
 						    const struct lyd_node *at);
 /* The l3vpn with BGP whose VRF is vrf in the tree of root, NULL where none. */
 extern const struct lyd_node *bgp_model_tenant_of_vrf(const struct lyd_node *root, const char *vrf);
+/*
+ * The l3vpn entries with BGP of a tree by
+ * their VRF, built once for a pass over many VRFs:
+ * bgp_model_tenant_index_find() answers as bgp_model_tenant_of_vrf() of
+ * the same tree (the first entry of a VRF), in log time.
+ */
+struct bgp_model_tenant_index;
+extern struct bgp_model_tenant_index *bgp_model_tenant_index_new(const struct lyd_node *root);
+extern const struct lyd_node *bgp_model_tenant_index_find(const struct bgp_model_tenant_index *idx,
+							  const char *vrf);
+extern void bgp_model_tenant_index_free(struct bgp_model_tenant_index **idx);
 /* A refusal in errmsg as one of the l3vpn: "l3vpn NAME: " in front. */
 extern int bgp_model_tenant_refused(const struct lyd_node *l3vpn, char *errmsg, size_t errmsg_len);
 

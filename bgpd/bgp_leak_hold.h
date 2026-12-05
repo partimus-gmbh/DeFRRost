@@ -15,10 +15,13 @@
  * writers touch it (both modes: a classic command takes it around its
  * setters, the model around the whole apply of a commit).
  *
- * While held, nothing is PUBLISHED: vpn_leak_postchange() and the leak of
- * one route (vpn_leak_from_vrf_update() from bgp_static_update(), the
- * redistribution, the instance paths; vpn_leak_to_vrf_update() of one VPN
- * path) record the (instance, family, direction) they concern and return.
+ * While held, nothing is PUBLISHED: vpn_leak_postchange() records the
+ * (instance, family, direction) it concerns and returns; the leak of one
+ * route (vpn_leak_from_vrf_update() from bgp_static_update(), the
+ * redistribution, the instance paths) records that route's prefix in its
+ * (instance, family), and the import of one VPN path
+ * (vpn_leak_to_vrf_update()) records its RD and prefix (a one-route
+ * edit costs one route at the release, not the family).
  * Withdrawals run at once and are recorded as well
  * (vpn_leak_prechange(), the withdrawal of one route): what was published
  * under the policy before goes with that policy, and a withdrawal never
@@ -28,19 +31,25 @@
  * left (the final ones), for the instances that still exist:
  * 1. every recorded install, to the VPN table first (the default instance
  *    first), then from it: vpn_leak_postchange() once per (instance,
- *    family, direction);
+ *    family, direction); the recorded single routes of an export that is
+ *    not installed whole with it, and the recorded VPN paths into every
+ *    VRF;
  * 1b. the VRF label in zebra of every recorded (instance,
  *    family), reconciled with its final policy
  *    (bgp_vpn_label_zebra_reconcile());
  * 2. per family, when the default instance does not retain every VPN
- *    route and an instance's interest in VPN routes may have shrunk (its
- *    import ended or its import route-targets changed): one
- *    vpn_leak_no_retain() of the VPN table, after the installs, so the
- *    prune sees the final interest of every instance;
+ *    route and an instance's interest in VPN routes may have shrunk
+ *    (vpn_leak_interest_shrinks(), also for an instance that ended inside
+ *    the hold): one vpn_leak_no_retain() of the VPN table, after the
+ *    installs, so the prune sees the final interest of every instance;
  * 3. per family, where the export route-targets of a VRF instance
- *    changed: the inbound replay (bgp_peer_in_replay()) of the VPN family
- *    of every peer of the default instance with accept-own, because
- *    bgp_accept_own() reads those route-targets at receipt.
+ *    changed, or a VRF instance that had some ended: the inbound replay
+ *    (bgp_peer_in_replay()) of the VPN family of every peer of the default
+ *    instance with accept-own, because bgp_accept_own() reads those
+ *    route-targets at receipt.
+ * The release holds the sessions (bgp_session_hold.h) over its acts, so
+ * the soft clears of the import installs and the replay of 3 are one
+ * inbound replay per peer and family, done after the prune.
  *
  * The caller of the model takes the hold before it writes the first
  * policy and releases it after the last instance was made, its rows and
@@ -56,8 +65,9 @@
  *
  * A hold is scoped: whoever takes it releases it in the same function, on
  * every path out of it. A record needs a hold open: without one,
- * vpn_leak_hold_note() and vpn_leak_hold_note_walk() do nothing, and their
- * callers run the act at once (vpn_leak_held() is false).
+ * vpn_leak_hold_note(), vpn_leak_hold_note_route() and
+ * vpn_leak_hold_note_vpn_route() do nothing, and their callers run the act
+ * at once (vpn_leak_held() is false).
  *
  * The hold lives in a file of its own so that every act of the release
  * (vpn_leak_postchange()'s calls, the walk, the prune, the replay) is a
@@ -76,10 +86,27 @@ extern bool vpn_leak_held(void);
 extern void vpn_leak_hold_note(struct bgp *bgp, afi_t afi, enum vpn_policy_direction dir,
 			       bool install, bool shrinks);
 /*
- * Record for the release that a VPN path of the family was to be imported
- * into the VRFs (vpn_leak_to_vrf_update()): the release walks the VPN
- * table of afi for every instance.
+ * Record for the release that the routes of prefix p of the unicast table
+ * of bgp were to be exported (vpn_leak_from_vrf_update()): the release
+ * exports every path of p, unless the family is installed whole. The
+ * caller has checked that bgp exports at all.
  */
-extern void vpn_leak_hold_note_walk(afi_t afi);
+extern void vpn_leak_hold_note_route(struct bgp *bgp, afi_t afi, const struct prefix *p);
+/*
+ * Record for the release that a VPN path of RD prd and prefix p was to be
+ * imported into the VRFs (vpn_leak_to_vrf_update()): the release imports
+ * every path of (prd, p) of the VPN table into every instance.
+ */
+extern void vpn_leak_hold_note_vpn_route(afi_t afi, const struct prefix_rd *prd,
+					 const struct prefix *p);
+/*
+ * The interest in VPN routes of afi may have shrunk: an import that was
+ * active withdraws (vpn_leak_prechange()), an importer's route-targets are
+ * computed anew, an importer ends. Without retain-all the routes no
+ * instance imports any more are pruned from the VPN table
+ * (vpn_leak_no_retain()) once the change is complete: at the release of
+ * the hold, or, without a hold, from an event right after the caller.
+ */
+extern void vpn_leak_interest_shrinks(afi_t afi);
 
 #endif /* _FRR_BGP_LEAK_HOLD_H */

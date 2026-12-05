@@ -390,6 +390,29 @@ static bool bgp_vpn_rt_same(const struct ecommunity *a, const struct ecommunity 
 	return ecommunity_cmp(a, b);
 }
 
+/*
+ * The configured RD of two sets is the same:
+ * both have none, or both have one with the same eight bytes. The spelling
+ * is not the RD: 65001:7 and 65001:07 are one RD.
+ */
+static bool bgp_vpn_rd_same(const struct bgp_vpn_policy_want *a,
+			    const struct bgp_vpn_policy_want *b)
+{
+	if (!a->rd_pretty || !b->rd_pretty)
+		return !a->rd_pretty == !b->rd_pretty;
+	return memcmp(a->rd.val, b->rd.val, sizeof(a->rd.val)) == 0;
+}
+
+/* The spelling of the configured RD, which the configuration prints. */
+static void bgp_vpn_rd_spelling_write(struct vpn_policy *policy, const char *rd_pretty)
+{
+	/* a copy first: rd_pretty may point into the policy */
+	char *name = rd_pretty ? XSTRDUP(MTYPE_BGP_NAME, rd_pretty) : NULL;
+
+	XFREE(MTYPE_BGP_NAME, policy->tovpn_rd_pretty);
+	policy->tovpn_rd_pretty = name;
+}
+
 static bool bgp_vpn_label_same(const struct bgp_vpn_policy_want *a,
 			       const struct bgp_vpn_policy_want *b)
 {
@@ -447,21 +470,23 @@ static void bgp_vpn_policy_write(struct bgp *bgp, afi_t afi, const struct bgp_vp
 			UNSET_FLAG(bgp->af_flags[afi][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_IMPORT);
 	}
 
-	if (!bgp_vpn_str_same(cur->rd_pretty, want->rd_pretty)) {
-		/* a copy first: want may point into the policy */
-		name = want->rd_pretty ? XSTRDUP(MTYPE_BGP_NAME, want->rd_pretty) : NULL;
+	/* the RD by its bytes, the spelling alone changes no RD */
+	if (!bgp_vpn_rd_same(cur, want)) {
 		bgp_route_distinguisher_update_call(bgp, afi, true);
-		XFREE(MTYPE_BGP_NAME, policy->tovpn_rd_pretty);
-		policy->tovpn_rd_pretty = name;
-		if (name) {
+		bgp_vpn_rd_spelling_write(policy, want->rd_pretty);
+		if (want->rd_pretty) {
 			policy->tovpn_rd = want->rd;
 			SET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_RD_SET);
 			SET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_RD_CLI_SET);
 		} else {
+			/* no RD keeps no bytes of the old one */
+			memset(&policy->tovpn_rd, 0, sizeof(policy->tovpn_rd));
 			UNSET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_RD_SET);
 			UNSET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_RD_CLI_SET);
 		}
 		bgp_route_distinguisher_update_call(bgp, afi, false);
+	} else if (!bgp_vpn_str_same(cur->rd_pretty, want->rd_pretty)) {
+		bgp_vpn_rd_spelling_write(policy, want->rd_pretty);
 	}
 
 	for (dir = 0; dir < BGP_VPN_POLICY_DIR_MAX; dir++) {
@@ -533,14 +558,14 @@ unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 {
 	struct bgp_vpn_policy_want cur;
 	unsigned int dirs = 0;
-	bool rt_import_changed;
+	bool rt_import_changed, rd_changed;
 	int dir;
 
 	bgp_vpn_policy_get(bgp, afi, &cur);
 
-	/* equality before anything is withdrawn */
-	if (cur.export_vpn != want->export_vpn ||
-	    !bgp_vpn_str_same(cur.rd_pretty, want->rd_pretty) ||
+	/* equality before anything is withdrawn (the RD by its bytes) */
+	rd_changed = !bgp_vpn_rd_same(&cur, want);
+	if (cur.export_vpn != want->export_vpn || rd_changed ||
 	    !bgp_vpn_rt_same(cur.rt[BGP_VPN_POLICY_DIR_TOVPN], want->rt[BGP_VPN_POLICY_DIR_TOVPN]) ||
 	    !bgp_vpn_label_same(&cur, want) || cur.label_per_nexthop != want->label_per_nexthop ||
 	    !bgp_vpn_nexthop_same(&cur, want) ||
@@ -554,8 +579,21 @@ unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 	    !bgp_vpn_str_same(cur.rmap_name[BGP_VPN_POLICY_DIR_FROMVPN],
 			      want->rmap_name[BGP_VPN_POLICY_DIR_FROMVPN]))
 		dirs |= 1 << BGP_VPN_POLICY_DIR_FROMVPN;
-	if (!dirs)
+	/*
+	 * The import decision reads the RD of the
+	 * importer too: an accept-own route is never imported into the VRF
+	 * whose RD it carries (vpn_leak_to_vrf_update_onevrf()). An importer
+	 * whose RD changes has its imports decided again.
+	 */
+	if (rd_changed && (bgp_vpn_policy_on(&cur, BGP_VPN_POLICY_DIR_FROMVPN) ||
+			   bgp_vpn_policy_on(want, BGP_VPN_POLICY_DIR_FROMVPN)))
+		dirs |= 1 << BGP_VPN_POLICY_DIR_FROMVPN;
+	if (!dirs) {
+		/* another spelling of the same RD is no transition */
+		if (!bgp_vpn_str_same(cur.rd_pretty, want->rd_pretty))
+			bgp_vpn_rd_spelling_write(&bgp->vpn_policy[afi], want->rd_pretty);
 		return 0;
+	}
 
 	vpn_leak_hold_take();
 
@@ -575,11 +613,11 @@ unsigned int bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
 		    !(bgp_vpn_policy_on(&cur, dir) && !bgp_vpn_policy_on(want, dir)))
 			vpn_leak_postchange(dir, afi, bgp_get_default(), bgp);
 
-	/* the interest in VPN routes may have shrunk: the prune of the release */
-	if (bgp_vpn_policy_on(&cur, BGP_VPN_POLICY_DIR_FROMVPN) &&
-	    (!bgp_vpn_policy_on(want, BGP_VPN_POLICY_DIR_FROMVPN) || rt_import_changed))
-		vpn_leak_hold_note(bgp, afi, BGP_VPN_POLICY_DIR_FROMVPN, false, true);
-
+	/*
+	 * the interest in VPN routes may have shrunk: the
+	 * withdrawal of an active import says so (vpn_leak_prechange()), the
+	 * prune is the release's
+	 */
 	vpn_leak_hold_release();
 	return dirs;
 }

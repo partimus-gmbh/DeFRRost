@@ -5649,11 +5649,16 @@ int bgp_delete(struct bgp *bgp)
 			work_queue_free_and_null(&bgp->process_queue);
 		bgp_unlock(bgp); /* initial reference */
 	} else {
+		/*
+		 * The lists of the VPN policy live as long as the instance
+		 * (bgp_create() to bgp_free()): the hidden instance keeps its
+		 * import_vrf list, which bgp_vpn_leak_unimport() above
+		 * emptied. Deleting it would leave a NULL that every later
+		 * reader has to know of; the second bgp_delete() at the end of
+		 * the process reads it.
+		 */
 		for (afi = AFI_IP; afi < AFI_MAX; afi++) {
 			enum vpn_policy_direction dir;
-
-			if (bgp->vpn_policy[afi].import_vrf)
-				list_delete(&bgp->vpn_policy[afi].import_vrf);
 
 			dir = BGP_VPN_POLICY_DIR_FROMVPN;
 			if (bgp->vpn_policy[afi].rtlist[dir])
