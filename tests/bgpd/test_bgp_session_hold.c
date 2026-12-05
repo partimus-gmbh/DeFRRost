@@ -26,10 +26,23 @@
  *   writes it, so a case sees what the release leaves after its send;
  * - _event_add_event(), lib/event.c, for bgp_event(): recorded with the
  *   connection and the event, NOT queued. Other events are queued.
+ * - bgp_capability_send(), bgp_packet.c: while held it runs (and records
+ *   in the hold); not held, recorded with the family active then in IPv6
+ *   unicast, nothing sent;
+ * - bgp_route_refresh_send(), bgp_packet.c, update_group_adjust_peer(),
+ *   bgp_updgrp.c, and bgp_announce_route(), bgp_route.c: recorded, nothing
+ *   done.
  * Outside a case the functions themselves run. The calls inside bgpd.c of
  * functions of bgpd.c are not seen (bgp_session_reset(),
- * peer_notify_config_change()): what they do is seen where it leaves
- * bgpd.c, as the NOTIFICATION or the BGP_Stop event.
+ * peer_notify_config_change(), peer_clear_soft()): what they do is seen
+ * where it leaves bgpd.c, as the NOTIFICATION, the BGP_Stop event or the
+ * route refresh.
+ *
+ * The family acts (the second half): one inbound replay, one outbound
+ * redo, one message per capability and the check of the prefix limit per
+ * neighbor and family at the release; the owner of an overflow; a setting
+ * the OPEN carries changed while the OPENs are exchanged; unreachability
+ * as a family of its own.
  */
 
 #include <zebra.h>
@@ -42,8 +55,11 @@
 #include "bgpd/bgp_cfg.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_neighbor_cfg.h"
+#include "bgpd/bgp_open.h"
 #include "bgpd/bgp_packet.h"
+#include "bgpd/bgp_route.h"
 #include "bgpd/bgp_session_hold.h"
+#include "bgpd/bgp_updgrp.h"
 
 #include "tests/bgpd/test_bgp_cli_probe.h"
 #include "tests/bgpd/test_bgp_cli_process.h"
@@ -62,6 +78,20 @@ extern void __wrap__event_add_event(const struct xref_eventsched *xref, struct e
 extern void __real__event_add_event(const struct xref_eventsched *xref, struct event_loop *m,
 				    void (*func)(struct event *), void *arg, int val,
 				    struct event **t_ptr);
+extern void __wrap_bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t safi,
+				       int capability_code, int action);
+extern void __real_bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t safi,
+				       int capability_code, int action);
+extern void __wrap_bgp_route_refresh_send(struct peer_connection *connection, afi_t afi,
+					  safi_t safi, uint8_t orf_type, uint8_t when_to_refresh,
+					  int remove, uint8_t subtype);
+extern void __real_bgp_route_refresh_send(struct peer_connection *connection, afi_t afi,
+					  safi_t safi, uint8_t orf_type, uint8_t when_to_refresh,
+					  int remove, uint8_t subtype);
+extern void __wrap_update_group_adjust_peer(struct peer_af *paf);
+extern void __real_update_group_adjust_peer(struct peer_af *paf);
+extern void __wrap_bgp_announce_route(struct peer *peer, afi_t afi, safi_t safi, bool force);
+extern void __real_bgp_announce_route(struct peer *peer, afi_t afi, safi_t safi, bool force);
 
 #define KEPT 8
 
@@ -91,11 +121,25 @@ struct seen {
 	int event;
 };
 
+/* One act on a family's session: a capability message, a refresh, an adjust, an announcement. */
+struct seen_act {
+	const char *what;
+	struct peer_connection *connection;
+	afi_t afi;
+	safi_t safi;
+	int code;
+	int action;
+	/* IPv6 unicast active when the act was done */
+	bool ipv6;
+};
+
 static struct {
 	int sends;
 	struct seen send[KEPT];
 	int events;
 	struct seen event[KEPT];
+	int acts;
+	struct seen_act act[KEPT];
 } seen;
 
 static void seen_reset(void)
@@ -158,6 +202,66 @@ void __wrap__event_add_event(const struct xref_eventsched *xref, struct event_lo
 		seen.event[seen.events].event = val;
 	}
 	seen.events++;
+}
+
+static void act_note(const char *what, struct peer_connection *connection, afi_t afi, safi_t safi,
+		     int code, int action)
+{
+	struct seen_act *a;
+
+	probe_note_call_args(what, connection->peer->bgp, (uintptr_t)connection, afi, safi, code,
+			     action);
+	if (seen.acts < KEPT) {
+		a = &seen.act[seen.acts];
+		a->what = what;
+		a->connection = connection;
+		a->afi = afi;
+		a->safi = safi;
+		a->code = code;
+		a->action = action;
+		a->ipv6 = connection->peer->afc[AFI_IP6][SAFI_UNICAST];
+	}
+	seen.acts++;
+}
+
+void __wrap_bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t safi,
+				int capability_code, int action)
+{
+	if (!probe_running() || bgp_session_held()) {
+		__real_bgp_capability_send(connection, afi, safi, capability_code, action);
+		return;
+	}
+	act_note("bgp_capability_send", connection, afi, safi, capability_code, action);
+}
+
+void __wrap_bgp_route_refresh_send(struct peer_connection *connection, afi_t afi, safi_t safi,
+				   uint8_t orf_type, uint8_t when_to_refresh, int remove,
+				   uint8_t subtype)
+{
+	if (!probe_running()) {
+		__real_bgp_route_refresh_send(connection, afi, safi, orf_type, when_to_refresh,
+					      remove, subtype);
+		return;
+	}
+	act_note("bgp_route_refresh_send", connection, afi, safi, 0, subtype);
+}
+
+void __wrap_update_group_adjust_peer(struct peer_af *paf)
+{
+	if (!probe_running() || !paf) {
+		__real_update_group_adjust_peer(paf);
+		return;
+	}
+	act_note("update_group_adjust_peer", paf->peer->connection, paf->afi, paf->safi, 0, 0);
+}
+
+void __wrap_bgp_announce_route(struct peer *peer, afi_t afi, safi_t safi, bool force)
+{
+	if (!probe_running()) {
+		__real_bgp_announce_route(peer, afi, safi, force);
+		return;
+	}
+	act_note("bgp_announce_route", peer->connection, afi, safi, 0, force);
 }
 
 static struct bgp *bgp;
@@ -914,6 +1018,449 @@ static void family_incoming_case(void)
 	case_end("a family change stops an incoming connection that will send the old ones");
 }
 
+/* Due: act i is what on peer in afi, safi. */
+static const struct seen_act *act_due(const char *when, int i, const char *what,
+				      const struct peer *peer, afi_t afi, safi_t safi)
+{
+	const struct seen_act *a = &seen.act[i];
+
+	if (i >= seen.acts || i >= KEPT) {
+		probe_due(when, "the act missing", true, false);
+		return NULL;
+	}
+	probe_due(when, "another act", strcmp(a->what, what) != 0, false);
+	probe_due(when, "the session of the act being another", a->connection != peer->connection,
+		  false);
+	probe_due(when, "the afi", a->afi, afi);
+	probe_due(when, "the safi", a->safi, safi);
+	return a;
+}
+
+/* Due: act i is the capability message code with action on peer. */
+static const struct seen_act *cap_due(const char *when, int i, const struct peer *peer, afi_t afi,
+				      safi_t safi, int code, int action)
+{
+	const struct seen_act *a = act_due(when, i, "bgp_capability_send", peer, afi, safi);
+
+	if (!a)
+		return NULL;
+	probe_due(when, "the capability", a->code, code);
+	probe_due(when, "the action", a->action, action);
+	return a;
+}
+
+/* Due: event i is BGP_Start of peer. */
+static void start_due(const char *when, int i, struct peer *peer)
+{
+	const struct seen *s = &seen.event[i];
+
+	if (i >= seen.events || i >= KEPT) {
+		probe_due(when, "the event missing", true, false);
+		return;
+	}
+	probe_due(when, "the session of the event being another",
+		  s->connection != peer->connection, false);
+	probe_due(when, "the event", s->event, BGP_Start);
+}
+
+/* What a case of the family acts changes of peer_a besides kept_peer. */
+struct kept_session {
+	struct kept_peer kept;
+	uint64_t cap;
+	uint32_t rtt;
+};
+
+static struct kept_session session_up(struct peer *peer, uint64_t cap)
+{
+	struct kept_session kept = { .kept = kept_of(peer), .cap = peer->cap, .rtt = peer->rtt };
+
+	peer->connection->status = Established;
+	SET_FLAG(peer->cap, cap);
+	return kept;
+}
+
+static void session_down(struct peer *peer, const struct kept_session *kept)
+{
+	peer->connection->status = Idle;
+	peer->cap = kept->cap;
+	peer->rtt = kept->rtt;
+}
+
+/* peer_a active in IPv6 unicast too, outside a case (its start timer is not the case's). */
+static void ipv6_on(void)
+{
+	assert(peer_activate(peer_a, AFI_IP6, SAFI_UNICAST) == 0);
+	event_cancel(&peer_a->connection->t_start);
+}
+
+static void ipv6_off(void)
+{
+	peer_deactivate(peer_a, AFI_IP6, SAFI_UNICAST);
+	peer_a->afc_adv[AFI_IP6][SAFI_UNICAST] = 0;
+	event_cancel(&peer_a->connection->t_start);
+}
+
+/*
+ * Weight twice and allowas-in in IPv4 unicast, weight in IPv6 unicast, one
+ * commit toward a peer of route refresh: one ROUTE-REFRESH per family at
+ * the release, nothing while held.
+ */
+static void af_in_case(void)
+{
+	struct kept_session kept;
+
+	ipv6_on();
+	case_start("weight and allowas-in in two families, held");
+	kept = session_up(peer_a, PEER_CAP_REFRESH_RCV);
+	bgp_session_hold();
+	peer_weight_set(peer_a, AFI_IP, SAFI_UNICAST, 100);
+	peer_weight_set(peer_a, AFI_IP, SAFI_UNICAST, 200);
+	assert(peer_allowas_in_set(peer_a, AFI_IP, SAFI_UNICAST, 3, false, NULL) == 0);
+	peer_weight_set(peer_a, AFI_IP6, SAFI_UNICAST, 5);
+	nothing_due("while held");
+	probe_due("while held", "the number of acts", seen.acts, 0);
+	bgp_session_release();
+	nothing_due("after the release");
+	probe_due("after the release", "the number of acts", seen.acts, 2);
+	act_due("after the release", 0, "bgp_route_refresh_send", peer_a, AFI_IP, SAFI_UNICAST);
+	act_due("after the release", 1, "bgp_route_refresh_send", peer_a, AFI_IP6, SAFI_UNICAST);
+	probe_set_running(false);
+	session_down(peer_a, &kept);
+	peer_weight_unset(peer_a, AFI_IP, SAFI_UNICAST);
+	peer_allowas_in_unset(peer_a, AFI_IP, SAFI_UNICAST);
+	peer_weight_unset(peer_a, AFI_IP6, SAFI_UNICAST);
+	ipv6_off();
+	kept_to(peer_a, &kept.kept);
+	case_end("one inbound replay per family at the release");
+}
+
+/*
+ * A new weight toward a peer of neither route refresh nor storage: one
+ * Cease "configuration change", without a hold and held (two weights).
+ */
+static void af_in_reset_case(bool held)
+{
+	struct kept_session kept;
+
+	peer_weight_set(peer_a, AFI_IP, SAFI_UNICAST, 100);
+	case_start(held ? "two weights held toward a peer without refresh"
+			: "a weight toward a peer without refresh");
+	kept = session_up(peer_a, 0);
+	if (held)
+		bgp_session_hold();
+	peer_weight_set(peer_a, AFI_IP, SAFI_UNICAST, 200);
+	if (held) {
+		peer_weight_set(peer_a, AFI_IP, SAFI_UNICAST, 300);
+		nothing_due("while held");
+		bgp_session_release();
+	}
+	probe_due("after it", "the number of NOTIFICATIONs", seen.sends, 1);
+	send_due("after it", 0, peer_a, BGP_NOTIFY_CEASE_CONFIG_CHANGE, "");
+	probe_due("after it", "the number of events", seen.events, 0);
+	probe_due("after it", "the number of acts", seen.acts, 0);
+	probe_set_running(false);
+	session_down(peer_a, &kept);
+	peer_weight_unset(peer_a, AFI_IP, SAFI_UNICAST);
+	kept_to(peer_a, &kept.kept);
+	case_end(held ? "an inbound change held without refresh is one reset"
+		      : "an inbound change without refresh resets");
+}
+
+/*
+ * The paths limit of IPv4 unicast set, removed, set again in one commit on
+ * a session of dynamic capability: one UNSET and one SET at the release
+ * (the receiver clears all limits at the UNSET); set twice: one SET.
+ */
+static void af_paths_limit_case(bool removed)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct kept_session kept;
+
+	case_start(removed ? "a paths limit set, removed and set again, held"
+			   : "a paths limit set twice, held");
+	kept = session_up(peer_a, PEER_CAP_DYNAMIC_RCV | PEER_CAP_DYNAMIC_ADV);
+	bgp_session_hold();
+	bgp_neighbor_af_paths_limit_set(peer_a, AFI_IP, SAFI_UNICAST, 2, &out);
+	if (removed)
+		bgp_neighbor_af_paths_limit_unset(peer_a, AFI_IP, SAFI_UNICAST, &out);
+	bgp_neighbor_af_paths_limit_set(peer_a, AFI_IP, SAFI_UNICAST, 3, &out);
+	nothing_due("while held");
+	probe_due("while held", "the number of acts", seen.acts, 0);
+	bgp_session_release();
+	nothing_due("after the release");
+	probe_due("after the release", "the number of acts", seen.acts, removed ? 2 : 1);
+	if (removed)
+		cap_due("after the release", 0, peer_a, AFI_IP, SAFI_UNICAST,
+			CAPABILITY_CODE_PATHS_LIMIT, CAPABILITY_ACTION_UNSET);
+	cap_due("after the release", removed ? 1 : 0, peer_a, AFI_IP, SAFI_UNICAST,
+		CAPABILITY_CODE_PATHS_LIMIT, CAPABILITY_ACTION_SET);
+	probe_due("after the release", "the limit",
+		  peer_a->addpath_paths_limit[AFI_IP][SAFI_UNICAST].send, 3);
+	probe_set_running(false);
+	session_down(peer_a, &kept);
+	bgp_neighbor_af_paths_limit_unset(peer_a, AFI_IP, SAFI_UNICAST, &out);
+	bgp_cfg_out_fini(&out);
+	kept_to(peer_a, &kept.kept);
+	case_end(removed ? "a paths limit removed and set again is one UNSET and one SET"
+			 : "a paths limit set twice is one SET");
+}
+
+/*
+ * IPv6 unicast given a paths limit and then activated (settings before the
+ * activation) in one commit on a dynamic-capability IPv4 session: the MP
+ * SET first, then the paths limit, built while IPv6 is active.
+ */
+static void af_activate_limit_case(void)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct kept_session kept;
+	const struct seen_act *a;
+
+	case_start("IPv6 activated with its paths limit, held");
+	kept = session_up(peer_a, PEER_CAP_DYNAMIC_RCV | PEER_CAP_DYNAMIC_ADV);
+	bgp_session_hold();
+	bgp_neighbor_af_paths_limit_set(peer_a, AFI_IP6, SAFI_UNICAST, 4, &out);
+	assert(peer_activate(peer_a, AFI_IP6, SAFI_UNICAST) == 0);
+	nothing_due("while held");
+	probe_due("while held", "the number of acts", seen.acts, 0);
+	bgp_session_release();
+	nothing_due("after the release");
+	probe_due("after the release", "the number of acts", seen.acts, 2);
+	cap_due("after the release", 0, peer_a, AFI_IP6, SAFI_UNICAST, CAPABILITY_CODE_MP,
+		CAPABILITY_ACTION_SET);
+	a = cap_due("after the release", 1, peer_a, AFI_IP6, SAFI_UNICAST,
+		    CAPABILITY_CODE_PATHS_LIMIT, CAPABILITY_ACTION_SET);
+	if (a)
+		probe_due("after the release", "IPv6 active at the limit's message", a->ipv6, true);
+	probe_set_running(false);
+	session_down(peer_a, &kept);
+	bgp_neighbor_af_paths_limit_unset(peer_a, AFI_IP6, SAFI_UNICAST, &out);
+	bgp_cfg_out_fini(&out);
+	ipv6_off();
+	kept_to(peer_a, &kept.kept);
+	case_end("an activation and its paths limit are sent from the final families");
+}
+
+/*
+ * A lowered limit and a new weight in one commit toward a peer that stores
+ * its routes: the check of the limit waits for the end of the replay. A
+ * count above the limit meanwhile passes the per-UPDATE check; the end
+ * checks once and sends the Cease "maximum number of prefixes reached".
+ */
+static void af_pmax_deferred_case(void)
+{
+	struct kept_session kept;
+	uint64_t flags = peer_a->af_flags[AFI_IP][SAFI_UNICAST];
+
+	case_start("a lowered limit and a replay from storage, held");
+	kept = session_up(peer_a, 0);
+	SET_FLAG(peer_a->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_SOFT_RECONFIG);
+	peer_a->pcount[AFI_IP][SAFI_UNICAST] = 20;
+	bgp_session_hold();
+	peer_maximum_prefix_set(peer_a, AFI_IP, SAFI_UNICAST, 10, MAXIMUM_PREFIX_THRESHOLD_DEFAULT,
+				0, 0, false);
+	peer_weight_set(peer_a, AFI_IP, SAFI_UNICAST, 7);
+	bgp_session_release();
+	nothing_due("after the release");
+	probe_due("after the release", "the check waiting",
+		  CHECK_FLAG(peer_a->af_sflags[AFI_IP][SAFI_UNICAST], PEER_STATUS_PREFIX_DEFERRED),
+		  PEER_STATUS_PREFIX_DEFERRED);
+	probe_due("during the replay", "the per-UPDATE check tripping",
+		  bgp_maximum_prefix_overflow(peer_a, AFI_IP, SAFI_UNICAST, 0), false);
+	nothing_due("during the replay");
+	bgp_maximum_prefix_defer_end(peer_a, AFI_IP, SAFI_UNICAST);
+	probe_due("at the end of the replay", "the number of NOTIFICATIONs", seen.sends, 1);
+	if (seen.sends > 0)
+		probe_due("at the end of the replay", "the subcode", seen.send[0].sub_code,
+			  BGP_NOTIFY_CEASE_MAX_PREFIX);
+	probe_due("at the end of the replay", "the check waiting",
+		  CHECK_FLAG(peer_a->af_sflags[AFI_IP][SAFI_UNICAST], PEER_STATUS_PREFIX_DEFERRED),
+		  0);
+	probe_due("at the end of the replay", "the owner's afi", peer_a->pmax_overflow_afi, AFI_IP);
+	probe_due("at the end of the replay", "the owner's safi", peer_a->pmax_overflow_safi,
+		  SAFI_UNICAST);
+	probe_set_running(false);
+	bgp_soft_reconfig_table_task_cancel(bgp, NULL, peer_a);
+	session_down(peer_a, &kept);
+	UNSET_FLAG(peer_a->sflags, PEER_STATUS_PREFIX_OVERFLOW);
+	peer_a->af_sflags[AFI_IP][SAFI_UNICAST] = 0;
+	peer_a->pcount[AFI_IP][SAFI_UNICAST] = 0;
+	peer_maximum_prefix_unset(peer_a, AFI_IP, SAFI_UNICAST);
+	peer_weight_unset(peer_a, AFI_IP, SAFI_UNICAST);
+	peer_a->af_flags[AFI_IP][SAFI_UNICAST] = flags;
+	kept_to(peer_a, &kept.kept);
+	case_end("the limit check waits for the end of the replay from storage");
+}
+
+/* A lowered limit alone, held: no replay to wait for, the check runs at the release. */
+static void af_pmax_now_case(void)
+{
+	struct kept_session kept;
+
+	case_start("a lowered limit alone, held");
+	kept = session_up(peer_a, 0);
+	peer_a->pcount[AFI_IP][SAFI_UNICAST] = 20;
+	bgp_session_hold();
+	peer_maximum_prefix_set(peer_a, AFI_IP, SAFI_UNICAST, 10, MAXIMUM_PREFIX_THRESHOLD_DEFAULT,
+				0, 0, false);
+	nothing_due("while held");
+	bgp_session_release();
+	probe_due("after the release", "the number of NOTIFICATIONs", seen.sends, 1);
+	if (seen.sends > 0)
+		probe_due("after the release", "the subcode", seen.send[0].sub_code,
+			  BGP_NOTIFY_CEASE_MAX_PREFIX);
+	probe_set_running(false);
+	session_down(peer_a, &kept);
+	UNSET_FLAG(peer_a->sflags, PEER_STATUS_PREFIX_OVERFLOW);
+	peer_a->af_sflags[AFI_IP][SAFI_UNICAST] = 0;
+	peer_a->pcount[AFI_IP][SAFI_UNICAST] = 0;
+	peer_maximum_prefix_unset(peer_a, AFI_IP, SAFI_UNICAST);
+	kept_to(peer_a, &kept.kept);
+	case_end("a limit check without a replay runs at the release");
+}
+
+/* peer_b over its limit of IPv4 unicast, Idle. */
+static void overflow_set(struct peer *peer)
+{
+	SET_FLAG(peer->sflags, PEER_STATUS_PREFIX_OVERFLOW);
+	peer->pmax_overflow_afi = AFI_IP;
+	peer->pmax_overflow_safi = SAFI_UNICAST;
+}
+
+/*
+ * The limit of the overflowing family changed while held: the overflow
+ * ends, its BGP_Start comes at the release (as the classic end of an
+ * overflow), not the hold's start (BGP_Stop).
+ */
+static void af_pmax_clear_case(void)
+{
+	struct kept_session kept = { .kept = kept_of(peer_b) };
+
+	overflow_set(peer_b);
+	case_start("the overflowing family's limit raised, held");
+	bgp_session_hold();
+	peer_maximum_prefix_set(peer_b, AFI_IP, SAFI_UNICAST, 100,
+				MAXIMUM_PREFIX_THRESHOLD_DEFAULT, 0, 0, false);
+	nothing_due("while held");
+	probe_due("while held", "over the limit",
+		  CHECK_FLAG(peer_b->sflags, PEER_STATUS_PREFIX_OVERFLOW), 0);
+	bgp_session_release();
+	probe_due("after the release", "the number of NOTIFICATIONs", seen.sends, 0);
+	probe_due("after the release", "the number of events", seen.events, 1);
+	start_due("after the release", 0, peer_b);
+	probe_set_running(false);
+	peer_maximum_prefix_unset(peer_b, AFI_IP, SAFI_UNICAST);
+	kept_to(peer_b, &kept.kept);
+	case_end("a cleared overflow starts the session at the release");
+}
+
+/*
+ * IPv4 unicast overflowed: a limit of IPv4 multicast set and removed
+ * leaves the overflow (no start, the session would trip again); the limit
+ * of IPv4 unicast ends it, with one BGP_Start.
+ */
+static void af_pmax_owner_case(void)
+{
+	struct kept_session kept = { .kept = kept_of(peer_b) };
+
+	overflow_set(peer_b);
+	case_start("another family's limit while overflowed");
+	peer_maximum_prefix_set(peer_b, AFI_IP, SAFI_MULTICAST, 100,
+				MAXIMUM_PREFIX_THRESHOLD_DEFAULT, 0, 0, false);
+	peer_maximum_prefix_unset(peer_b, AFI_IP, SAFI_MULTICAST);
+	nothing_due("after another family's limit");
+	probe_due("after another family's limit", "over the limit",
+		  CHECK_FLAG(peer_b->sflags, PEER_STATUS_PREFIX_OVERFLOW),
+		  PEER_STATUS_PREFIX_OVERFLOW);
+	peer_maximum_prefix_set(peer_b, AFI_IP, SAFI_UNICAST, 100,
+				MAXIMUM_PREFIX_THRESHOLD_DEFAULT, 0, 0, false);
+	probe_due("after its own limit", "over the limit",
+		  CHECK_FLAG(peer_b->sflags, PEER_STATUS_PREFIX_OVERFLOW), 0);
+	probe_due("after its own limit", "the number of events", seen.events, 1);
+	start_due("after its own limit", 0, peer_b);
+	probe_set_running(false);
+	peer_maximum_prefix_unset(peer_b, AFI_IP, SAFI_UNICAST);
+	kept_to(peer_b, &kept.kept);
+	case_end("only the overflowing family's limit ends the overflow");
+}
+
+/*
+ * The paths limit 2 copied by the incoming connection at accept, 5
+ * committed while the OPENs are exchanged: passive (the configured
+ * connection in Active, the incoming one in OpenSent) and simultaneous
+ * (both in OpenConfirm). Each connection that sent or will send 2 gets
+ * the Cease "configuration change" at the release; the configured peer
+ * holds 5.
+ */
+static void af_open_carried_case(bool simultaneous)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct kept_peer kept;
+	struct peer *other;
+
+	bgp_neighbor_af_paths_limit_set(peer_a, AFI_IP, SAFI_UNICAST, 2, &out);
+	kept = kept_of(peer_a);
+	other = incoming_make(peer_a, simultaneous ? OpenConfirm : OpenSent);
+	case_start(simultaneous ? "a paths limit committed, both connections in OpenConfirm"
+				: "a paths limit committed, the incoming connection in OpenSent");
+	peer_a->connection->status = simultaneous ? OpenConfirm : Active;
+	bgp_session_hold();
+	bgp_neighbor_af_paths_limit_set(peer_a, AFI_IP, SAFI_UNICAST, 5, &out);
+	nothing_due("while held");
+	bgp_session_release();
+	probe_due("after the release", "the number of NOTIFICATIONs", seen.sends,
+		  simultaneous ? 2 : 1);
+	send_due("after the release", 0, other, BGP_NOTIFY_CEASE_CONFIG_CHANGE, "");
+	if (simultaneous) {
+		send_due("after the release", 1, peer_a, BGP_NOTIFY_CEASE_CONFIG_CHANGE, "");
+		probe_due("after the release", "the number of events", seen.events, 0);
+	} else {
+		/* the configured connection in Active may not get one: it stops */
+		probe_due("after the release", "the number of events", seen.events, 1);
+		stop_due("after the release", 0, peer_a);
+	}
+	probe_due("after the release", "the configured limit",
+		  peer_a->addpath_paths_limit[AFI_IP][SAFI_UNICAST].send, 5);
+	probe_due("after the release", "the incoming one's copy",
+		  other->addpath_paths_limit[AFI_IP][SAFI_UNICAST].send, 2);
+	probe_set_running(false);
+	incoming_end(peer_a);
+	peer_a->connection->status = Idle;
+	bgp_neighbor_af_paths_limit_unset(peer_a, AFI_IP, SAFI_UNICAST, &out);
+	bgp_cfg_out_fini(&out);
+	kept_to(peer_a, &kept);
+	case_end(simultaneous
+			 ? "a paths limit committed in OpenConfirm resets both connections"
+			 : "a paths limit committed resets the incoming connection in OpenSent");
+}
+
+/*
+ * A neighbor whose sole family is IPv4 unreachability is active, and one
+ * that negotiated only it is negotiated.
+ */
+static void unreach_case(void)
+{
+	struct kept_peer kept = kept_of(peer_b);
+
+	peer_deactivate(peer_b, AFI_IP, SAFI_UNICAST);
+	assert(peer_activate(peer_b, AFI_IP, SAFI_UNREACH) == 0);
+	event_cancel(&peer_b->connection->t_start);
+	case_start("unreachability alone");
+	probe_due("configured", "the answer of peer_active()", peer_active(peer_b->connection),
+		  BGP_PEER_ACTIVE);
+	probe_due("not negotiated", "the answer of peer_active_nego()", peer_active_nego(peer_b),
+		  false);
+	peer_b->afc_nego[AFI_IP][SAFI_UNREACH] = 1;
+	probe_due("negotiated", "the answer of peer_active_nego()", peer_active_nego(peer_b), true);
+	peer_b->afc_nego[AFI_IP][SAFI_UNREACH] = 0;
+	probe_set_running(false);
+	peer_deactivate(peer_b, AFI_IP, SAFI_UNREACH);
+	assert(peer_activate(peer_b, AFI_IP, SAFI_UNICAST) == 0);
+	event_cancel(&peer_b->connection->t_start);
+	kept_to(peer_b, &kept);
+	case_end("unreachability alone is a family of the session");
+}
+
 static struct peer *lookup(const char *address)
 {
 	union sockunion su;
@@ -966,6 +1513,19 @@ int main(void)
 	reason_case(true);
 	family_opened_case();
 	family_incoming_case();
+	af_in_case();
+	af_in_reset_case(false);
+	af_in_reset_case(true);
+	af_paths_limit_case(true);
+	af_paths_limit_case(false);
+	af_activate_limit_case();
+	af_pmax_deferred_case();
+	af_pmax_now_case();
+	af_pmax_clear_case();
+	af_pmax_owner_case();
+	af_open_carried_case(false);
+	af_open_carried_case(true);
+	unreach_case();
 
 	cli_process_shutdown();
 	return probe_failed();

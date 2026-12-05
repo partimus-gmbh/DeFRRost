@@ -51,7 +51,7 @@
  *   and no call, the number 0 that the removal of best-selected hands over
  *   with the type kept, a member's removal handed over as none that keeps
  *   the group's type, deterministic-med turned on by bestpath-per-AS, a
- *   group's second number of best-selected that its members do not get.
+ *   group's second number of best-selected that its members get too.
  *   What bgp_addpath_set_peer_type() does for the members of a group is a
  *   call inside bgp_addpath.c: not seen, its result is compared.
  * Every case compares probe_calls_total() with the sum of the calls it
@@ -990,6 +990,17 @@ static void activation_max_established_case(struct bgp *bgp)
 }
 
 /*
+ * peer over its limit in IPv4 multicast, the family of the cases: only a
+ * change of that family's limit ends the overflow (its owner, bgpd.h).
+ */
+static void activation_overflow_set(struct peer *peer)
+{
+	SET_FLAG(peer->sflags, PEER_STATUS_PREFIX_OVERFLOW);
+	peer->pmax_overflow_afi = AFI_IP;
+	peer->pmax_overflow_safi = SAFI_MULTICAST;
+}
+
+/*
  * 192.0.2.2 Idle and over its limit, with the restart timer waiting: the
  * set and the removal each clear the mark, cancel the timer and add the
  * event BGP_Start for the session, in that order.
@@ -1006,7 +1017,7 @@ static void activation_max_overflow_case(void)
 		  CHECK_FLAG(kept.sflags, PEER_STATUS_PREFIX_OVERFLOW), 0);
 	probe_due("before it", "a restart timer", peer->connection->t_pmax_restart != NULL, false);
 	for (i = 0; i < 2; i++) {
-		SET_FLAG(peer->sflags, PEER_STATUS_PREFIX_OVERFLOW);
+		activation_overflow_set(peer);
 		event_add_timer(bm->master, activation_never, peer->connection, 3600,
 				&peer->connection->t_pmax_restart);
 		probe_due(when[i], "the result",
@@ -1051,7 +1062,7 @@ static void activation_max_group_case(void)
 	size_t k;
 
 	probe_call("neighbor PG maximum-prefix 10 warning-only");
-	SET_FLAG(member->sflags, PEER_STATUS_PREFIX_OVERFLOW);
+	activation_overflow_set(member);
 	probe_due("set", "the result",
 		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4M,
 				   "neighbor PG maximum-prefix 10 warning-only"),
@@ -1068,7 +1079,7 @@ static void activation_max_group_case(void)
 	probe_due("set", "the number of calls of all stand-ins", probe_calls_total(), 1);
 	activation_start_due("set", 0, 0, member);
 
-	SET_FLAG(member->sflags, PEER_STATUS_PREFIX_OVERFLOW);
+	activation_overflow_set(member);
 	probe_due("the member removed", "the result",
 		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4M,
 				   "no neighbor 192.0.2.3 maximum-prefix"),
@@ -1082,7 +1093,7 @@ static void activation_max_group_case(void)
 		  probe_calls_total(), 1);
 	activation_start_due("the member removed", 0, 0, member);
 
-	SET_FLAG(dynamic->sflags, PEER_STATUS_PREFIX_OVERFLOW);
+	activation_overflow_set(dynamic);
 	probe_due("removed", "the result",
 		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4M, "no neighbor PG maximum-prefix"),
 		  CMD_SUCCESS);
@@ -1320,7 +1331,8 @@ static void activation_per_as_group_case(struct bgp *bgp)
 
 /*
  * PG in IPv4 multicast: best-selected 2 reaches its members, best-selected
- * 4 is written for the group only, the members keep 2 (kept). Put back
+ * 4 reaches them too: they held the group's number (bgp_addpath.c, a
+ * changed number of the same type). Put back
  * through all-paths and its removal, which take the number to 0.
  */
 static void activation_best_selected_group_case(void)
@@ -1357,9 +1369,9 @@ static void activation_best_selected_group_case(void)
 	activation_type_due("after it", "PG", group->conf, AFI_IP, SAFI_MULTICAST,
 			    BGP_ADDPATH_BEST_SELECTED, 4);
 	activation_type_due("after it", "192.0.2.3", member, AFI_IP, SAFI_MULTICAST,
-			    BGP_ADDPATH_BEST_SELECTED, 2);
+			    BGP_ADDPATH_BEST_SELECTED, 4);
 	activation_type_due("after it", "192.0.2.130", dynamic, AFI_IP, SAFI_MULTICAST,
-			    BGP_ADDPATH_BEST_SELECTED, 2);
+			    BGP_ADDPATH_BEST_SELECTED, 4);
 	probe_due("after it", "the number of calls of all stand-ins", probe_calls_total(), 1);
 	activation_addpath_due("after it", 0, group->conf, AFI_IP, SAFI_MULTICAST,
 			       BGP_ADDPATH_BEST_SELECTED, 4);
