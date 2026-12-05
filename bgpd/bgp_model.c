@@ -43,6 +43,7 @@
 #include "bgpd/bgp_vpn_cfg.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_neighbor.h"
+#include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_vty.h"
 
@@ -2200,11 +2201,15 @@ static void bgp_model_tree_apply_held(const struct lyd_node *old, const struct l
 	struct bgp_model_tenant_index *old_idx;
 
 	bgp_session_hold_scope();
+	/* The RD indexes of the final tree, before anything ends or is made */
+	bgp_model_evpn_reserve(new);
 	vpn_leak_hold_take();
 	/* the final policy of what stays, none of what ends */
 	old_idx = bgp_model_tenant_index_new(old);
 	bgp_model_leak_policies_apply(old_idx, new);
 	bgp_model_tenant_index_free(&old_idx);
+	/* pass R: the EVPN objects the final tree ends, before the instances end */
+	bgp_model_evpn_release(new);
 	bgp_model_tenants_end(old, new);
 
 	bgp_model_base_apply(was, is);
@@ -2214,6 +2219,8 @@ static void bgp_model_tree_apply_held(const struct lyd_node *old, const struct l
 	bgp_model_leak_policies_apply(NULL, new);
 	/* before the neighbors, whose next hops read the flags */
 	bgp_model_interfaces_apply(is ? yang_dnode_get(is, "all-instances") : NULL);
+	/* pass I: the domain and the L2VNIs, after the instances, before the neighbors */
+	bgp_model_evpn_apply(new);
 	/* the neighbors of every instance after all rows */
 	bgp_model_instances_neighbors_apply(is, new);
 	vpn_leak_hold_release();
@@ -2248,6 +2255,8 @@ static void bgp_model_commit_apply(const struct lyd_node *old, const struct lyd_
 		   (unsigned long long)transaction, xpath);
 	monotime(&start);
 	bgp_model_tree_apply_held(old, new);
+	/* The replays the apply needs, after the release of its hold */
+	bgp_model_evpn_requests();
 	applied_in(&start, "the commit");
 }
 
@@ -2292,6 +2301,21 @@ const struct frr_yang_module_info frr_services_bgpd_info = {
 	.nodes = {
 		{
 			.xpath = L3VPN,
+			.cbs.apply_finish = bgp_model_object_finish,
+			.cbs.flags = F_NB_CB_FINISH_OBJECT,
+		},
+		/*
+		 * The domain and the node's EVPN settings: a commit that
+		 * changes only them applies the tree too (a change below an
+		 * l3vpn entry, its bridge domains included, is the entry's).
+		 */
+		{
+			.xpath = BGP_MODEL_SERVICES "/domain",
+			.cbs.apply_finish = bgp_model_object_finish,
+			.cbs.flags = F_NB_CB_FINISH_OBJECT,
+		},
+		{
+			.xpath = BGP_MODEL_SERVICES "/evpn",
 			.cbs.apply_finish = bgp_model_object_finish,
 			.cbs.flags = F_NB_CB_FINISH_OBJECT,
 		},
@@ -2387,6 +2411,7 @@ static int bgp_model_defaults_change(void)
 	monotime(&start);
 	/* the apply of a commit, the running tree as old and new */
 	bgp_model_tree_apply_held(running_config->dnode, running_config->dnode);
+	bgp_model_evpn_requests();
 	applied_in(&start, "the running tree under the new defaults");
 	return 0;
 }
@@ -2416,6 +2441,7 @@ void bgp_model_terminate(void)
 	event_cancel(&bgp_model_end_ev);
 	/* the flags kept by interface name */
 	bgp_interface_names_fini();
+	bgp_model_evpn_terminate();
 	if (!bgp_be_client)
 		return;
 	mgmt_be_client_destroy(bgp_be_client);

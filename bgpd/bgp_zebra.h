@@ -165,7 +165,11 @@ extern void bgp_zebra_evpn_replay_sync(struct bgp *bgp);
  * all, the L2VNI vni, or the IP-VRF of the VRF vrf_name (vni 0: its L3VNI,
  * whatever it is). Answered by ZEBRA_EVPN_REPLAY_DONE.
  */
-extern void bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name);
+/* id, echoed in the DONE (0: none) */
+extern void bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name,
+					  uint32_t id);
+/* bgpd has a connection to zebra */
+extern bool bgp_zebra_evpn_connected(void);
 extern int bgp_zebra_srv6_manager_get_locator_chunk(const char *name);
 extern int bgp_zebra_srv6_manager_release_locator_chunk(const char *name);
 extern int bgp_zebra_srv6_manager_get_locator(const char *name);
