@@ -139,6 +139,25 @@ CASES += [
     "rule: label-index 0",
     "rule: label-index 1",
 ]
+CASES += [
+    "labeled unicast: labeled unicast alone is not of a view and a tenant, every family of the base",
+    "labeled unicast: every node built in labeled unicast of the base is not of the family in a "
+    "view and a tenant",
+    "labeled unicast: a network of IPv4 labeled unicast in a view",
+    "labeled unicast: maximum-paths of IPv6 labeled unicast in a view",
+    "labeled unicast: an aggregate of IPv6 labeled unicast in a tenant",
+    "labeled unicast: a network of IPv4 labeled unicast in the base instance",
+    "labeled unicast: a network of IPv4 multicast in a view",
+    "tenant: an l3vpn without BGP",
+    "tenant: an l3vpn with an empty BGP",
+    "tenant: the base instance beside an l3vpn without BGP",
+    "T0: a tenant with only autonomous-system",
+    "T0: a tenant with only router-id",
+    "T0: a tenant leaf written itself with its default value",
+    "T0: a tenant leaf below the base instance's AS",
+    "T0: the second tenant, the first without BGP",
+    "tenant: a tenant's family is refused by its table before its other leaves",
+]
 
 for case in CASES:
     TestBgpModelAfRules.okfail(case)

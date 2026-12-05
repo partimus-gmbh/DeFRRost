@@ -1141,9 +1141,32 @@ static struct lyd_node *tree_with(const char *entry, const struct lysc_node *lea
 }
 
 /*
+ * Whether path, below an entry of list_path (of the base instance or of a
+ * view), is outside the families or in one the instance has
+ * (bgp_model_af_of_kind()).
+ */
+static bool family_of_kind(const char *path, const char *list_path)
+{
+	unsigned int kind = strstr(list_path, "/view/") ? BGP_MODEL_AF_IN_VIEW
+							: BGP_MODEL_AF_IN_BASE;
+	const char *prefix = "address-family/", *name, *slash;
+	char family[64];
+
+	if (strncmp(path, prefix, strlen(prefix)))
+		return true;
+	name = path + strlen(prefix);
+	slash = strchr(name, '/');
+	if (!slash)
+		return true;
+	snprintfrr(family, sizeof(family), "%.*s", (int)(slash - name), name);
+	return bgp_model_af_of_kind(bgp_model_af_by_name(family), kind);
+}
+
+/*
  * Every leaf below list (neighbor or peer-group of the base instance): a
  * tree that writes it alone is refused as not built where the table lacks
- * it, by its path, and is not where the table has it.
+ * it, by its path, and is not where the table has it. A
+ * leaf in a family a view has not is refused as not of the family.
  */
 static void schema_cases(const char *name, const char *list_path, const char *entry)
 {
@@ -1167,6 +1190,8 @@ static void schema_cases(const char *name, const char *list_path, const char *en
 			leaves++;
 			schema_path(list, node, path, sizeof(path));
 			built = bgp_model_neighbor_leaf(path) != NULL;
+			/* refused in a family the instance has not */
+			built = built && family_of_kind(path, list_path);
 			tree = tree_with(entry, node, path);
 			if (!tree) {
 				printf("no value for %s\n", path);
@@ -1531,12 +1556,17 @@ static void view_cases(void)
 		 BGP("\"peer-group\":[{\"name\":\"G\"}]," VIEW1(
 			 "\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"}],"
 			 "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]")));
-	refused("view: a neighbor resolves the neighbor-defaults of its view",
+	/*
+	 * labeled unicast is not of a view, which this case relies on to show
+	 * the view's neighbor-defaults resolved: the family is refused before
+	 */
+	refused("view: labeled unicast of a view's neighbor is not of the family",
 		BGP("\"neighbor-defaults\":{\"address-family\":{"
 		    "\"ipv4-unicast\":{\"admin-state\":\"disable\"}}}," VIEW1(
 			    "\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{"
 			    "\"ipv4-labeled-unicast\":{\"admin-state\":\"enable\"}}}]")),
-		"view v1: neighbor 192.0.2.2: " BOTH("ipv4", "IPv4"));
+		"view v1: /frr-bgp:bgp/view[name='v1']/neighbor[address='192.0.2.2']"
+		"/address-family/ipv4-labeled-unicast/admin-state: " BGP_MODEL_NOT_OF_FAMILY);
 	refused("view: one address in the base instance and a view",
 		BGP("\"neighbor\":[" NEIGHBOR_REMOTE
 		    "}]," VIEW1("\"neighbor\":[" NEIGHBOR_REMOTE "}]")),
@@ -1943,7 +1973,8 @@ static void family_view_cases(void)
 		 BGP(VIEW1("\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002,"
 			   "\"address-family\":{\"ipv4-unicast\":" FAMILY_UNICAST_ENTRY("false", FAMILY_EXTERNAL) "}}}],"
 			   "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","
-			   "\"address-family\":{\"ipv6-labeled-unicast\":" FAMILY_UNICAST_ENTRY("false", "") "}}}]")));
+			   /* multicast, labeled unicast is not of a view */
+			   "\"address-family\":{\"ipv6-multicast\":" FAMILY_UNICAST_ENTRY("false", "") "}}}]")));
 	/* clang-format on */
 	refused("family view: route-reflector-client of an external neighbor of a view",
 		BGP(VIEW1(
@@ -1955,6 +1986,44 @@ static void family_view_cases(void)
 			  "\"address-family\":{\"ipv4-multicast\":{\"as-override\":true}}}]")),
 		"view v1: " FAMILY_NOT_EXTERNAL("ipv4-multicast", "as-override",
 						"this one is internal"));
+}
+
+#define LABELED_VIEW "view v1: /frr-bgp:bgp/view[name='v1']/"
+
+/*
+ * Labeled unicast is a family of the base instance alone: what a neighbor,
+ * peer-group or the neighbor-defaults of a view or a tenant sets in it is
+ * refused as not of the family, before every other refusal of the instance;
+ * its implicit default is no setting, the other families stay.
+ */
+static void labeled_unicast_cases(void)
+{
+	refused("labeled unicast: a peer-group of a view in labeled unicast",
+		BGP(VIEW1("\"peer-group\":[{\"name\":\"G\",\"address-family\":{"
+			  "\"ipv6-labeled-unicast\":{\"route-reflector-client\":true}}}]")),
+		LABELED_VIEW "peer-group[name='G']/address-family/ipv6-labeled-unicast"
+			"/route-reflector-client: " BGP_MODEL_NOT_OF_FAMILY);
+	refused("labeled unicast: the neighbor-defaults of a view in labeled unicast",
+		BGP(VIEW1("\"neighbor-defaults\":{\"address-family\":{"
+			  "\"ipv6-labeled-unicast\":{\"admin-state\":\"enable\"}}}")),
+		LABELED_VIEW
+		"neighbor-defaults/address-family/ipv6-labeled-unicast/admin-state: " BGP_MODEL_NOT_OF_FAMILY);
+	accepted("labeled unicast: the neighbor-defaults of a view, labeled unicast disabled at its default",
+		 BGP(VIEW1("\"neighbor-defaults\":{\"address-family\":{"
+			   "\"ipv4-multicast\":{\"admin-state\":\"enable\"}}}")));
+	accepted("labeled unicast: a neighbor of a view in multicast",
+		 BGP(VIEW1("\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{"
+			   "\"ipv4-multicast\":{\"admin-state\":\"enable\"}}}]")));
+	refused("labeled unicast: a neighbor of a tenant in labeled unicast",
+		"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\",\"frr-bgp:bgp\":{"
+		"\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{"
+		"\"ipv4-labeled-unicast\":{\"admin-state\":\"enable\"}}}]}}]}}",
+		"/frr-services:services/l3vpn[name='t1']/frr-bgp:bgp/neighbor[address='192.0.2.2']"
+		"/address-family/ipv4-labeled-unicast/admin-state: " BGP_MODEL_NOT_OF_FAMILY);
+	accepted("labeled unicast: a neighbor of the base instance in labeled unicast",
+		 BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{"
+		     "\"ipv4-unicast\":{\"admin-state\":\"disable\"},"
+		     "\"ipv4-labeled-unicast\":{\"admin-state\":\"enable\"}}}]"));
 }
 
 int main(int argc, char **argv)
@@ -1984,6 +2053,7 @@ int main(int argc, char **argv)
 	family_walk_cases();
 	families_cases();
 	family_view_cases();
+	labeled_unicast_cases();
 	table_cases();
 	schema_cases("schema: every leaf below neighbor is built or refused by its path",
 		     "/frr-bgp:bgp/neighbor", NEIGHBOR("192.0.2.2"));

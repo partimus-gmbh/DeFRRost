@@ -1,0 +1,391 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+Nothing of a tenant's BGP and no labeled unicast
+of a view is accepted and ignored.
+
+- The BGP of a tenant (/frr-services:services/l3vpn/frr-bgp:bgp): bgpd
+  builds none of it yet. mgmtd refuses every leaf it writes itself, with
+  or without an AS, a value equal to its default included, by the path of
+  the leaf (bgpd/bgp_model_rules.c, which mgmtd compiles), so that mgmtd
+  does not take autonomous-system, router-id and the other instance leaves
+  there while bgpd ignores them.
+- An l3vpn without BGP is taken: bgpd runs no instance for it.
+- Labeled unicast is a family of the base instance alone: a
+  network of a view there, a view's neighbor and its neighbor-defaults
+  there, and a network of a tenant there are refused as not of the family.
+
+Each refused commit leaves running and candidate as they were, with bgpd
+running also what bgpd holds (show bgp state-text), and r2's session to
+r1's base instance (classic, AS 65002) stays the one from before. mgmtd
+refuses the same commits with bgpd stopped, from the same code; bgpd
+started again takes mgmtd's running in full.
+"""
+
+import json
+import os
+import sys
+
+import pytest
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(os.path.join(CWD, "../"))
+
+# pylint: disable=C0413
+from lib import topotest
+from lib.mgmt_edit import config, config_loads_ok, datastore, edit_ok, edit_refused
+from lib.topogen import Topogen
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+
+R1 = "192.0.2.1"
+BGP = "/frr-bgp:bgp"
+SERVICES = "/frr-services:services"
+
+# The texts of bgpd/bgp_model.h, behind the path of the node and ": ".
+TENANT_NOT_BUILT = (
+    "the BGP of a tenant is not built yet in bgpd, remove it from the configuration"
+)
+NOT_OF_FAMILY = (
+    "bgpd has no such setting in this address family of this instance, "
+    "remove it from the configuration"
+)
+
+# mgmtd's warning on a refused initial transfer (mgmtd/mgmt_txn_cfg.c)
+INIT_FAILED = "Initial config of 'bgpd' failed"
+
+# r1's base instance with r2 as neighbor, tried every second.
+INSTANCE = {
+    "autonomous-system": 65001,
+    "ebgp-requires-policy": False,
+    "send-hard-reset-on-administrative-reset": False,
+    "neighbor-defaults": {"timers": {"connect-retry": 1}},
+    "neighbor": [{"address": "192.0.2.2", "remote-as": 65002}],
+}
+
+TENANT = SERVICES + "/l3vpn[name='red']/frr-bgp:bgp/"
+IN_VIEW = "view v1: /frr-bgp:bgp/view[name='v1']/"
+PREFIX = "192.0.2.0/24"
+
+# r2's session to r1 before the refusals (session())
+BEFORE = {}
+
+
+def tenant(data):
+    "The merge of the l3vpn red with data as its BGP."
+    return {"frr-services:services": {"l3vpn": [{"name": "red", "frr-bgp:bgp": data}]}}
+
+
+def view(data):
+    "The merge of the view v1 with AS 65010 and data."
+    entry = {"name": "v1", "autonomous-system": 65010}
+    entry.update(data)
+    return {"frr-bgp:bgp": {"view": [entry]}}
+
+
+def labeled(data, family="ipv4-labeled-unicast"):
+    "Families with data in a labeled unicast family."
+    return {"address-family": {family: data}}
+
+
+# The root of the merge, its data, the text of the refusal, an id.
+CASES = [
+    (
+        SERVICES,
+        tenant({"autonomous-system": 65001}),
+        TENANT + "autonomous-system: " + TENANT_NOT_BUILT,
+        "tenant-autonomous-system",
+    ),
+    (
+        SERVICES,
+        tenant({"router-id": "10.0.0.9"}),
+        TENANT + "router-id: " + TENANT_NOT_BUILT,
+        "tenant-router-id",
+    ),
+    (
+        SERVICES,
+        tenant({"neighbor-defaults": {"admin-state": "enable"}}),
+        TENANT + "neighbor-defaults/admin-state: " + TENANT_NOT_BUILT,
+        "tenant-default-written-itself",
+    ),
+    (
+        SERVICES,
+        tenant(labeled({"network": [{"prefix": PREFIX}]})),
+        TENANT
+        + "address-family/ipv4-labeled-unicast/network[prefix='%s']: " % PREFIX
+        + NOT_OF_FAMILY,
+        "tenant-labeled-network",
+    ),
+    (
+        BGP,
+        view(labeled({"network": [{"prefix": PREFIX}]})),
+        IN_VIEW
+        + "address-family/ipv4-labeled-unicast/network[prefix='%s']: " % PREFIX
+        + NOT_OF_FAMILY,
+        "view-labeled-network",
+    ),
+    (
+        BGP,
+        view(
+            {
+                "neighbor": [
+                    dict(
+                        {"address": "192.0.2.9", "remote-as": 65009},
+                        **labeled({"admin-state": "enable"})
+                    )
+                ]
+            }
+        ),
+        IN_VIEW
+        + "neighbor[address='192.0.2.9']/address-family/ipv4-labeled-unicast"
+        + "/admin-state: "
+        + NOT_OF_FAMILY,
+        "view-neighbor-labeled",
+    ),
+    (
+        BGP,
+        view(
+            {
+                "neighbor-defaults": labeled(
+                    {"admin-state": "enable"}, "ipv6-labeled-unicast"
+                )
+            }
+        ),
+        IN_VIEW
+        + "neighbor-defaults/address-family/ipv6-labeled-unicast/admin-state: "
+        + NOT_OF_FAMILY,
+        "view-neighbor-defaults-labeled",
+    ),
+]
+IDS = [case[3] for case in CASES]
+REFUSED = [case[:3] for case in CASES]
+
+
+@pytest.fixture(scope="module")
+def tgen(request):
+    "r1 with bgpd --model and r2 with a classic bgpd, on one switch."
+    tgen = Topogen({"s1": ("r1", "r2")}, request.module.__name__)
+    tgen.start_topology()
+    tgen.gears["r1"].load_frr_config(extra_daemons=[("bgpd", "--model")])
+    tgen.gears["r2"].load_frr_config(extra_daemons=["bgpd"])
+    tgen.start_router()
+    yield tgen
+    tgen.stop_topology()
+
+
+def wait_for(check, what, count=60, wait=1):
+    """Run check until it answers None, at most count times wait seconds
+    apart (topotest.run_and_expect()). Fail with what and its last answer."""
+    _, result = topotest.run_and_expect(check, None, count=count, wait=wait)
+    assert result is None, "%s: %s" % (what, result)
+
+
+def backend(router, present=True):
+    "A check: bgpd is (present) or is not a backend of router's mgmtd."
+
+    def check():
+        out = router.vtysh_cmd("show mgmt backend-adapter all")
+        if ("bgpd" in out) == present:
+            return None
+        return "bgpd %s a backend of mgmtd: %s" % (
+            "is not" if present else "is still",
+            out,
+        )
+
+    return check
+
+
+def neighbor(router, address):
+    "bgpd's answer about one neighbor (show bgp neighbors X json), {} if none."
+    reply = json.loads(router.vtysh_cmd("show bgp neighbors %s json" % address))
+    return reply.get(address, {})
+
+
+def session(router, address):
+    """What tells one session from the next at router: its NOTIFICATIONs
+    received and its count of established sessions."""
+    got = neighbor(router, address)
+    return {
+        "notes": got.get("messageStats", {}).get("notificationsRecv", 0),
+        "connections": got.get("connectionsEstablished", 0),
+    }
+
+
+def established(router, address):
+    "A check: router's session to address is Established."
+
+    def check():
+        got = neighbor(router, address).get("bgpState")
+        if got == "Established":
+            return None
+        return "%s: the session to %s is %s" % (router.name, address, got)
+
+    return check
+
+
+def same_session(router, address, before):
+    """A check: the session of before (session()) is still the one at
+    router, Established, with no NOTIFICATION more."""
+
+    def check():
+        if neighbor(router, address).get("bgpState") != "Established":
+            return "%s: the session to %s is down" % (router.name, address)
+        now = session(router, address)
+        if now != before:
+            return "%s: the session to %s was replaced: %s -> %s" % (
+                router.name,
+                address,
+                before,
+                now,
+            )
+        return None
+
+    return check
+
+
+def state_text(router):
+    "What r1's bgpd runs with (show bgp state-text)."
+    return router.vtysh_cmd("show bgp state-text")
+
+
+def state_unchanged(router, before):
+    """A check for edit_refused(): bgpd's state text is before. It asserts
+    by itself."""
+
+    def check():
+        after = state_text(router)
+        assert after == before, "bgpd's state changed: %s -> %s" % (before, after)
+
+    return check
+
+
+def no_tenant_instance(router):
+    "A check: bgpd runs no instance of the VRF red (its state text has none)."
+
+    def check():
+        text = state_text(router)
+        if "vrf red" in text:
+            return "bgpd runs an instance for red: %s" % text
+        return None
+
+    return check
+
+
+def l3vpn_names(router):
+    "The names of the l3vpn entries of r1's running configuration."
+    tree = datastore(router, "running", SERVICES)
+    return sorted(
+        entry["name"]
+        for entry in tree.get("frr-services:services", {}).get("l3vpn", [])
+    )
+
+
+def mgmtd_log(router):
+    return router.run("cat %s/mgmtd.log" % router.gearlogdir)
+
+
+def test_the_configuration_loads(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    for router in tgen.routers().values():
+        config_loads_ok(router)
+    wait_for(backend(tgen.gears["r1"]), "bgpd is no backend of mgmtd")
+
+
+def test_the_session_comes_up(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    config(
+        r2,
+        "configure terminal\n"
+        "router bgp 65002\n"
+        " no bgp ebgp-requires-policy\n"
+        " neighbor %s remote-as 65001\n"
+        " neighbor %s timers connect 1\n" % (R1, R1),
+    )
+    edit_ok(r1, "merge", BGP, {"frr-bgp:bgp": INSTANCE})
+    wait_for(established(r2, R1), "r2 never reached r1")
+    BEFORE.update(session(r2, R1))
+
+
+def test_an_l3vpn_without_bgp_is_taken(tgen):
+    """An l3vpn with no BGP of its own is taken (its BGP node holds the
+    defaults only), and bgpd runs no instance for it."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    edit_ok(
+        r1, "merge", SERVICES, {"frr-services:services": {"l3vpn": [{"name": "red"}]}}
+    )
+    assert l3vpn_names(r1) == ["red"], l3vpn_names(r1)
+    wait_for(no_tenant_instance(r1), "the l3vpn made a BGP instance")
+
+
+@pytest.mark.parametrize("root,data,message", REFUSED, ids=IDS)
+def test_refused_with_bgpd(tgen, root, data, message):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    assert "bgpd" in r1.vtysh_cmd("show mgmt backend-adapter all")
+    edit_refused(
+        r1,
+        "merge",
+        root,
+        data,
+        message,
+        root,
+        unchanged=state_unchanged(r1, state_text(r1)),
+    )
+
+
+def test_the_refusals_left_the_session(tgen):
+    "r2's session is the one from before the l3vpn and the refusals."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r2 = tgen.gears["r2"]
+    assert BEFORE, "no session to compare with"
+    wait_for(same_session(r2, R1, BEFORE), "a commit touched r2's session")
+
+
+def test_bgpd_stops(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    r1.net.killRouterDaemons(["bgpd"])
+    wait_for(backend(r1, present=False), "bgpd did not stop")
+
+
+@pytest.mark.parametrize("root,data,message", REFUSED, ids=IDS)
+def test_refused_while_bgpd_is_away(tgen, root, data, message):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    assert "bgpd" not in r1.vtysh_cmd("show mgmt backend-adapter all")
+    edit_refused(r1, "merge", root, data, message, root)
+
+
+def test_bgpd_takes_the_configuration_at_its_start(tgen):
+    """What mgmtd holds after the refusals is what a new bgpd takes in
+    full: the session to r2, and no instance for the l3vpn."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    before = len(mgmtd_log(r1))
+    r1.net.startRouterDaemons(["bgpd"])
+    config_loads_ok(r1)
+    wait_for(backend(r1), "bgpd did not come back")
+    wait_for(established(r2, R1), "r2 never reached r1 again")
+    wait_for(no_tenant_instance(r1), "bgpd made a BGP instance for the l3vpn")
+    failed = [
+        line for line in mgmtd_log(r1)[before:].splitlines() if INIT_FAILED in line
+    ]
+    assert failed == [], failed
+
+
+if __name__ == "__main__":
+    args = ["-s"] + sys.argv[1:]
+    sys.exit(pytest.main(args))
