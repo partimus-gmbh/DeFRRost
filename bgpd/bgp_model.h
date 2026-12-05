@@ -461,6 +461,32 @@ extern bool bgp_model_af_row_has(const struct bgp_model_af_row *row, const char 
 				 enum bgp_model_af af, unsigned int kind);
 
 /*
+ * Whether an instance of kind has the family af. Labeled unicast is a family of the base instance
+ * alone: classic enters its node in the default instance only
+ * (address_family_ipv4_safi() in bgpd/bgp_vty.c), the YANG has it in every
+ * instance. Of a family its kind has not, no table has a row
+ * (bgp_model_af_row_has() is false there), and every node that the
+ * instance, or a neighbor, peer-group or neighbor-defaults of it, writes in
+ * that family is refused as not of the family. BGP_MODEL_AF_COUNT (a
+ * family without a row, l2vpn-evpn of a neighbor): true, the YANG decides.
+ */
+extern bool bgp_model_af_of_kind(enum bgp_model_af af, unsigned int kind);
+
+/* The family of the container name below address-family, BGP_MODEL_AF_COUNT for none. */
+extern enum bgp_model_af bgp_model_af_by_name(const char *name);
+
+/*
+ * The BGP of a tenant (/frr-services:services/l3vpn/frr-bgp:bgp): bgpd
+ * builds none of it yet. A leaf it writes itself, or an entry of one of
+ * its lists, is refused by the shared rules after the path of the node and
+ * ": ". Its families keep the texts of their tables (BGP_MODEL_NOT_BUILT,
+ * BGP_MODEL_NOT_OF_FAMILY), its neighbors, peer-groups and interface
+ * neighbors are refused before as not built. The tenant steps narrow it.
+ */
+#define BGP_MODEL_TENANT_NOT_BUILT                                                                \
+	"the BGP of a tenant is not built yet in bgpd, remove it from the configuration"
+
+/*
  * The families of inst (an instance of any kind): the first node of them
  * that bgpd does not take is refused by its path, as not built or as not
  * of its family. A node no table has is refused as not built. Then the
