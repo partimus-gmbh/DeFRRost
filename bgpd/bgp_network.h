@@ -31,6 +31,10 @@ extern int bgp_md5_set(struct peer_connection *connection);
 extern int bgp_md5_unset(struct peer_connection *connection);
 extern int bgp_set_socket_ttl(struct peer_connection *connection);
 extern int bgp_tcp_mss_set(struct peer *peer);
+extern void bgp_listeners_tcp_mss_update(const struct bgp *bgp);
+extern bool bgp_vrf_listens_on(const struct bgp *bgp, const char *address);
+extern bool bgp_vrf_listens_everywhere(const struct bgp *bgp);
+extern void bgp_vrf_listen_address_add(struct bgp *bgp, const struct prefix *p);
 extern int bgp_update_address(struct interface *ifp, const union sockunion *dst,
 			      union sockunion *addr);
 

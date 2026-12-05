@@ -396,13 +396,16 @@ static int bgp_get_instance_for_inc_conn(int sock, struct bgp **bgp_inst)
 
 /*
  * The TCP MSS a listen socket carries, from the configuration alone: the
- * smallest MSS of the configured peers of the instances it serves that
- * have one, when one of those is passive (the connection of a passive peer
- * always comes in through a listener; a peer that connects itself gets its
- * MSS on its own socket in bgp_connect()). 0, the kernel's own, otherwise.
- * Every listener serving the instances carries it, the one made later
- * included (bgp_listener()), so neither the order of the commands nor the
- * time the listener is made changes what an incoming connection sees.
+ * smallest MSS of the configured peers of its address family (the family
+ * of the peer's address, none while an interface peer has derived none)
+ * of the instances it serves that have one, when one of those is passive
+ * (the connection of a passive peer always comes in through a listener of
+ * its family; a peer that connects itself gets its MSS on its own socket
+ * in bgp_connect()). 0, the kernel's own, otherwise. Every listener
+ * serving the instances carries it, the one made later included
+ * (bgp_listener()), so neither the order of the commands nor the time the
+ * listener is made changes what an incoming connection sees. An instance
+ * that ends counts no more (bgp_listeners_tcp_mss_update()).
  */
 static uint32_t bgp_listener_tcp_mss(const struct bgp_listener *listener)
 {
@@ -413,11 +416,13 @@ static uint32_t bgp_listener_tcp_mss(const struct bgp_listener *listener)
 	struct bgp *bgp;
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, bnode, bgp)) {
-		if (!bgp_listener_serves(listener, bgp))
+		if (!bgp_listener_serves(listener, bgp) ||
+		    CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
 			continue;
 		for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, p)) {
 			if (!CHECK_FLAG(p->flags, PEER_FLAG_TCP_MSS) || !p->tcp_mss ||
-			    peer_dynamic_neighbor(p))
+			    peer_dynamic_neighbor(p) ||
+			    p->connection->su.sa.sa_family != listener->su.sa.sa_family)
 				continue;
 			min_mss = min_mss ? MIN(min_mss, p->tcp_mss) : p->tcp_mss;
 			if (CHECK_FLAG(p->flags, PEER_FLAG_PASSIVE))
@@ -435,20 +440,32 @@ static void bgp_listener_tcp_mss_apply(const struct bgp_listener *listener)
 }
 
 /*
- * The MSS of every listen socket that serves the instance of peer, after a
- * change of the MSS or of the passive flag of a peer, or a peer that went.
+ * The MSS of every listen socket that serves the instance bgp, after a
+ * change of the peers it counts there: the one routine for each of them.
+ * A listener of the default VRF is shared by the default instance and the
+ * views: an instance that ends (BGP_FLAG_DELETE_IN_PROGRESS) calls it once
+ * its peers are gone, the others' MSS stays on the socket.
  */
-int bgp_tcp_mss_set(struct peer *peer)
+void bgp_listeners_tcp_mss_update(const struct bgp *bgp)
 {
 	struct listnode *node;
 	struct bgp_listener *listener;
 
 	frr_with_privs (&bgpd_privs) {
 		for (ALL_LIST_ELEMENTS_RO(bm->listen_sockets, node, listener))
-			if (bgp_listener_serves(listener, peer->bgp))
+			if (bgp_listener_serves(listener, bgp))
 				bgp_listener_tcp_mss_apply(listener);
 	}
+}
 
+/*
+ * The MSS of the listen sockets of the instance of peer, after a change of
+ * the MSS, of the passive flag or of the address family of a peer, or a
+ * peer that went.
+ */
+int bgp_tcp_mss_set(struct peer *peer)
+{
+	bgp_listeners_tcp_mss_update(peer->bgp);
 	return 0;
 }
 
@@ -1424,6 +1441,72 @@ int bgp_socket(struct bgp *bgp, unsigned short port, const char *address)
 	}
 
 	return 0;
+}
+
+/*
+ * Whether bgp has a listen socket of its own (one of a VRF instance) on
+ * address, one of the -l addresses; NULL: on any address.
+ */
+bool bgp_vrf_listens_on(const struct bgp *bgp, const char *address)
+{
+	struct bgp_listener *listener;
+	struct listnode *node;
+	union sockunion su = {};
+
+	if (address && str2sockunion(address, &su) < 0)
+		return false;
+	for (ALL_LIST_ELEMENTS_RO(bm->listen_sockets, node, listener))
+		if (listener->bgp == bgp && (!address || sockunion_same(&listener->su, &su)))
+			return true;
+	return false;
+}
+
+/*
+ * Whether bgp has every listen socket of its own that it asks for: one on
+ * each -l address, or one at least where bgpd was given none (the
+ * wildcard). The need is per address: a VRF that lacked an address when
+ * its sockets were made (the bind failed, the others were made) still
+ * needs that one. Never for the default VRF, whose listeners are of no
+ * instance (bgp_handle_socket() makes them once).
+ */
+bool bgp_vrf_listens_everywhere(const struct bgp *bgp)
+{
+	struct listnode *node;
+	char *address;
+
+	if (list_isempty(bm->addresses))
+		return bgp_vrf_listens_on(bgp, NULL);
+	for (ALL_LIST_ELEMENTS_RO(bm->addresses, node, address))
+		if (!bgp_vrf_listens_on(bgp, address))
+			return false;
+	return true;
+}
+
+/*
+ * The address p appeared in the VRF of bgp: where it is a -l address that
+ * bgp, an instance of the VRF that listens (BGP_FLAG_VRF_MAY_LISTEN), has
+ * no socket on (its bind failed while the VRF lacked the address), the
+ * socket is made now. The default VRF does not get here: bgpd does not
+ * start without each of its -l addresses (bgp_socket()).
+ */
+void bgp_vrf_listen_address_add(struct bgp *bgp, const struct prefix *p)
+{
+	union sockunion su, added;
+	struct listnode *node;
+	char *address;
+
+	if (bgp_option_check(BGP_OPT_NO_LISTEN) || bgp->inst_type != BGP_INSTANCE_TYPE_VRF ||
+	    !CHECK_FLAG(bgp->flags, BGP_FLAG_VRF_MAY_LISTEN) || bgp->vrf_id == VRF_UNKNOWN)
+		return;
+	if (p->family != AF_INET && p->family != AF_INET6)
+		return;
+	prefix2sockunion(p, &added);
+	for (ALL_LIST_ELEMENTS_RO(bm->addresses, node, address)) {
+		if (str2sockunion(address, &su) < 0 || !sockunion_same(&su, &added) ||
+		    bgp_vrf_listens_on(bgp, address))
+			continue;
+		bgp_socket(bgp, bm->port, address);
+	}
 }
 
 /* this function closes vrf socket

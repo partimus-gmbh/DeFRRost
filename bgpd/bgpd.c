@@ -2481,6 +2481,10 @@ void bgp_peer_conf_if_to_su_update(struct peer_connection *connection)
 	if (CHECK_FLAG(peer->flags, PEER_FLAG_PASSWORD) && peer_is_config_node(peer) &&
 	    !sockunion_same(&old_su, &connection->su))
 		peer_md5_move(connection, &old_su);
+	/* the listeners count the MSS in the peer's family */
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_TCP_MSS) && peer_is_config_node(peer) &&
+	    old_su.sa.sa_family != connection->su.sa.sa_family)
+		bgp_tcp_mss_set(peer);
 
 	/*
 	 * If they are the same, nothing to do here, move along
@@ -4092,6 +4096,9 @@ static void peer_group2peer_config_copy(struct peer_group *group,
 	/* peer tcp-mss */
 	if (!CHECK_FLAG(peer->flags_override, PEER_FLAG_TCP_MSS))
 		PEER_ATTR_INHERIT(peer, group, tcp_mss);
+	/* the listeners count the MSS and passive taken */
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_TCP_MSS))
+		bgp_tcp_mss_set(peer);
 }
 
 /* Peer group's remote AS configuration.  */
@@ -4964,8 +4971,10 @@ int bgp_handle_socket(struct bgp *bgp, struct vrf *vrf, vrf_id_t old_vrf_id,
 			if (bgp_socket(bgp, bm->port, NULL) < 0)
 				return BGP_ERR_INVALID_VALUE;
 		} else {
+			/* an address served keeps its one socket */
 			for (ALL_LIST_ELEMENTS_RO(bm->addresses, node, address))
-				if (bgp_socket(bgp, bm->port, address) < 0)
+				if (!bgp_vrf_listens_on(bgp, address) &&
+				    bgp_socket(bgp, bm->port, address) < 0)
 					return BGP_ERR_INVALID_VALUE;
 		}
 		return 0;
@@ -5484,6 +5493,14 @@ int bgp_delete(struct bgp *bgp)
 			peer_delete(peer);
 		}
 	}
+
+	/*
+	 * peer_delete() leaves the listeners' MSS alone while the instance
+	 * ends: a listener the instance shared (the default VRF's, with the
+	 * default instance and the views) takes it once, without its peers.
+	 */
+	if (!bm->terminating)
+		bgp_listeners_tcp_mss_update(bgp);
 
 	if (bgp->peer_self && (!IS_BGP_INSTANCE_HIDDEN(bgp) || bm->terminating)) {
 		peer_delete(bgp->peer_self);
