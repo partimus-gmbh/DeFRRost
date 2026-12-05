@@ -31,9 +31,17 @@
  * left (the final ones), for the instances that still exist:
  * 1. every recorded install, to the VPN table first (the default instance
  *    first), then from it: vpn_leak_postchange() once per (instance,
- *    family, direction); the recorded single routes of an export that is
- *    not installed whole with it, and the recorded VPN paths into every
- *    VRF;
+ *    family) of an export, vpn_leak_to_vrf_update_all() once per
+ *    (instance, family) of an import; the recorded single routes of an
+ *    export that is not installed whole with it, and the recorded VPN
+ *    paths into every VRF;
+ * 1a. per family, where the interest in VPN routes grew over the
+ *    whole hold (an instance imports a route-target now that no instance
+ *    imported at the take, and the default instance retained not every
+ *    VPN route, then or now): the inbound soft clear of the VPN family of
+ *    the default instance's peers (bgp_clear_soft_in()), once. An edit
+ *    that leaves the interest as it was asks no peer again, and so resets
+ *    none that can neither replay from storage nor refresh;
  * 1b. the VRF label in zebra of every recorded (instance,
  *    family), reconciled with its final policy
  *    (bgp_vpn_label_zebra_reconcile());
