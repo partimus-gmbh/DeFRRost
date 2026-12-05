@@ -11,28 +11,8 @@ class TestZebraServicesRules(frrtest.TestMultiOut):
 
 # the rows of zebra/zebra_services_model.c that are not built, in table order
 NOT_BUILT = [
-    "evpn/rt2-irb-model/send",
-    "domain/evpn/rt2-irb-model/send",
-    "domain/evpn/resolve-gateway-ip",
-    "l3vpn/evpn/rt2-irb-model/send",
-    "l3vpn/domain",
-    "l3vpn/domain/evpn/l3vni",
-    "l3vpn/domain/evpn/rd",
-    "l3vpn/domain/evpn/route-target",
-]
-for family in ("ipv4", "ipv6"):
-    for leaf in (
-        "advertise",
-        "export-route-map",
-        "gateway-ip",
-        "readvertise-evpn-routes",
-        "originate-default-route",
-    ):
-        NOT_BUILT.append("l3vpn/domain/evpn/ip-prefix-routes/%s/%s" % (family, leaf))
-NOT_BUILT += [
-    "l3vpn/domain/evpn/advertise-primary-ip",
-    "l3vpn/domain/evpn/rt2-irb-model/send",
-    "l3vpn/vpls/domain/evpn/advertise-subnet-prefix-route",
+    "l3vpn/domain/evpn/ip-prefix-routes/ipv4/export-route-map",
+    "l3vpn/domain/evpn/ip-prefix-routes/ipv6/export-route-map",
 ]
 
 CASES = [
@@ -48,8 +28,8 @@ CASES = [
 ]
 CASES += ["not built: %s" % row for row in NOT_BUILT]
 CASES += [
-    "not built: the default of the node's rt2-irb-model written itself",
-    "not built: a leaf beside built ones in a bridge domain",
+    "built: the default of the node's rt2-irb-model written itself",
+    "not built: a leaf beside built ones in an IP-VRF",
     "not built: the leaf is named, not the IP-VRF entry that holds it",
     "one domain: two domains",
     "one domain: two domains, each with a bridge domain of its own VNI",
@@ -57,17 +37,17 @@ CASES += [
     "one VNI: VNI 100 as a bridge domain of t2 and as the L3VNI of t1",
     "one VNI: VNI 4001 as the L3VNI of two tenants",
     "one VNI: VNI 100 as two bridge domains",
-    "one VNI: an L3VNI other than the VNIs of the bridge domains is not built yet",
+    "VNIs: an L3VNI other than the VNIs of the bridge domains passes",
 ]
 
 CASES += [
     "row: domain/evpn/duplicate-address-detection/detect is built",
-    "row: domain/evpn/resolve-gateway-ip is not built",
-    "row: l3vpn/vpls/domain/evpn/advertise-subnet-prefix-route is not built",
+    "row: domain/evpn/resolve-gateway-ip is built",
+    "row: l3vpn/vpls/domain/evpn/advertise-subnet-prefix-route is built",
     "row: l3vpn/vpls/domain/evpn/rd/auto-index is built",
-    "row: l3vpn/domain/evpn/rd/auto-index is not built",
+    "row: l3vpn/domain/evpn/rd/auto-index is built",
     "auto-index: of a bridge domain's RD, built",
-    "auto-index: of an IP-VRF's RD, not built",
+    "auto-index: of an IP-VRF's RD",
     "order: three anycast sets with one MAC name the first two",
     "order: three anycast sets with one address name the first two",
     "order: three tenants on one VRF name the first two",
@@ -96,7 +76,7 @@ CASES += [
     "mode owned: the domain's DAD",
     "mode owned: a bridge domain's advertise-subnet-prefix-route",
     "mode owned: what zebra applies in every mode is none of it",
-    "mode owned: every built row, the domain's flooding first",
+    "mode: every built row, the node's rt2-irb-model first",
     "mode owned: the default of the node's rt2-irb-model is not written",
 ]
 
