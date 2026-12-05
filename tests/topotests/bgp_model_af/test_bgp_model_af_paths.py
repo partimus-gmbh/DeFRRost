@@ -15,7 +15,8 @@ across neighbor ASes) and of r4's and r5's 10.0.2.0/24 (iBGP).
 - A tree with 3 paths each under bgpd -e 4 (taken as written) and -e 2
   (2 is used, with a log line where the value is new): the tree is valid
   under either.
-- The tree reached live is the one of a cold start (same_tree()).
+- The tree reached live is the one of a cold start (same_tree()), with
+  compare-router-id: ebgp 1 then takes r2's path in every start.
 """
 
 import os
@@ -28,6 +29,8 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib.mgmt_edit import edit_ok
+from af_lib import BGP, MODULE
 from scalars_lib import (
     EBGP,
     IBGP,
@@ -180,14 +183,19 @@ def observe_paths(tgen):
 
 
 def test_the_same_tree_after_a_cold_start(tgen):
-    "ebgp 1, ibgp unset with equal-cluster-length: the same after both restarts."
+    """ebgp 1, ibgp unset with equal-cluster-length: the same after both
+    restarts. Of r2's and r3's equal eBGP paths bgpd takes the older one,
+    which depends on the session that came up first after a restart:
+    compare-router-id makes it r2's (router ID 10.255.0.2) in every start."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
+    edit_ok(r1, "merge", BGP, {MODULE: {"best-path": {"compare-router-id": True}}})
     commit(r1, paths({"ebgp": 1}))
-    wait_for(one_hop(r1, EBGP), "ebgp 1")
+    wait_for(hops_are(r1, EBGP, [R2]), "ebgp 1: r2's path, the lower router ID")
     same_tree(tgen, lambda: observe_paths(tgen), "maximum-paths")
     remove(r1, "ipv4-unicast/maximum-paths")
+    edit_ok(r1, "remove", BGP + "/best-path/compare-router-id")
     wait_for(hops_are(r1, EBGP, [R2, R3]), "maximum-paths removed")
 
 
