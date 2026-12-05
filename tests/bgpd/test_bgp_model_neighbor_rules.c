@@ -470,12 +470,33 @@ static bool session_listed(const uint8_t *codes, size_t count, unsigned int code
 	return false;
 }
 
-/* bgp_model_not_external() answers want (NULL: external). */
+/*
+ * The one sort of the shared rules (bgp_model_session_of()) gives
+ * the reason want why the session is not external (NULL: external, or no
+ * AS of the instance). member: the remote AS is the one member of the
+ * confederation.
+ */
 static bool sort_is(uint32_t instance_as, uint32_t confederation, bool member,
 		    const char *remote_as, uint32_t local_as, const char *want)
 {
-	const char *got = bgp_model_not_external(instance_as, confederation, member, remote_as,
-						 local_as);
+	struct bgp_model_session_in in = {
+		.instance_as = instance_as,
+		.confed_id = confederation,
+		.has_members = member,
+		.remote_is_member = member,
+		.local_as = local_as,
+	};
+	const char *got;
+
+	if (!strcmp(remote_as, "internal"))
+		in.remote = BGP_MODEL_REMOTE_INTERNAL;
+	else if (!strcmp(remote_as, "external"))
+		in.remote = BGP_MODEL_REMOTE_EXTERNAL;
+	else if (!strcmp(remote_as, "auto"))
+		in.remote = BGP_MODEL_REMOTE_AUTO;
+	else
+		in.remote_as = strtoul(remote_as, NULL, 10);
+	got = bgp_model_session_not_external(bgp_model_session_of(&in));
 
 	if (!got || !want)
 		return got == want;
@@ -496,7 +517,7 @@ static void session_value_cases(void)
 						sizeof(text)) != fixed)
 			external_ok = false;
 		if (bgp_model_attribute_refused("treat-as-withdraw-attributes", code,
-						"the session is internal", text,
+						"this one is internal", text,
 						sizeof(text)) != (fixed || external_only))
 			other_ok = false;
 	}
@@ -510,10 +531,10 @@ static void session_value_cases(void)
 			      "discard-attributes: 2 (AS_PATH) cannot be listed: BGP needs the attribute"));
 	check("rule attributes: the text of an external-only code",
 	      bgp_model_attribute_refused("treat-as-withdraw-attributes", 5,
-					  "the session is internal", text, sizeof(text)) &&
+					  "this one is internal", text, sizeof(text)) &&
 		      !strcmp(text,
 			      "treat-as-withdraw-attributes: 5 (LOCAL_PREF) is for an external "
-			      "neighbor only: the session is internal"));
+			      "neighbor only: this one is internal"));
 	check("rule attributes: a code in one list",
 	      !bgp_model_attribute_both_refused(8, true, false, text, sizeof(text)) &&
 		      !bgp_model_attribute_both_refused(8, false, true, text, sizeof(text)));
@@ -523,25 +544,28 @@ static void session_value_cases(void)
 
 	check("sort: external, internal and auto by name",
 	      sort_is(65001, 0, false, "external", 0, NULL) &&
-		      sort_is(65001, 0, false, "internal", 0, "the session is internal") &&
+		      sort_is(65001, 0, false, "internal", 0, "this one is internal") &&
 		      sort_is(65001, 0, false, "auto", 0,
-				 "remote-as auto leaves the kind of session to the peer's OPEN"));
+			      "remote-as auto leaves the type to the peer's OPEN"));
 	check("sort: a number against the instance's AS",
 	      sort_is(65001, 0, false, "65002", 0, NULL) &&
-		      sort_is(65001, 0, false, "65001", 0, "the session is internal"));
+		      sort_is(65001, 0, false, "65001", 0, "this one is internal"));
 	check("sort: local-as replaces the instance's AS",
-	      sort_is(65001, 0, false, "65002", 65002, "the session is internal") &&
+	      sort_is(65001, 0, false, "65002", 65002, "this one is internal") &&
 		      sort_is(65001, 0, false, "65001", 65100, NULL));
-	check("sort: no AS of the instance",
-	      sort_is(0, 0, false, "65002", 0, "the instance has no AS"));
+	/* no neighbor of it runs, the commit that gives it an AS is checked */
+	check("sort: no AS of the instance", sort_is(0, 0, false, "65002", 0, NULL));
+	check("sort: external in a confederation with members",
+	      sort_is(65001, 100, true, "external", 0,
+		      "remote-as external can be a member AS of the confederation"));
 	check("sort: a member of the confederation",
 	      sort_is(65001, 100, true, "65002", 0,
-			 "the session is to a member of the confederation"));
+		      "this one is to a member AS of the confederation"));
 	check("sort: outside the confederation, by its identifier",
 	      sort_is(65001, 100, false, "65003", 0, NULL));
 	check("sort: the own member AS and the identifier are internal",
-	      sort_is(65001, 100, false, "65001", 0, "the session is internal") &&
-		      sort_is(65001, 100, false, "100", 0, "the session is internal"));
+	      sort_is(65001, 100, false, "65001", 0, "this one is internal") &&
+		      sort_is(65001, 100, false, "100", 0, "this one is internal"));
 }
 
 /* r2 in G, which writes the leaves of group; r2 writes the leaves of member. */
@@ -586,21 +610,27 @@ static void session_walk_cases(void)
 		BGP("\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65001,"
 		    "\"discard-attributes\":[9]}]"),
 		"neighbor 192.0.2.2: discard-attributes: 9 (ORIGINATOR_ID) is for an external "
-		"neighbor only: the session is internal");
+		"neighbor only: this one is internal");
 	refused("session walk: an external-only code of remote-as auto",
 		BGP("\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":\"auto\","
 		    "\"discard-attributes\":[10]}]"),
 		"neighbor 192.0.2.2: discard-attributes: 10 (CLUSTER_LIST) is for an external "
-		"neighbor only: remote-as auto leaves the kind of session to the peer's OPEN");
+		"neighbor only: remote-as auto leaves the type to the peer's OPEN");
 	refused("session walk: an external-only code toward a member of the confederation",
 		BGP("\"confederation\":{\"identifier\":100,\"member-as\":[65002]},"
 		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"
 		    "\"discard-attributes\":[5]}]"),
 		"neighbor 192.0.2.2: discard-attributes: 5 (LOCAL_PREF) is for an external "
-		"neighbor only: the session is to a member of the confederation");
+		"neighbor only: this one is to a member AS of the confederation");
 	accepted("session walk: an external-only code of remote-as external",
 		 BGP("\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":\"external\","
 		     "\"treat-as-withdraw-attributes\":[5,9,10]}]"));
+	refused("session walk: an external-only code of remote-as external in a confederation with members",
+		BGP("\"confederation\":{\"identifier\":100,\"member-as\":[65002]},"
+		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":\"external\","
+		    "\"discard-attributes\":[5]}]"),
+		"neighbor 192.0.2.2: discard-attributes: 5 (LOCAL_PREF) is for an external "
+		"neighbor only: remote-as external can be a member AS of the confederation");
 	accepted("session walk: an overlap at a peer-group without members",
 		 BGP("\"peer-group\":[{\"name\":\"G\",\"discard-attributes\":[8],"
 		     "\"treat-as-withdraw-attributes\":[8]}]"));

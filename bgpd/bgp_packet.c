@@ -3042,7 +3042,8 @@ static int bgp_notify_receive(struct peer_connection *connection, bgp_size_t siz
 
 	/* Resend the next OPEN message with a global AS number if we received
 	 * a `Bad Peer AS` notification. This is only valid if `dual-as` is
-	 * configured.
+	 * configured. The AS in use alternates between the configured local
+	 * AS and the instance's; the configured one stays as it is.
 	 */
 	if (inner.code == BGP_NOTIFY_OPEN_ERR &&
 	    inner.subcode == BGP_NOTIFY_OPEN_BAD_PEER_AS &&
@@ -3050,7 +3051,7 @@ static int bgp_notify_receive(struct peer_connection *connection, bgp_size_t siz
 		if (peer->change_local_as != peer->bgp->as)
 			peer->change_local_as = peer->bgp->as;
 		else
-			peer->change_local_as = peer->local_as;
+			peer->change_local_as = peer->change_local_as_cfg;
 	}
 
 	/* If Graceful-Restart N-bit (Notification) is exchanged,

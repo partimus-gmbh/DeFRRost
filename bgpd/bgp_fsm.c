@@ -281,6 +281,8 @@ static struct peer *peer_xfer_conn(struct peer *from_peer)
 	peer->v_keepalive = from_peer->v_keepalive;
 	peer->v_gr_restart = from_peer->v_gr_restart;
 	peer->cap = from_peer->cap;
+	peer->sflags = (peer->sflags & ~PEER_STATUS_FROM_OPEN) |
+		       (from_peer->sflags & PEER_STATUS_FROM_OPEN);
 	peer->remote_role = from_peer->remote_role;
 	last_evt = peer->last_event;
 	last_maj_evt = peer->last_major_event;

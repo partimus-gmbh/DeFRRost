@@ -2047,6 +2047,8 @@ void peer_xfer_config(struct peer *peer_dst, struct peer *peer_src)
 	 */
 	if (peer_src->change_local_as)
 		peer_dst->change_local_as = peer_src->change_local_as;
+	if (peer_src->change_local_as_cfg)
+		peer_dst->change_local_as_cfg = peer_src->change_local_as_cfg;
 
 	/* peer flags apply */
 	peer_dst->flags = peer_src->flags;
@@ -3704,8 +3706,10 @@ static void peer_group2peer_config_copy(struct peer_group *group,
 	peer_local_as_update(peer);
 
 	/* local-as */
-	if (!CHECK_FLAG(peer->flags_override, PEER_FLAG_LOCAL_AS))
+	if (!CHECK_FLAG(peer->flags_override, PEER_FLAG_LOCAL_AS)) {
 		peer->change_local_as = conf->change_local_as;
+		peer->change_local_as_cfg = conf->change_local_as_cfg;
+	}
 
 	/*
 	 * TTL/GTSM propagation (both are inputs to peer_ttl_update(), so copy
@@ -8106,6 +8110,7 @@ int peer_local_as_set(struct peer *peer, as_t as, bool no_prepend,
 	 * the correct TTL (e.g. MAXTTL when local-as turns the session iBGP).
 	 */
 	peer->change_local_as = as;
+	peer->change_local_as_cfg = as;
 	if (as_str) {
 		if (peer->change_local_as_pretty)
 			XFREE(MTYPE_BGP_NAME, peer->change_local_as_pretty);
@@ -8159,6 +8164,7 @@ int peer_local_as_set(struct peer *peer, as_t as, bool no_prepend,
 
 		/* Set flag and configuration on peer-group member. */
 		member->change_local_as = as;
+		member->change_local_as_cfg = as;
 		if (as_str) {
 			if (member->change_local_as_pretty)
 				XFREE(MTYPE_BGP_NAME, member->change_local_as_pretty);
@@ -8194,6 +8200,7 @@ int peer_local_as_unset(struct peer *peer)
 		peer_flag_inherit(peer, PEER_FLAG_LOCAL_AS_REPLACE_AS);
 		peer_flag_inherit(peer, PEER_FLAG_DUAL_AS);
 		PEER_ATTR_INHERIT(peer, peer->group, change_local_as);
+		PEER_ATTR_INHERIT(peer, peer->group, change_local_as_cfg);
 	} else {
 		/* Otherwise remove flag and configuration from peer. */
 		peer_flag_unset(peer, PEER_FLAG_LOCAL_AS);
@@ -8201,6 +8208,7 @@ int peer_local_as_unset(struct peer *peer)
 		peer_flag_unset(peer, PEER_FLAG_LOCAL_AS_REPLACE_AS);
 		peer_flag_unset(peer, PEER_FLAG_DUAL_AS);
 		peer->change_local_as = 0;
+		peer->change_local_as_cfg = 0;
 		XFREE(MTYPE_BGP_NAME, peer->change_local_as_pretty);
 	}
 
@@ -8236,6 +8244,7 @@ int peer_local_as_unset(struct peer *peer)
 		UNSET_FLAG(member->flags, PEER_FLAG_LOCAL_AS_REPLACE_AS);
 		UNSET_FLAG(member->flags, PEER_FLAG_DUAL_AS);
 		member->change_local_as = 0;
+		member->change_local_as_cfg = 0;
 		XFREE(MTYPE_BGP_NAME, member->change_local_as_pretty);
 		peer_set_last_reset(member, PEER_DOWN_LOCAL_AS_CHANGE);
 
