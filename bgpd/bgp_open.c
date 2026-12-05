@@ -361,6 +361,8 @@ static int bgp_capability_mp(struct peer_connection *connection, struct capabili
 
 	/* Now safi remapped, and afi/safi are valid array indices */
 	peer->afc_recv[afi][safi] = 1;
+	/* the OPEN listed it (peer_af_activation_dynamic()) */
+	SET_FLAG(peer->af_cap[afi][safi], PEER_CAP_AF_OPEN_RCV);
 
 	if (peer->afc[afi][safi])
 		peer->afc_nego[afi][safi] = 1;
@@ -750,7 +752,15 @@ static int bgp_capability_addpath(struct peer_connection *connection, struct cap
 					peer->host, iana_afi2str(pkt_afi),
 					iana_safi2str(pkt_safi));
 			continue;
-		} else if (!peer->afc[afi][safi]) {
+		}
+
+		/* what the peer announced, also where we lack the family (bgpd.h) */
+		COND_FLAG(peer->af_cap[afi][safi], PEER_CAP_ADDPATH_AF_RX_OPEN_RCV,
+			  CHECK_FLAG(send_receive, BGP_ADDPATH_RX));
+		COND_FLAG(peer->af_cap[afi][safi], PEER_CAP_ADDPATH_AF_TX_OPEN_RCV,
+			  CHECK_FLAG(send_receive, BGP_ADDPATH_TX));
+
+		if (!peer->afc[afi][safi]) {
 			if (bgp_debug_neighbor_events(peer))
 				zlog_debug(
 					"%s Addr-family %s/%s(afi/safi) not enabled. Ignore the AddPath capability for this AFI/SAFI",
