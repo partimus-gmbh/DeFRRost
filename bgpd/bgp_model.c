@@ -29,6 +29,8 @@
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_io.h"
 #include "bgpd/bgp_model.h"
+#include "bgpd/bgp_model_neighbor.h"
+#include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_vty.h"
 
 #define BGP_BASE "/frr-bgp:bgp"
@@ -1523,8 +1525,11 @@ static void bgp_model_base_apply(const struct lyd_node *old, const struct lyd_no
 	} else if (is) {
 		bgp = bgp_get_default();
 	}
-	if (is && bgp && ret == BGP_CFG_OK)
+	if (is && bgp && ret == BGP_CFG_OK) {
 		bgp_model_settings_apply(bgp, new, all);
+		/* the neighbors after the instance rows */
+		bgp_model_neighbors_apply(bgp, new);
+	}
 	/*
 	 * The validation of the candidate refuses what the setters refuse. A
 	 * refusal here is a defect of that validation: say so loudly, the
@@ -1539,9 +1544,13 @@ static void bgp_model_base_apply(const struct lyd_node *old, const struct lyd_no
 /*
  * The base instance, then the views: the settings of the process are in
  * place before a view is made (base_apply), so that it listens with them.
+ * The sessions are held over the whole finish, instance rows included:
+ * each peer gets one session action at its end (bgp_session_hold.h).
  */
 static void bgp_model_base_finish(struct nb_cb_apply_finish_args *args)
 {
+	bgp_session_hold_scope();
+
 	if (args->deleted) {
 		bgp_model_base_apply(args->dnode, NULL);
 		bgp_model_views_apply(NULL);
@@ -1651,6 +1660,8 @@ static int bgp_model_defaults_change(void)
 {
 	const struct lyd_node *base = NULL;
 
+	/* one session action per peer, as in the finish */
+	bgp_session_hold_scope();
 	if (running_config->dnode)
 		base = yang_dnode_get(running_config->dnode, BGP_BASE);
 	if (!base)
