@@ -9,9 +9,10 @@ of a view is accepted and ignored.
 
 - The BGP of a tenant (/frr-services:services/l3vpn/frr-bgp:bgp): bgpd builds
   its instance leaves (bgp_model_vpn/). What it does not build yet is refused
-  by the path of the node (bgpd/bgp_model_rules.c, which mgmtd compiles): a
-  neighbor and the vpn-leaking of a family; it builds the rest of the
-  families. An l3vpn named "base" is refused.
+  by the path of the node (bgpd/bgp_model_rules.c, which mgmtd compiles): the
+  vpn-leaking of a family. It builds the neighbors and the rest of the
+  families; labeled unicast of a tenant's neighbor or neighbor-defaults is
+  refused as not of the family. An l3vpn named "base" is refused.
 - An l3vpn without BGP is taken: bgpd runs no instance for it.
 - Labeled unicast is a family of the base instance alone: a
   network of a view there, a view's neighbor and its neighbor-defaults
@@ -94,13 +95,38 @@ def labeled(data, family="ipv4-labeled-unicast"):
 
 # The root of the merge, its data, the text of the refusal, an id.
 CASES = [
+    # a tenant's neighbors are built, labeled unicast stays refused
     (
         SERVICES,
-        # remote-as: the YANG's must takes no neighbor without it or a
-        # peer-group; the rule names the first leaf the entry writes
-        tenant({"neighbor": [{"address": "192.0.2.9", "remote-as": 65009}]}),
-        TENANT + "neighbor[address='192.0.2.9']/remote-as: " + NOT_BUILT,
-        "tenant-neighbor",
+        tenant(
+            {
+                "neighbor": [
+                    dict(
+                        {"address": "192.0.2.9", "remote-as": 65009},
+                        **labeled({"admin-state": "enable"})
+                    )
+                ]
+            }
+        ),
+        TENANT
+        + "neighbor[address='192.0.2.9']/address-family/ipv4-labeled-unicast"
+        + "/admin-state: "
+        + NOT_OF_FAMILY,
+        "tenant-neighbor-labeled",
+    ),
+    (
+        SERVICES,
+        tenant(
+            {
+                "neighbor-defaults": labeled(
+                    {"admin-state": "enable"}, "ipv6-labeled-unicast"
+                )
+            }
+        ),
+        TENANT
+        + "neighbor-defaults/address-family/ipv6-labeled-unicast/admin-state: "
+        + NOT_OF_FAMILY,
+        "tenant-neighbor-defaults-labeled",
     ),
     (
         # a tenant's families are built, its leaking is not

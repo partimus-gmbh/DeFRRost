@@ -451,11 +451,10 @@ static void walk_cases(void)
 	accepted("walk: a peer-group of a view with its name only",
 		 BGP("\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010,"
 		     "\"peer-group\":[{\"name\":\"G\"}]}]"));
-	not_built("walk: a neighbor of the BGP of a tenant",
-		  "{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\",\"frr-bgp:bgp\":{"
-		  "\"neighbor\":[" NEIGHBOR_REMOTE "}]}}]}}",
-		  "/frr-services:services/l3vpn[name='t1']/frr-bgp:bgp"
-		  "/neighbor[address='192.0.2.2']/remote-as");
+	/* the neighbors of a tenant are built (tenant_cases()) */
+	accepted("walk: a neighbor of the BGP of a tenant",
+		 "{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\",\"frr-bgp:bgp\":{"
+		 "\"autonomous-system\":65010,\"neighbor\":[" NEIGHBOR_REMOTE "}]}}]}}");
 
 	refused("walk: remote-as from neither the neighbor nor its peer-group",
 		BGP("\"peer-group\":[{\"name\":\"G\"}],"
@@ -861,11 +860,13 @@ static void interface_walk_cases(void)
 		BGP("\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010,\"interface-neighbor\":[" INTERFACE_NEIGHBOR(
 			",\"remote-as\":\"external\"") "]}]"),
 		"view v1: /frr-bgp:bgp/view[name='v1']/interface-neighbor[interface='eth0']: " INTERFACE_VIEW);
-	not_built("interface walk: an interface neighbor of the BGP of a tenant",
-		  "{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\",\"frr-bgp:bgp\":{"
-		  "\"interface-neighbor\":[" INTERFACE_NEIGHBOR(",\"remote-as\":\"external\"") "]}}]}}",
-		  "/frr-services:services/l3vpn[name='t1']/frr-bgp:bgp/interface-neighbor[interface='eth0']/remote-as");
-	/* a capability and identity leaf, built: refused by its rule */
+	/* the interface neighbors of a tenant are built */
+	accepted("interface walk: an interface neighbor of the BGP of a tenant",
+		 "{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\",\"frr-bgp:bgp\":{"
+		 "\"autonomous-system\":65010,"
+		 "\"interface-neighbor\":[" INTERFACE_NEIGHBOR(
+			 ",\"remote-as\":\"external\"") "]}}]}}");
+	/* a capability leaf */
 	refused("interface walk: extended-next-hop false of an interface neighbor",
 		BGP("\"interface-neighbor\":[" INTERFACE_NEIGHBOR(
 			",\"remote-as\":\"external\",\"capability\":{\"extended-next-hop\":false}") "]"),
@@ -1136,6 +1137,10 @@ static bool family_of_kind(const char *path, const char *list_path)
 							: BGP_MODEL_AF_IN_BASE;
 	const char *prefix = "address-family/", *name, *slash;
 	char family[64];
+
+	/* the lists of the BGP of a tenant */
+	if (strstr(list_path, "/l3vpn/"))
+		kind = BGP_MODEL_AF_IN_TENANT;
 
 	if (strncmp(path, prefix, strlen(prefix)))
 		return true;
@@ -2003,6 +2008,98 @@ static void labeled_unicast_cases(void)
 		 BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{"
 		     "\"ipv4-unicast\":{\"admin-state\":\"disable\"},\"ipv4-labeled-unicast\":{\"admin-state\":\"enable\"}}}]"));
 }
+
+/* An l3vpn entry name with body as its BGP. */
+#define TENANT_L3VPN(name, body) "{\"name\":\"" name "\",\"frr-bgp:bgp\":{" body "}}"
+/* The base instance (AS 65001) with base, and the l3vpn entries l3vpns. */
+#define TENANT_TREE(base, l3vpns)                                                                 \
+	"{\"frr-bgp:bgp\":{\"autonomous-system\":65001" base "},"                                 \
+	"\"frr-services:services\":{\"l3vpn\":[" l3vpns "]}}"
+#define TENANT_PREFIX "l3vpn t1: neighbor 192.0.2.2: "
+#define TENANT_PATH   "/frr-services:services/l3vpn[name='t1']/frr-bgp:bgp/"
+#define TENANT_SHARED(name, first, second)                                                        \
+	"interface-neighbor " name " is in " first " and in " second                              \
+	": " BGP_MODEL_SHARED_INTERFACE
+#define TENANT_IFACE(name) "{\"interface\":\"" name "\",\"remote-as\":\"external\"}"
+
+/*
+ * The neighbors of the BGP of a tenant: built leaf by leaf and resolved
+ * inside the tenant, the rules that ask the session type with the AS the
+ * tenant runs with (its own, else the base instance's), labeled unicast not of the family, one
+ * address in the base instance and a tenant (each VRF has its own), and
+ * one interface the interface neighbor of one instance at most.
+ */
+static void tenant_cases(void)
+{
+	accepted("tenant: a group and a member of a tenant, with an override",
+		 TENANT_TREE("",
+			     TENANT_L3VPN("t1",
+					  "\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\",\"admin-state\":\"disable\"}],\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\",\"admin-state\":\"enable\",\"transport\":{\"passive-mode\":true}}]")));
+	refused("tenant: a member resolves the peer-group of its tenant, not the base instance's",
+		TENANT_TREE(",\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"}]",
+			    TENANT_L3VPN("t1",
+					 "\"peer-group\":[{\"name\":\"G\"}],\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]")),
+		TENANT_PREFIX REMOTE_AS_G);
+	refused("tenant: local-as of a tenant's neighbor is the base instance's AS the tenant runs with",
+		TENANT_TREE("", TENANT_L3VPN("t1", "\"neighbor\":[" NEIGHBOR_REMOTE
+						   ",\"local-as\":{\"as-number\":65001}}]")),
+		TENANT_PREFIX "local-as/as-number 65001 is the instance's autonomous-system");
+	accepted("tenant: local-as of a tenant's neighbor is the base instance's AS, the tenant has its own",
+		 TENANT_TREE("",
+			     TENANT_L3VPN("t1",
+					  "\"autonomous-system\":65010,\"neighbor\":[" NEIGHBOR_REMOTE
+					  ",\"local-as\":{\"as-number\":65001}}]")));
+	refused("tenant: route-reflector-client of an external neighbor of a tenant on the base instance's AS",
+		TENANT_TREE("",
+			    TENANT_L3VPN("t1",
+					 "\"neighbor\":[" NEIGHBOR_REMOTE
+					 ",\"address-family\":{\"ipv4-unicast\":{\"route-reflector-client\":true}}}]")),
+		"l3vpn t1: " FAMILY_NOT_INTERNAL("ipv4-unicast", "this one is external"));
+	accepted("tenant: route-reflector-client of a neighbor of the base instance's AS in a tenant",
+		 TENANT_TREE("",
+			     TENANT_L3VPN("t1",
+					  "\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65001,\"address-family\":{\"ipv4-unicast\":{\"route-reflector-client\":true}}}]")));
+	not_built("tenant: a neighbor leaf of a tenant that is not built",
+		  TENANT_TREE("",
+			      TENANT_L3VPN("t1",
+					   "\"neighbor\":[" NEIGHBOR_REMOTE
+					   ",\"address-family\":{\"ipv4-unicast\":{\"outbound-route-filter\":\"receive\"}}}]")),
+		  TENANT_PATH
+		  "neighbor[address='192.0.2.2']/address-family/ipv4-unicast/outbound-route-filter");
+	/*
+	 * IPv6: ipv4-unicast of neighbor-defaults is enabled at its default,
+	 * so the schema's must refuses IPv4 labeled unicast beside it before
+	 * any rule runs.
+	 */
+	refused("tenant: labeled unicast in the neighbor-defaults of a tenant",
+		TENANT_TREE("",
+			    TENANT_L3VPN("t1",
+					 "\"neighbor-defaults\":{\"address-family\":{\"ipv6-labeled-unicast\":{\"admin-state\":\"enable\"}}}")),
+		TENANT_PATH
+		"neighbor-defaults/address-family/ipv6-labeled-unicast/admin-state: " BGP_MODEL_NOT_OF_FAMILY);
+	accepted("tenant: one address in the base instance and a tenant",
+		 TENANT_TREE(",\"neighbor\":[" NEIGHBOR_REMOTE "}]",
+			     TENANT_L3VPN("t1", "\"neighbor\":[" NEIGHBOR_REMOTE "}]")));
+	refused("tenant: one interface in the base instance and a tenant",
+		TENANT_TREE(",\"interface-neighbor\":[" TENANT_IFACE("eth0") "]",
+			    TENANT_L3VPN("t1", "\"interface-neighbor\":[" TENANT_IFACE("eth0") "]")),
+		TENANT_SHARED("eth0", "the base instance", "l3vpn t1"));
+	refused("tenant: one interface in two tenants",
+		TENANT_TREE("",
+			    TENANT_L3VPN("t1",
+					 "\"interface-neighbor\":[" TENANT_IFACE(
+						 "eth1") "]") "," TENANT_L3VPN("t2",
+									       "\"interface-neighbor\":[" TENANT_IFACE(
+										       "eth1") "]")),
+		TENANT_SHARED("eth1", "l3vpn t1", "l3vpn t2"));
+	accepted("tenant: other interfaces in the base instance and two tenants",
+		 TENANT_TREE(",\"interface-neighbor\":[" TENANT_IFACE("eth0") "]",
+			     TENANT_L3VPN("t1",
+					  "\"interface-neighbor\":[" TENANT_IFACE(
+						  "eth1") "]") "," TENANT_L3VPN("t2",
+										"\"interface-neighbor\":[" TENANT_IFACE(
+											"eth2") "]")));
+}
 /*
  * The session side of a neighbor's families: the units
  * prefix-limit/ and addpath/send, the rules on values and on trees
@@ -2243,6 +2340,7 @@ int main(int argc, char **argv)
 	families_cases();
 	family_view_cases();
 	labeled_unicast_cases();
+	tenant_cases();
 	family_session_resolver_cases();
 	family_session_value_cases();
 	family_session_walk_cases();
@@ -2259,6 +2357,15 @@ int main(int argc, char **argv)
 	schema_cases("schema: every leaf below a view's peer-group is built or refused by its path",
 		     "/frr-bgp:bgp/view/peer-group",
 		     "/frr-bgp:bgp/view[name='v1']/peer-group[name='G']");
+	schema_cases("schema: every leaf below a tenant's neighbor is built or refused by its path",
+		     "/frr-services:services/l3vpn/frr-bgp:bgp/neighbor",
+		     TENANT_PATH "neighbor[address='192.0.2.2']");
+	schema_cases("schema: every leaf below a tenant's peer-group is built or refused by its path",
+		     "/frr-services:services/l3vpn/frr-bgp:bgp/peer-group",
+		     TENANT_PATH "peer-group[name='G']");
+	schema_cases("schema: every leaf below a tenant's interface neighbor is built or refused by its path",
+		     "/frr-services:services/l3vpn/frr-bgp:bgp/interface-neighbor",
+		     TENANT_PATH "interface-neighbor[interface='eth0']");
 
 	printf("end.\n");
 

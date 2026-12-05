@@ -272,6 +272,18 @@ CASES = [
     "labeled unicast: a neighbor of a view in multicast",
     "labeled unicast: a neighbor of a tenant in labeled unicast",
     "labeled unicast: a neighbor of the base instance in labeled unicast",
+    "tenant: a group and a member of a tenant, with an override",
+    "tenant: a member resolves the peer-group of its tenant, not the base instance's",
+    "tenant: local-as of a tenant's neighbor is the base instance's AS the tenant runs with",
+    "tenant: local-as of a tenant's neighbor is the base instance's AS, the tenant has its own",
+    "tenant: route-reflector-client of an external neighbor of a tenant on the base instance's AS",
+    "tenant: route-reflector-client of a neighbor of the base instance's AS in a tenant",
+    "tenant: a neighbor leaf of a tenant that is not built",
+    "tenant: labeled unicast in the neighbor-defaults of a tenant",
+    "tenant: one address in the base instance and a tenant",
+    "tenant: one interface in the base instance and a tenant",
+    "tenant: one interface in two tenants",
+    "tenant: other interfaces in the base instance and two tenants",
     "family session unit prefix-limit: the member's maximum leaves the group's options",
     "family session unit prefix-limit: the group's limit with its options where the member writes none",
     "family session unit addpath: the member's send leaves the group's count",
@@ -308,6 +320,9 @@ CASES = [
     "schema: every leaf below interface-neighbor is built or refused by its path",
     "schema: every leaf below a view's neighbor is built or refused by its path",
     "schema: every leaf below a view's peer-group is built or refused by its path",
+    "schema: every leaf below a tenant's neighbor is built or refused by its path",
+    "schema: every leaf below a tenant's peer-group is built or refused by its path",
+    "schema: every leaf below a tenant's interface neighbor is built or refused by its path",
 ]
 
 for case in CASES:
