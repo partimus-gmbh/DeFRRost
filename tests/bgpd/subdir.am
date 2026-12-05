@@ -1254,6 +1254,26 @@ nodist_tests_bgpd_test_bgp_model_evpn_rules_SOURCES = \
 	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_model_evpn_rules.py
+# the RD index claims of the model's bridge domains through the passes of a commit
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_evpn_claims
+endif
+tests_bgpd_test_bgp_model_evpn_claims_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_evpn_claims_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_evpn_claims_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_model_evpn_claims_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=_event_add_event \
+	# end
+tests_bgpd_test_bgp_model_evpn_claims_SOURCES = \
+	tests/bgpd/test_bgp_model_evpn_claims.c \
+	tests/bgpd/test_bgp_model_evpn_claims.h \
+	# end
+nodist_tests_bgpd_test_bgp_model_evpn_claims_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_evpn_claims.py
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_evpn_policy
 endif
