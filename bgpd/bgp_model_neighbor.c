@@ -51,34 +51,6 @@
 DEFINE_MTYPE_STATIC(BGPD, BGP_MODEL_NEIGHBOR, "BGP model neighbor apply");
 
 /*
- * families: the families neighbor-defaults has, with their value where no
- * layer writes one (the YANG defaults of neighbor-defaults, which a tree
- * always has).
- */
-static const struct {
-	const char *name;
-	afi_t afi;
-	safi_t safi;
-	bool dflt;
-} family_rows[] = {
-	{ "ipv4-unicast", AFI_IP, SAFI_UNICAST, true },
-	{ "ipv4-multicast", AFI_IP, SAFI_MULTICAST, false },
-	{ "ipv4-labeled-unicast", AFI_IP, SAFI_LABELED_UNICAST, false },
-	{ "ipv6-unicast", AFI_IP6, SAFI_UNICAST, false },
-	{ "ipv6-multicast", AFI_IP6, SAFI_MULTICAST, false },
-	{ "ipv6-labeled-unicast", AFI_IP6, SAFI_LABELED_UNICAST, false },
-	{ "ipv4-vpn", AFI_IP, SAFI_MPLS_VPN, false },
-	{ "ipv6-vpn", AFI_IP6, SAFI_MPLS_VPN, false },
-	{ "ipv4-flowspec", AFI_IP, SAFI_FLOWSPEC, false },
-	{ "ipv6-flowspec", AFI_IP6, SAFI_FLOWSPEC, false },
-	{ "l2vpn-evpn", AFI_L2VPN, SAFI_EVPN, false },
-	/* not in neighbor-defaults: disabled where no layer writes them */
-	{ "ipv4-unreachability", AFI_IP, SAFI_UNREACH, false },
-	{ "ipv6-unreachability", AFI_IP6, SAFI_UNREACH, false },
-	{ "link-state", AFI_BGP_LS, SAFI_BGP_LS, false },
-};
-
-/*
  * The plain on/off rows: one leaf, one peer flag, one setter pair that is
  * exact on a peer in no group. set and unset NULL: the flag setters of
  * bgp_neighbor_cfg.c (bgp_neighbor_flag_set() and _unset(), never for
@@ -307,7 +279,8 @@ struct neighbor_want {
 	bool soft_version_old;
 	bool soft_version_new;
 	/* families */
-	bool families[array_size(family_rows)];
+	/* by enum bgp_model_fam (the table of the families, bgp_model.h) */
+	bool families[BGP_MODEL_FAM_COUNT];
 	/* plain rows */
 	bool flags[array_size(flag_rows)];
 	uint32_t connect_retry;
@@ -375,7 +348,7 @@ struct neighbor_plan {
 
 /*
  * The owner of each leaf of the table, as this file applies it. The
- * families are checked against family_rows[].
+ * families are checked against the table of the families (bgp_model.h).
  */
 static const struct {
 	const char *path;
@@ -444,9 +417,9 @@ static bool owner_here(const char *path, enum bgp_model_owner *owner)
 			*owner = BGP_MODEL_PLAIN;
 			return true;
 		}
-	for (i = 0; i < array_size(family_rows); i++) {
+	for (i = 0; i < BGP_MODEL_FAM_COUNT; i++) {
 		snprintfrr(family, sizeof(family), "address-family/%s/admin-state",
-			   family_rows[i].name);
+			   bgp_model_fam(i)->name);
 		if (!strcmp(family, path)) {
 			*owner = BGP_MODEL_FAMILIES;
 			return true;
@@ -483,7 +456,7 @@ static void owners_check(void)
 			bgp_model_owner_name(bgp_model_neighbor_leaves[i].owner));
 	}
 	/* the leaves this file applies, every table of rows added */
-	applies = array_size(owned) + array_size(flag_rows) + array_size(family_rows);
+	applies = array_size(owned) + array_size(flag_rows) + BGP_MODEL_FAM_COUNT;
 	applies += array_size(switch_rows) + array_size(link_id_rows);
 	applies += CAPABILITY_LEAVES_COUNT;
 	applies += bgp_model_neighbor_af_count();
@@ -972,11 +945,10 @@ static void v6only_apply(struct bgp *bgp, const struct neighbor_want *want)
 		&out);
 }
 
-
-/* Whether the family of family_rows[row] is one of entry's (bgp_model_entry_has_family()). */
-static bool family_of_entry(const struct lyd_node *entry, size_t row)
+/* Whether the family fam is one of entry's (bgp_model_entry_has_family()). */
+static bool family_of_entry(const struct lyd_node *entry, enum bgp_model_fam fam)
 {
-	return bgp_model_entry_has_family(entry, family_rows[row].name);
+	return bgp_model_entry_has_family(entry, bgp_model_fam(fam)->name);
 }
 
 /*
@@ -1028,17 +1000,18 @@ static void neighbor_resolve(struct bgp *bgp, const struct lyd_node *entry,
 					  false);
 	bgp_model_soft_version_flags(on, latest, &want->soft_version_old, &want->soft_version_new);
 
-	for (i = 0; i < array_size(family_rows); i++) {
+	for (i = 0; i < BGP_MODEL_FAM_COUNT; i++) {
 		/* a family of the base instance only is not one of a view's neighbor */
 		if (!family_of_entry(entry, i)) {
 			want->families[i] = false;
 			continue;
 		}
 		snprintfrr(path, sizeof(path), "address-family/%s/admin-state",
-			   family_rows[i].name);
+			   bgp_model_fam(i)->name);
 		want->families[i] = bgp_model_inherited_is(&layers, path, "enable",
-							   family_rows[i].dflt ? "enable"
-									       : "disable");
+							   bgp_model_fam(i)->defaults_enable
+								   ? "enable"
+								   : "disable");
 	}
 
 	for (i = 0; i < array_size(flag_rows); i++) {
@@ -1101,9 +1074,9 @@ static void families_plan(const struct peer *peer, const struct neighbor_want *w
 	safi_t safi;
 	size_t i;
 
-	for (i = 0; i < array_size(family_rows); i++) {
-		afi = family_rows[i].afi;
-		safi = family_rows[i].safi;
+	for (i = 0; i < BGP_MODEL_FAM_COUNT; i++) {
+		afi = bgp_model_fam(i)->afi;
+		safi = bgp_model_fam(i)->safi;
 		if (peer->afc[afi][safi] && !want->families[i])
 			deactivate = true;
 		else if (!peer->afc[afi][safi] && want->families[i])
@@ -1759,22 +1732,22 @@ static void families_apply(const struct neighbor_want *want)
 	safi_t safi;
 	size_t i;
 
-	for (i = 0; i < array_size(family_rows); i++) {
-		afi = family_rows[i].afi;
-		safi = family_rows[i].safi;
+	for (i = 0; i < BGP_MODEL_FAM_COUNT; i++) {
+		afi = bgp_model_fam(i)->afi;
+		safi = bgp_model_fam(i)->safi;
 		if (!peer->afc[afi][safi] || want->families[i])
 			continue;
 		snprintfrr(path, sizeof(path), "address-family/%s/admin-state",
-			   family_rows[i].name);
+			   bgp_model_fam(i)->name);
 		applied_code(want->address, path, peer_deactivate(peer, afi, safi));
 	}
-	for (i = 0; i < array_size(family_rows); i++) {
-		afi = family_rows[i].afi;
-		safi = family_rows[i].safi;
+	for (i = 0; i < BGP_MODEL_FAM_COUNT; i++) {
+		afi = bgp_model_fam(i)->afi;
+		safi = bgp_model_fam(i)->safi;
 		if (peer->afc[afi][safi] || !want->families[i])
 			continue;
 		snprintfrr(path, sizeof(path), "address-family/%s/admin-state",
-			   family_rows[i].name);
+			   bgp_model_fam(i)->name);
 		applied_code(want->address, path, peer_activate(peer, afi, safi));
 	}
 }
@@ -2202,19 +2175,19 @@ static void families_release(const struct neighbor_want *want)
 	safi_t safi;
 	size_t i;
 
-	for (i = 0; i < array_size(family_rows); i++)
-		if (!peer->afc[family_rows[i].afi][family_rows[i].safi])
+	for (i = 0; i < BGP_MODEL_FAM_COUNT; i++)
+		if (!peer->afc[bgp_model_fam(i)->afi][bgp_model_fam(i)->safi])
 			off.families[i] = false;
 	families_plan(peer, &off, &plan);
 	if (plan.action != BGP_SESSION_NONE)
 		bgp_session_plan(peer, plan.action, plan.reason, plan.text);
-	for (i = 0; i < array_size(family_rows); i++) {
-		afi = family_rows[i].afi;
-		safi = family_rows[i].safi;
+	for (i = 0; i < BGP_MODEL_FAM_COUNT; i++) {
+		afi = bgp_model_fam(i)->afi;
+		safi = bgp_model_fam(i)->safi;
 		if (!peer->afc[afi][safi] || want->families[i])
 			continue;
 		snprintfrr(path, sizeof(path), "address-family/%s/admin-state",
-			   family_rows[i].name);
+			   bgp_model_fam(i)->name);
 		applied_code(want->address, path, peer_deactivate(peer, afi, safi));
 	}
 }

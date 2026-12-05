@@ -90,14 +90,17 @@ _Static_assert(BGP_MODEL_DAMP_REUSE == DEFAULT_REUSE, "the reuse threshold of th
 _Static_assert(BGP_MODEL_DAMP_SUPPRESS == DEFAULT_SUPPRESS,
 	       "the suppress threshold of the rules is bgpd's");
 
-/* The kinds of family, as bits: which leaves a family has (the nodes of the classic CLI). */
-#define FAM_UNICAST  0x01 /* unicast, multicast, labeled unicast */
-#define FAM_VPN	     0x02
-#define FAM_EVPN     0x04
-#define FAM_FLOWSPEC 0x08
-#define FAM_V6U	     0x10 /* IPv6 unicast alone */
-#define FAM_UNREACH  0x20
-#define FAM_LS	     0x40
+/*
+ * The kinds of family, as bits: which leaves a family has (the nodes of the
+ * classic CLI), the leaves of its row in the table of the families
+ * (bgp_model.h).
+ */
+#define FAM_UNICAST  BGP_MODEL_FAM_LEAVES_UNICAST /* unicast, multicast, labeled unicast */
+#define FAM_VPN	     BGP_MODEL_FAM_LEAVES_VPN
+#define FAM_EVPN     BGP_MODEL_FAM_LEAVES_EVPN
+#define FAM_FLOWSPEC BGP_MODEL_FAM_LEAVES_FLOWSPEC
+#define FAM_V6U	     BGP_MODEL_FAM_LEAVES_V6U /* IPv6 unicast alone */
+#define FAM_UNREACH  BGP_MODEL_FAM_LEAVES_UNREACH
 
 #define IN_EVERY  (FAM_UNICAST | FAM_VPN | FAM_EVPN | FAM_FLOWSPEC)
 #define IN_ROUTES (FAM_UNICAST | FAM_VPN | FAM_EVPN)
@@ -106,30 +109,8 @@ _Static_assert(BGP_MODEL_DAMP_SUPPRESS == DEFAULT_SUPPRESS,
 #define IN_LIMITS  (IN_ROUTES | FAM_UNREACH)
 #define IN_OUT_MAX (IN_TABLES | FAM_UNREACH)
 
-/* The families of a neighbor: the ones of neighbor-defaults, then unreachability and link-state. */
-static const struct af_family {
-	const char *name;
-	afi_t afi;
-	safi_t safi;
-	unsigned int kind;
-} af_families[] = {
-	{ "ipv4-unicast", AFI_IP, SAFI_UNICAST, FAM_UNICAST },
-	{ "ipv4-multicast", AFI_IP, SAFI_MULTICAST, FAM_UNICAST },
-	{ "ipv4-labeled-unicast", AFI_IP, SAFI_LABELED_UNICAST, FAM_UNICAST },
-	{ "ipv6-unicast", AFI_IP6, SAFI_UNICAST, FAM_UNICAST | FAM_V6U },
-	{ "ipv6-multicast", AFI_IP6, SAFI_MULTICAST, FAM_UNICAST },
-	{ "ipv6-labeled-unicast", AFI_IP6, SAFI_LABELED_UNICAST, FAM_UNICAST },
-	{ "ipv4-vpn", AFI_IP, SAFI_MPLS_VPN, FAM_VPN },
-	{ "ipv6-vpn", AFI_IP6, SAFI_MPLS_VPN, FAM_VPN },
-	{ "ipv4-flowspec", AFI_IP, SAFI_FLOWSPEC, FAM_FLOWSPEC },
-	{ "ipv6-flowspec", AFI_IP6, SAFI_FLOWSPEC, FAM_FLOWSPEC },
-	{ "l2vpn-evpn", AFI_L2VPN, SAFI_EVPN, FAM_EVPN },
-	{ "ipv4-unreachability", AFI_IP, SAFI_UNREACH, FAM_UNREACH },
-	{ "ipv6-unreachability", AFI_IP6, SAFI_UNREACH, FAM_UNREACH },
-	{ "link-state", AFI_BGP_LS, SAFI_BGP_LS, FAM_LS },
-};
-
-#define AF_COUNT array_size(af_families)
+/* the families of a neighbor: every one of the table of the families (bgp_model.h) */
+#define AF_COUNT BGP_MODEL_FAM_COUNT
 
 /*
  * The plain rows of one flag: the flag set where the leaf resolves true,
@@ -293,7 +274,7 @@ struct af_want {
 
 static bool has_leaf(size_t fam, unsigned int in)
 {
-	return CHECK_FLAG(af_families[fam].kind, in);
+	return CHECK_FLAG(bgp_model_fam(fam)->leaves, in);
 }
 
 bool bgp_model_neighbor_af_owner(const char *path, enum bgp_model_owner *owner)
@@ -303,8 +284,9 @@ bool bgp_model_neighbor_af_owner(const char *path, enum bgp_model_owner *owner)
 	if (strncmp(path, "address-family/", prefix))
 		return false;
 	for (fam = 0; fam < AF_COUNT; fam++) {
-		len = strlen(af_families[fam].name);
-		if (strncmp(path + prefix, af_families[fam].name, len) || path[prefix + len] != '/')
+		len = strlen(bgp_model_fam(fam)->name);
+		if (strncmp(path + prefix, bgp_model_fam(fam)->name, len) ||
+		    path[prefix + len] != '/')
 			continue;
 		path += prefix + len + 1;
 		for (i = 0; i < array_size(af_flag_rows); i++)
@@ -343,7 +325,7 @@ size_t bgp_model_neighbor_af_count(void)
  */
 static const char *af_path(char *buf, size_t size, size_t fam, const char *path)
 {
-	snprintfrr(buf, size, "address-family/%s/%s", af_families[fam].name, path);
+	snprintfrr(buf, size, "address-family/%s/%s", bgp_model_fam(fam)->name, path);
 	return buf;
 }
 
@@ -381,7 +363,7 @@ static bool af_any(const struct bgp_model_layers *layers, size_t fam)
 {
 	char container[XPATH_MAXLEN];
 
-	snprintfrr(container, sizeof(container), "address-family/%s", af_families[fam].name);
+	snprintfrr(container, sizeof(container), "address-family/%s", bgp_model_fam(fam)->name);
 	return bgp_model_written(layers->own, container) ||
 	       bgp_model_written(layers->group, container);
 }
@@ -507,7 +489,7 @@ static void family_resolve(const struct bgp_model_layers *layers, size_t fam, st
 		COND_FLAG(want->flags, PEER_FLAG_NEXTHOP_UNCHANGED,
 			  bgp_model_next_hop_unchanged(any && af_written(layers, fam, UNCHANGED),
 						       any && af_bool(layers, fam, UNCHANGED, false),
-						       rs, af_families[fam].safi == SAFI_EVPN,
+						       rs, bgp_model_fam(fam)->safi == SAFI_EVPN,
 						       self, force));
 	}
 
@@ -550,31 +532,27 @@ static void family_resolve(const struct bgp_model_layers *layers, size_t fam, st
 }
 
 /*
- * The family of afi and safi among af_families[], into *found. false for
- * every other pair bgpd has: encapsulation and the pairs of no family.
- * Total: a pair from the peer or from another table never stops bgpd.
+ * The family of afi and safi in the table of the families, into *found.
+ * false for every other pair bgpd has: encapsulation and the pairs of no
+ * family. Total: a pair from the peer or from another table never stops
+ * bgpd (bgp_model_fam_by_pair()).
  */
 static bool family_find(afi_t afi, safi_t safi, size_t *found)
 {
-	size_t fam;
-
-	for (fam = 0; fam < AF_COUNT; fam++)
-		if (af_families[fam].afi == afi && af_families[fam].safi == safi) {
-			*found = fam;
-			return true;
-		}
-	return false;
+	*found = bgp_model_fam_by_pair(afi, safi);
+	return *found < AF_COUNT;
 }
 
 /*
  * The labeled unicast whose routes the slot of fam receives (see above),
  * into *lu: only for a unicast whose AFI has labeled unicast, false for
- * every other family (multicast, VPN, flowspec, l2vpn-evpn).
+ * every other family (multicast, VPN, flowspec, l2vpn-evpn):
+ * bgp_model_fam_labeled(), from the receive RIB of the rows.
  */
 static bool labeled_of(size_t fam, size_t *lu)
 {
-	return af_families[fam].safi == SAFI_UNICAST &&
-	       family_find(af_families[fam].afi, SAFI_LABELED_UNICAST, lu);
+	*lu = bgp_model_fam_labeled(fam);
+	return *lu < AF_COUNT;
 }
 
 const char *bgp_model_neighbor_af_family(afi_t afi, safi_t safi, const char **labeled)
@@ -585,8 +563,8 @@ const char *bgp_model_neighbor_af_family(afi_t afi, safi_t safi, const char **la
 	if (!family_find(afi, safi, &fam))
 		return NULL;
 	if (labeled_of(fam, &lu))
-		*labeled = af_families[lu].name;
-	return af_families[fam].name;
+		*labeled = bgp_model_fam(lu)->name;
+	return bgp_model_fam(fam)->name;
 }
 
 /*
@@ -627,7 +605,7 @@ static void wants_resolve(const struct bgp_model_layers *layers, struct af_want 
 	size_t fam, lu;
 
 	for (fam = 0; fam < AF_COUNT; fam++) {
-		if (bgp_model_entry_has_family(layers->own, af_families[fam].name))
+		if (bgp_model_entry_has_family(layers->own, bgp_model_fam(fam)->name))
 			family_resolve(layers, fam, &wants[fam]);
 		else
 			memset(&wants[fam], 0, sizeof(wants[fam]));
@@ -648,13 +626,13 @@ static void wants_free(struct af_want *wants)
 /* What the peer holds of the family. */
 static bool held(const struct peer *peer, size_t fam, uint64_t flag)
 {
-	return CHECK_FLAG(peer->af_flags[af_families[fam].afi][af_families[fam].safi], flag);
+	return CHECK_FLAG(peer->af_flags[bgp_model_fam(fam)->afi][bgp_model_fam(fam)->safi], flag);
 }
 
 static bool weight_differs(const struct peer *peer, size_t fam, const struct af_want *want)
 {
-	afi_t afi = af_families[fam].afi;
-	safi_t safi = af_families[fam].safi;
+	afi_t afi = bgp_model_fam(fam)->afi;
+	safi_t safi = bgp_model_fam(fam)->safi;
 
 	if (!want->weight)
 		return held(peer, fam, PEER_FLAG_WEIGHT);
@@ -664,8 +642,8 @@ static bool weight_differs(const struct peer *peer, size_t fam, const struct af_
 /* The setters replay inbound where the value they hold changes (peer_weight_set(), _unset()). */
 static bool weight_replays(const struct peer *peer, size_t fam, const struct af_want *want)
 {
-	afi_t afi = af_families[fam].afi;
-	safi_t safi = af_families[fam].safi;
+	afi_t afi = bgp_model_fam(fam)->afi;
+	safi_t safi = bgp_model_fam(fam)->safi;
 
 	if (!want->weight)
 		return held(peer, fam, PEER_FLAG_WEIGHT);
@@ -677,14 +655,14 @@ static bool pmax_out_differs(const struct peer *peer, size_t fam, const struct a
 	if (!want->pmax_out)
 		return held(peer, fam, PEER_FLAG_MAX_PREFIX_OUT);
 	return !held(peer, fam, PEER_FLAG_MAX_PREFIX_OUT) ||
-	       peer->pmax_out[af_families[fam].afi][af_families[fam].safi] != want->pmax_out;
+	       peer->pmax_out[bgp_model_fam(fam)->afi][bgp_model_fam(fam)->safi] != want->pmax_out;
 }
 
 /* allow-own-as: the flag, origin or the number; a route-map is never the model's here. */
 static bool allowas_differs(const struct peer *peer, size_t fam, const struct af_want *want)
 {
-	afi_t afi = af_families[fam].afi;
-	safi_t safi = af_families[fam].safi;
+	afi_t afi = bgp_model_fam(fam)->afi;
+	safi_t safi = bgp_model_fam(fam)->safi;
 	bool has = held(peer, fam, PEER_FLAG_ALLOWAS_IN);
 
 	if (!want->allowas)
@@ -699,7 +677,7 @@ static bool allowas_differs(const struct peer *peer, size_t fam, const struct af
 
 static bool soo_differs(const struct peer *peer, size_t fam, const struct af_want *want)
 {
-	const struct ecommunity *has = peer->soo[af_families[fam].afi][af_families[fam].safi];
+	const struct ecommunity *has = peer->soo[bgp_model_fam(fam)->afi][bgp_model_fam(fam)->safi];
 
 	if (!want->soo)
 		return held(peer, fam, PEER_FLAG_SOO);
@@ -710,7 +688,8 @@ static bool soo_differs(const struct peer *peer, size_t fam, const struct af_wan
 /* dampening: the configuration bgpd holds against the effective values, in seconds there. */
 static bool damp_differs(const struct peer *peer, size_t fam, const struct af_want *want)
 {
-	const struct bgp_damp_config *bdc = peer->damp[af_families[fam].afi][af_families[fam].safi];
+	const struct bgp_damp_config *bdc =
+		peer->damp[bgp_model_fam(fam)->afi][bgp_model_fam(fam)->safi];
 
 	if (!want->damp)
 		return bdc != NULL;
@@ -730,14 +709,14 @@ static void plan_raise(enum bgp_session_action *action, uint8_t *reason, uint8_t
 /* Whether fam writes the addpath send slot: every family with addpath but labeled unicast. */
 static bool owns_send_slot(size_t fam)
 {
-	return has_leaf(fam, IN_ROUTES) && af_families[fam].safi != SAFI_LABELED_UNICAST;
+	return has_leaf(fam, IN_ROUTES) && bgp_model_fam(fam)->safi != SAFI_LABELED_UNICAST;
 }
 
 /* The prefix limit bgpd holds against the resolved one, its options included. */
 static bool pmax_differs(const struct peer *peer, size_t fam, const struct af_want *want)
 {
-	afi_t afi = af_families[fam].afi;
-	safi_t safi = af_families[fam].safi;
+	afi_t afi = bgp_model_fam(fam)->afi;
+	safi_t safi = bgp_model_fam(fam)->safi;
 
 	if (!want->pmax)
 		return held(peer, fam, PEER_FLAG_MAX_PREFIX);
@@ -751,14 +730,15 @@ static bool pmax_differs(const struct peer *peer, size_t fam, const struct af_wa
 /* The send type of the slot differs: the OPEN carries it, a change resets. */
 static bool addpath_type_differs(const struct peer *peer, size_t fam, const struct af_want *want)
 {
-	return peer->addpath_type[af_families[fam].afi][af_families[fam].safi] != want->addpath;
+	return peer->addpath_type[bgp_model_fam(fam)->afi][bgp_model_fam(fam)->safi] !=
+	       want->addpath;
 }
 
 /* The type or, for best-selected, the count (not in the OPEN: no reset, bgp_addpath.c). */
 static bool addpath_differs(const struct peer *peer, size_t fam, const struct af_want *want)
 {
-	afi_t afi = af_families[fam].afi;
-	safi_t safi = af_families[fam].safi;
+	afi_t afi = bgp_model_fam(fam)->afi;
+	safi_t safi = bgp_model_fam(fam)->safi;
 
 	return addpath_type_differs(peer, fam, want) ||
 	       (want->addpath == BGP_ADDPATH_BEST_SELECTED &&
@@ -776,7 +756,7 @@ static bool paths_limit_differs(const struct peer *peer, size_t fam, const struc
 	if (!want->paths_limit)
 		return held(peer, fam, PEER_FLAG_ADDPATH_RX_PATHS_LIMIT);
 	return !held(peer, fam, PEER_FLAG_ADDPATH_RX_PATHS_LIMIT) ||
-	       peer->addpath_paths_limit[af_families[fam].afi][af_families[fam].safi].send !=
+	       peer->addpath_paths_limit[bgp_model_fam(fam)->afi][bgp_model_fam(fam)->safi].send !=
 		       want->paths_limit;
 }
 
@@ -791,7 +771,7 @@ static bool paths_limit_differs(const struct peer *peer, size_t fam, const struc
  */
 static bool replay_resets(const struct peer *peer, safi_t safi, size_t fam, bool refill, bool soft)
 {
-	afi_t afi = af_families[fam].afi;
+	afi_t afi = bgp_model_fam(fam)->afi;
 
 	if (!bgp_peer_in_negotiated(peer, afi, safi) || CHECK_FLAG(peer->cap, PEER_CAP_REFRESH_RCV))
 		return false;
@@ -836,7 +816,8 @@ static void session_plan(const struct peer *peer, const struct af_want *wants,
 		rx = rx_differs(peer, fam, &wants[fam]);
 		limit = paths_limit_differs(peer, fam, &wants[fam]);
 		/* an Established session keeps what it did not negotiate (peer_change_action()) */
-		nego = bgp_peer_in_negotiated(peer, af_families[fam].afi, af_families[fam].safi);
+		nego = bgp_peer_in_negotiated(peer, bgp_model_fam(fam)->afi,
+					      bgp_model_fam(fam)->safi);
 		resets = resets || (nego && (type || rx || (limit && !dynamic)));
 		carried = carried || type || rx || limit;
 	}
@@ -847,8 +828,8 @@ static void session_plan(const struct peer *peer, const struct af_want *wants,
 /* The setter of the send type of the slot; none is the all-paths removal (type none). */
 static enum bgp_cfg_result addpath_call(struct peer *peer, size_t fam, const struct af_want *want)
 {
-	afi_t afi = af_families[fam].afi;
-	safi_t safi = af_families[fam].safi;
+	afi_t afi = bgp_model_fam(fam)->afi;
+	safi_t safi = bgp_model_fam(fam)->safi;
 
 	switch (want->addpath) {
 	case BGP_ADDPATH_ALL:
@@ -899,8 +880,8 @@ static void af_plan(struct peer *peer, const struct af_want *wants)
 		 * activation, the setters reset and replay nothing for it
 		 * (peer_change_action(), bgp_peer_in_replay()).
 		 */
-		if (!want->present ||
-		    !bgp_peer_in_negotiated(peer, af_families[fam].afi, af_families[fam].safi))
+		if (!want->present || !bgp_peer_in_negotiated(peer, bgp_model_fam(fam)->afi,
+							      bgp_model_fam(fam)->safi))
 			continue;
 		/* a flag no row of the family owns is not compared */
 		if (CHECK_FLAG(want->owned, PEER_FLAG_REFLECTOR_CLIENT) &&
@@ -919,11 +900,11 @@ static void af_plan(struct peer *peer, const struct af_want *wants)
 			plan_raise(&action, &reason, PEER_DOWN_CEASE_CONFIG_CHANGE);
 		soft = CHECK_FLAG(want->flags, PEER_FLAG_SOFT_RECONFIG);
 		if (soft && !held(peer, fam, PEER_FLAG_SOFT_RECONFIG) &&
-		    replay_resets(peer, af_families[fam].safi, fam, true, false))
+		    replay_resets(peer, bgp_model_fam(fam)->safi, fam, true, false))
 			plan_raise(&action, &reason, PEER_DOWN_CEASE_CONFIG_CHANGE);
 		in = (has_leaf(fam, IN_TABLES) && weight_replays(peer, fam, want)) ||
 		     (has_leaf(fam, IN_LIMITS) && allowas_differs(peer, fam, want));
-		if (in && replay_resets(peer, af_families[fam].safi, fam, false, soft))
+		if (in && replay_resets(peer, bgp_model_fam(fam)->safi, fam, false, soft))
 			plan_raise(&action, &reason, PEER_DOWN_CEASE_CONFIG_CHANGE);
 		/* the replay of labeled unicast beside it (lu_replay()), unicast only */
 		if (want->lu_source && labeled_of(fam, &lu) && allowas_differs(peer, fam, want) &&
@@ -944,7 +925,7 @@ static void applied(const char *address, size_t fam, const char *path, enum bgp_
 	bgp_model_out_line(out, text, sizeof(text));
 	if (ret != BGP_CFG_OK)
 		zlog_err("BGP model: neighbor %s: address-family/%s/%s was not applied (%s)",
-			 address, af_families[fam].name, path, text);
+			 address, bgp_model_fam(fam)->name, path, text);
 }
 
 /* One flag of a plain row or of the next-hop owner, set or removed. */
@@ -952,8 +933,8 @@ static void flag_call(struct peer *peer, const char *address, size_t fam, const 
 		      uint64_t flag, bool set)
 {
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
-	afi_t afi = af_families[fam].afi;
-	safi_t safi = af_families[fam].safi;
+	afi_t afi = bgp_model_fam(fam)->afi;
+	safi_t safi = bgp_model_fam(fam)->safi;
 
 	applied(address, fam, path,
 		set ? bgp_neighbor_af_flag_set(peer, afi, safi, flag, &out)
@@ -977,7 +958,7 @@ static void value_call(const char *address, size_t fam, const char *path, enum b
 static void lu_replay(struct peer *peer, size_t fam, const struct af_want *want)
 {
 	if (want->lu_source)
-		peer_on_policy_change(peer, af_families[fam].afi, SAFI_LABELED_UNICAST, 0);
+		peer_on_policy_change(peer, bgp_model_fam(fam)->afi, SAFI_LABELED_UNICAST, 0);
 }
 
 /*
@@ -990,8 +971,8 @@ static void lu_replay(struct peer *peer, size_t fam, const struct af_want *want)
 static void session_release(struct peer *peer, const char *address, size_t fam,
 			    const struct af_want *want)
 {
-	afi_t afi = af_families[fam].afi;
-	safi_t safi = af_families[fam].safi;
+	afi_t afi = bgp_model_fam(fam)->afi;
+	safi_t safi = bgp_model_fam(fam)->safi;
 
 	if (has_leaf(fam, IN_LIMITS) && !want->pmax && held(peer, fam, PEER_FLAG_MAX_PREFIX))
 		value_call(address, fam, "prefix-limit",
@@ -1022,8 +1003,8 @@ static void session_release(struct peer *peer, const char *address, size_t fam,
 static void session_apply(struct peer *peer, const char *address, size_t fam,
 			  const struct af_want *want)
 {
-	afi_t afi = af_families[fam].afi;
-	safi_t safi = af_families[fam].safi;
+	afi_t afi = bgp_model_fam(fam)->afi;
+	safi_t safi = bgp_model_fam(fam)->safi;
 
 	if (has_leaf(fam, IN_LIMITS) && want->pmax && pmax_differs(peer, fam, want))
 		value_call(address, fam, "prefix-limit",
@@ -1052,8 +1033,8 @@ static void session_apply(struct peer *peer, const char *address, size_t fam,
 static void family_release(struct peer *peer, const char *address, size_t fam,
 			   const struct af_want *want)
 {
-	afi_t afi = af_families[fam].afi;
-	safi_t safi = af_families[fam].safi;
+	afi_t afi = bgp_model_fam(fam)->afi;
+	safi_t safi = bgp_model_fam(fam)->safi;
 	size_t i;
 
 	/* the next hop in its order, next-hop-unchanged last */
@@ -1108,8 +1089,8 @@ static void family_apply(struct peer *peer, const char *address, size_t fam,
 			 const struct af_want *want)
 {
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
-	afi_t afi = af_families[fam].afi;
-	safi_t safi = af_families[fam].safi;
+	afi_t afi = bgp_model_fam(fam)->afi;
+	safi_t safi = bgp_model_fam(fam)->safi;
 	uint64_t flag;
 	bool wanted;
 	size_t i;
