@@ -1,0 +1,873 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The settings of a neighbor of the base instance or of a view in its
+ * address families, in the model: the policy side, see bgp_model_neighbor.h.
+ * bgpd does not build the session side (prefix-limit, addpath, the families
+ * of unreachability and link-state) and the leaves that name a route-map,
+ * list or filter: the shared rules refuse them as not built.
+ *
+ * Each leaf resolves over the layers of its neighbor (bgp_model_inherited():
+ * own, peer-group; neighbor-defaults has no such leaf) and is compared with
+ * what the peer holds as configuration. bgpd stores the settings of a
+ * family that is not active as well, so every family of the tree is
+ * applied, active or not. A family the neighbor's entry does not have (a
+ * neighbor of a view has six) is neither read nor applied: the model does
+ * not own its slots. Owners, by what bgpd stores:
+ * - plain rows: one leaf, one flag (af_flag_rows[]), or one leaf, one value
+ *   with its setter pair (weight, advertised-prefix-limit,
+ *   default-originate/enabled);
+ * - the next hop, one owner per family: route-server-client,
+ *   next-hop-self/enabled and force, and next-hop-unchanged, which is
+ *   send-unchanged/next-hop where a layer writes it, else derived
+ *   (bgp_model_next_hop_unchanged()); set in the order route-server-client,
+ *   self, force, next-hop-unchanged last, so that the side effects of
+ *   peer_af_flag_modify() on next-hop-unchanged (route-server-client,
+ *   next-hop-self in l2vpn-evpn) end as the tree says;
+ * - remove-private-as: one of four flags;
+ * - allow-own-as, site-of-origin and dampening: a route of labeled unicast
+ *   is received into unicast (bgp_update()), which reads these three from
+ *   the unicast slot of its AFI. The unicast slot takes them from the one
+ *   of unicast and labeled unicast that resolves enabled (the shared rules
+ *   allow one), else from unicast; the labeled unicast slot holds no
+ *   allow-own-as and no dampening (nothing reads them). site-of-origin is
+ *   also read when routes go out, in the slot of the family that sends
+ *   them (subgroup_announce_check()): the labeled unicast slot holds its
+ *   own site-of-origin as well.
+ *
+ * Two passes inside the hold of the commit: pass R, before the rows of
+ * the neighbor's instance (bgp_model_settings_apply()) and so before the
+ * neighbors' owners, which run after the rows of every instance, plans the
+ * session action of every change of the commit and removes what goes,
+ * under the sort the neighbor had (bgpd refuses the removal of
+ * route-reflector-client, as-override and remove-private-as by the sort,
+ * peer_af_flag_modify()); pass I, after the neighbor's owners (the sort is
+ * final), sets what comes.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "log.h"
+#include "printfrr.h"
+#include "yang.h"
+#include "yang_wrappers.h"
+
+#include "bgpd/bgpd.h"
+#include "bgpd/bgp_cfg.h"
+#include "bgpd/bgp_damp.h"
+#include "bgpd/bgp_ecommunity.h"
+#include "bgpd/bgp_model.h"
+#include "bgpd/bgp_model_neighbor.h"
+#include "bgpd/bgp_neighbor_cfg.h"
+#include "bgpd/bgp_session_hold.h"
+
+/* The thresholds the shared rules take where the tree writes none are bgpd's. */
+_Static_assert(BGP_MODEL_DAMP_REUSE == DEFAULT_REUSE, "the reuse threshold of the rules is bgpd's");
+_Static_assert(BGP_MODEL_DAMP_SUPPRESS == DEFAULT_SUPPRESS,
+	       "the suppress threshold of the rules is bgpd's");
+
+/* The kinds of family, as bits: which leaves a family has (the nodes of the classic CLI). */
+#define FAM_UNICAST  0x01 /* unicast, multicast, labeled unicast */
+#define FAM_VPN	     0x02
+#define FAM_EVPN     0x04
+#define FAM_FLOWSPEC 0x08
+#define FAM_V6U	     0x10 /* IPv6 unicast alone */
+
+#define IN_EVERY  (FAM_UNICAST | FAM_VPN | FAM_EVPN | FAM_FLOWSPEC)
+#define IN_ROUTES (FAM_UNICAST | FAM_VPN | FAM_EVPN)
+#define IN_TABLES (FAM_UNICAST | FAM_VPN)
+
+/* The families: the ones of neighbor-defaults. */
+static const struct af_family {
+	const char *name;
+	afi_t afi;
+	safi_t safi;
+	unsigned int kind;
+} af_families[] = {
+	{ "ipv4-unicast", AFI_IP, SAFI_UNICAST, FAM_UNICAST },
+	{ "ipv4-multicast", AFI_IP, SAFI_MULTICAST, FAM_UNICAST },
+	{ "ipv4-labeled-unicast", AFI_IP, SAFI_LABELED_UNICAST, FAM_UNICAST },
+	{ "ipv6-unicast", AFI_IP6, SAFI_UNICAST, FAM_UNICAST | FAM_V6U },
+	{ "ipv6-multicast", AFI_IP6, SAFI_MULTICAST, FAM_UNICAST },
+	{ "ipv6-labeled-unicast", AFI_IP6, SAFI_LABELED_UNICAST, FAM_UNICAST },
+	{ "ipv4-vpn", AFI_IP, SAFI_MPLS_VPN, FAM_VPN },
+	{ "ipv6-vpn", AFI_IP6, SAFI_MPLS_VPN, FAM_VPN },
+	{ "ipv4-flowspec", AFI_IP, SAFI_FLOWSPEC, FAM_FLOWSPEC },
+	{ "ipv6-flowspec", AFI_IP6, SAFI_FLOWSPEC, FAM_FLOWSPEC },
+	{ "l2vpn-evpn", AFI_L2VPN, SAFI_EVPN, FAM_EVPN },
+};
+
+#define AF_COUNT array_size(af_families)
+
+/*
+ * The plain rows of one flag: the flag set where the leaf resolves true,
+ * dflt where no layer writes it (the YANG texts: "Unset leaves: true" of
+ * send-community but extended-rpki). The setters are bgp_neighbor_af_flag_set()
+ * and _unset() (peer_af_flag_modify()).
+ */
+static const struct af_flag_row {
+	const char *path;
+	unsigned int in;
+	uint64_t flag;
+	bool dflt;
+} af_flag_rows[] = {
+	{ "route-reflector-client", IN_EVERY, PEER_FLAG_REFLECTOR_CLIENT },
+	{ "keep-pre-policy-routes", IN_EVERY, PEER_FLAG_SOFT_RECONFIG },
+	{ "send-unchanged/as-path", IN_EVERY, PEER_FLAG_AS_PATH_UNCHANGED },
+	{ "send-unchanged/med", IN_EVERY, PEER_FLAG_MED_UNCHANGED },
+	{ "as-override", IN_TABLES, PEER_FLAG_AS_OVERRIDE },
+	{ "send-community/standard", IN_TABLES, PEER_FLAG_SEND_COMMUNITY, true },
+	{ "send-community/extended", IN_TABLES, PEER_FLAG_SEND_EXT_COMMUNITY, true },
+	{ "send-community/large", IN_TABLES, PEER_FLAG_SEND_LARGE_COMMUNITY, true },
+	{ "send-community/extended-rpki", IN_TABLES, PEER_FLAG_SEND_EXT_COMMUNITY_RPKI },
+	{ "upa", FAM_UNICAST, PEER_FLAG_UPA },
+	{ "accept-own", FAM_VPN, PEER_FLAG_ACCEPT_OWN },
+	{ "encapsulation-srv6", FAM_VPN, PEER_FLAG_CONFIG_ENCAPSULATION_SRV6 },
+	{ "encapsulation-mpls", FAM_VPN, PEER_FLAG_CONFIG_ENCAPSULATION_MPLS },
+	{ "link-local-next-hop-unchanged", FAM_V6U, PEER_FLAG_NEXTHOP_LOCAL_UNCHANGED },
+};
+
+#define RS_CLIENT     "route-server-client"
+#define NH_SELF	      "next-hop-self/enabled"
+#define NH_FORCE      "next-hop-self/force"
+#define UNCHANGED     "send-unchanged/next-hop"
+#define PRIVATE_AS    "remove-private-as"
+#define WEIGHT	      "weight"
+#define PMAX_OUT      "advertised-prefix-limit"
+#define ORIGINATE     "default-originate/enabled"
+#define ALLOW_OWN     "allow-own-as"
+#define SOO_KEY	      "site-of-origin/as2/global-admin"
+#define DAMP_ON	      "dampening/enabled"
+#define DAMP_HALF     "dampening/half-life"
+#define DAMP_REUSE    "dampening/reuse-threshold"
+#define DAMP_SUPPRESS "dampening/suppress-threshold"
+#define DAMP_MAX      "dampening/max-suppress-time"
+
+/* The other leaves and their owners, with the families that have them. */
+static const struct af_leaf {
+	const char *path;
+	unsigned int in;
+	enum bgp_model_owner owner;
+} af_leaves[] = {
+	{ RS_CLIENT, IN_EVERY, BGP_MODEL_NEXT_HOP },
+	{ UNCHANGED, IN_EVERY, BGP_MODEL_NEXT_HOP },
+	{ NH_SELF, IN_ROUTES, BGP_MODEL_NEXT_HOP },
+	{ NH_FORCE, IN_ROUTES, BGP_MODEL_NEXT_HOP },
+	{ ALLOW_OWN, IN_ROUTES, BGP_MODEL_ALLOW_OWN_AS },
+	{ "site-of-origin/as2/global-admin", IN_ROUTES, BGP_MODEL_SOO },
+	{ "site-of-origin/as2/local-admin", IN_ROUTES, BGP_MODEL_SOO },
+	{ "site-of-origin/ipv4/global-admin", IN_ROUTES, BGP_MODEL_SOO },
+	{ "site-of-origin/ipv4/local-admin", IN_ROUTES, BGP_MODEL_SOO },
+	{ "site-of-origin/as4/global-admin", IN_ROUTES, BGP_MODEL_SOO },
+	{ "site-of-origin/as4/local-admin", IN_ROUTES, BGP_MODEL_SOO },
+	{ PRIVATE_AS, IN_TABLES, BGP_MODEL_PRIVATE_AS },
+	{ WEIGHT, IN_TABLES, BGP_MODEL_PLAIN },
+	{ PMAX_OUT, IN_TABLES, BGP_MODEL_PLAIN },
+	{ ORIGINATE, FAM_UNICAST, BGP_MODEL_PLAIN },
+	{ DAMP_ON, FAM_UNICAST, BGP_MODEL_DAMPENING },
+	{ DAMP_HALF, FAM_UNICAST, BGP_MODEL_DAMPENING },
+	{ DAMP_REUSE, FAM_UNICAST, BGP_MODEL_DAMPENING },
+	{ DAMP_SUPPRESS, FAM_UNICAST, BGP_MODEL_DAMPENING },
+	{ DAMP_MAX, FAM_UNICAST, BGP_MODEL_DAMPENING },
+};
+
+/* The values of remove-private-as and the flag each is (one flag each, bgp_vty.c). */
+static const struct {
+	const char *name;
+	uint64_t flag;
+} private_as_rows[] = {
+	{ "if-only-private", PEER_FLAG_REMOVE_PRIVATE_AS },
+	{ "all", PEER_FLAG_REMOVE_PRIVATE_AS_ALL },
+	{ "replace-if-only-private", PEER_FLAG_REMOVE_PRIVATE_AS_REPLACE },
+	{ "replace-all", PEER_FLAG_REMOVE_PRIVATE_AS_ALL_REPLACE },
+};
+
+/* The flags of the next-hop owner, in the order it sets them; next-hop-unchanged last. */
+static const struct {
+	const char *path;
+	uint64_t flag;
+} next_hop_rows[] = {
+	{ RS_CLIENT, PEER_FLAG_RSERVER_CLIENT },
+	{ NH_SELF, PEER_FLAG_NEXTHOP_SELF },
+	{ NH_FORCE, PEER_FLAG_FORCE_NEXTHOP_SELF },
+	{ UNCHANGED, PEER_FLAG_NEXTHOP_UNCHANGED },
+};
+
+/* What one family of a neighbor resolves to. */
+struct af_want {
+	/* the neighbor's entry has the family (bgp_model_entry_has_family()); else all is 0 */
+	bool present;
+	/* the flags of the plain rows and of the next-hop owner the family has, and the wanted ones */
+	uint64_t owned;
+	uint64_t flags;
+	/* the flag of remove-private-as, 0 for none */
+	uint64_t private_as;
+	bool weight;
+	uint16_t weight_value;
+	/* 0: none */
+	uint32_t pmax_out;
+	bool originate;
+	/* the slot of the family (see above): allow-own-as none, a number or origin */
+	bool allowas;
+	bool allowas_origin;
+	int allowas_num;
+	/*
+	 * unicast whose slot labeled unicast of its AFI gives (it is enabled):
+	 * a change of allow-own-as replays the routes of labeled unicast too
+	 */
+	bool lu_source;
+	/* NULL: none; owned here, freed by want_free() */
+	struct ecommunity *soo;
+	/* dampening: off, or on with the effective four values (minutes) */
+	bool damp;
+	uint32_t half;
+	uint32_t reuse;
+	uint32_t suppress;
+	uint32_t max;
+};
+
+static bool has_leaf(size_t fam, unsigned int in)
+{
+	return CHECK_FLAG(af_families[fam].kind, in);
+}
+
+bool bgp_model_neighbor_af_owner(const char *path, enum bgp_model_owner *owner)
+{
+	size_t prefix = strlen("address-family/"), fam, i, len;
+
+	if (strncmp(path, "address-family/", prefix))
+		return false;
+	for (fam = 0; fam < AF_COUNT; fam++) {
+		len = strlen(af_families[fam].name);
+		if (strncmp(path + prefix, af_families[fam].name, len) || path[prefix + len] != '/')
+			continue;
+		path += prefix + len + 1;
+		for (i = 0; i < array_size(af_flag_rows); i++)
+			if (has_leaf(fam, af_flag_rows[i].in) &&
+			    !strcmp(af_flag_rows[i].path, path)) {
+				*owner = BGP_MODEL_PLAIN;
+				return true;
+			}
+		for (i = 0; i < array_size(af_leaves); i++)
+			if (has_leaf(fam, af_leaves[i].in) && !strcmp(af_leaves[i].path, path)) {
+				*owner = af_leaves[i].owner;
+				return true;
+			}
+		return false;
+	}
+	return false;
+}
+
+size_t bgp_model_neighbor_af_count(void)
+{
+	size_t count = 0, fam, i;
+
+	for (fam = 0; fam < AF_COUNT; fam++) {
+		for (i = 0; i < array_size(af_flag_rows); i++)
+			count += has_leaf(fam, af_flag_rows[i].in);
+		for (i = 0; i < array_size(af_leaves); i++)
+			count += has_leaf(fam, af_leaves[i].in);
+	}
+	return count;
+}
+
+/*
+ * The readers of the leaf path of family fam, over the layers. Each leaf
+ * has its row in the table of the shared rules (owners_check() of
+ * bgp_model_neighbor.c checks that the two agree).
+ */
+static const char *af_path(char *buf, size_t size, size_t fam, const char *path)
+{
+	snprintfrr(buf, size, "address-family/%s/%s", af_families[fam].name, path);
+	return buf;
+}
+
+static bool af_bool(const struct bgp_model_layers *layers, size_t fam, const char *path, bool dflt)
+{
+	char full[XPATH_MAXLEN];
+
+	return bgp_model_inherited_bool(layers, af_path(full, sizeof(full), fam, path), dflt);
+}
+
+static uint32_t af_number(const struct bgp_model_layers *layers, size_t fam, const char *path,
+			  uint32_t dflt)
+{
+	char full[XPATH_MAXLEN];
+
+	return bgp_model_inherited_number(layers, af_path(full, sizeof(full), fam, path), dflt);
+}
+
+static const char *af_string(const struct bgp_model_layers *layers, size_t fam, const char *path)
+{
+	char full[XPATH_MAXLEN];
+
+	return bgp_model_inherited_string(layers, af_path(full, sizeof(full), fam, path), NULL);
+}
+
+static bool af_written(const struct bgp_model_layers *layers, size_t fam, const char *path)
+{
+	char full[XPATH_MAXLEN];
+
+	return bgp_model_inherited(layers, af_path(full, sizeof(full), fam, path)) != NULL;
+}
+
+/* Whether a layer that can write a leaf of the family (own, peer-group) has its container. */
+static bool af_any(const struct bgp_model_layers *layers, size_t fam)
+{
+	char container[XPATH_MAXLEN];
+
+	snprintfrr(container, sizeof(container), "address-family/%s", af_families[fam].name);
+	return bgp_model_written(layers->own, container) ||
+	       bgp_model_written(layers->group, container);
+}
+
+/*
+ * site-of-origin of fam: one value of the encoding of the arm the layer of
+ * the unit writes (as2, ipv4 or as4; a text would lose it), as the
+ * extended community bgpd stores (subtype site of origin, transitive).
+ * NULL where no layer writes it.
+ */
+static struct ecommunity *soo_resolve(const struct bgp_model_layers *layers, size_t fam)
+{
+	char full[XPATH_MAXLEN], arm[XPATH_MAXLEN];
+	const struct lyd_node *from, *value;
+	struct ecommunity_val eval;
+	struct ecommunity *soo;
+	struct in_addr ip;
+
+	from = bgp_model_inherited(layers, af_path(full, sizeof(full), fam, SOO_KEY));
+	if (!from)
+		return NULL;
+	memset(&eval, 0, sizeof(eval));
+	value = yang_dnode_get(from, af_path(arm, sizeof(arm), fam, "site-of-origin/as2"));
+	if (value) {
+		encode_route_target_as(bgp_model_leaf_number(value, "global-admin", 0),
+				       bgp_model_leaf_number(value, "local-admin", 0), &eval, true);
+	} else if ((value = yang_dnode_get(from, af_path(arm, sizeof(arm), fam,
+							 "site-of-origin/ipv4")))) {
+		memset(&ip, 0, sizeof(ip));
+		if (bgp_model_written(value, "global-admin"))
+			yang_dnode_get_ipv4(&ip, value, "global-admin");
+		encode_route_target_ip(&ip, bgp_model_leaf_number(value, "local-admin", 0), &eval,
+				       true);
+	} else if ((value = yang_dnode_get(from, af_path(arm, sizeof(arm), fam,
+							 "site-of-origin/as4")))) {
+		encode_route_target_as4(bgp_model_leaf_number(value, "global-admin", 0),
+					bgp_model_leaf_number(value, "local-admin", 0), &eval,
+					true);
+	} else {
+		return NULL;
+	}
+	/* the encoders write the route target subtype */
+	eval.val[1] = ECOMMUNITY_SITE_ORIGIN;
+	soo = ecommunity_new();
+	ecommunity_add_val(soo, &eval, false, false);
+	return soo;
+}
+
+/* The values of one family as its own leaves give them (the slots come after). */
+static void family_resolve(const struct bgp_model_layers *layers, size_t fam, struct af_want *want)
+{
+	const struct af_flag_row *row;
+	bool rs, self = false, force = false, any = af_any(layers, fam);
+	const char *text;
+	size_t i;
+
+	memset(want, 0, sizeof(*want));
+	want->present = true;
+	for (i = 0; i < array_size(af_flag_rows); i++) {
+		row = &af_flag_rows[i];
+		if (!has_leaf(fam, row->in))
+			continue;
+		SET_FLAG(want->owned, row->flag);
+		if (any ? af_bool(layers, fam, row->path, row->dflt) : row->dflt)
+			SET_FLAG(want->flags, row->flag);
+	}
+
+	/* the next hop: the written leaf beats the derived value */
+	rs = any && af_bool(layers, fam, RS_CLIENT, false);
+	SET_FLAG(want->owned, PEER_FLAG_RSERVER_CLIENT | PEER_FLAG_NEXTHOP_UNCHANGED);
+	if (has_leaf(fam, IN_ROUTES)) {
+		SET_FLAG(want->owned, PEER_FLAG_NEXTHOP_SELF | PEER_FLAG_FORCE_NEXTHOP_SELF);
+		self = any && af_bool(layers, fam, NH_SELF, false);
+		force = any && af_bool(layers, fam, NH_FORCE, false);
+	}
+	COND_FLAG(want->flags, PEER_FLAG_RSERVER_CLIENT, rs);
+	COND_FLAG(want->flags, PEER_FLAG_NEXTHOP_SELF, self);
+	COND_FLAG(want->flags, PEER_FLAG_FORCE_NEXTHOP_SELF, force);
+	COND_FLAG(want->flags, PEER_FLAG_NEXTHOP_UNCHANGED,
+		  bgp_model_next_hop_unchanged(any && af_written(layers, fam, UNCHANGED),
+					       any && af_bool(layers, fam, UNCHANGED, false), rs,
+					       af_families[fam].safi == SAFI_EVPN, self, force));
+
+	if (!any)
+		return;
+
+	if (has_leaf(fam, IN_TABLES)) {
+		text = af_string(layers, fam, PRIVATE_AS);
+		for (i = 0; text && i < array_size(private_as_rows); i++)
+			if (!strcmp(text, private_as_rows[i].name))
+				want->private_as = private_as_rows[i].flag;
+		if (text && !want->private_as)
+			zlog_err("BGP model: remove-private-as %s is no value bgpd knows", text);
+		want->weight = af_written(layers, fam, WEIGHT);
+		want->weight_value = af_number(layers, fam, WEIGHT, 0);
+		want->pmax_out = af_number(layers, fam, PMAX_OUT, 0);
+	}
+	if (has_leaf(fam, FAM_UNICAST)) {
+		want->originate = af_bool(layers, fam, ORIGINATE, false);
+		want->damp = af_bool(layers, fam, DAMP_ON, false);
+		/* the unit: the layer that writes half-life gives all four (bgp_vty.c's defaults) */
+		want->half = af_number(layers, fam, DAMP_HALF, DEFAULT_HALF_LIFE);
+		want->reuse = af_number(layers, fam, DAMP_REUSE, DEFAULT_REUSE);
+		want->suppress = af_number(layers, fam, DAMP_SUPPRESS, DEFAULT_SUPPRESS);
+		want->max = af_number(layers, fam, DAMP_MAX, want->half * 4);
+	}
+	if (has_leaf(fam, IN_ROUTES)) {
+		/* a number or origin (the union of the YANG) */
+		text = af_string(layers, fam, ALLOW_OWN);
+		want->allowas = text != NULL;
+		want->allowas_origin = text && !strcmp(text, "origin");
+		want->allowas_num = text && !want->allowas_origin ? atoi(text) : 0;
+		want->soo = soo_resolve(layers, fam);
+	}
+}
+
+/*
+ * The family of afi and safi among af_families[], into *found. false for
+ * every other pair bgpd has: unreachability and link-state, encapsulation
+ * and the pairs of no family. Total: a pair from the peer or from another
+ * table never stops bgpd.
+ */
+static bool family_find(afi_t afi, safi_t safi, size_t *found)
+{
+	size_t fam;
+
+	for (fam = 0; fam < AF_COUNT; fam++)
+		if (af_families[fam].afi == afi && af_families[fam].safi == safi) {
+			*found = fam;
+			return true;
+		}
+	return false;
+}
+
+/*
+ * The labeled unicast whose routes the slot of fam receives (see above),
+ * into *lu: only for a unicast whose AFI has labeled unicast, false for
+ * every other family (multicast, VPN, flowspec, l2vpn-evpn).
+ */
+static bool labeled_of(size_t fam, size_t *lu)
+{
+	return af_families[fam].safi == SAFI_UNICAST &&
+	       family_find(af_families[fam].afi, SAFI_LABELED_UNICAST, lu);
+}
+
+const char *bgp_model_neighbor_af_family(afi_t afi, safi_t safi, const char **labeled)
+{
+	size_t fam, lu;
+
+	*labeled = NULL;
+	if (!family_find(afi, safi, &fam))
+		return NULL;
+	if (labeled_of(fam, &lu))
+		*labeled = af_families[lu].name;
+	return af_families[fam].name;
+}
+
+/*
+ * The slots of the unicast fam and its labeled unicast lu (see above): the
+ * unicast slot from the one of the two that is enabled, else from unicast.
+ */
+static void slots_resolve(const struct bgp_model_layers *layers, size_t fam, size_t lu,
+			  struct af_want *wants)
+{
+	struct af_want *unicast = &wants[fam];
+	struct af_want *labeled = &wants[lu];
+	char path[XPATH_MAXLEN];
+
+	if (bgp_model_inherited_is(layers, af_path(path, sizeof(path), lu, "admin-state"),
+				   "enable", "disable")) {
+		unicast->lu_source = true;
+		unicast->allowas = labeled->allowas;
+		unicast->allowas_origin = labeled->allowas_origin;
+		unicast->allowas_num = labeled->allowas_num;
+		unicast->damp = labeled->damp;
+		unicast->half = labeled->half;
+		unicast->reuse = labeled->reuse;
+		unicast->suppress = labeled->suppress;
+		unicast->max = labeled->max;
+		ecommunity_free(&unicast->soo);
+		unicast->soo = labeled->soo ? ecommunity_dup(labeled->soo) : NULL;
+	}
+	/* nothing reads them in the slot of labeled unicast */
+	labeled->allowas = false;
+	labeled->damp = false;
+}
+
+/* Every family of a neighbor, into wants[AF_COUNT]; one its entry lacks is not present. */
+static void wants_resolve(const struct bgp_model_layers *layers, struct af_want *wants)
+{
+	size_t fam, lu;
+
+	for (fam = 0; fam < AF_COUNT; fam++) {
+		if (bgp_model_entry_has_family(layers->own, af_families[fam].name))
+			family_resolve(layers, fam, &wants[fam]);
+		else
+			memset(&wants[fam], 0, sizeof(wants[fam]));
+	}
+	for (fam = 0; fam < AF_COUNT; fam++)
+		if (labeled_of(fam, &lu) && wants[fam].present && wants[lu].present)
+			slots_resolve(layers, fam, lu, wants);
+}
+
+static void wants_free(struct af_want *wants)
+{
+	size_t fam;
+
+	for (fam = 0; fam < AF_COUNT; fam++)
+		ecommunity_free(&wants[fam].soo);
+}
+
+/* What the peer holds of the family. */
+static bool held(const struct peer *peer, size_t fam, uint64_t flag)
+{
+	return CHECK_FLAG(peer->af_flags[af_families[fam].afi][af_families[fam].safi], flag);
+}
+
+static bool weight_differs(const struct peer *peer, size_t fam, const struct af_want *want)
+{
+	afi_t afi = af_families[fam].afi;
+	safi_t safi = af_families[fam].safi;
+
+	if (!want->weight)
+		return held(peer, fam, PEER_FLAG_WEIGHT);
+	return !held(peer, fam, PEER_FLAG_WEIGHT) || peer->weight[afi][safi] != want->weight_value;
+}
+
+/* The setters replay inbound where the value they hold changes (peer_weight_set(), _unset()). */
+static bool weight_replays(const struct peer *peer, size_t fam, const struct af_want *want)
+{
+	afi_t afi = af_families[fam].afi;
+	safi_t safi = af_families[fam].safi;
+
+	if (!want->weight)
+		return held(peer, fam, PEER_FLAG_WEIGHT);
+	return peer->weight[afi][safi] != want->weight_value;
+}
+
+static bool pmax_out_differs(const struct peer *peer, size_t fam, const struct af_want *want)
+{
+	if (!want->pmax_out)
+		return held(peer, fam, PEER_FLAG_MAX_PREFIX_OUT);
+	return !held(peer, fam, PEER_FLAG_MAX_PREFIX_OUT) ||
+	       peer->pmax_out[af_families[fam].afi][af_families[fam].safi] != want->pmax_out;
+}
+
+/* allow-own-as: the flag, origin or the number; a route-map is never the model's here. */
+static bool allowas_differs(const struct peer *peer, size_t fam, const struct af_want *want)
+{
+	afi_t afi = af_families[fam].afi;
+	safi_t safi = af_families[fam].safi;
+	bool has = held(peer, fam, PEER_FLAG_ALLOWAS_IN);
+
+	if (!want->allowas)
+		return has;
+	if (!has || peer->allowas_in_rmap[afi][safi].name)
+		return true;
+	if (want->allowas_origin)
+		return !held(peer, fam, PEER_FLAG_ALLOWAS_IN_ORIGIN);
+	return held(peer, fam, PEER_FLAG_ALLOWAS_IN_ORIGIN) ||
+	       peer->allowas_in[afi][safi] != want->allowas_num;
+}
+
+static bool soo_differs(const struct peer *peer, size_t fam, const struct af_want *want)
+{
+	const struct ecommunity *has = peer->soo[af_families[fam].afi][af_families[fam].safi];
+
+	if (!want->soo)
+		return held(peer, fam, PEER_FLAG_SOO);
+	return !held(peer, fam, PEER_FLAG_SOO) || !has || has->size != want->soo->size ||
+	       !ecommunity_match(has, want->soo);
+}
+
+/* dampening: the configuration bgpd holds against the effective values, in seconds there. */
+static bool damp_differs(const struct peer *peer, size_t fam, const struct af_want *want)
+{
+	const struct bgp_damp_config *bdc = peer->damp[af_families[fam].afi][af_families[fam].safi];
+
+	if (!want->damp)
+		return bdc != NULL;
+	return !bdc || bdc->half_life != (time_t)want->half * 60 ||
+	       bdc->reuse_limit != want->reuse || bdc->suppress_value != want->suppress ||
+	       bdc->max_suppress_time != (time_t)want->max * 60;
+}
+
+static void plan_raise(enum bgp_session_action *action, uint8_t *reason, uint8_t why)
+{
+	if (*action >= BGP_SESSION_RESET)
+		return;
+	*action = BGP_SESSION_RESET;
+	*reason = why;
+}
+
+/*
+ * The session action of the changes of both passes, before the first call
+ * of pass R (one session action per peer and commit). Each setter acts only on an
+ * Established session (peer_change_action(), bgp_peer_in_replay()):
+ * - route-reflector-client, route-server-client, accept-own and
+ *   site-of-origin reset it (peer_change_reset);
+ * - keep-pre-policy-routes turned on asks the peer for its routes (a
+ *   REFILL), which a peer without route refresh cannot give: the release
+ *   resets it (bgp_session_hold.c, plan_in_raise());
+ * - an inbound replay (weight, allow-own-as) that neither storage (the
+ *   final keep-pre-policy-routes) nor a ROUTE-REFRESH can give: likewise;
+ * - the others go out again or act on nothing: no action.
+ */
+static void af_plan(struct peer *peer, const struct af_want *wants)
+{
+	enum bgp_session_action action = BGP_SESSION_NONE;
+	uint8_t reason = PEER_DOWN_NONE;
+	bool refresh = CHECK_FLAG(peer->cap, PEER_CAP_REFRESH_RCV);
+	const struct af_want *want;
+	bool soft, in;
+	size_t fam, lu;
+
+	if (!peer_established(peer->connection))
+		return;
+	for (fam = 0; fam < AF_COUNT; fam++) {
+		want = &wants[fam];
+		if (!want->present)
+			continue;
+		if (held(peer, fam, PEER_FLAG_REFLECTOR_CLIENT) !=
+		    !!CHECK_FLAG(want->flags, PEER_FLAG_REFLECTOR_CLIENT))
+			plan_raise(&action, &reason, PEER_DOWN_RR_CLIENT_CHANGE);
+		if (held(peer, fam, PEER_FLAG_RSERVER_CLIENT) !=
+		    !!CHECK_FLAG(want->flags, PEER_FLAG_RSERVER_CLIENT))
+			plan_raise(&action, &reason, PEER_DOWN_RS_CLIENT_CHANGE);
+		if (CHECK_FLAG(want->owned, PEER_FLAG_ACCEPT_OWN) &&
+		    held(peer, fam, PEER_FLAG_ACCEPT_OWN) !=
+			    !!CHECK_FLAG(want->flags, PEER_FLAG_ACCEPT_OWN))
+			plan_raise(&action, &reason, PEER_DOWN_CEASE_CONFIG_CHANGE);
+		if (has_leaf(fam, IN_ROUTES) && soo_differs(peer, fam, want))
+			plan_raise(&action, &reason, PEER_DOWN_CEASE_CONFIG_CHANGE);
+		soft = CHECK_FLAG(want->flags, PEER_FLAG_SOFT_RECONFIG);
+		if (soft && !held(peer, fam, PEER_FLAG_SOFT_RECONFIG) && !refresh)
+			plan_raise(&action, &reason, PEER_DOWN_CEASE_CONFIG_CHANGE);
+		in = (has_leaf(fam, IN_TABLES) && weight_replays(peer, fam, want)) ||
+		     (has_leaf(fam, IN_ROUTES) && allowas_differs(peer, fam, want));
+		if (in && !refresh && !soft &&
+		    !peer_af_rx_disabled(peer, af_families[fam].afi, af_families[fam].safi))
+			plan_raise(&action, &reason, PEER_DOWN_CEASE_CONFIG_CHANGE);
+		/* the replay of labeled unicast beside it (lu_replay()), unicast only */
+		if (want->lu_source && labeled_of(fam, &lu) && allowas_differs(peer, fam, want) &&
+		    !refresh && !CHECK_FLAG(wants[lu].flags, PEER_FLAG_SOFT_RECONFIG) &&
+		    !peer_af_rx_disabled(peer, af_families[fam].afi, SAFI_LABELED_UNICAST))
+			plan_raise(&action, &reason, PEER_DOWN_CEASE_CONFIG_CHANGE);
+	}
+	if (action != BGP_SESSION_NONE)
+		bgp_session_plan(peer, action, reason, NULL);
+}
+
+/* What a setter answered for a leaf of a family of a neighbor, into the log. */
+static void applied(const char *address, size_t fam, const char *path, enum bgp_cfg_result ret,
+		    struct bgp_cfg_out *out)
+{
+	char text[256];
+
+	bgp_model_out_line(out, text, sizeof(text));
+	if (ret != BGP_CFG_OK)
+		zlog_err("BGP model: neighbor %s: address-family/%s/%s was not applied (%s)",
+			 address, af_families[fam].name, path, text);
+}
+
+/* One flag of a plain row or of the next-hop owner, set or removed. */
+static void flag_call(struct peer *peer, const char *address, size_t fam, const char *path,
+		      uint64_t flag, bool set)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	afi_t afi = af_families[fam].afi;
+	safi_t safi = af_families[fam].safi;
+
+	applied(address, fam, path,
+		set ? bgp_neighbor_af_flag_set(peer, afi, safi, flag, &out)
+		    : bgp_neighbor_af_flag_unset(peer, afi, safi, flag, &out),
+		&out);
+}
+
+/* A setter of bgpd.c without output, for the log as the others. */
+static void value_call(const char *address, size_t fam, const char *path, enum bgp_cfg_result ret)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+
+	applied(address, fam, path, ret, &out);
+}
+
+/*
+ * allow-own-as of the unicast slot changed while labeled unicast gives it:
+ * the setter replayed unicast, the routes that the change decides came by
+ * labeled unicast (bgp_peer_in_replay(), recorded while held).
+ */
+static void lu_replay(struct peer *peer, size_t fam, const struct af_want *want)
+{
+	if (want->lu_source)
+		peer_on_policy_change(peer, af_families[fam].afi, SAFI_LABELED_UNICAST, 0);
+}
+
+/* Pass R of one family: what goes, under the sort the neighbor has. */
+static void family_release(struct peer *peer, const char *address, size_t fam,
+			   const struct af_want *want)
+{
+	afi_t afi = af_families[fam].afi;
+	safi_t safi = af_families[fam].safi;
+	size_t i;
+
+	/* the next hop in its order, next-hop-unchanged last */
+	for (i = 0; i < array_size(next_hop_rows); i++)
+		if (CHECK_FLAG(want->owned, next_hop_rows[i].flag) &&
+		    held(peer, fam, next_hop_rows[i].flag) &&
+		    !CHECK_FLAG(want->flags, next_hop_rows[i].flag))
+			flag_call(peer, address, fam, next_hop_rows[i].path, next_hop_rows[i].flag,
+				  false);
+	for (i = 0; i < array_size(af_flag_rows); i++)
+		if (has_leaf(fam, af_flag_rows[i].in) && held(peer, fam, af_flag_rows[i].flag) &&
+		    !CHECK_FLAG(want->flags, af_flag_rows[i].flag))
+			flag_call(peer, address, fam, af_flag_rows[i].path, af_flag_rows[i].flag,
+				  false);
+	if (has_leaf(fam, IN_TABLES)) {
+		for (i = 0; i < array_size(private_as_rows); i++)
+			if (held(peer, fam, private_as_rows[i].flag) &&
+			    want->private_as != private_as_rows[i].flag)
+				flag_call(peer, address, fam, PRIVATE_AS, private_as_rows[i].flag,
+					  false);
+		if (!want->weight && held(peer, fam, PEER_FLAG_WEIGHT))
+			value_call(address, fam, WEIGHT,
+				   bgp_neighbor_af_weight_unset(peer, afi, safi));
+		if (!want->pmax_out && held(peer, fam, PEER_FLAG_MAX_PREFIX_OUT))
+			value_call(address, fam, PMAX_OUT,
+				   bgp_neighbor_af_maximum_prefix_out_unset(peer, afi, safi));
+	}
+	if (has_leaf(fam, FAM_UNICAST)) {
+		if (!want->originate && held(peer, fam, PEER_FLAG_DEFAULT_ORIGINATE))
+			value_call(address, fam, ORIGINATE,
+				   bgp_neighbor_af_default_originate_unset(peer, afi, safi));
+		if (!want->damp && peer->damp[afi][safi])
+			value_call(address, fam, DAMP_ON,
+				   bgp_neighbor_af_damp_unset(peer, afi, safi));
+	}
+	if (has_leaf(fam, IN_ROUTES)) {
+		if (!want->allowas && held(peer, fam, PEER_FLAG_ALLOWAS_IN)) {
+			value_call(address, fam, ALLOW_OWN,
+				   bgp_neighbor_af_allowas_in_unset(peer, afi, safi));
+			lu_replay(peer, fam, want);
+		}
+		if (!want->soo && held(peer, fam, PEER_FLAG_SOO))
+			value_call(address, fam, "site-of-origin",
+				   bgp_neighbor_af_soo_unset(peer, afi, safi));
+	}
+}
+
+/* Pass I of one family: what comes or changes, under the final sort. */
+static void family_apply(struct peer *peer, const char *address, size_t fam,
+			 const struct af_want *want)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	afi_t afi = af_families[fam].afi;
+	safi_t safi = af_families[fam].safi;
+	uint64_t flag;
+	bool wanted;
+	size_t i;
+
+	/*
+	 * The next hop: route-server-client, self and force that come, then
+	 * next-hop-unchanged to its value either way (the calls before may
+	 * have moved it).
+	 */
+	for (i = 0; i < array_size(next_hop_rows); i++) {
+		flag = next_hop_rows[i].flag;
+		if (!CHECK_FLAG(want->owned, flag))
+			continue;
+		wanted = CHECK_FLAG(want->flags, flag);
+		if (flag == PEER_FLAG_NEXTHOP_UNCHANGED ? held(peer, fam, flag) != wanted
+							: wanted && !held(peer, fam, flag))
+			flag_call(peer, address, fam, next_hop_rows[i].path, flag, wanted);
+	}
+	for (i = 0; i < array_size(af_flag_rows); i++)
+		if (has_leaf(fam, af_flag_rows[i].in) && !held(peer, fam, af_flag_rows[i].flag) &&
+		    CHECK_FLAG(want->flags, af_flag_rows[i].flag))
+			flag_call(peer, address, fam, af_flag_rows[i].path, af_flag_rows[i].flag,
+				  true);
+	if (has_leaf(fam, IN_TABLES)) {
+		if (want->private_as && !held(peer, fam, want->private_as))
+			flag_call(peer, address, fam, PRIVATE_AS, want->private_as, true);
+		if (want->weight && weight_differs(peer, fam, want))
+			value_call(address, fam, WEIGHT,
+				   bgp_neighbor_af_weight_set(peer, afi, safi, want->weight_value));
+		if (want->pmax_out && pmax_out_differs(peer, fam, want))
+			value_call(address, fam, PMAX_OUT,
+				   bgp_neighbor_af_maximum_prefix_out_set(peer, afi, safi,
+									  want->pmax_out));
+	}
+	if (has_leaf(fam, FAM_UNICAST)) {
+		/* the route-map of default-originate is not built: none */
+		if (want->originate && !held(peer, fam, PEER_FLAG_DEFAULT_ORIGINATE))
+			value_call(address, fam, ORIGINATE,
+				   bgp_neighbor_af_default_originate_set(peer, afi, safi, NULL,
+									 NULL));
+		/* a change of the values replaces the configuration (bgp_peer_damp_enable()) */
+		if (want->damp && damp_differs(peer, fam, want))
+			value_call(address, fam, DAMP_ON,
+				   bgp_neighbor_af_damp_set(peer, afi, safi, want->half,
+							    want->reuse, want->suppress,
+							    want->max));
+	}
+	if (has_leaf(fam, IN_ROUTES)) {
+		if (want->allowas && allowas_differs(peer, fam, want)) {
+			applied(address, fam, ALLOW_OWN,
+				bgp_neighbor_af_allowas_in_set(peer, afi, safi, want->allowas_num,
+							       want->allowas_origin, NULL, &out),
+				&out);
+			lu_replay(peer, fam, want);
+		}
+		/* a new value: the setter resets an Established session (planned) */
+		if (want->soo && soo_differs(peer, fam, want))
+			value_call(address, fam, "site-of-origin",
+				   bgp_neighbor_af_soo_set(peer, afi, safi, want->soo));
+	}
+}
+
+void bgp_model_neighbor_af_release(struct peer *peer, const struct bgp_model_layers *layers,
+				   const char *address)
+{
+	struct af_want wants[AF_COUNT];
+	size_t fam;
+
+	wants_resolve(layers, wants);
+	af_plan(peer, wants);
+	for (fam = 0; fam < AF_COUNT; fam++)
+		if (wants[fam].present)
+			family_release(peer, address, fam, &wants[fam]);
+	wants_free(wants);
+}
+
+void bgp_model_neighbor_af_apply(struct peer *peer, const struct bgp_model_layers *layers,
+				 const char *address)
+{
+	struct af_want wants[AF_COUNT];
+	size_t fam;
+
+	wants_resolve(layers, wants);
+	/*
+	 * Pass R planned and removed for a peer it saw: the removals find
+	 * nothing left. A peer made by this apply has no session (no plan) and
+	 * the flags peer_new() gives (send-community, next-hop-unchanged of
+	 * l2vpn-evpn): the tree may remove them.
+	 */
+	for (fam = 0; fam < AF_COUNT; fam++) {
+		if (!wants[fam].present)
+			continue;
+		family_release(peer, address, fam, &wants[fam]);
+		family_apply(peer, address, fam, &wants[fam]);
+	}
+	wants_free(wants);
+}

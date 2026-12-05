@@ -38,4 +38,37 @@ extern void bgp_model_neighbors_apply(struct bgp *bgp, const struct lyd_node *in
  */
 extern void bgp_model_neighbors_depart(struct bgp *bgp, const struct lyd_node *inst);
 
+#include "bgpd/bgp_model.h"
+
+/*
+ * Pass R of the apply, before the rows of the instance bgp (the base
+ * instance or a view): for every neighbor of its tree entry inst that bgpd
+ * runs, the settings in its families that the tree drops are removed,
+ * under the sort the neighbor has now. Only while held.
+ */
+extern void bgp_model_neighbors_release(struct bgp *bgp, const struct lyd_node *inst);
+
+/*
+ * bgpd/bgp_model_neighbor_af.c: the settings of a neighbor (peer, with
+ * its layers; address names it in the log) in its families. _release()
+ * plans the session action of every change of the commit, before any call
+ * (bgp_session_plan()), then removes what goes (pass R). _apply() sets
+ * what comes, after the owners that decide the sort (pass I).
+ */
+extern void bgp_model_neighbor_af_release(struct peer *peer, const struct bgp_model_layers *layers,
+					  const char *address);
+extern void bgp_model_neighbor_af_apply(struct peer *peer, const struct bgp_model_layers *layers,
+					const char *address);
+/* The owner of path, a leaf of a family of a neighbor; false for none. */
+extern bool bgp_model_neighbor_af_owner(const char *path, enum bgp_model_owner *owner);
+/* How many leaves of the families bgp_model_neighbor_af.c applies. */
+extern size_t bgp_model_neighbor_af_count(void);
+/*
+ * The container of the family afi/safi whose settings bgp_model_neighbor_af.c
+ * applies, NULL for any other pair (the walks skip it); *labeled: the
+ * labeled unicast whose routes its slot receives, NULL for none. Defined
+ * for every pair, never stops bgpd.
+ */
+extern const char *bgp_model_neighbor_af_family(afi_t afi, safi_t safi, const char **labeled);
+
 #endif /* _FRR_BGP_MODEL_NEIGHBOR_H */

@@ -1456,6 +1456,14 @@ static int bgp_model_validate_candidate(const struct nb_config *candidate,
 static void bgp_model_settings_apply(struct bgp *bgp, const struct lyd_node *inst,
 				     const struct lyd_node *all)
 {
+	/*
+	 * Pass R of the neighbors' families: what goes, under the sort each
+	 * neighbor has before its instance's rows here and remote-as
+	 * (bgp_model_instances_neighbors_apply(), after the rows of every
+	 * instance) change it. Each instance's own rows decide its neighbors'
+	 * sort: the base instance's rows touch no view's neighbor.
+	 */
+	bgp_model_neighbors_release(bgp, inst);
 	bgp_model_notation_apply(bgp, inst);
 	bgp_model_onoffs_apply(bgp, inst, all);
 	bgp_model_numbers_apply(bgp, inst, all);

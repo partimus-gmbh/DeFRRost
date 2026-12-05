@@ -167,6 +167,14 @@ enum bgp_model_unit {
 	BGP_MODEL_UNIT_SOURCE,
 	/* either of ebgp-multihop and ttl-security-hops */
 	BGP_MODEL_UNIT_TTL,
+	/*
+	 * The units below a family container (address-family/F/...), keyed
+	 * relative to it: any leaf of site-of-origin keys site-of-origin/
+	 * (one choice of three encodings, six leaves); dampening/half-life
+	 * keys the four parameters of dampening/ (enabled resolves alone).
+	 */
+	BGP_MODEL_UNIT_SOO,
+	BGP_MODEL_UNIT_DAMPENING,
 };
 
 /*
@@ -208,6 +216,18 @@ enum bgp_model_owner {
 	BGP_MODEL_CAPABILITY_MATCH,
 	/* local-role, local-role-strict-mode */
 	BGP_MODEL_ROLE,
+	/*
+	 * The settings of a neighbor in a family (bgpd/bgp_model_neighbor_af.c),
+	 * per family: the next hop (route-server-client, next-hop-self/enabled
+	 * and force, send-unchanged/next-hop), remove-private-as (four flags),
+	 * and the three whose unicast slot labeled unicast reads too:
+	 * allow-own-as, site-of-origin/ (the unit) and dampening/.
+	 */
+	BGP_MODEL_NEXT_HOP,
+	BGP_MODEL_PRIVATE_AS,
+	BGP_MODEL_ALLOW_OWN_AS,
+	BGP_MODEL_SOO,
+	BGP_MODEL_DAMPENING,
 };
 
 /* The name of an owner, "plain" for BGP_MODEL_PLAIN. */
@@ -577,6 +597,58 @@ extern bool bgp_model_bfd_profile_refused(size_t len, char *text, size_t size);
  */
 extern bool bgp_model_ip_transparent_refused(bool ip_transparent, bool source, char *text,
 					     size_t size);
+
+/*
+ * The settings of a neighbor in a family: the
+ * families of neighbor-defaults, each with the leaves the classic CLI
+ * installs in its node. A leaf of a family that another of these families
+ * has is refused in it as not of the family (BGP_MODEL_NOT_OF_FAMILY).
+ * The rules below are asked per family on the resolved values; family:
+ * the name of its container ("ipv4-unicast").
+ */
+/* Why session is not internal, as the end of a refusal text; NULL where it is or has no AS. */
+extern const char *bgp_model_session_not_internal(enum bgp_model_session session);
+/*
+ * leaf (its path below the neighbor) resolves on where the session is not
+ * internal: route-reflector-client (bgpd refuses it, set and removal, on
+ * every sort but internal, peer_af_flag_modify()).
+ */
+extern bool bgp_model_internal_only_refused(const char *leaf, enum bgp_model_session session,
+					    char *text, size_t size);
+/*
+ * send-unchanged/next-hop resolves true beside next-hop-self/enabled or
+ * next-hop-self/force true: the unchanged next hop wins in bgpd
+ * (subgroup_announce_check()), next-hop-self would do nothing.
+ */
+extern bool bgp_model_next_hop_refused(const char *family, bool unchanged, bool self, bool force,
+				       char *text, size_t size);
+/*
+ * What bgpd holds as next-hop-unchanged of a neighbor in a family:
+ * send-unchanged/next-hop where a layer writes it (written, value), else
+ * true for a route-server-client or in l2vpn-evpn (evpn), each only where
+ * neither next-hop-self/enabled nor force resolves true, else false. The
+ * written leaf beats the derived value.
+ */
+extern bool bgp_model_next_hop_unchanged(bool written, bool value, bool rs_client, bool evpn,
+					 bool self, bool force);
+/* dampening of a neighbor in family: suppress below reuse, the text of BGP_MODEL_DAMP_REFUSED. */
+extern bool bgp_model_neighbor_damp_refused(const char *family, unsigned int reuse,
+					    unsigned int suppress, char *text, size_t size);
+/*
+ * Where the tree writes path below a neighbor or peer-group (relative,
+ * "address-family/ipv4-vpn/weight") and bgpd has no such setting in that
+ * family but in another of these families: true.
+ */
+extern bool bgp_model_neighbor_not_of_family(const char *path);
+/*
+ * Whether entry (a neighbor, interface neighbor or peer-group entry of any
+ * instance) has the family container family ("ipv4-vpn"): a neighbor of a
+ * view has the families of every instance, the VPN, flowspec, EVPN,
+ * unreachability and link-state ones are of the base instance only (the
+ * YANG augments them there). Read from the schema: a path of a family the
+ * entry lacks is no path of its tree, and asking a tree for it fails.
+ */
+extern bool bgp_model_entry_has_family(const struct lyd_node *entry, const char *family);
 
 /*
  * The rules of frr-bgp that read nothing but the candidate: what bgpd
