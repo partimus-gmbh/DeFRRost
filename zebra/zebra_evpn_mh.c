@@ -2454,6 +2454,23 @@ static void zebra_evpn_mh_dup_addr_detect_off(void)
 				new_detect ? "on" : "off");
 		zebra_vxlan_clear_dup_detect_vni_all(zvrf);
 	}
+	zebra_evpn_dad_applied_check();
+}
+
+/*
+ * The last local ES is gone: DAD as configured again. DAD is off while a
+ * local ES exists, the fact it follows: a MAC that moves between the
+ * segment's peers is no duplicate.
+ */
+static void zebra_evpn_mh_dup_addr_detect_on(void)
+{
+	if (!(zmh_info->flags & ZEBRA_EVPN_MH_DUP_ADDR_DETECT_OFF))
+		return;
+
+	zmh_info->flags &= ~ZEBRA_EVPN_MH_DUP_ADDR_DETECT_OFF;
+	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
+		zlog_debug("evpn-mh: no local ES left, DAD as configured");
+	zebra_evpn_dad_applied_check();
 }
 
 /* On config of first local-ES turn off advertisement of STALE/DELAY/PROBE
@@ -2622,6 +2639,8 @@ static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
 
 	/* remove from the ES list */
 	list_delete_node(zmh_info->local_es_list, &es->local_es_listnode);
+	if (!listcount(zmh_info->local_es_list))
+		zebra_evpn_mh_dup_addr_detect_on();
 
 	/* free up the ES if there is no remote reference */
 	zebra_evpn_es_free(esp);

@@ -50,6 +50,7 @@
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_nhg.h"
 #include "bgpd/bgp_model.h"
+#include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_routemap_nb.h"
 #include "bgpd/bgp_community_alias.h"
 #include "bgpd/bgp_vpn_label.h"
@@ -351,6 +352,9 @@ static int bgp_vrf_enable(struct vrf *vrf)
 		bgp_handle_socket(bgp, vrf, old_vrf_id, true);
 		bgp_instance_up(bgp);
 		hook_call(bgp_hook_vrf_update, vrf, true);
+		/* zebra's state of the VRF, sent again as a whole */
+		if (bgp_model_mode())
+			bgp_model_evpn_vrf_back(bgp);
 		/* through the label's owner */
 		bgp_vpn_label_zebra_reconcile(bgp, AFI_IP);
 		bgp_vpn_label_zebra_reconcile(bgp, AFI_IP6);
@@ -393,6 +397,14 @@ static int bgp_vrf_disable(struct vrf *vrf)
 				   bgp_get_default(), bgp);
 		vpn_leak_prechange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP6,
 				   bgp_get_default(), bgp);
+
+		/*
+		 * What zebra gave the instance for this VRF goes while the
+		 * instance still has the VRF's id: zebra's later deletes name
+		 * an id no instance has.
+		 */
+		if (bgp_model_mode())
+			bgp_model_evpn_vrf_away(bgp);
 
 		bgp_handle_socket(bgp, vrf, VRF_UNKNOWN, false);
 		/* We have instance configured, unlink from VRF and make it

@@ -923,58 +923,46 @@ static void mevpn_want(struct bgp *base, struct mevpn_bd *bd, const struct lyd_n
 /* the settings of an IP-VRF                                          */
 /* ------------------------------------------------------------------ */
 
-/*
- * The manual route targets of one direction of bgp_vrf become want (the
- * entries of want are taken): those it no longer has go in one batch, the
- * new ones come in one batch; an equal list changes nothing.
- */
-static void mevpn_vrf_rt_list_apply(struct bgp *bgp_vrf, bool import,
-				    struct bgp_evpn_cfgd_rt_slu_head *want)
+/* Frees the entries of the manual route target lists of rts. */
+static void mevpn_rt_config_fini(struct bgp_evpn_rt_config *rts)
 {
-	struct bgp_evpn_rt_config *cfg = bgp_vrf->vrf_route_target_config;
-	struct bgp_evpn_cfgd_rt_slu_head *have = import ? &cfg->cfgd_import : &cfg->cfgd_export;
-	struct bgp_evpn_cfgd_rt_slu_head gone, added;
 	struct bgp_evpn_cfgd_rt *rt;
 
-	bgp_evpn_cfgd_rt_slu_init(&gone);
-	bgp_evpn_cfgd_rt_slu_init(&added);
-	frr_each (bgp_evpn_cfgd_rt_slu, have, rt)
-		if (!bgp_evpn_cfgd_rt_slu_find(want, rt))
-			bgp_evpn_cfgd_rt_slu_add(&gone, bgp_evpn_cfgd_rt_dup(rt));
-	while ((rt = bgp_evpn_cfgd_rt_slu_pop(want))) {
-		if (bgp_evpn_cfgd_rt_slu_find(have, rt) || bgp_evpn_cfgd_rt_slu_add(&added, rt))
-			bgp_evpn_cfgd_rt_free(rt);
-	}
-	/* each batch takes and frees its entries, an empty one does nothing */
-	if (import) {
-		bgp_evpn_unconfigure_import_rts_for_vrf_batch(bgp_vrf, &gone);
-		bgp_evpn_configure_import_rts_for_vrf_batch(bgp_vrf, &added);
-	} else {
-		bgp_evpn_unconfigure_export_rts_for_vrf_batch(bgp_vrf, &gone);
-		bgp_evpn_configure_export_rts_for_vrf_batch(bgp_vrf, &added);
-	}
-	bgp_evpn_cfgd_rt_slu_fini(&gone);
-	bgp_evpn_cfgd_rt_slu_fini(&added);
+	while ((rt = bgp_evpn_cfgd_rt_slu_pop(&rts->cfgd_import)))
+		bgp_evpn_cfgd_rt_free(rt);
+	while ((rt = bgp_evpn_cfgd_rt_slu_pop(&rts->cfgd_export)))
+		bgp_evpn_cfgd_rt_free(rt);
+	bgp_evpn_cfgd_rt_slu_fini(&rts->cfgd_import);
+	bgp_evpn_cfgd_rt_slu_fini(&rts->cfgd_export);
 }
 
-/* The auto route target mode of one direction of bgp_vrf becomes want. */
-static void mevpn_vrf_autort_apply(struct bgp *bgp_vrf, bool import, enum bgp_evpn_autort_cfgd want)
+/*
+ * The route targets of bgp_vrf from the domain entry entry (NULL: none,
+ * the auto modes unset, the plain format): the manual lists, the auto
+ * modes and the formats per direction, one transition per direction.
+ */
+static void mevpn_vrf_rts_apply(struct bgp *bgp_vrf, const struct lyd_node *entry)
 {
-	struct bgp_evpn_rt_config *cfg = bgp_vrf->vrf_route_target_config;
-	enum bgp_evpn_autort_cfgd have = import ? cfg->autort_cfgd_import : cfg->autort_cfgd_export;
+	struct bgp_evpn_rt_config rts = {
+		.autort_cfgd_import = BGP_EVPN_AUTORT_NOT_CFGD,
+		.autort_cfgd_export = BGP_EVPN_AUTORT_NOT_CFGD,
+	};
+	bool rfc_import = false, rfc_export = false;
 
-	if (have == want)
-		return;
-	if (want == BGP_EVPN_AUTORT_NOT_CFGD) {
-		if (import)
-			bgp_evpn_unconfigure_import_auto_rt_for_vrf(bgp_vrf);
-		else
-			bgp_evpn_unconfigure_export_auto_rt_for_vrf(bgp_vrf);
-	} else if (import) {
-		bgp_evpn_configure_import_auto_rt_for_vrf(bgp_vrf, want);
-	} else {
-		bgp_evpn_configure_export_auto_rt_for_vrf(bgp_vrf, want);
+	bgp_evpn_cfgd_rt_slu_init(&rts.cfgd_import);
+	bgp_evpn_cfgd_rt_slu_init(&rts.cfgd_export);
+	if (entry) {
+		mevpn_rts_read(entry, "import", &rts.cfgd_import);
+		mevpn_rts_read(entry, "export", &rts.cfgd_export);
+		rts.autort_cfgd_import = mevpn_autort(entry, ZSVC_RT_IMPORT);
+		rts.autort_cfgd_export = mevpn_autort(entry, ZSVC_RT_EXPORT);
+		rfc_import = zsvc_resolve_autort_format(entry, ZSVC_RT_IMPORT) ==
+			     ZSVC_AUTORT_FORMAT_RFC8365;
+		rfc_export = zsvc_resolve_autort_format(entry, ZSVC_RT_EXPORT) ==
+			     ZSVC_AUTORT_FORMAT_RFC8365;
 	}
+	bgp_evpn_vrf_rt_policy_apply(bgp_vrf, &rts, rfc_import, rfc_export);
+	mevpn_rt_config_fini(&rts);
 }
 
 /* The RD and the primary IP and MAC of bgp_vrf from ip and its entry (NULL: none). */
@@ -1029,17 +1017,17 @@ static void mevpn_vrf_rt2_apply(struct bgp *bgp_vrf, bool asymmetric)
 
 /*
  * The IP prefix routes of one family of bgp_vrf (fam: ip-prefix-routes/
- * <family> of the entry, NULL: none). A change of advertise, gateway-ip or
- * readvertise-evpn-routes turns the family's advertisement off first: every
- * route of it is withdrawn once and, where it stays on, announced once in
- * the new form. Turning off acts at once; turning on only with on: the
- * caller turns families on after the tenant's routes of the commit are in
- * place, so nothing is announced that the commit removes, and turns them
- * off before those routes come, so nothing is announced that the commit
- * no longer advertises.
+ * <family> of the entry, NULL: none), each change through the setter of
+ * that change: advertise off withdraws the family's routes; on advertises
+ * them; a move to or from the gateway IP overlay index derives each route
+ * again in the new form (one UPDATE replaces a route whose source has a
+ * next hop, a route without one stays as it is); readvertise-evpn-routes disable
+ * withdraws the routes leaked in from EVPN only, enable advertises them.
+ * Inside the hold of the commit every announcement waits for its release,
+ * which derives each route from the final sources: a route the commit adds
+ * while it turns the family off is never announced.
  */
-static void mevpn_vrf_family_apply(struct bgp *bgp_vrf, afi_t afi, const struct lyd_node *fam,
-				   bool on)
+static void mevpn_vrf_family_apply(struct bgp *bgp_vrf, afi_t afi, const struct lyd_node *fam)
 {
 	uint16_t flags = bgp_vrf->af_flags[AFI_L2VPN][SAFI_EVPN];
 	uint16_t oi_none = afi == AFI_IP ? BGP_L2VPN_EVPN_ADV_IPV4_UNICAST
@@ -1055,15 +1043,24 @@ static void mevpn_vrf_family_apply(struct bgp *bgp_vrf, afi_t afi, const struct 
 	bool dflt = fam && bgp_model_value_is(fam, "originate-default-route", "enable");
 	bool has_adv = CHECK_FLAG(flags, oi_none | oi_gw);
 
-	if (has_adv &&
-	    (!adv || gw != !!CHECK_FLAG(flags, oi_gw) || skip != !!CHECK_FLAG(flags, skip_flag)))
-		bgp_evpn_advertise_type5_unset(bgp_vrf, afi, SAFI_UNICAST, false, NULL, false);
-	if (!dflt && evpn_default_originate_set(bgp_vrf, afi, SAFI_UNICAST))
-		bgp_evpn_default_originate_unset(bgp_vrf, afi);
-	if (!on)
-		return;
+	if (!adv) {
+		if (has_adv)
+			bgp_evpn_advertise_type5_unset(bgp_vrf, afi, SAFI_UNICAST, false, NULL,
+						       false);
+	} else if (has_adv) {
+		/* the setters of a removal: back to no overlay index, readvertise */
+		if (!gw && CHECK_FLAG(flags, oi_gw))
+			bgp_evpn_advertise_type5_unset(bgp_vrf, afi, SAFI_UNICAST, true, NULL,
+						       false);
+		if (!skip && CHECK_FLAG(flags, skip_flag))
+			bgp_evpn_advertise_type5_unset(bgp_vrf, afi, SAFI_UNICAST, false, NULL,
+						       true);
+	}
+	/* on, to the gateway IP, skip-evpn-imported: the setter does nothing where equal */
 	if (adv)
 		bgp_evpn_advertise_type5_set(bgp_vrf, afi, SAFI_UNICAST, gw, NULL, skip);
+	if (!dflt && evpn_default_originate_set(bgp_vrf, afi, SAFI_UNICAST))
+		bgp_evpn_default_originate_unset(bgp_vrf, afi);
 	if (dflt && !evpn_default_originate_set(bgp_vrf, afi, SAFI_UNICAST))
 		bgp_evpn_default_originate_set(bgp_vrf, afi);
 }
@@ -1071,50 +1068,21 @@ static void mevpn_vrf_family_apply(struct bgp *bgp_vrf, afi_t afi, const struct 
 /*
  * The settings of the IP-VRF on its tenant instance bgp_vrf, from ip with
  * its tenant (an l3vpn entry) and its domain entry (NULL, NULL: every
- * setting back to none, the IP-VRF gone and the instance staying). on:
- * the IP prefix route families may turn on (mevpn_vrf_family_apply()).
- * Every part compares with what the instance holds and acts only where it
- * differs.
+ * setting back to none, the IP-VRF gone and the instance staying). Every
+ * part compares with what the instance holds and acts only where it
+ * differs, each in one transition: a withdrawal at once under what the
+ * routes went out with, the announcement under the final settings at the
+ * release of the commit's hold. Called once per commit, in its pass I,
+ * after the RD indexes are claimed and the tenants' rows are written.
  */
 static void mevpn_ipvrf_settings_apply(struct bgp *bgp_vrf, struct mevpn_ipvrf *ip,
-				       const struct lyd_node *tenant, const struct lyd_node *entry,
-				       bool on)
+				       const struct lyd_node *tenant, const struct lyd_node *entry)
 {
-	struct bgp_evpn_cfgd_rt_slu_head imports, exports;
-	bool rfc_import = false, rfc_export = false, asymmetric = false;
-	enum bgp_evpn_autort_cfgd auto_import = BGP_EVPN_AUTORT_NOT_CFGD;
-	enum bgp_evpn_autort_cfgd auto_export = BGP_EVPN_AUTORT_NOT_CFGD;
+	bool asymmetric = false;
 
 	mevpn_vrf_rd_pip_apply(bgp_vrf, ip, entry);
-
-	bgp_evpn_cfgd_rt_slu_init(&imports);
-	bgp_evpn_cfgd_rt_slu_init(&exports);
-	if (entry) {
-		mevpn_rts_read(entry, "import", &imports);
-		mevpn_rts_read(entry, "export", &exports);
-		auto_import = mevpn_autort(entry, ZSVC_RT_IMPORT);
-		auto_export = mevpn_autort(entry, ZSVC_RT_EXPORT);
-		rfc_import = zsvc_resolve_autort_format(entry, ZSVC_RT_IMPORT) ==
-			     ZSVC_AUTORT_FORMAT_RFC8365;
-		rfc_export = zsvc_resolve_autort_format(entry, ZSVC_RT_EXPORT) ==
-			     ZSVC_AUTORT_FORMAT_RFC8365;
-	}
-	mevpn_vrf_rt_list_apply(bgp_vrf, true, &imports);
-	mevpn_vrf_rt_list_apply(bgp_vrf, false, &exports);
-	bgp_evpn_cfgd_rt_slu_fini(&imports);
-	bgp_evpn_cfgd_rt_slu_fini(&exports);
-	mevpn_vrf_autort_apply(bgp_vrf, true, auto_import);
-	mevpn_vrf_autort_apply(bgp_vrf, false, auto_export);
 	/* the format of the IP-VRF's auto route targets is the instance's */
-	if ((rfc_import && !bgp_vrf->autort_rfc8365_import) ||
-	    (rfc_export && !bgp_vrf->autort_rfc8365_export))
-		bgp_evpn_autort_rfc8365_set(bgp_vrf, rfc_import && !bgp_vrf->autort_rfc8365_import,
-					    rfc_export && !bgp_vrf->autort_rfc8365_export);
-	if ((!rfc_import && bgp_vrf->autort_rfc8365_import) ||
-	    (!rfc_export && bgp_vrf->autort_rfc8365_export))
-		bgp_evpn_autort_rfc8365_unset(bgp_vrf,
-					      !rfc_import && bgp_vrf->autort_rfc8365_import,
-					      !rfc_export && bgp_vrf->autort_rfc8365_export);
+	mevpn_vrf_rts_apply(bgp_vrf, entry);
 
 	if (tenant && entry)
 		asymmetric = zsvc_resolve_rt2_send(tenant, yang_dnode_get_string(entry, "name")) ==
@@ -1124,11 +1092,9 @@ static void mevpn_ipvrf_settings_apply(struct bgp *bgp_vrf, struct mevpn_ipvrf *
 	mevpn_vrf_rt2_apply(bgp_vrf, asymmetric);
 
 	mevpn_vrf_family_apply(bgp_vrf, AFI_IP,
-			       entry ? yang_dnode_get(entry, "evpn/ip-prefix-routes/ipv4") : NULL,
-			       on);
+			       entry ? yang_dnode_get(entry, "evpn/ip-prefix-routes/ipv4") : NULL);
 	mevpn_vrf_family_apply(bgp_vrf, AFI_IP6,
-			       entry ? yang_dnode_get(entry, "evpn/ip-prefix-routes/ipv6") : NULL,
-			       on);
+			       entry ? yang_dnode_get(entry, "evpn/ip-prefix-routes/ipv6") : NULL);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1335,60 +1301,29 @@ static void mevpn_ipvrf_retire(struct mevpn_ipvrf *ip)
 	ip->claim = 0;
 	mevpn_ipvrfs_del(&mevpn_ipvrfs_list, ip);
 	if (bgp_vrf)
-		mevpn_ipvrf_settings_apply(bgp_vrf, NULL, NULL, NULL, true);
+		mevpn_ipvrf_settings_apply(bgp_vrf, NULL, NULL, NULL);
 	XFREE(MTYPE_BGP_MODEL_EVPN_IPVRF, ip);
 }
 
 /*
- * Before the instances end and before the tenants' rows of the commit: the
- * IP-VRFs the final tree no longer declares, or declares for another
- * service or another L3VNI, end (the new L3VNI is a new binding: the
- * object is made again and published at zebra's add of it). Of the others,
- * one whose RD changes is unpublished, so that no route goes out under its
- * old RD and two IP-VRFs exchanging RDs never meet; it is published again
- * under its new RD by the apply. Every other setting is written now, the
- * IP prefix route families turned off where they change, so that a route
- * the tenant's rows add in this commit is not announced under a setting
- * the commit ends.
+ * Before the instances end: the IP-VRFs the final tree no longer declares,
+ * or declares for another service or another L3VNI, end (the new L3VNI is
+ * a new binding: the object is made again and published at zebra's add of
+ * it). The others keep what they published until the apply writes their
+ * settings: their RD, route targets and IP prefix route families change
+ * there, each in one transition under the hold of the commit.
  */
 static void mevpn_ipvrfs_release(const struct lyd_node *new, bool on)
 {
 	struct mevpn_ipdecl *decls = on ? mevpn_ipdecls(new) : NULL;
-	enum asnotation_mode asnotation = ASNOTATION_PLAIN;
-	struct bgp *base = mevpn_base();
 	const struct mevpn_ipdecl *d;
 	struct mevpn_ipvrf *ip;
-	struct bgp *bgp_vrf;
-	struct prefix_rd prd;
-	char pretty[RD_ADDRSTRLEN];
-	uint16_t want_index;
-	bool rd_auto;
 
-	if (base)
-		asnotation = base->asnotation;
 	frr_each_safe (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip) {
 		d = mevpn_ipdecl_find(decls, ip->vrf);
 		if (d && !strcmp(d->l3vpn, ip->l3vpn) && d->l3vni == ip->l3vni)
 			continue;
 		mevpn_ipvrf_retire(ip);
-	}
-	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip) {
-		d = mevpn_ipdecl_find(decls, ip->vrf);
-		mevpn_rd_parse(d->entry, d->l3vni, asnotation, &rd_auto, &prd, pretty,
-			       sizeof(pretty), &want_index);
-		if (rd_auto != ip->rd_auto || want_index != ip->want_index ||
-		    (!rd_auto && memcmp(prd.val, ip->prd.val, sizeof(prd.val))))
-			mevpn_ipvrf_unpublish(ip);
-		ip->rd_auto = rd_auto;
-		ip->prd = prd;
-		strlcpy(ip->rd_pretty, pretty, sizeof(ip->rd_pretty));
-		ip->want_index = want_index;
-	}
-	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip) {
-		d = mevpn_ipdecl_find(decls, ip->vrf);
-		bgp_vrf = mevpn_ipvrf_instance(ip);
-		if (bgp_vrf)
-			mevpn_ipvrf_settings_apply(bgp_vrf, ip, d->tenant, d->entry, false);
 	}
 	darr_free(decls);
 }
@@ -1592,10 +1527,10 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 	darr_free(decls);
 
 	/*
-	 * The IP-VRFs' settings, after the tenants' rows: the IP prefix route
-	 * families turn on now. One that lost its RD index is unpublished
-	 * before anything else; one that is not published is published from
-	 * zebra's binding, or its replay asked.
+	 * The IP-VRFs' settings, after the tenants' rows and the claims. One
+	 * that lost its RD index is unpublished before anything else; one that
+	 * is not published is published from zebra's binding, or its replay
+	 * asked.
 	 */
 	darr_foreach_p (ipdecls, ipd) {
 		ip = mevpn_ipvrf_find(ipd->vrf);
@@ -1604,7 +1539,7 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 			continue;
 		if (mevpn_ipvrf_check(ip) != MEVPN_OK)
 			mevpn_ipvrf_unpublish(ip);
-		mevpn_ipvrf_settings_apply(bgp_vrf, ip, ipd->tenant, ipd->entry, true);
+		mevpn_ipvrf_settings_apply(bgp_vrf, ip, ipd->tenant, ipd->entry);
 		mevpn_ipvrf_evaluate(ip);
 	}
 	darr_free(ipdecls);
@@ -1862,6 +1797,26 @@ int bgp_model_evpn_l3vni_del(vni_t l3vni, vrf_id_t vrf_id)
 	if (!bgp || bgp->l3vni != l3vni)
 		return 0;
 	return bgp_evpn_local_l3vni_del(l3vni, vrf_id);
+}
+
+void bgp_model_evpn_vrf_away(struct bgp *bgp_vrf)
+{
+	struct mevpn_ipvrf *ip = mevpn_ipvrf_find(bgp_vrf->name);
+
+	/* zebra's binding names the VRF's id: it goes with it */
+	if (ip)
+		ip->bound = false;
+	if (bgp_vrf->l3vni && bgp_vrf->vrf_id != VRF_UNKNOWN)
+		bgp_evpn_local_l3vni_del(bgp_vrf->l3vni, bgp_vrf->vrf_id);
+	bgp_evpn_zebra_prefixes_drop(bgp_vrf);
+}
+
+void bgp_model_evpn_vrf_back(struct bgp *bgp_vrf)
+{
+	struct mevpn_ipvrf *ip = mevpn_ipvrf_find(bgp_vrf->name);
+
+	if (ip)
+		mevpn_ipvrf_request(ip);
 }
 
 uint16_t bgp_model_evpn_vrf_rd_index(const struct bgp *bgp_vrf)

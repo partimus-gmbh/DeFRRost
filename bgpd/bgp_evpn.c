@@ -7246,6 +7246,75 @@ void bgp_evpn_unconfigure_export_auto_rt_for_vrf(struct bgp *bgp_vrf)
 		bgp_evpn_handle_export_rt_change_for_vrf(bgp_vrf);
 }
 
+/* Two sorted route target lists hold the same entries. */
+static bool vrf_rt_list_same(struct bgp_evpn_cfgd_rt_slu_head *a,
+			     struct bgp_evpn_cfgd_rt_slu_head *b)
+{
+	struct bgp_evpn_cfgd_rt *ra, *rb;
+
+	if (bgp_evpn_cfgd_rt_slu_count(a) != bgp_evpn_cfgd_rt_slu_count(b))
+		return false;
+	ra = bgp_evpn_cfgd_rt_slu_first(a);
+	rb = bgp_evpn_cfgd_rt_slu_first(b);
+	while (ra && rb) {
+		if (bgp_evpn_cfgd_rt_cmp(ra, rb) != 0)
+			return false;
+		ra = bgp_evpn_cfgd_rt_slu_next(a, ra);
+		rb = bgp_evpn_cfgd_rt_slu_next(b, rb);
+	}
+	return true;
+}
+
+/* The entries of have become those of want, want gets the old ones. */
+static void vrf_rt_list_take(struct bgp_evpn_cfgd_rt_slu_head *have,
+			     struct bgp_evpn_cfgd_rt_slu_head *want)
+{
+	struct bgp_evpn_cfgd_rt_slu_head old;
+	struct bgp_evpn_cfgd_rt *cfgd_rt;
+
+	bgp_evpn_cfgd_rt_slu_init(&old);
+	while ((cfgd_rt = bgp_evpn_cfgd_rt_slu_pop(have)))
+		bgp_evpn_cfgd_rt_slu_add(&old, cfgd_rt);
+	while ((cfgd_rt = bgp_evpn_cfgd_rt_slu_pop(want)))
+		bgp_evpn_cfgd_rt_slu_add(have, cfgd_rt);
+	while ((cfgd_rt = bgp_evpn_cfgd_rt_slu_pop(&old)))
+		bgp_evpn_cfgd_rt_slu_add(want, cfgd_rt);
+	bgp_evpn_cfgd_rt_slu_fini(&old);
+}
+
+void bgp_evpn_vrf_rt_policy_apply(struct bgp *bgp_vrf, struct bgp_evpn_rt_config *want,
+				  bool rfc8365_import, bool rfc8365_export)
+{
+	struct bgp_evpn_rt_config *cfg = bgp_vrf->vrf_route_target_config;
+	bool import, export;
+
+	import = want->autort_cfgd_import != cfg->autort_cfgd_import ||
+		 rfc8365_import != bgp_vrf->autort_rfc8365_import ||
+		 !vrf_rt_list_same(&want->cfgd_import, &cfg->cfgd_import);
+	export = want->autort_cfgd_export != cfg->autort_cfgd_export ||
+		 rfc8365_export != bgp_vrf->autort_rfc8365_export ||
+		 !vrf_rt_list_same(&want->cfgd_export, &cfg->cfgd_export);
+
+	if (import) {
+		/* what the old set imported goes once, under the old set */
+		evpn_vrf_rt_routes_unmap(bgp_vrf);
+		cfg->autort_cfgd_import = want->autort_cfgd_import;
+		bgp_vrf->autort_rfc8365_import = rfc8365_import;
+		vrf_rt_list_take(&cfg->cfgd_import, &want->cfgd_import);
+		bgp_evpn_vrf_regenerate_effective_import_rts(bgp_vrf);
+		evpn_vrf_rt_routes_map(bgp_vrf);
+	}
+	if (export) {
+		cfg->autort_cfgd_export = want->autort_cfgd_export;
+		bgp_vrf->autort_rfc8365_export = rfc8365_export;
+		vrf_rt_list_take(&cfg->cfgd_export, &want->cfgd_export);
+		bgp_evpn_vrf_regenerate_effective_export_rts(bgp_vrf);
+		/* the routes carry the final set: one update each */
+		if (is_l3vni_live(bgp_vrf))
+			bgp_evpn_handle_export_rt_change_for_vrf(bgp_vrf);
+	}
+}
+
 /*
  * Handle change to BGP router id. This is invoked twice by the change
  * handler, first before the router id has been changed and then after
@@ -9452,6 +9521,19 @@ void bgp_evpn_zebra_prefix_seen(struct bgp *bgp_vrf, const struct prefix *p, boo
 		*darr_append(info->zebra_prefixes) = *p;
 	else if (!add && i >= 0)
 		darr_remove(info->zebra_prefixes, i);
+}
+
+void bgp_evpn_zebra_prefixes_drop(struct bgp *bgp_vrf)
+{
+	struct bgp_evpn_info *info = bgp_vrf->evpn_info;
+
+	if (!info)
+		return;
+	if (bgp_debug_zebra(NULL) && darr_len(info->zebra_prefixes))
+		zlog_debug("%s: %u prefixes of zebra dropped, the VRF is away",
+			   bgp_vrf->name_pretty, darr_len(info->zebra_prefixes));
+	darr_free(info->zebra_prefixes);
+	darr_free(info->zebra_stale);
 }
 
 /* zebra's replay is complete: withdraw the type-5 prefixes it left out. */

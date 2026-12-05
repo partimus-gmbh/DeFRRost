@@ -80,6 +80,23 @@ extern int bgp_model_evpn_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr
 extern int bgp_model_evpn_l3vni_del(vni_t l3vni, vrf_id_t vrf_id);
 
 /*
+ * The VRF of the tenant instance bgp_vrf goes away (model mode, before the
+ * instance gives up its VRF id). What bgpd holds of zebra's state of that
+ * VRF cannot be kept current while it is away: zebra's deletes name the
+ * VRF's id, which no instance has then. So the instance gives it up first:
+ * its L3VNI is unpublished (its routes withdrawn, its imports uninstalled)
+ * and zebra's prefixes of the VRF are dropped, nothing of them published.
+ */
+extern void bgp_model_evpn_vrf_away(struct bgp *bgp_vrf);
+
+/*
+ * The VRF of the tenant instance bgp_vrf is back (model mode, after the
+ * instance took its VRF id): the replay of its IP-VRF is asked, which
+ * sends the L3VNI and zebra's whole set of the VRF's prefixes again.
+ */
+extern void bgp_model_evpn_vrf_back(struct bgp *bgp_vrf);
+
+/*
  * The index of the auto RD of the IP-VRF of bgp_vrf, both modes: classic,
  * the instance's dynamic index (vrf_rd_id); model, the index the IP-VRF
  * object claims (rd auto-index, else the L3VNI), 0 while another holder
