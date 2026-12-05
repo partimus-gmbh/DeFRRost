@@ -33,9 +33,11 @@
 #include "memory.h"
 #include "sockunion.h"
 #include "yang.h"
+#include "yang_wrappers.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_cfg.h"
+#include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_membership.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_neighbor.h"
@@ -109,6 +111,72 @@ static const struct flag_row {
 
 #define CONNECT_RETRY "timers/connect-retry"
 
+/*
+ * The plain rows of the other session leaves that switch one flag of
+ * peer->flags. A
+ * boolean leaf sets the flag with true, but for inverse, where false sets
+ * it (advertise-routes-back false is `solo`, PEER_FLAG_LONESOUL). A leaf
+ * of named values sets it with the value name. Where no layer writes the
+ * leaf, no row sets its flag (the YANG texts say so). The setters, by the
+ * flag (switch_call()): graceful shutdown, solo and rpki strict have their
+ * own, the others are flags of bgp_neighbor_flag_set(). action: what the
+ * setter records on a change, read from it: the flags with
+ * peer_change_reset in peer_flag_action_list (bgpd.c) record a reset in
+ * peer_flag_modify_action(), without a reason of their own; the others are
+ * peer_change_none, and the soft clear of graceful shutdown and the
+ * reannouncement of solo act on no session.
+ */
+static const struct switch_row {
+	const char *path;
+	uint64_t flag;
+	/* a leaf of named values: the name that sets the flag, and the one where unset */
+	const char *name;
+	const char *name_dflt;
+	bool inverse;
+	enum bgp_session_action action;
+} switch_rows[] = {
+	{ .path = "graceful-shutdown", .flag = PEER_FLAG_GRACEFUL_SHUTDOWN },
+	{ .path = "wait-for-rpki-cache", .flag = PEER_FLAG_RPKI_STRICT },
+	{ .path = "suppress-routes-with-peer-as",
+	  .flag = PEER_FLAG_AS_LOOP_DETECTION,
+	  .action = BGP_SESSION_RESET },
+	{ .path = "send-next-hop-characteristics", .flag = PEER_FLAG_SEND_NHC_ATTRIBUTE },
+	{ .path = "link-bandwidth-encoding",
+	  .flag = PEER_FLAG_DISABLE_LINK_BW_ENCODING_IEEE,
+	  .name = "uint32",
+	  .name_dflt = "ieee-floating-point" },
+	{ .path = "extended-link-bandwidth",
+	  .flag = PEER_FLAG_EXTENDED_LINK_BANDWIDTH,
+	  .action = BGP_SESSION_RESET },
+	{ .path = "advertise-routes-back", .flag = PEER_FLAG_LONESOUL, .inverse = true },
+};
+
+/*
+ * The BGP-LS link ids: a number with its flag in peer->flags, set and
+ * removed by their setters in bgp_neighbor_cfg.c, which act on no session (they
+ * withdraw and originate the link of BGP-LS where the instance
+ * distributes it). 0: unset.
+ */
+static const struct link_id_row {
+	const char *path;
+	uint64_t flag;
+	enum bgp_cfg_result (*set)(struct peer *peer, uint32_t link_id);
+	enum bgp_cfg_result (*unset)(struct peer *peer);
+} link_id_rows[] = {
+	{ "link-state-local-link-id", PEER_FLAG_LS_LOCAL_LINK_ID,
+	  bgp_neighbor_ls_local_link_id_set, bgp_neighbor_ls_local_link_id_unset },
+	{ "link-state-remote-link-id", PEER_FLAG_LS_REMOTE_LINK_ID,
+	  bgp_neighbor_ls_remote_link_id_set, bgp_neighbor_ls_remote_link_id_unset },
+};
+
+#define GR_MODE "graceful-restart/mode"
+
+/* attributes: the two lists, in the order of bgp_model_rules.c. */
+static const char *const attribute_paths[] = {
+	"discard-attributes",
+	"treat-as-withdraw-attributes",
+};
+
 /* What a neighbor resolves to, before any call. */
 struct neighbor_want {
 	const char *address;
@@ -140,6 +208,13 @@ struct neighbor_want {
 	/* plain rows */
 	bool flags[array_size(flag_rows)];
 	uint32_t connect_retry;
+	/* the flags of switch_rows[] and the ids of link_id_rows[] (0: unset) */
+	bool switches[array_size(switch_rows)];
+	uint32_t link_ids[array_size(link_id_rows)];
+	/* graceful restart: the configured mode, PEER_GLOBAL_INHERIT where no layer writes one */
+	enum peer_mode gr_mode;
+	/* attributes: the codes of each list, as the tables of struct peer */
+	bool attributes[array_size(attribute_paths)][BGP_ATTR_MAX + 1];
 };
 
 /* The plan of one peer: the highest action, its reason and text from the first owner. */
@@ -166,6 +241,9 @@ static const struct {
 	{ "capability/software-version", BGP_MODEL_SOFT_VERSION },
 	{ "capability/software-version-latest-encoding", BGP_MODEL_SOFT_VERSION },
 	{ CONNECT_RETRY, BGP_MODEL_PLAIN },
+	{ GR_MODE, BGP_MODEL_GRACEFUL_RESTART },
+	{ "discard-attributes", BGP_MODEL_ATTRIBUTES },
+	{ "treat-as-withdraw-attributes", BGP_MODEL_ATTRIBUTES },
 };
 
 /* The owner this file gives path, false where it applies no such leaf. */
@@ -181,6 +259,16 @@ static bool owner_here(const char *path, enum bgp_model_owner *owner)
 		}
 	for (i = 0; i < array_size(flag_rows); i++)
 		if (!strcmp(flag_rows[i].path, path)) {
+			*owner = BGP_MODEL_PLAIN;
+			return true;
+		}
+	for (i = 0; i < array_size(switch_rows); i++)
+		if (!strcmp(switch_rows[i].path, path)) {
+			*owner = BGP_MODEL_PLAIN;
+			return true;
+		}
+	for (i = 0; i < array_size(link_id_rows); i++)
+		if (!strcmp(link_id_rows[i].path, path)) {
 			*owner = BGP_MODEL_PLAIN;
 			return true;
 		}
@@ -204,6 +292,7 @@ static void owners_check(void)
 {
 	static bool checked;
 	enum bgp_model_owner owner;
+	size_t applies;
 	size_t i;
 
 	if (checked)
@@ -217,8 +306,10 @@ static void owners_check(void)
 			bgp_model_neighbor_leaves[i].path, bgp_model_owner_name(owner),
 			bgp_model_owner_name(bgp_model_neighbor_leaves[i].owner));
 	}
-	assertf(bgp_model_neighbor_leaves_count ==
-			array_size(owned) + array_size(flag_rows) + array_size(family_rows),
+	/* the leaves this file applies, every table of rows added */
+	applies = array_size(owned) + array_size(flag_rows) + array_size(family_rows);
+	applies += array_size(switch_rows) + array_size(link_id_rows);
+	assertf(bgp_model_neighbor_leaves_count == applies,
 		"bgp_model_neighbor.c applies a leaf the table lacks");
 	checked = true;
 }
@@ -331,6 +422,112 @@ static bool admin_disabled(const struct peer *peer)
 	return CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN);
 }
 
+
+/*
+ * The plain rows of the other session leaves: the flag against its resolved state, the id against
+ * its value.
+ */
+static bool switch_differs(const struct peer *peer, const struct neighbor_want *want, size_t row)
+{
+	return !!CHECK_FLAG(peer->flags, switch_rows[row].flag) != want->switches[row];
+}
+
+static uint32_t link_id_of(const struct peer *peer, size_t row)
+{
+	if (!CHECK_FLAG(peer->flags, link_id_rows[row].flag))
+		return 0;
+	return link_id_rows[row].flag == PEER_FLAG_LS_LOCAL_LINK_ID ? peer->ls_local_link_id
+								    : peer->ls_remote_link_id;
+}
+
+/*
+ * graceful restart: the mode the tree resolves to. The owner compares it with the
+ * configured mode of the peer, bgp_peer_gr_mode_get() (its
+ * peer_gr_present_state: written by bgp_peer_move_to_gr_mode() for the
+ * setters and bgp_peer_gr_init(), copied into a doppelganger by
+ * peer_xfer_config(), by no session event), not with what a session
+ * negotiated.
+ */
+static enum peer_mode gr_mode_want(const struct bgp_model_layers *layers)
+{
+	const struct lyd_node *from = bgp_model_inherited(layers, GR_MODE);
+
+	if (!bgp_model_written(from, GR_MODE))
+		return PEER_GLOBAL_INHERIT;
+	if (bgp_model_value_is(from, GR_MODE, "restarter"))
+		return PEER_GR;
+	if (bgp_model_value_is(from, GR_MODE, "helper"))
+		return PEER_HELPER;
+	assertf(bgp_model_value_is(from, GR_MODE, "disable"), "graceful-restart/mode %s",
+		yang_dnode_get_string(from, "%s", GR_MODE));
+	return PEER_DISABLE;
+}
+
+/* A mode the instance gives a peer that inherits it (gr_mode_matches(), bgp_fsm.c). */
+static bool gr_mode_of_instance(enum peer_mode mode, enum global_mode global)
+{
+	return (mode == PEER_HELPER && global == GLOBAL_HELPER) ||
+	       (mode == PEER_GR && global == GLOBAL_GR) ||
+	       (mode == PEER_DISABLE && global == GLOBAL_DISABLE);
+}
+
+/*
+ * Whether the move to want resets the session: bgp_peer_gr_action()
+ * resets on every change but from inheriting to the mode the instance
+ * gives, and back.
+ */
+static bool gr_resets(struct peer *peer, enum peer_mode want)
+{
+	enum peer_mode has = bgp_peer_gr_mode_get(peer);
+	enum global_mode global = bgp_global_gr_mode_get(peer->bgp);
+
+	if (has == want)
+		return false;
+	if (has == PEER_GLOBAL_INHERIT)
+		return !gr_mode_of_instance(want, global);
+	if (want == PEER_GLOBAL_INHERIT)
+		return !gr_mode_of_instance(has, global);
+	return true;
+}
+
+/*
+ * The other session leaves of one neighbor into want: the plain rows,
+ * graceful restart and attributes. A list is the one of the nearest layer
+ * with an item, read item by item (the scalar reader refuses a leaf-list of
+ * two).
+ */
+static void session_resolve(const struct bgp_model_layers *layers, struct neighbor_want *want)
+{
+	const struct switch_row *row;
+	const struct lyd_node *from, *item;
+	bool on;
+	size_t i;
+
+	for (i = 0; i < array_size(switch_rows); i++) {
+		row = &switch_rows[i];
+		if (row->name) {
+			want->switches[i] = bgp_model_inherited_is(layers, row->path, row->name,
+								   row->name_dflt);
+		} else {
+			/* unset: the value that leaves the flag off */
+			on = bgp_model_inherited_bool(layers, row->path, row->inverse);
+			want->switches[i] = row->inverse ? !on : on;
+		}
+	}
+	for (i = 0; i < array_size(link_id_rows); i++)
+		want->link_ids[i] = bgp_model_inherited_number(layers, link_id_rows[i].path, 0);
+
+	want->gr_mode = gr_mode_want(layers);
+
+	for (i = 0; i < array_size(attribute_paths); i++) {
+		from = bgp_model_inherited(layers, attribute_paths[i]);
+		for (item = bgp_model_item_next(from, attribute_paths[i], NULL); item;
+		     item = bgp_model_item_next(from, attribute_paths[i], item))
+			want->attributes[i][yang_dnode_get_uint8(item, NULL)] = true;
+	}
+}
+
+
 /*
  * Resolve the neighbor entry of the base instance into want, with the
  * peer bgpd runs for it (NULL: none yet). A neighbor the shared rules
@@ -406,6 +603,7 @@ static void neighbor_resolve(struct bgp *bgp, const struct lyd_node *entry,
 	}
 	want->connect_retry = bgp_model_inherited_number(&layers, CONNECT_RETRY,
 							 DFLT_BGP_CONNECT_RETRY);
+	session_resolve(&layers, want);
 }
 
 static void plan_raise(struct neighbor_plan *plan, enum bgp_session_action action, uint8_t reason,
@@ -497,6 +695,15 @@ static void neighbor_plan_write(const struct neighbor_want *want)
 	/* peer_timers_connect_set() restarts a session that is not up */
 	if (connect_retry_differs(peer, want) && !peer_established(peer->connection))
 		plan_raise(&plan, BGP_SESSION_START, PEER_DOWN_NONE, NULL);
+	/*
+	 * the plain rows of the other session leaves that reset (the link ids act on no session),
+	 * then graceful restart; attributes none
+	 */
+	for (i = 0; i < array_size(switch_rows); i++)
+		if (switch_rows[i].action != BGP_SESSION_NONE && switch_differs(peer, want, i))
+			plan_raise(&plan, switch_rows[i].action, PEER_DOWN_NONE, NULL);
+	if (gr_resets(peer, want->gr_mode))
+		plan_raise(&plan, BGP_SESSION_RESET, PEER_DOWN_CAPABILITY_CHANGE, NULL);
 	/* admin-state */
 	if (want->disabled && !admin_disabled(peer))
 		plan_raise(&plan, BGP_SESSION_SHUTDOWN, PEER_DOWN_USER_SHUTDOWN, want->message);
@@ -657,6 +864,159 @@ static void admin_apply(const struct neighbor_want *want)
 			     peer_flag_unset(peer, PEER_FLAG_SHUTDOWN));
 }
 
+/* The setter pair of a plain row of the other session leaves, by its flag (see switch_rows[]). */
+static enum bgp_cfg_result switch_call(const struct neighbor_want *want,
+				       const struct switch_row *row, bool on,
+				       struct bgp_cfg_out *out)
+{
+	struct peer *peer = want->peer;
+
+	/* the soft clear behind it looks the neighbor up by the text, as the classic command */
+	if (row->flag == PEER_FLAG_GRACEFUL_SHUTDOWN)
+		return on ? bgp_neighbor_graceful_shutdown_set(peer, want->address, out)
+			  : bgp_neighbor_graceful_shutdown_unset(peer, want->address, out);
+	if (row->flag == PEER_FLAG_RPKI_STRICT)
+		return on ? bgp_neighbor_rpki_strict_set(peer)
+			  : bgp_neighbor_rpki_strict_unset(peer);
+	if (row->flag == PEER_FLAG_LONESOUL)
+		return on ? bgp_neighbor_solo_set(peer) : bgp_neighbor_solo_unset(peer);
+	return on ? bgp_neighbor_flag_set(peer, row->flag, out)
+		  : bgp_neighbor_flag_unset(peer, row->flag, out);
+}
+
+/* The plain rows of the other session leaves: one call per row whose flag or id differs. */
+static void session_plain_apply(const struct neighbor_want *want)
+{
+	struct peer *peer = want->peer;
+	size_t i;
+
+	for (i = 0; i < array_size(switch_rows); i++) {
+		struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+
+		if (!switch_differs(peer, want, i))
+			continue;
+		applied(want->address, switch_rows[i].path,
+			switch_call(want, &switch_rows[i], want->switches[i], &out), &out);
+	}
+	for (i = 0; i < array_size(link_id_rows); i++) {
+		struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+
+		if (link_id_of(peer, i) == want->link_ids[i])
+			continue;
+		applied(want->address, link_id_rows[i].path,
+			want->link_ids[i] ? link_id_rows[i].set(peer, want->link_ids[i])
+					  : link_id_rows[i].unset(peer),
+			&out);
+	}
+}
+
+/*
+ * graceful restart: one call from any mode to any other. A set reaches its
+ * mode from each of the others in one step of the state machine of the peer
+ * (bgp_peer_gr_init(), bgpd.c); back to the instance's mode is the
+ * removal of the mode in place.
+ */
+static void gr_apply(const struct neighbor_want *want)
+{
+	struct peer *peer = want->peer;
+	enum peer_mode has = bgp_peer_gr_mode_get(peer);
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	enum bgp_cfg_result ret;
+
+	if (has == want->gr_mode)
+		return;
+	if (want->gr_mode == PEER_GR)
+		ret = bgp_neighbor_gr_restarter_set(peer, &out);
+	else if (want->gr_mode == PEER_HELPER)
+		ret = bgp_neighbor_gr_helper_set(peer, &out);
+	else if (want->gr_mode == PEER_DISABLE)
+		ret = bgp_neighbor_gr_disabled_set(peer, &out);
+	else if (has == PEER_GR)
+		ret = bgp_neighbor_gr_restarter_unset(peer, &out);
+	else if (has == PEER_HELPER)
+		ret = bgp_neighbor_gr_helper_unset(peer, &out);
+	else
+		ret = bgp_neighbor_gr_disabled_unset(peer, &out);
+	applied(want->address, GR_MODE, ret, &out);
+}
+
+/* The table of struct peer that holds a list of attribute_paths[]. */
+static const bool *attribute_table(const struct peer *peer, size_t list)
+{
+	return list == 0 ? peer->discard_attrs : peer->withdraw_attrs;
+}
+
+/*
+ * One setter call of the owner of the attributes on list. The shared rules
+ * refuse every code a setter passes over (bgp_model_attribute_refused()), so a text of the
+ * setter is a disagreement of the two, logged as a defect.
+ */
+static void attributes_call(const struct neighbor_want *want, size_t list, bool set,
+			    const uint8_t *codes, int count)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	struct peer *peer = want->peer;
+	char text[256];
+
+	/* each answers BGP_CFG_OK, also where it passed over a code */
+	if (list == 0 && set)
+		bgp_neighbor_path_attribute_discard_set(peer, codes, count, &out);
+	else if (list == 0)
+		bgp_neighbor_path_attribute_discard_unset(peer, codes, count, &out);
+	else if (set)
+		bgp_neighbor_path_attribute_treat_as_withdraw_set(peer, codes, count, &out);
+	else
+		bgp_neighbor_path_attribute_treat_as_withdraw_unset(peer, codes, count, &out);
+	bgp_model_out_line(&out, text, sizeof(text));
+	if (text[0])
+		zlog_err("BGP model: neighbor %s: %s: bgpd passed over a code the shared rules took (%s)",
+			 want->address, attribute_paths[list], text);
+}
+
+/*
+ * attributes, after role (the setters read the sort): first the codes that
+ * go, of both lists, then the codes that come, so that no code is in both
+ * tables between two calls. The set takes the whole resolved list (it
+ * empties its table first). Each call asks the peer for its routes again
+ * (peer_clear_soft() inbound), no session action.
+ */
+static void attributes_apply(const struct neighbor_want *want)
+{
+	struct peer *peer = want->peer;
+	uint8_t codes[BGP_ATTR_MAX];
+	const bool *has, *wanted;
+	unsigned int code;
+	bool comes;
+	size_t list;
+	int count;
+
+	for (list = 0; list < array_size(attribute_paths); list++) {
+		has = attribute_table(peer, list);
+		wanted = want->attributes[list];
+		count = 0;
+		for (code = 1; code <= BGP_ATTR_MAX; code++)
+			if (has[code] && !wanted[code])
+				codes[count++] = code;
+		if (count)
+			attributes_call(want, list, false, codes, count);
+	}
+	for (list = 0; list < array_size(attribute_paths); list++) {
+		has = attribute_table(peer, list);
+		wanted = want->attributes[list];
+		count = 0;
+		comes = false;
+		for (code = 1; code <= BGP_ATTR_MAX; code++) {
+			if (!wanted[code])
+				continue;
+			codes[count++] = code;
+			comes = comes || !has[code];
+		}
+		if (comes)
+			attributes_call(want, list, true, codes, count);
+	}
+}
+
+
 /*
  * The owners of one peer in their order: remote-as, peer-group, families, timers,
  * software-version, plain rows, admin-state.
@@ -669,6 +1029,11 @@ static void neighbor_owners_apply(struct bgp *bgp, const struct neighbor_want *w
 	timers_apply(want);
 	soft_version_apply(want);
 	plain_apply(want);
+	session_plain_apply(want);
+	/* graceful restart, after TTL to RTT shutdown */
+	gr_apply(want);
+	/* attributes, after role */
+	attributes_apply(want);
 	admin_apply(want);
 }
 

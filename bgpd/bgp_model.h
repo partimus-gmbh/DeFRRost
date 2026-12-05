@@ -188,6 +188,10 @@ enum bgp_model_owner {
 	BGP_MODEL_SOFT_VERSION,
 	/* address-family/F/admin-state */
 	BGP_MODEL_FAMILIES,
+	/* graceful-restart/mode */
+	BGP_MODEL_GRACEFUL_RESTART,
+	/* discard-attributes, treat-as-withdraw-attributes */
+	BGP_MODEL_ATTRIBUTES,
 };
 
 /* The name of an owner, "plain" for BGP_MODEL_PLAIN. */
@@ -282,6 +286,34 @@ extern bool bgp_model_neighbor_address_refused(const char *address, char *text, 
  * "peer-group NAME: " in front.
  */
 extern bool bgp_model_group_name_refused(const char *name, char *text, size_t size);
+
+/*
+ * Why the session of a neighbor is not external, NULL where it is: the
+ * sort bgpd gives the peer (peer_calc_sort(), bgpd.c), from the AS of the
+ * instance (0: none), the identifier of its confederation (0: none),
+ * whether the remote AS is a member of the confederation, the resolved
+ * remote-as (a number, "internal", "external" or "auto") and the resolved
+ * local-as/as-number (0: none). A peer that bgpd sorts as internal, as a
+ * member of the confederation or not at all is not external; remote-as
+ * auto is decided by the peer's OPEN, after the commit, and counts as not
+ * external.
+ */
+extern const char *bgp_model_not_external(uint32_t instance_as, uint32_t confederation,
+					  bool confederation_member, const char *remote_as,
+					  uint32_t local_as);
+/*
+ * The codes of discard-attributes and treat-as-withdraw-attributes (list:
+ * the name of the leaf-list) that the setters of bgpd pass over
+ * (bgp_neighbor_path_attribute_discard_rule() and
+ * bgp_neighbor_path_attribute_treat_as_withdraw_rule()): an attribute BGP
+ * needs, in any session, then LOCAL_PREF, ORIGINATOR_ID and CLUSTER_LIST
+ * where not_external is not NULL (bgp_model_not_external()).
+ */
+extern bool bgp_model_attribute_refused(const char *list, uint8_t code, const char *not_external,
+					char *text, size_t size);
+/* A code in both resolved lists: discard and withdraw say where it is. */
+extern bool bgp_model_attribute_both_refused(uint8_t code, bool discard, bool withdraw, char *text,
+					     size_t size);
 
 /*
  * The rules of frr-bgp that read nothing but the candidate: what bgpd

@@ -741,10 +741,15 @@ static const struct {
 };
 
 static const char *const owner_names[] = {
-	[BGP_MODEL_PLAIN] = "plain",	       [BGP_MODEL_IDENTITY] = "identity",
-	[BGP_MODEL_MEMBERSHIP] = "membership", [BGP_MODEL_ADMIN] = "admin",
-	[BGP_MODEL_TIMERS] = "timers",	       [BGP_MODEL_SOFT_VERSION] = "software-version",
+	[BGP_MODEL_PLAIN] = "plain",
+	[BGP_MODEL_IDENTITY] = "identity",
+	[BGP_MODEL_MEMBERSHIP] = "membership",
+	[BGP_MODEL_ADMIN] = "admin",
+	[BGP_MODEL_TIMERS] = "timers",
+	[BGP_MODEL_SOFT_VERSION] = "software-version",
 	[BGP_MODEL_FAMILIES] = "families",
+	[BGP_MODEL_GRACEFUL_RESTART] = "graceful-restart",
+	[BGP_MODEL_ATTRIBUTES] = "attributes",
 };
 
 const char *bgp_model_owner_name(enum bgp_model_owner owner)
@@ -787,6 +792,19 @@ const struct bgp_model_neighbor_leaf bgp_model_neighbor_leaves[] = {
 	FAMILY("ipv4-flowspec"),
 	FAMILY("ipv6-flowspec"),
 	FAMILY("l2vpn-evpn"),
+	/* the other session leaves: neighbor-defaults has none of them */
+	LEAF("graceful-restart/mode", false, BGP_MODEL_GRACEFUL_RESTART),
+	LEAF("discard-attributes", false, BGP_MODEL_ATTRIBUTES),
+	LEAF("treat-as-withdraw-attributes", false, BGP_MODEL_ATTRIBUTES),
+	LEAF("graceful-shutdown", false, BGP_MODEL_PLAIN),
+	LEAF("wait-for-rpki-cache", false, BGP_MODEL_PLAIN),
+	LEAF("suppress-routes-with-peer-as", false, BGP_MODEL_PLAIN),
+	LEAF("send-next-hop-characteristics", false, BGP_MODEL_PLAIN),
+	LEAF("link-bandwidth-encoding", false, BGP_MODEL_PLAIN),
+	LEAF("extended-link-bandwidth", false, BGP_MODEL_PLAIN),
+	LEAF("link-state-local-link-id", false, BGP_MODEL_PLAIN),
+	LEAF("link-state-remote-link-id", false, BGP_MODEL_PLAIN),
+	LEAF("advertise-routes-back", false, BGP_MODEL_PLAIN),
 };
 
 const size_t bgp_model_neighbor_leaves_count = array_size(bgp_model_neighbor_leaves);
@@ -1018,6 +1036,95 @@ bool bgp_model_group_name_refused(const char *name, char *text, size_t size)
 	return false;
 }
 
+
+const char *bgp_model_not_external(uint32_t instance_as, uint32_t confederation,
+				   bool confederation_member, const char *remote_as,
+				   uint32_t local_as)
+{
+	uint32_t remote;
+
+	if (!strcmp(remote_as, "external"))
+		return NULL;
+	if (!strcmp(remote_as, "internal"))
+		return "the session is internal";
+	if (!strcmp(remote_as, "auto"))
+		return "remote-as auto leaves the kind of session to the peer's OPEN";
+	remote = strtoul(remote_as, NULL, 10);
+	/* the AS the peer sees: local-as, else as peer_remote_as() chooses it */
+	if (!local_as)
+		local_as = confederation && !confederation_member && remote != instance_as
+				   ? confederation
+				   : instance_as;
+	if (!local_as)
+		return "the instance has no AS";
+	if (!confederation)
+		return local_as == remote ? "the session is internal" : NULL;
+	if (local_as == remote) {
+		if (instance_as == confederation)
+			return local_as == instance_as ? "the session is internal" : NULL;
+		if (remote == confederation)
+			return "the session is internal";
+		return local_as == confederation ? NULL : "the session is internal";
+	}
+	if (confederation_member)
+		return "the session is to a member of the confederation";
+	return NULL;
+}
+
+/*
+ * The attributes no neighbor may list, then the ones only an external one
+ * may list (bgp_neighbor_path_attribute_fixed() and
+ * bgp_neighbor_path_attribute_ebgp_only(), bgp_neighbor_cfg.c), with the
+ * names bgpd gives them (bgp_path_attribute_type_name()).
+ */
+static const struct {
+	uint8_t code;
+	const char *name;
+	bool external_only;
+} attribute_rows[] = {
+	{ 1, "ORIGIN", false },		  { 2, "AS_PATH", false },
+	{ 3, "NEXT_HOP", false },	  { 4, "MULTI_EXIT_DISC", false },
+	{ 14, "MP_REACH_NLRI", false },	  { 15, "MP_UNREACH_NLRI", false },
+	{ 16, "EXT_COMMUNITIES", false }, { 35, "OTC", false },
+	{ 5, "LOCAL_PREF", true },	  { 9, "ORIGINATOR_ID", true },
+	{ 10, "CLUSTER_LIST", true },
+};
+
+bool bgp_model_attribute_refused(const char *list, uint8_t code, const char *not_external,
+				 char *text, size_t size)
+{
+	size_t i;
+
+	for (i = 0; i < array_size(attribute_rows); i++) {
+		if (attribute_rows[i].code != code)
+			continue;
+		if (!attribute_rows[i].external_only) {
+			snprintfrr(text, size,
+				   "%s: %u (%s) cannot be listed: BGP needs the attribute", list,
+				   code, attribute_rows[i].name);
+			return true;
+		}
+		if (!not_external)
+			return false;
+		snprintfrr(text, size, "%s: %u (%s) is for an external neighbor only: %s", list,
+			   code, attribute_rows[i].name, not_external);
+		return true;
+	}
+	return false;
+}
+
+bool bgp_model_attribute_both_refused(uint8_t code, bool discard, bool withdraw, char *text,
+				      size_t size)
+{
+	if (!discard || !withdraw)
+		return false;
+	snprintfrr(text, size,
+		   "%u is in discard-attributes and in treat-as-withdraw-attributes: a received attribute is discarded or makes the route withdrawn, not both",
+		   code);
+	return true;
+}
+
+
 /* The data path of node below entry, without keys: "timers/holdtime". */
 static void relative_path(const struct lyd_node *entry, const struct lyd_node *node, char *path,
 			  size_t size)
@@ -1068,6 +1175,62 @@ static const struct {
 	{ "ipv6", "disable" },
 };
 
+
+/* The two lists of path attribute codes, as the setters of bgpd hold them. */
+static const char *const attribute_lists[] = {
+	"discard-attributes",
+	"treat-as-withdraw-attributes",
+};
+
+/*
+ * The shared rules on the resolved attribute lists of neighbor, after
+ * remote-as resolved: each list is the one of the nearest layer with an
+ * item, a code bgpd passes over is refused, then a code in both.
+ */
+static bool attributes_refused(const struct lyd_node *neighbor,
+			       const struct bgp_model_layers *layers, const char *remote_as,
+			       char *text, size_t size)
+{
+	const struct lyd_node *inst = lyd_parent(neighbor);
+	const struct lyd_node *item, *local;
+	bool in[array_size(attribute_lists)][256];
+	const char *not_external;
+	uint32_t remote = strtoul(remote_as, NULL, 10);
+	size_t list;
+	unsigned int code;
+	uint8_t value;
+
+	local = bgp_model_resolve(layers, "local-as/as-number", BGP_MODEL_UNIT_LOCAL_AS, false);
+	not_external =
+		bgp_model_not_external(bgp_model_leaf_number(inst, "autonomous-system", 0),
+				       bgp_model_leaf_number(inst, "confederation/identifier", 0),
+				       remote &&
+					       yang_dnode_existsf(inst,
+								  "confederation/member-as[.='%u']",
+								  remote),
+				       remote_as,
+				       bgp_model_leaf_number(local, "local-as/as-number", 0));
+
+	memset(in, 0, sizeof(in));
+	for (list = 0; list < array_size(attribute_lists); list++) {
+		const struct lyd_node *from = bgp_model_inherited(layers, attribute_lists[list]);
+
+		for (item = bgp_model_item_next(from, attribute_lists[list], NULL); item;
+		     item = bgp_model_item_next(from, attribute_lists[list], item)) {
+			value = yang_dnode_get_uint8(item, NULL);
+			if (bgp_model_attribute_refused(attribute_lists[list], value, not_external,
+							text, size))
+				return true;
+			in[list][value] = true;
+		}
+	}
+	for (code = 1; code < 256; code++)
+		if (bgp_model_attribute_both_refused(code, in[0][code], in[1][code], text, size))
+			return true;
+	return false;
+}
+
+
 /* The rules on the resolved values of a neighbor of the base instance. */
 static int neighbor_validate(const struct lyd_node *neighbor, char *errmsg, size_t errmsg_len)
 {
@@ -1098,6 +1261,8 @@ static int neighbor_validate(const struct lyd_node *neighbor, char *errmsg, size
 		refused = bgp_model_unicast_labeled_refused(one_of[i].afi, unicast, labeled, text,
 							    sizeof(text));
 	}
+	if (!refused)
+		refused = attributes_refused(neighbor, &layers, remote_as, text, sizeof(text));
 	if (!refused)
 		return NB_OK;
 	snprintfrr(errmsg, errmsg_len, "neighbor %s: %s",
