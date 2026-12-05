@@ -2,7 +2,8 @@
 /*
  * The neighbors of the base instance in the model, see bgp_model_neighbor.h.
  *
- * A model neighbor is a peer in no bgpd peer-group: every value it runs
+ * A model neighbor, by its address or on an interface (the kind is part of
+ * its key, nothing else differs), is a peer in no bgpd peer-group: every value it runs
  * with is resolved from the tree (bgp_model_inherited(), the layers own,
  * peer-group, neighbor-defaults) and set by the owner of its leaves. An
  * owner compares what the peer holds as configuration (never a value a
@@ -112,19 +113,19 @@ static const struct flag_row {
 
 /*
  * The plain on/off rows of the capability and identity leaves. value: the
- * leaf's value where no layer writes it (the YANG descriptions;
- * extended-next-hop is false for an address neighbor; interface neighbors
- * are not built). invert: the leaf true is the flag unset (negotiation is
- * PEER_FLAG_DONT_CAPABILITY). set and unset NULL: bgp_neighbor_flag_set()
- * and _unset(). action and reason: what the setter records on a change,
- * read from peer_flag_modify() and peer_flag_modify_action():
- * PEER_FLAG_CAPABILITY_ENHE, PEER_FLAG_EXTENDED_OPT_PARAMS and
- * PEER_FLAG_AIGP are peer_change_reset (a Cease "configuration change" or a
- * reset); ENHE gets the reason capability change, and none where the
- * dynamic capability is advertised and received (dynamic_keeps). FQDN and
- * DONT_CAPABILITY are peer_change_none: they reach the session at its next
- * OPEN, as in the classic CLI; the hostname setters also send the dynamic
- * capability.
+ * leaf's value where no layer writes it (the YANG descriptions), but for
+ * extended-next-hop, whose value there depends on the kind of the neighbor
+ * (capability_flag_unset()). invert: the
+ * leaf true is the flag unset (negotiation is PEER_FLAG_DONT_CAPABILITY).
+ * set and unset NULL: bgp_neighbor_flag_set() and _unset(). action and
+ * reason: what the setter records on a change, read from peer_flag_modify()
+ * and peer_flag_modify_action(): PEER_FLAG_CAPABILITY_ENHE,
+ * PEER_FLAG_EXTENDED_OPT_PARAMS and PEER_FLAG_AIGP are peer_change_reset
+ * (a Cease "configuration change" or a reset); ENHE gets the reason
+ * capability change, and none where the dynamic capability is advertised
+ * and received (dynamic_keeps). FQDN and DONT_CAPABILITY are
+ * peer_change_none: they reach the session at its next OPEN, as in the
+ * classic CLI; the hostname setters also send the dynamic capability.
  */
 static const struct capability_flag_row {
 	const char *path;
@@ -269,8 +270,15 @@ static const char *const attribute_paths[] = {
 
 /* What a neighbor resolves to, before any call. */
 struct neighbor_want {
+	/* its key as text: the address, or the interface of an interface neighbor */
 	const char *address;
 	union sockunion su;
+	/* the kind in the key: the interface of an interface neighbor, NULL for an address */
+	const char *conf_if;
+	/* an interface neighbor's ipv6-only */
+	bool v6only;
+	/* its peer gives the address it derived to an address neighbor this apply makes */
+	bool yields;
 	/* the configured peer, NULL until it is made */
 	struct peer *peer;
 	/*
@@ -400,6 +408,7 @@ static const struct {
 	{ GR_MODE, BGP_MODEL_GRACEFUL_RESTART },
 	{ "discard-attributes", BGP_MODEL_ATTRIBUTES },
 	{ "treat-as-withdraw-attributes", BGP_MODEL_ATTRIBUTES },
+	{ "ipv6-only", BGP_MODEL_PLAIN },
 };
 
 /* The owner this file gives path, false where it applies no such leaf. */
@@ -774,6 +783,19 @@ static const struct {
 };
 
 /*
+ * The value of row where no layer writes it, for a neighbor of the kind of
+ * want (its key is resolved): extended-next-hop is true for an interface
+ * neighbor, whose setter refuses to turn it off.
+ */
+static bool capability_flag_unset(const struct capability_flag_row *row,
+				  const struct neighbor_want *want)
+{
+	if (row->flag == PEER_FLAG_CAPABILITY_ENHE)
+		return bgp_model_extended_next_hop_unset(want->conf_if != NULL);
+	return row->value;
+}
+
+/*
  * The capability and identity leaves into want. local-as resolves as one unit (the
  * layer of as-number gives all four, an option it does not write has its
  * default); every other leaf resolves alone.
@@ -811,9 +833,11 @@ static void capability_resolve(const struct bgp_model_layers *layers, struct nei
 			    bgp_model_inherited_bool(layers, "local-role-strict-mode", false);
 
 	for (i = 0; i < array_size(capability_flag_rows); i++)
-		want->capability_flags[i] = bgp_model_inherited_bool(layers, capability_flag_rows[i].path,
-							     capability_flag_rows[i].value) !=
-				    capability_flag_rows[i].invert;
+		want->capability_flags[i] =
+			bgp_model_inherited_bool(layers, capability_flag_rows[i].path,
+						 capability_flag_unset(&capability_flag_rows[i],
+								       want)) !=
+			capability_flag_rows[i].invert;
 	want->description = bgp_model_inherited_string(layers, DESCRIPTION, NULL);
 	want->oad = bgp_model_inherited_bool(layers, OAD, false);
 }
@@ -856,10 +880,88 @@ static bool oad_differs(const struct peer *peer, const struct neighbor_want *wan
 }
 
 /*
- * Resolve the neighbor entry of the base instance into want, with the
- * peer bgpd runs for it (NULL: none yet). A neighbor the shared rules
- * should have refused is logged and skipped: its peer is neither changed
- * nor removed.
+ * The key of entry, a neighbor or an interface neighbor, into want, with
+ * the peer bgpd runs for it: an address neighbor by its address
+ * (peer_lookup_address(), never the neighbor on an interface that derived
+ * the address), an interface neighbor by its interface. false: a key the
+ * shared rules should have refused, logged.
+ */
+static bool neighbor_key(struct bgp *bgp, const struct lyd_node *entry, struct neighbor_want *want)
+{
+	if (bgp_model_is_interface_neighbor(entry)) {
+		want->conf_if = yang_dnode_get_string(entry, "interface");
+		want->address = want->conf_if;
+		want->peer = peer_lookup_by_conf_if(bgp, want->conf_if);
+		return true;
+	}
+	want->address = yang_dnode_get_string(entry, "address");
+	if (str2sockunion(want->address, &want->su) < 0) {
+		zlog_err("BGP model: neighbor %s: no address, not applied", want->address);
+		return false;
+	}
+	want->peer = peer_lookup_address(bgp, &want->su);
+	if (want->peer && peer_dynamic_neighbor(want->peer)) {
+		/* the rules refuse listen ranges: none can be here */
+		zlog_err("BGP model: neighbor %s: bgpd runs a dynamic neighbor there, not applied",
+			 want->address);
+		return false;
+	}
+	return true;
+}
+
+/* ipv6-only of an interface neighbor against PEER_FLAG_IFPEER_V6ONLY. */
+static bool v6only_differs(const struct peer *peer, const struct neighbor_want *want)
+{
+	return want->conf_if && !!CHECK_FLAG(peer->flags, PEER_FLAG_IFPEER_V6ONLY) != want->v6only;
+}
+
+/*
+ * The interface neighbors whose peer holds the address of an address
+ * neighbor this apply makes: the make takes it (peer_address_claim(),
+ * bgpd.c), the interface neighbor's session ends and it waits until the
+ * address neighbor goes. Asked of the hash before any call, so that the
+ * plan names it.
+ */
+static void yields_mark(struct bgp *bgp, struct neighbor_want *wants, size_t count)
+{
+	struct peer *holder;
+	size_t i, j;
+
+	for (i = 0; i < count; i++) {
+		if (wants[i].skip || wants[i].conf_if || wants[i].peer)
+			continue;
+		holder = peer_lookup(bgp, &wants[i].su);
+		if (!holder || !holder->conf_if)
+			continue;
+		for (j = 0; j < count; j++)
+			if (wants[j].peer == holder)
+				wants[j].yields = true;
+	}
+}
+
+/*
+ * The plain row ipv6-only: bgp_neighbor_interface_set() with the interface
+ * there and no remote-as (as_str NULL: not given), which sets or removes
+ * the flag and resets the session.
+ */
+static void v6only_apply(struct bgp *bgp, const struct neighbor_want *want)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+
+	if (!v6only_differs(want->peer, want))
+		return;
+	applied(want->address, "ipv6-only",
+		bgp_neighbor_interface_set(bgp, want->conf_if, want->v6only, NULL, 0,
+					   AS_UNSPECIFIED, NULL, &out),
+		&out);
+}
+
+
+/*
+ * Resolve the neighbor entry of the base instance (a neighbor or an
+ * interface neighbor) into want, with the peer bgpd runs for it (NULL:
+ * none yet). A neighbor the shared rules should have refused is logged and
+ * skipped: its peer is neither changed nor removed.
  */
 static void neighbor_resolve(struct bgp *bgp, const struct lyd_node *entry,
 			     struct neighbor_want *want)
@@ -873,17 +975,7 @@ static void neighbor_resolve(struct bgp *bgp, const struct lyd_node *entry,
 	size_t i;
 
 	memset(want, 0, sizeof(*want));
-	want->address = yang_dnode_get_string(entry, "address");
-	if (str2sockunion(want->address, &want->su) < 0) {
-		zlog_err("BGP model: neighbor %s: no address, not applied", want->address);
-		want->skip = true;
-		return;
-	}
-	want->peer = peer_lookup(bgp, &want->su);
-	if (want->peer && peer_dynamic_neighbor(want->peer)) {
-		/* the rules refuse listen ranges: none can be here */
-		zlog_err("BGP model: neighbor %s: bgpd runs a dynamic neighbor there, not applied",
-			 want->address);
+	if (!neighbor_key(bgp, entry, want)) {
 		want->skip = true;
 		return;
 	}
@@ -934,6 +1026,8 @@ static void neighbor_resolve(struct bgp *bgp, const struct lyd_node *entry,
 		want->skip = true;
 	session_resolve(&layers, want);
 	capability_resolve(&layers, want);
+	if (want->conf_if)
+		want->v6only = bgp_model_inherited_bool(&layers, "ipv6-only", false);
 }
 
 static void plan_raise(struct neighbor_plan *plan, enum bgp_session_action action, uint8_t reason,
@@ -1552,9 +1646,12 @@ static void neighbor_plan_write(const struct neighbor_want *want)
 	for (i = 0; i < array_size(switch_rows); i++)
 		if (switch_rows[i].action != BGP_SESSION_NONE && switch_differs(peer, want, i))
 			plan_raise(&plan, switch_rows[i].action, PEER_DOWN_NONE, NULL);
+	/* the plain row ipv6-only resets (bgp_neighbor_interface_set()) */
+	if (v6only_differs(peer, want))
+		plan_raise(&plan, BGP_SESSION_RESET, PEER_DOWN_V6ONLY_CHANGE, NULL);
 	/*
-	 * the plain rows of the transport leaves, then TTL, source, password (BFD and RTT shutdown
-	 * none)
+	 * the plain rows of the transport leaves, then TTL, source, password
+	 * (BFD and RTT shutdown none)
 	 */
 	transport_plan(peer, want, &plan);
 	/* graceful restart, after TTL to RTT shutdown */
@@ -1562,6 +1659,9 @@ static void neighbor_plan_write(const struct neighbor_want *want)
 		plan_raise(&plan, BGP_SESSION_RESET, PEER_DOWN_CAPABILITY_CHANGE, NULL);
 	/* role, after graceful restart */
 	role_plan(peer, want, &plan);
+	/* the yield of the address resets, from no owner */
+	if (want->yields)
+		plan_raise(&plan, BGP_SESSION_RESET, PEER_DOWN_NBR_ADDR_HELD, NULL);
 	/* admin-state */
 	if (want->disabled && !admin_disabled(peer))
 		plan_raise(&plan, BGP_SESSION_SHUTDOWN, PEER_DOWN_USER_SHUTDOWN, want->message);
@@ -1578,6 +1678,15 @@ static void identity_apply(struct bgp *bgp, const struct neighbor_want *want)
 
 	if (!identity_differs(want->peer, want))
 		return;
+	/* the same peer_remote_as(), by the key of the kind */
+	if (want->conf_if) {
+		applied(want->address, "remote-as",
+			bgp_neighbor_remote_as_name_set(bgp, want->conf_if, want->as, want->as_type,
+							want->as_str[0] ? want->as_str : NULL,
+							&out),
+			&out);
+		return;
+	}
 	applied(want->address, "remote-as",
 		bgp_neighbor_remote_as_set(bgp, want->su, want->as, want->as_type,
 					   want->as_str[0] ? want->as_str : NULL, &out),
@@ -1875,9 +1984,9 @@ static void attributes_apply(const struct neighbor_want *want)
 }
 
 /*
- * The owners of one peer in their order: remote-as, local-as, peer-group,
- * families, timers, software-version, capability match, plain rows, TTL,
- * source, BFD, password, RTT shutdown, graceful restart, role, attributes,
+ * The owners of one peer of either kind in their order: remote-as, local-as,
+ * peer-group, families, timers, software-version, capability match, plain rows,
+ * TTL, source, BFD, password, RTT shutdown, graceful restart, role, attributes,
  * admin-state.
  */
 static void neighbor_owners_apply(struct bgp *bgp, const struct neighbor_want *want)
@@ -1892,6 +2001,7 @@ static void neighbor_owners_apply(struct bgp *bgp, const struct neighbor_want *w
 	plain_apply(want);
 	capability_plain_apply(want);
 	session_plain_apply(want);
+	v6only_apply(bgp, want);
 	/* the plain rows of the transport leaves, TTL, source, BFD, password, RTT shutdown */
 	transport_plain_apply(want);
 	ttl_apply(want);
@@ -1918,10 +2028,26 @@ static void neighbor_make(struct bgp *bgp, struct neighbor_want *want)
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	enum bgp_cfg_result ret;
 
+	/*
+	 * An interface neighbor: made on its interface with ipv6-only, the
+	 * router advertisements requested where the interface is there, and
+	 * extended next hop on, its value where no layer writes it
+	 * (bgp_model_extended_next_hop_unset()).
+	 */
+	if (want->conf_if) {
+		ret = bgp_neighbor_interface_set(bgp, want->conf_if, want->v6only, NULL, want->as,
+						 want->as_type,
+						 want->as_str[0] ? want->as_str : NULL, &out);
+		applied(want->address, "remote-as", ret, &out);
+		want->peer = ret == BGP_CFG_OK ? peer_lookup_by_conf_if(bgp, want->conf_if) : NULL;
+		if (want->peer)
+			neighbor_plan_write(want);
+		return;
+	}
 	ret = bgp_neighbor_remote_as_set(bgp, want->su, want->as, want->as_type,
 					 want->as_str[0] ? want->as_str : NULL, &out);
 	applied(want->address, "remote-as", ret, &out);
-	want->peer = ret == BGP_CFG_OK ? peer_lookup(bgp, &want->su) : NULL;
+	want->peer = ret == BGP_CFG_OK ? peer_lookup_address(bgp, &want->su) : NULL;
 	if (want->peer)
 		neighbor_plan_write(want);
 }
@@ -1978,10 +2104,44 @@ static struct hash *wanted_peers(const struct neighbor_want *wants, size_t count
 	return peers;
 }
 
+/* The identity of a configured peer the tree lacks: its kind and key. */
+struct neighbor_gone {
+	union sockunion su;
+	/* the interface of a neighbor on an interface, NULL for an address neighbor */
+	char *conf_if;
+};
+
+static void neighbor_gone_take(struct neighbor_gone *gone, const struct peer *peer)
+{
+	gone->su = peer->connection->su;
+	gone->conf_if = peer->conf_if ? XSTRDUP(MTYPE_BGP_MODEL_NEIGHBOR, peer->conf_if) : NULL;
+}
+
+/*
+ * The removal of one, looked up again by its key: an interface neighbor by
+ * its interface (the router advertisements are given up), an address
+ * neighbor by its address, never the neighbor on an interface that derived
+ * it.
+ */
+static void neighbor_remove(struct bgp *bgp, const struct neighbor_gone *gone)
+{
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+	char address[SU_ADDRSTRLEN];
+
+	if (gone->conf_if) {
+		applied(gone->conf_if, "its removal",
+			bgp_neighbor_interface_unset(bgp, gone->conf_if, &out), &out);
+		return;
+	}
+	sockunion2str(&gone->su, address, sizeof(address));
+	applied(address, "its removal", bgp_neighbor_address_unset(bgp, gone->su, &out), &out);
+}
+
+
 void bgp_model_neighbors_apply(struct bgp *bgp, const struct lyd_node *inst)
 {
 	struct neighbor_want *wants = NULL;
-	union sockunion *gone = NULL;
+	struct neighbor_gone *gone = NULL;
 	size_t count = 0, gone_count = 0, applied_count = 0, i;
 	const struct lyd_node *entry;
 	struct listnode *node;
@@ -1991,31 +2151,31 @@ void bgp_model_neighbors_apply(struct bgp *bgp, const struct lyd_node *inst)
 	assert(bgp_session_held());
 	owners_check();
 
-	/* every neighbor resolved, no call */
+	/* every neighbor of both kinds resolved, no call */
 	LY_LIST_FOR (lyd_child(inst), entry)
-		if (is_named(entry, "neighbor"))
+		if (is_named(entry, "neighbor") || bgp_model_is_interface_neighbor(entry))
 			count++;
 	if (count)
 		wants = XCALLOC(MTYPE_BGP_MODEL_NEIGHBOR, count * sizeof(*wants));
 	count = 0;
 	LY_LIST_FOR (lyd_child(inst), entry)
-		if (is_named(entry, "neighbor"))
+		if (is_named(entry, "neighbor") || bgp_model_is_interface_neighbor(entry))
 			neighbor_resolve(bgp, entry, &wants[count++]);
+	yields_mark(bgp, wants, count);
 
 	/*
-	 * The identities of the configured peers the tree lacks, before the
-	 * first call: a removal also deletes a doppelganger, so the list of
-	 * peers is not walked while removing. A peer on an interface and a
-	 * dynamic one are no address neighbor (the rules refuse both).
+	 * The identities (kind and key) of the configured peers the tree lacks,
+	 * before the first call: a removal also deletes a doppelganger, so the
+	 * list of peers is not walked while removing. A dynamic peer is no
+	 * neighbor of the tree (the rules refuse listen ranges).
 	 */
 	if (listcount(bgp->peer))
-		gone = XCALLOC(MTYPE_BGP_MODEL_NEIGHBOR,
-			       listcount(bgp->peer) * sizeof(union sockunion));
+		gone = XCALLOC(MTYPE_BGP_MODEL_NEIGHBOR, listcount(bgp->peer) * sizeof(*gone));
 	wanted = wanted_peers(wants, count);
 	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
-		if (peer_is_config_node(peer) && !peer_dynamic_neighbor(peer) && !peer->conf_if &&
+		if (peer_is_config_node(peer) && !peer_dynamic_neighbor(peer) &&
 		    !hash_lookup(wanted, peer))
-			gone[gone_count++] = peer->connection->su;
+			neighbor_gone_take(&gone[gone_count++], peer);
 	hash_clean_and_free(&wanted, NULL);
 
 	/* the plans of the peers that stay, before any call */
@@ -2023,20 +2183,21 @@ void bgp_model_neighbors_apply(struct bgp *bgp, const struct lyd_node *inst)
 		if (!wants[i].skip && wants[i].peer)
 			neighbor_plan_write(&wants[i]);
 
-	/* (1) removal, each looked up again, with its doppelganger */
-	for (i = 0; i < gone_count; i++) {
-		struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
-		char address[SU_ADDRSTRLEN];
+	/* (1) removal, each looked up again by its kind, with its doppelganger */
+	for (i = 0; i < gone_count; i++)
+		neighbor_remove(bgp, &gone[i]);
 
-		sockunion2str(&gone[i], address, sizeof(address));
-		applied(address, "its removal", bgp_neighbor_address_unset(bgp, gone[i], &out),
-			&out);
-	}
-
-	/* (2) the missing ones, then (3) the owners */
+	/*
+	 * (2) the missing ones, the address neighbors first: an interface
+	 * neighbor made in the same apply finds their addresses held, then (3)
+	 * the owners
+	 */
 	memberships_make(bgp, inst);
 	for (i = 0; i < count; i++)
-		if (!wants[i].skip && !wants[i].peer)
+		if (!wants[i].skip && !wants[i].peer && !wants[i].conf_if)
+			neighbor_make(bgp, &wants[i]);
+	for (i = 0; i < count; i++)
+		if (!wants[i].skip && !wants[i].peer && wants[i].conf_if)
 			neighbor_make(bgp, &wants[i]);
 	for (i = 0; i < count; i++) {
 		if (wants[i].skip || !wants[i].peer)
@@ -2046,6 +2207,8 @@ void bgp_model_neighbors_apply(struct bgp *bgp, const struct lyd_node *inst)
 	}
 	memberships_end(bgp, inst);
 
+	for (i = 0; i < gone_count; i++)
+		XFREE(MTYPE_BGP_MODEL_NEIGHBOR, gone[i].conf_if);
 	XFREE(MTYPE_BGP_MODEL_NEIGHBOR, gone);
 	XFREE(MTYPE_BGP_MODEL_NEIGHBOR, wants);
 

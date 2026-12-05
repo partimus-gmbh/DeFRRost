@@ -161,10 +161,14 @@ REFUSED = [
     (
         {
             "interface-neighbor": [
-                {"interface": "r1-eth0", "remote-as": "external", "description": "r2"}
+                {
+                    "interface": "r1-eth0",
+                    "remote-as": "external",
+                    "address-family": {"ipv4-unicast": {"weight": 10}},
+                }
             ]
         },
-        "/description: " + NOT_BUILT,
+        "/weight: " + NOT_BUILT,
     ),
     (
         {"dynamic-neighbors": {"range": [RANGE]}},

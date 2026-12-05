@@ -201,11 +201,29 @@ int bgp_md5_unset_prefix(struct bgp *bgp, struct prefix *p)
 	return bgp_md5_set_prefix(bgp, p, NULL);
 }
 
+/*
+ * The key at the address of connection is another peer's: a neighbor on an
+ * interface whose derived address a configured peer holds, from the claim
+ * of an address neighbor (peer_address_claim()) until its stop gives the
+ * address up. Neither its set nor its unset touches that key, from
+ * whichever caller (the password setters, the model's install, a delete).
+ */
+static bool bgp_md5_key_held(struct peer_connection *connection)
+{
+	struct peer *peer = connection->peer;
+
+	return peer->conf_if && peer_is_config_node(peer) &&
+	       !BGP_CONNECTION_SU_UNSPEC(connection) && peer_address_held(connection);
+}
+
 int bgp_md5_set(struct peer_connection *connection)
 {
 	struct peer *peer = connection->peer;
 	int ret;
 
+	/* not at a held address, md5_installed stays false */
+	if (bgp_md5_key_held(connection))
+		return 0;
 	/* Set the password from listen socket. */
 	ret = bgp_md5_set_password(connection, peer->password);
 	peer->md5_installed = ret >= 0 && peer->password;
@@ -233,6 +251,9 @@ static void bgp_update_setsockopt_tcp_keepalive(struct bgp *bgp, int fd)
 int bgp_md5_unset(struct peer_connection *connection)
 {
 	connection->peer->md5_installed = false;
+	/* never the holder's key */
+	if (bgp_md5_key_held(connection))
+		return 0;
 	/* Unset the password from listen socket. */
 	return bgp_md5_set_password(connection, NULL);
 }

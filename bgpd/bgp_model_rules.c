@@ -593,13 +593,14 @@ bool bgp_model_view_has(const char *path)
  * no row. The rows of an instance are the ones of
  * not_built_instance, which a view and the BGP of a tenant have too.
  *
- * The neighbors and peer-groups of the base instance are checked leaf by
- * leaf against the leaf table (bgp_model_neighbor_leaves), the address
- * families of every instance against the tables of
- * bgpd/bgp_model_af_rules.c. Of the lists
- * below, every entry is refused, whatever it writes: the interface
- * neighbors of every instance, and the neighbors and peer-groups of every
- * instance other than the base instance (a view, the BGP of a tenant).
+ * The neighbors, interface neighbors and peer-groups of the base instance
+ * are checked leaf by leaf against the leaf table
+ * (bgp_model_neighbor_leaves), the address families of every instance
+ * against the tables of bgpd/bgp_model_af_rules.c. Of the lists below,
+ * every entry is refused, whatever it writes: the interface neighbors, the
+ * neighbors and peer-groups of every instance other than the base instance
+ * (a view, whose interface neighbors are refused before with their own
+ * text, view_validate(), and the BGP of a tenant).
  */
 static const char *const not_built_instance[] = {
 	"srv6",
@@ -686,7 +687,8 @@ static int not_built_validate(const struct lyd_node *node, bool base, char *errm
 	const struct lyd_node *leaf;
 
 	leaf = not_built_written(node, not_built_instance, array_size(not_built_instance), false);
-	if (!leaf)
+	/* the base instance's interface neighbors: leaf by leaf */
+	if (!leaf && !base)
 		leaf = not_built_written(node, not_built_entries_instance,
 					 array_size(not_built_entries_instance), true);
 	if (!leaf && base)
@@ -858,6 +860,11 @@ const struct bgp_model_neighbor_leaf bgp_model_neighbor_leaves[] = {
 	LEAF("local-role-strict-mode", false, BGP_MODEL_ROLE),
 	LEAF("one-administrative-domain", false, BGP_MODEL_PLAIN),
 	LEAF("aigp", false, BGP_MODEL_PLAIN),
+	/* the address an interface neighbor derives: IPv6 link-local only, else IPv4 first */
+	{ .path = "ipv6-only",
+	  .member_only = true,
+	  .interface_only = true,
+	  .owner = BGP_MODEL_PLAIN },
 };
 
 const size_t bgp_model_neighbor_leaves_count = array_size(bgp_model_neighbor_leaves);
@@ -969,6 +976,9 @@ const struct lyd_node *bgp_model_inherited(const struct bgp_model_layers *layers
 	const struct bgp_model_neighbor_leaf *row = bgp_model_neighbor_leaf(path);
 
 	assertf(row, "bgpd builds no neighbor leaf %s", path);
+	/* a list resolves only the leaves it has */
+	assertf(!row->interface_only || bgp_model_is_interface_neighbor(layers->own),
+		"%s is a leaf of an interface neighbor only", path);
 	if (row->member_only)
 		return bgp_model_written(layers->own, path) ? layers->own : NULL;
 	return bgp_model_resolve(layers, path, row->unit, row->defaults);
@@ -1308,6 +1318,107 @@ bool bgp_model_external_only_refused(const char *leaf, enum bgp_model_session se
 	return true;
 }
 
+bool bgp_model_is_interface_neighbor(const struct lyd_node *entry)
+{
+	return !strcmp(entry->schema->name, "interface-neighbor");
+}
+
+/*
+ * "neighbor ADDRESS", "interface-neighbor INTERFACE" or "peer-group NAME":
+ * entry by its list and key, in front of a refusal of it.
+ */
+static void entry_label(const struct lyd_node *entry, char *buf, size_t size)
+{
+	const char *key = "address";
+
+	if (is_named(entry, "peer-group"))
+		key = "name";
+	else if (bgp_model_is_interface_neighbor(entry))
+		key = "interface";
+	snprintfrr(buf, size, "%s %s", entry->schema->name, yang_dnode_get_string(entry, key));
+}
+
+bool bgp_model_extended_next_hop_unset(bool interface)
+{
+	return interface;
+}
+
+/* The layer the leaf path (of unit) resolves from where that layer writes it, else NULL. */
+static const struct lyd_node *interface_rule_layer(const struct bgp_model_layers *layers,
+						   const char *path, enum bgp_model_unit unit)
+{
+	const struct lyd_node *from = bgp_model_resolve(layers, path, unit, false);
+
+	return bgp_model_written(from, path) ? from : NULL;
+}
+
+/*
+ * The leaves the setters refuse or pass over on a neighbor on an interface,
+ * none of which neighbor-defaults has, resolved over the layers as the
+ * apply resolves them: the owners call the setters without
+ * their checks, so this is where a neighbor on an interface is kept from
+ * them.
+ */
+bool bgp_model_interface_neighbor_refused(const struct lyd_node *inst, const char *name,
+					  const struct bgp_model_layers *layers, char *text,
+					  size_t size)
+{
+	const char *source = NULL;
+	const struct lyd_node *from;
+
+	if (bgp_model_peer_group(inst, name)) {
+		strlcpy(text,
+			"a peer-group has the same name: bgpd finds a neighbor on an interface and a peer-group by one name",
+			size);
+		return true;
+	}
+	from = interface_rule_layer(layers, "connected-check", BGP_MODEL_ALONE);
+	if (from && !yang_dnode_get_bool(from, "connected-check")) {
+		strlcpy(text,
+			"connected-check false: the peer at the other end of an interface is directly connected",
+			size);
+		return true;
+	}
+	if (interface_rule_layer(layers, "ebgp-multihop", BGP_MODEL_UNIT_TTL)) {
+		strlcpy(text,
+			"ebgp-multihop: the peer at the other end of an interface is one hop away",
+			size);
+		return true;
+	}
+	from = interface_rule_layer(layers, "ttl-security-hops", BGP_MODEL_UNIT_TTL);
+	if (from && yang_dnode_get_uint8(from, "ttl-security-hops") > 1) {
+		snprintfrr(text, size,
+			   "ttl-security-hops %u: the peer at the other end of an interface is one hop away, at most 1",
+			   yang_dnode_get_uint8(from, "ttl-security-hops"));
+		return true;
+	}
+	if (interface_rule_layer(layers, "transport/source-address", BGP_MODEL_UNIT_SOURCE))
+		source = "transport/source-address";
+	else if (interface_rule_layer(layers, "transport/source-interface", BGP_MODEL_UNIT_SOURCE))
+		source = "transport/source-interface";
+	if (source) {
+		snprintfrr(text, size,
+			   "%s: the session of an interface neighbor uses the address of its interface",
+			   source);
+		return true;
+	}
+	/* the value where no layer writes it, as the apply resolves it */
+	if (!bgp_model_inherited_bool(layers, "capability/extended-next-hop",
+				      bgp_model_extended_next_hop_unset(true))) {
+		strlcpy(text,
+			"capability/extended-next-hop false: an interface neighbor carries IPv4 routes with an IPv6 next hop (RFC 8950)",
+			size);
+		return true;
+	}
+	if (interface_rule_layer(layers, "transport/bind-interface", BGP_MODEL_ALONE)) {
+		strlcpy(text,
+			"transport/bind-interface: the session of an interface neighbor is bound to its interface",
+			size);
+		return true;
+	}
+	return false;
+}
+
 /* The data path of node below entry, without keys: "timers/holdtime". */
 static void relative_path(const struct lyd_node *entry, const struct lyd_node *node, char *path,
 			  size_t size)
@@ -1437,15 +1548,16 @@ static bool neighbor_identity_refused(const struct lyd_node *neighbor,
 	       bgp_model_external_only_refused("one-administrative-domain", session, text, size);
 }
 
-/* The local-as options of each neighbor and peer-group entry, layer by layer. */
+/* The local-as options of each neighbor (of either kind) and peer-group entry, layer by layer. */
 static int local_as_layers_validate(const struct lyd_node *base, char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *entry;
-	char text[256];
+	char text[256], label[128];
 	bool options;
 
 	LY_LIST_FOR (lyd_child(base), entry) {
-		if (!is_named(entry, "neighbor") && !is_named(entry, "peer-group"))
+		if (!is_named(entry, "neighbor") && !is_named(entry, "peer-group") &&
+		    !bgp_model_is_interface_neighbor(entry))
 			continue;
 		options = bgp_model_written(entry, "local-as/prepend-on-receive") ||
 			  bgp_model_written(entry, "local-as/prepend-instance-as-on-send") ||
@@ -1454,12 +1566,8 @@ static int local_as_layers_validate(const struct lyd_node *base, char *errmsg, s
 									  "local-as/as-number"),
 							options, text, sizeof(text)))
 			continue;
-		if (is_named(entry, "neighbor"))
-			snprintfrr(errmsg, errmsg_len, "neighbor %s: %s",
-				   yang_dnode_get_string(entry, "address"), text);
-		else
-			snprintfrr(errmsg, errmsg_len, "peer-group %s: %s",
-				   yang_dnode_get_string(entry, "name"), text);
+		entry_label(entry, label, sizeof(label));
+		snprintfrr(errmsg, errmsg_len, "%s: %s", label, text);
 		return NB_ERR_VALIDATION;
 	}
 	return NB_OK;
@@ -1512,20 +1620,24 @@ static bool attributes_refused(const struct lyd_node *neighbor,
 }
 
 
-/* The rules on the resolved values of a neighbor of the base instance. */
+/*
+ * The shared rules on the resolved values of a neighbor of the base
+ * instance, of either kind: the kind is its key.
+ */
 static int neighbor_validate(const struct lyd_node *neighbor, char *errmsg, size_t errmsg_len)
 {
-	char text[512], path[64];
+	char text[512], path[64], label[128];
 	struct bgp_model_layers layers;
 	const char *remote_as, *group, *message;
 	bool refused, unicast, labeled;
 	size_t i;
+	bool interface = bgp_model_is_interface_neighbor(neighbor);
+	const char *key = yang_dnode_get_string(neighbor, interface ? "interface" : "address");
 
 	bgp_model_layers_of(neighbor, &layers);
 	remote_as = bgp_model_inherited_string(&layers, "remote-as", NULL);
 	group = bgp_model_inherited_string(&layers, "peer-group", NULL);
-	refused = bgp_model_neighbor_address_refused(yang_dnode_get_string(neighbor, "address"),
-						     text, sizeof(text));
+	refused = !interface && bgp_model_neighbor_address_refused(key, text, sizeof(text));
 	if (!refused)
 		refused = bgp_model_remote_as_refused(remote_as, group, text, sizeof(text));
 	/* the YANG counts characters, the message goes out in at most so many bytes */
@@ -1549,10 +1661,13 @@ static int neighbor_validate(const struct lyd_node *neighbor, char *errmsg, size
 		refused = neighbor_identity_refused(neighbor, &layers, text, sizeof(text));
 	if (!refused)
 		refused = attributes_refused(neighbor, &layers, remote_as, text, sizeof(text));
+	if (!refused && interface)
+		refused = bgp_model_interface_neighbor_refused(lyd_parent(neighbor), key, &layers,
+							       text, sizeof(text));
 	if (!refused)
 		return NB_OK;
-	snprintfrr(errmsg, errmsg_len, "neighbor %s: %s",
-		   yang_dnode_get_string(neighbor, "address"), text);
+	entry_label(neighbor, label, sizeof(label));
+	snprintfrr(errmsg, errmsg_len, "%s: %s", label, text);
 	return NB_ERR_VALIDATION;
 }
 
@@ -1569,9 +1684,9 @@ static int group_validate(const struct lyd_node *group, char *errmsg, size_t err
 }
 
 /*
- * The neighbors and peer-groups of the base instance: first a leaf bgpd
- * does not build, in any of them, then the rules of each peer-group, then
- * those of each neighbor.
+ * The neighbors, interface neighbors and peer-groups of the base instance:
+ * first a leaf bgpd does not build, in any of them, then the rules of each
+ * peer-group, then those of each neighbor of either kind.
  */
 static int neighbors_validate(const struct lyd_node *base, char *errmsg, size_t errmsg_len)
 {
@@ -1579,7 +1694,8 @@ static int neighbors_validate(const struct lyd_node *base, char *errmsg, size_t 
 	int ret = NB_OK;
 
 	LY_LIST_FOR (lyd_child(base), entry) {
-		if (!is_named(entry, "neighbor") && !is_named(entry, "peer-group"))
+		if (!is_named(entry, "neighbor") && !is_named(entry, "peer-group") &&
+		    !bgp_model_is_interface_neighbor(entry))
 			continue;
 		leaf = neighbor_not_built(entry);
 		if (leaf)
@@ -1589,8 +1705,10 @@ static int neighbors_validate(const struct lyd_node *base, char *errmsg, size_t 
 	LY_LIST_FOR (lyd_child(base), entry)
 		if (ret == NB_OK && is_named(entry, "peer-group"))
 			ret = group_validate(entry, errmsg, errmsg_len);
+	/* both kinds of neighbor */
 	LY_LIST_FOR (lyd_child(base), entry)
-		if (ret == NB_OK && is_named(entry, "neighbor"))
+		if (ret == NB_OK &&
+		    (is_named(entry, "neighbor") || bgp_model_is_interface_neighbor(entry)))
 			ret = neighbor_validate(entry, errmsg, errmsg_len);
 	return ret;
 }
@@ -1684,8 +1802,18 @@ static int view_validate(const struct lyd_node *view, const struct lyd_node *all
 			 size_t errmsg_len)
 {
 	const char *name = yang_dnode_get_string(view, "name");
+	const struct lyd_node *entry;
+	char xpath[XPATH_MAXLEN];
 	size_t i;
 
+	/* a view has no interface neighbor: refused by its own text before every not built */
+	LY_LIST_FOR (lyd_child(view), entry)
+		if (bgp_model_is_interface_neighbor(entry)) {
+			yang_dnode_get_path(entry, xpath, sizeof(xpath));
+			snprintfrr(errmsg, errmsg_len, "view %s: %s: %s", name, xpath,
+				   BGP_MODEL_VIEW_INTERFACE_NEIGHBOR);
+			return NB_ERR_VALIDATION;
+		}
 	for (i = 0; i < array_size(not_of_view); i++)
 		if (bgp_model_written_itself(view, not_of_view[i])) {
 			snprintfrr(errmsg, errmsg_len,

@@ -2160,13 +2160,7 @@ struct peer *peer_lookup_address(struct bgp *bgp, union sockunion *su)
 	return peer && !peer->conf_if ? peer : NULL;
 }
 
-/*
- * The address connection now has (a neighbor on an interface: the one it
- * derived) is another configured peer's of the instance: an address
- * neighbor that has it, or a neighbor on another interface that derived it
- * first.
- */
-static bool peer_address_held(struct peer_connection *connection)
+bool peer_address_held(struct peer_connection *connection)
 {
 	struct peer *holder = peer_lookup(connection->peer->bgp, &connection->su);
 
