@@ -145,7 +145,10 @@ BOTH_V6 = {
 # A not-built refusal names the path of the leaf: the leaf is checked by
 # its last part, the path in front of it is libyang's.
 REFUSED = [
-    ({"neighbor": neighbor(description="r3")}, "/description: " + NOT_BUILT),
+    (
+        {"neighbor": neighbor(**{"address-family": {"ipv6-unicast": {"weight": 10}}})},
+        "/weight: " + NOT_BUILT,
+    ),
     (
         {"peer-group": group(**{"tcp-md5-password": "secret"})},
         "/tcp-md5-password: " + NOT_BUILT,

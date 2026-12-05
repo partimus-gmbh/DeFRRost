@@ -371,8 +371,9 @@ static void walk_cases(void)
 	accepted("walk: an empty peer-group of the base instance",
 		 BGP("\"peer-group\":[{\"name\":\"G\"}]"));
 	not_built("walk: a neighbor leaf that is not built",
-		  BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"description\":\"r2\"}]"),
-		  "/frr-bgp:bgp/neighbor[address='192.0.2.2']/description");
+		  BGP("\"neighbor\":[" NEIGHBOR_REMOTE
+		      ",\"address-family\":{\"ipv6-unicast\":{\"weight\":10}}}]"),
+		  "/frr-bgp:bgp/neighbor[address='192.0.2.2']/address-family/ipv6-unicast/weight");
 	not_built("walk: a peer-group leaf that is not built",
 		  BGP("\"peer-group\":[{\"name\":\"G\",\"tcp-md5-password\":\"secret\"}]"),
 		  "/frr-bgp:bgp/peer-group[name='G']/tcp-md5-password");
@@ -906,6 +907,228 @@ static void schema_cases(const char *name, const char *list_path, const char *en
 	check(name, ok && leaves > bgp_model_neighbor_leaves_count);
 }
 
+#define OPTIONS_ONLY                                                                                 \
+	"local-as: prepend-on-receive, prepend-instance-as-on-send and dual-as are set only beside " \
+	"as-number"
+#define MATCH_BOTH                                                                                 \
+	"capability/ignore-received-capabilities and capability/strict-match are both true: they " \
+	"exclude each other"
+#define STRICT_ALONE  "local-role-strict-mode is true without a local-role"
+#define EXTERNAL_ONLY "%s needs an external session, %s"
+
+/* The session type of a number remote-as with the instance's AS 65001 and in. */
+static enum bgp_model_session session_of(uint32_t remote_as, uint32_t local_as, uint32_t confed_id,
+					 bool has_members, bool remote_is_member)
+{
+	struct bgp_model_session_in in = {
+		.instance_as = 65001,
+		.confed_id = confed_id,
+		.has_members = has_members,
+		.remote_is_member = remote_is_member,
+		.remote = BGP_MODEL_REMOTE_NUMBER,
+		.remote_as = remote_as,
+		.local_as = local_as,
+	};
+
+	return bgp_model_session_of(&in);
+}
+
+static enum bgp_model_session session_kind(enum bgp_model_remote remote, uint32_t instance_as,
+					   uint32_t confed_id, bool has_members)
+{
+	struct bgp_model_session_in in = {
+		.instance_as = instance_as,
+		.confed_id = confed_id,
+		.has_members = has_members,
+		.remote = remote,
+	};
+
+	return bgp_model_session_of(&in);
+}
+
+/* text is the external-only refusal of leaf for why. */
+static bool external_text(const char *text, const char *leaf, const char *why)
+{
+	char want[256];
+
+	snprintfrr(want, sizeof(want), EXTERNAL_ONLY, leaf, why);
+	if (strcmp(text, want))
+		printf("got '%s' where '%s' was due\n", text, want);
+	return !strcmp(text, want);
+}
+
+static void capability_value_cases(void)
+{
+	char text[512] = "";
+
+	check("rule local-as options: beside as-number",
+	      !bgp_model_local_as_options_refused(true, true, text, sizeof(text)));
+	check("rule local-as options: as-number alone",
+	      !bgp_model_local_as_options_refused(true, false, text, sizeof(text)));
+	check("rule local-as options: none at the layer",
+	      !bgp_model_local_as_options_refused(false, false, text, sizeof(text)));
+	check("rule local-as options: an option without as-number",
+	      bgp_model_local_as_options_refused(false, true, text, sizeof(text)) &&
+		      !strcmp(text, OPTIONS_ONLY));
+	check("rule local-as: another AS", !bgp_model_local_as_refused(65100, 65001, text, 64));
+	check("rule local-as: none", !bgp_model_local_as_refused(0, 65001, text, 64));
+	check("rule local-as: an instance without AS",
+	      !bgp_model_local_as_refused(65100, 0, text, 64));
+	check("rule local-as: the instance's AS",
+	      bgp_model_local_as_refused(65001, 65001, text, sizeof(text)) &&
+		      !strcmp(text,
+			      "local-as/as-number 65001 is the instance's autonomous-system"));
+	check("rule capability match: each alone",
+	      !bgp_model_capability_match_refused(true, false, text, sizeof(text)) &&
+		      !bgp_model_capability_match_refused(false, true, text, sizeof(text)) &&
+		      !bgp_model_capability_match_refused(false, false, text, sizeof(text)));
+	check("rule capability match: both",
+	      bgp_model_capability_match_refused(true, true, text, sizeof(text)) &&
+		      !strcmp(text, MATCH_BOTH));
+	check("rule role strict: with a role, or off",
+	      !bgp_model_role_strict_refused(true, true, text, sizeof(text)) &&
+		      !bgp_model_role_strict_refused(false, false, text, sizeof(text)));
+	check("rule role strict: without a role",
+	      bgp_model_role_strict_refused(false, true, text, sizeof(text)) &&
+		      !strcmp(text, STRICT_ALONE));
+
+	/* the session type, as peer_calc_sort() for a peer in no group */
+	check("session: another AS is external",
+	      session_of(65002, 0, 0, false, false) == BGP_MODEL_SESSION_EXTERNAL);
+	check("session: the instance's AS is internal",
+	      session_of(65001, 0, 0, false, false) == BGP_MODEL_SESSION_INTERNAL);
+	check("session: local-as equal to the remote AS makes it internal",
+	      session_of(65100, 65100, 0, false, false) == BGP_MODEL_SESSION_INTERNAL);
+	check("session: local-as makes the instance's AS external",
+	      session_of(65001, 65100, 0, false, false) == BGP_MODEL_SESSION_EXTERNAL);
+	check("session: a member AS of the confederation",
+	      session_of(65010, 0, 100, true, true) == BGP_MODEL_SESSION_CONFED_MEMBER);
+	check("session: outside the confederation is external",
+	      session_of(65002, 0, 100, true, false) == BGP_MODEL_SESSION_EXTERNAL);
+	check("session: the confederation identifier is internal",
+	      session_of(100, 0, 100, true, false) == BGP_MODEL_SESSION_INTERNAL);
+	check("session: the own member AS in a confederation is internal",
+	      session_of(65001, 0, 100, true, false) == BGP_MODEL_SESSION_INTERNAL);
+	check("session: auto",
+	      session_kind(BGP_MODEL_REMOTE_AUTO, 65001, 0, false) == BGP_MODEL_SESSION_AUTO);
+	check("session: internal and external as written",
+	      session_kind(BGP_MODEL_REMOTE_INTERNAL, 65001, 100, true) ==
+			      BGP_MODEL_SESSION_INTERNAL &&
+		      session_kind(BGP_MODEL_REMOTE_EXTERNAL, 65001, 0, false) ==
+			      BGP_MODEL_SESSION_EXTERNAL &&
+		      session_kind(BGP_MODEL_REMOTE_EXTERNAL, 65001, 100, false) ==
+			      BGP_MODEL_SESSION_EXTERNAL);
+	check("session: external in a confederation with members",
+	      session_kind(BGP_MODEL_REMOTE_EXTERNAL, 65001, 100, true) ==
+		      BGP_MODEL_SESSION_EXTERNAL_OR_MEMBER);
+	check("session: an instance without AS",
+	      session_kind(BGP_MODEL_REMOTE_EXTERNAL, 0, 0, false) == BGP_MODEL_SESSION_NO_AS &&
+		      session_of(65002, 0, 0, false, false) != BGP_MODEL_SESSION_NO_AS);
+
+	check("rule external only: external and no AS pass",
+	      !bgp_model_external_only_refused("local-role", BGP_MODEL_SESSION_EXTERNAL, text,
+					       sizeof(text)) &&
+		      !bgp_model_external_only_refused("local-role", BGP_MODEL_SESSION_NO_AS, text,
+						       sizeof(text)));
+	check("rule external only: internal",
+	      bgp_model_external_only_refused("local-role", BGP_MODEL_SESSION_INTERNAL, text,
+					      sizeof(text)) &&
+		      external_text(text, "local-role", "this one is internal"));
+	check("rule external only: a confederation member",
+	      bgp_model_external_only_refused("one-administrative-domain",
+					      BGP_MODEL_SESSION_CONFED_MEMBER, text, sizeof(text)) &&
+		      external_text(text, "one-administrative-domain",
+				    "this one is to a member AS of the confederation"));
+	check("rule external only: auto",
+	      bgp_model_external_only_refused("local-role", BGP_MODEL_SESSION_AUTO, text,
+					      sizeof(text)) &&
+		      external_text(text, "local-role",
+				    "remote-as auto leaves the type to the peer's OPEN"));
+	check("rule external only: external in a confederation with members",
+	      bgp_model_external_only_refused("local-role", BGP_MODEL_SESSION_EXTERNAL_OR_MEMBER,
+					      text, sizeof(text)) &&
+		      external_text(text, "local-role",
+				    "remote-as external can be a member AS of the confederation"));
+}
+
+/* Every capability leaf at a group G (remote-as 65002) and a member of it. */
+#define CAPABILITY_LEAVES                                                                         \
+	"\"description\":\"r2\",\"open-extended-optional-parameters\":true,"                      \
+	"\"local-as\":{\"as-number\":65100,\"prepend-on-receive\":false,"                         \
+	"\"prepend-instance-as-on-send\":false,\"dual-as\":true},"                                \
+	"\"capability\":{\"extended-next-hop\":true,\"hostname\":false,\"negotiation\":false,"    \
+	"\"ignore-received-capabilities\":true,\"strict-match\":false},"                          \
+	"\"local-role\":\"customer\",\"local-role-strict-mode\":true,"                            \
+	"\"one-administrative-domain\":true,\"aigp\":true"
+
+#define CONFED "\"confederation\":{\"identifier\":100,\"member-as\":[65010]},"
+
+static void capability_walk_cases(void)
+{
+	accepted("capability walk: every capability leaf at a group and a member",
+		 BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002," CAPABILITY_LEAVES "}],"
+		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"," CAPABILITY_LEAVES
+		     "}]"));
+	refused("capability walk: a local-as option of the neighbor under the group's as-number",
+		BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002,"
+		    "\"local-as\":{\"as-number\":65100}}],"
+		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","
+		    "\"local-as\":{\"dual-as\":true}}]"),
+		"neighbor 192.0.2.2: " OPTIONS_ONLY);
+	refused("capability walk: a local-as option at a peer-group without members",
+		BGP("\"peer-group\":[{\"name\":\"G\",\"local-as\":{\"prepend-on-receive\":false}}]"),
+		"peer-group G: " OPTIONS_ONLY);
+	refused("capability walk: local-as of the group is the instance's AS",
+		BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002,"
+		    "\"local-as\":{\"as-number\":65001}}],"
+		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
+		"neighbor 192.0.2.2: local-as/as-number 65001 is the instance's autonomous-system");
+	refused("capability walk: ignore-received-capabilities of the group, strict-match of the member",
+		BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002,"
+		    "\"capability\":{\"ignore-received-capabilities\":true}}],"
+		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","
+		    "\"capability\":{\"strict-match\":true}}]"),
+		"neighbor 192.0.2.2: " MATCH_BOTH);
+	accepted("capability walk: the member turns the group's ignore-received-capabilities off",
+		 BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002,"
+		     "\"capability\":{\"ignore-received-capabilities\":true}}],"
+		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","
+		     "\"capability\":{\"ignore-received-capabilities\":false,"
+		     "\"strict-match\":true}}]"));
+	refused("capability walk: strict mode without a role",
+		BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"local-role-strict-mode\":true}]"),
+		"neighbor 192.0.2.2: " STRICT_ALONE);
+	refused("capability walk: a role where local-as makes the session internal",
+		BGP("\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65100,"
+		    "\"local-as\":{\"as-number\":65100},\"local-role\":\"peer\"}]"),
+		"neighbor 192.0.2.2: local-role needs an external session, this one is internal");
+	refused("capability walk: a role of the group on remote-as auto",
+		BGP("\"peer-group\":[{\"name\":\"G\",\"local-role\":\"provider\"}],"
+		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":\"auto\","
+		    "\"peer-group\":\"G\"}]"),
+		"neighbor 192.0.2.2: local-role needs an external session, remote-as auto leaves "
+		"the type to the peer's OPEN");
+	refused("capability walk: one-administrative-domain on an internal session",
+		BGP("\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":\"internal\","
+		    "\"one-administrative-domain\":true}]"),
+		"neighbor 192.0.2.2: one-administrative-domain needs an external session, this one "
+		"is internal");
+	accepted("capability walk: one-administrative-domain false on an internal session",
+		 BGP("\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":\"internal\","
+		     "\"one-administrative-domain\":false}]"));
+	refused("capability walk: a role toward a member AS of the confederation",
+		BGP(CONFED "\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65010,"
+			   "\"local-role\":\"peer\"}]"),
+		"neighbor 192.0.2.2: local-role needs an external session, this one is to a member "
+		"AS of the confederation");
+	accepted("capability walk: a role outside the confederation",
+		 BGP(CONFED "\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"
+			    "\"local-role\":\"peer\"}]"));
+	accepted("capability walk: a role on internal in an instance without AS (no neighbor of it runs)",
+		 "{\"frr-bgp:bgp\":{\"neighbor\":[{\"address\":\"192.0.2.2\","
+		 "\"remote-as\":\"internal\",\"local-role\":\"peer\"}]}}");
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -922,6 +1145,8 @@ int main(int argc, char **argv)
 	address_name_cases();
 	session_value_cases();
 	session_walk_cases();
+	capability_value_cases();
+	capability_walk_cases();
 	table_cases();
 	schema_cases("schema: every leaf below neighbor is built or refused by its path",
 		     "/frr-bgp:bgp/neighbor", NEIGHBOR("192.0.2.2"));
