@@ -1008,11 +1008,12 @@ enum connect_result bgp_connect(struct peer_connection *connection)
 		return connect_error;
 	}
 
-	/* If the peer is passive mode, force to move to Active mode. */
-	if (CHECK_FLAG(peer->flags, PEER_FLAG_PASSIVE)) {
-		BGP_EVENT_ADD(connection, TCP_connection_open_failed);
+	/*
+	 * If the peer is passive mode, force to move to Active mode: the
+	 * caller (bgp_start()) raises the one TCP_connection_open_failed.
+	 */
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_PASSIVE))
 		return connect_error;
-	}
 
 	if (bgp_debug_neighbor_events(peer))
 		zlog_debug("%s [Event] Connect start to %s fd %d", peer->host,
