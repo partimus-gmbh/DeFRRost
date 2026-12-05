@@ -1,0 +1,26 @@
+== an entry made with the named leaf
+   validate frr-test-svc
+   validate frr-test-svc-aug
+   commit: ok
+== the named leaf changed alone
+   validate frr-test-svc
+   validate frr-test-svc-aug
+   commit: ok
+== another leaf of the entry beside it
+   validate frr-test-svc
+   commit: ok
+== a leaf of the naming module
+   validate frr-test-svc-aug
+   commit: ok
+== the named leaf removed
+   validate frr-test-svc
+   validate frr-test-svc-aug
+   commit: ok
+== the named leaf made again, then the entry deleted
+   validate frr-test-svc
+   validate frr-test-svc-aug
+   commit: ok
+   validate frr-test-svc
+   validate frr-test-svc-aug
+   commit: ok
+end.

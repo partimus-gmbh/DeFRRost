@@ -900,7 +900,8 @@ tests_bgpd_test_bgp_vpn_policy_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_vpn_policy_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_vpn_policy_LDADD = $(BGP_TEST_LDADD)
 # The generic frame's three stand-ins (test_bgp_cli_probe.c), then the
-# program's (test_bgp_vpn_policy.h says what each records).
+# program's (test_bgp_vpn_policy.h says what each records), and qcalloc
+# and qfree, to make an instance at the address of one that ended.
 tests_bgpd_test_bgp_vpn_policy_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=event_cancel \
 	-Wl,--wrap=peer_clear_soft \
@@ -917,6 +918,8 @@ tests_bgpd_test_bgp_vpn_policy_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=delete_vrf_tovpn_sid \
 	-Wl,--wrap=bgp_zebra_request_label_range \
 	-Wl,--wrap=bgp_peer_in_replay \
+	-Wl,--wrap=qcalloc \
+	-Wl,--wrap=qfree \
 	# end
 tests_bgpd_test_bgp_vpn_policy_SOURCES = \
 	tests/bgpd/test_bgp_cli_probe.c \

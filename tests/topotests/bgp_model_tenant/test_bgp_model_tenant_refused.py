@@ -7,12 +7,10 @@
 Nothing of a tenant's BGP and no labeled unicast
 of a view is accepted and ignored.
 
-- The BGP of a tenant (/frr-services:services/l3vpn/frr-bgp:bgp): bgpd
-  builds none of it yet. mgmtd refuses every leaf it writes itself, with
-  or without an AS, a value equal to its default included, by the path of
-  the leaf (bgpd/bgp_model_rules.c, which mgmtd compiles), so that mgmtd
-  does not take autonomous-system, router-id and the other instance leaves
-  there while bgpd ignores them.
+- The BGP of a tenant (/frr-services:services/l3vpn/frr-bgp:bgp): bgpd builds
+  its instance leaves (bgp_model_vpn/). What it does not build yet is refused
+  by the path of the node (bgpd/bgp_model_rules.c, which mgmtd compiles): a
+  neighbor, a family. An l3vpn named "base" is refused.
 - An l3vpn without BGP is taken: bgpd runs no instance for it.
 - Labeled unicast is a family of the base instance alone: a
   network of a view there, a view's neighbor and its neighbor-defaults
@@ -46,8 +44,10 @@ BGP = "/frr-bgp:bgp"
 SERVICES = "/frr-services:services"
 
 # The texts of bgpd/bgp_model.h, behind the path of the node and ": ".
-TENANT_NOT_BUILT = (
-    "the BGP of a tenant is not built yet in bgpd, remove it from the configuration"
+NOT_BUILT = "this setting is not built yet in bgpd, remove it from the configuration"
+NAMED_BASE = (
+    "the name base stands for the base instance where frr-bgp names an instance, "
+    "no l3vpn can take it"
 )
 NOT_OF_FAMILY = (
     "bgpd has no such setting in this address family of this instance, "
@@ -95,21 +95,25 @@ def labeled(data, family="ipv4-labeled-unicast"):
 CASES = [
     (
         SERVICES,
-        tenant({"autonomous-system": 65001}),
-        TENANT + "autonomous-system: " + TENANT_NOT_BUILT,
-        "tenant-autonomous-system",
+        # remote-as: the YANG's must takes no neighbor without it or a
+        # peer-group; the rule names the first leaf the entry writes
+        tenant({"neighbor": [{"address": "192.0.2.9", "remote-as": 65009}]}),
+        TENANT + "neighbor[address='192.0.2.9']/remote-as: " + NOT_BUILT,
+        "tenant-neighbor",
     ),
     (
         SERVICES,
-        tenant({"router-id": "10.0.0.9"}),
-        TENANT + "router-id: " + TENANT_NOT_BUILT,
-        "tenant-router-id",
+        tenant({"address-family": {"ipv4-unicast": {"network": [{"prefix": PREFIX}]}}}),
+        TENANT
+        + "address-family/ipv4-unicast/network[prefix='%s']: " % PREFIX
+        + NOT_BUILT,
+        "tenant-network",
     ),
     (
         SERVICES,
-        tenant({"neighbor-defaults": {"admin-state": "enable"}}),
-        TENANT + "neighbor-defaults/admin-state: " + TENANT_NOT_BUILT,
-        "tenant-default-written-itself",
+        {"frr-services:services": {"l3vpn": [{"name": "base"}]}},
+        "l3vpn base: " + NAMED_BASE,
+        "l3vpn-named-base",
     ),
     (
         SERVICES,
