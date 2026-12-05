@@ -82,5 +82,26 @@ CASES += [
     "order: three bridge domains with one VNI name the first two",
 ]
 
+CASES += [
+    "legacy l3vni-id: a bridge domain's VNI that is a legacy l3vni-id",
+    "legacy l3vni-id: an l3vpn's L3VNI that is a legacy l3vni-id of another VRF",
+    "legacy l3vni-id: an l3vpn's L3VNI in a VRF with a legacy l3vni-id, by its effective VRF name",
+    "legacy l3vni-id: disjoint VNIs and VRFs pass",
+    "declared: the L3VNIs by effective VRF name, an l3vpn without one has none",
+    "plan: a RED/BLUE swap with BLUE's VRF absent takes both back before RED's add",
+    "plan: BLUE's VRF appears, its L3VNI is realized",
+    "plan: nothing changed, nothing done",
+    "plan: classic to model, the legacy L3VNI taken back before the service's add",
+    "plan: model to classic, the legacy L3VNI back with its prefix-only",
+    "plan: prefix-only changed alone is a filter change",
+    "plan: the same VRF and VNI of another owner is taken back and realized again",
+    "mode owned: a bridge domain's rd",
+    "mode owned: an l3vpn's l3vni",
+    "mode owned: the domain's DAD",
+    "mode owned: a bridge domain's advertise-subnet-prefix-route",
+    "mode owned: what zebra applies in every mode is none of it",
+    "mode owned: the default of the node's rt2-irb-model is not written",
+]
+
 for case in CASES:
     TestZebraServicesRules.okfail(case)

@@ -17,9 +17,10 @@ and on: classic to model and back.
 - back to classic: zebra's model state goes, the flag turns EVPN on again
   with every VNI, r2 has r1 in each.
 
-Last, a classic bgpd restarted with graceful restart on does not find the
-flag kept (the close of bgpd's synchronous client clears it), so its
-advertise-all-vni gets a full replay.
+Last, a classic bgpd restarted with graceful restart on
+finds the flag kept (the close of bgpd's synchronous client does not
+clean up the EVPN state of the asynchronous one), and its
+advertise-all-vni, equal to the kept flag, still gets a full replay.
 
 r1 and r2 have VXLAN devices for the VNIs 100, 200 and 300. r1's
 frr-services declares the domain dc with bd100 and bd300 throughout. The
@@ -46,7 +47,6 @@ from evpn_mode_lib import (
     add_vni,
     check_evpn_on,
     check_l2_vnis,
-    check_evpn_off,
     check_r1_at_r2,
     evpn_counters,
     expect,
@@ -230,29 +230,30 @@ def test_model_to_classic_gr_on(tgen):
 
 
 def test_classic_restart_with_gr_record(tgen):
-    """zebra's EVPN state of a classic bgpd does not outlive it over a
-    restart with graceful restart on; this records why. bgpd has two ZAPI
-    clients: the asynchronous one, with graceful restart, and the
-    synchronous label-manager one (session 1), which states no graceful
-    restart. Its close at the kill runs zebra's full EVPN cleanup
-    (zebra_evpn_cfg_clean_up(), not the GR path): the flag goes, r2's VTEP
-    leaves r1's flood lists. So zebra's EVPN state of a classic bgpd never
-    outlives it, graceful restart or not, and the new bgpd's
-    advertise-all-vni finds the flag off and gets a full replay; r2 has r1
-    in each VNI. If this fails at the flag or the VTEPs, the synchronous
-    client's close no longer clears them, and zebra keeps a classic bgpd's
-    EVPN state over its restart."""
+    """bgpd has two ZAPI clients: the asynchronous one, with graceful
+    restart, and the synchronous label-manager one (session 1), which states
+    no graceful restart. The cleanup follows the session that owns the
+    state, not the close of the synchronous one: over the kill zebra keeps
+    the flag and r2's VTEP in r1's flood lists (GR), and the new bgpd's
+    advertise-all-vni, equal to the kept flag, gets the full replay of a new
+    session (no early return): every VNI, r2 has r1 in each."""
     r1 = tgen.gears["r1"]
     at = log_length(r1)
     restart_bgpd(r1, model=False)
-    # the new bgpd has no configuration yet: no flag, no session to r2
-    expect(check_evpn_off, r1)
-    for vni in ALL:
-        assert remote_vteps(r1, vni) == [], (vni, remote_vteps(r1, vni))
-    config(r1, classic_bgp(True))
+    # the new bgpd has no configuration yet: GR kept the flag and the VTEPs
     expect(check_evpn_on, r1, evpnMode="classic", advertiseAllVni=True)
-    assert log_count(r1, "VNI Adv enabled, currently disabled", at) == 1
-    assert log_count(r1, "VNI Adv enabled, currently enabled", at) == 0
+    for vni in ALL:
+        assert remote_vteps(r1, vni) == ["10.0.0.2"], (vni, remote_vteps(r1, vni))
+    config(r1, classic_bgp(True))
+    expect(
+        lambda: (
+            None
+            if log_count(r1, "EVPN flag kept from an earlier session, replay", at) == 1
+            else "no replay of the kept flag"
+        )
+    )
+    assert log_count(r1, "VNI Adv enabled, currently disabled", at) == 0
+    assert log_count(r1, "VNI Adv enabled, currently enabled", at) == 1
     # the new client's counters start at 0: one full replay, every VNI
     expect(
         lambda: (

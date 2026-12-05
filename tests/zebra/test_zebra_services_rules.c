@@ -17,6 +17,9 @@
  *   auto-index of an RD refused by its path until the RD's row is built;
  *   a refusal of three users of one value names the first two by name,
  *   whatever the order of the tree.
+ * - a VNI against legacy L3VNIs, the L3VNIs frr-services
+ *   declares, the order of their realization (removals before adds) and
+ *   the first path that only a model bgpd's mode applies.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -24,6 +27,8 @@
 #include <zebra.h>
 
 #include "command.h"
+/* darrs of L3VNIs */
+#include "darr.h"
 #include "debug.h"
 #include "frrevent.h"
 #include "lib_vty.h"
@@ -610,6 +615,183 @@ static void row_and_order_cases(void)
 		"VNI 100 is used twice in domain dc: l3vpn t1 vpls a and l3vpn t1 vpls b");
 }
 
+/* An L3VNI of owner owner for the VRF vrf. */
+static struct zsvc_l3vni l3(const char *vrf, vni_t vni, uint8_t owner, bool prefix_only)
+{
+	struct zsvc_l3vni l = { .vni = vni, .owner = owner, .prefix_only = prefix_only };
+
+	strlcpy(l.vrf, vrf, sizeof(l.vrf));
+	return l;
+}
+
+/* The rule on the tree of json against the legacy L3VNI of vrf with vni. */
+static void legacy_l3vni_case(const char *name, const char *json, const char *vrf, vni_t vni,
+			      const char *want)
+{
+	struct lyd_node *tree = parsed(json);
+	struct zsvc_l3vni *legacy = NULL;
+	char errmsg[1024] = "";
+	int ret = NB_ERR;
+	bool ok;
+
+	*darr_append(legacy) = l3(vrf, vni, ZSVC_L3_LEGACY, false);
+	if (tree)
+		ret = zsvc_check_legacy_l3vnis(yang_dnode_get(tree, X_SVC), legacy, errmsg,
+					       sizeof(errmsg));
+	ok = want ? ret == NB_ERR_VALIDATION && !strcmp(errmsg, want) : ret == NB_OK;
+	if (!ok)
+		printf("got %d '%s' where %s was due\n", ret, errmsg, want ? want : "NB_OK");
+	check(name, ok);
+	darr_free(legacy);
+	lyd_free_all(tree);
+}
+
+/* The operations as text: "-RED/4001 +BLUE/4002 ~BLUE/4001". */
+static void ops_text(const struct zsvc_l3op *ops, char *buf, size_t size)
+{
+	const struct zsvc_l3op *op;
+	size_t len;
+
+	buf[0] = '\0';
+	darr_foreach_p (ops, op) {
+		len = strlen(buf);
+		snprintfrr(buf + len, size - len, "%s%c%s/%u%s", len ? " " : "",
+			   op->kind == ZSVC_L3OP_REMOVE ? '-'
+			   : op->kind == ZSVC_L3OP_ADD	? '+'
+							: '~',
+			   op->l3.vrf, op->l3.vni, op->l3.owner == ZSVC_L3_LEGACY ? "L" : "");
+	}
+}
+
+static void plan_case(const char *name, const struct zsvc_l3vni *realized,
+		      const struct zsvc_l3vni *wanted, const char *want)
+{
+	struct zsvc_l3op *ops = NULL;
+	char got[512];
+
+	zsvc_l3vni_plan(realized, wanted, &ops);
+	ops_text(ops, got, sizeof(got));
+	if (strcmp(got, want))
+		printf("got '%s' where '%s' was due\n", got, want);
+	check(name, !strcmp(got, want));
+	darr_free(ops);
+}
+
+/* The first path only a model bgpd's mode applies on the tree of json: "" for none. */
+static void mode_owned_case(const char *name, const char *json, const char *want)
+{
+	struct lyd_node *tree = parsed(json);
+	char path[XPATH_MAXLEN] = "";
+	bool ok = tree != NULL;
+
+	if (tree && !zsvc_evpn_mode_owned(yang_dnode_get(tree, X_SVC), path, sizeof(path)))
+		path[0] = '\0';
+	ok = ok && !strcmp(path, want);
+	if (!ok)
+		printf("got '%s' where '%s' was due\n", path, want);
+	check(name, ok);
+	lyd_free_all(tree);
+}
+
+static void l3vni_cases(void)
+{
+	struct zsvc_l3vni *realized = NULL, *wanted = NULL, *declared;
+	struct lyd_node *tree;
+	bool ok;
+
+	/* a VNI against legacy L3VNIs */
+	legacy_l3vni_case("legacy l3vni-id: a bridge domain's VNI that is a legacy l3vni-id",
+			  SVC(DOM_ONLY
+			      ",\"l3vpn\":[{\"name\":\"RED\",\"vpls\":[{\"name\":\"bd4001\","
+			      "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":4001}}]}]}]"),
+			  "BLUE", 4001,
+			  "VNI 4001 of l3vpn RED vpls bd4001 is the l3vni-id of VRF BLUE: remove one first, a VNI has one owner");
+	legacy_l3vni_case(
+		"legacy l3vni-id: an l3vpn's L3VNI that is a legacy l3vni-id of another VRF",
+		SVC(DOM_ONLY ",\"l3vpn\":[{\"name\":\"RED\","
+			     "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001}}]}]"),
+		"BLUE", 4001,
+		"VNI 4001 is the L3VNI of l3vpn RED and the l3vni-id of VRF BLUE: remove one first, a VNI has one owner");
+	legacy_l3vni_case(
+		"legacy l3vni-id: an l3vpn's L3VNI in a VRF with a legacy l3vni-id, by its effective VRF name",
+		SVC(DOM_ONLY ",\"l3vpn\":[{\"name\":\"RED\",\"vrf\":\"BLUE\","
+			     "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4005}}]}]"),
+		"BLUE", 4001,
+		"VRF BLUE has the l3vni-id 4001 and the L3VNI 4005 of l3vpn RED: remove one first, a VRF has one L3VNI");
+	legacy_l3vni_case("legacy l3vni-id: disjoint VNIs and VRFs pass",
+			  SVC(DOM_ONLY ",\"l3vpn\":[{\"name\":\"RED\","
+				       "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4002}}],"
+				       "\"vpls\":[{\"name\":\"bd100\","
+				       "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100}}]}]}]"),
+			  "BLUE", 4001, NULL);
+
+	/* the L3VNIs frr-services declares, by effective VRF name */
+	tree = parsed(
+		SVC(DOM_ONLY
+		    ",\"l3vpn\":[{\"name\":\"RED\",\"vrf\":\"vrf-red\","
+		    "\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4001}}]},"
+		    "{\"name\":\"BLUE\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"l3vni\":4002}}]},"
+		    "{\"name\":\"GREEN\"}]"));
+	declared = tree ? zsvc_l3vni_declared(yang_dnode_get(tree, X_SVC)) : NULL;
+	ok = darr_len(declared) == 2 && strmatch(declared[0].vrf, "vrf-red") &&
+	     declared[0].vni == 4001 && declared[0].owner == ZSVC_L3_SERVICE &&
+	     strmatch(declared[1].vrf, "BLUE") && declared[1].vni == 4002;
+	check("declared: the L3VNIs by effective VRF name, an l3vpn without one has none", ok);
+	darr_free(declared);
+	lyd_free_all(tree);
+
+	/* the realization: every removal before any add */
+	*darr_append(realized) = l3("RED", 4001, ZSVC_L3_SERVICE, false);
+	*darr_append(realized) = l3("BLUE", 4002, ZSVC_L3_SERVICE, false);
+	/* RED and BLUE swap, BLUE's VRF device is absent: BLUE is not wanted */
+	*darr_append(wanted) = l3("RED", 4002, ZSVC_L3_SERVICE, false);
+	plan_case("plan: a RED/BLUE swap with BLUE's VRF absent takes both back before RED's add",
+		  realized, wanted, "-RED/4001 -BLUE/4002 +RED/4002");
+	darr_reset(realized);
+	*darr_append(realized) = l3("RED", 4002, ZSVC_L3_SERVICE, false);
+	*darr_append(wanted) = l3("BLUE", 4001, ZSVC_L3_SERVICE, false);
+	plan_case("plan: BLUE's VRF appears, its L3VNI is realized", realized, wanted,
+		  "+BLUE/4001");
+	plan_case("plan: nothing changed, nothing done", wanted, wanted, "");
+	darr_reset(realized);
+	darr_reset(wanted);
+
+	/* a mode change: the legacy owner's realization goes before the service's comes */
+	*darr_append(realized) = l3("BLUE", 4001, ZSVC_L3_LEGACY, true);
+	*darr_append(wanted) = l3("RED", 4002, ZSVC_L3_SERVICE, false);
+	plan_case("plan: classic to model, the legacy L3VNI taken back before the service's add",
+		  realized, wanted, "-BLUE/4001L +RED/4002");
+	plan_case("plan: model to classic, the legacy L3VNI back with its prefix-only", wanted,
+		  realized, "-RED/4002 +BLUE/4001L");
+	darr_reset(wanted);
+	*darr_append(wanted) = l3("BLUE", 4001, ZSVC_L3_LEGACY, false);
+	plan_case("plan: prefix-only changed alone is a filter change", realized, wanted,
+		  "~BLUE/4001L");
+	darr_reset(wanted);
+	*darr_append(wanted) = l3("BLUE", 4001, ZSVC_L3_SERVICE, false);
+	plan_case("plan: the same VRF and VNI of another owner is taken back and realized again",
+		  realized, wanted, "-BLUE/4001L +BLUE/4001");
+	darr_free(realized);
+	darr_free(wanted);
+
+	/* the first path only a model bgpd's mode applies */
+	mode_owned_case("mode owned: a bridge domain's rd",
+			SVC(BD("\"rd\":{\"as2\":{\"administrator\":65000,\"assigned-number\":100}}")),
+			X_BD "/evpn/rd/as2/administrator");
+	mode_owned_case("mode owned: an l3vpn's l3vni", SVC(IPVRF("\"l3vni\":4001")),
+			X_IPVRF "/evpn/l3vni");
+	mode_owned_case("mode owned: the domain's DAD",
+			SVC(DOM_EVPN("\"duplicate-address-detection\":{\"max-moves\":10}")),
+			X_DOM "/evpn/duplicate-address-detection/max-moves");
+	mode_owned_case("mode owned: a bridge domain's advertise-subnet-prefix-route",
+			SVC(BD("\"advertise-subnet-prefix-route\":\"enable\"")),
+			X_BD "/evpn/advertise-subnet-prefix-route");
+	mode_owned_case("mode owned: what zebra applies in every mode is none of it", BUILT_TREE,
+			"");
+	mode_owned_case("mode owned: the default of the node's rt2-irb-model is not written",
+			SVC("\"evpn\":{}," DOM_ONLY), "");
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -625,6 +807,7 @@ int main(int argc, char **argv)
 	not_built_rows();
 	rule_cases();
 	row_and_order_cases();
+	l3vni_cases();
 
 	printf("end.\n");
 
