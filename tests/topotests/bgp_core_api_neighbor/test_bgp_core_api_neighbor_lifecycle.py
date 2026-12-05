@@ -219,13 +219,14 @@ SET_PEER_GROUP = [
 # after them (peer_new() and peer_create()). Each knob is set, a neighbor
 # by its address, one on an interface and a member are made, the old ones
 # (192.0.2.2, r1-eth0, 192.0.2.3) keep what they had. No refusal is due.
-# What this table cannot show: the two raw states of enforce-first-as
-# (neither the flag nor its inversion for 192.0.2.53, both for a neighbor
-# made while the instance enforces) print alike, so a peer_new() that set
-# both bits always would pass it. The table
+# The writer prints what a neighbor or a group holds where it differs from
+# the default as it is now (bgpd.h, peer_default_flag_line()): while the
+# instance does not enforce the first AS, the ones made before print
+# "neighbor X enforce-first-as", and 192.0.2.53, made then, prints "no
+# neighbor 192.0.2.53 enforce-first-as" once it enforces again. The table
 # classic_only_new_neighbor_enforce_first_as of
-# test_bgp_core_api_neighbor_sequences.py tells them apart by the neighbor's own
-# setting.
+# test_bgp_core_api_neighbor_sequences.py also sets and removes the neighbor's
+# own setting.
 CLASSIC_ONLY_NEW_NEIGHBOR_DEFAULTS = [
     step("bgp default shutdown"),
     step("neighbor 192.0.2.50 remote-as 65050"),

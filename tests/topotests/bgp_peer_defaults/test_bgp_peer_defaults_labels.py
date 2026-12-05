@@ -5,9 +5,9 @@
 #
 """
 A family is activated through peer_activate() also when a new neighbor
-takes it from `bgp default ipv4-labeled-unicast`, and the last labeled
-unicast neighbor that is deleted releases the labels as one deactivated
-does (bgp_afi_safi_release(), bgpd/bgpd.c).
+takes it from `bgp default ipv4-labeled-unicast`, and the deletion of
+the last labeled unicast neighbor ends the allocation of labels for new
+routes as a deactivation does (bgp_afi_safi_release(), bgpd/bgpd.c).
 
 r1 has no IPv4 unicast default and the labeled unicast default. Its first
 neighbor, r2, takes labeled unicast from that default: r1 allocates
@@ -15,6 +15,11 @@ labels, r2 receives r1's route with a label (implicit null, 3, for a
 route of r1's own: bgp_lu_need_null_label()). Then the
 neighbor is deleted: r1 allocates no label for a route it makes
 afterwards.
+
+Not shown here: the label r1 assigned to its first route before the
+deletion. An implicit null assigned locally is neither requested nor
+registered, the release does not take it back, and r1 still shows it
+(localLabel). It was so before too; out of scope.
 """
 
 import json
@@ -97,7 +102,7 @@ def test_the_first_neighbor_gets_labels(tgen):
     wait_for(labeled, "r2 never got r1's route with a label")
 
 
-def test_the_last_neighbor_releases_them(tgen):
+def test_no_label_for_a_route_after_the_last_neighbor(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]

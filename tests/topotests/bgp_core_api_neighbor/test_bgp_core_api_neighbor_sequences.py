@@ -116,15 +116,16 @@ REFUSED_LOCAL_AS = [
     step("neighbor NRG path-attribute discard 5"),
 ]
 
-# classic_only: the two raw states of enforce-first-as that peer_new()
-# gives a new neighbor, told apart by the neighbor's own setting. Made
-# while the instance does not enforce, 192.0.2.53 has neither the flag
-# nor its inversion; made while it does, 192.0.2.54 has both. Both print
-# nothing of it. Set on the first, the flag prints as "no neighbor
-# 192.0.2.53 enforce-first-as" (kept: the writer reads the flag as
-# inverted while the instance enforces); set on the second, nothing
-# changes. Removed from the first, the line goes; removed from the
-# second, "no neighbor 192.0.2.54 enforce-first-as" comes.
+# classic_only: enforce-first-as of neighbors made on both sides of a
+# change of the instance's default (peer_defaults_apply()). The writer
+# prints what a neighbor holds where it differs from the default as it is
+# now, which a read-back makes it with (bgpd.h, peer_default_flag_line()).
+# While the instance does not enforce, the neighbors made before (they
+# enforce) print "neighbor X enforce-first-as"; 192.0.2.53, made then,
+# does not enforce and prints "no neighbor 192.0.2.53 enforce-first-as"
+# once the instance enforces again. Set on 192.0.2.53, that line goes;
+# set on 192.0.2.54 (made while the instance enforces), nothing changes.
+# Removed from either, "no neighbor X enforce-first-as" comes.
 NEW_NEIGHBOR_ENFORCE_FIRST_AS = [
     step("no bgp enforce-first-as"),
     step("neighbor 192.0.2.53 remote-as 65053"),
