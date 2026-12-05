@@ -12,7 +12,10 @@
  *   refused by its existence, a leaf the tree writes itself by its path, as
  *   not built or as not of its family, in the base instance, a view and the
  *   BGP of a tenant;
- * - what libyang makes of a prefix key with host bits.
+ * - what libyang makes of a prefix key with host bits;
+ * - the leaves bgpd builds: each taken in every family of its row, in
+ *   the base instance and a view, and not built in a tenant;
+ * - the dampening rule: suppress-threshold not below reuse-threshold.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -383,22 +386,15 @@ static const struct {
 	  "ipv4-flowspec/install-interface" },
 };
 
-/* One leaf of each family, written itself. */
+/* One leaf of each family that bgpd does not build, written itself. */
 static const struct {
 	const char *data;
 	const char *node;
 } scalars[] = {
-	{ "\"ipv4-unicast\":{\"maximum-paths\":{\"ebgp\":2}}", "ipv4-unicast/maximum-paths/ebgp" },
-	{ "\"ipv4-multicast\":{\"distance\":{\"external\":30}}",
-	  "ipv4-multicast/distance/external" },
-	{ "\"ipv4-labeled-unicast\":{\"maximum-paths\":{\"ibgp\":2}}",
-	  "ipv4-labeled-unicast/maximum-paths/ibgp" },
-	{ "\"ipv6-unicast\":{\"prefer-global-next-hop\":true}",
-	  "ipv6-unicast/prefer-global-next-hop" },
-	{ "\"ipv6-multicast\":{\"dampening\":{\"enabled\":true}}",
-	  "ipv6-multicast/dampening/enabled" },
-	{ "\"ipv6-labeled-unicast\":{\"maximum-paths\":{\"ebgp\":4}}",
-	  "ipv6-labeled-unicast/maximum-paths/ebgp" },
+	{ "\"ipv4-unicast\":{\"vpn-leaking\":{\"export-to-vpn\":true}}",
+	  "ipv4-unicast/vpn-leaking/export-to-vpn" },
+	{ "\"ipv6-unicast\":{\"vpn-leaking\":{\"import-from-vpn\":true}}",
+	  "ipv6-unicast/vpn-leaking/import-from-vpn" },
 	{ "\"ipv4-vpn\":{\"retain-all-vpn-routes\":false}", "ipv4-vpn/retain-all-vpn-routes" },
 	{ "\"ipv6-vpn\":{\"retain-all-vpn-routes\":false}", "ipv6-vpn/retain-all-vpn-routes" },
 	{ "\"ipv4-flowspec\":{\"install-interface\":[\"eth1\"]}",
@@ -451,14 +447,14 @@ static void walk_cases(void)
 	}
 
 	refused("walk: the default value written itself",
-		BGP(AF("\"ipv4-unicast\":{\"distance\":{\"external\":20}}")),
-		BASE_AF "ipv4-unicast/distance/external: " BGP_MODEL_NOT_BUILT);
+		BGP(AF("\"ipv4-unicast\":{\"vpn-leaking\":{\"export-to-vpn\":false}}")),
+		BASE_AF "ipv4-unicast/vpn-leaking/export-to-vpn: " BGP_MODEL_NOT_BUILT);
 	refused("walk: a network of the base instance, by its entry",
 		BGP(AF("\"ipv4-unicast\":{\"network\":[{" P4 ",\"backdoor\":true}]}")),
 		BASE_AF "ipv4-unicast/network[prefix='192.0.2.0/24']: " BGP_MODEL_NOT_BUILT);
 	refused("walk: a leaf of a view",
-		BGP(VIEW(AF("\"ipv6-unicast\":{\"maximum-paths\":{\"ebgp\":2}}"))),
-		"view v1: " VIEW_AF "ipv6-unicast/maximum-paths/ebgp: " BGP_MODEL_NOT_BUILT);
+		BGP(VIEW(AF("\"ipv6-unicast\":{\"vpn-leaking\":{\"export-to-vpn\":true}}"))),
+		"view v1: " VIEW_AF "ipv6-unicast/vpn-leaking/export-to-vpn: " BGP_MODEL_NOT_BUILT);
 	refused("walk: a network of the BGP of a tenant",
 		TENANT(AF("\"ipv6-unicast\":{\"network\":[{" P6 "}]}")),
 		TENANT_AF "ipv6-unicast/network[prefix='2001:db8::/64']: " BGP_MODEL_NOT_BUILT);
@@ -483,9 +479,9 @@ static void walk_cases(void)
 		BGP(AF("\"ipv6-unicast\":{\"redistribute-table\":[{\"table-id\":10}]}")),
 		BASE_AF "ipv6-unicast/redistribute-table[table-id='10']: " BGP_MODEL_NOT_OF_FAMILY);
 	refused("walk: the first family of the tree is the one refused",
-		BGP(AF("\"ipv4-unicast\":{\"maximum-paths\":{\"ebgp\":2}},"
+		BGP(AF("\"ipv4-unicast\":{\"vpn-leaking\":{\"export-to-vpn\":true}},"
 		       "\"ipv4-multicast\":{\"maximum-paths\":{\"ebgp\":2}}")),
-		BASE_AF "ipv4-unicast/maximum-paths/ebgp: " BGP_MODEL_NOT_BUILT);
+		BASE_AF "ipv4-unicast/vpn-leaking/export-to-vpn: " BGP_MODEL_NOT_BUILT);
 }
 
 /*
@@ -518,6 +514,155 @@ static void host_bit_cases(void)
 		  BASE_AF "ipv4-unicast/network[prefix='192.0.2.0/24']");
 }
 
+/*
+ * The leaves bgpd builds: each with data that writes it, taken in every
+ * family of its row of the base instance and of a view, and refused as
+ * not built in the BGP of a tenant.
+ */
+#define DAMP_ALL                                                                                  \
+	"\"dampening\":{\"half-life\":5,\"reuse-threshold\":500,\"suppress-threshold\":1500,"     \
+	"\"max-suppress-time\":20}"
+
+static const struct {
+	const char *path;
+	const char *data;
+} built_leaves[] = {
+	{ "maximum-paths/ebgp", "\"maximum-paths\":{\"ebgp\":2}" },
+	{ "maximum-paths/ibgp", "\"maximum-paths\":{\"ibgp\":2}" },
+	{ "maximum-paths/ibgp-equal-cluster-length",
+	  "\"maximum-paths\":{\"ibgp-equal-cluster-length\":true}" },
+	{ "dampening/enabled", "\"dampening\":{\"enabled\":true}" },
+	{ "dampening/half-life", "\"dampening\":{\"half-life\":5}" },
+	/* the YANG takes the other three only with all four */
+	{ "dampening/reuse-threshold", DAMP_ALL },
+	{ "dampening/suppress-threshold", DAMP_ALL },
+	{ "dampening/max-suppress-time", DAMP_ALL },
+	{ "distance/external", "\"distance\":{\"external\":30}" },
+	{ "distance/internal", "\"distance\":{\"internal\":150}" },
+	{ "distance/local", "\"distance\":{\"local\":150}" },
+	{ "unreachable-prefix-announcement/originate-for-all-prefixes",
+	  "\"unreachable-prefix-announcement\":{\"originate-for-all-prefixes\":true}" },
+	{ "unreachable-prefix-announcement/maximum-routes",
+	  "\"unreachable-prefix-announcement\":{\"maximum-routes\":5}" },
+	{ "unreachable-prefix-announcement/drop",
+	  "\"unreachable-prefix-announcement\":{\"drop\":true}" },
+	{ "prefer-global-next-hop", "\"prefer-global-next-hop\":true" },
+};
+
+/* Whether table has the row of path in af of an instance of kind. */
+static bool has_row_in(const struct bgp_model_af_row *table, const char *path,
+		       enum bgp_model_af af, unsigned int kind)
+{
+	for (; table->path; table++)
+		if (bgp_model_af_row_has(table, path, af, kind))
+			return true;
+	return false;
+}
+
+/* The node a refusal of data names below a family: the container of path, or path. */
+static void first_node(const char *path, char *node, size_t size)
+{
+	const char *slash = strrchr(path, '/');
+
+	if (slash)
+		snprintfrr(node, size, "%.*s", (int)(slash - path + 1), path);
+	else
+		strlcpy(node, path, size);
+}
+
+static void built_cases(void)
+{
+	char json[1024], node[512], name[256], below[256], errmsg[1024];
+	const struct bgp_model_af_row *row;
+	bool listed, ok, all_listed = true;
+	enum bgp_model_af af;
+	unsigned int places;
+	size_t i;
+
+	/* every built row has its case here */
+	for (row = bgp_model_af_built; row->path; row++) {
+		listed = false;
+		for (i = 0; i < array_size(built_leaves); i++)
+			if (!strcmp(row->path, built_leaves[i].path))
+				listed = true;
+		if (!listed) {
+			printf("built row %s has no case\n", row->path);
+			all_listed = false;
+		}
+	}
+	check("built: every row of the built table has its case", all_listed);
+
+	for (i = 0; i < array_size(built_leaves); i++) {
+		ok = true;
+		places = 0;
+		first_node(built_leaves[i].path, below, sizeof(below));
+		for (af = 0; af < BGP_MODEL_AF_COUNT; af++) {
+			const char *fam = bgp_model_af_name(af);
+
+			if (has_row_in(bgp_model_af_built, built_leaves[i].path, af,
+				       BGP_MODEL_AF_IN_BASE)) {
+				snprintfrr(json, sizeof(json), BGP(AF("\"%s\":{%s}")), fam,
+					   built_leaves[i].data);
+				ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_OK && ok;
+				places++;
+			}
+			if (has_row_in(bgp_model_af_built, built_leaves[i].path, af,
+				       BGP_MODEL_AF_IN_VIEW)) {
+				snprintfrr(json, sizeof(json), BGP(VIEW(AF("\"%s\":{%s}"))), fam,
+					   built_leaves[i].data);
+				ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_OK && ok;
+				places++;
+			}
+			if (has_row_in(bgp_model_af_not_built, built_leaves[i].path, af,
+				       BGP_MODEL_AF_IN_TENANT)) {
+				snprintfrr(json, sizeof(json), TENANT(AF("\"%s\":{%s}")), fam,
+					   built_leaves[i].data);
+				snprintfrr(node, sizeof(node), TENANT_AF "%s/%s", fam, below);
+				ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_ERR_VALIDATION &&
+				     strstr(errmsg, node) && strstr(errmsg, BGP_MODEL_NOT_BUILT) &&
+				     ok;
+			}
+			if (!ok) {
+				printf("%s in %s: %s\n", built_leaves[i].path, fam, errmsg);
+				break;
+			}
+		}
+		snprintfrr(name, sizeof(name),
+			   "built: %s taken in the base instance and a view, not built in a tenant",
+			   built_leaves[i].path);
+		check(name, ok && places > 0);
+	}
+}
+
+/* dampening: suppress-threshold not below reuse-threshold, on the resolved values. */
+static void damp_rule_cases(void)
+{
+	refused("rule: dampening suppress-threshold below reuse-threshold",
+		BGP(AF("\"ipv4-unicast\":{\"dampening\":{\"enabled\":true,\"half-life\":5,"
+		       "\"reuse-threshold\":800,\"suppress-threshold\":700,"
+		       "\"max-suppress-time\":20}}")),
+		BASE_AF
+		"ipv4-unicast/dampening: suppress-threshold 700 is below reuse-threshold 800");
+	refused("rule: dampening suppress below reuse also while not enabled",
+		BGP(AF("\"ipv6-multicast\":{\"dampening\":{\"half-life\":5,"
+		       "\"reuse-threshold\":800,\"suppress-threshold\":700,"
+		       "\"max-suppress-time\":20}}")),
+		BASE_AF
+		"ipv6-multicast/dampening: suppress-threshold 700 is below reuse-threshold 800");
+	refused("rule: dampening suppress below reuse in a view",
+		BGP(VIEW(AF("\"ipv4-multicast\":{\"dampening\":{\"enabled\":true,\"half-life\":5,"
+			    "\"reuse-threshold\":800,\"suppress-threshold\":700,"
+			    "\"max-suppress-time\":20}}"))),
+		"view v1: " VIEW_AF
+		"ipv4-multicast/dampening: suppress-threshold 700 is below reuse-threshold 800");
+	accepted("rule: dampening suppress-threshold equal to reuse-threshold",
+		 BGP(AF("\"ipv4-unicast\":{\"dampening\":{\"enabled\":true,\"half-life\":5,"
+			"\"reuse-threshold\":800,\"suppress-threshold\":800,"
+			"\"max-suppress-time\":20}}")));
+	accepted("rule: dampening with the thresholds unset",
+		 BGP(AF("\"ipv6-unicast\":{\"dampening\":{\"enabled\":true,\"half-life\":30}}")));
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -531,6 +676,8 @@ int main(int argc, char **argv)
 	table_cases();
 	walk_cases();
 	host_bit_cases();
+	built_cases();
+	damp_rule_cases();
 
 	printf("end.\n");
 

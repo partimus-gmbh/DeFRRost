@@ -13,7 +13,8 @@ built or as not of its family.
 Refused here: a bare entry of each list (network, aggregate, the four
 redistribute lists, distance-by-source, the three rd lists of VPN,
 vpn-leaking/import-from-instance) and an install-interface item, at the
-base instance and in a view, and one leaf of each family. Each refused
+base instance and in a view, and one leaf of each family that has one
+bgpd does not build. Each refused
 commit leaves running and candidate as they were, and with bgpd running
 what bgpd holds ("show bgp state-text") and r2's session. A commit with
 every family empty is taken, with bgpd running and stopped; bgpd started
@@ -137,14 +138,19 @@ BASE_ENTRIES = [
     ("ipv4-flowspec", {"install-interface": ["r1-eth0"]}, "install-interface["),
 ]
 
-# One leaf of each family, written itself.
+# One leaf of each family that has one bgpd does not build (the scalars of the
+# multicast and labeled unicast families are built), written itself.
 SCALARS = [
-    ("ipv4-unicast", {"maximum-paths": {"ebgp": 2}}, "maximum-paths/ebgp"),
-    ("ipv4-multicast", {"distance": {"external": 30}}, "distance/external"),
-    ("ipv4-labeled-unicast", {"maximum-paths": {"ibgp": 2}}, "maximum-paths/ibgp"),
-    ("ipv6-unicast", {"prefer-global-next-hop": True}, "prefer-global-next-hop"),
-    ("ipv6-multicast", {"dampening": {"enabled": True}}, "dampening/enabled"),
-    ("ipv6-labeled-unicast", {"maximum-paths": {"ebgp": 4}}, "maximum-paths/ebgp"),
+    (
+        "ipv4-unicast",
+        {"vpn-leaking": {"export-to-vpn": True}},
+        "vpn-leaking/export-to-vpn",
+    ),
+    (
+        "ipv6-unicast",
+        {"vpn-leaking": {"import-from-vpn": True}},
+        "vpn-leaking/import-from-vpn",
+    ),
     ("ipv4-vpn", {"retain-all-vpn-routes": False}, "retain-all-vpn-routes"),
     ("ipv6-vpn", {"retain-all-vpn-routes": False}, "retain-all-vpn-routes"),
     ("ipv6-flowspec", {"install-interface": ["r1-eth0"]}, "install-interface["),
@@ -154,7 +160,11 @@ SCALARS = [
         "distribute-fabric-topology/enabled",
     ),
     # a value equal to the default, written itself
-    ("ipv4-unicast", {"distance": {"external": 20}}, "distance/external"),
+    (
+        "ipv4-unicast",
+        {"vpn-leaking": {"import-from-vpn": False}},
+        "vpn-leaking/import-from-vpn",
+    ),
 ]
 
 # What bgpd has not in the family or in a view.
