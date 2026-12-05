@@ -27,6 +27,12 @@ struct ptm_client_notification {
 	char pcn_profile[BFD_PROFILE_NAME_LEN];
 	/* Order of the registration that set the profile. */
 	uint64_t pcn_seq;
+	/*
+	 * The peer settings of the client's last registration: the session
+	 * runs with them again when this client becomes its sole one
+	 * (ptm_bfd_sole_client()).
+	 */
+	struct bfd_peer_cfg pcn_bpc;
 
 	TAILQ_ENTRY(ptm_client_notification) pcn_entry;
 };
@@ -64,6 +70,7 @@ static struct ptm_client_notification *pcn_new(struct ptm_client *pc,
 static struct ptm_client_notification *pcn_lookup(struct ptm_client *pc,
 						  struct bfd_session *bs);
 static void pcn_free(struct ptm_client_notification *pcn);
+static void ptm_bfd_sole_client(struct bfd_session *bs);
 
 
 static void bfdd_dest_register(struct stream *msg, vrf_id_t vrf_id);
@@ -491,7 +498,8 @@ static void bfdd_dest_register(struct stream *msg, vrf_id_t vrf_id)
 	struct ptm_client *pc;
 	struct bfd_session *bs;
 	struct bfd_peer_cfg bpc;
-	bool sole = false;
+	bool existed = false;
+	bool sole;
 
 	/* Read the client context and peer data. */
 	if (_ptm_msg_read(msg, ZEBRA_BFD_DEST_REGISTER, vrf_id, &bpc, &pc) == -1)
@@ -517,46 +525,36 @@ static void bfdd_dest_register(struct stream *msg, vrf_id_t vrf_id)
 		 *
 		 * A session that only this client holds (no `peer` node, no
 		 * other client) takes the client's peer settings and profile
-		 * as they are now, while it runs: the client is the only
-		 * source of its configuration. Otherwise the `peer` node or
-		 * the clients together own it, and a client changes nothing
-		 * but the profile; a profile configured in the `peer` node
-		 * takes precedence.
+		 * as they are now, while it runs (ptm_bfd_sole_client()
+		 * below): the client is the only source of its configuration.
+		 * Otherwise the `peer` node or the clients together own it,
+		 * and a client changes nothing but the profile; a profile
+		 * configured in the `peer` node takes precedence.
 		 */
+		existed = true;
 		sole = !CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG) && bs->refcount == 1 &&
 		       pcn_lookup(pc, bs) != NULL;
-		if (sole)
-			bfd_session_update_client_config(bs, &bpc);
-		else if (bpc.bpc_has_profile &&
-			 !CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG_PROFILE))
+		if (!sole && bpc.bpc_has_profile &&
+		    !CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG_PROFILE))
 			bfd_profile_apply(bpc.bpc_profile, bs);
-
-		/*
-		 * The session has no client yet, because a `peer` node
-		 * created it or its clients all left: save the peer settings
-		 * of this one, as ptm_bfd_sess_new() would have.
-		 */
-		if (bs->refcount == (CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG) ? 1 : 0))
-			bfd_session_save_client_config(bs, &bpc);
 	}
 
 	/* Create client peer notification register. */
 	pcn = pcn_new(pc, bs);
 
 	/*
-	 * Remember the client's profile, to give it back to the session
-	 * when the `peer` node configuration goes away.
+	 * Remember the client's profile and peer settings, to give them back
+	 * to the session when the `peer` node configuration goes away or the
+	 * other clients leave.
 	 */
 	strlcpy(pcn->pcn_profile, bpc.bpc_has_profile ? bpc.bpc_profile : "",
 		sizeof(pcn->pcn_profile));
 	pcn->pcn_seq = ++pcn_seq;
+	pcn->pcn_bpc = bpc;
 
-	/*
-	 * The sole client's profile, also a removed one, and with it the
-	 * settings above (bfd_session_apply(): new timers by a poll sequence).
-	 */
-	if (sole)
-		bfd_profile_apply_client(bs);
+	/* The sole client's settings: saved, and running without a `peer` node. */
+	if (existed)
+		ptm_bfd_sole_client(bs);
 
 	ptm_bfd_notify(bs, bs->ses_state);
 }
@@ -1062,6 +1060,50 @@ const char *ptm_bfd_client_profile(const struct bfd_session *bs)
 	return last ? last->pcn_profile : NULL;
 }
 
+/* The one client that holds bs, NULL where none or several hold it. */
+static struct ptm_client_notification *pcn_sole(const struct bfd_session *bs)
+{
+	struct ptm_client_notification *pcn, *found = NULL;
+	struct ptm_client *pc;
+
+	TAILQ_FOREACH (pc, &pcqueue, pc_entry) {
+		TAILQ_FOREACH (pcn, &pc->pc_pcnqueue, pcn_entry) {
+			if (pcn->pcn_bs != bs)
+				continue;
+			if (found)
+				return NULL;
+			found = pcn;
+		}
+	}
+
+	return found;
+}
+
+/*
+ * The session bs is held by one client, perhaps besides a `peer` node:
+ * that client's last registration is the configuration of the session's
+ * clients. It is saved for the end of the `peer` node
+ * (bfd_session_unconfigure()) and, without a `peer` node, runs the session
+ * now: its peer settings and its profile, also a removed one
+ * (bfd_session_apply(): new timers by a poll sequence). Nothing where
+ * several clients or none hold the session. Called after every change of
+ * the session's clients: a registration of an existing session and the
+ * end of one client's registration.
+ */
+static void ptm_bfd_sole_client(struct bfd_session *bs)
+{
+	struct ptm_client_notification *pcn = pcn_sole(bs);
+
+	if (pcn == NULL)
+		return;
+	if (CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG)) {
+		bfd_session_save_client_config(bs, &pcn->pcn_bpc);
+		return;
+	}
+	bfd_session_update_client_config(bs, &pcn->pcn_bpc);
+	bfd_profile_apply_client(bs);
+}
+
 static void pcn_free(struct ptm_client_notification *pcn)
 {
 	struct ptm_client *pc;
@@ -1079,6 +1121,10 @@ static void pcn_free(struct ptm_client_notification *pcn)
 
 	frrtrace(7, frr_bfd, ptm_session_event, 2, bs->discrs.my_discr, BD_NEIGHBOR_DOWN,
 		 bs->key.family, (uint8_t *)&bs->key.local, (uint8_t *)&bs->key.peer, bs->refcount);
+
+	/* A session that falls back to one client takes that client's settings. */
+	if (bs->refcount > 0)
+		ptm_bfd_sole_client(bs);
 
 	/* Set session down. */
 	_ptm_bfd_session_del(bs, BD_NEIGHBOR_DOWN);

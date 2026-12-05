@@ -403,8 +403,10 @@ struct bfd_session {
 	/** BFD peer configuration (without profile). */
 	struct bfd_profile peer_profile;
 	/**
-	 * Peer configuration the first client of the session asked for,
-	 * restored when a `peer` node stops configuring the session.
+	 * Peer configuration the first client of the session asked for, or
+	 * its sole client's last registration where one client holds it
+	 * (ptm_adapter.c), restored when a `peer` node stops configuring the
+	 * session.
 	 */
 	struct bfd_profile client_peer_profile;
 
@@ -904,8 +906,8 @@ void bfd_profile_apply_client(struct bfd_session *bs);
 
 /**
  * Remove the configuration a `peer` node set on a session that clients still
- * use: give it back the peer settings of its first client, and the profile of
- * its clients.
+ * use: give it back the peer settings of its first client (of its sole client
+ * where one holds it), and the profile of its clients.
  *
  * \param bs the BFD session.
  */
