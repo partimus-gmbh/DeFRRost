@@ -1742,22 +1742,36 @@ int nb_candidate_validate_yang(struct nb_config *candidate, bool no_state,
 	return NB_OK;
 }
 
+/* Whether node is of module, or one of the nodes of paths (frr_yang_module_info.validate_on). */
+static bool nb_node_validated_by(const struct lyd_node *node, const struct lys_module *module,
+				 const char *const *paths)
+{
+	if (node->schema->module == module)
+		return true;
+	for (; paths && *paths; paths++)
+		if (node->schema == lys_find_path(ly_native_ctx, NULL, *paths, 0))
+			return true;
+	return false;
+}
+
 /* Perform code-level validation using the northbound callbacks. */
 static bool nb_changes_touch_module(const struct nb_config_cbs *changes,
-				    const struct lys_module *module)
+				    const struct lys_module *module,
+				    /* nodes of other modules */
+				    const char *const *paths)
 {
 	struct nb_config_cb *cb;
 
 	RB_FOREACH (cb, nb_config_cbs, (struct nb_config_cbs *)changes) {
 		const struct lyd_node *node;
 
-		if (cb->dnode->schema->module == module)
+		if (nb_node_validated_by(cb->dnode, module, paths))
 			return true;
 		if (cb->operation != NB_CB_DESTROY)
 			continue;
 		/* a deletion is reported once, at the top of what goes */
 		LYD_TREE_DFS_BEGIN (cb->dnode, node) {
-			if (node->schema->module == module)
+			if (nb_node_validated_by(node, module, paths))
 				return true;
 			LYD_TREE_DFS_END(cb->dnode, node);
 		}
@@ -1774,7 +1788,7 @@ int nb_candidate_validate_modules(const struct nb_config *candidate,
 	RB_FOREACH (module, yang_modules, &yang_modules) {
 		if (!module->frr_info || !module->frr_info->validate_candidate)
 			continue;
-		if (!nb_changes_touch_module(changes, module->info))
+		if (!nb_changes_touch_module(changes, module->info, module->frr_info->validate_on))
 			continue;
 		if (module->frr_info->validate_candidate(candidate, changes, errmsg, errmsg_len) !=
 		    NB_OK)
