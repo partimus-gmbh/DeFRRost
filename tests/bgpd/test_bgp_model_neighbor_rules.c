@@ -165,6 +165,7 @@ static void layers_of_entry(const struct lyd_node *tree, const char *xpath,
 }
 
 #define NEIGHBOR(address) "/frr-bgp:bgp/neighbor[address='" address "']"
+#define INTERFACE(name) "/frr-bgp:bgp/interface-neighbor[interface='" name "']"
 
 /* The items of the leaf-list path below layer, as "5 6". */
 static void items_of(const struct lyd_node *layer, const char *path, char *buf, size_t size)
@@ -428,10 +429,11 @@ static void walk_cases(void)
 	/* the only leaf-lists below neighbor are built */
 	accepted("walk: a leaf-list of the session leaves is built",
 		 BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"discard-attributes\":[5]}]"));
-	not_built("walk: an interface neighbor",
+	/* interface neighbors are built, leaf by leaf as the neighbors */
+	not_built("walk: an interface neighbor leaf that is not built",
 		  BGP("\"interface-neighbor\":[{\"interface\":\"eth0\","
-		      "\"remote-as\":\"external\"}]"),
-		  "/frr-bgp:bgp/interface-neighbor[interface='eth0']/remote-as");
+		      "\"remote-as\":\"external\",\"description\":\"r2\"}]"),
+		  "/frr-bgp:bgp/interface-neighbor[interface='eth0']/description");
 	not_built("walk: a range of dynamic neighbors",
 		  BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"}],"
 		      "\"dynamic-neighbors\":{\"range\":[{\"prefix\":\"192.0.2.0/24\","
@@ -729,6 +731,143 @@ static void session_walk_cases(void)
 	yang_dnode_free(tree);
 }
 
+/*
+ * Interface neighbors: the walk takes them leaf by leaf as the
+ * neighbors, with every rule of a neighbor and the rules of their kind; a
+ * view's are refused by their own text.
+ */
+
+#define INTERFACE_NEIGHBOR(leaves) "{\"interface\":\"eth0\"" leaves "}"
+
+#define INTERFACE_PREFIX "interface-neighbor eth0: "
+
+#define INTERFACE_VIEW                                                                             \
+	"a view has no interface neighbors: it shares the interfaces of the default VRF with the " \
+	"base instance, use a neighbor by its address"
+
+#define INTERFACE_SAME_NAME                                                                       \
+	"a peer-group has the same name: bgpd finds a neighbor on an interface and a peer-group " \
+	"by one name"
+
+/*
+ * The rule of the kind on the interface neighbor eth0 of a tree that holds
+ * the group G with group_leaves and eth0, its member, with own_leaves:
+ * want is the text it refuses with, NULL where it takes it.
+ */
+static void interface_rule_case(const char *name, const char *group_leaves, const char *own_leaves,
+				const char *want)
+{
+	char json[2048], text[512] = "";
+	struct bgp_model_layers layers;
+	struct lyd_node *tree;
+	bool refuses;
+
+	snprintfrr(json, sizeof(json),
+		   BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"%s}],"
+		       "\"interface-neighbor\":[{\"interface\":\"eth0\",\"peer-group\":\"G\"%s}]"),
+		   group_leaves, own_leaves);
+	tree = tree_of(json);
+	layers_of_entry(tree, INTERFACE("eth0"), &layers);
+	refuses = bgp_model_interface_neighbor_refused(lyd_parent(layers.own), "eth0", &layers,
+						       text, sizeof(text));
+	if (want ? !refuses || strcmp(text, want) : refuses)
+		printf("got '%s' where '%s' was due\n", refuses ? text : "(taken)",
+		       want ? want : "(taken)");
+	check(name, want ? refuses && !strcmp(text, want) : !refuses);
+	lyd_free_all(tree);
+}
+
+static void interface_rule_cases(void)
+{
+	static const char connected[] =
+		"connected-check false: the peer at the other end of an interface is directly connected";
+	static const char multihop[] =
+		"ebgp-multihop: the peer at the other end of an interface is one hop away";
+	static const char gtsm[] =
+		"ttl-security-hops 2: the peer at the other end of an interface is one hop away, at most 1";
+	static const char enhe[] =
+		"capability/extended-next-hop false: an interface neighbor carries IPv4 routes with an IPv6 next hop (RFC 8950)";
+	static const char bind[] =
+		"transport/bind-interface: the session of an interface neighbor is bound to its interface";
+
+	check("extended-next-hop unset: true for an interface neighbor, false for an address",
+	      bgp_model_extended_next_hop_unset(true) && !bgp_model_extended_next_hop_unset(false));
+
+	interface_rule_case("interface rule: nothing of the kind written", "", "", NULL);
+	interface_rule_case("interface rule: connected-check true", "",
+			    ",\"connected-check\":true", NULL);
+	interface_rule_case("interface rule: connected-check false of the neighbor", "",
+		     ",\"connected-check\":false", connected);
+	interface_rule_case("interface rule: connected-check false of the group", ",\"connected-check\":false",
+		     "", connected);
+	interface_rule_case("interface rule: the neighbor's connected-check true over the group's false",
+		     ",\"connected-check\":false", ",\"connected-check\":true", NULL);
+	interface_rule_case("interface rule: ebgp-multihop of the group", ",\"ebgp-multihop\":2", "", multihop);
+	interface_rule_case("interface rule: the neighbor's ttl-security 1 over the group's multihop (unit)",
+		     ",\"ebgp-multihop\":2", ",\"ttl-security-hops\":1", NULL);
+	interface_rule_case("interface rule: ttl-security-hops 2", "", ",\"ttl-security-hops\":2", gtsm);
+	interface_rule_case("interface rule: source-address", "",
+		     ",\"transport\":{\"source-address\":\"192.0.2.9\"}",
+		     "transport/source-address: the session of an interface neighbor uses the address of its interface");
+	interface_rule_case("interface rule: source-interface of the group",
+		     ",\"transport\":{\"source-interface\":\"lo\"}", "",
+		     "transport/source-interface: the session of an interface neighbor uses the address of its interface");
+	interface_rule_case("interface rule: extended-next-hop true", "",
+			    ",\"capability\":{\"extended-next-hop\":true}", NULL);
+	interface_rule_case("interface rule: extended-next-hop false of the group",
+		     ",\"capability\":{\"extended-next-hop\":false}", "", enhe);
+	interface_rule_case("interface rule: bind-interface", "", ",\"transport\":{\"bind-interface\":\"eth0\"}",
+		     bind);
+}
+
+static void interface_walk_cases(void)
+{
+	accepted("interface walk: an interface neighbor with remote-as",
+		 BGP("\"interface-neighbor\":[" INTERFACE_NEIGHBOR(
+			 ",\"remote-as\":\"external\"") "]"));
+	accepted("interface walk: ipv6-only true and false",
+		 BGP("\"interface-neighbor\":["
+		     "{\"interface\":\"eth0\",\"remote-as\":\"external\",\"ipv6-only\":true},"
+		     "{\"interface\":\"eth1\",\"remote-as\":65002,\"ipv6-only\":false}]"));
+	accepted("interface walk: every basic leaf at a group and an interface member",
+		 BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"," BASIC_LEAVES "}],"
+		     "\"interface-neighbor\":[{\"interface\":\"eth0\",\"peer-group\":\"G\"," BASIC_LEAVES
+		     "}]"));
+	accepted("interface walk: an interface neighbor beside an address neighbor of a group",
+		 BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"}],"
+		     "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}],"
+		     "\"interface-neighbor\":[{\"interface\":\"eth0\",\"peer-group\":\"G\"}]"));
+	refused("interface walk: remote-as from neither the interface neighbor nor its group",
+		BGP("\"peer-group\":[{\"name\":\"G\"}],"
+		    "\"interface-neighbor\":[{\"interface\":\"eth0\",\"peer-group\":\"G\"}]"),
+		INTERFACE_PREFIX REMOTE_AS_G);
+	refused("interface walk: a shutdown message of 256 bytes of an interface neighbor",
+		BGP("\"interface-neighbor\":[{\"interface\":\"eth0\",\"remote-as\":\"external\","
+		    "\"shutdown-message\":\"" TOO_LONG "\"}]"),
+		INTERFACE_PREFIX "% Shutdown message size exceeded 255");
+	refused("interface walk: both of IPv6 at an interface neighbor",
+		BGP("\"interface-neighbor\":[{\"interface\":\"eth0\",\"remote-as\":\"external\","
+		    "\"address-family\":{\"ipv6-unicast\":{\"admin-state\":\"enable\"},"
+		    "\"ipv6-labeled-unicast\":{\"admin-state\":\"enable\"}}}]"),
+		INTERFACE_PREFIX BOTH("ipv6", "IPv6"));
+	refused("interface walk: an interface neighbor named as a peer-group",
+		BGP("\"peer-group\":[{\"name\":\"eth0\",\"remote-as\":\"external\"}],"
+		    "\"interface-neighbor\":[" INTERFACE_NEIGHBOR(",\"remote-as\":\"external\"") "]"),
+		INTERFACE_PREFIX INTERFACE_SAME_NAME);
+	refused("interface walk: an interface neighbor of a view",
+		BGP("\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010,"
+		    "\"interface-neighbor\":[" INTERFACE_NEIGHBOR(",\"remote-as\":\"external\"") "]}]"),
+		"view v1: /frr-bgp:bgp/view[name='v1']/interface-neighbor[interface='eth0']: " INTERFACE_VIEW);
+	not_built("interface walk: an interface neighbor of the BGP of a tenant",
+		  "{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\",\"frr-bgp:bgp\":{"
+		  "\"interface-neighbor\":[" INTERFACE_NEIGHBOR(",\"remote-as\":\"external\"") "]}}]}}",
+		  "/frr-services:services/l3vpn[name='t1']/frr-bgp:bgp"
+		  "/interface-neighbor[interface='eth0']/remote-as");
+	not_built("interface walk: a capability leaf on an interface neighbor is not built",
+		  BGP("\"interface-neighbor\":[" INTERFACE_NEIGHBOR(
+			  ",\"remote-as\":\"external\",\"capability\":{\"extended-next-hop\":false}") "]"),
+		  INTERFACE("eth0") "/capability/extended-next-hop");
+}
 
 /*
  * The spelling of a neighbor's address and the name of a peer-group, and a
@@ -854,10 +993,20 @@ static void table_cases(void)
 	};
 	size_t i;
 
-	assert(neighbor && group && defaults);
+	const struct lysc_node *interface = schema_at(NULL, "/frr-bgp:bgp/interface-neighbor");
+	bool of_interface = true;
+
+	assert(neighbor && group && defaults && interface);
 	for (i = 0; i < bgp_model_neighbor_leaves_count; i++) {
 		row = &bgp_model_neighbor_leaves[i];
-		if (!is_leaf(schema_at(neighbor, row->path))) {
+		/* every row is a leaf of an interface neighbor, a leaf of a neighbor where not interface_only */
+		if (!is_leaf(schema_at(interface, row->path)) ||
+		    is_leaf(schema_at(neighbor, row->path)) == row->interface_only ||
+		    (row->interface_only && !row->member_only)) {
+			printf("interface_only wrong: %s\n", row->path);
+			of_interface = false;
+		}
+		if (!row->interface_only && !is_leaf(schema_at(neighbor, row->path))) {
 			printf("no leaf of neighbor: %s\n", row->path);
 			of_neighbor = false;
 		}
@@ -896,6 +1045,8 @@ static void table_cases(void)
 	check("table: neighbor-defaults has a row's leaf exactly where the row says", of_defaults);
 	check("table: a row of a unit is a leaf of the unit", of_unit);
 	check("table: the leaves of the units are leaves of neighbor", units_known);
+	check("table: every row is a leaf of interface-neighbor, interface_only ones of it alone",
+	      of_interface);
 }
 
 /* The names of an enumeration in type, also in a union and behind a leafref. */
@@ -955,6 +1106,9 @@ static struct lyd_node *tree_with(const char *entry, const struct lysc_node *lea
 		if (strstr(entry, "/neighbor["))
 			lyd_new_path(tree, ly_native_ctx, NEIGHBOR("192.0.2.2") "/remote-as",
 				     "65002", 0, NULL);
+		if (strstr(entry, "/interface-neighbor["))
+			lyd_new_path(tree, ly_native_ctx, INTERFACE("eth0") "/remote-as",
+				     "external", 0, NULL);
 		/* a value the leaf does not take is the next one to try; remote-as is there */
 		ly_temp_log_options(&quiet);
 		err = lyd_new_path(tree, ly_native_ctx, xpath, values[i], LYD_NEW_PATH_UPDATE,
@@ -1254,11 +1408,15 @@ int main(int argc, char **argv)
 	session_walk_cases();
 	capability_value_cases();
 	capability_walk_cases();
+	interface_rule_cases();
+	interface_walk_cases();
 	table_cases();
 	schema_cases("schema: every leaf below neighbor is built or refused by its path",
 		     "/frr-bgp:bgp/neighbor", NEIGHBOR("192.0.2.2"));
 	schema_cases("schema: every leaf below peer-group is built or refused by its path",
 		     "/frr-bgp:bgp/peer-group", "/frr-bgp:bgp/peer-group[name='G']");
+	schema_cases("schema: every leaf below interface-neighbor is built or refused by its path",
+		     "/frr-bgp:bgp/interface-neighbor", INTERFACE("eth0"));
 
 	printf("end.\n");
 
