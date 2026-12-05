@@ -1080,6 +1080,12 @@ const struct bgp_model_neighbor_leaf bgp_model_neighbor_leaves[] = {
 	AF_EVERY("ipv6-flowspec"),
 	AF_EVERY("l2vpn-evpn"),
 	AF_ROUTES("l2vpn-evpn"),
+	/*
+	 * The service domain whose EVPN routes the session carries. One
+	 * domain exists (the services' rules refuse a second) and the
+	 * leafref names it, so the leaf changes nothing bgpd holds.
+	 */
+	AF_LEAF("l2vpn-evpn", "domain", BGP_MODEL_PLAIN),
 	AF_SESSION("ipv4-unicast"),
 	AF_SESSION("ipv4-multicast"),
 	AF_SESSION("ipv4-labeled-unicast"),
