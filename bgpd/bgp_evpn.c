@@ -7207,9 +7207,7 @@ void bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw)
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
 		if (!is_vrf_rd_configured(bgp_vrf))
 			bgp_evpn_derive_auto_rd_for_vrf(bgp_vrf);
-		/* a hidden instance has no EVPN state */
-		if (bgp_vrf->evpn_info)
-			bgp_evpn_derive_pip_ip(bgp_vrf);
+		bgp_evpn_derive_pip_ip(bgp_vrf);
 	}
 	hash_iterate(bgp->vnihash, (void (*)(struct hash_bucket *, void *))derive_router_id_rd_vni,
 		     bgp);
@@ -9758,6 +9756,12 @@ void bgp_evpn_cleanup(struct bgp *bgp)
 
 	list_delete(&bgp->l2vnis);
 
+	/*
+	 * bgp_evpn_init() made it: a hiding bgp_delete() skips
+	 * bgp_evpn_vrf_delete(), and the revival runs bgp_evpn_init() again.
+	 */
+	bgp_evpn_nh_finish(bgp);
+
 	if (bgp->evpn_info) {
 		ecommunity_free(&bgp->evpn_info->soo);
 		darr_free(bgp->evpn_info->zebra_prefixes);
@@ -9765,6 +9769,12 @@ void bgp_evpn_cleanup(struct bgp *bgp)
 		XFREE(MTYPE_BGP_EVPN_INFO, bgp->evpn_info);
 	}
 
+	/*
+	 * The configured RD goes with its text: a hiding bgp_delete() keeps
+	 * the instance, whose writer and "show bgp vrfs" print the text
+	 * while the flag is set.
+	 */
+	UNSET_FLAG(bgp->vrf_flags, BGP_VRF_RD_CFGD);
 	if (bgp->vrf_prd_pretty)
 		XFREE(MTYPE_BGP_NAME, bgp->vrf_prd_pretty);
 }
@@ -9803,8 +9813,12 @@ void bgp_evpn_init(struct bgp *bgp)
 		bgp->evpn_info->dad_max_moves = EVPN_DAD_DEFAULT_MAX_MOVES;
 		bgp->evpn_info->dad_freeze = false;
 		bgp->evpn_info->dad_freeze_time = 0;
-		/* Initialize zebra vxlan */
-		bgp_zebra_dup_addr_detection(bgp);
+		/*
+		 * Initialize zebra vxlan, not for the state a hiding
+		 * bgp_delete() makes anew: zebra still has the instance.
+		 */
+		if (!IS_BGP_INSTANCE_HIDDEN(bgp))
+			bgp_zebra_dup_addr_detection(bgp);
 
 		if (bgp->inst_type == BGP_INSTANCE_TYPE_VRF) {
 			struct bgp *bgp_default;

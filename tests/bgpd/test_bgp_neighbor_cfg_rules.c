@@ -28,6 +28,9 @@ int main(int argc, char **argv)
 	neighbor_cfg_rules_cases_transport();
 	neighbor_cfg_rules_cases_lifecycle();
 	neighbor_cfg_rules_cases_graceful();
+	neighbor_cfg_rules_cases_af_flags();
+	neighbor_cfg_rules_cases_af_filters();
+	neighbor_cfg_rules_cases_af_activation();
 
 	return rules_failed();
 }

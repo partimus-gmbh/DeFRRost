@@ -4785,8 +4785,8 @@ static void show_bgp_mplsvpn_nh_label_bind_internal(struct vty *vty,
 			safi = table->safi;
 			bgp_path = table->bgp;
 
-			vty_out(vty, "    %d/%d %pBD %s flags 0x%x\n", afi,
-				safi, dest, bgp_path->name_pretty, path->flags);
+			vty_out(vty, "    %d/%d %pFX %s flags 0x%x\n", afi, safi,
+				bgp_dest_get_prefix(dest), bgp_path->name_pretty, path->flags);
 		}
 	}
 }

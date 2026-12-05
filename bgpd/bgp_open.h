@@ -6,6 +6,12 @@
 #ifndef _QUAGGA_BGP_OPEN_H
 #define _QUAGGA_BGP_OPEN_H
 
+#include "asn.h"
+#include "json.h"
+#include "log.h"
+
+#include "bgpd/bgpd.h"
+
 /* Standard header for capability TLV */
 struct capability_header {
 	uint8_t code;

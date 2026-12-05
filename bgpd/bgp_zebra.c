@@ -1058,7 +1058,26 @@ static bool bgp_tm_status_connected;
 static bool bgp_tm_chunk_obtained;
 #define BGP_FLOWSPEC_TABLE_CHUNK 100000
 static uint32_t bgp_tm_min, bgp_tm_max, bgp_tm_chunk_size;
-struct bgp *bgp_tm_bgp;
+
+/*
+ * The table manager's chunk is the process's, not an instance's. Flowspec
+ * entries received before it are not installed (bgp_pbr.c): when it comes,
+ * every instance that is not hidden gives its IPv4 and IPv6 flowspec
+ * tables to zebra again. No instance is kept for that: one deleted while
+ * the chunk was awaited is no longer in the list.
+ */
+static void bgp_zebra_tm_chunk_announce(void)
+{
+	struct listnode *node;
+	struct bgp *bgp;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		if (IS_BGP_INSTANCE_HIDDEN(bgp))
+			continue;
+		bgp_zebra_announce_table(bgp, AFI_IP, SAFI_FLOWSPEC);
+		bgp_zebra_announce_table(bgp, AFI_IP6, SAFI_FLOWSPEC);
+	}
+}
 
 static void bgp_zebra_tm_connect(struct event *t)
 {
@@ -1088,7 +1107,7 @@ static void bgp_zebra_tm_connect(struct event *t)
 						      &bgp_tm_max) >= 0) {
 				bgp_tm_chunk_obtained = true;
 				/* parse non installed entries */
-				bgp_zebra_announce_table(bgp_tm_bgp, AFI_IP, SAFI_FLOWSPEC);
+				bgp_zebra_tm_chunk_announce();
 			}
 		}
 	}
@@ -1110,7 +1129,7 @@ uint32_t bgp_zebra_tm_get_id(void)
 	return bgp_tm_min++;
 }
 
-void bgp_zebra_init_tm_connect(struct bgp *bgp)
+void bgp_zebra_init_tm_connect(void)
 {
 	int delay = 1;
 
@@ -1122,7 +1141,6 @@ void bgp_zebra_init_tm_connect(struct bgp *bgp)
 	bgp_tm_chunk_obtained = false;
 	bgp_tm_min = bgp_tm_max = 0;
 	bgp_tm_chunk_size = BGP_FLOWSPEC_TABLE_CHUNK;
-	bgp_tm_bgp = bgp;
 	event_add_timer(bm->master, bgp_zebra_tm_connect, bgp_zclient_sync, delay,
 			&bgp_tm_thread_connect);
 }
@@ -2524,6 +2542,30 @@ void bgp_redistribute_unset(struct bgp *bgp, afi_t afi, int type,
 		_bgp_redistribute_unset(bgp, afi, type, red->instance);
 }
 
+/*
+ * Takes back every redistribution of bgp, as the removal of each entry
+ * does: every entry of every type and family, those with an instance
+ * number (OSPF instances, tables) included. Nothing stays registered for
+ * bgp in zebra or in the client's registrations that zebra is told again
+ * at a reconnect.
+ */
+void bgp_redistribute_unset_all(struct bgp *bgp)
+{
+	afi_t afi;
+	int type;
+	struct listnode *node, *nnode;
+	struct bgp_redist *red;
+
+	for (afi = AFI_IP; afi < AFI_MAX; afi++)
+		for (type = 0; type < ZEBRA_ROUTE_MAX; type++) {
+			if (type == ZEBRA_ROUTE_BGP || !bgp->redist[afi][type])
+				continue;
+
+			for (ALL_LIST_ELEMENTS(bgp->redist[afi][type], node, nnode, red))
+				_bgp_redistribute_unset(bgp, afi, type, red->instance);
+		}
+}
+
 void bgp_redistribute_redo(struct bgp *bgp)
 {
 	afi_t afi;
@@ -3350,6 +3392,13 @@ static void bgp_zebra_connected(struct zclient *zclient)
 		BGP_GR_ROUTER_DETECT_AND_SEND_CAPABILITY_TO_ZEBRA(bgp, bgp->peer);
 	}
 
+	/*
+	 * Link-state: a registration that failed while zebra was away, or one
+	 * the zebra that went away had, is made now.
+	 */
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, bnode, bgp))
+		bgp_ls_registration_update(bgp);
+
 	/* A new connection starts without the route notifications */
 	bm->route_notify_requested = false;
 	bgp_zebra_route_notify_sync();
@@ -3388,6 +3437,9 @@ static void bgp_zebra_disconnected(struct zclient *zclient)
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
 		bgp->router_id_zebra.s_addr = INADDR_ANY;
 		bgp->router_id_zebra_pending = false;
+
+		/* zebra has lost the registration with its link-state database */
+		bgp_ls_registration_lost(bgp);
 
 		/* zebra has lost the SIDs of BGP */
 		vpn_leak_zebra_vrf_sids_forget(bgp);

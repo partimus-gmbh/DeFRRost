@@ -975,6 +975,14 @@ struct bgp {
 	uint8_t distance_ibgp[AFI_MAX][SAFI_MAX];
 	uint8_t distance_local[AFI_MAX][SAFI_MAX];
 
+	/*
+	 * The distances of an IP source prefix (struct bgp_distance), one
+	 * table per family of this instance. Made with the instance, emptied
+	 * by bgp_delete() (a hidden instance comes back with none), freed by
+	 * bgp_free().
+	 */
+	struct bgp_table *distance_table[AFI_MAX][SAFI_MAX];
+
 	/* BGP default local-preference.  */
 	uint32_t default_local_pref;
 

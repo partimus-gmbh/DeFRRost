@@ -1029,6 +1029,63 @@ bool bgp_ls_is_registered(struct bgp *bgp)
 	return bgp->ls_info->registered_ls_db;
 }
 
+/* Whether a configured neighbor of bgp is active in link-state. */
+static bool bgp_ls_wanted(struct bgp *bgp)
+{
+	struct listnode *node;
+	struct peer *peer;
+
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
+		if (peer_is_config_node(peer) && peer->afc[AFI_BGP_LS][SAFI_BGP_LS])
+			return true;
+
+	return false;
+}
+
+/*
+ * The registration with zebra's link-state database is wanted while a
+ * neighbor of the instance is active in link-state, and this makes it so.
+ * Called after every activation and deactivation in link-state, after a
+ * neighbor's deletion and at every connection to zebra: a registration
+ * that failed while zebra was away is tried again, a new zebra is told
+ * again, and the last neighbor out takes it back (its routes are withdrawn
+ * first, unless the instance is being deleted). A registration that fails
+ * stays wanted until the next call.
+ */
+void bgp_ls_registration_update(struct bgp *bgp)
+{
+	if (!bgp->ls_info)
+		return;
+
+	if (bgp_ls_wanted(bgp)) {
+		if (!bgp_ls_is_registered(bgp) && !bgp_ls_register(bgp))
+			zlog_warn("BGP-LS: Registration with link-state database for instance %s failed, tried again at the next connection to zebra",
+				  bgp->name_pretty);
+		return;
+	}
+
+	if (!bgp_ls_is_registered(bgp))
+		return;
+
+	if (!CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+		bgp_ls_withdraw_ted(bgp);
+	if (!bgp_ls_unregister(bgp))
+		zlog_err("BGP-LS: Failed to unregister from link-state database for instance %s",
+			 bgp->name_pretty);
+}
+
+/*
+ * The connection to zebra is lost: zebra forgets the registration, and
+ * the client does not tell a new zebra again (it keeps no opaque
+ * registrations). bgp_ls_registration_update() at the next connection
+ * registers again.
+ */
+void bgp_ls_registration_lost(struct bgp *bgp)
+{
+	if (bgp->ls_info)
+		bgp->ls_info->registered_ls_db = false;
+}
+
 /*
  * ===========================================================================
  * Static END.X SID list management

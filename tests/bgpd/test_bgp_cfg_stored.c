@@ -254,6 +254,11 @@ int main(int argc, char **argv)
 	cfg_stored_cases_neighbor_transport();
 	cfg_stored_cases_neighbor_lifecycle();
 	cfg_stored_cases_neighbor_graceful();
+	cfg_stored_cases_af_flags();
+	cfg_stored_cases_af_filters();
+	cfg_stored_cases_af_activation();
+	cfg_stored_cases_af_networks();
+	cfg_stored_cases_af_redistribute();
 
 	return failed;
 }
