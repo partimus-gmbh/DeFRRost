@@ -396,7 +396,7 @@ extern enum bgp_cfg_result bgp_neighbor_ebgp_multihop_set(struct peer *peer, int
 /* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> ebgp-multihop [(1-255)] */
 /*
  * peer_ebgp_multihop_unset() of the configured hop count, whatever count
- * the command gives. It has no refusal on this path.
+ * the command gives. It has no refusal.
  */
 extern enum bgp_cfg_result bgp_neighbor_ebgp_multihop_unset(struct peer *peer,
 							    struct bgp_cfg_out *out);
@@ -560,22 +560,16 @@ extern enum bgp_cfg_result bgp_neighbor_ttl_security_set_check(struct peer *peer
  * peer_ttl_security_hops_set(). It refuses beside a configured
  * ebgp-multihop (the text of BGP_ERR_NO_EBGP_MULTIHOP_WITH_TTLHACK) before
  * its first write: BGP_CFG_REFUSED. The check does not ask that, because
- * the reader it needs (peer_ebgp_multihop_cfg()) is static in bgpd.c. Its
- * other error code, of peer_ebgp_multihop_set() with MAXTTL behind the
- * write, does not occur: that call has no refusal for MAXTTL.
+ * the reader it needs (peer_ebgp_multihop_cfg()) is static in bgpd.c. It
+ * has no other refusal.
  */
 extern enum bgp_cfg_result bgp_neighbor_ttl_security_set(struct peer *peer, int gtsm_hops,
 							 struct bgp_cfg_out *out);
 /* CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> ttl-security hops (1-254) */
 /*
- * peer_ttl_security_hops_unset(), whatever count is given. It writes the
- * hop count first (a member takes its group's, any other peer
- * BGP_GTSM_HOPS_DISABLED, and each member of a group BGP_GTSM_HOPS_DISABLED)
- * and then, for an external neighbor, asks peer_ebgp_multihop_unset(),
- * which can answer BGP_ERR_NO_EBGP_MULTIHOP_WITH_TTLHACK: then
- * BGP_CFG_STORED_REFUSED with its text, the hop count of peer in place
- * (kept: the classic CLI printed the text and answered
- * CMD_WARNING_CONFIG_FAILED behind the write).
+ * peer_ttl_security_hops_unset(), whatever count is given: a member takes
+ * its group's hop count, any other peer BGP_GTSM_HOPS_DISABLED, and each
+ * member of a group BGP_GTSM_HOPS_DISABLED. It has no refusal.
  */
 extern enum bgp_cfg_result bgp_neighbor_ttl_security_unset(struct peer *peer,
 							   struct bgp_cfg_out *out);

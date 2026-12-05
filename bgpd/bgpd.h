@@ -3187,8 +3187,8 @@ extern enum peer_default_line peer_default_flag_line(struct peer *peer, uint64_t
 extern void peer_change_action(struct peer *peer, afi_t afi, safi_t safi,
 			       enum peer_change_type type);
 
-extern int peer_ebgp_multihop_set(struct peer *peer, int ttl, bool record_cfg);
-extern int peer_ebgp_multihop_unset(struct peer *peer, bool record_cfg);
+extern int peer_ebgp_multihop_set(struct peer *peer, int ttl);
+extern int peer_ebgp_multihop_unset(struct peer *peer);
 extern void peer_cfg_ttl_set(struct peer *peer, int cfg_ttl);
 extern int peer_gtsm_configured(struct peer *peer);
 extern int is_ebgp_multihop_configured(struct peer *peer);

@@ -1331,9 +1331,10 @@ static bool ttl_step(int *ttl, int next)
 
 /*
  * The plan of TTL: the steps of ttl_apply() one by one, with the TTL each setter
- * leaves. A step that changes it resets the session (peer_ttl_apply() of
- * peer_cfg_ttl_set(), peer_ebgp_multihop_set() and _unset() without
- * record_cfg), so a move from one arm to the other that passes a TTL of 1
+ * leaves. A step that changes it resets the session (peer_ttl_apply(), of
+ * peer_cfg_ttl_set() for ebgp-multihop and of peer_gtsm_hops_write() for
+ * ttl-security, the same for a neighbor on an address and on an
+ * interface), so a move from one arm to the other that passes a TTL of 1
  * resets it also where it ends at the TTL it began with. An internal peer
  * keeps MAXTTL and gets no reset from any step (ttl-security only sets
  * the socket's minimum there), and neither does a change of ttl-security
@@ -1348,11 +1349,9 @@ static void ttl_plan(const struct peer *peer, const struct neighbor_want *want,
 
 	if (!ttl_differs(peer, want) || peer->sort == BGP_PEER_IBGP)
 		return;
-	/* peer_ttl_security_hops_unset() derives it again for an external peer only */
 	if (gtsm && !want->gtsm) {
 		gtsm = BGP_GTSM_HOPS_DISABLED;
-		if (peer->sort == BGP_PEER_EBGP)
-			reset |= ttl_step(&ttl, ttl_derived(peer, multihop, gtsm));
+		reset |= ttl_step(&ttl, ttl_derived(peer, multihop, gtsm));
 	}
 	if (multihop && !want->multihop) {
 		multihop = 0;
@@ -1362,9 +1361,8 @@ static void ttl_plan(const struct peer *peer, const struct neighbor_want *want,
 		multihop = want->multihop;
 		reset |= ttl_step(&ttl, ttl_derived(peer, multihop, gtsm));
 	}
-	/* the first ttl-security: peer_ebgp_multihop_set(peer, MAXTTL, false) */
 	if (want->gtsm && !gtsm)
-		reset |= ttl_step(&ttl, MAXTTL);
+		reset |= ttl_step(&ttl, ttl_derived(peer, multihop, want->gtsm));
 	if (reset)
 		plan_raise(plan, BGP_SESSION_RESET, PEER_DOWN_MULTIHOP_CHANGE, NULL);
 }

@@ -118,7 +118,7 @@ unsigned int multipath_num = MULTIPATH_NUM;
 static void bgp_if_finish(struct bgp *bgp);
 static void peer_drop_dynamic_neighbor(struct peer *peer);
 static void peer_ttl_update(struct peer *peer);
-static void peer_ttl_apply(struct peer *peer, bool old_multihop);
+static bool peer_ttl_apply(struct peer *peer, bool old_multihop);
 
 static void peer_vpn_change_bestpath(struct peer *peer, afi_t afi);
 
@@ -2977,8 +2977,10 @@ static void peer_ttl_update(struct peer *peer)
  * peer->sort, so an in-function sample would read the new state on both sides
  * and miss a 255->255 multihop transition (e.g. ebgp-multihop/GTSM eBGP -> iBGP
  * on a shared network).
+ *
+ * Returns whether it reset the session (or recorded the reset while held).
  */
-static void peer_ttl_apply(struct peer *peer, bool old_multihop)
+static bool peer_ttl_apply(struct peer *peer, bool old_multihop)
 {
 	int old_ttl = peer->ttl;
 
@@ -2986,7 +2988,7 @@ static void peer_ttl_apply(struct peer *peer, bool old_multihop)
 
 	/* No session/BFD work for a peer-group template (no connection). */
 	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-		return;
+		return false;
 
 	/*
 	 * Act when EITHER the numeric TTL or the effective multihop state
@@ -2996,7 +2998,7 @@ static void peer_ttl_apply(struct peer *peer, bool old_multihop)
 	 * must move from multihop to single-hop even though the TTL is unchanged.
 	 */
 	if (peer->ttl == old_ttl && PEER_IS_MULTIHOP(peer) == old_multihop)
-		return;
+		return false;
 
 	/*
 	 * Reset the session so an already-open Connect/OpenSent socket is
@@ -3009,14 +3011,14 @@ static void peer_ttl_apply(struct peer *peer, bool old_multihop)
 	/* Reprogram BFD with the new hop count / multihop state. */
 	if (peer->bfd_config)
 		bgp_peer_bfd_update_source(peer);
+	return true;
 }
 
 /*
  * Record the operator-configured ebgp-multihop hop count (0 to clear) as the
  * source of truth, then re-derive and apply the effective peer->ttl. Called
- * from peer_ebgp_multihop_set()/_unset() when record_cfg is true; internal
- * GTSM callers pass record_cfg=false so ttl-security does not look like
- * configured multihop. For a peer-group the value applies to
+ * from peer_ebgp_multihop_set()/_unset(); ttl-security has its own path
+ * (peer_gtsm_hops_write()). For a peer-group the value applies to
  * all members (mirroring 'neighbor PG ebgp-multihop'), but a member that has its
  * own configured value (cfg_ttl) is left untouched: setting a group value does
  * not override a member's own, and clearing the group value must not wipe it.
@@ -3057,13 +3059,7 @@ void peer_cfg_ttl_set(struct peer *peer, int cfg_ttl)
 	peer_ttl_apply(peer, PEER_IS_MULTIHOP(peer));
 
 	for (ALL_LIST_ELEMENTS(peer->group->peer, node, nnode, member)) {
-		/*
-		 * A member that owns its multihop keeps its own cfg_ttl, but its
-		 * effective ttl must still be re-derived: the vty path already
-		 * ran the legacy peer_ebgp_multihop_set()/_unset() over the
-		 * group, stamping this member's peer->ttl to the group value (or
-		 * 1 on clear). peer_ttl_apply() restores it from cfg_ttl.
-		 */
+		/* A member that owns its multihop keeps its own cfg_ttl. */
 		if (CHECK_FLAG(member->flags, PEER_FLAG_EBGP_MULTIHOP)) {
 			peer_ttl_apply(member, PEER_IS_MULTIHOP(member));
 			continue;
@@ -6928,8 +6924,12 @@ void peer_tx_shutdown_message_unset(struct peer *peer)
 }
 
 
-/* EBGP multihop configuration. */
-int peer_ebgp_multihop_set(struct peer *peer, int ttl, bool record_cfg)
+/*
+ * EBGP multihop configuration: the configured hop count (peer_cfg_ttl_set()).
+ * A neighbor on an interface is directly connected: the command is accepted
+ * there and stores nothing.
+ */
+int peer_ebgp_multihop_set(struct peer *peer, int ttl)
 {
 	struct peer_group *group;
 	struct listnode *node, *nnode;
@@ -6958,90 +6958,13 @@ int peer_ebgp_multihop_set(struct peer *peer, int ttl, bool record_cfg)
 		}
 	}
 
-	if (record_cfg) {
-		peer_cfg_ttl_set(peer, ttl);
-		return BGP_SUCCESS;
-	}
-
-	if (peer->sort == BGP_PEER_IBGP)
-		return BGP_SUCCESS;
-
-	/* is there anything to do? */
-	if (peer->ttl == ttl)
-		return BGP_SUCCESS;
-
-	peer->ttl = ttl;
-
-	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		if (peer->sort != BGP_PEER_IBGP) {
-			if (!peer_notify_config_change(peer->connection))
-				bgp_session_reset(peer);
-
-			/* Reconfigure BFD peer with new TTL. */
-			if (peer->bfd_config)
-				bgp_peer_bfd_update_source(peer);
-		}
-	} else {
-		group = peer->group;
-		for (ALL_LIST_ELEMENTS(group->peer, node, nnode, member)) {
-			if (member->sort == BGP_PEER_IBGP)
-				continue;
-
-			/*
-			 * Members that own their multihop (PEER_FLAG_EBGP_MULTIHOP)
-			 * keep their explicit value; do not flap them on a group
-			 * change. peer_cfg_ttl_set() re-derives their effective ttl.
-			 */
-			if (CHECK_FLAG(member->flags, PEER_FLAG_EBGP_MULTIHOP))
-				continue;
-
-			member->ttl = group->conf->ttl;
-
-			if (!peer_notify_config_change(member->connection))
-				bgp_session_reset(member);
-
-			/* Reconfigure BFD peer with new TTL. */
-			if (member->bfd_config)
-				bgp_peer_bfd_update_source(member);
-		}
-	}
+	peer_cfg_ttl_set(peer, ttl);
 	return BGP_SUCCESS;
 }
 
-int peer_ebgp_multihop_unset(struct peer *peer, bool record_cfg)
+int peer_ebgp_multihop_unset(struct peer *peer)
 {
-	int ttl;
-
-	if (record_cfg) {
-		peer_cfg_ttl_set(peer, 0);
-		return BGP_SUCCESS;
-	}
-
-	if (peer->sort == BGP_PEER_IBGP)
-		return BGP_SUCCESS;
-
-	if (peer->gtsm_hops != BGP_GTSM_HOPS_DISABLED && peer->ttl != MAXTTL)
-		return BGP_ERR_NO_EBGP_MULTIHOP_WITH_TTLHACK;
-
-	/*
-	 * Legacy path used when ttl-security is removed (see
-	 * peer_ttl_security_hops_unset()).
-	 */
-	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP))
-		return BGP_SUCCESS;
-
-	ttl = peer->ttl;
-	peer_ttl_update(peer);
-
-	if (ttl == peer->ttl)
-		return BGP_SUCCESS;
-
-	if (!peer_notify_config_change(peer->connection))
-		bgp_session_reset(peer);
-
-	if (peer->bfd_config)
-		bgp_peer_bfd_update_source(peer);
-
+	peer_cfg_ttl_set(peer, 0);
 	return BGP_SUCCESS;
 }
 
@@ -9898,13 +9821,42 @@ int peer_gtsm_configured(struct peer *peer)
 	return 0;
 }
 
+/*
+ * Write the ttl-security hop count of a real peer and make it take effect on
+ * the session it has, the same for every kind of peer (one on an interface
+ * too). The TTL is derived again (MAXTTL while ttl-security is on, see
+ * peer_ttl_update()): where it changes, peer_ttl_apply() resets the session
+ * and the next socket gets TTL and minimum from bgp_set_socket_ttl(). Where
+ * it stays (an internal peer, a change of the hop count while it is on, a
+ * member that falls back to its group's), the minimum goes onto the open
+ * socket and onto the doppelganger's; 0 when ttl-security is off.
+ */
+static void peer_gtsm_hops_write(struct peer *peer, int gtsm_hops)
+{
+	struct peer_connection *connection = peer->connection;
+	bool old_multihop = PEER_IS_MULTIHOP(peer);
+	int minttl = 0;
+
+	peer->gtsm_hops = gtsm_hops;
+	if (peer_ttl_apply(peer, old_multihop))
+		return;
+
+	if (gtsm_hops != BGP_GTSM_HOPS_DISABLED)
+		minttl = MAXTTL + 1 - gtsm_hops;
+	if (connection->fd >= 0)
+		sockopt_minttl(connection->su.sa.sa_family, connection->fd, minttl);
+	if (connection->status < Established && peer->doppelganger &&
+	    peer->doppelganger->connection->fd >= 0)
+		sockopt_minttl(connection->su.sa.sa_family, peer->doppelganger->connection->fd,
+			       minttl);
+}
+
 /* Set # of hops between us and BGP peer. */
 int peer_ttl_security_hops_set(struct peer *peer, int gtsm_hops)
 {
 	struct peer_group *group;
-	struct peer *gpeer;
+	struct peer *member;
 	struct listnode *node, *nnode;
-	int ret;
 
 	if (bgp_debug_neighbor_events(peer))
 		zlog_debug("%s: set gtsm_hops to %d for %s", __func__,
@@ -9930,154 +9882,46 @@ int peer_ttl_security_hops_set(struct peer *peer, int gtsm_hops)
 	if (peer->gtsm_hops == BGP_GTSM_HOPS_DISABLED && peer_ebgp_multihop_cfg(peer))
 		return BGP_ERR_NO_EBGP_MULTIHOP_WITH_TTLHACK;
 
-	if ((peer->gtsm_hops == BGP_GTSM_HOPS_DISABLED) && (peer->sort != BGP_PEER_IBGP)) {
-		if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-			peer->gtsm_hops = gtsm_hops;
-
-			/* Calling ebgp multihop also resets the session.
-			 * On restart, NHT will get setup correctly as will the
-			 * min & max ttls on the socket. The return value is
-			 * irrelevant.
-			 */
-			ret = peer_ebgp_multihop_set(peer, MAXTTL, false);
-
-			if (ret != BGP_SUCCESS)
-				return ret;
-		} else {
-			group = peer->group;
-			group->conf->gtsm_hops = gtsm_hops;
-			for (ALL_LIST_ELEMENTS(group->peer, node, nnode,
-					       gpeer)) {
-				gpeer->gtsm_hops = group->conf->gtsm_hops;
-
-				/* Calling ebgp multihop also resets the
-				 * session.
-				 * On restart, NHT will get setup correctly as
-				 * will the
-				 * min & max ttls on the socket. The return
-				 * value is
-				 * irrelevant.
-				 */
-				peer_ebgp_multihop_set(gpeer, MAXTTL, false);
-			}
-		}
-	} else {
-		/* Post the first gtsm setup or if its ibgp, maxttl setting
-		 * isn't
-		 * necessary, just set the minttl.
-		 */
-		if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-			peer->gtsm_hops = gtsm_hops;
-
-			if (peer->connection->fd >= 0)
-				sockopt_minttl(peer->connection->su.sa.sa_family,
-					       peer->connection->fd,
-					       MAXTTL + 1 - gtsm_hops);
-			if ((peer->connection->status < Established) &&
-			    peer->doppelganger &&
-			    (peer->doppelganger->connection->fd >= 0))
-				sockopt_minttl(peer->connection->su.sa.sa_family,
-					       peer->doppelganger->connection->fd,
-					       MAXTTL + 1 - gtsm_hops);
-		} else {
-			group = peer->group;
-			group->conf->gtsm_hops = gtsm_hops;
-			for (ALL_LIST_ELEMENTS(group->peer, node, nnode,
-					       gpeer)) {
-				struct peer_connection *connection =
-					gpeer->connection;
-				gpeer->gtsm_hops = group->conf->gtsm_hops;
-
-				/* Change setting of existing peer
-				 *   established then change value (may break
-				 * connectivity)
-				 *   not established yet (teardown session and
-				 * restart)
-				 *   no session then do nothing (will get
-				 * handled by next connection)
-				 */
-				if (connection->fd >= 0 &&
-				    gpeer->gtsm_hops != BGP_GTSM_HOPS_DISABLED)
-					sockopt_minttl(connection->su.sa.sa_family,
-						       connection->fd,
-						       MAXTTL + 1 -
-							       gpeer->gtsm_hops);
-				if ((connection->status < Established) &&
-				    gpeer->doppelganger &&
-				    (gpeer->doppelganger->connection->fd >= 0))
-					sockopt_minttl(connection->su.sa.sa_family,
-						       gpeer->doppelganger
-							       ->connection->fd,
-						       MAXTTL + 1 - gtsm_hops);
-			}
-		}
+	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
+		peer_gtsm_hops_write(peer, gtsm_hops);
+		return 0;
 	}
+
+	/* the group's hop count, written over every member's */
+	group = peer->group;
+	group->conf->gtsm_hops = gtsm_hops;
+	for (ALL_LIST_ELEMENTS(group->peer, node, nnode, member))
+		peer_gtsm_hops_write(member, gtsm_hops);
 
 	return 0;
 }
 
+/*
+ * A member takes its group's hop count, any other peer none; removed on a
+ * group, it is removed from every member. It has no refusal.
+ */
 int peer_ttl_security_hops_unset(struct peer *peer)
 {
 	struct peer_group *group;
+	struct peer *member;
 	struct listnode *node, *nnode;
-	int ret = 0;
 
 	if (bgp_debug_neighbor_events(peer))
 		zlog_debug("%s: set gtsm_hops to zero for %s", __func__,
 			   peer->host);
 
-	/* if a peer-group member, then reset to peer-group default rather than
-	 * 0 */
-	if (peer_group_active(peer))
-		peer->gtsm_hops = peer->group->conf->gtsm_hops;
-	else
-		peer->gtsm_hops = BGP_GTSM_HOPS_DISABLED;
-
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
-		/* Invoking ebgp_multihop_set will set the TTL back to the
-		 * original
-		 * value as well as restting the NHT and such. The session is
-		 * reset.
-		 */
-		if (peer->sort == BGP_PEER_EBGP)
-			ret = peer_ebgp_multihop_unset(peer, false);
-		else {
-			if (peer->connection->fd >= 0)
-				sockopt_minttl(peer->connection->su.sa.sa_family,
-					       peer->connection->fd, 0);
-
-			if ((peer->connection->status < Established) &&
-			    peer->doppelganger &&
-			    (peer->doppelganger->connection->fd >= 0))
-				sockopt_minttl(peer->connection->su.sa.sa_family,
-					       peer->doppelganger->connection->fd,
-					       0);
-		}
-	} else {
-		group = peer->group;
-		for (ALL_LIST_ELEMENTS(group->peer, node, nnode, peer)) {
-			peer->gtsm_hops = BGP_GTSM_HOPS_DISABLED;
-			if (peer->sort == BGP_PEER_EBGP)
-				ret = peer_ebgp_multihop_unset(peer, false);
-			else {
-				if (peer->connection->fd >= 0)
-					sockopt_minttl(peer->connection->su.sa
-							       .sa_family,
-						       peer->connection->fd, 0);
-
-				if ((peer->connection->status < Established) &&
-				    peer->doppelganger &&
-				    (peer->doppelganger->connection->fd >= 0))
-					sockopt_minttl(peer->connection->su.sa
-							       .sa_family,
-						       peer->doppelganger
-							       ->connection->fd,
-						       0);
-			}
-		}
+		peer_gtsm_hops_write(peer, peer_group_active(peer) ? peer->group->conf->gtsm_hops
+								   : BGP_GTSM_HOPS_DISABLED);
+		return 0;
 	}
 
-	return ret;
+	group = peer->group;
+	group->conf->gtsm_hops = BGP_GTSM_HOPS_DISABLED;
+	for (ALL_LIST_ELEMENTS(group->peer, node, nnode, member))
+		peer_gtsm_hops_write(member, BGP_GTSM_HOPS_DISABLED);
+
+	return 0;
 }
 
 static void peer_reset_message_stats(struct peer *peer)
