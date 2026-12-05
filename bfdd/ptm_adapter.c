@@ -491,6 +491,7 @@ static void bfdd_dest_register(struct stream *msg, vrf_id_t vrf_id)
 	struct ptm_client *pc;
 	struct bfd_session *bs;
 	struct bfd_peer_cfg bpc;
+	bool sole = false;
 
 	/* Read the client context and peer data. */
 	if (_ptm_msg_read(msg, ZEBRA_BFD_DEST_REGISTER, vrf_id, &bpc, &pc) == -1)
@@ -514,15 +515,20 @@ static void bfdd_dest_register(struct stream *msg, vrf_id_t vrf_id)
 		 * BFD session was already created, we are just updating the
 		 * current peer.
 		 *
-		 * `ptm-bfd` (or `HAVE_BFDD == 0`) is the only implementation
-		 * that allow users to set peer specific timers via protocol.
-		 * BFD daemon (this code) on the other hand only supports
-		 * changing peer configuration manually (through `peer` node)
-		 * or via profiles.
-		 *
-		 * A profile configured in the `peer` node takes precedence.
+		 * A session that only this client holds (no `peer` node, no
+		 * other client) takes the client's peer settings and profile
+		 * as they are now, while it runs: the client is the only
+		 * source of its configuration. Otherwise the `peer` node or
+		 * the clients together own it, and a client changes nothing
+		 * but the profile; a profile configured in the `peer` node
+		 * takes precedence.
 		 */
-		if (bpc.bpc_has_profile && !CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG_PROFILE))
+		sole = !CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG) && bs->refcount == 1 &&
+		       pcn_lookup(pc, bs) != NULL;
+		if (sole)
+			bfd_session_update_client_config(bs, &bpc);
+		else if (bpc.bpc_has_profile &&
+			 !CHECK_FLAG(bs->flags, BFD_SESS_FLAG_CONFIG_PROFILE))
 			bfd_profile_apply(bpc.bpc_profile, bs);
 
 		/*
@@ -544,6 +550,13 @@ static void bfdd_dest_register(struct stream *msg, vrf_id_t vrf_id)
 	strlcpy(pcn->pcn_profile, bpc.bpc_has_profile ? bpc.bpc_profile : "",
 		sizeof(pcn->pcn_profile));
 	pcn->pcn_seq = ++pcn_seq;
+
+	/*
+	 * The sole client's profile, also a removed one, and with it the
+	 * settings above (bfd_session_apply(): new timers by a poll sequence).
+	 */
+	if (sole)
+		bfd_profile_apply_client(bs);
 
 	ptm_bfd_notify(bs, bs->ses_state);
 }
