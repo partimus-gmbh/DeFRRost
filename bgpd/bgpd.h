@@ -182,8 +182,7 @@ struct bgp_master {
 	uint32_t rmap_update_timer;   /* Route map update timer */
 #define RMAP_DEFAULT_UPDATE_TIMER 5 /* disabled by default */
 
-	/* Id space for automatic RD derivation for an EVI/VRF */
-	bitfield_t rd_idspace;
+	/* The indexes of automatic RDs: bgpd/bgp_rd_index.h */
 
 	/* dynamic mpls label allocation pool */
 	struct labelpool labelpool;
@@ -1070,6 +1069,11 @@ struct bgp {
 
 	/* EVPN enable - advertise local VNIs and their MACs etc. */
 	int advertise_all_vni;
+
+	/* EVPN on in a model bgpd: the tree declares a domain and this, the
+	 * base, has an AS. Written only by bgpd/bgp_model_evpn.c.
+	 */
+	bool evpn_model_domain;
 
 	/* draft-ietf-idr-deprecate-as-set-confed-set
 	 * Reject aspaths with AS_SET and/or AS_CONFED_SET.

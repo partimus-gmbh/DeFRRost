@@ -40,6 +40,7 @@
 #include "bgpd/bgp_nhg.h"
 #include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_trace.h"
+#include "bgpd/bgp_rd_index.h"
 
 static void bgp_evpn_mh_get_vtep_ip(const struct attr *attr, struct ipaddr *vtep_ip)
 {
@@ -133,6 +134,7 @@ static void bgp_evpn_es_vrf_delete(struct bgp_evpn_es_vrf *es_vrf);
 static struct bgp_evpn_es_evi *bgp_evpn_es_evi_free_internal(struct bgp_evpn_es_evi *es_evi,
 							     bool force);
 static struct bgp_evpn_es_evi *bgp_evpn_es_evi_free(struct bgp_evpn_es_evi *es_evi);
+static void bgp_evpn_es_vtep_esr_drain(struct bgp *bgp, struct bgp_evpn_es *es);
 
 /******************************************************************************
  * per-ES (Ethernet Segment) routing table
@@ -404,6 +406,9 @@ static void bgp_evpn_es_route_del_all(struct bgp *bgp, struct bgp_evpn_es *es)
 			assert(dest);
 		}
 	}
+
+	/* The imported Type-4 routes were reaped, not uninstalled */
+	bgp_evpn_es_vtep_esr_drain(bgp, es);
 }
 
 /* Purge all path-info entries from the ES table during daemon shutdown.
@@ -1699,6 +1704,23 @@ static enum zclient_send_status bgp_evpn_es_vtep_del(struct bgp *bgp,
 	return ret;
 }
 
+/* The ES table of es was emptied without route selection (its paths
+ * reaped): the ESR references that its imported Type-4 routes took on the
+ * VTEPs were never dropped. Drop them now, as the uninstall would have, so
+ * a VTEP without EVI references is freed (else the reaped table would
+ * leave the VTEP held by a stale ESR reference, and the ES's free would
+ * drop the list without freeing the VTEP).
+ */
+static void bgp_evpn_es_vtep_esr_drain(struct bgp *bgp, struct bgp_evpn_es *es)
+{
+	struct bgp_evpn_es_vtep *es_vtep;
+	struct listnode *node, *next;
+
+	for (ALL_LIST_ELEMENTS(es->es_vtep_list, node, next, es_vtep))
+		if (CHECK_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ESR))
+			bgp_evpn_es_vtep_do_del(bgp, es_vtep, true);
+}
+
 /********************** ES MAC-IP paths *************************************
  * 1. Local MAC-IP routes in the VNI routing table are linked to the
  * destination ES (macip_evi_path_list) for efficient updates on ES oper
@@ -1898,7 +1920,7 @@ static void bgp_evpn_es_frag_free(struct bgp_evpn_es_frag *es_frag)
 	/* EVIs that are advertised using the info in this fragment */
 	list_delete(&es_frag->es_evi_frag_list);
 
-	bf_release_index(bm->rd_idspace, es_frag->rd_id);
+	bgp_rd_index_release(es_frag->rd_id, es_frag);
 
 
 	XFREE(MTYPE_BGP_EVPN_ES_FRAG, es_frag);
@@ -1942,7 +1964,7 @@ static struct bgp_evpn_es_frag *bgp_evpn_es_frag_new(struct bgp_evpn_es *es)
 	struct bgp_evpn_es_frag *es_frag;
 
 	es_frag = XCALLOC(MTYPE_BGP_EVPN_ES_FRAG, sizeof(*es_frag));
-	bf_assign_index(bm->rd_idspace, es_frag->rd_id);
+	bgp_rd_index_alloc(&es_frag->rd_id, BGP_RD_INDEX_ES_FRAG, es_frag);
 	bgp_evpn_es_frag_derive_rd(es_frag);
 
 	/* EVIs that are advertised using the info in this fragment */
@@ -2151,6 +2173,25 @@ static void bgp_evpn_es_free(struct bgp_evpn_es *es, const char *caller)
 			bgp_evpn_es_evi_free(es_evi);
 		}
 		list_delete(&es->es_evi_list);
+	}
+
+	/* The VTEPs are members of the list (node memory by app): dropping
+	 * the list frees none of them. None is due here once the ES table and
+	 * the ES-EVIs dropped their references; one a teardown left (its
+	 * references were the ES's own) is freed with the list, not leaked.
+	 */
+	{
+		struct listnode *node, *next;
+		struct bgp_evpn_es_vtep *es_vtep;
+
+		for (ALL_LIST_ELEMENTS(es->es_vtep_list, node, next, es_vtep)) {
+			if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
+				zlog_debug("es %s vtep %pIA freed with the ES, flags 0x%x evi_cnt %u",
+					   es->esi_str, &es_vtep->vtep_ip, es_vtep->flags,
+					   es_vtep->evi_cnt);
+			list_delete_node(es->es_vtep_list, &es_vtep->es_listnode);
+			XFREE(MTYPE_BGP_EVPN_ES_VTEP, es_vtep);
+		}
 	}
 	list_delete(&es->es_vtep_list);
 	list_delete(&es->macip_evi_path_list);
@@ -3902,7 +3943,21 @@ static struct bgp_evpn_es_evi *bgp_evpn_es_evi_free_internal(struct bgp_evpn_es_
 	/* remove from the VNI-ESI rb tree */
 	RB_REMOVE(bgp_es_evi_rb_head, &vpn->es_evi_rb_tree, es_evi);
 
-	/* free the VTEP list */
+	/* free the VTEP list with its members (node memory by app); only a
+	 * forced free finds any, and drops the EVI reference each one held on
+	 * its ES VTEP
+	 */
+	{
+		struct listnode *node, *next;
+		struct bgp_evpn_es_evi_vtep *evi_vtep;
+
+		for (ALL_LIST_ELEMENTS(es_evi->es_evi_vtep_list, node, next, evi_vtep)) {
+			if (evi_vtep->es_vtep && evi_vtep->es_vtep->evi_cnt)
+				--evi_vtep->es_vtep->evi_cnt;
+			list_delete_node(es_evi->es_evi_vtep_list, &evi_vtep->es_evi_listnode);
+			XFREE(MTYPE_BGP_EVPN_ES_EVI_VTEP, evi_vtep);
+		}
+	}
 	list_delete(&es_evi->es_evi_vtep_list);
 
 	/* Set flags max value */
@@ -5327,8 +5382,6 @@ void bgp_evpn_es_instance_del_cleanup(struct bgp *bgp)
 {
 	struct bgp_evpn_es *es;
 	struct bgp_evpn_es *es_next;
-	struct bgp_evpn_es_vtep *es_vtep;
-	struct listnode *node, *next;
 
 	if (!bgp_mh_info)
 		return;
@@ -5342,9 +5395,7 @@ void bgp_evpn_es_instance_del_cleanup(struct bgp *bgp)
 		/* The ES table was reaped without route selection, so the
 		 * ESR references taken by the imported Type-4 routes remain.
 		 */
-		for (ALL_LIST_ELEMENTS(es->es_vtep_list, node, next, es_vtep))
-			if (CHECK_FLAG(es_vtep->flags, BGP_EVPNES_VTEP_ESR))
-				bgp_evpn_es_vtep_do_del(bgp, es_vtep, true);
+		bgp_evpn_es_vtep_esr_drain(bgp, es);
 
 		bgp_evpn_es_local_info_clear(es, false);
 	}
@@ -5396,6 +5447,32 @@ void bgp_evpn_mh_finish(void)
 	list_delete(&bgp_mh_info->ead_es_export_rtl);
 
 	XFREE(MTYPE_BGP_EVPN_MH_INFO, bgp_mh_info);
+}
+
+/* The multihoming settings of the EVPN instance back to their defaults.
+ * They are configured in the EVPN instance and
+ * held for the process: they end with that instance, not with any other
+ * (bgp_delete()); in a model bgpd also when the domain goes while the base
+ * stays, and before a new domain's values are written. The ES and
+ * EAD routes of the ending instance go with it, so only the EAD-EVI receive
+ * switch is re-evaluated, for the remote ES-EVIs that stay.
+ */
+void bgp_evpn_mh_config_reset(void)
+{
+	bool rx_changed;
+
+	if (!bgp_mh_info)
+		return;
+
+	rx_changed = bgp_mh_info->enable_ead_evi_rx != BGP_EVPN_MH_EAD_EVI_RX_DEF;
+	bgp_mh_info->enable_ead_evi_rx = BGP_EVPN_MH_EAD_EVI_RX_DEF;
+	bgp_mh_info->enable_ead_evi_tx = BGP_EVPN_MH_EAD_EVI_TX_DEF;
+	bgp_mh_info->evi_per_es_frag = BGP_EVPN_MAX_EVI_PER_ES_FRAG;
+	bgp_mh_info->host_routes_use_l3nhg = BGP_EVPN_MH_USE_ES_L3NHG_DEF;
+	list_delete_all_node(bgp_mh_info->ead_es_export_rtl);
+
+	if (rx_changed)
+		bgp_evpn_switch_ead_evi_rx();
 }
 
 /* This function is called when disable-ead-evi-tx knob flaps */
