@@ -30,6 +30,8 @@
 #include "frrstr.h"
 #include "asn.h"
 #include "frregex_real.h"
+/* if_lookup_by_name() */
+#include "if.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr_evpn.h"
@@ -15003,6 +15005,50 @@ static void bgp_show_peer_gr_info(struct vty *vty, struct peer *p, bool use_json
 	bgp_show_peer_gr_extra_info(vty, p, use_json, json_neigh);
 }
 
+/*
+ * The interfaces the configuration of p names that the VRF of its instance
+ * does not have now: the
+ * interface of an interface neighbor, the source interface and the bound
+ * interface. Which VRF an interface is in is kernel state, which no rule on
+ * the configuration can know, so it is shown here and not refused. Without
+ * it the session does not come up: an outgoing connection is not opened
+ * (bgp_update_source()), an incoming one is closed when its local address
+ * is taken (bgp_getsockname()). JSON: "interfacesNotInVrf", by role, only
+ * where one is missing; text: a line for each.
+ */
+static void bgp_show_peer_interfaces_away(struct vty *vty, const struct peer *p,
+					  json_object *json_neigh)
+{
+	const struct {
+		const char *key;
+		const char *role;
+		const char *name;
+	} named[] = {
+		{ "interface", "Interface", p->conf_if },
+		{ "sourceInterface", "Source interface", p->update_if },
+		{ "bindInterface", "Bound interface", p->ifname },
+	};
+	const char *vrf = p->bgp->inst_type == BGP_INSTANCE_TYPE_VRF ? p->bgp->name
+								     : VRF_DEFAULT_NAME;
+	json_object *json_away = NULL;
+	size_t i;
+
+	for (i = 0; i < array_size(named); i++) {
+		if (!named[i].name || if_lookup_by_name(named[i].name, p->bgp->vrf_id))
+			continue;
+		if (!json_neigh) {
+			vty_out(vty, "  %s %s is not in VRF %s\n", named[i].role, named[i].name,
+				vrf);
+			continue;
+		}
+		if (!json_away)
+			json_away = json_object_new_object();
+		json_object_string_add(json_away, named[i].key, named[i].name);
+	}
+	if (json_away)
+		json_object_object_add(json_neigh, "interfacesNotInVrf", json_away);
+}
+
 static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bool use_json,
 			  json_object *json)
 {
@@ -16554,6 +16600,7 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 							"updateSource", "%pSU",
 							p->update_source);
 		}
+		bgp_show_peer_interfaces_away(vty, p, json_neigh);
 
 		/* update-delay timer */
 		json_object_int_add(json_neigh, "bgpUpdateDelayTimerMsecs",
@@ -16579,6 +16626,7 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 				vty_out(vty, "%pSU", p->update_source);
 			vty_out(vty, "\n");
 		}
+		bgp_show_peer_interfaces_away(vty, p, NULL);
 
 		vty_out(vty, "\n");
 	}

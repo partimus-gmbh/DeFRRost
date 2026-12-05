@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * The neighbors of the base instance and of the views in the model, see
- * bgp_model_neighbor.h (the instance is a parameter).
+ * The neighbors of the base instance, of the views and of the BGP of the
+ * tenants in the model, see bgp_model_neighbor.h (the instance is a
+ * parameter).
  *
  * A model neighbor, by its address or on an interface (the kind is part of
  * its key, nothing else differs), is a peer in no bgpd peer-group: every value it runs

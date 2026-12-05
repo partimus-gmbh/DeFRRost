@@ -629,6 +629,25 @@ extern int bgp_model_tenant_refused(const struct lyd_node *l3vpn, char *errmsg, 
 extern const char *const bgp_model_validate_on[];
 
 /*
+ * The AS an instance of a tree runs with: its
+ * own autonomous-system, else for the BGP of a tenant the base instance's
+ * of the same tree, else 0. The rules that ask a neighbor's session type
+ * read it.
+ */
+extern uint32_t bgp_model_instance_as(const struct lyd_node *inst);
+
+/*
+ * One interface is the interface neighbor of two instances (the base
+ * instance, the BGP of a tenant), refused as "interface-neighbor NAME is
+ * in A and in B: " and this text. Which VRF the interface is in now is
+ * kernel state: bgpd shows a neighbor whose interface, source interface
+ * or bound interface is not in the VRF of its instance
+ * ("interfacesNotInVrf" of show bgp neighbors json).
+ */
+#define BGP_MODEL_SHARED_INTERFACE                                                                \
+	"an interface is in one VRF at a time, so it is the interface neighbor of one instance at most"
+
+/*
  * The families of inst (an instance of any kind): the first node of them
  * that bgpd does not take is refused by its path, as not built or as not
  * of its family. A node no table has is refused as not built. Then the

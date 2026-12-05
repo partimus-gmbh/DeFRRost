@@ -517,14 +517,17 @@ module frr-bgp {
         leaf source-interface {
           type interface-name-ref;
           description
-            "Interface whose address the connection is opened from.";
+            "Interface whose address the connection is opened from. It
+             must be in the VRF of the instance: while it is not, the
+             session does not come up and show bgp neighbors names it.";
         }
       }
       leaf bind-interface {
         type interface-name-ref;
         description
           "The socket of the session is bound to this interface, needed
-           for a link-local peer address. Unset: not bound.";
+           for a link-local peer address. It must be in the VRF of the
+           instance, as for source-interface. Unset: not bound.";
       }
       leaf tcp-mss {
         type uint16 {
@@ -3494,7 +3497,10 @@ module frr-bgp {
       }
       description
         "The peer at the other end of an interface, reached over the
-         interface's IPv6 link-local address (RFC 8950).";
+         interface's IPv6 link-local address (RFC 8950). An interface is
+         in one VRF at a time: it is the interface neighbor of one
+         instance at most. The session runs while the interface is in the
+         VRF of the instance; show bgp neighbors names one that is not.";
       leaf interface {
         type interface-name-ref;
         description

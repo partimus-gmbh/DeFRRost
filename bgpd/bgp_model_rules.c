@@ -594,26 +594,15 @@ bool bgp_model_view_has(const char *path)
  * not_built_instance, which a view and the BGP of a tenant have too.
  *
  * The neighbors, interface neighbors and peer-groups of the base instance,
- * and the neighbors and peer-groups of a view, are checked leaf by leaf
- * against the leaf table (bgp_model_neighbor_leaves), the address families
- * of every instance against the tables of bgpd/bgp_model_af_rules.c. Of
- * the lists below, every entry is refused, whatever it writes: the
- * interface neighbors of every instance other than the base instance (a
- * view's are refused before with their own text, view_validate()), the
- * neighbors and peer-groups of the BGP of a tenant.
+ * the neighbors and peer-groups of a view, and the neighbors, interface
+ * neighbors and peer-groups of the BGP of a tenant are checked leaf by leaf against the leaf table
+ * (bgp_model_neighbor_leaves), the address families of every instance
+ * against the tables of bgpd/bgp_model_af_rules.c. A view's interface
+ * neighbors are refused before with their own text (view_validate()).
  */
 static const char *const not_built_instance[] = {
 	"srv6",
 	"dynamic-neighbors",
-};
-
-static const char *const not_built_entries_instance[] = {
-	"interface-neighbor",
-};
-
-static const char *const not_built_entries_other[] = {
-	"neighbor",
-	"peer-group",
 };
 
 /* all-instances/interface is built (interfaces_validate()) */
@@ -733,15 +722,13 @@ static int neighbor_families_of_kind(const struct lyd_node *inst, char *errmsg, 
 
 /*
  * node: the base (/frr-bgp:bgp), or another instance (a view, the BGP of a
- * tenant), which has the rows of an instance only. neighbors: its neighbors
- * and peer-groups are checked leaf by leaf (neighbors_validate(), the base
- * instance and a view), else every entry of them is refused (the BGP of a
- * tenant). Then the address families of the instance
+ * tenant), which has the rows of an instance only. Its neighbors and
+ * peer-groups are checked leaf by leaf (neighbors_validate(): the base
+ * instance, a view, the BGP of a tenant). Then the address families of the instance
  * (bgp_model_af_validate()).
  */
-static int not_built_validate(const struct lyd_node *node, bool base,
-			      /* the views' neighbors are built */
-			      bool neighbors, char *errmsg, size_t errmsg_len)
+static int not_built_validate(const struct lyd_node *node, bool base, char *errmsg,
+			      size_t errmsg_len)
 {
 	const struct lyd_node *leaf;
 
@@ -749,15 +736,8 @@ static int not_built_validate(const struct lyd_node *node, bool base,
 	if (neighbor_families_of_kind(node, errmsg, errmsg_len) != NB_OK)
 		return NB_ERR_VALIDATION;
 	leaf = not_built_written(node, not_built_instance, array_size(not_built_instance), false);
-	/* the base instance's interface neighbors: leaf by leaf */
-	if (!leaf && !base)
-		leaf = not_built_written(node, not_built_entries_instance,
-					 array_size(not_built_entries_instance), true);
 	if (!leaf && base)
 		leaf = not_built_written(node, not_built, array_size(not_built), false);
-	if (!leaf && !neighbors)
-		leaf = not_built_written(node, not_built_entries_other,
-					 array_size(not_built_entries_other), true);
 	if (leaf)
 		return not_built_refused(leaf, errmsg, errmsg_len);
 	return bgp_model_af_validate(node, errmsg, errmsg_len);
@@ -1794,6 +1774,16 @@ static enum bgp_model_remote remote_kind(const char *remote, uint32_t *number)
 	return BGP_MODEL_REMOTE_NUMBER;
 }
 
+uint32_t bgp_model_instance_as(const struct lyd_node *inst)
+{
+	if (bgp_model_written(inst, "autonomous-system"))
+		return bgp_model_leaf_number(inst, "autonomous-system", 0);
+	if (!inst || bgp_model_af_kind(inst) != BGP_MODEL_AF_IN_TENANT)
+		return 0;
+	/* a tenant without its own AS runs with the base instance's, read in the same tree */
+	return bgp_model_leaf_number(yang_dnode_get(inst, BGP_BASE), "autonomous-system", 0);
+}
+
 /* The session type of a neighbor of inst with the resolved remote-as remote and local_as. */
 static enum bgp_model_session neighbor_session(const struct lyd_node *inst, const char *remote,
 					       uint32_t local_as)
@@ -1802,7 +1792,8 @@ static enum bgp_model_session neighbor_session(const struct lyd_node *inst, cons
 	struct bgp_model_session_in in = { .local_as = local_as };
 	const struct lyd_node *item;
 
-	in.instance_as = bgp_model_leaf_number(inst, "autonomous-system", 0);
+	/* a tenant's effective AS */
+	in.instance_as = bgp_model_instance_as(inst);
 	in.confed_id = bgp_model_leaf_number(inst, "confederation/identifier", 0);
 	in.remote = remote_kind(remote, &in.remote_as);
 	for (item = bgp_model_item_next(inst, members, NULL); item;
@@ -1832,9 +1823,8 @@ static bool neighbor_identity_refused(const struct lyd_node *neighbor,
 	bool oad;
 
 	local_as = bgp_model_inherited_number(layers, "local-as/as-number", 0);
-	if (bgp_model_local_as_refused(local_as,
-				       bgp_model_leaf_number(inst, "autonomous-system", 0), text,
-				       size))
+	/* a tenant's effective AS */
+	if (bgp_model_local_as_refused(local_as, bgp_model_instance_as(inst), text, size))
 		return true;
 	if (bgp_model_capability_match_refused(
 		    bgp_model_inherited_bool(layers, "capability/ignore-received-capabilities",
@@ -2461,7 +2451,7 @@ static int view_validate(const struct lyd_node *view, const struct lyd_node *all
 				   name, not_of_view[i]);
 			return NB_ERR_VALIDATION;
 		}
-	if (not_built_validate(view, false, true, errmsg, errmsg_len) != NB_OK)
+	if (not_built_validate(view, false, errmsg, errmsg_len) != NB_OK)
 		return bgp_model_view_refused(name, errmsg, errmsg_len);
 	/* the rules of its neighbors, as for the base instance */
 	if (neighbors_validate(view, errmsg, errmsg_len) != NB_OK)
@@ -2634,10 +2624,15 @@ int bgp_model_tenant_refused(const struct lyd_node *l3vpn, char *errmsg, size_t 
  *   this process gives it (the YANG refuses "default", a process started
  *   with --vrfdefaultname calls it otherwise): the BGP of a tenant is never
  *   the base instance.
- * - What bgpd does not build in it (not_built_validate()): its neighbors,
- *   peer-groups, interface neighbors and families, srv6 and
- *   dynamic-neighbors. Every other leaf of the instance is built.
- * - R1: an AS, its own or the base instance's.
+ * - What bgpd does not build in it (not_built_validate()): of its families
+ *   (bgp_model_af_validate()), srv6 and dynamic-neighbors, and a family of a neighbor that
+ *   a tenant has not (labeled unicast). Every other leaf of the instance
+ *   is built.
+ * - An AS, its own or the base instance's.
+ * - Its neighbors, interface neighbors and
+ *   peer-groups as those of the base instance (neighbors_validate()), the
+ *   rules that ask the session type with the tenant's AS
+ *   (bgp_model_instance_as()), after "l3vpn NAME: ".
  * - The rules of an instance (instance_validate()) with the values the
  *   tenant takes from all-instances where it writes none.
  */
@@ -2663,12 +2658,15 @@ static int tenants_validate(const struct lyd_node *tree, const struct lyd_node *
 			return bgp_model_tenant_refused(l3vpn, errmsg, errmsg_len);
 		}
 		/* by the path of the node, without "l3vpn NAME: " in front */
-		if (not_built_validate(bgp, false, false, errmsg, errmsg_len) != NB_OK)
+		if (not_built_validate(bgp, false, errmsg, errmsg_len) != NB_OK)
 			return NB_ERR_VALIDATION;
 		if (!base_as && !yang_dnode_exists(bgp, "autonomous-system")) {
 			strlcpy(errmsg, BGP_MODEL_TENANT_NO_AS, errmsg_len);
 			return bgp_model_tenant_refused(l3vpn, errmsg, errmsg_len);
 		}
+		/* its neighbors, after its AS so that their rules have it */
+		if (neighbors_validate(bgp, errmsg, errmsg_len) != NB_OK)
+			return bgp_model_tenant_refused(l3vpn, errmsg, errmsg_len);
 		if (instance_validate(bgp, all, errmsg, errmsg_len) != NB_OK)
 			return bgp_model_tenant_refused(l3vpn, errmsg, errmsg_len);
 	}
@@ -2704,11 +2702,103 @@ static int interfaces_validate(const struct lyd_node *all, char *errmsg, size_t 
 	return NB_OK;
 }
 
+/* "the base instance" or "l3vpn NAME" for inst (the base or the BGP of a tenant). */
+static void interface_owner_label(const struct lyd_node *inst, char *buf, size_t size)
+{
+	if (bgp_model_af_kind(inst) == BGP_MODEL_AF_IN_TENANT)
+		snprintfrr(buf, size, "l3vpn %s", yang_dnode_get_string(lyd_parent(inst), "name"));
+	else
+		strlcpy(buf, "the base instance", size);
+}
+
+/* Whether inst has an interface neighbor on the interface name. */
+static bool has_interface_neighbor(const struct lyd_node *inst, const char *name)
+{
+	const struct lyd_node *entry;
+
+	LY_LIST_FOR (lyd_child(inst), entry)
+		if (bgp_model_is_interface_neighbor(entry) &&
+		    !strcmp(yang_dnode_get_string(entry, "interface"), name))
+			return true;
+	return false;
+}
+
+/* The first of insts from from on (of count) with an interface neighbor on name, else count. */
+static size_t interface_owner_next(const struct lyd_node *const *insts, size_t count, size_t from,
+				   const char *name)
+{
+	size_t i;
+
+	for (i = from; i < count; i++)
+		if (has_interface_neighbor(insts[i], name))
+			return i;
+	return count;
+}
+
+/*
+ * An interface is in one VRF at a time, so it is the
+ * interface neighbor of one instance at most, the base instance or the BGP
+ * of a tenant (a view has none, view_validate()). The rule reads names
+ * only: in which VRF an interface is, now, is kernel state, which bgpd
+ * shows for a neighbor whose interface is not in its instance's VRF
+ * (show bgp neighbors) and which no rule on the tree can know. Of two
+ * instances with one interface, the first in the order of the tree (the
+ * base instance, then the tenants) is named first; of several such
+ * interfaces, the first of the first instance.
+ */
+static int interface_neighbors_validate(const struct lyd_node *tree, const struct lyd_node *base,
+					char *errmsg, size_t errmsg_len)
+{
+	const struct lyd_node *l3vpn, *bgp, *entry;
+	const struct lyd_node **insts;
+	char first[128], second[128];
+	size_t count = base ? 1 : 0, i, j;
+	const char *name;
+	int ret = NB_OK;
+
+	for (l3vpn = bgp_model_tenant_next(tree, NULL); l3vpn;
+	     l3vpn = bgp_model_tenant_next(tree, l3vpn))
+		count += bgp_model_tenant_bgp(l3vpn) != NULL;
+	if (count < 2)
+		return NB_OK;
+
+	insts = XCALLOC(MTYPE_TMP, count * sizeof(*insts));
+	count = 0;
+	if (base)
+		insts[count++] = base;
+	for (l3vpn = bgp_model_tenant_next(tree, NULL); l3vpn;
+	     l3vpn = bgp_model_tenant_next(tree, l3vpn)) {
+		bgp = bgp_model_tenant_bgp(l3vpn);
+		if (bgp)
+			insts[count++] = bgp;
+	}
+	for (i = 0; ret == NB_OK && i < count; i++) {
+		LY_LIST_FOR (lyd_child(insts[i]), entry) {
+			if (!bgp_model_is_interface_neighbor(entry))
+				continue;
+			name = yang_dnode_get_string(entry, "interface");
+			j = interface_owner_next(insts, count, i + 1, name);
+			if (j == count)
+				continue;
+			interface_owner_label(insts[i], first, sizeof(first));
+			interface_owner_label(insts[j], second, sizeof(second));
+			snprintfrr(errmsg, errmsg_len,
+				   "interface-neighbor %s is in %s and in %s: %s", name, first,
+				   second, BGP_MODEL_SHARED_INTERFACE);
+			ret = NB_ERR_VALIDATION;
+			break;
+		}
+	}
+	XFREE(MTYPE_TMP, insts);
+	return ret;
+}
+
 /*
  * The base instance is checked also without an AS: its leaves are what the
  * instance runs with once a commit gives it one, and that commit is not
  * the place to refuse what an earlier one took. Its neighbors likewise.
- * Then each view, then the BGP of each tenant.
+ * Then each view, then the BGP of each tenant, then the interface
+ * neighbors across the instances.
  */
 int bgp_model_instance_rules(const struct nb_config *candidate,
 			     const struct nb_config_cbs *changes, char *errmsg, size_t errmsg_len)
@@ -2719,7 +2809,7 @@ int bgp_model_instance_rules(const struct nb_config *candidate,
 	base = candidate->dnode ? yang_dnode_get(candidate->dnode, BGP_BASE) : NULL;
 	if (base) {
 		all = yang_dnode_get(base, "all-instances");
-		ret = not_built_validate(base, true, true, errmsg, errmsg_len);
+		ret = not_built_validate(base, true, errmsg, errmsg_len);
 		if (ret == NB_OK)
 			ret = interfaces_validate(all, errmsg, errmsg_len);
 		if (ret == NB_OK)
@@ -2735,6 +2825,9 @@ int bgp_model_instance_rules(const struct nb_config *candidate,
 	}
 	if (ret == NB_OK)
 		ret = tenants_validate(candidate->dnode, base, errmsg, errmsg_len);
+	/* an interface neighbor of one instance, after the rules of each instance */
+	if (ret == NB_OK)
+		ret = interface_neighbors_validate(candidate->dnode, base, errmsg, errmsg_len);
 	return ret;
 }
 
