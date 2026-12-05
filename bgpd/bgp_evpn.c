@@ -49,6 +49,7 @@
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_evpn.h"
+#include "bgpd/bgp_evpn_hold.h"
 
 /*
  * Definitions and external declarations.
@@ -2172,14 +2173,24 @@ static int update_evpn_type5_route_entry(struct bgp *bgp_evpn, struct bgp *bgp_v
 		bgp_path_info_add(dest, pi);
 		*entry = pi;
 	} else {
-		bool attr_changed, labels_changed;
+		bool attr_changed, labels_changed, removed;
 
 		tmp_pi = local_pi;
 		attr_changed = !attrhash_cmp(tmp_pi->attr, attr);
 		/* the label follows its source as the attributes do */
 		labels_changed = !bgp_path_info_labels_same(tmp_pi, labels->label,
 							    labels->num_labels);
-		if (attr_changed || labels_changed) {
+		/*
+		 * a route withdrawn earlier in the same
+		 * event (marked for delete, not yet processed) and advertised
+		 * again is a change, as update_evpn_route_entry() treats it: an
+		 * equal attribute set would leave it marked, and the processing
+		 * would withdraw a route its source still produces (a withdrawal
+		 * at once followed by the advertisement of the hold's release,
+		 * or the advertise command's withdraw walk and advertise walk).
+		 */
+		removed = CHECK_FLAG(tmp_pi->flags, BGP_PATH_REMOVED);
+		if (attr_changed || labels_changed || removed) {
 			*route_changed = 1;
 			bgp_path_info_set_flag(dest, tmp_pi, BGP_PATH_ATTR_CHANGED);
 
@@ -3431,6 +3442,10 @@ int update_routes_for_vni(struct bgp *bgp, struct bgpevpn *vpn)
 	struct prefix_evpn p;
 
 	if (!is_vni_live(vpn))
+		return 0;
+
+	/* held, the release regenerates them (bgp_evpn_hold.h) */
+	if (bgp_evpn_hold_note(bgp, vpn->vni, BGP_EVPN_HOLD_VNI_UPDATE))
 		return 0;
 
 	update_type1_routes_for_evi(bgp, vpn);
@@ -4882,7 +4897,15 @@ void bgp_evpn_self_mac_changed(const struct ethaddr *mac)
 
 static int install_routes_for_vrf(struct bgp *bgp_vrf)
 {
+	/* held, the release installs under the final RTs */
+	if (bgp_evpn_hold_note(bgp_vrf, 0, BGP_EVPN_HOLD_VRF_INSTALL))
+		return 0;
 	return install_uninstall_routes_for_vrf(bgp_vrf, true);
+}
+
+void bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf)
+{
+	install_routes_for_vrf(bgp_vrf);
 }
 
 /*
@@ -4896,6 +4919,9 @@ static int install_routes_for_vni(struct bgp *bgp, struct bgpevpn *vpn)
 	 * Install type-3 routes followed by type-2 routes - the ones applicable
 	 * for this VNI.
 	 */
+	/* held, the release installs under the final RTs */
+	if (bgp_evpn_hold_note(bgp, vpn->vni, BGP_EVPN_HOLD_VNI_INSTALL))
+		return 0;
 	return install_uninstall_routes_for_vni(bgp, vpn, true);
 }
 
@@ -5404,6 +5430,10 @@ void update_advertise_vrf_routes(struct bgp *bgp_vrf)
 	if (!bgp_evpn)
 		return;
 
+	/* held, the release advertises every source once */
+	if (bgp_evpn_hold_note(bgp_vrf, 0, BGP_EVPN_HOLD_VRF_ADVERTISE))
+		return;
+
 	if (advertise_type5_routes_bestpath(bgp_vrf, AFI_IP, SAFI_MPLS_VPN))
 		bgp_evpn_advertise_type5_routes(bgp_vrf, AFI_IP, SAFI_MPLS_VPN);
 
@@ -5535,6 +5565,10 @@ static void update_advertise_vni_routes(struct bgp *bgp, struct bgpevpn *vpn)
 	afi_t afi = AFI_L2VPN;
 	safi_t safi = SAFI_EVPN;
 
+	/* held, the release advertises them under the final RD */
+	if (bgp_evpn_hold_note(bgp, vpn->vni, BGP_EVPN_HOLD_VNI_ADVERTISE))
+		return;
+
 	/* Locate type-3 route for VNI in the per-VNI table and use its
 	 * attributes to create and advertise the type-3 route for this VNI
 	 * in the global table.
@@ -5576,6 +5610,11 @@ static void update_advertise_vni_routes(struct bgp *bgp, struct bgpevpn *vpn)
 	for (dest = bgp_table_top(vpn->ip_table); dest;
 	     dest = bgp_route_next(dest))
 		update_advertise_vni_route(bgp, vpn, dest);
+}
+
+void bgp_evpn_vni_advertise_global(struct bgp *bgp, struct bgpevpn *vpn)
+{
+	update_advertise_vni_routes(bgp, vpn);
 }
 
 /*
@@ -5663,6 +5702,22 @@ static void withdraw_router_id_vni(struct hash_bucket *bucket, struct bgp *bgp)
 	delete_withdraw_vni_routes(bgp, vpn);
 }
 
+/*
+ * The RT-3 of vpn, where vpn is live and its flood mode is head-end
+ * replication now (the release of the EVPN hold reads the final mode).
+ */
+void bgp_evpn_vni_type3_originate(struct bgp *bgp, struct bgpevpn *vpn)
+{
+	struct prefix_evpn p;
+
+	if (!is_vni_live(vpn) || bgp_evpn_vni_flood_mode_get(bgp, vpn) != VXLAN_FLOOD_HEAD_END_REPL)
+		return;
+	build_evpn_type3_prefix(&p, &vpn->originator_ip);
+	if (update_evpn_route(bgp, vpn, &p, 0, 0, 0, NULL))
+		flog_err(EC_BGP_EVPN_ROUTE_CREATE, "Type3 route creation failure for VNI %u",
+			 vpn->vni);
+}
+
 static void advertise_withdraw_type3(struct hash_bucket *bucket, void *data)
 {
 	struct bgpevpn *vpn = bucket->data;
@@ -5684,10 +5739,9 @@ static void advertise_withdraw_type3(struct hash_bucket *bucket, void *data)
 	 * This is invoked upon flooding mode changing to head-end replication.
 	 */
 	if (flood_control == VXLAN_FLOOD_HEAD_END_REPL) {
-		build_evpn_type3_prefix(&p, &vpn->originator_ip);
-		if (update_evpn_route(bgp, vpn, &p, 0, 0, 0, NULL))
-			flog_err(EC_BGP_EVPN_ROUTE_CREATE,
-				 "Type3 route creation failure for VNI %u", vpn->vni);
+		/* held: the release originates it */
+		if (!bgp_evpn_hold_note(bgp, vpn->vni, BGP_EVPN_HOLD_VNI_TYPE3))
+			bgp_evpn_vni_type3_originate(bgp, vpn);
 	} else {
 		/* Delete RT-3 for a VNI and schedule for processing and withdrawal:
 		 * the RT-3 is there exactly while the mode is head-end
@@ -6727,6 +6781,12 @@ void bgp_evpn_withdraw_type5_route(struct bgp *bgp_vrf, const struct bgp_path_in
 			EC_BGP_EVPN_ROUTE_DELETE,
 			"%u failed to delete type-5 route for prefix %pFX in vrf %s",
 			bgp_vrf->vrf_id, p, vrf_id_to_name(bgp_vrf->vrf_id));
+	/*
+	 * held: the withdrawal acted at once under the
+	 * published state; the release derives the prefix again from its
+	 * final sources (bgp_evpn_hold.h)
+	 */
+	bgp_evpn_hold_note_type5(bgp_vrf, afi, p);
 }
 
 /*
@@ -6870,6 +6930,14 @@ void bgp_evpn_advertise_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *o
 	int ret = 0;
 	struct prefix_evpn evp;
 	struct bgp_labels labels;
+
+	/*
+	 * held: every producer of a type-5 route passes
+	 * here; the record names the prefix, the release derives it from its
+	 * final sources (bgp_evpn_hold_type5_reconcile())
+	 */
+	if (bgp_evpn_hold_note_type5(bgp_vrf, afi, p))
+		return;
 
 	build_type5_prefix_from_ip_prefix(&evp, p);
 	/* every origination and update of an IP Prefix route a VRF exports
@@ -7216,12 +7284,20 @@ void bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw)
 
 	/*
 	 * The model's objects first: a configured RD that is the new
-	 * router-id:index claims that index, one that no longer is gives it
-	 * back, and a VNI that loses its index stops publishing before
-	 * anything is originated.
+	 * router-id:index claims that index, one that is not gives it back,
+	 * and a VNI without an index stops publishing before anything is
+	 * originated.
 	 */
 	if (bgp_model_mode())
 		bgp_model_evpn_router_id_changed(bgp);
+
+	/*
+	 * Held: the withdrawal above ran at once under the published RDs; the
+	 * derivation and the origination run at the release, with the router
+	 * id the transaction ends with.
+	 */
+	if (bgp_evpn_hold_note(bgp, 0, BGP_EVPN_HOLD_ROUTER_ID))
+		return;
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
 		if (!is_vrf_rd_configured(bgp_vrf))
@@ -8442,6 +8518,16 @@ void bgp_evpn_export_type5_route(struct bgp *bgp, struct bgp_dest *dest, struct 
 	ret = route_map_apply(bgp->adv_cmd_rmap[afi][safi].map, prefix, &tmp_pi);
 	if (ret == RMAP_DENYMATCH) {
 		bgp_attr_flush(&tmp_attr);
+		/*
+		 * the map denies the source now: a route
+		 * it published under a permit before goes (as the best path
+		 * change does, bgp_process_evpn_route_injection()). Every caller
+		 * that exports a source again (an updated static, an
+		 * aggregate, the release of the EVPN hold) thereby withdraws a
+		 * route the map no longer admits; one never published is not
+		 * found.
+		 */
+		bgp_evpn_withdraw_type5_route(bgp, pi, prefix, afi, safi);
 		return;
 	}
 	bgp_evpn_advertise_type5_route(bgp, pi, prefix, &tmp_attr, afi, safi, addpath_id);

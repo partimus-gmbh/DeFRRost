@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/* the EVPN hold. */
+
+#ifndef _FRR_BGP_EVPN_HOLD_H
+#define _FRR_BGP_EVPN_HOLD_H
+
+#include "prefix.h"
+#include "vxlan.h"
+
+#include "bgpd/bgpd.h"
+
+/*
+ * The EVPN hold: one publication of the EVPN routes per transaction,
+ * however many writers touch them. It is taken and released by the outer
+ * hold of the transaction only (bgp_commit_hold.h), never on its own.
+ *
+ * While held, the EVPN publication entry points of bgp_evpn.c record
+ * their object and return:
+ * - an L2VNI (instance, its generation, VNI): the regeneration of its local
+ *   routes (update_routes_for_vni()), their advertisement into the global
+ *   table under the VNI's RD (the advertising half of
+ *   bgp_evpn_handle_rd_change()), its RT-3 where the flood mode asks for
+ *   one, the install of its imports (install_routes_for_vni());
+ * - an IP-VRF (instance, its generation): the advertisement of all its
+ *   type-5 sources (update_advertise_vrf_routes()), the install of its
+ *   imports (install_routes_for_vrf());
+ * - the EVPN instance: the origination half of a router-id change
+ *   (bgp_evpn_handle_router_id_update() with withdraw false);
+ * - a type-5 route (instance, its generation, AFI, IP prefix): every
+ *   advertisement of one source (bgp_evpn_advertise_type5_route()), from
+ *   whatever producer (the best path export, aggregates, redistribution,
+ *   statics, zebra's subnet prefixes, the default route).
+ * Withdrawals run at once under the published state (the RD, the route
+ * targets and the source the route went out with) and are recorded too:
+ * bgp_evpn_withdraw_type5_route() records its prefix, so the release
+ * derives the prefix again from its final sources.
+ *
+ * At the release of the outermost hold, with the final configuration, for
+ * the instances that still exist (by address and generation, as the leak
+ * hold, bgp_leak_hold.h) and the VNIs they still hold (looked up by
+ * number, so a VNI ended inside the hold is skipped and one made again is
+ * the new one):
+ * 1. the router-id changes of the EVPN instance: the auto RDs and system
+ *    IPs derived again, every local route originated again;
+ * 2. per IP-VRF: all its type-5 sources advertised where recorded, then
+ *    each recorded prefix derived again from its complete final source set
+ *    (bgp_evpn_hold_type5_reconcile()), then its imports installed;
+ * 3. per L2VNI: its local routes regenerated, advertised under the RD, its
+ *    RT-3, its imports installed.
+ * IP-VRFs before L2VNIs (P4 of bgp_commit_hold.h): the IRB type-2 routes of an L2VNI
+ * read the IP-VRF's attributes.
+ *
+ * A record needs a hold open: without one the note functions answer false
+ * and their callers act at once.
+ *
+ * The hold lives in a file of its own so that every act of the release is
+ * a call into another object file: the stand-ins of the unit program
+ * (tests/bgpd/test_bgp_commit_hold.c, --wrap) see each of them.
+ */
+
+/* The acts recorded for an object, as bits. */
+enum bgp_evpn_hold_act {
+	/* an L2VNI: update_routes_for_vni() */
+	BGP_EVPN_HOLD_VNI_UPDATE = 1 << 0,
+	/* an L2VNI: bgp_evpn_vni_advertise_global(), its routes under its RD */
+	BGP_EVPN_HOLD_VNI_ADVERTISE = 1 << 1,
+	/* an L2VNI: bgp_evpn_vni_type3_originate() */
+	BGP_EVPN_HOLD_VNI_TYPE3 = 1 << 2,
+	/* an L2VNI: bgp_evpn_install_routes() */
+	BGP_EVPN_HOLD_VNI_INSTALL = 1 << 3,
+	/* an IP-VRF: update_advertise_vrf_routes() */
+	BGP_EVPN_HOLD_VRF_ADVERTISE = 1 << 4,
+	/* an IP-VRF: bgp_evpn_vrf_install_routes() */
+	BGP_EVPN_HOLD_VRF_INSTALL = 1 << 5,
+	/* the EVPN instance: bgp_evpn_handle_router_id_update(bgp, false) */
+	BGP_EVPN_HOLD_ROUTER_ID = 1 << 6,
+};
+
+extern void bgp_evpn_hold_take(void);
+extern void bgp_evpn_hold_release(void);
+extern bool bgp_evpn_held(void);
+
+/*
+ * Record acts for the object (bgp, vni) for the release: vni 0 is the
+ * instance itself (its IP-VRF side, the EVPN instance's router id). True:
+ * held and recorded, the caller does not act. False: not held, the caller
+ * acts at once.
+ */
+extern bool bgp_evpn_hold_note(struct bgp *bgp, vni_t vni, unsigned int acts);
+
+/*
+ * Record the type-5 route of IP prefix p of bgp_vrf's family afi for the
+ * release, which derives it again from its final sources. True: held and
+ * recorded; an advertisement does not act, a withdrawal acts all the same
+ * (it reads the published state). False: not held.
+ */
+extern bool bgp_evpn_hold_note_type5(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p);
+
+/*
+ * The type-5 routes of IP prefix p of bgp_vrf, family afi, made what the
+ * final sources produce: every path of p in the unicast table and in each
+ * RD table of the VPN table, with the selection the advertise walk uses
+ * (bgp_evpn_advertise_type5_routes(): the selected and multipath paths
+ * that may go into EVPN, the first only where the family advertises the
+ * best path, the first of each RD table for VPN), each exported through
+ * bgp_evpn_export_type5_route() (the route-map of the advertise command
+ * decides, a denied source is withdrawn), every other path's route
+ * withdrawn; and the route without a source path (zebra's subnet prefix,
+ * the default route) advertised while one of the two produces it, else
+ * withdrawn where the L3VNI is live (it is found by RD and prefix, and
+ * without a live L3VNI the VRF published none). A withdrawal of a route
+ * that was not published changes nothing.
+ */
+extern void bgp_evpn_hold_type5_reconcile(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p);
+
+#endif /* _FRR_BGP_EVPN_HOLD_H */

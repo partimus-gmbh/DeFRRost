@@ -46,6 +46,7 @@
 #include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_session_hold.h"
 #include "bgpd/bgp_vty.h"
+#include "bgpd/bgp_commit_hold.h"
 
 #define BGP_BASE "/frr-bgp:bgp"
 /* the tenants' object is their l3vpn entry */
@@ -2189,7 +2190,9 @@ static void bgp_model_interfaces_apply(const struct lyd_node *all)
  * each peer gets one session action at its end (bgp_session_hold.h). The
  * leaks are held as well (bgp_leak_hold.h): what the apply publishes is
  * published once, under the final policies, at the release, before the
- * sessions act.
+ * sessions act. Both, and the EVPN routes, by the
+ * outer hold of the transaction that bgp_model_commit_apply() takes around
+ * this (bgp_commit_hold.h).
  */
 static void bgp_model_tree_apply_held(const struct lyd_node *old, const struct lyd_node *new)
 {
@@ -2199,10 +2202,10 @@ static void bgp_model_tree_apply_held(const struct lyd_node *old, const struct l
 	/* the running tree indexed once for pass R */
 	struct bgp_model_tenant_index *old_idx;
 
-	bgp_session_hold_scope();
-	/* The RD indexes of the final tree, before anything ends or is made */
+	/* the sessions and the leaks are held by the outer hold of the transaction */
+	assert(bgp_commit_held());
+	/* the RD indexes of the final tree, before anything ends or is made */
 	bgp_model_evpn_reserve(new);
-	vpn_leak_hold_take();
 	/* the final policy of what stays, none of what ends */
 	old_idx = bgp_model_tenant_index_new(old);
 	bgp_model_leak_policies_apply(old_idx, new);
@@ -2222,7 +2225,6 @@ static void bgp_model_tree_apply_held(const struct lyd_node *old, const struct l
 	bgp_model_evpn_apply(new);
 	/* the neighbors of every instance after all rows */
 	bgp_model_instances_neighbors_apply(is, new);
-	vpn_leak_hold_release();
 }
 
 /*
@@ -2253,8 +2255,15 @@ static void bgp_model_commit_apply(const struct lyd_node *old, const struct lyd_
 	zlog_debug("BGP model: transaction %llu is applied once, by the finish of %s",
 		   (unsigned long long)transaction, xpath);
 	monotime(&start);
+	/*
+	 * one owner of the transaction: the outer hold
+	 * (sessions, leaks, EVPN) around everything the commit does, its
+	 * release the last act of the apply (bgp_commit_hold.h)
+	 */
+	bgp_commit_hold_take();
 	bgp_model_tree_apply_held(old, new);
-	/* The replays the apply needs, after the release of its hold */
+	bgp_commit_hold_release();
+	/* the replays the apply needs, after the release of its hold */
 	bgp_model_evpn_requests();
 	applied_in(&start, "the commit");
 }
@@ -2409,7 +2418,9 @@ static int bgp_model_defaults_change(void)
 
 	monotime(&start);
 	/* the apply of a commit, the running tree as old and new */
+	bgp_commit_hold_take(); /* a transaction of its own */
 	bgp_model_tree_apply_held(running_config->dnode, running_config->dnode);
+	bgp_commit_hold_release();
 	bgp_model_evpn_requests();
 	applied_in(&start, "the running tree under the new defaults");
 	return 0;
