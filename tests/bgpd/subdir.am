@@ -1254,3 +1254,42 @@ nodist_tests_bgpd_test_bgp_model_evpn_rules_SOURCES = \
 	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_model_evpn_rules.py
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_evpn_policy
+endif
+tests_bgpd_test_bgp_evpn_policy_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_evpn_policy_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_evpn_policy_LDADD = $(BGP_TEST_LDADD)
+# The generic frame's three stand-ins (test_bgp_cli_probe.c), then the
+# program's (test_bgp_evpn_policy.h says what each counts and which run).
+tests_bgpd_test_bgp_evpn_policy_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=event_cancel \
+	-Wl,--wrap=peer_clear_soft \
+	-Wl,--wrap=bgp_zebra_send_capabilities \
+	-Wl,--wrap=bgp_evpn_handle_rd_change \
+	-Wl,--wrap=bgp_evpn_install_routes \
+	-Wl,--wrap=bgp_evpn_uninstall_routes \
+	-Wl,--wrap=bgp_evpn_handle_export_rt_change \
+	-Wl,--wrap=bgp_evpn_flood_control_change \
+	-Wl,--wrap=bgp_zebra_advertise_subnet \
+	-Wl,--wrap=bgp_evpn_handle_vrf_rd_change \
+	-Wl,--wrap=update_advertise_vrf_routes \
+	-Wl,--wrap=update_routes_for_vni \
+	-Wl,--wrap=bgp_zebra_dup_addr_detection \
+	-Wl,--wrap=bgp_evpn_switch_ead_evi_rx \
+	-Wl,--wrap=bgp_evpn_switch_ead_evi_tx \
+	-Wl,--wrap=bgp_zebra_advertise_all_vni \
+	-Wl,--wrap=bgp_evpn_cleanup_on_disable \
+	-Wl,--wrap=bgp_evpn_handle_global_macvrf_soo_change \
+	-Wl,--wrap=bgp_evpn_mh_use_l3nhg_change \
+	-Wl,--wrap=bgp_evpn_mh_evi_per_es_frag_change \
+	# end
+tests_bgpd_test_bgp_evpn_policy_SOURCES = \
+	tests/bgpd/test_bgp_cli_probe.c \
+	tests/bgpd/test_bgp_cli_probe.h \
+	tests/bgpd/test_bgp_cli_process.c \
+	tests/bgpd/test_bgp_cli_process.h \
+	tests/bgpd/test_bgp_evpn_policy.c \
+	tests/bgpd/test_bgp_evpn_policy.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_evpn_policy.py
