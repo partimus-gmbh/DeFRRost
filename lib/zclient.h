@@ -240,7 +240,38 @@ typedef enum {
 	ZEBRA_EVPN_REPLAY_SYNC,
 	ZEBRA_REMOTE_MACIP_PEERS,
 	ZEBRA_EVPN_IRB_HOLD,
+	/*
+	 * bgpd asks for zebra's EVPN state. Body:
+	 * uint8 scope (enum zapi_evpn_replay_scope), uint32 vni (0: any, for
+	 * scope all and ip-vrf), and for scope ip-vrf the VRF name in
+	 * VRF_NAMSIZ bytes. zebra answers once it has read its configuration:
+	 * the state, then ZEBRA_EVPN_REPLAY_DONE with the scope and vni.
+	 */
+	ZEBRA_EVPN_REPLAY,
+	/*
+	 * The EVPN mode of bgpd: uint8 enum zapi_evpn_mode. bgpd sends it
+	 * first at every connect; a model bgpd then sends ZEBRA_EVPN_REPLAY of
+	 * scope all, which alone replays zebra's state at a connect.
+	 */
+	ZEBRA_EVPN_MODE,
 } zebra_message_types_t;
+
+/* ZEBRA_EVPN_MODE: where zebra takes EVPN on and the VNIs from. */
+enum zapi_evpn_mode {
+	ZAPI_EVPN_MODE_UNSET = 0,   /* zebra only: no bgpd stated one yet */
+	ZAPI_EVPN_MODE_CLASSIC = 1, /* ZEBRA_ADVERTISE_ALL_VNI and the policy messages */
+	ZAPI_EVPN_MODE_MODEL = 2,   /* frr-services */
+};
+
+/*
+ * ZEBRA_EVPN_REPLAY and ZEBRA_EVPN_REPLAY_DONE (body: uint8 complete,
+ * uint8 scope, uint32 vni).
+ */
+enum zapi_evpn_replay_scope {
+	ZAPI_EVPN_REPLAY_ALL = 0,
+	ZAPI_EVPN_REPLAY_L2VNI = 1,
+	ZAPI_EVPN_REPLAY_IPVRF = 2,
+};
 
 /*
  * ZEBRA_EVPN_IRB_HOLD: what the IRB sets hold with one MAC, a list in one

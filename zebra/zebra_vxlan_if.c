@@ -150,7 +150,7 @@ static int zebra_vxlan_if_del_vni(struct interface *ifp,
 	vni = vnip->vni;
 
 	/* L3-VNIs are only processed while EVPN is enabled. */
-	zl3vni = is_evpn_enabled() ? zl3vni_lookup(vni) : NULL;
+	zl3vni = zebra_evpn_on() ? zl3vni_lookup(vni) : NULL;
 	if (zl3vni) {
 
 		if (IS_ZEBRA_DEBUG_VXLAN)
@@ -224,7 +224,7 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 	struct interface *br_if;
 
 	/* Check if EVPN is enabled. */
-	if (!is_evpn_enabled())
+	if (!zebra_evpn_on())
 		return 0;
 
 	zif = ifp->info;
@@ -304,6 +304,9 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 
 		/* Update VNI hash. */
 		zevpn = zebra_evpn_lookup(vni);
+		/* a VNI not admitted has none */
+		if (!zevpn && !zebra_evpn_vni_admitted(vni))
+			return 0;
 		if (!zevpn) {
 			zlog_debug(
 				"Failed to find EVPN hash on update, IF %s(%u) VNI %u",
@@ -428,7 +431,7 @@ static int zebra_vxlan_if_add_vni(struct interface *ifp,
 	struct interface *br_if;
 
 	/* Check if EVPN is enabled. */
-	if (!is_evpn_enabled())
+	if (!zebra_evpn_on())
 		return 0;
 
 	zif = ifp->info;
@@ -470,8 +473,19 @@ static int zebra_vxlan_if_add_vni(struct interface *ifp,
 
 		/* Create or update EVPN hash. */
 		zevpn = zebra_evpn_lookup(vni);
-		if (!zevpn)
+		if (!zevpn) {
+			/*
+			 * Only an admitted VNI gets EVPN. One
+			 * admitted later is made then (zevpn_build_hash_table()).
+			 */
+			if (!zebra_evpn_vni_admitted(vni)) {
+				if (IS_ZEBRA_DEBUG_VXLAN)
+					zlog_debug("L2-VNI %u intf %s(%u) not admitted, no EVPN for it",
+						   vni, ifp->name, ifp->ifindex);
+				return 0;
+			}
 			zevpn = zebra_evpn_add(vni);
+		}
 
 		if (!ipaddr_is_same(&zevpn->local_vtep_ip, &vxl->vtep_ip) ||
 		    !IPV4_ADDR_SAME(&zevpn->mcast_grp, &vnip->mcast_grp)) {
@@ -919,7 +933,7 @@ int zebra_vxlan_if_vni_down(struct interface *ifp, struct zebra_vxlan_vni *vnip)
 	struct zebra_evpn *zevpn;
 
 	/* Check if EVPN is enabled. */
-	if (!is_evpn_enabled())
+	if (!zebra_evpn_on())
 		return 0;
 
 	zif = ifp->info;
@@ -942,6 +956,9 @@ int zebra_vxlan_if_vni_down(struct interface *ifp, struct zebra_vxlan_vni *vnip)
 
 		/* Locate hash entry; it is expected to exist. */
 		zevpn = zebra_evpn_lookup(vni);
+		/* unless the VNI is not admitted */
+		if (!zevpn && !zebra_evpn_vni_admitted(vni))
+			return 0;
 		if (!zevpn) {
 			zlog_debug(
 				"Failed to locate VNI hash at DOWN, IF %s(%u) VNI %u",
@@ -978,7 +995,7 @@ int zebra_vxlan_if_down(struct interface *ifp)
 	struct zebra_vxlan_vni_info *vni_info;
 
 	/* Check if EVPN is enabled. */
-	if (!is_evpn_enabled())
+	if (!zebra_evpn_on())
 		return 0;
 
 	zif = ifp->info;
@@ -1003,7 +1020,7 @@ int zebra_vxlan_if_vni_up(struct interface *ifp, struct zebra_vxlan_vni *vnip)
 	struct zebra_l3vni *zl3vni;
 
 	/* Check if EVPN is enabled. */
-	if (!is_evpn_enabled())
+	if (!zebra_evpn_on())
 		return 0;
 
 	zif = ifp->info;
@@ -1037,6 +1054,9 @@ int zebra_vxlan_if_vni_up(struct interface *ifp, struct zebra_vxlan_vni *vnip)
 
 		/* Locate hash entry; it is expected to exist. */
 		zevpn = zebra_evpn_lookup(vni);
+		/* unless the VNI is not admitted */
+		if (!zevpn && !zebra_evpn_vni_admitted(vni))
+			return 0;
 		if (!zevpn) {
 			zlog_debug(
 				"Failed to locate EVPN hash at UP, IF %s(%u) VNI %u",
@@ -1075,7 +1095,7 @@ int zebra_vxlan_if_up(struct interface *ifp)
 	struct zebra_vxlan_vni_info *vni_info;
 
 	/* Check if EVPN is enabled. */
-	if (!is_evpn_enabled())
+	if (!zebra_evpn_on())
 		return 0;
 
 	zif = ifp->info;

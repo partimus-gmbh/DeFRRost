@@ -481,6 +481,21 @@ void zebra_evpn_update_all_es(struct zebra_evpn *zevpn)
 		zebra_evpn_es_evi_re_eval_send_to_client(es_evi);
 }
 
+/*
+ * A replay of the L2VNI (zebra_evpn_replay_to_client()): send every ES-EVI
+ * of zevpn that BGP has (READY) again. Its READY flag does not change, so
+ * zebra_evpn_update_all_es() would send nothing.
+ */
+void zebra_evpn_es_evi_resend_ready(struct zebra_evpn *zevpn)
+{
+	struct zebra_evpn_es_evi *es_evi;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(zevpn->local_es_evi_list, node, es_evi))
+		if (es_evi->flags & ZEBRA_EVPNES_EVI_READY_FOR_BGP)
+			zebra_evpn_es_evi_send_to_client(es_evi->es, zevpn, true /* add */);
+}
+
 /*****************************************************************************/
 /* Access broadcast domains (BD)
  * 1. These broadcast domains can be VLAN aware (in which case
@@ -2899,7 +2914,11 @@ static int zebra_evpn_es_evi_send_to_client(struct zebra_evpn_es *es,
 				es->esi_str, zevpn->vni,
 				zebra_route_string(client->proto));
 
-	client->local_es_add_cnt++;
+	/* counted as ES-EVIs (show zebra client), not as ESs */
+	if (add)
+		client->local_es_evi_add_cnt++;
+	else
+		client->local_es_evi_del_cnt++;
 	return zserv_send_message(client, s);
 }
 

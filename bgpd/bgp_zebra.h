@@ -160,6 +160,12 @@ extern int bgp_zebra_update(struct bgp *bgp, afi_t afi, safi_t safi,
 extern int bgp_zebra_stale_timer_update(struct bgp *bgp);
 /* Ask zebra to echo everything sent so far, see bgp_evpn_zebra_replay_done() */
 extern void bgp_zebra_evpn_replay_sync(struct bgp *bgp);
+/*
+ * Ask zebra to replay its EVPN state of scope (enum zapi_evpn_replay_scope):
+ * all, the L2VNI vni, or the IP-VRF of the VRF vrf_name (vni 0: its L3VNI,
+ * whatever it is). Answered by ZEBRA_EVPN_REPLAY_DONE.
+ */
+extern void bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name);
 extern int bgp_zebra_srv6_manager_get_locator_chunk(const char *name);
 extern int bgp_zebra_srv6_manager_release_locator_chunk(const char *name);
 extern int bgp_zebra_srv6_manager_get_locator(const char *name);
