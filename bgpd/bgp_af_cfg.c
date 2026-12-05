@@ -104,6 +104,7 @@ enum bgp_cfg_result bgp_af_network_set(struct bgp *bgp, afi_t afi, safi_t safi,
 	struct bgp_dest *dest;
 	struct bgp_table *table;
 	uint8_t need_update = 0;
+	bool backdoor_changed = false;
 
 	if (safi == SAFI_MPLS_VPN || safi == SAFI_EVPN) {
 		/* kept: the lock of the lookup is never given back */
@@ -133,6 +134,7 @@ enum bgp_cfg_result bgp_af_network_set(struct bgp *bgp, afi_t afi, safi_t safi,
 		/* Check previous routes are installed into BGP.  */
 		if (bgp_static->valid && bgp_static->backdoor != backdoor)
 			need_update = 1;
+		backdoor_changed = !!bgp_static->backdoor != !!backdoor;
 
 		bgp_static->backdoor = backdoor;
 
@@ -174,6 +176,7 @@ enum bgp_cfg_result bgp_af_network_set(struct bgp *bgp, afi_t afi, safi_t safi,
 		bgp_dest_unlock_node(dest);
 	} else {
 		/* New configuration. */
+		backdoor_changed = !!backdoor;
 		bgp_static = bgp_static_new();
 		bgp_static->backdoor = backdoor;
 		bgp_static->valid = 0;
@@ -218,6 +221,15 @@ enum bgp_cfg_result bgp_af_network_set(struct bgp *bgp, afi_t afi, safi_t safi,
 	if (!bgp_static->backdoor)
 		bgp_static_update(bgp, p, bgp_static, afi, safi);
 
+	/*
+	 * A backdoor gives the routes of p from peers the local distance
+	 * (bgp_distance_apply()): zebra gets the one it holds again. Where
+	 * the network's own path takes over or gives way, the best path
+	 * selection sends what changes.
+	 */
+	if (backdoor_changed)
+		bgp_zebra_announce_prefix(bgp, afi, safi, p);
+
 	return BGP_CFG_OK;
 }
 
@@ -232,6 +244,7 @@ enum bgp_cfg_result bgp_af_network_unset(struct bgp *bgp, afi_t afi, safi_t safi
 	struct bgp_dest *pdest;
 	struct bgp_dest *dest;
 	struct bgp_table *table;
+	bool backdoor;
 
 	if (safi == SAFI_MPLS_VPN || safi == SAFI_EVPN) {
 		/* kept: the lock of the lookup is never given back */
@@ -252,6 +265,7 @@ enum bgp_cfg_result bgp_af_network_unset(struct bgp *bgp, afi_t afi, safi_t safi
 		return ret;
 
 	bgp_static = bgp_dest_get_bgp_static_info(dest);
+	backdoor = bgp_static && bgp_static->backdoor;
 	if (bgp_static) {
 		ret = bgp_af_network_unset_match_rule(label_index, bgp_static->label_index, rmap,
 						      bgp_static->rmap.name, out);
@@ -276,6 +290,10 @@ enum bgp_cfg_result bgp_af_network_unset(struct bgp *bgp, afi_t afi, safi_t safi
 	dest = bgp_dest_unlock_node(dest);
 	assert(dest);
 	bgp_dest_unlock_node(dest);
+
+	/* the routes of p from peers lose the local distance of the backdoor */
+	if (backdoor)
+		bgp_zebra_announce_prefix(bgp, afi, safi, p);
 
 	return BGP_CFG_OK;
 }

@@ -1784,12 +1784,37 @@ enum zclient_send_status bgp_zebra_announce_actual(struct bgp_dest *dest,
 }
 
 
+/* The selected path of dest to zebra again, where zebra takes it. */
+static void bgp_zebra_announce_dest(struct bgp *bgp, afi_t afi, safi_t safi, struct bgp_dest *dest)
+{
+	struct bgp_path_info *pi;
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED) && bgp_zebra_announce_eligible(pi)) {
+			bool is_add = true;
+
+			if (bgp->table_map[afi][safi].name) {
+				struct attr local_attr;
+				struct bgp_path_info local_info = *pi;
+
+				bgp_attr_dup_into(&local_attr, pi->attr);
+
+				local_info.attr = &local_attr;
+
+				is_add = bgp_table_map_apply(bgp->table_map[afi][safi].map,
+							     bgp_dest_get_prefix(dest),
+							     &local_info);
+			}
+
+			bgp_zebra_route_install(dest, pi, bgp, is_add, NULL, false);
+		}
+}
+
 /* Announce all routes of a table to zebra */
 void bgp_zebra_announce_table(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	struct bgp_dest *dest;
 	struct bgp_table *table;
-	struct bgp_path_info *pi;
 
 	/* Don't try to install if we're not connected to Zebra or Zebra doesn't
 	 * know of this instance.
@@ -1802,26 +1827,26 @@ void bgp_zebra_announce_table(struct bgp *bgp, afi_t afi, safi_t safi)
 		return;
 
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest))
-		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-			if (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED) &&
-			    bgp_zebra_announce_eligible(pi)) {
-				bool is_add = true;
+		bgp_zebra_announce_dest(bgp, afi, safi, dest);
+}
 
-				if (bgp->table_map[afi][safi].name) {
-					struct attr local_attr;
-					struct bgp_path_info local_info = *pi;
+/*
+ * The route of p of a family that zebra installs, to zebra again: what
+ * zebra gets of it depends on a setting that changed (the distance of a
+ * backdoor network), not on the path, so no best path selection sends it.
+ */
+void bgp_zebra_announce_prefix(struct bgp *bgp, afi_t afi, safi_t safi, const struct prefix *p)
+{
+	struct bgp_dest *dest;
 
-					bgp_attr_dup_into(&local_attr, pi->attr);
-
-					local_info.attr = &local_attr;
-
-					is_add = bgp_table_map_apply(bgp->table_map[afi][safi].map,
-								     bgp_dest_get_prefix(dest),
-								     &local_info);
-				}
-
-				bgp_zebra_route_install(dest, pi, bgp, is_add, NULL, false);
-			}
+	if (!bgp_fibupd_safi(safi) || !bgp_zclient || !bgp_install_info_to_zebra(bgp) ||
+	    !bgp->rib[afi][safi])
+		return;
+	dest = bgp_node_lookup(bgp->rib[afi][safi], p);
+	if (!dest)
+		return;
+	bgp_zebra_announce_dest(bgp, afi, safi, dest);
+	bgp_dest_unlock_node(dest);
 }
 
 /* Announce routes of any bgp subtype of a table to zebra */
