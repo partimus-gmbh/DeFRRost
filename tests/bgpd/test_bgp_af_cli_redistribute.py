@@ -44,6 +44,7 @@ CASES = [
     "redistribute table-direct 254",
     "redistribute table-direct 255 in the router node",
     "redistribute table-direct 100 in RED",
+    "redistribute table-direct 100 in RED given twice",
     "redistribute ospf 1 in RED, given in the default instance first",
     "no redistribute ospf 1 in RED, given in both instances",
     "redistribute ospf 1 after its removal in RED",
