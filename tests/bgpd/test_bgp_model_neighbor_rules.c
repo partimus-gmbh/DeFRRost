@@ -384,9 +384,9 @@ static void walk_cases(void)
 		  BGP("\"neighbor\":[" NEIGHBOR_REMOTE
 		      ",\"address-family\":{\"link-state\":{\"admin-state\":\"enable\"}}}]"),
 		  "/address-family/link-state/admin-state");
-	not_built("walk: a leaf-list of the session leaves is not built",
-		  BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"discard-attributes\":[5]}]"),
-		  "/frr-bgp:bgp/neighbor[address='192.0.2.2']/discard-attributes");
+	/* the only leaf-lists below neighbor are built */
+	accepted("walk: a leaf-list of the session leaves is built",
+		 BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"discard-attributes\":[5]}]"));
 	not_built("walk: an interface neighbor",
 		  BGP("\"interface-neighbor\":[{\"interface\":\"eth0\","
 		      "\"remote-as\":\"external\"}]"),
@@ -444,6 +444,183 @@ static void walk_cases(void)
 		    "\"ipv6-labeled-unicast\":{\"admin-state\":\"enable\"}}}]"),
 		"neighbor 192.0.2.2: " BOTH("ipv6", "IPv6"));
 }
+
+/*
+ * The other session leaves: the sort of a neighbor, the rules of
+ * the attribute lists on values, against the lists of bgp_neighbor_cfg.c,
+ * and on trees.
+ */
+
+#define SESSION_BOTH(code)                                                                          \
+	code " is in discard-attributes and in treat-as-withdraw-attributes: a received attribute " \
+	     "is discarded or makes the route withdrawn, not both"
+
+/* The codes bgp_neighbor_path_attribute_fixed() and _ebgp_only() name. */
+static const uint8_t session_fixed[] = { 1, 2, 3, 4, 14, 15, 16, 35 };
+static const uint8_t session_external_only[] = { 5, 9, 10 };
+
+static bool session_listed(const uint8_t *codes, size_t count, unsigned int code)
+{
+	size_t i;
+
+	for (i = 0; i < count; i++)
+		if (codes[i] == code)
+			return true;
+	return false;
+}
+
+/* bgp_model_not_external() answers want (NULL: external). */
+static bool sort_is(uint32_t instance_as, uint32_t confederation, bool member,
+		    const char *remote_as, uint32_t local_as, const char *want)
+{
+	const char *got = bgp_model_not_external(instance_as, confederation, member, remote_as,
+						 local_as);
+
+	if (!got || !want)
+		return got == want;
+	return !strcmp(got, want);
+}
+
+static void session_value_cases(void)
+{
+	bool external_ok = true, other_ok = true, fixed, external_only;
+	char text[512] = "";
+	unsigned int code;
+
+	for (code = 1; code <= 255; code++) {
+		fixed = session_listed(session_fixed, array_size(session_fixed), code);
+		external_only = session_listed(session_external_only,
+					       array_size(session_external_only), code);
+		if (bgp_model_attribute_refused("discard-attributes", code, NULL, text,
+						sizeof(text)) != fixed)
+			external_ok = false;
+		if (bgp_model_attribute_refused("treat-as-withdraw-attributes", code,
+						"the session is internal", text,
+						sizeof(text)) != (fixed || external_only))
+			other_ok = false;
+	}
+	check("rule attributes: an external neighbor lists every code but the fixed ones",
+	      external_ok);
+	check("rule attributes: another neighbor lists no fixed and no external-only code",
+	      other_ok);
+	check("rule attributes: the text of a fixed code",
+	      bgp_model_attribute_refused("discard-attributes", 2, NULL, text, sizeof(text)) &&
+		      !strcmp(text,
+			      "discard-attributes: 2 (AS_PATH) cannot be listed: BGP needs the attribute"));
+	check("rule attributes: the text of an external-only code",
+	      bgp_model_attribute_refused("treat-as-withdraw-attributes", 5,
+					  "the session is internal", text, sizeof(text)) &&
+		      !strcmp(text,
+			      "treat-as-withdraw-attributes: 5 (LOCAL_PREF) is for an external "
+			      "neighbor only: the session is internal"));
+	check("rule attributes: a code in one list",
+	      !bgp_model_attribute_both_refused(8, true, false, text, sizeof(text)) &&
+		      !bgp_model_attribute_both_refused(8, false, true, text, sizeof(text)));
+	check("rule attributes: a code in both lists",
+	      bgp_model_attribute_both_refused(8, true, true, text, sizeof(text)) &&
+		      !strcmp(text, SESSION_BOTH("8")));
+
+	check("sort: external, internal and auto by name",
+	      sort_is(65001, 0, false, "external", 0, NULL) &&
+		      sort_is(65001, 0, false, "internal", 0, "the session is internal") &&
+		      sort_is(65001, 0, false, "auto", 0,
+				 "remote-as auto leaves the kind of session to the peer's OPEN"));
+	check("sort: a number against the instance's AS",
+	      sort_is(65001, 0, false, "65002", 0, NULL) &&
+		      sort_is(65001, 0, false, "65001", 0, "the session is internal"));
+	check("sort: local-as replaces the instance's AS",
+	      sort_is(65001, 0, false, "65002", 65002, "the session is internal") &&
+		      sort_is(65001, 0, false, "65001", 65100, NULL));
+	check("sort: no AS of the instance",
+	      sort_is(0, 0, false, "65002", 0, "the instance has no AS"));
+	check("sort: a member of the confederation",
+	      sort_is(65001, 100, true, "65002", 0,
+			 "the session is to a member of the confederation"));
+	check("sort: outside the confederation, by its identifier",
+	      sort_is(65001, 100, false, "65003", 0, NULL));
+	check("sort: the own member AS and the identifier are internal",
+	      sort_is(65001, 100, false, "65001", 0, "the session is internal") &&
+		      sort_is(65001, 100, false, "100", 0, "the session is internal"));
+}
+
+/* r2 in G, which writes the leaves of group; r2 writes the leaves of member. */
+#define SESSION_MEMBER(group, member)                                                             \
+	BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002" group "}],"                     \
+	    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"" member "}]")
+
+static void session_walk_cases(void)
+{
+	struct lyd_node *tree;
+	struct bgp_model_layers n2;
+	const struct lyd_node *from;
+	char items[64];
+
+	accepted("session walk: every session leaf at a group and a member",
+		 SESSION_MEMBER(",\"graceful-restart\":{\"mode\":\"restarter\"},\"graceful-shutdown\":true,"
+				"\"wait-for-rpki-cache\":true,\"suppress-routes-with-peer-as\":true,"
+				"\"send-next-hop-characteristics\":true,"
+				"\"link-bandwidth-encoding\":\"uint32\",\"extended-link-bandwidth\":true,"
+				"\"link-state-local-link-id\":7,\"link-state-remote-link-id\":9,"
+				"\"advertise-routes-back\":false,\"discard-attributes\":[8,5],"
+				"\"treat-as-withdraw-attributes\":[32]",
+				",\"graceful-restart\":{\"mode\":\"disable\"},\"graceful-shutdown\":false,"
+				"\"wait-for-rpki-cache\":false,\"suppress-routes-with-peer-as\":false,"
+				"\"send-next-hop-characteristics\":false,"
+				"\"link-bandwidth-encoding\":\"ieee-floating-point\","
+				"\"extended-link-bandwidth\":false,\"link-state-local-link-id\":8,"
+				"\"link-state-remote-link-id\":10,\"advertise-routes-back\":true,"
+				"\"discard-attributes\":[9],\"treat-as-withdraw-attributes\":[33]"));
+	accepted("session walk: the member's list replaces the group's, a code of the group moves",
+		 SESSION_MEMBER(",\"discard-attributes\":[8]",
+				",\"discard-attributes\":[32],\"treat-as-withdraw-attributes\":[8]"));
+	refused("session walk: a code of the group's list in the member's other list",
+		SESSION_MEMBER(",\"discard-attributes\":[8]",
+			       ",\"treat-as-withdraw-attributes\":[8]"),
+		"neighbor 192.0.2.2: " SESSION_BOTH("8"));
+	refused("session walk: a fixed code of the group",
+		SESSION_MEMBER(",\"treat-as-withdraw-attributes\":[35]", ""),
+		"neighbor 192.0.2.2: treat-as-withdraw-attributes: 35 (OTC) cannot be listed: BGP "
+		"needs the attribute");
+	refused("session walk: an external-only code of an internal neighbor",
+		BGP("\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65001,"
+		    "\"discard-attributes\":[9]}]"),
+		"neighbor 192.0.2.2: discard-attributes: 9 (ORIGINATOR_ID) is for an external "
+		"neighbor only: the session is internal");
+	refused("session walk: an external-only code of remote-as auto",
+		BGP("\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":\"auto\","
+		    "\"discard-attributes\":[10]}]"),
+		"neighbor 192.0.2.2: discard-attributes: 10 (CLUSTER_LIST) is for an external "
+		"neighbor only: remote-as auto leaves the kind of session to the peer's OPEN");
+	refused("session walk: an external-only code toward a member of the confederation",
+		BGP("\"confederation\":{\"identifier\":100,\"member-as\":[65002]},"
+		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"
+		    "\"discard-attributes\":[5]}]"),
+		"neighbor 192.0.2.2: discard-attributes: 5 (LOCAL_PREF) is for an external "
+		"neighbor only: the session is to a member of the confederation");
+	accepted("session walk: an external-only code of remote-as external",
+		 BGP("\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":\"external\","
+		     "\"treat-as-withdraw-attributes\":[5,9,10]}]"));
+	accepted("session walk: an overlap at a peer-group without members",
+		 BGP("\"peer-group\":[{\"name\":\"G\",\"discard-attributes\":[8],"
+		     "\"treat-as-withdraw-attributes\":[8]}]"));
+
+	/* the resolver on the new leaves: the member's own mode, the group's list whole */
+	tree = tree_of(SESSION_MEMBER(",\"graceful-restart\":{\"mode\":\"helper\"},"
+				      "\"discard-attributes\":[8,32]",
+				      ",\"graceful-restart\":{\"mode\":\"disable\"}"));
+	layers_of_entry(tree, NEIGHBOR("192.0.2.2"), &n2);
+	check("session resolve: the member's graceful-restart mode over the group's",
+	      bgp_model_inherited(&n2, "graceful-restart/mode") == n2.own &&
+		      bgp_model_inherited_is(&n2, "graceful-restart/mode", "disable", "helper"));
+	from = bgp_model_inherited(&n2, "discard-attributes");
+	items_of(from, "discard-attributes", items, sizeof(items));
+	check("session resolve: the group's list where the member has no item",
+	      from == n2.group && !strcmp(items, "8 32"));
+	check("session resolve: no list where no layer has an item",
+	      !bgp_model_inherited(&n2, "treat-as-withdraw-attributes"));
+	yang_dnode_free(tree);
+}
+
 
 /*
  * The spelling of a neighbor's address and the name of a peer-group, and a
@@ -743,6 +920,8 @@ int main(int argc, char **argv)
 	value_rule_cases();
 	walk_cases();
 	address_name_cases();
+	session_value_cases();
+	session_walk_cases();
 	table_cases();
 	schema_cases("schema: every leaf below neighbor is built or refused by its path",
 		     "/frr-bgp:bgp/neighbor", NEIGHBOR("192.0.2.2"));
