@@ -145,19 +145,21 @@ BOTH_V6 = {
 # The data of a merge below /frr-bgp:bgp and the text it is refused with.
 # A not-built refusal names the path of the leaf: the leaf is checked by
 # its last part, the path in front of it is libyang's.
+# outbound-route-filter is refused (weight is built)
+ORF = {"outbound-route-filter": "receive"}
 REFUSED = [
     (
-        {"neighbor": neighbor(**{"address-family": {"ipv6-unicast": {"weight": 10}}})},
-        "/weight: " + NOT_BUILT,
+        {"neighbor": neighbor(**{"address-family": {"ipv6-unicast": ORF}})},
+        "/outbound-route-filter: " + NOT_BUILT,
     ),
     # a family leaf of G
     (
-        {"peer-group": group(**{"address-family": {"ipv4-unicast": {"weight": 10}}})},
-        "/weight: " + NOT_BUILT,
+        {"peer-group": group(**{"address-family": {"ipv4-unicast": ORF}})},
+        "/outbound-route-filter: " + NOT_BUILT,
     ),
     (
-        {"neighbor": neighbor(**{"address-family": {"ipv4-unicast": {"weight": 10}}})},
-        "/weight: " + NOT_BUILT,
+        {"neighbor": neighbor(**{"address-family": {"ipv4-unicast": ORF}})},
+        "/outbound-route-filter: " + NOT_BUILT,
     ),
     (
         {
@@ -165,18 +167,19 @@ REFUSED = [
                 {
                     "interface": "r1-eth0",
                     "remote-as": "external",
-                    "address-family": {"ipv4-unicast": {"weight": 10}},
+                    "address-family": {"ipv4-unicast": ORF},
                 }
             ]
         },
-        "/weight: " + NOT_BUILT,
+        "/outbound-route-filter: " + NOT_BUILT,
     ),
     (
         {"dynamic-neighbors": {"range": [RANGE]}},
         "/peer-group: " + NOT_BUILT,
     ),
-    # the neighbors and peer-groups of a view are built: the case takes a leaf
-    # of a view's neighbor that bgpd does not build
+    # a leaf of a view's neighbor that bgpd does not build (the neighbors
+    # and peer-groups of a view are built)
+    # weight is built, outbound-route-filter instead
     (
         {
             "view": view(
@@ -184,12 +187,12 @@ REFUSED = [
                     {
                         "address": "192.0.2.3",
                         "remote-as": 65003,
-                        "address-family": {"ipv4-unicast": {"weight": 10}},
+                        "address-family": {"ipv4-unicast": ORF},
                     }
                 ]
             )
         },
-        "/weight: " + NOT_BUILT,
+        "/outbound-route-filter: " + NOT_BUILT,
     ),
     (
         {

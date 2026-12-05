@@ -24,11 +24,16 @@
 #include "lib_vty.h"
 #include "northbound.h"
 #include "printfrr.h"
+#include "privs.h"
 #include "vty.h"
 #include "yang.h"
 #include "yang_wrappers.h"
 
 #include "bgpd/bgp_model.h"
+#include "bgpd/bgp_model_neighbor.h"
+
+/* bgp_model_neighbor_af_family() comes with bgpd's objects, which need it */
+struct zebra_privs_t bgpd_privs = {};
 
 #define NOT_BUILT "this setting is not built yet in bgpd, remove it from the configuration"
 
@@ -409,19 +414,23 @@ static void walk_cases(void)
 		     "}]"));
 	accepted("walk: an empty peer-group of the base instance",
 		 BGP("\"peer-group\":[{\"name\":\"G\"}]"));
+	/* outbound-route-filter is not built */
 	not_built("walk: a neighbor leaf that is not built",
-		  BGP("\"neighbor\":[" NEIGHBOR_REMOTE
-		      ",\"address-family\":{\"ipv6-unicast\":{\"weight\":10}}}]"),
-		  "/frr-bgp:bgp/neighbor[address='192.0.2.2']/address-family/ipv6-unicast/weight");
-	/* tcp-md5-password is built, so the case takes a family leaf of a group */
+		  BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{\"ipv6-unicast\":"
+		      "{\"outbound-route-filter\":\"receive\"}}}]"),
+		  "/frr-bgp:bgp/neighbor[address='192.0.2.2']/address-family/ipv6-unicast"
+		  "/outbound-route-filter");
+	/* a family leaf of a group that is not built */
 	not_built("walk: a peer-group leaf that is not built",
-		  BGP("\"peer-group\":[{\"name\":\"G\","
-		      "\"address-family\":{\"ipv4-unicast\":{\"weight\":10}}}]"),
-		  "/frr-bgp:bgp/peer-group[name='G']/address-family/ipv4-unicast/weight");
+		  BGP("\"peer-group\":[{\"name\":\"G\",\"address-family\":{\"ipv4-unicast\":"
+		      "{\"outbound-route-filter\":\"receive\"}}}]"),
+		  "/frr-bgp:bgp/peer-group[name='G']/address-family/ipv4-unicast"
+		  "/outbound-route-filter");
 	not_built("walk: a family leaf that is not built",
-		  BGP("\"neighbor\":[" NEIGHBOR_REMOTE
-		      ",\"address-family\":{\"ipv4-unicast\":{\"weight\":10}}}]"),
-		  "/frr-bgp:bgp/neighbor[address='192.0.2.2']/address-family/ipv4-unicast/weight");
+		  BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{\"ipv4-unicast\":"
+		      "{\"outbound-route-filter\":\"receive\"}}}]"),
+		  "/frr-bgp:bgp/neighbor[address='192.0.2.2']/address-family/ipv4-unicast"
+		  "/outbound-route-filter");
 	not_built("walk: a family admin-state neighbor-defaults has not",
 		  BGP("\"neighbor\":[" NEIGHBOR_REMOTE
 		      ",\"address-family\":{\"link-state\":{\"admin-state\":\"enable\"}}}]"),
@@ -432,9 +441,10 @@ static void walk_cases(void)
 	/* interface neighbors are built, leaf by leaf as the neighbors */
 	not_built("walk: an interface neighbor leaf that is not built",
 		  BGP("\"interface-neighbor\":[{\"interface\":\"eth0\","
-		      "\"remote-as\":\"external\","
-		      "\"address-family\":{\"ipv6-unicast\":{\"weight\":10}}}]"),
-		  "/frr-bgp:bgp/interface-neighbor[interface='eth0']/address-family/ipv6-unicast/weight");
+		      "\"remote-as\":\"external\",\"address-family\":{\"ipv6-unicast\":"
+		      "{\"outbound-route-filter\":\"receive\"}}}]"),
+		  "/frr-bgp:bgp/interface-neighbor[interface='eth0']/address-family/ipv6-unicast"
+		  "/outbound-route-filter");
 	not_built("walk: a range of dynamic neighbors",
 		  BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"}],"
 		      "\"dynamic-neighbors\":{\"range\":[{\"prefix\":\"192.0.2.0/24\","
@@ -1144,6 +1154,11 @@ static void schema_cases(const char *name, const char *list_path, const char *en
 	char path[XPATH_MAXLEN], errmsg[1024];
 	bool ok = true, built, is_refused;
 	size_t leaves = 0;
+	/* the rows that are leaves of list: a view's neighbor lacks those of base-only families */
+	size_t rows = 0, i;
+
+	for (i = 0; list && i < bgp_model_neighbor_leaves_count; i++)
+		rows += is_leaf(schema_at(list, bgp_model_neighbor_leaves[i].path));
 
 	assert(list);
 	LYSC_TREE_DFS_BEGIN(list, node)
@@ -1162,6 +1177,10 @@ static void schema_cases(const char *name, const char *list_path, const char *en
 				bgp_model_instance_rules(config, NULL, errmsg, sizeof(errmsg));
 				nb_config_free(config);
 				is_refused = strstr(errmsg, NOT_BUILT) && strstr(errmsg, path);
+				/* a setting bgpd has in other families only */
+				if (!is_refused)
+					is_refused = strstr(errmsg, BGP_MODEL_NOT_OF_FAMILY) &&
+						     strstr(errmsg, path);
 				if (is_refused == built) {
 					printf("%s: %s, the rules said '%s'\n", path,
 					       built ? "built" : "not built", errmsg);
@@ -1172,7 +1191,8 @@ static void schema_cases(const char *name, const char *list_path, const char *en
 		LYSC_TREE_DFS_END(list, node);
 	}
 	printf("%zu leaves below %s\n", leaves, list_path);
-	check(name, ok && leaves > bgp_model_neighbor_leaves_count);
+	/* the rows of list, not the whole table */
+	check(name, ok && leaves > rows);
 }
 
 #define OPTIONS_ONLY                                                                                 \
@@ -1496,11 +1516,12 @@ static void view_cases(void)
 			   "\"admin-state\":\"disable\"}],"
 			   "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","
 			   "\"admin-state\":\"enable\",\"transport\":{\"passive-mode\":true}}]")));
+	/* outbound-route-filter is not built */
 	not_built("view: a neighbor leaf of a view that is not built",
-		  BGP(VIEW1("\"neighbor\":[" NEIGHBOR_REMOTE
-			    ",\"address-family\":{\"ipv4-unicast\":{\"weight\":10}}}]")),
+		  BGP(VIEW1("\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{\"ipv4-unicast\":"
+			    "{\"outbound-route-filter\":\"receive\"}}}]")),
 		  "view v1: /frr-bgp:bgp/view[name='v1']/neighbor[address='192.0.2.2']"
-		  "/address-family/ipv4-unicast/weight");
+		  "/address-family/ipv4-unicast/outbound-route-filter");
 	refused("view: a member resolves the peer-group of its view, not the base instance's",
 		BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"}]," VIEW1(
 			"\"peer-group\":[{\"name\":\"G\"}],"
@@ -1535,6 +1556,407 @@ static void view_cases(void)
 				 "\"neighbor\":[{\"address\":\"192.0.2.4\",\"remote-as\":65004}]")));
 }
 
+/*
+ * The settings of a neighbor in its families: the units below a
+ * family, the rules on values and on trees, the next hop bgpd holds, and
+ * the leaves of a family that another family has (not of the family).
+ */
+
+/* The rules refuse the tree of json as not of the family, by a path that holds leaf. */
+static void not_of_family(const char *name, const char *json, const char *leaf)
+{
+	char errmsg[1024];
+	bool ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_ERR_VALIDATION &&
+		  strstr(errmsg, leaf) && strstr(errmsg, BGP_MODEL_NOT_OF_FAMILY);
+
+	if (!ok)
+		printf("got '%s' where '%s: %s' was due\n", errmsg, leaf, BGP_MODEL_NOT_OF_FAMILY);
+	check(name, ok);
+}
+
+/* Every leaf of the family settings by the families that have it; rr: route-reflector-client. */
+#define FAMILY_EVERY(rr)                                                                          \
+	"\"route-reflector-client\":" rr ",\"route-server-client\":true,"                         \
+	"\"keep-pre-policy-routes\":true,"                                                        \
+	"\"send-unchanged\":{\"as-path\":true,\"next-hop\":true,\"med\":true}"
+#define FAMILY_ROUTES                                                                             \
+	",\"next-hop-self\":{\"enabled\":false,\"force\":false},\"allow-own-as\":\"origin\","     \
+	"\"site-of-origin\":{\"as2\":{\"global-admin\":65002,\"local-admin\":7}}"
+/* sort: the leaves of an external session only, or none */
+#define FAMILY_TABLES(sort)                                                                       \
+	",\"send-community\":{\"standard\":false,\"extended\":true,\"large\":false,"              \
+	"\"extended-rpki\":true},\"weight\":100,\"advertised-prefix-limit\":50" sort
+#define FAMILY_EXTERNAL ",\"remove-private-as\":\"all\",\"as-override\":true"
+#define FAMILY_DAMP(half, reuse, suppress)                                                        \
+	"\"dampening\":{\"enabled\":true,\"half-life\":" half ",\"reuse-threshold\":" reuse       \
+	",\"suppress-threshold\":" suppress ",\"max-suppress-time\":20}"
+#define FAMILY_UNICAST                                                                            \
+	",\"default-originate\":{\"enabled\":true},\"upa\":true," FAMILY_DAMP("5", "500", "1500")
+#define FAMILY_VPN	       ",\"accept-own\":true,\"encapsulation-srv6\":true,\"encapsulation-mpls\":true"
+#define FAMILY_UNICAST_ENTRY(rr, sort) "{" FAMILY_EVERY(rr) FAMILY_ROUTES FAMILY_TABLES(sort) FAMILY_UNICAST
+/* clang-format off */
+#define FAMILY_FAMILIES(rr, sort)                                                                     \
+	"\"address-family\":{"                                                                    \
+	"\"ipv4-unicast\":" FAMILY_UNICAST_ENTRY(rr, sort) "},"                                                   \
+	"\"ipv4-multicast\":" FAMILY_UNICAST_ENTRY(rr, sort) "},"                                                 \
+	"\"ipv4-labeled-unicast\":" FAMILY_UNICAST_ENTRY(rr, sort) "},"                                           \
+	"\"ipv6-unicast\":" FAMILY_UNICAST_ENTRY(rr, sort) ",\"link-local-next-hop-unchanged\":true},"            \
+	"\"ipv6-multicast\":" FAMILY_UNICAST_ENTRY(rr, sort) "},"                                                 \
+	"\"ipv6-labeled-unicast\":" FAMILY_UNICAST_ENTRY(rr, sort) "},"                                           \
+	"\"ipv4-vpn\":{" FAMILY_EVERY(rr) FAMILY_ROUTES FAMILY_TABLES(sort) FAMILY_VPN "},"                       \
+	"\"ipv6-vpn\":{" FAMILY_EVERY(rr) FAMILY_ROUTES FAMILY_TABLES(sort) FAMILY_VPN "},"                       \
+	"\"ipv4-flowspec\":{" FAMILY_EVERY(rr) "},"                                                   \
+	"\"ipv6-flowspec\":{" FAMILY_EVERY(rr) "},"                                                   \
+	"\"l2vpn-evpn\":{" FAMILY_EVERY(rr) FAMILY_ROUTES "}}"
+/* G with remote-as remote and its member 192.0.2.2, both with N7_FAMILIES(rr, sort) */
+#define FAMILY_EVERYWHERE(remote, rr, sort)                                                           \
+	BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":" remote ","                          \
+	    FAMILY_FAMILIES(rr, sort) "}],"                                                           \
+	    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","                      \
+	    FAMILY_FAMILIES(rr, sort) "}]")
+/* clang-format on */
+
+/* The member 192.0.2.2 of G with remote-as remote at G, the family leaves group and own. */
+#define FAMILY_MEMBER(remote, group, own)                                                         \
+	BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":" remote ",\"address-family\":{" group \
+	    "}}],"                                                                                \
+	    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","                      \
+	    "\"address-family\":{" own "}}]")
+
+#define FAMILY_PREFIX "neighbor 192.0.2.2: address-family/"
+#define FAMILY_NOT_INTERNAL(family, why)                                                          \
+	FAMILY_PREFIX family "/route-reflector-client needs an internal session, " why
+#define FAMILY_NOT_EXTERNAL(family, leaf, why)                                                    \
+	FAMILY_PREFIX family "/" leaf " needs an external session, " why
+#define FAMILY_BOTH_NEXT_HOP(family, which)                                                       \
+	FAMILY_PREFIX family                                                                      \
+		"/send-unchanged/next-hop is true beside next-hop-self/" which                    \
+		" true: the next hop is sent as received or as this router's address, not both"
+
+/* G writes a site-of-origin and dampening, the member some of its own. */
+/* clang-format off */
+static const char family_layered[] = FAMILY_MEMBER(
+	"65002",
+	"\"ipv4-unicast\":{\"site-of-origin\":{\"as2\":{\"global-admin\":65002,"
+	"\"local-admin\":7}}," FAMILY_DAMP("5", "500", "1500") "},"
+	"\"ipv6-unicast\":{\"site-of-origin\":{\"as4\":{\"global-admin\":4200000000,"
+	"\"local-admin\":9}}," FAMILY_DAMP("5", "500", "1500") "}",
+	"\"ipv4-unicast\":{\"site-of-origin\":{\"ipv4\":{\"global-admin\":\"192.0.2.9\","
+	"\"local-admin\":3}},\"dampening\":{\"half-life\":10}},"
+	"\"ipv6-unicast\":{\"dampening\":{\"enabled\":false}}");
+/* clang-format on */
+
+static void family_resolver_cases(void)
+{
+	struct lyd_node *tree = tree_of(family_layered);
+	const char *v4 = "address-family/ipv4-unicast/";
+	const char *v6 = "address-family/ipv6-unicast/";
+	struct bgp_model_layers n2;
+	char path[128];
+
+	layers_of_entry(tree, NEIGHBOR("192.0.2.2"), &n2);
+#define AT(family, leaf) (snprintfrr(path, sizeof(path), "%s%s", family, leaf), path)
+	check("family unit site-of-origin: the member's arm replaces the group's other arm",
+	      bgp_model_inherited(&n2, AT(v4, "site-of-origin/as2/global-admin")) == n2.own &&
+		      !bgp_model_written(n2.own, AT(v4, "site-of-origin/as2/global-admin")) &&
+		      bgp_model_inherited_number(&n2, AT(v4, "site-of-origin/ipv4/local-admin"),
+						 0) == 3);
+	check("family unit site-of-origin: the group's value where the member writes none",
+	      bgp_model_inherited(&n2, AT(v6, "site-of-origin/ipv4/local-admin")) == n2.group &&
+		      bgp_model_inherited_number(&n2, AT(v6, "site-of-origin/as4/local-admin"),
+						 0) == 9);
+	check("family unit dampening: the member's half-life leaves the group's thresholds",
+	      bgp_model_inherited(&n2, AT(v4, "dampening/reuse-threshold")) == n2.own &&
+		      bgp_model_inherited_number(&n2, AT(v4, "dampening/reuse-threshold"), 750) ==
+			      750 &&
+		      bgp_model_inherited_number(&n2, AT(v4, "dampening/half-life"), 15) == 10);
+	check("family unit dampening: enabled resolves alone, the thresholds from the group",
+	      !bgp_model_inherited_bool(&n2, AT(v6, "dampening/enabled"), true) &&
+		      bgp_model_inherited(&n2, AT(v4, "dampening/enabled")) == n2.group &&
+		      bgp_model_inherited_number(&n2, AT(v6, "dampening/reuse-threshold"), 750) ==
+			      500);
+	check("family unit: the leaves of both units below every family",
+	      bgp_model_unit_has(BGP_MODEL_UNIT_SOO,
+				 "address-family/l2vpn-evpn/site-of-origin/as4/local-admin") &&
+		      bgp_model_unit_has(BGP_MODEL_UNIT_DAMPENING,
+					 "address-family/ipv6-multicast/dampening/max-suppress-time") &&
+		      !bgp_model_unit_has(BGP_MODEL_UNIT_DAMPENING,
+					  "address-family/ipv4-unicast/dampening/enabled") &&
+		      !bgp_model_unit_has(BGP_MODEL_UNIT_SOO, "site-of-origin/as2/local-admin"));
+#undef AT
+	yang_dnode_free(tree);
+}
+
+static void family_value_cases(void)
+{
+	char text[512] = "";
+
+	/* (written, value, route-server-client, l2vpn-evpn, self, force) */
+	check("family next hop: written true and false as written",
+	      bgp_model_next_hop_unchanged(true, true, false, false, false, false) &&
+		      !bgp_model_next_hop_unchanged(true, false, true, true, false, false));
+	check("family next hop: unset, a route-server-client keeps the next hop",
+	      bgp_model_next_hop_unchanged(false, false, true, false, false, false));
+	check("family next hop: unset, l2vpn-evpn keeps the next hop",
+	      bgp_model_next_hop_unchanged(false, false, false, true, false, false));
+	check("family next hop: unset, next-hop-self or force of a route-server-client wins",
+	      !bgp_model_next_hop_unchanged(false, false, true, false, true, false) &&
+		      !bgp_model_next_hop_unchanged(false, false, true, false, false, true));
+	check("family next hop: unset, next-hop-self or force in l2vpn-evpn wins",
+	      !bgp_model_next_hop_unchanged(false, false, false, true, true, false) &&
+		      !bgp_model_next_hop_unchanged(false, false, false, true, false, true));
+	check("family next hop: unset, otherwise not kept",
+	      !bgp_model_next_hop_unchanged(false, false, false, false, false, false));
+
+	check("family rule next hop: unchanged alone or self alone",
+	      !bgp_model_next_hop_refused("ipv4-unicast", true, false, false, text, sizeof(text)) &&
+		      !bgp_model_next_hop_refused("ipv4-unicast", false, true, true, text,
+						  sizeof(text)));
+	check("family rule next hop: unchanged beside self",
+	      bgp_model_next_hop_refused("ipv4-unicast", true, true, false, text, sizeof(text)) &&
+		      !strcmp(text, FAMILY_BOTH_NEXT_HOP("ipv4-unicast", "enabled") +
+					    strlen("neighbor 192.0.2.2: ")));
+	check("family rule next hop: unchanged beside force",
+	      bgp_model_next_hop_refused("l2vpn-evpn", true, false, true, text, sizeof(text)) &&
+		      !strcmp(text, FAMILY_BOTH_NEXT_HOP("l2vpn-evpn", "force") +
+					    strlen("neighbor 192.0.2.2: ")));
+	check("family rule internal only: internal and no AS pass",
+	      !bgp_model_internal_only_refused("x", BGP_MODEL_SESSION_INTERNAL, text,
+					       sizeof(text)) &&
+		      !bgp_model_internal_only_refused("x", BGP_MODEL_SESSION_NO_AS, text,
+						       sizeof(text)));
+	check("family rule internal only: external",
+	      bgp_model_internal_only_refused("x", BGP_MODEL_SESSION_EXTERNAL, text, sizeof(text)) &&
+		      !strcmp(text, "x needs an internal session, this one is external"));
+	check("family rule internal only: a confederation member",
+	      bgp_model_internal_only_refused("x", BGP_MODEL_SESSION_CONFED_MEMBER, text,
+					      sizeof(text)) &&
+		      !strcmp(text, "x needs an internal session, this one is to a member AS of the "
+				    "confederation"));
+	check("family rule internal only: auto",
+	      bgp_model_internal_only_refused("x", BGP_MODEL_SESSION_AUTO, text, sizeof(text)) &&
+		      !strcmp(text, "x needs an internal session, remote-as auto leaves the type to "
+				    "the peer's OPEN"));
+	check("family rule dampening: suppress equal to reuse",
+	      !bgp_model_neighbor_damp_refused("ipv4-unicast", 750, 750, text, sizeof(text)));
+	check("family rule dampening: suppress below reuse",
+	      bgp_model_neighbor_damp_refused("ipv6-multicast", 800, 700, text, sizeof(text)) &&
+		      !strcmp(text,
+			      "address-family/ipv6-multicast/dampening: suppress-threshold 700 "
+			      "is below reuse-threshold 800"));
+}
+
+static void family_walk_cases(void)
+{
+	accepted("family walk: every family leaf in every family at a group and an internal member",
+		 FAMILY_EVERYWHERE("\"internal\"", "true", ""));
+	accepted("family walk: every family leaf in every family at a group and an external member",
+		 FAMILY_EVERYWHERE("65002", "false", FAMILY_EXTERNAL));
+	refused("family walk: route-reflector-client of an external neighbor",
+		FAMILY_MEMBER("65002", "", "\"ipv4-unicast\":{\"route-reflector-client\":true}"),
+		FAMILY_NOT_INTERNAL("ipv4-unicast", "this one is external"));
+	refused("family walk: route-reflector-client of the group on remote-as auto",
+		FAMILY_MEMBER("\"auto\"", "\"ipv6-vpn\":{\"route-reflector-client\":true}", ""),
+		FAMILY_NOT_INTERNAL("ipv6-vpn",
+				    "remote-as auto leaves the type to the peer's OPEN"));
+	refused("family walk: route-reflector-client in flowspec toward a member of the confederation",
+		BGP(CONFED "\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65010,"
+			   "\"address-family\":{\"ipv4-flowspec\":"
+			   "{\"route-reflector-client\":true}}}]"),
+		FAMILY_NOT_INTERNAL("ipv4-flowspec",
+				    "this one is to a member AS of the confederation"));
+	accepted("family walk: the member's route-reflector-client false under the group's true",
+		 FAMILY_MEMBER("65002", "\"ipv4-unicast\":{\"route-reflector-client\":true}",
+			       "\"ipv4-unicast\":{\"route-reflector-client\":false}"));
+	refused("family walk: as-override of an internal neighbor",
+		FAMILY_MEMBER("\"internal\"", "", "\"ipv4-unicast\":{\"as-override\":true}"),
+		FAMILY_NOT_EXTERNAL("ipv4-unicast", "as-override", "this one is internal"));
+	refused("family walk: remove-private-as of the group toward a member of the confederation",
+		BGP(CONFED
+		    "\"peer-group\":[{\"name\":\"G\",\"remote-as\":65010,"
+		    "\"address-family\":{\"ipv4-vpn\":{\"remove-private-as\":\"replace-all\"}}}],"
+		    "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}]"),
+		FAMILY_NOT_EXTERNAL("ipv4-vpn", "remove-private-as",
+				    "this one is to a member AS of the confederation"));
+	refused("family walk: remove-private-as where local-as makes the session internal",
+		BGP("\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65100,"
+		    "\"local-as\":{\"as-number\":65100},\"address-family\":{\"ipv6-multicast\":"
+		    "{\"remove-private-as\":\"if-only-private\"}}}]"),
+		FAMILY_NOT_EXTERNAL("ipv6-multicast", "remove-private-as", "this one is internal"));
+	accepted("family walk: as-override false of an internal neighbor",
+		 FAMILY_MEMBER("\"internal\"", "", "\"ipv4-unicast\":{\"as-override\":false}"));
+	accepted("family walk: route-reflector-client of an external neighbor in an instance without AS",
+		 "{\"frr-bgp:bgp\":{\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"
+		 "\"address-family\":{\"ipv4-unicast\":{\"route-reflector-client\":true}}}]}}");
+	refused("family walk: next-hop unchanged of the member beside the group's force",
+		FAMILY_MEMBER("65002", "\"l2vpn-evpn\":{\"next-hop-self\":{\"force\":true}}",
+			      "\"l2vpn-evpn\":{\"send-unchanged\":{\"next-hop\":true}}"),
+		FAMILY_BOTH_NEXT_HOP("l2vpn-evpn", "force"));
+	accepted("family walk: next-hop unchanged false beside next-hop-self",
+		 FAMILY_MEMBER("65002", "\"ipv4-unicast\":{\"next-hop-self\":{\"enabled\":true}}",
+			       "\"ipv4-unicast\":{\"send-unchanged\":{\"next-hop\":false}}"));
+	refused("family walk: dampening suppress below reuse of the member",
+		FAMILY_MEMBER("65002", "", "\"ipv4-multicast\":{" FAMILY_DAMP("5", "800", "700") "}"),
+		"neighbor 192.0.2.2: address-family/ipv4-multicast/dampening: suppress-threshold 700 "
+		"is below reuse-threshold 800");
+	refused("family walk: dampening suppress below reuse of the group, not enabled",
+		FAMILY_MEMBER("65002",
+			  "\"ipv6-unicast\":{\"dampening\":{\"half-life\":5,"
+			  "\"reuse-threshold\":800,\"suppress-threshold\":700,"
+			  "\"max-suppress-time\":20}}",
+			  ""),
+		"neighbor 192.0.2.2: address-family/ipv6-unicast/dampening: suppress-threshold 700 "
+		"is below reuse-threshold 800");
+	accepted("family walk: the member's half-life replaces the group's thresholds",
+		 FAMILY_MEMBER("65002",
+			   "\"ipv6-unicast\":{\"dampening\":{\"half-life\":5,"
+			   "\"reuse-threshold\":800,\"suppress-threshold\":700,"
+			   "\"max-suppress-time\":20}}",
+			   "\"ipv6-unicast\":{\"dampening\":{\"half-life\":10}}"));
+	not_of_family("family walk: dampening in ipv4-vpn is not of the family",
+		      BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{\"ipv4-vpn\":"
+			  "{\"dampening\":{\"enabled\":true}}}}]"),
+		      "/address-family/ipv4-vpn/dampening/enabled");
+	not_of_family("family walk: weight in l2vpn-evpn is not of the family",
+		      BGP("\"peer-group\":[{\"name\":\"G\",\"address-family\":{\"l2vpn-evpn\":"
+			  "{\"weight\":5}}}]"),
+		      "/address-family/l2vpn-evpn/weight");
+	not_of_family("family walk: link-local-next-hop-unchanged in ipv6-multicast is not of the family",
+		      BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{\"ipv6-multicast\":"
+			  "{\"link-local-next-hop-unchanged\":true}}}]"),
+		      "/address-family/ipv6-multicast/link-local-next-hop-unchanged");
+	not_of_family("family walk: as-override in l2vpn-evpn is not of the family",
+		      BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{\"l2vpn-evpn\":"
+			  "{\"as-override\":true}}}]"),
+		      "/address-family/l2vpn-evpn/as-override");
+	not_built("family walk: allow-own-as of unreachability is not built",
+		  BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{\"ipv4-unreachability\":"
+		      "{\"allow-own-as\":2}}}]"),
+		  "/address-family/ipv4-unreachability/allow-own-as");
+	not_built("family walk: the session side stays refused: prefix-limit",
+		  BGP("\"neighbor\":[" NEIGHBOR_REMOTE ",\"address-family\":{\"ipv4-unicast\":"
+		      "{\"prefix-limit\":{\"maximum\":10}}}}]"),
+		  "/address-family/ipv4-unicast/prefix-limit/maximum");
+}
+
+/* Whether the table has a row below the family container name. */
+static bool family_rows_in(const char *name)
+{
+	char prefix[XPATH_MAXLEN];
+	size_t i;
+
+	snprintfrr(prefix, sizeof(prefix), "address-family/%s/", name);
+	for (i = 0; i < bgp_model_neighbor_leaves_count; i++)
+		if (!strncmp(bgp_model_neighbor_leaves[i].path, prefix, strlen(prefix)))
+			return true;
+	return false;
+}
+
+/*
+ * Every family through the lookup of the family walks
+ * (bgp_model_neighbor_af_family()): every pair bgpd holds for a peer
+ * (FOREACH_AFI_SAFI and the unspecified ones) has an answer without
+ * stopping the program (l2vpn-evpn included),
+ * and every family container of the schema below a neighbor, a peer-group
+ * and an interface neighbor is either applied by the walks with rows in the
+ * table, or has no row (its leaves are refused, schema_cases()).
+ */
+static void families_cases(void)
+{
+	static const char *const lists[] = {
+		"/frr-bgp:bgp/neighbor/address-family",
+		"/frr-bgp:bgp/peer-group/address-family",
+		"/frr-bgp:bgp/interface-neighbor/address-family",
+		/* the six families of a view's neighbor and peer-group */
+		"/frr-bgp:bgp/view/neighbor/address-family",
+		"/frr-bgp:bgp/view/peer-group/address-family",
+	};
+	const char *name, *labeled, *lu_name, *lu_labeled;
+	const struct lysc_node *container, *family;
+	bool pairs_ok = true, schema_ok = true, applied;
+	size_t count = 0, i;
+	afi_t afi;
+	safi_t safi;
+
+	for (afi = AFI_UNSPEC; afi < AFI_MAX; afi++)
+		for (safi = SAFI_UNSPEC; safi < SAFI_MAX; safi++) {
+			name = bgp_model_neighbor_af_family(afi, safi, &labeled);
+			if (!name) {
+				if (labeled) {
+					printf("pair %d/%d: no family but a labeled one\n", afi,
+					       safi);
+					pairs_ok = false;
+				}
+				continue;
+			}
+			count++;
+			if (!schema_at(schema_at(NULL, lists[0]), name) || !family_rows_in(name)) {
+				printf("pair %d/%d: %s is no family of the schema with rows\n",
+				       afi, safi, name);
+				pairs_ok = false;
+			}
+			if (!labeled)
+				continue;
+			lu_name = bgp_model_neighbor_af_family(afi, SAFI_LABELED_UNICAST,
+							       &lu_labeled);
+			if (safi != SAFI_UNICAST || !lu_name || strcmp(lu_name, labeled) ||
+			    lu_labeled) {
+				printf("pair %d/%d: labeled unicast %s is not of its AFI\n", afi,
+				       safi, labeled);
+				pairs_ok = false;
+			}
+		}
+	check("families: every pair of bgpd has an answer, eleven are applied",
+	      pairs_ok && count == 11);
+
+	for (i = 0; i < array_size(lists); i++) {
+		container = schema_at(NULL, lists[i]);
+		assert(container);
+		for (family = lysc_node_child(container); family; family = family->next) {
+			applied = false;
+			for (afi = AFI_UNSPEC; afi < AFI_MAX; afi++)
+				for (safi = SAFI_UNSPEC; safi < SAFI_MAX; safi++) {
+					name = bgp_model_neighbor_af_family(afi, safi, &labeled);
+					if (name && !strcmp(name, family->name))
+						applied = true;
+				}
+			if (applied != family_rows_in(family->name)) {
+				printf("%s/%s: %s by the walks, %s in the table\n", lists[i],
+				       family->name, applied ? "applied" : "not applied",
+				       family_rows_in(family->name) ? "rows" : "no row");
+				schema_ok = false;
+			}
+		}
+	}
+	check("families: every family of the schema is applied with rows or has no row", schema_ok);
+}
+
+/*
+ * The settings in a family of a neighbor of a view: built in the six
+ * families a view's neighbor has, resolved inside the view, the rules as
+ * for the base instance under the view's AS.
+ */
+static void family_view_cases(void)
+{
+	/* clang-format off */
+	accepted("family view: the family leaves at a group and a member of a view",
+		 BGP(VIEW1("\"peer-group\":[{\"name\":\"G\",\"remote-as\":65002,"
+			   "\"address-family\":{\"ipv4-unicast\":" FAMILY_UNICAST_ENTRY("false", FAMILY_EXTERNAL) "}}}],"
+			   "\"neighbor\":[{\"address\":\"192.0.2.2\",\"peer-group\":\"G\","
+			   "\"address-family\":{\"ipv6-labeled-unicast\":" FAMILY_UNICAST_ENTRY("false", "") "}}}]")));
+	/* clang-format on */
+	refused("family view: route-reflector-client of an external neighbor of a view",
+		BGP(VIEW1(
+			"\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"
+			"\"address-family\":{\"ipv4-unicast\":{\"route-reflector-client\":true}}}]")),
+		"view v1: " FAMILY_NOT_INTERNAL("ipv4-unicast", "this one is external"));
+	refused("family view: as-override of an internal neighbor of a view by the view's AS",
+		BGP(VIEW1("\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65010,"
+			  "\"address-family\":{\"ipv4-multicast\":{\"as-override\":true}}}]")),
+		"view v1: " FAMILY_NOT_EXTERNAL("ipv4-multicast", "as-override",
+						"this one is internal"));
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -1557,6 +1979,11 @@ int main(int argc, char **argv)
 	interface_walk_cases();
 	interface_merged_walk_cases();
 	view_cases();
+	family_resolver_cases();
+	family_value_cases();
+	family_walk_cases();
+	families_cases();
+	family_view_cases();
 	table_cases();
 	schema_cases("schema: every leaf below neighbor is built or refused by its path",
 		     "/frr-bgp:bgp/neighbor", NEIGHBOR("192.0.2.2"));
