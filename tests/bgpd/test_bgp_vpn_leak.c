@@ -345,7 +345,11 @@ static void rd_spelling_case(void)
 	probe_end_case("the RD by its bytes", "removed, no bytes left");
 }
 
-/* An importer whose RD changes has its imports decided again (accept-own excludes its RD). */
+/*
+ * An importer whose RD changes: accept-own excludes its RD, which decides
+ * the accept-own paths of the old and the new RD only. With none in the
+ * VPN table, RED's imports are neither withdrawn nor replayed.
+ */
 
 static void rd_importer_case(void)
 {
@@ -358,10 +362,12 @@ static void rd_importer_case(void)
 	probe_call("rd vpn export 65001:8");
 	answer_due(command(INST_RED, red, "rd vpn export 65001:8"), CMD_SUCCESS, "");
 	first = 0;
-	probe_due("after it", "the imports of RED withdrawn",
-		  calls_of(first, "vpn_leak_to_vrf_withdraw_all", red), 1);
-	probe_due("after it", "the imports of RED decided again",
-		  calls_of(first, "vpn_leak_to_vrf_update_all", red), 1);
+	probe_due("after it", "the imports of RED withdrawn whole",
+		  calls_of(first, "vpn_leak_to_vrf_withdraw_all", red), 0);
+	probe_due("after it", "the imports of RED replayed whole",
+		  calls_of(first, "vpn_leak_to_vrf_update_all", red), 0);
+	probe_due("after it", "a VPN path decided again",
+		  calls_of(first, "vpn_leak_to_vrf_update", NULL), 0);
 	probe_end_case("the RD of an importer", "65001:7 to 65001:8 while RED imports");
 
 	configure(INST_RED, AF4, "no import vpn");
@@ -896,6 +902,125 @@ static void last_extcommunity_case(void)
 }
 
 /*
+ * An RD written, changed or removed decides
+ * again the imports of the accept-own paths of the VPN table that carry
+ * the old or the new RD, and nothing else: the import of an accept-own
+ * route takes its source by the RD (bgp_lookup_by_rd()) and skips the
+ * instance of that RD; no other import reads an RD. GREEN imports from the
+ * VPN table (its VRF known during the command), BLUE exports nothing and
+ * writes an RD: no import is withdrawn or replayed whole.
+ *
+ * The withdrawal of a path's imports is not seen here (vpn_leak_rd_changed()
+ * calls vpn_leak_to_vrf_withdraw() inside bgp_mplsvpn.c, --wrap replaces
+ * only a call from another object); the import at the release is, from
+ * bgp_leak_hold.c.
+ */
+static void rd_owner_case(void)
+{
+	struct bgp_path_info *pi;
+	int count;
+
+	configure(INST_GREEN, AF4, "rt vpn import 65001:1");
+	configure(INST_GREEN, AF4, "import vpn");
+	assert(str2prefix_rd("65001:1", &own_rd));
+
+	/* the control: an ordinary route of the RD BLUE takes, no accept-own path */
+	assert(str2prefix("10.10.6.0/24", &own_p));
+	receive_plain(true);
+	pi = stored(&count);
+	assert(count == 1 && pi->sub_type == BGP_ROUTE_NORMAL);
+	probe_call("rd vpn export 65001:1 in BLUE, an ordinary route of that RD");
+	answer_due(command(INST_BLUE, green, "rd vpn export 65001:1"), CMD_SUCCESS, "");
+	probe_due("after it", "GREEN's imports withdrawn whole",
+		  calls_of(0, "vpn_leak_to_vrf_withdraw_all", green), 0);
+	probe_due("after it", "GREEN's imports replayed whole",
+		  calls_of(0, "vpn_leak_to_vrf_update_all", green), 0);
+	probe_due("after it", "a VPN path decided again",
+		  calls_of(0, "vpn_leak_to_vrf_update", NULL), 0);
+	probe_end_case("an RD edit elsewhere", "no accept-own path of the old or the new RD");
+	configure(INST_BLUE, AF4, "no rd vpn export");
+	withdraw();
+
+	/* a reflected route of that RD, admitted by RED's route target: no instance has the RD */
+	configure(INST_RED, AF4, "rt vpn export 65001:1");
+	assert(str2prefix("10.10.7.0/24", &own_p));
+	receive(true);
+	pi = stored(&count);
+	probe_call("rd vpn export 65001:1 in BLUE, the RD of a reflected route");
+	probe_due("before it", "the reflected route stored as accept-own",
+		  count == 1 && pi && CHECK_FLAG(pi->flags, BGP_PATH_ACCEPT_OWN), true);
+	answer_due(command(INST_BLUE, green, "rd vpn export 65001:1"), CMD_SUCCESS, "");
+	probe_due("after it", "GREEN's imports withdrawn whole",
+		  calls_of(0, "vpn_leak_to_vrf_withdraw_all", green), 0);
+	probe_due("after it", "GREEN's imports replayed whole",
+		  calls_of(0, "vpn_leak_to_vrf_update_all", green), 0);
+	probe_due("after it", "the VPN paths decided again",
+		  calls_of(0, "vpn_leak_to_vrf_update", NULL), 1);
+	probe_due("after it", "the reflected route decided again",
+		  called_with(0, "vpn_leak_to_vrf_update", (uintptr_t)pi), true);
+	probe_end_case("an RD edit elsewhere", "the RD of a reflected route, its source now BLUE");
+
+	configure(INST_BLUE, AF4, "no rd vpn export");
+	withdraw();
+	configure(INST_RED, AF4, "no rt vpn export");
+	configure(INST_GREEN, AF4, "no import vpn");
+	configure(INST_GREEN, AF4, "no rt vpn import");
+}
+
+/*
+ * The route target an RD gives a source of
+ * `import vrf` that has no export route target is made from the RD's
+ * bytes, of the RD's type (ecommunity_route_target_of_rd(), the model's
+ * source uses it too). Its text, parsed back, would lose the AS4 type of
+ * an AS below 65536 (no command writes that RD, the model does: its bytes
+ * are written here) and give none for AS 0 in asdot+ (the notation
+ * `router bgp ... as-notation dot+` sets, written here into the instance).
+ */
+
+/* list holds the one value eval. */
+static bool rt_one_is(const struct ecommunity *list, const struct ecommunity_val *eval)
+{
+	return list && list->size == 1 && memcmp(list->val, eval->val, ECOMMUNITY_SIZE) == 0;
+}
+
+static void rt_of_rd_case(void)
+{
+	static const uint8_t as4_65001_7[] = { 0, RD_TYPE_AS4, 0, 0, 0xfd, 0xe9, 0, 7 };
+	struct vpn_policy *policy = &green->vpn_policy[AFI_IP];
+	enum asnotation_mode notation = green->asnotation;
+	struct ecommunity_val eval;
+
+	configure(INST_GREEN, AF4, "rd vpn export 65001:7");
+	memcpy(policy->tovpn_rd.val, as4_65001_7, sizeof(as4_65001_7));
+	encode_route_target_as4(65001, 7, &eval, true);
+	probe_call("import vrf GREEN, GREEN's RD AS4 65001:7");
+	configure(INST_BLUE, AF4, "import vrf GREEN");
+	probe_due("after it", "GREEN's export route target another than AS4 65001:7",
+		  !rt_one_is(policy->rtlist[BGP_VPN_POLICY_DIR_TOVPN], &eval), false);
+	probe_due("after it", "BLUE's import route target another than AS4 65001:7",
+		  !rt_one_is(blue->vpn_policy[AFI_IP].rtlist[BGP_VPN_POLICY_DIR_FROMVPN], &eval),
+		  false);
+	probe_end_case("the route target of an RD", "AS4 65001:7, an AS below 65536");
+	configure(INST_BLUE, AF4, "no import vrf GREEN");
+	configure(INST_GREEN, AF4, "no rd vpn export");
+
+	configure(INST_GREEN, AF4, "rd vpn export 0:7");
+	green->asnotation = ASNOTATION_DOTPLUS;
+	encode_route_target_as(0, 7, &eval, true);
+	probe_call("import vrf GREEN, GREEN's RD 0:7 in asdot+");
+	configure(INST_BLUE, AF4, "import vrf GREEN");
+	probe_due("after it", "GREEN's export route target another than AS2 0:7",
+		  !rt_one_is(policy->rtlist[BGP_VPN_POLICY_DIR_TOVPN], &eval), false);
+	probe_due("after it", "BLUE's import route target another than AS2 0:7",
+		  !rt_one_is(blue->vpn_policy[AFI_IP].rtlist[BGP_VPN_POLICY_DIR_FROMVPN], &eval),
+		  false);
+	probe_end_case("the route target of an RD", "AS 0 in asdot+");
+	green->asnotation = notation;
+	configure(INST_BLUE, AF4, "no import vrf GREEN");
+	configure(INST_GREEN, AF4, "no rd vpn export");
+}
+
+/*
  * An instance made when no RD index is left
  * (vrf_rd_id 0) derives no RD and no route-target for its export to VPN,
  * where before it derived router-id:0, the RD every such instance shares.
@@ -1034,6 +1159,8 @@ int main(void)
 	accept_own_case();
 	subtype_change_case();
 	last_extcommunity_case();
+	rd_owner_case();
+	rt_of_rd_case();
 	rd_index_zero_case();
 	/* last: BLUE ends and is made again */
 	importer_end_case();
