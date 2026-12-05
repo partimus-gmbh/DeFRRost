@@ -3482,10 +3482,11 @@ module frr-bgp {
       }
       leaf ipv6-only {
         type boolean;
-        default "false";
         description
-          "The session uses only IPv6; the interface's IPv4 address is
-           not tried.";
+          "true: the session runs over the peer's IPv6 link-local
+           address only. false: over the peer's IPv4 address where the
+           interface's own is a /30 or /31, else over the IPv6 link-local
+           address. A change restarts the session. Unset: false.";
       }
       leaf peer-group {
         type leafref {

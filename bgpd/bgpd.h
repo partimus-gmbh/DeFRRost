@@ -2848,6 +2848,13 @@ extern void bgp_peer_conf_if_to_su_update(struct peer_connection *connection);
  */
 extern struct peer *peer_lookup_address(struct bgp *bgp, union sockunion *su);
 /*
+ * The address connection now has (a neighbor on an interface: the one it
+ * derived) is another configured peer's of the instance: an address
+ * neighbor that has it, or a neighbor on another interface that derived it
+ * first. Its TCP MD5 key at that address is the holder's (bgp_md5_set()).
+ */
+extern bool peer_address_held(struct peer_connection *connection);
+/*
  * The connection hash of an instance (bgp->connectionhash) finds a peer by
  * the address it holds: an address neighbor by its own, a neighbor on an
  * interface by the address it derived, the peer of an incoming connection

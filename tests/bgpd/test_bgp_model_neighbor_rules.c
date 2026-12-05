@@ -432,8 +432,9 @@ static void walk_cases(void)
 	/* interface neighbors are built, leaf by leaf as the neighbors */
 	not_built("walk: an interface neighbor leaf that is not built",
 		  BGP("\"interface-neighbor\":[{\"interface\":\"eth0\","
-		      "\"remote-as\":\"external\",\"description\":\"r2\"}]"),
-		  "/frr-bgp:bgp/interface-neighbor[interface='eth0']/description");
+		      "\"remote-as\":\"external\","
+		      "\"address-family\":{\"ipv6-unicast\":{\"weight\":10}}}]"),
+		  "/frr-bgp:bgp/interface-neighbor[interface='eth0']/address-family/ipv6-unicast/weight");
 	not_built("walk: a range of dynamic neighbors",
 		  BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\"}],"
 		      "\"dynamic-neighbors\":{\"range\":[{\"prefix\":\"192.0.2.0/24\","
@@ -749,6 +750,21 @@ static void session_walk_cases(void)
 	"a peer-group has the same name: bgpd finds a neighbor on an interface and a peer-group " \
 	"by one name"
 
+/* The texts of the rule of the kind on the capability and transport leaves. */
+#define INTERFACE_CONNECTED                                                                       \
+	"connected-check false: the peer at the other end of an interface is directly connected"
+#define INTERFACE_MULTIHOP                                                                        \
+	"ebgp-multihop: the peer at the other end of an interface is one hop away"
+#define INTERFACE_GTSM_2                                                                          \
+	"ttl-security-hops 2: the peer at the other end of an interface is one hop away, at most 1"
+#define INTERFACE_SOURCE(leaf)                                                                    \
+	leaf ": the session of an interface neighbor uses the address of its interface"
+#define INTERFACE_ENHE                                                                            \
+	"capability/extended-next-hop false: an interface neighbor carries IPv4 routes with an "  \
+	"IPv6 next hop (RFC 8950)"
+#define INTERFACE_BIND                                                                            \
+	"transport/bind-interface: the session of an interface neighbor is bound to its interface"
+
 /*
  * The rule of the kind on the interface neighbor eth0 of a tree that holds
  * the group G with group_leaves and eth0, its member, with own_leaves:
@@ -779,17 +795,6 @@ static void interface_rule_case(const char *name, const char *group_leaves, cons
 
 static void interface_rule_cases(void)
 {
-	static const char connected[] =
-		"connected-check false: the peer at the other end of an interface is directly connected";
-	static const char multihop[] =
-		"ebgp-multihop: the peer at the other end of an interface is one hop away";
-	static const char gtsm[] =
-		"ttl-security-hops 2: the peer at the other end of an interface is one hop away, at most 1";
-	static const char enhe[] =
-		"capability/extended-next-hop false: an interface neighbor carries IPv4 routes with an IPv6 next hop (RFC 8950)";
-	static const char bind[] =
-		"transport/bind-interface: the session of an interface neighbor is bound to its interface";
-
 	check("extended-next-hop unset: true for an interface neighbor, false for an address",
 	      bgp_model_extended_next_hop_unset(true) && !bgp_model_extended_next_hop_unset(false));
 
@@ -797,31 +802,29 @@ static void interface_rule_cases(void)
 	interface_rule_case("interface rule: connected-check true", "",
 			    ",\"connected-check\":true", NULL);
 	interface_rule_case("interface rule: connected-check false of the neighbor", "",
-			    ",\"connected-check\":false", connected);
+			    ",\"connected-check\":false", INTERFACE_CONNECTED);
 	interface_rule_case("interface rule: connected-check false of the group",
-			    ",\"connected-check\":false", "", connected);
+			    ",\"connected-check\":false", "", INTERFACE_CONNECTED);
 	interface_rule_case("interface rule: the neighbor's connected-check true over the group's false",
 			    ",\"connected-check\":false", ",\"connected-check\":true", NULL);
 	interface_rule_case("interface rule: ebgp-multihop of the group", ",\"ebgp-multihop\":2",
-			    "", multihop);
+			    "", INTERFACE_MULTIHOP);
 	interface_rule_case("interface rule: the neighbor's ttl-security 1 over the group's multihop (unit)",
 			    ",\"ebgp-multihop\":2", ",\"ttl-security-hops\":1", NULL);
 	interface_rule_case("interface rule: ttl-security-hops 2", "", ",\"ttl-security-hops\":2",
-			    gtsm);
-	interface_rule_case(
-		"interface rule: source-address", "",
-		",\"transport\":{\"source-address\":\"192.0.2.9\"}",
-		"transport/source-address: the session of an interface neighbor uses the address of its interface");
-	interface_rule_case(
-		"interface rule: source-interface of the group",
-		",\"transport\":{\"source-interface\":\"lo\"}", "",
-		"transport/source-interface: the session of an interface neighbor uses the address of its interface");
+			    INTERFACE_GTSM_2);
+	interface_rule_case("interface rule: source-address", "",
+			    ",\"transport\":{\"source-address\":\"192.0.2.9\"}",
+			    INTERFACE_SOURCE("transport/source-address"));
+	interface_rule_case("interface rule: source-interface of the group",
+			    ",\"transport\":{\"source-interface\":\"lo\"}", "",
+			    INTERFACE_SOURCE("transport/source-interface"));
 	interface_rule_case("interface rule: extended-next-hop true", "",
 			    ",\"capability\":{\"extended-next-hop\":true}", NULL);
 	interface_rule_case("interface rule: extended-next-hop false of the group",
-			    ",\"capability\":{\"extended-next-hop\":false}", "", enhe);
+			    ",\"capability\":{\"extended-next-hop\":false}", "", INTERFACE_ENHE);
 	interface_rule_case("interface rule: bind-interface", "",
-			    ",\"transport\":{\"bind-interface\":\"eth0\"}", bind);
+			    ",\"transport\":{\"bind-interface\":\"eth0\"}", INTERFACE_BIND);
 }
 
 static void interface_walk_cases(void)
@@ -870,10 +873,11 @@ static void interface_walk_cases(void)
 			  ",\"remote-as\":\"external\"") "]}}]}}",
 		  "/frr-services:services/l3vpn[name='t1']/frr-bgp:bgp"
 		  "/interface-neighbor[interface='eth0']/remote-as");
-	not_built("interface walk: a capability leaf on an interface neighbor is not built",
-		  BGP("\"interface-neighbor\":[" INTERFACE_NEIGHBOR(
-			  ",\"remote-as\":\"external\",\"capability\":{\"extended-next-hop\":false}") "]"),
-		  INTERFACE("eth0") "/capability/extended-next-hop");
+	/* a capability and identity leaf, built: refused by its rule */
+	refused("interface walk: extended-next-hop false of an interface neighbor",
+		BGP("\"interface-neighbor\":[" INTERFACE_NEIGHBOR(
+			",\"remote-as\":\"external\",\"capability\":{\"extended-next-hop\":false}") "]"),
+		INTERFACE_PREFIX INTERFACE_ENHE);
 }
 
 /*
@@ -1397,6 +1401,84 @@ static void capability_walk_cases(void)
 		 "\"remote-as\":\"internal\",\"local-role\":\"peer\"}]}}");
 }
 
+/* The transport leaves that an interface neighbor takes. */
+#define INTERFACE_TRANSPORT_LEAVES                                                                \
+	"\"tcp-md5-password\":\"secret\","                                                        \
+	"\"shutdown-on-high-rtt\":{\"threshold\":10,\"count\":2},"                                \
+	"\"bfd\":{\"enabled\":true,\"profile\":\"fast\",\"detect-multiplier\":4,"                 \
+	"\"receive-interval\":100,\"transmit-interval\":200,"                                     \
+	"\"check-control-plane-failure\":true,\"wait-for-bfd-up\":true,"                          \
+	"\"wait-for-bfd-up-time\":10},"                                                           \
+	"\"transport\":{\"remote-port\":1179,\"tcp-mss\":500},"                                   \
+	"\"connected-check\":true,\"ttl-security-hops\":1,"                                       \
+	"\"timers\":{\"delay-open\":5,\"advertisement-interval\":3}"
+
+/* The interface neighbor eth0, member of G (remote-as remote and group), with own. */
+#define INTERFACE_MEMBER(remote, group, own)                                                      \
+	BGP("\"peer-group\":[{\"name\":\"G\",\"remote-as\":" remote group "}],"                   \
+	    "\"interface-neighbor\":[{\"interface\":\"eth0\",\"peer-group\":\"G\"" own "}]")
+
+/*
+ * The rules of the capability and transport leaves and the rule of the kind on an interface
+ * neighbor, through the walk of the instance: each leaf resolved over its
+ * layers as for an address neighbor.
+ */
+static void interface_merged_walk_cases(void)
+{
+	accepted("interface walk: every capability leaf at a group and an interface member",
+		 INTERFACE_MEMBER("65002", "," CAPABILITY_LEAVES, "," CAPABILITY_LEAVES));
+	accepted("interface walk: the transport leaves an interface neighbor takes, at a group and a member",
+		 INTERFACE_MEMBER("\"external\"", "," INTERFACE_TRANSPORT_LEAVES,
+				  "," INTERFACE_TRANSPORT_LEAVES));
+	refused("interface walk: connected-check false of the group of an interface neighbor",
+		INTERFACE_MEMBER("\"external\"", ",\"connected-check\":false", ""),
+		INTERFACE_PREFIX INTERFACE_CONNECTED);
+	refused("interface walk: ebgp-multihop of the group of an interface neighbor",
+		INTERFACE_MEMBER("\"external\"", ",\"ebgp-multihop\":2", ""),
+		INTERFACE_PREFIX INTERFACE_MULTIHOP);
+	accepted("interface walk: ttl-security-hops 1 of an interface neighbor over the group's multihop",
+		 INTERFACE_MEMBER("\"external\"", ",\"ebgp-multihop\":2",
+				  ",\"ttl-security-hops\":1"));
+	refused("interface walk: ttl-security-hops 2 of an interface neighbor",
+		INTERFACE_MEMBER("\"external\"", "", ",\"ttl-security-hops\":2"),
+		INTERFACE_PREFIX INTERFACE_GTSM_2);
+	refused("interface walk: source-address of an interface neighbor",
+		INTERFACE_MEMBER("\"external\"", "",
+				 ",\"transport\":{\"source-address\":\"192.0.2.9\"}"),
+		INTERFACE_PREFIX INTERFACE_SOURCE("transport/source-address"));
+	refused("interface walk: source-interface of the group of an interface neighbor",
+		INTERFACE_MEMBER("\"external\"", ",\"transport\":{\"source-interface\":\"lo\"}",
+				 ""),
+		INTERFACE_PREFIX INTERFACE_SOURCE("transport/source-interface"));
+	refused("interface walk: extended-next-hop false of the group of an interface neighbor",
+		INTERFACE_MEMBER("\"external\"", ",\"capability\":{\"extended-next-hop\":false}",
+				 ""),
+		INTERFACE_PREFIX INTERFACE_ENHE);
+	accepted("interface walk: extended-next-hop true of the group of an interface neighbor",
+		 INTERFACE_MEMBER("\"external\"", ",\"capability\":{\"extended-next-hop\":true}",
+				  ""));
+	refused("interface walk: bind-interface of an interface neighbor",
+		INTERFACE_MEMBER("\"external\"", "",
+				 ",\"transport\":{\"bind-interface\":\"eth0\"}"),
+		INTERFACE_PREFIX INTERFACE_BIND);
+	refused("interface walk: ip-transparent of an interface neighbor",
+		INTERFACE_MEMBER("\"external\"", "", ",\"transport\":{\"ip-transparent\":true}"),
+		INTERFACE_PREFIX TRANSPARENT);
+	refused("interface walk: a password of 82 bytes of the group of an interface neighbor",
+		INTERFACE_MEMBER("\"external\"", ",\"tcp-md5-password\":\"" E41 "\"", ""),
+		INTERFACE_PREFIX PASSWORD_82);
+	refused("interface walk: a local-as option of an interface neighbor under the group's as-number",
+		INTERFACE_MEMBER("65002", ",\"local-as\":{\"as-number\":65100}",
+				 ",\"local-as\":{\"dual-as\":true}"),
+		INTERFACE_PREFIX OPTIONS_ONLY);
+	refused("interface walk: local-as of the group of an interface neighbor is the instance's AS",
+		INTERFACE_MEMBER("65002", ",\"local-as\":{\"as-number\":65001}", ""),
+		INTERFACE_PREFIX "local-as/as-number 65001 is the instance's autonomous-system");
+	refused("interface walk: a role on an internal interface neighbor",
+		INTERFACE_MEMBER("\"internal\"", "", ",\"local-role\":\"peer\""),
+		INTERFACE_PREFIX "local-role needs an external session, this one is internal");
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -1417,6 +1499,7 @@ int main(int argc, char **argv)
 	capability_walk_cases();
 	interface_rule_cases();
 	interface_walk_cases();
+	interface_merged_walk_cases();
 	table_cases();
 	schema_cases("schema: every leaf below neighbor is built or refused by its path",
 		     "/frr-bgp:bgp/neighbor", NEIGHBOR("192.0.2.2"));

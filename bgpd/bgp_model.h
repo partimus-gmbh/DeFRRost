@@ -226,6 +226,8 @@ struct bgp_model_neighbor_leaf {
 	/* only a neighbor has it, a peer-group not */
 	bool member_only;
 	enum bgp_model_owner owner;
+	/* only an interface neighbor has it (member_only too), a neighbor by its address not */
+	bool interface_only;
 };
 
 extern const struct bgp_model_neighbor_leaf bgp_model_neighbor_leaves[];
@@ -279,7 +281,8 @@ extern const struct lyd_node *bgp_model_item_next(const struct lyd_node *layer, 
 /*
  * The rules of a neighbor on its resolved values: whether they refuse, and
  * the text in text, as one line. The walk of bgp_model_instance_rules()
- * puts "neighbor ADDRESS: " in front.
+ * puts "neighbor ADDRESS: " in front, for an interface neighbor
+ * "interface-neighbor INTERFACE: ".
  */
 /* remote_as: the resolved remote-as, NULL for none; group: its peer-group, NULL for none. */
 extern bool bgp_model_remote_as_refused(const char *remote_as, const char *group, char *text,
@@ -317,6 +320,43 @@ extern bool bgp_model_attribute_refused(const char *list, uint8_t code, const ch
 /* A code in both resolved lists: discard and withdraw say where it is. */
 extern bool bgp_model_attribute_both_refused(uint8_t code, bool discard, bool withdraw, char *text,
 					     size_t size);
+
+/*
+ * An interface neighbor (interface-neighbor of the base instance) is the
+ * peer at the other end of an interface: bgpd derives its address from the
+ * interface (an IPv4 /30 or /31, else the IPv6 link-local address learned
+ * from router advertisements). The kind of a neighbor is part of its key:
+ * the entry's list says it, and so does a peer (peer->conf_if).
+ */
+/* Whether entry (a neighbor, interface neighbor or peer-group entry) is an interface neighbor. */
+extern bool bgp_model_is_interface_neighbor(const struct lyd_node *entry);
+/*
+ * capability/extended-next-hop where no layer writes it: true for an
+ * interface neighbor, false for a neighbor by its address (the YANG text;
+ * bgp_neighbor_interface_set() sets it on a neighbor on an interface).
+ */
+extern bool bgp_model_extended_next_hop_unset(bool interface);
+/*
+ * The rules of an interface neighbor, after those of every neighbor. layers:
+ * its layers; inst: its instance; name: its interface. Refused: a peer-group
+ * of the instance with that name (bgpd looks both up by the one name,
+ * bgp_neighbor_interface_name_rule()), and, resolved over the layers, what
+ * the setters refuse or ignore on a neighbor on an interface
+ * (bgp_neighbor_cfg.h): connected-check false, ebgp-multihop,
+ * ttl-security-hops above 1, a source (source-address or
+ * source-interface), extended-next-hop false and bind-interface.
+ */
+extern bool bgp_model_interface_neighbor_refused(const struct lyd_node *inst, const char *name,
+						 const struct bgp_model_layers *layers, char *text,
+						 size_t size);
+/*
+ * An interface neighbor of a view is refused: a view
+ * shares the interfaces of the default VRF with the base instance, and zebra
+ * keeps one router advertisement request per interface, bgpd one receiver
+ * of the interface events.
+ */
+#define BGP_MODEL_VIEW_INTERFACE_NEIGHBOR                                                         \
+	"a view has no interface neighbors: it shares the interfaces of the default VRF with the base instance, use a neighbor by its address"
 
 /*
  * The refusals of a setting bgpd does not take, after the path of its node

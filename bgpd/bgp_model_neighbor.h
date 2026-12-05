@@ -15,7 +15,8 @@
 
 /*
  * Make the peers of bgp, the base instance, what the tree inst
- * (/frr-bgp:bgp) says of its neighbors and peer-groups. Each neighbor is
+ * (/frr-bgp:bgp) says of its neighbors, interface neighbors and
+ * peer-groups. Each neighbor of either kind is
  * resolved over its layers (bgp_model_inherited()) and compared with what
  * its peer holds; only a difference calls a setter. The session actions
  * of all calls are planned per peer before the first one: only while the

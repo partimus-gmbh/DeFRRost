@@ -14,10 +14,10 @@ shutdown message in bytes). Each refused commit leaves running and
 candidate as they were, and with bgpd running, what bgpd holds ("show bgp
 state-text"); a bgpd started after the refusals takes what mgmtd holds.
 
-The rules of the kind on leaves bgpd does not build yet (connected-check,
+The rules of the kind on the leaves (connected-check,
 ebgp-multihop, ttl-security-hops, the source, extended-next-hop false,
-bind-interface) are refused as not built here: the unit test
-tests/bgpd/test_bgp_model_neighbor_rules.c covers their texts.
+bind-interface): extended-next-hop false here, the unit test
+tests/bgpd/test_bgp_model_neighbor_rules.c covers each through the walk.
 """
 
 import pytest
@@ -44,6 +44,10 @@ SAME_NAME = (
     "peer-group by one name"
 )
 REMOTE_AS = "remote-as: neither the neighbor nor its peer-group %s sets it"
+ENHE = (
+    "capability/extended-next-hop false: an interface neighbor carries IPv4 routes "
+    "with an IPv6 next hop (RFC 8950)"
+)
 MESSAGE = "% Shutdown message size exceeded 255"
 
 # 128 characters of 2 bytes each in UTF-8: the YANG length (characters)
@@ -162,10 +166,18 @@ REFUSED = [
     (
         {
             "interface-neighbor": interface_neighbor(
+                **{"address-family": {"ipv4-unicast": {"weight": 10}}}
+            )
+        },
+        "/weight: " + NOT_BUILT,
+    ),
+    (
+        {
+            "interface-neighbor": interface_neighbor(
                 **{"capability": {"extended-next-hop": False}}
             )
         },
-        "/extended-next-hop: " + NOT_BUILT,
+        "interface-neighbor r1-eth0: " + ENHE,
     ),
     (
         {"interface-neighbor": interface_neighbor(**{"shutdown-message": TOO_LONG})},
@@ -179,6 +191,7 @@ IDS = [
     "interface-neighbor-named-as-a-peer-group",
     "remote-as-unresolved",
     "leaf-not-built",
+    "extended-next-hop-false",
     "shutdown-message",
 ]
 
