@@ -326,7 +326,8 @@ def same_at_the_ces(tgen, observe, what):
     r1 = tgen.gears["r1"]
     check, live = settled(tgen, observe)
     wait_for(check, what)
-    restart_bgpd(r1)
+    peers = tuple((tgen.gears[name], address) for name, address in PEERS)
+    restart_bgpd(r1, peers=peers)
     check, restarted = settled(
         tgen, observe, live["got"], live["peers"], "%s after a restart of bgpd" % what
     )
@@ -338,7 +339,7 @@ def same_at_the_ces(tgen, observe, what):
         restarted["peers"],
         "%s after a cold start" % what,
     )
-    cold_start(r1, check, what)
+    cold_start(r1, check, what, peers=peers)
 
 
 def test_the_configuration_loads(tgen):
