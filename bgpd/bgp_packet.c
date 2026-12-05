@@ -3034,9 +3034,8 @@ static int bgp_notify_receive(struct peer_connection *connection, bgp_size_t siz
 		}
 	}
 
-	/* peer count update */
-	atomic_fetch_add_explicit(&peer->notify_in, 1, memory_order_relaxed);
-
+	/* notify_in is counted once, with the other types, by the caller
+	 * bgp_process_packet() */
 	peer_set_last_reset(peer, PEER_DOWN_NOTIFY_RECEIVED);
 
 	/* We have to check for Notify with Unsupported Optional Parameter.
