@@ -8320,7 +8320,8 @@ void bgp_evpn_derive_auto_rd_for_vrf(struct bgp *bgp)
 
 	if (bgp_evpn)
 		router_id = bgp_evpn->router_id;
-	form_auto_rd(router_id, bgp->vrf_rd_id, &bgp->vrf_prd);
+	/* a model IP-VRF's index is the one its object claims, else none */
+	form_auto_rd(router_id, bgp_model_evpn_vrf_rd_index(bgp), &bgp->vrf_prd);
 }
 
 /*

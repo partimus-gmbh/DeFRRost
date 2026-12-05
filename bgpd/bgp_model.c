@@ -1577,41 +1577,22 @@ static const struct lyd_node *all_instances(const struct lyd_node *root)
 	return root ? yang_dnode_get(root, BGP_BASE "/all-instances") : NULL;
 }
 
-/* "l3vpn NAME: " of the tenant of bgp in old or new in front of errmsg, else "VRF NAME: ". */
-static int tenant_instance_refused(const struct bgp *bgp, const struct lyd_node *old,
-				   const struct lyd_node *new, char *errmsg, size_t errmsg_len)
-{
-	const struct lyd_node *l3vpn = bgp_model_tenant_of_vrf(new, bgp->name);
-	char text[512];
-
-	if (!l3vpn)
-		l3vpn = bgp_model_tenant_of_vrf(old, bgp->name);
-	if (l3vpn)
-		return bgp_model_tenant_refused(l3vpn, errmsg, errmsg_len);
-	strlcpy(text, errmsg, sizeof(text));
-	snprintfrr(errmsg, errmsg_len, "VRF %s: %s", bgp->name, text);
-	return NB_ERR_VALIDATION;
-}
-
 /*
  * What bgpd refuses of the tenants, beyond the shared rules (old: the
- * running tree, new: the candidate, base_ends: the base instance ends):
+ * running tree, new: the candidate):
  * - An instance of a VRF that ends (its service goes, moves, or another
- *   service comes to its VRF) ends only where `no router bgp AS vrf NAME`
- *   would end it (bgp_global_instance_unset_check(): the L3VNI that zebra
- *   gave it).
+ *   service comes to its VRF) is never refused: its IP-VRF, the one thing
+ *   the classic command refuses for, is unpublished by the apply before
+ *   the instance ends (bgp_model_evpn_release()), and so are the IP-VRFs
+ *   of every tenant where the base instance ends.
  * - The AS of an instance that stays does not change while it runs, as
- *   for the base instance and the views: the end of the instance
- *   with all it holds is asked for by removing its BGP.
- * - Where the base instance ends, no instance of a VRF that stays has an
- *   L3VNI: the part of the dependent rule of bgp_global_instance_unset()
- *   that the model cannot clear first (it writes the leak policy of every
- *   instance before any ends, bgp_model_leak_policies_apply()).
+ *   for the base instance and the views: the end of the instance with all
+ *   it holds is asked for by removing its BGP.
  * - The VRF of a tenant is not the default VRF as bgpd knows it, by its
  *   id, whatever zebra calls it (the shared rule reads the name only).
  */
 static int bgp_model_tenants_validate(const struct lyd_node *old, const struct lyd_node *new,
-				      bool base_ends, char *errmsg, size_t errmsg_len)
+				      char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *l3vpn;
 	struct listnode *node;
@@ -1624,20 +1605,9 @@ static int bgp_model_tenants_validate(const struct lyd_node *old, const struct l
 	int ret = NB_OK;
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
-		struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
-
 		/* the instance at hand, not found again by its name */
-		if (!tenant_running(bgp))
+		if (!tenant_running(bgp) || !tenant_stays(old_idx, new_idx, bgp->name))
 			continue;
-		if (!tenant_stays(old_idx, new_idx, bgp->name)) {
-			if (bgp_global_instance_unset_check(bgp, &out) != BGP_CFG_OK) {
-				out_line(&out, errmsg, errmsg_len);
-				ret = tenant_instance_refused(bgp, old, new, errmsg, errmsg_len);
-				break;
-			}
-			bgp_cfg_out_fini(&out);
-			continue;
-		}
 		l3vpn = bgp_model_tenant_index_find(new_idx, bgp->name);
 		is = tenant_as(new, bgp_model_tenant_bgp(l3vpn));
 		if (is != bgp->as) {
@@ -1647,13 +1617,6 @@ static int bgp_model_tenants_validate(const struct lyd_node *old, const struct l
 			ret = bgp_model_tenant_refused(l3vpn, errmsg, errmsg_len);
 			break;
 		}
-		if (base_ends && bgp_instance_dependent_vrf_rule(false, false, bgp->l3vni != 0,
-								 &out) != BGP_CFG_OK) {
-			out_line(&out, errmsg, errmsg_len);
-			ret = bgp_model_tenant_refused(l3vpn, errmsg, errmsg_len);
-			break;
-		}
-		bgp_cfg_out_fini(&out);
 	}
 	bgp_model_tenant_index_free(&old_idx);
 	bgp_model_tenant_index_free(&new_idx);
@@ -1738,8 +1701,8 @@ static int bgp_model_validate_candidate(const struct nb_config *candidate,
 	nb_ret = bgp_model_views_validate(candidate->dnode, base, was_base, errmsg, errmsg_len);
 	if (nb_ret != NB_OK)
 		return nb_ret;
-	return bgp_model_tenants_validate(running_config->dnode, candidate->dnode, was && !is,
-					  errmsg, errmsg_len);
+	return bgp_model_tenants_validate(running_config->dnode, candidate->dnode, errmsg,
+					  errmsg_len);
 }
 
 /* The settings of an instance that runs, the base instance or a view. */

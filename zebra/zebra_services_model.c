@@ -466,10 +466,12 @@ const char *const zsvc_evpn_roots[] = {
 #define SVC_B ZSVC_OWNER_BGPD
 
 /*
- * The owners of every row. A row is built (not_built false) once the last of its
- * owners applies it. A row with below covers every node below its
- * container: the leaves of a route distinguisher, a route target set or a
- * group of settings built as a whole.
+ * The owners of each row. A row is built (step NULL) once every owner
+ * applies it; a row that is not built names the part that will build it,
+ * and a written node of it is refused. A row
+ * with below covers every node below its container: the leaves of a route
+ * distinguisher, a route target set or a group of settings that one step
+ * builds as a whole.
  */
 const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 	/* the node */
@@ -478,7 +480,7 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 	{ "evpn/arp-nd-community/default-router-flag", SVC_Z },
 	{ "evpn/arp-nd-community/receive-immutable-flag", SVC_Z },
 	{ "evpn/arp-nd-community/anycast-override-flag", SVC_Z },
-	{ "evpn/rt2-irb-model/send", SVC_B, .not_built = true },
+	{ "evpn/rt2-irb-model/send", SVC_B },
 
 	/* a domain */
 	{ "domain", SVC_Z | SVC_B },
@@ -489,36 +491,32 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 	{ "domain/evpn/arp-nd-community/default-router-flag", SVC_Z },
 	{ "domain/evpn/arp-nd-community/receive-immutable-flag", SVC_Z },
 	{ "domain/evpn/arp-nd-community/anycast-override-flag", SVC_Z },
-	{ "domain/evpn/rt2-irb-model/send", SVC_B, .not_built = true },
+	{ "domain/evpn/rt2-irb-model/send", SVC_B },
 	{ "domain/evpn/flooding", SVC_Z | SVC_B },
 	{ "domain/evpn/auto-route-target-format", SVC_B },
 	{ "domain/evpn/mac-vrf-site-of-origin", SVC_B, .below = true },
-	{ "domain/evpn/resolve-gateway-ip", SVC_B, .not_built = true },
+	{ "domain/evpn/resolve-gateway-ip", SVC_B },
 	{ "domain/evpn/duplicate-address-detection", SVC_Z, .below = true },
 	{ "domain/evpn/multihoming", SVC_B, .below = true },
 
 	/* a tenant, and its IP-VRF in a domain */
-	{ "l3vpn/evpn/rt2-irb-model/send", SVC_B, .not_built = true },
-	{ "l3vpn/domain", SVC_Z | SVC_B, .not_built = true },
-	{ "l3vpn/domain/evpn/l3vni", SVC_Z | SVC_B, .not_built = true },
-	{ "l3vpn/domain/evpn/rd", SVC_B, .not_built = true, .below = true },
-	{ "l3vpn/domain/evpn/route-target", SVC_B, .not_built = true, .below = true },
-	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv4/advertise", SVC_B, .not_built = true },
+	{ "l3vpn/evpn/rt2-irb-model/send", SVC_B },
+	{ "l3vpn/domain", SVC_Z | SVC_B },
+	{ "l3vpn/domain/evpn/l3vni", SVC_Z | SVC_B },
+	{ "l3vpn/domain/evpn/rd", SVC_B, .below = true },
+	{ "l3vpn/domain/evpn/route-target", SVC_B, .below = true },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv4/advertise", SVC_B },
 	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv4/export-route-map", SVC_B, .not_built = true },
-	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv4/gateway-ip", SVC_B, .not_built = true },
-	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv4/readvertise-evpn-routes", SVC_B,
-	  .not_built = true },
-	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv4/originate-default-route", SVC_B,
-	  .not_built = true },
-	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv6/advertise", SVC_B, .not_built = true },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv4/gateway-ip", SVC_B },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv4/readvertise-evpn-routes", SVC_B },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv4/originate-default-route", SVC_B },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv6/advertise", SVC_B },
 	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv6/export-route-map", SVC_B, .not_built = true },
-	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv6/gateway-ip", SVC_B, .not_built = true },
-	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv6/readvertise-evpn-routes", SVC_B,
-	  .not_built = true },
-	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv6/originate-default-route", SVC_B,
-	  .not_built = true },
-	{ "l3vpn/domain/evpn/advertise-primary-ip", SVC_B, .not_built = true, .below = true },
-	{ "l3vpn/domain/evpn/rt2-irb-model/send", SVC_B, .not_built = true },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv6/gateway-ip", SVC_B },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv6/readvertise-evpn-routes", SVC_B },
+	{ "l3vpn/domain/evpn/ip-prefix-routes/ipv6/originate-default-route", SVC_B },
+	{ "l3vpn/domain/evpn/advertise-primary-ip", SVC_B, .below = true },
+	{ "l3vpn/domain/evpn/rt2-irb-model/send", SVC_B },
 
 	/* a bridge domain in a domain */
 	{ "l3vpn/vpls/domain", SVC_Z },
@@ -532,7 +530,7 @@ const struct zsvc_evpn_row zsvc_evpn_rows[] = {
 	{ "l3vpn/vpls/domain/evpn/rd", SVC_B, .below = true },
 	{ "l3vpn/vpls/domain/evpn/route-target", SVC_B, .below = true },
 	{ "l3vpn/vpls/domain/evpn/flooding", SVC_Z | SVC_B },
-	{ "l3vpn/vpls/domain/evpn/advertise-subnet-prefix-route", SVC_Z, .not_built = true },
+	{ "l3vpn/vpls/domain/evpn/advertise-subnet-prefix-route", SVC_Z },
 
 	{ NULL },
 };

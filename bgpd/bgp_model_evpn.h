@@ -39,6 +39,7 @@
 
 #include "ipaddr.h"
 #include "json.h"
+#include "prefix.h"
 #include "vrf.h"
 #include "vxlan.h"
 #include "yang.h"
@@ -55,10 +56,36 @@ extern bool bgp_model_evpn_vni_live(vni_t vni);
 /*
  * Whether an IP-VRF is declared for the VRF of vrf_id (model mode, by the
  * VRF's name). zebra's L3VNI messages of another VRF are dropped: the model
- * never makes an instance on zebra's word (no BGP_VRF_AUTO). False for
- * every VRF: the IP-VRF objects are not built.
+ * never makes an instance on zebra's word (no BGP_VRF_AUTO).
  */
 extern bool bgp_model_evpn_ipvrf_declared(vrf_id_t vrf_id);
+
+/*
+ * The IP-VRF of a tenant (l3vpn/domain/evpn with an l3vni) is an object of
+ * the tree, as a bridge domain is: declared (the service, its VRF
+ * name, its L3VNI, its settings), bound (zebra's last L3VNI add of that
+ * VRF), published (the tenant instance holds the L3VNI: bgp->l3vni). The
+ * model makes and ends the tenant instance, never zebra. An IP-VRF
+ * is published only while it is declared, zebra has its L3VNI in the
+ * tenant's VRF, the tenant instance runs and its RD has an index.
+ *
+ * zebra's L3VNI add and delete (model mode): the object of the VRF takes
+ * the binding and publishes it where the checks pass, else the message is
+ * dropped (no object, another L3VNI than the declared one). rt2 send of the
+ * tree, not zebra's filter, decides the L3 attributes of the RT-2.
+ */
+extern int bgp_model_evpn_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_rmac,
+				    struct ethaddr *vrr_rmac, struct ipaddr *originator,
+				    ifindex_t svi_ifindex, bool is_anycast_mac);
+extern int bgp_model_evpn_l3vni_del(vni_t l3vni, vrf_id_t vrf_id);
+
+/*
+ * The index of the auto RD of the IP-VRF of bgp_vrf, both modes: classic,
+ * the instance's dynamic index (vrf_rd_id); model, the index the IP-VRF
+ * object claims (rd auto-index, else the L3VNI), 0 while another holder
+ * has it or no IP-VRF is declared (no RD, nothing published).
+ */
+extern uint16_t bgp_model_evpn_vrf_rd_index(const struct bgp *bgp_vrf);
 
 /*
  * zebra's VNI add and delete (model mode): the object of the VNI takes
