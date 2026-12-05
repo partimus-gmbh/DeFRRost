@@ -51,6 +51,9 @@ struct zebra_privs_t bgpd_privs = {};
 	"% DT46 sid index mismatch with IPv4 unicast (configured as 7). Both address families must use the same index.\n"
 #define DT46_VALUE                                                                                \
 	"% DT46 explicit SID value mismatch with IPv6 unicast. Both address families must use the same SID value.\n"
+#define VIEW	      "% import|export vpn valid only for bgp vrf or default instance\n"
+#define SELF_IMPORT   "% Cannot import vrf RED into itself\n"
+#define SELF_UNIMPORT "% Cannot unimport vrf default into itself\n"
 
 static int failed;
 static struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
@@ -233,6 +236,20 @@ int main(int argc, char **argv)
 	said("sid unicast: dt46 same value accepted",
 	     bgp_srv6_unicast_sid_export_set_rule(true, false, false, &a_expl, true, &u_none,
 						  AFI_IP6, &u_expl46, &out),
+	     BGP_CFG_OK, "");
+
+	/* import|export vpn: the kind of the instance */
+	said("imexport instance: a view", bgp_vpn_imexport_instance_rule(false, &out),
+	     BGP_CFG_REFUSED, VIEW);
+	said("imexport instance: accepted", bgp_vpn_imexport_instance_rule(true, &out), BGP_CFG_OK,
+	     "");
+
+	/* import vrf: not into itself */
+	said("vrf import self: import", bgp_vrf_import_self_rule(true, false, "RED", &out),
+	     BGP_CFG_WARNED, SELF_IMPORT);
+	said("vrf import self: unimport", bgp_vrf_import_self_rule(true, true, "default", &out),
+	     BGP_CFG_WARNED, SELF_UNIMPORT);
+	said("vrf import self: accepted", bgp_vrf_import_self_rule(false, false, "RED", &out),
 	     BGP_CFG_OK, "");
 
 	return failed;
