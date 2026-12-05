@@ -94,6 +94,7 @@ for case in [
     "advertise-pip, refused in the EVPN instance",
     "advertise-pip, no, refused in the EVPN instance",
     "advertise-pip, on, in place",
+    "advertise-pip, the RD of RED after on, in place",
     "advertise-pip, an IP",
     "advertise-pip, the same IP with a MAC",
     "advertise-pip, an IP and a MAC",

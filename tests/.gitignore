@@ -25,6 +25,7 @@ frr_northbound*
 /bgpd/test_bgp_evpn_cfg_rules_vni
 /bgpd/test_bgp_evpn_cli_vni
 /bgpd/test_bgp_evpn_policy
+/bgpd/test_bgp_commit_hold
 /bgpd/test_bgp_evpn_cfg_rules_ipvrf
 /bgpd/test_bgp_evpn_cli_ipvrf
 /bgpd/test_bgp_instance_cfg_rules

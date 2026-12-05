@@ -1,0 +1,638 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * The outer hold of a transaction (bgpd/bgp_commit_hold.h)
+ * and the EVPN hold inside it (bgpd/bgp_evpn_hold.h), seen through the
+ * calls the release makes. Every stand-in writes one line into the log of
+ * the case (test_bgp_commit_hold.h); a case compares the whole log, so a
+ * call too many or in another order fails it.
+ *
+ * The fixture, made by hand, no command runs: bm with the instances EVPN
+ * (the EVPN instance, bm->bgp_evpn, with an empty global EVPN table) and
+ * RED (a VRF instance with L3VNI 4001 and an IPv4 unicast table), the
+ * VNI 100 of EVPN, live. The paths of a case are put into RED's table by
+ * hand and taken out at its end.
+ *
+ * What a topotest cannot hold: the order of the phases inside one
+ * release, an instance that ends and another made at its address inside
+ * one transaction, the source set of one prefix at the release. The
+ * classic commands at r2 are in
+ * tests/topotests/bgp_evpn_zebra_model/test_bgp_evpn_hold_classic.py.
+ * A model commit with EVPN objects (router-id and RD in one commit, the
+ * marked observer stream at r2) is not made here: the case "the router id
+ * change and an RD change of one transaction are one release" is its unit
+ * stand-in.
+ */
+
+#include <zebra.h>
+
+#include "darr.h"
+#include "linklist.h"
+#include "memory.h"
+#include "prefix.h"
+#include "printfrr.h"
+#include "privs.h"
+
+#include "bgpd/bgpd.h"
+#include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_table.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_evpn_hold.h"
+#include "bgpd/bgp_commit_hold.h"
+
+#include "tests/bgpd/test_bgp_commit_hold.h"
+
+/* bgpd's privileges are defined in bgp_main.c, which a test program does not link */
+struct zebra_privs_t bgpd_privs = {};
+
+static struct bgp_master master;
+static struct bgp evpn, red;
+static struct bgp_evpn_info red_info;
+static struct bgpevpn vni100;
+/* what bgp_evpn_lookup_vni() answers for VNI 100 (NULL: the VNI ended) */
+static struct bgpevpn *vni100_answer;
+
+static struct attr attr0;
+static struct bgp_path_info path_a, path_b, path_c;
+
+static char log_buf[4096];
+static char case_bad[4096];
+static int failed;
+
+static void log_line(const char *fmt, ...) PRINTFRR(1, 2);
+static void log_line(const char *fmt, ...)
+{
+	size_t len = strlen(log_buf);
+	va_list ap;
+
+	va_start(ap, fmt);
+	vsnprintfrr(log_buf + len, sizeof(log_buf) - len, fmt, ap);
+	va_end(ap);
+	len = strlen(log_buf);
+	snprintfrr(log_buf + len, sizeof(log_buf) - len, "\n");
+}
+
+static const char *name_of(const struct bgp *bgp)
+{
+	if (bgp == &evpn)
+		return "EVPN";
+	if (bgp == &red)
+		return "RED";
+	return "?";
+}
+
+static const char *path_of(const struct bgp_path_info *pi)
+{
+	if (!pi)
+		return "unsourced";
+	if (pi == &path_a)
+		return "path a";
+	if (pi == &path_b)
+		return "path b";
+	if (pi == &path_c)
+		return "path c";
+	return "path ?";
+}
+
+/* The lines of a log, as a NULL-terminated array. */
+#define LINES(...) ((const char *const[]){ __VA_ARGS__, NULL })
+
+/* the log so far is the lines of want */
+static void log_due(const char *when, const char *const *want)
+{
+	char text[sizeof(log_buf)] = "";
+	size_t len = strlen(case_bad);
+	size_t tlen;
+	int i;
+
+	for (i = 0; want[i]; i++) {
+		tlen = strlen(text);
+		snprintfrr(text + tlen, sizeof(text) - tlen, "%s\n", want[i]);
+	}
+	if (!strcmp(log_buf, text))
+		return;
+	snprintfrr(case_bad + len, sizeof(case_bad) - len, "  %s, the log:\n%s  due:\n%s", when,
+		   log_buf, text);
+}
+
+static void due(const char *what, long got, long want)
+{
+	size_t len = strlen(case_bad);
+
+	if (got == want)
+		return;
+	snprintfrr(case_bad + len, sizeof(case_bad) - len, "  %s: %ld, due %ld\n", what, got, want);
+}
+
+static void case_start(void)
+{
+	log_buf[0] = '\0';
+	vni100_answer = &vni100;
+}
+
+static void case_end(const char *name)
+{
+	due("the hold is closed", bgp_commit_held(), false);
+	due("the EVPN hold is closed", bgp_evpn_held(), false);
+	if (!case_bad[0]) {
+		printf("commit hold, %s: OK\n", name);
+	} else {
+		printf("commit hold, %s: failed\n%s", name, case_bad);
+		failed = 1;
+	}
+	fflush(stdout);
+	case_bad[0] = '\0';
+}
+
+/* The stand-ins (test_bgp_commit_hold.h). */
+
+void __wrap_bgp_session_hold(void)
+{
+	log_line("session hold");
+}
+
+void __wrap_bgp_session_release(void)
+{
+	log_line("session release");
+}
+
+void __wrap_vpn_leak_hold_take(void)
+{
+	log_line("leak hold");
+}
+
+void __wrap_vpn_leak_hold_release(void)
+{
+	log_line("leak release");
+}
+
+int __wrap_update_routes_for_vni(struct bgp *bgp, struct bgpevpn *vpn)
+{
+	if (bgp_evpn_held())
+		return __real_update_routes_for_vni(bgp, vpn);
+	log_line("update vni %u", vpn->vni);
+	return 0;
+}
+
+void __wrap_update_advertise_vrf_routes(struct bgp *bgp_vrf)
+{
+	if (bgp_evpn_held()) {
+		__real_update_advertise_vrf_routes(bgp_vrf);
+		return;
+	}
+	log_line("advertise vrf %s", name_of(bgp_vrf));
+}
+
+int __wrap_bgp_evpn_install_routes(struct bgp *bgp, struct bgpevpn *vpn)
+{
+	if (bgp_evpn_held())
+		return __real_bgp_evpn_install_routes(bgp, vpn);
+	log_line("install vni %u", vpn->vni);
+	return 0;
+}
+
+void __wrap_bgp_evpn_vni_advertise_global(struct bgp *bgp, struct bgpevpn *vpn)
+{
+	if (bgp_evpn_held()) {
+		__real_bgp_evpn_vni_advertise_global(bgp, vpn);
+		return;
+	}
+	log_line("advertise vni %u", vpn->vni);
+}
+
+void __wrap_bgp_evpn_vni_type3_originate(struct bgp *bgp, struct bgpevpn *vpn)
+{
+	log_line("type3 vni %u", vpn->vni);
+}
+
+void __wrap_bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf)
+{
+	if (bgp_evpn_held()) {
+		__real_bgp_evpn_vrf_install_routes(bgp_vrf);
+		return;
+	}
+	log_line("install vrf %s", name_of(bgp_vrf));
+}
+
+void __wrap_bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw)
+{
+	if (bgp_evpn_held() && !withdraw) {
+		__real_bgp_evpn_handle_router_id_update(bgp, withdraw);
+		return;
+	}
+	log_line("router-id %s%s", name_of(bgp), withdraw ? " withdraw" : "");
+}
+
+struct bgpevpn *__wrap_bgp_evpn_lookup_vni(struct bgp *bgp, vni_t vni)
+{
+	return vni == 100 ? vni100_answer : NULL;
+}
+
+void __wrap_bgp_evpn_export_type5_route(struct bgp *bgp, struct bgp_dest *dest,
+					struct bgp_path_info *pi, afi_t afi, safi_t safi)
+{
+	log_line("export %pFX %s", bgp_dest_get_prefix(dest), path_of(pi));
+}
+
+void __wrap_bgp_evpn_advertise_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *originator,
+					   const struct prefix *p, struct attr *src_attr,
+					   afi_t afi, safi_t safi, uint32_t addpath_id)
+{
+	if (bgp_evpn_held()) {
+		__real_bgp_evpn_advertise_type5_route(bgp_vrf, originator, p, src_attr, afi, safi,
+						      addpath_id);
+		return;
+	}
+	log_line("advertise %pFX %s", p, path_of(originator));
+}
+
+void __wrap_bgp_evpn_withdraw_type5_route(struct bgp *bgp_vrf,
+					  const struct bgp_path_info *originator,
+					  const struct prefix *p, afi_t afi, safi_t safi)
+{
+	log_line("withdraw %pFX %s", p, path_of(originator));
+	__real_bgp_evpn_withdraw_type5_route(bgp_vrf, originator, p, afi, safi);
+}
+
+/* The fixture. */
+
+static void fixture_make(void)
+{
+	bm = &master;
+	master.bgp = list_new();
+	master.bgp_evpn = &evpn;
+
+	evpn.generation = 1;
+	evpn.rib[AFI_L2VPN][SAFI_EVPN] = bgp_table_init(&evpn, AFI_L2VPN, SAFI_EVPN);
+	listnode_add(master.bgp, &evpn);
+
+	red.generation = 2;
+	red.l3vni = 4001;
+	red.l3vni_svi_ifindex = 7; /* the L3VNI is live */
+	red.evpn_info = &red_info;
+	red.rib[AFI_IP][SAFI_UNICAST] = bgp_table_init(&red, AFI_IP, SAFI_UNICAST);
+	listnode_add(master.bgp, &red);
+
+	vni100.vni = 100;
+	SET_FLAG(vni100.flags, VNI_FLAG_LIVE);
+}
+
+static void fixture_free(void)
+{
+	bgp_table_finish(&evpn.rib[AFI_L2VPN][SAFI_EVPN]);
+	bgp_table_finish(&red.rib[AFI_IP][SAFI_UNICAST]);
+	darr_free(red_info.zebra_prefixes);
+	list_delete(&master.bgp);
+	bm = NULL;
+}
+
+static void prefix_of(struct prefix *p, const char *text)
+{
+	int ret = str2prefix(text, p);
+
+	assert(ret);
+}
+
+static void path_init(struct bgp_path_info *pi, struct bgp_dest *dest, uint32_t flags)
+{
+	memset(pi, 0, sizeof(*pi));
+	pi->net = dest;
+	pi->attr = &attr0;
+	pi->sub_type = BGP_ROUTE_NORMAL;
+	pi->flags = flags;
+}
+
+/* The paths a, b, c of p in RED's unicast table, in this order, with their flags. */
+static struct bgp_dest *paths_make(const struct prefix *p, uint32_t fa, uint32_t fb, uint32_t fc)
+{
+	struct bgp_dest *dest = bgp_node_get(red.rib[AFI_IP][SAFI_UNICAST], p);
+
+	path_init(&path_a, dest, fa);
+	path_init(&path_b, dest, fb);
+	path_init(&path_c, dest, fc);
+	path_a.next = &path_b;
+	path_b.prev = &path_a;
+	path_b.next = &path_c;
+	path_c.prev = &path_b;
+	bgp_dest_set_bgp_path_info(dest, &path_a);
+	return dest;
+}
+
+static void paths_free(struct bgp_dest *dest)
+{
+	bgp_dest_set_bgp_path_info(dest, NULL);
+	bgp_dest_unlock_node(dest);
+}
+
+/* The cases. */
+
+static void phases_case(void)
+{
+	case_start();
+	bgp_commit_hold_take();
+	update_routes_for_vni(&evpn, &vni100);
+	bgp_evpn_vni_advertise_global(&evpn, &vni100);
+	bgp_evpn_install_routes(&evpn, &vni100);
+	update_advertise_vrf_routes(&red);
+	bgp_evpn_vrf_install_routes(&red);
+	bgp_evpn_handle_router_id_update(&evpn, false);
+	log_due("held", LINES("session hold", "leak hold"));
+	bgp_commit_hold_release();
+	log_due("after the release",
+		LINES("session hold", "leak hold", "router-id EVPN", "advertise vrf RED",
+		      "install vrf RED", "update vni 100", "advertise vni 100", "install vni 100",
+		      "leak release", "session release"));
+	case_end("records and phases in order");
+}
+
+static void once_case(void)
+{
+	case_start();
+	bgp_commit_hold_take();
+	update_routes_for_vni(&evpn, &vni100);
+	update_routes_for_vni(&evpn, &vni100);
+	update_advertise_vrf_routes(&red);
+	update_advertise_vrf_routes(&red);
+	bgp_commit_hold_release();
+	log_due("after the release", LINES("session hold", "leak hold", "advertise vrf RED",
+					   "update vni 100", "leak release", "session release"));
+	case_end("an object recorded twice acts once");
+}
+
+static void unheld_case(void)
+{
+	case_start();
+	update_routes_for_vni(&evpn, &vni100);
+	update_advertise_vrf_routes(&red);
+	log_due("without a hold", LINES("update vni 100", "advertise vrf RED"));
+	case_end("without a hold every act runs at once");
+}
+
+static void withdrawal_case(void)
+{
+	struct prefix p;
+
+	prefix_of(&p, "10.1.1.0/24");
+	case_start();
+	bgp_commit_hold_take();
+	bgp_evpn_withdraw_type5_route(&red, NULL, &p, AFI_IP, SAFI_UNICAST);
+	log_due("held", LINES("session hold", "leak hold", "withdraw 10.1.1.0/24 unsourced"));
+	bgp_commit_hold_release();
+	/* the release derives the prefix again: no source, nothing published */
+	log_due("after the release",
+		LINES("session hold", "leak hold", "withdraw 10.1.1.0/24 unsourced",
+		      "withdraw 10.1.1.0/24 unsourced", "leak release", "session release"));
+	case_end("a withdrawal goes out at once");
+}
+
+static void advertisement_case(void)
+{
+	struct prefix p;
+
+	prefix_of(&p, "10.1.1.0/24");
+	*darr_append(red_info.zebra_prefixes) = p;
+	case_start();
+	bgp_commit_hold_take();
+	bgp_evpn_advertise_type5_route(&red, NULL, &p, NULL, AFI_IP, SAFI_UNICAST, 0);
+	bgp_evpn_advertise_type5_route(&red, NULL, &p, NULL, AFI_IP, SAFI_UNICAST, 0);
+	log_due("held", LINES("session hold", "leak hold"));
+	bgp_commit_hold_release();
+	log_due("after the release",
+		LINES("session hold", "leak hold", "advertise 10.1.1.0/24 unsourced",
+		      "leak release", "session release"));
+	darr_reset(red_info.zebra_prefixes);
+	case_end("an advertisement is recorded, published once at the release");
+}
+
+static void ended_case(void)
+{
+	struct prefix p;
+
+	prefix_of(&p, "10.1.1.0/24");
+	case_start();
+	bgp_commit_hold_take();
+	update_advertise_vrf_routes(&red);
+	bgp_evpn_advertise_type5_route(&red, NULL, &p, NULL, AFI_IP, SAFI_UNICAST, 0);
+	update_routes_for_vni(&evpn, &vni100);
+	/* RED ends; another instance is made at its address */
+	listnode_delete(master.bgp, &red);
+	red.generation = 3;
+	listnode_add(master.bgp, &red);
+	/* VNI 100 ends */
+	vni100_answer = NULL;
+	bgp_commit_hold_release();
+	log_due("after the release",
+		LINES("session hold", "leak hold", "leak release", "session release"));
+	case_end("an instance or a VNI ended while held is skipped");
+}
+
+static void deleting_case(void)
+{
+	case_start();
+	bgp_commit_hold_take();
+	update_advertise_vrf_routes(&red);
+	SET_FLAG(red.flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	bgp_commit_hold_release();
+	UNSET_FLAG(red.flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	log_due("after the release",
+		LINES("session hold", "leak hold", "leak release", "session release"));
+	case_end("an instance whose deletion began is skipped");
+}
+
+static void addpath_case(void)
+{
+	struct bgp_dest *dest;
+	struct prefix p;
+
+	prefix_of(&p, "10.2.0.0/24");
+	/* gateway-ip: every selected and multipath path, as the advertise walk */
+	SET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP);
+	dest = paths_make(&p, BGP_PATH_SELECTED, BGP_PATH_MULTIPATH, 0);
+	case_start();
+	bgp_commit_hold_take();
+	bgp_evpn_advertise_type5_route(&red, &path_a, &p, path_a.attr, AFI_IP, SAFI_UNICAST, 1);
+	bgp_evpn_advertise_type5_route(&red, &path_b, &p, path_b.attr, AFI_IP, SAFI_UNICAST, 2);
+	bgp_commit_hold_release();
+	log_due("after the release",
+		LINES("session hold", "leak hold", "export 10.2.0.0/24 path a",
+		      "export 10.2.0.0/24 path b", "withdraw 10.2.0.0/24 path c",
+		      "withdraw 10.2.0.0/24 unsourced", "leak release", "session release"));
+	paths_free(dest);
+	UNSET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP);
+	case_end("two eligible paths of one prefix are both published at the release");
+}
+
+static void bestpath_case(void)
+{
+	struct bgp_dest *dest;
+	struct prefix p;
+
+	prefix_of(&p, "10.2.0.0/24");
+	SET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST);
+	dest = paths_make(&p, BGP_PATH_SELECTED, BGP_PATH_MULTIPATH, 0);
+	case_start();
+	bgp_commit_hold_take();
+	bgp_evpn_advertise_type5_route(&red, &path_a, &p, path_a.attr, AFI_IP, SAFI_UNICAST, 0);
+	bgp_commit_hold_release();
+	log_due("after the release",
+		LINES("session hold", "leak hold", "export 10.2.0.0/24 path a",
+		      "withdraw 10.2.0.0/24 path b", "withdraw 10.2.0.0/24 path c",
+		      "withdraw 10.2.0.0/24 unsourced", "leak release", "session release"));
+	paths_free(dest);
+	UNSET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST);
+	case_end("under best path advertisement the first selected path is published");
+}
+
+static void moved_case(void)
+{
+	struct bgp_dest *dest;
+	struct prefix p;
+
+	prefix_of(&p, "10.2.0.0/24");
+	SET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST);
+	/* a was published; inside the hold the best path moves to b */
+	dest = paths_make(&p, 0, BGP_PATH_SELECTED, BGP_PATH_REMOVED | BGP_PATH_SELECTED);
+	case_start();
+	bgp_commit_hold_take();
+	bgp_evpn_advertise_type5_route(&red, &path_b, &p, path_b.attr, AFI_IP, SAFI_UNICAST, 0);
+	bgp_commit_hold_release();
+	log_due("after the release",
+		LINES("session hold", "leak hold", "withdraw 10.2.0.0/24 path a",
+		      "export 10.2.0.0/24 path b", "withdraw 10.2.0.0/24 path c",
+		      "withdraw 10.2.0.0/24 unsourced", "leak release", "session release"));
+	paths_free(dest);
+	UNSET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST);
+	case_end("a source that no longer produces its route is withdrawn at the release");
+}
+
+static void advertise_off_case(void)
+{
+	struct bgp_dest *dest;
+	struct prefix p;
+
+	prefix_of(&p, "10.2.0.0/24");
+	/* advertise is off at the release: every source's route goes */
+	dest = paths_make(&p, BGP_PATH_SELECTED, BGP_PATH_MULTIPATH, 0);
+	case_start();
+	bgp_commit_hold_take();
+	bgp_evpn_advertise_type5_route(&red, &path_a, &p, path_a.attr, AFI_IP, SAFI_UNICAST, 0);
+	bgp_commit_hold_release();
+	log_due("after the release",
+		LINES("session hold", "leak hold", "withdraw 10.2.0.0/24 path a",
+		      "withdraw 10.2.0.0/24 path b", "withdraw 10.2.0.0/24 path c",
+		      "withdraw 10.2.0.0/24 unsourced", "leak release", "session release"));
+	paths_free(dest);
+	case_end("a prefix whose family stopped advertising is withdrawn at the release");
+}
+
+static void default_route_case(void)
+{
+	struct prefix p;
+
+	prefix_of(&p, "0.0.0.0/0");
+	SET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_DEFAULT_ORIGINATE_IPV4);
+	case_start();
+	bgp_commit_hold_take();
+	bgp_evpn_advertise_type5_route(&red, NULL, &p, NULL, AFI_IP, SAFI_UNICAST, 0);
+	bgp_commit_hold_release();
+	log_due("after the release",
+		LINES("session hold", "leak hold", "advertise 0.0.0.0/0 unsourced", "leak release",
+		      "session release"));
+	UNSET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_DEFAULT_ORIGINATE_IPV4);
+	case_end("the default route is published from its setting");
+}
+
+static void type3_case(void)
+{
+	case_start();
+	bgp_commit_hold_take();
+	due("the note is taken", bgp_evpn_hold_note(&evpn, 100, BGP_EVPN_HOLD_VNI_TYPE3), true);
+	bgp_commit_hold_release();
+	log_due("after the release", LINES("session hold", "leak hold", "type3 vni 100",
+					   "leak release", "session release"));
+	due("a note without a hold", bgp_evpn_hold_note(&evpn, 100, BGP_EVPN_HOLD_VNI_TYPE3),
+	    false);
+	case_end("the RT-3 is originated at the release");
+}
+
+static void nested_case(void)
+{
+	case_start();
+	bgp_commit_hold_take();
+	bgp_commit_hold_take();
+	update_routes_for_vni(&evpn, &vni100);
+	bgp_commit_hold_release();
+	log_due("after the inner release", LINES("session hold", "leak hold"));
+	due("still held", bgp_commit_held(), true);
+	bgp_commit_hold_release();
+	log_due("after the outer release", LINES("session hold", "leak hold", "update vni 100",
+						 "leak release", "session release"));
+	case_end("nested holds act at the outer release");
+}
+
+static int scoped_setter(bool early)
+{
+	bgp_commit_hold_scope();
+
+	update_routes_for_vni(&evpn, &vni100);
+	if (early)
+		return 1;
+	update_advertise_vrf_routes(&red);
+	return 0;
+}
+
+static void scoped_case(void)
+{
+	case_start();
+	scoped_setter(true);
+	log_due("after the return", LINES("session hold", "leak hold", "update vni 100",
+					  "leak release", "session release"));
+	case_end("a scoped hold is released on return");
+}
+
+static void router_id_rd_case(void)
+{
+	case_start();
+	bgp_commit_hold_take();
+	/* the setter of the router id: the withdrawal at once, the origination held */
+	bgp_evpn_handle_router_id_update(&evpn, true);
+	bgp_evpn_handle_router_id_update(&evpn, false);
+	/* an RD change of VNI 100 in the same transaction: its advertising half */
+	bgp_evpn_vni_advertise_global(&evpn, &vni100);
+	log_due("held", LINES("session hold", "leak hold", "router-id EVPN withdraw"));
+	bgp_commit_hold_release();
+	log_due("after the release",
+		LINES("session hold", "leak hold", "router-id EVPN withdraw", "router-id EVPN",
+		      "advertise vni 100", "leak release", "session release"));
+	case_end("the router id change and an RD change of one transaction are one release");
+}
+
+int main(void)
+{
+	fixture_make();
+
+	phases_case();
+	once_case();
+	unheld_case();
+	withdrawal_case();
+	advertisement_case();
+	ended_case();
+	deleting_case();
+	addpath_case();
+	bestpath_case();
+	moved_case();
+	advertise_off_case();
+	default_route_case();
+	type3_case();
+	nested_case();
+	scoped_case();
+	router_id_rd_case();
+
+	fixture_free();
+	return failed;
+}
