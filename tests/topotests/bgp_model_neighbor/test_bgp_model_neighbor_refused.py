@@ -149,9 +149,10 @@ REFUSED = [
         {"neighbor": neighbor(**{"address-family": {"ipv6-unicast": {"weight": 10}}})},
         "/weight: " + NOT_BUILT,
     ),
+    # a family leaf of G
     (
-        {"peer-group": group(**{"tcp-md5-password": "secret"})},
-        "/tcp-md5-password: " + NOT_BUILT,
+        {"peer-group": group(**{"address-family": {"ipv4-unicast": {"weight": 10}}})},
+        "/weight: " + NOT_BUILT,
     ),
     (
         {"neighbor": neighbor(**{"address-family": {"ipv4-unicast": {"weight": 10}}})},
