@@ -13,12 +13,7 @@ class TestZebraServicesRules(frrtest.TestMultiOut):
 NOT_BUILT = [
     "evpn/rt2-irb-model/send",
     "domain/evpn/rt2-irb-model/send",
-    "domain/evpn/flooding",
-    "domain/evpn/auto-route-target-format",
-    "domain/evpn/mac-vrf-site-of-origin",
     "domain/evpn/resolve-gateway-ip",
-    "domain/evpn/duplicate-address-detection",
-    "domain/evpn/multihoming",
     "l3vpn/evpn/rt2-irb-model/send",
     "l3vpn/domain",
     "l3vpn/domain/evpn/l3vni",
@@ -37,9 +32,6 @@ for family in ("ipv4", "ipv6"):
 NOT_BUILT += [
     "l3vpn/domain/evpn/advertise-primary-ip",
     "l3vpn/domain/evpn/rt2-irb-model/send",
-    "l3vpn/vpls/domain/evpn/rd",
-    "l3vpn/vpls/domain/evpn/route-target",
-    "l3vpn/vpls/domain/evpn/flooding",
     "l3vpn/vpls/domain/evpn/advertise-subnet-prefix-route",
 ]
 
@@ -69,12 +61,12 @@ CASES += [
 ]
 
 CASES += [
-    "row: domain/evpn/duplicate-address-detection/detect is not built",
+    "row: domain/evpn/duplicate-address-detection/detect is built",
     "row: domain/evpn/resolve-gateway-ip is not built",
     "row: l3vpn/vpls/domain/evpn/advertise-subnet-prefix-route is not built",
-    "row: l3vpn/vpls/domain/evpn/rd/auto-index is not built",
+    "row: l3vpn/vpls/domain/evpn/rd/auto-index is built",
     "row: l3vpn/domain/evpn/rd/auto-index is not built",
-    "auto-index: of a bridge domain's RD, refused until M1",
+    "auto-index: of a bridge domain's RD, built",
     "auto-index: of an IP-VRF's RD, not built",
     "order: three anycast sets with one MAC name the first two",
     "order: three anycast sets with one address name the first two",
@@ -104,6 +96,7 @@ CASES += [
     "mode owned: the domain's DAD",
     "mode owned: a bridge domain's advertise-subnet-prefix-route",
     "mode owned: what zebra applies in every mode is none of it",
+    "mode owned: every built row, the domain's flooding first",
     "mode owned: the default of the node's rt2-irb-model is not written",
 ]
 

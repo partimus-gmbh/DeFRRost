@@ -268,17 +268,22 @@ def test_blue_device_recreated_in_model(tgen):
 def test_vni_new_owner_retired_and_admitted(tgen):
     """bd100 moves from tenant RED to tenant BLUE in one commit, its VNI and
     device unchanged (the owner moves): zebra retires VNI 100 (the
-    delete to bgpd) and admits it again for the new owner (one more add)."""
+    delete to bgpd) and admits it again for the new owner (one more add).
+    The model bgpd retires its object of bd100 too and
+    makes the new owner's, which asks zebra for a replay of VNI 100 (with
+    zebra applying first, its add reached the old object, which
+    ended): one more add, whichever daemon applies first."""
     r1 = tgen.gears["r1"]
     for l3vpn in ("BLUE", "RED"):
         at = log_length(r1)
         before = evpn_counters(r1)
         edit_ok(r1, "replace", ROOT, services((100,), l3vpn=l3vpn))
         expect(check_log, r1, "L2-VNI 100 has a new owner, retired", 1, at)
+        expect(check_log, r1, "Send EVPN_REPLAY_DONE scope l2vni VNI 100", 1, at)
         expect(
             lambda: (
                 None
-                if evpn_counters(r1)["vni"] == before["vni"] + 1
+                if evpn_counters(r1)["vni"] == before["vni"] + 2
                 else "VNI adds %s, %s before" % (evpn_counters(r1), before)
             )
         )

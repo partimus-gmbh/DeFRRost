@@ -172,14 +172,32 @@ static void not_built(const char *name, const char *json, const char *xpath)
 	"\"arp-nd-community\":{\"send\":\"gateway-only\",\"default-router-flag\":\"router\","     \
 	"\"receive-immutable-flag\":\"ignore\",\"anycast-override-flag\":\"disable\"}"
 
-/* Every row that is built, written with a value. */
-#define BUILT_TREE                                                                                      \
-	SVC("\"evpn\":{" COMMUNITIES "},"                                                               \
-	    "\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"],"                                   \
-	    "\"vxlan\":{\"admin-state\":\"enable\"},\"evpn\":{" COMMUNITIES "}}],"                      \
-	    "\"l3vpn\":[{\"name\":\"t1\",\"vpls\":[{\"name\":\"bd100\",\"domain\":[{"                   \
-	    "\"name\":\"dc\",\"evpn\":{\"vni\":100,\"mac-ip\":{\"advertise\":\"disable\"}," COMMUNITIES \
+/* The built rows of the domain and of a bridge domain, each with a value. */
+#define BUILT_DOMAIN                                                                              \
+	"\"flooding\":\"disable\",\"auto-route-target-format\":\"rfc8365\","                      \
+	"\"mac-vrf-site-of-origin\":{\"as2\":{\"global-admin\":65000,\"local-admin\":1}},"        \
+	"\"duplicate-address-detection\":{\"max-moves\":10},"                                     \
+	"\"multihoming\":{\"ead-evi-send\":\"disable\"}"
+#define BUILT_BD                                                                                  \
+	"\"rd\":{\"as2\":{\"administrator\":65000,\"assigned-number\":100}},"                     \
+	"\"route-target\":{\"export\":{\"as2\":[{\"global-admin\":65000,\"local-admin\":100}]}}," \
+	"\"flooding\":\"disable\""
+
+/*
+ * The built rows, each with a value, the domain's and the bridge domain's
+ * evpn with dom and bd after the communities.
+ */
+#define BUILT_TREE_WITH(dom, bd)                                                                           \
+	SVC("\"evpn\":{" COMMUNITIES "},"                                                                  \
+	    "\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"],"                                      \
+	    "\"vxlan\":{\"admin-state\":\"enable\"},\"evpn\":{" COMMUNITIES dom "}}],"                     \
+	    "\"l3vpn\":[{\"name\":\"t1\",\"vpls\":[{\"name\":\"bd100\",\"domain\":[{"                      \
+	    "\"name\":\"dc\",\"evpn\":{\"vni\":100,\"mac-ip\":{\"advertise\":\"disable\"}," COMMUNITIES bd \
 	    "}}]}]}]")
+/* Every row that is built, written with a value. */
+#define BUILT_TREE BUILT_TREE_WITH("," BUILT_DOMAIN, "," BUILT_BD)
+/* Every built row that zebra applies in every mode (none of the rows above). */
+#define EVERY_MODE_TREE BUILT_TREE_WITH("", "")
 
 /* Of each row that is not built: a tree that writes it, the path of the refusal. */
 static const struct {
@@ -193,23 +211,8 @@ static const struct {
 	{ "domain/evpn/rt2-irb-model/send",
 	  SVC(DOM_EVPN("\"rt2-irb-model\":{\"send\":\"asymmetric-only\"}")),
 	  X_DOM "/evpn/rt2-irb-model/send" },
-	{ "domain/evpn/flooding", SVC(DOM_EVPN("\"flooding\":\"disable\"")),
-	  X_DOM "/evpn/flooding" },
-	{ "domain/evpn/auto-route-target-format",
-	  SVC(DOM_EVPN("\"auto-route-target-format\":\"rfc8365\"")),
-	  X_DOM "/evpn/auto-route-target-format" },
-	{ "domain/evpn/mac-vrf-site-of-origin",
-	  SVC(DOM_EVPN(
-		  "\"mac-vrf-site-of-origin\":{\"as2\":{\"global-admin\":65000,\"local-admin\":1}}")),
-	  X_DOM "/evpn/mac-vrf-site-of-origin/as2/global-admin" },
 	{ "domain/evpn/resolve-gateway-ip", SVC(DOM_EVPN("\"resolve-gateway-ip\":\"enable\"")),
 	  X_DOM "/evpn/resolve-gateway-ip" },
-	{ "domain/evpn/duplicate-address-detection",
-	  SVC(DOM_EVPN("\"duplicate-address-detection\":{\"max-moves\":10}")),
-	  X_DOM "/evpn/duplicate-address-detection/max-moves" },
-	{ "domain/evpn/multihoming",
-	  SVC(DOM_EVPN("\"multihoming\":{\"ead-evi-send\":\"disable\"}")),
-	  X_DOM "/evpn/multihoming/ead-evi-send" },
 	{ "l3vpn/evpn/rt2-irb-model/send",
 	  SVC(DOM_ONLY ",\"l3vpn\":[{\"name\":\"t1\",\"evpn\":{\"rt2-irb-model\":{\"send\":"
 		       "\"asymmetric-only\"}}}]"),
@@ -259,14 +262,6 @@ static const struct {
 	{ "l3vpn/domain/evpn/rt2-irb-model/send",
 	  SVC(IPVRF("\"rt2-irb-model\":{\"send\":\"asymmetric-only\"}")),
 	  X_IPVRF "/evpn/rt2-irb-model/send" },
-	{ "l3vpn/vpls/domain/evpn/rd",
-	  SVC(BD("\"rd\":{\"as2\":{\"administrator\":65000,\"assigned-number\":100}}")),
-	  X_BD "/evpn/rd/as2/administrator" },
-	{ "l3vpn/vpls/domain/evpn/route-target",
-	  SVC(BD("\"route-target\":{\"export\":{\"as2\":[{\"global-admin\":65000,\"local-admin\":100}]}}")),
-	  X_BD "/evpn/route-target/export/as2[global-admin='65000'][local-admin='100']" },
-	{ "l3vpn/vpls/domain/evpn/flooding", SVC(BD("\"flooding\":\"disable\"")),
-	  X_BD "/evpn/flooding" },
 	{ "l3vpn/vpls/domain/evpn/advertise-subnet-prefix-route",
 	  SVC(BD("\"advertise-subnet-prefix-route\":\"enable\"")),
 	  X_BD "/evpn/advertise-subnet-prefix-route" },
@@ -475,8 +470,10 @@ static void not_built_rows(void)
 		  SVC("\"evpn\":{\"rt2-irb-model\":{\"send\":\"prefer-symmetric\"}}"),
 		  X_SVC "/evpn/rt2-irb-model/send");
 	not_built("not built: a leaf beside built ones in a bridge domain",
-		  SVC(BD("\"mac-ip\":{\"advertise\":\"enable\"},\"flooding\":\"disable\"")),
-		  X_BD "/evpn/flooding");
+		  /* flooding is built, the subnet route is not */
+		  SVC(BD("\"mac-ip\":{\"advertise\":\"enable\"},"
+			 "\"advertise-subnet-prefix-route\":\"enable\"")),
+		  X_BD "/evpn/advertise-subnet-prefix-route");
 	not_built("not built: the leaf is named, not the IP-VRF entry that holds it",
 		  SVC(IPVRF(
 			  "\"rd\":{\"as4\":{\"administrator\":4200000000,\"assigned-number\":1}}")),
@@ -586,14 +583,15 @@ static void irb_refused(const char *name, const char *const sets[3], const char 
 
 static void row_and_order_cases(void)
 {
-	row_state_is("domain/evpn/duplicate-address-detection/detect", "not built");
+	/* built */
+	row_state_is("domain/evpn/duplicate-address-detection/detect", "built");
 	row_state_is("domain/evpn/resolve-gateway-ip", "not built");
 	row_state_is("l3vpn/vpls/domain/evpn/advertise-subnet-prefix-route", "not built");
-	row_state_is("l3vpn/vpls/domain/evpn/rd/auto-index", "not built");
+	row_state_is("l3vpn/vpls/domain/evpn/rd/auto-index", "built");
 	row_state_is("l3vpn/domain/evpn/rd/auto-index", "not built");
 
-	not_built("auto-index: of a bridge domain's RD, refused until M1",
-		  SVC(BD("\"rd\":{\"auto-index\":7}")), X_BD "/evpn/rd/auto-index");
+	accepted("auto-index: of a bridge domain's RD, built",
+		 SVC(BD("\"rd\":{\"auto-index\":7}")));
 	not_built("auto-index: of an IP-VRF's RD, not built",
 		  SVC(IPVRF("\"rd\":{\"auto-index\":7}")), X_IPVRF "/evpn/rd/auto-index");
 
@@ -817,7 +815,11 @@ static void l3vni_cases(void)
 	mode_owned_case("mode owned: a bridge domain's advertise-subnet-prefix-route",
 			SVC(BD("\"advertise-subnet-prefix-route\":\"enable\"")),
 			X_BD "/evpn/advertise-subnet-prefix-route");
-	mode_owned_case("mode owned: what zebra applies in every mode is none of it", BUILT_TREE, "");
+	mode_owned_case("mode owned: what zebra applies in every mode is none of it",
+			EVERY_MODE_TREE, "");
+	/* the built rows are a model bgpd's mode's, the first one named */
+	mode_owned_case("mode owned: every built row, the domain's flooding first", BUILT_TREE,
+			X_DOM "/evpn/flooding");
 	mode_owned_case("mode owned: the default of the node's rt2-irb-model is not written",
 			SVC("\"evpn\":{}," DOM_ONLY), "");
 }

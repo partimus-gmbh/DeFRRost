@@ -133,11 +133,6 @@ NOT_BUILT_CASES = [
     ),
     ("domain-rt2", domain_evpn(ASYMMETRIC), X_DOM + "/evpn/rt2-irb-model/send"),
     (
-        "domain-flooding",
-        domain_evpn({"flooding": "disable"}),
-        X_DOM + "/evpn/flooding",
-    ),
-    (
         "domain-auto-rt-format",
         domain_evpn({"auto-route-target-format": "rfc8365"}),
         X_DOM + "/evpn/auto-route-target-format",
@@ -157,11 +152,6 @@ NOT_BUILT_CASES = [
         "domain-resolve-gateway-ip",
         domain_evpn({"resolve-gateway-ip": "enable"}),
         X_DOM + "/evpn/resolve-gateway-ip",
-    ),
-    (
-        "domain-dad",
-        domain_evpn({"duplicate-address-detection": {"max-moves": 10}}),
-        X_DOM + "/evpn/duplicate-address-detection/max-moves",
     ),
     (
         "domain-multihoming",
@@ -226,7 +216,6 @@ NOT_BUILT_CASES += [
         ),
         X_BD + "/evpn/route-target/export/as2[global-admin='65000'][local-admin='100']",
     ),
-    ("bd-flooding", bridge_domain({"flooding": "disable"}), X_BD + "/evpn/flooding"),
     (
         "bd-subnet-route",
         bridge_domain({"advertise-subnet-prefix-route": "enable"}),
@@ -251,7 +240,10 @@ TENANT_NO_AS = (
     "write autonomous-system in it or in the base instance"
 )
 # the cases whose row zebra applies too: still refused as not built
-ZEBRA_ROWS = ["domain-flooding", "domain-dad", "ipvrf-bare", "bd-flooding"]
+# flooding and DAD are built (and not bgpd's only, so no
+# refusal for the missing base instance): their cases are gone; the rows
+# only bgpd applies stay above, refused without the base instance
+ZEBRA_ROWS = ["ipvrf-bare"]
 
 
 def refusal(case_id, xpath):

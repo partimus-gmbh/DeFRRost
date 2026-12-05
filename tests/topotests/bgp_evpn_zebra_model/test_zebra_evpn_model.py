@@ -11,12 +11,13 @@ the domain's vxlan/admin-state is enable, and replays its state per object
 on bgpd's request (ZEBRA_EVPN_REPLAY).
 
 r1 runs bgpd --model with only a base instance and a neighbor (r2, the
-l2vpn-evpn family on). A model bgpd declares no EVPN object and drops all
-that zebra sends of one: r2, a classic VTEP with advertise-all-vni and
-every VNI, has nothing of r1 in any VNI, which shows that the classic
-messages are not what turned EVPN on. zebra's state is observed at r1
-(show evpn json, show evpn vni json, the client counters of show zebra
-client json, the debug log).
+l2vpn-evpn family on). A model bgpd has the objects of
+the declared bridge domains. r2, a classic VTEP with advertise-all-vni and
+every VNI, has r1 in 300 alone: 200 is not declared, and bd100's SVI br100 is
+in the default VRF, not the tenant's RED (wrong VRF, unpublished). So r2 never
+has r1 in 200, which shows that the classic messages are not what turned EVPN
+on. zebra's state is observed at r1 (show evpn json, show evpn vni json,
+the client counters of show zebra client json, the debug log).
 
 r1 has VXLAN devices for the VNIs 100, 200 and 300 (br300 in VRF RED),
 r2 for 100, 200 and 300. h1 sits behind r1's br100 on the bond hostbond1,
@@ -27,6 +28,7 @@ The tests run in order and each starts from the state the one before left.
 """
 
 import os
+import re
 import sys
 
 import pytest
@@ -52,6 +54,7 @@ from evpn_mode_lib import (
     log_count,
     log_length,
     services,
+    zebra_log,
 )
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -134,12 +137,46 @@ def check_session(tgen):
     return None if state == "Established" else "r2 to r1: %s" % state
 
 
-def check_nothing_of_r1_at_r2(tgen):
-    for vni in (100, 200, 300):
-        result = check_r1_at_r2(tgen, vni, False)
+def check_r1_at_r2_published(tgen):
+    """r2 has r1 in VNI 300 alone, the one declared bridge domain whose SVI
+    is in its tenant's VRF: not in 200 (no bridge domain) and not in 100
+    (br100 is in the default VRF, the tenant's is RED: unpublished)."""
+    for vni, present in ((100, False), (200, False), (300, True)):
+        result = check_r1_at_r2(tgen, vni, present)
         if result:
             return result
     return None
+
+
+def full_dones(router, at):
+    """zebra's DONEs of scope all since the log length at: the ids of the
+    ready ones, and whether one came "not ready" (EVPN off, the request
+    kept)."""
+    ids, not_ready = [], False
+    for line in zebra_log(router)[at:].splitlines():
+        if DONE_ALL not in line:
+            continue
+        if "(not ready)" in line:
+            not_ready = True
+            continue
+        found = re.search(r" id (\d+) to ", line)
+        ids.append(int(found.group(1)) if found else None)
+    return ids, not_ready
+
+
+def check_full_replays_as_evpn_went_on(router, at):
+    """bgpd asked once as its EVPN went on: one
+    ready DONE with its id. Which daemon applied the commit first decides
+    the rest: bgpd first, its request came "not ready" and kept, and the
+    read zebra starts as EVPN goes on is its answer (no other); zebra
+    first, that read is zebra's own (id 0, its objects dropped by a bgpd
+    that had none yet), and bgpd's request follows."""
+    ids, not_ready = full_dones(router, at)
+    asked = [i for i in ids if i]
+    own = len(ids) - len(asked)
+    if len(asked) == 1 and own == (0 if not_ready else 1):
+        return None
+    return "ready full DONEs with ids %s, one not ready: %s" % (ids, not_ready)
 
 
 def check_log(router, text, count, at=0):
@@ -174,8 +211,9 @@ def test_model_bgpd_evpn_off_without_domain(tgen):
 def test_domain_declared_only_declared_vnis(tgen):
     """The domain declared: EVPN on in model mode, the declared VNIs with
     a device (100, 300) and nothing else (200 has a device and no bridge
-    domain, 500 a bridge domain and no device). zebra replays once, as
-    EVPN went on. The model bgpd drops it all: r2 has nothing of r1."""
+    domain, 500 a bridge domain and no device). zebra replays once on
+    bgpd's request, as EVPN went on (and once on its own
+    where it applied first). r2 has r1 in 300 alone."""
     r1 = tgen.gears["r1"]
     at = log_length(r1)
     edit_ok(r1, "merge", ROOT, services(DECLARED))
@@ -188,9 +226,9 @@ def test_domain_declared_only_declared_vnis(tgen):
         declaredVxlanEnabled=True,
     )
     expect(check_l2_vnis, r1, [100, 300])
-    expect(check_log, r1, DONE_ALL, 1, at)
+    expect(check_full_replays_as_evpn_went_on, r1, at)
     expect(check_session, tgen)
-    expect(check_nothing_of_r1_at_r2, tgen)
+    expect(check_r1_at_r2_published, tgen)
 
 
 def test_undeclared_device_no_zevpn(tgen):
@@ -310,9 +348,10 @@ def test_vni_moved_from_bridge_domain_to_l3vni(tgen):
 
 def test_model_bgpd_restart_one_full_replay(tgen):
     """bgpd restarts in model mode (model to model): zebra keeps its
-    state and replays it once, on bgpd's request at connect. A replay of
-    VNI 100 asked after the connect is the barrier: by its DONE the full
-    replay of the connect is there, and only one."""
+    state and replays it once, on bgpd's request (asked
+    once its base with the declared domain is applied, not at connect). A
+    replay of VNI 100 asked after that is the barrier: by its DONE the full
+    replay is there, and only one."""
     r1 = tgen.gears["r1"]
     at = log_length(r1)
     r1.net.killRouterDaemons(["bgpd"])
@@ -327,7 +366,7 @@ def test_model_bgpd_restart_one_full_replay(tgen):
     expect(check_evpn_on, r1, evpnMode="model", declaredDomain=True)
     expect(check_l2_vnis, r1, [100, 300])
     expect(check_session, tgen)
-    expect(check_nothing_of_r1_at_r2, tgen)
+    expect(check_r1_at_r2_published, tgen)
 
 
 def test_domain_removed_evpn_off(tgen):
