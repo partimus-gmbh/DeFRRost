@@ -12,7 +12,16 @@
 #define EVPN_ROUTE_STRLEN 200 /* Must be >> MAC + IPv6 strings. */
 #define EVPN_AUTORT_VXLAN 0x10000000
 
-#define EVPN_ENABLED(bgp)  (bgp)->advertise_all_vni
+/* EVPN is on in bgp: the classic advertise-all-vni or, in a model bgpd,
+ * the declared domain on the base. Every reader asks
+ * through this, never through either field.
+ */
+static inline bool bgp_evpn_enabled(const struct bgp *bgp)
+{
+	return bgp->advertise_all_vni || bgp->evpn_model_domain;
+}
+
+#define EVPN_ENABLED(bgp) bgp_evpn_enabled(bgp)
 static inline int is_evpn_enabled(void)
 {
 	struct bgp *bgp = NULL;

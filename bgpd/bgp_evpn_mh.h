@@ -478,5 +478,6 @@ extern void bgp_evpn_local_es_evi_uninstall_local_routes_in_vrfs(struct bgp_evpn
 void bgp_evpn_vtep_ip_to_attr_nh(const struct ipaddr *vtep_ip, struct attr *attr);
 extern void bgp_evpn_switch_ead_evi_rx(void);
 extern void bgp_evpn_switch_ead_evi_tx(void);
+extern void bgp_evpn_mh_config_reset(void);
 
 #endif /* _FRR_BGP_EVPN_MH_H */

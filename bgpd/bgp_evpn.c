@@ -45,6 +45,7 @@
 #include "bgpd/bgp_trace.h"
 #include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_packet.h"
+#include "bgpd/bgp_rd_index.h"
 
 /*
  * Definitions and external declarations.
@@ -8300,7 +8301,7 @@ struct bgpevpn *bgp_evpn_new(struct bgp *bgp, vni_t vni, struct ipaddr *originat
 	bgp_evpn_effective_wildcard_rt_slu_init(&vpn->effective_wildcard_import_rts);
 	bgp_evpn_effective_fq_rt_slu_init(&vpn->effective_fq_import_rts);
 	bgp_evpn_effective_fq_rt_slu_init(&vpn->effective_fq_export_rts);
-	bf_assign_index(bm->rd_idspace, vpn->rd_id);
+	bgp_rd_index_alloc(&vpn->rd_id, BGP_RD_INDEX_VNI, vpn);
 	derive_rd_rt_for_vni(bgp, vpn);
 
 	/* Initialize EVPN route tables. */
@@ -8346,7 +8347,7 @@ void bgp_evpn_free(struct bgp *bgp, struct bgpevpn *vpn)
 	bgp_evpn_effective_fq_rt_slu_fini(&vpn->effective_fq_import_rts);
 	bgp_evpn_effective_fq_rt_list_flush(&vpn->effective_fq_export_rts);
 	bgp_evpn_effective_fq_rt_slu_fini(&vpn->effective_fq_export_rts);
-	bf_release_index(bm->rd_idspace, vpn->rd_id);
+	bgp_rd_index_release(vpn->rd_id, vpn);
 	hash_release(bgp->vni_svi_hash, vpn);
 	hash_release(bgp->vnihash, vpn);
 	if (vpn->prd_pretty)

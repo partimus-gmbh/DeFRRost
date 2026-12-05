@@ -82,6 +82,7 @@
 #include "bgpd/bgp_ls_ted.h"
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_session_hold.h"
+#include "bgpd/bgp_rd_index.h"
 
 DEFINE_MTYPE_STATIC(BGPD, PEER_TX_SHUTDOWN_MSG, "Peer shutdown message (TX)");
 DEFINE_MTYPE_STATIC(BGPD, PEER_AF_RX_DISABLED, "Peer address family receive disable");
@@ -4787,8 +4788,10 @@ peer_init:
 	update_bgp_group_init(bgp);
 
 	if (!hidden) {
-		/* assign a unique rd id for auto derivation of vrf's RD */
-		bf_assign_index(bm->rd_idspace, bgp->vrf_rd_id);
+		/* a unique rd id for auto derivation of vrf's RD; none
+		 * left: 0, no auto RD
+		 */
+		bgp_rd_index_alloc(&bgp->vrf_rd_id, BGP_RD_INDEX_INSTANCE, bgp);
 
 		bgp_evpn_init(bgp);
 		bgp_evpn_vrf_es_init(bgp);
@@ -5642,6 +5645,11 @@ int bgp_delete(struct bgp *bgp)
 			bgp_set_evpn(NULL);
 		else
 			bgp_set_evpn(bgp_get_default());
+		/* The EVPN instance ends: the multihoming settings it
+		 * configured go with it. The end of any other instance
+		 * leaves them.
+		 */
+		bgp_evpn_mh_config_reset();
 	}
 
 	if (!IS_BGP_INSTANCE_HIDDEN(bgp) || bm->terminating) {
@@ -5666,16 +5674,6 @@ int bgp_delete(struct bgp *bgp)
 					&bgp->vpn_policy[afi].rtlist[dir]);
 		}
 	}
-
-	/* Clean BGP address family parameters */
-	bgp_mh_info->enable_ead_evi_rx = BGP_EVPN_MH_EAD_EVI_RX_DEF;
-	bgp_evpn_switch_ead_evi_rx();
-	bgp_mh_info->enable_ead_evi_tx = BGP_EVPN_MH_EAD_EVI_TX_DEF;
-	/*
-	 * Don't call bgp_evpn_switch_ead_evi_tx() here - routes are cleaned
-	 * up during BGP instance teardown
-	 */
-	bgp_mh_info->evi_per_es_frag = BGP_EVPN_MAX_EVI_PER_ES_FRAG;
 
 	return 0;
 }
@@ -5740,8 +5738,9 @@ void bgp_free(struct bgp *bgp)
 	bgp_address_destroy(bgp);
 	bgp_tip_hash_destroy(bgp);
 
-	/* release the auto RD id */
-	bf_release_index(bm->rd_idspace, bgp->vrf_rd_id);
+	/* release the auto RD id (nothing for 0, the instance had none) */
+	bgp_rd_index_release(bgp->vrf_rd_id, bgp);
+	bgp->vrf_rd_id = 0;
 
 	bgp_evpn_cleanup(bgp);
 	bgp_pbr_cleanup(bgp);
@@ -10364,12 +10363,8 @@ void bgp_master_init(struct event_loop *master, const int buffer_size,
 	bm->peer_clearing_batch_max_dests = BGP_CLEARING_BATCH_MAX_DESTS;
 
 	bgp_mac_init();
-	/* init the rd id space.
-	   assign 0th index in the bitfield,
-	   so that we start with id 1
-	 */
-	bf_init(bm->rd_idspace, UINT16_MAX);
-	bf_assign_zero_index(bm->rd_idspace);
+	/* the RD indexes, from 1 */
+	bgp_rd_index_init();
 
 	/* mpls label dynamic allocation pool */
 	bgp_lp_init(bm->master, &bm->labelpool);
