@@ -263,6 +263,10 @@ SETTLE = 3
 # the state peer_sessions() gives a router whose reply is no JSON
 UNREADABLE = "unreadable"
 
+# settled() without an answer to wait for: None is an answer like any
+# other (an observation of no path), so it cannot mean "none given"
+ANY = object()
+
 
 def expected_sessions(tgen, topology):
     """The sessions the topology gives: per classic router of tgen (every
@@ -312,12 +316,12 @@ def peer_sessions(tgen):
     return got
 
 
-def settled(tgen, observe, expected, want=None, newer_than=None, when="live"):
+def settled(tgen, observe, expected, want=ANY, newer_than=None, when="live"):
     """A check for wait_for(), and the dict it fills: observe() gave the same
     answer SETTLE reads in a row while the sessions of the classic routers
     were exactly expected (expected_sessions()), each Established and the
     same one (a session that flaps between two reads empties r2 for a
-    moment); where want is given, that answer is want; where newer_than
+    moment); where want is given (None included), that answer is want; where newer_than
     (peer_sessions()) is given, every session is a later one than there,
     so that no read comes from before a restart. A router that cannot be
     read or is missing, and an empty expected, never pass. The dict holds
@@ -354,7 +358,7 @@ def settled(tgen, observe, expected, want=None, newer_than=None, when="live"):
             run["count"] += 1
         else:
             run.update(count=1, got=got, sessions=after)
-        if want is not None and got != want:
+        if want is not ANY and got != want:
             return "%s: %s, live %s" % (when, got, want)
         if run["count"] < SETTLE:
             return "%s: %s, the same in %d reads of %d" % (

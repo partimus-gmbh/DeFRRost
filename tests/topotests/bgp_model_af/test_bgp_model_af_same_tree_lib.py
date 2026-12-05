@@ -15,6 +15,7 @@ reply each case gives, and settled() is read more often than SETTLE.
   unreadable reply and an otherwise stable observation must not pass
   with no session at all).
 - The expected sessions, Established and stable: settled.
+- A live answer of None is compared after a restart like any other.
 """
 
 import json
@@ -110,6 +111,21 @@ def test_no_session_expected_fails():
     tgen = StandInTopogen({"r1": StandInRouter("")})
     with pytest.raises(AssertionError):
         settled(tgen, lambda: {"stable": True}, set())
+
+
+def test_a_live_answer_of_none_is_compared():
+    """A live answer of None (an observation of no path) is the answer the
+    later reads must give: before, None meant "no answer given" and any
+    settled answer after a restart passed."""
+    tgen = StandInTopogen(
+        {"r1": StandInRouter(""), "r3": StandInRouter(established("192.0.2.1"))}
+    )
+    check, _ = settled(tgen, lambda: "a path", {"r3 192.0.2.1"}, want=None)
+    answers = reads(check)
+    assert None not in answers, answers
+    check, _ = settled(tgen, lambda: None, {"r3 192.0.2.1"}, want=None)
+    answers = reads(check)
+    assert answers[SETTLE - 1] is None, answers
 
 
 def test_the_expected_sessions_settle():
