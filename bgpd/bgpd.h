@@ -2139,6 +2139,13 @@ struct peer {
  * A new flag read from the OPEN goes here.
  */
 #define PEER_STATUS_FROM_OPEN PEER_STATUS_EXT_OPT_PARAMS_LENGTH
+/*
+ * A neighbor on an interface whose derived address
+ * (bgp_peer_conf_if_to_su_update()) another configured peer of the instance
+ * holds: it takes no address and has no session until that peer goes
+ * (bgp_connection_hash_add()).
+ */
+#define PEER_STATUS_ADDR_HELD (1U << 10)
 
 	/* Peer status af flags (reset in bgp_stop) */
 	uint16_t af_sflags[AFI_MAX][SAFI_MAX];
@@ -2368,6 +2375,8 @@ struct peer {
 #define PEER_DOWN_CEASE_NO_RESOURCE	 44U /* Out of resources */
 #define PEER_DOWN_CEASE_HARD_RESET	 45U /* Hard reset */
 #define PEER_DOWN_CEASE_UNKNOWN		 46U /* Subcode unknown */
+/* an interface neighbor's derived address is another configured peer's */
+#define PEER_DOWN_NBR_ADDR_HELD 47U
 
 	/*
 	 * Remember to update peer_down_str in bgp_fsm.c when you add
@@ -2830,6 +2839,26 @@ extern struct peer *peer_lookup(struct bgp *bgp, union sockunion *su);
 extern struct peer *peer_lookup_by_conf_if(struct bgp *bgp, const char *ifname);
 extern struct peer *peer_lookup_by_hostname(struct bgp *bgp, const char *hostname);
 extern void bgp_peer_conf_if_to_su_update(struct peer_connection *connection);
+/*
+ * The configured neighbor that the address su names in bgp: an address
+ * neighbor (or a dynamic one), never a neighbor on an interface whose
+ * derived address su is. For the configuration: a command or the model that
+ * names a neighbor by its address. peer_lookup() is for a connection: it
+ * finds whichever configured peer holds the address.
+ */
+extern struct peer *peer_lookup_address(struct bgp *bgp, union sockunion *su);
+/*
+ * The connection hash of an instance (bgp->connectionhash) finds a peer by
+ * the address it holds: an address neighbor by its own, a neighbor on an
+ * interface by the address it derived, the peer of an incoming connection
+ * by its source, a peer without an address not at all. One configured peer
+ * per address: a neighbor on an interface yields an address that an address
+ * neighbor of the instance holds (PEER_STATUS_ADDR_HELD). A connection adds
+ * and removes only its own entry, so that the removal of one peer never
+ * takes the entry of another peer with the same address.
+ */
+extern void bgp_connection_hash_add(struct peer_connection *connection);
+extern void bgp_connection_hash_del(struct peer_connection *connection);
 extern int peer_group_listen_range_del(struct peer_group *group, struct prefix *range);
 extern struct peer_group *peer_group_lookup(struct bgp *bgp, const char *name);
 extern struct peer_group *peer_group_get(struct bgp *bgp, const char *name);

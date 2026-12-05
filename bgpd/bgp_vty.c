@@ -1010,7 +1010,8 @@ static struct peer *peer_lookup_vty(struct vty *vty, const char *ip_str)
 			}
 		}
 	} else {
-		peer = peer_lookup(bgp, &su);
+		/* never the neighbor on an interface that derived the address */
+		peer = peer_lookup_address(bgp, &su);
 		if (!peer) {
 			vty_out(vty,
 				"%% Specify remote-as or peer-group commands first\n");
@@ -1043,8 +1044,8 @@ struct peer *peer_and_group_lookup_vty(struct vty *vty, const char *peer_str)
 
 	ret = str2sockunion(peer_str, &su);
 	if (ret == 0) {
-		/* IP address, locate peer. */
-		peer = peer_lookup(bgp, &su);
+		/* IP address, locate peer: never one on an interface. */
+		peer = peer_lookup_address(bgp, &su);
 	} else {
 		/* Not IP, could match either peer configured on interface or a
 		 * group. */
