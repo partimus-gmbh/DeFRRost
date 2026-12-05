@@ -160,6 +160,9 @@ const char *bgp_cfg_error_text(int code)
 	case BGP_ERR_INVALID_INTERNAL_ROLE:
 		str = "External roles can be set only on eBGP session";
 		break;
+	case BGP_ERR_PEER_ADDRESS_OTHER_INSTANCE:
+		str = "The address is a neighbor of another BGP instance of the default VRF: the base instance and its views share the listening socket, an address there is a neighbor of one of them";
+		break;
 	}
 	return str;
 }
