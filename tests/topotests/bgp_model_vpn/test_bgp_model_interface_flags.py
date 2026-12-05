@@ -351,21 +351,20 @@ def test_switching_gives_the_route_a_label_of_r1(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    mpls = has_mpls(r1)
+    # zebra's forwarding state is one of the places
+    # the result shows: without MPLS in the kernel the test fails, a pass
+    # would say nothing about it
+    assert has_mpls(r1), "r1's kernel has no MPLS: zebra's swaps cannot be seen"
 
     def on():
         wait_for(r2_label_is_r1s(r2, True), "r2 with r1's label")
         label = r2_labels(r2)[0][0]
-        if mpls:
-            wait_for(swap_in_zebra(r1, label), "r1's zebra swaps %d" % label)
+        wait_for(swap_in_zebra(r1, label), "r1's zebra swaps %d" % label)
         return label
 
     def off(label):
         wait_for(r2_label_is_r1s(r2, False), "r2 with r3's label")
-        if mpls:
-            wait_for(
-                swap_in_zebra(r1, label, False), "r1's zebra still swaps %d" % label
-            )
+        wait_for(swap_in_zebra(r1, label, False), "r1's zebra still swaps %d" % label)
 
     commit(r1, "r1-eth1", mpls_forwarding=True)
     assert bgpd_flags(r1) == {"r1-eth1": [LINES["mpls-forwarding"]]}

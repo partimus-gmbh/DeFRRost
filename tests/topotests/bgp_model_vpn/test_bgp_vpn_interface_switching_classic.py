@@ -75,15 +75,14 @@ def test_switching_off_sends_the_received_label_again(tgen):
     wait_for(established(r2, "192.0.2.1"), "r2 never reached r1")
     wait_for(established(r3, "192.0.3.1"), "r3 never reached r1")
     wait_for(r2_label_is_r1s(r2, False), "r3's route at r2 with r3's label")
-    mpls = has_mpls(r1)
+    # zebra's state must show: no pass without MPLS
+    assert has_mpls(r1), "r1's kernel has no MPLS: zebra's swaps cannot be seen"
 
     for _ in range(2):
         switching(r1, True)
         wait_for(r2_label_is_r1s(r2, True), "r2 with r1's label")
         label = r2_labels(r2)[0][0]
-        if mpls:
-            wait_for(swap_in_zebra(r1, label), "r1's zebra swaps %d" % label)
+        wait_for(swap_in_zebra(r1, label), "r1's zebra swaps %d" % label)
         switching(r1, False)
         wait_for(r2_label_is_r1s(r2, False), "r2 with r3's label after off")
-        if mpls:
-            wait_for(swap_in_zebra(r1, label, False), "r1's zebra swaps %d" % label)
+        wait_for(swap_in_zebra(r1, label, False), "r1's zebra swaps %d" % label)
