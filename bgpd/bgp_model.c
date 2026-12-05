@@ -1470,6 +1470,8 @@ static void bgp_model_settings_apply(struct bgp *bgp, const struct lyd_node *ins
 	bgp_model_fib_install_apply(bgp, inst, all);
 	bgp_model_gr_mode_apply(bgp, inst, all);
 	bgp_model_shutdown_apply(bgp, inst);
+	/* the family scalars after the instance rows, before the neighbors */
+	bgp_model_af_apply(bgp, inst);
 }
 
 /* A view of the tree: made where bgpd runs none of its name, then its settings. */
