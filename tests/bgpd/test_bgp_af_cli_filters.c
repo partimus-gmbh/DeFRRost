@@ -423,6 +423,50 @@ static void filters_advertise_calls_due(const char *when, struct bgp *bgp,
 }
 
 /*
+ * Kept from the classic CLI: the removal of a member's own advertise-map
+ * while PG has none takes PG's (no) advertise-map name and route-map only.
+ * The member keeps its condition map name, and the count of the instance
+ * stays (bgp_conditional_adv_disable() is not called). The member's next
+ * advertise-map frees that name: the names the command leaves allocated
+ * are the two it stores, less the one it replaces (one more, not two).
+ * Behind the case the condition name, the count and the timer are put back
+ * by hand, which no command of the classic CLI does.
+ */
+static void filters_member_advertise_case(struct bgp *bgp)
+{
+	struct peer *member = af_probe_neighbor(AF_PROBE_MEMBER);
+	struct bgp_filter *filter = &member->filter[AFI_IP][SAFI_UNICAST];
+	struct filters_due due[1];
+	size_t before;
+
+	probe_call("neighbor 192.0.2.3 advertise-map AM4 exist-map CM4");
+	filters_setup("before it", "neighbor 192.0.2.3 advertise-map AM3 non-exist-map CM3");
+	filters_setup("before it", "no neighbor 192.0.2.3 advertise-map AM3 non-exist-map CM3");
+	filters_advertise_due("before it", member, NULL, "CM3", false);
+	probe_due("before it", "the advertise-maps of the instance", bgp->condition_filter_count,
+		  1);
+	due[0] = filters_due_of(member);
+	before = mtype_stats_alloc(MTYPE_BGP_FILTER_NAME);
+	probe_due("after it", "the result",
+		  af_probe_command(AF_PROBE_DEF, AF_PROBE_4U,
+				   "neighbor 192.0.2.3 advertise-map AM4 exist-map CM4"),
+		  CMD_SUCCESS);
+	probe_due("after it", "the answer", strcmp(probe_answer(), "") != 0, false);
+	probe_due("after it", "the filter names the command left allocated",
+		  mtype_stats_alloc(MTYPE_BGP_FILTER_NAME) - before, 1);
+	filters_advertise_due("after it", member, "AM4", "CM4", CONDITION_EXIST);
+	probe_due("after it", "the advertise-maps of the instance", bgp->condition_filter_count, 2);
+	filters_advertise_calls_due("after it", bgp, due, 1, -1);
+	filters_setup("behind it", "no neighbor 192.0.2.3 advertise-map AM4 exist-map CM4");
+	filters_advertise_due("behind it", member, NULL, "CM4", false);
+	XFREE(MTYPE_BGP_FILTER_NAME, filter->advmap.cname);
+	memset(&filter->advmap, 0, sizeof(filter->advmap));
+	bgp->condition_filter_count = 0;
+	event_cancel(&bgp->t_condition_check);
+	probe_end_case("filters", "advertise-map on a member that kept its condition name");
+}
+
+/*
  * The advertise-map on 192.0.2.2 and on PG: set, removed (the last one
  * cancels the timer), removed again (nothing), removed with other names
  * (kept: removes what is in place).
@@ -788,6 +832,7 @@ void af_cli_cases_filters(struct bgp *bgp, struct bgp *red)
 	filters_conflict_cases();
 	filters_route_map_again_case();
 	filters_advertise_cases(bgp);
+	filters_member_advertise_case(bgp);
 	filters_weight_allowas_in_cases();
 	filters_soo_cases();
 	filters_default_originate_case();

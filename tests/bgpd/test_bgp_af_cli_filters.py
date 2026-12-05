@@ -45,6 +45,7 @@ CASES += [
     "advertise-map removed on 192.0.2.2 without one",
     "advertise-map on PG",
     "advertise-map removed on PG",
+    "advertise-map on a member that kept its condition name",
     "weight on a session",
     "weight again on a session",
     "weight removed on a session",
