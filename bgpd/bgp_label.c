@@ -337,17 +337,21 @@ int bgp_reg_for_label_callback(mpls_label_t new_label, void *labelid,
 			   dv.id, dv.table_id, dest, new_label, allocated);
 	}
 
+	/*
+	 * An invalidation (a reconnection of zebra, bgp_lp_event_zebra_up()):
+	 * the label is no longer the pool's, which may give it to another
+	 * requester, and the pool has queued the request of this dest again.
+	 * The dest holds no label until that one comes: it stays a requester
+	 * (BGP_NODE_LABEL_REQUESTED), so the callback of its new label is
+	 * accepted and kept in the pool's records, and nothing is registered
+	 * with the label that went. Taking the flag away and registering the
+	 * old label again would refuse and release the new label, leave the
+	 * dest with a label the pool no longer knows, and give that label to
+	 * the pool's next request a second time.
+	 */
 	if (!allocated) {
-		/*
-		 * previously-allocated label is now invalid, set to implicit
-		 * null until new label arrives
-		 */
-		if (CHECK_FLAG(dest->flags, BGP_NODE_REGISTERED_FOR_LABEL)) {
-			UNSET_FLAG(dest->flags, BGP_NODE_LABEL_REQUESTED);
-			dest->local_label = mpls_lse_encode(
-				MPLS_LABEL_IMPLICIT_NULL, 0, 0, 1);
-			bgp_set_valid_label(&dest->local_label);
-		}
+		bgp_unset_valid_label(&dest->local_label);
+		return 0;
 	}
 
 	dest->local_label = mpls_lse_encode(new_label, 0, 0, 1);

@@ -817,15 +817,36 @@ static uint64_t bgp_lu_explicit_null_flags(bool ipv4, bool ipv6)
 	return label_mode;
 }
 
+/*
+ * The labels of the local routes of each family whose flag changed follow
+ * at once (bgp_lu_labels_update()), as a cold start gives them, not only
+ * the routes selected later.
+ */
+static void bgp_lu_explicit_null_changed(struct bgp *bgp, uint64_t was)
+{
+	if (CHECK_FLAG(was, BGP_FLAG_LU_IPV4_EXPLICIT_NULL) !=
+	    CHECK_FLAG(bgp->flags, BGP_FLAG_LU_IPV4_EXPLICIT_NULL))
+		bgp_lu_labels_update(bgp, AFI_IP);
+	if (CHECK_FLAG(was, BGP_FLAG_LU_IPV6_EXPLICIT_NULL) !=
+	    CHECK_FLAG(bgp->flags, BGP_FLAG_LU_IPV6_EXPLICIT_NULL))
+		bgp_lu_labels_update(bgp, AFI_IP6);
+}
+
 enum bgp_cfg_result bgp_instance_lu_explicit_null_set(struct bgp *bgp, bool ipv4, bool ipv6)
 {
+	uint64_t was = bgp->flags;
+
 	SET_FLAG(bgp->flags, bgp_lu_explicit_null_flags(ipv4, ipv6));
+	bgp_lu_explicit_null_changed(bgp, was);
 	return BGP_CFG_OK;
 }
 
 enum bgp_cfg_result bgp_instance_lu_explicit_null_unset(struct bgp *bgp, bool ipv4, bool ipv6)
 {
+	uint64_t was = bgp->flags;
+
 	UNSET_FLAG(bgp->flags, bgp_lu_explicit_null_flags(ipv4, ipv6));
+	bgp_lu_explicit_null_changed(bgp, was);
 	return BGP_CFG_OK;
 }
 
