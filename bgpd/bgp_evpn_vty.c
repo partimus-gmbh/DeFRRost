@@ -34,6 +34,7 @@
 #include "bgpd/bgp_community.h"
 #include "bgpd/bgp_addpath.h"
 #include "bgpd/bgp_model.h"
+#include "bgpd/bgp_model_evpn.h"
 
 #define SHOW_DISPLAY_STANDARD 0
 #define SHOW_DISPLAY_TAGS 1
@@ -403,6 +404,9 @@ static void evpn_l2vni_fill_json(json_object *json_vni, struct bgpevpn *vpn,
 	json_object_string_addf(json_vni, "rd", BGP_RD_AS_FORMAT(asnotation), &vpn->prd);
 	json_object_string_addf(json_vni, "originatorIp", "%pIA", &vpn->originator_ip);
 	json_object_string_addf(json_vni, "mcastGroup", "%pI4", &vpn->mcast_grp);
+	/* why a model's VNI is not live, its RD conflict */
+	if (bgp_model_mode())
+		bgp_model_evpn_vni_json(vpn->vni, json_vni);
 }
 
 /* Display information about an L3VNI (VRF) */

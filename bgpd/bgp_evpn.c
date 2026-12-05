@@ -46,6 +46,9 @@
 #include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_rd_index.h"
+#include "bgpd/bgp_rd.h"
+#include "bgpd/bgp_model.h"
+#include "bgpd/bgp_model_evpn.h"
 
 /*
  * Definitions and external declarations.
@@ -7211,6 +7214,15 @@ void bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw)
 		return;
 	}
 
+	/*
+	 * The model's objects first: a configured RD that is the new
+	 * router-id:index claims that index, one that no longer is gives it
+	 * back, and a VNI that loses its index stops publishing before
+	 * anything is originated.
+	 */
+	if (bgp_model_mode())
+		bgp_model_evpn_router_id_changed(bgp);
+
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
 		if (!is_vrf_rd_configured(bgp_vrf))
 			bgp_evpn_derive_auto_rd_for_vrf(bgp_vrf);
@@ -8241,12 +8253,13 @@ void bgp_evpn_derive_auto_rd_for_vrf(struct bgp *bgp)
  */
 void bgp_evpn_derive_auto_rd(struct bgp *bgp, struct bgpevpn *vpn)
 {
-	char buf[BGP_EVPN_PREFIX_RD_LEN];
-
-	vpn->prd.family = AF_UNSPEC;
-	vpn->prd.prefixlen = 64;
-	snprintfrr(buf, sizeof(buf), "%pI4:%hu", &bgp->router_id, vpn->rd_id);
-	(void)str2prefix_rd(buf, &vpn->prd);
+	/*
+	 * One derivation of an auto RD (form_auto_rd()):
+	 * a VNI without an index (none left, or a model object whose index
+	 * another holder has) derives no RD, not router-id:0, and publishes
+	 * nothing (bgp_evpn_local_vni_add()).
+	 */
+	form_auto_rd(bgp->router_id, vpn->rd_id, &vpn->prd);
 	if (vpn->prd_pretty)
 		XFREE(MTYPE_BGP_NAME, vpn->prd_pretty);
 	UNSET_FLAG(vpn->flags, VNI_FLAG_RD_CFGD);
@@ -8307,7 +8320,12 @@ struct bgpevpn *bgp_evpn_new(struct bgp *bgp, vni_t vni, struct ipaddr *originat
 	bgp_evpn_effective_wildcard_rt_slu_init(&vpn->effective_wildcard_import_rts);
 	bgp_evpn_effective_fq_rt_slu_init(&vpn->effective_fq_import_rts);
 	bgp_evpn_effective_fq_rt_slu_init(&vpn->effective_fq_export_rts);
-	bgp_rd_index_alloc(&vpn->rd_id, BGP_RD_INDEX_VNI, vpn);
+	/*
+	 * A model VNI takes no dynamic index: its
+	 * object claims the index of its auto RD (bgp_model_evpn.c).
+	 */
+	if (!bgp_model_mode())
+		bgp_rd_index_alloc(&vpn->rd_id, BGP_RD_INDEX_VNI, vpn);
 	/* a new VNI takes the format of its instance */
 	vpn->autort_rfc8365_import = bgp->autort_rfc8365_import;
 	vpn->autort_rfc8365_export = bgp->autort_rfc8365_export;
@@ -9637,6 +9655,17 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 	 */
 	if (!is_rd_configured(vpn))
 		bgp_evpn_derive_auto_rd(bgp, vpn);
+
+	/*
+	 * The guard of publication: a VNI without an RD
+	 * (an auto RD without an index) does not go live, so nothing of it is
+	 * originated, by this add, its MACs or a router-id change. It goes
+	 * live with zebra's next add of it once it has an index.
+	 */
+	if (!is_rd_configured(vpn) && !vpn->rd_id) {
+		zlog_warn("VNI %u has no RD index, it originates no route until it gets one", vni);
+		return 0;
+	}
 
 	/* Mark as "live" */
 	SET_FLAG(vpn->flags, VNI_FLAG_LIVE);

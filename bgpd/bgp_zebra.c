@@ -2886,6 +2886,10 @@ int bgp_zebra_advertise_subnet(struct bgp *bgp, int advertise, vni_t vni)
 {
 	struct stream *s = NULL;
 
+	/* a model bgpd sends none, zebra reads the tree */
+	if (bgp_model_mode())
+		return 0;
+
 	/* Check socket. */
 	if (!bgp_zclient || bgp_zclient->sock < 0)
 		return 0;
@@ -2920,6 +2924,10 @@ int bgp_zebra_vxlan_flood_control(struct bgp *bgp, struct bgpevpn *evpn)
 	 */
 	int flood_control = evpn ? evpn->vxlan_flood_ctrl : bgp->vxlan_flood_ctrl;
 
+	/* a model bgpd sends none, zebra reads the tree */
+	if (bgp_model_mode())
+		return 0;
+
 	/* Check socket. */
 	if (!bgp_zclient || bgp_zclient->sock < 0)
 		return 0;
@@ -2953,6 +2961,10 @@ int bgp_zebra_advertise_all_vni(struct bgp *bgp, int advertise)
 {
 	struct stream *s;
 
+	/* a model bgpd sends none, zebra reads the tree */
+	if (bgp_model_mode())
+		return 0;
+
 	/* Check socket. */
 	if (!bgp_zclient || bgp_zclient->sock < 0)
 		return 0;
@@ -2979,6 +2991,10 @@ int bgp_zebra_advertise_all_vni(struct bgp *bgp, int advertise)
 int bgp_zebra_dup_addr_detection(struct bgp *bgp)
 {
 	struct stream *s;
+
+	/* a model bgpd sends none, zebra reads the tree */
+	if (bgp_model_mode())
+		return 0;
 
 	/* Check socket. */
 	if (!bgp_zclient || bgp_zclient->sock < 0)
@@ -3515,7 +3531,7 @@ static void bgp_zebra_evpn_mode_send(void)
 	zclient_send_message(bgp_zclient);
 }
 
-void bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name)
+void bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name, uint32_t id)
 {
 	char name[VRF_NAMSIZ] = {};
 	struct stream *s;
@@ -3523,8 +3539,8 @@ void bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_nam
 	if (!bgp_zclient || bgp_zclient->sock < 0)
 		return;
 	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("Tx EVPN_REPLAY scope %u VNI %u VRF %s", scope, vni,
-			   vrf_name ? vrf_name : "-");
+		zlog_debug("Tx EVPN_REPLAY scope %u VNI %u VRF %s id %u", scope, vni,
+			   vrf_name ? vrf_name : "-", id);
 	s = bgp_zclient->obuf;
 	stream_reset(s);
 	zclient_create_header(s, ZEBRA_EVPN_REPLAY, VRF_DEFAULT);
@@ -3534,20 +3550,29 @@ void bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_nam
 		strlcpy(name, vrf_name ? vrf_name : "", sizeof(name));
 		stream_put(s, name, VRF_NAMSIZ);
 	}
+	/* the request's id, zebra echoes it in the DONE */
+	stream_putl(s, id);
 	stream_putw_at(s, 0, stream_get_endp(s));
 	zclient_send_message(bgp_zclient);
 }
 
+bool bgp_zebra_evpn_connected(void)
+{
+	return bgp_zclient && bgp_zclient->sock >= 0;
+}
+
 /*
- * A model bgpd drops what zebra sends of an EVPN object it does not
- * hold: an L2VNI no bridge domain declares. A classic bgpd takes all.
+ * A model bgpd drops what zebra sends of an EVPN object it does not hold:
+ * an L2VNI no bridge domain declares, or one that is not live (zebra's VNI
+ * add was dropped or refused): the object asks zebra for a replay of it
+ * when it can go live. A classic bgpd takes all.
  */
 static bool bgp_zebra_evpn_vni_dropped(vni_t vni, const char *what)
 {
-	if (!bgp_model_mode() || bgp_model_evpn_vni_declared(vni))
+	if (!bgp_model_mode() || bgp_model_evpn_vni_live(vni))
 		return false;
 	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("Rx %s of VNI %u dropped, no bridge domain declares it", what, vni);
+		zlog_debug("Rx %s of VNI %u dropped, no live bridge domain declares it", what, vni);
 	return true;
 }
 
@@ -3607,10 +3632,12 @@ static void bgp_zebra_connected(struct zclient *zclient)
 	 * A model bgpd asks for zebra's EVPN state at every connect, after the
 	 * marks of bgp_evpn_zebra_connected(): zebra applies the mode without
 	 * a replay of its own, so this is the only one. An object it does not
-	 * hold yet is dropped as it comes.
+	 * hold yet is dropped as it comes. Only while its EVPN is on (a
+	 * declared domain on the base instance): the request waits for the
+	 * base otherwise, bgp_model_evpn_zebra_connected().
 	 */
 	if (bgp_model_mode())
-		bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_ALL, 0, NULL);
+		bgp_model_evpn_zebra_connected();
 
 	/*
 	 * Link-state: a registration that failed while zebra was away, or one
@@ -3708,16 +3735,30 @@ static int bgp_zebra_process_evpn_replay_done(ZAPI_CALLBACK_ARGS)
 	uint8_t scope;
 	vni_t vni;
 
+	/* whether zebra replayed (EVPN on) and the request's id */
+	uint8_t ready = 1;
+	uint32_t id = 0;
+
 	if (!stream_getc2(zclient->ibuf, &complete) || !stream_getc2(zclient->ibuf, &scope) ||
 	    !stream_getl2(zclient->ibuf, &vni))
 		return -1;
+	if (STREAM_READABLE(zclient->ibuf) >= 1 + sizeof(uint32_t) &&
+	    (!stream_getc2(zclient->ibuf, &ready) || !stream_getl2(zclient->ibuf, &id)))
+		return -1;
 	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("Rx EVPN_REPLAY_DONE vrf %u scope %u VNI %u%s", vrf_id, scope, vni,
-			   complete ? "" : " (incomplete)");
+		zlog_debug("Rx EVPN_REPLAY_DONE vrf %u scope %u VNI %u id %u%s%s", vrf_id, scope,
+			   vni, id, complete ? "" : " (incomplete)", ready ? "" : " (not ready)");
 	if (scope != ZAPI_EVPN_REPLAY_ALL) {
-		bgp_model_evpn_replay_done(scope, vni);
+		bgp_model_evpn_replay_done(scope, vni, id);
 		return 0;
 	}
+	/*
+	 * "not ready": zebra has EVPN off and keeps the
+	 * request, it replays when EVPN goes on; nothing came, nothing is
+	 * swept. A model bgpd learns whether its request was answered.
+	 */
+	if (bgp_model_mode() && !bgp_model_evpn_replay_all_done(ready, id))
+		return 0;
 	if (bgp && bgp == bgp_get_evpn())
 		bgp_evpn_zebra_replay_done(bgp, complete);
 	return 0;
@@ -3978,9 +4019,6 @@ static int bgp_zebra_process_local_vni(ZAPI_CALLBACK_ARGS)
 		stream_get(&svi_ifindex, s, sizeof(ifindex_t));
 	}
 
-	if (bgp_zebra_evpn_vni_dropped(vni, cmd == ZEBRA_VNI_ADD ? "VNI ADD" : "VNI DEL"))
-		return 0;
-
 	bgp = bgp_lookup_by_vrf_id(vrf_id);
 	if (!bgp)
 		return 0;
@@ -4001,6 +4039,18 @@ static int bgp_zebra_process_local_vni(ZAPI_CALLBACK_ARGS)
 		if (BGP_DEBUG(zebra, ZEBRA))
 			zlog_debug("Rx VNI add with unspecified VTEP IP, using router-id %pIA",
 				   &vtep_ip);
+	}
+
+	/*
+	 * A model bgpd hands the VNI to the object of its bridge domain, which
+	 * checks it and makes it live or keeps it apart with the reason
+	 * (bgp_model_evpn.h); no object: dropped.
+	 */
+	if (bgp_model_mode()) {
+		if (cmd == ZEBRA_VNI_ADD)
+			return bgp_model_evpn_vni_add(bgp, vni, &vtep_ip, tenant_vrf_id, mcast_grp,
+						      svi_ifindex);
+		return bgp_model_evpn_vni_del(bgp, vni);
 	}
 
 	if (cmd == ZEBRA_VNI_ADD) {

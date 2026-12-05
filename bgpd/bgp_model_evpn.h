@@ -5,25 +5,52 @@
 
 /*
  * EVPN of a model bgpd (bgpd --model). The model reaches EVPN state only
- * through this file. The ZAPI side: the predicates the callbacks of
- * bgp_zebra.c drop zebra's messages by before an object is held, the end of
- * a replay of one object, and a hidden command that asks zebra for a
- * replay. The objects (the domain, the L2VNIs, the IP-VRFs) are not built:
- * nothing is declared and a model bgpd holds no EVPN state.
+ * through this file. The ZAPI side: the drops of zebra's messages before
+ * an object is held, the end of a replay of one object, and a hidden
+ * command that asks zebra for a replay.
+ *
+ * The domain and the L2VNIs of the bridge domains (the MAC-VRFs) are
+ * objects of the tree.
+ * - EVPN is on in bgpd while the tree declares a domain and the base
+ *   instance has its AS (bgp->evpn_model_domain).
+ * - One object per bridge domain in the domain, by its VNI, with three
+ *   identities: declared (the service, the tenant's VRF name, the
+ *   VNI, its settings), bound (zebra's last VNI add), published (the VNI
+ *   of the base instance is live: VNI_FLAG_LIVE). An object is live only
+ *   while it is declared, zebra has it, its SVI is in the tenant's VRF
+ *   (or it has none) and it has an RD; else it is kept apart with the
+ *   reason shown (show bgp l2vpn evpn vni [N] json: modelReason,
+ *   rdConflict). A refused object asks zebra for a replay of itself when
+ *   what refused it changes.
+ * - The RD index of an auto RD is claimed by the object: the
+ *   rd/auto-index, else the VNI. A configured type-1 RD of the router-id
+ *   claims its number too. An index another holder has
+ *   blocks the object (rdConflict) until it is released, the router-id
+ *   or the configured RD changes.
+ * - The replay: a full replay is asked at
+ *   connect and when EVPN goes on, never while EVPN is off in bgpd (the
+ *   request waits for the base instance and the domain); a request zebra
+ *   answered "not ready" is kept by zebra and not sent again. An object
+ *   a commit declares while EVPN was on already is asked for alone.
  */
 
 #ifndef _FRR_BGP_MODEL_EVPN_H
 #define _FRR_BGP_MODEL_EVPN_H
 
+#include "ipaddr.h"
+#include "json.h"
 #include "vrf.h"
 #include "vxlan.h"
+#include "yang.h"
+
+struct bgp;
 
 /*
- * Whether a bridge domain declares vni (model mode). zebra's VNI, MAC/IP,
- * ES-EVI and IRB hold messages of a VNI no bridge domain declares are
- * dropped. False for every VNI: the L2VNI objects are not built.
+ * Whether the object of a bridge domain with vni is live (model mode):
+ * zebra's MAC/IP, ES-EVI and IRB hold messages of another VNI are
+ * dropped, the replay of the object brings them when it goes live.
  */
-extern bool bgp_model_evpn_vni_declared(vni_t vni);
+extern bool bgp_model_evpn_vni_live(vni_t vni);
 
 /*
  * Whether an IP-VRF is declared for the VRF of vrf_id (model mode, by the
@@ -34,13 +61,67 @@ extern bool bgp_model_evpn_vni_declared(vni_t vni);
 extern bool bgp_model_evpn_ipvrf_declared(vrf_id_t vrf_id);
 
 /*
+ * zebra's VNI add and delete (model mode): the object of the VNI takes
+ * the binding and goes live where its checks pass; no object: the
+ * message is dropped. The return value is the one of the ZAPI callback.
+ */
+extern int bgp_model_evpn_vni_add(struct bgp *bgp, vni_t vni, struct ipaddr *vtep,
+				  vrf_id_t tenant_vrf_id, struct in_addr mcast_grp,
+				  ifindex_t svi_ifindex);
+extern int bgp_model_evpn_vni_del(struct bgp *bgp, vni_t vni);
+
+/*
  * zebra ended the replay of one object (ZEBRA_EVPN_REPLAY_DONE of scope
  * l2vni or ip-vrf, enum zapi_evpn_replay_scope): the object's replay is no
  * longer pending; nothing is swept, the object held no local state.
  */
-extern void bgp_model_evpn_replay_done(uint8_t scope, vni_t vni);
+extern void bgp_model_evpn_replay_done(uint8_t scope, vni_t vni, uint32_t id);
+
+/*
+ * zebra ended a full replay (scope all) with ready and the request's id:
+ * true when bgpd takes it (the SYNC, then the sweep); false
+ * for a "not ready" answer (zebra keeps the request and replays when its
+ * EVPN goes on).
+ */
+extern bool bgp_model_evpn_replay_all_done(uint8_t ready, uint32_t id);
+
+/* bgpd connected to zebra, the full replay if EVPN is on */
+extern void bgp_model_evpn_zebra_connected(void);
+
+/*
+ * The passes of one apply of the tree new (bgp_model.c), in this order:
+ * - reserve: before pass R, the RD indexes the final tree's EVPN RDs use
+ *   are reserved, so that nothing made in this apply takes one;
+ * - release, in pass R before the tenants and the base instance end: the
+ *   objects the final tree no longer declares are unpublished and freed,
+ *   and EVPN goes off where the domain or the base instance goes;
+ * - apply, in pass I after the instances and interfaces, before the
+ *   neighbors: EVPN on, the domain's settings, the RD index claims (all
+ *   releases before any claim), the objects' settings through
+ *   bgp_evpn_vni_policy_apply();
+ * - requests, after the release of the apply's hold: the replays the
+ *   apply needs (P6 of bgp_commit_hold.h).
+ */
+extern void bgp_model_evpn_reserve(const struct lyd_node *new);
+extern void bgp_model_evpn_release(const struct lyd_node *new);
+extern void bgp_model_evpn_apply(const struct lyd_node *new);
+extern void bgp_model_evpn_requests(void);
+
+/*
+ * The router-id of the EVPN instance bgp changed, before the RDs are
+ * derived again: the configured RDs that are router-id:index claim or
+ * give back that index, an object that loses its index stops publishing,
+ * one that gets it back asks for its replay.
+ */
+extern void bgp_model_evpn_router_id_changed(struct bgp *bgp);
+
+/* the fields of the object of vni in a show json */
+extern void bgp_model_evpn_vni_json(vni_t vni, json_object *json);
 
 /* The hidden command `test bgp evpn zebra-replay` (ENABLE_NODE). */
 extern void bgp_model_evpn_vty_init(void);
+
+/* the objects freed at the end of bgpd */
+extern void bgp_model_evpn_terminate(void);
 
 #endif /* _FRR_BGP_MODEL_EVPN_H */
