@@ -18,6 +18,9 @@
 #include "zebra/zserv.h" /* ZAPI_HANDLER_ARGS */
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_router.h" /* zebra_vrf_get_evpn */
+/* struct zebra_evpn_decl */
+#include "zebra/zebra_services.h"
+#include "zebra/zebra_services_resolve.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -56,14 +59,75 @@ static inline bool is_evpn_enabled(void)
  */
 extern bool zebra_evpn_vni_admitted(vni_t vni);
 
+/* A bridge domain's VNI as frr-services declares it, with what zebra applies of it. */
+struct zebra_evpn_bd_decl {
+	vni_t vni;
+	/* "l3vpn <name> vpls <name>": a new owner of the VNI retires and re-admits it */
+	char owner[160];
+	bool flood_disable; /* resolved flooding: disable */
+	bool subnet;	    /* advertise-subnet-prefix-route */
+};
+
 /*
  * What frr-services declares, from the whole tree of a commit
- * (zebra_services.c, once per transaction): a domain, whether its vxlan
- * admin-state is enable, and the L2VNIs of the bridge domains, a sorted
- * darr without duplicates the caller keeps. Stored in every mode; in model
- * mode the difference applies: EVPN on or off, VNIs admitted or retired.
+ * (zebra_services.c, once per transaction), stored in every mode, applied
+ * in model mode:
+ * - domain, enabled: a domain (EVPN on), its vxlan admin-state enable
+ *   (the VNIs and L3VNIs admitted);
+ * - bds: the bridge domains' VNIs, a darr sorted by VNI without
+ *   duplicates; their flooding and subnet advertisement;
+ * - l3vnis: the l3vpns' L3VNIs by VRF name (owner ZSVC_L3_SERVICE);
+ * - dad: the domain's duplicate address detection, as one set;
+ * - mode_owned: the first path only a model bgpd's mode applies (logged
+ *   as ignored in the other modes), "" if none.
+ * The callee takes the darrs (bds, l3vnis) and sets them NULL.
  */
-extern void zebra_evpn_services_declare(bool domain, bool enabled, vni_t *vnis);
+struct zebra_evpn_decl {
+	bool domain;
+	bool enabled;
+	struct zebra_evpn_bd_decl *bds;
+	struct zsvc_l3vni *l3vnis;
+	struct zsvc_dad dad;
+	char mode_owned[XPATH_MAXLEN];
+};
+extern void zebra_evpn_services_declare(struct zebra_evpn_decl *decl);
+
+/*
+ * An L3VNI is admitted (zebra sends it to the client, replays it and
+ * realizes it on an oper-up) while EVPN is on and it is realized for the
+ * mode's owner: in model mode a service L3VNI, otherwise a legacy one.
+ */
+extern bool zebra_evpn_l3vni_admitted(vni_t vni);
+
+/*
+ * frr-zebra's vrf l3vni-id of the VRF named vrf, and its prefix-only:
+ * the legacy record (vni 0: none). Realized while the connected bgpd is
+ * not in model mode (zebra_evpn_l3vni_reconcile()).
+ */
+extern void zebra_evpn_legacy_l3vni_set(const char *vrf, vni_t vni, bool prefix_only);
+/* The legacy record's prefix-only of the VRF named vrf, if it has one. */
+extern void zebra_evpn_legacy_l3vni_prefix_only(const char *vrf, bool prefix_only);
+
+/*
+ * Realize what the mode's owner wants and take back the rest, all removals
+ * before any add: after a commit of either module, a mode change, and a
+ * VRF that became active or inactive.
+ */
+extern void zebra_evpn_l3vni_reconcile(void);
+
+/* A VRF became active or inactive: the service L3VNIs follow it by name. */
+extern void zebra_evpn_vrf_state_changed(struct zebra_vrf *zvrf);
+
+/*
+ * The model-mode settings of a new zevpn (flooding, subnet advertisement);
+ * nothing in classic mode, where bgpd's messages set them.
+ */
+struct zebra_evpn;
+extern void zebra_evpn_model_vni_settings(struct zebra_evpn *zevpn);
+
+/* The duplicate address detection settings of zvrf, as one set. */
+extern void zebra_vxlan_dad_apply(struct zebra_vrf *zvrf, bool detect, uint32_t time,
+				  uint32_t max_moves, bool freeze, uint32_t freeze_time);
 
 #ifndef INET6_GUA_ADDRSTRLEN
 /* Use this for GUA IPv6 address len
@@ -119,7 +183,6 @@ extern void zebra_vxlan_evpn_replay_sync_flush(void);
 extern void zebra_vxlan_dup_addr_detection(ZAPI_HANDLER_ARGS);
 extern void zebra_vxlan_sg_replay(ZAPI_HANDLER_ARGS);
 
-extern int is_l3vni_for_prefix_routes_only(vni_t vni);
 extern ifindex_t get_l3vni_svi_ifindex(vrf_id_t vrf_id);
 extern ifindex_t get_l3vni_vxlan_ifindex(vrf_id_t vrf_id);
 extern vni_t get_l3vni_vni(vrf_id_t vrf_id);

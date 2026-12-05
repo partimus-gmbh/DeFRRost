@@ -2253,68 +2253,96 @@ static void zsvc_settings_changed(void)
 	zsvc_nd_none_check();
 }
 
-
-static int zsvc_declared_vni_cb(const struct lyd_node *dnode, void *arg)
+static int zsvc_bd_decl_cmp(const void *a, const void *b)
 {
-	vni_t **vnis = arg;
+	const struct zebra_evpn_bd_decl *x = a, *y = b;
+	int r = numcmp(x->vni, y->vni);
 
-	*darr_append(*vnis) = yang_dnode_get_uint32(dnode, NULL);
-	return YANG_ITER_CONTINUE;
+	return r ? r : strcmp(x->owner, y->owner);
 }
 
-static int zsvc_vni_cmp_qsort(const void *a, const void *b)
+/* The bridge domains' VNIs of services, sorted, a VNI once (validation refuses two). */
+static struct zebra_evpn_bd_decl *zsvc_bd_decls(const struct lyd_node *services)
 {
-	const vni_t *x = a, *y = b;
+	const struct lyd_node *l3vpn, *vpls, *dom;
+	struct zebra_evpn_bd_decl *bds = NULL, *bd;
+	uint i, n = 0;
 
-	return numcmp(*x, *y);
+	LY_LIST_FOR (services ? lyd_child(services) : NULL, l3vpn) {
+		if (strcmp(l3vpn->schema->name, "l3vpn"))
+			continue;
+		LY_LIST_FOR (lyd_child(l3vpn), vpls) {
+			if (strcmp(vpls->schema->name, "vpls"))
+				continue;
+			LY_LIST_FOR (lyd_child(vpls), dom) {
+				if (strcmp(dom->schema->name, "domain") ||
+				    !yang_dnode_exists(dom, "evpn/vni"))
+					continue;
+				bd = darr_append(bds);
+				memset(bd, 0, sizeof(*bd));
+				bd->vni = yang_dnode_get_uint32(dom, "evpn/vni");
+				snprintfrr(bd->owner, sizeof(bd->owner), "l3vpn %s vpls %s",
+					   yang_dnode_get_string(l3vpn, "name"),
+					   yang_dnode_get_string(vpls, "name"));
+				bd->flood_disable = zsvc_resolve_flooding(dom) ==
+						    ZSVC_FLOOD_DISABLE;
+				bd->subnet = zsvc_resolve_advertise_subnet(dom);
+			}
+		}
+	}
+	if (darr_len(bds) > 1)
+		qsort(bds, darr_len(bds), sizeof(*bds), zsvc_bd_decl_cmp);
+	for (i = 0; i < darr_len(bds); i++)
+		if (!n || bds[n - 1].vni != bds[i].vni)
+			bds[n++] = bds[i];
+	darr_setlen(bds, n);
+	return bds;
 }
 
 /*
  * The declared EVPN state, from the whole tree of the commit: the domain
- * (EVPN on in model mode; R1 allows one), its vxlan/admin-state (enable
- * admits the VNIs, disable none), the vni of every bridge domain.
- * zebra_evpn_services_declare() stores it in every mode and applies it in
- * model mode only. Once per transaction, by the first services finish,
- * before that finish does anything: the finishes of the domain, the l3vpn
- * and the vpls run in the lib's order, and a VNI can move between a bridge
- * domain and the l3vpn's L3VNI in one commit (the declared L3VNIs and
- * their realization by VRF name). frr-zebra's vrf vni is configured by the
- * legacy CLI (frr-vrf is not model-driven), so it never shares a commit
- * with frr-services: a VNI it gives back while undeclared gets no L2VNI
- * (the transition in zebra_vxlan.c), a later declaration admits it here.
+ * (EVPN on in model mode; validation allows one), its vxlan/admin-state
+ * (enable admits the VNIs, disable none), the bridge domains' VNIs with
+ * their flooding and subnet advertisement, the l3vpns' L3VNIs by VRF name,
+ * the domain's DAD and what only a model bgpd's mode applies (logged as
+ * ignored otherwise). zebra_evpn_services_declare() stores it in every
+ * mode and applies it in model mode only. Once per transaction, by the first
+ * services finish, before that finish does anything: the finishes of the
+ * domain, the l3vpn and the vpls run in the lib's order, and a VNI can
+ * move between a bridge domain and the l3vpn's L3VNI in one commit.
+ * frr-zebra's vrf l3vni-id is configured by the legacy CLI (frr-vrf is not
+ * model-driven), so it never shares a commit with frr-services (a VNI
+ * handed between the two modules takes two commits: validation refuses a
+ * services VNI equal to a legacy l3vni-id).
  */
 static void zsvc_evpn_reconcile(const struct nb_cb_apply_finish_args *args)
 {
 	static uint64_t done;
 	uint64_t transaction = nb_transaction_open();
-	const struct lyd_node *dom = NULL;
-	vni_t *vnis = NULL;
-	bool enabled = true;
-	uint i, n = 0;
+	const struct lyd_node *services = NULL, *dom = NULL;
+	struct zebra_evpn_decl decl = { .enabled = true };
 
 	if (transaction && transaction == done)
 		return;
 	done = transaction;
 
 	if (args->tree) {
+		services = yang_dnode_get(args->tree, "/frr-services:services");
 		dom = yang_dnode_get(args->tree, "/frr-services:services/domain");
-		yang_dnode_iterate(zsvc_declared_vni_cb, &vnis, args->tree,
-				   "/frr-services:services/l3vpn/vpls/domain/evpn/vni");
 	}
+	decl.domain = dom != NULL;
 	/* as zsvc_domain_finish() reads it */
 	if (dom && yang_dnode_exists(dom, "vxlan"))
-		enabled = yang_dnode_get_enum(dom, "vxlan/admin-state") == 0;
-	if (darr_len(vnis) > 1)
-		qsort(vnis, darr_len(vnis), sizeof(*vnis), zsvc_vni_cmp_qsort);
-	/* a VNI of two bridge domains (refused by R2) once */
-	for (i = 0; i < darr_len(vnis); i++)
-		if (!n || vnis[n - 1] != vnis[i])
-			vnis[n++] = vnis[i];
-	darr_setlen(vnis, n);
-	zebra_evpn_services_declare(dom != NULL, enabled, vnis);
-	darr_free(vnis);
+		decl.enabled = yang_dnode_get_enum(dom, "vxlan/admin-state") == 0;
+	decl.bds = zsvc_bd_decls(services);
+	decl.l3vnis = zsvc_l3vni_declared(services);
+	zsvc_resolve_dad(dom, &decl.dad);
+	if (!zsvc_evpn_mode_owned(services, decl.mode_owned, sizeof(decl.mode_owned)))
+		decl.mode_owned[0] = '\0';
+	zebra_evpn_services_declare(&decl);
+	darr_free(decl.bds);
+	darr_free(decl.l3vnis);
 }
-
 
 /* /services/evpn, the node level */
 static void zsvc_node_evpn_finish(struct nb_cb_apply_finish_args *args)

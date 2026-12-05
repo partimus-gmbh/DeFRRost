@@ -295,6 +295,39 @@ static bool zebra_evpn_prefix_in(const struct prefix *ps, const struct prefix *p
 	return false;
 }
 
+struct zebra_evpn_subnet_find {
+	const struct zebra_evpn *self;
+	vrf_id_t vrf_id;
+	const struct prefix *p;
+	bool found;
+};
+
+static void zebra_evpn_subnet_find_one(struct hash_bucket *bucket, void *arg)
+{
+	struct zebra_evpn_subnet_find *find = arg;
+	const struct zebra_evpn *zevpn = bucket->data;
+
+	if (zevpn != find->self && zevpn->subnets_vrf_id == find->vrf_id &&
+	    zebra_evpn_prefix_in(zevpn->subnets, find->p))
+		find->found = true;
+}
+
+/*
+ * Whether another VNI than self advertises p into the VRF vrf_id: BGP
+ * holds one route per VRF and prefix, so a prefix two bridge domains
+ * advertise is deleted when the last one stops.
+ */
+static bool zebra_evpn_subnet_held_elsewhere(const struct zebra_evpn *self, vrf_id_t vrf_id,
+					     const struct prefix *p)
+{
+	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
+	struct zebra_evpn_subnet_find find = { .self = self, .vrf_id = vrf_id, .p = p };
+
+	if (zvrf && zvrf->evpn_table)
+		hash_iterate(zvrf->evpn_table, zebra_evpn_subnet_find_one, &find);
+	return find.found;
+}
+
 void zebra_evpn_subnets_sync(struct zebra_evpn *zevpn)
 {
 	struct prefix *want = NULL, *p;
@@ -318,7 +351,9 @@ void zebra_evpn_subnets_sync(struct zebra_evpn *zevpn)
 		}
 	}
 	darr_foreach_p (zevpn->subnets, p)
-		if (moved || !zebra_evpn_prefix_in(want, p))
+		if ((moved || !zebra_evpn_prefix_in(want, p)) &&
+		    /* the last producer deletes it */
+		    !zebra_evpn_subnet_held_elsewhere(zevpn, zevpn->subnets_vrf_id, p))
 			ip_prefix_send_to_client(zevpn->subnets_vrf_id, p,
 						 ZEBRA_IP_PREFIX_ROUTE_DEL);
 	darr_foreach_p (want, p)
@@ -799,6 +834,8 @@ struct zebra_evpn *zebra_evpn_add(vni_t vni)
 	tmp_zevpn.vni = vni;
 	zevpn = hash_get(zvrf->evpn_table, &tmp_zevpn, zebra_evpn_alloc);
 	zevpn->flood_ctrl = VXLAN_FLOOD_INHERIT_GLOBAL;
+	/* in model mode flooding and subnets from frr-services */
+	zebra_evpn_model_vni_settings(zevpn);
 
 	zebra_evpn_adv_init(zevpn);
 	zebra_evpn_rcv_init(zevpn);
