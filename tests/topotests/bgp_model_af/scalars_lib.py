@@ -256,13 +256,90 @@ def restart_bgpd(router, options=None):
     wait_for(backend(router), "bgpd did not come back")
 
 
+# the reads of a settled observation (settled())
+SETTLE = 3
+
+
+def peer_sessions(tgen):
+    """The sessions of the classic routers (their only neighbor is r1): per
+    "ROUTER ADDRESS" its state and its count of established sessions."""
+    got = {}
+    for name, router in tgen.routers().items():
+        if name == "r1":
+            continue
+        try:
+            reply = json.loads(router.vtysh_cmd("show bgp neighbors json"))
+        except ValueError:
+            reply = {}
+        for address, peer in reply.items():
+            if isinstance(peer, dict) and "bgpState" in peer:
+                got["%s %s" % (name, address)] = (
+                    peer["bgpState"],
+                    peer.get("connectionsEstablished", 0),
+                )
+    return got
+
+
+def settled(tgen, observe, want=None, newer_than=None, when="live"):
+    """A check for wait_for(), and the dict it fills: observe() gave the same
+    answer SETTLE reads in a row while every session of the classic routers
+    was Established and stayed the same one (a session that flaps between
+    two reads empties r2 for a moment); where want is given, that answer is
+    want; where newer_than (peer_sessions()) is given, every session is a
+    later one than there, so that no read comes from before a restart.
+    The dict holds the answer ("got") and the sessions ("sessions")."""
+    run = {"count": 0, "got": None, "sessions": None}
+
+    def check():
+        before = peer_sessions(tgen)
+        got = observe()
+        after = peer_sessions(tgen)
+        steady = before == after and all(
+            state == "Established" for state, _ in after.values()
+        )
+        if steady and newer_than is not None:
+            steady = set(after) == set(newer_than) and all(
+                after[key][1] > newer_than[key][1] for key in after
+            )
+        if not steady:
+            run["count"] = 0
+            return "%s: the sessions are not settled (%s, then %s), read %s" % (
+                when,
+                before,
+                after,
+                got,
+            )
+        if run["count"] and (got, after) == (run["got"], run["sessions"]):
+            run["count"] += 1
+        else:
+            run.update(count=1, got=got, sessions=after)
+        if want is not None and got != want:
+            return "%s: %s, live %s" % (when, got, want)
+        if run["count"] < SETTLE:
+            return "%s: %s, the same in %d reads of %d" % (
+                when,
+                got,
+                run["count"],
+                SETTLE,
+            )
+        return None
+
+    return check, run
+
+
 def same_tree(tgen, observe, what, topology="scalars"):
-    """The tree that the live edits reached gives what observe() gives now
-    (the caller waited for it), also when r1 comes to it from a cold start:
-    after a restart of bgpd alone, which takes mgmtd's running, and after
-    write memory and a restart of the whole router, which loads the saved
-    file. observe() reads r1's zebra, r2 or bgpd's state, never r1's
-    configured JSON.
+    """The tree that the live edits reached gives what observe() gives
+    (the caller waited for the state it expects), also when r1 comes to it
+    from a cold start: after a restart of bgpd alone, which takes mgmtd's
+    running, and after write memory and a restart of the whole router,
+    which loads the saved file. observe() reads r1's zebra, r2 or bgpd's
+    state, never r1's configured JSON, and must not depend on the order in
+    which sessions came up (which of two equal eBGP paths is the older).
+
+    Each side is read settled (settled()): the live one, and after each
+    restart the one that waits until it equals the live one or times out
+    showing the difference, on sessions newer than those of the read
+    before.
 
     Every later start of a daemon of r1 loads /etc/frr/frr.conf again
     ("vtysh -f", lib/topotest.py) and merges its YANG section into mgmtd's
@@ -270,26 +347,32 @@ def same_tree(tgen, observe, what, topology="scalars"):
     a later restart_bgpd() does not bring back the tree saved here
     (topology: the directory of the topology's files)."""
     r1 = tgen.gears["r1"]
-    live = observe()
-
-    def same(when):
-        def check():
-            got = observe()
-            if got == live:
-                return None
-            return "%s %s: %s, live %s" % (what, when, got, live)
-
-        return check
+    check, live = settled(tgen, observe)
+    wait_for(check, what, count=60)
 
     restart_bgpd(r1)
-    wait_for(same("after a restart of bgpd"), what, count=90)
+    check, restarted = settled(
+        tgen,
+        observe,
+        live["got"],
+        live["sessions"],
+        "%s after a restart of bgpd" % what,
+    )
+    wait_for(check, what, count=90)
     try:
         assert "[OK]" in r1.vtysh_cmd("write memory")
         r1.stop()
         r1.start()
         config_loads_ok(r1)
         wait_for(backend(r1), "bgpd did not come back")
-        wait_for(same("after a cold start"), what, count=90)
+        check, _ = settled(
+            tgen,
+            observe,
+            live["got"],
+            restarted["sessions"],
+            "%s after a cold start" % what,
+        )
+        wait_for(check, what, count=90)
     finally:
         with open(os.path.join(CWD, topology, "r1", "frr.conf")) as conf:
             write_file(r1, "/etc/frr/frr.conf", conf.read())
