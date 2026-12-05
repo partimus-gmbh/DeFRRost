@@ -156,7 +156,9 @@ router bgp {0} vrf vrf1
   export vpn
  exit-address-family
 exit
-""".format(as_num)
+""".format(
+        as_num
+    )
 
 
 def test_bgp_hidden_evpn_revival():
