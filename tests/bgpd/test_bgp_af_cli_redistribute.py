@@ -28,6 +28,7 @@ CASES = [
     "redistribute connected route-map RM with a metric in place",
     "redistribute connected route-map RM with another route-map in place",
     "redistribute connected route-map RM in the router node of RED",
+    "redistribute connected route-map RM in RED with another route-map in place",
     "redistribute connected metric 10",
     "redistribute connected metric 10 given twice",
     "redistribute connected metric 0 with the metric 10 in place",
