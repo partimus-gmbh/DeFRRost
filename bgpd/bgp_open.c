@@ -2136,8 +2136,14 @@ uint16_t bgp_open_capability(struct stream *s, struct peer_connection *connectio
 		}
 	}
 
+	/*
+	 * The capabilities whose default the instance gives: what the peer
+	 * holds, of its own, of its group or of the instance (bgpd.h,
+	 * peer_default_flag_line()).
+	 */
+
 	/* Dynamic capability. */
-	if (peergroup_flag_check(peer, PEER_FLAG_DYNAMIC_CAPABILITY)) {
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_DYNAMIC_CAPABILITY)) {
 		SET_FLAG(peer->cap, PEER_CAP_DYNAMIC_ADV);
 		stream_putc(s, BGP_OPEN_OPT_CAP);
 		ext_opt_params
@@ -2148,7 +2154,7 @@ uint16_t bgp_open_capability(struct stream *s, struct peer_connection *connectio
 	}
 
 	/* Link-Local Next Hop capability. */
-	if (peergroup_flag_check(peer, PEER_FLAG_CAPABILITY_LINK_LOCAL)) {
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_LINK_LOCAL)) {
 		SET_FLAG(peer->cap, PEER_CAP_LINK_LOCAL_ADV);
 		stream_putc(s, BGP_OPEN_OPT_CAP);
 		ext_opt_params ? stream_putw(s, CAPABILITY_CODE_LINK_LOCAL_LEN + 2)
@@ -2210,8 +2216,8 @@ uint16_t bgp_open_capability(struct stream *s, struct peer_connection *connectio
 	 * the implementation MUST include a configuration switch to enable
 	 * or disable its use, and that switch MUST be off by default.
 	 */
-	if (peergroup_flag_check(peer, PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD) ||
-	    peergroup_flag_check(peer, PEER_FLAG_CAPABILITY_SOFT_VERSION_NEW)) {
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD) ||
+	    CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_SOFT_VERSION_NEW)) {
 		SET_FLAG(peer->cap, PEER_CAP_SOFT_VERSION_ADV);
 		stream_putc(s, BGP_OPEN_OPT_CAP);
 		rcapp = stream_get_endp(s);
@@ -2229,7 +2235,7 @@ uint16_t bgp_open_capability(struct stream *s, struct peer_connection *connectio
 		if (len > BGP_MAX_SOFT_VERSION)
 			len = BGP_MAX_SOFT_VERSION;
 
-		if (peergroup_flag_check(peer, PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD))
+		if (CHECK_FLAG(peer->flags, PEER_FLAG_CAPABILITY_SOFT_VERSION_OLD))
 			/* For old software version capability, prepend the length byte. */
 			stream_putc(s, len);
 		stream_put(s, cmd_software_version_get(), len);

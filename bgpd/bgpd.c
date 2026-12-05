@@ -1234,6 +1234,22 @@ static bool connection_hash_same(const void *p1, const void *p2)
 		peer_is_config_node(peer1) == peer_is_config_node(peer2));
 }
 
+/*
+ * enforce-first-as is inverted on a peer made under the instance's default
+ * on (peer_defaults_apply()). A member without a setting of its own takes
+ * the inversion of its group, so it holds what its group holds also where
+ * the default changed between the making of the two (bgpd.h,
+ * peer_default_flag_line()). The inversion of a kind of peer
+ * (extended-nexthop of an interface neighbor) stays the member's.
+ */
+static void peer_flag_invert_as_group(struct peer *peer, const struct peer *conf)
+{
+	if (CHECK_FLAG(peer->flags_override, PEER_FLAG_ENFORCE_FIRST_AS))
+		return;
+	COND_FLAG(peer->flags_invert, PEER_FLAG_ENFORCE_FIRST_AS,
+		  CHECK_FLAG(conf->flags_invert, PEER_FLAG_ENFORCE_FIRST_AS));
+}
+
 void peer_flag_inherit(struct peer *peer, uint64_t flag)
 {
 	bool group_val;
@@ -1244,6 +1260,8 @@ void peer_flag_inherit(struct peer *peer, uint64_t flag)
 
 	/* Unset override flag to signal inheritance from peer-group. */
 	UNSET_FLAG(peer->flags_override, flag);
+	if (flag == PEER_FLAG_ENFORCE_FIRST_AS)
+		peer_flag_invert_as_group(peer, peer->group->conf);
 
 	/*
 	 * Inherit flag state from peer-group. If the flag of the peer-group is
@@ -1288,6 +1306,24 @@ bool peergroup_af_flag_check(struct peer *peer, afi_t afi, safi_t safi, uint64_t
 	}
 
 	return !!CHECK_FLAG(peer->af_flags_override[afi][safi], flag);
+}
+
+/* The rule and its table: bgpd.h, above the declaration. */
+enum peer_default_line peer_default_flag_line(struct peer *peer, uint64_t flag,
+					      bool instance_default)
+{
+	bool held = CHECK_FLAG(peer->flags, flag);
+
+	if (peer_group_active(peer)) {
+		/* a member: its own setting, as the value it gives */
+		if (!CHECK_FLAG(peer->flags_override, flag))
+			return PEER_DEFAULT_LINE_NONE;
+	} else if (held == instance_default) {
+		/* a neighbor in no group, a group: a read-back makes it so */
+		return PEER_DEFAULT_LINE_NONE;
+	}
+
+	return held ? PEER_DEFAULT_LINE_SET : PEER_DEFAULT_LINE_NO;
 }
 
 void peer_af_flag_inherit(struct peer *peer, afi_t afi, safi_t safi,
@@ -2452,7 +2488,9 @@ struct peer *peer_create(union sockunion *su, const char *conf_if, struct bgp *b
  * The flags are written without the override marks of peer_flag_set():
  * they are the instance's default, not the peer's own setting, so the copy
  * of a group replaces them. enforce-first-as keeps its inverted mark, by
- * which the classic writer prints it. The shutdown is the peer's own: bgp
+ * which "no neighbor M enforce-first-as" is a member's own setting (what
+ * the writer prints of these flags: bgpd.h, peer_default_flag_line()).
+ * The shutdown is the peer's own: bgp
  * default shutdown configures it on each new neighbor, which shows it as
  * "neighbor X shutdown" and keeps it through a later group. No session
  * action: the peer is new and Idle, its shutdown only keeps it from
@@ -3688,6 +3726,7 @@ static void peer_group2peer_config_copy(struct peer_group *group,
 	peer_ttl_update(peer);
 
 	/* peer flags apply */
+	peer_flag_invert_as_group(peer, conf);
 	flags_tmp = CHECK_FLAG(conf->flags, ~peer->flags_override);
 	flags_tmp ^= conf->flags_invert ^ peer->flags_invert;
 	UNSET_FLAG(flags_tmp, peer->flags_override);
@@ -9258,7 +9297,9 @@ static bool peer_maximum_prefix_clear_overflow(struct peer *peer)
 				"%pBP Maximum-prefix restart timer cancelled",
 				peer);
 	}
-	BGP_EVENT_ADD(peer->connection, BGP_Start);
+	/* as the release of the RTT latch: a start only where nothing else suppresses it */
+	if (!BGP_PEER_START_SUPPRESSED(peer))
+		BGP_EVENT_ADD(peer->connection, BGP_Start);
 	return true;
 }
 
@@ -9857,25 +9898,33 @@ bool peer_rtt_shutdown_release(struct peer *peer)
 
 int peer_clear(struct peer *peer, struct listnode **nnode)
 {
-	bool rtt_released;
+	bool released;
 
 	if (bgp_debug_neighbor_events(peer))
 		zlog_debug("%s: peer %pBP", __func__, peer);
 
-	if (!CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN)
-	    || !CHECK_FLAG(peer->bgp->flags, BGP_FLAG_SHUTDOWN)) {
-		/* the RTT latch first: an overflow still held starts the session itself */
-		rtt_released = peer_rtt_shutdown_release(peer);
-		if (peer_maximum_prefix_clear_overflow(peer) || rtt_released)
-			return 0;
+	/*
+	 * The latches of an operational stop end at every clear, also while
+	 * the peer or its instance is shut down: each release starts the
+	 * session only where nothing else suppresses its start. The RTT latch
+	 * first, so the release of an overflow sees it gone.
+	 */
+	released = peer_rtt_shutdown_release(peer);
+	if (peer_maximum_prefix_clear_overflow(peer))
+		released = true;
+	if (released)
+		return 0;
 
-		peer->v_start = BGP_INIT_START_TIMER;
-		if (BGP_IS_VALID_STATE_FOR_NOTIF(peer->connection->status))
-			bgp_notify_send(peer->connection, BGP_NOTIFY_CEASE,
-					BGP_NOTIFY_CEASE_ADMIN_RESET);
-		else
-			bgp_session_reset_safe(peer, nnode);
-	}
+	/* shut down, the peer or its instance: no session to reset */
+	if (CHECK_FLAG(peer->flags, PEER_FLAG_SHUTDOWN) ||
+	    CHECK_FLAG(peer->bgp->flags, BGP_FLAG_SHUTDOWN))
+		return 0;
+
+	peer->v_start = BGP_INIT_START_TIMER;
+	if (BGP_IS_VALID_STATE_FOR_NOTIF(peer->connection->status))
+		bgp_notify_send(peer->connection, BGP_NOTIFY_CEASE, BGP_NOTIFY_CEASE_ADMIN_RESET);
+	else
+		bgp_session_reset_safe(peer, nnode);
 	return 0;
 }
 
