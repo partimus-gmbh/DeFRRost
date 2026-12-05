@@ -76,18 +76,23 @@
  *    record (an UNSET and a SET where it was removed and added again);
  *    for the other codes the last action, with an UNSET before a SET
  *    where an UNSET was recorded (the paths limit that went: the receiver
- *    clears all limits at the UNSET);
+ *    clears all limits at the UNSET); a family act that sending one asks
+ *    for (the extended next hop's OUT) joins the neighbor's acts below;
  * 2. per family, OUT once (forced where any record was);
  * 3. IN once (REFILL where any record was);
- * 4. PMAX_CHECK: after an IN that ends visibly (the walk of the stored
- *    routes, the EoRR of an enhanced route refresh) the check waits for
- *    that end (bgp_maximum_prefix_defer()), else it runs at once.
+ * 4. PMAX_CHECK: with an IN the check waits from before the replay starts
+ *    (bgp_maximum_prefix_defer()) until the replay ends: the end of the
+ *    walk of the stored routes (before the replay returns for the
+ *    families of route distinguishers), the EoRR of an enhanced route
+ *    refresh; a replay with no end to come ends the wait at once, with
+ *    the check. Without an IN the check runs at once.
  * PMAX_CLEAR, whatever the action: one BGP_Start behind it where nothing
  * suppresses the start (as the classic end of an overflow; a reset's stop
  * comes first, a shutdown suppresses it).
  *
- * Without a hold every path acts as it always did: classic code never
- * holds. The hold is global to bgpd (one finish callback covers every
+ * Without a hold every path acts as it always did. Classic code holds only
+ * around a setter that takes the hold itself (the attribute lists of a
+ * neighbor: one request per family). The hold is global to bgpd (one finish callback covers every
  * instance); the outermost hold takes every configured peer bgpd runs.
  * Holds nest: only the outermost release acts.
  *

@@ -802,15 +802,15 @@ static bool replay_resets(const struct peer *peer, safi_t safi, size_t fam, bool
 
 /*
  * The resets of the setters of the session side, into action and reason:
- * - a send type of a slot or receive that changes: on an Established
- *   session the setters reset it (bgp_addpath_set_peer_type(), the
- *   peer_change_reset of disable-addpath-rx), the dynamic capability
- *   notwithstanding;
+ * - a send type of a slot or receive that changes in a negotiated family:
+ *   on an Established session the setters reset it
+ *   (bgp_addpath_set_peer_type(), the peer_change_reset of
+ *   disable-addpath-rx), the dynamic capability notwithstanding;
  * - a send type, receive or receive-paths-limit that changes while an OPEN
  *   of the neighbor is out (OpenSent, OpenConfirm) or its incoming
  *   connection waits beside a configured one that is not up: the OPEN
  *   carries the old value, peer_open_carried_change() resets it;
- * - receive-paths-limit of an active family on an Established session:
+ * - receive-paths-limit of a negotiated family on an Established session:
  *   its capability goes out at the release where the dynamic capability is
  *   negotiated; without it the session is reset (the model's, the classic
  *   command leaves the old limit with the peer until the next OPEN), so
@@ -826,7 +826,7 @@ static void session_plan(const struct peer *peer, const struct af_want *wants,
 	bool opened = status == OpenSent || status == OpenConfirm;
 	bool incoming = !established && peer_incoming(peer);
 	bool dynamic = established && peer_cap_dynamic_nego(peer);
-	bool resets = false, carried = false, type, rx, limit;
+	bool resets = false, carried = false, type, rx, limit, nego;
 	size_t fam;
 
 	for (fam = 0; fam < AF_COUNT; fam++) {
@@ -835,9 +835,9 @@ static void session_plan(const struct peer *peer, const struct af_want *wants,
 		type = owns_send_slot(fam) && addpath_type_differs(peer, fam, &wants[fam]);
 		rx = rx_differs(peer, fam, &wants[fam]);
 		limit = paths_limit_differs(peer, fam, &wants[fam]);
-		resets = resets || type || rx ||
-			 (limit && !dynamic &&
-			  peer->afc[af_families[fam].afi][af_families[fam].safi]);
+		/* an Established session keeps what it did not negotiate (peer_change_action()) */
+		nego = bgp_peer_in_negotiated(peer, af_families[fam].afi, af_families[fam].safi);
+		resets = resets || (nego && (type || rx || (limit && !dynamic)));
 		carried = carried || type || rx || limit;
 	}
 	if ((established && resets) || ((opened || incoming) && carried))
@@ -894,7 +894,13 @@ static void af_plan(struct peer *peer, const struct af_want *wants)
 	/* the rest acts on an Established session only */
 	for (fam = 0; peer_established(peer->connection) && fam < AF_COUNT; fam++) {
 		want = &wants[fam];
-		if (!want->present)
+		/*
+		 * A family the session did not negotiate: its settings act at its
+		 * activation, the setters reset and replay nothing for it
+		 * (peer_change_action(), bgp_peer_in_replay()).
+		 */
+		if (!want->present ||
+		    !bgp_peer_in_negotiated(peer, af_families[fam].afi, af_families[fam].safi))
 			continue;
 		/* a flag no row of the family owns is not compared */
 		if (CHECK_FLAG(want->owned, PEER_FLAG_REFLECTOR_CLIENT) &&

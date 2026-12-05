@@ -1631,6 +1631,17 @@ static void rtt_apply(const struct neighbor_want *want)
 		&out);
 }
 
+/* attributes: a code of either list that bgpd holds and the tree does not want, or the reverse. */
+static bool attributes_differ(const struct peer *peer, const struct neighbor_want *want)
+{
+	unsigned int code;
+
+	for (code = 1; code <= BGP_ATTR_MAX; code++)
+		if (peer->discard_attrs[code] != want->attributes[0][code] ||
+		    peer->withdraw_attrs[code] != want->attributes[1][code])
+			return true;
+	return false;
+}
 
 /*
  * The plan of a peer from what it holds and what the tree wants, in the
@@ -1665,13 +1676,18 @@ static void neighbor_plan_write(const struct neighbor_want *want)
 		plan_raise(&plan, BGP_SESSION_START, PEER_DOWN_NONE, NULL);
 	/* the plain rows of the capability and identity leaves (capability match records none) */
 	capability_plain_plan(peer, want, &plan);
-	/*
-	 * the plain rows of the other session leaves that reset (the link ids act on no session);
-	 * attributes none
-	 */
+	/* the plain rows of the other session leaves that reset (the link ids act on no session) */
 	for (i = 0; i < array_size(switch_rows); i++)
 		if (switch_rows[i].action != BGP_SESSION_NONE && switch_differs(peer, want, i))
 			plan_raise(&plan, switch_rows[i].action, PEER_DOWN_NONE, NULL);
+	/*
+	 * attributes: the routes are asked for anew in every family of the session,
+	 * which a peer without route refresh can do only in a new session
+	 * (bgp_session_hold.c, plan_in_raise())
+	 */
+	if (attributes_differ(peer, want) && peer_established(peer->connection) &&
+	    !CHECK_FLAG(peer->cap, PEER_CAP_REFRESH_RCV))
+		plan_raise(&plan, BGP_SESSION_RESET, PEER_DOWN_CEASE_CONFIG_CHANGE, NULL);
 	/* the plain row ipv6-only resets (bgp_neighbor_interface_set()) */
 	if (v6only_differs(peer, want))
 		plan_raise(&plan, BGP_SESSION_RESET, PEER_DOWN_V6ONLY_CHANGE, NULL);
@@ -1970,8 +1986,10 @@ static void attributes_call(const struct neighbor_want *want, size_t list, bool 
  * attributes, after role (the setters read the sort): first the codes that
  * go, of both lists, then the codes that come, so that no code is in both
  * tables between two calls. The set takes the whole resolved list (it
- * empties its table first). Each call asks the peer for its routes again
- * (peer_clear_soft() inbound), no session action.
+ * empties its table first). The calls ask the peer for its routes anew,
+ * once per family at the release of the commit's hold, after both tables
+ * are final: by a ROUTE-REFRESH, else by the reset of the plan
+ * (bgp_neighbor_path_attributes_modify()).
  */
 static void attributes_apply(const struct neighbor_want *want)
 {

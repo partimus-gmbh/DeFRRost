@@ -6215,9 +6215,15 @@ void peer_change_action(struct peer *peer, afi_t afi, safi_t safi,
 	if (!peer_established(peer->connection))
 		return;
 
-	if (type == peer_change_reset)
-		peer_change_reset_session(peer);
-	else if (type == peer_change_reset_in)
+	/*
+	 * A setting of a family the session did not negotiate changes nothing
+	 * on it (it acts at the activation): no reset, as
+	 * the primitives do nothing for it (bgp_peer_in_negotiated()).
+	 */
+	if (type == peer_change_reset) {
+		if (bgp_peer_in_negotiated(peer, afi, safi))
+			peer_change_reset_session(peer);
+	} else if (type == peer_change_reset_in)
 		/* the flags of this action change what is stored or asked for */
 		bgp_peer_in_replay(peer, afi, safi, true);
 	if (type == peer_change_best_path && safi == SAFI_MPLS_VPN)
@@ -6307,6 +6313,16 @@ void bgp_peer_out_redo(struct peer *peer, afi_t afi, safi_t safi, bool force)
 	update_group_adjust_peer(peer_af_find(peer, afi, safi));
 	if (peer_established(peer->connection))
 		bgp_announce_route(peer, afi, safi, force);
+}
+
+void bgp_peer_out_redo_all(struct peer *peer)
+{
+	afi_t afi;
+	safi_t safi;
+
+	FOREACH_AFI_SAFI (afi, safi)
+		if (peer_af_find(peer, afi, safi))
+			bgp_peer_out_redo(peer, afi, safi, false);
 }
 
 void bgp_peer_pmax_check(struct peer *peer, afi_t afi, safi_t safi)
@@ -8026,9 +8042,8 @@ int peer_advertise_interval_set(struct peer *peer, uint32_t routeadv)
 	/* Check if handling a regular peer. */
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
 		/* Update peer route announcements. */
-		update_group_adjust_peer_afs(peer);
-		if (peer_established(peer->connection))
-			bgp_announce_route_all(peer);
+		/* held: once per family at the release */
+		bgp_peer_out_redo_all(peer);
 
 		/* Skip peer-group mechanics for regular peers. */
 		return 0;
@@ -8049,9 +8064,8 @@ int peer_advertise_interval_set(struct peer *peer, uint32_t routeadv)
 		member->v_routeadv = routeadv;
 
 		/* Update peer route announcements. */
-		update_group_adjust_peer_afs(member);
-		if (peer_established(member->connection))
-			bgp_announce_route_all(member);
+		/* held: once per family at the release */
+		bgp_peer_out_redo_all(member);
 	}
 
 	return 0;
@@ -8083,9 +8097,8 @@ int peer_advertise_interval_unset(struct peer *peer)
 	/* Check if handling a regular peer. */
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
 		/* Update peer route announcements. */
-		update_group_adjust_peer_afs(peer);
-		if (peer_established(peer->connection))
-			bgp_announce_route_all(peer);
+		/* held: once per family at the release */
+		bgp_peer_out_redo_all(peer);
 
 		/* Skip peer-group mechanics for regular peers. */
 		return 0;
@@ -8108,9 +8121,8 @@ int peer_advertise_interval_unset(struct peer *peer)
 					     : BGP_DEFAULT_EBGP_ROUTEADV;
 
 		/* Update peer route announcements. */
-		update_group_adjust_peer_afs(member);
-		if (peer_established(member->connection))
-			bgp_announce_route_all(member);
+		/* held: once per family at the release */
+		bgp_peer_out_redo_all(member);
 	}
 
 	return 0;
