@@ -821,6 +821,30 @@ static const char *const damp_others[] = {
 	NULL,
 };
 
+static const char *const prefix_limit_keys[] = {
+	"prefix-limit/maximum",
+	NULL,
+};
+
+static const char *const prefix_limit_others[] = {
+	"prefix-limit/warning-threshold",
+	"prefix-limit/warning-only",
+	"prefix-limit/restart-interval",
+	"prefix-limit/count-rejected-routes",
+	NULL,
+};
+
+/* the YANG lets best-selected-count only beside send best-selected, and the reverse */
+static const char *const addpath_keys[] = {
+	"addpath/send",
+	NULL,
+};
+
+static const char *const addpath_others[] = {
+	"addpath/best-selected-count",
+	NULL,
+};
+
 static const struct {
 	const char *const *keys;
 	const char *const *others;
@@ -832,6 +856,8 @@ static const struct {
 	[BGP_MODEL_UNIT_TTL] = { ttl_keys, no_others },
 	[BGP_MODEL_UNIT_SOO] = { soo_keys, no_others, true },
 	[BGP_MODEL_UNIT_DAMPENING] = { damp_keys, damp_others, true },
+	[BGP_MODEL_UNIT_PREFIX_LIMIT] = { prefix_limit_keys, prefix_limit_others, true },
+	[BGP_MODEL_UNIT_ADDPATH] = { addpath_keys, addpath_others, true },
 };
 
 #define AF_PREFIX "address-family/"
@@ -873,6 +899,8 @@ static const char *const owner_names[] = {
 	[BGP_MODEL_ALLOW_OWN_AS] = "allow-own-as",
 	[BGP_MODEL_SOO] = "site-of-origin",
 	[BGP_MODEL_DAMPENING] = "dampening",
+	[BGP_MODEL_PREFIX_LIMIT] = "prefix-limit",
+	[BGP_MODEL_ADDPATH] = "addpath",
 };
 
 const char *bgp_model_owner_name(enum bgp_model_owner owner)
@@ -893,8 +921,8 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
  * The leaves of a neighbor in its family f (none has a neighbor-defaults
  * leaf), one list per set of families: each leaf is in the families whose
  * node of the classic CLI installs its command (bgp_vty_init()), the
- * route-maps, lists and filters aside, and the session side
- * (prefix-limit, addpath).
+ * route-maps, lists and filters aside (not built); the session side
+ * below.
  */
 #define AF_LEAF(f, p, o)    { .path = AF_PREFIX f "/" p, .owner = (o) }
 #define AF_UNIT(f, p, u, o) { .path = AF_PREFIX f "/" p, .unit = (u), .owner = (o) }
@@ -944,6 +972,29 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 		AF_LEAF(f, "encapsulation-mpls", BGP_MODEL_PLAIN)
 #define AF_UNICAST_FAMILY(f) AF_EVERY(f), AF_ROUTES(f), AF_TABLES(f), AF_UNICAST(f)
 #define AF_VPN_FAMILY(f)     AF_EVERY(f), AF_ROUTES(f), AF_TABLES(f), AF_VPN(f)
+/*
+ * The session side: the families whose node of the classic CLI
+ * installs the command. The admin-state of a family neighbor-defaults lacks.
+ */
+#define FAMILY_ALONE(name) LEAF("address-family/" name "/admin-state", false, BGP_MODEL_FAMILIES)
+#define AF_PMAX(f, p)                                                                             \
+	AF_UNIT(f, "prefix-limit/" p, BGP_MODEL_UNIT_PREFIX_LIMIT, BGP_MODEL_PREFIX_LIMIT)
+/* the prefix limit: unicast, multicast, labeled unicast, VPN, EVPN, unreachability */
+#define AF_PREFIX_LIMIT(f)                                                                        \
+	AF_PMAX(f, "maximum"), AF_PMAX(f, "warning-threshold"), AF_PMAX(f, "warning-only"),       \
+		AF_PMAX(f, "restart-interval"), AF_PMAX(f, "count-rejected-routes")
+/* addpath: unicast, multicast, labeled unicast, VPN, EVPN */
+#define AF_ADDPATH(f)                                                                             \
+	AF_UNIT(f, "addpath/send", BGP_MODEL_UNIT_ADDPATH, BGP_MODEL_ADDPATH),                    \
+		AF_UNIT(f, "addpath/best-selected-count", BGP_MODEL_UNIT_ADDPATH,                 \
+			BGP_MODEL_ADDPATH),                                                       \
+		AF_LEAF(f, "addpath/receive", BGP_MODEL_PLAIN),                                   \
+		AF_LEAF(f, "addpath/receive-paths-limit", BGP_MODEL_PLAIN)
+#define AF_SESSION(f) AF_PREFIX_LIMIT(f), AF_ADDPATH(f)
+/* unreachability: the limits and allow-own-as, its routes are not installed */
+#define AF_UNREACH(f)                                                                             \
+	AF_PREFIX_LIMIT(f), AF_LEAF(f, "advertised-prefix-limit", BGP_MODEL_PLAIN),               \
+		AF_LEAF(f, "allow-own-as", BGP_MODEL_ALLOW_OWN_AS)
 
 /*
  * The leaves of a neighbor that bgpd builds, each with whether
@@ -1047,6 +1098,20 @@ const struct bgp_model_neighbor_leaf bgp_model_neighbor_leaves[] = {
 	AF_EVERY("ipv6-flowspec"),
 	AF_EVERY("l2vpn-evpn"),
 	AF_ROUTES("l2vpn-evpn"),
+	AF_SESSION("ipv4-unicast"),
+	AF_SESSION("ipv4-multicast"),
+	AF_SESSION("ipv4-labeled-unicast"),
+	AF_SESSION("ipv6-unicast"),
+	AF_SESSION("ipv6-multicast"),
+	AF_SESSION("ipv6-labeled-unicast"),
+	AF_SESSION("ipv4-vpn"),
+	AF_SESSION("ipv6-vpn"),
+	AF_SESSION("l2vpn-evpn"),
+	FAMILY_ALONE("ipv4-unreachability"),
+	FAMILY_ALONE("ipv6-unreachability"),
+	AF_UNREACH("ipv4-unreachability"),
+	AF_UNREACH("ipv6-unreachability"),
+	FAMILY_ALONE("link-state"),
 };
 
 const size_t bgp_model_neighbor_leaves_count = array_size(bgp_model_neighbor_leaves);
@@ -1868,12 +1933,22 @@ static bool attributes_refused(const struct lyd_node *neighbor,
 
 
 
-/* The families: the ones of neighbor-defaults. */
+/* Every family of a neighbor: those of neighbor-defaults, then the others. */
 static const char *const neighbor_defaults_families[] = {
-	"ipv4-unicast",	 "ipv4-multicast", "ipv4-labeled-unicast",
-	"ipv6-unicast",	 "ipv6-multicast", "ipv6-labeled-unicast",
-	"ipv4-vpn",	 "ipv6-vpn",	   "ipv4-flowspec",
-	"ipv6-flowspec", "l2vpn-evpn",
+	"ipv4-unicast",
+	"ipv4-multicast",
+	"ipv4-labeled-unicast",
+	"ipv6-unicast",
+	"ipv6-multicast",
+	"ipv6-labeled-unicast",
+	"ipv4-vpn",
+	"ipv6-vpn",
+	"ipv4-flowspec",
+	"ipv6-flowspec",
+	"l2vpn-evpn",
+	"ipv4-unreachability",
+	"ipv6-unreachability",
+	"link-state",
 };
 
 bool bgp_model_entry_has_family(const struct lyd_node *entry, const char *family)
@@ -1900,7 +1975,7 @@ bool bgp_model_neighbor_not_of_family(const char *path)
 
 	if (!family)
 		return false;
-	/* only a family of neighbor-defaults: unreachability and link-state are not built */
+	/* a family of the list (every one a neighbor has) */
 	for (i = 0; i < array_size(neighbor_defaults_families); i++)
 		if (strlen(neighbor_defaults_families[i]) == family - strlen(AF_PREFIX) - 1 &&
 		    !strncmp(path + strlen(AF_PREFIX), neighbor_defaults_families[i], strlen(neighbor_defaults_families[i])))
@@ -2074,6 +2149,146 @@ static bool family_rules_refused(const struct lyd_node *neighbor,
 	return false;
 }
 
+#define DMED_PATH "best-path/med/deterministic"
+
+bool bgp_model_best_per_as_refused(const char *family, bool best_per_as, bool dmed_written_true,
+				   char *text, size_t size)
+{
+	if (!best_per_as || dmed_written_true)
+		return false;
+	snprintfrr(text, size,
+		   AF_PREFIX
+		   "%s/addpath/send best-per-neighbor-as needs " DMED_PATH
+		   " written true in the instance: bgpd sends the best path per AS only with deterministic MED",
+		   family);
+	return true;
+}
+
+bool bgp_model_count_rejected_refused(const char *family, bool count_rejected, bool keep,
+				      bool has_keep, char *text, size_t size)
+{
+	if (!count_rejected || keep)
+		return false;
+	if (has_keep)
+		snprintfrr(text, size,
+			   AF_PREFIX
+			   "%s/prefix-limit/count-rejected-routes needs keep-pre-policy-routes true: bgpd counts the rejected routes it keeps",
+			   family);
+	else
+		snprintfrr(text, size,
+			   AF_PREFIX
+			   "%s/prefix-limit/count-rejected-routes is true: this family keeps no rejected routes to count",
+			   family);
+	return true;
+}
+
+bool bgp_model_prefix_limit_options_refused(const char *family, bool maximum, bool options,
+					    char *text, size_t size)
+{
+	if (maximum || !options)
+		return false;
+	snprintfrr(text, size,
+		   AF_PREFIX
+		   "%s/prefix-limit: warning-threshold, warning-only, restart-interval and count-rejected-routes are set only beside maximum",
+		   family);
+	return true;
+}
+
+/* Whether the table has the leaf path below family (the leaves differ by family). */
+static bool family_has_leaf(const char *family, const char *path)
+{
+	char full[XPATH_MAXLEN];
+
+	snprintfrr(full, sizeof(full), AF_PREFIX "%s/%s", family, path);
+	return bgp_model_neighbor_leaf(full) != NULL;
+}
+
+/*
+ * The session-side rules on the resolved values of a neighbor, family by
+ * family, a disabled family included (bgpd holds its settings): send
+ * best-per-neighbor-as needs deterministic MED written true in the
+ * neighbor's instance (the final tree, in place of bgpd's check of the
+ * running instance); count-rejected-routes needs keep-pre-policy-routes.
+ */
+static bool family_session_rules_refused(const struct lyd_node *neighbor,
+					 const struct bgp_model_layers *layers, char *text,
+					 size_t size)
+{
+	const struct lyd_node *inst = lyd_parent(neighbor);
+	bool dmed = bgp_model_written_itself(inst, DMED_PATH) &&
+		    yang_dnode_get_bool(inst, "%s", DMED_PATH);
+	char full[XPATH_MAXLEN];
+	const char *family;
+	size_t i;
+
+	for (i = 0; i < array_size(neighbor_defaults_families); i++) {
+		family = neighbor_defaults_families[i];
+		if (!bgp_model_entry_has_family(neighbor, family))
+			continue;
+		if (family_has_leaf(family, "addpath/send")) {
+			snprintfrr(full, sizeof(full), AF_PREFIX "%s/addpath/send", family);
+			if (bgp_model_best_per_as_refused(family,
+							  bgp_model_value_is(bgp_model_inherited(layers,
+												 full),
+									     full,
+									     "best-per-neighbor-as"),
+							  dmed, text, size))
+				return true;
+		}
+		if (family_has_leaf(family, "prefix-limit/count-rejected-routes") &&
+		    bgp_model_count_rejected_refused(family,
+						     family_leaf_true(layers, family,
+								      "prefix-limit/count-rejected-routes"),
+						     family_leaf_true(layers, family,
+								      "keep-pre-policy-routes"),
+						     family_has_leaf(family,
+								     "keep-pre-policy-routes"),
+						     text, size))
+			return true;
+	}
+	return false;
+}
+
+/*
+ * prefix-limit/ of each neighbor (either kind) and peer-group entry of
+ * inst, layer by layer: no option without the maximum it belongs to.
+ */
+static int prefix_limit_layers_validate(const struct lyd_node *inst, char *errmsg,
+					size_t errmsg_len)
+{
+	char text[512], label[128], path[XPATH_MAXLEN];
+	const struct lyd_node *entry;
+	const char *family;
+	bool options;
+	size_t i, o;
+
+	LY_LIST_FOR (lyd_child(inst), entry) {
+		if (!is_named(entry, "neighbor") && !is_named(entry, "peer-group") &&
+		    !bgp_model_is_interface_neighbor(entry))
+			continue;
+		for (i = 0; i < array_size(neighbor_defaults_families); i++) {
+			family = neighbor_defaults_families[i];
+			if (!bgp_model_entry_has_family(entry, family) ||
+			    !family_has_leaf(family, "prefix-limit/maximum"))
+				continue;
+			options = false;
+			for (o = 0; prefix_limit_others[o]; o++) {
+				snprintfrr(path, sizeof(path), AF_PREFIX "%s/%s", family,
+					   prefix_limit_others[o]);
+				options = options || bgp_model_written(entry, path);
+			}
+			snprintfrr(path, sizeof(path), AF_PREFIX "%s/prefix-limit/maximum", family);
+			if (!bgp_model_prefix_limit_options_refused(family,
+								    bgp_model_written(entry, path),
+								    options, text, sizeof(text)))
+				continue;
+			entry_label(entry, label, sizeof(label));
+			snprintfrr(errmsg, errmsg_len, "%s: %s", label, text);
+			return NB_ERR_VALIDATION;
+		}
+	}
+	return NB_OK;
+}
 
 /*
  * The shared rules on the resolved values of a neighbor of the base
@@ -2118,6 +2333,8 @@ static int neighbor_validate(const struct lyd_node *neighbor, char *errmsg, size
 		refused = attributes_refused(neighbor, &layers, remote_as, text, sizeof(text));
 	if (!refused)
 		refused = family_rules_refused(neighbor, &layers, remote_as, text, sizeof(text));
+	if (!refused)
+		refused = family_session_rules_refused(neighbor, &layers, text, sizeof(text));
 	if (!refused && interface)
 		refused = bgp_model_interface_neighbor_refused(lyd_parent(neighbor), key, &layers,
 							       text, sizeof(text));
@@ -2161,6 +2378,8 @@ static int neighbors_validate(const struct lyd_node *base, char *errmsg, size_t 
 			return not_built_refused(leaf, errmsg, errmsg_len);
 	}
 	ret = local_as_layers_validate(base, errmsg, errmsg_len);
+	if (ret == NB_OK)
+		ret = prefix_limit_layers_validate(base, errmsg, errmsg_len);
 	LY_LIST_FOR (lyd_child(base), entry)
 		if (ret == NB_OK && is_named(entry, "peer-group"))
 			ret = group_validate(entry, errmsg, errmsg_len);

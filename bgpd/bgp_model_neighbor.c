@@ -72,6 +72,10 @@ static const struct {
 	{ "ipv4-flowspec", AFI_IP, SAFI_FLOWSPEC, false },
 	{ "ipv6-flowspec", AFI_IP6, SAFI_FLOWSPEC, false },
 	{ "l2vpn-evpn", AFI_L2VPN, SAFI_EVPN, false },
+	/* not in neighbor-defaults: disabled where no layer writes them */
+	{ "ipv4-unreachability", AFI_IP, SAFI_UNREACH, false },
+	{ "ipv6-unreachability", AFI_IP6, SAFI_UNREACH, false },
+	{ "link-state", AFI_BGP_LS, SAFI_BGP_LS, false },
 };
 
 /*
@@ -2161,6 +2165,41 @@ static void neighbor_remove(struct bgp *bgp, const struct neighbor_gone *gone)
 	applied(address, "its removal", bgp_neighbor_address_unset(bgp, gone->su, &out), &out);
 }
 
+/*
+ * families in pass R: the families the tree turns off,
+ * before the instance rows and before any activation of the commit, so that
+ * a family's settings are never applied to a family that goes, and unicast
+ * and labeled unicast never meet. Planned first with what families_plan()
+ * names for the deactivations alone (no family comes here); the
+ * activations and their plan stay in pass I (neighbor_plan_write(),
+ * families_apply(), which finds these done).
+ */
+static void families_release(const struct neighbor_want *want)
+{
+	struct neighbor_plan plan = { .action = BGP_SESSION_NONE, .reason = PEER_DOWN_NONE };
+	struct peer *peer = want->peer;
+	struct neighbor_want off = *want;
+	char path[128];
+	afi_t afi;
+	safi_t safi;
+	size_t i;
+
+	for (i = 0; i < array_size(family_rows); i++)
+		if (!peer->afc[family_rows[i].afi][family_rows[i].safi])
+			off.families[i] = false;
+	families_plan(peer, &off, &plan);
+	if (plan.action != BGP_SESSION_NONE)
+		bgp_session_plan(peer, plan.action, plan.reason, plan.text);
+	for (i = 0; i < array_size(family_rows); i++) {
+		afi = family_rows[i].afi;
+		safi = family_rows[i].safi;
+		if (!peer->afc[afi][safi] || want->families[i])
+			continue;
+		snprintfrr(path, sizeof(path), "address-family/%s/admin-state",
+			   family_rows[i].name);
+		applied_code(want->address, path, peer_deactivate(peer, afi, safi));
+	}
+}
 
 void bgp_model_neighbors_release(struct bgp *bgp, const struct lyd_node *inst)
 {
@@ -2176,6 +2215,8 @@ void bgp_model_neighbors_release(struct bgp *bgp, const struct lyd_node *inst)
 		if (want.skip || !want.peer)
 			continue;
 		bgp_model_neighbor_af_release(want.peer, &want.layers, want.address);
+		/* the families that go, after their settings went */
+		families_release(&want);
 	}
 }
 

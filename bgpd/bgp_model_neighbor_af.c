@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * The settings of a neighbor of the base instance or of a view in its
- * address families, in the model: the policy side, see bgp_model_neighbor.h.
- * bgpd does not build the session side (prefix-limit, addpath, the families
- * of unreachability and link-state) and the leaves that name a route-map,
- * list or filter: the shared rules refuse them as not built.
+ * address families, in the model: the policy side, see
+ * bgp_model_neighbor.h, and the session side (below). The leaves that
+ * name a route-map, list or filter are not built: the shared rules refuse
+ * them.
  *
  * Each leaf resolves over the layers of its neighbor (bgp_model_inherited():
  * own, peer-group; neighbor-defaults has no such leaf) and is compared with
@@ -43,6 +43,29 @@
  * peer_af_flag_modify()); pass I, after the neighbor's owners (the sort is
  * final), sets what comes.
  *
+ * The session side, in the same passes:
+ * - the prefix limit, one owner per family (the unit prefix-limit/, one
+ *   call of peer_maximum_prefix_set() or _unset()); its check waits for an
+ *   inbound replay of the same commit (bgp_session_hold.h, PMAX_CHECK);
+ * - addpath send, one owner per slot: bgpd stores the type and count of
+ *   labeled unicast in the unicast slot of its AFI and announces them per
+ *   family (bgp_addpath_set_peer_type()), so the unicast slot takes them
+ *   from the one of unicast and labeled unicast that resolves enabled,
+ *   else from unicast; the labeled unicast slot is never written. A type
+ *   that goes is removed by the all-paths removal (type none), never by
+ *   the best-selected removal, which leaves best-selected with count 0;
+ * - addpath receive (the flag disable-addpath-rx, inverted) and
+ *   receive-paths-limit, per family;
+ * - the families of unreachability (allow-own-as, advertised-prefix-limit
+ *   and the prefix limit) and link-state (admin-state only, which the
+ *   owner of the families in bgp_model_neighbor.c applies with the
+ *   others).
+ * The setters' resets are planned before the first call (af_plan()): a
+ * changed send type or receive on an Established session, any change the
+ * OPEN carries (send type, receive, receive-paths-limit) while an OPEN of
+ * the neighbor is out or an incoming connection waits, an inbound replay
+ * nothing can give.
+ *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
@@ -73,12 +96,17 @@ _Static_assert(BGP_MODEL_DAMP_SUPPRESS == DEFAULT_SUPPRESS,
 #define FAM_EVPN     0x04
 #define FAM_FLOWSPEC 0x08
 #define FAM_V6U	     0x10 /* IPv6 unicast alone */
+#define FAM_UNREACH 0x20
+#define FAM_LS	    0x40
 
 #define IN_EVERY  (FAM_UNICAST | FAM_VPN | FAM_EVPN | FAM_FLOWSPEC)
 #define IN_ROUTES (FAM_UNICAST | FAM_VPN | FAM_EVPN)
 #define IN_TABLES (FAM_UNICAST | FAM_VPN)
+/* the families with a prefix limit, allow-own-as; with advertised-prefix-limit */
+#define IN_LIMITS  (IN_ROUTES | FAM_UNREACH)
+#define IN_OUT_MAX (IN_TABLES | FAM_UNREACH)
 
-/* The families: the ones of neighbor-defaults. */
+/* The families of a neighbor: the ones of neighbor-defaults, then unreachability and link-state. */
 static const struct af_family {
 	const char *name;
 	afi_t afi;
@@ -96,6 +124,9 @@ static const struct af_family {
 	{ "ipv4-flowspec", AFI_IP, SAFI_FLOWSPEC, FAM_FLOWSPEC },
 	{ "ipv6-flowspec", AFI_IP6, SAFI_FLOWSPEC, FAM_FLOWSPEC },
 	{ "l2vpn-evpn", AFI_L2VPN, SAFI_EVPN, FAM_EVPN },
+	{ "ipv4-unreachability", AFI_IP, SAFI_UNREACH, FAM_UNREACH },
+	{ "ipv6-unreachability", AFI_IP6, SAFI_UNREACH, FAM_UNREACH },
+	{ "link-state", AFI_BGP_LS, SAFI_BGP_LS, FAM_LS },
 };
 
 #define AF_COUNT array_size(af_families)
@@ -143,6 +174,15 @@ static const struct af_flag_row {
 #define DAMP_REUSE    "dampening/reuse-threshold"
 #define DAMP_SUPPRESS "dampening/suppress-threshold"
 #define DAMP_MAX      "dampening/max-suppress-time"
+#define PMAX_MAX       "prefix-limit/maximum"
+#define PMAX_THRESHOLD "prefix-limit/warning-threshold"
+#define PMAX_WARNING   "prefix-limit/warning-only"
+#define PMAX_RESTART   "prefix-limit/restart-interval"
+#define PMAX_FORCE     "prefix-limit/count-rejected-routes"
+#define AP_SEND	       "addpath/send"
+#define AP_COUNT       "addpath/best-selected-count"
+#define AP_RX	       "addpath/receive"
+#define AP_LIMIT       "addpath/receive-paths-limit"
 
 /* The other leaves and their owners, with the families that have them. */
 static const struct af_leaf {
@@ -154,7 +194,8 @@ static const struct af_leaf {
 	{ UNCHANGED, IN_EVERY, BGP_MODEL_NEXT_HOP },
 	{ NH_SELF, IN_ROUTES, BGP_MODEL_NEXT_HOP },
 	{ NH_FORCE, IN_ROUTES, BGP_MODEL_NEXT_HOP },
-	{ ALLOW_OWN, IN_ROUTES, BGP_MODEL_ALLOW_OWN_AS },
+	/* unreachability has it too */
+	{ ALLOW_OWN, IN_LIMITS, BGP_MODEL_ALLOW_OWN_AS },
 	{ "site-of-origin/as2/global-admin", IN_ROUTES, BGP_MODEL_SOO },
 	{ "site-of-origin/as2/local-admin", IN_ROUTES, BGP_MODEL_SOO },
 	{ "site-of-origin/ipv4/global-admin", IN_ROUTES, BGP_MODEL_SOO },
@@ -163,13 +204,23 @@ static const struct af_leaf {
 	{ "site-of-origin/as4/local-admin", IN_ROUTES, BGP_MODEL_SOO },
 	{ PRIVATE_AS, IN_TABLES, BGP_MODEL_PRIVATE_AS },
 	{ WEIGHT, IN_TABLES, BGP_MODEL_PLAIN },
-	{ PMAX_OUT, IN_TABLES, BGP_MODEL_PLAIN },
+	/* unreachability has it too */
+	{ PMAX_OUT, IN_OUT_MAX, BGP_MODEL_PLAIN },
 	{ ORIGINATE, FAM_UNICAST, BGP_MODEL_PLAIN },
 	{ DAMP_ON, FAM_UNICAST, BGP_MODEL_DAMPENING },
 	{ DAMP_HALF, FAM_UNICAST, BGP_MODEL_DAMPENING },
 	{ DAMP_REUSE, FAM_UNICAST, BGP_MODEL_DAMPENING },
 	{ DAMP_SUPPRESS, FAM_UNICAST, BGP_MODEL_DAMPENING },
 	{ DAMP_MAX, FAM_UNICAST, BGP_MODEL_DAMPENING },
+	{ PMAX_MAX, IN_LIMITS, BGP_MODEL_PREFIX_LIMIT },
+	{ PMAX_THRESHOLD, IN_LIMITS, BGP_MODEL_PREFIX_LIMIT },
+	{ PMAX_WARNING, IN_LIMITS, BGP_MODEL_PREFIX_LIMIT },
+	{ PMAX_RESTART, IN_LIMITS, BGP_MODEL_PREFIX_LIMIT },
+	{ PMAX_FORCE, IN_LIMITS, BGP_MODEL_PREFIX_LIMIT },
+	{ AP_SEND, IN_ROUTES, BGP_MODEL_ADDPATH },
+	{ AP_COUNT, IN_ROUTES, BGP_MODEL_ADDPATH },
+	{ AP_RX, IN_ROUTES, BGP_MODEL_PLAIN },
+	{ AP_LIMIT, IN_ROUTES, BGP_MODEL_PLAIN },
 };
 
 /* The values of remove-private-as and the flag each is (one flag each, bgp_vty.c). */
@@ -225,6 +276,19 @@ struct af_want {
 	uint32_t reuse;
 	uint32_t suppress;
 	uint32_t max;
+	/* prefix-limit: off, or on with its values as bgpd holds them (force: count-rejected) */
+	bool pmax;
+	uint32_t pmax_max;
+	uint8_t pmax_threshold;
+	bool pmax_warning;
+	uint16_t pmax_restart;
+	bool pmax_force;
+	/* the addpath send slot (see above): BGP_ADDPATH_NONE for none, the count of best-selected */
+	enum bgp_addpath_strat addpath;
+	uint16_t addpath_count;
+	/* addpath receive (true where unset), receive-paths-limit (0: none) */
+	bool addpath_rx;
+	uint16_t paths_limit;
 };
 
 static bool has_leaf(size_t fam, unsigned int in)
@@ -366,6 +430,44 @@ static struct ecommunity *soo_resolve(const struct bgp_model_layers *layers, siz
 	return soo;
 }
 
+/*
+ * The session side of fam as its own leaves give them (the addpath slot
+ * comes after, slots_resolve()), for a family a layer writes: the prefix
+ * limit (the layer that writes maximum gives the options, each unset one
+ * at the value of its YANG text: threshold 75, no warning-only, no
+ * restart, no count of the rejected routes), addpath send (the layer that
+ * writes send gives best-selected-count), receive, receive-paths-limit.
+ */
+static void session_resolve(const struct bgp_model_layers *layers, size_t fam, struct af_want *want)
+{
+	const struct lyd_node *from;
+	char full[XPATH_MAXLEN];
+
+	if (has_leaf(fam, IN_LIMITS) && af_written(layers, fam, PMAX_MAX)) {
+		want->pmax = true;
+		want->pmax_max = af_number(layers, fam, PMAX_MAX, 0);
+		want->pmax_threshold = af_number(layers, fam, PMAX_THRESHOLD,
+						 MAXIMUM_PREFIX_THRESHOLD_DEFAULT);
+		want->pmax_warning = af_bool(layers, fam, PMAX_WARNING, false);
+		want->pmax_restart = af_number(layers, fam, PMAX_RESTART, 0);
+		want->pmax_force = af_bool(layers, fam, PMAX_FORCE, false);
+	}
+	if (!has_leaf(fam, IN_ROUTES))
+		return;
+	from = bgp_model_inherited(layers, af_path(full, sizeof(full), fam, AP_SEND));
+	if (bgp_model_value_is(from, full, "all")) {
+		want->addpath = BGP_ADDPATH_ALL;
+	} else if (bgp_model_value_is(from, full, "best-per-neighbor-as")) {
+		want->addpath = BGP_ADDPATH_BEST_PER_AS;
+	} else if (bgp_model_value_is(from, full, "best-selected")) {
+		/* the YANG gives the count beside best-selected at the same layer */
+		want->addpath = BGP_ADDPATH_BEST_SELECTED;
+		want->addpath_count = af_number(layers, fam, AP_COUNT, 0);
+	}
+	want->addpath_rx = af_bool(layers, fam, AP_RX, true);
+	want->paths_limit = af_number(layers, fam, AP_LIMIT, 0);
+}
+
 /* The values of one family as its own leaves give them (the slots come after). */
 static void family_resolve(const struct bgp_model_layers *layers, size_t fam, struct af_want *want)
 {
@@ -376,6 +478,9 @@ static void family_resolve(const struct bgp_model_layers *layers, size_t fam, st
 
 	memset(want, 0, sizeof(*want));
 	want->present = true;
+	/* the values where no layer writes them (BGP_ADDPATH_ALL is 0) */
+	want->addpath = BGP_ADDPATH_NONE;
+	want->addpath_rx = true;
 	for (i = 0; i < array_size(af_flag_rows); i++) {
 		row = &af_flag_rows[i];
 		if (!has_leaf(fam, row->in))
@@ -386,20 +491,25 @@ static void family_resolve(const struct bgp_model_layers *layers, size_t fam, st
 	}
 
 	/* the next hop: the written leaf beats the derived value */
-	rs = any && af_bool(layers, fam, RS_CLIENT, false);
-	SET_FLAG(want->owned, PEER_FLAG_RSERVER_CLIENT | PEER_FLAG_NEXTHOP_UNCHANGED);
-	if (has_leaf(fam, IN_ROUTES)) {
-		SET_FLAG(want->owned, PEER_FLAG_NEXTHOP_SELF | PEER_FLAG_FORCE_NEXTHOP_SELF);
-		self = any && af_bool(layers, fam, NH_SELF, false);
-		force = any && af_bool(layers, fam, NH_FORCE, false);
+	/* unreachability and link-state have no next hop */
+	if (has_leaf(fam, IN_EVERY)) {
+		rs = any && af_bool(layers, fam, RS_CLIENT, false);
+		SET_FLAG(want->owned, PEER_FLAG_RSERVER_CLIENT | PEER_FLAG_NEXTHOP_UNCHANGED);
+		if (has_leaf(fam, IN_ROUTES)) {
+			SET_FLAG(want->owned,
+				 PEER_FLAG_NEXTHOP_SELF | PEER_FLAG_FORCE_NEXTHOP_SELF);
+			self = any && af_bool(layers, fam, NH_SELF, false);
+			force = any && af_bool(layers, fam, NH_FORCE, false);
+		}
+		COND_FLAG(want->flags, PEER_FLAG_RSERVER_CLIENT, rs);
+		COND_FLAG(want->flags, PEER_FLAG_NEXTHOP_SELF, self);
+		COND_FLAG(want->flags, PEER_FLAG_FORCE_NEXTHOP_SELF, force);
+		COND_FLAG(want->flags, PEER_FLAG_NEXTHOP_UNCHANGED,
+			  bgp_model_next_hop_unchanged(any && af_written(layers, fam, UNCHANGED),
+						       any && af_bool(layers, fam, UNCHANGED, false),
+						       rs, af_families[fam].safi == SAFI_EVPN,
+						       self, force));
 	}
-	COND_FLAG(want->flags, PEER_FLAG_RSERVER_CLIENT, rs);
-	COND_FLAG(want->flags, PEER_FLAG_NEXTHOP_SELF, self);
-	COND_FLAG(want->flags, PEER_FLAG_FORCE_NEXTHOP_SELF, force);
-	COND_FLAG(want->flags, PEER_FLAG_NEXTHOP_UNCHANGED,
-		  bgp_model_next_hop_unchanged(any && af_written(layers, fam, UNCHANGED),
-					       any && af_bool(layers, fam, UNCHANGED, false), rs,
-					       af_families[fam].safi == SAFI_EVPN, self, force));
 
 	if (!any)
 		return;
@@ -413,8 +523,10 @@ static void family_resolve(const struct bgp_model_layers *layers, size_t fam, st
 			zlog_err("BGP model: remove-private-as %s is no value bgpd knows", text);
 		want->weight = af_written(layers, fam, WEIGHT);
 		want->weight_value = af_number(layers, fam, WEIGHT, 0);
-		want->pmax_out = af_number(layers, fam, PMAX_OUT, 0);
 	}
+	/* unreachability has advertised-prefix-limit too */
+	if (has_leaf(fam, IN_OUT_MAX))
+		want->pmax_out = af_number(layers, fam, PMAX_OUT, 0);
 	if (has_leaf(fam, FAM_UNICAST)) {
 		want->originate = af_bool(layers, fam, ORIGINATE, false);
 		want->damp = af_bool(layers, fam, DAMP_ON, false);
@@ -424,21 +536,23 @@ static void family_resolve(const struct bgp_model_layers *layers, size_t fam, st
 		want->suppress = af_number(layers, fam, DAMP_SUPPRESS, DEFAULT_SUPPRESS);
 		want->max = af_number(layers, fam, DAMP_MAX, want->half * 4);
 	}
-	if (has_leaf(fam, IN_ROUTES)) {
+	/* unreachability has allow-own-as too */
+	if (has_leaf(fam, IN_LIMITS)) {
 		/* a number or origin (the union of the YANG) */
 		text = af_string(layers, fam, ALLOW_OWN);
 		want->allowas = text != NULL;
 		want->allowas_origin = text && !strcmp(text, "origin");
 		want->allowas_num = text && !want->allowas_origin ? atoi(text) : 0;
-		want->soo = soo_resolve(layers, fam);
 	}
+	if (has_leaf(fam, IN_ROUTES))
+		want->soo = soo_resolve(layers, fam);
+	session_resolve(layers, fam, want);
 }
 
 /*
  * The family of afi and safi among af_families[], into *found. false for
- * every other pair bgpd has: unreachability and link-state, encapsulation
- * and the pairs of no family. Total: a pair from the peer or from another
- * table never stops bgpd.
+ * every other pair bgpd has: encapsulation and the pairs of no family.
+ * Total: a pair from the peer or from another table never stops bgpd.
  */
 static bool family_find(afi_t afi, safi_t safi, size_t *found)
 {
@@ -499,6 +613,8 @@ static void slots_resolve(const struct bgp_model_layers *layers, size_t fam, siz
 		unicast->max = labeled->max;
 		ecommunity_free(&unicast->soo);
 		unicast->soo = labeled->soo ? ecommunity_dup(labeled->soo) : NULL;
+		unicast->addpath = labeled->addpath;
+		unicast->addpath_count = labeled->addpath_count;
 	}
 	/* nothing reads them in the slot of labeled unicast */
 	labeled->allowas = false;
@@ -611,6 +727,144 @@ static void plan_raise(enum bgp_session_action *action, uint8_t *reason, uint8_t
 	*reason = why;
 }
 
+/* Whether fam writes the addpath send slot: every family with addpath but labeled unicast. */
+static bool owns_send_slot(size_t fam)
+{
+	return has_leaf(fam, IN_ROUTES) && af_families[fam].safi != SAFI_LABELED_UNICAST;
+}
+
+/* The prefix limit bgpd holds against the resolved one, its options included. */
+static bool pmax_differs(const struct peer *peer, size_t fam, const struct af_want *want)
+{
+	afi_t afi = af_families[fam].afi;
+	safi_t safi = af_families[fam].safi;
+
+	if (!want->pmax)
+		return held(peer, fam, PEER_FLAG_MAX_PREFIX);
+	return !held(peer, fam, PEER_FLAG_MAX_PREFIX) || peer->pmax[afi][safi] != want->pmax_max ||
+	       peer->pmax_threshold[afi][safi] != want->pmax_threshold ||
+	       peer->pmax_restart[afi][safi] != want->pmax_restart ||
+	       held(peer, fam, PEER_FLAG_MAX_PREFIX_WARNING) != want->pmax_warning ||
+	       held(peer, fam, PEER_FLAG_MAX_PREFIX_FORCE) != want->pmax_force;
+}
+
+/* The send type of the slot differs: the OPEN carries it, a change resets. */
+static bool addpath_type_differs(const struct peer *peer, size_t fam, const struct af_want *want)
+{
+	return peer->addpath_type[af_families[fam].afi][af_families[fam].safi] != want->addpath;
+}
+
+/* The type or, for best-selected, the count (not in the OPEN: no reset, bgp_addpath.c). */
+static bool addpath_differs(const struct peer *peer, size_t fam, const struct af_want *want)
+{
+	afi_t afi = af_families[fam].afi;
+	safi_t safi = af_families[fam].safi;
+
+	return addpath_type_differs(peer, fam, want) ||
+	       (want->addpath == BGP_ADDPATH_BEST_SELECTED &&
+		peer->addpath_best_selected[afi][safi] != want->addpath_count);
+}
+
+/* receive true is the flag disable-addpath-rx unset. */
+static bool rx_differs(const struct peer *peer, size_t fam, const struct af_want *want)
+{
+	return held(peer, fam, PEER_FLAG_DISABLE_ADDPATH_RX) == want->addpath_rx;
+}
+
+static bool paths_limit_differs(const struct peer *peer, size_t fam, const struct af_want *want)
+{
+	if (!want->paths_limit)
+		return held(peer, fam, PEER_FLAG_ADDPATH_RX_PATHS_LIMIT);
+	return !held(peer, fam, PEER_FLAG_ADDPATH_RX_PATHS_LIMIT) ||
+	       peer->addpath_paths_limit[af_families[fam].afi][af_families[fam].safi].send !=
+		       want->paths_limit;
+}
+
+/*
+ * Whether the inbound replay the setters ask for in afi of fam and safi
+ * (labeled unicast beside unicast) ends in a reset at the release
+ * (bgp_peer_in_replay()): in a family the session negotiated only
+ * (bgp_peer_in_negotiated()), since no route of another one can come from
+ * the peer; where the peer cannot resend by ROUTE-REFRESH; for a replay
+ * (not a REFILL, which asks the peer anew) only where the final keep-pre-policy-routes (soft) stores nothing
+ * and the family's routes are not ignored (peer_af_rx_disabled()).
+ */
+static bool replay_resets(const struct peer *peer, safi_t safi, size_t fam, bool refill, bool soft)
+{
+	afi_t afi = af_families[fam].afi;
+
+	if (!bgp_peer_in_negotiated(peer, afi, safi) || CHECK_FLAG(peer->cap, PEER_CAP_REFRESH_RCV))
+		return false;
+	if (refill)
+		return true;
+	return !soft && !peer_af_rx_disabled(peer, afi, safi);
+}
+
+/*
+ * The resets of the setters of the session side, into action and reason:
+ * - a send type of a slot or receive that changes: on an Established
+ *   session the setters reset it (bgp_addpath_set_peer_type(), the
+ *   peer_change_reset of disable-addpath-rx), the dynamic capability
+ *   notwithstanding;
+ * - a send type, receive or receive-paths-limit that changes while an OPEN
+ *   of the neighbor is out (OpenSent, OpenConfirm) or its incoming
+ *   connection waits beside a configured one that is not up: the OPEN
+ *   carries the old value, peer_open_carried_change() resets it;
+ * - receive-paths-limit of an active family on an Established session:
+ *   its capability goes out at the release where the dynamic capability is
+ *   negotiated; without it the session is reset (the model's, the classic
+ *   command leaves the old limit with the peer until the next OPEN), so
+ *   that the peer holds what a start on the same tree gives it;
+ * - the prefix limit: none; its check at the release may end the session
+ *   with the Cease of the limit, which is no action of the hold.
+ */
+static void session_plan(const struct peer *peer, const struct af_want *wants,
+			 enum bgp_session_action *action, uint8_t *reason)
+{
+	enum bgp_fsm_status status = peer->connection->status;
+	bool established = peer_established(peer->connection);
+	bool opened = status == OpenSent || status == OpenConfirm;
+	bool incoming = !established && peer_incoming(peer);
+	bool dynamic = established && peer_cap_dynamic_nego(peer);
+	bool resets = false, carried = false, type, rx, limit;
+	size_t fam;
+
+	for (fam = 0; fam < AF_COUNT; fam++) {
+		if (!wants[fam].present || !has_leaf(fam, IN_ROUTES))
+			continue;
+		type = owns_send_slot(fam) && addpath_type_differs(peer, fam, &wants[fam]);
+		rx = rx_differs(peer, fam, &wants[fam]);
+		limit = paths_limit_differs(peer, fam, &wants[fam]);
+		resets = resets || type || rx ||
+			 (limit && !dynamic &&
+			  peer->afc[af_families[fam].afi][af_families[fam].safi]);
+		carried = carried || type || rx || limit;
+	}
+	if ((established && resets) || ((opened || incoming) && carried))
+		plan_raise(action, reason, PEER_DOWN_CAPABILITY_CHANGE);
+}
+
+/* The setter of the send type of the slot; none is the all-paths removal (type none). */
+static enum bgp_cfg_result addpath_call(struct peer *peer, size_t fam, const struct af_want *want)
+{
+	afi_t afi = af_families[fam].afi;
+	safi_t safi = af_families[fam].safi;
+
+	switch (want->addpath) {
+	case BGP_ADDPATH_ALL:
+		return bgp_neighbor_af_addpath_tx_all_paths_set(peer, afi, safi);
+	case BGP_ADDPATH_BEST_PER_AS:
+		return bgp_neighbor_af_addpath_tx_bestpath_per_as_set(peer, afi, safi);
+	case BGP_ADDPATH_BEST_SELECTED:
+		return bgp_neighbor_af_addpath_tx_best_selected_set(peer, afi, safi,
+								    want->addpath_count);
+	case BGP_ADDPATH_MAX:
+	case BGP_ADDPATH_NONE:
+		break;
+	}
+	return bgp_neighbor_af_addpath_tx_all_paths_unset(peer, afi, safi);
+}
+
 /*
  * The session action of the changes of both passes, before the first call
  * of pass R (one session action per peer and commit). Each setter acts only on an
@@ -623,27 +877,33 @@ static void plan_raise(enum bgp_session_action *action, uint8_t *reason, uint8_t
  * - an inbound replay (weight, allow-own-as) that neither storage (the
  *   final keep-pre-policy-routes) nor a ROUTE-REFRESH can give: likewise;
  * - the others go out again or act on nothing: no action.
+ * An inbound replay in a family the session did not negotiate
+ * replays nothing (no route of it can come from the peer,
+ * bgp_peer_in_replay()): no reset for it; and the resets of the session
+ * side (session_plan()).
  */
 static void af_plan(struct peer *peer, const struct af_want *wants)
 {
 	enum bgp_session_action action = BGP_SESSION_NONE;
 	uint8_t reason = PEER_DOWN_NONE;
-	bool refresh = CHECK_FLAG(peer->cap, PEER_CAP_REFRESH_RCV);
 	const struct af_want *want;
 	bool soft, in;
 	size_t fam, lu;
 
-	if (!peer_established(peer->connection))
-		return;
-	for (fam = 0; fam < AF_COUNT; fam++) {
+	session_plan(peer, wants, &action, &reason);
+	/* the rest acts on an Established session only */
+	for (fam = 0; peer_established(peer->connection) && fam < AF_COUNT; fam++) {
 		want = &wants[fam];
 		if (!want->present)
 			continue;
-		if (held(peer, fam, PEER_FLAG_REFLECTOR_CLIENT) !=
-		    !!CHECK_FLAG(want->flags, PEER_FLAG_REFLECTOR_CLIENT))
+		/* a flag no row of the family owns is not compared */
+		if (CHECK_FLAG(want->owned, PEER_FLAG_REFLECTOR_CLIENT) &&
+		    held(peer, fam, PEER_FLAG_REFLECTOR_CLIENT) !=
+			    !!CHECK_FLAG(want->flags, PEER_FLAG_REFLECTOR_CLIENT))
 			plan_raise(&action, &reason, PEER_DOWN_RR_CLIENT_CHANGE);
-		if (held(peer, fam, PEER_FLAG_RSERVER_CLIENT) !=
-		    !!CHECK_FLAG(want->flags, PEER_FLAG_RSERVER_CLIENT))
+		if (CHECK_FLAG(want->owned, PEER_FLAG_RSERVER_CLIENT) &&
+		    held(peer, fam, PEER_FLAG_RSERVER_CLIENT) !=
+			    !!CHECK_FLAG(want->flags, PEER_FLAG_RSERVER_CLIENT))
 			plan_raise(&action, &reason, PEER_DOWN_RS_CLIENT_CHANGE);
 		if (CHECK_FLAG(want->owned, PEER_FLAG_ACCEPT_OWN) &&
 		    held(peer, fam, PEER_FLAG_ACCEPT_OWN) !=
@@ -652,17 +912,17 @@ static void af_plan(struct peer *peer, const struct af_want *wants)
 		if (has_leaf(fam, IN_ROUTES) && soo_differs(peer, fam, want))
 			plan_raise(&action, &reason, PEER_DOWN_CEASE_CONFIG_CHANGE);
 		soft = CHECK_FLAG(want->flags, PEER_FLAG_SOFT_RECONFIG);
-		if (soft && !held(peer, fam, PEER_FLAG_SOFT_RECONFIG) && !refresh)
+		if (soft && !held(peer, fam, PEER_FLAG_SOFT_RECONFIG) &&
+		    replay_resets(peer, af_families[fam].safi, fam, true, false))
 			plan_raise(&action, &reason, PEER_DOWN_CEASE_CONFIG_CHANGE);
 		in = (has_leaf(fam, IN_TABLES) && weight_replays(peer, fam, want)) ||
-		     (has_leaf(fam, IN_ROUTES) && allowas_differs(peer, fam, want));
-		if (in && !refresh && !soft &&
-		    !peer_af_rx_disabled(peer, af_families[fam].afi, af_families[fam].safi))
+		     (has_leaf(fam, IN_LIMITS) && allowas_differs(peer, fam, want));
+		if (in && replay_resets(peer, af_families[fam].safi, fam, false, soft))
 			plan_raise(&action, &reason, PEER_DOWN_CEASE_CONFIG_CHANGE);
 		/* the replay of labeled unicast beside it (lu_replay()), unicast only */
 		if (want->lu_source && labeled_of(fam, &lu) && allowas_differs(peer, fam, want) &&
-		    !refresh && !CHECK_FLAG(wants[lu].flags, PEER_FLAG_SOFT_RECONFIG) &&
-		    !peer_af_rx_disabled(peer, af_families[fam].afi, SAFI_LABELED_UNICAST))
+		    replay_resets(peer, SAFI_LABELED_UNICAST, fam, false,
+				  CHECK_FLAG(wants[lu].flags, PEER_FLAG_SOFT_RECONFIG)))
 			plan_raise(&action, &reason, PEER_DOWN_CEASE_CONFIG_CHANGE);
 	}
 	if (action != BGP_SESSION_NONE)
@@ -714,6 +974,74 @@ static void lu_replay(struct peer *peer, size_t fam, const struct af_want *want)
 		peer_on_policy_change(peer, af_families[fam].afi, SAFI_LABELED_UNICAST, 0);
 }
 
+/*
+ * Pass R of the session side of one family: the prefix limit that goes, the
+ * send type that goes (the all-paths removal: type none), receive
+ * that comes back, the receive-paths-limit that goes. A send type that
+ * goes is out before the instance rows of the commit, so that
+ * deterministic MED can go there with its last user.
+ */
+static void session_release(struct peer *peer, const char *address, size_t fam,
+			    const struct af_want *want)
+{
+	afi_t afi = af_families[fam].afi;
+	safi_t safi = af_families[fam].safi;
+
+	if (has_leaf(fam, IN_LIMITS) && !want->pmax && held(peer, fam, PEER_FLAG_MAX_PREFIX))
+		value_call(address, fam, "prefix-limit",
+			   bgp_neighbor_af_maximum_prefix_unset(peer, afi, safi));
+	if (!has_leaf(fam, IN_ROUTES))
+		return;
+	if (owns_send_slot(fam) && want->addpath == BGP_ADDPATH_NONE &&
+	    peer->addpath_type[afi][safi] != BGP_ADDPATH_NONE)
+		value_call(address, fam, AP_SEND,
+			   bgp_neighbor_af_addpath_tx_all_paths_unset(peer, afi, safi));
+	if (want->addpath_rx && held(peer, fam, PEER_FLAG_DISABLE_ADDPATH_RX))
+		flag_call(peer, address, fam, AP_RX, PEER_FLAG_DISABLE_ADDPATH_RX, false);
+	if (!want->paths_limit && held(peer, fam, PEER_FLAG_ADDPATH_RX_PATHS_LIMIT)) {
+		struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+
+		applied(address, fam, AP_LIMIT,
+			bgp_neighbor_af_paths_limit_unset(peer, afi, safi, &out), &out);
+	}
+}
+
+/*
+ * Pass I of the session side of one family: the prefix limit that comes or
+ * changes (its check waits for the release, bgp_peer_pmax_check()), the
+ * send type and count of the slot (best-per-neighbor-as after the instance
+ * rows turned deterministic MED on), receive turned off, the
+ * receive-paths-limit that comes or changes.
+ */
+static void session_apply(struct peer *peer, const char *address, size_t fam,
+			  const struct af_want *want)
+{
+	afi_t afi = af_families[fam].afi;
+	safi_t safi = af_families[fam].safi;
+
+	if (has_leaf(fam, IN_LIMITS) && want->pmax && pmax_differs(peer, fam, want))
+		value_call(address, fam, "prefix-limit",
+			   bgp_neighbor_af_maximum_prefix_set(peer, afi, safi, want->pmax_max,
+							      want->pmax_threshold,
+							      want->pmax_warning,
+							      want->pmax_restart,
+							      want->pmax_force));
+	if (!has_leaf(fam, IN_ROUTES))
+		return;
+	if (owns_send_slot(fam) && want->addpath != BGP_ADDPATH_NONE &&
+	    addpath_differs(peer, fam, want))
+		value_call(address, fam, AP_SEND, addpath_call(peer, fam, want));
+	if (!want->addpath_rx && !held(peer, fam, PEER_FLAG_DISABLE_ADDPATH_RX))
+		flag_call(peer, address, fam, AP_RX, PEER_FLAG_DISABLE_ADDPATH_RX, true);
+	if (want->paths_limit && paths_limit_differs(peer, fam, want)) {
+		struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
+
+		applied(address, fam, AP_LIMIT,
+			bgp_neighbor_af_paths_limit_set(peer, afi, safi, want->paths_limit, &out),
+			&out);
+	}
+}
+
 /* Pass R of one family: what goes, under the sort the neighbor has. */
 static void family_release(struct peer *peer, const char *address, size_t fam,
 			   const struct af_want *want)
@@ -743,10 +1071,12 @@ static void family_release(struct peer *peer, const char *address, size_t fam,
 		if (!want->weight && held(peer, fam, PEER_FLAG_WEIGHT))
 			value_call(address, fam, WEIGHT,
 				   bgp_neighbor_af_weight_unset(peer, afi, safi));
-		if (!want->pmax_out && held(peer, fam, PEER_FLAG_MAX_PREFIX_OUT))
-			value_call(address, fam, PMAX_OUT,
-				   bgp_neighbor_af_maximum_prefix_out_unset(peer, afi, safi));
 	}
+	/* unreachability has advertised-prefix-limit too */
+	if (has_leaf(fam, IN_OUT_MAX) && !want->pmax_out &&
+	    held(peer, fam, PEER_FLAG_MAX_PREFIX_OUT))
+		value_call(address, fam, PMAX_OUT,
+			   bgp_neighbor_af_maximum_prefix_out_unset(peer, afi, safi));
 	if (has_leaf(fam, FAM_UNICAST)) {
 		if (!want->originate && held(peer, fam, PEER_FLAG_DEFAULT_ORIGINATE))
 			value_call(address, fam, ORIGINATE,
@@ -755,16 +1085,16 @@ static void family_release(struct peer *peer, const char *address, size_t fam,
 			value_call(address, fam, DAMP_ON,
 				   bgp_neighbor_af_damp_unset(peer, afi, safi));
 	}
-	if (has_leaf(fam, IN_ROUTES)) {
-		if (!want->allowas && held(peer, fam, PEER_FLAG_ALLOWAS_IN)) {
-			value_call(address, fam, ALLOW_OWN,
-				   bgp_neighbor_af_allowas_in_unset(peer, afi, safi));
-			lu_replay(peer, fam, want);
-		}
-		if (!want->soo && held(peer, fam, PEER_FLAG_SOO))
-			value_call(address, fam, "site-of-origin",
-				   bgp_neighbor_af_soo_unset(peer, afi, safi));
+	/* unreachability has allow-own-as too */
+	if (has_leaf(fam, IN_LIMITS) && !want->allowas && held(peer, fam, PEER_FLAG_ALLOWAS_IN)) {
+		value_call(address, fam, ALLOW_OWN,
+			   bgp_neighbor_af_allowas_in_unset(peer, afi, safi));
+		lu_replay(peer, fam, want);
 	}
+	if (has_leaf(fam, IN_ROUTES) && !want->soo && held(peer, fam, PEER_FLAG_SOO))
+		value_call(address, fam, "site-of-origin",
+			   bgp_neighbor_af_soo_unset(peer, afi, safi));
+	session_release(peer, address, fam, want);
 }
 
 /* Pass I of one family: what comes or changes, under the final sort. */
@@ -803,11 +1133,11 @@ static void family_apply(struct peer *peer, const char *address, size_t fam,
 		if (want->weight && weight_differs(peer, fam, want))
 			value_call(address, fam, WEIGHT,
 				   bgp_neighbor_af_weight_set(peer, afi, safi, want->weight_value));
-		if (want->pmax_out && pmax_out_differs(peer, fam, want))
-			value_call(address, fam, PMAX_OUT,
-				   bgp_neighbor_af_maximum_prefix_out_set(peer, afi, safi,
-									  want->pmax_out));
 	}
+	/* unreachability has advertised-prefix-limit too */
+	if (has_leaf(fam, IN_OUT_MAX) && want->pmax_out && pmax_out_differs(peer, fam, want))
+		value_call(address, fam, PMAX_OUT,
+			   bgp_neighbor_af_maximum_prefix_out_set(peer, afi, safi, want->pmax_out));
 	if (has_leaf(fam, FAM_UNICAST)) {
 		/* the route-map of default-originate is not built: none */
 		if (want->originate && !held(peer, fam, PEER_FLAG_DEFAULT_ORIGINATE))
@@ -821,19 +1151,19 @@ static void family_apply(struct peer *peer, const char *address, size_t fam,
 							    want->reuse, want->suppress,
 							    want->max));
 	}
-	if (has_leaf(fam, IN_ROUTES)) {
-		if (want->allowas && allowas_differs(peer, fam, want)) {
-			applied(address, fam, ALLOW_OWN,
-				bgp_neighbor_af_allowas_in_set(peer, afi, safi, want->allowas_num,
-							       want->allowas_origin, NULL, &out),
-				&out);
-			lu_replay(peer, fam, want);
-		}
-		/* a new value: the setter resets an Established session (planned) */
-		if (want->soo && soo_differs(peer, fam, want))
-			value_call(address, fam, "site-of-origin",
-				   bgp_neighbor_af_soo_set(peer, afi, safi, want->soo));
+	/* unreachability has allow-own-as too */
+	if (has_leaf(fam, IN_LIMITS) && want->allowas && allowas_differs(peer, fam, want)) {
+		applied(address, fam, ALLOW_OWN,
+			bgp_neighbor_af_allowas_in_set(peer, afi, safi, want->allowas_num,
+						       want->allowas_origin, NULL, &out),
+			&out);
+		lu_replay(peer, fam, want);
 	}
+	/* a new value: the setter resets an Established session (planned) */
+	if (has_leaf(fam, IN_ROUTES) && want->soo && soo_differs(peer, fam, want))
+		value_call(address, fam, "site-of-origin",
+			   bgp_neighbor_af_soo_set(peer, afi, safi, want->soo));
+	session_apply(peer, address, fam, want);
 }
 
 void bgp_model_neighbor_af_release(struct peer *peer, const struct bgp_model_layers *layers,

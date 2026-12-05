@@ -1193,11 +1193,17 @@ module frr-bgp {
           }
           enum best-selected {
             description
-              "The best-selected-count best paths.";
+              "The best path and up to best-selected-count next best
+               paths.";
           }
         }
+        must ". != 'best-selected' or ../best-selected-count" {
+          error-message "send best-selected needs best-selected-count.";
+        }
         description
-          "Paths sent to the peer. Unset: only the best path.";
+          "Paths sent to the peer. Unset: only the best path.
+           best-per-neighbor-as needs best-path/med/deterministic true,
+           written in the instance.";
       }
       leaf best-selected-count {
         type uint8 {
@@ -1207,7 +1213,8 @@ module frr-bgp {
           error-message "best-selected-count needs send best-selected.";
         }
         description
-          "Number of paths for send best-selected.";
+          "For send best-selected: the best path and up to this many
+           next best paths.";
       }
       leaf receive {
         type boolean;

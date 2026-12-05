@@ -42,9 +42,11 @@ extern void bgp_model_neighbors_depart(struct bgp *bgp, const struct lyd_node *i
 
 /*
  * Pass R of the apply, before the rows of the instance bgp (the base
- * instance or a view): for every neighbor of its tree entry inst that bgpd
- * runs, the settings in its families that the tree drops are removed,
- * under the sort the neighbor has now. Only while held.
+ * instance or a view): for every neighbor of its tree entry inst that
+ * bgpd runs, the settings in its families that the tree drops are
+ * removed, under the sort the neighbor has now, and the families the tree
+ * turns off are deactivated (the deactivations of the owner of the
+ * families, planned first). Only while held.
  */
 extern void bgp_model_neighbors_release(struct bgp *bgp, const struct lyd_node *inst);
 
