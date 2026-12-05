@@ -260,9 +260,40 @@ def restart_bgpd(router, options=None):
 SETTLE = 3
 
 
+# the state peer_sessions() gives a router whose reply is no JSON
+UNREADABLE = "unreadable"
+
+
+def expected_sessions(tgen, topology):
+    """The sessions the topology gives: per classic router of tgen (every
+    router but r1), "ROUTER ADDRESS" for each neighbor of its frr.conf in
+    topology/ROUTER/ (a line " neighbor ADDRESS remote-as AS"). A router
+    without that file fails, and so does a topology without a session: an
+    empty set would certify a cold start that has none."""
+    expected = set()
+    for name in tgen.routers():
+        if name == "r1":
+            continue
+        conf = os.path.join(CWD, topology, name, "frr.conf")
+        assert os.path.isfile(conf), "no configuration of %s in %s" % (name, topology)
+        with open(conf) as lines:
+            for line in lines:
+                words = line.split()
+                if (
+                    len(words) >= 4
+                    and words[0] == "neighbor"
+                    and words[2] == "remote-as"
+                ):
+                    expected.add("%s %s" % (name, words[1]))
+    assert expected, "the topology %s gives no session" % topology
+    return expected
+
+
 def peer_sessions(tgen):
     """The sessions of the classic routers (their only neighbor is r1): per
-    "ROUTER ADDRESS" its state and its count of established sessions."""
+    "ROUTER ADDRESS" its state and its count of established sessions. A
+    router whose reply is no JSON shows as "ROUTER" with the state
+    UNREADABLE, never as a router without sessions."""
     got = {}
     for name, router in tgen.routers().items():
         if name == "r1":
@@ -270,7 +301,8 @@ def peer_sessions(tgen):
         try:
             reply = json.loads(router.vtysh_cmd("show bgp neighbors json"))
         except ValueError:
-            reply = {}
+            got[name] = (UNREADABLE, 0)
+            continue
         for address, peer in reply.items():
             if isinstance(peer, dict) and "bgpState" in peer:
                 got["%s %s" % (name, address)] = (
@@ -280,22 +312,27 @@ def peer_sessions(tgen):
     return got
 
 
-def settled(tgen, observe, want=None, newer_than=None, when="live"):
+def settled(tgen, observe, expected, want=None, newer_than=None, when="live"):
     """A check for wait_for(), and the dict it fills: observe() gave the same
-    answer SETTLE reads in a row while every session of the classic routers
-    was Established and stayed the same one (a session that flaps between
-    two reads empties r2 for a moment); where want is given, that answer is
-    want; where newer_than (peer_sessions()) is given, every session is a
-    later one than there, so that no read comes from before a restart.
-    The dict holds the answer ("got") and the sessions ("sessions")."""
+    answer SETTLE reads in a row while the sessions of the classic routers
+    were exactly expected (expected_sessions()), each Established and the
+    same one (a session that flaps between two reads empties r2 for a
+    moment); where want is given, that answer is want; where newer_than
+    (peer_sessions()) is given, every session is a later one than there,
+    so that no read comes from before a restart. A router that cannot be
+    read or is missing, and an empty expected, never pass. The dict holds
+    the answer ("got") and the sessions ("sessions")."""
+    assert expected, "%s: no session is expected" % when
     run = {"count": 0, "got": None, "sessions": None}
 
     def check():
         before = peer_sessions(tgen)
         got = observe()
         after = peer_sessions(tgen)
-        steady = before == after and all(
-            state == "Established" for state, _ in after.values()
+        steady = (
+            before == after
+            and set(after) == set(expected)
+            and all(state == "Established" for state, _ in after.values())
         )
         if steady and newer_than is not None:
             steady = set(after) == set(newer_than) and all(
@@ -303,11 +340,15 @@ def settled(tgen, observe, want=None, newer_than=None, when="live"):
             )
         if not steady:
             run["count"] = 0
-            return "%s: the sessions are not settled (%s, then %s), read %s" % (
-                when,
-                before,
-                after,
-                got,
+            return (
+                "%s: the sessions are not settled (%s, then %s, expected %s), read %s"
+                % (
+                    when,
+                    before,
+                    after,
+                    sorted(expected),
+                    got,
+                )
             )
         if run["count"] and (got, after) == (run["got"], run["sessions"]):
             run["count"] += 1
@@ -336,10 +377,10 @@ def same_tree(tgen, observe, what, topology="scalars"):
     state, never r1's configured JSON, and must not depend on the order in
     which sessions came up (which of two equal eBGP paths is the older).
 
-    Each side is read settled (settled()): the live one, and after each
-    restart the one that waits until it equals the live one or times out
-    showing the difference, on sessions newer than those of the read
-    before.
+    Each side is read settled (settled()) on the sessions the topology
+    gives (expected_sessions()): the live one, and after each restart the
+    one that waits until it equals the live one or times out showing the
+    difference, on sessions newer than those of the read before.
 
     Every later start of a daemon of r1 loads /etc/frr/frr.conf again
     ("vtysh -f", lib/topotest.py) and merges its YANG section into mgmtd's
@@ -347,13 +388,15 @@ def same_tree(tgen, observe, what, topology="scalars"):
     a later restart_bgpd() does not bring back the tree saved here
     (topology: the directory of the topology's files)."""
     r1 = tgen.gears["r1"]
-    check, live = settled(tgen, observe)
+    expected = expected_sessions(tgen, topology)
+    check, live = settled(tgen, observe, expected)
     wait_for(check, what, count=60)
 
     restart_bgpd(r1)
     check, restarted = settled(
         tgen,
         observe,
+        expected,
         live["got"],
         live["sessions"],
         "%s after a restart of bgpd" % what,
@@ -368,6 +411,7 @@ def same_tree(tgen, observe, what, topology="scalars"):
         check, _ = settled(
             tgen,
             observe,
+            expected,
             live["got"],
             restarted["sessions"],
             "%s after a cold start" % what,
