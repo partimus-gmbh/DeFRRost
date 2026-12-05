@@ -378,7 +378,10 @@ module frr-bgp {
     container shutdown-on-high-rtt {
       description
         "Shut the session down when the round-trip time to the peer
-         stays too high. Unset threshold: never.";
+         stays too high. Unset threshold: never. Each leaf inherits by
+         itself. A shutdown by it is no configuration: the session stays
+         down until clear bgp, admin-state disable and enable again, or
+         a change of threshold or count.";
       leaf threshold {
         type uint16 {
           range "1..65535";
@@ -392,14 +395,20 @@ module frr-bgp {
           range "1..255";
         }
         description
-          "Consecutive KEEPALIVE round trips above the threshold before
-           the shutdown. Unset: 5.";
+          "The session is shut down when more KEEPALIVEs had a round-trip
+           time above the threshold than count; each one at or below it
+           takes one off. Unset: 5.";
       }
     }
 
     container bfd {
       description
-        "BFD liveness detection of the session (RFC 5880, RFC 5882).";
+        "BFD liveness detection of the session (RFC 5880, RFC 5882).
+         Each leaf inherits by itself. enabled decides whether there is
+         BFD at all: while it does not inherit true, the neighbor has no
+         BFD session and the other leaves have no effect, wherever they
+         are set. Where it inherits true, every other leaf that no layer
+         sets has the default its description states.";
       leaf enabled {
         type boolean;
         description
@@ -409,7 +418,10 @@ module frr-bgp {
       leaf profile {
         type bfd-profile-name;
         description
-          "bfdd profile with the session parameters. Unset: none.";
+          "bfdd profile with the session parameters. Unset: none. The
+           length counts characters, bgpd holds at most 63 bytes of
+           UTF-8: a neighbor whose inherited name is longer is
+           refused.";
       }
       leaf detect-multiplier {
         type uint8 {
@@ -456,9 +468,11 @@ module frr-bgp {
         }
         units "seconds";
         description
-          "With wait-for-bfd-up: how long the BGP session waits for BFD
-           after BFD went down before it may come up without it. Unset:
-           it waits forever.";
+          "With wait-for-bfd-up: how long a connection waits for the BFD
+           session to come up before it is closed with a Cease (BFD
+           down), and how long a session with an agreed hold time of 0
+           stays up after BFD went down. Without wait-for-bfd-up it has
+           no effect. Unset: 30.";
       }
     }
 
@@ -468,7 +482,11 @@ module frr-bgp {
       }
       description
         "Key of the TCP MD5 signature option (RFC 2385). Unset: no
-         signature.";
+         signature. The length counts characters, the key holds at
+         most 80 bytes of UTF-8: a neighbor whose inherited key is
+         longer is refused. A key bgpd could not install on its
+         listening sockets is tried again at each later change of the
+         BGP configuration.";
     }
 
     leaf advertise-routes-back {
@@ -525,7 +543,9 @@ module frr-bgp {
         type boolean;
         description
           "The socket may use a source address that is not local
-           (IP_TRANSPARENT). Unset: false.";
+           (IP_TRANSPARENT). Needs a source: a neighbor whose inherited
+           ip-transparent is true and whose source (source-address or
+           source-interface) no layer sets is refused. Unset: false.";
       }
     }
 

@@ -30,6 +30,8 @@
 #ifndef _FRR_BGP_NEIGHBOR_CFG_H
 #define _FRR_BGP_NEIGHBOR_CFG_H
 
+#include "bfd.h"
+
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_cfg.h"
 
@@ -1283,6 +1285,60 @@ extern enum bgp_cfg_result bgp_neighbor_ls_local_link_id_unset(struct peer *peer
 /* Kept: as for the local link id. */
 extern enum bgp_cfg_result bgp_neighbor_ls_remote_link_id_set(struct peer *peer, uint32_t link_id);
 extern enum bgp_cfg_result bgp_neighbor_ls_remote_link_id_unset(struct peer *peer);
+
+/*
+ * Calls of the model's owners (bgpd/bgp_model_neighbor.c) that no classic
+ * command has: each takes a configured peer in no group (peer->group NULL
+ * and not a group's conf), which it asserts.
+ */
+
+/*
+ * The whole BFD configuration of a peer, as one resolved value: the
+ * session timers, the control plane bit, the profile (empty: none),
+ * strict mode (wait-for-bfd-up) and its hold time.
+ */
+struct bgp_neighbor_bfd {
+	uint8_t detect_multiplier;
+	uint32_t min_rx;
+	uint32_t min_tx;
+	bool cbit;
+	bool strict;
+	uint32_t hold_time;
+	char profile[BFD_PROFILE_NAME_LEN];
+};
+
+/*
+ * Make the BFD of peer wanted: its BFD configuration made where it has
+ * none (bgp_peer_configure_bfd(), manual), every value of wanted written,
+ * PEER_FLAG_BFD_STRICT set or unset (no session action:
+ * peer_change_none), then bgp_peer_config_apply() once, which hands the
+ * configuration to the BFD session and installs it. Without strict mode a
+ * connection that strict mode holds (PEER_STATUS_BFD_STRICT_HOLD) is
+ * released (bgp_bfd_strict_hold_release()): nothing would release it
+ * before its hold timer. Always BGP_CFG_OK.
+ */
+extern enum bgp_cfg_result bgp_neighbor_bfd_apply(struct peer *peer,
+						  const struct bgp_neighbor_bfd *wanted);
+
+/*
+ * The removal of the BFD of peer: bgp_peer_remove_bfd_config() (nothing
+ * without BFD), PEER_FLAG_BFD_STRICT unset, and a held connection
+ * released: the removal cancels the hold timer, which would have released
+ * it. Always BGP_CFG_OK.
+ */
+extern enum bgp_cfg_result bgp_neighbor_bfd_remove(struct peer *peer);
+
+/*
+ * Install the TCP MD5 key of peer, which is stored (peer->password), on
+ * the listen sockets again: bgp_md5_set(), which sets peer->md5_installed
+ * on success. No session action: the key counts for the next connection.
+ * A failure: BGP_CFG_REFUSED with the text of BGP_ERR_TCPSIG_FAILED, the
+ * mark stays unset and the next apply tries again. A peer whose address is
+ * not known yet (BGP_CONNECTION_SU_UNSPEC) has nothing to install:
+ * BGP_CFG_OK.
+ */
+extern enum bgp_cfg_result bgp_neighbor_password_install(struct peer *peer,
+							 struct bgp_cfg_out *out);
 
 
 #endif /* _FRR_BGP_NEIGHBOR_CFG_H */

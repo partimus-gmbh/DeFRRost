@@ -749,6 +749,11 @@ static const char *const owner_names[] = {
 	[BGP_MODEL_TIMERS] = "timers",
 	[BGP_MODEL_SOFT_VERSION] = "software-version",
 	[BGP_MODEL_FAMILIES] = "families",
+	[BGP_MODEL_TTL] = "ttl",
+	[BGP_MODEL_SOURCE] = "source",
+	[BGP_MODEL_BFD] = "bfd",
+	[BGP_MODEL_PASSWORD] = "password",
+	[BGP_MODEL_RTT] = "rtt",
 	[BGP_MODEL_GRACEFUL_RESTART] = "graceful-restart",
 	[BGP_MODEL_ATTRIBUTES] = "attributes",
 	[BGP_MODEL_LOCAL_AS] = "local-as",
@@ -768,6 +773,8 @@ const char *bgp_model_owner_name(enum bgp_model_owner owner)
 /* A leaf of the unit local-as, which the owner of local-as applies. */
 #define LOCAL_AS(name)                                                                            \
 	{ .path = "local-as/" name, .unit = BGP_MODEL_UNIT_LOCAL_AS, .owner = BGP_MODEL_LOCAL_AS }
+/* A leaf of a unit that neighbor-defaults does not have: its path, its unit, its owner. */
+#define LEAF_OF_UNIT(p, u, o) { .path = (p), .unit = (u), .owner = (o) }
 
 /*
  * The leaves of a neighbor that bgpd builds, each with whether
@@ -799,6 +806,29 @@ const struct bgp_model_neighbor_leaf bgp_model_neighbor_leaves[] = {
 	FAMILY("ipv4-flowspec"),
 	FAMILY("ipv6-flowspec"),
 	FAMILY("l2vpn-evpn"),
+	/* transport, TTL, BFD, password: none of them has a neighbor-defaults leaf */
+	LEAF_OF_UNIT("ebgp-multihop", BGP_MODEL_UNIT_TTL, BGP_MODEL_TTL),
+	LEAF_OF_UNIT("ttl-security-hops", BGP_MODEL_UNIT_TTL, BGP_MODEL_TTL),
+	LEAF_OF_UNIT("transport/source-address", BGP_MODEL_UNIT_SOURCE, BGP_MODEL_SOURCE),
+	LEAF_OF_UNIT("transport/source-interface", BGP_MODEL_UNIT_SOURCE, BGP_MODEL_SOURCE),
+	LEAF("bfd/enabled", false, BGP_MODEL_BFD),
+	LEAF("bfd/profile", false, BGP_MODEL_BFD),
+	LEAF("bfd/detect-multiplier", false, BGP_MODEL_BFD),
+	LEAF("bfd/receive-interval", false, BGP_MODEL_BFD),
+	LEAF("bfd/transmit-interval", false, BGP_MODEL_BFD),
+	LEAF("bfd/check-control-plane-failure", false, BGP_MODEL_BFD),
+	LEAF("bfd/wait-for-bfd-up", false, BGP_MODEL_BFD),
+	LEAF("bfd/wait-for-bfd-up-time", false, BGP_MODEL_BFD),
+	LEAF("tcp-md5-password", false, BGP_MODEL_PASSWORD),
+	LEAF("shutdown-on-high-rtt/threshold", false, BGP_MODEL_RTT),
+	LEAF("shutdown-on-high-rtt/count", false, BGP_MODEL_RTT),
+	LEAF("transport/remote-port", false, BGP_MODEL_PLAIN),
+	LEAF("transport/bind-interface", false, BGP_MODEL_PLAIN),
+	LEAF("transport/tcp-mss", false, BGP_MODEL_PLAIN),
+	LEAF("transport/ip-transparent", false, BGP_MODEL_PLAIN),
+	LEAF("connected-check", false, BGP_MODEL_PLAIN),
+	LEAF("timers/delay-open", false, BGP_MODEL_PLAIN),
+	LEAF("timers/advertisement-interval", false, BGP_MODEL_PLAIN),
 	/* the other session leaves: neighbor-defaults has none of them */
 	LEAF("graceful-restart/mode", false, BGP_MODEL_GRACEFUL_RESTART),
 	LEAF("discard-attributes", false, BGP_MODEL_ATTRIBUTES),
@@ -1112,6 +1142,55 @@ bool bgp_model_attribute_both_refused(uint8_t code, bool discard, bool withdraw,
 	return true;
 }
 
+bool bgp_model_password_refused(size_t len, char *text, size_t size)
+{
+	if (len <= BGP_MODEL_PASSWORD_MAX)
+		return false;
+	snprintfrr(text, size,
+		   "tcp-md5-password has %zu bytes: a TCP MD5 key holds at most %d bytes of UTF-8",
+		   len, BGP_MODEL_PASSWORD_MAX);
+	return true;
+}
+
+bool bgp_model_bfd_profile_refused(size_t len, char *text, size_t size)
+{
+	if (len <= BGP_MODEL_BFD_PROFILE_MAX)
+		return false;
+	snprintfrr(text, size,
+		   "bfd/profile has %zu bytes: bgpd holds a BFD profile name of at most %d bytes of UTF-8",
+		   len, BGP_MODEL_BFD_PROFILE_MAX);
+	return true;
+}
+
+bool bgp_model_ip_transparent_refused(bool ip_transparent, bool source, char *text, size_t size)
+{
+	if (!ip_transparent || source)
+		return false;
+	strlcpy(text,
+		"transport/ip-transparent needs transport/source-address or transport/source-interface",
+		size);
+	return true;
+}
+
+/*
+ * The shared rules on the transport, BFD and password leaves of a
+ * neighbor, on its resolved values: the bytes of the password and of the
+ * BFD profile, IP_TRANSPARENT only with a source.
+ */
+static bool transport_refused(const struct bgp_model_layers *layers, char *text, size_t size)
+{
+	const char *password = bgp_model_inherited_string(layers, "tcp-md5-password", "");
+	const char *profile = bgp_model_inherited_string(layers, "bfd/profile", "");
+	/* the unit resolves to the layer that writes either of its keys */
+	bool source = bgp_model_inherited(layers, "transport/source-address") != NULL;
+
+	return bgp_model_password_refused(strlen(password), text, size) ||
+	       bgp_model_bfd_profile_refused(strlen(profile), text, size) ||
+	       bgp_model_ip_transparent_refused(bgp_model_inherited_bool(layers,
+									 "transport/ip-transparent",
+									 false),
+						source, text, size);
+}
 
 bool bgp_model_local_as_options_refused(bool as_number, bool options, char *text, size_t size)
 {
@@ -1463,6 +1542,8 @@ static int neighbor_validate(const struct lyd_node *neighbor, char *errmsg, size
 		refused = bgp_model_unicast_labeled_refused(one_of[i].afi, unicast, labeled, text,
 							    sizeof(text));
 	}
+	if (!refused)
+		refused = transport_refused(&layers, text, sizeof(text));
 	/* before the attributes: their sort reads local-as, which must not be the instance's AS */
 	if (!refused)
 		refused = neighbor_identity_refused(neighbor, &layers, text, sizeof(text));
