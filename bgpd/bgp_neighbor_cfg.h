@@ -857,7 +857,9 @@ extern enum bgp_cfg_result bgp_neighbor_interface_member_set(struct bgp *bgp, co
  * Removing a neighbor, a group or a member, and listening. A removal
  * deletes the neighbor and then its doppelganger (the session of the
  * other direction) when that one is not deleted yet: peer_notify_unconfig()
- * and peer_delete() for each. Where the classic command says so, a removal
+ * and peer_delete() for each; while sessions are held the neighbor's one
+ * decision tells both instead (bgp_session_unconfig(),
+ * bgp_session_hold.h). Where the classic command says so, a removal
  * ends with the stop of the listening: in an instance of a VRF without a
  * listen range in any of its groups and without a neighbor,
  * bgp_handle_socket() is called to close the socket of the VRF and the

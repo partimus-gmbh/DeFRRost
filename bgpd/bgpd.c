@@ -3006,10 +3006,28 @@ static void peer_group2peer_config_copy_af(struct peer_group *group,
 	}
 }
 
+/*
+ * The families of peer changed. Its incoming connection announces the
+ * families it copied from peer at accept (bgp_accept(),
+ * peer_xfer_config()) in the OPEN it sent or will send: it is told where a
+ * NOTIFICATION may go, else stopped, so that it never comes up with a
+ * family the configuration no longer has, or without one it has. Next to
+ * an Established session it is refused at its OPEN (bgp_collision_detect())
+ * and left alone here: the Established session is the caller's.
+ */
+static void peer_af_incoming_tell(struct peer *peer)
+{
+	struct peer *other = peer_incoming(peer);
+
+	if (!other || peer_established(peer->connection))
+		return;
+	if (!peer_notify_config_change(other->connection))
+		bgp_session_reset(other);
+}
+
 static int peer_activate_af(struct peer *peer, afi_t afi, safi_t safi)
 {
 	enum bgp_peer_active active;
-	struct peer *other;
 
 	if (CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
 		flog_err(EC_BGP_PEER_GROUP, "%s was called for peer-group %s",
@@ -3067,9 +3085,7 @@ static int peer_activate_af(struct peer *peer, afi_t afi, safi_t safi)
 		 * we resolve we could just overwrite the afi/safi
 		 * activation.
 		 */
-		other = peer->doppelganger;
-		if (other)
-			peer_notify_config_change(other->connection);
+		peer_af_incoming_tell(peer);
 	}
 
 	if (afi == AFI_BGP_LS && safi == SAFI_BGP_LS) {
@@ -3299,7 +3315,13 @@ static bool non_peergroup_deactivate_af(struct peer *peer, afi_t afi,
 			peer_set_last_reset(peer, PEER_DOWN_NEIGHBOR_DELETE);
 			peer_notify_config_change(peer->connection);
 		}
+	} else if (peer->connection->status == OpenSent ||
+		   peer->connection->status == OpenConfirm) {
+		/* the OPEN sent announced the family: the session must not come up with it */
+		peer_set_last_reset(peer, PEER_DOWN_NEIGHBOR_DELETE);
+		peer_notify_config_change(peer->connection);
 	}
+	peer_af_incoming_tell(peer);
 
 	if (afi == AFI_BGP_LS && safi == SAFI_BGP_LS) {
 		UNSET_FLAG(peer->af_flags[AFI_BGP_LS][SAFI_BGP_LS], PEER_FLAG_BGP_LS_IPV4);
@@ -5862,11 +5884,12 @@ void peer_change_action(struct peer *peer, afi_t afi, safi_t safi,
 
 	if (type == peer_change_reset) {
 		/* If we're resetting session, we've to delete both peer struct
+		 * (held: the neighbor's decision acts on the incoming one too,
+		 * bgp_session_hold.h)
 		 */
-		if ((peer->doppelganger) &&
+		if (!bgp_session_held() && (peer->doppelganger) &&
 		    (peer->doppelganger->connection->status != Deleted) &&
-		    (!CHECK_FLAG(peer->doppelganger->flags,
-				 PEER_FLAG_CONFIG_NODE)))
+		    (!CHECK_FLAG(peer->doppelganger->flags, PEER_FLAG_CONFIG_NODE)))
 			peer_delete(peer->doppelganger);
 
 		peer_notify_config_change(peer->connection);
@@ -5875,10 +5898,9 @@ void peer_change_action(struct peer *peer, afi_t afi, safi_t safi,
 			bgp_route_refresh_send(peer->connection, afi, safi, 0, 0, 0,
 					       BGP_ROUTE_REFRESH_NORMAL);
 		else {
-			if ((peer->doppelganger) &&
+			if (!bgp_session_held() && (peer->doppelganger) &&
 			    (peer->doppelganger->connection->status != Deleted) &&
-			    (!CHECK_FLAG(peer->doppelganger->flags,
-					 PEER_FLAG_CONFIG_NODE)))
+			    (!CHECK_FLAG(peer->doppelganger->flags, PEER_FLAG_CONFIG_NODE)))
 				peer_delete(peer->doppelganger);
 
 			peer_notify_config_change(peer->connection);

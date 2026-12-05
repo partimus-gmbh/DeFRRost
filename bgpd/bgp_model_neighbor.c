@@ -420,20 +420,33 @@ static void plan_raise(struct neighbor_plan *plan, enum bgp_session_action actio
 }
 
 /*
- * families: what peer_deactivate() and peer_activate() record. A
- * deactivation of an Established session resets it
- * (peer_notify_config_change()), unless the dynamic capability is
- * negotiated and a negotiated family stays. An activation tells a
- * session in a state for a NOTIFICATION, unless the dynamic capability
- * is negotiated on an Established one; the first family of a peer
- * without one starts it (bgp_timer_set()), which is no record.
+ * families: what peer_deactivate() and peer_activate() record. The plan follows
+ * what the session has negotiated or is negotiating, per connection:
+ * - the configured peer's connection Established: a deactivation resets
+ *   it (peer_notify_config_change()), unless the dynamic capability is
+ *   negotiated and a negotiated family stays; an activation resets it
+ *   unless the dynamic capability is negotiated;
+ * - in OpenSent or OpenConfirm its OPEN announced the old families: any
+ *   change resets it (Cease configuration change), so that the next
+ *   KEEPALIVE cannot bring it up with them;
+ * - in Idle, Connect or Active no OPEN went out: the next one carries the
+ *   new families (the first family of a peer without one starts it,
+ *   bgp_timer_set(), which is no record);
+ * - the incoming connection, beside a configured one that is not
+ *   Established, announces the families copied at accept in the OPEN it
+ *   sent or will send: any change resets the neighbor
+ *   (peer_af_incoming_tell()). Beside an Established one it is refused at
+ *   its OPEN.
  */
 static void families_plan(const struct peer *peer, const struct neighbor_want *want,
 			  struct neighbor_plan *plan)
 {
 	bool deactivate = false, activate = false, kept_nego = false;
+	enum bgp_fsm_status status = peer->connection->status;
 	bool established = peer_established(peer->connection);
 	bool dynamic = established && peer_cap_dynamic_nego(peer);
+	bool opened = status == OpenSent || status == OpenConfirm;
+	bool incoming = !established && peer_incoming(peer);
 	afi_t afi;
 	safi_t safi;
 	size_t i;
@@ -448,9 +461,9 @@ static void families_plan(const struct peer *peer, const struct neighbor_want *w
 		else if (peer->afc[afi][safi] && peer->afc_nego[afi][safi])
 			kept_nego = true;
 	}
-	if (deactivate && established && !(dynamic && kept_nego))
+	if (deactivate && ((established && !(dynamic && kept_nego)) || opened || incoming))
 		plan_raise(plan, BGP_SESSION_RESET, PEER_DOWN_NEIGHBOR_DELETE, NULL);
-	if (activate && BGP_IS_VALID_STATE_FOR_NOTIF(peer->connection->status) && !dynamic)
+	if (activate && ((BGP_IS_VALID_STATE_FOR_NOTIF(status) && !dynamic) || incoming))
 		plan_raise(plan, BGP_SESSION_RESET, PEER_DOWN_AF_ACTIVATE, NULL);
 }
 
@@ -458,13 +471,20 @@ static void families_plan(const struct peer *peer, const struct neighbor_want *w
  * The plan of a peer from what it holds and what the tree wants, in the
  * order of the owners, before the first call of any. A peer whose
  * owners call nothing gets the plan none, so that a setter that records
- * on it is reported (bgp_session_hold.c).
+ * on it is reported (bgp_session_hold.c). A peer disabled before and
+ * after has no session: its plan is none, whatever else changes, and the
+ * release gives it no action and keeps its diagnostic.
  */
 static void neighbor_plan_write(const struct neighbor_want *want)
 {
 	struct peer *peer = want->peer;
 	struct neighbor_plan plan = { .action = BGP_SESSION_NONE, .reason = PEER_DOWN_NONE };
 	size_t i;
+
+	if (want->disabled && admin_disabled(peer)) {
+		bgp_session_plan(peer, plan.action, plan.reason, NULL);
+		return;
+	}
 
 	/* remote-as: peer_as_change() tells the session or resets it */
 	if (identity_differs(peer, want))

@@ -4,37 +4,58 @@
  */
 
 /*
- * The hold of session actions: one action per peer for one apply of the
- * configuration, however many setters touch the peer.
+ * The hold of session actions: one decision per configured neighbor for
+ * one apply of the configuration, however many setters touch it.
  *
  * While held, the paths of bgpd that would act on a session because of a
- * configuration call record the action on the peer instead:
+ * configuration call record the action instead:
  * bgp_session_reset(), bgp_session_reset_safe(), peer_notify_config_change()
- * where the state of the session allows a NOTIFICATION, the admin paths of
- * the peer flag PEER_FLAG_SHUTDOWN, bgp_shutdown_enable(), the stop of
+ * where the state of the connection allows a NOTIFICATION, the admin paths
+ * of the peer flag PEER_FLAG_SHUTDOWN, bgp_shutdown_enable(), the stop of
  * peer_local_as_unset(), the restart of peer_timers_connect_set() and
  * _unset(), the start after a remote-as change and the NOTIFICATION of a
  * change of the graceful restart mode. The actions are ordered
- * none < start < reset < shutdown: a peer keeps the highest. A record of
- * the same action as the one held keeps the held reason and text; a plan
- * (bgp_session_plan()) of the same action replaces them. So the plan's
- * reason and text count, and the last of two plans of one action.
+ * none < start < reset < shutdown: a neighbor keeps the highest. A record
+ * of the same action as the one held keeps the held reason and text; a
+ * plan (bgp_session_plan()) of the same action replaces them. So the
+ * plan's reason and text count, and the last of two plans of one action.
  *
- * At the release each peer gets its one action:
- * - start: v_start begins again, BGP_Stop (the restart of a shutdown end);
- * - reset: a Cease "configuration change" where the state allows a
- *   NOTIFICATION, else bgp_session_reset();
- * - shutdown: a Cease "administrative shutdown" with the text where the
- *   state allows a NOTIFICATION and no record asked for silence, else
- *   bgp_session_reset(); v_start begins again.
- * A reason given by the plan or the record is written to last_reset first,
- * so it is the one shown (a shutdown without a reason: user shutdown). A
- * start recorded under a reset also lets v_start begin again. A peer deleted
- * while held gets nothing at the release: its deletion acted at once.
+ * The decision is keyed on the configured neighbor: a record on the peer
+ * of its incoming connection (the doppelganger of bgp_accept()) counts for
+ * the configured peer, and the plan is the configured peer's.
+ *
+ * At the release each neighbor gets its one action, on each connection it
+ * has then, the incoming one first, each exactly once:
+ * - start: on the configured peer's connection, v_start begins again and
+ *   BGP_Stop (the restart of a shutdown end or of a new connect timer); an
+ *   incoming connection has no start timer and is left;
+ * - reset: on each connection the Cease "configuration change" (for a
+ *   removal "peer de-configured") where the state of that connection allows
+ *   a NOTIFICATION, else its stop: BGP_Stop of the configured peer, the
+ *   deletion of the incoming one;
+ * - shutdown: on each connection the Cease "administrative shutdown" with
+ *   the text where its state allows a NOTIFICATION and no record asked for
+ *   silence, else its stop; v_start begins again.
+ * With two TCP connections open that are two NOTIFICATIONs, one each.
+ * A neighbor administratively down (its own shutdown or its instance's)
+ * when the hold took it and still at the release gets no action, whatever
+ * the setters recorded: it has no session.
+ *
+ * The diagnostic (last_reset, down_last_reset) is the release's: what the
+ * setters wrote while held and what the senders of the action write give
+ * way to what the neighbor showed when the hold took it, then the reason
+ * of the action is written last (the plan's, else the cause a setter
+ * wrote, a shutdown without either: user shutdown). A neighbor without an
+ * action keeps its diagnostic.
+ *
+ * A neighbor removed while held (bgp_session_unconfig()) is told at once,
+ * by the same decision, since its deletion follows: a later release does
+ * nothing for it.
  *
  * Without a hold every path acts as it always did: classic code never
  * holds. The hold is global to bgpd (one finish callback covers every
- * instance). Holds nest: only the outermost release acts.
+ * instance); the outermost hold takes every configured peer bgpd runs.
+ * Holds nest: only the outermost release acts.
  *
  * A hold is never left open when it is taken with bgp_session_hold_scope():
  * the release runs when the scope ends, also on return and break. The pair
@@ -79,8 +100,18 @@ extern bool bgp_session_record(struct peer *peer, enum bgp_session_action action
 /* A shutdown with its text; notify false: no NOTIFICATION at the release. */
 extern bool bgp_session_record_shutdown(struct peer *peer, const char *text, bool notify);
 
-/* What is recorded for peer until the release (BGP_SESSION_NONE: nothing). */
-extern enum bgp_session_action bgp_session_recorded(const struct peer *peer);
+/* What is recorded for peer's neighbor until the release (BGP_SESSION_NONE: nothing). */
+extern enum bgp_session_action bgp_session_recorded(struct peer *peer);
+
+/*
+ * The removal of the configured peer while held: its neighbor's decision,
+ * raised to a reset of the reason "neighbor deleted" with the Cease "peer
+ * de-configured" (a shutdown recorded before stays, a silent one tells
+ * nothing), is told now on each of its connections where a NOTIFICATION
+ * may go; the caller deletes the peers and tells nothing more. Not held:
+ * false, the caller tells as it always did.
+ */
+extern bool bgp_session_unconfig(struct peer *peer);
 
 /* The hold for the rest of the enclosing scope. */
 struct bgp_session_hold_token;

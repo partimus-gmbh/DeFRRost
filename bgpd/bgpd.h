@@ -3440,6 +3440,21 @@ static inline bool peer_is_config_node(const struct peer *peer)
 	return !!CHECK_FLAG(peer->flags, PEER_FLAG_CONFIG_NODE);
 }
 
+/*
+ * The peer of the incoming connection of the configured peer (the
+ * doppelganger bgp_accept() makes, until peer_xfer_conn() hands its
+ * connection over or it is deleted), NULL for none.
+ */
+static inline struct peer *peer_incoming(const struct peer *peer)
+{
+	struct peer *other = peer->doppelganger;
+
+	if (!peer_is_config_node(peer) || !other || peer_is_config_node(other) ||
+	    other->connection->status == Deleted)
+		return NULL;
+	return other;
+}
+
 static inline int peer_cap_enhe(struct peer *peer, afi_t afi, safi_t safi)
 {
 	assert(peer);
