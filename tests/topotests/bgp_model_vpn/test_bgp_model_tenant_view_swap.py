@@ -41,6 +41,7 @@ from lib.topogen import Topogen
 from tenant_lib import (
     BGP,
     SERVICES,
+    NO_PEERS,
     UNLINKED,
     backend,
     blocks,
@@ -231,9 +232,12 @@ def test_the_same_state_after_a_restart_and_a_cold_start(tgen):
     live = running(r1)
     assert sorted(live["vrfs"]) == ["default", "green"], live
     assert "view blue" in live["blocks"], live
-    restart_bgpd(r1)
+    # r1 is alone in this topology: the checks read r1 itself
+    restart_bgpd(r1, peers=NO_PEERS)
     wait_for(same_running(r1, live), "the state after a restart of bgpd")
-    cold_start(r1, same_running(r1, live), "the state after a cold start")
+    cold_start(
+        r1, same_running(r1, live), "the state after a cold start", peers=NO_PEERS
+    )
 
 
 if __name__ == "__main__":

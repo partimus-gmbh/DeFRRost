@@ -175,7 +175,7 @@ def cold_start(router, check, what, *, peers):
     address of router) whose sessions must be new before check runs
     (lib/bgp_restart_peers.py), so that a check at a peer reads what the
     new bgpd sent."""
-    before = sessions_before(peers)
+    before = sessions_before(peers) if peers is not NO_PEERS else None
     try:
         assert "[OK]" in router.vtysh_cmd("write memory")
         router.stop()
@@ -185,24 +185,31 @@ def cold_start(router, check, what, *, peers):
         router.start()
         config_loads_ok(router)
         wait_for(backend(router), "bgpd did not come back")
-        wait_sessions_back(peers, before)
+        if peers is not NO_PEERS:
+            wait_sessions_back(peers, before)
         wait_for(check, what, count=90)
     finally:
         with open(os.path.join(CWD, "r1", "frr.conf")) as conf:
             write_file(router, "/etc/frr/frr.conf", conf.read())
 
 
+# peers of a restart whose checks read the restarted router alone: there is
+# no session at a peer that could show its old state
+NO_PEERS = ()
+
+
 def restart_bgpd(router, *, peers):
     """Stop and start router's bgpd: a model bgpd takes mgmtd's running at
     its start. The start loads /etc/frr/frr.conf again, which holds no
     BGP (r1/frr.conf). peers: as for cold_start()."""
-    before = sessions_before(peers)
+    before = sessions_before(peers) if peers is not NO_PEERS else None
     router.net.killRouterDaemons(["bgpd"])
     wait_for(backend(router, present=False), "bgpd did not stop")
     router.net.startRouterDaemons(["bgpd"])
     config_loads_ok(router)
     wait_for(backend(router), "bgpd did not come back")
-    wait_sessions_back(peers, before)
+    if peers is not NO_PEERS:
+        wait_sessions_back(peers, before)
 
 
 def neighbor(router, address):
