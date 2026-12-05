@@ -364,6 +364,21 @@ void zebra_evpn_subnets_sync(struct zebra_evpn *zevpn)
 	zevpn->subnets_vrf_id = zevpn->vrf_id;
 }
 
+/*
+ * zevpn ends (zebra_evpn_del()): each prefix it holds is sent as deleted
+ * unless another EVPN still produces it. zevpn is out of the table
+ * already, the walk does not count it.
+ */
+static void zebra_evpn_subnets_withdraw(struct zebra_evpn *zevpn)
+{
+	struct prefix *p;
+
+	darr_foreach_p (zevpn->subnets, p)
+		if (!zebra_evpn_subnet_held_elsewhere(zevpn, zevpn->subnets_vrf_id, p))
+			ip_prefix_send_to_client(zevpn->subnets_vrf_id, p,
+						 ZEBRA_IP_PREFIX_ROUTE_DEL);
+}
+
 void zebra_evpn_subnets_resend(struct zebra_evpn *zevpn)
 {
 	struct prefix *p;
@@ -863,10 +878,23 @@ int zebra_evpn_del(struct zebra_evpn *zevpn)
 
 	zvrf = zebra_vrf_get_evpn();
 
+	/*
+	 * A dying EVPN is no candidate for anything its destruction
+	 * re-evaluates: it leaves the table and stops being ready first, so
+	 * the ES base search below never picks it.
+	 */
+	tmp_zevpn = hash_release(zvrf->evpn_table, zevpn);
+	UNSET_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP);
+
 	zl3vni = zl3vni_from_vrf(zevpn->vrf_id);
 	if (zl3vni)
 		listnode_delete(zl3vni->l2vnis, zevpn);
 	zevpn->svi_if = NULL;
+	/*
+	 * Its subnet prefixes go as deleted where it was their last producer,
+	 * on every path that destroys an EVPN.
+	 */
+	zebra_evpn_subnets_withdraw(zevpn);
 	darr_free(zevpn->subnets);
 
 	/* Drop the advertisement cache and any pending reconcile. */
@@ -884,8 +912,7 @@ int zebra_evpn_del(struct zebra_evpn *zevpn)
 		zebra_evpn_vxl_evpn_set(zevpn->vxlan_if->info, zevpn, false);
 	zebra_evpn_es_evi_cleanup(zevpn);
 
-	/* Free the EVPN hash entry and allocated memory. */
-	tmp_zevpn = hash_release(zvrf->evpn_table, zevpn);
+	/* Free the EVPN hash entry (released above) and allocated memory. */
 	XFREE(MTYPE_ZEVPN, tmp_zevpn);
 
 	return 0;
@@ -975,16 +1002,21 @@ int zebra_evpn_send_del_to_client(struct zebra_evpn *zevpn)
 	/* BGP drops the EVPN's routes, it sends them again with the EVPN */
 	zebra_evpn_rcv_flush(zevpn);
 
-	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
-	/* BGP may not be running. */
-	if (!client)
-		return 0;
-
+	/*
+	 * The ready bit is the EVPN's published state, not the client's:
+	 * it goes with the EVPN whether or not a client hears of it, so a
+	 * retired EVPN is no ES base.
+	 */
 	if (CHECK_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP)) {
 		UNSET_FLAG(zevpn->flags, ZEVPN_READY_FOR_BGP);
 		/* the ES-EVIs must be removed from BGP before the EVPN is */
 		zebra_evpn_update_all_es(zevpn);
 	}
+
+	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+	/* BGP may not be running. */
+	if (!client)
+		return 0;
 
 	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
 	stream_reset(s);
@@ -1180,26 +1212,6 @@ void zebra_evpn_handle_flooding_remote_vteps(struct hash_bucket *bucket, void *a
 		else
 			zebra_evpn_vtep_uninstall(zevpn, &zvtep->vtep_ip);
 	}
-}
-
-/*
- * Cleanup EVPN/VTEP and update kernel
- */
-void zebra_evpn_cleanup_all(struct hash_bucket *bucket, void *arg)
-{
-	struct zebra_evpn *zevpn = NULL;
-
-	zevpn = (struct zebra_evpn *)bucket->data;
-
-	/* Free up all neighbors and MACs, if any. */
-	zebra_evpn_neigh_del_all(zevpn, 1, 0, DEL_ALL_NEIGH, NULL);
-	zebra_evpn_mac_del_all(zevpn, 1, 0, DEL_ALL_MAC, NULL);
-
-	/* Free up all remote VTEPs, if any. */
-	zebra_evpn_vtep_del_all(zevpn, 1, NULL);
-
-	/* Delete the hash entry. */
-	zebra_evpn_del(zevpn);
 }
 
 static void zebra_evpn_process_sync_macip_add(struct zebra_evpn *zevpn,

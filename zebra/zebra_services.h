@@ -245,6 +245,16 @@ extern void zsvc_l3vni_plan(const struct zsvc_l3vni *realized, const struct zsvc
  */
 extern bool zsvc_evpn_mode_owned(const struct lyd_node *services, char *path, size_t size);
 
+/*
+ * The duplicate the rules name of n uses given in this order (keys[i] the
+ * value, whats[i] its user): the two users of the first value used twice,
+ * in the rules' order (by value, then by user). False if none. For the unit
+ * program: it hands the comparator input in any order, which a tree of
+ * libyang (a list ordered by system, sorted) does not.
+ */
+extern bool zsvc_duplicate_pair(const char *const *keys, const char *const *whats, unsigned int n,
+				char *first, char *second, size_t size);
+
 #ifdef __cplusplus
 }
 #endif

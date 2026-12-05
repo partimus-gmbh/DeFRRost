@@ -157,6 +157,24 @@ static int svc_find_duplicate(struct svc_use *uses)
 	return -1;
 }
 
+bool zsvc_duplicate_pair(const char *const *keys, const char *const *whats, unsigned int n,
+			 char *first, char *second, size_t size)
+{
+	struct svc_use *uses = NULL;
+	int i;
+	unsigned int j;
+
+	for (j = 0; j < n; j++)
+		svc_use_add(&uses, keys[j], 0, whats[j]);
+	i = svc_find_duplicate(uses);
+	if (i > 0) {
+		strlcpy(first, uses[i - 1].what, size);
+		strlcpy(second, uses[i].what, size);
+	}
+	darr_free(uses);
+	return i > 0;
+}
+
 /* The address of an address leaf (with or without prefix length), canonical. */
 static void svc_addr_use(struct svc_use **uses, const char *value, const char *what)
 {
