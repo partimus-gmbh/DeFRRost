@@ -3807,6 +3807,36 @@ module frr-bgp {
            0: route-map changes are not applied to existing routes.";
       }
 
+      leaf evpn-malformed-route-handling {
+        type enumeration {
+          enum withdraw-single-nlri {
+            description
+              "The malformed route is not used, the rest of the UPDATE
+               is, the session stays.";
+          }
+          enum withdraw-update {
+            description
+              "Every route of the UPDATE is withdrawn, the session stays
+               (RFC 7606 section 2).";
+          }
+          enum disable-safi {
+            description
+              "The neighbor's EVPN routes are deleted and ignored until
+               the session is cleared (RFC 4760 section 7).";
+          }
+          enum reset-session {
+            description
+              "The session is reset with a NOTIFICATION.";
+          }
+        }
+        default "withdraw-single-nlri";
+        description
+          "What a malformed EVPN route received from a neighbor does, for
+           every neighbor of every instance (the classic `bgp evpn
+           malformed-route-handling`). A change applies to the next
+           UPDATE and does nothing to the routes held.";
+      }
+
       container snmp {
         description
           "SNMP (bgpd loaded with the snmp module).";
