@@ -397,6 +397,10 @@ static void peer_advertise_map_filter_update(struct peer *peer, afi_t afi,
 	if (filter->advmap.aname)
 		filter_exists = true;
 
+	/*
+	 * Both names also without an advertise-map: the removal on a member
+	 * whose group has none leaves the member's condition name alone.
+	 */
 	XFREE(MTYPE_BGP_FILTER_NAME, filter->advmap.aname);
 	XFREE(MTYPE_BGP_FILTER_NAME, filter->advmap.cname);
 
@@ -497,23 +501,12 @@ int peer_advertise_map_unset(struct peer *peer, afi_t afi, safi_t safi,
 	UNSET_FLAG(peer->filter_override[afi][safi][RMAP_OUT],
 		   PEER_FT_ADVERTISE_MAP);
 
-	/*
-	 * A member takes the whole advertise-map of its group, as the bind
-	 * does: both names, both maps and the condition. One name alone left
-	 * the member's own condition map beside the group's advertise map.
-	 * A group without one leaves the member without one, through the
-	 * same removal as for a neighbor in no group.
-	 */
-	if (peer_group_active(peer) && peer->group->conf->filter[afi][safi].advmap.aname) {
+	/* Inherit configuration from peer-group if peer is member. */
+	if (peer_group_active(peer)) {
 		PEER_STR_ATTR_INHERIT(peer, peer->group,
 				      filter[afi][safi].advmap.aname,
 				      MTYPE_BGP_FILTER_NAME);
-		PEER_ATTR_INHERIT(peer, peer->group,
-				  filter[afi][safi].advmap.amap);
-		PEER_STR_ATTR_INHERIT(peer, peer->group, filter[afi][safi].advmap.cname,
-				      MTYPE_BGP_FILTER_NAME);
-		PEER_ATTR_INHERIT(peer, peer->group, filter[afi][safi].advmap.cmap);
-		PEER_ATTR_INHERIT(peer, peer->group, filter[afi][safi].advmap.condition);
+		PEER_ATTR_INHERIT(peer, peer->group, filter[afi][safi].advmap.amap);
 	} else
 		peer_advertise_map_filter_update(
 			peer, afi, safi, advertise_name, advertise_map,

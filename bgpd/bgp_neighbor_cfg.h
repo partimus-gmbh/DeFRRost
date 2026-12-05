@@ -1354,13 +1354,15 @@ extern enum bgp_cfg_result bgp_neighbor_af_flag_rule(uint64_t flag, bool interna
 						     struct bgp_cfg_out *out);
 /*
  * peer_af_flag_set() or peer_af_flag_unset() of flag in afi and safi for
- * peer (the conf for a group). Its refusals (an unknown flag, the rule's)
- * come after peer_sort() wrote the cached sort of peer and before any
- * write of a flag: BGP_CFG_REFUSED with the text the classic CLI prints
- * for the code. The flag is not set or removed then; the cached sort is
- * the one computed from the configuration, which the refusal leaves as it
- * was. Every flag the commands above give is in the list of
- * peer_af_flag_modify(), so no command reaches "Invalid flag".
+ * peer (the conf for a group). Its refusals come before any write of a
+ * flag: BGP_CFG_REFUSED with the text the classic CLI prints for the code,
+ * and the flag is not set or removed. In the order of peer_af_flag_modify():
+ * a flag that is not in its list (peer_af_flag_action_list) is refused
+ * first, before peer_sort(), so the cached sort stays as it was, also when
+ * it is stale; then peer_sort() writes the cached sort of peer from the
+ * configuration, and the rule's three refusals follow, which leave that
+ * written sort. Every flag the commands above give is in the list, so no
+ * command reaches "Invalid flag".
  *
  * Kept from the classic CLI (bgpd.c): the removal of a flag that is not
  * set, and a set of a flag that is, changes no flag of a neighbor but
@@ -1669,7 +1671,12 @@ extern enum bgp_cfg_result bgp_neighbor_af_unsuppress_map_unset(struct peer *pee
  * advertise-map in place is removed; on a member it takes only the
  * advertise-map's name and route-map of the group (PEER_STR_ATTR_INHERIT,
  * PEER_ATTR_INHERIT), not its condition map nor its condition, and does
- * not call bgp_conditional_adv_disable().
+ * not call bgp_conditional_adv_disable(). That holds also when the group
+ * has no advertise-map: the member then holds no advertise-map name but
+ * keeps its condition map name, map and condition. The next advertise-map
+ * the member gets (its own or the group's) frees that name:
+ * peer_advertise_map_filter_update() frees both names whether an
+ * advertise-map is in place or not.
  */
 extern enum bgp_cfg_result
 bgp_neighbor_af_advertise_map_set(struct peer *peer, afi_t afi, safi_t safi,
