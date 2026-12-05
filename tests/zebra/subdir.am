@@ -62,6 +62,20 @@ nodist_tests_zebra_test_zebra_services_resolve_SOURCES = \
 EXTRA_DIST += \
 	tests/zebra/test_zebra_services_resolve.py \
 	# end
+# the book of zebra's full EVPN replays: which request joins which read
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_full
+endif
+tests_zebra_test_zebra_evpn_full_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_full_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_full_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_zebra_evpn_full_SOURCES = \
+	tests/zebra/test_zebra_evpn_full.c \
+	zebra/zebra_evpn_full.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_full.py \
+	# end
 EXTRA_DIST += \
 	tests/zebra/test_zebra_services_rules.py \
 	tests/zebra/test_lm_plugin.py \
