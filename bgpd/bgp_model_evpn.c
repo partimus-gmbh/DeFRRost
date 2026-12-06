@@ -981,10 +981,11 @@ static void mevpn_vrf_rd_pip_apply(struct bgp *bgp_vrf, const struct mevpn_ipvrf
 	}
 	/* advertise unset: enable; address unset: derived; mac unset: the SVI's */
 	want.advertise_pip = !(pip && bgp_model_value_is(pip, "advertise", "disable"));
-	want.pip_ip.s_addr = INADDR_ANY;
+	memset(&want.pip_ip, 0, sizeof(want.pip_ip));
 	memset(&want.pip_mac, 0, sizeof(want.pip_mac));
+	/* either family: bgpd applies it while the tunnel source has its family */
 	if (pip && yang_dnode_exists(pip, "address"))
-		yang_dnode_get_ipv4(&want.pip_ip, pip, "address");
+		yang_dnode_get_ip(&want.pip_ip, pip, "address");
 	if (pip && yang_dnode_exists(pip, "mac"))
 		yang_dnode_get_mac(&want.pip_mac, pip, "mac");
 	bgp_evpn_vrf_policy_apply(bgp_vrf, &want);

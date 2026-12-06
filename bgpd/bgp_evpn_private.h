@@ -529,7 +529,13 @@ struct bgp_evpn_info {
 	bool advertise_pip;
 	/* PIP IP (sys ip) */
 	struct ipaddr pip_ip;
+	/* the configured PIP IP, of either family (IPADDR_NONE: none) */
 	struct ipaddr pip_ip_static;
+	/*
+	 * the configured PIP IP last logged as not applied, IPADDR_NONE
+	 * while it applies: the log says it once per change
+	 */
+	struct ipaddr pip_ip_static_said;
 	/* PIP MAC (sys MAC) */
 	struct ethaddr pip_rmac;
 	struct ethaddr pip_rmac_static;

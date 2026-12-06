@@ -76,6 +76,13 @@ module frr-services {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-06 {
+    description
+      "The address of advertise-primary-ip takes either address family,
+       of the tenant's VXLAN local endpoint; an address of the other
+       family is not applied, and an unspecified, loopback, multicast or
+       link-local one is refused.";
+  }
   revision 2026-12-05 {
     description
       "The EVPN service parts that were BGP configuration: route
@@ -1162,11 +1169,21 @@ module frr-services {
                 "Unset: enable.";
             }
             leaf address {
-              type inet:ipv4-address-no-zone;
+              type inet:ip-address-no-zone;
               description
-                "Own address. Unset: for an IPv4 VXLAN local endpoint the
-                 router ID of the base instance, for an IPv6 one a global
-                 IPv6 address of a loopback device of the default VRF.";
+                "Own address, of the family of the tenant's VXLAN local
+                 endpoint (tunnel source): remote VTEPs encapsulate
+                 towards it. Unset: for an IPv4 local endpoint the router
+                 ID of the base instance, for an IPv6 one a global IPv6
+                 address of a loopback device of the default VRF other
+                 than the local endpoint. The family of the local endpoint
+                 is known once the L3VNI's VXLAN device exists, and it
+                 changes with the device. While it is not the family of
+                 this address, the address is not applied: the routes
+                 carry what they carry with the leaf unset, and bgpd shows
+                 the address as not applied with the reason and logs it
+                 once per change. An unspecified, loopback, multicast or
+                 link-local address is refused.";
             }
             leaf mac {
               type yang:mac-address;

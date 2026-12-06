@@ -26,9 +26,12 @@
 
 #include "darr.h"
 #include "frregex_real.h"
+/* the primary address of a tenant */
+#include "ipaddr.h"
 /* the addresses of the default VRF */
 #include "memory.h"
 #include "northbound.h"
+#include "prefix.h"
 #include "printfrr.h"
 #include "sockunion.h"
 /* the name of the default VRF */
@@ -3518,6 +3521,40 @@ static int evpn_family_validate(const struct lyd_node *fam, char *errmsg, size_t
 	return evpn_refused_at(node, BGP_MODEL_EVPN_NO_ADVERTISE, errmsg, errmsg_len);
 }
 
+bool bgp_evpn_primary_ip_usable(const struct ipaddr *ip)
+{
+	in_addr_t v4;
+
+	switch (ip->ipa_type) {
+	case IPADDR_V4:
+		v4 = ntohl(ip->ipaddr_v4.s_addr);
+		return v4 != INADDR_ANY && !IPV4_NET127(v4) && !IPV4_CLASS_D(v4) &&
+		       !IPV4_LINKLOCAL(v4);
+	case IPADDR_V6:
+		return !IN6_IS_ADDR_UNSPECIFIED(&ip->ipaddr_v6) &&
+		       !IN6_IS_ADDR_LOOPBACK(&ip->ipaddr_v6) &&
+		       !IN6_IS_ADDR_MULTICAST(&ip->ipaddr_v6) &&
+		       !IN6_IS_ADDR_LINKLOCAL(&ip->ipaddr_v6);
+	case IPADDR_NONE:
+		break;
+	}
+	return false;
+}
+
+/* The primary address of the IP-VRF of evpn, if written, is one remote VTEPs can use. */
+static int evpn_primary_ip_validate(const struct lyd_node *evpn, char *errmsg, size_t errmsg_len)
+{
+	const struct lyd_node *node = yang_dnode_get(evpn, "advertise-primary-ip/address");
+	struct ipaddr ip;
+
+	if (!node)
+		return NB_OK;
+	yang_dnode_get_ip(&ip, node, NULL);
+	if (bgp_evpn_primary_ip_usable(&ip))
+		return NB_OK;
+	return evpn_refused_at(node, BGP_MODEL_EVPN_PIP_ADDRESS, errmsg, errmsg_len);
+}
+
 /*
  * The IP-VRF rules, of each l3vpn in the order of the tree, each of its nodes in
  * turn:
@@ -3525,7 +3562,8 @@ static int evpn_family_validate(const struct lyd_node *fam, char *errmsg, size_t
  *   entry of the l3vpn (the IRB model is one of the IP-VRF's routes);
  * - an IP-VRF (domain entry): every setting only bgpd applies needs the
  *   l3vni of the same entry (the IP-VRF exists only with it); with the
- *   l3vni, evpn_family_validate() per family;
+ *   l3vni, evpn_family_validate() per family, then
+ *   evpn_primary_ip_validate();
  * - a bridge domain's domain entry: advertise-subnet-prefix-route enable
  *   needs the l3vni of the l3vpn's entry of the same domain, whose IP-VRF
  *   sends the subnet routes (never effective without it, so refused, not
@@ -3569,6 +3607,9 @@ static int evpn_ipvrfs_validate(const struct lyd_node *services, char *errmsg, s
 					if (ret != NB_OK)
 						return ret;
 				}
+				ret = evpn_primary_ip_validate(evpn, errmsg, errmsg_len);
+				if (ret != NB_OK)
+					return ret;
 			} else if (is_named(sub, "vpls")) {
 				LY_LIST_FOR (lyd_child(sub), bd) {
 					if (!is_named(bd, "domain") ||

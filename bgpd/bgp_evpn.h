@@ -288,6 +288,14 @@ extern int install_uninstall_routes_for_vni(struct bgp *bgp, struct bgpevpn *vpn
 extern void bgp_evpn_fill_rmac_nh_to_attr(struct bgp *bgp_vrf, struct attr *attr,
 					  struct prefix_evpn *evp, struct ipaddr *vtep_ip);
 extern bool bgp_evpn_derive_pip_ip(struct bgp *bgp_vrf);
+/*
+ * Why the configured primary IP of the tenant bgp_vrf is not applied, as a
+ * text in buf: while the tenant's L3VNI has a tunnel source of the other
+ * family. NULL while it applies, while none is configured, and while
+ * the tunnel source is not known. BGP_EVPN_PIP_REASON_LEN holds any text.
+ */
+#define BGP_EVPN_PIP_REASON_LEN (INET6_ADDRSTRLEN + 64)
+extern const char *bgp_evpn_pip_ip_not_applied(const struct bgp *bgp_vrf, char *buf, size_t size);
 extern void bgp_evpn_handle_pip_ip_change(struct interface *ifp);
 extern void bgp_evpn_self_mac_changed(const struct ethaddr *mac);
 #endif /* _QUAGGA_BGP_EVPN_H */
