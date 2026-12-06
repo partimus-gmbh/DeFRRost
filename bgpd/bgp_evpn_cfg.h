@@ -36,6 +36,7 @@
 #ifndef _FRR_BGP_EVPN_CFG_H
 #define _FRR_BGP_EVPN_CFG_H
 
+#include "ipaddr.h"
 #include "prefix.h"
 #include "vxlan.h"
 
@@ -329,8 +330,9 @@ extern enum bgp_cfg_result bgp_evpn_resolve_overlay_index_unset(struct bgp *bgp)
  *
  * The primary IP and MAC of an L3VNI VRF instance (bgp_vrf->evpn_info).
  * Every check first asks bgp_evpn_advertise_pip_rule(); bgp_vrf may be
- * NULL there (no instance: refused). ip: 0.0.0.0 for none. mac: all zero
- * for none.
+ * NULL there (no instance: refused). ip: an address of either family (the
+ * command gives an IPv4 one), none or the unspecified address for none.
+ * mac: all zero for none.
  *
  * bgp_evpn_advertise_pip_set(), the form without values: when the
  * advertisement is on, nothing; else as bgp_evpn_advertise_pip_ip_set()
@@ -360,13 +362,13 @@ extern enum bgp_cfg_result bgp_evpn_resolve_overlay_index_unset(struct bgp *bgp)
 extern enum bgp_cfg_result bgp_evpn_advertise_pip_set_check(const struct bgp *bgp_vrf,
 							    struct bgp_cfg_out *out);
 extern enum bgp_cfg_result bgp_evpn_advertise_pip_set(struct bgp *bgp_vrf);
-extern enum bgp_cfg_result bgp_evpn_advertise_pip_ip_set(struct bgp *bgp_vrf, struct in_addr ip,
-							 struct ethaddr mac);
+extern enum bgp_cfg_result
+bgp_evpn_advertise_pip_ip_set(struct bgp *bgp_vrf, const struct ipaddr *ip, struct ethaddr mac);
 extern enum bgp_cfg_result bgp_evpn_advertise_pip_unset_check(const struct bgp *bgp_vrf,
 							      struct bgp_cfg_out *out);
 extern enum bgp_cfg_result bgp_evpn_advertise_pip_unset(struct bgp *bgp_vrf);
 extern enum bgp_cfg_result bgp_evpn_advertise_pip_ip_unset_check(const struct bgp *bgp_vrf,
-								 struct in_addr ip,
+								 const struct ipaddr *ip,
 								 struct ethaddr mac,
 								 struct bgp_cfg_out *out);
 extern enum bgp_cfg_result bgp_evpn_advertise_pip_ip_unset(struct bgp *bgp_vrf);
@@ -913,9 +915,12 @@ struct bgp_evpn_vrf_want {
 	bool rd_cfgd;
 	struct prefix_rd prd;
 	const char *rd_pretty;
-	/* advertise-pip, its static IP and MAC (0.0.0.0, all zero: none) */
+	/*
+	 * advertise-pip, its static IP of either family and MAC (IP: none or
+	 * the unspecified address, MAC: all zero, for none)
+	 */
 	bool advertise_pip;
-	struct in_addr pip_ip;
+	struct ipaddr pip_ip;
 	struct ethaddr pip_mac;
 };
 

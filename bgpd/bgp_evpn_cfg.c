@@ -257,7 +257,7 @@ void bgp_evpn_vrf_want_get(const struct bgp *bgp_vrf, struct bgp_evpn_vrf_want *
 	want->prd = bgp_vrf->vrf_prd;
 	want->rd_pretty = bgp_vrf->vrf_prd_pretty;
 	want->advertise_pip = info->advertise_pip;
-	want->pip_ip = info->pip_ip_static.ipaddr_v4;
+	want->pip_ip = info->pip_ip_static;
 	memcpy(&want->pip_mac, &info->pip_rmac_static, ETH_ALEN);
 }
 
@@ -276,6 +276,14 @@ static void vrf_want_rd(const struct bgp *bgp_vrf, const struct bgp_evpn_vrf_wan
 	if (bgp_evpn)
 		router_id = bgp_evpn->router_id;
 	form_auto_rd(router_id, bgp_model_evpn_vrf_rd_index(bgp_vrf), prd);
+}
+
+/* Whether two static primary IPs are the same: none and the unspecified address are one. */
+static bool pip_ip_same(const struct ipaddr *a, const struct ipaddr *b)
+{
+	if (ipaddr_is_zero(a) || ipaddr_is_zero(b))
+		return ipaddr_is_zero(a) && ipaddr_is_zero(b);
+	return ipaddr_is_same(a, b);
 }
 
 /*
@@ -321,7 +329,7 @@ void bgp_evpn_vrf_policy_apply(struct bgp *bgp_vrf, const struct bgp_evpn_vrf_wa
 		  (want->rd_cfgd && (!bgp_vrf->vrf_prd_pretty || !want->rd_pretty ||
 				     strcmp(bgp_vrf->vrf_prd_pretty, want->rd_pretty) != 0));
 	pip = want->advertise_pip != info->advertise_pip ||
-	      !IPV4_ADDR_SAME(&want->pip_ip, &info->pip_ip_static.ipaddr_v4) ||
+	      !pip_ip_same(&want->pip_ip, &info->pip_ip_static) ||
 	      memcmp(&want->pip_mac, &info->pip_rmac_static, ETH_ALEN) != 0;
 
 	if (!rd_value && !rd_mark && !pip)
@@ -349,10 +357,11 @@ void bgp_evpn_vrf_policy_apply(struct bgp *bgp_vrf, const struct bgp_evpn_vrf_wa
 	}
 	if (pip) {
 		info->advertise_pip = want->advertise_pip;
-		if (want->pip_ip.s_addr != INADDR_ANY)
-			ipaddr_set_v4(&info->pip_ip_static, want->pip_ip);
+		/* none is held as IPADDR_NONE, whichever form the want gives */
+		if (!ipaddr_is_zero(&want->pip_ip))
+			info->pip_ip_static = want->pip_ip;
 		else
-			info->pip_ip_static.ipaddr_v4.s_addr = INADDR_ANY;
+			memset(&info->pip_ip_static, 0, sizeof(info->pip_ip_static));
 		memcpy(&info->pip_rmac_static, &want->pip_mac, ETH_ALEN);
 		bgp_evpn_derive_pip_ip(bgp_vrf);
 		/* the advertised MAC: the static one, else zebra's, else the
@@ -1282,7 +1291,7 @@ enum bgp_cfg_result bgp_evpn_advertise_pip_set(struct bgp *bgp_vrf)
 	return BGP_CFG_OK;
 }
 
-enum bgp_cfg_result bgp_evpn_advertise_pip_ip_set(struct bgp *bgp_vrf, struct in_addr ip,
+enum bgp_cfg_result bgp_evpn_advertise_pip_ip_set(struct bgp *bgp_vrf, const struct ipaddr *ip,
 						  struct ethaddr mac)
 {
 	bgp_commit_hold_scope(); /* one command, one transaction */
@@ -1290,7 +1299,7 @@ enum bgp_cfg_result bgp_evpn_advertise_pip_ip_set(struct bgp *bgp_vrf, struct in
 
 	bgp_evpn_vrf_want_get(bgp_vrf, &want);
 	want.advertise_pip = true;
-	want.pip_ip = ip;
+	want.pip_ip = *ip;
 	/* without a MAC the static one stays */
 	if (!is_zero_mac(&mac))
 		memcpy(&want.pip_mac, &mac, ETH_ALEN);
@@ -1314,14 +1323,15 @@ enum bgp_cfg_result bgp_evpn_advertise_pip_unset(struct bgp *bgp_vrf)
 	/* PIP off, the static IP and MAC reset: the anycast MAC is advertised */
 	bgp_evpn_vrf_want_get(bgp_vrf, &want);
 	want.advertise_pip = false;
-	want.pip_ip.s_addr = INADDR_ANY;
+	memset(&want.pip_ip, 0, sizeof(want.pip_ip));
 	memset(&want.pip_mac, 0, sizeof(want.pip_mac));
 	bgp_evpn_vrf_policy_apply(bgp_vrf, &want);
 	return BGP_CFG_OK;
 }
 
 enum bgp_cfg_result bgp_evpn_advertise_pip_ip_unset_check(const struct bgp *bgp_vrf,
-							  struct in_addr ip, struct ethaddr mac,
+							  const struct ipaddr *ip,
+							  struct ethaddr mac,
 							  struct bgp_cfg_out *out)
 {
 	const struct bgp_evpn_info *info;
@@ -1333,8 +1343,7 @@ enum bgp_cfg_result bgp_evpn_advertise_pip_ip_unset_check(const struct bgp *bgp_
 		return ret;
 
 	info = bgp_vrf->evpn_info;
-	ip_differs = (ip.s_addr != INADDR_ANY) &&
-		     !IPV4_ADDR_SAME(&ip, &info->pip_ip_static.ipaddr_v4);
+	ip_differs = !ipaddr_is_zero(ip) && !pip_ip_same(ip, &info->pip_ip_static);
 	mac_differs = !is_zero_mac(&mac) && memcmp(&info->pip_rmac_static, &mac, ETH_ALEN) != 0;
 	return bgp_evpn_advertise_pip_ip_unset_rule(ip_differs, mac_differs, out);
 }
@@ -1346,7 +1355,7 @@ enum bgp_cfg_result bgp_evpn_advertise_pip_ip_unset(struct bgp *bgp_vrf)
 
 	/* the advertisement stays, the static IP and MAC go */
 	bgp_evpn_vrf_want_get(bgp_vrf, &want);
-	want.pip_ip.s_addr = INADDR_ANY;
+	memset(&want.pip_ip, 0, sizeof(want.pip_ip));
 	memset(&want.pip_mac, 0, sizeof(want.pip_mac));
 	bgp_evpn_vrf_policy_apply(bgp_vrf, &want);
 	return BGP_CFG_OK;

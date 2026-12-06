@@ -374,6 +374,9 @@ static void display_rt_list(struct vty *vty, json_object *json, const char *json
  */
 static void evpn_l3vni_fill_json(json_object *json_vni, struct bgp *bgp_vrf)
 {
+	char buf[BGP_EVPN_PIP_REASON_LEN];
+	const char *reason;
+
 	if (bgp_vrf->l3vni)
 		json_object_string_addf(json_vni, "vni", "%u", bgp_vrf->l3vni);
 	else
@@ -388,6 +391,14 @@ static void evpn_l3vni_fill_json(json_object *json_vni, struct bgp *bgp_vrf)
 				       bgp_vrf->evpn_info->advertise_pip ? "Enabled" : "Disabled");
 		json_object_string_addf(json_vni, "sysIP", "%pIA", &bgp_vrf->evpn_info->pip_ip);
 		json_object_string_addf(json_vni, "sysMac", "%pEA", &bgp_vrf->evpn_info->pip_rmac);
+		/* the configured system IP, and why it is not applied while it is not */
+		if (!ipaddr_is_zero(&bgp_vrf->evpn_info->pip_ip_static)) {
+			json_object_string_addf(json_vni, "sysIPConfigured", "%pIA",
+						&bgp_vrf->evpn_info->pip_ip_static);
+			reason = bgp_evpn_pip_ip_not_applied(bgp_vrf, buf, sizeof(buf));
+			if (reason)
+				json_object_string_add(json_vni, "sysIPNotApplied", reason);
+		}
 	}
 	json_object_string_addf(json_vni, "rmac", "%pEA", &bgp_vrf->rmac);
 }
@@ -3866,8 +3877,10 @@ DEFPY (bgp_evpn_advertise_pip_ip_mac,
 	struct bgp *bgp_vrf = VTY_GET_CONTEXT(bgp); /* bgp vrf instance */
 	struct bgp_cfg_out out = BGP_CFG_VTY_OUT(vty);
 	enum bgp_cfg_result result;
+	struct ipaddr pip_ip = {};
 
 	/* ip: 0.0.0.0 when not given, mac: all zero when not given */
+	ipaddr_set_v4(&pip_ip, ip);
 	if (!no) {
 		result = bgp_evpn_advertise_pip_set_check(bgp_vrf, &out);
 		if (result != BGP_CFG_OK)
@@ -3875,13 +3888,14 @@ DEFPY (bgp_evpn_advertise_pip_ip_mac,
 		if (argc == 1)
 			result = bgp_evpn_advertise_pip_set(bgp_vrf);
 		else
-			result = bgp_evpn_advertise_pip_ip_set(bgp_vrf, ip, mac->eth_addr);
+			result = bgp_evpn_advertise_pip_ip_set(bgp_vrf, &pip_ip, mac->eth_addr);
 	} else if (argc == 2) {
 		result = bgp_evpn_advertise_pip_unset_check(bgp_vrf, &out);
 		if (result == BGP_CFG_OK)
 			result = bgp_evpn_advertise_pip_unset(bgp_vrf);
 	} else {
-		result = bgp_evpn_advertise_pip_ip_unset_check(bgp_vrf, ip, mac->eth_addr, &out);
+		result = bgp_evpn_advertise_pip_ip_unset_check(bgp_vrf, &pip_ip, mac->eth_addr,
+							       &out);
 		if (result == BGP_CFG_OK)
 			result = bgp_evpn_advertise_pip_ip_unset(bgp_vrf);
 	}
@@ -6754,13 +6768,18 @@ void bgp_config_write_evpn_info(struct vty *vty, struct bgp *bgp, afi_t afi, saf
 		 * the line says what was
 		 * configured, the static IP and MAC, not the MAC in effect
 		 * (pip_rmac, which may be zebra's); a static MAC with the IP
-		 * 0.0.0.0 is written too
+		 * 0.0.0.0 is written too. An IPv6 static IP comes from the
+		 * model only: its line is state text, the command takes IPv4.
 		 */
 		if (bgp->evpn_info->advertise_pip &&
-		    (bgp->evpn_info->pip_ip_static.ipaddr_v4.s_addr != INADDR_ANY ||
+		    (!ipaddr_is_zero(&bgp->evpn_info->pip_ip_static) ||
 		     !is_zero_mac(&bgp->evpn_info->pip_rmac_static))) {
-			vty_out(vty, "  advertise-pip ip %pI4",
-				&bgp->evpn_info->pip_ip_static.ipaddr_v4);
+			if (IS_IPADDR_V6(&bgp->evpn_info->pip_ip_static))
+				vty_out(vty, "  advertise-pip ip %pI6",
+					&bgp->evpn_info->pip_ip_static.ipaddr_v6);
+			else
+				vty_out(vty, "  advertise-pip ip %pI4",
+					&bgp->evpn_info->pip_ip_static.ipaddr_v4);
 			if (!is_zero_mac(&(bgp->evpn_info->pip_rmac_static))) {
 				char buf[ETHER_ADDR_STRLEN];
 

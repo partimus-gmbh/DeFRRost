@@ -770,6 +770,9 @@ extern bool bgp_model_vpn_has_rt(const struct lyd_node *vpn, const char *set);
 /* behind "rd RD is in A and in B: " */
 #define BGP_MODEL_EVPN_SHARED_RD                                                                  \
 	"an RD names the routes of one EVPN instance (RFC 7432 section 7.9), so two cannot use it"
+/* advertise-primary-ip/address that bgp_evpn_primary_ip_usable() refuses */
+#define BGP_MODEL_EVPN_PIP_ADDRESS                                                                \
+	"remote VTEPs encapsulate towards the primary address: write a unicast address that is not unspecified, loopback or link-local"
 /* behind "automatic RD index N is in A and in B: " */
 #define BGP_MODEL_EVPN_SHARED_INDEX                                                               \
 	"two automatic RDs with one index are one RD: write rd auto-index or an RD in one of them"
@@ -779,6 +782,16 @@ extern bool bgp_model_vpn_has_rt(const struct lyd_node *vpn, const char *set);
 /* behind "rd RD of A is the automatic RD of B: " */
 #define BGP_MODEL_EVPN_AUTO_RD_TAKEN                                                              \
 	"the base instance's router-id and the index make this RD: write another RD or index"
+
+/*
+ * Whether ip, of either family, can be the primary address of a tenant
+ * (advertise-pip): an address remote VTEPs encapsulate towards, so not the
+ * unspecified, a loopback, a multicast or a link-local address. The rule of
+ * advertise-primary-ip/address, and of the IPv6 address bgpd derives when
+ * none is configured (bgpd/bgp_evpn.c).
+ */
+struct ipaddr;
+extern bool bgp_evpn_primary_ip_usable(const struct ipaddr *ip);
 
 /*
  * bgpd/bgp_model_vpn.c, bgpd only: the leak policy of both unicast

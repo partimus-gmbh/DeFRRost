@@ -9027,6 +9027,7 @@ static bool bgp_evpn_get_pip_ipv6(struct interface *ifp, const struct in6_addr *
 {
 	struct connected *connected;
 	struct prefix *cp;
+	struct ipaddr ip;
 
 	frr_each (if_connected, ifp->connected, connected) {
 		cp = connected->address;
@@ -9034,10 +9035,9 @@ static bool bgp_evpn_get_pip_ipv6(struct interface *ifp, const struct in6_addr *
 		if (cp->family != AF_INET6)
 			continue;
 
-		if (IN6_IS_ADDR_UNSPECIFIED(&cp->u.prefix6) ||
-		    IN6_IS_ADDR_LOOPBACK(&cp->u.prefix6) ||
-		    IN6_IS_ADDR_LINKLOCAL(&cp->u.prefix6) || IN6_IS_ADDR_MULTICAST(&cp->u.prefix6) ||
-		    IPV6_ADDR_SAME(&cp->u.prefix6, vtep_ip))
+		/* the rule of a configured address too */
+		ipaddr_set_v6(&ip, &cp->u.prefix6);
+		if (!bgp_evpn_primary_ip_usable(&ip) || IPV6_ADDR_SAME(&cp->u.prefix6, vtep_ip))
 			continue;
 
 		IPV6_ADDR_COPY(addr, &cp->u.prefix6);
@@ -9048,9 +9048,45 @@ static bool bgp_evpn_get_pip_ipv6(struct interface *ifp, const struct in6_addr *
 	return false;
 }
 
+const char *bgp_evpn_pip_ip_not_applied(const struct bgp *bgp_vrf, char *buf, size_t size)
+{
+	const struct ipaddr *pip_ip_static = &bgp_vrf->evpn_info->pip_ip_static;
+	const struct ipaddr *vtep_ip = &bgp_vrf->originator_ip;
+
+	/* the tunnel source is known while zebra announces the L3VNI */
+	if (ipaddr_is_zero(pip_ip_static) || !bgp_vrf->l3vni || IS_IPADDR_NONE(vtep_ip) ||
+	    pip_ip_static->ipa_type == vtep_ip->ipa_type)
+		return NULL;
+	snprintfrr(buf, size, "the tunnel source %pIA is an %s address", vtep_ip,
+		   IS_IPADDR_V6(vtep_ip) ? "IPv6" : "IPv4");
+	return buf;
+}
+
+/*
+ * Log once per change that the configured system IP of bgp_vrf is not
+ * applied (bgp_evpn_pip_ip_not_applied()): when it becomes so, and when
+ * another address of the other family is configured while it is so.
+ */
+static void bgp_evpn_pip_ip_not_applied_log(struct bgp *bgp_vrf)
+{
+	struct bgp_evpn_info *info = bgp_vrf->evpn_info;
+	char reason[BGP_EVPN_PIP_REASON_LEN];
+
+	if (!bgp_evpn_pip_ip_not_applied(bgp_vrf, reason, sizeof(reason))) {
+		memset(&info->pip_ip_static_said, 0, sizeof(info->pip_ip_static_said));
+		return;
+	}
+	if (ipaddr_is_same(&info->pip_ip_static_said, &info->pip_ip_static))
+		return;
+	zlog_warn("%s L3VNI %u: advertise-pip ip %pIA is not applied: %s", bgp_vrf->name_pretty,
+		  bgp_vrf->l3vni, &info->pip_ip_static, reason);
+	info->pip_ip_static_said = info->pip_ip_static;
+}
+
 /*
  * Derive the advertise-pip system IP of a tenant VRF instance. A statically
- * configured system IP takes precedence, otherwise the system IP follows the
+ * configured system IP takes precedence where it applies
+ * (bgp_evpn_pip_ip_not_applied()), otherwise the system IP follows the
  * family of the L3VNI tunnel source: a global IPv6 address of the default VRF
  * loopback for an IPv6 tunnel source, the EVPN instance router-id for an IPv4
  * one.
@@ -9064,16 +9100,17 @@ bool bgp_evpn_derive_pip_ip(struct bgp *bgp_vrf)
 	struct bgp *bgp_evpn = bgp_get_evpn();
 	struct interface *ifp;
 	struct in6_addr addr;
+	char reason[BGP_EVPN_PIP_REASON_LEN];
 
 	/* Remote VTEPs encapsulate towards the system IP, so it can only stand
-	 * in for a tunnel source of its own family. The CLI takes an IPv4
-	 * address today, which leaves an IPv6 tunnel source to the loopback
-	 * lookup below. The tunnel source is unknown until zebra announces the
-	 * L3VNI, keep the configured address until then.
+	 * in for a tunnel source of its own family: a configured address of
+	 * the other family leaves the tunnel source to the derivation below.
+	 * The tunnel source is unknown until zebra announces the L3VNI, keep
+	 * the configured address until then.
 	 */
+	bgp_evpn_pip_ip_not_applied_log(bgp_vrf);
 	if (!ipaddr_is_zero(pip_ip_static) &&
-	    (IS_IPADDR_NONE(&bgp_vrf->originator_ip) ||
-	     pip_ip_static->ipa_type == bgp_vrf->originator_ip.ipa_type)) {
+	    !bgp_evpn_pip_ip_not_applied(bgp_vrf, reason, sizeof(reason))) {
 		pip_ip = *pip_ip_static;
 	} else if (IS_IPADDR_V6(&bgp_vrf->originator_ip)) {
 		ifp = if_get_vrf_loopback(VRF_DEFAULT);
