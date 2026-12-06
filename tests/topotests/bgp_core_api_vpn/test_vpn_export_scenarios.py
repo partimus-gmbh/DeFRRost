@@ -107,13 +107,14 @@ NO_ROUTE = """{"vrfId": 0, "vrfName": "default", "tableVersion": 2,
 
 
 def test_only_a_reply_with_the_table_counts_as_no_route():
-    "A recorded reply without routes is an empty table, a warning is not."
+    """A recorded reply without routes is an empty table, and so is {}, the
+    reply for a table without any RD; a warning is not."""
     assert vpn_table(NO_ROUTE) == {}
+    assert vpn_table("{}\n") == {}
     one = NO_ROUTE.replace('"65001:30": {}', '"65001:30": {"%s": [{}]}' % PREFIX)
     assert vpn_table(one) == {"65001:30": [PREFIX]}
     for reply in (
         '{"warning":"Default BGP instance not found"}',
-        "{}",
         "",
         NO_ROUTE.replace('"default"', '"RED"'),
         NO_ROUTE.replace('"routes"', '"other"'),

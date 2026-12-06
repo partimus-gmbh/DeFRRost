@@ -4820,6 +4820,8 @@ peer_init:
 		pthread_mutex_init(&bgp->peer_errs_mtx, NULL);
 	bgp_peer_conn_errlist_init(&bgp->peer_conn_errlist);
 	bgp_clearing_info_init(&bgp->clearing_list);
+	/* empty also on the hidden revival: bgp_delete() emptied it */
+	bgp_emptied_rd_tables_init(&bgp->emptied_rd_tables);
 
 	/*
 	 * The non-hidden path above records the first default instance as the
@@ -5371,6 +5373,12 @@ int bgp_delete(struct bgp *bgp)
 
 	/* Set flag indicating bgp instance delete in progress */
 	SET_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	/*
+	 * No emptied RD table is released or listed from here on: the cleanup
+	 * below releases them all. A hidden instance that is revived clears
+	 * the flag again, and the release works again with it.
+	 */
+	bgp_rd_tables_release_stop(bgp);
 
 	/* Delete the graceful restart info */
 	FOREACH_AFI_SAFI (afi, safi) {
@@ -5702,11 +5710,14 @@ void bgp_free(struct bgp *bgp)
 {
 	afi_t afi;
 	safi_t safi;
-	struct bgp_table *table;
 	struct bgp_dest *dest;
 	struct bgp_rmap *rmap;
 
 	QOBJ_UNREG(bgp);
+
+	/* no table stays on the list of a freed instance */
+	bgp_rd_tables_release_stop(bgp);
+	bgp_emptied_rd_tables_fini(&bgp->emptied_rd_tables);
 
 	list_delete(&bgp->group);
 	list_delete(&bgp->memberships);
@@ -5721,8 +5732,10 @@ void bgp_free(struct bgp *bgp)
 		    || safi == SAFI_EVPN) {
 			for (dest = bgp_table_top(bgp->rib[afi][safi]); dest;
 			     dest = bgp_route_next(dest)) {
-				table = bgp_dest_get_bgp_table_info(dest);
-				bgp_table_finish(&table);
+				if (!bgp_dest_get_bgp_table_info(dest))
+					continue;
+				dest = bgp_dest_table_detach(dest);
+				assert(dest);
 			}
 		}
 		if (bgp->static_routes[afi][safi])

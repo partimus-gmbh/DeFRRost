@@ -105,9 +105,7 @@ static void network_rd_table_release(struct bgp_dest *pdest)
 
 	if (bgp_table_count(table))
 		return;
-	bgp_table_finish(&table);
-	bgp_dest_set_bgp_table_info(pdest, NULL);
-	bgp_dest_unlock_node(pdest);
+	bgp_dest_table_detach(pdest);
 }
 
 /* The body of upstream FRR's bgp_static_set() (bgp_route.c), the part behind the parse. */

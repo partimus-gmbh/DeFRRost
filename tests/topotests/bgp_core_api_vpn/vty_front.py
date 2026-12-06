@@ -68,13 +68,17 @@ def marks(tgen):
 
 def vpn_table(reply):
     """The prefixes per RD in a reply of `show bgp ipv4 vpn json`, without the
-    RDs that have none. A reply that is not the table of the default instance
-    (a warning, another shape) is no observation: it comes back as a string,
-    which equals no expected table."""
+    RDs that have none. A table without any RD is the reply {} alone
+    (bgp_show_table_rd() prints the header with the first RD): no prefix. A
+    reply that is not the table of the default instance (a warning, another
+    shape) is no observation: it comes back as a string, which equals no
+    expected table."""
     try:
         out = json.loads(reply)
     except ValueError:
         return "no JSON: %r" % reply
+    if out == {}:
+        return {}
     routes = out.get("routes") if isinstance(out, dict) else None
     rds = routes.get("routeDistinguishers") if isinstance(routes, dict) else None
     if (
