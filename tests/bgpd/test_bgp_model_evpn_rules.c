@@ -391,6 +391,36 @@ static void rd_cases(void)
 		       SVC(T1(",\"domain\":[{\"name\":\"dc\"}]" VPLS(BD("bd100", "100", ""))))));
 }
 
+/* advertise-primary-ip of the IP-VRF of t1 with the address addr and the rest body */
+#define PIP(addr, body)                                                                           \
+	IPVRF("\"l3vni\":4001,\"advertise-primary-ip\":{\"address\":\"" addr "\"" body "}")
+
+/* The primary address takes either family, an address remote VTEPs can encapsulate towards */
+static void primary_ip_cases(void)
+{
+	static const char *const unusable[] = {
+		"0.0.0.0", "127.0.0.1", "224.0.0.5", "169.254.1.1",
+		"::",	   "::1",	"ff02::5",   "fe80::1",
+	};
+	char name[128], json[512];
+	size_t at;
+
+	accepted("primary IP: an IPv4 address", TREE2(BASE(""), SVC(T1(PIP("192.0.2.1", "")))));
+	accepted("primary IP: an IPv6 address", TREE2(BASE(""), SVC(T1(PIP("2001:db8::1", "")))));
+	accepted("primary IP: an IPv6 address with a MAC",
+		 TREE2(BASE(""), SVC(T1(PIP("2001:db8::1", ",\"mac\":\"02:00:00:00:00:01\"")))));
+	for (at = 0; at < array_size(unusable); at++) {
+		snprintfrr(name, sizeof(name), "primary IP: %s is refused", unusable[at]);
+		snprintfrr(json, sizeof(json), TREE2(BASE(""), SVC(T1(PIP("%s", "")))),
+			   unusable[at]);
+		refused(name, json,
+			X_IPVRF "/evpn/advertise-primary-ip/address: " BGP_MODEL_EVPN_PIP_ADDRESS);
+	}
+	refused("primary IP: an IP-VRF without the l3vni is refused for that first",
+		TREE2(BASE(""), SVC(T1(IPVRF("\"advertise-primary-ip\":{\"address\":\"::1\"}")))),
+		X_IPVRF "/evpn/advertise-primary-ip/address: " BGP_MODEL_EVPN_NO_L3VNI);
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -406,6 +436,7 @@ int main(int argc, char **argv)
 	l3vni_cases();
 	advertise_cases();
 	rd_cases();
+	primary_ip_cases();
 
 	printf("end.\n");
 
