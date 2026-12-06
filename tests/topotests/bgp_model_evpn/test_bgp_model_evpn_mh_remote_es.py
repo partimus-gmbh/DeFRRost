@@ -1,0 +1,648 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+The multihoming settings of the domain that act on a peer's Ethernet
+segment at a model bgpd (r1: zebra, mgmtd, bgpd --model), seen at r1 in
+bgpd, zebra and the kernel:
+
+- es-host-routes-use-nexthop-group on, off and unset: the host route of
+  h2 in VRF RED goes through the segment's next hop group of bgpd, or
+  through a next hop of its own; each change live with the route present,
+  then bgpd started cold with the setting off;
+- ead-evi-receive on, off and unset with a peer that sends no EAD per EVI
+  route: r2 is a VTEP of the segment at r1 (zebra's segment, the MAC of
+  h2 in the kernel, the host route) only with the setting off;
+- ead-evi-receive with es-host-routes-use-nexthop-group off: the host
+  route goes through r2 whether r2 is an active VTEP or not, the MAC
+  only when it is.
+
+h2's MAC is in r2's bridge before r2's zebra makes hostbond1 a segment:
+zebra must flush it from the bridge (a bridge without VLAN filtering),
+so that the kernel learns it again and zebra has it on the segment.
+
+r1 and r2 have the VRF RED with the L3VNI 4001 (vxlan4001 in br4001) and
+the bridge br100 in RED (vxlan100, VNI 100; r1 10.10.100.1/24, r2
+10.10.100.2/24). r2 is a classic VTEP; h2 (10.10.100.12) sits behind
+r2's hostbond1 in br100, the Ethernet segment ESI. r1 declares the tenant
+RED with its IP-VRF (L3VNI 4001) and the bridge domain bd100.
+
+The tests run in order. The first builds the tenant and the host; each
+later one needs them and sets the multihoming settings of r1 and the EAD
+per EVI sending of r2 it starts from itself (start_from()), whatever the
+one before left.
+"""
+
+import json
+import os
+
+import pytest
+from lib import topotest
+from lib.evpn import (
+    evpn_bgp_macip_esis,
+    evpn_kernel_nexthop_group,
+    evpn_verify_mh_mac,
+    evpn_vxlan_dynamic_nh_fdb_reject,
+)
+from lib.mgmt_edit import config, datastore, edit_ok
+from lib.topogen import Topogen
+from lib.topolog import logger
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+
+ROOT = "/frr-services:services"
+MODULE = "frr-services:services"
+BGP = "/frr-bgp:bgp"
+DOMAIN = ROOT + "/domain[name='dc']"
+LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
+# the segment of r2's hostbond1: type 3, es-sys-mac and es-id of r2's frr.conf
+ESI = "03:44:38:39:ff:ff:02:00:00:01"
+H2 = "10.10.100.12"
+R2_GW = "10.10.100.2"
+
+BASE = {
+    "frr-bgp:bgp": {
+        "autonomous-system": 65000,
+        "router-id": "10.0.0.1",
+        "neighbor-defaults": {
+            "timers": {"connect-retry": 1},
+            "address-family": {
+                "ipv4-unicast": {"admin-state": "disable"},
+                "l2vpn-evpn": {"admin-state": "enable"},
+            },
+        },
+        "neighbor": [{"address": "192.168.1.2", "remote-as": 65000}],
+    }
+}
+
+
+def services(multihoming=None):
+    """The domain dc with the leaves multihoming of its multihoming
+    container, the tenant RED with its IP-VRF and bd100."""
+    domain = {"name": "dc", "transport": ["vxlan"]}
+    if multihoming:
+        domain["evpn"] = {"multihoming": multihoming}
+    red = {
+        "name": "RED",
+        "domain": [{"name": "dc", "evpn": {"l3vni": 4001}}],
+        "vpls": [{"name": "bd100", "domain": [{"name": "dc", "evpn": {"vni": 100}}]}],
+    }
+    return {MODULE: {"domain": [domain], "l3vpn": [red]}}
+
+
+def multihoming(r1, leaves):
+    "The domain's multihoming container gets leaves (merged)."
+    edit_ok(
+        r1,
+        "merge",
+        ROOT,
+        {MODULE: {"domain": [{"name": "dc", "evpn": {"multihoming": leaves}}]}},
+    )
+
+
+def multihoming_unset(r1):
+    edit_ok(r1, "remove", DOMAIN + "/evpn/multihoming")
+
+
+def find_key(data, key):
+    "The value of the first key (with or without a module prefix) in data."
+    if isinstance(data, dict):
+        for name, value in data.items():
+            if name.split(":")[-1] == key:
+                return value
+        data = list(data.values())
+    if isinstance(data, list):
+        for value in data:
+            found = find_key(value, key)
+            if found is not None:
+                return found
+    return None
+
+
+def multihoming_running(r1):
+    "The leaves of the domain's multihoming container in mgmtd's running."
+    try:
+        out = datastore(r1, "running", DOMAIN + "/evpn/multihoming")
+    except ValueError:
+        return {}
+    found = find_key(out, "multihoming")
+    return found if isinstance(found, dict) else {}
+
+
+def start_from(tgen, leaves, evi_tx):
+    """A test's starting point, whatever the one before left: r1's
+    multihoming container holds exactly leaves, r2 sends its EAD per EVI
+    routes (evi_tx) or not."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    now = multihoming_running(r1)
+    for leaf in now:
+        if leaf not in leaves:
+            edit_ok(r1, "remove", DOMAIN + "/evpn/multihoming/" + leaf)
+    changed = {k: v for k, v in leaves.items() if now.get(k) != v}
+    if changed:
+        multihoming(r1, changed)
+    evpn = "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"
+    config(r2, evpn + ("no " if evi_tx else "") + "disable-ead-evi-tx\n")
+
+
+def add_vrf(router, vrf, table):
+    router.cmd_raises("ip link add %s type vrf table %d" % (vrf, table))
+    router.cmd_raises("ip link set %s up" % vrf)
+
+
+def add_vni(router, vni, vrf, address=None):
+    "VXLAN device vxlan<vni> in the bridge br<vni> of vrf, address on the bridge."
+    router.cmd_raises("ip link add br%d type bridge" % vni)
+    router.cmd_raises("ip link set br%d master %s" % (vni, vrf))
+    router.cmd_raises(
+        "ip link add vxlan%d type vxlan id %d dstport 4789 local %s nolearning"
+        % (vni, vni, LO[router.name])
+    )
+    router.cmd_raises("ip link set vxlan%d master br%d addrgenmode none" % (vni, vni))
+    if address:
+        router.cmd_raises("ip addr add %s dev br%d" % (address, vni))
+    router.cmd_raises("ip link set br%d up" % vni)
+    router.cmd_raises("ip link set vxlan%d up" % vni)
+
+
+def build_topo(tgen):
+    "r1 and r2 on s1, h2 behind r2-eth1."
+    switch = tgen.add_switch("s1")
+    for name in ("r1", "r2"):
+        tgen.add_router(name)
+        switch.add_link(tgen.gears[name])
+    tgen.add_host("h2", "%s/24" % H2, "via %s" % R2_GW)
+    switch = tgen.add_switch("s-h2")
+    switch.add_link(tgen.gears["r2"])
+    switch.add_link(tgen.gears["h2"])
+
+
+@pytest.fixture(scope="module")
+def tgen(request):
+    "Setup/Teardown the environment and provide tgen argument to tests"
+    if not topotest.platform_has_evpn():
+        pytest.skip("platform does not support EVPN")
+    tgen = Topogen(build_topo, request.module.__name__)
+    tgen.start_topology()
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    for router, address in ((r1, "10.10.100.1/24"), (r2, R2_GW + "/24")):
+        add_vrf(router, "RED", 10)
+        add_vni(router, 4001, "RED")
+        add_vni(router, 100, "RED", address)
+    # h2's MAC stays in r2's bridge for the whole module: 3600 s
+    r2.cmd_raises("ip link set br100 type bridge ageing_time 360000")
+    r2.cmd_raises("ip link add hostbond1 type bond mode active-backup")
+    r2.cmd_raises("ip link set r2-eth1 down")
+    r2.cmd_raises("ip link set r2-eth1 master hostbond1")
+    r2.cmd_raises("ip link set hostbond1 master br100")
+    r2.cmd_raises("ip link set hostbond1 up")
+    r2.cmd_raises("ip link set r2-eth1 up")
+    r1.load_frr_config(
+        os.path.join(CWD, "mh_remote_es/r1/frr.conf"),
+        extra_daemons=[("bgpd", "--model")],
+    )
+    r2.load_frr_config(os.path.join(CWD, "mh_remote_es/r2/frr.conf"))
+    tgen.start_router()
+    yield tgen
+    tgen.stop_topology()
+
+
+def expect(check, what, count=60, wait=1):
+    "Run check until it answers None (topotest.run_and_expect()), else fail."
+    _, result = topotest.run_and_expect(check, None, count=count, wait=wait)
+    assert result is None, "%s: %s" % (what, result)
+
+
+#
+# what the routers show
+#
+
+
+def check_session(tgen):
+    out = tgen.gears["r2"].vtysh_cmd("show bgp neighbors 192.168.1.1 json", isjson=True)
+    state = out.get("192.168.1.1", {}).get("bgpState")
+    return None if state == "Established" else "r2 to r1: %s" % state
+
+
+def established_count(tgen):
+    "How often r2's session to r1 was established."
+    out = tgen.gears["r2"].vtysh_cmd("show bgp neighbors 192.168.1.1 json", isjson=True)
+    return out.get("192.168.1.1", {}).get("connectionsEstablished")
+
+
+def backend(r1, present=True):
+    "A check: bgpd is a backend of mgmtd, or not."
+
+    def check():
+        out = r1.vtysh_cmd("show mgmt backend-adapter all")
+        return None if ("bgpd" in out) == present else "bgpd backend: %s" % out
+
+    return check
+
+
+def h2_mac(tgen):
+    return tgen.gears["h2"].run("cat /sys/class/net/h2-eth0/address").strip()
+
+
+def flat(paths):
+    "A list of paths, nested lists flattened."
+    got = []
+    for path in paths or []:
+        if isinstance(path, list):
+            got += flat(path)
+        elif isinstance(path, dict):
+            got.append(path)
+    return got
+
+
+def bgp_host_path(r1):
+    "bgpd's selected path of h2's host route in VRF RED, None if none."
+    out = r1.vtysh_cmd("show bgp vrf RED ipv4 unicast %s/32 json" % H2, isjson=True)
+    paths = flat(out.get("paths"))
+    for path in paths:
+        if path.get("bestpath", {}).get("overall"):
+            return path
+    return None
+
+
+def path_nexthops(path):
+    return [n.get("ip") for n in path.get("nexthops", []) if isinstance(n, dict)]
+
+
+def bgp_es_vrf(r1):
+    """bgpd's segment in VRF RED (show bgp l2vpn evpn es-vrf): (active,
+    the id of its IPv4 next hop group), (False, None) if none. The "vrf"
+    key holds the instance's name_pretty, "VRF RED"."""
+    out = r1.vtysh_cmd("show bgp l2vpn evpn es-vrf %s json" % ESI, isjson=True)
+    for entry in out if isinstance(out, list) else []:
+        if entry.get("vrf") == "VRF RED" and entry.get("esi") == ESI:
+            return "active" in entry.get("flags", []), entry.get("ipv4NHG")
+    return False, None
+
+
+def zebra_host_route(r1):
+    "zebra's selected route of h2 in VRF RED, None if none."
+    out = r1.vtysh_cmd("show ip route vrf RED %s/32 json" % H2, isjson=True)
+    for entry in out.get("%s/32" % H2, []):
+        if entry.get("selected"):
+            return entry
+    return None
+
+
+def zebra_nhg(r1, nhg):
+    "zebra's next hop group nhg (show nexthop-group rib), None if none."
+    out = r1.vtysh_cmd("show nexthop-group rib %d json" % nhg, isjson=True)
+    entry = out.get(str(nhg))
+    if entry is None and len(out) == 1:
+        entry = next(iter(out.values()))
+    return entry if isinstance(entry, dict) else None
+
+
+def kernel_host_route(r1):
+    "The kernel's route of h2 in VRF RED (ip -j route show vrf), None if none."
+    out = r1.run("ip -j route show vrf RED")
+    try:
+        routes = json.loads(out or "[]")
+    except ValueError:
+        return None
+    for route in routes:
+        if route.get("dst") in (H2, H2 + "/32"):
+            return route
+    return None
+
+
+def kernel_gateways(r1, route):
+    """The gateways the kernel reaches route by: through its nexthop object
+    (nhid) and that object's members, else the route's own gateway."""
+    nhid = route.get("nhid")
+    if not nhid:
+        return [route.get("gateway")]
+    group = evpn_kernel_nexthop_group(r1, nhid)
+    if not group:
+        return []
+    if group["members"]:
+        return list(group["member_vteps"].values())
+    return [group["entry"].get("gateway")]
+
+
+def host_route_through_group(tgen, use, es_active=True):
+    """A check: h2's host route at r1 through the segment's next hop group
+    of bgpd (use), or through a next hop of its own (not use). The segment
+    is active in RED, or not (es_active; a route through the group needs
+    it active).
+
+    bgpd: the selected path names r2 as next hop and marks the group in
+    use and active, or neither. zebra: the route's next hop group is
+    bgpd's group, whose next hop is r2, or another one, and bgpd's group
+    is in zebra only in use. The kernel: the route's nexthop object is
+    bgpd's group, or another one; r2 is the gateway either way; bgpd's
+    group exists in the kernel only in use."""
+    r1 = tgen.gears["r1"]
+
+    def check():
+        active, nhg = bgp_es_vrf(r1)
+        if active != es_active or not nhg:
+            return "the segment in RED at bgpd: active %s, group %s" % (active, nhg)
+        path = bgp_host_path(r1)
+        if not path:
+            return "bgpd has no selected path of h2"
+        if LO["r2"] not in path_nexthops(path):
+            return "bgpd's path of h2 via %s" % path_nexthops(path)
+        flags = (path.get("l3nhg"), path.get("l3nhgActive"))
+        if flags != (use, use):
+            return "bgpd's path of h2: l3nhg, l3nhgActive %s" % (flags,)
+
+        route = zebra_host_route(r1)
+        if not route or not route.get("installed"):
+            return "zebra's route of h2: %s" % route
+        hops = [n.get("ip") for n in route.get("nexthops", [])]
+        if LO["r2"] not in hops:
+            return "zebra's route of h2 via %s" % hops
+        if (route.get("nexthopGroupId") == nhg) != use:
+            return "zebra's route of h2 uses group %s, bgpd's is %s" % (
+                route.get("nexthopGroupId"),
+                nhg,
+            )
+        group = zebra_nhg(r1, nhg)
+        if (group is not None) != use:
+            return "bgpd's group %s in zebra: %s" % (nhg, group)
+        if use:
+            hops = [n.get("ip") for n in group.get("nexthops", [])]
+            if group.get("type") != "bgp" or LO["r2"] not in hops:
+                return "bgpd's group %s in zebra: %s" % (nhg, group)
+
+        kernel = kernel_host_route(r1)
+        if not kernel:
+            return "the kernel has no route of h2 in RED"
+        if (kernel.get("nhid") == nhg) != use:
+            return "the kernel's route of h2: %s, bgpd's group %s" % (kernel, nhg)
+        gateways = kernel_gateways(r1, kernel)
+        if LO["r2"] not in gateways:
+            return "the kernel reaches h2 via %s: %s" % (gateways, kernel)
+        if (evpn_kernel_nexthop_group(r1, nhg) is not None) != use:
+            return "bgpd's group %s in the kernel, in use %s" % (nhg, use)
+        return None
+
+    return check
+
+
+def no_host_route(tgen):
+    """A check: bgpd selects h2's host route through the segment's group,
+    which is not active, so neither zebra nor the kernel has the route."""
+    r1 = tgen.gears["r1"]
+
+    def check():
+        path = bgp_host_path(r1)
+        if not path:
+            return "bgpd has no selected path of h2"
+        flags = (path.get("l3nhg"), path.get("l3nhgActive"))
+        if flags != (True, False):
+            return "bgpd's path of h2: l3nhg, l3nhgActive %s" % (flags,)
+        if zebra_host_route(r1):
+            return "zebra has a route of h2: %s" % zebra_host_route(r1)
+        if kernel_host_route(r1):
+            return "the kernel has a route of h2: %s" % kernel_host_route(r1)
+        return None
+
+    return check
+
+
+def host_known(tgen):
+    """None when h2 is known from r2's segment up to r1's VRF RED, else the
+    first step on the way that does not hold: r2's zebra has h2's MAC as
+    local on the segment, r1's bgpd has r2's EAD routes of the segment in
+    VNI 100 and h2's MAC/IP route with the segment's ESI, and a selected
+    path of h2 in RED."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    mac = h2_mac(tgen)
+    if evpn_verify_mh_mac(r2, 100, mac, "local", ESI, "hostbond1"):
+        out = r2.vtysh_cmd("show evpn mac vni 100 mac %s json" % mac)
+        return "r2's zebra has h2's MAC not as local on the segment: %s" % out
+    if not es_evi_flags(r1):
+        return "r1's bgpd has no EAD route of r2 of the segment in VNI 100"
+    esis = evpn_bgp_macip_esis(r1, mac)
+    if not esis or ESI not in esis:
+        return "r1's bgpd has h2's MAC/IP route with the ESIs %s" % esis
+    if not bgp_host_path(r1):
+        return "r1's bgpd has no selected path of h2 in RED"
+    return None
+
+
+#
+# the tests
+#
+
+
+def test_base_tenant_and_host(tgen):
+    """The base instance, the domain and RED with bd100; h2 talks to r2:
+    r1 has h2's host route through the segment's group (unset: on)."""
+    r1 = tgen.gears["r1"]
+    expect(backend(r1), "bgpd is no backend")
+    edit_ok(r1, "merge", BGP, BASE)
+    edit_ok(r1, "replace", ROOT, services())
+    expect(lambda: check_session(tgen), "no session", count=90)
+
+    def learnt():
+        # r2 learns h2's MAC and address from the ping
+        tgen.gears["h2"].run("ping -c 1 -W 1 %s" % R2_GW)
+        return host_known(tgen)
+
+    expect(learnt, "h2's host route at r1", count=90)
+    expect(host_route_through_group(tgen, True), "unset", count=90)
+
+
+def test_es_host_routes_use_nexthop_group(tgen):
+    """es-host-routes-use-nexthop-group disable: the host route moves off
+    the segment's group (bgpd deletes the group in zebra); enable: back
+    onto it; unset: on it. Each live with the route present, the session
+    not reset."""
+    r1 = tgen.gears["r1"]
+    leaf = "es-host-routes-use-nexthop-group"
+    start_from(tgen, {}, True)
+    expect(host_route_through_group(tgen, True), "%s unset at the start" % leaf)
+    count = established_count(tgen)
+    assert count, "r2 has no count of established sessions"
+    for value, use in (("disable", False), ("enable", True), (None, True)):
+        if value:
+            multihoming(r1, {leaf: value})
+        else:
+            multihoming_unset(r1)
+        expect(host_route_through_group(tgen, use), "%s %s" % (leaf, value))
+    assert established_count(tgen) == count, "r2's session was reset"
+    assert check_session(tgen) is None, check_session(tgen)
+
+
+def test_es_host_routes_cold_start(tgen):
+    """es-host-routes-use-nexthop-group disable, then bgpd stopped and
+    started: it takes the setting from mgmtd before or with the routes, the
+    host route is off the group as live. Unset: on it again."""
+    r1 = tgen.gears["r1"]
+    start_from(tgen, {"es-host-routes-use-nexthop-group": "disable"}, True)
+    expect(host_route_through_group(tgen, False), "disable before the restart")
+    r1.net.killRouterDaemons(["bgpd"])
+    expect(backend(r1, False), "bgpd did not stop")
+    error = r1.net.startRouterDaemons(["bgpd"], replay_config=False)
+    assert not error, "starting bgpd: %s" % error
+    expect(backend(r1), "bgpd did not come back", count=90)
+    expect(lambda: check_session(tgen), "no session after the restart", count=90)
+    expect(
+        host_route_through_group(tgen, False), "disable after the restart", count=120
+    )
+    multihoming_unset(r1)
+    expect(host_route_through_group(tgen, True), "unset after the restart")
+
+
+def es_evi_flags(r1):
+    "The flags of r2's VTEP in bgpd's segment of VNI 100 (es-evi), None if none."
+    out = r1.vtysh_cmd("show bgp l2vpn evpn es-evi vni 100 json", isjson=True)
+    for entry in out if isinstance(out, list) else []:
+        if entry.get("esi") != ESI:
+            continue
+        for vtep in entry.get("vteps", []):
+            if vtep.get("vtep_ip") == LO["r2"]:
+                return sorted(vtep.get("flags", []))
+    return None
+
+
+def bgp_es_vtep_active(r1):
+    "Whether bgpd's segment lists r2 as an active VTEP."
+    out = r1.vtysh_cmd("show bgp l2vpn evpn es %s json" % ESI, isjson=True)
+    for vtep in out.get("vteps", []) if isinstance(out, dict) else []:
+        if vtep.get("vtep_ip") == LO["r2"]:
+            return "active" in vtep.get("flags", [])
+    return False
+
+
+def zebra_es(r1):
+    "zebra's segment (show evpn es <esi> json), {} if none."
+    out = r1.vtysh_cmd("show evpn es %s json" % ESI, isjson=True)
+    return out if isinstance(out, dict) else {}
+
+
+def kernel_fdb(r1, mac):
+    "The kernel's FDB entries of mac on vxlan100."
+    out = r1.run("bridge -j fdb show dev vxlan100")
+    try:
+        entries = json.loads(out or "[]")
+    except ValueError:
+        return []
+    return [e for e in entries if e.get("mac", "").lower() == mac.lower()]
+
+
+def r2_is_vtep(tgen, active, evi_sent, check_fdb, use=True):
+    """A check: r1 has r2's EAD per ES route of the segment in VNI 100, and
+    its EAD per EVI route as evi_sent says; r2 is an active VTEP of the
+    segment at r1, or not (active): in bgpd's segment, in zebra's segment
+    and its next hop group, the kernel's FDB entry of h2's MAC through that
+    group (check_fdb) or none. zebra has h2's MAC behind the segment either
+    way. h2's host route: with the segment's group in use (use), through
+    the group when r2 is active, else none; without it, through r2 as a
+    next hop of its own whether r2 is active or not."""
+    r1 = tgen.gears["r1"]
+    mac = h2_mac(tgen)
+    want_flags = ["ead-per-es", "ead-per-evi"] if evi_sent else ["ead-per-es"]
+    if use and not active:
+        host_route = no_host_route(tgen)
+    else:
+        host_route = host_route_through_group(tgen, use, active)
+
+    def check():
+        flags = es_evi_flags(r1)
+        if flags != want_flags:
+            return "r2's VTEP in the segment of VNI 100 at bgpd: %s" % flags
+        if bgp_es_vtep_active(r1) != active:
+            return "r2 an active VTEP of bgpd's segment: %s" % (not active)
+        es = zebra_es(r1)
+        vteps = [v.get("vtep") for v in es.get("vteps", [])]
+        group_active = "nexthopGroupActive" in es.get("flags", [])
+        if (LO["r2"] in vteps) != active or group_active != active:
+            return "zebra's segment: %s" % es
+        entry = r1.vtysh_cmd("show evpn mac vni 100 mac %s json" % mac, isjson=True)
+        info = next((v for k, v in entry.items() if k.lower() == mac.lower()), {})
+        if info.get("type") != "remote" or info.get("remoteEs") != ESI:
+            return "zebra's MAC of h2: %s" % entry
+        if check_fdb:
+            fdb = kernel_fdb(r1, mac)
+            if active:
+                nhg = es.get("nexthopGroup")
+                if not any(e.get("nhid") == nhg for e in fdb) or any(
+                    "dst" in e for e in fdb
+                ):
+                    return "the kernel's FDB of h2 not through %s: %s" % (nhg, fdb)
+            elif any("nhid" in e or "dst" in e for e in fdb):
+                return "the kernel forwards to h2: %s" % fdb
+        return host_route()
+
+    return check
+
+
+def test_ead_evi_receive(tgen):
+    """r2 sends no EAD per EVI route (disable-ead-evi-tx). ead-evi-receive
+    unset (enable): r2 is no active VTEP of its segment at r1; disable: it
+    is, with h2's MAC and host route through the segment's groups; enable:
+    it is not; unset: not. Each live, the session not reset."""
+    r1 = tgen.gears["r1"]
+    leaf = "ead-evi-receive"
+    reject = evpn_vxlan_dynamic_nh_fdb_reject(r1)
+    if reject:
+        logger.info("not checking the kernel's FDB entry of h2: %s", reject)
+    start_from(tgen, {}, False)
+    expect(r2_is_vtep(tgen, False, False, not reject), "%s unset" % leaf, count=90)
+    count = established_count(tgen)
+    assert count, "r2 has no count of established sessions"
+    for value, active in (("disable", True), ("enable", False), (None, False)):
+        if value:
+            multihoming(r1, {leaf: value})
+        else:
+            multihoming_unset(r1)
+        expect(r2_is_vtep(tgen, active, False, not reject), "%s %s" % (leaf, value))
+    assert established_count(tgen) == count, "r2's session was reset"
+
+
+def test_ead_evi_receive_without_nexthop_group(tgen):
+    """r2 sends no EAD per EVI route. es-host-routes-use-nexthop-group
+    disable: the host route goes in through r2 as a next hop of its own
+    although r2 is no active VTEP of the segment (the group is the only
+    place the receive setting reaches a host route), h2's MAC stays out of
+    the kernel. Then ead-evi-receive disable: r2 active, the MAC through
+    the segment's group, the route unchanged; enable: inactive again;
+    unset: inactive. Each live, the session not reset. Both unset and r2
+    sending its EAD per EVI route again: active, the route through the
+    group."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    reject = evpn_vxlan_dynamic_nh_fdb_reject(r1)
+    start_from(tgen, {"es-host-routes-use-nexthop-group": "disable"}, False)
+    count = established_count(tgen)
+    assert count, "r2 has no count of established sessions"
+    expect(
+        r2_is_vtep(tgen, False, False, not reject, use=False),
+        "use-nexthop-group disable, ead-evi-receive unset",
+    )
+    for value, active in (("disable", True), ("enable", False)):
+        multihoming(r1, {"ead-evi-receive": value})
+        expect(
+            r2_is_vtep(tgen, active, False, not reject, use=False),
+            "use-nexthop-group disable, ead-evi-receive %s" % value,
+        )
+    edit_ok(r1, "remove", DOMAIN + "/evpn/multihoming/ead-evi-receive")
+    expect(
+        r2_is_vtep(tgen, False, False, not reject, use=False),
+        "use-nexthop-group disable, ead-evi-receive unset again",
+    )
+    assert established_count(tgen) == count, "r2's session was reset"
+
+    multihoming_unset(r1)
+    evpn = "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"
+    config(r2, evpn + "no disable-ead-evi-tx\n")
+    expect(r2_is_vtep(tgen, True, True, not reject), "the EAD per EVI route back")
+
+
+def test_memory_leaks(tgen):
+    if not tgen.is_memleak_enabled():
+        pytest.skip("Memory leak test/report is disabled")
+    tgen.report_memory_leaks()
