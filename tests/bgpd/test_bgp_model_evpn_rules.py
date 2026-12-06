@@ -69,6 +69,18 @@ CASES = [
     "RD: the same with another router-id",
     "RD: with the router-id, an RD equal to an auto-index",
     "RD: an IP-VRF entry without an l3vni has no RD to compare",
+    "primary IP: an IPv4 address",
+    "primary IP: an IPv6 address",
+    "primary IP: an IPv6 address with a MAC",
+    "primary IP: 0.0.0.0 is refused",
+    "primary IP: 127.0.0.1 is refused",
+    "primary IP: 224.0.0.5 is refused",
+    "primary IP: 169.254.1.1 is refused",
+    "primary IP: :: is refused",
+    "primary IP: ::1 is refused",
+    "primary IP: ff02::5 is refused",
+    "primary IP: fe80::1 is refused",
+    "primary IP: an IP-VRF without the l3vni is refused for that first",
 ]
 
 for case in CASES:
