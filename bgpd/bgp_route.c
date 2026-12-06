@@ -8330,10 +8330,14 @@ static struct bgp_dest *clearing_dest_helper(struct bgp_table *table,
 	/* Is this a call for the outer/RD table of a VPN safi? */
 	outer_level_p = (CHECK_FLAG(cinfo->flags, BGP_CLEARING_INFO_FLAG_INNER) && !inner_p);
 
-	/* Iterate at start of table, or resume using "inner" or "outer" (RD) prefix */
-	dest = bgp_table_top(table);
-
-	if (CHECK_FLAG(cinfo->flags, BGP_CLEARING_INFO_FLAG_RESUME)) {
+	/*
+	 * Iterate at start of table, or resume using "inner" or "outer" (RD)
+	 * prefix. Only the dest returned holds a lock: a lock kept on the top
+	 * would keep it, and an RD's table with it, for good.
+	 */
+	if (!CHECK_FLAG(cinfo->flags, BGP_CLEARING_INFO_FLAG_RESUME)) {
+		dest = bgp_table_top(table);
+	} else {
 		/* We're resuming an in-progress iteration. There are a couple of cases:
 		 * 1. we're resuming in an non-VPN afi/safi; we'll look to locate the
 		 *    closest prefix _after_ the prefix we saved.
