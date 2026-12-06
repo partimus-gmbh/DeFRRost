@@ -5438,9 +5438,9 @@ int zebra_vxlan_svi_up(struct interface *ifp, struct interface *link_if)
 
 	zl3vni = zl3vni_from_svi(ifp, link_if);
 	if (zl3vni) {
-
-		/* associate with svi */
+		/* associate with svi, and with the MAC-VLAN (VRR) interface on it */
 		zl3vni->svi_if = ifp;
+		zl3vni->mac_vlan_if = zl3vni_map_to_mac_vlan_if(zl3vni);
 
 		/* process oper-up */
 		if (is_l3vni_oper_up(zl3vni))
@@ -5483,6 +5483,21 @@ int zebra_vxlan_svi_up(struct interface *ifp, struct interface *link_if)
 }
 
 /*
+ * The bridge an SVI svi belongs to: a bridge that is not VLAN-aware is its
+ * own SVI, a VLAN device names its bridge as its link (as if_up() and
+ * if_down() pass them to zebra_vxlan_svi_up() and zebra_vxlan_svi_down()).
+ */
+static struct interface *svi_bridge(struct interface *svi)
+{
+	struct zebra_if *zif = svi->info;
+
+	assert(zif);
+	if (IS_ZEBRA_IF_BRIDGE(svi))
+		return svi;
+	return zif->link;
+}
+
+/*
  * Handle MAC-VLAN interface going down.
  * L3VNI: When MAC-VLAN interface goes down,
  * find its associated SVI and update type2/type-5 routes
@@ -5491,8 +5506,8 @@ int zebra_vxlan_svi_up(struct interface *ifp, struct interface *link_if)
 void zebra_vxlan_macvlan_down(struct interface *ifp)
 {
 	struct zebra_l3vni *zl3vni = NULL;
-	struct zebra_if *zif, *link_zif;
-	struct interface *link_ifp, *link_if;
+	struct zebra_if *zif;
+	struct interface *link_ifp;
 
 	zif = ifp->info;
 	assert(zif);
@@ -5506,13 +5521,9 @@ void zebra_vxlan_macvlan_down(struct interface *ifp)
 					       ifp->vrf->vrf_id));
 		return;
 	}
-	link_zif = link_ifp->info;
-	assert(link_zif);
 
-	link_if = link_zif->link;
-
-	zl3vni = zl3vni_from_svi(link_ifp, link_if);
-	if (zl3vni) {
+	zl3vni = zl3vni_from_svi(link_ifp, svi_bridge(link_ifp));
+	if (zl3vni && zl3vni->mac_vlan_if == ifp) {
 		zl3vni->mac_vlan_if = NULL;
 		if (is_l3vni_oper_up(zl3vni))
 			zebra_vxlan_process_l3vni_oper_up(zl3vni);
@@ -5529,8 +5540,8 @@ void zebra_vxlan_macvlan_down(struct interface *ifp)
 void zebra_vxlan_macvlan_up(struct interface *ifp)
 {
 	struct zebra_l3vni *zl3vni = NULL;
-	struct zebra_if *zif, *link_zif;
-	struct interface *link_ifp, *link_if;
+	struct zebra_if *zif;
+	struct interface *link_ifp;
 
 	zif = ifp->info;
 	assert(zif);
@@ -5545,11 +5556,8 @@ void zebra_vxlan_macvlan_up(struct interface *ifp)
 					       ifp->vrf->vrf_id));
 		return;
 	}
-	link_zif = link_ifp->info;
-	assert(link_zif);
 
-	link_if = link_zif->link;
-	zl3vni = zl3vni_from_svi(link_ifp, link_if);
+	zl3vni = zl3vni_from_svi(link_ifp, svi_bridge(link_ifp));
 	if (zl3vni) {
 		/* associate with macvlan (VRR) interface */
 		zl3vni->mac_vlan_if = ifp;
