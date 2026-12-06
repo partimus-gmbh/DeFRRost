@@ -341,6 +341,10 @@ static int bgp_vrf_enable(struct vrf *vrf)
 		return 0;
 	}
 
+	/* a bridge domain refused for a VRF id bgpd did not know yet */
+	if (bgp_model_mode())
+		bgp_model_evpn_vrf_known(vrf);
+
 	bgp = bgp_lookup_vrf_instance(vrf->name, true);
 	if (bgp && bgp->vrf_id != vrf->vrf_id) {
 		old_vrf_id = bgp->vrf_id;
