@@ -1526,11 +1526,31 @@ static struct bgp *bmp_get_next_bgp(struct bmp_targets *bt, struct bgp *bgp, afi
 	return NULL;
 }
 
+/*
+ * The session's position in its table sync.  syncpos is a copy of the last
+ * prefix sent and holds nothing.  syncrdpos is the RD's node in the top table
+ * of a two-level table (VPN, EVPN) and holds a lock on that node, taken by
+ * bgp_table_top() or bgp_route_next(), which keeps the node and the RD's
+ * table under it.  Every end or restart of a sync walk, and the end of the
+ * session, gives the position back here.
+ */
+static void bmp_syncpos_reset(struct bmp *bmp, afi_t afi)
+{
+	if (bmp->syncrdpos) {
+		bgp_dest_unlock_node(bmp->syncrdpos);
+		bmp->syncrdpos = NULL;
+	}
+	memset(&bmp->syncpos, 0, sizeof(bmp->syncpos));
+	bmp->syncpos.family = afi2family(afi);
+	bmp->syncpeerid = 0;
+}
+
 static void bmp_update_syncro(struct bmp *bmp, afi_t afi, safi_t safi, struct bgp *bgp)
 {
 	struct bmp_imported_bgp *bib;
 
 	if (bmp->syncafi == afi && bmp->syncsafi == safi) {
+		bmp_syncpos_reset(bmp, afi);
 		bmp->syncafi = AFI_MAX;
 		bmp->syncsafi = SAFI_MAX;
 		bmp->sync_bgp = NULL;
@@ -1587,6 +1607,7 @@ static void bmp_update_syncro_set(struct bmp *bmp, afi_t afi, safi_t safi, struc
 {
 	struct bmp_imported_bgp *bib;
 
+	bmp_syncpos_reset(bmp, afi);
 	bmp->afistate[afi][safi] = state;
 	bmp->syncafi = AFI_MAX;
 	bmp->syncsafi = SAFI_MAX;
@@ -1622,12 +1643,9 @@ static void bmp_eor_afi_safi(struct bmp *bmp, afi_t afi, safi_t safi, uint8_t pe
 		bmp_eor(bmp, afi, safi, 0, BMP_PEER_TYPE_LOC_RIB_INSTANCE, bmp->sync_bgp);
 
 	sync_bgp = bmp_get_next_bgp(bmp->targets, bmp->sync_bgp, afi, safi);
-	if (sync_bgp) {
-		memset(&bmp->syncpos, 0, sizeof(bmp->syncpos));
-		bmp->syncpos.family = afi2family(afi);
-		bmp->syncrdpos = NULL;
-		bmp->syncpeerid = 0;
-	} else
+	if (sync_bgp)
+		bmp_syncpos_reset(bmp, afi);
+	else
 		bmp_update_syncro_set(bmp, afi, safi, bmp->sync_bgp, BMP_AFI_LIVE);
 	bmp->sync_bgp = sync_bgp;
 }
@@ -1648,10 +1666,7 @@ static bool bmp_wrsync(struct bmp *bmp, struct pullwr *pullwr)
 
 			bmp->syncafi = afi;
 			bmp->syncsafi = safi;
-			bmp->syncpeerid = 0;
-			memset(&bmp->syncpos, 0, sizeof(bmp->syncpos));
-			bmp->syncpos.family = afi2family(afi);
-			bmp->syncrdpos = NULL;
+			bmp_syncpos_reset(bmp, afi);
 			bmp->sync_bgp = bmp_get_next_bgp(bmp->targets, NULL, afi, safi);
 			if (bmp->sync_bgp == NULL)
 				/* all BGP instances already synced*/
@@ -1783,6 +1798,10 @@ afibreak:
 		if (bpi || adjin)
 			break;
 
+		/* nothing left to send for this prefix: release the lookup's
+		 * lock before moving on to the next one
+		 */
+		bgp_dest_unlock_node(bn);
 		bn = NULL;
 	} while (1);
 
@@ -2446,6 +2465,8 @@ static void bmp_close(struct bmp *bmp)
 		if (!bqe->refcount)
 			XFREE(MTYPE_BMP_QUEUE, bqe);
 
+	bmp_syncpos_reset(bmp, bmp->syncafi);
+
 	event_cancel(&bmp->t_read);
 	pullwr_del(bmp->pullwr);
 	close(bmp->socket);
@@ -2494,12 +2515,41 @@ static void bmp_bgp_put(struct bmp_bgp *bmpbgp)
 	XFREE(MTYPE_BMP, bmpbgp);
 }
 
+/*
+ * The instance a session is walking goes away: give the position in its
+ * tables back before they are freed, and go on with the next instance of the
+ * same afi/safi.
+ */
+static void bmp_sync_instance_gone(struct bmp *bmp, struct bgp *bgp)
+{
+	afi_t afi = bmp->syncafi;
+	safi_t safi = bmp->syncsafi;
+	struct bgp *next;
+
+	if (afi == AFI_MAX || bmp->sync_bgp != bgp)
+		return;
+
+	bmp_syncpos_reset(bmp, afi);
+	next = bmp_get_next_bgp(bmp->targets, bgp, afi, safi);
+	if (!next)
+		bmp_update_syncro_set(bmp, afi, safi, bgp, BMP_AFI_LIVE);
+	bmp->sync_bgp = next;
+}
+
 static int bmp_bgp_del(struct bgp *bgp)
 {
 	struct bmp_bgp *bmpbgp = bmp_bgp_find(bgp);
+	struct bmp_targets *bt;
+	struct bmp *bmp;
 
 	if (bmpbgp)
 		bmp_bgp_put(bmpbgp);
+
+	/* sessions of other instances that import this one */
+	frr_each (bmp_bgph, &bmp_bgph, bmpbgp)
+		frr_each (bmp_targets, &bmpbgp->targets, bt)
+			frr_each (bmp_session, &bt->sessions, bmp)
+				bmp_sync_instance_gone(bmp, bgp);
 	return 0;
 }
 
