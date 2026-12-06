@@ -40,7 +40,21 @@ struct bgp_table {
 
 	struct route_table *route_table;
 	uint64_t version;
+
+	/*
+	 * Of the table of one RD in a two-level RIB (VPN, ENCAP, EVPN): the
+	 * RD's node in the top table, which holds the table with one lock of
+	 * its own (bgp_afi_node_get()). Table and node go once the table has
+	 * no node left. NULL for every other table and from the moment the
+	 * table is detached from its node (bgp_dest_table_detach()).
+	 */
+	struct bgp_dest *rd_dest;
+
+	/* on the instance's list of emptied RD tables (bgp->emptied_rd_tables) */
+	struct bgp_emptied_rd_tables_item emptied_item;
 };
+
+DECLARE_LIST(bgp_emptied_rd_tables, struct bgp_table, emptied_item);
 
 enum bgp_path_selection_reason {
 	bgp_path_selection_none,
@@ -137,6 +151,8 @@ typedef struct bgp_table_iter_t_ {
 } bgp_table_iter_t;
 
 extern struct bgp_table *bgp_table_init(struct bgp *bgp, afi_t afi, safi_t safi);
+extern struct bgp_dest *bgp_dest_table_detach(struct bgp_dest *pdest);
+extern void bgp_rd_tables_release_stop(struct bgp *bgp);
 extern void bgp_table_lock(struct bgp_table *rt);
 extern void bgp_table_unlock(struct bgp_table *rt);
 extern void bgp_table_finish(struct bgp_table **table);

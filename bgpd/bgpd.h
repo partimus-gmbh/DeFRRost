@@ -21,6 +21,7 @@
 
 PREDECL_LIST(zebra_announce);
 PREDECL_LIST(zebra_l2_vni);
+PREDECL_LIST(bgp_emptied_rd_tables);
 PREDECL_HASH(bgp_upa_prefix_hash);
 
 enum bgp_bp_install_type {
@@ -731,6 +732,14 @@ struct bgp {
 	struct event *t_startup;
 
 	struct event *clearing_end;
+
+	/*
+	 * The tables of RDs of the two-level RIBs that lost their last node,
+	 * each with a lock of the list, and the event that releases them
+	 * (bgp_table.c).
+	 */
+	struct bgp_emptied_rd_tables_head emptied_rd_tables;
+	struct event *t_emptied_rd_tables;
 
 	uint32_t v_maxmed_onstartup; /* Duration of max-med on start-up */
 #define BGP_MAXMED_ONSTARTUP_UNCONFIGURED  0 /* 0 means off, its the default */

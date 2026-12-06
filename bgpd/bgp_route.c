@@ -316,11 +316,15 @@ struct bgp_dest *bgp_afi_node_get(struct bgp_table *table, afi_t afi,
 	    || (safi == SAFI_EVPN)) {
 		pdest = bgp_node_get(table, (struct prefix *)prd);
 
-		if (!bgp_dest_has_bgp_path_info_data(pdest))
-			bgp_dest_set_bgp_table_info(
-				pdest, bgp_table_init(table->bgp, afi, safi));
-		else
+		if (!bgp_dest_has_bgp_path_info_data(pdest)) {
+			/* the lock of the get is the table's hold on its RD's node */
+			struct bgp_table *rd_table = bgp_table_init(table->bgp, afi, safi);
+
+			rd_table->rd_dest = pdest;
+			bgp_dest_set_bgp_table_info(pdest, rd_table);
+		} else {
 			pdest = bgp_dest_unlock_node(pdest);
+		}
 
 		assert(pdest);
 		table = bgp_dest_get_bgp_table_info(pdest);
@@ -9035,9 +9039,7 @@ void bgp_cleanup_routes(struct bgp *bgp)
 			if (!table)
 				continue;
 			bgp_cleanup_table(bgp, table, afi, safi);
-			bgp_table_finish(&table);
-			bgp_dest_set_bgp_table_info(dest, NULL);
-			dest = bgp_dest_unlock_node(dest);
+			dest = bgp_dest_table_detach(dest);
 
 			assert(dest);
 		}
@@ -9736,9 +9738,7 @@ void bgp_static_delete(struct bgp *bgp)
 					assert(rm);
 				}
 
-				bgp_table_finish(&table);
-				bgp_dest_set_bgp_table_info(dest, NULL);
-				dest = bgp_dest_unlock_node(dest);
+				dest = bgp_dest_table_detach(dest);
 				assert(dest);
 			} else {
 				bgp_static = bgp_dest_get_bgp_static_info(dest);
