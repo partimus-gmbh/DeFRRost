@@ -21,7 +21,9 @@
  *   (or it has none) and it has an RD; else it is kept apart with the
  *   reason shown (show bgp l2vpn evpn vni [N] json: modelReason,
  *   rdConflict). A refused object asks zebra for a replay of itself when
- *   what refused it changes.
+ *   what refused it changes. An object that goes live asks for its replay
+ *   where bgpd may have dropped what zebra sent of it since its last
+ *   request: zebra sends its MACs and neighbors once.
  * - The RD index of an auto RD is claimed by the object: the
  *   rd/auto-index, else the VNI. A configured type-1 RD of the router-id
  *   claims its number too. An index another holder has
@@ -30,8 +32,11 @@
  * - The replay: a full replay is asked at
  *   connect and when EVPN goes on, never while EVPN is off in bgpd (the
  *   request waits for the base instance and the domain); a request zebra
- *   answered "not ready" is kept by zebra and not sent again. An object
- *   a commit declares while EVPN was on already is asked for alone.
+ *   answered "not ready" is kept by zebra and not sent again. Each request
+ *   has an id and its DONE names it: only the DONE of the last full
+ *   request ends the full replay, and an object's replay is pending until
+ *   the DONE of its own last request. An object a commit declares while
+ *   EVPN was on already is asked for alone.
  */
 
 #ifndef _FRR_BGP_MODEL_EVPN_H
@@ -97,6 +102,13 @@ extern void bgp_model_evpn_vrf_away(struct bgp *bgp_vrf);
 extern void bgp_model_evpn_vrf_back(struct bgp *bgp_vrf);
 
 /*
+ * bgpd learnt the id of vrf (model mode, any VRF, with or without an
+ * instance): a bridge domain refused because zebra's add named a VRF id
+ * bgpd did not know yet asks for its replay again.
+ */
+extern void bgp_model_evpn_vrf_known(const struct vrf *vrf);
+
+/*
  * The index of the auto RD of the IP-VRF of bgp_vrf, both modes: classic,
  * the instance's dynamic index (vrf_rd_id); model, the index the IP-VRF
  * object claims (rd auto-index, else the L3VNI), 0 while another holder
@@ -125,7 +137,8 @@ extern void bgp_model_evpn_replay_done(uint8_t scope, vni_t vni, uint32_t id);
  * zebra ended a full replay (scope all) with ready and the request's id:
  * true when bgpd takes it (the SYNC, then the sweep); false
  * for a "not ready" answer (zebra keeps the request and replays when its
- * EVPN goes on).
+ * EVPN goes on), and for the DONE of a request a later one replaced (the
+ * later one's DONE follows).
  */
 extern bool bgp_model_evpn_replay_all_done(uint8_t ready, uint32_t id);
 
@@ -155,7 +168,8 @@ extern void bgp_model_evpn_requests(void);
  * The router-id of the EVPN instance bgp changed, before the RDs are
  * derived again: the configured RDs that are router-id:index claim or
  * give back that index, an object that loses its index stops publishing,
- * one that gets it back asks for its replay.
+ * one that gets it back asks for its replay (after the release of the
+ * commit's hold where one is held).
  */
 extern void bgp_model_evpn_router_id_changed(struct bgp *bgp);
 
