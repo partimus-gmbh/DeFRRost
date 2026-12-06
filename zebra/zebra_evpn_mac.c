@@ -488,24 +488,14 @@ static void zebra_evpn_mac_get_access_info(struct zebra_mac *mac,
 					   struct interface **p_ifp,
 					   vlanid_t *vid)
 {
-	struct zebra_vxlan_vni *vni;
-
 	/* if the mac is associated with an ES we must get the access
 	 * info from the ES
 	 */
 	if (mac->es) {
-		struct zebra_if *zif;
-
 		/* get the access port from the es */
 		*p_ifp = mac->es->zif ? mac->es->zif->ifp : NULL;
 		/* get the vlan from the EVPN */
-		if (mac->zevpn->vxlan_if) {
-			zif = mac->zevpn->vxlan_if->info;
-			vni = zebra_vxlan_if_vni_find(zif, mac->zevpn->vni);
-			*vid = vni->access_vlan;
-		} else {
-			*vid = 0;
-		}
+		*vid = zebra_evpn_fdb_vid(mac->zevpn);
 	} else {
 		*vid = mac->fwd_info.local.vid;
 		*p_ifp = if_lookup_by_index_per_ns(zebra_ns_get(), mac->fwd_info.local.ifindex);

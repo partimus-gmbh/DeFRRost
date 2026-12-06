@@ -160,6 +160,13 @@ int zebra_evpn_del(struct zebra_evpn *zevpn);
  * An FDB entry without a VLAN would apply to every VLAN left on the port.
  */
 bool zebra_evpn_vlan_unmapped(const struct zebra_evpn *zevpn);
+/*
+ * The VLAN of the kernel's FDB entries of zevpn on the ports of its bridge:
+ * the VNI's access VLAN on a VLAN-aware bridge, 0 on a bridge without VLAN
+ * filtering. There the kernel learns and keeps every entry without a VLAN,
+ * and a delete that names the access VLAN finds nothing.
+ */
+vlanid_t zebra_evpn_fdb_vid(const struct zebra_evpn *zevpn);
 int zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn);
 int zebra_evpn_send_del_to_client(struct zebra_evpn *zevpn);
 struct zebra_vtep *zebra_evpn_vtep_find(struct zebra_evpn *zevpn, struct ipaddr *vtep_ip);
