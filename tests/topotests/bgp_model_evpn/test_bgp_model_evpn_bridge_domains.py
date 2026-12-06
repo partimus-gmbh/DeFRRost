@@ -619,14 +619,33 @@ def test_rd_index_conflict_with_es_fragment(tgen):
 def test_svi_moved_to_another_vrf_and_back(tgen):
     """br200, the SVI of bd200, leaves VRF RED: zebra's add names another
     VRF than the tenant's, bd200 is not published (modelReason wrong VRF,
-    r2 loses r1 in 200); back in RED, zebra's add makes it live again."""
+    r2 loses r1 in 200 and the RT-2 of a silent host behind br200); back in
+    RED, zebra's add makes it live again and its replay brings the silent
+    host, whose bridge entry never changed: r2 has its RT-2 again."""
     r1 = tgen.gears["r1"]
+    silent = "00:00:5e:00:53:22"
+
+    def rt2_of_host(rds):
+        def check():
+            got = sorted(r1_routes_at_r2(tgen, "macip", silent))
+            return None if got == rds else "the host's RT-2 under %s" % got
+
+        return check
+
+    r1.cmd_raises("ip link add dummy200 type dummy")
+    r1.cmd_raises("ip link set dummy200 master br200")
+    r1.cmd_raises("ip link set dummy200 up")
+    r1.cmd_raises("bridge fdb add %s dev dummy200 master static" % silent)
+    expect(rt2_of_host(["10.0.0.1:200"]), "the silent host of br200 is not at r2")
     r1.cmd_raises("ip link set br200 nomaster")
     expect(vni_has(r1, 200, inKernel="False", modelReason="wrong VRF"), "bd200 live")
     expect(r1_vtep_at_r2(tgen, 200, False), "r1 stays a VTEP of 200 at r2")
+    expect(rt2_of_host([]), "the silent host stays at r2")
     r1.cmd_raises("ip link set br200 master RED")
     expect(vni_has(r1, 200, inKernel="True", modelReason="none"), "bd200 not back")
     expect(r1_vtep_at_r2(tgen, 200, True), "r1 is no VTEP of 200 at r2 again")
+    expect(rt2_of_host(["10.0.0.1:200"]), "the silent host is not back at r2")
+    r1.cmd_raises("ip link del dummy200")
 
 
 def test_device_deleted_and_made_again(tgen):

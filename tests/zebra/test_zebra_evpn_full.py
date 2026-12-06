@@ -11,14 +11,17 @@ class TestZebraEvpnFull(frrtest.TestMultiOut):
 
 # the cases of test_zebra_evpn_full.c, in the order it runs them
 CASES = [
-    "a request after the read sent its adds: one more read, both DONEs after it",
+    "a request after the read sent its adds: one more read, its DONE after it",
     "a request received before the read sent its adds joins it",
     "a request with no read running starts one",
     "a request while a read for another client runs: one more read",
     "a request during the extra read: one more read again",
+    "a request under a steady stream of requests gets its DONE after its read",
     "the requests kept while EVPN was off join the read when it goes on",
     "EVPN off while a read runs: the waiting requests parked",
     "the client of the running read goes: its requests go",
+    "the kernel reads of an aborted read end unseen in the next read",
+    "only the running read's own kernel reads count, with their retries",
 ]
 
 for case in CASES:

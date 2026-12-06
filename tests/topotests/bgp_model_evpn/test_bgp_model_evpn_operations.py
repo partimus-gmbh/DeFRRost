@@ -20,13 +20,15 @@ operation, seen at the classic VTEP r2 where they show there:
 - a bridge domain declared while r1's zebra is stopped, then zebra
   started;
 - the whole tree written and every daemon of r1 started cold, then zebra
-  alone, bgpd alone and mgmtd restarted: r2 sees what it saw live;
+  alone, bgpd alone and mgmtd restarted: r2 sees what it saw live, the
+  RT-2 of a silent host included;
 - the domain of the neighbor's EVPN family named and unset (r2's session
   and routes unchanged), and a domain that does not exist refused.
 
 r1 has the tenant RED with br100, br200 and br300 in VRF RED (VNIs 100,
 200, 300). h1 sits on r1-eth1 in br100, h3 on hostbond1 (an Ethernet
-segment) in br200, h2 on r2-eth1 in r2's br100.
+segment) in br200, h2 on r2-eth1 in r2's br100. A host that never sends
+sits behind r1-eth1 too: a static entry of r1's br100.
 
 The tests run in order and each starts from the state the one before left.
 """
@@ -54,6 +56,8 @@ L3VPN = ROOT + "/l3vpn[name='RED']"
 NEIGHBOR = BGP + "/neighbor[address='192.168.1.2']"
 # the MAC that h1 and h2 both use for the detection of a duplicate
 MOVING_MAC = "00:00:5e:00:53:31"
+# a host behind r1 that never sends: a static entry of br100, it never ages out
+SILENT_MAC = "00:00:5e:00:53:41"
 EAD_ES_TAG = "[1]:[4294967295]:"
 EAD_EVI_TAG = "[1]:[0]:"
 
@@ -154,6 +158,7 @@ def tgen(request):
         add_vni(r1, vni, "RED")
         add_vni(r2, vni)
     r1.cmd_raises("ip link set r1-eth1 master br100")
+    r1.cmd_raises("bridge fdb add %s dev r1-eth1 master static" % SILENT_MAC)
     r2.cmd_raises("ip link set r2-eth1 master br100")
     r1.cmd_raises("ip link add hostbond1 type bond mode active-backup")
     r1.cmd_raises("ip link set r1-eth2 down")
@@ -183,10 +188,11 @@ def expect(check, what, count=60, wait=1):
 
 
 def r1_routes_at_r2(tgen, kind):
-    """r1's routes of type kind (multicast, ead) in r2's EVPN table:
-    {rd: [(prefix, extended communities)]}, the routes with r1's VTEP
-    address as next hop. Not by the prefix: an EAD route's prefix carries
-    no VTEP address (r2 shows 0.0.0.0 there)."""
+    """r1's routes of type kind (multicast, macip, ead) in r2's EVPN
+    table: {rd: [(prefix, extended communities)]}, the paths with r1's
+    VTEP address as next hop, the communities of those paths only. Not by
+    the prefix: an EAD route's prefix carries no VTEP address (r2 shows
+    0.0.0.0 there)."""
     out = tgen.gears["r2"].vtysh_cmd(
         "show bgp l2vpn evpn route type %s json" % kind, isjson=True
     )
@@ -195,10 +201,25 @@ def r1_routes_at_r2(tgen, kind):
         if not isinstance(entry, dict):
             continue
         for prefix, routes in entry.items():
-            if not prefix.startswith("[") or LO["r1"] not in nexthops_of(routes):
+            if not prefix.startswith("["):
                 continue
-            found.setdefault(rd, []).append((prefix, sorted(ecoms_of(routes))))
+            mine = [p for p in paths_of(routes) if LO["r1"] in nexthops_of(p)]
+            if not mine:
+                continue
+            ecoms = sorted(e for p in mine for e in ecoms_of(p))
+            found.setdefault(rd, []).append((prefix, ecoms))
     return found
+
+
+def paths_of(routes):
+    "The paths of a prefix of the EVPN table: each path once, whatever list holds it."
+    paths = []
+    for item in routes.get("paths", []) if isinstance(routes, dict) else []:
+        if isinstance(item, list):
+            paths += [p for p in item if isinstance(p, dict)]
+        elif isinstance(item, dict):
+            paths.append(item)
+    return paths
 
 
 def nexthops_of(node):
@@ -289,9 +310,11 @@ def backends(r1, names, present=True):
 
 def r1_view(tgen):
     """What r2 holds of r1 (its RT-3 routes by RD with their extended
-    communities) and r1's bgpd on each declared VNI (RD, route targets,
-    live): the state a cold start and a restart must give again. Not the
-    RT-2 routes: the MACs the bridges learnt age out on their own."""
+    communities, the RT-2 of the silent host) and r1's bgpd on each
+    declared VNI (RD, route targets, live): the state a cold start and a
+    restart must give again. Of the RT-2 routes the silent host's: the
+    MACs the bridges learnt age out on their own, a static entry does not,
+    and zebra sends it only in a replay."""
     r1 = tgen.gears["r1"]
     vnis = {}
     for vni in (100, 200, 300):
@@ -303,8 +326,13 @@ def r1_view(tgen):
                 sorted(out.get("exportRts", [])),
                 out.get("inKernel"),
             )
+    macip = {
+        rd: [r for r in routes if SILENT_MAC in r[0]]
+        for rd, routes in r1_routes_at_r2(tgen, "macip").items()
+    }
     return {
         "multicast": r1_routes_at_r2(tgen, "multicast"),
+        "macip": {rd: routes for rd, routes in macip.items() if routes},
         "vnis": vnis,
     }
 
@@ -430,8 +458,11 @@ class Mover:
 def test_duplicate_address_detection(tgen):
     """The domain's duplicate address detection with a MAC that moves
     between h1 (r1) and h2 (r2): on with max-moves 2, r1's zebra holds it
-    as a duplicate; off, never after as many moves; unset (enable, 5 moves
-    in 180 s), a duplicate after more moves than 5."""
+    as a duplicate after three moves, the first of which only starts the
+    detection window (zebra_evpn_dup_addr_detect_for_mac()): a zebra with
+    the default of 5 counts 2 there and fails it; off, never after six
+    moves; unset (enable, 5 moves in 180 s), a duplicate after more moves
+    than 5."""
     r1 = tgen.gears["r1"]
     dad = DOMAIN + "/evpn/duplicate-address-detection"
     for host in ("h1", "h2"):
@@ -457,10 +488,10 @@ def test_duplicate_address_detection(tgen):
         ),
     )
     start()
-    mover.moves(6, True)
+    mover.moves(3, True)
     expect(
         lambda: None if duplicate_at_r1(r1) else "no duplicate",
-        "detection on: no duplicate",
+        "detection on: no duplicate at max-moves 2",
     )
 
     edits_ok(
@@ -576,15 +607,19 @@ def test_multihoming_ead_es_route_target(tgen):
 
 
 def test_vxlan_admin_state(tgen):
-    """The domain's vxlan admin-state disable: zebra admits no VNI, r2
-    loses r1's RT-3 and r1's VNIs are not live; enable: back; unset (the
-    schema's enable): stays."""
+    """The domain's vxlan admin-state disable: zebra admits no VNI, bgpd's
+    EVPN is off (it reads the admin state from the tree), r2 loses r1's
+    RT-3 and r1's bgpd holds no VNI; enable: back; unset (the schema's
+    enable): stays."""
     r1 = tgen.gears["r1"]
     state = DOMAIN + "/vxlan/admin-state"
     both = ["10.0.0.1:100", "10.0.0.1:200"]
     edit_ok(r1, "merge", ROOT, domain_data(vxlan={"admin-state": "disable"}))
     expect(rt3_rds(tgen, []), "admin-state disable")
-    expect(vni_has(r1, 100, inKernel="False"), "VNI 100 live with admin-state disable")
+    expect(
+        lambda: None if "vni" not in bgp_vni(r1, 100) else bgp_vni(r1, 100),
+        "bgpd holds VNI 100 with admin-state disable",
+    )
     edit_ok(r1, "merge", ROOT, domain_data(vxlan={"admin-state": "enable"}))
     expect(rt3_rds(tgen, both), "admin-state enable")
     expect(
@@ -711,6 +746,12 @@ def test_cold_start_against_live_edit(tgen):
     edit_ok(r1, "replace", ROOT, FULL_TREE)
     expect(rt3_rds(tgen, ["65000:7", "10.0.0.1:9"]), "the live tree at r2")
     expect(r1_vtep_at_r2(tgen, 300, False), "bd300 floods by RT-3")
+    expect(
+        lambda: None
+        if list(r1_view(tgen)["macip"]) == ["65000:7"]
+        else r1_view(tgen)["macip"],
+        "the silent host is not at r2 under bd100's RD",
+    )
     LIVE["view"] = r1_view(tgen)
     assert "[OK]" in r1.vtysh_cmd("write memory")
     restarted(tgen, daemons_of(r1), True)
