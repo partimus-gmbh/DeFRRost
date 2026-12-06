@@ -406,6 +406,11 @@ extern int vty_json_no_pretty(struct vty *vty, struct json_object *json);
 void vty_json_key(struct vty *vty, const char *key, bool *first_key);
 void vty_json_close(struct vty *vty, bool first_key);
 extern void vty_json_empty(struct vty *vty, struct json_object *json);
+/* Answer of a show command that refuses its arguments: "% <msg>" in the text
+ * form, {"warning": "<msg>"} for JSON, so that a caller that asked for JSON
+ * gets JSON on this path too. Returns CMD_WARNING.
+ */
+extern int vty_show_refuse(struct vty *vty, bool use_json, const char *format, ...) PRINTFRR(3, 4);
 /* post fd to be passed to the vtysh client
  * fd is owned by the VTY code after this and will be closed when done
  */

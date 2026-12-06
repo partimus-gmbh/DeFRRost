@@ -395,6 +395,27 @@ void vty_json_empty(struct vty *vty, struct json_object *json)
 	vty_json(vty, jsonobj);
 }
 
+int vty_show_refuse(struct vty *vty, bool use_json, const char *format, ...)
+{
+	char msg[256];
+	va_list args;
+	json_object *json;
+
+	va_start(args, format);
+	vsnprintfrr(msg, sizeof(msg), format, args);
+	va_end(args);
+
+	if (!use_json) {
+		vty_out(vty, "%% %s\n", msg);
+		return CMD_WARNING;
+	}
+
+	json = json_object_new_object();
+	json_object_string_add(json, "warning", msg);
+	vty_json(vty, json);
+	return CMD_WARNING;
+}
+
 /* Output current time to the vty. */
 void vty_time_print(struct vty *vty, int cr)
 {

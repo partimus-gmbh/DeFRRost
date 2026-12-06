@@ -2947,10 +2947,8 @@ DEFPY(show_evpn_es,
 	bool uj = !!json;
 
 	if (esi_str) {
-		if (!str_to_esi(esi_str, &esi)) {
-			vty_out(vty, "%% Malformed ESI\n");
-			return CMD_WARNING;
-		}
+		if (!str_to_esi(esi_str, &esi))
+			return vty_show_refuse(vty, uj, "Malformed ESI");
 		zebra_evpn_es_show_esi(vty, uj, &esi);
 	} else {
 		if (detail)
@@ -3025,10 +3023,8 @@ DEFPY(show_evpn_access_vlan, show_evpn_access_vlan_cmd,
 				}
 			}
 		}
-		if (!found) {
-			vty_out(vty, "%% Can't find interface %s\n", if_name);
-			return CMD_WARNING;
-		}
+		if (!found)
+			return vty_show_refuse(vty, uj, "Can't find interface %s", if_name);
 	} else {
 		if (detail)
 			zebra_evpn_acc_vl_show_detail(vty, uj);
@@ -3107,10 +3103,8 @@ DEFUN (show_evpn_rmac_vni_mac,
 	bool uj = use_json(argc, argv);
 
 	l3vni = strtoul(argv[4]->arg, NULL, 10);
-	if (!prefix_str2mac(argv[6]->arg, &mac)) {
-		vty_out(vty, "%% Malformed MAC address\n");
-		return CMD_WARNING;
-	}
+	if (!prefix_str2mac(argv[6]->arg, &mac))
+		return vty_show_refuse(vty, uj, "Malformed MAC address");
 	zebra_vxlan_print_specific_rmac_l3vni(vty, l3vni, &mac, uj);
 	return CMD_SUCCESS;
 }
@@ -3168,11 +3162,8 @@ DEFUN (show_evpn_nh_vni_ip,
 	bool uj = use_json(argc, argv);
 
 	l3vni = strtoul(argv[4]->arg, NULL, 10);
-	if (str2ipaddr(argv[6]->arg, &ip) != 0) {
-		if (!uj)
-			vty_out(vty, "%% Malformed Neighbor address\n");
-		return CMD_WARNING;
-	}
+	if (str2ipaddr(argv[6]->arg, &ip) != 0)
+		return vty_show_refuse(vty, uj, "Malformed Neighbor address");
 	zebra_vxlan_print_specific_nh_l3vni(vty, l3vni, &ip, uj);
 
 	return CMD_SUCCESS;
@@ -3192,11 +3183,8 @@ DEFUN_HIDDEN (show_evpn_nh_svd_ip,
 	struct ipaddr ip;
 	bool uj = use_json(argc, argv);
 
-	if (str2ipaddr(argv[5]->arg, &ip) != 0) {
-		if (!uj)
-			vty_out(vty, "%% Malformed Neighbor address\n");
-		return CMD_WARNING;
-	}
+	if (str2ipaddr(argv[5]->arg, &ip) != 0)
+		return vty_show_refuse(vty, uj, "Malformed Neighbor address");
 	zebra_vxlan_print_specific_nh_l3vni(vty, 0, &ip, uj);
 
 	return CMD_SUCCESS;
@@ -3353,11 +3341,8 @@ DEFPY (show_evpn_mac_vni_all_vtep,
 			ipaddr_set_v6(&vtep_ip, &ip->sin6.sin6_addr);
 	}
 
-	if (IS_IPADDR_NONE(&vtep_ip)) {
-		if (!uj)
-			vty_out(vty, "%% Malformed VTEP IP address\n");
-		return CMD_WARNING;
-	}
+	if (IS_IPADDR_NONE(&vtep_ip))
+		return vty_show_refuse(vty, uj, "Malformed VTEP IP address");
 	zvrf = zebra_vrf_get_evpn();
 	assert(zvrf);
 
@@ -3386,10 +3371,8 @@ DEFUN (show_evpn_mac_vni_mac,
 	bool uj = use_json(argc, argv);
 
 	vni = strtoul(argv[4]->arg, NULL, 10);
-	if (!prefix_str2mac(argv[6]->arg, &mac)) {
-		vty_out(vty, "%% Malformed MAC address\n");
-		return CMD_WARNING;
-	}
+	if (!prefix_str2mac(argv[6]->arg, &mac))
+		return vty_show_refuse(vty, uj, "Malformed MAC address");
 	zvrf = zebra_vrf_get_evpn();
 	zebra_vxlan_print_specific_mac_vni(vty, zvrf, vni, &mac, uj);
 	return CMD_SUCCESS;
@@ -3419,11 +3402,8 @@ DEFPY (show_evpn_mac_vni_vtep,
 			ipaddr_set_v6(&vtep_ip, &ip->sin6.sin6_addr);
 	}
 
-	if (IS_IPADDR_NONE(&vtep_ip)) {
-		if (!uj)
-			vty_out(vty, "%% Malformed VTEP IP address\n");
-		return CMD_WARNING;
-	}
+	if (IS_IPADDR_NONE(&vtep_ip))
+		return vty_show_refuse(vty, uj, "Malformed VTEP IP address");
 
 	zvrf = zebra_vrf_get_evpn();
 	zebra_vxlan_print_macs_vni_vtep(vty, zvrf, vni, &vtep_ip, uj);
@@ -3583,11 +3563,8 @@ DEFUN (show_evpn_neigh_vni_neigh,
 	bool uj = use_json(argc, argv);
 
 	vni = strtoul(argv[4]->arg, NULL, 10);
-	if (str2ipaddr(argv[6]->arg, &ip) != 0) {
-		if (!uj)
-			vty_out(vty, "%% Malformed Neighbor address\n");
-		return CMD_WARNING;
-	}
+	if (str2ipaddr(argv[6]->arg, &ip) != 0)
+		return vty_show_refuse(vty, uj, "Malformed Neighbor address");
 	zvrf = zebra_vrf_get_evpn();
 	zebra_vxlan_print_specific_neigh_vni(vty, zvrf, vni, &ip, uj);
 	return CMD_SUCCESS;
@@ -3619,11 +3596,8 @@ DEFPY (show_evpn_neigh_vni_vtep,
 		SET_IPADDR_NONE(&vtep_ip);
 	}
 
-	if (IS_IPADDR_NONE(&vtep_ip)) {
-		if (!uj)
-			vty_out(vty, "%% Malformed VTEP IP address\n");
-		return CMD_WARNING;
-	}
+	if (IS_IPADDR_NONE(&vtep_ip))
+		return vty_show_refuse(vty, uj, "Malformed VTEP IP address");
 
 	zvrf = zebra_vrf_get_evpn();
 	zebra_vxlan_print_neigh_vni_vtep(vty, zvrf, vni, &vtep_ip, uj);
