@@ -5951,9 +5951,6 @@ stream_failure:
  * This also informs the setting for BUM handling at the time this change
  * occurs; it is relevant only when specifying "learn".
  */
-/* Retries of a failed full read of the replay, a dump the kernel cut short. */
-#define ZEBRA_EVPN_REPLAY_READ_RETRIES 3
-
 /*
  * EVPN_REPLAY_DONE, body: uint8 complete, uint8 scope, uint32 vni (0 for scope all), uint8
  * ready (0: EVPN is off for the client, the request is kept and read when
@@ -6016,40 +6013,44 @@ static void zevpn_replay_done_send(bool complete, uint8_t scope, vni_t vni, bool
 	zevpn_dones_flush();
 }
 
-/* One full read of the replay. */
-static void zebra_vxlan_evpn_replay_read(struct zebra_vrf *zvrf, enum dplane_op_e op)
+/*
+ * One kernel read (FDB or neighbors) of the running full read, carrying
+ * the read's number: its end counts for that read only.
+ */
+static void zevpn_full_read(enum dplane_op_e op)
 {
+	uint32_t read = zevpn_book_read_id(&zevpn_full);
 	enum zebra_dplane_result res;
 
 	if (op == DPLANE_OP_FDB_READ)
-		res = dplane_fdb_read(zebra_ns_get(), true);
+		res = dplane_fdb_read(zebra_ns_get(), read);
 	else
-		res = dplane_neigh_read(zebra_ns_get(), true);
-	if (res == ZEBRA_DPLANE_REQUEST_FAILURE)
-		zvrf->evpn_replay_complete = false;
-	else
-		zvrf->evpn_replay_reads++;
+		res = dplane_neigh_read(zebra_ns_get(), read);
+	zevpn_book_read_sent(&zevpn_full, res != ZEBRA_DPLANE_REQUEST_FAILURE);
 }
 
 void zebra_vxlan_evpn_replay_read_done(const struct zebra_dplane_ctx *ctx)
 {
-	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
+	enum dplane_op_e op = dplane_ctx_get_op(ctx);
+	bool ok = dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_SUCCESS;
+	struct zebra_vrf *zvrf;
 
-	if (!zvrf || !zvrf->evpn_replay_reads || !dplane_ctx_is_evpn_replay_read(ctx))
-		return;
 	/* the read's own result comes after the entries it produced */
-	zvrf->evpn_replay_reads--;
-	if (dplane_ctx_get_status(ctx) != ZEBRA_DPLANE_REQUEST_SUCCESS) {
-		if (zvrf->evpn_replay_retries) {
-			zvrf->evpn_replay_retries--;
-			zebra_vxlan_evpn_replay_read(zvrf, dplane_ctx_get_op(ctx));
-		} else {
-			zlog_warn("EVPN replay: %s failed, BGP keeps the local MACs and neighbors it has",
-				  dplane_op2str(dplane_ctx_get_op(ctx)));
-			zvrf->evpn_replay_complete = false;
-		}
+	switch (zevpn_book_read_done(&zevpn_full, dplane_ctx_get_evpn_replay_read(ctx), ok)) {
+	case ZEVPN_BOOK_READ_OTHER:
+		return;
+	case ZEVPN_BOOK_READ_OK:
+		break;
+	case ZEVPN_BOOK_READ_RETRY:
+		zevpn_full_read(op);
+		break;
+	case ZEVPN_BOOK_READ_FAILED:
+		zlog_warn("EVPN replay: %s failed, BGP keeps the local MACs and neighbors it has",
+			  dplane_op2str(op));
+		break;
 	}
-	if (zvrf->evpn_replay_reads == 0)
+	zvrf = zebra_vrf_get_evpn();
+	if (zvrf && zevpn_book_reads_done(&zevpn_full))
 		zevpn_full_done(zvrf);
 }
 
@@ -6223,18 +6224,16 @@ static void zevpn_retire(struct zebra_evpn *zevpn, const char *why)
 static void zevpn_retire_unadmitted(struct zebra_vrf *zvrf, bool reowned)
 {
 	struct zebra_evpn **zevpns = NULL, **zevpnp;
-	const vni_t *v;
 	bool moved;
 
 	hash_iterate(zvrf->evpn_table, zevpn_collect, &zevpns);
 	darr_foreach_p (zevpns, zevpnp) {
 		struct zebra_evpn *zevpn = *zevpnp;
 
-		moved = false;
-		if (reowned)
-			darr_foreach_p (zevpn_reowned, v)
-				if (*v == zevpn->vni)
-					moved = true;
+		/* zevpn_reowned is in the order of the declarations: by VNI */
+		moved = reowned && darr_len(zevpn_reowned) &&
+			bsearch(&zevpn->vni, zevpn_reowned, darr_len(zevpn_reowned),
+				sizeof(*zevpn_reowned), zevpn_vni_cmp);
 		if (!zebra_evpn_vni_admitted(zevpn->vni))
 			zevpn_retire(zevpn, "is not admitted");
 		else if (moved)
@@ -6273,12 +6272,9 @@ static void zevpn_full_run(struct zebra_vrf *zvrf)
 	 * kernel's tables. BGP learns that the replay is complete
 	 * once both are processed.
 	 */
-	zvrf->evpn_replay_reads = 0;
-	zvrf->evpn_replay_retries = ZEBRA_EVPN_REPLAY_READ_RETRIES;
-	zvrf->evpn_replay_complete = true;
-	zebra_vxlan_evpn_replay_read(zvrf, DPLANE_OP_FDB_READ);
-	zebra_vxlan_evpn_replay_read(zvrf, DPLANE_OP_NEIGH_READ);
-	if (!zvrf->evpn_replay_reads)
+	zevpn_full_read(DPLANE_OP_FDB_READ);
+	zevpn_full_read(DPLANE_OP_NEIGH_READ);
+	if (zevpn_book_reads_done(&zevpn_full))
 		zevpn_full_done(zvrf);
 }
 
@@ -6295,20 +6291,21 @@ static void zevpn_full_start(struct zebra_vrf *zvrf)
 		zevpn_full_run(zvrf);
 }
 
-/* The read ended: one more read where the book says so, else the DONEs. */
+/*
+ * The read ended: the DONEs of the requests it answers, then one more read
+ * where requests wait for a later one.
+ */
 static void zevpn_full_done(struct zebra_vrf *zvrf)
 {
 	uint32_t *ids = NULL;
 	const uint32_t *id;
+	bool more = zevpn_book_end(&zevpn_full, &ids);
 
-	if (zevpn_book_end(&zevpn_full, &ids)) {
-		zevpn_full_run(zvrf);
-		return;
-	}
 	darr_foreach_p (ids, id)
-		zevpn_replay_done_send(zvrf->evpn_replay_complete, ZAPI_EVPN_REPLAY_ALL, 0, true,
-				       *id);
+		zevpn_replay_done_send(zevpn_full.complete, ZAPI_EVPN_REPLAY_ALL, 0, true, *id);
 	darr_free(ids);
+	if (more)
+		zevpn_full_run(zvrf);
 }
 
 /* The replay nobody asked for that EVPN going on starts (as the classic flag set does). */
@@ -6430,7 +6427,7 @@ static void zevpn_replays_flush(void)
 /*
  * The full read stops: EVPN went off (its waiting requests answered "not
  * ready" and kept, park), or the client it read for is gone (dropped).
- * Reads still in flight end unseen (evpn_replay_reads is 0).
+ * Its kernel reads still in flight end unseen: they carry its number.
  */
 static void zevpn_full_abort(bool park)
 {
@@ -6452,7 +6449,6 @@ static void zevpn_full_abort(bool park)
 static void zevpn_went_off(struct zebra_vrf *zvrf)
 {
 	zevpn_full_abort(true);
-	zvrf->evpn_replay_reads = 0;
 	zvrf->evpn_replay_sync = false;
 
 	hash_iterate(zvrf->evpn_table, zevpn_send_del_all, NULL);
@@ -7010,7 +7006,6 @@ void zebra_vxlan_advertise_all_vni(ZAPI_HANDLER_ARGS)
 	} else {
 		zevpn_flag_client = NULL;
 		zevpn_full_abort(true);
-		zvrf->evpn_replay_reads = 0;
 		zvrf->evpn_replay_sync = false;
 
 		/* Cleanup VTEPs for all EVPNs - uninstall from

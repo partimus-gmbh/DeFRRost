@@ -129,13 +129,7 @@ struct zebra_vrf {
 	 */
 	int advertise_all_vni;
 
-	/* Full kernel reads of the EVPN replay to BGP still outstanding, the
-	 * retries of failed ones left, whether all of them succeeded, and
-	 * whether BGP waits for the echo of its replay (EVPN_REPLAY_SYNC)
-	 */
-	uint8_t evpn_replay_reads;
-	uint8_t evpn_replay_retries;
-	bool evpn_replay_complete;
+	/* whether BGP waits for the echo of its replay (EVPN_REPLAY_SYNC) */
 	bool evpn_replay_sync;
 
 	/* l3-vni info */
