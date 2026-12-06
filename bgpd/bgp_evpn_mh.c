@@ -1785,7 +1785,7 @@ static void bgp_evpn_path_es_unlink(struct bgp_path_es_info *es_info)
 	pi = es_info->pi;
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_RT))
 		zlog_debug("vni %u path %pFX unlinked from es %s", es_info->vni,
-			   &pi->net->rn->p, es->esi_str);
+			   bgp_dest_get_prefix(pi->net), es->esi_str);
 
 	if (es_info->vni)
 		list_delete_node(es->macip_evi_path_list,
@@ -1843,7 +1843,7 @@ void bgp_evpn_path_es_link(struct bgp_path_info *pi, vni_t vni, const esi_t *esi
 	bgp_evpn_path_es_unlink(es_info);
 
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_RT))
-		zlog_debug("vni %u path %pFX linked to es %s", vni, &pi->net->rn->p,
+		zlog_debug("vni %u path %pFX linked to es %s", vni, bgp_dest_get_prefix(pi->net),
 			   es->esi_str);
 
 	/* link mac-ip path to the new destination ES */
@@ -1857,13 +1857,17 @@ void bgp_evpn_path_es_link(struct bgp_path_info *pi, vni_t vni, const esi_t *esi
 
 static bool bgp_evpn_is_macip_path(struct bgp_path_info *pi)
 {
-	struct prefix_evpn *evp;
+	const struct prefix_evpn *evp;
 
 	/* Only MAC-IP routes need to be linked (MAC-only routes can be
 	 * skipped) as these lists are maintained for managing
-	 * host routes in the tenant VRF
+	 * host routes in the tenant VRF. A path that is no longer in a
+	 * table (no destination) stays on the lists until it is freed and
+	 * is no route to act on.
 	 */
-	evp = (struct prefix_evpn *)&pi->net->rn->p;
+	evp = (const struct prefix_evpn *)bgp_dest_get_prefix(pi->net);
+	if (!evp)
+		return false;
 	return is_evpn_prefix_ipaddr_v4(evp) || is_evpn_prefix_ipaddr_v6(evp);
 }
 
@@ -1897,9 +1901,8 @@ bgp_evpn_es_path_update_on_es_vrf_chg(struct bgp_evpn_es_vrf *es_vrf,
 			continue;
 
 		if (BGP_DEBUG(evpn_mh, EVPN_MH_RT))
-			zlog_debug(
-				"update path %pFX linked to es %s on vrf chg",
-				&pi->net->rn->p, es->esi_str);
+			zlog_debug("update path %pFX linked to es %s on vrf chg",
+				   bgp_dest_get_prefix(pi->net), es->esi_str);
 		bgp_evpn_route_entry_install_if_vrf_match(es_vrf->bgp_vrf, pi,
 							  1);
 	}
@@ -2344,20 +2347,19 @@ static void bgp_evpn_mac_update_on_es_oper_chg(struct bgp_evpn_es *es)
 			continue;
 
 		if (BGP_DEBUG(evpn_mh, EVPN_MH_RT))
-			zlog_debug(
-				"update path %d %pFX linked to es %s on oper chg",
-				es_info->vni, &pi->net->rn->p, es->esi_str);
+			zlog_debug("update path %d %pFX linked to es %s on oper chg", es_info->vni,
+				   bgp_dest_get_prefix(pi->net), es->esi_str);
 
 		bgp_evpn_update_type2_route_entry(bgp, vpn, pi->net, pi,
 						  __func__);
 	}
 }
 
+/* A received path in a table (a path without a destination is no route) */
 static bool bgp_evpn_is_valid_bgp_path(struct bgp_path_info *pi)
 {
-	return (CHECK_FLAG(pi->flags, BGP_PATH_VALID)
-		&& pi->type == ZEBRA_ROUTE_BGP
-		&& pi->sub_type == BGP_ROUTE_NORMAL);
+	return (pi->net && CHECK_FLAG(pi->flags, BGP_PATH_VALID) && pi->type == ZEBRA_ROUTE_BGP &&
+		pi->sub_type == BGP_ROUTE_NORMAL);
 }
 
 /* If an ES is no longer local (or becomes local) we need to re-install
@@ -2394,10 +2396,9 @@ static void bgp_evpn_mac_update_on_es_local_chg(struct bgp_evpn_es *es,
 			continue;
 
 		if (BGP_DEBUG(evpn_mh, EVPN_MH_RT))
-			zlog_debug(
-				"update path %pFX linked to es %s on chg to %s",
-				&pi->net->rn->p, es->esi_str,
-				is_local ? "local" : "non-local");
+			zlog_debug("update path %pFX linked to es %s on chg to %s",
+				   bgp_dest_get_prefix(pi->net), es->esi_str,
+				   is_local ? "local" : "non-local");
 
 		bgp_attr_dup_into(&attr_tmp, pi->attr);
 		es_flags = bgp_attr_get_es_flags(&attr_tmp);
@@ -5120,18 +5121,14 @@ static void bgp_evpn_path_nh_unlink(struct bgp_path_evpn_nh_info *nh_info)
 {
 	struct bgp_evpn_nh *nh = nh_info->nh;
 	struct bgp_path_info *pi;
-	char prefix_buf[PREFIX_STRLEN];
 
 	if (!nh)
 		return;
 
 	pi = nh_info->pi;
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_RT))
-		zlog_debug("path %s unlinked from %s nh %s pathcount %u",
-			   pi->net ? prefix2str(&pi->net->rn->p, prefix_buf,
-						sizeof(prefix_buf))
-				   : "",
-			   nh->bgp_vrf->name_pretty, nh->nh_str,
+		zlog_debug("path %pFX unlinked from %s nh %s pathcount %u",
+			   bgp_dest_get_prefix(pi->net), nh->bgp_vrf->name_pretty, nh->nh_str,
 			   listcount(nh->pi_list));
 
 	list_delete_node(nh->pi_list, &nh_info->nh_listnode);
@@ -5163,8 +5160,8 @@ static void bgp_evpn_path_nh_link(struct bgp *bgp_vrf, struct bgp_path_info *pi)
 
 	if (!bgp_vrf->evpn_nh_table) {
 		if (BGP_DEBUG(evpn_mh, EVPN_MH_RT))
-			zlog_debug("path %pFX linked to %s failed",
-				   &pi->net->rn->p, bgp_vrf->name_pretty);
+			zlog_debug("path %pFX linked to %s failed", bgp_dest_get_prefix(pi->net),
+				   bgp_vrf->name_pretty);
 		return;
 	}
 
@@ -5214,8 +5211,8 @@ static void bgp_evpn_path_nh_link(struct bgp *bgp_vrf, struct bgp_path_info *pi)
 
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_RT))
 		zlog_debug("path %pFX linked to %s nh %s pathcount %u",
-			   &pi->net->rn->p, nh->bgp_vrf->name_pretty,
-			   nh->nh_str, listcount(nh->pi_list));
+			   bgp_dest_get_prefix(pi->net), nh->bgp_vrf->name_pretty, nh->nh_str,
+			   listcount(nh->pi_list));
 
 	/* link mac-ip path to the new nh */
 	nh_info->nh = nh;
@@ -5227,10 +5224,9 @@ static void bgp_evpn_path_nh_link(struct bgp *bgp_vrf, struct bgp_path_info *pi)
 	bgp_evpn_nh_update_ref_pi(nh);
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_ES)) {
 		if (!nh->ref_pi)
-			zlog_debug(
-				"path %pFX linked to nh %s %s with no valid pi",
-				&pi->net->rn->p, nh->bgp_vrf->name_pretty,
-				nh->nh_str);
+			zlog_debug("path %pFX linked to nh %s %s with no valid pi",
+				   bgp_dest_get_prefix(pi->net), nh->bgp_vrf->name_pretty,
+				   nh->nh_str);
 	}
 }
 
