@@ -1,0 +1,354 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * The release of the table of an RD of a two-level RIB with its RD's node
+ * once the table has no node left (bgpd/bgp_table.c), on the IPv4 VPN RIB
+ * of an instance made by hand: every RIB of the instance is an empty
+ * table, the destinations are made with bgp_afi_node_get() and their
+ * locks stand in for the paths. The release event runs on a real event
+ * loop, one event at a time. The counts of the memory types "BGP table"
+ * and "BGP node" show what is freed.
+ */
+
+#include <zebra.h>
+
+#include "frrevent.h"
+#include "linklist.h"
+#include "memory.h"
+#include "prefix.h"
+#include "printfrr.h"
+#include "privs.h"
+#include "qobj.h"
+
+#include "bgpd/bgpd.h"
+#include "bgpd/bgp_memory.h"
+#include "bgpd/bgp_network.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_table.h"
+
+/* bgpd's privileges are defined in bgp_main.c, which a test program does not link */
+struct zebra_privs_t bgpd_privs = {};
+struct event_loop *master;
+
+static struct bgp bgp;
+static size_t tables_before, nodes_before;
+
+static char case_bad[2048];
+static int failed;
+
+static void due(const char *what, long got, long want)
+{
+	size_t len = strlen(case_bad);
+
+	if (got == want)
+		return;
+	snprintfrr(case_bad + len, sizeof(case_bad) - len, "  %s: %ld, not %ld\n", what, got, want);
+}
+
+static void begin(void)
+{
+	case_bad[0] = '\0';
+}
+
+static void end(const char *name)
+{
+	if (!case_bad[0]) {
+		printf("rd table release, %s: OK\n", name);
+		return;
+	}
+	printf("rd table release, %s: failed\n%s", name, case_bad);
+	failed = 1;
+}
+
+static struct bgp_table *vpn(void)
+{
+	return bgp.rib[AFI_IP][SAFI_MPLS_VPN];
+}
+
+static struct prefix_rd rd_of(uint8_t number)
+{
+	struct prefix_rd prd = { .family = AF_UNSPEC, .prefixlen = 64 };
+
+	/* type 0: 65000:number */
+	prd.val[2] = 65000 >> 8;
+	prd.val[3] = 65000 & 0xff;
+	prd.val[7] = number;
+	return prd;
+}
+
+/* The destination of prefix under the RD number, with one lock (a path's). */
+static struct bgp_dest *dest_under(uint8_t number, const char *prefix)
+{
+	struct prefix_rd prd = rd_of(number);
+	struct prefix p;
+
+	if (str2prefix(prefix, &p) != 1)
+		abort();
+	return bgp_afi_node_get(vpn(), AFI_IP, SAFI_MPLS_VPN, &p, &prd);
+}
+
+/* The RD's node, with a lock the caller gives back; NULL if there is none. */
+static struct bgp_dest *rd_lookup(uint8_t number)
+{
+	struct prefix_rd prd = rd_of(number);
+
+	return bgp_node_lookup(vpn(), (struct prefix *)&prd);
+}
+
+static bool rd_present(uint8_t number)
+{
+	struct bgp_dest *pdest = rd_lookup(number);
+
+	if (!pdest)
+		return false;
+	bgp_dest_unlock_node(pdest);
+	return true;
+}
+
+/* The locks of the RD's table (-1: no RD), the lookup's own excepted. */
+static long rd_table_locks(uint8_t number)
+{
+	struct bgp_dest *pdest = rd_lookup(number);
+	struct bgp_table *table = bgp_dest_get_bgp_table_info(pdest);
+	long locks = table ? table->lock : -1;
+
+	if (pdest)
+		bgp_dest_unlock_node(pdest);
+	return locks;
+}
+
+/* The locks of the RD's node (-1: no RD), the lookup's own excepted. */
+static long rd_node_locks(uint8_t number)
+{
+	struct bgp_dest *pdest = rd_lookup(number);
+	long locks = pdest ? (long)bgp_dest_get_lock_count(pdest) - 1 : -1;
+
+	if (pdest)
+		bgp_dest_unlock_node(pdest);
+	return locks;
+}
+
+static long listed(void)
+{
+	return bgp_emptied_rd_tables_count(&bgp.emptied_rd_tables);
+}
+
+static long scheduled(void)
+{
+	return event_is_scheduled(bgp.t_emptied_rd_tables);
+}
+
+/* Run the release event if it is scheduled; 1 if it ran. */
+static long run_release(void)
+{
+	struct event ev;
+	bool ours;
+
+	if (!event_is_scheduled(bgp.t_emptied_rd_tables))
+		return 0;
+	while (event_fetch(master, &ev)) {
+		ours = ev.arg == &bgp;
+		event_call(&ev);
+		if (ours)
+			return 1;
+	}
+	return 0;
+}
+
+/* What a case leaves: no RD, nothing listed, the tables and nodes of the start. */
+static void nothing_left(void)
+{
+	due("the RDs of the VPN table", bgp_table_count(vpn()), 0);
+	due("the tables on the list", listed(), 0);
+	due("the release scheduled", scheduled(), 0);
+	due("the tables allocated", MTYPE_BGP_TABLE->n_alloc, tables_before);
+	due("the nodes allocated", MTYPE_BGP_NODE->n_alloc, nodes_before);
+}
+
+static void frame_init(void)
+{
+	afi_t afi;
+	safi_t safi;
+
+	memset(&bgp, 0, sizeof(bgp));
+	FOREACH_AFI_SAFI (afi, safi)
+		bgp.rib[afi][safi] = bgp_table_init(&bgp, afi, safi);
+	bgp_emptied_rd_tables_init(&bgp.emptied_rd_tables);
+	tables_before = MTYPE_BGP_TABLE->n_alloc;
+	nodes_before = MTYPE_BGP_NODE->n_alloc;
+}
+
+static void frame_fini(void)
+{
+	afi_t afi;
+	safi_t safi;
+
+	SET_FLAG(bgp.flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	bgp_rd_tables_release_stop(&bgp);
+	bgp_cleanup_routes(&bgp);
+	FOREACH_AFI_SAFI (afi, safi)
+		bgp_table_finish(&bgp.rib[afi][safi]);
+	bgp_emptied_rd_tables_fini(&bgp.emptied_rd_tables);
+}
+
+static void case_emptied_and_released(void)
+{
+	struct bgp_dest *dest;
+
+	begin();
+	dest = dest_under(1, "10.1.1.0/24");
+	due("the table's locks with a destination", rd_table_locks(1), 1);
+	due("the RD node's locks with a destination", rd_node_locks(1), 1);
+	bgp_dest_unlock_node(dest);
+	due("the RD after its last destination, before the event", rd_present(1), 1);
+	due("the tables on the list", listed(), 1);
+	due("the table's locks on the list", rd_table_locks(1), 2);
+	due("the events run", run_release(), 1);
+	due("the RD after the event", rd_present(1), 0);
+	nothing_left();
+	end("an emptied table goes with its RD's node in the event");
+}
+
+static void case_filled_again(void)
+{
+	struct bgp_dest *dest;
+
+	begin();
+	dest = dest_under(2, "10.2.1.0/24");
+	bgp_dest_unlock_node(dest);
+	dest = dest_under(2, "10.2.2.0/24");
+	due("the events run", run_release(), 1);
+	due("the RD filled again before the event", rd_present(2), 1);
+	due("the table's locks after the event", rd_table_locks(2), 1);
+	due("the RD node's locks after the event", rd_node_locks(2), 1);
+	due("the tables on the list", listed(), 0);
+	bgp_dest_unlock_node(dest);
+	due("the events run at the second emptying", run_release(), 1);
+	due("the RD after the second emptying", rd_present(2), 0);
+	nothing_left();
+	end("a table filled again before the event stays");
+}
+
+static void case_rd_node_held(void)
+{
+	struct bgp_dest *dest, *holder;
+
+	begin();
+	dest = dest_under(3, "10.3.1.0/24");
+	holder = rd_lookup(3);
+	bgp_dest_unlock_node(dest);
+	due("the events run", run_release(), 1);
+	due("the RD whose node is held", rd_present(3), 1);
+	due("the table's locks after the event", rd_table_locks(3), 1);
+	bgp_dest_unlock_node(holder);
+	due("the release scheduled when the holder lets go", scheduled(), 0);
+	due("the RD after the holder let go", rd_present(3), 1);
+	dest = dest_under(3, "10.3.2.0/24");
+	bgp_dest_unlock_node(dest);
+	due("the events run at the next emptying", run_release(), 1);
+	due("the RD after the next emptying", rd_present(3), 0);
+	nothing_left();
+	end("a table whose RD's node is held stays until it empties again");
+}
+
+static void case_detached_on_the_list(void)
+{
+	struct bgp_dest *dest;
+
+	begin();
+	dest = dest_under(4, "10.4.1.0/24");
+	bgp_dest_unlock_node(dest);
+	due("the tables on the list", listed(), 1);
+	bgp_cleanup_routes(&bgp);
+	due("the RD after the cleanup", rd_present(4), 0);
+	due("the tables allocated while the list holds the detached table",
+	    MTYPE_BGP_TABLE->n_alloc, tables_before + 1);
+	due("the events run", run_release(), 1);
+	nothing_left();
+	end("a table detached while on the list goes with the list's lock");
+}
+
+static void case_two_in_one_turn(void)
+{
+	struct bgp_dest *first, *second;
+
+	begin();
+	first = dest_under(5, "10.5.1.0/24");
+	second = dest_under(6, "10.6.1.0/24");
+	bgp_dest_unlock_node(first);
+	bgp_dest_unlock_node(second);
+	due("the tables on the list", listed(), 2);
+	due("the events run", run_release(), 1);
+	due("the events scheduled after the one event", scheduled(), 0);
+	due("the first RD", rd_present(5), 0);
+	due("the second RD", rd_present(6), 0);
+	nothing_left();
+	end("two tables emptied in one turn go in one event");
+}
+
+static void case_emptied_twice(void)
+{
+	struct bgp_dest *dest;
+
+	begin();
+	dest = dest_under(7, "10.7.1.0/24");
+	bgp_dest_unlock_node(dest);
+	dest = dest_under(7, "10.7.0.0/16");
+	bgp_dest_unlock_node(dest);
+	due("the tables on the list", listed(), 1);
+	due("the table's locks on the list", rd_table_locks(7), 2);
+	due("the events run", run_release(), 1);
+	due("the RD", rd_present(7), 0);
+	nothing_left();
+	end("a table emptied twice in one turn is on the list once");
+}
+
+static void case_deletion(void)
+{
+	struct bgp_dest *dest;
+
+	begin();
+	dest = dest_under(8, "10.8.1.0/24");
+	bgp_dest_unlock_node(dest);
+	due("the tables on the list", listed(), 1);
+	SET_FLAG(bgp.flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	bgp_rd_tables_release_stop(&bgp);
+	due("the tables on the list at the deletion", listed(), 0);
+	due("the release scheduled at the deletion", scheduled(), 0);
+	due("the table's locks at the deletion", rd_table_locks(8), 1);
+	dest = dest_under(8, "10.8.2.0/24");
+	bgp_dest_unlock_node(dest);
+	due("the tables on the list emptied during the deletion", listed(), 0);
+	due("the release scheduled during the deletion", scheduled(), 0);
+	due("the RD emptied during the deletion", rd_present(8), 1);
+	/* a hidden instance taken back: the flag is cleared again */
+	UNSET_FLAG(bgp.flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	dest = dest_under(8, "10.8.3.0/24");
+	bgp_dest_unlock_node(dest);
+	due("the events run after the flag is cleared", run_release(), 1);
+	due("the RD after the flag is cleared", rd_present(8), 0);
+	nothing_left();
+	end("nothing is listed while the instance is deleted, and again after");
+}
+
+int main(void)
+{
+	qobj_init();
+	master = event_master_create(NULL);
+	bgp_master_init(master, BGP_SOCKET_SNDBUF_SIZE, list_new());
+
+	frame_init();
+	case_emptied_and_released();
+	case_filled_again();
+	case_rd_node_held();
+	case_detached_on_the_list();
+	case_two_in_one_turn();
+	case_emptied_twice();
+	case_deletion();
+	frame_fini();
+
+	return failed;
+}
