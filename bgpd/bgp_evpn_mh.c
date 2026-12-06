@@ -3667,12 +3667,13 @@ void bgp_evpn_es_vrf_show_esi(struct vty *vty, esi_t *esi, bool uj)
 	struct bgp_evpn_es *es;
 
 	es = bgp_evpn_es_find(esi);
-	if (es) {
+	if (es)
 		bgp_evpn_es_vrf_show(vty, uj, es);
-	} else {
-		if (!uj)
-			vty_out(vty, "ESI not found\n");
-	}
+	else if (uj)
+		/* an empty list, as for an ES without VRFs */
+		vty_json(vty, json_object_new_array());
+	else
+		vty_out(vty, "ESI not found\n");
 }
 
 /*****************************************************************************/

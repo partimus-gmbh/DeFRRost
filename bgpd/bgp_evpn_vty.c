@@ -1372,10 +1372,8 @@ DEFUN(show_ip_bgp_l2vpn_evpn_rd,
 
 	argv_find(argv, argc, "ASN:NN_OR_IP-ADDRESS:NN", &idx_ext_community);
 	ret = str2prefix_rd(argv[idx_ext_community]->arg, &prd);
-	if (!ret) {
-		vty_out(vty, "%% Malformed Route Distinguisher\n");
-		return CMD_WARNING;
-	}
+	if (!ret)
+		return vty_show_refuse(vty, use_json(argc, argv), "Malformed Route Distinguisher");
 	return bgp_show_ethernet_vpn(vty, &prd, bgp_show_type_normal, NULL, SHOW_DISPLAY_STANDARD,
 				     use_json(argc, argv), false);
 }
@@ -1427,6 +1425,28 @@ DEFUN(show_ip_bgp_l2vpn_evpn_rd_tags,
 				     false);
 }
 
+/*
+ * The neighbor named by an EVPN show command, or NULL once the command has
+ * answered that there is no such neighbor or that it has no EVPN address
+ * family. peer_lookup_in_view() answers the JSON form of a lookup failure.
+ */
+static struct peer *evpn_show_peer(struct vty *vty, struct bgp *bgp, const char *peerstr, bool uj)
+{
+	struct peer *peer;
+
+	peer = peer_lookup_in_view(vty, bgp, peerstr, uj);
+	if (!peer) {
+		if (!uj)
+			vty_out(vty, "Malformed address: %s\n", peerstr);
+		return NULL;
+	}
+	if (!peer->afc[AFI_L2VPN][SAFI_EVPN]) {
+		vty_show_refuse(vty, uj, "No such neighbor or address family");
+		return NULL;
+	}
+	return peer;
+}
+
 DEFUN(show_ip_bgp_l2vpn_evpn_rd_neighbor_routes,
       show_ip_bgp_l2vpn_evpn_rd_neighbor_routes_cmd,
       "show [ip] bgp l2vpn evpn rd <ASN:NN_OR_IP-ADDRESS:NN|all> neighbors <A.B.C.D|X:X::X:X|WORD> routes [json]",
@@ -1467,55 +1487,17 @@ DEFUN(show_ip_bgp_l2vpn_evpn_rd_neighbor_routes,
 		argv_find(argv, argc, "ASN:NN_OR_IP-ADDRESS:NN",
 			  &idx_ext_community);
 		ret = str2prefix_rd(argv[idx_ext_community]->arg, &prd);
-		if (!ret) {
-			if (uj) {
-				json_object *json_no = NULL;
-				json_no = json_object_new_object();
-				json_object_string_add(
-					json_no, "warning",
-					"Malformed Route Distinguisher");
-				vty_out(vty, "%s\n",
-					json_object_to_json_string(json_no));
-				json_object_free(json_no);
-			} else
-				vty_out(vty,
-					"%% Malformed Route Distinguisher\n");
-			return CMD_WARNING;
-		}
+		if (!ret)
+			return vty_show_refuse(vty, uj, "Malformed Route Distinguisher");
 	}
 
 	/* neighbors <A.B.C.D|X:X::X:X|WORD> */
 	argv_find(argv, argc, "neighbors", &idx);
 	peerstr = argv[++idx]->arg;
 
-	peer = peer_lookup_in_view(vty, bgp, peerstr, uj);
-	if (!peer) {
-		if (uj) {
-			json_object *json_no = NULL;
-			json_no = json_object_new_object();
-			json_object_string_add(json_no, "warning",
-					       "Malformed address");
-			vty_out(vty, "%s\n",
-				json_object_to_json_string(json_no));
-			json_object_free(json_no);
-		} else
-			vty_out(vty, "Malformed address: %s\n",
-				argv[idx]->arg);
+	peer = evpn_show_peer(vty, bgp, peerstr, uj);
+	if (!peer)
 		return CMD_WARNING;
-	}
-	if (!peer->afc[AFI_L2VPN][SAFI_EVPN]) {
-		if (uj) {
-			json_object *json_no = NULL;
-			json_no = json_object_new_object();
-			json_object_string_add(json_no, "warning",
-					       "No such neighbor or address family");
-			vty_out(vty, "%s\n", json_object_to_json_string(json_no));
-			json_object_free(json_no);
-		} else
-			vty_out(vty, "%% No such neighbor or address family\n");
-		return CMD_WARNING;
-	}
-
 
 	if (rd_all)
 		return bgp_show_ethernet_vpn(vty, NULL, bgp_show_type_neighbor, peer,
@@ -1550,10 +1532,12 @@ DEFUN(show_ip_bgp_l2vpn_evpn_neighbor_advertised_routes,
 	if (uj)
 		argc--;
 
+	/* the JSON form is answered by the parse itself */
 	bgp_vty_find_and_parse_afi_safi_bgp(vty, argv, argc, &idx, &afi, &safi,
 					    &bgp, uj);
 	if (!idx) {
-		vty_out(vty, "No index\n");
+		if (!uj)
+			vty_out(vty, "No index\n");
 		return CMD_WARNING;
 	}
 
@@ -1561,35 +1545,9 @@ DEFUN(show_ip_bgp_l2vpn_evpn_neighbor_advertised_routes,
 	argv_find(argv, argc, "neighbors", &idx);
 	peerstr = argv[++idx]->arg;
 
-	peer = peer_lookup_in_view(vty, bgp, peerstr, uj);
-	if (!peer) {
-		if (uj) {
-			json_object *json_no = NULL;
-			json_no = json_object_new_object();
-			json_object_string_add(json_no, "warning",
-					       "Malformed address");
-			vty_out(vty, "%s\n",
-				json_object_to_json_string(json_no));
-			json_object_free(json_no);
-		} else
-			vty_out(vty, "Malformed address: %s\n",
-				argv[idx]->arg);
+	peer = evpn_show_peer(vty, bgp, peerstr, uj);
+	if (!peer)
 		return CMD_WARNING;
-	}
-	if (!peer->afc[AFI_L2VPN][SAFI_EVPN]) {
-		if (uj) {
-			json_object *json_no = NULL;
-			json_no = json_object_new_object();
-			json_object_string_add(
-				json_no, "warning",
-				"No such neighbor or address family");
-			vty_out(vty, "%s\n",
-				json_object_to_json_string(json_no));
-			json_object_free(json_no);
-		} else
-			vty_out(vty, "%% No such neighbor or address family\n");
-		return CMD_WARNING;
-	}
 
 	return show_adj_route_vpn(vty, peer, NULL, AFI_L2VPN, SAFI_EVPN, uj);
 }
@@ -1629,10 +1587,12 @@ DEFUN(show_ip_bgp_l2vpn_evpn_rd_neighbor_advertised_routes,
 	if (uj)
 		argc--;
 
+	/* the JSON form is answered by the parse itself */
 	bgp_vty_find_and_parse_afi_safi_bgp(vty, argv, argc, &idx, &afi, &safi,
 					    &bgp, uj);
 	if (!idx) {
-		vty_out(vty, "No index\n");
+		if (!uj)
+			vty_out(vty, "No index\n");
 		return CMD_WARNING;
 	}
 
@@ -1640,35 +1600,9 @@ DEFUN(show_ip_bgp_l2vpn_evpn_rd_neighbor_advertised_routes,
 	argv_find(argv, argc, "neighbors", &idx);
 	peerstr = argv[++idx]->arg;
 
-	peer = peer_lookup_in_view(vty, bgp, peerstr, uj);
-	if (!peer) {
-		if (uj) {
-			json_object *json_no = NULL;
-			json_no = json_object_new_object();
-			json_object_string_add(json_no, "warning",
-					       "Malformed address");
-			vty_out(vty, "%s\n",
-				json_object_to_json_string(json_no));
-			json_object_free(json_no);
-		} else
-			vty_out(vty, "Malformed address: %s\n",
-				argv[idx]->arg);
+	peer = evpn_show_peer(vty, bgp, peerstr, uj);
+	if (!peer)
 		return CMD_WARNING;
-	}
-	if (!peer->afc[AFI_L2VPN][SAFI_EVPN]) {
-		if (uj) {
-			json_object *json_no = NULL;
-			json_no = json_object_new_object();
-			json_object_string_add(
-				json_no, "warning",
-				"No such neighbor or address family");
-			vty_out(vty, "%s\n",
-				json_object_to_json_string(json_no));
-			json_object_free(json_no);
-		} else
-			vty_out(vty, "%% No such neighbor or address family\n");
-		return CMD_WARNING;
-	}
 
 	if (argv_find(argv, argc, "all", &rd_all))
 		return show_adj_route_vpn(vty, peer, NULL, AFI_L2VPN, SAFI_EVPN,
@@ -1677,21 +1611,8 @@ DEFUN(show_ip_bgp_l2vpn_evpn_rd_neighbor_advertised_routes,
 		argv_find(argv, argc, "ASN:NN_OR_IP-ADDRESS:NN",
 			  &idx_ext_community);
 		ret = str2prefix_rd(argv[idx_ext_community]->arg, &prd);
-		if (!ret) {
-			if (uj) {
-				json_object *json_no = NULL;
-				json_no = json_object_new_object();
-				json_object_string_add(
-					json_no, "warning",
-					"Malformed Route Distinguisher");
-				vty_out(vty, "%s\n",
-					json_object_to_json_string(json_no));
-				json_object_free(json_no);
-			} else
-				vty_out(vty,
-					"%% Malformed Route Distinguisher\n");
-			return CMD_WARNING;
-		}
+		if (!ret)
+			return vty_show_refuse(vty, uj, "Malformed Route Distinguisher");
 	}
 
 	return show_adj_route_vpn(vty, peer, &prd, AFI_L2VPN, SAFI_EVPN, uj);
@@ -1770,10 +1691,8 @@ DEFUN(show_bgp_l2vpn_evpn_rt,
 		show_type = bgp_show_type_extcommunity_exact;
 
 	ecom = ecommunity_str2com(rt_str, ECOMMUNITY_ROUTE_TARGET, 0);
-	if (!ecom) {
-		vty_out(vty, "%% Malformed Route Target list\n");
-		return CMD_WARNING;
-	}
+	if (!ecom)
+		return vty_show_refuse(vty, use_json(argc, argv), "Malformed Route Target list");
 
 	ret = bgp_show_ethernet_vpn(vty, NULL, show_type, ecom, SHOW_DISPLAY_STANDARD,
 				    use_json(argc, argv), false);
@@ -1814,10 +1733,9 @@ DEFUN(show_bgp_l2vpn_evpn_com,
 			show_type = bgp_show_type_lcommunity_exact;
 
 		lcom = lcommunity_str2com(clist_number_or_name);
-		if (!lcom) {
-			vty_out(vty, "%% Large-community malformed\n");
-			return CMD_WARNING;
-		}
+		if (!lcom)
+			return vty_show_refuse(vty, use_json(argc, argv),
+					       "Large-community malformed");
 
 		ret = bgp_show_ethernet_vpn(vty, NULL, show_type, lcom, SHOW_DISPLAY_STANDARD,
 					    use_json(argc, argv), false);
@@ -1832,11 +1750,9 @@ DEFUN(show_bgp_l2vpn_evpn_com,
 
 		com = community_str2com(clist_number_or_name);
 
-		if (!com) {
-			vty_out(vty, "%% Community malformed: %s\n",
-				clist_number_or_name);
-			return CMD_WARNING;
-		}
+		if (!com)
+			return vty_show_refuse(vty, use_json(argc, argv),
+					       "Community malformed: %s", clist_number_or_name);
 
 		ret = bgp_show_ethernet_vpn(vty, NULL, show_type, com, SHOW_DISPLAY_STANDARD,
 					    use_json(argc, argv), false);
@@ -2036,7 +1952,8 @@ static void evpn_show_route_vni_multicast(struct vty *vty, struct bgp *bgp,
 	/* Locate VNI. */
 	vpn = bgp_evpn_lookup_vni(bgp, vni);
 	if (!vpn) {
-		vty_out(vty, "VNI not found\n");
+		if (!json)
+			vty_out(vty, "VNI not found\n");
 		return;
 	}
 
@@ -3174,6 +3091,32 @@ static void write_vni_config(struct vty *vty, struct bgpevpn *vpn)
 
 #include "bgpd/bgp_evpn_vty_clippy.c"
 
+/*
+ * The EVPN instance of a show command, or NULL once the command has answered
+ * that there is none: nothing in the text form, an empty object for JSON, as
+ * when the instance has nothing to show. The show commands take the instance
+ * only from here, so none of them ends without an answer when it is missing.
+ */
+static struct bgp *evpn_show_instance(struct vty *vty, bool uj)
+{
+	struct bgp *bgp = bgp_get_evpn();
+
+	if (!bgp && uj)
+		vty_json_empty(vty, NULL);
+	return bgp;
+}
+
+/*
+ * End a show command on a path that has nothing to show and no message in
+ * the text form: an empty object for JSON.
+ */
+static int evpn_show_nothing(struct vty *vty, bool uj)
+{
+	if (uj)
+		vty_json_empty(vty, NULL);
+	return CMD_WARNING;
+}
+
 DEFPY(show_ip_bgp_l2vpn_evpn_neighbor_routes,
       show_ip_bgp_l2vpn_evpn_neighbor_routes_cmd,
       "show [ip] bgp l2vpn evpn neighbors <A.B.C.D|X:X::X:X|WORD>$neighbor routes [json$uj [brief$brief]]",
@@ -3196,9 +3139,11 @@ DEFPY(show_ip_bgp_l2vpn_evpn_neighbor_routes,
 	safi_t safi = SAFI_EVPN;
 	struct bgp *bgp = NULL;
 
+	/* the JSON form is answered by the parse itself */
 	bgp_vty_find_and_parse_afi_safi_bgp(vty, argv, argc, &idx, &afi, &safi, &bgp, uj);
 	if (!idx) {
-		vty_out(vty, "No index\n");
+		if (!uj)
+			vty_out(vty, "No index\n");
 		return CMD_WARNING;
 	}
 
@@ -3206,19 +3151,8 @@ DEFPY(show_ip_bgp_l2vpn_evpn_neighbor_routes,
 	if (!peer)
 		return CMD_WARNING;
 
-	if (!peer->afc[AFI_L2VPN][SAFI_EVPN]) {
-		if (uj) {
-			json_object *json_no = NULL;
-
-			json_no = json_object_new_object();
-			json_object_string_add(json_no, "warning",
-					       "No such neighbor or address family");
-			vty_out(vty, "%s\n", json_object_to_json_string(json_no));
-			json_object_free(json_no);
-		} else
-			vty_out(vty, "%% No such neighbor or address family\n");
-		return CMD_WARNING;
-	}
+	if (!peer->afc[AFI_L2VPN][SAFI_EVPN])
+		return vty_show_refuse(vty, uj, "No such neighbor or address family");
 
 	return bgp_show_ethernet_vpn(vty, NULL, bgp_show_type_neighbor, peer,
 				     SHOW_DISPLAY_STANDARD, uj, brief);
@@ -3925,7 +3859,7 @@ DEFPY(show_bgp_l2vpn_evpn_vni,
 	struct listnode *node = NULL;
 	struct bgp *bgp_temp = NULL;
 
-	bgp_evpn = bgp_get_evpn();
+	bgp_evpn = evpn_show_instance(vty, uj);
 	if (!bgp_evpn)
 		return CMD_WARNING;
 
@@ -4076,10 +4010,8 @@ DEFPY(show_bgp_l2vpn_evpn_es,
 	esi_t esi;
 
 	if (esi_str) {
-		if (!str_to_esi(esi_str, &esi)) {
-			vty_out(vty, "%% Malformed ESI\n");
-			return CMD_WARNING;
-		}
+		if (!str_to_esi(esi_str, &esi))
+			return vty_show_refuse(vty, uj, "Malformed ESI");
 		bgp_evpn_es_show_esi(vty, &esi, uj);
 	} else {
 
@@ -4098,10 +4030,8 @@ DEFPY(show_bgp_l2vpn_evpn_es_vrf, show_bgp_l2vpn_evpn_es_vrf_cmd,
 	esi_t esi;
 
 	if (esi_str) {
-		if (!str_to_esi(esi_str, &esi)) {
-			vty_out(vty, "%% Malformed ESI\n");
-			return CMD_WARNING;
-		}
+		if (!str_to_esi(esi_str, &esi))
+			return vty_show_refuse(vty, uj, "Malformed ESI");
 		bgp_evpn_es_vrf_show_esi(vty, &esi, uj);
 	} else {
 
@@ -4233,12 +4163,12 @@ DEFPY(show_bgp_l2vpn_evpn_route,
 	bool self_orig = false;
 	json_object *json = NULL;
 
-	bgp = bgp_get_evpn();
+	bgp = evpn_show_instance(vty, uj);
 	if (!bgp)
 		return CMD_WARNING;
 
 	if (bgp_evpn_cli_parse_type(&type, argv, argc) < 0)
-		return CMD_WARNING;
+		return evpn_show_nothing(vty, uj);
 
 	if (uj) {
 		json = json_object_new_object();
@@ -4285,7 +4215,7 @@ DEFPY(show_bgp_l2vpn_evpn_route_rd,
 	int idx_ext_community = 0;
 	int rd_all = 0;
 
-	bgp = bgp_get_evpn();
+	bgp = evpn_show_instance(vty, uj);
 	if (!bgp)
 		return CMD_WARNING;
 
@@ -4294,16 +4224,13 @@ DEFPY(show_bgp_l2vpn_evpn_route_rd,
 		if (argv_find(argv, argc, "ASN:NN_OR_IP-ADDRESS:NN",
 			      &idx_ext_community)) {
 			ret = str2prefix_rd(argv[idx_ext_community]->arg, &prd);
-			if (!ret) {
-				vty_out(vty,
-					"%% Malformed Route Distinguisher\n");
-				return CMD_WARNING;
-			}
+			if (!ret)
+				return vty_show_refuse(vty, uj, "Malformed Route Distinguisher");
 		}
 	}
 
 	if (bgp_evpn_cli_parse_type(&type, argv, argc) < 0)
-		return CMD_WARNING;
+		return evpn_show_nothing(vty, uj);
 
 	if (uj)
 		json = json_object_new_object();
@@ -4357,47 +4284,37 @@ DEFUN(show_bgp_l2vpn_evpn_route_rd_macip,
 	int idx_ext_community = 0;
 	int mac_idx = 0;
 	int ip_idx = 0;
-	bool uj = false;
+	bool uj = use_json(argc, argv);
 	json_object *json = NULL;
 	int rd_all = 0;
 
 	memset(&mac, 0, sizeof(struct ethaddr));
 	memset(&ip, 0, sizeof(struct ipaddr));
 
-	bgp = bgp_get_evpn();
+	bgp = evpn_show_instance(vty, uj);
 	if (!bgp)
 		return CMD_WARNING;
-
-	/* check if we need json output */
-	uj = use_json(argc, argv);
 
 	/* get the prd */
 	if (!argv_find(argv, argc, "all", &rd_all)) {
 		if (argv_find(argv, argc, "ASN:NN_OR_IP-ADDRESS:NN",
 			      &idx_ext_community)) {
 			ret = str2prefix_rd(argv[idx_ext_community]->arg, &prd);
-			if (!ret) {
-				vty_out(vty,
-					"%% Malformed Route Distinguisher\n");
-				return CMD_WARNING;
-			}
+			if (!ret)
+				return vty_show_refuse(vty, uj, "Malformed Route Distinguisher");
 		}
 	}
 
 	/* get the mac */
 	if (argv_find(argv, argc, "mac", &mac_idx)) {
-		if (!prefix_str2mac(argv[mac_idx + 1]->arg, &mac)) {
-			vty_out(vty, "%% Malformed MAC address\n");
-			return CMD_WARNING;
-		}
+		if (!prefix_str2mac(argv[mac_idx + 1]->arg, &mac))
+			return vty_show_refuse(vty, uj, "Malformed MAC address");
 	}
 
 	/* get the ip if specified */
 	if (argv_find(argv, argc, "ip", &ip_idx)) {
-		if (str2ipaddr(argv[ip_idx + 1]->arg, &ip) != 0) {
-			vty_out(vty, "%% Malformed IP address\n");
-			return CMD_WARNING;
-		}
+		if (str2ipaddr(argv[ip_idx + 1]->arg, &ip) != 0)
+			return vty_show_refuse(vty, uj, "Malformed IP address");
 	}
 
 	if (uj)
@@ -4440,24 +4357,19 @@ DEFPY(show_bgp_l2vpn_evpn_route_rd_prefix,
 	struct prefix ip_prefix = *prefix;
 	json_object *json = NULL;
 
-	bgp = bgp_get_evpn();
+	bgp = evpn_show_instance(vty, uj);
 	if (!bgp)
 		return CMD_WARNING;
+
+	if (!rd_all) {
+		ret = str2prefix_rd(rd_str, &prd);
+		if (!ret)
+			return vty_show_refuse(vty, uj, "Malformed Route Distinguisher");
+	}
 
 	/* check if we need json output */
 	if (uj)
 		json = json_object_new_object();
-
-	if (!rd_all) {
-		ret = str2prefix_rd(rd_str, &prd);
-		if (!ret) {
-			if (uj)
-				vty_json_empty(vty, json);
-			else
-				vty_out(vty, "%% Malformed Route Distinguisher\n");
-			return CMD_WARNING;
-		}
-	}
 
 	if (rd_all)
 		evpn_show_route_rd_all_prefix(vty, bgp, &ip_prefix, json);
@@ -4483,23 +4395,19 @@ DEFUN(show_bgp_l2vpn_evpn_route_esi,
       "ESI ID\n"
       JSON_STR)
 {
-	bool uj = false;
+	bool uj = use_json(argc, argv);
 	esi_t esi;
 	struct bgp *bgp = NULL;
 	json_object *json = NULL;
 
 	memset(&esi, 0, sizeof(esi));
-	bgp = bgp_get_evpn();
+	bgp = evpn_show_instance(vty, uj);
 	if (!bgp)
 		return CMD_WARNING;
 
-	uj = use_json(argc, argv);
-
 	/* get the ESI - ESI-ID is at argv[6] */
-	if (!str_to_esi(argv[6]->arg, &esi)) {
-		vty_out(vty, "%% Malformed ESI\n");
-		return CMD_WARNING;
-	}
+	if (!str_to_esi(argv[6]->arg, &esi))
+		return vty_show_refuse(vty, uj, "Malformed ESI");
 
 	if (uj)
 		json = json_object_new_object();
@@ -4540,21 +4448,18 @@ DEFPY(show_bgp_l2vpn_evpn_route_vni, show_bgp_l2vpn_evpn_route_vni_cmd,
 	struct bgp *bgp;
 	int type = 0;
 	int idx = 0;
-	bool uj = false;
+	bool uj = use_json(argc, argv);
 	json_object *json = NULL;
 
-	bgp = bgp_get_evpn();
+	bgp = evpn_show_instance(vty, uj);
 	if (!bgp)
 		return CMD_WARNING;
 
-	/* check if we need json output */
-	uj = use_json(argc, argv);
-
 	if (!argv_find(argv, argc, "evpn", &idx))
-		return CMD_WARNING;
+		return evpn_show_nothing(vty, uj);
 
 	if (bgp_evpn_cli_parse_type(&type, argv, argc) < 0)
-		return CMD_WARNING;
+		return evpn_show_nothing(vty, uj);
 
 	if (uj)
 		json = json_object_new_object();
@@ -4591,37 +4496,30 @@ DEFUN(show_bgp_l2vpn_evpn_route_vni_macip,
 	struct ethaddr mac;
 	struct ipaddr ip;
 	int idx = 0;
-	bool uj = false;
+	bool uj = use_json(argc, argv);
 	json_object *json = NULL;
 
-	bgp = bgp_get_evpn();
+	bgp = evpn_show_instance(vty, uj);
 	if (!bgp)
 		return CMD_WARNING;
 
-	/* check if we need json output */
-	uj = use_json(argc, argv);
-
 	if (!argv_find(argv, argc, "evpn", &idx))
-		return CMD_WARNING;
+		return evpn_show_nothing(vty, uj);
 
 	/* get the VNI */
 	vni = strtoul(argv[idx + 3]->arg, NULL, 10);
 
 	/* get the mac */
-	if (!prefix_str2mac(argv[idx + 5]->arg, &mac)) {
-		vty_out(vty, "%% Malformed MAC address\n");
-		return CMD_WARNING;
-	}
+	if (!prefix_str2mac(argv[idx + 5]->arg, &mac))
+		return vty_show_refuse(vty, uj, "Malformed MAC address");
 
 	/* get the ip */
 	memset(&ip, 0, sizeof(ip));
 	if ((!uj && ((argc == (idx + 1 + 7)) && argv[idx + 7]->arg != NULL))
 	    || (uj
 		&& ((argc == (idx + 1 + 8)) && argv[idx + 7]->arg != NULL))) {
-		if (str2ipaddr(argv[idx + 7]->arg, &ip) != 0) {
-			vty_out(vty, "%% Malformed IP address\n");
-			return CMD_WARNING;
-		}
+		if (str2ipaddr(argv[idx + 7]->arg, &ip) != 0)
+			return vty_show_refuse(vty, uj, "Malformed IP address");
 	}
 
 	if (uj)
@@ -4657,18 +4555,15 @@ DEFUN(show_bgp_l2vpn_evpn_route_vni_multicast,
 	int ret;
 	struct ipaddr orig_ip;
 	int idx = 0;
-	bool uj = false;
+	bool uj = use_json(argc, argv);
 	json_object *json = NULL;
 
-	bgp = bgp_get_evpn();
+	bgp = evpn_show_instance(vty, uj);
 	if (!bgp)
 		return CMD_WARNING;
 
-	/* check if we need json output */
-	uj = use_json(argc, argv);
-
 	if (!argv_find(argv, argc, "evpn", &idx))
-		return CMD_WARNING;
+		return evpn_show_nothing(vty, uj);
 
 	/* get the VNI */
 	vni = strtoul(argv[idx + 3]->arg, NULL, 10);
@@ -4676,10 +4571,8 @@ DEFUN(show_bgp_l2vpn_evpn_route_vni_multicast,
 	/* get the ip */
 	ret = inet_aton(argv[idx + 5]->arg, &orig_ip.ipaddr_v4);
 	SET_IPADDR_V4(&orig_ip);
-	if (!ret) {
-		vty_out(vty, "%% Malformed Originating Router IP address\n");
-		return CMD_WARNING;
-	}
+	if (!ret)
+		return vty_show_refuse(vty, uj, "Malformed Originating Router IP address");
 
 	if (uj)
 		json = json_object_new_object();
@@ -4713,20 +4606,17 @@ DEFPY(show_bgp_l2vpn_evpn_route_vni_all,
 {
 	struct bgp *bgp;
 	int idx = 0;
-	bool uj = false;
+	bool uj = use_json(argc, argv);
 	json_object *json = NULL;
 	/* Detail Adjust. Adjust indexes according to detail option */
 	int da = 0;
 
-	bgp = bgp_get_evpn();
+	bgp = evpn_show_instance(vty, uj);
 	if (!bgp)
 		return CMD_WARNING;
 
-	/* check if we need json output */
-	uj = use_json(argc, argv);
-
 	if (!argv_find(argv, argc, "evpn", &idx))
-		return CMD_WARNING;
+		return evpn_show_nothing(vty, uj);
 
 	if (argv_find(argv, argc, "detail", &da))
 		da = 1;
@@ -4761,7 +4651,7 @@ DEFPY(show_bgp_vni_all,
 	struct bgp *bgp;
 	json_object *json = NULL;
 
-	bgp = bgp_get_evpn();
+	bgp = evpn_show_instance(vty, uj);
 	if (!bgp)
 		return CMD_WARNING;
 
@@ -4799,7 +4689,7 @@ DEFPY(show_bgp_vni_all_ead,
 	struct bgp *bgp;
 	json_object *json = NULL;
 
-	bgp = bgp_get_evpn();
+	bgp = evpn_show_instance(vty, uj);
 	if (!bgp)
 		return CMD_WARNING;
 
@@ -4839,7 +4729,7 @@ DEFPY(show_bgp_vni_all_macip_mac,
 	struct bgp *bgp;
 	json_object *json = NULL;
 
-	bgp = bgp_get_evpn();
+	bgp = evpn_show_instance(vty, uj);
 	if (!bgp)
 		return CMD_WARNING;
 
@@ -4879,7 +4769,7 @@ DEFPY(show_bgp_vni_all_macip_ip,
 	struct bgp *bgp;
 	json_object *json = NULL;
 
-	bgp = bgp_get_evpn();
+	bgp = evpn_show_instance(vty, uj);
 	if (!bgp)
 		return CMD_WARNING;
 
@@ -4918,7 +4808,7 @@ DEFPY(show_bgp_vni_all_imet,
 	struct bgp *bgp;
 	json_object *json = NULL;
 
-	bgp = bgp_get_evpn();
+	bgp = evpn_show_instance(vty, uj);
 	if (!bgp)
 		return CMD_WARNING;
 
@@ -4954,7 +4844,7 @@ DEFPY(show_bgp_vni,
 	json_object *json = NULL;
 	json_object *json_mac = NULL;
 
-	bgp = bgp_get_evpn();
+	bgp = evpn_show_instance(vty, uj);
 	if (!bgp)
 		return CMD_WARNING;
 
@@ -5000,7 +4890,7 @@ DEFPY(show_bgp_vni_ead,
 	struct bgp *bgp;
 	json_object *json = NULL;
 
-	bgp = bgp_get_evpn();
+	bgp = evpn_show_instance(vty, uj);
 	if (!bgp)
 		return CMD_WARNING;
 
@@ -5039,7 +4929,7 @@ DEFPY(show_bgp_vni_macip_mac,
 	struct bgp *bgp;
 	json_object *json = NULL;
 
-	bgp = bgp_get_evpn();
+	bgp = evpn_show_instance(vty, uj);
 	if (!bgp)
 		return CMD_WARNING;
 
@@ -5078,7 +4968,7 @@ DEFPY(show_bgp_vni_macip_ip,
 	struct bgp *bgp;
 	json_object *json = NULL;
 
-	bgp = bgp_get_evpn();
+	bgp = evpn_show_instance(vty, uj);
 	if (!bgp)
 		return CMD_WARNING;
 
@@ -5116,7 +5006,7 @@ DEFPY(show_bgp_vni_imet,
 	struct bgp *bgp;
 	json_object *json = NULL;
 
-	bgp = bgp_get_evpn();
+	bgp = evpn_show_instance(vty, uj);
 	if (!bgp)
 		return CMD_WARNING;
 
@@ -5153,7 +5043,7 @@ DEFPY(show_bgp_vni_macip_mac_addr,
 	struct bgp *bgp;
 	json_object *json = NULL;
 
-	bgp = bgp_get_evpn();
+	bgp = evpn_show_instance(vty, uj);
 	if (!bgp)
 		return CMD_WARNING;
 
@@ -5183,7 +5073,7 @@ DEFPY(show_bgp_vni_macip_ip_addr, show_bgp_vni_macip_ip_addr_cmd,
 	json_object *json = NULL;
 	struct ipaddr ip_addr = {.ipa_type = IPADDR_NONE};
 
-	bgp = bgp_get_evpn();
+	bgp = evpn_show_instance(vty, uj);
 	if (!bgp)
 		return CMD_WARNING;
 
@@ -5223,10 +5113,8 @@ DEFPY_HIDDEN(
 	json_object *json = NULL;
 
 	if (esi_str) {
-		if (!str_to_esi(esi_str, &esi)) {
-			vty_out(vty, "%% Malformed ESI\n");
-			return CMD_WARNING;
-		}
+		if (!str_to_esi(esi_str, &esi))
+			return vty_show_refuse(vty, uj, "Malformed ESI");
 		esi_p = &esi;
 	} else {
 		esi_p = NULL;
@@ -5256,10 +5144,8 @@ DEFPY_HIDDEN(
 	json_object *json = NULL;
 
 	if (esi_str) {
-		if (!str_to_esi(esi_str, &esi)) {
-			vty_out(vty, "%% Malformed ESI\n");
-			return CMD_WARNING;
-		}
+		if (!str_to_esi(esi_str, &esi))
+			return vty_show_refuse(vty, uj, "Malformed ESI");
 		esi_p = &esi;
 	} else {
 		esi_p = NULL;
@@ -5287,15 +5173,14 @@ DEFUN(show_bgp_l2vpn_evpn_vrf_import_rt,
       "Show vrf import route target\n"
       JSON_STR)
 {
-	bool uj = false;
+	bool uj = use_json(argc, argv);
 	struct bgp *bgp_evpn = NULL;
 	json_object *json = NULL;
 
-	bgp_evpn = bgp_get_evpn();
+	bgp_evpn = evpn_show_instance(vty, uj);
 	if (!bgp_evpn)
 		return CMD_WARNING;
 
-	uj = use_json(argc, argv);
 	if (uj)
 		json = json_object_new_object();
 
@@ -5321,14 +5206,13 @@ DEFUN(show_bgp_l2vpn_evpn_import_rt,
       JSON_STR)
 {
 	struct bgp *bgp;
-	bool uj = false;
+	bool uj = use_json(argc, argv);
 	json_object *json = NULL;
 
-	bgp = bgp_get_evpn();
+	bgp = evpn_show_instance(vty, uj);
 	if (!bgp)
 		return CMD_WARNING;
 
-	uj = use_json(argc, argv);
 	if (uj)
 		json = json_object_new_object();
 
