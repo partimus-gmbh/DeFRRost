@@ -11,11 +11,13 @@
 
 #include <zebra.h>
 
+#include "command.h"
 #include "frrevent.h"
 #include "jhash.h"
 #include "log.h"
 #include "memory.h"
 #include "typesafe.h"
+#include "vty.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_memory.h"
@@ -70,6 +72,9 @@ static struct {
 	bgp_rd_index_grant_fn on_grant[BGP_RD_INDEX_KIND_MAX];
 	struct event *t_grant;
 } rdx;
+
+/* the holder of `test bgp rd-index hold-free` */
+static int rd_index_test_holder;
 
 static bool bit_test(const uint64_t *map, uint16_t index)
 {
@@ -364,4 +369,66 @@ void bgp_rd_index_grant(void)
 		rd_index_hold(index, kind, object, dynamic);
 		rdx.on_grant[kind](object, index);
 	}
+}
+
+/*
+ * Test hooks: the index space filled by a test holder, and given back
+ * index by index, so that a test reaches exhaustion without 65,535
+ * objects.
+ */
+DEFUN_HIDDEN (test_bgp_rd_index_hold_free,
+	      test_bgp_rd_index_hold_free_cmd,
+	      "test bgp rd-index hold-free",
+	      "Test\n"
+	      BGP_STR
+	      "RD indexes\n"
+	      "Hold every index an allocation would give, for a test holder\n")
+{
+	unsigned int count = 0;
+	uint16_t index;
+
+	while ((index = rd_index_lowest_free())) {
+		rd_index_hold(index, BGP_RD_INDEX_TEST, &rd_index_test_holder, true);
+		count++;
+	}
+	vty_out(vty, "%u indexes held by the test holder\n", count);
+	return CMD_SUCCESS;
+}
+
+DEFUN_HIDDEN (test_bgp_rd_index_release,
+	      test_bgp_rd_index_release_cmd,
+	      "test bgp rd-index release <(1-65535)|all>",
+	      "Test\n"
+	      BGP_STR
+	      "RD indexes\n"
+	      "Give back what the test holder holds\n"
+	      "One index\n"
+	      "Every index\n")
+{
+	const struct bgp_rd_index_holder *h;
+	unsigned int index;
+
+	/* test bgp rd-index release WHAT: the argument is argv[4] */
+	if (strmatch(argv[4]->text, "all")) {
+		for (index = 1; index <= BGP_RD_INDEX_MAX; index++) {
+			h = bgp_rd_index_holder(index);
+			if (h && h->kind == BGP_RD_INDEX_TEST)
+				bgp_rd_index_release(index, &rd_index_test_holder);
+		}
+		return CMD_SUCCESS;
+	}
+	index = strtoul(argv[4]->arg, NULL, 10);
+	h = bgp_rd_index_holder(index);
+	if (!h || h->kind != BGP_RD_INDEX_TEST) {
+		vty_out(vty, "%% index %u is not held by the test holder\n", index);
+		return CMD_WARNING;
+	}
+	bgp_rd_index_release(index, &rd_index_test_holder);
+	return CMD_SUCCESS;
+}
+
+void bgp_rd_index_vty_init(void)
+{
+	install_element(ENABLE_NODE, &test_bgp_rd_index_hold_free_cmd);
+	install_element(ENABLE_NODE, &test_bgp_rd_index_release_cmd);
 }

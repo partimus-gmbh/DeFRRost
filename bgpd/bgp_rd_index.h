@@ -55,6 +55,7 @@ enum bgp_rd_index_kind {
 	BGP_RD_INDEX_ES_FRAG,	   /* struct bgp_evpn_es_frag, rd_id */
 	BGP_RD_INDEX_TREE,	   /* a bridge domain of the model's tree (claimed) */
 	BGP_RD_INDEX_TREE_IPVRF,   /* an IP-VRF of the model's tree (claimed) */
+	BGP_RD_INDEX_TEST,	   /* `test bgp rd-index` (a test hook) */
 	BGP_RD_INDEX_KIND_MAX,
 };
 
@@ -117,5 +118,8 @@ extern void bgp_rd_index_on_grant(enum bgp_rd_index_kind kind, bgp_rd_index_gran
  * waits; a program without bgpd's loop calls it itself.
  */
 extern void bgp_rd_index_grant(void);
+
+/* The hidden commands `test bgp rd-index ...` (ENABLE_NODE). */
+extern void bgp_rd_index_vty_init(void);
 
 #endif /* _FRR_BGP_RD_INDEX_H */
