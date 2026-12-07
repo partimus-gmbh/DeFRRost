@@ -9,10 +9,17 @@ With a model bgpd (r1, bgpd --model):
 
 - all-instances/evpn-malformed-route-handling: each value, then removed
   (back to withdraw-single-nlri), as bgpd holds it (show bgp router json,
-  show bgp state-text) and as it acts on an UPDATE of a peer with a
-  well-formed route FIRST and a malformed RT-2 in it, followed by an UPDATE
-  with the route SENTINEL alone (lib/bgp_evpn_inject.py, run on the host
-  inj as r1's iBGP neighbor 10.0.0.2, which r1 waits for).
+  show bgp state-text) and as it acts on the next round of a peer
+  (lib/bgp_evpn_inject.py, run on the host inj as r1's iBGP neighbor
+  10.0.0.2, which r1 waits for): the route PRIOR accepted, then PRIOR, NEW
+  and a malformed RT-2 in one UPDATE, then SENTINEL. Each value is written
+  while the session is established and acts on that session: PRIOR, NEW
+  and SENTINEL held (withdraw-single-nlri), SENTINEL alone (withdraw-update,
+  PRIOR withdrawn: not ignored), no EVPN route of the peer and its family
+  disabled (disable-safi), the session reset with a NOTIFICATION UPDATE
+  Message Error, Optional Attribute Error (reset-session: r1's last code
+  and subcode, and the injector received it). A session the family was
+  disabled in, or that was reset, is replaced before the next value.
 - `bgp local-mac`: the hidden action exists in the enable node of a
   model bgpd and refuses as the classic command does: without the base
   instance, and for a VNI that is not live. Its positive case at a peer
@@ -66,7 +73,11 @@ NOT_LIVE = "Internal error"
 LOCAL_MAC = "bgp local-mac vni 100 mac 00:00:5e:00:53:11 seq 5"
 NO_LOCAL_MAC = "no bgp local-mac vni 100 mac 00:00:5e:00:53:11"
 
-INJECTED = {"process": None}
+# r1's NOTIFICATION of reset-session: UPDATE Message Error (3), Optional
+# Attribute Error (9) (bgpd/bgp_packet.c), as code and subcode in hex
+RESET_NOTIFICATION = "0309"
+
+INJECTED = {"process": None, "round": 0, "fresh": True}
 
 
 def build_topo(tgen):
@@ -133,15 +144,31 @@ def evpn_af(nbr):
     return nbr.get("addressFamilyInfo", {}).get("l2VpnEvpn", {})
 
 
-def start_injector(tgen):
+def injector_log(tgen):
     inj = tgen.gears["inj"]
-    logfile = os.path.join(inj.logdir, "inj", "bgp_evpn_inject.log")
+    return os.path.join(inj.logdir, "inj", "bgp_evpn_inject.log")
+
+
+def log_offset(tgen):
+    "The size of the injector's log: the records after it are new."
+    try:
+        return os.path.getsize(injector_log(tgen))
+    except FileNotFoundError:
+        return 0
+
+
+def start_injector(tgen):
+    "An injector that sends a round per line written to its input."
+    logfile = injector_log(tgen)
     os.makedirs(os.path.dirname(logfile), exist_ok=True)
-    INJECTED["process"] = inj.popen(
+    INJECTED["process"] = tgen.gears["inj"].popen(
         ["python3", INJECTOR, INJ_IP, "10.0.0.1", str(AS)],
+        stdin=subprocess.PIPE,
         stdout=open(logfile, "a"),
         stderr=subprocess.STDOUT,
+        universal_newlines=True,
     )
+    INJECTED["fresh"] = False
 
 
 def stop_injector():
@@ -150,6 +177,20 @@ def stop_injector():
     if process is not None:
         process.terminate()
         process.wait()
+
+
+def injector_runs():
+    process = INJECTED["process"]
+    return process is not None and process.poll() is None
+
+
+def send_round():
+    "The next round of the injector: its number."
+    INJECTED["round"] += 1
+    process = INJECTED["process"]
+    process.stdin.write("%d\n" % INJECTED["round"])
+    process.stdin.flush()
+    return INJECTED["round"]
 
 
 def session_down(r1):
@@ -162,37 +203,85 @@ def session_down(r1):
     return check
 
 
-def handled(r1, value, dropped_before):
-    "A check: r1 shows what value does with the two UPDATEs of the injector."
+def session_up(r1):
+    "A check: r1's session to the injector is Established."
+
+    def check():
+        state = neighbor(r1).get("bgpState")
+        return None if state == "Established" else "the session is %s" % state
+
+    return check
+
+
+def round_rds(r1, number):
+    """The RD numbers of the round number (10 * number to 10 * number + 9)
+    of r1's RT-3 routes of the injector, sorted."""
+    out = r1.vtysh_cmd("show bgp l2vpn evpn route type multicast json", isjson=True)
+    found = []
+    for rd, entry in out.items():
+        if not isinstance(entry, dict) or not rd.startswith(INJ_IP + ":"):
+            continue
+        value = int(rd.split(":")[1])
+        if 10 * number <= value <= 10 * number + 9:
+            found.append(value)
+    return sorted(found)
+
+
+def handled(r1, value, number, before):
+    """A check: r1 shows what value does with the round number. before: the
+    neighbor's counters before the round (counters())."""
 
     def check():
         nbr = neighbor(r1)
         af = evpn_af(nbr)
+        base = 10 * number
         if value == "reset-session":
-            dropped = nbr.get("connectionsDropped", 0)
-            if dropped <= dropped_before:
-                return "no session reset: connectionsDropped %s" % dropped
+            if nbr.get("connectionsDropped", 0) <= before["dropped"]:
+                return "no session reset: %s" % nbr.get("connectionsDropped")
+            got = nbr.get("lastErrorCodeSubcode")
+            if got != RESET_NOTIFICATION:
+                return "the last NOTIFICATION was %s" % got
             return None
         if nbr.get("bgpState") != "Established":
             return "the session is %s" % nbr.get("bgpState")
-        if af.get("malformedRoutesReceived", 0) < 1:
+        if nbr.get("connectionsEstablished") != before["established"]:
+            return "another session: %s" % nbr.get("connectionsEstablished")
+        if af.get("malformedRoutesReceived", 0) <= before["malformed"]:
             return "no malformed route counted: %s" % af
-        accepted = af.get("acceptedPrefixCounter")
+        rds = round_rds(r1, number)
         if value == "disable-safi":
             if "receiveDisabled" not in af:
                 return "the family is not disabled: %s" % af
-            return None if accepted == 0 else "%s routes held" % accepted
-        # SENTINEL is held in both: the first UPDATE is processed
-        want = 2 if value == "withdraw-single-nlri" else 1
-        return (
-            None
-            if accepted == want
-            else "%s routes held, expected %s"
-            % (
-                accepted,
-                want,
-            )
-        )
+            held = af.get("acceptedPrefixCounter")
+            return None if held == 0 and not rds else "%s routes held" % held
+        want = {
+            "withdraw-single-nlri": [base + 1, base + 3, base + 9],
+            "withdraw-update": [base + 9],
+        }[value]
+        return None if rds == want else "round %d: RDs %s, due %s" % (number, rds, want)
+
+    return check
+
+
+def counters(r1):
+    "The neighbor's counters a round is compared with."
+    nbr = neighbor(r1)
+    return {
+        "dropped": nbr.get("connectionsDropped", 0),
+        "established": nbr.get("connectionsEstablished", 0),
+        "malformed": evpn_af(nbr).get("malformedRoutesReceived", 0),
+    }
+
+
+def notification_logged(tgen, offset):
+    "A check: the injector logged r1's NOTIFICATION after offset."
+
+    def check():
+        with open(injector_log(tgen)) as log:
+            log.seek(offset)
+            text = log.read()
+        line = "received NOTIFICATION %s" % RESET_NOTIFICATION
+        return None if line in text else "the injector logged no %s" % line
 
     return check
 
@@ -233,38 +322,48 @@ STEPS = [
     ids=["%d-%s" % (i, s[0] or "unset") for i, s in enumerate(STEPS)],
 )
 def test_malformed_route_handling(tgen, written, held):
-    """Each value acts on the next UPDATE; unset (never written, then
-    removed) is withdraw-single-nlri."""
+    """Each value, written while the session is established, acts on the
+    next round of that session; unset (never written, then removed) is
+    withdraw-single-nlri."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    if written is None:
-        # unset: never written (the first step makes the base instance), or removed
-        if INJECTED.get("written"):
+    first = written is None and not INJECTED.get("written")
+    if first:
+        # the base instance with the neighbor, the value never written
+        edit_ok(r1, "merge", BGP, BASE)
+    # a session where the family was disabled or that was reset is replaced
+    if INJECTED["fresh"] or not injector_runs():
+        stop_injector()
+        expect(session_down(r1), "the session of the last injector is still up")
+        start_injector(tgen)
+    expect(session_up(r1), "the injector's session is not up", count=120)
+    before = counters(r1)
+    if not first:
+        if written is None:
             edit_ok(r1, "remove", LEAF)
         else:
-            edit_ok(r1, "merge", BGP, BASE)
-    else:
-        edit_ok(
-            r1,
-            "merge",
-            BGP,
-            {
-                "frr-bgp:bgp": {
-                    "all-instances": {"evpn-malformed-route-handling": written}
-                }
-            },
-        )
+            edit_ok(
+                r1,
+                "merge",
+                BGP,
+                {
+                    "frr-bgp:bgp": {
+                        "all-instances": {"evpn-malformed-route-handling": written}
+                    }
+                },
+            )
     INJECTED["written"] = written is not None
     expect(handling_held(r1, held), "bgpd does not hold %s" % held)
+    assert neighbor(r1).get("bgpState") == "Established", "the edit ended the session"
 
-    stop_injector()
-    expect(session_down(r1), "the session of the last injector is still up")
-    dropped = neighbor(r1).get("connectionsDropped", 0)
-    start_injector(tgen)
-    expect(handled(r1, held, dropped), "%s did not act" % held, count=120)
-    stop_injector()
-    expect(session_down(r1), "the session did not end")
+    offset = log_offset(tgen)
+    number = send_round()
+    expect(handled(r1, held, number, before), "%s did not act" % held, count=120)
+    if held == "reset-session":
+        expect(notification_logged(tgen, offset), "no NOTIFICATION at the injector")
+    if held in ("disable-safi", "reset-session"):
+        INJECTED["fresh"] = True
 
 
 def test_local_mac_without_the_base(tgen):

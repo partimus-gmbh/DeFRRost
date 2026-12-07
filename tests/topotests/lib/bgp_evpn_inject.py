@@ -13,16 +13,24 @@ Run as a script in the namespace of a host next to the router:
 
     python3 bgp_evpn_inject.py LOCAL_IP PEER_IP AS
 
-It opens the session (iBGP, AS for both ends), sends
+It opens the session (iBGP, AS for both ends) and keeps it up with
+KEEPALIVEs until it is terminated or the router closes it. Each line N
+(a number from 1 to 6553) on its standard input is a round of three
+UPDATEs on that session, the RDs LOCAL_IP:10N+x:
 
-1. one UPDATE with the well-formed route FIRST (RT-3, RD LOCAL_IP:1) and a
-   malformed RT-2 (MAC Address Length 47, RD LOCAL_IP:2),
-2. one UPDATE with the well-formed route SENTINEL alone (RT-3, RD
-   LOCAL_IP:9): when the router holds it, it has processed the first
-   UPDATE,
+1. the well-formed route PRIOR (RT-3, RD 10N+1) alone, which the router
+   accepts,
+2. PRIOR again, the well-formed route NEW (RT-3, RD 10N+3) and a malformed
+   RT-2 (MAC Address Length 47, RD 10N+2), in one UPDATE,
+3. the well-formed route SENTINEL (RT-3, RD 10N+9) alone: when the router
+   holds it, it has processed the UPDATE before.
 
-and keeps the session up with KEEPALIVEs until it is terminated or the
-router closes it. Its progress goes to stderr.
+So the routes of a round the router holds tell its handling apart: PRIOR,
+NEW and SENTINEL where only the malformed route is left out, SENTINEL
+alone where the whole UPDATE is withdrawn, PRIOR and SENTINEL where the
+UPDATE would be ignored. A NOTIFICATION of the router is logged as
+"received NOTIFICATION" with its code and subcode in hex. The progress
+goes to stderr.
 """
 
 import socket
@@ -156,21 +164,44 @@ def keepalives(sock, lock):
             return
 
 
+def round_updates(local_ip, number):
+    "The three UPDATEs of the round number (see the head of the file)."
+    base = 10 * number
+    prior = imet(local_ip, base + 1)
+    return [
+        update_message(local_ip, [prior]),
+        update_message(
+            local_ip,
+            [
+                prior,
+                imet(local_ip, base + 3),
+                mac_ip_bad_mac_length(local_ip, base + 2),
+            ],
+        ),
+        update_message(local_ip, [imet(local_ip, base + 9)]),
+    ]
+
+
+def rounds(sock, lock, local_ip):
+    "A round per line of the standard input, until it ends."
+    for line in sys.stdin:
+        number = int(line)
+        try:
+            with lock:
+                for update in round_updates(local_ip, number):
+                    sock.sendall(update)
+        except OSError as err:
+            log("round %d failed: %s", number, err)
+            return
+        log("sent round %d", number)
+
+
 def main():
     local_ip, peer_ip, local_as = sys.argv[1], sys.argv[2], int(sys.argv[3])
     sock = establish_with_retry(local_ip, peer_ip, local_as, time.time() + 120)
     lock = threading.Lock()
-    with lock:
-        sock.sendall(
-            update_message(
-                local_ip,
-                [imet(local_ip, 1), mac_ip_bad_mac_length(local_ip, 2)],
-            )
-        )
-        log("sent FIRST and the malformed RT-2")
-        sock.sendall(update_message(local_ip, [imet(local_ip, 9)]))
-        log("sent SENTINEL")
     threading.Thread(target=keepalives, args=(sock, lock), daemon=True).start()
+    threading.Thread(target=rounds, args=(sock, lock, local_ip), daemon=True).start()
     while True:
         try:
             kind, body = recv_message(sock)
