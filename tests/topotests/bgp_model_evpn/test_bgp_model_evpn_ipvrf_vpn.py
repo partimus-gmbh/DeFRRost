@@ -722,12 +722,11 @@ def test_type5_off_vpn_export_stays(tgen):
 
 def test_vpn_rd_changed(tgen):
     """RED's VPN RD 65000:11 changed to 65000:12 in one commit: each VPN
-    route is withdrawn once under the old RD and announced, never withdrawn,
-    under the new, nothing of RED moves in EVPN, and the old RD is gone from
-    r1's and r2's VPN table. Back to 65000:11: the same the other way round.
-    The announcements under the new RD are not counted exactly: r1 may send
-    the exported network again unchanged at a later commit of another
-    tenant (r2 logs it as a duplicate)."""
+    route is withdrawn once under the old RD and announced once under the
+    new, nothing of RED moves in EVPN, and the old RD is gone from r1's and
+    r2's VPN table. Back to 65000:11: the same the other way round. The
+    closing marker is a commit of another tenant: r1 sends RED's routes
+    under the new RD no second time there."""
     r1 = tgen.gears["r1"]
     new_rd = "65000:12"
     new_vpn = [(new_rd, prefix) for _, prefix in RED_VPN]
@@ -742,16 +741,7 @@ def test_vpn_rd_changed(tgen):
         expect(no_rd(tgen, old), "the RD %s without a route" % old)
         lines = stream_end(tgen, at)
         counted(lines, old_routes, (0, 1))
-        for rd, key in new_routes:
-            announced, withdrawn = nlri_counts(lines, rd, key)
-            assert (
-                announced >= 1 and withdrawn == 0
-            ), "r2 received %s %s %d times announced, %d times withdrawn" % (
-                key,
-                rd,
-                announced,
-                withdrawn,
-            )
+        counted(lines, new_routes, (1, 0))
         counted(lines, RED_EVPN, (0, 0))
     expect(red_view_is(tgen, LIVE["red"]), "RED back under 65000:11")
 
