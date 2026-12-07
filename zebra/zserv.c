@@ -1322,6 +1322,16 @@ static void zebra_show_client_detail(struct vty *vty, struct zserv *client, json
 			json_object_object_add(json_evpn, "prefix", json_prefix);
 		}
 
+		/* the replay requests taken, by scope */
+		{
+			json_object *json_replay = json_object_new_object();
+
+			json_object_int_add(json_replay, "all", client->evpn_replay_all_cnt);
+			json_object_int_add(json_replay, "l2vni", client->evpn_replay_l2vni_cnt);
+			json_object_int_add(json_replay, "ipVrf", client->evpn_replay_ipvrf_cnt);
+			json_object_object_add(json_evpn, "replayRequest", json_replay);
+		}
+
 		json_object_object_add(json_client, "evpn", json_evpn);
 
 		/* Error count */

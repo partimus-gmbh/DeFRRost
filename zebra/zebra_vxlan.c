@@ -7139,6 +7139,17 @@ void zebra_vxlan_evpn_replay(ZAPI_HANDLER_ARGS)
 			  zebra_route_string(client->proto), client->instance);
 		return;
 	}
+	switch (req.scope) {
+	case ZAPI_EVPN_REPLAY_ALL:
+		client->evpn_replay_all_cnt++;
+		break;
+	case ZAPI_EVPN_REPLAY_L2VNI:
+		client->evpn_replay_l2vni_cnt++;
+		break;
+	case ZAPI_EVPN_REPLAY_IPVRF:
+		client->evpn_replay_ipvrf_cnt++;
+		break;
+	}
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("Recv EVPN_REPLAY scope %s VNI %u VRF %s id %u from %s%s",
 			   zevpn_scope2str(req.scope), req.vni, req.vrf, req.id,
