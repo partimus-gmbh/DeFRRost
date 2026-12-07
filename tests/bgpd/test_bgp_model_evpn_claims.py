@@ -16,6 +16,11 @@ CASES = [
     "a dynamic holder gets an index",
     "an index another holder has blocks the claim",
     "the holder releases the index: the blocked object claims it",
+    "one commit, the configured RD on the higher VNI: the automatic RD holds the index",
+    "one commit, the configured RD on the lower VNI: the automatic RD holds the index",
+    "a configured RD alone holds the index of its RD",
+    "an automatic RD takes its index from the configured RD that held it",
+    "the automatic RD moves on: the configured RD holds the index again",
 ]
 
 for case in CASES:
