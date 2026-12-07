@@ -2732,8 +2732,12 @@ static void evpn_show_route_rd_all_macip(struct vty *vty, struct bgp *bgp,
  * Display BGP EVPN routing table - all routes (vty handler).
  * If 'type' is non-zero, only routes matching that type are shown.
  */
-static void evpn_show_all_routes(struct vty *vty, struct bgp *bgp, int type, json_object *json,
-				 int detail, bool self_orig, bool brief)
+/*
+ * The routes of bgp's EVPN table: of the given route type (0: every one),
+ * changed at or after min_version (0: whenever), with self_orig bgp's own.
+ */
+static void evpn_show_all_routes(struct vty *vty, struct bgp *bgp, int type, uint64_t min_version,
+				 json_object *json, int detail, bool self_orig, bool brief)
 {
 	struct bgp_dest *rd_dest;
 	struct bgp_table *table;
@@ -2800,6 +2804,9 @@ static void evpn_show_all_routes(struct vty *vty, struct bgp *bgp, int type, jso
 			const struct prefix *p = bgp_dest_get_prefix(dest);
 
 			if (type && evp->prefix.route_type != type)
+				continue;
+
+			if (dest->version < min_version)
 				continue;
 
 			pi = bgp_dest_get_bgp_path_info(dest);
@@ -2950,8 +2957,12 @@ static void evpn_show_all_routes(struct vty *vty, struct bgp *bgp, int type, jso
 	}
 }
 
-int bgp_evpn_show_all_routes(struct vty *vty, struct bgp *bgp, int type,
-			     bool use_json, int detail)
+/*
+ * The EVPN table of bgp for bgp_show(): every route type, the routes
+ * changed at or after min_version (0: whenever), with self_orig bgp's own.
+ */
+int bgp_evpn_show_all_routes(struct vty *vty, struct bgp *bgp, uint64_t min_version,
+			     bool self_orig, bool use_json, bool detail)
 {
 	json_object *json = NULL;
 
@@ -2960,7 +2971,7 @@ int bgp_evpn_show_all_routes(struct vty *vty, struct bgp *bgp, int type,
 		vty_out(vty, "{\n");
 	}
 
-	evpn_show_all_routes(vty, bgp, type, json, detail, false, false);
+	evpn_show_all_routes(vty, bgp, 0, min_version, json, detail, self_orig, false);
 
 	if (use_json) {
 		vty_out(vty, "}\n");
@@ -4181,7 +4192,7 @@ DEFPY(show_bgp_l2vpn_evpn_route,
 	if (argv_find(argv, argc, BGP_SELF_ORIG_CMD_STR, &arg_idx))
 		self_orig = true;
 
-	evpn_show_all_routes(vty, bgp, type, json, detail ? 1 : 0, self_orig, brief);
+	evpn_show_all_routes(vty, bgp, type, 0, json, detail ? 1 : 0, self_orig, brief);
 
 	if (uj) {
 		vty_out(vty, "}\n");
@@ -4242,7 +4253,7 @@ DEFPY(show_bgp_l2vpn_evpn_route_rd,
 		if (uj)
 			vty_out(vty, "{\n");
 
-		evpn_show_all_routes(vty, bgp, type, json, 1, false, uj && brief);
+		evpn_show_all_routes(vty, bgp, type, 0, json, 1, false, uj && brief);
 
 		if (uj) {
 			vty_out(vty, "}\n");

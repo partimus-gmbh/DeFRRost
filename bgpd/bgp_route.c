@@ -15797,6 +15797,69 @@ int bgp_show_table_rd(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t safi,
 	return CMD_SUCCESS;
 }
 
+/*
+ * The EVPN table of bgp for bgp_show(). Its walker selects by route type,
+ * not by show type: it takes the show types it has a form of and refuses
+ * the others, rather than show routes that no filter selected.
+ */
+static int bgp_show_evpn(struct vty *vty, struct bgp *bgp, enum bgp_show_type type,
+			 void *output_arg, uint16_t show_flags)
+{
+	bool use_json = CHECK_FLAG(show_flags, BGP_SHOW_OPT_JSON);
+	bool detail = CHECK_FLAG(show_flags, BGP_SHOW_OPT_ROUTES_DETAIL);
+	uint64_t min_version = 0;
+	bool self_orig = false;
+
+	switch (type) {
+	case bgp_show_type_normal:
+		break;
+	case bgp_show_type_detail:
+		detail = true;
+		break;
+	case bgp_show_type_self_originated:
+		self_orig = true;
+		break;
+	case bgp_show_type_prefix_version:
+		min_version = *(const uint64_t *)output_arg;
+		break;
+	case bgp_show_type_regexp:
+	case bgp_show_type_prefix_list:
+	case bgp_show_type_access_list:
+	case bgp_show_type_filter_list:
+	case bgp_show_type_route_map:
+	case bgp_show_type_neighbor:
+	case bgp_show_type_cidr_only:
+	case bgp_show_type_prefix_longer:
+	case bgp_show_type_community_alias:
+	case bgp_show_type_community_all:
+	case bgp_show_type_community:
+	case bgp_show_type_community_exact:
+	case bgp_show_type_community_list:
+	case bgp_show_type_community_list_exact:
+	case bgp_show_type_extcommunity:
+	case bgp_show_type_extcommunity_exact:
+	case bgp_show_type_lcommunity_all:
+	case bgp_show_type_lcommunity:
+	case bgp_show_type_lcommunity_exact:
+	case bgp_show_type_lcommunity_list:
+	case bgp_show_type_lcommunity_list_exact:
+	case bgp_show_type_flap_statistics:
+	case bgp_show_type_flap_neighbor:
+	case bgp_show_type_dampend_paths:
+	case bgp_show_type_damp_neighbor:
+	case bgp_show_type_rpki:
+	case bgp_show_type_aspa:
+		if (use_json)
+			vty_out(vty,
+				"{\"warning\": \"EVPN routes are not shown with this filter\"}\n");
+		else
+			vty_out(vty, "%% EVPN routes are not shown with this filter\n");
+		return CMD_WARNING;
+	}
+
+	return bgp_evpn_show_all_routes(vty, bgp, min_version, self_orig, use_json, detail);
+}
+
 static int bgp_show(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t safi,
 		    enum bgp_show_type type, void *output_arg, uint16_t show_flags,
 		    enum rpki_states rpki_target_state, bool brief)
@@ -15835,7 +15898,7 @@ static int bgp_show(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t safi,
 	}
 
 	if (safi == SAFI_EVPN)
-		return bgp_evpn_show_all_routes(vty, bgp, type, use_json, 0);
+		return bgp_show_evpn(vty, bgp, type, output_arg, show_flags);
 
 	if (safi == SAFI_UNREACH) {
 		bool detail = (type == bgp_show_type_detail);
