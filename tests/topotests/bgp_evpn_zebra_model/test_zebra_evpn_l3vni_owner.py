@@ -288,6 +288,11 @@ def test_vni_new_owner_retired_and_admitted(tgen):
             )
         )
         expect(check_l2_vnis, r1, [100])
+        # the delete reaches bgpd, and before the add of the new owner
+        lines = zebra_log(r1)[at:].splitlines()
+        dels = [i for i, line in enumerate(lines) if "Send EVPN_DEL 100 to" in line]
+        adds = [i for i, line in enumerate(lines) if "Send EVPN_ADD 100 " in line]
+        assert dels and adds and dels[0] < adds[-1], (dels, adds)
 
 
 def test_back_to_classic_legacy_restored(tgen):

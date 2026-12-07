@@ -156,6 +156,7 @@ def test_subnet_deleted_with_every_evpn(tgen):
         "  vni 100\n   advertise-subnet\n  exit-vni\n",
     )
     expect(check_prefixes, r1, lambda n: n >= 1, lambda n: n == 0)
+    at = len(r1.run("cat %s/zebra.log" % r1.gearlogdir))
     config(
         r1,
         "configure terminal\nrouter bgp 65000\n address-family l2vpn evpn\n"
@@ -163,6 +164,14 @@ def test_subnet_deleted_with_every_evpn(tgen):
     )
     expect(check_evpn_off, r1)
     expect(check_prefixes, r1, lambda n: n >= 1, lambda n: n == 1)
+    # the delete is of VNI 100's subnet in the default VRF (zebra's debug line)
+    log = r1.run("cat %s/zebra.log" % r1.gearlogdir)[at:]
+    deleted = [
+        line
+        for line in log.splitlines()
+        if "Send ip prefix (default:0:" in line and ")10.100.0.0/24 DEL" in line
+    ]
+    assert len(deleted) == 1, log
     config(r1, CLASSIC_BGP)
     expect(check_l2_vnis, r1, [100])
     expect(check_session, tgen)
