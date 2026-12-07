@@ -19,6 +19,7 @@ for case in [
     "an instance or a VNI ended while held is skipped",
     "an instance whose deletion began is skipped",
     "every eligible path of one prefix is published at the release under gateway-ip",
+    "a path kept as history is no source under gateway-ip",
     "under best path advertisement the first selected path is published",
     "a multipath path ahead of the selected one is not published under best path",
     "a source that no longer produces its route is withdrawn at the release",
