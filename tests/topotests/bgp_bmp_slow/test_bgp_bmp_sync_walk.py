@@ -22,7 +22,9 @@
 #   import and not before.
 # - The target imports viewa and viewb. While the sync stands in viewa, the
 #   import of viewa is removed. After viewa's Peer Down nothing of viewa
-#   follows, its withdrawal queued before included, and viewb is synced.
+#   follows, and viewb is synced. A withdrawal of viewa queued before is
+#   not sent: it is the default route, which the walk of viewb has passed
+#   when the queue is written, so only the import's removal keeps it back.
 # - viewa is imported again and deleted while the sync stands in it. The
 #   families that waited for viewa go live: a new IPv6 route of the default
 #   instance reaches the collector. The deletion sends viewa's Peer Down once
@@ -52,6 +54,7 @@ BMP_IP = "192.0.2.10"
 BMP_PORT = 1789
 RCVBUF = 4096
 VIEWC_ID = "10.0.0.3"
+VIEWA_DEFAULT = "0.0.0.0/0"
 # the BGP IDs of the instances that stay: the default instance, viewb, viewc
 STAYING_IDS = ("192.0.2.1", "10.0.0.2", VIEWC_ID)
 VIEWC_PREFIX = "172.22.0.1/32"
@@ -377,8 +380,8 @@ def test_view_import_sends_peer_up():
 def test_import_removed_while_walked():
     """The import of viewa is removed while the sync stands in viewa's table.
     After viewa's Peer Down nothing of viewa reaches the collector, neither
-    the rest of its table nor a withdrawal queued before, and viewb, imported
-    after it, is synced."""
+    the rest of its table nor the withdrawal of its default route queued
+    before, and viewb, imported after it, is synced."""
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -387,10 +390,12 @@ def test_import_removed_while_walked():
 
     _configure(
         r1,
-        _view_networks(65010, "viewa", [_viewa_prefix(i) for i in range(NVIEWA)])
+        _view_networks(
+            65010, "viewa", [VIEWA_DEFAULT] + [_viewa_prefix(i) for i in range(NVIEWA)]
+        )
         + _view_networks(65020, "viewb", [_viewb_prefix(i) for i in range(NVIEWB)]),
     )
-    _expect_view_routes(r1, "viewa", NVIEWA)
+    _expect_view_routes(r1, "viewa", NVIEWA + 1)
     _expect_view_routes(r1, "viewb", NVIEWB)
 
     base_seq = _mark(tgen, r1, "172.31.0.1/32")
@@ -402,9 +407,11 @@ def test_import_removed_while_walked():
         )
         _hold_in_viewa(r1, base)
 
-        # the first route of viewa went out: its withdrawal is queued to be sent
-        _configure(r1, _view_networks(65010, "viewa", [_viewa_prefix(0)], True))
-        _expect_view_routes(r1, "viewa", NVIEWA - 1)
+        # viewa's default route went out first: its withdrawal is queued.
+        # When the queue is written, the walk stands at the top of viewb's
+        # table and counts the default route as passed.
+        _configure(r1, _view_networks(65010, "viewa", [VIEWA_DEFAULT], True))
+        _expect_view_routes(r1, "viewa", NVIEWA)
         _configure(r1, _target(["no bmp import-vrf-view viewa"]))
     finally:
         bmp1.release()
@@ -422,6 +429,12 @@ def test_import_removed_while_walked():
     viewa = _not_staying(tgen, base_seq)
     down = _peer_down_after_routes(viewa)
     assert down is not None, "bmp1 got no Peer Down of viewa after its routes"
+    owed = [
+        m
+        for m in viewa[:down]
+        if m.get("bmp_log_type") == "update" and m.get("ip_prefix") == VIEWA_DEFAULT
+    ]
+    assert owed, "bmp1 did not get viewa's default route before its Peer Down"
     after = viewa[down + 1 :]
     assert after == [], "%d messages of viewa follow its Peer Down, first: %s" % (
         len(after),
