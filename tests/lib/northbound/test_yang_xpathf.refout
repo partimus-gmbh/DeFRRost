@@ -1,0 +1,22 @@
+== network 10.1.0.0/24: network[prefix='10.1.0.0/24']
+   getf finds it: yes
+   existsf: yes
+   count: 1
+   label: 7
+== network 2001:db8::/64: network[prefix='2001:db8::/64']
+   getf finds it: yes
+   existsf: yes
+   count: 1
+   label: 8
+== network 10.2.0.0/24: network[prefix='10.2.0.0/24']
+   getf finds it: no
+   existsf: no
+   count: 0
+   label: none
+== rd-ipv4 192.0.2.1:5 10.9.0.0/16
+   getf finds it: yes
+   existsf: yes
+== rd-ipv4 192.0.2.2:5 10.9.0.0/16
+   getf finds it: no
+   existsf: no
+end.

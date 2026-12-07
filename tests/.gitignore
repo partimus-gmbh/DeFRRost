@@ -78,6 +78,7 @@ frr_northbound*
 /lib/northbound/test_validate_on
 /lib/northbound/test_edit_undo
 /lib/northbound/test_oper_exists
+/lib/northbound/test_yang_xpathf
 /lib/cxxcompat
 /lib/fuzz_zlog
 /lib/test_assert
