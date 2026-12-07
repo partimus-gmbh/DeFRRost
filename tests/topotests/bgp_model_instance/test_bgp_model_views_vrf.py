@@ -12,15 +12,16 @@ the view does not take the view into it, and its end does not end the
 view. zebra enables a VRF when the kernel device appears and disables it
 when the device goes; up and down are events of its interface.
 
-bgpd has heard of a VRF event once it refuses a view named after a VRF
-that was made after the event (zebra tells bgpd in the order of the
-kernel's events): each step is followed by such a VRF of its own.
+bgpd has heard of a VRF event once it holds the VRFs made after the event
+(zebra tells bgpd in the order of the kernel's events): each step is
+followed by two VRFs of its own, and bgpd's count of VRFs (its memory
+statistics) reaches the count after the step only once it has heard all.
 """
 
 import json
 
 import pytest
-from lib.mgmt_edit import datastore, edit_ok, vtysh_lines
+from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
@@ -56,38 +57,45 @@ def show_json(router, command):
         raise AssertionError("%s: no JSON (%s):\n%s" % (command, error, out))
 
 
-def commit_status(router, op, xpath, data):
-    "An edit committed in an exclusive session: vtysh's exit status and output."
-    line = "edit %s %s %s" % (op, xpath, json.dumps(data, separators=(",", ":")))
-    return vtysh_lines(
-        router, ["/!md-cli", "edit-config exclusive", line, "commit", "quit-config"]
-    )
-
-
 @retry(retry_timeout=30)
 def wait_backend(router):
     out = router.vtysh_cmd("show mgmt backend-adapter all")
     return None if "bgpd" in out else "bgpd is no backend of mgmtd: %s" % out
 
 
+def bgpd_vrfs(router):
+    """How many VRFs router's bgpd holds (its memory statistics, the
+    libfrr group)."""
+    memory = show_json(router, "show memory bgpd json")
+    groups = memory.get("bgpd", {})
+    for memtype in groups.get("libfrr", []) if isinstance(groups, dict) else []:
+        if memtype.get("name") == "VRF":
+            return memtype.get("currentAllocations")
+    return None
+
+
 @retry(retry_timeout=30)
-def wait_vrf_known(router, name):
-    """bgpd knows the VRF name: it refuses a view of that name. A commit
-    that bgpd took before it knew is taken back."""
-    _, out = commit_status(router, "merge", BGP, view_as(name, 65099))
-    if "The view %s takes the name of a VRF" % name in out:
-        return None
-    running = datastore(router, "running", BGP).get(MODULE, {})
-    if any(entry.get("name") == name for entry in running.get("view", [])):
-        edit_ok(router, "remove", VIEW % name)
-    return "a view named %s was not refused: %s" % (name, out)
+def wait_vrfs(router, count):
+    got = bgpd_vrfs(router)
+    return None if got == count else "bgpd holds %s VRFs, not %d" % (got, count)
 
 
-def heard(router, step):
-    "bgpd has heard of all VRF events before this one: a VRF of the step's own."
-    name = "mark%d" % step
-    router.cmd_raises("ip link add %s type vrf table %d" % (name, 20 + step))
-    assert wait_vrf_known(router, name) is None
+def marks(step):
+    "The two VRFs that follow the step."
+    return ["mark%d%s" % (step, half) for half in ("a", "b")]
+
+
+def heard(router, step, before, change):
+    """bgpd has heard of all VRF events before the two VRFs of the step.
+    before: the VRFs bgpd held before the step, change: what the step does
+    to them (1 made, -1 deleted, 0 up or down). The counts on the way (the
+    step heard, one VRF of the step heard) are all below the one waited
+    for."""
+    for at, name in enumerate(marks(step)):
+        router.cmd_raises(
+            "ip link add %s type vrf table %d" % (name, 20 + 2 * step + at)
+        )
+    assert wait_vrfs(router, before + change + 2) is None
 
 
 def assert_view_stays(router):
@@ -127,27 +135,29 @@ def test_the_view_first(tgen):
     assert_view_stays(r1)
 
 
-# The steps of the VRF blue after the view: the command in r1 and what it
-# is to zebra.
+# The steps of the VRF blue after the view: the command in r1, what it
+# is to zebra, and what it does to the VRFs bgpd holds.
 STEPS = [
-    ("ip link add blue type vrf table 11", "made-and-enabled"),
-    ("ip link set blue up", "up"),
-    ("ip link set blue down", "down"),
-    ("ip link del blue", "disabled-and-deleted"),
+    ("ip link add blue type vrf table 11", "made-and-enabled", 1),
+    ("ip link set blue up", "up", 0),
+    ("ip link set blue down", "down", 0),
+    ("ip link del blue", "disabled-and-deleted", -1),
 ]
 
 
 @pytest.mark.parametrize(
-    "step,command",
-    [(at, command) for at, (command, _) in enumerate(STEPS, 1)],
-    ids=[what for _, what in STEPS],
+    "step,command,change",
+    [(at, command, change) for at, (command, _, change) in enumerate(STEPS, 1)],
+    ids=[what for _, what, _ in STEPS],
 )
-def test_the_vrf_of_the_views_name_leaves_the_view_alone(tgen, step, command):
+def test_the_vrf_of_the_views_name_leaves_the_view_alone(tgen, step, command, change):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
+    before = bgpd_vrfs(r1)
+    assert before is not None, "bgpd shows no count of VRFs"
     r1.cmd_raises(command)
-    heard(r1, step)
+    heard(r1, step, before, change)
     assert_view_stays(r1)
 
 
@@ -160,4 +170,5 @@ def test_the_view_ends_and_is_made_again(tgen):
     assert wait_view(r1) is None
     assert_view_stays(r1)
     for step in range(1, len(STEPS) + 1):
-        r1.cmd_raises("ip link del mark%d" % step)
+        for name in marks(step):
+            r1.cmd_raises("ip link del %s" % name)
