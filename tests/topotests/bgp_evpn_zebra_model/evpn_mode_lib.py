@@ -110,10 +110,16 @@ def check_r1_at_r2(tgen, vni, present):
     return "VNI %d at r2: remote VTEPs %s" % (vni, vteps)
 
 
+# what show evpn json reports also while EVPN is off: the owners the mode ignores
+IGNORED_REPORTS = ("legacyL3vniIgnored", "servicesEvpnIgnored")
+
+
 def check_evpn_off(router):
-    "zebra has EVPN off: show evpn json is empty."
+    """zebra has EVPN off: show evpn json has nothing but the ignored-owner
+    reports (IGNORED_REPORTS)."""
     out = router.vtysh_cmd("show evpn json", isjson=True)
-    return None if out == {} else "EVPN on: %s" % out
+    rest = {key: value for key, value in out.items() if key not in IGNORED_REPORTS}
+    return None if rest == {} else "EVPN on: %s" % out
 
 
 def check_evpn_on(router, **fields):
