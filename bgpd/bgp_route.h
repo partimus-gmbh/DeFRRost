@@ -189,11 +189,16 @@ struct bgp_path_info_extra_evpn {
 
 	struct bgp_path_info *type5_originator;
 	/*
-	 * the VRF instance that published this local type-5 route: with
-	 * type5_originator the identity of the route (bgp_evpn.c); only
-	 * compared, never followed
+	 * the object that published this local route (bgp_evpn.c,
+	 * bgp_evpn_mh.c): the L2VNI (struct bgpevpn) of a MAC/IP, IMET or
+	 * EAD per EVI route, the Ethernet segment (struct bgp_evpn_es) of an
+	 * ES or EAD per ES route, the VRF instance (struct bgp) of an IP
+	 * prefix route, with type5_originator. A withdrawal or an update
+	 * takes only the path its object published, never one another object
+	 * published under the same RD and prefix. Only compared, never
+	 * followed.
 	 */
-	struct bgp *type5_vrf;
+	const void *publisher;
 };
 
 /* new structure for flowspec*/

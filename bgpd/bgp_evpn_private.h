@@ -1212,8 +1212,18 @@ extern int update_routes_for_vni(struct bgp *bgp, struct bgpevpn *vpn);
 extern void bgp_evpn_vni_advertise_global(struct bgp *bgp, struct bgpevpn *vpn);
 extern void bgp_evpn_vni_type3_originate(struct bgp *bgp, struct bgpevpn *vpn);
 extern void bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf);
+/*
+ * The local path of dest that publisher published (bgp_route.h,
+ * bgp_path_info_extra_evpn.publisher): an L2VNI, an Ethernet segment, a
+ * VRF instance. Every update and withdrawal of a local route finds its
+ * path here, in the global table and in the object's own tables.
+ */
+extern struct bgp_path_info *bgp_evpn_published_path(struct bgp *bgp, struct bgp_dest *dest,
+						     const void *publisher);
+extern void bgp_evpn_path_publisher_set(struct bgp_path_info *pi, const void *publisher);
+/* publisher's local path of dest marked for deletion, NULL: it published none there */
 extern struct bgp_path_info *delete_evpn_route_entry(struct bgp *bgp, afi_t afi, safi_t safi,
-						     struct bgp_dest *dest);
+						     struct bgp_dest *dest, const void *publisher);
 int vni_list_cmp(void *p1, void *p2);
 extern int evpn_route_select_install(struct bgp *bgp, struct bgpevpn *vpn,
 				     struct bgp_dest *dest,

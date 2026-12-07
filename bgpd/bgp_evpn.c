@@ -1837,7 +1837,7 @@ static void evpn_delete_old_local_route(struct bgp *bgp, struct bgpevpn *vpn,
 		&vpn->prd, old_local);
 	if (global_dest) {
 		/* Delete route entry in the global EVPN table. */
-		pi = delete_evpn_route_entry(bgp, afi, safi, global_dest);
+		pi = delete_evpn_route_entry(bgp, afi, safi, global_dest, vpn);
 
 		/* Schedule for processing - withdraws to peers happen from
 		 * this table.
@@ -2049,6 +2049,11 @@ int evpn_route_select_install(struct bgp *bgp, struct bgpevpn *vpn,
 	return ret;
 }
 
+/*
+ * The local path of dest in a table of one object (a VNI's MAC or IP
+ * table), where every local path is the owner's. In the global table an
+ * RD and a prefix name no local path: bgp_evpn_published_path().
+ */
 static struct bgp_path_info *bgp_evpn_route_get_local_path(struct bgp *bgp, struct bgp_dest *dest,
 							   uint32_t addpath_id)
 {
@@ -2060,6 +2065,33 @@ static struct bgp_path_info *bgp_evpn_route_get_local_path(struct bgp *bgp, stru
 	}
 
 	return NULL;
+}
+
+/*
+ * The local path of dest that publisher published: the one an update of
+ * publisher's route changes and its withdrawal takes. Two objects can
+ * publish under one RD value (a model object in RD conflict keeps its
+ * RD, an RD configured twice in a classic bgpd), so an RD and a prefix
+ * name no local route: a path without publisher's mark is another
+ * object's, or a network of the EVPN instance (no EVPN extra). In a
+ * per-VNI or per-ES table every local path is the table owner's.
+ */
+struct bgp_path_info *bgp_evpn_published_path(struct bgp *bgp, struct bgp_dest *dest,
+					      const void *publisher)
+{
+	struct bgp_path_info *pi;
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (bgp_evpn_is_path_local(bgp, pi) && pi->extra && pi->extra->evpn &&
+		    pi->extra->evpn->publisher == publisher)
+			return pi;
+	return NULL;
+}
+
+/* pi, a local path just made, is publisher's (bgp_evpn_published_path()). */
+void bgp_evpn_path_publisher_set(struct bgp_path_info *pi, const void *publisher)
+{
+	bgp_evpn_path_info_extra_get(pi)->evpn->publisher = publisher;
 }
 
 /*
@@ -2080,7 +2112,7 @@ static struct bgp_path_info *bgp_evpn_type5_local_path(struct bgp *bgp_evpn, str
 
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
 		if (bgp_evpn_is_path_local(bgp_evpn, pi) && pi->extra && pi->extra->evpn &&
-		    pi->extra->evpn->type5_vrf == bgp_vrf &&
+		    pi->extra->evpn->publisher == bgp_vrf &&
 		    pi->extra->evpn->type5_originator == originator)
 			return pi;
 	return NULL;
@@ -2172,7 +2204,7 @@ static int update_evpn_type5_route_entry(struct bgp *bgp_evpn, struct bgp *bgp_v
 
 		bgp_evpn_path_info_extra_get(pi);
 		pi->extra->evpn->type5_originator = originator;
-		pi->extra->evpn->type5_vrf = bgp_vrf;
+		pi->extra->evpn->publisher = bgp_vrf;
 		pi->extra->labels = bgp_labels_intern(labels);
 
 		/* handle addpath: use the original route's tx id as our rx id */
@@ -2526,8 +2558,8 @@ static int update_evpn_route_entry(struct bgp *bgp, struct bgpevpn *vpn,
 	*pi = NULL;
 	evp = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
 
-	/* See if this is an update of an existing route, or a new add. */
-	local_pi = bgp_evpn_route_get_local_path(bgp, dest, 0);
+	/* See if this is an update of vpn's route, or a new add. */
+	local_pi = bgp_evpn_published_path(bgp, dest, vpn);
 
 	/* If route doesn't exist already, create a new one, if told to.
 	 * Otherwise act based on whether the attributes of the route have
@@ -2562,6 +2594,7 @@ static int update_evpn_route_entry(struct bgp *bgp, struct bgpevpn *vpn,
 				   bgp->peer_self, attr_new, dest);
 		SET_FLAG(tmp_pi->flags, BGP_PATH_VALID);
 		bgp_path_info_extra_get(tmp_pi);
+		bgp_evpn_path_publisher_set(tmp_pi, vpn);
 
 		/* The VNI goes into the 'label' field of the route */
 		vni2label(vpn->vni, &bgp_labels.label[0]);
@@ -2951,17 +2984,17 @@ static int update_evpn_route(struct bgp *bgp, struct bgpevpn *vpn, struct prefix
 }
 
 /*
- * Delete the EVPN route entry of a route type with one local path per key,
- * types 1 to 4 (a type-5 route is deleted by its source, see
- * delete_evpn_type5_route()). The entry can be in ESI/VNI table or the
+ * Delete the EVPN route entry of a route type with one local path per key
+ * and publisher, types 1 to 4 (a type-5 route is deleted by its source,
+ * see delete_evpn_type5_route()). The entry can be in ESI/VNI table or the
  * global table.
  */
 struct bgp_path_info *delete_evpn_route_entry(struct bgp *bgp, afi_t afi, safi_t safi,
-					      struct bgp_dest *dest)
+					      struct bgp_dest *dest, const void *publisher)
 {
 	struct bgp_path_info *pi;
 
-	pi = bgp_evpn_route_get_local_path(bgp, dest, 0);
+	pi = bgp_evpn_published_path(bgp, dest, publisher);
 	if (pi)
 		bgp_path_info_mark_for_delete(dest, pi);
 
@@ -3034,7 +3067,7 @@ static int delete_evpn_route(struct bgp *bgp, struct bgpevpn *vpn,
 						  &vpn->prd, NULL);
 	if (global_dest) {
 		/* Delete route entry in the global EVPN table. */
-		pi = delete_evpn_route_entry(bgp, afi, safi, global_dest);
+		pi = delete_evpn_route_entry(bgp, afi, safi, global_dest, vpn);
 
 		/* Schedule for processing - withdraws to peers happen from
 		 * this table.
@@ -3046,7 +3079,7 @@ static int delete_evpn_route(struct bgp *bgp, struct bgpevpn *vpn,
 
 	/* Delete route entry in the VNI route table. This can just be removed.
 	 */
-	pi = delete_evpn_route_entry(bgp, afi, safi, dest);
+	pi = delete_evpn_route_entry(bgp, afi, safi, dest, vpn);
 	if (pi) {
 		bgp_path_info_mark_for_delete(dest, pi);
 		evpn_route_select_install(bgp, vpn, dest, pi);
@@ -3309,7 +3342,7 @@ static void delete_global_type2_routes(struct bgp *bgp, struct bgpevpn *vpn)
 			if (evp->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE)
 				continue;
 
-			pi = delete_evpn_route_entry(bgp, afi, safi, dest);
+			pi = delete_evpn_route_entry(bgp, afi, safi, dest, vpn);
 			if (pi)
 				bgp_process(bgp, dest, pi, afi, safi);
 		}
@@ -3319,7 +3352,7 @@ static void delete_global_type2_routes(struct bgp *bgp, struct bgpevpn *vpn)
 	}
 }
 
-static struct bgp_dest *delete_vni_type2_route(struct bgp *bgp,
+static struct bgp_dest *delete_vni_type2_route(struct bgp *bgp, struct bgpevpn *vpn,
 					       struct bgp_dest *dest)
 {
 	struct bgp_path_info *pi;
@@ -3332,7 +3365,7 @@ static struct bgp_dest *delete_vni_type2_route(struct bgp *bgp,
 	if (evp->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE)
 		return dest;
 
-	pi = delete_evpn_route_entry(bgp, afi, safi, dest);
+	pi = delete_evpn_route_entry(bgp, afi, safi, dest, vpn);
 
 	/* Route entry in local table gets deleted immediately. */
 	if (pi)
@@ -3351,13 +3384,13 @@ static void delete_vni_type2_routes(struct bgp *bgp, struct bgpevpn *vpn)
 	 */
 	for (dest = bgp_table_top(vpn->mac_table); dest;
 	     dest = bgp_route_next(dest)) {
-		dest = delete_vni_type2_route(bgp, dest);
+		dest = delete_vni_type2_route(bgp, vpn, dest);
 		assert(dest);
 	}
 
 	for (dest = bgp_table_top(vpn->ip_table); dest;
 	     dest = bgp_route_next(dest)) {
-		dest = delete_vni_type2_route(bgp, dest);
+		dest = delete_vni_type2_route(bgp, vpn, dest);
 		assert(dest);
 		evp = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
 		bgp_evpn_gateway_ip_reevaluate(vpn, evp);
@@ -5675,7 +5708,7 @@ static int delete_withdraw_vni_routes(struct bgp *bgp, struct bgpevpn *vpn)
 						  &vpn->prd, NULL);
 	if (global_dest) {
 		/* Delete route entry in the global EVPN table. */
-		pi = delete_evpn_route_entry(bgp, afi, safi, global_dest);
+		pi = delete_evpn_route_entry(bgp, afi, safi, global_dest, vpn);
 
 		/* Schedule for processing - withdraws to peers happen from
 		 * this table.

@@ -661,7 +661,7 @@ static void owner_case(void)
 	blue_pi.attr = &attr0;
 	blue_pi.extra = &blue_extra;
 	blue_extra.evpn = &blue_evpn;
-	blue_evpn.type5_vrf = &blue;
+	blue_evpn.publisher = &blue;
 	bgp_dest_set_bgp_path_info(dest, &blue_pi);
 	/* queued already: a processing needs a work queue, the program has none */
 	SET_FLAG(dest->flags, BGP_NODE_PROCESS_SCHEDULED);
