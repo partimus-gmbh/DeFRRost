@@ -5584,7 +5584,10 @@ void zebra_vxlan_macvlan_down(struct interface *ifp)
 
 	zl3vni = zl3vni_from_svi(link_ifp, svi_bridge(link_ifp));
 	if (zl3vni && zl3vni->mac_vlan_if == ifp) {
-		zl3vni->mac_vlan_if = NULL;
+		/* another MAC-VLAN of the SVI that is up keeps the anycast MAC */
+		zl3vni->mac_vlan_if = zl3vni_map_to_mac_vlan_if(zl3vni);
+		if (zl3vni->mac_vlan_if == ifp)
+			zl3vni->mac_vlan_if = NULL;
 		if (is_l3vni_oper_up(zl3vni))
 			zebra_vxlan_process_l3vni_oper_up(zl3vni);
 	}
