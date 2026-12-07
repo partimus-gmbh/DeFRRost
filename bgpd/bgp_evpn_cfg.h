@@ -690,7 +690,8 @@ bgp_evpn_vrf_auto_rt_all_unset_rule(enum bgp_evpn_autort_cfgd old_import,
  * (bgp_set_evpn()) and calls bgp_zebra_advertise_all_vni(bgp, 1); when it
  * is on already, nothing. The removal clears
  * advertise_all_vni, makes the default instance the EVPN instance
- * (bgp_set_evpn(bgp_get_default())), calls bgp_zebra_advertise_all_vni(bgp,
+ * (bgp_set_evpn(bgp_get_default()), which ends the multihoming settings
+ * where an instance of a VRF had the role), calls bgp_zebra_advertise_all_vni(bgp,
  * 0) and bgp_evpn_cleanup_on_disable(bgp); when it is off in bgp, nothing
  * (the EVPN instance stays what it is).
  */
