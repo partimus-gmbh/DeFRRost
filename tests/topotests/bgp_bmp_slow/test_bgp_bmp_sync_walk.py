@@ -11,13 +11,24 @@
 #   +------+         +------+
 #
 # One session to bmp1 for the whole module, Loc-RIB of IPv4 and IPv6 unicast
-# and IPv4 VPN.
+# and IPv4 VPN. bmp1 has a small receive buffer, and the test stops and
+# continues its process (hold/release), so that r1's sync stops in the middle
+# of an instance's table and stays there.
 #
 # - The default instance has a VPN default route of its own under two RDs.
 #   The sync sends both: the walk starts the second RD with no peer behind it.
 # - A view has no VRF that could be down. The import of viewc sends its Peer
 #   Up before its routes, and its Peer Down comes with the removal of the
 #   import and not before.
+# - The target imports viewa and viewb. While the sync stands in viewa, the
+#   import of viewa is removed. After viewa's Peer Down nothing of viewa
+#   follows, its withdrawal queued before included, and viewb is synced.
+# - viewa is imported again and deleted while the sync stands in it. The
+#   families that waited for viewa go live: a new IPv6 route of the default
+#   instance reaches the collector. The deletion sends viewa's Peer Down once
+#   and nothing of viewa follows it.
+# - The import of the deleted viewa can be removed, and leaves the running
+#   configuration.
 
 import json
 import os
@@ -33,13 +44,26 @@ sys.path.append(os.path.join(CWD, "../lib/"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
+from lib.topolog import logger
 
 pytestmark = [pytest.mark.bgpd]
 
 BMP_IP = "192.0.2.10"
 BMP_PORT = 1789
+RCVBUF = 4096
+VIEWA_ID = "10.0.0.1"
 VIEWC_ID = "10.0.0.3"
 VIEWC_PREFIX = "172.22.0.1/32"
+NVIEWA = 4000
+NVIEWB = 50
+
+
+def _viewa_prefix(i):
+    return "172.20.{}.{}/32".format(i // 256, i % 256)
+
+
+def _viewb_prefix(i):
+    return "172.21.0.{}/32".format(i)
 
 
 def build_topo(tgen):
@@ -61,7 +85,7 @@ def setup_module(mod):
     )
     tgen.start_router()
 
-    tgen.gears["bmp1"].start(log_file=_log_file(tgen))
+    tgen.gears["bmp1"].start(log_file=_log_file(tgen), rcvbuf=RCVBUF)
 
 
 def teardown_module(_mod):
@@ -86,6 +110,38 @@ def _messages(tgen):
     return sorted(msgs, key=lambda m: m.get("seq", -1))
 
 
+def _mark(tgen, router, prefix):
+    """Adds a route of the default instance and returns its seq at bmp1.
+    What the session sent before the route was added has a lower seq,
+    whatever the tests before have left behind."""
+    _configure(
+        router,
+        [
+            "router bgp 65001",
+            " address-family ipv4 unicast",
+            "  network " + prefix,
+            " exit-address-family",
+            "exit",
+        ],
+    )
+    found = []
+
+    def logged():
+        for m in _messages(tgen):
+            if (
+                m.get("bmp_log_type") == "update"
+                and m.get("policy") == "loc-rib"
+                and m.get("ip_prefix") == prefix
+            ):
+                found.append(m["seq"])
+                return True
+        return False
+
+    _, ok = topotest.run_and_expect(logged, True, count=60, wait=1)
+    assert ok, "the marker route %s did not reach bmp1" % prefix
+    return found[-1]
+
+
 def _locrib_updates(msgs, after):
     "{(rd, prefix)} of the Loc-RIB updates after seq after."
     return {
@@ -105,6 +161,20 @@ def _instance_messages(tgen, bgp_id, after=-1):
         for m in _messages(tgen)
         if m.get("seq", -1) > after and m.get("peer_bgp_id") == bgp_id
     ]
+
+
+def _peer_down_after_routes(msgs):
+    """The index in msgs, the messages of one instance, of its first Peer
+    Down that follows a route of it, None where there is none. The import
+    sends the instance's Peer Up before any route of it: this Peer Down is
+    the one of the import's removal or of the instance's deletion."""
+    routed = False
+    for i, m in enumerate(msgs):
+        if m.get("bmp_log_type") == "update" and "ip_prefix" in m:
+            routed = True
+        elif routed and m.get("bmp_log_type") == "peer down":
+            return i
+    return None
 
 
 def _vtysh_json(router, command):
@@ -142,6 +212,15 @@ def _target(lines):
     return ["router bgp 65001", " bmp targets t"] + ["  " + line for line in lines]
 
 
+def _view_networks(asn, view, prefixes, remove=False):
+    no = "no " if remove else ""
+    return (
+        ["router bgp {} view {}".format(asn, view), " address-family ipv4 unicast"]
+        + ["  {}network {}".format(no, p) for p in prefixes]
+        + [" exit-address-family", "exit"]
+    )
+
+
 def _expect_view_routes(router, view, count):
     def check():
         routes = _vtysh_json(
@@ -151,6 +230,30 @@ def _expect_view_routes(router, view, count):
 
     _, got = topotest.run_and_expect(check, count, count=120, wait=1)
     assert got == count, "{} has {} IPv4 routes, not {}".format(view, got, count)
+
+
+def _hold_in_viewa(router, base):
+    """Waits until the session stands still with data queued, and returns
+    the messages sent since base. It stands in viewa's IPv4 table when at
+    least two and fewer than viewa's routes went out."""
+    seen = []
+
+    def check():
+        s = _session(router)
+        logger.info("bmp session: %s" % s)
+        if s is None or (s["byteq"] == 0 and s["byteqkernel"] == 0):
+            seen.clear()
+            return False
+        seen.append(s["monsent"])
+        return len(seen) >= 3 and seen[-1] == seen[-2] == seen[-3]
+
+    _, ok = topotest.run_and_expect(check, True, count=60, wait=1)
+    assert ok, "the session to bmp1 does not stand still: %s" % _session(router)
+    sent = seen[-1] - base
+    logger.info("held after %d messages of viewa's %d routes" % (sent, NVIEWA))
+    assert 2 <= sent < NVIEWA - 1, (
+        "the sync is not held in viewa's table: %d messages after the import" % sent
+    )
 
 
 def test_session_up():
@@ -249,6 +352,143 @@ def test_view_import_sends_peer_up():
     assert last == "peer down", "bmp1 got no Peer Down of viewc after the removal"
     kinds = [m.get("bmp_log_type") for m in _instance_messages(tgen, VIEWC_ID)]
     assert kinds.count("peer down") == 1, "bmp1 got viewc's %s" % kinds
+
+
+def test_import_removed_while_walked():
+    """The import of viewa is removed while the sync stands in viewa's table.
+    After viewa's Peer Down nothing of viewa reaches the collector, neither
+    the rest of its table nor a withdrawal queued before, and viewb, imported
+    after it, is synced."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    bmp1 = tgen.gears["bmp1"]
+
+    _configure(
+        r1,
+        _view_networks(65010, "viewa", [_viewa_prefix(i) for i in range(NVIEWA)])
+        + _view_networks(65020, "viewb", [_viewb_prefix(i) for i in range(NVIEWB)]),
+    )
+    _expect_view_routes(r1, "viewa", NVIEWA)
+    _expect_view_routes(r1, "viewb", NVIEWB)
+
+    base_seq = _mark(tgen, r1, "172.31.0.1/32")
+    base = _session(r1)["monsent"]
+    assert bmp1.hold(), "bmp1 could not be held"
+    try:
+        _configure(
+            r1, _target(["bmp import-vrf-view viewa", "bmp import-vrf-view viewb"])
+        )
+        _hold_in_viewa(r1, base)
+
+        # the first route of viewa went out: its withdrawal is queued to be sent
+        _configure(r1, _view_networks(65010, "viewa", [_viewa_prefix(0)], True))
+        _expect_view_routes(r1, "viewa", NVIEWA - 1)
+        _configure(r1, _target(["no bmp import-vrf-view viewa"]))
+    finally:
+        bmp1.release()
+
+    want = {(None, _viewb_prefix(i)) for i in range(NVIEWB)}
+
+    def viewb_missing():
+        return len(want - _locrib_updates(_messages(tgen), base_seq))
+
+    _, missing = topotest.run_and_expect(viewb_missing, 0, count=120, wait=1)
+    assert missing == 0, "%d routes of viewb did not reach bmp1" % missing
+
+    # the sync was held after routes of viewa went out: the Peer Down of the
+    # removal follows them
+    viewa = _instance_messages(tgen, VIEWA_ID, base_seq)
+    down = _peer_down_after_routes(viewa)
+    assert down is not None, "bmp1 got no Peer Down of viewa after its routes"
+    after = viewa[down + 1 :]
+    assert after == [], "%d messages of viewa follow its Peer Down, first: %s" % (
+        len(after),
+        after[:1],
+    )
+
+
+def test_imported_instance_deleted_while_walked():
+    """viewa is imported again and deleted while the sync stands in its IPv4
+    table. IPv4 VPN and IPv6 waited for viewa alone: they go live, and a new
+    IPv6 route of the default instance reaches the collector. The deletion
+    sends viewa's Peer Down once, and nothing of viewa follows it."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    bmp1 = tgen.gears["bmp1"]
+
+    base_seq = _mark(tgen, r1, "172.31.0.2/32")
+    base = _session(r1)["monsent"]
+    assert bmp1.hold(), "bmp1 could not be held"
+    try:
+        _configure(r1, _target(["bmp import-vrf-view viewa"]))
+        _hold_in_viewa(r1, base)
+        _configure(r1, ["no router bgp 65010 view viewa"])
+
+        def viewa_configured():
+            return "router bgp 65010 view viewa" in r1.vtysh_cmd(
+                "show running-config bgpd"
+            )
+
+        _, still = topotest.run_and_expect(viewa_configured, False, count=30, wait=1)
+        assert not still, "viewa is not deleted"
+    finally:
+        bmp1.release()
+
+    _configure(
+        r1,
+        [
+            "router bgp 65001",
+            " address-family ipv6 unicast",
+            "  network 2001:db8:31::/64",
+            " exit-address-family",
+            "exit",
+        ],
+    )
+
+    def new_route_missing():
+        return (None, "2001:db8:31::/64") not in _locrib_updates(
+            _messages(tgen), base_seq
+        )
+
+    _, missing = topotest.run_and_expect(new_route_missing, False, count=60, wait=1)
+    assert not missing, "the new IPv6 route of the default instance is not sent"
+
+    # the sync was held after routes of viewa went out: the Peer Down of the
+    # deletion follows them
+    def deletion_down():
+        return _peer_down_after_routes(_instance_messages(tgen, VIEWA_ID, base_seq))
+
+    _, down = topotest.run_and_expect_type(deletion_down, int, count=30, wait=1)
+    assert down is not None, "bmp1 got no Peer Down of the deleted viewa"
+    viewa = _instance_messages(tgen, VIEWA_ID, base_seq)
+    after = viewa[down + 1 :]
+    assert after == [], "%d messages of viewa follow its Peer Down, first: %s" % (
+        len(after),
+        after[:1],
+    )
+    downs = [m for m in viewa if m.get("bmp_log_type") == "peer down"]
+    assert len(downs) == 1, "bmp1 got %d Peer Downs of viewa" % len(downs)
+
+
+def test_import_of_deleted_instance_removed():
+    "The import of viewa, deleted before, is removed and leaves the configuration."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+
+    line = "bmp import-vrf-view viewa"
+    assert line in r1.vtysh_cmd(
+        "show running-config bgpd"
+    ), "the import of viewa is not configured"
+    _configure(r1, _target(["no " + line]))
+    assert line not in r1.vtysh_cmd(
+        "show running-config bgpd"
+    ), "the import of the deleted viewa stays in the running configuration"
 
 
 if __name__ == "__main__":

@@ -51,6 +51,7 @@ from .bgpbmp import (
     bmp_update_seq,
     bmp_reset_seq,
     BMPSequenceContext,
+    get_bmp_messages,
 )
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
@@ -678,11 +679,26 @@ def test_peer_up_after_flush():
     _test_peer_up(check_locrib=False)
 
 
+def _is_vrf1_message(m):
+    """A message of vrf1: of one of its peers, or of its Loc-RIB, which carries
+    its RD as peer distinguisher where the default instance has 0:0."""
+    if m.get("peer_ip") in ("192.168.1.3", "192:167::3"):
+        return True
+    return m.get("policy") == "loc-rib" and m.get("peer_distinguisher") not in (
+        None,
+        "0:0",
+    )
+
+
 def test_peer_down_locrib():
     """
-    Checking for BMP peers down loc-rib messages
+    Checking for BMP peers down loc-rib messages, and that nothing of the
+    removed import follows them
     """
     tgen = get_topogen()
+    bmp_log = os.path.join(tgen.logdir, "bmp1import", "bmp.log")
+    bmp_update_seq(tgen.gears["bmp1import"], bmp_log, bmp_seq_context)
+    start_seq = bmp_get_seq(bmp_seq_context)
 
     tgen.gears["r1import"].vtysh_cmd(
         """
@@ -707,6 +723,67 @@ def test_peer_down_locrib():
     )
     success, _ = topotest.run_and_expect(test_func, True, count=30, wait=1)
     assert success, "Checking the BMP peer down message has failed !."
+
+    msgs = sorted(
+        get_bmp_messages(tgen.gears["bmp1import"], bmp_log), key=lambda m: m["seq"]
+    )
+    downs = [
+        m["seq"]
+        for m in msgs
+        if m["seq"] > start_seq
+        and m.get("bmp_log_type") == "peer down"
+        and _is_vrf1_message(m)
+    ]
+    assert downs, "no Peer Down of vrf1's Loc-RIB"
+
+    # a route of the default instance, sent after anything of vrf1 that was
+    # queued or walked when the import went
+    marker = "192.0.2.0/24"
+    tgen.gears["r1import"].vtysh_cmd(
+        """
+        configure terminal
+        router bgp 65501
+        address-family ipv4 unicast
+        network {}
+        """.format(
+            marker
+        )
+    )
+
+    def marker_seq():
+        for m in get_bmp_messages(tgen.gears["bmp1import"], bmp_log):
+            if (
+                m["seq"] > downs[0]
+                and m.get("bmp_log_type") == "update"
+                and m.get("policy") == "loc-rib"
+                and m.get("ip_prefix") == marker
+            ):
+                return True
+        return False
+
+    success, _ = topotest.run_and_expect(marker_seq, True, count=30, wait=1)
+    assert success, "the Loc-RIB route %s of the default instance is not sent" % marker
+
+    after = [
+        m
+        for m in get_bmp_messages(tgen.gears["bmp1import"], bmp_log)
+        if m["seq"] > downs[0] and _is_vrf1_message(m)
+    ]
+    assert after == [], "%d messages of vrf1 follow its Peer Down, first: %s" % (
+        len(after),
+        after[:1],
+    )
+
+    tgen.gears["r1import"].vtysh_cmd(
+        """
+        configure terminal
+        router bgp 65501
+        address-family ipv4 unicast
+        no network {}
+        """.format(
+            marker
+        )
+    )
 
 
 if __name__ == "__main__":
