@@ -24,7 +24,7 @@ import json
 import platform
 from functools import partial
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.pimd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd, pytest.mark.pimd]
 
 # Save the Current Working Directory to find configuration files.
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -60,9 +60,20 @@ from lib.evpn import (
     evpn_vxlan_dynamic_nh_fdb_reject,
 )
 
+from lib.mgmt_edit import config_loads_ok
+
 # Required to instantiate the topology builder class.
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+
+# The spines and leaves run bgpd --model: BGP is the YANG section of their
+# frr.conf. The TORs stay classic: their SVI vlan1000 carries addresses in
+# the default VRF, and a model bgpd publishes a bridge domain only while
+# its SVI is in the tenant's VRF, which cannot be the default VRF. Their
+# tests also configure what the model does not have (EVPN prefix routes of
+# the default instance, the removal of the instance by its classic
+# command).
+MODEL_ROUTERS = ("spine1", "spine2", "leaf1", "leaf2")
 
 #####################################################
 ##
@@ -433,6 +444,12 @@ def setup_module(module):
     # This is a sample of configuration loading.
     router_list = tgen.routers()
     for rname, router in router_list.items():
+        if rname in MODEL_ROUTERS:
+            router.load_frr_config(
+                os.path.join(CWD, "{}/frr.conf".format(rname)),
+                extra_daemons=[("bgpd", "--model")],
+            )
+            continue
         router.load_config(
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
@@ -590,6 +607,16 @@ def check_type1_routes(peer, origin_name, expected_esis):
             return "%s type-1 routes missing ESI %s" % (peer.name, esi)
 
     return None
+
+
+def test_the_configuration_loads():
+    "frr.conf of the model routers, YANG section included, loaded without a refusal."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for rname in MODEL_ROUTERS:
+        config_loads_ok(tgen.gears[rname])
 
 
 def test_evpn_es():
