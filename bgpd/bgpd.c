@@ -4914,21 +4914,35 @@ struct bgp *bgp_lookup_by_vrf_id(vrf_id_t vrf_id)
 	return (vrf->info) ? (struct bgp *)vrf->info : NULL;
 }
 
-/* Sets the BGP instance where EVPN is enabled */
+/*
+ * Sets the BGP instance where EVPN is enabled. The role falls back where
+ * it goes to the default instance or to none: from an instance of a VRF
+ * that turns EVPN off or ends, from the default instance that ends. The
+ * multihoming settings of the process (bgp_evpn_mh_config_reset()) were
+ * configured in the instance that had the role, and they end with its
+ * role: the next instance with the role starts from their defaults. An
+ * instance of a VRF that takes the role from the default instance takes
+ * them as they are.
+ */
 void bgp_set_evpn(struct bgp *bgp)
 {
-	if (bm->bgp_evpn == bgp)
+	struct bgp *was = bm->bgp_evpn;
+
+	if (was == bgp)
 		return;
 
 	/* First, release the reference count we hold on the instance */
-	if (bm->bgp_evpn)
-		bgp_unlock(bm->bgp_evpn);
+	if (was)
+		bgp_unlock(was);
 
 	bm->bgp_evpn = bgp;
 
 	/* Increase the reference count on this new VRF */
 	if (bm->bgp_evpn)
 		bgp_lock(bm->bgp_evpn);
+
+	if (was && (!bgp || bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT))
+		bgp_evpn_mh_config_reset();
 }
 
 /* Returns the BGP instance where EVPN is enabled, if any */
@@ -5674,17 +5688,16 @@ int bgp_delete(struct bgp *bgp)
 	if (vrf && (!IS_BGP_INSTANCE_HIDDEN(bgp) || bm->terminating))
 		bgp_vrf_unlink(bgp, vrf);
 
-	/* Update EVPN VRF pointer */
+	/*
+	 * Update EVPN VRF pointer: the role falls back, and the multihoming
+	 * settings of the instance go with it (bgp_set_evpn()). The end of
+	 * any other instance leaves them.
+	 */
 	if (bm->bgp_evpn == bgp) {
 		if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
 			bgp_set_evpn(NULL);
 		else
 			bgp_set_evpn(bgp_get_default());
-		/* The EVPN instance ends: the multihoming settings it
-		 * configured go with it. The end of any other instance
-		 * leaves them.
-		 */
-		bgp_evpn_mh_config_reset();
 	}
 
 	if (!IS_BGP_INSTANCE_HIDDEN(bgp) || bm->terminating) {
