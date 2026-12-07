@@ -814,6 +814,46 @@ def test_tenant_removed_tables_released(tgen):
         )
 
 
+def statistics_read(router):
+    """A check: router's bgpd answers "show bgp statistics-all json" with the
+    statistics of its IPv4 VPN and its EVPN table, each a walk of every
+    RD's table."""
+
+    def check():
+        out = vtysh_json(router, "show bgp statistics-all json")
+        if out is None:
+            return "%s did not answer" % router.name
+        for family in ("ipv4Vpn", "l2VpnEvpn"):
+            stats = out.get(family)
+            if not (isinstance(stats, list) and stats and "instance" in stats[0]):
+                return "%s's statistics of %s: %s" % (router.name, family, stats)
+        return None
+
+    return check
+
+
+def test_statistics_hold_no_rd(tgen):
+    """RED added, the statistics of every table read at r1 and r2 while
+    RED's RDs hold its routes, RED removed: r1's and r2's bgpd hold as many
+    BGP tables and BGP nodes as before RED existed (a statistics read keeps
+    no destination of an RD's table, so the RD goes with its last route)."""
+    r1 = tgen.gears["r1"]
+    assert BEFORE, "no counts from before RED existed"
+    put(r1, services(red()))
+    expect(red_view_is(tgen, LIVE["red"]), "RED at r2", count=90)
+    for name in ("r1", "r2"):
+        expect(statistics_read(tgen.gears[name]), "the statistics at %s" % name)
+    put(r1, services())
+    expect(red_at_r2(tgen, False, False), "RED stays at r2")
+    expect(nothing_of_red_at_r1(r1), "RED stays in r1")
+    expect(no_rd(tgen, RED_VPN_RD), "RED's VPN RD without a route")
+    expect(
+        counts_are(tgen, BEFORE),
+        "the tables and nodes after the statistics read and RED removed",
+        count=90,
+    )
+
+
 def test_memory_leaks(tgen):
     if not tgen.is_memleak_enabled():
         pytest.skip("Memory leak test/report is disabled")
