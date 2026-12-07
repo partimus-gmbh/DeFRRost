@@ -7054,7 +7054,8 @@ void bgp_evpn_advertise_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *o
 bool bgp_evpn_type5_path_exported(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
 				  struct bgp_path_info *pi)
 {
-	if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) ||
+	/* withdrawn: being removed, or kept by damping as history */
+	if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED | BGP_PATH_HISTORY) ||
 	    !is_route_injectable_into_evpn(bgp_vrf, afi, safi, pi))
 		return false;
 	/* gateway-ip: every path, each its own AddPath route */
