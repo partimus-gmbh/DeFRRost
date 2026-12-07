@@ -46,6 +46,7 @@
 import json
 import os
 import re
+import signal
 import sys
 
 import pytest
@@ -105,6 +106,12 @@ def _start_collector(tgen, name, command):
         stdout=None,
     )
     node.pid_file = pidf
+
+
+def _signal_collector(tgen, name, sig):
+    "Sends sig to the collector.py process of name."
+    node = tgen.gears[name]
+    return node.signal_pidfile(node.pid_file, "collector.py", sig)
 
 
 def _stop_collector(tgen, name):
@@ -380,6 +387,25 @@ def _wait_monsent(router, ip, low, high, what):
     return monsent
 
 
+def _held_monsent(router, ip):
+    """Waits until the session to ip, its collector held, stands still with
+    data queued, and returns its MonSent."""
+    seen = []
+
+    def check():
+        client = _parse_bmp_clients(router).get(ip)
+        logger.info("bmp session to %s: %s" % (ip, client))
+        if client is None or (client["byteq"] == 0 and client["byteqkernel"] == 0):
+            seen.clear()
+            return False
+        seen.append(client["monsent"])
+        return len(seen) >= 3 and seen[-1] == seen[-2] == seen[-3]
+
+    _, ok = topotest.run_and_expect(check, True, count=60, wait=1)
+    assert ok, "the session to %s does not stand still" % ip
+    return seen[-1]
+
+
 def test_reference_without_bmp():
     "The counts after the routes were added and removed, with no BMP session."
     tgen = get_topogen()
@@ -478,34 +504,54 @@ end
     )
     # only IPv4 VPN is monitored: past its first message and short of its
     # NVPN routes and End-of-RIB, the walk stands in the RD's table
-    monsent = _wait_monsent(r1, SLOW_IP, 1, NVPN - 500, "first walk")
-    logger.info("first walk: MonSent %d of %d VPN routes" % (monsent, NVPN))
+    _wait_monsent(r1, SLOW_IP, 1, NVPN - 500, "first walk")
 
-    # restart the sync of IPv4 VPN while it stands in the RD's table
-    r1.vtysh_cmd(
-        "configure terminal\nrouter bgp 65001\nbmp targets slow\n"
-        "bmp monitor ipv4 vpn post-policy\nexit\nexit\nend\n"
-    )
-    restart = _monsent(r1, SLOW_IP)
-    assert restart is not None, "the session to %s is gone" % SLOW_IP
+    # hold the collector: the walk stops where it is, and what the session
+    # counts from here on is the restarted walk's
+    assert _signal_collector(tgen, "bmp_slow", signal.SIGSTOP), "bmp_slow not held"
+    try:
+        restart = _held_monsent(r1, SLOW_IP)
+        logger.info("first walk: MonSent %d of %d VPN routes" % (restart, NVPN))
+        assert 1 <= restart < NVPN, (
+            "the first walk does not stand in the RD's table: %d messages" % restart
+        )
+        # restart the sync of IPv4 VPN while it stands in the RD's table
+        r1.vtysh_cmd(
+            "configure terminal\nrouter bgp 65001\nbmp targets slow\n"
+            "bmp monitor ipv4 vpn post-policy\nexit\nexit\nend\n"
+        )
+    finally:
+        _signal_collector(tgen, "bmp_slow", signal.SIGCONT)
+
     # the restarted walk sends a Loc-RIB and a post-policy message for each
     # route: a message after the restart and fewer than NVPN of them put it
     # in the RD's table, holding the RD's node
-    monsent = _wait_monsent(r1, SLOW_IP, restart, restart + NVPN, "restarted walk")
-    logger.info("restarted walk: %d messages" % (monsent - restart))
+    _wait_monsent(r1, SLOW_IP, restart, restart + NVPN, "restarted walk")
 
-    # close the session
-    r1.vtysh_cmd(
-        "configure terminal\nrouter bgp 65001\nbmp targets slow\n"
-        "no bmp connect {} port {} min-retry 1000 max-retry 10000\n"
-        "exit\nexit\nend\n".format(SLOW_IP, BMP_PORT)
-    )
+    # hold the collector again and close the session while the restarted
+    # walk stands in the RD's table
+    assert _signal_collector(tgen, "bmp_slow", signal.SIGSTOP), "bmp_slow not held"
+    try:
+        cut = _held_monsent(r1, SLOW_IP)
+        logger.info("restarted walk: %d messages" % (cut - restart))
+        assert (
+            restart < cut < restart + NVPN
+        ), "the restarted walk does not stand in the RD's table: %d messages" % (
+            cut - restart
+        )
+        r1.vtysh_cmd(
+            "configure terminal\nrouter bgp 65001\nbmp targets slow\n"
+            "no bmp connect {} port {} min-retry 1000 max-retry 10000\n"
+            "exit\nexit\nend\n".format(SLOW_IP, BMP_PORT)
+        )
 
-    def closed():
-        return SLOW_IP in _parse_bmp_clients(r1)
+        def closed():
+            return SLOW_IP in _parse_bmp_clients(r1)
 
-    _, still_open = topotest.run_and_expect(closed, False, count=30, wait=1)
-    assert not still_open, "the session to %s did not close" % SLOW_IP
+        _, still_open = topotest.run_and_expect(closed, False, count=30, wait=1)
+        assert not still_open, "the session to %s did not close" % SLOW_IP
+    finally:
+        _signal_collector(tgen, "bmp_slow", signal.SIGCONT)
 
     _set_routes(r1, False)
     _expect_counts(r1, REFERENCE, "after a sync cut in the VPN table")
