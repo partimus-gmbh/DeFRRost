@@ -29,6 +29,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.mgmt_edit import edits_ok
 from lib.topogen import get_topogen
 
 from irb_mh_common import (
@@ -42,6 +43,7 @@ from irb_mh_common import (
     VPLS,
     bd,
     case_config,
+    case_config_loads,
     case_convergence,
     case_hm_gateway,
     case_reply_on_peer,
@@ -127,6 +129,11 @@ def _settled(tgen, mode, learning):
         case_reply_on_peer(tgen, mode, leaf, "ipv4")
 
 
+def test_the_configuration_loads():
+    "frr.conf of every router, the YANG section included, loaded without a refusal."
+    case_config_loads(_tgen())
+
+
 def test_evpn_convergence():
     "VTEPs, sessions and the ES on both leaves, leaf1 is the DF."
     case_convergence(_tgen())
@@ -209,12 +216,17 @@ def test_mode4_to_mode1():
 
 
 def test_teardown():
-    """Removing the frr-services tree withdraws every IRB route and frees
-    every entry, the learned host stays advertised. Reconfiguring mode 1
-    brings everything back."""
+    """Removing the IRB of every bridge domain withdraws every IRB route and
+    frees every entry, the learned host stays advertised. Reconfiguring
+    mode 1 brings everything back. The bridge domains stay: with a model
+    bgpd they are what puts the VNIs in EVPN, so removing the whole
+    frr-services tree would withdraw the host too."""
     tgen = _tgen()
     for leaf in LEAVES:
-        edit_ok(tgen.gears[leaf], "remove", ROOT)
+        edits_ok(
+            tgen.gears[leaf],
+            [("remove", VPLS.format(bd(vni)) + "/irb", None) for vni in VNIS],
+        )
     for leaf in LEAVES:
         for vni in VNIS:
             expect(
