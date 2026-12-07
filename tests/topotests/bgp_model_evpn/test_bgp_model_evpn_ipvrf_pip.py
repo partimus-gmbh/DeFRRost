@@ -29,8 +29,8 @@ reason (sysIPConfigured and sysIPNotApplied of `show bgp l2vpn evpn vni
 <l3vni> json`, bgp_evpn_pip_ip_not_applied()) and logs it once per change.
 The family of the tunnel source is known while zebra announces the L3VNI,
 and it changes with the VXLAN device made again. An unspecified,
-loopback, multicast or link-local address is refused at the commit
-(bgp_evpn_primary_ip_usable(), bgpd/bgp_model_rules.c).
+limited broadcast, loopback, multicast or link-local address is refused
+at the commit (bgp_evpn_primary_ip_usable(), bgpd/bgp_model_rules.c).
 
 r1 has the VRFs RED (L3VNI 4001, tunnel source 10.0.0.100, the anycast MAC
 00:00:5e:00:01:01 on br4001-v0, the subnet 10.10.1.0/24 on red1) and BLUE
@@ -70,7 +70,7 @@ BLUE_PRIMARY = "2001:db8:2::1"
 # the text of bgpd/bgp_model.h behind the path of a refused address
 PIP_ADDRESS = (
     "remote VTEPs encapsulate towards the primary address: write a unicast"
-    " address that is not unspecified, loopback or link-local"
+    " address that is not unspecified, broadcast, loopback or link-local"
 )
 
 BASE = {
@@ -705,9 +705,9 @@ def test_bgpd_cold_start(tgen):
 
 
 def test_primary_ip_refused(tgen):
-    """An unspecified, loopback, multicast or link-local address of either
-    family is refused at the commit, with every daemon running: running,
-    candidate and the routes at r2 stay."""
+    """An unspecified, limited broadcast, loopback, multicast or link-local
+    address of either family is refused at the commit, with every daemon
+    running: running, candidate and the routes at r2 stay."""
     r1 = tgen.gears["r1"]
     tree = services(
         red_pip={"address": RED_OTHER},
@@ -729,7 +729,10 @@ def test_primary_ip_refused(tgen):
             assert result is None, result
 
     # each family at each tenant: of its tunnel source's and of the other
-    cases = [("RED", address) for address in ("0.0.0.0", "127.0.0.1", "::", "::1")]
+    cases = [
+        ("RED", address)
+        for address in ("0.0.0.0", "255.255.255.255", "127.0.0.1", "::", "::1")
+    ]
     cases += [
         ("BLUE", address)
         for address in ("224.0.0.5", "169.254.1.1", "ff02::5", "fe80::1")

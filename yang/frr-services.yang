@@ -1182,8 +1182,8 @@ module frr-services {
                  this address, the address is not applied: the routes
                  carry what they carry with the leaf unset, and bgpd shows
                  the address as not applied with the reason and logs it
-                 once per change. An unspecified, loopback, multicast or
-                 link-local address is refused.";
+                 once per change. An unspecified, limited broadcast,
+                 loopback, multicast or link-local address is refused.";
             }
             leaf mac {
               type yang:mac-address;

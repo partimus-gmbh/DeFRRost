@@ -553,14 +553,16 @@ static void rd_walk_cases(void)
 static void primary_ip_cases(void)
 {
 	static const char *const unusable[] = {
-		"0.0.0.0", "127.0.0.1", "224.0.0.5", "169.254.1.1",
-		"::",	   "::1",	"ff02::5",   "fe80::1",
+		"0.0.0.0", "255.255.255.255", "127.0.0.1", "224.0.0.5", "169.254.1.1", "::",
+		"::1",	   "ff02::5",	      "fe80::1",
 	};
 	char name[128], json[512];
 	size_t at;
 
 	accepted("primary IP: an IPv4 address", TREE2(BASE(""), SVC(T1(PIP("192.0.2.1", "")))));
 	accepted("primary IP: an IPv6 address", TREE2(BASE(""), SVC(T1(PIP("2001:db8::1", "")))));
+	/* class E is no broadcast: lib's ipv4_unicast_valid() takes it too */
+	accepted("primary IP: a class E address", TREE2(BASE(""), SVC(T1(PIP("240.0.0.1", "")))));
 	accepted("primary IP: an IPv6 address with a MAC",
 		 TREE2(BASE(""), SVC(T1(PIP("2001:db8::1", ",\"mac\":\"02:00:00:00:00:01\"")))));
 	for (at = 0; at < array_size(unusable); at++) {
