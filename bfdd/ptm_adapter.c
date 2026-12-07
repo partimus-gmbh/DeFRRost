@@ -131,7 +131,7 @@ static void debug_printbpc(const struct bfd_peer_cfg *bpc, const char *fmt, ...)
 			 bpc->bpc_profile);
 
 	va_start(vl, fmt);
-	vsnprintf(msgbuf, sizeof(msgbuf), fmt, vl);
+	vsnprintfrr(msgbuf, sizeof(msgbuf), fmt, vl);
 	va_end(vl);
 
 	zlog_debug("%s [mhop:%s %s%s%s%s%s%s%s%s%s]", msgbuf,
