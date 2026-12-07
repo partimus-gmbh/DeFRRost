@@ -24,12 +24,18 @@ answer are for lib/vty_recorder.py. To take a node
 away that may not be there, use
 edit_ok() with "remove", which mgmtd applies to an absent node too
 ("delete" fails on one).
+
+backend_init_held() holds up the configuration mgmtd sends a backend
+that connects, for a test of what a daemon does before it has it.
 """
 
+import contextlib
 import json
 import os
+import subprocess
 
 from lib import topotest
+from munet.testing.util import retry
 
 
 # The '% ...' lines that reject nothing, whole lines: mgmtd's note on a
@@ -246,3 +252,60 @@ def config_loads_ok(node):
         node.name,
         "\n".join(failed),
     )
+
+
+def running_locked(node):
+    "Whether the legacy CLI holds the lock on node's mgmtd running datastore."
+    datastore = None
+    for line in node.vtysh_cmd("show mgmt datastore all").splitlines():
+        words = line.split()
+        if words[:1] == ["DS:"]:
+            datastore = words[1:2]
+        elif datastore == ["running"] and words[:1] == ["Locked:"]:
+            if "legacy-cli" in words:
+                return words[1] == "True"
+    return False
+
+
+@retry(retry_timeout=30, retry_sleep=0.5)
+def _wait_running_locked(node):
+    return None if running_locked(node) else "running is not locked"
+
+
+@retry(retry_timeout=30, retry_sleep=0.5)
+def _wait_exited(popen):
+    return None if popen.poll() is not None else "pid %d still runs" % popen.pid
+
+
+@contextlib.contextmanager
+def backend_init_held(node):
+    """Hold up the init of every backend that connects to node's mgmtd
+    meanwhile: it gets its configuration only after the block.
+
+    A vtysh that talks to mgmtd alone runs `configure terminal file-lock`
+    from a pipe that stays open. vtysh reads a pipe line by line in its
+    event loop and keeps its connection (vtysh/vtysh_main.c,
+    vtysh_rl_run()). mgmtd's session of that connection then holds the
+    legacy CLI's locks on candidate and running
+    (mgmtd/mgmt_vty_frontend.c, vty_config_enter_mgmt()). The init of a
+    backend needs the locks of every engine on running and retries every
+    50 ms (mgmtd/mgmt_txn_cfg.c, txn_cfg_be_client_connect(),
+    mgmtd/mgmt_be_adapter.c, be_adapter_conn_init()), while an MD-CLI
+    commit takes the md-cli locks and goes on. The end of the input ends
+    vtysh, and the end of its session releases the locks
+    (mgmtd/mgmt_fe_adapter.c)."""
+    vtysh = node.net.popen(
+        ["vtysh", "-d", "mgmtd"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        vtysh.stdin.write("configure terminal file-lock\n")
+        vtysh.stdin.flush()
+        assert _wait_running_locked(node) is None, "the barrier holds no lock"
+        yield
+    finally:
+        vtysh.stdin.close()
+        if _wait_exited(vtysh) is not None:
+            vtysh.kill()

@@ -25,7 +25,7 @@ import subprocess
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import config_loads_ok, edit_ok, rejections
+from lib.mgmt_edit import backend_init_held, config_loads_ok, edit_ok, rejections
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
@@ -222,49 +222,8 @@ def wait_waits_or_ended(router, offset, popen):
 
 
 #
-# The barrier and the files
+# The files
 #
-
-
-def running_locked(router):
-    "Whether the legacy CLI holds the lock on mgmtd's running datastore."
-    datastore = None
-    for line in router.vtysh_cmd("show mgmt datastore all").splitlines():
-        words = line.split()
-        if words[:1] == ["DS:"]:
-            datastore = words[1:2]
-        elif datastore == ["running"] and words[:1] == ["Locked:"]:
-            if "legacy-cli" in words:
-                return words[1] == "True"
-    return False
-
-
-@retry(retry_timeout=30, retry_sleep=0.5)
-def wait_running_locked(router):
-    return None if running_locked(router) else "running is not locked"
-
-
-@contextlib.contextmanager
-def barrier(router):
-    """Hold up the init of every backend that connects to mgmtd meanwhile:
-    a vtysh that talks to mgmtd alone holds `configure terminal file-lock`
-    from a pipe that stays open (see test_bgp_model_mgmtd_loss.py,
-    barrier())."""
-    vtysh = router.net.popen(
-        ["vtysh", "-d", "mgmtd"],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    try:
-        vtysh.stdin.write("configure terminal file-lock\n")
-        vtysh.stdin.flush()
-        assert wait_running_locked(router) is None, "the barrier holds no lock"
-        yield
-    finally:
-        vtysh.stdin.close()
-        if wait_exited(vtysh) is not None:
-            vtysh.kill()
 
 
 def write_file(router, path, content):
@@ -319,7 +278,7 @@ def test_a_service_load_waits_for_the_first_configuration(tgen):
         with conf_text(r1):
             kill(r1, "bgpd")
             offset = log_offset(r1, "bgpd")
-            with barrier(r1):
+            with backend_init_held(r1):
                 start(r1, ["bgpd"], replay_config=False)
                 assert local_as(r1) is None, "bgpd has its configuration already"
                 load = service_load(r1, path)
