@@ -34,6 +34,12 @@ parser.add_argument("-a", "--address", type=str, default="0.0.0.0")
 parser.add_argument("-p", "--port", type=int, default=1789)
 parser.add_argument("-l", "--logfile", type=str, default="/var/log/bmp.log")
 parser.add_argument("-r", "--pidfile", type=str, default="/var/run/bmp.pid")
+parser.add_argument(
+    "--rcvbuf",
+    type=int,
+    default=0,
+    help="SO_RCVBUF of the connection, small from the handshake on (0: default)",
+)
 
 
 def handle_signal(signum, frame):
@@ -137,6 +143,10 @@ def main():
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if args.rcvbuf:
+            # set on the listening socket: the accepted one inherits it and
+            # announces a small window from the handshake on
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, args.rcvbuf)
         try:
             s.bind((ADDRESS, PORT))
             s.listen()
