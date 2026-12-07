@@ -2870,7 +2870,8 @@ static int zebra_vxlan_handle_vni_transition(struct zebra_vrf *zvrf, vni_t vni,
 
 		zebra_evpn_svi_bind(zevpn, zvni_map_to_svi(vnip->access_vlan, br_if));
 
-		zevpn->local_vtep_ip = vxl->vtep_ip;
+		/* the device's address and group, with the group's (S,G) reference */
+		zebra_evpn_device_addr_set(zevpn, &vxl->vtep_ip, vnip->mcast_grp);
 		/* bound as every L2VNI is (its access bridge domain) */
 		zevpn_vxlan_if_set(zevpn, ctx.ret_ifp, true /* set */);
 
