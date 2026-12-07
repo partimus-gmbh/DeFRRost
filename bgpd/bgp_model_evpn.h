@@ -28,7 +28,9 @@
  *   rd/auto-index, else the VNI. A configured type-1 RD of the router-id
  *   claims its number too. An index another holder has
  *   blocks the object (rdConflict) until it is released, the router-id
- *   or the configured RD changes.
+ *   or the configured RD changes: the object waits for it in the index
+ *   owner, whose release of it gives it to the object, which originates
+ *   again without a commit.
  * - The replay: a full replay is asked at
  *   connect and when EVPN goes on, never while EVPN is off in bgpd (the
  *   request waits for the base instance and the domain); a request zebra
