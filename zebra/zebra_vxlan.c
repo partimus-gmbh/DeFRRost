@@ -2484,12 +2484,54 @@ void zl3vni_device_map(struct zebra_l3vni *zl3vni)
 	zl3vni_svi_vrf_check(zl3vni);
 }
 
+static struct interface *svi_bridge(struct interface *svi);
+
+/* Whether the L3VNI's SVI is the one its bound device reaches now. */
+static bool zl3vni_svi_bound(const struct zebra_l3vni *zl3vni)
+{
+	struct interface *svi = zl3vni->svi_if;
+	const struct zebra_if *zif = svi->info;
+	vlanid_t vid = 0;
+
+	if (!zif)
+		return false;
+	if (IS_ZEBRA_IF_VLAN(svi))
+		vid = zif->l2info.vl.vid;
+	return zebra_vxlan_bound_via(zl3vni->vxlan_if, zl3vni->vni, svi_bridge(svi), vid);
+}
+
+enum zl3vni_down_reason zl3vni_down_reason(const struct zebra_l3vni *zl3vni)
+{
+	const struct zebra_if *zif;
+
+	if (!is_evpn_enabled())
+		return ZL3VNI_EVPN_DISABLED;
+	if (zl3vni->vrf_id == VRF_UNKNOWN)
+		return ZL3VNI_NO_VRF;
+	if (!zl3vni->vxlan_if)
+		return ZL3VNI_NO_VXLAN_DEVICE;
+	if (!if_is_operative(zl3vni->vxlan_if))
+		return ZL3VNI_VXLAN_DEVICE_DOWN;
+	zif = zl3vni->vxlan_if->info;
+	if (!zif || zif->brslave_info.bridge_ifindex == IFINDEX_INTERNAL ||
+	    !zif->brslave_info.br_if)
+		return ZL3VNI_NO_BRIDGE;
+	if (!zl3vni->svi_if || !zl3vni_svi_bound(zl3vni))
+		return ZL3VNI_NO_SVI;
+	if (!if_is_operative(zl3vni->svi_if))
+		return ZL3VNI_SVI_DOWN;
+	if (zl3vni->svi_if->vrf->vrf_id != zl3vni->vrf_id)
+		return ZL3VNI_VRF_MISMATCH;
+	return ZL3VNI_UP;
+}
+
 static const char *const zl3vni_down_reason_names[] = {
 	[ZL3VNI_UP] = NULL,
 	[ZL3VNI_EVPN_DISABLED] = "evpn-disabled",
 	[ZL3VNI_NO_VRF] = "no-vrf",
 	[ZL3VNI_NO_VXLAN_DEVICE] = "no-vxlan-device",
 	[ZL3VNI_VXLAN_DEVICE_DOWN] = "vxlan-device-down",
+	[ZL3VNI_NO_BRIDGE] = "no-bridge",
 	[ZL3VNI_NO_SVI] = "no-svi",
 	[ZL3VNI_SVI_DOWN] = "svi-down",
 	[ZL3VNI_VRF_MISMATCH] = "vrf-mismatch",
@@ -5594,8 +5636,6 @@ int zebra_vxlan_svi_up(struct interface *ifp, struct interface *link_if)
 
 	return 0;
 }
-
-static struct interface *svi_bridge(struct interface *svi);
 
 bool zebra_vxlan_svi_l3vni_up(struct interface *svi)
 {

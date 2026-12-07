@@ -209,6 +209,62 @@ static void vni_device_rebind(vni_t vni, const struct interface *ifp)
 	zebra_vxlan_if_vni_entry_add(find.ifp->info, find.vnip);
 }
 
+/*
+ * The ways an L3VNI's device binding ends all go through these two, so
+ * that the L3VNI keeps nothing it reached through what it no longer has.
+ *
+ * zl3vni_bridge_unbind(): the binding to the bridge of its device ends
+ * (the device leaves the bridge, moves to another one or its access VLAN
+ * changes): bgpd is told the L3VNI is down while EVPN is on, and the
+ * L3VNI forgets the bridge, the VLAN, the SVI and the MAC-VLAN. Its
+ * device stays bound, a new bridge or VLAN maps them again.
+ *
+ * zl3vni_device_unbind(): the binding to the device ends (the device is
+ * deleted or no longer carries the VNI): the same, and the device and its
+ * address go too.
+ */
+static void zl3vni_bridge_unbind(struct zebra_l3vni *zl3vni)
+{
+	if (zebra_evpn_on())
+		zebra_vxlan_process_l3vni_oper_down(zl3vni);
+	zl3vni_bridge_if_set(zl3vni, NULL, false /* unset */);
+	zl3vni->vid = 0;
+	zl3vni->svi_if = NULL;
+	zl3vni->mac_vlan_if = NULL;
+}
+
+static void zl3vni_device_unbind(struct zebra_l3vni *zl3vni)
+{
+	zl3vni_bridge_unbind(zl3vni);
+	memset(&zl3vni->local_vtep_ip, 0, sizeof(zl3vni->local_vtep_ip));
+	zl3vni->vxlan_if = NULL;
+}
+
+/*
+ * The same for an L2VNI. zevpn_withdraw(): bgpd is told the VNI is gone,
+ * it is off its SVI (its L3VNI and its subnets), and its MACs, neighbors
+ * and remote VTEPs are flushed, uninstalled from the kernel with
+ * uninstall. zevpn_bridge_unbind(): the binding to the bridge of its
+ * device ends (the device leaves the bridge or moves to another one):
+ * withdrawn, and it forgets the bridge and the VLAN. The device's
+ * deletion withdraws it and frees it (zebra_evpn_vxlan_del()).
+ */
+static void zevpn_withdraw(struct zebra_evpn *zevpn, bool uninstall)
+{
+	zebra_evpn_svi_bind(zevpn, NULL);
+	zebra_evpn_send_del_to_client(zevpn);
+	zebra_evpn_neigh_del_all(zevpn, uninstall, 0, DEL_ALL_NEIGH, NULL);
+	zebra_evpn_mac_del_all(zevpn, uninstall, 0, DEL_ALL_MAC, NULL);
+	zebra_evpn_vtep_del_all(zevpn, 1, NULL);
+}
+
+static void zevpn_bridge_unbind(struct zebra_evpn *zevpn)
+{
+	zevpn_withdraw(zevpn, true);
+	zevpn_bridge_if_set(zevpn, NULL, false /* unset */);
+	zevpn->vid = 0;
+}
+
 static int zebra_vxlan_if_del_vni(struct interface *ifp,
 				  struct zebra_vxlan_vni *vnip)
 {
@@ -216,7 +272,6 @@ static int zebra_vxlan_if_del_vni(struct interface *ifp,
 	struct zebra_if *zif;
 	struct zebra_evpn *zevpn;
 	struct zebra_l3vni *zl3vni;
-	struct interface *br_if;
 
 	zif = ifp->info;
 	assert(zif);
@@ -236,18 +291,7 @@ static int zebra_vxlan_if_del_vni(struct interface *ifp,
 			zlog_debug("Del L3-VNI %u intf %s(%u)", vni, ifp->name,
 				   ifp->ifindex);
 
-		/* process oper-down for l3-vni, announced only while EVPN is on */
-		if (zebra_evpn_on())
-			zebra_vxlan_process_l3vni_oper_down(zl3vni);
-
-		/* remove the association with vxlan_if */
-		memset(&zl3vni->local_vtep_ip, 0, sizeof(zl3vni->local_vtep_ip));
-		zl3vni->vxlan_if = NULL;
-		zl3vni->svi_if = NULL;
-		zl3vni->mac_vlan_if = NULL;
-		zl3vni->vid = 0;
-		br_if = zif->brslave_info.br_if;
-		zl3vni_bridge_if_set(zl3vni, br_if, false /* unset */);
+		zl3vni_device_unbind(zl3vni);
 		vni_device_rebind(vni, ifp);
 	} else {
 
@@ -270,17 +314,7 @@ static int zebra_vxlan_if_del_vni(struct interface *ifp,
 			return 0;
 		}
 
-		/* off its SVI: its L3VNI and its subnets */
-		zebra_evpn_svi_bind(zevpn, NULL);
-		/* Delete VNI from BGP. */
-		zebra_evpn_send_del_to_client(zevpn);
-
-		/* Free up all neighbors and MAC, if any. */
-		zebra_evpn_neigh_del_all(zevpn, 1, 0, DEL_ALL_NEIGH, NULL);
-		zebra_evpn_mac_del_all(zevpn, 1, 0, DEL_ALL_MAC, NULL);
-
-		/* Free up all remote VTEPs, if any. */
-		zebra_evpn_vtep_del_all(zevpn, 1, NULL);
+		zevpn_withdraw(zevpn, true);
 
 		/* Delete the hash entry. */
 		if (zebra_evpn_vxlan_del(zevpn)) {
@@ -306,6 +340,7 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 	struct zebra_evpn *zevpn;
 	struct zebra_l3vni *zl3vni;
 	struct interface *br_if;
+	bool rebind;
 
 	zif = ifp->info;
 	assert(zif);
@@ -337,32 +372,27 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 				   vni, ifp->name, ifp->ifindex, vnip->access_vlan, &vxl->vtep_ip,
 				   zif->brslave_info.bridge_ifindex, chgflags);
 
-		/* Removed from bridge? Cleanup and return */
-		if (CHECK_FLAG(chgflags, ZEBRA_VXLIF_MASTER_CHANGE) &&
-		    (zif->brslave_info.bridge_ifindex == IFINDEX_INTERNAL)) {
-			zebra_vxlan_process_l3vni_oper_down(zl3vni);
+		/*
+		 * The device leaves its bridge, moves to another one or its
+		 * access VLAN changes: the binding to the bridge ends before a
+		 * new one is made, a device left without a bridge has none.
+		 */
+		br_if = zif->brslave_info.bridge_ifindex == IFINDEX_INTERNAL
+				? NULL
+				: zif->brslave_info.br_if;
+		rebind = CHECK_FLAG(chgflags, ZEBRA_VXLIF_VLAN_CHANGE) ||
+			 (CHECK_FLAG(chgflags, ZEBRA_VXLIF_MASTER_CHANGE) &&
+			  (!br_if || (zl3vni->bridge_if && zl3vni->bridge_if != br_if)));
+		if (rebind)
+			zl3vni_bridge_unbind(zl3vni);
+		if (!br_if && CHECK_FLAG(chgflags, ZEBRA_VXLIF_MASTER_CHANGE))
 			return 0;
-		}
 
 		if (CHECK_FLAG(chgflags, ZEBRA_VXLIF_MASTER_MAC_CHANGE) &&
 		    if_is_operative(ifp) && is_l3vni_oper_up(zl3vni)) {
 			zebra_vxlan_process_l3vni_oper_down(zl3vni);
 			zebra_vxlan_process_l3vni_oper_up(zl3vni);
 			return 0;
-		}
-
-		/* access-vlan change - process oper down, associate with new
-		 * svi_if and then process oper up again
-		 */
-		if (CHECK_FLAG(chgflags, ZEBRA_VXLIF_VLAN_CHANGE)) {
-			if (if_is_operative(ifp)) {
-				zebra_vxlan_process_l3vni_oper_down(zl3vni);
-				zl3vni_device_map(zl3vni);
-				zl3vni->local_vtep_ip = vxl->vtep_ip;
-				if (is_l3vni_oper_up(zl3vni))
-					zebra_vxlan_process_l3vni_oper_up(
-						zl3vni);
-			}
 		}
 
 		/*
@@ -382,18 +412,15 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 		/* Update local tunnel IP. */
 		zl3vni->local_vtep_ip = vxl->vtep_ip;
 
-		zl3vni->vid = (zl3vni->vid != vnip->access_vlan)
-				      ? vnip->access_vlan
-				      : zl3vni->vid;
-		br_if = zif->brslave_info.br_if;
+		zl3vni->vid = vnip->access_vlan;
 		zl3vni_bridge_if_set(zl3vni, br_if, true /* set */);
 
 		/*
-		 * if we have a valid new master, process l3-vni oper up: the
-		 * SVI and the MAC-VLAN of the new bridge, which an up event of
-		 * a device that came up before it was attached did not find
+		 * a new bridge, the bridge up or a new VLAN: the SVI and the
+		 * MAC-VLAN the device reaches now, which an up event of a
+		 * device that came up before it was attached did not find
 		 */
-		if (CHECK_FLAG(chgflags, ZEBRA_VXLIF_MASTER_CHANGE)) {
+		if (rebind || CHECK_FLAG(chgflags, ZEBRA_VXLIF_MASTER_CHANGE)) {
 			zl3vni->vxlan_if = ifp;
 			zl3vni_device_map(zl3vni);
 			if (if_is_operative(ifp) && is_l3vni_oper_up(zl3vni))
@@ -421,17 +448,22 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 				   vni, ifp->name, ifp->ifindex, vnip->access_vlan, &vxl->vtep_ip,
 				   zif->brslave_info.bridge_ifindex, chgflags);
 
-		/* Removed from bridge? Cleanup and return */
-		if (CHECK_FLAG(chgflags, ZEBRA_VXLIF_MASTER_CHANGE) &&
-		    (zif->brslave_info.bridge_ifindex == IFINDEX_INTERNAL)) {
-			/* Delete from client, remove all remote VTEPs */
-			/* Also, free up all MACs and neighbors. */
-			zebra_evpn_svi_bind(zevpn, NULL);
-			zebra_evpn_send_del_to_client(zevpn);
-			zebra_evpn_neigh_del_all(zevpn, 1, 0, DEL_ALL_NEIGH, NULL);
-			zebra_evpn_mac_del_all(zevpn, 1, 0, DEL_ALL_MAC, NULL);
-			zebra_evpn_vtep_del_all(zevpn, 1, NULL);
-			return 0;
+		/*
+		 * Removed from its bridge or moved to another one: the binding
+		 * to the bridge ends, what the old bridge gave (its MACs and
+		 * neighbors) goes with it. A moved device is bound to the new
+		 * bridge below.
+		 */
+		if (CHECK_FLAG(chgflags, ZEBRA_VXLIF_MASTER_CHANGE)) {
+			br_if = zif->brslave_info.bridge_ifindex == IFINDEX_INTERNAL
+					? NULL
+					: zif->brslave_info.br_if;
+			if (!br_if) {
+				zevpn_bridge_unbind(zevpn);
+				return 0;
+			}
+			if (zevpn->bridge_if && zevpn->bridge_if != br_if)
+				zevpn_bridge_unbind(zevpn);
 		}
 
 		/* Handle other changes. */
@@ -456,11 +488,7 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 
 			/* No VLAN left: the VNI is gone from the bridge for now. */
 			if (zebra_evpn_vlan_unmapped(zevpn)) {
-				zebra_evpn_svi_bind(zevpn, NULL);
-				zebra_evpn_send_del_to_client(zevpn);
-				zebra_evpn_neigh_del_all(zevpn, 0, 0, DEL_ALL_NEIGH, NULL);
-				zebra_evpn_mac_del_all(zevpn, 0, 0, DEL_ALL_MAC, NULL);
-				zebra_evpn_vtep_del_all(zevpn, 1, NULL);
+				zevpn_withdraw(zevpn, false);
 				return 0;
 			}
 		}
@@ -1063,20 +1091,10 @@ int zebra_vxlan_if_vni_down(struct interface *ifp, struct zebra_vxlan_vni *vnip)
 			return 0;
 		assert(zevpn->vxlan_if == ifp);
 
-		/* off its SVI: its L3VNI and its subnets, up binds it again */
-		zebra_evpn_svi_bind(zevpn, NULL);
-
 		zebra_evpn_vl_vxl_deref(vnip->access_vlan, vnip->vni, zif);
 
-		/* Delete this VNI from BGP. */
-		zebra_evpn_send_del_to_client(zevpn);
-
-		/* Free up all neighbors and MACs, if any. */
-		zebra_evpn_neigh_del_all(zevpn, 1, 0, DEL_ALL_NEIGH, NULL);
-		zebra_evpn_mac_del_all(zevpn, 1, 0, DEL_ALL_MAC, NULL);
-
-		/* Free up all remote VTEPs, if any. */
-		zebra_evpn_vtep_del_all(zevpn, 1, NULL);
+		/* withdrawn and off its SVI, up binds it again */
+		zevpn_withdraw(zevpn, true);
 	}
 	return 0;
 }
