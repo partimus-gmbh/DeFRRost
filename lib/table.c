@@ -214,6 +214,23 @@ static void route_common(const struct prefix *n, const struct prefix *p,
 	}
 }
 
+/*
+ * The key of a search for p: p masked to its length. A FlowSpec prefix has
+ * no mask, and its key borrows the NLRI bytes of p instead of copying them,
+ * so a key owns nothing, needs no release and is valid while p is.
+ */
+static void route_node_key(struct prefix *key, const struct prefix *p)
+{
+	if (p->family == AF_FLOWSPEC) {
+		key->family = p->family;
+		key->prefixlen = p->prefixlen;
+		key->u.prefix_flowspec = p->u.prefix_flowspec;
+		return;
+	}
+	prefix_copy(key, p);
+	apply_mask(key);
+}
+
 static void set_link(struct route_node *node, struct route_node *new)
 {
 	unsigned int bit = prefix_bit(&new->p.u.prefix, node->p.prefixlen);
@@ -237,8 +254,7 @@ struct route_node *route_node_match(struct route_table *table,
 	/* For unique mode, just do a lookup */
 	if (table->unique_mode) {
 		memset(&rn, 0, sizeof(rn));
-		prefix_copy(&rn.p, pu.p);
-		apply_mask(&rn.p);
+		route_node_key(&rn.p, pu.p);
 
 		matched = rn_tree_find(&table->tree, &rn);
 		if (matched && matched->info == NULL)
@@ -273,8 +289,8 @@ struct route_node *route_node_lookup(struct route_table *table,
 				     union prefixconstptr pu)
 {
 	struct route_node rn, *node;
-	prefix_copy(&rn.p, pu.p);
-	apply_mask(&rn.p);
+
+	route_node_key(&rn.p, pu.p);
 
 	if (table->unique_mode)
 		node = rn_tree_find(&table->tree, &rn);
@@ -288,8 +304,8 @@ struct route_node *route_node_lookup_maynull(struct route_table *table,
 					     union prefixconstptr pu)
 {
 	struct route_node rn, *node;
-	prefix_copy(&rn.p, pu.p);
-	apply_mask(&rn.p);
+
+	route_node_key(&rn.p, pu.p);
 
 	if (table->unique_mode)
 		node = rn_tree_find(&table->tree, &rn);
@@ -311,8 +327,7 @@ struct route_node *route_node_get(struct route_table *table,
 	struct route_node search;
 	struct prefix *p = &search.p;
 
-	prefix_copy(p, pu.p);
-	apply_mask(p);
+	route_node_key(p, pu.p);
 
 	struct route_node *new;
 	struct route_node *node;
@@ -323,11 +338,8 @@ struct route_node *route_node_get(struct route_table *table,
 	/* For unique-mode, just add an entry directly */
 	if (table->unique_mode) {
 		node = rn_tree_find(&table->tree, &search);
-		if (node && node->info) {
-			if (p->family == AF_FLOWSPEC)
-				prefix_flowspec_ptr_free(p);
+		if (node && node->info)
 			return route_lock_node(node);
-		}
 
 		new = route_node_new(table);
 		prefix_copy(&new->p, p);
@@ -342,22 +354,15 @@ struct route_node *route_node_get(struct route_table *table,
 
 	/* LPM matching table starts here, with a hash lookup */
 	node = rn_hash_node_find(&table->hash, &search);
-	if (node && node->info) {
-		if (p->family == AF_FLOWSPEC)
-			prefix_flowspec_ptr_free(p);
+	if (node && node->info)
 		return route_lock_node(node);
-	}
 
 	match = NULL;
 	node = table->top;
 	while (node && node->p.prefixlen <= prefixlen
 	       && prefix_match(&node->p, p)) {
-		if (node->p.prefixlen == prefixlen) {
-			if (p->family == AF_FLOWSPEC)
-				prefix_flowspec_ptr_free(p);
-
+		if (node->p.prefixlen == prefixlen)
 			return route_lock_node(node);
-		}
 		match = node;
 		node = node->link[prefix_bit(prefix, node->p.prefixlen)];
 	}
@@ -392,9 +397,6 @@ struct route_node *route_node_get(struct route_table *table,
 done:
 	table->count++;
 	route_lock_node(new);
-
-	if (p->family == AF_FLOWSPEC)
-		prefix_flowspec_ptr_free(p);
 
 	return new;
 }
@@ -725,7 +727,7 @@ route_table_get_next_internal(struct route_table *table,
 	/* Handle unique mode tables */
 	if (table->unique_mode) {
 		memset(&lookup, 0, sizeof(lookup));
-		prefix_copy(&lookup.p, p);
+		route_node_key(&lookup.p, p);
 		node = rn_tree_find_gteq(&table->tree, &lookup);
 		if (node != NULL) {
 			if (prefix_cmp(&node->p, p) == 0)
