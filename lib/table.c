@@ -461,16 +461,23 @@ skip_tree:
 		route_node_delete(parent);
 }
 
+/*
+ * The first node of a walk of the table, without a lock: the trie's root,
+ * or the first entry of a unique-mode table, which has no root. In a trie
+ * the root may be a node without info.
+ */
+struct route_node *route_top_nolock(struct route_table *table)
+{
+	if (table->unique_mode)
+		return rn_tree_first(&table->tree);
+	return table->top;
+}
+
 /* Get first node and lock it.  This function is useful when one wants
    to lookup all the node exist in the routing table. */
 struct route_node *route_top(struct route_table *table)
 {
-	struct route_node *node;
-
-	if (table->unique_mode)
-		node = rn_tree_first(&table->tree);
-	else
-		node = table->top;
+	struct route_node *node = route_top_nolock(table);
 
 	/* Lock the top node and return it. */
 	if (node)

@@ -10497,7 +10497,7 @@ static void bgp_upa_check_prefix_aggregates(struct bgp *bgp, struct bgp_dest *de
 	const struct prefix *aggr_prefix;
 
 	table = bgp->aggregate[afi][safi];
-	if (!table || !bgp_table_top_nolock(table))
+	if (!table || !bgp_table_count(table))
 		return;
 
 	/* the aggregates that cover p: the longest one and its parents */
@@ -11597,7 +11597,7 @@ static void bgp_aggregate_adjust_count(struct bgp *bgp, const struct prefix *p,
 	table = bgp->aggregate[afi][safi];
 
 	/* No aggregates configured. */
-	if (bgp_table_top_nolock(table) == NULL)
+	if (!bgp_table_count(table))
 		return;
 
 	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) || (bgp->peer_self == NULL))
@@ -17611,12 +17611,14 @@ static void bgp_table_stats_walker(struct event *t)
 	struct bgp_table_stats *ts = EVENT_ARG(t);
 	unsigned int space = 0;
 
+	if (!bgp_table_count(ts->table))
+		return;
+
 	/*
 	 * top is only compared with: each walk below holds the one dest it
 	 * is at and nothing else.
 	 */
-	if (!(top = bgp_table_top_nolock(ts->table)))
-		return;
+	top = bgp_table_top_nolock(ts->table);
 
 	switch (ts->table->afi) {
 	case AFI_IP:

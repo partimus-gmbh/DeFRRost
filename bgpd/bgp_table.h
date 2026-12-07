@@ -255,7 +255,7 @@ static inline struct bgp_dest *
 bgp_table_top_nolock(const struct bgp_table *const table)
 {
 	struct route_node *top;
-	struct route_node *rn = top = table->route_table->top;
+	struct route_node *rn = top = route_top_nolock(table->route_table);
 
 	while (rn && !rn->info) {
 		if (rn == top)
