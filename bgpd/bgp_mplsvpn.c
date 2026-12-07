@@ -1580,10 +1580,9 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 	bgp_path_info_extra_propagate(new, rmap_bpi ? rmap_bpi : source_bpi);
 
 	if (leak_update_nexthop_valid(to_bgp, bn, static_attr, afi, safi, source_bpi, new,
-				      bgp_orig, p, debug)) {
+				      bgp_orig, p, debug))
 		bgp_path_info_set_flag(bn, new, BGP_PATH_VALID);
-		SET_FLAG(new->attr->nh_flags, BGP_ATTR_NH_VALID);
-	} else
+	else
 		bgp_path_info_unset_flag(bn, new, BGP_PATH_VALID);
 	new->attr = bgp_attr_intern(static_attr);
 
@@ -2867,18 +2866,6 @@ static void vpn_leak_to_vrf_update_onevrf(struct bgp *to_bgp,	/* to */
 	}
 
 	community_strip_accept_own(&static_attr);
-
-	for (bpi = bgp_dest_get_bgp_path_info(bn); bpi; bpi = bpi->next) {
-		if (bpi->extra && bpi->extra->vrfleak &&
-		    bpi->extra->vrfleak->parent == path_vpn)
-			break;
-	}
-
-	if (bpi && leak_update_nexthop_valid(to_bgp, bn, &static_attr, afi, safi, path_vpn, bpi,
-					     src_vrf, p, debug))
-		SET_FLAG(static_attr.nh_flags, BGP_ATTR_NH_VALID);
-	else
-		UNSET_FLAG(static_attr.nh_flags, BGP_ATTR_NH_VALID);
 
 	/*
 	 * Nexthop: stash and clear
