@@ -12,9 +12,10 @@ leaf sends: a leaf's table also holds the other leaf's routes for the same
 anycast MACs. Each
 leaf has a VLAN-aware bridge, one VXLAN device
 carrying VNI 100 (VLAN 100) and VNI 200 (VLAN 200), and VRF t10 holding the
-SVIs. The bridge domains are configured as frr-services JSON through
-the MD-CLI's edit command, zebra advertises what the configuration asks for and the
-kernel confirms.
+SVIs. All three run bgpd --model: BGP, the domain and the bridge domains
+are the YANG section of their frr.conf. The IRB of the bridge domains is
+configured as frr-services JSON through the MD-CLI's edit command, zebra
+advertises what the configuration asks for and the kernel confirms.
 
 - VNI 100, unique-on-interface svi: vlan100 carries each leaf's unique MAC and
   address, the anycast set lives on the macvlan gw100 with the RFC 9135
@@ -40,7 +41,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.evpn import evpn_verify_vni_remote_vteps
-from lib.mgmt_edit import edit_ok, edit_refused
+from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -156,7 +157,10 @@ def setup_module(mod):
     for rname, router in tgen.routers().items():
         if rname != "spine":
             config_dataplane(router)
-        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            extra_daemons=[("bgpd", "--model")],
+        )
     # no periodic GC of the neighbors the nodes learn, whatever else runs
     # on the machine (topotest.neigh_gc_stale_time), and the kernel's
     # default reachable time wherever it runs (topotest.neigh_reachable_time)
@@ -204,11 +208,14 @@ def vni_rd(leaf, vni):
     return leaf.vtysh_cmd("show bgp l2vpn evpn vni %d json" % vni, isjson=True)["rd"]
 
 
-def route(dut, origin, vni, mac, ip=None):
+def route(dut, origin, vni, mac, ip=None, rd=None):
     """A type-2 route of origin as dut has it, looked up in the global table
     under origin's RD (imported routes are not in the per-VNI table), or
-    None."""
-    cmd = "show bgp l2vpn evpn route rd %s mac %s" % (vni_rd(origin, vni), mac)
+    None. rd is origin's RD of the VNI; without it origin is asked, which
+    only works while the VNI exists on origin."""
+    if rd is None:
+        rd = vni_rd(origin, vni)
+    cmd = "show bgp l2vpn evpn route rd %s mac %s" % (rd, mac)
     if ip:
         cmd += " ip %s" % ip
     try:
@@ -217,11 +224,12 @@ def route(dut, origin, vni, mac, ip=None):
         return None
 
 
-def check_route(dut, origin, vni, mac, ip, present, must=(), must_not=()):
+def check_route(dut, origin, vni, mac, ip, present, must=(), must_not=(), rd=None):
     """run_and_expect-compatible: the route is (not) there, and its
-    attributes contain every string of must and none of must_not."""
+    attributes contain every string of must and none of must_not. Pass rd
+    (read beforehand) when the VNI is removed on origin."""
     try:
-        r = route(dut, origin, vni, mac, ip)
+        r = route(dut, origin, vni, mac, ip, rd)
     except (KeyError, ValueError) as err:
         return "no rd for vni %d on %s: %s" % (vni, origin.name, err)
     if (r is not None) != present:
@@ -281,6 +289,13 @@ NO_DGW = ("Default Gateway",)
 #
 
 
+def test_the_configuration_loads():
+    "frr.conf, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
+    tgen = _tgen()
+    for router in tgen.routers().values():
+        config_loads_ok(router)
+
+
 def test_evpn_convergence():
     "Both leaves see each other as remote VTEP on both VNIs."
     tgen = _tgen()
@@ -298,7 +313,8 @@ def test_evpn_convergence():
 
 
 def test_services_config():
-    "Both leaves take the frr-services config."
+    """Both leaves take the frr-services config: the IRB of the bridge
+    domains that frr.conf declares."""
     tgen = _tgen()
     for leaf in (tgen.gears["leaf1"], tgen.gears["leaf2"]):
         edit_ok(leaf, "merge", ROOT, services(leaf.name))
@@ -688,10 +704,18 @@ def test_bridge_domain_delete():
     "Deleting a bridge domain withdraws its IRB routes."
     tgen = _tgen()
     leaf1, spine = tgen.gears["leaf1"], tgen.gears["spine"]
+    rd = vni_rd(leaf1, 100)
     edit_ok(leaf1, "remove", VPLS.format("web"))
-    expect(check_route, spine, leaf1, 100, VMAC4, VIP, False)
+    expect(check_route, spine, leaf1, 100, VMAC4, VIP, False, rd=rd)
     expect(
-        check_route, spine, leaf1, 100, UNIQUE_MAC["leaf1"], UNIQUE_IP["leaf1"], False
+        check_route,
+        spine,
+        leaf1,
+        100,
+        UNIQUE_MAC["leaf1"],
+        UNIQUE_IP["leaf1"],
+        False,
+        rd=rd,
     )
 
 
