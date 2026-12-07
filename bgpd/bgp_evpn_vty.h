@@ -30,7 +30,7 @@ extern int argv_find_and_parse_oly_idx(struct cmd_token **argv, int argc,
 extern int bgp_evpn_cli_parse_type(int *type, struct cmd_token **argv,
 				   int argc);
 
-extern int bgp_evpn_show_all_routes(struct vty *vty, struct bgp *bgp, int type,
-				    bool use_json, int detail);
+extern int bgp_evpn_show_all_routes(struct vty *vty, struct bgp *bgp, uint64_t min_version,
+				    bool self_orig, bool use_json, bool detail);
 
 #endif /* _QUAGGA_BGP_EVPN_VTY_H */
