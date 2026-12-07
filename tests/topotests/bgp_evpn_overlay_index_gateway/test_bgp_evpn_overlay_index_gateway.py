@@ -35,6 +35,9 @@ Advertise the prefixes again. Check states.
 TC_3:
 Shut down VxLAN interface at PE1. This should withdraw type-2 routes. Check states at PE1 and PE2.
 Enable VxLAN interface again. Check states.
+
+All routers run bgpd --model: BGP and EVPN are the YANG section of their
+frr.conf (host2 has none), and a change of a test is a commit of the tree.
 """
 
 import os
@@ -61,10 +64,11 @@ from lib.common_config import (
     write_test_footer,
     write_test_header,
 )
+from lib.mgmt_edit import config_loads_ok, edit_ok
 
 # Required to instantiate the topology builder class.
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
+pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 
 # Global variables
@@ -73,6 +77,25 @@ HOSTS = ["host1", "host2"]
 PE_SUFFIX = {"PE1": "1", "PE2": "2"}
 HOST_SUFFIX = {"host1": "1", "host2": "2"}
 TRIGGERS = ["base", "no_rt5", "no_rt2"]
+# host1's networks, the routes PE1 advertises as type-5 routes
+HOST1_NETWORKS = {"ipv4-unicast": "100.0.0.21/32", "ipv6-unicast": "100::21/128"}
+
+
+def host1_networks(present):
+    "host1's networks added or removed, one commit per family as classic."
+    h1 = get_topogen().gears["host1"]
+    for family, prefix in HOST1_NETWORKS.items():
+        if present:
+            networks = {"address-family": {family: {"network": [{"prefix": prefix}]}}}
+            edit_ok(h1, "merge", "/frr-bgp:bgp", {"frr-bgp:bgp": networks})
+        else:
+            edit_ok(
+                h1,
+                "remove",
+                "/frr-bgp:bgp/address-family/{}/network[prefix='{}']".format(
+                    family, prefix
+                ),
+            )
 
 
 def build_topo(tgen):
@@ -185,13 +208,11 @@ def setup_module(mod):
         pe.cmd_raises("sysctl -w net.ipv4.udp_l3mdev_accept={}".format(l3mdev_accept))
         pe.cmd_raises("sysctl -w net.ipv4.tcp_l3mdev_accept={}".format(l3mdev_accept))
 
-    # For all registered routers, load the zebra configuration file
+    # For all registered routers, load the configuration file
     for name, router in tgen.routers().items():
-        router.load_config(
-            TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(name))
-        )
-        router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(name))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(name)),
+            extra_daemons=[("bgpd", "--model")],
         )
 
     # After loading the configurations, this function loads configured daemons.
@@ -278,6 +299,16 @@ def evpn_gateway_ip_show_op_check(trigger=" "):
     return None, "Pass"
 
 
+def test_the_configuration_loads():
+    "frr.conf, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for router in tgen.routers().values():
+        config_loads_ok(router)
+
+
 def test_evpn_gateway_ip_basic_topo(request):
     """
     Tets EVPN overlay index gateway IP functionality. VErify show O/Ps on PE1 and PE2
@@ -327,40 +358,16 @@ def test_evpn_gateway_ip_flap_rt5(request):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    h1 = tgen.gears["host1"]
-
     step("Withdraw type-5 routes")
 
-    h1.run(
-        'vtysh  -c "config t" \
-                   -c "router bgp 111" \
-                   -c "address-family ipv4" \
-                   -c "no network 100.0.0.21/32"'
-    )
-    h1.run(
-        'vtysh  -c "config t" \
-                   -c "router bgp 111" \
-                   -c "address-family ipv6" \
-                   -c "no network 100::21/128"'
-    )
+    host1_networks(False)
 
     result, assertmsg = evpn_gateway_ip_show_op_check("no_rt5")
     assert result is None, assertmsg
 
     step("Advertise type-5 routes again")
 
-    h1.run(
-        'vtysh  -c "config t" \
-                   -c "router bgp 111" \
-                   -c "address-family ipv4" \
-                   -c "network 100.0.0.21/32"'
-    )
-    h1.run(
-        'vtysh  -c "config t" \
-                   -c "router bgp 111" \
-                   -c "address-family ipv6" \
-                   -c "network 100::21/128"'
-    )
+    host1_networks(True)
 
     result, assertmsg = evpn_gateway_ip_show_op_check("base")
 
