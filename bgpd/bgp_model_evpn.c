@@ -430,6 +430,9 @@ static const char *mevpn_holder_text(const struct bgp_rd_index_holder *h, char *
 		ip = h->object;
 		snprintfrr(buf, size, "the IP-VRF of l3vpn %s", ip->l3vpn);
 		break;
+	case BGP_RD_INDEX_TEST:
+		snprintfrr(buf, size, "a test holder");
+		break;
 	case BGP_RD_INDEX_KIND_MAX:
 		snprintfrr(buf, size, "an unknown holder");
 		break;
@@ -2166,4 +2169,6 @@ DEFUN_HIDDEN (test_bgp_evpn_zebra_replay,
 void bgp_model_evpn_vty_init(void)
 {
 	install_element(ENABLE_NODE, &test_bgp_evpn_zebra_replay_cmd);
+	/* the RD index space filled and given back, both modes */
+	bgp_rd_index_vty_init();
 }
