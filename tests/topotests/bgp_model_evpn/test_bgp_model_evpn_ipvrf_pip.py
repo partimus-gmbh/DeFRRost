@@ -17,20 +17,21 @@ address of the tunnel source's family, the tunnel source and the anycast
 MAC (bgp_evpn_fill_rmac_nh_to_attr(), bgpd/bgp_evpn.c). Unset, the primary
 address is the base instance's router ID for an IPv4 tunnel source, and a
 global IPv6 address of the loopback of the default VRF other than the
-tunnel source for an IPv6 one (bgp_evpn_derive_pip_ip()); the primary MAC
-is the SVI's MAC (bgp_evpn_local_l3vni_add()). An address of that loopback
+tunnel source for an IPv6 one, and the primary MAC is the SVI's MAC
+(bgp_evpn_derive_pip()). An address of that loopback
 added or removed derives the IPv6 primary address again and advertises the
 routes again (bgp_evpn_handle_pip_ip_change()).
 
 The configured address takes either family. It applies while it has the
 family of the tunnel source; otherwise the routes carry what they carry
-with the address unset, bgpd shows the address as not applied with the
-reason (sysIPConfigured and sysIPNotApplied of `show bgp l2vpn evpn vni
-<l3vni> json`, bgp_evpn_pip_ip_not_applied()) and logs it once per change.
-The family of the tunnel source is known while zebra announces the L3VNI,
-and it changes with the VXLAN device made again. An unspecified,
-limited broadcast, loopback, multicast or link-local address is refused
-at the commit (bgp_evpn_primary_ip_usable(), bgpd/bgp_model_rules.c).
+with the address and the MAC unset, bgpd shows the address as not applied
+with the reason (sysIPConfigured and sysIPNotApplied of `show bgp l2vpn
+evpn vni <l3vni> json`, bgp_evpn_pip_ip_not_applied()) and logs it once
+per change. The family of the tunnel source is known while zebra
+announces the L3VNI, and it changes with the VXLAN device made again. An
+unspecified, limited broadcast, loopback, multicast or link-local address
+is refused at the commit (bgp_evpn_primary_ip_usable(),
+bgpd/bgp_model_rules.c).
 
 r1 has the VRFs RED (L3VNI 4001, tunnel source 10.0.0.100, the anycast MAC
 00:00:5e:00:01:01 on br4001-v0, the subnet 10.10.1.0/24 on red1) and BLUE

@@ -227,12 +227,13 @@ void __wrap_bgp_evpn_handle_resolve_overlay_index_unset(struct hash_bucket *buck
 			     (uintptr_t)bucket->data, 0, 0, 0, 0);
 }
 
-bool __wrap_bgp_evpn_derive_pip_ip(struct bgp *bgp_vrf)
+bool __wrap_bgp_evpn_derive_pip(struct bgp *bgp_vrf)
 {
 	if (!probe_running())
-		return __real_bgp_evpn_derive_pip_ip(bgp_vrf);
-	probe_note_call_args("bgp_evpn_derive_pip_ip", bgp_vrf, 0, 0, 0, 0, 0);
-	return true;
+		return __real_bgp_evpn_derive_pip(bgp_vrf);
+	probe_note_call_args("bgp_evpn_derive_pip", bgp_vrf, 0, 0, 0, 0, 0);
+	/* the advertised MAC is the derivation's: the case sees what it gives */
+	return __real_bgp_evpn_derive_pip(bgp_vrf);
 }
 
 void __wrap_update_advertise_vrf_routes(struct bgp *bgp_vrf)
@@ -1219,7 +1220,7 @@ static void pip_one(const char *instance, const char *line, const char *start, i
 		    const char *text, enum pip_calls calls, uint64_t at_derive, uint64_t after)
 {
 	const struct due due[] = {
-		{ "bgp_evpn_derive_pip_ip", red },
+		{ "bgp_evpn_derive_pip", red },
 		{ "update_advertise_vrf_routes", red },
 		{ "update_routes_for_vni", def, (uintptr_t)vni100 },
 	};
@@ -1268,9 +1269,9 @@ static void pip_case(void)
 	probe_end_case("advertise-pip", "the RD of RED after on, in place");
 	/*
 	 * the whole set is compared first and written before
-	 * the derivation; the advertised MAC follows from it after the
-	 * derivation: the static MAC, else zebra's, else the anycast MAC (here
-	 * 0x01, zebra gave none).
+	 * the derivation; the advertised MAC is the derivation's: the static
+	 * MAC, else zebra's, else the anycast MAC (here 0x01, zebra gave
+	 * none).
 	 */
 	pip_one(INST_RED, "advertise-pip ip 10.0.0.9", "an IP", CMD_SUCCESS, "", PIP_PUBLISHED,
 		pip_pack(true, 0, 0, IP9), pip_pack(true, 0, 0x01, IP9));
@@ -1292,7 +1293,7 @@ static void pip_case(void)
 		CMD_WARNING_CONFIG_FAILED, PIP_MAC, PIP_NONE, 0, pip_pack(true, 0xaa, 0xaa, IP7));
 	/*
 	 * the advertised MAC was the static one: the anycast MAC, zebra gave
-	 * none; written after the derivation
+	 * none; the derivation's
 	 */
 	pip_one(INST_RED, "no advertise-pip ip 10.0.0.7 mac 00:00:00:00:00:aa", "no IP and MAC",
 		CMD_SUCCESS, "", PIP_PUBLISHED, pip_pack(true, 0, 0xaa, 0),

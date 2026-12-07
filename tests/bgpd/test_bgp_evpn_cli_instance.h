@@ -34,7 +34,7 @@
  *   bgp_evpn_handle_resolve_overlay_index_set(bucket, arg), _unset()
  *                                               no instance, a0 the VNI of
  *                                               the bucket (struct bgpevpn *)
- *   bgp_evpn_derive_pip_ip(bgp_vrf)             bgp_vrf, answers true
+ *   bgp_evpn_derive_pip(bgp_vrf)                bgp_vrf, then derives
  *   update_advertise_vrf_routes(bgp_vrf)        bgp_vrf
  *   update_routes_for_vni(bgp, vpn)             bgp, a0 vpn, answers 0
  *   bgp_evpn_mh_config_ead_export_rt(bgp, ecom, del)
@@ -95,8 +95,8 @@ extern void __wrap_bgp_evpn_handle_resolve_overlay_index_unset(struct hash_bucke
 							       void *arg);
 extern void __real_bgp_evpn_handle_resolve_overlay_index_unset(struct hash_bucket *bucket,
 							       void *arg);
-extern bool __wrap_bgp_evpn_derive_pip_ip(struct bgp *bgp_vrf);
-extern bool __real_bgp_evpn_derive_pip_ip(struct bgp *bgp_vrf);
+extern bool __wrap_bgp_evpn_derive_pip(struct bgp *bgp_vrf);
+extern bool __real_bgp_evpn_derive_pip(struct bgp *bgp_vrf);
 extern void __wrap_update_advertise_vrf_routes(struct bgp *bgp_vrf);
 extern void __real_update_advertise_vrf_routes(struct bgp *bgp_vrf);
 extern int __wrap_update_routes_for_vni(struct bgp *bgp, struct bgpevpn *vpn);

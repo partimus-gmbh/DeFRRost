@@ -341,18 +341,16 @@ extern enum bgp_cfg_result bgp_evpn_resolve_overlay_index_unset(struct bgp *bgp)
  * bgp_evpn_advertise_pip_ip_set(): turns the advertisement on, the static IP
  * becomes ip (or none), a mac given becomes the static MAC (none given: the
  * static MAC stays). The whole set is compared first: equal, nothing; else it
- * is written, bgp_evpn_derive_pip_ip(), and the advertised MAC is the static
- * one, else the one zebra gave, else the anycast MAC.
+ * is written and the advertised IP and MAC are derived as one pair,
+ * bgp_evpn_derive_pip().
  *
  * bgp_evpn_advertise_pip_unset(), the form without values: when the
- * advertisement is off, nothing; else it is turned off, the anycast MAC of
- * the instance is advertised again, and the static IP and MAC are reset,
- * bgp_evpn_derive_pip_ip().
+ * advertisement is off, nothing; else it is turned off and the static IP
+ * and MAC are reset, bgp_evpn_derive_pip().
  *
  * bgp_evpn_advertise_pip_ip_unset(): the check refuses an ip or mac that is
- * not the static one. The advertisement stays; when the advertised MAC is
- * the static one, the MAC zebra gave (or else the anycast MAC) is
- * advertised; the static IP and MAC are reset, bgp_evpn_derive_pip_ip().
+ * not the static one. The advertisement stays; the static IP and MAC are
+ * reset, bgp_evpn_derive_pip().
  *
  * Each of them that did not end early then, when EVPN is on in the process
  * (is_evpn_enabled()), calls update_advertise_vrf_routes() for bgp_vrf and

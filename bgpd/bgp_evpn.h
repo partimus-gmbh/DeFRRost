@@ -287,7 +287,7 @@ extern void bgp_zebra_evpn_pop_items_from_announce_fifo(struct bgpevpn *vpn);
 extern int install_uninstall_routes_for_vni(struct bgp *bgp, struct bgpevpn *vpn, bool install);
 extern void bgp_evpn_fill_rmac_nh_to_attr(struct bgp *bgp_vrf, struct attr *attr,
 					  struct prefix_evpn *evp, struct ipaddr *vtep_ip);
-extern bool bgp_evpn_derive_pip_ip(struct bgp *bgp_vrf);
+extern bool bgp_evpn_derive_pip(struct bgp *bgp_vrf);
 /*
  * Why the configured primary IP of the tenant bgp_vrf is not applied, as a
  * text in buf: while the tenant's L3VNI has a tunnel source of the other
