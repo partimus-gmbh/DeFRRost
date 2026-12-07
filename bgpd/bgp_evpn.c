@@ -5555,6 +5555,13 @@ static void update_advertise_vni_route(struct bgp *bgp, struct bgpevpn *vpn,
  * Update and advertise local routes for a VNI. Invoked upon router-id/RD
  * change. Note that the processing is done only on the global route table
  * using routes that already exist in the per-VNI table.
+ *
+ * Each route of the per-VNI table goes on its own: the RT-3 where the
+ * flood mode asks for one and the per-VNI table has it, every MAC and IP
+ * route in any case. An RT-3 that is not there yet (head-end replication
+ * enabled by the same transaction, its origination still to come) is no
+ * reason to leave the MAC and IP routes out: nothing else would advertise
+ * the route of a host that stays silent.
  */
 static void update_advertise_vni_routes(struct bgp *bgp, struct bgpevpn *vpn)
 {
@@ -5579,25 +5586,23 @@ static void update_advertise_vni_routes(struct bgp *bgp, struct bgpevpn *vpn)
 				== VXLAN_FLOOD_HEAD_END_REPL) {
 		build_evpn_type3_prefix(&p, &vpn->originator_ip);
 		dest = bgp_evpn_vni_node_lookup(vpn, &p, NULL);
-		if (!dest) /* unexpected */
-			return;
-		pi = bgp_evpn_route_get_local_path(bgp, dest, 0);
-		if (!pi) {
-			bgp_dest_unlock_node(dest);
-			return;
+		pi = dest ? bgp_evpn_route_get_local_path(bgp, dest, 0) : NULL;
+		if (pi) {
+			attr = pi->attr;
+
+			global_dest = bgp_evpn_global_node_get(bgp->rib[afi][safi], afi, safi, &p,
+							       &vpn->prd, NULL);
+			update_evpn_route_entry(bgp, vpn, afi, safi, global_dest, attr,
+						NULL /* mac */, NULL /* ip */, 1, &pi, 0,
+						bgp_attr_get_mm_seqnum(attr),
+						false /* setup_sync */, NULL /* old_is_sync */);
+
+			/* Schedule for processing and unlock node. */
+			bgp_process(bgp, global_dest, pi, afi, safi);
+			bgp_dest_unlock_node(global_dest);
 		}
-
-		attr = pi->attr;
-
-		global_dest = bgp_evpn_global_node_get(
-			bgp->rib[afi][safi], afi, safi, &p, &vpn->prd, NULL);
-		update_evpn_route_entry(bgp, vpn, afi, safi, global_dest, attr, NULL /* mac */,
-					NULL /* ip */, 1, &pi, 0, bgp_attr_get_mm_seqnum(attr),
-					false /* setup_sync */, NULL /* old_is_sync */);
-
-		/* Schedule for processing and unlock node. */
-		bgp_process(bgp, global_dest, pi, afi, safi);
-		bgp_dest_unlock_node(global_dest);
+		if (dest)
+			bgp_dest_unlock_node(dest);
 	}
 
 	/* Now, walk this VNI's MAC & IP route table and use the route and its
