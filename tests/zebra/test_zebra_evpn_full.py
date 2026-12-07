@@ -20,6 +20,7 @@ CASES = [
     "the requests kept while EVPN was off join the read when it goes on",
     "EVPN off while a read runs: the waiting requests parked",
     "the client of the running read goes: its requests go",
+    "a client closes during its read: the request of the next one gets the following read",
     "the kernel reads of an aborted read end unseen in the next read",
     "only the running read's own kernel reads count, with their retries",
 ]
