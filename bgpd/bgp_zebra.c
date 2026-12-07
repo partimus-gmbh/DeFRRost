@@ -3749,7 +3749,7 @@ static int bgp_zebra_process_evpn_replay_done(ZAPI_CALLBACK_ARGS)
 		zlog_debug("Rx EVPN_REPLAY_DONE vrf %u scope %u VNI %u id %u%s%s", vrf_id, scope,
 			   vni, id, complete ? "" : " (incomplete)", ready ? "" : " (not ready)");
 	if (scope != ZAPI_EVPN_REPLAY_ALL) {
-		bgp_model_evpn_replay_done(scope, vni, id);
+		bgp_model_evpn_replay_done(scope, vni, ready, id);
 		return 0;
 	}
 	/*
