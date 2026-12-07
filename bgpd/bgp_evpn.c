@@ -2095,7 +2095,9 @@ static struct bgp_path_info *bgp_evpn_type5_local_path(struct bgp *bgp_evpn, str
  *   advertise-subnet, default-originate, NULL for the last two) is a
  *   VXLAN route: its label is the IP-VRF's VNI (RFC 9136 3.1, RFC 8365
  *   5.1.3), so there is none while the L3VNI is not live. The L3VNI add
- *   replays every source (update_advertise_vrf_routes()).
+ *   replays every source (update_advertise_vrf_routes()). It goes under
+ *   the IP-VRF's RD, so there is none either while the VRF holds no RD
+ *   (bgp_evpn_vrf_held_rd()); the VRF getting its RD replays every source.
  * Not covered: the static IP Prefix routes of the EVPN instance ("network
  * ... rd ... label ...", bgp_static_set()), no VRF exports them and they
  * carry their configured label.
@@ -2111,7 +2113,7 @@ static bool bgp_evpn_type5_label(struct bgp *bgp_vrf, const struct bgp_path_info
 		}
 		return true;
 	}
-	if (!is_l3vni_live(bgp_vrf))
+	if (!is_l3vni_live(bgp_vrf) || !bgp_evpn_vrf_held_rd(bgp_vrf))
 		return false;
 	vni2label(bgp_vrf->l3vni, &labels->label[0]);
 	labels->num_labels = 1;
@@ -2247,11 +2249,12 @@ static int update_evpn_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *or
 	int route_changed = 0;
 	struct bgp_path_info *pi = NULL;
 	struct ipaddr vtep_ip;
-	struct prefix_rd *prd = &bgp_vrf->vrf_prd;
+	/* a VPN path's route goes under the VPN path's RD (below) */
+	struct prefix_rd *prd = src_safi == SAFI_MPLS_VPN ? NULL : bgp_evpn_vrf_held_rd(bgp_vrf);
 	bgp_encap_types tnl_type = BGP_ENCAP_TYPE_VXLAN;
 
 	bgp_evpn = bgp_get_evpn();
-	if (!bgp_evpn)
+	if (!bgp_evpn || (src_safi != SAFI_MPLS_VPN && !prd))
 		return 0;
 
 	/* Build path attribute for this route - use the source attr, if
@@ -2747,6 +2750,7 @@ static int update_evpn_route(struct bgp *bgp, struct bgpevpn *vpn, struct prefix
 	bool old_is_sync = false;
 	bool mac_only = false;
 	struct ecommunity *macvrf_soo = NULL;
+	struct prefix_rd *global_rd;
 	uint8_t evpn_flags;
 	uint16_t es_flags;
 
@@ -2917,13 +2921,14 @@ static int update_evpn_route(struct bgp *bgp, struct bgpevpn *vpn, struct prefix
 	/* If this is a new route or some attribute has changed, export the
 	 * route to the global table. The route will be advertised to peers
 	 * from there. Note that this table is a 2-level tree (RD-level +
-	 * Prefix-level) similar to L3VPN routes.
+	 * Prefix-level) similar to L3VPN routes. A VNI without an RD keeps
+	 * the route in its own table: it goes out when the VNI gets its RD.
 	 */
-	if (route_change) {
+	global_rd = bgp_evpn_vni_held_rd(vpn);
+	if (route_change && global_rd) {
 		struct bgp_path_info *global_pi;
 
-		dest = bgp_evpn_global_node_get(bgp->rib[afi][safi], afi, safi,
-						p, &vpn->prd, NULL);
+		dest = bgp_evpn_global_node_get(bgp->rib[afi][safi], afi, safi, p, global_rd, NULL);
 		update_evpn_route_entry(
 			bgp, vpn, afi, safi, dest, attr_new, NULL /* mac */,
 			NULL /* ip */, 1, &global_pi, flags, seq,
@@ -3211,10 +3216,11 @@ void bgp_evpn_update_type2_route_entry(struct bgp *bgp, struct bgpevpn *vpn,
 	/* unlock pi */
 	bgp_path_info_unlock(pi);
 
-	if (route_change) {
+	/* in the global table under the VNI's RD, while it has one */
+	if (route_change && bgp_evpn_vni_held_rd(vpn)) {
 		/* Update route in global routing table. */
-		global_dest = bgp_evpn_global_node_get(
-			bgp->rib[afi][safi], afi, safi, &evp, &vpn->prd, NULL);
+		global_dest = bgp_evpn_global_node_get(bgp->rib[afi][safi], afi, safi, &evp,
+						       bgp_evpn_vni_held_rd(vpn), NULL);
 		assert(global_dest);
 		update_evpn_route_entry(bgp, vpn, afi, safi, global_dest, attr_new, NULL /* mac */,
 					NULL /* ip */, 0, &global_pi, 0,
@@ -5529,11 +5535,11 @@ static void update_advertise_vni_route(struct bgp *bgp, struct bgpevpn *vpn,
 	}
 
 	/* Create route in global routing table using this route entry's
-	 * attribute.
+	 * attribute, under the VNI's RD (the caller checked it has one).
 	 */
 	attr = pi->attr;
-	global_dest = bgp_evpn_global_node_get(bgp->rib[afi][safi], afi, safi,
-					       &tmp_evp, &vpn->prd, NULL);
+	global_dest = bgp_evpn_global_node_get(bgp->rib[afi][safi], afi, safi, &tmp_evp,
+					       bgp_evpn_vni_held_rd(vpn), NULL);
 	assert(global_dest);
 
 	if (evp->prefix.route_type == BGP_EVPN_MAC_IP_ROUTE) {
@@ -5582,6 +5588,10 @@ static void update_advertise_vni_routes(struct bgp *bgp, struct bgpevpn *vpn)
 	if (bgp_evpn_hold_note(bgp, vpn->vni, BGP_EVPN_HOLD_VNI_ADVERTISE))
 		return;
 
+	/* no RD: the local routes stay in the VNI's tables until it has one */
+	if (!bgp_evpn_vni_held_rd(vpn))
+		return;
+
 	/* Locate type-3 route for VNI in the per-VNI table and use its
 	 * attributes to create and advertise the type-3 route for this VNI
 	 * in the global table.
@@ -5597,7 +5607,7 @@ static void update_advertise_vni_routes(struct bgp *bgp, struct bgpevpn *vpn)
 			attr = pi->attr;
 
 			global_dest = bgp_evpn_global_node_get(bgp->rib[afi][safi], afi, safi, &p,
-							       &vpn->prd, NULL);
+							       bgp_evpn_vni_held_rd(vpn), NULL);
 			update_evpn_route_entry(bgp, vpn, afi, safi, global_dest, attr,
 						NULL /* mac */, NULL /* ip */, 1, &pi, 0,
 						bgp_attr_get_mm_seqnum(attr),
@@ -8417,6 +8427,36 @@ void bgp_evpn_derive_auto_rd(struct bgp *bgp, struct bgpevpn *vpn)
 	if (vpn->prd_pretty)
 		XFREE(MTYPE_BGP_NAME, vpn->prd_pretty);
 	UNSET_FLAG(vpn->flags, VNI_FLAG_RD_CFGD);
+}
+
+/*
+ * Whether vpn holds its RD: a configured one, or an auto one with an
+ * index. A model bgpd asks the object of the VNI: its RD's index may be
+ * another holder's (an RD conflict), configured or not.
+ */
+struct prefix_rd *bgp_evpn_vni_held_rd(struct bgpevpn *vpn)
+{
+	if (bgp_model_mode() && !bgp_model_evpn_vni_rd_held(vpn->vni))
+		return NULL;
+	if (!is_rd_configured(vpn) && !vpn->rd_id)
+		return NULL;
+	return &vpn->prd;
+}
+
+/*
+ * Whether bgp_vrf holds the RD of its IP-VRF: a configured one, or an
+ * auto one with an index (the instance's, or in a model bgpd the one the
+ * IP-VRF object claims, bgp_model_evpn_vrf_rd_index()). A model IP-VRF
+ * whose RD's index another holder has holds none, configured or not.
+ */
+struct prefix_rd *bgp_evpn_vrf_held_rd(struct bgp *bgp_vrf)
+{
+	if (bgp_model_mode() && bgp_vrf->inst_type == BGP_INSTANCE_TYPE_VRF &&
+	    !bgp_model_evpn_vrf_rd_held(bgp_vrf))
+		return NULL;
+	if (!is_vrf_rd_configured(bgp_vrf) && !bgp_model_evpn_vrf_rd_index(bgp_vrf))
+		return NULL;
+	return &bgp_vrf->vrf_prd;
 }
 
 /*

@@ -698,6 +698,17 @@ int delete_global_ead_evi_routes(struct bgp *bgp, struct bgpevpn *vpn)
  * used by default.
  * Reference: draft-ietf-bess-evpn-pref-df
  */
+
+/*
+ * The RD the ES and EAD per ES routes of es_frag go under, NULL while the
+ * fragment has no index (none was free, it waits for one): no route of
+ * the fragment is originated then, under 0:0 or another holder's RD.
+ */
+static struct prefix_rd *bgp_evpn_es_frag_rd(struct bgp_evpn_es_frag *es_frag)
+{
+	return es_frag->rd_id ? &es_frag->prd : NULL;
+}
+
 /* Build extended community for EVPN ES (type-4) route */
 static void bgp_evpn_type4_route_extcomm_build(struct bgp_evpn_es *es, struct attr *attr)
 {
@@ -742,6 +753,15 @@ static int bgp_evpn_type4_route_update(struct bgp *bgp,
 	struct attr *attr_new = NULL;
 	struct bgp_dest *dest = NULL;
 	struct bgp_path_info *pi = NULL;
+	struct prefix_rd *global_rd;
+
+	/*
+	 * The ES route goes under the base fragment's RD: none while it has
+	 * no index.
+	 */
+	global_rd = es->es_base_frag ? bgp_evpn_es_frag_rd(es->es_base_frag) : NULL;
+	if (!global_rd)
+		return 0;
 
 	memset(&attr, 0, sizeof(attr));
 
@@ -784,9 +804,7 @@ static int bgp_evpn_type4_route_update(struct bgp *bgp,
 	if (route_changed) {
 		struct bgp_path_info *global_pi;
 
-		dest = bgp_evpn_global_node_get(bgp->rib[afi][safi], afi, safi,
-						p, &es->es_base_frag->prd,
-						NULL);
+		dest = bgp_evpn_global_node_get(bgp->rib[afi][safi], afi, safi, p, global_rd, NULL);
 		bgp_evpn_mh_route_update(bgp, es, NULL, afi, safi, dest,
 					 attr_new, &global_pi, &route_changed);
 
@@ -1057,6 +1075,16 @@ static int bgp_evpn_type1_route_update(struct bgp *bgp, struct bgp_evpn_es *es,
 	int route_changed = 0;
 	struct prefix_rd *global_rd;
 
+	/*
+	 * An EAD per ES route goes under its fragment's RD and its key holds
+	 * the fragment's index: a fragment without one has no route at all.
+	 * An EAD per EVI route stays in the VNI's table while the VNI has no
+	 * RD (bgp_evpn_vni_held_rd()): it goes out when the VNI gets one.
+	 */
+	global_rd = vpn ? bgp_evpn_vni_held_rd(vpn) : bgp_evpn_es_frag_rd(es_frag);
+	if (!vpn && !global_rd)
+		return 0;
+
 	memset(&attr, 0, sizeof(attr));
 
 	/* Build path-attribute for this route. */
@@ -1079,12 +1107,9 @@ static int bgp_evpn_type1_route_update(struct bgp *bgp, struct bgp_evpn_es *es,
 		ret = bgp_evpn_mh_route_update(bgp, es, vpn, afi, safi, dest,
 					       &attr, &pi, &route_changed);
 		if (ret != 0)
-			flog_err(
-				EC_BGP_ES_INVALID,
-				"%u Failed to update EAD-EVI route ESI: %s VNI %u VTEP %pIA",
-				bgp->vrf_id, es->esi_str, vpn->vni,
-				&es->originator_ip);
-		global_rd = &vpn->prd;
+			flog_err(EC_BGP_ES_INVALID,
+				 "%u Failed to update EAD-EVI route ESI: %s VNI %u VTEP %pIA",
+				 bgp->vrf_id, es->esi_str, vpn->vni, &es->originator_ip);
 	} else {
 		/* EAD-ES route update */
 		/* MPLS label is 0 for EAD-ES route */
@@ -1109,7 +1134,6 @@ static int bgp_evpn_type1_route_update(struct bgp *bgp, struct bgp_evpn_es *es,
 				"%u ERROR: Failed to updated EAD-ES route ESI: %s VTEP %pIA",
 				bgp->vrf_id, es->esi_str, &es->originator_ip);
 		}
-		global_rd = &es_frag->prd;
 	}
 
 
@@ -1128,7 +1152,7 @@ static int bgp_evpn_type1_route_update(struct bgp *bgp, struct bgp_evpn_es *es,
 	 * from there. Note that this table is a 2-level tree (RD-level +
 	 * Prefix-level) similar to L3VPN routes.
 	 */
-	if (route_changed) {
+	if (route_changed && global_rd) {
 		struct bgp_path_info *global_pi;
 
 		dest = bgp_evpn_global_node_get(bgp->rib[afi][safi], afi, safi,

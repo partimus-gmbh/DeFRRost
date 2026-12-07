@@ -119,6 +119,19 @@ extern void bgp_model_evpn_vrf_known(const struct vrf *vrf);
 extern uint16_t bgp_model_evpn_vrf_rd_index(const struct bgp *bgp_vrf);
 
 /*
+ * Whether the object of vni holds the index its RD uses (model mode): no
+ * RD conflict. A VNI without an object answers true, its own fields
+ * decide. bgp_evpn_vni_held_rd() asks it for every local route of the VNI.
+ */
+extern bool bgp_model_evpn_vni_rd_held(vni_t vni);
+
+/*
+ * Whether the IP-VRF object of bgp_vrf holds the index its RD uses (model
+ * mode); false without an IP-VRF. bgp_evpn_vrf_held_rd() asks it.
+ */
+extern bool bgp_model_evpn_vrf_rd_held(const struct bgp *bgp_vrf);
+
+/*
  * zebra's VNI add and delete (model mode): the object of the VNI takes
  * the binding and goes live where its checks pass; no object: the
  * message is dropped. The return value is the one of the ZAPI callback.
