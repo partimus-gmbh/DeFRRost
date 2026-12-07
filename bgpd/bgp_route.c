@@ -15280,12 +15280,9 @@ static int bgp_show_table(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t sa
 			picomm = bgp_attr_get_community(pi->attr);
 
 			total_count++;
-			if (type == bgp_show_type_prefix_version) {
-				uint32_t version =
-					strtoul(output_arg, NULL, 10);
-				if (dest->version < version)
-					continue;
-			}
+			if (type == bgp_show_type_prefix_version &&
+			    dest->version < *(const uint64_t *)output_arg)
+				continue;
 
 			if (type == bgp_show_type_community_alias) {
 				char *alias = output_arg;
@@ -16821,7 +16818,7 @@ DEFPY(show_ip_bgp, show_ip_bgp_cmd,
           |route-map RMAP_NAME\
           |rpki <invalid|valid|notfound>\
           |aspa <upstream|downstream> <invalid|valid|unknown>\
-          |version (1-4294967295)\
+          |version (1-9223372036854775807)\
           |alias ALIAS_NAME\
           |A.B.C.D/M longer-prefixes\
           |X:X::X:X/M longer-prefixes\
@@ -16901,6 +16898,8 @@ DEFPY(show_ip_bgp, show_ip_bgp_cmd,
 	uint16_t show_flags = 0;
 	enum rpki_states rpki_target_state = RPKI_NOT_BEING_USED;
 	struct bgp_aspa_show_filter aspa_filter = {};
+	/* the version filter's threshold: table versions are 64 bit */
+	uint64_t min_version = 0;
 	struct prefix p;
 
 	if (uj) {
@@ -17078,7 +17077,8 @@ DEFPY(show_ip_bgp, show_ip_bgp_cmd,
 	/* Display prefixes with matching version numbers */
 	if (argv_find(argv, argc, "version", &idx)) {
 		sh_type = bgp_show_type_prefix_version;
-		output_arg = argv[idx + 1]->arg;
+		min_version = strtoull(argv[idx + 1]->arg, NULL, 10);
+		output_arg = &min_version;
 	}
 
 	/* Display prefixes with matching BGP community alias */
@@ -18974,9 +18974,8 @@ static int peer_adj_routes(struct vty *vty, struct peer *peer, afi_t afi, safi_t
 	if (use_json) {
 		if (type == bgp_show_adj_route_advertised || type == bgp_show_adj_route_received) {
 			if (header1) {
-				int version = bgp_table_version(table);
-
-				vty_out(vty, "\"bgpTableVersion\":%d", version);
+				vty_out(vty, "\"bgpTableVersion\":%" PRIu64,
+					bgp_table_version(table));
 				vty_out(vty, ",\"bgpLocalRouterId\":\"%pI4\"", &bgp->router_id);
 				vty_out(vty, ",\"defaultLocPrf\":%u", bgp->default_local_pref);
 				vty_out(vty, ",\"localAS\":%u", bgp->as);
