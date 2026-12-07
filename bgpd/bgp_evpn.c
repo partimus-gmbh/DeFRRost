@@ -6961,8 +6961,22 @@ void bgp_evpn_advertise_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *o
 			 bgp_vrf->vrf_id, p);
 }
 
-/* Inject all IPv4/IPv6 prefixes into EVPN as type-5 routes.
- * This is invoked when the advertisement is enabled.
+bool bgp_evpn_type5_path_exported(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
+				  struct bgp_path_info *pi)
+{
+	if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) ||
+	    !is_route_injectable_into_evpn(bgp_vrf, afi, safi, pi))
+		return false;
+	/* gateway-ip: every path, each its own AddPath route */
+	if (advertise_type5_routes_multipath(bgp_vrf, afi, safi))
+		return true;
+	return advertise_type5_routes_bestpath(bgp_vrf, afi, safi) &&
+	       CHECK_FLAG(pi->flags, BGP_PATH_SELECTED);
+}
+
+/* Inject all IPv4/IPv6 prefixes into EVPN as type-5 routes: the paths
+ * bgp_evpn_type5_path_exported() names. This is invoked when the
+ * advertisement is enabled.
  */
 void bgp_evpn_advertise_type5_routes(struct bgp *bgp_vrf, afi_t afi,
 				     safi_t safi)
@@ -6988,14 +7002,8 @@ void bgp_evpn_advertise_type5_routes(struct bgp *bgp_vrf, afi_t afi,
 
 			for (dest = bgp_table_top(rd_table); dest; dest = bgp_route_next(dest)) {
 				for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-					if (!is_route_injectable_into_evpn(bgp_vrf, afi, safi, pi))
+					if (!bgp_evpn_type5_path_exported(bgp_vrf, afi, safi, pi))
 						continue;
-
-					if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) ||
-					    (!CHECK_FLAG(pi->flags, BGP_PATH_SELECTED) &&
-					     !CHECK_FLAG(pi->flags, BGP_PATH_MULTIPATH)))
-						continue;
-
 					bgp_evpn_export_type5_route(bgp_vrf, dest, pi, afi, safi);
 					break;
 				}
@@ -7005,17 +7013,8 @@ void bgp_evpn_advertise_type5_routes(struct bgp *bgp_vrf, afi_t afi,
 	}
 
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
-		/* Need to identify the "selected" route entry to use its
-		 * attribute. Also, ensure that the route is injectable
-		 * into EVPN.
-		 */
 		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-			if (!is_route_injectable_into_evpn(bgp_vrf, afi, safi, pi))
-				continue;
-
-			if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) ||
-			    (!CHECK_FLAG(pi->flags, BGP_PATH_SELECTED) &&
-			     !CHECK_FLAG(pi->flags, BGP_PATH_MULTIPATH)))
+			if (!bgp_evpn_type5_path_exported(bgp_vrf, afi, safi, pi))
 				continue;
 
 			bgp_evpn_export_type5_route(bgp_vrf, dest, pi, afi, safi);

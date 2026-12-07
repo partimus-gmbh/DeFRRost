@@ -144,27 +144,19 @@ static bool type5_zebra_has(const struct bgp *bgp_vrf, const struct prefix *p)
 
 /*
  * The paths of p in table (the unicast table of bgp_vrf, or one RD table of
- * its VPN table) as the advertise walk selects them: exported where
- * selected, else their routes withdrawn.
+ * its VPN table) as the arrival path and the advertise walk export them
+ * (bgp_evpn_type5_path_exported(), the first one of an RD table of VPN):
+ * exported, else their routes withdrawn.
  */
 static void type5_reconcile_table(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
 				  struct bgp_table *table, const struct prefix *p)
 {
 	struct bgp_path_info *pi;
 	struct bgp_dest *dest;
-	bool on, one, done = false;
+	bool done = false;
 
 	if (!table)
 		return;
-	if (safi == SAFI_MPLS_VPN) {
-		on = advertise_type5_routes_bestpath(bgp_vrf, afi, safi);
-		one = true;
-	} else {
-		on = advertise_type5_routes_bestpath(bgp_vrf, afi, safi) ||
-		     advertise_type5_routes_multipath(bgp_vrf, afi, safi);
-		one = advertise_type5_routes_bestpath(bgp_vrf, afi, safi);
-	}
-
 	dest = bgp_node_lookup(table, p);
 	if (!dest)
 		return;
@@ -172,12 +164,10 @@ static void type5_reconcile_table(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
 		/* a path that never goes into EVPN has no route to withdraw */
 		if (!is_route_injectable_into_evpn_non_supp(bgp_vrf, afi, safi, pi))
 			continue;
-		if (on && !done && is_route_injectable_into_evpn(bgp_vrf, afi, safi, pi) &&
-		    !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) &&
-		    (CHECK_FLAG(pi->flags, BGP_PATH_SELECTED) ||
-		     CHECK_FLAG(pi->flags, BGP_PATH_MULTIPATH))) {
+		if (!done && bgp_evpn_type5_path_exported(bgp_vrf, afi, safi, pi)) {
 			bgp_evpn_export_type5_route(bgp_vrf, dest, pi, afi, safi);
-			done = one;
+			done = safi == SAFI_MPLS_VPN ||
+			       advertise_type5_routes_bestpath(bgp_vrf, afi, safi);
 			continue;
 		}
 		bgp_evpn_withdraw_type5_route(bgp_vrf, pi, p, afi, safi);

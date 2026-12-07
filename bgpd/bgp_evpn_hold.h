@@ -115,10 +115,8 @@ extern bool bgp_evpn_hold_note_type5(struct bgp *bgp_vrf, afi_t afi, const struc
 /*
  * The type-5 routes of IP prefix p of bgp_vrf, family afi, made what the
  * final sources produce: every path of p in the unicast table and in each
- * RD table of the VPN table, with the selection the advertise walk uses
- * (bgp_evpn_advertise_type5_routes(): the selected and multipath paths
- * that may go into EVPN, the first only where the family advertises the
- * best path, the first of each RD table for VPN), each exported through
+ * RD table of the VPN table that bgp_evpn_type5_path_exported() names (the
+ * first of each RD table for VPN) exported through
  * bgp_evpn_export_type5_route() (the route-map of the advertise command
  * decides, a denied source is withdrawn), every other path's route
  * withdrawn; and the route without a source path (zebra's subnet prefix,
@@ -128,5 +126,22 @@ extern bool bgp_evpn_hold_note_type5(struct bgp *bgp_vrf, afi_t afi, const struc
  * that was not published changes nothing.
  */
 extern void bgp_evpn_hold_type5_reconcile(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p);
+
+struct bgp_path_info;
+
+/*
+ * Whether pi, a path of the unicast or VPN table of bgp_vrf of family afi,
+ * is exported as a type-5 route now. It is the rule the arrivals of a path
+ * apply (bgp_route.c: under gateway-ip each path that may go into EVPN as
+ * it comes, else the best path run's selected path), and the one the
+ * advertise walk (bgp_evpn_advertise_type5_routes()) and the release
+ * (bgp_evpn_hold_type5_reconcile()) call: a path that may go into EVPN
+ * and is not being removed is exported under gateway-ip, every one of a
+ * prefix with its own AddPath ID (the multipath mode); else only the
+ * selected one, where the family advertises the best path. Defined in
+ * bgp_evpn.c.
+ */
+extern bool bgp_evpn_type5_path_exported(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
+					 struct bgp_path_info *pi);
 
 #endif /* _FRR_BGP_EVPN_HOLD_H */
