@@ -29,8 +29,9 @@ MAC aliasing); here it only drives the takeover.
    zebra_evpn_neigh_irb_set reuses the existing neighbor entry and rebinds
    it to leaf2's MAC.
 
-3. leaf1 removes its bridge domains and so withdraws the routes. leaf2
-   processes the remote MACIP delete for leaf1's MAC.
+3. leaf1 removes the IRB addresses of its bridge domains and so
+   withdraws the routes. leaf2 processes the remote MACIP delete for
+   leaf1's MAC.
 
 zebra used to rewrite n->emac in step 2 without re-parenting the
 neighbor onto the new MAC, so step 3 freed the neighbor while the old
@@ -40,6 +41,10 @@ zebra abort while processing the withdrawal.
 
 The test runs the sequence twice and checks that leaf2 processes the
 withdrawal and stays alive.
+
+Both leaves run bgpd --model: BGP and EVPN are the YANG section of their
+frr.conf. The bridge domains bd100 and bd200 are there from the start, as
+they put the VNIs in EVPN; the tests add and remove their IRB addresses.
 """
 
 import json
@@ -56,14 +61,14 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.evpn import evpn_verify_vni_remote_vteps
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import config_loads_ok, edit_ok, edits_ok
 from lib.common_config import (
     create_address_on_interface,
     shutdown_bringup_interface_in_kernel,
 )
 from lib.topolog import logger
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 VNIS = [100, 200]
 GW_IPS = {100: "10.0.100.1", 200: "10.0.200.1"}
@@ -153,7 +158,10 @@ def setup_module(mod):
     config_leaf_dataplane(tgen.gears["leaf2"], "leaf2", LEAF_MACS["leaf2"], False)
 
     for rname, router in tgen.routers().items():
-        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            extra_daemons=[("bgpd", "--model")],
+        )
     tgen.start_router()
 
     # only leaf1 announces the address from the start; see module docstring
@@ -167,7 +175,8 @@ def teardown_module(_mod):
 
 def set_irb_address(leaf, enable):
     """Announce the subnet address as the unique IRB address of one
-    frr-services bridge domain per VNI, or remove those bridge domains."""
+    frr-services bridge domain per VNI, or remove the IRB of those bridge
+    domains. The bridge domains stay: they put the VNIs in EVPN."""
     if enable:
         data = {
             "frr-services:services": {
@@ -198,7 +207,18 @@ def set_irb_address(leaf, enable):
         }
         edit_ok(leaf, "merge", "/frr-services:services", data)
     else:
-        edit_ok(leaf, "remove", "/frr-services:services/l3vpn[name='T10']")
+        edits_ok(
+            leaf,
+            [
+                (
+                    "remove",
+                    "/frr-services:services/l3vpn[name='T10']/vpls[name='bd%d']/irb"
+                    % vni,
+                    None,
+                )
+                for vni in VNIS
+            ],
+        )
 
 
 def set_gw_addrs(leaf, present):
@@ -396,6 +416,13 @@ def check_leaf1_gw_bindings_on_leaf2(tgen, expect_present):
 #
 # Tests
 #
+
+
+def test_the_configuration_loads():
+    "frr.conf, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
+    tgen = _tgen_or_skip()
+    for router in tgen.routers().values():
+        config_loads_ok(router)
 
 
 def test_evpn_convergence():
