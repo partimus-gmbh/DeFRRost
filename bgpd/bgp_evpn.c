@@ -6398,24 +6398,6 @@ static bool bgp_evpn_vrf_should_generate_export_auto_rt(struct bgp *bgp_vrf)
 	return !bgp_evpn_vrf_has_manual_export_rt_cfgd(bgp_vrf);
 }
 
-/*
- * Create the auto export RT extended community value for the VRF, of
- * the form AS:VNI. Only the export direction uses this fully qualified
- * form; the auto import route target is a wildcard route target.
- * NOTE: We use only the lower 16 bits of the AS. This is sufficient as
- * the need is to get a RT value that will be unique across different
- * VNIs but the same across routers (in the same AS) for a particular
- * VNI.
- */
-static void bgp_evpn_vrf_form_auto_rt_eval(struct bgp *bgp_vrf, struct ecommunity_val *eval)
-{
-	vni_t vni = bgp_vrf->l3vni;
-
-	if (bgp_vrf->autort_rfc8365_export)
-		SET_FLAG(vni, EVPN_AUTORT_VXLAN);
-	encode_route_target_as((bgp_vrf->as & 0xFFFF), vni, eval, true);
-}
-
 /* Encode a fully qualified user configured route target into an
  * extended community value. Must not be called for wildcard route
  * targets (they have no fully qualified form).
@@ -6443,16 +6425,98 @@ static void bgp_evpn_cfgd_rt_to_eval(const struct bgp_evpn_cfgd_rt *cfgd_rt,
 	}
 }
 
-/* Add an effective wildcard import route target to the VRF */
-static void bgp_evpn_vrf_add_effective_wildcard_import_rt(struct bgp *bgp_vrf,
-							  uint32_t local_admin_nbo)
+/*
+ * Whether a direction of a route-target configuration has the auto route
+ * target: never, always, or (NOT_CFGD and ADD_IF_NO_MANUAL, which differ
+ * only in the configuration round-trip) unless it has a manual one.
+ */
+static bool evpn_auto_rt_in(enum bgp_evpn_autort_cfgd mode,
+			    struct bgp_evpn_cfgd_rt_slu_head *manual)
+{
+	if (mode == BGP_EVPN_AUTORT_ADD_NEVER)
+		return false;
+	if (mode == BGP_EVPN_AUTORT_ADD_ALWAYS)
+		return true;
+	return bgp_evpn_cfgd_rt_slu_count(manual) == 0;
+}
+
+static void evpn_wildcard_rt_add(struct bgp_evpn_effective_wildcard_rt_slu_head *head,
+				 uint32_t local_admin_nbo)
 {
 	struct bgp_evpn_effective_wildcard_rt *wildcard_rt;
 
 	wildcard_rt = bgp_evpn_effective_wildcard_rt_new(local_admin_nbo);
-	if (bgp_evpn_effective_wildcard_rt_slu_add(&bgp_vrf->effective_wildcard_import_rts,
-						   wildcard_rt))
+	if (bgp_evpn_effective_wildcard_rt_slu_add(head, wildcard_rt))
 		bgp_evpn_effective_wildcard_rt_free(wildcard_rt); /* duplicate */
+}
+
+static void evpn_fq_rt_add(struct bgp_evpn_effective_fq_rt_slu_head *head,
+			   const struct ecommunity_val *eval)
+{
+	struct bgp_evpn_effective_fq_rt *fq_rt;
+
+	fq_rt = bgp_evpn_effective_fq_rt_new(eval);
+	if (bgp_evpn_effective_fq_rt_slu_add(head, fq_rt))
+		bgp_evpn_effective_fq_rt_free(fq_rt); /* duplicate */
+}
+
+/*
+ * The effective import route targets that rt_config gives an EVPN instance
+ * whose auto route target encodes vni (0: none, an IP-VRF without its
+ * L3VNI), in the RFC 8365 form where rfc8365, into the empty w and f. The
+ * auto import route target is a wildcard route target: it matches any route
+ * target carrying the VNI as local admin value, regardless of the AS.
+ */
+static void evpn_effective_import_rts_fill(struct bgp_evpn_rt_config *rt_config, vni_t vni,
+					   bool rfc8365,
+					   struct bgp_evpn_effective_wildcard_rt_slu_head *w,
+					   struct bgp_evpn_effective_fq_rt_slu_head *f)
+{
+	struct bgp_evpn_cfgd_rt *cfgd_rt;
+	struct ecommunity_val eval;
+
+	if (vni && evpn_auto_rt_in(rt_config->autort_cfgd_import, &rt_config->cfgd_import)) {
+		if (rfc8365)
+			SET_FLAG(vni, EVPN_AUTORT_VXLAN);
+		evpn_wildcard_rt_add(w, htonl(vni));
+	}
+
+	frr_each (bgp_evpn_cfgd_rt_slu, &rt_config->cfgd_import, cfgd_rt) {
+		if (cfgd_rt->type == BGP_EVPN_CFGD_RT_TYPE_WILDCARD) {
+			evpn_wildcard_rt_add(w, htonl(cfgd_rt->payload.wildcard_rt.local_admin));
+			continue;
+		}
+		bgp_evpn_cfgd_rt_to_eval(cfgd_rt, &eval);
+		evpn_fq_rt_add(f, &eval);
+	}
+}
+
+/*
+ * The effective export route targets that rt_config gives an EVPN instance
+ * of the AS as whose auto route target encodes vni (0: none), into the
+ * empty f. The auto export route target is AS:VNI, with only the lower 16
+ * bits of the AS: unique across VNIs, the same across the routers of the
+ * AS for one VNI. Wildcard route targets never occur here (rejected for
+ * export).
+ */
+static void evpn_effective_export_rts_fill(struct bgp_evpn_rt_config *rt_config, as_t as,
+					   vni_t vni, bool rfc8365,
+					   struct bgp_evpn_effective_fq_rt_slu_head *f)
+{
+	struct bgp_evpn_cfgd_rt *cfgd_rt;
+	struct ecommunity_val eval;
+
+	if (vni && evpn_auto_rt_in(rt_config->autort_cfgd_export, &rt_config->cfgd_export)) {
+		if (rfc8365)
+			SET_FLAG(vni, EVPN_AUTORT_VXLAN);
+		encode_route_target_as((as & 0xFFFF), vni, &eval, true);
+		evpn_fq_rt_add(f, &eval);
+	}
+
+	frr_each (bgp_evpn_cfgd_rt_slu, &rt_config->cfgd_export, cfgd_rt) {
+		bgp_evpn_cfgd_rt_to_eval(cfgd_rt, &eval);
+		evpn_fq_rt_add(f, &eval);
+	}
 }
 
 /*
@@ -6461,46 +6525,17 @@ static void bgp_evpn_vrf_add_effective_wildcard_import_rt(struct bgp *bgp_vrf,
  *
  * Auto route target generation is gated on l3vni != 0: the auto route
  * target encodes the VNI, so there is nothing to derive without one.
- * This matches the previous behavior where the auto route target was
- * only formed from the L3VNI add path and from configuration changes
- * guarded by is_l3vni_live().
+ * The L3VNI's add and delete regenerate the set, so the auto route
+ * target is in it exactly while the VRF has its L3VNI.
  */
 static void bgp_evpn_vrf_regenerate_effective_import_rts(struct bgp *bgp_vrf)
 {
-	struct bgp_evpn_rt_config *rt_config = bgp_vrf->vrf_route_target_config;
-	struct bgp_evpn_effective_fq_rt *fq_rt;
-	struct bgp_evpn_cfgd_rt *cfgd_rt;
-	struct ecommunity_val eval;
-
 	bgp_evpn_effective_wildcard_rt_list_flush(&bgp_vrf->effective_wildcard_import_rts);
 	bgp_evpn_effective_fq_rt_list_flush(&bgp_vrf->effective_fq_import_rts);
-
-	if (bgp_vrf->l3vni && bgp_evpn_vrf_should_generate_import_auto_rt(bgp_vrf)) {
-		vni_t vni = bgp_vrf->l3vni;
-
-		if (bgp_vrf->autort_rfc8365_import)
-			SET_FLAG(vni, EVPN_AUTORT_VXLAN);
-
-		/* The auto import route target is a wildcard route
-		 * target: it matches any route target carrying the VNI
-		 * as local admin value, regardless of the AS.
-		 */
-		bgp_evpn_vrf_add_effective_wildcard_import_rt(bgp_vrf, htonl(vni));
-	}
-
-	frr_each (bgp_evpn_cfgd_rt_slu, &rt_config->cfgd_import, cfgd_rt) {
-		if (cfgd_rt->type == BGP_EVPN_CFGD_RT_TYPE_WILDCARD) {
-			uint32_t local_admin = cfgd_rt->payload.wildcard_rt.local_admin;
-
-			bgp_evpn_vrf_add_effective_wildcard_import_rt(bgp_vrf, htonl(local_admin));
-			continue;
-		}
-
-		bgp_evpn_cfgd_rt_to_eval(cfgd_rt, &eval);
-		fq_rt = bgp_evpn_effective_fq_rt_new(&eval);
-		if (bgp_evpn_effective_fq_rt_slu_add(&bgp_vrf->effective_fq_import_rts, fq_rt))
-			bgp_evpn_effective_fq_rt_free(fq_rt); /* duplicate */
-	}
+	evpn_effective_import_rts_fill(bgp_vrf->vrf_route_target_config, bgp_vrf->l3vni,
+				       bgp_vrf->autort_rfc8365_import,
+				       &bgp_vrf->effective_wildcard_import_rts,
+				       &bgp_vrf->effective_fq_import_rts);
 }
 
 /*
@@ -6511,26 +6546,10 @@ static void bgp_evpn_vrf_regenerate_effective_import_rts(struct bgp *bgp_vrf)
  */
 static void bgp_evpn_vrf_regenerate_effective_export_rts(struct bgp *bgp_vrf)
 {
-	struct bgp_evpn_rt_config *rt_config = bgp_vrf->vrf_route_target_config;
-	struct bgp_evpn_effective_fq_rt *fq_rt;
-	struct bgp_evpn_cfgd_rt *cfgd_rt;
-	struct ecommunity_val eval;
-
 	bgp_evpn_effective_fq_rt_list_flush(&bgp_vrf->effective_fq_export_rts);
-
-	if (bgp_vrf->l3vni && bgp_evpn_vrf_should_generate_export_auto_rt(bgp_vrf)) {
-		bgp_evpn_vrf_form_auto_rt_eval(bgp_vrf, &eval);
-		fq_rt = bgp_evpn_effective_fq_rt_new(&eval);
-		if (bgp_evpn_effective_fq_rt_slu_add(&bgp_vrf->effective_fq_export_rts, fq_rt))
-			bgp_evpn_effective_fq_rt_free(fq_rt); /* duplicate */
-	}
-
-	frr_each (bgp_evpn_cfgd_rt_slu, &rt_config->cfgd_export, cfgd_rt) {
-		bgp_evpn_cfgd_rt_to_eval(cfgd_rt, &eval);
-		fq_rt = bgp_evpn_effective_fq_rt_new(&eval);
-		if (bgp_evpn_effective_fq_rt_slu_add(&bgp_vrf->effective_fq_export_rts, fq_rt))
-			bgp_evpn_effective_fq_rt_free(fq_rt); /* duplicate */
-	}
+	evpn_effective_export_rts_fill(bgp_vrf->vrf_route_target_config, bgp_vrf->as,
+				       bgp_vrf->l3vni, bgp_vrf->autort_rfc8365_export,
+				       &bgp_vrf->effective_fq_export_rts);
 }
 
 /*
@@ -6584,40 +6603,6 @@ static bool bgp_evpn_l2vni_should_generate_export_auto_rt(struct bgpevpn *vpn)
 }
 
 /*
- * Create the auto export RT extended community value for the L2VNI, of
- * the form AS:VNI. The AS and the RFC 8365 export setting are taken
- * from the EVPN instance. Only the export direction uses this fully
- * qualified form; the auto import route target is a wildcard route
- * target.
- * NOTE: We use only the lower 16 bits of the AS. This is sufficient as
- * the need is to get a RT value that will be unique across different
- * VNIs but the same across routers (in the same AS) for a particular
- * VNI.
- */
-static void bgp_evpn_l2vni_form_auto_rt_eval(struct bgp *bgp, struct bgpevpn *vpn,
-					     struct ecommunity_val *eval)
-{
-	vni_t vni = vpn->vni;
-
-	/* the VNI's own format */
-	if (vpn->autort_rfc8365_export)
-		SET_FLAG(vni, EVPN_AUTORT_VXLAN);
-	encode_route_target_as((bgp->as & 0xFFFF), vni, eval, true);
-}
-
-/* Add an effective wildcard import route target to the L2VNI */
-static void bgp_evpn_l2vni_add_effective_wildcard_import_rt(struct bgpevpn *vpn,
-							    uint32_t local_admin_nbo)
-{
-	struct bgp_evpn_effective_wildcard_rt *wildcard_rt;
-
-	wildcard_rt = bgp_evpn_effective_wildcard_rt_new(local_admin_nbo);
-	if (bgp_evpn_effective_wildcard_rt_slu_add(&vpn->effective_wildcard_import_rts,
-						   wildcard_rt))
-		bgp_evpn_effective_wildcard_rt_free(wildcard_rt); /* duplicate */
-}
-
-/*
  * Recompute the effective import route targets of the L2VNI from its
  * route-target configuration. The wildcard entries are the manually
  * configured wildcard route targets and the auto import route target
@@ -6626,37 +6611,12 @@ static void bgp_evpn_l2vni_add_effective_wildcard_import_rt(struct bgpevpn *vpn,
  */
 void bgp_evpn_l2vni_regenerate_effective_import_rts(struct bgp *bgp, struct bgpevpn *vpn)
 {
-	struct bgp_evpn_rt_config *rt_config = vpn->rt_config;
-	struct bgp_evpn_effective_fq_rt *fq_rt;
-	struct bgp_evpn_cfgd_rt *cfgd_rt;
-	struct ecommunity_val eval;
-
 	bgp_evpn_effective_wildcard_rt_list_flush(&vpn->effective_wildcard_import_rts);
 	bgp_evpn_effective_fq_rt_list_flush(&vpn->effective_fq_import_rts);
-
-	if (bgp_evpn_l2vni_should_generate_import_auto_rt(vpn)) {
-		vni_t vni = vpn->vni;
-
-		/* the VNI's own format */
-		if (vpn->autort_rfc8365_import)
-			SET_FLAG(vni, EVPN_AUTORT_VXLAN);
-
-		bgp_evpn_l2vni_add_effective_wildcard_import_rt(vpn, htonl(vni));
-	}
-
-	frr_each (bgp_evpn_cfgd_rt_slu, &rt_config->cfgd_import, cfgd_rt) {
-		if (cfgd_rt->type == BGP_EVPN_CFGD_RT_TYPE_WILDCARD) {
-			uint32_t local_admin = cfgd_rt->payload.wildcard_rt.local_admin;
-
-			bgp_evpn_l2vni_add_effective_wildcard_import_rt(vpn, htonl(local_admin));
-			continue;
-		}
-
-		bgp_evpn_cfgd_rt_to_eval(cfgd_rt, &eval);
-		fq_rt = bgp_evpn_effective_fq_rt_new(&eval);
-		if (bgp_evpn_effective_fq_rt_slu_add(&vpn->effective_fq_import_rts, fq_rt))
-			bgp_evpn_effective_fq_rt_free(fq_rt); /* duplicate */
-	}
+	/* the VNI's own format */
+	evpn_effective_import_rts_fill(vpn->rt_config, vpn->vni, vpn->autort_rfc8365_import,
+				       &vpn->effective_wildcard_import_rts,
+				       &vpn->effective_fq_import_rts);
 }
 
 /*
@@ -6665,26 +6625,10 @@ void bgp_evpn_l2vni_regenerate_effective_import_rts(struct bgp *bgp, struct bgpe
  */
 void bgp_evpn_l2vni_regenerate_effective_export_rts(struct bgp *bgp, struct bgpevpn *vpn)
 {
-	struct bgp_evpn_rt_config *rt_config = vpn->rt_config;
-	struct bgp_evpn_effective_fq_rt *fq_rt;
-	struct bgp_evpn_cfgd_rt *cfgd_rt;
-	struct ecommunity_val eval;
-
 	bgp_evpn_effective_fq_rt_list_flush(&vpn->effective_fq_export_rts);
-
-	if (bgp_evpn_l2vni_should_generate_export_auto_rt(vpn)) {
-		bgp_evpn_l2vni_form_auto_rt_eval(bgp, vpn, &eval);
-		fq_rt = bgp_evpn_effective_fq_rt_new(&eval);
-		if (bgp_evpn_effective_fq_rt_slu_add(&vpn->effective_fq_export_rts, fq_rt))
-			bgp_evpn_effective_fq_rt_free(fq_rt);
-	}
-
-	frr_each (bgp_evpn_cfgd_rt_slu, &rt_config->cfgd_export, cfgd_rt) {
-		bgp_evpn_cfgd_rt_to_eval(cfgd_rt, &eval);
-		fq_rt = bgp_evpn_effective_fq_rt_new(&eval);
-		if (bgp_evpn_effective_fq_rt_slu_add(&vpn->effective_fq_export_rts, fq_rt))
-			bgp_evpn_effective_fq_rt_free(fq_rt); /* duplicate */
-	}
+	/* the AS of the EVPN instance, the VNI's own format */
+	evpn_effective_export_rts_fill(vpn->rt_config, bgp->as, vpn->vni,
+				       vpn->autort_rfc8365_export, &vpn->effective_fq_export_rts);
 }
 
 static void bgp_evpn_handle_export_rt_change_for_vrf(struct bgp *bgp_vrf)
