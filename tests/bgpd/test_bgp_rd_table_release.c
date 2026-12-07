@@ -5,17 +5,19 @@
 
 /*
  * The release of the table of an RD of a two-level RIB with its RD's node
- * once the table has no node left (bgpd/bgp_table.c), on the IPv4 VPN RIB
- * of an instance made by hand: every RIB of the instance is an empty
- * table, the destinations are made with bgp_afi_node_get() and their
- * locks stand in for the paths. The release event runs on a real event
- * loop, one event at a time. The counts of the memory types "BGP table"
- * and "BGP node" show what is freed.
+ * once the table has no node left (bgpd/bgp_table.c), on the IPv4 VPN and
+ * the EVPN RIB of a default instance made by hand: every RIB of the
+ * instance is an empty table, the destinations are made with
+ * bgp_afi_node_get() and their locks stand in for the paths (an IPv4
+ * prefix stands in for an EVPN one: the release does not read it). The
+ * release event runs on a real event loop, one event at a time. The counts
+ * of the memory types "BGP table" and "BGP node" show what is freed.
  */
 
 #include <zebra.h>
 
 #include "frrevent.h"
+#include "hash.h"
 #include "linklist.h"
 #include "memory.h"
 #include "prefix.h"
@@ -28,6 +30,7 @@
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
+#include "bgpd/bgp_updgrp.h"
 
 /* bgpd's privileges are defined in bgp_main.c, which a test program does not link */
 struct zebra_privs_t bgpd_privs = {};
@@ -68,39 +71,55 @@ static struct bgp_table *vpn(void)
 	return bgp.rib[AFI_IP][SAFI_MPLS_VPN];
 }
 
-static struct prefix_rd rd_of(uint8_t number)
+static struct bgp_table *evpn(void)
+{
+	return bgp.rib[AFI_L2VPN][SAFI_EVPN];
+}
+
+static struct prefix_rd rd_of(uint16_t number)
 {
 	struct prefix_rd prd = { .family = AF_UNSPEC, .prefixlen = 64 };
 
 	/* type 0: 65000:number */
 	prd.val[2] = 65000 >> 8;
 	prd.val[3] = 65000 & 0xff;
-	prd.val[7] = number;
+	prd.val[6] = number >> 8;
+	prd.val[7] = number & 0xff;
 	return prd;
 }
 
-/* The destination of prefix under the RD number, with one lock (a path's). */
-static struct bgp_dest *dest_under(uint8_t number, const char *prefix)
+/* The destination of prefix under the RD number of table, with one lock (a path's). */
+static struct bgp_dest *dest_in(struct bgp_table *table, uint16_t number, const char *prefix)
 {
 	struct prefix_rd prd = rd_of(number);
 	struct prefix p;
 
 	if (str2prefix(prefix, &p) != 1)
 		abort();
-	return bgp_afi_node_get(vpn(), AFI_IP, SAFI_MPLS_VPN, &p, &prd);
+	return bgp_afi_node_get(table, table->afi, table->safi, &p, &prd);
 }
 
-/* The RD's node, with a lock the caller gives back; NULL if there is none. */
-static struct bgp_dest *rd_lookup(uint8_t number)
+static struct bgp_dest *dest_under(uint16_t number, const char *prefix)
+{
+	return dest_in(vpn(), number, prefix);
+}
+
+/* The RD's node in table, with a lock the caller gives back; NULL if there is none. */
+static struct bgp_dest *rd_lookup_in(struct bgp_table *table, uint16_t number)
 {
 	struct prefix_rd prd = rd_of(number);
 
-	return bgp_node_lookup(vpn(), (struct prefix *)&prd);
+	return bgp_node_lookup(table, (struct prefix *)&prd);
 }
 
-static bool rd_present(uint8_t number)
+static struct bgp_dest *rd_lookup(uint16_t number)
 {
-	struct bgp_dest *pdest = rd_lookup(number);
+	return rd_lookup_in(vpn(), number);
+}
+
+static bool rd_present_in(struct bgp_table *table, uint16_t number)
+{
+	struct bgp_dest *pdest = rd_lookup_in(table, number);
 
 	if (!pdest)
 		return false;
@@ -108,8 +127,13 @@ static bool rd_present(uint8_t number)
 	return true;
 }
 
+static bool rd_present(uint16_t number)
+{
+	return rd_present_in(vpn(), number);
+}
+
 /* The locks of the RD's table (-1: no RD), the lookup's own excepted. */
-static long rd_table_locks(uint8_t number)
+static long rd_table_locks(uint16_t number)
 {
 	struct bgp_dest *pdest = rd_lookup(number);
 	struct bgp_table *table = bgp_dest_get_bgp_table_info(pdest);
@@ -121,7 +145,7 @@ static long rd_table_locks(uint8_t number)
 }
 
 /* The locks of the RD's node (-1: no RD), the lookup's own excepted. */
-static long rd_node_locks(uint8_t number)
+static long rd_node_locks(uint16_t number)
 {
 	struct bgp_dest *pdest = rd_lookup(number);
 	long locks = pdest ? (long)bgp_dest_get_lock_count(pdest) - 1 : -1;
@@ -162,6 +186,7 @@ static long run_release(void)
 static void nothing_left(void)
 {
 	due("the RDs of the VPN table", bgp_table_count(vpn()), 0);
+	due("the RDs of the EVPN table", bgp_table_count(evpn()), 0);
 	due("the tables on the list", listed(), 0);
 	due("the release scheduled", scheduled(), 0);
 	due("the tables allocated", MTYPE_BGP_TABLE->n_alloc, tables_before);
@@ -334,6 +359,122 @@ static void case_deletion(void)
 	end("nothing is listed while the instance is deleted, and again after");
 }
 
+/*
+ * What bgp_delete() does to a default instance that stays hidden for its
+ * importers, as far as the release sees it: the flags, then the stop.
+ */
+static void hide(void)
+{
+	SET_FLAG(bgp.flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	SET_FLAG(bgp.flags, BGP_FLAG_INSTANCE_HIDDEN);
+	bgp_rd_tables_release_stop(&bgp);
+}
+
+static void unhide(void)
+{
+	UNSET_FLAG(bgp.flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	UNSET_FLAG(bgp.flags, BGP_FLAG_INSTANCE_HIDDEN);
+}
+
+static void case_listed_when_hidden(void)
+{
+	struct bgp_dest *dest;
+
+	begin();
+	dest = dest_in(evpn(), 30, "10.30.1.0/24");
+	bgp_dest_unlock_node(dest);
+	due("the tables on the list", listed(), 1);
+	hide();
+	due("the tables on the list when the instance hides", listed(), 1);
+	due("the release scheduled when the instance hides", scheduled(), 1);
+	/* the cleanup of a hidden instance leaves its EVPN table */
+	bgp_cleanup_routes(&bgp);
+	due("the EVPN RD after the cleanup", rd_present_in(evpn(), 30), 1);
+	due("the events run", run_release(), 1);
+	due("the EVPN RD after the event", rd_present_in(evpn(), 30), 0);
+	unhide();
+	nothing_left();
+	end("an EVPN table listed when the instance hides goes while it is hidden");
+}
+
+static void case_emptied_while_hidden(void)
+{
+	struct bgp_dest *dest;
+
+	begin();
+	dest = dest_in(evpn(), 31, "10.31.1.0/24");
+	hide();
+	bgp_dest_unlock_node(dest);
+	due("the tables on the list emptied while hidden", listed(), 1);
+	due("the events run", run_release(), 1);
+	due("the EVPN RD after the event", rd_present_in(evpn(), 31), 0);
+	unhide();
+	nothing_left();
+	end("an EVPN table emptied while the instance is hidden goes");
+}
+
+/*
+ * The default instance made hidden, with the AS 0, by "import vrf" and
+ * taken into configuration by "router bgp 65000" (bgp_get()): the lookup
+ * revives it with bgp_create() on the same struct. What the revival makes
+ * is given back after the case.
+ */
+static int promote(void)
+{
+	struct bgp *found = NULL;
+	as_t as = 65000;
+	int ret;
+
+	bgp.peer = list_new();
+	SET_FLAG(bgp.flags, BGP_FLAG_INSTANCE_HIDDEN);
+	listnode_add(bm->bgp, &bgp);
+	/* an EVPN instance, so that the revival takes no reference of it */
+	bm->bgp_evpn = &bgp;
+	ret = bgp_lookup_by_as_name_type(&found, &as, NULL, ASNOTATION_UNDEFINED, NULL,
+					 BGP_INSTANCE_TYPE_DEFAULT, false);
+	if (found != &bgp)
+		ret = -1;
+	return ret;
+}
+
+static void promoted_fini(void)
+{
+	afi_t afi;
+
+	bm->bgp_evpn = NULL;
+	listnode_delete(bm->bgp, &bgp);
+	event_cancel(&bgp.t_startup);
+	update_bgp_group_free(&bgp);
+	for (afi = AFI_IP; afi < AFI_MAX; afi++)
+		list_delete(&bgp.vpn_policy[afi].import_vrf);
+	hash_clean_and_free(&bgp.connectionhash, NULL);
+	hash_clean_and_free(&bgp.conf_if_hash, NULL);
+	list_delete(&bgp.group);
+	list_delete(&bgp.memberships);
+	list_delete(&bgp.peer);
+	XFREE(MTYPE_BGP_NAME, bgp.as_pretty);
+	bgp.as = 0;
+	UNSET_FLAG(bgp.flags, BGP_FLAG_INSTANCE_HIDDEN | BGP_FLAG_DELETE_IN_PROGRESS);
+}
+
+static void case_promoted_hidden_default(void)
+{
+	struct bgp_dest *dest;
+
+	begin();
+	dest = dest_under(40, "10.40.1.0/24");
+	bgp_dest_unlock_node(dest);
+	due("the tables on the list", listed(), 1);
+	due("the lookup that takes the instance", promote(), BGP_INSTANCE_EXISTS);
+	due("the tables on the list after the revival", listed(), 1);
+	due("the table's locks after the revival", rd_table_locks(40), 2);
+	due("the events run", run_release(), 1);
+	due("the RD after the event", rd_present(40), 0);
+	promoted_fini();
+	nothing_left();
+	end("a hidden default taken into configuration keeps its emptied tables");
+}
+
 int main(void)
 {
 	qobj_init();
@@ -348,6 +489,9 @@ int main(void)
 	case_two_in_one_turn();
 	case_emptied_twice();
 	case_deletion();
+	case_listed_when_hidden();
+	case_emptied_while_hidden();
+	case_promoted_hidden_default();
 	frame_fini();
 
 	return failed;
