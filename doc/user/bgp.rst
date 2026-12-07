@@ -5691,7 +5691,7 @@ incoming/outgoing directions.
 
    If the ``json`` option is specified, output is displayed in JSON format.
 
-.. clicmd:: show bgp [afi] [safi] [all] version (1-4294967295) [wide|json]
+.. clicmd:: show bgp [afi] [safi] [all] version (1-9223372036854775807) [wide|json]
 
    Display prefixes with matching version numbers. The version number and
    above having prefixes will be listed here.
