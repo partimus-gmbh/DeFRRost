@@ -95,8 +95,9 @@ extern int bgp_model_evpn_l3vni_del(vni_t l3vni, vrf_id_t vrf_id);
  * instance gives up its VRF id). What bgpd holds of zebra's state of that
  * VRF cannot be kept current while it is away: zebra's deletes name the
  * VRF's id, which no instance has then. So the instance gives it up first:
- * its L3VNI is unpublished (its routes withdrawn, its imports uninstalled)
- * and zebra's prefixes of the VRF are dropped, nothing of them published.
+ * its L3VNI is unpublished (its routes withdrawn, its imports uninstalled).
+ * zebra's prefixes of the VRF are dropped after it, in either mode
+ * (bgp_vrf_disable()).
  */
 extern void bgp_model_evpn_vrf_away(struct bgp *bgp_vrf);
 

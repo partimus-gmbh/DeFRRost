@@ -2063,7 +2063,6 @@ void bgp_model_evpn_vrf_away(struct bgp *bgp_vrf)
 		ip->bound = false;
 	if (bgp_vrf->l3vni && bgp_vrf->vrf_id != VRF_UNKNOWN)
 		bgp_evpn_local_l3vni_del(bgp_vrf->l3vni, bgp_vrf->vrf_id);
-	bgp_evpn_zebra_prefixes_drop(bgp_vrf);
 }
 
 void bgp_model_evpn_vrf_back(struct bgp *bgp_vrf)
