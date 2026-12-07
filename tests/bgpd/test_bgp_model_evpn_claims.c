@@ -11,7 +11,12 @@
  *   wants it: no claim, the reason RD conflict naming the RD and the holder;
  * - the holder releases the index: the object claims it and derives its
  *   RD, without another commit (the release hook's event, run at once
- *   here).
+ *   here);
+ * - a configured RD that is router-id:index of the automatic RD of the
+ *   other bridge domain: the automatic RD holds the index and the
+ *   configured one is in RD conflict, in one commit with either one on the
+ *   lower VNI, and also where the configured RD held the index first. The
+ *   configured RD gets it once the automatic RD moves to another index.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -90,8 +95,16 @@ static void check(const char *name, bool ok)
 		failed = 1;
 }
 
-/* One commit of the tree with bd100 and bd200 at the rd auto-indexes a and b. */
-static void commit(unsigned int a, unsigned int b)
+/* The rd of a bridge domain with rd auto-index index. */
+#define AUTO_RD "\"rd\":{\"auto-index\":%u}"
+/* The rd of a bridge domain with the configured RD 10.0.0.1:number. */
+#define IPV4_RD "\"rd\":{\"ipv4\":{\"administrator\":\"10.0.0.1\",\"assigned-number\":%u}}"
+
+/*
+ * One commit of the tree with bd100 and bd200, whose rd containers are
+ * rd100 and rd200 (AUTO_RD or IPV4_RD formatted).
+ */
+static void commit_rds(const char *rd100, const char *rd200)
 {
 	char json[1024];
 	struct lyd_node *dnode = NULL;
@@ -100,11 +113,10 @@ static void commit(unsigned int a, unsigned int b)
 		   "{\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"10.0.0.1\"},"
 		   "\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"]}],"
 		   "\"l3vpn\":[{\"name\":\"RED\",\"vpls\":["
-		   "{\"name\":\"bd100\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100,"
-		   "\"rd\":{\"auto-index\":%u}}}]},"
-		   "{\"name\":\"bd200\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":200,"
-		   "\"rd\":{\"auto-index\":%u}}}]}]}]}}",
-		   a, b);
+		   "{\"name\":\"bd100\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":100,%s}}]},"
+		   "{\"name\":\"bd200\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":200,%s}}]}"
+		   "]}]}}",
+		   rd100, rd200);
 	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_STRICT,
 			       LYD_VALIDATE_NO_STATE, &dnode)) {
 		printf("cannot parse %s: %s\n", json, ly_last_errmsg());
@@ -117,6 +129,36 @@ static void commit(unsigned int a, unsigned int b)
 	bgp_model_evpn_apply(dnode);
 	bgp_model_evpn_requests();
 	lyd_free_all(dnode);
+}
+
+/* One commit with bd100 at rd auto-index a and bd200 at rd auto-index b. */
+static void commit(unsigned int a, unsigned int b)
+{
+	char rd100[128], rd200[128];
+
+	snprintfrr(rd100, sizeof(rd100), AUTO_RD, a);
+	snprintfrr(rd200, sizeof(rd200), AUTO_RD, b);
+	commit_rds(rd100, rd200);
+}
+
+/* One commit with bd100 at rd auto-index a and bd200 at 10.0.0.1:number. */
+static void commit_auto_ipv4(unsigned int a, unsigned int number)
+{
+	char rd100[128], rd200[128];
+
+	snprintfrr(rd100, sizeof(rd100), AUTO_RD, a);
+	snprintfrr(rd200, sizeof(rd200), IPV4_RD, number);
+	commit_rds(rd100, rd200);
+}
+
+/* One commit with bd100 at 10.0.0.1:number and bd200 at rd auto-index b. */
+static void commit_ipv4_auto(unsigned int number, unsigned int b)
+{
+	char rd100[128], rd200[128];
+
+	snprintfrr(rd100, sizeof(rd100), IPV4_RD, number);
+	snprintfrr(rd200, sizeof(rd200), AUTO_RD, b);
+	commit_rds(rd100, rd200);
 }
 
 /*
@@ -204,6 +246,67 @@ static void claim_cases(void)
 	      vni_is(200, index, "none") && vni_is(100, 20, "none"));
 }
 
+/*
+ * vni has its configured RD 10.0.0.1:300 and the model's reason, and index
+ * 300 is held for an object of the tree (vni's own where reason is none).
+ * Prints what it found where it differs.
+ */
+static bool configured_is(vni_t vni, const char *reason)
+{
+	struct bgpevpn *vpn = bgp_evpn_lookup_vni(base, vni);
+	const struct bgp_rd_index_holder *holder = bgp_rd_index_holder(300);
+	json_object *json = json_object_new_object();
+	json_object *field;
+	char rd[RD_ADDRSTRLEN];
+	const char *got_reason = "";
+	bool ok;
+
+	bgp_model_evpn_vni_json(vni, json);
+	if (json_object_object_get_ex(json, "modelReason", &field))
+		got_reason = json_object_get_string(field);
+	rd[0] = '\0';
+	if (vpn)
+		prefix_rd2str(&vpn->prd, rd, sizeof(rd), ASNOTATION_PLAIN);
+	ok = vpn && is_rd_configured(vpn) && !strcmp(rd, "10.0.0.1:300") &&
+	     !strcmp(got_reason, reason) && holder && holder->kind == BGP_RD_INDEX_TREE;
+	if (!ok)
+		printf("VNI %u: RD %s, configured %d, holder kind %d, reason %s\n", vni, rd,
+		       vpn ? !!is_rd_configured(vpn) : 0, holder ? (int)holder->kind : 0,
+		       got_reason);
+	json_object_free(json);
+	return ok;
+}
+
+/*
+ * A configured RD and an automatic RD of one index (300) in the tree of
+ * bd100 and bd200, the configured RD 10.0.0.1:300 of the router-id.
+ */
+static void configured_rd_cases(void)
+{
+	commit_auto_ipv4(300, 300);
+	check("one commit, the configured RD on the higher VNI: the automatic RD holds the index",
+	      vni_is(100, 300, "none") && configured_is(200, "RD conflict") &&
+		      conflict_is(200, "10.0.0.1:300", "l3vpn RED vpls bd100"));
+
+	commit_ipv4_auto(300, 300);
+	check("one commit, the configured RD on the lower VNI: the automatic RD holds the index",
+	      vni_is(200, 300, "none") && configured_is(100, "RD conflict") &&
+		      conflict_is(100, "10.0.0.1:300", "l3vpn RED vpls bd200"));
+
+	commit_ipv4_auto(300, 20);
+	check("a configured RD alone holds the index of its RD",
+	      configured_is(100, "none") && vni_is(200, 20, "none"));
+
+	commit_ipv4_auto(300, 300);
+	check("an automatic RD takes its index from the configured RD that held it",
+	      vni_is(200, 300, "none") && configured_is(100, "RD conflict") &&
+		      conflict_is(100, "10.0.0.1:300", "l3vpn RED vpls bd200"));
+
+	commit_ipv4_auto(300, 20);
+	check("the automatic RD moves on: the configured RD holds the index again",
+	      configured_is(100, "none") && vni_is(200, 20, "none"));
+}
+
 int main(int argc, char **argv)
 {
 	as_t asn = 65001;
@@ -236,6 +339,7 @@ int main(int argc, char **argv)
 	bgp_router_id_static_set(base, router_id);
 
 	claim_cases();
+	configured_rd_cases();
 
 	printf("end.\n");
 	bgp_model_evpn_terminate();
