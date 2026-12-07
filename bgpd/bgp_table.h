@@ -368,17 +368,33 @@ static inline struct bgp_dest *bgp_table_get_next(const struct bgp_table *table,
 	return bgp_dest_from_rnode(rn);
 }
 
+/*
+ * The table whose counter numbers the changes of table's destinations. A
+ * two-level RIB has one counter, in its top table, for the destinations of
+ * all its RDs: a subgroup's version is the highest number it has handled
+ * in the whole RIB, and the table of an RD goes and is made again with its
+ * routes, while the numbers of the RIB must only grow. Every other table,
+ * and the table of an RD once it is detached from its node, numbers its
+ * own destinations.
+ */
+static inline struct bgp_table *bgp_table_version_owner(struct bgp_table *table)
+{
+	if (table->rd_dest)
+		return bgp_dest_table(table->rd_dest);
+	return table;
+}
+
 /* This would benefit from a real atomic operation...
  * until then. */
 static inline uint64_t bgp_table_next_version(struct bgp_table *table)
 {
-	return ++table->version;
+	return ++bgp_table_version_owner(table)->version;
 }
 
 /* The highest number given to a change of the table's destinations. */
 static inline uint64_t bgp_table_version(struct bgp_table *table)
 {
-	return table->version;
+	return bgp_table_version_owner(table)->version;
 }
 
 /* Find the subtree of the prefix p
