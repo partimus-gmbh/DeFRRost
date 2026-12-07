@@ -1613,8 +1613,6 @@ static int bgp_model_tenants_validate(const struct lyd_node *old, const struct l
  *   (bgp_model_instance_rules(), bgpd/bgp_model_rules.c): mgmtd runs the
  *   same at the commit, so they refuse with the same text there, also
  *   while bgpd is away.
- * - The EVPN RDs against the router-id zebra gives, where the tree writes
- *   none (bgp_model_evpn_zebra_router_id_rules()): mgmtd does not know it.
  * - The AS of the base instance does not change while the instance is
  *   there. Giving it another one means ending it with all it holds, and
  *   that is asked for by removing it, in a commit of its own.
@@ -1626,6 +1624,11 @@ static int bgp_model_tenants_validate(const struct lyd_node *old, const struct l
  * - The tenants as bgp_model_tenants_validate() says.
  *   They run also for a change of only the vrf leaf of an l3vpn entry
  *   (frr_bgp_info.validate_on).
+ * What the candidate makes is checked against no state of zebra (its VRFs,
+ * its router-id): mgmtd sends a new bgpd the whole tree against an empty
+ * running one, and a tree that ran is taken whether bgpd heard zebra first
+ * or not. The checks that read bgpd's instances are about the end or the
+ * change of what the running tree made, which a new bgpd has none of.
  */
 static int bgp_model_validate_candidate(const struct nb_config *candidate,
 					const struct nb_config_cbs *changes, char *errmsg,
@@ -1642,11 +1645,6 @@ static int bgp_model_validate_candidate(const struct nb_config *candidate,
 	if (!model_mode)
 		return NB_OK;
 	nb_ret = bgp_model_instance_rules(candidate, changes, errmsg, errmsg_len);
-	if (nb_ret != NB_OK)
-		return nb_ret;
-	/* without a router-id in the tree the automatic RDs take zebra's */
-	nb_ret = bgp_model_evpn_zebra_router_id_rules(candidate, bm->router_id_zebra, errmsg,
-						      errmsg_len);
 	if (nb_ret != NB_OK)
 		return nb_ret;
 	if (candidate->dnode)

@@ -768,18 +768,6 @@ extern bool bgp_model_vpn_has_rt(const struct lyd_node *vpn, const char *set);
 extern size_t bgp_model_evpn_rd_walk_steps(void);
 
 /*
- * The rules of the EVPN RDs of candidate where its base instance has an AS
- * and writes no router-id: the automatic RDs take router_id, the one zebra
- * gives bgpd, so a configured ipv4 RD that is router_id:index of an
- * automatic RD is refused (BGP_MODEL_EVPN_AUTO_RD_TAKEN). bgpd runs it
- * after bgp_model_instance_rules(): mgmtd does not know zebra's router-id.
- * NB_OK where router_id is none.
- */
-extern int bgp_model_evpn_zebra_router_id_rules(const struct nb_config *candidate,
-						struct in_addr router_id, char *errmsg,
-						size_t errmsg_len);
-
-/*
  * Whether ip, of either family, can be the primary address of a tenant
  * (advertise-pip): an address remote VTEPs encapsulate towards, so not the
  * unspecified, a loopback, a multicast or a link-local address. The rule of

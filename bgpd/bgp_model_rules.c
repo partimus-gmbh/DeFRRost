@@ -3776,21 +3776,26 @@ static bool evpn_rd_taken(const struct vpn_user *rds, const struct vpn_user *ind
  * - two configured RDs equal, compared by their typed parts;
  * - two automatic indexes equal (rd/auto-index or the VNI): with one
  *   router-id they are one RD;
- * - where the router-id of the automatic RDs is known (router_id, NULL
- *   where not), an automatic RD equal to a configured ipv4 RD
- *   (router-id:index).
+ * - with a router-id the base instance writes itself (base), an automatic
+ *   RD equal to a configured ipv4 RD (router-id:index). With the router-id
+ *   that zebra gives, the conflict is bgpd's at runtime, no rule: the
+ *   configured RD's instance is in RD conflict while the automatic one
+ *   wants the index (bgpd/bgp_model_evpn.c, mevpn_claims()). A rule on
+ *   zebra's router-id would refuse a tree that ran, at the next start of
+ *   bgpd that hears zebra before mgmtd.
  * Of several values shared, the lowest is named, with the first two
  * instances in the order of the tree. A swap of indexes between two
  * instances in one commit is no conflict: the final tree counts. The last
  * check is one walk over the two sorted arrays (evpn_rd_taken()).
  */
-static int evpn_rds_validate(const struct lyd_node *services, const struct in_addr *router_id,
+static int evpn_rds_validate(const struct lyd_node *services, const struct lyd_node *base,
 			     char *errmsg, size_t errmsg_len)
 {
 	char first[160], second[160], value[64];
 	struct vpn_user *rds = NULL, *indexes = NULL, *user = NULL;
 	const struct lyd_node **insts;
 	struct bgp_model_rd rd = {};
+	struct in_addr router_id = {};
 	uint32_t *vnis = NULL, rd_index;
 	int ret = NB_OK;
 	size_t i, j;
@@ -3837,8 +3842,9 @@ static int evpn_rds_validate(const struct lyd_node *services, const struct in_ad
 			ret = NB_ERR_VALIDATION;
 		}
 	}
-	if (ret == NB_OK && router_id) {
-		if (evpn_rd_taken(rds, indexes, *router_id, &i, &j)) {
+	if (ret == NB_OK && bgp_model_written_itself(base, "router-id")) {
+		yang_dnode_get_ipv4(&router_id, base, "router-id");
+		if (evpn_rd_taken(rds, indexes, router_id, &i, &j)) {
 			vpn_rd_text(&rds[i].rd, value, sizeof(value));
 			evpn_instance_label(rds[i].inst, first, sizeof(first));
 			evpn_instance_label(indexes[j].inst, second, sizeof(second));
@@ -3865,8 +3871,6 @@ static int bgp_model_evpn_rules(const struct lyd_node *tree, const struct lyd_no
 				char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *services = tree ? yang_dnode_get(tree, BGP_MODEL_SERVICES) : NULL;
-	struct in_addr router_id;
-	bool written;
 	int ret;
 
 	if (!services)
@@ -3877,30 +3881,11 @@ static int bgp_model_evpn_rules(const struct lyd_node *tree, const struct lyd_no
 	/*
 	 * The RDs only where bgpd's EVPN exists on the tree (the base instance with
 	 * its AS): without it bgpd derives no RD, and a bridge domain zebra
-	 * runs for a classic bgpd (VNI 100100, say) is no conflict. The
-	 * router-id of the automatic RDs is the one the base instance writes
-	 * itself; zebra's is bgpd's to check (bgp_model_evpn_zebra_router_id_rules()).
+	 * runs for a classic bgpd (VNI 100100, say) is no conflict.
 	 */
-	if (ret == NB_OK && base && yang_dnode_exists(base, "autonomous-system")) {
-		written = bgp_model_written_itself(base, "router-id");
-		if (written)
-			yang_dnode_get_ipv4(&router_id, base, "router-id");
-		ret = evpn_rds_validate(services, written ? &router_id : NULL, errmsg, errmsg_len);
-	}
+	if (ret == NB_OK && base && yang_dnode_exists(base, "autonomous-system"))
+		ret = evpn_rds_validate(services, base, errmsg, errmsg_len);
 	return ret;
-}
-
-int bgp_model_evpn_zebra_router_id_rules(const struct nb_config *candidate,
-					 struct in_addr router_id, char *errmsg, size_t errmsg_len)
-{
-	const struct lyd_node *tree = candidate->dnode;
-	const struct lyd_node *services = tree ? yang_dnode_get(tree, BGP_MODEL_SERVICES) : NULL;
-	const struct lyd_node *base = tree ? yang_dnode_get(tree, BGP_BASE) : NULL;
-
-	if (!services || !base || !yang_dnode_exists(base, "autonomous-system") ||
-	    bgp_model_written_itself(base, "router-id") || router_id.s_addr == INADDR_ANY)
-		return NB_OK;
-	return evpn_rds_validate(services, &router_id, errmsg, errmsg_len);
 }
 
 /*
