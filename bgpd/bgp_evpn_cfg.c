@@ -161,6 +161,7 @@ void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct bgpevpn *vpn, struct bgp_
 	struct prefix_rd new_prd;
 	bool live = is_vni_live(vpn);
 	bool rd_mark, rd_value, import, export, flood, subnet, configured;
+	bool import_moves, export_moves;
 
 	/* the configured mark is part of the want */
 	configured = want->configured != !!is_vni_configured(vpn);
@@ -181,13 +182,24 @@ void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct bgpevpn *vpn, struct bgp_
 	if (!configured && !rd_value && !rd_mark && !import && !export && !flood && !subnet)
 		return;
 
+	/*
+	 * The route-target configuration is taken where it changed; the
+	 * imports and the routes move only where the effective set does (a
+	 * format bit of an auto route target that is not in effect moves
+	 * nothing).
+	 */
+	import_moves = import &&
+		       bgp_evpn_l2vni_import_rts_differ(vpn, &want->rt, want->rfc8365_import);
+	export_moves = export &&
+		       bgp_evpn_l2vni_export_rts_differ(bgp, vpn, &want->rt, want->rfc8365_export);
+
 	/* Release old: the local routes under the old RD, the imports under
 	 * the old import route targets. An export-only change releases
 	 * nothing: the routes are updated in place below.
 	 */
 	if (rd_value && live)
 		bgp_evpn_handle_rd_change(bgp, vpn, 1);
-	if (import) {
+	if (import_moves) {
 		if (live)
 			bgp_evpn_uninstall_routes(bgp, vpn);
 		bgp_evpn_unmap_vni_from_its_rts(bgp, vpn);
@@ -218,7 +230,8 @@ void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct bgpevpn *vpn, struct bgp_
 		vpn->autort_rfc8365_import = want->rfc8365_import;
 		cfgd_rt_list_swap(&rt_config->cfgd_import, &want->rt.cfgd_import);
 		bgp_evpn_l2vni_regenerate_effective_import_rts(bgp, vpn);
-		bgp_evpn_map_vni_to_its_rts(bgp, vpn);
+		if (import_moves)
+			bgp_evpn_map_vni_to_its_rts(bgp, vpn);
 	}
 	if (export) {
 		rt_config->autort_cfgd_export = want->rt.autort_cfgd_export;
@@ -239,9 +252,9 @@ void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct bgpevpn *vpn, struct bgp_
 	 * the regeneration comes first (and so in the release of a hold,
 	 * bgp_evpn_hold.h).
 	 */
-	if (import && live)
+	if (import_moves && live)
 		bgp_evpn_install_routes(bgp, vpn);
-	if (export && live)
+	if (export_moves && live)
 		bgp_evpn_handle_export_rt_change(bgp, vpn);
 	if (rd_value && live)
 		bgp_evpn_handle_rd_change(bgp, vpn, 0);

@@ -1124,6 +1124,15 @@ extern void bgp_evpn_install_uninstall_default_route(struct bgp *bgp_vrf, afi_t 
 						     struct bgp_path_info *originator, bool add);
 extern void bgp_evpn_l2vni_regenerate_effective_import_rts(struct bgp *bgp, struct bgpevpn *vpn);
 extern void bgp_evpn_l2vni_regenerate_effective_export_rts(struct bgp *bgp, struct bgpevpn *vpn);
+/*
+ * Whether the route-target configuration want, with the auto route target
+ * format rfc8365, gives vpn other effective import (export) route targets
+ * than it has: only then do its imports (its routes) change.
+ */
+extern bool bgp_evpn_l2vni_import_rts_differ(struct bgpevpn *vpn, struct bgp_evpn_rt_config *want,
+					     bool rfc8365);
+extern bool bgp_evpn_l2vni_export_rts_differ(struct bgp *bgp, struct bgpevpn *vpn,
+					     struct bgp_evpn_rt_config *want, bool rfc8365);
 extern void bgp_evpn_configure_export_rts_for_vrf_batch(struct bgp *bgp_vrf,
 							struct bgp_evpn_cfgd_rt_slu_head *cfgd_rts);
 extern void bgp_evpn_configure_export_auto_rt_for_vrf(struct bgp *bgp_vrf,

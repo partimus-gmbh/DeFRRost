@@ -29,6 +29,7 @@ for case in [
     "no vni 100, configured with every setting, live",
     "no vni 100, the learnt VNI kept",
     "the export format of VNI 100 alone, the primitive, live",
+    "the formats of VNI 100 under manual route targets, no auto route target in effect, live",
     "autort rfc8365-compatible of the instance, copied to the VNI",
     "flooding disable, head-end-replication set",
     "no flooding head-end-replication, disable set in the instance",
