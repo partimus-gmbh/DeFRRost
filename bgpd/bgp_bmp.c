@@ -2583,7 +2583,9 @@ static void bmp_bgp_peer_vrf(struct bmp_bgp_peer *bbpeer, struct bgp *bgp)
 
 /* update the vrf status of the bmpbgp struct for vrf peer up/down
  *
- * if force is unknown, use zebra vrf state
+ * A view has no VRF: its Loc-RIB is up while the instance exists.
+ * Otherwise force sets the state, and if force is unknown, zebra's vrf
+ * state does.
  *
  * returns true if state has changed
  */
@@ -2602,9 +2604,12 @@ bool bmp_bgp_update_vrf_status(enum bmp_vrf_state *vrf_state, struct bgp *bgp,
 	old_state = *vrf_state;
 
 	vrf = bgp_vrf_lookup_by_instance_type(bgp);
-	*vrf_state = force != vrf_state_unknown ? force
-		     : vrf_is_enabled(vrf)	? vrf_state_up
-						: vrf_state_down;
+	if (bgp->inst_type == BGP_INSTANCE_TYPE_VIEW)
+		*vrf_state = vrf_state_up;
+	else
+		*vrf_state = force != vrf_state_unknown ? force
+			     : vrf_is_enabled(vrf)	? vrf_state_up
+							: vrf_state_down;
 
 	changed = old_state != *vrf_state;
 	if (changed) {
