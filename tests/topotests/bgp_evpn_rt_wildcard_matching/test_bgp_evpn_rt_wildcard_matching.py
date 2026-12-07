@@ -34,6 +34,12 @@ while r1 is the device under test for the import matching.
 r2's 4-byte AS also covers the auto route-target derivation edge
 case: the auto route target is always AS2-encoded with the AS
 truncated to its low 16 bits (4200000001 & 0xFFFF = 59905).
+
+r1 and r2 run bgpd --model: BGP and EVPN are the YANG section of their
+frr.conf, L2VNI 201 is the bridge domain bd201 of the tenant vrf-201.
+Every route target change of a test is a commit of the route-target
+container of the instance (lib/evpn_route_targets.py), commented with the
+classic commands it stands for.
 """
 
 from functools import partial
@@ -51,10 +57,12 @@ from lib.common_config import (
     create_interface_in_kernel,
     shutdown_bringup_interface_in_kernel,
 )
+from lib.evpn_route_targets import RouteTargets
+from lib.mgmt_edit import config_loads_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
+pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 # 4200000001 & 0xFFFF - the AS2-truncated form of r2's AS used in its
 # auto route targets.
@@ -63,6 +71,23 @@ R2_AS_TRUNCATED = 59905
 R1_TYPE5_PREFIX = "[5]:[0]:[32]:[10.0.101.1]"
 R2_TYPE5_PREFIX = "[5]:[0]:[32]:[10.0.101.2]"
 R2_IMET_PREFIX = "[3]:[0]:[32]:[192.168.0.2]"
+
+# the route targets of the routers' EVPN instances, (router, "l3"): the
+# IP-VRF of vrf-101, (router, "l2"): the bridge domain bd201
+RTS = {}
+
+
+def rts(rname, instance):
+    "The RouteTargets of rname's IP-VRF of vrf-101 (l3) or of bd201 (l2)."
+    if (rname, instance) not in RTS:
+        router = get_topogen().gears[rname]
+        if instance == "l3":
+            RTS[(rname, instance)] = RouteTargets(router, "vrf-101")
+        else:
+            RTS[(rname, instance)] = RouteTargets(
+                router, "vrf-201", "bd201", {"vni": 201}
+            )
+    return RTS[(rname, instance)]
 
 
 def build_topo(tgen):
@@ -94,7 +119,10 @@ def setup_module(mod):
         return pytest.skip("Kernel too old for EVPN test")
 
     # L3VNI 101 (vrf-101 with SVI bridge-101) and L2VNI 201 on both
-    # routers.
+    # routers. A model bgpd publishes a bridge domain only while its SVI
+    # is in the tenant's VRF, and a VLAN-unaware bridge that is up is its
+    # own SVI: bridge-201 is in vrf-201, the VRF of the tenant of bd201,
+    # which has no L3VNI.
     cmds_vxlan = [
         "ip link add vrf-101 type vrf table 101",
         ("up", "vrf-101"),
@@ -105,6 +133,9 @@ def setup_module(mod):
         "ip link set dev vxlan-101 master bridge-101",
         "ip link set vxlan-101 up type bridge_slave learning off flood off mcast_flood off",
         "ip link add name bridge-201 up address 52:54:00:0{0}:00:c9 type bridge stp_state 0",
+        "ip link add vrf-201 type vrf table 201",
+        "ip link set vrf-201 up",
+        "ip link set bridge-201 master vrf-201",
         "ip link add name vxlan-201 type vxlan id 201 dstport 4789 dev r{0}-eth0 local 192.168.0.{0}",
         "ip link set dev vxlan-201 master bridge-201",
         "ip link set vxlan-201 up type bridge_slave learning off flood off mcast_flood off",
@@ -125,7 +156,7 @@ def setup_module(mod):
         create_interface_in_kernel(tgen, "r{}".format(rid), "loop101", vrf="vrf-101")
 
     for router in tgen.routers().values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -248,6 +279,16 @@ def _expect(test_func, msg):
     assert result is None, msg
 
 
+def test_the_configuration_loads():
+    "frr.conf, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for router in tgen.routers().values():
+        config_loads_ok(router)
+
+
 def test_bgp_convergence():
     """
     Assert that the BGP EVPN session comes up between r1 and r2.
@@ -349,12 +390,8 @@ def test_as4_encoded_rt():
 
     # Replace r2's auto export RT with a manual, AS4-encoded RT that
     # keeps the VNI as the local admin.
-    r2.vtysh_cmd("""
-configure terminal
-router bgp 4200000001 vrf vrf-101
- address-family l2vpn evpn
-  route-target export 4200000001:101
-""")
+    # classic: route-target export 4200000001:101
+    rts("r2", "l3").commit(export_rts=["4200000001:101"])
 
     test_func = partial(
         _check_global_route_rt, r1, R2_TYPE5_PREFIX, "RT:4200000001:101"
@@ -369,13 +406,9 @@ router bgp 4200000001 vrf vrf-101
     )
 
     # Move the local admin away from the VNI; r1 must stop importing.
-    r2.vtysh_cmd("""
-configure terminal
-router bgp 4200000001 vrf vrf-101
- address-family l2vpn evpn
-  route-target export 4200000001:999
-  no route-target export 4200000001:101
-""")
+    # classic: route-target export 4200000001:999,
+    # no route-target export 4200000001:101
+    rts("r2", "l3").commit(export_rts=["4200000001:999"])
 
     test_func = partial(
         _check_global_route_rt, r1, R2_TYPE5_PREFIX, "RT:4200000001:999"
@@ -387,12 +420,8 @@ router bgp 4200000001 vrf vrf-101
 
     # A fully-qualified import RT must match the AS4-encoded RT on the
     # exact encoded value.
-    r1.vtysh_cmd("""
-configure terminal
-router bgp 65001 vrf vrf-101
- address-family l2vpn evpn
-  route-target import 4200000001:999
-""")
+    # classic: route-target import 4200000001:999
+    rts("r1", "l3").commit(import_rts=["4200000001:999"])
 
     _expect(
         _check_vrf_route_present(r1, "10.0.101.2/32"),
@@ -401,13 +430,8 @@ router bgp 65001 vrf vrf-101
 
     # A wildcard import RT must match the AS4-encoded RT on its 2-byte
     # local admin.
-    r1.vtysh_cmd("""
-configure terminal
-router bgp 65001 vrf vrf-101
- address-family l2vpn evpn
-  no route-target import 4200000001:999
-  route-target import *:999
-""")
+    # classic: no route-target import 4200000001:999, route-target import *:999
+    rts("r1", "l3").commit(import_rts=["*:999"])
 
     _expect(
         _check_vrf_route_present(r1, "10.0.101.2/32"),
@@ -415,18 +439,10 @@ router bgp 65001 vrf vrf-101
     )
 
     # Cleanup: back to auto RTs on both sides.
-    r1.vtysh_cmd("""
-configure terminal
-router bgp 65001 vrf vrf-101
- address-family l2vpn evpn
-  no route-target import *:999
-""")
-    r2.vtysh_cmd("""
-configure terminal
-router bgp 4200000001 vrf vrf-101
- address-family l2vpn evpn
-  no route-target export 4200000001:999
-""")
+    # classic: no route-target import *:999
+    rts("r1", "l3").commit(import_rts=[])
+    # classic: no route-target export 4200000001:999
+    rts("r2", "l3").commit(export_rts=[])
 
     _expect(
         _check_vrf_route_present(r1, "10.0.101.2/32"),
@@ -448,12 +464,8 @@ def test_ip_encoded_rt():
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
 
-    r2.vtysh_cmd("""
-configure terminal
-router bgp 4200000001 vrf vrf-101
- address-family l2vpn evpn
-  route-target export 192.0.2.2:101
-""")
+    # classic: route-target export 192.0.2.2:101
+    rts("r2", "l3").commit(export_rts=["192.0.2.2:101"])
 
     test_func = partial(_check_global_route_rt, r1, R2_TYPE5_PREFIX, "RT:192.0.2.2:101")
     _expect(test_func, "r1: r2's type-5 route does not carry the IP-encoded RT")
@@ -468,12 +480,8 @@ router bgp 4200000001 vrf vrf-101
     # Disable the auto import RT; without any import RT the route must
     # no longer be imported (even though the local admin equals the
     # VNI).
-    r1.vtysh_cmd("""
-configure terminal
-router bgp 65001 vrf vrf-101
- address-family l2vpn evpn
-  auto-route-target import add-never
-""")
+    # classic: auto-route-target import add-never
+    rts("r1", "l3").commit(import_auto="never")
 
     test_func = partial(_check_vrf_route_absent, r1, "10.0.101.2/32")
     _expect(
@@ -482,12 +490,8 @@ router bgp 65001 vrf vrf-101
 
     # A fully-qualified import RT must match the IP-encoded RT
     # exactly.
-    r1.vtysh_cmd("""
-configure terminal
-router bgp 65001 vrf vrf-101
- address-family l2vpn evpn
-  route-target import 192.0.2.2:101
-""")
+    # classic: route-target import 192.0.2.2:101
+    rts("r1", "l3").commit(import_rts=["192.0.2.2:101"])
 
     _expect(
         _check_vrf_route_present(r1, "10.0.101.2/32"),
@@ -497,13 +501,9 @@ router bgp 65001 vrf vrf-101
     # An import RT with the same local admin but a different IP must
     # NOT match (fully-qualified matching is on the exact encoded
     # bytes and the wildcard matching is disabled here).
-    r1.vtysh_cmd("""
-configure terminal
-router bgp 65001 vrf vrf-101
- address-family l2vpn evpn
-  no route-target import 192.0.2.2:101
-  route-target import 192.0.2.9:101
-""")
+    # classic: no route-target import 192.0.2.2:101,
+    # route-target import 192.0.2.9:101
+    rts("r1", "l3").commit(import_rts=["192.0.2.9:101"])
 
     test_func = partial(_check_vrf_route_absent, r1, "10.0.101.2/32")
     _expect(
@@ -512,19 +512,11 @@ router bgp 65001 vrf vrf-101
     )
 
     # Cleanup: back to auto RTs on both sides.
-    r1.vtysh_cmd("""
-configure terminal
-router bgp 65001 vrf vrf-101
- address-family l2vpn evpn
-  no route-target import 192.0.2.9:101
-  no auto-route-target import add-never
-""")
-    r2.vtysh_cmd("""
-configure terminal
-router bgp 4200000001 vrf vrf-101
- address-family l2vpn evpn
-  no route-target export 192.0.2.2:101
-""")
+    # classic: no route-target import 192.0.2.9:101,
+    # no auto-route-target import add-never
+    rts("r1", "l3").commit(import_rts=[], import_auto=None)
+    # classic: no route-target export 192.0.2.2:101
+    rts("r2", "l3").commit(export_rts=[])
 
     _expect(
         _check_vrf_route_present(r1, "10.0.101.2/32"),
@@ -547,12 +539,8 @@ def test_wildcard_keying_as2_full_local_admin():
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
 
-    r2.vtysh_cmd("""
-configure terminal
-router bgp 4200000001 vrf vrf-101
- address-family l2vpn evpn
-  route-target export 65002:65637
-""")
+    # classic: route-target export 65002:65637
+    rts("r2", "l3").commit(export_rts=["65002:65637"])
 
     test_func = partial(_check_global_route_rt, r1, R2_TYPE5_PREFIX, "RT:65002:65637")
     _expect(test_func, "r1: r2's type-5 route does not carry RT 65002:65637")
@@ -566,12 +554,8 @@ router bgp 4200000001 vrf vrf-101
     )
 
     # A wildcard on the full 4-byte local admin must match.
-    r1.vtysh_cmd("""
-configure terminal
-router bgp 65001 vrf vrf-101
- address-family l2vpn evpn
-  route-target import *:65637
-""")
+    # classic: route-target import *:65637
+    rts("r1", "l3").commit(import_rts=["*:65637"])
 
     expected = {"*:65637": {"rt": "*:65637"}}
     test_func = partial(
@@ -588,23 +572,15 @@ router bgp 65001 vrf vrf-101
     )
 
     # Removing the wildcard again must uninstall the route.
-    r1.vtysh_cmd("""
-configure terminal
-router bgp 65001 vrf vrf-101
- address-family l2vpn evpn
-  no route-target import *:65637
-""")
+    # classic: no route-target import *:65637
+    rts("r1", "l3").commit(import_rts=[])
 
     test_func = partial(_check_vrf_route_absent, r1, "10.0.101.2/32")
     _expect(test_func, "r1: type-5 route still imported after removing '*:65637'")
 
     # Cleanup: back to auto RTs.
-    r2.vtysh_cmd("""
-configure terminal
-router bgp 4200000001 vrf vrf-101
- address-family l2vpn evpn
-  no route-target export 65002:65637
-""")
+    # classic: no route-target export 65002:65637
+    rts("r2", "l3").commit(export_rts=[])
 
     _expect(
         _check_vrf_route_present(r1, "10.0.101.2/32"),
@@ -630,12 +606,11 @@ def test_multiple_rts_any_match():
     # share the AS and differ only in the local admin; both must
     # survive (regression: the effective-RT dedup once compared AS4
     # local admins at the wrong offset and collapsed them).
-    r2.vtysh_cmd("""
-configure terminal
-router bgp 4200000001 vrf vrf-101
- address-family l2vpn evpn
-  route-target export 65002:999 192.0.2.2:888 4200000001:777 4200000001:778
-""")
+    # classic: route-target export 65002:999 192.0.2.2:888 4200000001:777
+    # 4200000001:778
+    rts("r2", "l3").commit(
+        export_rts=["65002:999", "192.0.2.2:888", "4200000001:777", "4200000001:778"]
+    )
 
     for rt in [
         "RT:65002:999",
@@ -647,54 +622,33 @@ router bgp 4200000001 vrf vrf-101
         _expect(test_func, "r1: r2's type-5 route does not carry {}".format(rt))
 
     # Matching the AS4-encoded RT alone must be enough ...
-    r1.vtysh_cmd("""
-configure terminal
-router bgp 65001 vrf vrf-101
- address-family l2vpn evpn
-  route-target import *:777
-""")
+    # classic: route-target import *:777
+    rts("r1", "l3").commit(import_rts=["*:777"])
     _expect(
         _check_vrf_route_present(r1, "10.0.101.2/32"),
         "r1: type-5 route not imported although '*:777' matches one of its RTs",
     )
 
     # ... as must matching the IP-encoded RT alone ...
-    r1.vtysh_cmd("""
-configure terminal
-router bgp 65001 vrf vrf-101
- address-family l2vpn evpn
-  no route-target import *:777
-  route-target import *:888
-""")
+    # classic: no route-target import *:777, route-target import *:888
+    rts("r1", "l3").commit(import_rts=["*:888"])
     _expect(
         _check_vrf_route_present(r1, "10.0.101.2/32"),
         "r1: type-5 route not imported although '*:888' matches one of its RTs",
     )
 
     # ... while a wildcard matching none of the RTs must not import.
-    r1.vtysh_cmd("""
-configure terminal
-router bgp 65001 vrf vrf-101
- address-family l2vpn evpn
-  no route-target import *:888
-  route-target import *:666
-""")
+    # classic: no route-target import *:888, route-target import *:666
+    rts("r1", "l3").commit(import_rts=["*:666"])
     test_func = partial(_check_vrf_route_absent, r1, "10.0.101.2/32")
     _expect(test_func, "r1: type-5 route imported although none of its RTs match")
 
     # Cleanup: back to auto RTs on both sides.
-    r1.vtysh_cmd("""
-configure terminal
-router bgp 65001 vrf vrf-101
- address-family l2vpn evpn
-  no route-target import *:666
-""")
-    r2.vtysh_cmd("""
-configure terminal
-router bgp 4200000001 vrf vrf-101
- address-family l2vpn evpn
-  no route-target export 65002:999 192.0.2.2:888 4200000001:777 4200000001:778
-""")
+    # classic: no route-target import *:666
+    rts("r1", "l3").commit(import_rts=[])
+    # classic: no route-target export 65002:999 192.0.2.2:888 4200000001:777
+    # 4200000001:778
+    rts("r2", "l3").commit(export_rts=[])
 
     _expect(
         _check_vrf_route_present(r1, "10.0.101.2/32"),
@@ -727,13 +681,8 @@ def test_l2vni_rt_encoding():
 
     # AS4-encoded export RT with the VNI as local admin: r1's auto
     # import RT must still match (2-byte local admin extraction).
-    r2.vtysh_cmd("""
-configure terminal
-router bgp 4200000001
- address-family l2vpn evpn
-  vni 201
-   route-target export 4200000001:201
-""")
+    # classic: route-target export 4200000001:201
+    rts("r2", "l2").commit(export_rts=["4200000001:201"])
 
     test_func = partial(_check_global_route_rt, r1, R2_IMET_PREFIX, "RT:4200000001:201")
     _expect(test_func, "r1: r2's IMET route does not carry the AS4-encoded RT")
@@ -745,14 +694,9 @@ router bgp 4200000001
 
     # AS2-encoded RT with a 4-byte local admin whose low 16 bits equal
     # the VNI: must NOT match r1's auto import RT.
-    r2.vtysh_cmd("""
-configure terminal
-router bgp 4200000001
- address-family l2vpn evpn
-  vni 201
-   no route-target export 4200000001:201
-   route-target export 65002:65737
-""")
+    # classic: no route-target export 4200000001:201,
+    # route-target export 65002:65737
+    rts("r2", "l2").commit(export_rts=["65002:65737"])
 
     test_func = partial(_check_global_route_rt, r1, R2_IMET_PREFIX, "RT:65002:65737")
     _expect(test_func, "r1: r2's IMET route does not carry RT 65002:65737")
@@ -765,14 +709,8 @@ router bgp 4200000001
 
     # A wildcard on the full 4-byte local admin must match, and must
     # show up in the VNI import RT table.
-    r1.vtysh_cmd("""
-configure terminal
-router bgp 65001
- address-family l2vpn evpn
-  vni 201
-   auto-route-target import add-always
-   route-target import *:65737
-""")
+    # classic: auto-route-target import add-always, route-target import *:65737
+    rts("r1", "l2").commit(import_rts=["*:65737"], import_auto="always")
 
     expected = {"*:65737": {"rt": "*:65737", "vnis": [201]}}
     test_func = partial(
@@ -789,21 +727,11 @@ router bgp 65001
     )
 
     # Cleanup: back to auto RTs on both sides.
-    r1.vtysh_cmd("""
-configure terminal
-router bgp 65001
- address-family l2vpn evpn
-  vni 201
-   no route-target import *:65737
-   no auto-route-target import add-always
-""")
-    r2.vtysh_cmd("""
-configure terminal
-router bgp 4200000001
- address-family l2vpn evpn
-  vni 201
-   no route-target export 65002:65737
-""")
+    # classic: no route-target import *:65737,
+    # no auto-route-target import add-always
+    rts("r1", "l2").commit(import_rts=[], import_auto=None)
+    # classic: no route-target export 65002:65737
+    rts("r2", "l2").commit(export_rts=[])
 
     _expect(
         _check_vni_route_present(r1, 201, R2_IMET_PREFIX),
@@ -838,12 +766,8 @@ def test_rfc8365_compatible_encoding():
 
     # Enable RFC 8365 compatible encoding on r2's export direction; the
     # VXLAN bit (0x10000000) is OR'd into the local admin.
-    r2.vtysh_cmd("""
-configure terminal
-router bgp 4200000001 vrf vrf-101
- address-family l2vpn evpn
-  auto-route-target export rfc8365-compatible
-""")
+    # classic: auto-route-target export rfc8365-compatible
+    rts("r2", "l3").commit(export_format="rfc8365")
 
     rfc8365_local_admin = 0x10000000 + 101
     _expect(
@@ -864,37 +788,26 @@ router bgp 4200000001 vrf vrf-101
     )
 
     # Matching the encoding on r1's import direction restores the import.
-    r1.vtysh_cmd("""
-configure terminal
-router bgp 65001 vrf vrf-101
- address-family l2vpn evpn
-  auto-route-target import rfc8365-compatible
-""")
+    # classic: auto-route-target import rfc8365-compatible
+    rts("r1", "l3").commit(import_format="rfc8365")
 
     _expect(
         _check_vrf_route_present(r1, "10.0.101.2/32"),
         "r1: type-5 route not re-imported with matching RFC 8365 import encoding",
     )
 
-    # The per-direction setting round-trips in the running config.
-    running_r2 = r2.vtysh_cmd("show running-config", isjson=False)
+    # The per-direction setting is what bgpd runs with: its state as the
+    # text of the classic commands.
+    state_r2 = r2.vtysh_cmd("show bgp state-text", isjson=False)
     assert (
-        "auto-route-target export rfc8365-compatible" in running_r2
-    ), "r2: 'auto-route-target export rfc8365-compatible' not in running config"
+        "auto-route-target export rfc8365-compatible" in state_r2
+    ), "r2: 'auto-route-target export rfc8365-compatible' not in bgpd's state"
 
     # Cleanup: back to the plain auto RTs on both sides.
-    r1.vtysh_cmd("""
-configure terminal
-router bgp 65001 vrf vrf-101
- address-family l2vpn evpn
-  no auto-route-target import rfc8365-compatible
-""")
-    r2.vtysh_cmd("""
-configure terminal
-router bgp 4200000001 vrf vrf-101
- address-family l2vpn evpn
-  no auto-route-target export rfc8365-compatible
-""")
+    # classic: no auto-route-target import rfc8365-compatible
+    rts("r1", "l3").commit(import_format=None)
+    # classic: no auto-route-target export rfc8365-compatible
+    rts("r2", "l3").commit(export_format=None)
 
     _expect(
         _check_vrf_route_present(r1, "10.0.101.2/32"),
