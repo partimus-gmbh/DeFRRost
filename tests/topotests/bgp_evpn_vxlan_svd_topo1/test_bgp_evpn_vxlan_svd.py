@@ -149,8 +149,9 @@ def setup_pe_router(tgen, pe_name, tunnel_local_ip, svi_ip, intf):
 
     # L3VNI 100
     pe.run("ip link add vrf-red type vrf table 1400")
+    shutdown_bringup_interface_in_kernel(pe.tgen, pe.name, "vrf-red", True)
     pe.run("ip link add link bridge name vlan100 type vlan id 100 protocol 802.1q")
-    pe.run("ip link set dev vlan100 master vrf-blue")
+    pe.run("ip link set dev vlan100 master vrf-red")
     shutdown_bringup_interface_in_kernel(pe.tgen, pe.name, "vlan100", True)
     pe.run("bridge vlan add vid 100 dev bridge self")
     pe.run("bridge vlan add dev vxlan0 vid 100")

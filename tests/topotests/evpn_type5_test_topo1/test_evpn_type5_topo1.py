@@ -1424,6 +1424,12 @@ def test_evpn_routes_from_VNFs_p1(request):
     result = create_vrf_cfg(tgen, input_dict_3)
     assert result is True, "Testcase {} :Failed \n Error: {}".format(tc_name, result)
 
+    step(
+        "Enslave {}, the SVI of vrf BLUE's L3VNI, to vrf BLUE again: "
+        "deleting the kernel VRF released it to the default VRF.".format(BRCTL_2)
+    )
+    tgen.gears["e1"].cmd_raises("ip link set dev {} master BLUE".format(BRCTL_2))
+
     logger.info(
         "After deleting VRFs ipv6 addresses wil be deleted "
         "from kernel Adding back ipv6 addresses"
