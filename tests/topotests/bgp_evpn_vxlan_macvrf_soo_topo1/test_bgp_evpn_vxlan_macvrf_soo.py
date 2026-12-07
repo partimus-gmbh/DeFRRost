@@ -40,7 +40,7 @@ from lib.evpn import (
     evpn_show_vni_json_elide_ifindex,
 )
 from lib.topogen import Topogen, TopoRouter, get_topogen
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import config_loads_ok, datastore, edit_ok, vtysh_lines
 from lib.topolog import logger
 from lib.common_config import (
     create_address_on_interface,
@@ -48,7 +48,13 @@ from lib.common_config import (
     shutdown_bringup_interface_in_kernel,
 )
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.ospfd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd, pytest.mark.ospfd]
+
+# PE1 and PE2 run bgpd --model: BGP and EVPN are the YANG section of their
+# frr.conf. P1 and the hosts run no BGP and keep their per daemon files.
+MODEL_ROUTERS = ("PE1", "PE2")
+ROOT = "/frr-services:services"
+DOMAIN = ROOT + "/domain[name='dc']"
 
 
 def build_topo(tgen):
@@ -178,6 +184,12 @@ def setup_module(mod):
     ## Load FRR config on all nodes and start topo
     router_list = tgen.routers()
     for rname, router in router_list.items():
+        if rname in MODEL_ROUTERS:
+            router.load_frr_config(
+                os.path.join(CWD, "{}/frr.conf".format(rname)),
+                extra_daemons=[("bgpd", "--model")],
+            )
+            continue
         router.load_config(
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
@@ -189,33 +201,21 @@ def setup_module(mod):
         )
     tgen.start_router()
 
-    ## Announce each PE's SVI address of L2VNI 101 as the unique IRB
-    ## address of a frr-services bridge domain
-    for pe, addr in ((pe1, "10.10.1.1/24"), (pe2, "10.10.1.3/24")):
-        services = {
-            "frr-services:services": {
-                "domain": [{"name": "dc", "transport": ["vxlan"]}],
-                "l3vpn": [
-                    {
-                        "name": "VRF-A",
-                        "vpls": [
-                            {
-                                "name": "bd101",
-                                "domain": [{"name": "dc", "evpn": {"vni": 101}}],
-                                "irb": {"unique": {"ipv4": {"address": [addr]}}},
-                            }
-                        ],
-                    }
-                ],
-            }
-        }
-        edit_ok(pe, "merge", "/frr-services:services", services)
-
 
 def teardown_module(mod):
     "Teardown the pytest environment"
     tgen = get_topogen()
     tgen.stop_topology()
+
+
+def test_the_configuration_loads():
+    "frr.conf of the PEs, the YANG section included, loaded without a refusal."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for rname in MODEL_ROUTERS:
+        config_loads_ok(tgen.gears[rname])
 
 
 def test_pe1_converge_evpn():
@@ -445,25 +445,53 @@ def is_installed(json_paths, soo):
     return (best and soo_present) if soo else best
 
 
-def change_soo(pe, soo, vni):
-    soo_cmd_str = "mac-vrf soo "
+def soo_data(global_admin, local_admin):
+    "The domain's MAC-VRF site of origin global_admin:local_admin (2-octet AS)."
+    soo = {"as2": {"global-admin": global_admin, "local-admin": local_admin}}
+    return {
+        "frr-services:services": {
+            "domain": [{"name": "dc", "evpn": {"mac-vrf-site-of-origin": soo}}]
+        }
+    }
+
+
+def change_soo(pe, soo):
+    """The MAC-VRF site of origin of the domain, the one of all its bridge
+    domains, set to soo ("<AS>:<number>"), or removed for an empty soo."""
     if soo:
-        soo_cmd_str += soo
+        global_admin, local_admin = soo.split(":")
+        edit_ok(pe, "merge", ROOT, soo_data(int(global_admin), int(local_admin)))
     else:
-        soo_cmd_str = "no " + soo_cmd_str
-    pe.vtysh_cmd(
-        """
-        configure terminal
-        router bgp 65000
-        address-family l2vpn evpn
-         {}
-        """.format(
-            soo_cmd_str
-        )
+        edit_ok(pe, "remove", DOMAIN + "/evpn/mac-vrf-site-of-origin")
+
+
+def soo_is(pe, soo, vni):
+    "bgpd's site of origin of the L2VNI vni is soo."
+    return get_bgp_l2vni_fields(pe, vni)[2] == soo
+
+
+def change_soo_refused(pe):
+    """A site of origin with an AS of the 2-octet AS encoding that does not
+    fit in 2 octets: mgmtd refuses the edit and its running configuration
+    of the domain stays. bgpd's site of origin is for the caller to check.
+    The refusal's text is libyang's and not checked."""
+    before = datastore(pe, "running", DOMAIN)
+    lines = [
+        "/!md-cli",
+        "edit-config exclusive",
+        "edit merge %s %s"
+        % (ROOT, json.dumps(soo_data(65536, 1), separators=(",", ":"))),
+        "commit",
+        "quit-config",
+    ]
+    _, out = vtysh_lines(pe, lines)
+    after = datastore(pe, "running", DOMAIN)
+    assert after == before, "%s: the SoO edit was taken: %s -> %s\n%s" % (
+        pe.name,
+        before,
+        after,
+        out,
     )
-    bgp_l2vni = get_bgp_l2vni_fields(pe, vni)
-    l2vni_soo = bgp_l2vni[2]
-    return l2vni_soo == soo
 
 
 def get_evpn_rt_json_str(vni, rd, oip=None, mac=None, ip=None):
@@ -626,7 +654,8 @@ def test_macvrf_soo():
     assert res[1] == True, assertmsg.format(host2_neigh_rt_str, *l2vni_parms)
 
     step("Add valid SoO config to pe2")
-    test_f = partial(change_soo, pe2, soo, l2vni)
+    change_soo(pe2, soo)
+    test_f = partial(soo_is, pe2, soo, l2vni)
     _, res = topotest.run_and_expect(test_f, True, count=10, wait=1)
     assertmsg = "soo '{}' not properly applied on {}".format(soo, pe2.name)
     assert res == True, assertmsg
@@ -650,10 +679,13 @@ def test_macvrf_soo():
     assert res[1] == True, assertmsg.format(pe2_imet_rt_str, *l2vni_parms)
 
     step("Test invalid SoO config on pe2")
-    test_f = partial(change_soo, pe2, "1:1:1", l2vni)
-    _, res = topotest.run_and_expect(test_f, False, count=10, wait=1)
-    assertmsg = "soo '1:1:1' should not have been allowed on {}".format(pe2.name)
-    assert res == False, assertmsg
+    # The model has no text form of a site of origin for a malformed
+    # "1:1:1": the closest is a part that does not fit its type.
+    change_soo_refused(pe2)
+    test_f = partial(soo_is, pe2, soo, l2vni)
+    _, res = topotest.run_and_expect(test_f, True, count=10, wait=1)
+    assertmsg = "soo '{}' changed on {} by an invalid SoO".format(soo, pe2.name)
+    assert res == True, assertmsg
 
     step("Test valid SoO applied to host2 routes (mac-only + mac/ip) on pe2")
 
@@ -675,7 +707,8 @@ def test_macvrf_soo():
     assert res[1] == True, assertmsg.format(host2_neigh_rt_str, *l2vni_parms)
 
     step("Add valid SoO to pe1")
-    test_f = partial(change_soo, pe1, soo, l2vni)
+    change_soo(pe1, soo)
+    test_f = partial(soo_is, pe1, soo, l2vni)
     _, res = topotest.run_and_expect(test_f, True, count=10, wait=1)
     assertmsg = "soo '{}' not properly applied on {}".format(soo, pe1.name)
     assert res == True, assertmsg
@@ -710,7 +743,8 @@ def test_macvrf_soo():
     assert res[1] == False, l2vni_assertmsg.format(host2_neigh_rt_str, *l2vni_parms)
 
     step("Remove SoO from pe1")
-    test_f = partial(change_soo, pe1, "", l2vni)
+    change_soo(pe1, "")
+    test_f = partial(soo_is, pe1, "", l2vni)
     _, res = topotest.run_and_expect(test_f, True, count=10, wait=1)
     assertmsg = "soo '{}' not properly removed from {}".format(soo, pe1.name)
     assert res == True, assertmsg
@@ -744,7 +778,8 @@ def test_macvrf_soo():
     assert res[1] == True, assertmsg.format(host2_neigh_rt_str, *l2vni_parms)
 
     step("Remove SoO from pe2")
-    test_f = partial(change_soo, pe2, "", l2vni)
+    change_soo(pe2, "")
+    test_f = partial(soo_is, pe2, "", l2vni)
     _, res = topotest.run_and_expect(test_f, True, count=10, wait=1)
     assertmsg = "soo '{}' not properly removed from {}".format(soo, pe2.name)
     assert res == True, assertmsg
