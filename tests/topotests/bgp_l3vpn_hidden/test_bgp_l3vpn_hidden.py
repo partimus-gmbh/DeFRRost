@@ -106,6 +106,37 @@ def teardown_module(mod):
     tgen.stop_topology()
 
 
+def empty_vpn_table(router, cmd):
+    """A check: router answers cmd with the VPN table of its default instance
+    and the table is empty. That reply is {} alone, which is also what
+    vtysh_cmd(isjson=True) makes of output that is no JSON and what a hidden
+    default instance answers: the raw reply must be JSON, and the default
+    instance must be one bgpd shows (show bgp vrfs leaves out a hidden one)."""
+
+    def json_reply(command):
+        reply = router.vtysh_cmd(command)
+        try:
+            return json.loads(reply), None
+        except ValueError:
+            return None, "no JSON from %s: %r" % (command, reply)
+
+    def check():
+        out, error = json_reply(cmd)
+        if error:
+            return error
+        if out != {}:
+            return "not an empty table: %s" % out
+        instances, error = json_reply("show bgp vrfs json")
+        if error:
+            return error
+        vrfs = instances.get("vrfs") if isinstance(instances, dict) else None
+        if not isinstance(vrfs, dict) or "default" not in vrfs:
+            return "no default instance among %s" % instances
+        return None
+
+    return check
+
+
 def check_bgp_convergence(step=None):
     """
         out was generated using
@@ -148,15 +179,13 @@ def check_bgp_convergence(step=None):
                 CWD, f"{rname}/show_bgp_ipv{ipv}_{safi}{step_suffix}.json"
             )
             expected = json.loads(open(reffile).read())
-            exact = not expected  # exact match if json is void (ie. {})
             cmd = f"show bgp ipv{ipv} {safi} json"
-            test_func = functools.partial(
-                topotest.router_json_cmp,
-                router,
-                cmd,
-                expected,
-                exact=exact,
-            )
+            if expected:
+                test_func = functools.partial(
+                    topotest.router_json_cmp, router, cmd, expected
+                )
+            else:
+                test_func = empty_vpn_table(router, cmd)
             _, res = topotest.run_and_expect(test_func, None, count=120, wait=1)
             assertmsg = f"BGP did not converge. Error on {rname} {cmd}"
             assert res is None, assertmsg

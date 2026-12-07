@@ -233,19 +233,21 @@ def expect(check, what, count=60, wait=1):
 
 
 def vtysh_json(router, cmd):
-    """The JSON of cmd at router; None where the reply is none ("% bgpd
-    unavailable" is no empty table, a check that reads None fails)."""
+    """The JSON object of cmd at router; None where the reply is no JSON
+    object (no output, "% bgpd unavailable"): no answer is no empty table,
+    a check that reads None fails."""
     try:
-        return json.loads(router.vtysh_cmd(cmd) or "{}")
+        out = json.loads(router.vtysh_cmd(cmd))
     except ValueError:
         return None
+    return out if isinstance(out, dict) else None
 
 
 def evpn_keys(router, rd):
     """The RT-5 keys under rd in router's EVPN table, sorted; None where bgpd
-    did not answer."""
+    did not answer (the table's answer counts its prefixes, numPrefix)."""
     out = vtysh_json(router, "show bgp l2vpn evpn route type prefix json")
-    if out is None:
+    if out is None or "numPrefix" not in out:
         return None
     entry = out.get(rd)
     if not isinstance(entry, dict):
@@ -254,11 +256,18 @@ def evpn_keys(router, rd):
 
 
 def vpn_table(router):
-    "{RD: {prefix: paths}} of router's IPv4 VPN table; None where bgpd did not answer."
+    """{RD: {prefix: paths}} of router's IPv4 VPN table; None where bgpd did
+    not answer. MARK's VPN route is in r1's and r2's table from the first
+    test on: a reply without it (a failed show, the {} of a hidden
+    instance) is no answer, not a table without RED."""
     out = vtysh_json(router, "show bgp ipv4 vpn json")
     if out is None:
         return None
-    return out.get("routes", {}).get("routeDistinguishers", {})
+    routes = out.get("routes")
+    table = routes.get("routeDistinguishers") if isinstance(routes, dict) else None
+    if not isinstance(table, dict) or MARK_NET not in table.get(MARK_VPN_RD, {}):
+        return None
+    return table
 
 
 def evpn_at_r2(tgen, routes, present=True):
@@ -320,7 +329,7 @@ def no_rd(tgen, rd):
         for name in ("r1", "r2"):
             table = vpn_table(tgen.gears[name])
             if table is None:
-                return "%s did not answer" % name
+                return "%s gave no VPN table with MARK's route" % name
             if rd in table:
                 return "%s's VPN table names %s: %s" % (name, rd, table[rd])
         return None
@@ -328,25 +337,39 @@ def no_rd(tgen, rd):
     return check
 
 
+MEMTYPES = ("BGP table", "BGP node")
+
+
 def memory_counts(router):
     """How many objects of the memory types "BGP table" and "BGP node"
     router's bgpd holds (show memory bgpd json: {"bgpd": {"bgpd": [...],
     "libfrr": [...]}}, the daemon, then its memory groups); None where bgpd
-    did not answer."""
+    did not answer with both (bgpd always holds tables and nodes)."""
     memory = vtysh_json(router, "show memory bgpd json")
-    if memory is None:
+    groups = (memory or {}).get("bgpd")
+    memtypes = groups.get("bgpd") if isinstance(groups, dict) else None
+    if not isinstance(memtypes, list):
         return None
-    groups = memory.get("bgpd", {})
-    counts = {"BGP table": 0, "BGP node": 0}
-    for memtype in groups.get("bgpd", []) if isinstance(groups, dict) else []:
-        if memtype.get("name") in counts:
-            counts[memtype["name"]] = memtype.get("currentAllocations", 0)
+    counts = {}
+    for memtype in memtypes:
+        if isinstance(memtype, dict) and memtype.get("name") in MEMTYPES:
+            counts[memtype["name"]] = memtype.get("currentAllocations")
+    if sorted(counts) != sorted(MEMTYPES) or not all(counts.values()):
+        return None
     return counts
 
 
 def all_counts(tgen):
-    "memory_counts() of r1 and r2."
-    return {name: memory_counts(tgen.gears[name]) for name in ("r1", "r2")}
+    """memory_counts() of r1 and r2; None where one of them did not answer
+    with both counts or with MARK's VPN route (vpn_table()): the counts are
+    of the state every test starts from, MARK and the session up."""
+    counts = {}
+    for name in ("r1", "r2"):
+        router = tgen.gears[name]
+        counts[name] = memory_counts(router)
+        if counts[name] is None or vpn_table(router) is None:
+            return None
+    return counts
 
 
 def settled_counts(tgen):
@@ -358,7 +381,7 @@ def settled_counts(tgen):
         reads.append(all_counts(tgen))
         last = reads[-3:]
         if len(last) == 3 and last[0] == last[1] == last[2]:
-            if all(last[0].values()):
+            if last[0] is not None:
                 return None
         return "the counts move: %s" % last
 
@@ -376,6 +399,8 @@ def counts_are(tgen, want):
 
     def check():
         got = all_counts(tgen)
+        if got is None:
+            return "r1 or r2 did not answer with both counts and MARK's VPN route"
         return None if got == want else "bgpd holds %s, not %s" % (got, want)
 
     return check
@@ -437,8 +462,14 @@ def vrf_l3vni(r1, vrf, want):
     "A check: bgpd runs the instance of vrf with the L3VNI want (None: no instance)."
 
     def check():
-        out = r1.vtysh_cmd("show bgp vrfs %s json" % vrf, isjson=True)
-        got = out.get(vrf, {}).get("l3vni") if out.get(vrf) else None
+        # all instances: the reply names MARK's, so an answer is told from
+        # none (the reply for one instance that is not there is {})
+        out = vtysh_json(r1, "show bgp vrfs json")
+        vrfs = (out or {}).get("vrfs")
+        if not isinstance(vrfs, dict) or "MARK" not in vrfs:
+            return "bgpd did not answer with its instances: %s" % out
+        entry = vrfs.get(vrf)
+        got = entry.get("l3vni") if isinstance(entry, dict) else None
         return None if got == want else "instance of %s: l3vni %s" % (vrf, got)
 
     return check
@@ -451,17 +482,17 @@ def nothing_of_red_at_r1(r1):
 
     def check():
         instances = vtysh_json(r1, "show bgp vrf all json")
-        if instances is None or "RED" in instances:
+        if instances is None or "MARK" not in instances or "RED" in instances:
             return "bgpd's instances: %s" % sorted(instances or {})
         table = vpn_table(r1)
         if table is None:
-            return "r1 did not answer for its VPN table"
+            return "r1 gave no VPN table with MARK's route"
         for rd, prefixes in table.items():
             left = [p for p in prefixes if p in (RED_NET + "/24", EXTRA + "/24")]
             if rd == RED_VPN_RD or left:
                 return "r1's VPN table under %s: %s" % (rd, sorted(prefixes))
         evpn = vtysh_json(r1, "show bgp l2vpn evpn route type prefix json")
-        if evpn is None:
+        if evpn is None or "numPrefix" not in evpn:
             return "r1 did not answer for its EVPN table"
         for rd, entry in evpn.items():
             if not isinstance(entry, dict):
@@ -470,8 +501,8 @@ def nothing_of_red_at_r1(r1):
             if rd == RED_AUTO or left:
                 return "r1's EVPN table under %s: %s" % (rd, sorted(entry))
         vnis = vtysh_json(r1, "show evpn vni json")
-        if vnis is None:
-            return "zebra did not answer"
+        if vnis is None or str(MARK_L3VNI) not in vnis:
+            return "zebra did not answer with MARK's VNI: %s" % vnis
         for vni, entry in vnis.items():
             if vni == "4001" or (
                 isinstance(entry, dict) and entry.get("tenantVrf") == "RED"
@@ -514,9 +545,12 @@ def log_since(router, at):
 
 
 def marker_at_r2(tgen):
-    "MARK's default route is at r2 under MARK's auto RD (r1's router-id:4009)."
+    """Whether MARK's default route is at r2 under MARK's auto RD (r1's
+    router-id:4009); None where r2 did not answer."""
     keys = evpn_keys(tgen.gears["r2"], "10.0.0.1:%d" % MARK_L3VNI)
-    return bool(keys) and rt5("0.0.0.0", 0) in keys
+    if keys is None:
+        return None
+    return rt5("0.0.0.0", 0) in keys
 
 
 def mark_label_at_r2(tgen):
@@ -548,14 +582,14 @@ def marker(tgen):
     MARK_LABEL[0] += 1
     edit_ok(r1, "merge", ROOT, {MODULE: {"l3vpn": [mark(True)]}})
     expect(
-        lambda: None if marker_at_r2(tgen) else "no marker",
+        lambda: None if marker_at_r2(tgen) is True else "no marker",
         "the EVPN marker did not reach r2",
         count=90,
     )
     expect(mark_label_at_r2(tgen), "the VPN marker did not reach r2", count=90)
     edit_ok(r1, "merge", ROOT, {MODULE: {"l3vpn": [mark(False)]}})
     expect(
-        lambda: "marker at r2" if marker_at_r2(tgen) else None,
+        lambda: None if marker_at_r2(tgen) is False else "marker at r2 or no answer",
         "the marker stays at r2",
         count=90,
     )
