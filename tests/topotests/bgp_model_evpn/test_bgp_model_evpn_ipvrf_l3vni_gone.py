@@ -16,7 +16,9 @@ goes and comes back, and the route targets and routes it keeps meanwhile:
   routes are withdrawn;
 - the L3VNI gone (its VXLAN device deleted): h1's MAC/IP route of bd100
   goes out again without the L3VNI's label, Router's MAC and route target;
-  back: with them.
+  back: with them;
+- the tunnel IP holds one reference per live VNI (`show bgp martian
+  next-hop`), the L3VNI's going away with it and coming back with it.
 
 r1 has the VRFs RED (L3VNI 4001: vxlan4001 in br4001, the subnet
 10.10.1.0/24 on red1, the bridge domain bd100 with br100 and h1 behind
@@ -31,6 +33,7 @@ The tests run in order and each starts from the state the one before left.
 
 import json
 import os
+import re
 
 import pytest
 from lib import topotest
@@ -405,6 +408,29 @@ def h1_form(tgen, with_l3vni):
     return check
 
 
+def tunnel_ip_count(r1):
+    """The references of r1's tunnel IP 10.0.0.1 in the Tunnel-ip database
+    of `show bgp martian next-hop`, 0 without an entry; None where the
+    section is missing (no answer of bgpd)."""
+    lines = [l.strip() for l in r1.vtysh_cmd("show bgp martian next-hop").splitlines()]
+    if "Tunnel-ip database:" not in lines:
+        return None
+    entry = re.compile(r"^addr: %s, count: (\d+)$" % re.escape(LO["r1"]))
+    for line in lines[lines.index("Tunnel-ip database:") + 1 :]:
+        found = entry.match(line)
+        if found:
+            return int(found.group(1))
+    return 0
+
+
+def tunnel_ip_is(r1, want):
+    def check():
+        got = tunnel_ip_count(r1)
+        return None if got == want else "tunnel IP references %s, not %d" % (got, want)
+
+    return check
+
+
 def bgp_memory(r1):
     """The current allocations of bgpd's BGP node and BGP table (`show
     memory json`: the daemon, its memory groups, each a list of types),
@@ -540,6 +566,23 @@ def test_host_route_without_the_l3vni(tgen):
     vxlan4001(r1, True)
     expect(vrf_l3vni(r1, "RED", 4001), "RED's L3VNI back", count=90)
     expect(h1_form(tgen, True), "with the L3VNI again")
+
+
+def test_tunnel_ip_reference_of_the_l3vni(tgen):
+    """The references of the tunnel IP: one fewer with RED's L3VNI gone,
+    the same again with it back, twice."""
+    r1 = tgen.gears["r1"]
+    red_live(tgen)
+    # bd100, RED and MARK
+    live = 3
+    expect(tunnel_ip_is(r1, live), "the references with RED live")
+    for _ in range(2):
+        vxlan4001(r1, False)
+        expect(vrf_l3vni(r1, "RED", 0), "RED's L3VNI gone")
+        expect(tunnel_ip_is(r1, live - 1), "RED's reference released")
+        vxlan4001(r1, True)
+        expect(vrf_l3vni(r1, "RED", 4001), "RED's L3VNI back", count=90)
+        expect(tunnel_ip_is(r1, live), "RED's reference taken again")
 
 
 def test_memory_leaks(tgen):
