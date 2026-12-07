@@ -11238,10 +11238,8 @@ static int show_bgp_vrfs_detail_common(struct vty *vty, struct bgp *bgp,
 		if (json) {
 			print_bgp_vrfs(bgp, vty, json, type);
 		} else {
-			vty_out(vty, "BGP instance %s VRF id %d\n",
-				bgp->name_pretty,
-				bgp->vrf_id == VRF_UNKNOWN ? -1
-							   : (int)bgp->vrf_id);
+			vty_out(vty, "BGP instance %s VRF id %d\n", bgp->name_pretty,
+				bgp->vrf_id == VRF_UNKNOWN ? -1 : (int)bgp->vrf_id);
 			if (pending)
 				vty_out(vty, "Pending: %s\n", pending);
 			vty_out(vty, "Router Id %pI4\n", &bgp->router_id);
