@@ -273,10 +273,33 @@ def _expect_vpn_rd_counts(router, want, what):
 
 
 def _route_counts(router):
-    uni = _vtysh_json(router, "show bgp ipv4 unicast json").get("routes", {})
-    vpn = _vtysh_json(router, "show bgp ipv4 vpn json").get("routes", {})
-    rds = vpn.get("routeDistinguishers", {}) if isinstance(vpn, dict) else {}
-    return {"unicast": len(uni), "vpn": len(rds.get(RD, {}))}
+    """{"unicast": routes of r1's IPv4 unicast table, "vpn": its IPv4 VPN
+    routes under RD}; None where bgpd did not answer with both tables: a
+    failed show is no empty table. bgpd answers {} for a VPN table without
+    any RD's table."""
+    try:
+        uni = json.loads(router.vtysh_cmd("show bgp ipv4 unicast json"))
+        vpn = json.loads(router.vtysh_cmd("show bgp ipv4 vpn json"))
+    except ValueError:
+        return None
+    routes = uni.get("routes") if isinstance(uni, dict) else None
+    if not isinstance(routes, dict):
+        return None
+    if vpn == {}:
+        rds = {}
+    else:
+        vpn_routes = vpn.get("routes") if isinstance(vpn, dict) else None
+        rds = (
+            vpn_routes.get("routeDistinguishers")
+            if isinstance(vpn_routes, dict)
+            else None
+        )
+        if not isinstance(rds, dict):
+            return None
+    prefixes = rds.get(RD, {})
+    if not isinstance(prefixes, dict):
+        return None
+    return {"unicast": len(routes), "vpn": len(prefixes)}
 
 
 def _networks(remove):

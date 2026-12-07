@@ -281,13 +281,33 @@ def path_nexthops(path):
 
 def bgp_es_vrf(r1):
     """bgpd's segment in VRF RED (show bgp l2vpn evpn es-vrf): (active,
-    the id of its IPv4 next hop group), (False, None) if none. The "vrf"
-    key holds the instance's name_pretty, "VRF RED"."""
+    the id of its IPv4 next hop group), (False, None) if none, None where
+    bgpd did not answer with its list of segments (a failed read is no
+    segment). The "vrf" key holds the instance's name_pretty, "VRF RED"."""
     out = r1.vtysh_cmd("show bgp l2vpn evpn es-vrf %s json" % ESI, isjson=True)
-    for entry in out if isinstance(out, list) else []:
+    if not isinstance(out, list):
+        return None
+    for entry in out:
         if entry.get("vrf") == "VRF RED" and entry.get("esi") == ESI:
             return "active" in entry.get("flags", []), entry.get("ipv4NHG")
     return False, None
+
+
+def group_before_edit(r1):
+    """bgpd's next hop group of the segment in RED, read before an edit for
+    former_group_gone(); fails where bgpd does not answer with the segment
+    and its group: the check after the edit compares with a group read."""
+    read = {}
+
+    def check():
+        es = bgp_es_vrf(r1)
+        if es is None or not es[1]:
+            return "bgpd's segment in RED: %s" % (es,)
+        read["nhg"] = es[1]
+        return None
+
+    expect(check, "no group of the segment before the edit")
+    return read["nhg"]
 
 
 def zebra_host_route(r1):
@@ -336,9 +356,10 @@ def kernel_gateways(r1, route):
 
 
 def former_group_gone(r1, before, now):
-    """None when bgpd's group before an edit (before), unless it is bgpd's
-    group now, is in neither zebra nor the kernel, else where it is."""
-    if before is None or before == now:
+    """None when bgpd's group before an edit (before, group_before_edit()),
+    unless it is bgpd's group now, is in neither zebra nor the kernel, else
+    where it is."""
+    if before == now:
         return None
     group = zebra_nhg(r1, before)
     if group is not None:
@@ -368,7 +389,10 @@ def host_route_through_group(tgen, use, es_active=True, before=None):
     r1 = tgen.gears["r1"]
 
     def check():
-        active, nhg = bgp_es_vrf(r1)
+        es = bgp_es_vrf(r1)
+        if es is None:
+            return "bgpd did not answer with its segments"
+        active, nhg = es
         if active != es_active or not nhg:
             return "the segment in RED at bgpd: active %s, group %s" % (active, nhg)
         path = bgp_host_path(r1)
@@ -409,6 +433,8 @@ def host_route_through_group(tgen, use, es_active=True, before=None):
             return "the kernel reaches h2 via %s: %s" % (gateways, kernel)
         if (evpn_kernel_nexthop_group(r1, nhg) is not None) != use:
             return "bgpd's group %s in the kernel, in use %s" % (nhg, use)
+        if before is None:
+            return None
         return former_group_gone(r1, before, nhg)
 
     return check
@@ -421,7 +447,10 @@ def no_host_route(tgen, before=None):
     r1 = tgen.gears["r1"]
 
     def check():
-        _, nhg = bgp_es_vrf(r1)
+        es = bgp_es_vrf(r1)
+        if es is None:
+            return "bgpd did not answer with its segments"
+        _, nhg = es
         for group in {nhg, before} - {None}:
             if zebra_nhg(r1, group) is not None:
                 return "bgpd's group %s in zebra: %s" % (group, zebra_nhg(r1, group))
@@ -515,7 +544,7 @@ def test_es_host_routes_use_nexthop_group(tgen):
     count = established_count(tgen)
     assert count, "r2 has no count of established sessions"
     for value, use in (("disable", False), ("enable", True), (None, True)):
-        _, before = bgp_es_vrf(r1)
+        before = group_before_edit(r1)
         if value:
             multihoming(r1, {leaf: value})
         else:
@@ -647,7 +676,7 @@ def test_ead_evi_receive(tgen):
     count = established_count(tgen)
     assert count, "r2 has no count of established sessions"
     for value, active in (("disable", True), ("enable", False), (None, False)):
-        _, before = bgp_es_vrf(r1)
+        before = group_before_edit(r1)
         if value:
             multihoming(r1, {leaf: value})
         else:
