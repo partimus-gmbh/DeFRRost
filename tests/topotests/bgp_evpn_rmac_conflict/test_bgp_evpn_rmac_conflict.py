@@ -23,6 +23,9 @@ Zebra on r2 detects the RMAC conflict and logs the warning.
 We verify:
 1. BGP EVPN routes converge on r2.
 2. r2's zebra log contains the RMAC conflict warning.
+
+r1, r2 and rr run bgpd --model: BGP and EVPN are the YANG section of
+their frr.conf, and a change of a test is a commit of the tree.
 """
 
 import os
@@ -43,10 +46,33 @@ from lib.common_config import (
     create_interface_in_kernel,
     shutdown_bringup_interface_in_kernel,
 )
+from lib.mgmt_edit import config_loads_ok, edit_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
+pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
+
+
+def readvertise_ipv4(router, vrfs):
+    """The IPv4 prefix routes of each tenant of vrfs withdrawn and advertised
+    again, as classic 'no advertise ipv4 unicast' and 'advertise ipv4
+    unicast' in the l2vpn evpn family of the VRF: one commit each, as a
+    commit of both changes nothing."""
+    for vrf in vrfs:
+        tenant = "/frr-services:services/l3vpn[name='vrf-{}']".format(vrf)
+        edit_ok(
+            router,
+            "remove",
+            tenant + "/domain[name='dc']/evpn/ip-prefix-routes/ipv4/advertise",
+        )
+        evpn = {"ip-prefix-routes": {"ipv4": {"advertise": "enable"}}}
+        entry = {"name": "vrf-{}".format(vrf), "domain": [{"name": "dc", "evpn": evpn}]}
+        edit_ok(
+            router,
+            "merge",
+            "/frr-services:services",
+            {"frr-services:services": {"l3vpn": [entry]}},
+        )
 
 
 def build_topo(tgen):
@@ -123,7 +149,7 @@ ip link set vxlan-{vrf} up type bridge_slave learning off flood off mcast_flood 
 
     for rname, router in tgen.routers().items():
         logger.info("Loading router %s" % rname)
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     # Initialize all routers.
     tgen.start_router()
@@ -134,6 +160,16 @@ def teardown_module(_mod):
     tgen = get_topogen()
 
     tgen.stop_topology()
+
+
+def test_the_configuration_loads():
+    "frr.conf, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for router in tgen.routers().values():
+        config_loads_ok(router)
 
 
 def test_convergence():
@@ -227,15 +263,7 @@ def test_rmac_conflict_warning():
     r1.cmd_raises("ip link set bridge-101 address {}".format(new_mac))
 
     # Force r1 to re-advertise by toggling advertise ipv4 unicast
-    r1_gear.vtysh_cmd(
-        """
-configure terminal
- router bgp 65000 vrf vrf-101
-  address-family l2vpn evpn
-   no advertise ipv4 unicast
-   advertise ipv4 unicast
-"""
-    )
+    readvertise_ipv4(r1_gear, (101,))
 
     # Wait for r2's zebra to process the changed RMAC and log the warning
     def _check_log():
@@ -295,19 +323,7 @@ def test_shared_mac_no_warning():
         r1.cmd_raises("ip link set bridge-{0} address {1}".format(vrf, shared_mac))
 
     # Clear and re-advertise routes by toggling the address-family
-    r1_gear.vtysh_cmd(
-        """
-configure terminal
- router bgp 65000 vrf vrf-101
-  address-family l2vpn evpn
-   no advertise ipv4 unicast
-   advertise ipv4 unicast
- router bgp 65000 vrf vrf-102
-  address-family l2vpn evpn
-   no advertise ipv4 unicast
-   advertise ipv4 unicast
-"""
-    )
+    readvertise_ipv4(r1_gear, (101, 102))
 
     # Wait for re-convergence
     expected = {
