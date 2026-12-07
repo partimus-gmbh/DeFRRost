@@ -699,6 +699,9 @@ int delete_global_ead_evi_routes(struct bgp *bgp, struct bgpevpn *vpn)
  * Reference: draft-ietf-bess-evpn-pref-df
  */
 
+/* why a fragment has no RD, as the show commands say it */
+#define BGP_EVPN_ES_FRAG_NO_RD "no free RD index"
+
 /*
  * The RD the ES and EAD per ES routes of es_frag go under, NULL while the
  * fragment has no index (none was free, it waits for one): no route of
@@ -2780,8 +2783,11 @@ static void bgp_evpn_es_json_frag_fill(json_object *json_frags,
 	for (ALL_LIST_ELEMENTS_RO(es->es_frag_list, node, es_frag)) {
 		json_frag = json_object_new_object();
 
-		json_object_string_addf(json_frag, "rd", "%pRDP",
-					&es_frag->prd);
+		/* a fragment without an index has no RD: why */
+		if (bgp_evpn_es_frag_rd(es_frag))
+			json_object_string_addf(json_frag, "rd", "%pRDP", &es_frag->prd);
+		else
+			json_object_string_add(json_frag, "rdNone", BGP_EVPN_ES_FRAG_NO_RD);
 		json_object_int_add(json_frag, "eviCount",
 				    listcount(es_frag->es_evi_frag_list));
 
@@ -2796,8 +2802,12 @@ static void bgp_evpn_es_frag_show_detail(struct vty *vty,
 	struct bgp_evpn_es_frag *es_frag;
 
 	for (ALL_LIST_ELEMENTS_RO(es->es_frag_list, node, es_frag)) {
-		vty_out(vty, "  %pRDP EVIs: %d\n", &es_frag->prd,
-			listcount(es_frag->es_evi_frag_list));
+		if (bgp_evpn_es_frag_rd(es_frag))
+			vty_out(vty, "  %pRDP EVIs: %d\n", &es_frag->prd,
+				listcount(es_frag->es_evi_frag_list));
+		else
+			vty_out(vty, "  no RD (%s) EVIs: %d\n", BGP_EVPN_ES_FRAG_NO_RD,
+				listcount(es_frag->es_evi_frag_list));
 	}
 }
 
@@ -2908,9 +2918,11 @@ static void bgp_evpn_es_show_entry(struct vty *vty,
 		json_object *json_types;
 
 		json_object_string_add(json, "esi", es->esi_str);
-		if (es->es_base_frag)
+		if (es->es_base_frag && bgp_evpn_es_frag_rd(es->es_base_frag))
 			json_object_string_addf(json, "rd", "%pRDP",
 						&es->es_base_frag->prd);
+		else if (es->es_base_frag)
+			json_object_string_add(json, "rdNone", BGP_EVPN_ES_FRAG_NO_RD);
 
 		if (CHECK_FLAG(es->flags,
 			       (BGP_EVPNES_LOCAL | BGP_EVPNES_REMOTE))) {
@@ -2948,9 +2960,8 @@ static void bgp_evpn_es_show_entry(struct vty *vty,
 
 		bgp_evpn_es_vteps_str(vtep_str, es, sizeof(vtep_str));
 
-		vty_out(vty, "%-30s %-5s %-21pRDP %-8d %s\n", es->esi_str,
-			type_str,
-			es->es_base_frag ? &es->es_base_frag->prd : NULL,
+		vty_out(vty, "%-30s %-5s %-21pRDP %-8d %s\n", es->esi_str, type_str,
+			es->es_base_frag ? bgp_evpn_es_frag_rd(es->es_base_frag) : NULL,
 			listcount(es->es_evi_list), vtep_str);
 	}
 }
@@ -3029,8 +3040,11 @@ static void bgp_evpn_es_show_entry_detail(struct vty *vty,
 
 		vty_out(vty, "ESI: %s\n", es->esi_str);
 		vty_out(vty, " Type: %s\n", type_str);
-		vty_out(vty, " RD: %pRDP\n",
-			es->es_base_frag ? &es->es_base_frag->prd : NULL);
+		if (es->es_base_frag && !bgp_evpn_es_frag_rd(es->es_base_frag))
+			vty_out(vty, " RD: none, %s\n", BGP_EVPN_ES_FRAG_NO_RD);
+		else
+			vty_out(vty, " RD: %pRDP\n",
+				es->es_base_frag ? &es->es_base_frag->prd : NULL);
 		vty_out(vty, " Originator-IP: %pIA\n", &es->originator_ip);
 		if (CHECK_FLAG(es->flags, BGP_EVPNES_LOCAL))
 			vty_out(vty, " Local ES DF preference: %u\n",
