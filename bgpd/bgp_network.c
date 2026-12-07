@@ -433,10 +433,19 @@ static uint32_t bgp_listener_tcp_mss(const struct bgp_listener *listener)
 	return passive ? min_mss : 0;
 }
 
-/* Called with the privileges raised. */
-static void bgp_listener_tcp_mss_apply(const struct bgp_listener *listener)
+/*
+ * The MSS of listener from the configuration, on its socket when it differs
+ * from the one there. TCP_MAXSEG takes no privileges (bgp_connect() sets
+ * it on a connection's socket without them).
+ */
+static void bgp_listener_tcp_mss_apply(struct bgp_listener *listener)
 {
-	sockopt_tcp_mss_set(listener->fd, bgp_listener_tcp_mss(listener));
+	uint32_t mss = bgp_listener_tcp_mss(listener);
+
+	if (mss == listener->tcp_mss)
+		return;
+	if (sockopt_tcp_mss_set(listener->fd, mss) == 0)
+		listener->tcp_mss = mss;
 }
 
 /*
@@ -451,11 +460,9 @@ void bgp_listeners_tcp_mss_update(const struct bgp *bgp)
 	struct listnode *node;
 	struct bgp_listener *listener;
 
-	frr_with_privs (&bgpd_privs) {
-		for (ALL_LIST_ELEMENTS_RO(bm->listen_sockets, node, listener))
-			if (bgp_listener_serves(listener, bgp))
-				bgp_listener_tcp_mss_apply(listener);
-	}
+	for (ALL_LIST_ELEMENTS_RO(bm->listen_sockets, node, listener))
+		if (bgp_listener_serves(listener, bgp))
+			bgp_listener_tcp_mss_apply(listener);
 }
 
 /*
@@ -1313,8 +1320,8 @@ static int bgp_listener(int sock, struct sockaddr *sa, socklen_t salen,
 		frr_with_privs (&bgpd_privs) {
 			bgp_listener_peer_keys(listener);
 			bgp_listener_range_keys(listener);
-			bgp_listener_tcp_mss_apply(listener);
 		}
+		bgp_listener_tcp_mss_apply(listener);
 		event_add_read(bm->master, bgp_accept, listener, sock, &listener->event);
 		listnode_add(bm->listen_sockets, listener);
 		return 0;
@@ -1355,8 +1362,8 @@ static int bgp_listener(int sock, struct sockaddr *sa, socklen_t salen,
 
 	frr_with_privs (&bgpd_privs) {
 		bgp_listener_peer_keys(listener);
-		bgp_listener_tcp_mss_apply(listener);
 	}
+	bgp_listener_tcp_mss_apply(listener);
 
 	event_add_read(bm->master, bgp_accept, listener, sock, &listener->event);
 	listnode_add(bm->listen_sockets, listener);
