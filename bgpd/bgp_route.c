@@ -15218,7 +15218,7 @@ static int bgp_show_table(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t sa
 				bgp->vrf_id == VRF_UNKNOWN ? -1 : (int)bgp->vrf_id,
 				bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT ? VRF_DEFAULT_NAME
 									    : bgp->name,
-				table->version, &bgp->router_id, bgp->default_local_pref);
+				bgp_table_version(table), &bgp->router_id, bgp->default_local_pref);
 			if (asn_is_plain(bgp->as, bgp->asnotation))
 				vty_out(vty, "%u", bgp->as);
 			else {
@@ -15505,7 +15505,7 @@ static int bgp_show_table(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t sa
 				vty_out(vty,
 					"BGP table version is %" PRIu64
 					", local router ID is %pI4, vrf id ",
-					table->version, &bgp->router_id);
+					bgp_table_version(table), &bgp->router_id);
 				if (bgp->vrf_id == VRF_UNKNOWN)
 					vty_out(vty, "%s", VRFID_NONE_STR);
 				else
@@ -18281,7 +18281,7 @@ static void show_adj_route_header(struct vty *vty, struct peer *peer,
 				  int *header2, json_object *json, bool wide,
 				  bool detail)
 {
-	uint64_t version = table ? table->version : 0;
+	uint64_t version = table ? bgp_table_version(table) : 0;
 
 	if (*header1) {
 		if (json) {
@@ -18451,7 +18451,7 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 			vty_out(vty,
 				"BGP table version is %" PRIu64
 				", local router ID is %pI4, vrf id ",
-				table->version, &bgp->router_id);
+				bgp_table_version(table), &bgp->router_id);
 			if (bgp->vrf_id == VRF_UNKNOWN)
 				vty_out(vty, "%s", VRFID_NONE_STR);
 			else
@@ -18959,7 +18959,7 @@ static int peer_adj_routes(struct vty *vty, struct peer *peer, afi_t afi, safi_t
 	if (use_json) {
 		if (type == bgp_show_adj_route_advertised || type == bgp_show_adj_route_received) {
 			if (header1) {
-				int version = table->version;
+				int version = bgp_table_version(table);
 
 				vty_out(vty, "\"bgpTableVersion\":%d", version);
 				vty_out(vty, ",\"bgpLocalRouterId\":\"%pI4\"", &bgp->router_id);

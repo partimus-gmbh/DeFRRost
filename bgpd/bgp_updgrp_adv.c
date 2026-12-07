@@ -340,7 +340,7 @@ static void subgrp_show_adjq_vty(struct update_subgroup *subgrp,
 				vty_out(vty,
 					"BGP table version is %" PRIu64
 					", local router ID is %pI4\n",
-					table->version, &bgp->router_id);
+					bgp_table_version(table), &bgp->router_id);
 				vty_out(vty, BGP_SHOW_SCODE_HEADER);
 				vty_out(vty, BGP_SHOW_OCODE_HEADER);
 				header1 = 0;
@@ -945,7 +945,7 @@ void subgroup_announce_table(struct update_subgroup *subgrp, struct bgp_table *t
 	 * covers the pathological case where all routes in the table have
 	 * now been deleted.
 	 */
-	subgrp->version = MAX(subgrp->version, table->version);
+	subgrp->version = MAX(subgrp->version, bgp_table_version(table));
 
 	/*
 	 * Start a task to merge the subgroup if necessary.
