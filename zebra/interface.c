@@ -824,8 +824,11 @@ void if_delete_update(struct interface **pifp)
 void if_handle_vrf_change(struct interface *ifp, vrf_id_t vrf_id)
 {
 	vrf_id_t old_vrf_id;
+	bool l3vni_up;
 
 	old_vrf_id = ifp->vrf->vrf_id;
+	/* an SVI serves its L3VNI only in the L3VNI's VRF */
+	l3vni_up = zebra_vxlan_svi_l3vni_up(ifp);
 
 	/* Uninstall connected routes. */
 	if_uninstall_connected(ifp);
@@ -849,6 +852,8 @@ void if_handle_vrf_change(struct interface *ifp, vrf_id_t vrf_id)
 	/* Send out notification on interface VRF change. */
 	/* This is to issue an ADD, if needed. */
 	zebra_interface_vrf_update_add(ifp, old_vrf_id);
+
+	zebra_vxlan_svi_vrf_changed(ifp, l3vni_up);
 
 	/* An SVI in another VRF no longer binds its bridge domain. */
 	zebra_evpn_adv_schedule_if(ifp);

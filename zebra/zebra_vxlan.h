@@ -270,6 +270,13 @@ extern void zebra_vxlan_print_vrf_vni(struct vty *vty, struct zebra_vrf *zvrf,
 extern int zebra_vxlan_svi_up(struct interface *ifp, struct interface *link_if);
 extern int zebra_vxlan_svi_down(struct interface *ifp,
 				struct interface *link_if);
+/*
+ * An SVI moves to another VRF (if_handle_vrf_change()): the L3VNI it serves
+ * is up only while its SVI is in its VRF. zebra_vxlan_svi_l3vni_up() before
+ * the move, zebra_vxlan_svi_vrf_changed() with that after it.
+ */
+extern bool zebra_vxlan_svi_l3vni_up(struct interface *svi);
+extern void zebra_vxlan_svi_vrf_changed(struct interface *svi, bool was_up);
 extern int zebra_vxlan_handle_kernel_neigh_update(struct interface *ifp, struct interface *link_if,
 						  struct ipaddr *ip, struct ethaddr *macaddr,
 						  uint16_t state, bool is_own, bool is_router,

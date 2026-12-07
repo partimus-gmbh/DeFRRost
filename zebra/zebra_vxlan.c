@@ -5542,6 +5542,38 @@ int zebra_vxlan_svi_up(struct interface *ifp, struct interface *link_if)
 	return 0;
 }
 
+static struct interface *svi_bridge(struct interface *svi);
+
+bool zebra_vxlan_svi_l3vni_up(struct interface *svi)
+{
+	struct zebra_if *zif = svi->info;
+
+	if (!zif || (!IS_ZEBRA_IF_VLAN(svi) && !IS_ZEBRA_IF_BRIDGE(svi)))
+		return false;
+	return is_l3vni_oper_up(zl3vni_from_svi(svi, svi_bridge(svi)));
+}
+
+void zebra_vxlan_svi_vrf_changed(struct interface *svi, bool was_up)
+{
+	struct zebra_if *zif = svi->info;
+	struct zebra_l3vni *zl3vni;
+
+	if (!zif || (!IS_ZEBRA_IF_VLAN(svi) && !IS_ZEBRA_IF_BRIDGE(svi)))
+		return;
+	zl3vni = zl3vni_from_svi(svi, svi_bridge(svi));
+	if (!zl3vni)
+		return;
+	if (!zl3vni->svi_if && if_is_operative(svi)) {
+		zl3vni->svi_if = svi;
+		zl3vni->mac_vlan_if = zl3vni_map_to_mac_vlan_if(zl3vni);
+	}
+	if (is_l3vni_oper_up(zl3vni)) {
+		if (!was_up)
+			zebra_vxlan_process_l3vni_oper_up(zl3vni);
+	} else if (was_up)
+		zebra_vxlan_process_l3vni_oper_down(zl3vni);
+}
+
 /*
  * The bridge an SVI svi belongs to: a bridge that is not VLAN-aware is its
  * own SVI, a VLAN device names its bridge as its link (as if_up() and
