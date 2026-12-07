@@ -2476,6 +2476,17 @@ struct interface *zl3vni_map_to_mac_vlan_if(struct zebra_l3vni *zl3vni)
 					 zl3vni->svi_if);
 }
 
+struct interface *zl3vni_anycast_if(const struct zebra_l3vni *zl3vni)
+{
+	struct interface *ifp = zl3vni->mac_vlan_if;
+	const struct zebra_if *zif = ifp ? ifp->info : NULL;
+	const struct interface *svi = zl3vni->svi_if;
+
+	if (!zif || !svi || zif->link != svi || ifp->vrf != svi->vrf || !if_is_operative(ifp))
+		return NULL;
+	return ifp;
+}
+
 void zl3vni_device_map(struct zebra_l3vni *zl3vni)
 {
 	/* the MAC-VLAN is one on the SVI, which comes first */
@@ -2700,7 +2711,7 @@ static inline void zl3vni_get_vrr_rmac(struct zebra_l3vni *zl3vni,
 	if (!is_l3vni_oper_up(zl3vni))
 		return;
 
-	if (zl3vni->mac_vlan_if && if_is_operative(zl3vni->mac_vlan_if))
+	if (zl3vni_anycast_if(zl3vni))
 		memcpy(rmac->octet, zl3vni->mac_vlan_if->hw_addr, ETH_ALEN);
 }
 
@@ -5747,7 +5758,8 @@ void zebra_vxlan_macvlan_up(struct interface *ifp)
 	}
 
 	zl3vni = zl3vni_from_svi(link_ifp, svi_bridge(link_ifp));
-	if (zl3vni) {
+	/* only one in the SVI's VRF gives the anycast MAC */
+	if (zl3vni && ifp->vrf == link_ifp->vrf) {
 		/* associate with macvlan (VRR) interface */
 		zl3vni->mac_vlan_if = ifp;
 
@@ -5755,6 +5767,18 @@ void zebra_vxlan_macvlan_up(struct interface *ifp)
 		if (is_l3vni_oper_up(zl3vni))
 			zebra_vxlan_process_l3vni_oper_up(zl3vni);
 	}
+}
+
+void zebra_vxlan_macvlan_vrf_changed(struct interface *ifp)
+{
+	struct zebra_if *zif = ifp->info;
+
+	if (!zif || !IS_ZEBRA_IF_MACVLAN(ifp) || !zif->link)
+		return;
+	/* as if it went down and came up in its new VRF */
+	zebra_vxlan_macvlan_down(ifp);
+	if (if_is_operative(ifp))
+		zebra_vxlan_macvlan_up(ifp);
 }
 
 static void zl3vni_ifp_ref_cleanup_cb(struct hash_bucket *bucket, void *arg)

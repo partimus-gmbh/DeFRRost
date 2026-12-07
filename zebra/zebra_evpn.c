@@ -649,7 +649,8 @@ static int zvni_map_to_macvlan_ns(struct interface *tmp_if, void *_in_param)
 	if (!zif || zif->zif_type != ZEBRA_IF_MACVLAN)
 		goto done;
 
-	if (zif->link == in_param->svi_if) {
+	/* one in another VRF than the SVI is another tenant's */
+	if (zif->link == in_param->svi_if && tmp_if->vrf == in_param->svi_if->vrf) {
 		in_param->ret_ifp = tmp_if;
 		return ZNS_WALK_STOP;
 	}
@@ -658,7 +659,8 @@ done:
 	return ZNS_WALK_CONTINUE;
 }
 
-/* Map to MAC-VLAN interface corresponding to specified SVI interface.
+/* Map to MAC-VLAN interface corresponding to specified SVI interface: one
+ * that is up and in the SVI's VRF.
  */
 struct interface *zebra_evpn_map_to_macvlan(struct interface *br_if,
 					    struct interface *svi_if)
