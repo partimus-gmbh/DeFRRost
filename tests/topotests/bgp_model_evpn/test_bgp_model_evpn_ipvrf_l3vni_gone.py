@@ -1,0 +1,395 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+An IP-VRF of a model bgpd (r1: zebra, mgmtd, bgpd --model) whose L3VNI
+goes and comes back, and the route targets and routes it keeps meanwhile:
+
+- a format of an automatic route target that is not in effect (manual
+  route targets in both directions) moves no route: r2 receives nothing
+  and r1's imported path stays as it was.
+
+r1 has the VRFs RED (L3VNI 4001: vxlan4001 in br4001, the subnet
+10.10.1.0/24 on red1, the bridge domain bd100 with br100 and h1 behind
+hostbond1) and MARK (L3VNI 4009), the marker: its default route
+announced, seen at r2, withdrawn and seen gone, so everything r1 sent
+before is at r2 (one session, in order). r2 is a classic VTEP with RED
+(L3VNI 4001), which redistributes its connected subnet 10.20.1.0/24 (red2)
+into EVPN, and logs every EVPN NLRI it receives from r1.
+
+The tests run in order and each starts from the state the one before left.
+"""
+
+import json
+import os
+
+import pytest
+from lib import topotest
+from lib.mgmt_edit import edit_ok
+from lib.topogen import Topogen
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+
+ROOT = "/frr-services:services"
+MODULE = "frr-services:services"
+BGP = "/frr-bgp:bgp"
+LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
+H1 = "10.10.100.10"
+RED_NET = "10.10.1.0"
+R2_NET = "10.20.1.0/24"
+RED_AUTO = "10.0.0.1:4001"
+MARK_L3VNI = 4009
+
+BASE = {
+    "frr-bgp:bgp": {
+        "autonomous-system": 65000,
+        "router-id": "10.0.0.1",
+        "neighbor-defaults": {
+            "timers": {"connect-retry": 1},
+            "address-family": {
+                "ipv4-unicast": {"admin-state": "disable"},
+                "l2vpn-evpn": {"admin-state": "enable"},
+            },
+        },
+        "neighbor": [{"address": "192.168.1.2", "remote-as": 65000}],
+    }
+}
+
+# the tenant's BGP: its connected subnets as routes of the VRF
+REDISTRIBUTE = {
+    "address-family": {"ipv4-unicast": {"redistribute": [{"protocol": "connected"}]}}
+}
+
+
+def rt5(net, plen=24):
+    "The key of the RT-5 of net (prefixevpn_prefix2str(), lib/prefix.c)."
+    return "[5]:[0]:[%d]:[%s]" % (plen, net)
+
+
+def advertise(extra=None):
+    "ip-prefix-routes with IPv4 advertise and the leaves of extra."
+    family = {"advertise": "enable"}
+    family.update(extra or {})
+    return {"ip-prefix-routes": {"ipv4": family}}
+
+
+def tenant(name, l3vni, evpn=None, bgp=None, vpls=None):
+    ipvrf = {"l3vni": l3vni}
+    ipvrf.update(evpn or {})
+    entry = {"name": name, "domain": [{"name": "dc", "evpn": ipvrf}]}
+    if bgp:
+        entry["frr-bgp:bgp"] = bgp
+    if vpls:
+        entry["vpls"] = vpls
+    return entry
+
+
+def bd100():
+    return [{"name": "bd100", "domain": [{"name": "dc", "evpn": {"vni": 100}}]}]
+
+
+def mark(on):
+    "The tenant MARK, its default route on or off."
+    value = "enable" if on else "disable"
+    return tenant(
+        "MARK",
+        MARK_L3VNI,
+        {"ip-prefix-routes": {"ipv4": {"originate-default-route": value}}},
+    )
+
+
+def red(evpn=None):
+    "RED with bd100, its IP-VRF advertising, with the leaves of evpn."
+    ipvrf = advertise()
+    ipvrf.update(evpn or {})
+    return tenant("RED", 4001, ipvrf, REDISTRIBUTE, bd100())
+
+
+def services(*tenants):
+    "The domain dc, tenants and MARK with its default route off."
+    return {
+        MODULE: {
+            "domain": [{"name": "dc", "transport": ["vxlan"]}],
+            "l3vpn": list(tenants) + [mark(False)],
+        }
+    }
+
+
+def add_vrf(router, vrf, table):
+    router.cmd_raises("ip link add %s type vrf table %d" % (vrf, table))
+    router.cmd_raises("ip link set %s up" % vrf)
+
+
+def add_vxlan(router, vni):
+    "The VXLAN device vxlan<vni>, up in the bridge br<vni>."
+    router.cmd_raises(
+        "ip link add vxlan%d type vxlan id %d dstport 4789 local %s nolearning"
+        % (vni, vni, LO[router.name])
+    )
+    router.cmd_raises("ip link set vxlan%d master br%d addrgenmode none" % (vni, vni))
+    router.cmd_raises("ip link set vxlan%d up" % vni)
+
+
+def add_l3vni(router, vni, vrf):
+    "The L3VNI vni of vrf: VXLAN device vxlan<vni> in the bridge br<vni>, the SVI."
+    router.cmd_raises("ip link add br%d type bridge" % vni)
+    router.cmd_raises("ip link set br%d master %s" % (vni, vrf))
+    router.cmd_raises("ip link set br%d up" % vni)
+    add_vxlan(router, vni)
+
+
+def add_subnet(router, name, vrf, address):
+    "A dummy device name in vrf with address: a connected subnet of the VRF."
+    router.cmd_raises("ip link add %s type dummy" % name)
+    router.cmd_raises("ip link set %s master %s" % (name, vrf))
+    router.cmd_raises("ip addr add %s dev %s" % (address, name))
+    router.cmd_raises("ip link set %s up" % name)
+
+
+def build_topo(tgen):
+    "r1 and r2 on s1, h1 behind r1."
+    switch = tgen.add_switch("s1")
+    for name in ("r1", "r2"):
+        tgen.add_router(name)
+        switch.add_link(tgen.gears[name])
+    tgen.add_host("h1", "%s/24" % H1, "via 10.10.100.1")
+    switch = tgen.add_switch("s-h1")
+    switch.add_link(tgen.gears["r1"])
+    switch.add_link(tgen.gears["h1"])
+
+
+@pytest.fixture(scope="module")
+def tgen(request):
+    "Setup/Teardown the environment and provide tgen argument to tests"
+    if not topotest.platform_has_evpn():
+        pytest.skip("platform does not support EVPN")
+    tgen = Topogen(build_topo, request.module.__name__)
+    tgen.start_topology()
+    for name in ("r1", "r2"):
+        router = tgen.gears[name]
+        add_vrf(router, "RED", 10)
+        add_vrf(router, "BLUE", 20)
+        add_l3vni(router, 4001, "RED")
+        add_l3vni(router, 4002, "BLUE")
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    add_vrf(r1, "MARK", 90)
+    add_l3vni(r1, 4009, "MARK")
+    add_subnet(r1, "red1", "RED", "10.10.1.1/24")
+    add_subnet(r2, "red2", "RED", "10.20.1.1/24")
+    r1.cmd_raises("ip link add br100 type bridge")
+    r1.cmd_raises("ip link set br100 master RED")
+    r1.cmd_raises("ip addr add 10.10.100.1/24 dev br100")
+    r1.cmd_raises("ip link set br100 up")
+    add_vxlan(r1, 100)
+    r1.cmd_raises("ip link add hostbond1 type bond mode active-backup")
+    r1.cmd_raises("ip link set r1-eth1 down")
+    r1.cmd_raises("ip link set r1-eth1 master hostbond1")
+    r1.cmd_raises("ip link set hostbond1 master br100")
+    r1.cmd_raises("ip link set hostbond1 up")
+    r1.cmd_raises("ip link set r1-eth1 up")
+    r1.load_frr_config(
+        os.path.join(CWD, "ipvrf_l3vni_gone/r1/frr.conf"),
+        extra_daemons=[("bgpd", "--model")],
+    )
+    r2.load_frr_config(os.path.join(CWD, "ipvrf_l3vni_gone/r2/frr.conf"))
+    tgen.start_router()
+    yield tgen
+    tgen.stop_topology()
+
+
+def expect(check, what, count=60, wait=1):
+    "Run check until it answers None (topotest.run_and_expect()), else fail."
+    _, result = topotest.run_and_expect(check, None, count=count, wait=wait)
+    assert result is None, "%s: %s" % (what, result)
+
+
+#
+# what the routers show
+#
+
+
+def vtysh_json(router, cmd, daemon=None):
+    """The JSON object of cmd at router; None where the reply is no JSON
+    object (no output, "% bgpd unavailable"): no answer is no empty table,
+    a check that reads None fails."""
+    try:
+        out = json.loads(router.vtysh_cmd(cmd, daemon=daemon))
+    except ValueError:
+        return None
+    return out if isinstance(out, dict) else None
+
+
+def r1_rds(tgen, kind, key):
+    """The RDs under which r2's EVPN table has r1's route key of type kind
+    (r2's own RDs are 10.0.0.2:N), sorted; None where r2's bgpd did not
+    answer (its answer counts its prefixes, numPrefix)."""
+    out = vtysh_json(tgen.gears["r2"], "show bgp l2vpn evpn route type %s json" % kind)
+    if out is None or "numPrefix" not in out:
+        return None
+    return sorted(
+        rd
+        for rd, entry in out.items()
+        if isinstance(entry, dict)
+        and not rd.startswith(LO["r2"] + ":")
+        and key in entry
+    )
+
+
+def rt5_rds(tgen, net, want, plen=24):
+    "A check: r1's RT-5 of net is at r2 under exactly the RDs want."
+
+    def check():
+        got = r1_rds(tgen, "prefix", rt5(net, plen))
+        if got is None:
+            return "no answer of r2's bgpd"
+        return None if got == sorted(want) else "RT-5 of %s under %s" % (net, got)
+
+    return check
+
+
+def check_session(tgen):
+    out = vtysh_json(tgen.gears["r2"], "show bgp neighbors 192.168.1.1 json") or {}
+    state = out.get("192.168.1.1", {}).get("bgpState")
+    return None if state == "Established" else "r2 to r1: %s" % state
+
+
+def backend(r1, present=True):
+    def check():
+        out = r1.vtysh_cmd("show mgmt backend-adapter all")
+        return None if ("bgpd" in out) == present else "bgpd backend: %s" % out
+
+    return check
+
+
+def put(r1, tree):
+    "The services tree becomes tree."
+    edit_ok(r1, "replace", ROOT, tree)
+
+
+def log_length(router):
+    "The length of bgpd's log of router, to read what comes after."
+    return len(router.run("cat %s/bgpd.log" % router.gearlogdir))
+
+
+def log_since(router, at):
+    "The lines of bgpd's log of router from the length at on."
+    return router.run("cat %s/bgpd.log" % router.gearlogdir)[at:].splitlines()
+
+
+def marker_rds(tgen):
+    """The RDs under which MARK's default route is at r2 (r1's router-id:
+    4009), None where r2's bgpd did not answer."""
+    rds = r1_rds(tgen, "prefix", rt5("0.0.0.0", 0))
+    if rds is None:
+        return None
+    return [rd for rd in rds if rd.endswith(":%d" % MARK_L3VNI)]
+
+
+def marker(tgen):
+    """MARK's default route announced, seen at r2, withdrawn, seen gone:
+    what r1 sent before is at r2 (one session, in order)."""
+    r1 = tgen.gears["r1"]
+    expect(lambda: check_session(tgen), "no session before the marker", count=90)
+    edit_ok(r1, "merge", ROOT, {MODULE: {"l3vpn": [mark(True)]}})
+    expect(
+        lambda: None if marker_rds(tgen) else "no marker: %s" % marker_rds(tgen),
+        "the marker did not reach r2",
+        count=90,
+    )
+    edit_ok(r1, "merge", ROOT, {MODULE: {"l3vpn": [mark(False)]}})
+    expect(
+        lambda: None if marker_rds(tgen) == [] else "marker: %s" % marker_rds(tgen),
+        "the marker stays at r2",
+        count=90,
+    )
+
+
+def nlri_counts(lines, rd, key):
+    """The announcements and withdrawals of the EVPN route key under rd in
+    lines (bgp_debug_rdpfxpath2str(): "rcvd RD <rd> <prefix> ...", a
+    withdrawal "rcvd UPDATE about RD <rd> <prefix> ... -- withdrawn")."""
+    text = "RD %s %s " % (rd, key)
+    announced = sum(1 for line in lines if (" rcvd " + text) in line)
+    withdrawn = sum(
+        1
+        for line in lines
+        if ("rcvd UPDATE about " + text) in line and "-- withdrawn" in line
+    )
+    return announced, withdrawn
+
+
+def r1_imported(r1):
+    """The lastUpdate epoch of the path of r2's subnet in r1's RED, None
+    where r1 has none or bgpd did not answer."""
+    out = vtysh_json(r1, "show bgp vrf RED ipv4 unicast %s json" % R2_NET)
+    paths = (out or {}).get("paths") or []
+    if len(paths) != 1:
+        return None
+    return paths[0].get("lastUpdate", {}).get("epoch")
+
+
+#
+# the tests
+#
+
+
+def test_base_instance_and_session(tgen):
+    "RED with bd100: its subnet at r2, r2's subnet in r1's RED."
+    r1 = tgen.gears["r1"]
+    expect(backend(r1), "bgpd is no backend")
+    edit_ok(r1, "merge", BGP, BASE)
+    put(r1, services(red()))
+    expect(lambda: check_session(tgen), "no session", count=90)
+    expect(rt5_rds(tgen, RED_NET, [RED_AUTO]), "RED's subnet at r2", count=90)
+    expect(
+        lambda: None if r1_imported(r1) else "r2's subnet not in r1's RED",
+        "r1 imports r2's subnet",
+    )
+
+
+def test_automatic_route_target_format_not_in_effect(tgen):
+    """A manual route target in each direction, then the RFC 8365 format of
+    both automatic route targets, which are not in effect: r2 receives
+    nothing of RED's subnet between two markers, and r1's path of r2's
+    subnet is the one it had (no import again)."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+
+    def rts(fmt=None):
+        imp = {"as2": [{"global-admin": 65000, "local-admin": 4001}]}
+        exp = {"as2": [{"global-admin": 65000, "local-admin": 901}]}
+        if fmt:
+            imp["auto-route-target-format"] = fmt
+            exp["auto-route-target-format"] = fmt
+        return {"route-target": {"import": imp, "export": exp}}
+
+    put(r1, services(red(rts())))
+    expect(
+        lambda: None if r1_imported(r1) else "r2's subnet not in r1's RED",
+        "r1 imports r2's subnet by the manual route target",
+    )
+    before = r1_imported(r1)
+    marker(tgen)
+    at = log_length(r2)
+    put(r1, services(red(rts("rfc8365"))))
+    marker(tgen)
+    got = nlri_counts(log_since(r2, at), RED_AUTO, rt5(RED_NET))
+    assert got == (0, 0), "r2 received RED's subnet %s times (announced, withdrawn)" % (
+        got,
+    )
+    assert r1_imported(r1) == before, "r1 imported r2's subnet again: %s, was %s" % (
+        r1_imported(r1),
+        before,
+    )
+    put(r1, services(red()))
+    expect(rt5_rds(tgen, RED_NET, [RED_AUTO]), "RED's subnet")
+
+
+def test_memory_leaks(tgen):
+    if not tgen.is_memleak_enabled():
+        pytest.skip("Memory leak test/report is disabled")
+    tgen.report_memory_leaks()
