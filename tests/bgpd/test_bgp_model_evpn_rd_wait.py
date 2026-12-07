@@ -15,6 +15,10 @@ CASES = [
     "a configured RD of another router-id claims nothing",
     "the router-id moves the RD onto the fragment's index: blocked",
     "the fragment's release gives the index to the bridge domain, no commit in between",
+    "a second ES fragment holds another index",
+    "the RD edited onto the second fragment's index: blocked",
+    "the router-id moves the RD off every index: no conflict",
+    "a bridge domain whose RD uses no index waits for none: the release wakes nobody",
 ]
 
 for case in CASES:
