@@ -3722,6 +3722,51 @@ static const struct lyd_node **evpn_instances(const struct lyd_node *services, u
 	return insts;
 }
 
+/* The steps of the last walk of evpn_rd_taken(), for bgp_model_evpn_rd_walk_steps(). */
+static size_t evpn_rd_walk_steps;
+
+size_t bgp_model_evpn_rd_walk_steps(void)
+{
+	return evpn_rd_walk_steps;
+}
+
+/*
+ * A configured ipv4 RD of the router-id router_id that is the automatic RD
+ * of an index (router-id:index): rds (configured) and indexes (automatic)
+ * are sorted (vpn_rd_cmp(), vpn_label_cmp()), so the RDs of the router-id
+ * are one run of rds in the order of their numbers, and one walk over that
+ * run and indexes finds the lowest such number, with the first instance of
+ * that index in the order of the tree. True with its places in *rd_at and
+ * *index_at.
+ */
+static bool evpn_rd_taken(const struct vpn_user *rds, const struct vpn_user *indexes,
+			  struct in_addr router_id, size_t *rd_at, size_t *index_at)
+{
+	size_t i = 0, j = 0;
+
+	evpn_rd_walk_steps = 0;
+	/* the run of the router-id's RDs: its first */
+	while (i < darr_len(rds) &&
+	       (rds[i].rd.type != BGP_MODEL_RD_IPV4 || rds[i].rd.admin != router_id.s_addr)) {
+		evpn_rd_walk_steps++;
+		i++;
+	}
+	while (i < darr_len(rds) && j < darr_len(indexes) && rds[i].rd.type == BGP_MODEL_RD_IPV4 &&
+	       rds[i].rd.admin == router_id.s_addr) {
+		evpn_rd_walk_steps++;
+		if (indexes[j].label < rds[i].rd.number) {
+			j++;
+		} else if (indexes[j].label > rds[i].rd.number) {
+			i++;
+		} else {
+			*rd_at = i;
+			*index_at = j;
+			return true;
+		}
+	}
+	return false;
+}
+
 /*
  * The RDs of the EVPN instances of the tree (MAC-VRFs and IP-VRFs, of the
  * one domain), in this order:
@@ -3735,7 +3780,8 @@ static const struct lyd_node **evpn_instances(const struct lyd_node *services, u
  *   that zebra gives, the conflict is bgpd's at runtime, no rule.
  * Of several values shared, the lowest is named, with the first two
  * instances in the order of the tree. A swap of indexes between two
- * instances in one commit is no conflict: the final tree counts.
+ * instances in one commit is no conflict: the final tree counts. The last
+ * check is one walk over the two sorted arrays (evpn_rd_taken()).
  */
 static int evpn_rds_validate(const struct lyd_node *services, const struct lyd_node *base,
 			     char *errmsg, size_t errmsg_len)
@@ -3746,7 +3792,6 @@ static int evpn_rds_validate(const struct lyd_node *services, const struct lyd_n
 	struct bgp_model_rd rd = {};
 	struct in_addr router_id = {};
 	uint32_t *vnis = NULL, rd_index;
-	bool has_router_id = false;
 	int ret = NB_OK;
 	size_t i, j;
 
@@ -3794,22 +3839,13 @@ static int evpn_rds_validate(const struct lyd_node *services, const struct lyd_n
 	}
 	if (ret == NB_OK && bgp_model_written_itself(base, "router-id")) {
 		yang_dnode_get_ipv4(&router_id, base, "router-id");
-		has_router_id = true;
-	}
-	/* sorted by now: the lowest configured RD first, then the lowest index */
-	for (i = 0; has_router_id && ret == NB_OK && i < darr_len(rds); i++) {
-		if (rds[i].rd.type != BGP_MODEL_RD_IPV4 || rds[i].rd.admin != router_id.s_addr)
-			continue;
-		for (j = 0; j < darr_len(indexes); j++) {
-			if (indexes[j].label != rds[i].rd.number)
-				continue;
+		if (evpn_rd_taken(rds, indexes, router_id, &i, &j)) {
 			vpn_rd_text(&rds[i].rd, value, sizeof(value));
 			evpn_instance_label(rds[i].inst, first, sizeof(first));
 			evpn_instance_label(indexes[j].inst, second, sizeof(second));
 			snprintfrr(errmsg, errmsg_len, "rd %s of %s is the automatic RD of %s: %s",
 				   value, first, second, BGP_MODEL_EVPN_AUTO_RD_TAKEN);
 			ret = NB_ERR_VALIDATION;
-			break;
 		}
 	}
 	darr_free(rds);
