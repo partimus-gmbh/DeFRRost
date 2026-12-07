@@ -1284,6 +1284,8 @@ struct bgp_interface {
 };
 
 DECLARE_HOOK(bgp_inst_delete, (struct bgp *bgp), (bgp));
+/* the instance is freed: no reader may keep its address any longer */
+DECLARE_HOOK(bgp_inst_free, (struct bgp *bgp), (bgp));
 DECLARE_HOOK(bgp_inst_config_write,
 		(struct bgp *bgp, struct vty *vty),
 		(bgp, vty));

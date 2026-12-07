@@ -58,6 +58,8 @@ static int bmp_route_update_bgpbmp(struct bmp_targets *bt, afi_t afi, safi_t saf
 				   struct bgp_path_info *new_route);
 static void bmp_send_all_bgp(struct peer *peer, bool down);
 static struct bmp_imported_bgp *bmp_imported_bgp_find(struct bmp_targets *bt, char *name);
+static bool bmp_bgp_deleted(struct bgp *bgp);
+static struct bgp *bmp_imported_bgp_instance(const struct bmp_imported_bgp *bib);
 static void bmp_stats_per_instance(struct bgp *bgp, struct bmp_targets *bt);
 static void bmp_bgp_peer_vrf(struct bmp_bgp_peer *bbpeer, struct bgp *bgp);
 
@@ -752,7 +754,7 @@ static int bmp_send_peerup(struct bmp *bmp)
 
 	bmp_send_peerup_per_instance(bmp, bmp->targets->bgp);
 	frr_each (bmp_imported_bgps, &bmp->targets->imported_bgps, bib) {
-		bgp = bgp_lookup_by_name(bib->name);
+		bgp = bmp_imported_bgp_instance(bib);
 		if (bgp)
 			bmp_send_peerup_per_instance(bmp, bgp);
 	}
@@ -788,7 +790,7 @@ static int bmp_send_peerup_vrf(struct bmp *bmp)
 
 	frr_each (bmp_targets, &bmpbgp->targets, bt) {
 		frr_each (bmp_imported_bgps, &bt->imported_bgps, bib) {
-			bgp = bgp_lookup_by_name(bib->name);
+			bgp = bmp_imported_bgp_instance(bib);
 			if (!bgp)
 				continue;
 			bmp_send_peerup_vrf_per_instance(bmp, &bib->vrf_state, bgp);
@@ -935,6 +937,9 @@ static int bmp_mirror_packet(struct peer_connection *connection, uint8_t type, b
 			bmp_open_save_dir(bbpeer->open_rx, peer, connection, packet, size,
 					  "received");
 	}
+
+	if (bmp_bgp_deleted(peer->bgp))
+		return 0;
 
 	/*
 	 * mirrorq is per-VRF (per bmp_bgp) and is shared by all targets
@@ -1179,7 +1184,7 @@ static void bmp_adj_in_ensure(struct bmp_targets *bt, afi_t afi, safi_t safi)
 		bmp_adj_in_refresh_bgp(bt->bgp, afi, safi);
 
 	frr_each (bmp_imported_bgps, &bt->imported_bgps, bib) {
-		bgp = bgp_lookup_by_name(bib->name);
+		bgp = bmp_imported_bgp_instance(bib);
 		if (!bgp)
 			continue;
 		if (!bmp_prepolicy_covers(bgp, afi, safi, bt))
@@ -1196,7 +1201,7 @@ static void bmp_adj_in_release(struct bmp_targets *bt, afi_t afi, safi_t safi)
 		bmp_adj_in_release_bgp(bt->bgp, afi, safi);
 
 	frr_each (bmp_imported_bgps, &bt->imported_bgps, bib) {
-		bgp = bgp_lookup_by_name(bib->name);
+		bgp = bmp_imported_bgp_instance(bib);
 		if (!bgp)
 			continue;
 		bmp_adj_in_release_bgp(bgp, afi, safi);
@@ -1517,10 +1522,8 @@ static struct bgp *bmp_get_next_bgp(struct bmp_targets *bt, struct bgp *bgp, afi
 	if (bgp == NULL || bgp == bt->bgp)
 		get_first = true;
 	frr_each (bmp_imported_bgps, &bt->imported_bgps, bib) {
-		bgp_inst = bgp_lookup_by_name(bib->name);
-		/* an instance being deleted is not walked: bmp_targets_monitors() */
-		if (get_first && bgp_inst && bib->bgp_request_sync[afi][safi] &&
-		    !CHECK_FLAG(bgp_inst->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+		bgp_inst = bmp_imported_bgp_instance(bib);
+		if (get_first && bgp_inst && bib->bgp_request_sync[afi][safi])
 			return bgp_inst;
 		if (bgp_inst == bgp)
 			get_first = true;
@@ -1579,6 +1582,9 @@ static void bmp_update_syncro(struct bmp *bmp, afi_t afi, safi_t safi, struct bg
 {
 	struct bmp_imported_bgp *bib;
 
+	if (bgp && bmp_bgp_deleted(bgp))
+		return;
+
 	if (bmp->syncafi == afi && bmp->syncsafi == safi) {
 		bmp_syncpos_reset(bmp, afi);
 		bmp->syncafi = AFI_MAX;
@@ -1597,7 +1603,7 @@ static void bmp_update_syncro(struct bmp *bmp, afi_t afi, safi_t safi, struct bg
 		bmp->targets->bgp_request_sync[afi][safi] = true;
 
 	frr_each (bmp_imported_bgps, &bmp->targets->imported_bgps, bib) {
-		if (bgp != NULL && bgp_lookup_by_name(bib->name) != bgp)
+		if (bgp != NULL && bmp_imported_bgp_instance(bib) != bgp)
 			continue;
 		bib->bgp_request_sync[afi][safi] = true;
 	}
@@ -1652,7 +1658,7 @@ static void bmp_update_syncro_set(struct bmp *bmp, afi_t afi, safi_t safi, struc
 		bmp->targets->bgp_request_sync[afi][safi] = false;
 
 	frr_each (bmp_imported_bgps, &bmp->targets->imported_bgps, bib) {
-		if (bgp == NULL || bgp_lookup_by_name(bib->name) != bmp->sync_bgp)
+		if (bgp == NULL || bmp_imported_bgp_instance(bib) != bmp->sync_bgp)
 			continue;
 		bib->bgp_request_sync[afi][safi] = false;
 	}
@@ -1917,13 +1923,12 @@ static inline struct bmp_queue_entry *bmp_pull_locrib(struct bmp *bmp)
 				   &bmp->locrib_queuepos);
 }
 
-/* the target monitors the instance: its own one or one it imports, while
- * it is not being deleted (its Peer Down went out when its delete started,
- * bmp_bgp_del())
+/* the target monitors the instance: its own one or one it imports, until
+ * the instance's delete hook ran (bmp_bgp_deleted())
  */
 static bool bmp_targets_monitors(struct bmp_targets *bt, struct bgp *bgp)
 {
-	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+	if (bmp_bgp_deleted(bgp))
 		return false;
 	return bgp == bt->bgp || bmp_imported_bgp_find(bt, bgp->name);
 }
@@ -2216,6 +2221,9 @@ static int bmp_process(struct bgp *bgp, afi_t afi, safi_t safi,
 			 withdraw);
 	}
 
+	if (bmp_bgp_deleted(peer->bgp))
+		return 0;
+
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
 		bmpbgp = bmp_bgp_find(bgp_vrf);
 		if (!bmpbgp)
@@ -2341,7 +2349,7 @@ static void bmp_stats(struct event *event)
 	bmp_stats_peer(bt->bgp->peer_self, bt);
 	bmp_stats_per_instance(bt->bgp, bt);
 	frr_each (bmp_imported_bgps, &bt->imported_bgps, bib) {
-		bgp = bgp_lookup_by_name(bib->name);
+		bgp = bmp_imported_bgp_instance(bib);
 		if (bgp)
 			bmp_stats_per_instance(bgp, bt);
 	}
@@ -2516,13 +2524,43 @@ static struct bmp_bgp *bmp_bgp_find(struct bgp *bgp)
 	return bmp_bgph_find(&bmp_bgph, &dummy);
 }
 
+/*
+ * BMP's record of an instance says whether the instance's delete hook ran
+ * (bmp_bgp_del()). From then on BMP sends nothing of it. bgpd still runs the
+ * instance for a while after the hook: its peers go down, a router ID that
+ * waited for them is applied, its routes are cleared. Every way an instance
+ * reaches BMP asks here: a hook that names the instance or one of its peers,
+ * a sync request, and an import, which finds it by name
+ * (bmp_imported_bgp_instance()). The record keeps the mark until the
+ * instance is freed (bmp_bgp_inst_free()).
+ */
+static bool bmp_bgp_deleted(struct bgp *bgp)
+{
+	struct bmp_bgp *bmpbgp = bmp_bgp_find(bgp);
+
+	return bmpbgp && bmpbgp->deleted;
+}
+
+/* the instance an import names: none while there is none of that name, or
+ * once the delete hook of the one there ran
+ */
+static struct bgp *bmp_imported_bgp_instance(const struct bmp_imported_bgp *bib)
+{
+	struct bgp *bgp = bgp_lookup_by_name(bib->name);
+
+	return bgp && !bmp_bgp_deleted(bgp) ? bgp : NULL;
+}
+
 static struct bmp_bgp *bmp_bgp_get(struct bgp *bgp)
 {
 	struct bmp_bgp *bmpbgp;
 
 	bmpbgp = bmp_bgp_find(bgp);
-	if (bmpbgp)
+	if (bmpbgp) {
+		/* configured: a hidden default instance deleted before is back */
+		bmpbgp->deleted = false;
 		return bmpbgp;
+	}
 
 	bmpbgp = XCALLOC(MTYPE_BMP, sizeof(*bmpbgp));
 	bmpbgp->bgp = bgp;
@@ -2600,23 +2638,71 @@ static void bmp_imported_bgp_leaves(struct bmp_targets *bt, struct bmp_imported_
 		bmp_sync_instance_leaves(bmp, bgp);
 }
 
-/* called from bgp_delete() while the instance still has its RD and tables */
+/*
+ * An imported instance is deleted. Its established neighbors go down after
+ * the delete hook, when nothing of the instance reaches a collector any more:
+ * their Peer Downs go out here, before the Peer Down of its Loc-RIB.
+ */
+static void bmp_imported_bgp_deleted(struct bmp_targets *bt, struct bmp_imported_bgp *bib,
+				     struct bgp *bgp)
+{
+	struct listnode *node;
+	struct peer *peer;
+	struct stream *s;
+
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
+		if (!peer_established(peer->connection))
+			continue;
+		s = bmp_peerstate(peer, true);
+		if (!s)
+			continue;
+		bmp_send_bt(bt, s);
+		stream_free(s);
+	}
+	bmp_imported_bgp_leaves(bt, bib, bgp);
+}
+
+/*
+ * The delete hook, called from bgp_delete() while the instance is whole: it
+ * has its RD, its peers and its tables. The collectors get the last of the
+ * instance now. The targets that import it send the Peer Downs of its
+ * neighbors and of its Loc-RIB, its own targets end their sessions. Then a
+ * new record of the instance marks it deleted (bmp_bgp_deleted()).
+ */
 static int bmp_bgp_del(struct bgp *bgp)
 {
 	struct bmp_bgp *bmpbgp = bmp_bgp_find(bgp);
+	struct bmp_bgp *importer;
 	struct bmp_imported_bgp *bib;
 	struct bmp_targets *bt;
 
-	if (bmpbgp)
-		bmp_bgp_put(bmpbgp);
+	/* a hidden instance is deleted once more when bgpd ends */
+	if (bmpbgp && bmpbgp->deleted)
+		return 0;
 
 	/* targets of other instances that import this one */
-	frr_each (bmp_bgph, &bmp_bgph, bmpbgp)
-		frr_each (bmp_targets, &bmpbgp->targets, bt) {
+	frr_each (bmp_bgph, &bmp_bgph, importer)
+		frr_each (bmp_targets, &importer->targets, bt) {
 			bib = bmp_imported_bgp_find(bt, bgp->name);
 			if (bib)
-				bmp_imported_bgp_leaves(bt, bib, bgp);
+				bmp_imported_bgp_deleted(bt, bib, bgp);
 		}
+
+	/* the record of its configuration goes, a record of the deletion stays */
+	if (bmpbgp)
+		bmp_bgp_put(bmpbgp);
+	bmpbgp = bmp_bgp_get(bgp);
+	bmpbgp->deleted = true;
+	return 0;
+}
+
+/* the instance is freed: an instance made later at its address is another */
+static int bmp_bgp_inst_free(struct bgp *bgp)
+{
+	struct bmp_bgp *bmpbgp = bmp_bgp_find(bgp);
+
+	if (bmpbgp)
+		bmp_bgp_put(bmpbgp);
 	return 0;
 }
 
@@ -2952,6 +3038,9 @@ static void bmp_send_all_bgp(struct peer *peer, bool down)
 	struct listnode *node;
 	struct stream *s = NULL;
 	struct bmp_targets *bt;
+
+	if (bmp_bgp_deleted(peer->bgp))
+		return;
 
 	s = bmp_peerstate(peer, down);
 	if (!s)
@@ -3387,7 +3476,7 @@ DEFPY(bmp_import_vrf,
 		/* an instance that is gone has left the sessions' walks and
 		 * has nothing to say Peer Down for: only the import goes
 		 */
-		bgp = bgp_lookup_by_name(bib->name);
+		bgp = bmp_imported_bgp_instance(bib);
 		if (bgp)
 			bmp_imported_bgp_leaves(bt, bib, bgp);
 		bmp_imported_bgp_put(bt, bib);
@@ -3404,7 +3493,7 @@ DEFPY(bmp_import_vrf,
 		return CMD_SUCCESS;
 
 	bib = bmp_imported_bgp_get(bt, (char *)vrfname);
-	bgp = bgp_lookup_by_name(bib->name);
+	bgp = bmp_imported_bgp_instance(bib);
 	if (!bgp)
 		return CMD_SUCCESS;
 
@@ -3791,6 +3880,9 @@ DEFPY(show_bmp,
 	char *out;
 
 	frr_each(bmp_bgph, &bmp_bgph, bmpbgp) {
+		/* deleted: no target left, kept until the instance is freed */
+		if (bmpbgp->deleted)
+			continue;
 		vty_out(vty, "BMP state for BGP %s:\n\n",
 				bmpbgp->bgp->name_pretty);
 		vty_out(vty, "  Route Mirroring %9zu bytes (%zu messages) pending\n",
@@ -4052,6 +4144,9 @@ static int bmp_route_update(struct bgp *bgp, afi_t afi, safi_t safi,
 		return 0;
 	}
 
+	if (bmp_bgp_deleted(bgp))
+		return 0;
+
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
 		bmpbgp = bmp_bgp_find(bgp_vrf);
 		if (!bmpbgp)
@@ -4147,6 +4242,9 @@ static int bmp_bgp_attribute_updated(struct bgp *bgp, bool withdraw)
 	afi_t afi;
 	safi_t safi;
 
+	if (bmp_bgp_deleted(bgp))
+		return 0;
+
 	/* update peer_self->router_id */
 	if (withdraw == false)
 		bgp->peer_self->local_id = bgp->router_id;
@@ -4177,7 +4275,7 @@ static int bmp_bgp_attribute_updated(struct bgp *bgp, bool withdraw)
 			continue;
 		frr_each (bmp_targets, &bmpbgp->targets, bt) {
 			frr_each (bmp_imported_bgps, &bt->imported_bgps, bib) {
-				if (bgp_lookup_by_name(bib->name) != bgp)
+				if (bmp_imported_bgp_instance(bib) != bgp)
 					continue;
 				bmp_bgp_attribute_updated_instance(bt, &bib->vrf_state, bgp,
 								   withdraw, s);
@@ -4217,6 +4315,9 @@ static void _bmp_vrf_state_changed_internal(struct bgp *bgp, enum bmp_vrf_state 
 	afi_t afi;
 	safi_t safi;
 
+	if (bmp_bgp_deleted(bgp))
+		return;
+
 	if (bmpbgp && bmp_bgp_update_vrf_status(&bmpbgp->vrf_state, bgp, vrf_state)) {
 		bmp_send_all_safe(bmpbgp, bmp_peerstate(bgp->peer_self,
 							bmpbgp->vrf_state == vrf_state_down));
@@ -4239,7 +4340,7 @@ static void _bmp_vrf_state_changed_internal(struct bgp *bgp, enum bmp_vrf_state 
 			continue;
 		frr_each (bmp_targets, &bmpbgp->targets, bt) {
 			frr_each (bmp_imported_bgps, &bt->imported_bgps, bib) {
-				if (bgp_lookup_by_name(bib->name) != bgp)
+				if (bmp_imported_bgp_instance(bib) != bgp)
 					continue;
 				if (bmp_bgp_update_vrf_status(&bib->vrf_state, bgp, vrf_state)) {
 					bmp_send_bt_safe(bt, bmp_peerstate(bgp->peer_self,
@@ -4300,6 +4401,7 @@ static int bgp_bmp_module_init(void)
 	hook_register(bgp_nht_path_update, bmp_nht_path_valid);
 	hook_register(bgp_inst_config_write, bmp_config_write);
 	hook_register(bgp_inst_delete, bmp_bgp_del);
+	hook_register(bgp_inst_free, bmp_bgp_inst_free);
 	hook_register(frr_late_init, bgp_bmp_init);
 	hook_register(bgp_route_update, bmp_route_update);
 	hook_register(frr_early_fini, bgp_bmp_early_fini);
