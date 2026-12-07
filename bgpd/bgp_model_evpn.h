@@ -195,6 +195,11 @@ extern void bgp_model_evpn_router_id_changed(struct bgp *bgp);
 
 /* the fields of the object of vni in a show json */
 extern void bgp_model_evpn_vni_json(vni_t vni, json_object *json);
+/*
+ * the fields of the IP-VRF of the tenant instance bgp_vrf in a show json of
+ * its L3VNI: why it originates nothing, its RD conflict
+ */
+extern void bgp_model_evpn_vrf_json(const struct bgp *bgp_vrf, json_object *json);
 
 /* The hidden command `test bgp evpn zebra-replay` (ENABLE_NODE). */
 extern void bgp_model_evpn_vty_init(void);
