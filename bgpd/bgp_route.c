@@ -17252,6 +17252,8 @@ DEFUN (show_bgp_link_state_route,
 	/* Display the path info */
 	bgp_show_path_info(NULL, dest, vty, bgp, AFI_BGP_LS, SAFI_BGP_LS, json, BGP_PATH_SHOW_ALL,
 			   &display, RPKI_NOT_BEING_USED, NULL, show_opts);
+	/* the lookup's lock, which held dest while it was shown */
+	bgp_dest_unlock_node(dest);
 
 	if (uj)
 		vty_json(vty, json);
@@ -17595,7 +17597,11 @@ static void bgp_table_stats_walker(struct event *t)
 	struct bgp_table_stats *ts = EVENT_ARG(t);
 	unsigned int space = 0;
 
-	if (!(top = bgp_table_top(ts->table)))
+	/*
+	 * top is only compared with: each walk below holds the one dest it
+	 * is at and nothing else.
+	 */
+	if (!(top = bgp_table_top_nolock(ts->table)))
 		return;
 
 	switch (ts->table->afi) {
@@ -17617,7 +17623,7 @@ static void bgp_table_stats_walker(struct event *t)
 
 	ts->counts[BGP_STATS_MAXBITLEN] = space;
 
-	for (dest = top; dest; dest = bgp_route_next(dest)) {
+	for (dest = bgp_table_top(ts->table); dest; dest = bgp_route_next(dest)) {
 		if (ts->table->safi == SAFI_MPLS_VPN
 		    || ts->table->safi == SAFI_ENCAP
 		    || ts->table->safi == SAFI_EVPN) {
@@ -17627,7 +17633,7 @@ static void bgp_table_stats_walker(struct event *t)
 			if (!table)
 				continue;
 
-			top = bgp_table_top(table);
+			top = bgp_table_top_nolock(table);
 			for (ndest = bgp_table_top(table); ndest;
 			     ndest = bgp_route_next(ndest))
 				bgp_table_stats_rn(ndest, top, ts, space);
