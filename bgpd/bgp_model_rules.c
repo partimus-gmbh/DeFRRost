@@ -3526,8 +3526,9 @@ bool bgp_evpn_primary_ip_usable(const struct ipaddr *ip)
 	switch (ip->ipa_type) {
 	case IPADDR_V4:
 		v4 = ntohl(ip->ipaddr_v4.s_addr);
-		return v4 != INADDR_ANY && !IPV4_NET127(v4) && !IPV4_CLASS_D(v4) &&
-		       !IPV4_LINKLOCAL(v4);
+		/* the limited broadcast address reaches no single VTEP (RFC 919) */
+		return v4 != INADDR_ANY && v4 != INADDR_BROADCAST && !IPV4_NET127(v4) &&
+		       !IPV4_CLASS_D(v4) && !IPV4_LINKLOCAL(v4);
 	case IPADDR_V6:
 		return !IN6_IS_ADDR_UNSPECIFIED(&ip->ipaddr_v6) &&
 		       !IN6_IS_ADDR_LOOPBACK(&ip->ipaddr_v6) &&

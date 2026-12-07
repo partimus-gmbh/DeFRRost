@@ -749,7 +749,7 @@ extern bool bgp_model_vpn_has_rt(const struct lyd_node *vpn, const char *set);
 	"an RD names the routes of one EVPN instance (RFC 7432 section 7.9), so two cannot use it"
 /* advertise-primary-ip/address that bgp_evpn_primary_ip_usable() refuses */
 #define BGP_MODEL_EVPN_PIP_ADDRESS                                                                \
-	"remote VTEPs encapsulate towards the primary address: write a unicast address that is not unspecified, loopback or link-local"
+	"remote VTEPs encapsulate towards the primary address: write a unicast address that is not unspecified, broadcast, loopback or link-local"
 /* behind "automatic RD index N is in A and in B: " */
 #define BGP_MODEL_EVPN_SHARED_INDEX                                                               \
 	"two automatic RDs with one index are one RD: write rd auto-index or an RD in one of them"
