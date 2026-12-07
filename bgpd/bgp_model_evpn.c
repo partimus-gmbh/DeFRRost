@@ -1996,15 +1996,20 @@ bool bgp_model_evpn_replay_all_done(uint8_t ready, uint32_t id)
 				   id);
 		return false;
 	}
-	/* a request a later one replaced: that one's DONE ends the replay */
-	if (id && id != mevpn.replay_all) {
+	/*
+	 * Only the DONE of the full replay asked last ends it: one of a
+	 * request it replaced, or one of a read nobody asked for (id 0, EVPN
+	 * went on at zebra), answers a read that began before that request,
+	 * whose adds bgpd may have dropped. Its own DONE follows, after a
+	 * read that began after it: the sweep waits for that one.
+	 */
+	if (id != mevpn.replay_all) {
 		if (BGP_DEBUG(zebra, ZEBRA))
 			zlog_debug("EVPN full replay %u done, the replay %u asked since follows",
 				   id, mevpn.replay_all);
 		return false;
 	}
-	if (id)
-		mevpn.replay_all = 0;
+	mevpn.replay_all = 0;
 	return true;
 }
 
