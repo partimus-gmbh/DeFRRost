@@ -757,9 +757,14 @@ module frr-services {
          tenant; a VNI above 65535 does not fit the assigned number of
          a type 1 RD and is refused: set auto-index or an RD. Two
          instances of this node must not use the same RD (RFC 7432
-         section 7.9, RFC 4364 section 4.2). The compact form covers
-         the as2, ipv4 and as4 cases; auto-index is a leaf of its
-         own.";
+         section 7.9, RFC 4364 section 4.2). An ipv4 RD that is the
+         automatic RD of another instance is refused where the base
+         instance writes its router-id. With the router ID zebra gives,
+         it is taken, and its instance originates nothing while the
+         automatic RD has the index (an RD conflict, shown with the RD
+         and its holder by show bgp l2vpn evpn vni). The compact form
+         covers the as2, ipv4 and as4 cases; auto-index is a leaf of
+         its own.";
       uses frr-vpn-types:route-distinguisher {
         refine "type" {
           mandatory false;
