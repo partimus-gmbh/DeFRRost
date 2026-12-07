@@ -461,18 +461,16 @@ int bgp_evpn_mh_route_update(struct bgp *bgp, struct bgp_evpn_es *es,
 	struct bgp_labels bgp_labels = {};
 	struct attr *attr_new = NULL;
 	struct prefix_evpn *evp;
+	/* an EAD per EVI route is its VNI's, an ES or EAD per ES route its ES's */
+	const void *publisher = vpn ? (const void *)vpn : (const void *)es;
 
 	*ri = NULL;
 	evp = (struct prefix_evpn *)bgp_dest_get_prefix(dest);
 	*route_changed = 1;
 
 	/* locate the local and remote entries if any */
-	for (tmp_pi = bgp_dest_get_bgp_path_info(dest); tmp_pi;
-	     tmp_pi = tmp_pi->next) {
-		if (tmp_pi->peer == bgp->peer_self
-				&& tmp_pi->type == ZEBRA_ROUTE_BGP
-				&& tmp_pi->sub_type == BGP_ROUTE_STATIC)
-			local_pi = tmp_pi;
+	local_pi = bgp_evpn_published_path(bgp, dest, publisher);
+	for (tmp_pi = bgp_dest_get_bgp_path_info(dest); tmp_pi; tmp_pi = tmp_pi->next) {
 		if (tmp_pi->type == ZEBRA_ROUTE_BGP
 				&& tmp_pi->sub_type == BGP_ROUTE_IMPORTED
 				&& CHECK_FLAG(tmp_pi->flags, BGP_PATH_VALID))
@@ -502,6 +500,7 @@ int bgp_evpn_mh_route_update(struct bgp *bgp, struct bgp_evpn_es *es,
 		tmp_pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_STATIC, 0,
 				   bgp->peer_self, attr_new, dest);
 		SET_FLAG(tmp_pi->flags, BGP_PATH_VALID);
+		bgp_evpn_path_publisher_set(tmp_pi, publisher);
 
 		if (evp->prefix.route_type == BGP_EVPN_AD_ROUTE) {
 			bgp_path_info_extra_get(tmp_pi);
@@ -587,13 +586,17 @@ static int bgp_evpn_mh_route_delete(struct bgp *bgp, struct bgp_evpn_es *es,
 	struct bgp_dest *global_dest = NULL; /* dest in global table */
 	struct bgp_table *rt_table;
 	struct prefix_rd *prd;
+	/* the publisher bgp_evpn_mh_route_update() marks the route with */
+	const void *publisher;
 
 	if (vpn) {
 		rt_table = vpn->ip_table;
 		prd = &vpn->prd;
+		publisher = vpn;
 	} else {
 		rt_table = es->route_table;
 		prd = &es_frag->prd;
+		publisher = es;
 	}
 
 	/* First, locate the route node within the ESI or VNI.
@@ -623,7 +626,7 @@ static int bgp_evpn_mh_route_delete(struct bgp *bgp, struct bgp_evpn_es *es,
 	if (global_dest) {
 
 		/* Delete route entry in the global EVPN table. */
-		pi = delete_evpn_route_entry(bgp, afi, safi, global_dest);
+		pi = delete_evpn_route_entry(bgp, afi, safi, global_dest, publisher);
 
 		/* Schedule for processing - withdraws to peers happen from
 		 * this table.
@@ -637,7 +640,7 @@ static int bgp_evpn_mh_route_delete(struct bgp *bgp, struct bgp_evpn_es *es,
 	 * Delete route entry in the ESI or VNI routing table.
 	 * This can just be removed.
 	 */
-	pi = delete_evpn_route_entry(bgp, afi, safi, dest);
+	pi = delete_evpn_route_entry(bgp, afi, safi, dest, publisher);
 	if (pi)
 		dest = bgp_path_info_reap(dest, pi);
 
@@ -649,7 +652,9 @@ static int bgp_evpn_mh_route_delete(struct bgp *bgp, struct bgp_evpn_es *es,
 
 /*
  * This function is called when the VNI RD changes.
- * Delete all EAD/EVI local routes for this VNI from the global routing table.
+ * Delete all EAD/EVI local routes for this VNI from the global routing table:
+ * the ones vpn published, none of another holder of the RD (an EAD per ES
+ * route of a fragment, another VNI's EAD per EVI route).
  * These routes are scheduled for withdraw from peers.
  */
 int delete_global_ead_evi_routes(struct bgp *bgp, struct bgpevpn *vpn)
@@ -678,7 +683,7 @@ int delete_global_ead_evi_routes(struct bgp *bgp, struct bgpevpn *vpn)
 			if (evp->prefix.route_type != BGP_EVPN_AD_ROUTE)
 				continue;
 
-			pi = delete_evpn_route_entry(bgp, afi, safi, bd);
+			pi = delete_evpn_route_entry(bgp, afi, safi, bd, vpn);
 			if (pi)
 				bgp_process(bgp, bd, pi, afi, safi);
 		}
