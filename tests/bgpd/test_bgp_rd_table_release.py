@@ -24,5 +24,6 @@ for case in [
     "an EVPN table emptied while the instance is hidden goes",
     "a hidden default taken into configuration keeps its emptied tables",
     "a batch of clearing that resumes holds nothing when it is done",
+    "the RIB numbers its changes on across the release of an RD's table",
 ]:
     TestBgpRdTableRelease.okfail("rd table release, %s" % case)

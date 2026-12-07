@@ -559,6 +559,44 @@ static void case_clearing_resumes(void)
 	end("a batch of clearing that resumes holds nothing when it is done");
 }
 
+static void case_version_outlives_the_table(void)
+{
+	struct bgp_dest *first, *again, *other;
+	uint64_t first_version, rib_version;
+
+	begin();
+	first = dest_under(9, "10.9.1.0/24");
+	bgp_bump_version(first);
+	bgp_bump_version(first);
+	bgp_bump_version(first);
+	first_version = first->version;
+	rib_version = bgp_table_version(vpn());
+	due("the RIB's version after the changes under the RD", (long)rib_version,
+	    (long)first_version);
+	bgp_dest_unlock_node(first);
+	due("the events run", run_release(), 1);
+	due("the RD after the event", rd_present(9), 0);
+	due("the RIB's version after the release", (long)bgp_table_version(vpn()),
+	    (long)rib_version);
+	again = dest_under(9, "10.9.1.0/24");
+	bgp_bump_version(again);
+	due("the version of the destination under the RD made again", (long)again->version,
+	    (long)first_version + 1);
+	due("the version of the RD's table made again",
+	    (long)bgp_table_version(bgp_dest_table(again)), (long)again->version);
+	other = dest_under(10, "10.10.1.0/24");
+	bgp_bump_version(other);
+	due("the version of a destination under another RD", (long)other->version,
+	    (long)again->version + 1);
+	due("the RIB's version after the changes under two RDs", (long)bgp_table_version(vpn()),
+	    (long)other->version);
+	bgp_dest_unlock_node(again);
+	bgp_dest_unlock_node(other);
+	due("the events run at the end", run_release(), 1);
+	nothing_left();
+	end("the RIB numbers its changes on across the release of an RD's table");
+}
+
 int main(void)
 {
 	qobj_init();
@@ -579,6 +617,7 @@ int main(void)
 	case_emptied_while_hidden();
 	case_promoted_hidden_default();
 	case_clearing_resumes();
+	case_version_outlives_the_table();
 	frame_fini();
 
 	return failed;
