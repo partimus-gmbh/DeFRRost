@@ -18,5 +18,8 @@ for case in [
     "two tables emptied in one turn go in one event",
     "a table emptied twice in one turn is on the list once",
     "nothing is listed while the instance is deleted, and again after",
+    "an EVPN table listed when the instance hides goes while it is hidden",
+    "an EVPN table emptied while the instance is hidden goes",
+    "a hidden default taken into configuration keeps its emptied tables",
 ]:
     TestBgpRdTableRelease.okfail("rd table release, %s" % case)
