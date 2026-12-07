@@ -66,19 +66,35 @@ def marks(tgen):
     return {daemon: len(received(tgen, daemon)) for daemon in DAEMONS}
 
 
-def vpn_table(reply):
+def default_shown(instances):
+    """Whether instances, a reply of `show bgp vrfs json`, names the default
+    instance: it leaves out a default instance that is hidden."""
+    try:
+        out = json.loads(instances)
+    except ValueError:
+        return False
+    vrfs = out.get("vrfs") if isinstance(out, dict) else None
+    return isinstance(vrfs, dict) and "default" in vrfs
+
+
+def vpn_table(reply, instances):
     """The prefixes per RD in a reply of `show bgp ipv4 vpn json`, without the
     RDs that have none. A table without any RD is the reply {} alone
-    (bgp_show_table_rd() prints the header with the first RD): no prefix. A
-    reply that is not the table of the default instance (a warning, another
-    shape) is no observation: it comes back as a string, which equals no
-    expected table."""
+    (bgp_show_table_rd() prints the header with the first RD): no prefix.
+    A hidden default instance answers {} as well, so {} is an empty table
+    only where instances, the reply of `show bgp vrfs json` read after it,
+    names the default instance. A reply that is not the table of the default
+    instance (a warning, another shape, the {} of a hidden one) is no
+    observation: it comes back as a string, which equals no expected
+    table."""
     try:
         out = json.loads(reply)
     except ValueError:
         return "no JSON: %r" % reply
     if out == {}:
-        return {}
+        if default_shown(instances):
+            return {}
+        return "{} without a default instance shown: %r" % instances
     routes = out.get("routes") if isinstance(out, dict) else None
     rds = routes.get("routeDistinguishers") if isinstance(routes, dict) else None
     if (
@@ -93,4 +109,5 @@ def vpn_table(reply):
 
 def vpn_prefixes(r1):
     "The prefixes per RD in the IPv4 VPN table of the running bgpd."
-    return vpn_table(r1.vtysh_cmd("show bgp ipv4 vpn json"))
+    reply = r1.vtysh_cmd("show bgp ipv4 vpn json")
+    return vpn_table(reply, r1.vtysh_cmd("show bgp vrfs json"))

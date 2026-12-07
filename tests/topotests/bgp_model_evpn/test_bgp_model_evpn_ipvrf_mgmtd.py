@@ -205,24 +205,27 @@ def expect(check, what, count=60, wait=1):
 
 
 def vtysh_json(router, cmd):
-    """The JSON of cmd at router; None where the reply is none ("% bgpd
-    unavailable" is no empty table, a check that reads None fails)."""
+    """The JSON object of cmd at router; None where the reply is no JSON
+    object (no output, "% bgpd unavailable"): no answer is no empty table,
+    a check that reads None fails."""
     try:
-        return json.loads(router.vtysh_cmd(cmd) or "{}")
+        out = json.loads(router.vtysh_cmd(cmd))
     except ValueError:
         return None
+    return out if isinstance(out, dict) else None
 
 
 def r1_routes_at_r2(tgen):
     """r1's IP prefix and IMET routes in r2's EVPN table (r2's own RDs are
     10.0.0.2:N): "<RD> <key>" to the sorted (next hops, extended
-    communities) of its paths; None where bgpd did not answer."""
+    communities) of its paths; None where bgpd did not answer (the table's
+    answer counts its prefixes, numPrefix)."""
     found = {}
     for kind in ("prefix", "multicast"):
         out = vtysh_json(
             tgen.gears["r2"], "show bgp l2vpn evpn route detail type %s json" % kind
         )
-        if out is None:
+        if out is None or "numPrefix" not in out:
             return None
         for rd, entry in out.items():
             if not isinstance(entry, dict) or rd.startswith(LO["r2"] + ":"):
@@ -316,11 +319,15 @@ def rt5_at_r2(tgen, rd, net, plen=24, present=True, ecoms=()):
 
 
 def session(tgen, up=True):
+    """A check: r2's session to r1 is established (up), or r2 names its
+    neighbor r1 in another state: a reply without the neighbor is no answer."""
+
     def check():
-        out = tgen.gears["r2"].vtysh_cmd(
-            "show bgp neighbors 192.168.1.1 json", isjson=True
-        )
-        state = out.get("192.168.1.1", {}).get("bgpState")
+        out = vtysh_json(tgen.gears["r2"], "show bgp neighbors 192.168.1.1 json")
+        neighbor = (out or {}).get("192.168.1.1")
+        state = neighbor.get("bgpState") if isinstance(neighbor, dict) else None
+        if state is None:
+            return "r2 did not answer for its neighbor r1: %s" % out
         return None if (state == "Established") == up else "r2 to r1: %s" % state
 
     return check
@@ -401,10 +408,14 @@ def test_mgmtd_stopped(tgen):
     log = r1.run("cat %s/bgpd.log" % r1.gearlogdir)
     assert "bgpd ends: the connection to mgmtd is lost" in log, "no line in bgpd's log"
     expect(session(tgen, False), "r2's session stays up")
-    expect(
-        lambda: None if r1_routes_at_r2(tgen) == {} else r1_routes_at_r2(tgen),
-        "r2 holds r1's routes without r1's bgpd",
-    )
+
+    def r1_routes_gone():
+        routes = r1_routes_at_r2(tgen)
+        if routes is None:
+            return "r2 did not answer for its EVPN table"
+        return None if routes == {} else "r2 holds %s" % sorted(routes)
+
+    expect(r1_routes_gone, "r2 holds r1's routes without r1's bgpd")
     assert "zebra" in running(r1), "zebra ended with mgmtd: %s" % running(r1)
 
     def zebra_holds():

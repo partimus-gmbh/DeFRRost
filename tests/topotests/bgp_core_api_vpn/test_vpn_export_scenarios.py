@@ -106,20 +106,30 @@ NO_ROUTE = """{"vrfId": 0, "vrfName": "default", "tableVersion": 2,
  "totalRoutes": 0, "totalPaths": 0, "numRoutes": 0}"""
 
 
+# `show bgp vrfs json` with the default instance shown, and with it hidden
+SHOWN = """{"vrfs": {"default": {"type": "DFLT"}, "RED": {"type": "VRF"}},
+ "totalVrfs": 2}"""
+HIDDEN = """{"vrfs": {"RED": {"type": "VRF"}}, "totalVrfs": 1}"""
+
+
 def test_only_a_reply_with_the_table_counts_as_no_route():
     """A recorded reply without routes is an empty table, and so is {}, the
-    reply for a table without any RD; a warning is not."""
-    assert vpn_table(NO_ROUTE) == {}
-    assert vpn_table("{}\n") == {}
+    reply for a table without any RD, where the default instance is shown;
+    a warning is not, and neither is the {} of a hidden default instance or
+    a {} without an answer about the instances."""
+    assert vpn_table(NO_ROUTE, SHOWN) == {}
+    assert vpn_table("{}\n", SHOWN) == {}
     one = NO_ROUTE.replace('"65001:30": {}', '"65001:30": {"%s": [{}]}' % PREFIX)
-    assert vpn_table(one) == {"65001:30": [PREFIX]}
+    assert vpn_table(one, SHOWN) == {"65001:30": [PREFIX]}
     for reply in (
         '{"warning":"Default BGP instance not found"}',
         "",
         NO_ROUTE.replace('"default"', '"RED"'),
         NO_ROUTE.replace('"routes"', '"other"'),
     ):
-        assert vpn_table(reply) != {}, reply
+        assert vpn_table(reply, SHOWN) != {}, reply
+    for instances in (HIDDEN, "{}", "", '{"vrfs": {}}'):
+        assert vpn_table("{}\n", instances) != {}, instances
 
 
 def test_a_doubled_or_a_moved_line_is_a_change():

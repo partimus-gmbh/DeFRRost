@@ -120,10 +120,43 @@ def test_bgp_convergence():
     assert result is True, "BGP is not converging"
 
 
+def _empty_table(router, cmd):
+    """
+    A check: router answers cmd with an empty table of its default instance.
+    That reply is {} alone, which is also what vtysh_cmd(isjson=True) makes
+    of output that is no JSON and what a hidden default instance answers:
+    the raw reply must be JSON, and the default instance must be one bgpd
+    shows (show bgp vrfs leaves out a hidden one).
+    """
+
+    def json_reply(command):
+        reply = router.vtysh_cmd(command)
+        try:
+            return json.loads(reply), None
+        except ValueError:
+            return None, "no JSON from %s: %r" % (command, reply)
+
+    def check():
+        out, error = json_reply(cmd)
+        if error:
+            return error
+        if out != {}:
+            return "not an empty table: %s" % out
+        instances, error = json_reply("show bgp vrfs json")
+        if error:
+            return error
+        vrfs = instances.get("vrfs") if isinstance(instances, dict) else None
+        if not isinstance(vrfs, dict) or "default" not in vrfs:
+            return "no default instance among %s" % instances
+        return None
+
+    return check
+
+
 def _wait_r1_prefixes(type, safi, step):
     """
     Wait until the routes of R1 match the expected state after a prefix
-    update or withdraw.
+    update or withdraw. An expected {} is an empty table (_empty_table()).
     """
     tgen = get_topogen()
 
@@ -132,13 +165,14 @@ def _wait_r1_prefixes(type, safi, step):
             continue
         ref_file = "{}/r1/show-bgp-ipv{}-{}-step{}.json".format(CWD, ipver, type, step)
         expected = json.loads(open(ref_file).read())
+        cmd = f"show bgp ipv{ipver} {safi} json"
 
-        test_func = partial(
-            topotest.router_json_cmp,
-            tgen.gears["r1"],
-            f"show bgp ipv{ipver} {safi} json",
-            expected,
-        )
+        if expected:
+            test_func = partial(
+                topotest.router_json_cmp, tgen.gears["r1"], cmd, expected
+            )
+        else:
+            test_func = _empty_table(tgen.gears["r1"], cmd)
         _, res = topotest.run_and_expect(test_func, None, count=30, wait=1)
         assertmsg = f"r1: BGP IPv{ipver} convergence failed"
         assert res is None, assertmsg
