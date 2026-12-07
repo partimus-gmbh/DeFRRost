@@ -1518,7 +1518,9 @@ static struct bgp *bmp_get_next_bgp(struct bmp_targets *bt, struct bgp *bgp, afi
 		get_first = true;
 	frr_each (bmp_imported_bgps, &bt->imported_bgps, bib) {
 		bgp_inst = bgp_lookup_by_name(bib->name);
-		if (get_first && bgp_inst && bib->bgp_request_sync[afi][safi])
+		/* an instance being deleted is not walked: bmp_targets_monitors() */
+		if (get_first && bgp_inst && bib->bgp_request_sync[afi][safi] &&
+		    !CHECK_FLAG(bgp_inst->flags, BGP_FLAG_DELETE_IN_PROGRESS))
 			return bgp_inst;
 		if (bgp_inst == bgp)
 			get_first = true;
@@ -1905,6 +1907,17 @@ static inline struct bmp_queue_entry *bmp_pull_locrib(struct bmp *bmp)
 				   &bmp->locrib_queuepos);
 }
 
+/* the target monitors the instance: its own one or one it imports, while
+ * it is not being deleted (its Peer Down went out when its delete started,
+ * bmp_bgp_del())
+ */
+static bool bmp_targets_monitors(struct bmp_targets *bt, struct bgp *bgp)
+{
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+		return false;
+	return bgp == bt->bgp || bmp_imported_bgp_find(bt, bgp->name);
+}
+
 /* TODO BMP_MON_LOCRIB find a way to merge properly this function with
  * bmp_wrqueue or abstract it if possible
  */
@@ -1946,12 +1959,12 @@ static bool bmp_wrqueue_locrib(struct bmp *bmp, struct pullwr *pullwr)
 		break;
 	}
 
+	/* skip a queued item of a peer deleted since, or of an instance the
+	 * target stopped importing after it was queued: its Peer Down is out
+	 */
 	peer = QOBJ_GET_TYPESAFE(bqe->peerid, peer);
-	if (!peer) {
-		/* skipping queued item for deleted peer
-		 */
+	if (!peer || !bmp_targets_monitors(bmp->targets, peer->bgp))
 		goto out;
-	}
 
 	bool is_vpn = (bqe->afi == AFI_L2VPN && bqe->safi == SAFI_EVPN) ||
 		      (bqe->safi == SAFI_MPLS_VPN);
@@ -2026,7 +2039,10 @@ static bool bmp_wrqueue(struct bmp *bmp, struct pullwr *pullwr)
 		zlog_info("bmp: skipping queued item for deleted peer");
 		goto out;
 	}
-	if (!peer_established(peer->connection))
+	/* an instance the target stopped importing after this was queued:
+	 * its Peer Down is out
+	 */
+	if (!peer_established(peer->connection) || !bmp_targets_monitors(bmp->targets, peer->bgp))
 		goto out;
 
 	bool is_vpn = (bqe->afi == AFI_L2VPN && bqe->safi == SAFI_EVPN) ||
@@ -2528,11 +2544,15 @@ static void bmp_bgp_put(struct bmp_bgp *bmpbgp)
 }
 
 /*
- * The instance a session is walking goes away: give the position in its
- * tables back before they are freed, and go on with the next instance of the
- * same afi/safi.
+ * An instance leaves the set the session syncs: it is deleted, or the target
+ * no longer imports it.  The session owes nothing more of it.  A walk through
+ * its tables gives its position back before they are freed and goes on with
+ * the instance after it, found by the place of the instance in the imports;
+ * so this runs while the import is still listed.  An afi/safi that still
+ * waits for a sync of the instance finds the instances it waits for when its
+ * walk starts, and goes live where none is left (bmp_wrsync()).
  */
-static void bmp_sync_instance_gone(struct bmp *bmp, struct bgp *bgp)
+static void bmp_sync_instance_leaves(struct bmp *bmp, struct bgp *bgp)
 {
 	afi_t afi = bmp->syncafi;
 	safi_t safi = bmp->syncsafi;
@@ -2550,20 +2570,43 @@ static void bmp_sync_instance_gone(struct bmp *bmp, struct bgp *bgp)
 	pullwr_bump(bmp->pullwr);
 }
 
+/*
+ * An imported instance leaves the target: the import is removed, or the
+ * instance is deleted.  The target's sessions get its Peer Down, unless the
+ * last state they got of it is down already (its VRF went down), and their
+ * syncs go on without it.  The state stays down: a VRF instance that comes
+ * back under the same import is up again through bmp_bgp_update_vrf_status().
+ * Runs while the import is still listed (bmp_sync_instance_leaves()).
+ */
+static void bmp_imported_bgp_leaves(struct bmp_targets *bt, struct bmp_imported_bgp *bib,
+				    struct bgp *bgp)
+{
+	struct bmp *bmp;
+
+	if (bib->vrf_state != vrf_state_down)
+		bmp_send_peerdown_vrf_per_instance(bt, bgp);
+	bib->vrf_state = vrf_state_down;
+	frr_each (bmp_session, &bt->sessions, bmp)
+		bmp_sync_instance_leaves(bmp, bgp);
+}
+
+/* called from bgp_delete() while the instance still has its RD and tables */
 static int bmp_bgp_del(struct bgp *bgp)
 {
 	struct bmp_bgp *bmpbgp = bmp_bgp_find(bgp);
+	struct bmp_imported_bgp *bib;
 	struct bmp_targets *bt;
-	struct bmp *bmp;
 
 	if (bmpbgp)
 		bmp_bgp_put(bmpbgp);
 
-	/* sessions of other instances that import this one */
+	/* targets of other instances that import this one */
 	frr_each (bmp_bgph, &bmp_bgph, bmpbgp)
-		frr_each (bmp_targets, &bmpbgp->targets, bt)
-			frr_each (bmp_session, &bt->sessions, bmp)
-				bmp_sync_instance_gone(bmp, bgp);
+		frr_each (bmp_targets, &bmpbgp->targets, bt) {
+			bib = bmp_imported_bgp_find(bt, bgp->name);
+			if (bib)
+				bmp_imported_bgp_leaves(bt, bib, bgp);
+		}
 	return 0;
 }
 
@@ -3331,11 +3374,15 @@ DEFPY(bmp_import_vrf,
 			vty_out(vty, "%% BMP imported BGP instance not found\n");
 			return CMD_WARNING;
 		}
+		/* an instance that is gone has left the sessions' walks and
+		 * has nothing to say Peer Down for: only the import goes
+		 */
 		bgp = bgp_lookup_by_name(bib->name);
-		if (!bgp)
-			return CMD_WARNING;
-		bmp_send_peerdown_vrf_per_instance(bt, bgp);
+		if (bgp)
+			bmp_imported_bgp_leaves(bt, bib, bgp);
 		bmp_imported_bgp_put(bt, bib);
+		if (!bgp)
+			return CMD_SUCCESS;
 		FOREACH_AFI_SAFI (afi, safi) {
 			if (CHECK_FLAG(bt->afimon[afi][safi], BMP_MON_PREPOLICY))
 				bmp_adj_in_release_bgp(bgp, afi, safi);
@@ -4002,7 +4049,7 @@ static int bmp_route_update(struct bgp *bgp, afi_t afi, safi_t safi,
 		frr_each (bmp_targets, &bmpbgp->targets, bt) {
 			if (!CHECK_FLAG(bt->afimon[afi][safi], BMP_MON_LOC_RIB))
 				continue;
-			if (bgp_vrf != bgp && !bmp_imported_bgp_find(bt, bgp->name))
+			if (!bmp_targets_monitors(bt, bgp))
 				continue;
 			ret = bmp_route_update_bgpbmp(bt, afi, safi, bn, old_route, new_route);
 		}
