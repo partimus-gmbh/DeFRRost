@@ -8288,7 +8288,9 @@ static void clearing_clear_one_pi(struct bgp_table *table, struct bgp_dest *dest
 /*
  * Helper to capture interrupt/resume context info for clearing processing. We
  * may be iterating at two levels, so we may need to capture two levels of context
- * or keying data.
+ * or keying data. The context owns its copies of the prefixes (a FlowSpec
+ * prefix points to an allocation of its own): each copy replaces the one
+ * before, bgp_clearing_batch_free() frees the last.
  */
 static void set_clearing_resume_info(struct bgp_clearing_info *cinfo,
 				     const struct bgp_table *table,
@@ -8304,12 +8306,14 @@ static void set_clearing_resume_info(struct bgp_clearing_info *cinfo,
 	if (inner_p) {
 		cinfo->inner_afi = table->afi;
 		cinfo->inner_safi = table->safi;
-		memcpy(&cinfo->inner_pfx, p, sizeof(struct prefix));
+		prefix_flowspec_ptr_free(&cinfo->inner_pfx);
+		prefix_copy(&cinfo->inner_pfx, p);
 		SET_FLAG(cinfo->flags, BGP_CLEARING_INFO_FLAG_INNER);
 	} else {
 		cinfo->last_afi = table->afi;
 		cinfo->last_safi = table->safi;
-		memcpy(&cinfo->last_pfx, p, sizeof(struct prefix));
+		prefix_flowspec_ptr_free(&cinfo->last_pfx);
+		prefix_copy(&cinfo->last_pfx, p);
 	}
 }
 
@@ -8445,7 +8449,6 @@ static int walk_batch_table_helper(struct bgp_clearing_info *cinfo,
 	struct bgp_dest *dest;
 	bool force = (cinfo->bgp->process_queue == NULL);
 	uint32_t examined = 0, processed = 0;
-	struct prefix pfx;
 
 	/* Locate starting dest, possibly using "resume" info */
 	dest = clearing_dest_helper(table, cinfo, inner_p);
@@ -8474,9 +8477,6 @@ static int walk_batch_table_helper(struct bgp_clearing_info *cinfo,
 		examined++;
 		cinfo->curr_counter++;
 		cinfo->total_counter++;
-
-		/* Save dest's prefix */
-		prefix_copy(&pfx, &dest->rn->p);
 
 		ain = dest->adj_in;
 		while (ain) {
@@ -8507,15 +8507,19 @@ static int walk_batch_table_helper(struct bgp_clearing_info *cinfo,
 		}
 
 		if (cinfo->curr_counter >= bm->peer_clearing_batch_max_dests) {
-			/* Capture info about last dest seen and break */
+			/*
+			 * Capture info about last dest seen and break: the
+			 * walk's lock keeps dest and its prefix until the
+			 * unlock below.
+			 */
 			if (BGP_DEBUG(neighbor_events, NEIGHBOR_EVENTS_DETAIL))
 				zlog_debug("%s: %s/%s: pfx %pFX reached limit %u", __func__,
-					   afi2str(table->afi), safi2str(table->safi), &pfx,
-					   cinfo->curr_counter);
+					   afi2str(table->afi), safi2str(table->safi),
+					   bgp_dest_get_prefix(dest), cinfo->curr_counter);
 
 			/* Reset the counter */
 			cinfo->curr_counter = 0;
-			set_clearing_resume_info(cinfo, table, &pfx, inner_p);
+			set_clearing_resume_info(cinfo, table, bgp_dest_get_prefix(dest), inner_p);
 
 			/* Unref, since we're breaking the iteration */
 			bgp_dest_unlock_node(dest);
@@ -8547,7 +8551,6 @@ static int clear_batch_rib_helper(struct bgp_clearing_info *cinfo)
 	safi_t safi;
 	struct bgp_dest *dest;
 	struct bgp_table *table, *outer_table;
-	struct prefix pfx;
 	const char *resume_str = "starting";
 	char pbuf[PREFIX_STRLEN];
 
@@ -8627,17 +8630,16 @@ static int clear_batch_rib_helper(struct bgp_clearing_info *cinfo)
 							   __func__, afi2str(outer_table->afi),
 							   safi2str(outer_table->safi), pbuf);
 
-					/* Capture last prefix */
-					prefix_copy(&pfx, &dest->rn->p);
-
 					/* This will resume the "inner" walk if necessary */
 					ret = walk_batch_table_helper(cinfo, table, true /*inner*/);
 					if (ret != 0) {
 						/* The "inner" resume info will be set;
 						 * capture the resume info we need
-						 * from the outer afi/safi and dest
+						 * from the outer afi/safi and dest,
+						 * which the walk's lock keeps
 						 */
-						set_clearing_resume_info(cinfo, outer_table, &pfx,
+						set_clearing_resume_info(cinfo, outer_table,
+									 bgp_dest_get_prefix(dest),
 									 false);
 
 						/* Unref, since we're breaking the iteration */

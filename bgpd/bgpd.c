@@ -10870,6 +10870,10 @@ static void bgp_clearing_batch_free(struct bgp *bgp,
 
 	bgp_clearing_hash_fini(&cinfo->peers);
 
+	/* the copies of the resume prefixes (set_clearing_resume_info()) */
+	prefix_flowspec_ptr_free(&cinfo->last_pfx);
+	prefix_flowspec_ptr_free(&cinfo->inner_pfx);
+
 	XFREE(MTYPE_CLEARING_BATCH, *pinfo);
 }
 
