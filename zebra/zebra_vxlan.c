@@ -5661,12 +5661,19 @@ void zebra_vxlan_svi_vrf_changed(struct interface *svi, bool was_up)
 {
 	struct zebra_if *zif = svi->info;
 	struct zebra_l3vni *zl3vni;
+	struct zebra_evpn *zevpn;
 
 	if (!zif || (!IS_ZEBRA_IF_VLAN(svi) && !IS_ZEBRA_IF_BRIDGE(svi)))
 		return;
 	zl3vni = zl3vni_from_svi(svi, svi_bridge(svi));
-	if (!zl3vni)
+	if (!zl3vni) {
+		/* an L2VNI's tenant is its SVI's VRF, bgpd is told the new one */
+		zevpn = zebra_evpn_from_svi(svi, svi_bridge(svi));
+		if (zevpn && zevpn->svi_if == svi && zebra_evpn_svi_bind(zevpn, svi) &&
+		    zevpn->vxlan_if && if_is_operative(zevpn->vxlan_if))
+			zebra_evpn_send_add_to_client(zevpn);
 		return;
+	}
 	if (!zl3vni->svi_if && if_is_operative(svi)) {
 		zl3vni->svi_if = svi;
 		zl3vni->mac_vlan_if = zl3vni_map_to_mac_vlan_if(zl3vni);

@@ -274,8 +274,9 @@ extern int zebra_vxlan_svi_down(struct interface *ifp,
 				struct interface *link_if);
 /*
  * An SVI moves to another VRF (if_handle_vrf_change()): the L3VNI it serves
- * is up only while its SVI is in its VRF. zebra_vxlan_svi_l3vni_up() before
- * the move, zebra_vxlan_svi_vrf_changed() with that after it.
+ * is up only while its SVI is in its VRF, the L2VNI it serves has the SVI's
+ * VRF as its tenant. zebra_vxlan_svi_l3vni_up() before the move,
+ * zebra_vxlan_svi_vrf_changed() with that after it.
  */
 extern bool zebra_vxlan_svi_l3vni_up(struct interface *svi);
 extern void zebra_vxlan_svi_vrf_changed(struct interface *svi, bool was_up);
