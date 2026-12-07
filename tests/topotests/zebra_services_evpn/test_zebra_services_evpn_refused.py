@@ -163,7 +163,6 @@ NOT_BUILT_CASES = [
         tenant({"evpn": ASYMMETRIC}),
         ROOT + "/l3vpn[name='t1']/evpn/rt2-irb-model/send",
     ),
-    ("ipvrf-l3vni", ipvrf({"l3vni": 4001}), X_IPVRF + "/evpn/l3vni"),
     (
         "ipvrf-rd",
         ipvrf({"rd": {"ipv4": {"administrator": "192.0.2.1", "assigned-number": 7}}}),
@@ -224,8 +223,8 @@ NOT_BUILT_CASES += [
 
 # frr-bgp's rules run before frr-services' in mgmtd (bgpd/bgp_model.h): this
 # module writes no base instance, so a leaf that only bgpd applies is refused
-# for that; a bridge domain's subnet routes need the tenant's L3VNI; an l3vni
-# gives the tenant BGP, which has no AS. The path is the same.
+# for that; a bridge domain's subnet routes need the tenant's L3VNI. The path
+# is the same.
 NO_BASE = (
     "bgpd applies this EVPN setting in the EVPN of the base instance: "
     "write the base instance's autonomous-system"
@@ -242,8 +241,6 @@ TENANT_NO_AS = (
 
 def refusal(case_id, xpath):
     "The text mgmtd refuses the case with."
-    if case_id == "ipvrf-l3vni":
-        return TENANT_NO_AS
     if case_id == "bd-subnet-route":
         return xpath + ": " + SUBNET_NO_L3VNI
     return xpath + ": " + NO_BASE
@@ -256,6 +253,12 @@ CASES += [
         "r1-second-domain",
         {MODULE: {"domain": [{"name": "dc2", "transport": ["vxlan"]}]}},
         ONE_DOMAIN,
+    ),
+    (
+        # an l3vni gives the tenant BGP, which needs an AS
+        "tenant-without-an-as",
+        ipvrf({"l3vni": 4001}),
+        TENANT_NO_AS,
     ),
     (
         "r2-l3vni-of-a-bridge-domain",
