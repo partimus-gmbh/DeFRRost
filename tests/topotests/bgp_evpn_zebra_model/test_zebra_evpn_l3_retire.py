@@ -12,6 +12,7 @@ owns it.
   removed in model mode, a classic bgpd without advertise-all-vni taking
   over) becomes a local L2VNI that zebra does not announce to bgpd.
 - show evpn json reports the owner the mode ignores also while EVPN is off.
+- show evpn vni shows an L3VNI while EVPN is off, down for evpn-disabled.
 - A legacy L3VNI removed with classic EVPN on becomes an L2VNI with its
   device's multicast group and the group's (S,G) entry.
 - no vrf BLUE, while BLUE's kernel device stays, erases BLUE's legacy
@@ -222,6 +223,21 @@ def test_classic_takeover_flag_off_retires_unannounced(tgen):
     expect(check_evpn_off, r1)
     out = evpn_show(r1)
     assert "servicesEvpnIgnored" in out, out
+
+
+def test_l3vni_shown_while_evpn_off(tgen):
+    """EVPN off (a classic bgpd without advertise-all-vni), GREEN's legacy
+    L3VNI 4003 is realized: show evpn vni 4003 json has it, down for
+    evpn-disabled."""
+    r1 = tgen.gears["r1"]
+    expect(check_evpn_off, r1)
+    config(r1, "configure terminal\nvrf GREEN\nvni 4003\nexit-vrf\n")
+    expect(
+        lambda: topotest.json_cmp(
+            zebra_vni(r1, 4003),
+            {"vni": 4003, "type": "L3", "state": "Down", "downReason": "evpn-disabled"},
+        )
+    )
 
 
 def test_classic_l3_to_l2_takes_the_mcast_group(tgen):
