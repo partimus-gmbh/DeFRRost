@@ -59,6 +59,13 @@ struct zebra_l3vni {
 
 	/* list of remote vtep-ip neigh */
 	struct zebra_neigh_db_head nh_table[1];
+
+	/*
+	 * The SVI last seen in another VRF than vrf_id, and that VRF, see
+	 * zl3vni_svi_vrf_check(). IFINDEX_INTERNAL: none.
+	 */
+	ifindex_t misplaced_svi;
+	vrf_id_t misplaced_svi_vrf;
 };
 
 #define IS_ZL3VNI_SVD_BACKED(zl3vni)                                           \
@@ -149,21 +156,57 @@ static inline const char *zl3vni_sysmac2str(struct zebra_l3vni *zl3vni,
 }
 
 /*
- * l3-vni is oper up when:
- * 0. if EVPN is enabled (advertise-all-vni cfged)
- * 1. it is associated to a vxlan-intf
- * 2. Associated vxlan-intf is oper up
- * 3. it is associated to an SVI
- * 4. associated SVI is oper up
- * 5. associated SVI is in the L3VNI's VRF: an SVI of another tenant would
- *    announce the L3VNI with that tenant's router MAC and route what
- *    arrives on the L3VNI in that tenant
+ * Why an L3VNI is down, ZL3VNI_UP while it is up. The checks go in this
+ * order, the first that fails is the reason: EVPN is on (zebra_evpn_on()),
+ * the L3VNI's VRF exists, a VXLAN device carries it and is oper up, an SVI
+ * is associated and is oper up, and the SVI is in the L3VNI's VRF: an SVI
+ * of another tenant would announce the L3VNI with that tenant's router MAC
+ * and route what arrives on the L3VNI in that tenant.
  */
+enum zl3vni_down_reason {
+	ZL3VNI_UP,
+	ZL3VNI_EVPN_DISABLED,
+	ZL3VNI_NO_VRF,
+	ZL3VNI_NO_VXLAN_DEVICE,
+	ZL3VNI_VXLAN_DEVICE_DOWN,
+	ZL3VNI_NO_SVI,
+	ZL3VNI_SVI_DOWN,
+	ZL3VNI_VRF_MISMATCH,
+};
+
+static inline enum zl3vni_down_reason zl3vni_down_reason(const struct zebra_l3vni *zl3vni)
+{
+	if (!is_evpn_enabled())
+		return ZL3VNI_EVPN_DISABLED;
+	if (zl3vni->vrf_id == VRF_UNKNOWN)
+		return ZL3VNI_NO_VRF;
+	if (!zl3vni->vxlan_if)
+		return ZL3VNI_NO_VXLAN_DEVICE;
+	if (!if_is_operative(zl3vni->vxlan_if))
+		return ZL3VNI_VXLAN_DEVICE_DOWN;
+	if (!zl3vni->svi_if)
+		return ZL3VNI_NO_SVI;
+	if (!if_is_operative(zl3vni->svi_if))
+		return ZL3VNI_SVI_DOWN;
+	if (zl3vni->svi_if->vrf->vrf_id != zl3vni->vrf_id)
+		return ZL3VNI_VRF_MISMATCH;
+	return ZL3VNI_UP;
+}
+
+/* The reason's name in show output, NULL for ZL3VNI_UP. */
+extern const char *zl3vni_down_reason2str(enum zl3vni_down_reason reason);
+
+/*
+ * Logs a warning when the L3VNI's SVI is found in another VRF than the
+ * L3VNI's (vrf-mismatch), once per SVI and VRF it is found in, again only
+ * after the SVI was seen in the L3VNI's VRF. Every path that associates the
+ * L3VNI with an SVI, or moves the SVI or the L3VNI to a VRF, calls it.
+ */
+extern void zl3vni_svi_vrf_check(struct zebra_l3vni *zl3vni);
+
 static inline int is_l3vni_oper_up(struct zebra_l3vni *zl3vni)
 {
-	return (is_evpn_enabled() && zl3vni && (zl3vni->vrf_id != VRF_UNKNOWN) &&
-		zl3vni->vxlan_if && if_is_operative(zl3vni->vxlan_if) && zl3vni->svi_if &&
-		if_is_operative(zl3vni->svi_if) && zl3vni->svi_if->vrf->vrf_id == zl3vni->vrf_id);
+	return zl3vni && zl3vni_down_reason(zl3vni) == ZL3VNI_UP;
 }
 
 static inline const char *zl3vni_state2str(struct zebra_l3vni *zl3vni)
