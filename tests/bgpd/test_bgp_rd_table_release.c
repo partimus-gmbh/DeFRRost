@@ -364,6 +364,26 @@ static void case_deletion(void)
 	end("nothing is listed while the instance is deleted, and again after");
 }
 
+static void case_more_than_one_event_takes(void)
+{
+	struct bgp_dest *dest;
+	uint16_t number;
+
+	begin();
+	for (number = 0; number <= BGP_RD_TABLES_RELEASE_MAX; number++) {
+		dest = dest_under(1000 + number, "10.9.1.0/24");
+		bgp_dest_unlock_node(dest);
+	}
+	due("the tables on the list", listed(), BGP_RD_TABLES_RELEASE_MAX + 1);
+	due("the events run", run_release(), 1);
+	due("the tables on the list after the first event", listed(), 1);
+	due("the release scheduled after the first event", scheduled(), 1);
+	due("the RDs after the first event", bgp_table_count(vpn()), 1);
+	due("the events run for the rest", run_release(), 1);
+	nothing_left();
+	end("more tables than one event takes go in the next event");
+}
+
 /*
  * What bgp_delete() does to a default instance that stays hidden for its
  * importers, as far as the release sees it: the flags, then the stop.
@@ -533,6 +553,7 @@ int main(void)
 	case_two_in_one_turn();
 	case_emptied_twice();
 	case_deletion();
+	case_more_than_one_event_takes();
 	case_listed_when_hidden();
 	case_emptied_while_hidden();
 	case_promoted_hidden_default();
