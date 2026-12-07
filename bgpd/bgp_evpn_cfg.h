@@ -861,7 +861,9 @@ extern enum bgp_cfg_result bgp_evpn_es_vni_test_unset(struct bgp *bgp, esi_t esi
  *   attributes regenerated from their sources, also where the RD changed
  *   with it (the RD's advertisement copies the attributes the update
  *   left, so it comes after it);
- * - flooding: the RT-3 decision only; the subnet: one message to zebra.
+ * - flooding: the RT-3 decision only, through the flood walk of the
+ *   instance (one per transaction, bgp_evpn_hold.h); the subnet: one
+ *   message to zebra.
  * Every changed member of the want acts: no change stands in for another.
  *
  * The release of a primitive's publication is where the hold applies: the

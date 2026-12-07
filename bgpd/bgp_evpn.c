@@ -5709,7 +5709,8 @@ static void withdraw_router_id_vni(struct hash_bucket *bucket, struct bgp *bgp)
 
 /*
  * The RT-3 of vpn, where vpn is live and its flood mode is head-end
- * replication now (the release of the EVPN hold reads the final mode).
+ * replication now (held, the flood walk runs at the release with the
+ * final mode).
  */
 void bgp_evpn_vni_type3_originate(struct bgp *bgp, struct bgpevpn *vpn)
 {
@@ -5744,9 +5745,7 @@ static void advertise_withdraw_type3(struct hash_bucket *bucket, void *data)
 	 * This is invoked upon flooding mode changing to head-end replication.
 	 */
 	if (flood_control == VXLAN_FLOOD_HEAD_END_REPL) {
-		/* held: the release originates it */
-		if (!bgp_evpn_hold_note(bgp, vpn->vni, BGP_EVPN_HOLD_VNI_TYPE3))
-			bgp_evpn_vni_type3_originate(bgp, vpn);
+		bgp_evpn_vni_type3_originate(bgp, vpn);
 	} else {
 		/* Delete RT-3 for a VNI and schedule for processing and withdrawal:
 		 * the RT-3 is there exactly while the mode is head-end
@@ -9929,6 +9928,14 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
  */
 void bgp_evpn_flood_control_change(struct bgp *bgp)
 {
+	/*
+	 * held: the release walks the VNIs once with the final modes, however
+	 * many modes of the instance and its VNIs the transaction changes
+	 * (bgp_evpn_hold.h)
+	 */
+	if (bgp_evpn_hold_note(bgp, 0, BGP_EVPN_HOLD_FLOOD))
+		return;
+
 	/* The global mode first, for the VNIs that inherit it in zebra. zebra
 	 * gets it with advertise-all-vni otherwise.
 	 */
