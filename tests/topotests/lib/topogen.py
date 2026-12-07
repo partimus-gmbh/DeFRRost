@@ -1522,13 +1522,17 @@ class TopoBMPCollector(TopoHost):
         gear += " TopoBMPCollector<>".format()
         return gear
 
-    def start(self, log_file=None):
+    def start(self, log_file=None, rcvbuf=None):
+        """Start the collector. rcvbuf sets a small receive buffer from the
+        handshake on, so that hold() stops the sender after a few KB."""
         log_dir = os.path.join(self.logdir, self.name)
         self.run("chmod 777 {}".format(log_dir))
 
         log_err = os.path.join(log_dir, "bmpserver.log")
 
         log_arg = "-l {}".format(log_file) if log_file else ""
+        if rcvbuf:
+            log_arg += " --rcvbuf {}".format(rcvbuf)
         self.pid_file = os.path.join(log_dir, "bmpserver.pid")
 
         with open(log_err, "w") as err:
@@ -1540,7 +1544,16 @@ class TopoBMPCollector(TopoHost):
                 stderr=err,
             )
 
+    def hold(self):
+        "Stop the collector's process: it reads nothing until release()."
+        return self.signal_pidfile(self.pid_file, "bmpserver.py", signal.SIGSTOP)
+
+    def release(self):
+        "Let a collector stopped by hold() read again."
+        return self.signal_pidfile(self.pid_file, "bmpserver.py", signal.SIGCONT)
+
     def stop(self):
+        self.release()
         self.signal_pidfile(self.pid_file, "bmpserver.py", signal.SIGTERM)
         return ""
 
