@@ -1173,6 +1173,14 @@ extern void bgp_evpn_derive_auto_rt_export(struct bgp *bgp,
 					   struct bgpevpn *vpn);
 extern void bgp_evpn_derive_auto_rd(struct bgp *bgp, struct bgpevpn *vpn);
 extern void bgp_evpn_derive_auto_rd_for_vrf(struct bgp *bgp);
+/*
+ * The RD a holder originates its routes under, NULL while it holds none:
+ * of an L2VNI (its MAC/IP, IMET and EAD per EVI routes) and of an IP-VRF
+ * (its IP prefix routes). Every local route of the holder enters the
+ * global table under this RD and only while there is one.
+ */
+extern struct prefix_rd *bgp_evpn_vni_held_rd(struct bgpevpn *vpn);
+extern struct prefix_rd *bgp_evpn_vrf_held_rd(struct bgp *bgp_vrf);
 extern struct bgpevpn *bgp_evpn_lookup_vni(struct bgp *bgp, vni_t vni);
 extern struct bgpevpn *bgp_evpn_new(struct bgp *bgp, vni_t vni,
 		struct ipaddr *originator_ip,

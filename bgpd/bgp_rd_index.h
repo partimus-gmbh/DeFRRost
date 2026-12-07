@@ -46,7 +46,7 @@
  *   bgp_rd_index_reserve() names the holder already on the index, if any.
  *   Who is told of a release does not depend on them.
  * - Index 0 is never given: 0 in a holder's field means "no index", and
- *   such a holder derives no auto RD.
+ *   such a holder derives no auto RD and originates nothing under one.
  */
 
 enum bgp_rd_index_kind {

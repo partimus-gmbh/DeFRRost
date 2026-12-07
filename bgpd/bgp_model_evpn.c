@@ -334,6 +334,12 @@ static void mevpn_reason_set(struct mevpn_bd *bd, enum mevpn_reason reason)
 	bd->reason = reason;
 }
 
+/* bd holds the index its RD uses, or its RD uses none. */
+static bool mevpn_rd_holds(const struct mevpn_bd *bd)
+{
+	return !bd->want_index || bd->claim == bd->want_index;
+}
+
 /* The checks on what bd holds and zebra bound, the RD first. */
 static enum mevpn_reason mevpn_check(struct mevpn_bd *bd)
 {
@@ -599,6 +605,12 @@ static void mevpn_ipvrf_unpublish(const struct mevpn_ipvrf *ip)
 
 	if (bgp && bgp->l3vni && bgp->vrf_id != VRF_UNKNOWN)
 		bgp_evpn_local_l3vni_del(bgp->l3vni, bgp->vrf_id);
+}
+
+/* ip holds the index its RD uses, or its RD uses none. */
+static bool mevpn_ipvrf_rd_holds(const struct mevpn_ipvrf *ip)
+{
+	return !ip->want_index || ip->claim == ip->want_index;
 }
 
 /* What keeps ip from being published, of what bgpd holds: its RD's index. */
@@ -1951,6 +1963,21 @@ void bgp_model_evpn_vrf_known(const struct vrf *vrf)
 		if (bd->replay_wanted)
 			mevpn_request_object(bd);
 	}
+}
+
+bool bgp_model_evpn_vni_rd_held(vni_t vni)
+{
+	struct mevpn_bd *bd = mevpn_find(vni);
+
+	/* a VNI no bridge domain declares has nothing claimed to lose */
+	return !bd || mevpn_rd_holds(bd);
+}
+
+bool bgp_model_evpn_vrf_rd_held(const struct bgp *bgp_vrf)
+{
+	const struct mevpn_ipvrf *ip = mevpn_ipvrf_find(bgp_vrf->name);
+
+	return ip && mevpn_ipvrf_rd_holds(ip);
 }
 
 uint16_t bgp_model_evpn_vrf_rd_index(const struct bgp *bgp_vrf)
