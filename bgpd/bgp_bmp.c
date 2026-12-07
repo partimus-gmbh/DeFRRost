@@ -1026,7 +1026,6 @@ static bool bmp_wrmirror(struct bmp *bmp, struct pullwr *pullwr)
 {
 	struct bmp_mirrorq *bmq;
 	struct peer *peer;
-	bool written = false;
 	uint8_t peer_type_flag;
 	uint64_t peer_distinguisher = 0;
 
@@ -1070,12 +1069,11 @@ static bool bmp_wrmirror(struct bmp *bmp, struct pullwr *pullwr)
 	pullwr_write(bmp->pullwr, bmq->data, bmq->len);
 
 	stream_free(s);
-	written = true;
 
 out:
 	if (!bmq->refcount)
 		XFREE(MTYPE_BMP_MIRRORQ, bmq);
-	return written;
+	return true;
 }
 
 static int bmp_outgoing_packet(struct peer_connection *connection, uint8_t type, bgp_size_t size,
@@ -1740,7 +1738,6 @@ afibreak:
 			 * afi/safi that waits
 			 */
 			bmp_update_syncro_set(bmp, afi, safi, NULL, BMP_AFI_LIVE);
-			pullwr_bump(bmp->pullwr);
 			return true;
 		}
 	}
@@ -1959,7 +1956,6 @@ static bool bmp_wrqueue_locrib(struct bmp *bmp, struct pullwr *pullwr)
 	struct bmp_queue_entry *bqe;
 	struct peer *peer;
 	struct bgp_dest *bn = NULL;
-	bool written = false;
 	uint8_t bpi_num_labels;
 
 	bqe = bmp_pull_locrib(bmp);
@@ -2023,7 +2019,6 @@ static bool bmp_wrqueue_locrib(struct bmp *bmp, struct pullwr *pullwr)
 		    bpi ? bpi->attr : NULL, bpi, afi, safi,
 		    bpi && bpi->extra ? bpi->extra->bgp_rib_uptime : (time_t)(-1L),
 		    bpi_num_labels ? bpi->extra->labels->label : NULL, bpi_num_labels);
-	written = true;
 
 out:
 	if (!bqe->refcount)
@@ -2032,10 +2027,7 @@ out:
 	if (bn)
 		bgp_dest_unlock_node(bn);
 
-	if (!written && bmp->locrib_queuepos)
-		pullwr_bump(bmp->pullwr);
-
-	return written;
+	return true;
 }
 
 static bool bmp_wrqueue(struct bmp *bmp, struct pullwr *pullwr)
@@ -2043,7 +2035,6 @@ static bool bmp_wrqueue(struct bmp *bmp, struct pullwr *pullwr)
 	struct bmp_queue_entry *bqe;
 	struct peer *peer;
 	struct bgp_dest *bn = NULL;
-	bool written = false;
 	uint8_t bpi_num_labels, adjin_num_labels;
 	uint8_t peer_type_flag;
 
@@ -2112,7 +2103,6 @@ static bool bmp_wrqueue(struct bmp *bmp, struct pullwr *pullwr)
 			    bpi ? bpi->attr : NULL, bpi, afi, safi,
 			    bpi ? bpi->uptime : monotime(NULL),
 			    bpi_num_labels ? bpi->extra->labels->label : NULL, bpi_num_labels);
-		written = true;
 	}
 
 	if (CHECK_FLAG(bmp->targets->afimon[afi][safi], BMP_MON_PREPOLICY) &&
@@ -2128,7 +2118,6 @@ static bool bmp_wrqueue(struct bmp *bmp, struct pullwr *pullwr)
 		bmp_monitor(bmp, peer, 0, peer_type_flag, &bqe->p, prd, adjin ? adjin->attr : NULL,
 			    NULL, afi, safi, adjin ? adjin->uptime : monotime(NULL),
 			    adjin_num_labels ? &adjin->labels->label[0] : NULL, adjin_num_labels);
-		written = true;
 	}
 
 out:
@@ -2138,10 +2127,7 @@ out:
 	if (bn)
 		bgp_dest_unlock_node(bn);
 
-	if (!written && bmp->queuepos)
-		pullwr_bump(bmp->pullwr);
-
-	return written;
+	return true;
 }
 
 static void bmp_wrfill(struct bmp *bmp, struct pullwr *pullwr)
@@ -2149,6 +2135,13 @@ static void bmp_wrfill(struct bmp *bmp, struct pullwr *pullwr)
 	afi_t afi;
 	safi_t safi;
 
+	/*
+	 * Each call takes one step: the Peer Ups, an item of a queue, or a move
+	 * of the table walk. pullwr calls again only while a call adds bytes,
+	 * and a step can move on without any: an item that is skipped, an RD or
+	 * an instance the walk leaves with nothing to send. So a step that moved
+	 * on asks for the next call itself.
+	 */
 	switch(bmp->state) {
 	case BMP_PeerUp:
 		bmp_send_peerup_vrf(bmp);
@@ -2156,17 +2149,13 @@ static void bmp_wrfill(struct bmp *bmp, struct pullwr *pullwr)
 		bmp->state = BMP_Run;
 		FOREACH_AFI_SAFI (afi, safi)
 			bmp_update_syncro(bmp, afi, safi, NULL);
+		pullwr_bump(pullwr);
 		break;
 
 	case BMP_Run:
-		if (bmp_wrmirror(bmp, pullwr))
-			break;
-		if (bmp_wrqueue(bmp, pullwr))
-			break;
-		if (bmp_wrqueue_locrib(bmp, pullwr))
-			break;
-		if (bmp_wrsync(bmp, pullwr))
-			break;
+		if (bmp_wrmirror(bmp, pullwr) || bmp_wrqueue(bmp, pullwr) ||
+		    bmp_wrqueue_locrib(bmp, pullwr) || bmp_wrsync(bmp, pullwr))
+			pullwr_bump(pullwr);
 		break;
 	}
 }
