@@ -9889,7 +9889,7 @@ void bgp_evpn_zebra_replay_done(struct bgp *bgp, bool complete)
 void bgp_evpn_zebra_replay_synced(struct bgp *bgp)
 {
 	struct bgpevpn **vpns = NULL, **vpnp;
-	struct listnode *node;
+	struct listnode *node, *next;
 	struct bgp *bgp_vrf;
 	bool complete = bgp->evpn_info && bgp->evpn_info->zebra_reads_complete;
 
@@ -9918,7 +9918,8 @@ void bgp_evpn_zebra_replay_synced(struct bgp *bgp)
 	}
 	darr_free(vpns);
 
-	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
+	/* the end of an automatic instance's L3VNI deletes the instance */
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, next, bgp_vrf)) {
 		bgp_evpn_zebra_prefix_sweep(bgp_vrf);
 		if (!CHECK_FLAG(bgp_vrf->vrf_flags, BGP_VRF_ZEBRA_RESYNC))
 			continue;
