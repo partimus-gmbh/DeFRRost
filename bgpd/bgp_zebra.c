@@ -4167,10 +4167,7 @@ static int bgp_zebra_process_local_ip_prefix(ZAPI_CALLBACK_ARGS)
 						       SAFI_UNICAST, 0);
 
 	} else {
-		if (p.family == AF_INET)
-			bgp_evpn_withdraw_type5_route(bgp_vrf, NULL, &p, AFI_IP, SAFI_UNICAST);
-		else
-			bgp_evpn_withdraw_type5_route(bgp_vrf, NULL, &p, AFI_IP6, SAFI_UNICAST);
+		bgp_evpn_type5_unsourced_withdraw(bgp_vrf, &p);
 	}
 	return 0;
 }

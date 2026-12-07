@@ -701,8 +701,16 @@ static void default_originate_apply(struct bgp *bgp_vrf, afi_t afi, bool add)
 	 * route without one (bgp_evpn_type5_label()), the L3VNI add replays
 	 * the setting, the L3VNI delete withdrew the route.
 	 */
-	if (is_l3vni_live(bgp_vrf))
-		bgp_evpn_install_uninstall_default_route(bgp_vrf, afi, safi, NULL, add);
+	if (!is_l3vni_live(bgp_vrf))
+		return;
+	if (add) {
+		bgp_evpn_install_uninstall_default_route(bgp_vrf, afi, safi, NULL, true);
+	} else {
+		struct prefix p = { .family = afi2family(afi) };
+
+		/* zebra may give the default prefix too (advertise-subnet) */
+		bgp_evpn_type5_unsourced_withdraw(bgp_vrf, &p);
+	}
 }
 
 enum bgp_cfg_result bgp_evpn_default_originate_set(struct bgp *bgp_vrf, afi_t afi)

@@ -9767,6 +9767,26 @@ void bgp_evpn_zebra_prefix_seen(struct bgp *bgp_vrf, const struct prefix *p, boo
 		darr_remove(info->zebra_prefixes, i);
 }
 
+bool bgp_evpn_type5_unsourced_published(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p)
+{
+	const struct prefix *zp;
+
+	if (bgp_vrf->evpn_info)
+		darr_foreach_p (bgp_vrf->evpn_info->zebra_prefixes, zp)
+			if (prefix_same(zp, p))
+				return true;
+	return p->prefixlen == 0 && evpn_default_originate_set(bgp_vrf, afi, SAFI_UNICAST);
+}
+
+void bgp_evpn_type5_unsourced_withdraw(struct bgp *bgp_vrf, const struct prefix *p)
+{
+	afi_t afi = p->family == AF_INET ? AFI_IP : AFI_IP6;
+
+	if (bgp_evpn_type5_unsourced_published(bgp_vrf, afi, p))
+		return;
+	bgp_evpn_withdraw_type5_route(bgp_vrf, NULL, p, afi, SAFI_UNICAST);
+}
+
 void bgp_evpn_zebra_prefixes_drop(struct bgp *bgp_vrf)
 {
 	struct bgp_evpn_info *info = bgp_vrf->evpn_info;
@@ -9792,8 +9812,7 @@ static void bgp_evpn_zebra_prefix_sweep(struct bgp *bgp_vrf)
 			zlog_debug("%s: prefix %pFX gone with the old zebra", bgp_vrf->name_pretty,
 				   &p);
 		bgp_evpn_zebra_prefix_seen(bgp_vrf, &p, false);
-		bgp_evpn_withdraw_type5_route(bgp_vrf, NULL, &p,
-					      p.family == AF_INET ? AFI_IP : AFI_IP6, SAFI_UNICAST);
+		bgp_evpn_type5_unsourced_withdraw(bgp_vrf, &p);
 	}
 }
 
