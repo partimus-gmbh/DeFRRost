@@ -388,8 +388,14 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 		br_if = zif->brslave_info.br_if;
 		zl3vni_bridge_if_set(zl3vni, br_if, true /* set */);
 
-		/* if we have a valid new master, process l3-vni oper up */
+		/*
+		 * if we have a valid new master, process l3-vni oper up: the
+		 * SVI and the MAC-VLAN of the new bridge, which an up event of
+		 * a device that came up before it was attached did not find
+		 */
 		if (CHECK_FLAG(chgflags, ZEBRA_VXLIF_MASTER_CHANGE)) {
+			zl3vni->vxlan_if = ifp;
+			zl3vni_device_map(zl3vni);
 			if (if_is_operative(ifp) && is_l3vni_oper_up(zl3vni))
 				zebra_vxlan_process_l3vni_oper_up(zl3vni);
 		}
