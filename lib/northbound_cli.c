@@ -9,6 +9,7 @@
 
 #include "libfrr.h"
 #include "lib/version.h"
+#include "printfrr.h"
 #include "defaults.h"
 #include "log.h"
 #include "lib_errors.h"
@@ -307,7 +308,7 @@ int nb_cli_apply_changes(struct vty *vty, const char *xpath_base_fmt, ...)
 		va_list ap;
 
 		va_start(ap, xpath_base_fmt);
-		vsnprintf(xpath_base, sizeof(xpath_base), xpath_base_fmt, ap);
+		vsnprintfrr(xpath_base, sizeof(xpath_base), xpath_base_fmt, ap);
 		va_end(ap);
 	}
 
@@ -323,7 +324,7 @@ int nb_cli_apply_changes_clear_pending(struct vty *vty, const char *xpath_base_f
 		va_list ap;
 
 		va_start(ap, xpath_base_fmt);
-		vsnprintf(xpath_base, sizeof(xpath_base), xpath_base_fmt, ap);
+		vsnprintfrr(xpath_base, sizeof(xpath_base), xpath_base_fmt, ap);
 		va_end(ap);
 	}
 

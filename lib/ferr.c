@@ -23,6 +23,7 @@
 #include "json.h"
 #include "linklist.h"
 #include "frr_pthread.h"
+#include "printfrr.h"
 
 DEFINE_MTYPE_STATIC(LIB, ERRINFO, "error information");
 
@@ -252,7 +253,7 @@ static ferr_r ferr_set_va(const char *file, int line, const char *func,
 	else
 		error->pathname[0] = '\0';
 
-	vsnprintf(error->message, sizeof(error->message), text, va);
+	vsnprintfrr(error->message, sizeof(error->message), text, va);
 	return -1;
 }
 
@@ -287,7 +288,7 @@ void vty_print_error(struct vty *vty, ferr_r err, const char *msg, ...)
 
 	va_list va;
 	va_start(va, msg);
-	vsnprintf(tmpmsg, sizeof(tmpmsg), msg, va);
+	vsnprintfrr(tmpmsg, sizeof(tmpmsg), msg, va);
 	va_end(va);
 
 	replacepos = strstr(tmpmsg, REPLACE);

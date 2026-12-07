@@ -9,6 +9,7 @@
 #include "darr.h"
 #include "debug.h"
 #include "log.h"
+#include "printfrr.h"
 #include "lib_errors.h"
 #include "yang.h"
 #include "yang_translator.h"
@@ -486,7 +487,7 @@ struct lyd_node *yang_dnode_getf(const struct lyd_node *dnode,
 	char xpath[XPATH_MAXLEN];
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	return yang_dnode_get(dnode, xpath);
@@ -513,7 +514,7 @@ bool yang_dnode_existsf(const struct lyd_node *dnode, const char *xpath_fmt,
 	char xpath[XPATH_MAXLEN];
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	return yang_dnode_exists(dnode, xpath);
@@ -528,7 +529,7 @@ void yang_dnode_iterate(yang_dnode_iter_cb cb, void *arg,
 	struct ly_set *set;
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	if (lyd_find_xpath(dnode, xpath, &set)) {
@@ -555,7 +556,7 @@ uint32_t yang_dnode_count(const struct lyd_node *dnode, const char *xpath_fmt,
 	uint32_t count;
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	if (lyd_find_xpath(dnode, xpath, &set)) {
@@ -608,7 +609,7 @@ bool yang_dnode_is_defaultf(const struct lyd_node *dnode, const char *xpath_fmt,
 		char xpath[XPATH_MAXLEN];
 
 		va_start(ap, xpath_fmt);
-		vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+		vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 		va_end(ap);
 
 		return yang_dnode_is_default(dnode, xpath);
@@ -895,7 +896,7 @@ struct yang_data *yang_data_list_find(const struct list *list,
 	va_list ap;
 
 	va_start(ap, xpath_fmt);
-	vsnprintf(xpath, sizeof(xpath), xpath_fmt, ap);
+	vsnprintfrr(xpath, sizeof(xpath), xpath_fmt, ap);
 	va_end(ap);
 
 	for (ALL_LIST_ELEMENTS_RO(list, node, data))
