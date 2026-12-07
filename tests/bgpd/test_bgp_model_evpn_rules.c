@@ -24,6 +24,7 @@
 #include <zebra.h>
 
 #include "command.h"
+#include "darr.h"
 #include "debug.h"
 #include "frrevent.h"
 #include "lib_vty.h"
@@ -404,6 +405,81 @@ static void rd_cases(void)
 		"rd ipv4 10.0.0.2:7 is in l3vpn t1 vpls bd200 and in l3vpn t1 vpls bd400: " BGP_MODEL_EVPN_SHARED_RD);
 }
 
+/*
+ * A tree of WALK_COUNT bridge domains with configured RDs ipv4
+ * 192.0.2.1:1 to :WALK_COUNT (VNIs from 2 * WALK_COUNT + 1 on) and
+ * WALK_COUNT with the automatic indexes WALK_COUNT + 1 to 2 * WALK_COUNT
+ * (their VNIs), the base instance's router-id 192.0.2.1. taken, where not
+ * 0, is the number of one more configured RD, equal to an index.
+ */
+#define WALK_COUNT 10000u
+#define WALK_HEAD                                                                                 \
+	"{\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\"},"             \
+	"\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"transport\":[\"vxlan\"]}],"    \
+	"\"l3vpn\":[{\"name\":\"t1\",\"vpls\":["
+
+/* Appends the bridge domain name with vni and, where not 0, the RD 192.0.2.1:rd. */
+static void walk_bd(char **json, const char *sep, const char *name, uint32_t vni, uint32_t rd)
+{
+	darr_in_strcatf(*json, "%s{\"name\":\"%s\",\"domain\":[{\"name\":\"dc\",", sep, name);
+	darr_in_strcatf(*json, "\"evpn\":{\"vni\":%u", vni);
+	if (rd) {
+		darr_in_strcat(*json, ",\"rd\":{\"ipv4\":{\"administrator\":\"192.0.2.1\",");
+		darr_in_strcatf(*json, "\"assigned-number\":%u}}", rd);
+	}
+	darr_in_strcat(*json, "}}]}");
+}
+
+static char *walk_tree(uint32_t taken)
+{
+	char *json = NULL;
+	char name[32];
+	uint32_t i;
+
+	darr_in_strcat(json, WALK_HEAD);
+	for (i = 1; i <= WALK_COUNT; i++) {
+		snprintfrr(name, sizeof(name), "rd%u", i);
+		walk_bd(&json, i == 1 ? "" : ",", name, 2 * WALK_COUNT + i, i);
+	}
+	for (i = WALK_COUNT + 1; i <= 2 * WALK_COUNT; i++) {
+		snprintfrr(name, sizeof(name), "auto%u", i);
+		walk_bd(&json, ",", name, i, 0);
+	}
+	if (taken)
+		walk_bd(&json, ",", "taken", 3 * WALK_COUNT + 1, taken);
+	darr_in_strcat(json, "]}]}}");
+	return json;
+}
+
+/*
+ * The configured RDs of the router-id against the automatic indexes: one
+ * walk over the two sorted lists, its steps at most one per entry of each,
+ * on a valid tree and on one with a single collision at the end.
+ */
+static void rd_walk_cases(void)
+{
+	char *json = walk_tree(0);
+	size_t steps;
+
+	accepted("RD walk: 10000 configured RDs of the router-id and 10000 indexes", json);
+	steps = bgp_model_evpn_rd_walk_steps();
+	if (steps > 2 * WALK_COUNT)
+		printf("the walk took %zu steps\n", steps);
+	check("RD walk: at most one step per configured RD and per index",
+	      steps > 0 && steps <= 2 * WALK_COUNT);
+	darr_free(json);
+
+	json = walk_tree(2 * WALK_COUNT);
+	refused("RD walk: the last index taken by one more configured RD", json,
+		"rd ipv4 192.0.2.1:20000 of l3vpn t1 vpls taken is the automatic RD of l3vpn t1 vpls auto20000: " BGP_MODEL_EVPN_AUTO_RD_TAKEN);
+	steps = bgp_model_evpn_rd_walk_steps();
+	if (steps > 2 * WALK_COUNT + 1)
+		printf("the walk took %zu steps\n", steps);
+	check("RD walk: the same bound where the walk finds the collision",
+	      steps > 0 && steps <= 2 * WALK_COUNT + 1);
+	darr_free(json);
+}
+
 /* advertise-primary-ip of the IP-VRF of t1 with the address addr and the rest body */
 #define PIP(addr, body)                                                                           \
 	IPVRF("\"l3vni\":4001,\"advertise-primary-ip\":{\"address\":\"" addr "\"" body "}")
@@ -449,6 +525,7 @@ int main(int argc, char **argv)
 	l3vni_cases();
 	advertise_cases();
 	rd_cases();
+	rd_walk_cases();
 	primary_ip_cases();
 
 	printf("end.\n");
