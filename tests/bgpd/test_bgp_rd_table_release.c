@@ -364,6 +364,26 @@ static void case_deletion(void)
 	end("nothing is listed while the instance is deleted, and again after");
 }
 
+static void case_holder_lets_go(void)
+{
+	struct bgp_dest *dest, *holder;
+
+	begin();
+	dest = dest_under(60, "10.60.1.0/24");
+	holder = rd_lookup(60);
+	bgp_dest_unlock_node(dest);
+	due("the events run", run_release(), 1);
+	due("the RD whose node is held", rd_present(60), 1);
+	due("the tables on the list after the event", listed(), 0);
+	bgp_rd_dest_unlock_node(holder);
+	due("the tables on the list when the holder lets go", listed(), 1);
+	due("the release scheduled when the holder lets go", scheduled(), 1);
+	due("the events run after the holder let go", run_release(), 1);
+	due("the RD after the holder let go", rd_present(60), 0);
+	nothing_left();
+	end("a table whose RD's node a holder lets go goes in the next event");
+}
+
 static void case_more_than_one_event_takes(void)
 {
 	struct bgp_dest *dest;
@@ -553,6 +573,7 @@ int main(void)
 	case_two_in_one_turn();
 	case_emptied_twice();
 	case_deletion();
+	case_holder_lets_go();
 	case_more_than_one_event_takes();
 	case_listed_when_hidden();
 	case_emptied_while_hidden();
