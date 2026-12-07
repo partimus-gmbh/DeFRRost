@@ -177,15 +177,43 @@ def keep_learned_neighbors(tgen):
 #
 
 
+# The FDB ageing time of the leaves' bridges, in centiseconds as
+# IFLA_BR_AGEING_TIME carries it (the default 300 s reads 30000): one day,
+# longer than any module runs.
+BRIDGE_AGEING = 24 * 3600 * 100
+
+
+def add_bridge(leaf):
+    """The VLAN-aware bridge "bridge", without STP and multicast snooping,
+    up. A MAC it learns stays until it moves or a test deletes it: with the
+    default ageing time of 300 s a host's MAC ages out while the module
+    runs, the leaf withdraws the host's type-2 routes, and an EVPN route
+    count or set read before that no longer matches, depending on how long
+    the module took to get there. Ageing time 0 is not "never": the
+    kernel's br_fdb_update() learns nothing while the hold time is 0 and
+    the bridge floods every frame. Static entries would pin only the MACs
+    known at setup and take them out of learning. A test that needs a MAC
+    to age out sets the ageing time on the bridge itself."""
+    leaf.cmd_raises("ip link add bridge type bridge stp_state 0 vlan_filtering 1")
+    leaf.cmd_raises("ip link set bridge type bridge mcast_snooping 0")
+    leaf.cmd_raises("ip link set bridge type bridge ageing_time %d" % BRIDGE_AGEING)
+    out = json.loads(leaf.cmd_raises("ip -d -j link show dev bridge"))
+    got = out[0]["linkinfo"]["info_data"].get("ageing_time")
+    assert got == BRIDGE_AGEING, "%s bridge: ageing_time %s, expected %d" % (
+        leaf.name,
+        got,
+        BRIDGE_AGEING,
+    )
+    leaf.cmd_raises("ip link set bridge addrgenmode none")
+    leaf.cmd_raises("ip link set bridge up")
+
+
 def base_dataplane(leaf, vnis=(100, 200)):
     "VRF t10, the VLAN-aware bridge and the VXLAN device carrying the VNIs."
     name = leaf.name
     leaf.cmd_raises("ip link add t10 type vrf table 10")
     leaf.cmd_raises("ip link set t10 up")
-    leaf.cmd_raises("ip link add bridge type bridge stp_state 0 vlan_filtering 1")
-    leaf.cmd_raises("ip link set bridge type bridge mcast_snooping 0")
-    leaf.cmd_raises("ip link set bridge addrgenmode none")
-    leaf.cmd_raises("ip link set bridge up")
+    add_bridge(leaf)
     leaf.cmd_raises(
         "ip link add vxlan0 type vxlan dstport 4789 local %s nolearning external"
         % LEAF_LO[name]
