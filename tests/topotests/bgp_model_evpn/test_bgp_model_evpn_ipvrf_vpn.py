@@ -840,10 +840,28 @@ def test_tenant_removed_tables_released(tgen):
         )
 
 
+def rib_counts(router, family):
+    """(prefixes, paths) of router's table of family ("ipv4Vpn" or
+    "l2VpnEvpn") as its route show counts them; None where bgpd did not
+    answer."""
+    if family == "ipv4Vpn":
+        table = vpn_table(router)
+        if table is None:
+            return None
+        prefixes = [paths for rd in table.values() for paths in rd.values()]
+        return (len(prefixes), sum(len(paths) for paths in prefixes))
+    out = vtysh_json(router, "show bgp l2vpn evpn route json")
+    if out is None or "numPrefix" not in out or "numPaths" not in out:
+        return None
+    return (out["numPrefix"], out["numPaths"])
+
+
 def statistics_read(router):
     """A check: router's bgpd answers "show bgp statistics-all json" with the
-    statistics of its IPv4 VPN and its EVPN table, each a walk of every
-    RD's table."""
+    statistics of the default instance's IPv4 VPN and EVPN table, each a
+    walk of every RD's table: its totalPrefixes and totalAdvertisements are
+    the prefixes and paths the route show of the table counts, and the
+    table is not empty."""
 
     def check():
         out = vtysh_json(router, "show bgp statistics-all json")
@@ -851,8 +869,26 @@ def statistics_read(router):
             return "%s did not answer" % router.name
         for family in ("ipv4Vpn", "l2VpnEvpn"):
             stats = out.get(family)
-            if not (isinstance(stats, list) and stats and "instance" in stats[0]):
+            if not (
+                isinstance(stats, list)
+                and stats
+                and isinstance(stats[0], dict)
+                and stats[0].get("instance") == "VRF default"
+            ):
                 return "%s's statistics of %s: %s" % (router.name, family, stats)
+            got = (stats[0].get("totalPrefixes"), stats[0].get("totalAdvertisements"))
+            want = rib_counts(router, family)
+            if want is None:
+                return "%s did not show its %s table" % (router.name, family)
+            if not want[0]:
+                return "%s's %s table is empty" % (router.name, family)
+            if got != want:
+                return "%s's statistics of %s count %s, its table %s" % (
+                    router.name,
+                    family,
+                    got,
+                    want,
+                )
         return None
 
     return check
