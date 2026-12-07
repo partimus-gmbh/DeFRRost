@@ -48,8 +48,16 @@ void bgp_commit_hold_take(void)
 void bgp_commit_hold_release(void)
 {
 	assert(bgp_commit_hold_depth > 0);
-	if (--bgp_commit_hold_depth > 0)
+	if (bgp_commit_hold_depth > 1) {
+		bgp_commit_hold_depth--;
 		return;
+	}
+
+	/*
+	 * The commit stays held until its last phase ended: a reader inside
+	 * the release (the model's router-id handler) leaves what it would
+	 * ask zebra for to P6, and a scope taken inside only counts.
+	 */
 
 	/* P1 ran at once in the writers; P2 holds nothing; P3 is the writers' */
 
@@ -59,6 +67,8 @@ void bgp_commit_hold_release(void)
 
 	/* P5: one action per neighbor */
 	bgp_session_release();
+
+	bgp_commit_hold_depth = 0;
 
 	/* P6: the replay requests of a model bgpd, after this (bgp_model_evpn_requests()) */
 }

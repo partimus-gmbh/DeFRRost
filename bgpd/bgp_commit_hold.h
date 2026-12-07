@@ -20,7 +20,9 @@
  *   classic commands is as many transactions as it has commands.
  * Holds nest: only the outermost take snapshots and only the outermost
  * release acts. A setter that takes the hold inside a held transaction
- * (the model's apply, another setter) records into the outer one.
+ * (the model's apply, another setter) records into the outer one. The
+ * transaction is held (bgp_commit_held()) until its release ended P5: a
+ * take inside the release only counts.
  *
  * While held, every publication of the composed holds is recorded and
  * every withdrawal acts at once under the published state (see each
