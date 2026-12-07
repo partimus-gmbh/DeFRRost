@@ -595,16 +595,32 @@ def marker(tgen):
     )
 
 
+def sessions_up(tgen):
+    "How many times r2's session to r1 came up so far."
+    out = tgen.gears["r2"].vtysh_cmd("show bgp neighbors 192.168.1.1 json", isjson=True)
+    return out.get("192.168.1.1", {}).get("connectionsEstablished")
+
+
 def stream_start(tgen):
-    "A marker, then where r2's log stands."
+    "A marker, then where r2's log and its session to r1 stand."
     marker(tgen)
-    return log_length(tgen.gears["r2"])
+    return log_length(tgen.gears["r2"]), sessions_up(tgen)
 
 
-def stream_end(tgen, at):
-    "A marker, then the lines r2 logged since at."
+def stream_end(tgen, at, resets=0):
+    """A marker, then the lines r2 logged since at (stream_start()). The
+    session to r1 must have come up again exactly resets times in between:
+    a new session carries r1's whole table again, and a count of what r2
+    received would hold every route once more."""
     marker(tgen)
-    return log_since(tgen.gears["r2"], at)
+    length, ups = at
+    now = sessions_up(tgen)
+    assert now == ups + resets, (
+        "the session to r1 was reset inside the measured window: it came up "
+        "%s times, expected %d, the counts would include its table sent again"
+        % ("?" if now is None or ups is None else now - ups, resets)
+    )
+    return log_since(tgen.gears["r2"], length)
 
 
 def nlri_counts(lines, rd, key):
