@@ -4,6 +4,9 @@
 """
 Verify that an L2VNI with no VXLAN local address reaches bgpd and uses the
 router-id as its originator IP.
+
+r1 and r2 run bgpd --model: BGP and EVPN are the YANG section of their
+frr.conf. r1 declares VNI 101 as the bridge domain bd101 of the tenant RED.
 """
 
 import os
@@ -17,8 +20,9 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import shutdown_bringup_interface_in_kernel
+from lib.mgmt_edit import config_loads_ok
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
+pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 VNI = 101
 ROUTER_ID = "10.0.0.1"
@@ -33,7 +37,13 @@ def setup_module(mod):
     tgen.start_topology()
 
     router = tgen.gears["r1"]
+    # A bridge domain belongs to a tenant, and a model bgpd publishes it only
+    # while its SVI is in the tenant's VRF; a VLAN-unaware bridge that is up
+    # is its own SVI. So br{VNI} is in RED, the VRF of the tenant.
+    router.cmd_raises("ip link add RED type vrf table 10")
+    router.cmd_raises("ip link set RED up")
     router.cmd_raises(f"ip link add name br{VNI} type bridge")
+    router.cmd_raises(f"ip link set br{VNI} master RED")
     shutdown_bringup_interface_in_kernel(router.tgen, router.name, "r1-eth0", True)
     router.cmd_raises(
         f"ip link add vxlan{VNI} type vxlan id {VNI} dstport 4789 "
@@ -44,7 +54,7 @@ def setup_module(mod):
     shutdown_bringup_interface_in_kernel(router.tgen, router.name, f"vxlan{VNI}", True)
 
     for router in tgen.routers().values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
@@ -52,6 +62,16 @@ def setup_module(mod):
 def teardown_module(mod):
     tgen = get_topogen()
     tgen.stop_topology()
+
+
+def test_the_configuration_loads():
+    "frr.conf, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for router in tgen.routers().values():
+        config_loads_ok(router)
 
 
 def test_bgp_vni_without_local_vtep_uses_router_id():
