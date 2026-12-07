@@ -367,13 +367,16 @@ def nlri_counts(lines, rd, key):
 
 
 def r1_imported(r1):
-    """The lastUpdate epoch of the path of r2's subnet in r1's RED, None
-    where r1 has none or bgpd did not answer."""
+    """What changes when r1 removes the path of r2's subnet from its RED or
+    installs one again: the prefix's version (the table's counter, taken
+    by every best path run that changes the selection or the selected
+    path's attributes) and the path's lastUpdate epoch. None where r1 has
+    no path or bgpd did not answer."""
     out = vtysh_json(r1, "show bgp vrf RED ipv4 unicast %s json" % R2_NET)
     paths = (out or {}).get("paths") or []
-    if len(paths) != 1:
+    if len(paths) != 1 or "version" not in out:
         return None
-    return paths[0].get("lastUpdate", {}).get("epoch")
+    return out["version"], paths[0].get("lastUpdate", {}).get("epoch")
 
 
 def h1_mac_ip(tgen):
