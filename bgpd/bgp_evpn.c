@@ -2329,11 +2329,14 @@ static int update_evpn_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *or
 	update_evpn_type5_route_entry(bgp_evpn, bgp_vrf, afi, safi, dest, originator, &attr,
 				      labels, &route_changed, &pi, addpath_id);
 
-	/* schedule for processing and unlock node */
-	if (route_changed) {
+	/*
+	 * schedule a changed route for processing; the lock of the node get
+	 * goes either way, else the node and its RD's table stay after the
+	 * route is withdrawn
+	 */
+	if (route_changed)
 		bgp_process(bgp_evpn, dest, pi, afi, safi);
-		bgp_dest_unlock_node(dest);
-	}
+	bgp_dest_unlock_node(dest);
 
 	/* uninten temporary */
 	if (!src_attr)
