@@ -328,19 +328,6 @@ static int bgp_vrf_enable(struct vrf *vrf)
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("VRF enable add %s id %u", vrf->name, vrf->vrf_id);
 
-	/*
-	 * The default VRF is the default instance's: an
-	 * instance of a VRF of its name (--vrfdefaultname, or a name zebra
-	 * gave it) does not link to it, as bgp_vrf_disable() does not unlink.
-	 */
-	if (vrf->vrf_id == VRF_DEFAULT) {
-		bgp = bgp_lookup_vrf_instance(vrf->name, false);
-		if (bgp && bgp_model_tenant_pending(bgp))
-			zlog_warn("BGP model: the instance of VRF %s is pending: %s", vrf->name,
-				  bgp_model_tenant_pending(bgp));
-		return 0;
-	}
-
 	/* a bridge domain refused for a VRF id bgpd did not know yet */
 	if (bgp_model_mode())
 		bgp_model_evpn_vrf_known(vrf);

@@ -186,8 +186,7 @@ CASES += [
     "tenant instance: a VRF named base",
     "tenant instance: the VRF of a tenant is the default VRF by its vrf leaf",
     "tenant instance: the VRF of a tenant is the default VRF by its name",
-    "tenant instance: an l3vpn without BGP on the default VRF is no tenant",
-    "tenant instance: a VRF named core where the default VRF is called default",
+    "tenant instance: a VRF named core",
 ]
 CASES += [
     "tenant family: dampening suppress below reuse in a tenant",

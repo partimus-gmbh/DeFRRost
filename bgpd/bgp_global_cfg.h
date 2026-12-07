@@ -363,9 +363,9 @@ extern enum bgp_cfg_result bgp_graceful_shutdown_global_set_rule(bool instance_c
  * the instances in the order of their list: the flag of each is read and
  * handed to the first rule, whatever the rule said for the one before, so
  * out gets a line for every instance that has it, each when the walk finds
- * it. The type and the name of an instance are read, and the name of the
- * default VRF is asked for (vrf_get_default_name()), only for such an
- * instance. Then the second rule.
+ * it. The type and the name of an instance are read, the name of the
+ * default VRF (VRF_DEFAULT_NAME) only for such an instance. Then the
+ * second rule.
  *
  * The removal has no check: it is never refused, also not while an
  * instance has graceful shutdown of its own, which it leaves.

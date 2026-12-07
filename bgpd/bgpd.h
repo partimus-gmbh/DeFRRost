@@ -3770,15 +3770,6 @@ static inline struct vrf *bgp_vrf_lookup_by_instance_type(struct bgp *bgp)
 	else
 		vrf = NULL;
 
-	/*
-	 * The instance of a VRF is never the one of the
-	 * default VRF, whatever the default VRF is called (--vrfdefaultname,
-	 * zebra's name): linking it would take vrf->info from the default
-	 * instance.
-	 */
-	if (vrf && bgp->inst_type == BGP_INSTANCE_TYPE_VRF && vrf->vrf_id == VRF_DEFAULT)
-		vrf = NULL;
-
 	return vrf;
 }
 

@@ -141,6 +141,19 @@ static void refused(const char *name, const char *json, const char *want)
 	check(name, ok);
 }
 
+/* libyang refuses the tree of json with a message that holds text, before any rule. */
+static void yang_refused(const char *name, const char *json, const char *text)
+{
+	struct lyd_node *dnode = parsed(json);
+	const char *got = dnode ? "" : ly_last_errmsg();
+	bool ok = !dnode && got && strstr(got, text);
+
+	if (!ok)
+		printf("got '%s' where '%s' was due\n", got ? got : "", text);
+	lyd_free_all(dnode);
+	check(name, ok);
+}
+
 /* The rules refuse the tree of json with text, by a path that holds node. */
 static void refused_as(const char *name, const char *json, const char *node, const char *text)
 {
@@ -1113,19 +1126,14 @@ static void tenant_instance_cases(void)
 		"l3vpn base: " BGP_MODEL_TENANT_NAMED_BASE);
 	accepted("tenant instance: a VRF named base", TENANT_IN("base", TENANT_AS));
 
-	/* the default VRF by the name of this process (--vrfdefaultname) */
-	vrf_set_default_name("core");
-	refused("tenant instance: the VRF of a tenant is the default VRF by its vrf leaf",
-		TENANT_IN("core", TENANT_AS), "l3vpn t1: VRF core: " BGP_MODEL_TENANT_DEFAULT_VRF);
-	refused("tenant instance: the VRF of a tenant is the default VRF by its name",
-		"{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"core\",\"frr-bgp:bgp\":{" TENANT_AS
-		"}}]}}",
-		"l3vpn core: VRF core: " BGP_MODEL_TENANT_DEFAULT_VRF);
-	accepted("tenant instance: an l3vpn without BGP on the default VRF is no tenant",
-		 "{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"t1\",\"vrf\":\"core\"}]}}");
-	vrf_set_default_name("default");
-	accepted("tenant instance: a VRF named core where the default VRF is called default",
-		 TENANT_IN("core", TENANT_AS));
+	/* the default VRF's name is fixed: the YANG refuses it, no rule reads zebra */
+	yang_refused("tenant instance: the VRF of a tenant is the default VRF by its vrf leaf",
+		     TENANT_IN("default", TENANT_AS), "'default' is reserved.");
+	yang_refused("tenant instance: the VRF of a tenant is the default VRF by its name",
+		     "{\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{" TENANT_AS
+		     "}}]}}",
+		     "'default' is reserved (it names the default VRF).");
+	accepted("tenant instance: a VRF named core", TENANT_IN("core", TENANT_AS));
 }
 
 /*

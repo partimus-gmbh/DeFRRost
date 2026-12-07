@@ -105,7 +105,6 @@ static const struct option lo_always[] = {
 	{ "module", no_argument, NULL, 'M' },
 	{ "profile", required_argument, NULL, 'F' },
 	{ "pathspace", required_argument, NULL, 'N' },
-	{ "vrfdefaultname", required_argument, NULL, 'o' },
 	{ "graceful_restart", optional_argument, NULL, 'K' },
 	{ "vty_socket", required_argument, NULL, OPTION_VTYSOCK },
 	{ "moduledir", required_argument, NULL, OPTION_MODULEDIR },
@@ -117,14 +116,13 @@ static const struct option lo_always[] = {
 	{ NULL }
 };
 static const struct optspec os_always = {
-	"hvdM:F:N:o:K::",
+	"hvdM:F:N:K::",
 	"  -h, --help         Display this help and exit\n"
 	"  -v, --version      Print program version\n"
 	"  -d, --daemon       Runs in daemon mode\n"
 	"  -M, --module       Load specified module\n"
 	"  -F, --profile      Use specified configuration profile\n"
 	"  -N, --pathspace    Insert prefix into config & socket paths\n"
-	"  -o, --vrfdefaultname     Set default VRF name.\n"
 	"  -K, --graceful_restart   FRR starting in Graceful Restart mode, with optional route-cleanup timer\n"
 	"      --vty_socket   Override vty socket path\n"
 	"      --moduledir    Override modules directory\n"
@@ -502,9 +500,6 @@ static int frr_opt(int opt)
 		if (!di->zpathspace)
 			snprintf(frr_zclientpath, sizeof(frr_zclientpath),
 				 ZAPI_SOCK_NAME);
-		break;
-	case 'o':
-		vrf_set_default_name(optarg);
 		break;
 	case 'K':
 		di->graceful_restart = true;
