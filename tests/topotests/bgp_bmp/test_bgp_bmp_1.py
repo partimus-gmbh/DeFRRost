@@ -86,12 +86,13 @@ def setup_module(mod):
             "tcpdump -nni r1-eth0 -s 0 -w {} &".format(pcap_file), stdout=None
         )
 
-    tgen.net['r2'].cmd(
+    tgen.net["r2"].cmd(
         """
 
 ip link add vrf1 type vrf table 10
-    """)
-    shutdown_bringup_interface_in_kernel(tgen, 'r2', "vrf1", True)
+    """
+    )
+    shutdown_bringup_interface_in_kernel(tgen, "r2", "vrf1", True)
 
     for router in tgen.routers().values():
         router.load_frr_config(
