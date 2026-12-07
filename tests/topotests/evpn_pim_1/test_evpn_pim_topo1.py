@@ -12,6 +12,10 @@
 """
 test_evpn_pim_topo1.py: Testing evpn-pim
 
+spine, leaf1 and leaf2 run bgpd --model: BGP and EVPN are the YANG section
+of their frr.conf, the rest of their configuration its text part. Each leaf
+declares VNI 42 as the bridge domain bd42 of the tenant RED. host1 and host2
+run no BGP and keep their configuration per daemon.
 """
 
 import os
@@ -20,7 +24,7 @@ import pytest
 import json
 from functools import partial
 
-pytestmark = [pytest.mark.pimd, pytest.mark.bgpd, pytest.mark.evpn]
+pytestmark = [pytest.mark.pimd, pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 # Save the Current Working Directory to find configuration files.
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -32,6 +36,10 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
+from lib.mgmt_edit import config_loads_ok
+
+# the routers that run bgpd --model
+MODEL = ("spine", "leaf1", "leaf2")
 
 
 #####################################################
@@ -89,8 +97,15 @@ def setup_module(module):
     leaf1 = tgen.gears["leaf1"]
     leaf2 = tgen.gears["leaf2"]
 
-    leaf1.run("brctl addbr brleaf1")
-    leaf2.run("brctl addbr brleaf2")
+    leaf1.cmd_raises("ip link add brleaf1 type bridge")
+    leaf2.cmd_raises("ip link add brleaf2 type bridge")
+    # A bridge domain belongs to a tenant, and a model bgpd publishes it only
+    # while its SVI is in the tenant's VRF; a VLAN-unaware bridge that is up
+    # is its own SVI. So each leaf's bridge is in RED, the VRF of the tenant.
+    for leaf in (leaf1, leaf2):
+        leaf.cmd_raises("ip link add RED type vrf table 10")
+        leaf.cmd_raises("ip link set RED up")
+        leaf.cmd_raises("ip link set br%s master RED" % leaf.name)
     shutdown_bringup_interface_in_kernel(leaf1.tgen, leaf1.name, "brleaf1", True)
     shutdown_bringup_interface_in_kernel(leaf2.tgen, leaf2.name, "brleaf2", True)
     leaf1.run(
@@ -99,14 +114,20 @@ def setup_module(module):
     leaf2.run(
         "ip link add vxlan0 type vxlan id 42 group 239.1.1.1 dev leaf2-eth1 dstport 4789"
     )
-    leaf1.run("brctl addif brleaf1 vxlan0")
-    leaf2.run("brctl addif brleaf2 vxlan0")
+    leaf1.cmd_raises("ip link set vxlan0 master brleaf1")
+    leaf2.cmd_raises("ip link set vxlan0 master brleaf2")
     shutdown_bringup_interface_in_kernel(leaf1.tgen, leaf1.name, "vxlan0", True)
     shutdown_bringup_interface_in_kernel(leaf2.tgen, leaf2.name, "vxlan0", True)
     # tgen.mininet_cli()
     # This is a sample of configuration loading.
     router_list = tgen.routers()
     for rname, router in router_list.items():
+        if rname in MODEL:
+            router.load_frr_config(
+                os.path.join(CWD, "{}/frr.conf".format(rname)),
+                extra_daemons=[("bgpd", "--model")],
+            )
+            continue
         router.load_config(
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
@@ -126,6 +147,16 @@ def teardown_module(_mod):
 
     # This function tears down the whole topology.
     tgen.stop_topology()
+
+
+def test_the_configuration_loads():
+    "frr.conf, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for rname in MODEL:
+        config_loads_ok(tgen.gears[rname])
 
 
 def test_converge_protocols():
