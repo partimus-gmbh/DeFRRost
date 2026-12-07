@@ -25,7 +25,6 @@ hostbond1), BLUE (vxlan4002, br4002, 10.10.2.0/24 on blue1) and MARK.
 The tests run in order and each starts from the state the one before left.
 """
 
-import json
 import os
 
 import pytest
@@ -266,10 +265,11 @@ def expect(check, what, count=60, wait=1):
 def r1_rds(tgen, kind, needle):
     """The RDs under which r2's EVPN table has a route of r1 of type kind
     (prefix, multicast, macip) whose key holds needle (r2's own RDs are
-    10.0.0.2:N), sorted."""
-    out = tgen.gears["r2"].vtysh_cmd(
-        "show bgp l2vpn evpn route type %s json" % kind, isjson=True
-    )
+    10.0.0.2:N), sorted. None where r2's bgpd did not answer (its answer
+    counts its prefixes, numPrefix)."""
+    out = tgen.gears["r2"].vtysh_json("show bgp l2vpn evpn route type %s json" % kind)
+    if out is None or "numPrefix" not in out:
+        return None
     rds = []
     for rd, entry in out.items():
         if not isinstance(entry, dict) or rd.startswith(LO["r2"] + ":"):
@@ -284,6 +284,8 @@ def rt5_rds(tgen, net, want, plen=24):
 
     def check():
         got = r1_rds(tgen, "prefix", rt5(net, plen))
+        if got is None:
+            return "no answer of r2's bgpd"
         return None if got == sorted(want) else "RT-5 of %s under %s" % (net, got)
 
     return check
@@ -294,17 +296,20 @@ def rt3_rds(tgen, want):
 
     def check():
         got = r1_rds(tgen, "multicast", RT3)
+        if got is None:
+            return "no answer of r2's bgpd"
         return None if got == sorted(want) else "RT-3 of r1 under %s" % got
 
     return check
 
 
 def paths_of(tgen, kind, rd, key):
-    "The paths of r1's route key under rd in r2's EVPN table (detail), [] if none."
-    out = tgen.gears["r2"].vtysh_cmd(
-        "show bgp l2vpn evpn route detail type %s json" % kind, isjson=True
+    """The paths of r1's route key under rd in r2's EVPN table (detail), []
+    if none, also where r2's bgpd did not answer: every caller wants a path."""
+    out = tgen.gears["r2"].vtysh_json(
+        "show bgp l2vpn evpn route detail type %s json" % kind
     )
-    route = out.get(rd, {}).get(key)
+    route = (out or {}).get(rd, {}).get(key)
     if not isinstance(route, dict):
         return []
     return [path for paths in route.get("paths", []) for path in paths]
@@ -348,10 +353,10 @@ def r2_vrf_has(tgen, vrf, prefix, present=True):
     "A check: r2's BGP table of vrf has prefix (imported from EVPN), or not."
 
     def check():
-        out = tgen.gears["r2"].vtysh_cmd(
-            "show bgp vrf %s ipv4 unicast json" % vrf, isjson=True
-        )
-        has = prefix in out.get("routes", {})
+        out = tgen.gears["r2"].vtysh_json("show bgp vrf %s ipv4 unicast json" % vrf)
+        if out is None or not isinstance(out.get("routes"), dict):
+            return "no answer of r2's bgpd for VRF %s" % vrf
+        has = prefix in out["routes"]
         return None if has == present else "r2 VRF %s: %s %s" % (vrf, prefix, has)
 
     return check
@@ -375,7 +380,9 @@ def vrf_l3vni(r1, vrf, want):
     "A check: bgpd runs the instance of vrf with the L3VNI want (None: no instance)."
 
     def check():
-        out = r1.vtysh_cmd("show bgp vrfs %s json" % vrf, isjson=True)
+        out = r1.vtysh_json("show bgp vrfs %s json" % vrf)
+        if out is None:
+            return "no answer of r1's bgpd"
         got = out.get(vrf, {}).get("l3vni") if out.get(vrf) else None
         return None if got == want else "instance of %s: l3vni %s" % (vrf, got)
 
@@ -383,7 +390,7 @@ def vrf_l3vni(r1, vrf, want):
 
 
 def check_session(tgen):
-    out = tgen.gears["r2"].vtysh_cmd("show bgp neighbors 192.168.1.1 json", isjson=True)
+    out = tgen.gears["r2"].vtysh_json("show bgp neighbors 192.168.1.1 json") or {}
     state = out.get("192.168.1.1", {}).get("bgpState")
     return None if state == "Established" else "r2 to r1: %s" % state
 
@@ -419,11 +426,13 @@ def log_since(router, at):
 def marker_rds(tgen):
     """The RDs under which MARK's default route is at r2: MARK's auto RD
     (r1's router-id:4009). Another tenant's default route has the same key
-    under its own RD and is no marker."""
+    under its own RD and is no marker. None where r2's bgpd did not
+    answer."""
     suffix = ":%d" % MARK_L3VNI
-    return [
-        rd for rd in r1_rds(tgen, "prefix", rt5("0.0.0.0", 0)) if rd.endswith(suffix)
-    ]
+    rds = r1_rds(tgen, "prefix", rt5("0.0.0.0", 0))
+    if rds is None:
+        return None
+    return [rd for rd in rds if rd.endswith(suffix)]
 
 
 def marker(tgen):
@@ -433,13 +442,13 @@ def marker(tgen):
     expect(lambda: check_session(tgen), "no session before the marker", count=90)
     edit_ok(r1, "merge", ROOT, {MODULE: {"l3vpn": [mark(True)]}})
     expect(
-        lambda: None if marker_rds(tgen) else "no marker",
+        lambda: None if marker_rds(tgen) else "no marker: %s" % marker_rds(tgen),
         "the marker did not reach r2",
         count=90,
     )
     edit_ok(r1, "merge", ROOT, {MODULE: {"l3vpn": [mark(False)]}})
     expect(
-        lambda: "marker under %s" % marker_rds(tgen) if marker_rds(tgen) else None,
+        lambda: None if marker_rds(tgen) == [] else "marker: %s" % marker_rds(tgen),
         "the marker stays at r2",
         count=90,
     )
@@ -447,7 +456,7 @@ def marker(tgen):
 
 def sessions_up(tgen):
     "How many times r2's session to r1 came up so far."
-    out = tgen.gears["r2"].vtysh_cmd("show bgp neighbors 192.168.1.1 json", isjson=True)
+    out = tgen.gears["r2"].vtysh_json("show bgp neighbors 192.168.1.1 json") or {}
     return out.get("192.168.1.1", {}).get("connectionsEstablished")
 
 
@@ -802,11 +811,7 @@ def test_subnet_removed_while_the_vrf_is_away(tgen):
 def show_evpn(r1):
     """zebra's `show evpn json`, None where the reply is no JSON object: a
     failed show is no empty answer."""
-    try:
-        got = json.loads(r1.vtysh_cmd("show evpn json"))
-    except ValueError:
-        return None
-    return got if isinstance(got, dict) else None
+    return r1.vtysh_json("show evpn json")
 
 
 def not_applied(r1, present):
@@ -909,8 +914,9 @@ def ipvrf_state(tgen):
     r1 = tgen.gears["r1"]
     l3vnis = {}
     for vrf in ("RED", "BLUE"):
-        out = r1.vtysh_cmd("show bgp vrfs %s json" % vrf, isjson=True)
-        l3vnis[vrf] = (out.get(vrf) or {}).get("l3vni")
+        out = r1.vtysh_json("show bgp vrfs %s json" % vrf)
+        # no answer differs from every answer, so the states differ
+        l3vnis[vrf] = "no answer" if out is None else (out.get(vrf) or {}).get("l3vni")
     return {
         "state": sorted(l for l in state_lines(r1) if l),
         "l3vni": l3vnis,
