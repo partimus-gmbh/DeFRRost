@@ -51,7 +51,9 @@ ip link set dev bridge-101 up
 ip link add vxlan-101 type vxlan id 101 dstport 4789 dev eth-rr local {local_ip}
 ip link set dev vxlan-101 master bridge-101
 ip link set dev vxlan-101 up type bridge_slave learning off flood off mcast_flood off
-""".format(rmac=rmac, local_ip=local_ip)
+""".format(
+            rmac=rmac, local_ip=local_ip
+        )
     )
 
 
