@@ -777,7 +777,7 @@ static void no_vni_case(void)
 	 * configured VNI is a part of the change, written first.
 	 */
 	static const uint64_t due_config[] = {
-		0xff, 0xff, 0xff, 0xfe, 0xe4, 0xe4, 0xc0, 0x00, 0x00, 0x00, 0x00,
+		0xff, 0xff, 0xff, 0xfe, 0xe4, 0xe4, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00,
 	};
 	struct bgpevpn *vpn;
 	size_t i;
@@ -834,6 +834,7 @@ static void no_vni_case(void)
 	seq_add("bgp_evpn_map_vni_to_its_rts", def, (uintptr_t)vpn, 0);
 	seq_add("bgp_evpn_l2vni_regenerate_effective_export_rts", def, (uintptr_t)vpn, 0);
 	seq_add("bgp_evpn_install_routes", def, (uintptr_t)vpn, 0);
+	seq_add("bgp_evpn_handle_export_rt_change", def, (uintptr_t)vpn, 0);
 	seq_add("bgp_evpn_handle_rd_change", def, (uintptr_t)vpn, 0);
 	seq_add("bgp_evpn_flood_control_change", def, 0, 0);
 	seq_add("bgp_zebra_advertise_subnet", def, 0, 300);

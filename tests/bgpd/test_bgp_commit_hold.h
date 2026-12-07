@@ -14,8 +14,7 @@
  * bgp_evpn_export_type5_route (the export of one source path; the
  * route-map of the advertise command is evaluated in there and a deny
  * withdraws the source's route, a call inside bgp_evpn.c this program
- * cannot see),
- * bgp_evpn_vni_type3_originate.
+ * cannot see).
  *
  * While the EVPN hold is open the real function runs, so that its gate in
  * bgp_evpn.c records the object (the gate comes before the function reads
@@ -23,11 +22,12 @@
  * only the line is written: update_routes_for_vni,
  * update_advertise_vrf_routes, bgp_evpn_install_routes,
  * bgp_evpn_vni_advertise_global, bgp_evpn_vrf_install_routes,
- * bgp_evpn_handle_router_id_update, bgp_evpn_advertise_type5_route.
+ * bgp_evpn_handle_router_id_update, bgp_evpn_advertise_type5_route,
+ * bgp_evpn_flood_control_change.
  *
  * Always run behind the line: bgp_evpn_withdraw_type5_route (it finds
- * nothing in the empty EVPN table of the fixture and, held, records the
- * prefix).
+ * nothing of RED in the EVPN table of the fixture, where a case may have
+ * put a route of another VRF, and, held, records the prefix).
  *
  * Answers what the case chose, writes no line: bgp_evpn_lookup_vni.
  */
@@ -57,7 +57,8 @@ extern int __wrap_bgp_evpn_install_routes(struct bgp *bgp, struct bgpevpn *vpn);
 extern int __real_bgp_evpn_install_routes(struct bgp *bgp, struct bgpevpn *vpn);
 extern void __wrap_bgp_evpn_vni_advertise_global(struct bgp *bgp, struct bgpevpn *vpn);
 extern void __real_bgp_evpn_vni_advertise_global(struct bgp *bgp, struct bgpevpn *vpn);
-extern void __wrap_bgp_evpn_vni_type3_originate(struct bgp *bgp, struct bgpevpn *vpn);
+extern void __wrap_bgp_evpn_flood_control_change(struct bgp *bgp);
+extern void __real_bgp_evpn_flood_control_change(struct bgp *bgp);
 extern void __wrap_bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf);
 extern void __real_bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf);
 extern void __wrap_bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw);

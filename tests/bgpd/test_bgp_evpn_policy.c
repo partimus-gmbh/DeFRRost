@@ -39,6 +39,7 @@
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_evpn_cfg.h"
+#include "bgpd/bgp_rd.h"
 
 #include "tests/bgpd/test_bgp_cli_probe.h"
 #include "tests/bgpd/test_bgp_cli_process.h"
@@ -703,6 +704,53 @@ static void no_vni_lookup_case(void)
 	probe_end_case("no vni 300", "the lookups");
 }
 
+/*
+ * The RD and the export route targets of a live VNI in one change, and `no
+ * vni` of a live VNI that has both: every changed member acts, the update
+ * of the export beside the withdrawal and the advertisement of the RD.
+ */
+static void rd_and_export_cases(void)
+{
+	struct bgp_evpn_vni_want want;
+	struct bgp_evpn_cfgd_rt *cfgd_rt;
+	struct prefix_rd prd;
+	int ret;
+
+	live(vni100, true);
+	probe_call("the RD and the export route target of VNI 100 in one change");
+	ret = str2prefix_rd("65001:8", &prd);
+	assert(ret);
+	bgp_evpn_vni_want_get(vni100, &want);
+	want.rd_cfgd = true;
+	want.prd = prd;
+	want.rd_pretty = "65001:8";
+	bgp_evpn_cfgd_rt_slu_add(&want.rt.cfgd_export, rt_of("65001:9", false));
+	counts_reset();
+	probe_set_running(true);
+	bgp_evpn_vni_policy_apply(def, vni100, &want);
+	probe_set_running(false);
+	bgp_evpn_vni_want_fini(&want);
+	direct_counts_due(DUE([C_RD_WITHDRAW] = 1, [C_RD_ADVERTISE] = 1, [C_EXPORT] = 1));
+	probe_end_case("the RD and the export route target of VNI 100 in one change",
+		       "the primitive, live");
+
+	/* back to the auto RD and no export route target */
+	bgp_evpn_vni_want_get(vni100, &want);
+	want.rd_cfgd = false;
+	while ((cfgd_rt = bgp_evpn_cfgd_rt_slu_pop(&want.rt.cfgd_export)))
+		bgp_evpn_cfgd_rt_free(cfgd_rt);
+	bgp_evpn_vni_policy_apply(def, vni100, &want);
+	bgp_evpn_vni_want_fini(&want);
+
+	configure(INST_DEF, VNI_DEF, "rd 65001:6");
+	configure(INST_DEF, VNI_DEF, "route-target export 65001:2");
+	one_case(INST_DEF, NULL, "no vni 100",
+		 "configured with an RD and an export route target, live", CMD_SUCCESS, "",
+		 DUE([C_RD_WITHDRAW] = 1, [C_RD_ADVERTISE] = 1, [C_EXPORT] = 1));
+	live(vni100, false);
+	configure(INST_DEF, NULL, VNI_DEF);
+}
+
 int main(void)
 {
 	static const char *const def_lines[] = {
@@ -740,6 +788,7 @@ int main(void)
 	saved_session_cases();
 	wildcard_cases();
 	no_vni_lookup_case();
+	rd_and_export_cases();
 
 	probe_on_command = NULL;
 	cli_process_shutdown();
