@@ -21,8 +21,13 @@ bgpd, zebra and the kernel:
   only when it is.
 
 h2's MAC is in r2's bridge before r2's zebra makes hostbond1 a segment:
-zebra must flush it from the bridge (a bridge without VLAN filtering),
-so that the kernel learns it again and zebra has it on the segment.
+the first test sees it in r2's zebra as a MAC of the port alone, then
+makes the segment. zebra must flush the MAC from the bridge (a bridge
+without VLAN filtering), so that the kernel learns it again and zebra has
+it on the segment.
+
+After each edit of a setting, the next hop group bgpd had before the edit
+is in zebra and the kernel only if it is bgpd's group now and in use.
 
 r1 and r2 have the VRF RED with the L3VNI 4001 (vxlan4001 in br4001) and
 the bridge br100 in RED (vxlan100, VNI 100; r1 10.10.100.1/24, r2
@@ -330,11 +335,29 @@ def kernel_gateways(r1, route):
     return [group["entry"].get("gateway")]
 
 
-def host_route_through_group(tgen, use, es_active=True):
+def former_group_gone(r1, before, now):
+    """None when bgpd's group before an edit (before), unless it is bgpd's
+    group now, is in neither zebra nor the kernel, else where it is."""
+    if before is None or before == now:
+        return None
+    group = zebra_nhg(r1, before)
+    if group is not None:
+        return "bgpd's group %s from before the edit in zebra: %s" % (before, group)
+    group = evpn_kernel_nexthop_group(r1, before)
+    if group is not None:
+        return "bgpd's group %s from before the edit in the kernel: %s" % (
+            before,
+            group,
+        )
+    return None
+
+
+def host_route_through_group(tgen, use, es_active=True, before=None):
     """A check: h2's host route at r1 through the segment's next hop group
     of bgpd (use), or through a next hop of its own (not use). The segment
     is active in RED, or not (es_active; a route through the group needs
-    it active).
+    it active). bgpd's group before the edit (before) is gone unless it is
+    the group now (former_group_gone()).
 
     bgpd: the selected path names r2 as next hop and marks the group in
     use and active, or neither. zebra: the route's next hop group is
@@ -386,17 +409,24 @@ def host_route_through_group(tgen, use, es_active=True):
             return "the kernel reaches h2 via %s: %s" % (gateways, kernel)
         if (evpn_kernel_nexthop_group(r1, nhg) is not None) != use:
             return "bgpd's group %s in the kernel, in use %s" % (nhg, use)
-        return None
+        return former_group_gone(r1, before, nhg)
 
     return check
 
 
-def no_host_route(tgen):
+def no_host_route(tgen, before=None):
     """A check: bgpd selects h2's host route through the segment's group,
-    which is not active, so neither zebra nor the kernel has the route."""
+    which is not active, so neither zebra nor the kernel has the route, nor
+    the group, nor bgpd's group before the edit (before)."""
     r1 = tgen.gears["r1"]
 
     def check():
+        _, nhg = bgp_es_vrf(r1)
+        for group in {nhg, before} - {None}:
+            if zebra_nhg(r1, group) is not None:
+                return "bgpd's group %s in zebra: %s" % (group, zebra_nhg(r1, group))
+            if evpn_kernel_nexthop_group(r1, group) is not None:
+                return "bgpd's group %s in the kernel" % group
         path = bgp_host_path(r1)
         if not path:
             return "bgpd has no selected path of h2"
@@ -439,13 +469,30 @@ def host_known(tgen):
 
 
 def test_base_tenant_and_host(tgen):
-    """The base instance, the domain and RED with bd100; h2 talks to r2:
-    r1 has h2's host route through the segment's group (unset: on)."""
-    r1 = tgen.gears["r1"]
+    """The base instance, the domain and RED with bd100; h2 talks to r2
+    while hostbond1 is no segment: r2's zebra has h2's MAC on the port
+    alone. r2 makes hostbond1 the segment: zebra flushes the MAC from the
+    bridge, the kernel learns it again, and r2 has it on the segment; r1
+    has h2's host route through the segment's group (unset: on)."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     expect(backend(r1), "bgpd is no backend")
     edit_ok(r1, "merge", BGP, BASE)
     edit_ok(r1, "replace", ROOT, services())
     expect(lambda: check_session(tgen), "no session", count=90)
+
+    mac = h2_mac(tgen)
+
+    def port_owned():
+        # r2 learns h2's MAC from the ping, on hostbond1 without a segment
+        tgen.gears["h2"].run("ping -c 1 -W 1 %s" % R2_GW)
+        return evpn_verify_mh_mac(r2, 100, mac, "local", "", "hostbond1")
+
+    expect(port_owned, "h2's MAC at r2 on hostbond1 without a segment")
+    config(
+        r2,
+        "configure terminal\ninterface hostbond1\n"
+        "evpn mh es-id 1\nevpn mh es-sys-mac 44:38:39:ff:ff:02\n",
+    )
 
     def learnt():
         # r2 learns h2's MAC and address from the ping
@@ -468,11 +515,14 @@ def test_es_host_routes_use_nexthop_group(tgen):
     count = established_count(tgen)
     assert count, "r2 has no count of established sessions"
     for value, use in (("disable", False), ("enable", True), (None, True)):
+        _, before = bgp_es_vrf(r1)
         if value:
             multihoming(r1, {leaf: value})
         else:
             multihoming_unset(r1)
-        expect(host_route_through_group(tgen, use), "%s %s" % (leaf, value))
+        expect(
+            host_route_through_group(tgen, use, before=before), "%s %s" % (leaf, value)
+        )
     assert established_count(tgen) == count, "r2's session was reset"
     assert check_session(tgen) is None, check_session(tgen)
 
@@ -534,7 +584,7 @@ def kernel_fdb(r1, mac):
     return [e for e in entries if e.get("mac", "").lower() == mac.lower()]
 
 
-def r2_is_vtep(tgen, active, evi_sent, check_fdb, use=True):
+def r2_is_vtep(tgen, active, evi_sent, check_fdb, use=True, before=None):
     """A check: r1 has r2's EAD per ES route of the segment in VNI 100, and
     its EAD per EVI route as evi_sent says; r2 is an active VTEP of the
     segment at r1, or not (active): in bgpd's segment, in zebra's segment
@@ -542,14 +592,15 @@ def r2_is_vtep(tgen, active, evi_sent, check_fdb, use=True):
     group (check_fdb) or none. zebra has h2's MAC behind the segment either
     way. h2's host route: with the segment's group in use (use), through
     the group when r2 is active, else none; without it, through r2 as a
-    next hop of its own whether r2 is active or not."""
+    next hop of its own whether r2 is active or not. bgpd's group before
+    the edit (before) is gone unless it is the group now and in use."""
     r1 = tgen.gears["r1"]
     mac = h2_mac(tgen)
     want_flags = ["ead-per-es", "ead-per-evi"] if evi_sent else ["ead-per-es"]
     if use and not active:
-        host_route = no_host_route(tgen)
+        host_route = no_host_route(tgen, before)
     else:
-        host_route = host_route_through_group(tgen, use, active)
+        host_route = host_route_through_group(tgen, use, active, before)
 
     def check():
         flags = es_evi_flags(r1)
@@ -596,11 +647,15 @@ def test_ead_evi_receive(tgen):
     count = established_count(tgen)
     assert count, "r2 has no count of established sessions"
     for value, active in (("disable", True), ("enable", False), (None, False)):
+        _, before = bgp_es_vrf(r1)
         if value:
             multihoming(r1, {leaf: value})
         else:
             multihoming_unset(r1)
-        expect(r2_is_vtep(tgen, active, False, not reject), "%s %s" % (leaf, value))
+        expect(
+            r2_is_vtep(tgen, active, False, not reject, before=before),
+            "%s %s" % (leaf, value),
+        )
     assert established_count(tgen) == count, "r2's session was reset"
 
 
