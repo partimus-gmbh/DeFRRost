@@ -20,6 +20,7 @@
 #include "hash.h"
 #include "log.h"
 #include "northbound.h"
+#include "printfrr.h"
 #include "yang.h"
 
 #include "bgpd/bgpd.h"
@@ -50,7 +51,7 @@ static void text_add(char **text, const char *fmt, ...)
 	size_t more;
 
 	va_start(ap, fmt);
-	vsnprintf(piece, sizeof(piece), fmt, ap);
+	vsnprintfrr(piece, sizeof(piece), fmt, ap);
 	va_end(ap);
 	more = strlen(piece);
 	*text = XREALLOC(MTYPE_TMP, *text, have + more + 2);
