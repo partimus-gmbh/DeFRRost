@@ -25,6 +25,8 @@ while the SVI its device leads to is in its VRF.
   L2VNI's VLAN keeps the first device's access VLAN.
 - A MAC-VLAN of the L3VNI's SVI in another VRF gives no router MAC, neither
   when it comes up nor when the one in use goes down.
+- The SVI of bd110 moves to BLUE and back with no other event: zebra's
+  L2VNI 110 and bgpd's bridge domain follow its VRF (wrong VRF in BLUE).
 - A device that leaves its bridge, which stays up with another port, takes
   its L3VNI down for no-bridge: a later IP-VRF replay sends bgpd no L3VNI
   add. Moved to a bridge without an SVI up, the L3VNI is withdrawn.
@@ -497,6 +499,42 @@ def test_macvlan_of_another_vrf_gives_no_router_mac(tgen):
     r1.cmd_raises("ip link set br4001-v0 up")
     expect(lambda: check_l3vni(r1, state="Up", routerMac=MAC_V0), "router MAC v0")
     r1.cmd_raises("ip link del br4001-v2")
+
+
+def bgpd_vni(router, vni):
+    """bgpd's VNI vni (show bgp l2vpn evpn vni N json), None where bgpd gave
+    no JSON object: no answer is no state."""
+    try:
+        out = json.loads(router.vtysh_cmd("show bgp l2vpn evpn vni %d json" % vni))
+    except ValueError:
+        return None
+    return out if isinstance(out, dict) else None
+
+
+def check_bd110(router, tenant, reason, live):
+    "zebra's L2VNI 110 is in tenant, bgpd's bd110 has reason and is live or not."
+    out = router.vtysh_cmd("show evpn vni 110 json", isjson=True)
+    result = topotest.json_cmp(out, {"vni": 110, "type": "L2", "tenantVrf": tenant})
+    if result is not None:
+        return "zebra: %s" % result
+    out = bgpd_vni(router, 110)
+    if out is None:
+        return "bgpd gave no answer"
+    want = {"modelReason": reason, "inKernel": "True" if live else "False"}
+    result = topotest.json_cmp(out, want)
+    return None if result is None else "bgpd: %s" % result
+
+
+def test_l2_svi_vrf_move(tgen):
+    """brv.10, the SVI of bd110, moves from RED to BLUE: zebra's L2VNI 110
+    has the tenant BLUE, bgpd's bd110 is not live (wrong VRF). Back in RED:
+    tenant RED, live."""
+    r1 = tgen.gears["r1"]
+    expect(lambda: check_bd110(r1, "RED", "none", True), "bd110 live in RED")
+    r1.cmd_raises("ip link set brv.10 master BLUE")
+    expect(lambda: check_bd110(r1, "BLUE", "wrong VRF", False), "bd110 in BLUE")
+    r1.cmd_raises("ip link set brv.10 master RED")
+    expect(lambda: check_bd110(r1, "RED", "none", True), "bd110 live in RED again")
 
 
 def test_memory_leaks(tgen):
