@@ -759,6 +759,13 @@ extern bool bgp_model_vpn_has_rt(const struct lyd_node *vpn, const char *set);
 /* behind "rd RD of A is the automatic RD of B: " */
 #define BGP_MODEL_EVPN_AUTO_RD_TAKEN                                                              \
 	"the base instance's router-id and the index make this RD: write another RD or index"
+/*
+ * The steps of the last walk that compares the configured ipv4 RDs of the
+ * base instance's router-id with the automatic indexes (the rules of the
+ * RDs, run by bgp_model_instance_rules()): at most one per configured RD
+ * and one per index. For the unit test of that bound.
+ */
+extern size_t bgp_model_evpn_rd_walk_steps(void);
 
 /*
  * Whether ip, of either family, can be the primary address of a tenant
