@@ -153,6 +153,7 @@ typedef struct bgp_table_iter_t_ {
 extern struct bgp_table *bgp_table_init(struct bgp *bgp, afi_t afi, safi_t safi);
 extern struct bgp_dest *bgp_dest_table_detach(struct bgp_dest *pdest);
 extern void bgp_rd_tables_release_stop(struct bgp *bgp);
+extern void bgp_rd_tables_release_fini(struct bgp *bgp);
 extern void bgp_table_lock(struct bgp_table *rt);
 extern void bgp_table_unlock(struct bgp_table *rt);
 extern void bgp_table_finish(struct bgp_table **table);

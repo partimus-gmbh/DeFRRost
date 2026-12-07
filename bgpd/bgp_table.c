@@ -202,6 +202,21 @@ struct bgp_dest *bgp_dest_table_detach(struct bgp_dest *pdest)
 }
 
 /*
+ * Whether bgp's emptied RD tables are left to the end of the instance: once
+ * it is deleted for good (not kept hidden for its importers, see
+ * bgp_delete()) or the process ends, bgp_cleanup_routes() and bgp_free()
+ * release the rest. An instance that is kept hidden still uses its
+ * two-level RIBs (routes leak through its VPN tables, its EVPN and ENCAP
+ * tables stay as they are) and releases what empties there as a live one
+ * does.
+ */
+static bool bgp_rd_tables_end(const struct bgp *bgp)
+{
+	return bm->terminating || (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) &&
+				   !IS_BGP_INSTANCE_HIDDEN(bgp));
+}
+
+/*
  * Release the emptied tables of RDs of bgp, with their RDs' nodes, the way
  * bgp_cleanup_routes() releases them at the end of the instance. A table
  * goes when it is still attached, still has no node and its RD's node is
@@ -230,14 +245,14 @@ static void bgp_rd_tables_release(struct event *event)
 /*
  * The table of an RD lost its last node: it goes on bgp's list (once, with
  * a lock of the list, so that it outlives its place there whatever happens
- * to its RD's node) and the release is scheduled. Not while the instance
- * is deleted or the process ends: bgp_cleanup_routes() releases the rest.
+ * to its RD's node) and the release is scheduled. Not once the instance
+ * ends (bgp_rd_tables_end()).
  */
 static void bgp_rd_table_emptied(struct bgp_table *table)
 {
 	struct bgp *bgp = table->bgp;
 
-	if (!bgp || bm->terminating || CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+	if (!bgp || bgp_rd_tables_end(bgp))
 		return;
 	if (!bgp_emptied_rd_tables_anywhere(table)) {
 		bgp_table_lock(table);
@@ -246,19 +261,33 @@ static void bgp_rd_table_emptied(struct bgp_table *table)
 	event_add_event(bm->master, bgp_rd_tables_release, bgp, 0, &bgp->t_emptied_rd_tables);
 }
 
-/*
- * No release of bgp's emptied RD tables from here on: the event is
- * cancelled and each table on the list loses the list's lock. For the
- * deletion of the instance; the list takes no table while it lasts
- * (bgp_rd_table_emptied()).
- */
-void bgp_rd_tables_release_stop(struct bgp *bgp)
+/* The event is cancelled and each table on bgp's list loses the list's lock. */
+static void bgp_rd_tables_drop(struct bgp *bgp)
 {
 	struct bgp_table *table;
 
 	event_cancel(&bgp->t_emptied_rd_tables);
 	while ((table = bgp_emptied_rd_tables_pop(&bgp->emptied_rd_tables)))
 		bgp_table_unlock(table);
+}
+
+/*
+ * For bgp_delete(), once it decided whether the instance is kept hidden:
+ * an instance that ends releases no emptied RD table from here on and the
+ * list takes none (bgp_rd_table_emptied()), bgp_cleanup_routes() releases
+ * them all. An instance kept hidden keeps its list and its release.
+ */
+void bgp_rd_tables_release_stop(struct bgp *bgp)
+{
+	if (bgp_rd_tables_end(bgp))
+		bgp_rd_tables_drop(bgp);
+}
+
+/* For bgp_free(): no table stays on the list of a freed instance. */
+void bgp_rd_tables_release_fini(struct bgp *bgp)
+{
+	bgp_rd_tables_drop(bgp);
+	bgp_emptied_rd_tables_fini(&bgp->emptied_rd_tables);
 }
 
 /*

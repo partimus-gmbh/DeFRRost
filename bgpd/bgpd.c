@@ -5374,12 +5374,6 @@ int bgp_delete(struct bgp *bgp)
 
 	/* Set flag indicating bgp instance delete in progress */
 	SET_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS);
-	/*
-	 * No emptied RD table is released or listed from here on: the cleanup
-	 * below releases them all. A hidden instance that is revived clears
-	 * the flag again, and the release works again with it.
-	 */
-	bgp_rd_tables_release_stop(bgp);
 
 	/* Delete the graceful restart info */
 	FOREACH_AFI_SAFI (afi, safi) {
@@ -5416,6 +5410,13 @@ int bgp_delete(struct bgp *bgp)
 			zlog_debug("Marking the deleting default bgp instance as hidden");
 		SET_FLAG(bgp->flags, BGP_FLAG_INSTANCE_HIDDEN);
 	}
+
+	/*
+	 * An instance that ends releases no emptied RD table from here on:
+	 * the cleanup below releases them all. One kept hidden goes on
+	 * releasing them.
+	 */
+	bgp_rd_tables_release_stop(bgp);
 
 	if (BGP_DEBUG(zebra, ZEBRA)) {
 		if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
@@ -5716,9 +5717,7 @@ void bgp_free(struct bgp *bgp)
 
 	QOBJ_UNREG(bgp);
 
-	/* no table stays on the list of a freed instance */
-	bgp_rd_tables_release_stop(bgp);
-	bgp_emptied_rd_tables_fini(&bgp->emptied_rd_tables);
+	bgp_rd_tables_release_fini(bgp);
 
 	list_delete(&bgp->group);
 	list_delete(&bgp->memberships);
