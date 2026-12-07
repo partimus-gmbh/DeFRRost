@@ -145,6 +145,9 @@ def main():
             connection, client_address = s.accept()
             timestamp_print(f"TCP session opened from {client_address}")
 
+            # a message can end in a later read than the one it starts in:
+            # what is left of a read waits for the rest
+            pending = b""
             try:
                 while not shutdown:  # Check for shutdown signal
                     data = connection.recv(BGP_MAX_SIZE)
@@ -159,8 +162,14 @@ def main():
                         f"Data received from {client_address}: length {len(data)}"
                     )
 
-                    while len(data) > BMPMsg.MIN_LEN:
-                        data = BMPMsg.dissect(data, log_file=LOG_FILE)
+                    pending += data
+                    while len(pending) >= BMPMsg.MIN_LEN:
+                        _, msglen, _ = BMPMsg.dissect_header(pending)
+                        if msglen < BMPMsg.MIN_LEN:
+                            raise ValueError(f"BMP message length {msglen}")
+                        if len(pending) < msglen:
+                            break
+                        pending = BMPMsg.dissect(pending, log_file=LOG_FILE)
 
                     timestamp_print(f"Finished dissecting data from {client_address}")
 
