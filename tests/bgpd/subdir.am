@@ -1284,6 +1284,26 @@ nodist_tests_bgpd_test_bgp_model_evpn_claims_SOURCES = \
 	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_model_evpn_claims.py
+# a bridge domain waits for the RD index it claims, the release gives it
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_model_evpn_rd_wait
+endif
+tests_bgpd_test_bgp_model_evpn_rd_wait_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_model_evpn_rd_wait_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_model_evpn_rd_wait_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_model_evpn_rd_wait_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=_event_add_event \
+	# end
+tests_bgpd_test_bgp_model_evpn_rd_wait_SOURCES = \
+	tests/bgpd/test_bgp_model_evpn_rd_wait.c \
+	tests/bgpd/test_bgp_model_evpn_claims.h \
+	# end
+nodist_tests_bgpd_test_bgp_model_evpn_rd_wait_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_model_evpn_rd_wait.py
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_evpn_policy
 endif
