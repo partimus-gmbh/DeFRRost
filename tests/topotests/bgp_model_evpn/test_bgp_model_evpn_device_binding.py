@@ -1,0 +1,379 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+The device binding of zebra's EVPN objects with a model bgpd on r1: an L3VNI
+and an L2VNI are bound to the first device that carries their VNI, events of
+another device with the same VNI do not change them, and an L3VNI is up only
+while the SVI its device leads to is in its VRF.
+
+- RED's L3VNI 4001 on a device whose SVI is in BLUE stays down for
+  vrf-mismatch and is not sent to bgpd, and comes up when the SVI moves to
+  RED.
+- The SVI moves to BLUE and back: the L3VNI goes down for vrf-mismatch
+  (show evpn vni and show vrf vni, zebra warns once) and comes up again.
+- With two MAC-VLANs up on the L3VNI's SVI, the one going down leaves the
+  other as the router MAC.
+- A second device with 4001 does not take it, its removal leaves 4001 up on
+  the first; the first deleted, the second takes it.
+- A device that is up before it is attached to an up bridge with a
+  MAC-VLAN brings the L3VNI up with the MAC-VLAN's MAC.
+- On a VLAN-aware bridge, the removal of a second device's mapping of an
+  L2VNI's VLAN keeps the first device's access VLAN.
+
+r1 has the VRFs RED and BLUE, vxlan4001 in br4001 (also with the port d4001
+that keeps the bridge up) and the VLAN-aware bridge brv in RED with vxlan110
+and vxlan110b on VLAN 10. r2 is a classic VTEP.
+
+The tests run in order and each starts from the state the one before left.
+"""
+
+import json
+import os
+
+import pytest
+from lib import topotest
+from lib.mgmt_edit import edit_ok
+from lib.topogen import Topogen
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+
+ROOT = "/frr-services:services"
+MODULE = "frr-services:services"
+BGP = "/frr-bgp:bgp"
+LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
+MAC_V0 = "00:00:5e:00:01:01"
+MAC_V1 = "00:00:5e:00:01:02"
+AMBIGUOUS = "VNI 4001 of interface vxlan4001b is bound to vxlan4001 already: ambiguous"
+VRF_MISMATCH = "L3VNI 4001 of VRF RED is down: its SVI br4001 is in VRF BLUE"
+
+BASE = {
+    "frr-bgp:bgp": {
+        "autonomous-system": 65000,
+        "router-id": "10.0.0.1",
+        "neighbor-defaults": {
+            "timers": {"connect-retry": 1},
+            "address-family": {
+                "ipv4-unicast": {"admin-state": "disable"},
+                "l2vpn-evpn": {"admin-state": "enable"},
+            },
+        },
+        "neighbor": [{"address": "192.168.1.2", "remote-as": 65000}],
+    }
+}
+
+SERVICES = {
+    MODULE: {
+        "domain": [{"name": "dc", "transport": ["vxlan"]}],
+        "l3vpn": [
+            {
+                "name": "RED",
+                "domain": [{"name": "dc", "evpn": {"l3vni": 4001}}],
+                "vpls": [
+                    {"name": "bd110", "domain": [{"name": "dc", "evpn": {"vni": 110}}]}
+                ],
+            }
+        ],
+    }
+}
+
+
+def add_vxlan(router, name, vni, port, bridge):
+    "A VXLAN device name of vni on the UDP port port, in bridge, up."
+    router.cmd_raises(
+        "ip link add %s type vxlan id %d dstport %d local %s nolearning"
+        % (name, vni, port, LO[router.name])
+    )
+    router.cmd_raises("ip link set %s master %s addrgenmode none" % (name, bridge))
+    router.cmd_raises("ip link set %s up" % name)
+
+
+def add_bridge(router, name, vrf):
+    router.cmd_raises("ip link add %s type bridge" % name)
+    router.cmd_raises("ip link set %s master %s" % (name, vrf))
+    router.cmd_raises("ip link set %s up" % name)
+
+
+def vlan_port(router, dev, vid):
+    "dev carries the VLAN vid untagged (its PVID) on its VLAN-aware bridge."
+    router.cmd_raises("bridge vlan add dev %s vid %d pvid untagged" % (dev, vid))
+    router.cmd_raises("bridge vlan del dev %s vid 1" % dev)
+
+
+def build_topo(tgen):
+    switch = tgen.add_switch("s1")
+    for name in ("r1", "r2"):
+        tgen.add_router(name)
+        switch.add_link(tgen.gears[name])
+
+
+@pytest.fixture(scope="module")
+def tgen(request):
+    "Setup/Teardown the environment and provide tgen argument to tests"
+    if not topotest.platform_has_evpn():
+        pytest.skip("platform does not support EVPN")
+    tgen = Topogen(build_topo, request.module.__name__)
+    tgen.start_topology()
+    r1 = tgen.gears["r1"]
+    for router in tgen.routers().values():
+        for vrf, table in (("RED", 10), ("BLUE", 20)):
+            router.cmd_raises("ip link add %s type vrf table %d" % (vrf, table))
+            router.cmd_raises("ip link set %s up" % vrf)
+    # 4001's SVI br4001 starts in BLUE
+    add_bridge(r1, "br4001", "BLUE")
+    r1.cmd_raises("ip link add d4001 type dummy")
+    r1.cmd_raises("ip link set d4001 master br4001")
+    r1.cmd_raises("ip link set d4001 up")
+    add_vxlan(r1, "vxlan4001", 4001, 4789, "br4001")
+    # the VLAN-aware bridge of VNI 110 with two devices on VLAN 10
+    r1.cmd_raises("ip link add brv type bridge vlan_filtering 1")
+    r1.cmd_raises("ip link set brv master RED")
+    r1.cmd_raises("bridge vlan add dev brv vid 10 self")
+    r1.cmd_raises("ip link set brv up")
+    r1.cmd_raises("ip link add link brv name brv.10 type vlan id 10")
+    r1.cmd_raises("ip link set brv.10 master RED")
+    r1.cmd_raises("ip link set brv.10 up")
+    add_vxlan(r1, "vxlan110", 110, 4789, "brv")
+    vlan_port(r1, "vxlan110", 10)
+    r1.load_frr_config(
+        os.path.join(CWD, "ipvrf/r1/frr.conf"), extra_daemons=[("bgpd", "--model")]
+    )
+    tgen.gears["r2"].load_frr_config(os.path.join(CWD, "ipvrf/r2/frr.conf"))
+    tgen.start_router()
+    yield tgen
+    tgen.stop_topology()
+
+
+def expect(check, what, count=60, wait=1):
+    "Run check until it answers None (topotest.run_and_expect()), else fail."
+    _, result = topotest.run_and_expect(check, None, count=count, wait=wait)
+    assert result is None, "%s: %s" % (what, result)
+
+
+def l3vni(router):
+    return router.vtysh_cmd("show evpn vni 4001 json", isjson=True)
+
+
+def check_l3vni(router, **fields):
+    "zebra's L3VNI 4001 has fields (show evpn vni 4001 json)."
+    want = {"vni": 4001, "type": "L3"}
+    want.update(fields)
+    return topotest.json_cmp(l3vni(router), want)
+
+
+def check_vrf_vni(router, **fields):
+    "RED's row of show vrf RED vni json has fields."
+    want = {"vrf": "RED", "vni": 4001}
+    want.update(fields)
+    out = router.vtysh_cmd("show vrf RED vni json", isjson=True)
+    return topotest.json_cmp(out, {"vrfs": [want]})
+
+
+def l3vni_counts(router):
+    "The L3VNI adds and deletes zebra sent the asynchronous BGP client."
+    out = json.loads(router.vtysh_cmd("show zebra client json"))
+    for client in out.get("bgp", []):
+        if client.get("asynchronous"):
+            l3 = client.get("evpn", {}).get("l3vni", {})
+            return l3.get("add", 0), l3.get("delete", 0)
+    return None
+
+
+def log_length(router):
+    return len(router.run("cat %s/zebra.log" % router.gearlogdir))
+
+
+def log_count(router, text, at):
+    log = router.run("cat %s/zebra.log" % router.gearlogdir)[at:]
+    return sum(1 for line in log.splitlines() if text in line)
+
+
+def device_gone(router, name):
+    def check():
+        out = router.vtysh_cmd("show interface %s json" % name, isjson=True)
+        return None if name not in out else "zebra still has %s" % name
+
+    return check
+
+
+def test_l3vni_svi_in_another_vrf(tgen):
+    """RED's L3VNI 4001 is declared while its device's SVI br4001 is in
+    BLUE: zebra has the L3VNI down for vrf-mismatch and sends bgpd no L3VNI
+    add. br4001 moves to RED: the L3VNI is up with br4001, without a down
+    reason, and is sent."""
+    r1 = tgen.gears["r1"]
+    edit_ok(r1, "merge", BGP, BASE)
+    edit_ok(r1, "merge", ROOT, SERVICES)
+    expect(lambda: check_l3vni(r1, tenantVrf="RED", vxlanIntf="vxlan4001"), "L3VNI")
+    expect(
+        lambda: check_l3vni(
+            r1, state="Down", sviIntf="br4001", downReason="vrf-mismatch"
+        ),
+        "L3VNI down for vrf-mismatch",
+    )
+    assert l3vni_counts(r1)[0] == 0, l3vni_counts(r1)
+
+    r1.cmd_raises("ip link set br4001 master RED")
+    expect(
+        lambda: check_l3vni(r1, state="Up", sviIntf="br4001", downReason=None),
+        "L3VNI up",
+    )
+    expect(lambda: None if l3vni_counts(r1)[0] > 0 else "no L3VNI add", "sent")
+
+
+def test_l3vni_svi_moves_to_another_vrf(tgen):
+    """br4001 moves from RED to BLUE: the L3VNI goes down for vrf-mismatch
+    in show evpn vni and show vrf vni, zebra sends bgpd an L3VNI delete and
+    warns once. br4001 back in RED: the L3VNI is up without a down reason
+    and is sent again."""
+    r1 = tgen.gears["r1"]
+    at = log_length(r1)
+    adds, deletes = l3vni_counts(r1)
+
+    r1.cmd_raises("ip link set br4001 master BLUE")
+    expect(
+        lambda: check_l3vni(
+            r1, state="Down", sviIntf="br4001", downReason="vrf-mismatch"
+        ),
+        "L3VNI down for vrf-mismatch",
+    )
+    expect(
+        lambda: check_vrf_vni(r1, state="Down", downReason="vrf-mismatch"),
+        "show vrf vni: down for vrf-mismatch",
+    )
+    expect(
+        lambda: None if l3vni_counts(r1)[1] > deletes else "no L3VNI delete",
+        "L3VNI delete sent",
+    )
+    expect(
+        lambda: None if log_count(r1, VRF_MISMATCH, at) else "no vrf-mismatch warning",
+        "warned",
+    )
+
+    r1.cmd_raises("ip link set br4001 master RED")
+    expect(
+        lambda: check_l3vni(r1, state="Up", sviIntf="br4001", downReason=None),
+        "L3VNI up again",
+    )
+    expect(lambda: check_vrf_vni(r1, state="Up", downReason=None), "show vrf vni: up")
+    expect(
+        lambda: None if l3vni_counts(r1)[0] > adds else "no L3VNI add",
+        "L3VNI add sent",
+    )
+    assert log_count(r1, VRF_MISMATCH, at) == 1, "warned %d times" % log_count(
+        r1, VRF_MISMATCH, at
+    )
+
+
+def test_anycast_mac_stays_with_another_macvlan(tgen):
+    """Two MAC-VLANs on br4001, v1 up last: its MAC is the router MAC. v1
+    goes down while v0 stays up: v0's MAC is the router MAC, not the SVI's."""
+    r1 = tgen.gears["r1"]
+    for name, mac in (("br4001-v0", MAC_V0), ("br4001-v1", MAC_V1)):
+        r1.cmd_raises(
+            "ip link add link br4001 name %s address %s type macvlan mode private"
+            % (name, mac)
+        )
+        r1.cmd_raises("ip link set %s master RED" % name)
+        r1.cmd_raises("ip link set %s up" % name)
+        expect(lambda mac=mac: check_l3vni(r1, routerMac=mac), "router MAC %s" % mac)
+    r1.cmd_raises("ip link set br4001-v1 down")
+    expect(lambda: check_l3vni(r1, state="Up", routerMac=MAC_V0), "router MAC v0")
+
+
+def test_second_device_does_not_take_the_l3vni(tgen):
+    """vxlan4001b carries 4001 in br4001b of RED: zebra keeps 4001 on
+    vxlan4001 and says the ambiguity. vxlan4001b deleted: 4001 stays up on
+    vxlan4001, no L3VNI delete is sent."""
+    r1 = tgen.gears["r1"]
+    at = log_length(r1)
+    add_bridge(r1, "br4001b", "RED")
+    add_vxlan(r1, "vxlan4001b", 4001, 4790, "br4001b")
+    expect(lambda: None if log_count(r1, AMBIGUOUS, at) else "no ambiguity", "said")
+    assert check_l3vni(r1, vxlanIntf="vxlan4001", sviIntf="br4001") is None, l3vni(r1)
+
+    deletes = l3vni_counts(r1)[1]
+    r1.cmd_raises("ip link del vxlan4001b")
+    expect(device_gone(r1, "vxlan4001b"), "vxlan4001b deleted")
+    assert check_l3vni(r1, state="Up", vxlanIntf="vxlan4001") is None, l3vni(r1)
+    assert l3vni_counts(r1)[1] == deletes, l3vni_counts(r1)
+
+
+def test_first_device_deleted_second_takes(tgen):
+    """vxlan4001b again, then vxlan4001 deleted: 4001 is bound to
+    vxlan4001b and up with br4001b."""
+    r1 = tgen.gears["r1"]
+    add_vxlan(r1, "vxlan4001b", 4001, 4790, "br4001b")
+    r1.cmd_raises("ip link del vxlan4001")
+    expect(device_gone(r1, "vxlan4001"), "vxlan4001 deleted")
+    expect(
+        lambda: check_l3vni(r1, state="Up", vxlanIntf="vxlan4001b", sviIntf="br4001b"),
+        "L3VNI on vxlan4001b",
+    )
+
+
+def test_device_up_before_attach(tgen):
+    """vxlan4001b deleted: 4001 has no device. A new vxlan4001 is up before
+    it is attached to br4001 (up through d4001, with v0 up): attached, 4001
+    is up with br4001 and v0's MAC."""
+    r1 = tgen.gears["r1"]
+    r1.cmd_raises("ip link del vxlan4001b")
+    r1.cmd_raises("ip link del br4001b")
+    expect(device_gone(r1, "vxlan4001b"), "vxlan4001b deleted")
+    expect(lambda: check_l3vni(r1, state="Down"), "L3VNI down")
+
+    r1.cmd_raises(
+        "ip link add vxlan4001 type vxlan id 4001 dstport 4789 local %s nolearning"
+        % LO["r1"]
+    )
+    r1.cmd_raises("ip link set vxlan4001 addrgenmode none")
+    r1.cmd_raises("ip link set vxlan4001 up")
+    expect(lambda: check_l3vni(r1, vxlanIntf="vxlan4001"), "bound to vxlan4001")
+    r1.cmd_raises("ip link set vxlan4001 master br4001")
+    expect(
+        lambda: check_l3vni(r1, state="Up", sviIntf="br4001", routerMac=MAC_V0),
+        "L3VNI up after the attach",
+    )
+
+
+def test_second_device_vlan_mapping_removed(tgen):
+    """vxlan110b maps VNI 110 to VLAN 10 of brv too, then its mapping is
+    removed: VLAN 10 of brv keeps VNI 110 on vxlan110 (the SVI's neighbors
+    find the VNI through it)."""
+    r1 = tgen.gears["r1"]
+
+    def access_vlan():
+        out = r1.vtysh_cmd("show evpn access-vlan brv 10 json", isjson=True)
+        return topotest.json_cmp(out, {"vlan": 10, "vxlanIf": "vxlan110", "vni": 110})
+
+    def marker_seen():
+        "zebra reads the kernel's link messages in order: after the marker."
+        out = r1.vtysh_cmd("show interface mark110 json", isjson=True)
+        return None if "mark110" in out else "zebra has no mark110 yet"
+
+    expect(
+        lambda: topotest.json_cmp(
+            r1.vtysh_cmd("show evpn vni 110 json", isjson=True),
+            {"type": "L2", "vxlanInterface": "vxlan110"},
+        ),
+        "L2VNI 110",
+    )
+    expect(access_vlan, "access VLAN 10")
+    add_vxlan(r1, "vxlan110b", 110, 4790, "brv")
+    vlan_port(r1, "vxlan110b", 10)
+    r1.cmd_raises("bridge vlan del dev vxlan110b vid 10")
+    r1.cmd_raises("ip link add mark110 type dummy")
+    expect(marker_seen, "the removal read")
+    assert access_vlan() is None, access_vlan()
+
+
+def test_memory_leaks(tgen):
+    "Run the memory leak test and report results."
+    if not tgen.is_memleak_enabled():
+        pytest.skip("Memory leak test/report is disabled")
+    tgen.report_memory_leaks()
