@@ -20,7 +20,6 @@ written here, not read from mgmtd. Every test ends with all daemons
 running, also when it fails.
 """
 
-import contextlib
 import json
 import os
 import signal
@@ -28,7 +27,7 @@ import subprocess
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import config, config_loads_ok, edit_ok
+from lib.mgmt_edit import backend_init_held, config, config_loads_ok, edit_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
@@ -307,62 +306,6 @@ def wait_records(router, name, offset, words, count):
 
 
 #
-# The barrier: a lock on running that holds up the init of a backend
-#
-
-
-def running_locked(router):
-    "Whether the legacy CLI holds the lock on mgmtd's running datastore."
-    datastore = None
-    for line in router.vtysh_cmd("show mgmt datastore all").splitlines():
-        words = line.split()
-        if words[:1] == ["DS:"]:
-            datastore = words[1:2]
-        elif datastore == ["running"] and words[:1] == ["Locked:"]:
-            if "legacy-cli" in words:
-                return words[1] == "True"
-    return False
-
-
-@retry(retry_timeout=30, retry_sleep=0.5)
-def wait_running_locked(router):
-    return None if running_locked(router) else "running is not locked"
-
-
-@contextlib.contextmanager
-def barrier(router):
-    """Hold up the init of every backend that connects to mgmtd meanwhile.
-
-    A vtysh that talks to mgmtd alone runs `configure terminal file-lock`
-    from a pipe that stays open. vtysh reads a pipe line by line in its
-    event loop and keeps its connection (vtysh/vtysh_main.c,
-    vtysh_rl_run()). mgmtd's session of that connection then holds the
-    legacy CLI's locks on candidate and running
-    (mgmtd/mgmt_vty_frontend.c, vty_config_enter_mgmt()). The init of a
-    backend needs the locks of every engine on running and retries every
-    50 ms (mgmtd/mgmt_txn_cfg.c, txn_cfg_be_client_connect(),
-    mgmtd/mgmt_be_adapter.c, be_adapter_conn_init()), while an MD-CLI
-    commit takes the md-cli locks and goes on. The end of the input ends
-    vtysh, and the end of its session releases the locks
-    (mgmtd/mgmt_fe_adapter.c)."""
-    vtysh = router.net.popen(
-        ["vtysh", "-d", "mgmtd"],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    try:
-        vtysh.stdin.write("configure terminal file-lock\n")
-        vtysh.stdin.flush()
-        assert wait_running_locked(router) is None, "the barrier holds no lock"
-        yield
-    finally:
-        vtysh.stdin.close()
-        if wait_exited(vtysh) is not None:
-            vtysh.kill()
-
-
-#
 # Files
 #
 
@@ -583,7 +526,7 @@ def test_a_refused_snapshot_ends_bgpd_once(tgen):
         mgmtd_offset = log_offset(r2, "mgmtd")
         bgpd_offset = log_offset(r2, "bgpd")
         # bgpd takes its snapshot after the harness saw it start
-        with barrier(r2):
+        with backend_init_held(r2):
             start(r2, ["bgpd"], replay_config=False)
             bgpd = daemon(r2, "bgpd")
         why = "wait_gone: bgpd still runs 10 s after mgmtd refused its snapshot"
@@ -658,7 +601,7 @@ def test_a_new_bgpd_takes_the_snapshot_before_any_commit(tgen):
         assert wait_backend(r1, "bgpd", connected=False) is None
         edit_ok(r1, "replace", BGP, dscp)
         offset = log_offset(r1, "mgmtd")
-        with barrier(r1):
+        with backend_init_held(r1):
             start(r1, ["bgpd"], replay_config=False)
             assert wait_record(r1, "mgmtd", offset, registers) is None
             assert wait_record(r1, "mgmtd", offset, retries) is None

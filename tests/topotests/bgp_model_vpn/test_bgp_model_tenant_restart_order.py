@@ -21,10 +21,8 @@ unlinked) and the view green, made before a VRF green appeared.
 After each, the base instance, both tenants and the view run as before.
 """
 
-import contextlib
 import json
 import os
-import subprocess
 import sys
 
 import pytest
@@ -34,9 +32,8 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.mgmt_edit import config_loads_ok, edit_ok
+from lib.mgmt_edit import backend_init_held, config_loads_ok, edit_ok
 from lib.topogen import Topogen
-from munet.testing.util import retry
 from tenant_lib import (
     BGP,
     SERVICES,
@@ -157,58 +154,6 @@ def configuration_first(router):
     return check
 
 
-#
-# The barrier: a lock on running that holds up the init of a backend
-#
-
-
-def running_locked(router):
-    "Whether the legacy CLI holds the lock on mgmtd's running datastore."
-    datastore = None
-    for line in router.vtysh_cmd("show mgmt datastore all").splitlines():
-        words = line.split()
-        if words[:1] == ["DS:"]:
-            datastore = words[1:2]
-        elif datastore == ["running"] and words[:1] == ["Locked:"]:
-            if "legacy-cli" in words:
-                return words[1] == "True"
-    return False
-
-
-@retry(retry_timeout=30, retry_sleep=0.5)
-def wait_running_locked(router):
-    return None if running_locked(router) else "running is not locked"
-
-
-@retry(retry_timeout=30, retry_sleep=0.5)
-def wait_exited(popen):
-    return None if popen.poll() is not None else "pid %d still runs" % popen.pid
-
-
-@contextlib.contextmanager
-def barrier(router):
-    """Hold up the init of every backend that connects to mgmtd meanwhile
-    (as in bgp_model_instance/test_bgp_model_mgmtd_loss.py): a vtysh that
-    talks to mgmtd alone holds `configure terminal file-lock` from a pipe
-    that stays open, and the init of a backend needs the locks on running.
-    The end of its input ends vtysh and releases the locks."""
-    vtysh = router.net.popen(
-        ["vtysh", "-d", "mgmtd"],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    try:
-        vtysh.stdin.write("configure terminal file-lock\n")
-        vtysh.stdin.flush()
-        assert wait_running_locked(router) is None, "the barrier holds no lock"
-        yield
-    finally:
-        vtysh.stdin.close()
-        if wait_exited(vtysh) is not None:
-            vtysh.kill()
-
-
 def start(router, names):
     "Start the daemons names of router: they take only what mgmtd sends them."
     error = router.net.startRouterDaemons(names, replay_config=False)
@@ -248,7 +193,7 @@ def test_zebra_reaches_the_new_bgpd_first(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    with barrier(r1):
+    with backend_init_held(r1):
         r1.net.killRouterDaemons(["bgpd"])
         wait_for(backend(r1, present=False), "bgpd did not stop")
         start(r1, ["bgpd"])
