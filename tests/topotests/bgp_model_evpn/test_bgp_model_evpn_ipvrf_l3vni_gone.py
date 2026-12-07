@@ -13,7 +13,10 @@ goes and comes back, and the route targets and routes it keeps meanwhile:
   and r1's imported path stays as it was;
 - a local IP prefix route advertised again unchanged keeps no node of
   bgpd's EVPN table: the counts of `show memory json` come back once the
-  routes are withdrawn.
+  routes are withdrawn;
+- the L3VNI gone (its VXLAN device deleted): h1's MAC/IP route of bd100
+  goes out again without the L3VNI's label, Router's MAC and route target;
+  back: with them.
 
 r1 has the VRFs RED (L3VNI 4001: vxlan4001 in br4001, the subnet
 10.10.1.0/24 on red1, the bridge domain bd100 with br100 and h1 behind
@@ -46,6 +49,7 @@ H1 = "10.10.100.10"
 RED_NET = "10.10.1.0"
 R2_NET = "10.20.1.0/24"
 RED_AUTO = "10.0.0.1:4001"
+BD_RD = "10.0.0.1:100"
 MARK_L3VNI = 4009
 
 BASE = {
@@ -255,6 +259,24 @@ def rt5_rds(tgen, net, want, plen=24):
     return check
 
 
+def paths_of(tgen, kind, rd, key):
+    """The paths of r1's route key under rd in r2's EVPN table (detail), []
+    if none; None where r2's bgpd did not answer."""
+    out = vtysh_json(
+        tgen.gears["r2"], "show bgp l2vpn evpn route detail type %s json" % kind
+    )
+    if out is None:
+        return None
+    route = out.get(rd, {}).get(key)
+    if not isinstance(route, dict):
+        return []
+    return [path for paths in route.get("paths", []) for path in paths]
+
+
+def ecoms(path):
+    return path.get("extendedCommunity", {}).get("string", "").split()
+
+
 def check_session(tgen):
     out = vtysh_json(tgen.gears["r2"], "show bgp neighbors 192.168.1.1 json") or {}
     state = out.get("192.168.1.1", {}).get("bgpState")
@@ -265,6 +287,19 @@ def backend(r1, present=True):
     def check():
         out = r1.vtysh_cmd("show mgmt backend-adapter all")
         return None if ("bgpd" in out) == present else "bgpd backend: %s" % out
+
+    return check
+
+
+def vrf_l3vni(r1, vrf, want):
+    "A check: bgpd runs the instance of vrf with the L3VNI want."
+
+    def check():
+        out = vtysh_json(r1, "show bgp vrfs %s json" % vrf)
+        if out is None:
+            return "no answer of r1's bgpd"
+        got = out.get(vrf, {}).get("l3vni")
+        return None if got == want else "instance of %s: l3vni %s" % (vrf, got)
 
     return check
 
@@ -336,6 +371,40 @@ def r1_imported(r1):
     return paths[0].get("lastUpdate", {}).get("epoch")
 
 
+def h1_mac_ip(tgen):
+    """The path of r1's MAC/IP route of h1 at r2 under bd100's RD, None where
+    missing or r2's bgpd did not answer."""
+    mac = tgen.gears["h1"].run("cat /sys/class/net/h1-eth0/address").strip()
+    paths = paths_of(tgen, "macip", BD_RD, "[2]:[0]:[48]:[%s]:[32]:[%s]" % (mac, H1))
+    return paths[0] if paths else None
+
+
+def h1_form(tgen, with_l3vni):
+    """A check: h1's MAC/IP route at r2 has the next hop 10.0.0.1 and with
+    the L3VNI its second label, RED's route target and r1's Router's MAC
+    (br4001's), without it bd100's label and route target alone."""
+    rmac = "Rmac:" + tgen.gears["r1"].run("cat /sys/class/net/br4001/address").strip()
+    if with_l3vni:
+        want = ("100/4001", ["RT:65000:100", "RT:65000:4001"], [rmac], ["10.0.0.1"])
+    else:
+        want = ("100", ["RT:65000:100"], [], ["10.0.0.1"])
+
+    def check():
+        path = h1_mac_ip(tgen)
+        if path is None:
+            return "no MAC/IP route of h1 at r2"
+        got = ecoms(path)
+        form = (
+            path.get("vni"),
+            sorted(c for c in got if c.startswith("RT:")),
+            [c for c in got if c.startswith("Rmac:")],
+            [n.get("ip") for n in path.get("nexthops", [])],
+        )
+        return None if form == want else "MAC/IP route of h1: %s, not %s" % (form, want)
+
+    return check
+
+
 def bgp_memory(r1):
     """The current allocations of bgpd's BGP node and BGP table (`show
     memory json`: the daemon, its memory groups, each a list of types),
@@ -350,6 +419,21 @@ def bgp_memory(r1):
             if entry.get("name") in ("BGP node", "BGP table"):
                 got[entry["name"]] = entry.get("currentAllocations")
     return got if len(got) == 2 else None
+
+
+def red_live(tgen):
+    """RED as the module sets it up, its subnet at r2: each test below starts
+    from it, whatever the one before left."""
+    put(tgen.gears["r1"], services(red()))
+    expect(rt5_rds(tgen, RED_NET, [RED_AUTO]), "RED's subnet at r2", count=90)
+
+
+def vxlan4001(r1, present):
+    "RED's VXLAN device vxlan4001 deleted, or made again in br4001."
+    if present:
+        add_vxlan(r1, 4001)
+    else:
+        r1.cmd_raises("ip link del vxlan4001")
 
 
 #
@@ -440,6 +524,22 @@ def test_local_routes_advertised_again_keep_no_node(tgen):
     )
     put(r1, services(red()))
     expect(rt5_rds(tgen, RED_NET, [RED_AUTO]), "RED's subnet again")
+
+
+def test_host_route_without_the_l3vni(tgen):
+    """h1's MAC/IP route carries RED's L3VNI; vxlan4001 deleted: the route
+    goes out again with bd100's label and route target alone, no Router's
+    MAC; made again: with the L3VNI's."""
+    r1, h1 = tgen.gears["r1"], tgen.gears["h1"]
+    red_live(tgen)
+    h1.run("ping -c 2 -W 1 10.10.100.1")
+    expect(h1_form(tgen, True), "with the L3VNI", count=90)
+    vxlan4001(r1, False)
+    expect(rt5_rds(tgen, RED_NET, []), "RED's subnet without its L3VNI")
+    expect(h1_form(tgen, False), "without the L3VNI")
+    vxlan4001(r1, True)
+    expect(vrf_l3vni(r1, "RED", 4001), "RED's L3VNI back", count=90)
+    expect(h1_form(tgen, True), "with the L3VNI again")
 
 
 def test_memory_leaks(tgen):
