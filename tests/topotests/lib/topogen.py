@@ -1232,6 +1232,28 @@ class TopoRouter(TopoGear):
             )
             return {}
 
+    def vtysh_json(self, command, daemon=None):
+        """
+        The JSON object a show command prints, parsed. None where the
+        command printed nothing that parses as one JSON object: the show
+        failed, its daemon did not answer, or it printed text. A check that
+        something is absent reads None as "no answer", where
+        vtysh_cmd(..., isjson=True) answers {} and the absence holds.
+        """
+        output = self.vtysh_cmd(command, daemon=daemon)
+        try:
+            out = json.loads(output)
+        except ValueError as error:
+            logger.warning(
+                "vtysh_json: %s: %s: no JSON object: %s: %s",
+                self.name,
+                command,
+                str(output),
+                str(error),
+            )
+            return None
+        return out if isinstance(out, dict) else None
+
     def vtysh_multicmd(self, commands, pretty_output=True, daemon=None, raises=False):
         """
         Runs the provided commands in the vty shell and return the result of
