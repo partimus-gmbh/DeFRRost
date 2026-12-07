@@ -191,6 +191,8 @@ extern void zebra_vxlan_evpn_replay(ZAPI_HANDLER_ARGS);
 /* ZEBRA_EVPN_MODE: the EVPN mode of the connected bgpd. */
 extern void zebra_vxlan_evpn_mode(ZAPI_HANDLER_ARGS);
 extern void zebra_vxlan_evpn_replay_read_done(const struct zebra_dplane_ctx *ctx);
+/* A test hook: every kernel read of a full EVPN replay is taken as failed while fail is set. */
+extern void zebra_vxlan_evpn_replay_reads_fail(bool fail);
 extern void zebra_vxlan_evpn_replay_sync(ZAPI_HANDLER_ARGS);
 /* Send the echo BGP waits for once nothing is pending any more. */
 extern void zebra_vxlan_evpn_replay_sync_flush(void);

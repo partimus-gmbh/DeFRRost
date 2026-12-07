@@ -4030,6 +4030,20 @@ DEFPY_HIDDEN(zebra_test_dplane_install_plug,
 
 	return CMD_SUCCESS;
 }
+
+DEFPY_HIDDEN(zebra_test_evpn_replay_reads_fail,
+	     zebra_test_evpn_replay_reads_fail_cmd,
+	     "[no] zebra test evpn replay fail-reads",
+	     NO_STR
+	     ZEBRA_STR
+	     "Test command\n"
+	     "EVPN\n"
+	     "Full EVPN replay\n"
+	     "Take every kernel read of a full EVPN replay as failed\n")
+{
+	zebra_vxlan_evpn_replay_reads_fail(!no);
+	return CMD_SUCCESS;
+}
 #endif
 
 /* Display Zebra MetaQ counters */
@@ -4305,6 +4319,7 @@ void zebra_vty_init(void)
 #ifdef DEV_BUILD
 	install_element(VIEW_NODE, &zebra_test_dplane_results_plug_cmd);
 	install_element(VIEW_NODE, &zebra_test_dplane_install_plug_cmd);
+	install_element(VIEW_NODE, &zebra_test_evpn_replay_reads_fail_cmd);
 #endif
 
 #ifdef HAVE_NETLINK

@@ -6257,10 +6257,18 @@ static void zevpn_full_read(enum dplane_op_e op)
 	zevpn_book_read_sent(&zevpn_full, res != ZEBRA_DPLANE_REQUEST_FAILURE);
 }
 
+/* zebra_vxlan_evpn_replay_reads_fail() */
+static bool zevpn_reads_fail;
+
+void zebra_vxlan_evpn_replay_reads_fail(bool fail)
+{
+	zevpn_reads_fail = fail;
+}
+
 void zebra_vxlan_evpn_replay_read_done(const struct zebra_dplane_ctx *ctx)
 {
 	enum dplane_op_e op = dplane_ctx_get_op(ctx);
-	bool ok = dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_SUCCESS;
+	bool ok = dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_SUCCESS && !zevpn_reads_fail;
 	struct zebra_vrf *zvrf;
 
 	/* the read's own result comes after the entries it produced */
