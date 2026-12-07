@@ -3005,14 +3005,20 @@ struct vpn_user {
 	uint32_t label;
 };
 
+/* The administrator of rd in numeric order: an IPv4 address by its value, not its bytes. */
+static uint32_t vpn_rd_admin(const struct bgp_model_rd *rd)
+{
+	return rd->type == BGP_MODEL_RD_IPV4 ? ntohl(rd->admin) : rd->admin;
+}
+
 static int vpn_rd_cmp(const void *a, const void *b)
 {
 	const struct vpn_user *x = a, *y = b;
 
 	if (x->rd.type != y->rd.type)
 		return x->rd.type < y->rd.type ? -1 : 1;
-	if (x->rd.admin != y->rd.admin)
-		return x->rd.admin < y->rd.admin ? -1 : 1;
+	if (vpn_rd_admin(&x->rd) != vpn_rd_admin(&y->rd))
+		return vpn_rd_admin(&x->rd) < vpn_rd_admin(&y->rd) ? -1 : 1;
 	if (x->rd.number != y->rd.number)
 		return x->rd.number < y->rd.number ? -1 : 1;
 	return (x->order > y->order) - (x->order < y->order);
