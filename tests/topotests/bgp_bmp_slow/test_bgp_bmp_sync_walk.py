@@ -15,6 +15,9 @@
 #
 # - The default instance has a VPN default route of its own under two RDs.
 #   The sync sends both: the walk starts the second RD with no peer behind it.
+# - A view has no VRF that could be down. The import of viewc sends its Peer
+#   Up before its routes, and its Peer Down comes with the removal of the
+#   import and not before.
 
 import json
 import os
@@ -35,6 +38,8 @@ pytestmark = [pytest.mark.bgpd]
 
 BMP_IP = "192.0.2.10"
 BMP_PORT = 1789
+VIEWC_ID = "10.0.0.3"
+VIEWC_PREFIX = "172.22.0.1/32"
 
 
 def build_topo(tgen):
@@ -93,6 +98,15 @@ def _locrib_updates(msgs, after):
     }
 
 
+def _instance_messages(tgen, bgp_id, after=-1):
+    "The messages of the instance with BGP ID bgp_id after seq after."
+    return [
+        m
+        for m in _messages(tgen)
+        if m.get("seq", -1) > after and m.get("peer_bgp_id") == bgp_id
+    ]
+
+
 def _vtysh_json(router, command):
     try:
         return json.loads(router.vtysh_cmd(command))
@@ -126,6 +140,17 @@ def _configure(router, lines):
 
 def _target(lines):
     return ["router bgp 65001", " bmp targets t"] + ["  " + line for line in lines]
+
+
+def _expect_view_routes(router, view, count):
+    def check():
+        routes = _vtysh_json(
+            router, "show bgp view {} ipv4 unicast json".format(view)
+        ).get("routes", {})
+        return len(routes)
+
+    _, got = topotest.run_and_expect(check, count, count=120, wait=1)
+    assert got == count, "{} has {} IPv4 routes, not {}".format(view, got, count)
 
 
 def test_session_up():
@@ -187,6 +212,43 @@ def test_vpn_default_route_under_each_rd():
 
     _, missing = topotest.run_and_expect(check, [], count=60, wait=1)
     assert missing == [], "bmp1 did not get the Loc-RIB routes %s" % missing
+
+
+def test_view_import_sends_peer_up():
+    """A view has no VRF that could be down: its Loc-RIB is up while the view
+    exists. The import of viewc sends viewc's Peer Up before its routes, and
+    viewc's Peer Down comes with the removal of the import, not before."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+
+    _expect_view_routes(r1, "viewc", 1)
+    _configure(r1, _target(["bmp import-vrf-view viewc"]))
+
+    def route_missing():
+        return (None, VIEWC_PREFIX) not in _locrib_updates(_messages(tgen), -1)
+
+    _, missing = topotest.run_and_expect(route_missing, False, count=60, wait=1)
+    assert not missing, "the route of viewc did not reach bmp1"
+
+    kinds = [m.get("bmp_log_type") for m in _instance_messages(tgen, VIEWC_ID)]
+    assert kinds[0] == "peer up", "bmp1 got viewc's %s first, not its Peer Up: %s" % (
+        kinds[0],
+        kinds,
+    )
+    assert "peer down" not in kinds, "Peer Down of the imported viewc: %s" % kinds
+
+    _configure(r1, _target(["no bmp import-vrf-view viewc"]))
+
+    def last_kind():
+        msgs = _instance_messages(tgen, VIEWC_ID)
+        return msgs[-1].get("bmp_log_type") if msgs else None
+
+    _, last = topotest.run_and_expect(last_kind, "peer down", count=30, wait=1)
+    assert last == "peer down", "bmp1 got no Peer Down of viewc after the removal"
+    kinds = [m.get("bmp_log_type") for m in _instance_messages(tgen, VIEWC_ID)]
+    assert kinds.count("peer down") == 1, "bmp1 got viewc's %s" % kinds
 
 
 if __name__ == "__main__":
