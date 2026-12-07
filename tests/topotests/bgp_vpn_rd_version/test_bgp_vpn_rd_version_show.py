@@ -1,0 +1,271 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+r"""
+`version N` shows the routes changed at or after N, in every family the
+command shows and over the whole range of a table's version.
+
+    r1 --- s1 --- r2
+            \---- r3
+
+r1 originates the VPN network 10.1.1.0/24 under the RD 65000:1 and, with
+r2 activated in L2VPN EVPN, EVPN IP prefix routes (RT-5) of its own.
+
+- `show bgp ipv4 vpn version N` takes an N above 2^32 - 1 and shows no
+  route for it.
+- r1 originates the RT-5 A, then the RT-5 B: `show bgp all version N json`
+  with N the version of B shows B and not A in its EVPN part, with N 1
+  both.
+- `show bgp all cidr-only json`, a filter the EVPN table has no form of,
+  shows the EVPN part as a warning, not as a set of routes.
+"""
+
+import functools
+import json
+import os
+import sys
+
+import pytest
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(os.path.join(CWD, "../"))
+
+# pylint: disable=C0413
+from lib import topotest
+from lib.topogen import Topogen, get_topogen
+
+pytestmark = [pytest.mark.bgpd]
+
+RD = "65000:1"
+BACK = "10.1.1.0/24"
+R1 = "192.168.1.1"
+R2 = "192.168.1.2"
+EVPN_A = ("1:1", "10.40.1.0/24", "[5]:[0]:[24]:[10.40.1.0]")
+EVPN_B = ("1:2", "10.40.2.0/24", "[5]:[0]:[24]:[10.40.2.0]")
+RT5 = (
+    "network {} rd {} ethtag 0 label 10 esi 00:11:22:33:44:55:66:77:88:99 "
+    "gwip 10.40.1.1 routermac 00:11:22:33:44:55"
+)
+
+
+def build_topo(tgen):
+    switch = tgen.add_switch("s1")
+    for rname in ["r1", "r2", "r3"]:
+        tgen.add_router(rname)
+        switch.add_link(tgen.gears[rname])
+
+
+def setup_module(mod):
+    tgen = Topogen(build_topo, mod.__name__)
+    tgen.start_topology()
+    for rname, router in tgen.routers().items():
+        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+    tgen.start_router()
+
+
+def teardown_module(mod):
+    get_topogen().stop_topology()
+
+
+def expect(check, what, count=60):
+    _, result = topotest.run_and_expect(check, None, count=count, wait=1)
+    assert result is None, "{}: {}".format(what, result)
+
+
+def configure(router, text):
+    "Configure text at router; fail where vtysh refuses a line of it."
+    out = router.vtysh_cmd("configure terminal\n" + text)
+    refused = [line for line in out.splitlines() if "%" in line]
+    assert not refused, "{} refused {!r}: {}".format(router.name, text, refused)
+
+
+def show_json(router, cmd):
+    """The JSON object of a show at router; None where the reply is no JSON
+    object (no output, "% bgpd unavailable"): no answer is no empty table."""
+    try:
+        out = json.loads(router.vtysh_cmd(cmd))
+    except ValueError:
+        return None
+    return out if isinstance(out, dict) else None
+
+
+def peer_state(router, peer):
+    "The BGP state of peer at router; None where bgpd did not answer."
+    out = show_json(router, "show bgp neighbors {} json".format(peer))
+    if out is None or not isinstance(out.get(peer), dict):
+        return None
+    return out[peer].get("bgpState")
+
+
+def check_state(router, peer, established):
+    "A check: router's session to peer is Established, or is not (and bgpd answers)."
+    state = peer_state(router, peer)
+    if state is not None and (state == "Established") == established:
+        return None
+    return "{} to {}: {}".format(router.name, peer, state)
+
+
+def vpn_pairs(routes):
+    """The (RD, prefix) pairs of the "routes" of a VPN table show; None
+    where it is not one."""
+    rds = routes.get("routeDistinguishers") if isinstance(routes, dict) else None
+    if not isinstance(rds, dict):
+        return None
+    return sorted(
+        (rd, prefix)
+        for rd, prefixes in rds.items()
+        if isinstance(prefixes, dict)
+        for prefix in prefixes
+    )
+
+
+def evpn_pairs(routes):
+    """The (RD, key) pairs of an EVPN table show (its RDs, numPrefix and
+    numPaths); None where it is not one."""
+    if not isinstance(routes, dict) or "numPrefix" not in routes:
+        return None
+    return sorted(
+        (rd, key)
+        for rd, prefixes in routes.items()
+        if isinstance(prefixes, dict)
+        for key in prefixes
+        if key.startswith("[")
+    )
+
+
+def prefix_version(entry):
+    """The version of the destination of a prefix entry of the EVPN detail
+    show: each of its paths carries it ("paths": [[{"version": N, ...}],
+    ...]). None where the entry has no path or its paths disagree."""
+    paths = entry.get("paths") if isinstance(entry, dict) else None
+    if not isinstance(paths, list):
+        return None
+    versions = set()
+    for group in paths:
+        if not isinstance(group, list):
+            return None
+        for path in group:
+            version = path.get("version") if isinstance(path, dict) else None
+            if not isinstance(version, int):
+                return None
+            versions.add(version)
+    return versions.pop() if len(versions) == 1 else None
+
+
+def evpn_versions(router):
+    """{(RD, key): version} of router's EVPN table, from the detail show;
+    None where bgpd did not answer with it or a prefix of it lacks its
+    version."""
+    out = show_json(router, "show bgp l2vpn evpn route detail json")
+    if out is None or "numPrefix" not in out:
+        return None
+    versions = {}
+    for rd, prefixes in out.items():
+        if not isinstance(prefixes, dict):
+            continue
+        for key, entry in prefixes.items():
+            if not key.startswith("["):
+                continue
+            version = prefix_version(entry)
+            if version is None:
+                return None
+            versions[(rd, key)] = version
+    return versions
+
+
+def check_evpn(router, want):
+    "A check: router's EVPN table holds the (RD, key) pairs of want, at least."
+    versions = evpn_versions(router)
+    if versions is None:
+        return "{} did not answer with its EVPN table".format(router.name)
+    missing = [pair for pair in want if pair not in versions]
+    return "{} lacks {}".format(router.name, missing) if missing else None
+
+
+def test_converge():
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r2 = tgen.gears["r2"]
+    expect(functools.partial(check_state, r2, R1, True), "no session")
+
+
+def test_version_above_32_bits():
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    cmd = "show bgp ipv4 vpn version 4294967296 json"
+    out = show_json(r1, cmd)
+    assert out is not None, "r1 did not answer `{}`".format(cmd)
+    got = vpn_pairs(out.get("routes"))
+    assert got == [], "`{}` shows {}".format(cmd, got)
+
+
+def test_evpn_version_filter():
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    pair_a, pair_b = (EVPN_A[0], EVPN_A[2]), (EVPN_B[0], EVPN_B[2])
+
+    configure(
+        r1,
+        "router bgp 65000\naddress-family l2vpn evpn\n"
+        "neighbor {} activate\n".format(R2) + RT5.format(EVPN_A[1], EVPN_A[0]),
+    )
+    expect(functools.partial(check_evpn, r1, [pair_a]), "no RT-5 A")
+    configure(
+        r1,
+        "router bgp 65000\naddress-family l2vpn evpn\n"
+        + RT5.format(EVPN_B[1], EVPN_B[0]),
+    )
+    expect(functools.partial(check_evpn, r1, [pair_b]), "no RT-5 B")
+    versions = evpn_versions(r1)
+    assert versions, "r1 did not answer with its EVPN table"
+    version_a, version_b = versions.get(pair_a), versions.get(pair_b)
+    assert (
+        isinstance(version_a, int)
+        and isinstance(version_b, int)
+        and version_a < version_b
+    ), "the versions of A and B: {} {}".format(version_a, version_b)
+
+    for number, want in ((version_b, [pair_b]), (1, sorted([pair_a, pair_b]))):
+        cmd = "show bgp all version {} json".format(number)
+        out = show_json(r1, cmd)
+        assert out is not None, "r1 did not answer `{}`".format(cmd)
+        evpn = evpn_pairs((out.get("l2VpnEvpn") or {}).get("routes"))
+        assert evpn == want, "`{}` shows the EVPN routes {}, not {}".format(
+            cmd, evpn, want
+        )
+        vpn = vpn_pairs((out.get("ipv4Vpn") or {}).get("routes"))
+        assert vpn is not None, "`{}` shows no VPN table".format(cmd)
+
+
+def test_evpn_refuses_other_filters():
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    cmd = "show bgp all cidr-only json"
+    out = show_json(r1, cmd)
+    assert out is not None, "r1 did not answer `{}`".format(cmd)
+    evpn = (out.get("l2VpnEvpn") or {}).get("routes")
+    assert (
+        isinstance(evpn, dict) and "warning" in evpn and "numPrefix" not in evpn
+    ), "`{}` shows the EVPN part {}".format(cmd, evpn)
+
+
+def test_memory_leaks():
+    tgen = get_topogen()
+    if not tgen.is_memleak_enabled():
+        pytest.skip("Memory leak test/report is disabled")
+    tgen.report_memory_leaks()
+
+
+if __name__ == "__main__":
+    args = ["-s"] + sys.argv[1:]
+    sys.exit(pytest.main(args))
