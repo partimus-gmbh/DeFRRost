@@ -1417,12 +1417,14 @@ static bool vrf_instance_stays(const struct bgp *bgp, const struct lyd_node *new
  * candidate.
  * - The AS of a view does not change while it runs, as for the base
  *   instance.
- * - A view that is made takes no name of a VRF that bgpd knows (the
- *   default VRF included, whatever bgpd was started to call it) and no
- *   name of a BGP instance that is no view and runs after the commit (one
- *   that EVPN made for a VRF, vrf_instance_stays()): the classic command
- *   refuses the second as a mismatch. The instance of a tenant that the
- *   same commit ends does not take the name.
+ * - A view that is made takes no name of a BGP instance that is no view
+ *   and runs after the commit (one that EVPN made for a VRF,
+ *   vrf_instance_stays()): the classic command refuses it as a mismatch.
+ *   The instance of a tenant that the same commit ends does not take the
+ *   name. A VRF of the view's name is no reason: a view lives in the
+ *   default VRF whatever VRFs zebra announces, before or after the view
+ *   is made, so the same tree is taken in whichever order bgpd hears of
+ *   zebra's VRFs and of mgmtd's configuration.
  */
 static int bgp_model_view_validate(const struct lyd_node *view, const struct lyd_node *was_base,
 				   const struct lyd_node *new, char *errmsg, size_t errmsg_len)
@@ -1442,12 +1444,6 @@ static int bgp_model_view_validate(const struct lyd_node *view, const struct lyd
 			return NB_ERR_VALIDATION;
 		}
 	} else {
-		if (vrf_lookup_by_name(name)) {
-			snprintf(errmsg, errmsg_len,
-				 "The view %s takes the name of a VRF: a view needs a name that no VRF has",
-				 name);
-			return NB_ERR_VALIDATION;
-		}
 		other = bgp_lookup_by_name_filter(name, false);
 		if (other && other->inst_type != BGP_INSTANCE_TYPE_VIEW &&
 		    vrf_instance_stays(other, new)) {
