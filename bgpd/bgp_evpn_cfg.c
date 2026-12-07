@@ -231,15 +231,20 @@ void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct bgpevpn *vpn, struct bgp_
 	if (subnet)
 		vpn->advertise_subnet = want->advertise_subnet;
 
-	/* Install new. */
+	/*
+	 * Install new. Every changed member acts, none stands in for another:
+	 * the export regenerates the attributes of the local routes from
+	 * their sources, the RD advertises the local routes under the new RD,
+	 * and the RD's advertisement copies what the per-VNI table holds, so
+	 * the regeneration comes first (and so in the release of a hold,
+	 * bgp_evpn_hold.h).
+	 */
 	if (import && live)
 		bgp_evpn_install_routes(bgp, vpn);
-	if (live) {
-		if (rd_value)
-			bgp_evpn_handle_rd_change(bgp, vpn, 0);
-		else if (export)
-			bgp_evpn_handle_export_rt_change(bgp, vpn);
-	}
+	if (export && live)
+		bgp_evpn_handle_export_rt_change(bgp, vpn);
+	if (rd_value && live)
+		bgp_evpn_handle_rd_change(bgp, vpn, 0);
 	if (flood)
 		bgp_evpn_flood_control_change(bgp);
 	if (subnet)

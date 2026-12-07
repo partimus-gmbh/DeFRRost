@@ -857,8 +857,12 @@ extern enum bgp_cfg_result bgp_evpn_es_vni_test_unset(struct bgp *bgp, esi_t esi
  * - the import side changed (manual import RTs, the auto mode or the
  *   format of import): the imports are uninstalled under the old RTs and
  *   installed under the new ones, no local route is withdrawn;
- * - the export side changed alone: the local routes are updated once;
+ * - the export side changed: the local routes are updated once, their
+ *   attributes regenerated from their sources, also where the RD changed
+ *   with it (the RD's advertisement copies the attributes the update
+ *   left, so it comes after it);
  * - flooding: the RT-3 decision only; the subnet: one message to zebra.
+ * Every changed member of the want acts: no change stands in for another.
  *
  * The release of a primitive's publication is where the hold applies: the
  * "release old" calls come before every write, the "install new" calls
