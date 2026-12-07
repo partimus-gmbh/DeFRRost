@@ -51,8 +51,9 @@ pytestmark = [pytest.mark.bgpd]
 BMP_IP = "192.0.2.10"
 BMP_PORT = 1789
 RCVBUF = 4096
-VIEWA_ID = "10.0.0.1"
 VIEWC_ID = "10.0.0.3"
+# the BGP IDs of the instances that stay: the default instance, viewb, viewc
+STAYING_IDS = ("192.0.2.1", "10.0.0.2", VIEWC_ID)
 VIEWC_PREFIX = "172.22.0.1/32"
 NVIEWA = 4000
 NVIEWB = 50
@@ -161,6 +162,25 @@ def _instance_messages(tgen, bgp_id, after=-1):
         for m in _messages(tgen)
         if m.get("seq", -1) > after and m.get("peer_bgp_id") == bgp_id
     ]
+
+
+def _not_staying(tgen, after):
+    """The messages after seq after of an instance that does not stay: of a
+    Loc-RIB other than those of STAYING_IDS, and of any neighbor."""
+    return [
+        m
+        for m in _messages(tgen)
+        if m.get("seq", -1) > after
+        and "peer_type" in m
+        and (m.get("policy") != "loc-rib" or m.get("peer_bgp_id") not in STAYING_IDS)
+    ]
+
+
+def _running_config(router):
+    """bgpd's running configuration, None unless bgpd answered with one that
+    has the target: a failed or empty show proves nothing."""
+    out = router.vtysh_cmd("show running-config bgpd")
+    return out if "router bgp 65001" in out and " bmp targets t" in out else None
 
 
 def _peer_down_after_routes(msgs):
@@ -399,7 +419,7 @@ def test_import_removed_while_walked():
 
     # the sync was held after routes of viewa went out: the Peer Down of the
     # removal follows them
-    viewa = _instance_messages(tgen, VIEWA_ID, base_seq)
+    viewa = _not_staying(tgen, base_seq)
     down = _peer_down_after_routes(viewa)
     assert down is not None, "bmp1 got no Peer Down of viewa after its routes"
     after = viewa[down + 1 :]
@@ -429,12 +449,13 @@ def test_imported_instance_deleted_while_walked():
         _configure(r1, ["no router bgp 65010 view viewa"])
 
         def viewa_configured():
-            return "router bgp 65010 view viewa" in r1.vtysh_cmd(
-                "show running-config bgpd"
-            )
+            config = _running_config(r1)
+            return None if config is None else "router bgp 65010 view viewa" in config
 
         _, still = topotest.run_and_expect(viewa_configured, False, count=30, wait=1)
-        assert not still, "viewa is not deleted"
+        assert still is False, (
+            "viewa is not deleted (running configuration: %s)" % still
+        )
     finally:
         bmp1.release()
 
@@ -460,11 +481,11 @@ def test_imported_instance_deleted_while_walked():
     # the sync was held after routes of viewa went out: the Peer Down of the
     # deletion follows them
     def deletion_down():
-        return _peer_down_after_routes(_instance_messages(tgen, VIEWA_ID, base_seq))
+        return _peer_down_after_routes(_not_staying(tgen, base_seq))
 
     _, down = topotest.run_and_expect_type(deletion_down, int, count=30, wait=1)
     assert down is not None, "bmp1 got no Peer Down of the deleted viewa"
-    viewa = _instance_messages(tgen, VIEWA_ID, base_seq)
+    viewa = _not_staying(tgen, base_seq)
     after = viewa[down + 1 :]
     assert after == [], "%d messages of viewa follow its Peer Down, first: %s" % (
         len(after),
@@ -482,12 +503,14 @@ def test_import_of_deleted_instance_removed():
     r1 = tgen.gears["r1"]
 
     line = "bmp import-vrf-view viewa"
-    assert line in r1.vtysh_cmd(
-        "show running-config bgpd"
-    ), "the import of viewa is not configured"
+    config = _running_config(r1)
+    assert config is not None, "bgpd shows no running configuration with the target"
+    assert line in config, "the import of viewa is not configured"
     _configure(r1, _target(["no " + line]))
-    assert line not in r1.vtysh_cmd(
-        "show running-config bgpd"
+    config = _running_config(r1)
+    assert config is not None, "bgpd shows no running configuration with the target"
+    assert (
+        line not in config
     ), "the import of the deleted viewa stays in the running configuration"
 
 
