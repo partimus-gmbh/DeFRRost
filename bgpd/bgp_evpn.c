@@ -7389,7 +7389,7 @@ void bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw)
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_vrf)) {
 		if (!is_vrf_rd_configured(bgp_vrf))
 			bgp_evpn_derive_auto_rd_for_vrf(bgp_vrf);
-		bgp_evpn_derive_pip_ip(bgp_vrf);
+		bgp_evpn_derive_pip(bgp_vrf);
 	}
 	hash_iterate(bgp->vnihash, (void (*)(struct hash_bucket *, void *))derive_router_id_rd_vni,
 		     bgp);
@@ -9180,23 +9180,35 @@ static void bgp_evpn_pip_ip_not_applied_log(struct bgp *bgp_vrf)
 }
 
 /*
- * Derive the advertise-pip system IP of a tenant VRF instance. A statically
- * configured system IP takes precedence where it applies
+ * Derive the advertise-pip system IP and MAC of a tenant VRF instance, as one
+ * pair. A statically configured system IP takes precedence where it applies
  * (bgp_evpn_pip_ip_not_applied()), otherwise the system IP follows the
  * family of the L3VNI tunnel source: a global IPv6 address of the default VRF
  * loopback for an IPv6 tunnel source, the EVPN instance router-id for an IPv4
- * one.
+ * one. The system MAC is the static one where the advertisement is on and
+ * the static IP applies or none is configured (a static MAC alone is the
+ * classic "advertise-pip ip 0.0.0.0 mac M"), else the SVI MAC zebra gave,
+ * else the anycast MAC: a static IP that is not applied takes its MAC
+ * with it, a receiving VTEP never sees the configured MAC beside the
+ * derived IP.
  *
- * Returns true if the system IP changed.
+ * Every change of what the pair is made of derives it here: the
+ * configuration, the L3VNI's add and delete, the router-id and the
+ * loopback's addresses.
+ *
+ * Returns true if the system IP or MAC changed.
  */
-bool bgp_evpn_derive_pip_ip(struct bgp *bgp_vrf)
+bool bgp_evpn_derive_pip(struct bgp *bgp_vrf)
 {
-	struct ipaddr *pip_ip_static = &bgp_vrf->evpn_info->pip_ip_static;
+	struct bgp_evpn_info *info = bgp_vrf->evpn_info;
+	struct ipaddr *pip_ip_static = &info->pip_ip_static;
 	struct ipaddr pip_ip = { .ipa_type = IPADDR_NONE };
 	struct bgp *bgp_evpn = bgp_get_evpn();
+	struct ethaddr pip_rmac;
 	struct interface *ifp;
 	struct in6_addr addr;
 	char reason[BGP_EVPN_PIP_REASON_LEN];
+	bool static_applies, changed;
 
 	/* Remote VTEPs encapsulate towards the system IP, so it can only stand
 	 * in for a tunnel source of its own family: a configured address of
@@ -9205,8 +9217,8 @@ bool bgp_evpn_derive_pip_ip(struct bgp *bgp_vrf)
 	 * the configured address until then.
 	 */
 	bgp_evpn_pip_ip_not_applied_log(bgp_vrf);
-	if (!ipaddr_is_zero(pip_ip_static) &&
-	    !bgp_evpn_pip_ip_not_applied(bgp_vrf, reason, sizeof(reason))) {
+	static_applies = !bgp_evpn_pip_ip_not_applied(bgp_vrf, reason, sizeof(reason));
+	if (!ipaddr_is_zero(pip_ip_static) && static_applies) {
 		pip_ip = *pip_ip_static;
 	} else if (IS_IPADDR_V6(&bgp_vrf->originator_ip)) {
 		ifp = if_get_vrf_loopback(VRF_DEFAULT);
@@ -9216,17 +9228,22 @@ bool bgp_evpn_derive_pip_ip(struct bgp *bgp_vrf)
 		ipaddr_set_v4(&pip_ip, bgp_evpn->router_id);
 	}
 
-	if (ipaddr_is_same(&bgp_vrf->evpn_info->pip_ip, &pip_ip))
-		return false;
+	if (info->advertise_pip && static_applies && !is_zero_mac(&info->pip_rmac_static))
+		pip_rmac = info->pip_rmac_static;
+	else if (!is_zero_mac(&info->pip_rmac_zebra))
+		pip_rmac = info->pip_rmac_zebra;
+	else
+		pip_rmac = bgp_vrf->rmac;
 
-	if (bgp_debug_zebra(NULL))
-		zlog_debug("VRF %s vni %u advertise-pip primary ip %pIA replaced by %pIA",
-			   vrf_id_to_name(bgp_vrf->vrf_id), bgp_vrf->l3vni,
-			   &bgp_vrf->evpn_info->pip_ip, &pip_ip);
-
-	bgp_vrf->evpn_info->pip_ip = pip_ip;
-
-	return true;
+	changed = !ipaddr_is_same(&info->pip_ip, &pip_ip) ||
+		  memcmp(&info->pip_rmac, &pip_rmac, ETH_ALEN) != 0;
+	if (changed && bgp_debug_zebra(NULL))
+		zlog_debug("VRF %s vni %u advertise-pip primary ip %pIA mac %pEA replaced by %pIA mac %pEA",
+			   vrf_id_to_name(bgp_vrf->vrf_id), bgp_vrf->l3vni, &info->pip_ip,
+			   &info->pip_rmac, &pip_ip, &pip_rmac);
+	info->pip_ip = pip_ip;
+	info->pip_rmac = pip_rmac;
+	return changed;
 }
 
 /*
@@ -9257,7 +9274,7 @@ void bgp_evpn_handle_pip_ip_change(struct interface *ifp)
 		if (!bgp_vrf->evpn_info->advertise_pip || !bgp_vrf->evpn_info->is_anycast_mac)
 			continue;
 
-		if (!bgp_evpn_derive_pip_ip(bgp_vrf))
+		if (!bgp_evpn_derive_pip(bgp_vrf))
 			continue;
 
 		update_advertise_vrf_routes(bgp_vrf);
@@ -9336,11 +9353,8 @@ int bgp_evpn_local_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_r
 	memcpy(&bgp_vrf->rmac, vrr_rmac, ETH_ALEN);
 	/* copy sys RMAC from SVI MAC */
 	memcpy(&bgp_vrf->evpn_info->pip_rmac_zebra, svi_rmac, ETH_ALEN);
-	/* PIP user configured mac is not present use svi mac as sys mac */
-	if (is_zero_mac(&bgp_vrf->evpn_info->pip_rmac_static))
-		memcpy(&bgp_vrf->evpn_info->pip_rmac, svi_rmac, ETH_ALEN);
-	/* the system IP follows the family of the L3VNI tunnel source */
-	bgp_evpn_derive_pip_ip(bgp_vrf);
+	/* the system IP and MAC follow the tunnel source and the MACs */
+	bgp_evpn_derive_pip(bgp_vrf);
 
 	if (bgp_debug_zebra(NULL))
 		zlog_debug("VRF %s vni %u pip %s IP %pIA RMAC %pEA sys RMAC %pEA static RMAC %pEA is_anycast_mac %s",
@@ -9457,12 +9471,12 @@ int bgp_evpn_local_l3vni_del(vni_t l3vni, vrf_id_t vrf_id)
 	/* remove the l3vni from vrf instance */
 	bgp_vrf->l3vni = 0;
 
-	/* remove the Rmac from the BGP vrf */
+	/* remove the Rmac from the BGP vrf, and what zebra said of its SVI */
 	memset(&bgp_vrf->rmac, 0, sizeof(struct ethaddr));
 	memset(&bgp_vrf->evpn_info->pip_rmac_zebra, 0, ETH_ALEN);
-	if (is_zero_mac(&bgp_vrf->evpn_info->pip_rmac_static) &&
-	    !is_zero_mac(&bgp_vrf->evpn_info->pip_rmac))
-		memset(&bgp_vrf->evpn_info->pip_rmac, 0, ETH_ALEN);
+	bgp_vrf->evpn_info->is_anycast_mac = false;
+	/* the pair without the L3VNI: a mismatch it had is over */
+	bgp_evpn_derive_pip(bgp_vrf);
 
 	/* Unmap the VRF from its import RTs and rederive the effective RTs;
 	 * with the L3VNI gone this removes the auto RTs, while manually

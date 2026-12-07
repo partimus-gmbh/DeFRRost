@@ -1192,7 +1192,8 @@ module frr-services {
               }
               description
                 "Own router MAC. Unset: the MAC of the SVI of the
-                 tenant's L3VNI.";
+                 tenant's L3VNI. Applied together with address: while
+                 address is not applied, neither is the MAC.";
             }
           }
           uses rt2-irb-model;

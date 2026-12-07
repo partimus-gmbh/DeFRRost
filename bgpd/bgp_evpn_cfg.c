@@ -368,16 +368,8 @@ void bgp_evpn_vrf_policy_apply(struct bgp *bgp_vrf, const struct bgp_evpn_vrf_wa
 		else
 			memset(&info->pip_ip_static, 0, sizeof(info->pip_ip_static));
 		memcpy(&info->pip_rmac_static, &want->pip_mac, ETH_ALEN);
-		bgp_evpn_derive_pip_ip(bgp_vrf);
-		/* the advertised MAC: the static one, else zebra's, else the
-		 * anycast MAC of the VRF
-		 */
-		if (info->advertise_pip && !is_zero_mac(&info->pip_rmac_static))
-			memcpy(&info->pip_rmac, &info->pip_rmac_static, ETH_ALEN);
-		else if (info->advertise_pip && !is_zero_mac(&info->pip_rmac_zebra))
-			memcpy(&info->pip_rmac, &info->pip_rmac_zebra, ETH_ALEN);
-		else
-			memcpy(&info->pip_rmac, &bgp_vrf->rmac, ETH_ALEN);
+		/* the advertised IP and MAC, as one pair */
+		bgp_evpn_derive_pip(bgp_vrf);
 	}
 
 	/* Install new: under the new RD everything, else the PIP carriers. */
