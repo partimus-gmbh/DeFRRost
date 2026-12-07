@@ -584,13 +584,14 @@ static void mevpn_claims(struct bgp *base)
 		/* a configured RD reserves its index while it is router-id:index */
 		if (!bd->rd_auto)
 			bd->want_index = mevpn_index_of(bd, router_id);
-		if (bd->claim != bd->want_index)
+		/* one that wants no index holds none and waits for none */
+		if (bd->claim != bd->want_index || !bd->want_index)
 			mevpn_claim_release(bd);
 	}
 	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip) {
 		if (!ip->rd_auto)
 			ip->want_index = mevpn_rd_index_of(false, 0, &ip->prd, router_id);
-		if (ip->claim != ip->want_index)
+		if (ip->claim != ip->want_index || !ip->want_index)
 			mevpn_ipvrf_claim_release(ip);
 	}
 	frr_each (mevpn_bds, &mevpn.bds, bd) {
