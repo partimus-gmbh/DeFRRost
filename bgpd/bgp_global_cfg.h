@@ -54,7 +54,10 @@ extern enum bgp_cfg_result bgp_global_local_mac_set(struct bgp *bgp, vni_t vni, 
 						    uint32_t seq, struct bgp_cfg_out *out);
 /*
  * The same with bgp_evpn_local_macip_del(), for the VNI, the MAC address,
- * no IP address and the state ZEBRA_NEIGH_ACTIVE.
+ * no IP address and the state ZEBRA_NEIGH_ACTIVE. After a call that
+ * answered, zebra is asked for a replay of the VNI
+ * (bgp_zebra_evpn_replay_request(), scope L2VNI, id 0): a MAC zebra holds
+ * as local is announced again by zebra, not left withdrawn.
  */
 extern enum bgp_cfg_result bgp_global_local_mac_unset(struct bgp *bgp, vni_t vni,
 						      struct ethaddr mac, struct bgp_cfg_out *out);

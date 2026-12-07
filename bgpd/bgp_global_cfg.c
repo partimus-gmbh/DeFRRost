@@ -40,6 +40,7 @@
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_nht.h"
+#include "bgpd/bgp_zebra.h"
 
 /*
  * Options of the process and the BGP knobs of an interface.
@@ -94,6 +95,13 @@ enum bgp_cfg_result bgp_global_local_mac_unset(struct bgp *bgp, vni_t vni, struc
 		return BGP_CFG_WARNED;
 	}
 
+	/*
+	 * The route is gone also where zebra holds the MAC as local (learnt
+	 * in the bridge): zebra sends the VNI's local MACs again and the MAC
+	 * it holds comes back with zebra's sequence number. No request id:
+	 * the answer ends the wait of no object.
+	 */
+	bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_L2VNI, vni, NULL, 0);
 	return BGP_CFG_OK;
 }
 
