@@ -4601,6 +4601,18 @@ static struct bgp *bgp_create(as_t *as, const char *name,
 	if (hidden)
 		goto peer_init;
 
+	/*
+	 * The lists and trees of the instance start empty here, where it is
+	 * allocated, and never again: a hidden instance that is revived keeps
+	 * what is on them, together with the references the entries hold.
+	 */
+	bgp_peer_conn_errlist_init(&bgp->peer_conn_errlist);
+	bgp_clearing_info_init(&bgp->clearing_list);
+	bgp_emptied_rd_tables_init(&bgp->emptied_rd_tables);
+	for (afi = AFI_IP; afi < AFI_MAX; afi++)
+		bgp_label_per_nexthop_cache_init(&bgp->mpls_labels_per_nexthop[afi]);
+	bgp_mplsvpn_nh_label_bind_cache_init(&bgp->mplsvpn_nh_label_bind);
+
 	if (BGP_DEBUG(zebra, ZEBRA)) {
 		if (inst_type == BGP_INSTANCE_TYPE_DEFAULT)
 			zlog_debug("Creating Default VRF, AS %s",
@@ -4733,12 +4745,6 @@ peer_init:
 			 BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
 	}
 
-	for (afi = AFI_IP; afi < AFI_MAX; afi++)
-		bgp_label_per_nexthop_cache_init(
-			&bgp->mpls_labels_per_nexthop[afi]);
-
-	bgp_mplsvpn_nh_label_bind_cache_init(&bgp->mplsvpn_nh_label_bind);
-
 	if (name && !bgp->name)
 		bgp->name = XSTRDUP(MTYPE_BGP_NAME, name);
 
@@ -4817,10 +4823,6 @@ peer_init:
 	 */
 	if (!hidden)
 		pthread_mutex_init(&bgp->peer_errs_mtx, NULL);
-	bgp_peer_conn_errlist_init(&bgp->peer_conn_errlist);
-	bgp_clearing_info_init(&bgp->clearing_list);
-	/* empty also on the hidden revival: bgp_delete() emptied it */
-	bgp_emptied_rd_tables_init(&bgp->emptied_rd_tables);
 
 	/*
 	 * The non-hidden path above records the first default instance as the
