@@ -82,6 +82,47 @@ static int rules_on(const char *json, char *errmsg, size_t size)
 	return ret;
 }
 
+/* bgp_model_evpn_zebra_router_id_rules() on json with zebra's router-id rid */
+static int zebra_rules_on(const char *json, const char *rid, char *errmsg, size_t size)
+{
+	struct lyd_node *dnode = parsed(json);
+	struct nb_config *config;
+	struct in_addr router_id = {};
+	int ret;
+
+	if (!dnode) {
+		snprintfrr(errmsg, size, "cannot parse %s: %s", json, ly_last_errmsg());
+		return NB_ERR;
+	}
+	inet_pton(AF_INET, rid, &router_id);
+	config = nb_config_new(dnode);
+	errmsg[0] = '\0';
+	ret = bgp_model_evpn_zebra_router_id_rules(config, router_id, errmsg, size);
+	nb_config_free(config);
+	return ret;
+}
+
+static void zebra_accepted(const char *name, const char *json, const char *rid)
+{
+	char errmsg[1024];
+	bool ok = zebra_rules_on(json, rid, errmsg, sizeof(errmsg)) == NB_OK;
+
+	if (!ok)
+		printf("refused: %s\n", errmsg);
+	check(name, ok);
+}
+
+static void zebra_refused(const char *name, const char *json, const char *rid, const char *want)
+{
+	char errmsg[1024];
+	bool ok = zebra_rules_on(json, rid, errmsg, sizeof(errmsg)) == NB_ERR_VALIDATION &&
+		  !strcmp(errmsg, want);
+
+	if (!ok)
+		printf("got '%s' where '%s' was due\n", errmsg, want);
+	check(name, ok);
+}
+
 static void accepted(const char *name, const char *json)
 {
 	char errmsg[1024];
@@ -383,7 +424,7 @@ static void rd_cases(void)
 		      SVC(T1(VPLS(BD("bd100", "100",
 				     RD_IPV4("192.0.2.1", "200")) "," BD("bd200", "200", ""))))),
 		"rd ipv4 192.0.2.1:200 of l3vpn t1 vpls bd100 is the automatic RD of l3vpn t1 vpls bd200: " BGP_MODEL_EVPN_AUTO_RD_TAKEN);
-	accepted("RD: the same without a router-id written (bgpd's at runtime)",
+	accepted("RD: the same without a router-id written (zebra's is bgpd's to check)",
 		 TREE2(BASE(""),
 		       SVC(T1(VPLS(BD("bd100", "100",
 				      RD_IPV4("192.0.2.1", "200")) "," BD("bd200", "200", ""))))));
@@ -403,6 +444,30 @@ static void rd_cases(void)
 	refused("RD: of two shared ipv4 RDs the lowest administrator by its value is named",
 		TREE2(BASE(""), SVC(T1(VPLS(SHARED_V4_PAIRS)))),
 		"rd ipv4 10.0.0.2:7 is in l3vpn t1 vpls bd200 and in l3vpn t1 vpls bd400: " BGP_MODEL_EVPN_SHARED_RD);
+}
+
+/* An IP-VRF with the configured RD 192.0.2.1:300 beside bd100 with rd auto-index 300. */
+#define ZEBRA_TAKEN(base)                                                                         \
+	TREE2(base, SVC(T1(IPVRF("\"l3vni\":4001" RD_IPV4("192.0.2.1", "300"))                    \
+				   VPLS(BD("bd100", "100", RD_INDEX("300"))))))
+
+/* The automatic RDs take zebra's router-id where the tree writes none: bgpd's rule. */
+static void zebra_router_id_cases(void)
+{
+	zebra_refused("zebra's router-id: a configured RD equal to an automatic one",
+		      ZEBRA_TAKEN(BASE("")), "192.0.2.1",
+		      "rd ipv4 192.0.2.1:300 of the IP-VRF of l3vpn t1 is the automatic RD of l3vpn t1 vpls bd100: " BGP_MODEL_EVPN_AUTO_RD_TAKEN);
+	zebra_accepted("zebra's router-id: another one", ZEBRA_TAKEN(BASE("")), "192.0.2.2");
+	zebra_accepted("zebra's router-id: none yet", ZEBRA_TAKEN(BASE("")), "0.0.0.0");
+	zebra_accepted("zebra's router-id: the tree's router-id rules over it",
+		       ZEBRA_TAKEN(BASE_RID("192.0.2.2")), "192.0.2.1");
+	zebra_accepted("zebra's router-id: no RDs without the base instance's AS",
+		       TREE2("\"frr-bgp:bgp\":{}",
+			     SVC(T1(IPVRF("\"l3vni\":4001" RD_IPV4("192.0.2.1", "300"))
+					    VPLS(BD("bd100", "100", RD_INDEX("300")))))),
+		       "192.0.2.1");
+	accepted("zebra's router-id: the rules of the candidate alone take the tree",
+		 ZEBRA_TAKEN(BASE("")));
 }
 
 /*
@@ -526,6 +591,7 @@ int main(int argc, char **argv)
 	advertise_cases();
 	rd_cases();
 	rd_walk_cases();
+	zebra_router_id_cases();
 	primary_ip_cases();
 
 	printf("end.\n");
