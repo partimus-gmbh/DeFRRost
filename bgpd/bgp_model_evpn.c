@@ -1969,6 +1969,29 @@ void bgp_model_evpn_zebra_connected(void)
 	mevpn_request_all();
 }
 
+void bgp_model_evpn_vrf_json(const struct bgp *bgp_vrf, json_object *json)
+{
+	const struct mevpn_ipvrf *ip;
+	json_object *conflict;
+
+	if (bgp_vrf->inst_type != BGP_INSTANCE_TYPE_VRF)
+		return;
+	ip = mevpn_ipvrf_find(bgp_vrf->name);
+	if (!ip)
+		return;
+	json_object_string_add(json, "modelL3vpn", ip->l3vpn);
+	json_object_string_add(json, "modelReason", mevpn_reason_text(ip->reason));
+	if (ip->reason != MEVPN_OK)
+		json_object_string_add(json, "modelReasonDetail", ip->detail);
+	if (ip->reason == MEVPN_RD_CONFLICT) {
+		conflict = json_object_new_object();
+		json_object_string_add(conflict, "rd", ip->conflict_rd);
+		json_object_string_add(conflict, "heldBy", ip->conflict_holder);
+		json_object_object_add(json, "rdConflict", conflict);
+	}
+	json_object_boolean_add(json, "replayPending", ip->replay_pending != 0);
+}
+
 void bgp_model_evpn_vni_json(vni_t vni, json_object *json)
 {
 	struct mevpn_bd *bd = mevpn_find(vni);

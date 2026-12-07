@@ -401,6 +401,9 @@ static void evpn_l3vni_fill_json(json_object *json_vni, struct bgp *bgp_vrf)
 		}
 	}
 	json_object_string_addf(json_vni, "rmac", "%pEA", &bgp_vrf->rmac);
+	/* why a model's IP-VRF originates nothing, its RD conflict */
+	if (bgp_model_mode())
+		bgp_model_evpn_vrf_json(bgp_vrf, json_vni);
 }
 
 /* Emit the JSON fields common to the L2VNI (EVI) detailed view and the
