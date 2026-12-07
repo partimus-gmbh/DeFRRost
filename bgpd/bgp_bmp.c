@@ -1528,6 +1528,14 @@ static struct bgp *bmp_get_next_bgp(struct bmp_targets *bt, struct bgp *bgp, afi
 	return NULL;
 }
 
+/* Prefix and peer of the position start over, at the top of a table */
+static void bmp_syncpos_prefix_reset(struct bmp *bmp, afi_t afi)
+{
+	memset(&bmp->syncpos, 0, sizeof(bmp->syncpos));
+	bmp->syncpos.family = afi2family(afi);
+	bmp->syncpeerid = 0;
+}
+
 /*
  * The session's position in its table sync.  syncpos is a copy of the last
  * prefix sent and holds nothing.  syncrdpos is the RD's node in the top table
@@ -1542,9 +1550,7 @@ static void bmp_syncpos_reset(struct bmp *bmp, afi_t afi)
 		bgp_rd_dest_unlock_node(bmp->syncrdpos);
 		bmp->syncrdpos = NULL;
 	}
-	memset(&bmp->syncpos, 0, sizeof(bmp->syncpos));
-	bmp->syncpos.family = afi2family(afi);
-	bmp->syncpeerid = 0;
+	bmp_syncpos_prefix_reset(bmp, afi);
 }
 
 /*
@@ -1555,9 +1561,7 @@ static void bmp_syncpos_reset(struct bmp *bmp, afi_t afi)
  */
 static bool bmp_syncpos_next_rd(struct bmp *bmp, afi_t afi)
 {
-	memset(&bmp->syncpos, 0, sizeof(bmp->syncpos));
-	bmp->syncpos.family = afi2family(afi);
-	bmp->syncpeerid = 0;
+	bmp_syncpos_prefix_reset(bmp, afi);
 	do {
 		bmp->syncrdpos = bgp_route_next(bmp->syncrdpos);
 	} while (bmp->syncrdpos && !bgp_dest_get_bgp_table_info(bmp->syncrdpos));
