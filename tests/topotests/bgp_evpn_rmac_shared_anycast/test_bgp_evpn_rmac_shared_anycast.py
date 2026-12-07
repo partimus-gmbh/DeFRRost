@@ -1,7 +1,12 @@
 #!/usr/bin/env python
 # SPDX-License-Identifier: ISC
 
-"""Verify that a shared remote RMAC is reprogrammed when one VTEP changes it."""
+"""Verify that a shared remote RMAC is reprogrammed when one VTEP changes it.
+
+Every router runs bgpd --model: BGP and EVPN are the YANG section of its
+frr.conf, a change of a test is a commit of the tree. The VTEPs have the
+L3VNI 101 as the one of the tenant vrf-101.
+"""
 
 import os
 import platform
@@ -16,8 +21,11 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import config_loads_ok, edit_ok
 
-pytestmark = [pytest.mark.bgpd]
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+
+SERVICES = "/frr-services:services"
 
 VTEP_A_IP = "10.0.0.10"
 VTEP_B_IP = "10.0.0.11"
@@ -74,7 +82,10 @@ def setup_module(mod):
 
     for name, router in tgen.routers().items():
         logger.info("Loading router %s", name)
-        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(name)))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(name)),
+            extra_daemons=[("bgpd", "--model")],
+        )
 
     tgen.start_router()
 
@@ -109,6 +120,16 @@ def _wait_for_fdb_destination(router, rmac, vtep_ip):
     )
 
 
+def test_the_configuration_loads():
+    "frr.conf, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for router in tgen.routers().values():
+        config_loads_ok(router)
+
+
 def test_shared_rmac_fdb_moves_to_surviving_vtep():
     tgen = get_topogen()
     if tgen.routers_have_failure():
@@ -119,13 +140,27 @@ def test_shared_rmac_fdb_moves_to_surviving_vtep():
 
     _wait_for_fdb_destination(observer, SHARED_RMAC, VTEP_A_IP)
 
-    vtep_b.vtysh_cmd(
-        """configure terminal
-router bgp 65000 vrf vrf-101
-address-family ipv4 unicast
-network 10.0.101.2/32
-end
-"""
+    # classic: network 10.0.101.2/32 in router bgp 65000 vrf vrf-101
+    edit_ok(
+        vtep_b,
+        "merge",
+        SERVICES,
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "vrf-101",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv4-unicast": {
+                                    "network": [{"prefix": "10.0.101.2/32"}]
+                                }
+                            }
+                        },
+                    }
+                ]
+            }
+        },
     )
     _wait_for_fdb_destination(observer, SHARED_RMAC, VTEP_B_IP)
 
