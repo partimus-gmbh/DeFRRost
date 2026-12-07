@@ -11,10 +11,11 @@
  * call too many or in another order fails it.
  *
  * The fixture, made by hand, no command runs: bm with the instances EVPN
- * (the EVPN instance, bm->bgp_evpn, with an empty global EVPN table) and
- * RED (a VRF instance with L3VNI 4001 and an IPv4 unicast table), the
- * VNI 100 of EVPN, live. The paths of a case are put into RED's table by
- * hand and taken out at its end.
+ * (the EVPN instance, bm->bgp_evpn, with an empty global EVPN table and an
+ * empty VNI table) and RED (a VRF instance with L3VNI 4001 and an IPv4
+ * unicast table), the VNI 100 of EVPN, live. The paths of a case are put
+ * into RED's table (or, for another VRF BLUE, into the global EVPN table)
+ * by hand and taken out at its end.
  *
  * What a topotest cannot hold: the order of the phases inside one
  * release, an instance that ends and another made at its address inside
@@ -30,6 +31,7 @@
 #include <zebra.h>
 
 #include "darr.h"
+#include "hash.h"
 #include "linklist.h"
 #include "memory.h"
 #include "prefix.h"
@@ -44,6 +46,7 @@
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_evpn_hold.h"
 #include "bgpd/bgp_commit_hold.h"
+#include "bgpd/bgp_rd.h"
 
 #include "tests/bgpd/test_bgp_commit_hold.h"
 
@@ -51,7 +54,9 @@
 struct zebra_privs_t bgpd_privs = {};
 
 static struct bgp_master master;
-static struct bgp evpn, red;
+static struct bgp evpn, red, blue;
+/* the EVPN instance's own peer: its local routes carry it */
+static struct peer evpn_self;
 static struct bgp_evpn_info red_info;
 static struct bgpevpn vni100;
 /* what bgp_evpn_lookup_vni() answers for VNI 100 (NULL: the VNI ended) */
@@ -83,6 +88,8 @@ static const char *name_of(const struct bgp *bgp)
 		return "EVPN";
 	if (bgp == &red)
 		return "RED";
+	if (bgp == &blue)
+		return "BLUE";
 	return "?";
 }
 
@@ -205,9 +212,13 @@ void __wrap_bgp_evpn_vni_advertise_global(struct bgp *bgp, struct bgpevpn *vpn)
 	log_line("advertise vni %u", vpn->vni);
 }
 
-void __wrap_bgp_evpn_vni_type3_originate(struct bgp *bgp, struct bgpevpn *vpn)
+void __wrap_bgp_evpn_flood_control_change(struct bgp *bgp)
 {
-	log_line("type3 vni %u", vpn->vni);
+	if (bgp_evpn_held()) {
+		__real_bgp_evpn_flood_control_change(bgp);
+		return;
+	}
+	log_line("flood %s", name_of(bgp));
 }
 
 void __wrap_bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf)
@@ -261,6 +272,20 @@ void __wrap_bgp_evpn_withdraw_type5_route(struct bgp *bgp_vrf,
 
 /* The fixture. */
 
+static unsigned int vni_key(const void *data)
+{
+	const struct bgpevpn *vpn = data;
+
+	return vpn->vni;
+}
+
+static bool vni_same(const void *a, const void *b)
+{
+	const struct bgpevpn *va = a, *vb = b;
+
+	return va->vni == vb->vni;
+}
+
 static void fixture_make(void)
 {
 	bm = &master;
@@ -269,6 +294,10 @@ static void fixture_make(void)
 
 	evpn.generation = 1;
 	evpn.rib[AFI_L2VPN][SAFI_EVPN] = bgp_table_init(&evpn, AFI_L2VPN, SAFI_EVPN);
+	/* empty: a walk of the VNIs finds none */
+	evpn.vnihash = hash_create(vni_key, vni_same, "test VNIs");
+	evpn_self.bgp = &evpn;
+	evpn.peer_self = &evpn_self;
 	listnode_add(master.bgp, &evpn);
 
 	red.generation = 2;
@@ -285,6 +314,7 @@ static void fixture_make(void)
 static void fixture_free(void)
 {
 	bgp_table_finish(&evpn.rib[AFI_L2VPN][SAFI_EVPN]);
+	hash_clean_and_free(&evpn.vnihash, NULL);
 	bgp_table_finish(&red.rib[AFI_IP][SAFI_UNICAST]);
 	darr_free(red_info.zebra_prefixes);
 	list_delete(&master.bgp);
@@ -450,9 +480,12 @@ static void addpath_case(void)
 	struct prefix p;
 
 	prefix_of(&p, "10.2.0.0/24");
-	/* gateway-ip: every selected and multipath path, as the advertise walk */
+	/*
+	 * gateway-ip: every path that may go into EVPN, as its arrival exports
+	 * it, selected or not (c, a valid path of a less preferred peer)
+	 */
 	SET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP);
-	dest = paths_make(&p, BGP_PATH_SELECTED, BGP_PATH_MULTIPATH, 0);
+	dest = paths_make(&p, BGP_PATH_SELECTED, BGP_PATH_MULTIPATH, BGP_PATH_VALID);
 	case_start();
 	bgp_commit_hold_take();
 	bgp_evpn_advertise_type5_route(&red, &path_a, &p, path_a.attr, AFI_IP, SAFI_UNICAST, 1);
@@ -460,11 +493,11 @@ static void addpath_case(void)
 	bgp_commit_hold_release();
 	log_due("after the release",
 		LINES("session hold", "leak hold", "export 10.2.0.0/24 path a",
-		      "export 10.2.0.0/24 path b", "withdraw 10.2.0.0/24 path c",
+		      "export 10.2.0.0/24 path b", "export 10.2.0.0/24 path c",
 		      "withdraw 10.2.0.0/24 unsourced", "leak release", "session release"));
 	paths_free(dest);
 	UNSET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP);
-	case_end("two eligible paths of one prefix are both published at the release");
+	case_end("every eligible path of one prefix is published at the release under gateway-ip");
 }
 
 static void bestpath_case(void)
@@ -486,6 +519,33 @@ static void bestpath_case(void)
 	paths_free(dest);
 	UNSET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST);
 	case_end("under best path advertisement the first selected path is published");
+}
+
+/*
+ * Under best path advertisement a multipath path stands ahead of the
+ * selected one in the list: only the selected path is published, the one
+ * its best path run exports, and the route of the multipath path is
+ * withdrawn.
+ */
+static void bestpath_multipath_first_case(void)
+{
+	struct bgp_dest *dest;
+	struct prefix p;
+
+	prefix_of(&p, "10.2.0.0/24");
+	SET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST);
+	dest = paths_make(&p, BGP_PATH_MULTIPATH, BGP_PATH_SELECTED, 0);
+	case_start();
+	bgp_commit_hold_take();
+	bgp_evpn_advertise_type5_route(&red, &path_b, &p, path_b.attr, AFI_IP, SAFI_UNICAST, 0);
+	bgp_commit_hold_release();
+	log_due("after the release",
+		LINES("session hold", "leak hold", "withdraw 10.2.0.0/24 path a",
+		      "export 10.2.0.0/24 path b", "withdraw 10.2.0.0/24 path c",
+		      "withdraw 10.2.0.0/24 unsourced", "leak release", "session release"));
+	paths_free(dest);
+	UNSET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST);
+	case_end("a multipath path ahead of the selected one is not published under best path");
 }
 
 static void moved_case(void)
@@ -547,17 +607,90 @@ static void default_route_case(void)
 	case_end("the default route is published from its setting");
 }
 
-static void type3_case(void)
+/*
+ * An RD change of VNI 100 and the flood modes of two bridge domains in one
+ * transaction: the flood walk once, before VNI 100 advertises its routes
+ * (the RT-3 that head-end replication asks for exists by then).
+ */
+static void flood_case(void)
 {
 	case_start();
 	bgp_commit_hold_take();
-	due("the note is taken", bgp_evpn_hold_note(&evpn, 100, BGP_EVPN_HOLD_VNI_TYPE3), true);
+	bgp_evpn_vni_advertise_global(&evpn, &vni100);
+	bgp_evpn_flood_control_change(&evpn);
+	bgp_evpn_flood_control_change(&evpn);
+	log_due("held", LINES("session hold", "leak hold"));
 	bgp_commit_hold_release();
-	log_due("after the release", LINES("session hold", "leak hold", "type3 vni 100",
-					   "leak release", "session release"));
-	due("a note without a hold", bgp_evpn_hold_note(&evpn, 100, BGP_EVPN_HOLD_VNI_TYPE3),
-	    false);
-	case_end("the RT-3 is originated at the release");
+	log_due("after the release", LINES("session hold", "leak hold", "flood EVPN",
+					   "advertise vni 100", "leak release", "session release"));
+	due("a note without a hold", bgp_evpn_hold_note(&evpn, 0, BGP_EVPN_HOLD_FLOOD), false);
+	case_end("the flood modes of a transaction are one walk, before the L2VNIs advertise");
+}
+
+/*
+ * BLUE, another VRF with RED's RD, published its route of p without a
+ * source path (a subnet of zebra, say); RED published none. RED's
+ * withdrawal of p, at once and again at the release, takes nothing of
+ * BLUE's.
+ */
+static void owner_case(void)
+{
+	struct bgp_path_info_extra_evpn blue_evpn = {};
+	struct bgp_path_info_extra blue_extra = {};
+	struct bgp_path_info blue_pi = {};
+	struct bgp_dest *dest, *pdest;
+	struct bgp_table *rd_table;
+	struct prefix_evpn evp;
+	struct prefix_rd prd;
+	struct prefix p;
+	int ret;
+
+	prefix_of(&p, "10.3.0.0/24");
+	ret = str2prefix_rd("65000:7", &prd);
+	assert(ret);
+	red.vrf_prd = prd;
+	blue.vrf_prd = prd;
+	build_type5_prefix_from_ip_prefix(&evp, &p);
+	dest = bgp_evpn_global_node_get(evpn.rib[AFI_L2VPN][SAFI_EVPN], AFI_L2VPN, SAFI_EVPN, &evp,
+					&prd, NULL);
+	blue_pi.peer = &evpn_self;
+	blue_pi.type = ZEBRA_ROUTE_BGP;
+	blue_pi.sub_type = BGP_ROUTE_STATIC;
+	blue_pi.flags = BGP_PATH_VALID;
+	blue_pi.net = dest;
+	blue_pi.attr = &attr0;
+	blue_pi.extra = &blue_extra;
+	blue_extra.evpn = &blue_evpn;
+	blue_evpn.type5_vrf = &blue;
+	bgp_dest_set_bgp_path_info(dest, &blue_pi);
+	/* queued already: a processing needs a work queue, the program has none */
+	SET_FLAG(dest->flags, BGP_NODE_PROCESS_SCHEDULED);
+
+	case_start();
+	bgp_commit_hold_take();
+	bgp_evpn_withdraw_type5_route(&red, NULL, &p, AFI_IP, SAFI_UNICAST);
+	due("BLUE's route withdrawn at once", !!CHECK_FLAG(blue_pi.flags, BGP_PATH_REMOVED), 0);
+	bgp_commit_hold_release();
+	log_due("after the release",
+		LINES("session hold", "leak hold", "withdraw 10.3.0.0/24 unsourced",
+		      "withdraw 10.3.0.0/24 unsourced", "leak release", "session release"));
+	due("BLUE's route withdrawn at the release", !!CHECK_FLAG(blue_pi.flags, BGP_PATH_REMOVED),
+	    0);
+
+	bgp_dest_set_bgp_path_info(dest, NULL);
+	UNSET_FLAG(dest->flags, BGP_NODE_PROCESS_SCHEDULED);
+	pdest = dest->pdest;
+	rd_table = bgp_dest_get_bgp_table_info(pdest);
+	/*
+	 * the table is no RD's while its last node goes: an emptied RD table
+	 * is released by an event, and the program has no event loop
+	 */
+	rd_table->rd_dest = NULL;
+	bgp_dest_unlock_node(dest);
+	bgp_dest_table_detach(pdest);
+	memset(&red.vrf_prd, 0, sizeof(red.vrf_prd));
+	memset(&blue.vrf_prd, 0, sizeof(blue.vrf_prd));
+	case_end("a withdrawal of one VRF takes no route another VRF published under its RD");
 }
 
 static void nested_case(void)
@@ -625,10 +758,12 @@ int main(void)
 	deleting_case();
 	addpath_case();
 	bestpath_case();
+	bestpath_multipath_first_case();
 	moved_case();
 	advertise_off_case();
 	default_route_case();
-	type3_case();
+	flood_case();
+	owner_case();
 	nested_case();
 	scoped_case();
 	router_id_rd_case();

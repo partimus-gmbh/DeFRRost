@@ -80,5 +80,7 @@ for case in [
     "no route-target 65001:20 *:5, no, export, RED, the setter",
     "no vni 300, configured, not live, one lookup",
     "no vni 300, the lookups",
+    "the RD and the export route target of VNI 100 in one change, the primitive, live",
+    "no vni 100, configured with an RD and an export route target, live",
 ]:
     TestBgpEvpnPolicy.okfail(case)
