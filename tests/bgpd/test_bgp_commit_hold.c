@@ -65,6 +65,9 @@ static struct bgpevpn *vni100_answer;
 static struct attr attr0;
 static struct bgp_path_info path_a, path_b, path_c;
 
+/* bgp_commit_held() when the release last re-advertised for a router-id */
+static bool held_at_router_id;
+
 static char log_buf[4096];
 static char case_bad[4096];
 static int failed;
@@ -236,6 +239,7 @@ void __wrap_bgp_evpn_handle_router_id_update(struct bgp *bgp, int withdraw)
 		__real_bgp_evpn_handle_router_id_update(bgp, withdraw);
 		return;
 	}
+	held_at_router_id = bgp_commit_held();
 	log_line("router-id %s%s", name_of(bgp), withdraw ? " withdraw" : "");
 }
 
@@ -372,11 +376,14 @@ static void phases_case(void)
 	bgp_evpn_vrf_install_routes(&red);
 	bgp_evpn_handle_router_id_update(&evpn, false);
 	log_due("held", LINES("session hold", "leak hold"));
+	held_at_router_id = false;
 	bgp_commit_hold_release();
 	log_due("after the release",
 		LINES("session hold", "leak hold", "router-id EVPN", "advertise vrf RED",
 		      "install vrf RED", "update vni 100", "advertise vni 100", "install vni 100",
 		      "leak release", "session release"));
+	/* a reader in the release (the model's router-id handler) sees the commit */
+	due("the commit is held while its release acts", held_at_router_id, true);
 	case_end("records and phases in order");
 }
 
