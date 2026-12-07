@@ -1,7 +1,7 @@
 {
   "vni":101,
   "type":"L2",
-  "tenantVrf":"default",
+  "tenantVrf":"vrf-101",
   "vxlanInterface":"vxlan101",
   "vtepIp":"10.10.10.10",
   "mcastGroup":"0.0.0.0",
