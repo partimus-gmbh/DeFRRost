@@ -952,6 +952,12 @@ const struct frr_yang_module_info frr_vrf_info = {
 		{
 			.xpath = "/frr-vrf:lib/vrf",
 			.cbs = {
+				/*
+				 * A VRF's leaves go with it, also where the
+				 * VRF object stays (its kernel device is up):
+				 * the daemons' state of each is removed.
+				 */
+				.flags = F_NB_CB_DESTROY_RECURSE,
 				.create = lib_vrf_create,
 				.destroy = lib_vrf_destroy,
 				.cli_show = lib_vrf_cli_write,
