@@ -3560,11 +3560,16 @@ static int bgp_evpn_mcast_grp_change(struct bgp *bgp, struct bgpevpn *vpn,
 }
 
 /*
- * If there is a tunnel endpoint IP address (VTEP-IP) change for this VNI.
-     - Deletes tip_hash entry for old VTEP-IP
-     - Adds tip_hash entry/refcount for new VTEP-IP
-     - Deletes prior type-3 route for L2VNI (if needed)
-     - Updates originator_ip
+ * The tunnel endpoint IP address (VTEP-IP) of a VNI, as zebra's add gives
+ * it. A VNI holds one reference of its VTEP-IP in the tip_hash of the EVPN
+ * instance exactly while it is live: an L2VNI from its add going live to
+ * its delete (bgp_evpn_local_vni_add(), bgp_evpn_local_vni_del()), an
+ * L3VNI while its VRF has it (bgp_vrf->l3vni set; its delete releases the
+ * reference and forgets the address). So:
+ *   - a VNI that is not live only records the address; an L3VNI going
+ *     live (bgp_vrf->l3vni still 0) takes its reference here;
+ *   - a live VNI whose address changes moves its reference, and an L2VNI
+ *     withdraws its type-3 route, whose key holds the address.
  * Note: Route re-advertisement happens elsewhere after other processing
  * other changes.
  */
@@ -3575,6 +3580,13 @@ static void handle_tunnel_ip_change(struct bgp *bgp_vrf, struct bgp *bgp_evpn,
 	struct prefix_evpn p;
 	struct ipaddr old_vtep_ip;
 
+	if (bgp_vrf && !bgp_vrf->l3vni) {
+		bgp_vrf->originator_ip = *originator_ip;
+		if (bgp_tip_add(bgp_evpn, originator_ip))
+			bgp_filter_evpn_routes_upon_martian_change(bgp_evpn, BGP_MARTIAN_TUN_IP);
+		return;
+	}
+
 	if (bgp_vrf) /* L3VNI */
 		old_vtep_ip = bgp_vrf->originator_ip;
 	else /* L2VNI */
@@ -3584,9 +3596,7 @@ static void handle_tunnel_ip_change(struct bgp *bgp_vrf, struct bgp *bgp_evpn,
 	if (ipaddr_is_same(&old_vtep_ip, originator_ip))
 		return;
 
-	/* If L2VNI is not live, we only need to update the originator_ip.
-	 * L3VNIs are updated immediately, so we can't bail out early.
-	 */
+	/* an L2VNI that is not live holds no reference */
 	if (!bgp_vrf && !is_vni_live(vpn)) {
 		vpn->originator_ip = *originator_ip;
 		return;
@@ -9387,15 +9397,17 @@ int bgp_evpn_local_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_r
 		SET_FLAG(bgp_vrf->vrf_flags, BGP_VRF_AUTO);
 	}
 
+	/*
+	 * The VTEP-IP in the tip_hash of the EVPN underlay BGP instance
+	 * (bgp_evpn): taken where the L3VNI goes live (the VRF has none yet),
+	 * moved where it changed
+	 */
+	handle_tunnel_ip_change(bgp_vrf, bgp_evpn, vpn, originator_ip);
+
 	/* associate the vrf with l3vni and related parameters */
 	bgp_vrf->l3vni = l3vni;
 	bgp_vrf->l3vni_svi_ifindex = svi_ifindex;
 	bgp_vrf->evpn_info->is_anycast_mac = is_anycast_mac;
-
-	/* Update tip_hash of the EVPN underlay BGP instance (bgp_evpn)
-	 * if the VTEP-IP (originator_ip) has changed
-	 */
-	handle_tunnel_ip_change(bgp_vrf, bgp_evpn, vpn, originator_ip);
 
 	/* copy anycast MAC from VRR MAC */
 	memcpy(&bgp_vrf->rmac, vrr_rmac, ETH_ALEN);
@@ -9512,10 +9524,13 @@ int bgp_evpn_local_l3vni_del(vni_t l3vni, vrf_id_t vrf_id)
 	/* delete/withdraw all type-5 routes */
 	delete_withdraw_vrf_routes(bgp_vrf);
 
-	/* Tunnel is no longer active.
-	 * Delete VTEP-IP from EVPN underlay's tip_hash.
+	/* Tunnel is no longer active: the reference of the VTEP-IP in the
+	 * EVPN underlay's tip_hash goes, and the address with it, so the
+	 * L3VNI's next add takes a reference of its own
+	 * (handle_tunnel_ip_change()).
 	 */
 	bgp_tip_del(bgp_evpn, &bgp_vrf->originator_ip);
+	memset(&bgp_vrf->originator_ip, 0, sizeof(bgp_vrf->originator_ip));
 
 	/* remove the l3vni from vrf instance */
 	bgp_vrf->l3vni = 0;
