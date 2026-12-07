@@ -663,25 +663,43 @@ def test_device_deleted_and_made_again(tgen):
 
 
 def test_local_mac_at_r2(tgen):
-    """`bgp local-mac` on the live VNI 100: r2's RT-2 of the MAC
-    carries sequence 5 (MAC mobility); removed, the sequence goes."""
+    """`bgp local-mac` on the live VNI 100 for a MAC r1 learnt in br100 (a
+    static entry on a port of its own): r2's RT-2 of the MAC carries
+    sequence 5 (MAC mobility). Removed, the MAC-only RT-2 r1 learnt is at
+    r2 again, without the sequence: zebra still holds the MAC."""
     r1 = tgen.gears["r1"]
 
-    def mm5(present):
+    def mac_route(mm5):
+        "A check: r2 has the MAC-only RT-2 of the MAC, with MM:5 or without."
+
         def check():
             routes = r1_routes_at_r2(tgen, "macip", LOCAL_MAC)
-            ecoms = [e for rs in routes.values() for p in rs for e in p[1]]
+            mac_only = [
+                path
+                for paths in routes.values()
+                for path in paths
+                if path[0].endswith("[%s]" % LOCAL_MAC)
+            ]
+            if not mac_only:
+                return "no MAC-only RT-2 of the MAC at r2: %s" % routes
+            ecoms = [e for path in mac_only for e in path[1]]
             has = any("MM:5" in e.split() for e in ecoms)
-            return None if has == present else "RT-2 of the MAC at r2: %s" % routes
+            return None if has == mm5 else "RT-2 of the MAC at r2: %s" % routes
 
         return check
 
+    r1.cmd_raises("ip link add dummy100 type dummy")
+    r1.cmd_raises("ip link set dummy100 master br100")
+    r1.cmd_raises("ip link set dummy100 up")
+    r1.cmd_raises("bridge fdb add %s dev dummy100 master static" % LOCAL_MAC)
+    expect(mac_route(False), "the learnt MAC is not at r2")
     out = r1.vtysh_cmd("bgp local-mac vni 100 mac %s seq 5" % LOCAL_MAC)
     assert "%" not in out, out
-    expect(mm5(True), "no sequence 5 at r2")
+    expect(mac_route(True), "no sequence 5 at r2")
     out = r1.vtysh_cmd("no bgp local-mac vni 100 mac %s" % LOCAL_MAC)
     assert "%" not in out, out
-    expect(mm5(False), "sequence 5 stays at r2")
+    expect(mac_route(False), "the learnt MAC is not at r2 after the removal")
+    r1.cmd_raises("ip link del dummy100")
 
 
 def test_classic_bgpd_ignores_a_declared_rd(tgen):
