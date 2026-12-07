@@ -8420,8 +8420,8 @@ void bgp_evpn_derive_auto_rd(struct bgp *bgp, struct bgpevpn *vpn)
 	/*
 	 * One derivation of an auto RD (form_auto_rd()):
 	 * a VNI without an index (none left, or a model object whose index
-	 * another holder has) derives no RD, not router-id:0, and publishes
-	 * nothing (bgp_evpn_local_vni_add()).
+	 * another holder has) derives no RD, not router-id:0, and originates
+	 * nothing (bgp_evpn_vni_held_rd()).
 	 */
 	form_auto_rd(bgp->router_id, vpn->rd_id, &vpn->prd);
 	if (vpn->prd_pretty)
@@ -8457,6 +8457,54 @@ struct prefix_rd *bgp_evpn_vrf_held_rd(struct bgp *bgp_vrf)
 	if (!is_vrf_rd_configured(bgp_vrf) && !bgp_model_evpn_vrf_rd_index(bgp_vrf))
 		return NULL;
 	return &bgp_vrf->vrf_prd;
+}
+
+/*
+ * A classic VNI that waited got its RD index (bgp_rd_index.h): its auto RD
+ * is derived, and a live VNI advertises its local routes under it, those
+ * it kept in its own tables while it had none. The VNI is the EVPN
+ * instance's; one that is not (none is, at the end of bgpd) only takes
+ * the index.
+ */
+static void bgp_evpn_vni_rd_index_granted(void *object, uint16_t index)
+{
+	struct bgpevpn *vpn = object;
+	struct bgp *bgp = bgp_get_evpn();
+
+	vpn->rd_id = index;
+	if (!bgp || bgp_evpn_lookup_vni(bgp, vpn->vni) != vpn || is_rd_configured(vpn))
+		return;
+	bgp_evpn_derive_auto_rd(bgp, vpn);
+	zlog_info("VNI %u got its RD %pRDP", vpn->vni, &vpn->prd);
+	if (is_vni_live(vpn))
+		bgp_evpn_handle_rd_change(bgp, vpn, 0);
+}
+
+/*
+ * An instance that waited got its RD index: the auto RD of its IP-VRF is
+ * derived and, with a live L3VNI, its IP prefix routes are originated
+ * under it (classic; the model's IP-VRF has an index of its own). The
+ * export to VPN derives its RD and route targets from it and exports.
+ */
+static void bgp_evpn_instance_rd_index_granted(void *object, uint16_t index)
+{
+	struct bgp *bgp = object;
+
+	bgp->vrf_rd_id = index;
+	if (!bgp_model_mode() && !is_vrf_rd_configured(bgp)) {
+		bgp_evpn_derive_auto_rd_for_vrf(bgp);
+		zlog_info("%s got its RD %pRDP", bgp->name_pretty, &bgp->vrf_prd);
+		if (is_l3vni_live(bgp))
+			bgp_evpn_handle_vrf_rd_change(bgp, 0);
+	}
+	vpn_handle_router_id_update(bgp, true, false);
+	vpn_handle_router_id_update(bgp, false, false);
+}
+
+void bgp_evpn_rd_index_init(void)
+{
+	bgp_rd_index_on_grant(BGP_RD_INDEX_VNI, bgp_evpn_vni_rd_index_granted);
+	bgp_rd_index_on_grant(BGP_RD_INDEX_INSTANCE, bgp_evpn_instance_rd_index_granted);
 }
 
 /*
@@ -9911,15 +9959,14 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 		bgp_evpn_derive_auto_rd(bgp, vpn);
 
 	/*
-	 * The guard of publication: a VNI without an RD
-	 * (an auto RD without an index) does not go live, so nothing of it is
-	 * originated, by this add, its MACs or a router-id change. It goes
-	 * live with zebra's next add of it once it has an index.
+	 * A VNI without an RD (bgp_evpn_vni_held_rd()) goes live as any: it
+	 * imports, and its local routes stay in its own tables, none in the
+	 * global one. They go out when it gets its RD (the grant of its
+	 * index, bgp_evpn_vni_rd_index_granted(), or the model's claim).
 	 */
-	if (!is_rd_configured(vpn) && !vpn->rd_id) {
-		zlog_warn("VNI %u has no RD index, it originates no route until it gets one", vni);
-		return 0;
-	}
+	if (!bgp_evpn_vni_held_rd(vpn))
+		zlog_warn("VNI %u has no RD%s: it originates no route until it gets one", vni,
+			  bgp_model_mode() ? "" : ", no RD index is free");
 
 	/* Mark as "live" */
 	SET_FLAG(vpn->flags, VNI_FLAG_LIVE);

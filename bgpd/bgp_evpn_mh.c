@@ -757,7 +757,8 @@ static int bgp_evpn_type4_route_update(struct bgp *bgp,
 
 	/*
 	 * The ES route goes under the base fragment's RD: none while it has
-	 * no index.
+	 * no index, the grant of one originates it
+	 * (bgp_evpn_es_frag_rd_index_granted()).
 	 */
 	global_rd = es->es_base_frag ? bgp_evpn_es_frag_rd(es->es_base_frag) : NULL;
 	if (!global_rd)
@@ -1985,12 +1986,43 @@ static void bgp_evpn_es_frag_derive_rd(struct bgp_evpn_es_frag *es_frag)
 	form_auto_rd(router_id, es_frag->rd_id, &es_frag->prd);
 }
 
+/*
+ * A fragment that waited got its index (bgp_rd_index.h): its RD is
+ * derived and, where its ES is active, the routes under it are
+ * originated: the ES route of the base fragment and the EAD per ES route
+ * of each fragment with an index and EVIs. The fragment is linked to its
+ * ES until it is freed, which ends its wait.
+ */
+static void bgp_evpn_es_frag_rd_index_granted(void *object, uint16_t index)
+{
+	struct bgp_evpn_es_frag *es_frag = object;
+	struct bgp_evpn_es *es = es_frag->es;
+	struct bgp *bgp = bgp_get_evpn();
+	struct prefix_evpn p;
+
+	es_frag->rd_id = index;
+	bgp_evpn_es_frag_derive_rd(es_frag);
+	zlog_info("ES %s: a fragment got its RD %pRDP", es->esi_str, &es_frag->prd);
+	if (!bgp || !bgp_evpn_local_es_is_active(es))
+		return;
+	if (es_frag == es->es_base_frag) {
+		build_evpn_type4_prefix(&p, &es->esi, es->originator_ip);
+		if (bgp_evpn_type4_route_update(bgp, es, &p))
+			flog_err(EC_BGP_EVPN_ROUTE_CREATE,
+				 "%u: Type4 route creation failure for ESI %s", bgp->vrf_id,
+				 es->esi_str);
+	}
+	bgp_evpn_ead_es_route_update(bgp, es);
+}
+
 static struct bgp_evpn_es_frag *bgp_evpn_es_frag_new(struct bgp_evpn_es *es)
 {
 	struct bgp_evpn_es_frag *es_frag;
 
 	es_frag = XCALLOC(MTYPE_BGP_EVPN_ES_FRAG, sizeof(*es_frag));
-	bgp_rd_index_alloc(&es_frag->rd_id, BGP_RD_INDEX_ES_FRAG, es_frag);
+	/* none free: it waits, and has no route until it gets one */
+	if (!bgp_rd_index_alloc(&es_frag->rd_id, BGP_RD_INDEX_ES_FRAG, es_frag))
+		zlog_warn("ES %s: a fragment has no RD, no RD index is free", es->esi_str);
 	bgp_evpn_es_frag_derive_rd(es_frag);
 
 	/* EVIs that are advertised using the info in this fragment */
@@ -5354,6 +5386,13 @@ void bgp_evpn_nh_show(struct vty *vty, bool uj)
 void bgp_evpn_mh_init(void)
 {
 	bm->mh_info = XCALLOC(MTYPE_BGP_EVPN_MH_INFO, sizeof(*bm->mh_info));
+
+	/*
+	 * the holders of the RD indexes that wait for one: the ES fragments,
+	 * the VNIs and the instances (bgp_rd_index_init() ran before)
+	 */
+	bgp_rd_index_on_grant(BGP_RD_INDEX_ES_FRAG, bgp_evpn_es_frag_rd_index_granted);
+	bgp_evpn_rd_index_init();
 
 	/* setup ES tables */
 	RB_INIT(bgp_es_rb_head, &bgp_mh_info->es_rb_tree);

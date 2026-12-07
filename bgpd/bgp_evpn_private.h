@@ -1181,6 +1181,8 @@ extern void bgp_evpn_derive_auto_rd_for_vrf(struct bgp *bgp);
  */
 extern struct prefix_rd *bgp_evpn_vni_held_rd(struct bgpevpn *vpn);
 extern struct prefix_rd *bgp_evpn_vrf_held_rd(struct bgp *bgp_vrf);
+/* the grant functions of the RD indexes of the VNIs and the instances */
+extern void bgp_evpn_rd_index_init(void);
 extern struct bgpevpn *bgp_evpn_lookup_vni(struct bgp *bgp, vni_t vni);
 extern struct bgpevpn *bgp_evpn_new(struct bgp *bgp, vni_t vni,
 		struct ipaddr *originator_ip,
