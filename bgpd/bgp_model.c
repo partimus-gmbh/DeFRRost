@@ -1613,6 +1613,8 @@ static int bgp_model_tenants_validate(const struct lyd_node *old, const struct l
  *   (bgp_model_instance_rules(), bgpd/bgp_model_rules.c): mgmtd runs the
  *   same at the commit, so they refuse with the same text there, also
  *   while bgpd is away.
+ * - The EVPN RDs against the router-id zebra gives, where the tree writes
+ *   none (bgp_model_evpn_zebra_router_id_rules()): mgmtd does not know it.
  * - The AS of the base instance does not change while the instance is
  *   there. Giving it another one means ending it with all it holds, and
  *   that is asked for by removing it, in a commit of its own.
@@ -1640,6 +1642,11 @@ static int bgp_model_validate_candidate(const struct nb_config *candidate,
 	if (!model_mode)
 		return NB_OK;
 	nb_ret = bgp_model_instance_rules(candidate, changes, errmsg, errmsg_len);
+	if (nb_ret != NB_OK)
+		return nb_ret;
+	/* without a router-id in the tree the automatic RDs take zebra's */
+	nb_ret = bgp_model_evpn_zebra_router_id_rules(candidate, bm->router_id_zebra, errmsg,
+						      errmsg_len);
 	if (nb_ret != NB_OK)
 		return nb_ret;
 	if (candidate->dnode)
