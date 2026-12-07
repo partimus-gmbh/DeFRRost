@@ -2337,6 +2337,10 @@ static void zsvc_evpn_reconcile(const struct nb_cb_apply_finish_args *args)
 	decl.bds = zsvc_bd_decls(services);
 	decl.l3vnis = zsvc_l3vni_declared(services);
 	zsvc_resolve_dad(dom, &decl.dad);
+	if (dom) {
+		yang_dnode_get_path(dom, decl.dad_path, sizeof(decl.dad_path));
+		strlcat(decl.dad_path, "/evpn/duplicate-address-detection", sizeof(decl.dad_path));
+	}
 	if (!zsvc_evpn_mode_owned(services, decl.mode_owned, sizeof(decl.mode_owned)))
 		decl.mode_owned[0] = '\0';
 	zebra_evpn_services_declare(&decl);

@@ -88,6 +88,8 @@ struct zebra_evpn_decl {
 	struct zebra_evpn_bd_decl *bds;
 	struct zsvc_l3vni *l3vnis;
 	struct zsvc_dad dad;
+	/* the path of the domain's DAD set, with the domain's key */
+	char dad_path[XPATH_MAXLEN];
 	char mode_owned[XPATH_MAXLEN];
 };
 extern void zebra_evpn_services_declare(struct zebra_evpn_decl *decl);

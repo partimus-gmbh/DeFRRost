@@ -138,8 +138,11 @@ static struct zsvc_dad zevpn_declared_dad = {
 	.detection_time = ZSVC_DAD_DETECTION_TIME,
 };
 static char zevpn_mode_owned[XPATH_MAXLEN];
-/* The tree's DAD path and why it is not applied (zebra_evpn_dad_not_applied()). */
-#define ZEVPN_DAD_PATH	 "/frr-services:services/domain/evpn/duplicate-address-detection"
+/*
+ * The path of the declared domain's DAD set, with the domain's key, and why
+ * it is not applied (zebra_evpn_dad_not_applied()).
+ */
+static char zevpn_dad_path[XPATH_MAXLEN];
 #define ZEVPN_DAD_REASON "a local Ethernet segment exists, EVPN multihoming detects no duplicates"
 /*
  * frr-zebra's vrf l3vni-id records (owner ZSVC_L3_LEGACY), kept apart from
@@ -4456,7 +4459,7 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 			json_object *json_na = json_object_new_array();
 			json_object *json_one = json_object_new_object();
 
-			json_object_string_add(json_one, "path", ZEVPN_DAD_PATH);
+			json_object_string_add(json_one, "path", zevpn_dad_path);
 			json_object_string_add(json_one, "reason", ZEVPN_DAD_REASON);
 			json_object_array_add(json_na, json_one);
 			json_object_object_add(json, "servicesEvpnNotApplied", json_na);
@@ -4481,7 +4484,7 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 			zebra_evpn_do_dup_addr_detect(zvrf) ? "Enable"
 							    : "Disable");
 		if (zebra_evpn_dad_not_applied())
-			vty_out(vty, "  Not applied: %s, %s\n", ZEVPN_DAD_PATH, ZEVPN_DAD_REASON);
+			vty_out(vty, "  Not applied: %s, %s\n", zevpn_dad_path, ZEVPN_DAD_REASON);
 		vty_out(vty, "  Detection max-moves %u, time %d\n",
 			zvrf->dad_max_moves, zvrf->dad_time);
 		if (zvrf->dad_freeze) {
@@ -6743,7 +6746,7 @@ void zebra_evpn_dad_applied_check(void)
 	bool not_applied = zebra_evpn_dad_not_applied();
 
 	if (not_applied && !zevpn_dad_not_applied_said)
-		zlog_notice("frr-services: %s detect enable is not applied: %s", ZEVPN_DAD_PATH,
+		zlog_notice("frr-services: %s detect enable is not applied: %s", zevpn_dad_path,
 			    ZEVPN_DAD_REASON);
 	zevpn_dad_not_applied_said = not_applied;
 }
@@ -6859,6 +6862,7 @@ void zebra_evpn_services_declare(struct zebra_evpn_decl *decl)
 	zevpn_declared_l3vnis = decl->l3vnis;
 	decl->l3vnis = NULL;
 	zevpn_declared_dad = decl->dad;
+	strlcpy(zevpn_dad_path, decl->dad_path, sizeof(zevpn_dad_path));
 	zevpn_declared_domain = decl->domain;
 	zevpn_declared_enabled = decl->enabled;
 	strlcpy(zevpn_mode_owned, decl->mode_owned, sizeof(zevpn_mode_owned));
