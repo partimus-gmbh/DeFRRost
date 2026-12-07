@@ -136,10 +136,10 @@ struct bgp_path_info;
  * it comes, else the best path run's selected path), and the one the
  * advertise walk (bgp_evpn_advertise_type5_routes()) and the release
  * (bgp_evpn_hold_type5_reconcile()) call: a path that may go into EVPN
- * and is not being removed is exported under gateway-ip, every one of a
- * prefix with its own AddPath ID (the multipath mode); else only the
- * selected one, where the family advertises the best path. Defined in
- * bgp_evpn.c.
+ * and is not withdrawn (being removed, or kept by damping as history) is
+ * exported under gateway-ip, every one of a prefix with its own AddPath ID
+ * (the multipath mode). Else only the selected one, where the family
+ * advertises the best path. Defined in bgp_evpn.c.
  */
 extern bool bgp_evpn_type5_path_exported(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
 					 struct bgp_path_info *pi);
