@@ -4474,29 +4474,48 @@ def evpn_vxlan_dynamic_nh_fdb_reject(router):
     )
 
 
-def evpn_zebra_replay_barrier(router, vrf, count=30, wait=1):
-    """Ask zebra, through router's bgpd, for the replay of IP-VRF vrf
-    (test bgp evpn zebra-replay vrf) and wait for zebra's DONE of it in
-    zebra.log (needs debug zebra vxlan and bgpd connected to zebra).
+# ids of the barrier's requests: above every id bgpd gives its own requests
+# (they count up from 1), one per request, so a DONE names its request
+_BARRIER_IDS = iter(range(0xF0000000, 0xFFFFFFFF))
+
+
+def evpn_zebra_replay_barrier(router, vrf=None, vni=None, count=30, wait=1):
+    """Ask zebra, through router's bgpd, for the replay of IP-VRF vrf or of
+    the L2VNI vni (test bgp evpn zebra-replay vrf|vni ... id ID), and wait
+    for zebra's DONE of this request in zebra.log (needs debug zebra vxlan
+    and bgpd connected to zebra). The request carries an id of its own, the
+    DONE of an earlier request does not end the wait.
 
     zebra reads bgpd's messages in order and answers the request in the
     handler that reads it, so at the DONE zebra has handled everything
     bgpd sent before the request, and has decided itself, from its state
-    at that time, whether vrf's L3VNI add goes to bgpd: it sends it when
-    the L3VNI is admitted and up. A check that zebra sent bgpd nothing
-    holds only after such a point. Returns None, or what is missing."""
+    at that time, whether the object's add goes to bgpd: for an IP-VRF the
+    L3VNI add when the L3VNI is admitted and up, for an L2VNI the VNI add
+    when the L2VNI is admitted and its device up on a bridge. A check that
+    zebra sent bgpd nothing of an object holds only after such a point,
+    asked for the object the check is about. It does not order what bgpd
+    sends after the request. Returns None, or what is missing."""
+    assert (vrf is None) != (vni is None), "one of vrf and vni"
+    ident = next(_BARRIER_IDS)
+    if vrf is not None:
+        what, scope, want_vni = "vrf %s" % vrf, "ip-vrf", 0
+    else:
+        what, scope, want_vni = "vni %d" % vni, "l2vni", vni
     log = "%s/zebra.log" % router.gearlogdir
     at = len(router.run("cat %s" % log))
-    router.vtysh_cmd("test bgp evpn zebra-replay vrf %s" % vrf)
+    router.vtysh_cmd("test bgp evpn zebra-replay %s id %d" % (what, ident))
+    head = "Send EVPN_REPLAY_DONE scope %s VNI %d" % (scope, want_vni)
+    tail = " id %d to " % ident
 
     def done():
         for line in router.run("cat %s" % log)[at:].splitlines():
-            if (
-                "Send EVPN_REPLAY_DONE scope ip-vrf VNI 0" in line
-                and " id 0 to " in line
-            ):
+            if head in line and tail in line:
                 return None
-        return "%s: no DONE of the IP-VRF replay of %s from zebra" % (router.name, vrf)
+        return "%s: no DONE of the replay %d of %s from zebra" % (
+            router.name,
+            ident,
+            what,
+        )
 
     _, result = topotest.run_and_expect(done, None, count=count, wait=wait)
     return result
