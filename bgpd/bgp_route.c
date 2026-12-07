@@ -428,7 +428,7 @@ static void bgp_path_info_leak_parent_release(struct bgp_path_info *parent)
 	bgp_path_info_unlock(parent);
 	bgp_table_unlock(table);
 	if (pdest)
-		bgp_dest_unlock_node(pdest);
+		bgp_rd_dest_unlock_node(pdest);
 	if (owner)
 		bgp_unlock(owner);
 }

@@ -156,6 +156,7 @@ extern struct bgp_dest *bgp_dest_table_detach(struct bgp_dest *pdest);
 #define BGP_RD_TABLES_RELEASE_MAX 100
 extern void bgp_rd_tables_release_stop(struct bgp *bgp);
 extern void bgp_rd_tables_release_fini(struct bgp *bgp);
+extern struct bgp_dest *bgp_rd_dest_unlock_node(struct bgp_dest *pdest);
 extern void bgp_table_lock(struct bgp_table *rt);
 extern void bgp_table_unlock(struct bgp_table *rt);
 extern void bgp_table_finish(struct bgp_table **table);
