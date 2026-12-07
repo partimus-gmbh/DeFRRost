@@ -500,6 +500,40 @@ static void addpath_case(void)
 	case_end("every eligible path of one prefix is published at the release under gateway-ip");
 }
 
+/*
+ * A path damping keeps as history (withdrawn, suppressed) and one being
+ * removed are no source of a type-5 route: the release withdraws their
+ * routes under gateway-ip, the advertise walk passes them over (the
+ * predicate both read), and the arrival of a path exports by the same.
+ */
+static void history_case(void)
+{
+	struct bgp_dest *dest;
+	struct prefix p;
+
+	prefix_of(&p, "10.2.0.0/24");
+	SET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP);
+	dest = paths_make(&p, BGP_PATH_SELECTED | BGP_PATH_VALID,
+			  BGP_PATH_VALID | BGP_PATH_HISTORY, BGP_PATH_VALID | BGP_PATH_REMOVED);
+	case_start();
+	due("a history path is exported",
+	    bgp_evpn_type5_path_exported(&red, AFI_IP, SAFI_UNICAST, &path_b), false);
+	due("a removed path is exported",
+	    bgp_evpn_type5_path_exported(&red, AFI_IP, SAFI_UNICAST, &path_c), false);
+	due("a selected path is exported",
+	    bgp_evpn_type5_path_exported(&red, AFI_IP, SAFI_UNICAST, &path_a), true);
+	bgp_commit_hold_take();
+	bgp_evpn_advertise_type5_route(&red, &path_a, &p, path_a.attr, AFI_IP, SAFI_UNICAST, 1);
+	bgp_commit_hold_release();
+	log_due("after the release",
+		LINES("session hold", "leak hold", "export 10.2.0.0/24 path a",
+		      "withdraw 10.2.0.0/24 path b", "withdraw 10.2.0.0/24 path c",
+		      "withdraw 10.2.0.0/24 unsourced", "leak release", "session release"));
+	paths_free(dest);
+	UNSET_FLAG(red.af_flags[AFI_L2VPN][SAFI_EVPN], BGP_L2VPN_EVPN_ADV_IPV4_UNICAST_GW_IP);
+	case_end("a path kept as history is no source under gateway-ip");
+}
+
 static void bestpath_case(void)
 {
 	struct bgp_dest *dest;
@@ -757,6 +791,7 @@ int main(void)
 	ended_case();
 	deleting_case();
 	addpath_case();
+	history_case();
 	bestpath_case();
 	bestpath_multipath_first_case();
 	moved_case();
