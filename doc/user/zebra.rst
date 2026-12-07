@@ -509,7 +509,11 @@ for each VRF.
 This conceptual view introduces the *Default VRF* case. If the user does not
 configure any specific VRF, then by default, FRR uses the *Default VRF*. The
 name "default" is used to refer to this VRF in various CLI commands and YANG
-models. The name is fixed.
+models. The name is fixed: a daemon keeps it for VRF id 0 whatever name zebra
+announces for that id, and refuses a VRF of that name with another id. All
+daemons run from the same FRR version, and a start option this version does not
+have (such as ``-o``, which named the default VRF) must be taken out of the
+site configuration, for example ``frr_global_options``, before the upgrade.
 
 Configuring VRF networking contexts can be done in various ways on FRR. The VRF
 interfaces can be configured by entering in interface configuration mode
