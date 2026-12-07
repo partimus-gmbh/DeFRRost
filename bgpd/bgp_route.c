@@ -7737,7 +7737,8 @@ static void bgp_soft_reconfig_table(struct peer *peer, afi_t afi, safi_t safi,
 static void bgp_soft_reconfig_table_task(struct event *event)
 {
 	uint32_t iter, max_iter;
-	struct bgp_dest *dest;
+	/* where a batch stops, the walk holds the next dest: released at return */
+	struct bgp_dest *dest BGP_DEST_AUTOUNLOCK = NULL;
 	struct bgp_adj_in *ain;
 	struct peer *peer;
 	struct bgp_table *table;
