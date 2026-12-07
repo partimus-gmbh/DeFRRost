@@ -90,6 +90,7 @@ DEFINE_QOBJ_TYPE(bgp_master);
 DEFINE_QOBJ_TYPE(bgp);
 DEFINE_QOBJ_TYPE(peer);
 DEFINE_HOOK(bgp_inst_delete, (struct bgp *bgp), (bgp));
+DEFINE_HOOK(bgp_inst_free, (struct bgp *bgp), (bgp));
 DEFINE_HOOK(bgp_instance_state, (struct bgp *bgp), (bgp));
 DEFINE_HOOK(bgp_routerid_update, (struct bgp *bgp, bool withdraw), (bgp, withdraw));
 
@@ -5731,6 +5732,8 @@ void bgp_free(struct bgp *bgp)
 	safi_t safi;
 	struct bgp_dest *dest;
 	struct bgp_rmap *rmap;
+
+	hook_call(bgp_inst_free, bgp);
 
 	QOBJ_UNREG(bgp);
 

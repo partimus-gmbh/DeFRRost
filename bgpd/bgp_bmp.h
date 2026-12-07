@@ -304,6 +304,11 @@ struct bmp_bgp {
 
 	struct bgp *bgp;
 
+	/* The delete hook of the instance ran: BMP sends nothing more of it,
+	 * whatever bgpd does with it until it is freed (bmp_bgp_deleted()).
+	 */
+	bool deleted;
+
 	enum bmp_vrf_state vrf_state;
 
 	struct bmp_targets_head targets;
