@@ -517,6 +517,43 @@ static bool mevpn_claim_take(struct mevpn_bd *bd, struct in_addr router_id)
 				   sizeof(bd->conflict_holder));
 }
 
+/* ip claims its want_index; false: another holder has it (shown). */
+static bool mevpn_ipvrf_claim_take(struct mevpn_ipvrf *ip, struct in_addr router_id)
+{
+	return mevpn_claim_take_of(ip, BGP_RD_INDEX_TREE_IPVRF, ip->want_index, &ip->claim,
+				   router_id, ip->conflict_rd, sizeof(ip->conflict_rd),
+				   ip->conflict_holder, sizeof(ip->conflict_holder));
+}
+
+/*
+ * The object of the tree with a configured RD that holds index gives it
+ * back: an automatic RD of the tree wants it. Any other holder keeps it.
+ */
+static void mevpn_configured_rd_yields(uint16_t index)
+{
+	const struct bgp_rd_index_holder *holder = bgp_rd_index_holder(index);
+	struct mevpn_ipvrf *ip;
+	struct mevpn_bd *bd;
+
+	if (!holder)
+		return;
+	if (holder->kind == BGP_RD_INDEX_TREE) {
+		frr_each (mevpn_bds, &mevpn.bds, bd)
+			if (bd == holder->object) {
+				if (!bd->rd_auto)
+					mevpn_claim_release(bd);
+				return;
+			}
+	} else if (holder->kind == BGP_RD_INDEX_TREE_IPVRF) {
+		frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip)
+			if (ip == holder->object) {
+				if (!ip->rd_auto)
+					mevpn_ipvrf_claim_release(ip);
+				return;
+			}
+	}
+}
+
 /*
  * The claims of every object to the indexes their RDs use now: first
  * every claim that changes is given back (a swap of indexes between two
@@ -527,6 +564,15 @@ static bool mevpn_claim_take(struct mevpn_bd *bd, struct in_addr router_id)
  * between a bridge domain and an IP-VRF is released first. An IP-VRF's
  * auto RD reads its claim (bgp_model_evpn_vrf_rd_index()). A blocked
  * object's wait is given up and taken again, for the index it wants now.
+ *
+ * Two objects of the tree want one index only where a configured RD is
+ * router-id:index of an automatic RD with the router ID of zebra (the
+ * commit rules refuse every other case). The automatic RD has the index
+ * and the configured one is in RD conflict, whichever came first: the
+ * automatic RDs claim before the configured ones and take the index from
+ * a configured RD that holds it. So which object is in conflict follows
+ * from the tree and the router ID alone, the same after a restart of
+ * bgpd, whether it heard the router ID before the tree or after.
  */
 static void mevpn_claims(struct bgp *base)
 {
@@ -547,12 +593,26 @@ static void mevpn_claims(struct bgp *base)
 		if (ip->claim != ip->want_index)
 			mevpn_ipvrf_claim_release(ip);
 	}
-	frr_each (mevpn_bds, &mevpn.bds, bd)
+	frr_each (mevpn_bds, &mevpn.bds, bd) {
+		if (!bd->rd_auto)
+			continue;
+		if (bd->want_index && bd->claim != bd->want_index)
+			mevpn_configured_rd_yields(bd->want_index);
 		mevpn_claim_take(bd, router_id);
+	}
+	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip) {
+		if (!ip->rd_auto)
+			continue;
+		if (ip->want_index && ip->claim != ip->want_index)
+			mevpn_configured_rd_yields(ip->want_index);
+		mevpn_ipvrf_claim_take(ip, router_id);
+	}
+	frr_each (mevpn_bds, &mevpn.bds, bd)
+		if (!bd->rd_auto)
+			mevpn_claim_take(bd, router_id);
 	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip)
-		mevpn_claim_take_of(ip, BGP_RD_INDEX_TREE_IPVRF, ip->want_index, &ip->claim,
-				    router_id, ip->conflict_rd, sizeof(ip->conflict_rd),
-				    ip->conflict_holder, sizeof(ip->conflict_holder));
+		if (!ip->rd_auto)
+			mevpn_ipvrf_claim_take(ip, router_id);
 }
 
 /*
