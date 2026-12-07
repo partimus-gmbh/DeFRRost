@@ -23,6 +23,9 @@ while the SVI its device leads to is in its VRF.
   MAC-VLAN brings the L3VNI up with the MAC-VLAN's MAC.
 - On a VLAN-aware bridge, the removal of a second device's mapping of an
   L2VNI's VLAN keeps the first device's access VLAN.
+- A device that leaves its bridge, which stays up with another port, takes
+  its L3VNI down for no-bridge: a later IP-VRF replay sends bgpd no L3VNI
+  add. Moved to a bridge without an SVI up, the L3VNI is withdrawn.
 
 r1 has the VRFs RED and BLUE, vxlan4001 in br4001 (also with the port d4001
 that keeps the bridge up) and the VLAN-aware bridge brv in RED with vxlan110
@@ -386,6 +389,81 @@ def test_second_device_vlan_mapping_removed(tgen):
     r1.cmd_raises("bridge vlan del dev vxlan110b vid 10")
     kernel_marker(r1, "mark110")
     assert access_vlan() is None, access_vlan()
+
+
+def test_detached_device_takes_the_l3vni_down(tgen):
+    """vxlan4001 leaves br4001, which stays up with d4001, and stays up
+    itself: the L3VNI is down for no-bridge without an SVI, and zebra sends
+    bgpd an L3VNI delete. RED's replay: zebra sends no L3VNI add. vxlan4001
+    attached again: up and sent. (A frr-services L3VNI has no
+    prefix-routes-only, the filter is a legacy l3vni-id's: its change is no
+    path of this fixture.)"""
+    r1 = tgen.gears["r1"]
+    expect(lambda: check_l3vni(r1, state="Up", sviIntf="br4001"), "L3VNI up")
+    adds, deletes = l3vni_counts(r1)
+
+    r1.cmd_raises("ip link set vxlan4001 nomaster")
+    try:
+        expect(
+            lambda: check_l3vni(
+                r1, state="Down", downReason="no-bridge", sviIntf="None"
+            ),
+            "L3VNI down for no-bridge",
+        )
+        expect(
+            lambda: None if l3vni_counts(r1)[1] > deletes else "no L3VNI delete",
+            "L3VNI delete sent",
+        )
+        # The kernel takes the device's VLAN away before its master, and
+        # zebra answers that first event with a delete and an add: the adds
+        # are counted from the down state on.
+        adds = l3vni_counts(r1)[0]
+        result = evpn_zebra_replay_barrier(r1, "RED")
+        assert result is None, result
+        assert l3vni_counts(r1)[0] == adds, (l3vni_counts(r1), adds)
+        assert check_l3vni(r1, state="Down", downReason="no-bridge") is None, l3vni(r1)
+    finally:
+        # the tests after this one start from vxlan4001 in br4001
+        r1.cmd_raises("ip link set vxlan4001 master br4001")
+    expect(
+        lambda: check_l3vni(r1, state="Up", sviIntf="br4001", downReason=None),
+        "L3VNI up again",
+    )
+    expect(
+        lambda: None if l3vni_counts(r1)[0] > adds else "no L3VNI add",
+        "L3VNI add sent",
+    )
+
+
+def test_device_moved_to_a_bridge_without_svi(tgen):
+    """br4001c in RED stays down, so it is no SVI. vxlan4001 moves from
+    br4001 to br4001c in one command: zebra sends bgpd an L3VNI delete and
+    has the L3VNI down for no-svi. Back in br4001: up again."""
+    r1 = tgen.gears["r1"]
+    r1.cmd_raises("ip link add br4001c type bridge")
+    r1.cmd_raises("ip link set br4001c master RED")
+    expect(lambda: check_l3vni(r1, state="Up", sviIntf="br4001"), "L3VNI up")
+    deletes = l3vni_counts(r1)[1]
+
+    r1.cmd_raises("ip link set vxlan4001 master br4001c")
+    try:
+        expect(
+            lambda: check_l3vni(
+                r1, state="Down", downReason="no-svi", bridge="br4001c", sviIntf="None"
+            ),
+            "L3VNI down for no-svi",
+        )
+        expect(
+            lambda: None if l3vni_counts(r1)[1] > deletes else "no L3VNI delete",
+            "L3VNI delete sent",
+        )
+    finally:
+        r1.cmd_raises("ip link set vxlan4001 master br4001")
+        r1.cmd_raises("ip link del br4001c")
+    expect(
+        lambda: check_l3vni(r1, state="Up", sviIntf="br4001", bridge="br4001"),
+        "L3VNI up in br4001",
+    )
 
 
 def test_memory_leaks(tgen):
