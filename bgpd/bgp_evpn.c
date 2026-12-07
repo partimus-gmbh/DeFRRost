@@ -2062,19 +2062,24 @@ static struct bgp_path_info *bgp_evpn_route_get_local_path(struct bgp *bgp, stru
 }
 
 /*
- * The local type-5 path of dest that originator advertised. A type-5 route
- * is identified by its source: the VRF path it was exported from, or NULL
- * for zebra's prefixes (advertise-subnet) and default-originate. Both the
- * advertisement and the withdrawal find their path here, so a withdrawal
- * never takes the path of another source of the same prefix.
+ * The local type-5 path of dest that bgp_vrf published from originator. A
+ * type-5 route is identified by its owner and its source: the VRF instance
+ * that published it, and the VRF path it was exported from, or NULL for
+ * zebra's prefixes (advertise-subnet) and default-originate. Both the
+ * advertisement and the withdrawal find their path here, so neither takes
+ * the path of another source of the same prefix, nor the one another VRF
+ * published under the same RD (the RD is configured per VRF, two VRFs can
+ * share it), nor a network of the EVPN instance (no EVPN extra).
  */
 static struct bgp_path_info *bgp_evpn_type5_local_path(struct bgp *bgp_evpn, struct bgp_dest *dest,
+						       const struct bgp *bgp_vrf,
 						       const struct bgp_path_info *originator)
 {
 	struct bgp_path_info *pi;
 
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-		if (bgp_evpn_is_path_local(bgp_evpn, pi) &&
+		if (bgp_evpn_is_path_local(bgp_evpn, pi) && pi->extra && pi->extra->evpn &&
+		    pi->extra->evpn->type5_vrf == bgp_vrf &&
 		    pi->extra->evpn->type5_originator == originator)
 			return pi;
 	return NULL;
@@ -2128,7 +2133,7 @@ static int update_evpn_type5_route_entry(struct bgp *bgp_evpn, struct bgp *bgp_v
 
 	*route_changed = 0;
 
-	local_pi = bgp_evpn_type5_local_path(bgp_evpn, dest, originator);
+	local_pi = bgp_evpn_type5_local_path(bgp_evpn, dest, bgp_vrf, originator);
 
 	bgp_attr_dup_into(&static_attr, attr);
 
@@ -2164,6 +2169,7 @@ static int update_evpn_type5_route_entry(struct bgp *bgp_evpn, struct bgp *bgp_v
 
 		bgp_evpn_path_info_extra_get(pi);
 		pi->extra->evpn->type5_originator = originator;
+		pi->extra->evpn->type5_vrf = bgp_vrf;
 		pi->extra->labels = bgp_labels_intern(labels);
 
 		/* handle addpath: use the original route's tx id as our rx id */
@@ -2978,7 +2984,7 @@ static int delete_evpn_type5_route(struct bgp *bgp_vrf, const struct bgp_path_in
 
 	frrtrace(2, frr_bgp, evpn_withdraw_type5, bgp_vrf->vrf_id, evp);
 
-	pi = bgp_evpn_type5_local_path(bgp_evpn, dest, originator);
+	pi = bgp_evpn_type5_local_path(bgp_evpn, dest, bgp_vrf, originator);
 	if (pi) {
 		if (BGP_DEBUG(vpn, VPN_LEAK_FROM_VRF) || BGP_DEBUG(vpn, VPN_LEAK_TO_VRF))
 			zlog_debug("%s: mark EVPN route for delete: prefix %pFX dest %p path %p originator %p",
@@ -6948,8 +6954,7 @@ void bgp_evpn_advertise_type5_route(struct bgp *bgp_vrf, struct bgp_path_info *o
 	 * passes here: one that bgp_vrf does not originate now has no route,
 	 * its source stays for the replay. Nothing to withdraw: a source has
 	 * a route only while the L3VNI is live, the L3VNI delete withdraws
-	 * every route of the VRF first. A withdrawal here could only find the
-	 * route of another VRF with the same RD.
+	 * every route of the VRF first.
 	 */
 	if (!bgp_evpn_type5_label(bgp_vrf, originator, &labels))
 		return;

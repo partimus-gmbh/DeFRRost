@@ -188,6 +188,12 @@ struct bgp_path_info_extra_evpn {
 	struct bgp_path_mh_info *mh_info;
 
 	struct bgp_path_info *type5_originator;
+	/*
+	 * the VRF instance that published this local type-5 route: with
+	 * type5_originator the identity of the route (bgp_evpn.c); only
+	 * compared, never followed
+	 */
+	struct bgp *type5_vrf;
 };
 
 /* new structure for flowspec*/

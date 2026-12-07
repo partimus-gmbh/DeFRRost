@@ -121,8 +121,8 @@ extern bool bgp_evpn_hold_note_type5(struct bgp *bgp_vrf, afi_t afi, const struc
  * decides, a denied source is withdrawn), every other path's route
  * withdrawn; and the route without a source path (zebra's subnet prefix,
  * the default route) advertised while one of the two produces it, else
- * withdrawn where the L3VNI is live (it is found by RD and prefix, and
- * without a live L3VNI the VRF published none). A withdrawal of a route
+ * withdrawn. A withdrawal takes only the route bgp_vrf published from
+ * that source, never one of another VRF under the same RD; one of a route
  * that was not published changes nothing.
  */
 extern void bgp_evpn_hold_type5_reconcile(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p);
