@@ -69,6 +69,7 @@ CASES = [
     "RD: the same with another router-id",
     "RD: with the router-id, an RD equal to an auto-index",
     "RD: an IP-VRF entry without an l3vni has no RD to compare",
+    "RD: of two shared ipv4 RDs the lowest administrator by its value is named",
     "primary IP: an IPv4 address",
     "primary IP: an IPv6 address",
     "primary IP: an IPv6 address with a MAC",
