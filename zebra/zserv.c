@@ -1588,6 +1588,13 @@ static struct zserv *find_client_internal(uint8_t proto,
 	struct zserv *client = NULL;
 
 	frr_each (zserv_client_list, &zrouter.client_list, client) {
+		/*
+		 * A closed session listed until its last user releases it is
+		 * no client any more: its successor of the same protocol,
+		 * instance and session is.
+		 */
+		if (client->is_closed)
+			continue;
 		if (client->proto == proto && client->instance == instance &&
 		    client->session_id == session_id)
 			break;
