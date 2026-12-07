@@ -580,8 +580,9 @@ def es_fragment_rds(r1):
 
 def test_rd_index_conflict_with_es_fragment(tgen):
     """An ES fragment holds an index; bd200's rd auto-index takes it: bd200
-    is not published (rdConflict, no RT-3 of 200 at r2). The ES goes: the
-    fragment releases the index, bd200 claims it and is published."""
+    stays live but originates nothing (rdConflict, no RT-3 of 200 at r2).
+    The ES goes: the fragment releases the index, bd200 claims it and
+    originates under it."""
     r1 = tgen.gears["r1"]
     holder = {}
 
@@ -599,7 +600,7 @@ def test_rd_index_conflict_with_es_fragment(tgen):
         vni_has(
             r1,
             200,
-            inKernel="False",
+            inKernel="True",
             modelReason="RD conflict",
             rdConflict={"rd": holder["rd"], "heldBy": "an ES fragment"},
         ),

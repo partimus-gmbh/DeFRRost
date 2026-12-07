@@ -17,20 +17,23 @@
  *   identities: declared (the service, the tenant's VRF name, the
  *   VNI, its settings), bound (zebra's last VNI add), published (the VNI
  *   of the base instance is live: VNI_FLAG_LIVE). An object is live only
- *   while it is declared, zebra has it, its SVI is in the tenant's VRF
- *   (or it has none) and it has an RD; else it is kept apart with the
- *   reason shown (show bgp l2vpn evpn vni [N] json: modelReason,
- *   rdConflict). A refused object asks zebra for a replay of itself when
- *   what refused it changes. An object that goes live asks for its replay
- *   where bgpd may have dropped what zebra sent of it since its last
- *   request: zebra sends its MACs and neighbors once.
+ *   while it is declared, zebra has it and its SVI is in the tenant's VRF
+ *   (or it has none); it originates only while it also has its RD. Else
+ *   it is kept apart with the reason shown (show bgp l2vpn evpn vni [N]
+ *   json: modelReason, rdConflict). A refused object asks zebra for a
+ *   replay of itself when what refused it changes. An object that goes
+ *   live asks for its replay where bgpd may have dropped what zebra sent
+ *   of it since its last request: zebra sends its MACs and neighbors once.
  * - The RD index of an auto RD is claimed by the object: the
  *   rd/auto-index, else the VNI. A configured type-1 RD of the router-id
  *   claims its number too. An index another holder has
  *   blocks the object (rdConflict) until it is released, the router-id
  *   or the configured RD changes: the object waits for it in the index
  *   owner, whose release of it gives it to the object, which originates
- *   again without a commit.
+ *   again without a commit. A blocked object is not a deleted VNI: it
+ *   stays live, keeps what it imported and goes on importing, and
+ *   originates nothing (every route it originated withdrawn under the RD
+ *   it had).
  * - The replay: a full replay is asked at
  *   connect and when EVPN goes on, never while EVPN is off in bgpd (the
  *   request waits for the base instance and the domain); a request zebra
@@ -74,7 +77,8 @@ extern bool bgp_model_evpn_ipvrf_declared(vrf_id_t vrf_id);
  * VRF), published (the tenant instance holds the L3VNI: bgp->l3vni). The
  * model makes and ends the tenant instance, never zebra. An IP-VRF
  * is published only while it is declared, zebra has its L3VNI in the
- * tenant's VRF, the tenant instance runs and its RD has an index.
+ * tenant's VRF and the tenant instance runs; it originates IP prefix
+ * routes only while its RD also has its index (else it imports only).
  *
  * zebra's L3VNI add and delete (model mode): the object of the VRF takes
  * the binding and publishes it where the checks pass, else the message is
