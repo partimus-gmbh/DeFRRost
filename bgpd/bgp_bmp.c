@@ -1545,6 +1545,24 @@ static void bmp_syncpos_reset(struct bmp *bmp, afi_t afi)
 	bmp->syncpeerid = 0;
 }
 
+/*
+ * Move the position to the next RD of a two-level table that has a table
+ * under it.  Prefix and peer start over there; the lock moves with the node,
+ * bgp_route_next() gives the one back and takes the other.  False at the end
+ * of the top table, where the position holds no lock any more.
+ */
+static bool bmp_syncpos_next_rd(struct bmp *bmp, afi_t afi)
+{
+	memset(&bmp->syncpos, 0, sizeof(bmp->syncpos));
+	bmp->syncpos.family = afi2family(afi);
+	bmp->syncpeerid = 0;
+	do {
+		bmp->syncrdpos = bgp_route_next(bmp->syncrdpos);
+	} while (bmp->syncrdpos && !bgp_dest_get_bgp_table_info(bmp->syncrdpos));
+
+	return bmp->syncrdpos != NULL;
+}
+
 static void bmp_update_syncro(struct bmp *bmp, afi_t afi, safi_t safi, struct bgp *bgp)
 {
 	struct bmp_imported_bgp *bib;
@@ -1715,18 +1733,12 @@ afibreak:
 				goto eor;
 		}
 
-		/* look for a valid mid-layer table */
-		do {
-			table = bgp_dest_get_bgp_table_info(bmp->syncrdpos);
-			if (table) {
-				break;
-			}
-			bmp->syncrdpos = bgp_route_next(bmp->syncrdpos);
-		} while (bmp->syncrdpos);
-
-		/* mid-layer table completed */
-		if (!bmp->syncrdpos)
+		/* look for a valid mid-layer table, or declare the mid-layer
+		 * table completed
+		 */
+		if (!bgp_dest_get_bgp_table_info(bmp->syncrdpos) && !bmp_syncpos_next_rd(bmp, afi))
 			goto eor;
+		table = bgp_dest_get_bgp_table_info(bmp->syncrdpos);
 	}
 
 	bn = bgp_node_lookup(table, &bmp->syncpos);
@@ -1734,25 +1746,13 @@ afibreak:
 		if (!bn) {
 			bn = bgp_table_get_next(table, &bmp->syncpos);
 			if (!bn) {
-				if ((afi == AFI_L2VPN && safi == SAFI_EVPN) ||
-				    (safi == SAFI_MPLS_VPN)) {
-					/* reset bottom-layer pointer */
-					memset(&bmp->syncpos, 0,
-					       sizeof(bmp->syncpos));
-					bmp->syncpos.family = afi2family(afi);
-					/* check whether there is a valid
-					 * next mid-layer table, otherwise
-					 * declare table completed (eor)
-					 */
-					for (bmp->syncrdpos = bgp_route_next(
-						     bmp->syncrdpos);
-					     bmp->syncrdpos;
-					     bmp->syncrdpos = bgp_route_next(
-						     bmp->syncrdpos))
-						if (bgp_dest_get_bgp_table_info(
-							    bmp->syncrdpos))
-							return true;
-				}
+				/* the RD's table is done: go on with the next
+				 * one, or declare the table completed (eor)
+				 */
+				if (((afi == AFI_L2VPN && safi == SAFI_EVPN) ||
+				     (safi == SAFI_MPLS_VPN)) &&
+				    bmp_syncpos_next_rd(bmp, afi))
+					return true;
 			eor:
 							bmp_eor_afi_safi(bmp, afi, safi,
 									 peer_type_flag);
