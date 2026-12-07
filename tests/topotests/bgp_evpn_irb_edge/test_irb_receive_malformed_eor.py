@@ -36,6 +36,7 @@ sys.path.append(CWD)
 from lib.topogen import get_topogen
 from irb_edge_common import ROOT, check_vteps, config, edit_ok, expect, std_services
 from irb_receive_common import (
+    INJ_HOLD,
     INJ_IP,
     INJ_RD,
     _tgen,
@@ -72,6 +73,7 @@ GR_CONF = """neighbor 10.20.1.2 {
 	local-as 65000;
 	peer-as 65000;
 	manual-eor true;
+	hold-time %d;
 	capability {
 		graceful-restart 120;
 	}
@@ -82,6 +84,7 @@ GR_CONF = """neighbor 10.20.1.2 {
 """ % (
     INJ_IP,
     INJ_IP,
+    INJ_HOLD,
 )
 
 # RFC 4271 5.1.6: ATOMIC_AGGREGATE, well-known discretionary, no value

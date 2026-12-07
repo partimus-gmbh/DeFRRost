@@ -44,7 +44,7 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib import topotest
+from lib import exabgp6_peer, topotest
 from lib.topogen import get_topogen
 
 from irb_edge_common import (
@@ -138,11 +138,17 @@ def _tgen():
 # the injector: ExaBGP 6
 #
 
+# The injector session's hold time, both ends: the malformed-route tests
+# count the session's connections, a stall of the runner must not add one
+# (lib/exabgp6_peer.py).
+INJ_HOLD = exabgp6_peer.HOLD
+
 EXABGP6_CONF = """neighbor 10.20.1.2 {
 	router-id %s;
 	local-address %s;
 	local-as 65000;
 	peer-as 65000;
+	hold-time %d;
 	family {
 		l2vpn evpn;
 	}
@@ -150,6 +156,7 @@ EXABGP6_CONF = """neighbor 10.20.1.2 {
 """ % (
     INJ_IP,
     INJ_IP,
+    INJ_HOLD,
 )
 
 # root in the namespace, no command line socket, no listener: bgpd of the
@@ -234,7 +241,8 @@ def injector_peer(leaf2):
                 "router bgp 65000",
                 " neighbor %s remote-as 65000" % INJ_IP,
                 " neighbor %s passive" % INJ_IP,
-                " neighbor %s timers 3 10" % INJ_IP,
+                " neighbor %s timers %d %d"
+                % (INJ_IP, exabgp6_peer.KEEPALIVE, INJ_HOLD),
                 " address-family l2vpn evpn",
                 "  neighbor %s activate" % INJ_IP,
             ]

@@ -107,7 +107,7 @@ sys.path.append(os.path.join(CWD, "../bgp_evpn_irb_edge"))
 
 # pylint: disable=C0413
 from lib import evpn_wire as wire
-from lib import topotest
+from lib import exabgp6_peer, topotest
 from lib.topogen import get_topogen
 from lib.topolog import logger
 
@@ -260,7 +260,10 @@ def start_exabgp():
                         "address": EXA_IP,
                         "remote-as": ASN,
                         "transport": {"passive-mode": True},
-                        "timers": {"keepalive": 3, "holdtime": 10},
+                        "timers": {
+                            "keepalive": exabgp6_peer.KEEPALIVE,
+                            "holdtime": exabgp6_peer.HOLD,
+                        },
                         "address-family": {"l2vpn-evpn": {"admin-state": "enable"}},
                     }
                 ]

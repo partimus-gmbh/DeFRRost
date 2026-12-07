@@ -52,6 +52,7 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from irb_edge_common import config, expect, zebra_mac
 from irb_receive_common import (
+    INJ_HOLD,
     INJ_IP,
     check_injected,
     check_remote_mac,
@@ -428,6 +429,7 @@ V4_CONF = """neighbor 10.20.1.2 {
 	local-address %s;
 	local-as 65000;
 	peer-as 65000;
+	hold-time %d;
 	capability {
 		route-refresh enable;
 	}
@@ -444,7 +446,7 @@ V4_CONF = """neighbor 10.20.1.2 {
 def v4_conf(tgen, prefixes):
     "The injector's configuration with IPv4 unicast and routes for prefixes."
     routes = "".join("\t\troute %s next-hop %s;\n" % (p, INJ_IP) for p in prefixes)
-    text = V4_CONF % (INJ_IP, INJ_IP, routes)
+    text = V4_CONF % (INJ_IP, INJ_IP, INJ_HOLD, routes)
     with open(os.path.join(tgen.logdir, "exabgp6.conf"), "w") as f:
         f.write(text)
     return text

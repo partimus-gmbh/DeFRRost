@@ -167,7 +167,8 @@ def start_exabgp():
                     "router bgp %d" % ASN,
                     " neighbor %s remote-as %d" % (EXA_IP, ASN),
                     " neighbor %s passive" % EXA_IP,
-                    " neighbor %s timers 3 10" % EXA_IP,
+                    " neighbor %s timers %d %d"
+                    % (EXA_IP, exabgp6_peer.KEEPALIVE, exabgp6_peer.HOLD),
                     " address-family l2vpn evpn",
                     "  neighbor %s activate" % EXA_IP,
                 ]

@@ -325,7 +325,8 @@ def reflector_peers(tgen, injectors=(INJ_IP,), tag="rr"):
         lines += [
             " neighbor %s remote-as 65000" % ip,
             " neighbor %s passive" % ip,
-            " neighbor %s timers 3 10" % ip,
+            " neighbor %s timers %d %d"
+            % (ip, exabgp6_peer.KEEPALIVE, exabgp6_peer.HOLD),
         ]
     lines.append(" address-family l2vpn evpn")
     for ip in injectors + (RECORDER_IP,):
