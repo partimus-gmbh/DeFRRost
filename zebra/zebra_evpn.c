@@ -960,6 +960,17 @@ int zebra_evpn_send_add_to_client(struct zebra_evpn *zevpn)
 	if (!client)
 		return 0;
 
+	/*
+	 * While EVPN is off for the connected bgpd a zevpn is local only (made
+	 * by an L3VNI to L2VNI transition, kept over a disconnect): EVPN going
+	 * on announces it with the replay.
+	 */
+	if (!zebra_evpn_on()) {
+		if (IS_ZEBRA_DEBUG_VXLAN)
+			zlog_debug("VNI %u: EVPN is off, not announced", zevpn->vni);
+		return 0;
+	}
+
 	if (zebra_evpn_vlan_unmapped(zevpn)) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("VNI %u has no VLAN on its bridge, not announced", zevpn->vni);
