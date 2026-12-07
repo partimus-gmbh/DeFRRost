@@ -18,7 +18,9 @@ goes and comes back, and the route targets and routes it keeps meanwhile:
   goes out again without the L3VNI's label, Router's MAC and route target;
   back: with them;
 - the tunnel IP holds one reference per live VNI (`show bgp martian
-  next-hop`), the L3VNI's going away with it and coming back with it.
+  next-hop`), the L3VNI's going away with it and coming back with it;
+- zebra restarted while the VXLAN device of the L3VNI is gone, then an
+  edit of the IP-VRF: bgpd publishes no route of it, and holds no L3VNI.
 
 r1 has the VRFs RED (L3VNI 4001: vxlan4001 in br4001, the subnet
 10.10.1.0/24 on red1, the bridge domain bd100 with br100 and h1 behind
@@ -583,6 +585,34 @@ def test_tunnel_ip_reference_of_the_l3vni(tgen):
         vxlan4001(r1, True)
         expect(vrf_l3vni(r1, "RED", 4001), "RED's L3VNI back", count=90)
         expect(tunnel_ip_is(r1, live), "RED's reference taken again")
+
+
+def test_edit_after_zebra_restarted_without_the_l3vni(tgen):
+    """zebra restarted while vxlan4001 is gone: RED's subnet withdrawn, RED
+    has no L3VNI. An address of advertise-primary-ip at RED: still no
+    route of RED at r2 (after a marker), no L3VNI. vxlan4001 made again:
+    RED's subnet at r2."""
+    r1 = tgen.gears["r1"]
+    red_live(tgen)
+    r1.net.killRouterDaemons(["zebra"])
+    vxlan4001(r1, False)
+    error = r1.net.startRouterDaemons(["zebra"])
+    assert not error, "starting zebra: %s" % error
+    expect(lambda: check_session(tgen), "no session after zebra's restart", count=90)
+    expect(rt5_rds(tgen, RED_NET, []), "RED's subnet without its L3VNI", count=120)
+    expect(vrf_l3vni(r1, "RED", 0), "RED holds an L3VNI zebra does not have")
+
+    put(r1, services(red({"advertise-primary-ip": {"address": "10.0.0.11"}})))
+    marker(tgen)
+    result = rt5_rds(tgen, RED_NET, [])()
+    assert result is None, "RED published without its L3VNI: %s" % result
+    result = vrf_l3vni(r1, "RED", 0)()
+    assert result is None, "RED after the edit: %s" % result
+
+    vxlan4001(r1, True)
+    expect(vrf_l3vni(r1, "RED", 4001), "RED's L3VNI back", count=90)
+    expect(rt5_rds(tgen, RED_NET, [RED_AUTO]), "RED's subnet back")
+    put(r1, services(red()))
 
 
 def test_memory_leaks(tgen):
