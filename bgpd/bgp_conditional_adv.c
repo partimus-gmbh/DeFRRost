@@ -292,8 +292,7 @@ static void bgp_conditional_adv_timer(struct event *t)
 					subgrp = paf->subgroup;
 
 					if (subgrp && subgrp->update_group)
-						subgroup_announce_table(
-							paf->subgroup, NULL);
+						subgroup_announce_table(paf->subgroup);
 				}
 				peer->advmap_config_change[afi][safi] = false;
 			}

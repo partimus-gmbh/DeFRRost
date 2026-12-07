@@ -895,14 +895,23 @@ static void subgroup_announce_dests(struct update_subgroup *subgrp, struct bgp_t
 
 /*
  * subgroup_announce_table
+ *
+ * The whole RIB of subgrp's family to subgrp. Of a two-level RIB (VPN,
+ * ENCAP, EVPN) that is the table of every RD, and of none while the RIB
+ * holds no RD. What the subgroup keeps of the walk is of the whole RIB:
+ * the prefixes it was sent (pscount, against maximum-prefix-out) count
+ * from 0 once, and its version is the RIB's version once all is walked.
  */
-void subgroup_announce_table(struct update_subgroup *subgrp, struct bgp_table *table)
+void subgroup_announce_table(struct update_subgroup *subgrp)
 {
 	struct peer *peer;
 	afi_t afi;
 	safi_t safi;
 	safi_t safi_rib;
-	bool whole;
+	struct bgp_table *rib;
+	struct bgp_table *table;
+	struct bgp_dest *rd_dest;
+	bool two_level;
 
 	peer = SUBGRP_PEER(subgrp);
 	afi = SUBGRP_AFI(subgrp);
@@ -910,19 +919,27 @@ void subgroup_announce_table(struct update_subgroup *subgrp, struct bgp_table *t
 
 	/* the RIB of the family (bgp_rib_safi()) */
 	safi_rib = bgp_rib_safi(safi);
+	rib = peer->bgp->rib[afi][safi_rib];
+	if (!rib)
+		return;
 
-	whole = !table;
-	if (!table)
-		table = peer->bgp->rib[afi][safi_rib];
+	two_level = safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP || safi == SAFI_EVPN;
 
-	if (safi != SAFI_MPLS_VPN && safi != SAFI_ENCAP && safi != SAFI_EVPN &&
-	    CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_DEFAULT_ORIGINATE))
+	if (!two_level && CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_DEFAULT_ORIGINATE))
 		subgroup_default_originate(subgrp);
 
 	subgrp->pscount = 0;
 	SET_FLAG(subgrp->sflags, SUBGRP_STATUS_TABLE_REPARSING);
 
-	subgroup_announce_dests(subgrp, table, safi_rib);
+	if (two_level) {
+		for (rd_dest = bgp_table_top(rib); rd_dest; rd_dest = bgp_route_next(rd_dest)) {
+			table = bgp_dest_get_bgp_table_info(rd_dest);
+			if (table)
+				subgroup_announce_dests(subgrp, table, safi_rib);
+		}
+	} else {
+		subgroup_announce_dests(subgrp, rib, safi_rib);
+	}
 	/*
 	 * Labeled unicast: the routes learned live in the unicast table, the
 	 * ones originated in labeled unicast (network, aggregate) in the
@@ -932,20 +949,20 @@ void subgroup_announce_table(struct update_subgroup *subgrp, struct bgp_table *t
 	 * labeled-unicast network made before the session came up, or
 	 * before a refresh, is never sent.
 	 */
-	if (whole && safi == SAFI_LABELED_UNICAST && peer->bgp->rib[afi][SAFI_LABELED_UNICAST])
+	if (safi == SAFI_LABELED_UNICAST && peer->bgp->rib[afi][SAFI_LABELED_UNICAST])
 		subgroup_announce_dests(subgrp, peer->bgp->rib[afi][SAFI_LABELED_UNICAST],
 					SAFI_LABELED_UNICAST);
 	UNSET_FLAG(subgrp->sflags, SUBGRP_STATUS_TABLE_REPARSING);
 
 	/*
-	 * We walked through the whole table -- make sure our version number
-	 * is consistent with the one on the table. This should allow
+	 * We walked through the whole RIB -- make sure our version number
+	 * is consistent with the one of the RIB. This should allow
 	 * subgroups to merge sooner if a peer comes up when the route node
 	 * with the largest version is no longer in the table. This also
 	 * covers the pathological case where all routes in the table have
-	 * now been deleted.
+	 * now been deleted, and a two-level RIB that holds no RD.
 	 */
-	subgrp->version = MAX(subgrp->version, bgp_table_version(table));
+	subgrp->version = MAX(subgrp->version, bgp_table_version(rib));
 
 	/*
 	 * Start a task to merge the subgroup if necessary.
@@ -960,8 +977,6 @@ void subgroup_announce_table(struct update_subgroup *subgrp, struct bgp_table *t
  */
 void subgroup_announce_route(struct update_subgroup *subgrp)
 {
-	struct bgp_dest *dest;
-	struct bgp_table *table;
 	struct peer *onlypeer;
 	bool force_update;
 
@@ -981,26 +996,7 @@ void subgroup_announce_route(struct update_subgroup *subgrp)
 
 	force_update = !!CHECK_FLAG(subgrp->sflags, SUBGRP_STATUS_FORCE_UPDATES);
 
-	if (SUBGRP_SAFI(subgrp) != SAFI_MPLS_VPN
-	    && SUBGRP_SAFI(subgrp) != SAFI_ENCAP
-	    && SUBGRP_SAFI(subgrp) != SAFI_EVPN)
-		subgroup_announce_table(subgrp, NULL);
-	else {
-		struct bgp_table *rib = update_subgroup_rib(subgrp);
-
-		if (!rib) {
-			if (force_update)
-				UNSET_FLAG(subgrp->sflags, SUBGRP_STATUS_FORCE_UPDATES);
-			return;
-		}
-
-		for (dest = bgp_table_top(rib); dest; dest = bgp_route_next(dest)) {
-			table = bgp_dest_get_bgp_table_info(dest);
-			if (!table)
-				continue;
-			subgroup_announce_table(subgrp, table);
-		}
-	}
+	subgroup_announce_table(subgrp);
 
 	if (force_update)
 		UNSET_FLAG(subgrp->sflags, SUBGRP_STATUS_FORCE_UPDATES);
