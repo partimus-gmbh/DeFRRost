@@ -879,8 +879,11 @@ void route_table_iter_pause(route_table_iter_t *iter)
 		 * Save the prefix that we are currently at. The next call to
 		 * route_table_iter_next() will return the node after this
 		 * prefix
-		 * in the tree.
+		 * in the tree. The iterator owns its copy (a FlowSpec prefix
+		 * points to bytes of its own): each pause replaces the one
+		 * before, route_table_iter_cleanup() releases the last.
 		 */
+		prefix_flowspec_ptr_free(&iter->pause_prefix);
 		prefix_copy(&iter->pause_prefix, &iter->current->p);
 		route_unlock_node(iter->current);
 		iter->current = NULL;
@@ -904,6 +907,7 @@ void route_table_iter_cleanup(route_table_iter_t *iter)
 		iter->current = NULL;
 	}
 	assert(!iter->current);
+	prefix_flowspec_ptr_free(&iter->pause_prefix);
 
 	/*
 	 * Set the state to RT_ITER_STATE_DONE to make any
