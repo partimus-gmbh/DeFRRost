@@ -155,12 +155,15 @@ static inline const char *zl3vni_sysmac2str(struct zebra_l3vni *zl3vni,
  * 2. Associated vxlan-intf is oper up
  * 3. it is associated to an SVI
  * 4. associated SVI is oper up
+ * 5. associated SVI is in the L3VNI's VRF: an SVI of another tenant would
+ *    announce the L3VNI with that tenant's router MAC and route what
+ *    arrives on the L3VNI in that tenant
  */
 static inline int is_l3vni_oper_up(struct zebra_l3vni *zl3vni)
 {
-	return (is_evpn_enabled() && zl3vni && (zl3vni->vrf_id != VRF_UNKNOWN)
-		&& zl3vni->vxlan_if && if_is_operative(zl3vni->vxlan_if)
-		&& zl3vni->svi_if && if_is_operative(zl3vni->svi_if));
+	return (is_evpn_enabled() && zl3vni && (zl3vni->vrf_id != VRF_UNKNOWN) &&
+		zl3vni->vxlan_if && if_is_operative(zl3vni->vxlan_if) && zl3vni->svi_if &&
+		if_is_operative(zl3vni->svi_if) && zl3vni->svi_if->vrf->vrf_id == zl3vni->vrf_id);
 }
 
 static inline const char *zl3vni_state2str(struct zebra_l3vni *zl3vni)
