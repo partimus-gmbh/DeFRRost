@@ -1680,15 +1680,21 @@ static bool bmp_wrsync(struct bmp *bmp, struct pullwr *pullwr)
 			if (bmp->afistate[afi][safi] != BMP_AFI_NEEDSYNC)
 				continue;
 
+			bmp->sync_bgp = bmp_get_next_bgp(bmp->targets, NULL, afi, safi);
+			if (bmp->sync_bgp == NULL) {
+				/* none of the instances this afi/safi waits for
+				 * is there: nothing to walk, its updates go out
+				 * as they come
+				 */
+				bmp_update_syncro_set(bmp, afi, safi, NULL, BMP_AFI_LIVE);
+				continue;
+			}
+
 			bmp->afistate[afi][safi] = BMP_AFI_SYNC;
 
 			bmp->syncafi = afi;
 			bmp->syncsafi = safi;
 			bmp_syncpos_reset(bmp, afi);
-			bmp->sync_bgp = bmp_get_next_bgp(bmp->targets, NULL, afi, safi);
-			if (bmp->sync_bgp == NULL)
-				/* all BGP instances already synced*/
-				return true;
 			zlog_info("bmp[%s] %s %s sending table (BGP %s)", bmp->remote,
 				  afi2str(bmp->syncafi), safi2str(bmp->syncsafi),
 				  bmp->sync_bgp->name_pretty);
@@ -1711,8 +1717,14 @@ afibreak:
 	}
 	if (bmp->sync_bgp == NULL) {
 		bmp->sync_bgp = bmp_get_next_bgp(bmp->targets, NULL, afi, safi);
-		if (bmp->sync_bgp == NULL)
+		if (bmp->sync_bgp == NULL) {
+			/* nothing left to walk: live, and on to the next
+			 * afi/safi that waits
+			 */
+			bmp_update_syncro_set(bmp, afi, safi, NULL, BMP_AFI_LIVE);
+			pullwr_bump(bmp->pullwr);
 			return true;
+		}
 	}
 
 	struct bgp_table *table = bmp->sync_bgp->rib[afi][safi];
@@ -2534,6 +2546,8 @@ static void bmp_sync_instance_gone(struct bmp *bmp, struct bgp *bgp)
 	if (!next)
 		bmp_update_syncro_set(bmp, afi, safi, bgp, BMP_AFI_LIVE);
 	bmp->sync_bgp = next;
+	/* nothing was written: start the next instance or afi/safi now */
+	pullwr_bump(bmp->pullwr);
 }
 
 static int bmp_bgp_del(struct bgp *bgp)
