@@ -222,13 +222,13 @@ static bool bgp_rd_tables_end(const struct bgp *bgp)
  * goes when it is still attached, still has no node and its RD's node is
  * locked by the table's hold alone. Any other table only loses the list's
  * lock: it filled again, it was detached meanwhile, or someone else holds
- * its RD's node (a BMP sync position, a walk that goes on in a later
- * event). Such an RD stays until its table empties again or the instance
- * ends. An event of its own: a walker of an RD's table may empty it and
- * still read the table or the RD's node before it moves on. One event
- * takes at most BGP_RD_TABLES_RELEASE_MAX tables and schedules itself
- * again for the rest, so that a bulk withdrawal does not hold up the
- * events behind it.
+ * its RD's node (a BMP sync position, the parent of a leaked path). Such a
+ * holder gives its lock back with bgp_rd_dest_unlock_node(), which puts
+ * the table on the list again. An event of its own: a walker of an RD's
+ * table may empty it and still read the table or the RD's node before it
+ * moves on. One event takes at most BGP_RD_TABLES_RELEASE_MAX tables and
+ * schedules itself again for the rest, so that a bulk withdrawal does not
+ * hold up the events behind it.
  */
 static void bgp_rd_tables_release(struct event *event)
 {
@@ -269,6 +269,44 @@ static void bgp_rd_table_emptied(struct bgp_table *table)
 		bgp_emptied_rd_tables_add_tail(&bgp->emptied_rd_tables, table);
 	}
 	event_add_event(bm->master, bgp_rd_tables_release, bgp, 0, &bgp->t_emptied_rd_tables);
+}
+
+/*
+ * The table of the RD whose node is pdest, if pdest is the node of an RD
+ * in the RIB of a two-level family with its table attached; else NULL.
+ */
+static struct bgp_table *bgp_rd_dest_table(struct bgp_dest *pdest)
+{
+	struct bgp_table *top = bgp_dest_table(pdest);
+	struct bgp_table *table;
+
+	if (!top || !top->bgp || top->afi >= AFI_MAX || top->safi >= SAFI_MAX ||
+	    top->bgp->rib[top->afi][top->safi] != top)
+		return NULL;
+	if (top->safi != SAFI_MPLS_VPN && top->safi != SAFI_ENCAP && top->safi != SAFI_EVPN)
+		return NULL;
+	table = bgp_dest_get_bgp_table_info(pdest);
+	return table && table->rd_dest == pdest ? table : NULL;
+}
+
+/*
+ * Give back a lock on pdest that a holder kept beyond the event it took it
+ * in, and, where pdest is the node of an RD whose table has no node, put
+ * the table on the list again: the release may have passed it over while
+ * the lock was held. The table's own hold keeps pdest through the unlock.
+ * For the holders only, not for every unlock of a node. Returns what
+ * bgp_dest_unlock_node() returns.
+ */
+struct bgp_dest *bgp_rd_dest_unlock_node(struct bgp_dest *pdest)
+{
+	struct bgp_table *table = bgp_rd_dest_table(pdest);
+
+	if (!table)
+		return bgp_dest_unlock_node(pdest);
+	bgp_dest_unlock_node(pdest);
+	if (!route_table_count(table->route_table))
+		bgp_rd_table_emptied(table);
+	return pdest;
 }
 
 /* The event is cancelled and each table on bgp's list loses the list's lock. */

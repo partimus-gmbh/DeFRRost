@@ -1537,7 +1537,7 @@ static struct bgp *bmp_get_next_bgp(struct bmp_targets *bt, struct bgp *bgp, afi
 static void bmp_syncpos_reset(struct bmp *bmp, afi_t afi)
 {
 	if (bmp->syncrdpos) {
-		bgp_dest_unlock_node(bmp->syncrdpos);
+		bgp_rd_dest_unlock_node(bmp->syncrdpos);
 		bmp->syncrdpos = NULL;
 	}
 	memset(&bmp->syncpos, 0, sizeof(bmp->syncpos));
