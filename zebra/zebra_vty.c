@@ -2821,10 +2821,9 @@ DEFPY (show_vrf_vni,
 		}
 		if (use_vrf) {
 			if (!uj)
-				vty_out(vty,
-					"%-37s %-10s %-20s %-20s %-5s %-18s\n",
-					"VRF", "VNI", "VxLAN IF", "L3-SVI",
-					"State", "Rmac");
+				vty_out(vty, "%-37s %-10s %-20s %-20s %-5s %-18s %s\n", "VRF",
+					"VNI", "VxLAN IF", "L3-SVI", "State", "Rmac",
+					"Down Reason");
 			else
 				json_vrfs = json_object_new_array();
 		} else {
@@ -2859,9 +2858,8 @@ DEFPY (show_vrf_vni,
 		}
 
 		if (!uj)
-			vty_out(vty, "%-37s %-10s %-20s %-20s %-5s %-18s\n",
-				"VRF", "VNI", "VxLAN IF", "L3-SVI", "State",
-				"Rmac");
+			vty_out(vty, "%-37s %-10s %-20s %-20s %-5s %-18s %s\n", "VRF", "VNI",
+				"VxLAN IF", "L3-SVI", "State", "Rmac", "Down Reason");
 		else
 			json_vrfs = json_object_new_array();
 

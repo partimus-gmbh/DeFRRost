@@ -842,6 +842,9 @@ static void zl3vni_print(struct zebra_l3vni *zl3vni, void **ctx)
 			zl3vni_vxlan_if_name(zl3vni));
 		vty_out(vty, "  SVI-If: %s\n", zl3vni_svi_if_name(zl3vni));
 		vty_out(vty, "  State: %s\n", zl3vni_state2str(zl3vni));
+		if (!is_l3vni_oper_up(zl3vni))
+			vty_out(vty, "  Down Reason: %s\n",
+				zl3vni_down_reason2str(zl3vni_down_reason(zl3vni)));
 		vty_out(vty, "  VNI Filter: %s\n",
 			CHECK_FLAG(zl3vni->filter, PREFIX_ROUTES_ONLY)
 				? "prefix-routes-only"
@@ -875,6 +878,9 @@ static void zl3vni_print(struct zebra_l3vni *zl3vni, void **ctx)
 		json_object_string_add(json, "sviIntf",
 				       zl3vni_svi_if_name(zl3vni));
 		json_object_string_add(json, "state", zl3vni_state2str(zl3vni));
+		if (!is_l3vni_oper_up(zl3vni))
+			json_object_string_add(json, "downReason",
+					       zl3vni_down_reason2str(zl3vni_down_reason(zl3vni)));
 		json_object_string_add(
 			json, "sysMac",
 			zl3vni_sysmac2str(zl3vni, buf, sizeof(buf)));
@@ -2333,6 +2339,8 @@ static struct zebra_l3vni *zl3vni_add(vni_t vni, vrf_id_t vrf_id)
 	zl3vni->vrf_id = vrf_id;
 	zl3vni->svi_if = NULL;
 	zl3vni->vxlan_if = NULL;
+	zl3vni->misplaced_svi = IFINDEX_INTERNAL;
+	zl3vni->misplaced_svi_vrf = VRF_UNKNOWN;
 	zl3vni->l2vnis = list_new();
 	zl3vni->l2vnis->cmp = zebra_evpn_list_cmp;
 
@@ -2470,6 +2478,43 @@ void zl3vni_device_map(struct zebra_l3vni *zl3vni)
 	/* the MAC-VLAN is one on the SVI, which comes first */
 	zl3vni->svi_if = zl3vni_map_to_svi_if(zl3vni);
 	zl3vni->mac_vlan_if = zl3vni_map_to_mac_vlan_if(zl3vni);
+	zl3vni_svi_vrf_check(zl3vni);
+}
+
+static const char *const zl3vni_down_reason_names[] = {
+	[ZL3VNI_UP] = NULL,
+	[ZL3VNI_EVPN_DISABLED] = "evpn-disabled",
+	[ZL3VNI_NO_VRF] = "no-vrf",
+	[ZL3VNI_NO_VXLAN_DEVICE] = "no-vxlan-device",
+	[ZL3VNI_VXLAN_DEVICE_DOWN] = "vxlan-device-down",
+	[ZL3VNI_NO_SVI] = "no-svi",
+	[ZL3VNI_SVI_DOWN] = "svi-down",
+	[ZL3VNI_VRF_MISMATCH] = "vrf-mismatch",
+};
+
+const char *zl3vni_down_reason2str(enum zl3vni_down_reason reason)
+{
+	return zl3vni_down_reason_names[reason];
+}
+
+void zl3vni_svi_vrf_check(struct zebra_l3vni *zl3vni)
+{
+	struct interface *svi = zl3vni->svi_if;
+
+	/* an SVI that goes down and up again keeps its placement */
+	if (!svi || zl3vni->vrf_id == VRF_UNKNOWN)
+		return;
+	if (svi->vrf->vrf_id == zl3vni->vrf_id) {
+		zl3vni->misplaced_svi = IFINDEX_INTERNAL;
+		zl3vni->misplaced_svi_vrf = VRF_UNKNOWN;
+		return;
+	}
+	if (zl3vni->misplaced_svi == svi->ifindex && zl3vni->misplaced_svi_vrf == svi->vrf->vrf_id)
+		return;
+	zl3vni->misplaced_svi = svi->ifindex;
+	zl3vni->misplaced_svi_vrf = svi->vrf->vrf_id;
+	zlog_warn("L3VNI %u of VRF %s is down: its SVI %s is in VRF %s (vrf-mismatch)",
+		  zl3vni->vni, zl3vni_vrf_name(zl3vni), svi->name, svi->vrf->name);
 }
 
 
@@ -3465,11 +3510,12 @@ void zebra_vxlan_print_vrf_vni(struct vty *vty, struct zebra_vrf *zvrf,
 		return;
 
 	if (!json_vrfs) {
-		vty_out(vty, "%-37s %-10u %-20s %-20s %-5s %-18s\n",
-			zvrf_name(zvrf), zl3vni->vni,
-			zl3vni_vxlan_if_name(zl3vni),
-			zl3vni_svi_if_name(zl3vni), zl3vni_state2str(zl3vni),
-			zl3vni_rmac2str(zl3vni, buf, sizeof(buf)));
+		vty_out(vty, "%-37s %-10u %-20s %-20s %-5s %-18s %s\n", zvrf_name(zvrf),
+			zl3vni->vni, zl3vni_vxlan_if_name(zl3vni), zl3vni_svi_if_name(zl3vni),
+			zl3vni_state2str(zl3vni), zl3vni_rmac2str(zl3vni, buf, sizeof(buf)),
+			is_l3vni_oper_up(zl3vni)
+				? "-"
+				: zl3vni_down_reason2str(zl3vni_down_reason(zl3vni)));
 	} else {
 		json_object *json_vrf = NULL;
 
@@ -3482,6 +3528,9 @@ void zebra_vxlan_print_vrf_vni(struct vty *vty, struct zebra_vrf *zvrf,
 				       zl3vni_svi_if_name(zl3vni));
 		json_object_string_add(json_vrf, "state",
 				       zl3vni_state2str(zl3vni));
+		if (!is_l3vni_oper_up(zl3vni))
+			json_object_string_add(json_vrf, "downReason",
+					       zl3vni_down_reason2str(zl3vni_down_reason(zl3vni)));
 		json_object_string_add(
 			json_vrf, "routerMac",
 			zl3vni_rmac2str(zl3vni, buf, sizeof(buf)));
@@ -5501,6 +5550,7 @@ int zebra_vxlan_svi_up(struct interface *ifp, struct interface *link_if)
 		/* associate with svi, and with the MAC-VLAN (VRR) interface on it */
 		zl3vni->svi_if = ifp;
 		zl3vni->mac_vlan_if = zl3vni_map_to_mac_vlan_if(zl3vni);
+		zl3vni_svi_vrf_check(zl3vni);
 
 		/* process oper-up */
 		if (is_l3vni_oper_up(zl3vni))
@@ -5567,6 +5617,7 @@ void zebra_vxlan_svi_vrf_changed(struct interface *svi, bool was_up)
 		zl3vni->svi_if = svi;
 		zl3vni->mac_vlan_if = zl3vni_map_to_mac_vlan_if(zl3vni);
 	}
+	zl3vni_svi_vrf_check(zl3vni);
 	if (is_l3vni_oper_up(zl3vni)) {
 		if (!was_up)
 			zebra_vxlan_process_l3vni_oper_up(zl3vni);
@@ -5870,6 +5921,7 @@ int zebra_vxlan_vrf_enable(struct zebra_vrf *zvrf)
 		return 0;
 
 	zl3vni->vrf_id = zvrf_id(zvrf);
+	zl3vni_svi_vrf_check(zl3vni);
 	if (is_l3vni_oper_up(zl3vni))
 		zebra_vxlan_process_l3vni_oper_up(zl3vni);
 	return 0;

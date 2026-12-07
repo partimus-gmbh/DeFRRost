@@ -1555,6 +1555,9 @@ Some high-level config considerations:
 * The local VTEP-IP should always be set to a reachable IP on the lo device.
 * The local VTEP-IP can be either an IPv4 or IPv6 address.
 * An L3VNI should always have an SVI (aka the L3-SVI).
+* The L3-SVI must be in the L3VNI's VRF. Zebra keeps an L3VNI whose SVI is in
+  another VRF down (``vrf-mismatch``) and logs a warning when the SVI gets
+  there.
 * An L3-SVI should not be assigned an IP address, link-local or otherwise.
 
   * IPv6 address autoconfiguration can be disabled via ``addrgenmode none``.
@@ -2094,17 +2097,20 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
 .. clicmd:: show vrf [<NAME$vrf_name|all$vrf_all>] vni [json]
 
    Displays VRF to L3VNI mapping. It also displays L3VNI associated
-   router-mac, svi interface and vxlan interface.
+   router-mac, svi interface and vxlan interface, and for an L3VNI that is
+   down the reason (JSON key ``downReason``, also in ``show evpn vni``):
+   ``evpn-disabled``, ``no-vrf``, ``no-vxlan-device``, ``vxlan-device-down``,
+   ``no-svi``, ``svi-down`` or ``vrf-mismatch`` (the SVI is in another VRF).
    User can get that information as JSON format when ``json`` keyword
    at the end of cli is presented.
 
    .. code-block:: frr
 
       tor2# show vrf vni
-      VRF                                   VNI        VxLAN IF             L3-SVI               State Rmac
-      sym_1                                 9288       vxlan21              vlan210_l3           Up    21:31:36:ff:ff:20
-      sym_2                                 9289       vxlan21              vlan210_l3           Up    21:31:36:ff:ff:20
-      sym_3                                 9290       vxlan21              vlan210_l3           Up    21:31:36:ff:ff:20
+      VRF                                   VNI        VxLAN IF             L3-SVI               State Rmac               Down Reason
+      sym_1                                 9288       vxlan21              vlan210_l3           Up    21:31:36:ff:ff:20  -
+      sym_2                                 9289       vxlan21              vlan210_l3           Up    21:31:36:ff:ff:20  -
+      sym_3                                 9290       vxlan21              vlan211_l3           Down  21:31:36:ff:ff:20  vrf-mismatch
       tor2# show vrf sym_1 vni
-      VRF                                   VNI        VxLAN IF             L3-SVI               State Rmac
-      sym_1                                 9288       vxlan21              vlan210_l3           Up    44:38:36:ff:ff:20
+      VRF                                   VNI        VxLAN IF             L3-SVI               State Rmac               Down Reason
+      sym_1                                 9288       vxlan21              vlan210_l3           Up    44:38:36:ff:ff:20  -
