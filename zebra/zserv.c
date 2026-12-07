@@ -144,6 +144,11 @@ static void zserv_event(struct zserv *client, enum zserv_event event);
  */
 void zserv_client_delete(struct zserv *client)
 {
+	/* an ended session whose buffers wait for a user's release goes then */
+	if (client->ended && !client->released) {
+		client->delete_pending = true;
+		return;
+	}
 	XFREE(MTYPE_ZSERV_CLIENT, client);
 }
 
@@ -626,22 +631,20 @@ DEFINE_HOOK(zserv_client_connect, (struct zserv *client), (client));
 DEFINE_KOOH(zserv_client_close, (struct zserv *client), (client));
 
 /*
- * Deinitialize zebra client.
+ * The session of a zebra client ends: what it set up in zebra goes, at
+ * the moment it ends. The cleanups go by protocol and instance (the RIB,
+ * the NHGs, the label chunks), so they must not wait for a later free of
+ * the object: a successor of the same protocol and instance may connect
+ * meanwhile, and its state would go with them.
  *
- * - Deregister and deinitialize related internal resources
- * - Gracefully close socket
- * - Free associated resources
- * - Free client structure
- *
- * This does *not* take any action on the struct event * fields. These are
- * managed by the owning pthread and any tasks associated with them must have
- * been stopped prior to invoking this function.
+ * - Deregister related internal resources (the client close hook)
+ * - Gracefully close socket, the routes and NHGs of a client without
+ *   graceful restart removed
+ * - A client with graceful restart goes onto the stale client list, where
+ *   its successor finds it
  */
-static void zserv_client_free(struct zserv *client)
+static void zserv_client_end(struct zserv *client)
 {
-	if (client == NULL)
-		return;
-
 	hook_call(zserv_client_close, client);
 
 	/* Close file descriptor. */
@@ -675,6 +678,38 @@ static void zserv_client_free(struct zserv *client)
 		client->sock = -1;
 	}
 
+	/*
+	 * If any instance are graceful restart enabled,
+	 * client is not deleted
+	 */
+	if (DYNAMIC_CLIENT_GR_DISABLED(client) || zebra_router_in_shutdown())
+		return;
+	/* Handle cases where client has GR instance. */
+	if (IS_ZEBRA_DEBUG_EVENT)
+		zlog_debug("%s: client %s restart enabled", __func__,
+			   zebra_route_string(client->proto));
+	if (zebra_gr_client_disconnect(client) < 0)
+		flog_err(EC_ZEBRA_GR_DISCONNECT_FAIL,
+			 "%s: GR enabled but could not handle disconnect event", __func__);
+	else
+		client->gr_stale = true;
+}
+
+/*
+ * Free a zebra client whose session ended, once no other pthread holds it.
+ *
+ * - Free associated resources
+ * - Free client structure, unless the stale client list holds it
+ *
+ * This does *not* take any action on the struct event * fields. These are
+ * managed by the owning pthread and any tasks associated with them must have
+ * been stopped prior to invoking this function.
+ */
+static void zserv_client_free(struct zserv *client)
+{
+	if (client == NULL)
+		return;
+
 	/* Free stream buffers. */
 	if (client->ibuf_work)
 		stream_free(client->ibuf_work);
@@ -703,29 +738,22 @@ static void zserv_client_free(struct zserv *client)
 		vrf_bitmap_free(&client->ridinfo[afi]);
 		vrf_bitmap_free(&client->neighinfo[afi]);
 	}
+	client->released = true;
 
-	/*
-	 * If any instance are graceful restart enabled,
-	 * client is not deleted
-	 */
-	if (DYNAMIC_CLIENT_GR_DISABLED(client) || zebra_router_in_shutdown()) {
-		if (IS_ZEBRA_DEBUG_EVENT)
-			zlog_debug("%s: Deleting client %s", __func__,
-				   zebra_route_string(client->proto));
-
-		if (zebra_router_in_shutdown())
-			zebra_gr_client_final_shutdown(client);
-
-		zserv_client_delete(client);
-	} else {
-		/* Handle cases where client has GR instance. */
-		if (IS_ZEBRA_DEBUG_EVENT)
-			zlog_debug("%s: client %s restart enabled", __func__,
-				   zebra_route_string(client->proto));
-		if (zebra_gr_client_disconnect(client) < 0)
-			flog_err(EC_ZEBRA_GR_DISCONNECT_FAIL,
-				 "%s: GR enabled but could not handle disconnect event", __func__);
+	/* graceful restart deletes a stale client, or deleted it while it was held */
+	if (client->gr_stale) {
+		if (client->delete_pending)
+			zserv_client_delete(client);
+		return;
 	}
+
+	if (IS_ZEBRA_DEBUG_EVENT)
+		zlog_debug("%s: Deleting client %s", __func__, zebra_route_string(client->proto));
+
+	if (zebra_router_in_shutdown())
+		zebra_gr_client_final_shutdown(client);
+
+	zserv_client_delete(client);
 }
 
 void zserv_close_client(struct zserv *client)
@@ -750,18 +778,26 @@ void zserv_close_client(struct zserv *client)
 	}
 
 	/*
+	 * The session ends now, also while another pthread holds the
+	 * object: it is no client any more, a lookup finds its successor.
+	 */
+	if (!client->ended) {
+		client->ended = true;
+		frr_with_mutex (&client_mutex) {
+			zserv_client_list_del(&zrouter.client_list, client);
+		}
+		zserv_client_end(client);
+	}
+
+	/*
 	 * Final check in case the client struct is in use in another
 	 * pthread: if not in-use, continue and free the client
 	 */
 	frr_with_mutex (&client_mutex) {
-		if (client->busy_count <= 0) {
-			/* remove from client list */
-			zserv_client_list_del(&zrouter.client_list, client);
-		} else {
+		if (client->busy_count > 0) {
 			/*
 			 * The client session object may be in use, although
-			 * the associated pthread is gone. Defer final
-			 * cleanup.
+			 * the associated pthread is gone. Defer freeing it.
 			 */
 			client->is_closed = true;
 			free_p = false;
@@ -1588,13 +1624,6 @@ static struct zserv *find_client_internal(uint8_t proto,
 	struct zserv *client = NULL;
 
 	frr_each (zserv_client_list, &zrouter.client_list, client) {
-		/*
-		 * A closed session listed until its last user releases it is
-		 * no client any more: its successor of the same protocol,
-		 * instance and session is.
-		 */
-		if (client->is_closed)
-			continue;
 		if (client->proto == proto && client->instance == instance &&
 		    client->session_id == session_id)
 			break;

@@ -90,6 +90,19 @@ struct zserv {
 	int busy_count;
 	bool is_closed;
 
+	/*
+	 * The session ended (zserv_close_client()): what it set up in zebra
+	 * is gone and it is no longer listed, whatever user still holds the
+	 * object. released: the object's buffers are freed. gr_stale: the
+	 * stale client list holds it, graceful restart deletes it.
+	 * delete_pending: deleted while a user held it, freed at the release.
+	 * Main pthread only.
+	 */
+	bool ended;
+	bool released;
+	bool gr_stale;
+	bool delete_pending;
+
 	/* For managing this node in the client list */
 	struct zserv_client_list_item client_list_entry;
 
@@ -370,8 +383,9 @@ extern void zserv_release_client(struct zserv *client);
 /*
  * Close a client.
  *
- * Kills a client's thread, removes the client from the client list and cleans
- * up its resources.
+ * Kills a client's thread and ends its session: the client leaves the client
+ * list and what it set up in zebra is cleaned up now. Its memory is freed
+ * once no other pthread holds it (zserv_acquire_client()).
  *
  * client
  *    the client to close
@@ -381,7 +395,8 @@ extern void zserv_close_client(struct zserv *client);
 /*
  * Free memory for a zserv client object - note that this does not
  * clean up the internal allocations associated with the zserv client,
- * this just free the struct's memory.
+ * this just free the struct's memory. An ended session that another
+ * pthread still holds is freed when it is released.
  */
 void zserv_client_delete(struct zserv *client);
 
