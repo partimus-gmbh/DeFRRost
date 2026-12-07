@@ -9817,8 +9817,10 @@ void bgp_evpn_zebra_connected(struct bgp *bgp)
 }
 
 /*
- * The local type-2 routes of vpn the new zebra did not replay, unmarked
- * only if its reads were incomplete: their absence proves nothing then.
+ * The local type-2 routes of vpn the new zebra did not replay, deleted if
+ * its reads were complete (drop). An incomplete read proves nothing: the
+ * routes keep their mark until zebra sends them (bgp_evpn_local_macip_add())
+ * or a complete read leaves them out.
  */
 static void bgp_evpn_local_type2_sweep(struct bgp *bgp, struct bgpevpn *vpn, bool drop)
 {
@@ -9830,6 +9832,8 @@ static void bgp_evpn_local_type2_sweep(struct bgp *bgp, struct bgpevpn *vpn, boo
 	struct ethaddr mac;
 	struct ipaddr ip;
 
+	if (!drop)
+		return;
 	for (uint t = 0; t < array_size(tables); t++) {
 		for (dest = bgp_table_top(tables[t]); dest; dest = bgp_route_next(dest)) {
 			pi = bgp_evpn_local_type2_path(bgp, dest);
@@ -9845,8 +9849,6 @@ static void bgp_evpn_local_type2_sweep(struct bgp *bgp, struct bgpevpn *vpn, boo
 		}
 	}
 	darr_foreach_p (stale, p) {
-		if (!drop)
-			continue;
 		if (bgp_debug_zebra(NULL))
 			zlog_debug("VNI %u: %pFX gone with the old zebra", vpn->vni, p);
 		delete_evpn_route(bgp, vpn, p);
