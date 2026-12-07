@@ -11,15 +11,18 @@
 
 #include <zebra.h>
 
+#include "frrevent.h"
 #include "jhash.h"
 #include "log.h"
 #include "memory.h"
 #include "typesafe.h"
 
+#include "bgpd/bgpd.h"
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_rd_index.h"
 
 DEFINE_MTYPE_STATIC(BGPD, BGP_RD_INDEX, "BGP RD index holder");
+DEFINE_MTYPE_STATIC(BGPD, BGP_RD_INDEX_WAITER, "BGP RD index waiter");
 
 #define RD_INDEX_WORDS ((BGP_RD_INDEX_MAX + 1) / 64)
 
@@ -44,12 +47,28 @@ static uint32_t rd_index_entry_hash(const struct rd_index_entry *e)
 DECLARE_HASH(rd_index_holders, struct rd_index_entry, item, rd_index_entry_cmp,
 	     rd_index_entry_hash);
 
+PREDECL_DLIST(rd_index_waiters);
+
+/* A holder that waits for an index: want, or any (0). */
+struct rd_index_waiter {
+	struct rd_index_waiters_item item;
+	enum bgp_rd_index_kind kind;
+	void *object;
+	uint16_t want;
+};
+
+DECLARE_DLIST(rd_index_waiters, struct rd_index_waiter, item);
+
 static struct {
 	bool inited;
 	uint64_t held[RD_INDEX_WORDS];
 	uint64_t reserved[RD_INDEX_WORDS];
+	/* the indexes a waiter of a claim waits for: no allocation takes them */
+	uint64_t wanted[RD_INDEX_WORDS];
 	struct rd_index_holders_head holders;
-	bgp_rd_index_release_fn on_release;
+	struct rd_index_waiters_head waiters;
+	bgp_rd_index_grant_fn on_grant[BGP_RD_INDEX_KIND_MAX];
+	struct event *t_grant;
 } rdx;
 
 static bool bit_test(const uint64_t *map, uint16_t index)
@@ -87,14 +106,95 @@ static void rd_index_hold(uint16_t index, enum bgp_rd_index_kind kind, const voi
 	bit_set(rdx.held, index);
 }
 
+/* The lowest index an allocation gives, 0: none. */
+static uint16_t rd_index_lowest_free(void)
+{
+	unsigned int w;
+	uint64_t taken;
+
+	for (w = 0; w < RD_INDEX_WORDS; w++) {
+		taken = rdx.held[w] | rdx.reserved[w] | rdx.wanted[w];
+		if (taken != UINT64_MAX)
+			return (uint16_t)(w * 64 + __builtin_ctzll(~taken));
+	}
+	return 0;
+}
+
+static struct rd_index_waiter *rd_index_waiter_of(const void *object)
+{
+	struct rd_index_waiter *w;
+
+	frr_each (rd_index_waiters, &rdx.waiters, w)
+		if (w->object == object)
+			return w;
+	return NULL;
+}
+
+/* w waits no longer; the index it wanted is free for allocations unless another waits for it. */
+static void rd_index_waiter_del(struct rd_index_waiter *w)
+{
+	struct rd_index_waiter *other;
+	uint16_t want = w->want;
+
+	rd_index_waiters_del(&rdx.waiters, w);
+	XFREE(MTYPE_BGP_RD_INDEX_WAITER, w);
+	if (!want)
+		return;
+	frr_each (rd_index_waiters, &rdx.waiters, other)
+		if (other->want == want)
+			return;
+	bit_clear(rdx.wanted, want);
+}
+
+static void rd_index_unwait(const void *object)
+{
+	struct rd_index_waiter *w = rd_index_waiter_of(object);
+
+	if (w)
+		rd_index_waiter_del(w);
+}
+
+/* (kind, object) waits for want (0: any), in place of what it waited for. */
+static void rd_index_wait(enum bgp_rd_index_kind kind, void *object, uint16_t want)
+{
+	struct rd_index_waiter *w = rd_index_waiter_of(object);
+
+	if (w && w->kind == kind && w->want == want)
+		return;
+	if (w)
+		rd_index_waiter_del(w);
+	w = XCALLOC(MTYPE_BGP_RD_INDEX_WAITER, sizeof(*w));
+	w->kind = kind;
+	w->object = object;
+	w->want = want;
+	rd_index_waiters_add_tail(&rdx.waiters, w);
+	if (want)
+		bit_set(rdx.wanted, want);
+}
+
+static void rd_index_grant_event(struct event *event)
+{
+	bgp_rd_index_grant();
+}
+
+/* An index may have become free for a waiter: the grant, as an event of bgpd's loop. */
+static void rd_index_wake(void)
+{
+	if (!rd_index_waiters_count(&rdx.waiters) || !bm || !bm->master)
+		return;
+	event_add_event(bm->master, rd_index_grant_event, NULL, 0, &rdx.t_grant);
+}
+
 void bgp_rd_index_init(void)
 {
 	if (rdx.inited)
 		return;
 	memset(rdx.held, 0, sizeof(rdx.held));
 	memset(rdx.reserved, 0, sizeof(rdx.reserved));
+	memset(rdx.wanted, 0, sizeof(rdx.wanted));
+	memset(rdx.on_grant, 0, sizeof(rdx.on_grant));
 	rd_index_holders_init(&rdx.holders);
-	rdx.on_release = NULL;
+	rd_index_waiters_init(&rdx.waiters);
 	/* 0 is no index: held by nobody, given to nobody */
 	bit_set(rdx.held, 0);
 	rdx.inited = true;
@@ -103,38 +203,39 @@ void bgp_rd_index_init(void)
 void bgp_rd_index_finish(void)
 {
 	struct rd_index_entry *e;
+	struct rd_index_waiter *w;
 
 	if (!rdx.inited)
 		return;
+	event_cancel(&rdx.t_grant);
 	while ((e = rd_index_holders_pop(&rdx.holders)))
 		XFREE(MTYPE_BGP_RD_INDEX, e);
 	rd_index_holders_fini(&rdx.holders);
-	rdx.on_release = NULL;
+	while ((w = rd_index_waiters_pop(&rdx.waiters)))
+		XFREE(MTYPE_BGP_RD_INDEX_WAITER, w);
+	rd_index_waiters_fini(&rdx.waiters);
+	memset(rdx.on_grant, 0, sizeof(rdx.on_grant));
 	rdx.inited = false;
 }
 
-bool bgp_rd_index_alloc(uint16_t *index, enum bgp_rd_index_kind kind, const void *object)
+bool bgp_rd_index_alloc(uint16_t *index, enum bgp_rd_index_kind kind, void *object)
 {
-	unsigned int w;
-
 	assert(rdx.inited);
-	for (w = 0; w < RD_INDEX_WORDS; w++) {
-		uint64_t taken = rdx.held[w] | rdx.reserved[w];
-
-		if (taken == UINT64_MAX)
-			continue;
-		*index = (uint16_t)(w * 64 + __builtin_ctzll(~taken));
+	*index = rd_index_lowest_free();
+	if (*index) {
 		rd_index_hold(*index, kind, object, true);
+		rd_index_unwait(object);
 		return true;
 	}
 
-	*index = 0;
-	zlog_warn("RD index: none left for a holder of kind %d, it derives no auto RD", kind);
+	rd_index_wait(kind, object, 0);
+	zlog_warn("RD index: none left for a holder of kind %d, it derives no auto RD and waits for one",
+		  kind);
 	return false;
 }
 
 const struct bgp_rd_index_holder *bgp_rd_index_claim(uint16_t index, enum bgp_rd_index_kind kind,
-						     const void *object)
+						     void *object)
 {
 	struct rd_index_entry *e;
 
@@ -142,12 +243,13 @@ const struct bgp_rd_index_holder *bgp_rd_index_claim(uint16_t index, enum bgp_rd
 	if (index == 0)
 		return NULL;
 	e = rd_index_find(index);
-	if (e) {
-		if (e->holder.object == object)
-			return NULL;
+	if (e && e->holder.object != object) {
+		rd_index_wait(kind, object, index);
 		return &e->holder;
 	}
-	rd_index_hold(index, kind, object, false);
+	if (!e)
+		rd_index_hold(index, kind, object, false);
+	rd_index_unwait(object);
 	return NULL;
 }
 
@@ -156,7 +258,10 @@ void bgp_rd_index_release(uint16_t index, const void *object)
 	struct rd_index_entry *e;
 
 	/* a holder freed after bgp_rd_index_finish() at shutdown */
-	if (index == 0 || !rdx.inited)
+	if (!rdx.inited)
+		return;
+	rd_index_unwait(object);
+	if (index == 0)
 		return;
 	e = rd_index_find(index);
 	if (!e || e->holder.object != object)
@@ -164,9 +269,7 @@ void bgp_rd_index_release(uint16_t index, const void *object)
 	rd_index_holders_del(&rdx.holders, e);
 	XFREE(MTYPE_BGP_RD_INDEX, e);
 	bit_clear(rdx.held, index);
-
-	if (bit_test(rdx.reserved, index) && rdx.on_release)
-		rdx.on_release(index);
+	rd_index_wake();
 }
 
 const struct bgp_rd_index_holder *bgp_rd_index_holder(uint16_t index)
@@ -179,9 +282,20 @@ const struct bgp_rd_index_holder *bgp_rd_index_holder(uint16_t index)
 	return e ? &e->holder : NULL;
 }
 
+bool bgp_rd_index_waiting(const void *object, uint16_t *index)
+{
+	struct rd_index_waiter *w = rdx.inited ? rd_index_waiter_of(object) : NULL;
+
+	if (index)
+		*index = w ? w->want : 0;
+	return w != NULL;
+}
+
 void bgp_rd_index_reserve_begin(void)
 {
 	memset(rdx.reserved, 0, sizeof(rdx.reserved));
+	/* what the reservations kept from the waiters of any index may be free now */
+	rd_index_wake();
 }
 
 const struct bgp_rd_index_holder *bgp_rd_index_reserve(uint16_t index)
@@ -197,7 +311,57 @@ bool bgp_rd_index_reserved(uint16_t index)
 	return index != 0 && bit_test(rdx.reserved, index);
 }
 
-void bgp_rd_index_on_release(bgp_rd_index_release_fn fn)
+void bgp_rd_index_on_grant(enum bgp_rd_index_kind kind, bgp_rd_index_grant_fn fn)
 {
-	rdx.on_release = fn;
+	if (kind > 0 && kind < BGP_RD_INDEX_KIND_MAX)
+		rdx.on_grant[kind] = fn;
+}
+
+/*
+ * The first waiter that can get an index now, with that index; NULL: none.
+ * A waiter for one index gets it when nobody holds it; a waiter for any the
+ * lowest index an allocation gives.
+ */
+static struct rd_index_waiter *rd_index_next_grant(uint16_t *index)
+{
+	struct rd_index_waiter *w;
+	uint16_t lowest = rd_index_lowest_free();
+
+	frr_each (rd_index_waiters, &rdx.waiters, w) {
+		if (!rdx.on_grant[w->kind])
+			continue;
+		if (w->want && !bit_test(rdx.held, w->want)) {
+			*index = w->want;
+			return w;
+		}
+		if (!w->want && lowest) {
+			*index = lowest;
+			return w;
+		}
+	}
+	return NULL;
+}
+
+void bgp_rd_index_grant(void)
+{
+	struct rd_index_waiter *w;
+	enum bgp_rd_index_kind kind;
+	uint16_t index = 0;
+	void *object;
+	bool dynamic;
+
+	if (!rdx.inited)
+		return;
+	/*
+	 * One waiter at a time: its kind's grant function may allocate,
+	 * claim, release or end other waits.
+	 */
+	while ((w = rd_index_next_grant(&index))) {
+		kind = w->kind;
+		object = w->object;
+		dynamic = !w->want;
+		rd_index_waiter_del(w);
+		rd_index_hold(index, kind, object, dynamic);
+		rdx.on_grant[kind](object, index);
+	}
 }

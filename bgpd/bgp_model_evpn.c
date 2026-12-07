@@ -207,7 +207,7 @@ static struct {
 	 * answers a request it replaced.
 	 */
 	uint32_t replay_all;
-	/* the retry of blocked objects after a release of an index */
+	/* the retry of blocked objects after one got the index it waited for */
 	struct event *t_retry;
 } mevpn;
 
@@ -381,17 +381,6 @@ static void mevpn_evaluate(struct mevpn_bd *bd, bool retry)
 /* the RD indexes                                                     */
 /* ------------------------------------------------------------------ */
 
-/* The IP-VRF that is object, NULL if it is none. */
-static const struct mevpn_ipvrf *mevpn_ipvrf_of_claim(const void *object)
-{
-	struct mevpn_ipvrf *ip;
-
-	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip)
-		if ((const void *)ip == object)
-			return ip;
-	return NULL;
-}
-
 static const char *mevpn_holder_text(const struct bgp_rd_index_holder *h, char *buf, size_t size)
 {
 	const struct mevpn_ipvrf *ip;
@@ -409,13 +398,15 @@ static const char *mevpn_holder_text(const struct bgp_rd_index_holder *h, char *
 		snprintfrr(buf, size, "an ES fragment");
 		break;
 	case BGP_RD_INDEX_TREE:
-		ip = mevpn_ipvrf_of_claim(h->object);
-		if (ip) {
-			snprintfrr(buf, size, "the IP-VRF of l3vpn %s", ip->l3vpn);
-			break;
-		}
 		other = h->object;
 		snprintfrr(buf, size, "l3vpn %s vpls %s", other->l3vpn, other->vpls);
+		break;
+	case BGP_RD_INDEX_TREE_IPVRF:
+		ip = h->object;
+		snprintfrr(buf, size, "the IP-VRF of l3vpn %s", ip->l3vpn);
+		break;
+	case BGP_RD_INDEX_KIND_MAX:
+		snprintfrr(buf, size, "an unknown holder");
 		break;
 	}
 	return buf;
@@ -444,32 +435,40 @@ static uint16_t mevpn_index_of(const struct mevpn_bd *bd, struct in_addr router_
 	return mevpn_rd_index_of(bd->rd_auto, bd->want_index, &bd->prd, router_id);
 }
 
-/* bd gives its index back. */
+/* bd gives its index back, and waits for none. */
 static void mevpn_claim_release(struct mevpn_bd *bd)
 {
 	uint16_t index = bd->claim;
 
-	if (!index)
-		return;
 	bd->claim = 0;
 	bgp_rd_index_release(index, bd);
 }
 
+/* ip gives its index back, and waits for none. */
+static void mevpn_ipvrf_claim_release(struct mevpn_ipvrf *ip)
+{
+	uint16_t index = ip->claim;
+
+	ip->claim = 0;
+	bgp_rd_index_release(index, ip);
+}
+
 /*
  * object claims want for its claim; false: another holder has it, its RD
- * and the holder written into crd and holder_text. A bridge domain and an
- * IP-VRF alike.
+ * and the holder written into crd and holder_text, and object waits for
+ * it in the index owner (its grant: mevpn_bd_index_granted(),
+ * mevpn_ipvrf_index_granted()). A bridge domain and an IP-VRF alike.
  */
-static bool mevpn_claim_take_of(const void *object, uint16_t want, uint16_t *claim,
-				struct in_addr router_id, char *crd, size_t crd_size,
-				char *holder_text, size_t holder_size)
+static bool mevpn_claim_take_of(void *object, enum bgp_rd_index_kind kind, uint16_t want,
+				uint16_t *claim, struct in_addr router_id, char *crd,
+				size_t crd_size, char *holder_text, size_t holder_size)
 {
 	const struct bgp_rd_index_holder *holder;
 	struct prefix_rd prd;
 
 	if (!want || *claim == want)
 		return true;
-	holder = bgp_rd_index_claim(want, BGP_RD_INDEX_TREE, object);
+	holder = bgp_rd_index_claim(want, kind, object);
 	if (!holder) {
 		*claim = want;
 		crd[0] = '\0';
@@ -485,8 +484,8 @@ static bool mevpn_claim_take_of(const void *object, uint16_t want, uint16_t *cla
 /* bd claims want_index; false: another holder has it (shown). */
 static bool mevpn_claim_take(struct mevpn_bd *bd, struct in_addr router_id)
 {
-	return mevpn_claim_take_of(bd, bd->want_index, &bd->claim, router_id, bd->conflict_rd,
-				   sizeof(bd->conflict_rd), bd->conflict_holder,
+	return mevpn_claim_take_of(bd, BGP_RD_INDEX_TREE, bd->want_index, &bd->claim, router_id,
+				   bd->conflict_rd, sizeof(bd->conflict_rd), bd->conflict_holder,
 				   sizeof(bd->conflict_holder));
 }
 
@@ -494,11 +493,12 @@ static bool mevpn_claim_take(struct mevpn_bd *bd, struct in_addr router_id)
  * The claims of every object to the indexes their RDs use now: first
  * every claim that changes is given back (a swap of indexes between two
  * objects never meets itself), then each object claims (an object whose
- * index another holder has is blocked). An auto RD's VNI takes the claim
- * as its rd_id, from which bgp_evpn_derive_auto_rd() derives it.
- * The IP-VRFs in the same two rounds: an index that moves between a bridge
- * domain and an IP-VRF is released first. An IP-VRF's auto RD reads its
- * claim (bgp_model_evpn_vrf_rd_index()).
+ * index another holder has is blocked, and waits for it). An auto RD's
+ * VNI takes the claim as its rd_id, from which bgp_evpn_derive_auto_rd()
+ * derives it. The IP-VRFs in the same two rounds: an index that moves
+ * between a bridge domain and an IP-VRF is released first. An IP-VRF's
+ * auto RD reads its claim (bgp_model_evpn_vrf_rd_index()). A blocked
+ * object's wait is given up and taken again, for the index it wants now.
  */
 static void mevpn_claims(struct bgp *base)
 {
@@ -510,23 +510,21 @@ static void mevpn_claims(struct bgp *base)
 		/* a configured RD reserves its index while it is router-id:index */
 		if (!bd->rd_auto)
 			bd->want_index = mevpn_index_of(bd, router_id);
-		if (bd->claim && bd->claim != bd->want_index)
+		if (bd->claim != bd->want_index)
 			mevpn_claim_release(bd);
 	}
 	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip) {
 		if (!ip->rd_auto)
 			ip->want_index = mevpn_rd_index_of(false, 0, &ip->prd, router_id);
-		if (ip->claim && ip->claim != ip->want_index) {
-			bgp_rd_index_release(ip->claim, ip);
-			ip->claim = 0;
-		}
+		if (ip->claim != ip->want_index)
+			mevpn_ipvrf_claim_release(ip);
 	}
 	frr_each (mevpn_bds, &mevpn.bds, bd)
 		mevpn_claim_take(bd, router_id);
 	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip)
-		mevpn_claim_take_of(ip, ip->want_index, &ip->claim, router_id, ip->conflict_rd,
-				    sizeof(ip->conflict_rd), ip->conflict_holder,
-				    sizeof(ip->conflict_holder));
+		mevpn_claim_take_of(ip, BGP_RD_INDEX_TREE_IPVRF, ip->want_index, &ip->claim,
+				    router_id, ip->conflict_rd, sizeof(ip->conflict_rd),
+				    ip->conflict_holder, sizeof(ip->conflict_holder));
 }
 
 /*
@@ -711,12 +709,28 @@ static void mevpn_retry(struct event *event)
 			mevpn_ipvrf_request(ip);
 }
 
-/* A reserved index was released (bgp_rd_index_on_release()): retry, as an event. */
-static void mevpn_index_released(uint16_t index)
+/*
+ * A bridge domain or an IP-VRF that waited got the index it claimed
+ * (bgp_rd_index.h): it holds it from now, so an end of the object before
+ * the retry gives it back; the retry, an event, publishes it. A grant of
+ * an index the object no longer wants is given back at the retry's claims.
+ */
+static void mevpn_bd_index_granted(void *object, uint16_t index)
 {
-	if (!mevpn.on || !bm || !bm->master)
-		return;
-	event_add_event(bm->master, mevpn_retry, NULL, 0, &mevpn.t_retry);
+	struct mevpn_bd *bd = object;
+
+	bd->claim = index;
+	if (bm && bm->master)
+		event_add_event(bm->master, mevpn_retry, NULL, 0, &mevpn.t_retry);
+}
+
+static void mevpn_ipvrf_index_granted(void *object, uint16_t index)
+{
+	struct mevpn_ipvrf *ip = object;
+
+	ip->claim = index;
+	if (bm && bm->master)
+		event_add_event(bm->master, mevpn_retry, NULL, 0, &mevpn.t_retry);
 }
 
 static void mevpn_init(void)
@@ -725,7 +739,8 @@ static void mevpn_init(void)
 		return;
 	mevpn_bds_init(&mevpn.bds);
 	mevpn_ipvrfs_init(&mevpn_ipvrfs_list);
-	bgp_rd_index_on_release(mevpn_index_released);
+	bgp_rd_index_on_grant(BGP_RD_INDEX_TREE, mevpn_bd_index_granted);
+	bgp_rd_index_on_grant(BGP_RD_INDEX_TREE_IPVRF, mevpn_ipvrf_index_granted);
 	mevpn.inited = true;
 }
 
@@ -1366,9 +1381,7 @@ static void mevpn_ipvrf_retire(struct mevpn_ipvrf *ip)
 	struct bgp *bgp_vrf = mevpn_ipvrf_instance(ip);
 
 	mevpn_ipvrf_unpublish(ip);
-	if (ip->claim)
-		bgp_rd_index_release(ip->claim, ip);
-	ip->claim = 0;
+	mevpn_ipvrf_claim_release(ip);
 	mevpn_ipvrfs_del(&mevpn_ipvrfs_list, ip);
 	if (bgp_vrf)
 		mevpn_ipvrf_settings_apply(bgp_vrf, NULL, NULL, NULL);
@@ -1680,15 +1693,15 @@ void bgp_model_evpn_terminate(void)
 	if (!mevpn.inited)
 		return;
 	event_cancel(&mevpn.t_retry);
-	bgp_rd_index_on_release(NULL);
+	bgp_rd_index_on_grant(BGP_RD_INDEX_TREE, NULL);
+	bgp_rd_index_on_grant(BGP_RD_INDEX_TREE_IPVRF, NULL);
 	while ((bd = mevpn_bds_pop(&mevpn.bds))) {
 		mevpn_claim_release(bd);
 		XFREE(MTYPE_BGP_MODEL_EVPN_BD, bd);
 	}
 	mevpn_bds_fini(&mevpn.bds);
 	while ((ip = mevpn_ipvrfs_pop(&mevpn_ipvrfs_list))) {
-		if (ip->claim)
-			bgp_rd_index_release(ip->claim, ip);
+		mevpn_ipvrf_claim_release(ip);
 		XFREE(MTYPE_BGP_MODEL_EVPN_IPVRF, ip);
 	}
 	mevpn_ipvrfs_fini(&mevpn_ipvrfs_list);

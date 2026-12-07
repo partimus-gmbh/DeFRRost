@@ -1076,6 +1076,9 @@ static void rd_index_zero_case(void)
 	configure("no router bgp 65001 vrf PURPLE", NULL, NULL);
 	for (i = 0; i < n; i++)
 		bgp_rd_index_release(rd_held[i], &rd_holders[i]);
+	/* the allocation that failed left its holder waiting for any index */
+	if (n < array_size(rd_holders))
+		bgp_rd_index_release(0, &rd_holders[n]);
 }
 
 /*
