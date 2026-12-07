@@ -157,8 +157,9 @@ extern void bgp_model_evpn_replay_done(uint8_t scope, vni_t vni, uint32_t id);
  * zebra ended a full replay (scope all) with ready and the request's id:
  * true when bgpd takes it (the SYNC, then the sweep); false
  * for a "not ready" answer (zebra keeps the request and replays when its
- * EVPN goes on), and for the DONE of a request a later one replaced (the
- * later one's DONE follows).
+ * EVPN goes on), and for the DONE of a request a later one replaced or of
+ * a read nobody asked for (id 0) while a request is out (that request's
+ * DONE follows).
  */
 extern bool bgp_model_evpn_replay_all_done(uint8_t ready, uint32_t id);
 
