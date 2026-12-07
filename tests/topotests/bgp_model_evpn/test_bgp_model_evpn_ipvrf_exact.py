@@ -314,17 +314,17 @@ def ecoms(path):
     return path.get("extendedCommunity", {}).get("string", "").split()
 
 
-def rt5_ecoms(tgen, net, rd, want, gone=()):
-    "A check: r1's RT-5 of net under rd at r2 carries each of want, none of gone."
+def rt5_rts(tgen, net, rd, want):
+    "A check: r1's RT-5 of net under rd at r2 carries exactly the route targets want."
 
     def check():
         paths = paths_of(tgen, "prefix", rd, rt5(net))
         if not paths:
             return "no RT-5 of %s under %s" % (net, rd)
-        got = ecoms(paths[0])
-        if all(c in got for c in want) and not any(c in got for c in gone):
+        got = sorted(c for c in ecoms(paths[0]) if c.startswith("RT:"))
+        if got == sorted(want):
             return None
-        return "RT-5 of %s under %s: %s" % (net, rd, got)
+        return "RT-5 of %s under %s: route targets %s" % (net, rd, got)
 
     return check
 
@@ -606,7 +606,8 @@ def test_type5_off_and_a_network_added_in_one_commit(tgen):
 
 def test_route_target_list_changed(tgen):
     """RED's export route targets 901 and 902 become 902 and 903: r2
-    receives RED's subnet once, with the final set."""
+    receives RED's subnet once, with exactly the final set (the automatic
+    route target stays out while manual ones are set)."""
     r1 = tgen.gears["r1"]
 
     def rts(*numbers):
@@ -615,15 +616,13 @@ def test_route_target_list_changed(tgen):
 
     put(r1, services(red(evpn=dict(advertise(), **rts(901, 902)))))
     expect(
-        rt5_ecoms(tgen, RED_NET, RED_AUTO, ["RT:65000:901", "RT:65000:902"]),
+        rt5_rts(tgen, RED_NET, RED_AUTO, ["RT:65000:901", "RT:65000:902"]),
         "the first set at r2",
     )
     at = stream_start(tgen)
     put(r1, services(red(evpn=dict(advertise(), **rts(902, 903)))))
     expect(
-        rt5_ecoms(
-            tgen, RED_NET, RED_AUTO, ["RT:65000:902", "RT:65000:903"], ["RT:65000:901"]
-        ),
+        rt5_rts(tgen, RED_NET, RED_AUTO, ["RT:65000:902", "RT:65000:903"]),
         "the final set at r2",
     )
     lines = stream_end(tgen, at)
@@ -692,22 +691,33 @@ def h1_routes(tgen):
 
 def rt2_form(tgen, symmetric):
     """A check: h1's MAC/IP route at r2 carries the L3VNI as its second
-    label and r1's Router's MAC (symmetric), or neither; the MAC-only route
-    never does."""
+    label, r1's Router's MAC (RED's SVI br4001) and RED's route target
+    65000:4001 next to bd100's 65000:100 (symmetric), or bd100's alone
+    without a Router's MAC; the MAC-only route carries bd100's alone,
+    always."""
+    rmac = "Rmac:" + tgen.gears["r1"].run("cat /sys/class/net/br4001/address").strip()
+
+    def form(path):
+        got = ecoms(path)
+        return (
+            path.get("vni"),
+            sorted(c for c in got if c.startswith("RT:")),
+            [c for c in got if c.startswith("Rmac:")],
+        )
 
     def check():
         mac_only, mac_ip = h1_routes(tgen)
         if not mac_only or not mac_ip:
             return "h1's routes at r2: %s %s" % (mac_only, mac_ip)
-        if mac_only.get("vni") != "100" or any(
-            c.startswith("Rmac:") for c in ecoms(mac_only)
-        ):
-            return "MAC-only route: %s %s" % (mac_only.get("vni"), ecoms(mac_only))
-        rmac = any(c.startswith("Rmac:") for c in ecoms(mac_ip))
-        want = "100/4001" if symmetric else "100"
-        if mac_ip.get("vni") == want and rmac == symmetric:
+        if form(mac_only) != ("100", ["RT:65000:100"], []):
+            return "MAC-only route: %s" % (form(mac_only),)
+        if symmetric:
+            want = ("100/4001", ["RT:65000:100", "RT:65000:4001"], [rmac])
+        else:
+            want = ("100", ["RT:65000:100"], [])
+        if form(mac_ip) == want:
             return None
-        return "MAC/IP route: %s %s" % (mac_ip.get("vni"), ecoms(mac_ip))
+        return "MAC/IP route: %s, not %s" % (form(mac_ip), want)
 
     return check
 
