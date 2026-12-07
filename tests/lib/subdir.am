@@ -209,6 +209,17 @@ EXTRA_DIST += \
 	# end
 
 
+check_PROGRAMS += tests/lib/northbound/test_yang_xpathf
+tests_lib_northbound_test_yang_xpathf_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_yang_xpathf_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_yang_xpathf_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_northbound_test_yang_xpathf_SOURCES = tests/lib/northbound/test_yang_xpathf.c
+EXTRA_DIST += \
+	tests/lib/northbound/test_yang_xpathf.py \
+	tests/lib/northbound/test_yang_xpathf.refout \
+	# end
+
+
 check_PROGRAMS += tests/lib/test_assert
 tests_lib_test_assert_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_assert_CPPFLAGS = $(TESTS_CPPFLAGS)
