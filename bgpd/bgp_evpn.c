@@ -951,7 +951,8 @@ static void bgp_evpn_get_rmac_nexthop(struct bgpevpn *vpn,
 	struct bgp *bgp_vrf = vpn->bgp_vrf;
 
 	bgp_attr_set_rmac(attr, &(struct ethaddr){ 0 });
-	if (!bgp_vrf)
+	/* an IP-VRF without its L3VNI gives a route none of its attributes */
+	if (!bgpevpn_get_l3vni(vpn))
 		return;
 
 	if (p->prefix.route_type != BGP_EVPN_MAC_IP_ROUTE)
@@ -9466,6 +9467,7 @@ int bgp_evpn_local_l3vni_del(vni_t l3vni, vrf_id_t vrf_id)
 	struct listnode *node = NULL;
 	struct listnode *next = NULL;
 	struct bgpevpn *vpn = NULL;
+	struct list *unlinked;
 
 	bgp_vrf = bgp_lookup_by_vrf_id(vrf_id);
 	if (!bgp_vrf) {
@@ -9533,17 +9535,23 @@ int bgp_evpn_local_l3vni_del(vni_t l3vni, vrf_id_t vrf_id)
 	bgp_evpn_vrf_regenerate_effective_import_rts(bgp_vrf);
 	bgp_evpn_vrf_regenerate_effective_export_rts(bgp_vrf);
 
-	/* update all corresponding local mac-ip routes, they lose the L3VNI's
-	 * label and communities with l3vni 0
+	/*
+	 * The L2VNIs that point to this instance are unlinked, then their
+	 * local MAC/IP routes built again: unlinked, a route reads nothing
+	 * of the IP-VRF (no L3VNI label and communities, no Router's MAC, no
+	 * primary next hop), as at a start without the L3VNI. Built before
+	 * the unlink, a route would still read the IP-VRF's primary IP and
+	 * MAC. Also under prefix-routes-only: the SVI's route takes the
+	 * primary next hop there too.
 	 */
-	if (!CHECK_FLAG(bgp_vrf->vrf_flags, BGP_VRF_L3VNI_PREFIX_ROUTES_ONLY)) {
-		for (ALL_LIST_ELEMENTS_RO(bgp_vrf->l2vnis, node, vpn))
-			update_routes_for_vni(bgp_evpn, vpn);
-	}
-
-	/* If any L2VNIs point to this instance, unlink them. */
-	for (ALL_LIST_ELEMENTS(bgp_vrf->l2vnis, node, next, vpn))
+	unlinked = list_new();
+	for (ALL_LIST_ELEMENTS(bgp_vrf->l2vnis, node, next, vpn)) {
 		bgpevpn_unlink_from_l3vni(vpn);
+		listnode_add(unlinked, vpn);
+	}
+	for (ALL_LIST_ELEMENTS_RO(unlinked, node, vpn))
+		update_routes_for_vni(bgp_evpn, vpn);
+	list_delete(&unlinked);
 
 	UNSET_FLAG(bgp_vrf->vrf_flags, BGP_VRF_L3VNI_PREFIX_ROUTES_ONLY);
 
