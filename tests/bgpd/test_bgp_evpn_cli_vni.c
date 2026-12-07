@@ -306,6 +306,16 @@ static void seq_export(struct bgp *bgp, struct bgpevpn *vpn, bool live)
 }
 
 /*
+ * The calls of a change of the export configuration of vpn in bgp that
+ * leaves its effective export route targets as they are: the set is
+ * computed again, the routes stay as they are.
+ */
+static void seq_export_kept(struct bgp *bgp, struct bgpevpn *vpn)
+{
+	seq_add("bgp_evpn_l2vni_regenerate_effective_export_rts", bgp, (uintptr_t)vpn, 0);
+}
+
+/*
  * The calls of one change of both sides of a live vpn in bgp, one
  * transition: release the imports, bind import and
  * export, install, then update the local routes.
@@ -1110,7 +1120,7 @@ static void autort_case(void)
 	static const uint64_t due_both[] = { 0, 0, 0x02, 0x02, 0x02, 0x22, 0x22 };
 	static const uint64_t due_export[] = { 0x12, 0x12 };
 	static const uint64_t due_no_import[] = { 0x12, 0x12, 0x10, 0x10, 0x10 };
-	static const uint64_t due_no_export[] = { 0, 0 };
+	static const uint64_t due_no_export[] = { 0 };
 
 	seq_start();
 	seq_import(def, vni100, true);
@@ -1137,8 +1147,12 @@ static void autort_case(void)
 	autort_one("no auto-route-target both add-never", due_no_import,
 		   "both, the mode of import, live");
 
+	/*
+	 * export add-always to the default without a manual export route
+	 * target: the auto route target is in effect before and after
+	 */
 	seq_start();
-	seq_export(def, vni100, true);
+	seq_export_kept(def, vni100);
 	autort_one("no auto-route-target", due_no_export, "without a direction, export set, live");
 
 	vni_refused(INST_DEF, VNI_DEF, "no auto-route-target", CMD_WARNING,
