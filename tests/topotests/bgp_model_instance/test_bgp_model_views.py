@@ -12,7 +12,7 @@ r1 runs bgpd --model. A view is made, changed and ended by commits of
 `router bgp AS [view NAME]` line to its `exit`, and from the classic
 `show bgp views` and `show ip bgp view NAME json`.
 
-r1 has a Linux VRF "red", whose name a view cannot take.
+r1 has a Linux VRF "red": a view of its name runs in the default VRF.
 
 Routes in a view are not tested: the model has no neighbors yet.
 """
@@ -20,7 +20,7 @@ Routes in a view are not tested: the model has no neighbors yet.
 import json
 
 import pytest
-from lib.mgmt_edit import datastore, edit_ok, edit_refused, vtysh_lines
+from lib.mgmt_edit import edit_ok, edit_refused
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
@@ -397,44 +397,21 @@ def test_a_reserved_view_name_is_refused(tgen, name, message):
     )
 
 
-def commit_status(router, op, xpath, data):
-    "An edit committed in an exclusive session: vtysh's exit status and output."
-    line = "edit %s %s %s" % (op, xpath, json.dumps(data, separators=(",", ":")))
-    return vtysh_lines(
-        router, ["/!md-cli", "edit-config exclusive", line, "commit", "quit-config"]
-    )
-
-
-VRF_NAME_TAKEN = "The view red takes the name of a VRF"
-
-
-@retry(retry_timeout=30)
-def wait_vrf_known(router):
-    """bgpd refuses a view named as the VRF red once zebra has told it of
-    the VRF; a commit that bgpd took before that is taken back."""
-    _, out = commit_status(router, "merge", BGP, view_as("red", 65030))
-    if VRF_NAME_TAKEN in out:
-        return None
-    running = datastore(router, "running", BGP).get(MODULE, {})
-    if any(entry.get("name") == "red" for entry in running.get("view", [])):
-        edit_ok(router, "remove", VIEW % "red")
-    return "a view named red was not refused: %s" % out
-
-
-def test_the_name_of_a_vrf_is_refused(tgen):
+def test_a_view_named_as_a_vrf_runs_in_the_default_vrf(tgen):
+    """The view red is made while r1 has the VRF red: it runs in the
+    default VRF, as a view does whose VRF of the same name appears later
+    (test_bgp_model_views_vrf.py). It ends again."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    assert wait_vrf_known(r1) is None
-    edit_refused(
-        r1,
-        "merge",
-        BGP,
-        view_as("red", 65030),
-        VRF_NAME_TAKEN,
-        BGP,
-        unchanged=unchanged_instances(r1),
-    )
+    edit_ok(r1, "merge", BGP, view_as("red", 65030))
+    views = {"v1": 65010, "v2": 65020, "red": 65030}
+    assert wait_instances(r1, 65001, views) is None
+    table = show_json(r1, "show ip bgp view red json")
+    assert table.get("vrfId") == 0, table
+    assert table.get("vrfName") == "red", table
+    edit_ok(r1, "delete", VIEW % "red")
+    assert wait_instances(r1, 65001, {"v1": 65010, "v2": 65020}) is None
 
 
 # What the base instance is refused, refused of a view: the JSON of the
