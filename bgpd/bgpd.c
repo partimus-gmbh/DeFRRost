@@ -5294,6 +5294,12 @@ int bgp_delete(struct bgp *bgp)
 
 	bgp_soft_reconfig_table_task_cancel(bgp, NULL, NULL);
 
+	/*
+	 * Modules see the instance while it is whole: BMP sends its Peer Down
+	 * with the peer distinguisher (RD) its Peer Up carried.
+	 */
+	hook_call(bgp_inst_delete, bgp);
+
 	/* make sure we withdraw any exported routes */
 	vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, bgp_default, bgp);
 	vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP6, bgp_default, bgp);
@@ -5350,8 +5356,6 @@ int bgp_delete(struct bgp *bgp)
 		bgp_vpn_label_wait_flush(bgp, afi);
 		UNSET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_LABEL_AUTO);
 	}
-
-	hook_call(bgp_inst_delete, bgp);
 
 	FOREACH_AFI_SAFI (afi, safi)
 		event_cancel(&bgp->t_revalidate[afi][safi]);
