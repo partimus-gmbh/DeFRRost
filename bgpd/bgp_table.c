@@ -225,21 +225,31 @@ static bool bgp_rd_tables_end(const struct bgp *bgp)
  * its RD's node (a BMP sync position, a walk that goes on in a later
  * event). Such an RD stays until its table empties again or the instance
  * ends. An event of its own: a walker of an RD's table may empty it and
- * still read the table or the RD's node before it moves on.
+ * still read the table or the RD's node before it moves on. One event
+ * takes at most BGP_RD_TABLES_RELEASE_MAX tables and schedules itself
+ * again for the rest, so that a bulk withdrawal does not hold up the
+ * events behind it.
  */
 static void bgp_rd_tables_release(struct event *event)
 {
 	struct bgp *bgp = EVENT_ARG(event);
 	struct bgp_table *table;
 	struct bgp_dest *pdest;
+	unsigned int taken;
 
-	while ((table = bgp_emptied_rd_tables_pop(&bgp->emptied_rd_tables))) {
+	for (taken = 0; taken < BGP_RD_TABLES_RELEASE_MAX; taken++) {
+		table = bgp_emptied_rd_tables_pop(&bgp->emptied_rd_tables);
+		if (!table)
+			return;
 		pdest = table->rd_dest;
 		if (pdest && !route_table_count(table->route_table) &&
 		    bgp_dest_get_lock_count(pdest) == 1)
 			bgp_dest_table_detach(pdest);
 		bgp_table_unlock(table);
 	}
+	if (bgp_emptied_rd_tables_count(&bgp->emptied_rd_tables))
+		event_add_event(bm->master, bgp_rd_tables_release, bgp, 0,
+				&bgp->t_emptied_rd_tables);
 }
 
 /*
