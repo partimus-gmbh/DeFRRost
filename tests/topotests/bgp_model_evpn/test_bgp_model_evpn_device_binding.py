@@ -23,6 +23,8 @@ while the SVI its device leads to is in its VRF.
   MAC-VLAN brings the L3VNI up with the MAC-VLAN's MAC.
 - On a VLAN-aware bridge, the removal of a second device's mapping of an
   L2VNI's VLAN keeps the first device's access VLAN.
+- A MAC-VLAN of the L3VNI's SVI in another VRF gives no router MAC, neither
+  when it comes up nor when the one in use goes down.
 - A device that leaves its bridge, which stays up with another port, takes
   its L3VNI down for no-bridge: a later IP-VRF replay sends bgpd no L3VNI
   add. Moved to a bridge without an SVI up, the L3VNI is withdrawn.
@@ -53,6 +55,7 @@ BGP = "/frr-bgp:bgp"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 MAC_V0 = "00:00:5e:00:01:01"
 MAC_V1 = "00:00:5e:00:01:02"
+MAC_V2 = "00:00:5e:00:01:03"
 AMBIGUOUS = "VNI 4001 of interface vxlan4001b is bound to vxlan4001 already: ambiguous"
 VRF_MISMATCH = "L3VNI 4001 of VRF RED is down: its SVI br4001 is in VRF BLUE"
 
@@ -464,6 +467,36 @@ def test_device_moved_to_a_bridge_without_svi(tgen):
         lambda: check_l3vni(r1, state="Up", sviIntf="br4001", bridge="br4001"),
         "L3VNI up in br4001",
     )
+
+
+def link_mac(router, name):
+    "The MAC address of the kernel device name."
+    return json.loads(router.cmd_raises("ip -j link show %s" % name))[0]["address"]
+
+
+def test_macvlan_of_another_vrf_gives_no_router_mac(tgen):
+    """br4001-v2 on br4001 is in BLUE: up, the router MAC stays v0's. v0
+    goes down: the router MAC is br4001's, not v2's. v0 up again: v0's."""
+    r1 = tgen.gears["r1"]
+    expect(lambda: check_l3vni(r1, state="Up", routerMac=MAC_V0), "router MAC v0")
+    r1.cmd_raises(
+        "ip link add link br4001 name br4001-v2 address %s type macvlan mode private"
+        % MAC_V2
+    )
+    r1.cmd_raises("ip link set br4001-v2 master BLUE")
+    r1.cmd_raises("ip link set br4001-v2 up")
+    kernel_marker(r1, "markv2")
+    assert check_l3vni(r1, state="Up", routerMac=MAC_V0) is None, l3vni(r1)
+
+    svi_mac = link_mac(r1, "br4001")
+    r1.cmd_raises("ip link set br4001-v0 down")
+    expect(
+        lambda: check_l3vni(r1, state="Up", routerMac=svi_mac),
+        "router MAC br4001's",
+    )
+    r1.cmd_raises("ip link set br4001-v0 up")
+    expect(lambda: check_l3vni(r1, state="Up", routerMac=MAC_V0), "router MAC v0")
+    r1.cmd_raises("ip link del br4001-v2")
 
 
 def test_memory_leaks(tgen):
