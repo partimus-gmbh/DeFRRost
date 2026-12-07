@@ -470,8 +470,23 @@ done:
 		return ZNS_WALK_CONTINUE;
 
 	zevpn = zebra_evpn_lookup(vni_id);
-	in_param->zevpn = zevpn;
+	/* the EVPN of its bound device only, a second one reaches none */
+	in_param->zevpn = zevpn && zevpn->vxlan_if == tmp_if ? zevpn : NULL;
 	return ZNS_WALK_STOP;
+}
+
+/*
+ * The EVPN of vni reached from the bridge br_if and its VLAN vid, through
+ * its bound device only (zebra_vxlan_bound_via()).
+ */
+static struct zebra_evpn *zebra_evpn_bridge_vlan_lookup(vni_t vni, struct interface *br_if,
+							vlanid_t vid)
+{
+	struct zebra_evpn *zevpn = zebra_evpn_lookup(vni);
+
+	if (zevpn && zebra_vxlan_bound_via(zevpn->vxlan_if, vni, br_if, vid))
+		return zevpn;
+	return NULL;
 }
 
 /*
@@ -493,7 +508,7 @@ struct zebra_evpn *zebra_evpn_map_vlan(struct interface *ifp,
 	if (IS_ZEBRA_IF_BRIDGE_VLAN_AWARE(zif)) {
 		vni_id = zebra_l2_bridge_if_vni_find(zif, vid);
 		if (vni_id)
-			return zebra_evpn_lookup(vni_id);
+			return zebra_evpn_bridge_vlan_lookup(vni_id, br_if, vid);
 
 		/* Don't need to search in this case. The walk below resolves
 		 * the VNI with zebra_vxlan_if_access_vlan_vni_find(), which
@@ -551,7 +566,8 @@ done:
 		return ZNS_WALK_CONTINUE;
 
 	zevpn = zebra_evpn_lookup(vni_id);
-	in_param->zevpn = zevpn;
+	/* the EVPN of its bound device only, a second one reaches none */
+	in_param->zevpn = zevpn && zevpn->vxlan_if == tmp_if ? zevpn : NULL;
 	return ZNS_WALK_STOP;
 }
 
@@ -600,7 +616,7 @@ struct zebra_evpn *zebra_evpn_from_svi(struct interface *ifp,
 		bvlan = zebra_l2_bridge_if_vlan_find(br_if->info, vl->vid);
 		if (bvlan && bvlan->access_bd && bvlan->access_bd->vni) {
 			vni_id = bvlan->access_bd->vni;
-			zevpn = zebra_evpn_lookup(vni_id);
+			zevpn = zebra_evpn_bridge_vlan_lookup(vni_id, br_if, vl->vid);
 		}
 
 		return zevpn;

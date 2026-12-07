@@ -216,6 +216,23 @@ extern struct interface *zl3vni_map_to_mac_vlan_if(struct zebra_l3vni *zl3vni);
 extern struct zebra_l3vni *zl3vni_lookup(vni_t vni);
 extern vni_t vni_id_from_svi(struct interface *ifp, struct interface *br_if);
 
+/*
+ * The device binding of an EVPN object, an L2VNI's zevpn and an L3VNI
+ * alike: the first device that carries the VNI binds it (its vxlan_if),
+ * and no other device takes it while that device exists.
+ *
+ * zebra_vxlan_bound_via(): whether the object of vni bound to the device
+ * bound is reached from the bridge br_if, on a VLAN-aware bridge from its
+ * VLAN vid: bound is a port of br_if that maps vni to vid. Every lookup
+ * from a bridge, an SVI or a port to an EVPN object takes the object only
+ * through its bound device: a second device with the same VNI on another
+ * bridge or VLAN reaches nothing.
+ */
+extern bool zebra_vxlan_bound_via(const struct interface *bound, vni_t vni,
+				  const struct interface *br_if, vlanid_t vid);
+/* Maps the L3VNI to the SVI and the MAC-VLAN its bound device leads to now. */
+extern void zl3vni_device_map(struct zebra_l3vni *zl3vni);
+
 DECLARE_HOOK(zebra_rmac_update,
 	     (struct zebra_mac * rmac, struct zebra_l3vni *zl3vni, bool delete,
 	      const char *reason),

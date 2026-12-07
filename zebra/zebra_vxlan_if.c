@@ -143,13 +143,70 @@ int zebra_vxlan_if_vni_deref(struct zebra_if *zif, vni_t vni)
  * is ambiguous: said here, and the services resolver shows the bridge
  * domain's svi-state ambiguous.
  */
+static bool vni_device_owns(vni_t vni, const struct interface *bound, const struct interface *ifp)
+{
+	if (!bound || bound == ifp)
+		return true;
+	zlog_warn("VNI %u of interface %s is bound to %s already: ambiguous, %s is ignored", vni,
+		  ifp->name, bound->name, ifp->name);
+	return false;
+}
+
 static bool zevpn_device_owns(const struct zebra_evpn *zevpn, const struct interface *ifp)
 {
-	if (!zevpn->vxlan_if || zevpn->vxlan_if == ifp)
-		return true;
-	zlog_warn("VNI %u of interface %s is bound to %s already: ambiguous, %s is ignored",
-		  zevpn->vni, ifp->name, zevpn->vxlan_if->name, ifp->name);
-	return false;
+	return vni_device_owns(zevpn->vni, zevpn->vxlan_if, ifp);
+}
+
+/* The same for an L3VNI: one device binds it, as an L2VNI. */
+static bool zl3vni_device_owns(const struct zebra_l3vni *zl3vni, const struct interface *ifp)
+{
+	return vni_device_owns(zl3vni->vni, zl3vni->vxlan_if, ifp);
+}
+
+struct vni_device_find {
+	vni_t vni;
+	const struct interface *except;
+	struct interface *ifp;
+	struct zebra_vxlan_vni *vnip;
+};
+
+static int vni_device_find_ns(struct interface *ifp, void *arg)
+{
+	struct vni_device_find *find = arg;
+	struct zebra_if *zif = ifp->info;
+	struct zebra_vxlan_vni *vnip;
+
+	if (ifp == find->except || !zif || zif->zif_type != ZEBRA_IF_VXLAN ||
+	    zif->l2info.vxl.link_other_ns)
+		return ZNS_WALK_CONTINUE;
+	vnip = zebra_vxlan_if_vni_find(zif, find->vni);
+	if (!vnip)
+		return ZNS_WALK_CONTINUE;
+	find->ifp = ifp;
+	find->vnip = vnip;
+	return ZNS_WALK_STOP;
+}
+
+static int zebra_vxlan_if_vni_entry_add(struct zebra_if *zif, struct zebra_vxlan_vni *vni);
+
+/*
+ * The bound device of vni, ifp, goes (deleted, or the VNI removed from
+ * it): another device that carries vni takes the binding, as if it had
+ * just been added.
+ */
+static void vni_device_rebind(vni_t vni, const struct interface *ifp)
+{
+	struct vni_device_find find = { .vni = vni, .except = ifp };
+
+	/* at shutdown every device goes, none takes anything */
+	if (zrouter.in_shutdown)
+		return;
+	zebra_ns_ifp_walk_all(vni_device_find_ns, &find);
+	if (!find.ifp)
+		return;
+	if (IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("VNI %u goes from %s to %s", vni, ifp->name, find.ifp->name);
+	zebra_vxlan_if_vni_entry_add(find.ifp->info, find.vnip);
 }
 
 static int zebra_vxlan_if_del_vni(struct interface *ifp,
@@ -165,23 +222,33 @@ static int zebra_vxlan_if_del_vni(struct interface *ifp,
 	assert(zif);
 	vni = vnip->vni;
 
-	/* L3-VNIs are only processed while EVPN is enabled. */
-	zl3vni = zebra_evpn_on() ? zl3vni_lookup(vni) : NULL;
+	zl3vni = zl3vni_lookup(vni);
 	if (zl3vni) {
+		/* a second device's removal touches nothing */
+		if (zl3vni->vxlan_if != ifp) {
+			if (IS_ZEBRA_DEBUG_VXLAN)
+				zlog_debug("No L3-VNI %u bound to intf %s(%u) at del", vni,
+					   ifp->name, ifp->ifindex);
+			return 0;
+		}
 
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("Del L3-VNI %u intf %s(%u)", vni, ifp->name,
 				   ifp->ifindex);
 
-		/* process oper-down for l3-vni */
-		zebra_vxlan_process_l3vni_oper_down(zl3vni);
+		/* process oper-down for l3-vni, announced only while EVPN is on */
+		if (zebra_evpn_on())
+			zebra_vxlan_process_l3vni_oper_down(zl3vni);
 
 		/* remove the association with vxlan_if */
 		memset(&zl3vni->local_vtep_ip, 0, sizeof(zl3vni->local_vtep_ip));
 		zl3vni->vxlan_if = NULL;
+		zl3vni->svi_if = NULL;
+		zl3vni->mac_vlan_if = NULL;
 		zl3vni->vid = 0;
 		br_if = zif->brslave_info.br_if;
 		zl3vni_bridge_if_set(zl3vni, br_if, false /* unset */);
+		vni_device_rebind(vni, ifp);
 	} else {
 
 		/* process if-del for l2-vni*/
@@ -222,6 +289,7 @@ static int zebra_vxlan_if_del_vni(struct interface *ifp,
 				 zevpn, ifp->name, ifp->ifindex, zevpn->vni);
 			return -1;
 		}
+		vni_device_rebind(vni, ifp);
 	}
 	return 0;
 }
@@ -260,6 +328,9 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 
 	zl3vni = zl3vni_lookup(vni);
 	if (zl3vni) {
+		/* a second device of a bound L3VNI changes nothing */
+		if (!zl3vni_device_owns(zl3vni, ifp))
+			return 0;
 
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("Update L3-VNI %u intf %s(%u) VLAN %u local IP %pIA master %u chg 0x%x",
@@ -286,10 +357,7 @@ static int zebra_vxlan_if_update_vni(struct interface *ifp,
 		if (CHECK_FLAG(chgflags, ZEBRA_VXLIF_VLAN_CHANGE)) {
 			if (if_is_operative(ifp)) {
 				zebra_vxlan_process_l3vni_oper_down(zl3vni);
-				zl3vni->svi_if = NULL;
-				zl3vni->svi_if = zl3vni_map_to_svi_if(zl3vni);
-				zl3vni->mac_vlan_if =
-					zl3vni_map_to_mac_vlan_if(zl3vni);
+				zl3vni_device_map(zl3vni);
 				zl3vni->local_vtep_ip = vxl->vtep_ip;
 				if (is_l3vni_oper_up(zl3vni))
 					zebra_vxlan_process_l3vni_oper_up(
@@ -460,6 +528,9 @@ static int zebra_vxlan_if_add_vni(struct interface *ifp,
 
 	zl3vni = zl3vni_lookup(vni);
 	if (zl3vni) {
+		/* a second device of a bound L3VNI does not take it */
+		if (!zl3vni_device_owns(zl3vni, ifp))
+			return 0;
 
 		/* process if-add for l3-vni*/
 		if (IS_ZEBRA_DEBUG_VXLAN)
@@ -475,9 +546,7 @@ static int zebra_vxlan_if_add_vni(struct interface *ifp,
 		 * Associate with SVI, if any. We can associate with svi-if only
 		 * after association with vxlan_if is complete
 		 */
-		zl3vni->svi_if = zl3vni_map_to_svi_if(zl3vni);
-
-		zl3vni->mac_vlan_if = zl3vni_map_to_mac_vlan_if(zl3vni);
+		zl3vni_device_map(zl3vni);
 
 		zl3vni->vid = vnip->access_vlan;
 		br_if = zif->brslave_info.br_if;
@@ -955,6 +1024,10 @@ int zebra_vxlan_if_vni_down(struct interface *ifp, struct zebra_vxlan_vni *vnip)
 
 	zl3vni = zl3vni_lookup(vni);
 	if (zl3vni) {
+		/* a second device of a bound L3VNI changes nothing */
+		if (!zl3vni_device_owns(zl3vni, ifp))
+			return 0;
+
 		/* process-if-down for l3-vni */
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("Intf %s(%u) L3-VNI %u is DOWN", ifp->name,
@@ -1045,11 +1118,15 @@ int zebra_vxlan_if_vni_up(struct interface *ifp, struct zebra_vxlan_vni *vnip)
 
 	zl3vni = zl3vni_lookup(vni);
 	if (zl3vni) {
+		/* a second device of a bound L3VNI changes nothing */
+		if (!zl3vni_device_owns(zl3vni, ifp))
+			return 0;
+		zl3vni->vxlan_if = ifp;
+
 		/* we need to associate with SVI, if any, we can associate with
 		 * svi-if only after association with vxlan-intf is complete
 		 */
-		zl3vni->svi_if = zl3vni_map_to_svi_if(zl3vni);
-		zl3vni->mac_vlan_if = zl3vni_map_to_mac_vlan_if(zl3vni);
+		zl3vni_device_map(zl3vni);
 
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug(
