@@ -4,30 +4,36 @@
  */
 
 /*
- * The book of zebra's full EVPN replays (scope all, asked by bgpd with
- * ZEBRA_EVPN_REPLAY or started when EVPN goes on). zebra_vxlan.c runs the reads; this file only decides who waits for
- * which read, so a unit program can drive every order of events.
+ * The book of zebra's EVPN replays: who waits for which full read (scope
+ * all, asked by bgpd with ZEBRA_EVPN_REPLAY or started when EVPN goes on),
+ * the requests kept until zebra has read its configuration, and the DONEs
+ * that wait for the advertisement engine. zebra_vxlan.c runs the reads and
+ * sends; this file decides who gets which answer, so a unit program can
+ * drive every order of events.
  *
+ * - Everything the book keeps belongs to one client session: a request,
+ *   its waiter, its parked id, its DONE. An answer goes only to the
+ *   session that asked (zevpn_book_take_dones()), and the end of a
+ *   session (zevpn_book_client_gone()) drops what is that session's and
+ *   nothing else.
  * - One read at a time. Every read has a number: zevpn_book_begin() gives
- *   it, at the moment the read sends its VNI and ES adds. Then the read
- *   waits for its kernel reads of the MACs and neighbors, each tagged with
- *   the read's number (zevpn_book_read_id()); zevpn_book_end() closes it.
+ *   it, at the moment the read sends its VNI and ES adds to the session it
+ *   reads for. Then the read waits for its kernel reads of the MACs and
+ *   neighbors, each tagged with the read's number (zevpn_book_read_id());
+ *   zevpn_book_end() closes it.
  * - A kernel read that ends counts only for the read whose number it
  *   carries, and only while that read runs: the kernel reads of a read
  *   that was aborted, or of one before it, end unseen.
  * - A request carries the stamp zevpn_book_stamp() gave when zebra
  *   received it: the number of the last read that began before it. It is
  *   answered at the end of the first read whose number is above that, so
- *   a read that sent its adds after the request came. A request that
- *   comes while a read for another client (a bgpd gone since) runs needs
- *   a read after that one: the requester may have dropped the adds it got
- *   before its request (a model bgpd drops what it holds no object for).
+ *   a read that sent its adds after the request came. A request of a
+ *   session that the running read does not read for (it reads for one gone
+ *   since, or for none) needs a read after that one: the requester did not
+ *   get its adds.
  * - Each request gets its DONE at the end of the read that answers it,
  *   whatever comes after: a request that needs a later read keeps only
  *   itself waiting, and one more read follows.
- * - Only one client asks (the client of zebra's EVPN messages): what
- *   waits for another one when a client wants a read is dropped, its DONE
- *   would go to the one that asks now.
  * - The requests answered "not ready" while EVPN is off are parked and
  *   wait for the next read that begins.
  */
@@ -38,6 +44,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "vrf.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -45,22 +53,51 @@ extern "C" {
 /* Retries of a failed kernel read of one read, a dump the kernel cut short. */
 #define ZEVPN_BOOK_READ_RETRIES 3
 
-/* One request that waits for a read. */
+/* One request that waits for a read, or one parked while EVPN is off. */
 struct zevpn_full_waiter {
 	/* the request's id, echoed in its DONE; 0: a read nobody asked for */
 	uint32_t id;
 	/* answered by the end of the first read whose number is above this */
 	uint32_t after;
-	/* the client it waits for */
+	/* the session that asked */
+	const void *client;
+};
+
+/* A replay request (any scope), kept until zebra has read its configuration. */
+struct zevpn_full_req {
+	uint8_t scope;
+	uint32_t vni;
+	char vrf[VRF_NAMSIZ];
+	/* the request's id, echoed in its DONE */
+	uint32_t id;
+	/* zevpn_book_stamp() when zebra received it */
+	uint32_t stamp;
+	/* the session that sent it */
+	const void *client;
+};
+
+/* An EVPN_REPLAY_DONE to send once the advertisement engine is idle. */
+struct zevpn_full_done {
+	bool complete;
+	uint8_t scope;
+	uint32_t vni;
+	/* false: EVPN is off, the request is parked */
+	bool ready;
+	uint32_t id;
+	/* the session that asked: the only one it goes to */
 	const void *client;
 };
 
 struct zevpn_full_book {
 	/* the requests that wait for a read (darr) */
 	struct zevpn_full_waiter *waiters;
-	/* the ids answered "not ready" while EVPN was off (darr) */
-	uint32_t *parked;
-	/* the client the running read reads for */
+	/* the requests answered "not ready" while EVPN was off (darr, after unused) */
+	struct zevpn_full_waiter *parked;
+	/* the requests kept until the configuration is read (darr) */
+	struct zevpn_full_req *held;
+	/* the DONEs not sent yet (darr) */
+	struct zevpn_full_done *dones;
+	/* the session the running read sent its adds to; NULL: none, or gone since */
 	const void *client;
 	/* a read runs: it sent its adds and waits for its kernel reads */
 	bool running;
@@ -80,10 +117,10 @@ extern uint32_t zevpn_book_stamp(const struct zevpn_full_book *book);
 /*
  * A full read is wanted for client: by a request (zevpn_book_request()),
  * or because EVPN went on (no request: id 0 answers it unless a request
- * waits for the same read or a later one). The parked requests join. True
- * when the caller must run a read now (zevpn_book_begin(), the adds, the
- * kernel reads); false when one runs: the wanted read is that one or one
- * that follows it.
+ * of client waits for the same read or a later one). The parked requests
+ * join, each for its own session. True when the caller must run a read
+ * now (zevpn_book_begin(), the adds, the kernel reads); false when one
+ * runs: the wanted read is that one or one that follows it.
  */
 extern bool zevpn_book_start(struct zevpn_full_book *book, const void *client, uint32_t stamp);
 
@@ -91,8 +128,32 @@ extern bool zevpn_book_start(struct zevpn_full_book *book, const void *client, u
 extern bool zevpn_book_request(struct zevpn_full_book *book, uint32_t id, const void *client,
 			       uint32_t stamp);
 
-/* A request while EVPN is off: answered "not ready", kept for the next read. */
-extern void zevpn_book_park(struct zevpn_full_book *book, uint32_t id);
+/*
+ * A request of client while EVPN is off: kept for the next read, and its
+ * DONE "not ready" queued.
+ */
+extern void zevpn_book_park(struct zevpn_full_book *book, uint32_t id, const void *client);
+
+/* A request that came before zebra read its configuration: kept with its session. */
+extern void zevpn_book_hold(struct zevpn_full_book *book, const struct zevpn_full_req *req);
+
+/*
+ * The configuration is read: the kept requests of live (the session that
+ * gets zebra's EVPN messages now, NULL: none) to answer, in order (darr,
+ * the caller frees it). Those of another session are dropped: nobody
+ * answers them.
+ */
+extern struct zevpn_full_req *zevpn_book_take_held(struct zevpn_full_book *book, const void *live);
+
+/* A DONE to send to the session done->client once the advertisement engine is idle. */
+extern void zevpn_book_done(struct zevpn_full_book *book, const struct zevpn_full_done *done);
+
+/*
+ * The DONEs to send now to live, in order (darr, the caller frees it).
+ * Those of another session are dropped: it is gone or never gets them.
+ */
+extern struct zevpn_full_done *zevpn_book_take_dones(struct zevpn_full_book *book,
+						     const void *live);
 
 /* A read for client starts: its adds are sent from now, it has a new number. */
 extern void zevpn_book_begin(struct zevpn_full_book *book, const void *client);
@@ -122,22 +183,24 @@ extern enum zevpn_book_read_end zevpn_book_read_done(struct zevpn_full_book *boo
 extern bool zevpn_book_reads_done(const struct zevpn_full_book *book);
 
 /*
- * The read ended (its kernel reads done). *ids gets the ids of the
- * requests it answers, to answer with DONE (darr, the caller frees it;
- * book->complete says whether the read is complete). True: requests wait
- * for a later read, one more must run now (zevpn_book_begin() again).
+ * The read ended (its kernel reads done): the DONEs of the requests it
+ * answers are queued (complete as book->complete). True: requests wait for
+ * a later read, one more must run now (zevpn_book_begin() again).
  */
-extern bool zevpn_book_end(struct zevpn_full_book *book, uint32_t **ids);
+extern bool zevpn_book_end(struct zevpn_full_book *book);
 
 /*
- * The read stops. park (EVPN went off): the waiting ids are parked and
- * returned (darr, the caller answers each "not ready" and frees it).
- * Else (its client is gone): waiting and parked ids are dropped, NULL.
- * The kernel reads of the stopped read end unseen.
+ * EVPN went off: the read stops, its waiting requests are parked and their
+ * DONEs "not ready" queued. The kernel reads of the stopped read end
+ * unseen.
  */
-extern uint32_t *zevpn_book_abort(struct zevpn_full_book *book, bool park);
+extern void zevpn_book_abort(struct zevpn_full_book *book);
 
-/* client is gone: what it asked for and did not get goes with it. */
+/*
+ * The session client ended: what it asked for and did not get goes with
+ * it, what other sessions asked stays. A read it runs goes on (its kernel
+ * reads are in flight) for nobody.
+ */
 extern void zevpn_book_client_gone(struct zevpn_full_book *book, const void *client);
 
 extern void zevpn_book_fini(struct zevpn_full_book *book);
