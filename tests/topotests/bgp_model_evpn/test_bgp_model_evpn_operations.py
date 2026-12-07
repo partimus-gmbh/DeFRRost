@@ -414,23 +414,39 @@ def mac_at_r1(r1):
 
 
 def duplicate_at_r1(r1):
-    "Whether r1's zebra holds MOVING_MAC as a duplicate in VNI 100."
-    out = r1.vtysh_cmd("show evpn mac vni 100 duplicate json", isjson=True)
+    """Whether r1's zebra holds MOVING_MAC as a duplicate in VNI 100, None
+    where zebra did not answer (an absent duplicate is a reply too)."""
+    out = r1.vtysh_json("show evpn mac vni 100 duplicate json")
+    if out is None:
+        return None
     return MOVING_MAC in out.get("macs", {})
 
 
+# where the hosts send MOVING_MAC's frames: an address nobody has, with a
+# permanent neighbor entry on each host for a MAC nobody has, so each send
+# is one frame (no ARP request, no retry of it, no reply)
+SINK_IP = "10.10.100.250"
+SINK_MAC = "00:00:5e:00:53:3f"
+
+
 class Mover:
-    "MOVING_MAC sent from h1 or from h2, each time to an address nobody has."
+    """MOVING_MAC sent from h1 or from h2, one frame per move: each move is
+    one mobility event for r1's zebra and r2's."""
 
     def __init__(self, tgen):
         self.tgen = tgen
-        self.target = 100
+        for host in ("h1", "h2"):
+            gear = tgen.gears[host]
+            gear.cmd_raises("ip link set %s-eth0 address %s" % (host, MOVING_MAC))
+            # no router or neighbor discovery of its own that moves the MAC
+            gear.cmd_raises("sysctl -w net.ipv6.conf.%s-eth0.disable_ipv6=1" % host)
+            gear.cmd_raises(
+                "ip neigh replace %s lladdr %s dev %s-eth0 nud permanent"
+                % (SINK_IP, SINK_MAC, host)
+            )
 
     def send(self, host):
-        self.target += 1
-        if self.target > 250:
-            self.target = 101
-        self.tgen.gears[host].run("ping -c 1 -W 1 10.10.100.%d" % self.target)
+        self.tgen.gears[host].run("ping -c 1 -W 1 %s" % SINK_IP)
 
     def move(self, host, stop_at_duplicate):
         """The MAC sent from host: r1 has it local (h1) or remote (h2), or,
@@ -440,59 +456,79 @@ class Mover:
         self.send(host)
 
         def check():
-            if stop_at_duplicate and duplicate_at_r1(r1):
+            if stop_at_duplicate and duplicate_at_r1(r1) is True:
                 return None
             got = mac_at_r1(r1)
             return None if got == want else "the MAC at r1 is %s, not %s" % (got, want)
 
         expect(check, "the MAC did not move to %s" % host, count=30)
 
-    def moves(self, count, stop_at_duplicate):
+    def moves(self, count):
         "count moves from h1 to h2 and back, from h1's side."
         for i in range(count):
-            if stop_at_duplicate and duplicate_at_r1(self.tgen.gears["r1"]):
-                return
-            self.move("h2" if i % 2 == 0 else "h1", stop_at_duplicate)
+            self.move("h2" if i % 2 == 0 else "h1", False)
+
+    def next_host(self, done):
+        "The host of the move after done moves (moves())."
+        return "h2" if done % 2 == 0 else "h1"
 
 
 def test_duplicate_address_detection(tgen):
     """The domain's duplicate address detection with a MAC that moves
-    between h1 (r1) and h2 (r2): on with max-moves 2, r1's zebra holds it
-    as a duplicate after three moves, the first of which only starts the
-    detection window (zebra_evpn_dup_addr_detect_for_mac()): a zebra with
-    the default of 5 counts 2 there and fails it; off, never after six
-    moves; unset (enable, 5 moves in 180 s), a duplicate after more moves
-    than 5."""
+    between h1 (r1) and h2 (r2), one frame per move. zebra counts the moves
+    of a detection window (zebra_evpn_dup_addr_detect_for_mac(), RFC 7432
+    section 15.1): the move to r1 that starts the window is the first, each
+    move after it within detection-time one more, and the move that brings
+    the count to max-moves marks the MAC duplicate. Each window here starts
+    with the MAC moved to h2 and back to h1 (the move back is the first).
+
+    - On with max-moves 3: no duplicate after the first move of the window
+      and one more, a duplicate at the move after it (the third),
+    - off: none after six moves,
+    - unset (enable, 5 moves in 180 s): no duplicate at the fourth move of
+      the window, a duplicate at the fifth."""
     r1 = tgen.gears["r1"]
     dad = DOMAIN + "/evpn/duplicate-address-detection"
-    for host in ("h1", "h2"):
-        tgen.gears[host].cmd_raises(
-            "ip link set %s-eth0 address %s" % (host, MOVING_MAC)
-        )
     mover = Mover(tgen)
 
     def start():
+        """A window that starts now: r1 forgets the duplicate (its count
+        goes back to 0), the MAC moves to h2 (no count without a window)
+        and back to h1, the first move of the window."""
         r1.vtysh_cmd("clear evpn dup-addr vni 100")
         expect(
-            lambda: None if not duplicate_at_r1(r1) else "still a duplicate",
+            lambda: None if duplicate_at_r1(r1) is False else "still a duplicate",
             "the duplicate is not cleared",
         )
+        mover.move("h2", False)
         mover.move("h1", False)
+
+    def threshold(max_moves, what):
+        """From the start of a window: no duplicate after max_moves - 1
+        moves, a duplicate at the move max_moves."""
+        start()
+        mover.moves(max_moves - 2)
+        got = duplicate_at_r1(r1)
+        assert got is False, "%s: duplicate after %d moves of the window: %s" % (
+            what,
+            max_moves - 1,
+            got,
+        )
+        mover.move(mover.next_host(max_moves - 2), True)
+        expect(
+            lambda: None if duplicate_at_r1(r1) is True else "no duplicate",
+            "%s: no duplicate at move %d of the window" % (what, max_moves),
+        )
 
     edit_ok(
         r1,
         "merge",
         ROOT,
         domain_data(
-            evpn={"duplicate-address-detection": {"detect": "enable", "max-moves": 2}}
+            evpn={"duplicate-address-detection": {"detect": "enable", "max-moves": 3}}
         ),
     )
-    start()
-    mover.moves(3, True)
-    expect(
-        lambda: None if duplicate_at_r1(r1) else "no duplicate",
-        "detection on: no duplicate at max-moves 2",
-    )
+    threshold(3, "detection on with max-moves 3")
 
     edits_ok(
         r1,
@@ -508,20 +544,21 @@ def test_duplicate_address_detection(tgen):
         ],
     )
     start()
-    mover.moves(6, False)
-    assert not duplicate_at_r1(r1), "detection off: a duplicate"
+    mover.moves(6)
+    got = duplicate_at_r1(r1)
+    assert got is False, "detection off: a duplicate: %s" % got
 
     edit_ok(r1, "remove", dad)
-    start()
-    mover.moves(12, True)
-    expect(
-        lambda: None if duplicate_at_r1(r1) else "no duplicate",
-        "detection unset: no duplicate",
-    )
+    threshold(5, "detection unset")
 
     # h2 gives the MAC up: r1 has it local again
     tgen.gears["h2"].cmd_raises("ip link set h2-eth0 address 00:00:5e:00:53:32")
-    start()
+    r1.vtysh_cmd("clear evpn dup-addr vni 100")
+    expect(
+        lambda: None if duplicate_at_r1(r1) is False else "still a duplicate",
+        "the duplicate is not cleared",
+    )
+    mover.move("h1", False)
 
 
 def ead_at_r2(tgen, tag):
