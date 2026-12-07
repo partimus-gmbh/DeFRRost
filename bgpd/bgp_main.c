@@ -401,6 +401,13 @@ static int bgp_vrf_disable(struct vrf *vrf)
 		/* We have instance configured, unlink from VRF and make it
 		 * "down". */
 		bgp_instance_down(bgp);
+		/*
+		 * zebra's subnet prefixes of the VRF, in either mode, after
+		 * the L3VNI's delete withdrew their routes: a prefix deleted
+		 * while the VRF is away names an id no instance has, kept it
+		 * would be replayed at the L3VNI's next add.
+		 */
+		bgp_evpn_zebra_prefixes_drop(bgp);
 		bgp_vrf_unlink(bgp, vrf);
 		hook_call(bgp_hook_vrf_update, vrf, false);
 	}
