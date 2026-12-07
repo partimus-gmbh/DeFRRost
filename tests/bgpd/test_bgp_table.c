@@ -307,8 +307,48 @@ static void test_autounlock(void)
 	bgp_table_finish(&table);
 }
 
+/*
+ * test_top_nolock
+ *
+ * bgp_table_top_nolock() and bgp_table_count() answer for a trie and for
+ * a unique-mode table (EVPN) alike: no dest while the table is empty, the
+ * first dest of a walk once it holds some, and no lock taken or left.
+ */
+static void test_top_nolock(safi_t safi)
+{
+	struct bgp_table *table = bgp_table_init(NULL, AFI_IP, safi);
+	static const char *const prefixes[] = { "10.1.0.0/16", "10.2.0.0/16" };
+	int num_prefixes = array_size(prefixes);
+	struct test_node_t tns[num_prefixes];
+	struct bgp_dest *top, *first;
+
+	printf("\nTesting bgp_table_top_nolock() of a %s table\n",
+	       safi == SAFI_EVPN ? "unique-mode" : "trie");
+
+	assert(!bgp_table_top_nolock(table));
+	assert(bgp_table_count(table) == 0);
+	printf("Checks successfull\n");
+
+	for (int i = 0; i < num_prefixes; i++)
+		add_node(table, prefixes[i], &tns[i]);
+
+	top = bgp_table_top_nolock(table);
+	assert(top);
+	assert(bgp_table_count(table) == (unsigned long)num_prefixes);
+	first = bgp_table_top(table);
+	assert(first == top);
+	bgp_dest_unlock_node(first);
+	for (int i = 0; i < num_prefixes; i++)
+		assert(stable_lock_count(table, prefixes[i]) == 1);
+	printf("Checks successfull\n");
+
+	bgp_table_finish(&table);
+}
+
 int main(void)
 {
 	test_range_lookup();
 	test_autounlock();
+	test_top_nolock(SAFI_UNICAST);
+	test_top_nolock(SAFI_EVPN);
 }
