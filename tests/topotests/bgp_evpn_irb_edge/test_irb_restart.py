@@ -18,6 +18,7 @@ macvlan gw100 anycast), VNI 200 mode 1 (anycast on vlan200).
 
 import json
 import os
+import re
 import sys
 import time
 
@@ -349,43 +350,100 @@ def test_disagreement_warnings_keep_their_hold():
     postpone the first one's warning to the second one's deadline.
 
     The hold is wall time, so the test waits for wall time: nothing else
-    changes meanwhile."""
+    changes meanwhile. The times are taken from the second change: bd100's
+    warning is due 30 s after it, 60 s after it when postponed, the bound
+    of 45 s tells the two apart. bd200's is due 60 s after it. A runner
+    that stalls between the two changes leaves less of bd100's hold after
+    the second one: past 20 s too little to tell, the test skips."""
     tgen = _tgen()
     leaf1 = tgen.gears["leaf1"]
     log = os.path.join(leaf1.gearlogdir, "zebra.log")
     needle = "vpls bd%d anycast gw is not advertised for 60 s"
 
-    def logged(vni):
+    def read_log():
         try:
             with open(log) as f:
-                return f.read().count(needle % vni)
+                return f.read()
         except FileNotFoundError:
-            return 0
+            return ""
+
+    def logged(vni):
+        return read_log().count(needle % vni)
+
+    at = len(read_log())
+
+    def stalls():
+        "zebra's own word on how late its events ran since the first change."
+        lines = read_log()[at:].splitlines()
+        late = [
+            m.group(1)
+            for m in (re.search(r"CPU starvation.* (\d+ms late)", x) for x in lines)
+            if m
+        ]
+        return "; zebra reports CPU starvation: %s" % ", ".join(late) if late else ""
+
+    def seen_after(vni, second, until):
+        """Seconds from second to when bd<vni>'s warning was seen, None if
+        not by second + until."""
+
+        def check():
+            if logged(vni) > before[vni] or time.monotonic() >= second + until:
+                return None
+            return "bd%d not logged yet" % vni
+
+        topotest.run_and_expect(check, None, count=int(until) + 30, wait=1)
+        if logged(vni) > before[vni]:
+            return time.monotonic() - second
+        return None
 
     before = {vni: logged(vni) for vni in (100, 200)}
-    start = time.monotonic()
+    first = time.monotonic()
     addr(leaf1, "gw100", vip(100) + "/32", add=False)
-    expect(check_set_state, leaf1, 100, "address-missing", "anycast")
+    try:
+        expect(check_set_state, leaf1, 100, "address-missing", "anycast")
 
-    def after(seconds):
-        left = start + seconds - time.monotonic()
-        return None if left <= 0 else "%.0f s to go" % left
+        def after(seconds):
+            left = first + seconds - time.monotonic()
+            return None if left <= 0 else "%.0f s to go" % left
 
-    expect(after, 30, count=40)
-    addr(leaf1, "vlan200", vip(200) + "/24", add=False)
-    expect(check_set_state, leaf1, 200, "address-missing", "anycast")
+        expect(after, 30, count=40)
+        second = time.monotonic()
+        addr(leaf1, "vlan200", vip(200) + "/24", add=False)
+        stalled = second - first - 30
+        note = (
+            "; the runner stalled for %.0f s between the two changes" % stalled
+            if stalled > 10
+            else ""
+        )
+        if stalled > 20:
+            pytest.skip(
+                "the runner stalled for %.0f s between the two changes: bd100's "
+                "hold ends too soon after the second to tell a postponement" % stalled
+            )
+        expect(check_set_state, leaf1, 200, "address-missing", "anycast")
 
-    def warned(vni):
-        return None if logged(vni) > before[vni] else "bd%d not logged yet" % vni
-
-    expect(warned, 100, count=50)
-    took = time.monotonic() - start
-    assert took < 80, "bd100 logged after %.0f s, its hold is 60 s" % took
-    expect(warned, 200, count=40)
-
-    addr(leaf1, "gw100", vip(100) + "/32")
-    addr(leaf1, "vlan200", vip(200) + "/24")
-    expect(check_std, tgen, "leaf1")
+        took = seen_after(100, second, 60)
+        assert took is not None and took < 45, (
+            "bd100 logged %s the second change, due 30 s after it (60 s if "
+            "postponed)%s%s"
+            % (
+                "not within 60 s of" if took is None else "%.0f s after" % took,
+                note,
+                stalls(),
+            )
+        )
+        took = seen_after(200, second, 90)
+        assert (
+            took is not None
+        ), "bd200 not logged within 90 s of its change, its hold is 60 s%s%s" % (
+            note,
+            stalls(),
+        )
+    finally:
+        # either change may not have been made when a step before failed
+        leaf1.cmd_raises("ip addr replace %s/32 dev gw100" % vip(100))
+        leaf1.cmd_raises("ip addr replace %s/24 dev vlan200" % vip(200))
+        expect(check_std, tgen, "leaf1")
 
 
 def test_learning_reapplied_to_new_svi():
