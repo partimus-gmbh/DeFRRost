@@ -10,7 +10,10 @@ goes and comes back, and the route targets and routes it keeps meanwhile:
 
 - a format of an automatic route target that is not in effect (manual
   route targets in both directions) moves no route: r2 receives nothing
-  and r1's imported path stays as it was.
+  and r1's imported path stays as it was;
+- a local IP prefix route advertised again unchanged keeps no node of
+  bgpd's EVPN table: the counts of `show memory json` come back once the
+  routes are withdrawn.
 
 r1 has the VRFs RED (L3VNI 4001: vxlan4001 in br4001, the subnet
 10.10.1.0/24 on red1, the bridge domain bd100 with br100 and h1 behind
@@ -333,6 +336,22 @@ def r1_imported(r1):
     return paths[0].get("lastUpdate", {}).get("epoch")
 
 
+def bgp_memory(r1):
+    """The current allocations of bgpd's BGP node and BGP table (`show
+    memory json`: the daemon, its memory groups, each a list of types),
+    None where bgpd did not answer."""
+    out = vtysh_json(r1, "show memory json", daemon="bgpd")
+    groups = (out or {}).get("bgpd")
+    if not isinstance(groups, dict):
+        return None
+    got = {}
+    for group in groups.values():
+        for entry in group if isinstance(group, list) else []:
+            if entry.get("name") in ("BGP node", "BGP table"):
+                got[entry["name"]] = entry.get("currentAllocations")
+    return got if len(got) == 2 else None
+
+
 #
 # the tests
 #
@@ -387,6 +406,40 @@ def test_automatic_route_target_format_not_in_effect(tgen):
     )
     put(r1, services(red()))
     expect(rt5_rds(tgen, RED_NET, [RED_AUTO]), "RED's subnet")
+
+
+def test_local_routes_advertised_again_keep_no_node(tgen):
+    """RED's advertise disable: the memory counts of bgpd's nodes and
+    tables. advertise enable, gateway-ip enable and unset (RED's subnets
+    advertised again unchanged, they have no gateway), advertise disable:
+    the counts are the ones before."""
+    r1 = tgen.gears["r1"]
+    off = {"ip-prefix-routes": {"ipv4": {"advertise": "disable"}}}
+    put(r1, services(red(off)))
+    expect(rt5_rds(tgen, RED_NET, []), "RED's subnet with advertise disable")
+    marker(tgen)
+    before = bgp_memory(r1)
+    assert before is not None, "no memory counts of bgpd"
+
+    put(r1, services(red()))
+    expect(rt5_rds(tgen, RED_NET, [RED_AUTO]), "RED's subnet")
+    put(r1, services(red(advertise({"gateway-ip": "enable"}))))
+    marker(tgen)
+    put(r1, services(red()))
+    marker(tgen)
+    put(r1, services(red(off)))
+    expect(rt5_rds(tgen, RED_NET, []), "RED's subnet withdrawn")
+    marker(tgen)
+    expect(
+        lambda: (
+            None
+            if bgp_memory(r1) == before
+            else "%s, before %s" % (bgp_memory(r1), before)
+        ),
+        "bgpd keeps nodes of withdrawn routes",
+    )
+    put(r1, services(red()))
+    expect(rt5_rds(tgen, RED_NET, [RED_AUTO]), "RED's subnet again")
 
 
 def test_memory_leaks(tgen):
