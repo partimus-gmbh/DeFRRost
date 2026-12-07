@@ -2230,11 +2230,13 @@ void bgp_model_evpn_replay_done(uint8_t scope, vni_t vni, uint32_t id)
 /*
  * A test hook: ask zebra for a replay, as bgpd does for an object a commit
  * declares. Its answer shows in zebra's client counters
- * (show zebra client json) and in zebra's debug log.
+ * (show zebra client json) and in zebra's debug log, its DONE with the id
+ * given (0 without one): a test picks an id no request of bgpd's own
+ * carries (they count up from 1), and finds the DONE of its request.
  */
 DEFUN_HIDDEN (test_bgp_evpn_zebra_replay,
 	      test_bgp_evpn_zebra_replay_cmd,
-	      "test bgp evpn zebra-replay <all|vni (1-16777215)|vrf NAME>",
+	      "test bgp evpn zebra-replay <all|vni (1-16777215)|vrf NAME> [id (1-4294967295)]",
 	      "Test\n"
 	      BGP_STR
 	      "EVPN\n"
@@ -2243,19 +2245,24 @@ DEFUN_HIDDEN (test_bgp_evpn_zebra_replay,
 	      "One L2VNI\n"
 	      "VNI number\n"
 	      "One IP-VRF\n"
-	      "VRF name\n")
+	      "VRF name\n"
+	      "The request's id, in zebra's DONE\n"
+	      "Request id\n")
 {
-	/* test bgp evpn zebra-replay WHAT [VALUE]: the keyword is argv[4] */
+	/* test bgp evpn zebra-replay WHAT [VALUE] [id ID]: the keyword is argv[4] */
 	const char *what = argv[4]->text;
+	uint32_t id = 0;
+	int idx = 0;
 
-	/* the hook's requests carry no id (0) */
+	if (argv_find(argv, argc, "id", &idx))
+		id = strtoul(argv[idx + 1]->arg, NULL, 10);
 	if (strmatch(what, "vni"))
 		bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_L2VNI,
-					      strtoul(argv[5]->arg, NULL, 10), NULL, 0);
+					      strtoul(argv[5]->arg, NULL, 10), NULL, id);
 	else if (strmatch(what, "vrf"))
-		bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_IPVRF, 0, argv[5]->arg, 0);
+		bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_IPVRF, 0, argv[5]->arg, id);
 	else
-		bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_ALL, 0, NULL, 0);
+		bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_ALL, 0, NULL, id);
 	return CMD_SUCCESS;
 }
 
