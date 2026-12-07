@@ -414,6 +414,30 @@ static void vni_format_cases(void)
 	want.rfc8365_export = false;
 	bgp_evpn_vni_policy_apply(def, vni100, &want);
 	bgp_evpn_vni_want_fini(&want);
+
+	/* a manual route target in each direction: no auto route target in effect */
+	configure(INST_DEF, VNI_DEF, "route-target both 65001:6");
+	probe_call("the formats of VNI 100 under manual route targets");
+	bgp_evpn_vni_want_get(vni100, &want);
+	want.rfc8365_import = true;
+	want.rfc8365_export = true;
+	counts_reset();
+	probe_set_running(true);
+	bgp_evpn_vni_policy_apply(def, vni100, &want);
+	probe_set_running(false);
+	bgp_evpn_vni_want_fini(&want);
+	direct_counts_due(NONE);
+	probe_due("after it", "the VNI's export format", vni100->autort_rfc8365_export, true);
+	probe_due("after it", "the effective export route targets",
+		  bgp_evpn_effective_fq_rt_slu_count(&vni100->effective_fq_export_rts), 1);
+	probe_end_case("the formats of VNI 100 under manual route targets",
+		       "no auto route target in effect, live");
+	bgp_evpn_vni_want_get(vni100, &want);
+	want.rfc8365_import = false;
+	want.rfc8365_export = false;
+	bgp_evpn_vni_policy_apply(def, vni100, &want);
+	bgp_evpn_vni_want_fini(&want);
+	configure(INST_DEF, VNI_DEF, "no route-target both 65001:6");
 	live(vni100, false);
 
 	probe_call("autort rfc8365-compatible of the instance");

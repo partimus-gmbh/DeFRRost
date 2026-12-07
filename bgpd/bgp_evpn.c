@@ -6519,6 +6519,90 @@ static void evpn_effective_export_rts_fill(struct bgp_evpn_rt_config *rt_config,
 	}
 }
 
+static bool evpn_wildcard_rts_same(struct bgp_evpn_effective_wildcard_rt_slu_head *a,
+				   struct bgp_evpn_effective_wildcard_rt_slu_head *b)
+{
+	struct bgp_evpn_effective_wildcard_rt *ra, *rb;
+
+	if (bgp_evpn_effective_wildcard_rt_slu_count(a) !=
+	    bgp_evpn_effective_wildcard_rt_slu_count(b))
+		return false;
+	for (ra = bgp_evpn_effective_wildcard_rt_slu_first(a),
+	    rb = bgp_evpn_effective_wildcard_rt_slu_first(b);
+	     ra && rb; ra = bgp_evpn_effective_wildcard_rt_slu_next(a, ra),
+	    rb = bgp_evpn_effective_wildcard_rt_slu_next(b, rb))
+		if (bgp_evpn_effective_wildcard_rt_cmp(ra, rb) != 0)
+			return false;
+	return true;
+}
+
+static bool evpn_fq_rts_same(struct bgp_evpn_effective_fq_rt_slu_head *a,
+			     struct bgp_evpn_effective_fq_rt_slu_head *b)
+{
+	struct bgp_evpn_effective_fq_rt *ra, *rb;
+
+	if (bgp_evpn_effective_fq_rt_slu_count(a) != bgp_evpn_effective_fq_rt_slu_count(b))
+		return false;
+	for (ra = bgp_evpn_effective_fq_rt_slu_first(a), rb = bgp_evpn_effective_fq_rt_slu_first(b);
+	     ra && rb; ra = bgp_evpn_effective_fq_rt_slu_next(a, ra),
+	    rb = bgp_evpn_effective_fq_rt_slu_next(b, rb))
+		if (bgp_evpn_effective_fq_rt_cmp(ra, rb) != 0)
+			return false;
+	return true;
+}
+
+/*
+ * Whether rt_config gives other effective import route targets (auto one of
+ * vni, rfc8365) than w and f hold: only then do the imports move.
+ */
+static bool evpn_import_rts_differ(struct bgp_evpn_rt_config *rt_config, vni_t vni, bool rfc8365,
+				   struct bgp_evpn_effective_wildcard_rt_slu_head *w,
+				   struct bgp_evpn_effective_fq_rt_slu_head *f)
+{
+	struct bgp_evpn_effective_wildcard_rt_slu_head want_w;
+	struct bgp_evpn_effective_fq_rt_slu_head want_f;
+	bool differ;
+
+	bgp_evpn_effective_wildcard_rt_slu_init(&want_w);
+	bgp_evpn_effective_fq_rt_slu_init(&want_f);
+	evpn_effective_import_rts_fill(rt_config, vni, rfc8365, &want_w, &want_f);
+	differ = !evpn_wildcard_rts_same(&want_w, w) || !evpn_fq_rts_same(&want_f, f);
+	bgp_evpn_effective_wildcard_rt_list_flush(&want_w);
+	bgp_evpn_effective_fq_rt_list_flush(&want_f);
+	bgp_evpn_effective_wildcard_rt_slu_fini(&want_w);
+	bgp_evpn_effective_fq_rt_slu_fini(&want_f);
+	return differ;
+}
+
+/* The same for the export route targets: only then do the routes change. */
+static bool evpn_export_rts_differ(struct bgp_evpn_rt_config *rt_config, as_t as, vni_t vni,
+				   bool rfc8365, struct bgp_evpn_effective_fq_rt_slu_head *f)
+{
+	struct bgp_evpn_effective_fq_rt_slu_head want_f;
+	bool differ;
+
+	bgp_evpn_effective_fq_rt_slu_init(&want_f);
+	evpn_effective_export_rts_fill(rt_config, as, vni, rfc8365, &want_f);
+	differ = !evpn_fq_rts_same(&want_f, f);
+	bgp_evpn_effective_fq_rt_list_flush(&want_f);
+	bgp_evpn_effective_fq_rt_slu_fini(&want_f);
+	return differ;
+}
+
+bool bgp_evpn_l2vni_import_rts_differ(struct bgpevpn *vpn, struct bgp_evpn_rt_config *want,
+				      bool rfc8365)
+{
+	return evpn_import_rts_differ(want, vpn->vni, rfc8365, &vpn->effective_wildcard_import_rts,
+				      &vpn->effective_fq_import_rts);
+}
+
+bool bgp_evpn_l2vni_export_rts_differ(struct bgp *bgp, struct bgpevpn *vpn,
+				      struct bgp_evpn_rt_config *want, bool rfc8365)
+{
+	return evpn_export_rts_differ(want, bgp->as, vpn->vni, rfc8365,
+				      &vpn->effective_fq_export_rts);
+}
+
 /*
  * Recompute the effective import route targets of the VRF from its
  * route-target configuration.
@@ -7248,7 +7332,7 @@ void bgp_evpn_vrf_rt_policy_apply(struct bgp *bgp_vrf, struct bgp_evpn_rt_config
 				  bool rfc8365_import, bool rfc8365_export)
 {
 	struct bgp_evpn_rt_config *cfg = bgp_vrf->vrf_route_target_config;
-	bool import, export;
+	bool import, export, import_moves = false, export_moves = false;
 
 	import = want->autort_cfgd_import != cfg->autort_cfgd_import ||
 		 rfc8365_import != bgp_vrf->autort_rfc8365_import ||
@@ -7256,15 +7340,31 @@ void bgp_evpn_vrf_rt_policy_apply(struct bgp *bgp_vrf, struct bgp_evpn_rt_config
 	export = want->autort_cfgd_export != cfg->autort_cfgd_export ||
 		 rfc8365_export != bgp_vrf->autort_rfc8365_export ||
 		 !vrf_rt_list_same(&want->cfgd_export, &cfg->cfgd_export);
+	/*
+	 * The configuration is taken where it changed; the imports and the
+	 * routes move only where the effective set does: a format bit or a
+	 * policy that leaves the auto route target out where manual ones
+	 * stand (if-no-manual) changes nothing a route carries or matches.
+	 */
+	if (import)
+		import_moves = evpn_import_rts_differ(want, bgp_vrf->l3vni, rfc8365_import,
+						      &bgp_vrf->effective_wildcard_import_rts,
+						      &bgp_vrf->effective_fq_import_rts);
+	if (export)
+		export_moves = evpn_export_rts_differ(want, bgp_vrf->as, bgp_vrf->l3vni,
+						      rfc8365_export,
+						      &bgp_vrf->effective_fq_export_rts);
 
 	if (import) {
 		/* what the old set imported goes once, under the old set */
-		evpn_vrf_rt_routes_unmap(bgp_vrf);
+		if (import_moves)
+			evpn_vrf_rt_routes_unmap(bgp_vrf);
 		cfg->autort_cfgd_import = want->autort_cfgd_import;
 		bgp_vrf->autort_rfc8365_import = rfc8365_import;
 		vrf_rt_list_take(&cfg->cfgd_import, &want->cfgd_import);
 		bgp_evpn_vrf_regenerate_effective_import_rts(bgp_vrf);
-		evpn_vrf_rt_routes_map(bgp_vrf);
+		if (import_moves)
+			evpn_vrf_rt_routes_map(bgp_vrf);
 	}
 	if (export) {
 		cfg->autort_cfgd_export = want->autort_cfgd_export;
@@ -7272,7 +7372,7 @@ void bgp_evpn_vrf_rt_policy_apply(struct bgp *bgp_vrf, struct bgp_evpn_rt_config
 		vrf_rt_list_take(&cfg->cfgd_export, &want->cfgd_export);
 		bgp_evpn_vrf_regenerate_effective_export_rts(bgp_vrf);
 		/* the routes carry the final set: one update each */
-		if (is_l3vni_live(bgp_vrf))
+		if (export_moves && is_l3vni_live(bgp_vrf))
 			bgp_evpn_handle_export_rt_change_for_vrf(bgp_vrf);
 	}
 }
