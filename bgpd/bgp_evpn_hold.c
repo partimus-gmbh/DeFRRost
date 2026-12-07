@@ -7,7 +7,6 @@
 
 #include <zebra.h>
 
-#include "darr.h"
 #include "hash.h"
 #include "jhash.h"
 #include "linklist.h"
@@ -129,19 +128,6 @@ static bool evpn_hold_rec_alive(const struct bgp_evpn_hold_rec *rec)
 	       !CHECK_FLAG(rec->bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS);
 }
 
-/* p is a prefix zebra gave bgp_vrf (advertise-subnet, bgp_evpn_zebra_prefix_seen()). */
-static bool type5_zebra_has(const struct bgp *bgp_vrf, const struct prefix *p)
-{
-	const struct prefix *zp;
-
-	if (!bgp_vrf->evpn_info)
-		return false;
-	darr_foreach_p (bgp_vrf->evpn_info->zebra_prefixes, zp)
-		if (prefix_same(zp, p))
-			return true;
-	return false;
-}
-
 /*
  * The paths of p in table (the unicast table of bgp_vrf, or one RD table of
  * its VPN table) as the arrival path and the advertise walk export them
@@ -188,8 +174,7 @@ void bgp_evpn_hold_type5_reconcile(struct bgp *bgp_vrf, afi_t afi, const struct 
 					      bgp_dest_get_bgp_table_info(pdest), p);
 
 	/* the route without a source path: zebra's prefix, the default route */
-	unsourced = type5_zebra_has(bgp_vrf, p) ||
-		    (p->prefixlen == 0 && evpn_default_originate_set(bgp_vrf, afi, SAFI_UNICAST));
+	unsourced = bgp_evpn_type5_unsourced_published(bgp_vrf, afi, p);
 	if (unsourced)
 		bgp_evpn_advertise_type5_route(bgp_vrf, NULL, p, NULL, afi, SAFI_UNICAST, 0);
 	else
