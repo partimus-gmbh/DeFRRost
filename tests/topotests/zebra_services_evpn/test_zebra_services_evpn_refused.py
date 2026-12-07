@@ -259,11 +259,15 @@ CASES += [
     ),
     (
         "r2-l3vni-of-a-bridge-domain",
-        ipvrf({"l3vni": 100}),
-        # the l3vni gives t1 BGP without an AS, which
-        # frr-bgp refuses first; zebra's rule for an L3VNI is in
-        # tests/zebra/test_zebra_services_rules.c
-        TENANT_NO_AS,
+        # t1's BGP with an AS, so that frr-bgp passes it and zebra's rule
+        # of one user per VNI refuses
+        tenant(
+            {
+                "domain": [{"name": "dc", "evpn": {"l3vni": 100}}],
+                "frr-bgp:bgp": {"autonomous-system": 65000},
+            }
+        ),
+        "VNI 100 is used twice in domain dc: l3vpn t1 vpls bd100 and the L3VNI of l3vpn t1",
     ),
     (
         "r2-two-bridge-domains",
