@@ -4167,7 +4167,8 @@ int lib_vrf_zebra_mpls_fec_nexthop_resolution_destroy(
 	vrf = nb_running_get_entry(args->dnode, NULL, true);
 	zvrf = vrf->info;
 
-	fec_nexthop_resolution = DFLT_ZEBRA_IP_NHT_RESOLVE_VIA_DEFAULT;
+	/* the leaf has no default: absent, as in a new VRF, resolution is off */
+	fec_nexthop_resolution = false;
 
 	if (zvrf->zebra_mpls_fec_nexthop_resolution == fec_nexthop_resolution)
 		return NB_OK;
