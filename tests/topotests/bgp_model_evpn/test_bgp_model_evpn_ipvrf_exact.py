@@ -789,16 +789,30 @@ def test_subnet_removed_while_the_vrf_is_away(tgen):
     expect(rt5_rds(tgen, RED_NET, [RED_AUTO]), "RED's subnet")
 
 
+def show_evpn(r1):
+    """zebra's `show evpn json`, None where the reply is no JSON object: a
+    failed show is no empty answer."""
+    try:
+        got = json.loads(r1.vtysh_cmd("show evpn json"))
+    except ValueError:
+        return None
+    return got if isinstance(got, dict) else None
+
+
 def not_applied(r1, present):
-    "A check: zebra shows the tree's DAD as not applied, with its path, or not."
+    """A check: zebra shows the tree's DAD as not applied, with the path of
+    the domain dc's DAD set (its key included), or not."""
+    dad = ROOT + "/domain[name='dc']/evpn/duplicate-address-detection"
 
     def check():
-        out = json.loads(r1.vtysh_cmd("show evpn json") or "{}")
+        out = show_evpn(r1)
+        if out is None:
+            return "no reply to show evpn json"
         got = out.get("servicesEvpnNotApplied")
         if not present:
             return None if got is None else "servicesEvpnNotApplied %s" % got
-        paths = [entry.get("path", "") for entry in got or []]
-        if any(p.endswith("/duplicate-address-detection") for p in paths):
+        paths = [entry.get("path") for entry in got or []]
+        if paths == [dad]:
             return None
         return "servicesEvpnNotApplied %s" % got
 
@@ -833,8 +847,7 @@ def test_dad_not_applied_with_a_local_segment(tgen):
     expect(not_applied(r1, False), "the segment removed")
 
     def detects():
-        out = json.loads(r1.vtysh_cmd("show evpn json") or "{}")
-        got = out.get("isDuplicateAddrDetection")
+        got = (show_evpn(r1) or {}).get("isDuplicateAddrDetection")
         return None if got is True else "isDuplicateAddrDetection %s" % got
 
     expect(detects, "zebra does not detect again")
