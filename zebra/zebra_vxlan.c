@@ -4303,6 +4303,29 @@ void zebra_vxlan_print_vni(struct vty *vty, struct zebra_vrf *zvrf, vni_t vni,
 	}
 }
 
+/*
+ * What the mode ignores, as zebra logs it: the records exist whether or
+ * not EVPN is on, so the report is there in both states.
+ */
+static void zevpn_ignored_json(json_object *json)
+{
+	if (zevpn_mode != ZAPI_EVPN_MODE_MODEL && zevpn_mode_owned[0])
+		json_object_string_add(json, "servicesEvpnIgnored", zevpn_mode_owned);
+	if (zevpn_mode == ZAPI_EVPN_MODE_MODEL && darr_len(zevpn_legacy_l3vnis)) {
+		json_object *json_legacy = json_object_new_array();
+		const struct zsvc_l3vni *l3;
+
+		darr_foreach_p (zevpn_legacy_l3vnis, l3) {
+			json_object *json_l3 = json_object_new_object();
+
+			json_object_string_add(json_l3, "vrf", l3->vrf);
+			json_object_int_add(json_l3, "vni", l3->vni);
+			json_object_array_add(json_legacy, json_l3);
+		}
+		json_object_object_add(json, "legacyL3vniIgnored", json_legacy);
+	}
+}
+
 /* Display all global details for EVPN */
 void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 {
@@ -4316,8 +4339,11 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 		json = json_object_new_object();
 
 	if (!zebra_evpn_on()) {
-		if (uj)
+		/* EVPN off: only what the mode ignores, {} if nothing */
+		if (uj) {
+			zevpn_ignored_json(json);
 			vty_json(vty, json);
+		}
 		return;
 	}
 
@@ -4338,22 +4364,7 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 		json_object_string_add(json, "evpnVrf", zvrf_name(zebra_vrf_get_evpn()));
 		json_object_boolean_add(json, "declaredDomain", zevpn_declared_domain);
 		json_object_boolean_add(json, "declaredVxlanEnabled", zevpn_declared_enabled);
-		/* what the mode ignores, as zebra logs it */
-		if (zevpn_mode != ZAPI_EVPN_MODE_MODEL && zevpn_mode_owned[0])
-			json_object_string_add(json, "servicesEvpnIgnored", zevpn_mode_owned);
-		if (zevpn_mode == ZAPI_EVPN_MODE_MODEL && darr_len(zevpn_legacy_l3vnis)) {
-			json_object *json_legacy = json_object_new_array();
-			const struct zsvc_l3vni *l3;
-
-			darr_foreach_p (zevpn_legacy_l3vnis, l3) {
-				json_object *json_l3 = json_object_new_object();
-
-				json_object_string_add(json_l3, "vrf", l3->vrf);
-				json_object_int_add(json_l3, "vni", l3->vni);
-				json_object_array_add(json_legacy, json_l3);
-			}
-			json_object_object_add(json, "legacyL3vniIgnored", json_legacy);
-		}
+		zevpn_ignored_json(json);
 		if (zebra_evpn_dad_not_applied()) {
 			json_object *json_na = json_object_new_array();
 			json_object *json_one = json_object_new_object();
