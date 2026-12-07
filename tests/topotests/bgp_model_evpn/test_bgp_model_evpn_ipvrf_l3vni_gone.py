@@ -15,16 +15,18 @@ goes and comes back, and the route targets and routes it keeps meanwhile:
   bgpd's EVPN table: the counts of `show memory json` come back once the
   routes are withdrawn;
 - the L3VNI gone (its VXLAN device deleted): h1's MAC/IP route of bd100
-  goes out again without the L3VNI's label, Router's MAC and route target;
-  back: with them;
+  and the route of bd100's own address (the IRB's unique set on br100)
+  go out again without the L3VNI's label, Router's MAC and route target,
+  the latter with the tunnel source as its next hop instead of RED's
+  primary address. Back: with them;
 - the tunnel IP holds one reference per live VNI (`show bgp martian
   next-hop`), the L3VNI's going away with it and coming back with it;
 - zebra restarted while the VXLAN device of the L3VNI is gone, then an
   edit of the IP-VRF: bgpd publishes no route of it, and holds no L3VNI.
 
-r1 has the VRFs RED (L3VNI 4001: vxlan4001 in br4001, the subnet
-10.10.1.0/24 on red1, the bridge domain bd100 with br100 and h1 behind
-hostbond1) and MARK (L3VNI 4009), the marker: its default route
+r1 has the VRFs RED (L3VNI 4001: vxlan4001 in br4001, the anycast MAC
+00:00:5e:00:01:01 on the macvlan br4001-v0, the subnet 10.10.1.0/24 on
+red1, the bridge domain bd100 with br100 and h1 behind hostbond1) and MARK (L3VNI 4009), the marker: its default route
 announced, seen at r2, withdrawn and seen gone, so everything r1 sent
 before is at r2 (one session, in order). r2 is a classic VTEP with RED
 (L3VNI 4001), which redistributes its connected subnet 10.20.1.0/24 (red2)
@@ -54,6 +56,10 @@ H1 = "10.10.100.10"
 RED_NET = "10.10.1.0"
 R2_NET = "10.20.1.0/24"
 RED_AUTO = "10.0.0.1:4001"
+# RED's anycast MAC (the macvlan on br4001) and the primary address a test gives it
+RED_VRR_MAC = "00:00:5e:00:01:01"
+RED_PIP = "10.0.0.11"
+BD_SVI_IP = "10.10.100.1"
 BD_RD = "10.0.0.1:100"
 MARK_L3VNI = 4009
 
@@ -101,8 +107,12 @@ def tenant(name, l3vni, evpn=None, bgp=None, vpls=None):
     return entry
 
 
-def bd100():
-    return [{"name": "bd100", "domain": [{"name": "dc", "evpn": {"vni": 100}}]}]
+def bd100(irb=None):
+    "bd100 with the IRB irb (None: none)."
+    entry = {"name": "bd100", "domain": [{"name": "dc", "evpn": {"vni": 100}}]}
+    if irb:
+        entry["irb"] = irb
+    return [entry]
 
 
 def mark(on):
@@ -115,11 +125,11 @@ def mark(on):
     )
 
 
-def red(evpn=None):
-    "RED with bd100, its IP-VRF advertising, with the leaves of evpn."
+def red(evpn=None, irb=None):
+    "RED with bd100 (its IRB irb), its IP-VRF advertising, with the leaves of evpn."
     ipvrf = advertise()
     ipvrf.update(evpn or {})
-    return tenant("RED", 4001, ipvrf, REDISTRIBUTE, bd100())
+    return tenant("RED", 4001, ipvrf, REDISTRIBUTE, bd100(irb))
 
 
 def services(*tenants):
@@ -191,6 +201,12 @@ def tgen(request):
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     add_vrf(r1, "MARK", 90)
     add_l3vni(r1, 4009, "MARK")
+    # an anycast MAC on RED's SVI: a route of the IRB's own address goes
+    # out with RED's primary address and MAC (advertise-primary-ip)
+    r1.cmd_raises("ip link add link br4001 name br4001-v0 type macvlan mode private")
+    r1.cmd_raises("ip link set dev br4001-v0 address %s" % RED_VRR_MAC)
+    r1.cmd_raises("ip link set dev br4001-v0 master RED")
+    r1.cmd_raises("ip link set dev br4001-v0 up")
     add_subnet(r1, "red1", "RED", "10.10.1.1/24")
     add_subnet(r2, "red2", "RED", "10.20.1.1/24")
     r1.cmd_raises("ip link add br100 type bridge")
@@ -379,38 +395,57 @@ def r1_imported(r1):
     return out["version"], paths[0].get("lastUpdate", {}).get("epoch")
 
 
-def h1_mac_ip(tgen):
-    """The path of r1's MAC/IP route of h1 at r2 under bd100's RD, None where
-    missing or r2's bgpd did not answer."""
-    mac = tgen.gears["h1"].run("cat /sys/class/net/h1-eth0/address").strip()
-    paths = paths_of(tgen, "macip", BD_RD, "[2]:[0]:[48]:[%s]:[32]:[%s]" % (mac, H1))
-    return paths[0] if paths else None
+def mac_ip_form(tgen, what, mac, ip, rmac, nexthop):
+    """A check: r1's MAC/IP route of mac and ip at r2 under bd100's RD has
+    the next hop nexthop and with the Router's MAC rmac (not None) the
+    L3VNI as its second label and RED's route target next to bd100's,
+    without it (None) bd100's label and route target alone."""
+    key = "[2]:[0]:[48]:[%s]:[32]:[%s]" % (mac, ip)
+    if rmac:
+        want = ("100/4001", ["RT:65000:100", "RT:65000:4001"], ["Rmac:" + rmac])
+    else:
+        want = ("100", ["RT:65000:100"], [])
+    want += ([nexthop],)
+
+    def check():
+        paths = paths_of(tgen, "macip", BD_RD, key)
+        if not paths:
+            return "no MAC/IP route of %s at r2: %s" % (what, paths)
+        got = ecoms(paths[0])
+        form = (
+            paths[0].get("vni"),
+            sorted(c for c in got if c.startswith("RT:")),
+            [c for c in got if c.startswith("Rmac:")],
+            [n.get("ip") for n in paths[0].get("nexthops", [])],
+        )
+        return None if form == want else "%s: %s, not %s" % (what, form, want)
+
+    return check
 
 
 def h1_form(tgen, with_l3vni):
-    """A check: h1's MAC/IP route at r2 has the next hop 10.0.0.1 and with
-    the L3VNI its second label, RED's route target and r1's Router's MAC
-    (br4001's), without it bd100's label and route target alone."""
-    rmac = "Rmac:" + tgen.gears["r1"].run("cat /sys/class/net/br4001/address").strip()
+    """A check: h1's MAC/IP route at r2 has the next hop 10.0.0.1 (the
+    tunnel source: a host is no primary-address route) and with the L3VNI
+    its second label, RED's route target and RED's anycast MAC, without it
+    bd100's label and route target alone."""
+    mac = tgen.gears["h1"].run("cat /sys/class/net/h1-eth0/address").strip()
+    rmac = RED_VRR_MAC if with_l3vni else None
+    return mac_ip_form(tgen, "h1", mac, H1, rmac, LO["r1"])
+
+
+def svi_form(tgen, with_l3vni):
+    """A check: the route of bd100's own address (br100's MAC and
+    10.10.100.1) at r2, with the L3VNI: its second label, RED's route
+    target, RED's primary address as the next hop and the SVI's MAC of RED
+    as the Router's MAC (bgp_evpn_get_rmac_nexthop(): advertise-primary-ip
+    with an anycast MAC). Without it: bd100's label and route target alone
+    and the tunnel source as the next hop."""
+    r1 = tgen.gears["r1"]
+    mac = r1.run("cat /sys/class/net/br100/address").strip()
     if with_l3vni:
-        want = ("100/4001", ["RT:65000:100", "RT:65000:4001"], [rmac], ["10.0.0.1"])
-    else:
-        want = ("100", ["RT:65000:100"], [], ["10.0.0.1"])
-
-    def check():
-        path = h1_mac_ip(tgen)
-        if path is None:
-            return "no MAC/IP route of h1 at r2"
-        got = ecoms(path)
-        form = (
-            path.get("vni"),
-            sorted(c for c in got if c.startswith("RT:")),
-            [c for c in got if c.startswith("Rmac:")],
-            [n.get("ip") for n in path.get("nexthops", [])],
-        )
-        return None if form == want else "MAC/IP route of h1: %s, not %s" % (form, want)
-
-    return check
+        rmac = r1.run("cat /sys/class/net/br4001/address").strip()
+        return mac_ip_form(tgen, "bd100's address", mac, BD_SVI_IP, rmac, RED_PIP)
+    return mac_ip_form(tgen, "bd100's address", mac, BD_SVI_IP, None, LO["r1"])
 
 
 def tunnel_ip_count(r1):
@@ -558,19 +593,31 @@ def test_local_routes_advertised_again_keep_no_node(tgen):
 
 
 def test_host_route_without_the_l3vni(tgen):
-    """h1's MAC/IP route carries RED's L3VNI; vxlan4001 deleted: the route
-    goes out again with bd100's label and route target alone, no Router's
-    MAC; made again: with the L3VNI's."""
+    """h1's MAC/IP route and the route of bd100's own address (its IRB's
+    unique set) carry RED's L3VNI, the latter RED's primary address
+    10.0.0.11 as its next hop. vxlan4001 deleted: both go out again with
+    bd100's label and route target alone, no Router's MAC, the latter with
+    the tunnel source 10.0.0.1 as its next hop. Made again: with the
+    L3VNI's, the latter with the primary address again."""
     r1, h1 = tgen.gears["r1"], tgen.gears["h1"]
     red_live(tgen)
+    irb = {
+        "dataplane": {"linux": {"unique-on-interface": "svi"}},
+        "unique": {"ipv4": {"address": [BD_SVI_IP + "/24"]}},
+    }
+    put(r1, services(red({"advertise-primary-ip": {"address": RED_PIP}}, irb)))
     h1.run("ping -c 2 -W 1 10.10.100.1")
     expect(h1_form(tgen, True), "with the L3VNI", count=90)
+    expect(svi_form(tgen, True), "bd100's address with the L3VNI", count=90)
     vxlan4001(r1, False)
     expect(rt5_rds(tgen, RED_NET, []), "RED's subnet without its L3VNI")
     expect(h1_form(tgen, False), "without the L3VNI")
+    expect(svi_form(tgen, False), "bd100's address without the L3VNI")
     vxlan4001(r1, True)
     expect(vrf_l3vni(r1, "RED", 4001), "RED's L3VNI back", count=90)
     expect(h1_form(tgen, True), "with the L3VNI again")
+    expect(svi_form(tgen, True), "bd100's address with the L3VNI again")
+    red_live(tgen)
 
 
 def test_tunnel_ip_reference_of_the_l3vni(tgen):
