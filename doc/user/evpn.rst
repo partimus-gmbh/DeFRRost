@@ -2100,7 +2100,9 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    router-mac, svi interface and vxlan interface, and for an L3VNI that is
    down the reason (JSON key ``downReason``, also in ``show evpn vni``):
    ``evpn-disabled``, ``no-vrf``, ``no-vxlan-device``, ``vxlan-device-down``,
-   ``no-svi``, ``svi-down`` or ``vrf-mismatch`` (the SVI is in another VRF).
+   ``no-bridge`` (the VXLAN device is no port of a bridge), ``no-svi`` (no
+   SVI up on the device's bridge and VLAN), ``svi-down`` or ``vrf-mismatch``
+   (the SVI is in another VRF).
    User can get that information as JSON format when ``json`` keyword
    at the end of cli is presented.
 

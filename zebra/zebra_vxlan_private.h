@@ -158,10 +158,13 @@ static inline const char *zl3vni_sysmac2str(struct zebra_l3vni *zl3vni,
 /*
  * Why an L3VNI is down, ZL3VNI_UP while it is up. The checks go in this
  * order, the first that fails is the reason: EVPN is on (zebra_evpn_on()),
- * the L3VNI's VRF exists, a VXLAN device carries it and is oper up, an SVI
- * is associated and is oper up, and the SVI is in the L3VNI's VRF: an SVI
- * of another tenant would announce the L3VNI with that tenant's router MAC
- * and route what arrives on the L3VNI in that tenant.
+ * the L3VNI's VRF exists, a VXLAN device carries it and is oper up, the
+ * device is a port of a bridge, an SVI is associated that the device
+ * reaches on that bridge (zebra_vxlan_bound_via()) and is oper up, and the
+ * SVI is in the L3VNI's VRF: an SVI of another tenant would announce the
+ * L3VNI with that tenant's router MAC and route what arrives on the L3VNI
+ * in that tenant. The checks read the device's bridge membership now, not
+ * what the L3VNI cached of it.
  */
 enum zl3vni_down_reason {
 	ZL3VNI_UP,
@@ -169,29 +172,13 @@ enum zl3vni_down_reason {
 	ZL3VNI_NO_VRF,
 	ZL3VNI_NO_VXLAN_DEVICE,
 	ZL3VNI_VXLAN_DEVICE_DOWN,
+	ZL3VNI_NO_BRIDGE,
 	ZL3VNI_NO_SVI,
 	ZL3VNI_SVI_DOWN,
 	ZL3VNI_VRF_MISMATCH,
 };
 
-static inline enum zl3vni_down_reason zl3vni_down_reason(const struct zebra_l3vni *zl3vni)
-{
-	if (!is_evpn_enabled())
-		return ZL3VNI_EVPN_DISABLED;
-	if (zl3vni->vrf_id == VRF_UNKNOWN)
-		return ZL3VNI_NO_VRF;
-	if (!zl3vni->vxlan_if)
-		return ZL3VNI_NO_VXLAN_DEVICE;
-	if (!if_is_operative(zl3vni->vxlan_if))
-		return ZL3VNI_VXLAN_DEVICE_DOWN;
-	if (!zl3vni->svi_if)
-		return ZL3VNI_NO_SVI;
-	if (!if_is_operative(zl3vni->svi_if))
-		return ZL3VNI_SVI_DOWN;
-	if (zl3vni->svi_if->vrf->vrf_id != zl3vni->vrf_id)
-		return ZL3VNI_VRF_MISMATCH;
-	return ZL3VNI_UP;
-}
+extern enum zl3vni_down_reason zl3vni_down_reason(const struct zebra_l3vni *zl3vni);
 
 /* The reason's name in show output, NULL for ZL3VNI_UP. */
 extern const char *zl3vni_down_reason2str(enum zl3vni_down_reason reason);
