@@ -625,6 +625,13 @@ tests_lib_test_zclient_redist_vrf_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_zclient_redist_vrf_SOURCES = tests/lib/test_zclient_redist_vrf.c
 EXTRA_DIST += tests/lib/test_zclient_redist_vrf.py
 
+check_PROGRAMS += tests/lib/test_zclient_vrf_default
+tests_lib_test_zclient_vrf_default_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_zclient_vrf_default_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_zclient_vrf_default_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_zclient_vrf_default_SOURCES = tests/lib/test_zclient_vrf_default.c
+EXTRA_DIST += tests/lib/test_zclient_vrf_default.py
+
 check_PROGRAMS += tests/lib/test_bfd_timer
 tests_lib_test_bfd_timer_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_bfd_timer_CPPFLAGS = $(TESTS_CPPFLAGS)
