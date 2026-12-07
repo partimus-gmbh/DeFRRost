@@ -32,6 +32,9 @@
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_updgrp.h"
 
+/* the batches of clearing of an instance, as bgpd.c declares their list */
+DECLARE_DLIST(bgp_clearing_info, struct bgp_clearing_info, link);
+
 /* bgpd's privileges are defined in bgp_main.c, which a test program does not link */
 struct zebra_privs_t bgpd_privs = {};
 struct event_loop *master;
@@ -202,6 +205,7 @@ static void frame_init(void)
 	FOREACH_AFI_SAFI (afi, safi)
 		bgp.rib[afi][safi] = bgp_table_init(&bgp, afi, safi);
 	bgp_emptied_rd_tables_init(&bgp.emptied_rd_tables);
+	bgp_clearing_info_init(&bgp.clearing_list);
 	tables_before = MTYPE_BGP_TABLE->n_alloc;
 	nodes_before = MTYPE_BGP_NODE->n_alloc;
 }
@@ -217,6 +221,7 @@ static void frame_fini(void)
 	FOREACH_AFI_SAFI (afi, safi)
 		bgp_table_finish(&bgp.rib[afi][safi]);
 	bgp_emptied_rd_tables_fini(&bgp.emptied_rd_tables);
+	bgp_clearing_info_fini(&bgp.clearing_list);
 }
 
 static void case_emptied_and_released(void)
@@ -475,6 +480,45 @@ static void case_promoted_hidden_default(void)
 	end("a hidden default taken into configuration keeps its emptied tables");
 }
 
+/*
+ * A batch of clearing that yields after each destination it examines
+ * (bgp_clear_route_batch() is called again for each resume, in place of
+ * its event) and names no peer: it changes nothing and holds nothing once
+ * it is done, also not the top of a table it resumed in, the first RD's
+ * node.
+ */
+static void case_clearing_resumes(void)
+{
+	struct bgp_dest *first, *second, *other;
+	struct bgp_clearing_info *cinfo;
+	uint32_t max_dests = bm->peer_clearing_batch_max_dests;
+
+	begin();
+	first = dest_under(50, "10.50.1.0/24");
+	second = dest_under(50, "10.50.2.0/24");
+	other = dest_under(51, "10.51.1.0/24");
+	bm->peer_clearing_batch_max_dests = 1;
+	bgp_clearing_batch_begin(&bgp);
+	cinfo = bgp_clearing_info_first(&bgp.clearing_list);
+	UNSET_FLAG(cinfo->flags, BGP_CLEARING_INFO_FLAG_OPEN);
+	/* the first destination, then the second after a resume */
+	bgp_clear_route_batch(cinfo);
+	bgp_clear_route_batch(cinfo);
+	due("the batch after two walks", bgp_clearing_info_count(&bgp.clearing_list), 1);
+	/* the rest in one walk: the batch completes */
+	bm->peer_clearing_batch_max_dests = max_dests;
+	bgp_clear_route_batch(cinfo);
+	due("the batches when the walk is done", bgp_clearing_info_count(&bgp.clearing_list), 0);
+	due("the first RD node's locks after the walks", rd_node_locks(50), 1);
+	due("the first destination's locks after the walks", bgp_dest_get_lock_count(first), 1);
+	bgp_dest_unlock_node(first);
+	bgp_dest_unlock_node(second);
+	bgp_dest_unlock_node(other);
+	due("the events run", run_release(), 1);
+	nothing_left();
+	end("a batch of clearing that resumes holds nothing when it is done");
+}
+
 int main(void)
 {
 	qobj_init();
@@ -492,6 +536,7 @@ int main(void)
 	case_listed_when_hidden();
 	case_emptied_while_hidden();
 	case_promoted_hidden_default();
+	case_clearing_resumes();
 	frame_fini();
 
 	return failed;
