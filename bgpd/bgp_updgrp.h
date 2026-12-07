@@ -370,7 +370,6 @@ extern void update_group_adjust_peer(struct peer_af *paf);
 extern int update_group_adjust_soloness(struct peer *peer, int set);
 
 extern void update_subgroup_remove_peer(struct update_subgroup *subgrp, struct peer_af *paf);
-extern struct bgp_table *update_subgroup_rib(struct update_subgroup *);
 extern void update_subgroup_split_peer(struct peer_af *paf, struct update_group *updgrp);
 extern bool update_subgroup_check_merge(struct update_subgroup *subgrp, const char *reason);
 extern bool update_subgroup_trigger_merge_check(struct update_subgroup *subgrp, int force);
@@ -466,8 +465,7 @@ extern bool bgp_adj_out_set_subgroup(struct bgp_dest *dest,
 extern void bgp_adj_out_unset_subgroup(struct bgp_dest *dest,
 				       struct update_subgroup *subgrp,
 				       uint32_t addpath_tx_id);
-void subgroup_announce_table(struct update_subgroup *subgrp,
-			     struct bgp_table *table);
+void subgroup_announce_table(struct update_subgroup *subgrp);
 extern void subgroup_trigger_write(struct update_subgroup *subgrp);
 
 extern int update_group_clear_update_dbg(struct update_group *updgrp,

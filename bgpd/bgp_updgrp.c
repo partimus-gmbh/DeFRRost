@@ -2290,20 +2290,6 @@ int update_group_adjust_soloness(struct peer *peer, int set)
 	return 0;
 }
 
-/*
- * update_subgroup_rib
- */
-struct bgp_table *update_subgroup_rib(struct update_subgroup *subgrp)
-{
-	struct bgp *bgp;
-
-	bgp = SUBGRP_INST(subgrp);
-	if (!bgp)
-		return NULL;
-
-	return bgp->rib[SUBGRP_AFI(subgrp)][SUBGRP_SAFI(subgrp)];
-}
-
 void update_group_af_walk(struct bgp *bgp, afi_t afi, safi_t safi,
 			  updgrp_walkcb cb, void *ctx)
 {
