@@ -36,6 +36,15 @@ the auto route target 65001:202.
 Because the routers are in different ASes, all cross-router imports
 rely on the local-admin-only (wildcard) matching of the auto route
 targets.
+
+r1 and r2 run bgpd --model: BGP and EVPN are the YANG section of their
+frr.conf, L2VNI 201 is the bridge domain bd201 of the tenant vrf-201. Every
+route target change of a test is a commit of the route-target container of
+the instance (lib/evpn_route_targets.py), commented with the classic
+commands it stands for, and what bgpd runs with is its state as the text
+of the classic commands (show bgp state-text). The model has the settings
+those commands make, not the commands: their aliases, their parsing of a
+list and their warnings are not tested here.
 """
 
 from functools import partial
@@ -54,11 +63,13 @@ from lib.common_config import (
     create_interface_in_kernel,
     shutdown_bringup_interface_in_kernel,
 )
+from lib.evpn_route_targets import SERVICES, RouteTargets
+from lib.frr_conf_yang import yang_section
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import config_loads_ok, edit_ok
 from lib.topolog import logger
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
+pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 # MAC/IP of the SVI of L2VNI 202 on r1, advertised as an IRB MAC-IP
 # (type-2) route with the auto route target 65001:202. In the per-VNI
@@ -72,6 +83,28 @@ GW_TYPE2_VNI_PREFIX = "[2]:[0]:[48]:[00:00:00:00:00:00]:[32]:[{}]".format(GW_IP)
 # The IMET (type-3) routes the two routers originate for L2VNI 201.
 R1_IMET_PREFIX = "[3]:[0]:[32]:[192.168.0.1]"
 R2_IMET_PREFIX = "[3]:[0]:[32]:[192.168.0.2]"
+
+# the route targets of the routers' EVPN instances, (router, "l3"): the
+# IP-VRF of vrf-101, (router, "l2"): the bridge domain bd201
+RTS = {}
+
+
+def rts(rname, instance):
+    "The RouteTargets of rname's IP-VRF of vrf-101 (l3) or of bd201 (l2)."
+    if (rname, instance) not in RTS:
+        router = get_topogen().gears[rname]
+        if instance == "l3":
+            RTS[(rname, instance)] = RouteTargets(router, "vrf-101")
+        else:
+            RTS[(rname, instance)] = RouteTargets(
+                router, "vrf-201", "bd201", {"vni": 201}
+            )
+    return RTS[(rname, instance)]
+
+
+def _state_text(router):
+    "What router's bgpd runs with, as the text of the classic commands."
+    return router.vtysh_cmd("show bgp state-text", isjson=False)
 
 
 def build_topo(tgen):
@@ -103,7 +136,10 @@ def setup_module(mod):
         return pytest.skip("Kernel too old for EVPN test")
 
     # L3VNI 101 (vrf-101 with SVI bridge-101) and L2VNI 201 on both
-    # routers.
+    # routers. A model bgpd publishes a bridge domain only while its SVI
+    # is in the tenant's VRF, and a VLAN-unaware bridge that is up is its
+    # own SVI: bridge-201 is in vrf-201, the VRF of the tenant of bd201,
+    # which has no L3VNI.
     cmds_vxlan = [
         "ip link add vrf-101 type vrf table 101",
         ("up", "vrf-101"),
@@ -114,14 +150,18 @@ def setup_module(mod):
         "ip link set dev vxlan-101 master bridge-101",
         "ip link set vxlan-101 up type bridge_slave learning off flood off mcast_flood off",
         "ip link add name bridge-201 up address 52:54:00:0{0}:00:c9 type bridge stp_state 0",
+        "ip link add vrf-201 type vrf table 201",
+        "ip link set vrf-201 up",
+        "ip link set bridge-201 master vrf-201",
         "ip link add name vxlan-201 type vxlan id 201 dstport 4789 dev r{0}-eth0 local 192.168.0.{0}",
         "ip link set dev vxlan-201 master bridge-201",
         "ip link set vxlan-201 up type bridge_slave learning off flood off mcast_flood off",
     ]
 
     # L2VNI 202 only exists on r1; its SVI has a fixed MAC and an IP
-    # address, configured as the unique IRB address of a frr-services
-    # bridge domain, so that r1 originates an IRB MAC-IP (type-2) route.
+    # address, configured as the unique IRB address of the frr-services
+    # bridge domain bd202 (r1's frr.conf), so that r1 originates an IRB
+    # MAC-IP (type-2) route.
     cmds_vxlan_r1 = [
         "ip link add vrf-202 type vrf table 202",
         "ip link set vrf-202 up",
@@ -155,29 +195,9 @@ def setup_module(mod):
     create_address_on_interface(tgen, "r1", "bridge-202", "{}/24".format(GW_IP))
 
     for router in tgen.routers().values():
-        router.load_frr_config()
+        router.load_frr_config(extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
-
-    services = {
-        "frr-services:services": {
-            "domain": [{"name": "dc", "transport": ["vxlan"]}],
-            "l3vpn": [
-                {
-                    "name": "T202",
-                    "vrf": "vrf-202",
-                    "vpls": [
-                        {
-                            "name": "bd202",
-                            "domain": [{"name": "dc", "evpn": {"vni": 202}}],
-                            "irb": {"unique": {"ipv4": {"address": [GW_IP + "/24"]}}},
-                        }
-                    ],
-                }
-            ],
-        }
-    }
-    edit_ok(tgen.gears["r1"], "merge", "/frr-services:services", services)
 
 
 def teardown_module(_mod):
@@ -327,6 +347,16 @@ def _check_vrf_route_absent(router, prefix):
     return None
 
 
+def test_the_configuration_loads():
+    "frr.conf, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for router in tgen.routers().values():
+        config_loads_ok(router)
+
+
 def test_bgp_convergence():
     """
     Assert that the BGP EVPN session comes up between r1 and r2.
@@ -408,14 +438,8 @@ def test_l3vni_import_auto_disable():
 
     r2 = tgen.gears["r2"]
 
-    r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65002 vrf vrf-101
- address-family l2vpn evpn
-  auto-route-target import add-never
-"""
-    )
+    # classic: auto-route-target import add-never
+    rts("r2", "l3").commit(import_auto="never")
 
     # The auto import RT must be gone ...
     test_func = partial(_check_vni_rt_absent, r2, 101, "importRts", "*:101")
@@ -438,21 +462,15 @@ router bgp 65002 vrf vrf-101
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert result is None, result
 
-    # ... and the configuration must be written out.
-    running = r2.vtysh_cmd("show running-config", isjson=False)
+    # ... and bgpd must run with the setting.
+    state = _state_text(r2)
     assert (
-        "auto-route-target import add-never" in running
-    ), "r2: 'auto-route-target import add-never' not in running config"
+        "auto-route-target import add-never" in state
+    ), "r2: 'auto-route-target import add-never' not in bgpd's state"
 
     # Re-enable the auto import RT; the type-5 route must come back.
-    r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65002 vrf vrf-101
- address-family l2vpn evpn
-  no auto-route-target import add-never
-"""
-    )
+    # classic: no auto-route-target import add-never
+    rts("r2", "l3").commit(import_auto=None)
 
     test_func = _check_vni_rts(r2, 101, "L3", ["*:101"], ["65002:101"])
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
@@ -478,16 +496,8 @@ def test_l2vni_wildcard_import():
 
     # Keep the auto import RT (explicitly) next to the manual wildcard
     # RT so that VNI 201 routes are still imported.
-    r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65002
- address-family l2vpn evpn
-  vni 201
-   auto-route-target import add-always
-   route-target import *:202
-"""
-    )
+    # classic: auto-route-target import add-always, route-target import *:202
+    rts("r2", "l2").commit(import_rts=["*:202"], import_auto="always")
 
     # The wildcard RT must show up in the import RTs of the VNI next to
     # the retained auto RT (both displayed as wildcards, like they
@@ -531,11 +541,11 @@ router bgp 65002
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert result is None, "r2: type-2 route of r1's VNI 202 not imported into VNI 201"
 
-    # The wildcard RT must be written out verbatim.
-    running = r2.vtysh_cmd("show running-config", isjson=False)
+    # bgpd must run with the wildcard RT as configured.
+    state = _state_text(r2)
     assert (
-        "route-target import *:202" in running
-    ), "r2: 'route-target import *:202' not in running config"
+        "route-target import *:202" in state
+    ), "r2: 'route-target import *:202' not in bgpd's state"
 
 
 def test_l2vni_both_alias():
@@ -550,15 +560,8 @@ def test_l2vni_both_alias():
 
     r2 = tgen.gears["r2"]
 
-    r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65002
- address-family l2vpn evpn
-  vni 201
-   route-target both 65099:99
-"""
-    )
+    # classic: route-target both 65099:99
+    rts("r2", "l2").commit(import_rts=["*:202", "65099:99"], export_rts=["65099:99"])
 
     expected = {"vni": "201", "importRts": ["65099:99"], "exportRts": ["65099:99"]}
     test_func = partial(
@@ -570,16 +573,16 @@ router bgp 65002
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert result is None, "r2: 'both' RT not active for both directions on VNI 201"
 
-    running = r2.vtysh_cmd("show running-config", isjson=False)
+    state = _state_text(r2)
     assert (
-        "route-target both 65099:99" not in running
+        "route-target both 65099:99" not in state
     ), "r2: 'both' alias unexpectedly written back as a both line"
     assert (
-        "route-target import 65099:99" in running
-    ), "r2: 'route-target import 65099:99' not in running config"
+        "route-target import 65099:99" in state
+    ), "r2: 'route-target import 65099:99' not in bgpd's state"
     assert (
-        "route-target export 65099:99" in running
-    ), "r2: 'route-target export 65099:99' not in running config"
+        "route-target export 65099:99" in state
+    ), "r2: 'route-target export 65099:99' not in bgpd's state"
 
 
 def test_l2vni_no_import_on_both_keeps_export():
@@ -596,15 +599,8 @@ def test_l2vni_no_import_on_both_keeps_export():
 
     r2 = tgen.gears["r2"]
 
-    r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65002
- address-family l2vpn evpn
-  vni 201
-   no route-target import 65099:99
-"""
-    )
+    # classic: no route-target import 65099:99
+    rts("r2", "l2").commit(import_rts=["*:202"])
 
     # The RT must stay active for export only ...
     expected = {"vni": "201", "exportRts": ["65099:99"]}
@@ -620,28 +616,21 @@ router bgp 65002
     _expect(test_func, "r2: 65099:99 still active for import on VNI 201")
 
     # ... and only the export line must remain in the configuration.
-    running = r2.vtysh_cmd("show running-config", isjson=False)
+    state = _state_text(r2)
     assert (
-        "route-target export 65099:99" in running
-    ), "r2: migrated 'route-target export 65099:99' not in running config"
+        "route-target export 65099:99" in state
+    ), "r2: migrated 'route-target export 65099:99' not in bgpd's state"
     assert (
-        "route-target both 65099:99" not in running
-    ), "r2: 'route-target both 65099:99' still in running config"
+        "route-target both 65099:99" not in state
+    ), "r2: 'route-target both 65099:99' still in bgpd's state"
     assert (
-        "route-target import 65099:99" not in running
-    ), "r2: unexpected 'route-target import 65099:99' in running config"
+        "route-target import 65099:99" not in state
+    ), "r2: unexpected 'route-target import 65099:99' in bgpd's state"
 
     # Removing the remaining export direction must restore the auto
     # export RT (65099:99 was the only configured export RT).
-    r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65002
- address-family l2vpn evpn
-  vni 201
-   no route-target export 65099:99
-"""
-    )
+    # classic: no route-target export 65099:99
+    rts("r2", "l2").commit(export_rts=[])
 
     test_func = partial(_check_vni_rt_list, r2, 201, "exportRts", ["65002:201"])
     _expect(test_func, "r2: auto export RT not restored on VNI 201")
@@ -659,16 +648,8 @@ def test_l2vni_no_both_removes_split_import_export():
 
     r1 = tgen.gears["r1"]
 
-    r1.vtysh_cmd(
-        """
-configure terminal
-router bgp 65001
- address-family l2vpn evpn
-  vni 201
-   route-target import 65098:98
-   route-target export 65098:98
-"""
-    )
+    # classic: route-target import 65098:98, route-target export 65098:98
+    rts("r1", "l2").commit(import_rts=["65098:98"], export_rts=["65098:98"])
 
     # The RTs replace the auto RTs in both directions.
     test_func = partial(_check_vni_rt_list, r1, 201, "importRts", ["65098:98"])
@@ -676,24 +657,17 @@ router bgp 65001
     test_func = partial(_check_vni_rt_list, r1, 201, "exportRts", ["65098:98"])
     _expect(test_func, "r1: export RT 65098:98 did not replace the auto export RT")
 
-    running = r1.vtysh_cmd("show running-config", isjson=False)
+    state = _state_text(r1)
     assert (
-        "route-target import 65098:98" in running
-        and "route-target export 65098:98" in running
-    ), "r1: split import/export RT lines not in running config"
+        "route-target import 65098:98" in state
+        and "route-target export 65098:98" in state
+    ), "r1: split import/export RT lines not in bgpd's state"
     assert (
-        "route-target both 65098:98" not in running
+        "route-target both 65098:98" not in state
     ), "r1: split import/export RTs unexpectedly merged into a 'both' line"
 
-    r1.vtysh_cmd(
-        """
-configure terminal
-router bgp 65001
- address-family l2vpn evpn
-  vni 201
-   no route-target both 65098:98
-"""
-    )
+    # classic: no route-target both 65098:98
+    rts("r1", "l2").commit(import_rts=[], export_rts=[])
 
     # Both directions must be gone and the auto RTs restored.
     test_func = partial(_check_vni_rt_list, r1, 201, "importRts", ["*:201"])
@@ -701,10 +675,10 @@ router bgp 65001
     test_func = partial(_check_vni_rt_list, r1, 201, "exportRts", ["65001:201"])
     _expect(test_func, "r1: auto export RT not restored after 'no route-target both'")
 
-    running = r1.vtysh_cmd("show running-config", isjson=False)
+    state = _state_text(r1)
     assert (
-        "65098:98" not in running
-    ), "r1: 65098:98 still in running config after 'no route-target both'"
+        "65098:98" not in state
+    ), "r1: 65098:98 still in bgpd's state after 'no route-target both'"
 
 
 def test_l2vni_manual_import_replaces_auto():
@@ -726,15 +700,8 @@ def test_l2vni_manual_import_replaces_auto():
         "r1: r2's IMET route not imported into VNI 201 via the auto RTs",
     )
 
-    r1.vtysh_cmd(
-        """
-configure terminal
-router bgp 65001
- address-family l2vpn evpn
-  vni 201
-   route-target import 65530:1
-"""
-    )
+    # classic: route-target import 65530:1
+    rts("r1", "l2").commit(import_rts=["65530:1"])
 
     # The manual import RT must be the only import RT; the export
     # side must keep its auto RT.
@@ -748,15 +715,8 @@ router bgp 65001
     test_func = partial(_check_vni_route_absent, r1, 201, R2_IMET_PREFIX)
     _expect(test_func, "r1: r2's IMET route still imported without a matching RT")
 
-    r1.vtysh_cmd(
-        """
-configure terminal
-router bgp 65001
- address-family l2vpn evpn
-  vni 201
-   no route-target import 65530:1
-"""
-    )
+    # classic: no route-target import 65530:1
+    rts("r1", "l2").commit(import_rts=[])
 
     test_func = partial(_check_vni_rt_list, r1, 201, "importRts", ["*:201"])
     _expect(test_func, "r1: auto import RT not restored on VNI 201")
@@ -781,37 +741,21 @@ def test_l2vni_import_rt_ordering():
 
     r1 = tgen.gears["r1"]
 
-    r1.vtysh_cmd(
-        """
-configure terminal
-router bgp 65001
- address-family l2vpn evpn
-  vni 201
-   route-target import 65100:10
-   route-target import 192.0.2.1:7
-   route-target import 65002:5
-   route-target import *:300
-   route-target import 65100:2
-"""
+    # classic: route-target import 65100:10, route-target import 192.0.2.1:7,
+    # route-target import 65002:5, route-target import *:300,
+    # route-target import 65100:2
+    rts("r1", "l2").commit(
+        import_rts=["65100:10", "192.0.2.1:7", "65002:5", "*:300", "65100:2"]
     )
 
     expected = ["*:300", "65002:5", "65100:2", "65100:10", "192.0.2.1:7"]
     test_func = partial(_check_vni_rt_list, r1, 201, "importRts", expected)
     _expect(test_func, "r1: import RTs of VNI 201 not in canonical order")
 
-    r1.vtysh_cmd(
-        """
-configure terminal
-router bgp 65001
- address-family l2vpn evpn
-  vni 201
-   no route-target import 65100:10
-   no route-target import 192.0.2.1:7
-   no route-target import 65002:5
-   no route-target import *:300
-   no route-target import 65100:2
-"""
-    )
+    # classic: no route-target import 65100:10,
+    # no route-target import 192.0.2.1:7, no route-target import 65002:5,
+    # no route-target import *:300, no route-target import 65100:2
+    rts("r1", "l2").commit(import_rts=[])
 
     test_func = partial(_check_vni_rt_list, r1, 201, "importRts", ["*:201"])
     _expect(test_func, "r1: auto import RT not restored on VNI 201")
@@ -842,15 +786,8 @@ def test_l2vni_auto_disable():
         "r2: r1's IMET route not imported into VNI 201 via the auto RT",
     )
 
-    r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65002
- address-family l2vpn evpn
-  vni 201
-   auto-route-target import add-never
-"""
-    )
+    # classic: auto-route-target import add-never
+    rts("r2", "l2").commit(import_auto="never")
 
     # Only the manual wildcard import RT remains.
     test_func = partial(_check_vni_rt_list, r2, 201, "importRts", ["*:202"])
@@ -865,21 +802,14 @@ router bgp 65002
     )
     _expect(test_func, "r2: r1's IMET route still imported with the auto RT suppressed")
 
-    running = r2.vtysh_cmd("show running-config", isjson=False)
+    state = _state_text(r2)
     assert (
-        "auto-route-target import add-never" in running
-    ), "r2: 'auto-route-target import add-never' not in running config of VNI 201"
+        "auto-route-target import add-never" in state
+    ), "r2: 'auto-route-target import add-never' not in bgpd's state of VNI 201"
 
     # Back to the explicitly configured auto import RT.
-    r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65002
- address-family l2vpn evpn
-  vni 201
-   auto-route-target import add-always
-"""
-    )
+    # classic: auto-route-target import add-always
+    rts("r2", "l2").commit(import_auto="always")
 
     test_func = partial(_check_vni_rt_list, r2, 201, "importRts", ["*:201", "*:202"])
     _expect(test_func, "r2: auto import RT not re-enabled on VNI 201")
@@ -893,15 +823,8 @@ router bgp 65002
 
     # Now the export direction: r2 stops exporting VNI 201 routes, so
     # r1 must unimport r2's IMET route.
-    r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65002
- address-family l2vpn evpn
-  vni 201
-   auto-route-target export add-never
-"""
-    )
+    # classic: auto-route-target export add-never
+    rts("r2", "l2").commit(export_auto="never")
 
     test_func = partial(_check_vni_rt_list, r2, 201, "exportRts", [])
     _expect(test_func, "r2: auto export RT not disabled on VNI 201")
@@ -909,15 +832,8 @@ router bgp 65002
     test_func = partial(_check_vni_route_absent, r1, 201, R2_IMET_PREFIX)
     _expect(test_func, "r1: r2's IMET route still imported with r2's export disabled")
 
-    r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65002
- address-family l2vpn evpn
-  vni 201
-   no auto-route-target export add-never
-"""
-    )
+    # classic: no auto-route-target export add-never
+    rts("r2", "l2").commit(export_auto=None)
 
     test_func = partial(_check_vni_rt_list, r2, 201, "exportRts", ["65002:201"])
     _expect(test_func, "r2: auto export RT not re-enabled on VNI 201")
@@ -941,14 +857,8 @@ def test_l3vni_export_auto_disable():
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
 
-    r1.vtysh_cmd(
-        """
-configure terminal
-router bgp 65001 vrf vrf-101
- address-family l2vpn evpn
-  auto-route-target export add-never
-"""
-    )
+    # classic: auto-route-target export add-never
+    rts("r1", "l3").commit(export_auto="never")
 
     test_func = partial(_check_vni_rt_absent, r1, 101, "exportRts", "65001:101")
     _expect(test_func, "r1: auto export RT not disabled on the L3VNI")
@@ -972,14 +882,8 @@ router bgp 65001 vrf vrf-101
     test_func = partial(_check_vrf_route_absent, r2, "10.0.101.1/32")
     _expect(test_func, "r2: r1's type-5 route still imported with r1's export disabled")
 
-    r1.vtysh_cmd(
-        """
-configure terminal
-router bgp 65001 vrf vrf-101
- address-family l2vpn evpn
-  no auto-route-target export add-never
-"""
-    )
+    # classic: no auto-route-target export add-never
+    rts("r1", "l3").commit(export_auto=None)
 
     _expect(
         _check_vrf_route_present(r2, "10.0.101.1/32"),
@@ -1002,14 +906,8 @@ def test_l3vni_both_auto_disable_with_manual_wildcard():
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
 
-    r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65002 vrf vrf-101
- address-family l2vpn evpn
-  auto-route-target both add-never
-"""
-    )
+    # classic: auto-route-target both add-never
+    rts("r2", "l3").commit(import_auto="never", export_auto="never")
 
     test_func = partial(_check_vni_rt_absent, r2, 101, "importRts", "*:101")
     _expect(test_func, "r2: auto import RT not disabled on the L3VNI")
@@ -1026,25 +924,19 @@ router bgp 65002 vrf vrf-101
     )
 
     # The "both" alias configures the two per-direction settings.
-    running = r2.vtysh_cmd("show running-config", isjson=False)
+    state = _state_text(r2)
     assert (
-        "auto-route-target import add-never" in running
-        and "auto-route-target export add-never" in running
-    ), "r2: per-direction add-never lines not in running config"
+        "auto-route-target import add-never" in state
+        and "auto-route-target export add-never" in state
+    ), "r2: per-direction add-never lines not in bgpd's state"
     assert (
-        "auto-route-target both add-never" not in running
+        "auto-route-target both add-never" not in state
     ), "r2: 'both' alias unexpectedly written back as a both line"
 
     # A manual wildcard import RT next to the disabled auto RTs must
     # resume the import direction only.
-    r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65002 vrf vrf-101
- address-family l2vpn evpn
-  route-target import *:101
-"""
-    )
+    # classic: route-target import *:101
+    rts("r2", "l3").commit(import_rts=["*:101"])
 
     _expect(
         _check_vrf_route_present(r2, "10.0.101.1/32"),
@@ -1056,15 +948,9 @@ router bgp 65002 vrf vrf-101
     )
 
     # Cleanup: back to full auto in both directions.
-    r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65002 vrf vrf-101
- address-family l2vpn evpn
-  no route-target import *:101
-  no auto-route-target both add-never
-"""
-    )
+    # classic: no route-target import *:101,
+    # no auto-route-target both add-never
+    rts("r2", "l3").commit(import_rts=[], import_auto=None, export_auto=None)
 
     _expect(
         _check_vrf_route_present(r2, "10.0.101.1/32"),
@@ -1098,13 +984,11 @@ def test_l3vni_removal_cleans_vrf_import_rt():
     )
     _expect(test_func, "r2: wildcard auto import RT missing for vrf-101")
 
-    r2.vtysh_cmd(
-        """
-configure terminal
-vrf vrf-101
- no vni 101
-"""
-    )
+    # classic: no vni 101 in the zebra configuration of vrf-101. With the
+    # model the L3VNI is the tenant's domain entry: the IP-VRF goes with
+    # it, its prefix routes and route targets included, which need the
+    # L3VNI.
+    edit_ok(r2, "remove", SERVICES + "/l3vpn[name='vrf-101']/domain[name='dc']")
 
     # Neither the wildcard nor the fully-qualified form of the auto
     # import RT may linger in the VRF import RT table.
@@ -1120,13 +1004,18 @@ vrf vrf-101
     test_func = partial(_check_vrf_route_absent, r2, "10.0.101.1/32")
     _expect(test_func, "r2: r1's type-5 route still imported without an L3VNI")
 
-    r2.vtysh_cmd(
-        """
-configure terminal
-vrf vrf-101
- vni 101
-"""
-    )
+    # classic: vni 101; the domain entry back as frr.conf has it, with the
+    # route targets the tests have set now
+    l3vpn = [
+        entry
+        for entry in yang_section(os.path.join(CWD, "r2/frr.conf"))[
+            "frr-services:services"
+        ]["l3vpn"]
+        if entry["name"] == "vrf-101"
+    ][0]
+    evpn = l3vpn["domain"][0]["evpn"]
+    evpn.update(rts("r2", "l3").evpn_data())
+    edit_ok(r2, "merge", SERVICES, rts("r2", "l3").data(evpn))
 
     expected = {"*:101": {"rt": "*:101"}}
     test_func = partial(
@@ -1149,6 +1038,12 @@ def test_deprecated_aliases_and_add_if_no_manual():
     warns, and round-trips as "auto-route-target <dir> add-always"; the
     explicit default "add-if-no-manual" also round-trips in the running
     configuration.
+
+    With the model the alias and its warning do not exist: the setting is
+    the leaf auto-route-target always, and bgpd runs with it as
+    "auto-route-target import add-always". if-no-manual is the mode bgpd
+    has where the leaf is unset as well, so bgpd's state shows no line for
+    it.
     """
     tgen = get_topogen()
     if tgen.routers_have_failure():
@@ -1156,52 +1051,33 @@ def test_deprecated_aliases_and_add_if_no_manual():
 
     r2 = tgen.gears["r2"]
 
-    # The deprecated alias is accepted but prints a deprecation hint ...
-    out = r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65002 vrf vrf-101
- address-family l2vpn evpn
-  route-target import auto
-"""
-    )
-    assert (
-        'is deprecated, use "auto-route-target import add-always"' in out
-    ), "r2: deprecated 'route-target import auto' did not warn"
+    # classic: route-target import auto, which warns that it is deprecated
+    rts("r2", "l3").commit(import_auto="always")
 
-    # ... and it round-trips as the new syntax, not verbatim.
-    running = r2.vtysh_cmd("show running-config", isjson=False)
+    # bgpd runs with the setting, shown in the new syntax.
+    state = _state_text(r2)
     assert (
-        "auto-route-target import add-always" in running
+        "auto-route-target import add-always" in state
     ), "r2: deprecated alias not written back as 'auto-route-target import add-always'"
     assert (
-        "route-target import auto\n" not in running
+        "route-target import auto\n" not in state
     ), "r2: deprecated 'route-target import auto' unexpectedly written back verbatim"
 
-    # The explicit default add-if-no-manual round-trips too.
-    r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65002 vrf vrf-101
- address-family l2vpn evpn
-  auto-route-target export add-if-no-manual
-"""
-    )
-    running = r2.vtysh_cmd("show running-config", isjson=False)
+    # classic: auto-route-target export add-if-no-manual, which classic
+    # writes back. bgpd holds if-no-manual as its default mode: the auto
+    # export RT stays and bgpd's state has no export line for it.
+    rts("r2", "l3").commit(export_auto="if-no-manual")
+    test_func = partial(_check_vni_rt_list, r2, 101, "exportRts", ["65002:101"])
+    _expect(test_func, "r2: export if-no-manual changed the auto export RT")
+    state = _state_text(r2)
     assert (
-        "auto-route-target export add-if-no-manual" in running
-    ), "r2: 'auto-route-target export add-if-no-manual' not in running config"
+        "auto-route-target export" not in state
+    ), "r2: an auto-route-target export line in bgpd's state for the default mode"
 
     # Cleanup: back to the implicit default in both directions.
-    r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65002 vrf vrf-101
- address-family l2vpn evpn
-  no auto-route-target import add-always
-  no auto-route-target export add-if-no-manual
-"""
-    )
+    # classic: no auto-route-target import add-always,
+    # no auto-route-target export add-if-no-manual
+    rts("r2", "l3").commit(import_auto=None, export_auto=None)
 
 
 def test_l3vni_rtlist():
@@ -1212,6 +1088,10 @@ def test_l3vni_rtlist():
     and export follow the resulting RT set in both directions, and
     "route-target both" with a split import/export state only adds or
     removes the missing or present direction.
+
+    With the model each step is a commit of the resulting set: a set
+    holds a value once, so there is no repeated or already configured
+    entry and no warning.
     """
     tgen = get_topogen()
     if tgen.routers_have_failure():
@@ -1221,18 +1101,9 @@ def test_l3vni_rtlist():
     r2 = tgen.gears["r2"]
 
     # A list that does not match r1's export RT replaces the auto import
-    # RT. The repeated entry warns once.
-    out = r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65002 vrf vrf-101
- address-family l2vpn evpn
-  route-target import 65001:998 65001:999 65001:999
-"""
-    )
-    assert (
-        out.count("RT specified already configured for this VRF: 65001:999") == 1
-    ), "r2: repeated RT in an import list did not warn exactly once"
+    # RT.
+    # classic: route-target import 65001:998 65001:999 65001:999
+    rts("r2", "l3").commit(import_rts=["65001:998", "65001:999"])
 
     test_func = partial(
         _check_vni_rt_list, r2, 101, "importRts", ["65001:998", "65001:999"]
@@ -1241,18 +1112,9 @@ router bgp 65002 vrf vrf-101
     test_func = partial(_check_vrf_route_absent, r2, "10.0.101.1/32")
     _expect(test_func, "r2: r1's type-5 route still imported without a matching RT")
 
-    # Mixed list: the already configured entry warns, the new one applies.
-    out = r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65002 vrf vrf-101
- address-family l2vpn evpn
-  route-target import 65001:101 65001:998
-"""
-    )
-    assert (
-        "RT specified already configured for this VRF: 65001:998" in out
-    ), "r2: already configured RT in an import list did not warn"
+    # Mixed list: the new entry applies.
+    # classic: route-target import 65001:101 65001:998
+    rts("r2", "l3").commit(import_rts=["65001:998", "65001:999", "65001:101"])
 
     test_func = partial(
         _check_vni_rt_list,
@@ -1267,20 +1129,9 @@ router bgp 65002 vrf vrf-101
         "r2: r1's type-5 route not imported via the added RT",
     )
 
-    # Removing all of them in one list restores the auto import RT. The
-    # repeated entry no longer matches the configuration and warns once.
-    out = r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65002 vrf vrf-101
- address-family l2vpn evpn
-  no route-target import 65001:101 65001:998 65001:999 65001:999
-"""
-    )
-    assert (
-        out.count("RT specified does not match configuration for this VRF: 65001:999")
-        == 1
-    ), "r2: repeated RT in a removal list did not warn exactly once"
+    # Removing all of them in one list restores the auto import RT.
+    # classic: no route-target import 65001:101 65001:998 65001:999 65001:999
+    rts("r2", "l3").commit(import_rts=[])
 
     test_func = partial(_check_vni_rt_list, r2, 101, "importRts", ["*:101"])
     _expect(test_func, "r2: auto import RT not restored after removing the RT list")
@@ -1290,17 +1141,11 @@ router bgp 65002 vrf vrf-101
     )
 
     # "both" on top of a split state: 65002:7 only lacks the import
-    # direction, 65002:8 lacks both. No entry warns.
-    out = r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65002 vrf vrf-101
- address-family l2vpn evpn
-  route-target export 65002:7
-  route-target both 65002:7 65002:8
-"""
+    # direction, 65002:8 lacks both.
+    # classic: route-target export 65002:7, route-target both 65002:7 65002:8
+    rts("r2", "l3").commit(
+        import_rts=["65002:7", "65002:8"], export_rts=["65002:7", "65002:8"]
     )
-    assert "RT specified" not in out, "r2: 'route-target both' on a split state warned"
 
     test_func = partial(
         _check_vni_rt_list, r2, 101, "importRts", ["65002:7", "65002:8"]
@@ -1315,20 +1160,9 @@ router bgp 65002 vrf vrf-101
     test_func = partial(_check_vrf_route_absent, r1, "10.0.101.2/32")
     _expect(test_func, "r1: r2's type-5 route still imported after r2's export change")
 
-    # Removing them restores both auto RTs and route exchange. The
-    # repeated entry warns once.
-    out = r2.vtysh_cmd(
-        """
-configure terminal
-router bgp 65002 vrf vrf-101
- address-family l2vpn evpn
-  no route-target both 65002:7 65002:8 65002:8
-"""
-    )
-    assert (
-        out.count("RT specified does not match configuration for this VRF: 65002:8")
-        == 1
-    ), "r2: repeated RT in a 'no route-target both' list did not warn exactly once"
+    # Removing them restores both auto RTs and route exchange.
+    # classic: no route-target both 65002:7 65002:8 65002:8
+    rts("r2", "l3").commit(import_rts=[], export_rts=[])
 
     test_func = partial(_check_vni_rt_list, r2, 101, "importRts", ["*:101"])
     _expect(test_func, "r2: auto import RT not restored after 'no route-target both'")
