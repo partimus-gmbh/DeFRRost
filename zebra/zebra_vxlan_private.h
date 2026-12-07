@@ -68,6 +68,14 @@ struct zebra_l3vni {
 	vrf_id_t misplaced_svi_vrf;
 };
 
+/*
+ * The MAC-VLAN that gives the L3VNI its anycast router MAC: the one it
+ * holds while that is up on the L3VNI's SVI and in the SVI's VRF (a
+ * MAC-VLAN of another VRF is another tenant's), else NULL. Every reader
+ * of the anycast MAC, the announcement and the shows, goes through it.
+ */
+extern struct interface *zl3vni_anycast_if(const struct zebra_l3vni *zl3vni);
+
 #define IS_ZL3VNI_SVD_BACKED(zl3vni)                                           \
 	(zl3vni->vxlan_if && zl3vni->vxlan_if->info &&                         \
 	 IS_ZEBRA_VXLAN_IF_SVD((struct zebra_if *)zl3vni->vxlan_if->info))
@@ -103,9 +111,8 @@ static inline const char *zl3vni_rmac2str(struct zebra_l3vni *zl3vni, char *buf,
 		ptr = buf;
 	}
 
-	if (zl3vni->mac_vlan_if)
-		snprintf(ptr, (ETHER_ADDR_STRLEN),
-			 "%02x:%02x:%02x:%02x:%02x:%02x",
+	if (zl3vni_anycast_if(zl3vni))
+		snprintf(ptr, (ETHER_ADDR_STRLEN), "%02x:%02x:%02x:%02x:%02x:%02x",
 			 (uint8_t)zl3vni->mac_vlan_if->hw_addr[0],
 			 (uint8_t)zl3vni->mac_vlan_if->hw_addr[1],
 			 (uint8_t)zl3vni->mac_vlan_if->hw_addr[2],

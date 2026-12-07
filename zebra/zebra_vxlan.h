@@ -279,6 +279,8 @@ extern int zebra_vxlan_svi_down(struct interface *ifp,
  */
 extern bool zebra_vxlan_svi_l3vni_up(struct interface *svi);
 extern void zebra_vxlan_svi_vrf_changed(struct interface *svi, bool was_up);
+/* A MAC-VLAN moves to another VRF: it gives an L3VNI's MAC only in its SVI's. */
+extern void zebra_vxlan_macvlan_vrf_changed(struct interface *ifp);
 extern int zebra_vxlan_handle_kernel_neigh_update(struct interface *ifp, struct interface *link_if,
 						  struct ipaddr *ip, struct ethaddr *macaddr,
 						  uint16_t state, bool is_own, bool is_router,

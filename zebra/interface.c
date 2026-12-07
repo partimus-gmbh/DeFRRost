@@ -854,6 +854,7 @@ void if_handle_vrf_change(struct interface *ifp, vrf_id_t vrf_id)
 	zebra_interface_vrf_update_add(ifp, old_vrf_id);
 
 	zebra_vxlan_svi_vrf_changed(ifp, l3vni_up);
+	zebra_vxlan_macvlan_vrf_changed(ifp);
 
 	/* An SVI in another VRF no longer binds its bridge domain. */
 	zebra_evpn_adv_schedule_if(ifp);
