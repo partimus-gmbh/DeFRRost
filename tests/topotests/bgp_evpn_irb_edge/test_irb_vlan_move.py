@@ -29,7 +29,16 @@ sys.path.append(CWD)
 from lib import topotest
 from lib.topogen import get_topogen
 
-from irb_edge_common import LEAF_IDX, LEAF_LO, LEAVES, addr, config, expect, start
+from irb_edge_common import (
+    LEAF_IDX,
+    LEAF_LO,
+    LEAVES,
+    add_bridge,
+    addr,
+    config,
+    expect,
+    start,
+)
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -69,10 +78,7 @@ def svi(leaf, vid, vrf, mac):
 
 def dataplane(leaf):
     name = leaf.name
-    leaf.cmd_raises("ip link add bridge type bridge stp_state 0 vlan_filtering 1")
-    leaf.cmd_raises("ip link set bridge type bridge mcast_snooping 0")
-    leaf.cmd_raises("ip link set bridge addrgenmode none")
-    leaf.cmd_raises("ip link set bridge up")
+    add_bridge(leaf)
     for table, (vrf, l3vni) in enumerate(sorted(L3VNIS.items()), start=10):
         leaf.cmd_raises("ip link add %s type vrf table %d" % (vrf, table))
         leaf.cmd_raises("ip link set %s up" % vrf)
