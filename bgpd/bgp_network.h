@@ -14,6 +14,8 @@ struct bgp_listener {
 	struct event *event;
 	struct bgp *bgp;
 	char *name;
+	/* the TCP MSS set on fd, 0 while it has the kernel's own */
+	uint32_t tcp_mss;
 };
 
 extern void bgp_dump_listener_info(struct vty *vty);
