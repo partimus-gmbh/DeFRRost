@@ -1955,15 +1955,25 @@ void bgp_model_evpn_zebra_connected(void)
 	mevpn_init();
 	/* the requests of a zebra that went away went with it */
 	mevpn.replay_all = 0;
+	/*
+	 * A binding is the word of the zebra that gave it: what the new zebra
+	 * holds comes with the full replay and binds again. Kept, a binding
+	 * of a device that went while zebra was away would publish its
+	 * object again at the next evaluation (mevpn_ipvrf_publish()); an
+	 * object that is not live until the replay's add asks for its replay
+	 * (mevpn_ipvrf_evaluate()), and the full replay answers it.
+	 */
 	frr_each (mevpn_bds, &mevpn.bds, bd) {
 		bd->replay_wanted = false;
 		bd->replay_pending = 0;
+		bd->bound = false;
 		/* what the new zebra holds comes with the full replay */
 		bd->dropped = true;
 	}
 	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip) {
 		ip->replay_wanted = false;
 		ip->replay_pending = 0;
+		ip->bound = false;
 	}
 	/* EVPN off: asked when it goes on */
 	mevpn_request_all();

@@ -9880,8 +9880,11 @@ void bgp_evpn_zebra_replay_synced(struct bgp *bgp)
 		if (is_vni_live(vpn)) {
 			if (bgp_debug_zebra(NULL))
 				zlog_debug("VNI %u gone with the old zebra", vpn->vni);
-			/* may free vpn */
-			bgp_evpn_local_vni_del(bgp, vpn->vni);
+			/* may free vpn; a model's object ends zebra's binding with it */
+			if (bgp_model_mode())
+				bgp_model_evpn_vni_del(bgp, vpn->vni);
+			else
+				bgp_evpn_local_vni_del(bgp, vpn->vni);
 		}
 	}
 	darr_free(vpns);
@@ -9895,7 +9898,10 @@ void bgp_evpn_zebra_replay_synced(struct bgp *bgp)
 			if (bgp_debug_zebra(NULL))
 				zlog_debug("L3VNI %u of %s gone with the old zebra",
 					   bgp_vrf->l3vni, bgp_vrf->name_pretty);
-			bgp_evpn_local_l3vni_del(bgp_vrf->l3vni, bgp_vrf->vrf_id);
+			if (bgp_model_mode())
+				bgp_model_evpn_l3vni_del(bgp_vrf->l3vni, bgp_vrf->vrf_id);
+			else
+				bgp_evpn_local_l3vni_del(bgp_vrf->l3vni, bgp_vrf->vrf_id);
 		}
 	}
 
