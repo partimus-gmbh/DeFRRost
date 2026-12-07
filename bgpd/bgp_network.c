@@ -151,24 +151,23 @@ static int bgp_md5_set_password(struct peer_connection *connection, const char *
 	 * the instance (one per listen address), not on the first alone: the
 	 * result is the last failure, else the last success.
 	 */
-	frr_with_privs(&bgpd_privs) {
-		for (ALL_LIST_ELEMENTS_RO(bm->listen_sockets, node, listener)) {
-			uint16_t prefixlen = connection->su.sa.sa_family == AF_INET
-						     ? IPV4_MAX_BITLEN
-						     : IPV6_MAX_BITLEN;
-			int one;
+	for (ALL_LIST_ELEMENTS_RO(bm->listen_sockets, node, listener)) {
+		uint16_t prefixlen = connection->su.sa.sa_family == AF_INET ? IPV4_MAX_BITLEN
+									    : IPV6_MAX_BITLEN;
+		int one = 0;
 
-			if (listener->su.sa.sa_family != connection->su.sa.sa_family ||
-			    !bgp_listener_serves(listener, peer->bgp))
-				continue;
+		if (listener->su.sa.sa_family != connection->su.sa.sa_family ||
+		    !bgp_listener_serves(listener, peer->bgp))
+			continue;
 
+		frr_with_privs (&bgpd_privs) {
 			one = bgp_md5_set_socket(listener->fd, &connection->su, prefixlen,
 						 password);
-			if (one < 0 || ret >= 0)
-				ret = one;
-			if (taken)
-				*taken = true;
 		}
+		if (one < 0 || ret >= 0)
+			ret = one;
+		if (taken)
+			*taken = true;
 	}
 	return ret;
 }
@@ -181,31 +180,30 @@ int bgp_md5_set_prefix(struct bgp *bgp, struct prefix *p, const char *password)
 	struct bgp_listener *listener;
 
 	/* Set or unset the password on the listen socket(s). */
-	frr_with_privs(&bgpd_privs) {
-		for (ALL_LIST_ELEMENTS_RO(bm->listen_sockets, node, listener)) {
-			int one;
+	for (ALL_LIST_ELEMENTS_RO(bm->listen_sockets, node, listener)) {
+		int one = 0;
 
-			/* Match listener socket for the incoming BGP instance if:
-			 * 1. Address family matches (IPv4/IPv6)
-			 * 2. AND either:
-			 *    - incoming BGP instance is in default VRF
-			 *      and listener has no BGP instance(default vrf)
-			 *    - OR listener's BGP instance matches the
-			 *      incoming BGP instance(non-default vrf)
-			 * [Note: listener->bgp is always NULL for default VRF.
-			 *        listener socket could be shared among multiple
-			 *        BGP instances within the same VRF.]
-			 * every such listener (one per listen
-			 * address), not the first alone
-			 */
-			if (listener->su.sa.sa_family != p->family ||
-			    !bgp_listener_serves(listener, bgp))
-				continue;
-			prefix2sockunion(p, &su);
+		/* Match listener socket for the incoming BGP instance if:
+		 * 1. Address family matches (IPv4/IPv6)
+		 * 2. AND either:
+		 *    - incoming BGP instance is in default VRF
+		 *      and listener has no BGP instance(default vrf)
+		 *    - OR listener's BGP instance matches the
+		 *      incoming BGP instance(non-default vrf)
+		 * [Note: listener->bgp is always NULL for default VRF.
+		 *        listener socket could be shared among multiple
+		 *        BGP instances within the same VRF.]
+		 * every such listener (one per listen
+		 * address), not the first alone
+		 */
+		if (listener->su.sa.sa_family != p->family || !bgp_listener_serves(listener, bgp))
+			continue;
+		prefix2sockunion(p, &su);
+		frr_with_privs (&bgpd_privs) {
 			one = bgp_md5_set_socket(listener->fd, &su, p->prefixlen, password);
-			if (one < 0 || ret >= 0)
-				ret = one;
 		}
+		if (one < 0 || ret >= 0)
+			ret = one;
 	}
 
 	return ret;
