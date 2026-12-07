@@ -5446,12 +5446,12 @@ void bgp_evpn_mh_finish(void)
 }
 
 /* The multihoming settings of the EVPN instance back to their defaults.
- * They are configured in the EVPN instance and
- * held for the process: they end with that instance, not with any other
- * (bgp_delete()); in a model bgpd also when the domain goes while the base
- * stays, and before a new domain's values are written. The ES and
- * EAD routes of the ending instance go with it, so only the EAD-EVI receive
- * switch is re-evaluated, for the remote ES-EVIs that stay.
+ * They are configured in the EVPN instance and held for the process: they
+ * end when that instance stops being the EVPN instance, not with any
+ * other; in a model bgpd also when the domain goes while the base stays,
+ * and before a new domain's values are written. The ES and EAD routes of
+ * the ending instance go with it, so only the EAD-EVI receive switch is
+ * re-evaluated, for the remote ES-EVIs that stay.
  */
 void bgp_evpn_mh_config_reset(void)
 {
