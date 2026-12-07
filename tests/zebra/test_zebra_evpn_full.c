@@ -244,6 +244,31 @@ static void client_gone(void)
 	zevpn_book_fini(&book);
 }
 
+/*
+ * B asks while the read for A runs (A's session ended, its close comes
+ * later); A's close comes before the read ends. B's request is B's: it
+ * gets the read that follows and its DONE there.
+ */
+static void client_gone_during_its_read(void)
+{
+	struct zevpn_full_book book = {};
+	const uint32_t want[] = { 7 };
+	uint32_t *ids = NULL;
+	bool ok, more;
+
+	ok = run_if(&book, zevpn_book_start(&book, A, zevpn_book_stamp(&book)), A);
+	ok = ok && !zevpn_book_request(&book, 7, B, zevpn_book_stamp(&book));
+	zevpn_book_client_gone(&book, A);
+	more = zevpn_book_end(&book, &ids);
+	ok = ok && more && darr_len(ids) == 0;
+	darr_free(ids);
+	run_if(&book, more, B);
+	ok = ok && !zevpn_book_end(&book, &ids) && ids_are(&ids, want, 1);
+	check("a client closes during its read: the request of the next one gets the following read",
+	      ok);
+	zevpn_book_fini(&book);
+}
+
 /* The read runs with its two kernel reads (FDB, neighbors) asked. */
 static bool run_with_reads(struct zevpn_full_book *book, bool run, const void *client)
 {
@@ -344,6 +369,7 @@ int main(int argc, char **argv)
 	parked_join();
 	abort_parks();
 	client_gone();
+	client_gone_during_its_read();
 	old_read_ends_in_a_new_read();
 	kernel_reads_of_the_running_read();
 
