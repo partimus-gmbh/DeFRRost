@@ -32,8 +32,8 @@
  * - P3 bind final: done by the writers (the primitives of bgp_evpn_cfg.h
  *   write the final RD, route targets and settings before they return);
  *   the derivations a router-id change needs run first in P4;
- * - P4 install: the EVPN hold's release (router id, IP-VRFs, then
- *   L2VNIs), then the leak hold's release (its steps 0 to 3), so a VPN
+ * - P4 install: the EVPN hold's release (router id, flood modes, IP-VRFs,
+ *   then L2VNIs), then the leak hold's release (its steps 0 to 3), so a VPN
  *   import sees the EVPN routes installed and an EVPN export sees the VPN
  *   routes leaked by then are re-exported by their own best path runs;
  * - P5 sessions: the session hold's release, one action per neighbor,

@@ -1186,8 +1186,9 @@ extern int update_routes_for_vni(struct bgp *bgp, struct bgpevpn *vpn);
  * The acts of the release of the EVPN hold (bgp_evpn_hold.h) that have no
  * public function of their own: the local routes of vpn advertised into
  * the global table under its RD (the advertising half of
- * bgp_evpn_handle_rd_change()); the RT-3 of a live vpn whose flood mode is
- * head-end replication; the install of the imports of bgp_vrf.
+ * bgp_evpn_handle_rd_change()); the install of the imports of bgp_vrf.
+ * And the RT-3 of a live vpn whose flood mode is head-end replication, as
+ * the flood walk (bgp_evpn_flood_control_change()) originates it.
  */
 extern void bgp_evpn_vni_advertise_global(struct bgp *bgp, struct bgpevpn *vpn);
 extern void bgp_evpn_vni_type3_originate(struct bgp *bgp, struct bgpevpn *vpn);

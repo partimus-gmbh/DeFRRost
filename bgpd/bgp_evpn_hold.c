@@ -221,7 +221,7 @@ static void evpn_hold_rec_free(struct bgp_evpn_hold_rec *rec)
 	XFREE(MTYPE_TMP, rec);
 }
 
-/* 2. one IP-VRF: all its sources where recorded, the recorded prefixes, its imports */
+/* 3. one IP-VRF: all its sources where recorded, the recorded prefixes, its imports */
 static void evpn_hold_release_vrf(struct bgp_evpn_hold_rec *rec)
 {
 	struct route_node *rn;
@@ -240,7 +240,7 @@ static void evpn_hold_release_vrf(struct bgp_evpn_hold_rec *rec)
 		bgp_evpn_vrf_install_routes(rec->bgp);
 }
 
-/* 3. one L2VNI, the one the instance holds under the number now */
+/* 4. one L2VNI, the one the instance holds under the number now */
 static void evpn_hold_release_vni(struct bgp_evpn_hold_rec *rec)
 {
 	struct bgpevpn *vpn = bgp_evpn_lookup_vni(rec->bgp, rec->vni);
@@ -251,8 +251,6 @@ static void evpn_hold_release_vni(struct bgp_evpn_hold_rec *rec)
 		update_routes_for_vni(rec->bgp, vpn);
 	if (CHECK_FLAG(rec->acts, BGP_EVPN_HOLD_VNI_ADVERTISE))
 		bgp_evpn_vni_advertise_global(rec->bgp, vpn);
-	if (CHECK_FLAG(rec->acts, BGP_EVPN_HOLD_VNI_TYPE3))
-		bgp_evpn_vni_type3_originate(rec->bgp, vpn);
 	if (CHECK_FLAG(rec->acts, BGP_EVPN_HOLD_VNI_INSTALL))
 		bgp_evpn_install_routes(rec->bgp, vpn);
 }
@@ -276,11 +274,19 @@ void bgp_evpn_hold_release(void)
 		if (rec->vni == 0 && CHECK_FLAG(rec->acts, BGP_EVPN_HOLD_ROUTER_ID) &&
 		    evpn_hold_rec_alive(rec))
 			bgp_evpn_handle_router_id_update(rec->bgp, false);
-	/* 2. the IP-VRFs */
+	/*
+	 * 2. the flood modes: one walk of the VNIs per instance, under the
+	 * final RDs, before the L2VNIs advertise what it originates
+	 */
+	for (ALL_LIST_ELEMENTS_RO(recs, node, rec))
+		if (rec->vni == 0 && CHECK_FLAG(rec->acts, BGP_EVPN_HOLD_FLOOD) &&
+		    evpn_hold_rec_alive(rec))
+			bgp_evpn_flood_control_change(rec->bgp);
+	/* 3. the IP-VRFs */
 	for (ALL_LIST_ELEMENTS_RO(recs, node, rec))
 		if (rec->vni == 0 && evpn_hold_rec_alive(rec))
 			evpn_hold_release_vrf(rec);
-	/* 3. the L2VNIs */
+	/* 4. the L2VNIs */
 	for (ALL_LIST_ELEMENTS_RO(recs, node, rec))
 		if (rec->vni != 0 && evpn_hold_rec_alive(rec))
 			evpn_hold_release_vni(rec);

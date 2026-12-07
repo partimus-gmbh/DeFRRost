@@ -23,13 +23,17 @@
  * - an L2VNI (instance, its generation, VNI): the regeneration of its local
  *   routes (update_routes_for_vni()), their advertisement into the global
  *   table under the VNI's RD (the advertising half of
- *   bgp_evpn_handle_rd_change()), its RT-3 where the flood mode asks for
- *   one, the install of its imports (install_routes_for_vni());
+ *   bgp_evpn_handle_rd_change()), the install of its imports
+ *   (install_routes_for_vni());
  * - an IP-VRF (instance, its generation): the advertisement of all its
  *   type-5 sources (update_advertise_vrf_routes()), the install of its
  *   imports (install_routes_for_vrf());
  * - the EVPN instance: the origination half of a router-id change
- *   (bgp_evpn_handle_router_id_update() with withdraw false);
+ *   (bgp_evpn_handle_router_id_update() with withdraw false), and a change
+ *   of a flood mode, its own or a VNI's (bgp_evpn_flood_control_change():
+ *   the walk of all its VNIs that sends zebra each VNI's mode and
+ *   originates or withdraws each RT-3, so a commit that changes the mode of
+ *   many VNIs walks them once);
  * - a type-5 route (instance, its generation, AFI, IP prefix): every
  *   advertisement of one source (bgp_evpn_advertise_type5_route()), from
  *   whatever producer (the best path export, aggregates, redistribution,
@@ -37,7 +41,10 @@
  * Withdrawals run at once under the published state (the RD, the route
  * targets and the source the route went out with) and are recorded too:
  * bgp_evpn_withdraw_type5_route() records its prefix, so the release
- * derives the prefix again from its final sources.
+ * derives the prefix again from its final sources. The one withdrawal of
+ * the release is the RT-3 the flood walk takes away: it reads the VNI's
+ * RD, and an RD change of the same transaction withdrew the RT-3 under
+ * the old RD at once already (bgp_evpn_handle_rd_change()).
  *
  * At the release of the outermost hold, with the final configuration, for
  * the instances that still exist (by address and generation, as the leak
@@ -46,13 +53,18 @@
  * the new one):
  * 1. the router-id changes of the EVPN instance: the auto RDs and system
  *    IPs derived again, every local route originated again;
- * 2. per IP-VRF: all its type-5 sources advertised where recorded, then
+ * 2. the flood modes: one walk of the VNIs of the instance, under the final
+ *    RDs and modes;
+ * 3. per IP-VRF: all its type-5 sources advertised where recorded, then
  *    each recorded prefix derived again from its complete final source set
  *    (bgp_evpn_hold_type5_reconcile()), then its imports installed;
- * 3. per L2VNI: its local routes regenerated, advertised under the RD, its
- *    RT-3, its imports installed.
+ * 4. per L2VNI: its local routes regenerated, advertised under the RD, its
+ *    imports installed.
  * IP-VRFs before L2VNIs (P4 of bgp_commit_hold.h): the IRB type-2 routes of an L2VNI
- * read the IP-VRF's attributes.
+ * read the IP-VRF's attributes. No act returns on the absence of what a
+ * later act makes: the RT-3 a flood mode asks for exists before an L2VNI
+ * advertises its routes, and the advertisement of an L2VNI's routes does
+ * not depend on its RT-3 (bgp_evpn_vni_advertise_global()).
  *
  * A record needs a hold open: without one the note functions answer false
  * and their callers act at once.
@@ -68,8 +80,8 @@ enum bgp_evpn_hold_act {
 	BGP_EVPN_HOLD_VNI_UPDATE = 1 << 0,
 	/* an L2VNI: bgp_evpn_vni_advertise_global(), its routes under its RD */
 	BGP_EVPN_HOLD_VNI_ADVERTISE = 1 << 1,
-	/* an L2VNI: bgp_evpn_vni_type3_originate() */
-	BGP_EVPN_HOLD_VNI_TYPE3 = 1 << 2,
+	/* the instance: bgp_evpn_flood_control_change() */
+	BGP_EVPN_HOLD_FLOOD = 1 << 2,
 	/* an L2VNI: bgp_evpn_install_routes() */
 	BGP_EVPN_HOLD_VNI_INSTALL = 1 << 3,
 	/* an IP-VRF: update_advertise_vrf_routes() */
