@@ -10,6 +10,9 @@ A MAC learned from a remote VTEP and then configured locally as sticky (static)
 is advertised with a MAC Mobility sequence number above 0. The route must still
 carry the sticky flag (RFC 7432 section 7.7), and the remote VTEP must install
 the MAC as sticky.
+
+r1 and r2 run bgpd --model: BGP and EVPN are the YANG section of their
+frr.conf. Each declares VNI 100 as the bridge domain bd100 of the tenant RED.
 """
 
 import os
@@ -24,8 +27,9 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import config_loads_ok
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
+pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 VNI = 100
 R1_VTEP = "10.0.0.1"
@@ -42,7 +46,9 @@ def setup_module(mod):
     for rname, vtep in (("r1", R1_VTEP), ("r2", R2_VTEP)):
         router = tgen.gears[rname]
         router.cmd_raises(f"/bin/bash {CWD}/setup.sh {vtep}")
-        router.load_frr_config(os.path.join(CWD, f"{rname}/frr.conf"))
+        router.load_frr_config(
+            os.path.join(CWD, f"{rname}/frr.conf"), extra_daemons=[("bgpd", "--model")]
+        )
 
     tgen.start_router()
 
@@ -99,6 +105,17 @@ def _wait_bgp_mac_mm(router, mac, nexthop, seq, what):
         f"{router.name}: {what}: MAC Mobility (seq, sticky) from {nexthop} is {result}, "
         f"want [({seq}, True)]"
     )
+
+
+def test_the_configuration_loads():
+    "frr.conf, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
+    tgen = get_topogen()
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    for router in tgen.routers().values():
+        config_loads_ok(router)
 
 
 def test_evpn_converge():
