@@ -46,6 +46,11 @@ VXLAN port. IRB layouts, alike on both leaves and both VNIs:
 Every set with IPv6 names its link-local explicitly, so a change of the
 link-local default does not change the routes the tests expect.
 
+The leaves and the spine run bgpd --model: BGP and EVPN are the YANG
+section of their frr.conf. The leaves declare the bridge domains bd100
+and bd200 of the tenant T10 there, which puts the VNIs in EVPN, and the
+tests change only their IRB.
+
 The edge suite's helpers (frr-services JSON through the MD-CLI's edit, route,
 set state, zebra and kernel lookups) are reused from
 bgp_evpn_irb_edge/irb_edge_common.py.
@@ -63,6 +68,7 @@ sys.path.append(os.path.join(CWD, "../bgp_evpn_irb_edge"))
 # pylint: disable=C0413,W0611
 from lib import topotest
 from lib.evpn import evpn_zebra_es
+from lib.mgmt_edit import config_loads_ok
 from lib.topogen import Topogen
 from lib.topolog import logger
 
@@ -207,7 +213,10 @@ def start(mod, dataplane):
     for rname, router in tgen.routers().items():
         if rname != "spine":
             dataplane(router)
-        router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            extra_daemons=[("bgpd", "--model")],
+        )
     hm_setup(tgen.gears["hm"])
     for host, h in HOSTS.items():
         node = tgen.gears[host]
@@ -730,6 +739,12 @@ def gw_macs(mode, vni=100):
     if mode == 2:
         return {vip(vni): VMAC4, vip6(vni): VMAC6}
     return {vip(vni): any_mac(vni), vip6(vni): any_mac(vni)}
+
+
+def case_config_loads(tgen):
+    "frr.conf of every router, the YANG section included, loaded without a refusal."
+    for router in tgen.routers().values():
+        config_loads_ok(router)
 
 
 def case_convergence(tgen):
