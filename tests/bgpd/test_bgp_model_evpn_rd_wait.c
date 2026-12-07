@@ -11,7 +11,11 @@
  *   k, which the fragment holds: RD conflict naming the RD and the holder;
  * - the fragment releases k, with no commit in between: bd200 gets k and
  *   is no longer blocked (the grant's and the retry's events run at once
- *   here).
+ *   here),
+ * - a second fragment holds k2, bd200's RD becomes 10.0.0.2:k2: blocked
+ *   again, it waits for k2. The router-id becomes 10.0.0.3: bd200's RD
+ *   uses no index, so it waits for none, and the fragment's release of k2
+ *   wakes nobody and gives k2 to nobody.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -63,6 +67,8 @@ static int failed;
  * runs at once, else it is scheduled as usual.
  */
 static bool run_now;
+/* the events that ran at once */
+static unsigned int events_run;
 
 void __wrap__event_add_event(const struct xref_eventsched *xref, struct event_loop *m,
 			     void (*fn)(struct event *), void *arg, int val, struct event **tref)
@@ -80,6 +86,7 @@ void __wrap__event_add_event(const struct xref_eventsched *xref, struct event_lo
 	/* one scheduled before (a release while run_now was off) is this one */
 	if (tref)
 		event_cancel(tref);
+	events_run++;
 	fn(&ev);
 }
 
@@ -166,10 +173,10 @@ static bool held_by_tree(uint16_t index)
 
 static void wait_cases(void)
 {
-	static int frag;
+	static int frag, frag2;
 	struct in_addr router_id;
 	char rd[RD_ADDRSTRLEN];
-	uint16_t index = 0;
+	uint16_t index = 0, index2 = 0;
 
 	check("an ES fragment holds an index",
 	      bgp_rd_index_alloc(&index, BGP_RD_INDEX_ES_FRAG, &frag) && index != 0);
@@ -189,6 +196,30 @@ static void wait_cases(void)
 	run_now = false;
 	check("the fragment's release gives the index to the bridge domain, no commit in between",
 	      reason_is(200, "none", "", "") && held_by_tree(index));
+
+	check("a second ES fragment holds another index",
+	      bgp_rd_index_alloc(&index2, BGP_RD_INDEX_ES_FRAG, &frag2) && index2 != 0 &&
+		      index2 != index);
+	commit(index2);
+	snprintfrr(rd, sizeof(rd), "10.0.0.2:%u", index2);
+	check("the RD edited onto the second fragment's index: blocked",
+	      reason_is(200, "RD conflict", rd, "an ES fragment") &&
+		      bgp_rd_index_holder(index) == NULL);
+
+	inet_pton(AF_INET, "10.0.0.3", &router_id);
+	bgp_router_id_static_set(base, router_id);
+	check("the router-id moves the RD off every index: no conflict",
+	      reason_is(200, "none", "", ""));
+
+	run_now = true;
+	events_run = 0;
+	bgp_rd_index_release(index2, &frag2);
+	run_now = false;
+	if (events_run)
+		printf("the release of %u ran %u events\n", index2, events_run);
+	check("a bridge domain whose RD uses no index waits for none: the release wakes nobody",
+	      events_run == 0 && bgp_rd_index_holder(index2) == NULL &&
+		      reason_is(200, "none", "", ""));
 }
 
 int main(int argc, char **argv)
