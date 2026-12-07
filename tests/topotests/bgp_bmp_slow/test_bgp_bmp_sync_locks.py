@@ -178,6 +178,10 @@ def _fast_log(tgen):
     return os.path.join(tgen.logdir, "bmp_fast", "bmp.log")
 
 
+def _uni_prefix(i):
+    return "172.20.{}.{}/32".format(i // 256, i % 256)
+
+
 def _fast_locrib_routes(tgen):
     "{(rd, prefix)} of the Loc-RIB updates bmp_fast logged."
     return _locrib_routes(tgen, "bmp_fast", _fast_log(tgen))
@@ -272,7 +276,7 @@ def _networks(remove):
     no = "no " if remove else ""
     lines = ["configure terminal", "router bgp 65001", " address-family ipv4 unicast"]
     for i in range(NUNI):
-        lines.append("  {}network 172.20.{}.{}/32".format(no, i // 256, i % 256))
+        lines.append("  {}network {}".format(no, _uni_prefix(i)))
     lines += [" exit-address-family", " address-family ipv4 vpn"]
     for i in range(NVPN):
         lines.append(
@@ -413,15 +417,29 @@ end
             FAST_IP, BMP_PORT
         )
     )
-    want = NUNI + NVPN
+    want = {(None, _uni_prefix(i)) for i in range(NUNI)} | {
+        (RD, _vpn_prefix(RD, i)) for i in range(NVPN)
+    }
 
     def routes_logged():
-        got = len(_fast_locrib_routes(tgen))
-        logger.info("bmp_fast logged %d of %d routes" % (got, want))
-        return got
+        got = _fast_locrib_routes(tgen)
+        diff = {
+            "missing": sorted(want - got, key=str),
+            "extra": sorted(got - want, key=str),
+        }
+        logger.info(
+            "bmp_fast: %d routes missing, %d not r1's"
+            % (len(diff["missing"]), len(diff["extra"]))
+        )
+        return diff
 
-    _, got = topotest.run_and_expect(routes_logged, want, count=120, wait=1)
-    assert got == want, "bmp_fast got %d routes, r1 has %d" % (got, want)
+    _, got = topotest.run_and_expect(
+        routes_logged, {"missing": [], "extra": []}, count=120, wait=1
+    )
+    assert got == {"missing": [], "extra": []}, (
+        "bmp_fast did not get r1's routes: %d missing, first %s; %d not r1's, first %s"
+        % (len(got["missing"]), got["missing"][:3], len(got["extra"]), got["extra"][:3])
+    )
 
     _set_routes(r1, False)
     _expect_counts(r1, REFERENCE, "after a full sync")
