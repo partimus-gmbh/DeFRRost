@@ -6332,22 +6332,42 @@ void bgp_zebra_evpn_pop_items_from_announce_fifo(struct bgpevpn *vpn)
 	}
 }
 /*
- * Cleanup specific VNI upon EVPN (advertise-all-vni) being disabled.
+ * vpn is no longer a VNI of zebra's (zebra deleted it, or EVPN was
+ * disabled): it gives back everything it took from zebra's add or going
+ * live. Its local routes are withdrawn, what zebra's IRB sets held goes
+ * (a VNI back sends it again, bgp_evpn_irb_hold()), it leaves the queue of
+ * VNIs to announce and the SVI hash, and a live VNI gives back its
+ * reference of the tunnel source (the martian next-hop database). A VNI
+ * that is not configured is freed: the caller does not use vpn after.
  */
-static void cleanup_vni_on_disable(struct hash_bucket *bucket, struct bgp *bgp)
+static void bgp_evpn_vni_zebra_gone(struct bgp *bgp, struct bgpevpn *vpn)
 {
-	struct bgpevpn *vpn = (struct bgpevpn *)bucket->data;
+	UNSET_FLAG(vpn->flags, VNI_FLAG_ADD);
+	zebra_l2_vni_del(&bm->zebra_l2_vni_head, vpn);
 
-	/* Remove EVPN routes and schedule for processing. */
 	delete_routes_for_vni(bgp, vpn);
 	bgp_evpn_irb_flush(vpn);
 
-	/* Clear "live" flag and see if hash needs to be freed. */
+	bgp_evpn_unlink_from_vni_svi_hash(bgp, vpn);
+	vpn->svi_ifindex = 0;
+
+	/* the reference bgp_evpn_local_vni_add() took going live */
+	if (is_vni_live(vpn))
+		bgp_tip_del(bgp, &vpn->originator_ip);
 	UNSET_FLAG(vpn->flags, VNI_FLAG_LIVE);
+
 	/* Pop items from bgp_zebra_announce FIFO for any VPN routes pending*/
 	bgp_zebra_evpn_pop_items_from_announce_fifo(vpn);
 	if (!is_vni_configured(vpn))
 		bgp_evpn_free(bgp, vpn);
+}
+
+/*
+ * Cleanup specific VNI upon EVPN (advertise-all-vni) being disabled.
+ */
+static void cleanup_vni_on_disable(struct hash_bucket *bucket, struct bgp *bgp)
+{
+	bgp_evpn_vni_zebra_gone(bgp, (struct bgpevpn *)bucket->data);
 }
 
 /*
@@ -9673,34 +9693,7 @@ int bgp_evpn_local_vni_del(struct bgp *bgp, vni_t vni)
 	if (!vpn)
 		return 0;
 
-	/* Remove the VPN from the bgp VPN FIFO (if exists) */
-	UNSET_FLAG(vpn->flags, VNI_FLAG_ADD);
-	zebra_l2_vni_del(&bm->zebra_l2_vni_head, vpn);
-
-	/* Remove all local EVPN routes and schedule for processing (to
-	 * withdraw from peers).
-	 */
-	delete_routes_for_vni(bgp, vpn);
-	/* what zebra's IRB sets held goes with the VNI: a VNI back sends it
-	 * again (bgp_evpn_irb_hold())
-	 */
-	bgp_evpn_irb_flush(vpn);
-
-	bgp_evpn_unlink_from_vni_svi_hash(bgp, vpn);
-
-	vpn->svi_ifindex = 0;
-	/* Tunnel is no longer active.
-	 * Delete VTEP-IP from EVPN underlay's tip_hash.
-	 */
-	bgp_tip_del(bgp, &vpn->originator_ip);
-
-	/* Clear "live" flag and see if hash needs to be freed. */
-	UNSET_FLAG(vpn->flags, VNI_FLAG_LIVE);
-	/* Pop items from bgp_zebra_announce FIFO for any VPN routes pending*/
-	bgp_zebra_evpn_pop_items_from_announce_fifo(vpn);
-	if (!is_vni_configured(vpn))
-		bgp_evpn_free(bgp, vpn);
-
+	bgp_evpn_vni_zebra_gone(bgp, vpn);
 	return 0;
 }
 
