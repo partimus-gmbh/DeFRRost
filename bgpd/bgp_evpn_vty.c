@@ -548,7 +548,7 @@ static void show_esi_routes(struct bgp *bgp,
 
 	prefix_cnt = path_cnt = 0;
 
-	tbl_ver = es->route_table->version;
+	tbl_ver = bgp_table_version(es->route_table);
 	for (dest = bgp_table_top(es->route_table); dest;
 	     dest = bgp_route_next(dest)) {
 		int add_prefix_to_json = 0;
@@ -733,7 +733,7 @@ static void show_vni_routes(struct bgp *bgp, struct bgpevpn *vpn,
 	else
 		table = vpn->ip_table;
 
-	tbl_ver = table->version;
+	tbl_ver = bgp_table_version(table);
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
 		const struct prefix_evpn *evp =
 			(const struct prefix_evpn *)bgp_dest_get_prefix(dest);
@@ -1148,7 +1148,7 @@ static int bgp_show_ethernet_vpn(struct vty *vty, struct prefix_rd *prd, enum bg
 			continue;
 
 		rd_header = 1;
-		tbl_ver = table->version;
+		tbl_ver = bgp_table_version(table);
 		rd_prefix_cnt = 0;
 		add_rd_to_json = false;
 
@@ -2765,7 +2765,7 @@ static void evpn_show_all_routes(struct vty *vty, struct bgp *bgp, int type, jso
 		if (table == NULL)
 			continue;
 
-		tbl_ver = table->version;
+		tbl_ver = bgp_table_version(table);
 		prefix_rd2str((struct prefix_rd *)rd_destp, rd_str,
 			      sizeof(rd_str), bgp->asnotation);
 

@@ -1541,8 +1541,7 @@ void bgp_unreach_show(struct vty *vty, struct bgp *bgp, afi_t afi, struct prefix
 			vty_out(vty,
 				"BGP table version is %" PRIu64
 				", local router ID is %pI4, vrf id %u\n",
-				table->version, &bgp->router_id,
-				bgp->vrf_id);
+				bgp_table_version(table), &bgp->router_id, bgp->vrf_id);
 			vty_out(vty, "Default local pref %u, local AS %u\n",
 				bgp->default_local_pref, bgp->as);
 			vty_out(vty, BGP_UNREACH_SHOW_SCODE_HEADER);

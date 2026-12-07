@@ -39,6 +39,7 @@ struct bgp_table {
 	struct list *soft_reconfig_peers;
 
 	struct route_table *route_table;
+	/* read and advanced through bgp_table_version() and bgp_table_next_version() only */
 	uint64_t version;
 
 	/*
@@ -374,6 +375,7 @@ static inline uint64_t bgp_table_next_version(struct bgp_table *table)
 	return ++table->version;
 }
 
+/* The highest number given to a change of the table's destinations. */
 static inline uint64_t bgp_table_version(struct bgp_table *table)
 {
 	return table->version;
