@@ -63,16 +63,14 @@ def test_bgp_vni_without_local_vtep_uses_router_id():
     router = tgen.gears["r1"]
 
     def _check_bgp_vni():
-        output = router.vtysh_cmd(
-            f"show bgp l2vpn evpn vni {VNI} json", isjson=True
-        )
+        output = router.vtysh_cmd(f"show bgp l2vpn evpn vni {VNI} json", isjson=True)
         expected = {"originatorIp": ROUTER_ID}
         return topotest.json_cmp(output, expected)
 
     _, result = topotest.run_and_expect(_check_bgp_vni, None, count=30, wait=1)
-    assert result is None, (
-        f"VNI {VNI} originator IP did not fall back to router-id {ROUTER_ID}"
-    )
+    assert (
+        result is None
+    ), f"VNI {VNI} originator IP did not fall back to router-id {ROUTER_ID}"
 
 
 if __name__ == "__main__":
