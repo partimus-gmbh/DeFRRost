@@ -13,7 +13,7 @@
 #
 # 1. After the move back, PE1 holds the MAC as local and the vxlan device holds
 #    no entry for it to PE2.
-# 2. An FDB re-read on PE1 (advertise-all-vni off/on) keeps the MAC local and
+# 2. An FDB re-read on PE1 (EVPN off and on) keeps the MAC local and
 #    PE2 keeps the route to PE1.
 # 3. A leftover planted by hand (the state a zebra without the fix leaves
 #    behind) is removed as soon as zebra sees it, and the MAC stays local.
@@ -38,6 +38,7 @@ from lib.topogen import get_topogen  # noqa: E402
 
 from .common_bgp_evpn_mac_move_back import (  # noqa: E402
     setup,
+    step_configuration_loads,
     step_fdb_reread_keeps_local_mac,
     step_leftover_across_restart,
     step_leftover_seen_live_is_removed,
@@ -46,7 +47,7 @@ from .common_bgp_evpn_mac_move_back import (  # noqa: E402
     teardown,
 )
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.evpn]
+pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
 
 def setup_module(mod):
@@ -55,6 +56,14 @@ def setup_module(mod):
 
 def teardown_module(mod):
     teardown(mod)
+
+
+def test_the_configuration_loads():
+    "frr.conf, its YANG section with the BGP and EVPN tree included, loaded without a refusal."
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    step_configuration_loads()
 
 
 def test_mac_home_on_pe1():
