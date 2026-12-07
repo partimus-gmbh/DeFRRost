@@ -149,9 +149,11 @@ extern int bgp_model_evpn_vni_del(struct bgp *bgp, vni_t vni);
 /*
  * zebra ended the replay of one object (ZEBRA_EVPN_REPLAY_DONE of scope
  * l2vni or ip-vrf, enum zapi_evpn_replay_scope): the object's replay is no
- * longer pending; nothing is swept, the object held no local state.
+ * longer pending; nothing is swept, the object held no local state. An
+ * IP-VRF the DONE (ready) finds without its L3VNI is not asked again until
+ * zebra sends the L3VNI's add.
  */
-extern void bgp_model_evpn_replay_done(uint8_t scope, vni_t vni, uint32_t id);
+extern void bgp_model_evpn_replay_done(uint8_t scope, vni_t vni, uint8_t ready, uint32_t id);
 
 /*
  * zebra ended a full replay (scope all) with ready and the request's id:
@@ -159,7 +161,9 @@ extern void bgp_model_evpn_replay_done(uint8_t scope, vni_t vni, uint32_t id);
  * for a "not ready" answer (zebra keeps the request and replays when its
  * EVPN goes on), and for the DONE of a request a later one replaced or of
  * a read nobody asked for (id 0) while a request is out (that request's
- * DONE follows).
+ * DONE follows). A full replay taken ends the wait of the IP-VRFs without
+ * a request of their own: one it brought no L3VNI of is not asked again
+ * until zebra sends the L3VNI's add.
  */
 extern bool bgp_model_evpn_replay_all_done(uint8_t ready, uint32_t id);
 
