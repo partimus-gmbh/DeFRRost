@@ -2874,8 +2874,11 @@ static int zebra_vxlan_handle_vni_transition(struct zebra_vrf *zvrf, vni_t vni,
 		/* bound as every L2VNI is (its access bridge domain) */
 		zevpn_vxlan_if_set(zevpn, ctx.ret_ifp, true /* set */);
 
-		/* Inform BGP if the VNI is up and mapped to a bridge. */
-		if (if_is_operative(ctx.ret_ifp) && zif->brslave_info.br_if) {
+		/*
+		 * Inform BGP if the VNI is up and mapped to a bridge, and EVPN
+		 * is on for it: while it is off the L2VNI is local only.
+		 */
+		if (zebra_evpn_on() && if_is_operative(ctx.ret_ifp) && zif->brslave_info.br_if) {
 			zebra_evpn_send_add_to_client(zevpn);
 			zebra_evpn_read_mac_neigh(zevpn, ctx.ret_ifp);
 		}
