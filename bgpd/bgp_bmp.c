@@ -1933,6 +1933,23 @@ static bool bmp_targets_monitors(struct bmp_targets *bt, struct bgp *bgp)
 	return bgp == bt->bgp || bmp_imported_bgp_find(bt, bgp->name);
 }
 
+/*
+ * The table sync the target asks for afi/safi walks bgp: the target's own
+ * instance or an import, while its sync is asked for (bmp_get_next_bgp()).
+ * A session whose afi/safi waits for its sync gets bgp's routes from that
+ * walk. The routes of an instance it does not walk were synced before, and
+ * their updates go out as they come.
+ */
+static bool bmp_sync_walks(struct bmp_targets *bt, struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	struct bmp_imported_bgp *bib;
+
+	if (bgp == bt->bgp)
+		return bt->bgp_request_sync[afi][safi];
+	bib = bmp_imported_bgp_find(bt, bgp->name);
+	return bib && bib->bgp_request_sync[afi][safi];
+}
+
 /* TODO BMP_MON_LOCRIB find a way to merge properly this function with
  * bmp_wrqueue or abstract it if possible
  */
@@ -1957,8 +1974,13 @@ static bool bmp_wrqueue_locrib(struct bmp *bmp, struct pullwr *pullwr)
 
 	switch (bmp->afistate[afi][safi]) {
 	case BMP_AFI_INACTIVE:
-	case BMP_AFI_NEEDSYNC:
 		goto out;
+	case BMP_AFI_NEEDSYNC:
+		/* the walk to come sends it, if it walks the instance */
+		peer = QOBJ_GET_TYPESAFE(bqe->peerid, peer);
+		if (!peer || bmp_sync_walks(bmp->targets, peer->bgp, afi, safi))
+			goto out;
+		break;
 	case BMP_AFI_SYNC:
 		if (prefix_cmp(&bqe->p, &bmp->syncpos) <= 0)
 			/* currently syncing but have already passed this
@@ -2034,8 +2056,13 @@ static bool bmp_wrqueue(struct bmp *bmp, struct pullwr *pullwr)
 
 	switch (bmp->afistate[afi][safi]) {
 	case BMP_AFI_INACTIVE:
-	case BMP_AFI_NEEDSYNC:
 		goto out;
+	case BMP_AFI_NEEDSYNC:
+		/* the walk to come sends it, if it walks the instance */
+		peer = QOBJ_GET_TYPESAFE(bqe->peerid, peer);
+		if (!peer || bmp_sync_walks(bmp->targets, peer->bgp, afi, safi))
+			goto out;
+		break;
 	case BMP_AFI_SYNC:
 		if (prefix_cmp(&bqe->p, &bmp->syncpos) <= 0)
 			/* currently syncing but have already passed this
