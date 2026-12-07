@@ -318,6 +318,15 @@ static void advertise_cases(void)
 		X_IPVRF "/evpn/ip-prefix-routes/ipv6/gateway-ip: " BGP_MODEL_EVPN_NO_ADVERTISE);
 }
 
+/* a bridge domain of t1 with the ipv4 RD admin:7 */
+#define BD_V4_7(name, vni, admin) BD(name, vni, RD_IPV4(admin, "7"))
+/* two pairs of bridge domains, each pair with one ipv4 RD */
+#define SHARED_V4_PAIRS                                                                           \
+	BD_V4_7("bd100", "100", "192.0.0.1")                                                      \
+	"," BD_V4_7("bd200", "200",                                                               \
+		    "10.0.0.2") "," BD_V4_7("bd300", "300",                                       \
+					    "192.0.0.1") "," BD_V4_7("bd400", "400", "10.0.0.2")
+
 /* An automatic RD needs an index; RDs and indexes are unique */
 static void rd_cases(void)
 {
@@ -389,6 +398,10 @@ static void rd_cases(void)
 	accepted("RD: an IP-VRF entry without an l3vni has no RD to compare",
 		 TREE2(BASE(""),
 		       SVC(T1(",\"domain\":[{\"name\":\"dc\"}]" VPLS(BD("bd100", "100", ""))))));
+	/* 10.0.0.2 is below 192.0.0.1 as a number, not in the bytes a little-endian host reads */
+	refused("RD: of two shared ipv4 RDs the lowest administrator by its value is named",
+		TREE2(BASE(""), SVC(T1(VPLS(SHARED_V4_PAIRS)))),
+		"rd ipv4 10.0.0.2:7 is in l3vpn t1 vpls bd200 and in l3vpn t1 vpls bd400: " BGP_MODEL_EVPN_SHARED_RD);
 }
 
 /* advertise-primary-ip of the IP-VRF of t1 with the address addr and the rest body */
