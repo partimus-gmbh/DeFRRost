@@ -36,6 +36,7 @@ import os
 
 import pytest
 from lib import topotest
+from lib.evpn import evpn_zebra_replay_barrier
 from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen
 
@@ -193,6 +194,19 @@ def log_count(router, text, at):
     return sum(1 for line in log.splitlines() if text in line)
 
 
+def kernel_marker(router, name):
+    """A dummy device name made now, and the wait until zebra has it: zebra
+    reads the kernel's link messages in order, so it has handled every one
+    from before the marker, and what it decided on them."""
+    router.cmd_raises("ip link add %s type dummy" % name)
+
+    def seen():
+        out = router.vtysh_cmd("show interface %s json" % name, isjson=True)
+        return None if name in out else "zebra has no %s yet" % name
+
+    expect(seen, "zebra read the marker %s" % name)
+
+
 def device_gone(router, name):
     def check():
         out = router.vtysh_cmd("show interface %s json" % name, isjson=True)
@@ -216,6 +230,12 @@ def test_l3vni_svi_in_another_vrf(tgen):
         ),
         "L3VNI down for vrf-mismatch",
     )
+    # the down reason is read from zebra's state when shown, it does not
+    # say that zebra has handled what could send the add: bgpd's replay of
+    # RED, asked when the commit declared it. A replay asked now answers
+    # behind it, and sends the add itself if zebra had the L3VNI up.
+    result = evpn_zebra_replay_barrier(r1, "RED")
+    assert result is None, result
     assert l3vni_counts(r1)[0] == 0, l3vni_counts(r1)
 
     r1.cmd_raises("ip link set br4001 master RED")
@@ -295,11 +315,13 @@ def test_second_device_does_not_take_the_l3vni(tgen):
     add_bridge(r1, "br4001b", "RED")
     add_vxlan(r1, "vxlan4001b", 4001, 4790, "br4001b")
     expect(lambda: None if log_count(r1, AMBIGUOUS, at) else "no ambiguity", "said")
+    kernel_marker(r1, "mark4001b")
     assert check_l3vni(r1, vxlanIntf="vxlan4001", sviIntf="br4001") is None, l3vni(r1)
 
     deletes = l3vni_counts(r1)[1]
     r1.cmd_raises("ip link del vxlan4001b")
     expect(device_gone(r1, "vxlan4001b"), "vxlan4001b deleted")
+    kernel_marker(r1, "mark4001c")
     assert check_l3vni(r1, state="Up", vxlanIntf="vxlan4001") is None, l3vni(r1)
     assert l3vni_counts(r1)[1] == deletes, l3vni_counts(r1)
 
@@ -351,11 +373,6 @@ def test_second_device_vlan_mapping_removed(tgen):
         out = r1.vtysh_cmd("show evpn access-vlan brv 10 json", isjson=True)
         return topotest.json_cmp(out, {"vlan": 10, "vxlanIf": "vxlan110", "vni": 110})
 
-    def marker_seen():
-        "zebra reads the kernel's link messages in order: after the marker."
-        out = r1.vtysh_cmd("show interface mark110 json", isjson=True)
-        return None if "mark110" in out else "zebra has no mark110 yet"
-
     expect(
         lambda: topotest.json_cmp(
             r1.vtysh_cmd("show evpn vni 110 json", isjson=True),
@@ -367,8 +384,7 @@ def test_second_device_vlan_mapping_removed(tgen):
     add_vxlan(r1, "vxlan110b", 110, 4790, "brv")
     vlan_port(r1, "vxlan110b", 10)
     r1.cmd_raises("bridge vlan del dev vxlan110b vid 10")
-    r1.cmd_raises("ip link add mark110 type dummy")
-    expect(marker_seen, "the removal read")
+    kernel_marker(r1, "mark110")
     assert access_vlan() is None, access_vlan()
 
 

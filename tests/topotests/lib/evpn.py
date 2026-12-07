@@ -4472,3 +4472,31 @@ def evpn_vxlan_dynamic_nh_fdb_reject(router):
     return "kernel refuses a dynamic VXLAN FDB entry with a nexthop ID: %s" % (
         out.strip().rsplit("rc=", 1)[0].strip() or "rc " + rc
     )
+
+
+def evpn_zebra_replay_barrier(router, vrf, count=30, wait=1):
+    """Ask zebra, through router's bgpd, for the replay of IP-VRF vrf
+    (test bgp evpn zebra-replay vrf) and wait for zebra's DONE of it in
+    zebra.log (needs debug zebra vxlan and bgpd connected to zebra).
+
+    zebra reads bgpd's messages in order and answers the request in the
+    handler that reads it, so at the DONE zebra has handled everything
+    bgpd sent before the request, and has decided itself, from its state
+    at that time, whether vrf's L3VNI add goes to bgpd: it sends it when
+    the L3VNI is admitted and up. A check that zebra sent bgpd nothing
+    holds only after such a point. Returns None, or what is missing."""
+    log = "%s/zebra.log" % router.gearlogdir
+    at = len(router.run("cat %s" % log))
+    router.vtysh_cmd("test bgp evpn zebra-replay vrf %s" % vrf)
+
+    def done():
+        for line in router.run("cat %s" % log)[at:].splitlines():
+            if (
+                "Send EVPN_REPLAY_DONE scope ip-vrf VNI 0" in line
+                and " id 0 to " in line
+            ):
+                return None
+        return "%s: no DONE of the IP-VRF replay of %s from zebra" % (router.name, vrf)
+
+    _, result = topotest.run_and_expect(done, None, count=count, wait=wait)
+    return result

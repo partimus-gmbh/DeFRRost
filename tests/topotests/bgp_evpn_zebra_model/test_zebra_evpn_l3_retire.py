@@ -30,6 +30,7 @@ import sys
 
 import pytest
 from lib import topotest
+from lib.evpn import evpn_zebra_replay_barrier
 from lib.mgmt_edit import config, edit_ok
 from lib.topogen import Topogen
 
@@ -164,6 +165,15 @@ def vni_adds(router):
     return counters["vni"] if counters else None
 
 
+def settled(router):
+    """zebra has handled what bgpd sent it so far: a VNI add it would send
+    on one of those messages is counted. The retirement's log line orders
+    only the add of the retirement's own handler, not one zebra would send
+    on a request of bgpd."""
+    result = evpn_zebra_replay_barrier(router, "RED")
+    assert result is None, result
+
+
 def test_domain_removal_retires_l3vni_unannounced(tgen):
     """RED's L3VNI 4002 is realized. The whole services removed: EVPN is
     off, 4002 goes to a local L2VNI and no VNI add reaches bgpd."""
@@ -177,6 +187,7 @@ def test_domain_removal_retires_l3vni_unannounced(tgen):
     edit_ok(r1, "remove", ROOT)
     expect(check_evpn_off, r1)
     expect(check_log, r1, RETIRED_4002, 1, at)
+    settled(r1)
     assert vni_adds(r1) == before, (vni_adds(r1), before)
 
 
@@ -206,6 +217,7 @@ def test_classic_takeover_flag_off_retires_unannounced(tgen):
     restart_bgpd(r1, model=False)
     expect(check_log, r1, RETIRED_4002, 1, at)
     expect(lambda: None if vni_adds(r1) is not None else "no BGP client")
+    settled(r1)
     assert vni_adds(r1) == 0, vni_adds(r1)
     expect(check_evpn_off, r1)
     out = evpn_show(r1)
