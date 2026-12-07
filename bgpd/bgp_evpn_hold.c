@@ -192,12 +192,8 @@ void bgp_evpn_hold_type5_reconcile(struct bgp *bgp_vrf, afi_t afi, const struct 
 		    (p->prefixlen == 0 && evpn_default_originate_set(bgp_vrf, afi, SAFI_UNICAST));
 	if (unsourced)
 		bgp_evpn_advertise_type5_route(bgp_vrf, NULL, p, NULL, afi, SAFI_UNICAST, 0);
-	else if (is_l3vni_live(bgp_vrf))
-		/*
-		 * a route without a source path is found by RD and prefix: without
-		 * a live L3VNI this VRF published none, and the withdrawal could
-		 * take another VRF's of the same RD (as default_originate_apply())
-		 */
+	else
+		/* it takes bgp_vrf's own route only, none of another VRF's */
 		bgp_evpn_withdraw_type5_route(bgp_vrf, NULL, p, afi, SAFI_UNICAST);
 }
 
