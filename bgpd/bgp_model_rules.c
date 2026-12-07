@@ -2727,11 +2727,8 @@ int bgp_model_tenant_refused(const struct lyd_node *l3vpn, char *errmsg, size_t 
  * - The name "base" names the base instance where frr-bgp references an
  *   instance (import-from-instance): no l3vpn takes it, with or without
  *   BGP, so that a reference never means two things.
- * Of an l3vpn with BGP (bgp_model_tenant_bgp()):
- * - Its VRF (bgp_model_tenant_vrf()) is not the default VRF by the name
- *   this process gives it (the YANG refuses "default", a process started
- *   with --vrfdefaultname calls it otherwise): the BGP of a tenant is never
- *   the base instance.
+ * Of an l3vpn with BGP (bgp_model_tenant_bgp()), whose VRF is never the
+ * default VRF (the YANG refuses the name "default" for its vrf and name):
  * - What bgpd does not build in it (not_built_validate()): of its families
  *   (bgp_model_af_validate()), srv6 and dynamic-neighbors, and a family of a neighbor that
  *   a tenant has not (labeled unicast). Every other leaf of the instance
@@ -2760,11 +2757,6 @@ static int tenants_validate(const struct lyd_node *tree, const struct lyd_node *
 		bgp = bgp_model_tenant_bgp(l3vpn);
 		if (!bgp)
 			continue;
-		if (!strcmp(bgp_model_tenant_vrf(l3vpn), vrf_get_default_name())) {
-			snprintfrr(errmsg, errmsg_len, "VRF %s: %s", bgp_model_tenant_vrf(l3vpn),
-				   BGP_MODEL_TENANT_DEFAULT_VRF);
-			return bgp_model_tenant_refused(l3vpn, errmsg, errmsg_len);
-		}
 		/* by the path of the node, without "l3vpn NAME: " in front */
 		if (not_built_validate(bgp, false, errmsg, errmsg_len) != NB_OK)
 			return NB_ERR_VALIDATION;
@@ -3193,7 +3185,7 @@ const char *bgp_model_vpn_import_vrf(const struct lyd_node *entry)
 
 	/* no l3vpn is named base (tenants_validate()): the value means the base instance */
 	if (!strcmp(key, "base"))
-		return vrf_get_default_name();
+		return VRF_DEFAULT_NAME;
 	l3vpn = vpn_l3vpn_named(entry, key);
 	return l3vpn && bgp_model_tenant_bgp(l3vpn) ? bgp_model_tenant_vrf(l3vpn) : NULL;
 }

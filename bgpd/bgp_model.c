@@ -1520,17 +1520,6 @@ static struct bgp *running_tenant(const char *vrf)
 	return bgp && !CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO) ? bgp : NULL;
 }
 
-const char *bgp_model_tenant_pending(const struct bgp *bgp)
-{
-	struct vrf *vrf;
-
-	if (!model_mode || bgp->inst_type != BGP_INSTANCE_TYPE_VRF || !bgp->name ||
-	    CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO) || bgp->vrf_id != VRF_UNKNOWN)
-		return NULL;
-	vrf = vrf_lookup_by_name(bgp->name);
-	return vrf && vrf->vrf_id == VRF_DEFAULT ? BGP_MODEL_TENANT_DEFAULT_VRF_LATE : NULL;
-}
-
 /*
  * running_tenant() for an instance at hand: bgp is the tenant instance of
  * its VRF. A loop over the instances asks this, not
@@ -1589,15 +1578,14 @@ static const struct lyd_node *all_instances(const struct lyd_node *root)
  * - The AS of an instance that stays does not change while it runs, as
  *   for the base instance and the views: the end of the instance with all
  *   it holds is asked for by removing its BGP.
- * - The VRF of a tenant is not the default VRF as bgpd knows it, by its
- *   id, whatever zebra calls it (the shared rule reads the name only).
+ * A tenant on the default VRF is refused by the YANG (the name "default",
+ * which is fixed, for the l3vpn's vrf and name), not by what zebra says.
  */
 static int bgp_model_tenants_validate(const struct lyd_node *old, const struct lyd_node *new,
 				      char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *l3vpn;
 	struct listnode *node;
-	struct vrf *vrf;
 	struct bgp *bgp;
 	as_t is;
 	/* each tree indexed once for the pass */
@@ -1621,19 +1609,7 @@ static int bgp_model_tenants_validate(const struct lyd_node *old, const struct l
 	}
 	bgp_model_tenant_index_free(&old_idx);
 	bgp_model_tenant_index_free(&new_idx);
-	if (ret != NB_OK)
-		return ret;
-	/* the tenants with BGP */
-	for (l3vpn = bgp_model_tenant_next_bgp(new, NULL); l3vpn;
-	     l3vpn = bgp_model_tenant_next_bgp(new, l3vpn)) {
-		vrf = vrf_lookup_by_name(bgp_model_tenant_vrf(l3vpn));
-		if (vrf && vrf->vrf_id == VRF_DEFAULT) {
-			snprintfrr(errmsg, errmsg_len, "VRF %s: %s", vrf->name,
-				   BGP_MODEL_TENANT_DEFAULT_VRF);
-			return bgp_model_tenant_refused(l3vpn, errmsg, errmsg_len);
-		}
-	}
-	return NB_OK;
+	return ret;
 }
 
 /*

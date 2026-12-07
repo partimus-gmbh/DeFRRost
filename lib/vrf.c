@@ -24,9 +24,6 @@
 /* Set by the owner (zebra). */
 bool vrf_notify_oper_changes;
 
-/* default VRF name value */
-#define VRF_DEFAULT_NAME_INTERNAL "default"
-
 DEFINE_MTYPE_STATIC(LIB, VRF, "VRF");
 DEFINE_MTYPE_STATIC(LIB, VRF_BITMAP, "VRF bit-map");
 
@@ -40,8 +37,6 @@ RB_GENERATE(vrf_name_head, vrf, name_entry, vrf_name_compare);
 
 struct vrf_id_head vrfs_by_id = RB_INITIALIZER(&vrfs_by_id);
 struct vrf_name_head vrfs_by_name = RB_INITIALIZER(&vrfs_by_name);
-
-static char vrf_default_name[VRF_NAMSIZ] = VRF_DEFAULT_NAME_INTERNAL;
 
 /*
  * Turn on/off debug code
@@ -719,16 +714,6 @@ void vrf_cmd_init(int (*writefunc)(struct vty *vty))
 	install_node(&vrf_node);
 	install_default(VRF_NODE);
 	install_element(VRF_NODE, &vrf_exit_cmd);
-}
-
-void vrf_set_default_name(const char *default_name)
-{
-	snprintf(vrf_default_name, VRF_NAMSIZ, "%s", default_name);
-}
-
-const char *vrf_get_default_name(void)
-{
-	return vrf_default_name;
 }
 
 int vrf_bind(vrf_id_t vrf_id, int fd, const char *ifname)

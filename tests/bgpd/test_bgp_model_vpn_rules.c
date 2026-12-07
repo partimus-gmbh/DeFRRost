@@ -316,7 +316,7 @@ static void import_helper_cases(void)
 					"import-from-instance[instance='base']")
 		   : NULL;
 	ok = entry && bgp_model_vpn_import_vrf(entry) &&
-	     !strcmp(bgp_model_vpn_import_vrf(entry), vrf_get_default_name());
+	     !strcmp(bgp_model_vpn_import_vrf(entry), VRF_DEFAULT_NAME);
 	check("import helper: base names the default VRF", ok);
 
 	ok = t1 && !strcmp(bgp_model_instance_key(t1), "t1") &&

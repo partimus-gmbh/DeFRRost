@@ -635,34 +635,11 @@ extern void bgp_model_tenant_index_free(struct bgp_model_tenant_index **idx);
 /* A refusal in errmsg as one of the l3vpn: "l3vpn NAME: " in front. */
 extern int bgp_model_tenant_refused(const struct lyd_node *l3vpn, char *errmsg, size_t errmsg_len);
 
-/*
- * The refusals of the shared rules of a tenant, after "l3vpn NAME: ". The
- * default VRF's after "VRF NAME: " too.
- */
+/* The refusals of the shared rules of a tenant, after "l3vpn NAME: ". */
 #define BGP_MODEL_TENANT_NAMED_BASE                                                               \
 	"the name base stands for the base instance where frr-bgp names an instance, no l3vpn can take it"
-#define BGP_MODEL_TENANT_DEFAULT_VRF                                                              \
-	"this is the default VRF, which runs the base instance: the BGP of a tenant needs a VRF of its own"
 #define BGP_MODEL_TENANT_NO_AS                                                                    \
 	"the BGP of a tenant needs an AS: write autonomous-system in it or in the base instance"
-/*
- * A tenant whose VRF has the name that zebra
- * gives the default VRF later than the commit that made its instance
- * (zebra started after it, or another default VRF name). The instance
- * stays unlinked (bgp_vrf_enable() never links an instance to the default
- * VRF) and pending: bgp_model_tenant_pending() gives this reason, shown by
- * show bgp vrfs (json: "pendingReason") and logged at the VRF's enable. It
- * recovers by itself when either name changes: the l3vpn takes another
- * VRF (a commit ends the instance and makes one there), or the default VRF
- * gets another name and a VRF of the tenant's name appears (its enable
- * links it). A commit while the clash holds is refused
- * (BGP_MODEL_TENANT_DEFAULT_VRF).
- */
-#define BGP_MODEL_TENANT_DEFAULT_VRF_LATE                                                         \
-	"zebra gives the default VRF this name, which runs the base instance: the tenant's instance waits unlinked until the l3vpn takes another VRF or the default VRF another name"
-/* The reason the instance bgp is pending, NULL where it is not (or bgpd runs classic). */
-struct bgp;
-extern const char *bgp_model_tenant_pending(const struct bgp *bgp);
 
 /*
  * The nodes of frr-services whose change runs the rules of frr-bgp

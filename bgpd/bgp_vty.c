@@ -10968,9 +10968,6 @@ static void print_bgp_vrfs(struct bgp *bgp, struct vty *vty, json_object *json,
 	calc_peers_cfgd_estbd(bgp, &peers_cfg, &peers_estb);
 	enum global_mode gr_mode = bgp_global_gr_mode_get(bgp);
 
-	/* a model tenant on the default VRF's late name */
-	if (json && bgp_model_tenant_pending(bgp))
-		json_object_string_add(json, "pendingReason", bgp_model_tenant_pending(bgp));
 	if (json) {
 		int64_t vrf_id_ui = (bgp->vrf_id == VRF_UNKNOWN)
 					    ? -1
@@ -11232,16 +11229,11 @@ static int show_bgp_vrfs_detail_common(struct vty *vty, struct bgp *bgp,
 	if (use_vrf) {
 		enum global_mode gr_mode = bgp_global_gr_mode_get(bgp);
 
-		/* a model tenant on the default VRF's late name */
-		const char *pending = bgp_model_tenant_pending(bgp);
-
 		if (json) {
 			print_bgp_vrfs(bgp, vty, json, type);
 		} else {
 			vty_out(vty, "BGP instance %s VRF id %d\n", bgp->name_pretty,
 				bgp->vrf_id == VRF_UNKNOWN ? -1 : (int)bgp->vrf_id);
-			if (pending)
-				vty_out(vty, "Pending: %s\n", pending);
 			vty_out(vty, "Router Id %pI4\n", &bgp->router_id);
 			vty_out(vty, "AS number %u\n", bgp->as);
 			vty_out(vty,
