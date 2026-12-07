@@ -163,7 +163,6 @@ static struct zevpn_full_book zevpn_full;
  * graceful restart must not make a reconnecting bgpd miss its replay.
  */
 static struct zserv *zevpn_flag_client;
-static void zevpn_full_start(struct zebra_vrf *zvrf);
 static void zevpn_full_done(struct zebra_vrf *zvrf);
 static void zevpn_model_settings_apply(void);
 static void zevpn_l3_remove(struct zsvc_l3vni **l3s, const char *vrf);
@@ -6190,29 +6189,23 @@ stream_failure:
  * ready (0: EVPN is off for the client, the request is kept and read when
  * it goes on), uint32 the request's id (0: a replay nobody asked for). A
  * DONE waits for the advertisement engine (the IRB routes and holds the
- * replay queued) to be idle: it follows that work.
+ * replay queued) to be idle: it follows that work. It goes only to the
+ * session that asked (zevpn_book_take_dones()).
  */
-struct zevpn_done {
-	bool complete;
-	uint8_t scope;
-	vni_t vni;
-	bool ready;
-	uint32_t id;
-};
-
-static struct zevpn_done *zevpn_dones;
-
 static void zevpn_dones_flush(void)
 {
-	struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
-	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
-	struct zevpn_done *done;
+	struct zserv *client;
+	struct zebra_vrf *zvrf;
+	struct zevpn_full_done *dones, *done;
 	struct stream *s;
 
-	if (!darr_len(zevpn_dones) || !zebra_evpn_adv_idle())
+	if (!darr_len(zevpn_full.dones) || !zebra_evpn_adv_idle())
 		return;
-	darr_foreach_p (zevpn_dones, done) {
-		if (!client || !zvrf)
+	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+	zvrf = zebra_vrf_get_evpn();
+	dones = zevpn_book_take_dones(&zevpn_full, client);
+	darr_foreach_p (dones, done) {
+		if (!zvrf)
 			break;
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("Send EVPN_REPLAY_DONE scope %s VNI %u%s%s id %u to %s",
@@ -6230,20 +6223,21 @@ static void zevpn_dones_flush(void)
 		stream_putw_at(s, 0, stream_get_endp(s));
 		zserv_send_message(client, s);
 	}
-	darr_reset(zevpn_dones);
+	darr_free(dones);
 }
 
-static void zevpn_replay_done_send(bool complete, uint8_t scope, vni_t vni, bool ready, uint32_t id)
+/* The DONE of a request of client, sent behind the IRB work queued before it. */
+static void zevpn_replay_done_send(const void *client, bool complete, uint8_t scope, vni_t vni,
+				   bool ready, uint32_t id)
 {
-	struct zevpn_done *done = darr_append(zevpn_dones);
-
-	*done = (struct zevpn_done){
-		.complete = complete,
-		.scope = scope,
-		.vni = vni,
-		.ready = ready,
-		.id = id,
-	};
+	zevpn_book_done(&zevpn_full, &(struct zevpn_full_done){
+					     .complete = complete,
+					     .scope = scope,
+					     .vni = vni,
+					     .ready = ready,
+					     .id = id,
+					     .client = client,
+				     });
 	zevpn_dones_flush();
 }
 
@@ -6513,64 +6507,40 @@ static void zevpn_full_run(struct zebra_vrf *zvrf)
 }
 
 /*
- * Start a full read for the waiting requests and those kept while EVPN
- * was off; one nobody asked for (EVPN went on) is answered with id 0. A
- * read that runs has sent its adds before this, so one more follows it.
- */
-static void zevpn_full_start(struct zebra_vrf *zvrf)
-{
-	struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
-
-	if (zevpn_book_start(&zevpn_full, client, zevpn_book_stamp(&zevpn_full)))
-		zevpn_full_run(zvrf);
-}
-
-/*
  * The read ended: the DONEs of the requests it answers, then one more read
  * where requests wait for a later one.
  */
 static void zevpn_full_done(struct zebra_vrf *zvrf)
 {
-	uint32_t *ids = NULL;
-	const uint32_t *id;
-	bool more = zevpn_book_end(&zevpn_full, &ids);
+	bool more = zevpn_book_end(&zevpn_full);
 
-	darr_foreach_p (ids, id)
-		zevpn_replay_done_send(zevpn_full.complete, ZAPI_EVPN_REPLAY_ALL, 0, true, *id);
-	darr_free(ids);
+	zevpn_dones_flush();
 	if (more)
 		zevpn_full_run(zvrf);
 }
 
-/* The replay nobody asked for that EVPN going on starts (as the classic flag set does). */
-static void zebra_evpn_replay_all(struct zebra_vrf *zvrf)
+/*
+ * The replay nobody asked for that EVPN going on starts (as the classic
+ * flag set does), for client: the session that gets zebra's EVPN messages,
+ * answered with id 0. The requests kept while EVPN was off join it. A read
+ * that runs has sent its adds before this, so one more follows it.
+ */
+static void zebra_evpn_replay_all(struct zebra_vrf *zvrf, struct zserv *client)
 {
-	zevpn_full_start(zvrf);
+	if (zevpn_book_start(&zevpn_full, client, zevpn_book_stamp(&zevpn_full)))
+		zevpn_full_run(zvrf);
 }
 
 /*
- * A ZEBRA_EVPN_REPLAY request. Kept until zebra has read its configuration
- * (zrouter.mgmt_config_ready), as the EVPN_REPLAY_SYNC echo is: the state
- * replayed before it is not the configured one.
+ * A ZEBRA_EVPN_REPLAY request is kept until zebra has read its
+ * configuration (zrouter.mgmt_config_ready), as the EVPN_REPLAY_SYNC echo
+ * is: the state replayed before it is not the configured one.
  */
-struct zevpn_replay_req {
-	uint8_t scope;
-	vni_t vni;
-	char vrf[VRF_NAMSIZ];
-	/* the request's id, echoed in its DONE */
-	uint32_t id;
-	/* zevpn_book_stamp() when zebra received it */
-	uint32_t stamp;
-};
-
-/* The requests that came before the configuration was read (darr). */
-static struct zevpn_replay_req *zevpn_replays_pending;
-
 static bool zevpn_replay_all_pending(void)
 {
-	const struct zevpn_replay_req *req;
+	const struct zevpn_full_req *req;
 
-	darr_foreach_p (zevpn_replays_pending, req)
+	darr_foreach_p (zevpn_full.held, req)
 		if (req->scope == ZAPI_EVPN_REPLAY_ALL)
 			return true;
 	return false;
@@ -6581,7 +6551,7 @@ static bool zevpn_replay_all_pending(void)
  * reused) if its VNI is the one asked (0: any), it is admitted and oper
  * up, then the subnet prefixes of every L2VNI linked to it.
  */
-static void zevpn_replay_ipvrf(const struct zevpn_replay_req *req)
+static void zevpn_replay_ipvrf(const struct zevpn_full_req *req)
 {
 	struct vrf *vrf = vrf_lookup_by_name(req->vrf);
 	struct zebra_vrf *tvrf = vrf ? vrf->info : NULL;
@@ -6606,7 +6576,7 @@ static void zevpn_replay_ipvrf(const struct zevpn_replay_req *req)
  * what zebra's tables hold for it, then its DONE behind the IRB work it
  * queued; an object not admitted or absent gets the DONE alone.
  */
-static void zevpn_replay_answer(const struct zevpn_replay_req *req)
+static void zevpn_replay_answer(const struct zevpn_full_req *req)
 {
 	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
 	struct zebra_evpn *zevpn = NULL;
@@ -6616,8 +6586,8 @@ static void zevpn_replay_answer(const struct zevpn_replay_req *req)
 		if (!zebra_evpn_on()) {
 			if (IS_ZEBRA_DEBUG_VXLAN)
 				zlog_debug("EVPN replay: EVPN is off, kept until it goes on");
-			zevpn_book_park(&zevpn_full, req->id);
-			zevpn_replay_done_send(false, ZAPI_EVPN_REPLAY_ALL, 0, false, req->id);
+			zevpn_book_park(&zevpn_full, req->id, req->client);
+			zevpn_dones_flush();
 			return;
 		}
 		/*
@@ -6627,8 +6597,7 @@ static void zevpn_replay_answer(const struct zevpn_replay_req *req)
 		 */
 		if (!zevpn_full.running)
 			zevpn_retire_unadmitted(zvrf, false);
-		if (zevpn_book_request(&zevpn_full, req->id, zserv_find_client(ZEBRA_ROUTE_BGP, 0),
-				       req->stamp))
+		if (zevpn_book_request(&zevpn_full, req->id, req->client, req->stamp))
 			zevpn_full_run(zvrf);
 		return;
 	case ZAPI_EVPN_REPLAY_L2VNI:
@@ -6641,37 +6610,35 @@ static void zevpn_replay_answer(const struct zevpn_replay_req *req)
 		zevpn_replay_ipvrf(req);
 		break;
 	}
-	zevpn_replay_done_send(true, req->scope, req->vni, zebra_evpn_on(), req->id);
+	zevpn_replay_done_send(req->client, true, req->scope, req->vni, zebra_evpn_on(), req->id);
 }
 
-/* Answer the requests kept while the configuration was not read. */
+/*
+ * Answer the requests kept while the configuration was not read: those of
+ * the session that gets zebra's EVPN messages now, none of a session gone
+ * since.
+ */
 static void zevpn_replays_flush(void)
 {
-	struct zevpn_replay_req *reqs, *req;
+	struct zevpn_full_req *reqs, *req;
 
-	if (!zrouter.mgmt_config_ready || !darr_len(zevpn_replays_pending))
+	if (!zrouter.mgmt_config_ready || !darr_len(zevpn_full.held))
 		return;
-	reqs = zevpn_replays_pending;
-	zevpn_replays_pending = NULL;
+	reqs = zevpn_book_take_held(&zevpn_full, zserv_find_client(ZEBRA_ROUTE_BGP, 0));
 	darr_foreach_p (reqs, req)
 		zevpn_replay_answer(req);
 	darr_free(reqs);
 }
 
 /*
- * The full read stops: EVPN went off (its waiting requests answered "not
- * ready" and kept, park), or the client it read for is gone (dropped).
- * Its kernel reads still in flight end unseen: they carry its number.
+ * The full read stops, EVPN went off: its waiting requests are answered
+ * "not ready" and kept. Its kernel reads still in flight end unseen: they
+ * carry its number.
  */
-static void zevpn_full_abort(bool park)
+static void zevpn_full_abort(void)
 {
-	/* the waiting requests the book parks are answered "not ready" */
-	uint32_t *ids = zevpn_book_abort(&zevpn_full, park);
-	const uint32_t *id;
-
-	darr_foreach_p (ids, id)
-		zevpn_replay_done_send(false, ZAPI_EVPN_REPLAY_ALL, 0, false, *id);
-	darr_free(ids);
+	zevpn_book_abort(&zevpn_full);
+	zevpn_dones_flush();
 }
 
 /*
@@ -6682,7 +6649,7 @@ static void zevpn_full_abort(bool park)
  */
 static void zevpn_went_off(struct zebra_vrf *zvrf)
 {
-	zevpn_full_abort(true);
+	zevpn_full_abort();
 	zvrf->evpn_replay_sync = false;
 
 	hash_iterate(zvrf->evpn_table, zevpn_send_del_all, NULL);
@@ -6749,7 +6716,7 @@ static void zebra_evpn_model_change(bool was_on, bool replay)
 		zevpn_retire_unadmitted(def, false);
 		darr_reset(zevpn_reowned);
 		if ((replay && !zevpn_replay_all_pending()) || darr_len(zevpn_full.parked))
-			zebra_evpn_replay_all(def);
+			zebra_evpn_replay_all(def, zserv_find_client(ZEBRA_ROUTE_BGP, 0));
 		return;
 	}
 	zevpn_retire_unadmitted(def, true);
@@ -7141,7 +7108,7 @@ stream_failure:
 
 void zebra_vxlan_evpn_replay(ZAPI_HANDLER_ARGS)
 {
-	struct zevpn_replay_req req = {};
+	struct zevpn_full_req req = { .client = client };
 
 	STREAM_GETC(msg, req.scope);
 	STREAM_GETL(msg, req.vni);
@@ -7171,7 +7138,7 @@ void zebra_vxlan_evpn_replay(ZAPI_HANDLER_ARGS)
 			   zrouter.mgmt_config_ready ? ""
 						     : ", kept until the configuration is read");
 	if (!zrouter.mgmt_config_ready) {
-		*darr_append(zevpn_replays_pending) = req;
+		zevpn_book_hold(&zevpn_full, &req);
 		return;
 	}
 	zevpn_replay_answer(&req);
@@ -7223,7 +7190,7 @@ void zebra_vxlan_advertise_all_vni(ZAPI_HANDLER_ARGS)
 				zlog_debug("EVPN flag kept from an earlier session, replay to %s",
 					   zebra_route_string(client->proto));
 			zevpn_flag_client = client;
-			zebra_evpn_replay_all(zvrf);
+			zebra_evpn_replay_all(zvrf, client);
 		}
 		return;
 	}
@@ -7237,10 +7204,10 @@ void zebra_vxlan_advertise_all_vni(ZAPI_HANDLER_ARGS)
 		zvrf->vxlan_flood_ctrl = flood_ctrl;
 
 		/* the VNIs, ESs, local MACs and neighbors, then DONE */
-		zebra_evpn_replay_all(zvrf);
+		zebra_evpn_replay_all(zvrf, client);
 	} else {
 		zevpn_flag_client = NULL;
-		zevpn_full_abort(true);
+		zevpn_full_abort();
 		zvrf->evpn_replay_sync = false;
 
 		/* Cleanup VTEPs for all EVPNs - uninstall from
@@ -7332,7 +7299,6 @@ void zebra_vxlan_terminate(void)
 
 	zebra_neigh_db_fini(svd_nh_table);
 	zebra_evpn_rcv_global_terminate();
-	darr_free(zevpn_replays_pending);
 	darr_free(zevpn_declared_bds);
 	darr_free(zevpn_reowned);
 	darr_free(zevpn_declared_l3vnis);
@@ -7340,7 +7306,6 @@ void zebra_vxlan_terminate(void)
 	darr_free(zevpn_realized_l3vnis);
 	darr_free(zevpn_legacy_noted);
 	zevpn_book_fini(&zevpn_full);
-	darr_free(zevpn_dones);
 }
 
 /* free l3vni table */
@@ -7819,9 +7784,8 @@ static int zebra_evpn_cfg_clean_up(struct zserv *client)
 			return 0;
 		if (zevpn_flag_client == client)
 			zevpn_flag_client = NULL;
-		/* what it asked for and did not get yet goes with it */
+		/* what it asked for and did not get yet goes with it, nothing of another session */
 		zevpn_book_client_gone(&zevpn_full, client);
-		darr_reset(zevpn_dones);
 		if (DYNAMIC_CLIENT_GR_DISABLED(client)) {
 			if (IS_ZEBRA_DEBUG_EVENT)
 				zlog_debug(

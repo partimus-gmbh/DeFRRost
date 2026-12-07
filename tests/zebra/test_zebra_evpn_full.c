@@ -18,10 +18,11 @@
 
 #include "darr.h"
 #include "printfrr.h"
+#include "zclient.h"
 
 #include "zebra/zebra_evpn_full.h"
 
-/* two clients: the bgpd that asks, a bgpd gone since */
+/* two client sessions: the bgpd that asks, a bgpd gone since */
 static const int client_a, client_b;
 #define A (&client_a)
 #define B (&client_b)
@@ -53,6 +54,29 @@ static bool ids_are(uint32_t **ids, const uint32_t *want, unsigned int n)
 	return ok;
 }
 
+/*
+ * The DONEs queued for live with ready as given: their ids appended to
+ * *ids; every DONE of the book is taken (those of another session drop).
+ */
+static void dones_of(struct zevpn_full_book *book, const void *live, bool ready, uint32_t **ids)
+{
+	struct zevpn_full_done *dones = zevpn_book_take_dones(book, live), *d;
+
+	darr_foreach_p (dones, d)
+		if (d->ready == ready)
+			*darr_append(*ids) = d->id;
+	darr_free(dones);
+}
+
+/* The read ends: *ids gets the ids of the DONEs it gives live. True: one more read. */
+static bool end_read(struct zevpn_full_book *book, const void *live, uint32_t **ids)
+{
+	bool more = zevpn_book_end(book);
+
+	dones_of(book, live, true, ids);
+	return more;
+}
+
 /* The read zebra runs: started where the book says so. */
 static bool run_if(struct zevpn_full_book *book, bool run, const void *client)
 {
@@ -75,10 +99,10 @@ static void request_after_the_adds(void)
 
 	ok = run_if(&book, zevpn_book_start(&book, A, zevpn_book_stamp(&book)), A);
 	ok = ok && !zevpn_book_request(&book, 7, A, zevpn_book_stamp(&book));
-	more = zevpn_book_end(&book, &ids);
+	more = end_read(&book, A, &ids);
 	ok = ok && more && ids_are(&ids, first, 1) && darr_len(book.waiters) == 1;
 	run_if(&book, more, A);
-	ok = ok && !zevpn_book_end(&book, &ids) && ids_are(&ids, second, 1);
+	ok = ok && !end_read(&book, A, &ids) && ids_are(&ids, second, 1);
 	ok = ok && book.sent == 2 && !book.running;
 	check("a request after the read sent its adds: one more read, its DONE after it", ok);
 	zevpn_book_fini(&book);
@@ -99,7 +123,7 @@ static void request_before_the_adds(void)
 
 	ok = run_if(&book, zevpn_book_start(&book, A, zevpn_book_stamp(&book)), A);
 	ok = ok && !zevpn_book_request(&book, 7, A, stamp);
-	ok = ok && !zevpn_book_end(&book, &ids) && ids_are(&ids, want, 2);
+	ok = ok && !end_read(&book, A, &ids) && ids_are(&ids, want, 2);
 	ok = ok && book.sent == 1;
 	check("a request received before the read sent its adds joins it", ok);
 	zevpn_book_fini(&book);
@@ -114,7 +138,7 @@ static void request_alone(void)
 	bool ok;
 
 	ok = run_if(&book, zevpn_book_request(&book, 5, A, zevpn_book_stamp(&book)), A);
-	ok = ok && !zevpn_book_end(&book, &ids) && ids_are(&ids, want, 1);
+	ok = ok && !end_read(&book, A, &ids) && ids_are(&ids, want, 1);
 	check("a request with no read running starts one", ok);
 	zevpn_book_fini(&book);
 }
@@ -134,11 +158,11 @@ static void request_of_another_client(void)
 
 	ok = run_if(&book, zevpn_book_start(&book, B, zevpn_book_stamp(&book)), B);
 	ok = ok && !zevpn_book_request(&book, 5, A, stamp);
-	more = zevpn_book_end(&book, &ids);
+	more = end_read(&book, A, &ids);
 	ok = ok && more && darr_len(ids) == 0;
 	darr_free(ids);
 	run_if(&book, more, A);
-	ok = ok && !zevpn_book_end(&book, &ids) && ids_are(&ids, want, 1);
+	ok = ok && !end_read(&book, A, &ids) && ids_are(&ids, want, 1);
 	check("a request while a read for another client runs: one more read", ok);
 	zevpn_book_fini(&book);
 }
@@ -153,14 +177,14 @@ static void request_during_the_extra_read(void)
 
 	ok = run_if(&book, zevpn_book_start(&book, A, zevpn_book_stamp(&book)), A);
 	ok = ok && !zevpn_book_request(&book, 7, A, zevpn_book_stamp(&book));
-	more = zevpn_book_end(&book, &ids);
+	more = end_read(&book, A, &ids);
 	ok = ok && more && ids_are(&ids, first, 1);
 	run_if(&book, more, A);
 	ok = ok && !zevpn_book_request(&book, 8, A, zevpn_book_stamp(&book));
-	more = zevpn_book_end(&book, &ids);
+	more = end_read(&book, A, &ids);
 	ok = ok && more && ids_are(&ids, second, 1);
 	run_if(&book, more, A);
-	ok = ok && !zevpn_book_end(&book, &ids) && ids_are(&ids, third, 1);
+	ok = ok && !end_read(&book, A, &ids) && ids_are(&ids, third, 1);
 	ok = ok && book.sent == 3;
 	check("a request during the extra read: one more read again", ok);
 	zevpn_book_fini(&book);
@@ -185,11 +209,11 @@ static void waiter_under_a_steady_stream(void)
 
 		ok = !zevpn_book_request(&book, id, A, zevpn_book_stamp(&book));
 		ok = ok && darr_len(book.waiters) <= 2;
-		more = zevpn_book_end(&book, &ids);
+		more = end_read(&book, A, &ids);
 		ok = ok && more && ids_are(&ids, want, 1);
 		run_if(&book, more, A);
 	}
-	ok = ok && !zevpn_book_end(&book, &ids) && darr_len(ids) == 1 && ids[0] == 50;
+	ok = ok && !end_read(&book, A, &ids) && darr_len(ids) == 1 && ids[0] == 50;
 	darr_free(ids);
 	check("a request under a steady stream of requests gets its DONE after its read", ok);
 	zevpn_book_fini(&book);
@@ -203,28 +227,32 @@ static void parked_join(void)
 	uint32_t *ids = NULL;
 	bool ok;
 
-	zevpn_book_park(&book, 3);
-	zevpn_book_park(&book, 4);
-	ok = run_if(&book, zevpn_book_start(&book, A, zevpn_book_stamp(&book)), A);
+	zevpn_book_park(&book, 3, A);
+	zevpn_book_park(&book, 4, A);
+	dones_of(&book, A, false, &ids);
+	ok = ids_are(&ids, want, 2);
+	ok = ok && run_if(&book, zevpn_book_start(&book, A, zevpn_book_stamp(&book)), A);
 	ok = ok && darr_len(book.parked) == 0;
-	ok = ok && !zevpn_book_end(&book, &ids) && ids_are(&ids, want, 2);
+	ok = ok && !end_read(&book, A, &ids) && ids_are(&ids, want, 2);
 	check("the requests kept while EVPN was off join the read when it goes on", ok);
 	zevpn_book_fini(&book);
 }
 
-/* EVPN goes off while a read runs: its waiting ids are parked and returned. */
+/* EVPN goes off while a read runs: its waiting requests are parked and answered "not ready". */
 static void abort_parks(void)
 {
 	struct zevpn_full_book book = {};
 	const uint32_t want[] = { 5 };
-	uint32_t *ids;
+	uint32_t *ids = NULL;
 	bool ok;
 
 	ok = run_if(&book, zevpn_book_request(&book, 5, A, zevpn_book_stamp(&book)), A);
-	ids = zevpn_book_abort(&book, true);
+	zevpn_book_abort(&book);
+	dones_of(&book, A, false, &ids);
 	ok = ok && ids_are(&ids, want, 1);
 	ok = ok && !book.running && darr_len(book.waiters) == 0;
-	ok = ok && darr_len(book.parked) == 1 && book.parked[0] == 5;
+	ok = ok && darr_len(book.parked) == 1 && book.parked[0].id == 5 &&
+	     book.parked[0].client == A;
 	check("EVPN off while a read runs: the waiting requests parked", ok);
 	zevpn_book_fini(&book);
 }
@@ -235,11 +263,14 @@ static void client_gone(void)
 	struct zevpn_full_book book = {};
 	bool ok;
 
-	zevpn_book_park(&book, 2);
+	zevpn_book_park(&book, 2, A);
 	ok = run_if(&book, zevpn_book_request(&book, 5, A, zevpn_book_stamp(&book)), A);
 	ok = ok && !zevpn_book_request(&book, 6, A, zevpn_book_stamp(&book));
 	zevpn_book_client_gone(&book, A);
-	ok = ok && !book.running && darr_len(book.waiters) == 0 && darr_len(book.parked) == 0;
+	ok = ok && darr_len(book.waiters) == 0 && darr_len(book.parked) == 0;
+	ok = ok && darr_len(book.dones) == 0 && !book.client;
+	/* the read goes on for nobody and answers nothing */
+	ok = ok && book.running && !zevpn_book_end(&book) && darr_len(book.dones) == 0;
 	check("the client of the running read goes: its requests go", ok);
 	zevpn_book_fini(&book);
 }
@@ -259,12 +290,105 @@ static void client_gone_during_its_read(void)
 	ok = run_if(&book, zevpn_book_start(&book, A, zevpn_book_stamp(&book)), A);
 	ok = ok && !zevpn_book_request(&book, 7, B, zevpn_book_stamp(&book));
 	zevpn_book_client_gone(&book, A);
-	more = zevpn_book_end(&book, &ids);
+	more = end_read(&book, B, &ids);
 	ok = ok && more && darr_len(ids) == 0;
 	darr_free(ids);
 	run_if(&book, more, B);
-	ok = ok && !zevpn_book_end(&book, &ids) && ids_are(&ids, want, 1);
+	ok = ok && !end_read(&book, B, &ids) && ids_are(&ids, want, 1);
 	check("a client closes during its read: the request of the next one gets the following read",
+	      ok);
+	zevpn_book_fini(&book);
+}
+
+/*
+ * A request parked while EVPN was off, its session gone before EVPN goes
+ * on: the read EVPN starts for the next session answers only that one.
+ */
+static void parked_of_a_gone_client(void)
+{
+	struct zevpn_full_book book = {};
+	const uint32_t want[] = { 0 };
+	uint32_t *ids = NULL;
+	bool ok;
+
+	zevpn_book_park(&book, 3, A);
+	zevpn_book_client_gone(&book, A);
+	ok = darr_len(book.parked) == 0 && darr_len(book.dones) == 0;
+	ok = ok && run_if(&book, zevpn_book_start(&book, B, zevpn_book_stamp(&book)), B);
+	ok = ok && !end_read(&book, B, &ids) && ids_are(&ids, want, 1);
+	check("a parked request of a session gone since is answered to nobody", ok);
+	zevpn_book_fini(&book);
+}
+
+/* A request of client kept until zebra has read its configuration. */
+static void hold(struct zevpn_full_book *book, const void *client, uint8_t scope, uint32_t id)
+{
+	struct zevpn_full_req req = {
+		.scope = scope,
+		.vni = scope == ZAPI_EVPN_REPLAY_ALL ? 0 : 100,
+		.id = id,
+		.stamp = zevpn_book_stamp(book),
+		.client = client,
+	};
+
+	zevpn_book_hold(book, &req);
+}
+
+/*
+ * Requests kept before the configuration was read, their session gone at
+ * the flush: nobody connected, nobody gets an answer; the book holds
+ * nothing of them after.
+ */
+static void held_client_gone(void)
+{
+	struct zevpn_full_book book = {};
+	struct zevpn_full_req *reqs;
+	bool ok;
+
+	hold(&book, A, ZAPI_EVPN_REPLAY_ALL, 5);
+	hold(&book, A, ZAPI_EVPN_REPLAY_L2VNI, 6);
+	zevpn_book_client_gone(&book, A);
+	ok = darr_len(book.held) == 0;
+	/* the same without the close seen yet: no live session takes them */
+	hold(&book, A, ZAPI_EVPN_REPLAY_IPVRF, 7);
+	reqs = zevpn_book_take_held(&book, NULL);
+	ok = ok && darr_len(reqs) == 0 && darr_len(book.held) == 0;
+	darr_free(reqs);
+	check("a request kept before the configuration was read, its session gone: no answer", ok);
+	zevpn_book_fini(&book);
+}
+
+/*
+ * The same with a new session connected at the flush: it gets the answers
+ * of its own requests only, none of the gone session's (scoped DONEs
+ * included, whose ids it may use itself).
+ */
+static void held_client_replaced(void)
+{
+	struct zevpn_full_book book = {};
+	struct zevpn_full_req *reqs;
+	uint32_t *ids = NULL;
+	bool ok;
+
+	hold(&book, A, ZAPI_EVPN_REPLAY_ALL, 5);
+	hold(&book, A, ZAPI_EVPN_REPLAY_L2VNI, 1);
+	hold(&book, B, ZAPI_EVPN_REPLAY_L2VNI, 1);
+	reqs = zevpn_book_take_held(&book, B);
+	ok = darr_len(reqs) == 1 && reqs[0].client == B && reqs[0].id == 1;
+	ok = ok && reqs[0].scope == ZAPI_EVPN_REPLAY_L2VNI && darr_len(book.held) == 0;
+	darr_free(reqs);
+	/* a DONE prepared for A before B connected goes to nobody */
+	zevpn_book_done(&book, &(struct zevpn_full_done){
+				       .scope = ZAPI_EVPN_REPLAY_L2VNI,
+				       .vni = 100,
+				       .ready = true,
+				       .id = 1,
+				       .client = A,
+			       });
+	dones_of(&book, B, true, &ids);
+	ok = ok && darr_len(ids) == 0 && darr_len(book.dones) == 0;
+	darr_free(ids);
+	check("a request kept before the configuration was read, a new session at the flush: no answer to it",
 	      ok);
 	zevpn_book_fini(&book);
 }
@@ -295,7 +419,8 @@ static void old_read_ends_in_a_new_read(void)
 
 	ok = run_with_reads(&book, zevpn_book_request(&book, 5, A, zevpn_book_stamp(&book)), A);
 	old = zevpn_book_read_id(&book);
-	ids = zevpn_book_abort(&book, true);
+	zevpn_book_abort(&book);
+	dones_of(&book, A, false, &ids);
 	darr_free(ids);
 	ok = ok &&
 	     run_with_reads(&book, zevpn_book_request(&book, 6, A, zevpn_book_stamp(&book)), A);
@@ -311,7 +436,7 @@ static void old_read_ends_in_a_new_read(void)
 	ok = ok &&
 	     zevpn_book_read_done(&book, zevpn_book_read_id(&book), true) == ZEVPN_BOOK_READ_OK;
 	ok = ok && zevpn_book_reads_done(&book);
-	ok = ok && !zevpn_book_end(&book, &ids) && ids_are(&ids, want, 2) && book.complete;
+	ok = ok && !end_read(&book, A, &ids) && ids_are(&ids, want, 2) && book.complete;
 	check("the kernel reads of an aborted read end unseen in the next read", ok);
 	zevpn_book_fini(&book);
 }
@@ -335,7 +460,7 @@ static void kernel_reads_of_the_running_read(void)
 	/* both kernel reads end once each, the read ends: the request needs another */
 	ok = ok && zevpn_book_read_done(&book, first, true) == ZEVPN_BOOK_READ_OK;
 	ok = ok && zevpn_book_read_done(&book, first, true) == ZEVPN_BOOK_READ_OK;
-	more = zevpn_book_end(&book, &ids);
+	more = end_read(&book, A, &ids);
 	darr_free(ids);
 	ok = ok && more && run_with_reads(&book, more, A);
 	ok = ok && zevpn_book_read_done(&book, first, true) == ZEVPN_BOOK_READ_OTHER;
@@ -349,7 +474,7 @@ static void kernel_reads_of_the_running_read(void)
 	ok = ok && !book.complete && !zevpn_book_reads_done(&book);
 	ok = ok &&
 	     zevpn_book_read_done(&book, zevpn_book_read_id(&book), true) == ZEVPN_BOOK_READ_OK;
-	ok = ok && zevpn_book_reads_done(&book) && !zevpn_book_end(&book, &ids);
+	ok = ok && zevpn_book_reads_done(&book) && !end_read(&book, A, &ids);
 	ok = ok && darr_len(ids) == 1 && ids[0] == 9;
 	darr_free(ids);
 	ok = ok &&
@@ -370,6 +495,9 @@ int main(int argc, char **argv)
 	abort_parks();
 	client_gone();
 	client_gone_during_its_read();
+	parked_of_a_gone_client();
+	held_client_gone();
+	held_client_replaced();
 	old_read_ends_in_a_new_read();
 	kernel_reads_of_the_running_read();
 
