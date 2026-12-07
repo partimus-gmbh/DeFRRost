@@ -778,6 +778,9 @@ void zebra_evpn_vl_vxl_ref(uint16_t vid, vni_t vni_id,
 
 	old_zevpn = acc_bd->zevpn;
 	acc_bd->zevpn = zebra_evpn_lookup(vni_id);
+	/* the EVPN of the VNI if this device binds it (or none does) */
+	if (acc_bd->zevpn && acc_bd->zevpn->vxlan_if && acc_bd->zevpn->vxlan_if != vxlan_zif->ifp)
+		acc_bd->zevpn = NULL;
 	if (acc_bd->zevpn == old_zevpn)
 		return;
 
@@ -823,6 +826,12 @@ void zebra_evpn_vl_vxl_deref(uint16_t vid, vni_t vni_id,
 
 	acc_bd = zebra_evpn_acc_vl_find_index(vid, bridge_ifindex);
 	if (!acc_bd)
+		return;
+	/*
+	 * A second device with the VLAN's VNI took no reference
+	 * (zebra_evpn_vl_vxl_ref()): its deref leaves the first one's.
+	 */
+	if (acc_bd->vni == vni_id && acc_bd->vxlan_zif && acc_bd->vxlan_zif != vxlan_zif)
 		return;
 	if (acc_bd->vni_refcnt > 1) {
 		tmp_cnt = acc_bd->vni_refcnt;
