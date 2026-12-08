@@ -12,6 +12,9 @@
 #include "sockunion.h"
 #include "buffer.h"
 #include "log.h"
+#include "darr.h"
+#include "policy_hold.h"
+#include "policy_hold_engines.h"
 #include "routemap.h"
 #include "libfrr.h"
 #include "northbound_cli.h"
@@ -59,6 +62,40 @@ static struct access_master *access_master_get(afi_t afi)
 	else if (afi == AFI_L2VPN)
 		return &access_master_mac;
 	return NULL;
+}
+
+static afi_t access_master_afi(const struct access_master *master)
+{
+	if (master == &access_master_ipv4)
+		return AFI_IP;
+	if (master == &access_master_ipv6)
+		return AFI_IP6;
+	return AFI_L2VPN;
+}
+
+/* The lists deleted under the policy hold, until their delete hook ran. */
+static struct access_list **access_kept;
+
+/*
+ * The daemon's hooks of a list. Under the policy hold they record the
+ * list instead: the hold calls them once per list when it ends.
+ */
+static void access_hook_add(struct access_list *access)
+{
+	if (policy_hold_active())
+		policy_hold_record(POLICY_ACCESS_LIST, access_master_afi(access->master),
+				   access->name);
+	else if (access->master->add_hook)
+		access->master->add_hook(access);
+}
+
+static void access_hook_delete(struct access_list *access)
+{
+	if (policy_hold_active())
+		policy_hold_record(POLICY_ACCESS_LIST, access_master_afi(access->master),
+				   access->name);
+	else if (access->master->delete_hook)
+		access->master->delete_hook(access);
 }
 
 /* Allocate new filter structure. */
@@ -303,6 +340,14 @@ void access_list_delete(struct access_list *access)
 
 	route_map_notify_dependencies(access->name, RMAP_EVENT_FILTER_DELETED);
 
+	if (policy_hold_active()) {
+		access_hook_delete(access);
+		access->head = access->tail = NULL;
+		access->next = access->prev = NULL;
+		*darr_append(access_kept) = access;
+		return;
+	}
+
 	if (master->delete_hook)
 		master->delete_hook(access);
 
@@ -311,6 +356,37 @@ void access_list_delete(struct access_list *access)
 	XFREE(MTYPE_TMP, access->remark);
 
 	access_list_free(access);
+}
+
+void access_list_hold_release(int afi, const char *name)
+{
+	struct access_list *live = access_list_lookup(afi, name);
+	struct access_master *master = access_master_get(afi);
+	struct access_list *kept = NULL;
+	uint i;
+
+	for (i = 0; i < darr_len(access_kept); i++)
+		if (access_kept[i]->master == master && !strcmp(access_kept[i]->name, name)) {
+			kept = access_kept[i];
+			darr_remove(access_kept, i);
+			break;
+		}
+
+	if (live) {
+		if (master->add_hook)
+			master->add_hook(live);
+	} else if (kept) {
+		if (master->delete_hook)
+			master->delete_hook(kept);
+	}
+
+	if (kept) {
+		XFREE(MTYPE_ACCESS_LIST_STR, kept->name);
+		XFREE(MTYPE_TMP, kept->remark);
+		access_list_free(kept);
+	}
+	if (!darr_len(access_kept))
+		darr_free(access_kept);
 }
 
 /* Insert new access list to list of access_list.  Each access_list
@@ -508,10 +584,6 @@ static struct filter *filter_seq_check(struct access_list *access,
 void access_list_filter_delete(struct access_list *access,
 			       struct filter *filter)
 {
-	struct access_master *master;
-
-	master = access->master;
-
 	if (filter->next)
 		filter->next->prev = filter->prev;
 	else
@@ -526,8 +598,7 @@ void access_list_filter_delete(struct access_list *access,
 
 	route_map_notify_dependencies(access->name, RMAP_EVENT_FILTER_DELETED);
 	/* Run hook function. */
-	if (master->delete_hook)
-		(*master->delete_hook)(access);
+	access_hook_delete(access);
 }
 
 /* Add new filter to the end of specified access_list. */
@@ -580,8 +651,7 @@ void access_list_filter_add(struct access_list *access,
 void access_list_filter_update(struct access_list *access)
 {
 	/* Run hook function. */
-	if (access->master->add_hook)
-		(*access->master->add_hook)(access);
+	access_hook_add(access);
 	route_map_notify_dependencies(access->name, RMAP_EVENT_FILTER_ADDED);
 }
 
@@ -1087,6 +1157,7 @@ void access_list_init_new(bool in_backend)
 	access_list_init_ipv4();
 	access_list_init_ipv6();
 	access_list_init_mac();
+	policy_hold_engine_set(POLICY_ACCESS_LIST, true);
 
 	if (!in_backend) {
 		/* we do not want to handle config commands in the backend */

@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The policy hold of a configuration transaction, see policy_hold.h.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "darr.h"
+#include "memory.h"
+#include "northbound.h"
+#include "policy_hold.h"
+#include "policy_hold_engines.h"
+#include "printfrr.h"
+#include "yang.h"
+
+DEFINE_MTYPE_STATIC(LIB, POLICY_HOLD, "policy hold record");
+
+struct policy_hold_rec {
+	enum policy_object kind;
+	int afi;
+	char *name;
+};
+
+/* the begins not ended yet */
+static unsigned int hold_depth;
+/* what changed under the hold, one record per (kind, afi, name) */
+static struct policy_hold_rec *records;
+/* the engines that run in this process, by enum policy_object */
+static bool engine_runs[POLICY_PREFIX_LIST + 1];
+
+void policy_hold_engine_set(enum policy_object kind, bool on)
+{
+	engine_runs[kind] = on;
+}
+
+bool policy_hold_active(void)
+{
+	return hold_depth > 0;
+}
+
+void policy_hold_begin(void)
+{
+	hold_depth++;
+}
+
+static void record_add(enum policy_object kind, int afi, const char *name)
+{
+	struct policy_hold_rec *rec;
+
+	if (!name)
+		return;
+	darr_foreach_p (records, rec)
+		if (rec->kind == kind && rec->afi == afi && !strcmp(rec->name, name))
+			return;
+	rec = darr_append(records);
+	rec->kind = kind;
+	rec->afi = afi;
+	rec->name = XSTRDUP(MTYPE_POLICY_HOLD, name);
+}
+
+/*
+ * An engine holds back a hook of an object it has: it runs, whatever its
+ * init call was, and the object is released at the end.
+ */
+void policy_hold_record(enum policy_object kind, int afi, const char *name)
+{
+	record_add(kind, afi, name);
+}
+
+/* A change of the transaction names an object of an engine that may not run. */
+static void record_changed(enum policy_object kind, int afi, const char *name)
+{
+	if (engine_runs[kind])
+		record_add(kind, afi, name);
+}
+
+/* The afi_t of the key type of an access- or prefix-list. */
+static int list_type_afi(const char *type)
+{
+	if (!strcmp(type, "ipv4"))
+		return AFI_IP;
+	if (!strcmp(type, "ipv6"))
+		return AFI_IP6;
+	return AFI_L2VPN;
+}
+
+/* The policy object a change is part of, if any. */
+static void record_change(const struct lyd_node *dnode)
+{
+	const struct lyd_node *object = NULL;
+	const char *module;
+
+	while (lyd_parent(dnode)) {
+		object = dnode;
+		dnode = lyd_parent(dnode);
+	}
+	if (!object)
+		return;
+	module = lyd_owner_module(dnode)->name;
+	if (!strcmp(module, "frr-route-map") && !strcmp(object->schema->name, "route-map"))
+		record_changed(POLICY_ROUTE_MAP, 0, yang_dnode_get_string(object, "name"));
+	else if (!strcmp(module, "frr-filter") && !strcmp(object->schema->name, "access-list"))
+		record_changed(POLICY_ACCESS_LIST,
+			       list_type_afi(yang_dnode_get_string(object, "type")),
+			       yang_dnode_get_string(object, "name"));
+	else if (!strcmp(module, "frr-filter") && !strcmp(object->schema->name, "prefix-list"))
+		record_changed(POLICY_PREFIX_LIST,
+			       list_type_afi(yang_dnode_get_string(object, "type")),
+			       yang_dnode_get_string(object, "name"));
+}
+
+static void record_map(const char *name, void *arg)
+{
+	record_add(POLICY_ROUTE_MAP, 0, name);
+}
+
+static bool map_in_tree(const struct lyd_node *tree, const char *name)
+{
+	char xpath[XPATH_MAXLEN];
+
+	if (!tree)
+		return false;
+	snprintfrr(xpath, sizeof(xpath), "/frr-route-map:lib/route-map[name='%s']", name);
+	return yang_dnode_exists(tree, xpath);
+}
+
+void policy_hold_end(const struct nb_config_cbs *changes, const struct lyd_node *old_tree)
+{
+	struct nb_config_cb *cb;
+	struct policy_hold_rec *rec;
+	uint i;
+
+	assert(hold_depth > 0);
+	if (--hold_depth > 0)
+		return;
+
+	if (changes)
+		RB_FOREACH (cb, nb_config_cbs, (struct nb_config_cbs *)changes)
+			record_change(cb->dnode);
+
+	/*
+	 * Lists first: a map that names a changed list changed with it. The
+	 * array grows while it is walked, so it is walked by index.
+	 */
+	for (i = 0; i < darr_len(records); i++) {
+		rec = &records[i];
+		if (rec->kind == POLICY_ACCESS_LIST)
+			access_list_hold_release(rec->afi, records[i].name);
+		else if (rec->kind == POLICY_PREFIX_LIST)
+			prefix_list_hold_release(rec->afi, records[i].name);
+		else
+			continue;
+		if (engine_runs[POLICY_ROUTE_MAP])
+			route_map_hold_dependents(records[i].kind, records[i].name, record_map,
+						  NULL);
+	}
+	/* A map that calls a changed map changed with it, to any depth. */
+	for (i = 0; i < darr_len(records); i++)
+		if (records[i].kind == POLICY_ROUTE_MAP)
+			route_map_hold_callers(records[i].name, record_map, NULL);
+	for (i = 0; i < darr_len(records); i++)
+		if (records[i].kind == POLICY_ROUTE_MAP)
+			route_map_hold_release(records[i].name,
+					       map_in_tree(old_tree, records[i].name));
+
+	darr_foreach_p (records, rec)
+		XFREE(MTYPE_POLICY_HOLD, rec->name);
+	darr_free(records);
+}

@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The policy hold of a configuration transaction.
+ *
+ * While a transaction applies (nb_candidate_commit_apply()), the engines
+ * of route-maps, access-lists and prefix-lists take every change at once,
+ * but the daemon's hooks of these objects do not run: a hook would see a
+ * list half-edited (a prefix-list entry is taken out and put back in its
+ * own finish) or a map without the entries the next callback adds. The
+ * library records instead what changed, by object kind, type and name,
+ * from the hooks it holds back and from the transaction's changes (an edit
+ * of a goto value calls no hook). When the transaction is applied, after
+ * the hook nb_transaction_applied, every hook runs once per changed name,
+ * lists before maps: a map is changed when a list it names changed, or a
+ * map it calls.
+ *
+ * A list or a map deleted under the hold is kept, out of the lookup by
+ * name, until its delete hook got it (a hook may read the object's name);
+ * a map also waits for the delayed update a daemon marked it for
+ * (route_map_mark_updated()), whichever ends last.
+ *
+ * The hold is taken by nested begins and released by the last end. A
+ * transaction that is aborted never takes it.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#ifndef _FRR_POLICY_HOLD_H
+#define _FRR_POLICY_HOLD_H
+
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct nb_config_cbs;
+struct lyd_node;
+
+/* The kinds of policy objects the hold records. */
+enum policy_object {
+	POLICY_ROUTE_MAP,
+	POLICY_ACCESS_LIST,
+	POLICY_PREFIX_LIST,
+};
+
+/* Take the hold (nested). */
+extern void policy_hold_begin(void);
+
+/*
+ * End one begin. The last end records the policy objects changes names
+ * (NULL: none), then calls the hooks of everything recorded and frees
+ * the kept objects. old_tree is the configuration before the transaction
+ * (NULL: empty): a map that was not in it and is now gets the add hook,
+ * one that is in neither tree the event hook.
+ */
+extern void policy_hold_end(const struct nb_config_cbs *changes, const struct lyd_node *old_tree);
+
+/* The hooks of policy objects are held back now. */
+extern bool policy_hold_active(void);
+
+/*
+ * Record a change of the object kind/afi/name (afi: the afi_t of a list,
+ * 0 for a map). For the engines, in place of a hook they do not call.
+ */
+extern void policy_hold_record(enum policy_object kind, int afi, const char *name);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _FRR_POLICY_HOLD_H */

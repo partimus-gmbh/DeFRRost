@@ -273,11 +273,7 @@ static int lib_route_map_entry_action_modify(struct nb_cb_modify_args *args)
 		map = rmi->map;
 
 		/* Execute event hook. */
-		if (route_map_master.event_hook) {
-			(*route_map_master.event_hook)(map->name);
-			route_map_notify_dependencies(map->name,
-						      RMAP_EVENT_CALL_ADDED);
-		}
+		route_map_notify_event(map->name);
 
 		break;
 	}
@@ -400,11 +396,7 @@ lib_route_map_entry_exit_policy_modify(struct nb_cb_modify_args *args)
 		}
 
 		/* Execute event hook. */
-		if (route_map_master.event_hook) {
-			(*route_map_master.event_hook)(map->name);
-			route_map_notify_dependencies(map->name,
-						      RMAP_EVENT_CALL_ADDED);
-		}
+		route_map_notify_event(map->name);
 
 		break;
 	}

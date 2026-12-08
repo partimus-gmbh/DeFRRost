@@ -20,6 +20,8 @@
 #include "table.h"
 #include "json.h"
 #include "jhash.h"
+#include "policy_hold.h"
+#include "policy_hold_engines.h"
 
 #include "lib/routemap_clippy.c"
 
@@ -574,7 +576,18 @@ int generic_set_delete(struct route_map_index *index,
 
 
 /* Master list of route map. */
-struct route_map_list route_map_master = {NULL, NULL, NULL, NULL, NULL};
+struct route_map_list route_map_master = { NULL, NULL };
+
+/*
+ * The daemon's hooks of a map. They are reached only through
+ * rmap_hook_add(), rmap_hook_delete() and rmap_hook_event(), which hold
+ * them during a transaction.
+ */
+static struct {
+	void (*add)(const char *name);
+	void (*delete)(const char *name);
+	void (*event)(const char *name);
+} rmap_daemon_hooks;
 struct hash *route_map_master_hash = NULL;
 
 static unsigned int route_map_hash_key_make(const void *p)
@@ -640,6 +653,42 @@ static int route_map_dep_update(struct hash *dephash, const char *dep_name, cons
 
 uint32_t rmap_debug;
 
+/*
+ * The daemon's hooks of a map. Under the policy hold they record the map
+ * instead: the hold calls them once per map when it ends.
+ */
+static void rmap_hook_add(const char *name)
+{
+	if (policy_hold_active())
+		policy_hold_record(POLICY_ROUTE_MAP, 0, name);
+	else
+		rmap_daemon_hooks.add(name);
+}
+
+static void rmap_hook_delete(const char *name)
+{
+	if (policy_hold_active())
+		policy_hold_record(POLICY_ROUTE_MAP, 0, name);
+	else
+		rmap_daemon_hooks.delete(name);
+}
+
+static void rmap_hook_event(const char *name)
+{
+	if (policy_hold_active())
+		policy_hold_record(POLICY_ROUTE_MAP, 0, name);
+	else
+		rmap_daemon_hooks.event(name);
+}
+
+void route_map_notify_event(const char *name)
+{
+	if (!rmap_daemon_hooks.event)
+		return;
+	rmap_hook_event(name);
+	route_map_notify_dependencies(name, RMAP_EVENT_CALL_ADDED);
+}
+
 /* New route map allocation. Please note route map's name must be
    specified. */
 static struct route_map *route_map_new(const char *name)
@@ -671,8 +720,14 @@ static struct route_map *route_map_add(const char *name)
 	 */
 	exist = hash_release(route_map_master_hash, map);
 	if (exist) {
+		/*
+		 * A deleted map a delayed update or the policy hold still
+		 * keeps stays in the list, out of the hash, until that ends
+		 * (route_map_walk_update_list() acts on the name once).
+		 */
 		map->to_be_processed = exist->to_be_processed;
-		route_map_free_map(exist);
+		if (!exist->to_be_processed && !exist->hold_kept)
+			route_map_free_map(exist);
 	}
 	hash_get(route_map_master_hash, map, hash_alloc_intern);
 
@@ -695,8 +750,8 @@ static struct route_map *route_map_add(const char *name)
 		list->tail = map;
 
 	/* Execute hook. */
-	if (route_map_master.add_hook) {
-		(*route_map_master.add_hook)(name);
+	if (rmap_daemon_hooks.add) {
+		rmap_hook_add(name);
 		route_map_notify_dependencies(name, RMAP_EVENT_CALL_ADDED);
 	}
 
@@ -746,7 +801,9 @@ static void route_map_free_map(struct route_map *map)
 	route_table_finish(map->ipv4_prefix_table);
 	route_table_finish(map->ipv6_prefix_table);
 
-	hash_release(route_map_master_hash, map);
+	/* a kept map of the name may have left the hash to a newer one */
+	if (hash_lookup(route_map_master_hash, map) == map)
+		hash_release(route_map_master_hash, map);
 	XFREE(MTYPE_ROUTE_MAP_NAME, map->name);
 	XFREE(MTYPE_ROUTE_MAP, map);
 }
@@ -767,9 +824,15 @@ void route_map_delete(struct route_map *map)
 	route_map_clear_all_references(name);
 	map->deleted = true;
 	/* Execute deletion hook. */
-	if (route_map_master.delete_hook) {
-		(*route_map_master.delete_hook)(name);
+	if (rmap_daemon_hooks.delete) {
+		rmap_hook_delete(name);
 		route_map_notify_dependencies(name, RMAP_EVENT_CALL_DELETED);
+	}
+
+	if (policy_hold_active()) {
+		map->hold_kept = true;
+		policy_hold_record(POLICY_ROUTE_MAP, 0, name);
+		return;
 	}
 
 	if (!map->to_be_processed) {
@@ -844,7 +907,7 @@ static void route_map_clear_updated(struct route_map *map)
 {
 	if (map) {
 		map->to_be_processed = false;
-		if (map->deleted)
+		if (map->deleted && !map->hold_kept)
 			route_map_free_map(map);
 	}
 }
@@ -862,19 +925,36 @@ struct route_map *route_map_get(const char *name)
 	return map;
 }
 
+/*
+ * A name can be held by a deleted map a delayed update keeps and by the
+ * map made again under it (route_map_add()). The daemon acts on the name
+ * once, then every marked map is cleared and a deleted one freed.
+ */
 void route_map_walk_update_list(void (*route_map_update_fn)(char *name))
 {
 	struct route_map *node;
 	struct route_map *nnode = NULL;
+	struct route_map *seen;
+	bool done;
+
+	for (node = route_map_master.head; node; node = node->next) {
+		if (!node->to_be_processed)
+			continue;
+		done = false;
+		for (seen = route_map_master.head; seen != node; seen = seen->next)
+			if (seen->to_be_processed && !strcmp(seen->name, node->name)) {
+				done = true;
+				break;
+			}
+		/* DD: Should we add any thread yield code here */
+		if (!done)
+			route_map_update_fn(node->name);
+	}
 
 	for (node = route_map_master.head; node; node = nnode) {
-		if (node->to_be_processed) {
-			/* DD: Should we add any thread yield code here */
-			route_map_update_fn(node->name);
-			nnode = node->next;
+		nnode = node->next;
+		if (node->to_be_processed)
 			route_map_clear_updated(node);
-		} else
-			nnode = node->next;
 	}
 }
 
@@ -1244,11 +1324,8 @@ void route_map_index_delete(struct route_map_index *index, int notify)
 	route_map_pfx_tbl_update(RMAP_EVENT_INDEX_DELETED, index, 0, NULL);
 
 	/* Execute event hook. */
-	if (route_map_master.event_hook && notify) {
-		(*route_map_master.event_hook)(index->map->name);
-		route_map_notify_dependencies(index->map->name,
-					      RMAP_EVENT_CALL_ADDED);
-	}
+	if (notify)
+		route_map_notify_event(index->map->name);
 	XFREE(MTYPE_ROUTE_MAP_INDEX, index);
 }
 
@@ -1305,10 +1382,7 @@ route_map_index_add(struct route_map *map, enum route_map_type type, int pref)
 	route_map_pfx_tbl_update(RMAP_EVENT_INDEX_ADDED, index, 0, NULL);
 
 	/* Execute event hook. */
-	if (route_map_master.event_hook) {
-		(*route_map_master.event_hook)(map->name);
-		route_map_notify_dependencies(map->name, RMAP_EVENT_CALL_ADDED);
-	}
+	route_map_notify_event(map->name);
 
 	if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP)))
 		zlog_debug("Route-map %s add sequence %d, type: %s",
@@ -1705,11 +1779,7 @@ enum rmap_compile_rets route_map_add_match(struct route_map_index *index,
 	}
 
 	/* Execute event hook. */
-	if (route_map_master.event_hook) {
-		(*route_map_master.event_hook)(index->map->name);
-		route_map_notify_dependencies(index->map->name,
-					      RMAP_EVENT_CALL_ADDED);
-	}
+	route_map_notify_event(index->map->name);
 	route_map_rule_depend(index, rule, type, rule_key, rule_key ? strlen(rule_key) : 0);
 
 	return RMAP_COMPILE_SUCCESS;
@@ -1732,12 +1802,7 @@ enum rmap_compile_rets route_map_delete_match(struct route_map_index *index,
 		if (rule->cmd == cmd && (rulecmp(rule->rule_str, match_arg) == 0
 					 || match_arg == NULL)) {
 			/* Execute event hook. */
-			if (route_map_master.event_hook) {
-				(*route_map_master.event_hook)(index->map->name);
-				route_map_notify_dependencies(
-					index->map->name,
-					RMAP_EVENT_CALL_ADDED);
-			}
+			route_map_notify_event(index->map->name);
 			/*
 			 * The rule takes back the dependency it registered
 			 * under its own key: type is not needed for that, and
@@ -1818,11 +1883,7 @@ enum rmap_compile_rets route_map_add_set(struct route_map_index *index,
 		route_map_rule_depend(index, rule, dep_event, dep_name, dep_len);
 
 	/* Execute event hook. */
-	if (route_map_master.event_hook) {
-		(*route_map_master.event_hook)(index->map->name);
-		route_map_notify_dependencies(index->map->name,
-					      RMAP_EVENT_CALL_ADDED);
-	}
+	route_map_notify_event(index->map->name);
 	return RMAP_COMPILE_SUCCESS;
 }
 
@@ -1843,12 +1904,7 @@ enum rmap_compile_rets route_map_delete_set(struct route_map_index *index,
 					   || set_arg == NULL)) {
 			route_map_rule_delete(index, &index->set_list, rule);
 			/* Execute event hook. */
-			if (route_map_master.event_hook) {
-				(*route_map_master.event_hook)(index->map->name);
-				route_map_notify_dependencies(
-					index->map->name,
-					RMAP_EVENT_CALL_ADDED);
-			}
+			route_map_notify_event(index->map->name);
 			return RMAP_COMPILE_SUCCESS;
 		}
 	/* Can't find matched rule. */
@@ -2924,17 +2980,17 @@ route_map_apply_end:
 
 void route_map_add_hook(void (*func)(const char *))
 {
-	route_map_master.add_hook = func;
+	rmap_daemon_hooks.add = func;
 }
 
 void route_map_delete_hook(void (*func)(const char *))
 {
-	route_map_master.delete_hook = func;
+	rmap_daemon_hooks.delete = func;
 }
 
 void route_map_event_hook(void (*func)(const char *name))
 {
-	route_map_master.event_hook = func;
+	rmap_daemon_hooks.event = func;
 }
 
 /* Routines for route map dependency lists and dependency processing */
@@ -3221,8 +3277,8 @@ static void route_map_process_dependency(struct hash_bucket *bucket, void *data)
 
 	if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP)))
 		zlog_debug("Notifying %s of dependency", rmap_name);
-	if (route_map_master.event_hook)
-		(*route_map_master.event_hook)(rmap_name);
+	if (rmap_daemon_hooks.event)
+		rmap_hook_event(rmap_name);
 }
 
 void route_map_upd8_dependency(route_map_event_t type, const char *arg,
@@ -3235,12 +3291,12 @@ void route_map_upd8_dependency(route_map_event_t type, const char *arg,
 
 		if (type == RMAP_EVENT_CALL_ADDED) {
 			/* Execute hook. */
-			if (route_map_master.add_hook)
-				(*route_map_master.add_hook)(rmap_name);
+			if (rmap_daemon_hooks.add)
+				rmap_hook_add(rmap_name);
 		} else if (type == RMAP_EVENT_CALL_DELETED) {
 			/* Execute hook. */
-			if (route_map_master.delete_hook)
-				(*route_map_master.delete_hook)(rmap_name);
+			if (rmap_daemon_hooks.delete)
+				rmap_hook_delete(rmap_name);
 		}
 	}
 }
@@ -3298,6 +3354,84 @@ void route_map_notify_dependencies(const char *affected_name,
 	}
 
 	XFREE(MTYPE_ROUTE_MAP_NAME, name);
+}
+
+struct rmap_hold_walk {
+	void (*fn)(const char *map, void *arg);
+	void *arg;
+};
+
+static void rmap_hold_walk_one(struct hash_bucket *bucket, void *data)
+{
+	struct route_map_dep_data *dep_data = bucket->data;
+	struct rmap_hold_walk *walk = data;
+
+	walk->fn(dep_data->rname, walk->arg);
+}
+
+static void rmap_hold_walk(route_map_event_t event, const char *name,
+			   void (*fn)(const char *map, void *arg), void *arg)
+{
+	struct rmap_hold_walk walk = { .fn = fn, .arg = arg };
+	struct route_map_dep *dep;
+	struct hash *upd8_hash = route_map_get_dep_hash(event);
+
+	if (!upd8_hash)
+		return;
+	dep = hash_lookup(upd8_hash, (void *)name);
+	if (dep)
+		hash_iterate(dep->dep_rmap_hash, rmap_hold_walk_one, &walk);
+}
+
+void route_map_hold_dependents(enum policy_object kind, const char *name,
+			       void (*fn)(const char *map, void *arg), void *arg)
+{
+	switch (kind) {
+	case POLICY_ACCESS_LIST:
+		rmap_hold_walk(RMAP_EVENT_FILTER_ADDED, name, fn, arg);
+		break;
+	case POLICY_PREFIX_LIST:
+		rmap_hold_walk(RMAP_EVENT_PLIST_ADDED, name, fn, arg);
+		break;
+	case POLICY_ROUTE_MAP:
+		break;
+	}
+}
+
+void route_map_hold_callers(const char *name, void (*fn)(const char *map, void *arg), void *arg)
+{
+	rmap_hold_walk(RMAP_EVENT_CALL_ADDED, name, fn, arg);
+}
+
+void route_map_hold_release(const char *name, bool existed_before)
+{
+	struct route_map *live = route_map_lookup_by_name(name);
+	struct route_map *kept, *map;
+
+	for (kept = route_map_master.head; kept; kept = kept->next)
+		if (kept->hold_kept && !strcmp(kept->name, name))
+			break;
+
+	if (live && !existed_before) {
+		if (rmap_daemon_hooks.add)
+			rmap_daemon_hooks.add(name);
+	} else if (live) {
+		if (rmap_daemon_hooks.event)
+			rmap_daemon_hooks.event(name);
+	} else if (kept || existed_before) {
+		if (rmap_daemon_hooks.delete)
+			rmap_daemon_hooks.delete(name);
+	}
+
+	/* the hook may have marked it for a delayed update: it waits then */
+	for (map = route_map_master.head; map; map = kept) {
+		kept = map->next;
+		if (!map->hold_kept || strcmp(map->name, name))
+			continue;
+		map->hold_kept = false;
+		if (!map->to_be_processed)
+			route_map_free_map(map);
+	}
 }
 
 /* VTY related functions. */
@@ -3500,9 +3634,9 @@ void route_map_finish(void)
 	 * by default on shutdown( route_map_finish )
 	 * Why are we making them do this work?
 	 */
-	route_map_master.add_hook = NULL;
-	route_map_master.delete_hook = NULL;
-	route_map_master.event_hook = NULL;
+	rmap_daemon_hooks.add = NULL;
+	rmap_daemon_hooks.delete = NULL;
+	rmap_daemon_hooks.event = NULL;
 
 	/* cleanup route_map */
 	while (route_map_master.head) {
@@ -3515,6 +3649,7 @@ void route_map_finish(void)
 		hash_clean_and_free(&route_map_dep_hash[i], NULL);
 
 	hash_clean_and_free(&route_map_master_hash, NULL);
+	policy_hold_engine_set(POLICY_ROUTE_MAP, false);
 }
 
 /* Increment the use_count counter while attaching the route map */
@@ -3644,6 +3779,7 @@ void route_map_init_new(bool in_backend)
 			"Route Map Dep Hash");
 
 	UNSET_FLAG(rmap_debug, DEBUG_ROUTEMAP);
+	policy_hold_engine_set(POLICY_ROUTE_MAP, true);
 
 	if (!in_backend) {
 		/* we do not want to handle config commands in the backend */

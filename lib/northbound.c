@@ -16,6 +16,7 @@
 #include "debug.h"
 #include "frr_pthread.h"
 #include "northbound.h"
+#include "policy_hold.h"
 #include "northbound_cli.h"
 #include "frrstr.h"
 
@@ -1961,10 +1962,13 @@ void nb_candidate_commit_apply(struct nb_transaction *transaction, char *errmsg,
 	struct nb_transaction_applied_args args = {};
 	int err;
 
+	/* the hooks of route-maps and lists wait for the whole transaction */
+	policy_hold_begin();
 	err = nb_transaction_process(NB_EV_APPLY, transaction, errmsg, errmsg_len);
 	if (err != NB_OK) {
 		flog_warn(EC_LIB_NB_CB_CONFIG_APPLY, "%s: failed to apply transaction: %s",
 			  __func__, errmsg);
+		policy_hold_end(&transaction->changes, running_config->dnode);
 		return;
 	}
 
@@ -1978,6 +1982,7 @@ void nb_candidate_commit_apply(struct nb_transaction *transaction, char *errmsg,
 		args.new_tree = vty_mgmt_candidate_config->dnode;
 	args.changes = &transaction->changes;
 	hook_call(nb_transaction_applied, &args);
+	policy_hold_end(&transaction->changes, running_config->dnode);
 
 	if (transaction->config) {
 		/* Replace running by candidate. */

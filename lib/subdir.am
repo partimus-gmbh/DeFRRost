@@ -93,6 +93,7 @@ lib_libfrr_la_SOURCES = \
 	lib/openbsd-tree.c \
 	lib/pid_output.c \
 	lib/plist.c \
+	lib/policy_hold.c \
 	lib/prefix.c \
 	lib/privs.c \
 	lib/ptm_lib.c \
@@ -279,6 +280,7 @@ nobase_pkginclude_HEADERS += \
 	lib/openbsd-queue.h \
 	lib/openbsd-tree.h \
 	lib/plist.h \
+	lib/policy_hold.h \
 	lib/prefix.h \
 	lib/printfrr.h \
 	lib/privs.h \
@@ -347,6 +349,7 @@ noinst_HEADERS += \
 	lib/clippy.h \
 	lib/frregex_real.h \
 	lib/plist_int.h \
+	lib/policy_hold_engines.h \
 	lib/printf/printfcommon.h \
 	lib/printf/printflocal.h \
 	#end
