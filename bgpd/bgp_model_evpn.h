@@ -168,8 +168,9 @@ extern int bgp_model_evpn_vni_del(struct bgp *bgp, vni_t vni);
 extern void bgp_model_evpn_replay_done(uint8_t scope, vni_t vni, uint8_t ready, uint32_t id);
 
 /*
- * zebra ended a full replay (scope all) with ready and the request's id:
- * true when bgpd takes it (the SYNC, then the sweep); false
+ * zebra ended a full replay (scope all) with ready, complete and the
+ * request's id: true when bgpd takes it (the SYNC, then the sweep, and
+ * when its kernel reads failed another full replay later); false
  * for a "not ready" answer (zebra keeps the request and replays when its
  * EVPN goes on), and for the DONE of a request a later one replaced or of
  * a read nobody asked for (id 0) while a request is out (that request's
@@ -177,7 +178,7 @@ extern void bgp_model_evpn_replay_done(uint8_t scope, vni_t vni, uint8_t ready, 
  * a request of their own: one it brought no L3VNI of is not asked again
  * until zebra sends the L3VNI's add.
  */
-extern bool bgp_model_evpn_replay_all_done(uint8_t ready, uint32_t id);
+extern bool bgp_model_evpn_replay_all_done(uint8_t ready, bool complete, uint32_t id);
 
 /* bgpd connected to zebra, the full replay if EVPN is on */
 extern void bgp_model_evpn_zebra_connected(void);
