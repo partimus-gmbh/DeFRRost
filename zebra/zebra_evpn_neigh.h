@@ -63,6 +63,12 @@ struct zebra_neigh {
 	/* Refcnt - Only used by SVD neighs currently */
 	uint32_t refcnt;
 
+	/*
+	 * Of an L3VNI's next hop: the references it holds to the SVD
+	 * neighbor of its address, one per route that took one.
+	 */
+	uint32_t svd_refs;
+
 	uint32_t flags;
 #define ZEBRA_NEIGH_LOCAL 0x01
 #define ZEBRA_NEIGH_REMOTE 0x02

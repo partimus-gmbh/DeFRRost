@@ -86,6 +86,8 @@ static struct zebra_neigh *svd_nh_add(const struct ipaddr *vtep_ip,
 static void svd_nh_del(struct zebra_neigh *n);
 static int svd_nh_install(struct zebra_l3vni *zl3vni, struct zebra_neigh *n);
 static int svd_nh_uninstall(struct zebra_l3vni *zl3vni, struct zebra_neigh *n);
+static void zl3vni_nh_svd_release(struct zebra_l3vni *zl3vni, struct zebra_neigh *n,
+				  uint32_t count);
 
 /* l3-vni rmac related APIs */
 static void zl3vni_print_rmac_hash(struct hash_bucket *, void *);
@@ -1829,6 +1831,8 @@ static int zl3vni_nh_del(struct zebra_l3vni *zl3vni, struct zebra_neigh *n)
 {
 	struct host_rb_entry *hle;
 
+	zl3vni_nh_svd_release(zl3vni, n, n->svd_refs);
+
 	while (!RB_EMPTY(host_rb_tree_entry, &n->host_rb)) {
 		hle = RB_ROOT(host_rb_tree_entry, &n->host_rb);
 
@@ -2138,7 +2142,10 @@ static void zl3vni_remote_nh_del(struct zebra_l3vni *zl3vni,
 	}
 }
 
-/* Add remote vtep as a SVD neigh entry */
+/*
+ * Add remote vtep as a SVD neigh entry: 1 when a reference was taken, 0
+ * when none, -1 on failure.
+ */
 static int svd_remote_nh_add(struct zebra_l3vni *zl3vni,
 			     const struct ipaddr *vtep_ip,
 			     const struct ethaddr *rmac,
@@ -2212,40 +2219,40 @@ static int svd_remote_nh_add(struct zebra_l3vni *zl3vni,
 	if (nh->refcnt == 1 && !is_zero_mac(rmac))
 		svd_nh_install(zl3vni, nh);
 
-	return 0;
+	return 1;
 }
 
-/* Del remote vtep as a SVD neigh entry */
-static int svd_remote_nh_del(struct zebra_l3vni *zl3vni,
-			     const struct ipaddr *vtep_ip)
+/*
+ * Release count of the references the L3VNI next hop n holds to the SVD
+ * neighbor of its address; the last reference uninstalls and deletes it.
+ */
+static void zl3vni_nh_svd_release(struct zebra_l3vni *zl3vni, struct zebra_neigh *n, uint32_t count)
 {
 	struct zebra_neigh *nh;
 
-	/* SVD backed VNI check */
-	if (!IS_ZL3VNI_SVD_BACKED(zl3vni))
-		return 0;
+	count = MIN(count, n->svd_refs);
+	if (!count)
+		return;
+	n->svd_refs -= count;
 
-	nh = svd_nh_lookup(vtep_ip);
+	nh = svd_nh_lookup(&n->ip);
 	if (!nh) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("Failed to del NH %pIA as SVD Neigh", vtep_ip);
-
-		return -1;
+			zlog_debug("Failed to del NH %pIA as SVD Neigh", &n->ip);
+		return;
 	}
 
-	nh->refcnt--;
+	nh->refcnt -= MIN(count, nh->refcnt);
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("SVD NH Del refcnt (%u) for nexthop %pIA",
-			   nh->refcnt, vtep_ip);
+		zlog_debug("L3VNI %u SVD NH Del refcnt (%u) for nexthop %pIA", zl3vni->vni,
+			   nh->refcnt, &n->ip);
 
 	/* Last refcnt on NH, remove it completely. */
 	if (nh->refcnt == 0) {
 		svd_nh_uninstall(zl3vni, nh);
 		svd_nh_del(nh);
 	}
-
-	return 0;
 }
 
 /* handle neigh update from kernel - the only thing of interest is to
@@ -3079,24 +3086,9 @@ static void zl3vni_del_rmac_hash_entry(struct hash_bucket *bucket, void *ctx)
 /* delete and uninstall nh hash entry */
 static void zl3vni_del_nh_hash_entry(struct l3vni_walk_ctx *wctx, struct zebra_neigh *n)
 {
-	struct zebra_neigh *svd_nh = NULL;
 	struct zebra_l3vni *zl3vni = NULL;
 
 	zl3vni = (struct zebra_l3vni *)wctx->zl3vni;
-
-	/* remove SVD based remote nexthop neigh entry */
-	svd_nh = svd_nh_lookup(&n->ip);
-	if (svd_nh) {
-		svd_nh->refcnt--;
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("%s L3VNI %u remove svd nh %pIA refcnt %u",
-				   __func__, zl3vni->vni, &n->ip,
-				   svd_nh->refcnt);
-		if (svd_nh->refcnt == 0) {
-			svd_nh_uninstall(zl3vni, svd_nh);
-			svd_nh_del(svd_nh);
-		}
-	}
 
 	/*
 	 * If we are doing stale cleanup but this neigh is not
@@ -3106,6 +3098,7 @@ static void zl3vni_del_nh_hash_entry(struct l3vni_walk_ctx *wctx, struct zebra_n
 		return;
 
 	zl3vni_nh_uninstall(zl3vni, n);
+	/* with the references to the SVD neighbor it holds */
 	zl3vni_nh_del(zl3vni, n);
 }
 
@@ -3236,6 +3229,7 @@ void zebra_vxlan_evpn_vrf_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
 				    const struct prefix *host_prefix)
 {
 	struct zebra_l3vni *zl3vni = NULL;
+	struct zebra_neigh *nh;
 
 	zl3vni = zl3vni_from_vrf(vrf_id);
 	if (!zl3vni || !is_l3vni_oper_up(zl3vni))
@@ -3247,8 +3241,12 @@ void zebra_vxlan_evpn_vrf_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
 	 */
 	zl3vni_remote_nh_add(zl3vni, vtep_ip, rmac, host_prefix);
 
-	/* Add SVD next hop neighbor */
-	svd_remote_nh_add(zl3vni, vtep_ip, rmac, host_prefix);
+	/* Add SVD next hop neighbor, the reference held by the next hop */
+	if (svd_remote_nh_add(zl3vni, vtep_ip, rmac, host_prefix) > 0) {
+		nh = zl3vni_nh_lookup(zl3vni, vtep_ip);
+		if (nh)
+			nh->svd_refs++;
+	}
 
 	/*
 	 * add the rmac - remote rmac to be installed is against the
@@ -3279,11 +3277,11 @@ void zebra_vxlan_evpn_vrf_route_del(vrf_id_t vrf_id,
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("l3vni %u del nexthop: rmac %pEA%s vtep-ip %pIA", zl3vni->vni,
 			   &nh->emac, (zrmac ? "" : " (not-found)"), vtep_ip);
+	/* Delete SVD next hop entry: the route's reference, if it took one */
+	zl3vni_nh_svd_release(zl3vni, nh, 1);
+
 	/* delete the next hop entry */
 	zl3vni_remote_nh_del(zl3vni, nh, host_prefix);
-
-	/* Delete SVD next hop entry */
-	svd_remote_nh_del(zl3vni, vtep_ip);
 
 	/* delete the rmac entry */
 	if (zrmac)
