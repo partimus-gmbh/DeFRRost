@@ -24,6 +24,14 @@
  * actions to the release. A setter that refuses here is a defect of the
  * shared rules and is logged as the instance apply logs it (bgp_model.c).
  *
+ * A dynamic neighbor (a connection from a range of dynamic-neighbors) is
+ * the same kind of peer: made at its accept from the running tree
+ * (bgp_model_dynamic_neighbor_make()), its values resolved as a member of
+ * its range's group that sets nothing itself, and each apply treats it as
+ * a neighbor of the tree, by the same owners and plans, while a range of
+ * that group covers its address. Else, or where a configured neighbor
+ * takes its address, the removal pass removes it.
+ *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
@@ -887,7 +895,7 @@ static bool neighbor_key(struct bgp *bgp, const struct lyd_node *entry, struct n
 	}
 	want->peer = peer_lookup_address(bgp, &want->su);
 	if (want->peer && peer_dynamic_neighbor(want->peer)) {
-		/* the rules refuse listen ranges: none can be here */
+		/* the removal pass took every one at a neighbor's address (dynamics_depart()) */
 		zlog_err("BGP model: neighbor %s: bgpd runs a dynamic neighbor there, not applied",
 			 want->address);
 		return false;
@@ -2193,10 +2201,16 @@ static void families_release(const struct neighbor_want *want)
 	}
 }
 
+static const char *dynamic_want_of(const struct lyd_node *inst, struct peer *peer,
+				   struct neighbor_want *want);
+static bool dynamic_live(const struct peer *peer);
+
 void bgp_model_neighbors_release(struct bgp *bgp, const struct lyd_node *inst)
 {
 	const struct lyd_node *entry;
 	struct neighbor_want want;
+	struct listnode *node;
+	struct peer *peer;
 
 	assert(bgp_session_held());
 	LY_LIST_FOR (lyd_child(inst), entry) {
@@ -2208,6 +2222,13 @@ void bgp_model_neighbors_release(struct bgp *bgp, const struct lyd_node *inst)
 			continue;
 		bgp_model_neighbor_af_release(want.peer, &want.layers, want.address);
 		/* the families that go, after their settings went */
+		families_release(&want);
+	}
+	/* the dynamic neighbors that stay as their group resolves (the others go later) */
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
+		if (!dynamic_live(peer) || dynamic_want_of(inst, peer, &want))
+			continue;
+		bgp_model_neighbor_af_release(peer, &want.layers, want.address);
 		families_release(&want);
 	}
 }
@@ -2225,9 +2246,16 @@ void bgp_model_neighbors_apply(struct bgp *bgp, const struct lyd_node *inst)
 	assert(bgp_session_held());
 	owners_check();
 
-	/* every neighbor of both kinds resolved, no call */
+	/*
+	 * every neighbor of both kinds resolved, no call, then the dynamic
+	 * neighbors that stay (dynamics_depart() removed the others): each a
+	 * member of its range's group that sets nothing itself, with its peer
+	 */
 	LY_LIST_FOR (lyd_child(inst), entry)
 		if (is_named(entry, "neighbor") || bgp_model_is_interface_neighbor(entry))
+			count++;
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
+		if (dynamic_live(peer))
 			count++;
 	if (count)
 		wants = XCALLOC(MTYPE_BGP_MODEL_NEIGHBOR, count * sizeof(*wants));
@@ -2236,12 +2264,23 @@ void bgp_model_neighbors_apply(struct bgp *bgp, const struct lyd_node *inst)
 		if (is_named(entry, "neighbor") || bgp_model_is_interface_neighbor(entry))
 			neighbor_resolve(bgp, entry, &wants[count++]);
 	yields_mark(bgp, wants, count);
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
+		if (!dynamic_live(peer))
+			continue;
+		if (dynamic_want_of(inst, peer, &wants[count])) {
+			zlog_err("BGP model: dynamic neighbor %s: left by the removal pass, not applied",
+				 peer->host);
+			wants[count].peer = NULL;
+			wants[count].skip = true;
+		}
+		count++;
+	}
 
 	/*
 	 * The identities (kind and key) of the configured peers the tree lacks,
 	 * before the first call: a removal also deletes a doppelganger, so the
 	 * list of peers is not walked while removing. A dynamic peer is no
-	 * neighbor of the tree (the rules refuse listen ranges).
+	 * configured neighbor: its wants are its own.
 	 */
 	if (listcount(bgp->peer))
 		gone = XCALLOC(MTYPE_BGP_MODEL_NEIGHBOR, listcount(bgp->peer) * sizeof(*gone));
@@ -2433,6 +2472,101 @@ static bool want_has_family(const struct neighbor_want *want)
 	return false;
 }
 
+/* The range entry of inst whose prefix holds host, NULL where none does. */
+static const struct lyd_node *range_covering(const struct lyd_node *inst, const struct prefix *host)
+{
+	const struct lyd_node *range;
+	struct prefix p;
+
+	for (range = range_next(inst, NULL); range; range = range_next(inst, range)) {
+		range_prefix(range, &p);
+		if (p.family == host->family && prefix_match(&p, host))
+			return range;
+	}
+	return NULL;
+}
+
+/*
+ * The want of the dynamic neighbor peer of the tree inst into want. NULL
+ * where it stays one, else why the tree no longer has it: no range covers
+ * its address, the covering range names another peer-group than its
+ * membership, its group does not resolve, or its remote-as resolves to
+ * another (its next connection is made with the new one).
+ */
+static const char *dynamic_want_of(const struct lyd_node *inst, struct peer *peer,
+				   struct neighbor_want *want)
+{
+	const struct lyd_node *range;
+	const char *group;
+	struct prefix host;
+
+	if (!sockunion2hostprefix(&peer->connection->su, &host))
+		return "it has no address";
+	range = range_covering(inst, &host);
+	if (!range)
+		return "no range covers its address";
+	group = yang_dnode_get_string(range, "peer-group");
+	if (!peer->membership || strcmp(peer->membership->name, group))
+		return "its range names another peer-group";
+	if (!dynamic_resolve(inst, group, &peer->connection->su, peer->host, want))
+		return "its peer-group does not resolve";
+	if (identity_differs(peer, want))
+		return "the remote-as of its peer-group changed";
+	want->peer = peer;
+	return NULL;
+}
+
+/* A dynamic neighbor of the apply: one bgpd runs and has not deleted. */
+static bool dynamic_live(const struct peer *peer)
+{
+	return peer_dynamic_neighbor(peer) && peer->connection->status != Deleted;
+}
+
+/*
+ * The removal of a dynamic neighbor while held: its decision is told at
+ * once (the Cease "peer de-configured", bgp_session_unconfig()), then it
+ * is deleted. Its remote reconnects to what the tree says now.
+ */
+static void dynamic_remove(struct peer *peer, const char *why)
+{
+	if (bgp_debug_neighbor_events(peer))
+		zlog_debug("%s: dynamic neighbor removed: %s", peer->host, why);
+	(void)bgp_session_unconfig(peer);
+	peer_delete(peer);
+}
+
+/*
+ * The dynamic neighbors the tree inst of bgp no longer has, before any
+ * neighbor is made: the one at the address of a neighbor of inst (of bgp
+ * or of an instance sharing its addresses: a configured neighbor wins),
+ * then each one dynamic_want_of() lets go.
+ */
+static void dynamics_depart(struct bgp *bgp, const struct lyd_node *inst)
+{
+	struct listnode *node, *nnode;
+	const struct lyd_node *entry;
+	struct neighbor_want want;
+	union sockunion su;
+	struct peer *peer;
+	const char *why;
+
+	LY_LIST_FOR (lyd_child(inst), entry) {
+		if (!is_named(entry, "neighbor") ||
+		    str2sockunion(yang_dnode_get_string(entry, "address"), &su) < 0)
+			continue;
+		peer = peer_lookup_shared(bgp, &su);
+		if (peer && dynamic_live(peer))
+			dynamic_remove(peer, "a configured neighbor takes its address");
+	}
+	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
+		if (!dynamic_live(peer))
+			continue;
+		why = dynamic_want_of(inst, peer, &want);
+		if (why)
+			dynamic_remove(peer, why);
+	}
+}
+
 struct peer *bgp_model_dynamic_neighbor_make(struct bgp *bgp, const char *group,
 					     union sockunion *su)
 {
@@ -2483,8 +2617,9 @@ void bgp_model_neighbors_depart(struct bgp *bgp, const struct lyd_node *inst)
 
 	assert(bgp_session_held());
 
-	/* the ranges first: the dynamic neighbors are judged by the table */
+	/* the ranges first, then the dynamic neighbors the tree no longer has */
 	ranges_apply(bgp, inst);
+	dynamics_depart(bgp, inst);
 
 	/* the peers the tree's entries name by their key, no call */
 	wanted = hash_create(peer_key, peer_same, "BGP model kept peers");
