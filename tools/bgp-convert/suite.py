@@ -17,6 +17,7 @@ import os
 import re
 
 import conffile
+import runtime
 
 START_REASON = "the start of bgpd in the test program is not recognized"
 
@@ -29,6 +30,7 @@ class SuiteResult:
         self.refusals = []
         self.notes = []
         self.runtime_lines = 0
+        self.sites = []  # (program, form, lineno, state)
 
     @property
     def has_bgp(self):
@@ -63,10 +65,12 @@ def convert_suite(suite_dir):
     file (paths relative to suite_dir)."""
     sres = SuiteResult(os.path.basename(os.path.normpath(suite_dir)))
     per_daemon = []
+    classic_texts = {}
     for path in conf_files(suite_dir):
         rel = os.path.relpath(path, suite_dir)
         with open(path, errors="replace") as f:
             text = f.read()
+        classic_texts[rel] = text
         fres = conffile.FileResult(rel, text)
         if not fres.has_bgp and fres.ok:
             continue
@@ -115,6 +119,7 @@ def convert_suite(suite_dir):
         sres.outputs[zrel] = conffile.with_section(ztext, fres.doc)
     if not sres.has_bgp:
         return sres
+    starts, start_problems = runtime.start_texts(suite_dir, classic_texts)
     for path in test_programs(suite_dir):
         rel = os.path.relpath(path, suite_dir)
         with open(path) as f:
@@ -123,6 +128,7 @@ def convert_suite(suite_dir):
         new, problems = model_start(src, bool(per_daemon))
         for lineno, reason in problems:
             sres.refuse(rel, lineno, "", reason)
+        new = _runtime(sres, rel, new, starts, start_problems)
         if new != src:
             sres.outputs[rel] = new
     if not any(p.endswith(".py") for p in sres.outputs) and not any(
@@ -134,6 +140,25 @@ def convert_suite(suite_dir):
 
 # --------------------------------------------------------------------------
 # The test program
+
+
+def _runtime(sres, rel, src, starts, start_problems):
+    """The program with its run-time BGP configuration as model edits."""
+    try:
+        pres = runtime.convert_program(src, starts)
+    except SyntaxError as err:
+        sres.refuse(rel, err.lineno or 0, "", "the test program does not parse")
+        return src
+    for form, lineno, state in pres.sites:
+        sres.sites.append((rel, form, lineno, state))
+    sres.notes += ["%s:%s" % (rel, note) for note in pres.notes]
+    converted = any(s[2] == "converted" for s in pres.sites)
+    if converted and start_problems:
+        for path, reason in start_problems:
+            sres.refuse(path, 0, "", reason)
+    for lineno, text, reason in pres.refusals:
+        sres.refuse(rel, lineno, text, reason)
+    return pres.src
 
 
 def _call_end(src, start):
