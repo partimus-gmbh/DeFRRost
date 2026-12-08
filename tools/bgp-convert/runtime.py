@@ -709,6 +709,8 @@ def _receiver(src, site, router):
     if site.form == sites.RAW_CONFIG:
         tgen = ast.get_source_segment(src, site.node.args[0])
         return '%s.gears["%s"]' % (tgen, router)
+    if site.form == sites.MGMT_CONFIG:
+        return ast.get_source_segment(src, site.node.args[0])
     return ast.get_source_segment(src, site.node.func.value)
 
 
@@ -753,9 +755,11 @@ def _classic_call(src, site, router, lines, config, recv=None, col=None):
             pyfmt({router: {"raw_config": body}}, 0),
         )
     if recv is None:
-        recv = ast.get_source_segment(src, site.node.func.value)
+        recv = _receiver(src, site, router)
     if col is None:
         col = site.stmt.col_offset
+    if site.form == sites.MGMT_CONFIG:
+        return "%s(%s, %s)" % (sites.MGMT_CONFIG, recv, json.dumps("\n".join(lines)))
     method = site.node.func.attr
     extra = "".join(", " + ast.get_source_segment(src, kw) for kw in site.node.keywords)
     if site.form.endswith("(vtysh -c)"):

@@ -1092,6 +1092,9 @@ class Program:
                 self.eval(a, scope)
             run.text = self.eval(node.args[1], scope) if len(node.args) > 1 else None
             run.router = None
+        elif form == "config":
+            run.router = self.eval(node.args[0], scope)
+            run.text = self.eval(node.args[1], scope)
         else:
             run.router = self.eval(node.func.value, scope)
             run.text = self.eval(node.args[0], scope) if node.args else UNKNOWN
