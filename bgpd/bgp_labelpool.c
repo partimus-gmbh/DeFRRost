@@ -132,6 +132,19 @@ static wq_item_status lp_cbq_docallback(struct work_queue *wq, void *data)
 		return WQ_SUCCESS;
 
 	/*
+	 * A grant queued before zebra went is not delivered while it is away:
+	 * its owner would publish a label zebra cannot install. The label
+	 * stays the requester's in the pool's records, so the reconnection
+	 * invalidates it and asks again (bgp_lp_event_zebra_up()), as for a
+	 * label that was delivered.
+	 */
+	if (lcbq->allocated && lp->zebra_away) {
+		if (lcbq->type == LP_TYPE_BGP_LU)
+			bgp_dest_unlock_node(lcbq->labelid);
+		return WQ_SUCCESS;
+	}
+
+	/*
 	 * The requester is alive: every owner cancels
 	 * its request before its memory goes (bgp_lp_cancel() and
 	 * bgp_lp_release_instance_lu() neutralize a queued item). Its VRF is
