@@ -508,22 +508,39 @@ static struct lyd_node *ordered_prev(const struct lyd_node *n)
 	return n->prev;
 }
 
+enum restore { RESTORE_DONE, RESTORE_NO_PLACE, RESTORE_FAILED };
+
+/* A copy of node (recursive) inserted by insert at its place, false if not. */
+static bool insert_copy(const struct lyd_node *node, struct lyd_node *place,
+			LY_ERR (*insert)(struct lyd_node *, struct lyd_node *))
+{
+	struct lyd_node *dup = NULL;
+
+	if (lyd_dup_single(node, NULL, LYD_DUP_RECURSIVE, &dup))
+		return false;
+	if (insert(place, dup)) {
+		lyd_free_tree(dup);
+		return false;
+	}
+	return true;
+}
+
 /*
  * Restore the member run of an ordered-by-user list from running into the
- * candidate at its place: one the candidate has keeps its position and
- * gets running's content, a missing one goes after the member running has
- * before it, or first. False when the candidate has no place for it (no
- * parent), the caller merges it then.
+ * tree at its place: one the tree has keeps its position and gets
+ * running's content, a missing one goes after the member running has
+ * before it, or first. RESTORE_NO_PLACE when the tree has no place for it
+ * (no parent), the caller merges it then.
  */
-static bool restore_ordered(struct nb_config *candidate, const struct lyd_node *run)
+static enum restore restore_ordered(struct lyd_node *tree, const struct lyd_node *run)
 {
-	struct lyd_node *cand, *anchor, *dup = NULL, *child, *next;
+	struct lyd_node *cand, *anchor, *child, *next;
 	const struct lyd_node *rchild;
 
-	cand = find_same(candidate->dnode, run);
+	cand = find_same(tree, run);
 	if (cand) {
 		if (run->schema->nodetype == LYS_LEAFLIST)
-			return true;
+			return RESTORE_DONE;
 		for (child = lyd_child(cand); child; child = next) {
 			next = child->next;
 			if (!lysc_is_key(child->schema))
@@ -531,51 +548,95 @@ static bool restore_ordered(struct nb_config *candidate, const struct lyd_node *
 		}
 		LY_LIST_FOR (lyd_child(run), rchild)
 			if (!lysc_is_key(rchild->schema) &&
-			    !lyd_dup_single(rchild, NULL, LYD_DUP_RECURSIVE, &dup) &&
-			    lyd_insert_child(cand, dup))
-				lyd_free_tree(dup);
-		return true;
+			    !insert_copy(rchild, cand, lyd_insert_child))
+				return RESTORE_FAILED;
+		return RESTORE_DONE;
 	}
 
 	anchor = ordered_prev(run);
-	anchor = anchor ? find_same(candidate->dnode, anchor) : NULL;
-	if (!anchor) {
-		/* first: before the candidate's first member, if it has one */
-		if (!lyd_parent(run))
-			return false;
-		cand = find_same(candidate->dnode, lyd_parent(run));
-		if (!cand)
-			return false;
-		LY_LIST_FOR (lyd_child(cand), child)
-			if (child->schema == run->schema)
-				break;
-		if (!child)
-			return false;
-		if (lyd_dup_single(run, NULL, LYD_DUP_RECURSIVE, &dup))
-			return true;
-		if (lyd_insert_before(child, dup))
-			lyd_free_tree(dup);
-		return true;
+	anchor = anchor ? find_same(tree, anchor) : NULL;
+	if (anchor)
+		return insert_copy(run, anchor, lyd_insert_after) ? RESTORE_DONE : RESTORE_FAILED;
+
+	/* first: before the tree's first member, if it has one */
+	if (!lyd_parent(run))
+		return RESTORE_NO_PLACE;
+	cand = find_same(tree, lyd_parent(run));
+	if (!cand)
+		return RESTORE_NO_PLACE;
+	LY_LIST_FOR (lyd_child(cand), child)
+		if (child->schema == run->schema)
+			break;
+	if (!child)
+		return RESTORE_NO_PLACE;
+	return insert_copy(run, child, lyd_insert_before) ? RESTORE_DONE : RESTORE_FAILED;
+}
+
+/*
+ * Running's instances of xpath back in tree, *tree its first sibling. False
+ * when one of them could not be restored.
+ */
+static bool discard_xpath(struct lyd_node **tree, const char *xpath)
+{
+	struct lyd_node *node, *dup = NULL;
+	struct ly_set *set = NULL;
+	enum restore restored;
+	bool member, ok = true;
+
+	/*
+	 * every instance: a leaf-list without a value is all of it. A named
+	 * member of an ordered-by-user list that running has too stays where it
+	 * is, restore_ordered() gives it running's content. A whole list (the
+	 * path ends without a key or value) gets running's members in running's
+	 * order.
+	 */
+	member = xpath[strlen(xpath) - 1] == ']';
+	if (*tree && !lyd_find_xpath(*tree, xpath, &set)) {
+		for (uint32_t k = 0; k < set->count; k++) {
+			node = set->dnodes[k];
+			if (member && lysc_is_userordered(node->schema) && running_config->dnode &&
+			    find_same(running_config->dnode, node))
+				continue;
+			if (node == *tree)
+				*tree = node->next ?: (node->prev != node ? node->prev : NULL);
+			lyd_free_tree(node);
+		}
+		ly_set_free(set, NULL);
+		set = NULL;
 	}
-	if (lyd_dup_single(run, NULL, LYD_DUP_RECURSIVE, &dup))
+	if (!running_config->dnode || lyd_find_xpath(running_config->dnode, xpath, &set))
 		return true;
-	if (lyd_insert_after(anchor, dup))
-		lyd_free_tree(dup);
-	return true;
+	for (uint32_t k = 0; k < set->count && ok; k++) {
+		if (member && lysc_is_userordered(set->dnodes[k]->schema)) {
+			restored = *tree ? restore_ordered(*tree, set->dnodes[k])
+					 : RESTORE_NO_PLACE;
+			if (restored == RESTORE_FAILED)
+				ok = false;
+			if (restored != RESTORE_NO_PLACE)
+				continue;
+		}
+		if (lyd_dup_single(set->dnodes[k], NULL, LYD_DUP_RECURSIVE | LYD_DUP_WITH_PARENTS,
+				   &dup)) {
+			ok = false;
+			continue;
+		}
+		while (lyd_parent(dup))
+			dup = lyd_parent(dup);
+		if (yang_config_merge(tree, dup, LYD_MERGE_DESTRUCT))
+			ok = false;
+	}
+	ly_set_free(set, NULL);
+	return ok;
 }
 
 /* discard [path]: running back over the model-driven candidate or one part */
 static int cmd_discard(struct mdcli_session *s, struct mdcli_word *w, int n)
 {
-	struct nb_config *candidate = mdcli_candidate();
-	struct lyd_node *node = NULL, *dup = NULL;
-	struct ly_set *set = NULL;
+	struct nb_config *candidate = mdcli_candidate(), *backup;
 	char xpath[XPATH_MAXLEN];
 	struct mdcli_leaf leaf;
 	struct mdcli_pos pos;
 	enum mdcli_walk r;
-	bool member;
-	LY_ERR err;
 	int i = 0;
 
 	if (!mdcli_writable(s)) {
@@ -608,43 +669,14 @@ static int cmd_discard(struct mdcli_session *s, struct mdcli_word *w, int n)
 	if (r == MDCLI_WALK_LEAF && leaf.snode->nodetype == LYS_LEAFLIST && leaf.nvals)
 		mdcli_add_predicate(xpath, sizeof(xpath), ".", leaf.vals[0]);
 
-	/*
-	 * every instance: a leaf-list without a value is all of it. A named
-	 * member of an ordered-by-user list that running has too stays where it
-	 * is, restore_ordered() gives it running's content. A whole list (the
-	 * path ends without a key or value) gets running's members in running's
-	 * order.
-	 */
-	member = xpath[strlen(xpath) - 1] == ']';
-	if (candidate->dnode && !lyd_find_xpath(candidate->dnode, xpath, &set)) {
-		for (uint32_t k = 0; k < set->count; k++) {
-			node = set->dnodes[k];
-			if (member && lysc_is_userordered(node->schema) && running_config->dnode &&
-			    find_same(running_config->dnode, node))
-				continue;
-			if (node == candidate->dnode)
-				candidate->dnode =
-					node->next ?: (node->prev != node ? node->prev : NULL);
-			lyd_free_tree(node);
-		}
-		ly_set_free(set, NULL);
-		set = NULL;
+	/* a discard that fails leaves the candidate as it was */
+	backup = nb_config_dup(candidate);
+	if (!discard_xpath(&candidate->dnode, xpath)) {
+		nb_config_replace(candidate, backup, false);
+		vty_out(s->vty, "%% The discard failed, the candidate is unchanged\n");
+		return CMD_WARNING;
 	}
-	if (running_config->dnode && !lyd_find_xpath(running_config->dnode, xpath, &set)) {
-		for (uint32_t k = 0; k < set->count; k++) {
-			if (member && lysc_is_userordered(set->dnodes[k]->schema) &&
-			    restore_ordered(candidate, set->dnodes[k]))
-				continue;
-			/* as yang_dnode_dup(): a copy fails only when memory does */
-			err = lyd_dup_single(set->dnodes[k], NULL,
-					     LYD_DUP_RECURSIVE | LYD_DUP_WITH_PARENTS, &dup);
-			assert(!err);
-			while (lyd_parent(dup))
-				dup = lyd_parent(dup);
-			yang_config_merge(&candidate->dnode, dup, LYD_MERGE_DESTRUCT);
-		}
-		ly_set_free(set, NULL);
-	}
+	nb_config_free(backup);
 	return CMD_SUCCESS;
 }
 
