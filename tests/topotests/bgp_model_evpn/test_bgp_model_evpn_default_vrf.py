@@ -32,7 +32,7 @@ import sys
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import config, edit_ok
+from lib.mgmt_edit import config, edit_ok, edits_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -900,27 +900,80 @@ def r2_static(r2, net, present):
     )
 
 
+def plist_match(name):
+    "A match-condition of the IPv4 prefix-list name."
+    return {
+        "condition": "frr-route-map:ipv4-prefix-list",
+        "rmap-match-condition": {"list-name": name},
+    }
+
+
+def gateway_ip_policy():
+    """The edits of r2's prefix-lists and route-maps of r2_gateway_ip(): its
+    classic bgpd takes them from mgmtd."""
+    gw_nets = [
+        {"sequence": 5, "action": "permit", "ipv4-prefix": GWIP_NET},
+        {"sequence": 10, "action": "permit", "ipv4-prefix": VIA_GW_NET},
+    ]
+    via_gw = [{"sequence": 5, "action": "permit", "ipv4-prefix": VIA_GW_NET}]
+    next_hop = {
+        "action": "frr-route-map:ipv4-next-hop",
+        "rmap-set-action": {"ipv4-address": GW_IP},
+    }
+    maps = [
+        {
+            "name": "GW_NETS",
+            "entry": [
+                {
+                    "sequence": 10,
+                    "action": "permit",
+                    "match-condition": [plist_match("GW_NETS")],
+                }
+            ],
+        },
+        {
+            "name": "NO_VIA_GW",
+            "entry": [
+                {
+                    "sequence": 10,
+                    "action": "deny",
+                    "match-condition": [plist_match("VIA_GW")],
+                },
+                {"sequence": 20, "action": "permit"},
+            ],
+        },
+        {
+            "name": "VIA_GW",
+            "entry": [
+                {
+                    "sequence": 10,
+                    "action": "permit",
+                    "match-condition": [plist_match("VIA_GW")],
+                    "set-action": [next_hop],
+                }
+            ],
+        },
+    ]
+    plists = [
+        {"type": "ipv4", "name": "GW_NETS", "entry": gw_nets},
+        {"type": "ipv4", "name": "VIA_GW", "entry": via_gw},
+    ]
+    return [
+        ("merge", "/frr-filter:lib", {"frr-filter:lib": {"prefix-list": plists}}),
+        ("merge", "/frr-route-map:lib", {"frr-route-map:lib": {"route-map": maps}}),
+    ]
+
+
 def r2_gateway_ip(r2, on):
     """r2 redistributes its static routes of GWIP_NET and VIA_GW_NET into its
     default instance, advertises its IP prefix routes with the gateway IP
     except VIA_GW_NET, and sends r1 VIA_GW_NET over IPv4 unicast with the
     next hop GW_IP; or none of it."""
     if on:
+        edits_ok(r2, gateway_ip_policy())
         config(
             r2,
             "configure terminal\n"
-            "ip prefix-list GW_NETS seq 5 permit %s\n"
-            "ip prefix-list GW_NETS seq 10 permit %s\n"
-            "ip prefix-list VIA_GW seq 5 permit %s\n"
-            "route-map GW_NETS permit 10\n match ip address prefix-list GW_NETS\n"
-            "exit\n"
-            "route-map NO_VIA_GW deny 10\n match ip address prefix-list VIA_GW\n"
-            "exit\n"
-            "route-map NO_VIA_GW permit 20\n"
-            "exit\n"
-            "route-map VIA_GW permit 10\n match ip address prefix-list VIA_GW\n"
-            " set ip next-hop %s\n"
-            "exit\n"
             "router bgp 65000\n"
             " address-family ipv4 unicast\n"
             "  redistribute static route-map GW_NETS\n"
@@ -929,7 +982,7 @@ def r2_gateway_ip(r2, on):
             " exit-address-family\n"
             " address-family l2vpn evpn\n"
             "  advertise ipv4 unicast gateway-ip route-map NO_VIA_GW\n"
-            " exit-address-family\n" % (GWIP_NET, VIA_GW_NET, VIA_GW_NET, GW_IP),
+            " exit-address-family\n",
         )
         return
     config(
@@ -944,13 +997,22 @@ def r2_gateway_ip(r2, on):
         "  no neighbor 192.168.1.1 route-map VIA_GW out\n"
         "  no neighbor 192.168.1.1 activate\n"
         "  no redistribute static route-map GW_NETS\n"
-        " exit-address-family\n"
-        "exit\n"
-        "no route-map VIA_GW\n"
-        "no route-map NO_VIA_GW\n"
-        "no route-map GW_NETS\n"
-        "no ip prefix-list VIA_GW\n"
-        "no ip prefix-list GW_NETS\n",
+        " exit-address-family\n",
+    )
+    edits_ok(
+        r2,
+        [
+            ("delete", "/frr-route-map:lib/route-map[name='%s']" % name, None)
+            for name in ("VIA_GW", "NO_VIA_GW", "GW_NETS")
+        ]
+        + [
+            (
+                "delete",
+                "/frr-filter:lib/prefix-list[type='ipv4'][name='%s']" % name,
+                None,
+            )
+            for name in ("VIA_GW", "GW_NETS")
+        ],
     )
 
 
