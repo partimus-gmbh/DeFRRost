@@ -56,6 +56,7 @@ static bool transaction_in_progress;
 static uint64_t transaction_seq;
 
 DEFINE_HOOK(nb_transaction_end, (), ());
+DEFINE_HOOK(nb_transaction_applied, (const struct nb_transaction_applied_args *args), (args));
 
 static int nb_callback_pre_validate(struct nb_context *context,
 				    const struct nb_node *nb_node,
@@ -1957,6 +1958,7 @@ void nb_candidate_commit_abort(struct nb_transaction *transaction, char *errmsg,
 
 void nb_candidate_commit_apply(struct nb_transaction *transaction, char *errmsg, size_t errmsg_len)
 {
+	struct nb_transaction_applied_args args = {};
 	int err;
 
 	err = nb_transaction_process(NB_EV_APPLY, transaction, errmsg, errmsg_len);
@@ -1967,6 +1969,15 @@ void nb_candidate_commit_apply(struct nb_transaction *transaction, char *errmsg,
 	}
 
 	nb_transaction_apply_finish(transaction, errmsg, errmsg_len);
+
+	args.context = &transaction->context;
+	args.old_tree = running_config->dnode;
+	if (transaction->config)
+		args.new_tree = transaction->config->dnode;
+	else if (vty_mgmt_candidate_config)
+		args.new_tree = vty_mgmt_candidate_config->dnode;
+	args.changes = &transaction->changes;
+	hook_call(nb_transaction_applied, &args);
 
 	if (transaction->config) {
 		/* Replace running by candidate. */
