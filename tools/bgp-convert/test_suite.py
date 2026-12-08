@@ -698,3 +698,85 @@ def test_the_summary_names_the_state(tmp_path):
     summary = convert.summary(sres)
     assert summary["state"] == "policy only"
     assert summary["policy_refusals"] == []
+
+
+# ------------------------------------------- run-time policy of a suite
+
+POLICY_PROGRAM = (
+    "import os\n"
+    "from lib.topogen import get_topogen\n"
+    "\n"
+    "\n"
+    "def setup_module(mod):\n"
+    "    r.load_config(TopoRouter.RD_ZEBRA, z)\n"
+    "    r.load_config(TopoRouter.RD_BGP, b)\n"
+    "\n"
+    "\n"
+    "def test_a():\n"
+    '    r1 = get_topogen().gears["r1"]\n'
+    "    r1.vtysh_cmd(\n"
+    '        """\n'
+    "        configure terminal\n"
+    "        %s\n"
+    '        """\n'
+    "    )\n"
+)
+OSPF_POLICY = "router ospf\n!\nroute-map R permit 10\n set tag 1\n"
+
+
+def test_a_policy_only_suite_converts_its_run_time_policy(tmp_path):
+    sres = _tree(
+        tmp_path,
+        {"r1/zebra.conf": "!\n", "r1/bgpd.conf": POLICY_BGPD},
+        POLICY_PROGRAM % "route-map M deny 20",
+    )
+    assert sres.state == "policy only", sres.policy_only.refusals
+    pres = sres.policy_only
+    new = pres.outputs["test_s.py"]
+    assert "vtysh_cmd" not in new.split("def test_a():")[1]
+    assert '"deny"' in new and '"sequence": 20' in new
+    assert [s[0] + s[3] for s in pres.sites] == ["test_s.pyconverted"]
+    assert sres.written["test_s.py"] == new
+
+
+def test_a_policy_only_suite_with_a_run_time_line_it_cannot_map_is_refused(
+    tmp_path,
+):
+    sres = _tree(
+        tmp_path,
+        {"r1/zebra.conf": "!\n", "r1/bgpd.conf": POLICY_BGPD},
+        POLICY_PROGRAM % "access-list A permit tcp any any",
+    )
+    assert sres.state == "refused"
+    assert [r[0] for r in sres.policy_only.refusals] == ["test_s.py"]
+    assert sres.written == {}
+
+
+def test_a_policy_only_suite_starts_from_the_policy_of_every_daemon_file(tmp_path):
+    sres = _tree(
+        tmp_path,
+        {
+            "r1/zebra.conf": "!\n",
+            "r1/bgpd.conf": POLICY_BGPD,
+            "r1/ospfd.conf": OSPF_POLICY,
+        },
+        POLICY_PROGRAM % "no route-map R permit 10",
+    )
+    assert sres.state == "policy only", sres.policy_only.refusals
+    new = sres.policy_only.outputs["test_s.py"]
+    assert "route-map[name='R']/entry[sequence='10']" in new
+
+
+def test_a_model_suite_starts_from_the_policy_of_every_daemon_file(tmp_path):
+    sres = _tree(
+        tmp_path,
+        {
+            "r1/zebra.conf": "!\n",
+            "r1/bgpd.conf": "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n",
+            "r1/ospfd.conf": OSPF_POLICY,
+        },
+        POLICY_PROGRAM % "no route-map R permit 10",
+    )
+    assert sres.ok, sres.refusals
+    new = sres.outputs["test_s.py"]
+    assert "route-map[name='R']/entry[sequence='10']" in new
