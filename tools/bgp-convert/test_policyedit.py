@@ -434,3 +434,175 @@ def test_a_community_list_of_the_other_type_refuses():
         "bgp community-list standard C permit 1:1\n",
     )
     assert "standard and expanded" in err.reason
+
+
+# ------------------------------------------------------------- no forms
+
+MAP_START = (
+    "route-map RM permit 10\n"
+    " description to the core\n"
+    " match ip address prefix-list PL\n"
+    " match ip address A\n"
+    " set community 1:1\n"
+    " set metric 5\n"
+    " call OTHER\n"
+    " on-match goto 30\n"
+    "route-map RM deny 20\n"
+)
+ENTRY = RMAP + "/route-map[name='RM']/entry[sequence='10']"
+
+
+def deletes(text, start_text):
+    edits = apply(text, start_text)
+    assert all(op == "delete" for op, _, _ in edits), edits
+    return [xpath for _, xpath, _ in edits]
+
+
+def test_no_route_map_deletes_the_map():
+    assert deletes("no route-map RM\n", MAP_START) == [RMAP + "/route-map[name='RM']"]
+
+
+def test_no_route_map_with_an_entry_deletes_the_entry_whatever_its_action():
+    assert deletes("no route-map RM permit 20\n", MAP_START) == [
+        RMAP + "/route-map[name='RM']/entry[sequence='20']"
+    ]
+
+
+def test_the_last_entry_deleted_leaves_the_map():
+    assert deletes("no route-map RM permit 5\n", "route-map RM permit 5\n") == [
+        RMAP + "/route-map[name='RM']/entry[sequence='5']"
+    ]
+
+
+def test_no_route_map_that_is_not_there_changes_nothing():
+    assert apply("no route-map NONE\nno route-map RM permit 99\n", MAP_START) == []
+
+
+def test_no_match_without_its_value_deletes_the_condition():
+    assert deletes(
+        "route-map RM permit 10\n no match ip address prefix-list\n", MAP_START
+    ) == [ENTRY + "/match-condition[condition='frr-route-map:ipv4-prefix-list']"]
+
+
+def test_no_match_ip_address_leaves_the_prefix_list_match():
+    assert deletes("route-map RM permit 10\n no match ip address\n", MAP_START) == [
+        ENTRY + "/match-condition[condition='frr-route-map:ipv4-address-list']"
+    ]
+
+
+def test_no_set_with_or_without_its_value_deletes_the_action():
+    assert deletes(
+        "route-map RM permit 10\n no set community\n no set metric 9\n", MAP_START
+    ) == [
+        ENTRY + "/set-action[action='frr-route-map:set-metric']",
+        ENTRY + "/set-action[action='frr-bgp-route-map:set-community']",
+    ]
+
+
+def test_no_description_call_and_on_match_delete_their_leaves():
+    assert sorted(
+        deletes(
+            "route-map RM permit 10\n no description\n no call\n no on-match goto\n",
+            MAP_START,
+        )
+    ) == sorted(
+        [
+            ENTRY + "/description",
+            ENTRY + "/call",
+            ENTRY + "/exit-policy",
+            ENTRY + "/goto-value",
+        ]
+    )
+
+
+def test_a_no_clause_that_is_not_there_changes_nothing():
+    assert apply("route-map RM deny 20\n no set metric\n", MAP_START) == []
+
+
+def test_a_no_clause_without_a_rule_refuses():
+    err = refusal("route-map RM permit 10\n no set ipv6 next-hop\n", MAP_START)
+    assert err.line == "no set ipv6 next-hop"
+    assert err.reason == policyedit.NO_RULE
+    err = refusal("route-map RM permit 10\n no continue\n", MAP_START)
+    assert err.reason == policyedit.NO_RULE
+
+
+LISTS_START = (
+    "ip prefix-list PL description the nets\n"
+    "ip prefix-list PL seq 5 permit 10.0.0.0/8\n"
+    "ip prefix-list PL seq 10 permit 10.1.0.0/16 le 24\n"
+    "ipv6 prefix-list PL seq 5 permit any\n"
+    "access-list A remark the hosts\n"
+    "access-list A seq 5 permit 10.0.0.1/32\n"
+    "access-list A seq 10 deny any\n"
+    "bgp as-path access-list AP seq 5 permit ^65\n"
+    "bgp community-list standard C seq 5 permit 1:1\n"
+    "bgp community-list standard C seq 10 permit 2:2\n"
+)
+PL = FILTER + "/prefix-list[type='ipv4'][name='PL']"
+ACL = FILTER + "/access-list[type='ipv4'][name='A']"
+
+
+def test_no_prefix_list_deletes_the_list_of_its_family():
+    assert deletes("no ip prefix-list PL\n", LISTS_START) == [PL]
+    assert deletes("no ipv6 prefix-list PL\n", LISTS_START) == [
+        FILTER + "/prefix-list[type='ipv6'][name='PL']"
+    ]
+
+
+def test_no_prefix_list_entry_by_seq_with_or_without_its_value():
+    assert deletes("no ip prefix-list PL seq 10\n", LISTS_START) == [
+        PL + "/entry[sequence='10']"
+    ]
+    assert deletes("no ip prefix-list PL seq 5 permit 10.0.0.0/8\n", LISTS_START) == [
+        PL + "/entry[sequence='5']"
+    ]
+
+
+def test_no_prefix_list_entry_without_seq_deletes_the_entry_of_that_value():
+    assert deletes("no ip prefix-list PL permit 10.1.0.0/16 le 24\n", LISTS_START) == [
+        PL + "/entry[sequence='10']"
+    ]
+    assert apply("no ip prefix-list PL permit 10.1.0.0/16\n", LISTS_START) == []
+
+
+def test_no_prefix_list_description_deletes_the_remark():
+    assert deletes("no ip prefix-list PL description\n", LISTS_START) == [
+        PL + "/remark"
+    ]
+
+
+def test_no_access_list_forms():
+    assert deletes("no access-list A\n", LISTS_START) == [ACL]
+    assert deletes("no access-list A seq 5\n", LISTS_START) == [
+        ACL + "/entry[sequence='5']"
+    ]
+    assert deletes("no access-list A deny any\n", LISTS_START) == [
+        ACL + "/entry[sequence='10']"
+    ]
+    assert deletes("no access-list A remark the hosts\n", LISTS_START) == [
+        ACL + "/remark"
+    ]
+
+
+def test_no_forms_of_the_lists_of_bgp():
+    base = BGP_POLICY + "/community-list[name='C']"
+    assert deletes("no bgp community-list standard C\n", LISTS_START) == [base]
+    assert deletes("no bgp community-list standard C permit 2:2\n", LISTS_START) == [
+        base + "/entry[sequence='10']"
+    ]
+    assert deletes("no bgp as-path access-list AP\n", LISTS_START) == [
+        BGP_POLICY + "/as-path-list[name='AP']"
+    ]
+    assert deletes("no bgp as-path access-list AP permit ^65\n", LISTS_START) == [
+        BGP_POLICY + "/as-path-list[name='AP']/entry[sequence='5']"
+    ]
+
+
+def test_a_no_form_of_a_list_whose_value_the_reader_cannot_read_refuses():
+    err = refusal("no access-list A permit ip any any\n", LISTS_START)
+    assert err.reason == policyedit.NO_RULE
+
+
+def test_a_no_form_of_a_list_that_is_not_there_changes_nothing():
+    assert apply("no ip prefix-list NONE\nno access-list B seq 5\n", LISTS_START) == []
