@@ -703,6 +703,10 @@ def load_config_to_routers(tgen, routers, save_bkup=False):
     """
     Loads configuration on routers from the file FRRCFG_FILE.
 
+    The model data a build of the policy helpers gathered for a router
+    (model=True) goes to mgmtd first. The snapshot of such a router is its
+    running configuration after the load, which holds that data.
+
     Parameters
     ----------
     * `tgen` : Topogen object
@@ -714,6 +718,13 @@ def load_config_to_routers(tgen, routers, save_bkup=False):
     """
 
     logger.debug("Entering API: load_config_to_routers")
+
+    from lib import policy_model
+
+    flushed, model_routers = policy_model.flush(tgen, routers)
+    if flushed is not True:
+        logger.error("Model policy load failed: %s", flushed)
+        return False
 
     tgen.cfg_gen += 1
     gen = tgen.cfg_gen
@@ -795,6 +806,13 @@ def load_config_to_routers(tgen, routers, save_bkup=False):
         # Empty the config file or we append to it next time through.
         with open(frr_cfg_file, "r+") as cfg:
             cfg.truncate(0)
+
+    for rname in model_routers:
+        if save_bkup and rname in router_list:
+            with open(frr_cfg_bkup_fmt.format(rname), "w") as bkup:
+                bkup.write(
+                    router_list[rname].vtysh_cmd("show running-config no-header")
+                )
 
     # Router current configuration to log file or console if
     # "show_router_config" is defined in "pytest.ini"
@@ -2469,7 +2487,7 @@ def create_static_routes(tgen, input_dict, build=False):
     return result
 
 
-def create_prefix_lists(tgen, input_dict, build=False):
+def create_prefix_lists(tgen, input_dict, build=False, model=False):
     """
     Create ip prefix lists as per the config provided in input
     JSON or input_dict
@@ -2478,6 +2496,9 @@ def create_prefix_lists(tgen, input_dict, build=False):
     * `tgen` : Topogen object
     * `input_dict` : Input dict data, required when configuring from testcase
     * `build` : Only for initial setup phase this is set as True.
+    * `model` : Send the input to mgmtd as model data (lib/policy_model.py)
+      instead of classic commands, for routers whose daemons take policy
+      from mgmtd.
     Usage
     -----
     # pf_lists_1: name of prefix-list, user defined
@@ -2512,6 +2533,10 @@ def create_prefix_lists(tgen, input_dict, build=False):
     """
 
     logger.debug("Entering lib API: {}".format(sys._getframe().f_code.co_name))
+    if model:
+        from lib import policy_model
+
+        return policy_model.configure(tgen, "prefix_lists", input_dict, build)
     result = False
     try:
         config_data_dict = {}
@@ -2579,7 +2604,7 @@ def create_prefix_lists(tgen, input_dict, build=False):
     return result
 
 
-def create_route_maps(tgen, input_dict, build=False):
+def create_route_maps(tgen, input_dict, build=False, model=False):
     """
     Create route-map on the devices as per the arguments passed
     Parameters
@@ -2587,6 +2612,9 @@ def create_route_maps(tgen, input_dict, build=False):
     * `tgen` : Topogen object
     * `input_dict` : Input dict data, required when configuring from testcase
     * `build` : Only for initial setup phase this is set as True.
+    * `model` : Send the input to mgmtd as model data (lib/policy_model.py)
+      instead of classic commands, for routers whose daemons take policy
+      from mgmtd.
     Usage
     -----
     # route_maps: key, value pair for route-map name and its attribute
@@ -2659,8 +2687,12 @@ def create_route_maps(tgen, input_dict, build=False):
     errormsg(str) or True
     """
 
-    result = False
     logger.debug("Entering lib API: {}".format(sys._getframe().f_code.co_name))
+    if model:
+        from lib import policy_model
+
+        return policy_model.configure(tgen, "route_maps", input_dict, build)
+    result = False
     input_dict = deepcopy(input_dict)
     try:
         rmap_data_dict = {}
@@ -2965,12 +2997,13 @@ def create_route_maps(tgen, input_dict, build=False):
     return result
 
 
-def delete_route_maps(tgen, input_dict):
+def delete_route_maps(tgen, input_dict, model=False):
     """
     Delete ip route maps from device
     * `tgen`  : Topogen object
     * `input_dict` :  for which router,
                       route map has to be deleted
+    * `model` : as for create_route_maps()
     Usage
     -----
     # Delete route-map rmap_1 and rmap_2 from router r1
@@ -2993,10 +3026,10 @@ def delete_route_maps(tgen, input_dict):
         for route_map_name in route_maps:
             rmap_data["route_maps"].update({route_map_name: [{"delete": True}]})
 
-    return create_route_maps(tgen, input_dict)
+    return create_route_maps(tgen, input_dict, model=model)
 
 
-def create_bgp_community_lists(tgen, input_dict, build=False):
+def create_bgp_community_lists(tgen, input_dict, build=False, model=False):
     """
     Create bgp community-list or large-community-list on the devices as per
     the arguments passed. Takes list of communities in input.
@@ -3005,6 +3038,9 @@ def create_bgp_community_lists(tgen, input_dict, build=False):
     * `tgen` : Topogen object
     * `input_dict` : Input dict data, required when configuring from testcase
     * `build` : Only for initial setup phase this is set as True.
+    * `model` : Send the input to mgmtd as model data (lib/policy_model.py)
+      instead of classic commands, for routers whose daemons take policy
+      from mgmtd.
     Usage
     -----
     input_dict_1 = {
@@ -3024,8 +3060,12 @@ def create_bgp_community_lists(tgen, input_dict, build=False):
     result = create_bgp_community_lists(tgen, input_dict_1)
     """
 
-    result = False
     logger.debug("Entering lib API: {}".format(sys._getframe().f_code.co_name))
+    if model:
+        from lib import policy_model
+
+        return policy_model.configure(tgen, "bgp_community_lists", input_dict, build)
+    result = False
     input_dict = deepcopy(input_dict)
     try:
         config_data_dict = {}
