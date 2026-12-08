@@ -518,6 +518,33 @@ def test_not_built_settings_are_refused():
     )
 
 
+def test_what_a_model_bgpd_refuses_is_refused_with_the_reason():
+    peer = "router bgp 1 vrf red\n neighbor 2001:db8::2 remote-as 2\n"
+    leak = "router bgp 1 vrf red\n address-family ipv4 unicast\n"
+    cases = [
+        ("router bgp 1\n bgp bestpath prefer-mpls-over-srv6\n", classic.SRV6_REASON),
+        (peer + " neighbor 2001:db8::2 encapsulation-srv6\n", classic.SRV6_REASON),
+        (
+            peer + " neighbor 2001:db8::2 encapsulation-srv6-relax\n",
+            classic.SRV6_REASON,
+        ),
+        (peer + " neighbor 2001:db8::2 encapsulation-mpls\n", classic.SRV6_REASON),
+        ("router bgp 1\n segment-routing srv6\n  locator a\n", classic.SRV6_REASON),
+        ("router bgp 1 vrf red\n sid vpn per-vrf export auto\n", classic.SRV6_REASON),
+        (leak + "  sid vpn export auto\n", classic.SRV6_REASON),
+        (
+            leak + "  label vpn export allocation-mode per-nexthop\n",
+            classic.PER_NEXT_HOP_REASON,
+        ),
+        (
+            "router bgp 1\n!\ninterface eth0\n mpls bgp l3vpn-multi-domain-switching\n",
+            classic.MULTI_DOMAIN_REASON,
+        ),
+    ]
+    for text, reason in cases:
+        assert [r[2] for r in refusals(text)] == [reason], text
+
+
 def test_a_family_setting_bgpd_has_not_in_this_family():
     assert (
         refusals(
