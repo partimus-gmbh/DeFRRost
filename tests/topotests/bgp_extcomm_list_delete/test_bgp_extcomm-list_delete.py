@@ -92,31 +92,84 @@ def test_bgp_convergence():
     assert result is None, "Can't converge initially"
 
 
+def _delete_with_list(gear, ecom_list):
+    "Merge ecom_list and make r1-in delete the extended communities it matches."
+    edits_ok(
+        gear,
+        [
+            (
+                "merge",
+                "/frr-bgp-policy:bgp-policy",
+                {"frr-bgp-policy:bgp-policy": {"extended-community-list": [ecom_list]}},
+            ),
+            (
+                "merge",
+                "/frr-route-map:lib",
+                {
+                    "frr-route-map:lib": {
+                        "route-map": [
+                            {
+                                "name": "r1-in",
+                                "entry": [
+                                    {
+                                        "sequence": 10,
+                                        "set-action": [
+                                            {
+                                                "action": "frr-bgp-route-map:extended-comm-list-delete",
+                                                "rmap-set-action": {
+                                                    "frr-bgp-route-map:comm-list-name": ecom_list[
+                                                        "name"
+                                                    ]
+                                                },
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
+    )
+
+
 def _set_extcomm_list(gear, ecom_t, ecom):
-    "Set the extended community for deletion."
-    cmd = [
-        "con t\n",
-        f"bgp extcommunity-list standard r1-{ecom_t} permit {ecom_t} {ecom}\n",
-        f"route-map r1-in permit 10\n",
-        f"set extended-comm-list delete r1-{ecom_t}\n",
-    ]
-    gear.vtysh_cmd("".join(cmd))
+    """Set the extended community for deletion: a standard list of a route
+    target or a route origin (an IPv4 global administrator)."""
+    admin, local = ecom.split(":")
+    container = {"rt": "route-target", "soo": "route-origin"}[ecom_t]
+    _delete_with_list(
+        gear,
+        {
+            "name": f"r1-{ecom_t}",
+            "type": "standard",
+            "entry": [
+                {
+                    "sequence": 5,
+                    "action": "permit",
+                    container: {
+                        "ipv4": [{"global-admin": admin, "local-admin": int(local)}]
+                    },
+                }
+            ],
+        },
+    )
 
 
 def _set_expanded_extcomm_list_entries(gear, name, regexes):
     "Set expanded extended community-list entries for deletion."
-    cmd = ["con t\n"]
-    for seq, regex in enumerate(regexes, 1):
-        cmd.append(
-            f"bgp extcommunity-list expanded {name} seq {seq * 5} permit {regex}\n"
-        )
-    cmd.extend(
-        [
-            "route-map r1-in permit 10\n",
-            f"set extended-comm-list delete {name}\n",
-        ]
+    _delete_with_list(
+        gear,
+        {
+            "name": name,
+            "type": "expanded",
+            "entry": [
+                {"sequence": seq * 5, "action": "permit", "regex": regex}
+                for seq, regex in enumerate(regexes, 1)
+            ],
+        },
     )
-    gear.vtysh_cmd("".join(cmd))
 
 
 def _get_route_extcomm_string(gear, prefix):
@@ -254,7 +307,9 @@ def test_nt_extcomm_list_delete():
     r2 = tgen.gears["r2"]
 
     # set the extended community for deletion
-    _set_extcomm_list(r2, "nt", "3.3.3.3:0")
+    # The model's standard lists hold route targets and route origins
+    # only: the node target is matched by an expanded list.
+    _set_expanded_extcomm_list_entries(r2, "r1-nt", [r"NT:3\.3\.3\.3"])
 
     # check for the deletion of the extended community
     _assert_extcomm_stripped(
@@ -267,12 +322,16 @@ def test_rt_extcomm_list_expanded_delete():
     tgen = get_topogen()
     r2 = tgen.gears["r2"]
 
-    # unset previous extended community
-
-    # set the extended community with regex for deletion
+    # replace the standard list of the RT test by an expanded one and set
+    # the extended community with regex for deletion
     edits_ok(
         r2,
         [
+            (
+                "delete",
+                "/frr-bgp-policy:bgp-policy/extended-community-list[name='r1-rt']",
+                None,
+            ),
             (
                 "merge",
                 "/frr-bgp-policy:bgp-policy",
