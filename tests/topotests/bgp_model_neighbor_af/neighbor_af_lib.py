@@ -334,6 +334,18 @@ def log_since(router, at, daemon="bgpd"):
     return router.run("cat %s/%s.log" % (router.gearlogdir, daemon))[at:].splitlines()
 
 
+def no_reset_beyond_the_plan(r1):
+    """Assert: r1's bgpd logged no reset a setter asked for beyond the plan
+    of its commit (bgp_session_hold.c). The log must be bgpd's and written:
+    it holds the line each start of bgpd logs (lib/libfrr.c), else a log
+    that is missing or empty would pass as one without such a reset."""
+    lines = log_since(r1, 0)
+    starts = [line for line in lines if "bgpd " in line and " starting: " in line]
+    assert starts, "r1's bgpd log holds no start of bgpd (%d lines)" % len(lines)
+    beyond = [line for line in lines if "beyond the plan's" in line]
+    assert beyond == [], beyond
+
+
 def write_file(router, path, content):
     "Write a file in router that the daemons can read: mgmtd runs as frr."
     fname = topotest.get_file(content)
