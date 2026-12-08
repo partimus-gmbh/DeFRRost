@@ -158,6 +158,14 @@ struct mevpn_ipvrf {
 	char rd_pretty[RD_ADDRSTRLEN];
 	uint16_t want_index;
 	uint16_t claim;
+	/*
+	 * The index the tenant instance's auto RD is derived from
+	 * (bgp_model_evpn_vrf_rd_index()): the claim, taken where the
+	 * instance follows it (mevpn_ipvrf_rd_follow()), as a bridge
+	 * domain's VNI takes it as its rd_id. A grant sets the claim at once
+	 * and this at the retry, so no RD is held before it is derived.
+	 */
+	uint16_t rd_index;
 	/* as a bridge domain's rd_held: the IP prefix routes under the RD */
 	bool rd_held;
 	/* rt2-irb-model send resolved: asymmetric-only, the tree's, not zebra's filter */
@@ -767,12 +775,24 @@ static bool mevpn_ipvrf_rd_holds(const struct mevpn_ipvrf *ip)
 	return !ip->want_index || ip->claim == ip->want_index;
 }
 
+/* ip's tenant instance takes the claim as the index its auto RD is derived from. */
+static void mevpn_ipvrf_rd_follow(struct mevpn_ipvrf *ip)
+{
+	ip->rd_index = ip->claim;
+}
+
+/* ip holds the index its RD uses and its auto RD is derived from it. */
+static bool mevpn_ipvrf_rd_derived(const struct mevpn_ipvrf *ip)
+{
+	return mevpn_ipvrf_rd_holds(ip) && (!ip->rd_auto || ip->rd_index == ip->claim);
+}
+
 /*
  * Before the tenant instance of ip takes the RD the claim gives: a live
  * L3VNI whose IP-VRF loses its RD stops originating, its IP prefix routes
  * withdrawn under the RD it had. It stays published: it keeps what it
- * imported and goes on importing. prd_was is the VRF's RD before, for
- * mevpn_ipvrf_rd_enter().
+ * imported and goes on importing. Then the instance follows the claim.
+ * prd_was is the VRF's RD before, for mevpn_ipvrf_rd_enter().
  */
 static void mevpn_ipvrf_rd_leave(struct mevpn_ipvrf *ip, struct bgp *bgp_vrf,
 				 struct prefix_rd *prd_was)
@@ -780,6 +800,7 @@ static void mevpn_ipvrf_rd_leave(struct mevpn_ipvrf *ip, struct bgp *bgp_vrf,
 	*prd_was = bgp_vrf->vrf_prd;
 	if (ip->rd_held && !mevpn_ipvrf_rd_holds(ip) && is_l3vni_live(bgp_vrf))
 		bgp_evpn_handle_vrf_rd_change(bgp_vrf, 1);
+	mevpn_ipvrf_rd_follow(ip);
 }
 
 /*
@@ -912,6 +933,7 @@ static void mevpn_ipvrf_rd_bind(struct mevpn_ipvrf *ip)
 	struct prefix_rd prd_was;
 
 	if (!bgp_vrf) {
+		mevpn_ipvrf_rd_follow(ip);
 		ip->rd_held = mevpn_ipvrf_rd_holds(ip);
 		return;
 	}
@@ -1877,6 +1899,8 @@ void bgp_model_evpn_apply(const struct lyd_node *new)
 	darr_foreach_p (ipdecls, ipd) {
 		ip = mevpn_ipvrf_find(ipd->vrf);
 		bgp_vrf = ip ? mevpn_ipvrf_instance(ip) : NULL;
+		if (ip && !bgp_vrf)
+			mevpn_ipvrf_rd_follow(ip);
 		if (!bgp_vrf)
 			continue;
 		mevpn_ipvrf_rd_leave(ip, bgp_vrf, &prd_was);
@@ -1937,6 +1961,8 @@ void bgp_model_evpn_router_id_changed(struct bgp *bgp)
 
 		if (bgp_vrf)
 			mevpn_ipvrf_rd_leave(ip, bgp_vrf, &prd_was);
+		else
+			mevpn_ipvrf_rd_follow(ip);
 		ip->rd_held = mevpn_ipvrf_rd_holds(ip);
 		mevpn_ipvrf_evaluate(ip);
 	}
@@ -2260,16 +2286,24 @@ void bgp_model_evpn_vrf_known(const struct vrf *vrf)
 bool bgp_model_evpn_vni_rd_held(vni_t vni)
 {
 	struct mevpn_bd *bd = mevpn_find(vni);
+	struct bgpevpn *vpn;
+	struct bgp *bgp;
 
 	/* a VNI no bridge domain declares has nothing claimed to lose */
-	return !bd || mevpn_rd_holds(bd);
+	if (!bd)
+		return true;
+	if (!mevpn_rd_holds(bd))
+		return false;
+	/* an auto RD is derived from the VNI's rd_id (mevpn_rd_leave()) */
+	vpn = bd->rd_auto ? mevpn_vpn(bd, &bgp) : NULL;
+	return !vpn || vpn->rd_id == bd->claim;
 }
 
 bool bgp_model_evpn_vrf_rd_held(const struct bgp *bgp_vrf)
 {
 	const struct mevpn_ipvrf *ip = mevpn_ipvrf_find(bgp_vrf->name);
 
-	return ip && mevpn_ipvrf_rd_holds(ip);
+	return ip && mevpn_ipvrf_rd_derived(ip);
 }
 
 uint16_t bgp_model_evpn_vrf_rd_index(const struct bgp *bgp_vrf)
@@ -2279,7 +2313,7 @@ uint16_t bgp_model_evpn_vrf_rd_index(const struct bgp *bgp_vrf)
 	if (!bgp_model_mode() || bgp_vrf->inst_type != BGP_INSTANCE_TYPE_VRF)
 		return bgp_vrf->vrf_rd_id;
 	ip = mevpn_ipvrf_find(bgp_vrf->name);
-	return ip ? ip->claim : 0;
+	return ip ? ip->rd_index : 0;
 }
 
 void bgp_model_evpn_replay_done(uint8_t scope, vni_t vni, uint8_t ready, uint32_t id)
