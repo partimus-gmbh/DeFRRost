@@ -668,3 +668,26 @@ def test_no_forms_of_the_run_time_clauses_without_their_value():
         assert deletes(text, start_text) == [
             RMAP + "/route-map[name='RM']/entry[sequence='10']/" + identity
         ], line
+
+
+NEXT_HOP = ENTRY + "/set-action[action='%s']"
+
+
+def test_a_clause_of_one_classic_rule_replaces_one_of_another_identity():
+    edits = apply(
+        "route-map RM permit 10\n set ip next-hop peer-address\n",
+        "route-map RM permit 10\n set ip next-hop 10.0.0.1\n",
+    )
+    assert edits[0] == ("delete", NEXT_HOP % "frr-route-map:ipv4-next-hop", None)
+    entry = edits[1][2]["frr-route-map:lib"]["route-map"][0]["entry"][0]
+    assert [a["action"] for a in entry["set-action"]] == [
+        "frr-bgp-route-map:set-ipv4-nexthop"
+    ]
+    assert len(edits) == 2
+
+
+def test_a_no_form_deletes_the_clause_of_its_classic_rule_whatever_identity():
+    assert deletes(
+        "route-map RM permit 10\n no set ip next-hop\n",
+        "route-map RM permit 10\n set ip next-hop peer-address\n",
+    ) == [NEXT_HOP % "frr-bgp-route-map:set-ipv4-nexthop"]

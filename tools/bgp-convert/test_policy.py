@@ -1452,3 +1452,17 @@ def test_a_run_time_source_protocol_on_a_map_zebra_binds_is_zebras():
     )
     edits, _ = state.apply(ops)
     assert "frr-zebra-route-map:source-protocol" in str(edits)
+
+
+RM_ = "frr-route-map:"
+
+
+def test_clauses_of_one_classic_rule_replace_each_other_whatever_identity():
+    address = setting(RM_ + "ipv4-next-hop", {"ipv4-address": "10.0.0.1"})
+    peer = setting(BGP + "set-ipv4-nexthop", {BGP + "ipv4-nexthop": "peer-address"})
+    assert sets_of(" set ip next-hop 10.0.0.1\n set ip next-hop peer-address\n") == [
+        peer
+    ]
+    assert sets_of(" set ip next-hop peer-address\n set ip next-hop 10.0.0.1\n") == [
+        address
+    ]
