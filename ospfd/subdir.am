@@ -122,4 +122,5 @@ ospfd_ospfd_snmp_la_LIBADD = lib/libfrrsnmp.la
 
 nodist_ospfd_ospfd_SOURCES = \
 	yang/frr-ospf-route-map.yang.c \
+	yang/frr-zebra-route-map.yang.c \
 	# end

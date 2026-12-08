@@ -647,47 +647,11 @@ static const struct route_map_rule_cmd route_set_tag_cmd = {
 	route_map_rule_tag_free,
 };
 
-DEFUN_YANG (set_metric_type,
-       set_metric_type_cmd,
-       "set metric-type <type-1|type-2>",
-       SET_STR
-       "Type of metric for destination routing protocol\n"
-       "OSPF[6] external type 1 metric\n"
-       "OSPF[6] external type 2 metric\n")
-{
-	char *ext = argv[2]->text;
-
-	const char *xpath =
-		"./set-action[action='frr-ospf-route-map:metric-type']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-set-action/frr-ospf-route-map:metric-type", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, ext);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_set_metric_type,
-       no_set_metric_type_cmd,
-       "no set metric-type [<type-1|type-2>]",
-       NO_STR
-       SET_STR
-       "Type of metric for destination routing protocol\n"
-       "OSPF[6] external type 1 metric\n"
-       "OSPF[6] external type 2 metric\n")
-{
-	const char *xpath =
-		"./set-action[action='frr-ospf-route-map:metric-type']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
 /* Route-map init */
 void ospf_route_map_init(void)
 {
-	route_map_init();
+	/* mgmtd owns the route-maps: no commands of its own (FRR_POLICY_BACKEND) */
+	route_map_init_new(true);
 
 	route_map_add_hook(ospf_route_map_update);
 	route_map_delete_hook(ospf_route_map_update);
@@ -739,7 +703,4 @@ void ospf_route_map_init(void)
 	route_map_install_set(&route_set_max_metric_cmd);
 	route_map_install_set(&route_set_metric_type_cmd);
 	route_map_install_set(&route_set_tag_cmd);
-
-	install_element(RMAP_NODE, &set_metric_type_cmd);
-	install_element(RMAP_NODE, &no_set_metric_type_cmd);
 }
