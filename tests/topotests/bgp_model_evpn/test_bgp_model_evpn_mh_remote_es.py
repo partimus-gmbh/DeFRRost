@@ -857,14 +857,21 @@ def host_metric(r1, metric):
 
 def r2_med(r2, on):
     "r2 sends its EVPN routes to r1 with the MED 50 (on), or without."
-    evpn = "router bgp 65000\naddress-family l2vpn evpn\n"
+    evpn = "configure terminal\nrouter bgp 65000\naddress-family l2vpn evpn\n"
     if on:
-        text = "route-map MED50 permit 10\n set metric 50\nexit\n"
-        text += evpn + "neighbor 192.168.1.1 route-map MED50 out\n"
+        med = {
+            "sequence": 10,
+            "action": "permit",
+            "set-action": [
+                {"action": "frr-route-map:set-metric", "rmap-set-action": {"value": 50}}
+            ],
+        }
+        maps = {"route-map": [{"name": "MED50", "entry": [med]}]}
+        edit_ok(r2, "merge", "/frr-route-map:lib", {"frr-route-map:lib": maps})
+        config(r2, evpn + "neighbor 192.168.1.1 route-map MED50 out\n")
     else:
-        text = evpn + "no neighbor 192.168.1.1 route-map MED50 out\n"
-        text += "exit-address-family\nexit\nno route-map MED50\n"
-    config(r2, "configure terminal\n" + text)
+        config(r2, evpn + "no neighbor 192.168.1.1 route-map MED50 out\n")
+        edit_ok(r2, "delete", "/frr-route-map:lib/route-map[name='MED50']")
 
 
 def red_bgp():
