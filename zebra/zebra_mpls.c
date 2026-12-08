@@ -423,6 +423,7 @@ static int fec_change_update_lsp(struct zebra_vrf *zvrf, struct zebra_fec *fec,
 	struct route_node *rn;
 	struct route_entry *re;
 	afi_t afi;
+	int ret = 0;
 
 	/* Uninstall label forwarding entry, if previously installed. */
 	if (old_label != MPLS_INVALID_LABEL
@@ -449,12 +450,6 @@ static int fec_change_update_lsp(struct zebra_vrf *zvrf, struct zebra_fec *fec,
 			break;
 	}
 
-	if (!re || !zebra_rib_labeled_unicast(re)) {
-		if (uninstall)
-			lsp_uninstall(zvrf, fec->label);
-		return 0;
-	}
-
 	/*
 	 * A reevaluation (uninstall) makes the entry what qualifies now: the
 	 * nexthops that no longer qualify go, those that do are installed
@@ -463,10 +458,12 @@ static int fec_change_update_lsp(struct zebra_vrf *zvrf, struct zebra_fec *fec,
 	 */
 	if (uninstall)
 		lsp_uninstall(zvrf, fec->label);
-	if (lsp_install(zvrf, fec->label, rn, re))
-		return -1;
+	if (re && zebra_rib_labeled_unicast(re) && lsp_install(zvrf, fec->label, rn, re))
+		ret = -1;
 
-	return 0;
+	/* the lookup's reference */
+	route_unlock_node(rn);
+	return ret;
 }
 
 /*
