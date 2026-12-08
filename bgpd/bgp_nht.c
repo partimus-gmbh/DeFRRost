@@ -176,6 +176,38 @@ static bool bgp_isvalid_nexthop_for_l3vpn(struct bgp_nexthop_cache *bnc,
 	return nh_valid;
 }
 
+/*
+ * Whether path asks of its next hop no more than reachability: neither the
+ * labelled path of an L3VPN nor the exemption of a VPN path of a peer, which
+ * is resolved where it is imported. A path imported from another instance
+ * carries no label (vpn_leak_to_vrf_update_onevrf() takes none for it).
+ */
+static bool bgp_path_nexthop_plain(struct bgp_path_info *path, safi_t safi)
+{
+	if (safi == SAFI_UNICAST && bgp_path_has_l3vpn_labels(path))
+		return false;
+	if (safi == SAFI_MPLS_VPN && path->sub_type != BGP_ROUTE_IMPORTED)
+		return false;
+	return true;
+}
+
+/*
+ * Whether path is valid through its next hop entry bnc, decided from the
+ * path and the entry alone: the one rule of the lookup that links a path to
+ * its entry and of every update of the entry. The entry is shared by every
+ * path through that next hop, so nothing one path left on it decides for
+ * another.
+ */
+static bool bgp_path_nexthop_valid(struct bgp_nexthop_cache *bnc, struct bgp_path_info *path,
+				   safi_t safi)
+{
+	if (safi == SAFI_UNICAST && bgp_path_has_l3vpn_labels(path))
+		return bgp_isvalid_nexthop_for_l3vpn(bnc, path);
+	if (!bgp_path_nexthop_plain(path, safi))
+		return true;
+	return bgp_isvalid_nexthop(bnc);
+}
+
 static void bgp_unlink_nexthop_check(struct bgp_nexthop_cache *bnc)
 {
 	if (LIST_EMPTY(&(bnc->paths)) && !bnc->nht_info) {
@@ -534,14 +566,6 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 		path_nh_map(pi, bnc, true);
 
 		bpi_ultimate = bgp_get_imported_bpi_ultimate(pi);
-		if (bpi_ultimate != pi && safi == SAFI_UNICAST &&
-		    (CHECK_FLAG(bgp_route->af_flags[afi][SAFI_UNICAST],
-				BGP_CONFIG_VRF_TO_VRF_IMPORT) ||
-		     CHECK_FLAG(bgp_route->af_flags[afi][SAFI_UNICAST],
-				BGP_CONFIG_VRF_TO_VRF_EXPORT)))
-			/* import does not require any valid MPLS label */
-			SET_FLAG(bnc->flags, BGP_NEXTHOP_ULTIMATE);
-
 		if (CHECK_FLAG(bnc->flags, BGP_NEXTHOP_VALID) && bnc->metric)
 			(bgp_path_info_extra_get(bpi_ultimate))->igpmetric =
 				bnc->metric;
@@ -565,19 +589,9 @@ int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_
 	 */
 	if (bgp_route->inst_type == BGP_INSTANCE_TYPE_VIEW)
 		return 1;
-	else if (safi == SAFI_UNICAST && pi &&
-		 pi->sub_type == BGP_ROUTE_IMPORTED &&
-		 CHECK_FLAG(bnc->flags, BGP_NEXTHOP_ULTIMATE))
-		return bgp_isvalid_nexthop(bnc);
-	else if (safi == SAFI_UNICAST && pi && bgp_path_has_l3vpn_labels(pi))
-		return bgp_isvalid_nexthop_for_l3vpn(bnc, pi);
-	else if (safi == SAFI_MPLS_VPN && pi &&
-		 pi->sub_type != BGP_ROUTE_IMPORTED)
-		/* avoid not redistributing mpls vpn routes */
-		return 1;
-	else
-		/* mpls-vpn routes with BGP_ROUTE_IMPORTED subtype */
-		return (bgp_isvalid_nexthop(bnc));
+	if (pi)
+		return bgp_path_nexthop_valid(bnc, pi, safi);
+	return bgp_isvalid_nexthop(bnc);
 }
 
 void bgp_delete_connected_nexthop(afi_t afi, struct peer *peer)
@@ -1595,28 +1609,18 @@ void evaluate_paths(struct bgp_nexthop_cache *bnc)
 		bool old_path_valid = false;
 		bool exported_again;
 
-		if (safi == SAFI_UNICAST && bgp_path_has_l3vpn_labels(path)) {
-			bnc_is_valid_nexthop = bgp_isvalid_nexthop_for_l3vpn(bnc, path);
-		} else if (safi == SAFI_MPLS_VPN && path->sub_type != BGP_ROUTE_IMPORTED) {
-			/* avoid not redistributing mpls vpn routes */
-			bnc_is_valid_nexthop = true;
-		} else {
-			/* mpls-vpn routes with BGP_ROUTE_IMPORTED subtype */
-			if (bgp_update_martian_nexthop(
-				    bnc->bgp, afi, safi, path->type,
-				    path->sub_type, path->attr, dest)) {
-				if (BGP_DEBUG(nht, NHT)) {
-					struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
+		if (bgp_path_nexthop_plain(path, safi) &&
+		    bgp_update_martian_nexthop(bnc->bgp, afi, safi, path->type, path->sub_type,
+					       path->attr, dest)) {
+			if (BGP_DEBUG(nht, NHT)) {
+				struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
 
-					zlog_debug(
-						"%s: prefix (%s:%u:%u)%pBD (vrf %s), ignoring path due to martian or self-next-hop",
-						__func__, dv.name, dv.id, dv.table_id, dest,
-						bgp_path->name);
-				}
-			} else
-				bnc_is_valid_nexthop =
-					bgp_isvalid_nexthop(bnc) ? true : false;
-		}
+				zlog_debug("%s: prefix (%s:%u:%u)%pBD (vrf %s), ignoring path due to martian or self-next-hop",
+					   __func__, dv.name, dv.id, dv.table_id, dest,
+					   bgp_path->name);
+			}
+		} else
+			bnc_is_valid_nexthop = bgp_path_nexthop_valid(bnc, path, safi);
 
 		if (BGP_DEBUG(nht, NHT)) {
 			struct bgp_debug_vrf dv = bgp_dest_debug_vrf(dest);
