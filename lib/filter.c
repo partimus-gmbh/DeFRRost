@@ -1017,27 +1017,11 @@ static void access_list_init_mac(void)
 }
 
 /* Access-list node. */
-static int config_write_access(struct vty *vty);
 static struct cmd_node access_node = {
 	.name = "ipv4 access list",
 	.node = ACCESS_NODE,
 	.prompt = "",
-	.config_write = config_write_access,
 };
-
-static int config_write_access(struct vty *vty)
-{
-	struct lyd_node *dnode;
-	int written = 0;
-
-	dnode = yang_dnode_get(running_config->dnode, "/frr-filter:lib");
-	if (dnode) {
-		nb_cli_show_dnode_cmds(vty, dnode, false);
-		written = 1;
-	}
-
-	return written;
-}
 
 static void access_list_reset_ipv4(void)
 {
