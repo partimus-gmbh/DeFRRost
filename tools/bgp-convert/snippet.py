@@ -548,11 +548,13 @@ def _canonical(words):
 ENTRY = object()
 
 
-def flatten(doc):
+def flatten(doc, keys_of=None):
     """The nodes of a document: path -> value. A path is a tuple of
     (name, keys), keys None for a container or a leaf, a tuple of (leaf,
     value) for a list entry (whose value is ENTRY), (("." , value),) for a
-    value of a leaf-list."""
+    value of a leaf-list. keys_of: a list's name -> its key leaves, those
+    of the BGP and services modules when not given."""
+    keys_of = keys_of or _keys_of
     out = {}
 
     def walk(node, prefix):
@@ -564,7 +566,7 @@ def flatten(doc):
                 and value
                 and all(isinstance(v, dict) for v in value)
             ):
-                names = _keys_of(name)
+                names = keys_of(name)
                 for entry in value:
                     kt = tuple((k, entry[k]) for k in names)
                     path = prefix + ((name, kt),)
