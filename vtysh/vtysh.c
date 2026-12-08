@@ -1459,13 +1459,6 @@ static struct cmd_node nh_group_node = {
 	.prompt = "%s(config-nh-group)# ",
 };
 
-static struct cmd_node rmap_node = {
-	.name = "routemap",
-	.node = RMAP_NODE,
-	.parent_node = CONFIG_NODE,
-	.prompt = "%s(config-route-map)# ",
-};
-
 static struct cmd_node srv6_node = {
 	.name = "srv6",
 	.node = SRV6_NODE,
@@ -5525,7 +5518,6 @@ void vtysh_init_vty(void)
 	install_node(&pw_node);
 	install_node(&vrf_node);
 	install_node(&rpki_vrf_node);
-	install_node(&rmap_node);
 	install_node(&vty_node);
 	install_node(&srv6_node);
 	install_node(&srv6_sids_node);
