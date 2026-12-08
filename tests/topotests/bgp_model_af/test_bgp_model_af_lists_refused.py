@@ -47,7 +47,7 @@ from lib.mgmt_edit import config_loads_ok, edit_refused
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-BASE = "/frr-bgp:bgp/address-family/"
+BASE = BGP + "/address-family/"
 
 # the texts of bgpd/bgp_model.h
 LINK_LOCAL = "a link-local prefix cannot be originated"

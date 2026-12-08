@@ -23,7 +23,10 @@ from lib.topogen import Topogen
 R1 = "192.0.2.1"
 R2 = "192.0.2.2"
 
-BGP = "/frr-bgp:bgp"
+# the BGP of l3vpn default, the instance of the default VRF
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+# the top of the model: the views and all-instances, never an instance
+TOP = "/frr-bgp:bgp"
 MODULE = "frr-bgp:bgp"
 
 # The texts of bgpd/bgp_model.h, behind the path of the node and ": ".
@@ -111,8 +114,13 @@ def backend(router, present=True):
 
 
 def commit(r1, data):
-    "Merge data below /frr-bgp:bgp of r1 and commit it: it must succeed."
+    "Merge data into r1's BGP of l3vpn default and commit it: it must succeed."
     edit_ok(r1, "merge", BGP, {MODULE: data})
+
+
+def commit_top(r1, data):
+    "Merge data (views, all-instances) into r1's /frr-bgp:bgp and commit it."
+    edit_ok(r1, "merge", TOP, {MODULE: data})
 
 
 def classic_peer(router, local_as):

@@ -57,7 +57,7 @@ PARAMS = {
     "max-suppress-time": 20,
 }
 REFUSED = (
-    "/frr-bgp:bgp/address-family/ipv4-unicast/dampening: "
+    BGP + "/address-family/ipv4-unicast/dampening: "
     "suppress-threshold 700 is below reuse-threshold 800"
 )
 
