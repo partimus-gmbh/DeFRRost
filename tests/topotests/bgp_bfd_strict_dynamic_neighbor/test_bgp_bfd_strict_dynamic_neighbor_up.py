@@ -47,7 +47,7 @@ def setup_module(mod):
     tgen.start_topology()
 
     for router in tgen.routers().values():
-        router.load_frr_config("frr_up.conf")
+        router.load_frr_config("frr_up.conf", extra_daemons=[("bgpd", "--model")])
 
     tgen.start_router()
 
