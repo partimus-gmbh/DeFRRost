@@ -39,7 +39,8 @@
  *   tenant, each naming the other as a source with its RD; its rules
  *   and its refusal in a view are test_bgp_model_vpn_rules.c's;
  * - l3vpn default: its AS needed, its families refused in a tenant, every
- *   walk over the l3vpns from default on, whatever the order of the list;
+ *   walk over the l3vpns from default on, then the tenants by name,
+ *   whatever order the input writes them in;
  * - the kind of an instance node and the xpath of an instance
  *   (bgp_model_instance_xpath()) round-trip.
  *
@@ -1214,7 +1215,11 @@ static void tenant_family_cases(void)
 			   AF("\"ipv4-unicast\":{\"redistribute-table-direct\":[{\"table-id\":2000}]}")));
 }
 
-/* The l3vpns BLUE (VRF b1), default and zz in the order the strings give them. */
+/*
+ * The l3vpns BLUE (VRF b1), default and zz, written in the order the
+ * strings give them. The l3vpn list is not ordered-by user: libyang keeps
+ * it sorted by name, so every tree of them has BLUE, default, zz.
+ */
 #define L3VPN_BLUE(body)    "{\"name\":\"BLUE\",\"vrf\":\"b1\",\"frr-bgp:bgp\":{" body "}}"
 #define L3VPN_DEFAULT(body) "{\"name\":\"default\",\"frr-bgp:bgp\":{" body "}}"
 #define L3VPN_ZZ(body)	    "{\"name\":\"zz\",\"frr-bgp:bgp\":{" body "}}"
@@ -1241,8 +1246,8 @@ static void walk_names(const char *json, char *names, size_t size)
 /*
  * The BGP of l3vpn default: it runs with an AS of its own, the families
  * of default only are refused in every other l3vpn, and every walk over
- * the l3vpns takes default first wherever the list has it, and the others
- * in the order of the tree.
+ * the l3vpns takes default first, although the tree has BLUE before it,
+ * then the others by name, whatever order the input writes them in.
  */
 static void l3vpn_default_cases(void)
 {
@@ -1286,31 +1291,28 @@ static void l3vpn_default_cases(void)
 		   names, sizeof(names));
 	printf("walk of BLUE, default, zz: %s\n", names);
 	check("default: the walk takes default first before BLUE and zz",
-	      !strncmp(names, "default ", strlen("default ")) && strstr(names, "BLUE ") &&
-		      strstr(names, "zz "));
+	      !strcmp(names, "default BLUE zz "));
 	walk_names(L3VPNS(L3VPN_ZZ(TENANT_AS), L3VPN_BLUE(TENANT_AS), L3VPN_DEFAULT(TENANT_AS)),
 		   names, sizeof(names));
 	printf("walk of zz, BLUE, default: %s\n", names);
-	check("default: the walk takes default first behind zz and BLUE",
-	      !strncmp(names, "default ", strlen("default ")) && strstr(names, "BLUE ") &&
-		      strstr(names, "zz "));
+	check("default: the walk takes default first and the tenants by name, zz and BLUE written first",
+	      !strcmp(names, "default BLUE zz "));
 	walk_names(L3VPNS(L3VPN_ZZ(TENANT_AS), L3VPN_BLUE(TENANT_AS), "{\"name\":\"default\"}"),
 		   names, sizeof(names));
-	check("default: the walk has no default without its BGP",
-	      !strstr(names, "default") && strstr(names, "BLUE ") && strstr(names, "zz "));
+	check("default: the walk has no default without its BGP", !strcmp(names, "BLUE zz "));
 
-	/* a refusal across instances names default first, wherever the list has it */
-	refused("default: one export RD in BLUE and default, BLUE first in the list",
+	/* a refusal across instances names default first, BLUE before it in the tree or not */
+	refused("default: one export RD in BLUE and default, BLUE before default in the tree",
 		L3VPNS(L3VPN_BLUE(TENANT_AS "," EXPORT_RD), L3VPN_DEFAULT(TENANT_AS "," EXPORT_RD),
 		       L3VPN_ZZ(TENANT_AS)),
 		"export-route-distinguisher as2 65001:9 is in l3vpn default and in l3vpn BLUE: " BGP_MODEL_VPN_SHARED_RD);
-	refused("default: one export RD in zz and default, default last in the list",
+	refused("default: one export RD in zz and default, default written last",
 		L3VPNS(L3VPN_ZZ(TENANT_AS "," EXPORT_RD), L3VPN_BLUE(TENANT_AS),
 		       L3VPN_DEFAULT(TENANT_AS "," EXPORT_RD)),
 		"export-route-distinguisher as2 65001:9 is in l3vpn default and in l3vpn zz: " BGP_MODEL_VPN_SHARED_RD);
-	/* a tenant's leaking needs default's AS, read wherever default is in the list */
-	accepted("default: a tenant leaks with l3vpn default behind it in the list",
-		 L3VPNS(L3VPN_ZZ(EXPORT_RD), L3VPN_BLUE(TENANT_AS), L3VPN_DEFAULT(TENANT_AS)));
+	/* a tenant's leaking needs default's AS, read although default is behind it in the tree */
+	accepted("default: a tenant leaks with l3vpn default behind it in the tree",
+		 L3VPNS(L3VPN_ZZ(TENANT_AS), L3VPN_BLUE(EXPORT_RD), L3VPN_DEFAULT(TENANT_AS)));
 }
 
 /* Whether the xpath of kind and name in tree is the one of node, and node's kind is kind. */
