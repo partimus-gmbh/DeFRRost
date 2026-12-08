@@ -1235,10 +1235,13 @@ class TopoRouter(TopoGear):
     def vtysh_json(self, command, daemon=None):
         """
         The JSON object a show command prints, parsed. None where the
-        command printed nothing that parses as one JSON object: the show
-        failed, its daemon did not answer, or it printed text. A check that
-        something is absent reads None as "no answer", where
-        vtysh_cmd(..., isjson=True) answers {} and the absence holds.
+        command printed nothing that parses as one JSON object (the show
+        failed, its daemon did not answer, or it printed text such as a
+        "%" refusal) and where the object carries a top-level "warning"
+        key, the form in which a JSON show reports that it could not look
+        (no such instance, no such peer). A check that something is absent
+        reads None as "no answer", where vtysh_cmd(..., isjson=True)
+        answers {} and the absence holds.
         """
         output = self.vtysh_cmd(command, daemon=daemon)
         try:
@@ -1252,7 +1255,14 @@ class TopoRouter(TopoGear):
                 str(error),
             )
             return None
-        return out if isinstance(out, dict) else None
+        if not isinstance(out, dict):
+            return None
+        if "warning" in out:
+            logger.warning(
+                "vtysh_json: %s: %s: refused: %s", self.name, command, out["warning"]
+            )
+            return None
+        return out
 
     def vtysh_multicmd(self, commands, pretty_output=True, daemon=None, raises=False):
         """
