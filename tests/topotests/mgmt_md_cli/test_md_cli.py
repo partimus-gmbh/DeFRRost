@@ -436,9 +436,20 @@ def test_sessions_exclude(tgen):
     assert "% Another session is in the global mode" in res[2], res[2]
     assert "% Another session is in the exclusive mode" in res[6], res[6]
     assert "Read-only mode" in res[7] and "%" not in res[7], res[7]
-    # the terminal is gone: its edit is dropped, exclusive is free again
-    assert services(r1, "candidate") == EXPECTED
-    md_ok(r1, ["edit-config exclusive", "quit-config"])
+
+    # the terminal is gone: its edit is dropped, exclusive is free again,
+    # once mgmtd has handled the end of the terminal's connection
+    def released():
+        if services(r1, "candidate") != EXPECTED:
+            return "the candidate holds the terminal's edit"
+        status, out = vtysh_lines(
+            r1, ["/!md-cli", "edit-config exclusive", "quit-config"]
+        )
+        if status or rejections(out):
+            return "exclusive is not free (exit %s): %s" % (status, out)
+        return None
+
+    expect(released)
 
 
 def test_state(tgen):
