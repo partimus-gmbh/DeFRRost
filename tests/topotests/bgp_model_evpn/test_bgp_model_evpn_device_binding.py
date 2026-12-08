@@ -1523,6 +1523,53 @@ def test_l3vni_to_l2vni_binds_no_device_linked_elsewhere(tgen):
     expect(device_gone(r1, "vxfor3"), "vxfor3 deleted")
 
 
+def test_l2vni_tenant_follows_its_bridge_while_its_device_is_down(tgen):
+    """bd120 of RED on the VLAN-unaware bridge br120 in RED, which the port
+    d120 keeps up: L2VNI 120 has the SVI br120 and the tenant RED.
+    vxlan120 down, br120 moved to BLUE: the tenant is BLUE."""
+    r1 = tgen.gears["r1"]
+    bd120 = {
+        MODULE: {
+            "l3vpn": [
+                {
+                    "name": "RED",
+                    "vpls": [
+                        {
+                            "name": "bd120",
+                            "domain": [{"name": "dc", "evpn": {"vni": 120}}],
+                        }
+                    ],
+                }
+            ]
+        }
+    }
+    declared = False
+    try:
+        add_bridge(r1, "br120", "RED")
+        r1.cmd_raises("ip link add d120 type dummy")
+        r1.cmd_raises("ip link set d120 master br120")
+        r1.cmd_raises("ip link set d120 up")
+        add_vxlan(r1, "vxlan120", 120, 4789, "br120")
+        edit_ok(r1, "merge", ROOT, bd120)
+        declared = True
+        expect(
+            lambda: check_vni120(r1, tenantVrf="RED", sviInterface="br120"),
+            "L2VNI 120 on br120 in RED",
+        )
+        r1.cmd_raises("ip link set vxlan120 down")
+        kernel_marker(r1, "markdown120")
+        r1.cmd_raises("ip link set br120 master BLUE")
+        kernel_marker(r1, "markmove120")
+        result = check_vni120(r1, tenantVrf="BLUE", sviInterface="br120")
+        assert result is None, result
+    finally:
+        for dev in ("vxlan120", "d120", "br120"):
+            del_link(r1, dev)
+        if declared:
+            edit_ok(r1, "remove", ROOT + "/l3vpn[name='RED']/vpls[name='bd120']")
+    expect(device_gone(r1, "vxlan120"), "vxlan120 deleted")
+
+
 def test_svi_back_in_its_vrf_takes_the_macvlan(tgen):
     """br4001 in BLUE, br4001-v0 (in RED) goes down and up meanwhile: it is
     no anycast MAC of an SVI in another VRF. br4001 back in RED: the L3VNI
