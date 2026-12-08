@@ -832,6 +832,9 @@ def _host_router_flag_after_kernel_delete(tgen, leaf1, leaf2, dev):
     expect(check_first_sends, leaf1, log_since, True)
     proxy_r = wire.ND_ROUTER | wire.ND_OVERRIDE | wire.ND_PROXY
     expect(check_first_proxy_routes, "leaf1", since, proxy_r)
+    # a new session would announce every route again: its first is no first
+    kept = peer["exabgp"].check_session_kept(LEAF_ADDR["leaf1"], since)
+    assert kept is None, kept
     expect(check_hm_routers, leaf1, True)
     state["hm"] = {"leaf1": True, "leaf2": False}
     state["hm_router"] = {"leaf1", "leaf2"}
