@@ -47,6 +47,17 @@ uv pip install --python /opt/exabgp6/bin/python --no-deps \
 	"$B/exabgp-dd95677b7ecc2f2818227b858439a13240cc9ca2.tar.gz"
 rm -rf /tmp/uv-cache
 
+# The three MIBs the Dockerfile takes from frr-mibs over the ones
+# snmp-mibs-downloader installs. The iana and ietf directories below
+# /usr/share/snmp/mibs link to /var/lib/mibs.
+mkdir -p /tmp/frr-mibs
+tar xzf "$B/frr-mibs-6b3a86c53255f76161b13fbcd3979776c90e1e32.tar.gz" \
+	-C /tmp/frr-mibs --strip-components=1
+install -m 644 /tmp/frr-mibs/iana/IANA-IPPM-METRICS-REGISTRY-MIB /usr/share/snmp/mibs/iana/
+install -m 644 /tmp/frr-mibs/ietf/SNMPv2-PDU /tmp/frr-mibs/ietf/IPATM-IPMC-MIB \
+	/usr/share/snmp/mibs/ietf/
+rm -rf /tmp/frr-mibs
+
 # Users and core dump limits as in the Dockerfile
 groupadd -r -g 92 frr
 groupadd -r -g 85 frrvty
