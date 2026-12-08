@@ -193,6 +193,12 @@ def _by_key(nodes, leaf, value):
     return next((n for n in nodes if n.get(leaf) == value), None)
 
 
+def _other_rules(nodes, leaf, identity):
+    """The clauses of nodes whose classic rule is not that of identity."""
+    rule = policy.classic_rule(identity)
+    return [n for n in nodes if policy.classic_rule(n[leaf]) != rule]
+
+
 class State:
     """The policy of one router as model data."""
 
@@ -289,9 +295,7 @@ class State:
         for name, leaf in (("match-condition", "condition"), ("set-action", "action")):
             for node in new.get(name, []):
                 nodes = data.setdefault(name, [])
-                old = _by_key(nodes, leaf, node[leaf])
-                if old is not None:
-                    nodes.remove(old)
+                nodes[:] = _other_rules(nodes, leaf, node[leaf])
                 nodes.append(node)
 
     # -------------------------------------------------------- no forms
@@ -366,11 +370,12 @@ class State:
         if found is None:
             raise snippet.Refused(text, NO_RULE)
         name, leaf, value = found
-        old = _by_key(data.get(name, []), leaf, value)
-        if old is None:
+        nodes = data.get(name, [])
+        left = _other_rules(nodes, leaf, value)
+        if len(left) == len(nodes):
             notes.append("%s: nothing to undo" % text)
             return
-        data[name].remove(old)
+        data[name] = left
 
 
 # The values tried after a no form of a match or set line without its
