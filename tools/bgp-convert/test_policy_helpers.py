@@ -3,12 +3,12 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 """
 The policy helpers of the topotest library against the converter: the
-classic lines create_prefix_lists(), create_route_maps() and
-create_bgp_community_lists() (tests/topotests/lib/common_config.py) write
-for an input in build mode, read by the converter's policy reader, must be
-the model data lib/policy_model.py builds for the same input. Every
-document it builds validates with yanglint against yang/. No FRR, no
-daemon.
+classic lines create_prefix_lists() and create_route_maps() wrote
+(helper_lines.py) and create_bgp_community_lists() writes for a classic
+bgpd (tests/topotests/lib/common_config.py) for an input in build mode,
+read by the converter's policy reader, must be the model data
+lib/policy_model.py builds for the same input. Every document it builds
+validates with yanglint against yang/. No FRR, no daemon.
 
     python3 -m pytest -q tools/bgp-convert/test_policy_helpers.py
 
@@ -34,14 +34,16 @@ TOPOTESTS = os.path.join(HERE, "..", "..", "tests", "topotests")
 sys.path.insert(0, TOPOTESTS)
 YANG = os.path.join(HERE, "..", "..", "yang")
 
+import helper_lines  # noqa: E402
 import policy  # noqa: E402
 from lib import common_config, policy_model  # noqa: E402
 
-# The helpers in the order build_config_from_json() calls them.
+# The classic lines of the helpers in the order build_config_from_json()
+# calls them.
 HELPERS = [
-    ("prefix_lists", common_config.create_prefix_lists),
+    ("prefix_lists", helper_lines.create_prefix_lists),
     ("bgp_community_lists", common_config.create_bgp_community_lists),
-    ("route_maps", common_config.create_route_maps),
+    ("route_maps", helper_lines.create_route_maps),
 ]
 
 MODULES = [

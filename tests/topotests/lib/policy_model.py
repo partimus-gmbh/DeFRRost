@@ -8,10 +8,10 @@ create_bgp_community_lists() (lib/common_config.py) as the data of
 mgmtd's modules: frr-filter, frr-route-map with its augments and
 frr-bgp-policy.
 
-Each helper call that asks for it (model=True) becomes one native edit
-per router: the helper's module as mgmtd runs it, changed as the classic
-commands of the same input change it, replaced in one commit. The classic
-meaning is kept where a merge would differ from it:
+Each helper call becomes one native edit per router: the helper's module
+as mgmtd runs it, changed as the classic commands of the same input
+changed it, replaced in one commit. The classic meaning is kept where a
+merge would differ from it:
 
 - a prefix-list entry given again replaces the old one (ge and le that
   are no longer given go), a route-map entry given again gains clauses;
@@ -28,7 +28,8 @@ of the router, which sends them before the classic text.
 
 An input the model does not build raises Refused: the helper returns its
 text. tools/bgp-convert/test_policy_helpers.py holds this module against
-the classic lines of the helpers, read by the converter.
+the classic lines the helpers wrote (tools/bgp-convert/helper_lines.py),
+read by the converter.
 """
 
 import ipaddress
