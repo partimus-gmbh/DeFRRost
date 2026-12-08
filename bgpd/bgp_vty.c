@@ -67,6 +67,7 @@
 #include "bgpd/bgp_vty.h"
 #include "bgpd/bgp_clear.h"
 #include "bgpd/bgp_membership.h"
+#include "bgpd/bgp_listen_range.h"
 #include "bgpd/bgp_mpath.h"
 #include "bgpd/bgp_packet.h"
 #include "bgpd/bgp_updgrp.h"
@@ -4271,25 +4272,16 @@ DEFUN (no_bgp_listen_range,
 
 void bgp_config_write_listen(struct vty *vty, struct bgp *bgp)
 {
-	struct peer_group *group;
-	struct listnode *node, *nnode, *rnode, *nrnode;
-	struct prefix *range;
-	afi_t afi;
+	struct listnode *node;
+	struct bgp_listen_range *range;
 
 	if (bgp->dynamic_neighbors_limit != BGP_DYNAMIC_NEIGHBORS_LIMIT_DEFAULT)
 		vty_out(vty, " bgp listen limit %d\n",
 			bgp->dynamic_neighbors_limit);
 
-	for (ALL_LIST_ELEMENTS(bgp->group, node, nnode, group)) {
-		for (afi = AFI_IP; afi < AFI_MAX; afi++) {
-			for (ALL_LIST_ELEMENTS(group->listen_range[afi], rnode,
-					       nrnode, range)) {
-				vty_out(vty,
-					" bgp listen range %pFX peer-group %s\n",
-					range, group->name);
-			}
-		}
-	}
+	for (BGP_LISTEN_RANGES(bgp, node, range))
+		vty_out(vty, " bgp listen range %pFX peer-group %s\n", &range->prefix,
+			range->group);
 }
 
 
@@ -10728,10 +10720,8 @@ static inline void calc_peers_cfgd_estbd(struct bgp *bgp, int *peers_cfgd,
 static void print_bgp_vrfs_listen_range(struct vty *vty, struct bgp *bgp,
 				      json_object *json)
 {
-	afi_t afi;
-	struct prefix *range;
-	struct peer_group *group;
-	struct listnode *node, *nnode, *rnode, *nrnode;
+	struct bgp_listen_range *range;
+	struct listnode *node;
 
 	/* listen range and limit for dynamic BGP neighbors info */
 	if (json) {
@@ -10742,32 +10732,20 @@ static void print_bgp_vrfs_listen_range(struct vty *vty, struct bgp *bgp,
 		json_object *json_listen_range = NULL, *json_listen_range_list = NULL;
 
 		json_listen_range_list = json_object_new_object();
-		for (ALL_LIST_ELEMENTS(bgp->group, node, nnode, group)) {
-			for (afi = AFI_IP; afi < AFI_MAX; afi++) {
-				for (ALL_LIST_ELEMENTS(group->listen_range[afi], rnode, nrnode,
-						       range)) {
-					json_listen_range = json_object_new_object();
-					json_object_string_add(json_listen_range, "peerGroup",
-							       group->name);
-					json_object_object_addf(json_listen_range_list,
-								json_listen_range, "%pFX", range);
-				}
-			}
+		for (BGP_LISTEN_RANGES(bgp, node, range)) {
+			json_listen_range = json_object_new_object();
+			json_object_string_add(json_listen_range, "peerGroup", range->group);
+			json_object_object_addf(json_listen_range_list, json_listen_range, "%pFX",
+						&range->prefix);
 		}
 		json_object_object_add(json, "dynamicNeighListen", json_listen_range_list);
 	} else {
 		if (bgp->dynamic_neighbors_limit != BGP_DYNAMIC_NEIGHBORS_LIMIT_DEFAULT)
 			vty_out(vty, "BGP Listen Limit: %d\n", bgp->dynamic_neighbors_limit);
 
-		for (ALL_LIST_ELEMENTS(bgp->group, node, nnode, group)) {
-			for (afi = AFI_IP; afi < AFI_MAX; afi++) {
-				for (ALL_LIST_ELEMENTS(group->listen_range[afi], rnode, nrnode,
-						       range)) {
-					vty_out(vty, "BGP Listen Range %pFX peer-group %s\n",
-						range, group->name);
-				}
-			}
-		}
+		for (BGP_LISTEN_RANGES(bgp, node, range))
+			vty_out(vty, "BGP Listen Range %pFX peer-group %s\n", &range->prefix,
+				range->group);
 	}
 }
 
@@ -15056,6 +15034,17 @@ static void bgp_show_peer_interfaces_away(struct vty *vty, const struct peer *p,
 		json_object_object_add(json_neigh, "interfacesNotInVrf", json_away);
 }
 
+/* The listen range of its group that took the dynamic neighbor p, or NULL. */
+static const struct bgp_listen_range *bgp_show_neighbor_range(struct peer *p)
+{
+	const char *group = peer_group_name(p);
+	struct prefix prefix;
+
+	if (!group || !sockunion2hostprefix(&p->connection->su, &prefix))
+		return NULL;
+	return bgp_listen_range_lookup_group(p->bgp, group, &prefix);
+}
+
 static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bool use_json,
 			  json_object *json)
 {
@@ -15387,39 +15376,25 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 		if (use_json) {
 			json_object_string_add(json_neigh, "peerGroup", peer_group_name(p));
 
-			/* a dynamic neighbor is always in a bgpd peer-group */
-			if (dn_flag[0] && p->group) {
-				struct prefix prefix, *range = NULL;
+			if (dn_flag[0]) {
+				const struct bgp_listen_range *range;
 
-				if (sockunion2hostprefix(&p->connection->su,
-							 &prefix))
-					range = peer_group_lookup_dynamic_neighbor_range(
-						p->group, &prefix);
-
-				if (range) {
-					json_object_string_addf(
-						json_neigh,
-						"peerSubnetRangeGroup", "%pFX",
-						range);
-				}
+				range = bgp_show_neighbor_range(p);
+				if (range)
+					json_object_string_addf(json_neigh, "peerSubnetRangeGroup",
+								"%pFX", &range->prefix);
 			}
 		} else {
 			vty_out(vty, " Member of peer-group %s for session parameters\n",
 				peer_group_name(p));
 
-			if (dn_flag[0] && p->group) {
-				struct prefix prefix, *range = NULL;
+			if (dn_flag[0]) {
+				const struct bgp_listen_range *range;
 
-				if (sockunion2hostprefix(&p->connection->su,
-							 &prefix))
-					range = peer_group_lookup_dynamic_neighbor_range(
-						p->group, &prefix);
-
-				if (range) {
-					vty_out(vty,
-						" Belongs to the subnet range group: %pFX\n",
-						range);
-				}
+				range = bgp_show_neighbor_range(p);
+				if (range)
+					vty_out(vty, " Belongs to the subnet range group: %pFX\n",
+						&range->prefix);
 			}
 		}
 	}
@@ -18051,21 +18026,63 @@ static void bgp_show_peer_group_members(struct vty *vty, struct list *members,
 	}
 }
 
+/*
+ * The listen ranges of the group named group of bgp (bgp_listen_range.h),
+ * per address family: into json_peer_group as "dynamicRanges", or printed.
+ */
+static void bgp_show_group_ranges(struct vty *vty, const struct bgp *bgp, const char *group,
+				  json_object *json_peer_group)
+{
+	struct listnode *node;
+	struct bgp_listen_range *range;
+	unsigned int lr_count;
+	afi_t afi;
+	json_object *json_dynamic = NULL;
+	json_object *json_dynamic_af;
+	json_object *json_ranges = NULL;
+
+	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
+		lr_count = bgp_listen_range_count(bgp, group, afi);
+		if (!lr_count)
+			continue;
+
+		if (json_peer_group) {
+			if (!json_dynamic)
+				json_dynamic = json_object_new_object();
+			json_dynamic_af = json_object_new_object();
+			json_ranges = json_object_new_array();
+			json_object_int_add(json_dynamic_af, "count", lr_count);
+			json_object_object_add(json_dynamic_af, "ranges", json_ranges);
+			json_object_object_add(json_dynamic, afi2str(afi), json_dynamic_af);
+		} else {
+			vty_out(vty, "  %u %s listen range(s)\n", lr_count, afi2str(afi));
+		}
+
+		for (BGP_LISTEN_RANGES(bgp, node, range)) {
+			if (strcmp(range->group, group) || family2afi(range->prefix.family) != afi)
+				continue;
+			if (json_peer_group)
+				json_object_array_add(json_ranges,
+						      json_object_new_stringf("%pFX",
+									      &range->prefix));
+			else
+				vty_out(vty, "    %pFX\n", &range->prefix);
+		}
+	}
+
+	if (json_dynamic)
+		json_object_object_add(json_peer_group, "dynamicRanges", json_dynamic);
+}
+
 static int bgp_show_one_peer_group(struct vty *vty, struct peer_group *group,
 				   json_object *json)
 {
-	struct listnode *node, *nnode;
-	struct prefix *range;
 	struct peer *conf;
 	afi_t afi;
 	safi_t safi;
-	int lr_count;
 	bool af_cfgd = false;
 	json_object *json_peer_group = NULL;
 	json_object *json_peer_group_afc = NULL;
-	json_object *json_peer_group_dynamic = NULL;
-	json_object *json_peer_group_dynamic_af = NULL;
-	json_object *json_peer_group_ranges = NULL;
 
 	conf = group->conf;
 
@@ -18146,57 +18163,7 @@ static int bgp_show_one_peer_group(struct vty *vty, struct peer_group *group,
 			vty_out(vty, "\n");
 	}
 
-	/* Display listen ranges (for dynamic neighbors), if any */
-	for (afi = AFI_IP; afi < AFI_MAX; afi++) {
-		lr_count = listcount(group->listen_range[afi]);
-		if (lr_count) {
-			if (json) {
-				if (!json_peer_group_dynamic)
-					json_peer_group_dynamic =
-						json_object_new_object();
-
-				json_peer_group_dynamic_af =
-					json_object_new_object();
-				json_peer_group_ranges =
-					json_object_new_array();
-				json_object_int_add(json_peer_group_dynamic_af,
-						    "count", lr_count);
-			} else {
-				vty_out(vty, "  %d %s listen range(s)\n",
-					lr_count, afi2str(afi));
-			}
-
-			for (ALL_LIST_ELEMENTS(group->listen_range[afi], node,
-					       nnode, range)) {
-				if (json) {
-					char buf[BUFSIZ];
-
-					snprintfrr(buf, sizeof(buf), "%pFX",
-						   range);
-
-					json_object_array_add(
-						json_peer_group_ranges,
-						json_object_new_string(buf));
-				} else {
-					vty_out(vty, "    %pFX\n", range);
-				}
-			}
-
-			if (json) {
-				json_object_object_add(
-					json_peer_group_dynamic_af, "ranges",
-					json_peer_group_ranges);
-
-				json_object_object_add(
-					json_peer_group_dynamic, afi2str(afi),
-					json_peer_group_dynamic_af);
-			}
-		}
-	}
-
-	if (json_peer_group_dynamic)
-		json_object_object_add(json_peer_group, "dynamicRanges",
-				       json_peer_group_dynamic);
+	bgp_show_group_ranges(vty, group->bgp, group->name, json_peer_group);
 
 	bgp_show_peer_group_members(vty, group->peer, json_peer_group);
 

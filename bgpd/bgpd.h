@@ -669,10 +669,13 @@ struct bgp {
 	/* The logical peer-groups of the model (struct bgp_membership), by name. */
 	struct list *memberships;
 
+	/* The listen ranges (struct bgp_listen_range, bgp_listen_range.h) */
+	struct list *listen_ranges;
+
 	/* The maximum number of BGP dynamic neighbors that can be created */
 	int dynamic_neighbors_limit;
 
-	/* The current number of BGP dynamic neighbors */
+	/* The current number of BGP dynamic neighbors (bgp_listen_range.h) */
 	int dynamic_neighbors_count;
 
 	struct hash *update_groups[BGP_AF_MAX];
@@ -1331,9 +1334,6 @@ struct peer_group {
 
 	/* Peer-group client list. */
 	struct list *peer;
-
-	/** Dynamic neighbor listening ranges */
-	struct list *listen_range[AFI_MAX];
 
 	/* Peer-group config */
 	struct peer *conf;
@@ -2953,14 +2953,8 @@ extern struct peer *peer_lookup_dynamic_shared(struct bgp *bgp, union sockunion 
 extern int peer_group_listen_range_del(struct peer_group *group, struct prefix *range);
 extern struct peer_group *peer_group_lookup(struct bgp *bgp, const char *name);
 extern struct peer_group *peer_group_get(struct bgp *bgp, const char *name);
-extern struct peer *peer_create_bind_dynamic_neighbor(struct bgp *bgp,
-						      union sockunion *su,
+extern struct peer *peer_create_bind_dynamic_neighbor(struct bgp *bgp, union sockunion *su,
 						      struct peer_group *group);
-extern struct prefix *peer_group_lookup_dynamic_neighbor_range(struct peer_group *group,
-							       struct prefix *prefix);
-extern struct peer_group *peer_group_lookup_dynamic_neighbor(struct bgp *bgp,
-							     struct prefix *prefix,
-							     struct prefix **listen_range);
 extern struct peer *peer_lookup_dynamic_neighbor(struct bgp *bgp,
 						 union sockunion *su);
 
