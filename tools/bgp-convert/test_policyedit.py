@@ -611,3 +611,21 @@ def test_a_no_form_of_a_list_whose_value_the_reader_cannot_read_refuses():
 
 def test_a_no_form_of_a_list_that_is_not_there_changes_nothing():
     assert apply("no ip prefix-list NONE\nno access-list B seq 5\n", LISTS_START) == []
+
+
+def test_an_extended_community_list_and_an_alias_at_run_time():
+    ((_, _, value),) = apply(
+        "bgp extcommunity-list standard E seq 5 permit rt 65001:1\n"
+        "bgp community alias 65001:1 one\n"
+    )
+    doc = value[policy.BGP_POLICY]
+    assert doc["extended-community-list"][0]["entry"][0]["route-target"] == {
+        "as2": [{"global-admin": 65001, "local-admin": 1}]
+    }
+    assert doc["community-alias"] == [
+        {"global-admin": 65001, "local-admin": 1, "alias": "one"}
+    ]
+    start = "bgp extcommunity-list standard E seq 5 permit rt 65001:1\n"
+    assert [e[:2] for e in apply("no bgp extcommunity-list E\n", start)] == [
+        ("delete", "/frr-bgp-policy:bgp-policy/extended-community-list[name='E']")
+    ]
