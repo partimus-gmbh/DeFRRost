@@ -351,6 +351,54 @@ enum {
 	BMP_STATS_FRR_NH_INVALID        = 65531,
 };
 
+/*
+ * The configuration of BMP: the setters the classic commands use. A sweep ends every object of its kind that
+ * keep does not keep.
+ */
+#define BMP_MIRROR_UNLIMITED (~0UL)
+extern void bmp_mirror_limit_set(struct bgp *bgp, size_t limit);
+extern size_t bmp_mirror_limit(struct bgp *bgp);
+
+extern struct bmp_targets *bmp_targets_find1(struct bgp *bgp, const char *name);
+extern struct bmp_targets *bmp_targets_get(struct bgp *bgp, const char *name);
+extern void bmp_targets_put(struct bmp_targets *bt);
+extern void bmp_targets_sweep(struct bgp *bgp, bool (*keep)(const char *name, void *arg),
+			      void *arg);
+
+extern void bmp_targets_acl_set(struct bmp_targets *bt, bool ipv6, const char *name);
+/* false, and nothing set, for a text longer than an Initiation message takes */
+extern bool bmp_targets_initiation_set(struct bmp_targets *bt, bool sysname, const char *text);
+/* 0: no Statistics Reports */
+extern void bmp_targets_stats_set(struct bmp_targets *bt, uint32_t msec);
+extern void bmp_targets_stats_experimental_set(struct bmp_targets *bt, bool on);
+/* flag: one of BMP_MON_* */
+extern void bmp_targets_monitor_set(struct bmp_targets *bt, afi_t afi, safi_t safi, uint8_t flag,
+				    bool on);
+extern void bmp_targets_mirror_set(struct bmp_targets *bt, bool on);
+
+/* name: of the instance, NULL for the default instance */
+extern void bmp_targets_import_set(struct bmp_targets *bt, const char *name);
+extern bool bmp_targets_import_unset(struct bmp_targets *bt, const char *name);
+extern void bmp_targets_imports_sweep(struct bmp_targets *bt,
+				      bool (*keep)(const char *name, void *arg), void *arg);
+
+extern void bmp_targets_listener_set(struct bmp_targets *bt, const union sockunion *su, int port);
+extern bool bmp_targets_listener_unset(struct bmp_targets *bt, const union sockunion *su, int port);
+extern void bmp_targets_listeners_sweep(struct bmp_targets *bt,
+					bool (*keep)(const union sockunion *su, int port,
+						     void *arg),
+					void *arg);
+
+extern struct bmp_active *bmp_active_find(struct bmp_targets *bt, const char *hostname, int port);
+extern struct bmp_active *bmp_active_get(struct bmp_targets *bt, const char *hostname, int port);
+/* the retries and the source interface of a station, then its connect is set up anew */
+extern void bmp_active_config_set(struct bmp_active *ba, unsigned int minretry,
+				  unsigned int maxretry, const char *ifsrc);
+extern void bmp_active_put(struct bmp_active *ba);
+extern void bmp_targets_actives_sweep(struct bmp_targets *bt,
+				      bool (*keep)(const char *hostname, int port, void *arg),
+				      void *arg);
+
 DECLARE_MGROUP(BMP);
 
 #endif /*_BGP_BMP_H_*/
