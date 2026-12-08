@@ -1065,13 +1065,6 @@ static void bgp_graceful_deferral_timer_expire(struct event *event)
 			zlog_debug("%s: Triggering GR deferral completion from timer expiry for %s",
 				   bgp->name_pretty, get_afi_safi_str(afi, safi, false));
 		bgp_process_gr_deferral_complete(bgp, afi, safi);
-		/*
-		 * The end of the EVPN wait releases the imports it deferred,
-		 * as the deferred path selection does when EVPN routes are
-		 * left to select
-		 */
-		if (afi == AFI_L2VPN && safi == SAFI_EVPN)
-			bgp_evpn_handle_deferred_bestpath_for_vrfs();
 		return;
 	}
 
@@ -2029,8 +2022,12 @@ static void bgp_gr_process_peer_up_include(struct bgp *bgp, struct peer *peer)
 		} else {
 			SET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_GR_WAIT_EOR);
 			gr_info = &(bgp->gr_info[afi][safi]);
+			/*
+			 * A family that ended its wait before it opened one
+			 * (no peer that negotiated it was up) opens it now.
+			 */
 			if (!event_is_scheduled(gr_info->t_select_deferral) &&
-			    !gr_info->select_defer_over)
+			    (!gr_info->select_defer_over || !gr_info->af_enabled))
 				bgp_start_deferral_timer(bgp, afi, safi, gr_info);
 		}
 	}

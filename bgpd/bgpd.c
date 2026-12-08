@@ -10668,7 +10668,7 @@ static int peer_unshut_after_cfg(struct bgp *bgp)
 	/*
 	 * If BGP is restarting gracefully, if the mode is GLOBAL_GR
 	 * and if there are no BGP peers configured/all peers are admin down,
-	 * then send the UPDATE_PENDING and UPDATE_COMPLETE to zebra.
+	 * then no table has a peer to wait for.
 	 */
 	if (all_peers_are_admin_down) {
 		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
@@ -10677,15 +10677,7 @@ static int peer_unshut_after_cfg(struct bgp *bgp)
 
 		/* Send GR capability to zebra for this VRF */
 		bgp_zebra_send_capabilities(bgp, false);
-
-		afi_t afi;
-		safi_t safi;
-
-		FOREACH_AFI_SAFI_GR (afi, safi) {
-			/* Inform zebra */
-			bgp_zebra_update(bgp, afi, safi, ZEBRA_CLIENT_ROUTE_UPDATE_PENDING);
-			bgp_zebra_update(bgp, afi, safi, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
-		}
+		bgp_gr_peerless_start(bgp);
 	} else {
 		/* start select-deferral-timer for all GR supported afi safi */
 		bgp_gr_start_all_deferral_timers(bgp);
