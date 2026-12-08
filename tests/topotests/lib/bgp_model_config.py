@@ -331,7 +331,9 @@ class _Instance:
 
     def tree(self):
         """The merge document's subtree of the instance."""
-        tree = {"autonomous-system": self.asn}
+        tree = {}
+        if self.asn is not None:
+            tree["autonomous-system"] = self.asn
         leaves = copy.deepcopy(self.leaves)
         if "router-id" in leaves:
             tree["router-id"] = leaves.pop("router-id")
@@ -439,11 +441,10 @@ class _Reader:
         self.instances = []
 
     def bgp(self, bgp_data):
-        if "local_as" not in bgp_data:
-            if self.build:
-                return
-            if not bgp_data.get("delete"):
-                raise NotBuilt("local_as", "an instance without local_as")
+        # without local_as a start skips the instance, as the classic
+        # helper does, and a change names the instance the router has
+        if "local_as" not in bgp_data and self.build:
+            return
         vrf = bgp_data.get("vrf")
         kind, name = ("vrf", vrf) if vrf and vrf != "default" else ("base", None)
         asn = bgp_data.get("local_as")
