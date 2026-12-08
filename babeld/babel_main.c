@@ -293,7 +293,6 @@ static FRR_NORETURN void babel_exit_properly(void)
 	debugf(BABEL_DEBUG_COMMON, "Done.");
 
 	vrf_terminate();
-	prefix_list_reset();
 	frr_fini();
 
 	exit(0);

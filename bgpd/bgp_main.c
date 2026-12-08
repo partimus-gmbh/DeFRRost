@@ -268,20 +268,10 @@ static FRR_NORETURN void bgp_exit(int status)
 	/* stop pthreads */
 	bgp_pthreads_finish();
 
-	/* reverse access_list_init */
-	access_list_add_hook(NULL);
-	access_list_delete_hook(NULL);
-	access_list_reset();
-
 	/* reverse bgp_filter_init */
 	as_list_add_hook(NULL);
 	as_list_delete_hook(NULL);
 	bgp_filter_reset();
-
-	/* reverse prefix_list_init */
-	prefix_list_add_hook(NULL);
-	prefix_list_delete_hook(NULL);
-	prefix_list_reset();
 
 	/* reverse community_list_init */
 	community_list_terminate(bgp_clist);

@@ -1155,3 +1155,10 @@ void access_list_reset(void)
 	access_list_reset_ipv6();
 	access_list_reset_mac();
 }
+
+void access_list_terminate(void)
+{
+	access_list_add_hook(NULL);
+	access_list_delete_hook(NULL);
+	access_list_reset();
+}

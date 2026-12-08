@@ -81,9 +81,6 @@ static FRR_NORETURN void sigterm_handler(void)
 
 	bfdd_zclient_terminate();
 
-	prefix_list_reset();
-	access_list_reset();
-
 	/* Terminate and free() FRR related memory. */
 	frr_fini();
 

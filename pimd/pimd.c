@@ -153,12 +153,6 @@ void pim_terminate(void)
 
 	bfd_protocol_integration_set_shutdown(true);
 
-	/* reverse prefix_list_init */
-	prefix_list_add_hook(NULL);
-	prefix_list_delete_hook(NULL);
-	prefix_list_reset();
-	access_list_reset();
-
 	pim_vxlan_terminate();
 	pim_vrf_terminate();
 
