@@ -846,6 +846,135 @@ static void built_cases(void)
 		  "/address-family/ipv4-unicast/conditional-advertisement/advertise-route-map");
 }
 
+/* the kinds of instance a binding of a family is in */
+#define IN_BASE	  0x1
+#define IN_VIEW	  0x2
+#define IN_TENANT 0x4
+#define IN_ALL	  (IN_BASE | IN_VIEW | IN_TENANT)
+
+/*
+ * A built binding of the family of an instance: its name in the texts of
+ * the cases, the family, its JSON in the family with %s for the name of
+ * its map, and the kinds of instance it is in.
+ */
+static const struct {
+	const char *name;
+	const char *family;
+	const char *json;
+	unsigned int kinds;
+} af_bindings[] = {
+	{ "the map of a network", "ipv4-unicast",
+	  "\"network\":[{\"prefix\":\"192.0.2.0/24\",\"route-map\":\"%s\"}]", IN_ALL },
+	{ "the map of a VPN network of an as2 RD", "ipv4-vpn",
+	  "\"network\":{\"rd-as2\":[{\"administrator\":65000,\"assigned-number\":7,"
+	  "\"prefix\":\"192.0.2.0/24\",\"label\":100,\"route-map\":\"%s\"}]}",
+	  IN_BASE },
+	{ "the map of a VPN network of an IPv4 RD", "ipv6-vpn",
+	  "\"network\":{\"rd-ipv4\":[{\"administrator\":\"192.0.2.1\",\"assigned-number\":7,"
+	  "\"prefix\":\"2001:db8::/64\",\"label\":100,\"route-map\":\"%s\"}]}",
+	  IN_BASE },
+	{ "the map of a VPN network of an as4 RD", "ipv4-vpn",
+	  "\"network\":{\"rd-as4\":[{\"administrator\":65000,\"assigned-number\":7,"
+	  "\"prefix\":\"192.0.2.0/24\",\"label\":100,\"route-map\":\"%s\"}]}",
+	  IN_BASE },
+};
+
+/* The family of an instance of kind with body, as parts. */
+static void af_parts(unsigned int kind, const char *family, const char *body, struct parts *parts,
+		     char *buf, size_t size)
+{
+	parts->bgp = parts->top = parts->l3vpns = NULL;
+	switch (kind) {
+	case IN_BASE:
+		snprintfrr(buf, size, ",\"address-family\":{\"%s\":{%s}}", family, body);
+		parts->bgp = buf;
+		break;
+	case IN_VIEW:
+		snprintfrr(buf, size,
+			   "\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010,"
+			   "\"address-family\":{\"%s\":{%s}}}]",
+			   family, body);
+		parts->top = buf;
+		break;
+	case IN_TENANT:
+		snprintfrr(buf, size,
+			   ",{\"name\":\"t1\",\"frr-bgp:bgp\":{\"autonomous-system\":65003,"
+			   "\"address-family\":{\"%s\":{%s}}}}",
+			   family, body);
+		parts->l3vpns = buf;
+		break;
+	}
+}
+
+/* libyang refuses the tree of parts: a binding names a map that is not in it. */
+static void map_missing(const char *name, const struct parts *parts)
+{
+	struct lyd_node *dnode = NULL;
+	char json[8192];
+	bool ok;
+
+	json_of(parts, json, sizeof(json));
+	ok = lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_STRICT,
+				LYD_VALIDATE_NO_STATE, &dnode) != LY_SUCCESS &&
+	     strstr(ly_last_errmsg(), "\"X\"");
+	if (!ok)
+		printf("taken, or refused with '%s'\n", ly_last_errmsg());
+	lyd_free_all(dnode);
+	check(name, ok);
+}
+
+/*
+ * Binding i of af_bindings[] is taken with the map M in each kind of
+ * instance it is in, with the map N in its place, and refused where it
+ * names a map the tree has not.
+ */
+static void af_binding_cases(size_t i)
+{
+	static const struct {
+		unsigned int kind;
+		const char *text;
+	} kinds[] = {
+		{ IN_BASE, "of l3vpn default" },
+		{ IN_VIEW, "of a view" },
+		{ IN_TENANT, "of a tenant" },
+	};
+	struct parts parts = {
+		.maps = M_PREFIX_P AND N_PREFIX_P,
+		.filter = PLIST("ipv4", "P"),
+	};
+	char body[1024], af[1536], name[256];
+	size_t k;
+
+	for (k = 0; k < array_size(kinds); k++) {
+		if (!(af_bindings[i].kinds & kinds[k].kind))
+			continue;
+		snprintfrr(body, sizeof(body), af_bindings[i].json, "M");
+		af_parts(kinds[k].kind, af_bindings[i].family, body, &parts, af, sizeof(af));
+		snprintfrr(name, sizeof(name), "built: %s %s", af_bindings[i].name, kinds[k].text);
+		taken(name, &parts);
+	}
+	snprintfrr(body, sizeof(body), af_bindings[i].json, "N");
+	af_parts(IN_BASE, af_bindings[i].family, body, &parts, af, sizeof(af));
+	if (!(af_bindings[i].kinds & IN_BASE))
+		af_parts(IN_TENANT, af_bindings[i].family, body, &parts, af, sizeof(af));
+	snprintfrr(name, sizeof(name), "built: %s changed to another map", af_bindings[i].name);
+	taken(name, &parts);
+	snprintfrr(body, sizeof(body), af_bindings[i].json, "X");
+	af_parts(af_bindings[i].kinds & IN_BASE ? IN_BASE : IN_TENANT, af_bindings[i].family, body,
+		 &parts, af, sizeof(af));
+	snprintfrr(name, sizeof(name), "built: %s naming a map not in the tree",
+		   af_bindings[i].name);
+	map_missing(name, &parts);
+}
+
+static void af_built_cases(void)
+{
+	size_t i;
+
+	for (i = 0; i < array_size(af_bindings); i++)
+		af_binding_cases(i);
+}
+
 /* bgpd applies a change of a map without a delay the model sets. */
 static void delay_cases(void)
 {
@@ -874,6 +1003,7 @@ int main(int argc, char **argv)
 	row_cases();
 	delete_cases();
 	built_cases();
+	af_built_cases();
 	delay_cases();
 
 	printf("end.\n");
