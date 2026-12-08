@@ -13,7 +13,9 @@
  * AS. The others keep their session. The sort before the OPEN follows the
  * configuration: internal is internal, so its route-reflector-client is
  * taken and its TTL is the one of an internal session, external is
- * external until a member opens it, auto is external until its OPEN.
+ * external until a member opens it, auto is external until its OPEN. A
+ * change of the confederation that changes the sort of a neighbor gives it
+ * the TTL of its new sort and keeps the new sort for it.
  *
  * The instance is AS 65001. The neighbors are made by the setter of
  * remote-as. An Established session is set by hand (the state of its
@@ -133,16 +135,18 @@ static void peer_remove(struct peer *peer)
 
 static void identifier_cases(void)
 {
-	struct peer *at_id, *member, *outside, *internal, *external;
+	struct peer *at_id, *at_new, *member, *outside, *internal, *external;
 
 	bgp_confederation_id_set(bgp, 64500, "64500");
 	bgp_confederation_peers_add(bgp, 65003, "65003");
 	at_id = neighbor_make("192.0.2.60", 64500, AS_SPECIFIED);
+	at_new = neighbor_make("192.0.2.65", 64510, AS_SPECIFIED);
 	member = neighbor_make("192.0.2.61", 65003, AS_SPECIFIED);
 	outside = neighbor_make("192.0.2.62", 65002, AS_SPECIFIED);
 	internal = neighbor_make("192.0.2.63", 0, AS_INTERNAL);
 	external = neighbor_make("192.0.2.64", 0, AS_EXTERNAL);
 	up(at_id, 64500);
+	up(at_new, 64510);
 	up(member, 65003);
 	up(outside, 65002);
 	up(internal, 65001);
@@ -151,9 +155,17 @@ static void identifier_cases(void)
 	begin();
 	due("the AS a neighbor at the identifier is sent", at_id->local_as, 64500);
 	due("its sort", peer_sort(at_id), BGP_PEER_IBGP);
+	due("its TTL", at_id->ttl, MAXTTL);
+	due("the sort of a neighbor at the new identifier", peer_sort(at_new), BGP_PEER_EBGP);
+	due("its TTL", at_new->ttl, BGP_DEFAULT_TTL);
 	bgp_confederation_id_set(bgp, 64510, "64510");
 	due("the AS it is sent now", at_id->local_as, 64510);
+	due("its sort kept now", at_id->sort, BGP_PEER_EBGP);
+	due("its TTL now", at_id->ttl, BGP_DEFAULT_TTL);
 	due("its sort now", peer_sort(at_id), BGP_PEER_EBGP);
+	due("the sort kept of the neighbor at the new identifier", at_new->sort, BGP_PEER_IBGP);
+	due("its TTL now", at_new->ttl, MAXTTL);
+	due("the neighbor at the new identifier reset", reset(at_new), true);
 	due("the neighbor at the old identifier reset", reset(at_id), true);
 	due("the neighbor outside reset", reset(outside), true);
 	due("the AS the neighbor outside is sent", outside->local_as, 64510);
@@ -199,6 +211,7 @@ static void identifier_cases(void)
 	end("identifier set: an external neighbor outside the confederation is reset");
 
 	peer_remove(at_id);
+	peer_remove(at_new);
 	peer_remove(member);
 	peer_remove(outside);
 	peer_remove(internal);
