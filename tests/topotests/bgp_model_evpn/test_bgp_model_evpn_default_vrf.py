@@ -25,6 +25,7 @@ default instance. r1's routes are read in r2's EVPN table and its default tables
 The tests run in order and each starts from the state the one before left.
 """
 
+import json
 import os
 import sys
 
@@ -982,6 +983,44 @@ def gw_ip_routes_at_r1(r1, gwip, via_gw):
     return check
 
 
+def strict_json(router, cmd):
+    "router's answer to cmd, which must be a JSON object."
+    out = router.vtysh_cmd(cmd)
+    try:
+        data = json.loads(out)
+    except ValueError as error:
+        raise AssertionError(
+            "%s: %s is no JSON (%s):\n%s" % (router.name, cmd, error, out)
+        )
+    assert isinstance(data, dict), "%s: %s answers %r" % (router.name, cmd, data)
+    return data
+
+
+def gw_ip_entries_at_r1(r1):
+    """A check: r1's next hop cache has two entries of GW_IP, each under a
+    key of its own in both forms of `show bgp nexthop json`: the ordinary
+    next hop under the address, valid and complete, and the gateway IP of
+    the RT-5, which no MAC/IP route resolves, under "GW_IP evpn-gateway-ip".
+    """
+    gateway = GW_IP + " evpn-gateway-ip"
+
+    def check():
+        for cmd in ("show bgp nexthop json", "show bgp nexthop %s json" % GW_IP):
+            table = strict_json(r1, cmd).get("ipv4")
+            if not isinstance(table, dict):
+                return "%s: no ipv4 table" % cmd
+            plain, gw = table.get(GW_IP), table.get(gateway)
+            if not plain or not plain.get("valid") or not plain.get("complete"):
+                return "%s: the next hop %s: %s" % (cmd, GW_IP, table)
+            if plain.get("isEvpnGatewayIp"):
+                return "%s: the next hop %s is a gateway: %s" % (cmd, GW_IP, table)
+            if not gw or not gw.get("isEvpnGatewayIp") or gw.get("complete"):
+                return "%s: the gateway IP %s: %s" % (cmd, GW_IP, table)
+        return None
+
+    return check
+
+
 def test_gateway_ip_and_next_hop_of_one_address(tgen):
     """r2 sends the RT-5 of GWIP_NET with the gateway IP GW_IP, which r1's
     connected subnet reaches and no MAC/IP route resolves, and VIA_GW_NET
@@ -996,6 +1035,7 @@ def test_gateway_ip_and_next_hop_of_one_address(tgen):
     put(r1, services(unicast=True))
     r2_static(r2, VIA_GW_NET, True)
     expect(gw_ip_routes_at_r1(r1, True, True), "the next hop after the gateway IP")
+    expect(gw_ip_entries_at_r1(r1), "the two entries of the gateway's address")
     r2_static(r2, GWIP_NET, False)
     expect(gw_ip_routes_at_r1(r1, False, True), "the next hop without the gateway IP")
     r2_static(r2, GWIP_NET, True)
