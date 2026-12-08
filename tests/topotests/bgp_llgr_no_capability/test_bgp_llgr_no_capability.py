@@ -161,7 +161,9 @@ def test_bgp_llgr_no_capability_withdraw():
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
     assert result is None, "r2 did not mark {} as stale/llgr-stale".format(PREFIX)
 
-    step("r3 (LLGR-capable peer) still holds {} with llgr-stale community".format(PREFIX))
+    step(
+        "r3 (LLGR-capable peer) still holds {} with llgr-stale community".format(PREFIX)
+    )
     test_func = functools.partial(_route_with_llgr_stale_community, r3, PREFIX)
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
     assert result is None, result
@@ -171,7 +173,11 @@ def test_bgp_llgr_no_capability_withdraw():
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
     assert result is None, result
 
-    step("r4 (non-LLGR peer) no longer has {} (must withdraw fast, not wait for stale-time)".format(PREFIX))
+    step(
+        "r4 (non-LLGR peer) no longer has {} (must withdraw fast, not wait for stale-time)".format(
+            PREFIX
+        )
+    )
     test_func = functools.partial(_route_absent, r4, PREFIX)
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=0.5)
     assert result is None, result

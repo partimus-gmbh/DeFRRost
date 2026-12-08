@@ -64,14 +64,20 @@ def teardown_module(mod):
     tgen = get_topogen()
     r1 = tgen.gears.get("r1")
     if r1:
-        r1.run("ip link show {} >/dev/null 2>&1 && ip link del {}".format(DUMMY_IF, DUMMY_IF))
+        r1.run(
+            "ip link show {} >/dev/null 2>&1 && ip link del {}".format(
+                DUMMY_IF, DUMMY_IF
+            )
+        )
     tgen.stop_topology()
 
 
 def _get_bgp_prefix_json(router, prefix):
     """Return parsed JSON for 'show bgp ipv4 unicast <prefix> json' or None."""
     try:
-        out = router.vtysh_cmd("show bgp ipv4 unicast {} json".format(prefix), isjson=True)
+        out = router.vtysh_cmd(
+            "show bgp ipv4 unicast {} json".format(prefix), isjson=True
+        )
         return out
     except (ValueError, TypeError):
         return None
@@ -109,7 +115,9 @@ def test_bgp_mpath_flag_not_set_when_route_invalid():
         return None
 
     _, res = topotest.run_and_expect(_route_valid, True, count=30, wait=0.5)
-    assert res is not None, "Route 200.1.12.0/24 should become valid after adding interface"
+    assert (
+        res is not None
+    ), "Route 200.1.12.0/24 should become valid after adding interface"
 
     step("Remove 200.1.12.1/24 from dummy so the route becomes invalid again")
     delete_address_on_interface(tgen, "r1", DUMMY_IF, NETWORK_IP)
@@ -124,13 +132,15 @@ def test_bgp_mpath_flag_not_set_when_route_invalid():
         return True if not has_best else None
 
     success, _ = topotest.run_and_expect(_route_has_no_best, True, count=30, wait=0.5)
-    assert success, (
-        "Route 200.1.12.0/24 should become invalid (no best path) after removing interface"
-    )
+    assert (
+        success
+    ), "Route 200.1.12.0/24 should become invalid (no best path) after removing interface"
 
     step("Verify no path has multipath set when route is invalid")
     out_after_invalid = _get_bgp_prefix_json(r1, NETWORK_PREFIX)
-    assert out_after_invalid is not None, "BGP entry for {} should still exist".format(NETWORK_PREFIX)
+    assert out_after_invalid is not None, "BGP entry for {} should still exist".format(
+        NETWORK_PREFIX
+    )
     paths = out_after_invalid.get("paths", [])
     for i, p in enumerate(paths):
         multipath = p.get("multipath")
