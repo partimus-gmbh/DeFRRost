@@ -43,6 +43,8 @@ for case in [
     "a VPN path replaced by another transport, the old transport's import kept until the withdrawal",
     "a contributor of a summary-only aggregate, withdrawn, not exported",
     "a contributor of a summary-only aggregate, replaced, not exported",
+    "a path kept as history, exported by the walk",
+    "a path kept as history, imported by the walk",
     "an import refused, an AS loop after a change of transport",
     "a projection of an EVPN route, kept at an export route-target edit",
     "a projection of an EVPN route, a VPN route of the same peer, RD and prefix",
