@@ -33,6 +33,7 @@ that connects, for a test of what a daemon does before it has it.
 import contextlib
 import json
 import os
+import re
 import subprocess
 
 from lib import topotest
@@ -215,6 +216,15 @@ def datastore(node, name, xpath):
     return json.loads(out)
 
 
+# The rejections of a command line by a parser, vtysh's own or a daemon's
+# (vtysh/vtysh.c, lib/vty.c): the line never reached mgmtd's edit or commit.
+# They echo the line, and with it any text the line holds.
+PARSER_REJECTION = re.compile(
+    r"^% (\[\w+\] )?(Unknown command|Ambiguous command|Command incomplete)\b"
+    r"|^% There is no matched command"
+)
+
+
 def refused(node, what, status, out, message):
     """The vtysh run of an edit session that was to be refused was: vtysh
     ran the session (exit 0, or 1 where the refused command was its last
@@ -222,13 +232,22 @@ def refused(node, what, status, out, message):
     when the candidate took it or the commit refused, with message, which
     must not be empty, in its text (up to the next rejected line). A
     session that got no lock, or any other rejection first, is no refusal
-    of the change."""
+    of the change, and neither is a line a parser rejected (PARSER_REJECTION):
+    mgmtd never saw it."""
     assert message, "%s: the text of the refusal is needed" % what
     bad = rejections(out)
     assert status in (0, 1) and bad, "%s: %s was not refused, vtysh exit %s\n%s" % (
         node.name,
         what,
         status,
+        out,
+    )
+    assert not PARSER_REJECTION.match(
+        bad[0].lstrip()
+    ), "%s: %s was rejected by a parser, not refused by mgmtd: %s\n%s" % (
+        node.name,
+        what,
+        bad[0],
         out,
     )
     start = out.index(bad[0])
