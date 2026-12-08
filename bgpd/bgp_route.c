@@ -5828,7 +5828,29 @@ static void bgp_maximum_prefix_restart_timer(struct event *event)
 		zlog_debug("%s: %s peer_clear failed", __func__, peer->host);
 }
 
-/* one table of routes, the one of an RD for the families of RDs */
+/*
+ * Whether the route of peer stored as ain at dest has a path in the RIB
+ * that the prefix count holds (BGP_PATH_COUNTED): the same peer and
+ * ADD-PATH ID.
+ */
+static bool bgp_adj_in_counted(struct bgp_dest *dest, const struct bgp_adj_in *ain)
+{
+	struct bgp_path_info *pi;
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (pi->peer == ain->peer && pi->addpath_rx_id == ain->addpath_rx_id &&
+		    CHECK_FLAG(pi->flags, BGP_PATH_COUNTED))
+			return true;
+	return false;
+}
+
+/*
+ * One table of routes, the one of an RD for the families of RDs. A stored
+ * route whose path the prefix count holds is not counted again: its path
+ * stays counted until the policy result of its stored attributes reaches
+ * the RIB (an accepted route replaced by a rejected one is checked before
+ * its old path goes, a policy change before the replay that applies it).
+ */
 static uint32_t bgp_filtered_routes_count_table(struct peer *peer, afi_t afi, safi_t safi,
 						struct bgp_table *table)
 {
@@ -5840,7 +5862,7 @@ static uint32_t bgp_filtered_routes_count_table(struct peer *peer, afi_t afi, sa
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
 		for (ain = dest->adj_in; ain; ain = ain->next) {
 			/* Only this peer's routes count against its limit */
-			if (ain->peer != peer)
+			if (ain->peer != peer || bgp_adj_in_counted(dest, ain))
 				continue;
 
 			bgp_attr_dup_into(&attr, ain->attr);
