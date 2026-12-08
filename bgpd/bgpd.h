@@ -4052,6 +4052,14 @@ extern bool peer_af_activation_dynamic(const struct peer *peer, afi_t afi, safi_
  * only where it has neither: nothing to reconcile.
  */
 extern bool peer_af_addpath_as_opened(const struct peer *peer, afi_t afi, safi_t safi);
+/*
+ * The family afi, safi leaves the session (our deactivation, the peer's
+ * MP UNSET): its inbound replays end, the one from storage, the enhanced
+ * refresh with its stale timer, and the wait of the prefix limit check for
+ * them, without a check. Before its routes are cleared, so that they go
+ * rather than turn stale for a refresh whose end never comes.
+ */
+extern void peer_af_in_replays_end(struct peer *peer, afi_t afi, safi_t safi);
 extern bool bgp_path_attribute_discard(struct peer *peer, char *buf,
 				       size_t size);
 extern bool bgp_path_attribute_treat_as_withdraw(struct peer *peer, char *buf,

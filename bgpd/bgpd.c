@@ -1168,6 +1168,24 @@ struct peer_af *peer_af_find(struct peer *peer, afi_t afi, safi_t safi)
 	return peer->peer_af_array[afid];
 }
 
+void peer_af_in_replays_end(struct peer *peer, afi_t afi, safi_t safi)
+{
+	struct peer_af *af = peer_af_find(peer, afi, safi);
+	struct bgp *bgp = peer->bgp;
+
+	/* the replay from storage runs on the family's RIB (bgp_rib_safi()) */
+	bgp_soft_reconfig_table_task_cancel(bgp, bgp->rib[afi][bgp_rib_safi(safi)], peer);
+	if (af)
+		event_cancel(&af->t_refresh_stalepath);
+	UNSET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_ENHANCED_REFRESH);
+	/*
+	 * The replays cancelled here end no wait of the limit check: it ends
+	 * with the family, without a check, so that a later activation checks
+	 * every UPDATE again.
+	 */
+	UNSET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_PREFIX_DEFERRED);
+}
+
 int peer_af_delete(struct peer *peer, afi_t afi, safi_t safi)
 {
 	struct peer_af *af;
@@ -1186,18 +1204,9 @@ int peer_af_delete(struct peer *peer, afi_t afi, safi_t safi)
 		return -1;
 
 	bgp = peer->bgp;
-	/* the replay from storage runs on the family's RIB (bgp_rib_safi()) */
-	bgp_soft_reconfig_table_task_cancel(bgp, bgp->rib[afi][bgp_rib_safi(safi)], peer);
+	peer_af_in_replays_end(peer, afi, safi);
 
 	bgp_stop_announce_route_timer(af);
-	event_cancel(&af->t_refresh_stalepath);
-	UNSET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_ENHANCED_REFRESH);
-	/*
-	 * The replays cancelled here (from storage, the enhanced refresh) end
-	 * no wait of the limit check: it ends with the family, without a
-	 * check, so that a later activation checks every UPDATE again.
-	 */
-	UNSET_FLAG(peer->af_sflags[afi][safi], PEER_STATUS_PREFIX_DEFERRED);
 	event_cancel(&af->t_llgr_stale);
 
 	if (PAF_SUBGRP(af)) {
