@@ -165,6 +165,12 @@ and needs its own ``autonomous-system``. Where a
 setting names an instance, such as ``import-from-instance`` of a family's
 ``vpn-leaking``, it names the l3vpn: the default instance is ``default``.
 
+One limit applies to a tenant that imports from ``default``: a route that
+``l3vpn default`` originates by a ``network`` of its own has no next hop of
+its own, and the tenant's copy of it is not installed in the tenant's table.
+Routes that ``default`` redistributes from connected interfaces or from
+static routes with a gateway are installed.
+
 A neighbor exchanges the EVPN routes of the service domain named by its
 ``domain``, a session setting like ``remote-as``: a leaf-list with at most one
 entry, inherited from the neighbor's peer-group. Unset everywhere, it is the
