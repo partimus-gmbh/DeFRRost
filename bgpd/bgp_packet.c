@@ -4334,8 +4334,20 @@ static int bgp_capability_msg_parse(struct peer_connection *connection, uint8_t 
 							   false);
 				}
 			} else {
+				bool was_nego = peer->afc_nego[afi][safi];
+
 				peer->afc_recv[afi][safi] = 0;
 				peer->afc_nego[afi][safi] = 0;
+
+				/*
+				 * A family this session did not negotiate has
+				 * no routes and no update group here. Its RIB
+				 * can hold the routes of a negotiated family
+				 * (labeled unicast selects in unicast's,
+				 * bgp_rib_safi()), which stay.
+				 */
+				if (!was_nego)
+					break;
 
 				if (peer_active_nego(peer)) {
 					struct peer_af *paf = peer_af_find(peer, afi, safi);
