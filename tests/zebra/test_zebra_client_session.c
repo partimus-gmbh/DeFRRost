@@ -155,6 +155,28 @@ static void gr_to_the_next_asynchronous_session(void)
  * still queued must not be applied after that, as nobody would own it.
  * What the next session queued stays.
  */
+
+/*
+ * A session's close hooks, called as zserv.c calls them: hook_call() is
+ * private to the file that defines the hook, the list of entries is not.
+ */
+static void close_hooks(struct zserv *client)
+{
+	struct hookent *he;
+
+	for (he = _hook_zserv_client_close.entries; he; he = he->next) {
+		if (he->has_arg) {
+			int (*fn)(void *arg, struct zserv *client) = he->hookfn;
+
+			fn(he->hookarg, client);
+		} else {
+			int (*fn)(struct zserv *client) = he->hookfn;
+
+			fn(client);
+		}
+	}
+}
+
 static void queued_remote_work_of_a_closed_session(void)
 {
 	struct zserv *old = session(ZEBRA_ROUTE_BGP, 0, 0, false);
@@ -178,7 +200,7 @@ static void queued_remote_work_of_a_closed_session(void)
 	/* the close with graceful restart, as zserv_close_client() runs it */
 	old->gr_instance_count = 1;
 	unlist(old);
-	hook_call(zserv_client_close, old);
+	close_hooks(old);
 	ok = ok && zebra_rib_meta_queue_size() == before + 1;
 	check("the remote EVPN work a session queued goes with its close", ok);
 	unlist(new);
