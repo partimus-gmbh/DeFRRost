@@ -556,6 +556,47 @@ def test_aggregate_suppress_route_map(tgen):
     )
 
 
+def rib_metric(router, prefix):
+    "The metric of the selected BGP route of prefix in router's zebra, ABSENT: none."
+    out = json.loads(router.vtysh_cmd("show ip route %s json" % prefix))
+    for route in out.get(prefix, []):
+        if route.get("protocol") == "bgp" and route.get("selected") is True:
+            return route.get("metric")
+    return ABSENT
+
+
+def rib_metric_is(router, prefix, want):
+    return is_(
+        "the metric of %s in %s's zebra" % (prefix, router.name),
+        lambda: rib_metric(router, prefix),
+        want,
+    )
+
+
+def test_rib_route_map(tgen):
+    """The RIB map M of IPv4 unicast and M in one commit: r1's zebra has A
+    with M's metric, r2's MED of N1 stays; an edit of M alone changes the
+    metric, the removal of the binding gives zebra the route's own."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    steps(
+        tgen,
+        [
+            (
+                merge(joined(metric_map("M", 50), unicast({"rib-route-map": "M"}))),
+                [rib_metric_is(r1, A, 50), rib_metric_is(r1, B, 50), med_is(r1, A, 0)],
+            ),
+            (merge(metric_map("M", 70)), [rib_metric_is(r1, A, 70)]),
+            (
+                remove(UNICAST + "/rib-route-map"),
+                [rib_metric_is(r1, A, 0), rib_metric_is(r1, B, 0)],
+            ),
+            (remove(map_xpath("M")), [rib_metric_is(r1, A, 0), med_is(r2, N1, 0)]),
+        ],
+    )
+
+
 SERVICES = "/frr-services:services"
 RED = SERVICES + "/l3vpn[name='RED']"
 BASE_LEAK = UNICAST + "/vpn-leaking"

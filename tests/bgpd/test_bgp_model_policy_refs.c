@@ -896,6 +896,9 @@ static const struct {
 	  "\"aggregate\":[{\"prefix\":\"192.0.2.0/24\",\"route-map\":\"%s\"}]", IN_ALL },
 	{ "the suppress map of an aggregate", "ipv6-unicast",
 	  "\"aggregate\":[{\"prefix\":\"2001:db8::/64\",\"suppress-route-map\":\"%s\"}]", IN_ALL },
+	{ "the RIB map", "ipv4-unicast", "\"rib-route-map\":\"%s\"", IN_ALL },
+	{ "the RIB map of IPv4 multicast", "ipv4-multicast", "\"rib-route-map\":\"%s\"", IN_ALL },
+	{ "the RIB map of IPv6 unicast", "ipv6-unicast", "\"rib-route-map\":\"%s\"", IN_ALL },
 };
 
 /* The family of an instance of kind with body, as parts. */
@@ -988,10 +991,32 @@ static void af_binding_cases(size_t i)
 
 static void af_built_cases(void)
 {
+	static const char *const without[] = {
+		"ipv6-multicast", "ipv4-labeled-unicast", "ipv6-labeled-unicast", "ipv4-vpn",
+		"ipv6-vpn",
+	};
+	struct parts parts = {
+		.maps = M_PREFIX_P,
+		.filter = PLIST("ipv4", "P"),
+	};
+	char af[256], want[256], errmsg[1024];
+	bool ok = true;
 	size_t i;
 
 	for (i = 0; i < array_size(af_bindings); i++)
 		af_binding_cases(i);
+
+	for (i = 0; i < array_size(without); i++) {
+		af_parts(IN_BASE, without[i], "\"rib-route-map\":\"M\"", &parts, af, sizeof(af));
+		snprintfrr(want, sizeof(want), "address-family/%s/rib-route-map: %s", without[i],
+			   BGP_MODEL_NOT_OF_FAMILY);
+		if (rules_on(&parts, errmsg, sizeof(errmsg)) != NB_ERR_VALIDATION ||
+		    !strstr(errmsg, want)) {
+			printf("%s: got '%s'\n", without[i], errmsg);
+			ok = false;
+		}
+	}
+	check("built: the RIB map is not of the families without the classic table-map", ok);
 }
 
 /* bgpd applies a change of a map without a delay the model sets. */
