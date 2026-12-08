@@ -9,12 +9,15 @@ of a YANG section, RFC 7951).
 Values are written where classic configuration set them. The one place
 where the model's inheritance and the classic order of lines differ, the
 families a peer is in, is written as the smallest set of admin-state
-leaves under which the model's inheritance (neighbor, its peer-group,
+leaves under which the model's inheritance (neighbor, its group,
 neighbor-defaults, the leaf's default) gives each peer the families the
 classic lines left it in.
 """
 
 import json
+
+# The l3vpn that holds the instance of the default VRF.
+DEFAULT_L3VPN = "default"
 
 # The families a neighbor is in when no layer says (YANG defaults of
 # neighbor-defaults/address-family/*/admin-state).
@@ -41,25 +44,32 @@ FAMILY_ORDER = [
 
 def place_instance(doc, kind, name, tree):
     """Put an instance's subtree into the document. The only place that
-    knows where an instance lives in the model: the base instance is
-    frr-bgp:bgp, a view is an entry of its view list, the instance of a
-    VRF is the bgp of the l3vpn of that name."""
-    if kind == "base":
-        base = doc.setdefault("frr-bgp:bgp", {})
-        merged = dict(tree)
-        merged.update(base)
-        base.clear()
-        base.update(merged)
-    elif kind == "view":
+    knows where an instance lives in the model: the base instance is the
+    bgp of the l3vpn named default, a view is an entry of the view list of
+    frr-bgp:bgp, the instance of a VRF is the bgp of the l3vpn of that
+    name."""
+    if kind == "view":
         views = doc.setdefault("frr-bgp:bgp", {}).setdefault("view", [])
         entry = {"name": name}
         entry.update(tree)
         views.append(entry)
-    elif kind == "vrf":
-        l3vpns = doc.setdefault("frr-services:services", {}).setdefault("l3vpn", [])
-        l3vpns.append({"name": name, "frr-bgp:bgp": tree})
-    else:
+        return
+    if kind == "base":
+        name = DEFAULT_L3VPN
+    elif kind != "vrf":
         raise ValueError("instance kind %s" % kind)
+    l3vpns = doc.setdefault("frr-services:services", {}).setdefault("l3vpn", [])
+    for entry in l3vpns:
+        if entry["name"] == name:
+            merged = dict(tree)
+            merged.update(entry["frr-bgp:bgp"])
+            entry["frr-bgp:bgp"] = merged
+            return
+    entry = {"name": name, "frr-bgp:bgp": tree}
+    if name == DEFAULT_L3VPN:
+        l3vpns.insert(0, entry)
+    else:
+        l3vpns.append(entry)
 
 
 def place_all_instances(doc, tree):
@@ -116,7 +126,7 @@ def _activation(inst):
 def _peer_tree(peer, key_name, admin):
     entry = {key_name: peer.key}
     if peer.group:
-        entry["peer-group"] = peer.group
+        entry["group"] = peer.group
     entry.update(peer.leaves)
     afs = {}
     for family in _ordered_families(set(peer.af) | set(admin)):
@@ -156,7 +166,7 @@ def instance_tree(inst):
         if p.kind == "interface-neighbor"
     ]
     if groups:
-        tree["peer-group"] = groups
+        tree["group"] = groups
     if neighbors:
         tree["neighbor"] = neighbors
     if ifaces:

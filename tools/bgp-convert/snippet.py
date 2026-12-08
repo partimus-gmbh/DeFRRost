@@ -634,7 +634,7 @@ def _gone(fa, fb):
     """The topmost nodes of fa that fb does not have: a container or list
     entry whose whole content is gone is one node. Only BGP's nodes go:
     the frr-bgp:bgp of an l3vpn is the highest node deleted in it, the
-    l3vpn (the tenant) stays."""
+    l3vpn (the tenant) stays, and the top frr-bgp:bgp is never deleted."""
     kept = set()
     for path in fb:
         for i in range(1, len(path) + 1):
@@ -646,7 +646,9 @@ def _gone(fa, fb):
         mount = max(i for i, (name, _) in enumerate(path) if ":" in name)
         if not path[mount][0].startswith("frr-bgp:"):
             continue
-        floor = mount + 1
+        # the bgp of an l3vpn is an instance and goes whole, the top
+        # frr-bgp:bgp holds the views and all-instances and stays
+        floor = mount + 1 if mount > 0 else 2
         top = path
         for i in range(len(path) - 1, floor - 1, -1):
             if path[:i] in kept:
