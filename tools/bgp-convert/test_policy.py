@@ -1360,3 +1360,42 @@ def test_values_the_schema_does_not_hold_are_refused_with_its_range():
     for line in ("set aigp-metric -1", "set extcommunity evpn rmac 0200.0000.000a"):
         res = policy.read("route-map M permit 10\n %s\n" % line, "f")
         assert [r[:2] for r in res.refusals] == [(2, line)], line
+
+
+def test_the_bindings_of_model_data_are_those_of_its_text():
+    import model
+
+    text = OBJECTS + (
+        "route-map S permit 10\n"
+        "router bgp 1\n"
+        " neighbor 10.0.0.2 remote-as 2\n"
+        " address-family ipv4 unicast\n"
+        "  neighbor 10.0.0.2 route-map M in\n"
+        "  neighbor 10.0.0.2 route-map M out\n"
+        "  neighbor 10.0.0.2 prefix-list P in\n"
+        "  neighbor 10.0.0.2 distribute-list A out\n"
+        "  neighbor 10.0.0.2 filter-list F in\n"
+        "  neighbor 10.0.0.2 unsuppress-map M\n"
+        "  neighbor 10.0.0.2 default-originate route-map M\n"
+        "  network 10.1.0.0/16 route-map M\n"
+        "  aggregate-address 10.2.0.0/16 route-map M suppress-map S\n"
+        "  redistribute connected route-map M\n"
+        "  redistribute static metric 7 route-map M\n"
+        "  table-map M\n"
+        "  route-map vpn import M\n"
+        "  route-map vpn export M\n"
+        " exit-address-family\n"
+        " address-family ipv6 multicast\n"
+        "  neighbor 10.0.0.2 activate\n"
+        "  neighbor 10.0.0.2 prefix-list P6 out\n"
+        " exit-address-family\n"
+        "router bgp 1 vrf V\n"
+        " address-family ipv4 unicast\n"
+        "  redistribute connected route-map S\n"
+    )
+    res = classic.read(text)
+    assert res.refusals == [], res.refusals
+    refs = sorted({r[2:] for r in res.refs}, key=str)
+    assert len(refs) >= 12
+    doc = model.document(res)
+    assert sorted({r[2:] for r in model.bindings(doc)}, key=str) == refs
