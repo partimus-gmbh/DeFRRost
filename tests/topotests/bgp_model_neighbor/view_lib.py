@@ -67,10 +67,21 @@ def classic_external(router, local_as, network, extra=""):
     )
 
 
-def view_neighbor(router, address, name=VIEW):
-    "bgpd's answer about one neighbor of the view name, {} if none."
-    out = router.vtysh_cmd("show bgp view %s neighbors %s json" % (name, address))
-    return json.loads(out or "{}").get(address, {})
+def view_neighbor(router, address, name):
+    """bgpd's answer about one neighbor of the view name, {} where the view
+    has no such neighbor (bgpNoSuchNeighbor). A show that fails, an unknown
+    view among them (bgpd answers it with an empty object), fails the test."""
+    command = "show bgp view %s neighbors %s json" % (name, address)
+    out = router.vtysh_cmd(command)
+    try:
+        reply = json.loads(out)
+    except ValueError:
+        reply = None
+    assert isinstance(reply, dict), "%s: %r" % (command, out)
+    if reply.get("bgpNoSuchNeighbor"):
+        return {}
+    assert address in reply, "%s: %r" % (command, out)
+    return reply[address]
 
 
 def talks_to(router, address, asn):
