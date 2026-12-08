@@ -77,7 +77,9 @@ def build_topo(tgen):
     switch.add_link(tgen.gears["r1nosr"])
     switch.add_link(tgen.gears["bmp1nosr"])
 
-    tgen.add_link(tgen.gears["r1nosr"], tgen.gears["r2nosr"], "r1nosr-eth1", "r2nosr-eth0")
+    tgen.add_link(
+        tgen.gears["r1nosr"], tgen.gears["r2nosr"], "r1nosr-eth1", "r2nosr-eth0"
+    )
 
 
 def setup_module(mod):
@@ -249,11 +251,9 @@ def test_prepolicy_feed_announce():
 
     # Control: the watched prefix must have a post-policy update.
     post_updates = _route_messages("post-policy", "update", WATCHED_PREFIX)
-    assert post_updates, (
-        "expected a post-policy update for {} but none was logged".format(
-            WATCHED_PREFIX
-        )
-    )
+    assert (
+        post_updates
+    ), "expected a post-policy update for {} but none was logged".format(WATCHED_PREFIX)
 
     # The fix: pre-policy monitoring maintains Adj-RIB-In itself, so the
     # announcement must show up in the pre-policy feed even without
@@ -263,7 +263,9 @@ def test_prepolicy_feed_announce():
             return True
         return "pre-policy update not logged yet"
 
-    success, res = topotest.run_and_expect(_prepolicy_update_seen, True, count=30, wait=1)
+    success, res = topotest.run_and_expect(
+        _prepolicy_update_seen, True, count=30, wait=1
+    )
     assert success, (
         "expected a pre-policy update for {} (no soft-reconfiguration "
         "inbound, adj-in driven by BMP pre-policy monitoring): {}".format(
@@ -290,9 +292,9 @@ def test_no_adj_rib_in_warning():
 
     # Positive control: make sure we are looking at a live bgpd log before
     # asserting on the absence of the warning.
-    assert "ADJCHANGE" in out, (
-        "r1nosr's bgpd.log looks empty or unreadable; cannot assert on it"
-    )
+    assert (
+        "ADJCHANGE" in out
+    ), "r1nosr's bgpd.log looks empty or unreadable; cannot assert on it"
 
     assert ADJ_RIB_IN_WARNING not in out, (
         "bgpd warned about a missing Adj-RIB-In although BMP pre-policy "
@@ -357,9 +359,10 @@ def test_prepolicy_genuine_withdraw():
         return "pre-policy withdraw not logged yet"
 
     success, res = topotest.run_and_expect(_withdraw_seen, True, count=30, wait=1)
-    assert success, (
-        "expected a pre-policy withdrawal for the genuinely withdrawn "
-        "{}: {}".format(WATCHED_PREFIX, res)
+    assert (
+        success
+    ), "expected a pre-policy withdrawal for the genuinely withdrawn " "{}: {}".format(
+        WATCHED_PREFIX, res
     )
 
     fabricated = _route_messages("pre-policy", "withdraw", SENTINEL_PREFIX)
@@ -386,9 +389,10 @@ def test_prepolicy_peer_bounce():
         return "pre-policy update not re-logged yet"
 
     success, res = topotest.run_and_expect(_reannounced, True, count=60, wait=1)
-    assert success, (
-        "expected a pre-policy update for {} after the peer bounce: "
-        "{}".format(SENTINEL_PREFIX, res)
+    assert (
+        success
+    ), "expected a pre-policy update for {} after the peer bounce: " "{}".format(
+        SENTINEL_PREFIX, res
     )
 
 
@@ -413,9 +417,10 @@ def test_prepolicy_disable_frees_adj_in():
         return "Adj-RIB-In count still {}".format(count)
 
     success, res = topotest.run_and_expect(_adj_in_freed, True, count=30, wait=1)
-    assert success, (
-        "Adj-RIB-In was not freed after disabling pre-policy "
-        "monitoring: {}".format(res)
+    assert (
+        success
+    ), "Adj-RIB-In was not freed after disabling pre-policy " "monitoring: {}".format(
+        res
     )
 
 
