@@ -2437,8 +2437,11 @@ bool bgp_model_evpn_vrf_rd_none(const struct bgp *bgp_vrf, char *buf, size_t siz
 {
 	const struct mevpn_ipvrf *ip = mevpn_ipvrf_of(bgp_vrf);
 
-	if (!ip)
-		return false;
+	/* a model instance holds no index of its own: no IP-VRF, no RD */
+	if (!ip) {
+		strlcpy(buf, "no IP-VRF is declared for it", size);
+		return true;
+	}
 	if (!mevpn_ipvrf_rd_holds(ip))
 		snprintfrr(buf, size, "its RD %s is held by %s", ip->conflict_rd,
 			   ip->conflict_holder);

@@ -146,7 +146,8 @@ extern bool bgp_model_evpn_vrf_rd_held(const struct bgp *bgp_vrf);
 /*
  * Why the object of vni, the IP-VRF of bgp_vrf, holds no RD (model mode),
  * into buf: its RD's index another holder has, or granted and its RD not
- * yet derived. False where no object is declared.
+ * yet derived. For vni false where no object is declared; for bgp_vrf
+ * without an IP-VRF that none is declared (it has no index to lack).
  */
 extern bool bgp_model_evpn_vni_rd_none(vni_t vni, char *buf, size_t size);
 extern bool bgp_model_evpn_vrf_rd_none(const struct bgp *bgp_vrf, char *buf, size_t size);
