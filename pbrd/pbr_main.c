@@ -119,6 +119,9 @@ FRR_DAEMON_INFO(pbrd, PBR,
 	.vty_port = PBR_VTY_PORT,
 	.proghelp = "Implementation of PBR.",
 
+	/* the access-lists of the vty come from mgmtd */
+	.flags = FRR_POLICY_BACKEND,
+
 	.signals = pbr_signals,
 	.n_signals = array_size(pbr_signals),
 
@@ -162,7 +165,8 @@ int main(int argc, char **argv, char **envp)
 	 * So we safely ignore these commands since
 	 * we are getting them at this point in time
 	 */
-	access_list_init();
+	/* mgmtd owns the lists: no commands of their own (FRR_POLICY_BACKEND) */
+	access_list_init_new(true);
 	pbr_nht_init();
 	pbr_map_init();
 	hook_register_prio(if_real, 0, pbr_ifp_create);
