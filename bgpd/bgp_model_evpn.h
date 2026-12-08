@@ -141,6 +141,14 @@ extern bool bgp_model_evpn_vni_rd_held(vni_t vni);
 extern bool bgp_model_evpn_vrf_rd_held(const struct bgp *bgp_vrf);
 
 /*
+ * Why the object of vni, the IP-VRF of bgp_vrf, holds no RD (model mode),
+ * into buf: its RD's index another holder has, or granted and its RD not
+ * yet derived. False where no object is declared.
+ */
+extern bool bgp_model_evpn_vni_rd_none(vni_t vni, char *buf, size_t size);
+extern bool bgp_model_evpn_vrf_rd_none(const struct bgp *bgp_vrf, char *buf, size_t size);
+
+/*
  * zebra's VNI add and delete (model mode): the object of the VNI takes
  * the binding and goes live where its checks pass; no object: the
  * message is dropped. The return value is the one of the ZAPI callback.
