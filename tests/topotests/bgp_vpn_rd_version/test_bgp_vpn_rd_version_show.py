@@ -21,6 +21,15 @@ r2 activated in L2VPN EVPN, EVPN IP prefix routes (RT-5) of its own.
   both.
 - `show bgp all cidr-only json`, a filter the EVPN table has no form of,
   shows the EVPN part as a warning, not as a set of routes.
+- `show bgp all neighbors R2 advertised-routes|received-routes json
+  [brief]` print one valid JSON document, an object per family, and the
+  brief form finds r1's VPN route under its RD, in every family and in
+  the VPN family alone.
+- r1 withdraws its VPN network, the last route of its only RD: `show bgp
+  all version 1 json` still prints one valid JSON document, with an
+  object for the VPN family.
+
+Every JSON show is read strictly: one document, no key twice.
 """
 
 import functools
@@ -90,6 +99,35 @@ def show_json(router, cmd):
     except ValueError:
         return None
     return out if isinstance(out, dict) else None
+
+
+def strict_json(text):
+    """The one JSON object text holds, read strictly. A key repeated in an
+    object, a second document, or text that is no JSON object raise
+    ValueError."""
+
+    def unique(pairs):
+        keys = [key for key, _ in pairs]
+        repeated = sorted({key for key in keys if keys.count(key) > 1})
+        if repeated:
+            raise ValueError("repeated keys {}".format(repeated))
+        return dict(pairs)
+
+    out = json.loads(text, object_pairs_hook=unique)
+    if not isinstance(out, dict):
+        raise ValueError("no JSON object")
+    return out
+
+
+def strict_show(router, cmd):
+    "The JSON object of a show at router; fails where it is no valid document."
+    text = router.vtysh_cmd(cmd)
+    try:
+        return strict_json(text)
+    except ValueError as error:
+        raise AssertionError(
+            "`{}` printed no valid JSON document ({}): {!r}".format(cmd, error, text)
+        )
 
 
 def peer_state(router, peer):
@@ -257,6 +295,77 @@ def test_evpn_refuses_other_filters():
     assert (
         isinstance(evpn, dict) and "warning" in evpn and "numPrefix" not in evpn
     ), "`{}` shows the EVPN part {}".format(cmd, evpn)
+
+
+def test_all_neighbor_adjacencies_json():
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+
+    for kind, key in (
+        ("advertised-routes", "advertisedRoutes"),
+        ("received-routes", "receivedRoutes"),
+    ):
+        for form in ("json", "json brief"):
+            cmd = "show bgp all neighbors {} {} {}".format(R2, kind, form)
+            out = strict_show(r1, cmd)
+            assert "ipv4Vpn" in out, "`{}` has no VPN family: {}".format(cmd, out)
+            for family, value in out.items():
+                assert isinstance(
+                    value, dict
+                ), "`{}` shows the family {} as {!r}".format(cmd, family, value)
+            vpn = out["ipv4Vpn"]
+            if kind == "received-routes":
+                # r2 has no soft reconfiguration at r1
+                assert "warning" in vpn, "`{}` shows the VPN family {}".format(cmd, vpn)
+                continue
+            routes = vpn.get(key)
+            rd = routes.get(RD) if isinstance(routes, dict) else None
+            assert (
+                isinstance(rd, dict) and BACK in rd
+            ), "`{}` does not show {} under {}: {}".format(cmd, BACK, RD, vpn)
+
+
+def test_vpn_neighbor_brief_json():
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    cmd = "show bgp ipv4 vpn neighbors {} advertised-routes json brief".format(R2)
+    out = strict_show(r1, cmd)
+    routes = out.get("advertisedRoutes")
+    rd = routes.get(RD) if isinstance(routes, dict) else None
+    assert (
+        isinstance(rd, dict) and BACK in rd
+    ), "`{}` does not show {} under {}: {}".format(cmd, BACK, RD, out)
+
+
+def test_all_version_json_without_rd():
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+
+    configure(
+        r1,
+        "router bgp 65000\naddress-family ipv4 vpn\n"
+        "no network {} rd {} label 100\n".format(BACK, RD),
+    )
+
+    def rd_gone():
+        out = show_json(r1, "show bgp ipv4 vpn json")
+        return None if out == {} else "r1's VPN table is {}".format(out)
+
+    expect(rd_gone, "r1 keeps an RD")
+
+    cmd = "show bgp all version 1 json"
+    out = strict_show(r1, cmd)
+    vpn = out.get("ipv4Vpn")
+    assert isinstance(vpn, dict), "`{}` shows the VPN family as {!r}".format(cmd, vpn)
+    assert not vpn_pairs(vpn.get("routes")), "`{}` shows VPN routes: {}".format(
+        cmd, vpn
+    )
 
 
 def test_memory_leaks():
