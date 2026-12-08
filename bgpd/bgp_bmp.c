@@ -577,11 +577,24 @@ static enum connection_direction bmp_peer_open_dir(struct peer *peer, bool is_lo
 	return dir;
 }
 
-/* send peer up/down for peer based on down boolean value
- * returns the message to send or NULL if the peer_distinguisher is not
- * available
+/*
+ * The event a Peer Down of a neighbor reports. Written when bgpd took the
+ * session down, it reports that change of state: the reason of the peer's
+ * last reset, at the time of its last change of state. Written by BMP for a
+ * neighbor whose session is still up, because the collector gets nothing
+ * more of it, it reports the end of monitoring (RFC 7854 section 4.9,
+ * reason 5) at the time it is written.
  */
-static struct stream *bmp_peerstate(struct peer *peer, bool down)
+enum bmp_down_event {
+	BMP_DOWN_PEER_RESET,
+	BMP_DOWN_MONITORING_ENDS,
+};
+
+/* send peer up/down for peer based on down boolean value, a down for the
+ * event given; returns the message to send or NULL if the
+ * peer_distinguisher is not available
+ */
+static struct stream *bmp_peerstate_event(struct peer *peer, bool down, enum bmp_down_event event)
 {
 	struct stream *s;
 	size_t len;
@@ -596,7 +609,11 @@ static struct stream *bmp_peerstate(struct peer *peer, bool down)
 	 * boot time.  RFC 7854 says a zero timestamp means the time is
 	 * unavailable, which bmp_per_peer_hdr emits for a NULL timeval.
 	 */
-	if (peer->uptime) {
+	if (down && event == BMP_DOWN_MONITORING_ENDS) {
+		monotime(&uptime);
+		monotime_to_realtime(&uptime, &uptime_real);
+		uptime_tv = &uptime_real;
+	} else if (peer->uptime) {
 		uptime.tv_sec = peer->uptime;
 		uptime.tv_usec = 0;
 		monotime_to_realtime(&uptime, &uptime_real);
@@ -702,6 +719,8 @@ static struct stream *bmp_peerstate(struct peer *peer, bool down)
 
 		if (is_locrib) {
 			type = BMP_PEERDOWN_LOCAL_TLV;
+		} else if (event == BMP_DOWN_MONITORING_ENDS) {
+			type = BMP_PEERDOWN_ENDMONITOR;
 		} else {
 			switch (peer->last_reset) {
 			case PEER_DOWN_NOTIFY_RECEIVED:
@@ -737,6 +756,11 @@ static struct stream *bmp_peerstate(struct peer *peer, bool down)
 	len = stream_get_endp(s);
 	stream_putl_at(s, BMP_LENGTH_POS, len); /* message length is set. */
 	return s;
+}
+
+static struct stream *bmp_peerstate(struct peer *peer, bool down)
+{
+	return bmp_peerstate_event(peer, down, BMP_DOWN_PEER_RESET);
 }
 
 static int bmp_send_peerup_per_instance(struct bmp *bmp, struct bgp *bgp)
@@ -2694,7 +2718,9 @@ static void bmp_imported_bgp_leaves(struct bmp_targets *bt, struct bmp_imported_
 /*
  * An imported instance is deleted. Its established neighbors go down after
  * the delete hook, when nothing of the instance reaches a collector any more:
- * their Peer Downs go out here, before the Peer Down of its Loc-RIB.
+ * their Peer Downs go out here, before the Peer Down of its Loc-RIB. They
+ * report the end of monitoring, now: the sessions are still up, the reason
+ * and time of their last change of state are those of an earlier event.
  */
 static void bmp_imported_bgp_deleted(struct bmp_targets *bt, struct bmp_imported_bgp *bib,
 				     struct bgp *bgp)
@@ -2706,7 +2732,7 @@ static void bmp_imported_bgp_deleted(struct bmp_targets *bt, struct bmp_imported
 	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
 		if (!peer_established(peer->connection))
 			continue;
-		s = bmp_peerstate(peer, true);
+		s = bmp_peerstate_event(peer, true, BMP_DOWN_MONITORING_ENDS);
 		if (!s)
 			continue;
 		bmp_send_bt(bt, s);
