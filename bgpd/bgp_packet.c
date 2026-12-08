@@ -1462,7 +1462,7 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 
 		if (CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART)) {
 			FOREACH_AFI_SAFI (afi, safi) {
-				if (!peer->afc[afi][safi])
+				if (!peer->afc_nego[afi][safi])
 					continue;
 
 				bgp_map_afi_safi_int2iana(afi, safi, &pkt_afi,
@@ -1499,7 +1499,7 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 		stream_putc(s, 0);
 
 		FOREACH_AFI_SAFI (afi, safi) {
-			if (!peer->afc[afi][safi])
+			if (!peer->afc_nego[afi][safi])
 				continue;
 
 			bgp_map_afi_safi_int2iana(afi, safi, &pkt_afi,
@@ -1530,7 +1530,7 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 		break;
 	case CAPABILITY_CODE_PATHS_LIMIT:
 		FOREACH_AFI_SAFI (afi, safi) {
-			if (!peer->afc[afi][safi])
+			if (!peer->afc_nego[afi][safi])
 				continue;
 
 			addpath_afi_safi_count++;
@@ -1542,7 +1542,7 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 				       addpath_afi_safi_count);
 
 		FOREACH_AFI_SAFI (afi, safi) {
-			if (!peer->afc[afi][safi])
+			if (!peer->afc_nego[afi][safi])
 				continue;
 
 			bgp_map_afi_safi_int2iana(afi, safi, &pkt_afi,
@@ -1572,6 +1572,12 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 			  action == CAPABILITY_ACTION_SET);
 		break;
 	case CAPABILITY_CODE_ORF:
+		/* the family is the session's (bgp_capability_orf_af_taken()) */
+		if (!peer->afc_nego[afi][safi]) {
+			stream_free(s);
+			return;
+		}
+
 		/* Convert AFI, SAFI to values for packet. */
 		bgp_map_afi_safi_int2iana(afi, safi, &pkt_afi, &pkt_safi);
 
@@ -1711,7 +1717,7 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 		break;
 	case CAPABILITY_CODE_ENHE:
 		FOREACH_AFI_SAFI (afi, safi) {
-			if (!peer->afc[afi][safi])
+			if (!peer->afc_nego[afi][safi])
 				continue;
 
 			bgp_map_afi_safi_int2iana(afi, safi, &pkt_afi, &pkt_safi);
@@ -3583,11 +3589,10 @@ static void bgp_dynamic_capability_paths_limit(uint8_t *pnt, int action,
 						   iana_afi2str(pkt_afi),
 						   iana_safi2str(pkt_safi));
 				goto ignore;
-			} else if (!peer->afc[afi][safi]) {
+			} else if (!bgp_capability_paths_limit_af_taken(peer, afi, safi)) {
 				if (bgp_debug_neighbor_events(peer))
-					zlog_debug("%s Addr-family %s/%s(afi/safi) not enabled. Ignore the Paths-Limit capability for this AFI/SAFI",
-						   peer->host,
-						   iana_afi2str(pkt_afi),
+					zlog_debug("%s Addr-family %s/%s(afi/safi) not negotiated with Add-Path. Ignore the Paths-Limit capability for this AFI/SAFI",
+						   peer->host, iana_afi2str(pkt_afi),
 						   iana_safi2str(pkt_safi));
 				goto ignore;
 			}
@@ -3678,9 +3683,10 @@ static void bgp_dynamic_capability_enhe(uint8_t *pnt, int action, struct capabil
 			struct bgp_enhe_capability bec = {};
 
 			memcpy(&bec, data, sizeof(bec));
-			afi = ntohs(bec.afi);
-			safi = ntohs(bec.safi);
 			nh_afi = afi_iana2int(ntohs(bec.nh_afi));
+			/* the IANA values, as the OPEN's receiver maps them */
+			if (bgp_map_afi_safi_iana2int(ntohs(bec.afi), ntohs(bec.safi), &afi, &safi))
+				goto ignore;
 
 			/* RFC 5549 specifies use of this capability only for IPv4 AFI,
 			 * with the Nexthop AFI being IPv6. A future spec may introduce
@@ -3688,14 +3694,14 @@ static void bgp_dynamic_capability_enhe(uint8_t *pnt, int action, struct capabil
 			 * Also, only SAFI_UNICAST and SAFI_LABELED_UNICAST are currently
 			 * supported (and expected).
 			 */
-			if (afi != AFI_IP || nh_afi != AFI_IP6 ||
-			    !(safi == SAFI_UNICAST || safi == SAFI_MPLS_VPN ||
-			      safi == SAFI_LABELED_UNICAST)) {
+			if (!bgp_capability_enhe_valid(afi, safi, nh_afi)) {
 				flog_warn(EC_BGP_CAPABILITY_INVALID_DATA,
 					  "%s Unexpected afi/safi/next-hop afi: %s/%s/%u in Extended Next-hop capability, ignoring",
 					  peer->host, afi2str(afi), safi2str(safi), nh_afi);
 				goto ignore;
 			}
+			if (!bgp_capability_af_taken(peer, afi, safi))
+				goto ignore;
 
 			SET_FLAG(peer->af_cap[afi][safi], PEER_CAP_ENHE_AF_RCV);
 
@@ -3808,11 +3814,9 @@ static void bgp_dynamic_capability_orf(uint8_t *pnt, int action,
 			continue;
 		}
 
-		if (!((afi == AFI_IP && safi == SAFI_UNICAST) ||
-		      (afi == AFI_IP && safi == SAFI_MULTICAST) ||
-		      (afi == AFI_IP6 && safi == SAFI_UNICAST))) {
+		if (!bgp_capability_orf_af_taken(peer, afi, safi)) {
 			if (bgp_debug_neighbor_events(peer))
-				zlog_debug("%pBP Addr-family %d/%d unsupported AFI/SAFI received",
+				zlog_debug("%pBP Addr-family %d/%d unsupported or not negotiated AFI/SAFI received",
 					   peer, afi, safi);
 			continue;
 		}
@@ -4000,9 +4004,7 @@ static void bgp_dynamic_capability_llgr(uint8_t *pnt, int action,
 						   peer->host,
 						   iana_afi2str(pkt_afi),
 						   iana_safi2str(pkt_safi));
-			} else if (!peer->afc[afi][safi] ||
-				   !CHECK_FLAG(peer->af_cap[afi][safi],
-					       PEER_CAP_RESTART_AF_RCV)) {
+			} else if (!bgp_capability_llgr_af_taken(peer, afi, safi)) {
 				if (bgp_debug_neighbor_events(peer))
 					zlog_debug("%s Addr-family %s/%s(afi/safi) not enabled. Ignore the Long-lived Graceful Restart capability",
 						   peer->host,
@@ -4096,7 +4098,7 @@ static void bgp_dynamic_capability_graceful_restart(uint8_t *pnt, int action,
 					zlog_debug("%pBP: Addr-family %s/%s(afi/safi) not supported. Ignore the Graceful Restart capability for this AFI/SAFI",
 						   peer, iana_afi2str(pkt_afi),
 						   iana_safi2str(pkt_safi));
-			} else if (!peer->afc[afi][safi]) {
+			} else if (!bgp_capability_af_taken(peer, afi, safi)) {
 				if (bgp_debug_neighbor_events(peer))
 					zlog_debug("%pBP: Addr-family %s/%s(afi/safi) not enabled. Ignore the Graceful Restart capability",
 						   peer, iana_afi2str(pkt_afi),

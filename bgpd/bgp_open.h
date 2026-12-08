@@ -118,6 +118,30 @@ extern uint16_t bgp_open_capability(struct stream *s, struct peer_connection *co
 extern void bgp_capability_vty_out(struct vty *vty, struct peer *peer,
 				   bool use_json, json_object *json_neigh);
 extern bool bgp_role_violation(struct peer_connection *connection);
+/*
+ * Whether a tuple of a received capability for afi, safi is taken. The
+ * receiver of an OPEN and the one of a CAPABILITY message ask the same
+ * functions, so that both take the same tuples. While the OPENs are
+ * exchanged the families are the configured ones; on an Established
+ * session they are the ones its OPEN negotiated, which no capability
+ * message changes (peer_af_change_resets()).
+ */
+extern bool bgp_capability_af_taken(const struct peer *peer, afi_t afi, safi_t safi);
+/* long-lived graceful restart: the family's graceful restart received too */
+extern bool bgp_capability_llgr_af_taken(const struct peer *peer, afi_t afi, safi_t safi);
+/*
+ * Paths-Limit: the family's ADD-PATH received too
+ * (draft-ietf-idr-addpath-paths-limit section 3). In an OPEN after all of
+ * it is parsed, ADD-PATH may come after the paths limit.
+ */
+extern bool bgp_capability_paths_limit_af_taken(const struct peer *peer, afi_t afi, safi_t safi);
+/* prefix ORF: IPv4 unicast, IPv4 multicast and IPv6 unicast */
+extern bool bgp_capability_orf_af_taken(const struct peer *peer, afi_t afi, safi_t safi);
+/*
+ * The extended next hop: IPv4 unicast, labeled unicast and VPN with an
+ * IPv6 next hop (RFC 8950), else the tuple is not understood.
+ */
+extern bool bgp_capability_enhe_valid(afi_t afi, safi_t safi, afi_t nh_afi);
 extern as_t peek_for_as4_capability(struct peer_connection *connection, uint16_t length);
 extern const struct message capcode_str[];
 extern const struct message orf_type_str[];
