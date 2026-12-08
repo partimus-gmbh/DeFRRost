@@ -7,12 +7,50 @@ route-map: LIES Invoked: 0 (X milliseconds total) Optimization: enabled Processe
   Call clause:
   Action:
     Exit routemap
+route-map: bgp-map Invoked: 0 (X milliseconds total) Optimization: enabled Processed Change: false
+ permit, sequence 10 Invoked 0 (X milliseconds total)
+  Inactive here, never matches:
+    frr-bgp-route-map:set-community: not applied by this daemon
+    frr-bgp-route-map:set-local-preference: not applied by this daemon
+  Match clauses:
+  Set clauses:
+  Call clause:
+  Action:
+    Exit routemap
+ permit, sequence 20 Invoked 0 (X milliseconds total)
+  Inactive here, never matches:
+    frr-bgp-route-map:set-local-preference: not applied by this daemon
+    frr-route-map:set-metric: not applied by this daemon
+  Match clauses:
+  Set clauses:
+  Call clause:
+  Action:
+    Exit routemap
 RIP:
 route-map: LIES Invoked: 0 (X milliseconds total) Optimization: enabled Processed Change: false
  deny, sequence 10 Invoked 0 (X milliseconds total)
   Match clauses:
     interface notpresent
   Set clauses:
+  Call clause:
+  Action:
+    Exit routemap
+route-map: bgp-map Invoked: 0 (X milliseconds total) Optimization: enabled Processed Change: false
+ permit, sequence 10 Invoked 0 (X milliseconds total)
+  Inactive here, never matches:
+    frr-bgp-route-map:set-community: not applied by this daemon
+    frr-bgp-route-map:set-local-preference: not applied by this daemon
+  Match clauses:
+  Set clauses:
+  Call clause:
+  Action:
+    Exit routemap
+ permit, sequence 20 Invoked 0 (X milliseconds total)
+  Inactive here, never matches:
+    frr-bgp-route-map:set-local-preference: not applied by this daemon
+  Match clauses:
+  Set clauses:
+    metric 10
   Call clause:
   Action:
     Exit routemap
@@ -25,6 +63,25 @@ route-map: LIES Invoked: 0 (X milliseconds total) Optimization: enabled Processe
   Call clause:
   Action:
     Exit routemap
+route-map: bgp-map Invoked: 0 (X milliseconds total) Optimization: enabled Processed Change: false
+ permit, sequence 10 Invoked 0 (X milliseconds total)
+  Inactive here, never matches:
+    frr-bgp-route-map:set-community: not applied by this daemon
+    frr-bgp-route-map:set-local-preference: not applied by this daemon
+  Match clauses:
+  Set clauses:
+  Call clause:
+  Action:
+    Exit routemap
+ permit, sequence 20 Invoked 0 (X milliseconds total)
+  Inactive here, never matches:
+    frr-bgp-route-map:set-local-preference: not applied by this daemon
+  Match clauses:
+  Set clauses:
+    metric 10
+  Call clause:
+  Action:
+    Exit routemap
 OSPF:
 route-map: LIES Invoked: 0 (X milliseconds total) Optimization: enabled Processed Change: false
  deny, sequence 10 Invoked 0 (X milliseconds total)
@@ -34,12 +91,50 @@ route-map: LIES Invoked: 0 (X milliseconds total) Optimization: enabled Processe
   Call clause:
   Action:
     Exit routemap
+route-map: bgp-map Invoked: 0 (X milliseconds total) Optimization: enabled Processed Change: false
+ permit, sequence 10 Invoked 0 (X milliseconds total)
+  Inactive here, never matches:
+    frr-bgp-route-map:set-community: not applied by this daemon
+    frr-bgp-route-map:set-local-preference: not applied by this daemon
+  Match clauses:
+  Set clauses:
+  Call clause:
+  Action:
+    Exit routemap
+ permit, sequence 20 Invoked 0 (X milliseconds total)
+  Inactive here, never matches:
+    frr-bgp-route-map:set-local-preference: not applied by this daemon
+  Match clauses:
+  Set clauses:
+    metric 10
+  Call clause:
+  Action:
+    Exit routemap
 OSPF6:
 route-map: LIES Invoked: 0 (X milliseconds total) Optimization: enabled Processed Change: false
  deny, sequence 10 Invoked 0 (X milliseconds total)
   Match clauses:
     interface notpresent
   Set clauses:
+  Call clause:
+  Action:
+    Exit routemap
+route-map: bgp-map Invoked: 0 (X milliseconds total) Optimization: enabled Processed Change: false
+ permit, sequence 10 Invoked 0 (X milliseconds total)
+  Inactive here, never matches:
+    frr-bgp-route-map:set-community: not applied by this daemon
+    frr-bgp-route-map:set-local-preference: not applied by this daemon
+  Match clauses:
+  Set clauses:
+  Call clause:
+  Action:
+    Exit routemap
+ permit, sequence 20 Invoked 0 (X milliseconds total)
+  Inactive here, never matches:
+    frr-bgp-route-map:set-local-preference: not applied by this daemon
+  Match clauses:
+  Set clauses:
+    metric 10
   Call clause:
   Action:
     Exit routemap
@@ -64,8 +159,8 @@ route-map: bgp-map Invoked: 0 (X milliseconds total) Optimization: enabled Proce
  permit, sequence 20 Invoked 0 (X milliseconds total)
   Match clauses:
   Set clauses:
-    metric 10
     local-preference 200
+    metric 10
   Call clause:
   Action:
     Exit routemap
@@ -76,6 +171,25 @@ route-map: LIES Invoked: 0 (X milliseconds total) Optimization: enabled Processe
     frr-route-map:interface: not applied by this daemon
   Match clauses:
   Set clauses:
+  Call clause:
+  Action:
+    Exit routemap
+route-map: bgp-map Invoked: 0 (X milliseconds total) Optimization: enabled Processed Change: false
+ permit, sequence 10 Invoked 0 (X milliseconds total)
+  Inactive here, never matches:
+    frr-bgp-route-map:set-community: not applied by this daemon
+    frr-bgp-route-map:set-local-preference: not applied by this daemon
+  Match clauses:
+  Set clauses:
+  Call clause:
+  Action:
+    Exit routemap
+ permit, sequence 20 Invoked 0 (X milliseconds total)
+  Inactive here, never matches:
+    frr-bgp-route-map:set-local-preference: not applied by this daemon
+  Match clauses:
+  Set clauses:
+    metric 10
   Call clause:
   Action:
     Exit routemap
