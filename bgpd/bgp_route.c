@@ -15790,9 +15790,13 @@ int bgp_show_table_rd(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t safi,
 			vty_out(vty,
 				"\nDisplayed %ld routes and %ld total paths\n",
 				output_cum, total_cum);
-	} else {
-		if (use_json && output_cum == 0 && json_header_depth == 0)
-			vty_out(vty, "{}\n");
+	} else if (use_json && output_cum == 0 && json_header_depth == 0 &&
+		   !CHECK_FLAG(show_flags, BGP_SHOW_OPT_AFI_ALL)) {
+		/*
+		 * No RD has a table: the show's object. In a show of all
+		 * families the caller has opened the object of the family.
+		 */
+		vty_out(vty, "{}\n");
 	}
 	return CMD_SUCCESS;
 }
@@ -18765,9 +18769,8 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 	}
 }
 
-static void bgp_prefix_json_info_add(struct vty *vty, json_object *json_flags,
-				     json_object *json_info, int prefix_path_count,
-				     int multi_path_count)
+static void bgp_prefix_json_info_add(json_object *json_flags, json_object *json_info,
+				     int prefix_path_count, int multi_path_count)
 {
 	json_object_object_add(json_info, "flags", json_flags);
 	json_object_int_add(json_info, "pathCount", prefix_path_count);
@@ -18778,52 +18781,17 @@ static void bgp_prefix_json_info_add(struct vty *vty, json_object *json_flags,
 	json_object_int_add(json_info, "multiPathCount", multi_path_count + 1);
 }
 
-static int peer_adj_routes_brief(struct vty *vty, struct peer *peer, afi_t afi, safi_t safi,
-				 enum bgp_show_adj_route_type type, const char *rmap_name,
-				 const struct prefix *match, uint16_t show_flags)
+/*
+ * Adds the brief entries of the destinations of table that the peer has in
+ * the adjacency of type to json_prefix, by prefix. Returns their number.
+ */
+static unsigned long peer_adj_brief_table(struct peer *peer, struct bgp_table *table,
+					  enum bgp_show_adj_route_type type,
+					  json_object *json_prefix)
 {
-	struct bgp *bgp;
-	struct bgp_table *table;
-	json_object *json_prefix = NULL; /* JSON per prefix */
 	struct bgp_dest *dest;
+	unsigned long count = 0;
 
-	/*
-	 * JSON shape depends on the caller:
-	 * - Single AFI: caller printed "{" only; emit object fields (e.g. "warning":...).
-	 * - all AFIs: caller printed "<afi-safi>": ; emit one JSON value, e.g. {"warning":...}.
-	 */
-	if (!peer || !peer->afc[afi][safi]) {
-		if (CHECK_FLAG(show_flags, BGP_SHOW_OPT_AFI_ALL))
-			vty_out(vty, "{\"warning\":\"No such neighbor or address family\"}\n");
-		else
-			vty_out(vty, "\"warning\":\"No such neighbor or address family\"\n");
-		return CMD_WARNING;
-	}
-	if ((type == bgp_show_adj_route_received || type == bgp_show_adj_route_filtered) &&
-	    !CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_SOFT_RECONFIG)) {
-		if (CHECK_FLAG(show_flags, BGP_SHOW_OPT_AFI_ALL))
-			vty_out(vty,
-				"{\"warning\":\"Inbound soft reconfiguration not enabled\"}\n");
-		else
-			vty_out(vty, "\"warning\":\"Inbound soft reconfiguration not enabled\"\n");
-		return CMD_WARNING;
-	}
-
-	json_prefix = json_object_new_object();
-	bgp = peer->bgp;
-
-	/* labeled-unicast routes live in the unicast table */
-	if (safi == SAFI_LABELED_UNICAST)
-		table = bgp->rib[afi][SAFI_UNICAST];
-	else
-		table = bgp->rib[afi][safi];
-
-	if (type == bgp_show_adj_route_advertised)
-		vty_out(vty, "\"advertisedRoutes\": ");
-	if (type == bgp_show_adj_route_received)
-		vty_out(vty, "\"receivedRoutes\": ");
-
-	/* Walk over all dests */
 	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
 		const struct prefix *rn_p = bgp_dest_get_prefix(dest);
 
@@ -18856,9 +18824,10 @@ static int peer_adj_routes_brief(struct vty *vty, struct peer *peer, afi_t afi, 
 			json_object *json_flags = json_object_new_object();
 
 			json_object_boolean_add(json_flags, "bestPathExists", best_path_selected);
-			bgp_prefix_json_info_add(vty, json_flags, json_info, prefix_path_count,
+			bgp_prefix_json_info_add(json_flags, json_info, prefix_path_count,
 						 multi_path_count);
 			json_object_object_addf(json_prefix, json_info, "%pFX", rn_p);
+			count++;
 		} else if (type == bgp_show_adj_route_advertised) {
 			bool found_match = false;
 			struct bgp_adj_out *adj;
@@ -18893,15 +18862,78 @@ static int peer_adj_routes_brief(struct vty *vty, struct peer *peer, afi_t afi, 
 			json_object *json_flags = json_object_new_object();
 
 			json_object_boolean_add(json_flags, "bestPathExists", best_path_selected);
-			bgp_prefix_json_info_add(vty, json_flags, json_info, prefix_path_count,
+			bgp_prefix_json_info_add(json_flags, json_info, prefix_path_count,
 						 multi_path_count);
 			json_object_object_addf(json_prefix, json_info, "%pFX", rn_p);
+			count++;
 		} else {
 			/* e.g. bgp_show_adj_route_filtered: no per-prefix brief JSON here */
 			continue;
 		}
 	}
-	vty_json_no_pretty(vty, json_prefix); /* Free's all the JSON's associated with prefix */
+	return count;
+}
+
+static int peer_adj_routes_brief(struct vty *vty, struct peer *peer, afi_t afi, safi_t safi,
+				 enum bgp_show_adj_route_type type, const char *rmap_name,
+				 const struct prefix *match, uint16_t show_flags)
+{
+	struct bgp *bgp;
+	struct bgp_table *table;
+	json_object *json;
+	json_object *json_prefix = NULL; /* JSON per prefix */
+	struct bgp_dest *dest;
+
+	/* one JSON object, as every caller prints it */
+	if (!peer || !peer->afc[afi][safi]) {
+		vty_out(vty, "{\"warning\":\"No such neighbor or address family\"}\n");
+		return CMD_WARNING;
+	}
+	if ((type == bgp_show_adj_route_received || type == bgp_show_adj_route_filtered) &&
+	    !CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_SOFT_RECONFIG)) {
+		vty_out(vty, "{\"warning\":\"Inbound soft reconfiguration not enabled\"}\n");
+		return CMD_WARNING;
+	}
+
+	json_prefix = json_object_new_object();
+	bgp = peer->bgp;
+
+	/* labeled-unicast routes live in the unicast table */
+	if (safi == SAFI_LABELED_UNICAST)
+		table = bgp->rib[afi][SAFI_UNICAST];
+	else
+		table = bgp->rib[afi][safi];
+
+	if (safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP || safi == SAFI_EVPN) {
+		/* the routes are in the table of each RD, by RD */
+		for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
+			struct bgp_table *rd_table = bgp_dest_get_bgp_table_info(dest);
+			char rd_str[RD_ADDRSTRLEN];
+			json_object *json_rd;
+
+			if (!rd_table)
+				continue;
+
+			json_rd = json_object_new_object();
+			if (!peer_adj_brief_table(peer, rd_table, type, json_rd)) {
+				json_object_free(json_rd);
+				continue;
+			}
+			prefix_rd2str((const struct prefix_rd *)bgp_dest_get_prefix(dest), rd_str,
+				      sizeof(rd_str), bgp->asnotation);
+			json_object_object_add(json_prefix, rd_str, json_rd);
+		}
+	} else
+		peer_adj_brief_table(peer, table, type, json_prefix);
+
+	json = json_object_new_object();
+	if (type == bgp_show_adj_route_advertised)
+		json_object_object_add(json, "advertisedRoutes", json_prefix);
+	else if (type == bgp_show_adj_route_received)
+		json_object_object_add(json, "receivedRoutes", json_prefix);
+	else
+		json_object_free(json_prefix);
+	vty_json_no_pretty(vty, json);
 	return CMD_SUCCESS;
 }
 
@@ -18959,18 +18991,9 @@ static int peer_adj_routes(struct vty *vty, struct peer *peer, afi_t afi, safi_t
 
 	if (!peer || !afi_safi_active) {
 		if (use_json) {
-			if (type == bgp_show_adj_route_advertised ||
-			    type == bgp_show_adj_route_received) {
-				/* Raw fragment for CLI brace wrapping */
-				vty_out(vty,
-					"\"warning\": \"No such neighbor or address family\"\n");
-				json_object_free(json);
-			} else {
-				/* Complete object for filtered/bestpath */
-				json_object_string_add(json, "warning",
-						       "No such neighbor or address family");
-				vty_json(vty, json);
-			}
+			json_object_string_add(json, "warning",
+					       "No such neighbor or address family");
+			vty_json(vty, json);
 			json_object_free(json_ar);
 		} else {
 			if (!peer)
@@ -19006,17 +19029,9 @@ static int peer_adj_routes(struct vty *vty, struct peer *peer, afi_t afi, safi_t
 	    && !CHECK_FLAG(peer->af_flags[afi][safi],
 			   PEER_FLAG_SOFT_RECONFIG)) {
 		if (use_json) {
-			if (type == bgp_show_adj_route_received) {
-				/* Raw fragment for CLI brace wrapping */
-				vty_out(vty,
-					"\"warning\": \"Inbound soft reconfiguration not enabled\"\n");
-				json_object_free(json);
-			} else {
-				/* Complete object for filtered routes */
-				json_object_string_add(json, "warning",
-						       "Inbound soft reconfiguration not enabled");
-				vty_json(vty, json);
-			}
+			json_object_string_add(json, "warning",
+					       "Inbound soft reconfiguration not enabled");
+			vty_json(vty, json);
 			json_object_free(json_ar);
 		} else
 			vty_out(vty,
@@ -19037,7 +19052,7 @@ static int peer_adj_routes(struct vty *vty, struct peer *peer, afi_t afi, safi_t
 	if (use_json) {
 		if (type == bgp_show_adj_route_advertised || type == bgp_show_adj_route_received) {
 			if (header1) {
-				vty_out(vty, "\"bgpTableVersion\":%" PRIu64,
+				vty_out(vty, "{\"bgpTableVersion\":%" PRIu64,
 					bgp_table_version(table));
 				vty_out(vty, ",\"bgpLocalRouterId\":\"%pI4\"", &bgp->router_id);
 				vty_out(vty, ",\"defaultLocPrf\":%u", bgp->default_local_pref);
@@ -19132,7 +19147,7 @@ static int peer_adj_routes(struct vty *vty, struct peer *peer, afi_t afi, safi_t
 		if (type == bgp_show_adj_route_advertised || type == bgp_show_adj_route_received) {
 			vty_out(vty, ",\"totalPrefixCounter\":%lu", output_count);
 			vty_out(vty, ",\"filteredPrefixCounter\":%lu", filtered_count);
-			vty_out(vty, ",\"totalPathsCount\":%lu", paths_count);
+			vty_out(vty, ",\"totalPathsCount\":%lu}\n", paths_count);
 			json_object_free(json);
 		} else {
 			/* for bgp_show_adj_route_filtered & bgp_show_adj_route_bestpath type */
@@ -19208,6 +19223,21 @@ DEFPY (show_ip_bgp_instance_neighbor_bestpath_route,
 	return peer_adj_routes(vty, peer, afi, safi, type, rmap_name, NULL, show_flags, false);
 }
 
+/* One family of the adjacencies of peer, in a show of all its families */
+static void show_adj_routes_family(struct vty *vty, struct peer *peer, afi_t afi, safi_t safi,
+				   enum bgp_show_adj_route_type type, const char *route_map,
+				   const struct prefix *prefix, uint16_t show_flags, bool brief,
+				   bool *first)
+{
+	if (CHECK_FLAG(show_flags, BGP_SHOW_OPT_JSON)) {
+		vty_out(vty, "%s\"%s\":", *first ? "" : ",\n", get_afi_safi_str(afi, safi, true));
+		*first = false;
+	} else
+		vty_out(vty, "\nFor address family: %s\n", get_afi_safi_str(afi, safi, false));
+
+	peer_adj_routes(vty, peer, afi, safi, type, route_map, prefix, show_flags, brief);
+}
+
 DEFPY(show_ip_bgp_instance_neighbor_advertised_route,
 	show_ip_bgp_instance_neighbor_advertised_route_cmd,
 	"show [ip] bgp [<view|vrf> VIEWVRFNAME] [" BGP_AFI_CMD_STR " [" BGP_SAFI_WITH_LABEL_CMD_STR
@@ -19239,9 +19269,6 @@ DEFPY(show_ip_bgp_instance_neighbor_advertised_route,
 	int idx = 0;
 	bool first = true;
 	uint16_t show_flags = 0;
-	struct listnode *node;
-	struct bgp *abgp;
-	int ret;
 
 	if (detail || prefix_str)
 		SET_FLAG(show_flags, BGP_SHOW_OPT_ROUTES_DETAIL);
@@ -19283,21 +19310,10 @@ DEFPY(show_ip_bgp_instance_neighbor_advertised_route,
 	else if (argv_find(argv, argc, "filtered-routes", &idx))
 		type = bgp_show_adj_route_filtered;
 
-	if (!all) {
-		if (uj)
-			if (type == bgp_show_adj_route_advertised ||
-			    type == bgp_show_adj_route_received)
-				vty_out(vty, "{\n");
-
-		ret = peer_adj_routes(vty, peer, afi, safi, type, route_map,
-				      prefix_str ? prefix : NULL, show_flags, brief);
-		if (uj)
-			if (type == bgp_show_adj_route_advertised ||
-			    type == bgp_show_adj_route_received)
-				vty_out(vty, "}\n");
-
-		return ret;
-	}
+	/* peer_adj_routes() prints one JSON object */
+	if (!all)
+		return peer_adj_routes(vty, peer, afi, safi, type, route_map,
+				       prefix_str ? prefix : NULL, show_flags, brief);
 
 	if (uj)
 		vty_out(vty, "{\n");
@@ -19306,52 +19322,21 @@ DEFPY(show_ip_bgp_instance_neighbor_advertised_route,
 	    || CHECK_FLAG(show_flags, BGP_SHOW_OPT_AFI_IP6)) {
 		afi = CHECK_FLAG(show_flags, BGP_SHOW_OPT_AFI_IP) ? AFI_IP
 								  : AFI_IP6;
-		for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, abgp)) {
-			FOREACH_SAFI (safi) {
-				if (!bgp_afi_safi_peer_exists(abgp, afi, safi))
-					continue;
+		FOREACH_SAFI (safi) {
+			if (!peer->afc[afi][safi])
+				continue;
 
-				if (uj) {
-					if (first)
-						first = false;
-					else
-						vty_out(vty, ",\n");
-					vty_out(vty, "\"%s\":",
-						get_afi_safi_str(afi, safi,
-								 true));
-				} else
-					vty_out(vty,
-						"\nFor address family: %s\n",
-						get_afi_safi_str(afi, safi,
-								 false));
-
-				peer_adj_routes(vty, peer, afi, safi, type, route_map, prefix,
-						show_flags, brief);
-			}
+			show_adj_routes_family(vty, peer, afi, safi, type, route_map, prefix,
+					       show_flags, brief, &first);
 		}
 	} else {
-		for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, abgp)) {
-			FOREACH_AFI_SAFI (afi, safi) {
-				if (!bgp_afi_safi_peer_exists(abgp, afi, safi))
-					continue;
+		/* each family of the peer once: its name is the key of the family */
+		FOREACH_AFI_SAFI (afi, safi) {
+			if (!peer->afc[afi][safi])
+				continue;
 
-				if (uj) {
-					if (first)
-						first = false;
-					else
-						vty_out(vty, ",\n");
-					vty_out(vty, "\"%s\":",
-						get_afi_safi_str(afi, safi,
-								 true));
-				} else
-					vty_out(vty,
-						"\nFor address family: %s\n",
-						get_afi_safi_str(afi, safi,
-								 false));
-
-				peer_adj_routes(vty, peer, afi, safi, type, route_map, prefix,
-						show_flags, brief);
-			}
+			show_adj_routes_family(vty, peer, afi, safi, type, route_map, prefix,
+					       show_flags, brief, &first);
 		}
 	}
 	if (uj)
