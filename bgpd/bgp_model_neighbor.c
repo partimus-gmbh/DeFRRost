@@ -2561,10 +2561,35 @@ static void dynamic_remove(struct peer *peer, const char *why)
 }
 
 /*
+ * The address the neighbor entry of bgp names or, for an interface
+ * neighbor, derives now (bgp_interface_neighbor_address()). false: none.
+ */
+static bool neighbor_entry_address(struct bgp *bgp, const struct lyd_node *entry,
+				   union sockunion *su)
+{
+	struct bgp_model_layers layers;
+	struct interface *ifp;
+
+	if (is_named(entry, "neighbor"))
+		return str2sockunion(yang_dnode_get_string(entry, "address"), su) == 0;
+	if (!bgp_model_is_interface_neighbor(entry))
+		return false;
+	ifp = if_lookup_by_name(yang_dnode_get_string(entry, "interface"), bgp->vrf_id);
+	if (!ifp)
+		return false;
+	bgp_model_layers_of(entry, &layers);
+	memset(su, 0, sizeof(*su));
+	return bgp_interface_neighbor_address(ifp,
+					      bgp_model_inherited_bool(&layers, "ipv6-only", false),
+					      su);
+}
+
+/*
  * The dynamic neighbors the tree inst of bgp no longer has, before any
- * neighbor is made: the one at the address of a neighbor of inst (of bgp
- * or of an instance sharing its addresses: a configured neighbor wins),
- * then each one dynamic_want_of() lets go.
+ * neighbor is made: the one at the address of a neighbor of inst, the
+ * address an interface neighbor derives included (of bgp or of an instance
+ * sharing its addresses: a configured neighbor wins), then each one
+ * dynamic_want_of() lets go.
  */
 static void dynamics_depart(struct bgp *bgp, const struct lyd_node *inst)
 {
@@ -2576,8 +2601,7 @@ static void dynamics_depart(struct bgp *bgp, const struct lyd_node *inst)
 	const char *why;
 
 	LY_LIST_FOR (lyd_child(inst), entry) {
-		if (!is_named(entry, "neighbor") ||
-		    str2sockunion(yang_dnode_get_string(entry, "address"), &su) < 0)
+		if (!neighbor_entry_address(bgp, entry, &su))
 			continue;
 		peer = peer_lookup_shared(bgp, &su);
 		if (peer && dynamic_live(peer))

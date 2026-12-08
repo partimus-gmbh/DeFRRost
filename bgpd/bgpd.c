@@ -2419,8 +2419,7 @@ static struct peer *peer_address_other_instance(struct bgp *bgp, union sockunion
 	return NULL;
 }
 
-static int bgp_peer_conf_if_to_su_update_v4(struct peer_connection *connection,
-					    struct interface *ifp)
+static bool bgp_ifp_derive_v4(struct interface *ifp, union sockunion *su)
 {
 	struct connected *ifc;
 	struct prefix p;
@@ -2433,61 +2432,58 @@ static int bgp_peer_conf_if_to_su_update_v4(struct peer_connection *connection,
 		if (ifc->address && (ifc->address->family == AF_INET)) {
 			prefix_copy(&p, CONNECTED_PREFIX(ifc));
 			if (p.prefixlen == 30) {
-				connection->su.sa.sa_family = AF_INET;
+				su->sa.sa_family = AF_INET;
 				addr = ntohl(p.u.prefix4.s_addr);
 				if (addr % 4 == 1)
-					connection->su.sin.sin_addr.s_addr =
-						htonl(addr + 1);
+					su->sin.sin_addr.s_addr = htonl(addr + 1);
 				else if (addr % 4 == 2)
-					connection->su.sin.sin_addr.s_addr =
-						htonl(addr - 1);
+					su->sin.sin_addr.s_addr = htonl(addr - 1);
 #ifdef HAVE_STRUCT_SOCKADDR_IN_SIN_LEN
-				connection->su.sin.sin_len =
-					sizeof(struct sockaddr_in);
+				su->sin.sin_len = sizeof(struct sockaddr_in);
 #endif /* HAVE_STRUCT_SOCKADDR_IN_SIN_LEN */
-				return 1;
+				return true;
 			} else if (p.prefixlen == 31) {
-				connection->su.sa.sa_family = AF_INET;
+				su->sa.sa_family = AF_INET;
 				addr = ntohl(p.u.prefix4.s_addr);
 				if (addr % 2 == 0)
-					connection->su.sin.sin_addr.s_addr =
-						htonl(addr + 1);
+					su->sin.sin_addr.s_addr = htonl(addr + 1);
 				else
-					connection->su.sin.sin_addr.s_addr =
-						htonl(addr - 1);
+					su->sin.sin_addr.s_addr = htonl(addr - 1);
 #ifdef HAVE_STRUCT_SOCKADDR_IN_SIN_LEN
-				connection->su.sin.sin_len =
-					sizeof(struct sockaddr_in);
+				su->sin.sin_len = sizeof(struct sockaddr_in);
 #endif /* HAVE_STRUCT_SOCKADDR_IN_SIN_LEN */
-				return 1;
-			} else if (bgp_debug_neighbor_events(connection->peer))
+				return true;
+			} else if (bgp_debug_neighbor_events(NULL))
 				zlog_debug("%s: IPv4 interface address is not /30 or /31, v4 session not started",
-					   connection->peer->conf_if);
+					   ifp->name);
 		}
 	}
 
-	return 0;
+	return false;
 }
 
-static bool bgp_peer_conf_if_to_su_update_v6(struct peer_connection *connection,
-					     struct interface *ifp)
+static bool bgp_ifp_derive_v6(struct interface *ifp, union sockunion *su)
 {
 	struct nbr_connected *ifc_nbr;
 
 	/* Have we learnt the peer's IPv6 link-local address? */
 	if (ifp->nbr_connected
 	    && (ifc_nbr = listnode_head(ifp->nbr_connected))) {
-		connection->su.sa.sa_family = AF_INET6;
-		memcpy(&connection->su.sin6.sin6_addr,
-		       &ifc_nbr->address->u.prefix, sizeof(struct in6_addr));
+		su->sa.sa_family = AF_INET6;
+		memcpy(&su->sin6.sin6_addr, &ifc_nbr->address->u.prefix, sizeof(struct in6_addr));
 #ifdef SIN6_LEN
-		connection->su.sin6.sin6_len = sizeof(struct sockaddr_in6);
+		su->sin6.sin6_len = sizeof(struct sockaddr_in6);
 #endif
-		connection->su.sin6.sin6_scope_id = ifp->ifindex;
+		su->sin6.sin6_scope_id = ifp->ifindex;
 		return true;
 	}
 
 	return false;
+}
+
+bool bgp_interface_neighbor_address(struct interface *ifp, bool v6only, union sockunion *su)
+{
+	return (!v6only && bgp_ifp_derive_v4(ifp, su)) || bgp_ifp_derive_v6(ifp, su);
 }
 
 /*
@@ -2529,25 +2525,11 @@ void bgp_peer_conf_if_to_su_update(struct peer_connection *connection)
 
 	if ((ifp = if_lookup_by_name(peer->conf_if, peer->bgp->vrf_id))) {
 		peer->ifp = ifp;
-		/* If BGP unnumbered is not "v6only", we first see if we can
-		 * derive the
-		 * peer's IPv4 address.
-		 */
-		if (!CHECK_FLAG(peer->flags, PEER_FLAG_IFPEER_V6ONLY))
-			peer_addr_updated =
-				bgp_peer_conf_if_to_su_update_v4(connection,
-								 ifp);
-
-		/* If "v6only" or we can't derive peer's IPv4 address, see if
-		 * we've
-		 * learnt the peer's IPv6 link-local address. This is from the
-		 * source
-		 * IPv6 address in router advertisement.
-		 */
-		if (!peer_addr_updated)
-			peer_addr_updated =
-				bgp_peer_conf_if_to_su_update_v6(connection,
-								 ifp);
+		peer_addr_updated =
+			bgp_interface_neighbor_address(ifp,
+						       CHECK_FLAG(peer->flags,
+								  PEER_FLAG_IFPEER_V6ONLY),
+						       &connection->su);
 	}
 	/*
 	 * An address another configured peer holds is not taken: no session.
