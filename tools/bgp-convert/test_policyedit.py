@@ -417,7 +417,7 @@ def test_a_route_map_line_the_reader_does_not_map_refuses():
 def test_a_list_line_the_reader_does_not_map_refuses():
     err = refusal("ip prefix-list sequence-number\n")
     assert policy.UNMAPPED in err.reason
-    err = refusal("access-list A permit ip any any\n")
+    err = refusal("access-list A permit tcp any any\n")
     assert policy.UNMAPPED in err.reason
 
 
@@ -600,7 +600,7 @@ def test_no_forms_of_the_lists_of_bgp():
 
 
 def test_a_no_form_of_a_list_whose_value_the_reader_cannot_read_refuses():
-    err = refusal("no access-list A permit ip any any\n", LISTS_START)
+    err = refusal("no access-list A permit tcp any any\n", LISTS_START)
     assert err.reason == policyedit.NO_RULE
 
 
