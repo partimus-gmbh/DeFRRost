@@ -2501,9 +2501,10 @@ struct lsp_uninstall_args {
  * Cleanup MPLS labels registered by this client.
  *
  * The entries are kept by protocol, and a protocol installs them through
- * its asynchronous session. Its synchronous session (the label manager)
- * installs none: when it alone goes, the entries stay with the session
- * that owns them, as the routes and the VRF labels do (zserv_client_free()).
+ * its asynchronous session: they go with it. Its synchronous session (the
+ * label manager) installs none, and never closes alone: the close of
+ * either closes both, the asynchronous one first (zserv_close_client()),
+ * so the entries are gone before the label chunks go back.
  */
 static int zebra_mpls_cleanup_zclient_labels(struct zserv *client)
 {
@@ -4072,9 +4073,9 @@ void zebra_mpls_cleanup_tables(struct zebra_vrf *zvrf)
 }
 
 /*
- * When a vrf label is assigned and the client goes away
- * we should cleanup the vrf labels associated with
- * that zclient.
+ * The VRF labels of proto, whose client went: the entries and the cached
+ * labels go, those of another protocol stay. A cached label that stayed
+ * would make zebra take the same label sent again for installed.
  */
 void zebra_mpls_client_cleanup_vrf_label(uint8_t proto)
 {
@@ -4092,13 +4093,11 @@ void zebra_mpls_client_cleanup_vrf_label(uint8_t proto)
 			continue;
 
 		for (afi = AFI_IP; afi < AFI_MAX; afi++) {
-			if (zvrf->label_proto[afi] == proto
-			    && zvrf->label[afi] != MPLS_LABEL_NONE)
+			if (zvrf->label_proto[afi] != proto)
+				continue;
+			if (zvrf->label[afi] != MPLS_LABEL_NONE)
 				lsp_uninstall(def_zvrf, zvrf->label[afi]);
 
-			/*
-			 * Cleanup data structures by fiat
-			 */
 			zvrf->label_proto[afi] = 0;
 			zvrf->label[afi] = MPLS_LABEL_NONE;
 		}

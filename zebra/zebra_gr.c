@@ -147,6 +147,11 @@ static void zebra_gr_client_info_delete(struct zserv *client,
 
 /*
  * Function to handle client when it disconnect.
+ *
+ * What stays stale is the client's routes. Its MPLS entries and VRF labels
+ * went with the session (zserv_client_end()), and its label manager
+ * session closed with it, giving its label chunks back: an entry kept
+ * stale could forward a label the label manager gives another client.
  */
 int32_t zebra_gr_client_disconnect(struct zserv *client)
 {
