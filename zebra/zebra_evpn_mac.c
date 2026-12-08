@@ -2753,6 +2753,7 @@ void zebra_vxlan_stale_remote_mac_add(const struct interface *ifp, struct ethadd
 			if (IS_ZEBRA_DEBUG_VXLAN)
 				zlog_debug("EVPN-GR: RMAC %pEA of L3VNI %u on %s, not its device",
 					   macaddr, vni, ifp->name);
+			zebra_vxlan_stale_row_ambiguous(ifp, vni, macaddr, &vtep_ip);
 			return;
 		}
 		zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, macaddr, vtep_ip);
@@ -2765,6 +2766,7 @@ void zebra_vxlan_stale_remote_mac_add(const struct interface *ifp, struct ethadd
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("EVPN-GR: Add of remote %sMAC %pEA VNI %u, could not find EVPN inst/intf (%p)",
 				   sticky ? "sticky " : "", macaddr, vni, zevpn);
+		zebra_vxlan_stale_row_ambiguous(ifp, vni, macaddr, &vtep_ip);
 		return;
 	}
 
