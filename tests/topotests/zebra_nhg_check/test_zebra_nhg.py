@@ -88,7 +88,7 @@ def setup_module(module):
         router.load_frr_config(
             daemons=[
                 ("zebra", "-s 180000000"),
-                "bgpd",
+                ("bgpd", "--model"),
                 "sharpd",
             ],
         )

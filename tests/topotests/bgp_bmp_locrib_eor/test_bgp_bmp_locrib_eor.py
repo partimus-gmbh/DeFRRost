@@ -93,7 +93,7 @@ def setup_module(mod):
         else:
             router.load_frr_config(
                 os.path.join(CWD, "{}/frr.conf".format(rname)),
-                [(TopoRouter.RD_ZEBRA, None), (TopoRouter.RD_BGP, "-M bmp")],
+                [(TopoRouter.RD_ZEBRA, None), (TopoRouter.RD_BGP, "-M bmp --model")],
             )
 
     tgen.start_router()
