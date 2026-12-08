@@ -2549,27 +2549,33 @@ const char *zl3vni_down_reason2str(enum zl3vni_down_reason reason)
 	return zl3vni_down_reason_names[reason];
 }
 
+static void vni_carrier_name_json(struct interface *ifp, struct zebra_vxlan_vni *vnip, void *arg)
+{
+	json_object_array_add(arg, json_object_new_string(ifp->name));
+}
+
+static void vni_carrier_name_vty(struct interface *ifp, struct zebra_vxlan_vni *vnip, void *arg)
+{
+	vty_out(arg, " %s", ifp->name);
+}
+
 void zebra_vxlan_vni_ambiguity_show(vni_t vni, struct vty *vty, json_object *json)
 {
 	struct zebra_vni_carriers c;
 	json_object *json_ifs;
-	unsigned int i;
 
 	zebra_vxlan_vni_carriers(vni, NULL, &c);
 	if (c.count < 2)
 		return;
+	/* every device, however many */
 	if (json) {
 		json_ifs = json_object_new_array();
-		for (i = 0; i < array_size(c.ifp); i++)
-			json_object_array_add(json_ifs, json_object_new_string(c.ifp[i]->name));
+		zebra_vxlan_vni_carriers_walk(vni, NULL, vni_carrier_name_json, json_ifs);
 		json_object_object_add(json, "ambiguousVxlanIntfs", json_ifs);
-		if (c.count > array_size(c.ifp))
-			json_object_int_add(json, "ambiguousVxlanIntfCount", c.count);
 		return;
 	}
-	vty_out(vty, "  Ambiguous Vxlan-Intfs: %s %s", c.ifp[0]->name, c.ifp[1]->name);
-	if (c.count > array_size(c.ifp))
-		vty_out(vty, " (%u in all)", c.count);
+	vty_out(vty, "  Ambiguous Vxlan-Intfs:");
+	zebra_vxlan_vni_carriers_walk(vni, NULL, vni_carrier_name_vty, vty);
 	vty_out(vty, "\n");
 }
 
@@ -3598,6 +3604,8 @@ void zebra_vxlan_print_vrf_vni(struct vty *vty, struct zebra_vrf *zvrf,
 		if (!is_l3vni_oper_up(zl3vni))
 			json_object_string_add(json_vrf, "downReason",
 					       zl3vni_down_reason2str(zl3vni_down_reason(zl3vni)));
+		if (zl3vni_down_reason(zl3vni) == ZL3VNI_AMBIGUOUS)
+			zebra_vxlan_vni_ambiguity_show(zl3vni->vni, NULL, json_vrf);
 		json_object_string_add(
 			json_vrf, "routerMac",
 			zl3vni_rmac2str(zl3vni, buf, sizeof(buf)));
@@ -4414,16 +4422,28 @@ void zebra_vxlan_print_macs_vni_vtep(struct vty *vty, struct zebra_vrf *zvrf, vn
  * right away.
  */
 /*
- * A VNI with no object: an L2VNI is down while several devices carry its
- * VNI (zebra_vxlan_vni_device()), shown with the devices. Else it does
- * not exist.
+ * Whether vni is an L2VNI without its object because several devices
+ * carry it (zebra_vxlan_vni_device()): one that would have an object, an
+ * admitted VNI that is no L3VNI. Every view shows it as such.
  */
-static void zevpn_print_absent(vni_t vni, struct vty *vty, json_object *json)
+static bool zevpn_ambiguous(vni_t vni)
 {
 	struct zebra_vni_carriers c;
 
+	if (zl3vni_lookup(vni) || zebra_evpn_lookup(vni) || !zebra_evpn_vni_admitted(vni))
+		return false;
 	zebra_vxlan_vni_carriers(vni, NULL, &c);
-	if (c.count < 2) {
+	return c.count > 1;
+}
+
+/*
+ * A VNI with no object: an L2VNI is down while several devices carry its
+ * VNI (zevpn_ambiguous()), shown with the devices. Else it does not
+ * exist.
+ */
+static void zevpn_print_absent(vni_t vni, struct vty *vty, json_object *json)
+{
+	if (!zevpn_ambiguous(vni)) {
 		if (!json)
 			vty_out(vty, "%% VNI %u does not exist\n", vni);
 		return;
@@ -4596,6 +4616,50 @@ void zebra_vxlan_print_evpn(struct vty *vty, bool uj)
 /*
  * Display VNI hash table (VTY command handler).
  */
+/* An ambiguous L2VNI (zevpn_ambiguous()) of zif, once: at its first device. */
+static int zevpn_print_ambiguous_vni(struct zebra_if *zif, struct zebra_vxlan_vni *vnip, void *arg)
+{
+	void **args = arg;
+	struct vty *vty = args[0];
+	json_object *json = args[1];
+	struct zebra_vni_carriers c;
+	json_object *json_evpn;
+	char vni_str[VNI_STR_LEN];
+
+	if (!zevpn_ambiguous(vnip->vni))
+		return 0;
+	zebra_vxlan_vni_carriers(vnip->vni, NULL, &c);
+	if (c.ifp[0] != zif->ifp)
+		return 0;
+	if (!json) {
+		vty_out(vty, "%-10u %-4s %-21s %-8u %-8u %-15u %-15s %-10u %-37s\n", vnip->vni,
+			"L2", "ambiguous", 0, 0, 0, "-", 0, "-");
+		return 0;
+	}
+	json_evpn = json_object_new_object();
+	json_object_int_add(json_evpn, "vni", vnip->vni);
+	json_object_string_add(json_evpn, "type", "L2");
+	json_object_string_add(json_evpn, "vxlanIf", "None");
+	json_object_string_add(json_evpn, "state", "Down");
+	json_object_string_add(json_evpn, "downReason", "ambiguous");
+	zebra_vxlan_vni_ambiguity_show(vnip->vni, NULL, json_evpn);
+	snprintfrr(vni_str, sizeof(vni_str), "%u", vnip->vni);
+	json_object_object_add(json, vni_str, json_evpn);
+	return 0;
+}
+
+static int zevpn_print_ambiguous_ns(struct interface *ifp, void *arg)
+{
+	struct zebra_if *zif = ifp->info;
+
+	if (!zif || zif->zif_type != ZEBRA_IF_VXLAN)
+		return ZNS_WALK_CONTINUE;
+	if (IS_ZEBRA_VXLAN_IF_SVD(zif) && !VNI_INFO_FROM_ZEBRA_IF(zif)->vni_table)
+		return ZNS_WALK_CONTINUE;
+	zebra_vxlan_if_vni_iterate(zif, zevpn_print_ambiguous_vni, arg);
+	return ZNS_WALK_CONTINUE;
+}
+
 void zebra_vxlan_print_vnis(struct vty *vty, struct zebra_vrf *zvrf,
 			    bool use_json)
 {
@@ -4629,6 +4693,9 @@ void zebra_vxlan_print_vnis(struct vty *vty, struct zebra_vrf *zvrf,
 	hash_iterate(zrouter.l3vni_table,
 		     (void (*)(struct hash_bucket *, void *))zl3vni_print_hash,
 		     args);
+
+	/* and the L2VNIs without their object, as their own view shows them */
+	zebra_ns_ifp_walk_all(zevpn_print_ambiguous_ns, args);
 
 	if (use_json)
 		vty_json(vty, json);
