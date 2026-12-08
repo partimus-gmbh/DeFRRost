@@ -818,6 +818,52 @@ def test_protodown():
     assert pdown is False, "Interface r1-eth0-macvlan not set protodown off"
 
 
+def test_zebra_kernel_multipath_ipv4_over_ipv6():
+    """A kernel route of IPv4 with a preferred source, its next hops in one
+    multipath message: an IPv6 gateway on r1-eth1, then r1-eth2 alone.
+    zebra reads the gateway with its family, the bare interface with no
+    gateway of the member before it, and the IPv4 preferred source on the
+    member of the IPv6 gateway."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    prefix = "10.77.1.0/24"
+
+    r1.cmd_raises(
+        "ip route add %s src 192.168.211.1 "
+        "nexthop via inet6 fe80::1 dev r1-eth1 nexthop dev r1-eth2" % prefix
+    )
+
+    def read_as_written():
+        out = json.loads(r1.vtysh_cmd("show ip route %s json" % prefix))
+        routes = [
+            route for route in out.get(prefix, []) if route.get("protocol") == "kernel"
+        ]
+        if len(routes) != 1:
+            return "zebra's kernel routes of %s: %s" % (prefix, out)
+        hops = {hop.get("interfaceName"): hop for hop in routes[0].get("nexthops", [])}
+        if sorted(hops) != ["r1-eth1", "r1-eth2"]:
+            return "the next hops of %s: %s" % (prefix, routes[0].get("nexthops"))
+        gateway = hops["r1-eth1"]
+        if (gateway.get("ip"), gateway.get("afi"), gateway.get("source")) != (
+            "fe80::1",
+            "ipv6",
+            "192.168.211.1",
+        ):
+            return "the member of the IPv6 gateway: %s" % gateway
+        bare = hops["r1-eth2"]
+        if "ip" in bare or not bare.get("directlyConnected"):
+            return "the member of r1-eth2 alone: %s" % bare
+        return None
+
+    try:
+        _, result = topotest.run_and_expect(read_as_written, None, count=30, wait=1)
+        assert result is None, result
+    finally:
+        r1.cmd("ip route del %s" % prefix)
+
+
 def test_memory_leak():
     "Run the memory leak test and report results."
     tgen = get_topogen()
