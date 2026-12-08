@@ -15,6 +15,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import runtime  # noqa: E402
 import sites  # noqa: E402
 import suite  # noqa: E402
 
@@ -939,3 +940,40 @@ def test_a_router_whose_start_cannot_be_told_refuses_its_sites(tmp_path):
     sres = _tree(tmp_path, {"r1_frr.conf": OSPF_POLICY}, GROUP_PROGRAM % '"x"')
     assert sres.state == "refused"
     assert [r[3] for r in sres.policy_only.refusals] == [runtime.REASON_START_UNKNOWN]
+
+
+def _folders(tmp_path, files, start):
+    root = tmp_path / "s"
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+    (root / "test_s.py").write_text(
+        "def setup_module(mod):\n"
+        "    for router in tgen.routers().values():\n"
+        "        router.load_frr_config(%s)\n"
+        "\n\n"
+        "def test_x():\n"
+        '    tgen.gears["r1"].vtysh_cmd("configure terminal\\nrouter bgp 1\\n'
+        'neighbor 10.0.0.2 timers connect 1")\n' % start
+    )
+    return suite.convert_suite(str(root))
+
+
+def test_the_bgp_start_of_a_router_comes_from_the_folder_its_program_names(
+    tmp_path,
+):
+    files = {
+        "a/r1/frr.conf": INTEGRATED,
+        "b/r1/frr.conf": INTEGRATED + " neighbor 10.0.0.2 timers connect 1\n",
+    }
+    sres = _folders(tmp_path, files, 'os.path.join(CWD, "a", "r1/frr.conf")')
+    assert not [r for r in sres.refusals if "two files" in r[3]], sres.refusals
+    assert "edit_ok(" in sres.outputs["test_s.py"]
+    # b's start has the timer already: the line changes nothing there
+    sres = _folders(tmp_path, files, 'os.path.join(CWD, "b", "r1/frr.conf")')
+    assert [r[:2] for r in sres.refusals] == [("test_s.py", 7)], sres.refusals
+
+
+def test_bgp_in_a_file_that_names_no_router_refuses_a_converted_site(tmp_path):
+    sres = _folders(tmp_path, {"r1_frr.conf": INTEGRATED}, '"r1_frr.conf"')
+    assert [r[3] for r in sres.refusals] == [runtime.REASON_START_UNKNOWN]
