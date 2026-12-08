@@ -1602,10 +1602,13 @@ static void show_bgp_nexthop_label_afi(struct vty *vty, afi_t afi,
 		else
 			src = (void *)&iter->nexthop.u.prefix6;
 
-		vty_out(vty, " %s, label %s #paths %u\n",
-			inet_ntop(afi2family(afi), src, buf, sizeof(buf)),
-			mpls_label2str(1, &iter->label, labelstr,
-				       sizeof(labelstr), 0, true),
+		vty_out(vty, " %s", inet_ntop(afi2family(afi), src, buf, sizeof(buf)));
+		if (iter->ifindex != IFINDEX_INTERNAL)
+			vty_out(vty, " interface %s",
+				ifindex2ifname(iter->ifindex,
+					       iter->nh ? iter->nh->vrf_id : bgp->vrf_id));
+		vty_out(vty, ", label %s #paths %u\n",
+			mpls_label2str(1, &iter->label, labelstr, sizeof(labelstr), 0, true),
 			iter->path_count);
 		if (iter->nh)
 			vty_out(vty, "  if %s\n",
@@ -2157,12 +2160,16 @@ DEFINE_MTYPE_STATIC(BGPD, LABEL_PER_NEXTHOP_CACHE,
 int bgp_label_per_nexthop_cache_cmp(const struct bgp_label_per_nexthop_cache *a,
 				    const struct bgp_label_per_nexthop_cache *b)
 {
-	return prefix_cmp(&a->nexthop, &b->nexthop);
+	int ret = prefix_cmp(&a->nexthop, &b->nexthop);
+
+	if (ret)
+		return ret;
+	return numcmp(a->ifindex, b->ifindex);
 }
 
 struct bgp_label_per_nexthop_cache *
-bgp_label_per_nexthop_new(struct bgp_label_per_nexthop_cache_head *tree,
-			  struct prefix *nexthop)
+bgp_label_per_nexthop_new(struct bgp_label_per_nexthop_cache_head *tree, struct prefix *nexthop,
+			  ifindex_t ifindex)
 {
 	struct bgp_label_per_nexthop_cache *blnc;
 
@@ -2172,6 +2179,7 @@ bgp_label_per_nexthop_new(struct bgp_label_per_nexthop_cache_head *tree,
 	blnc->label = MPLS_INVALID_LABEL;
 	blnc->zebra_label = MPLS_INVALID_LABEL;
 	prefix_copy(&blnc->nexthop, nexthop);
+	blnc->ifindex = ifindex;
 	LIST_INIT(&(blnc->paths));
 	bgp_label_per_nexthop_cache_add(tree, blnc);
 
@@ -2179,8 +2187,8 @@ bgp_label_per_nexthop_new(struct bgp_label_per_nexthop_cache_head *tree,
 }
 
 struct bgp_label_per_nexthop_cache *
-bgp_label_per_nexthop_find(struct bgp_label_per_nexthop_cache_head *tree,
-			   struct prefix *nexthop)
+bgp_label_per_nexthop_find(struct bgp_label_per_nexthop_cache_head *tree, struct prefix *nexthop,
+			   ifindex_t ifindex)
 {
 	struct bgp_label_per_nexthop_cache blnc = {};
 
@@ -2188,6 +2196,7 @@ bgp_label_per_nexthop_find(struct bgp_label_per_nexthop_cache_head *tree,
 		return NULL;
 
 	memcpy(&blnc.nexthop, nexthop, sizeof(struct prefix));
+	blnc.ifindex = ifindex;
 	return bgp_label_per_nexthop_cache_find(tree, &blnc);
 }
 

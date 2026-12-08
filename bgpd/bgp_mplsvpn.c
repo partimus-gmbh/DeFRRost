@@ -1797,10 +1797,9 @@ static bool bgp_mplsvpn_nh_label_replace(void *entry, mpls_label_t label)
 
 /*
  * The resolution of the next hop of a cache entry: the one of bnc. bnc
- * resolves through the gateway that keys the entry
- * (_vpn_leak_from_vrf_get_per_nexthop_label()), so only its interface can
- * differ: the entry's forwarding always pairs its own gateway with an
- * interface that gateway is reached through.
+ * resolves through the gateway and the interface that key the entry
+ * (_vpn_leak_from_vrf_get_per_nexthop_label()): the entry's forwarding
+ * always pairs its own gateway with its own interface.
  */
 static void bgp_mplsvpn_nh_label_resolution_update(struct bgp_label_per_nexthop_cache *blnc,
 						   const struct bgp_nexthop_cache *bnc)
@@ -1839,8 +1838,16 @@ _vpn_leak_from_vrf_get_per_nexthop_label(struct bgp_path_info *pi,
 	struct bgp_label_per_nexthop_cache_head *tree;
 	struct prefix *nh_pfx = NULL;
 	struct prefix nh_gate = {0};
+	ifindex_t nh_ifindex;
 
-	/* extract the nexthop from the BNC nexthop cache */
+	/*
+	 * extract the nexthop from the BNC nexthop cache. The entry is the
+	 * adjacency: the gateway with the interface it is reached through,
+	 * so one address on two interfaces (a link-local gateway, say) is
+	 * two entries, and a connected next hop shares the entry of a
+	 * recursive one that resolves through it.
+	 */
+	nh_ifindex = bnc->nexthop->ifindex;
 	switch (bnc->nexthop->type) {
 	case NEXTHOP_TYPE_IPV4:
 	case NEXTHOP_TYPE_IPV4_IFINDEX:
@@ -1868,9 +1875,9 @@ _vpn_leak_from_vrf_get_per_nexthop_label(struct bgp_path_info *pi,
 
 	/* find or allocate a nexthop label cache entry */
 	tree = &from_bgp->mpls_labels_per_nexthop[family2afi(nh_pfx->family)];
-	blnc = bgp_label_per_nexthop_find(tree, nh_pfx);
+	blnc = bgp_label_per_nexthop_find(tree, nh_pfx, nh_ifindex);
 	if (!blnc) {
-		blnc = bgp_label_per_nexthop_new(tree, nh_pfx);
+		blnc = bgp_label_per_nexthop_new(tree, nh_pfx, nh_ifindex);
 		blnc->to_bgp = to_bgp;
 		/* request a label to zebra for this nexthop
 		 * the response from zebra will trigger the callback
