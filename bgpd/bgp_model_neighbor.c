@@ -390,6 +390,8 @@ static const struct {
 	{ "discard-attributes", BGP_MODEL_ATTRIBUTES },
 	{ "treat-as-withdraw-attributes", BGP_MODEL_ATTRIBUTES },
 	{ "ipv6-only", BGP_MODEL_PLAIN },
+	/* the service domain: the only domain there is (the leafref names it), nothing to apply */
+	{ "domain", BGP_MODEL_PLAIN },
 };
 
 /* The owner this file gives path, false where it applies no such leaf. */

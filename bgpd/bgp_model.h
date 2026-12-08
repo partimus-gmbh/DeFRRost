@@ -417,6 +417,10 @@ extern bool bgp_model_interface_neighbor_refused(const struct lyd_node *inst, co
 #define BGP_MODEL_NOT_OF_FAMILY                                                                   \
 	"bgpd has no such setting in this address family of this instance, remove it from the configuration"
 
+/* The refusal of a session's service domain outside the base instance. */
+#define BGP_MODEL_DOMAIN_BASE_ONLY                                                                \
+	"only the base instance exchanges the EVPN routes of a service domain, remove it from the configuration"
+
 /*
  * The address families of an instance (address-family below the base
  * instance, a view or the BGP of a tenant), bgpd/bgp_model_af_rules.c.

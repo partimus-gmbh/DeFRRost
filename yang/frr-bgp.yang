@@ -857,6 +857,19 @@ module frr-bgp {
       description
         "Remote link identifier of this session in BGP-LS. Unset: none.";
     }
+
+    leaf-list domain {
+      type leafref {
+        path "/frr-svc:services/frr-svc:domain/frr-svc:name";
+      }
+      max-elements 1;
+      description
+        "Service domain whose EVPN routes are exchanged with the peer. A
+         neighbor that writes none has its peer-group's. At most one, as
+         one domain is supported. Only the base instance exchanges the
+         EVPN routes of a domain: refused in a view and in a tenant.
+         Unset everywhere: the only domain.";
+    }
   }
 
   /* ------------------------------------------------------------------ */
@@ -1607,14 +1620,6 @@ module frr-bgp {
         "EVPN (AFI 25, SAFI 70, RFC 7432).";
       uses peer-af-unicast;
       uses peer-af-prefix-lists;
-      leaf domain {
-        type leafref {
-          path "/frr-svc:services/frr-svc:domain/frr-svc:name";
-        }
-        description
-          "Service domain whose EVPN routes are exchanged with the peer.
-           Unset everywhere: the only domain (one domain is supported).";
-      }
     }
     container link-state {
       description
