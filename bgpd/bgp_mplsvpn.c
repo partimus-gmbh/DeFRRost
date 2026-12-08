@@ -3535,7 +3535,10 @@ static void vpn_rd_seen_check(struct bgp *bgp, afi_t afi, const struct vpn_rd_se
  * RD is not derived and no route-target is made from it: bgp has no RD to
  * export with, so nothing of it is published (router-id:0 would be the
  * RD of every holder without an index). Whether bgp has an RD to export
- * with, configured or derived.
+ * with, configured or derived, is set here as the export predicate reads
+ * it (BGP_VPN_POLICY_TOVPN_RD_SET, vpn_leak_to_vpn_active()), and
+ * returned: at the first importer, at a change of the router-id and at
+ * the grant of an index the same.
  */
 static bool vpn_policy_derive_auto(struct bgp *bgp, afi_t afi)
 {
@@ -3563,6 +3566,10 @@ static bool vpn_policy_derive_auto(struct bgp *bgp, afi_t afi)
 			policy->rtlist[edir] = ecommunity_route_target_of_rd(&policy->tovpn_rd);
 	}
 
+	if (rd_cli || derived)
+		SET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_RD_SET);
+	else
+		UNSET_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_RD_SET);
 	return rd_cli || derived;
 }
 
@@ -3622,8 +3629,7 @@ void vpn_handle_router_id_update(struct bgp *bgp, bool withdraw,
 			/* New router-id derive auto RD and RT and export
 			 * to VPN. None without an RD index.
 			 */
-			if (!vpn_policy_derive_auto(bgp, afi))
-				UNSET_FLAG(bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_RD_SET);
+			vpn_policy_derive_auto(bgp, afi);
 
 			/* import_vrf rt_list, computed whole */
 			vrf_import_rtlist_update_importers(bgp, afi);
@@ -3919,10 +3925,7 @@ void vrf_import_from_vrf(struct bgp *to_bgp, struct bgp *from_bgp, const char *i
 	vpn_rd_seen_get(from_bgp, afi, &rd_was);
 	if (first_export) {
 		/* no RD and no RT without an RD index */
-		if (vpn_policy_derive_auto(from_bgp, afi))
-			SET_FLAG(from_bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_RD_SET);
-		else
-			UNSET_FLAG(from_bgp->vpn_policy[afi].flags, BGP_VPN_POLICY_TOVPN_RD_SET);
+		vpn_policy_derive_auto(from_bgp, afi);
 		SET_FLAG(from_bgp->af_flags[afi][safi],
 			 BGP_CONFIG_VRF_TO_VRF_EXPORT);
 		from_bgp->vpn_policy[afi].tovpn_label =
