@@ -19,7 +19,9 @@ suites converts the named suites (all with BGP in a .conf file when none
 are named, or the names in --list). -o DIR writes the converted files
 under DIR/SUITE/, --write writes them into the suites. --validate checks
 every section with yanglint against the YANG modules in the given
-directories (frr-bgp, frr-services and what they import).
+directories (frr-bgp, frr-services and what they import). --black BLACK
+formats the test programs written with that black (the edits the
+run-time stage writes are one line each).
 """
 
 import argparse
@@ -118,11 +120,16 @@ def cmd_suites(args):
                 if args.output
                 else os.path.join(args.topotests, name)
             )
+            written = []
             for rel, text in sres.outputs.items():
                 path = os.path.join(base, rel)
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 with open(path, "w") as f:
                     f.write(text)
+                written.append(path)
+            programs = [p for p in written if p.endswith(".py")]
+            if args.black and programs:
+                subprocess.run([args.black, "-q"] + programs, check=True)
     if args.report:
         with open(args.report, "w") as f:
             f.write(report(results, args))
@@ -143,6 +150,8 @@ def summary(sres):
         "ok": sres.ok,
         "files": sres.files,
         "runtime_lines": sres.runtime_lines,
+        "sites": [list(x) for x in sres.sites],
+        "notes": sres.notes,
         "refusals": [list(r) for r in sres.refusals],
     }
 
@@ -186,13 +195,15 @@ def report(results, args):
             "- %d lines, %d suites, %d alone: %s"
             % (n, len(reason_suites[reason]), blocking[reason], reason)
         )
+    lines += _runtime_report(with_bgp)
     lines += ["", "## Suites", ""]
     for s in with_bgp:
         state = "converted" if s.ok else "refused"
-        extra = (
-            " (run-time BGP strings: %d)" % s.runtime_lines if s.runtime_lines else ""
-        )
+        done = sum(1 for site in s.sites if site[3] == "converted")
+        extra = " (run-time sites converted: %d)" % done if done and s.ok else ""
         lines.append("- %s: %s%s" % (s.name, state, extra))
+        for note in s.notes:
+            lines.append("  - note: %s" % note)
         for path, lineno, text, reason, follows in s.refusals:
             if follows:
                 continue
@@ -203,6 +214,43 @@ def report(results, args):
                 else "  - %s: %s" % (where, reason)
             )
     return "\n".join(lines) + "\n"
+
+
+def _runtime_report(with_bgp):
+    """The run-time part: the call forms found and what became of them."""
+    forms = collections.defaultdict(collections.Counter)
+    form_suites = collections.defaultdict(set)
+    for s in with_bgp:
+        for _, form, _, state in s.sites:
+            forms[form][state] += 1
+            form_suites[form].add(s.name)
+    ok = [s for s in with_bgp if s.ok]
+    converted = [s for s in ok if any(x[3] == "converted" for x in s.sites)]
+    lines = [
+        "",
+        "## Run-time configuration",
+        "",
+        "Converted suites with run-time BGP configuration converted to edits: %d."
+        % len(converted),
+        "",
+        "Call forms (sites: converted, without BGP, refused, held in a program"
+        " refused for another reason; suites):",
+        "",
+    ]
+    for form, counts in sorted(forms.items(), key=lambda f: -sum(f[1].values())):
+        lines.append(
+            "- %s: %d sites: %d converted, %d without BGP, %d refused, %d held; %d suites"
+            % (
+                form,
+                sum(counts.values()),
+                counts["converted"],
+                counts["no-bgp"],
+                counts["refused"],
+                counts["held"],
+                len(form_suites[form]),
+            )
+        )
+    return lines
 
 
 def main():
@@ -221,6 +269,7 @@ def main():
     p.add_argument("--report")
     p.add_argument("--json")
     p.add_argument("--validate")
+    p.add_argument("--black", help="black to format the test programs written")
     args = parser.parse_args()
     if args.cmd == "file":
         return cmd_file(args)
