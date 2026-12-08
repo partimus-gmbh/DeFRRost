@@ -7,7 +7,8 @@
  * The rules of frr-filter that read the tree only, see filter_rules.h.
  * The duplicate checks and the prefix length check came from
  * lib/filter_nb.c as they were (acl_is_dup() and plist_is_dup() keep
- * their declarations in lib/filter.h for lib/filter_cli.c).
+ * their declarations in lib/filter.h). mgmtd runs them on every commit
+ * (lib/filter_nb.c, frr_filter_cli_info).
  */
 
 #include <zebra.h>

@@ -1986,9 +1986,48 @@ const struct frr_yang_module_info frr_filter_info = {
 	}
 };
 
+/* The first finding of filter_rules_check(), with its entry. */
+struct filter_first_finding {
+	char *errmsg;
+	size_t errmsg_len;
+	bool found;
+};
+
+static void filter_first_finding(const struct lyd_node *entry, const char *finding, void *arg)
+{
+	struct filter_first_finding *first = arg;
+	char path[XPATH_MAXLEN];
+
+	if (first->found)
+		return;
+	first->found = true;
+	snprintfrr(first->errmsg, first->errmsg_len, "%s: %s",
+		   yang_dnode_get_path(entry, path, sizeof(path)), finding);
+}
+
+/*
+ * mgmtd holds the lists without callbacks and hands them to every process
+ * that applies them: it refuses what each of them would refuse, also when
+ * no process is connected yet (a start from per-daemon files).
+ */
+static int filter_validate_candidate(const struct nb_config *candidate,
+				     const struct nb_config_cbs *changes, char *errmsg,
+				     size_t errmsg_len)
+{
+	struct filter_first_finding first = {
+		.errmsg = errmsg,
+		.errmsg_len = errmsg_len,
+	};
+
+	if (filter_rules_check(candidate->dnode, filter_first_finding, &first) == 0)
+		return NB_OK;
+	return NB_ERR_VALIDATION;
+}
+
 const struct frr_yang_module_info frr_filter_cli_info = {
 	.name = "frr-filter",
 	.ignore_cfg_cbs = true,
+	.validate_candidate = filter_validate_candidate,
 	.nodes = {
 		{
 			.xpath = NULL,
