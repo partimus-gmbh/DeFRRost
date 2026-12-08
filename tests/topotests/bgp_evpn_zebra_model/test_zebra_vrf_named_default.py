@@ -39,12 +39,14 @@ def tgen(request):
     tgen = Topogen({"s1": ("r1",)}, request.module.__name__)
     tgen.start_topology()
     r1 = tgen.gears["r1"]
-    refused = r1.run(
-        "ip link add name default type vrf table 123 2>&1 >/dev/null || echo refused"
+    status, out, err = r1.net.cmd_status(
+        "ip link add name default type vrf table 123", warn=False
     )
-    if "refused" in refused:
+    if status != 0:
         tgen.stop_topology()
-        pytest.skip("the kernel refuses a device named default: %s" % refused.strip())
+        # only the refusal of the name skips, any other failure is one
+        assert "Invalid argument" in out + err, "ip link add: %s" % (out + err)
+        pytest.skip("the kernel refuses a device named default: %s" % (out + err))
     r1.cmd_raises("ip link set dev default up")
     r1.load_frr_config(
         os.path.join(CWD, "vrf_default/r1/frr.conf"), extra_daemons=["staticd"]
@@ -95,15 +97,29 @@ def check_route(router, prefix, protocol):
     result = topotest.json_cmp(out, want)
     if result is not None:
         return result
-    if protocol == "static" and not router.run("ip route show %s" % prefix).strip():
-        return "the kernel's main table has no %s" % prefix
+    if protocol == "static" and not kernel_blackhole(router, prefix):
+        return "the kernel's main table has no blackhole %s" % prefix
     return None
 
 
+def kernel_blackhole(router, prefix):
+    """Whether the kernel's main table has the blackhole route prefix. A
+    failed ip route show raises."""
+    out = router.cmd_raises("ip -j route show table main %s" % prefix)
+    routes = json.loads(out or "[]")
+    return any(r.get("dst") == prefix and r.get("type") == "blackhole" for r in routes)
+
+
 def check_vrf_unknown(router):
-    "zebra has no VRF of the device: show vrf lists none named default."
-    out = router.vtysh_cmd("show vrf")
-    return "show vrf has it: %s" % out if "vrf default" in out else None
+    """zebra has no VRF of the device: show vrf (a line "vrf NAME ..." per
+    VRF but the default one, nothing else) lists none named default."""
+    out = router.vtysh_cmd("show vrf", daemon="zebra")
+    lines = [line.split() for line in out.splitlines() if line.strip()]
+    if any(len(fields) < 2 or fields[0] != "vrf" for fields in lines):
+        return "show vrf gave no list of VRFs: %s" % out
+    if any(fields[1] == "default" for fields in lines):
+        return "show vrf has it: %s" % out
+    return None
 
 
 def check_default_vrf(router, static):
