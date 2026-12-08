@@ -31,7 +31,9 @@ NOTIFICATION per commit.
   is passive toward r1 for these cases: r2 receives r1's OPEN on the
   incoming connection only, whose state bgpd moves to the configured
   peer when the session is up (peer_xfer_conn()).
-- extended-next-hop: r2 receives the capability on the IPv6 session.
+- extended-next-hop: r2 receives the capability on the IPv6 session. With
+  the dynamic capability on both sides a change resets the session once
+  with the Cease "configuration change" all the same.
 - aigp: r1 takes the AIGP metric of r2's route (r1's table).
 - description: r1's own neighbor output, no session action.
 """
@@ -75,6 +77,7 @@ from neighbor_lib import (
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 UNSUPPORTED = "OPEN Message Error/Unsupported Capability"
+CONFIG_CHANGE = "Cease/Other Configuration Change"
 G = "/peer-group[name='G']"
 
 
@@ -396,6 +399,70 @@ def test_extended_next_hop(tgen, where, value, received):
     else:
         resets_once(tgen, lambda: apply_at(r1, where, path, value, R2_6), R1_6)
     wait_for(enhe_received(r2, received), "extended next hop at r2")
+
+
+def dynamic_negotiated(r2):
+    def check():
+        got = capabilities(r2, R1_6).get("dynamic")
+        if got == "advertisedAndReceived":
+            return None
+        return "r2's dynamic capability over IPv6: %s" % got
+
+    return check
+
+
+def config_change_reset_once(r2, before):
+    """A check: r2's session to r1 over IPv6 reset once (reset_once()) by
+    r1's Cease "configuration change"."""
+    once = reset_once(r2, R1_6, before)
+
+    def check():
+        problem = once()
+        if problem:
+            return problem
+        reason = neighbor(r2, R1_6).get("lastNotificationReason")
+        if reason == CONFIG_CHANGE:
+            return None
+        return "r2's last NOTIFICATION over IPv6: %r" % reason
+
+    return check
+
+
+def test_extended_next_hop_with_dynamic_capability(tgen):
+    """Both sides advertise the dynamic capability on the IPv6 session:
+    extended-next-hop turned on and off at the neighbor each reset r2's
+    session once with r1's Cease "configuration change", as a family that
+    comes or goes does, and r2 receives the capability after each OPEN as
+    the value says."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    path = "capability/extended-next-hop"
+    classic(r2, "router bgp 65002\n neighbor %s capability dynamic\n" % R1_6)
+    set_neighbor(r1, "capability/dynamic", True, R2_6)
+    # the dynamic capability reaches the session at its next OPEN
+    before = session(r2, R1_6)
+    clear(r2, R1_6)
+    wait_for(reopened(r2, R1_6, before), "r2's IPv6 session did not come up again")
+    wait_for(dynamic_negotiated(r2), "no dynamic capability on the IPv6 session")
+    wait_for(enhe_received(r2, False), "extended next hop at r2 before")
+    try:
+        for value in (True, False):
+            before = session(r2, R1_6)
+            set_neighbor(r1, path, value, R2_6)
+            wait_for(
+                config_change_reset_once(r2, before),
+                "extended-next-hop %s did not reset once" % value,
+            )
+            wait_for(enhe_received(r2, value), "extended next hop at r2")
+            wait_for(dynamic_negotiated(r2), "no dynamic capability after the reset")
+    finally:
+        remove(r1, at(R2_6) + "/" + path)
+        remove(r1, at(R2_6) + "/capability/dynamic")
+        classic(r2, "router bgp 65002\n no neighbor %s capability dynamic\n" % R1_6)
+    before = session(r2, R1_6)
+    clear(r2, R1_6)
+    wait_for(reopened(r2, R1_6, before), "r2's IPv6 session after the cleanup")
 
 
 # aigp
