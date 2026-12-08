@@ -13,6 +13,8 @@
 #include "qobj.h"
 #include "resolver.h"
 
+#include "bgpd/bgp_bmp_fanq.h"
+
 #define BMP_VERSION_3	3
 
 #define BMP_LENGTH_POS  1
@@ -40,32 +42,27 @@
  *
  * So, at most one of these can exist for each (bgp, afi, safi, prefix, peerid)
  * tuple; if some prefix is "re-added" to the queue, the existing entry is
- * instead moved to the end of the queue.  This ensures that the queue size is
- * bounded by the BGP table size.
+ * instead moved to the end of the queue (bmp_fanq_requeue()).  This ensures
+ * that the queue size is bounded by the BGP table size.
  *
- * bmp_qlist is the queue itself while bmp_rbtree is used to efficiently check
- * whether a tuple is already on the list.  The queue is maintained per
- * bmp_target.
- *
- * refcount = number of "struct bmp *" whose queue position is before this
- * entry, i.e. number of BMP sessions where we still want to send this out.
- * Decremented on send so we know when we're done with an entry (i.e. this
- * always happens from the front of the queue.)
+ * The queue is a fan-out queue per bmp_target (bgp_bmp_fanq.h): each session
+ * of the target reads it with its own cursor, and refcount is the number of
+ * sessions that still reach the entry.  bmp_rbtree holds exactly the entries
+ * in the queue, to find the one of a tuple.
  */
 
-PREDECL_DLIST(bmp_qlist);
 PREDECL_RBTREE_UNIQ(bmp_rbtree);
 
 struct bmp_queue_entry {
-	struct bmp_qlist_item bli;
+	/* first: the queue's links, refcount and size */
+	struct bmp_fanq_item;
+
 	struct bmp_rbtree_item bhi;
 
 	struct prefix p;
 	uint64_t peerid;
 	afi_t afi;
 	safi_t safi;
-
-	size_t refcount;
 
 	/* initialized only for L2VPN/EVPN (S)AFIs */
 	struct prefix_rd rd;
@@ -118,14 +115,11 @@ struct bmp {
 
 	int state;
 
-	/* queue positions must remain synced with refcounts in the items.
-	 * Whenever appending a queue item, we need to know the correct number
-	 * of "struct bmp *" that want it, and when moving these positions
-	 * ahead we need to make sure that refcount is decremented.  Also, on
-	 * disconnects we need to walk the queue and drop our reference.
+	/* the session's places in its target's queues, from bmp_new() to
+	 * bmp_close()
 	 */
-	struct bmp_queue_entry *locrib_queuepos;
-	struct bmp_queue_entry *queuepos;
+	struct bmp_fanq_cursor locrib_queuepos;
+	struct bmp_fanq_cursor queuepos;
 	struct bmp_mirrorq *mirrorpos;
 	bool mirror_lost;
 
@@ -240,10 +234,10 @@ struct bmp_targets {
 	struct bmp_session_head sessions;
 
 	struct bmp_rbtree_head updhash;
-	struct bmp_qlist_head updlist;
+	struct bmp_fanq updlist;
 
 	struct bmp_rbtree_head locupdhash;
-	struct bmp_qlist_head locupdlist;
+	struct bmp_fanq locupdlist;
 
 	struct bmp_imported_bgps_head imported_bgps;
 
