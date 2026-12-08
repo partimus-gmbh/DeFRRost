@@ -3582,7 +3582,8 @@ static void vpn_rd_seen_check(struct bgp *bgp, afi_t afi, const struct vpn_rd_se
  * with, configured or derived, is set here as the export predicate reads
  * it (BGP_VPN_POLICY_TOVPN_RD_SET, vpn_leak_to_vpn_active()), and
  * returned: at the first importer, at a change of the router-id and at
- * the grant of an index the same.
+ * the grant of an index the same. A model instance has no index: the
+ * model refuses an export or a source without a configured RD.
  */
 static bool vpn_policy_derive_auto(struct bgp *bgp, afi_t afi)
 {
