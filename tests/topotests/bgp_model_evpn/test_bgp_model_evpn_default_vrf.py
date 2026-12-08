@@ -30,7 +30,7 @@ import sys
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import config, edit_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -83,16 +83,30 @@ def vpls(vni, rd=None):
 
 
 def services(
-    default_vnis=(100, 200), red_vnis=(300,), bgp=True, ipvrf=True, red_rd=None
+    default_vnis=(100, 200),
+    red_vnis=(300,),
+    bgp=True,
+    ipvrf=True,
+    red_rd=None,
+    unicast=False,
 ):
     """The domain dc, l3vpn default with the bridge domains of default_vnis,
     its BGP (bgp) and its IP-VRF (ipvrf), RED with those of red_vnis, each
-    with the RD red_rd where given."""
+    with the RD red_rd where given. With unicast the session to r2 carries
+    IPv4 unicast as well."""
     default = {"name": "default"}
     if default_vnis:
         default["vpls"] = [vpls(vni) for vni in default_vnis]
     if bgp:
-        default["frr-bgp:bgp"] = BASE_BGP
+        default["frr-bgp:bgp"] = dict(BASE_BGP)
+    if bgp and unicast:
+        default["frr-bgp:bgp"]["neighbor"] = [
+            {
+                "address": "192.168.1.2",
+                "remote-as": 65000,
+                "address-family": {"ipv4-unicast": {"admin-state": "enable"}},
+            }
+        ]
     if ipvrf:
         default["domain"] = [DEFAULT_IPVRF]
     red = {"name": "RED"}
@@ -601,6 +615,153 @@ def test_router_id_rd_beside_the_default_instance(tgen):
     expect(lambda: check_session(tgen), "no session after the restart", count=90)
     expect(bd300_rd_one(tgen), "bd300 under 10.0.0.1:1 after the restart")
     put(r1, services())
+    default_vrf_whole(tgen)
+
+
+# An address on r1's and r2's subnet that no node holds: r1's zebra resolves
+# it over the connected subnet, no MAC/IP route resolves it as a gateway IP.
+GW_IP = "192.168.1.3"
+# r2's static route over GW_IP that goes out as an RT-5 with the gateway IP
+# GW_IP (r2 advertises its IP prefix routes with the gateway IP)
+GWIP_NET = "10.40.9.0/24"
+# r2's static route over GW_IP that goes out over IPv4 unicast only, with the
+# next hop GW_IP
+VIA_GW_NET = "10.30.9.0/24"
+
+
+def r2_static(r2, net, present):
+    "r2's static route of net over GW_IP, or none."
+    config(
+        r2,
+        "configure terminal\n%sip route %s %s\n"
+        % ("" if present else "no ", net, GW_IP),
+    )
+
+
+def r2_gateway_ip(r2, on):
+    """r2 redistributes its static routes of GWIP_NET and VIA_GW_NET into its
+    default instance, advertises its IP prefix routes with the gateway IP
+    except VIA_GW_NET, and sends r1 VIA_GW_NET over IPv4 unicast with the
+    next hop GW_IP; or none of it."""
+    if on:
+        config(
+            r2,
+            "configure terminal\n"
+            "ip prefix-list GW_NETS seq 5 permit %s\n"
+            "ip prefix-list GW_NETS seq 10 permit %s\n"
+            "ip prefix-list VIA_GW seq 5 permit %s\n"
+            "route-map GW_NETS permit 10\n match ip address prefix-list GW_NETS\n"
+            "exit\n"
+            "route-map NO_VIA_GW deny 10\n match ip address prefix-list VIA_GW\n"
+            "exit\n"
+            "route-map NO_VIA_GW permit 20\n"
+            "exit\n"
+            "route-map VIA_GW permit 10\n match ip address prefix-list VIA_GW\n"
+            " set ip next-hop %s\n"
+            "exit\n"
+            "router bgp 65000\n"
+            " address-family ipv4 unicast\n"
+            "  redistribute static route-map GW_NETS\n"
+            "  neighbor 192.168.1.1 activate\n"
+            "  neighbor 192.168.1.1 route-map VIA_GW out\n"
+            " exit-address-family\n"
+            " address-family l2vpn evpn\n"
+            "  advertise ipv4 unicast gateway-ip route-map NO_VIA_GW\n"
+            " exit-address-family\n" % (GWIP_NET, VIA_GW_NET, VIA_GW_NET, GW_IP),
+        )
+        return
+    config(
+        r2,
+        "configure terminal\n"
+        "router bgp 65000\n"
+        " address-family l2vpn evpn\n"
+        "  no advertise ipv4 unicast route-map NO_VIA_GW\n"
+        "  no advertise ipv4 unicast gateway-ip\n"
+        " exit-address-family\n"
+        " address-family ipv4 unicast\n"
+        "  no neighbor 192.168.1.1 route-map VIA_GW out\n"
+        "  no neighbor 192.168.1.1 activate\n"
+        "  no redistribute static route-map GW_NETS\n"
+        " exit-address-family\n"
+        "exit\n"
+        "no route-map VIA_GW\n"
+        "no route-map NO_VIA_GW\n"
+        "no route-map GW_NETS\n"
+        "no ip prefix-list VIA_GW\n"
+        "no ip prefix-list GW_NETS\n",
+    )
+
+
+def gw_ip_routes_at_r1(r1, gwip, via_gw):
+    """A check, of one look at r1's tables: the RT-5 of GWIP_NET with the
+    gateway IP GW_IP is in r1's default BGP table and not valid, zebra
+    without a route of it (gwip), or neither is there; and VIA_GW_NET is
+    valid, selected and installed via GW_IP (via_gw), or BGP and zebra have
+    none of it. Each table must answer."""
+
+    def check():
+        bgp = show(r1, "show bgp ipv4 unicast json")
+        rib = show(r1, "show ip route json")
+        if "routes" not in bgp or ANCHOR["r1"] not in rib:
+            return "r1 answers no table: BGP %s, zebra %s" % (bgp, rib)
+        rt5 = bgp["routes"].get(GWIP_NET, [])
+        if gwip and (not rt5 or any(p.get("valid") for p in rt5) or GWIP_NET in rib):
+            return "the RT-5 of %s: BGP %s, zebra %s" % (
+                GWIP_NET,
+                rt5,
+                rib.get(GWIP_NET),
+            )
+        if not gwip and (rt5 or GWIP_NET in rib):
+            return "the RT-5 of %s stays: BGP %s, zebra %s" % (
+                GWIP_NET,
+                rt5,
+                rib.get(GWIP_NET),
+            )
+        paths = bgp["routes"].get(VIA_GW_NET, [])
+        installed = [
+            r
+            for r in rib.get(VIA_GW_NET, [])
+            if r.get("protocol") == "bgp"
+            and r.get("installed")
+            and any(nh.get("ip") == GW_IP for nh in r.get("nexthops", []))
+        ]
+        best = [p for p in paths if p.get("valid") and p.get("bestpath")]
+        if via_gw and not (best and installed):
+            return "%s: BGP %s, zebra %s" % (VIA_GW_NET, paths, rib.get(VIA_GW_NET))
+        if not via_gw and (paths or VIA_GW_NET in rib):
+            return "%s stays: BGP %s, zebra %s" % (
+                VIA_GW_NET,
+                paths,
+                rib.get(VIA_GW_NET),
+            )
+        return None
+
+    return check
+
+
+def test_gateway_ip_and_next_hop_of_one_address(tgen):
+    """r2 sends the RT-5 of GWIP_NET with the gateway IP GW_IP, which r1's
+    connected subnet reaches and no MAC/IP route resolves, and VIA_GW_NET
+    over IPv4 unicast with the next hop GW_IP. r1 tracks the two kinds
+    apart: the RT-5 is not valid and VIA_GW_NET is installed, with the RT-5
+    first and with VIA_GW_NET first, and VIA_GW_NET stays when the RT-5
+    goes."""
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    r2_gateway_ip(r2, True)
+    r2_static(r2, GWIP_NET, True)
+    expect(gw_ip_routes_at_r1(r1, True, False), "the RT-5 with the gateway IP first")
+    put(r1, services(unicast=True))
+    r2_static(r2, VIA_GW_NET, True)
+    expect(gw_ip_routes_at_r1(r1, True, True), "the next hop after the gateway IP")
+    r2_static(r2, GWIP_NET, False)
+    expect(gw_ip_routes_at_r1(r1, False, True), "the next hop without the gateway IP")
+    r2_static(r2, GWIP_NET, True)
+    expect(gw_ip_routes_at_r1(r1, True, True), "the gateway IP after the next hop")
+    r2_static(r2, GWIP_NET, False)
+    r2_static(r2, VIA_GW_NET, False)
+    r2_gateway_ip(r2, False)
+    put(r1, services())
+    expect(gw_ip_routes_at_r1(r1, False, False), "r2's routes stay at r1")
     default_vrf_whole(tgen)
 
 
