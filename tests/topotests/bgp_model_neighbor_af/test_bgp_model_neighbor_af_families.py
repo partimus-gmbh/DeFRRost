@@ -4,25 +4,28 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The families and the capabilities a commit
-sends on a session of the dynamic capability.
+The families a commit changes on a session of the dynamic capability.
 
 r2 (classic, AS 65002) has the dynamic capability with r1 and is in IPv4
 unicast, IPv6 unicast, IPv4 unreachability, IPv6 flowspec and link-state
-with it. r1 writes capability/dynamic true for r2: a family it enables or
-disables goes by a capability message, the session stays.
+with it. r1 writes capability/dynamic true for r2. The families of a
+session are negotiated by its OPEN alone: a commit that enables or
+disables a family resets the session once (Cease, configuration change),
+also where it changes two families, and the new session has what a fresh
+OPEN gives.
 
 - admin-state of ipv4-unreachability through its states at the peer-group
   G and its member r2: r2 sees r1 in the family or not; bgpd runs with the
-  activation; the session stays.
+  activation; a step that changes the activation resets once, one that
+  keeps it resets nothing.
 - allow-own-as, advertised-prefix-limit and the prefix limit of
-  ipv4-unreachability set and removed: what bgpd runs with.
-- link-state and ipv6-flowspec enabled and disabled (the registration with
-  zebra's link-state database and the table manager behind
-  them): r2 sees r1 in the family or not.
-- IPv6 unicast enabled with receive-paths-limit 7 in one commit: r2 holds
-  IPv6 unicast and r1's limit 7 for it, the session stays (the limit goes
-  out after the family, built with it).
+  ipv4-unreachability set with its activation (one reset) and removed
+  (none): what bgpd runs with.
+- link-state and ipv6-flowspec enabled and disabled together (the
+  registration with zebra's link-state database and the table manager
+  behind them): r2 sees r1 in the family or not, one reset per commit.
+- IPv6 unicast enabled with receive-paths-limit 7 in one commit: one
+  reset, r2 holds IPv6 unicast and r1's limit 7 for it from the OPEN.
 - The tree from a cold start (same_tree()).
 """
 
@@ -146,29 +149,31 @@ def test_unreachability_steps(tgen):
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     current = tree({"ipv4-unreachability": {}}, {"ipv4-unreachability": {}})
-    before = session(r2, R1)
     put(r1, current)
+    # unset at both layers: not active, as before
+    was_on = False
     for layer, value, resolved in steps("enable", "disable"):
         entry = entry_of(current, layer)["address-family"]["ipv4-unreachability"]
         set_leaf(entry, "admin-state", value)
-        put(r1, current)
         on = resolved == "enable"
+        before = session(r2, R1)
+        put(r1, current)
         wait_for(
             lines_are(r1, UNREACH, [ACTIVATE] if on else [], ACTIVATE),
             "the activation of %s at %s" % (value, layer),
         )
+        after_change(r2, R1, before, on != was_on)
         wait_for(
             in_family(r2, "ipv4Unreachability", on),
             "unreachability %s at %s" % (value, layer),
         )
-    after_change(r2, R1, before, False)
+        was_on = on
 
 
 def test_unreachability_settings(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    before = session(r2, R1)
     settings = {
         "admin-state": "enable",
         # 3 is printed without its number (BGP_ALLOWAS_IN_DEFAULT)
@@ -176,7 +181,8 @@ def test_unreachability_settings(tgen):
         "advertised-prefix-limit": 20,
         "prefix-limit": {"maximum": 50, "warning-only": True},
     }
-    for family, lines in (
+    # the first commit activates the family, the second keeps it
+    for family, lines, reset in (
         (
             settings,
             [
@@ -185,22 +191,24 @@ def test_unreachability_settings(tgen):
                 NEIGHBOR + "maximum-prefix-out 20",
                 NEIGHBOR + "allowas-in 5",
             ],
+            True,
         ),
-        ({"admin-state": "enable"}, [NEIGHBOR + "activate"]),
+        ({"admin-state": "enable"}, [NEIGHBOR + "activate"], False),
     ):
+        before = session(r2, R1)
         put(r1, tree({"ipv4-unreachability": family}))
         wait_for(lines_are(r1, UNREACH, lines, NEIGHBOR), "unreachability %s" % family)
+        after_change(r2, R1, before, reset)
     wait_for(in_family(r2, "ipv4Unreachability", True), "unreachability at r2")
-    after_change(r2, R1, before, False)
 
 
 def test_link_state_and_flowspec(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    before = session(r2, R1)
     for state in ("enable", "disable"):
         on = state == "enable"
+        before = session(r2, R1)
         put(
             r1,
             tree(
@@ -218,9 +226,10 @@ def test_link_state_and_flowspec(tgen):
             lines_are(r1, FLOWSPEC, [ACTIVATE] if on else [], ACTIVATE),
             "ipv6-flowspec %s in bgpd" % state,
         )
+        # two families in one commit: one reset
+        after_change(r2, R1, before, True)
         wait_for(in_family(r2, "linkState", on), "link-state %s at r2" % state)
         wait_for(in_family(r2, "ipv6Flowspec", on), "ipv6-flowspec %s at r2" % state)
-    after_change(r2, R1, before, False)
 
 
 def limit_held(r2, want):
@@ -241,7 +250,9 @@ def test_ipv6_with_its_paths_limit(tgen):
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     put(r1, tree())
+    wait_for(in_family(r2, "ipv4Unreachability", False), "unreachability before")
     wait_for(in_family(r2, "ipv6Unicast", False), "IPv6 unicast before")
+    wait_for(established(r2, R1), "the session before")
     before = session(r2, R1)
     put(
         r1,
@@ -254,9 +265,9 @@ def test_ipv6_with_its_paths_limit(tgen):
             }
         ),
     )
+    after_change(r2, R1, before, True)
     wait_for(in_family(r2, "ipv6Unicast", True), "IPv6 unicast at r2")
     wait_for(limit_held(r2, 7), "IPv6's paths limit at r2")
-    after_change(r2, R1, before, False)
 
 
 def test_cold_start(tgen):

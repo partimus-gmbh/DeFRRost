@@ -4,9 +4,9 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-A family enabled on a session of the dynamic capability comes up with the
-ADD-PATH state a new OPEN exchange gives it (peer_af_activation_dynamic(),
-the plan of families_plan()).
+A family enabled or disabled on a session of the dynamic capability resets
+the session once (Cease, configuration change): its families and their
+ADD-PATH are the ones a new OPEN exchange gives (families_plan()).
 
 r2 (classic, AS 65002, passive) has the dynamic capability with r1 and
 IPv4 and IPv6 unicast. r1 writes capability/dynamic true for r2 and
@@ -14,8 +14,8 @@ enables IPv6 unicast. Read at r2: the families both exchange, the ones
 in which r2 sends paths with IDs (it announced send, r1 receive) and the
 ones in which r1 does.
 
-- IPv6 enabled, ADD-PATH in neither direction: the capability message,
-  the session stays.
+- IPv6 enabled, ADD-PATH in neither direction: one reset, both families.
+- IPv6 disabled: one reset, IPv4 alone.
 - r2 sends all paths in IPv6, in its OPEN of a new session; IPv6 enabled
   at r1: one reset, r2 sends IPv6 with IDs.
 - The tree from a cold start (same_tree()); no reset beyond the plan.
@@ -131,12 +131,13 @@ def test_the_session_comes(tgen):
     wait_for(state_is(r2, IPV4_ALONE), "IPv4 alone")
 
 
-def test_enable_without_addpath_stays(tgen):
+def test_enable_without_addpath_resets(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     before = session(r2, R1)
     put(r1, tree("enable"))
+    after_change(r2, R1, before, True)
     wait_for(
         state_is(
             r2,
@@ -148,14 +149,22 @@ def test_enable_without_addpath_stays(tgen):
         ),
         "IPv6 without ADD-PATH",
     )
-    after_change(r2, R1, before, False)
+
+
+def test_disable_resets(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    before = session(r2, R1)
+    put(r1, tree("disable"))
+    after_change(r2, R1, before, True)
+    wait_for(state_is(r2, IPV4_ALONE), "IPv6 disabled")
 
 
 def test_enable_with_the_peers_send_resets(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    put(r1, tree("disable"))
     wait_for(state_is(r2, IPV4_ALONE), "IPv6 disabled")
     classic(
         r2,

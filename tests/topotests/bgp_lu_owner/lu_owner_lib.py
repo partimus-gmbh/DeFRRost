@@ -15,8 +15,9 @@ r1 (AS 65001) shares s1 with r2 (AS 65002), r4 (AS 65004) and r5
 (AS 65005), and s2 with r3 (AS 65003). All of them are classic but r1.
 
 - r2 at 192.0.2.2: IPv4 labeled unicast and IPv4 multicast, dynamic
-  capability on both ends, so that a family can go without a reset. It
-  sends LEARNED (r2 alone) and SHARED in labeled unicast.
+  capability on both ends; a family that goes or comes resets the
+  session all the same. It sends LEARNED (r2 alone) and SHARED in
+  labeled unicast.
 - r2 at 2001:db8:1::2: IPv6 labeled unicast; it sends V6 with a global
   and a link-local next hop (a shared subnet).
 - r4 and r5: IPv4 labeled unicast, each sends SHARED: r1 has three paths
@@ -551,15 +552,33 @@ def origination_withdrawn(tgen, model):
     assert r1_selected(r1, LEARNED) == (R2, 200), "r1's path"
 
 
+def reset_once_more(r2, notes):
+    """A check: r2 received one NOTIFICATION from r1 more than notes and its
+    session is Established again."""
+
+    def check():
+        got = notifications(r2, "192.0.2.1")
+        if got != notes + 1:
+            return "r2 received %s NOTIFICATIONs, not %s" % (got, notes + 1)
+        state = (neighbor(r2, "192.0.2.1") or {}).get("bgpState")
+        if state != "Established":
+            return "r2's session is %s" % state
+        return None
+
+    return check
+
+
 def deactivation(tgen, model):
-    """r2's IPv4 labeled unicast disabled while IPv4 multicast
-    stays (dynamic capability, no reset): the routes r2 taught in labeled
-    unicast go from r1's RIB, its zebra and r3. Enabled again,
-    they come back."""
+    """r2's IPv4 labeled unicast disabled while IPv4 multicast stays: the
+    session is reset once (the families are the OPEN's, the dynamic
+    capability notwithstanding), and the routes r2 taught in labeled
+    unicast go from r1's RIB, its zebra and r3. Enabled again, the session
+    is reset once more and they come back."""
     r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
     notes = notifications(r2, "192.0.2.1")
     assert notes is not None, "r2 did not show r1"
     step(tgen, model, lu=False)
+    wait_for(reset_once_more(r2, notes), "one reset at the deactivation")
     wait_for(
         is_now(lambda: r1_path_from(r1, LEARNED, R2), None, "r1"), "r1's path gone"
     )
@@ -568,10 +587,9 @@ def deactivation(tgen, model):
     wait_for(
         is_now(lambda: count_of(r1_paths(r1, SHARED)), 2, "r1"), "r2's SHARED gone"
     )
-    peer = neighbor(r1, R2) or {}
-    assert peer.get("bgpState") == "Established", "the session went"
-    assert notifications(r2, "192.0.2.1") == notes, "r2's session was reset"
+    notes = notifications(r2, "192.0.2.1")
     step(tgen, model, lu=True)
+    wait_for(reset_once_more(r2, notes), "one reset at the activation")
     wait_for(is_now(lambda: r1_selected(r1, LEARNED), (R2, 200), "r1"), "back at r1")
     wait_for(is_now(lambda: zebra_next_hop(r1, LEARNED), R2, "zebra"), "back in zebra")
     wait_for(
