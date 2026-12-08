@@ -17,7 +17,8 @@ in an exclusive session of their own, committed at once.
 
 There is no helper that applies an edit and leaves the result to the
 caller: an edit either must succeed (edit_ok(), or edits_ok() for several
-edits in one commit) or must be refused (edit_refused()), and vtysh configuration either must succeed (config())
+edits in one commit) or must be refused (edit_refused(), or edits_refused()
+for several), and vtysh configuration either must succeed (config())
 or must have its last command rejected and nothing else
 (config_refused()). The exact bytes and the result code of a daemon's
 answer are for lib/vty_recorder.py. To take a node
@@ -235,6 +236,38 @@ def edit_refused(node, op, xpath, data, message, root, unchanged=None):
         result = unchanged()
         assert result is None or result is True, (
             "the refused edit changed what the configuration drives: the check answered %r"
+            % (result,)
+        )
+
+
+def edits_refused(node, edits, message, roots, unchanged=None):
+    """edit_refused() of edits, a list of (op, xpath, data) as for
+    edits_ok(), in one commit: mgmtd must refuse it with message, the
+    running and the candidate configuration below each of roots (a list
+    of xpaths) are as before, and unchanged() passes as for
+    edit_refused(). For a change that spans two modules (the BGP of an
+    l3vpn and /frr-bgp:bgp, say), which no one edit holds."""
+    before = {
+        (name, root): datastore(node, name, root)
+        for name in ("running", "candidate")
+        for root in roots
+    }
+    out = vtysh_lines(node, _session(edits))[1]
+    assert message in out, out
+    for (name, root), tree in before.items():
+        after = datastore(node, name, root)
+        assert (
+            after == tree
+        ), "the refused edits changed the %s config of %s: %s -> %s" % (
+            name,
+            root,
+            tree,
+            after,
+        )
+    if unchanged:
+        result = unchanged()
+        assert result is None or result is True, (
+            "the refused edits changed what the configuration drives: the check answered %r"
             % (result,)
         )
 
