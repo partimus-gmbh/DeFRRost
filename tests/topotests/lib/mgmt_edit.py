@@ -222,22 +222,7 @@ def edit_refused(node, op, xpath, data, message, root, unchanged=None):
     what the configuration drives (its routes, say), passes: it asserts by
     itself and returns None, or it answers True. False, or any other
     answer, fails the test."""
-    before = {name: datastore(node, name, root) for name in ("running", "candidate")}
-    out = _edit_status(node, op, xpath, data)[1]
-    assert message in out, out
-    for name, tree in before.items():
-        after = datastore(node, name, root)
-        assert after == tree, "the refused edit changed the %s config: %s -> %s" % (
-            name,
-            tree,
-            after,
-        )
-    if unchanged:
-        result = unchanged()
-        assert result is None or result is True, (
-            "the refused edit changed what the configuration drives: the check answered %r"
-            % (result,)
-        )
+    edits_refused(node, [(op, xpath, data)], message, [root], unchanged)
 
 
 def edits_refused(node, edits, message, roots, unchanged=None):
