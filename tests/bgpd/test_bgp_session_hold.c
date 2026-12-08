@@ -51,11 +51,16 @@
 
 #include "frrevent.h"
 #include "linklist.h"
+#include "routemap.h"
 #include "sockunion.h"
 #include "stream.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_advertise.h"
+#include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_cfg.h"
+#include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_neighbor_cfg.h"
 #include "bgpd/bgp_open.h"
@@ -1470,6 +1475,61 @@ static void af_pmax_cancel_case(safi_t safi)
 			 : "a cancelled replay of labeled unicast ends the wait of the limit check");
 }
 
+/*
+ * Two EVPN routes of r2 stored in the table of their RD 65002:1, which the
+ * inbound route-map permits by "match evpn rd" (and denies the rest): both are
+ * accepted. The limit of 2 that counts the rejected routes (force) holds
+ * them: the recount of the rejected ones gives the route-map the
+ * destination of each, as their arrival did, and finds none rejected.
+ */
+static void af_pmax_evpn_rd_case(void)
+{
+	static const char *const prefixes[] = { "203.0.113.0/24", "198.51.100.0/24" };
+	struct route_map_index *index;
+	struct prefix_evpn evp;
+	struct prefix_rd prd;
+	struct bgp_dest *dest;
+	struct prefix ip;
+	struct attr attr;
+	size_t i;
+
+	assert(peer_activate(peer_a, AFI_L2VPN, SAFI_EVPN) == 0);
+	event_cancel(&peer_a->connection->t_start);
+	index = route_map_index_get(route_map_get("BY-RD"), RMAP_PERMIT, 10);
+	assert(route_map_add_match(index, "evpn rd", "65002:1", RMAP_EVENT_MATCH_ADDED) ==
+	       RMAP_COMPILE_SUCCESS);
+	assert(peer_route_map_set(peer_a, AFI_L2VPN, SAFI_EVPN, RMAP_IN, "BY-RD",
+				  route_map_lookup_by_name("BY-RD")) == 0);
+	assert(str2prefix_rd("65002:1", &prd));
+	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
+	for (i = 0; i < array_size(prefixes); i++) {
+		assert(str2prefix(prefixes[i], &ip));
+		build_type5_prefix_from_ip_prefix(&evp, &ip);
+		dest = bgp_afi_node_get(bgp->rib[AFI_L2VPN][SAFI_EVPN], AFI_L2VPN, SAFI_EVPN,
+					(struct prefix *)&evp, &prd);
+		bgp_adj_in_set(dest, peer_a, &attr, 0, NULL);
+		bgp_dest_unlock_node(dest);
+	}
+	peer_a->pcount[AFI_L2VPN][SAFI_EVPN] = 2;
+	peer_maximum_prefix_set(peer_a, AFI_L2VPN, SAFI_EVPN, 2, MAXIMUM_PREFIX_THRESHOLD_DEFAULT,
+				0, 0, true);
+
+	case_start("two EVPN routes the route-map accepts by their RD, the rejected counted");
+	probe_due("at the check", "over the limit",
+		  bgp_maximum_prefix_overflow(peer_a, AFI_L2VPN, SAFI_EVPN, 1), false);
+	nothing_due("at the check");
+	probe_set_running(false);
+	bgp_clear_adj_in(peer_a, AFI_L2VPN, SAFI_EVPN);
+	UNSET_FLAG(peer_a->sflags, PEER_STATUS_PREFIX_OVERFLOW);
+	peer_a->af_sflags[AFI_L2VPN][SAFI_EVPN] = 0;
+	peer_a->pcount[AFI_L2VPN][SAFI_EVPN] = 0;
+	peer_maximum_prefix_unset(peer_a, AFI_L2VPN, SAFI_EVPN);
+	peer_route_map_unset(peer_a, AFI_L2VPN, SAFI_EVPN, RMAP_IN);
+	peer_deactivate(peer_a, AFI_L2VPN, SAFI_EVPN);
+	event_cancel(&peer_a->connection->t_start);
+	case_end("an EVPN route its RD admits is not counted as rejected");
+}
+
 /* A lowered limit alone, held: no replay to wait for, the check runs at the release. */
 static void af_pmax_now_case(void)
 {
@@ -1894,6 +1954,7 @@ int main(void)
 	af_pmax_deferred_case();
 	af_pmax_cancel_case(SAFI_UNICAST);
 	af_pmax_cancel_case(SAFI_LABELED_UNICAST);
+	af_pmax_evpn_rd_case();
 	af_pmax_now_case();
 	af_pmax_clear_case();
 	af_pmax_owner_case();
