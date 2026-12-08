@@ -30,6 +30,8 @@ class FileResult:
         self.path = path
         self.refusals = []
         self.doc = {}
+        # what the file's model data has that its text does not say
+        self.notes = []
         self.kept_text = text
         lines = text.splitlines()
         if any(classic_divider(line) for line in lines):
@@ -42,7 +44,7 @@ class FileResult:
         self.refusals = list(self.result.refusals)
         self.policy = policy.read(text, path)
         if self.result.bgp_lines:
-            self.doc = model.document(self.result)
+            self.doc, _, self.notes = model.document_rds(self.result)
             kept = [k for k in self.result.kept if k[0] not in self.policy.lines]
             self.refusals += [r + (False,) for r in self.policy.refusals]
             if not per_daemon:

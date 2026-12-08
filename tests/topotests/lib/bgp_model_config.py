@@ -982,14 +982,19 @@ def _instance_path(inst):
     )
 
 
-def edits(topo, input_dict, router, tgen=None, build=False):
+def edits(topo, input_dict, router, tgen=None, build=False, state=None):
     """The edits of router's BGP input: (merge, removes). merge is the
     document of what the input sets ({} for nothing), removes the nodes it
     takes away, each a path of (name, key value or None) pairs from the
     top. topo is the routers of the JSON topology, input_dict the
     router's entry ("bgp": a dict or a list of them). build: the input
     is a start, an instance without local_as is skipped as the classic
-    helper skips it, and there is nothing to remove."""
+    helper skips it, and there is nothing to remove.
+
+    state is the router's model data the edits apply to: by default with
+    tgen the start kept for a build, else mgmtd's running datastore. The
+    edits write the RD of each import source that has none
+    (source_rds())."""
     reader = _Reader(topo, router, tgen, build)
     data = input_dict.get("bgp")
     if data is None:
@@ -1006,7 +1011,96 @@ def edits(topo, input_dict, router, tgen=None, build=False):
         if not build:
             removes += [top + r for r in inst.removes]
         tool_model.place_instance(doc, inst.kind, inst.name, inst.tree())
+    if state is None and tgen is not None:
+        state = _state(tgen, router, build)
+    source_rds(doc, removes, state or {})
     return doc, removes
+
+
+def _state(tgen, router, build):
+    if build:
+        return start_of(tgen, router) or {}
+    from lib.mgmt_edit import datastore
+
+    return datastore(tgen.gears[router], "running", "/frr-services:services")
+
+
+_RD = "export-route-distinguisher"
+
+
+def _rd_path(name, family):
+    return (
+        ("frr-services:services", None),
+        ("l3vpn", name),
+        ("frr-bgp:bgp", None),
+        ("address-family", None),
+        (family, None),
+        ("vpn-leaking", None),
+        (_RD, None),
+    )
+
+
+def _rd_nodes(doc):
+    """{(l3vpn name, family): (RD, its vpn-leaking)} of doc."""
+    out = {}
+    for entry in doc.get("frr-services:services", {}).get("l3vpn", []):
+        afs = entry.get("frr-bgp:bgp", {}).get("address-family", {})
+        for family, tree in afs.items():
+            vpn = tree.get("vpn-leaking", {})
+            if _RD in vpn:
+                out[(entry["name"], family)] = (vpn[_RD], vpn)
+    return out
+
+
+def _removed(doc, path):
+    """Take the node at path (a removal's path) out of doc."""
+    node = doc
+    for i, (name, key) in enumerate(path):
+        if not isinstance(node, dict) or name not in node:
+            return
+        last = i == len(path) - 1
+        if key is None:
+            if last:
+                del node[name]
+                return
+            node = node[name]
+            continue
+        entries = [e for e in node[name] if e.get(LIST_KEYS[name]) == key]
+        if not entries:
+            return
+        if last:
+            node[name].remove(entries[0])
+            return
+        node = entries[0]
+
+
+def source_rds(doc, removes, state):
+    """Add to the edits (doc, removes) on state the RD of each family that
+    another instance imports and that has none, as the converter writes it
+    (source_rds() of tools/bgp-convert/model.py, whose pins are the RDs
+    state has on families that leak nothing with the VPN table: the input
+    writes no RD, such an RD was written here). An RD written stays while
+    its instance does, and goes from a family that comes to import."""
+    after = copy.deepcopy(state)
+    for path in removes:
+        _removed(after, path)
+    merge(after, doc)
+    now = {k: rd for k, (rd, _) in _rd_nodes(after).items()}
+    pins = {}
+    for key, (rd, vpn) in _rd_nodes(after).items():
+        rest = {k: v for k, v in vpn.items() if k != "import-from-instance"}
+        if tool_model.leaks_nothing(rest):
+            pins[key] = rd
+            del vpn[_RD]
+    tool_model.source_rds(after, pins)
+    want = {k: rd for k, (rd, _) in _rd_nodes(after).items()}
+    for (name, family), rd in sorted(want.items()):
+        if now.get((name, family)) != rd:
+            tree = {"address-family": {family: {"vpn-leaking": {_RD: rd}}}}
+            entry = {"name": name, "frr-bgp:bgp": tree}
+            merge(doc, {"frr-services:services": {"l3vpn": [entry]}})
+    for name, family in sorted(set(now) - set(want)):
+        removes.append(_rd_path(name, family))
 
 
 def xpath(path):

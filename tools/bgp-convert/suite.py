@@ -405,6 +405,7 @@ def _convert_model(suite_dir, classic_texts):
             sres.refuse(rel, lineno, line, reason, follows)
         if not fres.ok:
             continue
+        sres.notes += ["%s: %s" % (rel, note) for note in fres.notes]
         name = os.path.basename(rel)
         if name == "bgpd.conf":
             per_daemon.append((rel, fres))
