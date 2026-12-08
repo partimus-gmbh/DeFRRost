@@ -27,6 +27,8 @@ while the SVI its device leads to is in its VRF.
   when it comes up nor when the one in use goes down.
 - The SVI of bd110 moves to BLUE and back with no other event: zebra's
   L2VNI 110 and bgpd's bridge domain follow its VRF (wrong VRF in BLUE).
+- The L3VNI's SVI moves RED, BLUE, GREEN, BLUE: zebra warns once for BLUE
+  and once for GREEN, BLUE again without the SVI back in RED is no news.
 - A device that leaves its bridge, which stays up with another port, takes
   its L3VNI down for no-bridge: a later IP-VRF replay sends bgpd no L3VNI
   add. Moved to a bridge without an SVI up, the L3VNI is withdrawn.
@@ -535,6 +537,36 @@ def test_l2_svi_vrf_move(tgen):
     expect(lambda: check_bd110(r1, "BLUE", "wrong VRF", False), "bd110 in BLUE")
     r1.cmd_raises("ip link set brv.10 master RED")
     expect(lambda: check_bd110(r1, "RED", "none", True), "bd110 live in RED again")
+
+
+def test_vrf_mismatch_warned_once_per_vrf(tgen):
+    """br4001 moves RED, BLUE, GREEN, BLUE: one warning for BLUE, one for
+    GREEN, none for BLUE again. Back in RED, then BLUE: warned again."""
+    r1 = tgen.gears["r1"]
+    r1.cmd_raises("ip link add GREEN type vrf table 30")
+    r1.cmd_raises("ip link set GREEN up")
+    expect(lambda: check_l3vni(r1, state="Up", sviIntf="br4001"), "L3VNI up")
+    green = VRF_MISMATCH.replace("BLUE", "GREEN")
+    at = log_length(r1)
+    for step, vrf in enumerate(("BLUE", "GREEN", "BLUE")):
+        r1.cmd_raises("ip link set br4001 master %s" % vrf)
+        kernel_marker(r1, "markvrf%d" % step)
+        expect(
+            lambda: check_l3vni(r1, state="Down", downReason="vrf-mismatch"),
+            "down in %s" % vrf,
+        )
+    assert log_count(r1, VRF_MISMATCH, at) == 1, log_count(r1, VRF_MISMATCH, at)
+    assert log_count(r1, green, at) == 1, log_count(r1, green, at)
+
+    r1.cmd_raises("ip link set br4001 master RED")
+    expect(lambda: check_l3vni(r1, state="Up", sviIntf="br4001"), "L3VNI up")
+    r1.cmd_raises("ip link set br4001 master BLUE")
+    expect(
+        lambda: None if log_count(r1, VRF_MISMATCH, at) == 2 else "not warned again",
+        "warned again after RED",
+    )
+    r1.cmd_raises("ip link set br4001 master RED")
+    expect(lambda: check_l3vni(r1, state="Up", sviIntf="br4001"), "L3VNI up")
 
 
 def test_memory_leaks(tgen):
