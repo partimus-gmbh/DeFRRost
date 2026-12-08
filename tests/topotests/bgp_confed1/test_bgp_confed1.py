@@ -32,6 +32,7 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.common_config import retry
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.isisd]
 
@@ -66,7 +67,9 @@ def setup_module(mod):
             TopoRouter.RD_ISIS, os.path.join(CWD, "{}/isisd.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     # Initialize all routers.
@@ -120,19 +123,25 @@ def test_bgp_confed_ipv4_unicast():
         "waiting for bgp peers exchanging UPDATES after removing and adding confederation"
     )
 
-    tgen.gears["r2"].vtysh_cmd(
-        """
-        configure terminal
-          router bgp
-            no bgp confederation identifier
-        """
+    edit_ok(
+        tgen.gears["r2"],
+        "delete",
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp/confederation/identifier",
     )
-    tgen.gears["r2"].vtysh_cmd(
-        """
-        configure terminal
-          router bgp
-            bgp confederation identifier 300
-        """
+    edit_ok(
+        tgen.gears["r2"],
+        "merge",
+        "/frr-services:services",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {"confederation": {"identifier": 300}},
+                    }
+                ]
+            }
+        },
     )
 
     for router in tgen.routers().values():

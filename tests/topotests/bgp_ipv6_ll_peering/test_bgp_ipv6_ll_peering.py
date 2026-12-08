@@ -24,6 +24,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -626,24 +627,49 @@ def test_bgp_global_peer_ll_nexthop_nht_wrong_interface():
     )
 
     step("Configure r3: add router-id, route-map to set LL nexthop, global peer to r1")
+    edit_ok(
+        r3,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "SET_LL_NH",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:ipv6-next-hop",
+                                        "rmap-set-action": {
+                                            "ipv6-address": "fe80:1::4"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     r3.vtysh_cmd(
         """
         configure terminal
-         route-map SET_LL_NH permit 10
-          set ipv6 next-hop local fe80:1::4
-         exit
-         router bgp 65003
-          bgp router-id 10.0.0.3
-          neighbor 2001:db8:2::1 remote-as external
-          neighbor 2001:db8:2::1 timers 3 10
-          address-family ipv6 unicast
-           neighbor 2001:db8:2::1 activate
-           neighbor 2001:db8:2::1 route-map SET_LL_NH out
-           network 2001:db8:3::1/128
-          exit-address-family
-         exit
+        router bgp 65003
+        bgp router-id 10.0.0.3
+        neighbor 2001:db8:2::1 remote-as external
+        neighbor 2001:db8:2::1 timers 3 10
+        address-family ipv6 unicast
+        neighbor 2001:db8:2::1 activate
+        neighbor 2001:db8:2::1 route-map SET_LL_NH out
+        network 2001:db8:3::1/128
+        exit-address-family
+        exit
         end
-    """
+        """
     )
 
     step("Configure r1: add global-address peer to r3")

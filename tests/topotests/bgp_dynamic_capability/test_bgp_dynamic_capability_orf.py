@@ -24,6 +24,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 
 def setup_module(mod):
@@ -138,11 +139,21 @@ def test_bgp_dynamic_capability_orf():
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert result is None, "Session was reset after setting up ORF capability"
 
-    r1.vtysh_cmd(
-        """
-    configure terminal
-    ip prefix-list r2 seq 5 permit 10.10.10.20/32
-    """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "r2",
+                        "entry": [{"sequence": 5, "ipv4-prefix": "10.10.10.20/32"}],
+                    }
+                ]
+            }
+        },
     )
 
     def _bgp_check_if_we_send_correct_prefix():

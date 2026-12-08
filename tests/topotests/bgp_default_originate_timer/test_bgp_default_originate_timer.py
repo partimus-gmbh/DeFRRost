@@ -27,6 +27,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -105,12 +106,30 @@ def test_bgp_default_originate_timer():
     )
 
     step("Trigger BGP UPDATE from r3")
-    r3.vtysh_cmd(
-        """
-    configure terminal
-        route-map r1 permit 10
-            set metric 1
-    """
+    edit_ok(
+        r3,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "r1",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-metric",
+                                        "rmap-set-action": {"value": 1},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     test_func = functools.partial(_bgp_default_received_from_r1)
