@@ -807,9 +807,7 @@ def test_mld_exclude_source_limit():
     host_send_mldv2_packet("h1", source, group, sources=sources)
 
     def expect_mld_exclude_entries():
-        mld_joins = tgen.gears["r1"].vtysh_cmd(
-            "show ipv6 mld joins json", isjson=True
-        )
+        mld_joins = tgen.gears["r1"].vtysh_cmd("show ipv6 mld joins json", isjson=True)
         try:
             return len(mld_joins["default"]["r1-eth2"][group].keys())
         except KeyError:

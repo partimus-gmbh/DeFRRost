@@ -82,9 +82,7 @@ def setup_module(mod):
                 )
                 continue
             output = tgen.net[rname].cmd(cmd.format(rname))
-        create_interface_in_kernel(
-            tgen, rname, "loop1", vrf="{}-cust1".format(rname)
-        )
+        create_interface_in_kernel(tgen, rname, "loop1", vrf="{}-cust1".format(rname))
 
     for rname, router in router_list.items():
         router.load_config(

@@ -188,17 +188,19 @@ def test_msdp_sa_check():
         if group is None:
             return False
 
-        return not (group.get('192.168.10.100') is None)
+        return not (group.get("192.168.10.100") is None)
 
     logger.info("Waiting for R4 multicast routes")
     _, val = topotest.run_and_expect(test_r4_mroute_exists, True, count=40, wait=3)
     assert not val, "multicast route should not exist"
 
-    tgen.gears["r4"].vtysh_cmd("""
+    tgen.gears["r4"].vtysh_cmd(
+        """
         configure terminal
         router pim
          msdp peer 10.254.254.2 source 10.254.254.4 as 65002
-    """)
+    """
+    )
     _, val = topotest.run_and_expect(test_r4_mroute_exists, True, count=40, wait=3)
     assert val, "multicast route should exist"
 

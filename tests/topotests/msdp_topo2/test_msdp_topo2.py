@@ -51,6 +51,7 @@ app_helper = McastTesterHelper()
 
 MCAST_ADDR = "229.1.2.3"
 
+
 def build_topo(tgen):
     "Build function"
 
@@ -96,7 +97,6 @@ def setup_module(mod):
 
     router_list = tgen.routers()
     for rname, router in router_list.items():
-
         daemon_file = "{}/{}/zebra.conf".format(CWD, rname)
         if os.path.isfile(daemon_file):
             router.load_config(TopoRouter.RD_ZEBRA, daemon_file)
@@ -334,10 +334,8 @@ def test_mroute():
                 },
             },
         },
-        "r3": {
-        },
-        "r4": {
-        },
+        "r3": {},
+        "r4": {},
         "r5": {
             MCAST_ADDR: {
                 "192.168.6.100": {
