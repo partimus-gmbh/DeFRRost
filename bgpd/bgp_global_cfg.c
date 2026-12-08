@@ -32,6 +32,7 @@
 #include "bgpd/bgp_community_alias.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_mh.h"
+#include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_global_cfg.h"
 #include "bgpd/bgp_instance_cfg.h"
@@ -144,6 +145,7 @@ enum bgp_cfg_result bgp_global_local_mac_unset(struct bgp *bgp, vni_t vni, struc
 					       struct bgp_cfg_out *out)
 {
 	struct bgp_local_mac *override = local_mac_find(vni, &mac);
+	struct bgpevpn *vpn = bgp_evpn_lookup_vni(bgp, vni);
 	struct ipaddr ip;
 	int rv;
 
@@ -151,6 +153,14 @@ enum bgp_cfg_result bgp_global_local_mac_unset(struct bgp *bgp, vni_t vni, struc
 		bgp_local_macs_del(&local_macs, override);
 		XFREE(MTYPE_BGP_LOCAL_MAC, override);
 	}
+
+	/*
+	 * A VNI that is not live has no local route to withdraw: they went
+	 * with it, and its next add from zebra brings the MAC with zebra's
+	 * sequence number.
+	 */
+	if (!vpn || !is_vni_live(vpn))
+		return BGP_CFG_OK;
 
 	memset(&ip, 0, sizeof(ip));
 
