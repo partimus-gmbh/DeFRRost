@@ -11975,14 +11975,46 @@ DEFPY(aggregate_addressv6, aggregate_addressv6_cmd,
 
 /* Redistribute route treatment. */
 
-/* Find the redistributed route in the BGP dest node. */
-static inline struct bgp_path_info *bgp_find_redistributed_route(struct bgp *bgp,
-								 struct bgp_dest *dest)
+/*
+ * A redistributed path is the route of one source of zebra, named by its
+ * type and instance. The VRF's own table is one source per prefix: its
+ * selected route, whatever its type and instance (zebra sends the new one
+ * without a delete of the old one to a client that takes both). Each
+ * table-direct table is a source of its own, next to it.
+ */
+static bool bgp_redistributed_path_is(const struct bgp *bgp, const struct bgp_path_info *pi,
+				      uint8_t type, unsigned short instance)
+{
+	return pi->peer == bgp->peer_self && pi->sub_type == BGP_ROUTE_REDISTRIBUTE &&
+	       pi->type == type && pi->instance == instance;
+}
+
+/* The redistributed path of the source type and instance in the BGP dest node. */
+static struct bgp_path_info *bgp_find_redistributed_route(struct bgp *bgp, struct bgp_dest *dest,
+							  uint8_t type, unsigned short instance)
 {
 	struct bgp_path_info *pi;
 
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-		if (pi->peer == bgp->peer_self && pi->sub_type == BGP_ROUTE_REDISTRIBUTE)
+		if (bgp_redistributed_path_is(bgp, pi, type, instance))
+			return pi;
+	return NULL;
+}
+
+/* The path of the VRF's own table in dest that the route of type and instance replaces. */
+static struct bgp_path_info *bgp_redistributed_route_replaced(struct bgp *bgp,
+							      struct bgp_dest *dest, uint8_t type,
+							      unsigned short instance)
+{
+	struct bgp_path_info *pi;
+
+	if (type == ZEBRA_ROUTE_TABLE_DIRECT)
+		return NULL;
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (pi->peer == bgp->peer_self && pi->sub_type == BGP_ROUTE_REDISTRIBUTE &&
+		    pi->type != ZEBRA_ROUTE_TABLE_DIRECT &&
+		    !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) &&
+		    !bgp_redistributed_path_is(bgp, pi, type, instance))
 			return pi;
 	return NULL;
 }
@@ -12077,13 +12109,11 @@ void bgp_redistribute_add(struct bgp *bgp, struct prefix *p, const union g_addr 
 	afi = family2afi(p->family);
 
 	bn = bgp_afi_node_get(bgp->rib[afi][SAFI_UNICAST], afi, SAFI_UNICAST, p, NULL);
-	bpi = bgp_find_redistributed_route(bgp, bn);
-
-	/* If existing route has different type, delete it first */
-	if (bpi && bpi->type != type) {
+	/* The route of another type or instance of the VRF's table goes first */
+	bpi = bgp_redistributed_route_replaced(bgp, bn, type, instance);
+	if (bpi)
 		bgp_redistribute_delete(bgp, p, bpi->type, bpi->instance);
-		bpi = NULL;
-	}
+	bpi = bgp_find_redistributed_route(bgp, bn, type, instance);
 
 	/* Handle BGP-LS concerns including SRv6 localsid updates */
 	bgp_ls_handle_route_add(bgp, p, afi, type, instance, seg6local_action, seg6local_ctx);
@@ -12222,7 +12252,7 @@ void bgp_redistribute_delete(struct bgp *bgp, struct prefix *p, uint8_t type,
 
 	dest = bgp_node_lookup(bgp->rib[afi][SAFI_UNICAST], p);
 	if (dest) {
-		pi = bgp_find_redistributed_route(bgp, dest);
+		pi = bgp_find_redistributed_route(bgp, dest, type, instance);
 		if (pi) {
 			if ((bgp->inst_type == BGP_INSTANCE_TYPE_VRF)
 			    || (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)) {
@@ -12257,11 +12287,7 @@ void bgp_redistribute_withdraw(struct bgp *bgp, afi_t afi, int type,
 		if (dest->srv6_unicast)
 			bgp_srv6_unicast_unregister_route(dest);
 
-		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-			if (pi->peer == bgp->peer_self && pi->type == type
-			    && pi->instance == instance)
-				break;
-
+		pi = bgp_find_redistributed_route(bgp, dest, type, instance);
 		if (pi) {
 			if ((bgp->inst_type == BGP_INSTANCE_TYPE_VRF)
 			    || (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)) {
