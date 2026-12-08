@@ -47,6 +47,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.mgmt_edit import edits_ok
 
 import test_evpn_mh_v4_v6_num as base
 from test_evpn_mh_v4_v6_num import tgen_and_ip_version  # noqa: F401 (fixture)
@@ -163,26 +164,78 @@ def expect(tgen, use_nhg, expected, message):
     assert result is None, "{}: {}".format(message, result)
 
 
+TMAP = "/frr-route-map:lib/route-map[name='TMAP']"
+
+
+def tmap_entry(seq, action, match=False, metric=None):
+    "An entry of route-map TMAP: match the prefix-list TMAP_DENY, set metric."
+    entry = {"sequence": seq, "action": action}
+    if match:
+        entry["match-condition"] = [
+            {
+                "condition": "frr-route-map:ipv4-prefix-list",
+                "rmap-match-condition": {"list-name": "TMAP_DENY"},
+            }
+        ]
+    if metric is not None:
+        entry["set-action"] = [
+            {"action": "frr-route-map:set-metric", "rmap-set-action": {"value": metric}}
+        ]
+    return entry
+
+
+def tmap_merge(*entries):
+    return (
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [{"name": "TMAP", "entry": list(entries)}]
+            }
+        },
+    )
+
+
 def apply_deny(dut, restore):
     """
     The table-map in its denying form. The table-map line is given every
     time: bgpd hands every route of vrf1 to zebra again on it, so the knob
     set before applies to the installed routes too.
     """
-    cmds = ["configure terminal"]
     if restore:
-        cmds += ["no route-map TMAP permit 5"]
+        edits = [("remove", TMAP + "/entry[sequence='5']", None)]
+        entries = [tmap_entry(10, "deny", match=True)]
     else:
-        cmds += [
-            "ip prefix-list TMAP_DENY seq 5 permit {}".format(denied_prefix()),
-            "route-map TMAP permit 20",
-            " set metric {}".format(CONTROL_METRIC),
-            "exit",
+        edits = [
+            (
+                "merge",
+                "/frr-filter:lib",
+                {
+                    "frr-filter:lib": {
+                        "prefix-list": [
+                            {
+                                "type": "ipv4",
+                                "name": "TMAP_DENY",
+                                "entry": [
+                                    {
+                                        "sequence": 5,
+                                        "action": "permit",
+                                        "ipv4-prefix": denied_prefix(),
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            )
         ]
-    cmds += [
-        "route-map TMAP deny 10",
-        " match ip address prefix-list TMAP_DENY",
-        "exit",
+        entries = [
+            tmap_entry(10, "deny", match=True),
+            tmap_entry(20, "permit", metric=CONTROL_METRIC),
+        ]
+    edits_ok(dut, edits + [tmap_merge(*entries)])
+    cmds = [
+        "configure terminal",
         "router bgp {} vrf vrf1".format(ASN),
         " address-family ipv4 unicast",
         "  table-map TMAP",
@@ -194,18 +247,12 @@ def apply_deny(dut, restore):
 
 
 def apply_permit(dut):
-    dut.vtysh_cmd(
-        "\n".join(
-            [
-                "configure terminal",
-                "no route-map TMAP deny 10",
-                "route-map TMAP permit 5",
-                " match ip address prefix-list TMAP_DENY",
-                " set metric {}".format(PERMITTED_METRIC),
-                "exit",
-                "end",
-            ]
-        )
+    edits_ok(
+        dut,
+        [
+            ("delete", TMAP + "/entry[sequence='10']", None),
+            tmap_merge(tmap_entry(5, "permit", match=True, metric=PERMITTED_METRIC)),
+        ],
     )
 
 
