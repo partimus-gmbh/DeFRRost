@@ -1484,8 +1484,68 @@ lib_route_map_entry_set_action_policy_destroy(struct nb_cb_destroy_args *args)
 }
 
 /* clang-format off */
+/* The first clause of the walk that lacks an operand. */
+struct rmap_operands_walk {
+	bool set;
+	char *errmsg;
+	size_t errmsg_len;
+	bool found;
+};
+
+static int rmap_operands_clause(const struct lyd_node *clause, void *arg)
+{
+	struct rmap_operands_walk *walk = arg;
+	const char *value = yang_dnode_get_string(clause, "%s", walk->set ? "action" : "condition");
+	const struct routemap_clause *row = routemap_clause_by_value(value);
+	char missing[256];
+
+	if (!row || routemap_clause_operands_present(row, routemap_clause_dnode_has,
+						     (void *)clause, missing, sizeof(missing)))
+		return YANG_ITER_CONTINUE;
+	snprintfrr(walk->errmsg, walk->errmsg_len,
+		   "route-map %s sequence %u: %s has no value, it needs %s",
+		   yang_dnode_get_string(clause, "../../name"),
+		   yang_dnode_get_uint16(clause, "../sequence"), value, missing);
+	walk->found = true;
+	return YANG_ITER_STOP;
+}
+
+/*
+ * A clause without its operand installs nothing and would make every
+ * process that applies it fail the entry. mgmtd holds the maps without
+ * callbacks, so the rule runs on the whole candidate, in mgmtd and in
+ * every process, for a new clause and for an operand that goes.
+ */
+static int rmap_validate_candidate(const struct nb_config *candidate,
+				   const struct nb_config_cbs *changes, char *errmsg,
+				   size_t errmsg_len)
+{
+	struct rmap_operands_walk walk = {
+		.errmsg = errmsg,
+		.errmsg_len = errmsg_len,
+	};
+
+	yang_dnode_iterate(rmap_operands_clause, &walk, candidate->dnode,
+			   "/frr-route-map:lib/route-map/entry/match-condition");
+	if (!walk.found) {
+		walk.set = true;
+		yang_dnode_iterate(rmap_operands_clause, &walk, candidate->dnode,
+				   "/frr-route-map:lib/route-map/entry/set-action");
+	}
+	return walk.found ? NB_ERR_VALIDATION : NB_OK;
+}
+
+/* The operands are leaves of the modules that augment a clause. */
+static const char *const rmap_validate_on[] = {
+	"/frr-route-map:lib/route-map/entry/match-condition/rmap-match-condition",
+	"/frr-route-map:lib/route-map/entry/set-action/rmap-set-action",
+	NULL,
+};
+
 const struct frr_yang_module_info frr_route_map_info = {
 	.name = "frr-route-map",
+	.validate_candidate = rmap_validate_candidate,
+	.validate_on = rmap_validate_on,
 	.nodes = {
 		{
 			.xpath = "/frr-route-map:lib/route-map",
@@ -1703,6 +1763,8 @@ const struct frr_yang_module_info frr_route_map_info = {
 
 const struct frr_yang_module_info frr_route_map_cli_info = {
 	.name = "frr-route-map",
+	.validate_candidate = rmap_validate_candidate,
+	.validate_on = rmap_validate_on,
 	.ignore_cfg_cbs = true,
 	.nodes = {
 		{
