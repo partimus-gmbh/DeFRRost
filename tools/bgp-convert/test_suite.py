@@ -219,6 +219,32 @@ def test_bgpd_in_a_daemons_list_starts_in_model_mode_in_every_form():
     )
 
 
+def test_bgpd_starts_in_model_mode_beside_extra_daemons():
+    src = (
+        'r.load_frr_config("frr.conf", extra_daemons=["bfdd"])\n'
+        "r.load_frr_config(f, extra_daemons=[])\n"
+        'r.load_frr_config(f, extra_daemons=["bfdd", "bgpd"])\n'
+        'r.load_frr_config(f, extra_daemons=[(TopoRouter.RD_BGP, "-M bmp")])\n'
+        'r.load_frr_config(f, ["zebra", "bgpd"], extra_daemons=["bfdd"])\n'
+    )
+    new, problems = suite.model_start(src, False)
+    assert problems == []
+    assert new == (
+        'r.load_frr_config("frr.conf", extra_daemons=["bfdd", ("bgpd", "--model")])\n'
+        'r.load_frr_config(f, extra_daemons=[("bgpd", "--model")])\n'
+        'r.load_frr_config(f, extra_daemons=["bfdd", ("bgpd", "--model")])\n'
+        'r.load_frr_config(f, extra_daemons=[(TopoRouter.RD_BGP, "-M bmp --model")])\n'
+        'r.load_frr_config(f, ["zebra", ("bgpd", "--model")], extra_daemons=["bfdd"])\n'
+    )
+
+
+def test_extra_daemons_not_a_list_are_reported():
+    new, problems = suite.model_start(
+        "r.load_frr_config(f, extra_daemons=more)\n", False
+    )
+    assert problems and "extra_daemons not a list" in problems[0][1]
+
+
 def test_bgpd_in_a_daemons_list_with_options_not_a_string_is_reported():
     new, problems = suite.model_start(
         "r.load_frr_config(f, [(TopoRouter.RD_BGP, opts)])\n", False
