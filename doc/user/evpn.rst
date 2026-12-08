@@ -51,6 +51,12 @@ If an L2VNI does not have an SVI or its SVI is not enslaved to a VRF, the L2VNI
 will be associated with the "default" VRF. If an L2VNI has an SVI whose master
 device is a VRF, then that L2VNI will be associated with its master VRF.
 
+In frr-services a bridge domain is declared under an l3vpn, and the default
+VRF is the l3vpn named ``default``. A bridge domain is linked to the L3VNI of
+its own l3vpn only, through an SVI in that l3vpn's VRF. A bridge domain without
+an SVI is reported in the default VRF and is linked to no L3VNI, see
+:ref:`evpn-default-vrf`.
+
 .. _evpn-route-targets:
 
 EVPN Route Targets
@@ -373,6 +379,9 @@ In this example we will set up the following:
 * A MAC-VRF using VLAN 40, associated with L2VNI 440 and IP-VRF default
 * A MAC-VRF using VLAN 50, associated with L2VNI 550 and operating L2-Only
 
+In frr-services the MAC-VRF of VLAN 40 is a bridge domain of the l3vpn named
+``default``, see :ref:`evpn-default-vrf`.
+
 .. _evpn-sample-configuration:
 
 Sample Configuration
@@ -467,6 +476,9 @@ Multihomed deployments.
 In order to enable EVPN for a BGP instance, we must use the command
 ``advertise-all-vni``. In this example we will be using the default VRF to
 carry the l2vpn evpn address-family, so we will enable EVPN for the default VRF.
+In model mode the instance that carries EVPN is the BGP of the l3vpn named
+``default``, and a neighbor names the service domain whose EVPN routes it
+exchanges with its ``domain`` session setting, see :ref:`bgp-model-mode`.
 
 In this example, we plan to exchange EVPN routes with 192.168.122.12, so we
 will activate the l2vpn evpn address-family for this peer in order to allow
@@ -580,7 +592,8 @@ IRB addresses and anycast gateways
 ----------------------------------
 
 The IRB of a bridge domain (``/frr-services:services/l3vpn/vpls/irb``)
-routes the bridge domain in the tenant VRF. It carries two kinds of
+routes the bridge domain in the VRF of its l3vpn, the default VRF for the
+l3vpn named ``default``. It carries two kinds of
 address sets:
 
 - ``unique``: this node's own MAC and addresses on the bridge domain. Use
