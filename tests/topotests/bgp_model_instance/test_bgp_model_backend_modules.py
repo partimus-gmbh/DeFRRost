@@ -154,6 +154,19 @@ def test_each_backend_takes_the_paths_of_its_modules(tgen):
     assert config_takers(r1, vrf + "/frr-zebra:zebra/router-id") == ["zebra"]
 
 
+def test_a_root_query_lists_every_configuration_backend(tgen):
+    """The root ("/" and "/*") selects every subscription: each backend
+    with configuration is listed as a taker of it."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    assert wait_backend(r1, "staticd") is None
+    for xpath in ("/", "/*"):
+        takers = config_takers(r1, xpath)
+        for name in ("bgpd", "staticd", "zebra"):
+            assert name in takers, "%s: %s not among %s" % (xpath, name, takers)
+
+
 def test_a_bgp_edit_commits_while_zebra_holds_its_applies(tgen):
     """The edit of a neighbor's remote-as is not sent to zebra: the commit
     ends while zebra would keep any apply it got, and zebra holds none."""
