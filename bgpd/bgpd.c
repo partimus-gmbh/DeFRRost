@@ -130,32 +130,47 @@ static void peer_vpn_change_bestpath(struct peer *peer, afi_t afi);
 
 extern struct zclient *bgp_zclient;
 
-static bool bgp_has_remaining_instances(const struct bgp *bgp)
+/*
+ * Whether bgp, an instance of the default VRF, needs the listener of that
+ * VRF: the base instance while it is there (not hidden), a view while its
+ * configuration asks for one (BGP_FLAG_VRF_MAY_LISTEN, which
+ * bgp_need_listening() sets and the stop of the listening clears: a
+ * neighbor whose AS is known, or a listen range). A view alone needs none.
+ */
+static bool bgp_needs_main_socket(const struct bgp *bgp)
+{
+	if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
+		return !IS_BGP_INSTANCE_HIDDEN(bgp);
+	if (bgp->inst_type == BGP_INSTANCE_TYPE_VIEW)
+		return CHECK_FLAG(bgp->flags, BGP_FLAG_VRF_MAY_LISTEN);
+	return false;
+}
+
+/* Whether an instance of the default VRF other than bgp needs its listener. */
+static bool bgp_others_need_main_socket(const struct bgp *bgp)
 {
 	struct listnode *node;
-	struct bgp *bgp_next;
+	struct bgp *other;
 
-	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp_next)) {
-		if (bgp_next == bgp)
-			continue;
-		if (bgp->vrf_id != bgp_next->vrf_id)
-			continue;
-		if (!CHECK_FLAG(bgp->flags, BGP_FLAG_VRF_MAY_LISTEN))
-			continue;
-		return true;
-	}
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, other))
+		if (other != bgp && bgp_needs_main_socket(other))
+			return true;
 
 	return false;
 }
 
-/* handle main socket creation or deletion */
+/*
+ * The listener of the default VRF, shared by the base instance and the
+ * views: it opens where bgp needs it (create), it closes where bgp no
+ * longer does or ends and no other instance needs it.
+ */
 static int bgp_check_main_socket(bool create, struct bgp *bgp)
 {
 	static int bgp_server_main_created;
 	struct listnode *node;
 	char *address;
 
-	if (create) {
+	if (create && bgp_needs_main_socket(bgp)) {
 		if (bgp_server_main_created)
 			return 0;
 		if (list_isempty(bm->addresses)) {
@@ -169,9 +184,9 @@ static int bgp_check_main_socket(bool create, struct bgp *bgp)
 		bgp_server_main_created = 1;
 		return 0;
 	}
-	if (!bgp_server_main_created)
+	if (create || !bgp_server_main_created)
 		return 0;
-	if (bgp_has_remaining_instances(bgp))
+	if (bgp_others_need_main_socket(bgp))
 		return 0;
 
 	bgp_close();

@@ -727,8 +727,9 @@ extern enum bgp_cfg_result bgp_neighbor_remote_as_name_set_check(struct bgp *bgp
  * A name of a neighbor on an interface: peer_remote_as() with it, nothing
  * more (kept: no bgp_need_listening()). Else the name of a peer-group:
  * peer_group_remote_as() (the group and its members without an AS of
- * their own), then bgp_need_listening(). Else the interface or group rule,
- * which the check asked before.
+ * their own), then the listener follows the neighbors of the instance: a
+ * member with the group's AS opens it, the group alone does not. Else the
+ * interface or group rule, which the check asked before.
  */
 extern enum bgp_cfg_result bgp_neighbor_remote_as_name_set(struct bgp *bgp, const char *name,
 							   as_t as, enum peer_asn_type as_type,
@@ -775,14 +776,15 @@ extern enum bgp_cfg_result bgp_neighbor_interface_set_check(struct bgp *bgp, con
  * bgp_session_reset(). Extended next-hop is set as a default the neighbor
  * did not configure, unless it was configured. When group_name is given
  * (NULL: not given, the classic forms give it or as_str, never both) the
- * group is looked up, and peer_group_bind() binds the neighbor. Last
- * bgp_need_listening().
+ * group is looked up, and peer_group_bind() binds the neighbor. Last the
+ * listener follows the neighbors of the instance (one whose AS is known
+ * opens it; the base instance listens anyway).
  *
  * Kept, refusals behind the steps above: a group that is not there gives
- * the text of the group rule and BGP_CFG_STORED_REFUSED, without
- * bgp_need_listening(). A refusal of peer_group_bind() (another group, or
+ * the text of the group rule and BGP_CFG_STORED_REFUSED, behind the
+ * listener. A refusal of peer_group_bind() (another group, or
  * ebgp-multihop against ttl-security) gives BGP_CFG_STORED_REFUSED with the
- * text of the classic CLI, after bgp_need_listening(). In both the
+ * text of the classic CLI, behind the listener. In both the
  * neighbor is in place with its v6only flag as given. peer_create() makes
  * a neighbor in every case: the classic text for a NULL answer stays, as
  * BGP_CFG_REFUSED.
@@ -858,11 +860,12 @@ extern enum bgp_cfg_result bgp_neighbor_interface_member_set(struct bgp *bgp, co
  * and peer_delete() for each; while sessions are held the neighbor's one
  * decision tells both instead (bgp_session_unconfig(),
  * bgp_session_hold.h). Where the classic command says so, a removal
- * ends with the stop of the listening: in an instance of a VRF without a
- * listen range in any of its groups and without a neighbor,
- * bgp_handle_socket() is called to close the socket of the VRF and the
- * flag BGP_FLAG_VRF_MAY_LISTEN is removed. In the default instance it does
- * nothing.
+ * ends with the stop of the listening: in an instance of a VRF or a view
+ * without a listen range in any of its groups and without a neighbor
+ * whose AS is known, bgp_handle_socket() is called to close the socket of
+ * the VRF (for a view: the one of the default VRF where no other instance
+ * of it needs it) and the flag BGP_FLAG_VRF_MAY_LISTEN is removed. In the
+ * base instance it does nothing.
  *
  * bgp_config_inprocess() is defined in bgp_vty.c (true while bgpd reads
  * its configuration at the start). Declared here, as bgp_vty.h does,

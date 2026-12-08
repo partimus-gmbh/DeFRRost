@@ -1021,9 +1021,7 @@ enum bgp_cfg_result bgp_neighbor_remote_as_name_set(struct bgp *bgp, const char 
 		ret = peer_group_remote_as(bgp, name, &as, as_type, as_str);
 		if (ret < 0)
 			return bgp_neighbor_interface_or_group_rule(false, out);
-		/* if need start listening */
-		bgp_need_listening(bgp);
-		/* a group alone is no neighbor */
+		/* a group alone is no neighbor, its members with its AS are */
 		return bgp_listen_follow(bgp, BGP_CFG_OK);
 	}
 
@@ -1149,15 +1147,12 @@ enum bgp_cfg_result bgp_neighbor_interface_set(struct bgp *bgp, const char *conf
 		ret = peer_group_bind(bgp, NULL, peer, group, &as);
 	}
 
-	/* if need start listening; a VRF's follows its neighbors */
-	if (bgp->inst_type == BGP_INSTANCE_TYPE_VRF)
-		bgp_listen_follow(bgp, BGP_CFG_OK);
-	else
-		bgp_need_listening(bgp);
+	/* the listener follows the neighbors: one without an AS needs none */
+	bgp_listen_follow(bgp, BGP_CFG_OK);
 
 	/*
 	 * kept: a refusal of peer_group_bind() comes behind the neighbor, its
-	 * flags and bgp_need_listening(). peer_remote_as() of a neighbor on
+	 * flags and the listener. peer_remote_as() of a neighbor on
 	 * an interface that is there answers 0.
 	 */
 	if (bgp_neighbor_refused(ret, out) != BGP_CFG_OK)
@@ -1364,9 +1359,9 @@ static int bgp_neighbor_delete_with_doppelganger(struct peer *peer)
  * Whether bgp has what a listener serves: a listen range, or a neighbor
  * that can have a session, one whose AS is known. A member of a peer-group
  * without remote-as (as upstream's bind, which listens only for a group
- * with an AS) or a neighbor on an interface without one has none yet. A
- * view shares the socket of the default instance: any neighbor of it
- * counts, as before.
+ * with an AS) or a neighbor on an interface without one has none yet. The
+ * same for a view, whose need keeps the listener it shares with the base
+ * instance (bgp_handle_socket()).
  */
 static bool bgp_listen_wanted(const struct bgp *bgp)
 {
@@ -1381,7 +1376,7 @@ static bool bgp_listen_wanted(const struct bgp *bgp)
 				return true;
 
 	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
-		if (peer->as_type != AS_UNSPECIFIED || bgp->inst_type != BGP_INSTANCE_TYPE_VRF)
+		if (peer->as_type != AS_UNSPECIFIED)
 			return true;
 
 	return false;
@@ -1408,7 +1403,8 @@ static void bgp_may_stop_listening(struct bgp *bgp)
 }
 
 /*
- * The listener of a VRF instance follows what the configuration of the
+ * The listener of an instance of a VRF, and the need of a view for the
+ * listener of the default VRF, follow what the configuration of the
  * instance wants (bgp_listen_wanted()): a neighbor whose AS is known (with
  * an address, on an interface, a member of a group) or a listen range
  * opens it, the last one going closes it, also when the AS goes
@@ -1417,13 +1413,12 @@ static void bgp_may_stop_listening(struct bgp *bgp)
  * removes a neighbor or a range, also where the setter refuses behind
  * bgp_need_listening() or behind a neighbor it made, so that neither a
  * refusal nor the kind of the neighbor leaves another state than the
- * configuration. The default instance listens while it is there and the
- * views share its socket: neither changes here, their calls of
- * bgp_need_listening() are as before. Answers result.
+ * configuration. The base instance listens while it is there: nothing
+ * changes here for it. Answers result.
  */
 static enum bgp_cfg_result bgp_listen_follow(struct bgp *bgp, enum bgp_cfg_result result)
 {
-	if (bgp->inst_type != BGP_INSTANCE_TYPE_VRF)
+	if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)
 		return result;
 
 	if (bgp_listen_wanted(bgp))

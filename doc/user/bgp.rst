@@ -499,6 +499,11 @@ via BGP. Multiple views can be supported, and BGP view information is always
 independent from other routing protocols and Zebra/kernel routes. BGP views use
 the core instance (i.e., default VRF) for communication with peers.
 
+The base instance and the views share the listening socket of the default
+VRF. The base instance listens while it exists. A view needs the socket only
+while it has a neighbor whose remote AS is known or a listen range: a view
+alone, or one with only a peer-group, opens no socket and keeps none open.
+
 .. clicmd:: router bgp AS-NUMBER view NAME
 
    Make a new BGP view. You can use an arbitrary word for the ``NAME``. Routes
