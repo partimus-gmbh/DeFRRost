@@ -5,27 +5,32 @@
 
 /*
  * The label pool keeps asking for chunks
- * while requests wait, and a reconnection of zebra lets no label of the
- * old allocation be used on. The states a topotest cannot hold at a known
- * moment:
+ * while requests wait, and the loss of bgpd's sessions to zebra lets no
+ * label of the old allocation be used on. The two sessions share fate: a
+ * loss is the loss of both (bgp_lp_event_zebra_down()), a connection
+ * brings both back (bgp_lp_event_zebra_up()). The states a topotest
+ * cannot hold at a known moment:
  *
  * - The pool is empty, one request waits, the block grows and no request
  *   comes: the run that serves the requests (bgp_sync_label_manager())
  *   asks for the next chunk itself.
  * - One label in use from a chunk that filled the block exactly, the size
- *   of the next chunk grown past the block, zebra reconnects with the same
- *   block: the label is invalidated before the chunk is asked for, the
- *   grown size refused is followed by the smallest, the request gets a
- *   label of the new zebra.
- * - Requests made while the label manager is away: the chunk the
- *   connection asks for serves them, no retry is left to ask for a second
- *   one (the upstream suite bgp_vpnv4_ebgp_vpn_auto counts one chunk).
- * - A grant queued from a free label when zebra goes: not delivered while
- *   zebra is away, the requester gets a label of the new zebra after.
- * - The label manager connects again and a request comes before the pool
- *   hears of it (the manual labels are reserved first, and their exports
- *   ask): the chunk it gets is of the new session, and the pool keeps it,
- *   serves from it and gives it back.
+ *   of the next chunk grown past the block, zebra goes and comes back with
+ *   the same block: the label is invalidated at the loss, before the
+ *   connection; at the connection the grown size refused is followed by
+ *   the smallest, the request gets a label of the new session.
+ * - Requests made while the sessions are away: the chunk the connection
+ *   asks for serves them, no retry is left to ask for a second one (the
+ *   upstream suite bgp_vpnv4_ebgp_vpn_auto counts one chunk).
+ * - A grant queued from a free label when the sessions go, the queue not
+ *   run before they are back: never delivered, the requester gets a label
+ *   of the new session.
+ * - Requests come after the connection and before the pool hears of it
+ *   (the manual labels are reserved first, and their exports ask): the
+ *   first chunk serves them all, the pool keeps it and gives it back.
+ * - The first connection, a request served from the chunk another one got
+ *   before the pool heard of it: no slot of the chunk stays used without
+ *   a holder, it goes back when its requesters go.
  *
  * The process is the one of the classic CLI probes, without zebra: the
  * label manager is the stand-ins of test_bgp_labelpool_retry.h. The run
@@ -119,6 +124,9 @@ void __wrap_bgp_zebra_release_label_range(uint32_t start, uint32_t end)
 static struct vpn_policy requester[REQUESTS];
 static mpls_label_t label_of[REQUESTS];
 static int invalidations;
+/* labels below grant_floor delivered: of a session that went */
+static uint32_t grant_floor;
+static int stale_grants;
 
 static int granted(mpls_label_t label, void *labelid, bool allocated)
 {
@@ -132,6 +140,8 @@ static int granted(mpls_label_t label, void *labelid, bool allocated)
 		label_of[i] = MPLS_LABEL_NONE;
 		return 0;
 	}
+	if (label < grant_floor)
+		stale_grants++;
 	label_of[i] = label;
 	return 0;
 }
@@ -238,12 +248,18 @@ static void next_chunk_case(void)
 	end();
 }
 
+/* what the pool holds of the requesters and of zebra's chunks */
+static bool pool_empty_of_labels(void)
+{
+	return skiplist_count(bm->labelpool.inuse) == 0 && listcount(bm->labelpool.chunks) == 0;
+}
+
 static void reconnect_case(void)
 {
 	mpls_label_t old;
 	uint32_t new_first;
 
-	begin("a reconnection invalidates the old labels, then the smallest chunk fits");
+	begin("the loss invalidates the old labels at once, then the smallest chunk fits");
 	chunk_requests = 0;
 	block_left = CHUNK_MIN;
 	ask(1);
@@ -252,21 +268,33 @@ static void reconnect_case(void)
 	due("a label of the first chunk", old != MPLS_LABEL_NONE);
 	due("the next size grown past the block", bm->labelpool.next_chunksize > CHUNK_MIN);
 
-	/* zebra comes back with the same block, the old chunk gone with it */
+	/* both sessions go: the label goes with them, before any connection */
+	invalidations = 0;
+	manager_up = false;
 	bgp_lp_event_zebra_down();
+	run_callbacks();
+	due("the old label invalidated at the loss",
+	    invalidations == 1 && label_of[0] == MPLS_LABEL_NONE);
+	due("no label and no chunk of the old session left", pool_empty_of_labels());
+	due("the requester waits for the next session", waiting() == 1);
+	serve();
+	due("nothing given while the sessions are away", label_of[0] == MPLS_LABEL_NONE);
+
+	/* back with the same block */
+	manager_up = true;
 	block_left = CHUNK_MIN;
 	new_first = next_first;
 	invalidations = 0;
 	chunk_requests = 0;
 	bgp_lp_event_zebra_up();
 	run_callbacks();
-	due("the old label invalidated", invalidations == 1 && label_of[0] == MPLS_LABEL_NONE);
+	due("nothing invalidated at the connection", invalidations == 0);
 	due("the grown size refused, then the smallest asked for",
 	    chunk_requests == 2 && chunk_sizes[0] > CHUNK_MIN && chunk_sizes[1] == CHUNK_MIN);
 	serve();
-	due("a label of the new zebra", label_of[0] != MPLS_LABEL_NONE &&
-						label_of[0] >= new_first &&
-						label_of[0] < new_first + CHUNK_MIN);
+	due("a label of the new session", label_of[0] != MPLS_LABEL_NONE &&
+						  label_of[0] >= new_first &&
+						  label_of[0] < new_first + CHUNK_MIN);
 	cancel(1);
 	end();
 }
@@ -274,6 +302,7 @@ static void reconnect_case(void)
 static void connection_chunk_case(void)
 {
 	begin("the chunk of the connection serves the requests made while away");
+	bgp_lp_event_zebra_down();
 	chunk_requests = 0;
 	block_left = 4 * CHUNK_MIN;
 	manager_up = false;
@@ -296,26 +325,34 @@ static void queued_grant_case(void)
 {
 	uint32_t new_first;
 
-	begin("a grant queued before zebra went is not delivered while it is away");
+	begin("a grant queued before the loss never arrives after the reconnection");
 	chunk_requests = 0;
 	block_left = 4 * CHUNK_MIN;
 	ask(1);
 	serve();
 	due("a label of the first chunk", label_of[0] != MPLS_LABEL_NONE);
 
-	/* a free label of the chunk: its grant is queued, then zebra goes */
+	/*
+	 * a free label of the chunk: its grant is queued, then the sessions
+	 * go and come back before the queue runs
+	 */
 	label_of[1] = MPLS_LABEL_NONE;
 	bgp_lp_get(LP_TYPE_VRF, &requester[1], granted);
 	bgp_lp_event_zebra_down();
-	run_callbacks();
-	due("no label delivered while zebra is away", label_of[1] == MPLS_LABEL_NONE);
-
 	new_first = next_first;
 	bgp_lp_event_zebra_up();
+	grant_floor = new_first;
+	stale_grants = 0;
 	run_callbacks();
+	due("the queued grant not delivered", stale_grants == 0 && label_of[1] == MPLS_LABEL_NONE);
+	due("the delivered label invalidated", label_of[0] == MPLS_LABEL_NONE);
+
 	serve();
-	due("a label of the new zebra",
-	    label_of[1] != MPLS_LABEL_NONE && label_of[1] >= new_first && label_of[1] < next_first);
+	grant_floor = 0;
+	due("no label of the old session delivered", stale_grants == 0);
+	due("labels of the new session", label_of[0] >= new_first && label_of[0] < next_first &&
+						 label_of[1] >= new_first &&
+						 label_of[1] < next_first);
 	cancel(2);
 	end();
 }
@@ -324,7 +361,7 @@ static void chunk_of_new_session_case(void)
 {
 	uint32_t given_first, given_end;
 
-	begin("a chunk given before the pool hears of the connection is kept");
+	begin("requests before the pool hears of the connection share one chunk");
 	chunk_requests = 0;
 	chunk_releases = 0;
 	block_left = 4 * CHUNK_MIN;
@@ -332,23 +369,61 @@ static void chunk_of_new_session_case(void)
 	serve();
 	due("a label of the first chunk", label_of[0] != MPLS_LABEL_NONE);
 
-	/* zebra goes and comes back; a request before the pool is told */
+	/* the sessions go and come back; two requests before the pool is told */
 	bgp_lp_event_zebra_down();
+	run_callbacks();
+	chunk_requests = 0;
 	given_first = next_first;
-	label_of[1] = MPLS_LABEL_NONE;
+	label_of[1] = label_of[2] = MPLS_LABEL_NONE;
 	bgp_lp_get(LP_TYPE_VRF, &requester[1], granted);
+	bgp_lp_get(LP_TYPE_VRF, &requester[2], granted);
 	given_end = next_first;
-	due("a chunk of the new session given", given_end > given_first);
+	due("one chunk of the new session given", chunk_requests == 1 && given_end > given_first);
 
 	bgp_lp_event_zebra_up();
 	run_callbacks();
 	serve();
-	due("both served from that chunk", label_of[0] >= given_first && label_of[0] < given_end &&
-						   label_of[1] >= given_first &&
-						   label_of[1] < given_end);
-	cancel(2);
+	due("no other chunk asked for", chunk_requests == 1);
+	due("all served from that chunk",
+	    label_of[0] >= given_first && label_of[0] < given_end && label_of[1] >= given_first &&
+		    label_of[1] < given_end && label_of[2] >= given_first &&
+		    label_of[2] < given_end);
+	cancel(3);
 	due("that chunk given back to zebra",
 	    chunk_releases == 1 && last_release_first == given_first);
+	end();
+}
+
+/*
+ * bgpd starts: the pool has never heard of a session. A request gets the
+ * first chunk before the pool hears of the connection, the next is served
+ * from that chunk at once. The connection keeps both labels, and no slot
+ * of the chunk stays used without a holder: it goes back with the last.
+ */
+static void first_connection_case(void)
+{
+	uint32_t given_first;
+
+	begin("the first connection leaves no used slot without a holder");
+	chunk_requests = 0;
+	chunk_releases = 0;
+	block_left = 4 * CHUNK_MIN;
+	due("no label and no chunk in the pool", pool_empty_of_labels());
+	given_first = next_first;
+	ask(2);
+	due("one chunk given", chunk_requests == 1);
+
+	invalidations = 0;
+	bgp_lp_event_zebra_up();
+	run_callbacks();
+	serve();
+	due("nothing invalidated", invalidations == 0);
+	due("both served from the chunk",
+	    served(2) == 2 && label_of[0] >= given_first && label_of[1] >= given_first &&
+		    label_of[0] < next_first && label_of[1] < next_first);
+	due("one label of the pool per requester", skiplist_count(bm->labelpool.inuse) == 2);
+	cancel(2);
+	due("the chunk given back", chunk_releases == 1 && listcount(bm->labelpool.chunks) == 0);
 	end();
 }
 
@@ -381,6 +456,7 @@ int main(void)
 {
 	cli_process_startup();
 
+	first_connection_case();
 	next_chunk_case();
 	reconnect_case();
 	connection_chunk_case();
