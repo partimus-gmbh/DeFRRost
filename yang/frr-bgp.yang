@@ -3901,11 +3901,16 @@ module frr-bgp {
          name). The l3vpn named 'default' holds the instance of the
          default VRF, which is the one that has the VPN, EVPN and
          flowspec families. It runs while it writes a leaf or has a list
-         entry; an l3vpn without either has no BGP. The instance belongs
-         to the l3vpn: a change of the VRF ends it and makes a new one in
-         the other VRF, and an l3vpn that takes the VRF of another gets a
-         new instance there. The instance of l3vpn default is made before
-         and ended after those of the other l3vpns.";
+         entry, or while the l3vpn declares an L3VNI (l3vni in the EVPN
+         settings of a domain of the l3vpn); an l3vpn without any of the
+         three has no BGP. An l3vpn that runs BGP for its L3VNI alone
+         takes the AS of l3vpn default; l3vpn default with an L3VNI needs
+         its own, also when its bgp is removed while the L3VNI stays. The
+         instance belongs to the l3vpn: a change of the VRF ends it and
+         makes a new one in the other VRF, and an l3vpn that takes the VRF
+         of another gets a new instance there. The instance of l3vpn
+         default is made before and ended after those of the other
+         l3vpns.";
       uses bgp-instance {
         refine "autonomous-system" {
           description
