@@ -432,6 +432,8 @@ const struct bgp_model_af_row bgp_model_af_built[] = {
 	ROW_IN("vpn-leaking/export-next-hop", FAM_VPN_LEAK, IN_NOT_VIEW),
 	ROW_IN("vpn-leaking/export-label", FAM_VPN_LEAK, IN_NOT_VIEW),
 	ROW_IN("vpn-leaking/export-label-allocation", FAM_VPN_LEAK, IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/export-route-map", FAM_VPN_LEAK, IN_NOT_VIEW),
+	ROW_IN("vpn-leaking/import-route-map", FAM_VPN_LEAK, IN_NOT_VIEW),
 	/*
 	 * the import between instances (bgpd/bgp_model_vpn.c), with its rules
 	 * (vpn_import_validate() in bgpd/bgp_model_rules.c)
@@ -454,11 +456,8 @@ const struct bgp_model_af_row bgp_model_af_not_built[] = {
 	ROW("distance-by-source/access-list", FAM_DBS),
 	/*
 	 * af-vpn-leaking, not of a view (bgp_model_af_not_of_family): the
-	 * route-maps name policy objects, not built; the SRv6 SID and flowspec
-	 * redirect are not built either
+	 * SRv6 SID and flowspec redirect are not built
 	 */
-	ROW_IN("vpn-leaking/export-route-map", FAM_VPN_LEAK, IN_NOT_VIEW),
-	ROW_IN("vpn-leaking/import-route-map", FAM_VPN_LEAK, IN_NOT_VIEW),
 	ROW_IN("vpn-leaking/export-srv6-sid", FAM_VPN_LEAK, IN_NOT_VIEW),
 	ROW_IN("vpn-leaking/flowspec-redirect-import-route-target/as2", FAM_VPN_LEAK, IN_NOT_VIEW),
 	ROW_IN("vpn-leaking/flowspec-redirect-import-route-target/ipv4", FAM_VPN_LEAK, IN_NOT_VIEW),
