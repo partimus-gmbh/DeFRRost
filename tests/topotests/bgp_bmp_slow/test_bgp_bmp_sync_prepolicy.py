@@ -280,28 +280,37 @@ def test_prepolicy_walk_crosses_rds():
     )
 
     def received():
-        got = {"route": False, "end-of-rib": False}
-        for m in _messages(tgen):
+        "The seq of r2's route and of the End-of-RIB after it, where bmp1 has them."
+        route = eor = None
+        for m in sorted(_messages(tgen), key=lambda m: m.get("seq", -1)):
             if m.get("policy") != "pre-policy" or m.get("peer_ip") != R2_IP:
                 continue
             if (
-                m.get("bmp_log_type") == "update"
+                route is None
+                and m.get("bmp_log_type") == "update"
                 and m.get("rd") == R2_RD
                 and m.get("ip_prefix") == R2_PREFIX
             ):
-                got["route"] = True
+                route = m.get("seq")
             if (
-                m.get("bmp_log_type") == "withdraw"
+                route is not None
+                and eor is None
+                and m.get("bmp_log_type") == "withdraw"
                 and m.get("afi") == IANA_AFI_IPV4
                 and m.get("safi") == IANA_SAFI_MPLS_VPN
                 and "ip_prefix" not in m
             ):
-                got["end-of-rib"] = True
-        return got
+                eor = m.get("seq")
+        return {
+            "route": route is not None,
+            "end-of-rib after the route": eor is not None,
+        }
 
-    want = {"route": True, "end-of-rib": True}
+    want = {"route": True, "end-of-rib after the route": True}
     _, got = topotest.run_and_expect(received, want, count=60, wait=1)
-    assert got == want, "bmp1 did not get r2's route under %s or the End-of-RIB: %s" % (
+    assert (
+        got == want
+    ), "bmp1 did not get r2's route under %s and then the End-of-RIB: %s" % (
         R2_RD,
         got,
     )

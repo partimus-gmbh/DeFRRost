@@ -48,6 +48,7 @@ import os
 import re
 import signal
 import sys
+from collections import Counter
 
 import pytest
 
@@ -189,9 +190,9 @@ def _uni_prefix(i):
     return "172.20.{}.{}/32".format(i // 256, i % 256)
 
 
-def _fast_locrib_routes(tgen):
-    "{(rd, prefix)} of the Loc-RIB updates bmp_fast logged."
-    return _locrib_routes(tgen, "bmp_fast", _fast_log(tgen))
+def _fast_locrib_updates(tgen):
+    "Counter {(rd, prefix): times} of the Loc-RIB updates bmp_fast logged."
+    return _locrib_updates(tgen, "bmp_fast", _fast_log(tgen))
 
 
 def _held_log(tgen):
@@ -210,16 +211,21 @@ def _logged(tgen, name, log_file):
     return msgs
 
 
-def _locrib_routes(tgen, name, log_file, after=-1):
-    "{(rd, prefix)} of the Loc-RIB updates name logged after seq after."
-    return {
+def _locrib_updates(tgen, name, log_file, after=-1):
+    "Counter {(rd, prefix): times} of the Loc-RIB updates name logged after seq after."
+    return Counter(
         (m.get("rd"), m["ip_prefix"])
         for m in _logged(tgen, name, log_file)
         if m.get("seq", -1) > after
         and m.get("bmp_log_type") == "update"
         and m.get("policy") == "loc-rib"
         and "ip_prefix" in m
-    }
+    )
+
+
+def _locrib_routes(tgen, name, log_file, after=-1):
+    "{(rd, prefix)} of the Loc-RIB updates name logged after seq after."
+    return set(_locrib_updates(tgen, name, log_file, after))
 
 
 def _vpn_prefix(rd, i):
@@ -383,6 +389,31 @@ def _parse_bmp_clients(router):
     return res
 
 
+def _session_open(router, target, ip):
+    """Whether target has a session to ip; None where `show bmp` does not
+    show target: a failed show is no closed session."""
+    out = router.vtysh_cmd("show bmp")
+    if 'Targets "{}":'.format(target) not in out:
+        logger.info("show bmp lacks target %s: %s" % (target, out))
+        return None
+    return ip in _parse_bmp_clients(router)
+
+
+def _sync_starts(router, ip):
+    """How often bgpd logged the start of an IPv4 VPN table sync to the
+    collector at ip."""
+    text = router.run("cat {}/bgpd.log".format(router.gearlogdir))
+    pattern = re.compile(r"bmp\[.*{}.*\] IPv4 vpn sending table".format(re.escape(ip)))
+    return sum(1 for line in text.splitlines() if pattern.search(line))
+
+
+def _configure(router, text):
+    "Configures text at router; fails where vtysh refuses a line of it."
+    out = router.vtysh_cmd("configure terminal\n" + text + "end\n")
+    refused = [line for line in out.splitlines() if "%" in line]
+    assert not refused, "r1 refused {!r}: {}".format(text, refused)
+
+
 def _monsent(router, ip):
     "MonSent of the session to ip, None while there is none."
     client = _parse_bmp_clients(router).get(ip)
@@ -471,23 +502,31 @@ end
     }
 
     def routes_logged():
-        got = _fast_locrib_routes(tgen)
+        got = _fast_locrib_updates(tgen)
         diff = {
-            "missing": sorted(want - got, key=str),
-            "extra": sorted(got - want, key=str),
+            "missing": sorted(want - set(got), key=str),
+            "extra": sorted(set(got) - want, key=str),
+            "repeated": sorted((k for k, n in got.items() if n > 1), key=str),
         }
         logger.info(
-            "bmp_fast: %d routes missing, %d not r1's"
-            % (len(diff["missing"]), len(diff["extra"]))
+            "bmp_fast: %d routes missing, %d not r1's, %d more than once"
+            % (len(diff["missing"]), len(diff["extra"]), len(diff["repeated"]))
         )
         return diff
 
-    _, got = topotest.run_and_expect(
-        routes_logged, {"missing": [], "extra": []}, count=120, wait=1
-    )
-    assert got == {"missing": [], "extra": []}, (
-        "bmp_fast did not get r1's routes: %d missing, first %s; %d not r1's, first %s"
-        % (len(got["missing"]), got["missing"][:3], len(got["extra"]), got["extra"][:3])
+    clean = {"missing": [], "extra": [], "repeated": []}
+    _, got = topotest.run_and_expect(routes_logged, clean, count=120, wait=1)
+    assert got == clean, (
+        "bmp_fast did not get r1's routes once each: %d missing, first %s; "
+        "%d not r1's, first %s; %d more than once, first %s"
+        % (
+            len(got["missing"]),
+            got["missing"][:3],
+            len(got["extra"]),
+            got["extra"][:3],
+            len(got["repeated"]),
+            got["repeated"][:3],
+        )
     )
 
     _set_routes(r1, False)
@@ -539,12 +578,25 @@ end
             "the first walk does not stand in the RD's table: %d messages" % restart
         )
         # restart the sync of IPv4 VPN while it stands in the RD's table
-        r1.vtysh_cmd(
-            "configure terminal\nrouter bgp 65001\nbmp targets slow\n"
-            "bmp monitor ipv4 vpn post-policy\nexit\nexit\nend\n"
+        starts = _sync_starts(r1, SLOW_IP)
+        assert starts >= 1, "bgpd logged no start of the sync to %s" % SLOW_IP
+        _configure(
+            r1,
+            "router bgp 65001\nbmp targets slow\n"
+            "bmp monitor ipv4 vpn post-policy\nexit\nexit\n",
         )
     finally:
         _signal_collector(tgen, "bmp_slow", signal.SIGCONT)
+
+    # the monitoring change started a new sync of IPv4 VPN: the messages
+    # counted from here on are that walk's
+    _, got = topotest.run_and_expect(
+        lambda: _sync_starts(r1, SLOW_IP), starts + 1, count=60, wait=1
+    )
+    assert got == starts + 1, "bgpd started %d syncs to %s after the change, not 1" % (
+        got - starts,
+        SLOW_IP,
+    )
 
     # the restarted walk sends a Loc-RIB and a post-policy message for each
     # route: a message after the restart and fewer than NVPN of them put it
@@ -562,17 +614,20 @@ end
         ), "the restarted walk does not stand in the RD's table: %d messages" % (
             cut - restart
         )
-        r1.vtysh_cmd(
-            "configure terminal\nrouter bgp 65001\nbmp targets slow\n"
+        _configure(
+            r1,
+            "router bgp 65001\nbmp targets slow\n"
             "no bmp connect {} port {} min-retry 1000 max-retry 10000\n"
-            "exit\nexit\nend\n".format(SLOW_IP, BMP_PORT)
+            "exit\nexit\n".format(SLOW_IP, BMP_PORT),
         )
 
-        def closed():
-            return SLOW_IP in _parse_bmp_clients(r1)
-
-        _, still_open = topotest.run_and_expect(closed, False, count=30, wait=1)
-        assert not still_open, "the session to %s did not close" % SLOW_IP
+        _, still_open = topotest.run_and_expect(
+            lambda: _session_open(r1, "slow", SLOW_IP), False, count=30, wait=1
+        )
+        assert still_open is False, "the session to %s did not close: %s" % (
+            SLOW_IP,
+            still_open,
+        )
     finally:
         _signal_collector(tgen, "bmp_slow", signal.SIGCONT)
 
