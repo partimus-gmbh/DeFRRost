@@ -451,6 +451,18 @@ static void walk_cases(void)
 		      ",\"address-family\":{\"ipv4-unicast\":{\"outbound-route-filter\":\"receive\"}}}]"),
 		  BASE
 		  "/neighbor[address='192.0.2.2']/address-family/ipv4-unicast/outbound-route-filter");
+	/* bgpd builds no SRv6 */
+	not_built("walk: encapsulation-srv6 of a VPN family",
+		  BGP("\"neighbor\":[" NEIGHBOR_REMOTE
+		      ",\"address-family\":{\"ipv4-vpn\":{\"encapsulation-srv6\":true}}}]"),
+		  BASE "/neighbor[address='192.0.2.2']/address-family/ipv4-vpn/encapsulation-srv6");
+	not_built("walk: encapsulation-mpls of a VPN family written false",
+		  BGP("\"peer-group\":[{\"name\":\"G\",\"address-family\":{\"ipv6-vpn\":{\"encapsulation-mpls\":false}}}]"),
+		  BASE "/peer-group[name='G']/address-family/ipv6-vpn/encapsulation-mpls");
+	not_built("walk: the encapsulation of a unicast family",
+		  BGP("\"neighbor\":[" NEIGHBOR_REMOTE
+		      ",\"address-family\":{\"ipv4-unicast\":{\"encapsulation\":\"srv6\"}}}]"),
+		  BASE "/neighbor[address='192.0.2.2']/address-family/ipv4-unicast/encapsulation");
 	/* built (FAMILY_ALONE), the schema has none at neighbor-defaults */
 	accepted("walk: a family admin-state neighbor-defaults has not is built",
 		 BGP("\"neighbor\":[" NEIGHBOR_REMOTE
@@ -1797,7 +1809,7 @@ static void not_of_family(const char *name, const char *json, const char *leaf)
 	",\"suppress-threshold\":" suppress ",\"max-suppress-time\":20}"
 #define FAMILY_UNICAST                                                                            \
 	",\"default-originate\":{\"enabled\":true},\"upa\":true," FAMILY_DAMP("5", "500", "1500")
-#define FAMILY_VPN ",\"accept-own\":true,\"encapsulation-srv6\":true,\"encapsulation-mpls\":true"
+#define FAMILY_VPN ",\"accept-own\":true"
 #define FAMILY_UNICAST_ENTRY(rr, sort)                                                            \
 	"{" FAMILY_EVERY(rr) FAMILY_ROUTES FAMILY_TABLES(sort) FAMILY_UNICAST
 #define FAMILY_FAMILIES(rr, sort)                                                                                               \

@@ -202,7 +202,6 @@ ONOFF = [
     ("reject-as-sets", False, "no bgp reject-as-sets"),
     ("best-path/med/deterministic", True, "bgp deterministic-med"),
     ("graceful-shutdown", True, "bgp graceful-shutdown"),
-    ("best-path/prefer-mpls-over-srv6", True, "bgp bestpath prefer-mpls-over-srv6"),
     ("best-path/med/compare-confederation-paths", True, "bgp bestpath med confed"),
     ("best-path/med/missing-as-worst", True, "bgp bestpath med missing-as-worst"),
     ("neighbor-defaults/enforce-first-as", False, "no bgp enforce-first-as"),
