@@ -310,6 +310,147 @@ def test_export_route_map(tgen):
     )
 
 
+def inbound_case(tgen, leaf, objects, first, edit, second):
+    """r2's leaf naming list L, with objects(L's first content) in one
+    commit: r1 holds first. objects(edit) alone: second. The removal:
+    all."""
+    steps(
+        tgen,
+        [
+            (merge(joined(objects, family(R2, {leaf: "L"}))), {"r1": first}),
+            (merge(edit), {"r1": second}),
+            (remove(leaf_xpath(R2, leaf)), {"r1": ALL}),
+        ],
+    )
+
+
+def outbound_case(tgen, leaf, objects, first, edit, second):
+    """r3's leaf naming list L, with objects in one commit: r3 holds
+    first, r4 all. edit alone: r3 holds second. The removal: all."""
+    steps(
+        tgen,
+        [
+            (
+                merge(joined(objects, family(R3, {leaf: "L"}))),
+                {"r3": first, "r4": ALL},
+            ),
+            (merge(edit), {"r3": second, "r4": ALL}),
+            (remove(leaf_xpath(R3, leaf)), {"r3": ALL, "r4": ALL}),
+        ],
+    )
+
+
+def test_import_prefix_list(tgen):
+    "r2's import prefix-list: r1 holds what it permits."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    inbound_case(
+        tgen,
+        "import-prefix-list",
+        prefix_list("L", A),
+        {A},
+        prefix_list("L", B),
+        {B},
+    )
+    native_edit_ok(tgen.gears["r1"], "remove", plist_xpath("L"))
+
+
+def test_export_prefix_list(tgen):
+    "r3's export prefix-list: r3 gets what it permits, r4 all."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    outbound_case(
+        tgen,
+        "export-prefix-list",
+        prefix_list("L", A),
+        {A},
+        prefix_list("L", B),
+        {B},
+    )
+    native_edit_ok(tgen.gears["r1"], "remove", plist_xpath("L"))
+
+
+def test_import_access_list(tgen):
+    "r2's import access-list: r1 holds what it permits."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    inbound_case(
+        tgen,
+        "import-access-list",
+        access_list("L", A),
+        {A},
+        access_list("L", B),
+        {B},
+    )
+    native_edit_ok(tgen.gears["r1"], "remove", alist_xpath("L"))
+
+
+def test_export_access_list(tgen):
+    "r3's export access-list: r3 gets what it permits, r4 all."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    outbound_case(
+        tgen,
+        "export-access-list",
+        access_list("L", A),
+        {A},
+        access_list("L", B),
+        {B},
+    )
+    native_edit_ok(tgen.gears["r1"], "remove", alist_xpath("L"))
+
+
+def test_import_as_path_list(tgen):
+    "r2's import AS path list: r1 holds the routes whose AS path it permits."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    inbound_case(
+        tgen,
+        "import-as-path-list",
+        as_path_list("L", "^65002$"),
+        {A, B},
+        as_path_list("L", "^65002 65002 65002$"),
+        {D},
+    )
+    native_edit_ok(tgen.gears["r1"], "remove", aslist_xpath("L"))
+
+
+def test_export_as_path_list(tgen):
+    """r3's export AS path list: r3 gets the routes whose AS path (before
+    r1's AS) it permits, r4 all."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    outbound_case(
+        tgen,
+        "export-as-path-list",
+        as_path_list("L", "^65002$"),
+        {A, B},
+        as_path_list("L", "^65002 65002 65002$"),
+        {D},
+    )
+    native_edit_ok(tgen.gears["r1"], "remove", aslist_xpath("L"))
+
+
+@pytest.mark.parametrize(
+    "leaf",
+    ["export-prefix-list", "export-access-list", "export-as-path-list"],
+)
+def test_missing_list_refused(tgen, leaf):
+    "A list that is not in the tree is refused by mgmtd, of each kind."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
+    native_edit_refused(
+        r1,
+        "merge",
+        "/",
+        family(R3, {leaf: "NONE"}),
+        "NONE",
+        ROOTS,
+        lambda: _wait_prefixes(r3, ALL),
+    )
+
+
 def test_missing_route_map_refused(tgen):
     "An export route-map that is not in the tree is refused by mgmtd."
     if tgen.routers_have_failure():
