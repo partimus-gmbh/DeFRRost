@@ -1026,6 +1026,13 @@ static const char *route_map_result_str(route_map_result_t res)
 }
 
 /* show route-map */
+/* Why a clause makes its entry inactive in this process, for the show. */
+static const char *rmap_inactive_reason(const struct routemap_hook_context *rhc)
+{
+	return rhc->rhc_unavailable ? "applied by this daemon, not available in this run"
+				    : "not applied by this daemon";
+}
+
 static void vty_show_route_map_entry(struct vty *vty, struct route_map *map,
 				     json_object *json)
 {
@@ -1079,6 +1086,24 @@ static void vty_show_route_map_entry(struct vty *vty, struct route_map *map,
 			if (index->description)
 				json_object_string_add(json_rule, "description",
 						       index->description);
+
+			if (index->inactive_clauses) {
+				struct routemap_hook_context *rhc;
+				json_object *json_inactive = json_object_new_array();
+				json_object *json_clause;
+
+				TAILQ_FOREACH (rhc, &index->rhclist, rhc_entry) {
+					if (!rhc->rhc_inactive)
+						continue;
+					json_clause = json_object_new_object();
+					json_object_string_add(json_clause, "clause",
+							       rhc->rhc_inactive);
+					json_object_string_add(json_clause, "reason",
+							       rmap_inactive_reason(rhc));
+					json_object_array_add(json_inactive, json_clause);
+				}
+				json_object_object_add(json_rule, "inactiveClauses", json_inactive);
+			}
 
 			/* Match clauses */
 			json_matches = json_object_new_array();
@@ -1135,6 +1160,16 @@ static void vty_show_route_map_entry(struct vty *vty, struct route_map *map,
 			if (index->description)
 				vty_out(vty, "  Description:\n    %s\n",
 					index->description);
+
+			if (index->inactive_clauses) {
+				struct routemap_hook_context *rhc;
+
+				vty_out(vty, "  Inactive here, never matches:\n");
+				TAILQ_FOREACH (rhc, &index->rhclist, rhc_entry)
+					if (rhc->rhc_inactive)
+						vty_out(vty, "    %s: %s\n", rhc->rhc_inactive,
+							rmap_inactive_reason(rhc));
+			}
 
 			/* Match clauses */
 			vty_out(vty, "  Match clauses:\n");
@@ -2027,6 +2062,15 @@ static struct list *route_map_get_index_list(struct route_node **rn,
 	return NULL;
 }
 
+/* The match of one entry: an entry with an inactive clause never matches. */
+static enum route_map_cmd_result_t route_map_index_match(struct route_map_index *index,
+							 const struct prefix *prefix, void *object)
+{
+	if (index->inactive_clauses)
+		return RMAP_NOMATCH;
+	return route_map_apply_match(&index->match_list, prefix, object);
+}
+
 /*
  * This function returns the route-map index that best matches the prefix.
  */
@@ -2090,10 +2134,10 @@ route_map_get_index(struct route_map *map, const struct prefix *prefix,
 			if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP_TIMING))) {
 				uint64_t match_start_ns = monotime_ns();
 
-				ret = route_map_apply_match(&index->match_list, prefix, object);
+				ret = route_map_index_match(index, prefix, object);
 				index->time_ns += monotime_ns() - match_start_ns;
 			} else
-				ret = route_map_apply_match(&index->match_list, prefix, object);
+				ret = route_map_index_match(index, prefix, object);
 
 			if (ret == RMAP_MATCH) {
 				*match_ret = ret;
@@ -2835,8 +2879,7 @@ route_map_result_t route_map_apply_ext(struct route_map *map,
 		if (!skip_match_clause) {
 			index->applied++;
 			/* Apply this index. */
-			match_ret = route_map_apply_match(&index->match_list,
-							  prefix, match_object);
+			match_ret = route_map_index_match(index, prefix, match_object);
 			if (unlikely(CHECK_FLAG(rmap_debug, DEBUG_ROUTEMAP))) {
 				zlog_debug(
 					"Route-map: %s, sequence: %d, prefix: %pFX, result: %s",

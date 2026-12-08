@@ -9,6 +9,7 @@
 #include <zebra.h>
 
 #include "lib/command.h"
+#include "lib/libfrr.h"
 #include "lib/log.h"
 #include "lib/northbound.h"
 #include "lib/printfrr.h"
@@ -80,6 +81,11 @@ routemap_hook_context_insert(struct route_map_index *rmi)
 void routemap_hook_context_free(struct routemap_hook_context *rhc)
 {
 	struct route_map_index *rmi = rhc->rhc_rmi;
+
+	if (rhc->rhc_inactive) {
+		rmi->inactive_clauses--;
+		XFREE(MTYPE_TMP, rhc->rhc_inactive);
+	}
 
 	TAILQ_REMOVE(&rmi->rhclist, rhc, rhc_entry);
 	XFREE(MTYPE_TMP, rhc);
@@ -510,17 +516,48 @@ static int rmap_value_validate(struct nb_cb_modify_args *args, bool set, bool ge
 }
 
 /*
- * XPath: /frr-route-map:lib/route-map/entry/match-condition
+ * A clause makes its entry inactive here, never matching, the next entry
+ * evaluated, when the process does not apply it or cannot:
+ * - foreign: no row knows its identity, or the identity has no callback in
+ *   this process (lib/routemap_clauses.h, routemap_clause_applied_here()):
+ *   another daemon's clause, which the process takes and ignores;
+ * - unavailable: the process applies the identity, but the clause's rule
+ *   is not installed in this run (a module not loaded, a build without
+ *   the feature). Only a snapshot of mgmtd gets here, other commits refuse
+ *   it (routemap_clause_runtime_ok()).
+ * Without this the entry would hold the clauses the process applies only,
+ * and a permit entry whose only clause is another daemon's would permit
+ * everything.
  */
-static int
-lib_route_map_entry_match_condition_create(struct nb_cb_create_args *args)
+static void rmap_clause_activity(struct routemap_hook_context *rhc, const struct lyd_node *dnode,
+				 bool set)
+{
+	const char *value = yang_dnode_get_string(dnode, set ? "action" : "condition");
+	const struct routemap_clause *row = routemap_clause_by_value(value);
+	struct route_map_index *rmi = rhc->rhc_rmi;
+
+	if (!row || !routemap_clause_applied_here(row))
+		zlog_warn("route-map %s sequence %d: %s is not applied by %s, the entry never matches here",
+			  rmi->map->name, rmi->pref, value, frr_protonameinst);
+	else if (!route_map_rule_cmd_find(set, row->rule)) {
+		rhc->rhc_unavailable = true;
+		zlog_warn("route-map %s sequence %d: %s is applied by %s, but its %s rule \"%s\" is not available in this run, the entry never matches here",
+			  rmi->map->name, rmi->pref, value, frr_protonameinst,
+			  set ? "set" : "match", row->rule);
+	} else
+		return;
+	rhc->rhc_inactive = XSTRDUP(MTYPE_TMP, value);
+	rmi->inactive_clauses++;
+}
+
+static int rmap_clause_create(struct nb_cb_create_args *args, bool set)
 {
 	struct routemap_hook_context *rhc;
 	struct route_map_index *rmi;
 
 	switch (args->event) {
 	case NB_EV_VALIDATE:
-		return rmap_clause_validate(args->dnode, false, args->errmsg, args->errmsg_len);
+		return rmap_clause_validate(args->dnode, set, args->errmsg, args->errmsg_len);
 	case NB_EV_PREPARE:
 	case NB_EV_ABORT:
 		/* NOTHING */
@@ -529,10 +566,19 @@ lib_route_map_entry_match_condition_create(struct nb_cb_create_args *args)
 		rmi = nb_running_get_entry(args->dnode, NULL, true);
 		rhc = routemap_hook_context_insert(rmi);
 		nb_running_set_entry(args->dnode, rhc);
+		rmap_clause_activity(rhc, args->dnode, set);
 		break;
 	}
 
 	return NB_OK;
+}
+
+/*
+ * XPath: /frr-route-map:lib/route-map/entry/match-condition
+ */
+static int lib_route_map_entry_match_condition_create(struct nb_cb_create_args *args)
+{
+	return rmap_clause_create(args, false);
 }
 
 static int
@@ -905,9 +951,7 @@ lib_route_map_entry_match_condition_tag_destroy(struct nb_cb_destroy_args *args)
  */
 static int lib_route_map_entry_set_action_create(struct nb_cb_create_args *args)
 {
-	if (args->event == NB_EV_VALIDATE)
-		return rmap_clause_validate(args->dnode, true, args->errmsg, args->errmsg_len);
-	return lib_route_map_entry_match_condition_create(args);
+	return rmap_clause_create(args, true);
 }
 
 static int

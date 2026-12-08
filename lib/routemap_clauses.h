@@ -374,9 +374,13 @@ extern const struct routemap_process *routemap_process_find(const char *name);
 /*
  * The runtime check of a clause in the process (the checks that need a
  * daemon's runtime), for the VALIDATE event of the library's callbacks:
- * - the process applies row: for a clause of frr-route-map it registered
- *   the row's hook, for a clause of an augment it loaded the row's module
- *   with its callbacks;
+ * - the process applies row: a required operand of the row's identity has
+ *   a configuration callback in this process (its module is loaded with
+ *   callbacks), and for a clause of frr-route-map, whose callbacks are
+ *   the library's, the process registered the row's hook. The name of the
+ *   row's rule decides nothing here: another module's identity can install
+ *   a rule of the same name (frr-ospf-route-map and frr-ospf6-route-map,
+ *   "metric-type");
  * - and then the rule of row must be installed (rpki and aspa without
  *   bgpd -M rpki, script without scripting, a hook without its rule).
  * False with the reason in errmsg when the process applies row and has
