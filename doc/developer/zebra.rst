@@ -24,6 +24,20 @@ label blocks. The default value for ``session_id`` is zero; daemons
 who use multiple ZAPI sessions must assign unique values to the
 sessions' ids.
 
+The sessions of one daemon share fate. When one session of a
+``{protocol, instance}`` closes, **zebra** closes the other sessions the
+same run of the daemon opened, the asynchronous ones first: their routes,
+MPLS entries and VRF labels go before the label chunks of the synchronous
+(label manager) session go back, so **zebra** never holds an entry for a
+label it has given back. Graceful restart keeps a closed client's routes
+stale, never its MPLS entries. A daemon that sees one of its sessions
+fail drops both and connects both again, the label manager session
+first: ``zclient_share_fate()`` in ``lib/zclient.h`` does this for a
+daemon that holds both sessions in one process. After a loss the daemon
+asks for its label chunks and reservations again and installs its labels
+anew, as after a restart of **zebra**; it keeps no label of the old
+sessions.
+
 The Zebra protocol is a streaming protocol, with a common header. Version 0
 lacks a version field and is implicitly versioned. Version 1 and all subsequent
 versions have a version field.  Version 0 can be distinguished from all other
