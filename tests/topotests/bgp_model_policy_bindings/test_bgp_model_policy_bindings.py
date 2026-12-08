@@ -431,6 +431,43 @@ def test_export_as_path_list(tgen):
     native_edit_ok(tgen.gears["r1"], "remove", aslist_xpath("L"))
 
 
+def test_default_originate_route_map(tgen):
+    """r3's default-originate sends r3 a default route. Its route-map O
+    and O's prefix-list in one commit: while the list names no route r1
+    has, r3 has no default route. An edit of the list moves it, the
+    removal of the map sends it again. r4 never has one."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    originate = leaf_xpath(R3, "default-originate")
+    with_default = ALL | {DEFAULT}
+    steps(
+        tgen,
+        [
+            (
+                merge(family(R3, {"default-originate": {"enabled": True}})),
+                {"r3": with_default, "r4": ALL},
+            ),
+            (
+                merge(
+                    joined(
+                        route_map("O", "L"),
+                        prefix_list("L", ABSENT),
+                        family(R3, {"default-originate": {"route-map": "O"}}),
+                    )
+                ),
+                {"r3": ALL, "r4": ALL},
+            ),
+            (merge(prefix_list("L", A)), {"r3": with_default, "r4": ALL}),
+            (merge(prefix_list("L", ABSENT)), {"r3": ALL, "r4": ALL}),
+            (remove(originate + "/route-map"), {"r3": with_default, "r4": ALL}),
+            (
+                remove(originate, map_xpath("O"), plist_xpath("L")),
+                {"r3": ALL, "r4": ALL},
+            ),
+        ],
+    )
+
+
 @pytest.mark.parametrize(
     "leaf",
     ["export-prefix-list", "export-access-list", "export-as-path-list"],
