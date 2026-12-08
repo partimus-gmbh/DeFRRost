@@ -503,6 +503,19 @@ tests_bgpd_test_bgp_instance_life_SOURCES = \
 EXTRA_DIST += tests/bgpd/test_bgp_instance_life.py
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_main_listener
+endif
+tests_bgpd_test_bgp_main_listener_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_main_listener_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_main_listener_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_main_listener_SOURCES = \
+	tests/bgpd/test_bgp_cli_process.c \
+	tests/bgpd/test_bgp_cli_process.h \
+	tests/bgpd/test_bgp_main_listener.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_main_listener.py
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_label_owner
 endif
 tests_bgpd_test_bgp_label_owner_CFLAGS = $(TESTS_CFLAGS)
