@@ -16,6 +16,8 @@ import json
 import re
 import shlex
 import sys
+
+import pytest
 from lib import topotest
 from lib.topolog import logger
 
@@ -4498,12 +4500,24 @@ def evpn_vxlan_dynamic_nh_fdb_reject(router):
 _BARRIER_IDS = iter(range(0xF0000000, 0xFFFFFFFF))
 
 
+def evpn_zebra_replay_ask(router, what):
+    """Ask zebra, through router's bgpd, for the replay what (all, vni N or
+    vrf NAME, with id ID or without): test bgp evpn zebra-replay. The test
+    command exists in a development build only: without it the test is
+    skipped. Returns the command's output."""
+    out = router.vtysh_cmd("test bgp evpn zebra-replay %s" % what)
+    if "Unknown command" in out:
+        pytest.skip("bgpd has no EVPN replay test command (no development build)")
+    return out
+
+
 def evpn_zebra_replay_barrier(router, vrf=None, vni=None, count=30, wait=1):
     """Ask zebra, through router's bgpd, for the replay of IP-VRF vrf or of
     the L2VNI vni (test bgp evpn zebra-replay vrf|vni ... id ID), and wait
     for zebra's DONE of this request in zebra.log (needs debug zebra vxlan
     and bgpd connected to zebra). The request carries an id of its own, the
-    DONE of an earlier request does not end the wait.
+    DONE of an earlier request does not end the wait. The test command
+    exists in a development build only: without it the test is skipped.
 
     zebra reads bgpd's messages in order and answers the request in the
     handler that reads it, so at the DONE zebra has handled everything
@@ -4522,7 +4536,7 @@ def evpn_zebra_replay_barrier(router, vrf=None, vni=None, count=30, wait=1):
         what, scope, want_vni = "vni %d" % vni, "l2vni", vni
     log = "%s/zebra.log" % router.gearlogdir
     at = len(router.run("cat %s" % log))
-    router.vtysh_cmd("test bgp evpn zebra-replay %s id %d" % (what, ident))
+    evpn_zebra_replay_ask(router, "%s id %d" % (what, ident))
     head = "Send EVPN_REPLAY_DONE scope %s VNI %d" % (scope, want_vni)
     tail = " id %d to " % ident
 

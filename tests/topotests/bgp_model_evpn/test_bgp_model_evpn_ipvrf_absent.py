@@ -29,6 +29,7 @@ import os
 
 import pytest
 from lib import topotest
+from lib.evpn import evpn_zebra_replay_ask
 from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen
 
@@ -215,7 +216,7 @@ def test_unrelated_commits_ask_nothing(tgen):
     before = ipvrf_requests(r1)
     edit_ok(r1, "merge", BGP, connect_retry(2))
     edit_ok(r1, "merge", BGP, connect_retry(1))
-    r1.vtysh_cmd("test bgp evpn zebra-replay vrf MARKER")
+    evpn_zebra_replay_ask(r1, "vrf MARKER")
     expect(requests_reach(r1, before + 1), "zebra did not take the marker")
     got = ipvrf_requests(r1)
     assert got == before + 1, "unrelated commits asked %d IP-VRF replays" % (

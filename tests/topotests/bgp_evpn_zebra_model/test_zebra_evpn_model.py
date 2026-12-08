@@ -33,6 +33,7 @@ import sys
 
 import pytest
 from lib import topotest
+from lib.evpn import evpn_zebra_replay_ask
 from lib.mgmt_edit import config, edit_ok
 from lib.topogen import Topogen
 
@@ -279,7 +280,7 @@ def test_replay_one_vni(tgen):
     macs = local_macs(r1, 100)
     before = evpn_counters(r1)
     at = log_length(r1)
-    r1.vtysh_cmd("test bgp evpn zebra-replay vni 100")
+    evpn_zebra_replay_ask(r1, "vni 100")
     expect(check_log, r1, DONE_VNI % 100, 1, at)
     after = evpn_counters(r1)
     # h1's own MACs are learned too (no traffic is sent, but h1's kernel
@@ -301,7 +302,7 @@ def test_replay_one_vni_es_evi(tgen):
     expect(has_es_evi)
     before = evpn_counters(r1)
     at = log_length(r1)
-    r1.vtysh_cmd("test bgp evpn zebra-replay vni 100")
+    evpn_zebra_replay_ask(r1, "vni 100")
     expect(check_log, r1, DONE_VNI % 100, 1, at)
     after = evpn_counters(r1)
     assert after["esEvi"] == before["esEvi"] + 1, (before, after)
@@ -313,7 +314,7 @@ def test_replay_undeclared_vni_done_alone(tgen):
     r1 = tgen.gears["r1"]
     before = evpn_counters(r1)
     at = log_length(r1)
-    r1.vtysh_cmd("test bgp evpn zebra-replay vni 200")
+    evpn_zebra_replay_ask(r1, "vni 200")
     expect(check_log, r1, DONE_VNI % 200, 1, at)
     assert evpn_counters(r1) == before, (before, evpn_counters(r1))
 
@@ -360,7 +361,7 @@ def test_model_bgpd_restart_one_full_replay(tgen):
     expect(check_backend, r1)
     expect(check_log, r1, "Recv EVPN_MODE model", 1, at)
     expect(check_log, r1, DONE_ALL, 1, at)
-    r1.vtysh_cmd("test bgp evpn zebra-replay vni 100")
+    evpn_zebra_replay_ask(r1, "vni 100")
     expect(check_log, r1, DONE_VNI % 100, 1, at)
     assert check_log(r1, DONE_ALL, 1, at) is None, check_log(r1, DONE_ALL, 1, at)
     expect(check_evpn_on, r1, evpnMode="model", declaredDomain=True)

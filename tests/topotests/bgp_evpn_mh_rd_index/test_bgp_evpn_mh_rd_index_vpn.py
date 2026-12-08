@@ -15,7 +15,9 @@ hold-free", bgpd/bgp_rd_index.c). Then RED (a connected prefix,
 redistributed) and BLUE, which imports RED ("import vrf RED"), are made:
 neither instance has an index, RED has no RD to export with and BLUE gets
 nothing of it. "test bgp rd-index release all" frees the space: RED gets
-an index, derives its export RD, and BLUE gets RED's prefix.
+an index, derives its export RD, and BLUE gets RED's prefix. The test
+commands exist in a development build only: without them the module is
+skipped.
 """
 
 import os
@@ -36,6 +38,16 @@ def build_topo(tgen):
     tgen.add_router("r1")
 
 
+def skip_without_test_commands(tgen):
+    """Skip the module where r1's bgpd has no RD index test commands: they
+    exist in a development build only. Giving back all of the test holder,
+    which holds nothing yet, changes nothing."""
+    out = tgen.gears["r1"].vtysh_cmd("test bgp rd-index release all")
+    if "Unknown command" in out:
+        tgen.stop_topology()
+        pytest.skip("bgpd has no RD index test commands (no development build)")
+
+
 @pytest.fixture(scope="module")
 def tgen(request):
     "Setup/Teardown the environment and provide tgen argument to tests"
@@ -43,6 +55,7 @@ def tgen(request):
     tgen.start_topology()
     tgen.gears["r1"].load_frr_config(os.path.join(CWD, "vpn/r1/frr.conf"))
     tgen.start_router()
+    skip_without_test_commands(tgen)
     yield tgen
     tgen.stop_topology()
 
