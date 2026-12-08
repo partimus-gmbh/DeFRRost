@@ -1240,6 +1240,35 @@ static void af_in_labeled_case(void)
 }
 
 /*
+ * keep-pre-policy-routes turned on in the dormant IPv4 unicast of a peer
+ * whose session has IPv4 labeled unicast only, without route refresh:
+ * labeled unicast's routes in the unicast RIB are stored by its own
+ * setting, unicast has no input to ask for again. No reset, nothing asked.
+ */
+static void af_store_labeled_case(void)
+{
+	struct kept_session kept;
+	uint64_t flags = peer_a->af_flags[AFI_IP][SAFI_UNICAST];
+
+	case_start("storage of a dormant unicast toward a session of labeled unicast only");
+	kept = session_up(peer_a, 0);
+	peer_a->afc[AFI_IP][SAFI_UNICAST] = 0;
+	peer_a->afc[AFI_IP][SAFI_LABELED_UNICAST] = 1;
+	peer_a->afc_nego[AFI_IP][SAFI_UNICAST] = 0;
+	peer_a->afc_nego[AFI_IP][SAFI_LABELED_UNICAST] = 1;
+	assert(peer_af_flag_set(peer_a, AFI_IP, SAFI_UNICAST, PEER_FLAG_SOFT_RECONFIG) == 0);
+	nothing_due("after it");
+	probe_due("after it", "the number of acts", seen.acts, 0);
+	probe_set_running(false);
+	session_down(peer_a, &kept);
+	peer_a->afc[AFI_IP][SAFI_UNICAST] = 1;
+	peer_a->afc[AFI_IP][SAFI_LABELED_UNICAST] = 0;
+	peer_a->af_flags[AFI_IP][SAFI_UNICAST] = flags;
+	kept_to(peer_a, &kept.kept);
+	case_end("storage of a dormant unicast does not reset labeled unicast");
+}
+
+/*
  * The paths limit of IPv4 unicast set, removed, set again in one commit on
  * a session of dynamic capability: one UNSET and one SET at the release
  * (the receiver clears all limits at the UNSET); set twice: one SET.
@@ -2061,6 +2090,7 @@ int main(void)
 	af_in_not_negotiated_case(false);
 	af_in_not_negotiated_case(true);
 	af_in_labeled_case();
+	af_store_labeled_case();
 	af_paths_limit_case(true);
 	af_paths_limit_case(false);
 	af_paths_limit_not_negotiated_case(true, false);

@@ -46,6 +46,7 @@ for case in [
     "an inbound change in a family not negotiated resets nothing",
     "an inbound change held in a family not negotiated resets nothing",
     "an inbound change of unicast reaches a session of labeled unicast",
+    "storage of a dormant unicast does not reset labeled unicast",
     "a paths limit removed and set again is one UNSET and one SET",
     "a paths limit set twice is one SET",
     "a paths limit of a family not negotiated sends nothing",
