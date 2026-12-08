@@ -20,7 +20,9 @@
 #include "lib/stream.h"
 
 #include "zebra/rib.h"
+#include "zebra/zebra_mpls.h"
 #include "zebra/zebra_router.h"
+#include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zserv.h"
 
@@ -206,6 +208,161 @@ static void queued_remote_work_of_a_closed_session(void)
 	unlist(new);
 }
 
+/*
+ * A session that is running, as zserv_client_create() lists it and its
+ * HELLO names it. Another user holds it (busy_count), so its close ends
+ * the session and leaves the object, which no pthread and no socket back.
+ */
+static struct zserv *live_session(uint8_t proto, unsigned short instance, uint32_t session_id,
+				  bool synchronous)
+{
+	struct zserv *client = session(proto, instance, session_id, synchronous);
+
+	client->ended = false;
+	client->busy_count = 1;
+	zserv_client_identified(client);
+	return client;
+}
+
+/* the sessions whose close hooks ran, in the order they ran */
+static struct zserv *closed[16];
+static unsigned int nclosed;
+
+static int record_close(struct zserv *client)
+{
+	assert(nclosed < array_size(closed));
+	closed[nclosed++] = client;
+	return 0;
+}
+
+static int close_rank(struct zserv *client)
+{
+	for (unsigned int i = 0; i < nclosed; i++)
+		if (closed[i] == client)
+			return i;
+	return -1;
+}
+
+static bool listed(struct zserv *client)
+{
+	struct zserv *other;
+
+	frr_each (zserv_client_list, &zrouter.client_list, other)
+		if (other == client)
+			return true;
+	return false;
+}
+
+/*
+ * bgpd's two sessions, the ordinary one (graceful restart capable) and
+ * the label manager's, share fate: the close of either closes the other.
+ * The ordinary session's cleanup (its MPLS entries) runs before the label
+ * manager session's (its label chunks go back), whichever of the two
+ * closed first, so zebra never holds an entry of a label it gave back.
+ * Another instance's and another protocol's sessions stay.
+ */
+static void sibling_closes_with_a_session(bool label_manager_first, unsigned short instance)
+{
+	struct zserv *main_s = live_session(ZEBRA_ROUTE_BGP, instance, 0, false);
+	struct zserv *lm = live_session(ZEBRA_ROUTE_BGP, instance, 1, true);
+	struct zserv *other_instance = live_session(ZEBRA_ROUTE_BGP, instance + 1, 0, false);
+	struct zserv *other_proto = live_session(ZEBRA_ROUTE_OSPF, instance, 1, true);
+	bool ok;
+
+	gr_capable(main_s);
+	nclosed = 0;
+	zserv_close_client(label_manager_first ? lm : main_s);
+
+	ok = main_s->ended && lm->ended && !listed(main_s) && !listed(lm);
+	ok = ok && close_rank(main_s) >= 0 && close_rank(lm) > close_rank(main_s);
+	ok = ok && main_s->gr_stale && !lm->gr_stale;
+	ok = ok && !other_instance->ended && listed(other_instance);
+	ok = ok && !other_proto->ended && listed(other_proto);
+	check(label_manager_first
+		      ? "the label manager session's close closes the ordinary session first"
+		      : "the ordinary session's close closes the label manager session after it",
+	      ok);
+	unlist(other_instance);
+	unlist(other_proto);
+}
+
+/* graceful restart forgets a stale session, as its timer would */
+static void unstale(struct zserv *client)
+{
+	struct client_gr_info *info;
+
+	TAILQ_FOREACH (info, &client->gr_info_queue, gr_info)
+		event_cancel(&info->t_stale_removal);
+	zserv_stale_client_list_del(&zrouter.stale_client_list, client);
+}
+
+/*
+ * bgpd restarted: its new label manager session says HELLO while the old
+ * life's two sessions are still listed, and the new ordinary session after
+ * it. The old ordinary session's close closes the old label manager
+ * session, not a session of the new life.
+ */
+static void old_life_closes_alone(void)
+{
+	struct zserv *old_main = live_session(ZEBRA_ROUTE_BGP, 21, 0, false);
+	struct zserv *old_lm = live_session(ZEBRA_ROUTE_BGP, 21, 1, true);
+	struct zserv *new_lm = live_session(ZEBRA_ROUTE_BGP, 21, 1, true);
+	struct zserv *new_main = live_session(ZEBRA_ROUTE_BGP, 21, 0, false);
+	bool ok;
+
+	gr_capable(old_main);
+	zserv_close_client(old_main);
+	ok = old_main->ended && old_lm->ended;
+	ok = ok && !new_lm->ended && !new_main->ended && listed(new_lm) && listed(new_main);
+	check("an old life's close leaves the sessions of the new life", ok);
+
+	/* the new life's ordinary session restarts gracefully in its turn */
+	unstale(old_main);
+	gr_capable(new_main);
+	zserv_close_client(new_lm);
+	ok = new_lm->ended && new_main->ended;
+	check("the new life's sessions share fate with each other", ok);
+}
+
+/*
+ * A protocol's VRF label is installed through its ordinary session and
+ * cached by VRF and family: what zebra holds for the session's protocol
+ * goes with it, graceful restart or not, and nothing of another protocol.
+ * A cached label that stayed made zebra take the same label sent again
+ * for installed and install nothing.
+ */
+static struct zebra_vrf zvrf_default, zvrf_red;
+
+static void vrf_label_goes_with_its_session(void)
+{
+	struct vrf *def = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
+	struct vrf *red = vrf_get(10, "red");
+	struct zserv *main_s, *lm;
+	bool ok;
+
+	zvrf_default.vrf = def;
+	def->info = &zvrf_default;
+	zvrf_default.label[AFI_IP] = zvrf_default.label[AFI_IP6] = MPLS_LABEL_NONE;
+	zebra_mpls_init_tables(&zvrf_default);
+	zvrf_red.vrf = red;
+	red->info = &zvrf_red;
+	zvrf_red.label[AFI_IP] = 101;
+	zvrf_red.label_proto[AFI_IP] = ZEBRA_ROUTE_BGP;
+	zvrf_red.label[AFI_IP6] = 200;
+	zvrf_red.label_proto[AFI_IP6] = ZEBRA_ROUTE_OSPF;
+
+	main_s = live_session(ZEBRA_ROUTE_BGP, 31, 0, false);
+	lm = live_session(ZEBRA_ROUTE_BGP, 31, 1, true);
+	gr_capable(main_s);
+	zserv_close_client(main_s);
+
+	ok = main_s->ended && lm->ended && main_s->gr_stale;
+	ok = ok && zvrf_red.label[AFI_IP] == MPLS_LABEL_NONE;
+	ok = ok && zvrf_red.label[AFI_IP6] == 200 &&
+	     zvrf_red.label_proto[AFI_IP6] == ZEBRA_ROUTE_OSPF;
+	check("a VRF label goes with its protocol's session, another protocol's stays", ok);
+}
+
 int main(int argc, char **argv)
 {
 	zrouter.master = event_master_create("test");
@@ -217,6 +374,12 @@ int main(int argc, char **argv)
 	lookup_finds_the_newest();
 	gr_to_the_next_asynchronous_session();
 	queued_remote_work_of_a_closed_session();
+
+	hook_register(zserv_client_close, record_close);
+	sibling_closes_with_a_session(true, 11);
+	sibling_closes_with_a_session(false, 13);
+	old_life_closes_alone();
+	vrf_label_goes_with_its_session();
 
 	printf("end.\n");
 	return failed;
