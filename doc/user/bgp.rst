@@ -173,7 +173,7 @@ static routes with a gateway are installed.
 
 A neighbor exchanges the EVPN routes of the service domain named by its
 ``domain``, a session setting like ``remote-as``: a leaf-list with at most one
-entry, inherited from the neighbor's peer-group. Unset everywhere, it is the
+entry, inherited from the neighbor's group. Unset everywhere, it is the
 only domain. Only the default instance exchanges the EVPN routes of a domain,
 a ``domain`` in a view or a tenant is refused. EVPN of the default VRF itself
 is described in :ref:`evpn-default-vrf`.
@@ -267,7 +267,7 @@ Dynamic neighbors in model mode
 A range of ``dynamic-neighbors`` of an instance (``l3vpn default``, a tenant
 or a view) accepts BGP sessions from every address of its ``prefix`` that is
 no configured neighbor. Each such session is a dynamic neighbor: a member of
-the range's ``peer-group`` that sets nothing itself, so that it takes every
+the range's ``group`` that sets nothing itself, so that it takes every
 setting of the group and, where the group sets none, of
 ``neighbor-defaults``, as a configured member would. A change of the group
 or of ``neighbor-defaults`` reaches the dynamic neighbors as it reaches the
@@ -286,7 +286,7 @@ configured members. The classic counterpart is ``bgp listen range``.
 - A dynamic neighbor ends with its session, and with the range that covers
   it: a range removed ends the sessions of its dynamic neighbors. A range
   that names another group moves its dynamic neighbors into that group, as
-  a configured neighbor that changes its ``peer-group``: a session stays
+  a configured neighbor that changes its ``group``: a session stays
   unless the new group's settings end it (another ``remote-as`` that does
   not accept it, another ``tcp-md5-password``, a setting that resets).
   A session that ends by a reset of the group's settings comes back when
@@ -308,7 +308,7 @@ for a range:
 - whose group, over ``neighbor-defaults``, enables no address family.
 - whose group sets ``transport/bind-interface``:
   the connection comes in on any interface of the instance.
-- whose group a neighbor with only ``peer-group`` set to it would be refused
+- whose group a neighbor with only ``group`` set to it would be refused
   for (``local-as`` the instance's AS, a role on an internal session, and
   every other rule of a neighbor). The text names the group after the range.
 - inside ``fe80::/10`` (link-local, a session on a link is an
@@ -710,7 +710,7 @@ the core instance (i.e., default VRF) for communication with peers.
 The base instance and the views share the listening socket of the default
 VRF. The base instance listens while it exists. A view needs the socket only
 while it has a neighbor whose remote AS is known or a listen range: a view
-alone, or one with only a peer-group, opens no socket and keeps none open.
+alone, or one with only a group, opens no socket and keeps none open.
 
 .. clicmd:: router bgp AS-NUMBER view NAME
 
