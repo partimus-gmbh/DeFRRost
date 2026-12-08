@@ -12229,6 +12229,9 @@ void bgp_redistribute_add(struct bgp *bgp, struct prefix *p, const union g_addr 
 	if (bpi)
 		bgp_redistribute_delete(bgp, p, bpi->type, bpi->instance);
 	bpi = bgp_find_redistributed_route(bgp, bn, type, instance);
+	/* the source has it in this session of zebra */
+	if (bpi)
+		UNSET_FLAG(bpi->flags, BGP_PATH_REDIST_UNCONFIRMED);
 
 	/* Handle BGP-LS concerns including SRv6 localsid updates */
 	bgp_ls_handle_route_add(bgp, p, afi, type, instance, seg6local_action, seg6local_ctx);
@@ -12386,6 +12389,76 @@ void bgp_redistribute_delete(struct bgp *bgp, struct prefix *p, uint8_t type,
 		}
 		bgp_dest_unlock_node(dest);
 	}
+}
+
+/* A live redistributed path of bgp that its source has not sent again. */
+static bool bgp_redistributed_path_unconfirmed(const struct bgp *bgp,
+					       const struct bgp_path_info *pi)
+{
+	return pi->peer == bgp->peer_self && pi->sub_type == BGP_ROUTE_REDISTRIBUTE &&
+	       CHECK_FLAG(pi->flags, BGP_PATH_REDIST_UNCONFIRMED) &&
+	       !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED);
+}
+
+/*
+ * zebra went: each redistributed path of bgp waits for its source to send
+ * it again in the next session. Only a family with a redistribution has
+ * such paths (bgp_redistribute_unreg() withdraws them with the entry).
+ */
+void bgp_redistribute_unconfirm(struct bgp *bgp)
+{
+	struct bgp_dest *dest;
+	struct bgp_path_info *pi;
+	afi_t afi;
+	int type;
+
+	for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
+		for (type = 0; type < ZEBRA_ROUTE_MAX; type++)
+			if (bgp->redist[afi][type] && listcount(bgp->redist[afi][type]))
+				break;
+		if (type == ZEBRA_ROUTE_MAX)
+			continue;
+		for (dest = bgp_table_top(bgp->rib[afi][SAFI_UNICAST]); dest;
+		     dest = bgp_route_next(dest))
+			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+				if (pi->peer == bgp->peer_self &&
+				    pi->sub_type == BGP_ROUTE_REDISTRIBUTE &&
+				    !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED)) {
+					SET_FLAG(pi->flags, BGP_PATH_REDIST_UNCONFIRMED);
+					bgp->redist_unconfirmed[afi] = true;
+				}
+	}
+}
+
+/*
+ * zebra has sent the snapshot of the registration of type and instance in
+ * afi: the paths of that source it did not send again are gone from it.
+ * Those of other sources wait for their own end. A path that zebra
+ * replaces later in the session (its graceful restart keeps a route until
+ * its owner is back) is sent in the snapshot and withdrawn by zebra itself.
+ */
+void bgp_redistribute_sweep(struct bgp *bgp, afi_t afi, int type, unsigned short instance)
+{
+	struct bgp_dest *dest;
+	struct bgp_path_info *pi;
+	struct prefix p;
+	bool left = false;
+
+	if ((afi != AFI_IP && afi != AFI_IP6) || !bgp->redist_unconfirmed[afi])
+		return;
+	for (dest = bgp_table_top(bgp->rib[afi][SAFI_UNICAST]); dest; dest = bgp_route_next(dest))
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+			if (!bgp_redistributed_path_unconfirmed(bgp, pi))
+				continue;
+			if (pi->type != type || pi->instance != instance) {
+				left = true;
+				continue;
+			}
+			prefix_copy(&p, bgp_dest_get_prefix(dest));
+			bgp_redistribute_delete(bgp, &p, type, instance);
+		}
+	if (!left)
+		bgp->redist_unconfirmed[afi] = false;
 }
 
 /* Withdraw specified route type's route. */

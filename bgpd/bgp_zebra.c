@@ -551,6 +551,26 @@ static int bgp_interface_nbr_address_delete(ZAPI_CALLBACK_ARGS)
 	return 0;
 }
 
+/* zebra has sent the routes of a registration of redistribution. */
+static int bgp_zebra_redistribute_snapshot_done(ZAPI_CALLBACK_ARGS)
+{
+	struct bgp *bgp;
+	unsigned short instance;
+	afi_t afi;
+	int type;
+
+	if (zapi_redistribute_snapshot_done_decode(zclient->ibuf, &afi, &type, &instance) < 0)
+		return -1;
+	bgp = bgp_lookup_by_vrf_id(vrf_id);
+	if (!bgp)
+		return 0;
+	if (BGP_DEBUG(zebra, ZEBRA))
+		zlog_debug("Rx redistribute snapshot end %s afi %d %s %d", bgp->name_pretty, afi,
+			   zebra_route_string(type), instance);
+	bgp_redistribute_sweep(bgp, afi, type, instance);
+	return 0;
+}
+
 /* Zebra route add and delete treatment. */
 static int zebra_read_route(ZAPI_CALLBACK_ARGS)
 {
@@ -3741,6 +3761,10 @@ static void bgp_zebra_disconnected(struct zclient *zclient)
 	 * asks for all of them again.
 	 */
 	bgp_lp_event_zebra_down();
+
+	/* the sources send what they still have in the next session */
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+		bgp_redistribute_unconfirm(bgp);
 }
 
 void bgp_zebra_process_remote_routes_for_l2vni(struct event *e)
@@ -5003,6 +5027,7 @@ static zclient_handler *const bgp_handlers[] = {
 	[ZEBRA_EVPN_IRB_HOLD] = bgp_zebra_process_evpn_irb_hold,
 	[ZEBRA_OPAQUE_NOTIFY] = bgp_zebra_opaque_notif_handler,
 	[ZEBRA_OPAQUE_MESSAGE] = bgp_zebra_opaque_msg_handler,
+	[ZEBRA_REDISTRIBUTE_SNAPSHOT_DONE] = bgp_zebra_redistribute_snapshot_done,
 };
 
 static int bgp_if_new_hook(struct interface *ifp)

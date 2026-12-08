@@ -378,6 +378,12 @@ struct bgp_path_info {
 #define BGP_PATH_UPA_DROP (1 << 23) /* UPA route has D-bit set (drop/blackhole) */
 /* Type-5 export was suppressed by skip-evpn-imported. */
 #define BGP_PATH_EVPN_TYPE5_SKIP_IMPORTED (1 << 24)
+/*
+ * A redistributed path held from a session of zebra that went: its source
+ * has not sent it again yet. The end of the source's snapshot in the next
+ * session withdraws it (bgp_redistribute_sweep()). Not shown.
+ */
+#define BGP_PATH_REDIST_UNCONFIRMED (1 << 25)
 
 	/* BGP route type.  This can be static, RIP, OSPF, BGP etc.  */
 	uint8_t type;
@@ -987,6 +993,8 @@ extern void bgp_redistribute_delete(struct bgp *bgp, struct prefix *p, uint8_t t
 				    unsigned short instance);
 extern void bgp_redistribute_withdraw(struct bgp *bgp, afi_t afi, int type,
 				      unsigned short instance);
+extern void bgp_redistribute_unconfirm(struct bgp *bgp);
+extern void bgp_redistribute_sweep(struct bgp *bgp, afi_t afi, int type, unsigned short instance);
 
 extern void bgp_static_add(struct bgp *bgp);
 extern void bgp_static_delete(struct bgp *bgp);
