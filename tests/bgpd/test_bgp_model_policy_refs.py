@@ -136,6 +136,14 @@ CASES = [
     "built: the map of a redistribution of a table directly of a tenant",
     "built: the map of a redistribution of a table directly changed to another map",
     "built: the map of a redistribution of a table directly naming a map not in the tree",
+    "built: the import map of the leaking of l3vpn default",
+    "built: the import map of the leaking of a tenant",
+    "built: the import map of the leaking changed to another map",
+    "built: the import map of the leaking naming a map not in the tree",
+    "built: the export map of the leaking of l3vpn default",
+    "built: the export map of the leaking of a tenant",
+    "built: the export map of the leaking changed to another map",
+    "built: the export map of the leaking naming a map not in the tree",
     "schema: all-instances has no route-map-change-delay",
 ]
 

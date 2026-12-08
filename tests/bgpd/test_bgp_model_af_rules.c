@@ -30,9 +30,9 @@
  *   instance rules with the values of all-instances, the default VRF
  *   l3vpn default's alone;
  * - the families of a tenant taken with the rules of the families of
- *   l3vpn default, the route-maps not built;
+ *   l3vpn default;
  * - the vpn-leaking of l3vpn default and of a tenant taken
- *   (but its route-maps, its SID and flowspec redirect), not of the family
+ *   (but its SID and flowspec redirect), not of the family
  *   in a view, and retain-all-vpn-routes taken; the rules of the
  *   leaking are test_bgp_model_vpn_rules.c's;
  * - import-from-instance taken in l3vpn default and a
@@ -805,6 +805,8 @@ static const struct {
 	{ "vpn-leaking/export-label", "\"vpn-leaking\":{\"export-label\":100}" },
 	{ "vpn-leaking/export-label-allocation",
 	  "\"vpn-leaking\":{\"export-label-allocation\":\"per-vrf\"}" },
+	{ "vpn-leaking/export-route-map", "\"vpn-leaking\":{\"export-route-map\":\"RM\"}" },
+	{ "vpn-leaking/import-route-map", "\"vpn-leaking\":{\"import-route-map\":\"RM\"}" },
 	{ "retain-all-vpn-routes", "\"retain-all-vpn-routes\":false" },
 	/* no data, import_from_instance_taken() */
 	{ "vpn-leaking/import-from-instance", NULL },

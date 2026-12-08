@@ -888,6 +888,10 @@ static const struct {
 	{ "the map of a redistribution of a table directly", "ipv4-unicast",
 	  "\"redistribute-table-direct\":[{\"table-id\":10,\"route-map\":\"%s\"}]",
 	  IN_BASE | IN_TENANT },
+	{ "the import map of the leaking", "ipv4-unicast",
+	  "\"vpn-leaking\":{\"import-route-map\":\"%s\"}", IN_BASE | IN_TENANT },
+	{ "the export map of the leaking", "ipv6-unicast",
+	  "\"vpn-leaking\":{\"export-route-map\":\"%s\"}", IN_BASE | IN_TENANT },
 };
 
 /* The family of an instance of kind with body, as parts. */
