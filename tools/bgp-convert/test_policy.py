@@ -375,3 +375,165 @@ def test_the_lists_of_bgp_are_frr_bgp_policy():
 def test_a_clause_the_converter_does_not_map_is_refused():
     res = policy.read("route-map M permit 10\n set tag 5\n", "f")
     assert res.refusals == [(2, "set tag 5", policy.UNMAPPED)]
+
+
+def entry_of(text):
+    "The one entry of the one route-map text defines."
+    (rmap,) = objects(text)["frr-route-map:lib"]["route-map"]
+    (entry,) = rmap["entry"]
+    return entry
+
+
+def match(condition, value):
+    return {"condition": condition, "rmap-match-condition": value}
+
+
+def setting(action, value):
+    return {"action": action, "rmap-set-action": value}
+
+
+BGP = "frr-bgp-route-map:"
+
+
+def test_the_match_clauses_of_route_maps():
+    entry = entry_of(
+        "route-map M permit 10\n"
+        " match tag 4001\n"
+        " match metric 30\n"
+        " match community C exact-match\n"
+        " match large-community L\n"
+        " match source-vrf RED\n"
+        " match ipv6 address prefix-list P6\n"
+    )
+    assert entry["match-condition"] == [
+        match("frr-route-map:match-tag", {"tag": 4001}),
+        match("frr-route-map:match-metric", {"metric": 30}),
+        match(
+            BGP + "match-community",
+            {
+                BGP
+                + "comm-list": {
+                    "comm-list-name": "C",
+                    "comm-list-name-exact-match": True,
+                }
+            },
+        ),
+        match(
+            BGP + "match-large-community",
+            {BGP + "comm-list": {"comm-list-name": "L"}},
+        ),
+        match(BGP + "source-vrf", {BGP + "source-vrf": "RED"}),
+        match("frr-route-map:ipv6-prefix-list", {"list-name": "P6"}),
+    ]
+
+
+def test_the_set_clauses_of_route_maps():
+    entry = entry_of(
+        "route-map M permit 10\n"
+        " set metric-type type-1\n"
+        " set origin incomplete\n"
+        " set as-path prepend 200 300\n"
+        " set weight 500\n"
+        " set large-community 1:2:3 4:5:6 additive\n"
+        " set large-comm-list LC delete\n"
+        " set extcommunity rt 65000:100 10.0.0.1:2\n"
+        " set ipv6 next-hop prefer-global\n"
+    )
+    assert entry["set-action"] == [
+        setting(
+            "frr-ospf-route-map:metric-type",
+            {"frr-ospf-route-map:metric-type": "type-1"},
+        ),
+        setting(BGP + "set-origin", {BGP + "origin": "incomplete"}),
+        setting(BGP + "as-path-prepend", {BGP + "prepend-as-path": "200 300"}),
+        setting(BGP + "weight", {BGP + "weight": 500}),
+        setting(
+            BGP + "set-large-community",
+            {BGP + "large-community-string": "1:2:3 4:5:6 additive"},
+        ),
+        setting(BGP + "large-comm-list-delete", {BGP + "comm-list-name": "LC"}),
+        setting(
+            BGP + "set-extcommunity-rt",
+            {BGP + "extcommunity-rt": "65000:100 10.0.0.1:2"},
+        ),
+        setting(BGP + "ipv6-prefer-global", {BGP + "preference": True}),
+    ]
+
+
+def test_the_other_forms_of_set_clauses():
+    entry = entry_of(
+        "route-map M permit 10\n"
+        " set as-path exclude 100\n"
+        " set community none\n"
+        " set large-comm-list delete LC\n"
+        " set ipv6 next-hop global 2001:db8::1\n"
+        " set ipv6 next-hop local fe80::1\n"
+    )
+    assert entry["set-action"] == [
+        setting(BGP + "as-path-exclude", {BGP + "exclude-as-path": "100"}),
+        setting(BGP + "set-community", {BGP + "community-none": True}),
+        setting(BGP + "large-comm-list-delete", {BGP + "comm-list-name": "LC"}),
+        setting(BGP + "ipv6-nexthop-global", {BGP + "ipv6-address": "2001:db8::1"}),
+        setting("frr-route-map:ipv6-next-hop", {"ipv6-address": "fe80::1"}),
+    ]
+
+
+def test_a_route_target_that_is_not_one_is_refused():
+    res = policy.read("route-map M permit 10\n set extcommunity rt 1:1 delete\n", "f")
+    assert res.refusals == [(2, "set extcommunity rt 1:1 delete", policy.UNMAPPED)]
+
+
+def test_comment_and_blank_lines_stay_in_a_route_map_entry():
+    # vtysh stays in the route-map node over them, as in a file the
+    # test library writes ("set metric-type type-1\n \n")
+    entry = entry_of(
+        "route-map M permit 10 \n"
+        "set metric-type type-2\n"
+        " \n"
+        "!\n"
+        "set metric 20 \n"
+    )
+    assert entry["set-action"] == [
+        setting(
+            "frr-ospf-route-map:metric-type",
+            {"frr-ospf-route-map:metric-type": "type-2"},
+        ),
+        setting("frr-route-map:set-metric", {"value": 20}),
+    ]
+
+
+def test_a_prefix_list_takes_le_and_ge_in_either_order():
+    doc = objects(
+        "ip prefix-list P seq 5 permit 10.0.0.0/8 le 32 ge 24\n"
+        "ip prefix-list P seq 10 permit 11.0.0.0/8 ge 24 le 32\n"
+    )
+    (plist,) = doc["frr-filter:lib"]["prefix-list"]
+    lengths = {
+        "ipv4-prefix-length-greater-or-equal": 24,
+        "ipv4-prefix-length-lesser-or-equal": 32,
+    }
+    assert plist["entry"] == [
+        dict(sequence=5, action="permit", **{"ipv4-prefix": "10.0.0.0/8"}, **lengths),
+        dict(sequence=10, action="permit", **{"ipv4-prefix": "11.0.0.0/8"}, **lengths),
+    ]
+
+
+def test_well_known_communities_in_a_standard_list():
+    doc = objects(
+        "bgp community-list standard C permit graceful-shutdown 1:2 local-AS\n"
+        "bgp community-list standard C deny internet\n"
+    )
+    (clist,) = doc["frr-bgp-policy:bgp-policy"]["community-list"]
+    assert clist["entry"] == [
+        {
+            "sequence": 5,
+            "action": "permit",
+            "community": [{"global-admin": 1, "local-admin": 2}],
+            "well-known": ["graceful-shutdown", "local-as"],
+        },
+        {
+            "sequence": 10,
+            "action": "deny",
+            "community": [{"global-admin": 0, "local-admin": 0}],
+        },
+    ]
