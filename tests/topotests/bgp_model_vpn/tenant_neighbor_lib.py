@@ -303,8 +303,8 @@ def stays_down(router, address, seconds=5):
     """A check: router's session to address has not been Established at any
     call since the first one, and the first call is seconds ago. Each call
     reads the state once; run it until it answers None. A call that gets
-    no answer about the neighbor fails the check as an Established one
-    does: it did not see the session down."""
+    no answer about the neighbor, or one without its state, fails the
+    check as an Established one does: it did not see the session down."""
     first = []
 
     def check():
@@ -312,7 +312,7 @@ def stays_down(router, address, seconds=5):
         if not first:
             first.append(now)
         got = neighbor(router, address)
-        if got is None or got.get("bgpState") == "Established":
+        if got is None or got.get("bgpState", "Established") == "Established":
             first.append(None)
         if None in first:
             return "%s: the session to %s was Established or not shown" % (
