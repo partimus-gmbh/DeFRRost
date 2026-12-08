@@ -18174,8 +18174,9 @@ static int bgp_show_one_peer_group(struct vty *vty, struct peer_group *group,
 }
 
 /*
- * A logical peer-group of model neighbors: its name and its members. Its
- * settings are in the configuration, not in bgpd.
+ * A logical peer-group of model neighbors: its name, the listen ranges of
+ * the instance that name it and its members (its dynamic neighbors among
+ * them). Its settings are in the configuration, not in bgpd.
  */
 static void bgp_show_one_membership(struct vty *vty, const struct bgp_membership *membership,
 				    json_object *json)
@@ -18186,6 +18187,8 @@ static void bgp_show_one_membership(struct vty *vty, const struct bgp_membership
 		json_peer_group = json_object_new_object();
 	else
 		vty_out(vty, "\nBGP peer-group %s\n", membership->name);
+
+	bgp_show_group_ranges(vty, membership->bgp, membership->name, json_peer_group);
 
 	bgp_show_peer_group_members(vty, membership->members, json_peer_group);
 
