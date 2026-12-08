@@ -2496,18 +2496,6 @@ DEFUNSH(VTYSH_AFFMAP, no_affinity_map, vtysh_no_affinity_map_cmd,
 	return CMD_SUCCESS;
 }
 
-DEFUNSH(VTYSH_RMAP_CONFIG, vtysh_route_map, vtysh_route_map_cmd,
-	"route-map RMAP_NAME <deny|permit> (1-65535)",
-	"Create route-map or enter route-map command mode\n"
-	"Route map tag\n"
-	"Route map denies set operations\n"
-	"Route map permits set operations\n"
-	"Sequence to insert to/delete from existing route-map entry\n")
-{
-	vty->node = RMAP_NODE;
-	return CMD_SUCCESS;
-}
-
 #ifdef HAVE_PBRD
 DEFUNSH(VTYSH_PBRD, vtysh_pbr_map, vtysh_pbr_map_cmd,
 	"pbr-map PBRMAP seq (1-700)",
@@ -2864,18 +2852,6 @@ DEFUNSH(VTYSH_MGMTD, vtysh_quit_ripngd, vtysh_quit_ripngd_cmd, "quit",
 	return vtysh_exit_ripngd(self, vty, argc, argv);
 }
 #endif /* HAVE_RIPNGD */
-
-DEFUNSH(VTYSH_RMAP_CONFIG, vtysh_exit_rmap, vtysh_exit_rmap_cmd, "exit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit(vty);
-}
-
-DEFUNSH(VTYSH_RMAP_CONFIG, vtysh_quit_rmap, vtysh_quit_rmap_cmd, "quit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit_rmap(self, vty, argc, argv);
-}
 
 #ifdef HAVE_PBRD
 DEFUNSH(VTYSH_PBRD, vtysh_exit_pbr_map, vtysh_exit_pbr_map_cmd, "exit",
@@ -5954,11 +5930,6 @@ void vtysh_init_vty(void)
 
 	install_element(CONFIG_NODE, &vtysh_affinity_map_cmd);
 	install_element(CONFIG_NODE, &vtysh_no_affinity_map_cmd);
-
-	install_element(CONFIG_NODE, &vtysh_route_map_cmd);
-	install_element(RMAP_NODE, &vtysh_exit_rmap_cmd);
-	install_element(RMAP_NODE, &vtysh_quit_rmap_cmd);
-	install_element(RMAP_NODE, &vtysh_end_all_cmd);
 
 	install_element(CONFIG_NODE, &vtysh_line_vty_cmd);
 	install_element(VTY_NODE, &vtysh_exit_line_vty_cmd);

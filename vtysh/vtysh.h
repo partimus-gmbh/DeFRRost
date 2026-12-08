@@ -51,14 +51,6 @@ extern struct event_loop *master;
 		VTYSH_PIM6D | VTYSH_NHRPD | VTYSH_EIGRPD | VTYSH_BABELD |      \
 		VTYSH_SHARPD | VTYSH_PBRD | VTYSH_STATICD | VTYSH_BFDD |       \
 		VTYSH_FABRICD | VTYSH_VRRPD | VTYSH_PATHD | VTYSH_MGMTD
-/*
- * The daemons that take access-, prefix-list and route-map commands. zebra,
- * ripd, ripngd, ospfd, ospf6d, isisd, fabricd, eigrpd, babeld, nhrpd, pbrd,
- * pimd, pim6d, ldpd, pathd and vrrpd get these objects from mgmtd and are
- * not listed (FRR_POLICY_BACKEND, lib/libfrr.h, for all but zebra, ripd and
- * ripngd).
- */
-#define VTYSH_ACL_CONFIG VTYSH_BGPD | VTYSH_MGMTD
 #define VTYSH_ACL_SHOW                                                         \
 	VTYSH_BABELD | VTYSH_BGPD | VTYSH_EIGRPD | VTYSH_ISISD |  \
 		VTYSH_FABRICD | VTYSH_LDPD | VTYSH_NHRPD | VTYSH_OSPF6D |      \
@@ -66,7 +58,6 @@ extern struct event_loop *master;
 		VTYSH_RIPD | VTYSH_RIPNGD | VTYSH_VRRPD | VTYSH_ZEBRA
 
 #define VTYSH_AFFMAP VTYSH_ISISD | VTYSH_MGMTD
-#define VTYSH_RMAP_CONFIG VTYSH_BGPD | VTYSH_MGMTD
 #define VTYSH_RMAP_SHOW                                                        \
 	VTYSH_ZEBRA | VTYSH_RIPD | VTYSH_RIPNGD | VTYSH_OSPFD | VTYSH_OSPF6D | \
 		VTYSH_BGPD | VTYSH_ISISD | VTYSH_PIMD | VTYSH_PIM6D |          \
