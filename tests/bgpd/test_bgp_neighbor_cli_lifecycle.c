@@ -269,13 +269,13 @@ static void lifecycle_remote_as_cases(void)
 	probe_due("after it", "the AS", peer->as, 65003);
 	probe_end_case("lifecycle", "remote-as of the dynamic neighbor listens, then refuses");
 
+	/* the base instance listens while it is there: a group asks for nothing */
 	probe_call("neighbor NLG remote-as 65060");
 	lifecycle_setup("before it", "neighbor NLG peer-group");
-	lifecycle_run("neighbor NLG remote-as 65060", CMD_SUCCESS, "", listening, lifecycle_fact_group_as);
-	lifecycle_socket_due(0);
-	probe_due("at the listening", "the AS of the group", at.fact_at[0], 65060);
+	lifecycle_run("neighbor NLG remote-as 65060", CMD_SUCCESS, "", none, NULL);
+	probe_due("after it", "the AS of the group", lifecycle_fact_group_as(), 65060);
 	lifecycle_setup("after it", "no neighbor NLG peer-group");
-	probe_end_case("lifecycle", "remote-as of a group, then the listening");
+	probe_end_case("lifecycle", "remote-as of a group does not listen");
 
 	/* kept: no listening for the AS of a neighbor on an interface */
 	peer = probe_neighbor(PROBE_INTERFACE);
@@ -336,22 +336,22 @@ static void lifecycle_remote_as_removal_cases(void)
 /* The interface forms (peer_conf_interface_get()). */
 static void lifecycle_interface_cases(void)
 {
-	static const char *const listening[] = { SOCKET, NULL };
-	static const char *const v6only[] = { EVENT, SOCKET, NULL };
-	static const char *const changed[] = { EVENT, NOTIFY, RESET, SOCKET, NULL };
+	/* the base instance listens while it is there: no neighbor asks */
+	static const char *const stop[] = { EVENT, NULL };
+	static const char *const changed[] = { EVENT, NOTIFY, RESET, NULL };
 	static const char *const none[] = { NULL };
 	struct peer *peer;
 
 	probe_call("neighbor nl-eth1 interface");
-	lifecycle_run("neighbor nl-eth1 interface", CMD_SUCCESS, "", listening, lifecycle_fact_eth1_enhe);
-	lifecycle_socket_due(0);
-	probe_due("at the listening", "extended next-hop of the neighbor", at.fact_at[0], true);
+	lifecycle_run("neighbor nl-eth1 interface", CMD_SUCCESS, "", none, NULL);
+	probe_due("after it", "extended next-hop of the neighbor", lifecycle_fact_eth1_enhe(),
+		  true);
 	peer = lifecycle_peer("nl-eth1");
 	probe_due("after it", "the neighbor missing", peer == NULL, false);
 	if (peer)
 		probe_due("after it", "v6only", CHECK_FLAG(peer->flags, PEER_FLAG_IFPEER_V6ONLY),
 			  0);
-	probe_end_case("lifecycle", "interface neighbor made, then the listening");
+	probe_end_case("lifecycle", "interface neighbor made does not listen");
 
 	/* nl-eth1 is there without v6only */
 	probe_call("neighbor nl-eth1 interface v6only");
@@ -366,12 +366,11 @@ static void lifecycle_interface_cases(void)
 		lifecycle_first_argument_due(1, NOTIFY, (uintptr_t)peer->connection);
 		lifecycle_first_argument_due(2, RESET, (uintptr_t)peer);
 	}
-	lifecycle_socket_due(3);
 	lifecycle_setup("after it", "no neighbor nl-eth1 interface");
 	probe_end_case("lifecycle", "v6only turned on for an interface neighbor that is there");
 
 	probe_call("neighbor nl-eth2 interface v6only");
-	lifecycle_run("neighbor nl-eth2 interface v6only", CMD_SUCCESS, "", v6only, NULL);
+	lifecycle_run("neighbor nl-eth2 interface v6only", CMD_SUCCESS, "", stop, NULL);
 	peer = lifecycle_peer("nl-eth2");
 	probe_due("after it", "the neighbor missing", peer == NULL, false);
 	if (peer) {
@@ -379,7 +378,6 @@ static void lifecycle_interface_cases(void)
 			  PEER_FLAG_IFPEER_V6ONLY);
 		lifecycle_stop_due(0, peer);
 	}
-	lifecycle_socket_due(1);
 	lifecycle_setup("after it", "no neighbor nl-eth2 interface");
 	probe_end_case("lifecycle", "interface neighbor made with v6only");
 
@@ -394,24 +392,19 @@ static void lifecycle_interface_cases(void)
 	probe_call("neighbor nl-eth4 interface peer-group NLG");
 	lifecycle_setup("before it", "neighbor NLG peer-group");
 	lifecycle_setup("before it", "neighbor NLG remote-as 65060");
-	lifecycle_run("neighbor nl-eth4 interface peer-group NLG", CMD_SUCCESS, "", v6only,
-	       lifecycle_fact_eth4_member);
-	lifecycle_socket_due(1);
-	probe_due("at the listening", "the neighbor being a member", at.fact_at[1], true);
+	lifecycle_run("neighbor nl-eth4 interface peer-group NLG", CMD_SUCCESS, "", stop, NULL);
+	probe_due("after it", "the neighbor being a member", lifecycle_fact_eth4_member(), true);
 	if (lifecycle_peer("nl-eth4"))
 		lifecycle_stop_due(0, lifecycle_peer("nl-eth4"));
-	probe_end_case("lifecycle", "interface neighbor bound to a group, then the listening");
+	probe_end_case("lifecycle", "interface neighbor bound to a group does not listen");
 
-	/* kept: the refusal of the bind comes behind the listening */
 	probe_call("neighbor nl-eth4 interface peer-group PG");
-	lifecycle_run("neighbor nl-eth4 interface peer-group PG", CMD_WARNING_CONFIG_FAILED, CANT_CHANGE,
-	       listening, NULL);
-	lifecycle_socket_due(0);
-	probe_due("at the listening", "the bytes printed", at.answer_at[0], 0);
+	lifecycle_run("neighbor nl-eth4 interface peer-group PG", CMD_WARNING_CONFIG_FAILED,
+		      CANT_CHANGE, none, NULL);
 	probe_due("after it", "the neighbor in its group", lifecycle_fact_eth4_member(), true);
 	lifecycle_setup("after it", "no neighbor nl-eth4 interface");
 	lifecycle_setup("after it", "no neighbor NLG peer-group");
-	probe_end_case("lifecycle", "interface neighbor in another group listens, then refuses");
+	probe_end_case("lifecycle", "interface neighbor in another group is refused");
 
 	probe_call("neighbor PG interface");
 	lifecycle_run("neighbor PG interface", CMD_WARNING_CONFIG_FAILED,
