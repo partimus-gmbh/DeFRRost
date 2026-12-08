@@ -293,7 +293,7 @@ def r1_vtep_at_r2(tgen, vni, present):
     "A check: r2's zebra has r1 as a remote VTEP of vni (an RT-3 of r1 imported), or not."
 
     def check():
-        out = tgen.gears["r2"].vtysh_cmd("show evpn vni %d json" % vni, isjson=True)
+        out = show_json(tgen.gears["r2"], "show evpn vni %d json" % vni)
         vteps = [v.get("ip") for v in out.get("remoteVteps", [])]
         if (LO["r1"] in vteps) == present:
             return None
@@ -669,6 +669,20 @@ def test_multihoming_ead_es_route_target(tgen):
     expect(carries(False), "the EAD-ES route target stays at r2")
 
 
+def bgp_without_vni(router, vni):
+    """A check: router's bgpd has its EVPN instance and no VNI vni in it,
+    from the show of all VNIs. The show of one VNI answers {} for an absent
+    VNI and for an absent EVPN instance alike."""
+
+    def check():
+        out = show_json(router, "show bgp l2vpn evpn vni json")
+        if "numL2Vnis" not in out:
+            return "bgpd shows no EVPN instance: %s" % out
+        return None if str(vni) not in out else "bgpd holds VNI %d: %s" % (vni, out)
+
+    return check
+
+
 def test_vxlan_admin_state(tgen):
     """The domain's transport vxlan admin-state disable: zebra admits no VNI, bgpd's
     EVPN is off (it reads the admin state from the tree), r2 loses r1's
@@ -681,10 +695,7 @@ def test_vxlan_admin_state(tgen):
         r1, "merge", ROOT, domain_data(transport={"vxlan": {"admin-state": "disable"}})
     )
     expect(rt3_rds(tgen, []), "admin-state disable")
-    expect(
-        lambda: None if "vni" not in bgp_vni(r1, 100) else bgp_vni(r1, 100),
-        "bgpd holds VNI 100 with admin-state disable",
-    )
+    expect(bgp_without_vni(r1, 100), "bgpd holds VNI 100 with admin-state disable")
     edit_ok(
         r1, "merge", ROOT, domain_data(transport={"vxlan": {"admin-state": "enable"}})
     )

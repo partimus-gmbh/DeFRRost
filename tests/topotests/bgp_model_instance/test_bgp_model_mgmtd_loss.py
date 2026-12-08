@@ -124,7 +124,11 @@ def local_as(router):
     data = json_object(router, command, daemon_show(router, "bgpd", command))
     if data in NO_DEFAULT_INSTANCE:
         return None
-    assert "localAS" in data, "%s: %s: no localAS: %s" % (router.name, command, data)
+    assert isinstance(data.get("localAS"), int), "%s: %s: no localAS: %s" % (
+        router.name,
+        command,
+        data,
+    )
     return data["localAS"]
 
 
@@ -139,8 +143,13 @@ def wait_local_as(router, want):
 
 
 def state_lines(router):
-    out = router.vtysh_cmd("show bgp state-text")
-    return [line.strip() for line in out.splitlines()]
+    """The lines of bgpd's state text. A failed show fails the test: vtysh
+    exits 0 for a warning, its '% ...' line is no state."""
+    command = "show bgp state-text"
+    lines = [line.strip() for line in daemon_show(router, "bgpd", command).splitlines()]
+    bad = [line for line in lines if line.startswith("%")]
+    assert not bad, "%s: %s: %s" % (router.name, command, bad)
+    return lines
 
 
 @retry(retry_timeout=30)
@@ -215,19 +224,21 @@ def bgp_trees(data):
 def bgpd_trees(router):
     """What bgpd holds of the BGP modules: its running configuration
     (lib/northbound_cli.c, show configuration running). An empty
-    configuration prints nothing: bgpd must have answered."""
+    configuration prints an empty object: blank output fails."""
     command = "show configuration running json bgpd"
-    out = daemon_show(router, "bgpd", command)
-    return bgp_trees(json_object(router, command, out) if out.strip() else {})
+    return bgp_trees(json_object(router, command, daemon_show(router, "bgpd", command)))
 
 
 def mgmtd_trees(router):
     """What mgmtd's running datastore holds of the BGP modules. Running
     always holds r1's interface: an empty answer fails."""
     command = "show mgmt datastore-contents running json"
-    return bgp_trees(
-        json_object(router, command, daemon_show(router, "mgmtd", command))
-    )
+    data = json_object(router, command, daemon_show(router, "mgmtd", command))
+    interfaces = data.get("frr-interface:lib", {}).get("interface", [])
+    assert any(
+        i.get("name") == "r1-eth0" for i in interfaces
+    ), "%s: %s: without r1-eth0: %s" % (router.name, command, data)
+    return bgp_trees(data)
 
 
 @retry(retry_timeout=30)
