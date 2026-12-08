@@ -76,31 +76,50 @@ class Refused(Exception):
 _KEYS = None
 
 
+def _imports(name):
+    with open(os.path.join(YANG_DIR, name)) as f:
+        text = f.read()
+    return text, re.findall(r"^\s*import\s+(\S+)\s*\{", text, re.M)
+
+
 def list_keys():
-    """The key leaves of each list of the BGP and services modules."""
+    """The key leaves of each list of the BGP and services modules and the
+    modules they import from the tree: name -> set of key tuples (more
+    than one when two lists of that name differ)."""
     global _KEYS
     if _KEYS is not None:
         return _KEYS
-    keys = {}
-    for name in YANG_FILES:
-        with open(os.path.join(YANG_DIR, name)) as f:
-            lines = f.read().split("\n")
+    keys, todo, seen = {}, list(YANG_FILES), set()
+    while todo:
+        name = todo.pop()
+        if name in seen or not os.path.exists(os.path.join(YANG_DIR, name)):
+            continue
+        seen.add(name)
+        text, imports = _imports(name)
+        todo += [module + ".yang" for module in imports]
+        lines = text.split("\n")
         for i, line in enumerate(lines):
             m = re.match(r"\s*list\s+(\S+)\s*\{", line)
             if not m:
                 continue
-            for nxt in lines[i + 1 : i + 30]:
+            for nxt in lines[i + 1 : i + 40]:
                 k = re.match(r'\s*key\s+"([^"]+)"', nxt)
                 if k:
-                    found = tuple(k.group(1).split())
-                    if keys.get(m.group(1), found) != found:
-                        raise ValueError("list %s has two keys" % m.group(1))
-                    keys[m.group(1)] = found
+                    keys.setdefault(m.group(1), set()).add(tuple(k.group(1).split()))
                     break
                 if re.match(r"\s*(list|container|leaf|leaf-list|uses)\s", nxt):
                     break
     _KEYS = keys
     return keys
+
+
+def _keys_of(name):
+    found = list_keys().get(name.split(":")[-1])
+    if not found:
+        raise ValueError("list %s without known keys" % name)
+    if len(found) > 1:
+        raise ValueError("list %s has keys %s" % (name, sorted(found)))
+    return next(iter(found))
 
 
 # ------------------------------------------------------------ the state
@@ -441,41 +460,61 @@ class State:
     def _undone(self, new):
         """The events of new's instance (or of the top level) that new,
         the positive form of a `no` line, undoes: those it begins (`no
-        neighbor X timers` and `neighbor X timers 1 3`), and those that set
-        a node it sets."""
+        neighbor X timers` and `neighbor X timers 1 3`), and those that
+        set a node it sets. Raises Refused for a line it would undo only
+        in part (`no rt vpn both 1:2` of `rt vpn both 1:1 1:2`)."""
         fam = new.family or "ipv4-unicast"
-        pwords = _canonical(new.text.split())
-        mine = [ev for ev in self.events if ev.inst == new.inst and ev.kind == new.kind]
+        pwords = _canonical(_body(new.text.split()))
+        mine = [
+            ev
+            for ev in self.events
+            if ev.inst == new.inst
+            and ev.kind == new.kind
+            and (ev.family or "ipv4-unicast") == fam
+            and ev.iface == new.iface
+        ]
         removed = [
             ev
             for ev in mine
-            if (ev.family or "ipv4-unicast") == fam
-            and ev.iface == new.iface
-            and _canonical(ev.text.split())[: len(pwords)] == pwords
+            if _canonical(_body(ev.text.split()))[: len(pwords)] == pwords
         ]
-        rest = [ev for ev in self.events if not ev.same(new)]
-        base, refusals = document(rest, self.headers)
-        with_new, refusals2 = document(rest + [new], self.headers)
+        # what the positive form sets, seen without the lines of its setting
+        keylen = 3 if pwords[0] == "neighbor" else 2
+        bare = [
+            ev
+            for ev in self.events
+            if not (
+                any(ev is m for m in mine)
+                and _canonical(_body(ev.text.split()))[:keylen] == pwords[:keylen]
+            )
+        ]
+        base, refusals = document(bare, self.headers)
+        with_new, refusals2 = document(bare + [new], self.headers)
         if refusals or refusals2:
             return removed
         target = footprint(base, with_new)
-        if not target:
-            return removed
-        for ev in mine:
-            if any(ev is r for r in removed):
-                continue
-            without, refusals = document(
-                [e for e in self.events if e is not ev], self.headers
-            )
-            if refusals:
-                continue
-            if footprint(self.doc_now(), without) & target:
-                removed.append(ev)
+        while target:
+            left = [e for e in self.events if not any(e is r for r in removed)]
+            now, _ = document(left, self.headers)
+            for ev in mine:
+                if any(ev is r for r in removed):
+                    continue
+                without, refusals = document(
+                    [e for e in left if e is not ev], self.headers
+                )
+                if refusals:
+                    continue
+                fp = footprint(now, without)
+                if fp & target:
+                    if fp - target:
+                        raise Refused(
+                            "no " + new.text, "a no form that undoes a line in part"
+                        )
+                    removed.append(ev)
+                    break
+            else:
+                break
         return removed
-
-    def doc_now(self):
-        doc, _ = document(self.events, self.headers)
-        return doc
 
 
 def _peer_key(word):
@@ -507,7 +546,6 @@ def flatten(doc):
     value) for a list entry (whose value is ENTRY), (("." , value),) for a
     value of a leaf-list."""
     out = {}
-    keys = list_keys()
 
     def walk(node, prefix):
         for name, value in node.items():
@@ -518,14 +556,12 @@ def flatten(doc):
                 and value
                 and all(isinstance(v, dict) for v in value)
             ):
-                short = name.split(":")[-1]
-                if short not in keys:
-                    raise ValueError("list %s without known keys" % name)
+                names = _keys_of(name)
                 for entry in value:
-                    kt = tuple((k, entry[k]) for k in keys[short])
+                    kt = tuple((k, entry[k]) for k in names)
                     path = prefix + ((name, kt),)
                     out[path] = ENTRY
-                    walk({k: v for k, v in entry.items() if k not in keys[short]}, path)
+                    walk({k: v for k, v in entry.items() if k not in names}, path)
             elif isinstance(value, list) and value != [None]:
                 for v in value:
                     out[prefix + ((name, ((".", v),)),)] = ENTRY
