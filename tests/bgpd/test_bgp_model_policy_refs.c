@@ -666,6 +666,7 @@ static const struct {
 	  "\"default-originate\":{\"enabled\":true,\"route-map\":\"%s\"}", "M", "N" },
 	{ "the map of allow-own-as", "\"allow-own-as\":1,\"allow-own-as-route-map\":\"%s\"", "M",
 	  "N" },
+	{ "the unsuppress map", "\"unsuppress-route-map\":\"%s\"", "M", "N" },
 };
 
 /*

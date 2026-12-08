@@ -501,6 +501,54 @@ def test_allow_own_as_route_map(tgen):
     )
 
 
+def test_unsuppress_route_map(tgen):
+    """r1's aggregate of r2's routes, summary-only: r3 and r4 get the
+    aggregate alone. r3's unsuppress route-map O and O's prefix-list in
+    one commit: r3 also gets the routes O permits, r4 not. An edit of the
+    list moves them, the removal of the map takes them away again."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    aggregate = {"prefix": AGGREGATE, "summary-only": True}
+    summary = {AGGREGATE}
+    steps(
+        tgen,
+        [
+            (
+                merge(
+                    bgp(
+                        {"address-family": {"ipv4-unicast": {"aggregate": [aggregate]}}}
+                    )
+                ),
+                {"r3": summary, "r4": summary},
+            ),
+            (
+                merge(
+                    joined(
+                        route_map("O", "L"),
+                        prefix_list("L", A),
+                        family(R3, {"unsuppress-route-map": "O"}),
+                    )
+                ),
+                {"r3": summary | {A}, "r4": summary},
+            ),
+            (merge(prefix_list("L", B)), {"r3": summary | {B}, "r4": summary}),
+            (
+                remove(leaf_xpath(R3, "unsuppress-route-map")),
+                {"r3": summary, "r4": summary},
+            ),
+            (
+                remove(
+                    BGP
+                    + "/address-family/ipv4-unicast/aggregate[prefix='%s']" % AGGREGATE,
+                    map_xpath("O"),
+                    plist_xpath("L"),
+                ),
+                {"r3": ALL, "r4": ALL},
+            ),
+        ],
+    )
+
+
 @pytest.mark.parametrize(
     "leaf",
     ["export-prefix-list", "export-access-list", "export-as-path-list"],
