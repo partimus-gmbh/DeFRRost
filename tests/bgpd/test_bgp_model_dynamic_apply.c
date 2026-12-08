@@ -7,7 +7,11 @@
  * - the ranges and the limit of the tree in the instance's table
  *   (bgpd/bgp_listen_range.h): a range added, removed, moved to another
  *   peer-group, the password of its group, the container removed, the
- *   instance ended; a cold start ends equal to a live change.
+ *   instance ended; a cold start ends equal to a live change;
+ * - the dynamic neighbor a connection from a range makes
+ *   (peer_lookup_dynamic_neighbor(), as bgp_accept() asks): its settings
+ *   resolved from the range's group over neighbor-defaults, its
+ *   membership, the limit, a disabled group, a view.
  *
  * The fixture: no listener (BGP_OPT_NO_LISTEN), no zebra. The default
  * instance is made and ended by the trees.
@@ -36,6 +40,8 @@
 #include "bgpd/bgp_model.h"
 #include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_network.h"
+#include "bgpd/bgp_session_hold.h"
+#include "bgpd/bgp_membership.h"
 
 struct zebra_privs_t bgpd_privs = {};
 struct event_loop *master;
@@ -222,6 +228,100 @@ static void cold_start_cases(void)
 	committed(NULL);
 }
 
+/* The dynamic neighbor bgp makes for a connection from address, as bgp_accept() asks. */
+static struct peer *accepted(struct bgp *bgp, const char *address)
+{
+	union sockunion su;
+
+	assert(str2sockunion(address, &su) == 0);
+	return bgp ? peer_lookup_dynamic_neighbor(bgp, &su) : NULL;
+}
+
+/* The group G with a description, neighbor-defaults with timers, and a range of G. */
+#define MADE(group_leaves, maximum)                                                               \
+	BGP(",\"neighbor-defaults\":{\"timers\":{\"holdtime\":30,\"keepalive\":10}}" GROUPS(      \
+		GROUP("G", "65002", ",\"description\":\"dyn\"" group_leaves))                     \
+		    DYNAMIC(maximum RANGES(                                                       \
+			    RANGE("192.0.2.0/24", "G") "," RANGE("2001:db8::/32", "G"))))
+
+static void make_cases(void)
+{
+	struct peer *peer, *peer6, *other;
+	struct bgp *bgp;
+
+	check("make: a tree with a range is taken", committed(MADE("", "")));
+	bgp = bgp_get_default();
+	peer = accepted(bgp, "192.0.2.5");
+	check("make: a connection from the range makes a peer", peer != NULL);
+	if (!peer) {
+		committed(NULL);
+		return;
+	}
+	check("make: the peer is a dynamic neighbor",
+	      peer_dynamic_neighbor(peer) && peer_is_config_node(peer));
+	check("make: the peer is a member of the range's group",
+	      peer->membership && !strcmp(peer->membership->name, "G") && !peer->group);
+	check("make: the peer has the group's remote-as",
+	      peer->as_type == AS_SPECIFIED && peer->as == 65002);
+	check("make: the peer has the group's description",
+	      peer->desc && !strcmp(peer->desc, "dyn"));
+	check("make: the peer has the timers of neighbor-defaults",
+	      peer_cfg_holdtime(peer) == 30 && peer_cfg_keepalive(peer) == 10);
+	check("make: the peer has the family the group resolves",
+	      peer->afc[AFI_IP][SAFI_UNICAST] && !peer->afc[AFI_IP6][SAFI_UNICAST]);
+	check("make: the peer has no session action pending",
+	      peer->connection->status == Idle && !bgp_session_held());
+	check("make: the peer is counted", bgp->dynamic_neighbors_count == 1);
+
+	peer6 = accepted(bgp, "2001:db8::5");
+	check("make: an IPv6 connection from the range makes a peer",
+	      peer6 && peer_dynamic_neighbor(peer6) && bgp->dynamic_neighbors_count == 2);
+	check("make: no peer from outside the ranges", accepted(bgp, "198.51.100.5") == NULL);
+	if (peer6)
+		peer_delete(peer6);
+	peer_delete(peer);
+	check("make: the deleted peers give their places back", bgp->dynamic_neighbors_count == 0);
+
+	committed(MADE("", "\"maximum\":1,"));
+	bgp = bgp_get_default();
+	peer = accepted(bgp, "192.0.2.5");
+	other = accepted(bgp, "192.0.2.6");
+	check("make: at the limit no peer is made",
+	      peer && !other && bgp->dynamic_neighbors_count == 1);
+	if (peer)
+		peer_delete(peer);
+
+	committed(MADE(",\"admin-state\":\"disable\"", ""));
+	bgp = bgp_get_default();
+	check("make: a disabled group makes no peer",
+	      accepted(bgp, "192.0.2.5") == NULL && bgp->dynamic_neighbors_count == 0);
+	committed(NULL);
+}
+
+/* A range of a view: its peer is made in the view, from the view's tree. */
+static void view_make_cases(void)
+{
+	struct listnode *node;
+	struct bgp *bgp, *view = NULL;
+	struct peer *peer;
+
+	check("make: a view with a range is taken",
+	      committed(
+		      "{\"frr-bgp:bgp\":{\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010" GROUPS(
+			      GROUP("G", "\"internal\"", ""))
+			      DYNAMIC(RANGES(RANGE("192.0.2.0/24", "G"))) "}]}}"));
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+		if (bgp->inst_type == BGP_INSTANCE_TYPE_VIEW)
+			view = bgp;
+	peer = accepted(view, "192.0.2.5");
+	check("make: the view makes the peer of its range",
+	      peer && peer->bgp == view && peer_dynamic_neighbor(peer) &&
+		      peer->as_type == AS_INTERNAL && peer_sort(peer) == BGP_PEER_IBGP);
+	if (peer)
+		peer_delete(peer);
+	committed(NULL);
+}
+
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IONBF, 0);
@@ -246,6 +346,8 @@ int main(int argc, char **argv)
 
 	ranges_cases();
 	cold_start_cases();
+	make_cases();
+	view_make_cases();
 
 	printf("end.\n");
 	bgp_model_evpn_terminate();
