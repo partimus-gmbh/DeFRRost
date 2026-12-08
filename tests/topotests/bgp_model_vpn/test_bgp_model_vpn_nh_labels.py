@@ -30,7 +30,9 @@ check for that). NET3 and NETR share the entry of the gateway 10.0.3.3.
 - zebra is away for longer than bgpd's fast reconnection to its ordinary
   session (30 tries a second apart, then every 5 s, lib/zclient.c), so the
   label manager session is back first: once both are back, zebra forwards
-  every label r2 holds.
+  every label r2 holds. bgpd follows what the new zebra resolves: NETR's
+  next hop through 10.0.3.30 moves NETR to a label of its own there, and
+  a route for RED's network 192.0.2.70/32 makes r2 have that network.
 """
 
 import json
@@ -48,7 +50,7 @@ sys.path.append(CWD)
 from lib.mgmt_edit import config_loads_ok, edit_ok
 from lib.mgmt_edit import config
 from lib.topogen import Topogen
-from tenant_lib import BGP, SERVICES, backend, established, wait_for
+from tenant_lib import BGP, SERVICES, backend, established, tenant_path, wait_for
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -404,18 +406,87 @@ def test_label_manager_reconnect(tgen):
     wait_for(steady(r1, r2), "RED's labels after the label manager came back")
 
 
+# a network of RED, advertised while the RIB has a route for it (the
+# default of network-requires-rib-route)
+NETI = "192.0.2.70/32"
+NETI_PATH = (
+    tenant_path("RED") + "/address-family/ipv4-unicast/network[prefix='%s']" % NETI
+)
+
+
+def red_has_at_r2(r2, prefix, has=True):
+    "A check: r2 has RED's prefix (has), or has it not."
+
+    def check():
+        prefixes = red_prefixes_at_r2(r2)
+        if prefixes is None:
+            return "r2 did not answer with its VPN table"
+        if (prefix in prefixes) == has:
+            return None
+        return "r2 has %s of RED" % prefixes
+
+    return check
+
+
 def test_zebra_away_long(tgen):
     """zebra stopped for longer than the fast reconnection of the ordinary
-    session, then started: zebra forwards every label r2 holds."""
+    session, then started: zebra forwards every label r2 holds. bgpd hears
+    the new zebra's resolutions: NETR's next hop through 10.0.3.30 gives
+    NETR a label zebra has installed there while NET3's stays to 10.0.3.3,
+    and a kernel route for the network NETI, made after zebra came back,
+    makes r2 have NETI."""
     r1, r2, _ = routers(tgen)
-    r1.net.killRouterDaemons(["zebra"])
-    # the length of the outage is the case: the ordinary session falls back
-    # to its slow reconnection, the label manager's stays at a second
-    time.sleep(ZEBRA_AWAY_S)
-    error = r1.net.startRouterDaemons(["zebra"], replay_config=False)
-    assert error == "", "r1: starting zebra: %s" % error
-    kernel_route(r1, G1)
-    wait_for(steady(r1, r2), "RED's labels after zebra came back", count=120)
+    assert kernel_has_mpls(r1), "r1's kernel has no MPLS: zebra installs nothing"
+    edit_ok(
+        r1,
+        "merge",
+        SERVICES,
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "RED",
+                        "frr-bgp:bgp": {
+                            "address-family": {
+                                "ipv4-unicast": {"network": [{"prefix": NETI}]}
+                            }
+                        },
+                    }
+                ]
+            }
+        },
+    )
+    try:
+        r1.net.killRouterDaemons(["zebra"])
+        # the length of the outage is the case: the ordinary session falls
+        # back to its slow reconnection, the label manager's stays at a second
+        time.sleep(ZEBRA_AWAY_S)
+        error = r1.net.startRouterDaemons(["zebra"], replay_config=False)
+        assert error == "", "r1: starting zebra: %s" % error
+        kernel_route(r1, G1)
+        wait_for(
+            all_of(steady(r1, r2), red_has_at_r2(r2, NETI, has=False)),
+            "RED's labels after zebra came back",
+            count=120,
+        )
+        kernel_route(r1, G2)
+        r1.cmd_raises("ip route replace %s table 10 via %s dev r1-eth1" % (NETI, G1))
+        wait_for(
+            all_of(
+                forwarded_installed(r1, r2, NETR, G2),
+                forwarded_installed(r1, r2, NET3, G1),
+                red_has_at_r2(r2, NETI),
+            ),
+            "RED's routes as the new zebra resolves them",
+        )
+    finally:
+        edit_ok(r1, "remove", NETI_PATH)
+        r1.run("ip route del %s table 10" % NETI)
+        kernel_route(r1, G1)
+    wait_for(
+        all_of(red_has_at_r2(r2, NETI, has=False), steady(r1, r2)),
+        "RED's routes without %s" % NETI,
+    )
 
 
 # NETR's next hop without its /32
