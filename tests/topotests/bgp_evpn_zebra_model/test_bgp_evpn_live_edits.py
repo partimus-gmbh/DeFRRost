@@ -89,8 +89,11 @@ def tgen(request):
 
 
 def rds_of(tgen, prefix):
-    "The RDs under which r2 has prefix (r2 has no VNI, every route is r1's)."
-    out = tgen.gears["r2"].vtysh_cmd("show bgp l2vpn evpn route json", isjson=True)
+    """The RDs under which r2 has prefix (r2 has no VNI, every route is
+    r1's), None where r2 printed no EVPN table."""
+    out = tgen.gears["r2"].vtysh_json("show bgp l2vpn evpn route json")
+    if out is None or "numPrefix" not in out:
+        return None
     return sorted(
         rd
         for rd, entry in out.items()
@@ -100,7 +103,10 @@ def rds_of(tgen, prefix):
 
 def check_rt3(tgen, rd, present):
     "r2 has r1's RT-3 under rd, or not."
-    got = rd in rds_of(tgen, RT3)
+    rds = rds_of(tgen, RT3)
+    if rds is None:
+        return "r2 printed no EVPN table"
+    got = rd in rds
     if got == present:
         return None
     return "r2: RT-3 under %s is %s, expected %s" % (
