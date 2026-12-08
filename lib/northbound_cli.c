@@ -570,12 +570,23 @@ static int nb_cli_show_config_libyang(struct vty *vty, LYD_FORMAT format,
 		 */
 		SET_FLAG(options, LYD_PRINT_WD_EXPLICIT);
 
-	if (lyd_print_mem(&strp, dnode, format, options) == 0 && strp) {
-		vty_out(vty, "%s", strp);
-		free(strp);
+	strp = NULL;
+	if (dnode && lyd_print_mem(&strp, dnode, format, options)) {
+		vty_out(vty, "%% Failed to print the configuration: %s\n",
+			ly_errmsg(ly_native_ctx));
+		yang_dnode_free(dnode);
+		return CMD_WARNING;
 	}
 
-	yang_dnode_free(dnode);
+	/* an empty configuration is an empty object, not an empty answer */
+	if (strp && *strp)
+		vty_out(vty, "%s", strp);
+	else if (format == LYD_JSON)
+		vty_out(vty, "{}\n");
+	free(strp);
+
+	if (dnode)
+		yang_dnode_free(dnode);
 
 	return CMD_SUCCESS;
 }
