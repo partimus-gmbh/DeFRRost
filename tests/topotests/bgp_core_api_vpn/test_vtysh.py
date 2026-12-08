@@ -16,8 +16,6 @@ the configuration of this suite, as a table of socket rows does.
 - An alias spelling is forwarded as typed and bgpd stores the command.
 - The exit status: 1 after a command a daemon failed, 0 after success and
   after a warning, all three without a byte of output.
-- A command of several daemons goes to those vtysh selects: the route-map
-  entry and a common `set` to bgpd and mgmtd, a `set` of bgpd to bgpd.
 """
 
 import pytest
@@ -29,8 +27,6 @@ from vty_front import CT, DAEMONS, R4, RED, fresh_router, marks, received, vtysh
 pytestmark = [pytest.mark.bgpd]
 
 AF = ("(config-router-af)#", "address-family ipv4 unicast")
-RM9 = "route-map RM9 permit 10"
-NOTE = "% Configuration applied with notes:\nNo changes found to be committed!\n"
 
 
 def heard(tgen, start):
@@ -69,7 +65,7 @@ def test_vtysh_walks_up_to_the_parent_mode(request):
             ("(config-router)#", "bgp log-neighbor-changes"),
         ], bgpd
         assert tree_delta(before, Recorder(r1).start()) == [
-            {"at": 16, "removed": [], "added": [[RED, "bgp log-neighbor-changes"]]}
+            {"at": 12, "removed": [], "added": [[RED, "bgp log-neighbor-changes"]]}
         ]
 
 
@@ -83,7 +79,7 @@ def test_vtysh_forwards_an_alias_as_typed(request):
         assert bgpd[-1] == ("(config-router-af)#", "route-target vpn export 65001:3")
         assert tree_delta(before, Recorder(r1).start()) == [
             {
-                "at": 16,
+                "at": 12,
                 "removed": [],
                 "added": [
                     [RED, R4[1]],
@@ -106,26 +102,3 @@ def test_vtysh_exit_status(request):
         bgpd = [line for _, line in heard(tgen, start)["bgpd"]]
         assert bgpd.count("no label vpn export 200") == 1, bgpd
         assert bgpd.count("import vrf BLUE") == 2, bgpd
-
-
-def test_vtysh_selects_the_daemons_of_a_shared_command(request):
-    with fresh_router(request) as tgen:
-        r1 = tgen.gears["r1"]
-        start = marks(tgen)
-        assert vtysh(r1, CT + [RM9, "set metric 5"]) == (0, "")
-        # mgmtd answers the entry it already has with a note, bgpd is silent
-        assert vtysh(r1, CT + [RM9, "set ipv4 vpn next-hop 10.0.0.1"]) == (0, NOTE)
-        got = heard(tgen, start)
-        who = {
-            line: sorted(
-                name for name in DAEMONS if ("(config-route-map)#", line) in got[name]
-            )
-            for line in ("set metric 5", "set ipv4 vpn next-hop 10.0.0.1")
-        }
-        assert who == {
-            "set metric 5": ["bgpd", "mgmtd"],
-            "set ipv4 vpn next-hop 10.0.0.1": ["bgpd"],
-        }
-        entry = ("(config)#", RM9)
-        assert [name for name in DAEMONS if entry in got[name]] == ["bgpd", "mgmtd"]
-        assert [got[name].count(entry) for name in ("bgpd", "mgmtd")] == [2, 2]

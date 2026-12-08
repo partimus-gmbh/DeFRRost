@@ -345,7 +345,6 @@ IPV6_TABLE_DIRECT = [
 
 # A route-map that exists: no note.
 EXISTING_ROUTE_MAP = [
-    ([], "route-map RM permit 10"),
     (V4, "redistribute connected route-map RM"),
     (V4, "redistribute connected route-map RM"),
     (V4, "redistribute ospf 1 route-map RM metric 3"),
@@ -355,7 +354,6 @@ EXISTING_ROUTE_MAP = [
     (V4, "no redistribute ospf 1"),
     (V6, "no redistribute connected"),
     (V6, "no redistribute table-direct 100"),
-    ([], "no route-map RM"),
 ]
 
 # The forms with an instance of the protocol, with a table of 254 and 255

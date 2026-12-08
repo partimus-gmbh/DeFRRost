@@ -3,10 +3,6 @@
  "start": [
   [[], "frr defaults traditional"],
   [[], "hostname r1"],
-  [[], "route-map RM1 permit 10"],
-  [[], "exit"],
-  [[], "route-map RM2 permit 10"],
-  [[], "exit"],
   [[], "vrf BLUE"],
   [[], "exit-vrf"],
   [[], "vrf RED"],
