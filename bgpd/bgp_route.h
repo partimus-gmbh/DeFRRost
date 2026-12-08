@@ -962,8 +962,8 @@ extern int bgp_nlri_parse_ip(struct peer *peer, struct attr *attr, struct bgp_nl
 extern bool bgp_maximum_prefix_overflow(struct peer *peer, afi_t afi, safi_t safi, int always);
 /*
  * The check of the family's prefix limit waits for the end of an inbound
- * replay (PEER_STATUS_PREFIX_DEFERRED): the per-UPDATE check holds off,
- * the end (of the walk of the stored routes, or the EoRR or the stale
+ * replay (PEER_STATUS_PREFIX_DEFERRED): every check holds off, the one
+ * per UPDATE and the one a later commit asks for, and the end (of the walk of the stored routes, or the EoRR or the stale
  * timer of an enhanced route refresh) checks once. A session that goes
  * down ends it without a check (bgp_stop() clears af_sflags).
  */
