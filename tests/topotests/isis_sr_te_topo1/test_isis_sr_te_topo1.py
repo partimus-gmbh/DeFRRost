@@ -78,7 +78,7 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.common_config import retry
-from lib.mgmt_edit import wait_lists_only_backend
+from lib.mgmt_edit import edit_ok, wait_lists_only_backend
 
 # Required to instantiate the topology builder class.
 
@@ -415,16 +415,6 @@ def delete_prefix_sid(rname, prefix):
               -c "router isis 1" \
               -c "no segment-routing prefix "'''
         + prefix
-    )
-
-
-def set_route_map_color(rname, color):
-    get_topogen().net[rname].cmd(
-        ''' \
-        vtysh -c "conf t" \
-              -c "route-map SET_SR_POLICY permit 10" \
-              -c "set sr-te color  "'''
-        + str(color)
     )
 
 
@@ -868,7 +858,31 @@ def test_srte_route_map_sr_policy_vs_routemap_order_step5():
     #
     # change route-map color to someting else and back again
     #
-    set_route_map_color("rt1", 2)
+    edit_ok(
+        get_topogen().gears["rt1"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "SET_SR_POLICY",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-sr-te-color",
+                                        "rmap-set-action": {"policy": "2"},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     logger.info("route-map color was set to 2")
     # show_running_cfg("rt1")
     # 220625 nexthop no longer becomes empty. Colored routes without
@@ -879,7 +893,31 @@ def test_srte_route_map_sr_policy_vs_routemap_order_step5():
     cmp_json_output_doesnt(
         "rt1", "show ip route bgp json", "step5/show_ip_route_bgp_active_srte.ref"
     )
-    set_route_map_color("rt1", 1)
+    edit_ok(
+        get_topogen().gears["rt1"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "SET_SR_POLICY",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-sr-te-color",
+                                        "rmap-set-action": {"policy": "1"},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     logger.info("route-map color was set to 1")
     # show_running_cfg("rt1")
 
@@ -963,27 +1001,50 @@ def test_srte_color_extended_community_step6():
     tgen = get_topogen()
     delete_candidate_path("rt1", "6.6.6.6", 100)
 
-    tgen.gears["rt1"].vtysh_cmd(
-        """
-        configure terminal
-         route-map SET_SR_POLICY permit 10
-          no set sr-te color
-        """
+    edit_ok(
+        tgen.gears["rt1"],
+        "delete",
+        "/frr-route-map:lib/route-map[name='SET_SR_POLICY']/entry[sequence='10']/set-action[action='frr-route-map:set-sr-te-color']",
     )
     logger.info("Without any color, the route should have no color")
     cmp_json_output_doesnt(
         "rt1", "show ip route bgp json", "step5/show_ip_route_bgp_inactive_srte.ref"
     )
 
+    edit_ok(
+        tgen.gears["rt6"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "COLOR",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:set-extcommunity-color",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:extcommunity-color": "00:1"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     tgen.gears["rt6"].vtysh_cmd(
         """
         configure terminal
-         route-map COLOR permit 10
-          set extcommunity color 00:1
-         exit
-         router bgp 1
-          address-family ipv4 unicast
-           neighbor 1.1.1.1 route-map COLOR out
+        router bgp 1
+        address-family ipv4 unicast
+        neighbor 1.1.1.1 route-map COLOR out
         """
     )
 
@@ -999,18 +1060,42 @@ def test_srte_color_extended_community_step6():
     )
 
     delete_candidate_path("rt1", "6.6.6.6", 100)
+    edit_ok(tgen.gears["rt6"], "delete", "/frr-route-map:lib/route-map[name='COLOR']")
     tgen.gears["rt6"].vtysh_cmd(
         """
         configure terminal
-         router bgp 1
-          address-family ipv4 unicast
-           no neighbor 1.1.1.1 route-map COLOR out
-          exit-address-family
-         exit
-         no route-map COLOR
+        router bgp 1
+        address-family ipv4 unicast
+        no neighbor 1.1.1.1 route-map COLOR out
+        exit-address-family
+        exit
         """
     )
-    set_route_map_color("rt1", 1)
+    edit_ok(
+        tgen.gears["rt1"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "SET_SR_POLICY",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "set-action": [
+                                    {
+                                        "action": "frr-route-map:set-sr-te-color",
+                                        "rmap-set-action": {"policy": "1"},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
 
 
 #

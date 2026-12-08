@@ -31,6 +31,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 
 def build_topo(tgen):
@@ -332,14 +333,34 @@ def test_modify_bandwidth_extended_community():
     step("Modify r4's TO-R3 route-map to set bandwidth to 10000")
 
     # Modify the route-map on r4
-    r4.vtysh_cmd(
-        """
-        configure terminal
-         route-map TO-R3 permit 10
-          set extcommunity bandwidth 10000
-         exit
-        exit
-        """
+    edit_ok(
+        r4,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "TO-R3",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:set-extcommunity-lb",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:extcommunity-lb": {
+                                                "bandwidth": 10000
+                                            }
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     step("Verify that r1's route to 10.1.1.1/32 now has updated weights (25 and 255)")

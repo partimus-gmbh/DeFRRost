@@ -26,6 +26,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -247,12 +248,33 @@ aggregate-address 192.168.2.0/24 suppress-map rm-sup-three
     )
 
     # Create missing route map and test again.
-    tgen.gears["r1"].vtysh_multicmd(
-        """
-configure terminal
-route-map rm-sup-three permit 10
-match ip address acl-sup-three
-"""
+    edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "rm-sup-three",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-route-map:ipv4-address-list",
+                                        "rmap-match-condition": {
+                                            "list-name": "acl-sup-three"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     expect_route(
