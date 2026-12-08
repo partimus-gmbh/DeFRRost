@@ -1,0 +1,318 @@
+#!/usr/bin/env python
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+Conditional advertisement of a neighbor's address family in bgpd --model:
+the advertise-map, the condition and their route-maps in one commit, an
+edit of each map alone, the sense of the condition, the condition met and
+not met by a route that comes and goes, and the removal, without a
+session reset.
+
+r1 runs mgmtd, zebra and bgpd --model; r2, r3 and r4 a classic bgpd (the
+routers of this directory). r2 sends r1 A, B and D. r3 has the
+conditional advertisement, r4 shows that the others of the update group
+keep what they had.
+
+A change of the configuration acts inside the commit: the scan of the
+condition runs every 240 seconds there, longer than a step waits. The
+condition read from the routes waits for the scan: its period is 5
+seconds for the steps where a route of r2 comes and goes.
+"""
+
+import json
+
+import pytest
+from lib.mgmt_edit import config_loads_ok, edits_ok, native_edit_ok, native_edit_refused
+from lib.topogen import Topogen
+from munet.testing.util import retry
+
+pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
+
+R2 = "192.0.2.2"
+R3 = "192.0.2.3"
+R4 = "192.0.2.4"
+A = "203.0.113.0/24"
+B = "203.0.114.0/24"
+D = "203.0.115.0/24"
+ABSENT = "198.51.100.0/24"
+ALL = {A, B, D}
+
+RMAP = "/frr-route-map:lib"
+FILTER = "/frr-filter:lib"
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+ROOTS = [RMAP, FILTER, BGP]
+COND = BGP + "/neighbor[address='%s']/address-family/ipv4-unicast" % R3
+COND += "/conditional-advertisement"
+
+INSTANCE = {
+    "autonomous-system": 65001,
+    "ebgp-requires-policy": False,
+    "conditional-advertisement-interval": 240,
+    "neighbor-defaults": {"timers": {"connect-retry": 1}},
+    "neighbor": [
+        {
+            "address": address,
+            "remote-as": remote,
+            "address-family": {"ipv4-unicast": {"admin-state": "enable"}},
+        }
+        for address, remote in ((R2, 65002), (R3, 65003), (R4, 65004))
+    ],
+}
+
+
+@pytest.fixture(scope="module")
+def tgen(request):
+    "r1 with bgpd --model, r2 to r4 classic, on s1."
+    tgen = Topogen({"s1": ("r1", "r2", "r3", "r4")}, request.module.__name__)
+    tgen.start_topology()
+    tgen.gears["r1"].load_frr_config(extra_daemons=[("bgpd", "--model")])
+    for name in ("r2", "r3", "r4"):
+        tgen.gears[name].load_frr_config()
+    tgen.start_router()
+    yield tgen
+    tgen.stop_topology()
+
+
+def route_map(name, plist_name):
+    "Route-map name: entry 10 permits what the IPv4 prefix-list plist_name matches."
+    condition = {
+        "condition": "frr-route-map:ipv4-prefix-list",
+        "rmap-match-condition": {"list-name": plist_name},
+    }
+    entry = {"sequence": 10, "action": "permit", "match-condition": [condition]}
+    return {"name": name, "entry": [entry]}
+
+
+def prefix_list(name, prefix):
+    "The IPv4 prefix-list name, permitting prefix."
+    entry = {"sequence": 5, "action": "permit", "ipv4-prefix": prefix}
+    return {"type": "ipv4", "name": name, "entry": [entry]}
+
+
+def lists(*items):
+    return {"frr-filter:lib": {"prefix-list": list(items)}}
+
+
+def conditional(data):
+    "data as the conditional advertisement of r3's IPv4 unicast in r1."
+    family = {"ipv4-unicast": {"conditional-advertisement": data}}
+    neighbor = {"address": R3, "address-family": family}
+    return {
+        "frr-services:services": {
+            "l3vpn": [{"name": "default", "frr-bgp:bgp": {"neighbor": [neighbor]}}]
+        }
+    }
+
+
+def interval(seconds):
+    "A commit of the period of the scan of the condition."
+    return lambda tgen: native_edit_ok(
+        tgen.gears["r1"],
+        "merge",
+        "/",
+        {
+            "frr-services:services": {
+                "l3vpn": [
+                    {
+                        "name": "default",
+                        "frr-bgp:bgp": {"conditional-advertisement-interval": seconds},
+                    }
+                ]
+            }
+        },
+    )
+
+
+def prefixes(router):
+    "The prefixes of router's IPv4 unicast table that have a best path."
+    out = json.loads(router.vtysh_cmd("show bgp ipv4 unicast json"))
+    assert "routes" in out, "no IPv4 unicast table in %s's bgpd: %s" % (
+        router.name,
+        out,
+    )
+    return {
+        prefix
+        for prefix, paths in out["routes"].items()
+        if any(path.get("bestpath") is True for path in paths)
+    }
+
+
+@retry(retry_timeout=30, retry_sleep=0.5)
+def _wait_prefixes(router, want):
+    got = prefixes(router)
+    return None if got == want else "%s holds %s, not %s" % (router.name, got, want)
+
+
+def wait_prefixes(router, want):
+    "router holds the prefixes want, within the wait of a step."
+    result = _wait_prefixes(router, want)
+    assert result is None, result
+
+
+def established(r1):
+    "The established transitions of each of r1's neighbors."
+    out = json.loads(r1.vtysh_cmd("show bgp neighbors json"))
+    counts = {}
+    for address in (R2, R3, R4):
+        assert address in out, "r1 has no neighbor %s: %s" % (address, out)
+        counts[address] = out[address]["connectionsEstablished"]
+    return counts
+
+
+def no_update_timer(r1):
+    "r1's bgpd has no route-map update timer running."
+    out = json.loads(r1.vtysh_cmd("show bgp router json"))
+    assert "bgpRmapDelayTimerRemaining" in out, "no timer in %s" % out
+    assert out["bgpRmapDelayTimerRemaining"] == 0, "a route-map update waits: %s" % out
+
+
+def steps(tgen, commits):
+    """Each step (a callable on tgen) with what r3 and r4 hold after it.
+    No neighbor of r1 is reset in any step."""
+    r1 = tgen.gears["r1"]
+    before = established(r1)
+    for step, want_r3, want_r4 in commits:
+        step(tgen)
+        no_update_timer(r1)
+        wait_prefixes(tgen.gears["r3"], want_r3)
+        wait_prefixes(tgen.gears["r4"], want_r4)
+    assert established(r1) == before, "a session was reset: %s, then %s" % (
+        before,
+        established(r1),
+    )
+
+
+def merge(data):
+    return lambda tgen: native_edit_ok(tgen.gears["r1"], "merge", "/", data)
+
+
+def remove(*xpaths):
+    def commit(tgen):
+        for xpath in xpaths:
+            native_edit_ok(tgen.gears["r1"], "remove", xpath)
+
+    return commit
+
+
+def r2_network(prefix, present):
+    "A step: r2 originates prefix, or no longer."
+
+    def step(tgen):
+        tgen.gears["r2"].vtysh_cmd(
+            "configure terminal\nrouter bgp 65002\naddress-family ipv4 unicast\n"
+            "%snetwork %s" % ("" if present else "no ", prefix)
+        )
+
+    return step
+
+
+def test_sessions(tgen):
+    "r1's neighbors come up: r3 and r4 get r2's routes."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    for name in ("r1", "r2", "r3", "r4"):
+        config_loads_ok(tgen.gears[name])
+    edits_ok(r1, [("replace", BGP, {"frr-bgp:bgp": INSTANCE})])
+    for name in ("r1", "r3", "r4"):
+        wait_prefixes(tgen.gears[name], ALL)
+
+
+def test_conditional_advertisement(tgen):
+    """r3's advertise-map ADV (B) with the non-exist condition COND (A) and
+    their lists in one commit: A is there, r3 does not get B. ADV's list
+    alone moves to D, COND's list alone to a prefix r1 has not and back,
+    the sense alone to exist; then A goes and comes back at r2; the
+    removal gives r3 all again."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    maps = {
+        "frr-route-map:lib": {
+            "route-map": [route_map("ADV", "PA"), route_map("COND", "PC")]
+        }
+    }
+    pair = {
+        "advertise-route-map": "ADV",
+        "condition": "non-exist",
+        "condition-route-map": "COND",
+    }
+    first = dict(maps)
+    first.update(lists(prefix_list("PA", B), prefix_list("PC", A)))
+    first.update(conditional(pair))
+    steps(
+        tgen,
+        [
+            (merge(first), {A, D}, ALL),
+            (merge(lists(prefix_list("PA", D))), {A, B}, ALL),
+            (merge(lists(prefix_list("PC", ABSENT))), ALL, ALL),
+            (merge(lists(prefix_list("PC", A))), {A, B}, ALL),
+            (merge(conditional({"condition": "exist"})), ALL, ALL),
+            (merge(conditional({"condition": "non-exist"})), {A, B}, ALL),
+            (interval(5), {A, B}, ALL),
+            (r2_network(A, False), {B, D}, {B, D}),
+            (r2_network(A, True), {A, B}, ALL),
+            (interval(240), {A, B}, ALL),
+            (remove(COND), ALL, ALL),
+            (
+                remove(
+                    RMAP + "/route-map[name='ADV']",
+                    RMAP + "/route-map[name='COND']",
+                    FILTER + "/prefix-list[type='ipv4'][name='PA']",
+                    FILTER + "/prefix-list[type='ipv4'][name='PC']",
+                ),
+                ALL,
+                ALL,
+            ),
+        ],
+    )
+
+
+def test_missing_route_map_refused(tgen):
+    "An advertise-map or a condition map that is not in the tree is refused by mgmtd."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
+    native_edit_refused(
+        r1,
+        "merge",
+        "/",
+        conditional(
+            {
+                "advertise-route-map": "NONE",
+                "condition": "exist",
+                "condition-route-map": "NONE",
+            }
+        ),
+        "NONE",
+        ROOTS,
+        lambda: _wait_prefixes(r3, ALL),
+    )
+
+
+def test_condition_without_advertise_map_refused(tgen):
+    "A condition without the advertise-map of its layer is refused."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
+    maps = {"frr-route-map:lib": {"route-map": [route_map("COND", "PC")]}}
+    data = dict(maps)
+    data.update(lists(prefix_list("PC", A)))
+    data.update(conditional({"condition": "exist", "condition-route-map": "COND"}))
+    native_edit_refused(
+        r1,
+        "merge",
+        "/",
+        data,
+        "condition and condition-route-map are set only beside advertise-route-map",
+        ROOTS,
+        lambda: _wait_prefixes(r3, ALL),
+    )
+
+
+if __name__ == "__main__":
+    import sys
+
+    args = ["-s"] + sys.argv[1:]
+    sys.exit(pytest.main(args))
