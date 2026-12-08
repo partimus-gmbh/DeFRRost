@@ -57,6 +57,7 @@ for case in [
     "a cancelled replay of unicast ends the wait of the limit check",
     "a cancelled replay of labeled unicast ends the wait of the limit check",
     "an EVPN route its RD admits is not counted as rejected",
+    "a route counted in the RIB is not counted again as rejected",
     "a limit check without a replay runs at the release",
     "a cleared overflow starts the session at the release",
     "only the overflowing family's limit ends the overflow",

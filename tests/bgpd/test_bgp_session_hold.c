@@ -1538,6 +1538,64 @@ static void af_pmax_evpn_rd_case(void)
 	case_end("an EVPN route its RD admits is not counted as rejected");
 }
 
+/*
+ * One route of r2 with ADD-PATH, 203.0.113.0/24 under the IDs 1 and 2,
+ * stored as it came, with an inbound route-map that rejects everything.
+ * ID 1 was accepted before and is still counted in the RIB: its new
+ * attributes, which the route-map rejects, are stored, and the old path
+ * goes only after the check, as bgp_update() leaves it at its check of a
+ * rejected arrival. ID 2 is rejected and has no path. Two routes: the
+ * limit of 2 that counts rejected routes holds them, the limit of 1 does
+ * not (warning only, the flag of the limit reached is what the check
+ * leaves).
+ */
+static void af_pmax_replaced_case(void)
+{
+	struct route_map_index *index;
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	struct prefix p;
+	struct attr attr;
+
+	index = route_map_index_get(route_map_get("NONE-IN"), RMAP_DENY, 10);
+	assert(index);
+	assert(peer_route_map_set(peer_a, AFI_IP, SAFI_UNICAST, RMAP_IN, "NONE-IN",
+				  route_map_lookup_by_name("NONE-IN")) == 0);
+	assert(str2prefix("203.0.113.0/24", &p));
+	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
+	dest = bgp_afi_node_get(bgp->rib[AFI_IP][SAFI_UNICAST], AFI_IP, SAFI_UNICAST, &p, NULL);
+	bgp_adj_in_set(dest, peer_a, &attr, 1, NULL);
+	bgp_adj_in_set(dest, peer_a, &attr, 2, NULL);
+	pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, peer_a, bgp_attr_intern(&attr), dest);
+	pi->addpath_rx_id = 1;
+	bgp_path_info_add(dest, pi);
+	bgp_path_info_set_flag(dest, pi, BGP_PATH_VALID);
+	assert(peer_a->pcount[AFI_IP][SAFI_UNICAST] == 1);
+
+	case_start("an accepted route replaced by a rejected one, the rejected counted");
+	peer_maximum_prefix_set(peer_a, AFI_IP, SAFI_UNICAST, 2, MAXIMUM_PREFIX_THRESHOLD_DEFAULT,
+				1, 0, true);
+	bgp_maximum_prefix_overflow(peer_a, AFI_IP, SAFI_UNICAST, 1);
+	probe_due("at the check with the limit 2", "the limit reached",
+		  CHECK_FLAG(peer_a->af_sflags[AFI_IP][SAFI_UNICAST], PEER_STATUS_PREFIX_LIMIT), 0);
+	peer_maximum_prefix_set(peer_a, AFI_IP, SAFI_UNICAST, 1, MAXIMUM_PREFIX_THRESHOLD_DEFAULT,
+				1, 0, true);
+	bgp_maximum_prefix_overflow(peer_a, AFI_IP, SAFI_UNICAST, 1);
+	probe_due("at the check with the limit 1", "the limit reached",
+		  CHECK_FLAG(peer_a->af_sflags[AFI_IP][SAFI_UNICAST], PEER_STATUS_PREFIX_LIMIT),
+		  PEER_STATUS_PREFIX_LIMIT);
+	nothing_due("at the checks");
+	probe_set_running(false);
+	bgp_path_info_set_flag(dest, pi, BGP_PATH_REMOVED);
+	bgp_path_info_reap(dest, pi);
+	bgp_clear_adj_in(peer_a, AFI_IP, SAFI_UNICAST);
+	bgp_dest_unlock_node(dest);
+	peer_a->af_sflags[AFI_IP][SAFI_UNICAST] = 0;
+	peer_maximum_prefix_unset(peer_a, AFI_IP, SAFI_UNICAST);
+	peer_route_map_unset(peer_a, AFI_IP, SAFI_UNICAST, RMAP_IN);
+	case_end("a route counted in the RIB is not counted again as rejected");
+}
+
 /* A lowered limit alone, held: no replay to wait for, the check runs at the release. */
 static void af_pmax_now_case(void)
 {
@@ -1964,6 +2022,7 @@ int main(void)
 	af_pmax_cancel_case(SAFI_UNICAST);
 	af_pmax_cancel_case(SAFI_LABELED_UNICAST);
 	af_pmax_evpn_rd_case();
+	af_pmax_replaced_case();
 	af_pmax_now_case();
 	af_pmax_clear_case();
 	af_pmax_owner_case();
