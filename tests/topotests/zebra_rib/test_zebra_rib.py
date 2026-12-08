@@ -30,6 +30,7 @@ from lib import topotest
 from lib.common_config import step, shutdown_bringup_interface_in_kernel
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok, edits_ok
 from time import sleep
 
 
@@ -432,6 +433,39 @@ def test_zebra_kernel_override():
     assert result is None, '"r1" JSON output mismatches'
 
 
+def access_list(name, prefix):
+    "The data of an IPv4 access-list with one permit entry, sequence 5."
+    return {
+        "type": "ipv4",
+        "name": name,
+        "entry": [{"sequence": 5, "action": "permit", "ipv4-prefix": prefix}],
+    }
+
+
+def route_map(name, *entries):
+    """The data of a route-map of entries (sequence, action, the access-list
+    it matches or None, the source address it sets or None)."""
+    data = []
+    for seq, action, acl, src in entries:
+        entry = {"sequence": seq, "action": action}
+        if acl is not None:
+            entry["match-condition"] = [
+                {
+                    "condition": "frr-route-map:ipv4-address-list",
+                    "rmap-match-condition": {"list-name": acl},
+                }
+            ]
+        if src is not None:
+            entry["set-action"] = [
+                {
+                    "action": "frr-zebra-route-map:src-address",
+                    "rmap-set-action": {"frr-zebra-route-map:ipv4-src-address": src},
+                }
+            ]
+        data.append(entry)
+    return {"name": name, "entry": data}
+
+
 def test_route_map_usage():
     "Test that FRR only reruns over routes associated with the routemap"
     logger.info("Test that FRR runs on selected re's on route-map changes")
@@ -449,39 +483,49 @@ def test_route_map_usage():
         zebra route-map delay-timer 1
         """
     )
-    r1.vtysh_cmd(
-        """
-        conf
-        route-map static permit 10
-          set src 192.168.215.1
-        """
+    edits_ok(
+        r1,
+        [
+            (
+                "merge",
+                "/frr-route-map:lib",
+                {
+                    "frr-route-map:lib": {
+                        "route-map": [
+                            route_map("static", (10, "permit", None, "192.168.215.1"))
+                        ]
+                    }
+                },
+            ),
+            (
+                "merge",
+                "/frr-filter:lib",
+                {
+                    "frr-filter:lib": {
+                        "access-list": [
+                            access_list("5", "10.0.0.44/32"),
+                            access_list("10", "10.0.1.0/24"),
+                        ]
+                    }
+                },
+            ),
+        ],
     )
-    r1.vtysh_cmd(
-        """
-        conf
-        access-list 5 seq 5 permit 10.0.0.44/32
-        """
-    )
-    r1.vtysh_cmd(
-        """
-        conf
-        access-list 10 seq 5 permit 10.0.1.0/24
-        """
-    )
-    r1.vtysh_cmd(
-        """
-        conf
-        route-map sharp permit 10
-          match ip address 10
-          set src 192.168.214.1
-        """
-    )
-    r1.vtysh_cmd(
-        """
-        conf
-        route-map sharp permit 20
-          set src 192.168.213.1
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    route_map(
+                        "sharp",
+                        (10, "permit", "10", "192.168.214.1"),
+                        (20, "permit", None, "192.168.213.1"),
+                    )
+                ]
+            }
+        },
     )
     r1.vtysh_cmd(
         """
@@ -573,12 +617,15 @@ def test_route_map_usage():
         " and test that the routes installed are correct"
     )
 
-    r1.vtysh_cmd(
-        """
-        conf
-        route-map sharp deny 5
-          match ip address 5
-        """
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [route_map("sharp", (5, "deny", "5", None))]
+            }
+        },
     )
     # we are only checking the kernel here as that this will give us the implied
     # testing of both the route-map and staticd withdrawing the route
