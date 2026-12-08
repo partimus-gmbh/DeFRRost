@@ -91,6 +91,7 @@
 #include "zclient.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_ls.h"
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_srv6.h"
@@ -2043,6 +2044,75 @@ static void redistribute_sweep_case(struct bgp *bgp)
 	probe_end_case("redistribute", "table-direct sources across a session of zebra");
 }
 
+/* bgp originates a live BGP-LS prefix route of p redistributed. */
+static bool redistribute_ls_route(struct bgp *bgp, const struct prefix *p)
+{
+	const struct bgp_ls_prefix_nlri *nlri;
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+
+	for (dest = bgp_table_top(bgp->rib[AFI_BGP_LS][SAFI_BGP_LS]); dest;
+	     dest = bgp_route_next(dest)) {
+		if (!dest->ls_nlri || dest->ls_nlri->nlri_type != BGP_LS_NLRI_TYPE_IPV4_PREFIX)
+			continue;
+		nlri = &dest->ls_nlri->nlri_data.prefix;
+		if (nlri->prefix_desc.bgp_route_type != BGP_LS_BGP_RT_REDISTRIBUTED ||
+		    !prefix_same(&nlri->prefix_desc.prefix, p))
+			continue;
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+			if (pi->peer == bgp->peer_self && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED)) {
+				bgp_dest_unlock_node(dest);
+				return true;
+			}
+	}
+	return false;
+}
+
+/*
+ * Two table-direct sources of 10.63.0.0/24 with BGP-LS distribution on:
+ * their two paths are one BGP-LS prefix route, which goes with the last
+ * of them, whether zebra deletes the route or the redistribution ends.
+ */
+static void redistribute_ls_case(struct bgp *bgp)
+{
+	static const unsigned short sources[] = { 3011, 3012 };
+	const char *str = "10.63.0.0/24";
+	struct prefix p;
+	size_t i;
+
+	probe_call("table-direct 3011 and 3012 of one prefix with BGP-LS distribution");
+	assert(str2prefix(str, &p));
+	probe_due("before it", "BGP-LS of the default instance", bgp->ls_info != NULL, true);
+	if (!bgp->ls_info) {
+		probe_end_case("redistribute", "table-direct sources of one prefix with BGP-LS");
+		return;
+	}
+	bgp->ls_info->enable_distribution = true;
+	for (i = 0; i < array_size(sources); i++)
+		bgp_redist_add(bgp, AFI_IP, ZEBRA_ROUTE_TABLE_DIRECT, sources[i]);
+
+	redistribute_table_route(bgp, str, 3011, 1);
+	redistribute_table_route(bgp, str, 3012, 2);
+	probe_due("with both paths", "the BGP-LS route", redistribute_ls_route(bgp, &p), true);
+	bgp_redistribute_delete(bgp, &p, ZEBRA_ROUTE_TABLE_DIRECT, 3011);
+	probe_due("3011 deleted", "the BGP-LS route of the path of 3012",
+		  redistribute_ls_route(bgp, &p), true);
+	bgp_redistribute_delete(bgp, &p, ZEBRA_ROUTE_TABLE_DIRECT, 3012);
+	probe_due("3012 deleted too", "the BGP-LS route", redistribute_ls_route(bgp, &p), false);
+
+	redistribute_table_route(bgp, str, 3011, 1);
+	redistribute_table_route(bgp, str, 3012, 2);
+	probe_due("both paths again", "the BGP-LS route", redistribute_ls_route(bgp, &p), true);
+	bgp_redistribute_unset(bgp, AFI_IP, ZEBRA_ROUTE_TABLE_DIRECT, 3012);
+	probe_due("3012 unset", "the BGP-LS route of the path of 3011",
+		  redistribute_ls_route(bgp, &p), true);
+	bgp_redistribute_unset(bgp, AFI_IP, ZEBRA_ROUTE_TABLE_DIRECT, 3011);
+	probe_due("3011 unset too", "the BGP-LS route", redistribute_ls_route(bgp, &p), false);
+
+	bgp->ls_info->enable_distribution = false;
+	probe_end_case("redistribute", "table-direct sources of one prefix with BGP-LS");
+}
+
 void af_cli_cases_redistribute(struct bgp *bgp, struct bgp *red)
 {
 	size_t i;
@@ -2058,6 +2128,7 @@ void af_cli_cases_redistribute(struct bgp *bgp, struct bgp *red)
 
 	redistribute_srv6_kept_case(bgp);
 	redistribute_sweep_case(bgp);
+	redistribute_ls_case(bgp);
 
 	for (i = 0; i < array_size(redistribute_cases); i++)
 		redistribute_run(&redistribute_cases[i]);
