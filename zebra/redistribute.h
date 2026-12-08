@@ -28,6 +28,14 @@ extern void zebra_redistribute_default_delete(ZAPI_HANDLER_ARGS);
  * the VRF: a client registers again when the VRF is back, under its new ID.
  */
 extern void zebra_redistribute_vrf_forget(vrf_id_t vrf_id);
+/*
+ * A table gets or loses its owner (a VRF whose own table it is): withdraw
+ * before the change, announce after it. A route's redistribution is decided
+ * by the owner of its table, these two take the routes from the
+ * registrations that had them and give them to the ones that take them now.
+ */
+extern void zebra_redistribute_table_withdraw(struct route_table *table);
+extern void zebra_redistribute_table_announce(struct route_table *table);
 /* ----------------- */
 
 extern void redistribute_update(const struct route_node *rn,
