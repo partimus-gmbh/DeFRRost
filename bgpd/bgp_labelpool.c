@@ -1097,10 +1097,17 @@ void bgp_lp_event_chunk(uint32_t first, uint32_t last)
  * and grant no new one: a free slot of a chunk of the
  * zebra that went is no label the next zebra installs anything for. A
  * request waits, and is served after the reconnection (bgp_lp_event_zebra_up()).
+ *
+ * The chunks go now, with the session that was given them (zebra takes
+ * them back when it goes): a chunk asked for from here on is of the next
+ * session, also one asked for before the pool hears of the connection
+ * (the manual labels are reserved first, and their exports ask).
  */
 void bgp_lp_event_zebra_down(void)
 {
 	lp->zebra_away = true;
+	list_delete_all_node(lp->chunks);
+	lp->pending_count = 0;
 }
 
 /*
@@ -1116,13 +1123,6 @@ void bgp_lp_event_zebra_up(void)
 
 	lp->reconnect_count++;
 	lp->zebra_away = false;
-
-	/*
-	 * Invalidate current list of chunks: the zebra that gave them is gone
-	 * with what was asked of it
-	 */
-	list_delete_all_node(lp->chunks);
-	lp->pending_count = 0;
 
 	/*
 	 * Invalidate any existing labels and requeue them as requests
