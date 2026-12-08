@@ -97,6 +97,11 @@ struct zclient *zclient_new(struct event_loop *master,
    Free zclient structure. */
 void zclient_free(struct zclient *zclient)
 {
+	if (zclient->sync)
+		zclient->sync->owner = NULL;
+	if (zclient->owner)
+		zclient->owner->sync = NULL;
+
 	if (zclient->ibuf)
 		stream_free(zclient->ibuf);
 	if (zclient->obuf)
@@ -318,6 +323,10 @@ void zclient_stop(struct zclient *zclient)
 		vrf_bitmap_free(&zclient->default_information[afi]);
 		zclient->default_information[afi] = VRF_BITMAP_NULL;
 	}
+
+	/* the label manager session shares the fate of this one */
+	if (zclient->sync)
+		zclient_stop(zclient->sync);
 }
 
 void zclient_reset(struct zclient *zclient)
@@ -376,9 +385,17 @@ static void zclient_disconnected(struct event *event)
 	(*zclient->zebra_disconnected)(zclient);
 }
 
+static void zclient_sync_failed(struct zclient *sync);
+
 static enum zclient_send_status zclient_failed(struct zclient *zclient)
 {
+	if (zclient->synchronous) {
+		zclient_sync_failed(zclient);
+		return ZCLIENT_SEND_FAILURE;
+	}
+
 	zclient->fail++;
+	/* the label manager session goes with it */
 	zclient_stop(zclient);
 	/*
 	 * Notify the daemon from an event: zclient_failed() may be called while
@@ -389,6 +406,63 @@ static enum zclient_send_status zclient_failed(struct zclient *zclient)
 				&zclient->t_disconnected);
 	zclient_event(ZCLIENT_CONNECT, zclient);
 	return ZCLIENT_SEND_FAILURE;
+}
+
+/*
+ * A synchronous session failed, a read or a write on its socket: it is
+ * closed. One that shares fate with an ordinary session fails that one,
+ * which resets both and tells the daemon; while the ordinary session is
+ * not connected, its connection is under way or scheduled and asks for
+ * the label manager session first. Another synchronous session tells its
+ * own zebra_disconnected, if it has one: its daemon connects it again.
+ * Never connected again from here, as an ordinary session is: a HELLO
+ * and the label manager connect are the daemon's or zclient_start()'s.
+ */
+static void zclient_sync_failed(struct zclient *sync)
+{
+	struct zclient *owner = sync->owner;
+
+	sync->fail++;
+	zclient_stop(sync);
+	if (owner) {
+		if (owner->sock >= 0)
+			zclient_failed(owner);
+		return;
+	}
+	if (sync->zebra_disconnected)
+		event_add_event(sync->master, zclient_disconnected, sync, 0, &sync->t_disconnected);
+}
+
+void zclient_share_fate(struct zclient *zclient, struct zclient *sync)
+{
+	zclient->sync = sync;
+	sync->owner = zclient;
+}
+
+/*
+ * The label manager session of zclient connects, the first of the two: its
+ * socket, its HELLO, its connect to the label manager. -1 when one of them
+ * fails: it is closed again.
+ */
+static int zclient_sync_start(struct zclient *sync)
+{
+	zclient_stop(sync);
+	if (zclient_socket_connect(sync) < 0) {
+		if (zclient_debug)
+			zlog_debug("%s: no connection of the label manager session", __func__);
+		return -1;
+	}
+	if (set_nonblocking(sync->sock) < 0)
+		flog_err(EC_LIB_ZAPI_SOCKET, "%s: set_nonblocking(%d) failed", __func__,
+			 sync->sock);
+	if (zclient_send_hello(sync) == ZCLIENT_SEND_FAILURE ||
+	    lm_label_manager_connect(sync, 0) != 0) {
+		zlog_warn("%s: the label manager session did not connect", __func__);
+		zclient_stop(sync);
+		return -1;
+	}
+	sync->fail = 0;
+	return 0;
 }
 
 static void zclient_flush_data(struct event *event)
@@ -857,9 +931,13 @@ int zclient_start(struct zclient *zclient)
 	if (event_is_scheduled(zclient->t_connect))
 		return 0;
 
-	if (zclient_socket_connect(zclient) < 0) {
+	/* the label manager session first, both or none */
+	if ((zclient->sync && zclient_sync_start(zclient->sync) < 0) ||
+	    zclient_socket_connect(zclient) < 0) {
 		if (zclient_debug)
 			zlog_debug("zclient connection fail");
+		if (zclient->sync)
+			zclient_stop(zclient->sync);
 		zclient->fail++;
 		zclient_event(ZCLIENT_CONNECT, zclient);
 		return -1;
@@ -881,6 +959,10 @@ int zclient_start(struct zclient *zclient)
 	zclient_send_hello(zclient);
 
 	zebra_message_send(zclient, ZEBRA_INTERFACE_ADD, VRF_DEFAULT);
+
+	/* failed already: the reconnection is scheduled */
+	if (zclient->sock < 0)
+		return -1;
 
 	/* Inform the successful connection. */
 	if (zclient->zebra_connected)
@@ -3453,11 +3535,13 @@ static int zclient_read_sync_response(struct zclient *zclient,
 				continue;
 			flog_err(EC_LIB_ZAPI_SOCKET, "%s: poll failed: %s",
 				 __func__, safe_strerror(errno));
+			zclient_sync_failed(zclient);
 			return -1;
 		}
 		if (pfd.revents & POLLNVAL) {
 			flog_err(EC_LIB_ZAPI_SOCKET, "%s: invalid zclient socket",
 				 __func__);
+			zclient_sync_failed(zclient);
 			return -1;
 		}
 		/*
@@ -3476,6 +3560,8 @@ static int zclient_read_sync_response(struct zclient *zclient,
 	if (ret != 0) {
 		flog_err(EC_LIB_ZAPI_ENCODE, "%s: Invalid Sync Message Reply",
 			 __func__);
+		/* no reply, or one out of step with the stream: the session ends */
+		zclient_sync_failed(zclient);
 		return -1;
 	}
 
@@ -3523,14 +3609,12 @@ int lm_label_manager_connect(struct zclient *zclient, int async)
 	ret = writen(zclient->sock, s->data, stream_get_endp(s));
 	if (ret < 0) {
 		flog_err(EC_LIB_ZAPI_SOCKET, "Can't write to zclient sock");
-		close(zclient->sock);
-		zclient->sock = -1;
+		zclient_sync_failed(zclient);
 		return -1;
 	}
 	if (ret == 0) {
 		flog_err(EC_LIB_ZAPI_SOCKET, "Zclient sock closed");
-		close(zclient->sock);
-		zclient->sock = -1;
+		zclient_sync_failed(zclient);
 		return -1;
 	}
 	if (zclient_debug)
@@ -3878,14 +3962,12 @@ int lm_get_label_chunk(struct zclient *zclient, uint8_t keep, uint32_t base,
 	ret = writen(zclient->sock, s->data, stream_get_endp(s));
 	if (ret < 0) {
 		flog_err(EC_LIB_ZAPI_SOCKET, "Can't write to zclient sock");
-		close(zclient->sock);
-		zclient->sock = -1;
+		zclient_sync_failed(zclient);
 		return -1;
 	}
 	if (ret == 0) {
 		flog_err(EC_LIB_ZAPI_SOCKET, "Zclient sock closed");
-		close(zclient->sock);
-		zclient->sock = -1;
+		zclient_sync_failed(zclient);
 		return -1;
 	}
 	if (zclient_debug)
@@ -3995,14 +4077,12 @@ int lm_release_label_chunk(struct zclient *zclient, uint32_t start,
 	ret = writen(zclient->sock, s->data, stream_get_endp(s));
 	if (ret < 0) {
 		flog_err(EC_LIB_ZAPI_SOCKET, "Can't write to zclient sock");
-		close(zclient->sock);
-		zclient->sock = -1;
+		zclient_sync_failed(zclient);
 		return -1;
 	}
 	if (ret == 0) {
 		flog_err(EC_LIB_ZAPI_SOCKET, "Zclient sock connection closed");
-		close(zclient->sock);
-		zclient->sock = -1;
+		zclient_sync_failed(zclient);
 		return -1;
 	}
 
@@ -4105,15 +4185,13 @@ int tm_get_table_chunk(struct zclient *zclient, uint32_t chunk_size,
 	if (ret < 0) {
 		flog_err(EC_LIB_ZAPI_SOCKET, "%s: can't write to zclient->sock",
 			 __func__);
-		close(zclient->sock);
-		zclient->sock = -1;
+		zclient_sync_failed(zclient);
 		return -1;
 	}
 	if (ret == 0) {
 		flog_err(EC_LIB_ZAPI_SOCKET,
 			 "%s: zclient->sock connection closed", __func__);
-		close(zclient->sock);
-		zclient->sock = -1;
+		zclient_sync_failed(zclient);
 		return -1;
 	}
 	if (zclient_debug)

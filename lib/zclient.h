@@ -389,6 +389,14 @@ struct zclient {
 	/* Session id (optional) to support clients with multiple sessions */
 	uint32_t session_id;
 
+	/*
+	 * A daemon's ordinary session and its synchronous label manager
+	 * session share fate (zclient_share_fate()): sync is the latter, of
+	 * the ordinary session; owner the former, of the synchronous one.
+	 */
+	struct zclient *sync;
+	struct zclient *owner;
+
 	/* Socket to zebra daemon. */
 	int sock;
 
@@ -1025,6 +1033,19 @@ extern void zclient_init(struct zclient *zc, int redist_default, unsigned short 
 			 struct zebra_privs_t *privs);
 extern int zclient_start(struct zclient *zclient);
 extern void zclient_stop(struct zclient *zclient);
+
+/*
+ * zclient, a daemon's ordinary session to zebra, and sync, its
+ * synchronous session to the label manager (redist_default, instance and
+ * a session id of its own set), share fate, as zebra closes both when one
+ * closes. A failed read or write on either resets both: the daemon hears
+ * of it once, by zclient's zebra_disconnected, and drops what zebra held
+ * for it. Both connect again, the label manager session first (its HELLO
+ * and its label manager connect), then zclient, whose zebra_connected
+ * runs with both up: the daemon asks for its labels and replays there.
+ * Called before zclient connects.
+ */
+extern void zclient_share_fate(struct zclient *zclient, struct zclient *sync);
 extern void zclient_reset(struct zclient *zclient);
 extern void zclient_free(struct zclient *zclient);
 
