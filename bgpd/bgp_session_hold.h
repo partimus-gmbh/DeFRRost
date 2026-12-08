@@ -121,6 +121,18 @@ extern void bgp_session_release(void);
 extern bool bgp_session_held(void);
 
 /*
+ * The hold for the making of peer, a peer without a session yet (a
+ * dynamic neighbor at the accept of its connection): its setters run as
+ * while held. Where it is the outermost hold it takes peer alone, not
+ * every configured peer, so its cost does not grow with them. At the
+ * release peer gets no action and no family act, whatever its setters
+ * recorded, and keeps the diagnostic it had at the take: its first
+ * session negotiates what they set. Other peers a setter records on get
+ * their action as in any hold. Released by bgp_session_release().
+ */
+extern void bgp_session_hold_new(struct peer *peer);
+
+/*
  * The plan of the caller for peer, written before its first setter call:
  * action with its reason (a PEER_DOWN_* cause, PEER_DOWN_NONE: none) and,
  * for a shutdown, the text of the NOTIFICATION (NULL: none). A setter that

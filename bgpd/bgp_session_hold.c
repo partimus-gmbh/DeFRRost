@@ -60,6 +60,8 @@ struct bgp_session_plan {
 	bool was_down;
 	/* the removal told every connection already (bgp_session_unconfig()) */
 	bool told;
+	/* a new peer without a session (bgp_session_hold_new()): no action at the release */
+	bool new_peer;
 	/* the diagnostic when the hold took the neighbor */
 	uint8_t last_reset;
 	uint8_t down_last_reset;
@@ -162,6 +164,16 @@ void bgp_session_hold(void)
 				plan_of(peer);
 }
 
+void bgp_session_hold_new(struct peer *peer)
+{
+	assert(hold_depth < UINT_MAX);
+	if (hold_depth++ == 0) {
+		assert(!held_peers);
+		held_peers = list_new();
+	}
+	plan_of(peer)->new_peer = true;
+}
+
 bool bgp_session_held(void)
 {
 	return hold_depth > 0;
@@ -211,7 +223,8 @@ static void record(struct peer *peer, enum bgp_session_action action, uint8_t re
 	struct bgp_session_plan *plan = plan_of(neighbor);
 
 	/* a neighbor down before and after gets nothing (plan_act()): no defect */
-	if (plan->has_plan && action > plan->planned && !(plan->was_down && admin_down(neighbor)))
+	if (!plan->new_peer && plan->has_plan && action > plan->planned &&
+	    !(plan->was_down && admin_down(neighbor)))
 		zlog_warn("%pBP: a setter asked for a session %s beyond the plan's %s, carried out",
 			  neighbor, action_names[action], action_names[plan->planned]);
 	if (silent)
@@ -602,8 +615,11 @@ void bgp_session_release(void)
 		listnode_delete(peers, peer);
 		plan = peer->session_plan;
 		peer->session_plan = NULL;
+		/* a new peer has no session to act on */
+		if (plan->new_peer)
+			plan_diagnostic_write(peer, plan, PEER_DOWN_NONE, false);
 		/* a neighbor deleted while held: its removal told its connections */
-		if (peer->connection->status != Deleted && !plan->told) {
+		else if (peer->connection->status != Deleted && !plan->told) {
 			plan_in_raise(peer, plan);
 			action = plan_act(peer, plan);
 			/* reset or shut down: the next session negotiates the final tree */
