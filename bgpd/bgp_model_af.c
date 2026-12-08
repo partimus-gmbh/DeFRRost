@@ -15,6 +15,11 @@
  * compares the tree with what bgpd holds and calls the setters of the
  * configuration API (bgpd/bgp_af_cfg.h) only where the two differ.
  *
+ * A route-map an entry names is written through the entry's setter, as
+ * the classic command gives it. An edit of the map alone is applied by
+ * bgpd's route-map hooks inside the commit that carries it
+ * (bgp_route_map_process_update()).
+ *
  * An entry of a list is compared with the entry bgpd holds for its key.
  * One apply (bgp_model_af_apply()) runs in two passes: first every
  * entry bgpd holds that the tree no longer has, or has with a value its
@@ -366,6 +371,19 @@ static bool backdoor_want(const struct af_at *at, const struct lyd_node *entry)
 	return built(at, "network/backdoor") && entry_onoff(entry, "backdoor");
 }
 
+/* The route-map an entry names (NULL: none). */
+static const char *route_map_want(const struct lyd_node *entry)
+{
+	return bgp_model_written(entry, "route-map") ? yang_dnode_get_string(entry, "route-map")
+						     : NULL;
+}
+
+/* Whether a held route-map name is the one wanted (NULL: none). */
+static bool route_map_same(const char *has, const char *want)
+{
+	return has ? want && !strcmp(has, want) : !want;
+}
+
 /* The entry of the tree of the network of p, NULL where the tree has none. */
 static const struct lyd_node *network_entry(const struct af_at *at, const struct prefix *p)
 {
@@ -437,14 +455,16 @@ static void networks_install(struct af_at *at)
 		}
 		/*
 		 * pass R took out a network of another label index; the setter
-		 * tells zebra of a changed backdoor (bgp_af_network_set())
+		 * tells zebra of a changed backdoor (bgp_af_network_set()) and
+		 * originates the network again with a changed route-map
 		 */
-		if (has && !!has->backdoor == backdoor)
+		if (has && !!has->backdoor == backdoor &&
+		    route_map_same(has->rmap.name, route_map_want(entry)))
 			continue;
 		snprintfrr(what, sizeof(what), "network %pFX", &p);
 		applied(at, what,
 			bgp_af_network_set(at->bgp, at->afi, at->safi, &p, NULL, NULL,
-					   MPLS_INVALID_LABEL, NULL, backdoor,
+					   MPLS_INVALID_LABEL, route_map_want(entry), backdoor,
 					   label_index_want(entry), NULL, NULL, NULL, &out),
 			&out);
 	}
@@ -587,7 +607,7 @@ static void vpn_networks_remove(struct af_at *at)
 	XFREE(MTYPE_TMP, gones.at);
 }
 
-/* The VPN networks of the tree, made or with their label changed in place. */
+/* The VPN networks of the tree, made or with their label or route-map changed in place. */
 static void vpn_networks_install(struct af_at *at)
 {
 	const struct lyd_node *networks = at->node ? yang_dnode_get(at->node, "network") : NULL;
@@ -623,14 +643,15 @@ static void vpn_networks_install(struct af_at *at)
 				}
 				bgp_dest_unlock_node(rd_dest);
 			}
-			if (has && has->label == label)
+			if (has && has->label == label &&
+			    route_map_same(has->rmap.name, route_map_want(entry)))
 				continue;
 			prefix_rd2str(&prd, rd, sizeof(rd), at->bgp->asnotation);
 			snprintfrr(what, sizeof(what), "network %pFX rd %s", &p, rd);
 			applied(at, what,
 				bgp_af_network_set(at->bgp, at->afi, at->safi, &p, &prd, rd, label,
-						   NULL, 0, BGP_INVALID_LABEL_INDEX, NULL, NULL,
-						   NULL, &out),
+						   route_map_want(entry), 0,
+						   BGP_INVALID_LABEL_INDEX, NULL, NULL, NULL, &out),
 				&out);
 		}
 	}

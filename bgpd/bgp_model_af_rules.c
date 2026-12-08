@@ -355,6 +355,7 @@ const struct bgp_model_af_row bgp_model_af_built[] = {
 	ROW_IN("network", FAM_UNI, IN_RUNS),
 	ROW_IN("network/label-index", FAM_UNI, IN_RUNS),
 	ROW_IN("network/backdoor", FAM_BACKDOOR, IN_RUNS),
+	ROW_IN("network/route-map", FAM_UNI, IN_RUNS),
 	ROW_IN("aggregate", FAM_AGGR, IN_RUNS),
 	ROW_IN("aggregate/as-set", FAM_AGGR, IN_RUNS),
 	ROW_IN("aggregate/summary-only", FAM_AGGR, IN_RUNS),
@@ -380,6 +381,9 @@ const struct bgp_model_af_row bgp_model_af_built[] = {
 	ROW_IN("network/rd-ipv4/label", FAM_VPN, BGP_MODEL_AF_IN_BASE),
 	ROW_IN("network/rd-as4", FAM_VPN, BGP_MODEL_AF_IN_BASE),
 	ROW_IN("network/rd-as4/label", FAM_VPN, BGP_MODEL_AF_IN_BASE),
+	ROW_IN("network/rd-as2/route-map", FAM_VPN, BGP_MODEL_AF_IN_BASE),
+	ROW_IN("network/rd-ipv4/route-map", FAM_VPN, BGP_MODEL_AF_IN_BASE),
+	ROW_IN("network/rd-as4/route-map", FAM_VPN, BGP_MODEL_AF_IN_BASE),
 	/* the scalars, of every kind of instance */
 	ROW_IN("maximum-paths/ebgp", FAM_MPATH, IN_RUNS),
 	ROW_IN("maximum-paths/ibgp", FAM_MPATH, IN_RUNS),
@@ -437,8 +441,6 @@ const struct bgp_model_af_row bgp_model_af_built[] = {
 /* What bgpd does not build yet. */
 const struct bgp_model_af_row bgp_model_af_not_built[] = {
 	/* not built in any kind of instance */
-	/* af-networks; the route-map names a policy object, not built */
-	ROW("network/route-map", FAM_UNI),
 	/* af-aggregates; the two route-maps name policy objects, not built */
 	ROW("aggregate/suppress-route-map", FAM_AGGR),
 	ROW("aggregate/route-map", FAM_AGGR),
@@ -466,10 +468,6 @@ const struct bgp_model_af_row bgp_model_af_not_built[] = {
 	ROW_IN("srv6-sid-export/sid", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_BASE),
 	ROW_IN("srv6-sid-export/behavior-dt46", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_BASE),
 	ROW_IN("srv6-sid-export/route-map", FAM_V4U | FAM_V6U, BGP_MODEL_AF_IN_BASE),
-	/* vpn-af; the route-maps name policy objects, not built */
-	ROW("network/rd-as2/route-map", FAM_VPN),
-	ROW("network/rd-ipv4/route-map", FAM_VPN),
-	ROW("network/rd-as4/route-map", FAM_VPN),
 	/* flowspec-af */
 	ROW("install-interface", FAM_FS),
 	/* link-state */
