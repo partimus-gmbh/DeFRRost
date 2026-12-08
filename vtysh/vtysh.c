@@ -507,22 +507,37 @@ static int vtysh_client_execute_name(const char *name, const char *line)
  * line
  *    the specific command to execute
  */
-static void vtysh_client_config(struct vtysh_client *head_client, char *line)
+static int vtysh_client_config(struct vtysh_client *head_client, char *line)
 {
+	int ret;
+
 	/* watchfrr currently doesn't load any config, and has some hardcoded
 	 * settings that show up in "show run".  skip it here (for now at
 	 * least) so we don't get that mangled up in config-write.
 	 */
 	if (head_client->flag == VTYSH_WATCHFRR)
-		return;
+		return CMD_SUCCESS;
 
 	/* suppress output to user */
 	gvty->of_saved = gvty->of;
 	gvty->of = NULL;
-	vtysh_client_run_all(head_client, line, 1, vtysh_config_parse_line,
-			     NULL);
+	ret = vtysh_client_run_all(head_client, line, 1, vtysh_config_parse_line, NULL);
 	vtysh_config_yang_section_done();
 	gvty->of = gvty->of_saved;
+	return ret;
+}
+
+/*
+ * mgmtd holds the model-driven configuration, which no other daemon writes:
+ * its part is whole only when mgmtd answered the command. A daemon that is
+ * not connected or lost on the way answers nothing (vtysh_client_run()
+ * reports that as a success), which leaves the connection closed.
+ */
+static bool vtysh_client_config_whole(const struct vtysh_client *vclient, int ret)
+{
+	if (vclient->flag != VTYSH_MGMTD)
+		return true;
+	return vclient->fd >= 0 && ret == CMD_SUCCESS;
 }
 
 /* Command execution over the vty interface. */
@@ -4227,8 +4242,25 @@ int vtysh_write_config_integrated(void)
 	gid_t gid = -1;
 	struct stat st;
 	int err = 0;
+	bool whole = true;
 
 	vty_out(gvty, "Building Configuration...\n");
+
+	/* the file is replaced only by a configuration that is whole */
+	for (i = 0; i < array_size(vtysh_client); i++) {
+		int ret = vtysh_client_config(&vtysh_client[i], line);
+
+		if (!vtysh_client_config_whole(&vtysh_client[i], ret))
+			whole = false;
+	}
+	vtysh_config_write();
+	if (!whole) {
+		vty_out(gvty,
+			"%% Error: mgmtd did not give its configuration whole, %s is kept as it is\n",
+			frr_config);
+		vtysh_config_discard();
+		return CMD_WARNING_CONFIG_FAILED;
+	}
 
 	backup_config_file(frr_config);
 	fp = fopen(frr_config, "w");
@@ -4236,14 +4268,11 @@ int vtysh_write_config_integrated(void)
 		vty_out(gvty,
 			"%% Error: failed to open configuration file %s: %s\n",
 			frr_config, safe_strerror(errno));
+		vtysh_config_discard();
 		return CMD_WARNING_CONFIG_FAILED;
 	}
 	fd = fileno(fp);
 
-	for (i = 0; i < array_size(vtysh_client); i++)
-		vtysh_client_config(&vtysh_client[i], line);
-
-	vtysh_config_write();
 	gvty->of_saved = gvty->of;
 	gvty->of = fp;
 	vtysh_config_dump();

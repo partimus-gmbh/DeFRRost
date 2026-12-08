@@ -164,6 +164,7 @@ void vtysh_config_dump(void);
 /* The YANG section of the daemons' configuration, from the divider on. */
 void vtysh_config_yang_section_done(void);
 void vtysh_config_dump_yang_section(void);
+void vtysh_config_discard(void);
 /* Send the YANG section of a file, from fp's position on, to mgmtd, which
  * merges or replaces the model-driven configuration with it. file_replace:
  * the file's divider asks for replacement, a refused section is saved
