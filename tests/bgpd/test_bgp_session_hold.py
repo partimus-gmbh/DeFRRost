@@ -49,6 +49,8 @@ for case in [
     "a paths limit set twice is one SET",
     "an activation and its paths limit are sent from the final families",
     "the limit check waits for the end of the replay from storage",
+    "a cancelled replay of unicast ends the wait of the limit check",
+    "a cancelled replay of labeled unicast ends the wait of the limit check",
     "a limit check without a replay runs at the release",
     "a cleared overflow starts the session at the release",
     "only the overflowing family's limit ends the overflow",
