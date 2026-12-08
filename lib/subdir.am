@@ -101,7 +101,6 @@ lib_libfrr_la_SOURCES = \
 	lib/qobj.c \
 	lib/ringbuf.c \
 	lib/routemap.c \
-	lib/routemap_cli.c \
 	lib/routemap_clauses.c \
 	lib/routemap_northbound.c \
 	lib/sbuf.c \
