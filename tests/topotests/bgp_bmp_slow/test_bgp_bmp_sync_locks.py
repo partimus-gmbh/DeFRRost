@@ -119,7 +119,7 @@ def _stop_collector(tgen, name):
     node = tgen.gears[name]
     pidf = getattr(node, "pid_file", None)
     if pidf and os.path.exists(pidf):
-        node.run("kill $(cat {}) 2>/dev/null".format(pidf))
+        node.signal_pidfile(pidf, "collector.py", "TERM")
 
 
 def setup_module(mod):
