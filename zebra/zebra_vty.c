@@ -2703,14 +2703,22 @@ static void vty_show_ip_route_summary_prefix(struct vty *vty,
 }
 
 /* show vrf */
-DEFUN (show_vrf,
+DEFPY (show_vrf,
        show_vrf_cmd,
-       "show vrf",
+       "show vrf [json$uj]",
        SHOW_STR
-       "VRF\n")
+       "VRF\n"
+       JSON_STR)
 {
 	struct vrf *vrf;
 	struct zebra_vrf *zvrf;
+	json_object *json = NULL, *json_vrf;
+	const char *refusal;
+	char reason[64 + VRF_NAMSIZ];
+	bool active;
+
+	if (uj)
+		json = json_object_new_object();
 
 	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
 		if (!(zvrf = vrf->info))
@@ -2718,16 +2726,41 @@ DEFUN (show_vrf,
 		if (zvrf_id(zvrf) == VRF_DEFAULT)
 			continue;
 
+		active = zvrf_id(zvrf) != VRF_UNKNOWN && zvrf_is_active(zvrf);
+		refusal = zebra_vrf_table_refusal(zvrf, reason, sizeof(reason));
+
+		if (json) {
+			json_vrf = json_object_new_object();
+			if (zvrf_id(zvrf) != VRF_UNKNOWN)
+				json_object_int_add(json_vrf, "id", zvrf_id(zvrf));
+			json_object_boolean_add(json_vrf, "active", active);
+			if (active)
+				json_object_int_add(json_vrf, "table", zvrf->table_id);
+			if (refusal) {
+				json_object_int_add(json_vrf, "refusedTable",
+						    zvrf->refused_table_id);
+				json_object_string_add(json_vrf, "refusal", refusal);
+			}
+			json_object_boolean_add(json_vrf, "configured", vrf_is_user_cfged(vrf));
+			json_object_object_add(json, zvrf_name(zvrf), json_vrf);
+			continue;
+		}
+
 		vty_out(vty, "vrf %s ", zvrf_name(zvrf));
-		if (zvrf_id(zvrf) == VRF_UNKNOWN || !zvrf_is_active(zvrf))
+		if (!active)
 			vty_out(vty, "inactive");
 		else
 			vty_out(vty, "id %u table %u", zvrf_id(zvrf),
 				zvrf->table_id);
+		if (refusal)
+			vty_out(vty, " (%s)", refusal);
 		if (vrf_is_user_cfged(vrf))
 			vty_out(vty, " (configured)");
 		vty_out(vty, "\n");
 	}
+
+	if (json)
+		vty_json(vty, json);
 
 	return CMD_SUCCESS;
 }

@@ -1549,41 +1549,16 @@ static void zebra_if_netconf_update_ctx(struct zebra_dplane_ctx *ctx,
 static void interface_vrf_change(enum dplane_op_e op, struct vrf *vrf, vrf_id_t vrf_id,
 				 const char *name, uint32_t tableid)
 {
-	struct zebra_vrf *zvrf = NULL;
-
 	if (op == DPLANE_OP_INTF_DELETE) {
 		if (IS_ZEBRA_DEBUG_DPLANE)
 			zlog_debug("DPLANE_OP_INTF_DELETE for VRF %s(%u)", vrf->name, vrf->vrf_id);
 
+		zebra_vrf_device_gone(vrf);
 		vrf_delete(vrf);
 	} else {
 		if (IS_ZEBRA_DEBUG_DPLANE)
 			zlog_debug("DPLANE_OP_INTF_UPDATE for VRF %s(%u) table %u", name, vrf_id,
 				   tableid);
-
-		/*
-		 * For a given tableid, if there already exists a vrf and it
-		 * is different from the current vrf to be operated, then there
-		 * is a misconfiguration and zebra will exit.
-		 */
-		vrf_id_t exist_id = zebra_vrf_lookup_by_table(tableid);
-
-		if (exist_id != VRF_DEFAULT || strmatch(name, VRF_DEFAULT_NAME)) {
-			vrf = vrf_lookup_by_id(exist_id);
-
-			if (!vrf_lookup_by_id(vrf_id) && !vrf) {
-				flog_err(EC_ZEBRA_VRF_NOT_FOUND, "VRF %s id %u does not exist",
-					 name, vrf_id);
-				frr_exit_with_buffer_flush(-1);
-			}
-
-			if (vrf && strcmp(name, vrf->name)) {
-				flog_err(EC_ZEBRA_VRF_MISCONFIGURED,
-					 "VRF %s id %u table id overlaps existing vrf %s(%d), misconfiguration exiting",
-					 name, vrf_id, vrf->name, vrf->vrf_id);
-				frr_exit_with_buffer_flush(-1);
-			}
-		}
 
 		vrf = vrf_update(vrf_id, name);
 		if (!vrf) {
@@ -1593,24 +1568,10 @@ static void interface_vrf_change(enum dplane_op_e op, struct vrf *vrf, vrf_id_t 
 
 		/*
 		 * This is the only place that we get the actual kernel table_id
-		 * being used.  We need it to set the table_id of the routes
-		 * we are passing to the kernel.... And to throw some totally
-		 * awesome parties. that too.
-		 *
-		 * At this point we *must* have a zvrf because the vrf_create
-		 * callback creates one.  We *must* set the table id
-		 * before the vrf_enable because of( at the very least )
-		 * static routes being delayed for installation until
-		 * during the vrf_enable callbacks.
+		 * being used: zebra takes it, or keeps the VRF down where the
+		 * table is another VRF's.
 		 */
-		zvrf = (struct zebra_vrf *)vrf->info;
-		zvrf->table_id = tableid;
-
-		/* Enable the created VRF. */
-		if (!vrf_enable(vrf)) {
-			flog_err(EC_LIB_INTERFACE, "Failed to enable VRF %s id %u", name, vrf_id);
-			return;
-		}
+		zebra_vrf_device_table(vrf, tableid);
 	}
 }
 
