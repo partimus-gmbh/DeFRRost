@@ -233,3 +233,72 @@ def test_a_program_looking_for_bgp_in_the_running_configuration_is_refused(
         '    assert "neighbor 10.0.0.2 remote-as 2" in out\n',
     )
     assert [r[3] for r in sres.refusals] == [suite.RUNNING_CONFIG_REASON]
+
+
+PER_DAEMON = {
+    "r1/zebra.conf": "interface r1-eth0\n ip address 10.0.0.1/24\n",
+    "r1/bgpd.conf": "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n",
+}
+
+
+def test_a_load_of_an_emptied_file_after_its_instance_goes_is_an_edit(tmp_path):
+    sres = _suite(
+        tmp_path,
+        PER_DAEMON,
+        '    tgen.gears["r1"].vtysh_cmd("configure terminal\\nno router bgp 1")\n'
+        '    tgen.net["r1"].cmd("vtysh -f {}".format('
+        'os.path.join(CWD, "r1/bgpd.conf")))\n',
+    )
+    assert sres.ok, sres.refusals
+    program = sres.outputs["test_s.py"]
+    assert "vtysh -f" not in program
+    assert program.endswith(
+        '    edit_ok(tgen.gears["r1"], "delete", "/frr-bgp:bgp")\n'
+        '    edit_ok(tgen.gears["r1"], "merge", "/frr-bgp:bgp", {"frr-bgp:bgp": '
+        '{"autonomous-system": 1, "neighbor": [{"address": "10.0.0.2", '
+        '"remote-as": 2}]}})\n'
+    )
+
+
+def test_a_load_of_another_routers_emptied_file_is_refused(tmp_path):
+    sres = _suite(
+        tmp_path,
+        PER_DAEMON,
+        '    tgen.gears["r2"].vtysh_cmd("configure terminal\\nno router bgp 1")\n'
+        '    tgen.net["r2"].cmd("vtysh -f {}".format('
+        'os.path.join(CWD, "r1/bgpd.conf")))\n',
+    )
+    assert _load_refusals(sres)
+
+
+def test_files_copied_or_loaded_at_run_time_are_found():
+    src = (
+        "def setup_module(mod):\n"
+        '    r1.load_config(TopoRouter.RD_BGP, "r1/bgpd.conf")\n'
+        "\n\n"
+        "@pytest.fixture(scope='module')\n"
+        "def tgen(request):\n"
+        '    r1.load_frr_config("r1/frr.conf")\n'
+        "\n\n"
+        "def test_x():\n"
+        '    r1.vtysh_cmd("copy /etc/frr/r1/frr.conf running-config")\n'
+        '    r1.load_config(TopoRouter.RD_BGP, "r1/bgpd.conf")\n'
+        '    with open(os.path.join(CWD, "r1/frr.conf")) as f:\n'
+        "        r1.vtysh_cmd(f.read())\n"
+        '    with open(os.path.join(CWD, "expected.json")) as f:\n'
+        "        pass\n"
+    )
+    assert sites.config_loads(src) == [
+        (11, ["frr.conf"]),
+        (12, ["bgpd.conf"]),
+        (13, ["frr.conf"]),
+    ]
+
+
+def test_a_rewritten_file_copied_at_run_time_is_refused(tmp_path):
+    sres = _suite(
+        tmp_path,
+        {"r1/frr.conf": INTEGRATED},
+        '    r1.vtysh_cmd("copy {}/r1/frr.conf running-config".format(CWD))\n',
+    )
+    assert _load_refusals(sres)
