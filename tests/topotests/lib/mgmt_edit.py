@@ -466,3 +466,30 @@ def backend_init_held(node):
         vtysh.stdin.close()
         if _wait_exited(vtysh) is not None:
             vtysh.kill()
+
+
+def config_subscribers(node):
+    """The backend clients mgmtd sends the configuration of each xpath to:
+    {xpath: set of client names}, from its xpath registry."""
+    out = node.vtysh_cmd("show mgmt backend-yang-xpath-registry config")
+    subscribers = {}
+    for line in out.splitlines():
+        if not line.startswith("config: "):
+            continue
+        _, xpath, names = (line.rstrip() + " ").split(": ", 2)
+        subscribers.setdefault(xpath, set()).update(
+            n.strip() for n in names.split("|") if n.strip()
+        )
+    return subscribers
+
+
+@retry(retry_timeout=30, retry_sleep=0.5)
+def wait_lists_only_backend(node, daemon):
+    """daemon is a backend of node's mgmtd for the access- and prefix-lists
+    and for no route-map: it loads no route-map module."""
+    subscribers = config_subscribers(node)
+    lists = subscribers.get("/frr-filter:lib", set())
+    maps = subscribers.get("/frr-route-map:lib", set())
+    if daemon in lists and daemon not in maps:
+        return None
+    return "%s: lists to %s, route-maps to %s" % (node.name, lists, maps)
