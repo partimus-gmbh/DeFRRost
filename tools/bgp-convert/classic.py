@@ -21,6 +21,8 @@ import ipaddress
 import json
 import re
 
+import model
+
 # The families of `address-family AFI [SAFI]` and of `bgp default FAMILY`.
 FAMILIES = {
     ("ipv4",): "ipv4-unicast",
@@ -1645,8 +1647,9 @@ class Reader:
             return
         m = re.fullmatch(r"import vrf (\S+)", text)
         if m:
-            name = "base" if m.group(1) == "default" else m.group(1)
-            if name != "base":
+            # the l3vpn of the instance: default for the base instance
+            name = m.group(1)
+            if name != model.DEFAULT_L3VPN:
                 self.imports.append(self.line + (name,))
             lst = tree.setdefault("import-from-instance", [])
             if {"instance": name} not in lst:
