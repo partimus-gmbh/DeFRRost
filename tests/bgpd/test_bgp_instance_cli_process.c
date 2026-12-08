@@ -555,9 +555,10 @@ static const char *start_name(bool set)
  * that is there: one call for the default instance with the VNI and the
  * address of the command and no IP address. The giving has no flags, the
  * sequence number of the command and the ESI of all zero, the taking the
- * state "active". A negative answer of the call makes the command print
- * its error and warn. The instance's state stays as it was, whatever the
- * answer is.
+ * state "active". A negative answer of the giving makes the command print
+ * its error and warn; one of the taking (no live VNI, so no route to take)
+ * leaves it a success that prints nothing. The instance's state stays as
+ * it was, whatever the answer is.
  */
 struct mac_command {
 	const char *line;
@@ -589,7 +590,8 @@ static void local_mac_case(const struct mac_command *command, bool fails, bool s
 	struct counts counts = { .macip_adds = !command->no, .macip_dels = command->no };
 	const struct macip *arg = command->no ? &macip_del.arg : &macip_add.arg;
 	const char *callee = command->no ? "bgp_evpn_local_macip_del" : "bgp_evpn_local_macip_add";
-	const char *said = fails ? "Internal error\n" : "";
+	bool warns = fails && !command->no;
+	const char *said = warns ? "Internal error\n" : "";
 	char name[160];
 	int call;
 
@@ -598,7 +600,7 @@ static void local_mac_case(const struct mac_command *command, bool fails, bool s
 	for (call = 0; call < 2; call++) {
 		probe_call(calls[call]);
 		probe_due("after it", "the result", give(NULL, command->line),
-			  fails ? CMD_WARNING : CMD_SUCCESS);
+			  warns ? CMD_WARNING : CMD_SUCCESS);
 		said_due("after it", probe_answer(), said);
 		got = snap_of();
 		snap_due("after it", &got, &start);

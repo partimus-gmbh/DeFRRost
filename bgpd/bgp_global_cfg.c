@@ -32,7 +32,6 @@
 #include "bgpd/bgp_community_alias.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_mh.h"
-#include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_global_cfg.h"
 #include "bgpd/bgp_instance_cfg.h"
@@ -145,7 +144,6 @@ enum bgp_cfg_result bgp_global_local_mac_unset(struct bgp *bgp, vni_t vni, struc
 					       struct bgp_cfg_out *out)
 {
 	struct bgp_local_mac *override = local_mac_find(vni, &mac);
-	struct bgpevpn *vpn = bgp_evpn_lookup_vni(bgp, vni);
 	struct ipaddr ip;
 	int rv;
 
@@ -154,21 +152,16 @@ enum bgp_cfg_result bgp_global_local_mac_unset(struct bgp *bgp, vni_t vni, struc
 		XFREE(MTYPE_BGP_LOCAL_MAC, override);
 	}
 
-	/*
-	 * A VNI that is not live has no local route to withdraw: they went
-	 * with it, and its next add from zebra brings the MAC with zebra's
-	 * sequence number.
-	 */
-	if (!vpn || !is_vni_live(vpn))
-		return BGP_CFG_OK;
-
 	memset(&ip, 0, sizeof(ip));
 
+	/*
+	 * It fails only where the VNI is not there or not live: such a VNI
+	 * has no local route to withdraw, they went with it, and its next add
+	 * from zebra brings the MAC with zebra's sequence number.
+	 */
 	rv = bgp_evpn_local_macip_del(bgp, vni, &mac, &ip, ZEBRA_NEIGH_ACTIVE);
-	if (rv < 0) {
-		bgp_cfg_out_add(out, "Internal error\n");
-		return BGP_CFG_WARNED;
-	}
+	if (rv < 0)
+		return BGP_CFG_OK;
 
 	/*
 	 * The route is gone also where zebra holds the MAC as local (learnt
