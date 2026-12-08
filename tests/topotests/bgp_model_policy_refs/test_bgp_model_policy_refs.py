@@ -172,9 +172,9 @@ def binding(family):
     }
 
 
-def whole_policy(preference=200):
-    "M, M2, P, Q, C and r2's import route-map M: one edit of the root."
-    data = {
+def policy(preference=200):
+    "M, M2, P, Q and C: the objects of the policy without a binding."
+    return {
         "frr-route-map:lib": {"route-map": [map_m(), map_m2(preference)]},
         "frr-filter:lib": {
             "prefix-list": [
@@ -184,6 +184,11 @@ def whole_policy(preference=200):
         },
         "frr-bgp-policy:bgp-policy": {"community-list": [clist(1)]},
     }
+
+
+def whole_policy(preference=200):
+    "M, M2, P, Q, C and r2's import route-map M: one edit of the root."
+    data = policy(preference)
     data.update(binding({"import-route-map": "M"}))
     return data
 
@@ -317,6 +322,50 @@ def test_routes_without_policy(tgen):
     wait_externals(r2, [], ["10.99.1.0", "10.99.2.0"])
 
 
+def text_to_bgpd(r1, lines):
+    "Lines of configuration text sent to r1's bgpd alone: status and output."
+    args = " ".join("-c '%s'" % line for line in ["configure terminal"] + lines)
+    status, out, err = r1.net.cmd_status("vtysh -d bgpd " + args, warn=False)
+    return status, out + err
+
+
+def test_policy_without_binding(tgen):
+    """M, M2, P, Q and C in one commit, no binding: ospfd's entry 10 (BGP
+    clauses) never matches, its entry 20 does, and bgpd holds both maps
+    and applies every clause. bgpd takes route-maps and lists from mgmtd
+    alone: their text sent to it is an unknown command. Then the policy is
+    taken away again."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    native_edit_ok(r1, "merge", "/", policy())
+    wait_externals(r2, ["10.99.2.0"], ["10.99.1.0"])
+    assert inactive(r1, "ospfd", "M", 10), "ospfd applies M's entry 10"
+    assert inactive(r1, "bgpd", "M", 10) == [], "bgpd does not apply M's entry 10"
+    assert inactive(r1, "bgpd", "M", 20) == [], "bgpd does not apply M's entry 20"
+    assert inactive(r1, "bgpd", "M2", 10) == [], "bgpd does not apply M2's entry 10"
+    for line in (
+        "route-map T permit 10",
+        "ip prefix-list T seq 5 permit 10.0.0.0/8",
+        "access-list T permit any",
+    ):
+        status, out = text_to_bgpd(r1, [line])
+        assert status != 0 and "Unknown command" in out, "%s: %s" % (line, out)
+    out = r1.vtysh_cmd("show route-map json", isjson=True, daemon="bgpd")
+    assert isinstance(out, dict) and "bgpd" in out, "bgpd did not answer: %s" % out
+    assert sorted(out["bgpd"]) == ["M", "M2"], out
+    for xpath in (
+        RMAP + "/route-map[name='M']",
+        RMAP + "/route-map[name='M2']",
+        FILTER + "/prefix-list[type='ipv4'][name='P']",
+        FILTER + "/prefix-list[type='ipv4'][name='Q']",
+        POLICY + "/community-list[name='C']",
+    ):
+        native_edit_ok(r1, "remove", xpath)
+    wait_externals(r2, [], ["10.99.1.0", "10.99.2.0"])
+    wait_routes(r1, ALL)
+
+
 def test_map_lists_and_binding_in_one_commit(tgen):
     """One commit: M, M2, P, Q, C and r2's import route-map M. r1 keeps
     203.0.113.0/24 alone, with M2's local preference. ospfd's entry 10
@@ -325,10 +374,11 @@ def test_map_lists_and_binding_in_one_commit(tgen):
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     native_edit_ok(r1, "merge", "/", whole_policy())
-    wait_routes(r1, {A: 200})
     wait_externals(r2, ["10.99.2.0"], ["10.99.1.0"])
     assert inactive(r1, "ospfd", "M", 10), "ospfd applies M's entry 10"
-    assert not inactive(r1, "bgpd", "M", 10), "bgpd does not apply M's entry 10"
+    assert inactive(r1, "bgpd", "M", 10) == [], "bgpd does not apply M's entry 10"
+    assert inactive(r1, "bgpd", "M", 20) == [], "bgpd does not apply M's entry 20"
+    wait_routes(r1, {A: 200})
 
 
 def test_list_edit_moves_bgp_only(tgen):
