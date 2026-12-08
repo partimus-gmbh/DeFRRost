@@ -11,12 +11,13 @@ With a model bgpd (r1, bgpd --model):
   (back to withdraw-single-nlri), as bgpd holds it (show bgp router json,
   show bgp state-text) and as it acts on the next round of a peer
   (lib/bgp_evpn_inject.py, run on the host inj as r1's iBGP neighbor
-  10.0.0.2, which r1 waits for): the RT-3 PRIOR and the RT-2 MATCH held
-  at r1, then PRIOR, NEW, MATCH's key in a malformed RT-2 and an RT-2
+  10.0.0.2, which r1 waits for): the RT-3 PRIOR and the RT-2s MATCH and
+  KEEP (another MAC under MATCH's RD) held at r1, then PRIOR, NEW, MATCH's key in a malformed RT-2 and an RT-2
   malformed before its key ends in one UPDATE, then SENTINEL. Each value
   is written while the session is established and acts on that session:
   PRIOR, NEW and SENTINEL held and MATCH withdrawn (withdraw-single-nlri),
-  SENTINEL alone (withdraw-update, PRIOR withdrawn: not ignored), no EVPN
+  SENTINEL alone (withdraw-update, PRIOR withdrawn: not ignored), KEEP
+  held in both (the malformed RT-2 withdraws its own key only), no EVPN
   route of the peer and its family disabled (disable-safi), the session
   reset with a NOTIFICATION UPDATE Message Error, Optional Attribute Error
   (reset-session: r1's last code and subcode, and the injector received
@@ -46,8 +47,9 @@ sys.path.append(os.path.join(CWD, "../"))
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 INJECTOR = os.path.join(CWD, "../lib/bgp_evpn_inject.py")
-# MATCH's MAC, as lib/bgp_evpn_inject.py has it
+# MATCH's and KEEP's MACs, as lib/bgp_evpn_inject.py has them
 MATCH_MAC = "00:00:5e:00:53:98"
+KEEP_MAC = "00:00:5e:00:53:97"
 INJ_IP = "10.0.0.2"
 AS = 65000
 BGP = "/frr-bgp:bgp"
@@ -145,6 +147,14 @@ def neighbor(r1):
     return out.get(INJ_IP, {})
 
 
+def neighbor_state(r1):
+    "The state of r1's neighbor 10.0.0.2, None where bgpd did not show it."
+    out = r1.vtysh_json("show bgp neighbors %s json" % INJ_IP)
+    if out is None or not isinstance(out.get(INJ_IP), dict):
+        return None
+    return out[INJ_IP].get("bgpState")
+
+
 def evpn_af(nbr):
     return nbr.get("addressFamilyInfo", {}).get("l2VpnEvpn", {})
 
@@ -200,7 +210,9 @@ def session_down(r1):
     "A check: r1's session to the injector is not Established."
 
     def check():
-        state = neighbor(r1).get("bgpState")
+        state = neighbor_state(r1)
+        if state is None:
+            return "bgpd did not show the neighbor"
         return None if state != "Established" else "the session is still Established"
 
     return check
@@ -216,11 +228,11 @@ def session_up(r1):
     return check
 
 
-def round_rds(r1, number, kind="multicast"):
+def round_rds(r1, number, kind="multicast", mac=MATCH_MAC):
     """The RD numbers of the round number (10 * number to 10 * number + 9)
     of r1's routes of type kind of the injector, sorted. macip: the routes
-    of MATCH_MAC only. None where the show gave no table. The show lists
-    every RD of the table, also one without a route of type kind."""
+    of mac only. None where the show gave no table. The show lists every RD
+    of the table, also one without a route of type kind."""
     out = r1.vtysh_cmd("show bgp l2vpn evpn route type %s json" % kind, isjson=True)
     if not isinstance(out, dict) or "numPrefix" not in out:
         return None
@@ -230,7 +242,7 @@ def round_rds(r1, number, kind="multicast"):
             continue
         prefixes = [p for p in entry if p.startswith("[")]
         if kind == "macip":
-            prefixes = [p for p in prefixes if MATCH_MAC in p]
+            prefixes = [p for p in prefixes if mac in p]
         if not prefixes:
             continue
         value = int(rd.split(":")[1])
@@ -240,12 +252,16 @@ def round_rds(r1, number, kind="multicast"):
 
 
 def installed(r1, number):
-    "A check: r1 holds PRIOR and MATCH of the round number."
+    "A check: r1 holds PRIOR, MATCH and KEEP of the round number."
 
     def check():
         base = 10 * number
-        got = (round_rds(r1, number), round_rds(r1, number, "macip"))
-        want = ([base + 1], [base + 2])
+        got = (
+            round_rds(r1, number),
+            round_rds(r1, number, "macip"),
+            round_rds(r1, number, "macip", KEEP_MAC),
+        )
+        want = ([base + 1], [base + 2], [base + 2])
         return None if got == want else "round %d: RDs %s, due %s" % (number, got, want)
 
     return check
@@ -289,7 +305,13 @@ def handled(r1, value, number, before):
         if rds != want:
             return "round %d: RDs %s, due %s" % (number, rds, want)
         # MATCH's key came malformed: withdrawn in both handlings
-        return None if not macs else "round %d: MATCH held under %s" % (number, macs)
+        if macs:
+            return "round %d: MATCH held under %s" % (number, macs)
+        # KEEP came in another UPDATE with another key: held in both
+        keep = round_rds(r1, number, "macip", KEEP_MAC)
+        if keep != [base + 2]:
+            return "round %d: KEEP under %s, due %s" % (number, keep, [base + 2])
+        return None
 
     return check
 
@@ -321,7 +343,12 @@ def base_instance(r1, present):
     "A check: bgpd runs the base instance (present) or none (its classic line)."
 
     def check():
-        runs = ("router bgp %d" % AS) in r1.vtysh_cmd("show bgp state-text")
+        status, out, err = r1.net.cmd_status(
+            "vtysh -d bgpd -c 'show bgp state-text'", warn=False
+        )
+        if status != 0:
+            return "bgpd did not show its state: %s %s" % (out, err)
+        runs = ("router bgp %d" % AS) in out
         return None if runs == present else "the base instance runs: %s" % runs
 
     return check

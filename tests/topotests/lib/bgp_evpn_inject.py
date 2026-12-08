@@ -20,7 +20,8 @@ on its standard input, so that the caller can see the router hold the
 routes of the first before it sends the second:
 
 - "install N": one UPDATE with the well-formed routes PRIOR (RT-3, RD
-  10N+1) and MATCH (RT-2 of the MAC MATCH_MAC without an IP address, RD
+  10N+1), MATCH (RT-2 of the MAC MATCH_MAC without an IP address, RD
+  10N+2) and KEEP (RT-2 of the MAC KEEP_MAC without an IP address, RD
   10N+2), which the router accepts.
 - "round N": two UPDATEs.
   1. PRIOR again, the well-formed route NEW (RT-3, RD 10N+3), MATCH's key
@@ -34,7 +35,8 @@ So the routes of a round the router holds tell its handling apart: PRIOR,
 NEW and SENTINEL without MATCH where only the malformed routes are left
 out and the one with a key withdraws it, SENTINEL alone where the whole
 UPDATE is withdrawn, PRIOR, SENTINEL and MATCH where the UPDATE would be
-ignored. A NOTIFICATION of the router is logged as "received
+ignored. KEEP stays in each of them: a malformed route with a key
+withdraws that key only. A NOTIFICATION of the router is logged as "received
 NOTIFICATION" with its code and subcode in hex. The progress goes to
 stderr.
 """
@@ -51,6 +53,8 @@ OPEN, UPDATE, NOTIFICATION, KEEPALIVE = 1, 2, 3, 4
 AFI_L2VPN, SAFI_EVPN = 25, 70
 HOLD = 30
 MATCH_MAC = "00:00:5e:00:53:98"
+# KEEP's MAC, under MATCH's RD
+KEEP_MAC = "00:00:5e:00:53:97"
 # the VNI of MATCH's label (the raw VNI in the 24-bit field)
 MATCH_VNI = 100
 
@@ -102,14 +106,14 @@ def mac_ip_bad_mac_length(ip, number):
     return route(2, value)
 
 
-def mac_only(ip, number, label_octets=3):
-    """RT-2 of MATCH_MAC without an IP address: the key of 30 octets (RD,
-    ESI 0, Ethernet Tag 0, MAC Address Length 48, the MAC, IP Address
-    Length 0) and the first label_octets of the label MATCH_VNI. With 3 it
-    is well-formed (33 octets), with fewer the route is malformed with its
+def mac_only(ip, number, label_octets=3, mac=MATCH_MAC):
+    """RT-2 of mac without an IP address: the key of 30 octets (RD, ESI 0,
+    Ethernet Tag 0, MAC Address Length 48, the MAC, IP Address Length 0)
+    and the first label_octets of the label MATCH_VNI. With 3 it is
+    well-formed (33 octets), with fewer the route is malformed with its
     whole key (bgp_evpn_nlri_keyed_malformed())."""
     value = rd_type1(ip, number) + b"\x00" * 10 + struct.pack("!I", 0)
-    value += struct.pack("!B", 48) + bytes.fromhex(MATCH_MAC.replace(":", ""))
+    value += struct.pack("!B", 48) + bytes.fromhex(mac.replace(":", ""))
     value += struct.pack("!B", 0)
     value += struct.pack("!I", MATCH_VNI)[1:][:label_octets]
     return route(2, value)
@@ -191,7 +195,12 @@ def install_updates(local_ip, number):
     base = 10 * number
     return [
         update_message(
-            local_ip, [imet(local_ip, base + 1), mac_only(local_ip, base + 2)]
+            local_ip,
+            [
+                imet(local_ip, base + 1),
+                mac_only(local_ip, base + 2),
+                mac_only(local_ip, base + 2, mac=KEEP_MAC),
+            ],
         )
     ]
 
