@@ -246,6 +246,7 @@ extern int bgp_evpn_local_vni_del(struct bgp *bgp, vni_t vni);
 extern void bgp_evpn_zebra_connected(struct bgp *bgp);
 extern void bgp_evpn_zebra_replay_done(struct bgp *bgp, bool complete);
 extern void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id);
+extern void bgp_evpn_zebra_sync_forget(struct bgp *bgp);
 extern void bgp_evpn_zebra_prefix_seen(struct bgp *bgp_vrf, const struct prefix *p, bool add);
 /*
  * A source of bgp_vrf without a BGP path publishes p: a prefix zebra gave

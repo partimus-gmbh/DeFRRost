@@ -10052,6 +10052,13 @@ void bgp_evpn_zebra_replay_done(struct bgp *bgp, bool complete)
 	bgp_zebra_evpn_replay_sync(bgp, sync_id);
 }
 
+/* A full replay is asked again: the echo of the SYNC of the one before sweeps nothing. */
+void bgp_evpn_zebra_sync_forget(struct bgp *bgp)
+{
+	if (bgp->evpn_info)
+		bgp->evpn_info->zebra_sync_id = 0;
+}
+
 /*
  * zebra echoed the replay (ZEBRA_EVPN_REPLAY_SYNC with id): what it left
  * out went away while it was down. Only the echo of the SYNC sent last

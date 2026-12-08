@@ -364,6 +364,9 @@ static void mevpn_request_all(void)
 	}
 	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip)
 		ip->replay_wanted = false;
+	/* what the replay before this one left out is this one's to say */
+	if (mevpn_base())
+		bgp_evpn_zebra_sync_forget(mevpn_base());
 	mevpn.replay_all = mevpn_next_id();
 	bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_ALL, 0, NULL, mevpn.replay_all);
 }
@@ -2177,8 +2180,29 @@ int bgp_model_evpn_vni_del(struct bgp *bgp, vni_t vni)
 	return bgp_evpn_local_vni_del(bgp, vni);
 }
 
+/* the replay of an object asked and not done yet */
+static bool mevpn_object_replay_out(void)
+{
+	struct mevpn_ipvrf *ip;
+	struct mevpn_bd *bd;
+
+	frr_each (mevpn_bds, &mevpn.bds, bd)
+		if (bd->replay_pending)
+			return true;
+	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip)
+		if (ip->replay_pending)
+			return true;
+	return false;
+}
+
+/* the full replay again after an incomplete one, once no object replay is out */
 static void mevpn_replay_again(struct event *event)
 {
+	if (mevpn_object_replay_out()) {
+		event_add_timer_msec(bm->master, mevpn_replay_again, NULL, mevpn.replay_again_ms,
+				     &mevpn.t_replay_again);
+		return;
+	}
 	mevpn_request_all();
 }
 
