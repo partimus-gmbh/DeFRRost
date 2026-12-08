@@ -53,6 +53,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import retry
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.ospfd]
 
@@ -393,12 +394,32 @@ def test_bgp_aigp_metric_zero():
     r6 = tgen.gears["r6"]
     r7 = tgen.gears["r7"]
 
-    r7.vtysh_cmd(
-        """
-    configure terminal
-        route-map rmap permit 20
-            set aigp-metric 0
-    """
+    edit_ok(
+        r7,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "rmap",
+                        "entry": [
+                            {
+                                "sequence": 20,
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:aigp-metric",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:aigp-metric": "0"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     result = check_aigp_metric(r6, "10.0.0.72/32", 0)
@@ -414,12 +435,10 @@ def test_bgp_aigp_no_set_metric():
     r6 = tgen.gears["r6"]
     r7 = tgen.gears["r7"]
 
-    r7.vtysh_cmd(
-        """
-    configure terminal
-        route-map rmap permit 20
-            no set aigp-metric
-    """
+    edit_ok(
+        r7,
+        "delete",
+        "/frr-route-map:lib/route-map[name='rmap']/entry[sequence='20']/set-action[action='frr-bgp-route-map:aigp-metric']",
     )
 
     result = check_aigp_metric(r6, "10.0.0.72/32", None)
@@ -435,12 +454,32 @@ def test_bgp_aigp_outbound_route_map():
     r4 = tgen.gears["r4"]
     r6 = tgen.gears["r6"]
 
-    r6.vtysh_cmd(
-        """
-    configure terminal
-        route-map set-nexthop permit 10
-            set aigp-metric 100
-    """
+    edit_ok(
+        r6,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "set-nexthop",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:aigp-metric",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:aigp-metric": "100"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     result = check_aigp_metric(r4, "10.0.0.71/32", 100)

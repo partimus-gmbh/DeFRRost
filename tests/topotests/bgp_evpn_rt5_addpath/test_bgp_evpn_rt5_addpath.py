@@ -57,6 +57,7 @@ from lib import topotest
 from lib.topogen import TopoRouter, Topogen, get_topogen
 from lib.topolog import logger
 from lib.topotest import json_cmp_result
+from lib.mgmt_edit import edit_ok, edits_ok
 
 
 def setup_module(mod):
@@ -723,16 +724,42 @@ def test_bgp_evpn_rt5_addpath_route_map():
 
     logger.info("Adding drop route-map")
     r1: TopoRouter = tgen.gears["r1"]
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "drop-c2",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "deny",
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-bgp-route-map:ipv4-nexthop",
+                                        "rmap-match-condition": {
+                                            "frr-bgp-route-map:ipv4-address": "10.0.0.2"
+                                        },
+                                    }
+                                ],
+                            },
+                            {"sequence": 20, "action": "permit"},
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     r1.vtysh_cmd(
         """
         conf
-        route-map drop-c2 deny 10
-         match ip next-hop address 10.0.0.2
-        route-map drop-c2 permit 20
         router bgp 64001 vrf vrf100
-         address-family l2vpn evpn
-          advertise ipv4 unicast gateway-ip route-map drop-c2
-    """
+        address-family l2vpn evpn
+        advertise ipv4 unicast gateway-ip route-map drop-c2
+        """
     )
 
     logger.info("Check IPv4 routes on R1")
@@ -791,18 +818,55 @@ def test_bgp_evpn_rt5_addpath_route_map():
     assert result is None, "Path through C2 should be un-imported in R2"
 
     logger.info("Changing for a preference update route-map")
+    edits_ok(
+        r1,
+        [
+            ("delete", "/frr-route-map:lib/route-map[name='drop-c2']", None),
+            (
+                "merge",
+                "/frr-route-map:lib",
+                {
+                    "frr-route-map:lib": {
+                        "route-map": [
+                            {
+                                "name": "set-pref",
+                                "entry": [
+                                    {
+                                        "sequence": 10,
+                                        "action": "permit",
+                                        "match-condition": [
+                                            {
+                                                "condition": "frr-bgp-route-map:ipv4-nexthop",
+                                                "rmap-match-condition": {
+                                                    "frr-bgp-route-map:ipv4-address": "10.0.0.0"
+                                                },
+                                            }
+                                        ],
+                                        "set-action": [
+                                            {
+                                                "action": "frr-bgp-route-map:set-local-preference",
+                                                "rmap-set-action": {
+                                                    "frr-bgp-route-map:local-pref": "50"
+                                                },
+                                            }
+                                        ],
+                                    },
+                                    {"sequence": 20, "action": "permit"},
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
+    )
     r1.vtysh_cmd(
         """
         conf
-        no route-map drop-c2
-        route-map set-pref permit 10
-         match ip next-hop address 10.0.0.0
-         set local-pref 50
-        route-map set-pref permit 20
         router bgp 64001 vrf vrf100
-         address-family l2vpn evpn
-          advertise ipv4 unicast gateway-ip route-map set-pref
-    """
+        address-family l2vpn evpn
+        advertise ipv4 unicast gateway-ip route-map set-pref
+        """
     )
 
     logger.info("Check IPv4 routes on R1")
@@ -974,14 +1038,14 @@ def test_bgp_evpn_rt5_addpath_route_map():
     )
 
     logger.info("Cleaning up")
+    edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='set-pref']")
     r1.vtysh_cmd(
         """
         conf
-        no route-map set-pref
         router bgp 64001 vrf vrf100
-         address-family l2vpn evpn
-          advertise ipv4 unicast gateway-ip
-    """
+        address-family l2vpn evpn
+        advertise ipv4 unicast gateway-ip
+        """
     )
     _ensure_baseline(tgen)
 
@@ -1232,15 +1296,41 @@ def test_bgp_evpn_rt5_addpath_disable_addpath_rx():
     # 2. ensure an actually bestpath wins
     logger.info("Make path through C2 the preferred one")
     r1: TopoRouter = tgen.gears["r1"]
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "set-pref",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:set-local-preference",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:local-pref": "200"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     r1.vtysh_cmd(
         """
         conf
-        route-map set-pref permit 10
-         set local-pref 200
         router bgp 64001 vrf vrf100
-         address-family ipv4 unicast
-          neighbor 10.0.0.2 route-map set-pref in
-    """
+        address-family ipv4 unicast
+        neighbor 10.0.0.2 route-map set-pref in
+        """
     )
 
     logger.info("Check IPv4 routes on R1")
@@ -1301,14 +1391,14 @@ def test_bgp_evpn_rt5_addpath_disable_addpath_rx():
     assert result is None, "Path through C2 should be the only one left"
 
     logger.info("Cleaning up...")
+    edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='set-pref']")
     r1.vtysh_cmd(
         """
         conf
-        no route-map set-pref
         router bgp 64001 vrf vrf100
-         address-family ipv4 unicast
-          no neighbor 10.0.0.2 route-map set-pref in
-    """
+        address-family ipv4 unicast
+        no neighbor 10.0.0.2 route-map set-pref in
+        """
     )
     r2.vtysh_cmd(
         """
@@ -1366,23 +1456,74 @@ def test_bgp_evpn_rt5_addpath_tx_bestpath():
     assert result is None, "Only one path should be transmitted"
 
     logger.info("Prepending fake AS, and skewing paths")
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "prepend-as-65001",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:as-path-prepend",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:prepend-as-path": "65001"
+                                        },
+                                    },
+                                    {
+                                        "action": "frr-bgp-route-map:set-local-preference",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:local-pref": "100"
+                                        },
+                                    },
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "name": "prepend-as-65002",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:as-path-prepend",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:prepend-as-path": "65002"
+                                        },
+                                    },
+                                    {
+                                        "action": "frr-bgp-route-map:set-local-preference",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:local-pref": "50"
+                                        },
+                                    },
+                                ],
+                            }
+                        ],
+                    },
+                ]
+            }
+        },
+    )
     r1.vtysh_cmd(
         """
         conf
-        route-map prepend-as-65001 permit 10
-         set as-path prepend 65001
-         set local-pref 100
-        route-map prepend-as-65002 permit 10
-         set as-path prepend 65002
-         set local-pref 50
         router bgp 64001
-         address-family l2vpn evpn
-          neighbor 10.0.0.9 addpath-tx-bestpath-per-AS
+        address-family l2vpn evpn
+        neighbor 10.0.0.9 addpath-tx-bestpath-per-AS
         router bgp 64001 vrf vrf100
-         address-family ipv4 unicast
-          neighbor 10.0.0.0 route-map prepend-as-65001 in
-          neighbor 10.0.0.2 route-map prepend-as-65002 in
-    """
+        address-family ipv4 unicast
+        neighbor 10.0.0.0 route-map prepend-as-65001 in
+        neighbor 10.0.0.2 route-map prepend-as-65002 in
+        """
     )
 
     logger.info("Check IPv4 routes on R1")
@@ -1441,18 +1582,23 @@ def test_bgp_evpn_rt5_addpath_tx_bestpath():
     ), "Both paths have different neighboring AS, both should be sent"
 
     logger.info("Cleaning up")
+    edits_ok(
+        r1,
+        [
+            ("delete", "/frr-route-map:lib/route-map[name='prepend-as-65002']", None),
+            ("delete", "/frr-route-map:lib/route-map[name='prepend-as-65001']", None),
+        ],
+    )
     r1.vtysh_cmd(
         """
         conf
         router bgp 64001 vrf vrf100
-         address-family ipv4 unicast
-          no neighbor 10.0.0.0 route-map prepend-as-65001 in
-          no neighbor 10.0.0.2 route-map prepend-as-65002 in
-        no route-map prepend-as-65001
-        no route-map prepend-as-65002
+        address-family ipv4 unicast
+        no neighbor 10.0.0.0 route-map prepend-as-65001 in
+        no neighbor 10.0.0.2 route-map prepend-as-65002 in
         router bgp 64001
-         address-family l2vpn evpn
-          neighbor 10.0.0.9 addpath-tx-all-paths
-    """
+        address-family l2vpn evpn
+        neighbor 10.0.0.9 addpath-tx-all-paths
+        """
     )
     _ensure_baseline(tgen)
