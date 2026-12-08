@@ -524,6 +524,17 @@ static void be_adapter_handle_subscribe(struct mgmt_msg_subscribe *msg, size_t m
 		goto done;
 	}
 
+	/*
+	 * Every configuration path names a module: a client that names none
+	 * (one older than the module list) would register and be sent nothing.
+	 */
+	if (!msg->nmodules) {
+		_log_err("Backend '%s' names no YANG modules, it could take no configuration: disconnecting",
+			 s[i]);
+		msg_conn_disconnect(adapter->conn, false);
+		goto done;
+	}
+
 	new_name = s[i++];
 	_dbg("\"%s\" now known as \"%s\"", adapter->name, new_name);
 	darr_in_strdup(adapter->name, new_name);
