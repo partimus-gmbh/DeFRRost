@@ -2101,6 +2101,114 @@ static void tenant_cases(void)
 										"\"interface-neighbor\":[" TENANT_IFACE(
 											"eth2") "]")));
 }
+
+/*
+ * The service domain of a session: a session leaf a member inherits from
+ * its peer-group, at most one, and only in the base instance.
+ */
+
+#define DOMAIN_DC "{\"name\":\"dc\",\"transport\":{\"vxlan\":{}}}"
+/* The base instance (AS 65001) with body and the domain dc. */
+#define DOMAIN_TREE(body)                                                                         \
+	"{\"frr-bgp:bgp\":{\"autonomous-system\":65001" body "},"                                 \
+	"\"frr-services:services\":{\"domain\":[" DOMAIN_DC "]}}"
+/* The same with the tenant t1, whose BGP is body. */
+#define DOMAIN_TENANT_TREE(body)                                                                  \
+	"{\"frr-bgp:bgp\":{\"autonomous-system\":65001},"                                         \
+	"\"frr-services:services\":{\"domain\":[" DOMAIN_DC "],"                                  \
+	"\"l3vpn\":[" TENANT_L3VPN("t1", body) "]}}"
+#define DOMAIN_GROUP                                                                              \
+	"\"peer-group\":[{\"name\":\"G\",\"remote-as\":\"external\",\"domain\":[\"dc\"]}]"
+#define DOMAIN_MEMBER "{\"address\":\"192.0.2.2\",\"peer-group\":\"G\"}"
+#define DOMAIN_OWN    NEIGHBOR_REMOTE ",\"domain\":[\"dc\"]}"
+
+/* The rules refuse the tree of json for the domain of an instance other than the base. */
+static void domain_refused(const char *name, const char *json, const char *path)
+{
+	char errmsg[1024];
+	bool ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_ERR_VALIDATION &&
+		  strstr(errmsg, path) && strstr(errmsg, BGP_MODEL_DOMAIN_BASE_ONLY);
+
+	if (!ok)
+		printf("got '%s' where '%s...: %s' was due\n", errmsg, path,
+		       BGP_MODEL_DOMAIN_BASE_ONLY);
+	check(name, ok);
+}
+
+/* libyang refuses the tree of json with a text that holds want. */
+static void schema_refused(const char *name, const char *json, const char *want)
+{
+	struct lyd_node *dnode = NULL;
+	const char *why;
+	bool ok;
+
+	ok = lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_STRICT,
+				LYD_VALIDATE_NO_STATE, &dnode) != LY_SUCCESS;
+	why = ly_last_errmsg();
+	ok = ok && why && strstr(why, want);
+	if (!ok)
+		printf("got '%s' where a refusal with '%s' was due\n", why ? why : "", want);
+	lyd_free_all(dnode);
+	check(name, ok);
+}
+
+static void domain_cases(void)
+{
+	struct lyd_node *tree;
+	struct bgp_model_layers member, own, alone;
+	const struct lyd_node *from;
+	char items[64];
+
+	accepted("domain: a neighbor's own in the base instance",
+		 DOMAIN_TREE(",\"neighbor\":[" DOMAIN_OWN "]"));
+	accepted("domain: a peer-group's and its member's in the base instance",
+		 DOMAIN_TREE("," DOMAIN_GROUP ",\"neighbor\":[" DOMAIN_MEMBER "]"));
+	accepted("domain: an interface neighbor's own in the base instance",
+		 DOMAIN_TREE(",\"interface-neighbor\":[{\"interface\":\"eth0\","
+			     "\"remote-as\":\"external\",\"domain\":[\"dc\"]}]"));
+
+	tree = tree_of(DOMAIN_TREE("," DOMAIN_GROUP ",\"neighbor\":[" DOMAIN_MEMBER
+				   ",{\"address\":\"192.0.2.3\",\"peer-group\":\"G\","
+				   "\"domain\":[\"dc\"]},"
+				   "{\"address\":\"192.0.2.4\",\"remote-as\":65004}]"));
+	layers_of_entry(tree, NEIGHBOR("192.0.2.2"), &member);
+	layers_of_entry(tree, NEIGHBOR("192.0.2.3"), &own);
+	layers_of_entry(tree, NEIGHBOR("192.0.2.4"), &alone);
+	from = bgp_model_inherited(&member, "domain");
+	items_of(from, "domain", items, sizeof(items));
+	check("domain: a member that writes none has its peer-group's",
+	      from && from == member.group && !strcmp(items, "dc"));
+	from = bgp_model_inherited(&own, "domain");
+	items_of(from, "domain", items, sizeof(items));
+	check("domain: a member's own", from && from == own.own && !strcmp(items, "dc"));
+	check("domain: none where no layer writes it", !bgp_model_inherited(&alone, "domain"));
+	lyd_free_all(tree);
+
+	schema_refused("domain: a second entry",
+		       "{\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"neighbor\":[" NEIGHBOR_REMOTE
+		       ",\"domain\":[\"dc\",\"dc2\"]}]},"
+		       "\"frr-services:services\":{\"domain\":[" DOMAIN_DC ","
+		       "{\"name\":\"dc2\",\"transport\":{\"vxlan\":{}}}]}}",
+		       "Too many \"domain\" instances");
+
+	domain_refused("domain: a neighbor of a view",
+		       DOMAIN_TREE("," VIEW1("\"neighbor\":[" DOMAIN_OWN "]")),
+		       "/frr-bgp:bgp/view[name='v1']/neighbor[address='192.0.2.2']/domain");
+	domain_refused("domain: a peer-group of a view", DOMAIN_TREE("," VIEW1(DOMAIN_GROUP)),
+		       "/frr-bgp:bgp/view[name='v1']/peer-group[name='G']/domain");
+	domain_refused("domain: a neighbor of a tenant",
+		       DOMAIN_TENANT_TREE("\"neighbor\":[" DOMAIN_OWN "]"),
+		       TENANT_PATH "neighbor[address='192.0.2.2']/domain");
+	domain_refused("domain: a peer-group of a tenant", DOMAIN_TENANT_TREE(DOMAIN_GROUP),
+		       TENANT_PATH "peer-group[name='G']/domain");
+	domain_refused("domain: an interface neighbor of a tenant",
+		       DOMAIN_TENANT_TREE("\"interface-neighbor\":[{\"interface\":\"eth0\","
+					  "\"remote-as\":\"external\",\"domain\":[\"dc\"]}]"),
+		       TENANT_PATH "interface-neighbor[interface='eth0']/domain");
+	accepted("domain: a view's neighbors without it",
+		 DOMAIN_TREE("," VIEW1("\"neighbor\":[" NEIGHBOR_REMOTE "}]")));
+}
+
 /*
  * The session side of a neighbor's families: the units
  * prefix-limit/ and addpath/send, the rules on values and on trees
@@ -2342,6 +2450,7 @@ int main(int argc, char **argv)
 	family_view_cases();
 	labeled_unicast_cases();
 	tenant_cases();
+	domain_cases();
 	family_session_resolver_cases();
 	family_session_value_cases();
 	family_session_walk_cases();
