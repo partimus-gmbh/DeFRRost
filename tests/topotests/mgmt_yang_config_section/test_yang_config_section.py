@@ -27,6 +27,7 @@ section too.
 
 import json
 import os
+import time
 
 import pytest
 from lib import topotest
@@ -186,6 +187,38 @@ def check_text_config(node):
 def expect(fn, *args):
     _, result = topotest.run_and_expect(lambda: fn(*args), None, count=30, wait=1)
     assert result is None, result
+
+
+def start_held(node, script, args, out="/dev/null"):
+    """Start python3 script with args in a session of its own in node and
+    hold it (claim_process()): what stop_held() stops is this process, not
+    one that took its number later. setsid of a background job does not
+    fork, so $! is the script's own process, but it runs the script only
+    once bash and then setsid have exec'd: the claim, which asks for the
+    script at python3's script position, is tried until then. Only that
+    script, a file of its own, passes it, whatever runs under the number."""
+    pid = node.cmd_raises(
+        "setsid python3 %s %s < /dev/null > %s 2>&1 & echo $!" % (script, args, out)
+    ).strip()
+    name = os.path.basename(script)
+    end = time.monotonic() + 5
+    while True:
+        proc = node.claim_process(pid, name)
+        if proc is not None or time.monotonic() > end:
+            break
+        time.sleep(0.05)
+    assert proc is not None, "%s does not run (pid %r): %s" % (
+        script,
+        pid,
+        node.cmd("cat %s" % out) if out != "/dev/null" else "no output kept",
+    )
+    return proc
+
+
+def stop_held(node, proc):
+    "Stop a process of start_held(), if any and if it still runs."
+    if proc is not None:
+        node.signal_process(proc, "TERM")
 
 
 def restart(tgen):
@@ -824,12 +857,12 @@ def test_section_delivery_lost(tgen):
     assert len(section) > 2 * 3000
     write_daemon_file(r1, path, with_section("!", section))
     script = topotest.get_file(FAKE_MGMTD)
+    fake = None
     try:
         for mode in ("chunk", "load"):
             r1.cmd("rm -rf %s %s.yang-rejected; mkdir -p %s" % (sockdir, path, sockdir))
-            r1.cmd_raises(
-                "setsid python3 %s %s/mgmtd.vty %s %s/log < /dev/null > /dev/null 2>&1 &"
-                % (script, sockdir, mode, sockdir)
+            fake = start_held(
+                r1, script, "%s/mgmtd.vty %s %s/log" % (sockdir, mode, sockdir)
             )
             wait = (
                 "for i in $(seq 50); do [ -S %s/mgmtd.vty ] && break; sleep 0.1; done"
@@ -839,7 +872,8 @@ def test_section_delivery_lost(tgen):
                 "timeout 60 vtysh --vty_socket %s -f %s" % (sockdir, path), warn=False
             )
             log = r1.cmd("cat %s/log" % sockdir)
-            r1.cmd("pkill -f '%s %s/mgmtd.vty'" % (script, sockdir))
+            stop_held(r1, fake)
+            fake = None
             assert "XFRR_yang_section_data" in log, (mode, log, out + err)
             assert status != 0, (mode, out + err, log)
             kept = r1.cmd("cat %s.yang-rejected" % path)
@@ -847,6 +881,7 @@ def test_section_delivery_lost(tgen):
             if mode == "load":
                 assert "unknown" in out + err, out + err
     finally:
+        stop_held(r1, fake)
         os.unlink(script)
         r1.cmd("rm -rf %s %s %s.yang-rejected" % (sockdir, path, path))
 
@@ -932,10 +967,13 @@ def test_section_load_not_retried(tgen):
     write_daemon_file(r1, path, "!\n" + REPLACE_DIVIDER + "\n" + section)
     script = topotest.get_file(RELAY_MGMTD)
     r1.cmd("rm -rf %s %s.yang-rejected; mkdir -p %s" % (sockdir, path, sockdir))
+    relay = None
     try:
-        r1.cmd_raises(
-            "setsid python3 %s %s/mgmtd.vty /var/run/frr/mgmtd.vty %d %s/log"
-            " < /dev/null > /dev/null 2>&1 &" % (script, sockdir, chunks, sockdir)
+        relay = start_held(
+            r1,
+            script,
+            "%s/mgmtd.vty /var/run/frr/mgmtd.vty %d %s/log"
+            % (sockdir, chunks, sockdir),
         )
         r1.cmd(
             "for i in $(seq 50); do [ -S %s/mgmtd.vty ] && break; sleep 0.1; done"
@@ -956,7 +994,7 @@ def test_section_load_not_retried(tgen):
         kept = r1.cmd("cat %s.yang-rejected" % path)
         assert kept == REPLACE_DIVIDER + "\n" + section, (kept[:200], out + err)
     finally:
-        r1.cmd("pkill -f '%s %s/mgmtd.vty'" % (script, sockdir))
+        stop_held(r1, relay)
         os.unlink(script)
         r1.cmd("rm -rf %s %s %s.yang-rejected" % (sockdir, path, path))
         if {MODULE: services(r1)} != EXPECTED:
@@ -1225,13 +1263,16 @@ def test_mgmtd_own_file_read_error(tgen):
     text = text_part(r1)
     script = topotest.get_file(INJECT)
     log = os.path.join(r1.gearlogdir, "mgmtd.log")
+    inject = None
     try:
         write_daemon_file(r1, CONF, text + "\n")
         a, b = read_error_parts("!", "object")
         put_parts(r1, a, b)
-        r1.cmd_raises(
-            "setsid python3 %s %s wait /tmp/part-a /tmp/part-b"
-            " < /dev/null > /tmp/inject.log 2>&1 &" % (script, MGMTD_CONF)
+        inject = start_held(
+            r1,
+            script,
+            "%s wait /tmp/part-a /tmp/part-b" % MGMTD_CONF,
+            "/tmp/inject.log",
         )
         r1.cmd(
             "for i in $(seq 50); do [ -p %s ] && break; sleep 0.1; done" % MGMTD_CONF
@@ -1242,8 +1283,8 @@ def test_mgmtd_own_file_read_error(tgen):
         after = r1.cmd("grep -c 'Could not read the YANG section' %s" % log)
         assert int(after or 0) > int(before or 0), r1.cmd("cat /tmp/inject.log")
     finally:
+        stop_held(r1, inject)
         os.unlink(script)
-        r1.cmd("pkill -f '%s %s'" % (script, MGMTD_CONF))
         r1.cmd(
             "rm -f %s %s.yang-rejected /tmp/part-a /tmp/part-b"
             % (MGMTD_CONF, MGMTD_CONF)
@@ -1262,11 +1303,14 @@ def test_mgmtd_own_file_text_read_error(tgen):
     script = topotest.get_file(INJECT)
     message = "Could not read the configuration file"
     log = os.path.join(r1.gearlogdir, "mgmtd.log")
+    inject = None
     try:
         put_parts(r1, "!", "\n")
-        r1.cmd_raises(
-            "setsid python3 %s %s wait /tmp/part-a /tmp/part-b"
-            " < /dev/null > /tmp/inject.log 2>&1 &" % (script, MGMTD_CONF)
+        inject = start_held(
+            r1,
+            script,
+            "%s wait /tmp/part-a /tmp/part-b" % MGMTD_CONF,
+            "/tmp/inject.log",
         )
         r1.cmd(
             "for i in $(seq 50); do [ -p %s ] && break; sleep 0.1; done" % MGMTD_CONF
@@ -1277,8 +1321,8 @@ def test_mgmtd_own_file_text_read_error(tgen):
         assert int(after or 0) == int(before or 0) + 1, r1.cmd("cat /tmp/inject.log")
         assert {MODULE: services(r1)} == EXPECTED
     finally:
+        stop_held(r1, inject)
         os.unlink(script)
-        r1.cmd("pkill -f '%s %s'" % (script, MGMTD_CONF))
         r1.cmd(
             "rm -f %s %s.yang-rejected /tmp/part-a /tmp/part-b"
             % (MGMTD_CONF, MGMTD_CONF)
@@ -1926,15 +1970,12 @@ def test_section_without_mgmtd(tgen):
     section = json.dumps(T20, indent=2) + "\n"
     path = "/tmp/no-mgmtd.conf"
     write_daemon_file(r1, path, with_section(text_part(r1), section))
-    pid = r1.cmd_raises("cat /var/run/frr/mgmtd.pid").strip()
+    mgmtd = r1.claim_locked_pidfile("/var/run/frr/mgmtd.pid")
+    assert mgmtd is not None, "mgmtd does not run"
     try:
-        r1.cmd_raises("kill %s" % pid)
-
-        def alive():
-            # a zombie is gone too
-            return r1.cmd("ps -o stat= -p %s" % pid).strip()[:1] not in ("", "Z")
-
-        _, running = topotest.run_and_expect(alive, False, count=30, wait=1)
+        assert mgmtd.signal("TERM"), "mgmtd ended before it was stopped"
+        # a zombie has exited too
+        _, running = topotest.run_and_expect(mgmtd.running, False, count=30, wait=1)
         assert not running, "mgmtd still runs"
         for args in ("-f", "--no-fork -f"):
             r1.cmd("rm -f %s.yang-rejected" % path)
@@ -1944,6 +1985,7 @@ def test_section_without_mgmtd(tgen):
             kept = r1.cmd_raises("cat %s.yang-rejected" % path)
             assert kept == DIVIDER + "\n" + section, kept
     finally:
+        mgmtd.close()
         restart(tgen)
     assert {MODULE: services(r1)} == EXPECTED
 
