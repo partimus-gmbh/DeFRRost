@@ -9,9 +9,15 @@ and bgpd in model mode; r2 (classic) shares 192.0.2.0/24 with it, r3
 (classic) shares 198.51.100.0/24 with its VRF blue, the VRF of l3vpn blue.
 Neither instance has a configured neighbor: only the range makes their
 listener, and its removal ends the session.
+
+The TCP MD5 key of a prefix on the listener the view and the default
+instance share stays while an owner wants it: a range with a password moved
+from the view to the default instance in one commit, a configured neighbor
+removed beside a range of its one address.
 """
 
 import os
+import re
 import sys
 
 import pytest
@@ -26,6 +32,7 @@ from dynamic_lib import (
     MODULE,
     R1,
     UNCONFIGURED,
+    established,
     backend,
     classic,
     commit,
@@ -37,7 +44,7 @@ from dynamic_lib import (
     told_down,
     wait_for,
 )
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_ok
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
@@ -89,6 +96,20 @@ def dynamic_in(router, command, address):
     return check
 
 
+def no_listener(router, name):
+    "A check: router has no BGP listener of the instance name."
+
+    def check():
+        out = router.vtysh_cmd("show bgp listeners")
+        if not out.startswith("Name"):
+            return "%s: no listener table: %s" % (router.name, out)
+        if re.search(r"^%s\s" % re.escape(name), out, re.M):
+            return "%s still listens for %s:\n%s" % (router.name, name, out)
+        return None
+
+    return check
+
+
 def test_the_configuration_loads(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -121,6 +142,73 @@ def test_a_range_of_a_view(tgen):
     before = session(r2, R1)
     edit_ok(r1, "remove", VIEW + "/dynamic-neighbors")
     wait_for(told_down(r2, R1, before, UNCONFIGURED), "r2 after the view's range went")
+
+
+def test_a_range_with_a_password_moved_from_the_view_keeps_its_key(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    commit(
+        r1,
+        {
+            "group": [group("D", 65002, **{"tcp-md5-password": "move-secret"})],
+            "view": [
+                {
+                    "name": "v1",
+                    "group": [
+                        group("G", "external", **{"tcp-md5-password": "move-secret"})
+                    ],
+                    "dynamic-neighbors": {
+                        "range": [{"prefix": "192.0.2.2/32", "group": "G"}]
+                    },
+                }
+            ],
+        },
+    )
+    classic(r2, "router bgp 65002\n neighbor %s password move-secret\n" % R1)
+    wait_for(
+        dynamic_in(r1, "show bgp view v1 ipv4 unicast summary json", R2),
+        "r2 as a dynamic neighbor of the view with the key",
+    )
+    edits_ok(
+        r1,
+        [
+            ("remove", VIEW + "/dynamic-neighbors", None),
+            ("merge", BGP, {MODULE: ranges(("192.0.2.2/32", "D"))}),
+        ],
+    )
+    classic(r2, "router bgp 65002\n neighbor %s remote-as 65001\n" % R1)
+    wait_for(
+        dynamic_in(r1, "show bgp ipv4 unicast summary json", R2),
+        "r2 as a dynamic neighbor of the default instance with the key",
+    )
+
+
+def test_a_configured_neighbor_removed_beside_its_range_keeps_the_key(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    commit(
+        r1,
+        {
+            "neighbor": [
+                {
+                    "address": R2,
+                    "remote-as": 65002,
+                    "tcp-md5-password": "move-secret",
+                    "transport": {"passive-mode": True},
+                }
+            ]
+        },
+    )
+    wait_for(established(r1, R2), "r2 as a configured neighbor with the key")
+    edit_ok(r1, "remove", BGP + "/neighbor[address='%s']" % R2)
+    wait_for(
+        dynamic_in(r1, "show bgp ipv4 unicast summary json", R2),
+        "r2 back as a dynamic neighbor with the key",
+    )
+    edits_ok(r1, [("remove", BGP + "/dynamic-neighbors", None)])
+    classic(r2, "router bgp 65002\n no neighbor %s\n" % R1)
 
 
 def test_a_range_of_a_tenant(tgen):
@@ -162,4 +250,5 @@ def test_a_range_of_a_tenant(tgen):
     wait_for(
         told_down(r3, R1_BLUE, before, UNCONFIGURED), "r3 after the tenant's range went"
     )
+    wait_for(no_listener(r1, "blue"), "the tenant's listener after its range went")
     assert BGP
