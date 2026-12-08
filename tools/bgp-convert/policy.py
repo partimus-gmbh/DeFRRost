@@ -1,0 +1,392 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+"""
+The policy objects of a router: route-maps, prefix-lists, access-lists and
+the lists of BGP (as-path, community and large-community lists), read from
+the text of its daemon files and written as the modules mgmtd holds them
+in: frr-route-map with its augments, frr-filter and frr-bgp-policy.
+
+An object is its kind and key and the model data of its lines. The same
+object in several files is one object when the data is equal. The daemons
+that take policy from mgmtd lose its text, the others keep it.
+"""
+
+import ipaddress
+import re
+
+# The daemons that take route-maps and lists from mgmtd: zebra, ripd,
+# ripngd and ospfd are its backends for these modules, bgpd in model mode
+# too, and mgmtd reads zebra.conf as its own file. Every other daemon reads
+# its policy text with an in-process route-map CLI.
+FROM_MGMTD = {"mgmtd", "zebra", "ripd", "ripngd", "ospfd", "bgpd"}
+
+RMAP = "frr-route-map:lib"
+FILTER = "frr-filter:lib"
+BGP_POLICY = "frr-bgp-policy:bgp-policy"
+
+UNMAPPED = "a policy line the converter does not map yet"
+DIFFERS = "%s %s is defined differently in %s and %s"
+UNDEFINED = (
+    "names %s %s that the router does not define "
+    "(classic denies the routes, the model refuses the reference)"
+)
+
+_SEQ = r"(?: seq (\d+))?"
+_ACT = r"(permit|deny)"
+
+
+class Obj:
+    def __init__(self, kind, key, data, path, lineno):
+        self.kind = kind
+        self.key = key
+        self.data = data
+        self.path = path
+        self.lineno = lineno
+        self.refs = []  # (kind, key) a clause names
+
+
+class Read:
+    """The policy of one file: objects by (kind, key), the line numbers they
+    took, and the refused lines."""
+
+    def __init__(self, path):
+        self.path = path
+        self.objects = {}
+        self.lines = set()
+        self.refusals = []  # (lineno, text, reason)
+
+    def _obj(self, kind, key, lineno, make):
+        obj = self.objects.get((kind, key))
+        if obj is None:
+            obj = self.objects[(kind, key)] = Obj(kind, key, make(), self.path, lineno)
+        return obj
+
+
+def _entries(obj):
+    return obj.data.setdefault("entry", [])
+
+
+def _next_seq(obj, step=5):
+    return max([e["sequence"] for e in _entries(obj)] + [0]) + step
+
+
+def _cond(name, value):
+    return {"condition": name, "rmap-match-condition": value}
+
+
+def _set(name, value):
+    return {"action": name, "rmap-set-action": value}
+
+
+def _community_string(words):
+    additive = "additive" in words
+    words = [w for w in words if w != "additive"]
+    return " ".join(words + (["additive"] if additive else []))
+
+
+# The clauses of a route-map entry: pattern -> (match-condition or
+# set-action, the list it names or None).
+CLAUSES = [
+    (
+        r"match interface (\S+)",
+        lambda m: (_cond("frr-route-map:interface", {"interface": m[1]}), None),
+    ),
+    (
+        r"match (ip|ipv6) address prefix-list (\S+)",
+        lambda m: (
+            _cond(
+                "frr-route-map:%s-prefix-list" % _af(m[1]),
+                {"list-name": m[2]},
+            ),
+            ("prefix-list", (_af(m[1]), m[2])),
+        ),
+    ),
+    (
+        r"match (ip|ipv6) address (\S+)",
+        lambda m: (
+            _cond(
+                "frr-route-map:%s-address-list" % _af(m[1]),
+                {"list-name": m[2]},
+            ),
+            ("access-list", (_af(m[1]), m[2])),
+        ),
+    ),
+    (
+        r"match community (\S+)",
+        lambda m: (
+            _cond(
+                "frr-bgp-route-map:match-community",
+                {"frr-bgp-route-map:comm-list": {"comm-list-name": m[1]}},
+            ),
+            ("community-list", m[1]),
+        ),
+    ),
+    (
+        r"set metric (\d+)",
+        lambda m: (_set("frr-route-map:set-metric", {"value": int(m[1])}), None),
+    ),
+    (
+        r"set local-preference (\d+)",
+        lambda m: (
+            _set(
+                "frr-bgp-route-map:set-local-preference",
+                {"frr-bgp-route-map:local-pref": m[1]},
+            ),
+            None,
+        ),
+    ),
+    (
+        r"set community ((?:\d+:\d+ ?|additive ?)+)",
+        lambda m: (
+            _set(
+                "frr-bgp-route-map:set-community",
+                {"frr-bgp-route-map:community-string": _community_string(m[1].split())},
+            ),
+            None,
+        ),
+    ),
+]
+
+
+def _af(word):
+    return "ipv4" if word == "ip" else "ipv6"
+
+
+def read(text, path):
+    """The policy objects of one file's text."""
+    res = Read(path)
+    entry = None  # the route-map entry whose lines follow
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        indented = raw[:1].isspace()
+        if entry is not None:
+            if line in ("exit", "!", "") or not (
+                indented or re.match(r"(match|set|call|on-match|description) ", line)
+            ):
+                entry = None
+                if line == "exit":
+                    res.lines.add(lineno)
+                    continue
+            else:
+                res.lines.add(lineno)
+                _clause(res, entry, lineno, line)
+                continue
+        try:
+            entry = _top(res, lineno, line)
+        except ValueError as err:
+            res.refusals.append((lineno, line, "%s: %s" % (UNMAPPED, err)))
+            res.lines.add(lineno)
+            entry = None
+    return res
+
+
+def _top(res, lineno, line):
+    """A top-level line: the route-map entry it opens, or None."""
+    m = re.fullmatch(r"route-map (\S+) %s (\d+)" % _ACT, line)
+    if m:
+        res.lines.add(lineno)
+        obj = res._obj("route-map", m[1], lineno, lambda: {"name": m[1]})
+        entry = {"sequence": int(m[3]), "action": m[2]}
+        _entries(obj).append(entry)
+        return (obj, entry)
+    if re.match(r"route-map ", line):
+        raise ValueError("a route-map line the converter does not know")
+    m = re.fullmatch(r"(ip|ipv6) prefix-list (\S+) (.*)", line)
+    if m:
+        res.lines.add(lineno)
+        _prefix_list(res, lineno, _af(m[1]), m[2], m[3])
+        return None
+    m = re.fullmatch(r"(?:(ipv6) )?access-list (\S+) (.*)", line)
+    if m:
+        res.lines.add(lineno)
+        _access_list(res, lineno, "ipv6" if m[1] else "ipv4", m[2], m[3])
+        return None
+    m = re.fullmatch(r"bgp as-path access-list (\S+)%s %s (.+)" % (_SEQ, _ACT), line)
+    if m:
+        res.lines.add(lineno)
+        obj = res._obj("as-path-list", m[1], lineno, lambda: {"name": m[1]})
+        seq = int(m[2]) if m[2] else _next_seq(obj)
+        _entries(obj).append({"sequence": seq, "action": m[3], "regex": m[4]})
+        return None
+    m = re.fullmatch(
+        r"bgp (community|large-community)-list (standard|expanded) (\S+)%s %s (.+)"
+        % (_SEQ, _ACT),
+        line,
+    )
+    if m:
+        res.lines.add(lineno)
+        _bgp_list(res, lineno, m)
+        return None
+    if re.match(r"bgp (as-path|community|large-community|extcommunity)", line):
+        res.lines.add(lineno)
+        raise ValueError("a BGP list line the converter does not know")
+    return None
+
+
+def _clause(res, entry, lineno, line):
+    obj, data = entry
+    m = re.fullmatch(r"description (.+)", line)
+    if m:
+        data["description"] = m[1]
+        return
+    m = re.fullmatch(r"call (\S+)", line)
+    if m:
+        data["call"] = m[1]
+        obj.refs.append(("route-map", m[1]))
+        return
+    m = re.fullmatch(r"on-match (next|goto (\d+))", line)
+    if m:
+        data["exit-policy"] = "goto" if m[2] else "next"
+        if m[2]:
+            data["goto-value"] = int(m[2])
+        return
+    for pattern, build in CLAUSES:
+        m = re.fullmatch(pattern, line)
+        if m:
+            node, ref = build(m)
+            key = "match-condition" if "condition" in node else "set-action"
+            data.setdefault(key, []).append(node)
+            if ref:
+                obj.refs.append(ref)
+            return
+    res.refusals.append((lineno, line, UNMAPPED))
+
+
+def _prefix_list(res, lineno, af, name, rest):
+    obj = res._obj(
+        "prefix-list", (af, name), lineno, lambda: {"type": af, "name": name}
+    )
+    m = re.fullmatch(r"description (.+)", rest)
+    if m:
+        obj.data["remark"] = m[1]
+        return
+    m = re.fullmatch(
+        r"(?:seq (\d+) )?%s (\S+)(?: ge (\d+))?(?: le (\d+))?" % _ACT, rest
+    )
+    if not m:
+        raise ValueError("a prefix-list line the converter does not know")
+    seq = int(m[1]) if m[1] else _next_seq(obj)
+    item = {"sequence": seq, "action": m[2]}
+    if m[3] == "any":
+        item["any"] = [None]
+    else:
+        net = ipaddress.ip_network(m[3], strict=False)
+        if "ipv%d" % net.version != af:
+            raise ValueError("a prefix of the other family")
+        item[af + "-prefix"] = str(net)
+        if m[4]:
+            item[af + "-prefix-length-greater-or-equal"] = int(m[4])
+        if m[5]:
+            item[af + "-prefix-length-lesser-or-equal"] = int(m[5])
+    _entries(obj).append(item)
+
+
+def _access_list(res, lineno, af, name, rest):
+    obj = res._obj(
+        "access-list", (af, name), lineno, lambda: {"type": af, "name": name}
+    )
+    m = re.fullmatch(r"remark (.+)", rest)
+    if m:
+        obj.data["remark"] = m[1]
+        return
+    m = re.fullmatch(r"(?:seq (\d+) )?%s (\S+)" % _ACT, rest)
+    if not m:
+        raise ValueError("an access-list line the converter does not know")
+    seq = int(m[1]) if m[1] else _next_seq(obj)
+    item = {"sequence": seq, "action": m[2]}
+    if m[3] == "any":
+        item["any"] = [None]
+    else:
+        item[af + "-prefix"] = str(ipaddress.ip_network(m[3], strict=False))
+    _entries(obj).append(item)
+
+
+def _bgp_list(res, lineno, m):
+    large = m[1] == "large-community"
+    kind = "large-community-list" if large else "community-list"
+    obj = res._obj(kind, m[3], lineno, lambda: {"name": m[3], "type": m[2]})
+    if obj.data["type"] != m[2]:
+        raise ValueError("standard and expanded under one name")
+    seq = int(m[4]) if m[4] else _next_seq(obj)
+    item = {"sequence": seq, "action": m[5]}
+    if m[2] == "expanded":
+        item["regex"] = m[6]
+    else:
+        values = []
+        for word in m[6].split():
+            parts = word.split(":")
+            if len(parts) != (3 if large else 2) or not all(p.isdigit() for p in parts):
+                raise ValueError("a community value the converter does not map")
+            values.append(
+                dict(
+                    zip(
+                        ("global-admin", "local-data-1", "local-data-2")
+                        if large
+                        else ("global-admin", "local-admin"),
+                        map(int, parts),
+                    )
+                )
+            )
+        item["large-community" if large else "community"] = values
+    _entries(obj).append(item)
+
+
+def collect(reads):
+    """One object per kind and key over the reads of a router's files:
+    (objects, refusals as (path, lineno, text, reason))."""
+    objects, refusals = {}, []
+    for res in reads:
+        for key, obj in res.objects.items():
+            first = objects.setdefault(key, obj)
+            if first is not obj and first.data != obj.data:
+                name = obj.key if isinstance(obj.key, str) else " ".join(obj.key)
+                refusals.append(
+                    (
+                        obj.path,
+                        obj.lineno,
+                        "",
+                        DIFFERS % (obj.kind, name, first.path, obj.path),
+                    )
+                )
+    return objects, refusals
+
+
+def unresolved(objects, maps):
+    """The references the model refuses: (kind, key) of every map in maps
+    and every list or map those maps name, that is not in objects."""
+    missing, seen, todo = [], set(), [("route-map", m) for m in maps]
+    while todo:
+        ref = todo.pop(0)
+        if ref in seen:
+            continue
+        seen.add(ref)
+        obj = objects.get(ref)
+        if obj is None:
+            missing.append(ref)
+        elif ref[0] == "route-map":
+            todo.extend(obj.refs)
+    return missing
+
+
+def modules(objects):
+    """The objects as the data of their modules."""
+    doc = {}
+    for (kind, _), obj in sorted(objects.items(), key=lambda i: str(i[0])):
+        data = dict(obj.data)
+        if "entry" in data:
+            data["entry"] = sorted(data["entry"], key=lambda e: e["sequence"])
+        if kind == "route-map":
+            doc.setdefault(RMAP, {}).setdefault("route-map", []).append(data)
+        elif kind in ("prefix-list", "access-list"):
+            doc.setdefault(FILTER, {}).setdefault(kind, []).append(data)
+        else:
+            doc.setdefault(BGP_POLICY, {}).setdefault(kind, []).append(data)
+    return doc
+
+
+def without_lines(text, lines):
+    """text without the lines numbered in lines."""
+    out = [raw for n, raw in enumerate(text.splitlines(), 1) if n not in lines]
+    return "\n".join(out) + "\n" if out else ""

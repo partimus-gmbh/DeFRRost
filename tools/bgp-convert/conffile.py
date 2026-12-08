@@ -10,16 +10,25 @@ section at the end of the file (lib/model_driven.h, "yang-config json").
 
 import classic
 import model
+import policy
 
 DIVIDER = "yang-config json"
 SECTION_NOTE = "!\n! BGP is the tree below (bgpd --model).\n!\n"
 
 
+INTEGRATED_POLICY = (
+    "policy in an integrated file: not converted yet "
+    "(vtysh sends its text to every daemon, a model bgpd refuses it)"
+)
+
+
 class FileResult:
     """One file read: the classic Result, the model document, and the text
-    the other daemons keep."""
+    the other daemons keep. With per_daemon, the file is bgpd's own: its
+    policy objects leave the text (policy holds them), else policy in a
+    file with BGP is refused."""
 
-    def __init__(self, path, text):
+    def __init__(self, path, text, per_daemon=False):
         self.path = path
         self.refusals = []
         self.doc = {}
@@ -33,9 +42,17 @@ class FileResult:
             return
         self.result = classic.read(text)
         self.refusals = list(self.result.refusals)
+        self.policy = policy.read(text, path)
+        if self.result.bgp_lines and not per_daemon:
+            if self.policy.objects or self.result.map_refs:
+                self.refusals.append((0, "", INTEGRATED_POLICY, False))
         if self.result.bgp_lines:
             self.doc = model.document(self.result)
-            self.kept_text = _kept_text(self.result.kept)
+            kept = self.result.kept
+            if per_daemon:
+                kept = [k for k in kept if k[0] not in self.policy.lines]
+                self.refusals += [r + (False,) for r in self.policy.refusals]
+            self.kept_text = _kept_text(kept)
 
     @property
     def has_bgp(self):
