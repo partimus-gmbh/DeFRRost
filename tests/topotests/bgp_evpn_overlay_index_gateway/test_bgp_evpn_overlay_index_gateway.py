@@ -77,6 +77,8 @@ HOSTS = ["host1", "host2"]
 PE_SUFFIX = {"PE1": "1", "PE2": "2"}
 HOST_SUFFIX = {"host1": "1", "host2": "2"}
 TRIGGERS = ["base", "no_rt5", "no_rt2"]
+# host1's instance of the default VRF: the BGP of l3vpn default
+BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
 # host1's networks, the routes PE1 advertises as type-5 routes
 HOST1_NETWORKS = {"ipv4-unicast": "100.0.0.21/32", "ipv6-unicast": "100::21/128"}
 
@@ -87,14 +89,12 @@ def host1_networks(present):
     for family, prefix in HOST1_NETWORKS.items():
         if present:
             networks = {"address-family": {family: {"network": [{"prefix": prefix}]}}}
-            edit_ok(h1, "merge", "/frr-bgp:bgp", {"frr-bgp:bgp": networks})
+            edit_ok(h1, "merge", BGP, {"frr-bgp:bgp": networks})
         else:
             edit_ok(
                 h1,
                 "remove",
-                "/frr-bgp:bgp/address-family/{}/network[prefix='{}']".format(
-                    family, prefix
-                ),
+                BGP + "/address-family/{}/network[prefix='{}']".format(family, prefix),
             )
 
 
