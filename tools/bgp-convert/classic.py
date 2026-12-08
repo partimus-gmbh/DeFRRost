@@ -18,6 +18,7 @@ replays that order and model.py later writes the outcome.
 """
 
 import ipaddress
+import json
 import re
 
 # The families of `address-family AFI [SAFI]` and of `bgp default FAMILY`.
@@ -59,6 +60,22 @@ SAFI_WORDS = [
 # redistribute, vpn-leaking, the networks of a VPN family.
 VIEW_REFUSED = {"redistribute", "import", "export", "rd", "rt", "label", "nexthop"}
 VIEW_REASON = "a view takes no redistribution and no VPN leaking or VPN networks"
+
+# The VPN leaking a model bgpd refuses at the commit (bgpd/bgp_model.h).
+LEAK_NO_RD = "VPN export without an RD (classic exports nothing, the model refuses it)"
+LEAK_NO_RT = (
+    "VPN export without a route target (classic exports nothing, the model refuses it)"
+)
+LEAK_NO_LABEL = (
+    "VPN export without a label (classic exports with implicit null, "
+    "the model has no form for it)"
+)
+LEAK_IMPORT_NO_RT = (
+    "VPN import without a route target (classic imports nothing, the model refuses it)"
+)
+LEAK_NO_BASE = "VPN leaking of a VRF without the base instance in the file"
+LEAK_SHARED_RD = "VPN export with an RD another instance exports with"
+LEAK_SHARED_LABEL = "VPN export with a label another instance exports with"
 
 # Families that only the base instance (and a view) has in the model.
 BASE_ONLY = {
@@ -1032,10 +1049,11 @@ class Reader:
         self.sink = False
         self.interface = None
         self.imports = []
+        self.leaks = []  # (lineno, text, instance, family, "import" or "export")
 
     # ------------------------------------------------------------- driving
 
-    def read(self, text):
+    def read(self, text, committed=True):
         for lineno, raw in enumerate(text.splitlines(), 1):
             self.feed(lineno, raw)
         for lineno, text, name in self.imports:
@@ -1046,7 +1064,41 @@ class Reader:
                     "import vrf of a VRF without a BGP instance in the file "
                     "(classic makes one, the model needs it written)",
                 )
+        if committed:
+            self._check_leaks()
         return self.res
+
+    def _check_leaks(self):
+        """Refuse the leaking a model bgpd refuses at the commit
+        (bgpd/bgp_model.h, the refusals of the leaking): the states classic
+        keeps without effect or with implicit null, a tenant without the
+        base instance, an RD or a manual label of two instances."""
+        rds, labels = {}, {}
+        for lineno, text, inst, family, way in self.leaks:
+            tree = inst.af.get(family, {}).get("vpn-leaking", {})
+            if not tree.get("import-from-vpn" if way == "import" else "export-to-vpn"):
+                continue
+            reasons = []
+            if inst.kind == "vrf" and ("base", None) not in self.res.instances:
+                reasons.append(LEAK_NO_BASE)
+            if way == "import" and not tree.get("import-route-target"):
+                reasons.append(LEAK_IMPORT_NO_RT)
+            if way == "export":
+                if "export-route-distinguisher" not in tree:
+                    reasons.append(LEAK_NO_RD)
+                else:
+                    rd = json.dumps(tree["export-route-distinguisher"], sort_keys=True)
+                    if rds.setdefault(rd, inst) is not inst:
+                        reasons.append(LEAK_SHARED_RD)
+                if not tree.get("export-route-target"):
+                    reasons.append(LEAK_NO_RT)
+                label = tree.get("export-label")
+                if label is None:
+                    reasons.append(LEAK_NO_LABEL)
+                elif label != "auto" and labels.setdefault(label, inst) is not inst:
+                    reasons.append(LEAK_SHARED_LABEL)
+            for reason in reasons:
+                self.res.refuse(lineno, text, reason)
 
     def feed(self, lineno, raw):
         text = raw.strip()
@@ -1482,6 +1534,7 @@ class Reader:
         tree = self._af_tree().setdefault("vpn-leaking", {})
         if text in ("import vpn", "export vpn"):
             tree["import-from-vpn" if words[0] == "import" else "export-to-vpn"] = True
+            self.leaks.append(self.line + (self.inst, family, words[0]))
             return
         m = re.fullmatch(r"import vrf (\S+)", text)
         if m:
@@ -1706,6 +1759,8 @@ class Reader:
                 target.active.discard(family)
 
 
-def read(text):
-    """Read a configuration file's text: a Result."""
-    return Reader().read(text)
+def read(text, committed=True):
+    """Read a configuration file's text: a Result. committed: the text is a
+    state a model bgpd gets committed, so the rules it checks at the commit
+    across instances apply too (a hypothetical state is read without)."""
+    return Reader().read(text, committed)

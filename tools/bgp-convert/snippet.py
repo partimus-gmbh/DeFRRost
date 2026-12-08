@@ -219,9 +219,10 @@ def render(events, headers):
     return "\n".join(out) + "\n"
 
 
-def document(events, headers):
-    """The model data of a sequence of events: (doc, refusals)."""
-    res = classic.read(render(events, headers))
+def document(events, headers, committed=True):
+    """The model data of a sequence of events: (doc, refusals). committed:
+    False for a state that only a comparison sees."""
+    res = classic.read(render(events, headers), committed)
     if res.refusals:
         return None, res.refusals
     return model.document(res), []
@@ -488,19 +489,19 @@ class State:
                 and _canonical(_body(ev.text.split()))[:keylen] == pwords[:keylen]
             )
         ]
-        base, refusals = document(bare, self.headers)
-        with_new, refusals2 = document(bare + [new], self.headers)
+        base, refusals = document(bare, self.headers, False)
+        with_new, refusals2 = document(bare + [new], self.headers, False)
         if refusals or refusals2:
             return removed
         target = footprint(base, with_new)
         while target:
             left = [e for e in self.events if not any(e is r for r in removed)]
-            now, _ = document(left, self.headers)
+            now, _ = document(left, self.headers, False)
             for ev in mine:
                 if any(ev is r for r in removed):
                     continue
                 without, refusals = document(
-                    [e for e in left if e is not ev], self.headers
+                    [e for e in left if e is not ev], self.headers, False
                 )
                 if refusals:
                     continue

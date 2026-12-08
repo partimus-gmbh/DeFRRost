@@ -431,12 +431,14 @@ def test_networks_redistribution_and_aggregates():
 
 def test_vpn_leaking_typed_rd_and_rt():
     doc = doc_of(
+        "router bgp 1\n"
+        "!\n"
         "router bgp 1 vrf blue\n"
         " address-family ipv4 unicast\n"
         "  rd vpn export 192.0.2.1:7\n"
         "  rt vpn import 65001:1 4200000000:2\n"
         "  label vpn export auto\n"
-        "  export vpn\n"
+        "  import vpn\n"
     )
     leak = doc["frr-services:services"]["l3vpn"][0]["frr-bgp:bgp"]["address-family"][
         "ipv4-unicast"
@@ -450,7 +452,7 @@ def test_vpn_leaking_typed_rd_and_rt():
             "as4": [{"global-admin": 4200000000, "local-admin": 2}],
         },
         "export-label": "auto",
-        "export-to-vpn": True,
+        "import-from-vpn": True,
     }
 
 
@@ -632,12 +634,12 @@ def test_vpn_leaking_states_the_model_refuses_are_refused():
     ]
     for missing, at, reason in cases:
         lines = [line for line in LEAK_FULL if line != missing]
-        lineno = 4 + lines.index(at)
+        lineno = 5 + lines.index(at)
         assert (lineno, at, reason) in refusals(_leak(lines)), missing
     lines = ["rt vpn export 65000:1"] + [
         line for line in LEAK_FULL if not line.startswith("rt ")
     ]
-    lineno = 4 + lines.index("import vpn")
+    lineno = 5 + lines.index("import vpn")
     assert (lineno, "import vpn", classic.LEAK_IMPORT_NO_RT) in refusals(_leak(lines))
 
 
