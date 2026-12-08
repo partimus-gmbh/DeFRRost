@@ -45,7 +45,15 @@ sys.path.append(CWD)
 from lib.bgp_restart_peers import sessions_before, wait_sessions_back
 from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
 from lib.topogen import Topogen
-from tenant_lib import BGP, SERVICES, backend, established, wait_for, write_file
+from tenant_lib import (
+    BGP,
+    SERVICES,
+    backend,
+    established,
+    keeping_default,
+    wait_for,
+    write_file,
+)
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -278,18 +286,18 @@ def test_start(tgen):
     "r2's path admitted, BLUE has RED's route through it."
     r1, r2 = routers(tgen)
     edit_ok(r1, "merge", BGP, {MODULE: INSTANCE})
-    edit_ok(r1, "replace", SERVICES, services())
+    edit_ok(r1, "replace", SERVICES, keeping_default(r1, services()))
     wait_for(established(r2, R1), "r2 never reached r1", count=90)
     wait_for(admitted(r1), "the reflected route at the start", count=90)
 
 
 def eligibility_round(r1, what):
     "RED exports 65001:102, then 65001:101 again."
-    edit_ok(r1, "replace", SERVICES, services(red_rt=102))
+    edit_ok(r1, "replace", SERVICES, keeping_default(r1, services(red_rt=102)))
     wait_for(rejected(r1), "%s: no instance exports 65001:101" % what)
     fresh_session(r1)
     wait_for(rejected(r1), "%s: a fresh session, none exports 65001:101" % what)
-    edit_ok(r1, "replace", SERVICES, services())
+    edit_ok(r1, "replace", SERVICES, keeping_default(r1, services()))
     wait_for(admitted(r1), "%s: RED exports 65001:101 again" % what)
 
 
@@ -319,7 +327,7 @@ def test_rd_of_the_importer_refused(tgen):
         r1,
         "replace",
         SERVICES,
-        services(blue_rd=1),
+        keeping_default(r1, services(blue_rd=1)),
         SHARED_RD,
         SERVICES,
         unchanged=asserting(admitted(r1), "the refused RD changed the import"),

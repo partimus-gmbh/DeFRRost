@@ -32,11 +32,12 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.mgmt_edit import backend_init_held, config_loads_ok, edit_ok
+from lib.mgmt_edit import backend_init_held, config_loads_ok, edit_ok, edits_ok
 from lib.topogen import Topogen
 from tenant_lib import (
     BGP,
     SERVICES,
+    TOP,
     UNLINKED,
     backend,
     instance_is,
@@ -169,16 +170,16 @@ def test_the_configuration_runs(tgen):
     r1 = tgen.gears["r1"]
     config_loads_ok(r1)
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    edit_ok(
+    edits_ok(
         r1,
-        "merge",
-        BGP,
-        {
-            MODULE: {
-                "autonomous-system": 65001,
-                "view": [{"name": "green", "autonomous-system": 65030}],
-            }
-        },
+        [
+            ("merge", BGP, {MODULE: {"autonomous-system": 65001}}),
+            (
+                "merge",
+                TOP,
+                {MODULE: {"view": [{"name": "green", "autonomous-system": 65030}]}},
+            ),
+        ],
     )
     edit_ok(
         r1,

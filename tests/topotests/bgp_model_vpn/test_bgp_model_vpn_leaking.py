@@ -46,9 +46,8 @@ route-leak show and bgpd's state text.
   label; zebra back: NET3 at r2 without a commit.
 - Refusals with bgpd running and stopped: an export without an RD,
   two tenants with one RD, two tenants with one manual label,
-  leaking in a view. The refusal of a leaking tenant under a base instance
-  without an AS needs such a base instance, which is refused first while a
-  tenant inherits the base's AS: the unit
+  leaking in a view. The refusal of a leaking tenant without the BGP of
+  l3vpn default is in test_bgp_model_vpn_export_labels.py, and the unit
   program tests/bgpd/test_bgp_model_vpn_rules holds it.
 - Cold start: r2's VPN table, RED's imports and the CEs as before.
 """
@@ -71,9 +70,11 @@ from tenant_lib import (
     BASE,
     BGP,
     SERVICES,
+    TOP,
     backend,
     blocks,
     established,
+    keeping_default,
     tenant_path,
     wait_for,
     write_file,
@@ -190,7 +191,7 @@ def commit_leak(r1, **leaks):
     one commit, the others as they are: the services replaced whole."""
     for name, vpn in leaks.items():
         LEAK[name] = dict(vpn)
-    edit_ok(r1, "replace", SERVICES, services())
+    edit_ok(r1, "replace", SERVICES, keeping_default(r1, services()))
 
 
 def base_merge(r1, data):
@@ -199,18 +200,12 @@ def base_merge(r1, data):
 
 def mpls_forwarding(r1, value):
     "mpls-forwarding of r1-eth0 in all-instances: True, False or None (no entry)."
-    path = BGP + "/all-instances/interface[name='r1-eth0']"
+    path = TOP + "/all-instances/interface[name='r1-eth0']"
     if value is None:
         edit_ok(r1, "delete", path)
     else:
-        base_merge(
-            r1,
-            {
-                "all-instances": {
-                    "interface": [{"name": "r1-eth0", "mpls-forwarding": value}]
-                }
-            },
-        )
+        entry = {"name": "r1-eth0", "mpls-forwarding": value}
+        edit_ok(r1, "merge", TOP, {MODULE: {"all-instances": {"interface": [entry]}}})
 
 
 def retain(r1, value):
@@ -756,7 +751,7 @@ def test_zebra_away_label_auto(tgen):
 
 
 def refusal_cases():
-    "The merge data below SERVICES or BGP, its root, the text, an id."
+    "The merge data below SERVICES or TOP, its root, the text, an id."
     red_v4 = tenant_path("RED") + "/address-family/ipv4-unicast/vpn-leaking"
     no_rd = export()
     del no_rd["export-route-distinguisher"]
@@ -764,7 +759,7 @@ def refusal_cases():
         (SERVICES, {"BLUE": export(1, 102, 102)}, SHARED_RD, "r2-shared-rd"),
         (SERVICES, {"BLUE": export(2, 102, 101)}, SHARED_LABEL, "r11-shared-label"),
         (
-            BGP,
+            TOP,
             {
                 MODULE: {
                     "view": [
@@ -798,9 +793,17 @@ def refused_commit(r1, root, data, message, unchanged=None):
         tree = services()
         LEAK.clear()
         LEAK.update(saved)
-        edit_refused(r1, "replace", SERVICES, tree, message, SERVICES, unchanged)
+        edit_refused(
+            r1,
+            "replace",
+            SERVICES,
+            keeping_default(r1, tree),
+            message,
+            SERVICES,
+            unchanged,
+        )
     else:
-        edit_refused(r1, "merge", BGP, data, message, BGP, unchanged)
+        edit_refused(r1, "merge", TOP, data, message, TOP, unchanged)
 
 
 @pytest.mark.parametrize(

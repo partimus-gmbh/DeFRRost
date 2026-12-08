@@ -81,8 +81,8 @@ INSTANCE = {
 
 # the texts of bgpd/bgp_model.h and bgpd/bgp_model.c
 NO_AS = (
-    "l3vpn BLUE: the BGP of a tenant needs an AS: write autonomous-system in it "
-    "or in the base instance"
+    "l3vpn BLUE: the BGP of an l3vpn needs an AS: write autonomous-system in it "
+    "or in l3vpn default"
 )
 AS_RUNS = "l3vpn RED: its BGP runs with AS 65010: remove it before giving it AS 65011"
 
