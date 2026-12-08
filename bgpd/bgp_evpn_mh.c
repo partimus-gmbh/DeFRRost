@@ -657,12 +657,26 @@ static int bgp_evpn_mh_route_delete(struct bgp *bgp, struct bgp_evpn_es *es,
 	return 0;
 }
 
+/* vpn is attached to an ES here: it has a local ES-EVI. */
+static bool bgp_evpn_vni_has_local_es_evi(struct bgpevpn *vpn)
+{
+	struct bgp_evpn_es_evi *es_evi;
+
+	RB_FOREACH (es_evi, bgp_es_evi_rb_head, &vpn->es_evi_rb_tree)
+		if (CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL))
+			return true;
+	return false;
+}
+
 /*
  * Delete all EAD/EVI local routes for this VNI from the global routing table,
  * when the VNI RD changes and when the VNI's local routes go
  * (delete_routes_for_vni()): the ones vpn published, none of another holder
  * of the RD (an EAD per ES route of a fragment, another VNI's EAD per EVI
- * route). These routes are scheduled for withdraw from peers.
+ * route). These routes are scheduled for withdraw from peers. A VNI without
+ * a local ES-EVI published none: an ES-EVI withdraws its route as it stops
+ * being local (bgp_evpn_local_es_evi_do_del()), so the RD's table is not
+ * walked.
  */
 int delete_global_ead_evi_routes(struct bgp *bgp, struct bgpevpn *vpn)
 {
@@ -671,6 +685,9 @@ int delete_global_ead_evi_routes(struct bgp *bgp, struct bgpevpn *vpn)
 	struct bgp_dest *rdrn, *bd;
 	struct bgp_table *table;
 	struct bgp_path_info *pi;
+
+	if (!bgp_evpn_vni_has_local_es_evi(vpn))
+		return 0;
 
 	afi = AFI_L2VPN;
 	safi = SAFI_EVPN;
