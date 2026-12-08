@@ -1197,10 +1197,8 @@ static void bmp_adj_in_release_bgp(struct bgp *bgp, afi_t afi, safi_t safi)
 	struct peer *peer;
 
 	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
-		if (bgp_adj_in_needed(peer, afi, safi))
-			continue;
-		/* labeled-unicast adj-in entries share the unicast table */
-		if (safi == SAFI_UNICAST && bgp_adj_in_needed(peer, afi, SAFI_LABELED_UNICAST))
+		/* the wire family the peer has in the RIB decides (bgp_adj_in_kept()) */
+		if (bgp_adj_in_kept(peer, afi, safi))
 			continue;
 		bgp_clear_adj_in(peer, afi, safi);
 	}
