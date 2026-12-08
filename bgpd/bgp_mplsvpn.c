@@ -1405,14 +1405,13 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 			return NULL;
 		}
 
-		if (CHECK_FLAG(source_bpi->flags, BGP_PATH_REMOVED)
-		    && CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED)) {
-			if (debug) {
-				zlog_debug(
-					"%s: ->%s(s_flags: 0x%x b_flags: 0x%x): %pFX: Found route, being removed, not leaking",
-					__func__, to_bgp->name_pretty,
-					source_bpi->flags, bpi->flags, p);
-			}
+		/* a source removed or kept as history revives no copy */
+		if (CHECK_FLAG(source_bpi->flags, BGP_PATH_REMOVED | BGP_PATH_HISTORY) &&
+		    CHECK_FLAG(bpi->flags, BGP_PATH_REMOVED)) {
+			if (debug)
+				zlog_debug("%s: ->%s(s_flags: 0x%x b_flags: 0x%x): %pFX: Found route, removed or history, not leaking",
+					   __func__, to_bgp->name_pretty, source_bpi->flags,
+					   bpi->flags, p);
 			return NULL;
 		}
 
@@ -1527,13 +1526,15 @@ static struct bgp_path_info *leak_update(struct bgp *to_bgp, struct bgp_dest *bn
 		return bpi;
 	}
 
-	if (CHECK_FLAG(source_bpi->flags, BGP_PATH_REMOVED)) {
-		if (debug) {
-			zlog_debug(
-				"%s: ->%s(s_flags: 0x%x): %pFX: New route, being removed, not leaking",
-				__func__, to_bgp->name_pretty,
-				source_bpi->flags, p);
-		}
+	/*
+	 * A path being removed, or one that dampening keeps as history after
+	 * its withdrawal, is no route of its source: the walks of a family
+	 * visit it all the same.
+	 */
+	if (CHECK_FLAG(source_bpi->flags, BGP_PATH_REMOVED | BGP_PATH_HISTORY)) {
+		if (debug)
+			zlog_debug("%s: ->%s(s_flags: 0x%x): %pFX: New route, removed or history, not leaking",
+				   __func__, to_bgp->name_pretty, source_bpi->flags, p);
 		return NULL;
 	}
 
