@@ -139,23 +139,16 @@ DEFUN_HIDDEN(yang_section_data, yang_section_data_cmd,
 	return CMD_SUCCESS;
 }
 
-static struct lyd_node *dup_all(const struct lyd_node *tree)
+/* dst with a copy of src merged into it, -1 when it is not copied or does not merge */
+static int merge_copy(struct lyd_node **dst, const struct lyd_node *src)
 {
 	struct lyd_node *dup = NULL;
 
-	if (tree && lyd_dup_siblings(tree, NULL, LYD_DUP_RECURSIVE, &dup))
-		return NULL;
-	return dup;
-}
-
-/* dst with a copy of src merged into it, -1 when it does not merge */
-static int merge_copy(struct lyd_node **dst, const struct lyd_node *src)
-{
-	struct lyd_node *dup = dup_all(src);
-
-	if (dup && yang_config_merge(dst, dup, LYD_MERGE_DESTRUCT))
+	if (!src)
+		return 0;
+	if (lyd_dup_siblings(src, NULL, LYD_DUP_RECURSIVE, &dup))
 		return -1;
-	return 0;
+	return yang_config_merge(dst, dup, LYD_MERGE_DESTRUCT) ? -1 : 0;
 }
 
 DEFUN_HIDDEN(yang_section_load, yang_section_load_cmd,
