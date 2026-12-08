@@ -16,6 +16,7 @@ Standard layout of irb_edge_common.py: VNI 100 mode 2 (vlan100 unique,
 macvlan gw100 anycast), VNI 200 mode 1 (anycast on vlan200).
 """
 
+import datetime
 import json
 import os
 import re
@@ -346,19 +347,24 @@ def test_gateway_macvlan_takes_over_peer_mac():
 
 def test_disagreement_warnings_keep_their_hold():
     """Two disagreements on two VNIs, the second 30 s after the first: each
-    is logged after its own minute. A pass for the second VNI must not
-    postpone the first one's warning to the second one's deadline.
+    is logged after its own minute, not before. A pass for the second VNI
+    must not postpone the first one's warning to the second one's deadline.
 
     The hold is wall time, so the test waits for wall time: nothing else
-    changes meanwhile. The times are taken from the second change: bd100's
-    warning is due 30 s after it, 60 s after it when postponed, the bound
-    of 45 s tells the two apart. bd200's is due 60 s after it. A runner
-    that stalls between the two changes leaves less of bd100's hold after
-    the second one: past 20 s too little to tell, the test skips."""
+    changes meanwhile. A warning's time is the timestamp zebra logged it
+    with; a change's time is the wall clock just before it was made, which
+    is no later than zebra saw it. Each warning must come at least 60 s
+    after its own change (the lower bounds hold however the runner
+    stalls). bd100's warning is due 30 s after the second change, 60 s
+    after it when postponed, the bound of 45 s tells the two apart. A
+    runner that stalls between the two changes leaves less of bd100's hold
+    after the second one: past 20 s too little to tell, and only that
+    upper bound is then skipped, after the log was read."""
     tgen = _tgen()
     leaf1 = tgen.gears["leaf1"]
     log = os.path.join(leaf1.gearlogdir, "zebra.log")
     needle = "vpls bd%d anycast gw is not advertised for 60 s"
+    stamp_re = re.compile(r"^(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2})(\.\d+)?")
 
     def read_log():
         try:
@@ -367,10 +373,19 @@ def test_disagreement_warnings_keep_their_hold():
         except FileNotFoundError:
             return ""
 
-    def logged(vni):
-        return read_log().count(needle % vni)
-
     at = len(read_log())
+
+    def warned(vni):
+        """The wall time zebra logged bd<vni>'s warning at, from the line's
+        own timestamp, None if it has not logged it since the test began."""
+        for line in read_log()[at:].splitlines():
+            if needle % vni not in line:
+                continue
+            m = stamp_re.match(line)
+            assert m, "no timestamp on %r" % line
+            when = datetime.datetime.strptime(m.group(1), "%Y/%m/%d %H:%M:%S")
+            return when.timestamp() + float(m.group(2) or 0)
+        return None
 
     def stalls():
         "zebra's own word on how late its events ran since the first change."
@@ -382,32 +397,30 @@ def test_disagreement_warnings_keep_their_hold():
         ]
         return "; zebra reports CPU starvation: %s" % ", ".join(late) if late else ""
 
-    def seen_after(vni, second, until):
-        """Seconds from second to when bd<vni>'s warning was seen, None if
-        not by second + until."""
+    def wait_warned(vni, until):
+        "Wait until bd<vni>'s warning is logged or the wall time until."
 
         def check():
-            if logged(vni) > before[vni] or time.monotonic() >= second + until:
+            if warned(vni) is not None or time.time() >= until:
                 return None
             return "bd%d not logged yet" % vni
 
-        topotest.run_and_expect(check, None, count=int(until) + 30, wait=1)
-        if logged(vni) > before[vni]:
-            return time.monotonic() - second
-        return None
+        topotest.run_and_expect(
+            check, None, count=int(until - time.time()) + 30, wait=1
+        )
+        return warned(vni)
 
-    before = {vni: logged(vni) for vni in (100, 200)}
-    first = time.monotonic()
+    first = time.time()
     addr(leaf1, "gw100", vip(100) + "/32", add=False)
     try:
         expect(check_set_state, leaf1, 100, "address-missing", "anycast")
 
         def after(seconds):
-            left = first + seconds - time.monotonic()
+            left = first + seconds - time.time()
             return None if left <= 0 else "%.0f s to go" % left
 
         expect(after, 30, count=40)
-        second = time.monotonic()
+        second = time.time()
         addr(leaf1, "vlan200", vip(200) + "/24", add=False)
         stalled = second - first - 30
         note = (
@@ -415,29 +428,39 @@ def test_disagreement_warnings_keep_their_hold():
             if stalled > 10
             else ""
         )
-        if stalled > 20:
+        expect(check_set_state, leaf1, 200, "address-missing", "anycast")
+
+        bd100 = wait_warned(100, second + 60)
+        bd200 = wait_warned(200, second + 90)
+        assert (
+            bd100 is not None
+        ), "bd100 not logged within 60 s of the second change%s%s" % (note, stalls())
+        assert (
+            bd100 - first >= 59
+        ), "bd100 logged %.1f s after its change, its hold is 60 s%s" % (
+            bd100 - first,
+            stalls(),
+        )
+        assert (
+            bd200 is not None
+        ), "bd200 not logged within 90 s of its change, its hold is 60 s%s%s" % (
+            note,
+            stalls(),
+        )
+        assert (
+            bd200 - second >= 59
+        ), "bd200 logged %.1f s after its change, its hold is 60 s%s" % (
+            bd200 - second,
+            stalls(),
+        )
+        if bd100 - second >= 45 and stalled > 20:
             pytest.skip(
                 "the runner stalled for %.0f s between the two changes: bd100's "
                 "hold ends too soon after the second to tell a postponement" % stalled
             )
-        expect(check_set_state, leaf1, 200, "address-missing", "anycast")
-
-        took = seen_after(100, second, 60)
-        assert took is not None and took < 45, (
-            "bd100 logged %s the second change, due 30 s after it (60 s if "
-            "postponed)%s%s"
-            % (
-                "not within 60 s of" if took is None else "%.0f s after" % took,
-                note,
-                stalls(),
-            )
-        )
-        took = seen_after(200, second, 90)
-        assert (
-            took is not None
-        ), "bd200 not logged within 90 s of its change, its hold is 60 s%s%s" % (
-            note,
-            stalls(),
+        assert bd100 - second < 45, (
+            "bd100 logged %.1f s after the second change, due 30 s after it "
+            "(60 s if postponed)%s%s" % (bd100 - second, note, stalls())
         )
     finally:
         # either change may not have been made when a step before failed
