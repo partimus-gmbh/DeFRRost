@@ -550,10 +550,47 @@ static int parse_encap_seg6(struct rtattr *tb, struct in6_addr *segs,
 	return 0;
 }
 
+/*
+ * The gateway of a route, or of one next hop of it, from its attributes tb:
+ * RTA_GATEWAY is an address of the route's family, RTA_VIA carries a family
+ * of its own (an IPv4 route through an IPv6 gateway, as RFC 8950 has them).
+ * False, with gate cleared, where there is no gateway of a known family.
+ */
+static bool netlink_route_gateway(struct rtattr **tb, int family, struct ipaddr *gate)
+{
+	const void *addr;
+	size_t len;
 
+	memset(gate, 0, sizeof(*gate));
+	if (tb[RTA_GATEWAY]) {
+		addr = RTA_DATA(tb[RTA_GATEWAY]);
+		len = RTA_PAYLOAD(tb[RTA_GATEWAY]);
+	} else if (tb[RTA_VIA] && RTA_PAYLOAD(tb[RTA_VIA]) >= sizeof(struct rtvia)) {
+		const struct rtvia *via = RTA_DATA(tb[RTA_VIA]);
+
+		family = via->rtvia_family;
+		addr = via->rtvia_addr;
+		len = RTA_PAYLOAD(tb[RTA_VIA]) - sizeof(struct rtvia);
+	} else
+		return false;
+
+	if (family == AF_INET && len >= IPV4_MAX_BYTELEN) {
+		SET_IPADDR_V4(gate);
+		memcpy(&gate->ipaddr_v4, addr, IPV4_MAX_BYTELEN);
+		return true;
+	}
+	if (family == AF_INET6 && len >= IPV6_MAX_BYTELEN) {
+		SET_IPADDR_V6(gate);
+		memcpy(&gate->ipaddr_v6, addr, IPV6_MAX_BYTELEN);
+		return true;
+	}
+	return false;
+}
+
+/* gate: the next hop's gateway, of any family, NULL for none */
 static struct nexthop parse_nexthop_unicast(struct rtmsg *rtm, struct rtattr **tb,
 					    enum blackhole_type bh_type, int index, void *prefsrc,
-					    void *gate, afi_t afi, vrf_id_t vrf_id)
+					    const struct ipaddr *gate, afi_t afi, vrf_id_t vrf_id)
 {
 	struct nexthop nh = {.weight = 1};
 	mpls_label_t labels[MPLS_MAX_LABELS] = {0};
@@ -570,11 +607,10 @@ static struct nexthop parse_nexthop_unicast(struct rtmsg *rtm, struct rtattr **t
 		if (index && !gate)
 			nh.type = NEXTHOP_TYPE_IFINDEX;
 		else if (index && gate)
-			nh.type = (afi == AFI_IP) ? NEXTHOP_TYPE_IPV4_IFINDEX
-						  : NEXTHOP_TYPE_IPV6_IFINDEX;
+			nh.type = IS_IPADDR_V4(gate) ? NEXTHOP_TYPE_IPV4_IFINDEX
+						     : NEXTHOP_TYPE_IPV6_IFINDEX;
 		else if (!index && gate)
-			nh.type = (afi == AFI_IP) ? NEXTHOP_TYPE_IPV4
-						  : NEXTHOP_TYPE_IPV6;
+			nh.type = IS_IPADDR_V4(gate) ? NEXTHOP_TYPE_IPV4 : NEXTHOP_TYPE_IPV6;
 		else {
 			nh.type = NEXTHOP_TYPE_BLACKHOLE;
 			nh.bh_type = bh_type;
@@ -587,8 +623,10 @@ static struct nexthop parse_nexthop_unicast(struct rtmsg *rtm, struct rtattr **t
 	nh.vrf_id = vrf_id;
 	if (prefsrc)
 		memcpy(&nh.src, prefsrc, sz);
-	if (gate)
-		memcpy(&nh.gate, gate, sz);
+	if (gate && IS_IPADDR_V4(gate))
+		nh.gate.ipv4 = gate->ipaddr_v4;
+	else if (gate)
+		nh.gate.ipv6 = gate->ipaddr_v6;
 
 	if (tb[RTA_ENCAP] && tb[RTA_ENCAP_TYPE]
 	    && *(uint16_t *)RTA_DATA(tb[RTA_ENCAP_TYPE])
@@ -639,36 +677,34 @@ static uint16_t parse_multipath_nexthops_unicast(struct nexthop_group *ng, struc
 						 struct rtnexthop *rtnh, struct rtattr **tb,
 						 void *prefsrc, vrf_id_t vrf_id)
 {
-	void *gate = NULL;
-	int index = 0;
-	/* MPLS labels */
-	mpls_label_t labels[MPLS_MAX_LABELS] = {0};
-	int num_labels = 0;
-	enum seg6local_action_t seg6l_act = ZEBRA_SEG6_LOCAL_ACTION_UNSPEC;
-	struct seg6local_context seg6l_ctx = {};
-	struct in6_addr segs[SRV6_MAX_SIDS] = {};
-	int num_segs = 0;
-	enum srv6_headend_behavior srv6_encap_behavior = SRV6_HEADEND_BEHAVIOR_H_ENCAPS;
-	struct rtattr *rtnh_tb[RTA_MAX + 1] = {};
-	struct in6_addr srv6_encap_source = {};
-
 	int len = RTA_PAYLOAD(tb[RTA_MULTIPATH]);
-	vrf_id_t nh_vrf_id = vrf_id;
 
 	for (;;) {
+		/* each next hop's own attributes */
 		struct nexthop *nh = NULL;
+		struct ipaddr gate = {};
+		bool has_gate = false;
+		int index;
+		mpls_label_t labels[MPLS_MAX_LABELS] = { 0 };
+		int num_labels = 0;
+		enum seg6local_action_t seg6l_act = ZEBRA_SEG6_LOCAL_ACTION_UNSPEC;
+		struct seg6local_context seg6l_ctx = {};
+		struct in6_addr segs[SRV6_MAX_SIDS] = {};
+		int num_segs = 0;
+		enum srv6_headend_behavior srv6_encap_behavior = SRV6_HEADEND_BEHAVIOR_H_ENCAPS;
+		struct rtattr *rtnh_tb[RTA_MAX + 1] = {};
+		struct in6_addr srv6_encap_source = {};
+		vrf_id_t nh_vrf_id = vrf_id;
 
 		if (len < (int)sizeof(*rtnh) || rtnh->rtnh_len > len)
 			break;
 
 		index = rtnh->rtnh_ifindex;
-		nh_vrf_id = vrf_id;
 
 		if (rtnh->rtnh_len > sizeof(*rtnh)) {
 			netlink_parse_rtattr(rtnh_tb, RTA_MAX, RTNH_DATA(rtnh),
 					     rtnh->rtnh_len - sizeof(*rtnh));
-			if (rtnh_tb[RTA_GATEWAY])
-				gate = RTA_DATA(rtnh_tb[RTA_GATEWAY]);
+			has_gate = netlink_route_gateway(rtnh_tb, rtm->rtm_family, &gate);
 			if (rtnh_tb[RTA_ENCAP] && rtnh_tb[RTA_ENCAP_TYPE]
 			    && *(uint16_t *)RTA_DATA(rtnh_tb[RTA_ENCAP_TYPE])
 				       == LWTUNNEL_ENCAP_MPLS) {
@@ -690,19 +726,20 @@ static uint16_t parse_multipath_nexthops_unicast(struct nexthop_group *ng, struc
 			}
 		}
 
-		if (gate && rtm->rtm_family == AF_INET) {
+		if (has_gate && IS_IPADDR_V4(&gate)) {
+			/* a preferred source of the route's own family only */
+			const struct in_addr *src = rtm->rtm_family == AF_INET ? prefsrc : NULL;
+
 			if (index)
-				nh = nexthop_from_ipv4_ifindex(
-					gate, prefsrc, index, nh_vrf_id);
+				nh = nexthop_from_ipv4_ifindex(&gate.ipaddr_v4, src, index,
+							       nh_vrf_id);
 			else
-				nh = nexthop_from_ipv4(gate, prefsrc,
-						       nh_vrf_id);
-		} else if (gate && rtm->rtm_family == AF_INET6) {
+				nh = nexthop_from_ipv4(&gate.ipaddr_v4, src, nh_vrf_id);
+		} else if (has_gate) {
 			if (index)
-				nh = nexthop_from_ipv6_ifindex(
-					gate, index, nh_vrf_id);
+				nh = nexthop_from_ipv6_ifindex(&gate.ipaddr_v6, index, nh_vrf_id);
 			else
-				nh = nexthop_from_ipv6(gate, nh_vrf_id);
+				nh = nexthop_from_ipv6(&gate.ipaddr_v6, nh_vrf_id);
 		} else
 			nh = nexthop_from_ifindex(index, nh_vrf_id);
 
@@ -777,8 +814,7 @@ static int netlink_route_read_unicast_ctx(struct nlmsghdr *h, struct rtattr **tb
 	route_tag_t tag = 0;
 	uint32_t nhg_id = 0;
 	void *dest = NULL;
-	void *gate = NULL;
-	int gate_len;
+	struct ipaddr gate;
 	void *prefsrc = NULL; /* IPv4 preferred source host address */
 	int prefsrc_len;
 	void *src = NULL;     /* IPv6 srcdest   source prefix */
@@ -883,10 +919,7 @@ static int netlink_route_read_unicast_ctx(struct nlmsghdr *h, struct rtattr **tb
 		prefsrc_len = RTA_PAYLOAD(tb[RTA_PREFSRC]);
 	}
 
-	if (tb[RTA_GATEWAY]) {
-		gate = RTA_DATA(tb[RTA_GATEWAY]);
-		gate_len = RTA_PAYLOAD(tb[RTA_GATEWAY]);
-	}
+	netlink_route_gateway(tb, rtm->rtm_family, &gate);
 
 	if (tb[RTA_NH_ID])
 		nhg_id = *(uint32_t *)RTA_DATA(tb[RTA_NH_ID]);
@@ -1032,20 +1065,8 @@ static int netlink_route_read_unicast_ctx(struct nlmsghdr *h, struct rtattr **tb
 		dplane_ctx_set_route_prefsrc(ctx, NULL);
 	}
 
-	if (gate) {
-		/* Convert to ipaddr */
-		memset(&addr, 0, sizeof(addr));
-
-		if (afi == AFI_IP) {
-			SET_IPADDR_V4(&addr);
-			memcpy(&addr.ipaddr_v4, gate, gate_len);
-		} else {
-			SET_IPADDR_V6(&addr);
-			memcpy(&addr.ipaddr_v6, gate, gate_len);
-		}
-
-		dplane_ctx_set_route_gw(ctx, &addr);
-	}
+	if (!IS_IPADDR_NONE(&gate))
+		dplane_ctx_set_route_gw(ctx, &gate);
 
 	if (nhg_id > 0)
 		dplane_ctx_set_nhg_id(ctx, nhg_id);
@@ -1172,7 +1193,7 @@ static int netlink_route_change_read_unicast(struct nlmsghdr *h, int startup, vo
 		const struct ipaddr *prefsrc_addr;
 		const struct ipaddr *gate_addr;
 		void *prefsrc = NULL;
-		void *gate = NULL;
+		const struct ipaddr *gate = NULL;
 		enum blackhole_type bh_type = dplane_ctx_get_route_bhtype(ctx);
 		int index = dplane_ctx_get_ifindex(ctx);
 		afi_t afi = dplane_ctx_get_afi(ctx);
@@ -1183,7 +1204,7 @@ static int netlink_route_change_read_unicast(struct nlmsghdr *h, int startup, vo
 
 		gate_addr = dplane_ctx_get_route_gw(ctx);
 		if (!IS_IPADDR_NONE(gate_addr))
-			gate = (void *)&(gate_addr->ip.addr);
+			gate = gate_addr;
 
 		if (!tb[RTA_MULTIPATH]) {
 			struct nexthop *nexthop, nh;
