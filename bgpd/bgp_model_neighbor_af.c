@@ -151,6 +151,7 @@ static const struct af_flag_row {
 #define WEIGHT	       "weight"
 #define PMAX_OUT      "advertised-prefix-limit"
 #define ORIGINATE     "default-originate/enabled"
+#define ORIGINATE_MAP  "default-originate/route-map"
 #define ALLOW_OWN     "allow-own-as"
 #define SOO_KEY	      "site-of-origin/as2/global-admin"
 #define DAMP_ON	      "dampening/enabled"
@@ -191,6 +192,7 @@ static const struct af_leaf {
 	/* unreachability has it too */
 	{ PMAX_OUT, IN_OUT_MAX, BGP_MODEL_PLAIN },
 	{ ORIGINATE, FAM_UNICAST, BGP_MODEL_PLAIN },
+	{ ORIGINATE_MAP, FAM_UNICAST, BGP_MODEL_PLAIN },
 	{ "import-route-map", FAM_UNICAST, BGP_MODEL_PLAIN },
 	{ "export-route-map", FAM_UNICAST, BGP_MODEL_PLAIN },
 	{ "import-prefix-list", FAM_UNICAST, BGP_MODEL_PLAIN },
@@ -288,6 +290,8 @@ struct af_want {
 	/* 0: none */
 	uint32_t pmax_out;
 	bool originate;
+	/* the route-map of default-originate, a value of the tree; NULL: none */
+	const char *originate_map;
 	/* the names of name_rows[], values of the tree; NULL: none */
 	const char *names[NAME_COUNT];
 	/* the slot of the family (see above): allow-own-as none, a number or origin */
@@ -561,6 +565,7 @@ static void family_resolve(const struct bgp_model_layers *layers, size_t fam, st
 		want->pmax_out = af_number(layers, fam, PMAX_OUT, 0);
 	if (has_leaf(fam, FAM_UNICAST)) {
 		want->originate = af_bool(layers, fam, ORIGINATE, false);
+		want->originate_map = af_string(layers, fam, ORIGINATE_MAP);
 		for (i = 0; i < NAME_COUNT; i++)
 			want->names[i] = af_string(layers, fam, name_rows[i].path);
 		want->damp = af_bool(layers, fam, DAMP_ON, false);
@@ -788,6 +793,19 @@ static enum bgp_cfg_result name_unset(struct peer *peer, size_t fam, size_t i,
 		return bgp_neighbor_af_filter_list_unset(peer, afi, safi, name_rows[i].direct, out);
 	}
 	return BGP_CFG_OK;
+}
+
+/* default-originate with its route-map: one call sets both (peer_default_originate_set()). */
+static bool originate_differs(const struct peer *peer, size_t fam, const struct af_want *want)
+{
+	const char *name =
+		peer->default_rmap[bgp_model_fam(fam)->afi][bgp_model_fam(fam)->safi].name;
+
+	if (!held(peer, fam, PEER_FLAG_DEFAULT_ORIGINATE))
+		return true;
+	if (!want->originate_map || !name)
+		return want->originate_map != name;
+	return strcmp(want->originate_map, name) != 0;
 }
 
 static bool pmax_out_differs(const struct peer *peer, size_t fam, const struct af_want *want)
@@ -1282,11 +1300,17 @@ static void family_apply(struct peer *peer, const char *address, size_t fam,
 		value_call(address, fam, PMAX_OUT,
 			   bgp_neighbor_af_maximum_prefix_out_set(peer, afi, safi, want->pmax_out));
 	if (has_leaf(fam, FAM_UNICAST)) {
-		/* the route-map of default-originate is not built: none */
-		if (want->originate && !held(peer, fam, PEER_FLAG_DEFAULT_ORIGINATE))
+		/*
+		 * with its route-map or none (the call removes a map it is not
+		 * given); the update group advertises again, no session action
+		 */
+		if (want->originate && originate_differs(peer, fam, want))
 			value_call(address, fam, ORIGINATE,
-				   bgp_neighbor_af_default_originate_set(peer, afi, safi, NULL,
-									 NULL));
+				   bgp_neighbor_af_default_originate_set(
+					   peer, afi, safi, want->originate_map,
+					   want->originate_map
+						   ? route_map_lookup_by_name(want->originate_map)
+						   : NULL));
 		/* a change of the values replaces the configuration (bgp_peer_damp_enable()) */
 		if (want->damp && damp_differs(peer, fam, want))
 			value_call(address, fam, DAMP_ON,
