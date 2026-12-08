@@ -11,7 +11,12 @@
  * - the dynamic neighbor a connection from a range makes
  *   (peer_lookup_dynamic_neighbor(), as bgp_accept() asks): its settings
  *   resolved from the range's group over neighbor-defaults, its
- *   membership, the limit, a disabled group, a view.
+ *   membership, the limit, a disabled group, a view;
+ * - what a commit does to the dynamic neighbors bgpd runs: a range
+ *   removed, narrowed, moved or widened, a setting of the group or of
+ *   neighbor-defaults, the group disabled, the limit lowered, a
+ *   configured neighbor at their address (also of a view), the group's
+ *   remote-as and password.
  *
  * The fixture: no listener (BGP_OPT_NO_LISTEN), no zebra. The default
  * instance is made and ended by the trees.
@@ -322,6 +327,128 @@ static void view_make_cases(void)
 	committed(NULL);
 }
 
+/* The peer bgpd runs at address in bgp, NULL where none. */
+static struct peer *peer_at(struct bgp *bgp, const char *address)
+{
+	union sockunion su;
+
+	assert(str2sockunion(address, &su) == 0);
+	return bgp ? peer_lookup(bgp, &su) : NULL;
+}
+
+/* The tree of the live cases: G and H in l3vpn default, ranges and other parts. */
+#define LIVE(g_leaves, more, ranges)                                                              \
+	BGP(GROUPS(GROUP("G", "65002", g_leaves) "," GROUP_H) more DYNAMIC(ranges))
+#define LIVE_G LIVE("", "", RANGES(RANGE("192.0.2.0/24", "G")))
+
+/*
+ * One live case: commit LIVE_G, accept from 192.0.2.5 and 192.0.2.200,
+ * commit json, then *kept the peers that stay (NULL where gone) and the
+ * instance in *bgp.
+ */
+static void live(const char *json, struct bgp **bgp, struct peer **low, struct peer **high,
+		 struct peer **low_was)
+{
+	committed(LIVE_G);
+	*bgp = bgp_get_default();
+	*low_was = accepted(*bgp, "192.0.2.5");
+	(void)accepted(*bgp, "192.0.2.200");
+	committed(json);
+	*bgp = bgp_get_default();
+	*low = peer_at(*bgp, "192.0.2.5");
+	*high = peer_at(*bgp, "192.0.2.200");
+}
+
+/* The end of a live case: every peer gone with the instance. */
+static void live_end(void)
+{
+	committed(NULL);
+}
+
+static void live_cases(void)
+{
+	struct peer *low, *high, *was;
+	struct bgp *bgp;
+
+	live(LIVE("", "", ""), &bgp, &low, &high, &was);
+	check("live: a range removed removes its dynamic neighbors",
+	      was && !low && !high && bgp->dynamic_neighbors_count == 0);
+	live_end();
+
+	live(LIVE("", "", RANGES(RANGE("192.0.2.128/25", "G"))), &bgp, &low, &high, &was);
+	check("live: a range narrowed removes the neighbors it no longer covers",
+	      was && !low && high && peer_dynamic_neighbor(high) &&
+		      bgp->dynamic_neighbors_count == 1);
+	live_end();
+
+	live(LIVE("", "", RANGES(RANGE("192.0.2.0/24", "H"))), &bgp, &low, &high, &was);
+	check("live: a range moved to another group removes its neighbors", was && !low && !high);
+	live_end();
+
+	live(LIVE("", "", RANGES(RANGE("192.0.0.0/16", "G"))), &bgp, &low, &high, &was);
+	check("live: a wider range of the same group keeps the neighbors",
+	      was && low == was && high && bgp->dynamic_neighbors_count == 2);
+	live_end();
+
+	live(LIVE(",\"description\":\"new\"",
+		  ",\"neighbor-defaults\":{\"timers\":{\"holdtime\":60}}",
+		  RANGES(RANGE("192.0.2.0/24", "G"))),
+	     &bgp, &low, &high, &was);
+	check("live: a setting of the group and of neighbor-defaults reaches the neighbors",
+	      was && low == was && low->desc && !strcmp(low->desc, "new") &&
+		      peer_cfg_holdtime(low) == 60 && high && high->desc &&
+		      !strcmp(high->desc, "new"));
+	live_end();
+
+	live(LIVE(",\"admin-state\":\"disable\"", "", RANGES(RANGE("192.0.2.0/24", "G"))), &bgp,
+	     &low, &high, &was);
+	check("live: a disabled group shuts its neighbors down",
+	      was && low == was && CHECK_FLAG(low->flags, PEER_FLAG_SHUTDOWN));
+	live_end();
+
+	live(LIVE("", "", "\"maximum\":1," RANGES(RANGE("192.0.2.0/24", "G"))), &bgp, &low, &high,
+	     &was);
+	check("live: a limit lowered below the count keeps the neighbors",
+	      was && low == was && high && bgp->dynamic_neighbors_count == 2 &&
+		      !accepted(bgp, "192.0.2.7"));
+	live_end();
+
+	live(LIVE("", ",\"neighbor\":[{\"address\":\"192.0.2.5\",\"remote-as\":65005}]",
+		  RANGES(RANGE("192.0.2.0/24", "G"))),
+	     &bgp, &low, &high, &was);
+	check("live: a configured neighbor at a dynamic neighbor's address takes it",
+	      was && low && !peer_dynamic_neighbor(low) && low->as == 65005 && high &&
+		      bgp->dynamic_neighbors_count == 1);
+	live_end();
+
+	committed(LIVE_G);
+	bgp = bgp_get_default();
+	was = accepted(bgp, "192.0.2.5");
+	committed(LIVE("", "", RANGES(RANGE("192.0.2.0/24", "G"))));
+	committed("{\"frr-bgp:bgp\":{\"view\":[{\"name\":\"v1\",\"autonomous-system\":65010,"
+		  "\"neighbor\":[{\"address\":\"192.0.2.5\",\"remote-as\":65005}]}]},"
+		  "\"frr-services:services\":{\"l3vpn\":[{\"name\":\"default\",\"frr-bgp:bgp\":{"
+		  "\"autonomous-system\":65001" GROUPS(GROUP("G", "65002", "") "," GROUP_H)
+			  DYNAMIC(RANGES(RANGE("192.0.2.0/24", "G"))) "}}]}}");
+	bgp = bgp_get_default();
+	check("live: a neighbor of a view at a dynamic neighbor's address takes it",
+	      was && !peer_at(bgp, "192.0.2.5") && bgp->dynamic_neighbors_count == 0);
+	live_end();
+
+	live(BGP(GROUPS(GROUP("G", "65003", "") "," GROUP_H)
+			 DYNAMIC(RANGES(RANGE("192.0.2.0/24", "G")))),
+	     &bgp, &low, &high, &was);
+	check("live: a changed remote-as of the group removes its neighbors", was && !low && !high);
+	live_end();
+
+	live(LIVE(",\"tcp-md5-password\":\"pw\"", "", RANGES(RANGE("192.0.2.0/24", "G"))), &bgp,
+	     &low, &high, &was);
+	check("live: a password of the group reaches its neighbors and its ranges",
+	      was && low == was && low->password && !strcmp(low->password, "pw") &&
+		      !strcmp(table_of(bgp), "192.0.2.0/24 G pw;"));
+	live_end();
+}
+
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IONBF, 0);
@@ -348,6 +475,7 @@ int main(int argc, char **argv)
 	cold_start_cases();
 	make_cases();
 	view_make_cases();
+	live_cases();
 
 	printf("end.\n");
 	bgp_model_evpn_terminate();
