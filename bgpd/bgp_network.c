@@ -696,14 +696,18 @@ static void bgp_accept(struct event *event)
 
 			return;
 		}
-	} else {
-		if (CHECK_FLAG(peer->flags, PEER_FLAG_DYNAMIC_NEIGHBOR)) {
-			zlog_debug("Received an open connection for a peering %s that we have not fully closed down yet",
-				   peer->host);
-			close(bgp_sock);
+	} else if (CHECK_FLAG(peer->flags, PEER_FLAG_DYNAMIC_NEIGHBOR) &&
+		   !CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT)) {
+		/*
+		 * A dynamic neighbor that waits for the graceful restart of
+		 * its remote takes the new connection as a configured one does
+		 * (below): the session comes back with the stale routes kept.
+		 */
+		zlog_debug("Received an open connection for a peering %s that we have not fully closed down yet",
+			   peer->host);
+		close(bgp_sock);
 
-			return;
-		}
+		return;
 	}
 
 	if (!peer) {
@@ -833,6 +837,8 @@ static void bgp_accept(struct event *event)
 	incoming = doppelganger->connection;
 
 	peer_xfer_config(doppelganger, peer);
+	/* peer is the dynamic neighbor, the peer of its connection is none */
+	UNSET_FLAG(doppelganger->flags, PEER_FLAG_DYNAMIC_NEIGHBOR);
 	bgp_peer_gr_flags_update(doppelganger);
 
 	BGP_GR_ROUTER_DETECT_AND_SEND_CAPABILITY_TO_ZEBRA(bgp, bgp->peer);
