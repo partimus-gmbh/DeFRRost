@@ -11,8 +11,9 @@ Dynamic neighbors of the model in l3vpn default, seen at r2 and r3
   auto, internal), over IPv4 and IPv6; the shows of r1;
 - each change a commit makes to a live dynamic neighbor: a setting that
   acts on no session (it stays), one that resets it (one Cease, it comes
-  back), a wider range of the same group (it stays), a narrowed range and
-  a range of another group (Cease "peer de-configured"), the group
+  back), a wider range of the same group (it stays), its range moved to
+  another group that accepts its session (it stays, a member of the new
+  group), a narrowed range (Cease "peer de-configured"), the group
   disabled (Cease "administrative shutdown");
 - the limit: lowered below the count keeps the neighbors, refuses the next;
 - a configured neighbor wins at the apply and at the accept;
@@ -52,6 +53,7 @@ from dynamic_lib import (
     established,
     group,
     loads_ok,
+    neighbor,
     no_peer,
     ranges,
     remove,
@@ -88,6 +90,32 @@ GROUPS = [
 ]
 
 
+def member_of(r1, address, name):
+    "A check: r1's peer at address is a member of the peer-group name."
+
+    def check():
+        got = neighbor(r1, address).get("peerGroup")
+        if got == name:
+            return None
+        return "r1: the peer %s is in %s, not %s" % (address, got, name)
+
+    return check
+
+
+def back_up(router, before):
+    "A check: router's session to r1 is Established on a connection after before."
+
+    def check():
+        now = session(router, R1)
+        if neighbor(router, R1).get("bgpState") != "Established":
+            return "%s: the session to r1 is down" % router.name
+        if now["connections"] <= before["connections"]:
+            return "%s: no new session since %s" % (router.name, before)
+        return None
+
+    return check
+
+
 @pytest.fixture(scope="module")
 def tgen(request):
     "Setup/Teardown the environment and provide tgen argument to tests"
@@ -117,11 +145,15 @@ def test_each_kind_of_remote_as_is_accepted(tgen):
     wait_for(dynamic(r1, R3), "r3 as a dynamic neighbor of internal")
     wait_for(dynamic_count(r1, 2), "the count of r1")
 
-    # the range moves to another group: removal, the remote comes back into it
+    # the range moves to another group that accepts r2: the session stays;
+    # r2's next session is accepted by that group
     for name in ("EXT", "AUTO", "NUM"):
         before = session(r2, R1)
         replace_ranges(r1, ("192.0.2.2/32", name), ("192.0.2.3/32", "INT"))
-        wait_for(told(r2, R1, before, UNCONFIGURED), "r2 moved to %s" % name)
+        wait_for(stays_up(r2, R1, before), "the move to %s touched r2's session" % name)
+        wait_for(member_of(r1, R2, name), "r2 is no member of %s" % name)
+        r2.vtysh_cmd("clear bgp %s" % R1)
+        wait_for(back_up(r2, before), "r2's next session under %s" % name)
         wait_for(dynamic(r1, R2), "r2 as a dynamic neighbor of %s" % name)
 
 
