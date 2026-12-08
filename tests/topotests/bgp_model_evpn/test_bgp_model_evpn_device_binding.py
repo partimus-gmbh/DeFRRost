@@ -40,6 +40,8 @@ L3VNI is up only while the SVI its device leads to is in its VRF.
 - A device that leaves its bridge, which stays up with another port, takes
   its L3VNI down for no-bridge: a later IP-VRF replay sends bgpd no L3VNI
   add. Moved to a bridge without an SVI up, the L3VNI is withdrawn.
+- A traditional device made with VNI zero next to a single VXLAN device
+  carries no VNI: zebra stays up and counts it nowhere.
 
 r1 has the VRFs RED and BLUE, vxlan4001 in br4001 (also with the port d4001
 that keeps the bridge up) and the VLAN-aware bridge brv in RED with vxlan110
@@ -747,6 +749,38 @@ def test_vrf_mismatch_warned_once_per_vrf(tgen):
     )
     r1.cmd_raises("ip link set br4001 master RED")
     expect(lambda: check_l3vni(r1, state="Up", sviIntf="br4001"), "L3VNI up")
+
+
+def test_device_without_vni(tgen):
+    """A single VXLAN device vxsvd (no VNI of its own, a table of VNIs) and a
+    traditional device vx0 made with VNI zero: zebra counts vx0 as the
+    carrier of no VNI. It stays up, says no VNI 0 is carried by several
+    devices, and 4001 and 110 stay up on their devices."""
+    r1 = tgen.gears["r1"]
+    expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up on vxlan4001")
+    expect(lambda: l2vni_up_on(r1, "vxlan110"), "L2VNI 110 on vxlan110")
+    at = log_length(r1)
+    try:
+        r1.cmd_raises(
+            "ip link add vxsvd type vxlan dstport 4791 local %s nolearning"
+            " external vnifilter" % LO["r1"]
+        )
+        r1.cmd_raises(
+            "ip link add vx0 type vxlan id 0 dstport 4792 local %s nolearning"
+            % LO["r1"]
+        )
+        r1.cmd_raises("ip link set vx0 addrgenmode none")
+        r1.cmd_raises("ip link set vx0 up")
+        kernel_marker(r1, "markvni0")
+        assert log_count(r1, "VNI 0 is carried by", at) == 0, "VNI 0 counted"
+        assert l3vni_up_on(r1, "vxlan4001", "br4001") is None, l3vni(r1)
+        assert l2vni_up_on(r1, "vxlan110") is None, vni110(r1)
+    finally:
+        r1.run("ip link del vx0")
+        r1.run("ip link del vxsvd")
+    expect(device_gone(r1, "vx0"), "vx0 deleted")
+    expect(device_gone(r1, "vxsvd"), "vxsvd deleted")
+    expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up on vxlan4001")
 
 
 def vni120(router):
