@@ -350,7 +350,12 @@ int bgp_reg_for_label_callback(mpls_label_t new_label, void *labelid,
 	 * the pool's next request a second time.
 	 */
 	if (!allocated) {
+		struct bgp_table *table = bgp_dest_table(dest);
+
 		bgp_unset_valid_label(&dest->local_label);
+		/* the receivers of the label it published learn it went */
+		SET_FLAG(dest->flags, BGP_NODE_LABEL_CHANGED);
+		bgp_process(table->bgp, dest, NULL, table->afi, table->safi);
 		return 0;
 	}
 
@@ -363,6 +368,66 @@ int bgp_reg_for_label_callback(mpls_label_t new_label, void *labelid,
 	bgp_send_fec_register_label_msg(dest, true, 0);
 
 	return 0;
+}
+
+/*
+ * zebra lost the FEC registrations of bgpd's labeled unicast destinations
+ * with the sessions. A label zebra derived from a Prefix-SID label index is
+ * gone with them: nothing is published with it from now on. A pool's label
+ * goes with the pool (bgp_lp_event_zebra_down()). The next connection
+ * registers again, bgp_label_fec_reconnected().
+ */
+void bgp_label_fec_registrations_lost(void)
+{
+	struct bgp *bgp = bgp_get_default();
+	struct bgp_dest *dest;
+	afi_t afi;
+
+	if (!bgp)
+		return;
+	for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
+		if (!bgp->rib[afi][SAFI_UNICAST])
+			continue;
+		for (dest = bgp_table_top(bgp->rib[afi][SAFI_UNICAST]); dest;
+		     dest = bgp_route_next(dest)) {
+			if (!CHECK_FLAG(dest->flags, BGP_NODE_REGISTERED_FOR_LABEL))
+				continue;
+			UNSET_FLAG(dest->flags, BGP_NODE_REGISTERED_FOR_LABEL);
+			if (CHECK_FLAG(dest->flags, BGP_NODE_LABEL_REQUESTED))
+				continue;
+			bgp_unset_valid_label(&dest->local_label);
+			SET_FLAG(dest->flags, BGP_NODE_LABEL_CHANGED);
+			bgp_process(bgp, dest, NULL, afi, SAFI_UNICAST);
+		}
+	}
+}
+
+/*
+ * The sessions to zebra are back: a labeled unicast destination without a
+ * label and without a request to the pool goes through the selection
+ * again, which registers its FEC (bgp_lu_handle_label_allocation()).
+ */
+void bgp_label_fec_reconnected(void)
+{
+	struct bgp *bgp = bgp_get_default();
+	struct bgp_dest *dest;
+	afi_t afi;
+
+	if (!bgp)
+		return;
+	for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
+		if (!bgp->allocate_mpls_labels[afi][SAFI_UNICAST] || !bgp->rib[afi][SAFI_UNICAST])
+			continue;
+		for (dest = bgp_table_top(bgp->rib[afi][SAFI_UNICAST]); dest;
+		     dest = bgp_route_next(dest)) {
+			if (bgp_is_valid_label(&dest->local_label) ||
+			    CHECK_FLAG(dest->flags, BGP_NODE_REGISTERED_FOR_LABEL) ||
+			    CHECK_FLAG(dest->flags, BGP_NODE_LABEL_REQUESTED) ||
+			    !bgp_dest_get_bgp_path_info(dest))
+				continue;
+			bgp_process(bgp, dest, NULL, afi, SAFI_UNICAST);
+		}
+	}
 }
 
 void bgp_reg_dereg_for_label(struct bgp_dest *dest, struct bgp_path_info *pi,
