@@ -163,9 +163,9 @@ def test_a_policy_line_the_reader_does_not_map_refuses_the_site():
         "def test_a():\n"
         '    r1 = get_topogen().gears["r1"]\n'
         '    r1.vtysh_cmd("configure terminal\\nroute-map RM permit 10\\n'
-        'match rpki valid")\n'
+        'set frobnicate 5")\n'
     )
-    assert pres.refusals == [(11, "match rpki valid", policy.UNMAPPED)]
+    assert pres.refusals == [(11, "set frobnicate 5", policy.UNMAPPED)]
     assert [s[2] for s in pres.sites] == ["refused"]
 
 
