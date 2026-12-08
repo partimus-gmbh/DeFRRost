@@ -100,25 +100,52 @@ def _load_refusals(sres):
     return [r for r in sres.refusals if "loaded by vtysh" in r[3]]
 
 
-def test_a_rewritten_per_daemon_file_loaded_by_vtysh_is_refused(tmp_path):
+def test_a_rewritten_per_daemon_file_loaded_by_vtysh_after_a_change_is_refused(
+    tmp_path,
+):
     sres = _suite(
         tmp_path,
         {
             "r1/zebra.conf": "interface r1-eth0\n ip address 10.0.0.1/24\n",
             "r1/bgpd.conf": "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n",
         },
+        '    tgen.gears["r1"].vtysh_cmd("configure terminal\\nrouter bgp 1\\n'
+        'neighbor 10.0.0.3 remote-as 3")\n'
         '    tgen.net["r1"].cmd("vtysh -f {}".format('
         'os.path.join(CWD, "r1/bgpd.conf")))\n',
     )
     assert not sres.ok
-    assert [(r[0], r[1]) for r in _load_refusals(sres)] == [("test_s.py", 6)]
+    assert [(r[0], r[1]) for r in _load_refusals(sres)] == [("test_s.py", 7)]
 
 
-def test_the_installed_integrated_file_loaded_by_vtysh_is_refused(tmp_path):
+def test_the_installed_integrated_file_loaded_after_a_change_is_refused(tmp_path):
+    sres = _suite(
+        tmp_path,
+        {"r1/frr.conf": INTEGRATED},
+        '    tgen.gears["r1"].vtysh_cmd("configure terminal\\nrouter bgp 1\\n'
+        'neighbor 10.0.0.3 remote-as 3")\n'
+        '    r1.run("vtysh -b -f /etc/frr/frr.conf >/dev/null 2>&1 || true")\n',
+    )
+    assert _load_refusals(sres)
+
+
+def test_a_start_file_loaded_by_a_program_without_run_time_bgp_is_kept(tmp_path):
+    # the model holds the file's section at the load: loading it again
+    # changes nothing, as the classic lines change nothing
     sres = _suite(
         tmp_path,
         {"r1/frr.conf": INTEGRATED},
         '    r1.run("vtysh -b -f /etc/frr/frr.conf >/dev/null 2>&1 || true")\n',
+    )
+    assert sres.ok, sres.refusals
+    assert "vtysh -b -f /etc/frr/frr.conf" in sres.outputs["test_s.py"]
+
+
+def test_a_file_of_a_router_with_two_bgp_files_loaded_by_vtysh_is_refused(tmp_path):
+    sres = _suite(
+        tmp_path,
+        {"r1/frr.conf": INTEGRATED, "r1/frr_up.conf": INTEGRATED},
+        '    r1.run("vtysh -f {}/r1/frr_up.conf".format(CWD))\n',
     )
     assert _load_refusals(sres)
 
@@ -361,10 +388,12 @@ def test_files_copied_or_loaded_at_run_time_are_found():
     ]
 
 
-def test_a_rewritten_file_copied_at_run_time_is_refused(tmp_path):
+def test_a_rewritten_file_copied_at_run_time_after_a_change_is_refused(tmp_path):
     sres = _suite(
         tmp_path,
         {"r1/frr.conf": INTEGRATED},
+        '    tgen.gears["r1"].vtysh_cmd("configure terminal\\nrouter bgp 1\\n'
+        'neighbor 10.0.0.3 remote-as 3")\n'
         '    r1.vtysh_cmd("copy {}/r1/frr.conf running-config".format(CWD))\n',
     )
     assert _load_refusals(sres)
