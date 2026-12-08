@@ -5,8 +5,9 @@
 #
 
 """
-A family activated on a session of the dynamic capability comes up with
-the ADD-PATH state a new OPEN exchange gives it (peer_af_activation_dynamic()).
+A family activated or deactivated on a session of the dynamic capability
+restarts the session once: it comes up with the ADD-PATH state a new OPEN
+exchange gives it, as the families are negotiated by the OPEN alone.
 
 r1 (AS 65001) and r2 (AS 65002) have the dynamic capability. r2 has IPv4
 and IPv6 unicast with r1, r1 IPv4 unicast only. Each step compares what
@@ -14,16 +15,14 @@ the session runs with (the families both exchange, and per router the
 families in which it sends paths with IDs: it announced send, the other
 announced receive) with what a new session gives after "clear bgp".
 
-- IPv6 activated, ADD-PATH in neither direction: the session stays.
+- IPv6 activated, ADD-PATH in neither direction: the session restarts.
+- IPv6 deactivated: the session restarts, IPv4 alone.
 - r2 sends all paths in IPv6, in its OPEN of a new session; IPv6
-  activated at r1: the session restarts, r2 sends IPv6 with IDs. Before,
-  the capability message brought IPv6 up without ADD-PATH, which a new
-  session has.
+  activated at r1: the session restarts, r2 sends IPv6 with IDs.
 - r1 sends all paths in IPv6, set while IPv6 is off: activated, the
   session restarts, r1 sends IPv6 with IDs.
-- r1's send removed and its receive disabled while IPv6 is off: the
-  session holds ADD-PATH of IPv6 from its OPEN; activated, it restarts,
-  neither sends IDs.
+- r1's send removed and its receive disabled while IPv6 is off;
+  activated, the session restarts, neither sends IDs.
 """
 
 import os
@@ -144,8 +143,11 @@ def activate(tgen, want, reset, what):
 
 
 def deactivate(tgen):
-    "IPv6 deactivated at r1 (a capability message): IPv4 alone."
+    "IPv6 deactivated at r1: the session restarts, IPv4 alone."
+    count = sessions(tgen)
+    assert count is not None, "r2 did not show r1"
     r1_ipv6(tgen, "no neighbor %s activate" % R2)
+    wait_for(newer(tgen, count), "IPv6 deactivated: the session did not restart")
     wait_for(
         state_is(tgen, {"families": ["ipv4Unicast"], "sends": {"r1": [], "r2": []}}),
         "IPv6 deactivated",
@@ -161,14 +163,14 @@ def test_ipv4_alone(tgen):
     )
 
 
-def test_activation_without_addpath_stays(tgen):
-    "No ADD-PATH in IPv6 either way: the capability message, the session stays."
+def test_activation_without_addpath_restarts(tgen):
+    "No ADD-PATH in IPv6 either way: the session restarts."
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     activate(
         tgen,
         {"families": ["ipv4Unicast", "ipv6Unicast"], "sends": {"r1": [], "r2": []}},
-        False,
+        True,
         "IPv6 without ADD-PATH",
     )
 

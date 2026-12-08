@@ -4,9 +4,10 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-A family the other end activates by the dynamic capability comes up with
-the ADD-PATH state a new OPEN exchange gives it, also where this end
-changed its ADD-PATH after its OPEN.
+A family the other end activates on a session of the dynamic capability
+resets the session once: it comes up with the ADD-PATH state a new OPEN
+exchange gives it, also where this end changed its ADD-PATH after its
+OPEN.
 
 r1 (model) has IPv4 and IPv6 unicast with r2, r2 (classic, AS 65002,
 passive) IPv4 alone; both have the dynamic capability. Read at r2: the
@@ -15,10 +16,9 @@ ones in which r1 does.
 
 - r1 sends all paths in IPv6, set while IPv6 is not negotiated: the
   session stays.
-- r2 activates IPv6. Its decision reads r1's OPEN, which announced IPv6
-  without send: it sends the capability message alone. r1's send changed
-  since that OPEN: r1 resets the session once, and in the new session r1
-  sends IPv6 with IDs, as a new session from the start does.
+- r2 activates IPv6: r2 resets the session once (r1 receives the Cease),
+  and in the new session r1 sends IPv6 with IDs, as a new session from
+  the start does.
 """
 
 import os
@@ -146,8 +146,9 @@ def test_send_while_not_negotiated_stays(tgen):
 def test_activation_by_the_peer_resets(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    r2 = tgen.gears["r2"]
-    before = session(r2, R1)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    # r2 sends the Cease: r1 counts it
+    before = session(r1, R2)
     classic(
         r2,
         "router bgp 65002\n"
@@ -155,7 +156,7 @@ def test_activation_by_the_peer_resets(tgen):
         "  neighbor %s activate\n"
         " exit-address-family\n" % R1,
     )
-    after_change(r2, R1, before, True)
+    after_change(r1, R2, before, True)
     wait_for(state_is(r2, R1_SENDS_IPV6), "IPv6 with r1's send")
 
 
