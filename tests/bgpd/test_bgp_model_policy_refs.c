@@ -606,6 +606,17 @@ static void binding_table_cases(void)
 	      count.bindings && !count.without_row);
 }
 
+/* bgpd applies a change of a map without a delay the model sets. */
+static void delay_cases(void)
+{
+	bool queue = lys_find_path(ly_native_ctx, NULL,
+				   "/frr-bgp:bgp/all-instances/output-queue-limit", 0);
+	bool delay = lys_find_path(ly_native_ctx, NULL,
+				   "/frr-bgp:bgp/all-instances/route-map-change-delay", 0);
+
+	check("schema: all-instances has no route-map-change-delay", queue && !delay);
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -622,6 +633,7 @@ int main(int argc, char **argv)
 	set_cases();
 	row_cases();
 	delete_cases();
+	delay_cases();
 
 	printf("end.\n");
 
