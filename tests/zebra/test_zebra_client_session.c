@@ -20,6 +20,8 @@
 #include "lib/stream.h"
 
 #include "zebra/rib.h"
+#include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
@@ -333,17 +335,74 @@ static void old_life_closes_alone(void)
  */
 static struct zebra_vrf zvrf_default, zvrf_red;
 
-static void vrf_label_goes_with_its_session(void)
+/* the default VRF, which holds zebra's EVPN state */
+static void default_vrf(void)
 {
 	struct vrf *def = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
-	struct vrf *red = vrf_get(10, "red");
-	struct zserv *main_s, *lm;
-	bool ok;
 
+	if (def->info)
+		return;
 	zvrf_default.vrf = def;
 	def->info = &zvrf_default;
 	zvrf_default.label[AFI_IP] = zvrf_default.label[AFI_IP6] = MPLS_LABEL_NONE;
 	zebra_mpls_init_tables(&zvrf_default);
+	zebra_vxlan_init_tables(&zvrf_default);
+}
+
+/* run zebra's events up to and including the first one of func */
+static void run_events_to(const char *func)
+{
+	struct event ev;
+	bool done = false;
+
+	while (!done && event_fetch(zrouter.master, &ev)) {
+		done = !strcmp(ev.xref->funcname, func);
+		event_call(&ev);
+	}
+}
+
+/*
+ * ospfd with graceful restart ends its restart in the default VRF, for
+ * all address families. zebra's EVPN state is bgpd's: a remote MAC that
+ * bgpd has not refreshed since some earlier time is not ospfd's to sweep.
+ */
+static void another_protocols_restart_keeps_evpn_state(void)
+{
+	struct ethaddr addr = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x02 } };
+	struct zserv *ospf, *bgp;
+	struct zebra_evpn *zevpn;
+	struct zebra_mac *mac;
+
+	default_vrf();
+	zevpn = zebra_evpn_add(4242);
+	mac = zebra_evpn_mac_add(zevpn, &addr);
+	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
+	mac->gr_refresh_time = 1;
+
+	ospf = session(ZEBRA_ROUTE_OSPF, 0, 0, false);
+	gr_capable(ospf);
+	zebra_gr_process_client(AFI_L2VPN, VRF_DEFAULT, ZEBRA_ROUTE_OSPF, 0, 100, 100, false);
+	run_events_to("zebra_gr_delete_stale_route_table_afi");
+	check("another protocol's graceful restart keeps bgpd's remote MACs",
+	      zebra_evpn_mac_lookup(zevpn, &addr) == mac);
+	unlist(ospf);
+
+	bgp = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	gr_capable(bgp);
+	zebra_gr_process_client(AFI_L2VPN, VRF_DEFAULT, ZEBRA_ROUTE_BGP, 0, 100, 100, false);
+	run_events_to("zebra_gr_delete_stale_route_table_afi");
+	check("bgpd's own graceful restart sweeps its remote MACs it did not refresh",
+	      !zebra_evpn_mac_lookup(zevpn, &addr));
+	unlist(bgp);
+}
+
+static void vrf_label_goes_with_its_session(void)
+{
+	struct vrf *red = vrf_get(10, "red");
+	struct zserv *main_s, *lm;
+	bool ok;
+
+	default_vrf();
 	zvrf_red.vrf = red;
 	red->info = &zvrf_red;
 	zvrf_red.label[AFI_IP] = 101;
@@ -371,6 +430,8 @@ int main(int argc, char **argv)
 	zebra_rib_init();
 	zebra_evpn_init();
 
+	/* first: it runs zebra's events, and no other case left a timer */
+	another_protocols_restart_keeps_evpn_state();
 	lookup_finds_the_newest();
 	gr_to_the_next_asynchronous_session();
 	queued_remote_work_of_a_closed_session();
