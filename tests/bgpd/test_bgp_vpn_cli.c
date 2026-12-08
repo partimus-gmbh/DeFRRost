@@ -819,9 +819,6 @@ static void export_vpn_case(void)
 		{ "vpn_leak_from_vrf_update_all", red, (uintptr_t)def, AFI_IP, 0 },
 		{ "bgp_snmp_init_stats", red, 0, 0, 0 },
 	};
-	const struct due due_again[] = {
-		{ "bgp_snmp_init_stats", red, 0, 0, 0 },
-	};
 	const struct due due_no[] = {
 		{ "vpn_leak_from_vrf_withdraw_all", red, (uintptr_t)def, AFI_IP, 0 },
 		{ "bgp_snmp_init_stats", red, 0, 0, 0 },
@@ -837,10 +834,11 @@ static void export_vpn_case(void)
 	watched_due("the export flag", due_set, array_size(due_set));
 	probe_end_case("export vpn", "with an RD");
 
+	/* nothing changes, the statistics included */
 	probe_call("export vpn");
 	ret = vpn_command(INST_RED, NULL, AF4, "export vpn");
 	answer_due(ret, CMD_SUCCESS, "");
-	calls_due("after it", due_again, array_size(due_again));
+	calls_due("after it", NULL, 0);
 	probe_end_case("export vpn", "given again");
 
 	/* the retain flag of the default instance is set: no call for it */
@@ -903,9 +901,6 @@ static void import_vpn_case(void)
 
 static void imexport_vpn_refused_case(void)
 {
-	const struct due due_hook[] = {
-		{ "bgp_snmp_init_stats", blue, 0, 0, 0 },
-	};
 	int ret;
 
 	probe_call("export vpn");
@@ -929,11 +924,11 @@ static void imexport_vpn_refused_case(void)
 	calls_due("after it", NULL, 0);
 	probe_end_case("export vpn", "refused while BLUE imports from a VRF");
 
-	/* kept: the removal asks no leak rule */
+	/* kept: the removal asks no leak rule, and it changes nothing */
 	probe_call("no export vpn");
 	ret = vpn_command(INST_BLUE, NULL, AF4, "no export vpn");
 	answer_due(ret, CMD_SUCCESS, "");
-	calls_due("after it", due_hook, array_size(due_hook));
+	calls_due("after it", NULL, 0);
 	UNSET_FLAG(blue->af_flags[AFI_IP][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_IMPORT);
 	probe_end_case("export vpn", "no export while BLUE imports from a VRF");
 	between("export vpn, no export while BLUE imports from a VRF");
