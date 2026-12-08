@@ -25,13 +25,20 @@ r2 activated in L2VPN EVPN, EVPN IP prefix routes (RT-5) of its own.
   shows the EVPN part as a warning, not as a set of routes.
 - Activating r2 in L2VPN EVPN resets r1's session to r2. Once r1 has
   advertised its VPN route to r2 again, `show bgp all neighbors R2
-  advertised-routes|received-routes json [brief]` print one valid JSON
-  document whose keys are exactly r2's families at r1, each holding what
-  the show of that family alone prints. Both forms find r1's VPN route
-  under its RD, in every family and in the VPN family alone.
+  advertised-routes|received-routes [json [brief]]` show exactly r2's
+  families at r1, the VPN family as the show of that family alone does,
+  in JSON and in text. The advertised routes list r1's VPN route under
+  its RD. Without soft reconfiguration the received routes are a
+  warning.
 - r1 withdraws its VPN network, the last route of its only RD: `show bgp
   all version 1 json` still prints one valid JSON document, with an
   object for the VPN family.
+- r2 activates r1 in L2VPN EVPN and originates a VPN route and an RT-5 of
+  its own. r1 keeps what r2 sends before its policy, and its policy
+  rejects r2's VPN routes. Then the shows of all families list r1's RT-5
+  routes as advertised in the EVPN family, r2's routes as received in
+  both families, and r2's VPN route as filtered, again with the VPN
+  family as its show alone has it.
 
 Every JSON show is read strictly: one document, no key twice.
 """
@@ -39,6 +46,7 @@ Every JSON show is read strictly: one document, no key twice.
 import functools
 import json
 import os
+import re
 import sys
 
 import pytest
@@ -59,6 +67,18 @@ R1 = "192.168.1.1"
 R2 = "192.168.1.2"
 EVPN_A = ("1:1", "10.40.1.0/24", "[5]:[0]:[24]:[10.40.1.0]")
 EVPN_B = ("1:2", "10.40.2.0/24", "[5]:[0]:[24]:[10.40.2.0]")
+EVPN_C = ("2:1", "10.50.1.0/24", "[5]:[0]:[24]:[10.50.1.0]")
+R2_RD = "65000:2"
+R2_NET = "10.2.2.0/24"
+# r2's families at r1: the key of the JSON show of all families, the
+# heading of its text form
+FAMILIES = {"ipv4Vpn": "IPv4 VPN", "l2VpnEvpn": "L2VPN EVPN"}
+# the key of the routes of an adjacency show
+ROUTES_KEY = {
+    "advertised-routes": "advertisedRoutes",
+    "received-routes": "receivedRoutes",
+    "filtered-routes": "receivedRoutes",
+}
 RT5 = (
     "network {} rd {} ethtag 0 label 10 esi 00:11:22:33:44:55:66:77:88:99 "
     "gwip 10.40.1.1 routermac 00:11:22:33:44:55"
@@ -233,6 +253,83 @@ def check_advertised(router, peer):
     return "`{}` at {}: {}".format(cmd, router.name, out)
 
 
+def adj_pairs(family, kind):
+    """The (RD, key) pairs of the routes of a family's object in an
+    adjacency show of kind, its form brief or not."""
+    routes = family.get(ROUTES_KEY[kind])
+    if not isinstance(routes, dict):
+        return []
+    return sorted(
+        (rd, key)
+        for rd, entries in routes.items()
+        if isinstance(entries, dict)
+        for key, entry in entries.items()
+        if isinstance(entry, dict)
+    )
+
+
+def text_sections(text):
+    """{heading: body} of the text show of all families, each body
+    stripped; None where text holds anything before the first heading or
+    a heading twice."""
+    parts = re.split(r"^For address family: (.+)$", text, flags=re.M)
+    if parts[0].strip():
+        return None
+    sections = {}
+    for heading, body in zip(parts[1::2], parts[2::2]):
+        if heading in sections:
+            return None
+        sections[heading] = body.strip()
+    return sections
+
+
+def check_all_adjacencies(router, peer, kind, form, want):
+    """A check: `show bgp all neighbors PEER KIND FORM` shows exactly
+    peer's families, the VPN family as the show of that family alone does,
+    and at least the (RD, key) pairs of want ({family key: pairs}). The
+    form "" is the text form: there want's RDs and VPN prefixes must
+    appear in their family's section. A JSON reply that is no valid
+    document fails at once."""
+    cmd = "show bgp all neighbors {} {} {}".format(peer, kind, form).strip()
+    alone = "show bgp ipv4 vpn neighbors {} {} {}".format(peer, kind, form).strip()
+    if form:
+        out = strict_show(router, cmd)
+        if sorted(out) != sorted(FAMILIES):
+            return "`{}` does not show exactly r2's families: {}".format(cmd, out)
+        for family, value in out.items():
+            if not isinstance(value, dict):
+                return "`{}` shows the family {} as {!r}".format(cmd, family, value)
+        vpn = strict_show(router, alone)
+        if out["ipv4Vpn"] != vpn:
+            return "`{}` shows the VPN family as {}, `{}` as {}".format(
+                cmd, out["ipv4Vpn"], alone, vpn
+            )
+        for family, pairs in want.items():
+            got = adj_pairs(out[family], kind)
+            missing = [pair for pair in pairs if pair not in got]
+            if missing:
+                return "`{}` lacks {} in {}: {}".format(cmd, missing, family, out)
+        return None
+
+    text = router.vtysh_cmd(cmd)
+    sections = text_sections(text)
+    if sections is None or sorted(sections) != sorted(FAMILIES.values()):
+        return "`{}` does not show exactly r2's families: {!r}".format(cmd, text)
+    vpn = router.vtysh_cmd(alone).strip()
+    if sections[FAMILIES["ipv4Vpn"]] != vpn:
+        return "`{}` shows the VPN family as {!r}, `{}` as {!r}".format(
+            cmd, sections[FAMILIES["ipv4Vpn"]], alone, vpn
+        )
+    for family, pairs in want.items():
+        section = sections[FAMILIES[family]]
+        for rd, key in pairs:
+            if "Route Distinguisher: {}".format(rd) not in section or (
+                family == "ipv4Vpn" and key not in section
+            ):
+                return "`{}` lacks {} in {}: {!r}".format(cmd, (rd, key), family, text)
+    return None
+
+
 def test_converge():
     tgen = get_topogen()
     if tgen.routers_have_failure():
@@ -315,7 +412,7 @@ def test_evpn_refuses_other_filters():
     ), "`{}` shows the EVPN part {}".format(cmd, evpn)
 
 
-def test_all_neighbor_adjacencies_json():
+def test_all_neighbor_adjacencies():
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -323,37 +420,28 @@ def test_all_neighbor_adjacencies_json():
     # the session the EVPN activation reset is back and has the VPN route
     expect(functools.partial(check_advertised, r1, R2), "r1 does not advertise")
 
-    for kind, key in (
-        ("advertised-routes", "advertisedRoutes"),
-        ("received-routes", "receivedRoutes"),
-    ):
-        for form in ("json", "json brief"):
-            cmd = "show bgp all neighbors {} {} {}".format(R2, kind, form)
-            out = strict_show(r1, cmd)
-            assert sorted(out) == [
-                "ipv4Vpn",
-                "l2VpnEvpn",
-            ], "`{}` does not show exactly r2's families: {}".format(cmd, out)
-            for family, value in out.items():
-                assert isinstance(
-                    value, dict
-                ), "`{}` shows the family {} as {!r}".format(cmd, family, value)
-            vpn = out["ipv4Vpn"]
-            alone = "show bgp ipv4 vpn neighbors {} {} {}".format(R2, kind, form)
-            assert vpn == strict_show(
-                r1, alone
-            ), "`{}` shows the VPN family as {}, `{}` as {}".format(
-                cmd, vpn, alone, strict_show(r1, alone)
-            )
-            if kind == "received-routes":
-                # r2 has no soft reconfiguration at r1
-                assert "warning" in vpn, "`{}` shows the VPN family {}".format(cmd, vpn)
-                continue
-            routes = vpn.get(key)
-            rd = routes.get(RD) if isinstance(routes, dict) else None
-            assert (
-                isinstance(rd, dict) and BACK in rd
-            ), "`{}` does not show {} under {}: {}".format(cmd, BACK, RD, vpn)
+    for form in ("json", "json brief", ""):
+        expect(
+            functools.partial(
+                check_all_adjacencies,
+                r1,
+                R2,
+                "advertised-routes",
+                form,
+                {"ipv4Vpn": [(RD, BACK)]},
+            ),
+            "the advertised routes of all families, {!r}".format(form),
+        )
+
+    # r2 has no soft reconfiguration at r1
+    for form in ("json", "json brief"):
+        check = functools.partial(
+            check_all_adjacencies, r1, R2, "received-routes", form, {}
+        )
+        expect(check, "the received routes of all families, {!r}".format(form))
+        cmd = "show bgp all neighbors {} received-routes {}".format(R2, form)
+        vpn = strict_show(r1, cmd)["ipv4Vpn"]
+        assert "warning" in vpn, "`{}` shows the VPN family {}".format(cmd, vpn)
 
 
 def test_vpn_neighbor_brief_json():
@@ -395,6 +483,49 @@ def test_all_version_json_without_rd():
     assert not vpn_pairs(vpn.get("routes")), "`{}` shows VPN routes: {}".format(
         cmd, vpn
     )
+
+
+def test_all_neighbor_adjacencies_received():
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+
+    config(
+        r1,
+        "configure terminal\nroute-map R2_IN deny 10\nexit\n"
+        "router bgp 65000\naddress-family ipv4 vpn\n"
+        "neighbor {0} soft-reconfiguration inbound\n"
+        "neighbor {0} route-map R2_IN in\nexit-address-family\n"
+        "address-family l2vpn evpn\n"
+        "neighbor {0} soft-reconfiguration inbound\n".format(R2),
+    )
+    config(
+        r2,
+        "configure terminal\nrouter bgp 65000\naddress-family ipv4 vpn\n"
+        "network {} rd {} label 200\nexit-address-family\n"
+        "address-family l2vpn evpn\nneighbor {} activate\n".format(R2_NET, R2_RD, R1)
+        + RT5.format(EVPN_C[1], EVPN_C[0]),
+    )
+
+    advertised = {
+        "l2VpnEvpn": [(EVPN_A[0], EVPN_A[2]), (EVPN_B[0], EVPN_B[2])],
+    }
+    received = {
+        "ipv4Vpn": [(R2_RD, R2_NET)],
+        "l2VpnEvpn": [(EVPN_C[0], EVPN_C[2])],
+    }
+    filtered = {"ipv4Vpn": [(R2_RD, R2_NET)]}
+    for kind, forms, want in (
+        ("advertised-routes", ("json", "json brief", ""), advertised),
+        ("received-routes", ("json", "json brief", ""), received),
+        ("filtered-routes", ("json", ""), filtered),
+    ):
+        for form in forms:
+            expect(
+                functools.partial(check_all_adjacencies, r1, R2, kind, form, want),
+                "the {} of all families, {!r}".format(kind, form),
+            )
 
 
 def test_memory_leaks():
