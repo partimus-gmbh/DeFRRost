@@ -458,8 +458,8 @@ int zebra_rib_queue_evpn_route_del(vrf_id_t vrf_id,
 				   const struct prefix *host_prefix);
 /*
  * The remote EVPN state a client session sent (ESs, MAC/IP routes, VTEPs),
- * queued for processing. It belongs to that session: its close drops what
- * is still queued (zebra_rib_queue_evpn_client_gone()).
+ * queued for processing. It belongs to that session: its close drops the
+ * adds still queued and keeps the deletes (zebra_rib_queue_evpn_client_gone()).
  */
 /* Enqueue EVPN remote ES for processing */
 int zebra_rib_queue_evpn_rem_es_add(const esi_t *esi, const struct ipaddr *vtep_ip, bool esr_rxed,
@@ -479,7 +479,7 @@ int zebra_rib_queue_evpn_rem_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr 
 				      int flood_control, const struct zserv *client);
 int zebra_rib_queue_evpn_rem_vtep_del(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep_ip,
 				      const struct zserv *client);
-/* The session client ended: the remote EVPN state it queued is not applied. */
+/* The session client ended: the remote EVPN adds it queued are not applied. */
 extern void zebra_rib_queue_evpn_client_gone(const struct zserv *client);
 
 extern void meta_queue_free(struct meta_queue *mq, struct zebra_vrf *zvrf);

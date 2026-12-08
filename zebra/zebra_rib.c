@@ -3858,7 +3858,12 @@ void zebra_rib_queue_evpn_client_gone(const struct zserv *client)
 	if (!l || !client)
 		return;
 	for (ALL_LIST_ELEMENTS(l, node, nnode, w)) {
-		if (w->client != client)
+		/*
+		 * An add applied after the close would outlive the session.
+		 * A delete is a withdrawal the session made: graceful restart
+		 * keeps the state it removes, and nobody sends it again.
+		 */
+		if (w->client != client || !w->add_p)
 			continue;
 		XFREE(MTYPE_WQ_WRAPPER, w);
 		list_delete_node(l, node);
@@ -3866,8 +3871,8 @@ void zebra_rib_queue_evpn_client_gone(const struct zserv *client)
 		n++;
 	}
 	if (n && IS_ZEBRA_DEBUG_RIB_DETAILED)
-		zlog_debug("%s: %u remote EVPN updates of %s dropped, its session ended", __func__,
-			   n, zebra_route_string(client->proto));
+		zlog_debug("%s: %u remote EVPN adds of %s dropped, its session ended", __func__, n,
+			   zebra_route_string(client->proto));
 }
 
 /* Create new meta queue.
