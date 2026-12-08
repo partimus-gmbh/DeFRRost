@@ -87,6 +87,12 @@ NET4 = "203.0.113.4/32"
 NET7 = "10.10.7.0/24"
 # the base instance's own network (r1-eth0's connected prefix)
 NET_BASE = "10.0.12.0/24"
+# r2's network in IPv4 unicast, and its VPN route with BLUE's route target
+NET_R2 = "10.2.50.0/24"
+R2_BLUE = "10.2.4.0/24"
+# an address of r1-eth0 whose subnet holds r2's address, more specific
+R1_EXTRA = "10.0.12.6/29"
+NET_EXTRA = "10.0.12.0/29"
 RED_RD = "65001:1"
 BLUE_RD = "65001:2"
 GREEN_RD = "65001:7"
@@ -522,6 +528,105 @@ def test_base_and_red_import_each_other(tgen):
     wait_for(in_rib(r1, NET3, "default", False), "zebra's default VRF keeps NET3")
     wait_for(has_route(r3, NET_BASE, False), "r3 keeps the base network")
     wait_for(vpn_has(r1, BASE_RD, NET_BASE, present=False), "the base leaks alone")
+
+
+def r2_unicast(r2, present):
+    """r2's IPv4 unicast with r1 and its network NET_R2 (a blackhole route),
+    configured or removed."""
+    no = "" if present else "no "
+    lines = [
+        "configure terminal",
+        "%sip route %s blackhole" % (no, NET_R2),
+        "router bgp 65002",
+        "address-family ipv4 unicast",
+        "%snetwork %s" % (no, NET_R2),
+        "%sneighbor %s activate" % (no, R1),
+    ]
+    out = r2.vtysh_cmd("\n".join(lines))
+    assert "% " not in out, "r2 refused its IPv4 unicast: %s" % out
+
+
+def path_valid(router, prefix, vrf):
+    """A check of prefix's paths in router's BGP table of vrf: the list of
+    their valid flags, which the caller compares. None where the show gave
+    no JSON or no paths."""
+    out = router.vtysh_json("show bgp vrf %s ipv4 unicast %s json" % (vrf, prefix))
+    if not out or not out.get("paths"):
+        return None
+    return [bool(path.get("valid")) for path in out["paths"]]
+
+
+def nexthop_resolved_by(router, address, prefix):
+    """A check: an entry of router's default next hop cache for address is
+    resolved by prefix."""
+
+    def check():
+        out = router.vtysh_json("show bgp nexthop json")
+        if out is None or "ipv4" not in out:
+            return "%s: no next hop cache in %r" % (router.name, out)
+        for key, entry in out["ipv4"].items():
+            if key.split(" ")[0] != address:
+                continue
+            if entry.get("resolvedPrefix") == prefix:
+                return None
+        return "%s: no entry of %s resolved by %s: %s" % (
+            router.name,
+            address,
+            prefix,
+            out["ipv4"],
+        )
+
+    return check
+
+
+def test_vpn_import_through_a_next_hop_an_instance_import_shares(tgen):
+    """RED imports the base instance, which has r2's unicast route through
+    r2's address. BLUE imports r2's VPN route through the same next hop,
+    which has IP reachability only (no mpls-forwarding on r1-eth0): the
+    VPN route stays invalid in BLUE, at the import and after the next hop
+    changes its resolution. RED's route stays valid."""
+    r1, r2, _, _ = routers(tgen)
+    blue_before = LEAK.get("BLUE")
+    neighbor = INSTANCE["neighbor"][0]["address-family"]
+    r2_unicast(r2, True)
+    neighbor["ipv4-unicast"] = {"admin-state": "enable"}
+    try:
+        commit_both(r1, source(10), RED=importing("default"))
+        wait_for(has_route(r1, NET_R2), "the base lacks r2's unicast route")
+        wait_for(
+            lambda: None if path_valid(r1, NET_R2, "red") == [True] else "not valid",
+            "RED's import of r2's unicast route",
+        )
+        commit(
+            r1,
+            BLUE={"import-from-vpn": True, "import-route-target": rts(200)},
+        )
+        wait_for(has_route(r1, R2_BLUE, vrf="blue"), "BLUE lacks r2's VPN route")
+        assert path_valid(r1, R2_BLUE, "blue") == [
+            False
+        ], "BLUE's VPN route is valid without a labelled path to its next hop"
+        assert in_rib(r1, R2_BLUE, "blue", False)() is None
+
+        # r2's next hop must be connected (a single-hop eBGP peer): a
+        # connected subnet of r1-eth0 that is more specific resolves it
+        r1.cmd_raises("ip addr add %s dev r1-eth0" % R1_EXTRA)
+        try:
+            wait_for(
+                nexthop_resolved_by(r1, R2, NET_EXTRA),
+                "r2's next hop not resolved by the more specific subnet",
+            )
+            assert path_valid(r1, R2_BLUE, "blue") == [
+                False
+            ], "BLUE's VPN route changed its validity with the next hop"
+            assert path_valid(r1, NET_R2, "red") == [True]
+        finally:
+            r1.cmd_raises("ip addr del %s dev r1-eth0" % R1_EXTRA)
+    finally:
+        commit(r1, BLUE=blue_before if blue_before is not None else {})
+        neighbor["ipv4-unicast"] = {"admin-state": "disable"}
+        commit_both(r1, {}, RED={})
+        r2_unicast(r2, False)
+    wait_for(has_route(r1, NET_R2, False), "the base keeps r2's unicast route")
 
 
 def test_export_to_source_in_one_commit(tgen):
