@@ -36,6 +36,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.ospfd, pytest.mark.pimd]
 
@@ -133,10 +134,11 @@ def test_ospf_convergence():
         wait_for(check, "r2 has no route to {}".format(prefix), 60)
 
 
-def check_list_edit(daemon, join, list_line, rmap, command, group):
+def check_list_edit(daemon, join, plist, rmap, command, group):
     """
     r1 joins group, which r2's join filter rmap does not permit yet;
-    list_line on r2 permits it. pimd (or pim6d) of r2 notifies rmap of the
+    plist (family, name, sequence, prefix), a new entry of a prefix-list
+    of r2, permits it. pimd (or pim6d) of r2 notifies rmap of the
     edit of its list, and r2 then holds the join.
     """
     tgen = get_topogen()
@@ -147,7 +149,29 @@ def check_list_edit(daemon, join, list_line, rmap, command, group):
 
     r2.vtysh_cmd("debug route-map", daemon=daemon)
     offset = log_offset(r2, daemon)
-    r2.vtysh_cmd("configure terminal\n{}\n".format(list_line))
+    family, name, sequence, prefix = plist
+    edit_ok(
+        r2,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": family,
+                        "name": name,
+                        "entry": [
+                            {
+                                "sequence": sequence,
+                                "action": "permit",
+                                family + "-prefix": prefix,
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
 
     wait_for(
         log_has(r2, daemon, offset, "Notifying {} of dependency".format(rmap)),
@@ -171,7 +195,7 @@ def test_pim_list_edit_reaches_the_map():
     check_list_edit(
         "pimd",
         "ip igmp join 225.0.0.3",
-        "ip prefix-list allowed-pim-groups seq 15 permit 225.0.0.3/32",
+        ("ipv4", "allowed-pim-groups", 15, "225.0.0.3/32"),
         "pim-filter",
         "show ip pim join json",
         "225.0.0.3",
@@ -187,7 +211,7 @@ def test_pim6_list_edit_reaches_the_map():
     check_list_edit(
         "pim6d",
         "ipv6 mld join ff05::300",
-        "ipv6 prefix-list allowed-pim6-groups seq 15 permit ff05::300/128",
+        ("ipv6", "allowed-pim6-groups", 15, "ff05::300/128"),
         "pim6-filter",
         "show ipv6 pim join json",
         "ff05::300",
