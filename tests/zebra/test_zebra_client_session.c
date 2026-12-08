@@ -396,6 +396,106 @@ static void another_protocols_restart_keeps_evpn_state(void)
 	unlist(bgp);
 }
 
+/* a ZEBRA_CLIENT_ROUTE_UPDATE_* of the L2VPN family, as bgpd sends it */
+static void evpn_update(struct zserv *client, uint32_t cap)
+{
+	struct stream *s = stream_new(64);
+
+	stream_putl(s, cap);
+	stream_putl(s, AFI_L2VPN);
+	stream_putl(s, SAFI_EVPN);
+	stream_putl(s, VRF_DEFAULT);
+	zread_client_capabilities(client, NULL, s, NULL);
+	stream_free(s);
+}
+
+/*
+ * bgpd with graceful restart restarted: its old session closed at 5, the
+ * new one takes the restart over and completes its EVPN refresh. Another
+ * client's update pending earlier in zebra's life does not move the
+ * cutoff: a remote MAC the old life installed and the new one did not
+ * send again goes, one the new life refreshed after the close stays.
+ */
+static void handed_over_restart_sweeps_evpn_state(void)
+{
+	struct ethaddr stale = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x03 } };
+	struct ethaddr fresh = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x04 } };
+	struct zserv *old, *new;
+	struct zebra_evpn *zevpn;
+	struct zebra_mac *mac;
+
+	default_vrf();
+	zevpn = zebra_evpn_add(4343);
+	mac = zebra_evpn_mac_add(zevpn, &stale);
+	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
+	mac->gr_refresh_time = 3;
+	mac = zebra_evpn_mac_add(zevpn, &fresh);
+	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
+	mac->gr_refresh_time = 6;
+
+	old = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	gr_capable(old);
+	unlist(old);
+	zebra_gr_client_disconnect(old);
+	old->restart_time = 5;
+
+	new = session(ZEBRA_ROUTE_BGP, 0, 0, false);
+	zebra_gr_client_reconnect(new);
+	zrouter.gr_update_pending_time_recorded = true;
+	evpn_update(new, ZEBRA_CLIENT_ROUTE_UPDATE_PENDING);
+	evpn_update(new, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
+	run_events_to("zebra_gr_delete_stale_route_table_afi");
+	check("a restart handed over sweeps the remote MACs the old life left",
+	      !zebra_evpn_mac_lookup(zevpn, &stale));
+	check("a restart handed over keeps the remote MACs the new life sent",
+	      zebra_evpn_mac_lookup(zevpn, &fresh) == mac);
+	unlist(new);
+}
+
+static bool stale_listed(struct zserv *client)
+{
+	struct zserv *s;
+
+	frr_each (zserv_stale_client_list, &zrouter.stale_client_list, s)
+		if (s == client)
+			return true;
+	return false;
+}
+
+/*
+ * bgpd's new session took over a restart whose stale timer runs, and
+ * closes too before it completes. The timer it inherited ends the
+ * restart: the stale state goes when it fires.
+ */
+static void second_close_under_the_inherited_timer(void)
+{
+	struct zserv *old = session(ZEBRA_ROUTE_BGP, 7, 0, false);
+	struct zserv *new;
+	struct client_gr_info *info;
+	void (*expiry)(struct event *e);
+	bool ok;
+
+	gr_capable(old);
+	unlist(old);
+	zebra_gr_client_disconnect(old);
+	new = session(ZEBRA_ROUTE_BGP, 7, 0, false);
+	zebra_gr_client_reconnect(new);
+	unlist(new);
+	zebra_gr_client_disconnect(new);
+
+	info = TAILQ_FIRST(&new->gr_info_queue);
+	ok = info && info->t_stale_removal && stale_listed(new);
+	if (ok) {
+		/* the timer fires */
+		expiry = info->t_stale_removal->func;
+		event_cancel(&info->t_stale_removal);
+		event_execute(zrouter.master, expiry, info, 0, NULL);
+		run_events_to("zebra_gr_delete_stale_info_client");
+		ok = !stale_listed(new);
+	}
+	check("a second close under the inherited timer goes when the timer fires", ok);
+}
+
 static void vrf_label_goes_with_its_session(void)
 {
 	struct vrf *red = vrf_get(10, "red");
@@ -432,6 +532,8 @@ int main(int argc, char **argv)
 
 	/* first: it runs zebra's events, and no other case left a timer */
 	another_protocols_restart_keeps_evpn_state();
+	handed_over_restart_sweeps_evpn_state();
+	second_close_under_the_inherited_timer();
 	lookup_finds_the_newest();
 	gr_to_the_next_asynchronous_session();
 	queued_remote_work_of_a_closed_session();
