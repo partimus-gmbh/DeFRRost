@@ -19,9 +19,12 @@ bgpd, zebra and the kernel:
 - ead-evi-receive with es-host-routes-use-nexthop-group off: the host
   route goes through r2 whether r2 is an active VTEP or not, the MAC
   only when it is.
-- an aggregate in RED whose one contributor is h2's host route goes
-  when h2 leaves, after es-host-routes-use-nexthop-group changed the
-  attributes of the host route.
+- a summary-only aggregate in RED whose one contributor is h2's host
+  route, with RED exporting to the VPN: r1's VPN table has the aggregate
+  and not the host route after es-host-routes-use-nexthop-group and a MED
+  of r2 changed the attributes of the host route; when h2 leaves, the
+  aggregate goes, in RED and in the VPN table, and the host route is in
+  neither.
 
 h2's MAC is in r2's bridge before r2's zebra makes hostbond1 a segment:
 the first test sees it in r2's zebra as a MAC of the port alone, then
@@ -75,6 +78,9 @@ H2 = "10.10.100.12"
 R2_GW = "10.10.100.2"
 # an aggregate in RED whose one contributor is h2's host route
 AGGREGATE = "10.10.100.8/29"
+# RED's export to the VPN, with a network outside AGGREGATE that it always has
+RED_VPN_RD = "65000:21"
+ANCHOR = "10.10.210.0/24"
 
 BASE = {
     "frr-bgp:bgp": {
@@ -780,8 +786,11 @@ def test_ead_evi_receive_without_nexthop_group(tgen):
 
 
 def red_routes(r1):
-    "The routes of bgpd's table of VRF RED, None where the show fails."
+    """The routes of bgpd's table of VRF RED, None where the show fails or
+    answers for another VRF."""
     out = r1.vtysh_cmd("show bgp vrf RED ipv4 unicast json", isjson=True)
+    if not isinstance(out, dict) or out.get("vrfName") != "RED":
+        return None
     return out.get("routes") if isinstance(out.get("routes"), dict) else None
 
 
@@ -799,12 +808,95 @@ def red_has(r1, prefix, present):
     return check
 
 
+def red_vpn_routes(r1):
+    """The routes under RED's export RD in r1's VPN table, None where the
+    show fails or has no ANCHOR there (an answer without RED's export is no
+    answer)."""
+    out = r1.vtysh_cmd("show bgp ipv4 vpn json", isjson=True)
+    routes = out.get("routes") if isinstance(out, dict) else None
+    table = routes.get("routeDistinguishers") if isinstance(routes, dict) else None
+    rd = table.get(RED_VPN_RD) if isinstance(table, dict) else None
+    if not isinstance(rd, dict) or ANCHOR not in rd:
+        return None
+    return rd
+
+
+def red_vpn_has(r1, present, absent):
+    "A check: RED's export in r1's VPN table has each prefix of present, none of absent."
+
+    def check():
+        routes = red_vpn_routes(r1)
+        if routes is None:
+            return "no export of RED in r1's VPN table"
+        missing = [prefix for prefix in present if prefix not in routes]
+        extra = [prefix for prefix in absent if prefix in routes]
+        if missing or extra:
+            return "RED's export lacks %s, has %s" % (missing, extra)
+        return None
+
+    return check
+
+
+def host_metric(r1, metric):
+    "A check: bgpd's selected path of h2 in RED has the MED metric."
+
+    def check():
+        path = bgp_host_path(r1)
+        if not path:
+            return "bgpd has no selected path of h2"
+        if path.get("metric") != metric:
+            return "bgpd's path of h2 has the MED %s" % path.get("metric")
+        return None
+
+    return check
+
+
+def r2_med(r2, on):
+    "r2 sends its EVPN routes to r1 with the MED 50 (on), or without."
+    evpn = "router bgp 65000\naddress-family l2vpn evpn\n"
+    if on:
+        text = "route-map MED50 permit 10\n set metric 50\nexit\n"
+        text += evpn + "neighbor 192.168.1.1 route-map MED50 out\n"
+    else:
+        text = evpn + "no neighbor 192.168.1.1 route-map MED50 out\n"
+        text += "exit-address-family\nexit\nno route-map MED50\n"
+    config(r2, "configure terminal\n" + text)
+
+
+def red_bgp():
+    """RED's BGP: the summary-only aggregate AGGREGATE, the network ANCHOR
+    and the export to the VPN under RED_VPN_RD."""
+    return {
+        "network-requires-rib-route": False,
+        "address-family": {
+            "ipv4-unicast": {
+                "aggregate": [{"prefix": AGGREGATE, "summary-only": True}],
+                "network": [{"prefix": ANCHOR}],
+                "vpn-leaking": {
+                    "export-to-vpn": True,
+                    "export-route-distinguisher": {
+                        "as2": {"administrator": 65000, "assigned-number": 21}
+                    },
+                    "export-route-target": {
+                        "as2": [{"global-admin": 65000, "local-admin": 121}]
+                    },
+                    "export-label": 121,
+                },
+            }
+        },
+    }
+
+
 def test_aggregate_after_the_host_route_changed(tgen):
-    """RED aggregates AGGREGATE, whose one contributor is h2's host route.
-    es-host-routes-use-nexthop-group disable changes the attributes of
-    the imported host route; h2's address then leaves r2: the aggregate
-    goes with its last contributor."""
+    """RED aggregates AGGREGATE summary-only, whose one contributor is h2's
+    host route, and exports to the VPN. es-host-routes-use-nexthop-group
+    disable, then a MED that r2 sends, change the attributes of the
+    imported host route: r1's VPN table has the aggregate and not the host
+    route after each. h2's address then leaves r2: the aggregate goes with
+    its last contributor, in RED and in the VPN table, and the host route
+    is in neither."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
+    host = H2 + "/32"
     start_from(tgen, {}, True)
 
     def learnt():
@@ -817,31 +909,28 @@ def test_aggregate_after_the_host_route_changed(tgen):
         r1,
         "merge",
         ROOT,
-        {
-            MODULE: {
-                "l3vpn": [
-                    {
-                        "name": "RED",
-                        "frr-bgp:bgp": {
-                            "address-family": {
-                                "ipv4-unicast": {"aggregate": [{"prefix": AGGREGATE}]}
-                            }
-                        },
-                    }
-                ]
-            }
-        },
+        {MODULE: {"l3vpn": [{"name": "RED", "frr-bgp:bgp": red_bgp()}]}},
     )
     expect(red_has(r1, AGGREGATE, True), "the aggregate of h2's host route")
+    expect(red_has(r1, host, True), "h2's host route under the aggregate")
+    expect(red_vpn_has(r1, [AGGREGATE], [host]), "RED's export with the aggregate")
 
     multihoming(r1, {"es-host-routes-use-nexthop-group": "disable"})
     expect(host_route_through_group(tgen, False), "the host route changed")
     expect(red_has(r1, AGGREGATE, True), "the aggregate after the change")
+    expect(red_vpn_has(r1, [AGGREGATE], [host]), "RED's export after the change")
+
+    r2_med(r2, True)
+    expect(host_metric(r1, 50), "h2's host route with r2's MED")
+    expect(red_has(r1, AGGREGATE, True), "the aggregate after r2's MED")
+    expect(red_vpn_has(r1, [AGGREGATE], [host]), "RED's export after r2's MED")
 
     r2.cmd_raises("ip neigh del %s dev br100" % H2)
-    expect(red_has(r1, H2 + "/32", False), "h2's host route stays")
+    expect(red_has(r1, host, False), "h2's host route stays")
     expect(red_has(r1, AGGREGATE, False), "the aggregate without a contributor")
+    expect(red_vpn_has(r1, [], [AGGREGATE, host]), "RED's export without a contributor")
 
+    r2_med(r2, False)
     edit_ok(r1, "remove", ROOT + "/l3vpn[name='RED']/frr-bgp:bgp")
     multihoming_unset(r1)
 
