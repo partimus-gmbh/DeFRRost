@@ -667,6 +667,12 @@ static void host_bit_cases(void)
 	"\"network\":{\"" name "\":[{\"administrator\":" admin ",\"assigned-number\":7," p        \
 	",\"label\":100}]}"
 
+/* the leaf of a binding naming the route-map RM, which with_maps() puts into the tree */
+#define RMAP_RM ",\"route-map\":\"RM\""
+#define RD_ENTRY_RM(name, admin, p)                                                               \
+	"\"network\":{\"" name "\":[{\"administrator\":" admin ",\"assigned-number\":7," p        \
+	",\"label\":100" RMAP_RM "}]}"
+
 #define VPN_RD(kind, admin)                                                                       \
 	"\"vpn-leaking\":{\"export-route-distinguisher\":{\"" kind "\":{\"administrator\":" admin \
 	",\"assigned-number\":1}}}"
@@ -711,6 +717,7 @@ static const struct {
 	{ "network/label-index", ENTRY4("network", ",\"label-index\":5"),
 	  ENTRY6("network", ",\"label-index\":5"), "network" },
 	{ "network/backdoor", ENTRY4("network", ",\"backdoor\":true"), NULL, "network" },
+	{ "network/route-map", ENTRY4("network", RMAP_RM), ENTRY6("network", RMAP_RM), "network" },
 	{ "aggregate", ENTRY4("aggregate", ""), ENTRY6("aggregate", ""), "aggregate" },
 	{ "aggregate/as-set", ENTRY4("aggregate", ",\"as-set\":true"),
 	  ENTRY6("aggregate", ",\"as-set\":true"), "aggregate" },
@@ -761,6 +768,12 @@ static const struct {
 	  NULL },
 	{ "network/rd-as4/label", RD_ENTRY("rd-as4", "65000", P4), RD_ENTRY("rd-as4", "65000", P6),
 	  NULL },
+	{ "network/rd-as2/route-map", RD_ENTRY_RM("rd-as2", "65000", P4),
+	  RD_ENTRY_RM("rd-as2", "65000", P6), NULL },
+	{ "network/rd-ipv4/route-map", RD_ENTRY_RM("rd-ipv4", "\"192.0.2.1\"", P4),
+	  RD_ENTRY_RM("rd-ipv4", "\"192.0.2.1\"", P6), NULL },
+	{ "network/rd-as4/route-map", RD_ENTRY_RM("rd-as4", "65000", P4),
+	  RD_ENTRY_RM("rd-as4", "65000", P6), NULL },
 	/* with what the rules ask beside each */
 	{ "vpn-leaking/export-to-vpn", VPN_EXPORT },
 	{ "vpn-leaking/import-from-vpn", VPN_IMPORT },
@@ -841,9 +854,22 @@ static void first_node(const char *path, char *node, size_t size)
 		strlcpy(node, path, size);
 }
 
+/*
+ * json (a tree of one module, from its first brace on) with the route-map
+ * RM beside it where it names RM, into buf.
+ */
+static const char *with_maps(const char *json, char *buf, size_t size)
+{
+	if (!strstr(json, "\"RM\""))
+		return json;
+	snprintfrr(buf, size, "{\"frr-route-map:lib\":{\"route-map\":[{\"name\":\"RM\"}]},%s",
+		   json + 1);
+	return buf;
+}
+
 static void built_cases(void)
 {
-	char json[1024], name[256], errmsg[1024];
+	char json[1024], name[256], errmsg[1024], whole[1280];
 	const struct bgp_model_af_row *row;
 	bool listed, ok, all_listed = true;
 	enum bgp_model_af af;
@@ -886,14 +912,18 @@ static void built_cases(void)
 			if (has_row_in(bgp_model_af_built, built_leaves[i].path, af,
 				       BGP_MODEL_AF_IN_BASE)) {
 				snprintfrr(json, sizeof(json), BGP(AF("\"%s\":{%s}")), fam, data);
-				ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_OK && ok;
+				ok = rules_on(with_maps(json, whole, sizeof(whole)), errmsg,
+					      sizeof(errmsg)) == NB_OK &&
+				     ok;
 				places++;
 			}
 			if (has_row_in(bgp_model_af_built, built_leaves[i].path, af,
 				       BGP_MODEL_AF_IN_VIEW)) {
 				snprintfrr(json, sizeof(json), TOP(VIEW(AF("\"%s\":{%s}"))), fam,
 					   data);
-				ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_OK && ok;
+				ok = rules_on(with_maps(json, whole, sizeof(whole)), errmsg,
+					      sizeof(errmsg)) == NB_OK &&
+				     ok;
 				places++;
 			}
 			/* taken in the BGP of a tenant */
@@ -901,7 +931,9 @@ static void built_cases(void)
 				       BGP_MODEL_AF_IN_TENANT)) {
 				snprintfrr(json, sizeof(json), TENANT_RUNS(AF("\"%s\":{%s}")), fam,
 					   data);
-				ok = rules_on(json, errmsg, sizeof(errmsg)) == NB_OK && ok;
+				ok = rules_on(with_maps(json, whole, sizeof(whole)), errmsg,
+					      sizeof(errmsg)) == NB_OK &&
+				     ok;
 				places++;
 			}
 			if (!ok) {
@@ -1070,7 +1102,7 @@ static bool is_of_every_kind(enum bgp_model_af af)
  */
 static void labeled_cases(void)
 {
-	char json[1024], node[512], below[256], errmsg[1024];
+	char json[1024], node[512], below[256], errmsg[1024], whole[1280];
 	bool ok = true, of_kind = true;
 	enum bgp_model_af af;
 	size_t i, places = 0;
@@ -1102,7 +1134,8 @@ static void labeled_cases(void)
 			places++;
 			snprintfrr(json, sizeof(json), TOP(VIEW(AF("\"%s\":{%s}"))), fam, data);
 			snprintfrr(node, sizeof(node), "view v1: " VIEW_AF "%s/%s", fam, below);
-			if (rules_on(json, errmsg, sizeof(errmsg)) != NB_ERR_VALIDATION ||
+			if (rules_on(with_maps(json, whole, sizeof(whole)), errmsg,
+				     sizeof(errmsg)) != NB_ERR_VALIDATION ||
 			    !strstr(errmsg, node) || !strstr(errmsg, BGP_MODEL_NOT_OF_FAMILY)) {
 				printf("%s in %s of a view: %s\n", built_leaves[i].path, fam,
 				       errmsg);
@@ -1110,7 +1143,8 @@ static void labeled_cases(void)
 			}
 			snprintfrr(json, sizeof(json), TENANT(AF("\"%s\":{%s}")), fam, data);
 			snprintfrr(node, sizeof(node), TENANT_AF "%s/%s", fam, below);
-			if (rules_on(json, errmsg, sizeof(errmsg)) != NB_ERR_VALIDATION ||
+			if (rules_on(with_maps(json, whole, sizeof(whole)), errmsg,
+				     sizeof(errmsg)) != NB_ERR_VALIDATION ||
 			    !strstr(errmsg, node) || !strstr(errmsg, BGP_MODEL_NOT_OF_FAMILY)) {
 				printf("%s in %s of a tenant: %s\n", built_leaves[i].path, fam,
 				       errmsg);
