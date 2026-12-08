@@ -1091,7 +1091,6 @@ static void rpki_init_sync_socket(struct rpki_vrf *rpki_vrf)
 		goto err;
 	}
 
-
 	event_add_read(bm->master, bgpd_sync_callback, rpki_vrf,
 		       rpki_vrf->rpki_sync_socket_bgpd, NULL);
 
@@ -2872,7 +2871,6 @@ DEFPY (show_rpki_prefix,
 		return CMD_WARNING;
 	}
 
-
 	if (!json) {
 		vty_out(vty, "%-40s %s  %s\n", "Prefix", "Prefix Length",
 			"Origin-AS");
@@ -3294,44 +3292,6 @@ DEFUN (no_debug_rpki,
 	return CMD_SUCCESS;
 }
 
-DEFUN_YANG (match_rpki,
-       match_rpki_cmd,
-       "match rpki <valid|invalid|notfound>",
-       MATCH_STR
-       RPKI_OUTPUT_STRING
-       "Valid prefix\n"
-       "Invalid prefix\n"
-       "Prefix not found\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:rpki']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:rpki", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, argv[2]->arg);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFUN_YANG (no_match_rpki,
-       no_match_rpki_cmd,
-       "no match rpki <valid|invalid|notfound>",
-       NO_STR
-       MATCH_STR
-       RPKI_OUTPUT_STRING
-       "Valid prefix\n"
-       "Invalid prefix\n"
-       "Prefix not found\n")
-{
-	const char *xpath =
-		"./match-condition[condition='frr-bgp-route-map:rpki']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
-
 #ifdef FOUND_ASPA
 #define ASPA_OUTPUT_STRING                                                                        \
 	"Control ASPA AS_PATH verification settings\n"                                            \
@@ -3341,40 +3301,6 @@ DEFUN_YANG (no_match_rpki,
 	"AS_PATH is ASPA invalid\n"                                                               \
 	"AS_PATH cannot be fully verified\n"
 
-DEFPY_YANG (match_aspa,
-       match_aspa_cmd,
-       "match aspa <upstream|downstream>$direction <valid|invalid|unknown>$state",
-       MATCH_STR
-       ASPA_OUTPUT_STRING)
-{
-	const char *xpath = "./match-condition[condition='frr-bgp-route-map:aspa']";
-	char xpath_value[XPATH_MAXLEN];
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_CREATE, NULL);
-
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:aspa-direction", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, direction);
-
-	snprintf(xpath_value, sizeof(xpath_value),
-		 "%s/rmap-match-condition/frr-bgp-route-map:aspa-state", xpath);
-	nb_cli_enqueue_change(vty, xpath_value, NB_OP_MODIFY, state);
-
-	return nb_cli_apply_changes(vty, NULL);
-}
-
-DEFPY_YANG (no_match_aspa,
-       no_match_aspa_cmd,
-       "no match aspa <upstream|downstream>$direction <valid|invalid|unknown>$state",
-       NO_STR
-       MATCH_STR
-       ASPA_OUTPUT_STRING)
-{
-	const char *xpath = "./match-condition[condition='frr-bgp-route-map:aspa']";
-
-	nb_cli_enqueue_change(vty, xpath, NB_OP_DESTROY, NULL);
-	return nb_cli_apply_changes(vty, NULL);
-}
 #endif /* FOUND_ASPA */
 
 /*
@@ -3466,12 +3392,8 @@ static void install_cli_commands(void)
 
 	/* Install route match */
 	route_map_install_match(&route_match_rpki_cmd);
-	route_map_install_command(&match_rpki_cmd);
-	route_map_install_command(&no_match_rpki_cmd);
 #ifdef FOUND_ASPA
 	route_map_install_match(&route_match_aspa_cmd);
-	route_map_install_command(&match_aspa_cmd);
-	route_map_install_command(&no_match_aspa_cmd);
 #endif
 }
 
