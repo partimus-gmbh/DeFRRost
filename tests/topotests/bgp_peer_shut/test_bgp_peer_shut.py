@@ -81,7 +81,7 @@ def setup_module(module):
     router_list = tgen.routers()
     for router in router_list.values():
         router.load_frr_config(
-            daemons=["zebra", "bgpd"],
+            daemons=["zebra", ("bgpd", "--model")],
         )
         router.start()
 
