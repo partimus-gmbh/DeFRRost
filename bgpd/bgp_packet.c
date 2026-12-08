@@ -4336,64 +4336,16 @@ static int bgp_capability_msg_parse(struct peer_connection *connection, uint8_t 
 					   capability, iana_afi2str(pkt_afi),
 					   iana_safi2str(pkt_safi));
 
-			if (action == CAPABILITY_ACTION_SET) {
-				peer->afc_recv[afi][safi] = 1;
-				/*
-				 * The peer brought the family up by our OPEN:
-				 * where our ADD-PATH changed since, only a new
-				 * OPEN gives the family what it would have.
-				 */
-				if (peer->afc[afi][safi] &&
-				    !peer_af_addpath_as_opened(peer, afi, safi)) {
-					peer_set_last_reset(peer, PEER_DOWN_AF_ACTIVATE);
-					bgp_notify_send(connection, BGP_NOTIFY_CEASE,
-							BGP_NOTIFY_CEASE_CONFIG_CHANGE);
-					return BGP_Stop;
-				}
-				if (peer->afc[afi][safi]) {
-					peer->afc_nego[afi][safi] = 1;
-					update_group_adjust_peer(peer_af_find(peer, afi, safi));
-					bgp_announce_route(peer, afi, safi,
-							   false);
-				}
-			} else {
-				bool was_nego = peer->afc_nego[afi][safi];
-
-				peer->afc_recv[afi][safi] = 0;
-				peer->afc_nego[afi][safi] = 0;
-
-				/*
-				 * A family this session did not negotiate has
-				 * no routes and no update group here. Its RIB
-				 * can hold the routes of a negotiated family
-				 * (labeled unicast selects in unicast's,
-				 * bgp_rib_safi()), which stay.
-				 */
-				if (!was_nego)
-					break;
-
-				/* no EoRR or stored replay ends what ran of it */
-				peer_af_in_replays_end(peer, afi, safi);
-
-				if (peer_active_nego(peer)) {
-					struct peer_af *paf = peer_af_find(peer, afi, safi);
-
-					/*
-					 * Leave the update-group, so that the
-					 * Adj-RIB-Out is flushed and the routes
-					 * are re-announced if this AFI/SAFI is
-					 * negotiated again later.
-					 */
-					if (paf) {
-						bgp_stop_announce_route_timer(paf);
-						update_subgroup_remove_peer(PAF_SUBGRP(paf), paf);
-					}
-
-					bgp_clear_route(peer, afi, safi);
-				} else
-					goto done;
-			}
-			break;
+			/*
+			 * The families of a session are negotiated by its
+			 * OPEN and by nothing else: a peer that adds or
+			 * removes one gets a new OPEN, with nothing of the
+			 * family changed before (bgpd.h,
+			 * peer_af_change_resets()).
+			 */
+			bgp_notify_send(connection, BGP_NOTIFY_CEASE,
+					BGP_NOTIFY_CEASE_CONFIG_CHANGE);
+			return BGP_Stop;
 		case CAPABILITY_CODE_RESTART:
 			bgp_dynamic_capability_graceful_restart(pnt, action,
 								hdr, peer);

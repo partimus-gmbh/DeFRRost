@@ -3366,6 +3366,11 @@ static void peer_group2peer_config_copy_af(struct peer_group *group,
 	}
 }
 
+bool peer_af_change_resets(const struct peer *peer)
+{
+	return BGP_IS_VALID_STATE_FOR_NOTIF(peer->connection->status);
+}
+
 /*
  * The families of peer changed. Its incoming connection announces the
  * families it copied from peer at accept (bgp_accept(),
@@ -3451,23 +3456,7 @@ static int peer_activate_af(struct peer *peer, afi_t afi, safi_t safi)
 	if (active != BGP_PEER_ACTIVE && peer_active(peer->connection) == BGP_PEER_ACTIVE) {
 		bgp_timer_set(peer->connection);
 	} else {
-		/* only with the state a new OPEN would give it (bgpd.h) */
-		if (peer_established(peer->connection) && peer_cap_dynamic_nego(peer) &&
-		    peer_af_activation_dynamic(peer, afi, safi)) {
-			peer->afc_adv[afi][safi] = 1;
-			bgp_capability_send(peer->connection, afi, safi, CAPABILITY_CODE_MP,
-					    CAPABILITY_ACTION_SET);
-
-			if (bgp_connection_enhe_af_adv(peer->connection, afi, safi))
-				bgp_capability_send(peer->connection, afi, safi,
-						    CAPABILITY_CODE_ENHE, CAPABILITY_ACTION_SET);
-
-			if (peer->afc_recv[afi][safi]) {
-				peer->afc_nego[afi][safi] = 1;
-				/* held: after the capabilities, at the release */
-				bgp_peer_out_redo(peer, afi, safi, false);
-			}
-		} else {
+		if (peer_af_change_resets(peer)) {
 			peer_set_last_reset(peer, PEER_DOWN_AF_ACTIVATE);
 			peer_notify_config_change(peer->connection);
 		}
@@ -3672,28 +3661,7 @@ static bool non_peergroup_deactivate_af(struct peer *peer, afi_t afi,
 		return true;
 	}
 
-	if (peer_established(peer->connection)) {
-		if (peer_cap_dynamic_nego(peer)) {
-			peer->afc_adv[afi][safi] = 0;
-			peer->afc_nego[afi][safi] = 0;
-
-			if (peer_active_nego(peer)) {
-				bgp_capability_send(peer->connection, afi, safi,
-						    CAPABILITY_CODE_MP, CAPABILITY_ACTION_UNSET);
-				/* what the family taught goes, from its RIB (bgp_rib_safi()) */
-				bgp_clear_route(peer, afi, safi);
-				peer->pcount[afi][bgp_rib_safi(safi)] = 0;
-			} else {
-				peer_set_last_reset(peer, PEER_DOWN_NEIGHBOR_DELETE);
-				peer_notify_config_change(peer->connection);
-			}
-		} else {
-			peer_set_last_reset(peer, PEER_DOWN_NEIGHBOR_DELETE);
-			peer_notify_config_change(peer->connection);
-		}
-	} else if (peer->connection->status == OpenSent ||
-		   peer->connection->status == OpenConfirm) {
-		/* the OPEN sent announced the family: the session must not come up with it */
+	if (peer_af_change_resets(peer)) {
 		peer_set_last_reset(peer, PEER_DOWN_NEIGHBOR_DELETE);
 		peer_notify_config_change(peer->connection);
 	}

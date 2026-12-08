@@ -1044,34 +1044,24 @@ static void plan_raise(struct neighbor_plan *plan, enum bgp_session_action actio
 }
 
 /*
- * families: what peer_deactivate() and peer_activate() record. The plan follows
- * what the session has negotiated or is negotiating, per connection:
- * - the configured peer's connection Established: a deactivation resets
- *   it (peer_notify_config_change()), unless the dynamic capability is
- *   negotiated and a negotiated family stays; an activation resets it
- *   unless the dynamic capability is negotiated and the
- *   family comes up by it as by a new OPEN (peer_af_activation_dynamic());
- * - in OpenSent or OpenConfirm its OPEN announced the old families: any
- *   change resets it (Cease configuration change), so that the next
- *   KEEPALIVE cannot bring it up with them;
- * - in Idle, Connect or Active no OPEN went out: the next one carries the
- *   new families (the first family of a peer without one starts it,
- *   bgp_timer_set(), which is no record);
- * - the incoming connection, beside a configured one that is not
- *   Established, announces the families copied at accept in the OPEN it
- *   sent or will send: any change resets the neighbor
- *   (peer_af_incoming_tell()). Beside an Established one it is refused at
- *   its OPEN.
+ * families: what peer_deactivate() and peer_activate() record. A family
+ * that comes or goes resets a connection whose OPEN went out
+ * (peer_af_change_resets()), the dynamic capability notwithstanding: one
+ * reset for the commit, whatever else it changes. In Idle, Connect or
+ * Active no OPEN went out: the next one carries the new families (the
+ * first family of a peer without one starts it, bgp_timer_set(), which is
+ * no record). The incoming connection, beside a configured one that is
+ * not Established, announces the families copied at accept in the OPEN
+ * it sent or will send: any change resets the neighbor
+ * (peer_af_incoming_tell()). Beside an Established one it is refused at
+ * its OPEN.
  */
 static void families_plan(const struct peer *peer, const struct neighbor_want *want,
 			  struct neighbor_plan *plan)
 {
-	bool deactivate = false, activate = false, kept_nego = false, open_only = false;
-	enum bgp_fsm_status status = peer->connection->status;
-	bool established = peer_established(peer->connection);
-	bool dynamic = established && peer_cap_dynamic_nego(peer);
-	bool opened = status == OpenSent || status == OpenConfirm;
-	bool incoming = !established && peer_incoming(peer);
+	bool deactivate = false, activate = false;
+	bool resets = peer_af_change_resets(peer) ||
+		      (!peer_established(peer->connection) && peer_incoming(peer));
 	afi_t afi;
 	safi_t safi;
 	size_t i;
@@ -1081,18 +1071,12 @@ static void families_plan(const struct peer *peer, const struct neighbor_want *w
 		safi = bgp_model_fam(i)->safi;
 		if (peer->afc[afi][safi] && !want->families[i])
 			deactivate = true;
-		else if (!peer->afc[afi][safi] && want->families[i]) {
+		else if (!peer->afc[afi][safi] && want->families[i])
 			activate = true;
-			/* ADD-PATH comes only by an OPEN (bgpd.h) */
-			if (dynamic && !peer_af_activation_dynamic(peer, afi, safi))
-				open_only = true;
-		} else if (peer->afc[afi][safi] && peer->afc_nego[afi][safi])
-			kept_nego = true;
 	}
-	if (deactivate && ((established && !(dynamic && kept_nego)) || opened || incoming))
+	if (deactivate && resets)
 		plan_raise(plan, BGP_SESSION_RESET, PEER_DOWN_NEIGHBOR_DELETE, NULL);
-	if (activate &&
-	    ((BGP_IS_VALID_STATE_FOR_NOTIF(status) && (!dynamic || open_only)) || incoming))
+	if (activate && resets)
 		plan_raise(plan, BGP_SESSION_RESET, PEER_DOWN_AF_ACTIVATE, NULL);
 }
 
