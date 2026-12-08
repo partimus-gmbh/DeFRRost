@@ -40,6 +40,11 @@ CASES = [
     "identity: by the prefix index the inactive entry is skipped, the next decides",
     "identity: a goto to an inactive entry goes on with the entry after it",
     "identity: a call of a map whose only permit is inactive denies",
+    "augment: every module that augments a policy root is loaded",
+    "augment: a BGP clause and a community-list sent by mgmtd are held",
+    "augment: the entry with the BGP clause never matches",
+    "augment: a path below a policy root that resolves to no node is refused",
+    "augment: a path outside the policy roots that resolves to no node is ignored",
 ]
 
 for case in CASES:
