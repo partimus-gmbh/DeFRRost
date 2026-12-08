@@ -1526,12 +1526,13 @@ bool bgp_model_role_strict_refused(bool role, bool strict, char *text, size_t si
 /*
  * peer_calc_sort() for a peer in no group, on the configured values: the
  * local AS is the local-as, else the one peer_local_as_derive() gives the
- * peer (the confederation identifier toward an AS outside the
+ * peer (the confederation identifier toward a number outside the
  * confederation, else the instance's AS). Two departures,
  * both toward the configuration: internal and external are taken as
  * written also in a confederation, where peer_calc_sort() compares the
  * number 0 that bgpd holds for them until the peer's OPEN; and external
- * in a confederation with members is not decided, a member can open it.
+ * in a confederation with members is not decided, a member can open it
+ * (it is sent the member AS, and the OPEN makes it a member session).
  */
 enum bgp_model_session bgp_model_session_of(const struct bgp_model_session_in *in)
 {
