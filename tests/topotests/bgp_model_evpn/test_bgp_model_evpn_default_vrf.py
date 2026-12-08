@@ -1439,11 +1439,7 @@ def red_imports_default(r1):
             for p in bgp["routes"].get(R1_NET, [])
             if p.get("valid") and p.get("bestpath")
         ]
-        routes = [
-            r
-            for r in rib.get(R1_NET, [])
-            if r.get("protocol") == "bgp"
-        ]
+        routes = [r for r in rib.get(R1_NET, []) if r.get("protocol") == "bgp"]
         if best and routes:
             return None
         return "RED %s: BGP %s, zebra %s" % (
@@ -1485,6 +1481,56 @@ def test_default_last_in_the_l3vpn_list(tgen):
     finally:
         put(r1, services())
     expect(instances_at_r1(r1, ["default"]), "RED's instance stays")
+    default_vrf_whole(tgen)
+
+
+# the export of l3vpn default's IPv4 unicast to the VPN table with a label
+# per next hop, and the label of a route that cannot have one of its own
+PER_NEXT_HOP_LEAK = {
+    "export-to-vpn": True,
+    "export-route-distinguisher": LEAK_RD,
+    "export-route-target": {"as2": [{"global-admin": 65000, "local-admin": 9}]},
+    "export-label": 109,
+    "export-label-allocation": "per-next-hop",
+}
+
+
+def exported_to_vpn(r1, prefix):
+    """A check: the VPN table of r1 has a valid path of prefix under
+    LEAK_RD. A route whose next hop waits for its label is not there."""
+    rd = "%d:%d" % (LEAK_RD["as2"]["administrator"], LEAK_RD["as2"]["assigned-number"])
+
+    def check():
+        vpn = show(r1, "show bgp ipv4 vpn %s json" % prefix)
+        paths = vpn.get(rd, {}).get("paths", [])
+        if any(p.get("valid") for p in paths):
+            return None
+        return "%s under %s in the VPN table: %s, VPN table %s, route-leak %s" % (
+            prefix,
+            rd,
+            vpn,
+            r1.vtysh_cmd("show bgp ipv4 vpn json"),
+            r1.vtysh_cmd("show bgp ipv4 unicast route-leak json"),
+        )
+
+    return check
+
+
+def test_per_next_hop_label_of_an_rt5_of_default(tgen):
+    """l3vpn default exports its IPv4 unicast to the VPN table with a label
+    per next hop. r2's RT-5 R2_NET, imported with r2's VTEP as next hop and
+    without a gateway IP, is exported: its next hop is resolved as an
+    ordinary one, which no MAC/IP route has to resolve, and gets a label."""
+    r1 = tgen.gears["r1"]
+    try:
+        put(r1, services(default_leak=PER_NEXT_HOP_LEAK))
+        expect(bgp_installed(r1, R2_NET, LO["r2"]), "r2's RT-5 in r1's RIB")
+        expect(
+            exported_to_vpn(r1, R2_NET),
+            "r2's RT-5 exported per next hop",
+        )
+    finally:
+        put(r1, services())
     default_vrf_whole(tgen)
 
 
