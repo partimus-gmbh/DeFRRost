@@ -1744,6 +1744,12 @@ void bgp_capability_send(struct peer_connection *connection, afi_t afi, safi_t s
 		break;
 	}
 
+	/* none encoded: a message of the header alone is one the peer refuses */
+	if (stream_get_endp(s) == BGP_HEADER_SIZE) {
+		stream_free(s);
+		return;
+	}
+
 	/* Set packet size. */
 	bgp_packet_set_size(s);
 
