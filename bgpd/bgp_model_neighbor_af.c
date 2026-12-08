@@ -2,9 +2,10 @@
 /*
  * The settings of a neighbor of the default instance or of a view in its
  * address families, in the model: the policy side, see
- * bgp_model_neighbor.h, and the session side (below). The leaves that
- * name a route-map, list or filter are not built: the shared rules refuse
- * them.
+ * bgp_model_neighbor.h, and the session side (below). Of the leaves that
+ * name a route-map, list or filter only import-route-map of unicast,
+ * multicast and labeled unicast is built: the shared rules refuse the
+ * others.
  *
  * Each leaf resolves over the layers of its neighbor (bgp_model_inherited():
  * own, group; neighbor-defaults has no such leaf) and is compared with
@@ -15,7 +16,7 @@
  * not own its slots. Owners, by what bgpd stores:
  * - plain rows: one leaf, one flag (af_flag_rows[]), or one leaf, one value
  *   with its setter pair (weight, advertised-prefix-limit,
- *   default-originate/enabled);
+ *   default-originate/enabled, import-route-map);
  * - the next hop, one owner per family: route-server-client,
  *   next-hop-self/enabled and force, and next-hop-unchanged, which is
  *   send-unchanged/next-hop where a layer writes it, else derived
@@ -73,6 +74,7 @@
 
 #include "log.h"
 #include "printfrr.h"
+#include "routemap.h"
 #include "yang.h"
 #include "yang_wrappers.h"
 
@@ -145,6 +147,7 @@ static const struct af_flag_row {
 #define UNCHANGED     "send-unchanged/next-hop"
 #define PRIVATE_AS    "remove-private-as"
 #define WEIGHT	      "weight"
+#define IMPORT_MAP     "import-route-map"
 #define PMAX_OUT      "advertised-prefix-limit"
 #define ORIGINATE     "default-originate/enabled"
 #define ALLOW_OWN     "allow-own-as"
@@ -187,6 +190,7 @@ static const struct af_leaf {
 	/* unreachability has it too */
 	{ PMAX_OUT, IN_OUT_MAX, BGP_MODEL_PLAIN },
 	{ ORIGINATE, FAM_UNICAST, BGP_MODEL_PLAIN },
+	{ IMPORT_MAP, FAM_UNICAST, BGP_MODEL_PLAIN },
 	{ DAMP_ON, FAM_UNICAST, BGP_MODEL_DAMPENING },
 	{ DAMP_HALF, FAM_UNICAST, BGP_MODEL_DAMPENING },
 	{ DAMP_REUSE, FAM_UNICAST, BGP_MODEL_DAMPENING },
@@ -239,6 +243,8 @@ struct af_want {
 	/* 0: none */
 	uint32_t pmax_out;
 	bool originate;
+	/* the name of the import route-map, a value of the tree; NULL: none */
+	const char *import_map;
 	/* the slot of the family (see above): allow-own-as none, a number or origin */
 	bool allowas;
 	bool allowas_origin;
@@ -510,6 +516,7 @@ static void family_resolve(const struct bgp_model_layers *layers, size_t fam, st
 		want->pmax_out = af_number(layers, fam, PMAX_OUT, 0);
 	if (has_leaf(fam, FAM_UNICAST)) {
 		want->originate = af_bool(layers, fam, ORIGINATE, false);
+		want->import_map = af_string(layers, fam, IMPORT_MAP);
 		want->damp = af_bool(layers, fam, DAMP_ON, false);
 		/* the unit: the layer that writes half-life gives all four (bgp_vty.c's defaults) */
 		want->half = af_number(layers, fam, DAMP_HALF, DEFAULT_HALF_LIFE);
@@ -648,6 +655,17 @@ static bool weight_replays(const struct peer *peer, size_t fam, const struct af_
 	if (!want->weight)
 		return held(peer, fam, PEER_FLAG_WEIGHT);
 	return peer->weight[afi][safi] != want->weight_value;
+}
+
+/* The setters replay inbound where the name they hold changes (peer_route_map_set(), _unset()). */
+static bool import_map_differs(const struct peer *peer, size_t fam, const struct af_want *want)
+{
+	const char *name =
+		peer->filter[bgp_model_fam(fam)->afi][bgp_model_fam(fam)->safi].map[RMAP_IN].name;
+
+	if (!want->import_map || !name)
+		return want->import_map != name;
+	return strcmp(want->import_map, name) != 0;
 }
 
 static bool pmax_out_differs(const struct peer *peer, size_t fam, const struct af_want *want)
@@ -861,8 +879,9 @@ static enum bgp_cfg_result addpath_call(struct peer *peer, size_t fam, const str
  * - keep-pre-policy-routes turned on asks the peer for its routes (a
  *   REFILL), which a peer without route refresh cannot give: the release
  *   resets it (bgp_session_hold.c, plan_in_raise());
- * - an inbound replay (weight, allow-own-as) that neither storage (the
- *   final keep-pre-policy-routes) nor a ROUTE-REFRESH can give: likewise;
+ * - an inbound replay (weight, allow-own-as, import-route-map) that
+ *   neither storage (the final keep-pre-policy-routes) nor a
+ *   ROUTE-REFRESH can give: likewise;
  * - the others go out again or act on nothing: no action.
  * An inbound replay in a family the session did not negotiate
  * replays nothing (no route of it can come from the peer,
@@ -911,6 +930,7 @@ static void af_plan(struct peer *peer, const struct af_want *wants)
 		    replay_resets(peer, bgp_model_fam(fam)->safi, fam, true, false))
 			plan_raise(&action, &reason, PEER_DOWN_CEASE_CONFIG_CHANGE);
 		in = (has_leaf(fam, IN_TABLES) && weight_replays(peer, fam, want)) ||
+		     (has_leaf(fam, FAM_UNICAST) && import_map_differs(peer, fam, want)) ||
 		     (has_leaf(fam, IN_LIMITS) && allowas_differs(peer, fam, want));
 		if (in && replay_resets(peer, bgp_model_fam(fam)->safi, fam, false, soft))
 			plan_raise(&action, &reason, PEER_DOWN_CEASE_CONFIG_CHANGE);
@@ -1041,6 +1061,7 @@ static void session_apply(struct peer *peer, const char *address, size_t fam,
 static void family_release(struct peer *peer, const char *address, size_t fam,
 			   const struct af_want *want)
 {
+	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
 	afi_t afi = bgp_model_fam(fam)->afi;
 	safi_t safi = bgp_model_fam(fam)->safi;
 	size_t i;
@@ -1079,6 +1100,10 @@ static void family_release(struct peer *peer, const char *address, size_t fam,
 		if (!want->damp && peer->damp[afi][safi])
 			value_call(address, fam, DAMP_ON,
 				   bgp_neighbor_af_damp_unset(peer, afi, safi));
+		if (!want->import_map && import_map_differs(peer, fam, want))
+			applied(address, fam, IMPORT_MAP,
+				bgp_neighbor_af_route_map_unset(peer, afi, safi, RMAP_IN, &out),
+				&out);
 	}
 	/* unreachability has allow-own-as too */
 	if (has_leaf(fam, IN_LIMITS) && !want->allowas && held(peer, fam, PEER_FLAG_ALLOWAS_IN)) {
@@ -1145,6 +1170,15 @@ static void family_apply(struct peer *peer, const char *address, size_t fam,
 				   bgp_neighbor_af_damp_set(peer, afi, safi, want->half,
 							    want->reuse, want->suppress,
 							    want->max));
+		/* the map is in the tree (the shared rules), the library holds it */
+		if (want->import_map && import_map_differs(peer, fam, want))
+			applied(address, fam, IMPORT_MAP,
+				bgp_neighbor_af_route_map_set(peer, afi, safi, RMAP_IN,
+							      want->import_map,
+							      route_map_lookup_by_name(
+								      want->import_map),
+							      &out),
+				&out);
 	}
 	/* unreachability has allow-own-as too */
 	if (has_leaf(fam, IN_LIMITS) && want->allowas && allowas_differs(peer, fam, want)) {
