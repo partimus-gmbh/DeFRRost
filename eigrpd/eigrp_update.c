@@ -30,6 +30,8 @@
 #include "md5.h"
 #include "vty.h"
 #include "plist.h"
+#include "distribute.h"
+#include "filter.h"
 #include "plist_int.h"
 #include "routemap.h"
 #include "vty.h"
@@ -49,29 +51,34 @@
 #include "eigrpd/eigrp_network.h"
 #include "eigrpd/eigrp_metric.h"
 
-bool eigrp_update_prefix_apply(struct eigrp *eigrp, struct eigrp_interface *ei,
-			       int in, struct prefix *prefix)
+/*
+ * Whether the distribute-list dist denies prefix in direction in. A list it
+ * names that is absent denies every prefix (the apply of NULL denies): it
+ * may not have arrived yet, and once it does its hook applies it
+ * (eigrp_distribute_update_all()).
+ */
+static bool eigrp_distribute_denies(const struct distribute *dist, int in, struct prefix *prefix)
 {
-	struct access_list *alist;
-	struct prefix_list *plist;
+	int type = in == EIGRP_FILTER_IN ? DISTRIBUTE_V4_IN : DISTRIBUTE_V4_OUT;
 
-	alist = eigrp->list[in];
-	if (alist && access_list_apply(alist, prefix) == FILTER_DENY)
+	if (!dist)
+		return false;
+	if (dist->list[type] &&
+	    access_list_apply(access_list_lookup(AFI_IP, dist->list[type]), prefix) == FILTER_DENY)
 		return true;
-
-	plist = eigrp->prefix[in];
-	if (plist && prefix_list_apply(plist, prefix) == PREFIX_DENY)
+	if (dist->prefix[type] && prefix_list_apply(prefix_list_lookup(AFI_IP, dist->prefix[type]),
+						    prefix) == PREFIX_DENY)
 		return true;
-
-	alist = ei->list[in];
-	if (alist && access_list_apply(alist, prefix) == FILTER_DENY)
-		return true;
-
-	plist = ei->prefix[in];
-	if (plist && prefix_list_apply(plist, prefix) == PREFIX_DENY)
-		return true;
-
 	return false;
+}
+
+bool eigrp_update_prefix_apply(struct eigrp *eigrp, struct eigrp_interface *ei, int in,
+			       struct prefix *prefix)
+{
+	return eigrp_distribute_denies(distribute_lookup(eigrp->distribute_ctx, NULL), in,
+				       prefix) ||
+	       eigrp_distribute_denies(distribute_lookup(eigrp->distribute_ctx, ei->ifp->name), in,
+				       prefix);
 }
 
 /**

@@ -45,7 +45,9 @@
 #include "eigrpd/eigrp_interface.h"
 
 /*
- * Distribute-list update functions.
+ * Distribute-list update functions. The lists are applied by name when a
+ * prefix is filtered (eigrp_update_prefix_apply()): a change only schedules
+ * the graceful restart that sends the routes through them again.
  */
 void eigrp_distribute_update(struct distribute_ctx *ctx,
 			     struct distribute *dist)
@@ -53,62 +55,9 @@ void eigrp_distribute_update(struct distribute_ctx *ctx,
 	struct eigrp *e = eigrp_lookup(ctx->vrf->vrf_id);
 	struct interface *ifp;
 	struct eigrp_interface *ei = NULL;
-	struct access_list *alist;
-	struct prefix_list *plist;
-	// struct route_map *routemap;
-
-	/* if no interface address is present, set list to eigrp process struct
-	 */
 
 	/* Check if distribute-list was set for process or interface */
 	if (!dist->ifname) {
-		/* access list IN for whole process */
-		if (dist->list[DISTRIBUTE_V4_IN]) {
-			alist = access_list_lookup(
-				AFI_IP, dist->list[DISTRIBUTE_V4_IN]);
-			if (alist)
-				e->list[EIGRP_FILTER_IN] = alist;
-			else
-				e->list[EIGRP_FILTER_IN] = NULL;
-		} else {
-			e->list[EIGRP_FILTER_IN] = NULL;
-		}
-
-		/* access list OUT for whole process */
-		if (dist->list[DISTRIBUTE_V4_OUT]) {
-			alist = access_list_lookup(
-				AFI_IP, dist->list[DISTRIBUTE_V4_OUT]);
-			if (alist)
-				e->list[EIGRP_FILTER_OUT] = alist;
-			else
-				e->list[EIGRP_FILTER_OUT] = NULL;
-		} else {
-			e->list[EIGRP_FILTER_OUT] = NULL;
-		}
-
-		/* PREFIX_LIST IN for process */
-		if (dist->prefix[DISTRIBUTE_V4_IN]) {
-			plist = prefix_list_lookup(
-				AFI_IP, dist->prefix[DISTRIBUTE_V4_IN]);
-			if (plist) {
-				e->prefix[EIGRP_FILTER_IN] = plist;
-			} else
-				e->prefix[EIGRP_FILTER_IN] = NULL;
-		} else
-			e->prefix[EIGRP_FILTER_IN] = NULL;
-
-		/* PREFIX_LIST OUT for process */
-		if (dist->prefix[DISTRIBUTE_V4_OUT]) {
-			plist = prefix_list_lookup(
-				AFI_IP, dist->prefix[DISTRIBUTE_V4_OUT]);
-			if (plist) {
-				e->prefix[EIGRP_FILTER_OUT] = plist;
-
-			} else
-				e->prefix[EIGRP_FILTER_OUT] = NULL;
-		} else
-			e->prefix[EIGRP_FILTER_OUT] = NULL;
-
 		// TODO: check Graceful restart after 10sec
 
 		/* cancel GR scheduled */
@@ -125,8 +74,6 @@ void eigrp_distribute_update(struct distribute_ctx *ctx,
 	if (ifp == NULL)
 		return;
 
-	/*struct eigrp_if_info * info = ifp->info;
-	ei = info->eigrp_interface;*/
 	struct eigrp_interface *ei2;
 	/* Find proper interface */
 	frr_each (eigrp_interface_hash, &e->eifs, ei2) {
@@ -136,52 +83,6 @@ void eigrp_distribute_update(struct distribute_ctx *ctx,
 		}
 	}
 	assert(ei != NULL);
-
-	/* Access-list for interface in */
-	if (dist->list[DISTRIBUTE_V4_IN]) {
-		alist = access_list_lookup(AFI_IP,
-					   dist->list[DISTRIBUTE_V4_IN]);
-		if (alist) {
-			ei->list[EIGRP_FILTER_IN] = alist;
-		} else
-			ei->list[EIGRP_FILTER_IN] = NULL;
-	} else {
-		ei->list[EIGRP_FILTER_IN] = NULL;
-	}
-
-	/* Access-list for interface in */
-	if (dist->list[DISTRIBUTE_V4_OUT]) {
-		alist = access_list_lookup(AFI_IP,
-					   dist->list[DISTRIBUTE_V4_OUT]);
-		if (alist)
-			ei->list[EIGRP_FILTER_OUT] = alist;
-		else
-			ei->list[EIGRP_FILTER_OUT] = NULL;
-
-	} else
-		ei->list[EIGRP_FILTER_OUT] = NULL;
-
-	/* Prefix-list for interface in */
-	if (dist->prefix[DISTRIBUTE_V4_IN]) {
-		plist = prefix_list_lookup(AFI_IP,
-					   dist->prefix[DISTRIBUTE_V4_IN]);
-		if (plist)
-			ei->prefix[EIGRP_FILTER_IN] = plist;
-		else
-			ei->prefix[EIGRP_FILTER_IN] = NULL;
-	} else
-		ei->prefix[EIGRP_FILTER_IN] = NULL;
-
-	/* Prefix-list for interface out */
-	if (dist->prefix[DISTRIBUTE_V4_OUT]) {
-		plist = prefix_list_lookup(AFI_IP,
-					   dist->prefix[DISTRIBUTE_V4_OUT]);
-		if (plist)
-			ei->prefix[EIGRP_FILTER_OUT] = plist;
-		else
-			ei->prefix[EIGRP_FILTER_OUT] = NULL;
-	} else
-		ei->prefix[EIGRP_FILTER_OUT] = NULL;
 
 	// TODO: check Graceful restart after 10sec
 

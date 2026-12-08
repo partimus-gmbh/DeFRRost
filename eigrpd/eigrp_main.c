@@ -146,6 +146,9 @@ FRR_DAEMON_INFO(eigrpd, EIGRP,
 	.vty_port = EIGRP_VTY_PORT,
 	.proghelp = "Implementation of the EIGRP routing protocol.",
 
+	/* the route-maps and the access- and prefix-lists come from mgmtd */
+	.flags = FRR_POLICY_BACKEND,
+
 	.signals = eigrp_signals,
 	.n_signals = array_size(eigrp_signals),
 
@@ -207,8 +210,8 @@ int main(int argc, char **argv, char **envp)
 	eigrp_snmp_init();
 #endif /* HAVE_SNMP */
 
-	/* Access list install. */
-	access_list_init();
+	/* mgmtd owns the lists: no commands of their own (FRR_POLICY_BACKEND) */
+	access_list_init_new(true);
 	access_list_add_hook(eigrp_distribute_update_all_wrapper);
 	access_list_delete_hook(eigrp_distribute_update_all_wrapper);
 
@@ -218,13 +221,10 @@ int main(int argc, char **argv, char **envp)
 	prefix_list_delete_hook(eigrp_distribute_update_all);
 
 	/*
-	 * XXX: This is just to get the CLI installed to suppress VTYSH errors.
-	 * Routemaps in EIGRP are not yet functional.
+	 * eigrpd applies no route-map: the maps mgmtd sends are held, and
+	 * mgmtd owns their commands (FRR_POLICY_BACKEND).
 	 */
-	route_map_init();
-	/*eigrp_route_map_init();
-	  route_map_add_hook (eigrp_rmap_update);
-	  route_map_delete_hook (eigrp_rmap_update);*/
+	route_map_init_new(true);
 	/*if_rmap_init (EIGRP_NODE); */
 
 	frr_config_fork();

@@ -97,10 +97,6 @@ struct eigrp {
 	struct eigrp_metrics dmetric[ZEBRA_ROUTE_MAX + 1];
 	int redistribute; /* Num of redistributed protocols. */
 
-	/* Access-list. */
-	struct access_list *list[EIGRP_FILTER_MAX];
-	/* Prefix-list. */
-	struct prefix_list *prefix[EIGRP_FILTER_MAX];
 	/* Route-map. */
 	struct route_map *routemap[EIGRP_FILTER_MAX];
 
@@ -265,10 +261,6 @@ struct eigrp_interface {
 
 	uint32_t crypt_seqnum; /* Cryptographic Sequence Number */
 
-	/* Access-list. */
-	struct access_list *list[EIGRP_FILTER_MAX];
-	/* Prefix-list. */
-	struct prefix_list *prefix[EIGRP_FILTER_MAX];
 	/* Route-map. */
 	struct route_map *routemap[EIGRP_FILTER_MAX];
 };
