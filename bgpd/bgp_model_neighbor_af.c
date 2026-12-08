@@ -153,6 +153,7 @@ static const struct af_flag_row {
 #define ORIGINATE     "default-originate/enabled"
 #define ORIGINATE_MAP  "default-originate/route-map"
 #define ALLOW_OWN     "allow-own-as"
+#define ALLOW_OWN_MAP  "allow-own-as-route-map"
 #define SOO_KEY	      "site-of-origin/as2/global-admin"
 #define DAMP_ON	      "dampening/enabled"
 #define DAMP_HALF     "dampening/half-life"
@@ -181,6 +182,7 @@ static const struct af_leaf {
 	{ NH_FORCE, IN_ROUTES, BGP_MODEL_NEXT_HOP },
 	/* unreachability has it too */
 	{ ALLOW_OWN, IN_LIMITS, BGP_MODEL_ALLOW_OWN_AS },
+	{ ALLOW_OWN_MAP, IN_LIMITS, BGP_MODEL_ALLOW_OWN_AS },
 	{ "site-of-origin/as2/global-admin", IN_ROUTES, BGP_MODEL_SOO },
 	{ "site-of-origin/as2/local-admin", IN_ROUTES, BGP_MODEL_SOO },
 	{ "site-of-origin/ipv4/global-admin", IN_ROUTES, BGP_MODEL_SOO },
@@ -298,6 +300,8 @@ struct af_want {
 	bool allowas;
 	bool allowas_origin;
 	int allowas_num;
+	/* its route-map, a value of the tree; NULL: none */
+	const char *allowas_map;
 	/*
 	 * unicast whose slot labeled unicast of its AFI gives (it is enabled):
 	 * a change of allow-own-as replays the routes of labeled unicast too
@@ -582,6 +586,7 @@ static void family_resolve(const struct bgp_model_layers *layers, size_t fam, st
 		want->allowas = text != NULL;
 		want->allowas_origin = text && !strcmp(text, "origin");
 		want->allowas_num = text && !want->allowas_origin ? atoi(text) : 0;
+		want->allowas_map = af_string(layers, fam, ALLOW_OWN_MAP);
 	}
 	if (has_leaf(fam, IN_ROUTES))
 		want->soo = soo_resolve(layers, fam);
@@ -641,6 +646,7 @@ static void slots_resolve(const struct bgp_model_layers *layers, size_t fam, siz
 		unicast->allowas = labeled->allowas;
 		unicast->allowas_origin = labeled->allowas_origin;
 		unicast->allowas_num = labeled->allowas_num;
+		unicast->allowas_map = labeled->allowas_map;
 		unicast->damp = labeled->damp;
 		unicast->half = labeled->half;
 		unicast->reuse = labeled->reuse;
@@ -816,16 +822,17 @@ static bool pmax_out_differs(const struct peer *peer, size_t fam, const struct a
 	       peer->pmax_out[bgp_model_fam(fam)->afi][bgp_model_fam(fam)->safi] != want->pmax_out;
 }
 
-/* allow-own-as: the flag, origin or the number; a route-map is never the model's here. */
+/* allow-own-as: the flag, origin or the number, and its route-map (one call sets all). */
 static bool allowas_differs(const struct peer *peer, size_t fam, const struct af_want *want)
 {
 	afi_t afi = bgp_model_fam(fam)->afi;
 	safi_t safi = bgp_model_fam(fam)->safi;
 	bool has = held(peer, fam, PEER_FLAG_ALLOWAS_IN);
+	const char *name = peer->allowas_in_rmap[afi][safi].name;
 
 	if (!want->allowas)
 		return has;
-	if (!has || peer->allowas_in_rmap[afi][safi].name)
+	if (!has || !want->allowas_map != !name || (name && strcmp(want->allowas_map, name) != 0))
 		return true;
 	if (want->allowas_origin)
 		return !held(peer, fam, PEER_FLAG_ALLOWAS_IN_ORIGIN);
@@ -1326,7 +1333,8 @@ static void family_apply(struct peer *peer, const char *address, size_t fam,
 	if (has_leaf(fam, IN_LIMITS) && want->allowas && allowas_differs(peer, fam, want)) {
 		applied(address, fam, ALLOW_OWN,
 			bgp_neighbor_af_allowas_in_set(peer, afi, safi, want->allowas_num,
-						       want->allowas_origin, NULL, &out),
+						       want->allowas_origin, want->allowas_map,
+						       &out),
 			&out);
 		lu_replay(peer, fam, want);
 	}

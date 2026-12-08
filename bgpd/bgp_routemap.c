@@ -5054,10 +5054,16 @@ static void bgp_route_map_process_peer(const char *rmap_name,
 	    && (strcmp(rmap_name, peer->default_rmap[afi][safi].name) == 0))
 		peer->default_rmap[afi][safi].map = map;
 
-	/* Update allowas-in route-map cache */
+	/*
+	 * Update allowas-in route-map cache; a model mode replays inbound, as
+	 * for the inbound map
+	 */
 	if (peer->allowas_in_rmap[afi][safi].name &&
-	    (strcmp(rmap_name, peer->allowas_in_rmap[afi][safi].name) == 0))
+	    (strcmp(rmap_name, peer->allowas_in_rmap[afi][safi].name) == 0)) {
 		peer->allowas_in_rmap[afi][safi].rmap = map;
+		if (route_update && bgp_model_mode())
+			peer_on_policy_change(peer, afi, safi, 0);
+	}
 
 	/* Notify BGP conditional advertisement scanner percess */
 	peer->advmap_config_change[afi][safi] = true;
