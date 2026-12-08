@@ -18,7 +18,9 @@ kernel keeps while zebra is away and the next zebra reads again:
   3002 too, r2 has it no more.
 - LONE in table 3003 (IPv4 and IPv6) of the base instance and RED_LONE
   in table 3004 of RED, each the one source of its prefix: they leave
-  while zebra is away and are gone afterwards.
+  while zebra is away and are gone afterwards. KEPT6 in table 3003 and
+  RED_KEPT in table 3004 stay: the instance that lost a route still has
+  the table's other one.
 - KEPT in table 3005: nothing changes. Its path at r1 and at r2 keeps its
   last update time: it was neither withdrawn nor sent again.
 - Table 3006 is removed from the configuration while zebra is away, table
@@ -26,11 +28,12 @@ kernel keeps while zebra is away and the next zebra reads again:
 
 Then static routes of staticd, redistributed by the base instance (STATIC,
 STATIC_GONE) and by RED (RED_STATIC, RED_STATIC_GONE), across a second
-stop of zebra. While zebra is away the *_GONE routes leave staticd's
-configuration, staticd stops and the kernel loses the static routes, as
-at a stop of zebra that cleans up behind it. zebra starts with a startup
-grace (--graceful_restart), bgpd registers again, and only then staticd
-starts and adds its routes back:
+stop of zebra. RED redistributes IPv6 kernel too. While zebra is away
+the *_GONE routes leave staticd's configuration, staticd stops, the
+kernel loses the static routes, as at a stop of zebra that cleans up
+behind it, and RED_NEW6 enters RED's table. zebra starts with a startup
+grace (--graceful_restart), bgpd registers again, and only once RED has
+RED_NEW6 staticd starts and adds its routes back:
 
 - STATIC and RED_STATIC come back within the grace: their paths at r1
   and r2 keep their last update time, they were never withdrawn.
@@ -60,8 +63,10 @@ SHARED = "10.31.0.0/24"
 SHARED_TABLES = (3001, 3002)
 LONE = "10.33.0.0/24"
 LONE6 = "2001:db8:33::/64"
+KEPT6 = "2001:db8:35::/64"
 LONE_TABLE = 3003
 RED_LONE = "10.34.0.0/24"
+RED_KEPT = "10.43.0.0/24"
 RED_TABLE = 3004
 KEPT = "10.35.0.0/24"
 KEPT_TABLE = 3005
@@ -84,6 +89,8 @@ RED_STATIC = ("10.40.0.0/24", "red")
 RED_STATIC_GONE = ("10.41.0.0/24", "red")
 # a route of RED's table-direct 3004 that enters the kernel while zebra is away
 RED_NEW = "10.42.0.0/24"
+# an IPv6 kernel route of RED's own table that enters it while zebra is away
+RED_NEW6 = "2001:db8:42::/64"
 # zebra's startup grace at its second start, long enough for staticd to
 # come back under load
 GRACE_S = 60
@@ -172,7 +179,9 @@ def test_the_sources_before(tgen):
         kernel_route(r1, SHARED, table)
     kernel_route(r1, LONE, LONE_TABLE)
     kernel_route(r1, LONE6, LONE_TABLE)
+    kernel_route(r1, KEPT6, LONE_TABLE)
     kernel_route(r1, RED_LONE, RED_TABLE)
+    kernel_route(r1, RED_KEPT, RED_TABLE)
     kernel_route(r1, KEPT, KEPT_TABLE)
     kernel_route(r1, REMOVED, REMOVED_TABLE)
     kernel_route(r1, ADDED, ADDED_TABLE)
@@ -199,8 +208,11 @@ def test_the_sources_before(tgen):
         ),
         "the base instance's sources",
     )
-    wait_for(bgp_has(r1, None, {LONE6: [LONE6_MED]}, "ipv6"), "the IPv6 source")
-    wait_for(bgp_has(r1, "red", {RED_LONE: [0]}), "RED's source")
+    wait_for(
+        bgp_has(r1, None, {LONE6: [LONE6_MED], KEPT6: [LONE6_MED]}, "ipv6"),
+        "the IPv6 sources",
+    )
+    wait_for(bgp_has(r1, "red", {RED_LONE: [0], RED_KEPT: [0]}), "RED's sources")
     wait_for(
         bgp_has(r2, None, {SHARED: [1], LONE: [0], KEPT: [0], REMOVED: [0]}),
         "the base instance's routes at r2",
@@ -252,10 +264,13 @@ def test_the_sources_after(tgen):
     want = {SHARED: [2], LONE: None, KEPT: [0], REMOVED: None, ADDED: [0]}
     wait_for(bgp_has(r1, None, want), "the base instance after zebra came back")
     wait_for(
-        bgp_has(r1, None, {LONE6: None}, "ipv6"),
-        "the IPv6 source after zebra came back",
+        bgp_has(r1, None, {LONE6: None, KEPT6: [LONE6_MED]}, "ipv6"),
+        "the IPv6 sources after zebra came back",
     )
-    wait_for(bgp_has(r1, "red", {RED_LONE: None}), "RED after zebra came back")
+    wait_for(
+        bgp_has(r1, "red", {RED_LONE: None, RED_KEPT: [0]}),
+        "RED after zebra came back",
+    )
     wait_for(bgp_has(r2, None, want), "r2 after zebra came back")
 
 
@@ -329,7 +344,14 @@ def test_static_sources_before(tgen):
         static_route(r1, route)
     static = {"redistribute": [{"protocol": "static"}]}
     base_family(r1, "ipv4-unicast", static)
-    commit_tenant(r1, "RED", {"ipv4-unicast": static})
+    commit_tenant(
+        r1,
+        "RED",
+        {
+            "ipv4-unicast": static,
+            "ipv6-unicast": {"redistribute": [{"protocol": "kernel"}]},
+        },
+    )
 
     base = {STATIC[0]: [0], STATIC_GONE[0]: [0]}
     wait_for(bgp_has(r1, None, base), "the base instance's static routes")
@@ -366,17 +388,22 @@ def test_static_owner_back_after_zebra(tgen):
     for prefix, vrf in (STATIC, STATIC_GONE, RED_STATIC, RED_STATIC_GONE):
         r1.cmd_raises("ip route del %s table %d" % (prefix, kernel_table(vrf)))
     kernel_route(r1, RED_NEW, RED_TABLE)
+    kernel_route(r1, RED_NEW6, kernel_table("red"))
 
     # the length of the outage makes a path sent again visible in its time
     time.sleep(ZEBRA_AWAY_S)
     zebra_graced.append(True)
     start_zebra(r1, "--graceful_restart=%d" % GRACE_S)
 
-    # bgpd registers the base instance before RED, and in each a type such
-    # as static before its tables of table-direct; zebra answers in that
-    # order: RED's route of table 3004 comes after both registrations of
-    # static were answered
-    wait_for(bgp_has(r1, "red", {RED_NEW: [0]}), "RED's registration answered")
+    # bgpd registers the base instance before RED, and in each its tables
+    # of table-direct first, then its types, those of IPv4 before those of
+    # IPv6; zebra answers in that order: RED's IPv6 kernel route that came
+    # while zebra was away comes after both registrations of static were
+    # answered
+    wait_for(
+        bgp_has(r1, "red", {RED_NEW6: [LONE6_MED]}, "ipv6"),
+        "RED's registrations answered",
+    )
     error = r1.net.startRouterDaemons(["staticd"], replay_config=False)
     assert error == "", "r1: starting staticd: %s" % error
 
