@@ -17,6 +17,7 @@ import os
 import re
 
 import conffile
+import classic
 import policy
 import runtime
 import sites
@@ -148,9 +149,10 @@ def convert_suite(suite_dir):
         for lineno, reason in problems:
             sres.refuse(rel, lineno, "", reason)
         started = new
-        new = _runtime(sres, rel, new, starts, start_problems)
+        pstarts, pproblems = _program_starts(src, starts, start_problems, classic_texts)
+        new = _runtime(sres, rel, new, pstarts, pproblems)
         # the lines of the program the run-time stage read
-        _config_loads(sres, suite_dir, rel, started, starts, start_problems)
+        _config_loads(sres, suite_dir, rel, started, pstarts, pproblems)
         try:
             checks = sites.running_config_checks(src)
         except SyntaxError:
@@ -206,6 +208,35 @@ def _router_policy(sres, rel, fres, classic_texts):
 
 # --------------------------------------------------------------------------
 # The test program
+
+
+def _program_starts(src, starts, start_problems, classic_texts):
+    """The start texts of the routers for one test program: a router with
+    BGP in several files starts from the one whose name the program's start
+    calls give, when they give exactly one. (starts, problems left)."""
+    if not start_problems:
+        return starts, start_problems
+    names = set()
+    for m in re.finditer(r"\.(load_frr_config|load_config|loadConf)\(", src):
+        call = src[m.end() - 1 : _call_end(src, m.end() - 1)]
+        for lit in re.findall(r"[\"']([^\"'\n]*)[\"']", call):
+            names.add(os.path.basename(lit))
+    starts = dict(starts)
+    left = []
+    for router in sorted({path.split("/")[0] for path, _ in start_problems}):
+        files = [
+            path
+            for path, text in classic_texts.items()
+            if path.split("/")[0] == router
+            and len(path.split("/")) == 2
+            and classic.read(text).bgp_lines
+        ]
+        named = [path for path in files if os.path.basename(path) in names]
+        if len(named) == 1:
+            starts[router] = classic_texts[named[0]]
+        else:
+            left += [p for p in start_problems if p[0].split("/")[0] == router]
+    return starts, left
 
 
 def _runtime(sres, rel, src, starts, start_problems):
