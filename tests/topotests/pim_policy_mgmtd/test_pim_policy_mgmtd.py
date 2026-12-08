@@ -21,7 +21,7 @@ import os
 
 import pytest
 from lib import topotest
-from lib.mgmt_edit import config, config_loads_ok
+from lib.mgmt_edit import config_loads_ok, native_edit_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
@@ -31,13 +31,48 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 
 V4 = ("pimd", "show ip pim join json", "225.0.0.1", "225.0.0.2")
 V6 = ("pim6d", "show ipv6 pim join json", "ff05::1", "ff05::2")
-JF_TEXT = """route-map JF permit 10
- match ip multicast-group prefix-list PL
-exit
-route-map JF6 permit 10
- match ipv6 multicast-group prefix-list PL6
-exit
-"""
+
+
+def join_filter(name, family, prefix_list):
+    "The route-map name that permits the groups of prefix_list, as model data."
+    return {
+        "name": name,
+        "entry": [
+            {
+                "sequence": 10,
+                "action": "permit",
+                "match-condition": [
+                    {
+                        "condition": "frr-pim-route-map:%s-multicast-group-prefix-list"
+                        % family,
+                        "rmap-match-condition": {
+                            "frr-pim-route-map:list-name": prefix_list
+                        },
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def prefix_list(family, name, *entries):
+    "A prefix-list with entries, (sequence, prefix) each, as model data."
+    return {
+        "type": family,
+        "name": name,
+        "entry": [
+            {"sequence": seq, "action": "permit", "%s-prefix" % family: prefix}
+            for seq, prefix in entries
+        ],
+    }
+
+
+def map_xpath(name):
+    return "/frr-route-map:lib/route-map[name='%s']" % name
+
+
+def list_xpath(family, name):
+    return "/frr-filter:lib/prefix-list[type='%s'][name='%s']" % (family, name)
 
 
 @pytest.fixture(scope="module")
@@ -109,20 +144,23 @@ def test_converged(tgen):
 def test_list_edit_changes_joins(tgen):
     "An entry added to PL and PL6 through mgmtd: r2 holds the second groups too."
     r2 = tgen.gears["r2"]
-    config(
+    native_edit_ok(
         r2,
-        "configure terminal\n"
-        "ip prefix-list PL seq 10 permit 225.0.0.2/32\n"
-        "ipv6 prefix-list PL6 seq 10 permit ff05::2/128\n",
+        "merge",
+        "/",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    prefix_list("ipv4", "PL", (10, "225.0.0.2/32")),
+                    prefix_list("ipv6", "PL6", (10, "ff05::2/128")),
+                ]
+            }
+        },
     )
     for family in (V4, V6):
         assert wait_joins(r2, family, family[2:], []) is None
-    config(
-        r2,
-        "configure terminal\n"
-        "no ip prefix-list PL seq 10 permit 225.0.0.2/32\n"
-        "no ipv6 prefix-list PL6 seq 10 permit ff05::2/128\n",
-    )
+    native_edit_ok(r2, "remove", list_xpath("ipv4", "PL") + "/entry[sequence='10']")
+    native_edit_ok(r2, "remove", list_xpath("ipv6", "PL6") + "/entry[sequence='10']")
     for family in (V4, V6):
         assert wait_joins(r2, family, [family[2]], [family[3]]) is None
 
@@ -131,12 +169,25 @@ def test_bound_map_removed_denies(tgen):
     """JF and JF6 removed while bound: r2 holds no join. Both back: r2
     holds the first groups again."""
     r2 = tgen.gears["r2"]
-    config(r2, "configure terminal\nno route-map JF\nno route-map JF6\n")
+    native_edit_ok(r2, "remove", map_xpath("JF"))
+    native_edit_ok(r2, "remove", map_xpath("JF6"))
     assert wait_daemon_map(r2, "pimd", "JF", False) is None
     assert wait_daemon_map(r2, "pim6d", "JF6", False) is None
     for family in (V4, V6):
         assert wait_joins(r2, family, [], family[2:]) is None
-    config(r2, "configure terminal\n" + JF_TEXT)
+    native_edit_ok(
+        r2,
+        "merge",
+        "/",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    join_filter("JF", "ipv4", "PL"),
+                    join_filter("JF6", "ipv6", "PL6"),
+                ]
+            }
+        },
+    )
     for family in (V4, V6):
         assert wait_joins(r2, family, [family[2]], [family[3]]) is None
 
@@ -145,11 +196,11 @@ def test_bound_boundary_list_removed_denies(tgen):
     """BND, the boundary of r2-eth0, removed while bound: r2 takes no join
     of any group on r2-eth0. Back: r2 holds 225.0.0.1 again."""
     r2 = tgen.gears["r2"]
-    config(r2, "configure terminal\nno ip prefix-list BND\n")
+    native_edit_ok(r2, "remove", list_xpath("ipv4", "BND"))
     assert wait_joins(r2, V4, [], V4[2:]) is None
-    config(
-        r2, "configure terminal\nip prefix-list BND seq 5 permit 224.0.0.0/4 le 32\n"
-    )
+    bnd = prefix_list("ipv4", "BND", (5, "224.0.0.0/4"))
+    bnd["entry"][0]["ipv4-prefix-length-lesser-or-equal"] = 32
+    native_edit_ok(r2, "merge", "/", {"frr-filter:lib": {"prefix-list": [bnd]}})
     assert wait_joins(r2, V4, [V4[2]], [V4[3]]) is None
 
 
