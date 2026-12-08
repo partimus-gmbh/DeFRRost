@@ -41,6 +41,7 @@
 
 #include "bgpd/bgp_community_wellknown.h"
 #include "bgpd/bgp_model.h"
+#include "bgpd/bgp_model_policy_refs.h"
 #include "bgpd/bgp_regex.h"
 /* zebra's table of the EVPN service leaves */
 #include "zebra/zebra_services.h"
@@ -4381,10 +4382,44 @@ static int bgp_model_evpn_rules(const struct lyd_node *tree, const struct lyd_no
 	return ret;
 }
 
+/* The modules of the policy objects a binding names, in bgp_model_validate_on. */
+static const char *const policy_modules[] = {
+	"frr-route-map",
+	"frr-filter",
+	"frr-bgp-policy",
+};
+
 /*
- * /frr-bgp:bgp first: what bgpd does not build of all-instances, its
- * interfaces, each view. Then the BGP of each l3vpn (l3vpns_validate()),
- * the addresses and the ranges that l3vpn default and the views share, the interface
+ * Whether every change of changes (NULL: unknown) is of a policy object:
+ * the rules of the instances read no policy object, so on such a commit
+ * only the references of the bound maps can change their result.
+ */
+static bool policy_changes_only(const struct nb_config_cbs *changes)
+{
+	const struct nb_config_cb *cb;
+	const char *module;
+	size_t at;
+
+	if (!changes || RB_EMPTY(nb_config_cbs, changes))
+		return false;
+	RB_FOREACH (cb, nb_config_cbs, (struct nb_config_cbs *)changes) {
+		module = lyd_owner_module(cb->dnode)->name;
+		for (at = 0; at < array_size(policy_modules); at++)
+			if (!strcmp(module, policy_modules[at]))
+				break;
+		if (at == array_size(policy_modules))
+			return false;
+	}
+	return true;
+}
+
+/*
+ * The references of the maps the bindings name first
+ * (bgp_model_policy_refs_validate()), alone on a commit that changes
+ * policy objects only. Then /frr-bgp:bgp: what bgpd does not build of
+ * all-instances, its interfaces, each view. Then the BGP of each l3vpn
+ * (l3vpns_validate()), the addresses and the ranges that l3vpn default and
+ * the views share, the interface
  * neighbors across the instances, the VPN leaking and the imports between
  * the instances, the EVPN settings of frr-services. Last the ranges of
  * dynamic neighbors as not built.
@@ -4397,8 +4432,12 @@ int bgp_model_instance_rules(const struct nb_config *candidate,
 	const struct lyd_node *base = bgp_model_base(tree);
 	const struct lyd_node *all = top ? yang_dnode_get(top, "all-instances") : NULL;
 	const struct lyd_node *view;
-	int ret = NB_OK;
+	int ret;
 
+	/* a binding not built yet is refused by its path after its map is found sound */
+	ret = bgp_model_policy_refs_validate(tree, errmsg, errmsg_len);
+	if (ret != NB_OK || policy_changes_only(changes))
+		return ret;
 	if (top) {
 		ret = top_not_built_validate(top, errmsg, errmsg_len);
 		if (ret == NB_OK)
@@ -4440,6 +4479,10 @@ const char *const bgp_model_validate_on[] = {
 	 */
 	BGP_MODEL_SERVICES "/evpn",
 	BGP_MODEL_SERVICES "/domain",
+	/* the maps and lists a binding names (bgp_model_policy_refs_validate()) */
+	"/frr-route-map:lib",
+	"/frr-filter:lib",
+	"/frr-bgp-policy:bgp-policy",
 	NULL,
 };
 
