@@ -56,6 +56,18 @@ class Obj:
         self.refs = []  # (kind, key) a clause names
         # (entry sequence, identity, line, lineno) of a route-map
         self.clauses = []
+        # (entry sequence, identity or "call") -> the (kind, key) it names
+        self.clause_refs = {}
+
+    def name(self, seq, identity, ref):
+        """A clause of entry seq names ref, in place of what the clause of
+        that identity named before."""
+        old = self.clause_refs.pop((seq, identity), None)
+        if old is not None:
+            self.refs.remove(old)
+        if ref is not None:
+            self.clause_refs[(seq, identity)] = ref
+            self.refs.append(ref)
 
 
 class Read:
@@ -426,6 +438,10 @@ def _af(word):
     return "ipv4" if word == "ip" else "ipv6"
 
 
+# The lines of a route-map entry vtysh takes unindented in the entry.
+ENTRY_LINE = re.compile(r"(no )?(match|set|call|on-match|continue|description)( |$)")
+
+
 def read(text, path, bgp_lists=True):
     """The policy objects of one file's text. Without bgp_lists the lists
     of BGP are not read: their lines stay for a classic bgpd."""
@@ -438,9 +454,7 @@ def read(text, path, bgp_lists=True):
             # vtysh stays in the entry over comments and blank lines
             if line in ("!", ""):
                 continue
-            if line == "exit" or not (
-                indented or re.match(r"(match|set|call|on-match|description) ", line)
-            ):
+            if line == "exit" or not (indented or ENTRY_LINE.match(line)):
                 entry = None
                 if line == "exit":
                     res.lines.add(lineno)
@@ -490,8 +504,13 @@ def _top(res, lineno, line):
     if m:
         res.lines.add(lineno)
         obj = res._obj("route-map", m[1], lineno, lambda: {"name": m[1]})
-        entry = {"sequence": int(m[3]), "action": m[2]}
-        _entries(obj).append(entry)
+        seq = int(m[3])
+        # an entry entered again keeps its clauses, its action changes
+        entry = next((e for e in _entries(obj) if e["sequence"] == seq), None)
+        if entry is None:
+            entry = {"sequence": seq}
+            _entries(obj).append(entry)
+        entry["action"] = m[2]
         return (obj, entry)
     if re.match(r"route-map vpn ", line):
         # a binding of BGP's VPN leaking
@@ -513,6 +532,9 @@ def _top(res, lineno, line):
         res.lines.add(lineno)
         _access_list(res, lineno, "mac", m[1], m[2])
         return None
+    if re.match(r"((ip|ipv6) prefix-list|(ipv6 |mac )?access-list)( |$)", line):
+        res.lines.add(lineno)
+        raise ValueError("a list line the converter does not know")
     if not res.bgp_lists:
         return None
     m = re.fullmatch(r"bgp as-path access-list (\S+)%s %s (.+)" % (_SEQ, _ACT), line)
@@ -543,33 +565,38 @@ def _clause(res, entry, lineno, line):
     if m:
         data["description"] = m[1]
         return
+    seq = data["sequence"]
     m = re.fullmatch(r"call (\S+)", line)
     if m:
         data["call"] = m[1]
-        obj.refs.append(("route-map", m[1]))
+        obj.name(seq, "call", ("route-map", m[1]))
         return
-    m = re.fullmatch(r"on-match (next|goto (\d+))", line)
+    m = re.fullmatch(r"on-match (next|goto (\d+))|continue (\d+)", line)
     if m:
-        data["exit-policy"] = "goto" if m[2] else "next"
-        if m[2]:
-            data["goto-value"] = int(m[2])
+        goto = m[2] or m[3]
+        data["exit-policy"] = "goto" if goto else "next"
+        data.pop("goto-value", None)
+        if goto:
+            data["goto-value"] = int(goto)
         return
     for pattern, build in CLAUSES:
         m = re.fullmatch(pattern, line)
         if m:
             node, ref = build(m)
-            key = "match-condition" if "condition" in node else "set-action"
-            data.setdefault(key, []).append(node)
-            obj.clauses.append(
-                (
-                    data["sequence"],
-                    node.get("condition") or node["action"],
-                    line,
-                    lineno,
-                )
+            # a clause of the kind of an earlier one replaces it, the
+            # later one runs last (classic route_map_add_set())
+            key, leaf = (
+                ("match-condition", "condition")
+                if "condition" in node
+                else ("set-action", "action")
             )
-            if ref:
-                obj.refs.append(ref)
+            identity = node[leaf]
+            nodes = data.setdefault(key, [])
+            nodes[:] = [n for n in nodes if n[leaf] != identity]
+            nodes.append(node)
+            obj.clauses = [c for c in obj.clauses if c[:2] != (seq, identity)]
+            obj.clauses.append((seq, identity, line, lineno))
+            obj.name(seq, identity, ref)
             return
     res.refusals.append((lineno, line, UNMAPPED))
 
