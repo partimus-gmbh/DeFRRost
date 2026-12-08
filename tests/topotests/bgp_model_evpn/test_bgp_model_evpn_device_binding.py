@@ -46,6 +46,8 @@ L3VNI is up only while the SVI its device leads to is in its VRF.
 - A device that leaves its bridge, which stays up with another port, takes
   its L3VNI down for no-bridge: a later IP-VRF replay sends bgpd no L3VNI
   add. Moved to a bridge without an SVI up, the L3VNI is withdrawn.
+- A device of 4001 whose link is in another namespace counts against
+  vxlan4001, and left alone binds nothing: 4001 has no device.
 - A traditional device made with VNI zero next to a single VXLAN device
   carries no VNI: zebra stays up and counts it nowhere.
 
@@ -933,6 +935,53 @@ def test_vrf_mismatch_warned_once_per_vrf(tgen):
     )
     r1.cmd_raises("ip link set br4001 master RED")
     expect(lambda: check_l3vni(r1, state="Up", sviIntf="br4001"), "L3VNI up")
+
+
+def test_survivor_with_its_link_in_another_namespace(tgen):
+    """vxfor, a device of 4001 made in r2's namespace and moved to r1 (its
+    link stays in r2's), in br4001b of RED: 4001 is ambiguous with
+    vxlan4001. vxlan4001 deleted: vxfor is left alone, but a device whose
+    link is in another namespace binds no VNI, as when the L3VNI is
+    declared over it or zebra builds its VNIs: 4001 has no device.
+    Restored: vxfor deleted, vxlan4001 made again in br4001."""
+    r1 = tgen.gears["r1"]
+    r2 = tgen.gears["r2"]
+    expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up on vxlan4001")
+    try:
+        add_bridge(r1, "br4001b", "RED")
+        r2.cmd_raises(
+            "ip link add vxfor type vxlan id 4001 dstport 4791 local %s nolearning"
+            % LO["r1"]
+        )
+        r2.cmd_raises("ip link set vxfor netns %d" % r1.net.pid)
+        r1.cmd_raises("ip link set vxfor master br4001b addrgenmode none")
+        r1.cmd_raises("ip link set vxfor up")
+        expect(
+            lambda: check_ambiguous(
+                l3vni(r1), 4001, "L3", ["vxlan4001", "vxfor"], vxlanIntf="None"
+            ),
+            "L3VNI ambiguous with vxfor",
+        )
+        r1.cmd_raises("ip link del vxlan4001")
+        expect(device_gone(r1, "vxlan4001"), "vxlan4001 deleted")
+        kernel_marker(r1, "markfor")
+        assert (
+            check_l3vni(
+                r1,
+                state="Down",
+                vxlanIntf="None",
+                downReason="no-vxlan-device",
+                ambiguousVxlanIntfs=None,
+            )
+            is None
+        ), l3vni(r1)
+    finally:
+        r1.run("ip link del vxfor")
+        r1.run("ip link del br4001b")
+        if not present(r1, "vxlan4001"):
+            add_vxlan(r1, "vxlan4001", 4001, 4789, "br4001")
+    expect(device_gone(r1, "vxfor"), "vxfor deleted")
+    expect(lambda: l3vni_up_on(r1, "vxlan4001", "br4001"), "L3VNI up on vxlan4001")
 
 
 def test_device_without_vni(tgen):
