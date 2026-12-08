@@ -410,7 +410,7 @@ CLAUSES = [
                 BGP_RMAP + "large-comm-list-delete",
                 {BGP_RMAP + "comm-list-name": m[1] or m[2]},
             ),
-            None,
+            ("large-community-list", m[1] or m[2]),
         ),
     ),
     (
@@ -1150,6 +1150,66 @@ def undefined(objects, refs):
                         text,
                         NOT_APPLIED % (ref[1], seq, line, context),
                     )
+    return out
+
+
+def _clause_ref(identity, value):
+    """The policy object a clause of model data names, or None: the
+    inverse of the names CLAUSES records."""
+    name = identity.split(":", 1)[1]
+    af = "ipv6" if "ipv6" in name else "ipv4"
+    plain = {k.split(":", 1)[-1]: v for k, v in value.items()}
+    if name.endswith("prefix-list"):
+        return "prefix-list", (af, plain["list-name"])
+    if name.endswith("address-list") or name.endswith("next-hop-list"):
+        return "access-list", (af, plain["list-name"])
+    if name == "as-path-list":
+        return "as-path-list", plain["list-name"]
+    m = re.fullmatch(r"match-(community|large-community|extcommunity)", name)
+    if m:
+        return COMM_KINDS[m[1]], plain["comm-list"]["comm-list-name"]
+    m = re.fullmatch(r"comm-list-(add|delete|replace)", name)
+    if m:
+        return "community-list", plain["comm-list-name-" + m[1]]
+    m = re.fullmatch(r"(large|extended)-comm-list-delete", name)
+    if m:
+        kind = "large-community-list" if m[1] == "large" else "extended-community-list"
+        return kind, plain["comm-list-name"]
+    m = re.fullmatch(r"as-path-access-list (\S+)", plain.get("exclude-as-path", ""))
+    if m:
+        return "as-path-list", m[1]
+    return None
+
+
+def objects_of_modules(doc):
+    """The policy objects of the modules' data, as read() makes them of
+    text: (kind, key) -> Obj with the names its clauses record. A clause's
+    line is its identity."""
+    out = {}
+    for item in doc.get(RMAP, {}).get("route-map", []):
+        obj = Obj("route-map", item["name"], item, "", 0)
+        for entry in item.get("entry", []):
+            seq = entry["sequence"]
+            if "call" in entry:
+                obj.name(seq, "call", ("route-map", entry["call"]))
+            for name, leaf, value in (
+                ("match-condition", "condition", "rmap-match-condition"),
+                ("set-action", "action", "rmap-set-action"),
+            ):
+                for node in entry.get(name, []):
+                    identity = node[leaf]
+                    obj.clauses.append((seq, identity, identity, 0))
+                    ref = _clause_ref(identity, node.get(value, {}))
+                    obj.name(seq, identity, ref)
+        out[("route-map", item["name"])] = obj
+    for kind in ("prefix-list", "access-list"):
+        for item in doc.get(FILTER, {}).get(kind, []):
+            key = (item["type"], item["name"])
+            out[(kind, key)] = Obj(kind, key, item, "", 0)
+    for kind, items in doc.get(BGP_POLICY, {}).items():
+        for item in items:
+            if "name" in item:
+                out[(kind, item["name"])] = Obj(kind, item["name"], item, "", 0)
     return out
 
 

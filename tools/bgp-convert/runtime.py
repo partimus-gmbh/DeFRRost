@@ -237,7 +237,23 @@ class _Routers:
             pedits, notes = self._policy(router).apply(ops)
             change.notes += notes
             change.edits = _one_commit(change.edits, pedits)
+        if not self.classic:
+            self._check_names(router)
         return change
+
+    def _check_names(self, router):
+        """A model bgpd refuses a commit whose bindings name a policy object
+        that is not there, as the start conversion does: refused with the
+        first such name. A classic bgpd binds by name late."""
+        state = self.states.get(router)
+        if state is None:
+            text = self.start_texts.get(router, "")
+        else:
+            text = snippet.render(state.events, state.headers)
+        refs = classic.read(text).refs
+        objects = policy.objects_of_modules(self._policy(router).document())
+        for _, line, reason in policy.undefined(objects, refs):
+            raise snippet.Refused(line, reason)
 
     def _bgp(self, router):
         if router not in self.states:
