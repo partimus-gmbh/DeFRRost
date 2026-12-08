@@ -466,6 +466,8 @@ def _daemons_with_model(arg):
                 if parts[1] == "None":
                     options = '"--model"'
                 elif re.fullmatch(r'"[^"\\]*"', parts[1]):
+                    if "--model" in parts[1][1:-1].split():
+                        return arg, None
                     options = parts[1][:-1] + ' --model"'
                 else:
                     return None, "bgpd start options not a string"
