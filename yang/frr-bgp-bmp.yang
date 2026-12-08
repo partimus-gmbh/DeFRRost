@@ -28,10 +28,11 @@ module frr-bgp-bmp {
     "FRR Users List: <mailto:frog@lists.frrouting.org>
      FRR Development List: <mailto:dev@lists.frrouting.org>";
   description
-    "BGP Monitoring Protocol (RFC 7854, RFC 9069 for the Loc-RIB). Present
-     while bgpd runs with the bmp module: the module registers this
-     schema, so without it the configuration is refused instead of being
-     kept without effect.
+    "BGP Monitoring Protocol (RFC 7854, RFC 9069 for the Loc-RIB). bgpd
+     takes it with its bmp module (-M bmp): while bgpd runs without the
+     module a commit that writes BMP is refused, and a bgpd started without
+     it on a configuration with BMP says so in its log and monitors
+     nothing.
 
      Copyright (c) 2026 Robin Christ for partimus GmbH
 
@@ -58,6 +59,11 @@ module frr-bgp-bmp {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-12-09 {
+    description
+      "A view has BMP of its own, and monitor-instance names l3vpns only:
+       the instance that holds the station-group cannot be named.";
+  }
   revision 2026-12-08 {
     description
       "BMP is configured in the instance of an l3vpn only, the default
@@ -220,19 +226,14 @@ module frr-bgp-bmp {
           }
         }
         leaf-list monitor-instance {
-          type union {
-            type leafref {
-              path "/frr-svc:services/frr-svc:l3vpn/frr-svc:name";
-            }
-            type leafref {
-              path "/frr-bgp:bgp/frr-bgp:view/frr-bgp:name";
-            }
+          type leafref {
+            path "/frr-svc:services/frr-svc:l3vpn/frr-svc:name";
           }
           description
-            "Other instances whose peers and routes the stations also get:
-             an l3vpn ('default' for the default VRF) or a view (a view
-             is not named as an l3vpn, so no name is ambiguous).
-             The instance that holds this group cannot be listed.";
+            "Other instances whose peers and routes the stations also get,
+             by the name of their l3vpn ('default' for the default VRF).
+             A view is not named here: it has BMP of its own. The l3vpn
+             that holds this group cannot be named.";
         }
         list listener {
           key "address port";
@@ -296,6 +297,20 @@ module frr-bgp-bmp {
   augment "/frr-svc:services/frr-svc:l3vpn/frr-bgp:bgp" {
     description
       "BMP of the instance of an l3vpn.";
+    uses bmp {
+      refine "bmp/station-group/monitor-instance" {
+        must "current() != ../../../../frr-svc:name" {
+          error-message
+            "monitor-instance names the l3vpn that holds the station-group.";
+        }
+      }
+    }
+  }
+
+  augment "/frr-bgp:bgp/frr-bgp:view" {
+    description
+      "BMP of a view: its own station-groups, whose sessions carry the
+       view as their one BGP instance (RFC 7854 section 8.1).";
     uses bmp;
   }
 }
