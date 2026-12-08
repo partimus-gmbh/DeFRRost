@@ -2694,6 +2694,10 @@ static struct zebra_l3vni *zl3vni_from_svi(struct interface *ifp,
 		return NULL;
 	}
 
+	/* a bridge that is not VLAN-aware is its own SVI (zvni_map_to_svi()) */
+	if (ifp != br_if)
+		return NULL;
+
 	/* See if this interface (or interface plus VLAN Id) maps to a VxLAN */
 	/* TODO: Optimize with a hash. */
 
