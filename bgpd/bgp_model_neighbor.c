@@ -1628,7 +1628,8 @@ static bool attributes_differ(const struct peer *peer, const struct neighbor_wan
  * owners call nothing gets the plan none, so that a setter that records
  * on it is reported (bgp_session_hold.c). A peer disabled before and
  * after has no session: its plan is none, whatever else changes, and the
- * release gives it no action and keeps its diagnostic.
+ * release gives it no action, keeps its last reset and leaves the cause
+ * while down as its setters wrote it.
  */
 static void neighbor_plan_write(const struct neighbor_want *want)
 {
