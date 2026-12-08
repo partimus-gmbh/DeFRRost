@@ -27,6 +27,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib import topotest
 from lib.topolog import logger
+from lib.mgmt_edit import edits_ok
 
 
 pytestmark = [pytest.mark.bgpd]
@@ -52,7 +53,9 @@ def setup_module(mod):
             TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
         )
         router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
+            TopoRouter.RD_BGP,
+            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
+            "--model",
         )
 
     tgen.start_router()
@@ -98,32 +101,6 @@ def _set_extcomm_list(gear, ecom_t, ecom):
         f"set extended-comm-list delete r1-{ecom_t}\n",
     ]
     gear.vtysh_cmd("".join(cmd))
-
-
-def _unset_extcomm_list(gear, ecom_t, ecom):
-    "Unset the extended community for deletion."
-
-    gear.vtysh_cmd(
-        f"""
-        configure t
-         no bgp extcommunity-list standard r1-{ecom_t} permit {ecom_t} {ecom}
-         route-map r1-in permit 10
-          no set extended-comm-list delete r1-{ecom_t}
-        """
-    )
-
-
-def _set_extcomm_list_regex(gear, ecom_t, ecom):
-    "Set the extended community with regex for deletion."
-
-    gear.vtysh_cmd(
-        f"""
-         configure t
-          bgp extcommunity-list expanded r1-{ecom_t} permit {ecom}
-          route-map r1-in permit 10
-           set extended-comm-list delete r1-{ecom_t}
-         """
-    )
 
 
 def _set_expanded_extcomm_list_entries(gear, name, regexes):
@@ -291,10 +268,60 @@ def test_rt_extcomm_list_expanded_delete():
     r2 = tgen.gears["r2"]
 
     # unset previous extended community
-    _unset_extcomm_list(r2, "rt", "1.1.1.1:1")
 
     # set the extended community with regex for deletion
-    _set_extcomm_list_regex(r2, "rt", "1.1.1.[1-2]:1")
+    edits_ok(
+        r2,
+        [
+            (
+                "merge",
+                "/frr-bgp-policy:bgp-policy",
+                {
+                    "frr-bgp-policy:bgp-policy": {
+                        "extended-community-list": [
+                            {
+                                "name": "r1-rt",
+                                "type": "expanded",
+                                "entry": [
+                                    {
+                                        "sequence": 5,
+                                        "action": "permit",
+                                        "regex": "1.1.1.[1-2]:1",
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "merge",
+                "/frr-route-map:lib",
+                {
+                    "frr-route-map:lib": {
+                        "route-map": [
+                            {
+                                "name": "r1-in",
+                                "entry": [
+                                    {
+                                        "sequence": 10,
+                                        "set-action": [
+                                            {
+                                                "action": "frr-bgp-route-map:extended-comm-list-delete",
+                                                "rmap-set-action": {
+                                                    "frr-bgp-route-map:comm-list-name": "r1-rt"
+                                                },
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+        ],
+    )
 
     # check for the deletion of the extended community
     _assert_extcomm_stripped(

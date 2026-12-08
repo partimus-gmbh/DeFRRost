@@ -129,6 +129,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -592,13 +593,17 @@ def test_bgp_conditional_advertisement_tc_4_1():
 
     # TC41: non-exist-map route-map configuration removed in R2.
     # advertise-map routes present in R2's BGP table are advertised to R3.
+    edit_ok(
+        router2,
+        "delete",
+        "/frr-route-map:lib/route-map[name='EXIST-MAP']/entry[sequence='10']",
+    )
     router2.vtysh_cmd(
         """
-          configure terminal
-           router bgp 2
-            address-family ipv4 unicast
-             neighbor 10.10.20.3 advertise-map ADV-MAP-1 non-exist-map EXIST-MAP
-           no route-map EXIST-MAP permit 10
+        configure terminal
+        router bgp 2
+        address-family ipv4 unicast
+        neighbor 10.10.20.3 advertise-map ADV-MAP-1 non-exist-map EXIST-MAP
         """
     )
 
@@ -651,16 +656,48 @@ def test_bgp_conditional_advertisement_tc_5_1():
 
     # TC51: exist-map routes present in R2's BGP table, with route-map filter.
     # All routes are withdrawn from R3 except advertise-map routes.
+    edit_ok(
+        router2,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "EXIST-MAP",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "match-condition": [
+                                    {
+                                        "condition": "frr-bgp-route-map:match-community",
+                                        "rmap-match-condition": {
+                                            "frr-bgp-route-map:comm-list": {
+                                                "comm-list-name": "DEFAULT-ROUTE"
+                                            }
+                                        },
+                                    },
+                                    {
+                                        "condition": "frr-route-map:ipv4-prefix-list",
+                                        "rmap-match-condition": {
+                                            "list-name": "DEFAULT-ROUTE"
+                                        },
+                                    },
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
     router2.vtysh_cmd(
         """
-          configure terminal
-           route-map EXIST-MAP permit 10
-            match community DEFAULT-ROUTE
-            match ip address prefix-list DEFAULT-ROUTE
-           !
-           router bgp 2
-            address-family ipv4 unicast
-             neighbor 10.10.20.3 route-map RMAP-1 out
+        configure terminal
+        router bgp 2
+        address-family ipv4 unicast
+        neighbor 10.10.20.3 route-map RMAP-1 out
         """
     )
 

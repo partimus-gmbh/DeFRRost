@@ -18,6 +18,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -91,11 +92,27 @@ def test_bgp_addpath_disable_rx():
 
     # Send 10.0.0.0/24 from r6 towards r2.
     # This should be the best path for r2 without any prepends.
-    r6.vtysh_cmd(
-        """
-    configure terminal
-    ip prefix-list v4_our_to65200 seq 2 permit 10.0.0.0/24
-    """
+    edit_ok(
+        r6,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "prefix-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "v4_our_to65200",
+                        "entry": [
+                            {
+                                "sequence": 2,
+                                "action": "permit",
+                                "ipv4-prefix": "10.0.0.0/24",
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     test_func = functools.partial(_bgp_check_aspath, "65200 65444")
@@ -105,11 +122,10 @@ def test_bgp_addpath_disable_rx():
     # Drop 10.0.0.0/24 from r6 towards r2.
     # This should be removed from r2 and the old path (65100 65444 65444)
     # should be used.
-    r6.vtysh_cmd(
-        """
-    configure terminal
-    no ip prefix-list v4_our_to65200 seq 2 permit 10.0.0.0/24
-    """
+    edit_ok(
+        r6,
+        "delete",
+        "/frr-filter:lib/prefix-list[type='ipv4'][name='v4_our_to65200']/entry[sequence='2']",
     )
 
     test_func = functools.partial(_bgp_check_aspath, "65100 65444 65444")

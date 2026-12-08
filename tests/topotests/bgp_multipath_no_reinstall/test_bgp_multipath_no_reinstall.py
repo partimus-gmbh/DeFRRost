@@ -40,6 +40,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
+from lib.mgmt_edit import edit_ok
 
 pytestmark = [pytest.mark.bgpd]
 
@@ -239,12 +240,32 @@ def test_aggregate_change_still_announced():
         pytest.skip(tgen.errors)
 
     step("r3 adds a community to its multipath path")
-    tgen.gears["r3"].vtysh_cmd(
-        """
-        configure terminal
-        route-map r3-out permit 10
-        set community 65002:3
-        """
+    edit_ok(
+        tgen.gears["r3"],
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {
+                        "name": "r3-out",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "set-action": [
+                                    {
+                                        "action": "frr-bgp-route-map:set-community",
+                                        "rmap-set-action": {
+                                            "frr-bgp-route-map:community-string": "65002:3"
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
     )
 
     step("r4 receives r1's aggregate with r3's community")

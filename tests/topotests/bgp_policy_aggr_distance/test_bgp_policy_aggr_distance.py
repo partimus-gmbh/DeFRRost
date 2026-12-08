@@ -39,6 +39,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
+from lib.mgmt_edit import edit_ok, edits_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
@@ -184,7 +185,9 @@ def test_aggregate_permit():
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
 
-    r1.vtysh_cmd("configure terminal\nno route-map AGG deny 10\n")
+    edit_ok(
+        r1, "delete", "/frr-route-map:lib/route-map[name='AGG']/entry[sequence='10']"
+    )
     _expect(
         functools.partial(_check_summary_permitted, r1, r2),
         "map edited to permit",
@@ -200,7 +203,18 @@ def test_aggregate_deny_live():
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
 
-    r1.vtysh_cmd("configure terminal\nroute-map AGG deny 10\nexit\n")
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-route-map:lib",
+        {
+            "frr-route-map:lib": {
+                "route-map": [
+                    {"name": "AGG", "entry": [{"sequence": 10, "action": "deny"}]}
+                ]
+            }
+        },
+    )
     _expect(
         functools.partial(_check_summary_denied, r1, r2),
         "map edited to deny",
@@ -213,7 +227,9 @@ def test_aggregate_permit_again():
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
 
-    r1.vtysh_cmd("configure terminal\nno route-map AGG deny 10\n")
+    edit_ok(
+        r1, "delete", "/frr-route-map:lib/route-map[name='AGG']/entry[sequence='10']"
+    )
     _expect(
         functools.partial(_check_summary_permitted, r1, r2),
         "map edited to permit again",
@@ -238,10 +254,38 @@ def test_distance_entry_added():
     tgen = _skip_on_failure()
     r1 = tgen.gears["r1"]
 
-    r1.vtysh_cmd(
-        "configure terminal\n"
-        "access-list DIST seq 10 permit 10.30.2.0/24\n"
-        "ipv6 access-list DIST6 seq 10 permit 2001:db8:30:2::/64\n"
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "access-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "DIST",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "ipv4-prefix": "10.30.2.0/24",
+                            }
+                        ],
+                    },
+                    {
+                        "type": "ipv6",
+                        "name": "DIST6",
+                        "entry": [
+                            {
+                                "sequence": 10,
+                                "action": "permit",
+                                "ipv6-prefix": "2001:db8:30:2::/64",
+                            }
+                        ],
+                    },
+                ]
+            }
+        },
     )
     _expect_distances(
         r1,
@@ -256,10 +300,20 @@ def test_distance_entry_removed():
     tgen = _skip_on_failure()
     r1 = tgen.gears["r1"]
 
-    r1.vtysh_cmd(
-        "configure terminal\n"
-        "no access-list DIST seq 5 permit 10.30.1.0/24\n"
-        "no ipv6 access-list DIST6 seq 5 permit 2001:db8:30:1::/64\n"
+    edits_ok(
+        r1,
+        [
+            (
+                "delete",
+                "/frr-filter:lib/access-list[type='ipv6'][name='DIST6']/entry[sequence='5']",
+                None,
+            ),
+            (
+                "delete",
+                "/frr-filter:lib/access-list[type='ipv4'][name='DIST']/entry[sequence='5']",
+                None,
+            ),
+        ],
     )
     _expect_distances(
         r1,
@@ -274,7 +328,13 @@ def test_distance_list_deleted():
     tgen = _skip_on_failure()
     r1 = tgen.gears["r1"]
 
-    r1.vtysh_cmd("configure terminal\nno access-list DIST\nno ipv6 access-list DIST6\n")
+    edits_ok(
+        r1,
+        [
+            ("delete", "/frr-filter:lib/access-list[type='ipv6'][name='DIST6']", None),
+            ("delete", "/frr-filter:lib/access-list[type='ipv4'][name='DIST']", None),
+        ],
+    )
     _expect_distances(
         r1,
         {"10.30.1.0/24": EBGP_DISTANCE, "10.30.2.0/24": EBGP_DISTANCE},
@@ -288,10 +348,38 @@ def test_distance_list_made_again():
     tgen = _skip_on_failure()
     r1 = tgen.gears["r1"]
 
-    r1.vtysh_cmd(
-        "configure terminal\n"
-        "access-list DIST seq 5 permit 10.30.1.0/24\n"
-        "ipv6 access-list DIST6 seq 5 permit 2001:db8:30:1::/64\n"
+    edit_ok(
+        r1,
+        "merge",
+        "/frr-filter:lib",
+        {
+            "frr-filter:lib": {
+                "access-list": [
+                    {
+                        "type": "ipv4",
+                        "name": "DIST",
+                        "entry": [
+                            {
+                                "sequence": 5,
+                                "action": "permit",
+                                "ipv4-prefix": "10.30.1.0/24",
+                            }
+                        ],
+                    },
+                    {
+                        "type": "ipv6",
+                        "name": "DIST6",
+                        "entry": [
+                            {
+                                "sequence": 5,
+                                "action": "permit",
+                                "ipv6-prefix": "2001:db8:30:1::/64",
+                            }
+                        ],
+                    },
+                ]
+            }
+        },
     )
     _expect_distances(
         r1,
