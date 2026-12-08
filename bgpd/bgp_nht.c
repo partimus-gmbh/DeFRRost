@@ -1111,6 +1111,8 @@ void bgp_nexthop_update(struct vrf *vrf, struct prefix *match,
  */
 void bgp_cleanup_nexthops(struct bgp *bgp)
 {
+	bgp_nht_registrations_lost(bgp);
+
 	for (afi_t afi = AFI_IP; afi < AFI_MAX; afi++) {
 		struct bgp_nexthop_cache *bnc;
 
@@ -1118,10 +1120,25 @@ void bgp_cleanup_nexthops(struct bgp *bgp)
 			  bnc) {
 			/* Clear relevant flags. */
 			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
-			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
 			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_PEER_NOTIFIED);
 			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
 		}
+	}
+}
+
+void bgp_nht_registrations_lost(struct bgp *bgp)
+{
+	/* the next hops of a view are marked registered, never sent */
+	if (bgp->inst_type == BGP_INSTANCE_TYPE_VIEW)
+		return;
+
+	for (afi_t afi = AFI_IP; afi < AFI_MAX; afi++) {
+		struct bgp_nexthop_cache *bnc;
+
+		frr_each (bgp_nexthop_cache, &bgp->nexthop_cache_table[afi], bnc)
+			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
+		frr_each (bgp_nexthop_cache, &bgp->import_check_table[afi], bnc)
+			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
 	}
 }
 
@@ -1780,10 +1797,10 @@ void bgp_nht_register_nexthops(struct bgp *bgp)
 	for (afi_t afi = AFI_IP; afi < AFI_MAX; afi++) {
 		struct bgp_nexthop_cache *bnc;
 
-		frr_each (bgp_nexthop_cache, &bgp->nexthop_cache_table[afi],
-			  bnc) {
+		frr_each (bgp_nexthop_cache, &bgp->nexthop_cache_table[afi], bnc)
 			register_zebra_rnh(bnc);
-		}
+		frr_each (bgp_nexthop_cache, &bgp->import_check_table[afi], bnc)
+			register_zebra_rnh(bnc);
 	}
 }
 
