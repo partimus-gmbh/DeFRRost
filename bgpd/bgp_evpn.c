@@ -3950,9 +3950,15 @@ static int install_evpn_route_entry_in_vrf(struct bgp *bgp_vrf,
 		/* Add (or update) attribute to hash. */
 		attr_new = bgp_attr_intern(&attr);
 
-		/* Restore route, if needed. */
+		/*
+		 * Restore route, if needed. A path in place leaves the
+		 * aggregates with its old attributes, the increment below
+		 * counts it again.
+		 */
 		if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
 			bgp_path_info_restore(dest, pi);
+		else
+			bgp_aggregate_decrement(bgp_vrf, bgp_dest_get_prefix(dest), pi, afi, safi);
 
 		/* Mark if nexthop has changed. */
 		if (afi == AFI_IP) {
