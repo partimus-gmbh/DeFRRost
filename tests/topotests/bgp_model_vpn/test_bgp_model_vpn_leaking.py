@@ -37,7 +37,9 @@ route-leak show and bgpd's state text.
   scope line: counts only there).
 - export-next-hop set and unset, at r1's VPN table (r2 is an eBGP peer and
   gets r1's address whatever the export next hop).
-- export-label auto and per-next-hop: a label of the pool at r2, by class.
+- export-label auto, per-vrf written and per-next-hop: a label of the pool
+  at r2 and zebra's per-VRF entry for it; per-next-hop is refused (not
+  built) and changes nothing.
 - retain-all-vpn-routes unset (true), false, true: r1's VPN table holds
   10.2.9.0/24, then not (the prune), then again; the imported route stays.
   Imports of RED and BLUE added in one commit without retain-all: both
@@ -99,6 +101,7 @@ RED_RD = "65001:1"
 BLUE_RD = "65001:2"
 
 # the texts of bgpd/bgp_model.h
+NOT_BUILT = "this setting is not built yet in bgpd, remove it from the configuration"
 NOT_OF_FAMILY = (
     "bgpd has no such setting in this address family of this instance, "
     "remove it from the configuration"
@@ -616,34 +619,41 @@ def forwarding(r1, r2, per_vrf):
     return check
 
 
-def test_label_auto_and_per_next_hop(tgen):
-    """export-label auto: a label of the pool at r2; with per-next-hop as
-    well; back to the manual label and per-vrf (unset).
-    Zebra's forwarding entries counted, the switch of the mode
-    alone (auto in both) leaves no per-VRF label in zebra."""
+def test_label_auto_per_vrf_and_per_next_hop_refused(tgen):
+    """export-label auto: a label of the pool at r2 and zebra's per-VRF
+    entry for it; export-label-allocation per-vrf written: the same;
+    per-next-hop: refused as not built, the label and zebra's entries as
+    they were; back to the manual label and the allocation unset."""
     r1, r2, _, _ = routers(tgen)
     commit_leak(r1, RED=export(label="auto", **imports(100)))
     wait_for(at_r2(r2, RED_RD, NET3, rt=101, labels="pool"), "label auto at r2")
     wait_for(state_has(r1, "red", "label vpn export auto"), "label auto in bgpd")
     wait_for(forwarding(r1, r2, True), "the per-VRF label in zebra")
-    commit_leak(
+    per_vrf = imports(100, **{"export-label-allocation": "per-vrf"})
+    commit_leak(r1, RED=export(label="auto", **per_vrf))
+    wait_for(at_r2(r2, RED_RD, NET3, rt=101, labels="pool"), "per-vrf at r2")
+    wait_for(forwarding(r1, r2, True), "per-vrf written in zebra")
+    per_nh = imports(100, **{"export-label-allocation": "per-next-hop"})
+    red_v4 = tenant_path("RED") + "/address-family/ipv4-unicast/vpn-leaking"
+
+    def unchanged():
+        assert (
+            state_has(
+                r1, "red", "label vpn export allocation-mode per-nexthop", False
+            )()
+            is None
+        )
+        assert forwarding(r1, r2, True)() is None
+
+    refused_commit(
         r1,
-        RED=export(
-            label="auto", **imports(100, **{"export-label-allocation": "per-next-hop"})
-        ),
+        SERVICES,
+        {"RED": export(label="auto", **per_nh)},
+        red_v4 + "/export-label-allocation: " + NOT_BUILT,
+        unchanged,
     )
-    wait_for(
-        state_has(r1, "red", "label vpn export allocation-mode per-nexthop"),
-        "per-next-hop in bgpd",
-    )
-    wait_for(at_r2(r2, RED_RD, NET3, rt=101, labels="pool"), "per-next-hop at r2")
-    wait_for(forwarding(r1, r2, False), "per-next-hop alone in zebra")
     commit_leak(r1, RED=export(**imports(100)))
     wait_for(at_r2(r2, RED_RD, NET3, rt=101, labels=[101]), "label 101 again")
-    wait_for(
-        state_has(r1, "red", "label vpn export allocation-mode per-nexthop", False),
-        "per-vrf again in bgpd",
-    )
 
 
 def r1_holds(r1, route, present=True):

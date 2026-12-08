@@ -48,49 +48,9 @@ from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel
-from lib.mgmt_edit import config_loads_ok, edit_ok, edits_ok
 
 
-pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
-
-# Every router runs bgpd --model: BGP is the YANG section of its frr.conf
-# (r14 has none), and a change of a test is a commit of the tree.
-SERVICES = "/frr-services:services"
-# the instance of the default VRF: the BGP of l3vpn default
-BGP = SERVICES + "/l3vpn[name='default']/frr-bgp:bgp"
-VRF1 = SERVICES + "/l3vpn[name='vrf1']/frr-bgp:bgp"
-UNICAST = "/address-family/ipv4-unicast"
-
-
-def unicast(data):
-    "data as the IPv4 unicast family of an instance."
-    return {"address-family": {"ipv4-unicast": data}}
-
-
-def base_data(data):
-    "The merge data of data in the BGP of l3vpn default (at BGP)."
-    return {"frr-bgp:bgp": data}
-
-
-def vrf1_data(data):
-    "The merge data of data in the BGP of the l3vpn vrf1."
-    return {"frr-services:services": {"l3vpn": [{"name": "vrf1", "frr-bgp:bgp": data}]}}
-
-
-def network(prefix):
-    "The IPv4 unicast family with the network prefix."
-    return unicast({"network": [{"prefix": prefix}]})
-
-
-def network_path(prefix):
-    "The path of the network prefix below an instance."
-    return UNICAST + "/network[prefix='%s']" % prefix
-
-
-def redistribute_path(protocol):
-    "The path of the redistribution of protocol below an instance."
-    return UNICAST + "/redistribute[protocol='%s']" % protocol
-
+pytestmark = [pytest.mark.bgpd]
 
 PREFIXES_R11 = ["172.31.0.11/32", "172.31.0.20/32", "172.31.0.111/32"]
 PREFIXES_R12 = ["172.31.0.12/32", "172.31.0.15/32"]
@@ -187,9 +147,11 @@ def setup_module(mod):
     _populate_iface()
 
     for rname, router in router_list.items():
-        router.load_frr_config(
-            os.path.join(CWD, "{}/frr.conf".format(rname)),
-            extra_daemons=[("bgpd", "--model")],
+        router.load_config(
+            TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
+        )
+        router.load_config(
+            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd.conf".format(rname))
         )
 
     # Initialize all routers.
@@ -488,16 +450,6 @@ def get_mpls_label(router, network):
     return label
 
 
-def test_the_configuration_loads():
-    "frr.conf, its YANG section with the BGP tree included, loaded without a refusal."
-    tgen = get_topogen()
-    if tgen.routers_have_failure():
-        pytest.skip(tgen.errors)
-
-    for router in tgen.routers().values():
-        config_loads_ok(router)
-
-
 def test_protocols_convergence():
     """
     Assert that all protocols have converged
@@ -553,8 +505,10 @@ def test_flapping_bgp_vrf_down():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     logger.info("Unpeering BGP on r11")
-    # classic: no neighbor 192.0.2.100
-    edit_ok(tgen.gears["r11"], "delete", BGP + "/neighbor[address='192.0.2.100']")
+    tgen.gears["r11"].vtysh_cmd(
+        "configure terminal\nrouter bgp 65500\nno neighbor 192.0.2.100\n",
+        isjson=False,
+    )
 
     def _bgp_prefix_not_found(router, vrf, ipversion, prefix):
         output = json.loads(
@@ -601,11 +555,9 @@ def test_flapping_bgp_vrf_up():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     logger.info("Peering BGP on r11")
-    edit_ok(
-        tgen.gears["r11"],
-        "merge",
-        BGP,
-        base_data({"neighbor": [{"address": "192.0.2.100", "remote-as": 65500}]}),
+    tgen.gears["r11"].vtysh_cmd(
+        "configure terminal\nrouter bgp 65500\nneighbor 192.0.2.100 remote-as 65500\n",
+        isjson=False,
     )
 
     # Check r2 gets prefix 172.31.0.11/128
@@ -685,7 +637,10 @@ def test_prefix_changes_interface():
         pytest.skip(tgen.errors)
 
     logger.info("Enabling a 172.31.0.50/32 prefix for r11")
-    edit_ok(tgen.gears["r11"], "merge", BGP, base_data(network("172.31.0.50/32")))
+    tgen.gears["r11"].vtysh_cmd(
+        "configure terminal\nrouter bgp\naddress-family ipv4 unicast\nnetwork 172.31.0.50/32",
+        isjson=False,
+    )
 
     # Check r2 received vpnv4 update with 172.31.0.50
     test_func = functools.partial(
@@ -723,8 +678,14 @@ def test_prefix_changes_interface():
     )
 
     logger.info("Moving the 172.31.0.50/32 prefix from r11 to r13")
-    edit_ok(tgen.gears["r11"], "delete", BGP + network_path("172.31.0.50/32"))
-    edit_ok(tgen.gears["r13"], "merge", BGP, base_data(network("172.31.0.50/32")))
+    tgen.gears["r11"].vtysh_cmd(
+        "configure terminal\nrouter bgp\naddress-family ipv4 unicast\nno network 172.31.0.50/32",
+        isjson=False,
+    )
+    tgen.gears["r13"].vtysh_cmd(
+        "configure terminal\nrouter bgp\naddress-family ipv4 unicast\nnetwork 172.31.0.50/32",
+        isjson=False,
+    )
 
     # Check r2 removed 172.31.0.50 vpnv4 update with old label
     test_func = functools.partial(
@@ -777,7 +738,10 @@ def test_prefix_changes_interface():
         assert 0, "r1, outgoing interface did not change whereas BGP update moved"
 
     logger.info("Restoring state by removing the 172.31.0.50/32 prefix from r13")
-    edit_ok(tgen.gears["r13"], "delete", BGP + network_path("172.31.0.50/32"))
+    tgen.gears["r13"].vtysh_cmd(
+        "configure terminal\nrouter bgp\naddress-family ipv4 unicast\nno network 172.31.0.50/32",
+        isjson=False,
+    )
 
 
 def test_changing_default_label_value():
@@ -804,11 +768,9 @@ def test_changing_default_label_value():
 
     table_version = get_table_version(router)
     logger.info("r1, vrf1, changing the default MPLS label value to export to 222")
-    edit_ok(
-        router,
-        "merge",
-        SERVICES,
-        vrf1_data(unicast({"vpn-leaking": {"export-label": 222}})),
+    router.vtysh_cmd(
+        "configure terminal\nrouter bgp 65500 vrf vrf1\naddress-family ipv4 unicast\nlabel vpn export 222\n",
+        isjson=False,
     )
 
     # Check r1 updated the MPLS entry with the 222 label value
@@ -858,7 +820,10 @@ def test_unconfigure_allocation_mode_nexthop():
     logger.info("Unconfiguring allocation mode per nexthop")
     router = tgen.gears["r1"]
     table_version = get_table_version(router)
-    edit_ok(router, "delete", VRF1 + UNICAST + "/vpn-leaking/export-label-allocation")
+    router.vtysh_cmd(
+        "configure terminal\nrouter bgp 65500 vrf vrf1\naddress-family ipv4 unicast\nno label vpn export allocation-mode per-nexthop\n",
+        isjson=False,
+    )
 
     # Check r1 updated the MPLS entry with the 222 label value
     logger.info(
@@ -907,13 +872,9 @@ def test_reconfigure_allocation_mode_nexthop():
     router = tgen.gears["r1"]
 
     table_version = get_table_version(router)
-    edit_ok(
-        router,
-        "merge",
-        SERVICES,
-        vrf1_data(
-            unicast({"vpn-leaking": {"export-label-allocation": "per-next-hop"}})
-        ),
+    router.vtysh_cmd(
+        "configure terminal\nrouter bgp 65500 vrf vrf1\naddress-family ipv4 unicast\nlabel vpn export allocation-mode per-nexthop\n",
+        isjson=False,
     )
 
     # Check that show mpls table has no entry with label 17
@@ -947,7 +908,10 @@ def test_network_command():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     logger.info("Disabling redistribute static")
-    edit_ok(tgen.gears["r1"], "delete", VRF1 + redistribute_path("static"))
+    tgen.gears["r1"].vtysh_cmd(
+        "configure terminal\nrouter bgp 65500 vrf vrf1\naddress-family ipv4 unicast\nno redistribute static\n",
+        isjson=False,
+    )
     logger.info("Checking BGP VPNv4 labels on r2")
     for p in ["172.31.0.24/32", "172.31.0.15/32"]:
         test_func = functools.partial(
@@ -957,15 +921,24 @@ def test_network_command():
         assert success, "network %s should not present on r2" % p
 
     logger.info("Use network command for host networks declared in static instead")
-    edit_ok(tgen.gears["r1"], "merge", SERVICES, vrf1_data(network("172.31.0.14/32")))
-    edit_ok(tgen.gears["r1"], "merge", SERVICES, vrf1_data(network("172.31.0.15/32")))
+    tgen.gears["r1"].vtysh_cmd(
+        "configure terminal\nrouter bgp 65500 vrf vrf1\naddress-family ipv4 unicast\nnetwork 172.31.0.14/32\n",
+        isjson=False,
+    )
+    tgen.gears["r1"].vtysh_cmd(
+        "configure terminal\nrouter bgp 65500 vrf vrf1\naddress-family ipv4 unicast\nnetwork 172.31.0.15/32\n",
+        isjson=False,
+    )
     logger.info("Checking BGP VPNv4 labels on r2")
     bgp_vpnv4_table_check(tgen.gears["r2"], group=["172.31.0.12/32", "172.31.0.15/32"])
     bgp_vpnv4_table_check(tgen.gears["r2"], group=["172.31.0.14/32"])
     mpls_table_check(tgen.gears["r1"], whitelist=["192.0.2.14"])
 
     logger.info(" Remove network to 172.31.0.14/32")
-    edit_ok(tgen.gears["r1"], "delete", VRF1 + network_path("172.31.0.14/32"))
+    tgen.gears["r1"].vtysh_cmd(
+        "configure terminal\nrouter bgp 65500 vrf vrf1\naddress-family ipv4 unicast\nno network 172.31.0.14/32\n",
+        isjson=False,
+    )
     test_func = functools.partial(
         check_show_bgp_vpn_prefix_not_found,
         tgen.gears["r2"],
@@ -978,20 +951,17 @@ def test_network_command():
     mpls_table_check(tgen.gears["r1"], blacklist=["192.0.2.14"])
 
     logger.info("Disabling redistribute connected and enabling redistribute static")
-    # the two lines of one classic vtysh call: one commit
-    edits_ok(
-        tgen.gears["r1"],
-        [
-            (
-                "merge",
-                SERVICES,
-                vrf1_data(unicast({"redistribute": [{"protocol": "static"}]})),
-            ),
-            ("delete", VRF1 + redistribute_path("connected"), None),
-        ],
+    tgen.gears["r1"].vtysh_cmd(
+        "configure terminal\nrouter bgp 65500 vrf vrf1\naddress-family ipv4 unicast\n"
+        "redistribute static\n no redistribute connected",
+        isjson=False,
     )
     logger.info("Use network command for connect network 192.168.255.0/24 in vrf")
-    edit_ok(tgen.gears["r1"], "merge", SERVICES, vrf1_data(network("192.168.255.0/24")))
+    tgen.gears["r1"].vtysh_cmd(
+        "configure terminal\nrouter bgp 65500 vrf vrf1\naddress-family ipv4 unicast\n"
+        "network 192.168.255.0/24\n",
+        isjson=False,
+    )
     logger.info("Checking BGP VPNv4 labels on r2")
     bgp_vpnv4_table_check(tgen.gears["r2"], group=["192.168.255.0/24"])
     logger.info("Checking no mpls entry associated to 192.168.255.0/24")
@@ -1013,7 +983,11 @@ def test_network_command():
     tgen.gears["r1"].vtysh_cmd(
         "configure terminal\nvrf vrf1\n" "ip route 192.168.3.0/24 192.0.2.11\n"
     )
-    edit_ok(tgen.gears["r1"], "merge", SERVICES, vrf1_data(network("192.168.3.0/24")))
+    tgen.gears["r1"].vtysh_cmd(
+        "configure terminal\nrouter bgp 65500 vrf vrf1\naddress-family ipv4 unicast\n"
+        "network 192.168.3.0/24\n",
+        isjson=False,
+    )
     logger.info("Checking 192.168.3.0/24 route on r2")
     test_func = functools.partial(
         check_show_mpls_table_entry_label_found_nexthop,
@@ -1034,19 +1008,15 @@ def test_network_command():
     )
 
     logger.info("Restoring 172.31.0.14 prefix on r1")
-    edit_ok(tgen.gears["r1"], "merge", SERVICES, vrf1_data(network("172.31.0.14/32")))
+    tgen.gears["r1"].vtysh_cmd(
+        "configure terminal\nrouter bgp 65500 vrf vrf1\naddress-family ipv4 unicast\nnetwork 172.31.0.14/32\n",
+        isjson=False,
+    )
     logger.info("Restoring redistribute connected")
-    # the two lines of one classic vtysh call: one commit
-    edits_ok(
-        tgen.gears["r1"],
-        [
-            ("delete", VRF1 + redistribute_path("static"), None),
-            (
-                "merge",
-                SERVICES,
-                vrf1_data(unicast({"redistribute": [{"protocol": "connected"}]})),
-            ),
-        ],
+    tgen.gears["r1"].vtysh_cmd(
+        "configure terminal\nrouter bgp 65500 vrf vrf1\naddress-family ipv4 unicast\n"
+        "no redistribute static\n redistribute connected",
+        isjson=False,
     )
 
 
