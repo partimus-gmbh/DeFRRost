@@ -18630,8 +18630,25 @@ static void show_adj_route(struct vty *vty, struct peer *peer, struct bgp_table 
 			}
 		}
 
-		ret = bgp_output_modifier(peer, rn_p, &attr, afi, safi,
-					  rmap_name);
+		if (type == bgp_show_adj_route_received || type == bgp_show_adj_route_filtered) {
+			/*
+			 * the inbound side as the full walk below asks it, on a
+			 * copy: the route shows as it came
+			 */
+			bgp_attr_dup_into(&attr_unchanged, ain->attr);
+			route_filtered = bgp_input_policy_denies(peer, dest, ain, &attr_unchanged,
+								 afi, safi, rmap_name);
+			bgp_attr_flush(&attr_unchanged);
+			if (type == bgp_show_adj_route_filtered && !route_filtered) {
+				bgp_attr_flush(&attr);
+				bgp_dest_unlock_node(dest);
+				return;
+			}
+			if (route_filtered)
+				(*filtered_count)++;
+			ret = RMAP_PERMIT;
+		} else
+			ret = bgp_output_modifier(peer, rn_p, &attr, afi, safi, rmap_name);
 
 		if (ret != RMAP_DENY) {
 			show_adj_route_header(vty, peer, table, header1,
