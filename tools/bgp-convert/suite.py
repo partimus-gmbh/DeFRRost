@@ -150,7 +150,7 @@ def convert_suite(suite_dir):
         started = new
         new = _runtime(sres, rel, new, starts, start_problems)
         # the lines of the program the run-time stage read
-        _config_loads(sres, suite_dir, rel, started)
+        _config_loads(sres, suite_dir, rel, started, starts, start_problems)
         try:
             checks = sites.running_config_checks(src)
         except SyntaxError:
@@ -238,11 +238,13 @@ LOAD_UNKNOWN = (
 LOAD_BGP = "a config file with BGP loaded by vtysh at run time"
 
 
-def _config_loads(sres, suite_dir, rel, src):
+def _config_loads(sres, suite_dir, rel, src, starts, start_problems):
     """Refuse a program whose vtysh reads a file with BGP at run time: the
-    file the tool rewrote holds no BGP lines any more (its section is for
-    mgmtd at the start), one it did not rewrite sends classic BGP to a model
-    bgpd. A file the source does not name could be either."""
+    file the tool rewrote loads its section into mgmtd, one it did not
+    rewrite sends classic BGP to a model bgpd. A file the source does not
+    name could be either. The start file of a router, loaded by a program
+    that changes no BGP at run time, is kept: the model holds its section
+    then, so the load changes nothing, as its classic lines change nothing."""
     try:
         loads = sites.config_loads(src)
     except SyntaxError:
@@ -254,6 +256,8 @@ def _config_loads(sres, suite_dir, rel, src):
             found.setdefault(name, []).append(
                 os.path.relpath(os.path.join(root, name), suite_dir)
             )
+    changes_bgp = any(site[0] == rel and site[3] != "no-bgp" for site in sres.sites)
+    unknown_starts = {path.split("/")[0] for path, _ in start_problems}
     for lineno, names in loads:
         if lineno in sres.loaded.get(rel, ()):
             continue
@@ -264,6 +268,14 @@ def _config_loads(sres, suite_dir, rel, src):
         for frel in files:
             with open(os.path.join(suite_dir, frel), errors="replace") as f:
                 text = f.read()
+            router = frel.split("/")[0]
+            if (
+                not changes_bgp
+                and frel in sres.outputs
+                and router not in unknown_starts
+                and starts.get(router) == text
+            ):
+                continue
             if frel in sres.outputs or re.search(r"^\s*router bgp\b", text, re.M):
                 sres.refuse(rel, lineno, frel, LOAD_BGP)
                 break
