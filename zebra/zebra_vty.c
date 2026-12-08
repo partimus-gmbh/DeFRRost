@@ -290,10 +290,13 @@ static void show_nexthop_detail_helper(struct vty *vty,
 
 	case NEXTHOP_TYPE_IPV6:
 	case NEXTHOP_TYPE_IPV6_IFINDEX:
-		/* Allow for 5549 ipv4 prefix with ipv6 nexthop */
-		if (rn->p.family == AF_INET && nexthop->rmap_src.ipv4.s_addr)
-			vty_out(vty, ", rmapsrc %pI4", &nexthop->rmap_src.ipv4);
-		else if (!IPV6_ADDR_SAME(&nexthop->rmap_src.ipv6, &in6addr_any))
+		/* an IPv4 prefix with an IPv6 next hop (RFC 8950) has IPv4 sources */
+		if (rn->p.family == AF_INET) {
+			if (nexthop->rmap_src.ipv4.s_addr)
+				vty_out(vty, ", rmapsrc %pI4", &nexthop->rmap_src.ipv4);
+			else if (nexthop->src.ipv4.s_addr)
+				vty_out(vty, ", src %pI4", &nexthop->src.ipv4);
+		} else if (!IPV6_ADDR_SAME(&nexthop->rmap_src.ipv6, &in6addr_any))
 			vty_out(vty, ", rmapsrc %pI6", &nexthop->rmap_src.ipv6);
 		else if (!IPV6_ADDR_SAME(&nexthop->src.ipv6, &in6addr_any))
 			vty_out(vty, ", src %pI6", &nexthop->src.ipv6);

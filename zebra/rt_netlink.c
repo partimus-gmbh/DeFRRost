@@ -727,14 +727,11 @@ static uint16_t parse_multipath_nexthops_unicast(struct nexthop_group *ng, struc
 		}
 
 		if (has_gate && IS_IPADDR_V4(&gate)) {
-			/* a preferred source of the route's own family only */
-			const struct in_addr *src = rtm->rtm_family == AF_INET ? prefsrc : NULL;
-
 			if (index)
-				nh = nexthop_from_ipv4_ifindex(&gate.ipaddr_v4, src, index,
+				nh = nexthop_from_ipv4_ifindex(&gate.ipaddr_v4, NULL, index,
 							       nh_vrf_id);
 			else
-				nh = nexthop_from_ipv4(&gate.ipaddr_v4, src, nh_vrf_id);
+				nh = nexthop_from_ipv4(&gate.ipaddr_v4, NULL, nh_vrf_id);
 		} else if (has_gate) {
 			if (index)
 				nh = nexthop_from_ipv6_ifindex(&gate.ipaddr_v6, index, nh_vrf_id);
@@ -745,6 +742,14 @@ static uint16_t parse_multipath_nexthops_unicast(struct nexthop_group *ng, struc
 
 		if (nh) {
 			nh->weight = rtnh->rtnh_hops + 1;
+
+			/*
+			 * the route's preferred source, of the route's family,
+			 * on every member whatever its gateway, as for a single
+			 * next hop (parse_nexthop_unicast())
+			 */
+			if (prefsrc)
+				memcpy(&nh->src, prefsrc, rtm->rtm_family == AF_INET ? 4 : 16);
 
 			if (num_labels)
 				nexthop_add_labels(nh, ZEBRA_LSP_STATIC,
