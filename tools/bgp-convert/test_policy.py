@@ -274,27 +274,149 @@ def per_daemon_refusals(text):
     return [r[2] for r in conffile.FileResult("bgpd.conf", text, True).refusals]
 
 
-def test_every_binding_but_an_import_route_map_is_not_built():
-    head = "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n"
-    for line in (
-        " neighbor 10.0.0.2 route-map M out\n",
-        " neighbor 10.0.0.2 filter-list F out\n",
-        " neighbor 10.0.0.2 prefix-list P in\n",
-        " neighbor 10.0.0.2 distribute-list A in\n",
-        " neighbor 10.0.0.2 unsuppress-map M\n",
-        " redistribute connected route-map M\n",
-        " table-map M\n",
-    ):
-        assert per_daemon_refusals(head + line) == [classic.POLICY_REASON], line
-    assert per_daemon_refusals(head + " neighbor 10.0.0.2 route-map M in\n") == []
+OBJECTS = (
+    "route-map M permit 10\n set metric 5\n!\n"
+    "ip prefix-list P seq 5 permit any\n"
+    "ipv6 prefix-list P6 seq 5 permit any\n"
+    "access-list A seq 5 permit any\n"
+    "bgp as-path access-list F permit _1_\n"
+)
+HEAD = "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n"
 
 
-def test_an_import_route_map_outside_the_unicast_families_is_not_built():
-    text = (
-        "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n"
-        " address-family ipv4 vpn\n  neighbor 10.0.0.2 route-map M in\n"
+def converted(text):
+    new, fres = conffile.convert_text(OBJECTS + text)
+    assert fres.refusals == [], fres.refusals
+    return section(new)["frr-services:services"]["l3vpn"][0]["frr-bgp:bgp"]
+
+
+def test_every_neighbor_binding_the_model_builds_is_mapped():
+    lines = (
+        "  neighbor 10.0.0.2 route-map M in\n"
+        "  neighbor 10.0.0.2 route-map M out\n"
+        "  neighbor 10.0.0.2 prefix-list P in\n"
+        "  neighbor 10.0.0.2 distribute-list A out\n"
+        "  neighbor 10.0.0.2 filter-list F in\n"
+        "  neighbor 10.0.0.2 filter-list F out\n"
+        "  neighbor 10.0.0.2 unsuppress-map M\n"
+        "  neighbor 10.0.0.2 default-originate route-map M\n"
     )
-    assert per_daemon_refusals(text) == [classic.POLICY_REASON]
+    bgp = converted(HEAD + " address-family ipv4 unicast\n" + lines)
+    assert bgp["neighbor"][0]["address-family"]["ipv4-unicast"] == {
+        "import-route-map": "M",
+        "export-route-map": "M",
+        "import-prefix-list": "P",
+        "export-access-list": "A",
+        "import-as-path-list": "F",
+        "export-as-path-list": "F",
+        "unsuppress-route-map": "M",
+        "default-originate": {"enabled": True, "route-map": "M"},
+    }
+    bgp = converted(
+        HEAD
+        + " address-family ipv6 multicast\n"
+        + "  neighbor 10.0.0.2 activate\n"
+        + "  neighbor 10.0.0.2 prefix-list P6 out\n"
+    )
+    assert (
+        bgp["neighbor"][0]["address-family"]["ipv6-multicast"]["export-prefix-list"]
+        == "P6"
+    )
+
+
+def test_every_family_binding_the_model_builds_is_mapped():
+    bgp = converted(
+        HEAD + " address-family ipv4 unicast\n"
+        "  network 10.1.0.0/16 route-map M\n"
+        "  aggregate-address 10.2.0.0/16 route-map M suppress-map S\n"
+        "  redistribute connected route-map M\n"
+        "  redistribute static metric 7 route-map M\n"
+        "  table-map M\n"
+        "  route-map vpn import M\n"
+        "  route-map vpn export M\n" + "route-map S permit 10\n"
+    )
+    af = bgp["address-family"]["ipv4-unicast"]
+    assert af["network"] == [{"prefix": "10.1.0.0/16", "route-map": "M"}]
+    assert af["aggregate"] == [
+        {"prefix": "10.2.0.0/16", "route-map": "M", "suppress-route-map": "S"}
+    ]
+    assert af["redistribute"] == [
+        {"protocol": "connected", "route-map": "M"},
+        {"protocol": "static", "metric": 7, "route-map": "M"},
+    ]
+    assert af["rib-route-map"] == "M"
+    assert af["vpn-leaking"] == {"import-route-map": "M", "export-route-map": "M"}
+
+
+def per_daemon_refusals(text):
+    return [r[2] for r in conffile.FileResult("bgpd.conf", text, True).refusals]
+
+
+def test_the_bindings_the_model_does_not_build_stay_refused():
+    for line in (
+        " neighbor 10.0.0.2 advertise-map M exist-map M\n",
+        " neighbor 10.0.0.2 capability orf prefix-list both\n",
+        " distance 20 10.0.0.0/8 A\n",
+        " address-family ipv4 vpn\n  neighbor 10.0.0.2 route-map M in\n",
+        " address-family ipv6 multicast\n  table-map M\n",
+    ):
+        assert classic.POLICY_REASON in per_daemon_refusals(HEAD + line), line
+
+
+def test_a_prefix_list_of_the_other_family_is_not_defined():
+    new, fres = conffile.convert_text(
+        OBJECTS
+        + HEAD
+        + " address-family ipv6 unicast\n  neighbor 10.0.0.2 activate\n"
+        + "  neighbor 10.0.0.2 prefix-list P in\n"
+    )
+    assert [r[:3] for r in fres.refusals] == [
+        (
+            len(OBJECTS.splitlines()) + 5,
+            "neighbor 10.0.0.2 prefix-list P in",
+            policy.UNDEFINED % ("prefix-list", "ipv6 P"),
+        )
+    ]
+
+
+def test_the_route_map_delay_timer_keeps_bgpd_classic():
+    assert per_daemon_refusals(HEAD + " bgp route-map delay-timer 5\n") == [
+        classic.DELAY_TIMER_REASON
+    ]
+
+
+def binding_refusals(maps, line):
+    new, fres = conffile.convert_text(OBJECTS + maps + HEAD + line)
+    return [r[2] for r in fres.refusals]
+
+
+def test_a_bound_map_with_a_clause_its_binding_does_not_apply_is_refused():
+    ospf = "route-map O permit 10\n set metric-type type-1\n!\n"
+    assert binding_refusals(ospf, " neighbor 10.0.0.2 route-map O in\n") == [
+        policy.NOT_APPLIED % ("O", 10, "set metric-type type-1", "bgp-import")
+    ]
+    lpref = "route-map L permit 10\n set local-preference 5\n!\n"
+    assert binding_refusals(
+        lpref, " aggregate-address 10.2.0.0/16 suppress-map L\n"
+    ) == [policy.NOT_APPLIED % ("L", 10, "set local-preference 5", "bgp-suppress")]
+    assert binding_refusals(lpref, " table-map L\n") == [
+        policy.NOT_APPLIED % ("L", 10, "set local-preference 5", "bgp-rib")
+    ]
+    # a map it calls counts, the metric is kept by the RIB copy
+    assert binding_refusals(
+        "route-map C permit 10\n call O\n!\n" + ospf, " table-map C\n"
+    ) == [policy.NOT_APPLIED % ("O", 10, "set metric-type type-1", "bgp-rib")]
+    assert binding_refusals("", " table-map M\n") == []
+
+
+def test_a_router_the_model_refuses_keeps_a_classic_bgpd(tmp_path):
+    sres = router(
+        tmp_path,
+        {"zebra.conf": "!\n", "bgpd.conf": BGPD.replace("bgp-map in", "nomap in")},
+    )
+    assert sres.state == "policy only"
+    assert "nomap in" in sres.written["r1/bgpd.conf"]
+    assert "r1/test_s.py" not in sres.written and "test_s.py" not in sres.written
 
 
 def test_an_integrated_file_puts_its_policy_into_its_section():
