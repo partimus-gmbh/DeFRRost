@@ -14,7 +14,10 @@
  * - the applied hook runs once per applied transaction, after the
  *   finishes and before any policy hook;
  * - an entry with a clause the process does not apply never matches,
- *   and the entries after it are evaluated as before.
+ *   and the entries after it are evaluated as before;
+ * - every module that augments a policy root is loaded, the clauses and
+ *   lists of other daemons are held, and a path below a root that
+ *   resolves to no node is refused.
  *
  * The process here applies frr-ospf-route-map and frr-ospf6-route-map
  * (their metric-type clauses share the rule "metric-type", as in ospf6d)
@@ -772,6 +775,74 @@ static void clause_identity_cases(void)
 	      ok && ret == RMAP_DENYMATCH);
 }
 
+/* An edit as a backend makes it from what mgmtd sends. */
+static enum nb_change_result edit_sent(struct nb_config *candidate, const char *xpath,
+				       const char *value)
+{
+	return nb_candidate_edit_config_change(candidate, NB_OP_MODIFY, xpath, value, true);
+}
+
+#define BGP_COMM_LIST "/frr-filter:lib/frr-bgp-filter:community-list[name='C']"
+#define BGP_MATCH_COMMUNITY                                                                       \
+	MATCH("frr-bgp-route-map:match-community") "/frr-bgp-route-map:comm-list/comm-list-name"
+#define BGP_NO_SUCH_LEAF                                                                          \
+	ENTRY("B", "20")                                                                          \
+	MATCH("frr-bgp-route-map:match-community") "/frr-bgp-route-map:no-such-leaf"
+
+/*
+ * mgmtd sends a backend the whole subtree of a policy root, the clauses
+ * and lists of every daemon among it. The process loads every module that
+ * augments a root, the ones it does not apply without callbacks: a BGP
+ * clause and a community-list are held, and the entry with the clause
+ * never matches. A path below a root that resolves to no node is refused,
+ * one outside the roots is another daemon's and ignored.
+ */
+static void augment_cases(void)
+{
+	static const char *const augments[] = {
+		"frr-bgp-filter",      "frr-bgp-route-map", "frr-ospf-route-map",
+		"frr-ospf6-route-map", "frr-pim-route-map", "frr-zebra-route-map",
+	};
+	enum nb_change_result bad_rmap, bad_filter, other;
+	struct nb_config *candidate;
+	bool all = true, ok;
+	struct prefix p;
+	size_t i;
+
+	for (i = 0; i < array_size(augments); i++)
+		if (!yang_module_find(augments[i])) {
+			printf("   not loaded: %s\n", augments[i]);
+			all = false;
+		}
+	check("augment: every module that augments a policy root is loaded", all);
+
+	candidate = nb_config_dup(running_config);
+	ok = edit_sent(candidate, ENTRY("B", "10") "/action", "permit") == NB_CHANGE_OK;
+	ok &= edit_sent(candidate, ENTRY("B", "10") BGP_MATCH_COMMUNITY, "C") == NB_CHANGE_OK;
+	ok &= edit_sent(candidate, BGP_COMM_LIST "/entry[sequence='10']/action", "permit") ==
+	      NB_CHANGE_OK;
+	ok &= edit_sent(candidate, BGP_COMM_LIST "/entry[sequence='10']/type",
+			"community-list-standard") == NB_CHANGE_OK;
+	ok &= commit(candidate) == NB_OK;
+	check("augment: a BGP clause and a community-list sent by mgmtd are held",
+	      ok && yang_dnode_exists(running_config->dnode, ENTRY("B", "10") BGP_MATCH_COMMUNITY) &&
+		      yang_dnode_exists(running_config->dnode, BGP_COMM_LIST));
+	str2prefix("10.0.9.0/24", &p);
+	check("augment: the entry with the BGP clause never matches",
+	      route_map_apply(route_map_lookup_by_name("B"), &p, NULL) == RMAP_DENYMATCH);
+
+	candidate = nb_config_dup(running_config);
+	bad_rmap = edit_sent(candidate, BGP_NO_SUCH_LEAF, "C");
+	bad_filter = edit_sent(candidate,
+			       "/frr-filter:lib/frr-bgp-filter:no-such-list[name='X']/name", "X");
+	other = edit_sent(candidate, "/frr-no-such-module:lib/name", "X");
+	nb_config_free(candidate);
+	check("augment: a path below a policy root that resolves to no node is refused",
+	      bad_rmap != NB_CHANGE_OK && bad_filter != NB_CHANGE_OK);
+	check("augment: a path outside the policy roots that resolves to no node is ignored",
+	      other == NB_CHANGE_OK);
+}
+
 int main(int argc, char **argv)
 {
 	master = event_master_create(NULL);
@@ -813,6 +884,7 @@ int main(int argc, char **argv)
 	affected_set_cases();
 	absent_binding_cases();
 	clause_identity_cases();
+	augment_cases();
 	printf("end.\n");
 
 	hook_unregister(nb_transaction_applied, applied);
