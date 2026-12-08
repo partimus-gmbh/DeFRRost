@@ -240,7 +240,10 @@ int mdcli_cmd_load(struct mdcli_session *s, struct mdcli_word *w, int n)
 		if (yang_config_merge(&candidate->dnode, tree, LYD_MERGE_DESTRUCT))
 			return change_end(s->vty, backup,
 					  yang_print_errors(ly_native_ctx, errmsg, sizeof(errmsg)));
-		lyd_new_implicit_all(&candidate->dnode, ly_native_ctx, LYD_IMPLICIT_NO_STATE, NULL);
+		if (lyd_new_implicit_all(&candidate->dnode, ly_native_ctx, LYD_IMPLICIT_NO_STATE,
+					 NULL))
+			return change_end(s->vty, backup,
+					  yang_print_errors(ly_native_ctx, errmsg, sizeof(errmsg)));
 	}
 	return change_end(s->vty, backup, NULL);
 }
