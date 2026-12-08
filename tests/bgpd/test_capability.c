@@ -1306,6 +1306,74 @@ static void parse_test(struct peer *peer, struct test_segment *t, int type)
 static struct bgp *bgp;
 static as_t asn = 100;
 
+static void result_print(int oldfailed)
+{
+	if (tty)
+		printf("%s", (failed > oldfailed) ? VT100_RED "failed!" VT100_RESET
+						  : VT100_GREEN "OK" VT100_RESET);
+	else
+		printf("%s", (failed > oldfailed) ? "failed!" : "OK");
+
+	if (failed)
+		printf(" (%u)", failed);
+
+	printf("\n\n");
+}
+
+/*
+ * A Dynamic Capability Message that removes a family of IPv4 (MP UNSET)
+ * from a neighbor that negotiated the other one of IPv4 unicast and
+ * labeled unicast. Both select their received routes in the unicast RIB
+ * (bgp_rib_safi()), and a neighbor has one of them: the stored input of
+ * the negotiated family stays, and so does the family.
+ */
+static void mp_unset_test(const char *name, const char *desc, safi_t nego_safi,
+			  uint8_t unset_iana_safi)
+{
+	struct peer *p = peer_create_accept(bgp, NULL);
+	uint8_t msg[] = {
+		CAPABILITY_ACTION_UNSET, CAPABILITY_CODE_MP, 0x04, 0x00, 0x01, 0x00,
+		unset_iana_safi,
+	};
+	struct prefix pfx;
+	struct bgp_dest *dest;
+	struct attr attr;
+	int oldfailed = failed;
+	int ret;
+
+	p->host = (char *)"mp-unset";
+	SET_FLAG(p->cap, PEER_CAP_DYNAMIC_ADV | PEER_CAP_DYNAMIC_RCV);
+	p->connection->status = Established;
+	p->connection->curr = stream_new(BGP_MAX_PACKET_SIZE);
+	/* IPv4 of the one family, and IPv6 unicast besides */
+	p->afc[AFI_IP][nego_safi] = 1;
+	p->afc_recv[AFI_IP][nego_safi] = 1;
+	p->afc_nego[AFI_IP][nego_safi] = 1;
+	p->afc[AFI_IP6][SAFI_UNICAST] = 1;
+	p->afc_recv[AFI_IP6][SAFI_UNICAST] = 1;
+	p->afc_nego[AFI_IP6][SAFI_UNICAST] = 1;
+
+	/* one route stored as received in the unicast RIB */
+	str2prefix("198.51.100.0/24", &pfx);
+	dest = bgp_node_get(bgp->rib[AFI_IP][SAFI_UNICAST], &pfx);
+	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
+	bgp_adj_in_set(dest, p, &attr, 0, NULL);
+	bgp_dest_unlock_node(dest);
+
+	stream_write(p->connection->curr, msg, sizeof(msg));
+
+	printf("%s: %s\n", name, desc);
+
+	ret = bgp_capability_receive(p->connection, sizeof(msg));
+	printf("parsed?: %s\n", ret == BGP_Stop ? "no" : "yes");
+	printf("stored routes %u (expected 1), %s negotiated %u (expected 1)\n",
+	       p->stat_pfx_adj_rib_in, safi2str(nego_safi), p->afc_nego[AFI_IP][nego_safi]);
+	if (ret == BGP_Stop || p->stat_pfx_adj_rib_in != 1 || !p->afc_nego[AFI_IP][nego_safi])
+		failed++;
+
+	result_print(oldfailed);
+}
+
 /*
  * The sending side: build the capabilities of an OPEN for a neighbor with
  * the given family (AFI_UNSPEC: none, as a neighbor whose families are not
@@ -1413,6 +1481,8 @@ int main(void)
 	bgp_master_init(master, BGP_SOCKET_SNDBUF_SIZE, list_new());
 	vrf_init(NULL, NULL, NULL, NULL);
 	bgp_option_set(BGP_OPT_NO_LISTEN);
+	/* the routes the MP UNSET cases store intern their attributes */
+	bgp_attr_init();
 
 	frr_pthread_init();
 	bgp_pthreads_init();
@@ -1485,6 +1555,13 @@ int main(void)
 	paths_limit_dup_test(peer, &paths_limit_dup_msgs[10], DYNCAP, false, 0, 0);
 
 	dyncap_safi_test(peer, &dyncap_safi_msg);
+
+	mp_unset_test("DynCapMP-unset-lu",
+		      "Dynamic Capability Message, MP UNSET of IPv4 labeled unicast, never negotiated",
+		      SAFI_UNICAST, IANA_SAFI_LABELED_UNICAST);
+	mp_unset_test("DynCapMP-unset-unicast",
+		      "Dynamic Capability Message, MP UNSET of IPv4 unicast, never negotiated",
+		      SAFI_LABELED_UNICAST, IANA_SAFI_UNICAST);
 
 	open_send_test("OPEN-nofamily", "OPEN of a neighbor with no family", AFI_UNSPEC,
 		       SAFI_UNSPEC, false);
