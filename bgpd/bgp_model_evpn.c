@@ -852,7 +852,9 @@ static bool mevpn_ipvrf_rd_derived(const struct mevpn_ipvrf *ip)
  * L3VNI whose IP-VRF loses its RD stops originating, its IP prefix routes
  * withdrawn under the RD it had. It stays published: it keeps what it
  * imported and goes on importing. Then the instance follows the claim.
- * prd_was is the VRF's RD before, for mevpn_ipvrf_rd_enter().
+ * A VRF without an L3VNI has no route under its RD: its auto RD is derived
+ * from the claim here, the policy apply moves only the routes of a VRF
+ * with one. prd_was is the VRF's RD before, for mevpn_ipvrf_rd_enter().
  */
 static void mevpn_ipvrf_rd_leave(struct mevpn_ipvrf *ip, struct bgp *bgp_vrf,
 				 struct prefix_rd *prd_was)
@@ -861,6 +863,8 @@ static void mevpn_ipvrf_rd_leave(struct mevpn_ipvrf *ip, struct bgp *bgp_vrf,
 	if (ip->rd_held && !mevpn_ipvrf_rd_holds(ip) && is_l3vni_live(bgp_vrf))
 		bgp_evpn_handle_vrf_rd_change(bgp_vrf, 1);
 	mevpn_ipvrf_rd_follow(ip);
+	if (!bgp_vrf->l3vni)
+		bgp_evpn_derive_auto_rd_for_vrf(bgp_vrf);
 }
 
 /*
@@ -1000,9 +1004,6 @@ static void mevpn_ipvrf_rd_bind(struct mevpn_ipvrf *ip)
 	mevpn_ipvrf_rd_leave(ip, bgp_vrf, &prd_was);
 	bgp_evpn_vrf_want_get(bgp_vrf, &want);
 	bgp_evpn_vrf_policy_apply(bgp_vrf, &want);
-	/* a VRF without an L3VNI derives its auto RD at the L3VNI's add */
-	if (ip->rd_auto && !bgp_vrf->l3vni)
-		bgp_evpn_derive_auto_rd_for_vrf(bgp_vrf);
 	mevpn_ipvrf_rd_enter(ip, bgp_vrf, &prd_was);
 }
 

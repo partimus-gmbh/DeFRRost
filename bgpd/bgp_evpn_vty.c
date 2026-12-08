@@ -5748,6 +5748,7 @@ DEFUN (show_bgp_vrf_l3vni_info,
 	struct bgp_evpn_effective_fq_rt *fq_rt;
 	json_object *json = NULL;
 	bool uj = use_json(argc, argv);
+	char rd[RD_ADDRSTRLEN + 160], none[160];
 
 	if (uj)
 		json = json_object_new_object();
@@ -5802,9 +5803,9 @@ DEFUN (show_bgp_vrf_l3vni_info,
 			vty_out(vty, "RT:%s  ", rt_buf);
 		}
 		vty_out(vty, "\n");
-		vty_out(vty, "  RD: ");
-		vty_out(vty, BGP_RD_AS_FORMAT(bgp->asnotation), &bgp->vrf_prd);
-		vty_out(vty, "\n");
+		vty_out(vty, "  RD: %s\n",
+			bgp_evpn_rd_text(rd, sizeof(rd), bgp_evpn_vrf_held_rd(bgp), bgp->asnotation,
+					 bgp_evpn_vrf_rd_none(bgp, none, sizeof(none))));
 	} else {
 		/* Emit the common L3VNI schema */
 		display_l3vni(vty, bgp, json);
