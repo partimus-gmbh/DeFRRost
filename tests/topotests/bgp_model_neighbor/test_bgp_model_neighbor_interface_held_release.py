@@ -13,6 +13,10 @@ neighbor r1-eth1 comes first and talks to r2 (classic, neighbor 10.0.0.0
 by remote-as external). The interface neighbor r1-eth0 then derives the
 address the first holds and waits without one.
 
+- A second /31 on r1-eth0, 10.0.1.0/31, after the first: r1-eth0's
+  neighbor still derives the held 10.0.0.1 first and waits. The first
+  /31 removed from r1-eth0: it derives 10.0.1.1, which nobody holds. Put
+  back as it was (the first /31 again, the second removed): it waits.
 - r1-eth1's interface neighbor removed, r1-eth0 left alone (no interface
   event): r1-eth0's neighbor derives 10.0.0.1, as it would starting with
   the configuration that remains.
@@ -44,6 +48,9 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 HOLDER = "r1-eth1"
 WAITER = "r1-eth0"
+# a second /31 of the waiting interface, and the address it derives
+SECOND = "10.0.1.0/31"
+SECOND_PEER = "10.0.1.1"
 
 
 @pytest.fixture(scope="module")
@@ -100,6 +107,20 @@ def test_the_second_interface_neighbor_waits(tgen):
     wait_for(established(r1, HOLDER), "the first interface neighbor", count=90)
     commit(r1, {"interface-neighbor": [interface_neighbor(WAITER)]})
     wait_for(waits_held(r1, WAITER, reason=False), "the second one does not wait")
+    wait_for(established(r1, HOLDER), "the first interface neighbor went")
+
+
+def test_an_address_removed_gives_the_next_candidate(tgen):
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    r1.cmd_raises("ip address add %s dev %s" % (SECOND, WAITER))
+    wait_for(waits_held(r1, WAITER, reason=False), "the second /31 came first")
+    r1.cmd_raises("ip address del %s/31 dev %s" % (R1_V4, WAITER))
+    wait_for(address_is(r1, WAITER, SECOND_PEER), "the waiter took no free address")
+    r1.cmd_raises("ip address add %s/31 dev %s" % (R1_V4, WAITER))
+    r1.cmd_raises("ip address del %s dev %s" % (SECOND, WAITER))
+    wait_for(waits_held(r1, WAITER, reason=False), "the waiter does not wait again")
     wait_for(established(r1, HOLDER), "the first interface neighbor went")
 
 
