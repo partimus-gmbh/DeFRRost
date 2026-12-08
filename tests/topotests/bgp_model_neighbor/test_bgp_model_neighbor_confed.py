@@ -27,6 +27,10 @@ would differ, and it comes back with the AS of the edit, seen at r2:
   new identifier makes it external, r2 sees r1 as the new identifier.
 - r2 (auto at r2) added to the members: r2 sees r1 as its member AS, and
   removed again, as the identifier.
+
+r2 and r3 in r1's member AS, internal at r1, r3 its route-reflector-client:
+internal is internal before the OPEN, so r1 takes the flag and reflects
+r2's route to r3.
 """
 
 import os
@@ -38,7 +42,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from identity_lib import path_has
+from identity_lib import path_from, path_has
 from neighbor_lib import (
     INSTANCE,
     R1,
@@ -160,6 +164,23 @@ def r2_restored(tgen, r2_as):
     classic(r2, "no router bgp %s\n" % r2_as)
     classic_router(r2, 65002, CONFEDERATION, R2_ROUTE)
     seen(tgen)
+
+
+def r3_restored(tgen, r3_as):
+    """r3's instance of AS r3_as replaced by its first one (AS 65003, a
+    member, with r1 as external), r1's r3 back to external, and every
+    session and path as the tests before left them."""
+    r1, r3 = tgen.gears["r1"], tgen.gears["r3"]
+    commit(r1, {"neighbor": [{"address": R3, "remote-as": "external"}]})
+    classic(r3, "no router bgp %s\n" % r3_as)
+    classic_router(
+        r3,
+        65003,
+        "external",
+        R3_ROUTE,
+        extra=" bgp confederation identifier %s\n"
+        " bgp confederation peers 65001\n" % CONFEDERATION,
+    )
 
 
 def came_back(router, before):
@@ -343,3 +364,53 @@ def test_member_list_edit_resets_the_neighbor_of_the_member(tgen):
         "r2 did not get r3's route behind the identifier again",
     )
     r2_restored(tgen, 65002)
+
+
+def test_internal_reflector_client_in_the_confederation(tgen):
+    """r2 and r3 in r1's member AS, both internal at r1 and r3 a
+    route-reflector-client: r1 takes the flag before the OPEN, and r2's
+    route (from a non-client) reaches r3."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1, r2, r3 = tgen.gears["r1"], tgen.gears["r2"], tgen.gears["r3"]
+    classic(r2, "no router bgp 65002\n")
+    classic(r3, "no router bgp 65003\n")
+    classic_router(r2, 65001, 65001, R2_ROUTE)
+    classic_router(r3, 65001, 65001, R3_ROUTE)
+    commit(
+        r1,
+        {
+            "peer-group": [{"name": "G", "remote-as": "internal"}],
+            "neighbor": [
+                {
+                    "address": R3,
+                    "remote-as": "internal",
+                    "address-family": {
+                        "ipv4-unicast": {"route-reflector-client": True}
+                    },
+                }
+            ],
+        },
+    )
+    wait_for(
+        opened_as(r2, R1, 65001, "nbrInternalLink"),
+        "r2 did not see r1 as an internal neighbor",
+    )
+    wait_for(
+        opened_as(r3, R1, 65001, "nbrInternalLink"),
+        "r3 did not see r1 as an internal neighbor",
+    )
+
+    def reflected():
+        if path_from(r3, R2_ROUTE, R1):
+            return None
+        return "r3 has no %s from r1" % R2_ROUTE
+
+    wait_for(reflected, "r1 did not reflect r2's route to its client r3")
+    remove(
+        r1,
+        "/neighbor[address='%s']/address-family/ipv4-unicast/route-reflector-client"
+        % R3,
+    )
+    r3_restored(tgen, 65001)
+    r2_restored(tgen, 65001)

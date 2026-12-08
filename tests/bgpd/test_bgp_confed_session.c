@@ -10,7 +10,10 @@
  * removed) resets. A neighbor is reset where its OPEN would differ now: the
  * AS it is sent or its sort after the change is another, or the AS it
  * opened with is outside the confederation while it is sent the member
- * AS. The others keep their session.
+ * AS. The others keep their session. The sort before the OPEN follows the
+ * configuration: internal is internal, so its route-reflector-client is
+ * taken and its TTL is the one of an internal session, external is
+ * external until a member opens it, auto is external until its OPEN.
  *
  * The instance is AS 65001. The neighbors are made by the setter of
  * remote-as. An Established session is set by hand (the state of its
@@ -203,6 +206,47 @@ static void identifier_cases(void)
 	confederation_clear();
 }
 
+static void sort_cases(void)
+{
+	struct peer *internal, *external, *automatic;
+
+	bgp_confederation_id_set(bgp, 64500, "64500");
+	bgp_confederation_peers_add(bgp, 65003, "65003");
+	internal = neighbor_make("192.0.2.70", 0, AS_INTERNAL);
+	external = neighbor_make("192.0.2.71", 0, AS_EXTERNAL);
+	automatic = neighbor_make("192.0.2.72", 0, AS_AUTO);
+
+	begin();
+	due("the sort", peer_sort(internal), BGP_PEER_IBGP);
+	due("the TTL", internal->ttl, MAXTTL);
+	due("route-reflector-client",
+	    peer_af_flag_set(internal, AFI_IP, SAFI_UNICAST, PEER_FLAG_REFLECTOR_CLIENT), 0);
+	due("the flag held",
+	    CHECK_FLAG(internal->af_flags[AFI_IP][SAFI_UNICAST], PEER_FLAG_REFLECTOR_CLIENT) != 0,
+	    true);
+	up(internal, 65001);
+	due("the sort after the OPEN", peer_sort(internal), BGP_PEER_IBGP);
+	end("internal in a confederation is internal before its OPEN");
+
+	begin();
+	due("the sort", peer_sort(external), BGP_PEER_EBGP);
+	due("the TTL", external->ttl, BGP_DEFAULT_TTL);
+	up(external, 65003);
+	due("the sort after an OPEN of a member", peer_sort(external), BGP_PEER_CONFED);
+	end("external in a confederation is external until a member opens it");
+
+	begin();
+	due("the sort", peer_sort(automatic), BGP_PEER_EBGP);
+	up(automatic, 65001);
+	due("the sort after an OPEN of the member AS", peer_sort(automatic), BGP_PEER_IBGP);
+	end("auto in a confederation takes its sort from the OPEN");
+
+	peer_remove(internal);
+	peer_remove(external);
+	peer_remove(automatic);
+	confederation_clear();
+}
+
 int main(int argc, char **argv)
 {
 	struct bgp_cfg_out out = BGP_CFG_OUT_INIT;
@@ -217,6 +261,7 @@ int main(int argc, char **argv)
 	bgp_cfg_out_fini(&out);
 
 	identifier_cases();
+	sort_cases();
 
 	cli_process_shutdown();
 	return failed;
