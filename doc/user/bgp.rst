@@ -2082,7 +2082,11 @@ Defining Peers
    ``auto`` is sent the member AS of this router in the OPEN, because its AS
    is not known before the OPEN. So ``external`` reaches the other member
    ASes of the confederation. A neighbor outside the confederation is given
-   by its AS number: only then is it sent the confederation identifier.
+   by its AS number: only then is it sent the confederation identifier. The
+   OPEN of a neighbor given as ``external`` or ``auto`` whose AS is outside
+   the confederation is refused (Bad Peer AS), with a log line that names
+   the AS: it would discard the updates of this router, which start with
+   the identifier.
 
 .. clicmd:: neighbor PEER remote-as auto
 

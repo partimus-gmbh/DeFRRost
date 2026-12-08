@@ -2161,6 +2161,17 @@ static int bgp_open_receive(struct peer_connection *connection, bgp_size_t size)
 					  BGP_NOTIFY_OPEN_BAD_PEER_AS,
 					  notify_data_remote_as, 2);
 		return BGP_Stop;
+	} else if (peer->as_type != AS_INTERNAL && peer_remote_as_outside(peer, remote_as)) {
+		/*
+		 * external or auto in a confederation: sent the member AS, a
+		 * neighbor outside it would get our updates behind the
+		 * identifier and discard them by their first AS
+		 */
+		zlog_warn("%pBP: OPEN refused, AS %u is outside the confederation %u: give the neighbor by its AS number",
+			  peer, remote_as, peer->bgp->confed_id);
+		bgp_notify_send_with_data(connection, BGP_NOTIFY_OPEN_ERR,
+					  BGP_NOTIFY_OPEN_BAD_PEER_AS, notify_data_remote_as, 2);
+		return BGP_Stop;
 	} else if (CHECK_FLAG(peer->as_type, AS_AUTO)) {
 		/* its AS and whether it is internal, together */
 		peer_remote_as_learn(peer, remote_as);
