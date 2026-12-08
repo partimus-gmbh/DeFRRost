@@ -666,9 +666,10 @@ struct mgmt_msg_commit_reply {
  *	   configuration.
  * @nmodules: Number of YANG module names that end the strings: the modules
  *	      the client has implemented. mgmtd sends the client the change of
- *	      a configuration path only when the client has every module the
- *	      path names (mgmt_be_interested_clients()): a subscription to a
- *	      tree does not take what a module the client lacks adds to it.
+ *	      a configuration node only when the client has the module of the
+ *	      node and of each of its ancestors (mgmt_be_cfg_clients()): a
+ *	      subscription to a tree does not take what a module the client
+ *	      lacks adds to it.
  * @strings: A sequence of strings that starts with the name of the client
  *	     followed by @nconfig xpath prefxies, then by @noper xpath
  *	     prefixes, then by @nnotify xpath prefixes, then by @nrpc xpath

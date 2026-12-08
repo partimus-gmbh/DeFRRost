@@ -187,6 +187,18 @@ extern uint64_t mgmt_be_interested_clients(const char *xpath,
 					   enum mgmt_be_xpath_subscr_type type, const char *dbg_user);
 
 /**
+ * mgmt_be_cfg_clients() - The clients that take a configuration change.
+ * @xpath: The data path of the changed node.
+ * @snode: Its schema node, NULL for a path that names none (no client).
+ * @dbg_user: The caller, for the debug records.
+ *
+ * Returns: the clients subscribed to @xpath that have the YANG module of
+ * @snode and of each of its schema ancestors.
+ */
+extern uint64_t mgmt_be_cfg_clients(const char *xpath, const struct lysc_node *snode,
+				    const char *dbg_user);
+
+/**
  * mgmt_be_get_notify_conn() - Get the connection associated with the special session_id.
  * @client_id: The client id to get the backend client connection for.
  * @format: The notification data format to use for this connection.
