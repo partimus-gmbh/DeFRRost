@@ -169,8 +169,6 @@ DECLARE_SORTLIST_UNIQ(bmp_imported_bgps, struct bmp_imported_bgp, bib, bmp_impor
 
 DECLARE_LIST(bmp_session, struct bmp, bsi);
 
-DECLARE_DLIST(bmp_qlist, struct bmp_queue_entry, bli);
-
 static int bmp_rbtree_cmp(const struct bmp_queue_entry *a,
 			  const struct bmp_queue_entry *b)
 {
@@ -198,13 +196,48 @@ static int bmp_rbtree_cmp(const struct bmp_queue_entry *a,
 	ret = prefix_cmp(&a->p, &b->p);
 	if (ret)
 		return ret;
-	ret = memcmp(&a->peerid, &b->peerid,
-			offsetof(struct bmp_queue_entry, refcount) -
-			offsetof(struct bmp_queue_entry, peerid));
-	return ret;
+	ret = numcmp(a->peerid, b->peerid);
+	if (ret)
+		return ret;
+	ret = numcmp(a->afi, b->afi);
+	if (ret)
+		return ret;
+	return numcmp(a->safi, b->safi);
 }
 
 DECLARE_RBTREE_UNIQ(bmp_rbtree, struct bmp_queue_entry, bhi, bmp_rbtree_cmp);
+
+/* the fan-out queue's item is the entry's first member */
+_Static_assert(offsetof(struct bmp_queue_entry, fqi_entry) == 0,
+	       "struct bmp_fanq_item first in struct bmp_queue_entry");
+
+static inline struct bmp_queue_entry *bmp_queue_entry_of(struct bmp_fanq_item *item)
+{
+	return (struct bmp_queue_entry *)item;
+}
+
+static inline struct bmp_fanq_item *bmp_queue_entry_item(struct bmp_queue_entry *bqe)
+{
+	return (struct bmp_fanq_item *)bqe;
+}
+
+/* q->arg is the queue's lookup tree */
+static void bmp_queue_entry_unlinked(struct bmp_fanq *q, struct bmp_fanq_item *item)
+{
+	bmp_rbtree_del(q->arg, bmp_queue_entry_of(item));
+}
+
+static void bmp_queue_entry_free(struct bmp_fanq *q, struct bmp_fanq_item *item)
+{
+	struct bmp_queue_entry *bqe = bmp_queue_entry_of(item);
+
+	XFREE(MTYPE_BMP_QUEUE, bqe);
+}
+
+static const struct bmp_fanq_ops bmp_queue_ops = {
+	.unlinked = bmp_queue_entry_unlinked,
+	.free = bmp_queue_entry_free,
+};
 
 static int bmp_active_cmp(const struct bmp_active *a,
 		const struct bmp_active *b)
@@ -241,6 +274,8 @@ static struct bmp *bmp_new(struct bmp_targets *bt, int bmp_sock)
 	}
 
 	bmp_session_add_tail(&bt->sessions, new);
+	bmp_fanq_cursor_attach(&bt->updlist, &new->queuepos);
+	bmp_fanq_cursor_attach(&bt->locupdlist, &new->locrib_queuepos);
 	return new;
 }
 
@@ -1943,37 +1978,24 @@ afibreak:
 	return true;
 }
 
-static struct bmp_queue_entry *
-bmp_pull_from_queue(struct bmp_qlist_head *list, struct bmp_rbtree_head *hash,
-		    struct bmp_queue_entry **queuepos_ptr)
+/* the session's next entry of a queue; at refcount 0 the entry has left the
+ * queue and its lookup tree, and the caller frees it
+ */
+static struct bmp_queue_entry *bmp_pull_from_queue(struct bmp_fanq_cursor *cursor)
 {
-	struct bmp_queue_entry *bqe;
+	struct bmp_fanq_item *item = bmp_fanq_pull(cursor);
 
-	bqe = *queuepos_ptr;
-	if (!bqe)
-		return NULL;
-
-	*queuepos_ptr = bmp_qlist_next(list, bqe);
-
-	bqe->refcount--;
-	if (!bqe->refcount) {
-		bmp_rbtree_del(hash, bqe);
-		bmp_qlist_del(list, bqe);
-	}
-	return bqe;
+	return item ? bmp_queue_entry_of(item) : NULL;
 }
 
 static inline struct bmp_queue_entry *bmp_pull(struct bmp *bmp)
 {
-	return bmp_pull_from_queue(&bmp->targets->updlist,
-				   &bmp->targets->updhash, &bmp->queuepos);
+	return bmp_pull_from_queue(&bmp->queuepos);
 }
 
 static inline struct bmp_queue_entry *bmp_pull_locrib(struct bmp *bmp)
 {
-	return bmp_pull_from_queue(&bmp->targets->locupdlist,
-				   &bmp->targets->locupdhash,
-				   &bmp->locrib_queuepos);
+	return bmp_pull_from_queue(&bmp->locrib_queuepos);
 }
 
 /* the target monitors the instance: its own one or one it imports, until
@@ -2228,16 +2250,21 @@ static void bmp_wrerr(struct bmp *bmp, struct pullwr *pullwr, bool eof)
 	bmp_free(bmp);
 }
 
+/*
+ * Queues the change of a prefix for every session of the target, and wakes
+ * the sessions. A prefix already queued moves to the tail if a session read
+ * it, so every session reads its final state and none skips the entries
+ * after it (bmp_fanq_requeue()). Returns the entry, or NULL when nothing was
+ * queued.
+ */
 static struct bmp_queue_entry *
-bmp_process_one(struct bmp_targets *bt, struct bmp_rbtree_head *updhash,
-		struct bmp_qlist_head *updlist, struct bgp *bgp, afi_t afi,
-		safi_t safi, struct bgp_dest *bn, struct peer *peer)
+bmp_process_one(struct bmp_targets *bt, struct bmp_rbtree_head *updhash, struct bmp_fanq *updlist,
+		struct bgp *bgp, afi_t afi, safi_t safi, struct bgp_dest *bn, struct peer *peer)
 {
 	struct bmp_queue_entry *bqe, bqeref;
-	size_t refcount;
+	struct bmp *bmp;
 
-	refcount = bmp_session_count(&bt->sessions);
-	if (refcount == 0)
+	if (!bmp_fanq_cursor_count(updlist))
 		return NULL;
 
 	memset(&bqeref, 0, sizeof(bqeref));
@@ -2253,26 +2280,21 @@ bmp_process_one(struct bmp_targets *bt, struct bmp_rbtree_head *updhash,
 
 	bqe = bmp_rbtree_find(updhash, &bqeref);
 	if (bqe) {
-		if (bqe->refcount >= refcount)
-			/* nothing to do here */
+		/* every session still reaches it and reads the new state */
+		if (!bmp_fanq_requeue(updlist, bmp_queue_entry_item(bqe)))
 			return NULL;
-
-		bmp_qlist_del(updlist, bqe);
 	} else {
 		bqe = XMALLOC(MTYPE_BMP_QUEUE, sizeof(*bqe));
 		memcpy(bqe, &bqeref, sizeof(*bqe));
 
+		bmp_fanq_push(updlist, bmp_queue_entry_item(bqe));
 		bmp_rbtree_add(updhash, bqe);
 	}
 
-	bqe->refcount = refcount;
-	bmp_qlist_add_tail(updlist, bqe);
+	frr_each (bmp_session, &bt->sessions, bmp)
+		pullwr_bump(bmp->pullwr);
 
 	return bqe;
-
-	/* need to update correct queue pos for all sessions of the target after
-	 * a call to this function
-	 */
 }
 
 static int bmp_process(struct bgp *bgp, afi_t afi, safi_t safi,
@@ -2280,10 +2302,8 @@ static int bmp_process(struct bgp *bgp, afi_t afi, safi_t safi,
 {
 	struct bmp_bgp *bmpbgp;
 	struct bmp_targets *bt;
-	struct bmp *bmp;
 	struct bgp *bgp_vrf;
 	struct listnode *node;
-	struct bmp_queue_entry *last_item;
 
 	if (frrtrace_enabled(frr_bgp, bmp_process)) {
 		char pfxprint[PREFIX2STR_BUFFER];
@@ -2310,20 +2330,7 @@ static int bmp_process(struct bgp *bgp, afi_t afi, safi_t safi,
 			if (bgp_vrf != peer->bgp && !bmp_imported_bgp_find(bt, peer->bgp->name))
 				continue;
 
-			last_item = bmp_process_one(bt, &bt->updhash, &bt->updlist, bgp, afi, safi,
-						    bn, peer);
-			/* if bmp_process_one returns NULL
-			 * we don't have anything to do next
-			 */
-			if (!last_item)
-				continue;
-
-			frr_each (bmp_session, &bt->sessions, bmp) {
-				if (!bmp->queuepos)
-					bmp->queuepos = last_item;
-
-				pullwr_bump(bmp->pullwr);
-			}
+			bmp_process_one(bt, &bt->updhash, &bt->updlist, bgp, afi, safi, bn, peer);
 		}
 	}
 	return 0;
@@ -2565,7 +2572,6 @@ static void bmp_accept(struct event *event)
 
 static void bmp_close(struct bmp *bmp)
 {
-	struct bmp_queue_entry *bqe;
 	struct bmp_mirrorq *bmq;
 
 	event_cancel(&bmp->t_read);
@@ -2576,12 +2582,9 @@ static void bmp_close(struct bmp *bmp)
 	while ((bmq = bmp_pull_mirror(bmp)))
 		if (!bmq->refcount)
 			XFREE(MTYPE_BMP_MIRRORQ, bmq);
-	while ((bqe = bmp_pull(bmp)))
-		if (!bqe->refcount)
-			XFREE(MTYPE_BMP_QUEUE, bqe);
-	while ((bqe = bmp_pull_locrib(bmp)))
-		if (!bqe->refcount)
-			XFREE(MTYPE_BMP_QUEUE, bqe);
+	/* gives back what the session did not read */
+	bmp_fanq_cursor_detach(&bmp->queuepos);
+	bmp_fanq_cursor_detach(&bmp->locrib_queuepos);
 
 	bmp_syncpos_reset(bmp, bmp->syncafi);
 
@@ -3001,9 +3004,9 @@ struct bmp_targets *bmp_targets_get(struct bgp *bgp, const char *name)
 		bt->bgp_request_sync[afi][safi] = false;
 	bmp_session_init(&bt->sessions);
 	bmp_rbtree_init(&bt->updhash);
-	bmp_qlist_init(&bt->updlist);
+	bmp_fanq_init(&bt->updlist, &bmp_queue_ops, &bt->updhash);
 	bmp_rbtree_init(&bt->locupdhash);
-	bmp_qlist_init(&bt->locupdlist);
+	bmp_fanq_init(&bt->locupdlist, &bmp_queue_ops, &bt->locupdhash);
 	bmp_actives_init(&bt->actives);
 	bmp_listeners_init(&bt->listeners);
 	bmp_imported_bgps_init(&bt->imported_bgps);
@@ -3055,10 +3058,11 @@ void bmp_targets_put(struct bmp_targets *bt)
 	bmp_imported_bgps_fini(&bt->imported_bgps);
 	bmp_listeners_fini(&bt->listeners);
 	bmp_actives_fini(&bt->actives);
+	/* the sessions are closed: the queues are empty */
+	bmp_fanq_fini(&bt->updlist);
 	bmp_rbtree_fini(&bt->updhash);
-	bmp_qlist_fini(&bt->updlist);
+	bmp_fanq_fini(&bt->locupdlist);
 	bmp_rbtree_fini(&bt->locupdhash);
-	bmp_qlist_fini(&bt->locupdlist);
 
 	XFREE(MTYPE_BMP_ACLNAME, bt->acl_name);
 	XFREE(MTYPE_BMP_ACLNAME, bt->acl6_name);
@@ -4356,8 +4360,6 @@ static int bmp_route_update_bgpbmp(struct bmp_targets *bt, afi_t afi, safi_t saf
 	 * before the queue is written.
 	 */
 	struct peer *peer = updated_route->peer->bgp->peer_self;
-	struct bmp *bmp;
-	struct bmp_queue_entry *last_item;
 
 	/* route is not installed in locrib anymore and rib uptime was saved */
 	if (old_route && old_route->extra)
@@ -4371,21 +4373,7 @@ static int bmp_route_update_bgpbmp(struct bmp_targets *bt, afi_t afi, safi_t saf
 		bgp_path_info_extra_get(new_route)->bgp_rib_uptime =
 			monotime(NULL);
 
-	last_item = bmp_process_one(bt, &bt->locupdhash, &bt->locupdlist, bt->bgp, afi, safi, bn,
-				    peer);
-
-	/* if bmp_process_one returns NULL
-	 * we don't have anything to do next
-	 */
-	if (!last_item)
-		return 0;
-
-	frr_each (bmp_session, &bt->sessions, bmp) {
-		if (!bmp->locrib_queuepos)
-			bmp->locrib_queuepos = last_item;
-
-		pullwr_bump(bmp->pullwr);
-	};
+	bmp_process_one(bt, &bt->locupdhash, &bt->locupdlist, bt->bgp, afi, safi, bn, peer);
 
 	return 0;
 }
