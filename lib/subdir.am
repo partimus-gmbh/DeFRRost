@@ -199,7 +199,6 @@ clippy_scan += \
 	lib/northbound_cli.c \
 	lib/plist.c \
 	lib/routemap.c \
-	lib/routemap_cli.c \
 	lib/event.c \
 	lib/vty.c \
 	lib/zlog_5424_cli.c \
