@@ -1175,6 +1175,42 @@ static void aggregate_contributor_case(void)
 }
 
 /*
+ * The import of a VPN path into a VRF that refuses the path takes back
+ * every import an earlier version of it made there, of every transport.
+ * PURPLE (AS 65002) imports 65001:1. A path comes with an MPLS label,
+ * then again with an SRv6 service and 65002 in its AS path: PURPLE
+ * refuses it (an AS loop), its MPLS import goes as well.
+ */
+static void refused_import_case(void)
+{
+	struct bgp_path_info *pi;
+	struct bgp *purple;
+
+	configure("router bgp 65002 vrf PURPLE", AF4, "rt vpn import 65001:1");
+	configure("router bgp 65002 vrf PURPLE", AF4, "import vpn");
+	purple = bgp_lookup_by_name("PURPLE");
+	assert(purple);
+	purple->vrf_id = FAKE_VRF_ID + 1;
+	assert(str2prefix_rd("65001:1", &own_rd));
+	assert(str2prefix("10.10.14.0/24", &own_p));
+
+	probe_call("an MPLS path, then the path with an SRv6 service and PURPLE's AS");
+	receive_vpn(peer2, 0, false, 100, 0, NULL);
+	pi = vpn_path(peer2, 0);
+	probe_due("before it", "the imports of the path in PURPLE",
+		  pi ? imports_of(purple, pi, false, ANY_TRANSPORT) : 0, 1);
+	receive_vpn(peer2, 0, true, 200, 0, "65002");
+	probe_due("after it", "the path stored", !!vpn_path(peer2, 0), true);
+	probe_due("after it", "the imports in PURPLE",
+		  imports_of(purple, NULL, false, ANY_TRANSPORT), 0);
+	probe_end_case("an import refused", "an AS loop after a change of transport");
+
+	withdraw_vpn(peer2, 0);
+	purple->vrf_id = VRF_UNKNOWN;
+	configure(NULL, NULL, "no router bgp 65002 vrf PURPLE");
+}
+
+/*
  * The VRF of an RD's owner comes after an accept-own route of that RD,
  * which the default instance imports: the walk that the VRF's coming
  * starts imports it into the default instance, as into a VRF instance,
@@ -1211,8 +1247,14 @@ static void late_owner_vrf_case(void)
 		  child && child->extra->vrfleak->bgp_orig == red, true);
 	probe_end_case("the VRF of an RD's owner", "late, the default instance imports");
 
-	withdraw();
+	probe_call("RED's VRF gone, the walk again");
 	red->vrf_id = VRF_UNKNOWN;
+	vpn_leak_postchange_all();
+	probe_due("after it", "the imports in the default instance",
+		  imports_of(def, NULL, false, ANY_TRANSPORT), 0);
+	probe_end_case("an import refused", "the VRF of its source gone");
+
+	withdraw();
 	configure(INST_DEF, AF4, "no import vpn");
 	configure(INST_DEF, AF4, "no rt vpn import");
 	configure(INST_BLUE, AF4, "no rt vpn export");
@@ -1487,6 +1529,7 @@ int main(void)
 	rd_index_zero_case();
 	two_transports_case();
 	aggregate_contributor_case();
+	refused_import_case();
 	late_owner_vrf_case();
 	/* last: BLUE ends and is made again */
 	importer_end_case();
