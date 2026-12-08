@@ -144,7 +144,10 @@ def test_a_start_file_loaded_by_a_program_without_run_time_bgp_is_kept(tmp_path)
 def test_a_file_of_a_router_with_two_bgp_files_loaded_by_vtysh_is_refused(tmp_path):
     sres = _suite(
         tmp_path,
-        {"r1/frr.conf": INTEGRATED, "r1/frr_up.conf": INTEGRATED},
+        {
+            "r1/frr.conf": INTEGRATED,
+            "r1/frr_up.conf": INTEGRATED + " neighbor 10.0.0.2 timers connect 1\n",
+        },
         '    r1.run("vtysh -f {}/r1/frr_up.conf".format(CWD))\n',
     )
     assert _load_refusals(sres)
@@ -387,6 +390,46 @@ def test_a_load_of_an_emptied_file_after_its_instance_goes_is_an_edit(tmp_path):
         '{"autonomous-system": 1, "neighbor": [{"address": "10.0.0.2", '
         '"remote-as": 2}]}}]}})\n'
     )
+
+
+def _two_starts(tmp_path, programs):
+    root = tmp_path / "s"
+    (root / "r1").mkdir(parents=True)
+    (root / "r1" / "frr.conf").write_text(INTEGRATED)
+    (root / "r1" / "frr_up.conf").write_text(
+        INTEGRATED + " neighbor 10.0.0.2 timers connect 1\n"
+    )
+    for name, start in programs.items():
+        (root / name).write_text(
+            "def setup_module(mod):\n"
+            "    for router in tgen.routers().values():\n"
+            "        router.load_frr_config(%s)\n"
+            "\n\n"
+            "def test_x():\n"
+            '    tgen.gears["r1"].vtysh_cmd("configure terminal\\nrouter bgp 1\\n'
+            'neighbor 10.0.0.2 timers connect 1")\n' % start
+        )
+    return suite.convert_suite(str(root))
+
+
+def test_a_router_with_two_start_files_starts_from_the_one_its_program_names(
+    tmp_path,
+):
+    sres = _two_starts(
+        tmp_path,
+        {"test_s.py": '"frr.conf"', "test_s_up.py": '"frr_up.conf"'},
+    )
+    assert not [r for r in sres.refusals if "two files" in r[3]], sres.refusals
+    # the edit sets a timer frr.conf lacks, and changes nothing in frr_up.conf
+    assert "edit_ok(" in sres.outputs["test_s.py"]
+    assert [r[:2] for r in sres.refusals] == [("test_s_up.py", 7)]
+
+
+def test_a_router_with_two_start_files_its_program_does_not_name_is_refused(
+    tmp_path,
+):
+    sres = _two_starts(tmp_path, {"test_s.py": "name"})
+    assert [r for r in sres.refusals if "two files" in r[3]]
 
 
 def test_a_load_of_another_routers_emptied_file_is_refused(tmp_path):
