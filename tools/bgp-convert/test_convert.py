@@ -1,0 +1,469 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+"""
+The converter's own tests: classic text in, model data or a refusal out.
+No FRR, no daemon.
+
+    python3 -m pytest -q tools/bgp-convert/test_convert.py
+"""
+
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import classic  # noqa: E402
+import conffile  # noqa: E402
+import model  # noqa: E402
+
+
+def doc_of(text):
+    new, fres = conffile.convert_text(text)
+    assert fres.refusals == [], fres.refusals
+    assert new is not None
+    return json.loads(new.split("\nyang-config json\n", 1)[1])
+
+
+def refusals(text):
+    new, fres = conffile.convert_text(text)
+    assert new is None
+    return [
+        (lineno, line, reason)
+        for lineno, line, reason, follows in fres.refusals
+        if not follows
+    ]
+
+
+def bgp(text):
+    return doc_of(text)["frr-bgp:bgp"]
+
+
+# ------------------------------------------------------------ the file
+
+
+def test_file_keeps_other_daemons_text_and_appends_the_section():
+    text = (
+        "frr defaults traditional\n"
+        "hostname r1\n"
+        "interface r1-eth0\n"
+        " ip address 10.0.0.1/24\n"
+        "!\n"
+        "router bgp 65001\n"
+        " bgp router-id 10.0.0.1\n"
+        " no bgp ebgp-requires-policy\n"
+        " neighbor 10.0.0.2 remote-as external\n"
+        "!\n"
+        "line vty\n"
+    )
+    new, fres = conffile.convert_text(text)
+    assert fres.refusals == []
+    expected_doc = {
+        "frr-bgp:bgp": {
+            "autonomous-system": 65001,
+            "router-id": "10.0.0.1",
+            "ebgp-requires-policy": False,
+            "neighbor": [{"address": "10.0.0.2", "remote-as": "external"}],
+        }
+    }
+    assert new == (
+        "frr defaults traditional\n"
+        "hostname r1\n"
+        "interface r1-eth0\n"
+        " ip address 10.0.0.1/24\n"
+        "!\n"
+        "line vty\n"
+        "!\n"
+        "! BGP is the tree below (bgpd --model).\n"
+        "!\n"
+        "yang-config json\n" + json.dumps(expected_doc, indent=2) + "\n"
+    )
+
+
+def test_a_line_of_another_daemon_leaves_the_instance_without_exit():
+    text = "router bgp 1\n neighbor 10.0.0.2 remote-as 2\ninterface eth0\n ip address 10.0.0.1/24\n"
+    new, fres = conffile.convert_text(text)
+    assert fres.refusals == []
+    assert new.startswith("interface eth0\n ip address 10.0.0.1/24\n")
+
+
+def test_a_file_without_bgp_is_not_changed():
+    new, fres = conffile.convert_text("hostname r1\ninterface eth0\n")
+    assert new is None and fres.refusals == [] and not fres.has_bgp
+
+
+def test_a_file_with_a_section_is_refused():
+    assert refusals("router bgp 1\n!\nyang-config json\n{}\n")[0][2] == (
+        "the file has a YANG section already"
+    )
+
+
+# ------------------------------------------------------------ instances
+
+
+def test_one_function_places_each_kind_of_instance():
+    doc = {}
+    model.place_instance(doc, "base", None, {"autonomous-system": 1})
+    model.place_instance(doc, "view", "v", {"autonomous-system": 2})
+    model.place_instance(doc, "vrf", "blue", {"autonomous-system": 3})
+    assert doc == {
+        "frr-bgp:bgp": {
+            "autonomous-system": 1,
+            "view": [{"name": "v", "autonomous-system": 2}],
+        },
+        "frr-services:services": {
+            "l3vpn": [{"name": "blue", "frr-bgp:bgp": {"autonomous-system": 3}}]
+        },
+    }
+
+
+def test_vrf_and_view_instances():
+    doc = doc_of(
+        "router bgp 65001 vrf blue\n neighbor 10.1.0.2 remote-as internal\nexit\n"
+        "router bgp 65002 view v1\n neighbor 10.2.0.2 remote-as 1\nexit\n"
+        "router bgp 65003 vrf default\n bgp router-id 1.1.1.1\n"
+    )
+    assert doc["frr-services:services"]["l3vpn"] == [
+        {
+            "name": "blue",
+            "frr-bgp:bgp": {
+                "autonomous-system": 65001,
+                "neighbor": [{"address": "10.1.0.2", "remote-as": "internal"}],
+            },
+        }
+    ]
+    assert doc["frr-bgp:bgp"]["autonomous-system"] == 65003
+    assert doc["frr-bgp:bgp"]["view"][0]["name"] == "v1"
+
+
+def test_an_instance_entered_twice_is_one_instance():
+    b = bgp(
+        "router bgp 1\n bgp router-id 1.1.1.1\n!\nrouter bgp\n neighbor 10.0.0.2 remote-as 2\n"
+    )
+    assert b["router-id"] == "1.1.1.1" and len(b["neighbor"]) == 1
+
+
+def test_dot_notation():
+    b = bgp("router bgp 0.65000 as-notation dot+\n neighbor 10.0.0.2 remote-as 1.10\n")
+    assert b["autonomous-system"] == 65000 and b["as-notation"] == "dot-plus"
+    assert b["neighbor"][0]["remote-as"] == 65546
+
+
+def test_instance_settings():
+    b = bgp(
+        "router bgp 1\n"
+        " timers bgp 3 9\n"
+        " no bgp network import-check\n"
+        " bgp bestpath as-path multipath-relax\n"
+        " bgp graceful-restart\n"
+        " bgp graceful-restart restart-time 30\n"
+        " bgp confederation identifier 100\n"
+        " bgp confederation peers 2 3\n"
+        " bgp cluster-id 10.0.0.9\n"
+        " no bgp client-to-client reflection\n"
+    )
+    assert b["neighbor-defaults"]["timers"] == {"keepalive": 3, "holdtime": 9}
+    assert b["network-requires-rib-route"] is False
+    assert b["best-path"]["multipath"] == {"allow-different-neighbor-as": True}
+    assert b["graceful-restart"] == {"mode": "restarter", "restart-time": 30}
+    assert b["confederation"] == {"identifier": 100, "member-as": [2, 3]}
+    assert b["route-reflection"] == {
+        "cluster-id": "10.0.0.9",
+        "client-to-client": False,
+    }
+
+
+def test_top_level_bgpd_lines_are_all_instances():
+    b = bgp(
+        "bgp send-extra-data zebra\n"
+        "bgp input-queue-limit 100\n"
+        "interface eth0\n"
+        " ip address 10.0.0.1/24\n"
+        " mpls bgp forwarding\n"
+        "router bgp 1\n"
+    )
+    assert b["all-instances"] == {
+        "send-extra-data-to-zebra": True,
+        "input-queue-limit": 100,
+        "interface": [{"name": "eth0", "mpls-forwarding": True}],
+    }
+
+
+# ------------------------------------------------------- families a peer is in
+
+
+def test_default_family_needs_no_leaf():
+    b = bgp(
+        "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n address-family ipv4 unicast\n"
+        "  neighbor 10.0.0.2 activate\n"
+    )
+    assert b["neighbor"] == [{"address": "10.0.0.2", "remote-as": 2}]
+
+
+def test_no_default_ipv4_unicast_and_activate():
+    b = bgp(
+        "router bgp 1\n"
+        " no bgp default ipv4-unicast\n"
+        " neighbor 10.0.0.2 remote-as 2\n"
+        " neighbor 10.0.0.3 remote-as 3\n"
+        " address-family ipv4 unicast\n"
+        "  neighbor 10.0.0.2 activate\n"
+        " exit-address-family\n"
+        " address-family ipv6 unicast\n"
+        "  neighbor 10.0.0.3 activate\n"
+    )
+    assert b["neighbor-defaults"] == {
+        "address-family": {"ipv4-unicast": {"admin-state": "disable"}}
+    }
+    assert b["neighbor"][0]["address-family"] == {
+        "ipv4-unicast": {"admin-state": "enable"}
+    }
+    assert b["neighbor"][1]["address-family"] == {
+        "ipv6-unicast": {"admin-state": "enable"}
+    }
+
+
+def test_a_neighbor_made_before_the_default_changes_keeps_its_families():
+    b = bgp(
+        "router bgp 1\n"
+        " neighbor 10.0.0.2 remote-as 2\n"
+        " no bgp default ipv4-unicast\n"
+        " neighbor 10.0.0.3 remote-as 3\n"
+    )
+    first, second = b["neighbor"]
+    assert first["address-family"] == {"ipv4-unicast": {"admin-state": "enable"}}
+    assert "address-family" not in second
+
+
+def test_a_member_takes_its_groups_families_at_the_bind():
+    b = bgp(
+        "router bgp 1\n"
+        " no bgp default ipv4-unicast\n"
+        " neighbor PG peer-group\n"
+        " neighbor PG remote-as external\n"
+        " neighbor 10.0.0.2 peer-group PG\n"
+        " address-family ipv6 unicast\n"
+        "  neighbor PG activate\n"
+    )
+    assert b["peer-group"] == [
+        {
+            "name": "PG",
+            "remote-as": "external",
+            "address-family": {"ipv6-unicast": {"admin-state": "enable"}},
+        }
+    ]
+    assert b["neighbor"] == [{"address": "10.0.0.2", "peer-group": "PG"}]
+
+
+def test_a_bind_leaves_the_families_the_group_is_not_in():
+    b = bgp(
+        "router bgp 1\n"
+        " neighbor 10.0.0.2 remote-as 2\n"
+        " address-family ipv6 unicast\n"
+        "  neighbor 10.0.0.2 activate\n"
+        " exit-address-family\n"
+        " neighbor PG peer-group\n"
+        " neighbor 10.0.0.2 peer-group PG\n"
+    )
+    assert b["neighbor"] == [
+        {"address": "10.0.0.2", "peer-group": "PG", "remote-as": 2}
+    ]
+
+
+def test_a_member_in_a_family_its_group_is_not_in():
+    b = bgp(
+        "router bgp 1\n"
+        " neighbor PG peer-group\n"
+        " neighbor 10.0.0.2 peer-group PG\n"
+        " neighbor 10.0.0.2 remote-as 2\n"
+        " address-family ipv4 unicast\n"
+        "  no neighbor 10.0.0.2 activate\n"
+        " address-family ipv6 unicast\n"
+        "  neighbor 10.0.0.2 activate\n"
+    )
+    assert b["neighbor"][0]["address-family"] == {
+        "ipv4-unicast": {"admin-state": "disable"},
+        "ipv6-unicast": {"admin-state": "enable"},
+    }
+
+
+def test_interface_neighbor():
+    b = bgp(
+        "router bgp 1\n"
+        " neighbor PG peer-group\n"
+        " neighbor PG remote-as external\n"
+        " neighbor eth0 interface v6only peer-group PG\n"
+        " neighbor eth1 interface remote-as internal\n"
+    )
+    assert b["interface-neighbor"] == [
+        {"interface": "eth0", "peer-group": "PG", "ipv6-only": True},
+        {"interface": "eth1", "remote-as": "internal"},
+    ]
+
+
+# ---------------------------------------------------------- neighbor settings
+
+
+def test_session_settings():
+    b = bgp(
+        "router bgp 1\n"
+        " neighbor 10.0.0.2 remote-as 2\n"
+        " neighbor 10.0.0.2 timers 3 10\n"
+        " neighbor 10.0.0.2 timers connect 1\n"
+        " neighbor 10.0.0.2 ebgp-multihop\n"
+        " neighbor 10.0.0.2 update-source lo\n"
+        " neighbor 10.0.0.2 bfd profile slow\n"
+        " neighbor 10.0.0.2 local-as 9 no-prepend replace-as\n"
+        " neighbor 10.0.0.2 passive\n"
+        " neighbor 10.0.0.2 description to r2\n"
+        " no neighbor 10.0.0.2 capability fqdn\n"
+    )
+    n = b["neighbor"][0]
+    assert n["timers"] == {"keepalive": 3, "holdtime": 10, "connect-retry": 1}
+    assert n["ebgp-multihop"] == 255
+    assert n["transport"] == {"source-interface": "lo", "passive-mode": True}
+    assert n["bfd"] == {"enabled": True, "profile": "slow"}
+    assert n["local-as"] == {
+        "as-number": 9,
+        "prepend-on-receive": False,
+        "prepend-instance-as-on-send": False,
+    }
+    assert n["description"] == "to r2"
+    assert n["capability"] == {"hostname": False}
+
+
+def test_family_settings_default_to_ipv4_unicast_outside_a_family():
+    b = bgp(
+        "router bgp 1\n"
+        " neighbor 10.0.0.2 remote-as 1\n"
+        " neighbor 10.0.0.2 route-reflector-client\n"
+        " address-family ipv6 unicast\n"
+        "  neighbor 10.0.0.2 activate\n"
+        "  neighbor 10.0.0.2 next-hop-self force\n"
+        "  neighbor 10.0.0.2 remove-private-AS all replace-AS\n"
+        "  neighbor 10.0.0.2 allowas-in\n"
+    )
+    assert b["neighbor"][0]["address-family"] == {
+        "ipv4-unicast": {"route-reflector-client": True},
+        "ipv6-unicast": {
+            "admin-state": "enable",
+            "next-hop-self": {"enabled": True, "force": True},
+            "remove-private-as": "replace-all",
+            "allow-own-as": 3,
+        },
+    }
+
+
+# ---------------------------------------------------------- instance families
+
+
+def test_networks_redistribution_and_aggregates():
+    b = bgp(
+        "router bgp 1\n"
+        " network 10.1.0.0/16\n"
+        " address-family ipv6 uni\n"
+        "  network 2001:db8::/32\n"
+        "  redistribute ospf6 metric 5\n"
+        "  aggregate-address 2001:db8::/31 summary-only\n"
+    )
+    assert b["address-family"] == {
+        "ipv4-unicast": {"network": [{"prefix": "10.1.0.0/16"}]},
+        "ipv6-unicast": {
+            "network": [{"prefix": "2001:db8::/32"}],
+            "redistribute": [{"protocol": "ospf", "metric": 5}],
+            "aggregate": [{"prefix": "2001:db8::/31", "summary-only": True}],
+        },
+    }
+
+
+def test_vpn_leaking_typed_rd_and_rt():
+    doc = doc_of(
+        "router bgp 1 vrf blue\n"
+        " address-family ipv4 unicast\n"
+        "  rd vpn export 192.0.2.1:7\n"
+        "  rt vpn import 65001:1 4200000000:2\n"
+        "  label vpn export auto\n"
+        "  export vpn\n"
+    )
+    leak = doc["frr-services:services"]["l3vpn"][0]["frr-bgp:bgp"]["address-family"][
+        "ipv4-unicast"
+    ]["vpn-leaking"]
+    assert leak == {
+        "export-route-distinguisher": {
+            "ipv4": {"administrator": "192.0.2.1", "assigned-number": 7}
+        },
+        "import-route-target": {
+            "as2": [{"global-admin": 65001, "local-admin": 1}],
+            "as4": [{"global-admin": 4200000000, "local-admin": 2}],
+        },
+        "export-label": "auto",
+        "export-to-vpn": True,
+    }
+
+
+# ------------------------------------------------------------------ refusals
+
+
+def test_a_policy_reference_refuses_the_file():
+    assert refusals(
+        "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n neighbor 10.0.0.2 route-map X in\n"
+    ) == [(3, "neighbor 10.0.0.2 route-map X in", classic.POLICY_REASON)]
+
+
+def test_a_bgp_list_is_refused_not_kept_as_text():
+    assert refusals("bgp as-path access-list A permit _1_\nrouter bgp 1\n")[0][0] == 1
+
+
+def test_an_unknown_line_in_an_instance_is_refused():
+    assert refusals("router bgp 1\n frobnicate 3\n") == [
+        (2, "frobnicate 3", "a line in router bgp the converter does not know")
+    ]
+
+
+def test_a_setting_before_the_neighbor_exists_is_refused():
+    reason = refusals(
+        "router bgp 1\n neighbor 10.0.0.2 timers 1 3\n neighbor 10.0.0.2 remote-as 2\n"
+    )
+    assert reason[0][0] == 2 and "classic refuses the line" in reason[0][2]
+
+
+def test_every_refused_line_is_reported():
+    lines = refusals(
+        "router bgp 1\n address-family l2vpn evpn\n  advertise-all-vni\n exit-address-family\n"
+        " bgp listen range 10.0.0.0/8 peer-group X\n"
+        "dump bgp all /tmp/x\n"
+    )
+    assert [n for n, _, _ in lines] == [2, 3, 5, 6]
+
+
+def test_not_built_settings_are_refused():
+    assert "not built" in refusals("dump bgp all /tmp/dump\n")[0][2]
+    assert (
+        "not built"
+        in refusals("router bgp 1\n bgp listen range 10.0.0.0/8 peer-group X\n")[0][2]
+    )
+
+
+def test_a_family_setting_bgpd_has_not_in_this_family():
+    assert (
+        refusals(
+            "router bgp 1\n neighbor 10.0.0.2 remote-as 2\n address-family ipv4 vpn\n"
+            "  neighbor 10.0.0.2 default-originate\n"
+        )[0][0]
+        == 4
+    )
+
+
+def test_one_neighbor_however_its_address_is_spelled():
+    b = bgp(
+        "router bgp 1\n neighbor 2001:DB8::2 remote-as 2\n"
+        " address-family ipv6 unicast\n  neighbor 2001:db8:0::2 activate\n"
+    )
+    assert b["neighbor"] == [
+        {
+            "address": "2001:db8::2",
+            "remote-as": 2,
+            "address-family": {"ipv6-unicast": {"admin-state": "enable"}},
+        }
+    ]
