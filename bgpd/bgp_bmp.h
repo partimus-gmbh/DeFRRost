@@ -352,7 +352,8 @@ enum {
 };
 
 /*
- * The configuration of BMP: the setters the classic commands use. A sweep ends every object of its kind that
+ * The configuration of BMP: the setters the classic commands and the model
+ * (bgpd/bgp_bmp_model.c) share. A sweep ends every object of its kind that
  * keep does not keep.
  */
 #define BMP_MIRROR_UNLIMITED (~0UL)
@@ -398,6 +399,9 @@ extern void bmp_active_put(struct bmp_active *ba);
 extern void bmp_targets_actives_sweep(struct bmp_targets *bt,
 				      bool (*keep)(const char *hostname, int port, void *arg),
 				      void *arg);
+
+/* The model of BMP (bgpd/bgp_bmp_model.c): registers its apply. */
+extern void bmp_model_init(void);
 
 DECLARE_MGROUP(BMP);
 
