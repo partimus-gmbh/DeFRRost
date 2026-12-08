@@ -101,6 +101,12 @@ TestCapability.okfail(
 TestCapability.okfail(
     "DynCap-SAFI: Dynamic Capability Message, GR, LLGR and Paths-Limit with IANA SAFIs"
 )
+TestCapability.okfail(
+    "DynCapMP-unset-lu: Dynamic Capability Message, MP UNSET of IPv4 labeled unicast, never negotiated"
+)
+TestCapability.okfail(
+    "DynCapMP-unset-unicast: Dynamic Capability Message, MP UNSET of IPv4 unicast, never negotiated"
+)
 TestCapability.okfail("OPEN-nofamily: OPEN of a neighbor with no family")
 TestCapability.okfail(
     "OPEN-nofamily-ext: OPEN of a neighbor with no family, extended optional parameters"
