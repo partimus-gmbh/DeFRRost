@@ -30,6 +30,7 @@
 
 #include "base64.h"
 #include "command.h"
+#include "lib_errors.h"
 #include "model_driven.h"
 #include "northbound.h"
 #include "vty.h"
@@ -47,7 +48,12 @@ static int yang_section_write(struct vty *vty)
 	char *json = NULL;
 	size_t len;
 
-	root = yang_dnode_dup_engine(running_config->dnode, CLI_ENGINE_MD);
+	if (yang_dnode_dup_engine(running_config->dnode, CLI_ENGINE_MD, &root)) {
+		flog_err(EC_LIB_LIBYANG, "%s cannot be written, it cannot be copied: %s", SECTION,
+			 ly_errmsg(ly_native_ctx));
+		vty_out(vty, "%% %s cannot be written, it cannot be copied\n", SECTION);
+		return 0;
+	}
 	if (root)
 		lyd_print_mem(&json, root, LYD_JSON, LYD_PRINT_SIBLINGS | LYD_PRINT_WD_EXPLICIT);
 	lyd_free_all(root);
@@ -189,10 +195,14 @@ DEFUN_HIDDEN(yang_section_load, yang_section_load_cmd,
 
 	/* what running becomes: running with the section merged in, or the section */
 	target = NULL;
-	if (!ret) {
-		target = replace ? tree
-				 : yang_dnode_dup_engine(running_config->dnode, CLI_ENGINE_MD);
-		if (!replace && merge_copy(&target, tree)) {
+	if (!ret && replace) {
+		target = tree;
+	} else if (!ret && yang_dnode_dup_engine(running_config->dnode, CLI_ENGINE_MD, &target)) {
+		vty_out(vty, "%% The configuration cannot be copied to merge %s into it\n",
+			SECTION);
+		ret = -1;
+	} else if (!ret) {
+		if (merge_copy(&target, tree)) {
 			vty_out(vty, "%% %s does not merge into the configuration\n", SECTION);
 			ret = -1;
 		}
@@ -212,10 +222,7 @@ DEFUN_HIDDEN(yang_section_load, yang_section_load_cmd,
 	 */
 	yang_dnode_replace_engine(&candidate->dnode, target, CLI_ENGINE_MD);
 	if (vty_mgmt_send_commit_config(vty, CLI_ENGINE_MD, VTY_MGMT_COMMIT_LOAD)) {
-		yang_dnode_replace_engine(&candidate->dnode,
-					  yang_dnode_dup_engine(running_config->dnode,
-								CLI_ENGINE_MD),
-					  CLI_ENGINE_MD);
+		yang_dnode_copy_engine(&candidate->dnode, running_config->dnode, CLI_ENGINE_MD);
 		vty_mgmt_unlock_for_change(vty, CLI_ENGINE_MD);
 		return CMD_WARNING_CONFIG_FAILED;
 	}

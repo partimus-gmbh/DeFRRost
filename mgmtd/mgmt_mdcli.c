@@ -109,9 +109,8 @@ static void candidate_reset(void)
 {
 	struct nb_config *candidate = mdcli_candidate();
 
-	yang_dnode_replace_engine(&candidate->dnode,
-				  yang_dnode_dup_engine(running_config->dnode, CLI_ENGINE_MD),
-				  CLI_ENGINE_MD);
+	/* a copy that fails leaves the candidate as it is, and so changed */
+	yang_dnode_copy_engine(&candidate->dnode, running_config->dnode, CLI_ENGINE_MD);
 }
 
 static void unlock(struct vty *vty)
