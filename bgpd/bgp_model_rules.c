@@ -1496,6 +1496,17 @@ bool bgp_model_local_as_options_refused(bool as_number, bool options, char *text
 	return true;
 }
 
+bool bgp_model_local_as_confederation_refused(bool as_number, uint32_t confed_id, char *text,
+					      size_t size)
+{
+	if (!as_number || !confed_id)
+		return false;
+	snprintfrr(text, size,
+		   "local-as/as-number in an instance with confederation/identifier %u: the OPEN would carry the local-as and the AS path start with the identifier, so the neighbor would discard the updates by their first AS",
+		   confed_id);
+	return true;
+}
+
 bool bgp_model_local_as_refused(uint32_t local_as, uint32_t instance_as, char *text, size_t size)
 {
 	if (!local_as || local_as != instance_as)
@@ -1863,23 +1874,29 @@ static bool neighbor_identity_refused(const struct lyd_node *neighbor,
 	       bgp_model_external_only_refused("one-administrative-domain", session, text, size);
 }
 
-/* The local-as options of each neighbor (of either kind) and peer-group entry, layer by layer. */
+/*
+ * The local-as options of each neighbor (of either kind) and peer-group
+ * entry, layer by layer, and its as-number in an instance with a
+ * confederation identifier.
+ */
 static int local_as_layers_validate(const struct lyd_node *base, char *errmsg, size_t errmsg_len)
 {
+	uint32_t confed_id = bgp_model_leaf_number(base, "confederation/identifier", 0);
 	const struct lyd_node *entry;
-	char text[256], label[128];
-	bool options;
+	char text[512], label[128];
+	bool options, as_number;
 
 	LY_LIST_FOR (lyd_child(base), entry) {
 		if (!is_named(entry, "neighbor") && !is_named(entry, "peer-group") &&
 		    !bgp_model_is_interface_neighbor(entry))
 			continue;
+		as_number = bgp_model_written(entry, "local-as/as-number");
 		options = bgp_model_written(entry, "local-as/prepend-on-receive") ||
 			  bgp_model_written(entry, "local-as/prepend-instance-as-on-send") ||
 			  bgp_model_written(entry, "local-as/dual-as");
-		if (!bgp_model_local_as_options_refused(bgp_model_written(entry,
-									  "local-as/as-number"),
-							options, text, sizeof(text)))
+		if (!bgp_model_local_as_options_refused(as_number, options, text, sizeof(text)) &&
+		    !bgp_model_local_as_confederation_refused(as_number, confed_id, text,
+							      sizeof(text)))
 			continue;
 		entry_label(entry, label, sizeof(label));
 		snprintfrr(errmsg, errmsg_len, "%s: %s", label, text);
