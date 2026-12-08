@@ -664,6 +664,8 @@ static const struct {
 	{ "the export AS path list", "\"export-as-path-list\":\"%s\"", "P", "Q" },
 	{ "the map of default-originate",
 	  "\"default-originate\":{\"enabled\":true,\"route-map\":\"%s\"}", "M", "N" },
+	{ "the map of allow-own-as", "\"allow-own-as\":1,\"allow-own-as-route-map\":\"%s\"", "M",
+	  "N" },
 };
 
 /*
@@ -815,6 +817,26 @@ static void built_cases(void)
 		",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,\"group\":\"G\","
 		"\"address-family\":{\"ipv4-unicast\":{\"default-originate\":{\"route-map\":\"M\"}}}}]";
 	taken("built: the map of default-originate of a member, enabled by its group", &parts);
+
+	/* the map of allow-own-as goes with allow-own-as */
+	parts.bgp = NEIGHBOR_AF("\"allow-own-as-route-map\":\"M\"");
+	ret = rules_on(&parts, errmsg, sizeof(errmsg));
+	ok = ret == NB_ERR_VALIDATION &&
+	     strstr(errmsg,
+		    "address-family/ipv4-unicast/allow-own-as-route-map: needs allow-own-as");
+	if (!ok)
+		printf("got '%s'\n", errmsg);
+	check("built: the map of allow-own-as without allow-own-as", ok);
+	parts.bgp = ",\"group\":[{\"name\":\"G\",\"address-family\":{\"ipv4-unicast\":"
+		    "{\"allow-own-as\":\"origin\"}}}]"
+		    ",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,\"group\":\"G\","
+		    "\"address-family\":{\"ipv4-unicast\":{\"allow-own-as-route-map\":\"M\"}}}]";
+	taken("built: the map of allow-own-as of a member, allow-own-as from its group", &parts);
+	parts.bgp = ",\"neighbor\":[{\"address\":\"192.0.2.2\",\"remote-as\":65002,"
+		    "\"address-family\":{\"ipv4-vpn\":{\"allow-own-as\":2,"
+		    "\"allow-own-as-route-map\":\"M\"},\"ipv4-unreachability\":"
+		    "{\"allow-own-as\":2,\"allow-own-as-route-map\":\"M\"}}}]";
+	taken("built: the map of allow-own-as in VPN and unreachability", &parts);
 	parts.filter = PLIST("ipv4", "P");
 
 	parts.bgp = NEIGHBOR_AF("\"conditional-advertisement\":{\"advertise-route-map\":\"M\","
